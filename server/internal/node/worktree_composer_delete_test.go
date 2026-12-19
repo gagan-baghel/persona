@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/orcart/orcarttest"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 var composerTestCapabilities = []string{"worktree.open-existing-branch.v2-request.v1", "worktree.create.exact-name.v1", "worktree.set.folder-parent.v1",
@@ -70,7 +71,7 @@ func TestWorktreeDeletionKeepsBranchesAndRequiresActualCompletion(t *testing.T) 
 		return map[string]any{"removed": true}
 	})
 	res, err := w.confirm(t, token, map[string]any{"force": true})
-	if err != nil || res["removed"] != true || res["state"] != "removed" || !branchExists(t.Context(), w.repo, "disposable") {
+	if err != nil || res["removed"] != true || res["state"] != "removed" || !localws.BranchExists(t.Context(), w.repo, "disposable") {
 		t.Fatalf("completed removal: %v %v", res, err)
 	}
 	if _, err := w.confirm(t, token, nil); err == nil {
@@ -282,7 +283,7 @@ func TestWorktreeDeletionExplicitBranchDeletionAndMainCheckoutGuard(t *testing.T
 		return map[string]any{"removed": true, "branchDeleted": true}
 	})
 	res, err := w.confirm(t, token, map[string]any{"delete_branch": true})
-	if err != nil || res["removed"] != true || res["branch_deleted"] != true || branchExists(t.Context(), w.repo, "disposable") {
+	if err != nil || res["removed"] != true || res["branch_deleted"] != true || localws.BranchExists(t.Context(), w.repo, "disposable") {
 		t.Fatalf("branch deletion result: %v %v", res, err)
 	}
 }
@@ -305,8 +306,8 @@ func TestWorktreeDeletionOfAFolderProjectsWorktree(t *testing.T) {
 	if err != nil || res["removed"] != true || res["state"] != "removed" {
 		t.Fatalf("delete: %v %v", res, err)
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) || !branchExists(t.Context(), w.repo, "task/todo_9") {
-		t.Fatalf("after: %v, branch kept %v", err, branchExists(t.Context(), w.repo, "task/todo_9"))
+	if _, err := os.Stat(path); !os.IsNotExist(err) || !localws.BranchExists(t.Context(), w.repo, "task/todo_9") {
+		t.Fatalf("after: %v, branch kept %v", err, localws.BranchExists(t.Context(), w.repo, "task/todo_9"))
 	}
 	if w.o.Count("worktree.rm") != 0 || w.o.Count("repo.rm") != 1 {
 		t.Fatalf("worktree.rm %d, repo.rm %d", w.o.Count("worktree.rm"), w.o.Count("repo.rm"))

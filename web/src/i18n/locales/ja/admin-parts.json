@@ -3,5 +3,22 @@
   "cancel": "キャンセル",
   "loading": "読み込み中",
   "load_failed": "データを取得できませんでした",
-  "retry": "再試行"
+  "retry": "再試行",
+  "assistant_scope_title": "アシスタント",
+  "assistant_scope_label": "アシスタントを選択",
+  "assistant_default": "既定",
+  "assistant_offline_tag": "オフライン",
+  "assistant_non_default_notice": "既定以外のアシスタント「{name}」（{detail}）を管理しています。",
+  "assistant_non_default_unlisted": "アシスタント「{id}」を管理しています。",
+  "assistant_switch_default": "既定に切り替える",
+  "assistant_switch_default_named": "既定（{name}）に切り替える",
+  "assistant_switch_named": "「{name}」に切り替える",
+  "assistant_offline_title": "このアシスタントはオフラインです",
+  "assistant_offline_title_named": "「{name}」はオフラインです",
+  "assistant_offline_detail": "このアシスタントが切断されている間は設定の確認や変更ができません。再接続してから再試行するか、上で別のアシスタントを選んでください。",
+  "assistant_last_seen": "最終オンライン：{when}",
+  "assistant_unknown_title": "アシスタント「{id}」が見つかりません",
+  "assistant_unknown_detail": "この Persona サーバーにはこのIDのアシスタントが登録されていません。誤操作を防ぐため、既定のアシスタントへ自動では切り替えません。",
+  "assistant_invalid_title": "アドレスのアシスタント指定が正しくありません",
+  "assistant_invalid_detail": "アドレスの assistant パラメーターが空、重複、または無効な形式です。誤操作を防ぐため、自動では既定に戻しません。上で選ぶか既定のアシスタントに切り替えてください。"
 }

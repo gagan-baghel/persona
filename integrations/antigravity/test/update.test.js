@@ -443,6 +443,7 @@ test('a valid package whose hash differs from the hello offer is not installed',
 test('rejects a tampered package without touching current or retrying the bad hash', async (t) => {
   const { dir, binary, agyDir, store, socketPath } = makeEnv(t)
   const exits = []
+  const logs = []
   const node = await startFakeNode(t, { path: socketPath })
   const v2 = offerOf('tampered')
   node.offer = {
@@ -457,12 +458,14 @@ test('rejects a tampered package without touching current or retrying the bad ha
     home: dir,
     socketPath: node.path,
     retryMs: 20,
-    log: () => {},
+    log: (line) => logs.push(String(line)),
     update: { name: PACKAGE_NAME, hash: 'running-v1', store, exit: (h) => exits.push(h) },
   })
   t.after(() => runtime.stop())
   runtime.start()
   await until('package fetched once', () => node.packageCalls.length === 1)
+  // Reconnect only once the package was read and refused: a fetch the reconnect cuts off is retried on purpose.
+  await until('tampered package refused', () => logs.some((l) => l.includes(`${PACKAGE_NAME} update to`) && l.includes('failed')))
   const hellosBefore = node.hellos
   node.peer.close(new Error('reconnect'))
   await until('reconnected', () => node.hellos > hellosBefore)
@@ -531,4 +534,44 @@ test('install.mjs seeds the store and companion.mjs self-updates unless --no-upd
   restartedProc.kill('SIGTERM')
   const [restartedCode] = await stoppedRestarted
   assert.equal(restartedCode, 0)
+})
+
+test('draining companion refuses new session.start with agy_upgrading and exits once updateDrainMaxMs elapses', async (t) => {
+  const { dir, binary, agyDir, store, socketPath } = makeEnv(t)
+  const exits = []
+  const node = await startFakeNode(t, { path: socketPath })
+  node.resolve = () => new Promise(() => {}) // hold permission card indefinitely
+  const runtime = createAgyRuntime({
+    agyBin: binary,
+    agyDir,
+    home: dir,
+    socketPath: node.path,
+    retryMs: 20,
+    idleCheckMs: 25,
+    updateDrainMaxMs: 200,
+    log: () => {},
+    update: { name: PACKAGE_NAME, hash: 'running-v1', store, exit: (h) => exits.push(h) },
+  })
+  t.after(() => runtime.stop())
+  runtime.start()
+  await node.ready
+
+  await node.peer.call('session.start', { cwd: dir, prompt: 'hold-with-card' })
+  await until('permission card pending', () => node.asked.length === 1)
+
+  const v2 = offerOf('v2-bounded-drain')
+  node.offer = v2
+  node.peer.close(new Error('node upgraded'))
+  await until('v2 installed', () => {
+    try { return readlinkSync(join(store, 'current')) === v2.hash } catch { return false }
+  })
+
+  await assert.rejects(node.peer.call('session.start', { cwd: dir }), (err) => {
+    assert.equal(err.code, 'agy_upgrading')
+    assert.equal(err.data?.delivered, 'none')
+    return true
+  })
+
+  await until('exits after updateDrainMaxMs even though turn never finished', () => exits.length === 1, 2_000)
+  assert.equal(exits[0], v2.hash)
 })

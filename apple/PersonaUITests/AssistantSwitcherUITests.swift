@@ -44,6 +44,30 @@ final class AssistantSwitcherUITests: XCTestCase {
         shot(app, "switcher-manage")
     }
 
+    @MainActor func testPairedComputerNameAppearsInTheSwitcherAndSettings() {
+        let app = openList(["-ui.scheme", env["PERSONA_SHOTS_APPEARANCE"] ?? "light"])
+        let home = element(app, "assistant-switcher-row-assistant")
+        let displayName = "服务器" // i18n-ignore: display name supplied by the mock hub
+        let friendlyLabel = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", displayName), object: home)
+        let switcherShowsName = XCTWaiter.wait(for: [friendlyLabel], timeout: 8) == .completed
+        shot(app, "assistant-identity-switcher")
+
+        element(app, "assistant-switcher-manage").tap()
+        let settingsRow = element(app, "managers.row.assistant")
+        XCTAssertTrue(settingsRow.waitForExistence(timeout: 10))
+        let label = NSPredicate(format: "label CONTAINS %@", "\(displayName) · Linux")
+        let location = app.staticTexts.matching(label).firstMatch
+        let settingsShowsName = location.exists || label.evaluate(with: settingsRow)
+        shot(app, "assistant-identity-settings")
+
+        settingsRow.tap()
+        let detailShowsName = location.waitForExistence(timeout: 8)
+        shot(app, "assistant-identity-detail")
+        XCTAssertTrue(switcherShowsName, "The default assistant row should say its paired computer's name.")
+        XCTAssertTrue(settingsShowsName, "The assistant's Settings row should say its paired computer's name.")
+        XCTAssertTrue(detailShowsName, "Runs On should say the paired computer's name.")
+    }
+
     @MainActor func testARowStillInstallingShowsItsCode() throws {
         let app = openList()
         element(app, "assistant-switcher-row-m-c1e9f0").tap()
@@ -134,11 +158,11 @@ final class AssistantSwitcherUITests: XCTestCase {
     // MARK: -
 
     /// The app on the Persona page, its sidebar out, on the default assistant (or on `manager`, the sidebar in).
-    @MainActor private func launch(_ extra: [String] = [], manager: String = "assistant") -> XCUIApplication {
+    @MainActor private func launch(_ extra: [String] = [], manager: String = "assistant", openSidebar: Bool = true) -> XCUIApplication {
         let app = XCUIApplication()
         let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
         app.launchArguments = ["-pairURL", pair, "-tab", "assistant", "-app.tab", "assistant",
-                               "-openAssistantSidebar", manager == "assistant" ? "YES" : "NO", "-openAssistantManager", manager] + extra
+                               "-openAssistantSidebar", openSidebar && manager == "assistant" ? "YES" : "NO", "-openAssistantManager", manager] + extra
         app.launchPinned()
         // A fresh install asks for notifications first, and the app waits inactive (no roster) until it is answered.
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
@@ -155,8 +179,13 @@ final class AssistantSwitcherUITests: XCTestCase {
 
     /// The Persona page's sidebar out, on the default assistant, with the switcher's list open.
     @MainActor private func openList(_ extra: [String] = []) -> XCUIApplication {
-        let app = launch(extra)
+        let app = launch(extra, openSidebar: false)
         let header = switcherHeader(app)
+        if !header.exists {
+            let history = app.buttons["assistant-sidebar-button"].firstMatch
+            XCTAssertTrue(history.waitForExistence(timeout: 10), "The sidebar control did not appear.")
+            history.tap()
+        }
         XCTAssertTrue(header.waitForExistence(timeout: 20), "no switcher in the sidebar's header:\n\(app.debugDescription)")
         header.tap()
         XCTAssertTrue(element(app, "assistant-switcher-new").waitForExistence(timeout: 10), "the list did not open:\n\(app.debugDescription)")

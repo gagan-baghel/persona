@@ -17,20 +17,41 @@ import sys
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 WORKFLOW_FILE = "ci.yml"
-REQUIRED_JOB_NAMES = (
+# Every job a release candidate's CI run must have passed, by its exact name (#28097). A run that lacks one is not green,
+# whatever else passed: the routine dispatch runs the server's compile checks only ("Server build (no tests)",
+# "Server core-other (no tests)") and none of these server test shards, so only a run dispatched with server_tests counts
+# (ci-server-tests.yml dispatches one a day). Keep this in step with the workflows: a job renamed there leaves no run
+# green until it is renamed here too, so the schedule then finds no commit rather than a wrong one. The iOS 18.6 and
+# Vision Pro lanes are not here: a full run skips them.
+REQUIRED_JOBS = (
     "Manual path selection",
     "Manual repository guards",
     "CI required",
-)
-REQUIRED_PLATFORMS = (
-    "server",
-    "web",
-    "android",
-    "iOS and Watch",
-    "core",
-    "runtimes",
-    "desktop",
-    "scripts",
+    "server / Server node",
+    "server / Server managers",
+    "server / Server other",
+    "server / Server build",
+    "server / Server core-node",
+    "server / Server core-managers",
+    "server / Server core-other",
+    "web / Web lint, tests and build (1/2)",
+    "web / Web lint, tests and build (2/2)",
+    "android / Android lint-build-test-0",
+    "android / Android test-1",
+    "android / Android exact-source result",
+    "iOS and Watch / iOS, Watch and HTML tests (Xcode 26.0)",
+    "iOS and Watch / Unsigned iOS and Watch build (Xcode 26.0)",
+    "iOS and Watch / Core-only iOS build (Xcode 26.0)",
+    "core / Shared Rust core",
+    "runtimes / Runtime integrations and TypeScript SDK",
+    "desktop / Linux tests",
+    "desktop / macOS universal package",
+    "desktop / Windows package and smoke test",
+    "desktop / Update from a local feed (Linux)",
+    "desktop / Update from a local feed (macOS)",
+    "desktop / Update from a local feed (Windows)",
+    "scripts / Scripts and guards shard 0",
+    "scripts / Scripts and guards shard 1",
 )
 ALLOWED_CONCLUSIONS = frozenset(("success", "skipped", "neutral"))
 
@@ -97,22 +118,8 @@ def is_full_green_run(run, jobs):
             return False
         by_name.setdefault(name, []).append(conclusion)
 
-    for required in REQUIRED_JOB_NAMES:
-        conclusions = by_name.get(required)
-        if not conclusions or not any(item == "success" for item in conclusions):
-            return False
-
-    for platform in REQUIRED_PLATFORMS:
-        # When a reusable workflow lane is unselected (full=false), GitHub emits either no subjobs
-        # or a skipped top-level stub named for that platform. Require at least one passing subjob
-        # under `<platform> / ` and no skipped top-level stub.
-        if "skipped" in by_name.get(platform, ()):
-            return False
-        prefix = platform + " / "
-        if not any(
-            name.startswith(prefix) and "success" in conclusions
-            for name, conclusions in by_name.items()
-        ):
+    for required in REQUIRED_JOBS:
+        if "success" not in by_name.get(required, ()):
             return False
 
     return True

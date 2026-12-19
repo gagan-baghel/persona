@@ -54,7 +54,7 @@ final class LarkNativeEncryptionFlowTests: XCTestCase {
         if let value = field.value as? String, !value.hasPrefix("回复 ") { field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: value.count)) }
         XCTAssertTrue((field.value as? String ?? "").isEmpty || field.value as? String == field.placeholderValue)
         field.typeText("Keep this private draft")
-        for (kind, text) in [("hub", "升级 Hub 后"), ("gateway", "升级飞书网关后"), ("authorization", "尚未开启手机加密")] {
+        for (kind, text) in [("hub", "升级 Persona 服务器后"), ("gateway", "升级飞书网关后"), ("authorization", "尚未开启手机加密")] {
             try await resetMock(unavailable: kind)
             app.buttons["lark.encryption.mode"].tapCenter()
             app.buttons["lark.encryption.encrypted"].tapCenter()

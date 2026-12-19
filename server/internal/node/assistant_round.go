@@ -10,6 +10,8 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -165,8 +167,9 @@ func (n *Node) superviseRound(ctx context.Context, r *roundResult, id string, p 
 	}
 	version := ""
 	if p != nil && p.alive() {
+		subagentBusy := p.agent == "claude" && n.hasRunningSubagent(id)
 		p.mu.Lock()
-		busy := p.workingLocked()
+		busy := p.workingLocked() || subagentBusy
 		other := p.agent != "claude"
 		version = p.claudeVersion
 		p.mu.Unlock()
@@ -209,7 +212,40 @@ func (n *Node) superviseRound(ctx context.Context, r *roundResult, id string, p 
 // init (readAssistant). A round goes in as before then (superviseRound), and so does a message that needs every tool
 // (assistantSend).
 func (p *assistantProc) workingLocked() bool {
-	return p.busy || len(p.tasks) > 0 || p.compacting || p.manual || slices.ContainsFunc(p.written, p.holdsLocked)
+	if p.busy || len(p.tasks) > 0 || p.compacting || p.manual || slices.ContainsFunc(p.written, p.holdsLocked) {
+		return true
+	}
+	if p.cx != nil {
+		p.cx.mu.Lock()
+		cxBusy := p.cx.turnID != "" || len(p.cx.asks) > 0
+		p.cx.mu.Unlock()
+		return cxBusy
+	}
+	return false
+}
+
+// workWord says, for a log line, what keeps p working (workingLocked): its turn, its background tasks, a compaction or
+// a message Claude Code holds.
+func (p *assistantProc) workWord() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var parts []string
+	if p.busy {
+		parts = append(parts, "a turn")
+	}
+	if len(p.tasks) > 0 {
+		parts = append(parts, strconv.Itoa(len(p.tasks))+" background task(s)")
+	}
+	if p.compacting || p.manual {
+		parts = append(parts, "a compaction")
+	}
+	if slices.ContainsFunc(p.written, p.holdsLocked) {
+		parts = append(parts, "a held message")
+	}
+	if len(parts) == 0 {
+		return "nothing now"
+	}
+	return strings.Join(parts, ", ")
 }
 
 // holdsLocked: Claude Code may hold message w, written to p (p.mu held): it said it queued it, or says what became of
@@ -222,8 +258,9 @@ func (p *assistantProc) holdsLocked(w assistantInput) bool {
 // assistantSettle is how long a process that is not working (workingLocked) prints nothing before the node takes it for
 // settled. Claude Code starts a turn of its own for a background task's notification right after a turn's result or
 // its task list emptying (measured on 2.1.322: its init 7 ms after the result, 26 ms after the list emptied), and
-// nothing shows that turn before its init: stopping the process in between would cut it off.
-const assistantSettle = time.Second
+// nothing shows that turn before its init: stopping the process in between would cut it off. A variable only so that a
+// test whose steps follow each other within microseconds can wait out a shorter one (shortSettle).
+var assistantSettle = time.Second
 
 // settledLocked: p is not working and printed nothing for assistantSettle (p.mu held). A round's process reports itself
 // working until then (assistantSessions), so the manager keeps supervision messages for it in its relay queue
@@ -232,7 +269,7 @@ func (p *assistantProc) settledLocked() bool {
 	return !p.workingLocked() && p.quiet() >= assistantSettle
 }
 
-// printed notes that p printed a line now (readAssistant).
+// printed restarts p's quiet interval when it prints a line or the node sends a turn.
 func (p *assistantProc) printed() {
 	p.lastOut.Store(int64(time.Since(p.born)))
 }
@@ -243,10 +280,9 @@ func (p *assistantProc) lineRead() {
 	p.reading.Add(-1)
 }
 
-// quiet is how long ago p printed its last line (printed) and the reader was done with it (lineRead), or was born
-// when it printed none; none while the reader is on a line, as a line behind it (a turn's init) is not read yet. Both
-// are offsets from born on the monotonic clock: a step of the wall clock (an NTP correction, a suspended machine's
-// clock catching up) neither takes a process for settled while it prints nor keeps one unsettled.
+// quiet is the time since the latest send or output (including time spent reading the line), or since birth if neither
+// has happened. It is zero while the reader is on a line, as a line behind it (a turn's init) is not read yet. The
+// offset from born uses the monotonic clock so a wall-clock change cannot make a process look settled or unsettled.
 func (p *assistantProc) quiet() time.Duration {
 	if p.reading.Load() > 0 {
 		return 0
@@ -255,26 +291,34 @@ func (p *assistantProc) quiet() time.Duration {
 }
 
 // stopSettled stops p, the conversation's process, once it settled, waiting up to assistantSettle for it; the caller
-// holds the conversation's assistantLife lock, so no send starts a turn meanwhile. The last look and the stop are taken
-// under p.mu, which the reader takes to mark a turn Claude Code starts on its own (readAssistant). True when p is
-// stopped or had exited; false, with p left running, when it works by then, printed all along, is no longer the
-// conversation's process, or ctx ended.
+// holds the conversation's assistantLife lock, so no send starts a turn meanwhile. The last look and removal from
+// the process directory are taken under n.mu and p.mu, which the reader takes to mark a turn Claude Code starts on its own
+// (readAssistant), and both locks are released before p.stop() runs. True when p is stopped or had exited; false,
+// with p left running, when it works by then, printed all along, is no longer the conversation's process, or ctx ended.
 func (n *Node) stopSettled(ctx context.Context, p *assistantProc) bool {
 	deadline := time.Now().Add(assistantSettle)
 	for {
+		subagentActive := p.agent == "claude" && p.alive() && n.hasRunningSubagent(p.id)
 		n.mu.Lock()
+		hookActive := n.hookFlights.active(p.id)
+		recovering := n.recoveryReg().Lookup(p.id) != nil
 		p.mu.Lock()
-		alive, current := p.alive(), n.procs[p.id] == p
-		working, wait := alive && p.workingLocked(), assistantSettle-p.quiet()
+		alive, current := p.alive(), n.processes.Session(p.id) == p
+		working := alive && (p.workingLocked() || subagentActive || len(p.controls) > 0 || recovering || hookActive)
+		wait := assistantSettle - p.quiet()
 		stop := !alive || current && !working && wait <= 0
 		if stop && current {
-			delete(n.procs, p.id)
+			n.takeAssistantLocked(p.id)
+			if p.cx != nil {
+				p.invalidateUpdateTasksLocked()
+			}
 		}
+		p.mu.Unlock()
+		n.retireAuthority(stop && current, p, false) // p released: n->k, not p->k (#33387)
 		n.mu.Unlock()
 		if stop && alive {
 			p.stop()
 		}
-		p.mu.Unlock()
 		if wait = min(wait, time.Until(deadline)); stop || !current || working || wait <= 0 {
 			return stop
 		}
@@ -303,15 +347,16 @@ func (n *Node) settleSoon(p *assistantProc) {
 // conversation's next message starts a process with every tool (assistantSend). Under the conversation's assistantLife
 // lock, as a send replaces a process; stopSettled looks again.
 func (n *Node) roundSettled(p *assistantProc) {
+	subagentActive := p.agent == "claude" && p.alive() && n.hasRunningSubagent(p.id)
 	p.mu.Lock()
 	if !p.alive() {
 		p.settleArmed = false
 		p.mu.Unlock()
 		return
 	}
-	if !p.settledLocked() {
+	if !p.settledLocked() || subagentActive {
 		wait := assistantSettle // working: what ends it may print nothing (a recovery giving up, a compaction timing out)
-		if !p.workingLocked() {
+		if !p.workingLocked() && !subagentActive {
 			wait -= p.quiet()
 		}
 		p.mu.Unlock()
@@ -322,17 +367,21 @@ func (n *Node) roundSettled(p *assistantProc) {
 	retire := p.retire
 	p.mu.Unlock()
 	if retire {
-		unlock := n.assistantLife.lock(p.id)
+		unlock := n.assistantExec().Life().Take(p.id)
 		// A send may have replaced p while this waited for the lock: stopSettled says true for p having exited then
 		// too, and the background tasks remembered for the conversation are its new process's (recoverAssistantTasks
 		// tells it of them after a node restart). Every process of the conversation starts under this lock, so p is
 		// still its process when stopSettled looks.
 		n.mu.Lock()
-		current := n.procs[p.id] == p
+		current := n.processes.Session(p.id) == p
 		n.mu.Unlock()
 		if current && n.stopSettled(context.Background(), p) {
 			n.rememberTasks(p.id, nil) // settled: no background task
-			n.logf("assistant %s: the supervision round's process that took a message needing every tool settled: let go, the next message starts with every tool", short(p.id))
+			if p.round {
+				n.logf("assistant %s: the supervision round's process that took a message needing every tool settled: let go, the next message starts with every tool", short(p.id))
+			} else {
+				n.logf("assistant %s: the process with a revised supervision policy settled: let go, the next message starts with the updated policy", short(p.id))
+			}
 		}
 		unlock()
 	}
@@ -388,7 +437,7 @@ func (n *Node) awaitRoundTurn(ctx context.Context, p *assistantProc) {
 	defer tick.Stop()
 	for {
 		n.mu.Lock()
-		current, recovering := n.procs[p.id] == p, n.recoveries[p.id] != nil
+		current, recovering := n.processes.Session(p.id) == p, n.recoveryReg().Lookup(p.id) != nil
 		n.mu.Unlock()
 		if recovering {
 			n.cancelAssistantRecovery(p.id)
@@ -439,7 +488,7 @@ func (n *Node) awaitRoundTurn(ctx context.Context, p *assistantProc) {
 // a plain resume with every tool. True when it did; false leaves the Stop to go on as ever.
 func (n *Node) stopAwaited(id string) bool {
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	if p == nil {
 		return false
@@ -450,6 +499,7 @@ func (n *Node) stopAwaited(id string) bool {
 		return false
 	}
 	p.awaitStopped = true
+	p.forgetTaskInventoryLocked()
 	p.stop()
 	return true
 }
@@ -582,7 +632,7 @@ func (n *Node) noteRoundFork(forkID, baseID string) {
 	}
 	already := n.roundForks[forkID] == baseID
 	n.roundForks[forkID] = baseID
-	p := n.procs[baseID]
+	p := n.processes.Session(baseID)
 	n.mu.Unlock()
 	if n.state != nil {
 		cur, hasCur := n.state.get(forkID)
@@ -604,6 +654,8 @@ func (n *Node) noteRoundFork(forkID, baseID string) {
 				OriginKnown:             st.OriginKnown,
 				ConfigDir:               st.ConfigDir,
 				SupervisionInstructions: st.SupervisionInstructions,
+				SupervisionRole:         st.SupervisionRole,
+				StyleInstructions:       st.StyleInstructions,
 				FollowsSetting:          st.FollowsSetting,
 				AppMode:                 st.AppMode,
 				AppModeExplicit:         st.AppModeExplicit,

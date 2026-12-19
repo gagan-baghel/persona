@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -17,6 +18,10 @@ import (
 // Validate checks everything a manifest can be checked for on its own (docs/plans/plan-extensions.md "Key decisions"). What depends on
 // the hub (the platform's command, engines, ids other plugins use) is the registry's.
 func (m *Manifest) Validate() error {
+	return m.validate(admitPackage)
+}
+
+func (m *Manifest) validate(installed bool) error {
 	var errs []error
 	bad := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 	if m.ManifestVersion != ManifestVersion {
@@ -38,6 +43,22 @@ func (m *Manifest) Validate() error {
 	}
 	if err := checkTags(m.Tags); err != nil {
 		bad("tags: %v", err)
+	}
+	for _, category := range m.Categories {
+		if slug := category.String(); !categorySlugPattern.MatchString(slug) {
+			errs = append(errs, i18n.Err("extension-catalog.invalid_slug", i18n.Args{"slug": slug}))
+		}
+	}
+	if err := m.Clients.check(wire.Platforms); err != nil {
+		bad("clients: %v", err)
+	}
+	for index, declaration := range m.ConversationScopes {
+		if _, err := m.conversationScope(declaration); err != nil {
+			bad("conversation_scopes[%d]: %v", index, err)
+		}
+		if slices.ContainsFunc(m.ConversationScopes[:index], func(earlier wire.ConversationScope) bool { return earlier.ID == declaration.ID }) {
+			bad("conversation_scopes: %q twice", declaration.ID)
+		}
 	}
 	if m.Engines.Persona != "" {
 		if _, err := ParseRange(m.Engines.Persona); err != nil {
@@ -75,6 +96,8 @@ func (m *Manifest) Validate() error {
 	}
 	errs = append(errs, m.validateModel()...)
 	errs = append(errs, m.validateTools()...)
+	errs = append(errs, m.checkMCPTools()...)
+	errs = append(errs, m.checkPromptSections()...)
 	if u := m.Upgrade; u != nil {
 		if u.Backup != "" && u.Backup != BackupAuto && u.Backup != BackupRequired {
 			bad("upgrade.backup %q: auto or required", u.Backup)
@@ -96,6 +119,15 @@ func (m *Manifest) Validate() error {
 		if len(items) == 0 {
 			bad("contributes.%s: empty", name)
 		}
+		// The schema caps the schedules array at ScheduleItemsMost; the per-item validator checks each job but not
+		// the list length, so enforce the same admission limit here (a nine-job manifest must not parse/preview).
+		if name == "schedules" && len(items) > ScheduleItemsMost {
+			bad("contributes.%s: at most %d jobs", name, ScheduleItemsMost)
+		}
+		// The notification_categories array is capped at NotificationCategoriesMost by the schema for the same reason.
+		if name == "notification_categories" && len(items) > NotificationCategoriesMost {
+			bad("contributes.%s: at most %d categories", name, NotificationCategoriesMost)
+		}
 		seen := map[string]bool{}
 		for _, raw := range items {
 			id, err := p.Item(raw)
@@ -108,7 +140,7 @@ func (m *Manifest) Validate() error {
 			}
 			seen[id] = true
 		}
-		if p.NeedsRPC && !m.Runtime.SpeaksRPC() {
+		if p.NeedsRPC && !m.Runtime.SpeaksRPC() && (name != "ui" || !m.hasOnlyStaticUI()) {
 			bad("contributes.%s needs a runtime that speaks the protocol", name)
 		}
 		if p.NeedsHTTP && (m.Runtime == nil || !m.Runtime.HTTP) {
@@ -157,6 +189,18 @@ func (m *Manifest) Validate() error {
 		if name == "routine_facts" && !m.Permissions.RoutineFacts {
 			bad("contributes.routine_facts needs permissions.routine_facts")
 		}
+		if name == "meeting_audio" && !m.Permissions.MeetingAudio {
+			bad("contributes.meeting_audio needs permissions.meeting_audio")
+		}
+		// A category only labels alerts the notify scope already allows; a package that declares categories must hold
+		// that scope. The legacy full-hub token counts only when hub_api is combined with no named scopes
+		// (Permissions.FullHub): with named hub scopes the issued token is scoped to those alone, whatever hub_api says.
+		// An explicit hub: ["notify"] is accepted even alongside hub_api. Categories themselves are shown, not agreed
+		// to (perm.go).
+		if name == "notification_categories" && !m.Permissions.FullHub() &&
+			!slices.Contains(m.Permissions.Hub, ScopeNotify) {
+			bad("contributes.notification_categories needs the notify scope (permissions.hub: [notify])")
+		}
 		if name == "error_reports" && !m.Permissions.ErrorReports {
 			bad("contributes.error_reports needs permissions.error_reports (the user agrees that it gets the error and crash reports)")
 		}
@@ -199,7 +243,13 @@ func (m *Manifest) Validate() error {
 		}
 		if name == "ui" {
 			uis := m.UIs()
+			if err := m.checkUIClients(uis); err != nil {
+				bad("contributes.ui: %v", err)
+			}
 			for i, u := range uis {
+				if !installed && !u.WebBundle.withinBudget() {
+					errs = append(errs, webPackageError("page_limit", u.WebBundleDir()))
+				}
 				if u.Placement == "launcher_section" && !m.Permissions.LauncherKeys {
 					bad("contributes.ui: %s sits on launchers' pages and reaches their gateways: permissions.launcher_keys", u.ID)
 				}
@@ -260,6 +310,9 @@ func (m *Manifest) Validate() error {
 	var entryLists []Field
 	if schema, err := ParseSchema(m.Configuration); err == nil {
 		entryLists = schema.EntryListFields()
+		if err := m.checkSpeechProvider(schema); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if len(m.Secrets)+len(entryLists) > SecretsMost {
 		bad("secrets: more than %d fixed and entry-list declarations", SecretsMost)
@@ -415,6 +468,11 @@ func (r *NodeRuntime) validate(m *Manifest) []error {
 			bad("node.permissions.network: %q is not a host name (lowercase, no scheme, port or path; *. allowed first)", h)
 		}
 	}
+	// agent_runtimes hands the program a relay to the machine's runtime socket, so it must be a real packaged program
+	// with a per-platform command the node can start; a built-in or commandless node cannot own that relay.
+	if r.Permissions.AgentRuntimes && (r.Builtin() || len(r.Command.ByPlatform) == 0) {
+		bad("node.permissions.agent_runtimes: requires a legal node.command with one program per platform (not builtin)")
+	}
 	f := m.NodeMachines()
 	switch {
 	case r.Machines == "":
@@ -448,6 +506,11 @@ func checkCommandPath(p string) error {
 // the old way, configuration properties that look like secrets.
 func (m *Manifest) Lint() []string {
 	var out []string
+	for _, item := range m.WebBundleItems() {
+		if !item.WebBundle.withinBudget() {
+			out = append(out, webPackageError("page_limit", item.WebBundleDir()).Error())
+		}
+	}
 	for _, name := range sortedKeys(m.Contributes) {
 		if _, ok := ItemOf(name); !ok {
 			out = append(out, i18n.T(i18n.En, "extension-status.unknown_point", i18n.Args{"name": name}))
@@ -469,7 +532,7 @@ func (m *Manifest) Lint() []string {
 			if looksSecret(f.Name) {
 				out = append(out, i18n.T(i18n.En, "extension-status.plaintext_secret", i18n.Args{"name": f.Name}))
 			}
-			if f.EntryList() {
+			if f.EntryList() || f.ObjectList() {
 				for _, sub := range f.Items.Fields {
 					if looksSecret(sub.Name) {
 						out = append(out, i18n.T(i18n.En, "extension-status.plaintext_secret", i18n.Args{"name": f.Name + "[]." + sub.Name}))

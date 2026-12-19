@@ -1,6 +1,12 @@
 {
   "ready_title": "Meeting minutes are ready",
   "ready_body": "{name} · decisions: {decisions} · suggested to-dos: {actions}",
+  "failed_title": "Couldn’t write meeting minutes",
+  "failed_body": "{name} · {reason}. Open the recording to regenerate them.",
+  "failed_reason_truncated": "Reply exceeded the length limit",
+  "failed_reason_timeout": "Model took too long repeatedly",
+  "failed_reason_refused": "Model declined the request",
+  "failed_reason_unusable": "Model reply could not be used",
   "no_recording": "There is no such recording.",
   "incomplete": "The transcript isn’t complete yet. Minutes are made once it is.",
   "todo_forbidden": "This device can’t create to-dos.",

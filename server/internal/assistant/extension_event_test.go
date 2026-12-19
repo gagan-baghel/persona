@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -34,19 +36,6 @@ func eventService(t *testing.T) (*Service, *fakeHub) {
 
 func mainStatus(f *fakeHub, status string) {
 	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: status})
-}
-
-// event asks the assistant for extension id's event the way the manager does, params being the extension's own.
-func event(s *Service, id, params string) (assistantwire.AssistantEventResult, error) {
-	req, _ := json.Marshal(assistantwire.ExtensionEvent{Extension: id, Name: "Example Monitor", Params: assistantwire.UncheckedEventParams(params)})
-	out, ok, err := s.extensionEventRequest(context.Background(), assistantwire.MethodExtensionEvent, req)
-	if !ok {
-		panic("assistant.extension_event not answered")
-	}
-	if err != nil {
-		return assistantwire.AssistantEventResult{}, err
-	}
-	return out.(assistantwire.AssistantEventResult), nil
 }
 
 func queueOf(s *Service, to string) []relayMsg {
@@ -249,7 +238,7 @@ func TestExtensionEventRefusesBadParams(t *testing.T) {
 		}
 	}
 	for name, params := range map[string]string{
-		"longest key":   `{"key":"` + long(128) + `","title":"` + long(200) + `","body":"` + long(4000) + `","action_hint":"` + long(500) + `","state":"` + long(64) + `"}`,
+		"longest key":   `{"key":"` + long(128) + `","severity":"critical","title":"` + long(200) + `","body":"` + long(4000) + `","action_hint":"` + long(500) + `","state":"` + long(64) + `"}`,
 		"replace false": `{"key":"k","title":"t","replace":false}`,
 	} {
 		if _, err := event(s, "example-monitor", params); err != nil {
@@ -867,7 +856,8 @@ func TestExtensionEventRefusedForGoodDoesNotClogTheQueue(t *testing.T) {
 }
 
 // Queued extension events still wait out the active owner turn (ownerTurns), then deliver without being held for the
-// post-turn ownerPresentFor window (#18288), while rate-limit Due and ordinary relays remain unchanged.
+// post-turn ownerPresentFor window (#18288). Since #27788 no relay source waits for owner silence after the turn:
+// ordinary and supervision relays go in at the same boundary, and rate-limit Due still applies.
 func TestExtensionEventHoldLockedWaitsForOwnerTurnNotPresenceWindow(t *testing.T) {
 	presenceTimes(t, 2*time.Minute, 5*time.Minute)
 	b := &relayBook{st: relayState{Queue: map[string][]relayMsg{}}}
@@ -879,40 +869,43 @@ func TestExtensionEventHoldLockedWaitsForOwnerTurnNotPresenceWindow(t *testing.T
 	supMsg := relayMsg{Tool: superviseTool, At: now}
 
 	// While ownerTurns is armed (before working is seen), extension events wait for the turn gate.
-	if got, want := b.holdLocked("conv1", extMsg, now), ownerTurnStartWait-30*time.Second; got != want {
+	if got, want := b.holdLocked("conv1", extMsg, now, false), ownerTurnStartWait-30*time.Second; got != want {
 		t.Fatalf("armed ownerTurns: holdLocked=%s, want %s", got, want)
 	}
 	// Once the owner turn is seen working, extension events wait for the round to finish.
 	b.ownerRoundsSeenLocked([]proto.Session{{SessionID: "conv1", Status: proto.StatusWorking}}, now)
-	if got, want := b.holdLocked("conv1", extMsg, now), ownerTurnMax-30*time.Second; got != want {
+	if got, want := b.holdLocked("conv1", extMsg, now, false), ownerTurnMax-30*time.Second; got != want {
 		t.Fatalf("working ownerTurns: holdLocked=%s, want %s", got, want)
 	}
-	// When the round ends, ownerPresentFor still holds ordinary and supervision relays, but not extension events.
+	// While the round runs, ordinary and supervision relays wait for it too.
+	for _, msg := range []relayMsg{ordMsg, supMsg} {
+		if got, want := b.holdLocked("conv1", msg, now, false), ownerTurnMax-30*time.Second; got != want {
+			t.Fatalf("working ownerTurns: %s held %s, want %s", msg.Tool, got, want)
+		}
+	}
+	// When the round ends, nothing waits out ownerPresentFor, though the owner spoke 30 seconds ago.
 	b.ownerRoundsSeenLocked([]proto.Session{{SessionID: "conv1", Status: proto.StatusDone}}, now)
-	if got := b.holdLocked("conv1", extMsg, now); got != 0 {
-		t.Fatalf("post-turn extension event held %s, want 0", got)
-	}
-	if got, want := b.holdLocked("conv1", ordMsg, now), 90*time.Second; got != want {
-		t.Fatalf("post-turn ordinary relay held %s, want %s", got, want)
-	}
-	if got, want := b.holdLocked("conv1", supMsg, now), 90*time.Second; got != want {
-		t.Fatalf("post-turn supervision relay held %s, want %s", got, want)
+	for _, msg := range []relayMsg{extMsg, ordMsg, supMsg} {
+		if got := b.holdLocked("conv1", msg, now, false); got != 0 {
+			t.Fatalf("post-turn %s held %s, want 0", msg.Tool, got)
+		}
 	}
 	// Rate-limit Due still applies to extension events.
 	dueMsg := extMsg
 	dueMsg.Due = now.Add(20 * time.Second)
-	if got, want := b.holdLocked("conv1", dueMsg, now), 20*time.Second; got != want {
+	if got, want := b.holdLocked("conv1", dueMsg, now, false), 20*time.Second; got != want {
 		t.Fatalf("rate-limited extension event held %s, want %s", got, want)
 	}
-	// pickLocked skips ordinary relays held by ownerPresentFor and picks the queued extension event immediately.
-	b.st.Queue["conv1"] = []relayMsg{ordMsg, extMsg}
-	if i, wait := b.pickLocked("conv1", false, now); i != 1 || wait != 0 {
+	// pickLocked skips a rate-limited extension event and picks the ordinary relay behind it at once.
+	b.st.Queue["conv1"] = []relayMsg{dueMsg, ordMsg}
+	if i, wait := b.pickLocked("conv1", false, now, false); i != 1 || wait != 0 {
 		t.Fatalf("pickLocked=%d wait=%s, want index 1 wait 0", i, wait)
 	}
 }
 
 // End to end: an extension event arriving during an active owner turn queues without interrupting the turn, then
-// delivers immediately once the turn ends even while ownerPresentFor is still active; ordinary relays stay held.
+// delivers once the turn ends even while ownerPresentFor is still active. Since #27788 the ordinary relay queued ahead
+// of it is not held by ownerPresentFor either: both go in, in the order they queued.
 func TestExtensionEventDeliversWhenOwnerTurnEndsInsidePresenceWindow(t *testing.T) {
 	presenceTimes(t, time.Hour, time.Hour)
 	ownerTurnTimes(t, time.Hour, time.Hour)
@@ -920,8 +913,6 @@ func TestExtensionEventDeliversWhenOwnerTurnEndsInsidePresenceWindow(t *testing.
 	stopHolds(t, s)
 	t.Cleanup(func() { stopRelayTimer(s, "conv1") })
 	ctx := context.Background()
-
-	// Owner sends a message and the main conversation enters StatusWorking.
 	s.UserSpoke(ctx, SessionRef{MachineID: "server", SessionID: "conv1"})
 	working := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusWorking}
 	f.setSessions("server", working)
@@ -931,7 +922,6 @@ func TestExtensionEventDeliversWhenOwnerTurnEndsInsidePresenceWindow(t *testing.
 		defer s.relays.mu.Unlock()
 		return s.relays.ownerTurns["conv1"].working
 	})
-
 	// Queue an ordinary relay ahead of the extension event while the turn is running.
 	s.relayOrQueue(ctx, "conv1", relayMsg{From: "conv2", FromTitle: "Side", Tool: "conversation_send", Text: "ordinary waiting", At: time.Now().UTC()})
 	res, err := event(s, "example-monitor", `{"key":"task-1","title":"Interactive state resumed","state":"resumed"}`)
@@ -941,30 +931,34 @@ func TestExtensionEventDeliversWhenOwnerTurnEndsInsidePresenceWindow(t *testing.
 	if f.sent() != 0 {
 		t.Fatalf("delivered while owner turn still working: %d sends", f.sent())
 	}
-
-	// Another working update must not release either queued message.
 	s.setSessions("server", []proto.Session{working})
 	if f.sent() != 0 || len(queueOf(s, "conv1")) != 2 {
 		t.Fatalf("unexpected delivery during working turn: sent=%d queue=%d", f.sent(), len(queueOf(s, "conv1")))
 	}
-
-	// Owner turn finishes while ownerPresentFor (1h) is still active: extension event delivers immediately,
-	// while the ordinary relay remains queued behind ownerPresentFor.
+	// Owner turn finishes while ownerPresentFor (1h) is still active: neither queued message waits it out.
 	done := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusDone}
 	f.setSessions("server", done)
 	s.setSessions("server", []proto.Session{done})
-
-	waitFor(t, "queued extension event delivered after owner turn ends", func() bool {
-		return f.sent() == 1 && !drainingNow(s, "conv1")
+	waitFor(t, "the first queued message delivered after owner turn ends", func() bool {
+		return f.sent() == 1 && len(queueOf(s, "conv1")) == 1 && !drainingNow(s, "conv1")
 	})
+	// A late settle callback and a repeated idle list must not start a second turn.
+	s.assistantTurnSettled(ctx, "server", "conv1")
+	s.drainRelays("server", []proto.Session{done})
+	if drainingNow(s, "conv1") || f.sent() != 1 || len(queueOf(s, "conv1")) != 1 {
+		t.Fatal("reused the owner turn's idle boundary")
+	}
+	// The first message's own turn releases the second.
+	s.setSessions("server", []proto.Session{working})
+	s.setSessions("server", []proto.Session{done})
+	waitFor(t, "the second queued message delivered after the next turn", func() bool {
+		return f.sent() == 2 && len(queueOf(s, "conv1")) == 0 && !drainingNow(s, "conv1")
+	})
+	texts := f.sentTexts("conv1")
+	if len(texts) != 2 || !strings.Contains(texts[0], "ordinary waiting") || !strings.Contains(texts[1], "Interactive state resumed") {
+		t.Fatalf("delivered %q, want the ordinary relay and then the extension event", texts)
+	}
 	assertSentSource(t, f, &proto.MessageSource{Kind: proto.SourceExtension, Title: "Example Monitor"})
-	if text, _ := f.lastSend(t)["text"].(string); !strings.Contains(text, "Interactive state resumed") {
-		t.Fatalf("unexpected delivered text: %s", text)
-	}
-	q := queueOf(s, "conv1")
-	if len(q) != 1 || q[0].Tool != "conversation_send" {
-		t.Fatalf("ordinary relay should remain held by ownerPresentFor, got queue=%+v", q)
-	}
 }
 
 func TestExtensionEventTargetsSpecificConversationID(t *testing.T) {

@@ -47,7 +47,9 @@ import datetime
 import hashlib
 import ipaddress
 import itertools
+import json
 import os
+from pathlib import PurePath
 import plistlib
 import re
 import struct
@@ -121,6 +123,16 @@ GO_ADJACENT_MAIL_FIELD = re.compile(r'(?<![A-Za-z0-9._%+-])title_mail@gmail[.]co
 # The repository identity adapter's generic SSH remote, not a person's email. Match only this exact public constant,
 # not the GitLab domain, another account or surrounding text.
 GITLAB_SSH_IDENTITY = re.compile(r'(?<![A-Za-z0-9._%+-])git@gitlab[.]com(?![A-Za-z0-9._%+-])')
+# google/cel-go's parser macro documentation (parser/macro.go MultilineDescription) embeds four fixed tutorial
+# addresses (the acme/milne example map, the cel.dev filter pair and the buf.io address) in Go rodata. They are
+# upstream examples, not accounts; classify only the exact set and only when github.com/google/cel-go is a linked
+# dependency. The [.] spelling keeps this source file itself clean for privacy_check's email pattern.
+CEL_GO_MODULE = "github.com/google/cel-go"
+CEL_GO_EXAMPLE_EMAILS = re.compile(
+    r"(?<![A-Za-z0-9._%+-])(?:"
+    r"wiley@acme[.]co|aa@milne[.]co|tristan@cel[.]dev|alice@buf[.]io"
+    r")(?![A-Za-z0-9._%+-])"
+)
 RFC1918_NETWORKS = tuple(ipaddress.ip_network((address, prefix)) for address, prefix in (
     (0x0A000000, 8), (0xAC100000, 12), (0xC0A80000, 16),
 ))
@@ -196,6 +208,8 @@ def generic_text(text, dependencies, original_text=None):
     text = pc.EMAIL.sub(lambda m: "" if binary_noise_email(m.group(1)) else m.group(0), text)
     text = GO_ADJACENT_MAIL_FIELD.sub("", text)
     text = GITLAB_SSH_IDENTITY.sub("", text)
+    if CEL_GO_MODULE in dependencies:
+        text = CEL_GO_EXAMPLE_EMAILS.sub("", text)
     if "golang.org/x/crypto" in dependencies:
         text = GO_SSH_IDENTIFIERS.sub("", text)
     if "github.com/tailscale/web-client-prebuilt" in dependencies:
@@ -977,22 +991,54 @@ def public_download_urls(cfg):
     return urls
 
 
-def public_archive_dependencies(path, whole_short):
-    """Only a named public CLI member gets its own verified Go dependency context, never a whole archive."""
-    if not whole_short:
-        return set()
+MAX_ARCHIVE_MEMBER_BYTES = 512 * 1024 * 1024
+MAX_ARCHIVE_TOTAL_BYTES = 1024 * 1024 * 1024
+
+
+def is_public_go_archive_member(path):
     name = os.path.basename(path)
     if name in {"personad", "persona-hub", "persona-manager", "persona-node", "persona-link"}:
-        return go_dependencies(path)
-    match = re.fullmatch(r"(personad|persona-hub|persona-manager|persona-node|persona-link)(?:-windows-(?:amd64|arm64))?[.]exe", name)
-    return go_dependencies(path) if match else set()
+        return True
+    return bool(re.fullmatch(
+        r"(personad|persona-hub|persona-manager|persona-node|persona-link)(?:-windows-(?:amd64|arm64))?[.]exe",
+        name,
+    ))
+
+
+def public_archive_dependencies(path, whole_short):
+    """Only a named public CLI member gets its own verified Go dependency context, never a whole archive."""
+    if not whole_short or not is_public_go_archive_member(path):
+        return set()
+    return go_dependencies(path)
+
+
+def browser_extension_members(path):
+    """Read every member of the Web build's exact extension archive, without extracting it."""
+    runtime_list = os.path.join(os.path.dirname(__file__), "..", "..", "browser-extension", "runtime-files.json")
+    with open(runtime_list, encoding="utf-8") as source:
+        expected = set(json.load(source))
+    limit = 4 * 1024 * 1024
+    if os.path.getsize(path) > limit + 65536:
+        raise ValueError("browser extension ZIP too large")
+    with zipfile.ZipFile(path) as archive:
+        entries = archive.infolist()
+        if (len(entries) != len(expected) or {entry.filename for entry in entries} != expected
+                or sum(entry.file_size for entry in entries) > limit):
+            raise ValueError("invalid browser extension ZIP inventory")
+        for entry in entries:
+            mode = (entry.external_attr >> 16) & 0o170000
+            if (entry.is_dir() or entry.orig_filename != entry.filename or mode not in (0, 0o100000)
+                    or entry.flag_bits & 1 or entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)):
+                raise ValueError("invalid browser extension ZIP member")
+            yield entry.filename, archive.read(entry)
 
 
 def archive_members(path):
-    """Yield safe, bounded executable members only, keeping archive traversal out of the release scanner."""
+    """Yield every safe, bounded regular file in a release archive and fail closed on unsafe or oversized members."""
     if path.endswith(".zip"):
         with zipfile.ZipFile(path) as archive:
             seen = set()
+            total = 0
             for entry in archive.infolist():
                 name = entry.filename
                 parts = name.split("/")
@@ -1000,16 +1046,24 @@ def archive_members(path):
                         or len(parts) != 2 or name.casefold() in seen):
                     raise ValueError("unsafe path in release ZIP")
                 seen.add(name.casefold())
-                if entry.is_dir() or entry.file_size > 512 * 1024 * 1024:
-                    continue
-                program = parts[1]
-                if program in {"personad", "persona-hub", "persona-manager", "persona-node", "persona-link"}:
-                    yield name, archive.read(entry)
-                elif re.fullmatch(r"(?:personad|persona-hub|persona-manager|persona-node|persona-link)(?:-windows-(?:amd64|arm64))?[.]exe", program):
-                    yield name, archive.read(entry)
+                mode = (entry.external_attr >> 16) & 0o170000
+                if (entry.is_dir() or entry.orig_filename != entry.filename or mode not in (0, 0o100000)
+                        or entry.flag_bits & 1 or entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)):
+                    raise ValueError("unsafe member in release ZIP")
+                if (entry.file_size < 0 or entry.file_size > MAX_ARCHIVE_MEMBER_BYTES
+                        or total + entry.file_size > MAX_ARCHIVE_TOTAL_BYTES):
+                    raise ValueError("release ZIP member too large")
+                remaining = min(MAX_ARCHIVE_MEMBER_BYTES, MAX_ARCHIVE_TOTAL_BYTES - total)
+                with archive.open(entry) as stream:
+                    data = stream.read(remaining + 1)
+                if len(data) > remaining:
+                    raise ValueError("release ZIP member too large")
+                total += len(data)
+                yield name, data
     elif path.endswith(".tar.gz"):
         with tarfile.open(path, "r:gz") as archive:
             seen = set()
+            total = 0
             for entry in archive:
                 name = entry.name
                 parts = name.split("/")
@@ -1017,15 +1071,27 @@ def archive_members(path):
                         or len(parts) != 2 or name.casefold() in seen):
                     raise ValueError("unsafe path in release archive")
                 seen.add(name.casefold())
-                if not entry.isfile() or entry.size > 512 * 1024 * 1024:
-                    continue
-                program = parts[1]
-                if program in {"personad", "persona-hub", "persona-manager", "persona-node", "persona-link", "persona-iphone-bridge"}:
-                    stream = archive.extractfile(entry)
-                    if stream is None:
-                        continue
-                    with stream:
-                        yield name, stream.read()
+                if not entry.isfile():
+                    raise ValueError("unsafe member in release archive")
+                if (entry.size < 0 or entry.size > MAX_ARCHIVE_MEMBER_BYTES
+                        or total + entry.size > MAX_ARCHIVE_TOTAL_BYTES):
+                    raise ValueError("release archive member too large")
+                stream = archive.extractfile(entry)
+                if stream is None:
+                    raise ValueError("unreadable member in release archive")
+                remaining = min(MAX_ARCHIVE_MEMBER_BYTES, MAX_ARCHIVE_TOTAL_BYTES - total)
+                with stream:
+                    data = stream.read(remaining + 1)
+                if len(data) > remaining:
+                    raise ValueError("release archive member too large")
+                total += len(data)
+                yield name, data
+
+
+def bundle_entry(path, root):
+    """path relative to root with '/' on every OS: a finding names a bundle or archive entry the same way wherever the
+    check runs (#32455)."""
+    return PurePath(os.path.relpath(path, root)).as_posix()
 
 
 def main():
@@ -1053,24 +1119,28 @@ def main():
                 continue
             path = os.path.join(dirpath, f)
             members = [(path, None)]
+            extension = f == "browser-extension.zip"
             archive = whole_short and path.endswith(".zip") or whole_short and path.endswith(".tar.gz") and not path.endswith("-web.tar.gz")
-            if archive:
+            if extension or archive:
                 try:
-                    members = [(os.path.join(dirpath, name), data) for name, data in archive_members(path)]
-                except (OSError, ValueError, zipfile.BadZipFile, tarfile.TarError) as error:
-                    bad.append((os.path.relpath(path, root), "invalid release archive"))
+                    if extension:
+                        members += [(os.path.join(path, name), data) for name, data in browser_extension_members(path)]
+                    else:
+                        members = [(os.path.join(dirpath, name), data) for name, data in archive_members(path)]
+                except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, tarfile.TarError, zlib.error):
+                    bad.append((bundle_entry(path, root), "invalid release archive"))
                     continue
             for member_path, member_data in members:
                 kinds = set()
                 dependencies = go_dependencies(member_path) if whole_short and not archive else set()
-                if member_data is not None and archive:
-                    # A nested member needs a real executable file for Go's metadata reader, not an archive-name exemption.
+                if member_data is not None and archive and not extension and is_public_go_archive_member(member_path):
+                    # A nested CLI member needs a real executable file for Go's metadata reader, not an archive-name exemption.
                     import tempfile
                     with tempfile.TemporaryDirectory(prefix="persona-release-scan-") as temporary:
                         executable = os.path.join(temporary, os.path.basename(member_path))
                         with open(executable, "wb") as output:
                             output.write(member_data)
-                        dependencies = go_dependencies(executable)
+                        dependencies = public_archive_dependencies(executable, whole_short)
                 data = member_data
                 if data is None:
                     with open(path, "rb") as source:
@@ -1148,7 +1218,7 @@ def main():
                                     scan_stream(_bytes_texts(decoded, private_only=True), generic=False)
                                     if GZIP_MAGIC in decoded:
                                         gzip_queue.append((decoded, src_depth + 1))
-                bad += [(os.path.relpath(member_path, root), k) for k in sorted(kinds)]
+                bad += [(bundle_entry(member_path, root), k) for k in sorted(kinds)]
     for f, k in bad:
         print("%s: %s" % (f, k))
     if bad:

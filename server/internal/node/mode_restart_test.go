@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -26,6 +27,7 @@ func restartTyped(f *fakeHerdr) string {
 // resuming the same conversation on its own launcher with --permission-mode bypassPermissions. No tab is opened or
 // closed, and the row is listed as starting meanwhile.
 func TestBypassRestartsAnIdleAgentInIt(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, _, cwd, _ := switchNode(t, proto.StatusIdle, nil)
 	knownProcess(t, n, 4101)
 	quitsToShell(f, cwd)
@@ -57,6 +59,7 @@ func TestBypassRestartsAnIdleAgentInIt(t *testing.T) {
 // While the agent works the restart waits: nothing is pressed or typed (the running tool call goes on), the row says
 // the restart waits, and once the turn is over the session list starts it.
 func TestBypassRestartWaitsForTheTurnToEnd(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, _, cwd, _ := switchNode(t, proto.StatusWorking, nil)
 	knownProcess(t, n, 4101)
 	f.reset()
@@ -96,6 +99,7 @@ func TestBypassRestartWaitsForTheTurnToEnd(t *testing.T) {
 
 // Picking another mode before the restart ran drops it: the agent keeps running, switched with shift+tab as always.
 func TestAnotherModeDropsAWaitingRestart(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, _, _, _ := switchNode(t, proto.StatusWorking, nil)
 	knownProcess(t, n, 4101)
 	if err := pick(t, n, map[string]any{"permission_mode": proto.ModeBypass}); err != nil {
@@ -122,10 +126,8 @@ func TestBypassWithTheFlagNeedsNoRestart(t *testing.T) {
 	if !n.needsModeRestart(sidA, proto.ModeBypass) {
 		t.Error("a claude without the flag needs no restart")
 	}
-	n.hooks = &hookTurns{}
-	n.hooks.mu.Lock()
-	n.hooks.entry(sidA, time.Now()).bypass = true
-	n.hooks.mu.Unlock()
+	n.hooks = hooks.NewTurns(func(int, string) bool { return true })
+	n.hooks.Agent(sidA, 1, "start", time.Now())
 	for _, mode := range []string{proto.ModeBypass, "auto", "plan", "acceptEdits", "default"} {
 		if n.needsModeRestart(sidA, mode) {
 			t.Errorf("%s needs a restart", mode)
@@ -200,13 +202,11 @@ func withProcesses(t *testing.T) (run func(pid int, on bool)) {
 	t.Helper()
 	var mu sync.Mutex
 	alive := map[int]bool{}
-	was := processAlive
-	processAlive = func(pid int, _ string) bool {
+	t.Cleanup(swapProcessAlive(func(pid int, _ string) bool {
 		mu.Lock()
 		defer mu.Unlock()
 		return alive[pid]
-	}
-	t.Cleanup(func() { processAlive = was })
+	}))
 	return func(pid int, on bool) {
 		mu.Lock()
 		alive[pid] = on
@@ -219,7 +219,7 @@ func knownProcess(t *testing.T, n *Node, pid int) (run func(pid int, on bool)) {
 	t.Helper()
 	run = withProcesses(t)
 	if n.hooks == nil {
-		n.hooks = &hookTurns{}
+		n.hooks = newHookTurns()
 	}
 	run(pid, true)
 	hookedProcess(n, sidA, pid, fmt.Sprintf("linux:%d", pid))
@@ -229,9 +229,7 @@ func knownProcess(t *testing.T, n *Node, pid int) (run func(pid int, on bool)) {
 // hookedProcess is what the hooks of session id's claude report about it (hookTurns.agent): a new process, without
 // reading its arguments (no bypass flag).
 func hookedProcess(n *Node, id string, pid int, start string) {
-	n.hooks.mu.Lock()
-	defer n.hooks.mu.Unlock()
-	*n.hooks.entry(id, time.Now()) = hookTurn{pid: pid, start: start, touched: time.Now()}
+	n.hooks.Agent(id, pid, start, time.Now())
 }
 
 // A restart into Allow All belongs to the claude it was picked for (#10296). Picked while that claude works, it waits for
@@ -239,6 +237,7 @@ func hookedProcess(n *Node, id string, pid int, start string) {
 // before the next try (here at the computer, in its own mode), the pick goes with the old process: the new one is
 // never quit and restarted into Allow All.
 func TestAWaitingBypassRestartGoesWithItsProcess(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, _, cwd, _ := switchNode(t, proto.StatusWorking, nil)
 	run := knownProcess(t, n, 4101)
 	f.reset()
@@ -286,6 +285,7 @@ func TestAWaitingBypassRestartGoesWithItsProcess(t *testing.T) {
 // The claude a restart waits for exits and nothing takes its place: the pick goes at the next look at the session, and
 // the row stops saying a restart waits (#10296).
 func TestAWaitingBypassRestartGoesWhenItsProcessExits(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, _, _, _ := switchNode(t, proto.StatusWorking, nil)
 	run := knownProcess(t, n, 4101)
 	if err := pick(t, n, map[string]any{"permission_mode": proto.ModeBypass}); err != nil {
@@ -315,7 +315,7 @@ func TestAWaitingBypassRestartGoesWhenItsProcessExits(t *testing.T) {
 // Allow All by a restart is refused rather than kept for whichever claude comes next (#10296).
 func TestBypassRestartNeedsAKnownProcess(t *testing.T) {
 	n, f, _, _, _ := switchNode(t, proto.StatusIdle, nil)
-	n.hooks = &hookTurns{}
+	n.hooks = newHookTurns()
 	err := pick(t, n, map[string]any{"permission_mode": proto.ModeBypass})
 	if err == nil || !strings.Contains(err.Error(), "cannot tell which Claude Code process") {
 		t.Fatalf("pick = %v, want the refusal", err)
@@ -340,7 +340,7 @@ func TestAgentProcessFromHooksElseSessionFiles(t *testing.T) {
 		t.Errorf("from the session file = %d, want %d", pid, os.Getpid())
 	}
 	run := withProcesses(t)
-	n.hooks = &hookTurns{}
+	n.hooks = newHookTurns()
 	hookedProcess(n, sidA, 4101, "linux:4101")
 	if pid, _ := n.agentProcess(sidA); pid != os.Getpid() {
 		t.Errorf("a hooked process that has exited won over the running one: %d", pid)

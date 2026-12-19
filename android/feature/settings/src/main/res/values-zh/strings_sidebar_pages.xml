@@ -2,7 +2,20 @@
 <resources>
     <string name="settings_sidebar_pages_title">整理侧边栏</string>
     <string name="settings_sidebar_pages_detail">调整排序、分组与收起至「更多」的页面</string>
-    <string name="settings_sidebar_pages_search_aliases">侧边栏 页面 更多 分组 排序 整理 导航</string>
+    <string name="settings_sidebar_pages_search_aliases">侧边栏 侧栏 页面 更多 分组 排序 整理 导航 隐藏 恢复 找回</string>
+    <string name="settings_sidebar_hidden_title">侧栏已隐藏入口</string>
+    <string name="settings_sidebar_hidden_hint">恢复后，入口会回到原来的位置，也可能在「更多」中。</string>
+    <string name="settings_sidebar_hidden_empty">没有已隐藏的入口。</string>
+    <string name="settings_sidebar_hidden_read_only">请在已连接且有编辑权限的设备上恢复这些入口。</string>
+    <string name="settings_sidebar_visibility_hint">隐藏后，所有设备的侧栏和「更多」中都不再显示该入口。仍可通过链接打开页面。</string>
+    <string name="settings_sidebar_hide">隐藏</string>
+    <string name="settings_sidebar_restore">恢复</string>
+    <string name="settings_sidebar_hide_page">从侧栏和「更多」中隐藏%1$s</string>
+    <string name="settings_sidebar_restore_page">将%1$s恢复到原来的位置</string>
+    <string name="settings_sidebar_list_page">在侧栏而非「更多」中显示%1$s</string>
+    <string name="settings_sidebar_hidden_done">已隐藏%1$s入口</string>
+    <string name="settings_sidebar_restored_done">已恢复%1$s入口</string>
+    <string name="settings_sidebar_visibility_failed">未能更改%1$s入口，请重试。</string>
     <string name="settings_sidebar_pages_default_group">页面</string>
     <string name="settings_sidebar_pages_reset">恢复默认</string>
     <string name="settings_sidebar_pages_reset_done">侧边栏已恢复默认</string>

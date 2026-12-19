@@ -39,7 +39,8 @@ func agyPresenceLockFile(t *testing.T, dir, id string) (release func()) {
 }
 
 // Reproduces #14561: a starting agy CLI tries LOCK_EX|LOCK_NB once and never retries. Probing presence/<id>.lock in a
-// tight loop must never take flock (not even LOCK_SH|LOCK_NB), so a concurrent LOCK_EX|LOCK_NB starter never sees EAGAIN.
+// tight loop, for one conversation or in the session list's sweep (agyexited.go), must never take flock (not even
+// LOCK_SH|LOCK_NB), so a concurrent LOCK_EX|LOCK_NB starter never sees EAGAIN.
 func TestAgyPresenceProbeNeverBlocksLockExStarter(t *testing.T) {
 	dir := t.TempDir()
 	lockPath := filepath.Join(dir, "presence", agyTestID+".lock")
@@ -63,6 +64,7 @@ func TestAgyPresenceProbeNeverBlocksLockExStarter(t *testing.T) {
 		close(started)
 		for !stop.Load() {
 			_ = agyPresenceHeld(dir, agyTestID)
+			_ = agyPresenceLockStates([]string{lockPath})
 		}
 	}()
 	<-started
@@ -90,6 +92,6 @@ func TestAgyPresenceProbeNeverBlocksLockExStarter(t *testing.T) {
 	<-done
 
 	if collisions > 0 {
-		t.Fatalf("agyPresenceHeld caused %d/%d LOCK_EX|LOCK_NB EAGAIN collisions for a starting agy CLI (#14561)", collisions, attempts)
+		t.Fatalf("the presence probe caused %d/%d LOCK_EX|LOCK_NB EAGAIN collisions for a starting agy CLI (#14561)", collisions, attempts)
 	}
 }

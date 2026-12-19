@@ -19,10 +19,15 @@ struct RecordingMinutesSummary: View {
     var summary: RecordingMinutesCards.Summary
     /// A time tapped: the page shows that line in its Transcript.
     var show: (Double) -> Void
+    /// An inline artifact citation tapped when the artifact is listed on this page: scrolls to it.
+    var onJumpArtifact: ((Int) -> Void)? = nil
+    /// A referenced artifact's safe `http`/`https` link tapped: opens in-app Safari.
+    var onOpenArtifactURL: ((URL) -> Void)? = nil
 
     var body: some View {
         if let overview = summary.overview {
-            RecordingMinutesOverview(entry: entry, model: model, synced: synced, summary: summary, overview: overview, show: show)
+            RecordingMinutesOverview(entry: entry, model: model, synced: synced, summary: summary, overview: overview,
+                                     show: show, onJumpArtifact: onJumpArtifact, onOpenArtifactURL: onOpenArtifactURL)
         } else {
             cards
         }
@@ -45,7 +50,8 @@ struct RecordingMinutesSummary: View {
             ForEach(summary.cards) { card in
                 Section {
                     MinutesCard(card: card, recording: entry.id, offered: summary.offered, addable: summary.addable,
-                                asking: model.asking, add: add, show: show)
+                                asking: model.asking, add: add, show: show, references: summary.referencesByNumber,
+                                onJumpArtifact: onJumpArtifact, onOpenArtifactURL: onOpenArtifactURL)
                 }
             }
         } else {
@@ -53,7 +59,8 @@ struct RecordingMinutesSummary: View {
                 if let card = summary.cards.first(where: { $0.kind == kind }) {
                     Section {
                         MinutesCard(card: card, recording: entry.id, offered: summary.offered, addable: summary.addable,
-                                    asking: model.asking, add: add, show: show)
+                                    asking: model.asking, add: add, show: show, references: summary.referencesByNumber,
+                                    onJumpArtifact: onJumpArtifact, onOpenArtifactURL: onOpenArtifactURL)
                     }
                 }
             }
@@ -62,9 +69,16 @@ struct RecordingMinutesSummary: View {
                 if let card = summary.cards.first(where: { $0.kind == kind }) {
                     Section {
                         MinutesCard(card: card, recording: entry.id, offered: summary.offered, addable: summary.addable,
-                                    asking: model.asking, add: add, show: show)
+                                    asking: model.asking, add: add, show: show, references: summary.referencesByNumber,
+                                    onJumpArtifact: onJumpArtifact, onOpenArtifactURL: onOpenArtifactURL)
                     }
                 }
+            }
+        }
+        if !summary.references.isEmpty {
+            Section {
+                MinutesReferencesCard(recording: entry.id, references: summary.references,
+                                      onJump: onJumpArtifact, onOpenURL: onOpenArtifactURL)
             }
         }
     }
@@ -72,6 +86,127 @@ struct RecordingMinutesSummary: View {
     /// Makes action items to-dos (`RecordingMinutesModel.add`): one, or all those left.
     private func add(_ ids: [String]) {
         Task { await model.add(ids, to: entry, synced: synced) }
+    }
+}
+
+/// Read-only minutes layout for hub-only recordings (such as Feishu meeting bot recordings opened in Knowledge):
+/// renders both the summary-card layout and legacy 4-card layout without write controls (Regenerate, Add to To-Dos),
+/// preserving inline artifact citations and the Referenced material section.
+struct RecordingMinutesReadOnlySummary: View {
+    var recording: UUID
+    var entryTitle: String
+    var summary: RecordingMinutesCards.Summary
+    var trimmed = false
+    var show: (Double) -> Void
+    var onJumpArtifact: ((Int) -> Void)? = nil
+    var onOpenArtifactURL: ((URL) -> Void)? = nil
+
+    var body: some View {
+        if let overview = summary.overview {
+            let heading = overview.headline ?? summary.title.flatMap { $0 == entryTitle ? nil : $0 }
+            if heading != nil || overview.facts != nil || overview.attendees != nil || !overview.conclusions.isEmpty || trimmed {
+                Section {
+                    MinutesSummaryCard(heading: heading, overview: overview, recording: recording, show: show,
+                                       references: summary.referencesByNumber, onJumpArtifact: onJumpArtifact,
+                                       onOpenArtifactURL: onOpenArtifactURL) {
+                        if trimmed {
+                            Text("The transcript has expired. Only these minutes are kept.")
+                                .font(Theme.Font.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            if !summary.debates.isEmpty {
+                MinutesDebatesSections(debates: summary.debates, recording: recording, show: show, byWidth: true)
+            }
+            ForEach(overview.groups) { group in
+                ForEach(group.topics) { topic in
+                    if let title = group.title, topic.id == group.topics.first?.id {
+                        Section {
+                            MinutesTopicCard(topic: topic, recording: recording, show: show,
+                                             references: summary.referencesByNumber, onJumpArtifact: onJumpArtifact,
+                                             onOpenArtifactURL: onOpenArtifactURL).id(topic.says)
+                        } header: {
+                            MinutesGroupHeading(title: title, hue: group.hue).accessibilityIdentifier("minutes-\(group.id)")
+                        }
+                    } else {
+                        Section {
+                            MinutesTopicCard(topic: topic, recording: recording, show: show,
+                                             references: summary.referencesByNumber, onJumpArtifact: onJumpArtifact,
+                                             onOpenArtifactURL: onOpenArtifactURL).id(topic.says)
+                        }
+                    }
+                }
+            }
+            ForEach([RecordingMinutesCards.Kind.actions, .open], id: \.self) { kind in
+                if let card = summary.cards.first(where: { $0.kind == kind }) {
+                    Section {
+                        MinutesCard(card: card, recording: recording, offered: false, addable: [], asking: false,
+                                    add: { _ in }, show: show, circles: false, references: summary.referencesByNumber,
+                                    onJumpArtifact: onJumpArtifact, onOpenArtifactURL: onOpenArtifactURL)
+                    }
+                }
+            }
+            if !summary.references.isEmpty {
+                Section {
+                    MinutesReferencesCard(recording: recording, references: summary.references,
+                                          onJump: onJumpArtifact, onOpenURL: onOpenArtifactURL)
+                }
+            }
+            Section {
+                EmptyView()
+            } footer: {
+                MinutesAINote()
+            }
+        } else {
+            let title = summary.title.flatMap { $0 == entryTitle ? nil : $0 }
+            let empty = summary.cards.isEmpty && summary.debates.isEmpty
+            if title != nil || summary.facts != nil || summary.attendees != nil || empty || trimmed {
+                Section {
+                    MinutesHeaderCard(title: title, facts: summary.facts, attendees: summary.attendees, empty: empty) {
+                        if trimmed {
+                            Text("The transcript has expired. Only these minutes are kept.")
+                                .font(Theme.Font.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            if summary.debates.isEmpty {
+                ForEach(summary.cards) { card in
+                    Section {
+                        MinutesCard(card: card, recording: recording, offered: false, addable: [], asking: false,
+                                    add: { _ in }, show: show, references: summary.referencesByNumber,
+                                    onJumpArtifact: onJumpArtifact, onOpenArtifactURL: onOpenArtifactURL)
+                    }
+                }
+            } else {
+                ForEach([RecordingMinutesCards.Kind.points, .decisions], id: \.self) { kind in
+                    if let card = summary.cards.first(where: { $0.kind == kind }) {
+                        Section {
+                            MinutesCard(card: card, recording: recording, offered: false, addable: [], asking: false,
+                                        add: { _ in }, show: show, references: summary.referencesByNumber,
+                                        onJumpArtifact: onJumpArtifact, onOpenArtifactURL: onOpenArtifactURL)
+                        }
+                    }
+                }
+                MinutesDebatesSections(debates: summary.debates, recording: recording, show: show, byWidth: false)
+                ForEach([RecordingMinutesCards.Kind.open, .actions], id: \.self) { kind in
+                    if let card = summary.cards.first(where: { $0.kind == kind }) {
+                        Section {
+                            MinutesCard(card: card, recording: recording, offered: false, addable: [], asking: false,
+                                        add: { _ in }, show: show, references: summary.referencesByNumber,
+                                        onJumpArtifact: onJumpArtifact, onOpenArtifactURL: onOpenArtifactURL)
+                        }
+                    }
+                }
+            }
+            if !summary.references.isEmpty {
+                Section {
+                    MinutesReferencesCard(recording: recording, references: summary.references,
+                                          onJump: onJumpArtifact, onOpenURL: onOpenArtifactURL)
+                }
+            }
+        }
     }
 }
 
@@ -178,6 +313,10 @@ struct MinutesCard: View {
     var show: (Double) -> Void
     /// The summary card's layout: added actions show their to-do's circle (`MinutesTodoCircle`).
     var circles = false
+    /// Referenced shared materials keyed by artifact number (`n`), for inline citation badges.
+    var references: [Int: RecordingMinutes.Reference] = [:]
+    var onJumpArtifact: ((Int) -> Void)? = nil
+    var onOpenArtifactURL: ((URL) -> Void)? = nil
     @State private var open: Set<String> = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -190,7 +329,9 @@ struct MinutesCard: View {
             ForEach(card.items) { item in
                 if item.id != card.items.first?.id { Divider() }
                 MinutesItemRow(item: item, recording: recording, open: open.contains(item.id), toggle: { toggle(item.id) }, show: show,
-                               mark: column ? .todo(item.todo, action: item.text) : .none, byWidth: circles) {
+                               mark: column ? .todo(item.todo, action: item.text) : .none, byWidth: circles,
+                               reference: item.artifact.flatMap { references[$0] },
+                               onJumpArtifact: onJumpArtifact, onOpenArtifactURL: onOpenArtifactURL) {
                     if card.kind == .actions { todo(item) }
                 }
             }
@@ -275,6 +416,10 @@ struct MinutesItemRow<Below: View>: View {
     /// The summary card's layout: the time and the disclosure beside the words while they have room, else on the line
     /// under them with who said it (`MinutesItemLayout`). The four cards' items keep their own layout.
     var byWidth = false
+    /// Fallback metadata for an inline artifact citation when the artifact is no longer in the live shelf.
+    var reference: RecordingMinutes.Reference? = nil
+    var onJumpArtifact: ((Int) -> Void)? = nil
+    var onOpenArtifactURL: ((URL) -> Void)? = nil
     @ViewBuilder var below: Below
     /// The size its words read at: the layout follows them, not the interface's cap.
     @Environment(\.readingTypeSize) private var reading
@@ -302,6 +447,10 @@ struct MinutesItemRow<Below: View>: View {
                     controls.layoutValue(key: MinutesItemLayout.Part.self, value: .controls)
                 }
                 if let photo = item.photo { MinutesPhoto(recording: recording, n: photo) }
+                if let artifact = item.artifact {
+                    MinutesArtifactBadge(recording: recording, n: artifact, reference: reference, onAITint: chip != nil,
+                                         onJump: onJumpArtifact, onOpenURL: onOpenArtifactURL)
+                }
             } else {
                 layout {
                     words.frame(maxWidth: .infinity, alignment: .leading)
@@ -340,6 +489,10 @@ struct MinutesItemRow<Below: View>: View {
             if let byline = item.byline { bylineText(byline) }
             // The photo it cites, as the minutes' sections show it: a tap opens it full screen; Photo removed once gone.
             if let photo = item.photo { MinutesPhoto(recording: recording, n: photo) }
+            if let artifact = item.artifact {
+                MinutesArtifactBadge(recording: recording, n: artifact, reference: reference, onAITint: chip != nil,
+                                     onJump: onJumpArtifact, onOpenURL: onOpenArtifactURL)
+            }
         }
     }
 
@@ -382,20 +535,14 @@ struct MinutesItemRow<Below: View>: View {
         .accessibilityIdentifier("minutes-time")
     }
 
-    /// Opens the transcript lines around it under the item. A chevron beside the time, so an item stays one line taller
-    /// than its words; VoiceOver hears what it opens and whether it is open.
+    /// Opens the transcript lines around it under the item: the words as they were said, the shared fold's Original
+    /// (3.10.1 `.raw`, #23900) beside the time. VoiceOver hears which time. The shared button takes taps a space around
+    /// its words; that much room before it keeps them off the time's own target.
     private func disclosure(_ at: Double) -> some View {
-        Button(action: toggle) {
-            ThemedIcon(open ? Theme.Icon.collapse : Theme.Icon.expand)
-                .font(Theme.Font.captionStrong)
-                .foregroundStyle(.secondary)
-                .scaledFrame(minWidth: Theme.Size.tapTarget, minHeight: Theme.Size.tapTarget)
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(String(localized: "Transcript around \(RecordingFormat.clock(at))"))
-        .accessibilityValue(open ? Text("Expanded") : Text("Collapsed"))
-        .accessibilityIdentifier("minutes-item-context")
+        DisclosureButton(kind: .raw, open: open, identifier: "minutes-item-context", action: toggle)
+            .padding(.leading, Theme.Space.m)
+            .scaledFrame(minHeight: Theme.Size.tapTarget)
+            .accessibilityHint(String(localized: "Transcript around \(RecordingFormat.clock(at))"))
     }
 }
 

@@ -3,7 +3,9 @@
 // offers (mark all seen, rename, link to a todo, pin, mute, then "New agent" / Git / copy the path). Reached from a space's
 // name on the machine page and from "Open space page" in a space's menu of the Agents list.
 import { useEffect, useMemo, useRef, useState } from "react";
+import { flipSpaceMute, flipSpacePin } from "../lib/agent-actions";
 import { isSpaceMuted, unreadOf } from "../lib/agent-filter";
+import { errorText } from "../lib/api";
 import { machineWithHub } from "../lib/mesh";
 import { openNewAgent } from "../lib/new-agent";
 import { isSpacePinned } from "../lib/pins";
@@ -12,22 +14,32 @@ import { useWorkspaceCatalog } from "../lib/workspace-catalog";
 import { boardAgentPreset } from "../lib/workspace-agent-preset";
 import { sessionWorkspace } from "../lib/agent-repos";
 import { spaceNameOf, spaceTodos, spaceView } from "../lib/space-page";
-import { useStore } from "../lib/store";
+import { refresh, refreshTodos, useStore } from "../lib/store";
+import { usePublicUIPlacements } from "../lib/ui-placements-client";
 import { retryAgentList, useFullAgentSessions } from "../lib/sessions";
-import { makeSessionLookup, todoStatus, type TodoTone } from "../lib/todos";
+import { makeSessionLookup, todoStatus, unlinkSpaceFromTodo, type TodoTone } from "../lib/todos";
 import { todoLook, waitOf } from "../lib/todo-wait-reason";
 import type { Session } from "../lib/types";
 import { shortPath } from "../lib/format";
-import { Button, cx, EASE, IconButton, Loading } from "../ui/atoms";
+import { Button, cx, EASE, IconButton, Loading, toast } from "../ui/atoms";
 import { Icon } from "../ui/icons";
+import { NARROW, useMedia } from "../ui/media-query";
 import { MarkSeenDialog, SpaceMenu } from "./AgentMenus";
 import { Tag } from "./assistant/parts";
 import { RenameSpaceDialog } from "./chat/SessionDialogs";
 import { LinkTodoDialog, type LinkTargetSpace } from "./LinkTodoDialog";
 import { AgentRow } from "./machines/AgentRow";
 import { Empty } from "./session/files/parts";
+import {
+  PROJECTS_SPACE_LINK_TODO,
+  PROJECTS_SPACE_MUTE,
+  PROJECTS_SPACE_PIN,
+  PROJECTS_SPACE_UNLINK_TODO,
+  projectSpacesActions,
+} from "./spaces/spaces-actions-placements";
 import { t } from "../i18n";
 import { markAllSeenLabel, stateCount } from "../lib/state-labels";
+import { homeSession, spaceGroupLabel } from "../lib/space-name";
 
 const TONE: Record<TodoTone, string> = {
   red: "bg-red-tint text-red",
@@ -35,7 +47,7 @@ const TONE: Record<TodoTone, string> = {
   amber: "bg-orange-tint text-orange",
   idle: "bg-field text-ink-2",
   off: "bg-field text-ink-3",
-  attention: "bg-field text-attention",
+  attention: "bg-field text-status-needs-ink",
 };
 
 export function SpacePage({ mid, space: routeName, workspaceId, onToggleSidebar }: { mid: string; space: string; workspaceId?: string; onToggleSidebar: () => void }) {
@@ -81,10 +93,24 @@ export function SpacePage({ mid, space: routeName, workspaceId, onToggleSidebar 
   const [renaming, setRenaming] = useState<Session | null>(null);
   const [confirmSeen, setConfirmSeen] = useState<Session[] | null>(null);
   const [linkTarget, setLinkTarget] = useState<LinkTargetSpace | undefined>();
+  const [unlinking, setUnlinking] = useState(false);
+  const publicPlacements = usePublicUIPlacements();
+  const narrow = useMedia(NARROW);
+  const spacesPlacement = useMemo(
+    () => projectSpacesActions(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
+  const headerPinned = useMemo(
+    () => spacesPlacement.pinned.filter((id) => id === PROJECTS_SPACE_PIN || id === PROJECTS_SPACE_MUTE),
+    [spacesPlacement.pinned],
+  );
+  const linkTodoVis = spacesPlacement.visibility[PROJECTS_SPACE_LINK_TODO];
+  const unlinkTodoVis = spacesPlacement.visibility[PROJECTS_SPACE_UNLINK_TODO];
 
   const machineRoute: Route = { name: "machine", mid };
   const header = (
     <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-4">
+      {/* host-owned sidebar navigation toggle */}
       <IconButton icon="sidebar" label={t("space-page.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
       <a
         href={href(machineRoute)}
@@ -96,11 +122,37 @@ export function SpacePage({ mid, space: routeName, workspaceId, onToggleSidebar 
         <span className="truncate">{machineName}</span>
       </a>
       <h1 className="flex min-w-0 flex-1 items-center gap-1.5 text-[14px] font-semibold text-ink">
-        <span className="truncate">{known?.title || routeName}</span>
+        <span className="truncate">{sp.sessions.some(homeSession) ? spaceGroupLabel(sp) : known?.title || routeName}</span>
         {pinned && <span title={t("space-page.pinned")} className="shrink-0 text-accent"><Icon name="pin" size={12} stroke={2.2} /><span className="sr-only">{t("space-page.pinned")}</span></span>}
         {muted && <span title={t("space-page.muted")} className="shrink-0 text-ink-3"><Icon name="bellOff" size={12} stroke={2.2} /><span className="sr-only">{t("space-page.muted")}</span></span>}
       </h1>
-      {space && view.first && <IconButton icon="more" label={t("space-page.actions")} onClick={(e) => setMenu((x) => (x ? null : e.currentTarget))} />}
+      {space && view.first && headerPinned.map((id) =>
+        id === PROJECTS_SPACE_PIN ? (
+          <span key={id} data-ui-placement={id} className="inline-flex">
+            {/* projected inline space-pin action */}
+            <IconButton
+              icon="pin"
+              label={pinned ? t("agentmenus.unpin_space") : t("agentmenus.pin_space")}
+              active={pinned}
+              onClick={() => void flipSpacePin(mid, space)}
+            />
+          </span>
+        ) : (
+          <span key={id} data-ui-placement={id} className="inline-flex">
+            {/* projected inline space-mute action */}
+            <IconButton
+              icon={muted ? "bell" : "bellOff"}
+              label={muted ? t("agentmenus.unmute_space") : t("agentmenus.mute_space")}
+              active={muted}
+              onClick={() => void flipSpaceMute(mid, space)}
+            />
+          </span>
+        ),
+      )}
+      {space && view.first && (
+        /* overflow menu trigger for projected space actions */
+        <IconButton icon="more" label={t("space-page.actions")} onClick={(e) => setMenu((x) => (x ? null : e.currentTarget))} />
+      )}
     </header>
   );
 
@@ -121,7 +173,9 @@ export function SpacePage({ mid, space: routeName, workspaceId, onToggleSidebar 
               detail={t("space-page.agents_failed_detail")}
               action={
                 <span className="flex items-center gap-2">
+                  {/* retries failed agent list load on space page */}
                   <Button tone="secondary" icon="retry" onClick={retryAgentList}>{t("space-page.retry")}</Button>
+                  {/* navigates back to the parent machine page */}
                   <Button tone="quiet" icon="machine" onClick={() => navigate(machineRoute)}>{t("space-page.back_to_machine_button")}</Button>
                 </span>
               }
@@ -133,7 +187,10 @@ export function SpacePage({ mid, space: routeName, workspaceId, onToggleSidebar 
               icon="layers"
               title={t("space-page.gone_title")}
               detail={t("space-page.gone_detail", { name: routeName, machine: machineName })}
-              action={<Button tone="secondary" icon="machine" onClick={() => navigate(machineRoute)}>{t("space-page.back_to_machine_button")}</Button>}
+              action={
+                /* navigates back to the parent machine page from gone state */
+                <Button tone="secondary" icon="machine" onClick={() => navigate(machineRoute)}>{t("space-page.back_to_machine_button")}</Button>
+              }
             />
           </div>
         )}
@@ -180,8 +237,14 @@ export function SpacePage({ mid, space: routeName, workspaceId, onToggleSidebar 
               count={view.live.length}
               right={
                 <span className="flex items-center gap-1">
-                  {unread.length > 0 && <Button tone="quiet" icon="check" onClick={() => setConfirmSeen(unread)}>{markAllSeenLabel()}</Button>}
-                  {online && known?.available !== false && known?.online !== false && cwd && <Button tone="secondary" icon="plus" onClick={() => openNewAgent(known ? boardAgentPreset(known) : { machineId: mid, cwd })}>{t("space-page.new_agent")}</Button>}
+                  {unread.length > 0 && (
+                    /* marks unread agents in this space as seen */
+                    <Button tone="quiet" icon="check" onClick={() => setConfirmSeen(unread)}>{markAllSeenLabel()}</Button>
+                  )}
+                  {online && known?.available !== false && known?.online !== false && cwd && (
+                    /* starts a new agent inside this machine space */
+                    <Button tone="secondary" icon="plus" onClick={() => openNewAgent(known ? boardAgentPreset(known) : { machineId: mid, cwd })}>{t("space-page.new_agent")}</Button>
+                  )}
                 </span>
               }
             />
@@ -201,7 +264,38 @@ export function SpacePage({ mid, space: routeName, workspaceId, onToggleSidebar 
                 title={t("space-page.todos")}
                 count={linked.length || undefined}
                 right={supportSpaces ? (
-                  <Button tone="quiet" icon="todo" onClick={() => setLinkTarget({ machineId: mid, space })}>{spaceTodo ? t("space-page.relink_todo") : t("space-page.link_todo")}</Button>
+                  <span className="flex items-center gap-1">
+                    {linkTodoVis === "pinned" && (
+                      <span data-ui-placement={PROJECTS_SPACE_LINK_TODO} className="inline-flex">
+                        {/* projected space-link-todo action */}
+                        <Button tone="quiet" icon="todo" onClick={() => setLinkTarget({ machineId: mid, space })}>{spaceTodo ? t("space-page.relink_todo") : t("space-page.link_todo")}</Button>
+                      </span>
+                    )}
+                    {unlinkTodoVis === "pinned" && spaceTodo && (
+                      <span data-ui-placement={PROJECTS_SPACE_UNLINK_TODO} className="inline-flex">
+                        {/* projected inline space-unlink-todo action */}
+                        <Button
+                          tone="quiet"
+                          icon="x"
+                          busy={unlinking}
+                          onClick={() => {
+                            if (unlinking) return;
+                            setUnlinking(true);
+                            void unlinkSpaceFromTodo(spaceTodo.id, mid, space)
+                              .then(async () => {
+                                await refreshTodos();
+                                await refresh();
+                                toast(t("agentmenus.removed_from_todo"), "ok");
+                              })
+                              .catch((e) => toast(t("agentmenus.remove_failed", { error: errorText(e) }), "error"))
+                              .finally(() => setUnlinking(false));
+                          }}
+                        >
+                          {t("agentmenus.remove_from_todo")}
+                        </Button>
+                      </span>
+                    )}
+                  </span>
                 ) : undefined}
               />
               {linked.length === 0 ? (

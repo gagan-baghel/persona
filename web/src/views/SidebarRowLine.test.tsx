@@ -28,7 +28,7 @@ vi.mock("./SidebarRowHover", async (importOriginal) => {
   return { ...real, sidebarRowHover: (read: () => RowHoverDetail) => { hover.read = read; return real.sidebarRowHover(read); } };
 });
 
-const { SessionRow } = await import("./Sidebar");
+const { SessionRow } = await import("./shell/navigation/Sidebar");
 const { default: SidebarRowHoverCard } = await import("./SidebarRowHoverCard");
 
 const base: Session = { machine_id: "mac", session_id: "s1", title: "补齐网络层的单元测试", cwd: "/code", status: "idle" };
@@ -60,7 +60,9 @@ describe("an agent's sidebar row (#3195)", () => {
     expect(html).not.toContain("网络层的测试用哪个框架？");
     expect(mark(html)).toBe("needs_you");
     expect(titleClass(html)).toContain("font-medium");
-    expect(html).toMatch(/text-attention tabular-nums[^"]*">1<\/span><\/a>/);
+    expect(html).toContain("text-status-needs-ink tabular-nums");
+    expect(html).toContain('title="1 个需要你"');
+    expect(html).toContain("<span aria-hidden=\"true\">1</span><span class=\"sr-only\">1 个需要你</span>");
     expect(preview()).toBe("向你提问：网络层的测试用哪个框架？");
   });
 

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -8,56 +10,87 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
-
-// cannedJSON is a jsonModel that answers every call with the same JSON (or error) and keeps what it was asked.
-type cannedJSON struct {
-	answer       string
-	err          error
-	calls        int
-	system, user string
-}
-
-func (m *cannedJSON) JSON(_ context.Context, system, user string, out any) error {
-	m.calls++
-	m.system, m.user = system, user
-	if m.err != nil {
-		return m.err
-	}
-	return json.Unmarshal([]byte(m.answer), out)
-}
-
-func doneReply(text string) taskDoneReply {
-	return taskDoneReply{TaskDoneReply: prompts.TaskDoneReply{Machine: "desk", Ask: "Fix the login retry", Text: text}}
-}
 
 func TestTaskDoneWithoutModel(t *testing.T) {
 	merged := doneReply("Merged https://github.com/example/app/pull/7 into main.")
 	merged.pr = "https://github.com/example/app/pull/7"
 	for _, tc := range []struct {
-		name        string
-		replies     []taskDoneReply
-		blocked     bool
-		ok          bool
-		verdict     string
-		reason      string
-		wantReplies int
+		name         string
+		replies      []taskDoneReply
+		blocked      bool
+		ok           bool
+		verdict      string
+		reason       string
+		wantReplies  int
+		wantSentinel bool
 	}{
-		{"side conversation without evidence", []taskDoneReply{merged}, true, true, verdictNotDone, verdictWords[verdictNotDone], 1},
-		{"no reply", nil, false, true, verdictUnsure, "没读到 Agent 的回复", 0}, // i18n-ignore: the verdict's stored reason
-		{"cut off by the model service", []taskDoneReply{merged, doneReply("API Error: 529 overloaded")}, false, true, verdictNotDone, interruptedSummary, 2},
-		{"left to the model", []taskDoneReply{merged}, false, false, "", "", 1},
+		{"side conversation without evidence", []taskDoneReply{merged}, true, true, verdictNotDone, verdictWords[verdictNotDone], 1, false},
+		{"no reply", nil, false, true, verdictUnsure, "没读到 Agent 的回复", 0, false}, // i18n-ignore: the verdict's stored reason
+		{"cut off by the model service", []taskDoneReply{merged, doneReply("API Error: 529 overloaded")}, false, true, verdictNotDone, interruptedSummary, 2, false},
+		{"left to the model", []taskDoneReply{merged}, false, false, "", "", 1, false},
+		{"sentinel no response requested", []taskDoneReply{merged, doneReply("No response requested.")}, false, true, verdictNotDone, interruptedSummary, 2, true},
+		{"sentinel variants", []taskDoneReply{doneReply("  no content ")}, false, true, verdictNotDone, interruptedSummary, 1, true},
+		{"sentinel bracketed", []taskDoneReply{doneReply("[no content]")}, false, true, verdictNotDone, interruptedSummary, 1, true},
+		{"phrase embedded in a real answer is not a sentinel", []taskDoneReply{doneReply("No response requested. That is what the log said: the build passed.")}, false, false, "", "", 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, ok := taskDoneWithoutModel(tc.replies, tc.blocked)
+			c, ok := taskDoneWithoutModel(tc.replies, tc.blocked, true, false)
 			if ok != tc.ok || c.Verdict != tc.verdict || c.Reason != tc.reason || c.Replies != tc.wantReplies {
 				t.Fatalf("got %+v ok=%v, want verdict %q reason %q replies %d ok=%v", c, ok, tc.verdict, tc.reason, tc.wantReplies, tc.ok)
 			}
-			if len(tc.replies) > 0 && !c.Signals.MergedPR {
+			if c.sentinelTurn != tc.wantSentinel {
+				t.Fatalf("sentinelTurn = %v, want %v", c.sentinelTurn, tc.wantSentinel)
+			}
+			if len(tc.replies) > 0 && !c.Signals.MergedPR && tc.name == "side conversation without evidence" {
 				t.Fatalf("signals = %+v: a merged PR link is a hint whatever the verdict", c.Signals)
 			}
 		})
+	}
+}
+
+func TestTaskDoneWithoutModelSentinelGate(t *testing.T) {
+	sentinel := []taskDoneReply{doneReply("No response requested.")}
+	// Switch on (the default in production): the sentinel is decided without the model.
+	c, ok := taskDoneWithoutModel(sentinel, false, true, false)
+	if !ok || !c.sentinelTurn || c.Verdict != verdictNotDone {
+		t.Fatalf("enabled: c=%+v ok=%v, want sentinel not_done short-circuit", c, ok)
+	}
+	// Switch off: the same reply is left to the model judge, restoring the legacy path.
+	c, ok = taskDoneWithoutModel(sentinel, false, false, false)
+	if ok || c.sentinelTurn {
+		t.Fatalf("disabled: c=%+v ok=%v, want the sentinel to fall through to the model", c, ok)
+	}
+	// All acceptance criteria already have evidence (#19627 ARK R4 P2): the agent finished the work and only the
+	// runtime emitted the empty placeholder as its final reply. The sentinel must NOT force not_done; the turn falls
+	// through to the done judge so a fully-evidenced task can complete (parity with placeholderEligibleTodo).
+	c, ok = taskDoneWithoutModel(sentinel, false, true, true)
+	if ok || c.sentinelTurn {
+		t.Fatalf("all-criteria-met: c=%+v ok=%v, want the sentinel to stand down and let the judge decide", c, ok)
+	}
+	// The unrelated deterministic branches still fire regardless of the sentinel gate.
+	if _, ok := taskDoneWithoutModel(nil, false, false, false); !ok {
+		t.Fatal("no-reply branch must still short-circuit with the sentinel gate off")
+	}
+	if _, ok := taskDoneWithoutModel([]taskDoneReply{doneReply("API Error: 529")}, false, false, false); !ok {
+		t.Fatal("cutoff branch must still short-circuit with the sentinel gate off")
+	}
+}
+
+func TestAllCriteriaEvidenced(t *testing.T) {
+	if allCriteriaEvidenced(nil) {
+		t.Fatal("no criteria must not count as all evidenced")
+	}
+	if allCriteriaEvidenced([]db.TodoCriterion{{State: "met"}, {State: "met"}}) != true {
+		t.Fatal("all met -> true")
+	}
+	if allCriteriaEvidenced([]db.TodoCriterion{{State: "met"}, {State: "not_met"}}) {
+		t.Fatal("one not_met -> false")
+	}
+	if allCriteriaEvidenced([]db.TodoCriterion{{State: "pending"}}) {
+		t.Fatal("pending -> false")
 	}
 }
 

@@ -33,10 +33,11 @@ describe("buttons and modifiers", () => {
     expect(mouseModifiers(keys({ ctrlKey: true, altKey: true, shiftKey: true, metaKey: true }))).toBe(MOD_CTRL | MOD_ALT);
   });
 
-  it("reads the saved mode, program unless it says local", () => {
-    expect(parseMouseMode(null)).toBe("program");
-    expect(parseMouseMode("nonsense")).toBe("program");
+  it("reads the saved mode, local unless it says program", () => {
+    expect(parseMouseMode(null)).toBe("local");
+    expect(parseMouseMode("nonsense")).toBe("local");
     expect(parseMouseMode("local")).toBe("local");
+    expect(parseMouseMode("program")).toBe("program");
   });
 });
 

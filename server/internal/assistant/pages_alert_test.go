@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_cards_views
+
 package assistant
 
 import (
@@ -9,14 +11,25 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func pageReadingWrittenAtLatestForTest(t *testing.T, s *Service, database *db.DB, p *db.AssistantPageRow) {
+	t.Helper()
+	rows, err := database.AssistantPageReadings(context.Background(), p.ID, 1)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("latest reading: rows=%d err=%v", len(rows), err)
+	}
+	s.viewsComp().PageReadingWritten(context.Background(), p, &rows[0])
+}
+
 // Every `pushes` sequence in spec/fixtures/dashboards/watch.json runs through the real reading, switch, rule-change
-// and pageReadingWritten path against real Postgres, capturing pushes and verifying exact push/no-push behavior,
+// and PageReadingWritten path against real Postgres, capturing pushes and verifying exact push/no-push behavior,
 // card ledger category 1 (page_alert), P1 level, title, body and related key.
 func TestWatchFixturePushesSequences(t *testing.T) {
 	fx := loadWatchFixture(t)
@@ -24,7 +37,7 @@ func TestWatchFixturePushesSequences(t *testing.T) {
 		t.Fatalf("fixture has %d push sequences, want 7", len(fx.Pushes))
 	}
 	s, hub, database := pagesTestService(t)
-	hub.fakeHub.hello.Locale = string(i18n.En)
+	hub.Hub.(*fakeHub).hello.Locale = string(i18n.En)
 	ctx := context.Background()
 	beforeLedger := cardsToday(t, s)[cardPageAlert].N
 
@@ -41,7 +54,7 @@ func TestWatchFixturePushesSequences(t *testing.T) {
 				if err != nil {
 					t.Fatalf("step %d at: %v", i, err)
 				}
-				before := len(hub.fakeHub.pushed())
+				before := len(hub.Hub.(*fakeHub).pushed())
 
 				switch {
 				case step.Switch != "":
@@ -89,12 +102,12 @@ func TestWatchFixturePushesSequences(t *testing.T) {
 					if err != nil {
 						t.Fatalf("step %d AddAssistantPageReading: %v", i, err)
 					}
-					s.pageReadingWritten(ctx, updated)
+					pageReadingWrittenAtLatestForTest(t, s, database, updated)
 				default:
 					t.Fatalf("step %d has no action", i)
 				}
 
-				pushed := hub.fakeHub.pushed()[before:]
+				pushed := hub.Hub.(*fakeHub).pushed()[before:]
 				gotPush := len(pushed) > 0
 				if gotPush != step.Push {
 					t.Fatalf("step %d (%s): pushed=%v (%+v), want %v", i, step.At, gotPush, pushed, step.Push)
@@ -107,7 +120,7 @@ func TestWatchFixturePushesSequences(t *testing.T) {
 					if n.Title != p.Title || n.Level != assistantwire.LevelP1 || n.RelatedKey != "page-alert:"+p.ID {
 						t.Fatalf("step %d push metadata: %+v", i, n)
 					}
-					wantReading := formatWatchValue(*step.Value, "USD")
+					wantReading := views.FormatWatchValue(*step.Value, "USD")
 					if !strings.Contains(n.Body, "Rent for a 1-bed on Elm Street") || !strings.Contains(n.Body, wantReading) {
 						t.Fatalf("step %d push body = %q, want question and %q", i, n.Body, wantReading)
 					}
@@ -125,17 +138,17 @@ func TestWatchFixturePushesSequences(t *testing.T) {
 }
 
 // alert_text is included in the push body when present, deep link points to /extension/-pages/<id>, and
-// pageReadingWritten invalidates the page, Dashboards index and Overview card.
+// PageReadingWritten invalidates the page, Dashboards index and Overview card.
 func TestWatchAlertTextDeepLinkAndInvalidations(t *testing.T) {
 	s, hub, database := pagesTestService(t)
-	hub.fakeHub.hello.Locale = string(i18n.En)
+	hub.Hub.(*fakeHub).hello.Locale = string(i18n.En)
 	ctx := context.Background()
 	now := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
 
 	watchJSON := `{"question":"Rent for a 1-bed on Elm Street","display":"number","unit":"USD","alert":{"when":"below","value":2000}}`
 	p := keptWatchPage(t, database, "Elm Street rent", "money", watchJSON, "", true, true, now.Add(-time.Hour))
 
-	if got := pageAlertDeepLink(p.ID); got != "/extension/-pages/"+p.ID {
+	if got := views.PageAlertDeepLink(p.ID); got != "/extension/-pages/"+p.ID {
 		t.Fatalf("deep link = %q, want /extension/-pages/%s", got, p.ID)
 	}
 
@@ -149,9 +162,9 @@ func TestWatchAlertTextDeepLinkAndInvalidations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.pageReadingWritten(ctx, updated)
+	pageReadingWrittenAtLatestForTest(t, s, database, updated)
 
-	pushed := hub.fakeHub.pushed()
+	pushed := hub.Hub.(*fakeHub).pushed()
 	if len(pushed) != 1 {
 		t.Fatalf("got %d pushes, want 1", len(pushed))
 	}
@@ -161,11 +174,9 @@ func TestWatchAlertTextDeepLinkAndInvalidations(t *testing.T) {
 	}
 
 	// Verify invalidations queued for page, index, and Overview card g_<hex>.
-	s.pages.events.mu.Lock()
-	_, pagePending := s.pages.events.queue.pending[p.ID]
-	_, idxPending := s.pages.events.queue.pending[pagesIndex]
-	_, ovPending := s.pages.events.queue.pending[overviewCardID(p.ID)]
-	s.pages.events.mu.Unlock()
+	pagePending, _ := s.viewsComp().PageEventWaiting(p.ID)
+	idxPending, _ := s.viewsComp().PageEventWaiting(views.PagesIndex)
+	ovPending, _ := s.viewsComp().PageEventWaiting(views.OverviewCardID(p.ID))
 	if !pagePending || !idxPending || !ovPending {
 		t.Fatalf("missing invalidations: page=%v index=%v overview=%v", pagePending, idxPending, ovPending)
 	}
@@ -175,7 +186,7 @@ func TestWatchAlertTextDeepLinkAndInvalidations(t *testing.T) {
 // and never enter the card ledger.
 func TestWatchNothingElsePushes(t *testing.T) {
 	s, hub, database := pagesTestService(t)
-	s.turnPoll = 10 * time.Millisecond
+	s.schedule().SetTurnPoll(10 * time.Millisecond)
 	ctx := context.Background()
 	beforeLedger := cardsToday(t, s)[cardPageAlert].N
 	now := time.Now().UTC()
@@ -209,29 +220,30 @@ func TestWatchNothingElsePushes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.pageReadingWritten(ctx, updated)
+	pageReadingWrittenAtLatestForTest(t, s, database, updated)
 
 	// 4. Refresh + failed check.
-	saveTestRoutine(t, s, Task{
-		ID: "rt_nopush", Title: "Check rent", Prompt: "Check", Repeat: repeatDaily, Time: "20:00",
+	saveTestRoutine(t, s, schedule.Task{
+		ID: "rt_nopush", Title: "Check rent", Prompt: "Check", Repeat: schedule.RepeatDaily, Time: "20:00",
 		Enabled: true, Push: "asked", CreatedBy: "assistant", CreatedAt: now.Add(-time.Hour),
 		RunMachineID: "server", RunSessionID: "rt-nopush-1", RunLauncher: "claude",
 	})
-	hub.fakeHub.setSessions("server", proto.Session{SessionID: "main-1", Assistant: true}, proto.Session{SessionID: "rt-nopush-1", Assistant: true})
-	hub.fakeHub.mu.Lock()
-	hub.fakeHub.failAssistant = errors.New("offline")
-	hub.fakeHub.failSend = errors.New("offline")
-	hub.fakeHub.failStart = errors.New("offline")
-	hub.fakeHub.mu.Unlock()
-	if _, _, err := database.BindAssistantPageRoutine(ctx, p.ID, "rt_nopush", now); err != nil {
-		t.Fatal(err)
-	}
+	hub.Hub.(*fakeHub).setSessions("server", proto.Session{SessionID: "main-1", Assistant: true}, proto.Session{SessionID: "rt-nopush-1", Assistant: true})
+	hub.Hub.(*fakeHub).mu.Lock()
+	hub.Hub.(*fakeHub).failAssistant = errors.New("offline")
+	hub.Hub.(*fakeHub).failSend = errors.New("offline")
+	hub.Hub.(*fakeHub).failStart = errors.New("offline")
+	hub.Hub.(*fakeHub).mu.Unlock()
+	_, _, err = database.BindAssistantPageRoutine(ctx, p.ID, "rt_nopush", now)
+	mustDo(t, err)
+	_, err = database.GrantAssistantPageData(ctx, db.AssistantPageGrantRow{PageID: p.ID, GranteeKind: db.AssistantPageGrantRoutine, GranteeRef: "rt_nopush", CreatedAt: now})
+	mustDo(t, err)
 	mustPage(t, s, p.ID, wire.UIRequest{Action: "persona.refresh"})
 	waitFor(t, "failed refresh settled", func() bool {
 		return pageItem(mustPage(t, s, p.ID, wire.UIRequest{}).View, "persona.status").Text == "The check failed"
 	})
 
-	if pushed := hub.fakeHub.pushed(); len(pushed) != 0 {
+	if pushed := hub.Hub.(*fakeHub).pushed(); len(pushed) != 0 {
 		t.Fatalf("expected zero pushes from draft/update/non-tripping reading/refresh/failure, got: %+v", pushed)
 	}
 	if c := cardsToday(t, s)[cardPageAlert]; c.N != beforeLedger {

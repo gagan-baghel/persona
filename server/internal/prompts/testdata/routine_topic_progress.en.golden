@@ -1,0 +1,11 @@
+Persona 算好的事实（这次开跑时的快照，数字以此为准，别改也别另编）：
+这次不会发飞书卡片（网页版里有同样的条目，手机 App 里没有）：请在一两句总述之后，按下面的顺序把它们每件一行列出来，说清要用户做什么、去哪点。
+- 等用户处理的 0 件
+- 过去 12 小时没成 0 件
+- 过去 12 小时做完 0 件
+- 等用户验收的 0 件
+- 正在做的 0 件
+- Conversation topic progress (fresh evidence-grounded deltas; changed/why are the organizer's words, while linked next actions and blockers are canonical facts; do not invent missing details):
+  -   Release plan
+  Changed: The rollout window was confirmed.
+  Next: Verify the deployment.

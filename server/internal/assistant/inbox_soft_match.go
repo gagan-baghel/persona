@@ -9,11 +9,9 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxread"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 // Matching owns no source actions: it only proposes a reversible task link from this manager's snapshot.
@@ -73,70 +71,11 @@ func (s *Service) matchPlannedInbox(ctx context.Context, machine, conversation s
 
 func softTaskText(t PlanTask) string { return t.Title + "\n" + t.Prompt + "\n" + t.InboxMatchText }
 
-func softNormalize(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }
-
-// Names are whole normalized phrases, never substrings of a different group or person's name.
-func softPhrase(text, phrase string) bool {
-	text, phrase = softNormalize(text), softNormalize(phrase)
-	if phrase == "" {
-		return false
-	}
-	for start := 0; start <= len(text); {
-		i := strings.Index(text[start:], phrase)
-		if i < 0 {
-			return false
-		}
-		i += start
-		end := i + len(phrase)
-		before, after := true, true
-		if i > 0 {
-			r, _ := utf8.DecodeLastRuneInString(text[:i])
-			before = !unicode.IsLetter(r) && !unicode.IsDigit(r)
-		}
-		if end < len(text) {
-			r, _ := utf8.DecodeRuneInString(text[end:])
-			after = !unicode.IsLetter(r) && !unicode.IsDigit(r)
-		}
-		if before && after {
-			return true
-		}
-		start = end
-	}
-	return false
-}
-
-var softURL = lazyre.New(`https?://[^\s<>"\x60]+`)
-
-func softURLs(text string) []string {
-	var out []string
-	for _, u := range softURL.FindAllString(text, -1) {
-		// A bare origin is not a discriminating URL.
-		rest := u[strings.Index(u, "://")+3:]
-		if i := strings.IndexByte(rest, '/'); i >= 0 && len(rest[i:]) > 1 {
-			out = append(out, u)
-		}
-	}
-	return out
-}
-func softSharedURL(a, b string) bool {
-	urls := softURLs(a)
-	for _, u := range softURLs(b) {
-		if slices.Contains(urls, u) {
-			return true
-		}
-	}
-	return false
-}
-func softDistinct(text string) bool {
-	text = softNormalize(text)
-	chars := map[rune]bool{}
-	for _, r := range text {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			chars[r] = true
-		}
-	}
-	return utf8.RuneCountInString(text) >= 32 && len(chars) >= 12
-}
+func softNormalize(s string) string          { return inboxread.SoftNormalize(s) }
+func softPhrase(text, phrase string) bool    { return inboxread.SoftPhrase(text, phrase) }
+func softSharedURL(a, b string) bool         { return inboxread.SoftSharedURL(a, b) }
+func softDistinct(text string) bool          { return inboxread.SoftDistinct(text) }
+func softGroupPhrase(text, name string) bool { return inboxread.SoftGroupPhrase(text, name) }
 func softMessages(it *InboxItem) []InboxChainMessage {
 	var out []InboxChainMessage
 	for _, e := range it.Chain {
@@ -146,83 +85,35 @@ func softMessages(it *InboxItem) []InboxChainMessage {
 	}
 	return out
 }
+
+// softItemView adapts the root's mutable item to the read-only snapshot the
+// inboxread soft-match rules compute from. It runs under the inbox lock.
+func softItemView(it *InboxItem) inboxread.SoftItem {
+	messages := softMessages(it)
+	viewMessages := make([]inboxread.SoftMessage, len(messages))
+	for i, m := range messages {
+		viewMessages[i] = inboxread.NewSoftMessage(m.Sender, m.Text, m.At)
+	}
+	larkPresent := it.Lark != nil
+	feedID := ""
+	if it.Lark != nil {
+		feedID = it.Lark.FeedID
+	}
+	return inboxread.NewSoftItem(it.Source, it.Account, it.Last, it.Sender, it.Where, it.Title,
+		it.TitleBy, it.Preview, larkPresent, feedID, viewMessages)
+}
+
+// softStrong is the root forwarder of inboxread.SoftStrong (#34788, Lane I1).
 func softStrong(text string, it *InboxItem) bool {
-	if softPhrase(text, it.Sender) {
-		return true
-	}
-	for _, m := range softMessages(it) {
-		if softSharedURL(text, m.Text) || softDistinct(m.Text) && strings.Contains(softNormalize(text), softNormalize(m.Text)) {
-			return true
-		}
-	}
-	// Preview is source text, unlike the generated summary and surrounding Context.
-	return softSharedURL(text, it.Preview) || softDistinct(it.Preview) && strings.Contains(softNormalize(text), softNormalize(it.Preview))
+	return inboxread.SoftStrong(text, softItemView(it))
 }
 
-// A group name must end at a source-style delimiter or its own line, not inside a longer name.
-func softGroupPhrase(text, name string) bool {
-	name = softNormalize(name)
-	if name == "" {
-		return false
-	}
-	for _, line := range strings.Split(text, "\n") {
-		line = softNormalize(line)
-		for start := 0; start < len(line); {
-			i := strings.Index(line[start:], name)
-			if i < 0 {
-				break
-			}
-			i += start
-			tail := strings.TrimSpace(line[i+len(name):])
-			// i18n-ignore: delimiters in source group names and user messages, not displayed text.
-			if softPhrase(line, name) && (tail == "" || strings.ContainsRune(":,;.!?\"'[]()：，；。！？【】（）", []rune(tail)[0])) {
-				return true
-			}
-			start = i + len(name)
-		}
-	}
-	return false
-}
+// softPlace is the root forwarder of inboxread.SoftPlace (#34788, Lane I1).
+func softPlace(it *InboxItem) string { return inboxread.SoftPlace(softItemView(it)) }
 
-func softPlace(it *InboxItem) string {
-	if it.Where != "" {
-		return it.Where
-	}
-	// A rewritten topic title cannot attest the source group name in legacy rows.
-	if it.TitleBy != "" {
-		return ""
-	}
-	return it.Title
-}
-
-// Equivalence needs a message, not overlapping context. Source-local positions never identify a cross-source message.
+// softEquivalent is the root forwarder of inboxread.SoftEquivalent (#34788, Lane I1).
 func softEquivalent(a, b *InboxItem) bool {
-	if softNormalize(softPlace(a)) != softNormalize(softPlace(b)) {
-		return false
-	}
-	if a.Source == b.Source && a.Account == b.Account && a.Last != "" && a.Last == b.Last && a.Lark != nil && b.Lark != nil && a.Lark.FeedID != "" && a.Lark.FeedID == b.Lark.FeedID {
-		return true
-	}
-	if a.Source == b.Source {
-		if a.Lark == nil || b.Lark == nil || a.Lark.FeedID == "" || a.Lark.FeedID != b.Lark.FeedID || a.Account != b.Account {
-			return false
-		}
-	}
-	for _, x := range softMessages(a) {
-		for _, y := range softMessages(b) {
-			if x.At == nil || y.At == nil || x.Sender == "" || softNormalize(x.Sender) != softNormalize(y.Sender) {
-				continue
-			}
-			d := x.At.Sub(*y.At)
-			if d < -2*time.Minute || d > 2*time.Minute {
-				continue
-			}
-			if softDistinct(x.Text) && softNormalize(x.Text) == softNormalize(y.Text) || softSharedURL(x.Text, y.Text) {
-				return true
-			}
-		}
-	}
-	return false
+	return inboxread.SoftEquivalent(softItemView(a), softItemView(b))
 }
 
 // Under inbox.mu. The complete matching topic must be pairwise equivalent; transitive context overlap is not proof.
@@ -234,7 +125,7 @@ func (b *inboxBook) softInboxCandidates(text string, task PlanTask, now time.Tim
 		if at.IsZero() {
 			at = it.UpdatedAt
 		}
-		if !it.open() || it.Tier != TierAction || !inboxTaskLinkEligible(it) || excluded(it) || mutedBy(b.mutes, it) != nil || at.IsZero() || now.Sub(at) > 24*time.Hour || at.After(now.Add(time.Minute)) {
+		if !it.open() || it.Tier != TierAction || !inboxTaskLinkEligible(it) || excluded(it) || b.mutedBy(it) != nil || at.IsZero() || now.Sub(at) > 24*time.Hour || at.After(now.Add(time.Minute)) {
 			continue
 		}
 		if it.Kind != KindGroup && it.Kind != KindMention || it.Lark != nil && !it.Lark.IsGroup {

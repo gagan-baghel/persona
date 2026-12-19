@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "cases": [
+    {"name": "shanghai_is_shifted", "input": {"lat": 31.2304, "lon": 121.4737}, "expected": {"lat": 31.228457738, "lon": 121.478223059}},
+    {"name": "hangzhou_is_shifted", "input": {"lat": 30.25, "lon": 120.15}, "expected": {"lat": 30.247677961, "lon": 120.154706946}},
+    {"name": "guangzhou_is_shifted", "input": {"lat": 23.1291, "lon": 113.2644}, "expected": {"lat": 23.12642334, "lon": 113.269729592}},
+    {"name": "hong_kong_is_shifted", "input": {"lat": 22.3193, "lon": 114.1694}, "expected": {"lat": 22.316550799, "lon": 114.174367066}},
+    {"name": "taipei_is_shifted", "input": {"lat": 25.033, "lon": 121.5654}, "expected": {"lat": 25.03006599, "lon": 121.569173126}},
+    {"name": "urumqi_is_shifted", "input": {"lat": 43.8256, "lon": 87.6168}, "expected": {"lat": 43.826805393, "lon": 87.619649949}},
+    {"name": "hanoi_is_cut_out", "input": {"lat": 21.0278, "lon": 105.8342}, "expected": {"lat": 21.0278, "lon": 105.8342}},
+    {"name": "ulaanbaatar_is_outside", "input": {"lat": 47.8864, "lon": 106.9057}, "expected": {"lat": 47.8864, "lon": 106.9057}},
+    {"name": "vladivostok_is_cut_out", "input": {"lat": 43.1155, "lon": 131.8855}, "expected": {"lat": 43.1155, "lon": 131.8855}},
+    {"name": "tokyo_is_outside", "input": {"lat": 35.6762, "lon": 139.6503}, "expected": {"lat": 35.6762, "lon": 139.6503}},
+    {"name": "london_is_outside", "input": {"lat": 51.5072, "lon": -0.1276}, "expected": {"lat": 51.5072, "lon": -0.1276}}
+  ]
+}

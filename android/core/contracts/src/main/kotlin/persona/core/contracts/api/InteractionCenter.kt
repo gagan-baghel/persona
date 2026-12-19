@@ -16,6 +16,8 @@ interface InteractionCenter {
      * does (`Delegated.announces`). A snapshot that lists a request, again or for the first time, is not an arrival.
      */
     val arrivals: Flow<Interaction> get() = emptyFlow()
+    /** A terminal Codex question closed before its answer could be delivered. */
+    val lostAnswers: Flow<Unit> get() = emptyFlow()
     suspend fun refresh()
     /** [refresh], as far as request [id] is concerned: merged over hub groups, only the group it belongs to (#5697). */
     suspend fun refresh(id: String) = refresh()

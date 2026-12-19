@@ -22,6 +22,7 @@ export const CONTEXT_BREAKDOWN_ORDER: readonly ContextBreakdownKey[] = [
 ];
 
 export interface ContextBreakdownCategory {
+  unavailable?: boolean;
   key: ContextBreakdownKey;
   tokens: number;
   /** Share of total window/denominator in [0, 100]. */
@@ -31,6 +32,7 @@ export interface ContextBreakdownCategory {
 }
 
 export interface SessionContextBreakdown {
+  partial?: boolean;
   source: "exact" | "estimated";
   segments: ContextBreakdownCategory[];
   occupiedTokens: number;
@@ -161,6 +163,7 @@ function hitRateOf(input: number, cacheRead: number, cacheWrite: number): { hasC
 export function normalizeContextBreakdown(
   raw: ContextBreakdown | null | undefined,
   contextWindow?: number,
+  currentTokens?: number,
 ): SessionContextBreakdown | null {
   if (!raw || (raw.source !== "exact" && raw.source !== "estimated")) return null;
 
@@ -175,7 +178,10 @@ export function normalizeContextBreakdown(
 
   const win = typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0 ? Math.round(contextWindow) : 0;
   const rawFree = nonNegInt(raw.free);
-  const freeTokens = rawFree !== null ? rawFree : win > 0 && rawSegments.length > 0 ? Math.max(0, win - occupiedTokens) : null;
+  // A partial report may only cover a subset of the current window.
+  const partial = rawSegments.length < CONTEXT_BREAKDOWN_ORDER.length;
+  const used = partial && currentTokens ? Math.max(occupiedTokens, currentTokens) : occupiedTokens;
+  const freeTokens = rawFree ?? (win > 0 && rawSegments.length > 0 ? Math.max(0, win - used) : null);
   const rawThreshold = nonNegInt(raw.auto_compact_threshold);
   const autoCompactThreshold = rawThreshold !== null && rawThreshold > 0 ? rawThreshold : null;
 
@@ -204,6 +210,7 @@ export function normalizeContextBreakdown(
 
   return {
     source: raw.source,
+    partial,
     segments,
     occupiedTokens,
     freeTokens,
@@ -482,7 +489,7 @@ export function buildSessionInsights(
 
   const context = contextUsage(session);
   const rawBreakdown = options && "breakdown" in options ? options.breakdown : session?.context_breakdown;
-  const breakdown = normalizeContextBreakdown(rawBreakdown, context?.window ?? session?.context_window);
+  const breakdown = normalizeContextBreakdown(rawBreakdown, context?.window ?? session?.context_window, context?.tokens);
   const ttftOverride = options && "ttftMs" in options ? options.ttftMs : undefined;
 
   return {

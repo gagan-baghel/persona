@@ -173,11 +173,11 @@ describe("a switch that waits for the next message", () => {
     expect(none.note).toBeUndefined();
   });
 
-  it("the pill names it: the launcher, its list's name for the model (the default when none was picked), the effort", () => {
+  it("the pill names it: the launcher, its list's name for the model (none picked: the one its default entry runs), the effort", () => {
     expect(pendingView(session({ pending_switch: { launcher: "work", model: "glm-5.3" } }), listOf)).toEqual({ engine: "claude", provider: "work", model: "GLM 5.3", effort: "high" });
-    expect(pendingView(session({ pending_switch: { launcher: "work", effort: "low" } }), listOf)).toEqual({ engine: "claude", provider: "work", model: "Default (recommended)", effort: "low" });
+    expect(pendingView(session({ pending_switch: { launcher: "work", effort: "low" } }), listOf)).toEqual({ engine: "claude", provider: "work", model: "GLM 5.3", effort: "low" });
     // its list not read: a short form of the ID, else "Default model"
-    expect(pendingView(session({ pending_switch: { launcher: "relay", model: "claude-sonnet-5-5" } }), () => ({}))!.model).toBe("sonnet 5.5");
+    expect(pendingView(session({ pending_switch: { launcher: "relay", model: "claude-sonnet-5-5" } }), () => ({}))!.model).toBe("Sonnet 5.5");
     expect(pendingView(session({ pending_switch: { launcher: "relay" } }), () => ({}))!.model).toBe(t("chat-modelpill.default_model"));
     expect(pendingView(session(), listOf)).toBeNull();
     expect(pendingView(session({ pending_switch: { launcher: "claude" } }), listOf)).toBeNull();

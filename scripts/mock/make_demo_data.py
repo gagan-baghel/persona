@@ -228,7 +228,7 @@ data = {
     "dirs": m.mock_dirs("macbook", "")[0],
 }
 
-with open(OUT, "w") as f:
+with open(OUT, "w", encoding="utf-8", newline="\n") as f:
     json.dump(relative(data), f, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     f.write("\n")
 print("wrote %s (%d KB)" % (os.path.relpath(OUT), os.path.getsize(OUT) // 1024))

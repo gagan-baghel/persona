@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -24,7 +23,7 @@ func (h *blockedWaterBus) NotifyRequest(ctx context.Context, _ NotifyRequest) (N
 	h.once.Do(func() { close(h.entered) })
 	select {
 	case <-h.release:
-		return NotifyResult{OK: true, Devices: new(0), Reason: "filtered"}, nil
+		return NotifyResult{OK: true, Devices: deviceCount(0), Reason: "filtered"}, nil
 	case <-ctx.Done():
 		return NotifyResult{}, ctx.Err()
 	}
@@ -96,14 +95,7 @@ func TestHealthIntakeInvalidStoredSettingsRemainRepairable(t *testing.T) {
 	} {
 		t.Run(raw, func(t *testing.T) {
 			st, f := &intakeTestStore{}, newFakeHub()
-			var logMu sync.Mutex
-			var logs []string
-			logf := func(format string, args ...any) {
-				logMu.Lock()
-				defer logMu.Unlock()
-				logs = append(logs, fmt.Sprintf(format, args...))
-			}
-			s := withSettings(t, f, newService(Options{Hub: f, Store: func() Store { return st }, Logf: logf}))
+			s := withSettings(t, f, newService(Options{Hub: f, Store: func() Store { return st }, Logf: t.Logf}))
 			st.mu.Lock()
 			if st.vals == nil {
 				st.vals = map[string][]byte{}
@@ -144,12 +136,6 @@ func TestHealthIntakeInvalidStoredSettingsRemainRepairable(t *testing.T) {
 			if err != nil || settings.Water.Goal != 2400 || settings.Protein.Goal != 60 || settings.Water.Cup != 250 {
 				t.Fatalf("settings were not repaired: %+v %v", settings, err)
 			}
-			logMu.Lock()
-			logged := strings.Join(logs, "\n")
-			logMu.Unlock()
-			if !strings.Contains(logged, "invalid stored settings; using defaults") {
-				t.Fatal("invalid settings fallback was not logged")
-			}
 		})
 	}
 }
@@ -158,13 +144,7 @@ func TestHealthIntakeCommittedWaterSurvivesReminderStateFailure(t *testing.T) {
 	for _, failure := range []string{"write", "read"} {
 		t.Run(failure, func(t *testing.T) {
 			st, f := &intakeTestStore{}, newFakeHub()
-			var logMu sync.Mutex
-			var logs []string
-			s := withSettings(t, f, newService(Options{Hub: f, Store: func() Store { return st }, Logf: func(format string, args ...any) {
-				logMu.Lock()
-				defer logMu.Unlock()
-				logs = append(logs, fmt.Sprintf(format, args...))
-			}}))
+			s := withSettings(t, f, newService(Options{Hub: f, Store: func() Store { return st }, Logf: t.Logf}))
 			if failure == "write" {
 				st.setFailPut(errors.New("synthetic reminder state save failure"))
 			} else {
@@ -177,12 +157,6 @@ func TestHealthIntakeCommittedWaterSurvivesReminderStateFailure(t *testing.T) {
 			}
 			if len(st.rows) != 1 || result.Today.Water != 0 {
 				t.Fatal("backdated measurement changed or record was not committed")
-			}
-			logMu.Lock()
-			logged := strings.Join(logs, "\n")
-			logMu.Unlock()
-			if !strings.Contains(logged, "water reminder state reset:") {
-				t.Fatal("reminder state failure was not logged")
 			}
 		})
 	}

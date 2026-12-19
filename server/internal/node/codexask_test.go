@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/dialogwire"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -161,6 +163,40 @@ func TestCodexCardsListed(t *testing.T) {
 	}
 }
 
+func TestOSC7501GatesPeriodicCodexApprovalReads(t *testing.T) {
+	n, f, _ := codexNode(t, proto.StatusBlocked, cxAsyncCall, cxAsyncOut)
+	f.setScreen(cxPane, screenFixture(t, "codex-0.163.0-exec-approval-120.txt"))
+	for _, tc := range []struct {
+		name    string
+		report  *dialogwire.OSC7501Status
+		approve bool
+	}{
+		{"working", &dialogwire.OSC7501Status{State: dialogwire.OSC7501Working, Authoritative: true}, false},
+		{"idle", &dialogwire.OSC7501Status{State: dialogwire.OSC7501Idle, Authoritative: true}, false},
+		{"permission", &dialogwire.OSC7501Status{State: dialogwire.OSC7501Blocked, Kind: dialogwire.OSC7501Permission, Authoritative: true}, true},
+		{"unverified", &dialogwire.OSC7501Status{State: dialogwire.OSC7501Idle}, true},
+		{"cleared", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := n.agents[cxID]
+			a.OSC7501 = tc.report
+			n.agents[cxID] = a
+			f.reset()
+			cards := n.codexCardsNow(t.Context(), "")
+			if len(cards) == 0 || len(cards[0].ix.Questions) != 1 {
+				t.Fatalf("lost rollout question: %+v", cards)
+			}
+			if tc.approve {
+				if len(cards) != 2 || cards[1].approval == nil || len(cards[1].approval.Options) < 2 {
+					t.Fatalf("missing screen approval options: %+v", cards)
+				}
+			} else if reads := f.trace("pane.read"); len(cards) != 1 || len(reads) != 0 {
+				t.Fatalf("non-blocked report: cards = %+v, reads = %v", cards, reads)
+			}
+		})
+	}
+}
+
 func TestCodexAnswerAsync(t *testing.T) {
 	n, f, path := codexNode(t, proto.StatusIdle, cxAsyncCall, cxAsyncOut)
 	f.setScreen(cxPane, cxEmpty)
@@ -242,6 +278,37 @@ func TestCodexTimestamplessQuestionReplacementGetsANewOccurrence(t *testing.T) {
 	err := n.codexAnswerAt(context.Background(), cxID, first.ID, first.CreatedAt, proto.Resolution{Answers: map[string]string{"Which color?": "Red"}})
 	if refusalCode(err) != screen.PromptChanged || len(*sent) != 0 {
 		t.Fatalf("the earlier occurrence answered its replacement: err=%v code=%s typed=%q", err, refusalCode(err), *sent)
+	}
+}
+
+func TestCodexSkipPublicationRequiresAnAsyncSourceTimestamp(t *testing.T) {
+	n, f, path := codexNode(t, proto.StatusIdle, cxAsyncCall, cxAsyncOut, cxTimestamplessAsk, cxSyncCall)
+	hub := newScriptHub(t, answerWith(proto.Resolution{}), notifyOK)
+	n.peer = hub.n.peer
+	n.syncCodexCards(t.Context())
+	waitFor(t, "Codex card inventory", func() bool {
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		return len(hub.codexLists) == 1
+	})
+	hub.mu.Lock()
+	cards, skipIDs := hub.codexLists[0], hub.codexSkipLists[0]
+	hub.mu.Unlock()
+	if len(cards) != 3 || len(skipIDs) != 1 {
+		t.Fatalf("want three cards and one skippable card, got %+v, %v", cards, skipIDs)
+	}
+	for _, card := range cards {
+		if card.CanCancel || (card.ToolUseID == "call_a1") != (proto.CodexQuestionID(card.ID) == skipIDs[0]) {
+			t.Fatalf("unexpected cancellation capability: %+v (skip IDs %v)", card, skipIDs)
+		}
+	}
+	if err := n.codexAnswer(t.Context(), cxID, string(skipIDs[0]), proto.Resolution{Cancel: true}); err == nil {
+		t.Fatal("a direct node cancellation was accepted")
+	}
+	assertTrace(t, f.trace("pane.send_text", "pane.send_keys"), nil)
+	appendLine(t, path, `{"type":"event_msg","payload":{"type":"task_complete"}}`)
+	if cards := n.codexCardsNow(t.Context(), cxID); len(cards) != 2 {
+		t.Fatalf("turn completion did not withdraw only the blocking question: %+v", cards)
 	}
 }
 
@@ -809,5 +876,118 @@ func TestTerminalCodexAnswerChecksRolloutWhileScreenLooksIdle(t *testing.T) {
 	sent := codexTUI(t, f, path)
 	if err := n.codexAnswerAtMode(t.Context(), cxID, card.ID, card.CreatedAt, answers, true); err != nil || len(*sent) != 1 {
 		t.Fatalf("idle answer = %v, sent %q", err, *sent)
+	}
+}
+
+func TestTerminalCodexNativeBusyAnswer(t *testing.T) {
+	for _, outcome := range []string{"confirmed", "inline code", "different code", "custom", "wrong question", "unknown pane", "lost receipt", "draft", "custom draft", "compaction", "multiple questions", "legacy manager", "native draft choice"} {
+		t.Run(outcome, func(t *testing.T) {
+			sourceQuestion := "Which color should the banner be?"
+			displayQuestion := sourceQuestion
+			if outcome == "inline code" || outcome == "different code" {
+				sourceQuestion = "Which color should `palette.go` use for `Accent`?"
+				displayQuestion = "Which color should palette.go use for Accent?"
+				if outcome == "different code" {
+					displayQuestion = strings.Replace(displayQuestion, "Accent", "Accent2", 1)
+				}
+			}
+			call := strings.ReplaceAll(cxAsyncCall, "Which color should the banner be?", sourceQuestion)
+			n, f, path := codexNode(t, proto.StatusWorking, call, cxAsyncOut, `{"type":"event_msg","payload":{"type":"task_started","turn_id":"busy"}}`)
+			collapsed := "• Working (10s • esc to interrupt)\n• Queued follow-up inputs\n  ? 1 question\n    ⇧← to answer\n\n› Ask Codex to do anything\n\n  GPT-6 low · /private/tmp/project\n"
+			if outcome == "multiple questions" {
+				appendLine(t, path, cxToday(strings.ReplaceAll(cxAsyncCall, "call_a1", "call_a2")))
+			}
+			if outcome == "compaction" {
+				collapsed = strings.ReplaceAll(collapsed, "Working (10s", "Compacting context (10s")
+			}
+			if outcome == "draft" {
+				collapsed = strings.ReplaceAll(collapsed, "Ask Codex to do anything", "A local draft")
+			}
+			labels := []string{"Red", "Green", "Blue", "Other"}
+			if outcome == "custom draft" || outcome == "native draft choice" {
+				labels[3] = "Local native draft"
+			}
+			selected := 0
+			render := func() string {
+				title := displayQuestion
+				if outcome == "wrong question" {
+					title = "An unrelated question?"
+				}
+				pane := "• Queued follow-up inputs\n\n  " + title + "\n\n"
+				for i, label := range labels {
+					cursor := "  "
+					if i == selected {
+						cursor = "› "
+					}
+					pane += fmt.Sprintf("  %s%d. %s\n", cursor, i+1, label)
+				}
+				pane += "\n  enter submit   ⌃] skip   ⇧→ main prompt\n"
+				if outcome == "unknown pane" {
+					return "Unknown native screen"
+				}
+				return pane
+			}
+			f.setScreen(cxPane, collapsed)
+			card := n.codexCardsNow(t.Context(), cxID)[0]
+			answer := "Green"
+			if outcome == "custom" || outcome == "custom draft" {
+				answer = "Golden kiwi"
+			}
+			resolution := proto.Resolution{Answers: map[string]string{sourceQuestion: answer}}
+			writes, texts := 0, 0
+			f.after(func(c herdrCall) {
+				switch {
+				case isKeys("shift+left")(c):
+					f.setScreen(cxPane, render())
+				case isKeys("down")(c):
+					selected++
+					f.setScreen(cxPane, render())
+				case c.Method == "pane.send_text":
+					texts++
+					labels[selected] = unpaste(str(c.Params["text"]))
+					f.setScreen(cxPane, render())
+				case isKeys("enter")(c):
+					writes++
+					f.setScreen(cxPane, collapsed)
+					if outcome == "confirmed" || outcome == "inline code" || outcome == "custom" {
+						msg, err := codexReplyText(&card, resolution)
+						if err != nil {
+							t.Fatal(err)
+						}
+						appendLine(t, path, cxUserLine(msg))
+					}
+				}
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			err := n.codexAnswerAtDelivery(ctx, cxID, card.ix.ID, card.ix.CreatedAt, resolution, true, outcome != "legacy manager")
+			want := ""
+			if outcome != "confirmed" && outcome != "inline code" && outcome != "custom" {
+				want = proto.CodexAnswerBusy
+			}
+			if outcome == "lost receipt" {
+				want = proto.AnswerUnconfirmed
+			}
+			if refusalCode(err) != want || (want == "" && err != nil) {
+				t.Fatalf("result %v (%s), want %s", err, refusalCode(err), want)
+			}
+			expected := 1
+			if want == proto.CodexAnswerBusy {
+				expected = 0
+			}
+			expectedTexts := 0
+			if outcome == "custom" {
+				expectedTexts = 1
+			}
+			if writes != expected || texts != expectedTexts {
+				t.Fatalf("submissions=%d, texts=%d", writes, texts)
+			}
+			if want == "" { // A second delivery for the resolved occurrence cannot type again.
+				_ = n.codexAnswerAtDelivery(ctx, cxID, card.ix.ID, card.ix.CreatedAt, resolution, true, outcome != "legacy manager")
+				if writes != 1 {
+					t.Fatalf("duplicate submission: %d", writes)
+				}
+			}
+		})
 	}
 }

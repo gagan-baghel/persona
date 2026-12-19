@@ -9,14 +9,17 @@ import { connectorOpenTitle } from "./connector-profiles";
 import { contextBody } from "./context-body";
 import { inboxConversationPage, spacePage } from "./conversation-page";
 import { openFromInbox } from "./inbox-nav";
+import { inboxWorkRoute, type InboxWorkKind, type InboxWorkScope } from "./inbox-work";
 import type { ContextRef } from "./links";
 import { larkPath } from "./lark-accounts";
 import { mailReading } from "./mail";
-import { baseName, uuid } from "./format";
+import { uuid } from "./format";
+import { displayInteractionTitle } from "./interaction-title";
 import type { Route } from "./router";
 import { getSession, getState } from "./store";
 import type { Interaction, Session } from "./types";
-import { type DocChange, type InboxDoc, type InboxItem, type InboxMute, type InboxMuteOption, type InboxParent, type InboxParentKind, type InboxPolicy, type InboxTree, type InboxTriage, type LarkMention, type LarkMessage, type LarkPart, type MailAccount, type MomentContent, type PolicyTier, type PolicyTwin, agentDraft, connectorReference, docTypeName, isLark, isLarkSource, itemKey, itemPath, itemRequest, itemRoute, kindLabel, sourceMailbox, unsentReplies } from "./inbox";
+import { type DocChange, type InboxDoc, type InboxItem, type InboxMute, type InboxMuteOption, type InboxParent, type InboxParentKind, type InboxPolicy, type InboxTree, type InboxTriage, type LarkMention, type LarkMessage, type LarkPart, type MailAccount, type MomentContent, type PolicyAutoAgent, type PolicyTier, type PolicyTwin, agentDraft, connectorReference, docTypeName, isLark, isLarkSource, itemKey, itemPath, itemRequest, itemRoute, sourceMailbox, unsentReplies } from "./inbox";
+import { kindLabel } from "./inbox-list";
 
 const AT_ME = t("lib-inbox.kind_at_me");
 
@@ -83,9 +86,9 @@ export function fetchInboxTree(kind: InboxParentKind, id: string, manager?: stri
 }
 
 /** Where a node of a line opens; `manager`: whose line it is (its items are that manager's too). */
-export function parentRoute(p: InboxParent, manager?: string): Route | undefined {
+export function parentRoute(p: InboxParent, manager?: string, scope?: InboxWorkScope, kind?: InboxWorkKind): Route | undefined {
   if (p.kind === "inbox") return itemRoute({ id: p.id, manager });
-  if (p.kind === "todo") return { name: "todos", id: p.id };
+  if (p.kind === "todo") return inboxWorkRoute(p.id, scope, kind);
   if (p.kind === "agent") {
     const colon = p.id.indexOf(":");
     return colon > 0 && colon < p.id.length - 1 ? { name: "agents", id: p.id } : undefined;
@@ -190,8 +193,8 @@ export function mailShort(email: string): string {
   return name.length >= 3 ? name : email;
 }
 
-export function interactionAgentTitle(ix: Interaction): string {
-  return ix.session_title?.trim() || baseName(ix.cwd) || "Agent";
+export function interactionAgentTitle(ix: Interaction, fallbackTitle?: string): string {
+  return displayInteractionTitle(ix, fallbackTitle, "Agent");
 }
 
 // ── Hand to AI ───────────────────────────────────────────
@@ -208,9 +211,12 @@ export function contextXML(kind: string, title: string, url: string, text: strin
 export const HANDOFF_PRESETS = [t("lib-inbox-page.handoff_summarize"), t("lib-inbox-page.handoff_research"), t("lib-inbox-page.handoff_handle")];
 
 /** The item as context the chat shows as a chip, then what to do with it (InboxHandOffSheet.message). */
-export function handOffMessage(it: InboxItem, ask: string): string {
+export function handOffMessage(it: InboxItem, ask: string, hasImages = false): string {
   const ref = handOffContext(it);
-  return `${contextXML(ref.kind, ref.title, ref.url, ref.text)}\n\n${ask.trim() || HANDOFF_PRESETS[0]}`;
+  const xml = contextXML(ref.kind, ref.title, ref.url, ref.text);
+  const body = ask.trim();
+  if (!body && hasImages) return xml;
+  return `${xml}\n\n${body || HANDOFF_PRESETS[0]}`;
 }
 
 /** The item as a `<persona-context kind="context">` (InboxHandOffSheet.contextRef): where it came from, its words, and how
@@ -383,11 +389,17 @@ export function policyTwinName(twin: PolicyTwin): string {
   return t(twin === "first" ? "lib-inbox-page.policy_twin_first" : twin === "never" ? "lib-inbox-page.policy_twin_never" : "lib-inbox-page.policy_twin_none");
 }
 
-/** What a policy does, for people: "Always Needs you · AI twin first", one part when it sets one. */
-export function policySummary(p: Pick<InboxPolicy, "tier" | "twin">): string {
+/** A policy auto-agent rule's words: "Always auto-start" / "Proposal only"; "" is "Follow global". */
+export function policyAutoAgentName(autoAgent: PolicyAutoAgent): string {
+  return t(autoAgent === "auto" ? "lib-inbox-page.policy_auto_agent_auto" : autoAgent === "manual" ? "lib-inbox-page.policy_auto_agent_manual" : "lib-inbox-page.policy_auto_agent_none");
+}
+
+/** What a policy does, for people: "Always Needs you · AI twin first · Always auto-start". */
+export function policySummary(p: Pick<InboxPolicy, "tier" | "twin" | "auto_agent">): string {
   const parts: string[] = [];
   if (p.tier) parts.push(policyTierName(p.tier));
   if (p.twin) parts.push(policyTwinName(p.twin));
+  if (p.auto_agent) parts.push(policyAutoAgentName(p.auto_agent));
   return parts.join(" · ");
 }
 

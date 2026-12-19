@@ -1,7 +1,7 @@
 // Renaming a meeting or note from its page (#8877, docs/assistant/meeting-minutes.md "Titles (#8873)"): the hub keeps
 // the name until the phone renames it again; an empty name gives it back to the phone, the calendar or the title written
 // from what was said.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { api, enc, errorText } from "../../lib/api";
 import { composing } from "../../lib/send-history";
@@ -39,30 +39,48 @@ export function RecordingRenameDialog({
   const initial = source ? name : "";
   const [title, setTitle] = useState(initial);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const activeIdRef = useRef(id);
+  activeIdRef.current = id;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const trimmed = title.trim();
-  const changed = trimmed !== initial && trimmed.length <= TITLE_MAX;
+  const changed = trimmed !== initial.trim() && trimmed.length <= TITLE_MAX;
   const save = async () => {
-    if (!changed || busy) return;
+    if (!changed || busyRef.current) return;
+    busyRef.current = true;
+    const targetId = id;
     setBusy(true);
     try {
-      await api(`/recordings/${enc(id)}/title`, { method: "PUT", json: { title: trimmed }, ...auth });
+      await api(`/recordings/${enc(targetId)}/title`, { method: "PUT", json: { title: trimmed }, ...auth });
+      if (!mountedRef.current || activeIdRef.current !== targetId) return;
       toast(trimmed ? t("recording.renamed") : t("recording.rename_cleared"), "ok");
       onDone();
       onClose();
     } catch (e) {
+      if (!mountedRef.current || activeIdRef.current !== targetId) return;
       toast(t("recording.rename_failed", { error: errorText(e) }), "error");
+      busyRef.current = false;
       setBusy(false);
     }
+  };
+  const close = () => {
+    if (!busy && !busyRef.current) onClose();
   };
   return (
     <Dialog
       open
-      onClose={() => !busy && onClose()}
+      onClose={close}
       title={t("recording.rename_title")}
       width={420}
       footer={
         <>
-          <Button tone="quiet" disabled={busy} onClick={onClose}>{t("common.cancel")}</Button>
+          <Button tone="quiet" disabled={busy} onClick={close}>{t("common.cancel")}</Button>
           <Button tone="primary" busy={busy} disabled={!changed} onClick={() => void save()}>{t("common.save")}</Button>
         </>
       }

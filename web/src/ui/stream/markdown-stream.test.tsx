@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Markdown } from "../Markdown";
-import { codeHighlight, loadHighlight } from "./highlight";
+import { codeHighlight, highlightCode, loadHighlight } from "./highlight";
 import { forgetShown } from "./wordFade";
 // The grammars and the plugin loaded while the file is collected, outside the test timeout (as highlight-lazy.test.tsx,
 // #4955): the lazy imports in the tests then find them loaded instead of loading them under the full suite's load.
@@ -89,6 +89,35 @@ describe("Markdown's code", () => {
     expect(render({ text: "```mermaid\ngraph TD; A-->B\n```" })).not.toContain("hljs");
     // not inside the fade's spans while streaming either
     expect(render({ text, streaming: true })).toContain('<span class="hljs-keyword">const</span>');
+  });
+
+  it("has no byte-size cliff: large code still reaches the grammar", () => {
+    const highlight = vi.fn(() => ({ type: "root" as const, children: [] }));
+    const lowlight = { highlight };
+    expect(highlightCode(lowlight, "language-js", "a".repeat(59_999))).not.toBeNull();
+    expect(highlightCode(lowlight, "language-js", "a".repeat(60_000))).not.toBeNull();
+    expect(highlightCode(lowlight, "language-js", "漢".repeat(20_000))).not.toBeNull();
+    expect(highlight).toHaveBeenCalledTimes(3);
+    expect(highlightCode(lowlight, undefined, "a".repeat(60_000))).toBeNull();
+    expect(highlightCode(lowlight, "language-js", "")).not.toBeNull();
+  });
+
+  it("highlights large fenced code off the byte cliff and keeps copy and wrap in both highlighting modes", async () => {
+    const source = "const payload = '" + "漢".repeat(20_001) + "'";
+    const text = "### Preview\n\n```js\n" + source + "\n```";
+    try {
+      for (const inBlock of [true, false]) {
+        codeHighlight.inBlock = inBlock;
+        await loadHighlight();
+        const html = render({ text });
+        expect(html).toContain("hljs-keyword");
+        expect(html).toContain("data-code-copy");
+        expect(html).toContain("data-code-wrap");
+        expect(html.includes(source.slice(-100, -1))).toBe(true);
+      }
+    } finally {
+      codeHighlight.inBlock = true;
+    }
   });
 
   it("colors each block as rehype-highlight colored the whole reply, on every path (#2465)", async () => {

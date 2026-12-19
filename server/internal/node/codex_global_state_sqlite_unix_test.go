@@ -33,6 +33,7 @@ func TestCodexDesktopQueueOnlyUnarchivedStateDBThreadWithoutThreadSource(t *test
 	codexAppDBs.Unlock()
 
 	cli := fakeNativeQueueCLI(t, home, "", "", false)
+	withCodexQueueWriter(t, home, "")
 	wantHome := realPath(home)
 	prevCLI := codexDesktopQueueCLI
 	codexDesktopQueueCLI = func(h string) string {

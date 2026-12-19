@@ -6,6 +6,7 @@ import (
 	"image"
 	"math"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -58,25 +59,7 @@ func (r *recorder) Close() error {
 }
 
 func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	var b [20]byte
-	i := len(b)
-	for n > 0 {
-		i--
-		b[i] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		i--
-		b[i] = '-'
-	}
-	return string(b[i:])
+	return strconv.Itoa(n)
 }
 
 // quality compares a decoded framebuffer with a lossless one of the same moment, over r.
@@ -126,32 +109,35 @@ func compare(a, b *image.RGBA, r image.Rectangle) quality {
 	la, lb := luma(a, r), luma(b, r)
 	w, h := r.Dx(), r.Dy()
 	const win, stride = 8, 4
+	winW, winH := min(win, w), min(win, h)
+	area := float64(winW * winH)
+	denom := float64(max(winW*winH-1, 1))
 	c1, c2 := math.Pow(0.01*255, 2), math.Pow(0.03*255, 2)
 	var sum float64
 	var n int
-	for y := 0; y+win <= h; y += stride {
-		for x := 0; x+win <= w; x += stride {
+	for y := 0; y+winH <= h; y += stride {
+		for x := 0; x+winW <= w; x += stride {
 			var ma, mb float64
-			for j := 0; j < win; j++ {
-				for i := 0; i < win; i++ {
+			for j := 0; j < winH; j++ {
+				for i := 0; i < winW; i++ {
 					ma += la[(y+j)*w+x+i]
 					mb += lb[(y+j)*w+x+i]
 				}
 			}
-			ma /= win * win
-			mb /= win * win
+			ma /= area
+			mb /= area
 			var va, vb, cov float64
-			for j := 0; j < win; j++ {
-				for i := 0; i < win; i++ {
+			for j := 0; j < winH; j++ {
+				for i := 0; i < winW; i++ {
 					da, db := la[(y+j)*w+x+i]-ma, lb[(y+j)*w+x+i]-mb
 					va += da * da
 					vb += db * db
 					cov += da * db
 				}
 			}
-			va /= win*win - 1
-			vb /= win*win - 1
-			cov /= win*win - 1
+			va /= denom
+			vb /= denom
+			cov /= denom
 			sum += ((2*ma*mb + c1) * (2*cov + c2)) / ((ma*ma + mb*mb + c1) * (va + vb + c2))
 			n++
 		}

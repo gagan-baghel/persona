@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "assistant.schema.json",
   "title": "Assistant conversations and unified entries",
-  "description": "Reading the user's conversations with the Persona assistant (docs/extensions/extensions.md \"Assistant conversations\", #1288): assistant.conversations and assistant.messages, with the permission assistant.read in the manifest's permissions.hub, checked against what the user granted (as kb.read is). Read-only. Only the assistant's own space: health-space and guest conversations are never listed or read. Only words: the user's messages and the assistant's replies, without tools, thinking, notices, images, the messages Persona typed in for the model, other sessions' messages and slash commands, and with context blocks stripped from the user's text. And telling it something: assistant.event puts one structured event into the existing main conversation (docs/extensions/extensions.md \"Assistant events\"), with the permission assistant.events. Params are strict: an unknown field is invalid_params. Plugin-side: only the hub and the program speak it. The unified ledger is separate: assistant.entries.list and event.assistant.entries.changed require assistant.entries.read; an explicitly approved extension can read personal entries across all source spaces. origin_space and category are metadata for later labeling and context-dependent use policy. Managed rulebooks (docs/assistant/rulebooks.md): assistant.rulebooks.list (assistant.entries.read) lists the rulebooks the owner set up in assistant.rulebooks; assistant.entries.write and assistant.entries.withdraw (assistant.entries.write, granted by name only) add, replace and withdraw type rule entries of a registered rulebook, and nothing else. A write the owner made on the extension's app screen carries the owner_ui_token its ui.action was given (one use, 30 seconds) and is stored as the user's; any other is stored by enkeep with agent trust. A lost race or a second active entry for a rule key is conflict with data {current_head_id, existing_id}.",
+  "description": "Reading the user's conversations with the Persona assistant (docs/extensions/extensions.md \"Assistant conversations\", #1288): assistant.conversations, assistant.messages and assistant.session_places, with the permission assistant.read in the manifest's permissions.hub, checked against what the user granted (as kb.read is). Read-only. Only the assistant's own space: health-space and guest conversations are never listed or read. Only words: the user's messages and the assistant's replies, without tools, thinking, notices, images, the messages Persona typed in for the model, other sessions' messages and slash commands, and with context blocks stripped from the user's text. And telling it something: assistant.event puts one structured event into the existing main conversation (docs/extensions/extensions.md \"Assistant events\"), with the permission assistant.events. Params are strict: an unknown field is invalid_params. Plugin-side: only the hub and the program speak it. The unified ledger is separate: assistant.entries.list and event.assistant.entries.changed require assistant.entries.read; an explicitly approved extension can read personal entries across all source spaces. origin_space and category are metadata for later labeling and context-dependent use policy. Managed rulebooks (docs/assistant/rulebooks.md): assistant.rulebooks.list (assistant.entries.read) lists the rulebooks the owner set up in assistant.rulebooks; assistant.entries.write and assistant.entries.withdraw (assistant.entries.write, granted by name only) add, replace and withdraw type rule entries of a registered rulebook, and nothing else. A write the owner made on the extension's app screen carries the owner_ui_token its ui.action was given (one use, 30 seconds) and is stored as the user's; any other is stored by enkeep with agent trust. A lost race or a second active entry for a rule key is conflict with data {current_head_id, existing_id}. Managed factbooks (docs/assistant/factbooks.md) are the generic mirror envelope for managed fact entries: the owner sets up assistant.factbooks with a slug and an extension_self_write switch (and an optional allowed_extensions list); assistant.rulebooks.list returns them alongside rulebooks; assistant.entries.write accepts type fact entries carrying the typed fact part {book, slot, kind, value, qual, vt {f,t,p,b}, ch, fp, schema}, mirrored as the tag factbook:<book>, only when the book is set up and the calling extension may self-write it; the hub stamps by with the authenticated extension id and trust agent, and assistant.entries.withdraw retires or marks wrong the book's facts under the same checks. The hub stores and notifies the mirror only; it interprets no fact semantics. A lost race or stale head is the same conflict.",
   "x-side": "plugin",
   "x-methods": {
     "assistant.conversations": {
@@ -15,6 +15,11 @@
       "params": "AssistantMessagesParams",
       "result": "AssistantMessagesResult"
     },
+    "assistant.session_places": {
+      "from": "program",
+      "params": "AssistantSessionPlacesParams",
+      "result": "AssistantSessionPlacesResult"
+    },
     "assistant.memory": {
       "from": "program",
       "params": "AssistantMemoryParams",
@@ -24,6 +29,11 @@
       "from": "program",
       "params": "AssistantEntriesParams",
       "result": "AssistantEntriesResult"
+    },
+    "assistant.memory_deliveries.list": {
+      "from": "program",
+      "params": "AssistantMemoryDeliveriesParams",
+      "result": "AssistantMemoryDeliveriesResult"
     },
     "assistant.rulebooks.list": {
       "from": "program",
@@ -111,6 +121,14 @@
           "type": "boolean",
           "description": "The main conversation."
         },
+        "space": {
+          "type": "string",
+          "description": "The non-main space slug for a space conversation; omitted for the main conversation and direction-leader conversations, whose space is empty even when they plan work for a space."
+        },
+        "project": {
+          "type": "string",
+          "description": "The bound knowledge-base project slug of a direction-leader conversation; omitted for the main conversation and ordinary conversations without that binding."
+        },
         "archived": {
           "type": "boolean"
         },
@@ -157,6 +175,77 @@
       "required": [
         "items",
         "total"
+      ]
+    },
+    "AssistantSessionPlacesParams": {
+      "description": "assistant.session_places (assistant.read): resolve a bounded batch of known bare conversation or task-session ids without listing conversations.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ids": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "string"
+          },
+          "description": "At most 200 raw ids. Empty ids are ignored and exact duplicates collapse; one result per remaining distinct id keeps first-seen order."
+        }
+      },
+      "required": [
+        "ids"
+      ]
+    },
+    "AssistantSessionPlaceID": {
+      "type": "string",
+      "x-id": "AssistantSessionPlaceID",
+      "description": "A conversation or task-session id as assistant.session_places reads it. Opaque: never parsed."
+    },
+    "AssistantSessionPlace": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/AssistantSessionPlaceID",
+          "description": "The requested id."
+        },
+        "logical_id": {
+          "$ref": "#/$defs/AssistantSessionPlaceID",
+          "description": "The public logical conversation root; equal to id for an ordinary session."
+        },
+        "found": {
+          "type": "boolean",
+          "description": "False for an unknown id or a deleted/ambiguous logical mapping; the coordinate fields are then omitted."
+        },
+        "main": {
+          "type": "boolean",
+          "description": "The logical root is the main conversation."
+        },
+        "space": {
+          "type": "string",
+          "description": "The non-main space slug; omitted for the main conversation and direction-leader conversations, whose space is empty."
+        },
+        "project": {
+          "type": "string",
+          "description": "The bound knowledge-base project slug of a direction-leader conversation."
+        }
+      },
+      "required": [
+        "id",
+        "logical_id",
+        "found"
+      ]
+    },
+    "AssistantSessionPlacesResult": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AssistantSessionPlace"
+          }
+        }
+      },
+      "required": [
+        "items"
       ]
     },
     "AssistantMessagesParams": {
@@ -213,6 +302,28 @@
         "truncated": {
           "type": "boolean",
           "description": "The text was cut for pages (a very long message)."
+        },
+        "via": {
+          "$ref": "#/$defs/AssistantMessageVia",
+          "description": "How a user message came when the owner did not write it as it stands: voice, a voice call passed it on and text is the voice assistant's wording."
+        },
+        "spoken": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "With via voice: the owner's own lines the call heard just before, as its transcription has them (a call's later messages repeat its earlier lines)."
+        },
+        "pasted": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AssistantPastedKind"
+          },
+          "description": "The kinds of text in a user message that look pasted rather than written. Absent: nothing looked pasted."
+        },
+        "own_text": {
+          "type": "string",
+          "description": "With pasted: the message without the pasted parts; absent when nothing else is left."
         }
       },
       "required": [
@@ -227,6 +338,21 @@
       "enum": [
         "user",
         "assistant"
+      ]
+    },
+    "AssistantMessageVia": {
+      "type": "string",
+      "enum": [
+        "voice"
+      ]
+    },
+    "AssistantPastedKind": {
+      "type": "string",
+      "enum": [
+        "code",
+        "quote",
+        "log",
+        "forward"
       ]
     },
     "AssistantMemoryParams": {
@@ -478,6 +604,122 @@
         "reversible"
       ]
     },
+    "AssistantMemoryEntryID": {
+      "type": "string",
+      "x-id": "AssistantMemoryEntryID",
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+      "description": "An extension-local memory.entries id, without the hub's memory-extension: prefix."
+    },
+    "AssistantMemoryConversationID": {
+      "type": "string",
+      "x-id": "AssistantMemoryConversationID",
+      "maxLength": 256,
+      "description": "Receiving assistant conversation id; empty for a worker/background delivery with no such conversation."
+    },
+    "AssistantMemoryDeliveriesParams": {
+      "type": "object",
+      "description": "assistant.memory_deliveries.list (assistant.entries.read): read the calling memory extension's own delivery journal. entry_ids are extension-local memory.entries ids (without the hub's memory-extension: prefix), 1 to 100 of them. since is inclusive, until exclusive; both are RFC 3339 times. limit defaults to 100 and may be 1 to 200. The caller's extension id comes from its authenticated grant and cannot be supplied in params.",
+      "properties": {
+        "entry_ids": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/AssistantMemoryEntryID"
+          }
+        },
+        "since": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "until": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        }
+      },
+      "required": [
+        "entry_ids",
+        "since"
+      ],
+      "additionalProperties": false
+    },
+    "AssistantMemoryRole": {
+      "type": "string",
+      "enum": ["", "main", "leader", "worker", "background"],
+      "description": "Executor role for a delivery round; empty when the current role could not be determined."
+    },
+    "AssistantMemoryDelivery": {
+      "type": "object",
+      "description": "One recorded delivery round chunk: entry ids and assembly metadata only, never entry text. conversation_id is empty for a dispatched worker or background path with no receiving assistant conversation; space and project are empty when the assembly could not establish them.",
+      "properties": {
+        "delivered_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "entry_ids": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/AssistantMemoryEntryID"
+          }
+        },
+        "conversation_id": {
+          "$ref": "#/$defs/AssistantMemoryConversationID"
+        },
+        "actor": {
+          "$ref": "#/$defs/AssistantMemoryRole"
+        },
+        "space": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "project": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "scene": {
+          "type": "string",
+          "maxLength": 32
+        }
+      },
+      "required": [
+        "delivered_at",
+        "entry_ids",
+        "conversation_id",
+        "actor",
+        "space",
+        "project",
+        "scene"
+      ],
+      "additionalProperties": false
+    },
+    "AssistantMemoryDeliveriesResult": {
+      "type": "object",
+      "properties": {
+        "deliveries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AssistantMemoryDelivery"
+          }
+        },
+        "retention_days": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "deliveries",
+        "retention_days"
+      ],
+      "additionalProperties": false
+    },
     "AssistantLedgerEntry": {
       "type": "object",
       "properties": {
@@ -542,12 +784,7 @@
         },
         "by": {
           "type": "string",
-          "enum": [
-            "user",
-            "agent",
-            "enkeep",
-            "import"
-          ]
+          "description": "The publisher. Reserved values are \"user\" (the owner, including an owner write on the extension's app screen), \"agent\", \"import\" and the legacy managed-rulebook curator id. A managed factbook self-write is stamped by the hub with the calling extension's authenticated id (the manifest id, a lowercase slug of at most 32 characters); the request cannot assert or override it."
         },
         "tag": {
           "type": "array",
@@ -572,6 +809,22 @@
         },
         "rule": {
           "$ref": "#/$defs/AssistantEntryRule"
+        },
+        "fact": {
+          "$ref": "#/$defs/AssistantFactEntry",
+          "description": "The structured part of a managed factbook entry (type \"fact\"). Its book is mirrored as the tag factbook:<book>."
+        },
+        "where": {
+          "$ref": "#/$defs/AssistantEntryWhere",
+          "description": "Optional applicability location (where the entry's rule or fact holds), decoded by the memory source component; absent on legacy entries."
+        },
+        "who": {
+          "$ref": "#/$defs/AssistantEntryWho",
+          "description": "Optional applicability actor (main conversation, direction supervisor, dispatched worker, background)."
+        },
+        "when": {
+          "$ref": "#/$defs/AssistantEntryWhen",
+          "description": "Optional validity window (start/end dates or a closing event)."
         }
       },
       "required": [
@@ -593,6 +846,156 @@
         "category"
       ]
     },
+    "AssistantApplicabilityMode": {
+      "type": "string",
+      "enum": [
+        "limited",
+        "any",
+        "unstated"
+      ],
+      "description": "Three-way applicability value: limited names the places/actors/window; any states the dimension is unrestricted; unstated means the entry never says how far it reaches."
+    },
+    "AssistantEntryPlaceKind": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "system",
+        "space",
+        "project",
+        "task"
+      ],
+      "description": "One level of the wide-to-narrow place line."
+    },
+    "AssistantEntryPlaceID": {
+      "type": "string",
+      "x-id": "AssistantEntryPlaceID",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+      "description": "The stable slug or id of one place on the applicability line (a system, a space slug, a project or workspace, or a task). Opaque: never parsed."
+    },
+    "AssistantEntryPlace": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AssistantEntryPlaceKind"
+        },
+        "id": {
+          "$ref": "#/$defs/AssistantEntryPlaceID"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Human-readable place name rendered with the entry."
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ]
+    },
+    "AssistantEntryWhere": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/AssistantApplicabilityMode"
+        },
+        "places": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/AssistantEntryPlace"
+          },
+          "description": "Places where the entry was said or used."
+        },
+        "excluded": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/AssistantEntryPlace"
+          },
+          "description": "Places the owner corrected as not applicable."
+        },
+        "reincluded": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/AssistantEntryPlace"
+          },
+          "description": "Places where a later correction restores applicability after an exclusion; the deepest covering excluded/reincluded node wins (equal depth excludes), while the limited places check still applies."
+        }
+      },
+      "required": [
+        "mode"
+      ]
+    },
+    "AssistantEntryWho": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/AssistantApplicabilityMode"
+        },
+        "executors": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "string",
+            "enum": [
+              "main",
+              "leader",
+              "worker",
+              "background"
+            ]
+          }
+        }
+      },
+      "required": [
+        "mode"
+      ]
+    },
+    "AssistantEntryWhenEnd": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}(-[0-9]{2})?(-[0-9]{2})?$"
+        },
+        "event": {
+          "type": "string",
+          "enum": [
+            "todo_closed"
+          ]
+        },
+        "ref": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 128
+        }
+      }
+    },
+    "AssistantEntryWhen": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/AssistantApplicabilityMode"
+        },
+        "start": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}(-[0-9]{2})?(-[0-9]{2})?$"
+        },
+        "end": {
+          "$ref": "#/$defs/AssistantEntryWhenEnd"
+        }
+      },
+      "required": [
+        "mode"
+      ]
+    },
     "AssistantEntriesParams": {
       "type": "object",
       "properties": {
@@ -606,12 +1009,7 @@
         },
         "by": {
           "type": "string",
-          "enum": [
-            "user",
-            "agent",
-            "enkeep",
-            "import"
-          ]
+          "description": "Optional publisher filter: one of the reserved values \"user\", \"agent\", \"enkeep\", \"import\", or the authenticated extension id that wrote managed factbook entries (a lowercase slug)."
         },
         "trust": {
           "type": "string",
@@ -638,6 +1036,10 @@
         },
         "tag": {
           "type": "string"
+        },
+        "project": {
+          "type": "string",
+          "description": "Optional project name for extension memory recall filtering and boosting in decisions_query; ignored by ledger-only listing."
         },
         "type": {
           "type": "string",
@@ -715,6 +1117,128 @@
         "group"
       ]
     },
+    "AssistantFactValidTime": {
+      "description": "The optional validity-time block of a managed fact entry (vt). f/t are open or closed interval endpoints as YYYY, YYYY-MM or YYYY-MM-DD; p is the precision (day, month, year or unknown); b is the time basis (stated, event, calendar or observed). The hub stores and mirrors the block without interpreting it.",
+      "type": "object",
+      "properties": {
+        "f": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "t": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "p": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "b": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "additionalProperties": false
+    },
+    "AssistantFactKind": {
+      "description": "The extension-defined category of a managed fact entry (AssistantFactEntry.kind). Free text, not a closed set: the hub holds no fact ontology and unknown categories pass through.",
+      "type": "string",
+      "x-text": "AssistantFactKind",
+      "maxLength": 64
+    },
+    "AssistantFactEntry": {
+      "description": "The structured part of a managed factbook entry (type fact). It mirrors one slot event of a managed factbook the owner set up in assistant.factbooks; the book is mirrored as the tag factbook:<book>. All fields are bounded strings (or the nested vt block); the hub validates shape and the book's write policy only and holds no fact ontology or settlement rules. Unknown fields are rejected at the strict write boundary.",
+      "type": "object",
+      "properties": {
+        "book": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+          "description": "The managed factbook slug; required and slug-shaped, same rule as a rulebook slug."
+        },
+        "slot": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "The stable slot key within the book, for example a namespaced subject/predicate key."
+        },
+        "kind": {
+          "$ref": "#/$defs/AssistantFactKind"
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "The slot value or event value as the extension publishes it."
+        },
+        "qual": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional qualification or qualifier that scopes the value."
+        },
+        "vt": {
+          "$ref": "#/$defs/AssistantFactValidTime"
+        },
+        "ch": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Optional channel marker describing how the fact was observed."
+        },
+        "fp": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Event fingerprint / deduplication key of an append-only fact event."
+        },
+        "schema": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Optional version marker of the fact sub-structure."
+        }
+      },
+      "required": [
+        "book"
+      ],
+      "additionalProperties": false
+    },
+    "AssistantFactbookConfig": {
+      "description": "One managed factbook the owner set up (the assistant setting assistant.factbooks), returned by assistant.rulebooks.list alongside rulebooks.",
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "scope": {
+          "$ref": "#/$defs/AssistantRulebookScope"
+        },
+        "extension_self_write": {
+          "type": "boolean",
+          "description": "Owner opt-in: extensions holding the live assistant.entries.write grant may append and withdraw this book's fact entries. Default false."
+        },
+        "allowed_extensions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "maxItems": 32,
+          "description": "Optional extension id allowlist; empty means every extension with the live grant may write."
+        }
+      },
+      "required": [
+        "slug"
+      ],
+      "additionalProperties": false
+    },
     "AssistantRulebookScope": {
       "description": "The scope a rulebook's entries are written with.",
       "type": "object",
@@ -777,6 +1301,25 @@
         }
       }
     },
+    "AssistantLedgerEntryID": {
+      "type": "string",
+      "x-id": "AssistantLedgerEntryID",
+      "description": "An entry of the assistant's unified ledger, as assistant.entries.list and assistant.entries.write name it."
+    },
+    "AssistantRulebookComputerID": {
+      "type": "string",
+      "x-id": "AssistantRulebookComputerID",
+      "description": "The machine id of a computer a managed rulebook names."
+    },
+    "AssistantEntryWithdrawStatus": {
+      "description": "What assistant.entries.withdraw makes of an active rule: superseded retires it, wrong marks it wrong.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "superseded",
+        "wrong"
+      ]
+    },
     "AssistantRulebookMaterialize": {
       "description": "An optional read-only copy on one computer, named by slug only (never a path).",
       "type": "object",
@@ -785,7 +1328,7 @@
           "type": "boolean"
         },
         "machine_id": {
-          "type": "string"
+          "$ref": "#/$defs/AssistantRulebookComputerID"
         },
         "target_slug": {
           "type": "string"
@@ -855,6 +1398,13 @@
           "items": {
             "$ref": "#/$defs/AssistantRulebookConfig"
           }
+        },
+        "factbooks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AssistantFactbookConfig"
+          },
+          "description": "The managed factbooks the owner set up in assistant.factbooks; absent or empty when none."
         }
       },
       "required": [
@@ -862,7 +1412,7 @@
       ]
     },
     "AssistantEntriesWriteParams": {
-      "description": "assistant.entries.write (assistant.entries.write): one type rule entry of a registered rulebook. replace_ids are active entries of the same rulebook it merges (each gets a superseded record); expected_head_id must still be the newest entry of its chain; idempotency_key makes a repeat answer the first write with deduplicated true.",
+      "description": "assistant.entries.write (assistant.entries.write): one managed entry of a registered managed book. A type rule entry with a rule part targets a registered rulebook and follows the rulebook writer policy; a type fact entry with a fact part targets a registered factbook whose extension_self_write is on (and whose allowed_extensions lists the caller when set) and is stored with by=<authenticated extension id>, trust agent. replace_ids are active entries of the same book it merges (each gets a superseded record); expected_head_id must still be the newest entry of its chain; idempotency_key makes a repeat answer the first write with deduplicated true. Unknown fields anywhere in the entry, including fact and fact.vt, fail the strict decode.",
       "type": "object",
       "properties": {
         "entry": {
@@ -877,11 +1427,11 @@
         "replace_ids": {
           "type": "array",
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/AssistantLedgerEntryID"
           }
         },
         "expected_head_id": {
-          "type": "string"
+          "$ref": "#/$defs/AssistantLedgerEntryID"
         },
         "idempotency_key": {
           "type": "string"
@@ -899,15 +1449,15 @@
           "$ref": "#/$defs/AssistantLedgerEntry"
         },
         "id": {
-          "type": "string"
+          "$ref": "#/$defs/AssistantLedgerEntryID"
         },
         "head_id": {
-          "type": "string"
+          "$ref": "#/$defs/AssistantLedgerEntryID"
         },
         "replaced_ids": {
           "type": "array",
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/AssistantLedgerEntryID"
           }
         },
         "deduplicated": {
@@ -921,18 +1471,14 @@
       ]
     },
     "AssistantEntriesWithdrawParams": {
-      "description": "assistant.entries.withdraw (assistant.entries.write): retire (superseded) or mark wrong one active rule of a registered rulebook, with a reason.",
+      "description": "assistant.entries.withdraw (assistant.entries.write): retire (superseded) or mark wrong one active managed entry of a registered rulebook or factbook, with a reason. Rule withdrawals keep the reason in rule.supersede_note; fact withdrawals keep it on the withdrawal record's text. The same book, grant and self-write checks as the write apply.",
       "type": "object",
       "properties": {
         "id": {
-          "type": "string"
+          "$ref": "#/$defs/AssistantLedgerEntryID"
         },
         "status": {
-          "type": "string",
-          "enum": [
-            "superseded",
-            "wrong"
-          ]
+          "$ref": "#/$defs/AssistantEntryWithdrawStatus"
         },
         "reason": {
           "type": "string"
@@ -944,7 +1490,7 @@
           "type": "string"
         },
         "expected_head_id": {
-          "type": "string"
+          "$ref": "#/$defs/AssistantLedgerEntryID"
         },
         "idempotency_key": {
           "type": "string"
@@ -964,10 +1510,10 @@
           "$ref": "#/$defs/AssistantLedgerEntry"
         },
         "id": {
-          "type": "string"
+          "$ref": "#/$defs/AssistantLedgerEntryID"
         },
         "head_id": {
-          "type": "string"
+          "$ref": "#/$defs/AssistantLedgerEntryID"
         }
       },
       "required": [
@@ -996,6 +1542,10 @@
         "rulebook": {
           "type": "string",
           "description": "The managed rulebook of the changed entry; absent for any other entry."
+        },
+        "factbook": {
+          "type": "string",
+          "description": "The managed factbook of the changed fact entry; absent for any other entry."
         }
       },
       "required": [

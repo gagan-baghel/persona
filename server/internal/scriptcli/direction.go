@@ -10,8 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeclient"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 const directionCallTimeout = 30 * time.Second
@@ -19,6 +21,7 @@ const directionCallTimeout = 30 * time.Second
 const (
 	createDirectionUsage = "scriptcli-direction.create_usage"
 	writeProgressUsage   = "scriptcli-direction.write_usage"
+	fileSessionUsage     = "scriptcli-direction.file_usage"
 )
 
 // CreateDirection runs `personad create-direction` and returns its exit code.
@@ -29,6 +32,11 @@ func CreateDirection(ctx context.Context, args []string, stdout, stderr io.Write
 // WriteProgress runs `personad write-progress` and returns its exit code.
 func WriteProgress(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return Default().WriteProgress(ctx, args, stdout, stderr)
+}
+
+// FileSession runs `personad file-session` and returns its exit code.
+func FileSession(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return Default().FileSession(ctx, args, stdout, stderr)
 }
 
 // CreateDirection creates a direction through one local node.sock request. An explicitly supplied machine and session
@@ -92,6 +100,178 @@ func (r Runner) WriteProgress(ctx context.Context, args []string, stdout, stderr
 	return r.directionCall(ctx, "write-progress", stdout, stderr, func(ctx context.Context) (nodeclient.DirectionReply, error) {
 		return nodeclient.WriteDirectionProgressNode(ctx, r.Dial, req)
 	})
+}
+
+// FileSession silently files, moves, sets on its own, or removes a session's direction filing through one local
+// node.sock request, or with --get reads it (#33333). Omitting --machine lets the local node fill in its canonical
+// machine_id.
+func (r Runner) FileSession(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	lang := i18n.Terminal()
+	fs := newFlags("file-session")
+	machine := fs.String("machine", "", "")
+	session := fs.String("session", "", "")
+	direction := fs.String("direction", "", "")
+	own := fs.Bool("own", false, "")
+	remove := fs.Bool("remove", false, "")
+	get := fs.Bool("get", false, "")
+	pos, err := split(fs, args)
+	if errors.Is(err, flag.ErrHelp) {
+		fmt.Fprintln(stdout, i18n.T(lang, fileSessionUsage))
+		return ExitOK
+	}
+	if err != nil {
+		return directionUsageError(stderr, lang, "file-session", fileSessionUsage, "invalid_flags", i18n.Args{"reason": err.Error()})
+	}
+	if len(pos) > 0 {
+		return directionUsageError(stderr, lang, "file-session", fileSessionUsage, "file_no_positional", nil)
+	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	if set["machine"] && strings.TrimSpace(*machine) == "" {
+		return directionUsageError(stderr, lang, "file-session", fileSessionUsage, "machine_non_empty", nil)
+	}
+	if strings.TrimSpace(*session) == "" {
+		return directionUsageError(stderr, lang, "file-session", fileSessionUsage, "session_required", nil)
+	}
+	hasDir := set["direction"]
+	modes := 0
+	if hasDir {
+		modes++
+	}
+	if *own {
+		modes++
+	}
+	if *remove {
+		modes++
+	}
+	if *get {
+		modes++
+	}
+	if modes != 1 {
+		return directionUsageError(stderr, lang, "file-session", fileSessionUsage, "file_target_mode", nil)
+	}
+	if hasDir && strings.TrimSpace(*direction) == "" {
+		return directionUsageError(stderr, lang, "file-session", fileSessionUsage, "direction_non_empty", nil)
+	}
+	if *get {
+		return r.readFiling(ctx, assistantwire.DirectionFilingRequest{
+			MachineID: wireids.MachineID(strings.TrimSpace(*machine)),
+			SessionID: wireids.SessionID(strings.TrimSpace(*session)),
+		}, stdout, stderr)
+	}
+	req := assistantwire.DirectionFileRequest{
+		MachineID: wireids.MachineID(strings.TrimSpace(*machine)),
+		SessionID: wireids.SessionID(strings.TrimSpace(*session)),
+	}
+	switch {
+	case hasDir:
+		d := strings.TrimSpace(*direction)
+		req.Direction = &d
+	case *own:
+		empty := ""
+		req.Direction = &empty
+	case *remove:
+		req.Direction = nil
+	}
+	parent := ctx
+	ctx, cancel := context.WithTimeout(ctx, directionCallTimeout)
+	defer cancel()
+	rep, err := nodeclient.FileDirectionSessionNode(ctx, r.Dial, req)
+	if parent.Err() != nil {
+		return ExitInterrupted
+	}
+	if err != nil {
+		why := err.Error()
+		if errors.Is(err, nodeclient.ErrNoNode) {
+			why = i18n.T(i18n.Terminal(), "scriptcli-notify.no_node")
+		}
+		fmt.Fprintf(stderr, "personad file-session: %s\n", why)
+		return ExitUnreachable
+	}
+	switch rep.Status {
+	case assistantwire.DirectionFileOK:
+		out, err := json.Marshal(struct {
+			Status    assistantwire.DirectionFileStatus `json:"status"`
+			Direction *string                           `json:"direction"`
+			Previous  *string                           `json:"previous"`
+			Changed   bool                              `json:"changed"`
+		}{
+			Status:    rep.Status,
+			Direction: rep.Direction,
+			Previous:  rep.Previous,
+			Changed:   rep.Changed,
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "personad file-session: %v\n", err)
+			return ExitUnreachable
+		}
+		_, _ = stdout.Write(append(out, '\n'))
+		return ExitOK
+	case assistantwire.DirectionFileInvalid:
+		directionFileReplyError(stderr, rep)
+		return ExitUsage
+	case assistantwire.DirectionFileFailed:
+		directionFileReplyError(stderr, rep)
+		return ExitDenied
+	default:
+		directionFileReplyError(stderr, rep)
+		return ExitUnreachable
+	}
+}
+
+// readFiling is `personad file-session --get`: one bounded read of the session's filing, printed as
+// {"status":"ok","direction":<id>|""|null[,"project":<slug>]}. It writes nothing, so its exit codes only report the read.
+func (r Runner) readFiling(ctx context.Context, req assistantwire.DirectionFilingRequest, stdout, stderr io.Writer) int {
+	parent := ctx
+	ctx, cancel := context.WithTimeout(ctx, directionCallTimeout)
+	defer cancel()
+	rep, err := nodeclient.ReadDirectionFilingNode(ctx, r.Dial, req)
+	if parent.Err() != nil {
+		return ExitInterrupted
+	}
+	if err != nil {
+		why := err.Error()
+		if errors.Is(err, nodeclient.ErrNoNode) {
+			why = i18n.T(i18n.Terminal(), "scriptcli-notify.no_node")
+		}
+		fmt.Fprintf(stderr, "personad file-session: %s\n", why)
+		return ExitUnreachable
+	}
+	fail := assistantwire.DirectionFileReply{Status: rep.Status, Code: rep.Code, Message: rep.Message}
+	switch rep.Status {
+	case assistantwire.DirectionFileOK:
+		out, err := json.Marshal(struct {
+			Status    assistantwire.DirectionFileStatus `json:"status"`
+			Direction *string                           `json:"direction"`
+			Project   string                            `json:"project,omitempty"`
+		}{Status: rep.Status, Direction: rep.Direction, Project: rep.Project})
+		if err != nil {
+			fmt.Fprintf(stderr, "personad file-session: %v\n", err)
+			return ExitUnreachable
+		}
+		_, _ = stdout.Write(append(out, '\n'))
+		return ExitOK
+	case assistantwire.DirectionFileInvalid:
+		directionFileReplyError(stderr, fail)
+		return ExitUsage
+	case assistantwire.DirectionFileFailed:
+		directionFileReplyError(stderr, fail)
+		return ExitDenied
+	default:
+		directionFileReplyError(stderr, fail)
+		return ExitUnreachable
+	}
+}
+
+func directionFileReplyError(stderr io.Writer, rep assistantwire.DirectionFileReply) {
+	why := rep.Message
+	if why == "" {
+		why = rep.Code
+	}
+	if why == "" {
+		why = string(rep.Status)
+	}
+	fmt.Fprintf(stderr, "personad file-session: %s\n", why)
 }
 
 // directionLinks collects repeated --link values verbatim: commas are ordinary URL characters, not separators.

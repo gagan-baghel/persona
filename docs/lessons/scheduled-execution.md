@@ -4,6 +4,17 @@ Task-specific scheduling, runtime-directory and editor pitfalls, plus verificati
 Keep Task dispatch helpers in Task-owned modules and leave shared scheduler and Node entry points as orchestration.
 
 ## Assistant scheduling and delivery
+- After a restart, a scheduled turn can outlive the hub's in-memory round (#32639). Check the latest prompt's
+  source when deciding whether a caller is unattended. Clearing `user_requested` alone left audited dispatch
+  open to the same turn. The owner's next message starts a new turn in the same conversation.
+
+- For briefing delivery (#31852), correlate the manager's `briefing key=` logs with the timestamp in
+  `assistant.brief_fallbacks`. A refused admission (`receipt=not_submitted`) leaves this attempt unsent.
+  A lost database reply (`receipt=unknown`) withholds the send even if the timestamp committed. A committed
+  timestamp fences retries across versions. Without a channel callback the outcome stays unknown, including
+  after a restart. Only the mirror's first-card callback confirms that card. A push handoff to a device
+  route cannot confirm arrival. Keep the fallback and successful retry keys distinct.
+
 - Localized project prompt goldens must carry the template's existing source-state facts, including the empty project.
   Regenerate only the affected locale and case, inspect the diff, and retain the original no-language goldens,
   prompt body and comparison assertions.
@@ -12,6 +23,12 @@ Keep Task dispatch helpers in Task-owned modules and leave shared scheduler and 
   slugs returns both empty values when no project matches; a new supervising-conversation argument is also passed by
   language golden tests (empty when there is no supervisor). Keep the prompt and golden assertions unchanged, then
   compile and run the caller checks together.
+
+- An Inbox item is not a chat's message log. A larkx chat is one item carrying only its newest message, so a
+  follow-up that waits for one person's reply (`wake_on`) and filters that item by sender misses a reply someone
+  else talked over seconds later. Read the chat's conversation page and match every message since the wait was set;
+  keep the messages that woke a wait on the task, so the same message never wakes it again after a restart or a
+  re-armed wait.
 
 - A selected schedule copy is not its admitted execution snapshot (#6800). Initialize to-do progress history after
   reading the task and model together, including failed admission. A new or cleared association, or a change to a
@@ -34,6 +51,14 @@ Keep Task dispatch helpers in Task-owned modules and leave shared scheduler and 
   Keep an old run snapshot's runtime only as compatibility evidence so that task starts fresh; new Claude runs
   follow the CLI-only policy. Exercise stored-task reconstruction, outbound parameters and picker defaults, and
   adapt retry fixtures to the current fake CLI while retaining their same-model and no-fallback assertions.
+
+- A question the manager opens about a stopped conversation (`managerOwnedQuestion`) is not that conversation
+  waiting (#22136). Read as busy, a work card on a scheduled task's own conversation skipped every round until it
+  expired: only a new turn takes it down, and the busy guard kept that turn from starting. Read the row as it would be
+  without those cards, both for the busy guard and for the watch of the round that then goes in (a session review's
+  card stays up through later turns, and read as a wait it ended the round at its first poll). A running turn, a
+  terminal dialog, the owner's input that has not gone in and the conversation's own question still count; test each
+  beside the card.
 ## An old-node capability refusal happens before delivery (#6800)
 
 The device layer returns `node_outdated` before dispatching unsupported requests. A source-chat task may safely fall
@@ -66,6 +91,33 @@ test must advance past the retry delay; checking only the immediate send count m
 A fixed-facts briefing fallback must also cover task/model admission before ordinary fact preparation. Capture that
 failed run's fresh facts before its early return; a previous run's cached facts are not its snapshot. Keep this
 confirmed pre-delivery path separate from unknown delivery, which must neither resend the turn nor start a fallback.
+
+## A start's own login shell is not a preparation step it can afford (#34479)
+
+Every scheduled task's new conversation asks the node for the `legacy` Claude profile (`startSignedIn`). Resolving it
+ran a login shell of its own on every start, capped at 10 s. On a busy computer a login shell regularly takes 8–16 s,
+more while a deployment restarts processes, so a routine failed about 10 s after dispatch. The node returned the bare
+`context deadline exceeded`, which the hub reads as a lost answer (`sendUnknown`): the run was recorded as unconfirmed
+and the pre-delivery retry never ran, although nothing had been spawned.
+
+- Read shell-derived values from a probe the start already has: a shell launcher's own probe saw the login shell before
+  the launcher ran (`Probe.Shell`). Only a managed or external launcher, or a wrapper read from its text, falls back to
+  the kept shell probe (`keptProbe(ctx, "")`), which still runs one shared login shell when it is cold (after a quiet
+  hour or a node restart). Both are caches: an edit to a file the startup files source shows after the probe ages out
+  (up to ten minutes), and only exported variables count (`nodekit.LegacyShellConfigDir`).
+- When preparation still runs out of time (that cold shell, a launcher probe), refuse with a code:
+  `nodekit.PreparationTimeout` or `nodekit.PreparationFailed` (deadline, `delivered:"none"`, retryable). The code needs
+  the error chain: a probe failure flattened into a string (`launcherProbeCached` used to keep only
+  `LauncherDetail.Error`, and `assistantAgent` wrapped it with `%s`) cannot be told from any other refusal, so keep the
+  error and wrap it with `%w`. The scheduler retries the refusal for every kind of dispatch, except after a briefing
+  made its native thread (`nativeThreadStartedError`), where a retry would make another empty thread. Held messages and
+  held start replays read the same code as "not sent, wait and send again".
+
+`TestLegacyShellConfigDir*`, `TestPreparationFailedCodesOnlyATimeout`, the timeout case of
+`TestAssistantLauncherProbeFailureClosesStart`, `TestNewConversationPreparationTimeoutIsRetried`,
+`TestNodePreparationTimeoutIsTransientOnlyWithProof` and `TestHeldOutcomeOf` keep these. New tests for this live in
+`nodekit`: the node root package's test size only shrinks (`TestRootPackageSizeOnlyShrinks`), so a root test that needs
+new lines gives as many back in the same file.
 
 ## A schedule grant must bind to the model record its round consumed (#6800)
 
@@ -110,6 +162,10 @@ catalog is also unknown. Test zero sends for authoritative deletion and incompat
 bindings for older or unreadable discovery. Keep task-only inheritance behind an explicit picker purpose so ordinary
 Assistant defaults do not change. In the editor, scope every default and catalog read to the same chosen manager as
 the task write, and include that manager in response keys as well as effect dependencies.
+
+Share discovery within a task list request (#22219). A timed-out catalog stays unknown for the rest of the request so
+later rows on that computer can render. Reuse the node's answer across views of its hidden launchers. Use current
+discovery for display and keep launcher recovery in execution and validation.
 
 Exercise an undiscovered launcher's first save as well as a seeded run. A placeholder only in the run path can hide
 the generic validator's global-provider rejection in the save path. Share that task-specific validation between both

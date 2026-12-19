@@ -2,7 +2,7 @@
   "label": "粘贴配置",
   "hint": "支持 shell 中的 alias 或 export 语句、.env 文件、Claude Code 的 settings.json、curl 命令、供应商 JSON 或导入链接。停止输入后将自动识别，点击「保存」前不会保存任何内容。",
   "reading": "正在识别…",
-  "hub_old": "无法识别内容：请先升级 hub。你粘贴的内容已保留。",
+  "hub_old": "无法识别内容：请先升级 Persona 服务器。你粘贴的内容已保留。",
   "read_failed": "识别失败：{error}。你粘贴的内容已保留。",
   "format_shell": "已按 shell 配置识别。",
   "format_settings": "已按 Claude Code 的 settings.json 识别。",
@@ -28,6 +28,6 @@
   "link_paste_instead": "改为粘贴其他内容",
   "link_reading": "正在识别链接…",
   "link_nothing": "此链接中没有可添加的配置内容。",
-  "link_hub_old": "当前 hub 暂不支持打开导入链接。请先升级 hub，然后重新打开此链接。",
+  "link_hub_old": "当前 Persona 服务器暂不支持打开导入链接。请先升级 Persona 服务器，然后重新打开此链接。",
   "link_read_failed": "链接识别失败：{error}。"
 }

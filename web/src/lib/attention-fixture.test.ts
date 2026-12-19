@@ -9,7 +9,7 @@ import { stateCounts } from "./sessions";
 import { supervisorHeldOnly } from "./supervisor-held";
 import type { Interaction, Session } from "./types";
 
-// The hub's "Needs you" summary for Persona Link (server/internal/assistant/fleet_attention.go) reads the same fixture:
+// The hub's "Needs you" summary for Persona Link (server/internal/assistant/fleetlive) reads the same fixture:
 // on the same sessions its count is the sidebar's badge and its items are the agents the badge counts; an item notifies
 // when the web app's system notification would (not muted, not waiting only on the assistant's decision or on cards a
 // task's supervisor holds), but only

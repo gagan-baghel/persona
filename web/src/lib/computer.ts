@@ -1,7 +1,7 @@
 // "Computer control" on a Mac's page (docs/extensions/computer-use.md, iOS ComputerSection): what the hub says the Mac has of Cua Driver
 // (GET/PUT /api/v1/machines/{mid}/computer, POST …/computer/{install|grant|cancel}), and what the section shows for it.
-import { BASE } from "./base";
 import { formatList, t } from "../i18n";
+import { DEFAULT_VNC_PORT, desktopEntry, desktopVNCPort, showsDesktop, WEB_SIGN_IN_TYPES, type DesktopEntry, type MachineDesktop } from "./desktop";
 
 export interface ComputerJob {
   /** install | grant */
@@ -90,29 +90,10 @@ export function computerWatching(c: MachineComputer, online: boolean): boolean {
   return c.job.state === "running" || (c.job.kind === "grant" && c.job.state === "done" && missingPermissions(c).length > 0);
 }
 
-/** What a machine says about its live screen: the extension cua (computer) and ego (browser) each carry it. */
-interface ScreenStatus {
-  enabled: boolean;
-  screen_sharing?: boolean;
-}
+// Whether a machine offers its live screen, and where that is: in lib/screen-offer.ts, which reads no strings, so a chat's
+// header can ask it without this file's words on the first screen.
+export { SCREEN_PAGE, screenPath, showsScreen } from "./screen-offer";
 
-/**
- * Whether the machine page offers the live screen (screenPath; docs/extensions/computer-use.md "Live view"). The screen is
- * macOS's Screen Sharing on port 5900 through the hub's relay, which the hub opens while cua or ego is on for the Mac
- * (extmgr portAllowed); Cua Driver plays no part, so its install, permissions and daemon do not matter. The same checks,
- * in the same order, as the screen page makes before it connects (ScreenView), plus online.
- */
-export function showsScreen(m: { online: boolean; computer?: ScreenStatus; browser?: ScreenStatus }): boolean {
-  if (!m.online) return false;
-  const on = m.computer?.enabled ? m.computer : m.browser?.enabled ? m.browser : undefined;
-  return !!on?.screen_sharing;
-}
-
-/** The live screen's address segment: the screen-share module's page of its own (web/src/modules/screen-share). */
-export const SCREEN_PAGE = "screen";
-
-/** The web's live screen of the machine: a signed-in browser opens it with its own token. Shown only while a module
- *  draws it (core/module-host.ts standaloneOn(SCREEN_PAGE)). */
-export function screenPath(mid: string): string {
-  return `${BASE}/${SCREEN_PAGE}/${encodeURIComponent(mid)}`;
-}
+// A Linux computer's own desktop over VNC (#18142) lives in lib/desktop.ts, free of words, so the live screen's first
+// code can read it without this module's catalog.
+export { DEFAULT_VNC_PORT, desktopEntry, desktopVNCPort, showsDesktop, WEB_SIGN_IN_TYPES, type DesktopEntry, type MachineDesktop };

@@ -32,6 +32,7 @@ func Path(in assistantwire.ExternalRef) ([]assistantwire.ExternalRef, error) {
 
 func refFromWire(in assistantwire.ExternalRef) (externalbinding.ExternalRef, error) {
 	var zero externalbinding.ExternalRef
+	in = canonicalLegacyLarkx(in)
 	provider, err := unpack(externalbinding.ParseProvider(string(in.Provider)))
 	if err != nil {
 		return zero, err
@@ -127,6 +128,55 @@ func nodeWire(segment externalbinding.Segment) assistantwire.ExternalRefNode {
 func emptyNode() assistantwire.ExternalRefNode { return assistantwire.ExternalRefNode{} }
 
 const publicGitHub = "https://github.com"
+
+// canonicalLegacyLarkx rewrites wire refs persisted by direct Lark connectors (`larkx`, `larkbridge`) before their
+// BuildExternalPath fixes (#26194, #31663). Those rows used provider="larkx" or "larkbridge" with the generic
+// source/item shape ({container:{kind:"source",id:"larkx"|"larkbridge"}, item:{kind:"item",id:"<chat>"}} or
+// "<chat>:<topic>"), which the lark-specific NewExternalRef hierarchy (container must be chat, item must be thread)
+// would reject. It maps them to the canonical provider="lark" chat/thread shape; already-canonical chat/thread refs
+// only get the provider renamed. New arrivals build canonical lark refs directly in inboxview and never need this.
+func canonicalLegacyLarkx(in assistantwire.ExternalRef) assistantwire.ExternalRef {
+	provider := strings.ToLower(strings.TrimSpace(string(in.Provider)))
+	if provider != "larkx" && provider != "larkbridge" {
+		return in
+	}
+	in.Provider = assistantwire.ExternalProvider("lark")
+	chatID, topicID := "", ""
+	switch {
+	case in.Container.Kind == "chat":
+		chatID = string(in.Container.ID)
+		if in.Item.Kind == "thread" {
+			topicID = string(in.Item.ID)
+		}
+	case in.Container.Kind == "source" && (string(in.Container.ID) == provider || in.Container.ID == ""):
+		// Legacy generic shape: the item carries "<chat>" or "<chat>:<topic>".
+		raw := string(in.Item.ID)
+		if in.Item.Kind == "item" || in.Item.Kind == "" {
+			chatID, topicID = splitLarkxChatTopic(raw)
+		}
+	}
+	if chatID == "" {
+		// Provider-only legacy row (no segments): keep the bare lark provider.
+		in.Container, in.Item = assistantwire.ExternalRefNode{}, assistantwire.ExternalRefNode{}
+		return in
+	}
+	in.Container = assistantwire.ExternalRefNode{Kind: assistantwire.ExternalRefKind("chat"), ID: assistantwire.ExternalRefID(chatID)}
+	if topicID != "" {
+		in.Item = assistantwire.ExternalRefNode{Kind: assistantwire.ExternalRefKind("thread"), ID: assistantwire.ExternalRefID(topicID)}
+	} else {
+		in.Item = assistantwire.ExternalRefNode{}
+	}
+	return in
+}
+
+// splitLarkxChatTopic splits a legacy larkx item id of the form "<chat_id>" or "<chat_id>:<root_msg_id>".
+func splitLarkxChatTopic(raw string) (chat, topic string) {
+	head, tail, ok := strings.Cut(raw, ":")
+	if !ok || head == "" || tail == "" {
+		return strings.TrimSpace(raw), ""
+	}
+	return strings.TrimSpace(head), strings.TrimSpace(tail)
+}
 
 // RepositoryLinkRef converts a saved GitHub link using the same identity as a configured reference.
 func RepositoryLinkRef(identity repositorywire.Identity, link repositorywire.TaskLink) (assistantwire.ExternalRef, error) {

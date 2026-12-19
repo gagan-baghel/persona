@@ -124,6 +124,87 @@ func TestConcurrentSameStartSessionsListResponsesAreAcceptedInResponseOrder(t *t
 	}
 }
 
+func TestConcurrentSameStartSessionsListResponsesRejectOlderLateResponse(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		call func(context.Context, *Devices) error
+	}{
+		{name: "call", call: func(ctx context.Context, d *Devices) error {
+			_, err := d.Call(ctx, devicewire.NodeCall{MachineID: "computer", Method: "sessions.list"})
+			return err
+		}},
+		{name: "relist", call: func(ctx context.Context, d *Devices) error {
+			return d.Relist(ctx, "computer")
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			workingStarted, doneStarted := make(chan struct{}), make(chan struct{})
+			releaseWorking, releaseDone := make(chan struct{}), make(chan struct{})
+			var workingOnce, doneOnce sync.Once
+			allowWorking := func() { workingOnce.Do(func() { close(releaseWorking) }) }
+			allowDone := func() { doneOnce.Do(func() { close(releaseDone) }) }
+			t.Cleanup(allowWorking)
+			t.Cleanup(allowDone)
+			var requestMu sync.Mutex
+			requests := 0
+			d, m := explicitSessionsListMachine(t, func(*rpc.Peer) (any, error) {
+				requestMu.Lock()
+				requests++
+				request := requests
+				requestMu.Unlock()
+				if request == 1 {
+					close(workingStarted)
+					<-releaseWorking
+					return explicitListWithStatus(proto.StatusWorking), nil
+				}
+				close(doneStarted)
+				<-releaseDone
+				return explicitListWithStatus(proto.StatusDone), nil
+			})
+			forwarded := recordSessionEventStatuses(d)
+			revision := m.sessionsRevision()
+
+			results := make(chan error, 2)
+			call := func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				results <- test.call(ctx, d)
+			}
+			go call()
+			select {
+			case <-workingStarted:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the Working sessions.list request did not start")
+			}
+			go call()
+			select {
+			case <-doneStarted:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the concurrent Done sessions.list request did not start")
+			}
+
+			// The newer request finishes first. The older Working response must not replace or forward its Done list.
+			allowDone()
+			if err := <-results; err != nil {
+				t.Fatal(err)
+			}
+			allowWorking()
+			if err := <-results; err != nil {
+				t.Fatal(err)
+			}
+			if got := m.sessionList(); len(got) != 1 || got[0].Status != proto.StatusDone {
+				t.Errorf("the older late response replaced the newer list: sessions = %+v, want Done", got)
+			}
+			if got := m.sessionsRevision(); got != revision {
+				t.Errorf("session revision = %d, want list responses to leave it at %d", got, revision)
+			}
+			if got := forwarded(); !slices.Equal(got, []string{proto.StatusDone}) {
+				t.Fatalf("forwarded session statuses = %v, want only the newer Done response", got)
+			}
+		})
+	}
+}
+
 func TestSessionsChangedCannotOvertakeSessionsListForward(t *testing.T) {
 	d, m := explicitSessionsListMachine(t, func(*rpc.Peer) (any, error) {
 		return explicitListWithStatus(proto.StatusWorking), nil
@@ -462,6 +543,92 @@ func TestReconfigureClaudeDirsResponseUpdatesCacheAndForwards(t *testing.T) {
 	}
 	if got := forwarded(); !slices.Equal(got, []string{proto.StatusWorking}) {
 		t.Fatalf("forwarded session statuses = %v, want Working", got)
+	}
+}
+
+func TestWaitNodeIdleThenRelistForwardsAcceptedList(t *testing.T) {
+	responses := make(chan string, 2)
+	responses <- proto.StatusIdle
+	responses <- proto.StatusWorking
+	d, m := explicitSessionsListMachine(t, func(*rpc.Peer) (any, error) {
+		return explicitListWithStatus(<-responses), nil
+	})
+	forwarded := recordSessionEventStatuses(d)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := m.waitNodeIdle(ctx, time.Time{}); err != nil {
+		t.Fatalf("waitNodeIdle did not accept its Idle response: %v", err)
+	}
+	if got := forwarded(); len(got) != 0 {
+		t.Fatalf("waitNodeIdle forwarded session statuses %v", got)
+	}
+	if err := d.Relist(ctx, "computer"); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.sessionList(); len(got) != 1 || got[0].Status != proto.StatusWorking {
+		t.Fatalf("Relist after waitNodeIdle did not install its response: %+v", got)
+	}
+	if got := forwarded(); !slices.Equal(got, []string{proto.StatusWorking}) {
+		t.Fatalf("forwarded session statuses = %v, want the Relist Working response", got)
+	}
+}
+
+func TestStaleRelistForwardsNewerUnforwardedList(t *testing.T) {
+	relistStarted, releaseRelist := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	allowRelist := func() { releaseOnce.Do(func() { close(releaseRelist) }) }
+	t.Cleanup(allowRelist)
+	var requestMu sync.Mutex
+	requests := 0
+	d, m := explicitSessionsListMachine(t, func(*rpc.Peer) (any, error) {
+		requestMu.Lock()
+		requests++
+		request := requests
+		requestMu.Unlock()
+		if request == 1 {
+			close(relistStarted)
+			<-releaseRelist
+			return explicitListWithStatus(proto.StatusWorking), nil
+		}
+		return explicitListWithStatus(proto.StatusDone), nil
+	})
+	forwarded := recordSessionEventStatuses(d)
+
+	relistResult := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		relistResult <- d.Relist(ctx, "computer")
+	}()
+	select {
+	case <-relistStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Relist did not start")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := m.waitNodeIdle(ctx, time.Time{}); err != nil {
+		t.Fatalf("waitNodeIdle did not accept its newer Done response: %v", err)
+	}
+	if got := m.sessionList(); len(got) != 1 || got[0].Status != proto.StatusDone {
+		t.Fatalf("waitNodeIdle sessions = %+v, want Done", got)
+	}
+	if got := forwarded(); len(got) != 0 {
+		t.Fatalf("waitNodeIdle forwarded session statuses %v", got)
+	}
+
+	// The stale Relist must not install Working, but its forwarding pass must publish the accepted Done list once.
+	allowRelist()
+	if err := <-relistResult; err != nil {
+		t.Fatal(err)
+	}
+	if got := m.sessionList(); len(got) != 1 || got[0].Status != proto.StatusDone {
+		t.Fatalf("stale Relist replaced the newer list: %+v", got)
+	}
+	if got := forwarded(); !slices.Equal(got, []string{proto.StatusDone}) {
+		t.Fatalf("forwarded session statuses = %v, want the current Done list exactly once", got)
 	}
 }
 

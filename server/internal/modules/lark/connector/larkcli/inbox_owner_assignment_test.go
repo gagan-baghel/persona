@@ -76,7 +76,13 @@ func TestCardPeerAssignmentAndOwnerMentionDoesNotGainMuteException(t *testing.T)
 				t.Fatalf("the explicit owner mention was lost: %+v", groups)
 			}
 			thing := c.thingForGroup(context.Background(), groups[0], auth)
-			if thing.Tier != "action" || thing.OwnerAssigned {
+			var ruleTier string
+			if thing.Extra != nil {
+				ruleTier = thing.Extra.RuleTier
+			}
+			// An ordinary card mention (no role label) is addressed but not rule-certain: the model sorts it first
+			// via Extra.RuleTier, not a forced Tier, and it must not gain the responsibility mute exception either.
+			if thing.Tier != "" || ruleTier != "action" || thing.OwnerAssigned {
 				t.Fatalf("ordinary owner mention gained the responsibility mute exception: %+v", thing)
 			}
 		})

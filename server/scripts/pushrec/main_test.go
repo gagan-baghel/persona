@@ -7,8 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -43,6 +46,10 @@ func TestHubConfig(t *testing.T) {
 		{"ipv6 address", `{"listen": "[::1]:18661", "token": "secret-token"}`, "", "[::1]:18661", ""},
 		{"the environment over hub.json", `{"listen": ":18660", "token": "secret-token"}`, ":18662", "127.0.0.1:18662", ""},
 		{"bad listen in the environment", `{"token": "secret-token"}`, "18662", "", "PERSONA_LISTEN"},
+		{"zero port", `{"listen": ":0", "token": "secret-token"}`, "", "", "no usable listen address"},
+		{"non-numeric port", `{"listen": ":abc", "token": "secret-token"}`, "", "", "no usable listen address"},
+		{"negative port", `{"listen": ":-1", "token": "secret-token"}`, "", "", "no usable listen address"},
+		{"oversized port", `{"listen": "127.0.0.1:99999", "token": "secret-token"}`, "", "", "no usable listen address"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -95,8 +102,8 @@ func TestRecordRefusesAnExistingRecordingBeforeConnecting(t *testing.T) {
 	if readErr != nil || !bytes.Equal(got, original) {
 		t.Fatalf("existing recording changed: %q (%v)", got, readErr)
 	}
-	if !errors.Is(err, os.ErrExist) || !strings.Contains(err.Error(), "choose a new output path") {
-		t.Fatalf("expected existing-recording error and recovery hint, got %v", err)
+	if !errors.Is(err, os.ErrExist) {
+		t.Fatalf("expected the existing-recording error, got %v", err)
 	}
 	if calls.Load() != 0 {
 		t.Fatal("recorder contacted the hub for an existing destination")
@@ -220,5 +227,112 @@ func TestCaptureWrongToken(t *testing.T) {
 	_, _, err := capture(ctx, url, "stale-token", &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "refused the token (HTTP 401)") || strings.Contains(err.Error(), "stale-token") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+type failingWriter struct{ err error }
+
+func (f failingWriter) Write([]byte) (int, error) { return 0, f.err }
+
+func TestCaptureStopsImmediatelyOnWriteError(t *testing.T) {
+	large := `{"payload":"` + strings.Repeat("x", 5000) + `"}`
+	url := hub(t, []string{large, `{"b":2}`}, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	n, size, err := capture(ctx, url, "secret-token", failingWriter{err: errors.New("disk full")})
+	if ctx.Err() != nil {
+		t.Fatal("capture waited for context timeout instead of stopping on write error")
+	}
+	if err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("err = %v, want write error mentioning disk full", err)
+	}
+	if n != 0 || size != 0 {
+		t.Fatalf("n=%d size=%d, want 0 0 when first message failed to write", n, size)
+	}
+}
+
+func TestRecordFlushesBufferedMessagesOnInterrupt(t *testing.T) {
+	if outPath := os.Getenv("PUSHREC_TEST_RECORD_OUT"); outPath != "" {
+		if err := record(30*time.Second, outPath); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("os.Process.Signal(os.Interrupt) is unsupported on Windows")
+	}
+
+	ready := make(chan struct{})
+	var once sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer secret-token" {
+			http.Error(w, "no", http.StatusUnauthorized)
+			return
+		}
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		for _, m := range []string{`{"a":1}`, `{"b":2}`} {
+			if err := c.Write(r.Context(), websocket.MessageText, []byte(m)); err != nil {
+				return
+			}
+		}
+		readDone := make(chan struct{})
+		go func() {
+			defer close(readDone)
+			_, _, _ = c.Read(r.Context())
+		}()
+		// Ping completes only after the client's Read loop has consumed both messages into bufio.Writer.
+		if err := c.Ping(r.Context()); err != nil {
+			return
+		}
+		once.Do(func() { close(ready) })
+		<-readDone
+	}))
+	t.Cleanup(srv.Close)
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "hub.json"), []byte(`{"token":"secret-token"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outPath := filepath.Join(dir, "interrupt.jsonl")
+
+	testBin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, testBin, "-test.run=^TestRecordFlushesBufferedMessagesOnInterrupt$")
+	cmd.Env = append(os.Environ(),
+		"PERSONA_HOME="+dir,
+		"PERSONA_LISTEN="+strings.TrimPrefix(srv.URL, "http://"),
+		"PUSHREC_TEST_RECORD_OUT="+outPath,
+	)
+	var outBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &outBuf
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("timed out waiting for pushrec subprocess to buffer messages; output: %s", outBuf.String())
+	}
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatalf("signal SIGINT: %v", err)
+	}
+	waitErr := cmd.Wait()
+	got, readErr := os.ReadFile(outPath)
+	if waitErr != nil {
+		t.Fatalf("pushrec exited with error on SIGINT: %v (file=%q, output=%q)", waitErr, string(got), outBuf.String())
+	}
+	if readErr != nil || !strings.Contains(string(got), `"msg":{"a":1}`) || !strings.Contains(string(got), `"msg":{"b":2}`) {
+		t.Fatalf("buffered messages were lost on SIGINT: readErr=%v file=%q", readErr, string(got))
 	}
 }

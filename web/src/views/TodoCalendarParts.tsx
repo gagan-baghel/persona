@@ -1,6 +1,6 @@
 // The pieces the to-dos' calendar (TodoCalendar.tsx) draws a to-do with, as the iPhone's after Apple's Calendar
 // (#18857, docs/assistant/todos.md "Calendar"): its tick, its one line in a day of the month or the All day row, its line
-// on the time axis, and the popover that lists the to-dos folded into one line.
+// on the time axis, "N more to-dos" where they don't all fit (#27121), and the popover that lists a day of the month.
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { formatDate, t } from "../i18n";
@@ -33,7 +33,7 @@ export function dotColor(e: CalendarEntry): string {
     case "amber":
       return "bg-orange";
     case "attention":
-      return "bg-attention";
+      return "bg-status-needs";
     default:
       return "bg-ink-3";
   }
@@ -130,34 +130,42 @@ export function EntryLine({
         }}
         className="flex h-full min-w-0 flex-1 items-center gap-1 text-left text-submeta select-none [-webkit-touch-callout:none]"
       >
-        <span className={cx("min-w-0 flex-1 truncate", e.overdue ? "text-red" : "text-ink", e.done && "line-through")}>{e.title}</span>
-        {e.high && <Icon name="flag" size={10} className="shrink-0 text-orange" />}
+        <span className={cx("min-w-0 truncate", e.overdue ? "text-red" : "text-ink", e.done && "line-through")}>{e.title}</span>
+        <Marks e={e} />
+        <span className="flex-1" />
         {time && !e.allDay && <span className="shrink-0 text-ink-3 tabular-nums">{clock(e.start)}</span>}
       </button>
     </div>
   );
 }
 
-/** A to-do's line on the time axis, its top edge at its due moment, half an hour high: the tick, the title with its
- * flag and at the end one thing, "Overdue" in red. Folded (`more`), it stands for the lines it would overlap: it says
- * "and N more" and a click lists them all (onFold); dragged, it moves its own to-do. */
+/** A to-do's flag (high priority) and bell (a reminder still to be pushed), as on the list's row. */
+function Marks({ e, size = 10 }: { e: CalendarEntry; size?: number }) {
+  return (
+    <>
+      {e.high && <Icon name="flag" size={size} className="shrink-0 text-orange" />}
+      {e.reminding && <Icon name="bell" size={size} className="shrink-0 text-ink-3" />}
+    </>
+  );
+}
+
+/** A to-do's line on the time axis (#27121): one line for each, in its hour, with the tick, the title with its flag and
+ * bell, and on the day (`time`) its time at the end, "Overdue 11:30" in red once overdue; the week's columns are too
+ * narrow for it, the red tick still says overdue. Dragged, it moves its to-do. */
 export function AxisLine({
   e,
-  more,
+  time,
   onOpen,
-  onFold,
   onTick,
   onDrag,
   selected,
   moving,
   top,
   height,
-  folded,
 }: {
   e: CalendarEntry;
-  more: number;
+  time: boolean;
   onOpen: (id: string) => void;
-  onFold: (anchor: HTMLElement) => void;
   onTick?: TickEntry;
   onDrag?: DragStart;
   selected: boolean;
@@ -165,54 +173,80 @@ export function AxisLine({
   /** Where it sits on its day's column, in px. */
   top: number;
   height: number;
-  /** The to-dos it stands for once folded (theirs is the focus back from one opened from its list). */
-  folded?: readonly CalendarEntry[];
 }) {
   return (
     <div
-      className={cx("absolute flex min-w-0 items-center gap-1.5 rounded-chip bg-field px-1.5 hover:bg-hover", e.done && !more && "opacity-50", selected && "ring-2 ring-accent", moving && "opacity-30")}
+      className={cx("absolute flex min-w-0 items-center gap-1.5 rounded-chip bg-field px-1.5 hover:bg-hover", e.done && "opacity-50", selected && "ring-2 ring-accent", moving && "opacity-30")}
       style={{ top, height, left: 2, right: 2 }}
     >
       <Tick e={e} onTick={onTick} />
       <button
         type="button"
-        data-testid={more ? "todo-calendar-fold" : "todo-calendar-entry"}
+        data-testid="todo-calendar-entry"
         data-todo-id={e.todoId}
-        data-todo-ids={more ? folded?.map((f) => f.todoId).join(" ") : undefined}
-        aria-label={more ? `${spoken(e)}, ${t("todos.calendar_and_more", { count: more })}` : spoken(e)}
-        aria-haspopup={more ? "dialog" : undefined}
+        aria-label={spoken(e)}
         onPointerDown={onDrag && ((ev) => onDrag(e, ev))}
         onClick={(ev) => {
           ev.stopPropagation();
-          if (more) onFold(ev.currentTarget);
-          else onOpen(e.todoId);
+          onOpen(e.todoId);
         }}
         className="flex h-full min-w-0 flex-1 items-center gap-1 text-left text-submeta select-none [-webkit-touch-callout:none]"
       >
         <span className={cx("min-w-0 truncate text-ink", e.done && "line-through")}>{e.title}</span>
-        {e.high && <Icon name="flag" size={10} className="shrink-0 text-orange" />}
+        <Marks e={e} />
         <span className="flex-1" />
-        {more ? (
-          <span className="shrink-0 text-ink-3">{t("todos.calendar_and_more", { count: more })}</span>
-        ) : (
-          e.overdue && <span className="shrink-0 text-red">{t("todos.calendar_overdue")}</span>
+        {time && (
+          <span data-testid="todo-calendar-entry-time" className={cx("shrink-0 tabular-nums", e.overdue ? "text-red" : "text-ink-3")}>
+            {e.overdue ? t("todos.calendar_overdue_at", { time: clock(e.start) }) : clock(e.start)}
+          </span>
         )}
       </button>
     </div>
   );
 }
 
-/** The width of the popover that lists folded to-dos, in px. */
+/** "N more to-dos" (#27121), the one way the calendar says some don't fit: the accent's (red while an overdue one is
+ * among them), a button that shows them; "+N" where there is no room for words (a phone's month). */
+export function MorePill({ hidden, narrow, onShow }: { hidden: readonly CalendarEntry[]; narrow?: boolean; onShow: (anchor: HTMLElement) => void }) {
+  const late = hidden.some((e) => e.overdue && !e.done);
+  const label = t("todos.calendar_more", { count: hidden.length });
+  return (
+    <button
+      type="button"
+      data-testid="todo-calendar-more"
+      data-late={late || undefined}
+      aria-label={label}
+      title={narrow ? label : undefined}
+      onPointerDown={(ev) => ev.stopPropagation()}
+      onClick={(ev) => {
+        ev.stopPropagation();
+        onShow(ev.currentTarget);
+      }}
+      className={cx(
+        "inline-flex h-[18px] max-w-full shrink-0 items-center gap-0.5 self-start rounded-full text-submeta font-medium whitespace-nowrap",
+        narrow ? "px-1.5" : "pr-1.5 pl-2",
+        late ? "bg-red/12 text-red hover:bg-red/20" : "bg-accent/12 text-accent-ink hover:bg-accent/20",
+      )}
+    >
+      <span className="min-w-0 truncate">{narrow ? `+${hidden.length}` : label}</span>
+      {!narrow && <Icon name="chevron" size={10} stroke={2.4} />}
+    </button>
+  );
+}
+
+/** The width of the popover that lists a day's to-dos, in px. */
 const FOLD_W = 264;
 
-/** The to-dos folded into one line ("and N more", "N more"), listed over the page under it: each with its tick, a click
- * opens it. A press elsewhere, Escape or a scroll puts it away; the focus goes back to the line. */
+/** A day of the month's to-dos, from its "N more to-dos" (#27121), listed over the page under it: each with its tick, a
+ * click opens it; "Open this day" at its foot opens the day. A press elsewhere, Escape or a scroll puts it away; the
+ * focus goes back to what opened it. */
 export function FoldPopover({
   anchor,
   title,
   entries,
   onOpen,
   onTick,
+  onOpenDay,
   onClose,
 }: {
   anchor: HTMLElement;
@@ -220,6 +254,7 @@ export function FoldPopover({
   entries: CalendarEntry[];
   onOpen: (id: string) => void;
   onTick?: TickEntry;
+  onOpenDay?: () => void;
   onClose: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
@@ -280,12 +315,27 @@ export function FoldPopover({
             className="flex h-full min-w-0 flex-1 items-center gap-1.5 text-left text-label"
           >
             <span className={cx("min-w-0 truncate", e.overdue ? "text-red" : "text-ink", e.done && "line-through")}>{e.title}</span>
-            {e.high && <Icon name="flag" size={11} className="shrink-0 text-orange" />}
+            <Marks e={e} size={11} />
             <span className="flex-1" />
-            {!e.allDay && <span className={cx("shrink-0 tabular-nums", e.overdue ? "text-red" : "text-ink-3")}>{clock(e.start)}</span>}
+            <span className={cx("shrink-0 tabular-nums", e.overdue ? "text-red" : "text-ink-3")}>{e.allDay ? t("todos.calendar_all_day") : clock(e.start)}</span>
           </button>
         </div>
       ))}
+      {onOpenDay && (
+        <div className="mt-0.5 flex justify-end border-t border-line px-1 pt-1">
+          <button
+            type="button"
+            data-testid="todo-calendar-open-day"
+            onClick={() => {
+              onClose();
+              onOpenDay();
+            }}
+            className="rounded-control px-2 py-1 text-label text-accent-ink hover:bg-hover"
+          >
+            {t("todos.calendar_open_day")}
+          </button>
+        </div>
+      )}
     </div>,
     document.body,
   );

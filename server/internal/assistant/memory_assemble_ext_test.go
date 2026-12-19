@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -20,24 +22,36 @@ func (m *memExtensionSource) MemoryExtensionEntries(_ context.Context, personal 
 	return m.batch, nil
 }
 
-// Fake entries of the memory extension, oldest first: a finance entry said in qa-finance, one from qa-finance the
-// extension did not tag, a general one from qa-plain, a general one from the main space, and one from a space the
-// registry does not know. All are standing, so a standing channel may take them (memoryExtensionBatch.standingOnly).
+// Fake extension entries, oldest first: finance in qa-finance (one untagged), general qa-plain and main, and an unknown track; all are standing.
 var (
-	extQAFinance = memoryExtensionEntry{ID: "ext-qa-finance", Text: "qa: quarterly budget envelope totals",
+	extQAFinance = wire.MemoryEntry{ID: "ext-qa-finance", Text: "qa: quarterly budget envelope totals",
 		OriginSpace: "qa-finance", Categories: []string{categoryFinance}, Standing: true}
-	extQAFinanceUntagged = memoryExtensionEntry{ID: "ext-qa-finance-untagged", Text: "qa: invoices are filed by quarter",
+	extQAFinanceUntagged = wire.MemoryEntry{ID: "ext-qa-finance-untagged", Text: "qa: invoices are filed by quarter",
 		OriginSpace: "qa-finance", Standing: true}
-	extQAPlain   = memoryExtensionEntry{ID: "ext-qa-plain", Text: "qa: notes are written in short lines", OriginSpace: "qa-plain", Standing: true}
-	extQAMain    = memoryExtensionEntry{ID: "ext-qa-main", Text: "qa: the weekly report uses bullet points", Standing: true}
-	extQAUnknown = memoryExtensionEntry{ID: "ext-qa-unknown", Text: "qa: a placeholder from nowhere", OriginSpace: "qa-unknown", Standing: true}
+	extQAPlain   = wire.MemoryEntry{ID: "ext-qa-plain", Text: "qa: notes are written in short lines", OriginSpace: "qa-plain", Standing: true}
+	extQAMain    = wire.MemoryEntry{Layer: "interaction_rule", ID: "ext-qa-main", Text: "qa: the weekly report uses bullet points", Standing: true}
+	extQAUnknown = wire.MemoryEntry{ID: "ext-qa-unknown", Text: "qa: a placeholder from nowhere", OriginSpace: "qa-unknown", Standing: true}
 )
 
 func extQAEntries() []memoryExtensionEntry {
-	return []memoryExtensionEntry{extQAFinance, extQAFinanceUntagged, extQAPlain, extQAMain, extQAUnknown}
+	return qaSourceEntries(extQAFinance, extQAFinanceUntagged, extQAPlain, extQAMain, extQAUnknown)
 }
 
-func extID(e memoryExtensionEntry) string { return memoryExtensionIDPrefix + e.ID }
+// Keep fixture order while exercising the production entry boundary.
+func qaSourceEntries(rows ...wire.MemoryEntry) []memoryExtensionEntry {
+	out := make([]memoryExtensionEntry, len(rows))
+	for i, row := range rows {
+		row.Status = "active"
+		e, ok, _ := memoryapp.FromWire(row)
+		if !ok {
+			panic("invalid memory fixture: " + row.ID)
+		}
+		out[i] = e
+	}
+	return out
+}
+
+func extID(e wire.MemoryEntry) string { return memoryExtensionIDPrefix + e.ID }
 
 // memoryExtensionService is memoryAssembleService with an empty ledger and the memory extension's fake entries.
 func memoryExtensionService(t *testing.T, tagged bool) (*Service, *memExtensionSource) {
@@ -49,15 +63,13 @@ func memoryExtensionService(t *testing.T, tagged bool) (*Service, *memExtensionS
 	return s, src
 }
 
-// How the memory extension's entries are seen (memoryExtensionUses): from an extension that tags, the space each
-// states and its categories, with the space's default categories added by the manager; a space or a category the
-// manager does not know is not known. From one that does not tag, no entry is in any track or known.
+// Extension uses follow the tagged space/categories and the space's defaults; an untagged source is unknown track and not known.
 func TestMemoryExtensionEntryUses(t *testing.T) {
 	ctx := context.Background()
 	s, _ := memoryExtensionService(t, true)
 	info := s.memoryExtensionUses(ctx, true)
 	for _, c := range []struct {
-		e     memoryExtensionEntry
+		e     wire.MemoryEntry
 		cats  string
 		known bool
 	}{
@@ -66,24 +78,22 @@ func TestMemoryExtensionEntryUses(t *testing.T) {
 		{extQAPlain, "", true},
 		{extQAMain, "", true},
 		{extQAUnknown, "", false},
-		{memoryExtensionEntry{ID: "ext-qa-odd", Categories: []string{"qa-not-a-category"}}, "", false},
+		{wire.MemoryEntry{ID: "ext-qa-odd", Text: "unrecognized category", Categories: []string{"qa-not-a-category"}}, "", false},
 	} {
-		u := info(memoryExtensionBatch{Entries: []memoryExtensionEntry{c.e}}.assistantEntries()[0])
+		u := info(memoryExtensionBatch{Entries: qaSourceEntries(c.e)}.assistantEntries()[0])
 		if strings.Join(u.Categories, ",") != c.cats || u.Known != c.known || u.SourceTrack != c.e.OriginSpace {
 			t.Errorf("%s: %+v, want categories %q known %v track %q", c.e.ID, u, c.cats, c.known, c.e.OriginSpace)
 		}
 	}
 	old := s.memoryExtensionUses(ctx, false)
 	for _, e := range (memoryExtensionBatch{Entries: extQAEntries()}).assistantEntries() {
-		if u := old(e); u.Known || u.SourceTrack != entryTrackUnknown || !u.sensitive() {
+		if u := old(e); u.Known || u.SourceTrack != entryTrackUnknown || !u.Sensitive() {
 			t.Errorf("an older extension's %s = %+v, want no track, not known", e.ID, u)
 		}
 	}
 }
 
-// A standing channel takes the memory extension's entries as it takes the ledger's: in the main conversation the
-// main space's and general ones from elsewhere, never a finance one; in qa-finance its own space's. The ledger's come
-// after the extension's, each spending its own budget (memory_assemble_budget_test.go).
+// Standing takes the main/general entries in main and its own track's in qa-finance; ledger and extension budgets stay apart.
 func TestMemoryExtensionStanding(t *testing.T) {
 	ctx := context.Background()
 	s, src := memoryExtensionService(t, true)
@@ -95,9 +105,8 @@ func TestMemoryExtensionStanding(t *testing.T) {
 		t.Errorf("main standing = %s (sensitive %v), want %s", got, a.Sensitive, want)
 	}
 	a, _ = s.standingMemory(ctx, "qa-finance-1")
-	// Every one of the extension's entries is personal: the main space's general one goes too, as the ledger's personal
-	// general entries do.
-	if got, want := entryIDList(a.Entries), extID(extQAFinance)+","+extID(extQAFinanceUntagged)+","+extID(extQAPlain)+","+extID(extQAMain); !slices.Equal(got, []string{extID(extQAFinance), extID(extQAFinanceUntagged), extID(extQAPlain), extID(extQAMain)}) ||
+	// A shared interaction rule follows the user. Unscoped legacy preferences stay in their own space.
+	if got, want := entryIDList(a.Entries), extID(extQAFinance)+","+extID(extQAFinanceUntagged)+","+extID(extQAMain); !slices.Equal(got, []string{extID(extQAFinance), extID(extQAFinanceUntagged), extID(extQAMain)}) ||
 		!slices.Equal(a.Sensitive, []string{extID(extQAFinance), extID(extQAFinanceUntagged)}) {
 		t.Errorf("qa-finance standing = %s (sensitive %v), want %s", got, a.Sensitive, want)
 	}
@@ -112,8 +121,7 @@ func TestMemoryExtensionStanding(t *testing.T) {
 	}
 }
 
-// A recall in the main conversation returns the extension's finance entries only once the conversation carries
-// finance; the one from an unknown space never.
+// Recall returns finance entries only once the conversation carries finance, never the unknown track's.
 func TestMemoryExtensionRecall(t *testing.T) {
 	ctx := context.Background()
 	s, _ := memoryExtensionService(t, true)
@@ -138,17 +146,15 @@ func TestMemoryExtensionRecall(t *testing.T) {
 	}
 }
 
-// A hand-off carries the extension's finance entries only after the owner's Start on a plan confirmed for finance, and
-// none of the extension's entries to a computer other than the owner's; the Inbox's helper none sensitive.
+// Handoff confirms sensitive finance only after OwnerStarted for its topic; other computers and the Inbox get none sensitive.
 func TestMemoryExtensionHandOffAndInbox(t *testing.T) {
 	ctx := context.Background()
 	s, src := memoryExtensionService(t, true)
 	task := PlanTask{TodoID: "todo-qa-ext", Title: "qa: quarterly report", Prompt: "qa: prepare the quarterly budget envelope totals",
 		OwnerStarted: true, MemoryTopic: []string{categoryFinance}}
-	// Both finance entries are on the confirmed topic (the untagged one by its space's default category); the general
-	// ones share too few words with the task.
+	// Both finance entries match the confirmed topic; the general ones share too few words.
 	finance := []string{extID(extQAFinance), extID(extQAFinanceUntagged)}
-	if a := s.handOffMemory(ctx, task, "qa-machine"); !slices.Equal(a.IDs(), finance) || !slices.Equal(a.Sensitive, finance) {
+	if a := s.handOffMemory(ctx, task, "qa-machine"); !slices.Equal(entryIDList(a.Entries), finance) || !slices.Equal(a.Sensitive, finance) {
 		t.Errorf("confirmed hand-off = %s (sensitive %v)", entryIDList(a.Entries), a.Sensitive)
 	}
 	unconfirmed := task
@@ -169,9 +175,44 @@ func TestMemoryExtensionHandOffAndInbox(t *testing.T) {
 	}
 }
 
-// An older extension, which sets neither origin_space nor categories: where its entries were said cannot be told, so
-// the strictest rule holds and no assembly carries them (its own exits are not filtered here, docs/assistant/
-// health.md "Memory by scene").
+// Standing dispatch rules carry general worker rules whole, exclude main/leader-only rules, keep fact relevance and OwnerStarted gating, and fall back unless both switches are on.
+func TestMemoryHandoffStandingWhole(t *testing.T) {
+	ctx := context.Background()
+	s, src := memoryExtensionService(t, true)
+	task := PlanTask{TodoID: "todo-qa-standing", Project: "qa-project", Cwd: "/code/qa", Title: "qa: quarterly report",
+		Prompt: "qa: prepare the quarterly budget envelope totals", OwnerStarted: true, MemoryTopic: []string{categoryFinance}}
+	src.batch.Entries = append(src.batch.Entries, qaSourceEntries(
+		wire.MemoryEntry{ID: "ext-main-leader", Text: "qa: only main and leaders", Standing: true,
+			Who: &wire.MemoryWho{Mode: "limited", Executors: []string{"main", "leader"}}},
+		wire.MemoryEntry{ID: "ext-fact-relevant", Text: "qa fact: quarterly budget envelope totals"},
+		wire.MemoryEntry{ID: "ext-fact-big", Text: "qa quarterly budget envelope totals " + strings.Repeat("x", 1600)})...)
+	same := func(a assembled, want ...string) {
+		t.Helper()
+		if got := entryIDList(a.Entries); !slices.Equal(got, want) {
+			t.Fatalf("hand-off = %v, want %v", got, want)
+		}
+	}
+	on := true
+	setSettings(t, s, func(v *Settings) { v.MemoryApplicability, v.MemoryHandoffStanding = &on, &on })
+	_, a := s.handOffMemoryContext(ctx, task, "qa-machine")
+	same(a, extID(extQAFinance), extID(extQAFinanceUntagged), extID(extQAPlain), extID(extQAMain), memoryExtensionIDPrefix+"ext-fact-relevant")
+	if !slices.Equal(a.Sensitive, []string{extID(extQAFinance), extID(extQAFinanceUntagged)}) || a.project != "qa-project" {
+		t.Errorf("sensitive = %v, project = %q", a.Sensitive, a.project)
+	}
+	unconfirmed := task
+	unconfirmed.OwnerStarted = false
+	if a := s.handOffMemory(ctx, unconfirmed, "qa-machine"); len(a.Sensitive) != 0 || slices.Contains(entryIDList(a.Entries), extID(extQAFinance)) {
+		t.Errorf("unconfirmed standing hand-off carried finance: %v", entryIDList(a.Entries))
+	}
+	oldPath := []string{extID(extQAFinance), extID(extQAFinanceUntagged), memoryExtensionIDPrefix + "ext-fact-relevant"}
+	for _, c := range []struct{ h2, h3 bool }{{true, false}, {false, true}} {
+		h2, h3 := c.h2, c.h3
+		setSettings(t, s, func(v *Settings) { v.MemoryApplicability, v.MemoryHandoffStanding = &h2, &h3 })
+		same(s.handOffMemory(ctx, task, "qa-machine"), oldPath...)
+	}
+}
+
+// An older extension sets neither origin_space nor categories: its entries are unknown and no assembly carries them.
 func TestMemoryExtensionOlderCarriesNothing(t *testing.T) {
 	ctx := context.Background()
 	s, _ := memoryExtensionService(t, false)

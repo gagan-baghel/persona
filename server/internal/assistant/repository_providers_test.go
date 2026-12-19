@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_repo_pr
+
 package assistant
 
 import (
@@ -6,125 +8,14 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-const acmeProviderID = "ext:acme-code/acme"
-
-// acmeProvider is a repository provider extension on code.acme.test (ssh.acme.test for git): it answers like the
-// extensions' manager does, re-checking its own answers, and records every call.
-type acmeProvider struct {
-	mu        sync.Mutex
-	installed bool
-	state     string
-	checkErr  error
-	calls     []string
-	lookups   int
-}
-
-func newAcmeProvider() *acmeProvider {
-	return &acmeProvider{installed: true, state: repository.ProviderAvailable}
-}
-
-func (f *acmeProvider) set(installed bool, state string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.installed, f.state = installed, state
-}
-
-// asked are the provider's calls since the last time, forgotten.
-func (f *acmeProvider) asked() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := f.calls
-	f.calls = nil
-	return out
-}
-
-func (f *acmeProvider) looked() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	n := f.lookups
-	f.lookups = 0
-	return n
-}
-
-func (f *acmeProvider) info() repository.ProviderInfo {
-	return repository.ProviderInfo{ID: acmeProviderID, Name: "Acme Code", Hosts: []string{"code.acme.test", "ssh.acme.test"}, State: f.state,
-		LinkKinds: []repository.LinkLabel{{Kind: "pull_request", Label: "Review"}}}
-}
-
-func (f *acmeProvider) RepositoryProviders() []repository.ProviderInfo {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if !f.installed {
-		return nil
-	}
-	archive := repository.ProviderInfo{ID: "ext:acme-code/archive", Name: "Acme Archive", Hosts: []string{"archive.acme.test"}, State: repository.ProviderOff}
-	return []repository.ProviderInfo{f.info(), archive}
-}
-
-func (f *acmeProvider) RepositoryProvider(id string) (repository.ProviderInfo, bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.lookups++
-	return f.info(), f.installed && id == acmeProviderID
-}
-
-func (f *acmeProvider) RepositoryProviderForHost(host string) (repository.ProviderInfo, bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.lookups++
-	return f.info(), f.installed && slices.Contains(f.info().Hosts, host)
-}
-
-func (f *acmeProvider) call(name string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls = append(f.calls, name)
-}
-
-func (f *acmeProvider) RepositoryParse(_ context.Context, provider, remote string) (repository.Parsed, error) {
-	f.call("parse")
-	path := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(remote, "https://code.acme.test/"), "git@ssh.acme.test:"), ".git")
-	parts := strings.Split(path, "/")
-	if len(parts) < 2 {
-		return repository.Parsed{}, &repository.ProviderError{Code: "not_found", Provider: "Acme Code"}
-	}
-	path = parts[0] + "/" + parts[1]
-	return repository.CheckParseAnswer(f.info(), repository.ParseAnswer{InstanceURL: "https://code.acme.test", Path: path,
-		CanonicalURL: "https://code.acme.test/" + path, CloneURL: "git@ssh.acme.test:" + path + ".git", DisplayName: strings.ToUpper(parts[1][:1]) + parts[1][1:]})
-}
-
-func (f *acmeProvider) RepositoryCheck(context.Context, repository.Identity) error {
-	f.call("check")
-	return f.checkErr
-}
-
-func (f *acmeProvider) RepositoryLink(_ context.Context, repo repository.Identity, in repository.LinkInput) (repository.TaskLink, error) {
-	f.call("link")
-	kind, number := in.Kind, in.Number
-	if in.URL != "" {
-		rest := strings.Split(strings.TrimPrefix(in.URL, repo.CanonicalURL+"/"), "/")
-		if len(rest) < 2 || rest[0] != "reviews" && rest[0] != "issues" {
-			return repository.TaskLink{}, &repository.ProviderError{Code: "not_found", Provider: "Acme Code"}
-		}
-		kind, number = map[string]string{"reviews": "pull_request", "issues": "issue"}[rest[0]], rest[1]
-	}
-	segment := map[string]string{"pull_request": "reviews", "issue": "issues"}[kind]
-	return repository.CheckLinkAnswer(repo, in, repository.LinkAnswer{Kind: kind, Number: number, CanonicalURL: repo.CanonicalURL + "/" + segment + "/" + number})
-}
-
-func (f *acmeProvider) RepositoryDescribe(_ context.Context, _, canonicalURL string) (repository.Description, error) {
-	f.call("describe")
-	return repository.CheckDescribeAnswer("Title of "+canonicalURL[strings.LastIndex(canonicalURL, "/")+1:], "open"), nil
-}
 
 // acmeService is repositoryService with the Acme Code provider installed and on.
 func acmeService(t *testing.T, store Store) (*Service, *acmeProvider, *int) {
@@ -151,16 +42,6 @@ func repositoryReporter(t *testing.T, s *Service, id string) func(string, ...str
 		reply := artifactReportProof(f, todo, text, created...)
 		s.advanceTaskReplyAt(t.Context(), todo, machine, session, text, reply.TS)
 	}
-}
-
-func savedRepository(t *testing.T, s *Service, body string) RepositoryBinding {
-	t.Helper()
-	w := placeDo(s, "", "POST", repoBase, body)
-	var saved struct{ Repository RepositoryBinding }
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &saved) != nil {
-		t.Fatalf("save: %d %s", w.Code, w.Body)
-	}
-	return saved.Repository
 }
 
 func TestRepositoryCatalogThroughAProvider(t *testing.T) {
@@ -273,17 +154,6 @@ func TestRepositoryProvidersRoute(t *testing.T) {
 	}
 }
 
-// todoRepositoriesOf is GET /todos/{id}/repositories.
-func todoRepositoriesOf(t *testing.T, s *Service, id string) repository.TaskSet {
-	t.Helper()
-	w := placeDo(s, "", "GET", "/api/v1/todos/"+id+"/repositories", "")
-	var set repository.TaskSet
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &set) != nil {
-		t.Fatalf("%d %s", w.Code, w.Body)
-	}
-	return set
-}
-
 func linkTitles(row repository.TaskRepository) map[string]string {
 	out := map[string]string{}
 	for _, l := range row.Links {
@@ -293,11 +163,7 @@ func linkTitles(row repository.TaskRepository) map[string]string {
 }
 
 func TestTodoRepositoryLinksThroughAProvider(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	s, f, _ := acmeService(t, database)
 	repo := savedRepository(t, s, `{"url":"https://code.acme.test/team/app"}`)
 	f.asked()
@@ -382,11 +248,7 @@ func TestTodoRepositoryLinksThroughAProvider(t *testing.T) {
 }
 
 func TestTodoRepositoryLinkAddressesThroughAProvider(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	s, f, _ := acmeService(t, database)
 	todo, err := s.createPlainTodo(t.Context(), "Reported work", "", db.TodoEdit{})
 	if err != nil {
@@ -444,11 +306,7 @@ func TestTodoRepositoryLinkAddressesThroughAProvider(t *testing.T) {
 }
 
 func TestTodoRepositoryLegacyImportNeverAsksAProvider(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	s, _, _ := acmeService(t, database)
 	todo, err := s.createPlainTodo(t.Context(), "Historic work", "", db.TodoEdit{})
 	if err != nil {
@@ -469,11 +327,7 @@ func TestTodoRepositoryLegacyImportNeverAsksAProvider(t *testing.T) {
 }
 
 func TestTodoRepositoryBuiltinLinksNeverAskAProvider(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	s, f, _ := acmeService(t, database)
 	repo := savedRepository(t, s, `{"url":"https://github.com/example/web"}`)
 	f.asked()
@@ -504,11 +358,7 @@ func TestTodoRepositoryBuiltinLinksNeverAskAProvider(t *testing.T) {
 
 // A GitHub or GitLab repository saved by choice on a host a provider claims keeps the built-in rules, offline.
 func TestTodoRepositoryBuiltinRowOnAClaimedHost(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	s, f, _ := acmeService(t, database)
 	repo := savedRepository(t, s, `{"url":"https://code.acme.test/team/web","provider":"gitlab"}`)
 	const web = "https://code.acme.test/team/web/-/merge_requests/"
@@ -550,11 +400,7 @@ func TestTodoRepositoryBuiltinRowOnAClaimedHost(t *testing.T) {
 
 // With its provider gone, a host the catalog's extension repositories use never gets a GitHub-style guess.
 func TestTodoRepositoryCatalogHostWithoutItsProvider(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	s, f, _ := acmeService(t, database)
 	savedRepository(t, s, `{"url":"https://code.acme.test/team/app"}`)
 	todo, err := s.createPlainTodo(t.Context(), "Later work", "", db.TodoEdit{})
@@ -584,11 +430,7 @@ func TestTodoRepositoryCatalogHostWithoutItsProvider(t *testing.T) {
 
 // Right after a restart the providers are not listed yet: nothing on a host no built-in owns is guessed meanwhile.
 func TestTodoRepositoryLinksWaitForTheProviders(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	s, _, _ := acmeService(t, database)
 	todo, err := s.createPlainTodo(t.Context(), "Historic work", "", db.TodoEdit{})
 	if err != nil {
@@ -655,11 +497,7 @@ func (p slowAcme) RepositoryParse(ctx context.Context, provider, remote string) 
 
 // An agent's reply never waits on a provider, and asks it about an address once, the PR it names included.
 func TestReportedLinksNeverWaitOnAProvider(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	s, f, _ := acmeService(t, database)
 	slow := slowAcme{f, make(chan struct{})}
 	s.repoExt = slow
@@ -719,11 +557,7 @@ func TestReportedLinkOwnershipIsRecheckedAfterProviderLookup(t *testing.T) {
 
 // A provider is sent only plain links on its own hosts: anything else is refused before any call.
 func TestProviderLinksSendOnlyPlainLinks(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	s, f, _ := acmeService(t, database)
 	repo := savedRepository(t, s, `{"url":"https://code.acme.test/team/app"}`)
 	w := placeDo(s, "", "POST", "/api/v1/todos", fmt.Sprintf(`{"title":"Provider work","repository_bindings":{"catalog_revision":1,"repositories":[{"repo_id":%q,"links":[]}]}}`, repo.ID))
@@ -756,5 +590,410 @@ func TestProviderLinksSendOnlyPlainLinks(t *testing.T) {
 	}
 	if got := f.asked(); len(got) != 0 {
 		t.Fatal("the provider was sent", got)
+	}
+}
+
+// acmeRenamedID is Acme Code's provider id after its extension's market rename from acme-code to acme-hub.
+const acmeRenamedID = "ext:acme-hub/acme"
+
+// renamedAcme is Acme Code after that rename, as the extensions' manager gives it: a lookup by the earlier id finds it,
+// and every listing and answer carries the current id.
+type renamedAcme struct{ *acmeProvider }
+
+func (p renamedAcme) RepositoryProviders() []repository.ProviderInfo {
+	out := p.acmeProvider.RepositoryProviders()
+	for i := range out {
+		if out[i].ID == acmeProviderID {
+			out[i].ID = acmeRenamedID
+		}
+	}
+	return out
+}
+
+func (p renamedAcme) RepositoryProvider(id string) (repository.ProviderInfo, bool) {
+	if id == acmeRenamedID {
+		id = acmeProviderID
+	}
+	info, ok := p.acmeProvider.RepositoryProvider(id)
+	info.ID = acmeRenamedID
+	return info, ok
+}
+
+func (p renamedAcme) RepositoryProviderForHost(host string) (repository.ProviderInfo, bool) {
+	info, ok := p.acmeProvider.RepositoryProviderForHost(host)
+	info.ID = acmeRenamedID
+	return info, ok
+}
+
+func (p renamedAcme) RepositoryParse(ctx context.Context, provider, remote string) (repository.Parsed, error) {
+	parsed, err := p.acmeProvider.RepositoryParse(ctx, provider, remote)
+	if err == nil {
+		parsed.Identity.Provider = acmeRenamedID
+	}
+	return parsed, err
+}
+
+// A repository saved before its extension was renamed stays one repository: the catalog does not save it twice, its
+// details stay editable under the provider's current id, and to-do links land on it.
+func TestRepositoriesSavedBeforeAnExtensionRename(t *testing.T) {
+	database := managerDB(t)
+	s, f, _ := acmeService(t, database)
+	repo := savedRepository(t, s, `{"url":"https://code.acme.test/team/app"}`)
+	s.repoExt = renamedAcme{f}
+	f.asked()
+	if w := placeDo(s, "", "POST", repoBase, `{"url":"https://code.acme.test/team/app"}`); w.Code != 409 || !strings.Contains(w.Body.String(), `"repository_duplicate"`) {
+		t.Fatalf("saved again: %d %s", w.Code, w.Body)
+	}
+	if got := f.asked(); !slices.Equal(got, []string{"parse"}) {
+		t.Fatal("checked again", got)
+	}
+	if _, err := s.toolRepositoryAdd(t.Context(), "server", "c1", json.RawMessage(`{"url":"https://code.acme.test/team/app/reviews/3"}`)); err == nil ||
+		!strings.HasPrefix(err.Error(), "repository_duplicate: ") || len(s.pendingQuestions()) != 0 {
+		t.Fatal("tool:", err)
+	}
+	f.asked()
+	edit := func(body string) RepositoryBinding {
+		t.Helper()
+		w := placeDo(s, "", "PUT", repoBase+"/"+repo.ID, body)
+		var got struct{ Repository RepositoryBinding }
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Repository.Identity != repo.Identity ||
+			!got.Repository.VerifiedAt.Equal(repo.VerifiedAt) {
+			t.Fatalf("edit %s: %d %s", body, w.Code, w.Body)
+		}
+		return got.Repository
+	}
+	// Its own address under the provider's current id needs no call.
+	if got := edit(`{"url":"https://code.acme.test/team/app","provider":"` + acmeRenamedID + `","name":"Renamed"}`); got.Name != "Renamed" {
+		t.Fatalf("%+v", got)
+	}
+	if got := f.asked(); len(got) != 0 {
+		t.Fatal("a metadata edit asked", got)
+	}
+	// Another address of it is asked about, and is still the saved repository (not checked again).
+	edit(`{"url":"git@ssh.acme.test:team/app.git","name":"Again"}`)
+	if got := f.asked(); !slices.Equal(got, []string{"parse"}) {
+		t.Fatal("re-parse asked", got)
+	}
+	if doc, err := s.repositoryDocument(t.Context()); err != nil || len(doc.Repositories) != 1 {
+		t.Fatalf("%+v %v", doc, err)
+	}
+	// A to-do's new link on it lands on the saved repository, with its own transport, not on a second, unlisted one.
+	todo, err := s.createPlainTodo(t.Context(), "Renamed work", "", db.TodoEdit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _ := json.Marshal(map[string]any{"id": todo.ID, "urls": []string{"https://code.acme.test/team/app/reviews/12"}})
+	if _, err := s.toolTodoRepositoryLinksAdd(t.Context(), "", "", "todo_repository_links_add", args); err != nil {
+		t.Fatal(err)
+	}
+	const reportedPR = "https://code.acme.test/team/app/reviews/13"
+	repositoryReporter(t, s, todo.ID)("<closeout status=\"not_done\" merged=\"no\" deployed=\"no\">\nartifact: pr "+reportedPR+"\n</closeout>", reportedPR)
+	s.reportedLinks.runs.Wait()
+	set := todoRepositoriesOf(t, s, todo.ID)
+	if len(set.Repositories) != 1 || set.Repositories[0].RepoID != repo.ID || set.Repositories[0].CatalogState != "current" ||
+		set.Repositories[0].SourceSnapshot.Identity != repo.Identity || set.Repositories[0].SourceSnapshot.CloneURL != repo.CloneURL ||
+		set.Repositories[0].SourceSnapshot.TransportOrigin != "catalog" || len(set.Repositories[0].Links) != 2 ||
+		set.Repositories[0].ProviderState != repository.ProviderAvailable {
+		t.Fatalf("%+v", set)
+	}
+	// Removed, saved anew under the current id, the earlier one can't be restored beside it.
+	w := placeDo(s, "", "DELETE", repoBase+"/"+repo.ID, "")
+	var removed struct{ Receipt string }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &removed) != nil {
+		t.Fatal(w.Code, w.Body)
+	}
+	if again := savedRepository(t, s, `{"url":"https://code.acme.test/team/app"}`); again.Provider != acmeRenamedID {
+		t.Fatalf("%+v", again)
+	}
+	if w := placeDo(s, "", "POST", repoBase+"/"+repo.ID+"/restore", `{"receipt":"`+removed.Receipt+`"}`); w.Code != 409 {
+		t.Fatalf("restored a second copy: %d %s", w.Code, w.Body)
+	}
+}
+
+// A repository a to-do first gets through a provider's link is cloned from where the provider said.
+func TestProviderLinkedRowsKeepTheProvidersCloneAddress(t *testing.T) {
+	database := managerDB(t)
+	s, _, _ := acmeService(t, database)
+	todo, err := s.createPlainTodo(t.Context(), "Linked work", "", db.TodoEdit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _ := json.Marshal(map[string]any{"id": todo.ID, "urls": []string{"https://code.acme.test/team/app/reviews/15"}})
+	if _, err := s.toolTodoRepositoryLinksAdd(t.Context(), "", "", "todo_repository_links_add", args); err != nil {
+		t.Fatal(err)
+	}
+	set := todoRepositoriesOf(t, s, todo.ID)
+	if len(set.Repositories) != 1 || !strings.HasPrefix(set.Repositories[0].RepoID, "linked_") {
+		t.Fatalf("%+v", set)
+	}
+	if src := set.Repositories[0].SourceSnapshot; src.CloneURL != "git@ssh.acme.test:team/app.git" || src.TransportOrigin != "provider" ||
+		src.ProviderName != "Acme Code" || src.Identity.CanonicalURL != "https://code.acme.test/team/app" {
+		t.Fatalf("%+v", src)
+	}
+}
+
+// The approval card shows the canonical URL the owner is saving and the name and clone address chosen by the provider.
+func TestRepositoryAddCardShowsWhatAProviderChose(t *testing.T) {
+	s, _, _ := acmeService(t, ruleStore{&memStore{}})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	allow := true
+	add := func(args string) (json.RawMessage, RepositoryBinding) {
+		t.Helper()
+		var shown json.RawMessage
+		done := answerRepositoryCard(t, s, proto.Resolution{Allow: &allow}, func(card proto.Interaction) { shown = card.ToolInput })
+		out := repositoryAddCall(ctx, s, "repository_add", args)
+		<-done
+		var saved RepositoryBinding
+		if out.IsError || json.Unmarshal([]byte(out.Content[0].Text), &saved) != nil {
+			t.Fatalf("add %s: %+v", args, out)
+		}
+		return shown, saved
+	}
+	shown, saved := add(`{"url":"https://code.acme.test/team/app/reviews/3","purpose":"Demo"}`)
+	var card map[string]any
+	if err := json.Unmarshal(shown, &card); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"url": "https://code.acme.test/team/app", "provider": acmeProviderID, "provider_name": "Acme Code", "name": "App",
+		"aliases": nil, "purpose": "Demo", "clone_url": "git@ssh.acme.test:team/app.git"}
+	if len(card) != len(want) {
+		t.Fatalf("card %s", shown)
+	}
+	for k, v := range want {
+		if card[k] != v {
+			t.Errorf("card %s: %v, want %v", k, card[k], v)
+		}
+	}
+	if saved.Name != "App" || saved.CloneURL != "git@ssh.acme.test:team/app.git" || saved.ProviderName != "Acme Code" || saved.Provider != acmeProviderID {
+		t.Fatalf("saved %+v", saved)
+	}
+	shown, saved = add(repoExample)
+	var in repositoryInput
+	if err := json.Unmarshal(shown, &in); err != nil || in.URL != saved.CanonicalURL || in.Name != "Example" {
+		t.Fatalf("built-in card %s, saved %+v: %v", shown, saved, err)
+	}
+}
+
+// startingAcme is Acme Code right after a restart, as the extensions' manager answers then: no provider is listed
+// until it has started.
+type startingAcme struct {
+	*acmeProvider
+	started chan struct{}
+}
+
+func (p startingAcme) up() bool {
+	select {
+	case <-p.started:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p startingAcme) RepositoryProviders() []repository.ProviderInfo {
+	if !p.up() {
+		return nil
+	}
+	return p.acmeProvider.RepositoryProviders()
+}
+
+func (p startingAcme) RepositoryProvider(id string) (repository.ProviderInfo, bool) {
+	if !p.up() {
+		return repository.ProviderInfo{}, false
+	}
+	return p.acmeProvider.RepositoryProvider(id)
+}
+
+func (p startingAcme) RepositoryProviderForHost(host string) (repository.ProviderInfo, bool) {
+	if !p.up() {
+		return repository.ProviderInfo{}, false
+	}
+	return p.acmeProvider.RepositoryProviderForHost(host)
+}
+
+// providersRestarting makes s's providers those of a manager that has not started yet; the channel starts it.
+func providersRestarting(s *Service, f *acmeProvider) chan struct{} {
+	started := make(chan struct{})
+	s.repoExt, s.repoStarted = startingAcme{f, started}, started
+	return started
+}
+
+// Right after a restart the catalog waits, within its budget, for the providers; still not listed, it says they are
+// starting (409), never that the provider is missing or the address is no repository's.
+func TestRepositoryCatalogWaitsForTheProviders(t *testing.T) {
+	s, f, _ := acmeService(t, ruleStore{&memStore{}})
+	saved := savedRepository(t, s, `{"url":"https://code.acme.test/team/app"}`)
+	f.asked()
+	for _, req := range []struct{ method, path, body string }{
+		{"POST", repoBase + "/preview", `{"url":"https://code.acme.test/team/web"}`},
+		{"POST", repoBase, `{"url":"https://code.acme.test/team/web","provider":"` + acmeProviderID + `"}`},
+		{"POST", repoBase, `{"url":"https://code.acme.test/team/api"}`},
+		{"PUT", repoBase + "/" + saved.ID, `{"url":"https://code.acme.test/team/app","clone_url":"https://code.acme.test/team/app.git"}`},
+	} {
+		started := providersRestarting(s, f)
+		time.AfterFunc(50*time.Millisecond, func() { close(started) })
+		if w := placeDo(s, "", req.method, req.path, req.body); w.Code != 200 {
+			t.Fatalf("%s %s: %d %s", req.method, req.body, w.Code, w.Body)
+		}
+	}
+	started := providersRestarting(s, f)
+	time.AfterFunc(50*time.Millisecond, func() { close(started) })
+	w := placeDo(s, "read", "GET", repoBase+"/providers", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"`+acmeProviderID+`"`) {
+		t.Fatalf("providers after the start: %d %s", w.Code, w.Body)
+	}
+
+	shorten(t, &providerBudget, 30*time.Millisecond)
+	shorten(t, &providersListWait, 15*time.Millisecond)
+	providersRestarting(s, f)
+	f.asked()
+	for _, req := range []struct{ method, path, body string }{
+		{"POST", repoBase + "/preview", `{"url":"https://code.acme.test/team/new"}`},
+		{"POST", repoBase, `{"url":"https://code.acme.test/team/new"}`},
+		{"POST", repoBase, `{"url":"https://code.acme.test/team/new","provider":"` + acmeProviderID + `"}`},
+		{"PUT", repoBase + "/" + saved.ID, `{"url":"https://code.acme.test/team/app","clone_url":"git@ssh.acme.test:team/app.git"}`},
+	} {
+		w := placeDo(s, "", req.method, req.path, req.body)
+		if w.Code != 409 || !strings.Contains(w.Body.String(), `"repository_providers_starting"`) || !strings.Contains(w.Body.String(), "扩展还在启动中") {
+			t.Errorf("%s %s: %d %s", req.method, req.body, w.Code, w.Body)
+		}
+	}
+	if _, err := s.toolRepositoryAdd(t.Context(), "server", "c1", json.RawMessage(`{"url":"https://code.acme.test/team/new"}`)); err == nil ||
+		!strings.HasPrefix(err.Error(), "repository_providers_starting: ") {
+		t.Fatal("tool:", err)
+	}
+	// A saved repository's details, and the built-ins, need no provider: they don't wait.
+	if w := placeDo(s, "", "PUT", repoBase+"/"+saved.ID, `{"url":"https://code.acme.test/team/app","name":"Kept"}`); w.Code != 200 {
+		t.Fatalf("metadata edit while starting: %d %s", w.Code, w.Body)
+	}
+	if w := placeDo(s, "", "POST", repoBase, `{"url":"https://github.com/example/web"}`); w.Code != 200 {
+		t.Fatalf("built-in while starting: %d %s", w.Code, w.Body)
+	}
+	// The providers list answers what it has after a moment.
+	w = placeDo(s, "read", "GET", repoBase+"/providers", "")
+	var out struct{ Providers []repository.ProviderInfo }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil || len(out.Providers) != 2 {
+		t.Fatalf("providers while starting: %d %s", w.Code, w.Body)
+	}
+	if got := f.asked(); len(got) != 0 {
+		t.Fatal("asked while starting", got)
+	}
+}
+
+// A to-do link that can't be placed yet says, in the asker's language, that the extensions are still starting.
+func TestTodoRepositoryLinksSayTheProvidersAreStarting(t *testing.T) {
+	database := managerDB(t)
+	s, f, _ := acmeService(t, database)
+	repo := savedRepository(t, s, `{"url":"https://code.acme.test/team/app"}`)
+	w := placeDo(s, "", "POST", "/api/v1/todos", fmt.Sprintf(`{"title":"Provider work","repository_bindings":{"catalog_revision":1,"repositories":[{"repo_id":%q,"links":[]}]}}`, repo.ID))
+	var created struct{ Todo Todo }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &created) != nil {
+		t.Fatal(w.Code, w.Body)
+	}
+	plain, err := s.createPlainTodo(t.Context(), "Other work", "", db.TodoEdit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shorten(t, &providerBudget, 100*time.Millisecond)
+	providersRestarting(s, f)
+	f.asked()
+	w = placeDo(s, "", "PUT", "/api/v1/todos/"+created.Todo.ID+"/repositories/"+repo.ID+"/links", `{"expected_revision":1,"links":[{"kind":"pull_request","number":"4"}]}`)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), `"task_repositories_providers_starting"`) || !strings.Contains(w.Body.String(), "扩展还在启动中") {
+		t.Fatalf("links: %d %s", w.Code, w.Body)
+	}
+	args, _ := json.Marshal(map[string]any{"id": plain.ID, "urls": []string{"https://code.acme.test/team/app/reviews/5"}})
+	if _, err := s.toolTodoRepositoryLinksAdd(t.Context(), "", "", "todo_repository_links_add", args); err == nil ||
+		!strings.HasPrefix(err.Error(), "task_repositories_providers_starting: ") || strings.Contains(err.Error(), "try again") {
+		t.Fatal("links_add:", err)
+	}
+	if got := f.asked(); len(got) != 0 {
+		t.Fatal("asked while starting", got)
+	}
+	// Its own text in every language, with nothing of the manager's English in it.
+	pe := providerProblem(providersStarting, "", "code.acme.test")
+	for _, l := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		for _, ns := range []string{"task-repositories", "assistant-repositories"} {
+			if got := i18n.T(l, ns+"."+providerCode(pe), providerArgs(pe)); got == ns+".providers_starting" || strings.Contains(got, "{") ||
+				l != i18n.En && strings.ContainsAny(got, "abcdefghijklmnopqrstuvwxyz") {
+				t.Errorf("%s %s: %q", l, ns, got)
+			}
+		}
+	}
+}
+
+// stuckAcme is Acme Code getting no answer about an address containing stuck: the call waits out its time and fails
+// the way the extensions' manager says a call out of time; a call already out of time fails the same way.
+type stuckAcme struct {
+	*acmeProvider
+	stuck string
+}
+
+func (p *stuckAcme) RepositoryParse(ctx context.Context, provider, remote string) (repository.Parsed, error) {
+	if p.stuck != "" && strings.Contains(remote, p.stuck) {
+		<-ctx.Done()
+	}
+	if ctx.Err() != nil {
+		p.call("parse-timeout")
+		return repository.Parsed{}, &repository.ProviderError{Code: "failed", Provider: "Acme Code", Why: "no answer in time"}
+	}
+	return p.acmeProvider.RepositoryParse(ctx, provider, remote)
+}
+
+// The links of one reply each get a provider budget of their own, and only a provider's answer stops a later reply
+// from asking again: a call out of time, or the providers still starting, does not.
+func TestReportedLinksEachGetTheirOwnBudget(t *testing.T) {
+	database := managerDB(t)
+	s, f, _ := acmeService(t, database)
+	p := &stuckAcme{acmeProvider: f, stuck: "/reviews/1"}
+	s.repoExt = p
+	shorten(t, &providerBudget, 200*time.Millisecond)
+	shorten(t, &reportedLinkStart, 50*time.Millisecond)
+	todo, err := s.createPlainTodo(t.Context(), "Reported work", "", db.TodoEdit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const app = "https://code.acme.test/team/app"
+	links := func() []string {
+		t.Helper()
+		var out []string
+		for _, row := range todoRepositoriesOf(t, s, todo.ID).Repositories {
+			for _, l := range row.Links {
+				out = append(out, l.CanonicalURL)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	report := repositoryReporter(t, s, todo.ID)
+	reply := func(text string, created ...string) {
+		t.Helper()
+		report(text, created...)
+		s.reportedLinks.runs.Wait()
+	}
+	reply("Opened "+app+"/reviews/1 and "+app+"/reviews/2", app+"/reviews/1", app+"/reviews/2")
+	if got := links(); !slices.Equal(got, []string{app + "/reviews/2"}) {
+		t.Fatal("a slow first link left the second no time:", got, f.asked())
+	}
+	p.stuck = ""
+	f.asked()
+	reply("Still open: "+app+"/reviews/1 and "+app+"/reviews/2", app+"/reviews/1", app+"/reviews/2")
+	if got := f.asked(); !slices.Equal(got, []string{"parse", "link", "describe"}) {
+		t.Fatal("asked again", got) // reviews/1 got no answer before; reviews/2 was answered
+	}
+	if got := links(); !slices.Equal(got, []string{app + "/reviews/1", app + "/reviews/2"}) {
+		t.Fatal(got)
+	}
+	// Still starting: nothing is asked, and the next reply after the start asks.
+	started := make(chan struct{})
+	s.repoStarted = started
+	reply("Opened "+app+"/reviews/3", app+"/reviews/3")
+	if got := f.asked(); len(got) != 0 {
+		t.Fatal("asked while starting", got)
+	}
+	close(started)
+	reply("Opened "+app+"/reviews/3", app+"/reviews/3")
+	if got := links(); len(got) != 3 || !slices.Contains(got, app+"/reviews/3") {
+		t.Fatal("after the start:", got, f.asked())
 	}
 }

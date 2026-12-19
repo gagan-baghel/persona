@@ -1,4 +1,4 @@
-上一条回复里的 persona-view 未通过校验：
+The persona-view in the previous reply failed validation:
 {{range .Errors}}- {{.}}
 {{end}}
-请在这一轮修正这些卡片，再结束回复。沿用同一份 View schema 和组件，补齐纯文本 fallback；结论和关键数字仍写在正文。不能修成有效卡片时，改用纯文本说明，不要再输出有问题的 persona-view。不要把这条校验反馈当成用户的新请求，也不要重做已经完成的操作；卡片不能代替 ask_user 或工具审批。
+Fix these cards in this turn, then end the reply. Reuse the same View schema and components, and add a plain-text fallback; keep conclusions and key numbers in the reply text. If a valid card cannot be produced, explain in plain text instead of emitting the faulty persona-view again. Do not treat this validation feedback as a new user request, and do not redo completed actions; a card cannot replace ask_user or a tool approval.

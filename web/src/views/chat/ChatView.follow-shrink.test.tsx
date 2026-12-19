@@ -21,7 +21,7 @@ vi.hoisted(() => {
   };
   g.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } };
 });
-vi.mock("./Composer", async (importOriginal) => ({ ...await importOriginal<typeof import("./Composer")>(), Composer: () => null }));
+vi.mock("../shell/chat/Composer", async (importOriginal) => ({ ...await importOriginal<typeof import("../shell/chat/Composer")>(), Composer: () => null }));
 const transcript = vi.hoisted(() => ({
   items: [] as Item[],
   history: "" as string | undefined,
@@ -33,6 +33,7 @@ const transcript = vi.hoisted(() => ({
   loadingEarlier: false,
   earlierPage: undefined as symbol | undefined,
   streaming: "",
+  streamEnded: false,
   loadEarlier: (() => Promise.resolve(undefined)) as () => Promise<symbol | undefined>,
 }));
 vi.mock("./useTranscript", () => ({ useTranscript: () => transcript }));
@@ -42,9 +43,10 @@ vi.mock("./NavRail", async (importOriginal) => ({
 }));
 vi.mock("../../lib/panel", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/panel")>(), usePanel: () => null }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }) }));
+vi.mock("./InboxBack", () => ({ InboxBack: () => null }));
 
 import { applyCompleteSessions, reset } from "../../lib/store";
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -74,14 +76,18 @@ beforeEach(() => {
   root = createRoot(host);
 });
 
-afterEach(() => {
-  act(() => root.unmount());
+afterEach(async () => {
+  await act(async () => {
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    root.unmount();
+  });
   host.remove();
   reset();
   vi.restoreAllMocks();
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  await Promise.resolve();
 });
 
 const row = { machine_id: "mac", session_id: "s1", title: "s1", cwd: "/code", status: "idle", state: "idle" } as Session;
@@ -97,7 +103,7 @@ describe("ChatView stays at the end while content shrinks", () => {
     size = { scrollHeight: 2000, clientHeight: 800 };
     Object.assign(transcript, {
       items: [], history: "h1", replaceEpoch: 0, replacing: false, loading: true, hasMore: false,
-      loadingEarlier: false, earlierPage: undefined, streaming: "", loadEarlier: () => Promise.resolve(undefined),
+      loadingEarlier: false, earlierPage: undefined, streaming: "", streamEnded: false, loadEarlier: () => Promise.resolve(undefined),
     });
     act(() => applyCompleteSessions([row]));
     render();
@@ -137,5 +143,79 @@ describe("ChatView stays at the end while content shrinks", () => {
     Object.assign(transcript, { items: [...currentItems, { id: "a3#0", seq: 22, ts: "2026-11-21T08:03:00Z", role: "assistant", kind: "text", text: "newer" } as Item] });
     render();
     expect(scroller.scrollTop).toBe(900);
+  });
+
+  it("keeps the ended reply mounted when the session needs input before its item arrives", async () => {
+    const scroller = openAtEnd();
+    Object.assign(transcript, { items: [currentItems[0]], streaming: "Reply awaiting its saved item." });
+    await act(async () => applyCompleteSessions([{ ...row, state: "working" }]));
+    const preview = scroller.querySelector("[data-answer]");
+    expect(preview?.textContent).toContain(transcript.streaming);
+
+    await act(async () => applyCompleteSessions([{ ...row, state: "needs_you" }]));
+    expect(scroller.querySelector("[data-answer]")).toBe(preview);
+    expect(preview?.textContent).toContain(transcript.streaming);
+
+    transcript.streamEnded = true;
+    render();
+    expect(scroller.querySelector("[data-answer]")).toBe(preview);
+    expect(scroller.querySelector("[data-jump-pill]")).toBeNull();
+  });
+
+  it("pins before resize delivery when the end marker changes the reply layout", async () => {
+    const scroller = openAtEnd();
+    Object.assign(transcript, { items: [currentItems[0]], streaming: "The last streamed paragraph." });
+    await act(async () => applyCompleteSessions([{ ...row, state: "working" }]));
+    expect(scroller.querySelector("[data-answer]")?.textContent).toContain(transcript.streaming);
+
+    // The end marker changes the reply layout without a new item or new words.
+    size.scrollHeight += 120;
+    transcript.streamEnded = true;
+    render();
+    expect(scroller.scrollTop).toBe(1320);
+    expect(scroller.querySelector("[data-jump-pill]")).toBeNull();
+  });
+
+  it("anchors the visible paragraph when work shrinks inside its exchange", async () => {
+    const scroller = openAtEnd();
+    Object.assign(transcript, { items: [currentItems[0]], streaming: "First paragraph.\n\nReading paragraph.\n\nLast paragraph." });
+    const { loadMarkdown } = await import("../../ui/MarkdownOnDemand");
+    await loadMarkdown();
+    await act(async () => applyCompleteSessions([{ ...row, state: "working" }]));
+
+    let workHeight = 360;
+    const paragraph = () => [...scroller.querySelectorAll("[data-answer] p")].find((p) => p.textContent === "Reading paragraph.");
+    expect(paragraph()).toBeTruthy();
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === scroller) return new DOMRect(0, 0, 800, size.clientHeight);
+      if (this.matches("[data-segment]")) return new DOMRect(0, 400 - top, 800, 1600);
+      if (this.matches("[data-answer] p")) {
+        const index = [...scroller.querySelectorAll("[data-answer] p")].indexOf(this);
+        return new DOMRect(0, 400 + workHeight + index * 280 - top, 800, 40);
+      }
+      return new DOMRect();
+    });
+    act(() => {
+      scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -200, bubbles: true }));
+      scroller.scrollTop = 1000;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    const before = paragraph()!.getBoundingClientRect().top;
+    expect(before).toBe(40);
+
+    workHeight -= 240;
+    size.scrollHeight -= 240;
+    // Chromium clamps the old scroll position before the layout effect or observer can compensate it.
+    scroller.scrollTop = scroller.scrollTop;
+    expect(scroller.scrollTop).toBe(960);
+    transcript.streamEnded = true;
+    render();
+    expect(paragraph()!.getBoundingClientRect().top).toBe(before);
+
+    // Geometry can also change asynchronously when rich content finishes loading above the paragraph.
+    workHeight += 30;
+    size.scrollHeight += 30;
+    act(() => sizesChanged());
+    expect(paragraph()!.getBoundingClientRect().top).toBe(before);
   });
 });

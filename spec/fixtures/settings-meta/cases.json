@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "cases": [
+    {"name": "complete catalog", "expected": {}},
+    {"name": "same entries in reverse order", "reverse": true, "expected": {}},
+    {
+      "name": "two missing keys",
+      "drop": ["web.fonts.sans", "assistant.idle_auto_compact"],
+      "expected": {"missing_keys": ["assistant.idle_auto_compact", "web.fonts.sans"]}
+    },
+    {
+      "name": "two extra keys",
+      "report": [{"key": "fixture.extra_z"}, {"key": "fixture.extra_a", "default": "int:0"}],
+      "expected": {"extra_keys": ["fixture.extra_a", "fixture.extra_z"]}
+    },
+    {
+      "name": "default changed",
+      "report": [{"key": "assistant.idle_auto_compact", "default": "bool:false"}],
+      "expected": {"default_drift_keys": ["assistant.idle_auto_compact"]}
+    },
+    {
+      "name": "key reported without its default",
+      "report": [{"key": "web.fonts.sans"}],
+      "expected": {"unchecked_defaults": ["web.fonts.sans"]}
+    },
+    {"name": "legacy client", "legacy": true},
+    {"name": "sidecar not enabled", "disabled": true}
+  ],
+  "fingerprint": {
+    "keys": [
+      {"key": "assistant.idle_auto_compact", "default": "bool:true"},
+      {"key": "web.fonts.sans", "default": "choice:default"}
+    ],
+    "hash": "202eb4f1c9c6b6d935ca01a894492232ffe1eb3d7e9e219b805e2636ec123f05"
+  },
+  "legacy_setting": {"key":"fixture.setting","title":"Setting","about":"Example setting","value":"true or false","actions":["get","set"]}
+}

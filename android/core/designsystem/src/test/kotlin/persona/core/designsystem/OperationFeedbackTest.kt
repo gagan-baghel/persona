@@ -164,5 +164,144 @@ class OperationFeedbackTest {
         val feedback = operationFeedback(failure)
         assertEquals(UiText.Plain(words), feedback.text)
         assertEquals(FailureAction.None, feedback.action)
+
+        // userMessage still wins over plan_overlap and ProviderScopeCodes.
+        val overlapWithUserMsg = HubFailure(
+            HubError.Server, words, status = 409, code = "plan_overlap", retryable = false,
+            userMessage = "Handled by an existing task.",
+        )
+        assertEquals(UiText.Plain("Handled by an existing task."), operationFeedback(overlapWithUserMsg).text)
+
+        val scopeWithUserMsg = HubFailure(
+            HubError.Server, "raw scope message", status = 409, code = "launcher_out_of_scope", retryable = false,
+            userMessage = "Switch provider on Studio.",
+        )
+        assertEquals(UiText.Plain("Switch provider on Studio."), operationFeedback(scopeWithUserMsg).text)
+    }
+
+    @Test fun non5xxServerWordedRefusalCodesSurfaceLocalizedServerMessageWithSafeFallbacks() {
+        val wordedCases = listOf(
+            Triple("busy", "This conversation is busy. Try again in a moment.", true),
+            Triple("conversation_busy", "目标对话正忙，请稍后重试。", true),
+            Triple("compacting", "Conversation is compacting. Try again shortly.", true),
+            Triple("handoff_target_unavailable", "目标会话已不可用，未转交。", false),
+        )
+        for ((code, message, retryable) in wordedCases) {
+            val failure = HubFailure(HubError.Server, message, status = 409, code = code, retryable = retryable, delivered = "none")
+            val feedback = operationFeedback(failure)
+            assertEquals(code, UiText.Plain(message), feedback.text)
+            assertEquals(code, if (retryable) FailureAction.Retry else FailureAction.None, feedback.action)
+
+            // userMessage always has highest priority over failure.message.
+            val withUserMessage = HubFailure(
+                HubError.Server, message, status = 409, code = code, retryable = retryable, delivered = "none",
+                userMessage = "Studio is busy handling another turn.",
+            )
+            assertEquals(UiText.Plain("Studio is busy handling another turn."), operationFeedback(withUserMessage).text)
+
+            // Blank or generic HTTP status message falls back cleanly to generic localized copy.
+            val blank = HubFailure(HubError.Server, "   ", status = 409, code = code, retryable = retryable, delivered = "none")
+            val expectedFallback = if (retryable) R.string.designsystem_feedback_failed_retry else R.string.designsystem_feedback_failed
+            assertEquals(UiText.Res(expectedFallback), operationFeedback(blank).text)
+
+            val httpFallback = HubFailure(HubError.Server, "HTTP 409", status = 409, code = code, retryable = retryable, delivered = "none")
+            assertEquals(UiText.Res(expectedFallback), operationFeedback(httpFallback).text)
+
+            // 5xx status must NEVER leak raw server message even if carrying one of these codes.
+            val server5xx = HubFailure(HubError.Server, "raw 5xx diagnostic", status = 502, code = code, retryable = retryable, delivered = "none")
+            assertEquals(UiText.Res(expectedFallback), operationFeedback(server5xx).text)
+        }
+
+        // Delivery evidence (delivered == "unknown") takes precedence over server-worded busy refusal.
+        val busyUnknown = HubFailure(
+            HubError.Server, "Agent is busy right now.", status = 409, code = "busy",
+            retryable = true, delivered = "unknown",
+        )
+        val busyUnknownFeedback = operationFeedback(busyUnknown)
+        assertEquals(UiText.Res(R.string.designsystem_feedback_unknown), busyUnknownFeedback.text)
+        assertEquals(FailureAction.Verify, busyUnknownFeedback.action)
+
+        // Auth/pairing failures (401 PairingExpired) take precedence even if code is "busy".
+        val authBusy = HubFailure(
+            HubError.PairingExpired, "Busy while token expired", status = 401, code = "busy",
+            retryable = false, delivered = "none",
+        )
+        val authBusyFeedback = operationFeedback(authBusy)
+        assertEquals(UiText.Res(R.string.designsystem_feedback_pairing_expired), authBusyFeedback.text)
+        assertEquals(FailureAction.PairAgain, authBusyFeedback.action)
+    }
+
+    @Test fun nodeReconnectingAndAssistantInDoubtUseLocalizedCopyWithoutLeakingRaw5xxErrors() {
+        val reconnecting = HubFailure(
+            HubError.Server, "rpc: transport closed while reconnecting", status = 503, code = "node_reconnecting",
+            retryable = true, delivered = "none",
+        )
+        val reconnectingFeedback = operationFeedback(reconnecting)
+        assertEquals(UiText.Res(R.string.designsystem_feedback_computer_reconnecting), reconnectingFeedback.text)
+        assertEquals(FailureAction.Retry, reconnectingFeedback.action)
+
+        val inDoubt = HubFailure(
+            HubError.Server, "rpc: deadline exceeded after write", status = 502, code = "assistant_in_doubt",
+            retryable = false, delivered = "unknown",
+        )
+        val inDoubtFeedback = operationFeedback(inDoubt)
+        assertEquals(UiText.Res(R.string.designsystem_feedback_unknown), inDoubtFeedback.text)
+        assertEquals(FailureAction.Verify, inDoubtFeedback.action)
+
+        val inDoubtNoDelivered = HubFailure(
+            HubError.Server, "rpc: unknown outcome", status = 502, code = "assistant_in_doubt",
+            retryable = true, delivered = null,
+        )
+        assertEquals(UiText.Res(R.string.designsystem_feedback_unknown), operationFeedback(inDoubtNoDelivered).text)
+        assertEquals(FailureAction.Verify, operationFeedback(inDoubtNoDelivered).action)
+
+        val inDoubtWithUserMessage = HubFailure(
+            HubError.Server, "rpc: unknown outcome", status = 502, code = "assistant_in_doubt",
+            retryable = false, delivered = "unknown", requestId = "req-9",
+            userMessage = "Studio may have already started this handoff. Check the conversation first.",
+        )
+        assertEquals(
+            UiText.Plain("Studio may have already started this handoff. Check the conversation first. (HTTP 502, req-9)"),
+            operationFeedback(inDoubtWithUserMessage).text,
+        )
+        assertEquals(FailureAction.Verify, operationFeedback(inDoubtWithUserMessage).action)
+    }
+
+    @Test fun sessionReviewRefusalCodesSurfaceServerMessageAcrossLocalesWhile5xxFallsBackSafely() {
+        val reviewRefusals = listOf(
+            "read_only_unsupported" to "Current reviewer does not support read-only mode.",
+            "read_only_unsupported" to "当前评审器不支持只读模式。",
+            "read_only_unsupported" to "現在のレビュアーは読み取り専用モードに対応していません。",
+            "session_busy" to "会话正忙，请等待当前轮次结束。",
+            "review_running" to "独立评审正在运行中。",
+            "no_change" to "当前没有新的变更可评审。",
+            "not_supported" to "This session does not support independent review.",
+            "no_session" to "未找到目标会话。",
+            "session_review_send_failed" to "发送评审结果失败，请稍后重试。",
+        )
+        for ((code, message) in reviewRefusals) {
+            val failure = HubFailure(
+                HubError.Server,
+                message,
+                status = 409,
+                code = code,
+                retryable = false,
+                delivered = "none",
+            )
+            assertEquals(code, UiText.Plain(message), operationFeedback(failure).text)
+
+            val server5xx = HubFailure(
+                HubError.Server,
+                "internal stack trace",
+                status = 502,
+                code = code,
+                retryable = true,
+                delivered = "none",
+            )
+            assertEquals(
+                UiText.Res(R.string.designsystem_feedback_failed_retry),
+                operationFeedback(server5xx).text,
+            )
+        }
     }
 }

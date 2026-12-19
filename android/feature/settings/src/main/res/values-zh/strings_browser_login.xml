@@ -16,7 +16,7 @@
     <string name="settings_browser_login_requested">发起时间</string>
     <string name="settings_browser_login_gets">会得到</string>
     <string name="settings_browser_login_full_access">和这台手机一样的完整权限</string>
-    <string name="settings_browser_login_revoke">可随时在「设置 › 设备」撤销</string>
+    <string name="settings_browser_login_revoke">可随时在「设置 › 高级 › 设备」撤销</string>
     <string name="settings_browser_login_internet_warning">这个请求来自互联网。只有你本人此刻正在登录的浏览器，才可以允许。</string>
     <string name="settings_browser_login_allow">允许登录</string>
     <string name="settings_browser_login_cancel">取消</string>
@@ -27,7 +27,7 @@
     <string name="settings_browser_login_number_waiting">等待浏览器输入…</string>
     <string name="settings_browser_login_decided">这次登录已经处理过了</string>
     <string name="settings_browser_login_signed_in">浏览器已登录</string>
-    <string name="settings_browser_login_signed_in_detail">「%1$s」已添加到「设置 › 设备」。</string>
+    <string name="settings_browser_login_signed_in_detail">「%1$s」已添加到「设置 › 高级 › 设备」。</string>
     <string name="settings_browser_login_voided">数字不对，这次登录已作废</string>
     <string name="settings_browser_login_voided_detail">请在浏览器上刷新二维码再试。</string>
     <string name="settings_browser_login_denied">这次登录已拒绝</string>

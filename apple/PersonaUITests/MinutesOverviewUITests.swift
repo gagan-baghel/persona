@@ -46,12 +46,13 @@ final class MinutesOverviewUITests: XCTestCase {
         XCTAssertTrue(decision.exists, "no decision in the first topic:\n\(topic.debugDescription)")
         XCTAssertTrue(decision.staticTexts["决定"].exists, "the decision doesn't say Decision:\n\(decision.debugDescription)")
 
-        // The fold: four bullets, then Show 1 More opens the fifth in place; Show Less folds it again.
+        // The fold: four bullets, then Show All 5 (the topic's bullets, #23900) opens the fifth in place; Show Less
+        // folds it again.
         let more = topic.buttons["minutes-topic-more"].firstMatch
         reveal(more, in: app)
         XCTAssertTrue(more.exists, "no Show More on a topic of five:\n\(topic.debugDescription)")
         XCTAssertEqual(bullets(topic).count, 4, topic.debugDescription)
-        XCTAssertTrue(more.label.contains("1"), "Show More doesn't say how many: \(more.label)")
+        XCTAssertEqual(more.label, "显示全部 5 条", "Show All doesn't say how many: \(more.label)")
         more.tap()
         let less = topic.buttons["minutes-topic-less"].firstMatch
         XCTAssertTrue(less.waitForExistence(timeout: 3), topic.debugDescription)

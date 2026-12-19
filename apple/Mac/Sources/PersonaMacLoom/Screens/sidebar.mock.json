@@ -1,0 +1,19 @@
+{
+  "width": 220,
+  "height": 640,
+  "state": {
+    "needsYou": 2,
+    "link": "live",
+    "conversations": {
+      "main": null,
+      "directions": [
+        {"id": "dir-1", "path": "/persona/dir-1", "title": "Release roadmap", "running": false, "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []}
+      ],
+      "pinned": [
+        {"id": "pin-1", "path": "/persona/pin-1", "title": "Trip checklist", "running": false, "needsYou": 0, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []}
+      ],
+      "recent": []
+    }
+  },
+  "scenarios": {"dark": {"theme": "dark"}, "offline": {"state": {"link": "retrying"}}}
+}

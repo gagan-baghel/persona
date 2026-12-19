@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 export const FONT_KEY = "persona.font";
 export const FONT_STYLE_ID = "persona-font";
 export const FONT_PRESETS = {
-  sans: { inter: "Inter", system: "system-ui", serif: "Georgia", georgia: "Georgia", sourceHan: "Source Han Serif SC" },
+  sans: { inter: "Inter", jetbrains: "JetBrains Mono", system: "system-ui", serif: "Georgia", georgia: "Georgia", sourceHan: "Source Han Serif SC" },
   mono: { jetbrains: "JetBrains Mono", system: "ui-monospace", sfMono: "SF Mono", fira: "Fira Code", cascadia: "Cascadia Code", menlo: "Menlo", consolas: "Consolas" },
 } as const;
 export type FontKind = keyof typeof FONT_PRESETS;

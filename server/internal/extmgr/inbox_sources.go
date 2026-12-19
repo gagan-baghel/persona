@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/subscriptions"
 	"github.com/nwverse/persona/server/internal/subscriptionsui"
@@ -69,14 +70,14 @@ var builtinIcons = map[string]string{"mail": "mail", "github": "code", "imessage
 
 // listed says a connector is one of the pages' sources: it brings things into the Inbox or the knowledge base, and it
 // was set up (one never configured is no source of the user's yet).
-func (b builtinSources) listed(ctx context.Context, c connector.Connector) (bool, string) {
+func (b builtinSources) listed(ctx context.Context, c connector.Connector) (bool, connectorwire.Status) {
 	m := c.Manifest()
 	_, inbox := connector.As[connector.Inbox](c)
 	if !(m.Has(connector.CapInbox) && inbox) && !m.Has(connector.CapArchive) && c.ID() != "mail" {
-		return false, ""
+		return false, connectorwire.Status{}
 	}
-	state := connector.StatusOf(ctx, c).State
-	return state != connector.StateNotConfigured, state
+	status := connector.StatusOf(ctx, c)
+	return status.State != connector.StateNotConfigured || len(status.SyncHealth) != 0, status
 }
 
 func (b builtinSources) List(ctx context.Context) []subscriptionsui.Builtin {
@@ -86,12 +87,12 @@ func (b builtinSources) List(ctx context.Context) []subscriptionsui.Builtin {
 	}
 	var out []subscriptionsui.Builtin
 	for _, c := range h.connectors.All() {
-		ok, state := b.listed(ctx, c)
+		ok, status := b.listed(ctx, c)
 		if !ok {
 			continue
 		}
 		id, m := c.ID(), c.Manifest()
-		src := subscriptionsui.Builtin{ID: id, Name: connector.DisplayName(ctx, c), Icon: builtinIcons[id], Status: state,
+		src := subscriptionsui.Builtin{ID: id, Name: connector.DisplayName(ctx, c), Icon: builtinIcons[id], Status: status.State, SyncHealth: status.SyncHealth,
 			Read: h.inboxReads.get(id)}
 		if !h.connectors.Enabled(id) {
 			src.Status = connector.StateDisabled
@@ -110,8 +111,9 @@ func (b builtinSources) List(ctx context.Context) []subscriptionsui.Builtin {
 				src.ArchiveEvery = int(m.Poll / time.Second)
 			}
 		}
+		src.SyncHealth = h.projectConnectorSync(id, src.SyncHealth, src.Inbox, src.Archive)
 		if id == "mail" {
-			b.mail(&src)
+			b.mail(ctx, &src)
 		}
 		b.rules(&src)
 		b.via(ctx, &src)
@@ -170,6 +172,9 @@ func (b builtinSources) via(ctx context.Context, src *subscriptionsui.Builtin) {
 		via.On, via.Subscription = s.Migrated != nil, s.ID
 		if via.On {
 			src.Read = subscriptionRead(s) // the Inbox round no longer reads it (#11762)
+			if health := s.SyncHealth(); health != nil {
+				src.SyncHealth = append(src.SyncHealth, *health)
+			}
 		}
 	}
 	if withheld[src.ID] && !via.On {
@@ -211,21 +216,52 @@ func (b builtinSources) SetMigrated(ctx context.Context, id string, on bool, by 
 }
 
 // mail is the mail source's accounts: every account's inbox is read each mail round, with no switch for it.
-func (b builtinSources) mail(src *subscriptionsui.Builtin) {
+func (b builtinSources) mail(ctx context.Context, src *subscriptionsui.Builtin) {
 	h := b.h
 	if h.mail == nil {
 		return
 	}
 	on := h.connectors.Feeds("mail", connector.FeedInbox) // its Add to Inbox switch (#5307)
 	src.Inbox, src.InboxEvery, src.Mutable, src.Read = &on, int(inboxMailPoll/time.Second), true, nil
+	health := h.mailSync(ctx)
+	enabled := src.Status != connector.StateDisabled && !h.inboxVisibilityBlocksSource("mail")
+	inboxOn := enabled && on
+	src.SyncHealth = h.projectMailSync(health, enabled, src.Inbox, src.Archive)
+	at := h.sourceHealthTime()
+	if inboxOn {
+		src.Read = syncInboxRead(health[connectorwire.SyncInboxAccounts][""].WithElapsed(at, inboxMailPoll))
+	}
 	accounts, err := h.mail.ListAccounts()
 	if err != nil {
-		h.logf("inbox sources: mail accounts: %v", err)
 		return
 	}
 	for _, a := range accounts {
-		src.Accounts = append(src.Accounts, subscriptionsui.Account{ID: a.ID.String(), Name: a.Email, Read: h.inboxReads.get("mail:" + a.ID.String())})
+		out := subscriptionsui.Account{ID: a.ID.String(), Name: a.Email}
+		if inboxOn {
+			out.Read = syncInboxRead(health[connectorwire.SyncInboxAccount][connectorwire.SyncSubject(a.ID)].WithElapsed(at, inboxMailPoll))
+			if out.Read == nil {
+				out.Read = h.inboxReads.get("mail:" + a.ID.String())
+				if out.Read != nil && out.Read.Error != "" {
+					out.Read = nil
+				}
+			}
+		}
+		src.Accounts = append(src.Accounts, out)
 	}
+}
+
+func syncInboxRead(h connectorwire.SyncHealth) *subscriptionsui.Read {
+	if h.LastAttemptAt.IsZero() {
+		return nil
+	}
+	r := &subscriptionsui.Read{At: h.LastAttemptAt}
+	if h.Alertable() {
+		r.Error = string(h.Code)
+	}
+	if !h.LastSuccessAt.IsZero() {
+		r.OK = &h.LastSuccessAt
+	}
+	return r
 }
 
 // rules are a source's own triage rules where it can have them: a plugin's that declares triage_rules, lark-cli's

@@ -20,16 +20,22 @@
     <string name="settings_card_failed_reason">送信に失敗しました：%1$s</string>
     <string name="settings_card_sending">選択済み、送信中</string>
     <string name="settings_card_html_title">アシスタントが描いたページ</string>
-    <string name="settings_card_html_fallback">このページは Android ではまだ実行されません。カードの説明：</string>
+    <string name="settings_card_html_fallback">このインタラクティブページは現在の端末または Hub では実行できません。カードの説明：</string>
     <string name="settings_card_html_stopped">ページを停止しました</string>
     <string name="settings_card_html_too_many">実行中のページが多いため、一時停止しています。</string>
     <string name="settings_card_html_stop">停止</string>
     <string name="settings_card_html_retry">再試行</string>
     <string name="settings_card_html_reply_title">ページがあなたとして返信しようとしています</string>
-    <string name="settings_card_html_reply_text">アシスタントが描いたページが、次の内容をあなたとして送信しようとしています：\n\n%1$s</string>
+    <string name="settings_card_html_reply_text">アシスタントが描いたページが、次の内容をあなたとして送信しようとしています：\n\n%1$s\n\nパスワードや認証情報などの機密データはカードから入力・送信しないでください。</string>
     <string name="settings_card_html_send">送信</string>
     <string name="settings_card_html_open_title">ページがリンクを開こうとしています</string>
     <string name="settings_card_html_open_text">アシスタントが描いたページがアプリ内で次を開こうとしています：\n\n%1$s</string>
     <string name="settings_card_html_open">開く</string>
     <string name="settings_card_search">検索</string>
+    <string name="settings_card_visual_badge">アシスタント描画</string>
+    <string name="settings_card_expand">展開</string>
+    <string name="settings_card_collapse">折りたたむ</string>
+    <string name="settings_card_fullscreen">全画面で表示</string>
+    <string name="settings_card_close_fullscreen">全画面を閉じる</string>
+    <string name="settings_card_streaming">更新中…</string>
 </resources>

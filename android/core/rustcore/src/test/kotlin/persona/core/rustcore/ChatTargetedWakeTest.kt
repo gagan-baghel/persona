@@ -27,7 +27,7 @@ class ChatTargetedWakeTest {
             core.drain("a")
             core.dispatch(Action.Chat("b", ChatEvent.Pushed(WireBatch(
                 """[{"id":"1#0","seq":1,"kind":"text","text":"new"}]""",
-                "h", 0, 1, false, null, false,
+                "h", 0, 1, null, false, null, false,
             ))))
             check(core.flush(5_000))
             assertEquals("b", wakes.last().first)

@@ -296,7 +296,7 @@ func (h *Hub) machineFileCreate(w http.ResponseWriter, r *http.Request, m *Machi
 		writeErr(w, http.StatusBadRequest, errors.New("name is required"))
 		return
 	}
-	if req.Kind != "file" && req.Kind != "dir" {
+	if req.Kind != proto.MachineFileCreateKindFile && req.Kind != proto.MachineFileCreateKindDir {
 		writeErr(w, http.StatusBadRequest, errors.New("kind must be 'file' or 'dir'"))
 		return
 	}

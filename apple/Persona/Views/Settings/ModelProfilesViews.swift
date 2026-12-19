@@ -944,7 +944,8 @@ struct ModelProfileEditorView: View {
     }
 
     var body: some View {
-        let problems = ModelProfilesLogic.draftProblems(draft, providers: providers)
+        let problems = ModelProfilesLogic.draftProblems(draft, providers: providers, purposes: purposes,
+                                                        resolvedPurposes: profile.purposesResolved)
         let dirty = ModelProfilesLogic.isDraftDirty(draft, original: initialDraft)
         let canSave = !profiles.busy && !profiles.conflict && problems.isEmpty && !hasInvalidPurposeModel && dirty
         let hubSupportsPermissionMode = ModelProfileRules.hubSupportsPermissionMode(purposes: purposes)
@@ -1131,7 +1132,7 @@ struct ModelProfileEditorView: View {
 
             let effortModel = entry.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? inheritedModel : entry.model
             let purposeList = request.flatMap { modelLists[$0.key] }
-            let activeProviderID = entry.provider.isEmpty ? (catalogPurpose?.effective.provider ?? "") : entry.provider
+            let activeProviderID = ModelProfilesLogic.effortProviderID(entry.provider, purpose: catalogPurpose, resolved: resolvedPurpose)
             let activeProvider = providers.first(where: { $0.id == activeProviderID })
             let isAgyProvider = activeProviderID == "launcher.agy" || activeProvider?.agent == "agy"
             let purposeIsOrch = isAgyProvider && OrchestratorModelLogic.isOrchestratorModelID(effortModel)
@@ -1152,12 +1153,15 @@ struct ModelProfileEditorView: View {
                     accessibilityPrefix: "purpose-orchestrator-\(purposeID)"
                 )
             } else {
+                let agent = ModelProfilesLogic.effortAgent(providerID: activeProviderID, provider: activeProvider,
+                                                           purposeKind: catalogPurpose?.kind, catalog: purposeList)
                 let purposeEfforts = ModelConfigurationModel.filteredEffortLevels(
                     for: effortModel,
                     in: purposeList,
                     resolved: resolvedPurpose,
                     currentEffort: entry.effort,
-                    allowOff: catalogPurpose?.kind == "api" || purposeID == "inbox.triage"
+                    allowOff: catalogPurpose?.kind == "api" || purposeID == "inbox.triage",
+                    fallbackEfforts: ModelProfilesLogic.defaultEffortLevels(agent: agent, purposeKind: catalogPurpose?.kind)
                 )
                 let defaultPurposeEffort = ModelConfigurationModel.resolvedDefaultEffort(
                     for: effortModel,
@@ -1269,11 +1273,13 @@ struct ModelProfileEditorView: View {
                     accessibilityPrefix: "tier-orchestrator-\(current.id)"
                 )
             } else {
+                let agent = ModelProfilesLogic.effortAgent(providerID: "launcher.\(current.launcher)", provider: tierProvider, catalog: tierList)
                 let tierEfforts = ModelConfigurationModel.filteredEffortLevels(
                     for: tierEffortModel,
                     in: tierList,
                     resolved: tierResolved,
-                    currentEffort: current.effort
+                    currentEffort: current.effort,
+                    fallbackEfforts: ModelProfilesLogic.defaultEffortLevels(agent: agent)
                 )
                 let tierDefaultEffort = ModelConfigurationModel.resolvedDefaultEffort(
                     for: tierEffortModel,
@@ -1507,7 +1513,6 @@ struct ModelProfileEditorView: View {
         }
     }
 
-    @ViewBuilder
     private func profileModelField(
         request: ProfileModelRequest?,
         model: Binding<String>,
@@ -1515,25 +1520,48 @@ struct ModelProfileEditorView: View {
         defaultLabel: String,
         accessibilityPrefix: String
     ) -> some View {
-        let list = request.flatMap { modelLists[$0.key] }
-        let loading = request.map { loadingModelKeys.contains($0.key) } ?? false
-        let error = request.flatMap { modelListErrors[$0.key] }
+        SettingsLauncherModelField(
+            list: request.flatMap { modelLists[$0.key] },
+            loading: request.map { loadingModelKeys.contains($0.key) } ?? false,
+            error: request.flatMap { modelListErrors[$0.key] },
+            model: model,
+            inheritedModel: inheritedModel,
+            defaultLabel: defaultLabel,
+            accessibilityPrefix: accessibilityPrefix,
+            refresh: {
+                if let request { await loadModelList(request, refresh: true) }
+            }
+        )
+    }
+}
 
+/// Model binding row shared by the profile and collaboration role editors.
+struct SettingsLauncherModelField: View {
+    var list: LauncherModels?
+    var loading: Bool
+    var error: String?
+    @Binding var model: String
+    var inheritedModel: String
+    var defaultLabel: String
+    var accessibilityPrefix: String
+    var refresh: () async -> Void
+
+    var body: some View {
         if let list, let locked = list.locked {
             LabeledContent("Model [Model Configuration View 7986d5]") {
                 VStack(alignment: .trailing, spacing: Theme.Space.xxs) {
                     HStack(spacing: Theme.Space.xs) {
-                        Text(model.wrappedValue.isEmpty ? defaultLabel : model.wrappedValue).lineLimit(1)
+                        Text(model.isEmpty ? defaultLabel : model).lineLimit(1)
                         ThemedIcon(Theme.Icon.locked).foregroundStyle(.secondary)
                     }
                     Text(locked).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
             .accessibilityIdentifier("\(accessibilityPrefix)-locked")
-        } else if let req = request, let list, !list.models.isEmpty {
+        } else if let list, !list.models.isEmpty {
             let choice = LauncherModelChoice(
                 list: list,
-                picked: model.wrappedValue,
+                picked: model,
                 configured: inheritedModel,
                 configuredLabel: defaultLabel
             )
@@ -1543,8 +1571,8 @@ struct ModelProfileEditorView: View {
             NavigationLink {
                 LauncherModelPicker(
                     choice: choice,
-                    picked: model,
-                    refresh: { await loadModelList(req, refresh: true) },
+                    picked: $model,
+                    refresh: refresh,
                     allowsCustom: true,
                     defaultFooter: footer
                 )
@@ -1567,19 +1595,19 @@ struct ModelProfileEditorView: View {
                 ProgressView().controlSize(.small)
             }
         } else {
-            TextField(String(localized: "Model (leave empty for default)"), text: model)
+            TextField(String(localized: "Model (leave empty for default)"), text: $model)
                 .font(Theme.Font.body.monospaced())
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .accessibilityIdentifier(accessibilityPrefix)
-            ModelIDValidationHint(text: model.wrappedValue, accessibilityPrefix: accessibilityPrefix) { slug in
-                model.wrappedValue = slug
+            ModelIDValidationHint(text: model, accessibilityPrefix: accessibilityPrefix) { slug in
+                model = slug
             }
-            if let req = request, let error {
+            if let error {
                 HStack {
                     Text("Couldn't load the model list: \(error)").font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(2)
                     Spacer(minLength: Theme.Space.s)
-                    Button("Retry [Components b8784c]") { Task { await loadModelList(req, refresh: true) } }
+                    Button("Retry [Components b8784c]") { Task { await refresh() } }
                         .buttonStyle(.borderless)
                         .lineLimit(1)
                 }

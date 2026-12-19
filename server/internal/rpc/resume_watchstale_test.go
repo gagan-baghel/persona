@@ -33,12 +33,11 @@ func newHoldReadConn(c net.Conn) *holdReadConn {
 }
 
 func (c *holdReadConn) Read(b []byte) (int, error) {
-	if c.hold.Load() {
-		c.blockOnce.Do(func() { close(c.readBlocked) })
-		<-c.releaseRead
-		return 0, io.EOF
+	var n int
+	var err error
+	if !c.hold.Load() {
+		n, err = c.Conn.Read(b)
 	}
-	n, err := c.Conn.Read(b)
 	if c.hold.Load() {
 		c.blockOnce.Do(func() { close(c.readBlocked) })
 		<-c.releaseRead
@@ -58,22 +57,8 @@ func (c *holdReadConn) release() {
 	c.releaseOnce.Do(func() { close(c.releaseRead) })
 }
 
-func (c *holdReadConn) Close() error {
-	// Intentionally leave releaseRead open while hold is active so Read stays
-	// unwinding until the test explicitly releases it.
-	return c.Conn.Close()
-}
-
-// When an old transport's Read has waited longer than resumeStale and is still
-// unwinding as AcceptResume installs the next generation, watchStale must not
-// attribute that stale wait timestamp to the new generation and lose it.
 func TestWatchStaleIgnoresUnwindingOldTransportAcrossResume(t *testing.T) {
-	oldStale, oldCheck, oldAck := resumeStale, resumeCheck, allAckDelay
-	resumeStale, resumeCheck, allAckDelay = 120*time.Millisecond, 15*time.Millisecond, 20*time.Millisecond
-	t.Cleanup(func() {
-		resumeStale, resumeCheck, allAckDelay = oldStale, oldCheck, oldAck
-	})
-
+	resumeTimings(t, 120*time.Millisecond, 15*time.Millisecond, 20*time.Millisecond)
 	rawA, rawB := net.Pipe()
 	a := newHoldReadConn(rawA)
 	defer a.release()
@@ -109,41 +94,23 @@ func TestWatchStaleIgnoresUnwindingOldTransportAcrossResume(t *testing.T) {
 		<-nServed
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := h.UpgradeLanes(ctx); err != nil {
-		t.Fatal(err)
-	}
+	ctx := testTimeout(t, 5*time.Second)
+	requireOK(t, h.UpgradeLanes(ctx))
 	eventually(t, func() bool { return n.Framed() && h.readsResumable() && n.readsResumable() })
 
 	// Put transport gen 1 into silent hold so h's swapReader.Read blocks on a.Read
 	// without receiving ACKs for the frame h writes next.
 	a.hold.Store(true)
 	_ = b.Close()
-	select {
-	case <-nLost:
-	case <-time.After(3 * time.Second):
-		t.Fatal("node side did not notice cut")
-	}
+	receiveWithin(t, nLost, 3*time.Second, "node side did not notice cut")
 
 	// Send a frame from h so lw.oldestKept() is non-zero; h's a.Read will block on releaseRead.
-	if err := h.Notify("ev", map[string]int{"n": 1}); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-a.readBlocked:
-	case <-time.After(3 * time.Second):
-		t.Fatal("old transport Read did not enter blocked state")
-	}
+	requireOK(t, h.Notify("ev", map[string]int{"n": 1}))
+	receiveWithin(t, a.readBlocked, 3*time.Second, "old transport Read did not enter blocked state")
 
 	// Wait for watchStale to declare gen 1 silent (proving gen 1's wait timestamp > resumeStale).
-	select {
-	case err := <-hLost:
-		if err == nil || !strings.Contains(err.Error(), errStale.Error()) {
-			t.Fatalf("gen 1 lost err = %v, want %v", err, errStale)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("watchStale did not detect silent gen 1")
+	if err := receiveWithin(t, hLost, 3*time.Second, "watchStale did not detect silent gen 1"); err == nil || !strings.Contains(err.Error(), errStale.Error()) {
+		t.Fatalf("gen 1 lost err = %v, want %v", err, errStale)
 	}
 
 	// Resume on a new transport (a2, b2) while a.Read (gen 1) is STILL unwinding!
@@ -152,26 +119,9 @@ func TestWatchStaleIgnoresUnwindingOldTransportAcrossResume(t *testing.T) {
 		_ = a2.Close()
 		_ = b2.Close()
 	})
-	accepted := make(chan error, 1)
-	go func() {
-		line, rest, err := ReadFirstLine(a2, resumeLineMax)
-		if err != nil {
-			accepted <- err
-			return
-		}
-		req, ok := ParseResume(line)
-		if !ok {
-			accepted <- io.ErrUnexpectedEOF
-			return
-		}
-		accepted <- h.AcceptResume(req, rest, a2)
-	}()
-	if err := n.Resume(ctx, b2, b2); err != nil {
-		t.Fatalf("node Resume: %v", err)
-	}
-	if err := <-accepted; err != nil {
-		t.Fatalf("hub AcceptResume: %v", err)
-	}
+	accepted := async(func() error { return acceptOn(h, a2) })
+	requireOK(t, n.Resume(ctx, b2, b2))
+	requireOK(t, <-accepted)
 
 	// While gen 1's a.Read is STILL blocked and h has an unacked frame (a2 has not been read
 	// by h yet), watchStale must NOT attribute gen 1's old waiting timestamp to gen 2.
@@ -184,16 +134,10 @@ func TestWatchStaleIgnoresUnwindingOldTransportAcrossResume(t *testing.T) {
 	// Now let gen 1's Read finish unwinding; h switches to a2 and normal RPC calls succeed.
 	a.release()
 	var out map[string]any
-	if err := h.Call(ctx, "ping", map[string]any{}, &out); err != nil {
-		t.Fatalf("Call after resume failed: %v", err)
-	}
-	if h.Lost() {
-		t.Fatal("hub peer unexpectedly lost after resume")
-	}
+	requireOK(t, h.Call(ctx, "ping", map[string]any{}, &out))
+	require(t, !h.Lost(), "hub peer unexpectedly lost after resume")
 }
 
-// swapReader must track waiting timestamps using Go's monotonic clock (not UnixNano wall clock),
-// fence reads by generation, and clear any older generation's wait stamp on install.
 func TestSwapReaderWaitingTimestampPreservesMonotonicClockAndGeneration(t *testing.T) {
 	p := New("h", io.Discard)
 	p.EnableLanes(nil, nil)
@@ -218,22 +162,25 @@ func TestSwapReaderWaitingTimestampPreservesMonotonicClockAndGeneration(t *testi
 	if !strings.Contains(st.String(), " m=") {
 		t.Fatalf("waitingSince timestamp %q lost monotonic clock reading", st.String())
 	}
-	if got := sr.waitingSince(1); !got.IsZero() {
-		t.Fatalf("waitingSince for next generation = %v, want zero", got)
-	}
+	require(t, sr.waitingSince(1).IsZero(), "expected a zero timestamp")
 
 	// Installing generation 1 immediately clears generation 0's wait stamp.
 	r2, w2 := io.Pipe()
 	defer r2.Close()
 	defer w2.Close()
 	sr.install(r2, 1)
-	if got := sr.waitingSince(0); !got.IsZero() {
-		t.Fatalf("waitingSince(0) after install(1) = %v, want zero", got)
-	}
-	if got := sr.waitingSince(1); !got.IsZero() {
-		t.Fatalf("waitingSince(1) before gen 1 Read = %v, want zero", got)
-	}
+	require(t, sr.waitingSince(0).IsZero(), "expected a zero timestamp")
+	require(t, sr.waitingSince(1).IsZero(), "expected a zero timestamp")
 
 	_ = r.Close()
 	<-done
+}
+
+func (s *swapReader) waitingSince(gen uint64) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.waitGen != gen {
+		return time.Time{}
+	}
+	return s.waitSince
 }

@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "model-inheritance.schema.json",
+  "title": "Model inheritance catalog",
+  "description": "The selected Assistant Manager's model inheritance catalog, purpose reset previews, and atomic override reset and restore commands.",
+  "x-decode": "strict",
+  "x-out": {
+    "go": "server/internal/assistantwire/model_inheritance_gen.go",
+    "ts": "web/src/lib/model-inheritance-wire.ts",
+    "swift": "apple/Packages/PersonaWire/Sources/PersonaWire/ModelInheritanceWire.swift",
+    "kotlin": "android/core/contracts/src/main/kotlin/persona/core/contracts/generated/ModelInheritanceWire.kt"
+  },
+  "x-guard": ["arkts", "rust"],
+  "$defs": {
+    "ModelInheritanceCatalog": {
+      "type": "object",
+      "required": ["layout_version", "overrides_revision", "counts"],
+      "properties": {
+        "layout_version": {"type": "integer", "const": 1},
+        "overrides_revision": {"type": "string", "description": "Opaque revision for this Manager's catalog membership, record revisions and the defaults the rows depend on."},
+        "counts": {"$ref": "#/$defs/ModelInheritanceCounts"},
+        "override_writes": {"type": "boolean", "description": "Present and true when the Hub and selected Manager support both commands."},
+        "switch_all": {"type": "boolean", "description": "Present and true when the Hub and selected Manager support Switch all models (model-switch-all.schema.json)."}
+      }
+    },
+    "ModelInheritanceCounts": {
+      "type": "object",
+      "required": ["total", "by_root", "plugins"],
+      "properties": {
+        "total": {"type": "integer", "minimum": 0, "description": "The number of distinct writable children with explicit model fields across the three roots."},
+        "by_root": {
+          "type": "object",
+          "description": "An entry for each of the three roots, including zero counts.",
+          "required": ["assistant", "agent.new", "kb"],
+          "additionalProperties": {"type": "integer", "minimum": 0}
+        },
+        "plugins": {"type": "integer", "minimum": 0, "description": "The number of available voice plugin purposes with explicit model fields."}
+      }
+    },
+    "ModelInheritanceKind": {"type": "string", "enum": ["root", "child", "independent", "read_only"], "x-enum": "closed"},
+    "ModelInheritanceRoot": {"type": "string", "enum": ["assistant", "agent.new", "kb"], "x-enum": "closed"},
+    "ModelInheritanceState": {"type": "string", "enum": ["default", "inherited", "overridden", "disabled"], "x-enum": "closed"},
+    "ModelPurposeID": {"type": "string", "x-id": "ModelPurposeID"},
+    "ModelOverrideField": {"type": "string", "enum": ["provider", "model", "effort", "orchestrator"], "x-enum": "closed"},
+    "ModelPurposeInheritance": {
+      "type": "object",
+      "required": ["kind", "model_state", "overridden_fields"],
+      "properties": {
+        "kind": {"$ref": "#/$defs/ModelInheritanceKind"},
+        "root_id": {"$ref": "#/$defs/ModelInheritanceRoot"},
+        "parent_id": {"$ref": "#/$defs/ModelPurposeID", "description": "The direct model parent, which can differ from the permission parent and legacy category."},
+        "model_state": {"$ref": "#/$defs/ModelInheritanceState"},
+        "overridden_fields": {"type": "array", "items": {"$ref": "#/$defs/ModelOverrideField"}},
+        "reset": {"$ref": "#/$defs/ModelInheritanceReset"}
+      }
+    },
+    "ModelResetTargetKind": {"type": "string", "enum": ["purpose", "plugin_default"], "x-enum": "closed"},
+    "ModelResetCompatibility": {
+      "type": "boolean",
+      "x-tristate": "ModelResetCompatibility",
+      "description": "Whether the reset target satisfies the purpose's configuration requirements. The default means the available facts cannot confirm it."
+    },
+    "ModelResetReason": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": [
+        "capability_unknown", "launcher_out_of_scope", "meeting_guest_isolation_required",
+        "inbox_launcher_unsupported", "lark_launcher_unsupported", "headless_launcher_unsupported",
+        "permission_mode_unsupported", "connection_incompatible", "connection_unconfigured",
+        "plugin_default_unknown", "desktop_fallback", "desktop_fallback_unknown", "supervision_defaults", "triage_model_in_use"
+      ]
+    },
+    "ModelInheritanceReset": {
+      "type": "object",
+      "required": ["target_kind", "target_id", "effective_resolved", "compatible"],
+      "properties": {
+        "target_kind": {"$ref": "#/$defs/ModelResetTargetKind"},
+        "target_id": {"$ref": "#/$defs/ModelPurposeID"},
+        "effective_resolved": {"$ref": "#/$defs/ModelResetResolved"},
+        "compatible": {
+          "anyOf": [{"$ref": "#/$defs/ModelResetCompatibility"}, {"type": "null"}],
+          "description": "Whether the reset target satisfies the purpose's configuration requirements. Null means the available facts cannot confirm it."
+        },
+        "reason_code": {"$ref": "#/$defs/ModelResetReason"},
+        "reason": {"type": "string", "description": "A reason in the request's language."}
+      }
+    },
+    "ModelResetResolved": {
+      "description": "The provider, model and execution choices that would take effect after clearing the purpose's model fields.",
+      "type": "object",
+      "properties": {
+        "provider": {"type": "string"},
+        "provider_name": {"type": "string"},
+        "model": {"type": "string"},
+        "model_name": {"type": "string"},
+        "effort": {"type": "string"},
+        "orchestrator": {"$ref": "#/$defs/ModelResetOrchestrator"}
+      }
+    },
+    "ModelResetOrchestrator": {
+      "type": "object",
+      "properties": {
+        "planner": {"type": "string"},
+        "executor": {"type": "string"}
+      }
+    },
+    "ModelOverrideScopeKind": {"type": "string", "enum": ["all", "root", "purpose", "plugins"], "x-enum": "closed"},
+    "ModelOverrideUndoReceipt": {"type": "string", "x-id": "ModelOverrideUndoReceipt", "description": "Short-lived opaque receipt. Hand it back unchanged to undo a successful reset."},
+    "ModelOverrideScope": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {"$ref": "#/$defs/ModelOverrideScopeKind"},
+        "id": {"$ref": "#/$defs/ModelPurposeID", "description": "Required for root and purpose. Omitted for all and plugins."}
+      }
+    },
+    "ModelOverrideResetRequest": {
+      "type": "object",
+      "required": ["scope", "expected_revision", "dry_run"],
+      "properties": {
+        "scope": {"$ref": "#/$defs/ModelOverrideScope"},
+        "expected_revision": {"type": "string", "description": "The overrides_revision from this Manager's inheritance catalog."},
+        "dry_run": {"type": "boolean", "description": "Preview the changes and resulting counts without writing."}
+      }
+    },
+    "ModelOverridePlanned": {
+      "type": "object",
+      "required": ["id", "target_id", "effective_resolved"],
+      "properties": {
+        "id": {"$ref": "#/$defs/ModelPurposeID"},
+        "target_id": {"$ref": "#/$defs/ModelPurposeID"},
+        "effective_resolved": {"$ref": "#/$defs/ModelResetResolved"},
+        "reason_code": {"$ref": "#/$defs/ModelResetReason", "description": "An additional effect of the reset, such as clearing the supervision role's speed and fallbacks."},
+        "reason": {"type": "string"}
+      }
+    },
+    "ModelOverrideApplied": {
+      "type": "object",
+      "required": ["id", "after_revision"],
+      "properties": {
+        "id": {"$ref": "#/$defs/ModelPurposeID"},
+        "after_revision": {"type": "integer", "x-go-type": "int64", "minimum": 1}
+      }
+    },
+    "ModelOverrideSkipped": {
+      "type": "object",
+      "required": ["id", "code", "reason"],
+      "properties": {
+        "id": {"$ref": "#/$defs/ModelPurposeID"},
+        "code": {"$ref": "#/$defs/ModelResetReason"},
+        "reason": {"type": "string"},
+        "plugins": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "ModelOverrideResetResult": {
+      "type": "object",
+      "required": ["revision", "planned", "applied", "skipped", "unchanged", "counts"],
+      "properties": {
+        "revision": {"type": "string", "description": "The current revision, including after a dry run or no-op."},
+        "planned": {"type": "array", "items": {"$ref": "#/$defs/ModelOverridePlanned"}},
+        "applied": {"type": "array", "items": {"$ref": "#/$defs/ModelOverrideApplied"}},
+        "skipped": {"type": "array", "items": {"$ref": "#/$defs/ModelOverrideSkipped"}},
+        "unchanged": {"type": "array", "items": {"$ref": "#/$defs/ModelPurposeID"}},
+        "counts": {"$ref": "#/$defs/ModelInheritanceCounts"},
+        "undo_receipt": {"$ref": "#/$defs/ModelOverrideUndoReceipt"}
+      }
+    },
+    "ModelOverrideRestoreRequest": {
+      "type": "object",
+      "required": ["undo_receipt"],
+      "properties": {
+        "undo_receipt": {"$ref": "#/$defs/ModelOverrideUndoReceipt"}
+      }
+    },
+    "ModelOverrideRestoreResult": {
+      "type": "object",
+      "required": ["revision", "restored", "counts"],
+      "properties": {
+        "revision": {"type": "string"},
+        "restored": {"type": "array", "items": {"$ref": "#/$defs/ModelOverrideApplied"}},
+        "restored_presets": {"type": "array", "description": "The Agent presets of the active profile a Switch all receipt put back.", "items": {"type": "string"}},
+        "counts": {"$ref": "#/$defs/ModelInheritanceCounts"}
+      }
+    }
+  }
+}

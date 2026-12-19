@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -25,8 +27,8 @@ func reportedSuggest(t *testing.T, h *inboxHub, args map[string]any) (string, er
 }
 
 func reportedChain(h *inboxHub, it *InboxItem) []InboxChainEntry {
-	h.inbox.mu.Lock()
-	defer h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	defer h.Service.inbox.mu.Unlock()
 	return append([]InboxChainEntry(nil), it.Chain...)
 }
 
@@ -46,17 +48,17 @@ func reportedWrites(h *inboxHub, id string) int {
 }
 
 func reportedSnapshot(h *inboxHub, it *InboxItem) (string, int) {
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	before := string(itemState(it))
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	return before, reportedWrites(h, it.ID)
 }
 
 func reportedAssertUnchanged(t *testing.T, h *inboxHub, it *InboxItem, before string, writes int) {
 	t.Helper()
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	after := string(itemState(it))
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if after != before {
 		t.Fatalf("a refused reported step changed the item:\nbefore: %s\nafter:  %s", before, after)
 	}
@@ -68,7 +70,7 @@ func reportedAssertUnchanged(t *testing.T, h *inboxHub, it *InboxItem, before st
 // A reported step is enough on its own; omitting by records the assistant.
 func TestInboxReportedOnlyDefaultsToAssistant(t *testing.T) {
 	h, _, it := handledHub(t)
-	h.inbox.lang = func() i18n.Lang { return i18n.En }
+	h.Service.inbox.lang = func() i18n.Lang { return i18n.En }
 	if _, err := reportedSuggest(t, h, map[string]any{
 		"reported": map[string]any{"text": "Requester confirmed the schedule"},
 	}); err != nil {
@@ -79,9 +81,9 @@ func TestInboxReportedOnlyDefaultsToAssistant(t *testing.T) {
 		e.Text != "Assistant says: Requester confirmed the schedule" {
 		t.Fatalf("reported step: %+v", e)
 	}
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	open, suggestion := it.open(), it.Suggestion
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if !open || suggestion != nil {
 		t.Fatalf("a reported-only call changed the item's work: open %v, suggestion %+v", open, suggestion)
 	}
@@ -104,7 +106,7 @@ func TestInboxReportedLocalizedText(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, it := handledHub(t)
-			h.inbox.lang = func() i18n.Lang { return tc.lang }
+			h.Service.inbox.lang = func() i18n.Lang { return tc.lang }
 			if _, err := reportedSuggest(t, h, map[string]any{
 				"reported": map[string]any{"text": "Requester confirmed", "by": tc.by},
 			}); err != nil {
@@ -131,7 +133,7 @@ func TestInboxReportedNormalizesAndClipsText(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, it := handledHub(t)
-			h.inbox.lang = func() i18n.Lang { return i18n.En }
+			h.Service.inbox.lang = func() i18n.Lang { return i18n.En }
 			if _, err := reportedSuggest(t, h, map[string]any{
 				"reported": map[string]any{"text": tc.text},
 			}); err != nil {
@@ -163,9 +165,9 @@ func TestInboxReportedWithRecapAndNaming(t *testing.T) {
 	if e.Kind != ChainReported || e.Via != ViaAgent || e.Detail != "Checked with the requester" {
 		t.Fatalf("reported step: %+v", e)
 	}
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	recap, title, summary, titleBy := it.Recap, it.Title, it.Summary, it.TitleBy
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if recap != "The schedule is confirmed" || title != "Schedule confirmed" ||
 		summary != "The requester confirmed Friday" || titleBy != TitleByAssistant {
 		t.Fatalf("recap %q, title %q, summary %q, title_by %q", recap, title, summary, titleBy)
@@ -198,9 +200,9 @@ func TestInboxReportedWithKind(t *testing.T) {
 	if reported != 1 || handling == 0 {
 		t.Fatalf("chain after kind and reported: %v", chainKinds(it))
 	}
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	suggestion := it.Suggestion
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if suggestion == nil || suggestion.Kind != SuggestReply || suggestion.Text != "Friday works for me" {
 		t.Fatalf("suggestion: %+v", suggestion)
 	}
@@ -256,9 +258,9 @@ func TestInboxReportedBeforeConclusionDone(t *testing.T) {
 		concluded.Kind != ChainConcluded || done.Kind != ChainDone {
 		t.Fatalf("chain suffix: reported %+v, concluded %+v, done %+v", reported, concluded, done)
 	}
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	open, suggestion := it.open(), it.Suggestion
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if open || suggestion != nil {
 		t.Fatalf("done conclusion: open %v, suggestion %+v", open, suggestion)
 	}
@@ -267,9 +269,9 @@ func TestInboxReportedBeforeConclusionDone(t *testing.T) {
 // Every call carrying reported is refused on a filed item without a mutation or a save. A kind alone keeps its old error.
 func TestInboxReportedFiledRefusal(t *testing.T) {
 	h, _, it := handledHub(t)
-	h.inbox.mu.Lock()
-	h.inbox.file(it, time.Now().UTC(), "user")
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.file(it, time.Now().UTC(), "user")
+	h.Service.inbox.mu.Unlock()
 	before, writes := reportedSnapshot(h, it)
 
 	for _, tc := range []struct {
@@ -384,9 +386,9 @@ func TestInboxReportedFromHandoff(t *testing.T) {
 	if e.Kind != ChainReported || e.Via != ViaAgent || e.Detail != "Checked the request" {
 		t.Fatalf("reported step: %+v", e)
 	}
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	open, suggestion := it.open(), it.Suggestion
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if !open || suggestion != nil {
 		t.Fatalf("handed reported-only call: open %v, suggestion %+v", open, suggestion)
 	}
@@ -400,9 +402,9 @@ func TestInboxReportedListedJSON(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	listed := it.listed()
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if len(listed.Chain) == 0 {
 		t.Fatal("the listed item has no chain")
 	}
@@ -451,5 +453,146 @@ func TestInboxReportedRejectsBlankTextAndInvalidBy(t *testing.T) {
 			}
 			reportedAssertUnchanged(t, h, it, before, writes)
 		})
+	}
+}
+
+// Cases around a reported step that the first pass leaves open: what a refused change leaves behind, how `by` is
+// read, which chain entries the duplicate check compares against, a reported-only turn's handling state, and the
+// prefix a reader in another language sees.
+
+// A call whose document change the item does not offer keeps nothing at all, the reported step included: the refusal
+// comes before any write.
+func TestInboxReportedWithRefusedChangeKeepsNothing(t *testing.T) {
+	h, _, it := handledHub(t)
+	h.Service.inbox.mu.Lock()
+	it.Doc = &InboxDoc{Rows: []DocRow{{Ref: "r1", Status: []DocStatus{{Field: "状态", Options: []DocOption{{Name: "完成"}}}}}}}
+	before := len(it.Chain)
+	h.Service.inbox.mu.Unlock()
+	_, refused, _, _, _ := h.Service.suggestFrom(t.Context(), "s1", suggestIn{
+		Kind:     SuggestReply,
+		Text:     "改好了",
+		Changes:  []DocChange{{Ref: "r1", Field: "状态", Value: "不存在的值"}},
+		Reported: &suggestReported{Text: "改了表格的状态"},
+	})
+	if refused == nil {
+		t.Fatal("a change the item does not offer was taken")
+	}
+	h.Service.inbox.mu.Lock()
+	after, kinds := len(it.Chain), chainKinds(it)
+	h.Service.inbox.mu.Unlock()
+	if after != before {
+		t.Fatalf("a refused change added chain entries: %v", kinds)
+	}
+	for _, k := range kinds {
+		if k == ChainReported {
+			t.Fatalf("a refused change recorded the reported step: %v", kinds)
+		}
+	}
+}
+
+// `by` is read past its whitespace, and an empty one stays the assistant.
+func TestInboxReportedTrimsBy(t *testing.T) {
+	h, _, it := handledHub(t)
+	if _, err := reportedSuggest(t, h, map[string]any{
+		"reported": map[string]any{"text": "Checked the request", "by": "  agent  "},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if e := reportedLast(t, h, it); e.Kind != ChainReported || e.Via != ViaAgent {
+		t.Fatalf("reported step: %+v", e)
+	}
+	if _, err := reportedSuggest(t, h, map[string]any{
+		"reported": map[string]any{"text": "Confirmed the date", "by": "   "},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if e := reportedLast(t, h, it); e.Via != ViaAssistant {
+		t.Fatalf("blank by: %+v", e)
+	}
+}
+
+// The duplicate check reads the statement, not who reported it: the same words from the other side are one step.
+func TestInboxReportedDeduplicatesAcrossBy(t *testing.T) {
+	h, _, it := handledHub(t)
+	if _, err := reportedSuggest(t, h, map[string]any{
+		"reported": map[string]any{"text": "Sent the corrected quote", "by": ViaAgent},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := len(reportedChain(h, it))
+	if _, err := reportedSuggest(t, h, map[string]any{
+		"reported": map[string]any{"text": "Sent the corrected quote", "by": ViaAssistant},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if after := len(reportedChain(h, it)); after != before {
+		t.Fatalf("the same statement from the other side was recorded twice: %d → %d", before, after)
+	}
+}
+
+// A reported-only turn puts a waiting item back where it was, as a recap-only turn does, and adds no suggestion.
+func TestInboxReportedOnlyKeepsWaiting(t *testing.T) {
+	h, _, it := handledHub(t)
+	now := time.Now().UTC()
+	at := now.Add(4 * time.Hour)
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.waitForOtherSide(it, &InboxFollow{Who: "张三", CheckAt: &at}, ViaAssistant, now, time.UTC, false)
+	// The look the turn came from: the conversation is looking, and its place before was waiting.
+	it.Handling.State = HandlingLooking
+	it.Agent.Back, it.Agent.Wake = HandlingWaiting, true
+	h.Service.inbox.mu.Unlock()
+	if _, err := reportedSuggest(t, h, map[string]any{
+		"reported": map[string]any{"text": "Called the supplier", "by": ViaAgent},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if e := reportedLast(t, h, it); e.Kind != ChainReported || e.Detail != "Called the supplier" {
+		t.Fatalf("reported step: %+v", e)
+	}
+	state, wake, back := handlingNow(h, it)
+	if state != HandlingWaiting || wake || back != HandlingWaiting {
+		t.Fatalf("handling %q, wake %v, back %q, want it back to waiting as a recap-only turn leaves it", state, wake, back)
+	}
+	h.Service.inbox.mu.Lock()
+	follow, suggestion := it.Follow, it.Suggestion
+	h.Service.inbox.mu.Unlock()
+	if follow == nil || follow.CheckAt == nil || suggestion != nil {
+		t.Fatalf("follow %+v, suggestion %+v", follow, suggestion)
+	}
+}
+
+// A reader in another language sees the prefix in their own language and the statement untouched, both in the entry's
+// text and in the detail the apps draw on their own.
+func TestInboxReportedPrefixLocalizedAtTheBoundary(t *testing.T) {
+	it := InboxItem{ID: "reported-lang", Source: "mail", Kind: KindMail, Tier: TierAction,
+		Chain: []InboxChainEntry{{ID: "c1", Kind: ChainReported, At: time.Now().UTC(),
+			Text:   i18n.T(i18n.En, "assistant-inbox_chain.reported", i18n.Args{"text": "Sent the corrected quote"}),
+			Detail: "Sent the corrected quote", Via: ViaAgent}}}
+	raw, err := json.Marshal(it.listed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		lang i18n.Lang
+		want string
+	}{
+		{i18n.ZhHans, "助手说：Sent the corrected quote"},
+		{i18n.Ja, "アシスタントによると：Sent the corrected quote"},
+	} {
+		var got struct {
+			Chain []InboxChainEntry `json:"chain"`
+		}
+		if err := json.Unmarshal(i18n.InboxJSON(tc.lang, raw), &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Chain) != 1 {
+			t.Fatalf("%s: chain %+v", tc.lang, got.Chain)
+		}
+		if got.Chain[0].Text != tc.want {
+			t.Errorf("%s: text %q, want %q", tc.lang, got.Chain[0].Text, tc.want)
+		}
+		if got.Chain[0].Detail != "Sent the corrected quote" || got.Chain[0].Via != ViaAgent {
+			t.Errorf("%s: detail %q, via %q", tc.lang, got.Chain[0].Detail, got.Chain[0].Via)
+		}
 	}
 }

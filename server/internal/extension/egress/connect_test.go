@@ -454,3 +454,145 @@ func TestConnectNonTLSKeepsHalfClose(t *testing.T) {
 		t.Fatalf("half-close redialed: %v", got)
 	}
 }
+
+func TestConnectFailsOverWhenFirstPeerClosesBeforeClientHello(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hello := []byte{0x16, 3, 3, 0, 8, 1, 0, 0, 4, 1, 2, 3, 4}
+		client, near := net.Pipe()
+		far1, server1 := net.Pipe()
+		defer client.Close()
+		defer near.Close()
+		defer far1.Close()
+		defer server1.Close()
+
+		var mu sync.Mutex
+		var dialed []string
+		server2Done := make(chan error, 1)
+		key := connectKey{host: "api.example.com", port: "443"}
+		plan := &connectPlan{
+			Conn:      far1,
+			key:       key,
+			target:    "192.0.2.1:443",
+			remaining: []string{"[2001:db8::1]:443"},
+			attempt: func(ctx context.Context, target string) (net.Conn, error) {
+				mu.Lock()
+				dialed = append(dialed, target)
+				mu.Unlock()
+				far2, server2 := net.Pipe()
+				go func() {
+					defer server2.Close()
+					got := make([]byte, len(hello))
+					if _, err := io.ReadFull(server2, got); err != nil {
+						server2Done <- fmt.Errorf("read replayed hello: %w", err)
+						return
+					}
+					if !slices.Equal(got, hello) {
+						server2Done <- fmt.Errorf("replayed hello %x, want %x", got, hello)
+						return
+					}
+					_, err := io.WriteString(server2, "replayed")
+					server2Done <- err
+				}()
+				return far2, nil
+			},
+		}
+
+		p := &Proxy{connectWait: time.Second, connectBudget: 200 * time.Millisecond}
+		type result struct {
+			near, far net.Conn
+			err       error
+		}
+		resCh := make(chan result, 1)
+		go func() {
+			n, f, err := p.prepareConnect(context.Background(), near, plan)
+			resCh <- result{near: n, far: f, err: err}
+		}()
+
+		// First peer accepts TCP and immediately closes with zero bytes before ClientHello arrives.
+		_ = server1.Close()
+		synctest.Wait()
+
+		go func() {
+			_, _ = client.Write(hello)
+		}()
+
+		res := <-resCh
+		if res.err != nil {
+			t.Fatalf("prepareConnect: %v", res.err)
+		}
+		defer res.far.Close()
+
+		mu.Lock()
+		gotDialed := slices.Clone(dialed)
+		mu.Unlock()
+		if !slices.Equal(gotDialed, []string{"[2001:db8::1]:443"}) {
+			t.Fatalf("failover dialed %v, want %v", gotDialed, []string{"[2001:db8::1]:443"})
+		}
+		got := make([]byte, len("replayed"))
+		if _, err := io.ReadFull(res.far, got); err != nil || string(got) != "replayed" {
+			t.Fatalf("fallback reply %q: %v", got, err)
+		}
+		if err := <-server2Done; err != nil {
+			t.Fatal(err)
+		}
+		p.mu.Lock()
+		remembered := p.lastGood[key]
+		p.mu.Unlock()
+		if remembered != "[2001:db8::1]:443" {
+			t.Fatalf("remembered %q, want %q", remembered, "[2001:db8::1]:443")
+		}
+	})
+}
+
+func TestConnectEarlyCloseNonTLSStillRelays(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, near := net.Pipe()
+		far1, server1 := net.Pipe()
+		defer client.Close()
+		defer near.Close()
+		defer far1.Close()
+		defer server1.Close()
+
+		var dialed []string
+		plan := &connectPlan{
+			Conn:      far1,
+			key:       connectKey{host: "api.example.com", port: "8080"},
+			target:    "192.0.2.1:8080",
+			remaining: []string{"[2001:db8::1]:8080"},
+			attempt: func(ctx context.Context, target string) (net.Conn, error) {
+				dialed = append(dialed, target)
+				return nil, errors.New("unexpected redial")
+			},
+		}
+
+		p := &Proxy{connectWait: time.Second, connectBudget: 200 * time.Millisecond}
+		type result struct {
+			near, far net.Conn
+			err       error
+		}
+		resCh := make(chan result, 1)
+		go func() {
+			n, f, err := p.prepareConnect(context.Background(), near, plan)
+			resCh <- result{near: n, far: f, err: err}
+		}()
+
+		_ = server1.Close()
+		synctest.Wait()
+
+		go func() {
+			_, _ = io.WriteString(client, "ordinary")
+		}()
+
+		res := <-resCh
+		if res.err != nil {
+			t.Fatalf("prepareConnect: %v", res.err)
+		}
+		if len(dialed) != 0 {
+			t.Fatalf("non-TLS client redialed after early close: %v", dialed)
+		}
+		got := make([]byte, len("ordinary"))
+		if _, err := io.ReadFull(res.near, got); err != nil || string(got) != "ordinary" {
+			t.Fatalf("client bytes %q: %v", got, err)
+		}
+	})
+}

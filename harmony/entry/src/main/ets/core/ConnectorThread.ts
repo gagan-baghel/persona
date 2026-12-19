@@ -369,7 +369,8 @@ export function buildConnectorThreadReplyBody(
     action: action,
     text: text
   };
-  if (replyTo) body['reply_to'] = replyTo;
+  const cleanReplyTo = replyTo.trim();
+  if (cleanReplyTo) body['reply_to'] = cleanReplyTo;
   return body;
 }
 

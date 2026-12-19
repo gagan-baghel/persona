@@ -3,14 +3,14 @@ package recording
 import (
 	"context"
 	"errors"
-	"github.com/nwverse/persona/server/internal/kbwire"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/extwire"
-	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/kbwire"
+	"github.com/nwverse/persona/server/internal/modules/recording/writers"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/transcribejob"
 )
 
@@ -42,18 +42,20 @@ func problemOfJob(code string) string {
 // never waits on the extension; what does not fit in q (the job behind) is skipped and the job moved on with seek.
 // The fields after jmu's are its run's, under its mu.
 type liveJob struct {
-	run    *hubRun
-	ctx    context.Context
-	cancel context.CancelFunc
-	q      chan jobOut
-	jmu    sync.Mutex
-	jc     *transcribejob.Conn // under jmu; set once dialed
-	closed bool                // under jmu
+	run     *hubRun
+	ctx     context.Context
+	cancel  context.CancelFunc
+	q       chan jobOut
+	jmu     sync.Mutex
+	jc      *transcribejob.Conn // under jmu; set once dialed
+	closed  bool                // under jmu
+	stopEnd func() bool         // under jmu; stops the end timer and releases its wait-group entry
 
-	choice     string // the contribution it was dialed for (transcriptionChoice), "" until then
-	startS     int64  // the start's at, in samples
-	sentS      int64  // the end of the audio queued
-	ackedS     int64  // the extension's last ack
+	choice     string     // the contribution it was dialed for (transcriptionChoice), "" until then
+	startS     int64      // the start's at, in samples
+	sentS      int64      // the end of the audio queued
+	ackedS     int64      // the extension's last ack
+	holes      [][2]int64 // empty gaps skipped via seek, excluded from unacknowledged audio ahead
 	ready      bool
 	ending     bool
 	behind     bool      // audio was skipped: the next frame is a seek
@@ -98,9 +100,9 @@ func (r *hubRun) runJob(j *liveJob) {
 	s := r.s
 	ctx := s.runCtx()
 	r.mu.Lock()
-	e := r.e
+	w := r.e
 	r.mu.Unlock()
-	_, rec, err := writersOf(e).LiveRead(r.id)
+	_, rec, err := w.LiveRead(r.id)
 	if err != nil {
 		r.jobFailed(j, extwire.TEUpstreamUnavailable, err)
 		return
@@ -141,7 +143,7 @@ func (r *hubRun) runJob(j *liveJob) {
 	}
 	cancel()
 	r.jobReady(j, ready.Features)
-	go j.writeLoop()
+	j.startWriter()
 	s.transcriptionJobsCheck(ctx) // the choice may have changed while it was dialed
 	for {
 		f, err := jc.Read(j.ctx)
@@ -170,6 +172,7 @@ func (r *hubRun) runJob(j *liveJob) {
 			if f.At != nil {
 				r.mu.Lock()
 				j.ackedS, j.ackAt = max(j.ackedS, int64(*f.At*recordingwire.AudioRate)), time.Now()
+				j.holes = pruneHoles(j.holes, j.ackedS)
 				r.mu.Unlock()
 			}
 		case extwire.TFFlushed:
@@ -200,6 +203,16 @@ func (r *hubRun) runJob(j *liveJob) {
 			return
 		}
 	}
+}
+
+// startWriter runs the job's writer inside the module's shutdown barrier. runJob is already counted until after this
+// call, so the wait group cannot reach zero between Add and the writer's Done.
+func (j *liveJob) startWriter() {
+	j.run.s.hubTr.wg.Add(1)
+	go func() {
+		defer j.run.s.hubTr.wg.Done()
+		j.writeLoop()
+	}()
 }
 
 // writeLoop sends job j's queued frames in order until it ends.
@@ -239,7 +252,7 @@ func (j *liveJob) feedLocked(from int64, pcm []byte) {
 	if j.ending {
 		return
 	}
-	if j.ready && j.sentS-j.ackedS > int64(j.run.s.tm().liveAhead.Seconds()*recordingwire.AudioRate) {
+	if j.ready && unackedSamples(j.ackedS, j.sentS, j.holes) > int64(j.run.s.tm().liveAhead.Seconds()*recordingwire.AudioRate) {
 		if !j.behind {
 			j.run.s.logf("recording %s: transcription job behind, audio skipped", j.run.id)
 		}
@@ -250,6 +263,10 @@ func (j *liveJob) feedLocked(from int64, pcm []byte) {
 		if !j.queueLocked(jobOut{f: &extwire.TranscriptionFrame{Type: extwire.TFSeek, At: extwire.F(float64(from) / recordingwire.AudioRate)}}) {
 			j.setBehindLocked(true)
 			return
+		}
+		if from > j.sentS {
+			j.holes = append(j.holes, [2]int64{j.sentS, from})
+			j.sentS = from
 		}
 		j.setBehindLocked(false)
 	}
@@ -290,6 +307,23 @@ func (j *liveJob) setConn(jc *transcribejob.Conn) bool {
 	return true
 }
 
+// trackedAfterFunc runs fn in a timer counted in wg. The returned stop has the same result as Timer.Stop; when it stops
+// the timer it releases the wait-group entry itself, otherwise the callback does. Calling stop more than once is safe.
+func trackedAfterFunc(wg *sync.WaitGroup, d time.Duration, fn func()) (stop func() bool) {
+	wg.Add(1)
+	timer := time.AfterFunc(d, func() {
+		defer wg.Done()
+		fn()
+	})
+	return func() bool {
+		if !timer.Stop() {
+			return false
+		}
+		wg.Done()
+		return true
+	}
+}
+
 // close ends job j's socket.
 func (j *liveJob) close() {
 	j.jmu.Lock()
@@ -299,8 +333,13 @@ func (j *liveJob) close() {
 	}
 	j.closed = true
 	jc := j.jc
+	stopEnd := j.stopEnd
+	j.stopEnd = nil
 	j.jmu.Unlock()
 	j.cancel()
+	if stopEnd != nil {
+		stopEnd()
+	}
 	if jc != nil {
 		jc.Close()
 	}
@@ -316,11 +355,19 @@ func (r *hubRun) endJobLocked(j *liveJob) {
 		r.dropJobLocked(j)
 		return
 	}
-	time.AfterFunc(r.s.tm().audioEndWait, func() {
+	stop := trackedAfterFunc(&r.s.hubTr.wg, r.s.tm().audioEndWait, func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.dropJobLocked(j)
 	})
+	j.jmu.Lock()
+	if j.closed {
+		j.jmu.Unlock()
+		stop()
+		return
+	}
+	j.stopEnd = stop
+	j.jmu.Unlock()
 }
 
 // jobStalledLocked: job j stays connected but took no audio for jobStall (its upstream hangs): it is closed as failed,
@@ -348,6 +395,12 @@ func (r *hubRun) jobReady(j *liveJob, features []string) {
 	defer r.mu.Unlock()
 	j.ready, j.ackAt = true, time.Now()
 	r.dropped = false
+	switch {
+	case !slices.Contains(features, extwire.TranscriptionExactTimes):
+		r.timing = recordingwire.TimingSpread
+	case r.timing == "":
+		r.timing = recordingwire.TimingExact
+	}
 	if !slices.Contains(features, extwire.TranscriptionInterim) {
 		r.noInterim = true
 		r.tellProblemLocked()
@@ -438,18 +491,18 @@ func (r *hubRun) usage(j *liveJob, seconds float64, sessions int) {
 	if add > 0 {
 		j.usage = seconds
 	}
-	e := r.e
+	w := r.e
 	r.mu.Unlock()
 	if add <= 0 {
 		return
 	}
 	r.s.logf("recording %s: transcription usage %.1f s billed (live job: %.1f s, %d session(s))", r.id, add, seconds, sessions)
-	r.s.addUsage(e, r.id, add)
+	r.s.addUsage(w, r.id, add)
 }
 
 // addUsage adds seconds to recording id's billed transcription seconds.
-func (s *Recordings) addUsage(e *kb.Engine, id string, seconds float64) {
-	if _, err := writersOf(e).TranscriptionUpdate(id, func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
+func (s *Recordings) addUsage(w *writers.Writers, id string, seconds float64) {
+	if _, err := w.TranscriptionUpdate(id, func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
 		t.UsageSeconds += seconds
 		return nil
 	}); err != nil && !errors.Is(err, kbwire.ErrNotFound) && !errors.Is(err, recordingwire.ErrRecordingDeleted) {

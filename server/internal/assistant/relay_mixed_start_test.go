@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -26,7 +28,8 @@ func TestAMixedPlanStartsOnlyWithTheCurrentVerifiedHandover(t *testing.T) {
 			d := newStartRuleHarness(t, nil)
 			stopHolds(t, d.s)
 			d.f.setItems(ownerItem("m-earlier", "Fix the earlier export"))
-			if !d.planIn(t, d.leaderID, map[string]any{"cwd": "/code/earlier"}) {
+			// Its own title: since #20861 an active to-do with the new task's title is an overlap in any folder.
+			if !d.planIn(t, d.leaderID, map[string]any{"cwd": "/code/earlier", "title": "Fix the earlier export"}) {
 				t.Fatal("the original plan on the owner's direct words waits for Start")
 			}
 			todo := onlyTodo(d.s)

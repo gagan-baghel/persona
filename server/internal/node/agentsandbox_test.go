@@ -15,6 +15,8 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
+	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/launchhook"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -517,5 +519,101 @@ func TestPaneStartOutsideTheSandboxIsRecorded(t *testing.T) {
 	}
 	if c := checkAgentSandbox(n.dir); c.Status != DoctorOK {
 		t.Errorf("doctor after a managed start: %+v", c)
+	}
+}
+
+func TestLaunchExecHookIntegrationAndGuards(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux launch-exec hook integration test")
+	}
+	oldProbe := codexProbeNoDaemon
+	t.Cleanup(func() { codexProbeNoDaemon = oldProbe })
+	t.Setenv(launchhook.EnvVar, "")
+	t.Setenv(launchhook.TimeoutEnvVar, "")
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".persona")
+	writeFile(t, filepath.Join(dir, sandbox.AgentOnFile), "")
+	t.Chdir(home)
+
+	// Default off: launchExecWithHook leaves launch unchanged when agent sandbox is off.
+	agentSandboxFakes(t, macSandbox)
+	t.Setenv("PERSONA_AGENT_SANDBOX", "off")
+	argv := []string{"claude", "--model", "m"}
+	env := []string{"PATH=/usr/bin:/bin", "KEEP=1"}
+	exe, gotArgv, gotEnv, st, err := launchExecWithHook(context.Background(), "work", "claude", "/opt/bin/claude", argv, env)
+	if err != nil || exe != "/opt/bin/claude" || !slices.Equal(gotArgv, argv) || !slices.Equal(gotEnv, env) || st.State != sandbox.AgentOff {
+		t.Fatalf("default off changed launch: exe=%q argv=%q env=%q st=%+v err=%v", exe, gotArgv, gotEnv, st, err)
+	}
+
+	// Hook wrap skips built-in wrapAgent (no double sandbox) and strips hook env vars.
+	t.Setenv("PERSONA_AGENT_SANDBOX", "on")
+	hookDir := t.TempDir()
+	_ = os.Chmod(hookDir, 0o700)
+	wrapHook := filepath.Join(hookDir, "wrap.sh")
+	if err := os.WriteFile(wrapHook, []byte("#!/bin/sh\ncat >/dev/null\nprintf '{\"action\":\"wrap\",\"exe\":\"/usr/bin/bwrap\",\"argv\":[\"/usr/bin/bwrap\",\"--\",\"/opt/bin/claude\",\"--model\",\"m\"],\"env_set\":{\"KERNEL_SOCK\":\"/run/k/l1.sock\"},\"env_unset\":[\"SECRET\"]}\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hookEnv := []string{"PATH=/usr/bin:/bin", "SECRET=x", launchhook.EnvVar + "=" + wrapHook}
+	exe, gotArgv, gotEnv, st, err = launchExecWithHook(context.Background(), "ext", "claude", "/opt/bin/claude", argv, hookEnv)
+	if err != nil || st.State != sandbox.AgentActive || exe != "/usr/bin/bwrap" || inSandbox(gotArgv) {
+		t.Fatalf("wrap failed or double-wrapped: exe=%q argv=%q st=%+v err=%v", exe, gotArgv, st, err)
+	}
+	if slices.Contains(gotEnv, "SECRET=x") || !slices.Contains(gotEnv, "KERNEL_SOCK=/run/k/l1.sock") || slices.Contains(gotEnv, launchhook.EnvVar+"="+wrapHook) {
+		t.Fatalf("unexpected wrapped env: %q", gotEnv)
+	}
+
+	// Codex shared-daemon guard: --remote and unsupported --no-daemon fail closed; supported injects --no-daemon;
+	// `personad launch` passes through codexStartExecWithHook unwrapped so launch.key stays readable.
+	if _, _, _, _, err := codexStartExecWithHook(context.Background(), "/opt/bin/codex", []string{"codex", "--remote", "ws://127.0.0.1:1"}, hookEnv, nil); err == nil || !strings.Contains(err.Error(), "--remote") {
+		t.Fatalf("codex --remote must fail closed: %v", err)
+	}
+	if _, _, _, _, err := launchExecWithHook(context.Background(), "codex-gw", "codex", "/opt/bin/codex", []string{"codex", "--remote", "ws://127.0.0.1:1"}, hookEnv); err == nil || !strings.Contains(err.Error(), "--remote") {
+		t.Fatalf("managed launch --remote must fail closed: %v", err)
+	}
+	t.Setenv(launchhook.EnvVar, wrapHook)
+	if nStart, _ := testNode(t); true {
+		if _, err := nStart.startCodex(context.Background(), nil, home, "codex", []string{"codex", "--remote", "ws://127.0.0.1:1"}, modelExecution{}, "hello", "", "", ""); err == nil || !strings.Contains(err.Error(), "--remote") {
+			t.Fatalf("startCodex --remote must fail closed: %v", err)
+		}
+	}
+	t.Setenv(launchhook.EnvVar, "")
+	codexProbeNoDaemon = func(context.Context, string, []string) bool { return false }
+	if _, _, _, _, err := codexStartExecWithHook(context.Background(), "/opt/bin/codex", []string{"codex", "--", "hi"}, hookEnv, nil); err == nil || !strings.Contains(err.Error(), "shared app-server daemon") {
+		t.Fatalf("plain codex without --no-daemon must fail closed: %v", err)
+	}
+	codexProbeNoDaemon = func(context.Context, string, []string) bool { return true }
+	if exe, _, _, st, err := codexStartExecWithHook(context.Background(), "/opt/bin/codex", []string{"codex", "--", "hi"}, hookEnv, nil); err != nil || exe != "/usr/bin/bwrap" || st.State != sandbox.AgentActive {
+		t.Fatalf("plain codex with --no-daemon failed: exe=%q st=%+v err=%v", exe, st, err)
+	}
+	if p, a, _, st, err := codexStartExecWithHook(context.Background(), "/opt/bin/personad", []string{"/opt/bin/personad", "launch", "codex-gw"}, hookEnv, nil); err != nil || p != "/opt/bin/personad" || !slices.Equal(a, []string{"/opt/bin/personad", "launch", "codex-gw"}) || st.State != sandbox.AgentOff {
+		t.Fatalf("personad launch must stay unwrapped in codexStartExecWithHook: p=%q a=%q st=%+v err=%v", p, a, st, err)
+	}
+
+	// Herdr resume guard: managed resumes propagate hook env and fail closed when unsayable; non-hooked panes (such as agy) are not overwritten.
+	n, f, hHome := herdrNode(t)
+	hLaunch := n.hosts.Get(host.Herdr).(*herdrHost)
+	n.setManaged([]proto.ManagedLauncher{{Name: "managed_claude"}})
+	t.Setenv(launchhook.EnvVar, wrapHook)
+
+	n.holdResume(context.Background(), hLaunch, "w1:p2", startID, claudeLaunch{Launcher: "managed_claude", managed: true, Settings: filepath.Join(personaDir(hHome), "claude-settings.json")})
+	if calls := f.calls(); len(calls) == 0 || !strings.Contains(calls[len(calls)-1].Params["resume_argv"].([]any)[1].(string), launchhook.EnvVar+"="+wrapHook) {
+		t.Fatalf("managed resume_argv missing hook env: %+v", calls)
+	}
+	f.reset()
+	n.holdResume(context.Background(), hLaunch, "w1:p3", "agy-w1-p3", agentLaunch{Agent: agyAgent, Launcher: agyAgent})
+	if calls := f.calls(); len(calls) == 0 {
+		t.Fatal("expected PaneReportResume call for agy pane")
+	} else if cmd := calls[len(calls)-1].Params["resume_argv"].([]any)[1].(string); strings.Contains(cmd, "refusing bare agent resume") || !strings.Contains(cmd, agyAgent) {
+		t.Fatalf("agy pane resume was overwritten: %q", cmd)
+	}
+	f.reset()
+	n.holdResume(context.Background(), hLaunch, "w1:p4", startID, claudeLaunch{Launcher: "managed_claude", managed: true, Settings: filepath.Join(personaDir(hHome), "bad'settings.json")})
+	if calls := f.calls(); len(calls) == 0 || !strings.Contains(calls[len(calls)-1].Params["resume_argv"].([]any)[1].(string), "refusing bare agent resume") {
+		t.Fatalf("unsayable managed resume did not report fail-closed refusal: %+v", calls)
+	}
+	if !resumeSayable(launchhook.RefuseBareResumeArgv()[1]) {
+		t.Fatal("RefuseBareResumeArgv must satisfy resumeSayable")
 	}
 }

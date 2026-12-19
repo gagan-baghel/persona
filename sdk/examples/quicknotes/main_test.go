@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/exttest"
@@ -30,19 +33,37 @@ func TestConformance(t *testing.T) {
 	exttest.Check(t, manifest, exttest.Serve(t, program(&app{now: time.Now})))
 }
 
-// The manifest names what the document says the sample adds: one page, one route prefix, one feature flag.
+// The manifest names what the document says the sample adds: one page, one route prefix, one feature flag, one
+// assistant read tool and one prompt section in en, zh-Hans and ja tied to that tool.
 func TestManifestDeclaresTheSample(t *testing.T) {
 	var m struct {
+		Version     string `json:"version"`
 		Contributes struct {
-			UI  []struct{ ID, Placement string }
+			UI []struct {
+				ID, Placement string
+			}
 			API []struct {
 				Prefix   string
 				Features []string
 			}
+			MCPTools []struct {
+				ID          string          `json:"id"`
+				Description string          `json:"description"`
+				Access      string          `json:"access"`
+				InputSchema json.RawMessage `json:"input_schema"`
+			} `json:"mcp_tools"`
+			PromptSections []struct {
+				ID    string            `json:"id"`
+				Files map[string]string `json:"files"`
+				Tools []string          `json:"tools"`
+			} `json:"prompt_sections"`
 		}
 	}
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
+	}
+	if m.Version != "0.2.0" {
+		t.Fatalf("version %q, want 0.2.0", m.Version)
 	}
 	c := m.Contributes
 	if len(c.UI) != 1 || c.UI[0].ID != "quicknotes" || c.UI[0].Placement != "nav_page" {
@@ -50,6 +71,77 @@ func TestManifestDeclaresTheSample(t *testing.T) {
 	}
 	if len(c.API) != 1 || c.API[0].Prefix != "quicknotes" || len(c.API[0].Features) != 1 || c.API[0].Features[0] != "quicknotes" {
 		t.Fatalf("api: %+v", c.API)
+	}
+	if len(c.MCPTools) != 1 {
+		t.Fatalf("mcp_tools: %+v", c.MCPTools)
+	}
+	tool := c.MCPTools[0]
+	if tool.ID != "quicknotes_find" || tool.Access != "read" || strings.TrimSpace(tool.Description) == "" {
+		t.Fatalf("mcp_tools[0]: %+v", tool)
+	}
+	var schema struct {
+		Type                 string                     `json:"type"`
+		Properties           map[string]json.RawMessage `json:"properties"`
+		Required             []string                   `json:"required"`
+		AdditionalProperties bool                       `json:"additionalProperties"`
+	}
+	if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+		t.Fatalf("input_schema: %v", err)
+	}
+	if schema.Type != "object" || !slices.Contains(schema.Required, "words") || schema.AdditionalProperties {
+		t.Fatalf("input_schema: %+v", schema)
+	}
+	if _, ok := schema.Properties["words"]; !ok {
+		t.Fatalf("input_schema has no words property: %+v", schema.Properties)
+	}
+	if len(c.PromptSections) != 1 {
+		t.Fatalf("prompt_sections: %+v", c.PromptSections)
+	}
+	section := c.PromptSections[0]
+	if section.ID != "notes" || !slices.Equal(section.Tools, []string{"quicknotes_find"}) {
+		t.Fatalf("prompt_sections[0]: %+v", section)
+	}
+	wantFiles := map[string]string{
+		"en":      "assistant/notes.en.md",
+		"zh-Hans": "assistant/notes.zh-Hans.md",
+		"ja":      "assistant/notes.ja.md",
+	}
+	if !maps.Equal(section.Files, wantFiles) {
+		t.Fatalf("section files %+v, want %+v", section.Files, wantFiles)
+	}
+	for lang, rel := range wantFiles {
+		fi, err := os.Stat(rel)
+		if err != nil {
+			t.Fatalf("section file %s (%s): %v", lang, rel, err)
+		}
+		if !fi.Mode().IsRegular() || fi.Size() == 0 || fi.Size() >= 6<<10 {
+			t.Fatalf("section file %s: regular non-empty and under 6 KiB, got %+v", rel, fi)
+		}
+		raw, err := os.ReadFile(rel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !utf8.Valid(raw) || !strings.Contains(string(raw), "quicknotes_find") {
+			t.Fatalf("section file %s is not UTF-8 or does not name the tool", rel)
+		}
+	}
+	// The tool's description is translated in all three l10n files.
+	for _, f := range []string{"l10n/en.json", "l10n/zh-Hans.json", "l10n/ja.json"} {
+		var l struct {
+			MCPTools map[string]struct {
+				Description string `json:"description"`
+			} `json:"mcp_tools"`
+		}
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &l); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		if strings.TrimSpace(l.MCPTools["quicknotes_find"].Description) == "" {
+			t.Errorf("%s: mcp_tools.quicknotes_find.description is empty", f)
+		}
 	}
 }
 

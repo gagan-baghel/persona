@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -123,9 +124,7 @@ const tryEnded = "the connection to the hub ended"
 func freeAddr(t *testing.T) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	addr := l.Addr().String()
 	_ = l.Close()
 	return addr
@@ -150,8 +149,7 @@ func serveOn(l net.Listener, h http.Handler) *httptest.Server {
 	return srv
 }
 
-// countingClient dials as net.Dialer does, one connection per request, and counts the dials: the full tries' and
-// the probes'.
+// countingClient counts upgrade and probe dials with connection reuse disabled.
 func countingClient(dials *events) *http.Client {
 	return &http.Client{Transport: &http.Transport{DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -184,18 +182,13 @@ func runClient(t *testing.T, c *Client) (ctx context.Context, cancel context.Can
 func stop(t *testing.T, cancel context.CancelFunc, ran <-chan error) {
 	t.Helper()
 	cancel()
-	select {
-	case <-ran:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Run did not return after its context ended")
-	}
+	receiveWithin(t, ran, 5*time.Second, "Run did not return after its context ended")
 }
 
 // probeUA is how a test tells the client's probes from another program's port scan landing on its server.
 func probeUA(r *http.Request) bool { return strings.HasPrefix(r.UserAgent(), "Go-http-client/") }
 
-// hangUp drops the request's connection without an answer: a reset during the handshake, or an SSH forward whose
-// tunnel cannot reach the hub.
+// hangUp models a reset during the upgrade.
 func hangUp(w http.ResponseWriter) {
 	if hj, ok := w.(http.Hijacker); ok {
 		if conn, _, err := hj.Hijack(); err == nil {
@@ -204,8 +197,7 @@ func hangUp(w http.ResponseWriter) {
 	}
 }
 
-// noBus is a hub whose health answers and whose bus does not: it hangs up on each try (counted), and counts the
-// probes of its health.
+// noBus answers health probes and resets authenticated upgrades.
 type noBus struct{ tries, probes events }
 
 func (n *noBus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -215,7 +207,7 @@ func (n *noBus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			n.probes.add()
 		}
 		_, _ = w.Write([]byte(`{"ok":true}`))
-	case r.URL.Path == Path && r.Header.Get("Authorization") != "":
+	case r.URL.Path == Path && r.Header.Get("Authorization") == "Bearer t" && strings.EqualFold(r.Header.Get("Upgrade"), "websocket"):
 		n.tries.add()
 		hangUp(w)
 	default:
@@ -223,9 +215,7 @@ func (n *noBus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// forward stands in for an SSH local forward to the hub: its port takes connections all along. While its tunnel is
-// stalled, a health request gets no answer (stuck counts them) and the bus's request is hung up on; then everything
-// goes through to hub.
+// forward accepts TCP even while its upstream tunnel is stalled.
 type forward struct {
 	stalled atomic.Bool
 	stuck   events
@@ -247,8 +237,7 @@ func (f *forward) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	hangUp(w)
 }
 
-// A client whose backoff is at its cap (a laptop that slept through failed tries) is back within moments of the hub
-// answering again, not after the rest of its minute: one full try, once the probe finds the port.
+// A recovered hub should reconnect a client already at maximum backoff.
 func TestClientReconnectsSoonAfterTheHubComesBack(t *testing.T) {
 	addr := freeAddr(t)
 	var dials events
@@ -262,54 +251,31 @@ func TestClientReconnectsSoonAfterTheHubComesBack(t *testing.T) {
 	f := &fakeHub{}
 	srv := serveOn(listenAt(t, addr), f)
 	defer srv.Close()
-	back := time.Now()
-	wctx, wcancel := context.WithTimeout(ctx, 5*time.Second)
-	defer wcancel()
-	if err := c.Wait(wctx); err != nil {
-		t.Fatalf("not connected %s after the hub came back (the backoff is a minute): %v", time.Since(back), err)
-	}
-	if n := f.dials.Load(); n != 1 {
-		t.Errorf("%d full tries once the hub answered, want 1", n)
-	}
+	checkRecovered(t, ctx, c, f, &log)
 	if f.healths.Load() < 1 {
 		t.Error("connected without asking the hub's health")
 	}
+}
+
+func checkRecovered(t *testing.T, ctx context.Context, c *Client, f *fakeHub, log *logLines) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	requireNoError(t, c.Wait(ctx))
+	if n := f.dials.Load(); n != 1 {
+		t.Errorf("%d full tries after recovery, want 1", n)
+	}
 	if log.count("the hub answers again") != 1 {
-		t.Errorf("the log does not say why it tried early: %q", log.all())
+		t.Errorf("missing reason for early retry: %q", log.all())
 	}
 }
 
-// A hub that stays out of reach gets only probes between full tries, and the full tries keep the backoff's pace.
 func TestClientProbesWhileTheHubStaysDown(t *testing.T) {
-	var dials events
-	var log logLines
-	c := &Client{Hub: "http://" + freeAddr(t), Token: "t", HelloMethod: "manager.hello", Logf: log.logf,
-		HTTPClient: countingClient(&dials), Backoff: 100 * time.Millisecond, MaxBackoff: 200 * time.Millisecond,
-		probeOver: time.Nanosecond, probeEvery: 10 * time.Millisecond}
-	began := time.Now()
-	_, cancel, ran := runClient(t, c)
-	log.waitFor(t, tryEnded, 4, 10*time.Second)
-	took := time.Since(began)
-	stop(t, cancel, ran)
-	tries := log.count(tryEnded)
-	probes := dials.count() - tries
-	t.Logf("%d full tries in %s, %d probes", tries, took.Round(time.Millisecond), probes)
-	// Four tries take the waits of 100, 200 and 200 ms between them.
-	if took < 450*time.Millisecond {
-		t.Fatalf("4 full tries within %s, faster than the backoff's 500 ms", took)
-	}
-	if probes < 3*(tries-1) {
-		t.Fatalf("%d probes between %d full tries, want several in each wait", probes, tries)
-	}
-	if log.count("the hub answers again") != 0 {
-		t.Fatal("a wait ended early while the hub was down")
-	}
+	checkBackoff(t, backoffTrace{first: 100 * time.Millisecond, most: 200 * time.Millisecond, threshold: time.Nanosecond, interval: 10 * time.Millisecond,
+		elapsed: 500 * time.Millisecond, minProbes: 9, maxProbes: -1})
 }
 
-// A hub reached through a local SSH forward: the forward's port takes connections while the tunnel behind it is
-// stalled (a laptop asleep), so a TCP dial would find "the hub" all along. The probe asks the hub's health through
-// it instead: no answer while the tunnel is stalled, so the wait began with the hub out of reach, and it ends within
-// a probe of the tunnel carrying again, not after the rest of the minute.
+// A live TCP forward must wait for the tunneled HTTP health check to recover.
 func TestClientReconnectsThroughAForwardWhoseTunnelComesBack(t *testing.T) {
 	f := &fakeHub{}
 	fw := &forward{hub: f}
@@ -325,52 +291,196 @@ func TestClientReconnectsThroughAForwardWhoseTunnelComesBack(t *testing.T) {
 	fw.stuck.waitFor(t, "health probes the stalled tunnel left unanswered", 2, 5*time.Second)
 
 	fw.stalled.Store(false)
-	back := time.Now()
-	wctx, wcancel := context.WithTimeout(ctx, 5*time.Second)
-	defer wcancel()
-	if err := c.Wait(wctx); err != nil {
-		t.Fatalf("not connected %s after the tunnel came back (the backoff is a minute): %v", time.Since(back), err)
-	}
-	if n := f.dials.Load(); n != 1 {
-		t.Errorf("%d full tries once the hub answered, want 1", n)
-	}
-	if log.count("the hub answers again") != 1 {
-		t.Errorf("the log does not say why it tried early: %q", log.all())
-	}
+	checkRecovered(t, ctx, c, f, &log)
 }
 
-// A hub whose health answers but whose bus does not (a reset during the handshake, a bus that refuses for now) keeps
-// the doubling backoff: it answered as each wait began, so no wait ends early, and it sees one probe a wait, not one
-// every probeEvery.
 func TestClientKeepsBackoffWhenTheHubIsHealthyButNotTheBus(t *testing.T) {
-	n := &noBus{}
-	srv := httptest.NewServer(n)
+	checkBackoff(t, backoffTrace{healthy: true, first: 100 * time.Millisecond, most: 200 * time.Millisecond, threshold: time.Nanosecond, interval: 10 * time.Millisecond,
+		elapsed: 500 * time.Millisecond, minProbes: 3, maxProbes: 3})
+
+	var hub noBus
+	srv := httptest.NewServer(&hub)
 	defer srv.Close()
-	var log logLines
-	c := &Client{Hub: srv.URL, Token: "t", HelloMethod: "manager.hello", Logf: log.logf,
-		Backoff: 100 * time.Millisecond, MaxBackoff: 200 * time.Millisecond,
-		probeOver: time.Nanosecond, probeEvery: 10 * time.Millisecond}
-	began := time.Now()
-	_, cancel, ran := runClient(t, c)
-	n.tries.waitFor(t, "full tries", 4, 10*time.Second)
-	took := time.Since(began)
-	n.probes.waitFor(t, "probes (one in each wait so far)", 3, 5*time.Second)
-	stop(t, cancel, ran)
-	tries, probes := n.tries.count(), n.probes.count()
-	t.Logf("%d full tries in %s, %d probes", tries, took.Round(time.Millisecond), probes)
-	if took < 450*time.Millisecond {
-		t.Fatalf("4 full tries within %s, faster than the backoff's 500 ms (a try every probe would take 30 ms)", took)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var dials events
+	c := &Client{Hub: srv.URL, Token: "t", HelloMethod: "hello", HTTPClient: countingClient(&dials),
+		Backoff: time.Millisecond, MaxBackoff: 2 * time.Millisecond, probeOver: time.Nanosecond}
+	c.Logf = func(_ string, _ ...any) {
+		if hub.tries.count() == 4 {
+			cancel()
+		}
 	}
-	if probes > tries+1 {
-		t.Fatalf("%d probes for %d waits, want one a wait", probes, tries)
-	}
-	if log.count("the hub answers again") != 0 {
-		t.Fatal("a wait ended early though the hub answered as it began")
+	if err := c.Run(ctx); err != context.Canceled || hub.tries.count() != 4 || hub.probes.count() != 3 || dials.count() != 7 {
+		t.Fatalf("reset server saw %d upgrades and %d probes in %d dials: %v", hub.tries.count(), hub.probes.count(), dials.count(), err)
 	}
 }
 
-// A try that a probe brought early and that fails past the hub's health doubles the backoff as any other: the hub
-// came back but its bus did not, and the next wait is the longer one, run to its end.
+func TestClientBackoffAfterWallClockStep(t *testing.T) {
+	const first, most = 15 * time.Second, time.Minute
+	const longWaitStart = first + 2*first
+	for _, tc := range []struct {
+		name        string
+		wallStep    time.Duration
+		rejected    bool
+		hubRecovers bool
+		wantWait    time.Duration
+		wantNext    time.Duration
+		wantWakeLog int
+	}{
+		{name: "no sleep", wantWait: most, wantNext: most},
+		{name: "sleep", wallStep: time.Minute, wantWait: probeEvery, wantNext: first, wantWakeLog: 1},
+		{name: "small clock correction", wallStep: 500 * time.Millisecond, wantWait: most, wantNext: most},
+		{name: "threshold", wallStep: sleepThreshold, wantWait: most, wantNext: most},
+		{name: "backwards clock step", wallStep: -time.Minute, wantWait: most, wantNext: most},
+		{name: "rejected token", wallStep: time.Minute, rejected: true, wantWait: most, wantNext: most},
+		{name: "hub recovers", hubRecovers: true, wantWait: probeEvery, wantNext: most},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				start := time.Now()
+				var attempts []time.Time
+				var log logLines
+				transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					status, body := http.StatusServiceUnavailable, ""
+					if req.URL.Path == healthPath {
+						if !tc.hubRecovers || time.Since(start) != longWaitStart {
+							status, body = http.StatusOK, `{"ok":true}`
+						}
+					} else {
+						attempts = append(attempts, time.Now())
+						if len(attempts) == 5 {
+							cancel()
+							return nil, context.Canceled
+						}
+						if tc.rejected && len(attempts) == 3 {
+							status = http.StatusUnauthorized
+						}
+					}
+					return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+				})
+				c := &Client{
+					Hub: "http://hub.example", HelloMethod: "hello", HTTPClient: &http.Client{Transport: transport},
+					Backoff: first, MaxBackoff: most, Logf: log.logf,
+					wallNow: func() time.Time {
+						now := time.Now()
+						if now.Sub(start) >= longWaitStart+time.Second {
+							return now.Add(tc.wallStep)
+						}
+						return now
+					},
+				}
+				if err := c.Run(ctx); err != context.Canceled || len(attempts) != 5 {
+					t.Fatalf("Run returned %v after %d attempts, want cancellation after 5", err, len(attempts))
+				}
+				var waits [4]time.Duration
+				for i := range waits {
+					waits[i] = attempts[i+1].Sub(attempts[i])
+				}
+				if want := [4]time.Duration{first, 2 * first, tc.wantWait, tc.wantNext}; waits != want {
+					t.Errorf("waits = %v, want %v", waits, want)
+				}
+				if got := log.count("the computer slept; reconnecting now"); got != tc.wantWakeLog {
+					t.Errorf("wake log count = %d, want %d: %q", got, tc.wantWakeLog, log.all())
+				}
+				wantRecoveryLog := 0
+				if tc.hubRecovers {
+					wantRecoveryLog = 1
+				}
+				if got := log.count("the hub answers again"); got != wantRecoveryLog {
+					t.Errorf("health recovery log count = %d, want %d: %q", got, wantRecoveryLog, log.all())
+				}
+			})
+		})
+	}
+}
+
+func TestClientPauseDetectsSleepAtDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const wait = time.Second // ends before the first periodic check
+		start := time.Now()
+		c := &Client{wallNow: func() time.Time {
+			now := time.Now()
+			if now.Sub(start) >= wait/2 {
+				return now.Add(time.Minute)
+			}
+			return now
+		}}
+		slept, err := c.pause(t.Context(), wait, nil, false)
+		if err != nil || !slept || time.Since(start) != wait {
+			t.Fatalf("pause returned (%v, %v) after %s, want sleep at %s", slept, err, time.Since(start), wait)
+		}
+	})
+}
+
+// Count real Client.Run upgrade and health requests against the bubble's clock.
+type backoffTrace struct {
+	healthy                                   bool
+	first, most, threshold, interval, elapsed time.Duration
+	minProbes, maxProbes                      int
+}
+
+func checkBackoff(t *testing.T, trace backoffTrace) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		tries, probes := 0, 0
+		transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if err := r.Context().Err(); err != nil {
+				return nil, err
+			}
+			if r.URL.Path == healthPath {
+				probes++
+				if trace.healthy {
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true}`)), Header: make(http.Header)}, nil
+				}
+			} else if r.URL.Path == Path && r.Header.Get("Authorization") == "Bearer t" && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+				tries++
+			} else {
+				t.Fatalf("unexpected upgrade request to %s", r.URL)
+			}
+			return nil, io.ErrUnexpectedEOF
+		})
+		var log logLines
+		c := &Client{Hub: "http://hub.example", Token: "t", HelloMethod: "manager.hello", HTTPClient: &http.Client{Transport: transport},
+			Backoff: trace.first, MaxBackoff: trace.most, probeOver: trace.threshold, probeEvery: trace.interval}
+		c.Logf = func(format string, args ...any) {
+			log.logf(format, args...)
+			if log.count(tryEnded) == 4 {
+				cancel()
+			}
+		}
+		start := time.Now()
+		if err := c.Run(ctx); err != context.Canceled {
+			t.Fatal(err)
+		}
+		if tries != 4 || time.Since(start) != trace.elapsed || probes < trace.minProbes || (trace.maxProbes >= 0 && probes > trace.maxProbes) || log.count("the hub answers again") != 0 {
+			t.Fatalf("%d tries and %d probes in %s: %q", tries, probes, time.Since(start), log.all())
+		}
+	})
+}
+
+type revokedHello struct{}
+
+func (revokedHello) Error() string        { return "handshake revoked" }
+func (revokedHello) Is(target error) bool { return target == ErrRevoked }
+
+func TestClientStopsOnHelloHookRevocation(t *testing.T) {
+	hub, dials := testPeerServer(t, 0, nil)
+	c := limitClient(hub, &logLines{})
+	c.StopWhenRevoked = true
+	c.OnHello = func(json.RawMessage) error { return revokedHello{} }
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := c.Run(ctx); err != (revokedHello{}) || dials.Load() != 1 {
+		t.Fatalf("hook returned %v after %d dials", err, dials.Load())
+	}
+}
+
+// A failed early retry still doubles the next backoff.
 func TestClientEarlyTryThatFailsKeepsDoubling(t *testing.T) {
 	addr := freeAddr(t)
 	var dials events
@@ -390,23 +500,12 @@ func TestClientEarlyTryThatFailsKeepsDoubling(t *testing.T) {
 	}
 }
 
-// A wait no longer than probeOver (the first ones, 1 s and 2 s by default) is waited whole without probes.
 func TestClientShortWaitsDoNotProbe(t *testing.T) {
-	var dials events
-	var log logLines
-	c := &Client{Hub: "http://" + freeAddr(t), Token: "t", HelloMethod: "manager.hello", Logf: log.logf,
-		HTTPClient: countingClient(&dials), Backoff: 50 * time.Millisecond, MaxBackoff: 50 * time.Millisecond,
-		probeOver: 100 * time.Millisecond, probeEvery: time.Millisecond}
-	_, cancel, ran := runClient(t, c)
-	log.waitFor(t, tryEnded, 4, 10*time.Second)
-	stop(t, cancel, ran)
-	if n, tries := dials.count(), log.count(tryEnded); n > tries+1 {
-		t.Fatalf("%d dials for %d tries with waits of 50 ms: probes in a short wait", n, tries)
-	}
+	checkBackoff(t, backoffTrace{first: 50 * time.Millisecond, most: 50 * time.Millisecond, threshold: 100 * time.Millisecond, interval: time.Millisecond,
+		elapsed: 150 * time.Millisecond})
 }
 
-// A refused token waits MaxBackoff whole, even when the hub goes away and comes back during the wait: only someone
-// fixing the token helps, and a probe would only bring the next refusal sooner. It does not probe at all.
+// A refused token waits the full backoff even if the hub disappears and returns.
 func TestClientRejectedTokenKeepsItsWait(t *testing.T) {
 	addr := freeAddr(t)
 	f := &fakeHub{}
@@ -457,13 +556,8 @@ func TestClientPauseEndsWithItsContext(t *testing.T) {
 		_, cancel, ran := runClient(t, c)
 		dials.waitFor(t, "dials (the try, then probes)", 3, 5*time.Second)
 		cancel()
-		select {
-		case err := <-ran:
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("Run returned %v", err)
-			}
-		case <-time.After(time.Second):
-			t.Fatal("Run went on waiting after its context ended")
+		if err := receiveWithin(t, ran, time.Second, "Run went on waiting after its context ended"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run returned %v", err)
 		}
 	})
 	t.Run("in a probe", func(t *testing.T) {
@@ -487,19 +581,10 @@ func TestClientPauseEndsWithItsContext(t *testing.T) {
 			HTTPClient: &http.Client{Transport: &http.Transport{DialContext: dial}},
 			Backoff:    time.Minute, MaxBackoff: time.Minute, probeEvery: time.Minute}
 		_, cancel, ran := runClient(t, c)
-		select {
-		case <-probing:
-		case <-time.After(5 * time.Second):
-			t.Fatal("no probe")
-		}
+		receiveWithin(t, probing, 5*time.Second, "no probe")
 		cancel()
-		select {
-		case err := <-ran:
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("Run returned %v", err)
-			}
-		case <-time.After(time.Second):
-			t.Fatal("Run waited out the probe after its context ended")
+		if err := receiveWithin(t, ran, time.Second, "Run waited out the probe after its context ended"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run returned %v", err)
 		}
 	})
 }
@@ -511,12 +596,12 @@ func TestHealthURL(t *testing.T) {
 		{"ws://hub.example", "http://hub.example/api/v1/health"},
 		{"wss://[::1]:8443", "https://[::1]:8443/api/v1/health"},
 	} {
-		if got, err := healthURL(c.hub); err != nil || got != c.want {
+		if got, err := HTTPURL(c.hub, healthPath); err != nil || got != c.want {
 			t.Errorf("healthURL(%q) = %q, %v; want %q", c.hub, got, err, c.want)
 		}
 	}
 	for _, hub := range []string{"hub.example", "ftp://hub.example", ""} {
-		if got, err := healthURL(hub); err == nil {
+		if got, err := HTTPURL(hub, healthPath); err == nil {
 			t.Errorf("healthURL(%q) = %q, want an error", hub, got)
 		}
 	}
@@ -577,8 +662,7 @@ func (r *recorder) RoundTrip(req *http.Request) (*http.Response, error) {
 		Body: io.NopCloser(strings.NewReader(`{"ok":true}`)), Request: req}, nil
 }
 
-// The probe goes the bus's own way: through the client's HTTP client, whatever its transport (a pinned TLS client,
-// a proxy), and without the token, which the health does not need.
+// Health checks use the caller’s HTTP transport and omit its bus token.
 func TestProbeGoesTheClientsWay(t *testing.T) {
 	rec := &recorder{}
 	c := &Client{Hub: "https://hub.example/base/", Token: "secret", HTTPClient: &http.Client{Transport: rec}}
@@ -617,9 +701,7 @@ func TestProbeGoesTheClientsWay(t *testing.T) {
 	}
 }
 
-// A peer the service closed itself (rpc.Peer.Close: it wants everything read again on a new connection) ends the
-// connection: the client hangs up and dials again. It used to wait for the hub to close a socket whose peer
-// answered nothing any more.
+// Closing a live RPC peer must retire its WebSocket and allow reconnect.
 func TestClientDialsAgainOnceItsPeerIsClosed(t *testing.T) {
 	f := &fakeHub{}
 	srv := httptest.NewServer(f)
@@ -629,9 +711,7 @@ func TestClientDialsAgainOnceItsPeerIsClosed(t *testing.T) {
 	ctx, _, _ := runClient(t, c)
 	wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
 	defer wcancel()
-	if err := c.Wait(wctx); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, c.Wait(wctx))
 	first := c.Peer()
 	if first == nil {
 		t.Fatal("no peer once connected")
@@ -653,8 +733,7 @@ func TestClientDialsAgainOnceItsPeerIsClosed(t *testing.T) {
 	}
 }
 
-// A peer closed with no error (rpc.Peer.Close(nil), an orderly close) still ends the connection with a reason:
-// session returns rpc.ErrClosed, and Run logs it instead of "<nil>".
+// An orderly peer close surfaces rpc.ErrClosed to the client and its log.
 func TestClientSaysWhyWhenItsPeerClosesWithoutAnError(t *testing.T) {
 	f := &fakeHub{}
 	srv := httptest.NewServer(f)
@@ -672,9 +751,7 @@ func TestClientSaysWhyWhenItsPeerClosesWithoutAnError(t *testing.T) {
 		helloed, err := c.session(ctx)
 		ended <- result{helloed, err}
 	}()
-	if err := c.Wait(ctx); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, c.Wait(ctx))
 	c.Peer().Close(nil)
 	select {
 	case r := <-ended:
@@ -687,9 +764,7 @@ func TestClientSaysWhyWhenItsPeerClosesWithoutAnError(t *testing.T) {
 
 	c.Backoff = 10 * time.Millisecond
 	rctx, _, _ := runClient(t, c)
-	if err := c.Wait(rctx); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, c.Wait(rctx))
 	c.Peer().Close(nil)
 	log.waitFor(t, tryEnded, 1, 10*time.Second)
 	if log.count("<nil>") != 0 || log.count(rpc.ErrClosed.Error()) != 1 {
@@ -697,138 +772,93 @@ func TestClientSaysWhyWhenItsPeerClosesWithoutAnError(t *testing.T) {
 	}
 }
 
-// Closing the WebSocket with CloseRevoked (4002) during the HelloMethod handshake must still map to
-// ErrRevoked so StopWhenRevoked stops immediately instead of retrying forever.
-func TestClientHelloCloseRevokedStopsWhenRevoked(t *testing.T) {
-	for _, readFirst := range []bool{true, false} {
-		name := "immediate_close"
-		if readFirst {
-			name = "after_reading_hello"
+// The hub may close immediately after upgrade or after consuming the hello frame.
+func helloCloseServer(t *testing.T, code websocket.StatusCode, reason string, readFirst bool) (string, *atomic.Int32, *events) {
+	t.Helper()
+	var dials atomic.Int32
+	var probes events
+	mux := http.NewServeMux()
+	if code == CloseRefused {
+		mux.HandleFunc(healthPath, func(w http.ResponseWriter, r *http.Request) {
+			if probeUA(r) {
+				probes.add()
+			}
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		})
+	}
+	mux.HandleFunc(Path, func(w http.ResponseWriter, r *http.Request) {
+		dials.Add(1)
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
 		}
-		t.Run(name, func(t *testing.T) {
-			var dials atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != Path {
-					http.NotFound(w, r)
-					return
-				}
-				dials.Add(1)
-				ws, err := websocket.Accept(w, r, nil)
-				if err != nil {
-					return
-				}
-				if readFirst {
-					_, _, _ = ws.Read(r.Context())
-				}
-				_ = ws.Close(CloseRevoked, "token revoked during hello")
-			}))
-			defer srv.Close()
+		if readFirst {
+			_, _, _ = ws.Read(r.Context())
+		}
+		_ = ws.Close(code, reason)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv.URL, &dials, &probes
+}
 
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+func handshakeClient(hub string) *Client {
+	return &Client{Hub: hub, Token: "t", HelloMethod: "manager.hello"}
+}
+
+func TestClientHelloCloseRevokedStopsWhenRevoked(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		readFirst bool
+	}{{"after_reading_hello", true}, {"immediate_close", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub, dials, _ := helloCloseServer(t, CloseRevoked, "token revoked during hello", tc.readFirst)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
-			c := &Client{
-				Hub:             srv.URL,
-				Token:           "t",
-				HelloMethod:     "manager.hello",
-				StopWhenRevoked: true,
-				Backoff:         10 * time.Millisecond,
-				MaxBackoff:      50 * time.Millisecond,
-			}
+			c := handshakeClient(hub)
+			c.StopWhenRevoked = true
+			c.Backoff, c.MaxBackoff = 10*time.Millisecond, 50*time.Millisecond
 			err := c.Run(ctx)
-			if !errors.Is(err, ErrRevoked) || !errors.Is(err, ErrRejected) {
-				t.Fatalf("Run returned %v (dials=%d), want ErrRevoked", err, dials.Load())
-			}
-			if got := dials.Load(); got != 1 {
-				t.Fatalf("dials = %d, want 1", got)
+			if !errors.Is(err, ErrRevoked) || !errors.Is(err, ErrRejected) || dials.Load() != 1 {
+				t.Fatalf("Run returned %v after %d dials", err, dials.Load())
 			}
 		})
 	}
 }
 
-// Closing the WebSocket with CloseRefused (4003) during HelloMethod must map to ErrRejected (not
-// ErrRevoked), so StopWhenRejected stops it and normal Run waits MaxBackoff without health probes.
 func TestClientHelloCloseRefusedMapsToRejectedAndMaxBackoff(t *testing.T) {
-	var probes events
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case healthPath:
-			if probeUA(r) {
-				probes.add()
-			}
-			_, _ = w.Write([]byte(`{"ok":true}`))
-		case Path:
-			ws, err := websocket.Accept(w, r, nil)
-			if err != nil {
-				return
-			}
-			_, _, _ = ws.Read(r.Context())
-			_ = ws.Close(CloseRefused, "wrong identity")
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	hub, _, probes := helloCloseServer(t, CloseRefused, "wrong identity", true)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	c := &Client{Hub: srv.URL, Token: "t", HelloMethod: "manager.hello"}
-	helloed, err := c.session(ctx)
+	helloed, err := handshakeClient(hub).session(ctx)
 	if helloed || !errors.Is(err, ErrRejected) || errors.Is(err, ErrRevoked) {
-		t.Fatalf("session = (%v, %v), want (false, ErrRejected && !ErrRevoked)", helloed, err)
+		t.Fatalf("refused handshake: helloed %v, err %v", helloed, err)
 	}
-
-	// With StopWhenRevoked + StopWhenRejected, CloseRefused during hello stops Run as ErrRevoked.
-	cStop := &Client{
-		Hub:              srv.URL,
-		Token:            "t",
-		HelloMethod:      "manager.hello",
-		StopWhenRevoked:  true,
-		StopWhenRejected: true,
-		Backoff:          10 * time.Millisecond,
-		MaxBackoff:       50 * time.Millisecond,
+	stopper := handshakeClient(hub)
+	stopper.StopWhenRevoked, stopper.StopWhenRejected = true, true
+	stopper.Backoff, stopper.MaxBackoff = 10*time.Millisecond, 50*time.Millisecond
+	if err := stopper.Run(ctx); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("StopWhenRejected returned %v", err)
 	}
-	if err := cStop.Run(ctx); !errors.Is(err, ErrRevoked) {
-		t.Fatalf("Run with StopWhenRejected returned %v, want ErrRevoked", err)
-	}
-
-	// Without StopWhenRejected, CloseRefused during hello backs off directly to MaxBackoff with no health probes.
 	var log logLines
-	cWait := &Client{
-		Hub:         srv.URL,
-		Token:       "t",
-		HelloMethod: "manager.hello",
-		Logf:        log.logf,
-		Backoff:     10 * time.Millisecond,
-		MaxBackoff:  300 * time.Millisecond,
-		probeOver:   time.Nanosecond,
-		probeEvery:  10 * time.Millisecond,
-	}
-	_, stopWait, ran := runClient(t, cWait)
+	retry := handshakeClient(hub)
+	retry.Logf = log.logf
+	retry.Backoff, retry.MaxBackoff = 10*time.Millisecond, 300*time.Millisecond
+	retry.probeOver, retry.probeEvery = time.Nanosecond, 10*time.Millisecond
+	_, cancelRetry, ran := runClient(t, retry)
 	log.waitFor(t, "again in 300ms", 1, 2*time.Second)
-	stop(t, stopWait, ran)
-	if got := probes.count(); got != 0 {
-		t.Fatalf("CloseRefused during hello triggered %d health probes, want 0", got)
+	stop(t, cancelRetry, ran)
+	if n := probes.count(); n != 0 {
+		t.Fatalf("refusal triggered %d probes", n)
 	}
 
 	// An ordinary non-identity RPC error during hello must return promptly and not map to ErrRejected.
-	rpcErrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != Path {
-			http.NotFound(w, r)
-			return
-		}
-		ws, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			return
-		}
-		conn := NewConn(r.Context(), ws)
-		p := rpc.New("h", conn)
-		p.OnRequest = func(_ context.Context, _ string, _ json.RawMessage) (any, error) {
+	rpcHub, _ := testPeerServer(t, 0, func(p *rpc.Peer) {
+		p.OnRequest = func(context.Context, string, json.RawMessage) (any, error) {
 			return nil, &rpc.Error{Code: CodeStoreUnavailable, Message: "store busy"}
 		}
-		_ = p.Serve(r.Context(), conn)
-	}))
-	defer rpcErrSrv.Close()
-	cRPC := &Client{Hub: rpcErrSrv.URL, Token: "t", HelloMethod: "manager.hello"}
+	})
+	cRPC := handshakeClient(rpcHub)
 	helloed, err = cRPC.session(ctx)
 	var coded *rpc.Error
 	if helloed || !errors.As(err, &coded) || coded.Code != CodeStoreUnavailable || errors.Is(err, ErrRejected) {
@@ -836,29 +866,30 @@ func TestClientHelloCloseRefusedMapsToRejectedAndMaxBackoff(t *testing.T) {
 	}
 }
 
-// When ws.Write fails with a raw transport error right before p.Serve finishes decoding the hub's
-// Close frame, helloError waits briefly on served so CloseRevoked / CloseRefused is not lost,
-// while an expired hello context returns immediately without waiting.
+// The close frame racing with a failed hello write carries the authoritative refusal.
 func TestHelloErrorSurfacesDelayedCloseFromServed(t *testing.T) {
-	p := rpc.New("s", io.Discard)
-	served := make(chan error, 1)
 	sctx := context.Background()
 	hctx, hcancel := context.WithTimeout(sctx, time.Second)
 	defer hcancel()
-
-	go func() {
-		served <- websocket.CloseError{Code: CloseRevoked, Reason: "revoked during write"}
-	}()
-	got := helloError(errors.New("write: broken pipe"), p, served, sctx, hctx)
-	if !errors.Is(got, ErrRevoked) || !errors.Is(got, ErrRejected) {
-		t.Fatalf("helloError = %v, want ErrRevoked", got)
+	for _, closedByWrite := range []bool{false, true} {
+		p := rpc.New("s", io.Discard)
+		writeErr := errors.New("write: broken pipe")
+		if closedByWrite {
+			p.Close(writeErr)
+		}
+		served := make(chan error, 1)
+		go func() { served <- websocket.CloseError{Code: CloseRevoked, Reason: "revoked during write"} }()
+		got := helloError(writeErr, p, served, sctx, hctx)
+		if !errors.Is(got, ErrRevoked) || !errors.Is(got, ErrRejected) {
+			t.Fatalf("closed by write %v: helloError returned %v", closedByWrite, got)
+		}
 	}
 
 	// An already-expired hello context returns its own error immediately without reading served.
 	expiredCtx, cancelExpired := context.WithCancel(sctx)
 	cancelExpired()
 	blockedServed := make(chan error)
-	gotExpired := helloError(context.Canceled, p, blockedServed, sctx, expiredCtx)
+	gotExpired := helloError(context.Canceled, rpc.New("s", io.Discard), blockedServed, sctx, expiredCtx)
 	if !errors.Is(gotExpired, context.Canceled) {
 		t.Fatalf("helloError with canceled hctx = %v, want context.Canceled", gotExpired)
 	}

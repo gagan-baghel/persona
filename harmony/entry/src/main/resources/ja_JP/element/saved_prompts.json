@@ -1,0 +1,192 @@
+{
+  "string": [
+    {
+      "name": "saved_prompts_title",
+      "value": "保存済みプロンプト"
+    },
+    {
+      "name": "saved_prompts_new",
+      "value": "新規プロンプト"
+    },
+    {
+      "name": "saved_prompts_edit",
+      "value": "プロンプトを編集"
+    },
+    {
+      "name": "saved_prompts_insert",
+      "value": "挿入"
+    },
+    {
+      "name": "saved_prompts_save_copy",
+      "value": "コピーを保存"
+    },
+    {
+      "name": "saved_prompts_search_placeholder",
+      "value": "/名前 または本文を検索"
+    },
+    {
+      "name": "saved_prompts_my_prompts",
+      "value": "マイプロンプト"
+    },
+    {
+      "name": "saved_prompts_quick_templates",
+      "value": "クイックテンプレート"
+    },
+    {
+      "name": "saved_prompts_synced",
+      "value": "同期済み"
+    },
+    {
+      "name": "saved_prompts_on_device",
+      "value": "端末保存"
+    },
+    {
+      "name": "saved_prompts_count_format",
+      "value": "{count} / {max}"
+    },
+    {
+      "name": "saved_prompts_empty_title",
+      "value": "保存済みプロンプトがありません"
+    },
+    {
+      "name": "saved_prompts_empty_message",
+      "value": "よく使う指示を保存してクイックコマンドの / から挿入するか、下のテンプレートを使えます。"
+    },
+    {
+      "name": "saved_prompts_search_empty",
+      "value": "一致するプロンプトがありません"
+    },
+    {
+      "name": "saved_prompts_up",
+      "value": "上へ移動"
+    },
+    {
+      "name": "saved_prompts_down",
+      "value": "下へ移動"
+    },
+    {
+      "name": "saved_prompts_actions",
+      "value": "/{name} の操作"
+    },
+    {
+      "name": "saved_prompts_delete_title",
+      "value": "/{name} を削除しますか？"
+    },
+    {
+      "name": "saved_prompts_delete_detail",
+      "value": "このプロンプトは保存リストから削除されます。"
+    },
+    {
+      "name": "saved_prompts_name",
+      "value": "名前"
+    },
+    {
+      "name": "saved_prompts_name_placeholder",
+      "value": "review"
+    },
+    {
+      "name": "saved_prompts_name_hint",
+      "value": "/ の後に続ける単一コマンド語（文字・数字・.・_・-）。"
+    },
+    {
+      "name": "saved_prompts_name_rule",
+      "value": "空白なしで 1〜{max} 文字の英数字・各国文字・結合文字・.・_・- を使用してください。"
+    },
+    {
+      "name": "saved_prompts_name_taken",
+      "value": "/{name} という名前のプロンプトは既にあります。"
+    },
+    {
+      "name": "saved_prompts_text",
+      "value": "プロンプト本文"
+    },
+    {
+      "name": "saved_prompts_text_placeholder",
+      "value": "下書きに挿入するプロンプトを入力..."
+    },
+    {
+      "name": "saved_prompts_text_rule",
+      "value": "1〜{max} 文字で入力してください。改行とタブも使用できます。"
+    },
+    {
+      "name": "saved_prompts_text_count",
+      "value": "{count} / {max}"
+    },
+    {
+      "name": "saved_prompts_limit_reached",
+      "value": "保存できるプロンプトは最大 {max} 件です。"
+    },
+    {
+      "name": "saved_prompts_saved_toast",
+      "value": "プロンプトを保存しました"
+    },
+    {
+      "name": "saved_prompts_deleted_toast",
+      "value": "プロンプトを削除しました"
+    },
+    {
+      "name": "saved_prompts_inserted_toast",
+      "value": "下書きに挿入しました"
+    },
+    {
+      "name": "saved_prompts_copied_toast",
+      "value": "プロンプトをコピーしました"
+    },
+    {
+      "name": "saved_prompts_order_conflict",
+      "value": "別の端末で変更されたため、最新の並び順を再読み込みしました。"
+    },
+    {
+      "name": "saved_prompts_save_failed",
+      "value": "プロンプトを保存できませんでした：{error}"
+    },
+    {
+      "name": "phone_search_alias_saved_prompts",
+      "value": "saved prompts slash commands templates 保存済みプロンプト テンプレート 定型文"
+    },
+    {
+      "name": "quick_palette_prompts",
+      "value": "保存済みプロンプト"
+    },
+    {
+      "name": "quick_tpl_review_title",
+      "value": "コードレビュー"
+    },
+    {
+      "name": "quick_tpl_review_text",
+      "value": "この差分の正確性、エッジケース、セキュリティ上の問題、不足しているテストを確認し、重要度順に指摘してください。"
+    },
+    {
+      "name": "quick_tpl_debug_title",
+      "value": "原因調査"
+    },
+    {
+      "name": "quick_tpl_debug_text",
+      "value": "以下のログとスタックトレースから根本原因を特定し、最小限の修正案と検証手順を示してください。"
+    },
+    {
+      "name": "quick_tpl_summary_title",
+      "value": "簡潔な要約"
+    },
+    {
+      "name": "quick_tpl_summary_text",
+      "value": "主な変更点、残存リスク、次の具体的なアクションを 5 つの箇条書きで簡潔にまとめてください。"
+    },
+    {
+      "name": "quick_tpl_release_notes_title",
+      "value": "リリースノート"
+    },
+    {
+      "name": "quick_tpl_release_notes_text",
+      "value": "ハイライト、修正点、破壊的変更に分類したユーザー向けリリースノートを作成してください。"
+    },
+    {
+      "name": "quick_tpl_handoff_title",
+      "value": "セッション引き継ぎ"
+    },
+    {
+      "name": "quick_tpl_handoff_text",
+      "value": "現在の状況、変更したファイル、検証結果、次に行う作業を引き継ぎメモにまとめてください。"
+    }
+  ]
+}

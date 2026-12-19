@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
@@ -10,7 +12,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -18,31 +19,6 @@ import (
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func startPreparedInteraction(t *testing.T, ft *fleetTest, ix proto.Interaction, op approvalops.Operation) <-chan preparedTestResult {
-	t.Helper()
-	if ix.ExpiresAt.IsZero() {
-		ix.ExpiresAt = time.Now().Add(time.Hour)
-	}
-	if op.Apply == nil {
-		op.Apply = func(context.Context, proto.Resolution) (string, error) { return "applied", nil }
-	}
-	done := make(chan preparedTestResult, 1)
-	go func() {
-		out, err := ft.s.waitPreparedCard(context.Background(), ix, op)
-		done <- preparedTestResult{out: out, err: err}
-	}()
-	ft.waitPending(1)
-	t.Cleanup(func() {
-		ft.s.fleet.mu.Lock()
-		p := ft.s.fleet.interactions[ix.ID]
-		ft.s.fleet.mu.Unlock()
-		if p != nil {
-			ft.s.endPrepared(p, "cancelled", "test cleanup")
-		}
-	})
-	return done
-}
 
 func TestWebClarifyRouteKeepsPrivateCardInItsPrivateConversation(t *testing.T) {
 	ft := newFleetTestNoStore(t)

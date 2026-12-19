@@ -39,7 +39,7 @@ const (
 	// AudioRate is the stored audio's sample rate (PCM16 little-endian, mono).
 	AudioRate = 16000
 	// MaxAudioSeconds is the most audio the hub keeps for one recording: none from this recording second on.
-	MaxAudioSeconds = 12 * 3600
+	MaxAudioSeconds = 24 * 3600
 	// The passes that wrote the hub's transcript (HubTranscript.Pass).
 	HubPassLive, HubPassFinal = "live", "final"
 	// A segment's source in the transcript of record (RecordingSegment.Source) and a live line's (LiveSegment.Source).
@@ -53,6 +53,9 @@ var (
 	ErrNotHub = errors.New("this recording is not transcribed on the hub")
 	// ErrTranscriptionFinal: the final pass has started; the hub takes no more audio.
 	ErrTranscriptionFinal = errors.New("the final pass has started")
+	ErrNoDayAudio         = errors.New("no staged day audio")
+	ErrNotDayAudio        = errors.New("only day audio can be acknowledged")
+	ErrAudioChanged       = errors.New("held spans changed; read again before acknowledging")
 	// ErrAudioFull: the recording holds MaxAudioSeconds of audio.
 	ErrAudioFull = errors.New("the hub holds the most audio a recording may have")
 	// ErrBadAudio: audio that is not whole 16-bit samples, or a position that is not 0 or more seconds (400, or the

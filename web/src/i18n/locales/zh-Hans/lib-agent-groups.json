@@ -2,6 +2,8 @@
   "by_highlights": "推荐",
   "by_machine": "按机器",
   "by_repo": "按仓库",
+  "by_code_projects": "代码项目",
+  "seg_code_projects": "项目",
   "by_project": "按项目",
   "by_state": "按状态",
   "by_todo": "按待办",

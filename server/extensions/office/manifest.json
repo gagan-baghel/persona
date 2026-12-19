@@ -1,0 +1,25 @@
+{
+  "manifest_version": 1,
+  "id": "office",
+  "name": "Office files",
+  "version": "1.0.0",
+  "publisher": "nwverse",
+  "engines": {"extension_protocol": 1, "persona": ">=202612021428"},
+  "contributes": {
+    "skills": [{
+      "id": "persona-office",
+      "dir": "skills/persona-office",
+      "agents": true,
+      "programs": {
+        "office": {
+          "darwin-amd64": "assets/office-darwin-amd64",
+          "darwin-arm64": "assets/office-darwin-arm64",
+          "linux-amd64": "assets/office-linux-amd64",
+          "linux-arm64": "assets/office-linux-arm64",
+          "windows-amd64": "assets/office-windows-amd64.exe",
+          "windows-arm64": "assets/office-windows-arm64.exe"
+        }
+      }
+    }]
+  }
+}

@@ -19,8 +19,9 @@ class AgentCreationServiceTest {
             server.enqueue(MockResponse().setBody("""{"launchers":[{"name":"modern","agent":"codex","prompt_optional":true},{"name":"older","agent_type":"codex"}]}"""))
             val launchers = service.launchers("computer")
             assertEquals(listOf("codex", "codex"), launchers.map { it.agentType })
-            assertTrue(launchers.first().promptOptional)
-            assertFalse(launchers.last().promptOptional)
+            assertTrue(launchers.first().promptOptional == true)
+            // An older launcher omits prompt_optional: presence is retained as null, distinct from an explicit false.
+            assertNull(launchers.last().promptOptional)
             server.takeRequest()
             server.enqueue(MockResponse().setBody("""{"session":{"machine_id":"computer","session_id":"waiting","agent":"codex","status":"idle","pane_id":"pane","awaiting_first_message":true}}"""))
             val result = service.start(AgentStartRequest("computer", "/code", "modern", agentType = "codex"),

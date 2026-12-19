@@ -1,12 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { errorText } from "../lib/api";
 import { shortPath } from "../lib/format";
-import { deliverLaunch, type AgentLaunch } from "../lib/new-agent";
+import { deliverLaunch, discardLaunch, type AgentLaunch } from "../lib/new-agent";
 import { namedLauncher, providerIdNote, providerLabel, providerTitle, useProviderNames, type Named } from "../lib/provider-names";
 import { navigate, type Route } from "../lib/router";
 import { useStore, putLaunch } from "../lib/store";
 import { releaseAttachments, type LocalAttachment } from "../lib/attachments";
-import { AttachmentTray } from "../ui/AttachmentTray";
+import { ViewableAttachmentTray } from "../ui/ViewableAttachmentTray";
 import { Button, Loading } from "../ui/atoms";
 import { askConfirm } from "../ui/confirm";
 import { Icon } from "../ui/icons";
@@ -77,6 +77,7 @@ export interface StartingAgentViewProps {
   onRetry: () => void;
   onViewSession: () => void;
   onViewList: () => void;
+  onDiscard?: () => void;
 }
 
 const noopSubscribe = () => () => {};
@@ -162,6 +163,7 @@ export function StartingAgentView({
   onRetry,
   onViewSession,
   onViewList,
+  onDiscard,
 }: StartingAgentViewProps) {
   return (
     <div className="flex h-full min-w-0 flex-col">
@@ -172,7 +174,7 @@ export function StartingAgentView({
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-[760px] flex-col gap-7 px-5 pt-6 pb-10 sm:px-8">
           {(launch.text || launch.attachments.length > 0) && <div className="flex flex-col items-end gap-1.5 pl-[12%]">
-            <AttachmentTray attachments={launch.attachments} onRemove={editable ? onRemoveAttachment : undefined} />
+            <ViewableAttachmentTray attachments={launch.attachments} onRemove={editable ? onRemoveAttachment : undefined} />
             {launch.text && <div className="max-w-full rounded-[14px] bg-user-bubble px-3.5 py-2 text-[14px] leading-[1.55] whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">{launch.text}</div>}
           </div>}
           {launch.phase === "failed" ? <div role="alert" className="flex flex-col items-start gap-3">
@@ -180,6 +182,7 @@ export function StartingAgentView({
             {retryError && <p role="status" className="text-meta text-red">{retryError}</p>}
             {shellQuestion}
             <p className="text-[12px] text-ink-3">{launch.uncertain ? t("startingagent.uncertain") : t("startingagent.kept")}</p>
+            {onDiscard && (launch.text || launch.attachments.length > 0 || launch.draft) && <p className="text-xs text-ink-3">{t("startingagent.discard_hint")}</p>}
             {editable && <div className="flex w-full flex-col gap-2">
               <label className="text-[12px] text-ink-2">{t("startingagent.launcher_label")}<input value={launcher} onChange={(e) => onLauncherChange(e.target.value)} className="mt-1 w-full rounded-control bg-inset px-3 py-2 font-mono text-[12px] text-ink shadow-hairline outline-none" /></label>
               <label className="text-[12px] text-ink-2">{t("startingagent.first_message")}<textarea value={text} onChange={(e) => onTextChange(e.target.value)} rows={3} className="mt-1 w-full resize-none rounded-control bg-inset px-3 py-2 text-[13px] text-ink shadow-hairline outline-none" /></label>
@@ -189,6 +192,7 @@ export function StartingAgentView({
               <Button icon="retry" disabled={retrying || undefined} onClick={onRetry}>{launch.clearable !== undefined ? t("startingagent.clear_and_send") : t("startingagent.retry")}</Button>
               {launch.session && <Button tone="quiet" onClick={onViewSession}>{t("startingagent.view_session")}</Button>}
               {!launch.session && <Button tone="quiet" onClick={onViewList}>{t("startingagent.view_list")}</Button>}
+              {onDiscard && <Button tone="quiet" onClick={onDiscard}>{t("startingagent.discard")}</Button>}
             </div>
           </div> : <div className="flex flex-col gap-2"><Loading label={loadingLabel} /><p className="text-[12px] text-ink-3">{t("startingagent.background")}</p></div>}
         </div>
@@ -449,6 +453,14 @@ export function StartingAgent({ launch, onToggleSidebar, deps }: StartingAgentPr
     (depsRef.current?.navigate ?? navigate)({ name: "home" });
   };
 
+  // A definitively failed start (not one the hub may already have, nor a native session awaiting its setup): forget
+  // this attempt and its unsent content, then leave the page it no longer owns.
+  const discard = () => {
+    if (!isScopeCurrent(scope.epoch, trackedScope.token, launch.id, launch.machineId)) return;
+    discardLaunch(launch.id);
+    (depsRef.current?.navigate ?? navigate)({ name: "home" });
+  };
+
   const label = launch.phase === "creating" ? t("startingagent.creating") : launch.phase === "uploading" ? t("startingagent.uploading") : t("startingagent.sending");
   const shellQuestion = launch.phase === "failed" && launch.shellWaiting
     ? (deps?.renderShellQuestion ? deps.renderShellQuestion(launch) : <Suspense fallback={null}><ShellQuestion launch={launch} /></Suspense>)
@@ -472,6 +484,7 @@ export function StartingAgent({ launch, onToggleSidebar, deps }: StartingAgentPr
       onRetry={retry}
       onViewSession={viewSession}
       onViewList={viewList}
+      onDiscard={launch.phase === "failed" && !launch.uncertain && !launch.desktopSetupIncomplete ? discard : undefined}
     />
   );
 }

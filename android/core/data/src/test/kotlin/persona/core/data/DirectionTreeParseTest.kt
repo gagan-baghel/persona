@@ -38,6 +38,7 @@ class DirectionTreeParseTest {
         assertEquals("s1@x", agent.children.single().sessionId)
         assertTrue(tree.directions.last().secretary)
         assertEquals("main", tree.secretary?.id)
+        assertTrue(tree.conversations.isEmpty())
     }
 
     @Test fun aPlannedPieceReadsAsNotStartedAndItsCountIsKept() {
@@ -105,5 +106,34 @@ class DirectionTreeParseTest {
         val secretary = tree.secretary!!
         assertEquals("", secretary.id)
         assertEquals(listOf("t"), secretary.tasks.map { it.id })
+    }
+
+    @Test fun readsEachTaskHomeAndFiledSessionFromAnOptInTree() {
+        val tree = directionTreeOf(json("""{
+            "directions": [
+                {"id":"pin","tasks":[{"id":"pin-task"}]},
+                {"id":"main","secretary":true,"running":true,"counts":{"needs_you":1,"review":2,"user_check":1},
+                 "tasks":[{"id":"main-task"}],
+                 "sessions":[{"machine_id":"assistant","session_id":"side","assistant":true,"agent":"codex","state":"working"}]}
+            ],
+            "conversations": [
+                {"id":"chat","name":"Chat","running":true,
+                 "tasks":[{"id":"chat-task","agents":[{"machine_id":"node","session_id":"agent"}]}],
+                 "sessions":[{"machine_id":"node","session_id":"filed","title":"Filed agent"}, {"session_id":"bad"}]},
+                {"id":"pin","tasks":[{"id":"unexpected-copy"}]},
+                {"id":"outside","external":true}
+            ]
+        }"""))!!
+        assertEquals(listOf("pin"), tree.ids)
+        assertEquals(listOf("pin-task", "main-task", "chat-task"), tree.homes.flatMap { it.tasks }.map { it.id })
+        assertEquals(DirectionCounts(needsYou = 1, review = 2, userCheck = 1), tree.secretary?.counts)
+        assertTrue(tree.secretary!!.running)
+        assertTrue(tree.secretary!!.sessions.single().assistant)
+        assertEquals("codex", tree.secretary!!.sessions.single().agent)
+        assertTrue(tree.conversation("chat")!!.running)
+        val mapped = tree.mapMachines { "scope-$it" }
+        assertEquals(SessionKey("scope-assistant", "side"), mapped.secretary?.sessions?.single()?.openKey)
+        assertEquals(SessionKey("scope-node", "filed"), mapped.conversation("chat")?.sessions?.single()?.openKey)
+        assertEquals(SessionKey("scope-node", "agent"), mapped.conversation("chat")?.tasks?.single()?.agents?.single()?.openKey)
     }
 }

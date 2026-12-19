@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -45,15 +47,21 @@ func TestA2AReadReturnsAnAgentsRecentConversation(t *testing.T) {
 		return s.mcpCall(ctx, parent.Ref.Machine, parent.Ref.Session, "a2a_read", json.RawMessage(args), false)
 	}
 	r := read(`{"machine_id":"box","session_id":"runtime.worker-0001"}`)
-	want := "Login fix · pi on box (idle, /code/app)\n\nUser: Fix the flaky login test.\n\n→ Bash go test ./login\n" +
+	want := "Login fix · pi on box (idle, /code/app)\n\nUser: Fix the flaky login test.\n\n[1 tool call]\n" +
 		"Agent: The test waited on a fixed sleep; it now waits for the server.\n\n"
 	if r.IsError || resultText(r) != want {
 		t.Fatalf("read:\n%q\nwant\n%q", resultText(r), want)
 	}
+	if d := read(`{"machine_id":"box","session_id":"runtime.worker-0001","include_tools":true}`); d.IsError || !strings.Contains(resultText(d), "→ Bash go test ./login\n") {
+		t.Fatalf("include_tools read: %q", resultText(d))
+	}
+	if f := read(`{"machine_id":"box","session_id":"runtime.worker-0001","mode":"final_only"}`); f.IsError || strings.Contains(resultText(f), "User:") || !strings.Contains(resultText(f), "waits for the server.") {
+		t.Fatalf("final_only read: %q", resultText(f))
+	}
 	if r := read(`{"machine_id":"box","session_id":"runtime.worker-0001","turns":50}`); r.IsError {
 		t.Fatal(resultText(r))
 	}
-	if got := itemReadTurns(h); len(got) != 2 || got[0] != a2aReadTurns || got[1] != a2aReadMaxTurns {
+	if got := itemReadTurns(h); len(got) != 4 || got[0] != a2aReadTurns || got[3] != a2aReadMaxTurns {
 		t.Fatalf("turns asked of the node: %v", got)
 	}
 }
@@ -204,13 +212,13 @@ func TestA2ADiscoverAndReadableAssistantWithoutDB(t *testing.T) {
 	if !seenA || !seenW {
 		t.Fatalf("missing peers: seenA=%v seenW=%v raw=%s", seenA, seenW, gotRaw)
 	}
-	if _, err := ft.s.a2aReadable(context.Background(), a2aRef{Machine: "mac", Session: "assist-1"}); err != errA2AReadAssistant {
+	if _, err := ft.s.a2aReadable(context.Background(), a2aRef{Machine: "mac", Session: "assist-1"}, false); err != errA2AReadAssistant {
 		t.Fatalf("a2aReadable(assist-1) err = %v, want %v", err, errA2AReadAssistant)
 	}
-	if _, err := ft.s.a2aReadable(context.Background(), a2aRef{Machine: "mac", Session: "assist-arch"}); err != errA2ANoSession {
+	if _, err := ft.s.a2aReadable(context.Background(), a2aRef{Machine: "mac", Session: "assist-arch"}, false); err != errA2ANoSession {
 		t.Fatalf("a2aReadable(assist-arch) err = %v, want %v", err, errA2ANoSession)
 	}
-	if _, err := ft.s.a2aReadable(context.Background(), a2aRef{Machine: "mac", Session: "worker-1"}); err != nil {
+	if _, err := ft.s.a2aReadable(context.Background(), a2aRef{Machine: "mac", Session: "worker-1"}, false); err != nil {
 		t.Fatalf("a2aReadable(worker-1) err = %v", err)
 	}
 

@@ -1,25 +1,25 @@
 import { t } from "../i18n";
-import { api, ApiError, credentialOwner, subscribeCredentialOwner } from "./api";
-import { defaultManager, shownManager, onManagerChoice, onDefaultManager } from "./manager-choice";
+import { ApiError, credentialOwner, subscribeCredentialOwner } from "./api";
+import { onManagerChoice, onDefaultManager } from "./manager-choice";
+import type { ScopedAssistantClient } from "./scoped-assistant-api";
 import type { SentItem } from "./sent";
 
 export interface ChatRuleState { can: boolean; exists: boolean; id?: string; reason?: string }
 export interface ChatRule { id: string; connector: string; chat: string; at: string; row?: number; summary?: string }
 export interface ChatRules { rules: ChatRule[]; most: number }
 export const CHAT_RULES = "/connectors/sent/chat-rules";
-// These settings routes belong to the default manager, not the assistant switcher's chosen manager.
-// Retire callbacks on either context transition; api() retains the existing routing and 401 policy.
+// Retire callbacks even when the picker changes away and back before React draws another page.
 let managerGeneration = 0;
 onManagerChoice(() => { managerGeneration++; });
 onDefaultManager(() => { managerGeneration++; });
-export const sentOwner = () => JSON.stringify([credentialOwner(), defaultManager(), shownManager(), managerGeneration]);
+export const sentOwner = (manager: string) => JSON.stringify([credentialOwner(), manager, managerGeneration]);
 export function subscribeSentOwner(listener: () => void): () => void {
   const stops = [subscribeCredentialOwner(listener), onManagerChoice(listener), onDefaultManager(listener)];
   return () => stops.forEach(stop => stop());
 }
-export const listChatRules = (signal?: AbortSignal) => api<ChatRules>(CHAT_RULES, { signal });
-export const addChatRule = (row: number) => api(CHAT_RULES, { method: "POST", json: { row } });
-export const revokeChatRule = (id: string) => api(`${CHAT_RULES}/${encodeURIComponent(id)}`, { method: "DELETE" });
+export const listChatRules = (client: ScopedAssistantClient, signal?: AbortSignal) => client.read<ChatRules>(CHAT_RULES, { signal, fresh: true });
+export const addChatRule = (client: ScopedAssistantClient, row: number) => client.request(CHAT_RULES, { method: "POST", json: { row } });
+export const revokeChatRule = (client: ScopedAssistantClient, id: string) => client.request(`${CHAT_RULES}/${encodeURIComponent(id)}`, { method: "DELETE" });
 
 /** Display only: the hub constructs the actual rule from the row. Never infer eligibility here. */
 export function chatDestination(row: SentItem): string {

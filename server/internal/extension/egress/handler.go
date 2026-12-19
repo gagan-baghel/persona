@@ -20,14 +20,22 @@ func (p *Proxy) handler(fixed string) http.Handler {
 				return
 			}
 		default:
-			chk = p.checkOf(r, fixed) // a sandbox's socket says who it is; a check's credential says which check
 			if bound, ok := r.Context().Value(runtimeCheckKey{}).(*check); ok {
 				chk = bound
-			} else if r.URL.Path == RuntimeFetchPath && chk == nil && credential(r) != "" {
-				// A runtime request with no credential is ordinary. A presented credential must name a live
-				// check of this extension, never fall back to that ordinary authority.
-				http.Error(w, "persona: settings check credential unavailable", http.StatusForbidden)
-				return
+			} else if len(r.Header.Values("Proxy-Authorization")) > 0 {
+				// A request on a fixed-identity socket with no Proxy-Authorization header is ordinary.
+				// Any presented Proxy-Authorization must name a single live settings check of this
+				// extension, never fall back to ordinary authority.
+				chk = p.checkOf(r, fixed)
+				if chk == nil {
+					if r.URL.Host == "" && r.URL.Path == RuntimeFetchPath {
+						// This path never enters runtimeFetch's body deadline; do not let net/http
+						// drain an incomplete hostile body before rejecting it.
+						w.Header().Set("Connection", "close")
+					}
+					http.Error(w, "persona: settings check credential unavailable", http.StatusForbidden)
+					return
+				}
 			}
 		}
 		ctx, finish, live := p.requestLifetime(r.Context(), ext, chk)
@@ -78,7 +86,7 @@ func (p *Proxy) handler(fixed string) http.Handler {
 		case hub:
 			allowed = rule.Hub
 		case local:
-			if rule.Loopback() && !p.ownPort(port) {
+			if rule.Loopback() && !p.ownPort(port) && !p.hubPort(port) {
 				allowed = true
 			} else if lip, ok := rule.loopbackTarget(port, connect); ok && !p.ownPort(port) && !p.hubPort(port) {
 				allowed, loopbackDial = true, lip
@@ -113,7 +121,7 @@ func (p *Proxy) handler(fixed string) http.Handler {
 		}
 		p.count(ext, host, allowed)
 		if !allowed {
-			if local && (rule.Loopback() || isSelfIP(host)) {
+			if local && p.ownPort(port) && (rule.Loopback() || isSelfIP(host)) {
 				p.logf("extension %s: refused %s:%s (the proxy itself)", ext, host, port)
 				http.Error(w, fmt.Sprintf("persona: %s:%s is this proxy", host, port), http.StatusForbidden)
 				return

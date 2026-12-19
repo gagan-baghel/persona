@@ -7,7 +7,7 @@ import (
 )
 
 // Parts of GET /api/v1/assistant/north-star's answer (docs/assistant/north-star.md "HTTP contract"). The manager
-// derives them in assistant/north_star.go; the answer's older parts still live there.
+// derives them in assistant/northstar/north_star.go; the answer's older parts still live there.
 
 // ProactiveSync is the answer's proactive_sync: an as-of gauge of active directions proactively reporting progress in
 // the last 24 hours. Only a current-day read carries it, because only the latest progress state is stored.

@@ -33,7 +33,9 @@ export interface TodoNames { order: readonly string[]; title: (id: string) => st
 export interface CatalogPlace { machine_id: string; path: string; total: number; needs_you?: number }
 export interface CatalogProject { id: string; name: string; origin?: string; total: number; needs_you?: number; places: CatalogPlace[] }
 /** `path`: the folder its rows are in, from a hub that says it (#13522). */
-export interface CatalogSpace { machine_id: string; id: string; name: string; path?: string; total: number; needs_you?: number }
+/** `role`: "home" when the space is its computer's home space (My terminals), as its rows' space_role say; older hubs
+ *  leave it out (docs/protocol/protocol.md "Projects and spaces"). */
+export interface CatalogSpace { machine_id: string; id: string; name: string; path?: string; role?: "home"; total: number; needs_you?: number }
 export interface SessionCatalog {
   revision: string;
   total: number;
@@ -114,8 +116,11 @@ function qualifySpaces(groups: SessionGroup[]): SessionGroup[] {
   });
 }
 
-/** The projects or spaces of a hub's catalog, each with how many of its sessions need the user, as the hub counted. */
-export function catalogGroups(catalog: SessionCatalog, dimension: "project" | "group"): SessionGroup[] {
+/** The projects or spaces of a hub's catalog, each with how many of its sessions need the user, as the hub counted.
+ *  A space the hub marks `role: "home"`, or one `home` says is its computer's home space (lib/space-name.ts
+ *  knownHomeSpace, for hubs from before the role), is named My terminals and not by the hub's name for it, its node's
+ *  label (docs/integrations/terminal.md §19). */
+export function catalogGroups(catalog: SessionCatalog, dimension: "project" | "group", home?: (machine: string, id: string) => boolean): SessionGroup[] {
   if (dimension === "project") {
     return catalog.projects.filter((p) => p.total > 0).map((p): SessionGroup => {
       const members = p.places.map((x) => listPair(x.machine_id, x.path));
@@ -132,7 +137,7 @@ export function catalogGroups(catalog: SessionCatalog, dimension: "project" | "g
   return qualifySpaces(catalog.spaces.filter((s) => s.total > 0).map((s): SessionGroup => {
     const pair = listPair(s.machine_id, s.id);
     return {
-      key: pair, name: s.id ? s.name || s.id : t("paged-agents.no_space"), count: s.total, needs: s.needs_you ?? 0, rest: !s.id || undefined,
+      key: pair, name: !s.id ? t("paged-agents.no_space") : (s.role === "home" || home?.(s.machine_id, s.id)) ? t("lib-terminals.my_terminals") : s.name || s.id, count: s.total, needs: s.needs_you ?? 0, rest: !s.id || undefined,
       spaceId: s.id || undefined, members: [pair], filters: { space: [pair] }, places: [{ machine: s.machine_id, path: s.id ? s.path ?? "" : "", count: s.total }],
     };
   })).sort(byGroupPlace);

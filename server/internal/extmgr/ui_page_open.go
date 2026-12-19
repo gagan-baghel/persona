@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -14,8 +15,14 @@ import (
 )
 
 func (h *Manager) pageAuthorize(ctx context.Context, s *pageSession) error {
-	_, err := h.withUI(ctx, s.extension, s.contribution, uiRequestFromParams(s.params), func(_ *extension.Extension, hp *hubExtension, _ extension.UIItem, _ extension.UISlot, _ extension.UIParams) (extension.ActionResult, error) {
-		if hp.proc != s.process || s.process.Generation() != s.run {
+	h.uiPages.mu.Lock()
+	fn := h.uiPages.authorize
+	h.uiPages.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, s)
+	}
+	_, err := h.withUI(ctx, s.extension, s.contribution, uiRequestFromParams(s.params), func(_ *extension.Extension, hp *hubExtension, item extension.UIItem, _ extension.UISlot, _ extension.UIParams) (extension.ActionResult, error) {
+		if item.ID != s.contribution || hp.proc != s.process || s.process.Generation() != s.run {
 			return extension.ActionResult{}, pageError("expired")
 		}
 		return extension.ActionResult{}, nil
@@ -42,6 +49,18 @@ func uiRequestFromParams(p extension.UIParams) uiRequest {
 	}
 	return in
 }
+
+func viewerDeviceIDFromUIPrincipal(who extwire.UIPrincipal) wire.ViewerDeviceID {
+	if who.Paired || who.Role != roleFull {
+		return ""
+	}
+	id := strings.TrimSpace(who.Principal)
+	if !strings.HasPrefix(id, "dev_") {
+		return ""
+	}
+	return wire.ViewerDeviceID(id)
+}
+
 func (h *Manager) pageOpen(ctx context.Context, who extwire.UIPrincipal, req wire.UIStreamRequest) (json.RawMessage, error) {
 	// the hub's own pages (an id starting with "-", pages_hook.go) are drawn over HTTP only
 	if req.Context.Stream == nil || req.Context.Stream.Protocol != 1 || reservedExtension(req.Extension) {
@@ -54,8 +73,11 @@ func (h *Manager) pageOpen(ctx context.Context, who extwire.UIPrincipal, req wir
 	in.lang = i18n.Resolve(who.Lang)
 	var frame json.RawMessage
 	_, err := h.withUI(ctx, req.Extension, req.Contribution, in, func(p *extension.Extension, hp *hubExtension, item extension.UIItem, slot extension.UISlot, params extension.UIParams) (extension.ActionResult, error) {
-		if !extension.FullPage(item.Placement) {
+		if hp.proc == nil || !extension.StackPage(item.Placement) {
 			return extension.ActionResult{}, pageError("negotiation")
+		}
+		if params.ViewerDeviceID == "" {
+			params.ViewerDeviceID = viewerDeviceIDFromUIPrincipal(who)
 		}
 		s, reused, err := h.pageReserveOpen(who, req, hp.proc, slot, params)
 		if err != nil {
@@ -162,7 +184,7 @@ func (h *Manager) pageReserveOpen(who extwire.UIPrincipal, req wire.UIStreamRequ
 		if s.openID != req.RequestID || !samePageOwner(s.who, who) {
 			continue
 		}
-		if s.openBody != body || s.extension != req.Extension || s.contribution != req.Contribution || s.process != process {
+		if s.openBody != body || s.extension != req.Extension || s.contribution != params.Contribution || s.process != process {
 			return nil, false, pageError("invalid")
 		}
 		if s.who.Connection != who.Connection && !s.suspended {
@@ -170,7 +192,7 @@ func (h *Manager) pageReserveOpen(who extwire.UIPrincipal, req wire.UIStreamRequ
 		}
 		return s, true, nil
 	}
-	s, err := h.pageReserveLocked(who, req.Extension, req.Contribution, process, slot, params)
+	s, err := h.pageReserveLocked(who, req.Extension, params.Contribution, process, slot, params)
 	if err != nil {
 		return nil, false, err
 	}

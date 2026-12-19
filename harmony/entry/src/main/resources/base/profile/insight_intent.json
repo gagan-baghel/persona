@@ -29,6 +29,12 @@
     },
     {
       "srcEntry": "./ets/xiaoyi/intents/SearchPersonaKnowledgeIntent.ets"
+    },
+    {
+      "srcEntry": "./ets/xiaoyi/intents/QueryPersonaWatchesIntent.ets"
+    },
+    {
+      "srcEntry": "./ets/xiaoyi/intents/TogglePersonaWatchIntent.ets"
     }
   ]
 }

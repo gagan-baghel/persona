@@ -1,8 +1,11 @@
 package nodecmd
 
 import (
+	"context"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/nodeproto"
 )
 
 func TestCheckNodeStdioArgs(t *testing.T) {
@@ -49,6 +52,18 @@ func TestResidentArgs(t *testing.T) {
 	} {
 		if sup, mac, err := residentArgs(args); err == nil || sup || mac || !strings.Contains(err.Error(), "--supervised") || !strings.Contains(err.Error(), "--mac-service") {
 			t.Errorf("%q: (%v, %v, %v)", args, sup, mac, err)
+		}
+	}
+}
+
+func TestRunDispatchesRunner(t *testing.T) {
+	for _, program := range []string{nodeproto.ProgramPersonaNode, nodeproto.ProgramPersonad} {
+		handled, err := Run(context.Background(), func() {}, []string{"runner"}, Build{Version: "dev", Program: program})
+		if !handled {
+			t.Fatalf("%s: runner was not handled by nodecmd.Run", program)
+		}
+		if err == nil || !strings.Contains(err.Error(), "runner requires data-dir and log-dir") {
+			t.Fatalf("%s: runner err = %v, want missing data-dir/log-dir error", program, err)
 		}
 	}
 }

@@ -17,5 +17,10 @@
   "high": "High",
   "low": "Low",
   "close": "Close",
-  "volume": "Volume"
+  "volume": "Volume",
+  "references": "References: {references}",
+  "reference_line": "Reference line at {value}",
+  "reference_line_labeled": "{label}, reference line at {value}",
+  "reference_band": "Reference range {from} to {to}",
+  "reference_band_labeled": "{label}, reference range {from} to {to}"
 }

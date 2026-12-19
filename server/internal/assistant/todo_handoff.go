@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -19,19 +20,35 @@ const (
 	sigHandoffResult = "handoff_result"
 )
 
+const (
+	handoffArtifactRefMax    = 2048
+	handoffStageRunes        = 40
+	handoffSummaryRunes      = 2000
+	handoffContractItems     = 8
+	handoffContractItemRunes = 300
+)
+
+// taskHandoffRequest is the stage-gated handoff contract: the caller names the exact evidence the receiver must
+// verify (a commit head, or a verifiable artifact_ref for non-code stages) plus optional structured context.
 type taskHandoffRequest struct {
-	TodoID          string `json:"todo_id"`
-	ReceivingTodoID string `json:"receiving_todo_id"`
-	Head            string `json:"head"`
-	Check           string `json:"check"`
-	Until           string `json:"until"`
+	TodoID          string   `json:"todo_id"`
+	ReceivingTodoID string   `json:"receiving_todo_id"`
+	Head            string   `json:"head,omitempty"`
+	ArtifactRef     string   `json:"artifact_ref,omitempty"`
+	Stage           string   `json:"stage,omitempty"`
+	Summary         string   `json:"summary,omitempty"`
+	Deliverables    []string `json:"deliverables,omitempty"`
+	OpenRisks       []string `json:"open_risks,omitempty"`
+	Check           string   `json:"check"`
+	Until           string   `json:"until"`
 }
 
 type taskHandoffReceipt struct {
-	TodoID string `json:"todo_id"`
-	ID     string `json:"id"`
-	Head   string `json:"head"`
-	Check  string `json:"check"`
+	TodoID      string `json:"todo_id"`
+	ID          string `json:"id"`
+	Head        string `json:"head,omitempty"`
+	ArtifactRef string `json:"artifact_ref,omitempty"`
+	Check       string `json:"check"`
 }
 
 type taskHandoffTarget struct {
@@ -44,15 +61,20 @@ type taskHandoffTarget struct {
 // client message ID of a node-confirmed send. The result, when present, moved
 // that same review to pending_review in the same ledger write.
 type taskHandoff struct {
-	ID      string            `json:"id"`
-	Target  taskHandoffTarget `json:"target"`
-	Head    string            `json:"head"`
-	Round   int               `json:"round"`
-	Machine string            `json:"machine"`
-	Session string            `json:"session"`
-	Result  string            `json:"result,omitempty"`
-	Detail  string            `json:"detail,omitempty"`
-	ToldAt  time.Time         `json:"told_at,omitzero"`
+	ID           string            `json:"id"`
+	Target       taskHandoffTarget `json:"target"`
+	Head         string            `json:"head,omitempty"`
+	ArtifactRef  string            `json:"artifact_ref,omitempty"`
+	Stage        string            `json:"stage,omitempty"`
+	Summary      string            `json:"summary,omitempty"`
+	Deliverables []string          `json:"deliverables,omitempty"`
+	OpenRisks    []string          `json:"open_risks,omitempty"`
+	Round        int               `json:"round"`
+	Machine      string            `json:"machine"`
+	Session      string            `json:"session"`
+	Result       string            `json:"result,omitempty"`
+	Detail       string            `json:"detail,omitempty"`
+	ToldAt       time.Time         `json:"told_at,omitzero"`
 }
 
 type preparedHandoff struct {
@@ -87,9 +109,14 @@ func (s *Service) handoffWork(id string) time.Time {
 func (s *Service) prepareTaskHandoff(ctx context.Context, self, machine, session string, req taskHandoffRequest) (*preparedHandoff, error) {
 	req.TodoID, req.ReceivingTodoID = strings.TrimSpace(req.TodoID), strings.TrimSpace(req.ReceivingTodoID)
 	req.Head, req.Check = strings.ToLower(strings.TrimSpace(req.Head)), strings.TrimSpace(req.Check)
-	if _, err := hex.DecodeString(req.Head); err != nil || len(req.Head) != 40 && len(req.Head) != 64 {
-		return nil, fmt.Errorf("handoff head must be a full commit ID")
+	req.ArtifactRef = strings.TrimSpace(req.ArtifactRef)
+	if err := checkHandoffEvidence(req.Head, req.ArtifactRef); err != nil {
+		return nil, err
 	}
+	req.Stage = clip(oneLine(req.Stage), handoffStageRunes)
+	req.Summary = clip(strings.TrimSpace(req.Summary), handoffSummaryRunes)
+	req.Deliverables = handoffContractList(req.Deliverables)
+	req.OpenRisks = handoffContractList(req.OpenRisks)
 	if req.TodoID == "" || req.ReceivingTodoID == "" || req.TodoID == req.ReceivingTodoID ||
 		req.Check == "" || len([]rune(req.Check)) > 200 || strings.TrimSpace(req.Until) == "" {
 		return nil, fmt.Errorf("handoff requires two distinct to-dos, a check of up to 200 characters and a deadline")
@@ -127,9 +154,53 @@ func (s *Service) prepareTaskHandoff(ctx context.Context, self, machine, session
 	return &preparedHandoff{
 		taskHandoff: taskHandoff{ID: "handoff_" + randomHex(16), Machine: machine, Session: session,
 			Target: taskHandoffTarget{TodoID: receiving.ID, Title: clip(oneLine(receiving.Title), 120), Check: req.Check},
-			Head:   req.Head, Round: origin.Supervision.Round},
+			Head:   req.Head, ArtifactRef: req.ArtifactRef, Stage: req.Stage, Summary: req.Summary,
+			Deliverables: req.Deliverables, OpenRisks: req.OpenRisks, Round: origin.Supervision.Round},
 		origin: origin.ID, reviewAt: origin.Supervision.UpdatedAt, working: working, until: until,
 	}, nil
+}
+
+// checkHandoffEvidence keeps the old commit-head contract and opens the gate to verifiable non-code artifacts.
+// A handoff without either evidence is refused: the receiver must always know what exactly to verify.
+func checkHandoffEvidence(head, artifactRef string) error {
+	if head != "" {
+		if _, err := hex.DecodeString(head); err != nil || len(head) != 40 && len(head) != 64 {
+			return fmt.Errorf("handoff head must be a full commit ID")
+		}
+	}
+	if artifactRef == "" {
+		if head == "" {
+			return fmt.Errorf("handoff requires a full commit ID in head, or a verifiable artifact_ref")
+		}
+		return nil
+	}
+	if len(artifactRef) > handoffArtifactRefMax || strings.ContainsAny(artifactRef, "\r\n\t") {
+		return fmt.Errorf("handoff artifact_ref must be one reference of up to %d bytes", handoffArtifactRefMax)
+	}
+	lower := strings.ToLower(artifactRef)
+	if u, err := url.Parse(artifactRef); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+		return nil
+	}
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return fmt.Errorf("handoff artifact_ref URL is not verifiable")
+	}
+	if strings.HasPrefix(artifactRef, "/") || strings.HasPrefix(artifactRef, "~/") || strings.ContainsAny(artifactRef, `/\`) {
+		return nil
+	}
+	return fmt.Errorf("handoff artifact_ref must be an http(s) URL or a file path")
+}
+
+func handoffContractList(items []string) []string {
+	out := make([]string, 0, min(len(items), handoffContractItems))
+	for _, item := range items {
+		if len(out) == handoffContractItems {
+			break
+		}
+		if item = clip(oneLine(item), handoffContractItemRunes); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 func (s *Service) sendTaskHandoff(ctx context.Context, h *preparedHandoff, params map[string]any, sent *agentSendReply) error {
@@ -184,7 +255,8 @@ func (s *Service) recordTaskHandoff(ctx context.Context, h *preparedHandoff) err
 			return false
 		}
 		r := TaskReview{At: recordedAt, Verdict: reviewParked, WaitingOn: parkTodoHandoff, Reason: reason,
-			Until: h.until, Parks: 1, Handoff: &h.taskHandoff}
+			Until: h.until, Parks: 1, Handoff: &h.taskHandoff,
+			WaitReading: v.captureParkReading(Parked{Reason: reason, Evidence: &ParkEvidence{Kind: parkTodoHandoff, Target: h.Target.TodoID}}, nil)}
 		v.State = reviewParked
 		v.Reviews = append(v.Reviews, r)
 		if len(v.Reviews) > 20 {
@@ -200,6 +272,20 @@ func (s *Service) recordTaskHandoff(ctx context.Context, h *preparedHandoff) err
 	}
 	s.logf("task %s: handoff %s confirmed for task %s", h.origin, h.ID, h.Target.TodoID)
 	return nil
+}
+
+// matchesEvidence reports whether the receipt names the same evidence the handoff asked the receiver to verify.
+// Every evidence the receipt names must match one the handoff recorded, and at least one is required. A head-only
+// handoff therefore keeps matching on the head exactly as before; an artifact-only handoff matches on the artifact
+// reference; a handoff that recorded both accepts either one.
+func (h *taskHandoff) matchesEvidence(receipt taskHandoffReceipt) bool {
+	if receipt.Head != "" && (h.Head == "" || h.Head != receipt.Head) {
+		return false
+	}
+	if receipt.ArtifactRef != "" && (h.ArtifactRef == "" || h.ArtifactRef != receipt.ArtifactRef) {
+		return false
+	}
+	return receipt.Head != "" || receipt.ArtifactRef != ""
 }
 
 func (v *Supervision) handoffResult() *taskHandoff {
@@ -219,6 +305,7 @@ func (s *Service) reportTaskHandoff(ctx context.Context, machine, session string
 	}
 	receipt.TodoID, receipt.ID = strings.TrimSpace(receipt.TodoID), strings.TrimSpace(receipt.ID)
 	receipt.Head, receipt.Check = strings.ToLower(strings.TrimSpace(receipt.Head)), strings.TrimSpace(receipt.Check)
+	receipt.ArtifactRef = strings.TrimSpace(receipt.ArtifactRef)
 	if receipt.TodoID == "" || receipt.ID == "" {
 		return "", fmt.Errorf("a handoff receipt requires the originating to-do and handoff ID")
 	}
@@ -235,7 +322,7 @@ func (s *Service) reportTaskHandoff(ctx context.Context, machine, session string
 	matches := func(h *taskHandoff) bool {
 		return h != nil && owns && !receiving.Cancelled() && !receiving.AgentAborted(machine, session) &&
 			h.Target.TodoID == receiving.ID && h.Machine == machine && h.Session == session &&
-			h.ID == receipt.ID && h.Head == receipt.Head && h.Target.Check == receipt.Check
+			h.ID == receipt.ID && h.Target.Check == receipt.Check && h.matchesEvidence(receipt)
 	}
 	if h := origin.Supervision.handoffResult(); matches(h) {
 		if h.Result != "received" && h.Result != "failed" {
@@ -245,7 +332,7 @@ func (s *Service) reportTaskHandoff(ctx context.Context, machine, session string
 	}
 	p := origin.Supervision.parking()
 	if p == nil || !matches(p.Handoff) || !now.Before(p.Until) {
-		return "", fmt.Errorf("no matching confirmed handoff; check the originating to-do, handoff ID, head and check")
+		return "", fmt.Errorf("no matching confirmed handoff; check the originating to-do, handoff ID, evidence (head or artifact_ref) and check")
 	}
 	outcome := "received"
 	if kind == upReportBlocked {
@@ -351,6 +438,7 @@ func (s *Service) handoffResultsTold(ctx context.Context, signals []superviseSig
 
 func handoffResultDetail(h *taskHandoff) string {
 	return prompts.RenderTodoHandoffResult(prompts.TodoHandoffResult{
-		Todo: h.Target.TodoID, Title: h.Target.Title, Head: h.Head, Check: h.Target.Check, Result: h.Result, Detail: h.Detail,
+		Todo: h.Target.TodoID, Title: h.Target.Title, Head: h.Head, ArtifactRef: h.ArtifactRef,
+		Check: h.Target.Check, Result: h.Result, Detail: h.Detail,
 	})
 }

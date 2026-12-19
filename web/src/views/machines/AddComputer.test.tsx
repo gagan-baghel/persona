@@ -20,6 +20,7 @@ const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { sta
 
 let posts: { path: string; body: unknown }[] = [];
 let refuse = "";
+let sshFails = false;
 let machine: Record<string, unknown> | null = null;
 let reads = 0; // GET /machines
 let visibility: DocumentVisibilityState = "visible";
@@ -43,6 +44,10 @@ function hub(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
         install: { linux: `curl -fsSL https://example.com/install.sh | sh -s -- --node --pair '${PAIR}'` },
       }),
     );
+  }
+  if (path === "/machines/ssh/test" || path === "/machines/ssh") {
+    if (sshFails) return Promise.resolve(json({ code: "ssh_authentication", error: "电脑拒绝了 SSH 身份验证。" }, 502));
+    return Promise.resolve(json(path.endsWith("/test") ? { ok: true } : { machine: "build" }));
   }
   if (path === "/machines") return (reads++, Promise.resolve(json({ machines: machine ? [machine] : [] })));
   if (path === "/machines/home/confirm") {
@@ -70,8 +75,7 @@ const click = async (label: string) => {
   await act(async () => b.click());
   await flush();
 };
-const type = async (value: string) => {
-  const input = document.querySelector("input")!;
+const type = async (value: string, input = document.querySelector("input")!) => {
   const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
   await act(async () => {
     set.call(input, value);
@@ -93,6 +97,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   posts = [];
   refuse = "";
+  sshFails = false;
   machine = null;
   reads = 0;
   visibility = "visible";
@@ -107,6 +112,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  Object.assign(getState(), { features: [] });
   Reflect.deleteProperty(document, "visibilityState");
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -202,7 +208,7 @@ describe("AddComputer", () => {
     await flush();
     await type("我的 MacBook");
     await click("下一步");
-    expect(text()).toContain("hub 尚未开启安全连接");
+    expect(text()).toContain("Persona 服务器尚未开启安全连接");
     expect(button("下一步")).toBeTruthy(); // still on the form, to try again
   });
 
@@ -277,5 +283,69 @@ describe("AddComputer", () => {
     await flush();
     expect(button("下一步")).toBeTruthy(); // still the new dialog's form
     expect(text()).not.toContain("旧电脑");
+  });
+});
+
+describe("SSH setup in Add Computer", () => {
+  // Advanced is a fold (DisclosureHeader): the form mounts when it opens and leaves once it has closed
+  const sshHeader = () => document.querySelector<HTMLButtonElement>("[data-ssh-setup] > button[aria-expanded]");
+  const sshForm = () => document.querySelector<HTMLFormElement>("[data-ssh-setup] form");
+  const expand = async (open: boolean) => {
+    if ((sshHeader()!.getAttribute("aria-expanded") === "true") !== open) await act(async () => sshHeader()!.click());
+    await vi.waitFor(() => open ? expect(sshForm()).not.toBeNull() : expect(sshForm()).toBeNull());
+  };
+
+  it("offers no Advanced entry on an older hub", async () => {
+    await act(async () => root.render(<AddComputer open onClose={() => {}} />));
+    expect(sshHeader()).toBeNull();
+    expect(button("下一步")).toBeDefined();
+  });
+
+  it("loads the SSH form on expansion and keeps the standard draft when it is closed", async () => {
+    Object.assign(getState(), { features: ["machines_add", "machines_ssh"] });
+    await act(async () => root.render(<AddComputer open onClose={() => {}} />));
+    expect(sshHeader()?.textContent?.trim()).toBe("高级");
+    expect(sshForm()).toBeNull();
+    expect(button("下一步")).toBeDefined();
+    await type("Laptop");
+    await expand(true);
+    expect(text()).toContain("通过 SSH 连接");
+    expect(button("下一步")).toBeUndefined();
+    await expand(false);
+    expect(sshForm()).toBeNull();
+    expect(document.querySelector("input")?.value).toBe("Laptop");
+    expect(button("下一步")).toBeDefined();
+    expect(posts).toEqual([]);
+  });
+
+  it("keeps the alias on failure, tests without adding, and closes only after a successful add", async () => {
+    Object.assign(getState(), { features: ["machines_add", "machines_ssh"] });
+    const before = getState().machines;
+    const closed = vi.fn();
+    const added = vi.fn();
+    await act(async () => root.render(<AddComputer open onClose={closed} onSSHAdded={added} />));
+    await expand(true);
+    const fields = sshForm()!.querySelectorAll("input");
+    await type("build-dev", fields[0]);
+    sshFails = true;
+    await click("测试连接");
+    expect(document.querySelector("[role=alert]")?.textContent).toBe("电脑拒绝了 SSH 身份验证。");
+    expect(fields[0]?.value).toBe("build-dev");
+    expect(posts).toEqual([{ path: "/machines/ssh/test", body: { ssh_host: "build-dev" } }]);
+    expect(getState().machines).toBe(before);
+    expect(closed).not.toHaveBeenCalled();
+
+    sshFails = false;
+    await click("测试连接");
+    expect(text()).toContain("SSH 连接成功。");
+    expect(added).not.toHaveBeenCalled();
+    expect(getState().machines).toBe(before);
+    await type("Build computer", fields[1]);
+    await type("build", fields[2]);
+    await click("通过 SSH 添加");
+    expect(posts.at(-1)).toEqual({ path: "/machines/ssh", body: { ssh_host: "build-dev", name: "Build computer", id: "build" } });
+    expect(added).toHaveBeenCalledOnce();
+    expect(closed).toHaveBeenCalledOnce();
+    expect(getState().machines).toBe(before); // the authoritative machines push adds the card
   });
 });

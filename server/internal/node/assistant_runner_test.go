@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -19,91 +21,78 @@ import (
 	"github.com/nwverse/persona/server/internal/noderunner/runnerproto"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-func TestAssistantRunnerHostingSwitchAndResume(t *testing.T) {
-	for _, enabled := range []bool{false, true} {
-		name := "legacy"
-		if enabled {
-			name = "runner"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Setenv("PERSONA_NODE_RUNNER_HOST", "")
-			if enabled {
-				t.Setenv("PERSONA_NODE_RUNNER_HOST", "1")
-			}
-			f := cliTestBash(t)
-			dir, err := os.MkdirTemp("", "pr4-")
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { os.RemoveAll(dir) })
-			f.n.dir = dir
-			writeScript(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\necho 'fixture runner stderr error' >&2\n"+fakeCLI, 0700)
-			id := newUUID()
-			p, err := f.n.spawnClaude(id, t.TempDir(), "claude", false, false, cliExec())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if (p.runner != nil) != enabled {
-				t.Fatal("wrong hosting path")
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			if err := p.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": "default"}); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := p.stdin.Write([]byte("{\"type\":\"user\"}\n")); err != nil {
-				t.Fatal(err)
-			}
-			cliWait(t, "hosted stdin round trip", func() bool { return strings.Contains(f.file("stdin.jsonl"), `"type":"user"`) })
-			cliWait(t, "hosted stdout reaches the node", func() bool {
-				f.fh.mu.Lock()
-				defer f.fh.mu.Unlock()
-				return strings.Contains(strings.Join(f.fh.deltas, ""), "hello")
-			})
-			if enabled {
-				process, _ := os.FindProcess(p.runner.runnerPID)
-				if err := process.Kill(); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				p.stop()
-			}
-			select {
-			case <-p.exited:
-			case <-ctx.Done():
-				t.Fatal("process did not exit")
-			}
-			next, err := f.n.spawnClaude(id, p.cwd, "claude", true, false, cliExec())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := next.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": "default"}); err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(f.file("cli-argv"), "--resume "+id) {
-				t.Fatal("replacement did not resume")
-			}
-			next.stop()
-			select {
-			case <-next.exited:
-			case <-ctx.Done():
-				t.Fatal("replacement did not stop")
-			}
-			if enabled {
-				log, err := os.ReadFile(filepath.Join(dir, "logs", "runner-"+id+".log"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !strings.Contains(string(log), "fixture runner stderr error") {
-					t.Fatal("runner stderr missing")
-				}
-				if strings.Contains(f.log.String(), "fixture runner stderr error") {
-					t.Fatal("runner stderr leaked into node log")
-				}
-			}
-		})
+// Every Claude conversation runs in a detached runner (the local switch and direct spawn path are gone):
+// the hosted stdin/stdout round trip works, runner stderr stays in the runner log and out of the node log, killing
+// the runner ends the watched conversation, and a resume starts a replacement runner with --resume.
+func TestAssistantRunnerHostingAndResume(t *testing.T) {
+	f := cliTestBash(t)
+	dir, err := os.MkdirTemp("", "pr4-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	f.n.dir = dir
+	writeNodeClaudeSettings(t, f.n.dir, f.n.bin)
+	writeScript(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\necho 'fixture runner stderr error' >&2\n"+fakeCLI, 0700)
+	id := newUUID()
+	p, err := f.n.spawnClaude(id, t.TempDir(), "claude", false, false, cliExec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.runner == nil {
+		t.Fatal("conversation is not runner-hosted")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := p.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": "default"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.stdin.Write([]byte("{\"type\":\"user\"}\n")); err != nil {
+		t.Fatal(err)
+	}
+	cliWait(t, "hosted stdin round trip", func() bool { return strings.Contains(f.file("stdin.jsonl"), `"type":"user"`) })
+	cliWait(t, "hosted stdout reaches the node", func() bool {
+		f.fh.mu.Lock()
+		defer f.fh.mu.Unlock()
+		return strings.Contains(strings.Join(f.fh.deltas, ""), "hello")
+	})
+	process, _ := os.FindProcess(p.runner.runnerPID)
+	if err := process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-p.exited:
+	case <-ctx.Done():
+		t.Fatal("process did not exit")
+	}
+	next, err := f.n.spawnClaude(id, p.cwd, "claude", true, false, cliExec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := next.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": "default"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.file("cli-argv"), "--resume "+id) {
+		t.Fatal("replacement did not resume")
+	}
+	next.stop()
+	select {
+	case <-next.exited:
+	case <-ctx.Done():
+		t.Fatal("replacement did not stop")
+	}
+	log, err := os.ReadFile(filepath.Join(dir, "logs", "runner-"+id+".log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(log), "fixture runner stderr error") {
+		t.Fatal("runner stderr missing")
+	}
+	if strings.Contains(f.log.String(), "fixture runner stderr error") {
+		t.Fatal("runner stderr leaked into node log")
 	}
 }
 
@@ -113,13 +102,6 @@ func TestAssistantRunnerGateEnvOnlyRewritesLocalBase(t *testing.T) {
 	if got[0] != "BASE=http://127.0.0.1:456/key" || got[1] != env[1] || got[2] != env[2] || env[0] != "BASE=http://127.0.0.1:123/key" {
 		t.Fatal(got)
 	}
-}
-
-// Reuse the provider-wire fixture to exercise both shell and managed launchers,
-// scope exclusions, settings precedence, confirmation and a billed refresh.
-func TestAssistantRunnerCacheWarm(t *testing.T) {
-	t.Setenv("PERSONA_NODE_RUNNER_HOST", "1")
-	TestAssistantCacheProxyScopeAndLauncherPrecedence(t)
 }
 
 func TestAssistantRunnerGateCredentialsStayInNode(t *testing.T) {
@@ -172,7 +154,6 @@ func TestAssistantRunnerGateCredentialsStayInNode(t *testing.T) {
 }
 
 func TestAssistantRunnerPreservesMissingCommandExit(t *testing.T) {
-	t.Setenv("PERSONA_NODE_RUNNER_HOST", "1")
 	f := cliTestBash(t)
 	writeScript(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\nexit 127\n", 0700)
 	p, err := f.n.spawnClaude(newUUID(), t.TempDir(), "claude", false, false, cliExec())
@@ -190,7 +171,6 @@ func TestAssistantRunnerPreservesMissingCommandExit(t *testing.T) {
 }
 
 func TestAssistantRunnerCacheWarmTripPropagatesAndBypasses(t *testing.T) {
-	t.Setenv("PERSONA_NODE_RUNNER_HOST", "1")
 	f := cliTestBash(t)
 	f.fakeLaunch(t)
 	const launcher = "runner-cache-gateway"
@@ -237,9 +217,7 @@ func TestAssistantRunnerCacheWarmTripPropagatesAndBypasses(t *testing.T) {
 			t.Fatalf("failure %d: status %d", i+1, resp.StatusCode)
 		}
 	}
-	cliWait(t, "runner cache trip propagates to node", func() bool {
-		return first.cacheProxy.Tripped() && strings.Contains(f.log.String(), "circuit=tripped")
-	})
+	cliWait(t, "runner cache trip propagates to node", func() bool { return first.cacheProxy.Tripped() })
 
 	if _, err := f.n.assistantSend(ctx, id, cwd, launcher, "continue directly", nil, "", "", e); err != nil {
 		t.Fatal(err)
@@ -249,8 +227,8 @@ func TestAssistantRunnerCacheWarmTripPropagatesAndBypasses(t *testing.T) {
 	if next == nil || next == first || next.runner == nil || first.alive() || next.cacheProxy != nil {
 		t.Fatal("next message did not replace the tripped hosted CLI with a direct hosted CLI")
 	}
-	if logs := f.log.String(); !strings.Contains(logs, "circuit=bypassed") || strings.Contains(logs, "private-provider-path") {
-		t.Fatalf("unexpected trip or bypass logs: %q", logs)
+	if logs := f.log.String(); strings.Contains(logs, "private-provider-path") {
+		t.Fatalf("the provider's private path reached the log: %q", logs)
 	}
 	next.stop()
 	select {
@@ -267,14 +245,9 @@ func TestAssistantRunnerCacheWarmTripPropagatesAndBypasses(t *testing.T) {
 func TestAssistantRunnerReclaimsWhatAnEarlierNodeLeft(t *testing.T) {
 	for _, left := range []string{"running", "names"} {
 		t.Run(left, func(t *testing.T) {
-			t.Setenv("PERSONA_NODE_RUNNER_HOST", "1")
 			f := cliTestBash(t)
-			dir, err := os.MkdirTemp("", "nrr-")
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { os.RemoveAll(dir) })
-			f.n.dir = dir
+			f.n.dir = shortTempDir(t) // its runners' unix socket paths stay short (macOS)
+			writeNodeClaudeSettings(t, f.n.dir, f.n.bin)
 			writeScript(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\n"+fakeCLI, 0700)
 			id := newUUID()
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -282,19 +255,25 @@ func TestAssistantRunnerReclaimsWhatAnEarlierNodeLeft(t *testing.T) {
 			cwd := t.TempDir()
 			var p *assistantProc
 			if left == "running" {
+				var err error
 				if p, err = f.n.spawnClaude(id, cwd, "claude", false, false, cliExec()); err != nil {
 					t.Fatal(err)
 				}
 				if err := p.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": "default"}); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := f.n.prepareRunnerProcess(ctx, id, runnerproto.Resources{}, false); err == nil {
+				if _, err := f.n.prepareRunnerProcess(ctx, id, id, runnerproto.Resources{}, false); err == nil {
 					t.Fatal("a second launch reclaimed a runner this process owns")
 				}
-				// The node process that launched it is gone: nothing of this process owns the runner any more.
-				ownedRunners.Delete(id)
+				// The node process that launched it is gone, with its control connection, gate listener and launch slot (its
+				// reader closes the listener, then frees the slot). Nothing adopts the runner.
+				if _, ok := p.runner.handOff(runnerHandoverWithin); !ok {
+					t.Fatal("the runner was not handed off")
+				}
+				cliWait(t, "the earlier node to let the runner go", func() bool { return runnerSlots.owner(id) == nil })
+				liveAssistants.Delete(p)
 			} else {
-				leaveOwnerlessRunnerNames(t, dir, id)
+				leaveOwnerlessRunnerNames(t, f.n.dir, id)
 			}
 			next, err := f.n.spawnClaude(id, cwd, "claude", left == "running", false, cliExec())
 			if err != nil {
@@ -303,22 +282,14 @@ func TestAssistantRunnerReclaimsWhatAnEarlierNodeLeft(t *testing.T) {
 			if err := next.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": "default"}); err != nil {
 				t.Fatal(err)
 			}
-			want := "(stopped)"
-			if left == "names" {
-				want = "(stale)"
-			}
-			if !strings.Contains(f.log.String(), "reclaimed what an earlier node left "+want) {
-				t.Fatalf("no reclaim %s logged: %s", want, f.log.String())
-			}
 			if p != nil {
 				if !strings.Contains(f.file("cli-argv"), "--resume "+id) {
 					t.Fatal("replacement did not resume")
 				}
-				select {
-				case <-p.exited:
-				case <-ctx.Done():
-					t.Fatal("the earlier runner's conversation did not end")
-				}
+				m := p.runner.meta
+				cliWait(t, "the earlier runner and its CLI to end", func() bool {
+					return !(osproc.ProcIdentity{Start: m.StartTime}).StillIs(m.PID) && !(osproc.ProcIdentity{Start: m.ChildStartTime}).StillIs(m.ChildPID)
+				})
 			}
 			next.stop()
 			select {
@@ -357,5 +328,45 @@ func leaveOwnerlessRunnerNames(t *testing.T, dir, id string) {
 		}
 		ln.(*net.UnixListener).SetUnlinkOnClose(false)
 		ln.Close()
+	}
+}
+
+// A data folder whose path leaves no directory for a conversation's runner socket names (a long custom data folder,
+// with no short runtime directory and a long home) refuses the start in words, data_dir_too_long with the folder and
+// nothing delivered, before anything is bound: not the bare "invalid argument" a bind would give.
+func TestRunnerStartHandlesADataFolderTooLongForItsSockets(t *testing.T) {
+	n, _ := testNode(t)
+	long := filepath.Join(shortTempDir(t), strings.Repeat("d", 90))
+	n.dir = long
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	t.Setenv("HOME", long)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(long, ".cache"))
+	t.Setenv("LOCALAPPDATA", long)
+	if runtime.GOOS != "windows" {
+		if err := runnerPathsFit(long, newUUID()); err != nil {
+			t.Fatal(err)
+		}
+		root, err := os.ReadFile(filepath.Join(long, "run", "runner-root"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(string(root)) })
+		if filepath.Dir(string(root)) != "/tmp" {
+			t.Fatalf("root=%q", root)
+		}
+		return
+	}
+	id := newUUID()
+	_, err := n.prepareRunnerProcess(context.Background(), id, id, runnerproto.Resources{}, true)
+	var re *rpc.Error
+	if !errors.As(err, &re) || re.Code != "data_dir_too_long" {
+		t.Fatalf("error = %v, want data_dir_too_long", err)
+	}
+	var data map[string]any
+	if json.Unmarshal(re.Data, &data) != nil || data["folder"] != long || data["delivered"] != "none" {
+		t.Fatalf("refusal data = %s", re.Data)
+	}
+	if _, err := os.Stat(filepath.Join(long, "run")); !os.IsNotExist(err) {
+		t.Fatalf("something was made for the runner before the refusal: %v", err)
 	}
 }

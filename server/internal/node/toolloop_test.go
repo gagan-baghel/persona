@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 func TestToolLoopIncrementalAndListPush(t *testing.T) {
@@ -66,6 +67,7 @@ func TestToolLoopIncrementalAndListPush(t *testing.T) {
 }
 
 func TestToolLoopPollPush(t *testing.T) {
+	testkit.Slow(t, "waits on the 1 s agent poll tick")
 	n, f, home := herdrNode(t)
 	const cwd = "/tmp/tool-loop-poll"
 	at := time.Now().UTC().Add(-time.Minute)
@@ -130,7 +132,7 @@ func TestToolLoopHeadlessSession(t *testing.T) {
 	p := &assistantProc{id: sidA, cwd: cwd, agent: "claude", busy: true}
 	n.mu.Lock()
 	n.paths[sidA] = path
-	n.procs[sidA] = p
+	n.processes.Register(sidA, "", p)
 	n.mu.Unlock()
 	row := func() proto.Session {
 		t.Helper()
@@ -143,7 +145,7 @@ func TestToolLoopHeadlessSession(t *testing.T) {
 		return proto.Session{}
 	}
 	s := row()
-	if s.Agent != "" || s.Status != proto.StatusWorking || s.ToolLoop == nil || s.ToolLoop.Count != 4 {
+	if s.Agent != "claude" || s.Status != proto.StatusWorking || s.ToolLoop == nil || s.ToolLoop.Count != 4 {
 		t.Fatalf("working headless session: agent=%q status=%q loop=%+v", s.Agent, s.Status, s.ToolLoop)
 	}
 	p.mu.Lock()

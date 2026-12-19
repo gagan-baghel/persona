@@ -88,12 +88,12 @@ describe("what is said after Always", () => {
   it("the rule made, and where it is listed and removed", () => {
     expect(ruleResult(ruleSuggestion(plan)!, { ok: true, kind: "plan_start", creates: "tasks.trust", key: "k" })).toEqual({
       text: "Remembered: tasks like this now start without asking.",
-      where: "Listed and removed in Settings › Assistant profile › Remembered auto-start rules.",
+      where: "Listed and removed in Settings › Assistant preferences › Remembered auto-start rules.",
       page: "/settings?tab=persona",
     });
     expect(ruleResult(ruleSuggestion(standing)!, { ok: true, kind: "standing_authorization", creates: "standing_authorization", authorization: { directory: "/code/example" } })).toEqual({
       text: "Standing authorization added.",
-      where: "Listed and removed in Settings › Assistant profile › Standing authorizations.",
+      where: "Listed and removed in Settings › Assistant preferences › Standing authorizations.",
       page: "/settings?tab=persona",
     });
   });
@@ -101,7 +101,7 @@ describe("what is said after Always", () => {
   it("nothing stored for delegate: the setting to turn on, and no page of this app to open", () => {
     const r = ruleResult(ruleSuggestion(delegate)!, { ok: true, kind: "delegate", creates: "", setting: "agents.delegate" });
     expect(r.text).toBe("No rule was stored and nothing was turned on.");
-    expect(r.where).toBe("No app has a switch for this yet: it is turned on in the assistant's configuration file on the hub's computer (agents.delegate).");
+    expect(r.where).toBe("No app has a switch for this yet: it is turned on in the assistant's configuration file on the computer running the Persona server (agents.delegate).");
     expect(r.page).toBeUndefined();
   });
 

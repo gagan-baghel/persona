@@ -112,6 +112,11 @@ func storageProcessManager(t *testing.T, backend *storageFaultStore, program, ad
 			t.Fatal(err)
 		}
 	}
+	return h, startStorageTestProcess(t, h, program, adapter, facade)
+}
+
+func startStorageTestProcess(t *testing.T, h *Manager, program, adapter, facade string) *host.Proc {
+	t.Helper()
 	p := h.extensions.reg.SnapshotExact("fixture-storage")
 	hp := &hubExtension{id: p.Record.ID}
 	spec, err := h.extensions.specOf(t.Context(), p, hp)
@@ -128,7 +133,7 @@ func storageProcessManager(t *testing.T, backend *storageFaultStore, program, ad
 	h.extensions.byID[p.Record.ID] = hp
 	h.extensions.mu.Unlock()
 	t.Cleanup(process.Stop)
-	return h, process
+	return process
 }
 
 func storageProcessCall(t *testing.T, process *host.Proc, method string, params, out any) error {

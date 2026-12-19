@@ -53,8 +53,14 @@ func (r *rotating) open() error {
 func (r *rotating) Write(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.f == nil {
+		if err := r.open(); err != nil {
+			return 0, err
+		}
+	}
 	if r.size > 0 && r.size+int64(len(p)) > r.max {
-		r.f.Close()
+		_ = r.f.Close()
+		r.f, r.size = nil, 0
 		_ = os.Rename(r.path, r.path+".1")
 		if err := r.open(); err != nil {
 			return 0, err
@@ -68,7 +74,12 @@ func (r *rotating) Write(p []byte) (int, error) {
 func (r *rotating) Close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.f.Close()
+	if r.f == nil {
+		return nil
+	}
+	err := r.f.Close()
+	r.f = nil
+	return err
 }
 
 // logs prints the end of persona-link's log and, with -f, what is added to it after, across a rotation, until
@@ -113,6 +124,8 @@ func logs(e *env, args []string) error {
 	return tailFile(ctx, e.stdout, path, n, follow, time.Second/2)
 }
 
+const tailReadMax = 64 << 20
+
 // tailFile writes the last n lines of path and, when follow is set, what is appended until ctx ends; a file moved
 // aside and started over (rotating) is followed from its start.
 func tailFile(ctx context.Context, w io.Writer, path string, n int, follow bool, poll time.Duration) error {
@@ -121,7 +134,12 @@ func tailFile(ctx context.Context, w io.Writer, path string, n int, follow bool,
 		return err
 	}
 	defer func() { f.Close() }()
-	b, err := io.ReadAll(io.LimitReader(f, 64<<20))
+	at, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	start := max(int64(0), at.Size()-tailReadMax)
+	b, err := io.ReadAll(io.NewSectionReader(f, start, at.Size()-start))
 	if err != nil {
 		return err
 	}
@@ -131,11 +149,7 @@ func tailFile(ctx context.Context, w io.Writer, path string, n int, follow bool,
 	if !follow {
 		return nil
 	}
-	offset := int64(len(b))
-	at, err := f.Stat()
-	if err != nil {
-		return err
-	}
+	offset := start + int64(len(b))
 	t := time.NewTicker(poll)
 	defer t.Stop()
 	for {

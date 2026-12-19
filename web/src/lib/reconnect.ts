@@ -1,6 +1,7 @@
 // How the socket comes back after a drop without the page noticing (#1574): when to retry, how long the page keeps
 // showing "online" while it does, and where the hub's broadcast stream left off (so a reconnect can replay only what
 // was missed instead of refetching everything). Pure: store.ts drives it, the tests drive it directly.
+import { CLIENT_PLATFORM, CLIENT_PROTOCOL, MIN_HUB_PROTOCOL } from "./early-contract";
 import type { Conn } from "./store";
 
 /** How long a drop stays invisible: an ordinary one, and one the hub announced (hub_restarting / close 1001). */
@@ -42,6 +43,22 @@ export function retryDelay(attempt: number, restart: boolean, sinceDrop: number,
   return Math.min(15_000, 600 * 2 ** attempt) * (0.8 + rand * 0.4);
 }
 
+/** The first wait after a refusal, and the longest (before jitter). */
+export const REFUSED_FIRST_MS = 5_000;
+export const REFUSED_MAX_MS = 120_000;
+
+/**
+ * The wait before the next attempt after `refusals` (1 = the first) attempts in a row that the hub answered and
+ * refused while this browser's sign-in still worked: an older hub that does not read this page's sign-in on the socket,
+ * a proxy without WebSocket support, a source the hub is limiting (#28863). Retrying within seconds cannot help there
+ * and only adds to the hub's count of failures, so it doubles from REFUSED_FIRST_MS up to REFUSED_MAX_MS, ±20% so that
+ * several tabs spread out, and is never shorter than the hub's own Retry-After (`floor`, ms). `rand` in [0, 1).
+ */
+export function refusedDelay(refusals: number, rand: number, floor = 0): number {
+  const step = Math.min(REFUSED_MAX_MS, REFUSED_FIRST_MS * 2 ** Math.max(0, refusals - 1));
+  return Math.max(floor, step * (0.8 + rand * 0.4));
+}
+
 // ── the hub's broadcast stream ──────────────────────────
 
 /** Where this page is in the hub's numbered broadcasts: kept across reconnects, lost on a reload. */
@@ -52,12 +69,13 @@ export interface EventCursor {
 
 export const NO_CURSOR: EventCursor = { stream: "", seq: 0 };
 
-/** The WebSocket's query: the token, plus where to resume from once a hello gave a stream. */
-export function wsQuery(token: string, c: EventCursor, features: string[] = []): string {
-  let q = `token=${encodeURIComponent(token)}`;
-  if (c.stream) q += `&event_stream=${encodeURIComponent(c.stream)}&event_seq=${c.seq}`;
-  if (features.length) q += `&features=${features.map(encodeURIComponent).join(",")}`;
-  return q;
+/** The WebSocket's query: where to resume from once a hello gave a stream, plus capability features and protocol admission values (auth travels in Sec-WebSocket-Protocol). */
+export function wsQuery(c: EventCursor, features: string[] = []): string {
+  const parts: string[] = [];
+  if (c.stream) parts.push(`event_stream=${encodeURIComponent(c.stream)}`, `event_seq=${c.seq}`);
+  if (features.length) parts.push(`features=${features.map(encodeURIComponent).join(",")}`);
+  parts.push(`platform=${CLIENT_PLATFORM}`, `client_protocol=${CLIENT_PROTOCOL}`, `min_hub_protocol=${MIN_HUB_PROTOCOL}`);
+  return parts.join("&");
 }
 
 /**

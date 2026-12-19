@@ -52,6 +52,7 @@ func TestShellQuoteKeepsBackslashesOutOfQuotes(t *testing.T) {
 // shellQuote's word is the text itself in every shell a pane may run, fish included: before #2867, fish read the POSIX
 // quoting of a\';touch PWNED;# as a short word, then ran touch. A shell that is not installed is skipped.
 func TestShellQuoteReadsBackInRealShells(t *testing.T) {
+	skipPOSIXOnWindows(t, "sh, bash, zsh, dash and fish reading a script given on their command line")
 	for _, name := range []string{"sh", "bash", "zsh", "dash", "fish"} {
 		t.Run(name, func(t *testing.T) {
 			bin, err := exec.LookPath(name)

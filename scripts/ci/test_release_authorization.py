@@ -1,9 +1,13 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 import unittest
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/release.yml"
@@ -17,7 +21,7 @@ class ReleaseAuthorizationTests(unittest.TestCase):
 
     def run_authorization(self, actor, triggering_actor):
         return subprocess.run(
-            ["bash", "-euo", "pipefail", "-c", self.script],
+            [host_bash.bash(), "-euo", "pipefail", "-c", self.script],
             cwd=ROOT,
             env={**os.environ, "ACTOR": actor, "TRIGGERING_ACTOR": triggering_actor},
             capture_output=True,

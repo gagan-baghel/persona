@@ -57,6 +57,31 @@ func TestReadEntrypointsAcrossChunks(t *testing.T) {
 	}
 }
 
+// A first record can carry a long prompt or snapshot: the first entrypoint is found past the old 64 KiB head bound,
+// but still within the bound shared with the assistant launch detection.
+func TestReadFirstEntrypointReach(t *testing.T) {
+	text := strings.Repeat("x", 120<<10) + `"entrypoint":"sdk-cli"` + "\n"
+	if got := readFirstEntrypoint(strings.NewReader(text), 64<<10); got != "" {
+		t.Fatalf("within 64 KiB: got %q, want none", got)
+	}
+	if got := readFirstEntrypoint(strings.NewReader(text), 128<<10); got != "sdk-cli" {
+		t.Fatalf("within 128 KiB: got %q, want sdk-cli", got)
+	}
+	if got := readFirstEntrypoint(strings.NewReader(text), 96<<10); got != "" {
+		t.Fatalf("past a bounded reach: got %q, want none", got)
+	}
+}
+
+// The first search carries a key and its value over each 8 KiB read boundary.
+func TestReadFirstEntrypointAcrossChunks(t *testing.T) {
+	for at := oneShotTail - len(`"entrypoint":"`) - 2; at <= oneShotTail+len(`"entrypoint":"`)+2; at++ {
+		text := strings.Repeat("x", at) + `"entrypoint":"sdk-cli"` + "\n"
+		if got := readFirstEntrypoint(strings.NewReader(text), firstEntrypointReach); got != "sdk-cli" {
+			t.Fatalf("key at %d: got %q, want sdk-cli", at, got)
+		}
+	}
+}
+
 func listedIDs(n *Node) map[string]bool {
 	got := map[string]bool{}
 	for _, s := range n.scanOffline() {
@@ -90,6 +115,8 @@ func TestOfflineListLeavesOneShotRunsOut(t *testing.T) {
 		cliThenP  = "5d500000-0000-4000-8000-00000000000d" // the user's terminal session, then `claude -p -c`
 		legacy    = "5d500000-0000-4000-8000-00000000000e" // under the older state directory's name
 		farTail   = "5d500000-0000-4000-8000-000000000010" // its last entrypoint is past the reach
+		longFirst = "5d500000-0000-4000-8000-000000000011" // its first entrypoint is past 64 KiB
+		longCli   = "5d500000-0000-4000-8000-000000000012" // a terminal start past 64 KiB, then a program's continuation
 	)
 	n.kept, n.forked = map[string]bool{kept: true}, map[string]bool{fork: true}
 	n.state.Sessions[driven] = sessionState{Cwd: "/src/app"}
@@ -117,7 +144,7 @@ func TestOfflineListLeavesOneShotRunsOut(t *testing.T) {
 	writeClaudeRun(t, dir, cliThenP, 13*time.Minute, "cli", "sdk-cli")
 	far := writeClaudeRun(t, dir, farTail, 16*time.Minute, "sdk-cli")
 	f, _ = os.OpenFile(far, os.O_APPEND|os.O_WRONLY, 0o600)
-	writeRecords(f, oneShotReach)
+	writeRecords(f, oneShotLastReach)
 	f.Close()
 	_ = os.Chtimes(far, time.Now().Add(-16*time.Minute), time.Now().Add(-16*time.Minute))
 	writeClaudeRun(t, under(filepath.Join(home, compat.StateDir), "guest"), legacy, 14*time.Minute, "sdk-cli")
@@ -129,10 +156,29 @@ func TestOfflineListLeavesOneShotRunsOut(t *testing.T) {
 		`{"type":"assistant","uuid":"a0","timestamp":"2026-11-05T07:31:20Z","entrypoint":"sdk-cli","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}`+"\n"), 0o600)
 	_ = os.Chtimes(lp, time.Now().Add(-15*time.Minute), time.Now().Add(-15*time.Minute))
 
+	// Keyless records before the first message can put the first entrypoint past 64 KiB. A one-shot start is still
+	// left out; a terminal start followed by a program's continuation stays listed.
+	for _, c := range []struct {
+		id, first string
+		age       time.Duration
+	}{{longFirst, "sdk-cli", 17 * time.Minute}, {longCli, "cli", 18 * time.Minute}} {
+		p := writeClaudeRun(t, dir, c.id, c.age, c.first, "sdk-cli")
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prefix := []byte(`{"type":"summary","padding":"` + strings.Repeat("x", 120<<10) + `"}` + "\n")
+		if err := os.WriteFile(p, append(prefix, data...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().Add(-c.age)
+		_ = os.Chtimes(p, at, at)
+	}
+
 	got := listedIDs(n)
 	for id, want := range map[string]bool{oneShot: false, resumed: true, cli: true, sdkHost: true, kept: true, fork: true,
 		assistant: true, manager: true, health: true, guest: true, driven: true, hugeTail: false, cliThenP: true, legacy: true, longPrompt: false,
-		farTail: true} {
+		farTail: true, longFirst: false, longCli: true} {
 		if got[id] != want {
 			t.Errorf("%s listed=%v, want %v", id, got[id], want)
 		}
@@ -165,7 +211,7 @@ func TestOneShotRunsListedWhileStateLoads(t *testing.T) {
 
 // Persona's state directory where PERSONA_HOME puts it, and reached through a link: what is started under it is listed.
 func TestOneShotRunsUnderAMovedOrLinkedStateDirectoryAreListed(t *testing.T) {
-	n, home := testNode(t)
+	n, home := testNodeBeforePrepareHome(t)
 	n.metas, n.bgScans = map[string]quickMeta{}, map[string]*bgScan{}
 	custom := filepath.Join(home, "elsewhere", "persona-state")
 	t.Setenv("PERSONA_HOME", custom)

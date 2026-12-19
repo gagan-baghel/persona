@@ -67,3 +67,17 @@ func TestInboxOffersAbsentReadAsUnknown(t *testing.T) {
 		t.Errorf("unknown offers write %s, want nothing", out)
 	}
 }
+
+func TestInboxConversationOffersAbsentOnOlderManagers(t *testing.T) {
+	const old = `{"presets":[],"targets":[],"more":0}`
+	var offer InboxHandoffOffers
+	if err := json.Unmarshal([]byte(old), &offer); err != nil {
+		t.Fatal(err)
+	}
+	if offer.Conversations != nil || offer.MoreConversations != nil {
+		t.Fatalf("absent conversation offers read as %+v", offer)
+	}
+	if out, err := json.Marshal(offer); err != nil || string(out) != old {
+		t.Fatalf("older manager's offers round trip: %s, %v", out, err)
+	}
+}

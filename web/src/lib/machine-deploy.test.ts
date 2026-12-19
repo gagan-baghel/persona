@@ -16,8 +16,8 @@ describe("machine deployment", () => {
   it.each(["link", "service"])("requires advertised capability for %s nodes", (kind) => {
     const legacy = machineDeployment(machine({ kind }));
     expect(legacy).toMatchObject({ supported: false, canDeploy: false });
-    expect(legacy.reason).toContain("手动更新 node");
-    expect(legacy.reason).toContain("hub");
+    expect(legacy.reason).toContain("手动更新 Persona");
+    expect(legacy.reason).toContain("Persona 服务器");
     expect(machineDeployment(machine({ kind, can_deploy: true }))).toMatchObject({ supported: true, canDeploy: true });
   });
 
@@ -30,7 +30,7 @@ describe("machine deployment", () => {
 
   it("never offers to redeploy the hub's local node", () => {
     expect(machineDeployment(machine({ kind: "local" }))).toMatchObject({ supported: false, canDeploy: false });
-    expect(machineDeployment(machine({ kind: "local", can_deploy: true })).reason).toContain("本机更新 hub");
+    expect(machineDeployment(machine({ kind: "local", can_deploy: true })).reason).toContain("运行着 Persona 服务器");
   });
 
   it.each(["link", "service"])("waits for %s nodes to reconnect before starting", (kind) => {
@@ -43,7 +43,7 @@ describe("machine deployment", () => {
     ["transferring", "传输中", "传输到这台电脑"],
     ["draining", "待空闲重启", "等待当前任务完成后重启"],
     ["restarting", "重启中", "重启"],
-    ["confirming", "确认中", "确认其与 hub 版本一致"],
+    ["confirming", "确认中", "确认其与 Persona 服务器版本一致"],
   ] as const)("keeps %s visible through offline/version transitions and prevents duplicate deployments", (deploy_phase, label, text) => {
     const result = machineDeployment(machine({ kind: "link", can_deploy: false, online: false, node_mismatch: false, deploy_phase }));
     expect(result).toMatchObject({ visible: true, canDeploy: false, busy: true, label });
@@ -66,7 +66,7 @@ describe("machine deployment", () => {
   it("keeps old hubs busy until they report completion without claiming version confirmation", () => {
     const result = machineDeployment(machine({ deploying: true, node_mismatch: false }));
     expect(result).toMatchObject({ visible: true, canDeploy: false, busy: true, label: "部署中" });
-    expect(result.message).toContain("完成后将确认其与 hub 版本一致");
+    expect(result.message).toContain("完成后将确认其与 Persona 服务器版本一致");
   });
 
   it("preserves errors even without a mismatch or while capability is unavailable", () => {

@@ -115,6 +115,10 @@ interface IdleWindow {
   document?: IntentTarget;
 }
 
+export function dataSaverEnabled(w: IdleWindow = globalThis as IdleWindow): boolean {
+  return Boolean(w.navigator?.connection?.saveData);
+}
+
 const INTENT = ["pointerover", "focusin", "touchstart"];
 const LISTEN: AddEventListenerOptions = { capture: true, passive: true };
 // The address each link was last looked up at: moving over a link again does no work.
@@ -136,7 +140,7 @@ function onIntent(e: Event) {
  * with Data Saver on: those pages then load when opened. Returns the cancel.
  */
 export function preloadPages(w: IdleWindow = globalThis as IdleWindow): () => void {
-  if (w.navigator?.connection?.saveData) return () => {};
+  if (dataSaverEnabled(w)) return () => {};
   const doc = w.document;
   for (const type of INTENT) doc?.addEventListener(type, onIntent, LISTEN);
   const unlisten = () => INTENT.forEach((type) => doc?.removeEventListener(type, onIntent, LISTEN));

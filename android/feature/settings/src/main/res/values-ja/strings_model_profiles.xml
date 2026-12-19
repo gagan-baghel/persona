@@ -75,11 +75,13 @@
     <string name="settings_model_profiles_permission_plan">プランのみ</string>
     <string name="settings_model_profiles_permission_auto">自動</string>
     <string name="settings_model_profiles_permission_bypass">フルアクセス（確認なし）</string>
+    <string name="settings_model_profiles_effort_minimal">最小</string>
     <string name="settings_model_profiles_effort_low">低</string>
     <string name="settings_model_profiles_effort_medium">中</string>
     <string name="settings_model_profiles_effort_high">高</string>
     <string name="settings_model_profiles_effort_xhigh">非常に高い</string>
     <string name="settings_model_profiles_effort_max">最大</string>
+    <string name="settings_model_profiles_effort_ultra">超高</string>
     <string name="settings_model_profiles_err_name">プロファイル名は 1 行で %1$d 文字以内で入力してください。</string>
     <string name="settings_model_profiles_err_description">説明は %1$d 文字以内で入力してください。</string>
     <string name="settings_model_profiles_err_value">%1$s（%2$s）に無効な文字が含まれているか、長すぎます。</string>

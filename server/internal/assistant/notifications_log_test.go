@@ -1,57 +1,20 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-type notificationsReadFailStore struct {
-	memStore
-	mu       sync.Mutex
-	failRead bool
-	putCount int
-}
-
-func (s *notificationsReadFailStore) setFailRead(v bool) {
-	s.mu.Lock()
-	s.failRead = v
-	s.mu.Unlock()
-}
-
-func (s *notificationsReadFailStore) notifPutCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.putCount
-}
-
-func (s *notificationsReadFailStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	s.mu.Lock()
-	fail := s.failRead && key == notificationsKey
-	s.mu.Unlock()
-	if fail {
-		return false, errors.New("transient notifications read failure")
-	}
-	return s.memStore.Setting(ctx, key, out)
-}
-
-func (s *notificationsReadFailStore) PutSetting(ctx context.Context, key string, value any) error {
-	if key == notificationsKey {
-		s.mu.Lock()
-		s.putCount++
-		s.mu.Unlock()
-	}
-	return s.memStore.PutSetting(ctx, key, value)
-}
 
 func TestNotificationsLogRecordsNotifyUserAndAcks(t *testing.T) {
 	hub := newFakeHub()
@@ -128,8 +91,7 @@ func TestNotificationsLogRecordsNotifyUserAndAcks(t *testing.T) {
 
 	// Clear in-memory cache to prove state is loaded from the persistent store.
 	s.notifs.mu.Lock()
-	s.notifs.loaded = false
-	s.notifs.items = nil
+	s.notifyLog().UnloadLocked()
 	s.notifs.mu.Unlock()
 
 	rec2 := httptest.NewRecorder()
@@ -160,162 +122,14 @@ func TestNotificationsLogRecordsNotifyUserAndAcks(t *testing.T) {
 	}
 }
 
-func TestNotificationsLogMergesAndDeduplicatesScheduledRuns(t *testing.T) {
-	hub := newFakeHub()
-	s := newTestService(t, hub)
-	ctx := context.Background()
-	now := time.Now().UTC().Truncate(time.Second)
-
-	sc, err := s.lockedSchedule(ctx)
-	if err != nil {
-		t.Fatalf("lockedSchedule: %v", err)
-	}
-	sc.tasks = []Task{
-		{ID: "job-1", Title: "Morning digest", RunMachineID: "mac", RunSessionID: "sess-job-1"},
-		{ID: "job-2", Title: "Nightly check", RunMachineID: "mac", RunSessionID: "sess-job-2"},
-		{ID: "page-job", Title: "Dashboard refresh", PageID: "page-1", RunMachineID: "mac", RunSessionID: "sess-page"},
-	}
-	sc.runs = []ScheduleRun{
-		// Covered by a recorded notify_user in the same session window: must not duplicate.
-		{ID: "r1", Kind: "routine", RefID: "job-1", Title: "Morning digest", At: now.Add(-2 * time.Minute), Status: runOK, MachineID: "mac", SessionID: "sess-job-1"},
-		// Standalone historical run: must appear as routine_push and be ackable via run:r2.
-		{ID: "r2", Kind: "routine", RefID: "job-2", Title: "Nightly check", At: now.Add(-15 * time.Minute), Status: runFailed, Error: "upstream timeout", MachineID: "mac", SessionID: "sess-job-2"},
-		// Dashboard routine run: never pushes, must be excluded.
-		{ID: "r3", Kind: "routine", RefID: "page-job", Title: "Dashboard refresh", At: now.Add(-5 * time.Minute), Status: runOK, MachineID: "mac", SessionID: "sess-page"},
-		// Owner-skipped run: must be excluded.
-		{ID: "r4", Kind: "routine", RefID: "job-2", Title: "Nightly check", At: now.Add(-20 * time.Minute), Status: runSkipped, OwnerSkipped: true, MachineID: "mac", SessionID: "sess-job-2"},
-	}
-	sc.mu.Unlock()
-
-	s.recordNotification(ctx, notificationEntry{
-		id:        "ntf_morning",
-		kind:      assistantwire.NotificationKindNotifyUser,
-		source:    cardNotifyUser,
-		title:     "Morning digest ready",
-		body:      "3 items need review",
-		at:        now.Add(-1 * time.Minute),
-		machineID: "mac",
-		sessionID: "sess-job-1",
-	})
-
-	rec := httptest.NewRecorder()
-	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/assistant/notifications", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET notifications status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	var list assistantwire.NotificationsResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if len(list.Notifications) != 2 {
-		t.Fatalf("got %d notifications, want 2 (deduped r1, excluded r3/r4): %+v", len(list.Notifications), list.Notifications)
-	}
-	if string(list.Notifications[0].ID) != "ntf_morning" || string(list.Notifications[0].TaskID) != "job-1" || list.Notifications[0].TaskTitle != "Morning digest" {
-		t.Fatalf("first item should be newest notify_user enriched with task metadata: %+v", list.Notifications[0])
-	}
-	if string(list.Notifications[1].ID) != "run:r2" || list.Notifications[1].Kind != assistantwire.NotificationKindRoutinePush || list.Notifications[1].RunStatus != assistantwire.NotificationRunStatusFailed || list.Notifications[1].Body != "upstream timeout" {
-		t.Fatalf("second item should be fallback run:r2: %+v", list.Notifications[1])
-	}
-
-	// Acking a fallback run notification persists and reflects on subsequent reads.
-	ackRec := httptest.NewRecorder()
-	s.ServeHTTP(ackRec, httptest.NewRequest(http.MethodPost, "/api/v1/assistant/notifications/run:r2/ack", strings.NewReader(`{"state":"handled"}`)))
-	if ackRec.Code != http.StatusOK {
-		t.Fatalf("ack run:r2 status = %d body=%s", ackRec.Code, ackRec.Body.String())
-	}
-	rec2 := httptest.NewRecorder()
-	s.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/v1/assistant/notifications", nil))
-	var list2 assistantwire.NotificationsResponse
-	if err := json.Unmarshal(rec2.Body.Bytes(), &list2); err != nil {
-		t.Fatalf("decode2: %v", err)
-	}
-	if string(list2.Notifications[1].ID) != "run:r2" || list2.Notifications[1].Ack.State != assistantwire.NotificationAckHandled || list2.Notifications[1].Ack.At.IsZero() {
-		t.Fatalf("expected run:r2 to stay acked: %+v", list2.Notifications[1])
-	}
-}
-
-func TestNotificationsLogFailedLoadDoesNotOverwritePersistedLog(t *testing.T) {
-	hub := newFakeHub()
-	st := &notificationsReadFailStore{}
-	s := withSettings(t, hub, New(Options{Hub: hub, Store: func() Store { return st }, Logf: testLogf(t)}))
-	ctx := context.Background()
-
-	priorAt := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
-	ackedAt := priorAt.Add(2 * time.Minute)
-	prior := persistedNotifications{
-		Items: []assistantwire.NotificationRecord{
-			{
-				ID:    "ntf_existing",
-				Kind:  assistantwire.NotificationKindNotifyUser,
-				Title: "Prior alert",
-				Body:  "Must not be dropped",
-				At:    priorAt,
-				Ack:   assistantwire.HandledNotificationAck(ackedAt),
-			},
-		},
-		AckedRuns: map[string]time.Time{"run-old": ackedAt},
-	}
-	if err := st.memStore.PutSetting(ctx, notificationsKey, prior); err != nil {
-		t.Fatalf("seed persisted notifications: %v", err)
-	}
-
-	// Simulate a transient store read failure while writes would still succeed.
-	st.setFailRead(true)
-	s.recordNotification(ctx, notificationEntry{
-		id:    "ntf_during_outage",
-		kind:  assistantwire.NotificationKindNotifyUser,
-		title: "Transient outage alert",
-		at:    time.Now().UTC(),
-	})
-
-	if got := st.notifPutCount(); got != 0 {
-		t.Fatalf("PutSetting called %d time(s) after failed load, want 0", got)
-	}
-	s.notifs.mu.Lock()
-	loaded := s.notifs.loaded
-	memLen := len(s.notifs.items)
-	saveErr := s.saveNotificationsLocked(ctx, time.Now().UTC())
-	s.notifs.mu.Unlock()
-	if loaded || memLen != 0 {
-		t.Fatalf("expected unloaded empty cache after failed load, got loaded=%v len=%d", loaded, memLen)
-	}
-	if !errors.Is(saveErr, errNotificationsUnavailable) {
-		t.Fatalf("saveNotificationsLocked while unloaded err = %v, want %v", saveErr, errNotificationsUnavailable)
-	}
-
-	// Once the read succeeds again, prior history and ack state remain intact and new records append.
-	st.setFailRead(false)
-	s.recordNotification(ctx, notificationEntry{
-		id:    "ntf_after_recovery",
-		kind:  assistantwire.NotificationKindNotifyUser,
-		title: "Recovered alert",
-		at:    time.Now().UTC(),
-	})
-
-	rec := httptest.NewRecorder()
-	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/assistant/notifications", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET notifications after recovery status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	var list assistantwire.NotificationsResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if len(list.Notifications) != 2 {
-		t.Fatalf("got %d notifications after recovery, want 2: %+v", len(list.Notifications), list.Notifications)
-	}
-	if list.Notifications[0].ID != "ntf_after_recovery" || list.Notifications[1].ID != "ntf_existing" || !list.Notifications[1].Ack.Handled() {
-		t.Fatalf("prior notification or ack state lost after recovery: %+v", list.Notifications)
-	}
-}
-
 func TestNotificationsLogDeduplicatesLongRoutineRuns(t *testing.T) {
 	ft := newFleetTest(t)
 	s := ft.s
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
 
-	ft.sessions("mac", proto.Session{
+	// Seed the node's reply before testing the single completion below.
+	ft.d.setSessions("mac", []proto.Session{{
 		MachineID: "mac",
 		SessionID: "sess-long",
 		Title:     "Deep audit",
@@ -323,21 +137,21 @@ func TestNotificationsLogDeduplicatesLongRoutineRuns(t *testing.T) {
 		Status:    proto.StatusDone,
 		LastText:  "Deep audit completed with 0 regressions",
 		UpdatedAt: now,
-	})
+	}})
 
-	longTask := Task{ID: "job-long", Title: "Deep audit", RunMachineID: "mac", RunSessionID: "sess-long"}
-	legacyTask := Task{ID: "job-legacy", Title: "Legacy check", RunMachineID: "mac", RunSessionID: "sess-legacy"}
+	longTask := schedule.Task{ID: "job-long", Title: "Deep audit", RunMachineID: "mac", RunSessionID: "sess-long"}
+	legacyTask := schedule.Task{ID: "job-legacy", Title: "Legacy check", RunMachineID: "mac", RunSessionID: "sess-legacy"}
 	s.fleetTakeSnapshot(Snapshot{Tasks: []assistantwire.TaskView{
 		{ID: longTask.ID, Label: longTask.Title, RunMachineID: longTask.RunMachineID, RunSessionID: longTask.RunSessionID},
 		{ID: legacyTask.ID, Label: legacyTask.Title, RunMachineID: legacyTask.RunMachineID, RunSessionID: legacyTask.RunSessionID},
 	}})
 
-	sc, err := s.lockedSchedule(ctx)
+	sc, err := s.schedule().LockedSchedule(ctx)
 	if err != nil {
 		t.Fatalf("lockedSchedule: %v", err)
 	}
-	sc.tasks = []Task{longTask, legacyTask}
-	sc.runs = []ScheduleRun{
+	sc.Tasks = []schedule.Task{longTask, legacyTask}
+	sc.Runs = []schedule.ScheduleRun{
 		// 20-minute routine run whose finish arrives via notifyFinishedNow well past the old 10m window.
 		{
 			ID:        "r-long",
@@ -345,7 +159,7 @@ func TestNotificationsLogDeduplicatesLongRoutineRuns(t *testing.T) {
 			RefID:     "job-long",
 			Title:     "Deep audit",
 			At:        now.Add(-20 * time.Minute),
-			Status:    runOK,
+			Status:    schedule.RunOK,
 			MachineID: "mac",
 			SessionID: "sess-long",
 		},
@@ -356,7 +170,7 @@ func TestNotificationsLogDeduplicatesLongRoutineRuns(t *testing.T) {
 			RefID:     "job-legacy",
 			Title:     "Legacy check",
 			At:        now.Add(-25 * time.Minute),
-			Status:    runOK,
+			Status:    schedule.RunOK,
 			MachineID: "mac",
 			SessionID: "sess-legacy",
 		},
@@ -367,18 +181,18 @@ func TestNotificationsLogDeduplicatesLongRoutineRuns(t *testing.T) {
 			RefID:     "job-legacy",
 			Title:     "Legacy check",
 			At:        now.Add(-5 * time.Minute),
-			Status:    runOK,
+			Status:    schedule.RunOK,
 			MachineID: "mac",
 			SessionID: "sess-legacy",
 		},
 	}
-	sc.mu.Unlock()
+	sc.Mu.Unlock()
 
 	// Seed a legacy persisted routine_done record (empty RunID) 18m after r-legacy-1 started.
 	s.notifs.mu.Lock()
-	if err := s.loadNotificationsLocked(ctx); err != nil {
+	if err := s.notifyLog().LoadLocked(ctx); err != nil {
 		s.notifs.mu.Unlock()
-		t.Fatalf("loadNotificationsLocked: %v", err)
+		t.Fatalf("LoadLocked: %v", err)
 	}
 	s.notifs.items = append(s.notifs.items, assistantwire.NotificationRecord{
 		ID:        "ntf_legacy_long",
@@ -393,17 +207,28 @@ func TestNotificationsLogDeduplicatesLongRoutineRuns(t *testing.T) {
 		TaskTitle: "Legacy check",
 		Ack:       assistantwire.UnhandledNotificationAck(),
 	})
-	if err := s.saveNotificationsLocked(ctx, now); err != nil {
+	if err := s.notifyLog().SaveLocked(ctx, now); err != nil {
 		s.notifs.mu.Unlock()
-		t.Fatalf("saveNotificationsLocked: %v", err)
+		t.Fatalf("SaveLocked: %v", err)
 	}
 	s.notifs.mu.Unlock()
 
 	// Simulate the 20-minute turn for r-long starting right after r-long.At and finishing now.
 	tb := s.turnsBook()
-	tb.working("mac/sess-long", now.Add(-20*time.Minute+5*time.Second))
-	gen := tb.ended("mac/sess-long", now.Add(-time.Minute), false)
+	tb.Working("mac/sess-long", now.Add(-20*time.Minute+5*time.Second))
+	gen := tb.Ended("mac/sess-long", now.Add(-time.Minute), false)
 	s.notifyFinishedNow("mac", "sess-long", gen, s.notifyTimings(), supervisionEnd{})
+	// The routine's record is written once the hub has answered its push (off the caller's way).
+	waitFor(t, "the routine's notification", func() bool {
+		s.notifs.mu.Lock()
+		defer s.notifs.mu.Unlock()
+		for _, it := range s.notifs.items {
+			if it.Source == "routine_done" && string(it.SessionID) == "sess-long" {
+				return true
+			}
+		}
+		return false
+	})
 
 	rec := httptest.NewRecorder()
 	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/assistant/notifications", nil))

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -84,8 +83,8 @@ func (n *Node) knownSession(id string) bool {
 }
 
 // startingSession reports whether a session without a transcript may not have written its first line yet, so a read
-// of its history answers an empty page rather than not_found: it runs (a live agent, an assistant process, an external
-// start under way, a thread a Codex app-server has loaded: a new one has no rollout before its first message), waits
+// of its history answers an empty page rather than not_found: it runs (a live agent, an outside Claude process, an
+// assistant process, an external start under way, a thread a Codex app-server has loaded), waits
 // for its first message (a Codex waiting row too: its record names its pane until a thread takes it, also before a
 // host refresh lists it again after a reconnect), has a start in progress or one that failed within the time a failed
 // start stays listed (startFailedFor), or was started less than the start bound (startWait) ago: by its record, or by
@@ -94,7 +93,7 @@ func (n *Node) knownSession(id string) bool {
 // message (#11388, #11450).
 func (n *Node) startingSession(id string) bool {
 	n.mu.Lock()
-	_, proc := n.procs[id]
+	proc := n.processes.Has(id)
 	n.mu.Unlock()
 	if proc || n.externalStarts.has(id) || n.codexLoaded(id) {
 		return true
@@ -106,8 +105,12 @@ func (n *Node) startingSession(id string) bool {
 		return true
 	}
 	st, ok := n.state.get(id)
-	return ok && (st.AwaitingFirstMessage || isCodexWaitID(id) && st.Pane != "" ||
-		!st.StartedAt.IsZero() && time.Since(st.StartedAt) < n.startWait())
+	if ok && (st.AwaitingFirstMessage || isCodexWaitID(id) && st.Pane != "" ||
+		!st.StartedAt.IsZero() && time.Since(st.StartedAt) < n.startWait()) {
+		return true
+	}
+	_, live := n.outsideClaude(id)
+	return live
 }
 
 // startsBegun is when the latest start of each session that startLog does not hold began: a synchronous start, and a
@@ -184,8 +187,7 @@ func (n *Node) recordsLoaded() bool {
 // stays a candidate: a hook may name a file outside the directories searched.
 func (n *Node) transcriptPath(id string) string { return n.transcriptPathIn(id, nil) }
 
-// transcriptPathIn is transcriptPath with a Codex rollout's stat taken from a list pass (codexListPass; nil: stat'ed
-// here): the list stats each rollout already, and this ran again for every row every second.
+// transcriptPathIn is transcriptPath with filesystem lookups shared by the list pass (nil: look up here).
 func (n *Node) transcriptPathIn(id string, pass *codexListPass) string {
 	p := n.findTranscriptPath(id, pass)
 	if !n.scopedTranscriptAllows(p) {
@@ -213,10 +215,13 @@ func (n *Node) findTranscriptPath(id string, pass *codexListPass) string {
 }
 
 func (n *Node) findOwnTranscriptPath(id string, pass *codexListPass) string {
-	if n.codexBlocked(id) {
+	if n.codexBlockedIn(id, pass) {
 		return ""
 	}
 	if src, ok := n.codexSource(id); ok && !n.ownedAssistantSource(id) {
+		if src.path != "" && !pass.rolloutReadReady(src.home) {
+			return ""
+		}
 		if p := n.codexAppHistoryPath(src, pass); p != "" {
 			return p
 		}
@@ -237,7 +242,7 @@ func (n *Node) findOwnTranscriptPath(id string, pass *codexListPass) string {
 		return n.codexAppHistoryPath(src, pass) // the App's chat with no rollout: its history as written (codex_apphistory.go)
 	}
 	if strings.HasPrefix(id, "c0de-") {
-		return n.oldCodexTranscript(id)
+		return n.oldCodexTranscriptIn(id, pass)
 	}
 	// A migrated compatible-CLI conversation may retain its old rollout. Its paginated history is authoritative,
 	// even when a reader cached the rollout before migration.
@@ -245,7 +250,7 @@ func (n *Node) findOwnTranscriptPath(id string, pass *codexListPass) string {
 	p := n.paths[id]
 	at, fresh := n.pathsAt[id]
 	n.mu.Unlock()
-	known := p != "" && fileExists(p)
+	known := p != "" && transcriptFileExistsIn(p, pass)
 	freshHit := known && fresh && time.Since(at) < pathRecheck
 	// Answer a fresh cache hit before the TRAE probe when the path is already known to be another agent's transcript:
 	// a Claude <id>.jsonl, or a list-pass row sessionListIn knows is not TRAE (Antigravity and others cache differently
@@ -256,7 +261,7 @@ func (n *Node) findOwnTranscriptPath(id string, pass *codexListPass) string {
 		return p
 	}
 	if _, ok := n.traexThreadIn(id, pass); ok {
-		if p := n.traexPath(id); p != "" {
+		if p := n.traexPathIn(id, pass); p != "" {
 			n.setPath(id, p)
 			return p
 		}
@@ -281,28 +286,36 @@ func (n *Node) findOwnTranscriptPath(id string, pass *codexListPass) string {
 	if kind != "" {
 		found := ""
 		if kind == traexAgent {
-			found = n.traexPath(id)
+			found = n.traexPathIn(id, pass)
 		}
 		if found == "" {
 			found = n.codexPathIn(id, pass)
 		}
 		if found == "" && kind != traexAgent {
-			found = n.traexPath(id)
+			found = n.traexPathIn(id, pass)
 		}
 		if found != "" {
 			n.setPath(id, found)
 		}
 		return found
 	}
-	matches := n.globProjects("*", id+".jsonl")
+	var matches []string
+	if pass != nil {
+		// One pass-wide id index replaces a per-row fan-out that Lstat every
+		// projects root for every row (#27051). Copy: newestFirstIn sorts in
+		// place and the known-path append must not mutate the shared index.
+		matches = append([]string(nil), n.claudeTranscriptIndexIn(pass)[id]...)
+	} else {
+		matches = n.globProjects("*", id+".jsonl")
+	}
 	if known && !slices.Contains(matches, p) {
 		matches = append(matches, p)
 	}
-	matches = newestFirst(matches)
+	matches = newestFirstIn(matches, pass)
 	if len(matches) == 0 {
 		if p := n.codexPathIn(id, pass); p != "" {
 			matches = []string{p}
-		} else if p := n.traexPath(id); p != "" {
+		} else if p := n.traexPathIn(id, pass); p != "" {
 			matches = []string{p}
 		} else {
 			return ""
@@ -354,12 +367,16 @@ func (n *Node) setPath(id, p string) {
 
 // newestFirst orders the copies of a transcript by modification time, newest first.
 func newestFirst(paths []string) []string {
+	return newestFirstIn(paths, nil)
+}
+
+func newestFirstIn(paths []string, pass *codexListPass) []string {
 	if len(paths) < 2 {
 		return paths
 	}
 	mod := map[string]time.Time{}
 	for _, p := range paths {
-		if st, err := os.Stat(p); err == nil {
+		if st, err := pass.stat(p); err == nil {
 			mod[p] = st.ModTime()
 		}
 	}
@@ -501,7 +518,7 @@ func (n *Node) evictFiles() {
 			if _, live := n.agents[id]; live {
 				continue
 			}
-			if p := n.procs[id]; p != nil && p.alive() {
+			if p := n.processes.Session(id); p != nil && p.alive() {
 				continue
 			}
 			if t := n.fileUse[id]; oldest == "" || t < at {

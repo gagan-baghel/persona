@@ -28,7 +28,7 @@ vi.mock("./SidebarRowHover", async (importOriginal) => {
   return { ...real, sidebarRowHover: (read: () => RowHoverDetail) => { hover.read = read; return real.sidebarRowHover(read); } };
 });
 
-const { SessionRow } = await import("./Sidebar");
+const { SessionRow } = await import("./shell/navigation/Sidebar");
 const { default: SidebarRowHoverCard } = await import("./SidebarRowHoverCard");
 const { doneOverviewSubagentsAsk, useOverviewSubagentsAsk } = await import("../lib/subagent-link");
 
@@ -39,7 +39,7 @@ const render = (s: Session, interactions: Interaction[] = []) => {
   return renderToStaticMarkup(<SessionRow {...props} s={s} />);
 };
 const mark = (html: string) => html.match(/class="status-mark[^"]*"[^>]*data-state="([^"]+)"/)?.[1];
-const badge = (html: string) => html.match(/text-attention tabular-nums[^"]*">(\d+)<\/span>/)?.[1];
+const badge = (html: string) => html.match(/text-status-needs-ink tabular-nums[^"]*"[^>]*><span aria-hidden(?:="true")?>(\d+)<\/span>/)?.[1];
 const noElement = { querySelector: () => null } as unknown as HTMLElement;
 // the hover card of the row drawn last: its plain-text preview and its status. The card names document.body as its
 // portal's place, which the server renderer has none of: a stand-in for the call, the mocked portal draws it in place.

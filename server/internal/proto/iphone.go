@@ -5,6 +5,12 @@ import (
 	"time"
 )
 
+// IPhoneStatusRequest is the optional payload of iphone.status.
+// When Fresh is true, the node wakes parked or backed-off paired sessions and refreshes live device_info.
+type IPhoneStatusRequest struct {
+	Fresh bool `json:"fresh,omitempty"`
+}
+
 // IPhone is what a computer has of the iPhones it reaches over RemotePairing through the device bridge, which the
 // assistant may operate (the built-in extension iphone, docs/extensions/iphone.md). In proto.Machine only while the
 // extension is on. Enabled is the manager's: the user turned it on for this computer; the rest is what the node found

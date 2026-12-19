@@ -35,13 +35,16 @@ func (d *DB) FinishStandingInteraction(ctx context.Context, setting, grant strin
 		if !active {
 			return errors.New("standing authorization was revoked")
 		}
-		var open bool
-		var updated time.Time
-		if err := tx.QueryRow(ctx, `SELECT done_at IS NULL,updated_at FROM todos WHERE id = $1 FOR UPDATE`, decision.TodoID).Scan(&open, &updated); err != nil {
-			return err
-		}
-		if !open || !updated.Equal(taskUpdatedAt) {
-			return errors.New("standing authorization task changed or closed")
+		// A dispatched agent with no to-do (its custody names it) has no task to check or decision to keep.
+		if decision.TodoID != "" {
+			var open bool
+			var updated time.Time
+			if err := tx.QueryRow(ctx, `SELECT done_at IS NULL,updated_at FROM todos WHERE id = $1 FOR UPDATE`, decision.TodoID).Scan(&open, &updated); err != nil {
+				return err
+			}
+			if !open || !updated.Equal(taskUpdatedAt) {
+				return errors.New("standing authorization task changed or closed")
+			}
 		}
 		payload, err := json.Marshal(ix)
 		if err != nil {
@@ -63,8 +66,11 @@ func (d *DB) FinishStandingInteraction(ctx context.Context, setting, grant strin
 		if tag.RowsAffected() != 1 {
 			return errors.New("interaction is no longer pending")
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO todo_decisions (id,todo_id,question,choice,reason,source,source_machine,source_session,source_message,created_at)
-   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, decision.ID, decision.TodoID, decision.Question, decision.Choice, decision.Reason, decision.Source, decision.SourceMachine, decision.SourceSession, decision.SourceMessage, decision.CreatedAt); err != nil {
+		if decision.TodoID == "" {
+			return nil
+		}
+		decision.SupersedesID = ""
+		if err := insertDecisionAudit(ctx, tx, decision); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `UPDATE todos SET updated_at=$2 WHERE id=$1`, decision.TodoID, decision.CreatedAt)

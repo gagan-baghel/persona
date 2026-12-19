@@ -1,0 +1,48 @@
+{
+  "string": [
+    {
+      "name": "deliverable_links_section_title",
+      "value": "交付物"
+    },
+    {
+      "name": "deliverable_kind_preview",
+      "value": "预览"
+    },
+    {
+      "name": "deliverable_kind_recording",
+      "value": "录制"
+    },
+    {
+      "name": "deliverable_kind_report",
+      "value": "报告"
+    },
+    {
+      "name": "deliverable_kind_dashboard",
+      "value": "看板"
+    },
+    {
+      "name": "deliverable_kind_diff",
+      "value": "变更对比"
+    },
+    {
+      "name": "deliverable_kind_link",
+      "value": "链接"
+    },
+    {
+      "name": "deliverable_link_open_a11y",
+      "value": "{kind}：{label}，打开目标链接"
+    },
+    {
+      "name": "deliverable_link_open_plain_a11y",
+      "value": "{label}，打开目标链接"
+    },
+    {
+      "name": "todo_conclusion_section_title",
+      "value": "任务结论"
+    },
+    {
+      "name": "todo_conclusion_recommended",
+      "value": "建议：{value}"
+    }
+  ]
+}

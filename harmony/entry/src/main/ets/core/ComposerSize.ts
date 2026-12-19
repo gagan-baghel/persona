@@ -4,9 +4,9 @@ export class ComposerSize {
   readonly plus: number;
   readonly microphone: number;
   readonly promptPoints: number;
-  constructor(shellBodyMetric: number, plus: number, microphone: number) {
+  constructor(shellBodyMetric: number, plus: number, microphone: number, targetOverride?: number) {
     this.promptPoints = shellBodyMetric;
-    this.target = 44 * shellBodyMetric / 17;
+    this.target = targetOverride !== undefined ? targetOverride : 44 * shellBodyMetric / 17;
     this.plus = plus;
     this.microphone = microphone;
   }
@@ -19,7 +19,25 @@ const steps: number[][] = [
   [19, 20, 26, 21], [21, 67 / 3, 28, 23], [23, 79 / 3, 34, 28]
 ];
 
-export function restingComposerSize(fontScale: number): ComposerSize {
+// Compact slab calibration: [fontScale, promptPoints, targetVp, plusAndMicVp].
+const compactSlabSteps: number[][] = [
+  [0.85, 14.5, 44, 18],
+  [1.0, 16, 44, 20],
+  [1.45, 16 * 1.35, 54, 26]
+];
+
+export function restingComposerSize(fontScale: number, compactSlab: boolean = false): ComposerSize {
+  if (compactSlab) {
+    const scale = Math.min(1.45, Math.max(0.85, Number.isFinite(fontScale) && fontScale > 0 ? fontScale : 1));
+    let upper = 1;
+    while (upper < compactSlabSteps.length - 1 && scale > compactSlabSteps[upper][0]) upper++;
+    const a = compactSlabSteps[upper - 1], b = compactSlabSteps[upper];
+    const fraction = (scale - a[0]) / (b[0] - a[0]);
+    const prompt = a[1] + fraction * (b[1] - a[1]);
+    const target = a[2] + fraction * (b[2] - a[2]);
+    const icon = a[3] + fraction * (b[3] - a[3]);
+    return new ComposerSize(prompt, icon, icon, target);
+  }
   const points = Math.min(23, Math.max(14, 17 * fontScale));
   let upper = 1;
   while (upper < steps.length - 1 && points > steps[upper][0]) upper++;

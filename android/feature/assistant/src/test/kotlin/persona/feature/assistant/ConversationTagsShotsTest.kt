@@ -85,7 +85,7 @@ class ConversationTagsShotsTest {
                 }
             }
         }
-        rule.onNodeWithText("All chats (3)").performClick()
+        rule.onNodeWithText("All chats").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("Release plan").assertExists()
         val standard = mutableMapOf<Pair<AppStyle, Boolean>, Bitmap>()

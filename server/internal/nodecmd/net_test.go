@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node"
+	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/osproc"
 )
@@ -935,7 +935,7 @@ func TestNetExposeAddRemoveListWithTempHome(t *testing.T) {
 	if !strings.Contains(stderr.String(), "saved") || !strings.Contains(stderr.String(), "when it starts") {
 		t.Fatalf("stderr = %q, want offline saved notice", stderr.String())
 	}
-	saved, err := node.LoadNetExpose(node.NetExposePath(dataDir))
+	saved, err := netdiag.LoadNetExpose(netdiag.NetExposePath(dataDir))
 	if err != nil || !slices.Equal(saved, []int{22, 8080}) {
 		t.Fatalf("LoadNetExpose = %v, %v; want [22 8080]", saved, err)
 	}
@@ -954,7 +954,7 @@ func TestNetExposeAddRemoveListWithTempHome(t *testing.T) {
 			t.Errorf("expected SockNetExpose, got %+v", req)
 		}
 		notified.Add(1)
-		ports, err := node.LoadNetExpose(node.NetExposePath(dataDir))
+		ports, err := netdiag.LoadNetExpose(netdiag.NetExposePath(dataDir))
 		if err != nil {
 			t.Errorf("fake node LoadNetExpose: %v", err)
 		}
@@ -1175,7 +1175,7 @@ func TestNetExposeUsesTempPersonaHome(t *testing.T) {
 	if stdout.String() != "22\n8080\n" {
 		t.Fatalf("stdout=%q, want 22\\n8080\\n", stdout.String())
 	}
-	ports, err := node.LoadNetExpose(node.NetExposePath(personaHome))
+	ports, err := netdiag.LoadNetExpose(netdiag.NetExposePath(personaHome))
 	if err != nil || !slices.Equal(ports, []int{22, 8080}) {
 		t.Fatalf("LoadNetExpose(%s) = %v, %v; want [22 8080]", personaHome, ports, err)
 	}
@@ -1227,5 +1227,74 @@ func TestNetForwardRemoteHalfCloseFirst(t *testing.T) {
 	}
 	if got := <-clientReceived; got != "late-client-bytes" {
 		t.Fatalf("fake node read %q, want late-client-bytes", got)
+	}
+}
+
+func TestNetSOCKSCancelUnblocksIdleHandshake(t *testing.T) {
+	cases := []struct {
+		name          string
+		completeGreet bool
+	}{
+		{name: "idle before greeting", completeGreet: false},
+		{name: "idle after greeting", completeGreet: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr lockedBuffer
+			env := testNetEnv("", "", strings.NewReader(""), &stdout, &stderr)
+			checked := make(chan struct{}, 1)
+			env.checkSameUser = func(context.Context, net.Conn) error {
+				select {
+				case checked <- struct{}{}:
+				default:
+				}
+				return nil
+			}
+			ready := make(chan string, 1)
+			env.onListen = func(a net.Addr) { ready <- a.String() }
+
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan int, 1)
+			go func() {
+				done <- runNet(ctx, env, []string{"socks", "--listen", "127.0.0.1:0"})
+			}()
+
+			c, err := net.Dial("tcp4", <-ready)
+			if err != nil {
+				cancel()
+				<-done
+				t.Fatal(err)
+			}
+			defer c.Close()
+			_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+
+			if tc.completeGreet {
+				socksHandshakeNoAuth(t, c)
+			} else {
+				select {
+				case <-checked:
+				case <-time.After(2 * time.Second):
+					_ = c.Close()
+					cancel()
+					<-done
+					t.Fatal("server never accepted client connection")
+				}
+			}
+
+			cancel()
+
+			timer := time.NewTimer(1 * time.Second)
+			defer timer.Stop()
+			select {
+			case code := <-done:
+				if code != 0 {
+					t.Fatalf("runNet exited %d, want 0", code)
+				}
+			case <-timer.C:
+				_ = c.Close()
+				<-done
+				t.Fatalf("runNetSOCKS hung during shutdown while client was %s", tc.name)
+			}
+		})
 	}
 }

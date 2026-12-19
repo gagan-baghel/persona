@@ -183,11 +183,11 @@ describe("ContextMeter with controlled props", () => {
 
     await mount({ session: unknownSession, usage: explicitUsage, renderPopover: () => null });
     expect(host.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("85");
-    expect(host.textContent).toContain(t("context.label", { percent: 85 }));
+    expect(host.textContent).toContain(t("context.meter_share", { tokens: "170K", percent: 85 }));
 
     await mount({ session: unknownSession, usage: explicitUsage, compact: true, renderPopover: () => null });
     expect(host.querySelector('[role="progressbar"]')).toBeNull();
-    expect(host.textContent).toContain(t("context.label", { percent: 85 }));
+    expect(host.textContent).toContain(t("context.meter_share", { tokens: "170K", percent: 85 }));
 
     // Explicit usage=null + tokens forces the token-only fallback even when session has window data
     await mount({ session: baseSession, usage: null, tokens: 4200, renderPopover: () => null });

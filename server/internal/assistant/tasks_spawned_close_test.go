@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -8,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -118,21 +119,6 @@ func TestSpawnedSessionsRetireOnOpenTodoAfterDone(t *testing.T) {
 	}
 	if len(gotTodo.Agents) != 1+totalDone+len(keepCases) {
 		t.Fatalf("spawned links lost: got %d, want %d", len(gotTodo.Agents), 1+totalDone+len(keepCases))
-	}
-}
-
-// Handoff guidance must tell leaders to reuse existing reviewer/executor sessions for follow-up rounds
-// and rework, spawning a new session only for genuinely separate work (#13578).
-func TestTaskHandoffPromptGuidesSessionReuse(t *testing.T) {
-	for _, h := range []prompts.TaskHandoff{
-		{MCP: true},
-		{Executable: `"/opt/persona-node"`},
-	} {
-		out := prompts.RenderTaskHandoff(h)
-		low := strings.ToLower(out)
-		if !strings.Contains(low, "reuse") || !strings.Contains(low, "rework") {
-			t.Fatalf("handoff prompt (%+v) lacks session reuse guidance:\n%s", h, out)
-		}
 	}
 }
 

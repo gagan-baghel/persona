@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -163,9 +165,7 @@ func TestToolLoopRescanWithdrawsOldCardAndAllowsNewTurn(t *testing.T) {
 
 func TestToolLoopContinueWriteFailureIsRetryable(t *testing.T) {
 	s, f, store, _, card := persistentLoopFixture(t)
-	store.mu.Lock()
-	store.failPut = errors.New("write unavailable")
-	store.mu.Unlock()
+	store.FailPuts(errors.New("write unavailable"))
 	answer := proto.Resolution{Answers: map[string]string{card.Questions[0].Question: card.Questions[0].Options[1].Label}}
 	if _, err := s.toolLoopAnswer(context.Background(), card.ID, answer); err == nil {
 		t.Fatal("write failure acknowledged")
@@ -173,9 +173,7 @@ func TestToolLoopContinueWriteFailureIsRetryable(t *testing.T) {
 	if cards := s.workCards(); len(cards) != 1 || cards[0].ID != card.ID {
 		t.Fatalf("card lost on failure: %+v", cards)
 	}
-	store.mu.Lock()
-	store.failPut = nil
-	store.mu.Unlock()
+	store.FailPuts(nil)
 	answerCard(t, s, card.ID, answer)
 	s = newServiceOn(t, f, store)
 	if err := s.loadToolLoops(context.Background()); err != nil {
@@ -188,9 +186,7 @@ func TestToolLoopContinueWriteFailureIsRetryable(t *testing.T) {
 
 func TestToolLoopInterruptWriteFailureDoesNotSend(t *testing.T) {
 	s, f, store, _, card := persistentLoopFixture(t)
-	store.mu.Lock()
-	store.failPut = errors.New("write unavailable")
-	store.mu.Unlock()
+	store.FailPuts(errors.New("write unavailable"))
 	answer := proto.Resolution{Answers: map[string]string{card.Questions[0].Question: card.Questions[0].Options[0].Label}}
 	if _, err := s.toolLoopAnswer(context.Background(), card.ID, answer); err == nil {
 		t.Fatal("write failure acknowledged")
@@ -221,40 +217,41 @@ func TestToolLoopDisabledStateDoesNotReturn(t *testing.T) {
 	}
 }
 
-type blockingLoopStore struct {
-	*workMemStore
+// loopSaveGate.hold, as a workMemStore's putSetting, holds the first tool loop write after block is set until release.
+type loopSaveGate struct {
 	block            atomic.Bool
 	entered, release chan struct{}
 }
 
-func (s *blockingLoopStore) PutSetting(ctx context.Context, key string, value any) error {
-	if key == toolLoopsSetting && s.block.CompareAndSwap(true, false) {
-		close(s.entered)
+func (g *loopSaveGate) hold(ctx context.Context, key string) error {
+	if key == toolLoopsSetting && g.block.CompareAndSwap(true, false) {
+		close(g.entered)
 		select {
-		case <-s.release:
+		case <-g.release:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
-	return s.workMemStore.PutSetting(ctx, key, value)
+	return nil
 }
 
 func TestToolLoopInputDuringDecisionSavePreventsInterrupt(t *testing.T) {
-	_, f, original, _, card := persistentLoopFixture(t)
-	store := &blockingLoopStore{workMemStore: original, entered: make(chan struct{}), release: make(chan struct{})}
+	_, f, store, _, card := persistentLoopFixture(t)
+	gate := &loopSaveGate{entered: make(chan struct{}), release: make(chan struct{})}
+	store.putSetting = gate.hold
 	s := newServiceOn(t, f, store)
 	s.work.switches = &TriageSwitches{Enabled: true, ToolLoop: true}
 	if err := s.loadToolLoops(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	store.block.Store(true)
+	gate.block.Store(true)
 	done := make(chan error, 1)
 	go func() {
 		_, err := s.toolLoopAnswer(context.Background(), card.ID, proto.Resolution{Answers: map[string]string{card.Questions[0].Question: card.Questions[0].Options[0].Label}})
 		done <- err
 	}()
 	select {
-	case <-store.entered:
+	case <-gate.entered:
 	case <-time.After(5 * time.Second):
 		t.Fatal("save did not start")
 	}
@@ -275,11 +272,11 @@ func TestToolLoopInputDuringDecisionSavePreventsInterrupt(t *testing.T) {
 		select {
 		case <-tick.C:
 		case <-deadline.C:
-			close(store.release)
+			close(gate.release)
 			t.Fatal("input did not invalidate the card")
 		}
 	}
-	close(store.release)
+	close(gate.release)
 	select {
 	case err := <-done:
 		if err != nil {
@@ -371,15 +368,11 @@ func TestToolLoopOtherSaveDoesNotCommitPendingAnswer(t *testing.T) {
 	if err := s.saveToolLoops(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	store.mu.Lock()
-	store.failPut = errors.New("write unavailable")
-	store.mu.Unlock()
+	store.FailPuts(errors.New("write unavailable"))
 	if err := s.saveToolLoops(context.Background(), [2]string{"box", "s2"}); err == nil {
 		t.Fatal("expected failed answer write")
 	}
-	store.mu.Lock()
-	store.failPut = nil
-	store.mu.Unlock()
+	store.FailPuts(nil)
 	s = newServiceOn(t, f, store)
 	if err := s.loadToolLoops(context.Background()); err != nil {
 		t.Fatal(err)
@@ -425,15 +418,11 @@ func TestToolLoopModelBudgetSurvivesRestart(t *testing.T) {
 
 func TestToolLoopInputWhileReadUnavailable(t *testing.T) {
 	_, f, store, _, card := persistentLoopFixture(t)
-	store.mu.Lock()
-	store.failKeys = map[string]error{toolLoopsSetting: errors.New("read unavailable")}
-	store.mu.Unlock()
+	store.FailKey(toolLoopsSetting, errors.New("read unavailable"))
 	s := newServiceOn(t, f, store)
 	s.work.switches = &TriageSwitches{Enabled: true, ToolLoop: true}
 	s.clearToolLoop([2]string{"box", "s1"}, loopUserInput)
-	store.mu.Lock()
-	delete(store.failKeys, toolLoopsSetting)
-	store.mu.Unlock()
+	store.FailKey(toolLoopsSetting, nil)
 	if err := s.loadToolLoops(context.Background()); err != nil {
 		t.Fatal(err)
 	}

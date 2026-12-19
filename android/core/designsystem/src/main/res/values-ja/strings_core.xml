@@ -399,6 +399,8 @@
     <string name="designsystem_core_channels_unsupported">このハブはまだチャネルに対応していません。先にハブを更新してください</string>
     <string name="designsystem_core_channel_not_found">このチャネルはもうこのハブにありません</string>
     <string name="designsystem_core_interaction_gone">このリクエストはすでに別の場所で処理されました</string>
+    <string name="designsystem_core_codex_answer_unconfirmed">Codex が回答の受信を確認できませんでした。会話またはターミナルを確認してください。</string>
+    <string name="designsystem_core_codex_answer_gone">エージェントが終了したか質問が閉じられたため、回答を届けられませんでした。</string>
     <string name="designsystem_core_interaction_expired">このリクエストは期限切れのため、回答は届きませんでした</string>
     <string name="designsystem_core_interaction_cancelled">コンピューター側でこのリクエストが取り消されたため、回答は届きませんでした</string>
     <string name="designsystem_core_interaction_dismissed">このリクエストはコンピューターに戻されたため、回答は届きませんでした</string>
@@ -446,6 +448,10 @@
     <string name="designsystem_core_todo_working">進行中</string>
     <string name="designsystem_core_todo_follow_up">フォローアップ待ち</string>
     <string name="designsystem_core_todo_not_started">未着手</string>
+    <string name="designsystem_core_hub_checking">確認中</string>
+    <string name="designsystem_core_hub_building">ビルド中…</string>
+    <string name="designsystem_core_hub_backing_up">バックアップ中…</string>
+    <string name="designsystem_core_hub_applying_backup">バックアップのプログラムを準備中…</string>
     <string name="designsystem_core_hub_downloading">ダウンロード中</string>
     <string name="designsystem_core_hub_waiting_idle">アシスタントとエージェントのアイドル待ち</string>
     <plurals name="designsystem_core_hub_waiting_busy">
@@ -453,10 +459,11 @@
     </plurals>
     <string name="designsystem_core_hub_restarting">再起動中です。しばらく切断されます</string>
     <string name="designsystem_core_hub_confirming">新しいバージョンを確認中</string>
-    <string name="designsystem_core_hub_app_too_old">アプリが古いため、このハブでは使えません。TestFlightで更新してください</string>
+    <string name="designsystem_core_hub_app_too_old">アプリが古いため、このハブでは使えません。Android アプリを更新してください</string>
     <string name="designsystem_core_hub_too_old">ハブが古いため、一部の機能が使えません</string>
     <string name="designsystem_core_hub_updating">ハブを更新中：%1$s</string>
     <string name="designsystem_core_hub_auto_on">ハブはアイドル時に自動更新されます</string>
+    <string name="designsystem_core_hub_auto_paused">ハブ %1$s の自動更新を一時停止しました：一部端末でアプリの更新が必要です</string>
     <string name="designsystem_core_hub_available">ハブの新しいバージョン%1$sがあります</string>
     <string name="designsystem_core_hub_new_image">ハブの新しいイメージ%1$sがあります</string>
     <string name="designsystem_core_not_measured">未計測</string>
@@ -566,11 +573,31 @@
     <plurals name="designsystem_core_workflow_agents_done">
         <item quantity="other">%2$d/%1$d 個の agent が完了</item>
     </plurals>
-    <string name="designsystem_core_always_scope_commands">この会話内のすべてのコマンド</string>
+    <string name="designsystem_core_always_scope_commands">常に許可すると、この会話のすべてのシェルコマンドが許可の対象になります。表示されているこのコマンドだけでなく、後でファイルを変更・削除するコマンドも含まれます。</string>
+    <string name="designsystem_work_denied">却下</string>
     <string name="designsystem_core_always_scope_read_directory">この会話中、このディレクトリ内のすべての読み取り</string>
     <string name="designsystem_core_always_scope_edit_directory">この会話中、このディレクトリ内のすべてのファイル編集</string>
     <string name="designsystem_core_always_scope_tool">この会話のすべての「%1$s」呼び出し</string>
     <string name="designsystem_core_always_scope_approved">許可した範囲はこの会話中、引き続き許可されます</string>
     <string name="designsystem_core_api_conversation_invalid">この会話は無効です。圧縮されたコンテキストは別のアカウントに紐付いています。新しい会話で続けてください。</string>
     <string name="designsystem_core_api_conversation_invalid_label">無効な会話</string>
+    <string name="designsystem_core_api_images_too_large">この会話の画像が多すぎるか大きすぎるため、処理できませんでした。</string>
+    <string name="designsystem_core_api_context_too_long">この会話はモデルのコンテキスト上限を超えています。</string>
+    <string name="designsystem_core_archive_source_not_recorded">記録なし</string>
+    <string name="designsystem_core_archive_source_user">手動でアーカイブ</string>
+    <string name="designsystem_core_archive_source_user_close">手動で終了してアーカイブ</string>
+    <string name="designsystem_core_archive_source_user_force">手動で強制アーカイブ</string>
+    <string name="designsystem_core_archive_source_space_close">スペースを閉じた際にアーカイブ</string>
+    <string name="designsystem_core_archive_source_assistant">アシスタントがアーカイブ</string>
+    <string name="designsystem_core_archive_source_idle_extension">拡張機能「%1$s」がアーカイブ</string>
+    <string name="designsystem_core_archive_source_idle">アイドル時にアーカイブ</string>
+    <string name="designsystem_core_archive_source_auto_closed">終了後の経過により自動アーカイブ</string>
+    <string name="designsystem_core_archive_source_task_retired">関連タスク完了後に自動アーカイブ</string>
+    <string name="designsystem_core_archive_source_auto_active">新しいアクティビティにより自動復元</string>
+    <string name="designsystem_core_archive_client_web">Web</string>
+    <string name="designsystem_core_archive_source_label">アーカイブ元</string>
+    <string name="designsystem_core_archive_reason_label">アーカイブ理由</string>
+    <string name="designsystem_core_archived_badge">アーカイブ済み</string>
+    <string name="designsystem_core_archive_restore">復元</string>
+    <string name="designsystem_core_archive_restored">復元しました</string>
 </resources>

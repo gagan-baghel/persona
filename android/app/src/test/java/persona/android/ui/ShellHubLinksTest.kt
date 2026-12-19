@@ -111,7 +111,7 @@ class ShellHubLinksTest {
     }
 
     @Test fun knowledgeKindOpensTheFilteredListAndColdKnowledgeUsesTheShellResolver() {
-        for (link in listOf("$hub/kb/people", "persona://open/kb/people")) {
+        for (link in listOf("$hub/kb/people", "persona://open/kb/people", "persona://kb/people")) {
             assertOpens(link, KnowledgeKindRoute(KnowledgeKind.People))
         }
         val router = Router(hubLink = { link -> resolveHubRoute(link, listOf(hub), null, emptyList(), assistant) })
@@ -170,6 +170,43 @@ class ShellHubLinksTest {
         assertFalse(open("https://other.example.com/s/m1/abc-1"))
         assertFalse(open("$hub/kb/spells/x"))
         assertFalse(open("https://hub.example.com:8443/s/m1/abc-1"))
+        assertFalse(open("$hub/health"))
+        assertFalse(open("$hub/tracks/work"))
+        assertFalse(open("$hub/agents/archived"))
+        assertFalse(open("$hub/requests/req-1"))
         assertTrue(opened.isEmpty() && tabs.isEmpty())
+    }
+
+    @Test fun newlyRoutedNativeScreensResolveTabsAndMultiHubMachineNamespaces() {
+        assertOpens("$hub/overview", OverviewRoute)
+        assertOpens("$hub/starred", StarredMessagesRoute)
+        assertOpens("$hub/workspace-board", WorkspaceBoardRoute)
+        assertOpens("$hub/routines", SidebarScheduleRoute)
+        assertOpens("$hub/personal-todos", PersonalTodosRoute)
+        assertOpens("$hub/personal-todos/items/pt-1?manager=work", PersonalTodoDetailRoute("work", "pt-1"))
+        assertOpens(
+            "$hub/subscriptions?state=s1&manager=work",
+            ExtensionUiRoute(SUBSCRIPTIONS_UI, "pages", "", state = "s1", manager = "work"),
+        )
+
+        val space = resolveHubRoute("$hub/space/m1/work", listOf(hub), "gcafe00a1", emptyList(), assistant)
+        assertEquals(AppTab.Agents, space?.tab)
+        assertEquals(SpaceRoute("m1~gcafe00a1/work", "work"), space?.key)
+
+        val panes = resolveHubRoute("$hub/terminal", listOf(hub), "gcafe00a1", emptyList(), assistant)
+        assertEquals(AppTab.Agents, panes?.tab)
+        assertEquals(TerminalPanesRoute, panes?.key)
+
+        val terminal = resolveHubRoute("$hub/terminal/m1/pane%3Ap-1", listOf(hub), "gcafe00a1", emptyList(), assistant)
+        assertEquals(AppTab.Agents, terminal?.tab)
+        assertEquals(TerminalRoute("m1~gcafe00a1", "pane:p-1"), terminal?.key)
+
+        val fileRoute = resolveHubRoute("$hub/file?machine=m1&path=report.pdf&cwd=%2Frepo", listOf(hub), "gcafe00a1", emptyList(), assistant)
+        assertEquals(AppTab.Persona, fileRoute?.tab)
+        assertEquals(HubFileRoute(machineId = "m1~gcafe00a1", path = "report.pdf", cwd = "/repo"), fileRoute?.key)
+
+        val targetFileRoute = resolveHubRoute("$hub/file?target=%2Fapi%2Fv1%2Fsessions%2Fs1%2Fimage%3Fname%3Da.png", listOf(hub), "gcafe00a1", emptyList(), assistant)
+        assertEquals(AppTab.Persona, targetFileRoute?.tab)
+        assertEquals(HubFileRoute(targetApiPath = "/api/v1/sessions/s1/image?name=a.png"), targetFileRoute?.key)
     }
 }

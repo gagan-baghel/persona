@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -50,13 +52,61 @@ func TestTruncateForTestClearsSessionWork(t *testing.T) {
 	}
 }
 
+func TestSessionWorkRateLimitMetadataJSON(t *testing.T) {
+	work := proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, Line: "Retry scheduled"}
+	legacy, err := json.Marshal(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored sessionWorkJSON
+	if err := json.Unmarshal(legacy, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(stored.WorkState, work) || stored.RateLimitRetries != 0 || stored.RateLimitLauncher != "" {
+		t.Fatalf("legacy work restored as %+v", stored)
+	}
+
+	stored.RateLimitRetries, stored.RateLimitLauncher = 2, "coding"
+	encoded, err := json.Marshal(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored sessionWorkJSON
+	if err := json.Unmarshal(encoded, &restored); err != nil || !reflect.DeepEqual(restored, stored) {
+		t.Fatalf("retry work restored as %+v: %v", restored, err)
+	}
+	var oldReader proto.WorkState
+	if err := json.Unmarshal(encoded, &oldReader); err != nil || !reflect.DeepEqual(oldReader, work) {
+		t.Fatalf("older reader restored work as %+v: %v", oldReader, err)
+	}
+}
+
+// SettledTurnAt is manager-only JSON inside the existing work jsonb: it round-trips
+// through marshal/unmarshal and is absent (zero) for rows written before it existed.
+func TestSessionWorkSettledTurnAtJSON(t *testing.T) {
+	turn := time.Date(2026, 12, 18, 3, 4, 5, 0, time.UTC)
+	encoded, err := json.Marshal(sessionWorkJSON{SettledTurnAt: turn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored sessionWorkJSON
+	if err := json.Unmarshal(encoded, &restored); err != nil || !restored.SettledTurnAt.Equal(turn) {
+		t.Fatalf("settled turn not restored: %+v err=%v", restored.SettledTurnAt, err)
+	}
+	var legacy sessionWorkJSON
+	if err := json.Unmarshal([]byte(`{"phase":"blocked"}`), &legacy); err != nil || !legacy.SettledTurnAt.IsZero() {
+		t.Fatalf("legacy row should have no settled turn: %+v err=%v", legacy.SettledTurnAt, err)
+	}
+}
+
 func TestSessionWorkRestoresOldModelRetry(t *testing.T) {
 	d, ctx := open(t), context.Background()
 	_, _ = d.pool.Exec(ctx, `TRUNCATE session_work, session_work_events`)
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	wake := now.Add(time.Minute)
 	w := SessionWork{MachineID: "box", SessionID: "retry", TurnAt: now.Add(-40 * 24 * time.Hour), WakeAt: &wake,
-		Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient}, UpdatedAt: now}
+		Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient}, UpdatedAt: now,
+		RateLimitRetries: 2, RateLimitLauncher: "coding"}
 	if err := d.PutSessionWork(ctx, w); err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +114,8 @@ func TestSessionWorkRestoresOldModelRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := d.SessionWorks(ctx, now.Add(-48*time.Hour))
-	if err != nil || len(got) != 1 || got[0].WakeAt == nil {
+	if err != nil || len(got) != 1 || got[0].WakeAt == nil ||
+		got[0].RateLimitRetries != 2 || got[0].RateLimitLauncher != "coding" {
 		t.Fatalf("old pending model retry lost: %+v, %v", got, err)
 	}
 }
@@ -75,7 +126,7 @@ func TestSessionWork(t *testing.T) {
 	turn := time.Now().Add(-time.Hour).UTC().Truncate(time.Millisecond)
 	wake := turn.Add(2 * time.Hour)
 	w := SessionWork{MachineID: "server", SessionID: "s", TurnAt: turn, WakeAt: &wake, Retries: 1, InteractionID: "work_1",
-		Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, Line: "等部署", WakeAt: &wake}, UpdatedAt: turn}
+		Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, Line: "等部署", WakeAt: wake}, UpdatedAt: turn}
 	if err := d.PutSessionWork(ctx, w); err != nil {
 		t.Fatal(err)
 	}
@@ -106,9 +157,8 @@ func TestSessionWork(t *testing.T) {
 	}
 }
 
-// Older active CI outbox entries survive a manager restart; ordinary old turns
-// and cancelled watches are not restored by the recent-work query.
-func TestSessionWorkRestoresOldCI(t *testing.T) {
+// Older active wakes survive a manager restart and pruning; cancelled watches are not restored by the recent-work query.
+func TestSessionWorkRestoresOldPendingWork(t *testing.T) {
 	d, ctx := open(t), context.Background()
 	_, _ = d.pool.Exec(ctx, `TRUNCATE session_work, session_work_events`)
 	now := time.Now().UTC().Truncate(time.Millisecond)
@@ -131,7 +181,11 @@ func TestSessionWorkRestoresOldCI(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := d.SessionWorks(ctx, now.Add(-48*time.Hour))
-	if err != nil || len(got) != 1 || got[0].SessionID != "active" || got[0].Work.CI == nil || got[0].Work.CI.Message != "CI finished" {
+	if err != nil || len(got) != 2 ||
+		!slices.ContainsFunc(got, func(w SessionWork) bool {
+			return w.SessionID == "active" && w.Work.CI != nil && w.Work.CI.Message == "CI finished"
+		}) ||
+		!slices.ContainsFunc(got, func(w SessionWork) bool { return w.SessionID == "ordinary" && w.WakeAt != nil }) {
 		t.Fatalf("restored %+v: %v", got, err)
 	}
 	ancient := old
@@ -145,7 +199,7 @@ func TestSessionWorkRestoresOldCI(t *testing.T) {
 	}
 	retired := cancelled
 	retired.SessionID, retired.UpdatedAt = "retired", now
-	retired.Work = proto.WorkState{RetiredAt: &now}
+	retired.Work = proto.WorkState{RetiredAt: now}
 	if err := d.PutSessionWork(ctx, retired); err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +207,40 @@ func TestSessionWorkRestoresOldCI(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err = d.SessionWorks(ctx, now.Add(-48*time.Hour))
-	if err != nil || len(got) != 3 {
-		t.Fatalf("active CI watches and retirement not retained: %+v, %v", got, err)
+	if err != nil || len(got) != 4 {
+		t.Fatalf("active wakes and retirement not retained: %+v, %v", got, err)
+	}
+}
+
+func TestPutSessionWorkIfWakeDueDoesNotRearmAcknowledgedWake(t *testing.T) {
+	d := open(t)
+	ctx := context.Background()
+	turn := time.Now().UTC().Truncate(time.Microsecond)
+	due := turn.Add(time.Minute)
+	initial := SessionWork{
+		MachineID: "m1", SessionID: "s-cas", TurnAt: turn, WakeAt: &due, UpdatedAt: turn,
+		Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, WakeAt: due},
+	}
+	if err := d.PutSessionWork(ctx, initial); err != nil {
+		t.Fatal(err)
+	}
+	acked := initial
+	acked.WakeAt, acked.Work.WakeAt = nil, time.Time{}
+	acked.UpdatedAt = turn.Add(time.Second)
+	ok, err := d.PutSessionWorkIfWakeDue(ctx, acked)
+	if err != nil || !ok {
+		t.Fatalf("winner ack = ok=%v err=%v, want ok=true", ok, err)
+	}
+	rearm := initial
+	later := turn.Add(time.Hour)
+	rearm.WakeAt, rearm.Work.WakeAt = &later, later
+	rearm.UpdatedAt = turn.Add(2 * time.Second)
+	ok, err = d.PutSessionWorkIfWakeDue(ctx, rearm)
+	if err != nil || ok {
+		t.Fatalf("loser rearm = ok=%v err=%v, want ok=false", ok, err)
+	}
+	rows, err := d.SessionWorks(ctx, turn.Add(-time.Minute))
+	if err != nil || len(rows) != 1 || rows[0].WakeAt != nil {
+		t.Fatalf("after loser attempt: rows=%+v err=%v", rows, err)
 	}
 }

@@ -64,19 +64,19 @@ class MachineLinkSwitchShotsTest {
     )
 
     private val english = Words("en",
-        "Connected over SSH. With Persona Link, this computer connects to the hub by itself, also from other networks.",
+        "Connected over SSH. With Persona Link, this computer connects to the Persona server by itself, also from other networks.",
         "Switch to Persona Link…", "Switch", "Cancel", "Starting…",
-        "Switched to Persona Link. This computer now connects to the hub by itself.",
+        "Switched to Persona Link. This computer now connects to the Persona server by itself.",
         "Its name, settings and history stay. If something fails, it goes back to SSH.", "Check status")
     private val chinese = Words("zh",
-        "当前通过 SSH 连接。改用 Persona Link 后，这台电脑会自己连上 hub，换了网络也能连。",
-        "切换到 Persona Link…", "切换", "取消", "正在开始…",
-        "已切换到 Persona Link。这台电脑现在会自己连上 hub。",
-        "名称、设置和历史记录都会保留。如果哪一步失败，会回到 SSH 连接。", "检查状态")
+        "当前通过 SSH 连接。改用 Persona Link 后，这台电脑会自己连上 Persona 服务器，换了网络也能连。",
+        "切换到 Persona Link…", "切换", "取消", "正在启动…",
+        "已切换到 Persona Link。这台电脑现在会自己连上 Persona 服务器。",
+        "名称、设置和历史记录均会保留。若切换失败，将自动回退至 SSH 连接。", "检查状态")
     private val japanese = Words("ja",
-        "SSHで接続しています。Persona Linkにすると、このコンピューターはほかのネットワークからでも自分でハブに接続します。",
+        "SSHで接続しています。Persona Linkにすると、このコンピューターはほかのネットワークからでも自分で Persona サーバーに接続します。",
         "Persona Linkに切り替え…", "切り替え", "キャンセル", "開始しています…",
-        "Persona Linkに切り替えました。このコンピューターは自分でハブに接続するようになりました。",
+        "Persona Linkに切り替えました。このコンピューターは自分で Persona サーバーに接続するようになりました。",
         "名前、設定、履歴はそのまま残ります。途中で失敗した場合はSSH接続に戻ります。", "状態を確認")
 
     private data class Scene(

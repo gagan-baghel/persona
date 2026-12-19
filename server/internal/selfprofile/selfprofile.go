@@ -72,6 +72,9 @@ func (w *watcher) step() {
 	case w.cpu != nil && (!asked || w.now().Sub(w.began) >= maxProfile):
 		w.end()
 	}
+	if !asked {
+		w.used = time.Time{}
+	}
 }
 
 func (w *watcher) begin(asked time.Time) {

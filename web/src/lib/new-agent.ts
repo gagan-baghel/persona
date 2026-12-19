@@ -7,7 +7,7 @@ import type { LocalAttachment } from "./attachments";
 import { uuid } from "./format";
 import { currentPlatform, modName, type Platform } from "./shortcuts";
 import { navigate } from "./router";
-import { getState, putLaunch } from "./store";
+import { getState, putLaunch, dropLaunch } from "./store";
 import type { DraftImage } from "./drafts";
 import type { OrchestratorConfig } from "./launcher-models";
 import type { ContextRef } from "./links";
@@ -109,13 +109,14 @@ export function launchDisplayEngine(launch: Pick<AgentLaunch, "launcher" | "runt
 
 /**
  * The advertised start model for a newly launched session before its first transcript turn reports `session.model`.
- * Returns undefined as soon as the session reports its own model or if the launched launcher changed.
+ * Returns undefined as soon as the server reports a requested or running model (including "" for launcher default),
+ * or if the launched launcher changed.
  */
 export function launchModelForSession(
   launches: Record<string, AgentLaunch> | undefined,
-  session: Pick<Session, "machine_id" | "session_id" | "launcher" | "model">,
+  session: Pick<Session, "machine_id" | "session_id" | "launcher" | "model" | "requested_model">,
 ): string | undefined {
-  if (!launches || session.model) return undefined;
+  if (!launches || session.model || session.requested_model !== undefined) return undefined;
   for (const launch of Object.values(launches)) {
     const launchMid = launch.session?.machine_id || launch.machineId;
     if (launchMid !== session.machine_id || launch.session?.session_id !== session.session_id) continue;
@@ -156,22 +157,34 @@ export async function deliverLaunch(id: string, clearDraft?: string) {
   }
 }
 
+/** Discard a definitively failed launch: the person chose to let this attempt go, so nothing is sent, retried or acknowledged. */
+export function discardLaunch(id: string) {
+  const launch = getState().launches[id];
+  if (!launch || launch.phase !== "failed") return;
+  dropLaunch(id);
+}
+
 // ── opening "New agent" from another page ──────────────
 
 /** What "New agent" opens with when another page opens it ("Knowledge"'s "Start agent"): the first message, and where if known. */
 export interface NewAgentPreset {
+  accountIntent?: import("./model-switch").ModelPickerIntent;
   /** Open the work-session picker from the main conversation. */
   workSession?: boolean;
   prompt?: string;
   machineId?: string;
   cwd?: string;
-  /** The exact desktop launcher and native project selected by the source page. */
+  /** Prefer the source's host and launcher when the chosen computer still offers them. */
+  host?: string;
   launcher?: string;
+  /** The exact native desktop project selected by the source page. */
   desktopProjectId?: string;
   /** Messages forwarded to a new Agent (#3899; several at once, #3838): their card over the first message, which carries
    *  them in front; and the pictures they had, attached. */
   forwards?: ContextRef[];
   images?: DraftImage[];
+  /** Starting from a read-only conversation keeps its active to-do on the new Agent. */
+  continuation?: { todo?: Session["todo"] };
   /** An exact workspace destination takes precedence over the legacy machine/folder preset. */
   workspace?: WorkspaceTarget;
   /** Hears the Agent started from this opening once its launch is ready, its first message sent (Inbox's "Hand to AI" ›

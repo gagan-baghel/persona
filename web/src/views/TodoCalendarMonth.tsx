@@ -1,15 +1,15 @@
 // The to-dos' calendar's month and year (#2029; #18857's look, after Apple's Calendar; docs/assistant/todos.md
 // "Calendar"). The month: the weeks it touches, a day's figure top right (today's in a red disc, the weekend's quieter,
 // other months' faded) with the Chinese calendar's day beside it in Simplified Chinese; Stacked, up to three to-dos a
-// day as one line each (two and "N more" past that), or Compact, a few dots. The year: its twelve months, a dot under
+// day as one line each (two and "N more to-dos" past that, which lists the day: #27121), or Compact, a few dots. The year: its twelve months, a dot under
 // each day with an open to-do; a month opens it.
-import { formatDate, t } from "../i18n";
+import { formatDate } from "../i18n";
 import { lunarDay } from "../lib/calendar-lunar";
 import { calendarDays, entriesOn, fitDay, openDays, sameDay, startOfDay, weekdayNames, yearMonths, type CalendarDrop, type CalendarEntry } from "../lib/todo-calendar";
 import { cx } from "../ui/atoms";
-import { EntryLine, dotColor, formatMonthDay, type DragStart, type TickEntry } from "./TodoCalendarParts";
+import { EntryLine, MorePill, dotColor, formatMonthDay, type DragStart, type TickEntry } from "./TodoCalendarParts";
 
-/** Lines a day of the month shows: its to-dos, or one fewer and "N more". */
+/** Lines a day of the month shows: its to-dos, or one fewer and "N more to-dos". */
 export const MONTH_LINES = 3;
 /** Dots a day of the Compact month shows at most. */
 const MONTH_DOTS = 4;
@@ -61,6 +61,7 @@ export function Month({
   onOpen,
   onTick,
   onPickDay,
+  onShowDay,
   drag,
   onDrag,
 }: {
@@ -76,6 +77,8 @@ export function Month({
   onOpen: (id: string) => void;
   onTick?: TickEntry;
   onPickDay: (day: number) => void;
+  /** Lists a day's to-dos under its "N more to-dos" (`anchor`). */
+  onShowDay: (show: { anchor: HTMLElement; title: string; ids: string[]; day: number }) => void;
   drag: MonthDrag | null;
   onDrag?: DragStart;
 }) {
@@ -141,8 +144,8 @@ export function Month({
                     <EntryLine key={e.id} e={e} onOpen={onOpen} onTick={onTick} time={!narrow} onDrag={onDrag} moving={drag?.entry.id === e.id} />
                   ))}
                   {fit.more > 0 && (
-                    <span data-testid="todo-calendar-more" className="truncate px-1 text-submeta text-ink-3">
-                      {narrow ? `+${fit.more}` : t("todos.calendar_more", { count: fit.more })}
+                    <span className="flex min-w-0 px-0.5 pt-px">
+                      <MorePill hidden={mine.slice(fit.shown.length)} narrow={narrow} onShow={(el) => onShowDay({ anchor: el, title: dayLabel, ids: mine.map((e) => e.id), day: d })} />
                     </span>
                   )}
                 </>

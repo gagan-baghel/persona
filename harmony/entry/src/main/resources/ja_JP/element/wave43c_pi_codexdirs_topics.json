@@ -1,0 +1,172 @@
+{
+  "string": [
+    {
+      "name": "pi_effort_default_mode_required",
+      "value": "Pi で思考レベルをライブ変更するには Default 権限モードが必要です。"
+    },
+    {
+      "name": "pi_mode_busy",
+      "value": "Pi は現在実行中です。完了後にもう一度お試しください。"
+    },
+    {
+      "name": "pi_session_not_running",
+      "value": "この Pi セッションは実行中ではありません。"
+    },
+    {
+      "name": "pi_mode_unsupported",
+      "value": "この Pi セッションはそのオプションに対応していません。"
+    },
+    {
+      "name": "pi_mode_invalid",
+      "value": "Pi のモデルまたは思考レベルの選択が無効です。"
+    },
+    {
+      "name": "codex_dirs_manage",
+      "value": "ブロック中の Codex フォルダー"
+    },
+    {
+      "name": "codex_dirs_title",
+      "value": "ブロック中の Codex フォルダー"
+    },
+    {
+      "name": "codex_dirs_summary",
+      "value": "指定した CODEX_HOME フォルダーをこのコンピューターの検出とセッション履歴から除外します。既定の ~/.codex は常に保護されます。"
+    },
+    {
+      "name": "codex_dirs_offline_cached",
+      "value": "このコンピューターはオフラインです。最後に取得した Codex フォルダーを表示しています。"
+    },
+    {
+      "name": "codex_dirs_discovered_heading",
+      "value": "このコンピューターの Codex フォルダー"
+    },
+    {
+      "name": "codex_dirs_empty",
+      "value": "このコンピューターにはカスタムの Codex フォルダーが見つかりませんでした。"
+    },
+    {
+      "name": "codex_dirs_default_badge",
+      "value": "既定"
+    },
+    {
+      "name": "codex_dirs_default_note",
+      "value": "既定の Codex ホーム (~/.codex) はブロックされません。"
+    },
+    {
+      "name": "codex_dirs_default_protected",
+      "value": "既定の ~/.codex フォルダーはブロックできません。"
+    },
+    {
+      "name": "codex_dirs_block",
+      "value": "ブロック"
+    },
+    {
+      "name": "codex_dirs_unblock",
+      "value": "ブロック解除"
+    },
+    {
+      "name": "codex_dirs_blocked_badge",
+      "value": "ブロック済み"
+    },
+    {
+      "name": "codex_dirs_blocked_by",
+      "value": "ルール {pattern} に一致"
+    },
+    {
+      "name": "codex_dirs_running",
+      "value": "{count} 件実行中"
+    },
+    {
+      "name": "codex_dirs_sessions",
+      "value": "{count} 件のセッション"
+    },
+    {
+      "name": "codex_dirs_add_heading",
+      "value": "ブロックパターンを追加"
+    },
+    {
+      "name": "codex_dirs_pattern_placeholder",
+      "value": "~/workspaces_*/**/codex-home"
+    },
+    {
+      "name": "codex_dirs_add_action",
+      "value": "追加"
+    },
+    {
+      "name": "codex_dirs_pattern_hint",
+      "value": "~/、/、または *workspaces* のようなワイルドカードで始まるパスを指定してください。再帰的な ** セグメントにも対応しています。"
+    },
+    {
+      "name": "codex_dirs_pattern_prefix",
+      "value": "パターンは ~/、/、または * で始める必要があります。"
+    },
+    {
+      "name": "codex_dirs_pattern_catch_all",
+      "value": "パターンが広すぎるため、すべてのフォルダーがブロックされてしまいます。"
+    },
+    {
+      "name": "codex_dirs_pattern_syntax",
+      "value": "パターンのグロブ構文が無効です。"
+    },
+    {
+      "name": "codex_dirs_pattern_duplicate",
+      "value": "そのブロックパターンはすでに登録されています。"
+    },
+    {
+      "name": "codex_dirs_pattern_too_long",
+      "value": "パターンが長すぎます。"
+    },
+    {
+      "name": "codex_dirs_invalid_pattern",
+      "value": "無効な Codex ディレクトリパターンです。"
+    },
+    {
+      "name": "codex_dirs_rules_heading",
+      "value": "設定済みのブロックルール"
+    },
+    {
+      "name": "codex_dirs_rule_matches",
+      "value": "{count} 個のフォルダーに一致"
+    },
+    {
+      "name": "codex_dirs_saved",
+      "value": "ブロック中の Codex フォルダーを更新しました。"
+    },
+    {
+      "name": "codex_dirs_rules_updated",
+      "value": "ブロックルールを更新しました。"
+    },
+    {
+      "name": "codex_dirs_read_only",
+      "value": "ブロック中の Codex フォルダーを編集するにはフルデバイス権限が必要です。"
+    },
+    {
+      "name": "codex_dirs_unavailable",
+      "value": "このコンピューターの Codex フォルダーを読み込めませんでした。"
+    },
+    {
+      "name": "start_defaults_scope_direction_project",
+      "value": "このディレクションとプロジェクトの既定: {value}"
+    },
+    {
+      "name": "start_defaults_scope_direction",
+      "value": "このディレクションの既定: {value}"
+    },
+    {
+      "name": "start_defaults_scope_project",
+      "value": "このプロジェクトの既定: {value}"
+    },
+    {
+      "name": "start_defaults_scope_global",
+      "value": "既定のポリシー: {value}"
+    },
+    {
+      "name": "start_defaults_context_summary",
+      "value": "起動時の既定: {value}"
+    },
+    {
+      "name": "topics_resolve_note_required",
+      "value": "解決する前に簡単な解決メモ（最大 240 文字）を入力してください。"
+    }
+  ]
+}

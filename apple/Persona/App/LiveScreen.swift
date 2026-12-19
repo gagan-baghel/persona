@@ -8,6 +8,10 @@ import SwiftUI
     func canShow(_ ref: MachineRef) -> Bool
     /// VNC for ref: the small window when this device keeps the Mac's sign-in, else the whole screen.
     func openVNC(_ ref: MachineRef, from: SessionKey?)
+    #if os(iOS)
+    /// A passive, view-scoped thumbnail of the current screen.
+    func preview(_ ref: MachineRef) -> AnyView
+    #endif
     /// The whole-screen page; `unlock`: and type the kept password on the lock screen.
     func open(_ ref: MachineRef, unlock: Bool)
     /// The whole-screen page is up (observed: a page that reads it draws again when it closes).

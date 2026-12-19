@@ -1,26 +1,34 @@
 import XCTest
 
-/// A photo you sent takes taps only on its own square in the chat (#18234). Its thumbnail is drawn filling the square
+/// A photo you sent takes taps only on its own box in the chat (#18234). Its thumbnail is drawn filling the box
 /// (`ChatThumbnail`, `scaledToFill`) and cut to it; a very tall or very wide picture's thumbnail is laid out far past the
-/// square, and a clip limits only what is drawn: the tall photo's button took taps over the messages and the photo below
+/// box, and a clip limits only what is drawn: the tall photo's button took taps over the messages and the photo below
 /// it, and the wide one's reached the screen's left edge (as the + panel's grid did, #3702). VoiceOver's frame for the
 /// button was the picture's whole size too.
+/// A photo alone in its message keeps its shape in a 240 pt box, between 1:2 and 2:1 (`MessagePictureLayout`, #23286),
+/// so the three are not on the screen at once: each is found by its box and brought on screen in turn.
 /// MOCK_SENT_SHAPES=1: the blog conversation ends with three photos sent one after another, each a message of its own: a
 /// tall (1000 × 4800), a wide (4800 × 1000) and a square (1932 × 1932) made-up picture, each with a color of its own at its
 /// middle (`SENT_SHAPE_COLORS` in the mock), which is what the viewer shows at the middle of the screen.
 ///   PORT=18831 MOCK_SENT_SHAPES=1 python3 scripts/mock/mock_hub.py &
 ///   TEST_RUNNER_PERSONA_MOCK_HUB=http://127.0.0.1:18831 xcodebuild test … -only-testing:PersonaUITests/SentPhotoHitAreaTests
-/// `TEST_RUNNER_PERSONA_SHOTS=<dir>` also writes the screenshots there.
+/// `TEST_RUNNER_PERSONA_SHOTS=<dir>` also writes the screenshots there; for dark ones, `xcrun simctl ui <udid> appearance
+/// dark` and `TEST_RUNNER_PERSONA_LOOK=dark`.
 final class SentPhotoHitAreaTests: XCTestCase {
     private var hub = ""
+    /// The simulator's look (`TEST_RUNNER_PERSONA_LOOK`, set with `simctl ui <udid> appearance` before the run): the app
+    /// follows it (`-ui.scheme system`), so it keeps its icon and the system's "You have changed the icon" alert never
+    /// comes up over the chat (a `-ui.scheme light|dark` launch switches the icon).
+    private let look = ProcessInfo.processInfo.environment["PERSONA_LOOK"] ?? "light"
     private let blog = "studio/a1f3c2d4-0000-4000-8000-000000000003"
-    /// A photo alone in its message is a square of this side (`SentPhotos`).
-    private static let side: CGFloat = 140
-    /// The photos in the order they were sent, with the color at each picture's middle.
-    private static let photos: [(name: String, rgb: [Int])] = [
-        ("tall", [13, 148, 136]), ("wide", [37, 99, 235]), ("square", [234, 88, 12]),
+    /// The photos in the order they were sent, with the color at each picture's middle and the box it is drawn in: its
+    /// shape held at 1:2, at 2:1, and the square, in 240 pt.
+    private static let photos: [(name: String, rgb: [Int], box: CGSize)] = [
+        ("tall", [13, 148, 136], CGSize(width: 120, height: 240)),
+        ("wide", [37, 99, 235], CGSize(width: 240, height: 120)),
+        ("square", [234, 88, 12], CGSize(width: 240, height: 240)),
     ]
-    /// Where on a square the map taps, as fractions of its side: the middle and near each corner.
+    /// Where on a box the map taps, as fractions of its sides: the middle and near each corner.
     private static let spots: [CGVector] = [
         CGVector(dx: 0.5, dy: 0.5), CGVector(dx: 0.12, dy: 0.12), CGVector(dx: 0.88, dy: 0.12),
         CGVector(dx: 0.12, dy: 0.88), CGVector(dx: 0.88, dy: 0.88),
@@ -35,99 +43,95 @@ final class SentPhotoHitAreaTests: XCTestCase {
         continueAfterFailure = true
     }
 
-    /// Each photo's button is as large as its square; a tap anywhere on a square opens that photo and no other; a tap
-    /// beside a square, where a tall or wide picture's thumbnail used to reach, opens none.
+    /// Each photo's button is as large as its box; a tap anywhere on a box opens that photo and no other; a tap beside a
+    /// box, where a tall or wide picture's thumbnail used to reach, opens none.
     @MainActor func testATapOpensThePhotoUnderTheFinger() throws {
-        let app = open(scheme: "light")
-        let (frames, tiles) = try photoTiles(app)
+        let app = open()
         var wrong: [String] = []
-        for (i, frame) in frames.enumerated()
-        where abs(frame.width - Self.side) > 1 || abs(frame.height - Self.side) > 1 {
-            wrong.append("the \(Self.photos[i].name) photo's button is \(frame.size) for its \(Self.side) pt square")
-        }
-        for (i, tile) in tiles.enumerated() {
+        for (i, photo) in Self.photos.enumerated() {
+            let tile = try photoTile(app, i)
             for spot in Self.spots {
                 let opened = tapAndSee(app, CGPoint(x: tile.minX + tile.width * spot.dx, y: tile.minY + tile.height * spot.dy))
-                if opened != Self.photos[i].name {
-                    wrong.append("a tap on the \(Self.photos[i].name) photo at (\(spot.dx), \(spot.dy)) opened \(opened ?? "nothing")")
+                if opened != photo.name {
+                    wrong.append("a tap on the \(photo.name) photo at (\(spot.dx), \(spot.dy)) opened \(opened ?? "nothing")")
                 }
             }
-        }
-        // Beside the squares, inside what the pictures' thumbnails used to cover: the message under the tall photo, the
-        // row's empty side left of the wide one, and the message right above the square one.
-        let beside: [(String, CGPoint)] = [
-            ("on the message under the tall photo", CGPoint(x: tiles[0].midX, y: tiles[0].maxY + 24)),
-            ("left of the wide photo", CGPoint(x: tiles[1].minX - 60, y: tiles[1].midY)),
-            ("on the message above the square photo", CGPoint(x: tiles[2].midX, y: tiles[2].minY - 24)),
-        ]
-        for (what, point) in beside {
+            // Beside the box, inside what the picture's thumbnail used to cover: the message under the tall photo, the
+            // row's empty side left of the wide one, and the message right above the square one.
+            let (what, point): (String, CGPoint) = switch i {
+            case 0: ("on the message under the tall photo", CGPoint(x: tile.midX, y: tile.maxY + 24))
+            case 1: ("left of the wide photo", CGPoint(x: tile.minX - 60, y: tile.midY))
+            default: ("on the message above the square photo", CGPoint(x: tile.midX, y: tile.minY - 24))
+            }
             if let opened = tapAndSee(app, point, wait: 3) { wrong.append("a tap \(what) opened the \(opened) photo") }
         }
         XCTAssertTrue(wrong.isEmpty, "taps that went elsewhere:\n" + wrong.joined(separator: "\n"))
     }
 
-    /// The chat with the three photos, then what a tap on the middle of the wide photo and one on the message under the
-    /// tall photo bring up (the wide photo; nothing), light and dark.
+    /// The chat with the tall photo, then what a tap on the message under it and one on the middle of the wide photo bring
+    /// up (nothing; the wide photo), in the simulator's look (run it light and dark).
     @MainActor func testShots() throws {
-        for scheme in ["light", "dark"] {
-            let app = open(scheme: scheme)
-            let (_, tiles) = try photoTiles(app)
-            shot(app, "sent-photos-\(scheme)")
-            let wide = tapAndSee(app, CGPoint(x: tiles[1].midX, y: tiles[1].midY), shot: "tap-wide-photo-\(scheme)")
-            XCTAssertEqual(wide, "wide", "a tap on the middle of the wide photo (\(scheme))")
-            let under = tapAndSee(app, CGPoint(x: tiles[0].midX, y: tiles[0].maxY + 24), wait: 3, shot: "tap-message-under-tall-photo-\(scheme)")
-            XCTAssertNil(under, "a tap on the message under the tall photo (\(scheme))")
-            app.terminate()
-        }
+        let app = open()
+        let tall = try photoTile(app, 0)
+        shot(app, "sent-photos-\(look)")
+        let under = tapAndSee(app, CGPoint(x: tall.midX, y: tall.maxY + 24), wait: 3, shot: "tap-message-under-tall-photo-\(look)")
+        XCTAssertNil(under, "a tap on the message under the tall photo (\(look))")
+        let wide = try photoTile(app, 1)
+        let opened = tapAndSee(app, CGPoint(x: wide.midX, y: wide.midY), shot: "tap-wide-photo-\(look)")
+        XCTAssertEqual(opened, "wide", "a tap on the middle of the wide photo (\(look))")
+        app.terminate()
     }
 
     // MARK: Helpers
 
-    @MainActor private func open(scheme: String) -> XCUIApplication {
+    @MainActor private func open() -> XCUIApplication {
         let app = XCUIApplication()
         let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
-        app.launchArguments = ["-pairURL", pair, "-tab", "dev", "-openSession", blog, "-ui.scheme", scheme]
+        // No chat or picture kept from an earlier run: a mock with other pictures in this conversation (another
+        // test's, a screenshot run's) left tiles where the map taps beside the photos.
+        app.launchArguments = ["-pairURL", pair, "-tab", "dev", "-openSession", blog, "-ui.scheme", "system",
+                               "-openChatsFresh", "YES", "-openImagesFresh", "YES"]
         app.launchPinned()
         return app
     }
 
-    /// The three photos' buttons as the element tree has them, and the squares drawn for them, in the order they were
-    /// sent (top to bottom). A thumbnail is centred on its square whatever it reaches, so the square is `side` around
-    /// the button's middle. Drags the chat down while the tall photo is not laid out yet or its square is under the top
-    /// bar, up while the square photo's is under the composer.
-    @MainActor private func photoTiles(_ app: XCUIApplication) throws -> (frames: [CGRect], tiles: [CGRect]) {
+    /// Photo `i`'s box as the element tree has it, on screen clear of the top bar and the composer: the sent photos'
+    /// button whose frame is that photo's box (one larger than its box, as a thumbnail laid out past it made it, is no
+    /// match). Drags the chat down while it is not laid out yet (the tall one, the oldest, is above where the chat opens;
+    /// the others are below it) or is under the top bar, up while it is under the composer.
+    @MainActor private func photoTile(_ app: XCUIApplication, _ i: Int) throws -> CGRect {
+        let box = Self.photos[i].box
         let buttons = app.buttons.matching(identifier: "sent-photo-0")
         XCTAssertTrue(waitUntil(30) { buttons.count >= 1 }, "no sent photo in the chat:\n\(app.debugDescription)")
         let window = app.windows.firstMatch.frame
         let top = window.minY + 140, bottom = window.maxY - 160 // clear of the top bar and the composer
-        var frames: [CGRect] = []
-        for _ in 0..<5 {
-            frames = Array(buttons.allElementsBoundByIndex.map(\.frame).sorted { $0.midY < $1.midY }.suffix(3))
+        let find = { buttons.allElementsBoundByIndex.map(\.frame).first { abs($0.width - box.width) <= 1 && abs($0.height - box.height) <= 1 } }
+        var frame: CGRect?
+        for _ in 0..<8 {
+            frame = find()
             let by: CGFloat
-            if frames.count < 3 {
-                by = 200 // the oldest ones are above, not laid out yet
+            if let f = frame {
+                if f.minY >= top, f.maxY <= bottom { break }
+                by = f.minY < top ? top - f.minY + 20 : bottom - f.maxY - 20
             } else {
-                let first = frames[0].midY - Self.side / 2, last = frames[2].midY + Self.side / 2
-                if first >= top, last <= bottom { break }
-                by = first < top ? min(top - first + 20, bottom - last) : max(bottom - last - 20, top - first)
+                by = i == 0 ? 200 : -200
             }
             let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5))
             from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: by)), withVelocity: .slow, thenHoldForDuration: 0.5)
-            _ = waitUntil(3) { buttons.count >= 3 }
+            _ = waitUntil(3) { find() != nil }
         }
-        guard frames.count == 3 else { throw Missing(found: frames.count, tree: app.debugDescription) }
-        // A tap while the list still glides lands somewhere else: wait until the photos stop moving.
-        var last = frames
+        guard var f = frame else {
+            throw Missing(photo: Self.photos[i].name, frames: buttons.allElementsBoundByIndex.map(\.frame), tree: app.debugDescription)
+        }
+        // A tap while the list still glides lands somewhere else: wait until the photo stops moving.
         _ = waitUntil(5) {
-            let now = Array(buttons.allElementsBoundByIndex.map(\.frame).sorted { $0.midY < $1.midY }.suffix(3))
-            defer { last = now }
-            return now == last
+            guard let now = find() else { return false }
+            defer { f = now }
+            return now == f
         }
-        frames = last
-        let tiles = frames.map { CGRect(x: $0.midX - Self.side / 2, y: $0.midY - Self.side / 2, width: Self.side, height: Self.side) }
-        XCTAssertTrue(tiles.allSatisfy { $0.minY >= top && $0.maxY <= bottom && $0.minX >= 0 && $0.maxX <= window.maxX },
-                      "the photos' squares are not all on screen: \(tiles)")
-        return (frames, tiles)
+        XCTAssertTrue(f.minY >= top && f.maxY <= bottom && f.minX >= 0 && f.maxX <= window.maxX,
+                      "the \(Self.photos[i].name) photo's box is not on screen: \(f)")
+        return f
     }
 
     /// Taps `point` (in the window) and returns the photo the viewer opened on, if one opened, and closes it. `shot`:
@@ -176,7 +180,8 @@ final class SentPhotoHitAreaTests: XCTestCase {
     }
 
     private struct Missing: Error {
-        var found: Int
+        var photo: String
+        var frames: [CGRect]
         var tree: String
     }
 

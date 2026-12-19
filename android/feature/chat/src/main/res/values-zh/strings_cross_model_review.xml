@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_session_review_this_work">独立审查这项工作</string>
+    <string name="chat_session_review_with">指定评审员…</string>
+    <string name="chat_session_review_picker_title">选择评审员</string>
+    <string name="chat_session_review_default_tag">默认</string>
+    <string name="chat_session_review_blocking">%1$d 条阻塞</string>
+    <string name="chat_session_review_busy">Agent 正忙、正在启动，或正在等待其他回答</string>
+    <string name="chat_session_review_running">已有一项审查正在进行</string>
+    <string name="chat_session_review_no_change">暂无可审查的改动</string>
+    <string name="chat_session_review_not_git">需要在 Git 仓库中使用</string>
+    <string name="chat_session_review_checking">正在检查是否可以审查…</string>
+    <string name="chat_session_review_starting">正在启动审查…</string>
+    <string name="chat_session_review_requested">已请求审查</string>
+    <string name="chat_session_review_failed">无法启动审查：%1$s</string>
+    <string name="chat_session_review_expand">展开完整报告</string>
+    <string name="chat_session_review_collapse">收起报告</string>
+    <string name="chat_session_review_kicker_default">独立评审</string>
+    <string name="chat_session_review_empty_report">未附带评审报告内容。</string>
+    <plurals name="chat_session_review_findings">
+        <item quantity="other">%1$d 条发现</item>
+    </plurals>
+
+    <string name="chat_auto_review_title">独立评审</string>
+    <string name="chat_auto_review_show">展开报告</string>
+    <string name="chat_auto_review_hide">收起报告</string>
+    <string name="chat_auto_review_running">进行中</string>
+    <string name="chat_auto_review_clean">无阻断问题</string>
+    <plurals name="chat_auto_review_blocking">
+        <item quantity="other">仍有 %1$d 条阻断问题</item>
+    </plurals>
+    <string name="chat_auto_review_blocking_generic">发现阻断风险</string>
+    <string name="chat_auto_review_rework_cap">已达返工上限</string>
+    <string name="chat_auto_review_timed_out">超时</string>
+    <string name="chat_auto_review_budget_exceeded">超出预算</string>
+    <string name="chat_auto_review_permission_blocked">因权限受阻</string>
+    <string name="chat_auto_review_unavailable">评审员不可用</string>
+    <string name="chat_auto_review_skipped">已跳过</string>
+    <string name="chat_auto_review_failed">未完成评审</string>
+    <string name="chat_auto_review_cancelled">已取消</string>
+    <string name="chat_auto_review_unknown">评审状态已更新</string>
+    <string name="chat_auto_review_rework_round">第 %1$d 轮返工</string>
+    <string name="chat_auto_review_usage">%1$d 轮 · %2$d 次工具调用</string>
+    <string name="chat_auto_review_dedup_joined">复用进行中的评审</string>
+
+    <string name="chat_second_opinion_trigger">独立二审</string>
+    <string name="chat_second_opinion_re_evaluate">重新评估</string>
+    <string name="chat_second_opinion_loading">正在请求独立二审…</string>
+    <string name="chat_second_opinion_advisory_only">仅供参考，不会自动批准</string>
+    <string name="chat_second_opinion_outcome_blocking">发现阻断风险</string>
+    <string name="chat_second_opinion_outcome_no_blocking">未发现阻断问题</string>
+    <string name="chat_second_opinion_severity_blocking">阻断</string>
+    <string name="chat_second_opinion_severity_concern">风险</string>
+    <string name="chat_second_opinion_severity_note">备注</string>
+    <string name="chat_second_opinion_stale_badge">内容已修改，当前二审结果已过时</string>
+    <string name="chat_second_opinion_uncovered_toggle">未覆盖范围与假设（%1$d）</string>
+    <string name="chat_second_opinion_evidence_label">依据：%1$s</string>
+    <string name="chat_second_opinion_change_decision_label">改变判断的条件：%1$s</string>
+    <string name="chat_second_opinion_cached_tag">缓存命中</string>
+    <string name="chat_second_opinion_quota_line">今日配额：%1$d/%2$d</string>
+    <string name="chat_second_opinion_files_read_heading">已读上下文文件（%1$d）</string>
+    <string name="chat_second_opinion_not_configured">请先在“设置 › 模型配置 › 方案与决策二审”中配置直连 API 评审模型。</string>
+    <string name="chat_second_opinion_quota_exceeded">该方向今日独立二审配额已用完（%1$d/%2$d）。</string>
+    <string name="chat_second_opinion_target_not_found">该方案或决策已关闭，无法再进行二审。</string>
+    <string name="chat_second_opinion_reviewer_unavailable">二审评审模型暂不可用，请稍后重试。</string>
+    <string name="chat_second_opinion_failed">独立二审失败：%1$s</string>
+    <string name="chat_second_opinion_unknown_error">请求独立二审时出现未知错误。</string>
+    <string name="chat_second_opinion_kind_plan">方案二审</string>
+    <string name="chat_second_opinion_kind_decision">决策二审</string>
+    <string name="chat_second_opinion_close">收起</string>
+</resources>

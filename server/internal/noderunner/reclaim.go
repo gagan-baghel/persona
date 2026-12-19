@@ -37,7 +37,7 @@ const (
 var ErrEndpointInUse = errors.New("runner endpoint still in use")
 
 // Reclaim stops the runner left for conv under dataDir, if any, and removes the names it leaves: socket, metadata,
-// spill directory, bootstrap rendezvous and gate socket. The caller must not own a runner for conv itself. Nothing is
+// spill directory, exit evidence, bootstrap rendezvous and gate socket. The caller must not own a runner for conv itself. Nothing is
 // removed while a listener still answers on it, so the name of a live owner is never unlinked: a runner is stopped
 // first (through runner_v1, then by its exact process identity), and a name is removed only once nobody accepts on it.
 func Reclaim(ctx context.Context, dataDir, conv string) (string, error) {
@@ -47,7 +47,8 @@ func Reclaim(ctx context.Context, dataDir, conv string) (string, error) {
 	}
 	root := filepath.Dir(socket)
 	events := filepath.Join(root, conv+".events")
-	names := []string{metaPath, events, socket + ".boot", filepath.Join(root, conv+".gate"), socket}
+	ended := filepath.Join(root, conv+".ended")
+	names := []string{metaPath, events, ended, socket + ".boot", filepath.Join(root, conv+".gate"), socket}
 	found := false
 	for _, name := range names {
 		if _, err := os.Lstat(name); err == nil {
@@ -66,7 +67,7 @@ func Reclaim(ctx context.Context, dataDir, conv string) (string, error) {
 		}
 		// A runner gone without its cleanup may leave its CLI running in a group of its own.
 		if child := (osproc.ProcIdentity{Start: m.ChildStartTime}); m.ChildPID > 1 && child.StillIs(m.ChildPID) {
-			_ = osproc.StopGroup(m.ChildPID, true)
+			_ = osproc.StopSession(m.ChildPID, true)
 		}
 	}
 	// Removal order keeps a new owner safe: a new runner binds the socket before it writes metadata or its spill
@@ -85,6 +86,9 @@ func Reclaim(ctx context.Context, dataDir, conv string) (string, error) {
 	if err := os.RemoveAll(events); err != nil {
 		return result, err
 	}
+	if err := os.Remove(ended); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return result, err
+	}
 	if err := removeUnanswered(ctx, socket); err != nil {
 		return result, err
 	}
@@ -100,23 +104,24 @@ func ReclaimAll(ctx context.Context, dataDir string) (map[string]string, error) 
 // ReclaimAllExcept is ReclaimAll leaving the conversations in keep alone: the runners a starting node is about to
 // adopt (adopt.go). Only the starting node, which owns no other runner yet, may call it.
 func ReclaimAllExcept(ctx context.Context, dataDir string, keep map[string]bool) (map[string]string, error) {
-	root := filepath.Join(dataDir, "run", "runners")
-	entries, err := os.ReadDir(root)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
 	convs := map[string]bool{}
-	for _, e := range entries {
-		name := e.Name()
-		for _, suffix := range []string{".sock.boot", ".sock", ".json", ".events", ".gate"} {
-			if conv, ok := strings.CutSuffix(name, suffix); ok {
-				if validID.MatchString(conv) && !keep[conv] {
-					convs[conv] = true
+	for _, root := range runnerRoots(dataDir) {
+		entries, err := os.ReadDir(root)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			name := e.Name()
+			for _, suffix := range []string{".sock.boot", ".sock", ".json", ".events", ".ended", ".gate"} {
+				if conv, ok := strings.CutSuffix(name, suffix); ok {
+					if validID.MatchString(conv) && !keep[conv] {
+						convs[conv] = true
+					}
+					break
 				}
-				break
 			}
 		}
 	}
@@ -152,25 +157,58 @@ func ReclaimAllExcept(ctx context.Context, dataDir string, keep map[string]bool)
 func stopRunner(ctx context.Context, m runnerproto.Metadata) {
 	identity := osproc.ProcIdentity{Start: m.StartTime}
 	dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	c, err := Dial(dctx, m, 0)
+	c, err := dialControl(dctx, m)
 	cancel()
 	if err == nil {
 		// "close" stops a runner that keeps a cache proxy (requestStop: stdin, SIGTERM, SIGKILL after 5 s); the
-		// signal ends the CLI of one without, after which the runner exits by itself.
+		// signal ends the CLI of one without, after which the runner exits by itself. Follow with a heartbeat and
+		// drain until it answers (or exits) so closing the socket never races ahead of the runner's request reader.
 		_ = c.Send(runnerproto.Request{Type: runnerproto.RequestCache, Data: []byte(`{"action":"close"}`)})
 		_ = c.Send(runnerproto.Request{Type: runnerproto.RequestSignal, Signal: "term"})
-		// Close at once: the runner reads both requests before it sees the end, and waits for no reader of its
-		// final output before it removes its names.
+		if c.Send(runnerproto.Request{Type: runnerproto.RequestHeartbeat}) == nil {
+			ackWait := min(reclaimStopWait, 2*time.Second)
+			_ = c.conn.SetReadDeadline(time.Now().Add(ackWait))
+			for {
+				ev, err := c.Next()
+				if err != nil || ev.Type == runnerproto.EventHeartbeat || ev.Type == runnerproto.EventExit {
+					break
+				}
+			}
+		}
 		_ = c.Close()
 	}
 	if waitGone(ctx, identity, m.PID, reclaimStopWait) {
+		waitUnanswered(ctx, m.Socket, time.Second)
 		return
 	}
 	if m.ChildPID > 1 && (osproc.ProcIdentity{Start: m.ChildStartTime}).StillIs(m.ChildPID) {
-		_ = osproc.StopGroup(m.ChildPID, true)
+		_ = osproc.StopSession(m.ChildPID, true)
 	}
 	_ = identity.KillIfStill(m.PID)
-	waitGone(ctx, identity, m.PID, time.Second)
+	if waitGone(ctx, identity, m.PID, time.Second) {
+		waitUnanswered(ctx, m.Socket, time.Second)
+	}
+}
+
+// waitUnanswered waits briefly after a runner exits for the kernel to finish releasing its listening Unix socket fd
+// (on Linux a multi-threaded process's thread leader can report zombie before sibling threads finish exit_files).
+func waitUnanswered(ctx context.Context, path string, within time.Duration) {
+	if !answered(ctx, path) {
+		return
+	}
+	timer := time.NewTimer(within)
+	defer timer.Stop()
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	for answered(ctx, path) {
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			return
+		}
+	}
 }
 
 // waitGone waits up to within for the exact process instance to end and says whether it has.

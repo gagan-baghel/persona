@@ -2,13 +2,13 @@
 <resources>
     <string name="voice_title">语音</string>
     <string name="voice_connecting">正在连接…</string>
-    <string name="voice_listening">在听</string>
+    <string name="voice_listening">聆听中</string>
     <string name="voice_speaking">正在说，直接开口就能打断</string>
     <string name="voice_muted">已静音</string>
     <string name="voice_ended">对话已结束</string>
-    <string name="voice_working">处理中</string>
+    <string name="voice_working">进行中</string>
     <string name="voice_restarted">连接断了（语音服务可能刚重启，或网络不稳），点下面的按钮重新开始</string>
-    <string name="voice_no_extension">hub 上没有语音扩展</string>
+    <string name="voice_no_extension">Persona 服务器上没有语音扩展</string>
     <string name="voice_microphone">麦克风打不开</string>
     <string name="voice_model_missing">配置的语音模型不在扩展目录中，请在模型配置里重新选择。</string>
     <string name="voice_model_unavailable">语音模型不可用</string>
@@ -23,11 +23,11 @@
     <string name="voice_unreachable">连不上语音服务：%1$s</string>
     <string name="voice_tool">%1$s…</string>
     <string name="voice_voices_failed">音色列表没拿到：%1$s</string>
-    <string name="voice_load_offline">连不上 hub，连上后点重试。</string>
-    <string name="voice_load_no_result">hub 没有给出结果。</string>
-    <string name="voice_load_no_result_reason">hub 没有给出结果：%1$s</string>
-    <string name="voice_hub_unreachable">连不上 hub</string>
-    <string name="voice_no_result">hub 没有给出结果</string>
+    <string name="voice_load_offline">连不上 Persona 服务器，连上后点重试。</string>
+    <string name="voice_load_no_result">Persona 服务器没有给出结果。</string>
+    <string name="voice_load_no_result_reason">Persona 服务器没有给出结果：%1$s</string>
+    <string name="voice_hub_unreachable">连不上 Persona 服务器</string>
+    <string name="voice_no_result">Persona 服务器没有给出结果</string>
     <string name="voice_device_not_allowed">这台设备不能用语音对话</string>
     <string name="voice_service_no_response">语音服务没有响应</string>
     <string name="voice_connect_failed">连接失败</string>
@@ -48,7 +48,7 @@
     <string name="voice_restart">重新开始</string>
     <string name="voice_unmute">取消静音</string>
     <string name="voice_mute">静音</string>
-    <string name="voice_interrupt">打断</string>
+    <string name="voice_interrupt">中断</string>
     <string name="voice_hang_up">挂断</string>
     <string name="voice_menu">模型和音色</string>
     <string name="voice_retry">重试</string>
@@ -56,4 +56,20 @@
     <string name="voice_menu_chat">语音对话</string>
     <string name="voice_demo_unavailable">体验模式没有语音对话</string>
     <string name="voice_speaker_interrupt_hint">轻点「打断」即可停止 Persona 讲话。</string>
+    <string name="voice_avatar_label">数字人</string>
+    <string name="voice_avatar_mode">数字人显示方式</string>
+    <string name="voice_avatar_mode_full">全屏</string>
+    <string name="voice_avatar_mode_side">边看边聊</string>
+    <string name="voice_avatar_mode_voice">只语音</string>
+    <string name="voice_avatar_show">显示数字人</string>
+    <string name="voice_avatar_a11y_live">数字人，实时画面</string>
+    <string name="voice_avatar_a11y_poster">数字人，静态画面</string>
+    <string name="voice_avatar_a11y_starting">数字人，准备中</string>
+    <string name="voice_avatar_a11y_off">数字人已关闭，仅语音</string>
+    <string name="voice_call">语音通话</string>
+    <string name="voice_call_target">呼叫%1$s</string>
+    <string name="voice_dialing_title">正在呼叫…</string>
+    <string name="voice_dialing_opening">正在打开对话…</string>
+    <string name="voice_dialing_slow">对话还在打开，请稍候…</string>
+    <string name="voice_dialing_cancel">取消</string>
 </resources>

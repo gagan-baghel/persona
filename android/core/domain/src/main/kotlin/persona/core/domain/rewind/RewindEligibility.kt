@@ -3,6 +3,8 @@ package persona.core.domain.rewind
 import persona.core.contracts.Item
 import persona.core.contracts.Session
 import persona.core.contracts.SessionCapabilities
+import persona.core.contracts.UndeliveredReason
+import persona.core.domain.sort.ownQueued
 
 /** Edit action label resolved by the shared rewind/edit eligibility contract (`spec/fixtures/rewind-edit/eligibility.json`). */
 enum class EditActionLabel(val wire: String) {
@@ -65,6 +67,7 @@ data class RewindEligibilityInput(
     val itemSourceKind: String = "",
     val itemBeforeCompact: Boolean = false,
     val itemRetiredSegment: Boolean = false,
+    val itemWithdrawn: Boolean = false,
 )
 
 /** Per-message edit and rewind eligibility (#18238). */
@@ -97,7 +100,20 @@ data class RewindEligibility(
     }
 }
 
-internal fun evaluateEligibility(input: RewindEligibilityInput): RewindEligibility {
+internal fun evaluateEligibility(input: RewindEligibilityInput): RewindEligibility = evaluateEligibility(
+    input,
+    transientRewindBlock(
+        assistant = input.assistant,
+        state = input.state,
+        starting = input.starting,
+        switching = input.switching,
+        pendingInteractions = input.pendingInteractions,
+        working = input.localSending,
+        queued = input.hasQueuedMessages || input.hasPendingInput,
+    )?.editReason,
+)
+
+private fun evaluateEligibility(input: RewindEligibilityInput, transientReason: EditBlockReason?): RewindEligibility {
     if (input.archived) {
         return RewindEligibility(
             showEditAction = false,
@@ -130,6 +146,7 @@ internal fun evaluateEligibility(input: RewindEligibilityInput): RewindEligibili
         )
     }
     val isUser = input.itemRole == "user" &&
+        !input.itemWithdrawn &&
         !input.itemQueued &&
         !input.itemWake &&
         input.itemFrom.isEmpty() &&
@@ -182,20 +199,15 @@ internal fun evaluateEligibility(input: RewindEligibilityInput): RewindEligibili
             blockReason = EditBlockReason.BeforeCompact,
         )
     }
-    fun transientBlock(reason: EditBlockReason) = RewindEligibility(
-        showEditAction = !input.itemImageOnly,
-        actionLabel = if (input.itemImageOnly) EditActionLabel.None else EditActionLabel.Edit,
-        canEditInPlace = false,
-        canRewind = false,
-        canRewindCode = false,
-        blockReason = reason,
-    )
-    when {
-        input.state == "offline" || input.starting -> return transientBlock(EditBlockReason.Offline)
-        input.switching -> return transientBlock(EditBlockReason.Switching)
-        input.state == "needs_you" || input.pendingInteractions > 0 -> return transientBlock(EditBlockReason.NeedsYou)
-        input.state == "working" || input.localSending -> return transientBlock(EditBlockReason.Working)
-        input.hasQueuedMessages || input.hasPendingInput -> return transientBlock(EditBlockReason.Queued)
+    if (transientReason != null) {
+        return RewindEligibility(
+            showEditAction = !input.itemImageOnly,
+            actionLabel = if (input.itemImageOnly) EditActionLabel.None else EditActionLabel.Edit,
+            canEditInPlace = false,
+            canRewind = false,
+            canRewindCode = false,
+            blockReason = transientReason,
+        )
     }
     val canCode = if (input.assistant) {
         false
@@ -237,6 +249,40 @@ internal fun evaluateEligibility(input: RewindEligibilityInput): RewindEligibili
     )
 }
 
+private fun transientRewindBlock(
+    assistant: Boolean,
+    state: String,
+    starting: Boolean,
+    switching: Boolean,
+    pendingInteractions: Int,
+    working: Boolean,
+    queued: Boolean,
+): Rewind.Block? = when {
+    // A headless Assistant can rewind after it releases its idle process (#22489, #22457).
+    !assistant && (state == "offline" || starting) -> Rewind.Block.Offline
+    switching -> Rewind.Block.Switching
+    state == "needs_you" || pendingInteractions > 0 -> Rewind.Block.NeedsYou
+    state == "working" || working || (assistant && starting) -> Rewind.Block.Working
+    queued -> Rewind.Block.Queued
+    else -> null
+}
+
+internal fun Session.liveRewindBlock(
+    assistant: Boolean,
+    localSending: Boolean,
+    localQueued: Boolean,
+    switching: Boolean = false,
+): Rewind.Block? = transientRewindBlock(
+    assistant = assistant,
+    state = agentState.wire,
+    starting = starting,
+    switching = switching || this.switching ||
+        undelivered?.any { it.state == "waiting" && it.reason == UndeliveredReason.SWITCH_PENDING } == true,
+    pendingInteractions = pendingInteractions,
+    working = localSending || compaction?.running == true,
+    queued = localQueued || ownQueued > 0 || pendingInput || undelivered?.any { it.state == "waiting" } == true,
+)
+
 internal fun evaluateLiveEligibility(
     session: Session?,
     item: Item,
@@ -246,6 +292,8 @@ internal fun evaluateLiveEligibility(
     switching: Boolean,
     hasImages: Boolean,
     imageOnly: Boolean,
+    assistant: Boolean,
+    localQueued: Boolean,
 ): RewindEligibility {
     if (session == null) {
         return RewindEligibility(
@@ -259,27 +307,17 @@ internal fun evaluateLiveEligibility(
     }
     val effectiveImageOnly = imageOnly || (item.kind == "image" && item.text.isNullOrBlank())
     val effectiveHasImages = hasImages || item.kind == "image"
-    val isSwitching = switching || session.undelivered?.any { it.reason == "switch_pending" } == true
-    val isWorking = session.agentState.wire == "working" || session.compaction?.state == "running"
-    val effectiveState = if (isWorking && session.agentState.wire != "offline") "working" else session.agentState.wire
     return evaluateEligibility(
         RewindEligibilityInput(
             viewerRole = viewerRole,
             sessionId = session.sessionId,
-            assistant = session.assistant,
+            assistant = assistant,
             agent = session.agent,
             sourceKind = session.sourceKind,
             isSubagent = session.isSubagent,
             guest = session.guest || session.origin == "guest" || session.space == "guest",
             archived = session.archived,
             readOnly = readOnly || session.readOnlyReason != null,
-            state = effectiveState,
-            starting = session.starting,
-            pendingInteractions = session.pendingInteractions,
-            hasQueuedMessages = !session.queued.isNullOrEmpty(),
-            hasPendingInput = !session.undelivered.isNullOrEmpty(),
-            switching = isSwitching,
-            localSending = localSending,
             capabilities = session.capabilities,
             itemRole = item.role,
             itemKind = item.kind,
@@ -292,6 +330,8 @@ internal fun evaluateLiveEligibility(
             itemSourceKind = item.source?.kind.orEmpty(),
             itemBeforeCompact = item.beforeCompact,
             itemRetiredSegment = item.retiredSegment,
+            itemWithdrawn = item.withdrawn,
         ),
+        session.liveRewindBlock(assistant, localSending, localQueued, switching)?.editReason,
     )
 }

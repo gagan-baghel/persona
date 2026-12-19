@@ -11,7 +11,14 @@ const stubs = new Map([
 ]);
 registerHooks({
   resolve(spec, ctx, next) {
-    return stubs.has(spec) ? {url:'dictation:' + spec,shortCircuit:true} : next(spec, ctx);
+    if (stubs.has(spec)) return {url:'dictation:' + spec,shortCircuit:true};
+    if (spec === '../core/HubDictationWire' || spec === '../core/HubDictationSession') {
+      return {url: new URL(spec + '.ts', ctx.parentURL).href, shortCircuit: true};
+    }
+    if (spec === './HubDictationWire' && ctx.parentURL?.endsWith('/HubDictationSession.ts')) {
+      return {url: new URL('./HubDictationWire.ts', ctx.parentURL).href, shortCircuit: true};
+    }
+    return next(spec, ctx);
   },
   load(url, ctx, next) {
     if (url.startsWith('dictation:')) return {format:'module',source:stubs.get(url.slice(10)),shortCircuit:true};
@@ -24,7 +31,7 @@ registerHooks({
       const imports='import {NativeDictation} from '+JSON.stringify(native)+'; const Colors={ink:"#19191d"}; const i18n={getSystemLanguage:()=>"zh-CN"};\n';
       return {format:'module',shortCircuit:true,source:imports+stripTypeScriptTypes(component)};
     }
-    if (url.endsWith('/NativeDictation.ets')) return {format:'module',shortCircuit:true,
+    if (url.endsWith('/NativeDictation.ets') || url.endsWith('/HubDictationWire.ts') || url.endsWith('/HubDictationSession.ts')) return {format:'module',shortCircuit:true,
       source:stripTypeScriptTypes(readFileSync(new URL(url), 'utf8'))};
     return next(url, ctx);
   }

@@ -76,20 +76,30 @@ it("can cancel, opt out and restore confirmation for the same outward request", 
   const { t } = await import("../i18n");
   cards[0] = { ...cards[0], tool_name: "Bash", tool_input: { command: "git push" } };
   await refresh();
+  const button = (key: string) => [...host.querySelectorAll("button")].find(button => button.textContent === t(key));
   const click = (key: string) => act(() => {
-    [...host.querySelectorAll("button")].find(button => button.textContent === t(key))!.click();
+    button(key)!.click();
   });
   try {
     act(() => root.render(<RequestPage id="script-request" onToggleSidebar={() => {}} />));
     await flush();
+    // The card states the impact whether confirmation is on or not (#23300); the switch shows in what it gates:
+    // Allow asks first, and Always allow is offered only while it is off.
     expect(host.textContent).toContain(t("approval-impact.push"));
+    expect(button("chat-interactions.always_allow")).toBeUndefined();
+    expect(host.textContent).not.toContain(t("approval-impact.confirm"));
     click("chat-interactions.allow");
+    expect(host.textContent).toContain(t("approval-impact.confirm"));
     click("common.cancel");
     expect(writes).toEqual([]);
     act(() => setConfirmationEnabled(false));
-    expect(host.textContent).not.toContain(t("approval-impact.push"));
+    expect(button("chat-interactions.always_allow")).toBeDefined();
     act(() => setConfirmationEnabled(true));
-    expect(host.textContent).toContain(t("approval-impact.push"));
+    expect(button("chat-interactions.always_allow")).toBeUndefined();
+    click("chat-interactions.allow");
+    expect(host.textContent).toContain(t("approval-impact.confirm"));
+    click("common.cancel");
+    expect(writes).toEqual([]);
     act(() => setConfirmationEnabled(false));
     click("chat-interactions.allow");
     await flush();

@@ -1,8 +1,8 @@
 {
-  "extends": "../../tsconfig.json",
+  "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "types": ["node"],
+    "types": ["node", "vite/client"],
     "tsBuildInfoFile": "../../node_modules/.cache/tsc/web-e2e.tsbuildinfo"
   },
-  "include": ["../../playwright.config.ts", "./**/*.ts"]
+  "include": ["../../playwright.config.ts", "../../src/lib/desktop-types.d.ts", "./**/*.ts"]
 }

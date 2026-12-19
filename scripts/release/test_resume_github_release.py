@@ -2,6 +2,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -93,6 +94,55 @@ class ResumeGitHubReleaseTests(unittest.TestCase):
             resume.restore(self.repository, self.tag, self.root, "gh")
         download.assert_not_called()
         self.assertFalse((self.root / "bin/persona-link-windows-amd64.exe.gz").exists())
+
+    def test_restore_enforces_commit_and_skips_when_release_became_coordinated(self):
+        wrong_manifest = json.dumps({"commit": "b" * 40, "build": 202611110800}).encode()
+        assets = [self.asset("ci-latest.json", wrong_manifest), self.asset("personad-darwin-arm64.gz", b"archive")]
+        output, run = self.run_with(assets)
+        resume_path = self.root / "resume.json"
+        resume_path.write_text(json.dumps({"build": 202611110800, "has_manifest": True, "coordinated": False}))
+        argv = ["resume_github_release.py", "restore", "--repository", self.repository, "--tag", self.tag,
+                "--commit", self.commit, "--directory", str(self.root), "--resume", str(resume_path)]
+        with patch.object(sys, "argv", argv), \
+                patch.object(resume.subprocess, "check_output", side_effect=output), \
+                patch.object(resume.subprocess, "run", side_effect=run):
+            with self.assertRaisesRegex(resume.ResumeError, "source commit"):
+                resume.main()
+        self.assertFalse((self.root / "bin/personad-darwin-arm64.gz").exists())
+
+        coordinated_assets = [self.asset("latest.json", json.dumps({"commit": self.commit, "build": 202611110800}).encode()),
+                              self.asset("personad-darwin-arm64.gz", b"archive")]
+        output, run = self.run_with(coordinated_assets)
+        with patch.object(resume.subprocess, "check_output", side_effect=output), \
+                patch.object(resume.subprocess, "run", side_effect=run) as download:
+            resume.restore(self.repository, self.tag, self.root, "gh", resume_path, commit=self.commit)
+        download.assert_not_called()
+        self.assertFalse((self.root / "bin/personad-darwin-arm64.gz").exists())
+
+    def test_release_assets_reject_unsafe_or_glob_filenames(self):
+        for bad_name in ("", ".", "..", "../escaped.gz", "sub/file.gz", "sub\\file.gz",
+                         "-flag.gz", "*.gz", "file?.gz", "[a]file.gz"):
+            assets = [self.asset(bad_name, b"payload")]
+            output, _ = self.run_with(assets)
+            with self.subTest(name=bad_name), \
+                    patch.object(resume.subprocess, "check_output", side_effect=output), \
+                    self.assertRaises(resume.ResumeError):
+                resume.release_assets(self.repository, self.tag, "gh")
+
+    def test_non_dict_manifest_and_resume_json_raise_resume_error(self):
+        assets = [self.asset("ci-latest.json", b"[]")]
+        output, run = self.run_with(assets)
+        resume_path = self.root / "resume.json"
+        with patch.object(resume.subprocess, "check_output", side_effect=output), \
+                patch.object(resume.subprocess, "run", side_effect=run), \
+                self.assertRaises(resume.ResumeError):
+            resume.prepare(self.repository, self.tag, self.commit, resume_path, "gh")
+
+        resume_path.write_text("[]")
+        with patch.object(resume.subprocess, "check_output", side_effect=output), \
+                patch.object(resume.subprocess, "run", side_effect=run), \
+                self.assertRaises(resume.ResumeError):
+            resume.restore(self.repository, self.tag, self.root, "gh", resume_path)
 
 
 if __name__ == "__main__":

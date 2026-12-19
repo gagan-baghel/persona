@@ -10,6 +10,7 @@ import time
 import unittest
 from urllib.error import URLError
 from urllib.request import Request, urlopen
+import mock_process
 
 
 class MockHub:
@@ -36,12 +37,7 @@ class MockHub:
         raise RuntimeError("the mock hub did not start")
 
     def stop(self):
-        self.process.terminate()
-        try:
-            self.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait(timeout=5)
+        mock_process.stop(self.process)
         self.log.close()
 
     def request(self, path):

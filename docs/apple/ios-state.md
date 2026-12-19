@@ -58,7 +58,7 @@ WebSocket ──decode (background thread)──▶ AppModel.handle(_:) (main th
 
 | Property | Views reading it (files) | Changes on every push? |
 | --- | --- | --- |
-| `allSessions` | Agents list (via `AgentsFeed` after #215), chat page, assistant page, space page, machine's space page, Inbox actions, session panel (7 files) | Yes |
+| `allSessions` | Direct Agent-listing readers under `Persona/Views` and `Persona/Features`: a space's agents (`SpaceView`), a machine's spaces and agents (`MachineSpacesView`, `MachineDetailView`), Inbox actions, the to-do list / detail / calendar / hand-off sheet, and full search's Agents scope; their exact files, read counts and reasons are registered in `AllSessionsReadersTests.allowed`. The scan does not see indirect readers in `Persona/Recording`: the meeting attendee picker and the next-meeting attendee read it through `MeetingAttendees.candidates`, and Hand to Agent through `MeetingHandoff.agents` | Yes |
 | `sessionsByMachine` | Assistant profile, machine details, port presence (`PortPresence`), `AgentSync` | Yes |
 | `pendingInteractions` / `interactions` | Agents list, Inbox, shared root-tab badges, shell home page | When someone asks / answers |
 | `machines` | Settings, Machines page, new chat, Dynamic Island settings, assistant page | Connect / disconnect / `last_seen` |
@@ -123,8 +123,8 @@ Truthfulness: time updates on every push (`AgentTime` lands with `show()` and is
   Sessions in the list may therefore have old `updatedAt` values: the only row displaying this, an idle space (`QuietSpaceRow`, `QuietSpaceCardHead`, `CompactQuietSpaceRow`),
   gets the latest from per-row times (`AgentsFeed.time`, accessing feed through the environment);
 - badges computed in the model: `AppModel.badges` (`TabBadges`: Persona and Agents counts) recounts when pending items, sessions, or mutes change, publishing only when the numbers change;
-  `RootView`, `MacRootView`, and the new shell's `WaitingBadge` read only these two numbers. `LiveUpdateTests.testTheAgentsBadgeIsTheHubs` checks that the badge matches the hub,
-  adds one within 2 s of a question, and subtracts one when answered.
+  `RootView`, `MacRootView`, and the new shell's `WaitingBadge` read only these two numbers. `LiveUpdateTests.testTheAgentsBadgeIsTheHubs`
+  checks the number of Agents the hub says need the user (#22027). A question for a working Agent adds one within 2 s. Answering it subtracts one.
 - `AgentListOrder` stays a separate sorter that the projection calls; it is not part of `AgentsFeed`.
   Retained shell tabs can also re-evaluate the body on selection or environment changes without a structural revision;
   the projection below (#1231) separates its lifetime from those body evaluations.
@@ -271,7 +271,7 @@ App side: `apple/Persona/App/ScreenProbe.swift`, DEBUG, mounted only with `-prob
 - Fields:
   - `seq`: increments each time content changes;
   - `at`: last change time in milliseconds. The simulator and Mac share a clock, so tests compare it directly with their push time, including changes while a finger remains down;
-  - `page`: which page this region belongs to in the new shell. Both pages are built; tests select by it.
+  - `page`: which page this region belongs to in the new shell. Only the selected page is built at launch; a page is built once it is selected or a drag into it begins (Messages, when enabled, is the optional third), and stays built; tests select regions by it.
 - Regions:
   - `agents-list`: `{states, last, asks}`;
   - `agents-scroll`: position at the top of the Agents list, read from UIKit every frame (`AgentsScrollProbe`), in window coordinates:
@@ -369,22 +369,24 @@ rather than asking SwiftUI's `ScrollPosition`:
 
 The chat's other animated jumps to its newest end run the same way on iPhone and iPad (`ChatJumpRun`), not through
 SwiftUI's animated `ScrollPosition`, which drew every text on screen again on every frame (in a long Chinese answer,
-most of each frame: docs/lessons/ios.md「Animated jumps redraw every text they pass」):
+most of each frame: docs/lessons/ios.md "Animated jumps redraw every text they pass"):
 
 - To the newest end, animated (`scrollToEnd(animated: true)`): a message sent while reading the history, following
   catching up more than a screen away, a held row let go. As ↓: the position is forgotten first, the jump runs, the
   geometry is read once there and looked at again 0.3 s later.
 - To a line (the edge navigator's line, a quote's message, a call): SwiftUI's animated `scrollTo(id:anchor: .center)`
   as before. Run on the list, a far one cost a longer frame than SwiftUI's own worst there, and one partly on screen
-  moved where SwiftUI's did not (docs/lessons/ios.md「Animated jumps redraw every text they pass」).
+  moved where SwiftUI's did not (docs/lessons/ios.md "Animated jumps redraw every text they pass").
+  Except the navigator's pick that only an older page just brought in (#25685): it is put there without animation,
+  looked for again 0.3 s later once the rows around it are laid out, then lit up, as a chat opening on its saved
+  place lands (docs/lessons/ios.md "A jump to a row an older page just brought in lands off it").
 - Offsets stay on whole pixels on the way; the last frame is the exact target. Reduce Motion: there at once.
 - `-showSwiftUIJumps YES` (DEBUG) keeps SwiftUI's animated scroll for these too, to measure against in one build
-  (`-showJumpPerf`, `-showAutoScroll`'s sweep, which runs on the list by default; docs/operations/testing.md「Long Agent
-  answer (#4970)」). The Mac keeps SwiftUI's (frozen).
+  (`-showJumpPerf`, `-showAutoScroll`'s sweep, which runs on the list by default; docs/operations/testing.md "Long Agent answer (#4970)"). The Mac keeps SwiftUI's (frozen).
 
 ↓ acts the moment the finger lands, a glide or not: a UIKit view laid over the button takes the touch
 (`JumpArrowTouch`; a tap on the SwiftUI `Button` during a glide did nothing on phones,
-docs/lessons/ios.md「Jump to Latest during a glide: take the touch in UIKit, on touch-down」).
+docs/lessons/ios.md "Jump to Latest during a glide: take the touch in UIKit, on touch-down").
 The finger gets a light haptic, the arrow scales and fades away (`Theme.Motion.state`, following again) and the list
 stops and goes, all on that frame. ↓ also comes up with the same
 scale and fade, not at once. VoiceOver and the keyboard press the `Button` under the pad. The Mac keeps SwiftUI's

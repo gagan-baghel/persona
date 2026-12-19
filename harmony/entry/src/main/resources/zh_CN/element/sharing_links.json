@@ -1,0 +1,304 @@
+{
+  "string": [
+    {
+      "name": "sharing_links",
+      "value": "分享链接"
+    },
+    {
+      "name": "sharing_address",
+      "value": "分享地址"
+    },
+    {
+      "name": "sharing_address_intro",
+      "value": "设置他人打开分享对话时使用的地址。"
+    },
+    {
+      "name": "sharing_address_example",
+      "value": "https://share.example.com"
+    },
+    {
+      "name": "sharing_address_hint",
+      "value": "填写网址后即可保存。"
+    },
+    {
+      "name": "sharing_address_current",
+      "value": "正在使用此地址。"
+    },
+    {
+      "name": "sharing_address_save_hint",
+      "value": "此设置适用于所有分享的对话。"
+    },
+    {
+      "name": "sharing_address_saved",
+      "value": "已保存分享地址。"
+    },
+    {
+      "name": "sharing_address_invalid",
+      "value": "请输入网站地址，不要附带路径、登录信息或其他参数。"
+    },
+    {
+      "name": "sharing_address_same",
+      "value": "此版本的 Persona 需要单独的分享地址。"
+    },
+    {
+      "name": "sharing_address_conflict",
+      "value": "此地址已用于其他页面，请换一个地址。"
+    },
+    {
+      "name": "sharing_address_public",
+      "value": "请输入可通过互联网访问的地址。"
+    },
+    {
+      "name": "sharing_address_private",
+      "value": "这个 Hub 只能在内网访问，分享链接已停用。"
+    },
+    {
+      "name": "sharing_address_member",
+      "value": "请在最初设置 Persona 的地方更改此地址。"
+    },
+    {
+      "name": "sharing_address_config",
+      "value": "此地址由设置 Persona 的人管理。"
+    },
+    {
+      "name": "sharing_address_admin",
+      "value": "请让设置 Persona 的人填写分享地址。"
+    },
+    {
+      "name": "sharing_address_failed",
+      "value": "未能确认更改。请检查地址后重试。"
+    },
+    {
+      "name": "sharing_before",
+      "value": "分享前还需完成"
+    },
+    {
+      "name": "sharing_need_device",
+      "value": "请让设置 Persona 的人批准此设备使用分享功能。"
+    },
+    {
+      "name": "sharing_need_site",
+      "value": "设置读者打开链接时使用的分享地址。"
+    },
+    {
+      "name": "sharing_need_site_read",
+      "value": "无法检查分享地址。请检查网络后重试。"
+    },
+    {
+      "name": "sharing_need_viewer",
+      "value": "请让设置 Persona 的人启用分享阅读页。"
+    },
+    {
+      "name": "sharing_need_claim",
+      "value": "此会话从 Persona 外部启动。请确认会话属于你。"
+    },
+    {
+      "name": "sharing_need_ownership",
+      "value": "请让设置 Persona 的人授予你分享此对话的权限。"
+    },
+    {
+      "name": "sharing_need_update",
+      "value": "请在电脑上更新 Persona，然后重新检查。"
+    },
+    {
+      "name": "sharing_need_offline",
+      "value": "请让电脑重新联网，然后再次检查。"
+    },
+    {
+      "name": "sharing_need_links",
+      "value": "无法读取已有链接。请检查网络后重试。"
+    },
+    {
+      "name": "sharing_need_catalog",
+      "value": "无法读取消息。请检查网络后重试。"
+    },
+    {
+      "name": "sharing_need_incomplete",
+      "value": "请等待完整对话载入后重新检查。"
+    },
+    {
+      "name": "sharing_need_stale",
+      "value": "消息已变化，请重新载入后再分享。"
+    },
+    {
+      "name": "sharing_need_empty",
+      "value": "还没有可分享的消息。收到答复后请重新检查。"
+    },
+    {
+      "name": "sharing_need_unsupported",
+      "value": "此对话无法分享，请选择其他对话。"
+    },
+    {
+      "name": "sharing_need_limit",
+      "value": "对话过长，无法分享。请选择较短的对话。"
+    },
+    {
+      "name": "sharing_need_archived",
+      "value": "请先恢复已归档的对话再分享。"
+    },
+    {
+      "name": "sharing_mine",
+      "value": "这是我的会话"
+    },
+    {
+      "name": "sharing_claim_done",
+      "value": "现在可以分享此会话。"
+    },
+    {
+      "name": "sharing_check_again",
+      "value": "重新检查"
+    },
+    {
+      "name": "sharing_messages",
+      "value": "消息范围"
+    },
+    {
+      "name": "sharing_mode_all",
+      "value": "全部"
+    },
+    {
+      "name": "sharing_mode_from",
+      "value": "从某条开始"
+    },
+    {
+      "name": "sharing_mode_individual",
+      "value": "选择消息"
+    },
+    {
+      "name": "sharing_details",
+      "value": "包含工作详情"
+    },
+    {
+      "name": "sharing_future",
+      "value": "持续添加新消息"
+    },
+    {
+      "name": "sharing_privacy",
+      "value": "获得链接的人都可以阅读你选择的消息。"
+    },
+    {
+      "name": "sharing_options",
+      "value": "链接设置"
+    },
+    {
+      "name": "sharing_keep",
+      "value": "保留有效期"
+    },
+    {
+      "name": "sharing_until",
+      "value": "{date} 到期"
+    },
+    {
+      "name": "sharing_older",
+      "value": "已停用和已过期（{count}）"
+    },
+    {
+      "name": "sharing_stop",
+      "value": "停止分享"
+    },
+    {
+      "name": "sharing_stop_title",
+      "value": "停止分享此链接？"
+    },
+    {
+      "name": "sharing_stop_body",
+      "value": "持有此链接的人将无法继续查看。此操作无法撤销。"
+    },
+    {
+      "name": "sharing_stopped",
+      "value": "已停止分享。"
+    },
+    {
+      "name": "sharing_http_notice",
+      "value": "此链接使用 HTTP，网络中的其他人可能看到分享内容。"
+    },
+    {
+      "name": "sharing_copy_failed",
+      "value": "复制失败，请点按复制重试。"
+    },
+    {
+      "name": "sharing_pick_start",
+      "value": "请选择分享的起始消息。"
+    },
+    {
+      "name": "sharing_pick_messages",
+      "value": "请选择 1 到 1,000 条消息。"
+    },
+    {
+      "name": "sharing_preview_required",
+      "value": "请先查看更新后的预览再重试。"
+    },
+    {
+      "name": "sharing_cannot_expand",
+      "value": "请重新检查对话后再扩大分享范围。移除消息请单独保存。"
+    },
+    {
+      "name": "sharing_unchanged",
+      "value": "更改设置或选择要移除的消息。"
+    },
+    {
+      "name": "sharing_developer",
+      "value": "开发者"
+    },
+    {
+      "name": "sharing_compact",
+      "value": "压缩上下文"
+    },
+    {
+      "name": "sharing_compact_requested",
+      "value": "已请求压缩上下文。"
+    },
+    {
+      "name": "sharing_copy_folder",
+      "value": "复制文件夹路径"
+    },
+    {
+      "name": "sharing_copy_info",
+      "value": "复制信息"
+    },
+    {
+      "name": "sharing_copy_id",
+      "value": "复制会话 ID"
+    },
+    {
+      "name": "sharing_copy_resume",
+      "value": "复制恢复命令"
+    },
+    {
+      "name": "sharing_address_default",
+      "value": "默认使用 Hub 地址"
+    },
+    {
+      "name": "sharing_address_custom",
+      "value": "正在使用单独的分享地址"
+    },
+    {
+      "name": "sharing_address_hub",
+      "value": "正在使用已保存的 Hub 地址"
+    },
+    {
+      "name": "sharing_address_optional",
+      "value": "单独设置分享地址（可选）"
+    },
+    {
+      "name": "sharing_address_use_hub",
+      "value": "恢复使用 Hub 地址"
+    },
+    {
+      "name": "sharing_address_restore_hint",
+      "value": "可恢复使用下方的默认地址。"
+    },
+    {
+      "name": "sharing_address_internet",
+      "value": "分享需要一个能从互联网访问的地址。"
+    },
+    {
+      "name": "sharing_address_use_current",
+      "value": "使用此地址"
+    },
+    {
+      "name": "sharing_address_other",
+      "value": "输入其他地址"
+    }
+  ]
+}

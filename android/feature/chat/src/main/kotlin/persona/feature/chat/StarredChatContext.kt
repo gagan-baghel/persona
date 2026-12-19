@@ -8,8 +8,14 @@ import persona.core.contracts.api.StarredConversation
 
 /** The open chat's starring identity, kept in its original recomposition scope. */
 @Composable
-internal fun rememberStarredChat(key: SessionKey, renderStyle: ChatRenderStyle, session: Session?, personaName: String): StarredChatContext =
-    remember(key, renderStyle, session, personaName) {
+internal fun rememberStarredChat(
+    key: SessionKey,
+    renderStyle: ChatRenderStyle,
+    session: Session?,
+    personaName: String,
+    canonicalItemIds: Map<String, String> = emptyMap(),
+): StarredChatContext =
+    remember(key, renderStyle, session, personaName, canonicalItemIds) {
         StarredChatContext(
             key = key,
             conversation = if (renderStyle == ChatRenderStyle.Assistant) {
@@ -20,5 +26,6 @@ internal fun rememberStarredChat(key: SessionKey, renderStyle: ChatRenderStyle, 
             title = session?.displayTitle.orEmpty(),
             speaker = if (renderStyle == ChatRenderStyle.Assistant) personaName else session?.displayTitle.orEmpty(),
             manager = session?.manager,
+            canonicalItemIds = canonicalItemIds,
         )
     }

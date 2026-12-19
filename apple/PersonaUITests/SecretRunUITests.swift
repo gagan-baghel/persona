@@ -12,9 +12,7 @@ final class SecretRunUITests: XCTestCase {
     private let main = "server/b2e4d6f8-0000-4000-8000-000000000001"
 
     @MainActor func testRunSendsTheTypedPasswordOnce() throws {
-        guard let hub = ProcessInfo.processInfo.environment["PERSONA_SECRET_RUN_HUB"] else {
-            throw XCTSkip("needs MOCK_SECRET_RUN=pending scripts/mock/mock_hub.py (PERSONA_SECRET_RUN_HUB)")
-        }
+        let hub = try UITestHub.url("PERSONA_SECRET_RUN_HUB", flags: "MOCK_SECRET_RUN=pending")
         let app = XCUIApplication()
         let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
         app.launchArguments = ["-pairURL", pair, "-app.tab", "assistant", "-tab", "assistant", "-openAssistant", main]
@@ -55,9 +53,7 @@ final class SecretRunUITests: XCTestCase {
     /// pass against the stdin card. No XCTSkip when the fixture is configured; its ordinary absence skips as other mock suites do.
     @MainActor func testEnvRunWarnsAndSendsTheTypedPasswordOnlyFromThisCard() throws {
         let env = ProcessInfo.processInfo.environment
-        guard let hub = env["PERSONA_SECRET_RUN_ENV_HUB"] else {
-            throw XCTSkip("needs MOCK_SECRET_RUN=env scripts/mock/mock_hub.py (PERSONA_SECRET_RUN_ENV_HUB)")
-        }
+        let hub = try UITestHub.url("PERSONA_SECRET_RUN_ENV_HUB", flags: "MOCK_SECRET_RUN=env")
         guard let input = pendingSecretRunInput(hub), input["delivery"] as? String == "env",
               let expectedCommands = input["commands"] as? [String], !expectedCommands.isEmpty else {
             XCTFail("MOCK_SECRET_RUN=env must provide ix_secret_run with delivery=env and non-sudo commands verbatim")

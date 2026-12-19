@@ -13,7 +13,7 @@ import { navigate } from "../../lib/router";
 import { getSession, getState } from "../../lib/store";
 import type { Context } from "../../lib/turns";
 import { Icon } from "../../ui/icons";
-import { Markdown } from "../../ui/Markdown";
+import { MarkdownOnDemand } from "../../ui/MarkdownOnDemand";
 import { lazyPage } from "../../lib/lazy-page";
 
 // several (#3838): over the box Forward to, which puts them there, has loaded it by then
@@ -28,7 +28,7 @@ export function ForwardBars({ draftKey, onRemove }: { draftKey: string; onRemove
   const forwards = useContexts(draftKey).filter((r) => r.kind === "forward");
   if (!forwards.length) return null;
   return (
-    <div className="flex flex-col gap-1.5 px-0.5 pt-0.5" data-forwards>
+    <div className="flex flex-col gap-1.5" data-forwards>
       <Suspense fallback={null}>
         {forwards.length > 1 ? (
           <ForwardGroupBars forwards={forwards} draftKey={draftKey} onRemove={onRemove} />
@@ -102,7 +102,7 @@ export function ForwardBlock({ c }: { c: Context }) {
         </button>
         {open && (
           <div className="max-h-[320px] w-full overflow-y-auto text-ink-2 [overflow-wrap:anywhere]" data-scroll-box>
-            <Markdown text={c.text} small compact />
+            <MarkdownOnDemand text={c.text} small compact />
           </div>
         )}
         {(long || open) && (

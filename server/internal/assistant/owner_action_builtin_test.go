@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -7,173 +9,24 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// ownerBuiltinTestStore adds the same revision-checked replacement primitive as
-// Postgres without changing the older model fixtures' fallback write path.
-type ownerBuiltinTestStore struct {
-	*downStore
-	afterPutSettings func(map[string]any)
-}
-
-func (st *ownerBuiltinTestStore) PutSettings(ctx context.Context, values map[string]any) error {
-	if st.down() {
-		return errors.New("database unavailable")
-	}
-	if err := st.downStore.PutSettings(ctx, values); err != nil {
-		return err
-	}
-	if st.afterPutSettings != nil {
-		hook := st.afterPutSettings
-		st.afterPutSettings = nil
-		hook(values)
-	}
-	return nil
-}
-
-func (st *ownerBuiltinTestStore) CompareSetting(_ context.Context, key string, revision int64, value any) (bool, error) {
-	if st.down() {
-		return false, errors.New("database unavailable")
-	}
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return false, err
-	}
-	st.memStore.mu.Lock()
-	defer st.memStore.mu.Unlock()
-	var current struct {
-		Revision int64 `json:"revision"`
-	}
-	if len(st.memStore.vals[key]) > 0 {
-		if err := json.Unmarshal(st.memStore.vals[key], &current); err != nil {
-			return false, err
-		}
-	}
-	if current.Revision != revision {
-		return false, nil
-	}
-	if st.memStore.vals == nil {
-		st.memStore.vals = map[string][]byte{}
-	}
-	st.memStore.vals[key] = raw
-	st.memStore.puts++
-	return true, nil
-}
-
-func ownerBuiltinService(t *testing.T) (*Service, *fakeHub, *downStore, *ownerActionBook) {
-	t.Helper()
-	s, f, st := managedProfileService(t)
-	cas := &ownerBuiltinTestStore{downStore: st}
-	s.setStore(func() Store { return cas })
-	on := true
-	settings := &Settings{MachineID: "server", Main: "main", OwnerReplyApproval: &on, PersistentOwnerActionCards: &on}
-	f.settings = settings
-	f.zshrc = map[string][]proto.Launcher{"server": {{Name: "gw", Model: "live-old"}}}
-	if err := st.PutSetting(context.Background(), settingsKey, settings); err != nil {
-		t.Fatal(err)
-	}
-	book, ok := newOwnerActionBook(cas)
-	if !ok {
-		t.Fatal("owner built-in test store needs CAS")
-	}
-	return s, f, st, book
-}
-
-type ownerBuiltinPrepareResult struct {
-	text string
-	err  error
-}
-
-func prepareOwnerBuiltins(t *testing.T, s *Service, book *ownerActionBook, items []map[string]any, allow bool) (ownerActionBatch, string, []proto.Interaction) {
-	t.Helper()
-	args := managedJSON(t, map[string]any{"items": items})
-	done := make(chan ownerBuiltinPrepareResult, 1)
-	go func() {
-		text, err := s.toolOwnerActionPrepare(context.Background(), "server", "main", json.RawMessage(args))
-		done <- ownerBuiltinPrepareResult{text: text, err: err}
-	}()
-	var cards []proto.Interaction
-	var early *ownerBuiltinPrepareResult
-	ownerActionPoll(t, 3*time.Second, func() bool {
-		select {
-		case result := <-done:
-			early = &result
-			return true
-		default:
-		}
-		cards = s.pendingInteractions()
-		return len(cards) >= len(items)+1
-	})
-	if early != nil {
-		t.Fatalf("built-in preparation failed before its cards: %v (%s)", early.err, early.text)
-	}
-	if len(cards) < len(items)+1 {
-		t.Fatalf("pending built-in cards = %+v, want %d", cards, len(items)+1)
-	}
-	var batchCard proto.Interaction
-	for _, card := range cards {
-		if card.ToolName == ownerActionBatchTool {
-			batchCard = card
-			break
-		}
-	}
-	if batchCard.ID == "" {
-		t.Fatalf("no built-in batch card: %+v", cards)
-	}
-	if err := s.resolveApproved(context.Background(), batchCard.ID, proto.Resolution{Allow: &allow}, nil); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case result := <-done:
-		if result.err != nil {
-			t.Fatal(result.err)
-		}
-		batch, found, err := book.batch(context.Background(), batchCard.ApprovalBatchID)
-		if err != nil || !found {
-			t.Fatalf("read approved built-in batch: found=%v err=%v", found, err)
-		}
-		return batch, result.text, cards
-	case <-time.After(5 * time.Second):
-		t.Fatal("built-in batch decision did not release owner_action_prepare")
-		return ownerActionBatch{}, "", nil
-	}
-}
-
-func callOwnerBuiltin(t *testing.T, s *Service, item ownerActionItem) proto.ToolResult {
-	t.Helper()
-	done := make(chan proto.ToolResult, 1)
-	go func() {
-		done <- s.Tool(context.Background(), ToolCall{Name: item.Tool, Arguments: json.RawMessage(item.Canonical), MachineID: "server", SessionID: "main"})
-	}()
-	select {
-	case result := <-done:
-		return result
-	case <-time.After(5 * time.Second):
-		t.Fatalf("built-in item %s opened an unexpected second approval or hung", item.ID)
-		return proto.ToolResult{}
-	}
-}
-
-func ownerBuiltinInput(tool string, input map[string]any) map[string]any {
-	return map[string]any{"tool": tool, "input": input}
-}
 
 func ownerRevision(value int64) *int64 { return &value }
 
 func TestOwnerBuiltinFiveItemsAdvanceCatalogAndSwitchRollback(t *testing.T) {
 	s, _, st, book := ownerBuiltinService(t)
 	ctx := context.Background()
-	live := modelRecord{Revision: 3, Binding: ModelBinding{Provider: "launcher.gw", Model: "live-old"}}
-	if err := st.PutSetting(ctx, modelRecordKey("agent.new"), live); err != nil {
+	live := models.ModelRecord{Revision: 3, Binding: ModelBinding{Provider: "launcher.gw", Model: "live-old"}}
+	if err := st.PutSetting(ctx, models.ModelRecordKey("agent.new"), live); err != nil {
 		t.Fatal(err)
 	}
 	storeProfiles(t, st,
-		ModelProfile{ID: "performance", Name: "Performance", Purposes: map[string]ModelBinding{"agent.new": {Provider: "launcher.gw", Model: "performance-old"}}},
-		ModelProfile{ID: "economy", Name: "Economy", Purposes: map[string]ModelBinding{"agent.new": {Provider: "launcher.gw", Model: "economy-old"}}})
-	if err := st.PutSetting(ctx, modelProfileStateKey, modelProfileState{Active: "economy"}); err != nil {
+		models.ModelProfile{ID: "performance", Name: "Performance", Purposes: map[string]ModelBinding{"agent.new": {Provider: "launcher.gw", Model: "performance-old"}}},
+		models.ModelProfile{ID: "economy", Name: "Economy", Purposes: map[string]ModelBinding{"agent.new": {Provider: "launcher.gw", Model: "economy-old"}}})
+	if err := st.PutSetting(ctx, models.ModelProfileStateKey, models.ModelProfileState{Active: "economy"}); err != nil {
 		t.Fatal(err)
 	}
 	items := []map[string]any{
@@ -231,13 +84,13 @@ func TestOwnerBuiltinFiveItemsAdvanceCatalogAndSwitchRollback(t *testing.T) {
 		performance.Tiers["batch"].Model != "tier-batch" {
 		t.Fatalf("planned sequential edits were not saved: performance=%+v economy=%+v", performance, economy)
 	}
-	if current, err := s.modelRecord(ctx, "agent.new"); err != nil || current.Binding.Model != "performance-batch" {
+	if current, err := s.models().ModelRecord(ctx, "agent.new"); err != nil || current.Binding.Model != "performance-batch" {
 		t.Fatalf("switch did not apply the profile edited earlier in the same batch: %+v %v", current, err)
 	}
 	if got := limitFallbacksOf(s.settings(ctx)); !reflect.DeepEqual(got, []string{"gw"}) {
 		t.Fatalf("ordinary setting in the batch = %v", got)
 	}
-	stored, _, err := book.batch(ctx, batch.ID)
+	stored, _, err := book.Batch(ctx, batch.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +99,7 @@ func TestOwnerBuiltinFiveItemsAdvanceCatalogAndSwitchRollback(t *testing.T) {
 			t.Errorf("item %d audit = %s/%s", i+1, item.State, item.Outcome)
 		}
 	}
-	state, err := s.readModelProfileState(ctx)
+	state, err := s.models().ReadModelProfileState(ctx)
 	if err != nil || len(state.Events) != 4 {
 		t.Fatalf("per-item model history: %+v %v", state.Events, err)
 	}
@@ -266,7 +119,7 @@ func TestOwnerBuiltinFiveItemsAdvanceCatalogAndSwitchRollback(t *testing.T) {
 	if result := callOwnerBuiltin(t, s, rollback.Items[0]); result.IsError {
 		t.Fatalf("rollback: %+v", result)
 	}
-	if current, err := s.modelRecord(ctx, "agent.new"); err != nil || current.Binding.Model != "live-old" {
+	if current, err := s.models().ModelRecord(ctx, "agent.new"); err != nil || current.Binding.Model != "live-old" {
 		t.Fatalf("rollback did not restore the exact before value: %+v %v", current, err)
 	}
 }
@@ -274,8 +127,8 @@ func TestOwnerBuiltinFiveItemsAdvanceCatalogAndSwitchRollback(t *testing.T) {
 func TestOwnerBuiltinExternalCatalogWriteStopsAtMiddleItem(t *testing.T) {
 	s, _, st, book := ownerBuiltinService(t)
 	storeProfiles(t, st,
-		ModelProfile{ID: "performance", Name: "Performance"},
-		ModelProfile{ID: "economy", Name: "Economy"})
+		models.ModelProfile{ID: "performance", Name: "Performance"},
+		models.ModelProfile{ID: "economy", Name: "Economy"})
 	items := []map[string]any{
 		ownerBuiltinInput("persona_settings", map[string]any{"action": "set", "key": modelProfileBindingsKey, "value": map[string]any{
 			"profile": "performance", "purposes": map[string]any{"agent.new": map[string]any{"provider": "launcher.gw", "model": "batch-one"}}}}),
@@ -290,7 +143,7 @@ func TestOwnerBuiltinExternalCatalogWriteStopsAtMiddleItem(t *testing.T) {
 	}
 	// This is not the batch's own write. It advances the catalog while item two's
 	// exact grant is waiting, so item two and every later grant must stop.
-	if _, err := s.saveModelProfile(context.Background(), nil, "economy", ProfileActor{Kind: "device"}, func(p *ModelProfile, _ bool) error {
+	if _, err := s.models().SaveModelProfile(context.Background(), nil, "economy", models.ProfileActor{Kind: "device"}, func(p *models.ModelProfile, _ bool) error {
 		p.Description = "external-edit"
 		return nil
 	}); err != nil {
@@ -316,7 +169,7 @@ func TestOwnerBuiltinExternalCatalogWriteStopsAtMiddleItem(t *testing.T) {
 	if result := callOwnerBuiltin(t, s, batch.Items[2]); !result.IsError || !strings.Contains(result.Content[0].Text, "stopped") {
 		t.Fatalf("stopped later item bypassed the batch failure: %+v", result)
 	}
-	stored, _, err := book.batch(context.Background(), batch.ID)
+	stored, _, err := book.Batch(context.Background(), batch.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +181,7 @@ func TestOwnerBuiltinExternalCatalogWriteStopsAtMiddleItem(t *testing.T) {
 
 func TestOwnerBuiltinDenialValidationAndRedaction(t *testing.T) {
 	s, _, st, book := ownerBuiltinService(t)
-	storeProfiles(t, st, ModelProfile{ID: "performance", Name: "Performance", Purposes: map[string]ModelBinding{
+	storeProfiles(t, st, models.ModelProfile{ID: "performance", Name: "Performance", Purposes: map[string]ModelBinding{
 		"agent.new": {Provider: "launcher.gw", Model: "old"}}})
 	before := managedBusinessSnapshot(t, s, st)
 	items := []map[string]any{
@@ -376,7 +229,7 @@ func TestOwnerBuiltinDenialValidationAndRedaction(t *testing.T) {
 
 func TestOwnerBuiltinValidationFailureAfterGrantStopsBatch(t *testing.T) {
 	s, _, st, book := ownerBuiltinService(t)
-	storeProfiles(t, st, ModelProfile{ID: "performance", Name: "Performance"}, ModelProfile{ID: "economy", Name: "Economy"})
+	storeProfiles(t, st, models.ModelProfile{ID: "performance", Name: "Performance"}, models.ModelProfile{ID: "economy", Name: "Economy"})
 	items := []map[string]any{
 		ownerBuiltinInput("persona_settings", map[string]any{"action": "set", "key": modelProfileBindingsKey, "value": map[string]any{
 			"profile": "performance", "purposes": map[string]any{"agent.new": map[string]any{"provider": "launcher.gw", "model": "batch-one"}}}}),
@@ -384,14 +237,14 @@ func TestOwnerBuiltinValidationFailureAfterGrantStopsBatch(t *testing.T) {
 			"profile": "economy", "purposes": map[string]any{"agent.new": map[string]any{"provider": "launcher.gw", "model": "batch-two"}}}}),
 	}
 	batch, _, _ := prepareOwnerBuiltins(t, s, book, items, true)
-	if err := s.deleteModelProfile(context.Background(), nil, "performance", ProfileActor{Kind: "device"}); err != nil {
+	if err := s.models().DeleteModelProfile(context.Background(), nil, "performance", models.ProfileActor{Kind: "device"}); err != nil {
 		t.Fatal(err)
 	}
 	result := callOwnerBuiltin(t, s, batch.Items[0])
 	if !result.IsError || !strings.Contains(result.Content[0].Text, "item 1/2") || !strings.Contains(result.Content[0].Text, "Items not executed: [2]") {
 		t.Fatalf("pre-apply validation failure did not record the stopping point: %+v", result)
 	}
-	stored, _, err := book.batch(context.Background(), batch.ID)
+	stored, _, err := book.Batch(context.Background(), batch.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +256,7 @@ func TestOwnerBuiltinValidationFailureAfterGrantStopsBatch(t *testing.T) {
 
 func TestOwnerBuiltinCommittedSaveWithReadbackConflictIsCompleted(t *testing.T) {
 	s, _, st, book := ownerBuiltinService(t)
-	storeProfiles(t, st, ModelProfile{ID: "performance", Name: "Performance"}, ModelProfile{ID: "economy", Name: "Economy"})
+	storeProfiles(t, st, models.ModelProfile{ID: "performance", Name: "Performance"}, models.ModelProfile{ID: "economy", Name: "Economy"})
 	items := []map[string]any{
 		ownerBuiltinInput("persona_settings", map[string]any{"action": "set", "key": modelProfileBindingsKey, "value": map[string]any{
 			"profile": "performance", "purposes": map[string]any{"agent.new": map[string]any{"provider": "launcher.gw", "model": "batch-one"}}}}),
@@ -413,11 +266,11 @@ func TestOwnerBuiltinCommittedSaveWithReadbackConflictIsCompleted(t *testing.T) 
 	batch, _, _ := prepareOwnerBuiltins(t, s, book, items, true)
 	var hookErr error
 	s.store().(*ownerBuiltinTestStore).afterPutSettings = func(values map[string]any) {
-		if _, ok := values[modelProfilesKey]; !ok {
+		if _, ok := values[models.ModelProfilesKey]; !ok {
 			return
 		}
-		var ps modelProfiles
-		if _, err := st.Setting(context.Background(), modelProfilesKey, &ps); err != nil {
+		var ps models.ModelProfiles
+		if _, err := st.Setting(context.Background(), models.ModelProfilesKey, &ps); err != nil {
 			hookErr = err
 			return
 		}
@@ -425,7 +278,7 @@ func TestOwnerBuiltinCommittedSaveWithReadbackConflictIsCompleted(t *testing.T) 
 		// read-back. The approved purposes stay committed; a new field differs.
 		ps.Profiles[0].Description = "external-after-save"
 		ps.Revision++
-		hookErr = st.memStore.PutSetting(context.Background(), modelProfilesKey, ps)
+		hookErr = st.memStore.PutSetting(context.Background(), models.ModelProfilesKey, ps)
 	}
 	result := callOwnerBuiltin(t, s, batch.Items[0])
 	if hookErr != nil {
@@ -439,7 +292,7 @@ func TestOwnerBuiltinCommittedSaveWithReadbackConflictIsCompleted(t *testing.T) 
 	if performance.Purposes["agent.new"].Model != "batch-one" || performance.Description != "external-after-save" {
 		t.Fatalf("committed value or external read-back edit was lost: %+v", performance)
 	}
-	stored, _, err := book.batch(context.Background(), batch.ID)
+	stored, _, err := book.Batch(context.Background(), batch.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +307,7 @@ func TestOwnerBuiltinRejectsEditingAnEmptyProfileCatalog(t *testing.T) {
 		"profile": "performance", "purposes": map[string]any{"agent.new": map[string]any{"provider": "launcher.gw", "model": "first-save"}}}})}
 	args := json.RawMessage(managedJSON(t, map[string]any{"items": items}))
 	before, puts := profileStoreSnapshot(st.memStore)
-	if _, err := s.toolOwnerActionPrepare(context.Background(), "server", "main", args); !errors.Is(err, errModelProfileEmpty) {
+	if _, err := s.toolOwnerActionPrepare(context.Background(), "server", "main", args); !errors.Is(err, models.ErrModelProfileEmpty) {
 		t.Fatalf("empty catalog approval: %v", err)
 	}
 	requireProfileStoreUnchanged(t, st.memStore, before, puts)
@@ -466,9 +319,9 @@ func TestOwnerBuiltinRejectsEditingAnEmptyProfileCatalog(t *testing.T) {
 func TestOwnerBuiltinOrphanTaskClearOnly(t *testing.T) {
 	s, _, st, book := ownerBuiltinService(t)
 	setTasks(s)
-	key := modelKey("task.gone")
-	record := modelRecord{Revision: 7, Binding: ModelBinding{Provider: "launcher.gw", Model: "orphan-old", Effort: "low"}}
-	if err := st.PutSetting(context.Background(), modelRecordKey("task.gone"), record); err != nil {
+	key := models.ModelKey("task.gone")
+	record := models.ModelRecord{Revision: 7, Binding: ModelBinding{Provider: "launcher.gw", Model: "orphan-old", Effort: "low"}}
+	if err := st.PutSetting(context.Background(), models.ModelRecordKey("task.gone"), record); err != nil {
 		t.Fatal(err)
 	}
 	batch, _, cards := prepareOwnerBuiltins(t, s, book, []map[string]any{
@@ -480,19 +333,19 @@ func TestOwnerBuiltinOrphanTaskClearOnly(t *testing.T) {
 	if result := callOwnerBuiltin(t, s, batch.Items[0]); result.IsError {
 		t.Fatalf("orphan clear: %+v", result)
 	}
-	var cleared modelRecord
-	if found, err := st.Setting(context.Background(), modelRecordKey("task.gone"), &cleared); err != nil || !found ||
+	var cleared models.ModelRecord
+	if found, err := st.Setting(context.Background(), models.ModelRecordKey("task.gone"), &cleared); err != nil || !found ||
 		cleared.Revision != 8 || cleared.Binding != (ModelBinding{}) {
 		t.Fatalf("orphan override after approved clear: found=%v record=%+v err=%v", found, cleared, err)
 	}
 
-	if err := st.PutSetting(context.Background(), modelRecordKey("task.other-gone"), modelRecord{Revision: 4,
+	if err := st.PutSetting(context.Background(), models.ModelRecordKey("task.other-gone"), models.ModelRecord{Revision: 4,
 		Binding: ModelBinding{Provider: "launcher.gw", Model: "still-present"}}); err != nil {
 		t.Fatal(err)
 	}
 	before := managedBusinessSnapshot(t, s, st)
 	result := callOwnerBuiltin(t, s, ownerActionItem{Tool: "persona_settings", Canonical: managedJSON(t, map[string]any{
-		"action": "set", "key": modelKey("task.other-gone"), "value": "launcher.gw"})})
+		"action": "set", "key": models.ModelKey("task.other-gone"), "value": "launcher.gw"})})
 	if !result.IsError || !strings.Contains(result.Content[0].Text, "only value null") {
 		t.Fatalf("nonexistent task accepted a non-empty binding: %+v", result)
 	}

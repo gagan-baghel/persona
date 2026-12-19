@@ -16,9 +16,10 @@ import re
 
 
 SCHEME = "PersonaOfflineUnitTests"
+PROFILES = ("full", "focused", "ipad-diagnostic", "terminal-feed")
 EXCLUDED = {
     "PersonaWatch", "PersonaWatchWidgets", "PersonaShare",
-    "PersonaVision", "PersonaVisionWidgets", "PersonaVisionNotify", "PersonaVisionShare",
+    "PersonaVision", "PersonaVisionWidgets", "PersonaVisionNotify", "PersonaVisionShare", "PersonaVisionUITests",
     "PersonaUITests", "AboutVersionAccessibilityHost", "AboutVersionAccessibilityUITests",
 }
 CANONICAL_SCHEMES = {
@@ -31,9 +32,14 @@ PACKAGES = {
     "PersonaKit": {"path": "Packages/PersonaKit"},
     "PersonaWire": {"path": "Packages/PersonaWire"},
     "PersonaCore": {"path": "Packages/PersonaCore"},
+    "PersonaTerminalVT": {"path": "Packages/PersonaTerminalVT"},
     "PersonaScreenKit": {"path": "Packages/PersonaScreenKit"},
     "PersonaInputKit": {"path": "Packages/PersonaInputKit"},
     "PersonaModuleAPI": {"path": "Packages/PersonaModuleAPI"},
+    "PersonaNavigationSchedules": {"path": "Packages/PersonaNavigationSchedules"},
+    "PersonaIntegrations": {"path": "Packages/PersonaIntegrations"},
+    "PersonaAgentSwitch": {"path": "Packages/PersonaAgentSwitch"},
+    "TasksKernel": {"path": "Packages/TasksKernel"},
     "MarqueeGlow": {"url": "https://github.com/szupzj18/MarqueeGlow", "exactVersion": "0.1.0"},
 }
 MODULE_CONDITIONS = "$(inherited) PERSONA_MODULE_SCREEN_SHARE PERSONA_MODULE_HEALTH PERSONA_MODULE_VOICE PERSONA_MODULE_WEEKLY_REVIEW"
@@ -83,16 +89,27 @@ DEPENDENCIES = {
         {"target": "PersonaWidgets"},
         {"target": "PersonaNotify"},
         *({"package": name} for name in (
-            "MarkdownUI", "BeautifulUI", "PersonaSSH", "PersonaKit", "PersonaCore",
+            "MarkdownUI", "BeautifulUI", "PersonaSSH", "PersonaKit", "PersonaCore", "PersonaTerminalVT",
             "MarqueeGlow", "PersonaScreenKit", "PersonaInputKit", "PersonaModuleAPI",
+            "PersonaNavigationSchedules", "PersonaIntegrations", "PersonaAgentSwitch",
         )),
+        {"package": "TasksKernel", "product": "TasksKernel"},
+        {"package": "TasksKernel", "product": "PersonalTodos"},
+        {"package": "TasksKernel", "product": "TaskWorkspace"},
     ],
     "PersonaTests": [
         {"package": "PersonaWire"},
         {"package": "PersonaModuleAPI"},
+        {"package": "PersonaNavigationSchedules"},
+        {"package": "PersonaIntegrations"},
+        {"package": "PersonaAgentSwitch"},
+        {"package": "TasksKernel", "product": "TasksKernel"},
+        {"package": "TasksKernel", "product": "PersonalTodos"},
+        {"package": "TasksKernel", "product": "TaskWorkspace"},
         {"target": "Persona"},
         {"sdk": "LiveCommunicationKit.framework", "weak": True},
         {"package": "PersonaCore", "product": "PersonaCoreTestSupport"},
+        {"package": "PersonaTerminalVT"},
     ],
     "PersonaWidgets": [{"package": "PersonaWire"}],
     "PersonaNotify": [{"package": "PersonaWire"}],
@@ -130,19 +147,22 @@ IPAD_DIAGNOSTIC_SUITES = {
     "AssistantHTMLCardTests.swift": ("AssistantHTMLCardTests",),
     "AssistantHTMLSecurityTests.swift": ("AssistantHTMLSecurityTests",),
 }
+TERMINAL_FEED_SUITES = {"TerminalGridTests.swift": ("TerminalFeedTests",)}
 
 
-def focused_sources(project, source_root=None, html_batches=False):
+def focused_sources(project, source_root=None, profile="focused"):
     """Resolve explicit test files and their reviewed cross-file dependencies."""
     root = Path(source_root) if source_root is not None else Path(__file__).resolve().parents[2] / "apple" / "PersonaTests"
-    declarations = dict(FOCUSED_SUITES)
-    if html_batches:
-        # ios-ipad-diagnostic executes these existing separate batches before its
-        # regular-width probe; the focused ios lane deliberately does not.
-        declarations.update(IPAD_DIAGNOSTIC_SUITES)
-    files = list(FOCUSED_FILES)
-    if html_batches:
-        files.extend(IPAD_DIAGNOSTIC_SUITES)
+    if profile == "terminal-feed":
+        declarations = TERMINAL_FEED_SUITES
+        files = list(declarations)
+    else:
+        declarations = dict(FOCUSED_SUITES)
+        files = list(FOCUSED_FILES)
+        if profile == "ipad-diagnostic":
+            # The diagnostic runs these separate batches before its regular-width probe.
+            declarations.update(IPAD_DIAGNOSTIC_SUITES)
+            files.extend(IPAD_DIAGNOSTIC_SUITES)
     for name in files:
         path = root / name
         if not path.is_file():
@@ -157,11 +177,10 @@ def focused_sources(project, source_root=None, html_batches=False):
             if not declaration:
                 raise ValueError(f"focused suite {suite} is missing from {name}; review the source list")
     canonical = project["targets"]["PersonaTests"]["sources"]
-    source_path = canonical[0]["path"]
-    return [
-        {"path": source_path, "includes": files},
-        deepcopy(canonical[1]),
-    ]
+    sources = [{"path": canonical[0]["path"], "includes": files}]
+    if profile != "terminal-feed":
+        sources.append(deepcopy(canonical[1]))  # The About tests compile the shared row.
+    return sources
 
 
 def _offline_action(action):
@@ -212,14 +231,14 @@ def validate_canonical_graph(project):
 
 def filtered(project, profile="full", source_root=None):
     """Keep the real host; narrow test sources only for an explicit focused profile."""
-    if profile not in {"full", "focused", "ipad-diagnostic"}:
+    if profile not in PROFILES:
         raise ValueError(f"unknown offline test source profile {profile!r}")
     if set(project["schemes"]) != CANONICAL_SCHEMES:
         raise ValueError("the canonical project schemes changed; regenerate and review the offline graph")
     if set(project["targets"]) - set(project["schemes"]) != {
         "PersonaTests", "PersonaWidgets", "PersonaNotify", "PersonaWatchWidgets",
         "PersonaVisionWidgets", "PersonaVisionNotify", "PersonaVisionShare", "PersonaShare", "PersonaUITests",
-        "AboutVersionAccessibilityUITests",
+        "AboutVersionAccessibilityUITests", "PersonaVisionUITests",
     }:
         raise ValueError("the canonical project targets changed; regenerate and review the offline graph")
     validate_canonical_graph(project)
@@ -246,7 +265,7 @@ def filtered(project, profile="full", source_root=None):
     if "PersonaUITests" in json.dumps(result):
         raise ValueError("offline graph must not contain the UI-test target")
     if profile != "full":
-        tests["sources"] = focused_sources(project, source_root=source_root, html_batches=profile == "ipad-diagnostic")
+        tests["sources"] = focused_sources(project, source_root=source_root, profile=profile)
         # Only the test target's source membership differs. The real host,
         # package graph, bundle loader and every test action stay canonical.
         comparison = deepcopy(result)
@@ -261,7 +280,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dump", type=Path, help="xcodegen dump --type json of the canonical whole project")
     parser.add_argument("output", type=Path)
-    parser.add_argument("--profile", choices=("full", "focused", "ipad-diagnostic"), default="full")
+    parser.add_argument("--profile", choices=PROFILES, default="full")
     parser.add_argument("--source-root", type=Path, help="staged apple/PersonaTests source root")
     args = parser.parse_args()
     result = filtered(json.loads(args.dump.read_text()), profile=args.profile, source_root=args.source_root)

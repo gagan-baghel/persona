@@ -12,18 +12,21 @@ import { FRAME_SANDBOX, frameNonce, frameShell } from "../lib/html-runtime/sanit
 import "../styles.css";
 
 await initI18n();
-const [{ CardConversation, CardItem, HtmlRuntime }, cards, { getState }, { Markdown }, { Toasts }] = await Promise.all([
+const [{ CardConversation, CardItem, HtmlRuntime }, cards, { getState }, { Markdown }, { Toasts }, { ExtensionWebBundleHost }] = await Promise.all([
   import("../ui/AssistantCard"),
   import("../lib/assistant-views"),
   import("../lib/store"),
   import("../ui/Markdown"),
   import("../ui/atoms"),
+  import("../views/extensions/ExtensionWebBundleHost"),
 ]);
 
 const lab = {
   posts: [] as { kind: string; text?: string; url?: string }[],
   pwned: [] as string[],
+  revoked: 0,
   card: (_html: string, _opts?: { height?: number; title?: string }) => {},
+  extensionBundle: (_html: string, _opts?: { assets?: Record<string, string>; verified?: boolean; extensionName?: string; pageTitle?: string }) => {},
   rawFrame: (_head: string, _body: string) => {},
 };
 (window as unknown as { lab: typeof lab }).lab = lab;
@@ -71,6 +74,51 @@ lab.card = (html, opts = {}) => {
             </CardItem.Provider>
           </CardConversation.Provider>
         </HtmlRuntime.Provider>
+        <Toasts />
+      </main>
+    </StrictMode>,
+  ));
+};
+lab.extensionBundle = (html, opts = {}) => {
+  const id = `ext-${++n}`;
+  const digest = `sha256:lab-${id}`;
+  const status = {
+    extension_id: "steam",
+    extension_name: opts.extensionName ?? "Steam",
+    page_id: "mahjong-table",
+    page_title: opts.pageTitle ?? "Mahjong Soul Table",
+    publisher: { verified: opts.verified ?? true, name: opts.verified === false ? undefined : "Persona Official" },
+    tier: "static" as const,
+    entry: "index.html",
+    state: "enabled" as const,
+    digest,
+    revision: "fixture-revision-1",
+    allowed_actions: [],
+    fallback_ui: "mahjong-declarative",
+    files: [{ path: "index.html", sha256: digest, bytes: html.length }],
+    static_findings: [],
+    receipt: {
+      receipt_id: `rcpt-${id}`,
+      digest,
+      revision: "fixture-revision-1",
+      verdict: "PASS" as const,
+      report: "Lab verified bundle.",
+      reviewed_at: new Date().toISOString(),
+    },
+    authorized_at: new Date().toISOString(),
+  };
+  const payload = { digest, revision: "fixture-revision-1", entry: "index.html", html, assets: opts.assets ?? {} };
+  flushSync(() => root.render(
+    <StrictMode>
+      <main className="min-h-dvh bg-page p-4 text-ink" style={{ width }}>
+        <ExtensionWebBundleHost
+          key={id}
+          status={status}
+          payload={payload}
+          onRevoke={() => {
+            lab.revoked++;
+          }}
+        />
         <Toasts />
       </main>
     </StrictMode>,

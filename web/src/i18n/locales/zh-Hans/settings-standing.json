@@ -1,7 +1,7 @@
 {
   "title": "长期授权",
   "description": "已授予指定电脑、目录或对外消息范围的权限。可在上方添加消息授权，或在主对话中让 Persona 添加。",
-  "footer": "撤销后，后续任务和审批将不再使用此授权，已交付的工作和指令不受影响。动作是否可撤回描述的是获准执行的工作；这里的每条授权都可以撤销。",
+  "footer": "你可以在这里撤销任何授权，停止今后的自动执行。已经发出的消息或已经合入的代码等操作，可能无法撤回。",
   "refresh": "刷新",
   "machine": "电脑",
   "directory": "仓库 / 目录",
@@ -35,5 +35,14 @@
   "action_delete": "删除数据",
   "action_spend": "支付费用",
   "condition_ci_green": "所有检查通过",
-  "condition_no_conflicts": "无合并冲突"
+  "condition_no_conflicts": "无合并冲突",
+  "delegation_session": "Agent 会话",
+  "delegation_task": "任务",
+  "delegation_topic": "主题",
+  "delegation_recipients": "收件人",
+  "delegation_expires": "到期时间",
+  "delegation_groups": "允许群消息",
+  "delegation_everyone": "允许提及所有人",
+  "delegation_description": "主对话中授予的沟通范围。可在此撤销，停止后续使用。",
+  "delegation_empty": "此任务或 Agent 没有匹配的沟通授权。"
 }

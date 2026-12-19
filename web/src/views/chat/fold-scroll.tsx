@@ -1,6 +1,8 @@
 // A folded block (a long message's first ten lines, a subagent's prompt, a recap) scrolls inside its fold: the wheel, a
 // trackpad or a finger over it shows what is folded away, and at its top or end the chat scrolls on (the browser's
-// default overscroll chain, no `overscroll-behavior: contain`). Its bottom fades while there is more below.
+// default overscroll chain, no `overscroll-behavior: contain`). An edge fades while there is more past it (the owner,
+// 2026-12-05): at its top only the bottom, in the middle both, at its end only the top; a block that does not scroll
+// has no fade.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { cx } from "../../ui/atoms";
 
@@ -8,8 +10,16 @@ import { cx } from "../../ui/atoms";
  *  the reader leaving the end. */
 export const FOLD_SCROLL = "data-fold-scroll";
 
-/** The fade at a fold's bottom while there is more below it. */
-export const FOLD_FADE = "linear-gradient(180deg,#000 calc(100% - 28px),transparent)";
+/** A mask reads only alpha: its opaque stop, never a color drawn on screen (so no color token applies). */
+const OPAQUE = "black";
+
+/** The fade at the edges of a fold that have more past them, 28 px each (as the bubble's was); none when neither has. */
+export function foldFade(above: boolean, below: boolean): string | undefined {
+  if (above && below) return `linear-gradient(180deg,transparent,${OPAQUE} 28px,${OPAQUE} calc(100% - 28px),transparent)`;
+  if (below) return `linear-gradient(180deg,${OPAQUE} calc(100% - 28px),transparent)`;
+  if (above) return `linear-gradient(180deg,transparent,${OPAQUE} 28px)`;
+  return undefined;
+}
 
 interface Box {
   scrollTop: number;
@@ -20,6 +30,11 @@ interface Box {
 /** Whether a box has more below what it shows. */
 export function moreBelow(b: Box): boolean {
   return b.scrollTop + b.clientHeight < b.scrollHeight - 2;
+}
+
+/** Whether a box has more above what it shows (it was scrolled down). */
+export function moreAbove(b: Box): boolean {
+  return b.scrollTop > 2;
 }
 
 /** Whether a box can still scroll by `dy` (down when positive): if not, the wheel goes on to the chat. */
@@ -35,16 +50,16 @@ export function scrollsAFold(target: EventTarget | null, root: Element, dy: numb
   return !!el && root.contains(el) && scrollsBy(el, dy);
 }
 
-/** The props for a fold that scrolls while `folded`: its onScroll, the fade while there is more below, the attribute.
- *  It measures again when it resizes and when any of `deps` changes. */
+/** The props for a fold that scrolls while `folded`: its onScroll, the fade at the edges with more past them, the
+ *  attribute. It measures again when it resizes and when any of `deps` changes. */
 export function useFoldScroll(ref: RefObject<HTMLElement | null>, folded: boolean, deps: unknown[]) {
-  // before it is measured (and drawn on the server) a fold has more below: it is at its top
-  const [more, setMore] = useState(true);
+  // before it is measured (and drawn on the server) a fold is at its top with more below
+  const [more, setMore] = useState({ above: false, below: true });
   const measure = useCallback(() => {
     const el = ref.current;
     if (!el) return;
-    const m = moreBelow(el);
-    setMore((v) => (v === m ? v : m));
+    const above = moreAbove(el), below = moreBelow(el);
+    setMore((v) => (v.above === above && v.below === below ? v : { above, below }));
   }, [ref]);
   // only while folded: an open block draws no fade (reading every bubble's height on a chat's first draw forced a layout)
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -58,7 +73,7 @@ export function useFoldScroll(ref: RefObject<HTMLElement | null>, folded: boolea
     return () => ro.disconnect();
   }, [ref, measure, folded]);
   if (!folded) return {};
-  const mask = more ? FOLD_FADE : undefined;
+  const mask = foldFade(more.above, more.below);
   const style: CSSProperties | undefined = mask ? { maskImage: mask, WebkitMaskImage: mask } : undefined;
   return { onScroll: measure, style, [FOLD_SCROLL]: "" };
 }

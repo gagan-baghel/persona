@@ -21,12 +21,12 @@ mkdir -p "$ROOT" && chmod 700 "$ROOT"
 
 url() { python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("database_url",""))' "$CFG" 2>/dev/null || true; }
 # The user (part 1) or database (part 2) of a Postgres URL; "" when it has none.
-url_part() { python3 -c 'import sys, urllib.parse as u
+url_part() { NEW_DATABASE_URL="$1" python3 -c 'import os, sys, urllib.parse as u
 try:
-    p = u.urlsplit(sys.argv[1])
-    print((p.username or "") if sys.argv[2] == "1" else p.path.lstrip("/"))
+    p = u.urlsplit(os.environ["NEW_DATABASE_URL"])
+    print((p.username or "") if sys.argv[1] == "1" else p.path.lstrip("/"))
 except ValueError:
-    print("")' "$1" "$2"; }
+    print("")' "$2"; }
 # The user a container's Postgres was made with (its POSTGRES_USER), "postgres" when it was not given.
 # Capture docker output instead of piping into early-exiting readers (`head -1`, `grep -q`): under
 # `set -o pipefail`, closing the pipe early can send SIGPIPE (141) to docker and hide a real match (#14644).
@@ -116,16 +116,37 @@ else
     echo "docker run failed: $NAME was not started; its volume was removed, so running this again starts clean" >&2
     exit 1
   fi
-  [ -f "$CFG" ] || echo '{}' > "$CFG"
   umask 077
-  python3 - "$CFG" "postgres://persona:$PW@127.0.0.1:$PORT/persona?sslmode=disable" <<'PY'
-import json, sys
-path, url = sys.argv[1], sys.argv[2]
-cfg = json.load(open(path))
+  NEW_DATABASE_URL="postgres://persona:$PW@127.0.0.1:$PORT/persona?sslmode=disable" python3 - "$CFG" <<'PY'
+import json, os, sys, tempfile
+path = sys.argv[1]
+url = os.environ["NEW_DATABASE_URL"]
+if os.path.exists(path):
+    with open(path, encoding="utf-8") as source:
+        cfg = json.load(source)
+else:
+    cfg = {}
 if cfg.get("database_url"):
     sys.exit("hub.json got a database_url meanwhile; it is not rewritten")
 cfg["database_url"] = url
-json.dump(cfg, open(path, "w"), indent=2, ensure_ascii=False)
+directory = os.path.dirname(os.path.abspath(path))
+fd, temporary = tempfile.mkstemp(prefix=".hub.json.", dir=directory)
+try:
+    try:
+        target = os.fdopen(fd, "w", encoding="utf-8")
+    except BaseException:
+        os.close(fd)
+        raise
+    with target:
+        os.fchmod(target.fileno(), 0o600)
+        json.dump(cfg, target, indent=2, ensure_ascii=False)
+        target.write("\n")
+        target.flush()
+        os.fsync(target.fileno())
+    os.replace(temporary, path)
+finally:
+    if os.path.exists(temporary):
+        os.unlink(temporary)
 PY
   chmod 600 "$CFG"
   echo "created $NAME"
@@ -141,9 +162,9 @@ DB_NAME=${DB_NAME:-persona}
 # (--network host, where publishing a port does not work) listens on the port the hub connects to, database_url's.
 INNER=5432
 if [ "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$NAME" 2>/dev/null)" = host ]; then
-  INNER=$(python3 -c 'import sys, urllib.parse as u
-try: print(u.urlsplit(sys.argv[1]).port or 5432)
-except ValueError: print(5432)' "$(url)")
+  INNER=$(NEW_DATABASE_URL="$(url)" python3 -c 'import os, urllib.parse as u
+try: print(u.urlsplit(os.environ["NEW_DATABASE_URL"]).port or 5432)
+except ValueError: print(5432)')
 fi
 in_db() { docker exec -e PGPORT="$INNER" "$NAME" "$@"; }
 for _ in $(seq 1 30); do

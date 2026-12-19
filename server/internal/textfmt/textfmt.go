@@ -7,49 +7,63 @@ package textfmt
 
 import (
 	"fmt"
+	"net/url"
 	"path"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/sdk/go/textfmt"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Clip is s cut to its first n runes plus an ellipsis; a string of at most n runes comes back as it is, without a copy.
-func Clip(s string, n int) string {
-	if head, cut := runePrefix(s, n); cut {
-		return head + "…"
+func Clip(s string, n int) string { return textfmt.Clip(s, n) }
+
+// ClipMiddle is s's first and last n runes with an ellipsis line between them: a last answer says what was done first
+// and what is left last. Text of at most 2n runes comes back as it is.
+func ClipMiddle(s string, n int) string {
+	if utf8.RuneCountInString(s) <= 2*n {
+		return s
 	}
-	return s
+	r := []rune(s)
+	return string(r[:n]) + "\n…\n" + string(r[len(r)-n:])
+}
+
+// ClipBytes is s in at most maxBytes bytes of valid UTF-8: as it is when it fits, else cut at a rune boundary, trimmed
+// and ended with an ellipsis (the ellipsis counted). A budget of 3 bytes or less leaves nothing.
+func ClipBytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= 3 {
+		return ""
+	}
+	n := maxBytes - 3
+	for n > 0 && !utf8.ValidString(s[:n]) {
+		n--
+	}
+	return strings.TrimSpace(s[:n]) + "…"
+}
+
+// CutBytes is s in at most maxBytes bytes, cut at a rune boundary and without an ellipsis, for a field stored under a
+// byte cap: a cut that split a rune would leave bytes Postgres refuses as invalid UTF-8. A string that fits comes back
+// as it is, without a copy; a budget of 0 or less leaves nothing.
+func CutBytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := max(maxBytes, 0)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 // Cut is s cut to its first n runes, without an ellipsis; a string of at most n runes comes back as it is, without a
 // copy.
-func Cut(s string, n int) string {
-	head, _ := runePrefix(s, n)
-	return head
-}
-
-// runePrefix is s's first n runes, and whether that left anything off. Ranging over s steps through the same runes as
-// []rune(s) (one U+FFFD per invalid byte), so the cut lands where string([]rune(s)[:n]) puts it: a valid prefix is cut
-// at its byte offset, and one with invalid bytes still has them replaced. An uncut s is kept as it is, invalid bytes
-// and all.
-func runePrefix(s string, n int) (string, bool) {
-	if len(s) <= n { // n bytes are at most n runes
-		return s, false
-	}
-	runes := 0
-	for i := range s {
-		if runes == n { // rune n+1 starts at i
-			if utf8.ValidString(s[:i]) {
-				return s[:i], true
-			}
-			return string([]rune(s[:i])), true
-		}
-		runes++
-	}
-	return s, false
-}
+func Cut(s string, n int) string { return textfmt.Cut(s, n) }
 
 // OneLine is s with every run of white space (line breaks among them) one space, trimmed.
 func OneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
@@ -99,6 +113,27 @@ func Short(id string) string {
 		return id[:8]
 	}
 	return id
+}
+
+// validWebURLText is the same bounded URL shape the Assistant uses to extract links from prose.
+var validWebURLText = lazyre.New(`https?://[^\s<>()\[\]"'，。；、）]+`)
+
+// ValidWebURL returns raw trimmed when it is a well-formed http(s) URL with a non-empty host; "" otherwise.
+func ValidWebURL(raw string) string {
+	u := strings.TrimSpace(raw)
+	if u == "" || validWebURLText.FindString(u) != u {
+		return ""
+	}
+	parsed, err := url.Parse(u)
+	if err != nil || parsed.Host == "" {
+		return ""
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		return u
+	default:
+		return ""
+	}
 }
 
 // StateNames are the agent states (proto.State*) as the apps say them.

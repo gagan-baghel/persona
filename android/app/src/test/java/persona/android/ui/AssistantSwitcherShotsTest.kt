@@ -178,7 +178,8 @@ class AssistantSwitcherShotsTest {
                         switcher = { head, trailing, fallback ->
                             AssistantSwitcher(fake, waiting, hubOnline = true, onManage = onManage, headModifier = head,
                                 ticking = false, trailing = trailing, fallback = fallback)
-                        })
+                        },
+                        fullWindowSearch = true)
                 }, width = 328.dp, pageStart = 328.dp, shown = true) {}
             }
         }

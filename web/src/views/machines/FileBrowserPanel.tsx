@@ -3,11 +3,15 @@
 // lightweight UTF-8 editor with mtime+SHA-256 CAS & pre-save unified diff confirmation,
 // sensitive-file warnings, create/rename/move/safe-delete, log tail, streaming download & upload.
 // Strictly human-facing Web UI only — zero AI MCP tools, kept inside the lazy chunk.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { setClientHeaders } from "../../lib/early-contract";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { currentLanguage, formatDate, t } from "../../i18n";
 import { api, ApiError, enc, errorText, getToken, isAbort } from "../../lib/api";
+import { downloadHubFile, fileOpenRoutePath, onDownloadLinkClick } from "../../lib/url-sign";
 import { BASE } from "../../lib/base";
+import { fileName } from "../../lib/files";
 import { writableHere } from "../../lib/files-nav";
+import { sameTreePath } from "../../lib/files-tree";
 import { isWindowsDriveRoot, normalizeWindowsFolder, pathBreadcrumbs } from "../../lib/folder-picker";
 import { openPanel } from "../../lib/panel";
 import { hubHas, useStore } from "../../lib/store";
@@ -20,6 +24,7 @@ import type { Machine } from "../../lib/types";
 import { MachineTool, type MachineToolProps } from "./MachinePicker";
 import { Button, cx, IconButton, Loading, Menu } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import { onSegmentKey } from "../../ui/Segmented";
 import {
   classifySensitivePathClient,
   computeLineDiff,
@@ -30,6 +35,9 @@ import {
 } from "./fileDiff";
 import { classifyMachineFilePreview, isLikelyMediaFileName } from "./fileMedia";
 import { MachineFileMediaPreview } from "./MachineFileMediaPreview";
+import { FILE_ARCHIVE_FEATURE, isArchiveFile } from "../session/files/archive";
+
+const LazyArchiveView = lazy(() => import("../session/files/ArchiveView").then((m) => ({ default: m.ArchiveView })));
 
 export interface MachineFileRoot {
   id: string;
@@ -165,9 +173,9 @@ const LARGE_LOG_THRESHOLD = 256 * 1024;
 const DEFAULT_EDIT_MAX_BYTES = 1024 * 1024; // 1 MiB
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MiB
 
-/** Streaming single-file download URL on the authenticated Hub HTTP route. */
+/** Streaming single-file download URL on the authenticated Hub HTTP route (tokenless; callers sign or attach Authorization). */
 export function machineFileDownloadURL(mid: string, path: string, opts: { inline?: boolean } = {}): string {
-  return `${BASE}/api/v1/machines/${enc(mid)}/files/download?path=${enc(path)}${opts.inline ? "&inline=1" : ""}&token=${enc(getToken())}`;
+  return `${BASE}/api/v1/machines/${enc(mid)}/files/download?path=${enc(path)}${opts.inline ? "&inline=1" : ""}`;
 }
 
 /** Streaming upload URL on the authenticated Hub HTTP route. */
@@ -272,17 +280,17 @@ function classifyTargetPath(dir: MachineFileListResponse | null, name: string): 
   return { sensitive: false, reason: "" };
 }
 
-type DirectoryTarget = { path?: string; routed?: boolean };
+type DirectoryTarget = { path?: string; file?: string; routed?: boolean };
 
-export function FileBrowserPanel({ path, routed, ...props }: MachineToolProps & DirectoryTarget) {
+export function FileBrowserPanel({ path, file, routed, ...props }: MachineToolProps & DirectoryTarget) {
   return (
     <MachineTool {...props}>
-      {(machine) => <FileBrowser machine={machine} path={path} routed={routed} />}
+      {(machine) => <FileBrowser machine={machine} path={path} file={file} routed={routed} />}
     </MachineTool>
   );
 }
 
-function FileBrowser({ machine, path, routed }: { machine?: Machine } & DirectoryTarget) {
+function FileBrowser({ machine, path, file, routed }: { machine?: Machine } & DirectoryTarget) {
   const [roots, setRoots] = useState<MachineFileRoot[]>([]);
   const [rootsLoading, setRootsLoading] = useState(false);
   const [rootsError, setRootsError] = useState("");
@@ -350,8 +358,11 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
   const [uploadSensitiveAck, setUploadSensitiveAck] = useState(false);
 
   const currentDirRef = useRef<{ mid: string; path: string }>({ mid: "", path: "" });
+  const scopeGenRef = useRef(0);
+  const fileGenRef = useRef(0);
   const dirAbort = useRef<AbortController | null>(null);
   const fileAbort = useRef<AbortController | null>(null);
+  const autoOpenedFileRef = useRef("");
 
   const resetEditor = useCallback(() => {
     setEditing(false);
@@ -361,6 +372,13 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
     setSaving(false);
     setSavedNotice("");
     setCasConflict(false);
+  }, []);
+
+  const abortFileLoad = useCallback(() => {
+    fileGenRef.current += 1;
+    fileAbort.current?.abort();
+    fileAbort.current = null;
+    setLoadingFile(false);
   }, []);
 
   const loadDirectory = useCallback(async (mid: string, targetPath: string) => {
@@ -421,6 +439,7 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
 
   const loadFile = useCallback(async (mid: string, targetPath: string, viewMode: ViewMode, lines: number) => {
     if (!mid || !targetPath) return;
+    const fileGen = ++fileGenRef.current;
     fileAbort.current?.abort();
     const ctrl = new AbortController();
     fileAbort.current = ctrl;
@@ -433,7 +452,7 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
           `/machines/${enc(mid)}/files/tail?path=${enc(targetPath)}&lines=${lines}`,
           { signal: ctrl.signal },
         );
-        if (ctrl.signal.aborted) return;
+        if (ctrl.signal.aborted || fileGenRef.current !== fileGen) return;
         setTail(res);
         setPreview(null);
       } else {
@@ -441,20 +460,23 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
           `/machines/${enc(mid)}/files/preview?path=${enc(targetPath)}`,
           { signal: ctrl.signal },
         );
-        if (ctrl.signal.aborted) return;
+        if (ctrl.signal.aborted || fileGenRef.current !== fileGen) return;
         setPreview(res);
         setTail(null);
       }
     } catch (err) {
-      if (isAbort(err)) return;
+      if (ctrl.signal.aborted || fileGenRef.current !== fileGen || isAbort(err)) return;
       setFileError(t("machines-files.load_error", { error: errorText(err) }));
     } finally {
-      if (!ctrl.signal.aborted) setLoadingFile(false);
+      if (!ctrl.signal.aborted && fileGenRef.current === fileGen) setLoadingFile(false);
     }
   }, [resetEditor]);
 
   // List the requested folder immediately. Optional root shortcuts load independently.
   useEffect(() => {
+    scopeGenRef.current += 1;
+    fileGenRef.current += 1;
+    autoOpenedFileRef.current = "";
     setLegacy(false);
     select(null);
     setInfo(null);
@@ -467,20 +489,29 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
     setSelectedEntry(null);
     setPreview(null);
     setTail(null);
+    setLoadingFile(false);
     setFileError("");
     setCreateKind(null);
+    setCreating(false);
     setRenameTarget(null);
+    setRenaming(false);
     setDeleteTarget(null);
+    setDeleting(false);
     setPendingUpload(null);
     setUploadSensitiveAck(false);
     setUploadProgress(null);
     currentDirRef.current = { mid: machine?.id ?? "", path: "" };
     resetEditor();
-    if (!machine?.online) return;
+    if (!machine?.online) {
+      setLoadingDir(false);
+      return;
+    }
 
     void loadDirectory(machine.id, path || "~");
 
     return () => {
+      scopeGenRef.current += 1;
+      fileGenRef.current += 1;
       dirAbort.current?.abort();
       fileAbort.current?.abort();
       uploadXhrRef.current?.abort();
@@ -523,6 +554,7 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
 
   const openDrives = useCallback(() => {
     dirAbort.current?.abort();
+    abortFileLoad();
     setLoadingDir(false);
     setDrivesView(true);
     setFilter("");
@@ -536,11 +568,12 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
     setPendingUpload(null);
     setUploadSensitiveAck(false);
     resetEditor();
-  }, [resetEditor]);
+  }, [abortFileLoad, resetEditor]);
 
   const openEntry = useCallback((entry: MachineFileEntry) => {
     if (!machine?.online) return;
     if (isNavigableDir(entry)) {
+      abortFileLoad();
       setSelectedEntry(null);
       setPreview(null);
       setTail(null);
@@ -555,7 +588,24 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
     setSelectedEntry(entry);
     setMode(nextMode);
     void loadFile(machine.id, entry.path, nextMode, tailLines);
-  }, [machine?.id, machine?.online, browse, loadFile, tailLines, resetEditor]);
+  }, [machine?.id, machine?.online, abortFileLoad, browse, loadFile, tailLines, resetEditor]);
+
+  useEffect(() => {
+    if (!file) {
+      autoOpenedFileRef.current = "";
+      return;
+    }
+    if (!machine?.online || !dir) return;
+    const key = `${machine.id}\0${file}`;
+    if (autoOpenedFileRef.current === key) return;
+    const match = dir.entries.find(
+      (entry) =>
+        !isNavigableDir(entry) &&
+        (entry.path === file || sameTreePath(entry.path, file) || (file.startsWith("~/") && entry.name === fileName(file))),
+    );
+    autoOpenedFileRef.current = key;
+    if (match) openEntry(match);
+  }, [machine?.id, machine?.online, dir, file, openEntry]);
 
   const switchMode = useCallback((nextMode: ViewMode) => {
     setMode(nextMode);
@@ -597,11 +647,15 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
 
   const confirmSave = useCallback(async () => {
     if (!machine?.online || !preview || !preview.mtime || !preview.sha256) return;
+    const scopeGen = scopeGenRef.current;
+    const fileGen = fileGenRef.current;
+    const targetMid = machine.id;
+    const targetDir = dir?.path ?? "";
     setSaving(true);
     setFileError("");
     setCasConflict(false);
     try {
-      const res = await api<MachineFileWriteResponse>(`/machines/${enc(machine.id)}/files/content`, {
+      const res = await api<MachineFileWriteResponse>(`/machines/${enc(targetMid)}/files/content`, {
         method: "PUT",
         json: {
           path: preview.path,
@@ -612,26 +666,32 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
           confirm_sensitive: preview.sensitive ? sensitiveSaveAck : false,
         },
       });
-      setPreview({
-        ...preview,
-        text: saveText,
-        size: res.size,
-        bytes_read: res.size,
-        mode: res.mode,
-        perm: res.perm,
-        mtime: res.mtime,
-        revision: res.revision,
-        sha256: res.sha256,
-        sensitive: res.sensitive ?? preview.sensitive,
-        sensitive_reason: res.sensitive_reason ?? preview.sensitive_reason,
-      });
-      setEditing(false);
-      setDraftEol("lf");
-      setReviewingDiff(false);
-      setSensitiveSaveAck(false);
-      setSavedNotice(t("machines-files.saved_notice"));
-      if (dir?.path) void loadDirectory(machine.id, dir.path);
+      if (scopeGenRef.current !== scopeGen) return;
+      if (fileGenRef.current === fileGen) {
+        setPreview({
+          ...preview,
+          text: saveText,
+          size: res.size,
+          bytes_read: res.size,
+          mode: res.mode,
+          perm: res.perm,
+          mtime: res.mtime,
+          revision: res.revision,
+          sha256: res.sha256,
+          sensitive: res.sensitive ?? preview.sensitive,
+          sensitive_reason: res.sensitive_reason ?? preview.sensitive_reason,
+        });
+        setEditing(false);
+        setDraftEol("lf");
+        setReviewingDiff(false);
+        setSensitiveSaveAck(false);
+        setSavedNotice(t("machines-files.saved_notice"));
+      }
+      if (targetDir && currentDirRef.current.mid === targetMid && currentDirRef.current.path === targetDir) {
+        void loadDirectory(targetMid, targetDir);
+      }
     } catch (err) {
+      if (scopeGenRef.current !== scopeGen || fileGenRef.current !== fileGen) return;
       if (err instanceof ApiError && err.code === "file_changed") {
         setCasConflict(true);
         setReviewingDiff(false);
@@ -639,39 +699,49 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
         setFileError(t("machines-files.action_error", { error: errorText(err) }));
       }
     } finally {
-      setSaving(false);
+      if (scopeGenRef.current === scopeGen && fileGenRef.current === fileGen) setSaving(false);
     }
   }, [machine?.id, machine?.online, preview, saveText, sensitiveSaveAck, dir?.path, loadDirectory]);
 
   const submitCreate = useCallback(async () => {
     if (!machine?.online || !dir?.path || !createKind || !createName.trim()) return;
+    const scopeGen = scopeGenRef.current;
+    const targetMid = machine.id;
+    const targetDir = dir.path;
+    const kind = createKind;
     const sens = createServerSensitive ? { sensitive: true, reason: createServerSensitive.reason } : classifyTargetPath(dir, createName);
     setCreating(true);
     setDirError("");
     setDirNotice("");
     try {
-      const res = await api<MachineFileCreateResponse>(`/machines/${enc(machine.id)}/files/create`, {
+      const res = await api<MachineFileCreateResponse>(`/machines/${enc(targetMid)}/files/create`, {
         method: "POST",
         json: {
-          dir: dir.path,
+          dir: targetDir,
           name: createName.trim(),
-          kind: createKind,
-          text: createKind === "file" ? createText : undefined,
+          kind,
+          text: kind === "file" ? createText : undefined,
           confirm_sensitive: sens.sensitive ? createSensitiveAck : false,
         },
       });
+      if (scopeGenRef.current !== scopeGen) return;
       setCreateKind(null);
       setCreateName("");
       setCreateText("");
       setCreateSensitiveAck(false);
       setCreateServerSensitive(null);
-      await loadDirectory(machine.id, dir.path);
-      if (createKind === "file" && res.entry) {
-        setSelectedEntry(res.entry);
-        setMode("preview");
-        void loadFile(machine.id, res.entry.path, "preview", tailLines);
+      const stillInDir = currentDirRef.current.mid === targetMid && currentDirRef.current.path === targetDir;
+      if (stillInDir) {
+        await loadDirectory(targetMid, targetDir);
+        if (scopeGenRef.current !== scopeGen) return;
+        if (kind === "file" && res.entry && currentDirRef.current.mid === targetMid && currentDirRef.current.path === targetDir) {
+          setSelectedEntry(res.entry);
+          setMode("preview");
+          void loadFile(targetMid, res.entry.path, "preview", tailLines);
+        }
       }
     } catch (err) {
+      if (scopeGenRef.current !== scopeGen) return;
       if (err instanceof ApiError && err.code === "machine_file_sensitive_confirm") {
         const reason = typeof err.body.sensitive_reason === "string" ? err.body.sensitive_reason : "";
         setCreateServerSensitive({ reason });
@@ -681,19 +751,22 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
         setDirError(t("machines-files.action_error", { error: errorText(err) }));
       }
     } finally {
-      setCreating(false);
+      if (scopeGenRef.current === scopeGen) setCreating(false);
     }
   }, [machine?.id, machine?.online, dir, createKind, createName, createText, createSensitiveAck, createServerSensitive, loadDirectory, loadFile, tailLines]);
 
   const submitRename = useCallback(async () => {
     if (!machine?.online || !renameTarget || !renameDest.trim()) return;
+    const scopeGen = scopeGenRef.current;
+    const targetMid = machine.id;
+    const targetDir = dir?.path ?? "";
     const destSens = classifySensitivePathClient(renameDest);
     const needsSensitive = Boolean(renameTarget.sensitive || destSens.sensitive);
     setRenaming(true);
     setDirError("");
     setDirNotice("");
     try {
-      const res = await api<MachineFileRenameResponse>(`/machines/${enc(machine.id)}/files/entry`, {
+      const res = await api<MachineFileRenameResponse>(`/machines/${enc(targetMid)}/files/entry`, {
         method: "PATCH",
         json: {
           path: renameTarget.path,
@@ -701,13 +774,15 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
           confirm_sensitive: needsSensitive ? renameSensitiveAck : false,
         },
       });
+      if (scopeGenRef.current !== scopeGen) return;
       const oldPath = renameTarget.path;
       const newPath = res.entry.path || res.path;
       const oldTrimmed = oldPath.replace(/\/+$/, "");
       const oldPrefix = `${oldTrimmed}/`;
-      const renamedDir = renameTarget.kind === "dir" || res.entry.kind === "dir" || dir?.path === oldPath;
+      const renamedDir = renameTarget.kind === "dir" || res.entry.kind === "dir" || targetDir === oldPath;
       if (renamedDir) {
         if (selectedEntry && (selectedEntry.path === oldPath || selectedEntry.path.startsWith(oldPrefix))) {
+          abortFileLoad();
           setSelectedEntry(null);
           setPreview(null);
           setTail(null);
@@ -721,43 +796,49 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
         setSelectedEntry(res.entry);
         setPreview(null);
         setTail(null);
-        void loadFile(machine.id, newPath, mode, tailLines);
+        void loadFile(targetMid, newPath, mode, tailLines);
       }
       setRenameTarget(null);
       setRenameDest("");
       setRenameSensitiveAck(false);
-      if (dir?.path) {
-        const curTrimmed = dir.path.replace(/\/+$/, "");
-        if (renamedDir && newPath && (curTrimmed === oldTrimmed || dir.path.startsWith(oldPrefix))) {
+      if (targetDir && currentDirRef.current.mid === targetMid && currentDirRef.current.path === targetDir) {
+        const curTrimmed = targetDir.replace(/\/+$/, "");
+        if (renamedDir && newPath && (curTrimmed === oldTrimmed || targetDir.startsWith(oldPrefix))) {
           const nextDir = curTrimmed === oldTrimmed
             ? newPath
-            : `${newPath.replace(/\/+$/, "")}${dir.path.slice(oldTrimmed.length)}`;
-          browse(machine.id, nextDir);
+            : `${newPath.replace(/\/+$/, "")}${targetDir.slice(oldTrimmed.length)}`;
+          browse(targetMid, nextDir);
         } else {
-          void loadDirectory(machine.id, dir.path);
+          void loadDirectory(targetMid, targetDir);
         }
       }
     } catch (err) {
+      if (scopeGenRef.current !== scopeGen) return;
       setDirError(t("machines-files.action_error", { error: errorText(err) }));
     } finally {
-      setRenaming(false);
+      if (scopeGenRef.current === scopeGen) setRenaming(false);
     }
-  }, [machine?.id, machine?.online, renameTarget, renameDest, renameSensitiveAck, selectedEntry, preview?.path, tail?.path, mode, tailLines, dir?.path, browse, loadDirectory, loadFile, resetEditor]);
+  }, [machine?.id, machine?.online, renameTarget, renameDest, renameSensitiveAck, selectedEntry, preview?.path, tail?.path, mode, tailLines, dir?.path, abortFileLoad, browse, loadDirectory, loadFile, resetEditor]);
 
   const submitDelete = useCallback(async () => {
     if (!machine?.online || !deleteTarget) return;
+    const scopeGen = scopeGenRef.current;
+    const targetMid = machine.id;
+    const targetDir = dir?.path ?? "";
     setDeleting(true);
     setDirError("");
     setDirNotice("");
     try {
-      await api<MachineFileDeleteResponse>(`/machines/${enc(machine.id)}/files/entry`, {
+      await api<MachineFileDeleteResponse>(`/machines/${enc(targetMid)}/files/entry`, {
         method: "DELETE",
         json: {
           path: deleteTarget.path,
           confirm_sensitive: deleteTarget.sensitive ? deleteSensitiveAck : false,
         },
       });
+      if (scopeGenRef.current !== scopeGen) return;
       if (selectedEntry?.path === deleteTarget.path) {
+        abortFileLoad();
         setSelectedEntry(null);
         setPreview(null);
         setTail(null);
@@ -765,13 +846,16 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
       }
       setDeleteTarget(null);
       setDeleteSensitiveAck(false);
-      if (dir?.path) void loadDirectory(machine.id, dir.path);
+      if (targetDir && currentDirRef.current.mid === targetMid && currentDirRef.current.path === targetDir) {
+        void loadDirectory(targetMid, targetDir);
+      }
     } catch (err) {
+      if (scopeGenRef.current !== scopeGen) return;
       setDirError(t("machines-files.action_error", { error: errorText(err) }));
     } finally {
-      setDeleting(false);
+      if (scopeGenRef.current === scopeGen) setDeleting(false);
     }
-  }, [machine?.id, machine?.online, deleteTarget, deleteSensitiveAck, selectedEntry?.path, dir?.path, loadDirectory, resetEditor]);
+  }, [machine?.id, machine?.online, deleteTarget, deleteSensitiveAck, selectedEntry?.path, dir?.path, abortFileLoad, loadDirectory, resetEditor]);
 
   const startStreamingUpload = useCallback(
     (file: File, opts: { dir?: string; overwrite?: boolean; confirmSensitive?: boolean } = {}) => {
@@ -782,9 +866,11 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
         setDirError(t("machines-files.upload_too_large", { max: formatSize(MAX_UPLOAD_BYTES) }));
         return;
       }
-      uploadXhrRef.current?.abort();
+      const scopeGen = scopeGenRef.current;
+      const prev = uploadXhrRef.current;
       const xhr = new XMLHttpRequest();
       uploadXhrRef.current = xhr;
+      prev?.abort();
       setDirError("");
       setDirNotice("");
       setPendingUpload(null);
@@ -798,29 +884,37 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
         confirmSensitive: opts.confirmSensitive,
       });
       xhr.open("POST", url);
+      setClientHeaders(xhr);
       xhr.setRequestHeader("Authorization", `Bearer ${getToken()}`);
       xhr.setRequestHeader("Accept-Language", currentLanguage());
       xhr.setRequestHeader("Content-Type", "application/octet-stream");
 
       xhr.upload.onprogress = (ev) => {
+        if (uploadXhrRef.current !== xhr || scopeGenRef.current !== scopeGen) return;
         const total = ev.lengthComputable ? ev.total : file.size;
         setUploadProgress({ name: file.name, loaded: ev.loaded, total });
       };
 
       xhr.onabort = () => {
-        if (uploadXhrRef.current === xhr) uploadXhrRef.current = null;
+        if (uploadXhrRef.current !== xhr) return;
+        uploadXhrRef.current = null;
+        if (scopeGenRef.current !== scopeGen) return;
         setUploadProgress(null);
         setDirNotice(t("machines-files.upload_cancelled"));
       };
 
       xhr.onerror = () => {
-        if (uploadXhrRef.current === xhr) uploadXhrRef.current = null;
+        if (uploadXhrRef.current !== xhr) return;
+        uploadXhrRef.current = null;
+        if (scopeGenRef.current !== scopeGen) return;
         setUploadProgress(null);
         setDirError(t("machines-files.action_error", { error: t("lib-api.cant_reach_hub") }));
       };
 
       xhr.onload = () => {
-        if (uploadXhrRef.current === xhr) uploadXhrRef.current = null;
+        if (uploadXhrRef.current !== xhr) return;
+        uploadXhrRef.current = null;
+        if (scopeGenRef.current !== scopeGen) return;
         setUploadProgress(null);
         let body: Record<string, unknown> = {};
         try {
@@ -949,6 +1043,14 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
     : null;
   const downloadPath = activeFile?.path ?? selectedEntry?.path ?? "";
   const downloadName = activeFile?.name ?? selectedEntry?.name ?? "";
+  const activeArchive = Boolean(
+    mode === "preview" &&
+    activeBinary &&
+    !activeMediaKind &&
+    downloadPath &&
+    hubHas(features, FILE_ARCHIVE_FEATURE) &&
+    isArchiveFile(downloadName, activeFile?.mime),
+  );
   const canEdit = Boolean(
     mode === "preview" &&
     preview &&
@@ -1620,12 +1722,15 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
 
                   <div className="flex flex-wrap items-center gap-1.5">
                     {!activeMediaKind && (
-                      <div className="flex items-center rounded-control bg-inset p-0.5 shadow-hairline" role="tablist">
+                      // how the file is shown, picked in a radio group (#24539: not a tab bar)
+                      <div className="flex items-center rounded-control bg-inset p-0.5 shadow-hairline" role="radiogroup" aria-label={t("machines-files.mode_label")}>
                         <button
                           type="button"
-                          role="tab"
-                          aria-selected={mode === "preview"}
+                          role="radio"
+                          aria-checked={mode === "preview"}
+                          tabIndex={mode === "preview" ? 0 : -1}
                           onClick={() => switchMode("preview")}
+                          onKeyDown={(e) => onSegmentKey(e, 0, 2, (j) => switchMode(j ? "tail" : "preview"))}
                           className={cx(
                             "rounded-chip px-2 py-1 text-xs transition-colors",
                             mode === "preview" ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink",
@@ -1635,9 +1740,11 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
                         </button>
                         <button
                           type="button"
-                          role="tab"
-                          aria-selected={mode === "tail"}
+                          role="radio"
+                          aria-checked={mode === "tail"}
+                          tabIndex={mode === "tail" ? 0 : -1}
                           onClick={() => switchMode("tail")}
+                          onKeyDown={(e) => onSegmentKey(e, 1, 2, (j) => switchMode(j ? "tail" : "preview"))}
                           className={cx(
                             "rounded-chip px-2 py-1 text-xs transition-colors",
                             mode === "tail" ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink",
@@ -1699,8 +1806,9 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
 
                     {downloadPath && (
                       <a
-                        href={machineFileDownloadURL(machine.id, downloadPath)}
+                        href={fileOpenRoutePath(machineFileDownloadURL(machine.id, downloadPath), { download: true, name: downloadName })}
                         download={downloadName}
+                        onClick={(e) => onDownloadLinkClick(e, machineFileDownloadURL(machine.id, downloadPath), downloadName)}
                         className="inline-flex h-8 items-center gap-1.5 rounded-control bg-inset px-2.5 text-xs font-medium text-ink shadow-hairline transition-colors hover:bg-hover"
                         data-testid="machine-file-download"
                       >
@@ -1793,6 +1901,49 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
                     formatSize={formatSize}
                     resolveDownloadURL={resolveMachineDownloadURL}
                   />
+                ) : activeArchive && activeFile && downloadPath ? (
+                  <div className="flex min-h-[24rem] max-h-[38rem] flex-col">
+                    <Suspense fallback={<div className="flex h-56 items-center justify-center"><Loading /></div>}>
+                      <LazyArchiveView
+                        key={`${machine.id}:${downloadPath}:${activeFile.revision}`}
+                        mid={machine.id}
+                        file={{
+                          path: downloadPath,
+                          name: downloadName,
+                          size: activeFile.size ?? selectedEntry.size,
+                          mime: activeFile.mime || "",
+                          truncated: false,
+                          is_dir: false,
+                          stream: true,
+                          revision: activeFile.revision,
+                        }}
+                        onDownload={() => {
+                          void downloadHubFile(machineFileDownloadURL(machine.id, downloadPath), downloadName).catch(() => {});
+                        }}
+                        fallback={
+                          <div className="flex flex-col items-center justify-center gap-3 p-8 text-center" data-testid="binary-refusal">
+                            <Icon name="warning" size={22} className="text-orange" />
+                            <h4 className="text-sm font-semibold text-ink">{t("machines-files.binary_title")}</h4>
+                            <p className="max-w-md text-xs text-ink-2">
+                              {t("machines-files.binary_body", {
+                                mime: activeFile?.mime || "application/octet-stream",
+                                size: formatSize(activeFile?.size ?? selectedEntry.size),
+                              })}
+                            </p>
+                            <a
+                              href={fileOpenRoutePath(machineFileDownloadURL(machine.id, downloadPath), { download: true, name: downloadName })}
+                              download={downloadName}
+                              onClick={(e) => onDownloadLinkClick(e, machineFileDownloadURL(machine.id, downloadPath), downloadName)}
+                              className="inline-flex h-8 items-center gap-1.5 rounded-control bg-ink px-3 text-xs font-medium text-surface transition-opacity hover:opacity-90"
+                            >
+                              <Icon name="download" size={13} />
+                              {t("machines-files.download")}
+                            </a>
+                          </div>
+                        }
+                      />
+                    </Suspense>
+                  </div>
                 ) : activeBinary ? (
                   <div className="flex flex-col items-center justify-center gap-3 p-8 text-center" data-testid="binary-refusal">
                     <Icon name="warning" size={22} className="text-orange" />
@@ -1805,8 +1956,9 @@ function FileBrowser({ machine, path, routed }: { machine?: Machine } & Director
                     </p>
                     {downloadPath && (
                       <a
-                        href={machineFileDownloadURL(machine.id, downloadPath)}
+                        href={fileOpenRoutePath(machineFileDownloadURL(machine.id, downloadPath), { download: true, name: downloadName })}
                         download={downloadName}
+                        onClick={(e) => onDownloadLinkClick(e, machineFileDownloadURL(machine.id, downloadPath), downloadName)}
                         className="inline-flex h-8 items-center gap-1.5 rounded-control bg-ink px-3 text-xs font-medium text-surface transition-opacity hover:opacity-90"
                       >
                         <Icon name="download" size={13} />

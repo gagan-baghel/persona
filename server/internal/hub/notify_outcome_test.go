@@ -3,10 +3,13 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -58,6 +61,96 @@ func TestNotifyRequestSaysWhereThePushWent(t *testing.T) {
 	// What does not report its delivery answers as before.
 	if got, want := string(must(json.Marshal(notifyAnswer(nil)))), `{"ok":true}`; got != want {
 		t.Fatalf("not reported: %s, want %s", got, want)
+	}
+}
+
+func TestNotifyQuestionPreviewHasNoOneTapOptionsAcrossHubVersions(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		current bool
+		body    bool
+	}{
+		{"current hub with evidence", true, false},
+		{"older hub with evidence", false, false},
+		{"current hub with body", true, true},
+		{"context-view hub with body", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, phone := gradingHub(t)
+			ix := pushAskCard("Pilot", "Full rollout")
+			ix.ToolName = "ask_user"
+			ix.SessionTitle = "Release planning"
+			if tc.body {
+				ix.Questions[0].Body, ix.Questions[0].BodyFormat = "**Draft for review**", "markdown"
+			} else {
+				ix.ContextView = wire.ContextViewJSON(`{"fallback":"The pilot fits the maintenance window.","sections":[{"items":[{"type":"text","text":"The full rollout takes two hours."}]}]}`)
+			}
+			pending := ix
+			hello := assistantwire.Hello{Locale: "en", ContextViewPush: tc.body}
+			wantKind := assistantwire.NotifyReply
+			if tc.current {
+				var err error
+				hello, err = (assistantLink{h: h}).Hello(context.Background())
+				if err != nil || !hello.ContextViewPush || !hello.QuestionBodyPush {
+					t.Fatalf("current hub did not advertise question preview push support: %v", err)
+				}
+				wantKind = assistantwire.NotifyInput
+			} else {
+				// An older hub does not decode the new preview.
+				pending.ContextView = nil
+				pending = pending.WithoutQuestionBodies()
+				if _, ok := askQuestion(pending); !ok {
+					t.Fatal("the older hub's pending card must be eligible for one-tap options")
+				}
+			}
+			ringPending(h, pending)
+
+			n, send := (assistantwire.Notification{
+				ID: "ntf_context_question", Kind: assistantwire.NotifyInput, Interaction: &ix,
+				DeviceID: ix.MachineID, SessionID: ix.SessionID, Level: assistantwire.LevelP0,
+			}).ForQuestionPreviewHub(hello, time.Now(), func(id string) (proto.Interaction, bool) { return ix, id == ix.ID }, i18n.PrivateCardReminder)
+			if !send || n.Kind != wantKind {
+				t.Fatalf("notification kind = %q, send = %v, want %q", n.Kind, send, wantKind)
+			}
+			if tc.current {
+				// Only the hub's authoritative pending copy has the view and the options.
+				n.Interaction = &proto.Interaction{ID: ix.ID}
+			} else if n.Interaction != nil {
+				t.Fatalf("older hub reminder includes an interaction: %+v", n)
+			}
+			out, err := h.deliverPushFrom(assistantwire.AssistantID, n)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.current {
+				if out == nil || out.devices != 1 {
+					t.Fatalf("input push outcome = %+v, want one device", out)
+				}
+			} else if out != nil {
+				t.Fatalf("allowed reminder outcome = %+v, want nil", out)
+			}
+			var payload map[string]any
+			raw := phone.calls(t, 1)[0].Body
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				t.Fatal(err)
+			}
+			if tc.body && strings.Contains(string(raw), "Draft for review") {
+				t.Fatalf("push exposes the question body: %s", raw)
+			}
+			if _, ok := payload["ask"]; ok {
+				t.Fatalf("push exposes one-tap options: %+v", payload)
+			}
+			if payload["machine_id"] != ix.MachineID || payload["session_id"] != ix.SessionID {
+				t.Fatalf("push lost its conversation: %+v", payload)
+			}
+			if tc.current {
+				if payload["interaction_id"] != ix.ID {
+					t.Fatalf("input push lost its question: %+v", payload)
+				}
+			} else if _, ok := payload["interaction_id"]; ok {
+				t.Fatalf("older hub reminder references a specific interaction: %+v", payload)
+			}
+		})
 	}
 }
 

@@ -10,9 +10,13 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -110,7 +114,7 @@ class DeploySiteRelayTests(unittest.TestCase):
         env = {**os.environ, "PATH": str(tools) + os.pathsep + os.environ.get("PATH", os.defpath),
                "PERSONA_PUBLISH_URL": site.url, "TEST_WRANGLER": str(wrangler), "TEST_DEPLOYED": str(flag),
                "TEST_SITE": str(root / "site"), "TEST_LANGUAGE_CHECK": str(language)}
-        result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)
+        result = subprocess.run([host_bash.bash(), "-c", script], env=env, capture_output=True, text=True, timeout=60)
         return result, site
 
     def test_a_healthy_relay_that_stays_healthy_passes(self):

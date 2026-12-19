@@ -1,0 +1,185 @@
+// Package writeboundary checks the main assistant's local write requests against the delegated-work boundary.
+//
+//persona:layer application
+package writeboundary
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+const (
+	ModeOff     = "off"
+	ModeConfirm = "confirm"
+	ModeEnforce = "enforce"
+)
+
+type Action = uint8
+
+const (
+	// Pass leaves the tool to the existing permission policy.
+	Pass Action = iota
+	// Allow recognizes a write whose targets are all inside the assistant's writable roots.
+	Allow
+	Confirm
+	Deny
+)
+
+type Decision struct {
+	action Action
+	kind   string
+	target string
+	reason string
+}
+
+func (d Decision) Action() Action { return d.action }
+func (d Decision) Kind() string   { return d.kind }
+func (d Decision) Target() string { return d.target }
+func (d Decision) Reason() string { return d.reason }
+
+// AsDenied converts a decision that cannot be shown as a confirmation into a refusal.
+func (d Decision) AsDenied() Decision {
+	d.action = Deny
+	return d
+}
+
+// WithReason is d with another reason for the model, for a caller that knows better why the boundary refuses.
+func (d Decision) WithReason(reason string) Decision {
+	d.reason = reason
+	return d
+}
+
+type Boundary struct {
+	mode  string
+	home  string
+	roots []string
+}
+
+func New(mode, home string, writableRoots []string) Boundary {
+	if mode == "" || mode == ModeOff {
+		return Boundary{}
+	}
+	return Boundary{mode: mode, home: home, roots: CanonicalRoots(home, writableRoots)}
+}
+
+func (b Boundary) active() bool { return b.mode != "" && b.mode != ModeOff }
+
+func (b Boundary) violation(kind, target string) Decision {
+	switch {
+	case target == "":
+		target = "an unspecified write target"
+	case len(target) > 256:
+		target = strings.ToValidUTF8(target[:256], "") + "…"
+	}
+	action := Deny
+	if b.mode == ModeConfirm {
+		action = Confirm
+	}
+	const guide = "Use agent_send to ask an existing Agent or task_plan to delegate the work."
+	return Decision{action: action, kind: kind, target: target,
+		reason: fmt.Sprintf("The main conversation cannot perform this local operation (%s: %q). %s", kind, target, guide)}
+}
+
+// ToolKind recognizes native shell and file-write tools. MCP tool names retain their
+// namespace and stay under their own permission logic.
+func ToolKind(name string) string {
+	switch strings.ReplaceAll(strings.ToLower(strings.TrimSpace(name)), "-", "_") {
+	case "bash", "powershell", "run_command", "execute_command", "exec_command", "shell", "send_command_input", "terminal":
+		return "shell"
+	case "edit", "write", "multiedit", "notebookedit", "edit_file", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content", "notebook_edit", "apply_patch":
+		return "file"
+	default:
+		return ""
+	}
+}
+
+// CheckTool evaluates engine file and shell input. Callers scope it to main assistant sessions and run it after L0.
+func (b Boundary) CheckTool(name, cwd string, raw json.RawMessage) Decision {
+	if !b.active() {
+		return Decision{}
+	}
+	switch ToolKind(name) {
+	case "shell":
+		var input struct {
+			Command string `json:"command"`
+			Cmd     string `json:"cmd"`
+		}
+		if json.Unmarshal(raw, &input) != nil {
+			return b.violation("unverified shell command", name)
+		}
+		if input.Command != "" && input.Cmd != "" && input.Command != input.Cmd {
+			return b.violation("conflicting shell commands", name)
+		}
+		if input.Command == "" {
+			input.Command = input.Cmd
+		}
+		if strings.EqualFold(strings.TrimSpace(name), "PowerShell") {
+			return b.checkPowerShell(input.Command)
+		}
+		return b.CheckCommand(cwd, input.Command)
+	case "file":
+		var input map[string]json.RawMessage
+		if json.Unmarshal(raw, &input) != nil {
+			return b.violation("unverified file path", name)
+		}
+		var paths []string
+		if !collectPaths(input, &paths, 0) {
+			return b.violation("unverified file path", name)
+		}
+		return b.CheckPaths(cwd, paths)
+	default:
+		return Decision{}
+	}
+}
+
+func collectPaths(input map[string]json.RawMessage, paths *[]string, depth int) bool {
+	if depth > 8 {
+		return false
+	}
+	for _, field := range []string{"file_path", "filePath", "path", "notebook_path", "notebookPath", "absolute_path", "absolutePath", "AbsolutePath", "target_file", "targetFile", "TargetFile"} {
+		if raw, ok := input[field]; ok {
+			var path string
+			if json.Unmarshal(raw, &path) != nil || path == "" {
+				return false
+			}
+			*paths = append(*paths, path)
+		}
+	}
+	for _, field := range []string{"paths", "files", "edits", "changes"} {
+		if raw, ok := input[field]; ok {
+			var entries []json.RawMessage
+			if json.Unmarshal(raw, &entries) != nil {
+				return false
+			}
+			for _, entry := range entries {
+				var path string
+				if json.Unmarshal(entry, &path) == nil && path != "" {
+					*paths = append(*paths, path)
+					continue
+				}
+				var object map[string]json.RawMessage
+				if json.Unmarshal(entry, &object) != nil || !collectPaths(object, paths, depth+1) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// CheckPaths is also used for Codex, which reports a list of paths separately from the approval request.
+func (b Boundary) CheckPaths(cwd string, paths []string) Decision {
+	if !b.active() {
+		return Decision{}
+	}
+	if len(paths) == 0 {
+		return b.violation("unverified file path", "")
+	}
+	for _, path := range paths {
+		if _, ok := b.writablePath(cwd, path, false); !ok {
+			return b.violation("file write outside writable roots", path)
+		}
+	}
+	return Decision{action: Allow}
+}

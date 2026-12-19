@@ -187,7 +187,7 @@ describe("the memory sheet", () => {
     routes["GET /api/v1/machines/laptop/diagnosis"] = () => new Response("404 page not found", { status: 404 });
     render();
     await flush();
-    expect($("[data-diagnosis=hub_outdated]")?.textContent).toContain("更新 hub");
+    expect($("[data-diagnosis=hub_outdated]")?.textContent).toContain("更新 Persona 服务器");
     expect($("[data-group=working]")).not.toBeNull();
     act(() => root.unmount());
     root = createRoot(host);
@@ -252,6 +252,29 @@ describe("cache recovery on a computer without a usage map", () => {
   });
 });
 
+describe("the limits sheet (#20496)", () => {
+  it("shows processes against their limit, the program holding ended ones, why, and that new Agents are refused", async () => {
+    render({ kind: "processes", alerts: [{ kind: "processes", severity: "critical", used: 2666, limit: 2666, culprit: "Helper", culpritCount: 900 }] });
+    await flush();
+    expect($$("[data-part]").map((p) => p.getAttribute("data-part"))).toEqual(["what", "why", "do"]);
+    expect($("[data-testid=limit-figures]")?.textContent).toContain("2,666 / 2,666");
+    expect($("[data-testid=limit-culprit]")?.textContent).toContain("Helper");
+    expect($("[data-testid=limit-culprit]")?.textContent).toContain("900");
+    expect($("[data-testid=limit-refused]")).not.toBeNull();
+    expect($("[data-part=do]")?.textContent).toContain("Helper");
+    expect(calls.filter((c) => c.path.includes("/diagnosis"))).toEqual([]);
+  });
+
+  it("says nothing is refused yet on a warning, and points open files at restarting Persona", async () => {
+    render({ kind: "open_files", alerts: [{ kind: "open_files", severity: "warning", used: 9300, limit: 10240 }] });
+    await flush();
+    expect($("[data-testid=limit-figures]")?.textContent).toContain("9,300 / 10,240");
+    expect($("[data-testid=limit-refused]")).toBeNull();
+    expect($("[data-testid=limit-culprit]")).toBeNull();
+    expect($("[data-part=do]")?.textContent).toContain("重启 Persona");
+  });
+});
+
 describe("the version sheet", () => {
   const studio: Machine = { id: "studio", name: "Studio Mac", online: true, kind: "ssh", can_deploy: true, node_mismatch: true, node_version: "v1-202611110815" };
 
@@ -260,7 +283,7 @@ describe("the version sheet", () => {
     await flush();
     expect($("[data-testid=builds]")?.textContent).toContain("v1-202611141020");
     expect($("[data-testid=builds]")?.textContent).toContain("v1-202611110815");
-    expect($("[data-testid=build-gap]")?.textContent).toBe("这台电脑的版本比 hub 早 3 天。");
+    expect($("[data-testid=build-gap]")?.textContent).toBe("这台电脑的版本比 Persona 服务器早 3 天。");
     expect($("[data-testid=working-count]")?.textContent).toContain("1 个 Agent 正在工作");
   });
 
@@ -354,7 +377,7 @@ describe("the version sheet", () => {
     render({ machine: studio, kind: "mismatch", alerts: [] });
     await flush();
     hub.version = "v1-202611141020";
-    expect($("[data-testid=build-gap]")?.textContent).toContain("无法获取 hub 版本");
+    expect($("[data-testid=build-gap]")?.textContent).toContain("无法获取 Persona 服务器版本");
   });
 
   it("shows co-located managers, restart notes in Redeploy confirmation, and pending_restart after deploy", async () => {

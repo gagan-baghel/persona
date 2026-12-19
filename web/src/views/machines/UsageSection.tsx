@@ -25,7 +25,7 @@ import {
 } from "../../lib/tokens";
 import { perMinute, stackLayers } from "../../lib/usage-rate";
 import { Button, cx, Loading } from "../../ui/atoms";
-import { t } from "../../i18n";
+import { formatDate, t } from "../../i18n";
 import { useWidth } from "../../lib/use-width";
 import { namedLauncher, providerIdNote, providerLabel, providerTitle, useProviderNames } from "../../lib/provider-names";
 
@@ -48,7 +48,7 @@ function ticksFor(t0: number, t1: number, range: UsageRange, count: number): num
 }
 
 function dayLabel(tSec: number): string {
-  return new Date(tSec * 1000).toLocaleDateString(undefined, { weekday: "short" });
+  return formatDate(tSec * 1000, { weekday: "short" });
 }
 
 export function UsageSection({ mid, heading }: { mid: string; heading: (right: React.ReactNode) => React.ReactNode }) {
@@ -136,7 +136,7 @@ function UsageReport({ mid, heading }: { mid: string; heading: (right: React.Rea
           aria-checked={range === k}
           onClick={() => (setRange(k), setHover(null))}
           className={cx(
-            "flex h-7 items-center whitespace-nowrap rounded-[6px] px-2.5 text-[12px] transition-[background-color,color] duration-150",
+            "flex h-7 items-center whitespace-nowrap rounded-[6px] px-2.5 text-label transition-[background-color,color] duration-150",
             range === k ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2",
           )}
         >
@@ -177,17 +177,17 @@ function UsageReport({ mid, heading }: { mid: string; heading: (right: React.Rea
                   role="radio"
                   aria-checked={stacked === s}
                   onClick={() => setStacked(s)}
-                  className={cx("flex h-6 items-center whitespace-nowrap rounded-[6px] px-2 text-[11.5px]", stacked === s ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2")}
+                  className={cx("flex h-6 items-center whitespace-nowrap rounded-[6px] px-2 text-submeta", stacked === s ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3 hover:text-ink-2")}
                 >
                   {s ? t("machines-usage.by_kind") : t("machines-usage.total")}
                 </button>
               ))}
             </div>
           </div>
-          {catalog?.launchers_known === false && <p className="mt-1.5 text-[11.5px] text-ink-3">{t("machines-usage.old_node")}</p>}
+          {catalog?.launchers_known === false && <p className="mt-1.5 text-submeta text-ink-3">{t("machines-usage.old_node")}</p>}
           {(current.failure || current.unsupported) && (
             <div className="mt-3 flex flex-wrap items-center gap-2">
-              <div className="min-w-0 flex-1 break-words text-[12.5px]" role={current.failure ? "alert" : "status"}>
+              <div className="min-w-0 flex-1 break-words text-tree-row" role={current.failure ? "alert" : "status"}>
                 <p className={current.failure ? "text-red" : "text-ink-3"}>{current.unsupported ? t("machines-usage.old_hub") : current.failure}</p>
                 {data && <p className="mt-1 text-ink-3">{t("machines-usage.stale_report")}</p>}
               </div>
@@ -199,7 +199,7 @@ function UsageReport({ mid, heading }: { mid: string; heading: (right: React.Rea
             <>
               <Totals data={data} />
               <div className="mt-3 flex items-baseline gap-2">
-                <h3 className="text-[12.5px] font-medium text-ink-2">{t("machines-usage.throughput")}</h3>
+                <h3 className="text-tree-row font-medium text-ink-2">{t("machines-usage.throughput")}</h3>
                 <span className="flex-1" />
                 <span className="font-mono text-[11px] text-ink-3 tabular-nums">{picked ? stamp(picked.t, data.range) : t("machines-usage.per_minute")}</span>
                 <span className="text-[14px] font-medium text-ink tabular-nums">
@@ -208,14 +208,14 @@ function UsageReport({ mid, heading }: { mid: string; heading: (right: React.Rea
               </div>
               <Throughput data={data} kinds={kinds} hover={hover} onHover={setHover} model={model} launcher={launcher} onClear={() => (setModel(null), setLauncher(null))} />
               {stacked && <Legend data={data} picked={picked} hidden={hidden} onToggle={toggle} />}
-              {data.points.some((p) => p.gap) && <p className="mt-1.5 text-[11.5px] text-ink-3">{t("machines-usage.offline_note")}</p>}
+              {data.points.some((p) => p.gap) && <p className="mt-1.5 text-submeta text-ink-3">{t("machines-usage.offline_note")}</p>}
               <div className="mt-3 flex items-baseline gap-2">
-                <h3 className="text-[12.5px] font-medium text-ink-2">{t("machines-usage.hit_rate_title")}</h3>
+                <h3 className="text-tree-row font-medium text-ink-2">{t("machines-usage.hit_rate_title")}</h3>
                 <span className="flex-1" />
                 <span className="text-[14px] font-medium text-ink tabular-nums">{percentText(picked ? hitRate(picked) : hitRate(data.total))}</span>
               </div>
               <HitRate data={data} hover={hover} onHover={setHover} />
-              <p className="mt-1 text-[11.5px] text-ink-3">{t("machines-usage.hit_rate_note")}</p>
+              <p className="mt-1 text-submeta text-ink-3">{t("machines-usage.hit_rate_note")}</p>
             </>
           )}
         </div>
@@ -251,7 +251,7 @@ function Totals({ data }: { data: MachineUsage }) {
     <dl className="mt-3 grid grid-cols-4 gap-3">
       {cells.map(([k, v]) => (
         <div key={k} className="min-w-0">
-          <dt className="truncate text-[11.5px] text-ink-3">{k}</dt>
+          <dt className="truncate text-submeta text-ink-3">{k}</dt>
           <dd className="truncate text-[17px] font-medium text-ink tabular-nums">{v}</dd>
         </div>
       ))}
@@ -270,7 +270,7 @@ function Filter({ label, all, value, options, labelOf = launcherName, onChange, 
   disabled?: boolean;
 }) {
   return (
-    <label className={cx("relative inline-flex h-7 items-center rounded-full px-3 text-[12px] shadow-hairline", value !== null ? "bg-accent/12 text-accent" : "bg-inset text-ink-2", disabled && "opacity-50")}>
+    <label className={cx("relative inline-flex h-7 items-center rounded-full px-3 text-label shadow-hairline", value !== null ? "bg-accent/12 text-accent" : "bg-inset text-ink-2", disabled && "opacity-50")}>
       <span className="sr-only">{label}</span>
       <select
         className="cursor-pointer appearance-none bg-transparent pr-4 outline-none disabled:cursor-not-allowed"
@@ -304,7 +304,7 @@ function Legend({ data, picked, hidden, onToggle }: { data: MachineUsage; picked
             aria-pressed={!off}
             onClick={() => onToggle(k)}
             title={t("machines-usage.legend_hint")}
-            className={cx("flex items-center gap-1.5 whitespace-nowrap rounded-[6px] px-1 py-0.5 text-[12px] hover:bg-inset", off ? "text-ink-3 line-through decoration-ink-3/60" : "text-ink-2")}
+            className={cx("flex items-center gap-1.5 whitespace-nowrap rounded-[6px] px-1 py-0.5 text-label hover:bg-inset", off ? "text-ink-3 line-through decoration-ink-3/60" : "text-ink-2")}
           >
             <span aria-hidden className="inline-block size-2 rounded-full" style={{ background: off ? "var(--line)" : USAGE_COLOR[k] }} />
             {kindName(k)}
@@ -355,7 +355,7 @@ function Throughput({ data, kinds, hover, onHover, model, launcher, onClear }: {
       )}
       {width === 0 && <div style={{ height: H + AXIS_H }} />}
       {empty && width > 0 && (
-        <div className="pointer-events-auto absolute inset-x-0 top-[42%] -translate-y-1/2 text-center text-[12px] text-ink-3" style={{ paddingRight: AXIS_W }}>
+        <div className="pointer-events-auto absolute inset-x-0 top-[42%] -translate-y-1/2 text-center text-label text-ink-3" style={{ paddingRight: AXIS_W }}>
           {model !== null || launcher !== null ? (
             <>
               {t("machines-usage.empty_filtered")}{" "}
@@ -528,18 +528,18 @@ function Shares({ title, shares, selected, onPick }: { title: string; shares: { 
   const top = Math.max(1, ...shares.map((s) => totalTokens(s.tokens)));
   return (
     <div className="rounded-card bg-surface px-4 pt-3 pb-1.5 shadow-card">
-      <h3 className="mb-1 text-[12.5px] font-medium text-ink-2">{title}</h3>
-      {shares.length === 0 && <p className="py-2 text-[12px] text-ink-3">—</p>}
+      <h3 className="mb-1 text-tree-row font-medium text-ink-2">{title}</h3>
+      {shares.length === 0 && <p className="py-2 text-label text-ink-3">—</p>}
       {shares.map((s, i) => {
         const rate = hitRate(s.tokens);
         return (
           <button key={s.key} type="button" onClick={() => onPick(s.key)} aria-pressed={selected === s.key} className={cx("block w-full rounded-[6px] py-2 text-left hover:bg-inset/60", i > 0 && "border-t border-line")}>
             <div className="flex items-baseline gap-2">
-              <span className={cx("min-w-0 flex-1 truncate text-[12px]", !s.note && "font-mono", selected === s.key ? "text-accent" : "text-ink")}>
+              <span className={cx("min-w-0 flex-1 truncate text-label", !s.note && "font-mono", selected === s.key ? "text-accent" : "text-ink")}>
                 {s.label}
                 {s.note && <> <span className="font-mono text-[11px] text-ink-3">{s.note}</span></>}
               </span>
-              <span className="text-[12.5px] font-medium text-ink tabular-nums">{formatTokens(totalTokens(s.tokens))}</span>
+              <span className="text-tree-row font-medium text-ink tabular-nums">{formatTokens(totalTokens(s.tokens))}</span>
             </div>
             <div className="mt-1.5 flex items-center gap-2">
               <div className="h-1 flex-1 rounded-full bg-inset">

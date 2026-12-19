@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import { testFixture, waitForRequest } from './support/test-resources.mjs';
@@ -8,10 +8,14 @@ registerHooks({
   resolve(specifier, context, next) {
     if (specifier === '@kit.ArkTS') return { url: 'worktree:arkts', shortCircuit: true };
     if (specifier.endsWith('platform/HubTransport')) return { url: 'worktree:transport', shortCircuit: true };
+    if (context.parentURL?.endsWith('.ts') && specifier.startsWith('.'))
+      return { url: new URL(specifier.endsWith('.ts') ? specifier : specifier + '.ts', context.parentURL).href, shortCircuit: true };
     if (specifier === '../core/SessionNaming' && context.parentURL?.endsWith('.ets'))
       return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
-    if (specifier.startsWith('.') && context.parentURL?.endsWith('.ets'))
-      return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };
+    if (specifier.startsWith('.') && context.parentURL?.endsWith('.ets')) {
+      const base = new URL(specifier, context.parentURL);
+      return { url: base.href + (existsSync(new URL(base.href + '.ts')) ? '.ts' : '.ets'), shortCircuit: true };
+    }
     return next(specifier, context);
   },
   load(url, context, next) {
@@ -28,6 +32,7 @@ const { WorktreeActions, validWorktreeBranch, checkoutPath } = await import('../
 const createForm = testFixture(WorktreeActions, form => form.close());
 const { ProjectCatalog, ProjectWorktree } = await import('../entry/src/main/ets/models/ProjectCatalog.ets');
 const { ResourceRow, Wire } = await import('../entry/src/main/ets/models/Wire.ets');
+const { normalizeDirectoryInput, usableProjectFolder } = await import('../entry/src/main/ets/core/NewAgentStart.ts');
 const { HttpFailure } = await import('worktree:transport');
 
 function fixture() {
@@ -825,7 +830,7 @@ function nativeMethods(path, names, dependencies) {
 
 const NativeProjects = nativeMethods('components/ProjectsPage.ets',['complete','editorDismissed','menuTarget'],{});
 const NativeRoute = nativeMethods('pages/Index.ets',['worktreeChanged','prepareAgent','selectedAgentTree','agentDraftKey',
-  'agentMachines','machineKey','agentMachineOnline','chosenAgentMachine'],{ResourceRow,Wire,tr:key=>key});
+  'agentMachines','machineKey','agentMachineOnline','chosenAgentMachine'],{ResourceRow,Wire,normalizeDirectoryInput,usableProjectFolder,tr:key=>key});
 const nextFrame = () => new Promise(resolve=>setImmediate(resolve));
 
 async function projectCreateUI(origin = 'project_tree', section = 4) {

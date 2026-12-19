@@ -21,6 +21,10 @@ let root: Root;
 const text = () => host.textContent ?? "";
 const at = (address: string) => history.replaceState(null, "", address);
 const draw = () => act(async () => root.render(<LarkOAuthReturn onToggleSidebar={() => {}} />));
+const goBack = () => act(async () => {
+  [...host.querySelectorAll("button")].find((b) => b.textContent === t("settings-larksync.return_back"))!.click();
+  await vi.dynamicImportSettled();
+});
 
 beforeEach(() => {
   finish.mockReset();
@@ -38,18 +42,21 @@ afterEach(() => {
 
 describe("Lark authorization return page", () => {
   it("hands the code and state to the hub once, then says it is connected", async () => {
-    rememberReturn("/settings?tab=integrations&integration=builtin:feishu-bot", "assistant-2");
-    at("/lark-oauth?code=c-1&state=s-1");
-    finish.mockResolvedValue(null);
+    rememberReturn("/settings/connectors/feishu-bot@work#lark-sync", "assistant-2");
+    history.replaceState({ marker: "oauth-return" }, "", "/lark-oauth?code=c-1&state=s-1");
+    finish.mockImplementation(async () => expect(location.search).toBe(""));
     await draw();
     expect(finish).toHaveBeenCalledTimes(1);
     expect(finish).toHaveBeenCalledWith("s-1", "c-1", "assistant-2");
     // the single-use code is off the address bar
     expect(location.search).toBe("");
     expect(location.pathname).toBe("/lark-oauth");
+    expect(history.state).toEqual({ marker: "oauth-return" });
     expect(text()).toContain(t("settings-larksync.return_done_title"));
     // through: the kept return is dropped
     expect(readReturn().manager).toBeUndefined();
+    await goBack();
+    expect(location.pathname + location.search + location.hash).toBe("/settings?tab=integrations&manager=work&integration=builtin%3Afeishu-bot%40work#lark-sync");
 
     // drawn again (a remount): the same state is not handed over a second time
     act(() => root.unmount());
@@ -58,8 +65,8 @@ describe("Lark authorization return page", () => {
     await draw();
     expect(finish).toHaveBeenCalledTimes(1);
 
-    await act(async () => [...host.querySelectorAll("button")].find((b) => b.textContent === t("settings-larksync.return_back"))!.click());
-    expect(location.pathname + location.search).toBe("/settings?tab=connectors&connector=feishu-bot");
+    await goBack();
+    expect(location.pathname + location.search).toBe("/settings?tab=integrations&integration=builtin%3Afeishu-bot");
   });
 
   it("says what went wrong when the hub refuses the code", async () => {
@@ -68,6 +75,11 @@ describe("Lark authorization return page", () => {
     await draw();
     expect(text()).toContain(t("settings-larksync.return_failed_title"));
     expect(text()).toContain("the authorization expired");
+    act(() => root.unmount());
+    root = createRoot(host);
+    at("/lark-oauth?code=c-2&state=s-2");
+    await draw();
+    expect(finish).toHaveBeenCalledTimes(1);
   });
 
   it("hands nothing over when the owner declined, or when there is nothing to finish", async () => {

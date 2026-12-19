@@ -2,7 +2,7 @@ import SwiftUI
 import PersonaWire
 
 /// Whether `text` needs more than `lines` lines at the width it is drawn at: two copies of it, one held to `lines` and one
-/// not, measured out of sight (they are a background, never part of the layout). Drives the Show All a clamp needs.
+/// not, measured out of sight (they are a background, never part of the layout). Drives the fold a clamp needs.
 /// Several texts on one card each report under their own `id` into `cuts`, so a short one cannot hide that a long one is cut.
 struct ClampMeasure: View {
     var text: AttributedString
@@ -33,7 +33,7 @@ struct ClampMeasure: View {
 
 /// A plan task's brief on the plan card, before Start confirms it (docs/assistant/unified-entry.md "Briefs"; the web's
 /// `PlanBrief`). Folded it is who asked (two lines) and one line that counts the rest, so the card's own buttons stay in
-/// reach; Show All, its one control, opens the whole request and the goal, the criteria, the expected time and what is out
+/// reach; Details, its one control, opens the whole request and the goal, the criteria, the expected time and what is out
 /// of bounds in place.
 struct PlanBriefView: View {
     var brief: TaskBrief
@@ -54,16 +54,13 @@ struct PlanBriefView: View {
                             .accessibilityIdentifier("plan.brief.summary")
                     }
                     Spacer(minLength: 0)
-                    Button {
+                    // What opens is mostly the brief's facts (the goal, the criteria, the time, the limits) as label and
+                    // value lines, with the whole request: the shared Details fold (3.10.1 `.details`, #23900).
+                    DisclosureButton(kind: .details, open: open, identifier: "plan.brief.toggle") {
                         withAnimation(Theme.Motion.state) { open.toggle() }
-                    } label: {
-                        Text(open ? String(localized: "Show Less") : String(localized: "Show All")).lineLimit(1).fixedSize()
                     }
-                    .font(Theme.Font.captionStrong)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Theme.accent)
+                    .fixedSize()
                     .tapTargetHeight()
-                    .accessibilityIdentifier("plan.brief.toggle")
                 }
             }
         }
@@ -106,7 +103,7 @@ struct PlanBriefView: View {
         }
     }
 
-    /// An icon, then words held to two lines until Show All.
+    /// An icon, then words held to two lines until Details opens.
     private func row(icon: String, prefix: String, text: String, tone: HierarchicalShapeStyle) -> some View {
         HStack(alignment: .top, spacing: Theme.Space.s) {
             ThemedIcon(icon).font(Theme.Font.label).foregroundStyle(.tertiary)

@@ -307,14 +307,46 @@ func TestLocalTime(t *testing.T) {
 
 // A folded panel for the details, with a border and an arrow.
 func TestPanel(t *testing.T) {
+	assertStyledPanel := func(t *testing.T, c *Card, wantTitle string, wantExpanded bool) {
+		t.Helper()
+		if err := ValidateOverflowActions(c.JSON()); err != nil {
+			t.Fatalf("panel card violated overflow invariant: %v", err)
+		}
+		els := cardMap(t, c)["body"].(map[string]any)["elements"].([]any)
+		if len(els) != 1 {
+			t.Fatalf("elements = %d, want 1", len(els))
+		}
+		p := els[0].(map[string]any)
+		if p["tag"] != "collapsible_panel" || p["expanded"] != wantExpanded {
+			t.Fatalf("panel = %v", p)
+		}
+		border, _ := p["border"].(map[string]any)
+		if border["color"] != "grey" || border["corner_radius"] != "6px" {
+			t.Fatalf("panel border = %v, want grey 6px", p["border"])
+		}
+		if p["padding"] != "8px 12px 8px 12px" {
+			t.Fatalf("panel padding = %v", p["padding"])
+		}
+		hdr, _ := p["header"].(map[string]any)
+		title, _ := hdr["title"].(map[string]any)
+		if title["content"] != wantTitle {
+			t.Fatalf("panel header title = %v, want %q", title, wantTitle)
+		}
+		icon, _ := hdr["icon"].(map[string]any)
+		if icon["tag"] != "standard_icon" || icon["token"] != "down-small-ccm_outlined" {
+			t.Fatalf("panel header icon = %v, want standard_icon down-small-ccm_outlined", hdr["icon"])
+		}
+		if hdr["icon_position"] != "right" {
+			t.Fatalf("panel header icon_position = %v, want right", hdr["icon_position"])
+		}
+	}
+
 	c := NewCard("t", Blue, "").Panel("Details", false, "line").Panel("Empty", true, " ")
-	if len(c.Body.Elements) != 1 {
-		t.Fatalf("elements = %d", len(c.Body.Elements))
-	}
-	p := c.Body.Elements[0].(map[string]any)
-	if p["tag"] != "collapsible_panel" || p["expanded"] != false || p["border"] == nil {
-		t.Fatalf("panel = %v", p)
-	}
+	assertStyledPanel(t, c, "Details", false)
+
+	// Collapsible delegates to Panel so every folded section carries a visible border and expand chevron.
+	c2 := NewCard("t", Blue, "").Collapsible("Folded details", "body").Collapsible("Empty", "   ")
+	assertStyledPanel(t, c2, "Folded details", false)
 }
 
 // What the card streams into has an element id; a streaming card says so in its config.

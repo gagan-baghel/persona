@@ -3,6 +3,12 @@
 
 package assistantwire
 
+type InboxSourceChoice struct {
+	Source      string `json:"source"`
+	SourceLabel string `json:"source_label,omitempty"`
+	Name        string `json:"name,omitempty"`
+}
+
 // InboxStoredSources: core-computed source presence. Lark covers both lark and larkcli items. These are facts about
 // retained data, independent of whether the corresponding module or extension is offered.
 type InboxStoredSources struct {
@@ -14,5 +20,6 @@ type InboxStoredSources struct {
 
 // inboxSourcesDefs makes a value of each definition, for tests that read examples by definition name.
 var inboxSourcesDefs = map[string]func() any{
+	"InboxSourceChoice":  func() any { return new(InboxSourceChoice) },
 	"InboxStoredSources": func() any { return new(InboxStoredSources) },
 }

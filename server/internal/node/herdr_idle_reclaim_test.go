@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/hostproc"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,7 +32,7 @@ func withProcs(t *testing.T, n *Node, procs map[int]proc) {
 	if !ok {
 		t.Fatal("no herdr host")
 	}
-	hh.listProcs = func(context.Context) (map[int]proc, error) { return procs, nil }
+	hh.SetProcLister(hostProcListerFrom(procs))
 }
 
 func TestHerdrPaneShellAtRest(t *testing.T) {
@@ -72,12 +73,12 @@ func TestHerdrPaneShellAtRest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeHerdr(t)
 			f.reply("pane.process_info", map[string]any{"process_info": tc.info})
-			h := &herdrHost{c: &herdr.Client{Socket: f.sock}, listProcs: func(context.Context) (map[int]proc, error) {
+			h := newTestHerdrHost(&herdr.Client{Socket: f.sock}, func(context.Context) (map[int]hostproc.Proc, error) {
 				if tc.procs == nil {
 					t.Error("read the process table without a shell pid")
 				}
-				return tc.procs, nil
-			}}
+				return hostProcListerFrom(tc.procs)(context.Background())
+			})
 			got, err := h.PaneShellAtRest(t.Context(), host.ParsePane("w1:p1"))
 			if err != nil || got != tc.want {
 				t.Fatalf("PaneShellAtRest = %v, %v; want %v", got, err, tc.want)
@@ -90,9 +91,9 @@ func TestHerdrPaneShellAtRest(t *testing.T) {
 func TestHerdrPaneShellAtRestProcessTableError(t *testing.T) {
 	f := newFakeHerdr(t)
 	zshWithShellPID(f, 4100)
-	h := &herdrHost{c: &herdr.Client{Socket: f.sock}, listProcs: func(context.Context) (map[int]proc, error) {
+	h := newTestHerdrHost(&herdr.Client{Socket: f.sock}, func(context.Context) (map[int]hostproc.Proc, error) {
 		return nil, errors.New("no process table")
-	}}
+	})
 	if got, err := h.PaneShellAtRest(t.Context(), host.ParsePane("w1:p1")); err == nil || got {
 		t.Fatalf("PaneShellAtRest = %v, %v; want an error", got, err)
 	}
@@ -154,7 +155,7 @@ func TestFinishedTerminalHerdrTabMarkFallback(t *testing.T) {
 		f.setScreen("w1:p1", "% ")
 		hh := n.hosts.Get(host.Herdr).(*herdrHost)
 		n.mu.Lock()
-		n.herdrTabMarks = map[string]herdrTabMark{"w1:p1": {server: hh.c.ServerID(), id: sidA}}
+		n.herdrTabMarks = map[string]herdrTabMark{"w1:p1": {server: hh.Client().ServerID(), id: sidA}}
 		n.mu.Unlock()
 		if got := rounds(t, n, time.Now(), 0, testGrace); !slices.Equal(got[1], []string{"w1:p1"}) {
 			t.Fatalf("closed %q", got)
@@ -244,7 +245,9 @@ func TestBindPaneDropsStaleBinding(t *testing.T) {
 func TestFinishedTerminalsSurviveReconnect(t *testing.T) {
 	old, _ := testNode(t)
 	since := time.Now().Add(-time.Hour)
+	blocked := time.Now().Add(-40 * time.Minute)
 	old.finishedSince = map[string]finishedClock{"w1:p1": {since: since, screen: [32]byte{1}}}
+	old.blockedAt = map[string]time.Time{"w1:p2": blocked}
 	old.agentTerms = map[string]string{"orca:t1": sidA}
 	old.agentRoots = map[string]bool{"w1:p4": true}
 	old.herdrTabMarks = map[string]herdrTabMark{"w1:p5": {server: "7", id: sidB}}
@@ -255,8 +258,11 @@ func TestFinishedTerminalsSurviveReconnect(t *testing.T) {
 	next.finishedSince = map[string]finishedClock{"w1:p9": {since: time.Now()}}
 	next.agentTerms = map[string]string{"orca:t1": sidB}
 	next.adoptFinishedTerminals(carry)
-	if c := next.finishedSince["w1:p1"]; !c.since.Equal(since) || c.screen != [32]byte{1} {
-		t.Fatalf("grace clock not carried: %+v", next.finishedSince)
+	if c := next.finishedSince["w1:p1"]; !c.since.Equal(since) || c.screen != [32]byte{1} || time.Since(c.since) < 30*time.Minute {
+		t.Fatalf("grace clock reset or not carried: %+v", next.finishedSince)
+	}
+	if got := next.blockedAt["w1:p2"]; !got.Equal(blocked) {
+		t.Fatalf("blockedAt clock reset on reconnect: %v want %v", got, blocked)
 	}
 	if _, ok := next.finishedSince["w1:p9"]; !ok {
 		t.Fatal("dropped the new Node's own clock")

@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_close_space_menu">Close Space…</string>
+    <string name="agents_close_space_title">Close “%1$s”?</string>
+    <string name="agents_close_space_result_title">Close results for “%1$s”</string>
+    <string name="agents_close_space_confirm">Close Space</string>
+    <string name="agents_close_space_previewing">Checking what will close…</string>
+    <string name="agents_close_space_preview_again">Review a fresh preview before closing this space.</string>
+    <string name="agents_close_space_refresh_preview">Refresh preview</string>
+    <string name="agents_close_space_closing">Closing space…</string>
+    <string name="agents_close_space_blocked">This space can’t be closed right now.</string>
+    <string name="agents_close_space_empty">There are no sessions to close in this space.</string>
+    <string name="agents_close_space_limit_reached">A space can be closed with up to %1$d sessions. Close individual sessions first.</string>
+    <string name="agents_close_space_forbidden">A full-access device is required to close a space.</string>
+    <string name="agents_close_space_unavailable">This Persona server can’t close spaces yet. Update it first.</string>
+    <string name="agents_close_space_failed">Couldn’t close the space.</string>
+    <string name="agents_close_space_unconfirmed">The close couldn’t be confirmed. Check this space and Archived sessions before trying again.</string>
+    <string name="agents_close_space_error_busy">A session in this space became busy. Nothing was closed.</string>
+    <string name="agents_close_space_error_changed">This space changed. Nothing was closed.</string>
+    <string name="agents_close_space_error_expired">This preview expired. Nothing was closed.</string>
+    <string name="agents_close_space_agents">Sessions</string>
+    <string name="agents_close_space_untitled_agent">Untitled session</string>
+    <string name="agents_close_space_agent_closes">Closes and moves to Archived sessions</string>
+    <string name="agents_close_space_agent_archives">Not running. Moves to Archived sessions.</string>
+    <string name="agents_close_space_agent_gone">Already gone</string>
+    <string name="agents_close_space_agent_closed">Closed and moved to Archived sessions</string>
+    <string name="agents_close_space_agent_archived">Moved to Archived sessions</string>
+    <string name="agents_close_space_agent_stays">Stays open</string>
+    <string name="agents_close_space_agent_archived_open">Moved to Archived sessions, but may still be open. %1$s</string>
+    <string name="agents_close_space_workspace">Workspace</string>
+    <string name="agents_close_space_workspace_closes">The terminal workspace closes and its shells stop. The folder, files, and branch stay.</string>
+    <string name="agents_close_space_workspace_closed">The terminal workspace closed.</string>
+    <string name="agents_close_space_workspace_stays">The workspace stays open.</string>
+    <plurals name="agents_close_space_dirty">
+        <item quantity="one">%1$d file has uncommitted changes. It stays in the folder.</item>
+        <item quantity="other">%1$d files have uncommitted changes. They stay in the folder.</item>
+    </plurals>
+    <string name="agents_close_space_footer">Closed sessions move to Archived sessions. You can undo for 10 minutes; after that, restore them one by one from Archived sessions.</string>
+    <string name="agents_close_space_done">Space closed.</string>
+    <string name="agents_close_space_sessions_done">Sessions moved to Archived sessions. The workspace stays open.</string>
+    <string name="agents_close_space_partial">Some items stayed open.</string>
+    <string name="agents_close_space_undo">Undo</string>
+    <string name="agents_close_space_undo_working">Restoring sessions…</string>
+    <string name="agents_close_space_undone">Sessions restored. Closed terminals stay closed.</string>
+    <string name="agents_close_space_undo_partial">Some sessions couldn’t be restored. Restore them from Archived sessions.</string>
+    <string name="agents_close_space_undo_expired">Undo expired. Restore sessions from Archived sessions.</string>
+    <string name="agents_close_space_undo_failed">The restore couldn’t be confirmed. Check Archived sessions.</string>
+</resources>

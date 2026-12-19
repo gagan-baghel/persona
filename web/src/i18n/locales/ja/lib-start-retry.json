@@ -1,5 +1,12 @@
 {
   "start_code_launcher_terminal": "{launcher} はこのコンピューターのターミナルで開始できません",
   "start_code_worktree_path_taken": "前回の試行で作られた作業場所が残っています",
-  "retry_launcher_unsupported": "このハブはまだ別のランチャーで再試行できません。ハブの Persona を更新するか、そのまま再試行してください。"
+  "start_code_directory_missing": "{machine} にこのフォルダーがありません",
+  "start_code_directory_missing_unnamed": "そのコンピューターにこのフォルダーがありません",
+  "start_code_signed_out": "{machine} の {agent} にサインインしていません",
+  "start_code_signed_out_unnamed": "そのコンピューターの {agent} にサインインしていません",
+  "start_help_directory_missing": "そのコンピューターにあるフォルダーか、別のコンピューターで開始するよう Persona に頼んでください。",
+  "start_help_signed_out": "そのコンピューターでサインインするか、別のランチャーを使ってください。",
+  "start_help_launcher_missing": "別のランチャーを使うか、そのコンピューターでこのランチャーを設定してください。",
+  "retry_launcher_unsupported": "この Persona サーバーはまだ別のランチャーで再試行できません。Persona サーバーを更新するか、そのまま再試行してください。"
 }

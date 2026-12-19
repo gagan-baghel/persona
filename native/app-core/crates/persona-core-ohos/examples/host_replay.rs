@@ -298,6 +298,7 @@ fn latest_json(page: LatestPage, backlog: Option<bool>) -> serde_json::Value {
         has_more,
         history,
         to_seq,
+        committed_to_seq: _,
     } = page;
     page_json(&items, history, None, to_seq, backlog, Some(has_more), None)
 }
@@ -309,6 +310,7 @@ fn newer_json(page: NewerPage) -> serde_json::Value {
         history,
         from_seq,
         to_seq,
+        committed_to_seq: _,
     } = page;
     page_json(&items, history, from_seq, to_seq, Some(false), None, more_after)
 }
@@ -428,6 +430,11 @@ fn projection_json(bytes: &[u8]) -> Result<String, String> {
                 .map_err(|error| format!("turns: input does not decode: {error}"))?;
             serde_json::to_string(&persona_core::turns::project(&input)).map_err(|e| e.to_string())
         }
+        "markdown" => {
+            let input: persona_core::markdown::Input = serde_json::from_value(input.clone())
+                .map_err(|error| format!("markdown: input does not decode: {error}"))?;
+            serde_json::to_string(&persona_core::markdown::project(&input)).map_err(|e| e.to_string())
+        }
         _ => Err("projection: unknown projection kind".into()),
     }
 }
@@ -448,6 +455,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         history: Some("batch-history".into()),
         from_seq: Some(-3),
         to_seq: Some(8_589_934_597),
+        committed_to_seq: Some(4_294_967_299),
         backlog: true,
         has_more: Some(false),
         more_after: false,
@@ -457,6 +465,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
         history: None,
         from_seq: None,
         to_seq: None,
+        committed_to_seq: None,
         backlog: false,
         has_more: None,
         more_after: true,
@@ -543,6 +552,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
                 items_json: r#"[{"id":"r#0"}]"#.into(),
                 history: Some("reloaded-history".into()),
                 to_seq: Some(77),
+                committed_to_seq: Some(71),
                 has_more: true,
             }),
         ),
@@ -552,6 +562,7 @@ fn samples() -> Vec<(&'static str, Vec<u8>)> {
                 items_json: "[]".into(),
                 history: None,
                 to_seq: None,
+                committed_to_seq: None,
                 has_more: false,
             }),
         ),

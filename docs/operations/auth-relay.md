@@ -1,6 +1,6 @@
 # Auth relay
 
-Agents often stop at "open this link to authorize" or "scan this code to sign in", waiting for the user, and the link expires within minutes. With the auth relay, when the triage finds that a turn stopped at an authorization link, the manager first hands the link to an extension that completes that kind of link with the account it is signed in with. If it is done, the Agent is told to go on and the user is not bothered; if not, the "Needs you" card goes up as before, with one line saying why Persona did not do it (#5644).
+Agents often stop at "open this link to authorize" or "scan this code to sign in", waiting for the user, and the link expires within minutes. With the auth relay, when the triage finds that a turn stopped at an authorization link, the manager first hands the link to an extension that completes that kind of link with the account it is signed in with. If it is done, the Agent is told to go on and the user is not bothered; if not, nothing more happens: the link stays in the Agent's own reply for the user to open. The triage model copied the link off the reply's prose, and a card that asks the user only comes from a structured ask ([assistant.md](../assistant/assistant.md) "Cards come only from structured asks"), so no "Needs you" card goes up for it any more (#5644 used to raise one, with a line saying why Persona did not do it).
 
 This repository has only the generic part: the extension point, where a link may come from, and what the triage does with the answer. Which links an extension completes and how is the extension's. For example, an extension that keeps the user's signed-in Lark web session can complete a Lark OAuth device-code page (what `lark-cli auth login --no-wait` prints) that asks only for permissions the app was granted before.
 
@@ -20,13 +20,13 @@ Off unless the user installs such an extension, grants it the `auth_relay` permi
 ## Flow
 
 1. An Agent's turn stops; the triage ([agent-work.md](../assistant/agent-work.md)) decides it is `blocked · user` and gives an authorization link (`link`).
-2. Where a card would go up (cards switched on, the session not muted), the manager first asks the extensions whether one names the link (`assistant/agents_auth_relay.go`, `extmgr/auth_relay.go`): `https`, no user info or port, one of an enabled `auth_relay` contribution's hosts and paths. None does: the card exactly as before.
-3. Where the link came from; if any check fails, the card goes up (with its reason):
+2. Where cards are switched on and the session is not muted, the manager asks the extensions whether one names the link (`assistant/authrelay/agents_auth_relay.go`, `extmgr/auth_relay.go`): `https`, no user info or port, one of an enabled `auth_relay` contribution's hosts and paths. None does: nothing more happens.
+3. Where the link came from; if any check fails, nothing more happens (the reason is logged):
    - the machine is one of the user's own computers that this manager connects, not one a member hub brought (`not_own_machine`, no extra line on the card);
    - the session is known there (`unknown_session`, no extra line);
    - the link appears **as it is** in the output of a command of that session's last turn (`not_in_session`): the result of a tool that runs a command on the Agent's machine (Claude Code's `Bash` / `BashOutput`; Codex's commands are `Bash` in its transcript too), not an error result. A link the Agent only wrote, or a page it fetched, does not count. Long outputs are read in full, a JSON printer's `&` and `\/` are undone, and nothing of a longer link may follow it (a space, quote, bracket, the end, or a sentence's punctuation before one of those).
 4. The extension's program is called: `auth_relay.complete {contribution, url}`, at most 60 seconds. It answers `{status, app?, reason?}`. An error is `failed` / `unavailable`; `unknown_method` (an older version of it) and `manual` / `not_handled` go on to the next extension that names the link; a status the schema does not have is `failed`; `app` is held to one line of 80 characters.
-5. `done`: if the session is still stopped in the same turn, the manager sends it `prompts/agents/auth_relayed.md` (the program that printed the link can get its token now, then go on; don't keep making new links), and the work line says "Authorized “X” with your account; it goes on". No card. If the message can't be sent, the card goes up saying it was authorized and to tap "Authorized, go on". Anything else: the card, with the line for its reason.
+5. `done`: if the session is still stopped in the same turn, the manager sends it `prompts/agents/auth_relayed.md` (the program that printed the link can get its token now, then go on; don't keep making new links), and the work line says "Authorized “X” with your account; it goes on". No card. If the message can't be sent, or for any other status, no card either: the link stays in the Agent's reply.
 
 All of it runs inside the triage. Authorization links are handed to the user at the end of a turn anyway (`lark-cli`'s own instructions tell Agents to use `--no-wait` and end the turn with the link). An Agent that blocks inside a turn waiting for authorization is not handled yet (see "Later").
 
@@ -54,7 +54,7 @@ All of it runs inside the triage. Authorization links are handed to the user at 
 | `manual` | Not one it completes: the user's (`not_handled` means "not mine at all", and the next extension is asked) |
 | `failed` | One it completes, but it did not go through |
 
-| `reason` | Line on the card |
+| `reason` | Logged reason (once a line on the card) |
 | --- | --- |
 | `new_permissions` | It asks for new permissions: Persona doesn't grant those for you |
 | `app_not_allowed` | This app isn't one the extension authorizes by itself (its own settings, e.g. a list of apps) |
@@ -87,4 +87,3 @@ Recorded, not blocking the feature:
 
 - Agents that block inside a turn waiting for authorization: recognize the link from `session.items` while the session is still working.
 - Web OAuth: only if the callback can be handed back to the Agent's machine (the node requests the callback URL), with an allowlist of apps and redirects.
-- Showing the QR code on the card: these links expire within minutes; the card shows only the link and how long it is valid.

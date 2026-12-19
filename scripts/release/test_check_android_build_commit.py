@@ -1,7 +1,6 @@
 """The release APK must carry the commit it was built from: aapt2's resource dump is read back and compared."""
 import importlib.util
 from pathlib import Path
-import stat
 import sys
 import tempfile
 import unittest
@@ -11,6 +10,8 @@ import io
 SPEC = importlib.util.spec_from_file_location("check_android_build_commit", Path(__file__).with_name("check_android_build_commit.py"))
 check = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "test"))
+import fake_exe  # noqa: E402
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
 OTHER = "fedcba9876543210fedcba9876543210fedcba98"
@@ -75,11 +76,9 @@ class MainTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tools = Path(tmp)
             (tools / "dump.txt").write_text(tools_output)
-            aapt2 = tools / "aapt2"
-            aapt2.write_text(f"#!{sys.executable}\nimport sys\n"
-                             "assert sys.argv[1:3] == ['dump', 'resources'], sys.argv\n"
-                             f"print(open({str(tools / 'dump.txt')!r}).read(), end='')\n")
-            aapt2.chmod(aapt2.stat().st_mode | stat.S_IXUSR)
+            fake_exe.write(tools / "aapt2", fake_exe.PYTHON + "import sys\n"
+                           "assert sys.argv[1:3] == ['dump', 'resources'], sys.argv\n"
+                           f"print(open({str(tools / 'dump.txt')!r}).read(), end='')\n")
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
                 code = check.main([str(tools / "app-release-unsigned.apk"), sha, "--build-tools", str(tools)])

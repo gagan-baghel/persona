@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -12,18 +14,6 @@ import (
 
 // goalFeatures are the bot's switches as a new install has them: reports on, the execution steps off (#3218).
 var goalFeatures = FeishuFeatures{Main: true, Cards: true, Reports: true}
-
-// waitReportQueue waits for the scheduled report send to finish, including batches that produce no card.
-func waitReportQueue(t *testing.T, s *Service) {
-	t.Helper()
-	waitFor(t, "the report queue", func() bool {
-		s.reports.sending.Lock()
-		defer s.reports.sending.Unlock()
-		s.reports.mu.Lock()
-		defer s.reports.mu.Unlock()
-		return s.reports.timer == nil && len(s.reports.pending) == 0
-	})
-}
 
 // By default a task's turns are not pushed: a finished turn (whatever the agent said, a merged PR, "收工"), an
 // interruption and a closing by the judge are execution steps.

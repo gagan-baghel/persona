@@ -29,6 +29,9 @@ type Profile struct {
 	// PerCaller is how many fetches one caller may start a minute. Only fetches count: a picture from the cache, or
 	// a size drawn from a source already kept, costs nothing.
 	PerCaller int
+	// Lossless encodes every picture as PNG, opaque ones too, which would otherwise be JPEG: a map's lines and
+	// lettering blur in JPEG.
+	Lossless bool
 }
 
 // Pictures is /remote-image's profile: the pictures a reply names by address.
@@ -39,6 +42,12 @@ var Pictures = Profile{PassThrough: true, MaxPassThrough: maxPassThrough, MaxSou
 // rows asks for tens of them at once, all new the first time: PerCaller lets a few screens of them through a minute.
 var Avatars = Profile{Name: "avatar", HTTPSOnly: true, MaxSource: 4 << 20, MaxPixels: 16_000_000, Timeout: 10 * time.Second,
 	Sizes: []int{64, 128, 256, 512}, DefaultSize: 128, PerCaller: 300}
+
+// MapTiles is the map tiles route's profile (#20774, docs/extensions/extensions.md "Base map"): one tile source's
+// small square pictures, kept as PNG. Its fetches are counted for the whole hub, one caller (extmgr/map_tiles.go), so
+// the source sees few: PerCaller new tiles a minute between all the devices, at most six at a time.
+var MapTiles = Profile{Name: "maptile", HTTPSOnly: true, MaxSource: 1 << 20, MaxPixels: 1024 * 1024, Timeout: 10 * time.Second,
+	Sizes: []int{256}, DefaultSize: 256, PerCaller: 240, Lossless: true}
 
 // Snap is the size p serves for a requested one: the smallest of its Sizes at least as large (the largest beyond
 // them), its DefaultSize for 0 or less.

@@ -2,9 +2,7 @@ package link
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
-	"time"
 )
 
 func TestModeWatchObservesChangesBeforeItsGoroutineStarts(t *testing.T) {
@@ -14,21 +12,14 @@ func TestModeWatchObservesChangesBeforeItsGoroutineStarts(t *testing.T) {
 			if selected == ModePassive {
 				actual = ModeActive
 			}
-			path := filepath.Join(t.TempDir(), "link.json")
-			if _, err := SetMode(path, actual, "127.0.0.1:0"); err != nil {
-				t.Fatal(err)
-			}
-			if got := currentMode(path); got != actual {
-				t.Fatalf("mode = %s, want %s", got, actual)
-			}
+			path := newConfigPath(t)
+			setTestMode(t, path, actual, "127.0.0.1:0")
+			got := currentMode(path)
+			requireThat(t, got == actual, "mode = %s, want %s", got, actual)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			go watchMode(ctx, path, selected, cancel)
-			select {
-			case <-ctx.Done():
-			case <-time.After(2 * modeCheck):
-				t.Fatal("the watcher accepted an already changed file as its initial mode")
-			}
+			receiveWithin(t, ctx.Done(), 2*modeCheck, "the watcher accepted an already changed file as its initial mode")
 		})
 	}
 }

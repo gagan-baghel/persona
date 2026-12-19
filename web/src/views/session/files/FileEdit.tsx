@@ -8,7 +8,10 @@ import { ApiError } from "../../../lib/api";
 import { opErrorText, writeTextFile } from "../../../lib/file-ops";
 import { dirName, fileName, joinPath, type FileContent } from "../../../lib/files";
 import { languageOf } from "../../../lib/files-syntax";
+import { sha256Hex } from "../../../lib/text-digest";
 import { Button, Dialog, Loading, toast } from "../../../ui/atoms";
+
+export { sha256Hex } from "../../../lib/text-digest";
 
 const CodeEditor = lazy(() => import("./CodeEditor"));
 
@@ -35,13 +38,6 @@ export function editText(text: string): { body: string; crlf: boolean; bom: bool
 
 export function fileText(edited: string, how: { crlf: boolean; bom: boolean }): string {
   return (how.bom ? "﻿" : "") + (how.crlf ? edited.replaceAll("\n", "\r\n") : edited);
-}
-
-/** The hex SHA-256 of a text's UTF-8; "" where the page cannot hash (an insecure origin has no crypto.subtle). */
-export async function sha256Hex(text: string): Promise<string> {
-  if (!globalThis.crypto?.subtle) return "";
-  const sum = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(sum)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 /** "name 2.ext", "name 3.ext"… for i. */
@@ -135,7 +131,7 @@ export function FileEdit({ mid, cwd, file, text, onDone }: {
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-3">
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-semibold text-ink">{fileName(file.path)}</p>
-          <p className="truncate text-[11.5px] text-ink-3">{dirty ? t("files-editor.edited") : t("files-editor.editing")}</p>
+          <p className="truncate text-submeta text-ink-3">{dirty ? t("files-editor.edited") : t("files-editor.editing")}</p>
         </div>
         <Button onClick={() => (dirty ? setAsking("discard") : onDone(false))}>{t("files-editor.cancel")}</Button>
         <Button tone="primary" icon="check" busy={saving} disabled={!dirty || saving} onClick={() => void save()} title="⌘S">

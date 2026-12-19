@@ -2,9 +2,6 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
-	"maps"
-	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -12,11 +9,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
-
-// What the core says of an agent's question, permission, plan or terminal dialog to the chat that shows it as a card
-// (the lark module's asks.go and ask_cards.go, #13404): who asks and for which task, the conversation's page and the
-// core's wording of it as one value (ixView), where its card goes as the channels' runs say (ixRoute), and whether
-// its words are sensitive (ixSensitive). The cards themselves, their state and their answers are the module's.
 
 // ixView is what ix's card says of the core (assistantwire.AskView).
 func (s *Service) ixView(ctx context.Context, ix proto.Interaction) assistantwire.AskView {
@@ -38,6 +30,9 @@ func (s *Service) ixView(ctx context.Context, ix proto.Interaction) assistantwir
 func (s *Service) ixRoute(ctx context.Context, ix proto.Interaction) assistantwire.AskRoute {
 	var out assistantwire.AskRoute
 	for _, r := range s.channelRuns(channel.Feishu) {
+		if r.ReceiptPending {
+			continue
+		}
 		if r.MachineID == ix.MachineID && r.SessionID == ix.SessionID {
 			out.Driven = true
 			break
@@ -63,10 +58,10 @@ func (s *Service) ixRoute(ctx context.Context, ix proto.Interaction) assistantwi
 	return out
 }
 
-// ixSensitive: ix's card says something sensitive (its words and its track's default categories): "all cards" does
-// not take it, only a chat that drives its conversation (health.go, info_use.go).
+// ixSensitive protects automatic broadcasts when a card is sensitive or its supporting content cannot be tagged in full.
 func (s *Service) ixSensitive(ctx context.Context, ix proto.Interaction) bool {
-	return s.exitPolicy(ctx, interactionText(ix), ix.SessionID, s.ixSpace(ctx, ix)).Redact
+	text := interactionText(ix)
+	return ((len(ix.ContextView) > 0 || ix.HasQuestionBody()) && infoTagClip(text) != text) || s.exitPolicy(ctx, text, ix.SessionID, s.ixSpace(ctx, ix)).Redact
 }
 
 // ixState is the core's live record of interaction id: ended (interaction.ended came, maybe while its card was
@@ -84,7 +79,7 @@ func (s *Service) ixState(id string) (ended, pending bool) {
 func (s *Service) interactionRuns(ix proto.Interaction) (private, topic *channel.Run) {
 	read := false
 	for _, r := range s.channelRuns(channel.Feishu) {
-		if r.MachineID != ix.MachineID || r.SessionID != ix.SessionID {
+		if r.ReceiptPending || r.MachineID != ix.MachineID || r.SessionID != ix.SessionID {
 			continue
 		}
 		if s.runExt(&r, assistantwire.FeishuReadChatKey) != "" {
@@ -126,33 +121,6 @@ func (s *Service) ixTask(ctx context.Context, ix proto.Interaction) (label strin
 		return direction, true
 	}
 	return direction + task, false
-}
-
-// jsonStrings are the string values in raw (a tool's input, its secrets already redacted), not its keys or braces.
-func jsonStrings(raw string) []string {
-	var v any
-	if json.Unmarshal([]byte(raw), &v) != nil {
-		return nil
-	}
-	var out []string
-	var walk func(any)
-	walk = func(v any) {
-		switch v := v.(type) {
-		case string:
-			out = append(out, v)
-		case []any:
-			for _, e := range v {
-				walk(e)
-			}
-		case map[string]any:
-			keys := slices.Sorted(maps.Keys(v))
-			for _, k := range keys {
-				walk(v[k])
-			}
-		}
-	}
-	walk(v)
-	return out
 }
 
 // pendingQuestion is one line saying what a pending interaction waits for; "" when it says nothing.

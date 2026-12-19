@@ -6,6 +6,8 @@
   --needs-you: #ff453a;
   --working: #ff9f0a;
   --unread: #30d158;
+  --call: #30d158;
+  --rec: #ff453a;
   --ink: #ffffff;
   --ink-2: rgb(255 255 255 / 0.62);
   --row-hover: rgb(255 255 255 / 0.1);
@@ -42,6 +44,23 @@ html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
 .side[data-state="needs_you"], .row[data-state="needs_you"] { --tone: var(--needs-you); }
 .side[data-state="working"], .row[data-state="working"] { --tone: var(--working); }
 .side[data-state="unread"], .row[data-state="unread"] { --tone: var(--unread); }
+/* Calls and meetings (#21418): a call and a ringing call green, a recording red; a ringing call's mark beats. */
+.side[data-state="call"], .row[data-state="call"], .side[data-state="ring"], .row[data-state="ring"] { --tone: var(--call); }
+.side[data-state="recording"], .row[data-state="recording"] { --tone: var(--rec); }
+@keyframes ring-beat { 0%, 100% { transform: none; } 15% { transform: rotate(-12deg); } 30% { transform: rotate(10deg); } 45% { transform: none; } }
+.side[data-state="ring"] .mark, .row[data-state="ring"] .mark { animation: ring-beat 1.2s ease-in-out infinite; }
+.row.live { cursor: default; padding-right: 0.35rem; }
+.row.live:hover { background: transparent; }
+.row.live:active { transform: none; }
+.open { display: flex; align-items: center; gap: 0.6rem; flex: 1 1 auto; min-width: 0; height: 100%; padding: 0; border: 0;
+  background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.acts { display: flex; gap: 0.3rem; flex: none; }
+.act { height: 1.75rem; padding: 0 0.7rem; border: 0; border-radius: 999px; background: rgb(255 255 255 / 0.14); color: var(--ink);
+  font: inherit; font-size: 0.74rem; font-weight: 600; white-space: nowrap; cursor: pointer; transition: filter 150ms ease, transform 150ms var(--ease-out-strong); }
+.act:hover { filter: brightness(1.2); }
+.act:active { transform: scale(0.96); }
+.act[data-tone="green"] { background: var(--call); color: #04210c; }
+.act[data-tone="red"] { background: var(--rec); }
 .mark { width: 0.95rem; height: 0.95rem; flex: none; fill: var(--tone); }
 .side .count { color: var(--tone); }
 /* Its sides and a row's 0.55rem make the bar's 0.9rem: the rows' symbols sit under the counts' (#16301). */
@@ -72,5 +91,6 @@ html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
 .label { color: var(--tone); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
-  .row:active { transform: none; }
+  .row:active, .act:active { transform: none; }
+  .side[data-state="ring"] .mark, .row[data-state="ring"] .mark { animation: none; }
 }

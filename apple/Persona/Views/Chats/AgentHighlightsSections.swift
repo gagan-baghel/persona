@@ -129,55 +129,26 @@ struct AgentHighlightsErrorView: View {
 struct AgentHighlightsShowMoreRow: View {
     var expanded: Bool
     var hiddenCount: Int
+    /// Every Focused session: Show All N counts these (3.10.1 `.all`, #23900).
+    var total: Int
     var compact: Bool
     var floating: Bool
     var action: () -> Void
-
-    private var labelText: String {
-        expanded
-            ? String(localized: "Show fewer [Agent Highlights]")
-            : String(localized: "Show \(hiddenCount) more [Agent Highlights]")
-    }
-
-    private var symbol: String {
-        expanded ? Theme.Icon.collapse : Theme.Icon.idleFold
-    }
 
     var body: some View {
         Button {
             Haptics.tap()
             action()
         } label: {
-            Group {
-                if compact {
-                    HStack(spacing: CompactList.gap) {
-                        ThemedIcon(symbol)
-                            .font(CompactList.meta)
-                            .foregroundStyle(.secondary)
-                            .scaledFrame(width: CompactList.mark)
-                        Text(labelText)
-                            .font(CompactList.metaStrong)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Spacer(minLength: Theme.Space.xs)
-                    }
-                    .padding(.vertical, Theme.Space.xs)
-                } else {
-                    HStack(spacing: Theme.Space.s) {
-                        ThemedIcon(symbol)
-                            .foregroundStyle(.secondary)
-                        Text(labelText)
-                            .font(Theme.Font.secondaryMedium)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Spacer(minLength: Theme.Space.xs)
-                    }
-                    .padding(.vertical, Theme.Space.xs)
-                }
+            HStack(spacing: compact ? CompactList.gap : Theme.Space.s) {
+                DisclosureLabel(kind: .all(total), open: expanded)
+                Spacer(minLength: Theme.Space.xs)
             }
+            .padding(.vertical, Theme.Space.xs)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .accessibilityValue(expanded ? String(localized: "Expanded") : String(localized: "Collapsed [Readiness Card ee6046]"))
         .accessibilityIdentifier("agents.highlights.expand")
     }
 }

@@ -1,0 +1,989 @@
+/* v3.5 Editorial Semantic Color Polish on v3 borderless flat architecture (90% borderless neutral
+ * structure, 8% semantic color, 2% threshold marker) for UI v14 cards,
+ * AssistantCardBody unified containers, seamless HtmlCard, and frosted Side Panel / Modal overlays.
+ * Imported only by lazy card chunks (AssistantCardBody, ViewBody14, HtmlCard, HtmlCardOverlay,
+ * CardDisplayModal), keeping FIRST_SCREEN_BUDGET and IDLE_TIER_BUDGET untouched. */
+
+/* The cards draw with the app's design tokens (web/src/styles.css): its surfaces and inks, the accent, and the green,
+ * orange, red and AI colors, so they follow the light and dark themes, the tones, accent presets and extension themes
+ * like the rest of the app. The washes are those colors mixed with transparency; only their strength differs in dark. */
+:root {
+  --v14-card-bg: var(--surface);
+  --v14-inset: var(--field);
+  --v14-ink: var(--ink);
+  --v14-ink-inverse: var(--surface);
+  --v14-ink-2: var(--ink-2);
+  --v14-ink-3: var(--ink-3);
+  --v14-groove-bg: var(--field);
+  --v14-pill-active-bg: var(--ink);
+  --v14-pill-active-fg: var(--surface);
+  --v14-wash: var(--field);
+  --v14-wash-soft: color-mix(in srgb, var(--ink) 2.8%, transparent);
+  --v14-btn-bg: color-mix(in srgb, var(--ink) 6%, transparent);
+  --v14-btn-bg-hover: color-mix(in srgb, var(--ink) 11%, transparent);
+
+  --v14-indigo: var(--accent);
+  --v14-indigo-ink: var(--accent-ink);
+  --v14-indigo-tile-sub: var(--accent-ink);
+  --v14-indigo-wash: color-mix(in srgb, var(--accent) 9%, transparent);
+  --v14-ochre: var(--orange);
+  --v14-ochre-ink: var(--orange);
+  --v14-ochre-wash: var(--orange-tint);
+  --v14-sage: var(--green);
+  --v14-sage-ink: var(--green);
+  --v14-sage-wash: var(--green-tint);
+  --v14-iris: var(--ai);
+  --v14-terracotta: var(--red);
+  --v14-terracotta-wash: var(--danger-wash);
+
+  /* The matrix's active tiles: the accent in four steps. */
+  --v14-tile-active-0: color-mix(in srgb, var(--accent) 8.5%, transparent);
+  --v14-tile-active-1: color-mix(in srgb, var(--accent) 10.5%, transparent);
+  --v14-tile-active-2: color-mix(in srgb, var(--accent) 12.5%, transparent);
+  --v14-tile-active-3: color-mix(in srgb, var(--accent) 14.5%, transparent);
+  --v14-tile-active: var(--v14-tile-active-1);
+  --v14-tile-idle: color-mix(in srgb, var(--ink) 2.8%, transparent);
+
+  --v14-slider-track: color-mix(in srgb, var(--ink) 9%, transparent);
+  --v14-slider-fill: var(--v14-indigo);
+  --v14-fraction-line: color-mix(in srgb, var(--ink) 22%, transparent);
+  --v14-bar-track: color-mix(in srgb, var(--ink) 6.5%, transparent);
+  --v14-bar-primary: var(--v14-indigo);
+  --v14-bar-secondary: var(--v14-ochre);
+  --v14-bar-tertiary: var(--v14-sage);
+  --v14-positive-dot: var(--v14-sage);
+  --v14-caution-dot: var(--v14-ochre);
+  --v14-danger-dot: var(--v14-terracotta);
+  --v14-ridge: var(--v14-terracotta);
+  --v14-panel-bg: color-mix(in srgb, var(--surface) 92%, transparent);
+  --v14-panel-shadow: 0 12px 48px -12px rgba(0, 0, 0, 0.14), 0 2px 10px -2px rgba(0, 0, 0, 0.05);
+}
+
+.dark {
+  --v14-wash-soft: color-mix(in srgb, var(--ink) 3.2%, transparent);
+  --v14-btn-bg: color-mix(in srgb, var(--ink) 9%, transparent);
+  --v14-btn-bg-hover: color-mix(in srgb, var(--ink) 15%, transparent);
+  --v14-indigo-wash: color-mix(in srgb, var(--accent) 14%, transparent);
+  --v14-tile-active-0: color-mix(in srgb, var(--accent) 12%, transparent);
+  --v14-tile-active-1: color-mix(in srgb, var(--accent) 14.7%, transparent);
+  --v14-tile-active-2: color-mix(in srgb, var(--accent) 17.3%, transparent);
+  --v14-tile-active-3: color-mix(in srgb, var(--accent) 20%, transparent);
+  --v14-slider-track: color-mix(in srgb, var(--ink) 12%, transparent);
+  --v14-bar-track: color-mix(in srgb, var(--ink) 8%, transparent);
+  --v14-panel-shadow: 0 20px 60px -14px rgba(0, 0, 0, 0.68), 0 4px 16px -4px rgba(0, 0, 0, 0.36);
+}
+
+/* Honor explicit light/dark surface tone presets while keeping borderless flat tonal contrast. */
+:root[data-light-theme]:not(.dark) {
+  --v14-card-bg: var(--inset);
+  --v14-groove-bg: rgba(0, 0, 0, 0.048);
+  --v14-wash: rgba(0, 0, 0, 0.045);
+  --v14-panel-bg: color-mix(in srgb, var(--surface) 92%, transparent);
+}
+
+:root.dark[data-dark-theme] {
+  --v14-card-bg: var(--surface);
+  --v14-groove-bg: rgba(255, 255, 255, 0.065);
+  --v14-wash: rgba(255, 255, 255, 0.055);
+  --v14-panel-bg: color-mix(in srgb, var(--surface) 92%, transparent);
+}
+
+/* Inside the chat shell the cards sit on --surface over the page with a faint edge (the rule below), and the idle tiles
+ * and buttons are a touch stronger against it. */
+:root:not(.dark):not([data-light-theme]) [data-app-shell] {
+  --v14-tile-idle: color-mix(in srgb, var(--ink) 3.6%, transparent);
+  --v14-btn-bg: color-mix(in srgb, var(--ink) 5.5%, transparent);
+  --v14-btn-bg-hover: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+
+@layer components {
+/* ── Borderless Seamless Outer Card Surface (zero stroke, zero shadow) ────── */
+.p-v14-card {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  border-radius: 20px;
+  background: var(--v14-card-bg);
+  border: none;
+  box-shadow: none;
+  padding: 24px 26px;
+  /* #25169: clip the 20px corners without creating a scroll container, so a code view's sticky head inside a
+     unified chat card reaches the chat scroller instead of sticking to this card. */
+  overflow: clip;
+  transition: background-color 180ms ease;
+}
+
+:root:not(.dark):not([data-light-theme]) [data-app-shell] .p-v14-card,
+:root:not(.dark):not([data-light-theme]) [data-app-shell] .p-html-seamless-shell:not([data-frameless="1"]) {
+  box-shadow: 0 1px 2px rgba(17, 17, 19, 0.04), 0 0 0 1px rgba(17, 17, 19, 0.045);
+}
+
+.p-v14-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0;
+  border: none;
+}
+
+.p-v14-title {
+  margin: 0;
+  min-width: 0;
+  flex: 1 1 auto;
+  font-size: 0.9375rem;
+  line-height: 1.35;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--v14-ink);
+}
+
+.p-v14-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 9999px;
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  color: var(--v14-ink-2);
+  background: transparent;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.p-v14-mode-btn:hover {
+  background: var(--v14-groove-bg);
+  color: var(--v14-ink);
+}
+
+/* Generous vertical whitespace rhythm — zero internal horizontal dividers */
+.p-v14-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.p-v14-sections > section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.p-v14-sections [data-v14-item-wrap] + [data-v14-item-wrap] {
+  margin-top: 20px;
+}
+
+.p-v14-sections [data-v14-control-stack] + [data-v14-control-stack] {
+  margin-top: 16px;
+}
+
+.p-v14-section-title {
+  padding: 0;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--v14-ink-3);
+}
+
+.p-v14-block {
+  padding: 16px 20px;
+}
+
+.p-v14-card .p-v14-block {
+  padding: 0;
+}
+
+.p-v14-block-label {
+  margin-bottom: 12px;
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  letter-spacing: 0.005em;
+  color: var(--v14-ink-3);
+}
+
+/* ── Stat Grid: open borderless columns, crisp 28px tabular typography ────── */
+.p-v14-stat-grid {
+  display: grid;
+  gap: 20px 24px;
+  padding: 16px 20px;
+}
+
+.p-v14-card .p-v14-stat-grid {
+  padding: 2px 0;
+}
+
+.p-v14-stat-cell {
+  min-width: 0;
+  padding: 0;
+  border: none;
+}
+
+@container (min-width: 420px) {
+  .p-v14-stat-grid[data-cols="2"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .p-v14-stat-grid[data-cols="3"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 419px) {
+  .p-v14-stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px 14px;
+  }
+  .p-v14-stat-num {
+    font-size: 1.375rem;
+  }
+  .p-v14-stat-unit {
+    margin-left: 4px;
+    font-size: 0.6875rem;
+  }
+  .p-v14-stat-unit[data-tight="1"] {
+    margin-left: 1px;
+    font-size: var(--text-meta);
+  }
+  .p-v14-pill {
+    padding: 5px 10px;
+    font-size: var(--text-submeta);
+  }
+}
+
+@media (max-width: 480px) {
+  .p-v14-card {
+    padding: 18px 18px;
+    gap: 18px;
+    border-radius: 16px;
+  }
+  .p-html-seamless-shell {
+    border-radius: 16px;
+  }
+  .p-html-head {
+    padding: 10px 12px 6px 14px;
+  }
+  .p-html-head-bare {
+    padding: 6px 8px 4px;
+  }
+  .p-v14-sections {
+    gap: 20px;
+  }
+  .p-v14-sections [data-v14-item-wrap] + [data-v14-item-wrap] {
+    margin-top: 18px;
+  }
+}
+
+.p-v14-stat-label {
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  color: var(--v14-ink-3);
+  line-height: 1.3;
+}
+
+.p-v14-stat-value-row {
+  margin-top: 6px;
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.p-v14-stat-num {
+  font-size: 1.75rem;
+  line-height: 1.1;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  color: var(--v14-ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.p-v14-stat-unit {
+  margin-left: 5px;
+  font-size: var(--text-label);
+  line-height: 1.2;
+  font-weight: 500;
+  color: var(--v14-ink-3);
+  white-space: nowrap;
+}
+
+.p-v14-stat-unit[data-tight="1"] {
+  margin-left: 1.5px;
+  font-size: 0.9375rem;
+}
+
+.p-v14-stat-detail {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-label);
+  line-height: 1.35;
+  color: var(--v14-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.p-v14-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+
+.p-v14-dot[data-tone="positive"] {
+  background: var(--v14-positive-dot);
+}
+
+.p-v14-dot[data-tone="caution"] {
+  background: var(--v14-caution-dot);
+}
+
+.p-v14-dot[data-tone="danger"] {
+  background: var(--v14-danger-dot);
+}
+
+/* ── Borderless Monochrome Flat Segmented Pills (`control_bar` pills) ─────── */
+.p-v14-pills-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+}
+
+.p-v14-card .p-v14-pills-row {
+  padding: 0;
+}
+
+.p-v14-pills-groove {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: none;
+  border-radius: 9999px;
+  background: var(--v14-groove-bg);
+}
+
+.p-v14-pill {
+  position: relative;
+  border: none;
+  box-shadow: none;
+  border-radius: 9999px;
+  padding: 5px 13px;
+  font-size: var(--text-label);
+  line-height: 1.25;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--v14-ink-2);
+  background: transparent;
+  white-space: nowrap;
+  transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms ease;
+}
+
+.p-v14-pill:hover:not([aria-checked="true"]):not(:disabled) {
+  color: var(--v14-ink);
+}
+
+.p-v14-pill[aria-checked="true"] {
+  background: var(--v14-pill-active-bg);
+  color: var(--v14-pill-active-fg);
+  border: none;
+  box-shadow: none;
+}
+
+/* ── Minimalist Monochrome Range Slider (3px track, flat ink thumb + gap ring) */
+.p-v14-slider-row {
+  padding: 12px 20px;
+}
+
+.p-v14-card .p-v14-slider-row {
+  padding: 0;
+}
+
+.p-v14-slider-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.p-v14-slider-val {
+  font-family: var(--font-mono);
+  font-size: var(--text-tree-row);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--v14-ink);
+}
+
+.p-v14-slider-unit {
+  font-weight: 400;
+  color: var(--v14-ink-3);
+  margin-left: 3px;
+}
+
+.p-v14-range {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 18px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+
+.p-v14-range::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    var(--v14-slider-fill) 0%,
+    var(--v14-slider-fill) var(--p-slider-fill, 0%),
+    var(--v14-slider-track) var(--p-slider-fill, 0%),
+    var(--v14-slider-track) 100%
+  );
+}
+
+.p-v14-range::-moz-range-track {
+  height: 3px;
+  border-radius: 9999px;
+  background: var(--v14-slider-track);
+}
+
+.p-v14-range::-moz-range-progress {
+  height: 3px;
+  border-radius: 9999px;
+  background: var(--v14-slider-fill);
+}
+
+.p-v14-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  margin-top: -5.5px;
+  border-radius: 9999px;
+  background: var(--v14-slider-fill);
+  border: 2px solid var(--v14-card-bg);
+  box-shadow: none;
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.p-v14-range::-moz-range-thumb {
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: var(--v14-slider-fill);
+  border: 2px solid var(--v14-card-bg);
+  box-shadow: none;
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.p-v14-range:hover:not(:disabled)::-webkit-slider-thumb {
+  transform: scale(1.12);
+}
+
+.p-v14-range:active:not(:disabled)::-webkit-slider-thumb {
+  transform: scale(1.18);
+}
+
+.p-v14-range:hover:not(:disabled)::-moz-range-thumb {
+  transform: scale(1.12);
+}
+
+.p-v14-range:focus-visible {
+  outline: none;
+}
+
+.p-v14-range:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 2px var(--v14-slider-fill);
+}
+
+.p-v14-range:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 2px var(--v14-slider-fill);
+}
+
+.p-v14-range:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.p-v14-slider-scale {
+  margin-top: 6px;
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  color: var(--v14-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Frameless Editorial Formula (no wrapper box, no colored pills) ───────── */
+.p-v14-formula-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  overflow-x: auto;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  padding: 2px 0;
+}
+
+.p-v14-formula-sym {
+  font-family: Georgia, "STIX Two Text", "Times New Roman", ui-serif, serif;
+  font-style: italic;
+  font-weight: 500;
+  font-size: 1.0625rem;
+  letter-spacing: -0.01em;
+  color: var(--v14-ink);
+}
+
+.p-v14-formula-op {
+  padding-inline: 2px;
+  font-family: var(--font-mono);
+  font-size: 0.84375rem;
+  color: var(--v14-ink-3);
+}
+
+.p-v14-formula-val {
+  display: inline-flex;
+  align-items: baseline;
+  font-family: var(--font-mono);
+  font-size: var(--text-tree-row);
+  line-height: 1.35;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--v14-ink);
+  transition: color 180ms ease;
+}
+
+.p-v14-formula-val[data-semantic="indigo"] {
+  color: var(--v14-indigo-ink);
+}
+
+.p-v14-formula-val[data-semantic="ochre"] {
+  color: var(--v14-ochre-ink);
+}
+
+.p-v14-formula-val[data-semantic="sage"] {
+  color: var(--v14-sage-ink);
+}
+
+.p-v14-formula-val[data-semantic="terracotta"] {
+  color: var(--v14-terracotta);
+}
+
+.p-v14-formula-val[data-semantic="iris"] {
+  color: var(--v14-iris);
+}
+
+.p-v14-formula-result {
+  display: inline-flex;
+  align-items: baseline;
+  border: none;
+  border-radius: 8px;
+  background: var(--v14-wash);
+  padding: 3px 10px;
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  line-height: 1.35;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--v14-ink);
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+.p-v14-formula-result[data-semantic="sage"] {
+  color: var(--v14-sage-ink);
+  background: var(--v14-sage-wash);
+}
+
+.p-v14-formula-result[data-semantic="ochre"] {
+  color: var(--v14-ochre-ink);
+  background: var(--v14-ochre-wash);
+}
+
+.p-v14-formula-result[data-semantic="indigo"] {
+  color: var(--v14-indigo-ink);
+  background: var(--v14-indigo-wash);
+}
+
+.p-v14-formula-result[data-semantic="terracotta"] {
+  color: var(--v14-terracotta);
+  background: var(--v14-terracotta-wash);
+}
+
+.p-v14-formula-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  margin-inline: 2px;
+}
+
+.p-v14-formula-frac-num {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 8px 5px;
+  border-bottom: 1px solid var(--v14-fraction-line);
+}
+
+.p-v14-formula-frac-den {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 8px 0;
+}
+
+/* ── Sleek Monochrome Proportional Cell Strip (7px bar + 6px dot legend) ──── */
+.p-v14-strip-track {
+  display: flex;
+  width: 100%;
+  height: 7px;
+  gap: 2px;
+  border-radius: 9999px;
+  overflow: hidden;
+  background: var(--v14-bar-track);
+}
+
+.p-v14-strip-seg {
+  height: 100%;
+  min-width: 6px;
+  border-radius: 2px;
+  transition: flex-grow 220ms cubic-bezier(0.22, 1, 0.36, 1),
+              width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+              background-color 180ms ease,
+              opacity 180ms ease;
+}
+
+.p-v14-strip-seg:first-child {
+  border-top-left-radius: 9999px;
+  border-bottom-left-radius: 9999px;
+}
+
+.p-v14-strip-seg:last-child {
+  border-top-right-radius: 9999px;
+  border-bottom-right-radius: 9999px;
+}
+
+.p-v14-strip-legend {
+  margin-top: 11px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 18px;
+}
+
+.p-v14-strip-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--text-label);
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+
+.p-v14-strip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+
+/* ── Instrumented SVG Diagram Transitions ─────────────────────────────────── */
+.p-v14-diagram svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.p-v14-diagram svg rect,
+.p-v14-diagram svg circle,
+.p-v14-diagram svg path,
+.p-v14-diagram svg line {
+  transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+              x 220ms cubic-bezier(0.22, 1, 0.36, 1),
+              fill 180ms ease,
+              stroke 180ms ease,
+              opacity 180ms ease;
+}
+
+/* ── Borderless Flat Tonal Matrix Grid (zero strokes, zero rings) ─────────── */
+.p-v14-matrix-grid {
+  display: inline-grid;
+  min-width: 100%;
+  gap: 6px;
+}
+
+.p-v14-matrix-header {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  color: var(--v14-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.p-v14-matrix-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  box-shadow: none;
+  border-radius: 10px;
+  padding: 10px 6px;
+  text-align: center;
+  background: var(--v14-tile-idle);
+  transition: background-color 150ms ease, color 150ms ease, opacity 150ms ease;
+}
+
+.p-v14-matrix-tile[data-active="true"] {
+  background: var(--v14-tile-active);
+}
+
+.p-v14-matrix-tile[data-active="true"][data-heat="0"] {
+  background: var(--v14-tile-active-0);
+}
+
+.p-v14-matrix-tile[data-active="true"][data-heat="1"] {
+  background: var(--v14-tile-active-1);
+}
+
+.p-v14-matrix-tile[data-active="true"][data-heat="2"] {
+  background: var(--v14-tile-active-2);
+}
+
+.p-v14-matrix-tile[data-active="true"][data-heat="3"] {
+  background: var(--v14-tile-active-3);
+}
+
+.p-v14-matrix-tile[data-active="false"] {
+  background: var(--v14-tile-idle);
+}
+
+/* ── Borderless Flat Tonal Card Action Bar ────────────────────────────────── */
+.p-v14-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 20px;
+}
+
+.p-v14-card .p-v14-action-row {
+  padding: 2px 0 0;
+}
+
+.p-v14-cta-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  border: none;
+  box-shadow: none;
+  border-radius: 9999px;
+  padding: 8px 16px;
+  font-size: var(--text-tree-row);
+  line-height: 1.25;
+  font-weight: 500;
+  color: var(--v14-ink);
+  background: var(--v14-btn-bg);
+  cursor: pointer;
+  transition: background-color 150ms ease, opacity 150ms ease, transform 120ms ease;
+}
+
+.p-v14-cta-btn:hover:not(:disabled) {
+  background: var(--v14-btn-bg-hover);
+}
+
+.p-v14-cta-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.p-v14-cta-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.p-v14-cta-btn[data-primary="true"] {
+  background: var(--v14-pill-active-bg);
+  color: var(--v14-pill-active-fg);
+}
+
+.p-v14-cta-btn[data-primary="true"]:hover:not(:disabled) {
+  opacity: 0.88;
+  background: var(--v14-pill-active-bg);
+}
+
+/* ── Seamless HTML Card Header & Expand Button ────────────────────────────── */
+.p-html-seamless-shell {
+  position: relative;
+  overflow: hidden;
+  border-radius: 20px;
+  background: var(--v14-card-bg);
+  border: none;
+  box-shadow: none;
+}
+
+.p-html-seamless-shell[data-frameless="1"] {
+  border-radius: 0;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+}
+
+.p-html-head {
+  padding: 12px 14px 8px 18px;
+  gap: 8px;
+}
+
+.p-html-head-bare {
+  padding: 6px 10px 4px;
+}
+
+.p-html-expand-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+/* ── Borderless Frosted Side Panel / Fullscreen Portal ────────────────────── */
+.p-frosted-panel {
+  border-radius: 20px;
+  background: var(--v14-panel-bg);
+  border: none;
+  box-shadow: var(--v14-panel-shadow);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  color: var(--v14-ink);
+}
+
+.p-frosted-panel-head {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 20px 10px;
+  border: none;
+  font-size: var(--text-label);
+}
+} /* end @layer components */
+
+/* ── Borderless Flat Native Confirmation Modal (HtmlCard & AssistantCard) ─── */
+[role="dialog"]:has([data-html-confirm]),
+[role="dialog"]:has([data-v14-confirm]) {
+  border-radius: 20px;
+  border: none;
+  background: var(--v14-panel-bg);
+  box-shadow: var(--v14-panel-shadow);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+}
+
+[role="dialog"]:has([data-html-confirm]) [data-dialog-footer],
+[role="dialog"]:has([data-v14-confirm]) [data-dialog-footer] {
+  border-top: none;
+  background: transparent;
+  padding: 8px 18px 16px;
+}
+
+.p-v14-confirm-quote {
+  border: none;
+  box-shadow: none;
+  border-radius: 12px;
+  background: var(--v14-wash);
+  padding: 12px 14px;
+  color: var(--v14-ink);
+}
+
+.p-v14-confirm-cancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 14px;
+  border: none;
+  box-shadow: none;
+  border-radius: 9999px;
+  background: transparent;
+  font-size: var(--text-tree-row);
+  font-weight: 500;
+  color: var(--v14-ink-2);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.p-v14-confirm-cancel:hover {
+  background: var(--v14-groove-bg);
+  color: var(--v14-ink);
+}
+
+.p-v14-confirm-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 16px;
+  border: none;
+  box-shadow: none;
+  border-radius: 9999px;
+  background: var(--v14-pill-active-bg);
+  font-size: var(--text-tree-row);
+  font-weight: 500;
+  color: var(--v14-pill-active-fg);
+  cursor: pointer;
+  transition: opacity 140ms ease, transform 120ms ease;
+}
+
+.p-v14-confirm-send:hover {
+  opacity: 0.88;
+}
+
+.p-v14-confirm-send:active {
+  transform: scale(0.98);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .p-v14-card,
+  .p-v14-pill,
+  .p-v14-formula-val,
+  .p-v14-formula-result,
+  .p-v14-range::-webkit-slider-thumb,
+  .p-v14-range::-moz-range-thumb,
+  .p-v14-strip-seg,
+  .p-v14-diagram svg rect,
+  .p-v14-diagram svg circle,
+  .p-v14-diagram svg path,
+  .p-v14-diagram svg line,
+  .p-v14-matrix-tile,
+  .p-v14-cta-btn,
+  .p-v14-confirm-cancel,
+  .p-v14-confirm-send {
+    transition: none !important;
+  }
+}

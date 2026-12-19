@@ -95,9 +95,10 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   runtime.start()
   await node.ready
   await until('native conversation listed', () => options.expectEmpty ? node.last('runtime.sessions')?.sessions.length === 0 : node.last('runtime.sessions')?.sessions.length)
+  let refreshes = 0
   const refresh = async () => {
     const before = node.all('runtime.sessions').length
-    await node.peer.call('session.rename', { session_id: SESSION, title: 'Renamed' })
+    await node.peer.call('session.rename', { session_id: SESSION, title: `Renamed ${++refreshes}` })
     await until('inventory refreshed', () => node.all('runtime.sessions').length > before)
     return node.last('runtime.sessions').sessions[0]?.status
   }
@@ -209,6 +210,25 @@ test('native running conversations are discovered before transcript export', { t
   state(idle)
   assert.equal(await refresh(), undefined, 'an inactive conversation without a transcript leaves the live inventory')
 })
+
+// The space-separated Go zero form '0001-01-01 00:00:00+00:00' is the one conversation_summaries.db
+// actually stores for a 0-step session. V8's legacy Date.parse turns it into 2001-01-01T00:00:00Z
+// (the two-digit-year fallback), and a leading whitespace bypasses a prefix regex that does not trim;
+// parseValidMs must reject all of these before Date.parse so the now-fallback dates the row instead.
+for (const zero of ['0001-01-01T00:00:00Z', '0000-12-31T00:00:00Z', '0001-01-01 00:00:00+00:00', ' 0001-01-01 00:00:00+00:00']) {
+  test(`a zero native timestamp ${JSON.stringify(zero)} never dates a listed conversation before the epoch`, { timeout: 15_000 }, async (t) => {
+    const before = Date.now()
+    // agy reports an unset Go time as year 0001; it must not sort the conversation as the oldest one or
+    // reach Persona as updated_at 0001-01-01 (or the V8-mis-parsed 2001-01-01 for the space form).
+    const { node } = await fixture(t, [], { status: 'CASCADE_RUN_STATUS_RUNNING', last_modified_time: zero },
+      { noTranscript: true, meta: { summary: { Title: 'Zero time', UpdatedAt: zero } } })
+    const row = node.last('runtime.sessions').sessions[0]
+    assert.equal(row.session_id, SESSION)
+    const parsed = Date.parse(row.updated_at)
+    assert.ok(Number.isFinite(parsed) && parsed >= before - 1000, `updated_at ${row.updated_at} parsed to ${parsed}`)
+    assert.ok(parsed >= Date.UTC(2026, 0, 1), `zero timestamp leaked as ${row.updated_at}`)
+  })
+}
 
 for (const internal of [false, true]) {
   test(`native running state survives history limits with internal metadata ${internal}`, { timeout: 15_000 }, async (t) => {
@@ -436,4 +456,170 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     return row?.status === 'idle'
   })
   assert.deepEqual(unknownReports(logs), [])
+})
+
+test('quiet unspecified summary status resolves idle/done while staying fail-closed on fresh, active, unrecognized, and lagging states', () => {
+  const reply = step('PLANNER_RESPONSE', { content: 'Finished work' })
+  const tool = step('GENERIC', { content: 'Tool output' })
+  for (const status of ['', 'CASCADE_RUN_STATUS_UNSPECIFIED']) {
+    assert.deepEqual(transcriptState([reply], { status, step_count: 1 }, { quietUnspecified: true }), { status: 'done' })
+    assert.deepEqual(transcriptState([reply], { status, step_count: 3 }, { quietUnspecified: true }), { status: 'done' })
+    assert.deepEqual(transcriptState([tool], { status, step_count: 1 }, { quietUnspecified: true }), { status: 'idle' })
+    assert.deepEqual(transcriptState([], { status, step_count: 0 }, { quietUnspecified: true }), { status: 'idle' })
+    assert.deepEqual(transcriptState([reply], { status, step_count: 0 }, { quietUnspecified: true }), { status: 'unknown', reason: 'summary_behind' })
+    assert.deepEqual(transcriptState([reply], { status, step_count: 1, not_fully_idle: 1 }, { quietUnspecified: true }), { status: 'working' })
+    assert.deepEqual(transcriptState([reply], { status, step_count: 1, killed: 1 }, { quietUnspecified: true }), { status: 'idle' })
+    assert.deepEqual(transcriptState([reply], { status, step_count: 1 }), { status: 'unknown', reason: 'summary_not_idle' })
+  }
+  assert.deepEqual(
+    transcriptState([reply], { status: 'FUTURE_STATUS', step_count: 1 }, { quietUnspecified: true }),
+    { status: 'unknown', reason: 'summary_not_idle' },
+  )
+})
+
+test('agy 1.5.22+ quiet empty/unspecified summary status resolves done/idle without summary_not_idle flapping while fresh writes stay unknown', { timeout: 15_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'persona-agy-quiet-empty-'))
+  const agyDir = join(home, 'agy')
+  const logsDir = join(agyDir, 'brain', ID, '.system_generated', 'logs')
+  const convDir = join(agyDir, 'conversations')
+  mkdirSync(logsDir, { recursive: true })
+  mkdirSync(convDir, { recursive: true })
+  const transcriptPath = join(logsDir, 'transcript.jsonl')
+  const convDbPath = join(convDir, `${ID}.db`)
+  const convWalPath = `${convDbPath}-wal`
+  const oldTime = new Date(Date.now() - 120_000)
+  const freshTime = new Date()
+
+  writeFileSync(transcriptPath, JSON.stringify({
+    step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: at, content: 'Quiet completed reply',
+  }) + '\n')
+  writeFileSync(convDbPath, 'db')
+  writeFileSync(convWalPath, 'wal')
+  utimesSync(transcriptPath, oldTime, oldTime)
+  utimesSync(convDbPath, oldTime, oldTime)
+  utimesSync(convWalPath, oldTime, oldTime)
+
+  const summaryFile = join(agyDir, 'conversation_summaries.db')
+  const db = new DatabaseSync(summaryFile)
+  db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle NUMERIC, killed NUMERIC, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
+  const setState = (status, extra = {}) => {
+    db.prepare('INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(ID, status, extra.not_fully_idle ?? 0, extra.killed ?? 0, extra.step_count ?? 2, 'Quiet session', '[]', new Date().toISOString())
+  }
+  setState('')
+
+  const binary = join(home, 'fake-agy.mjs')
+  writeFileSync(binary, `#!/usr/bin/env node
+if (process.argv.includes('models')) { console.log('test-model\\tTest Model'); process.exit(0) }
+import { createInterface } from 'node:readline'
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const req = JSON.parse(line)
+  if (req.id === undefined) return
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: {} }) + '\\n')
+})
+`, { mode: 0o700 })
+
+  const node = await startFakeNode(t)
+  const logLines = []
+  const runtime = createAgyRuntime({ home, agyDir, agyBin: binary, socketPath: node.path, log: (l) => logLines.push(l) })
+  t.after(async () => {
+    await runtime.stop()
+    db.close()
+    rmSync(home, { recursive: true, force: true })
+  })
+  runtime.start()
+  await node.ready
+  const refresh = async (title) => {
+    const before = node.all('runtime.sessions').length
+    await node.peer.call('session.rename', { session_id: SESSION, title })
+    await until('inventory refreshed', () => node.all('runtime.sessions').length > before)
+    return node.last('runtime.sessions').sessions.find((s) => s.session_id === SESSION)?.status
+  }
+
+  await until('quiet empty status listed as done', () =>
+    node.last('runtime.sessions')?.sessions.find((s) => s.session_id === SESSION)?.status === 'done')
+  assert.deepEqual(unknownReports(logLines), [])
+
+  // CASCADE_RUN_STATUS_UNSPECIFIED when quiet also resolves to done.
+  setState('CASCADE_RUN_STATUS_UNSPECIFIED')
+  assert.equal(await refresh('unspec-quiet'), 'done')
+
+  // Fresh write to conversation .db-wal stays fail-closed unknown.
+  setState('')
+  utimesSync(convWalPath, freshTime, freshTime)
+  assert.equal(await refresh('fresh-wal'), 'unknown')
+
+  // Once quiet again, returns to done; not_fully_idle=1 stays working; unrecognized status stays unknown.
+  utimesSync(convWalPath, oldTime, oldTime)
+  assert.equal(await refresh('quiet-again'), 'done')
+  setState('', { not_fully_idle: 1 })
+  assert.equal(await refresh('not-fully-idle'), 'working')
+  setState('FUTURE_STATUS')
+  assert.equal(await refresh('future-status'), 'unknown')
+})
+
+test('launchers.check probe conversation with empty workspace_uris stays hidden across companion restart', { timeout: 15_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'persona-agy-probe-hide-'))
+  const agyDir = join(home, 'agy')
+  const probeId = '33333333-4444-4555-8666-777777777777'
+  const realId = '44444444-5555-4666-8777-888888888888'
+  mkdirSync(agyDir, { recursive: true })
+
+  const binary = join(home, 'fake-agy.mjs')
+  writeFileSync(binary, `#!/usr/bin/env node
+if (process.argv.includes('models')) { console.log('test-model\\tTest Model'); process.exit(0) }
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const req = JSON.parse(line)
+  if (req.id === undefined) return
+  if (req.method === 'session/new') {
+    const logs = join(${JSON.stringify(agyDir)}, 'brain', '${probeId}', '.system_generated', 'logs')
+    mkdirSync(logs, { recursive: true })
+    writeFileSync(join(logs, 'transcript.jsonl'), JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', content: 'ok' }) + '\\n')
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { sessionId: '${probeId}' } }) + '\\n')
+    return
+  }
+  if (req.method === 'session/prompt') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: '${probeId}', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } } } }) + '\\n')
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { stopReason: 'end_turn' } }) + '\\n')
+    return
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: {} }) + '\\n')
+})
+`, { mode: 0o700 })
+
+  const realLogs = join(agyDir, 'brain', realId, '.system_generated', 'logs')
+  mkdirSync(realLogs, { recursive: true })
+  writeFileSync(join(realLogs, 'transcript.jsonl'), JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Real answer' }) + '\n')
+
+  const db = new DatabaseSync(join(agyDir, 'conversation_summaries.db'))
+  db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle NUMERIC, killed NUMERIC, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
+  db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, 0, 0, 1, ?, ?, ?)').run(probeId, 'CASCADE_RUN_STATUS_IDLE', 'Probe', '[]', new Date().toISOString())
+  db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, 0, 0, 1, ?, ?, ?)').run(realId, 'CASCADE_RUN_STATUS_IDLE', 'Real chat', '[]', new Date().toISOString())
+
+  const node = await startFakeNode(t)
+  const checkDir = mkdtempSync(join(tmpdir(), 'persona-check-'))
+  let runtime = createAgyRuntime({ home, agyDir, agyBin: binary, socketPath: node.path, log: () => {} })
+  t.after(async () => {
+    await runtime?.stop()
+    db.close()
+    rmSync(checkDir, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true })
+  })
+  runtime.start()
+  await node.ready
+  const res = await node.peer.call('launchers.check', { cwd: checkDir, prompt: 'Reply with exactly one word: ok' })
+  assert.equal(res.ok, true)
+  rmSync(checkDir, { recursive: true, force: true })
+
+  // Restart companion: probe conversation with empty workspace_uris stays hidden, real session stays visible.
+  await runtime.stop()
+  const node2 = await startFakeNode(t)
+  runtime = createAgyRuntime({ home, agyDir, agyBin: binary, socketPath: node2.path, log: () => {} })
+  runtime.start()
+  await node2.ready
+  await until('real session listed after restart', () => node2.last('runtime.sessions')?.sessions?.length > 0)
+  assert.deepEqual(node2.last('runtime.sessions').sessions.map((s) => s.session_id), [`agy-${realId}`])
 })

@@ -1,4 +1,4 @@
-Submit the event's recap and one suggestion (replaces any earlier). Nothing goes out until the user confirms, then it runs verbatim. `kind` `reply`: send-ready text in the user's voice (no 【…】 blanks; omit unknowns, say why in `note`; to @ someone where supported (Feishu): `mentions` (`id` from member search, exact `name`) and `@name` in `text`; bare `@name` is plain text; Feishu sheet/Base `changes`: ref, field, listed value); `agent`: new Agent instruction in `text` (`machine`, `cwd` optional); `handoff`: to this manager's main, active leader or linked task chat (`machine`, `session`; note in `text`; processing chat only; not archived, unknown or other-manager targets); `todo`: action-led title in `text`, `due` only for a stated deadline (`2006-01-02` all day or RFC 3339 with offset; if unsure omit, say why); confirming files it; `conclusion`: dealt with, `text` conclusion, `outcome` `fyi` or `done`. `handback: true` returns confirmation here as an instruction for user judgment. Every call: `recap` (background, progress, blockers; ≤600 chars), `title` (ignored for mail, docs, PRs/issues) and `summary` (1 sentence: state, who waits); titles name no chats or people. `note`: 1-2 sentences of findings/evidence. `related`: item ids in other chats/sources. Only without `kind` (no suggestion) may `follow` await the other side: `who` (empty = their reply), `next`, `check_at` (RFC 3339, zoned) or `check_in` (e.g. `4h`, `2d`; default `24h`, clamped 30m-14d). `reported` `{text, by}`: one done external action the program didn't see (not plans; `by` `agent`|`assistant` (default); one line ≤120 chars; not on filed items; deduped against the last). Call at end of turn. In a handed-off chat (context has the event id), `item` writes back (also a card); not for unhanded or filed items.{{template "shared/mcp_language" .}}
+Submit recap & 1 suggestion (replaces prior; verbatim on confirm). `kind`: `reply` user draft (no 【…】; unknowns in `note`; Feishu @ `mentions` `{id,name}`+`@name`; sheet `changes`); `agent` prompt `text` (new: `machine`,`cwd`,`tier`,`model`,`readonly`; reuse: `machine`,`session`); `handoff` (`machine`,`session`,`text`; processing chat; main/leader/linked task); `todo` verb `text`, `due` (`2006-01-02`/RFC3339+tz); `conclusion` (`text`,`outcome` `fyi`|`done`). `handback:true` returns here. Pass `recap` (≤600c), `title` (no chats/people; skip mail/docs/PRs/issues), `summary` (1 line, external ask), `note` (1-2 lines), `links` (≤5 `{title,url}` http(s)), `related`. No `kind`: `follow` (`target_kind`: `counterparty`|`task`|`external_entity`; `task_id` def 72h; `external_ref`,`who`,`next`,`check_at`/`check_in` 30m-14d, def 24h). `reported` `{text,by}`: done action (`agent`|`assistant`, ≤120c, open). `task_link`: `confirm`/`reject` (`task_id`), `rebind` (`to_task_id`, `task_id`). Handed-off: `item`. {{template "shared/visible_write_entities" .}} {{template "shared/visible_write_im" .}}{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -19,6 +19,22 @@ Submit the event's recap and one suggestion (replaces any earlier). Nothing goes
     },
     "note": {
       "type": "string"
+    },
+    "links": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "required": ["url"],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      }
     },
     "handback": {
       "type": "boolean"
@@ -53,6 +69,16 @@ Submit the event's recap and one suggestion (replaces any earlier). Nothing goes
     "follow": {
       "type": "object",
       "properties": {
+        "target_kind": {
+          "type": "string",
+          "enum": ["counterparty", "task", "external_entity"]
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "external_ref": {
+          "type": "string"
+        },
         "who": {
           "type": "string"
         },
@@ -77,6 +103,15 @@ Submit the event's recap and one suggestion (replaces any earlier). Nothing goes
     "cwd": {
       "type": "string"
     },
+    "tier": {
+      "type": "string"
+    },
+    "model": {
+      "type": "string"
+    },
+    "readonly": {
+      "type": "boolean"
+    },
     "due": {
       "type": "string"
     },
@@ -100,6 +135,22 @@ Submit the event's recap and one suggestion (replaces any earlier). Nothing goes
           "name": {
             "type": "string"
           }
+        }
+      }
+    },
+    "task_link": {
+      "type": "object",
+      "required": ["action"],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["confirm", "reject", "rebind"]
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "to_task_id": {
+          "type": "string"
         }
       }
     },

@@ -16,11 +16,12 @@ import (
 )
 
 func (s *Service) toolRepositoryAdd(ctx context.Context, machine, self string, raw json.RawMessage) (string, error) {
+	const tool = "repository_add"
 	var in repositorySaveRequest
 	if err := repositoryArguments(raw, &in); err != nil {
 		return "", repositoryAddNotApplied(err)
 	}
-	binding, err := s.repositorySaveBinding(withProviderBudget(ctx), in, "")
+	binding, err := s.repositorySaveBinding(withProviderBudget(ctx), in, "", false)
 	if err != nil {
 		return "", repositoryAddNotApplied(s.repositoryToolError(ctx, err))
 	}
@@ -49,12 +50,17 @@ func (s *Service) toolRepositoryAdd(ctx context.Context, machine, self string, r
 		summary += "\n" + i18n.T(lang, "assistant-repository_tools.agent_check", i18n.Args{"url": binding.AgentCheckURL})
 	}
 	now := time.Now().UTC()
-	outcome, err := s.waitPreparedCard(ctx, proto.Interaction{ID: "ix_" + randomHex(6), MachineID: machine, SessionID: self,
-		Kind: proto.IxPermission, ToolName: "repository_add", Summary: summary, ToolInput: repositoryAddCard(binding, in.SaveMode), SessionTitle: "Persona",
-		DecisionClass: proto.DecisionDirection, CreatedAt: now, ExpiresAt: now.Add(settingCardWait)}, approvalops.Operation{
-		Replacement: machine + "\x00" + self + "\x00repository\x00" + binding.Identity.Provider + "\x00" + binding.Identity.CanonicalURL,
-		Denied:      "The user declined the change: nothing changed.",
-		Unanswered:  prompts.RenderSettingUnanswered(),
+	card := proto.Interaction{ID: "ix_" + randomHex(6), MachineID: machine, SessionID: self,
+		Kind: proto.IxPermission, ToolName: tool, Summary: summary, ToolInput: repositoryAddCard(binding, in.SaveMode), SessionTitle: "Persona",
+		DecisionClass: proto.DecisionDirection, CreatedAt: now, ExpiresAt: now.Add(settingCardWait)}
+	replacement := machine + "\x00" + self + "\x00repository\x00" + binding.Identity.Provider + "\x00" + binding.Identity.CanonicalURL
+	deniedText := "The user declined the change: nothing changed."
+	unansweredText := prompts.RenderSettingUnanswered()
+	outcome, err := s.waitPreparedCard(ctx, card, approvalops.Operation{
+		Replacement: replacement,
+		Denied:      deniedText,
+		Unanswered:  unansweredText,
+		Durable:     buildRepositoryAddDurable(machine, self, tool, in, binding, card, replacement, deniedText, unansweredText),
 		Apply: func(ctx context.Context, _ proto.Resolution) (string, error) {
 			// A duplicate added while the owner read or discussed the card makes
 			// this proposal stale; saving the old binding is not an approval of it.
@@ -78,7 +84,7 @@ func (s *Service) toolRepositoryAdd(ctx context.Context, machine, self string, r
 // repositoryAddCard shows the normalized proposal the owner is being asked to save.
 func repositoryAddCard(binding RepositoryBinding, mode string) json.RawMessage {
 	cloneURL := binding.CloneURL
-	if repository.IsExtensionProvider(binding.Provider) {
+	if repository.IsCustomProvider(binding.Provider) {
 		cloneURL = cmp.Or(cloneURL, binding.CanonicalURL)
 	}
 	shown, _ := json.Marshal(struct {
@@ -114,7 +120,7 @@ func (s *Service) repositoryToolError(ctx context.Context, err error) error {
 		code = check.Code
 	} else if errors.As(err, &provider) {
 		code = providerCode(provider)
-		return fmt.Errorf("repository_%s: %s", code, i18n.T(s.lang(ctx), "assistant-repositories."+code, providerArgs(provider)))
+		return fmt.Errorf("repository_%s: %s", code, i18n.T(s.lang(ctx), "assistant-repositories."+providerMessageCode(provider, code), providerArgs(provider)))
 	}
 	return fmt.Errorf("repository_%s: %s", code, i18n.T(s.lang(ctx), "assistant-repositories."+code))
 }

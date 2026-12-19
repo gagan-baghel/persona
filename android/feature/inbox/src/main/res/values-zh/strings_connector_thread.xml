@@ -3,8 +3,8 @@
     <!-- Inbox › a connector's conversation (ConnectorThread.kt) -->
     <string name="inbox_connector_thread_failed">读不到这个会话：%1$s</string>
     <string name="inbox_connector_older">加载更早的消息</string>
-    <string name="inbox_connector_older_failed">没有加载到更早的消息：%1$s</string>
-    <string name="inbox_connector_empty">还没有消息</string>
+    <string name="inbox_connector_older_failed">无法加载更早的消息：%1$s</string>
+    <string name="inbox_connector_empty">暂无消息</string>
     <string name="inbox_connector_read_only">这个会话在这里只能看，不能回复</string>
     <string name="inbox_connector_quote_jump">跳到被引用的消息：%1$s</string>
     <string name="inbox_connector_quote_not_found">引用的消息不在最近几页里</string>

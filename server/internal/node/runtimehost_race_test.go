@@ -17,6 +17,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/nwverse/persona/server/internal/node/bridgehub"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -84,7 +85,7 @@ func (w *hubEventRecorder) snapshot() []bool {
 
 func TestRuntimeHostStaleDetachDoesNotInvertHubStateAndPreservesOfflineEdge(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		rh := NewRuntimeHost("test", "")
+		rh := testRuntimeHost(t, "test", "")
 		rh.logger = log.New(io.Discard, "", 0)
 
 		var blockOnce sync.Once
@@ -116,7 +117,7 @@ func TestRuntimeHostStaleDetachDoesNotInvertHubStateAndPreservesOfflineEdge(t *t
 		synctest.Wait()
 
 		armed.Store(true)
-		rh.detach(a)
+		detachTestHub(rh, a)
 
 		// Wait until the blocked runtime is mid-write of connected:false.
 		<-inBlock
@@ -144,7 +145,7 @@ func TestRuntimeHostStaleDetachDoesNotInvertHubStateAndPreservesOfflineEdge(t *t
 
 func TestRuntimeHostStaleAttachDoesNotInvertHubState(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		rh := NewRuntimeHost("test", "")
+		rh := testRuntimeHost(t, "test", "")
 		rh.logger = log.New(io.Discard, "", 0)
 
 		var blockOnce sync.Once
@@ -177,7 +178,7 @@ func TestRuntimeHostStaleAttachDoesNotInvertHubState(t *testing.T) {
 		// Wait until one runtime is mid-write of connected:true.
 		<-inBlock
 
-		rh.detach(a)
+		detachTestHub(rh, a)
 		synctest.Wait()
 		close(release)
 		synctest.Wait()
@@ -197,7 +198,7 @@ func TestRuntimeHostStaleAttachDoesNotInvertHubState(t *testing.T) {
 
 func TestRuntimeHostWedgedRuntimeDoesNotStarveHealthyRuntimes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		rh := NewRuntimeHost("test", "")
+		rh := testRuntimeHost(t, "test", "")
 		rh.logger = log.New(io.Discard, "", 0)
 
 		var wedgeOnce sync.Once
@@ -239,7 +240,7 @@ func TestRuntimeHostWedgedRuntimeDoesNotStarveHealthyRuntimes(t *testing.T) {
 			t.Fatalf("healthy runtime starved by wedged peer on attach(a): got %v, want [true]", got)
 		}
 
-		rh.detach(a)
+		detachTestHub(rh, a)
 		synctest.Wait()
 		if got := healthyRec.snapshot(); !slices.Equal(got, []bool{true, false}) {
 			t.Fatalf("healthy runtime starved by wedged peer on detach(a): got %v, want [true false]", got)
@@ -289,7 +290,7 @@ func TestRuntimeHostHelloReplyPrecedesConcurrentHubEventsOnWire(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 
-				rh := NewRuntimeHost("test", "")
+				rh := testRuntimeHost(t, "test", "")
 				rh.logger = log.New(io.Discard, "", 0)
 
 				a := &Node{}
@@ -317,7 +318,7 @@ func TestRuntimeHostHelloReplyPrecedesConcurrentHubEventsOnWire(t *testing.T) {
 						if json.Unmarshal(bytes.TrimSpace(line), &msg) == nil && msg.ID != "" && len(msg.Result) > 0 {
 							triggerOnce.Do(func() {
 								if tc.startAttached {
-									rh.detach(a)
+									detachTestHub(rh, a)
 								} else {
 									rh.attach(b)
 								}
@@ -329,7 +330,7 @@ func TestRuntimeHostHelloReplyPrecedesConcurrentHubEventsOnWire(t *testing.T) {
 				serveDone := make(chan struct{})
 				go func() {
 					defer close(serveDone)
-					rh.serveConn(ctx, srvConn, "")
+					rh.serveConn(ctx, srvConn, "", "")
 				}()
 
 				type wireMsg struct {
@@ -385,7 +386,7 @@ func TestRuntimeHostHelloReplyPrecedesConcurrentHubEventsOnWire(t *testing.T) {
 }
 
 func TestRuntimeHostConcurrentAttachHostOffAndWatchesInvariant(t *testing.T) {
-	rh := NewRuntimeHost("test", "")
+	rh := testRuntimeHost(t, "test", "")
 	rh.logger = log.New(io.Discard, "", 0)
 
 	const count = 4
@@ -431,7 +432,7 @@ func TestRuntimeHostConcurrentAttachHostOffAndWatchesInvariant(t *testing.T) {
 		for !stop.Load() {
 			// Under rh.mu -> rh.reg.mu, hostOff must always match the currently attached node.
 			rh.mu.Lock()
-			cur := rh.node
+			cur := rh.hub.Load()
 			rh.reg.mu.Lock()
 			off := rh.reg.hostOff
 			rh.reg.mu.Unlock()
@@ -450,14 +451,14 @@ func TestRuntimeHostConcurrentAttachHostOffAndWatchesInvariant(t *testing.T) {
 			paseoNode := &Node{}
 			paseoNode.eng.name = proto.EnginePaseo
 			rh.attach(paseoNode)
-			rh.detach(paseoNode)
+			detachTestHub(rh, paseoNode)
 		}()
 		go func() {
 			defer wg.Done()
 			herdrNode := &Node{}
 			herdrNode.eng.name = proto.EngineHerdr
 			rh.attach(herdrNode)
-			rh.detach(herdrNode)
+			detachTestHub(rh, herdrNode)
 		}()
 	}
 	wg.Wait()
@@ -478,7 +479,7 @@ func TestRuntimeHostConcurrentAttachHostOffAndWatchesInvariant(t *testing.T) {
 	rh.reg.mu.Lock()
 	rh.reg.watching["session-b"] = 11
 	rh.reg.mu.Unlock()
-	rh.detach(a)
+	detachTestHub(rh, a)
 
 	rh.reg.mu.Lock()
 	gotSeq := rh.reg.watching["session-b"]
@@ -499,10 +500,9 @@ func TestRuntimeHostListenFailureAndHubHoldCoalescing(t *testing.T) {
 			t.Fatal(err)
 		}
 		n := &Node{
-			runtimeSock: filepath.Join(blocker, "runtimes.sock"),
-			logger:      log.New(io.Discard, "", 0),
+			logger: log.New(io.Discard, "", 0),
 		}
-		rh, err := n.listenRuntimeSocket(context.Background())
+		rh, err := listenNodeTestRuntime(context.Background(), n, filepath.Join(blocker, "runtimes.sock"))
 		if err == nil {
 			t.Fatalf("expected listenRuntimeSocket error for non-directory socket parent, got rh=%v", rh)
 		}
@@ -513,7 +513,7 @@ func TestRuntimeHostListenFailureAndHubHoldCoalescing(t *testing.T) {
 
 	t.Run("false_true_false_coalescing_and_holder_refcount", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			rh := NewRuntimeHost("test", "")
+			rh := testRuntimeHost(t, "test", "")
 			rh.logger = log.New(io.Discard, "", 0)
 
 			rec := &hubEventRecorder{}
@@ -533,7 +533,7 @@ func TestRuntimeHostListenFailureAndHubHoldCoalescing(t *testing.T) {
 
 			a := &Node{}
 			rh.attach(a)
-			rh.detach(a)
+			detachTestHub(rh, a)
 			// Releasing the first holder must keep notifications gated while holder #2 is active.
 			rh.releaseHubAfterHello(h)
 			synctest.Wait()
@@ -565,4 +565,39 @@ func TestRuntimeHostListenFailureAndHubHoldCoalescing(t *testing.T) {
 			}
 		})
 	})
+}
+
+// TestRuntimeHostBridgeRegistryConcurrentCalls hammers the AdapterKey table:
+// Resolve plus the real Enable/Stop hooks (each takes its bridge locks) and
+// concurrent Register/Range. The hello/attach/detach tests exercise the same
+// accessors on the wire paths; must stay race-free under -race.
+func TestRuntimeHostBridgeRegistryConcurrentCalls(t *testing.T) {
+	rh := testRuntimeHost(t, "test", "runtime.sock")
+	var wg sync.WaitGroup
+	for w := 0; w < 8; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 300; i++ {
+				e, err := rh.bridges.Resolve(bridgehub.LocalKey(bridgeDrivers[i%len(bridgeDrivers)].family))
+				if err != nil {
+					t.Errorf("resolve: %v", err)
+					return
+				}
+				e.Enable(false)
+				e.Stop("race")
+			}
+		}()
+	}
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				_ = rh.bridges.Register(bridgehub.NewEntry(bridgehub.LocalKey(fmt.Sprintf("race-%d-%d", w, i)), "race", &paseoBridge{}, nil, nil))
+				rh.bridges.Range(func(*bridgehub.Entry) bool { return true })
+			}
+		}(w)
+	}
+	wg.Wait()
 }

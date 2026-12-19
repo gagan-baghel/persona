@@ -32,31 +32,42 @@ const partitionEnv = "NODE_TEST_PARTITION"
 // testName is what -run selects from a -test.list line: tests, examples and fuzz seeds (benchmarks need -bench).
 var testName = regexp.MustCompile(`^(?:Test|Example|Fuzz)\w*$`)
 
-// testPartitions is how many processes share the tests: NODE_TEST_PARTITIONS when it is a number, else half the CPUs,
-// at least three and at most six (matching the CI shard's three on its four-CPU runner). The tests mostly wait on
-// processes and timers: on an 18-CPU Mac six took 265–281 s, four 399–460 s and one 1,100–1,500 s. Two later took
-// about 570 s each on the CI lane, beyond its 600-second budget after startup. Fewer than two runs in this process.
+// testPartitions is how many processes share the tests: NODE_TEST_PARTITIONS when it is a number, else as many as
+// the CPUs, at least six and at most twelve, as scripts/test/go_partitions.py splits this package (#26368). The tests
+// mostly wait on processes and timers: on an 18-CPU Mac six took 265–281 s, four 399–460 s and one 1,100–1,500 s;
+// on the test machine pinned to 16 CPUs six took 321 s and twelve 200 s. Fewer than two runs in this process.
 func testPartitions() int {
 	if n, err := strconv.Atoi(os.Getenv("NODE_TEST_PARTITIONS")); err == nil {
 		return n
 	}
-	return partitionCount(runtime.NumCPU())
+	cpus := runtime.NumCPU()
+	// GO_PARTITION_CPUS, as scripts/test/go_partitions.py reads it: the hub machine's test-server.sh sets 4 (#26368).
+	if n, err := strconv.Atoi(os.Getenv("GO_PARTITION_CPUS")); err == nil && n > 0 {
+		cpus = n
+	}
+	return partitionCount(cpus)
 }
 
 func partitionCount(cpus int) int {
-	return min(max(cpus/2, 3), 6)
+	return max(6, min(12, cpus))
 }
 
-// TestPartitionDefaultMatchesCI keeps the plain run and scripts/test/go_partitions.py's three node partitions aligned.
+// TestPartitionDefaultMatchesCI keeps the plain run and scripts/test/go_partitions.py's node partitions aligned:
+// max(PACKAGES' 6, min(UP_TO's 12, CPUs)), so a CI runner's 4 CPUs keep 6 and a large machine gets 12.
 func TestPartitionDefaultMatchesCI(t *testing.T) {
-	for cpus, want := range map[int]int{1: 3, 2: 3, 4: 3, 6: 3, 12: 6, 64: 6} {
+	for cpus, want := range map[int]int{1: 6, 2: 6, 4: 6, 6: 6, 8: 8, 12: 12, 16: 12, 64: 12} {
 		if got := partitionCount(cpus); got != want {
 			t.Errorf("%d CPUs: partitions = %d, want %d", cpus, got, want)
 		}
 	}
 	t.Setenv("NODE_TEST_PARTITIONS", "")
+	t.Setenv("GO_PARTITION_CPUS", "")
 	if got := testPartitions(); got != partitionCount(runtime.NumCPU()) {
 		t.Fatalf("default partitions = %d, want %d", got, partitionCount(runtime.NumCPU()))
+	}
+	t.Setenv("GO_PARTITION_CPUS", "4")
+	if got := testPartitions(); got != 6 {
+		t.Fatalf("GO_PARTITION_CPUS=4 gave %d partitions, want 6 (the hub machine keeps today's count)", got)
 	}
 	for _, count := range []string{"1", "3"} {
 		t.Setenv("NODE_TEST_PARTITIONS", count)

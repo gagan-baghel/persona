@@ -51,9 +51,10 @@ internal fun terminalLink(link: String): ResolvedRoute? {
 
 private fun decode(value: String): String = URLDecoder.decode(value.replace("+", "%2B"), "UTF-8")
 
-/** Restore a resolved destination; a terminal also restores its conversation so back returns there. */
+/** Restore a resolved destination; a session terminal also restores its conversation so back returns there. */
 internal fun ResolvedRoute.open(stacks: Map<AppTab, MutableList<androidx.navigation3.runtime.NavKey>>): AppTab {
     val terminal = key as? TerminalRoute ?: return restore(stacks)
+    if (terminal.sessionId.startsWith("pane:")) return restore(stacks)
     ResolvedRoute(tab, ChatRoute(terminal.machineId, terminal.sessionId, ConversationKind.Agent)).restore(stacks)
     val stack = stacks.getValue(tab)
     if (stack.last() != terminal) stack.add(terminal)

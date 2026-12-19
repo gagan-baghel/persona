@@ -160,10 +160,9 @@ struct TaskNoteRow: View {
                                         .foregroundStyle(n.failed ? AnyShapeStyle(Theme.danger) : AnyShapeStyle(.tertiary))
                                         .lineLimit(1).fixedSize()
                                 }
-                                ThemedIcon(Theme.Icon.disclosure)
+                                DisclosureChevron(open: open)
                                     .font(Theme.Font.labelStrong)
                                     .foregroundStyle(.tertiary)
-                                    .rotationEffect(.degrees(open ? 90 : 0))
                             }
                             .padding(.vertical, grouped ? 10 : 7)
                             .padding(.leading, grouped ? WorkCardSlice.iconLeading : pad)

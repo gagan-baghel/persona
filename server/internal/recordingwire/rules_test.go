@@ -30,6 +30,8 @@ func TestIsMeetingAudioPath(t *testing.T) {
 		{"recordings/0f8fad5b-d9cb-469f-a165-70867728950e/attachments/audio/0.pcm", true},
 		{"recordings/0f8fad5b-d9cb-469f-a165-70867728950e/attachments/audio/index.json", true},
 		{"recordings/sample-meeting/attachments/audio/nested/chunk.pcm", true},
+		{"recordings/sample-day/attachments/audio/1382399998.pcm", true},
+		{"recordings/sample-day/attachments/audio/day.until", true},
 		{"./recordings/sample-meeting/attachments/audio/0.pcm", true},
 		{"/recordings/sample-meeting/attachments/audio/0.pcm", true},
 		{"recordings/../recordings/sample-meeting/attachments/audio/0.pcm", true},
@@ -138,5 +140,41 @@ func TestSpeakersWaitDeadlineAndHolds(t *testing.T) {
 		if SpeakersHolds(shortRec, base.Add(time.Minute)) {
 			t.Errorf("state %q should not hold", st)
 		}
+	}
+}
+
+// The match window (#28748): from CalendarAhead before the start, included, to the end, excluded, to the nanosecond
+// and whatever the zones; without an end, the start plus what was recorded, at least a minute; nothing for no recording
+// or one with no start.
+func TestMatchWindow(t *testing.T) {
+	east, west := time.FixedZone("UTC+8", 8*3600), time.FixedZone("UTC-5", -5*3600)
+	start := time.Date(2026, 11, 20, 10, 0, 0, 0, east)
+	end := start.Add(30 * time.Minute)
+	ended := &Recording{StartedAt: start, EndedAt: &end}
+	for _, c := range []struct {
+		name string
+		r    *Recording
+		at   time.Time
+		in   bool
+	}{
+		{"the window's start", ended, start.Add(-CalendarAhead), true},
+		{"just before it", ended, start.Add(-CalendarAhead - time.Nanosecond), false},
+		{"just before the end", ended, end.Add(-time.Nanosecond).In(west), true},
+		{"the end", ended, end.In(time.UTC), false},
+		{"another zone, inside", ended, start.Add(10 * time.Minute).In(west), true},
+		{"no end, half an hour recorded", &Recording{StartedAt: start, Duration: 1800}, start.Add(30*time.Minute - time.Nanosecond), true},
+		{"no end, past what was recorded", &Recording{StartedAt: start, Duration: 1800}, start.Add(30 * time.Minute), false},
+		{"nothing recorded, within the minute", &Recording{StartedAt: start}, start.Add(59 * time.Second), true},
+		{"nothing recorded, after the minute", &Recording{StartedAt: start}, start.Add(time.Minute), false},
+		{"no start", &Recording{EndedAt: &end}, start, false},
+		{"no start, the zero time", &Recording{EndedAt: &end}, time.Time{}, false},
+		{"no recording", nil, start, false},
+	} {
+		if got := InMatchWindow(c.r, c.at); got != c.in {
+			t.Errorf("%s: in the window %v, want %v", c.name, got, c.in)
+		}
+	}
+	if from, to, ok := MatchWindow(ended); !ok || !from.Equal(start.Add(-15*time.Minute)) || !to.Equal(end) {
+		t.Errorf("the window %v to %v (%v)", from, to, ok)
 	}
 }

@@ -23,9 +23,13 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private const val REVEAL_COMMIT_TIMEOUT_MS = 300L
 
 private data class ScrollEdgeSnapshot(
     val index: Int,
@@ -34,6 +38,7 @@ private data class ScrollEdgeSnapshot(
     val newestKey: String?,
     val canScrollBackward: Boolean,
     val scrolling: Boolean,
+    val revealing: Boolean,
 )
 
 @Stable
@@ -58,6 +63,17 @@ class ChatListState internal constructor(
         val riseToTop: Boolean,
     )
 
+    /**
+     * A frozen-boundary reveal waiting for newly admitted rows to lay out without shifting the reading position.
+     * [visibleAnchors] stores visible rows from bottom to top as `(key, offsetPx)` pairs so even if a transient
+     * footer row at index 0 disappears during reveal, the newest surviving transcript row stays pinned in place.
+     */
+    internal data class RevealAnchor(
+        val visibleAnchors: List<Pair<String, Int>>,
+        val previousRowIds: List<String>,
+        val epoch: Int,
+    )
+
     /** The reading anchor. Scrolling writes a new offset into it every frame: composition reads [expanded] and [followsEnd]. */
     var position by mutableStateOf(initial)
         internal set
@@ -77,6 +93,10 @@ class ChatListState internal constructor(
     internal var expansionAnchor by mutableStateOf<ExpansionAnchor?>(null)
         private set
     internal var expansionLoading by mutableStateOf(false)
+        private set
+    internal var revealAnchor by mutableStateOf<RevealAnchor?>(null)
+        private set
+    internal var revealApplied by mutableStateOf(false)
         private set
     /** A tapped fold is still being held in place. */
     val expanding: Boolean get() = expansionAnchor != null
@@ -103,9 +123,24 @@ class ChatListState internal constructor(
         dragged = false
         restored = true
         position = position.copy(followsEnd = false)
+        clearReveal()
         expansionAnchor = ExpansionAnchor(rowId, info.offset, info.size, epoch, riseToTop)
         expansionLoading = false
         return true
+    }
+
+    internal fun beginReveal(visibleAnchors: List<Pair<String, Int>>, previousRowIds: List<String>) {
+        revealAnchor = RevealAnchor(visibleAnchors, previousRowIds, epoch)
+        revealApplied = false
+    }
+
+    internal fun markRevealApplied() {
+        revealApplied = true
+    }
+
+    internal fun clearReveal() {
+        revealAnchor = null
+        revealApplied = false
     }
 
     /** What the opened fold is still fetching (a hub fold, another row's content): keep watching until it arrives. */
@@ -124,6 +159,7 @@ class ChatListState internal constructor(
     /** Explicit navigation invalidates any pending entry correction. */
     fun returnToLatest() {
         epoch++
+        clearReveal()
         restored = true
         position = position.copy(rowId = null, offsetPx = 0, followsEnd = true)
         latestRequest++
@@ -174,14 +210,21 @@ fun ChatListEffects(
     canFollowEnd: Boolean = true,
     /** Previously persisted message keys mapped to stable presentation slots. */
     rowAliases: Map<String, String> = emptyMap(),
+    /** Whether newer rows are currently withheld past the frozen boundary. */
+    hasWithheld: Boolean = false,
+    /** Admit withheld rows into the frozen window without resuming auto-follow. */
+    onRevealWithheld: (() -> Unit)? = null,
 ) {
     val latestRows by rememberUpdatedState(rowIds)
+    val latestRowAliases by rememberUpdatedState(rowAliases)
     val freeze by rememberUpdatedState(onFreeze)
     val follow by rememberUpdatedState(onFollow)
     val load by rememberUpdatedState(loadOlder)
     val older by rememberUpdatedState(hasOlder)
     val loading by rememberUpdatedState(loadingOlder)
     val atLatest by rememberUpdatedState(canFollowEnd)
+    val withheld by rememberUpdatedState(hasWithheld)
+    val revealWithheld by rememberUpdatedState(onRevealWithheld)
     val focusManager by rememberUpdatedState(LocalFocusManager.current)
     val keyboard by rememberUpdatedState(LocalSoftwareKeyboardController.current)
     val density = LocalDensity.current.density
@@ -217,12 +260,35 @@ fun ChatListEffects(
                 newestKey = latestRows.firstOrNull(),
                 canScrollBackward = state.list.canScrollBackward,
                 scrolling = state.list.isScrollInProgress,
+                revealing = state.revealAnchor != null,
             )
         }
         var anchor = scrollEdge()
+        var previousEdge = anchor
+
+        fun captureVisibleAnchors(): List<Pair<String, Int>> {
+            val visible = state.list.layoutInfo.visibleItemsInfo
+                .sortedBy { it.index }
+                .mapNotNull { info -> (info.key as? String)?.let { it to info.offset } }
+            if (visible.isNotEmpty()) return visible
+            return latestRows.firstOrNull()?.let { listOf(it to -state.list.firstVisibleItemScrollOffset) } ?: emptyList()
+        }
+
+        fun triggerReveal(): Boolean {
+            val callback = revealWithheld ?: return false
+            if (!withheld || !state.restored || state.followsEnd || !state.dragged || state.programmaticScroll) return false
+            if (state.revealAnchor != null) return false
+            val anchors = captureVisibleAnchors()
+            if (anchors.isEmpty()) return false
+            state.beginReveal(anchors, latestRows)
+            callback()
+            return true
+        }
 
         fun reconcileFollow(edge: ScrollEdgeSnapshot = scrollEdge()) {
             val dragging = activeDrags.isNotEmpty()
+            val priorEdge = previousEdge
+            previousEdge = edge
 
             if (state.latestRequest != handledLatestRequest) {
                 handledLatestRequest = state.latestRequest
@@ -264,11 +330,25 @@ fun ChatListEffects(
                 }
             }
 
+            // While dragging down toward the frozen boundary with withheld messages, admit them ahead of the wall
+            // so the same drag glides past the old boundary row into the first new message without jumping.
+            val approachingFrozenBoundary = dragging && !state.followsEnd && withheld && revealWithheld != null &&
+                state.revealAnchor == null && state.restored && state.dragged &&
+                edge.index == 0 && edge.offset <= leaveThreshold &&
+                movedTowardBottom(edge.index, edge.offset, priorEdge.index, priorEdge.offset)
+            if (approachingFrozenBoundary) {
+                triggerReveal()
+            }
+
             if (!dragging && !edge.scrolling && settleAfterStop == null) {
                 val settledAtBottom = isAtBottom(edge.index, edge.offset, edge.canScrollBackward, returnTolerance)
                 val missedFollow = state.followsEnd && userScrollPending && newestChanged && !settledAtBottom &&
                     rebasedIndex == edge.index && edge.offset == anchor.offset
-                if (atLatest && state.dragged && state.restored && (missedFollow || (!state.followsEnd && settledAtBottom))) {
+                if (!state.followsEnd && settledAtBottom && withheld && revealWithheld != null &&
+                    state.dragged && state.restored) {
+                    triggerReveal()
+                } else if (atLatest && !withheld && state.revealAnchor == null && state.dragged && state.restored &&
+                    (missedFollow || (!state.followsEnd && settledAtBottom))) {
                     state.returnToLatest()
                     handledLatestRequest = state.latestRequest
                 }
@@ -402,14 +482,71 @@ fun ChatListEffects(
             if (state.expansionAnchor === anchor) state.endExpansion()
         }
     }
+    LaunchedEffect(state, state.revealAnchor) {
+        val anchor = state.revealAnchor ?: return@LaunchedEffect
+        try {
+            val changed = withTimeoutOrNull(REVEAL_COMMIT_TIMEOUT_MS) {
+                snapshotFlow { latestRows }.first { it != anchor.previousRowIds }
+            } != null
+            if (state.revealAnchor !== anchor || state.epoch != anchor.epoch || state.followsEnd) return@LaunchedEffect
+            if (changed) {
+                withFrameNanos { }
+                if (state.revealAnchor !== anchor || state.epoch != anchor.epoch || state.followsEnd) return@LaunchedEffect
+                if (!state.list.isScrollInProgress) {
+                    val target = resolveRevealTarget(anchor, latestRows, latestRowAliases)
+                    if (target != null) {
+                        val (resolvedKey, targetIndex, anchorOffsetPx) = target
+                        val visible = state.list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == resolvedKey }
+                        if (visible != null) {
+                            val delta = visible.offset - anchorOffsetPx
+                            if (abs(delta) > 1) {
+                                state.programmaticScroll = true
+                                try { state.list.scrollBy(delta.toFloat()) } finally { state.programmaticScroll = false }
+                            }
+                        } else {
+                            state.programmaticScroll = true
+                            try { state.list.scrollToItem(targetIndex, -anchorOffsetPx) } finally { state.programmaticScroll = false }
+                        }
+                    }
+                }
+            }
+        } finally {
+            if (state.revealAnchor === anchor) {
+                state.clearReveal()
+                state.capture()
+            }
+        }
+    }
     LaunchedEffect(state, state.latestRequest) {
         if (state.latestRequest == 0) return@LaunchedEffect
         follow()
     }
-    LaunchedEffect(state, rowIds, foreground, state.followsEnd, state.restored, state.latestRequest) {
-        if (foreground && state.restored && state.followsEnd && !state.list.isScrollInProgress && rowIds.isNotEmpty()) {
-            state.programmaticScroll = true
-            try { state.list.scrollToItem(0) } finally { state.programmaticScroll = false }
+    SideEffect(state, rowIds, rowAliases, foreground, state.followsEnd, state.restored, state.latestRequest, state.revealAnchor) {
+        if (!foreground || !state.restored || rowIds.isEmpty()) return@SideEffect
+        val revealAnchor = state.revealAnchor
+        if (revealAnchor != null && !state.followsEnd) {
+            if (revealAnchor.epoch == state.epoch && rowIds != revealAnchor.previousRowIds && !state.revealApplied) {
+                val target = resolveRevealTarget(revealAnchor, rowIds, rowAliases)
+                if (target != null) {
+                    val (_, targetIndex, anchorOffsetPx) = target
+                    val firstAnchorKey = revealAnchor.visibleAnchors.firstOrNull()?.first
+                    val firstAnchorPreserved = firstAnchorKey != null && (rowAliases[firstAnchorKey] ?: firstAnchorKey) in rowIds
+                    val targetScrollOffset = -anchorOffsetPx
+                    if (!state.list.isScrollInProgress || !firstAnchorPreserved) {
+                        if (state.list.firstVisibleItemIndex != targetIndex ||
+                            state.list.firstVisibleItemScrollOffset != targetScrollOffset) {
+                            state.list.requestScrollToItem(targetIndex, targetScrollOffset)
+                        }
+                    }
+                    state.markRevealApplied()
+                }
+            }
+            return@SideEffect
+        }
+        if (state.followsEnd && !state.list.isScrollInProgress) {
+            // Apply the position with the new rows. LazyColumn would otherwise carry the old first key into
+            // the next measure, which can place it above the newest row for a frame.
+            state.list.requestScrollToItem(0)
         }
     }
     LaunchedEffect(state, hasOlder, loadingOlder, rowIds, foreground) {
@@ -429,13 +566,35 @@ fun ChatListEffects(
 internal fun expansionNeedsScroll(visibleOffset: Int, target: Int, riseToTop: Boolean): Boolean =
     if (riseToTop) visibleOffset - target > 1 else abs(visibleOffset - target) > 1
 
+private fun resolveRevealTarget(
+    anchor: ChatListState.RevealAnchor,
+    rowIds: List<String>,
+    rowAliases: Map<String, String>,
+): Triple<String, Int, Int>? {
+    for ((key, offsetPx) in anchor.visibleAnchors) {
+        val resolved = rowAliases[key] ?: key
+        val index = rowIds.indexOf(resolved)
+        if (index >= 0) return Triple(resolved, index, offsetPx)
+    }
+    return null
+}
+
 @Composable
 fun ChatList(
     state: ChatListState,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(12.dp),
     content: LazyListScope.() -> Unit,
+) = ChatList(state, modifier, contentPadding, Arrangement.spacedBy(8.dp), content)
+
+@Composable
+fun ChatList(
+    state: ChatListState,
+    modifier: Modifier,
+    contentPadding: PaddingValues,
+    verticalArrangement: Arrangement.Vertical,
+    content: LazyListScope.() -> Unit,
 ) {
     LazyColumn(state = state.list, reverseLayout = true, modifier = modifier,
-        contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+        contentPadding = contentPadding, verticalArrangement = verticalArrangement, content = content)
 }

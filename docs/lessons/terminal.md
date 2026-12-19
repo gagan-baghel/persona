@@ -16,9 +16,9 @@ Pitfalls, odd behavior, and the tradeoffs made at the time (originally in `CLAUD
   Always validate terminal parser changes by replaying recorded real frames and comparing line by line with `herdr pane read` (`TerminalWrapTests`).
 - When a custom view receives keyboard input directly (`UITextInput`), keep `hasText` true, or the keyboard automatically switches to uppercase for an empty document. Pinyin uses marked text.
   Selecting a candidate may call `insertText`, or `setMarkedText` + `unmarkText`; treat both as commits (`TerminalInput.swift`).
-- The terminal stream's frame-rate limit is the Agent's own redraw cadence, not our link. Claude Code 2.1.312 redraws about every 110 ms while streaming (mostly the spinner line),
-  with body text appearing in several large full-screen updates. herdr observe can emit a frame every 16 ms; node / hub forward unchanged, merging only frames within 30 ms (`termMinGap`).
-  See section 10 of `docs/integrations/terminal.md` for measurements by segment.
+- Measure the Agent's redraw cadence separately from transport pacing. Claude Code 2.1.312 redraws about every
+  110 ms while streaming, while classic herdr observe can emit a frame every 16 ms. See section 10 of
+  `docs/integrations/terminal.md` for measurements and the current pacing targets.
 - Phone terminal takeover uses `herdr terminal session control <pane> --cols --rows` (a pipe, not a PTY; shares the slot with `terminal attach`):
   herdr puts the pane back to its own size when stdin closes or the process is killed (including -9) **only while a herdr client is attached** (the computer's herdr window, a web Full view).
   With none attached, herdr leaves the pane at the controller's size, and `pane.layout` then reports herdr's headless default (120 × 40), not what the pane's programs see.
@@ -36,8 +36,10 @@ Pitfalls, odd behavior, and the tradeoffs made at the time (originally in `CLAUD
   build 21 replaced the view with a spinner, so tapping "Terminal" when already connected to the hub spun forever. UI tests opening it directly with `-openPane terminal` first fetched the screen over HTTP and missed this
   (`TerminalTypingTests/testOpeningTheTerminalWhenConnectedDrivesIt` enters the session first, connects, then taps "Terminal").
 - Open herdr's observe stream at the pane's actual size (smaller `--cols/--rows` crops the top-left, not reflows); reopen after a pane resize. `terminal attach` changes the pane size and occupies the only slot; do not use it (`docs/integrations/terminal.md`).
-- node shares one synchronous writer for frames and replies to hub (`rpc.Peer.write` holds a lock while writing stdout). A slow link can block writes; the blocked code must not hold other locks or block reads from herdr.
-  On slow links, merge "frames arriving while a write is in progress", not just "frames arriving within 30 ms" (section 17 of `docs/integrations/terminal.md`).
+- A terminal write can stall on the node's link. Merge the frames that arrive during the stall and keep the gate
+  lock free during writes. Request a redraw before the waiting buffer fills. If output still outruns the writer,
+  pause the host reader at the backlog limit so the queued VT bytes stay in order. See section 17 of
+  `docs/integrations/terminal.md`.
 - If a session has a real host pane but reports `has no terminal`, check `isAssistantSession` first, not just WebSocket or Herdr versions.
   The working directory `~/.persona/assistant` and transcript directory are only fallback clues for a headless assistant; users can also restore terminal sessions in those directories.
   A nonempty `PaneID` in the current host snapshot should take precedence over directory inference, but a headless assistant process explicitly owned by node still takes priority (so a stale pane does not override ownership).
@@ -69,6 +71,15 @@ Pitfalls, odd behavior, and the tradeoffs made at the time (originally in `CLAUD
 - herdr 0.9.5 has `pane.focus {pane_id}` over the socket, but CLI `herdr pane focus` has only `--direction`; focus by ID must use the socket. Old documentation claiming "herdr cannot focus by pane ID" applies only to older versions.
 - Share the full client for a computer: routing between sessions unmounts and remounts the page, so one client per page closes and reopens it every time (also losing the `xterm` screen). Keep the shared feed briefly after the last page unmounts (`LINGER_MS` in `full-registry.ts`) for the next page to take over. Also delay releasing the client when yielding (`YIELD_MS`), or it is released and reconnects between "unmount old page → mount new page".
 - To move xterm to another container, `appendChild` its `term.element` into the new container, then `fit` + `refresh`. Reattach size, drop, and paste listeners to the new container; do not call `term.open` twice. Hidden (`inert`) pages must not claim the feed: mount-time `unseen` has not been computed yet, so check `closest("[inert]")` directly.
+- WebGL addon disposal removes its canvas, but Chromium can retain the context until collection. Explicitly release it
+  when the terminal hibernates, moves or closes. When a retained tab loses `inert`, its computed visibility can stay
+  hidden for two animation frames with no intersection change. Recheck the style after it settles. During DPR
+  emulation, Chromium can also report CSS pixel dimensions
+  for the device-pixel box. Xterm 0.19 can then shrink the canvas while retaining its larger viewport, leaving a
+  blank screen even though atlas uploads continue. Compare actual terminal pixels at DPR above one and keep the
+  canvas backing size aligned with the viewport when the reported device box is wrong.
+- A renderer change can append a 2D overlay after the GPU canvas. Identify the new WebGL2 canvas before installing
+  context-loss and size handlers. Partial activation must leave other add-ons' overlays available to the DOM renderer.
 - Terminal streams (observe, the phone's control) outlive the `terminal.watch` reply, so they hang off the hub connection's ctx (`rpc.ConnContext`), never `context.Background()` (#5331, fixed in #5351).
   A resident node serves each connection with a new `Node`: on `Background` the old one kept observing forever, and its control kept the attach slot, so the reconnected node got `attach_busy` until the lease ran out.
   To test what one connection leaves behind, serve it under a pprof label and count the goroutines carrying it (`goroutinesOf` in `terminal_conn_test.go`), plus the fake herdr's pids and slot file.
@@ -84,6 +95,19 @@ A correct worktree creation result and a successful Agent reply do not prove tha
   went into `rev`, and every answer was refused once the phone had opened the terminal (#5265). Claude Code also redraws its dialogs differently between builds (2.1.322 puts a `│` before each row of
   the command, as before the warning). Check a parser change against real captures at several widths (120, 100, 57, 40) and a few seconds apart. Capture them from a throwaway `claude` in a private pty
   with a VT emulator (pyte), with no Persona hooks and outside herdr: no card reaches anyone's phone, and the screen can be resized at will.
+- A dialog can be taller than the 40 rows it is read from (a long command), and Claude Code clips one taller than the pane itself ("↑ 18 more
+  lines"): the read starts inside the command's box, and its closing dashed rule is the first one in view. Taken for an opening rule, it made the
+  command's rows the warning (not in `rev`) and the countdown a command row (in `rev`): every answer was refused for 3 weeks, and without a
+  countdown another command with the same description passed for this one (#23309). Test a parser change on reads cut at the top too, and
+  test both directions: what moves by itself keeps `rev`, and every row of what is asked (each command row in view, the question, the
+  options) changes it. A test that only checks the first can pass on a parser that compares nothing. The hub keeps every card's screen
+  (`interactions.payload`), and a chain of `prompt_changed` lines in its log with the same question is the sign to look for.
+- Reading more rows than 40 is not free for every dialog: the parser walks up from the options to the first solid rule, and a dialog
+  with no rule over it (a rewind list, a model picker, a Codex approval, the usage-limit question) takes in every row above it, so a
+  whole-pane read would put the conversation into its `rev`. A plain divider in an answer (`──────`) also passes for a dialog's top
+  rule. #23323 reads the whole pane only for a permission prompt cut at the top, and only when the rows from the rule above read as a
+  whole command prompt asking the same thing. Sweep every fixture under a block of conversation (a numbered list, a drawn table, a
+  divider) and compare against the bottom 40 rows before widening any read.
 
 ## Orca's screen read lifts the input box's text out of the rows (#17042)
 
@@ -136,3 +160,31 @@ Codex can draw an empty input box before its folder-trust dialog arrives. A take
 ## A daemonized tmux server cuts a process off from whoever started it (#10058)
 
 `tmux new-session` forks a server that daemonizes: its panes descend from init, not from the process that ran tmux. The node tells the assistant's MCP server and hooks from an Agent's by their ancestry (`mcpAssistantOf`), so interactive Claude Code in such a pane got an Agent's four tools in the main conversation. Run the server in the foreground as a child (`tmux -D`, tmux 3.2 or later), create the session detached with `-N` (without it, a `new-session` that comes before the server listens starts a daemon of its own, and `tmux -D` then finds a server there, acts as a client and exits with "open terminal failed: not a terminal": 1 start in 4 in tests), and set `destroy-unattached` only once a client is attached (a detached session goes at once otherwise). tmux also sets the pane's `PWD` to the `-c` folder as written, and Claude Code takes its working directory from `PWD`: a symlinked home's other spelling became a second working directory. Give the pane the `PWD` the print-mode process gets; `exec.Cmd` with no `Env` adds `PWD=Dir` the same way.
+
+## A stopped Agent's terminal can hold someone else's conversation (#22965)
+
+The pane the node recorded for a stopped Agent is not proof of what runs there now. In one case Persona's restart for
+Allow All resumed the same session id on a signed-out launcher; that Claude exited, and a new conversation was started
+by hand in the same pane under another profile. The node correctly refused Stop and Close, but its refusal named
+nothing, so the user could neither tell what was there nor close it from the phone. A refusal on a terminal should say
+what it holds (another conversation, a program, an idle shell) and, where the node can fingerprint exactly that, offer a
+confirmed close that rechecks the fingerprint (`node/close_occupant.go`). Treat a pane's conversation as "the same" only
+by its own process's `sessions/<pid>.json`, never by the engine's report alone: herdr keeps the last reported session.
+Every pane close stays in a function listed in `terminal_guard_test.go`'s `paneClosers`; a helper that decides
+(refuse, quit first, already gone) and leaves the close to the listed caller needs no new entry.
+
+## Never pick out a workspace the node made by a label herdr can give on its own (#24420)
+
+The home space (My terminals) was first the classic herdr workspace labelled exactly `~`, on the reasoning that folder
+names never produce `~`. herdr does: a workspace it opens without a name is labelled after its folder, and one opened in
+the home folder is labelled `~` (`custom_name: null` in herdr's `session.json`). That is herdr's usual first workspace,
+full of Agents, so the node took the user's main Agent workspace for My terminals: the listing marked it home, the
+catalog dropped it, and `panes.home` reused its plain shell. The home space is now labelled `Persona ~/`, which no folder
+name or git branch can hold; herdr keeps custom labels and workspace ids across its restarts, so no node state is needed.
+When a label picks out a workspace the node made, choose one herdr can never generate (check herdr's own naming, not only
+folder names), keep it off every workspace the node makes or renames with a caller's label at the host's one create and
+rename call (`ordinarySpaceLabel`), refuse renaming the special one, and leave it out through one test
+(`homeSpaceCandidate`) in every reader that places Agents or folders: the catalog, the launch spaces, the space holding a
+directory and the folder spaces sessions join. Send the role to clients on the wire (`role`, `space_role`) so they never
+match the label, and copy it wherever a session's space is copied from another's (a sub-Agent takes its root's space in
+`resolveCodexHierarchy`): a row with the home space's id and name but no role shows the raw label and offers a rename.

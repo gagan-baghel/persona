@@ -37,6 +37,8 @@ func TestAMutedManagersPushesSkipTheDevice(t *testing.T) {
 	t.Cleanup(srv.Close)
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	h.push.direct = apns.NewWithKey(apnsConfig{KeyID: "K", TeamID: "T", Topic: "app.example"}, key)
+	// These tests are about which device a manager reaches, not about grading, which is on by default (#22529).
+	disablePushGradingForTest(t, h.push)
 	h.push.direct.Base = srv.URL
 	apps := map[string]*client{}
 	for _, d := range []string{"phone", "tablet"} {
@@ -148,6 +150,8 @@ func TestAFullNotifyForNoComputerIsTheHubsOwn(t *testing.T) {
 	t.Cleanup(srv.Close)
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	h.push.direct = apns.NewWithKey(apnsConfig{KeyID: "K", TeamID: "T", Topic: "app.example"}, key)
+	// These tests are about which device a manager reaches, not about grading, which is on by default (#22529).
+	disablePushGradingForTest(t, h.push)
 	h.push.direct.Base = srv.URL
 	h.push.register(Device{DeviceID: "desk", Name: "desk", APNSToken: "tok-desk", Topic: "app.example"})
 	if err := h.push.setPrefs("desk", NotifyPrefs{Input: true, Done: DoneAlways, MutedManagers: []string{"assistant", "m-0b0b0b"}}); err != nil {
@@ -184,8 +188,7 @@ func TestPrefsMutedManagersAPI(t *testing.T) {
 	do := func(method, body string) map[string]any {
 		t.Helper()
 		req, _ := http.NewRequest(method, srv.URL+"/api/v1/devices/d1/prefs", strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-		req.Header.Set("Content-Type", "application/json")
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -269,8 +272,7 @@ func TestPrefsMutedManagersWhenTheRosterCannotAnswer(t *testing.T) {
 	put := func(body string) []any {
 		t.Helper()
 		req, _ := http.NewRequest("PUT", srv.URL+"/api/v1/devices/d1/prefs", strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-		req.Header.Set("Content-Type", "application/json")
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -306,8 +308,7 @@ func TestPrefsMutedManagersWhenTheRosterCannotAnswer(t *testing.T) {
 func fullNotify(t *testing.T, h *Hub, url, body string) int {
 	t.Helper()
 	req, _ := http.NewRequest("POST", url+"/api/v1/notify", strings.NewReader(body))
-	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-	req.Header.Set("Content-Type", "application/json")
+	req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)

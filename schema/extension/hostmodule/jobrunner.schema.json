@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hostmodule/jobrunner.schema.json",
+  "title": "Extension storage queue job runner",
+  "description": "Opt-in automatic dispatch for due pending jobs in declared extension storage queues. Queues remain pull-only unless dispatch is explicitly true. V1 targets hub on_call processes only and never automatically replays unknown or expired leases.",
+  "x-side": "plugin",
+  "x-methods": {
+    "storage.queue.dispatch": {
+      "from": "hub",
+      "params": "JobDispatchParams",
+      "result": "JobDispatchResult"
+    }
+  },
+  "$defs": {
+    "QueueDispatchDeclaration": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Per-queue dispatch policy. Dispatch defaults to false (pull-only); only explicit dispatch=true enables host wakeup for due pending jobs.",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$",
+          "description": "Declared logical storage queue key covered by permissions.storage with queues=true."
+        },
+        "dispatch": {
+          "type": "boolean",
+          "description": "Default false (pull-only). Must be explicitly true to enable automatic due-job dispatch."
+        },
+        "lease_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60,
+          "description": "Lease duration in seconds for a host-dispatched attempt (default 30, maximum 60)."
+        },
+        "max_concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4,
+          "description": "Maximum concurrent dispatches for this queue (default 1, maximum 4)."
+        },
+        "target": {
+          "type": "string",
+          "enum": [
+            "hub_on_call"
+          ],
+          "description": "V1 dispatch target. Only hub_on_call is supported; machine/node targets are refused."
+        }
+      },
+      "required": [
+        "key"
+      ]
+    },
+    "JobDispatchJob": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Claimed storage queue job snapshot handed to the hub on_call process.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "dedup": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "data": {
+          "type": "string",
+          "maxLength": 87384
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "leased",
+            "unknown",
+            "completed"
+          ]
+        },
+        "not_before": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "x-go-type": "int64"
+        },
+        "attempts": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "x-go-type": "int64"
+        },
+        "lease": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "lease_until": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "x-go-type": "int64"
+        }
+      },
+      "required": [
+        "id",
+        "dedup",
+        "data",
+        "state",
+        "not_before",
+        "attempts",
+        "lease",
+        "lease_until"
+      ]
+    },
+    "JobDispatchParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "queue": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "job": {
+          "$ref": "#/$defs/JobDispatchJob"
+        }
+      },
+      "required": [
+        "queue",
+        "job"
+      ]
+    },
+    "JobDispatchResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Explicit settlement from the extension handler. Omit action or return ack to complete the lease; return retry with a bounded future not_before (within 24 hours) to return the live lease to pending. Any RPC error, timeout, cancellation or invalid result freezes the lease as unknown.",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "ack",
+            "retry"
+          ]
+        },
+        "not_before": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "x-go-type": "int64"
+        }
+      }
+    }
+  }
+}

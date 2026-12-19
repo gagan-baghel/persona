@@ -4,7 +4,6 @@ import (
 	"context"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -12,200 +11,105 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-// agentDigestWindow is how long normal background-Agent completions share one digest window. The
-// first one is posted as its own card (with the reply that continues that agent); later ones within
-// the window edit that card, reposting a fresh summary card once agentDigestRenotify has elapsed or
-// after a quiet trailing interval so a burst is coalesced without staying silent for the whole window.
-const agentDigestWindow = 30 * time.Minute
+// The agent digest keeps the #19008 timings under their historical names (the tests pin them); the
+// values are the shared digest window/renotify/most used by the task digest too.
+const (
+	agentDigestWindow   = digestWindow
+	agentDigestRenotify = digestRenotify
+	agentDigestMost     = digestMost
 
-// agentDigestRenotify caps how long a digest card may be silently edited before a fresh summary card
-// is posted (either on the next arrival or via the debounced trailing flush timer). Feishu card
-// updates do not produce a new message notification, so without reposting a burst would trigger no
-// further alerts until the window resets.
-const agentDigestRenotify = 10 * time.Minute
-
-// agentDigestMost is how many recent entries the card shows; total still counts every entry.
-const agentDigestMost = 8
+	// agentDigestKey is the single window all background-Agent completions share (the historical
+	// one-card stream in the owner DM). Task digests instead key by machine+session.
+	agentDigestKey = "agent-digest"
+)
 
 type agentDigestEntry struct {
-	machine, session  string
-	head, text, place string
+	machine, session       string
+	head, text, place      string
+	secondary, threadTitle string
 }
 
-type agentDigest struct {
-	mu           sync.Mutex // the window's state; always acquired after postMu, never before
-	postMu       sync.Mutex // one post, edit, or flush at a time, keeping completions ordered and the window to one active card
-	opened       time.Time
-	cardPostedAt time.Time
-	total        int
-	messageID    string
-	entries      []agentDigestEntry
-	dirty        bool   // true when the window holds completions not yet announced by a new post
-	flushGen     uint64 // monotonic token invalidating superseded PostLater flush callbacks
-}
-
-// digestAgentDone records a normal completion. The first completion of a window uses the ordinary
-// single-Agent card; later ones in the same window update it into a summary, posting a fresh
-// summary card once agentDigestRenotify has passed since the current card was posted (or if editing
-// fails without rate-limiting).
-func (l *Layer) digestAgentDone(ctx context.Context, s core, to assistantwire.SessionRef, v assistantwire.LarkAgentDone) {
-	g := &l.done
-	g.postMu.Lock() // network posts and edits run serialized so concurrent completions stay in order
-	defer g.postMu.Unlock()
-	now := s.h.PostNow()
-	g.mu.Lock()
-	if g.opened.IsZero() || now.Sub(g.opened) >= agentDigestWindow {
-		g.opened, g.cardPostedAt, g.total, g.messageID, g.entries, g.dirty = now, time.Time{}, 0, "", nil, false
-		g.flushGen++
-	}
-	g.total++
-	g.dirty = true
-	entry := agentDigestEntry{
-		machine: to.MachineID, session: to.SessionID, head: v.Head, text: v.Text, place: v.Place,
-	}
-	if len(g.entries) < agentDigestMost {
-		g.entries = append(g.entries, entry)
-	} else {
-		copy(g.entries, g.entries[1:])
-		g.entries[len(g.entries)-1] = entry
-	}
-	windowOpened := g.opened
-	first, messageID, cardPostedAt := g.total == 1, g.messageID, g.cardPostedAt
-	entries, total := append([]agentDigestEntry(nil), g.entries...), g.total
-	g.mu.Unlock()
-
-	// First in the window: the ordinary card, so a single completion still reads and replies as before.
-	if first {
-		card, fallback := agentDoneCard(s.botLang(ctx), v, s.openButton(ctx, to.MachineID, to.SessionID))
-		mid, err := s.botPost(ctx, "", card, fallback)
-		if err != nil {
-			s.logf("bots: agent done: %v", err)
-			return
-		}
-		g.mu.Lock()
-		updated := g.opened.Equal(windowOpened) && g.messageID == ""
-		if updated {
-			g.messageID = mid
-			g.cardPostedAt = now
-			g.dirty = false
-			g.flushGen++
-		}
-		g.mu.Unlock()
-		if v.ThreadTitle != "" {
-			s.rememberBotThread(mid, botTarget{Kind: targetAgent, MachineID: to.MachineID, SessionID: to.SessionID}, v.ThreadTitle)
-		}
-		if updated {
-			g.armFlush(s, windowOpened, mid)
-		}
-		return
-	}
-	card, fallback := agentDigestCard(s.botLang(ctx), s, ctx, entries, total)
-	if messageID == "" || cardPostedAt.IsZero() || now.Sub(cardPostedAt) >= agentDigestRenotify {
-		// Either no card was recorded yet, or the current card has only been silently edited for at
-		// least agentDigestRenotify (Feishu card edits do not notify): post a fresh summary card.
-		g.postDigestCard(ctx, s, windowOpened, messageID, now, card, fallback, true)
-		return
-	}
-	if err := s.botUpdateCard(ctx, messageID, card); err != nil {
-		s.logf("bots: agent digest update: %v", err)
-		if botcard.RateLimited(err) {
-			// Do not post a replacement card under rate limiting; keep tracking messageID and rely
-			// on the trailing flush timer (or a later completion) once the burst settles.
-			g.armFlush(s, windowOpened, messageID)
-			return
-		}
-		replaceID := messageID
-		if botcard.MessageGone(err) {
-			// The card was withdrawn or deleted: forget it before reposting so a fallback failure
-			// does not keep retrying updates against a gone message.
-			g.mu.Lock()
-			if g.opened.Equal(windowOpened) && g.messageID == messageID {
-				g.messageID = ""
-				g.cardPostedAt = time.Time{}
-				g.flushGen++
-			}
-			g.mu.Unlock()
-			replaceID = ""
-		}
-		// Fall back to posting a fresh summary card so the completion is not silently lost.
-		g.postDigestCard(ctx, s, windowOpened, replaceID, now, card, fallback, true)
-		return
-	}
-	// The summary holds several agents: replying to it is no longer a reply to the first one.
-	s.rememberBotThread(messageID, botTarget{Kind: targetMain}, i18n.T(s.botLang(ctx), "assistant-feishu_cards.agent_digest_title"))
-	g.armFlush(s, windowOpened, messageID)
-}
-
-// postDigestCard posts a new summary card and updates the open digest window to track it. When arm
-// is true, it also arms the trailing flush timer for the new card. Caller must hold g.postMu.
-func (g *agentDigest) postDigestCard(ctx context.Context, s core, windowOpened time.Time, replaceID string, now time.Time, card *botcard.Card, fallback string, arm bool) {
-	mid, err := s.botPost(ctx, "", card, fallback)
-	if err != nil {
-		s.logf("bots: agent digest: %v", err)
-		return
-	}
-	g.mu.Lock()
-	updated := g.opened.Equal(windowOpened) && (g.messageID == replaceID || g.messageID == "")
-	if updated {
-		g.messageID = mid
-		g.cardPostedAt = now
-		g.dirty = false
-		g.flushGen++
-	}
-	g.mu.Unlock()
-	s.rememberBotThread(mid, botTarget{Kind: targetMain}, i18n.T(s.botLang(ctx), "assistant-feishu_cards.agent_digest_title"))
-	if updated && arm {
-		g.armFlush(s, windowOpened, mid)
-	}
-}
-
-// armFlush schedules a debounced trailing summary post for messageID. Because Host.PostLater has no
-// cancel handle, each arm increments flushGen so superseded callbacks exit as no-ops.
-// Caller must hold g.postMu.
-func (g *agentDigest) armFlush(s core, windowOpened time.Time, messageID string) {
-	if messageID == "" {
-		return
-	}
-	g.mu.Lock()
-	if !g.opened.Equal(windowOpened) || g.messageID != messageID {
-		g.mu.Unlock()
-		return
-	}
-	g.flushGen++
-	gen := g.flushGen
-	g.mu.Unlock()
-	s.h.PostLater(agentDigestRenotify, func() {
-		g.flushDigest(s, windowOpened, messageID, gen)
+// digestAgentDone records a routine background-Agent completion in the shared keyed coalescer's
+// single agent window. The coalescer preserves the #19008 behavior: the first completion uses the
+// ordinary single-Agent card, later ones edit it into a summary, a fresh summary is reposted after
+// agentDigestRenotify or via the debounced trailing flush, with the same rate-limit/gone fallbacks.
+func (l *Layer) digestAgentDone(ctx context.Context, to assistantwire.SessionRef, v assistantwire.LarkAgentDone) {
+	l.done.Add(ctx, agentDigestKey, agentDigestEntry{
+		machine: to.MachineID, session: to.SessionID,
+		head: v.Head, text: v.Text, place: v.Place,
+		secondary: v.Secondary, threadTitle: v.ThreadTitle,
 	})
 }
 
-// flushDigest posts a closing summary card when a burst stops after silent edits on messageID. It
-// does not re-arm a timer on its own, avoiding periodic reposts while idle.
-func (g *agentDigest) flushDigest(s core, windowOpened time.Time, messageID string, gen uint64) {
+// agentDigestDriver adapts the agent completion stream to the shared coalescer's driver interface.
+type agentDigestDriver struct{ l *Layer }
+
+func (d agentDigestDriver) core() core { return d.l.chat() }
+
+func (d agentDigestDriver) digestNow() time.Time { return d.core().h.PostNow() }
+
+func (d agentDigestDriver) digestLater(delay time.Duration, f func()) { d.core().h.PostLater(delay, f) }
+
+func (d agentDigestDriver) digestLog(format string, args ...any) {
+	d.core().h.Logf("bots: agent digest: "+format, args...)
+}
+
+func (d agentDigestDriver) renderFirst(ctx context.Context, _ string, e agentDigestEntry) (*botcard.Card, string) {
+	s := d.core()
+	v := assistantwire.LarkAgentDone{
+		Head: e.head, Text: e.text, Place: e.place,
+		Secondary: e.secondary, ThreadTitle: e.threadTitle,
+	}
+	return agentDoneCard(s.botLang(ctx), v, s.openButton(ctx, e.machine, e.session))
+}
+
+func (d agentDigestDriver) renderSummary(ctx context.Context, _ string, entries []agentDigestEntry, total int) (*botcard.Card, string) {
+	return agentDigestCard(d.core().botLang(ctx), d.core(), ctx, entries, total)
+}
+
+func (d agentDigestDriver) digestPost(ctx context.Context, card *botcard.Card, fallback string) (string, string, error) {
+	s := d.core()
+	mid, err := s.botPost(ctx, "", card, fallback)
+	if err != nil {
+		return mid, "", err
+	}
+	return mid, digestMessageKind(ctx, s, mid), nil
+}
+
+func (d agentDigestDriver) digestUpdate(ctx context.Context, messageID string, card *botcard.Card) error {
+	return d.core().botUpdateCard(ctx, messageID, card)
+}
+
+// rememberFirst keeps the first card bound to that Agent's conversation and thread title, as the
+// single-Agent card did before the coalescer extraction.
+func (d agentDigestDriver) rememberFirst(ctx context.Context, messageID, _ string, e agentDigestEntry) {
+	if e.threadTitle == "" {
+		return
+	}
+	d.core().rememberBotThread(messageID, botTarget{Kind: targetAgent, MachineID: e.machine, SessionID: e.session}, e.threadTitle)
+}
+
+// rememberSummary rebinds a digest summary card to the main chat: replying to a card holding
+// several agents is no longer a reply to the first one.
+func (d agentDigestDriver) rememberSummary(ctx context.Context, messageID, _ string) {
+	s := d.core()
+	s.rememberBotThread(messageID, botTarget{Kind: targetMain}, i18n.T(s.botLang(ctx), "assistant-feishu_cards.agent_digest_title"))
+}
+
+func (d agentDigestDriver) flushContext(_ string) (context.Context, context.CancelFunc) {
+	s := d.core()
 	baseCtx := s.runCtx()
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
-	if baseCtx.Err() != nil {
-		return
-	}
-	g.postMu.Lock()
-	defer g.postMu.Unlock()
-	g.mu.Lock()
-	if g.flushGen != gen || !g.opened.Equal(windowOpened) || g.messageID != messageID || !g.dirty || len(g.entries) == 0 {
-		g.mu.Unlock()
-		return
-	}
-	entries, total := append([]agentDigestEntry(nil), g.entries...), g.total
-	g.mu.Unlock()
+	return context.WithTimeout(s.sendAs(baseCtx, "agent_done", "", ""), pushTimeout)
+}
 
-	ctx, cancel := context.WithTimeout(s.sendAs(baseCtx, "agent_done", "", ""), pushTimeout)
-	defer cancel()
-	if f, ready := s.feishuFeatures(ctx); !ready || !f.Pushes || !f.AgentDone {
-		return
-	}
-	card, fallback := agentDigestCard(s.botLang(ctx), s, ctx, entries, total)
-	g.postDigestCard(ctx, s, windowOpened, messageID, s.h.PostNow(), card, fallback, false)
+// flushAllowed keeps the #19008 switch re-check: a trailing flush only posts while pushes and the
+// agent_done opt-in are still on.
+func (d agentDigestDriver) flushAllowed(ctx context.Context) bool {
+	f, ready := d.core().feishuFeatures(ctx)
+	return ready && f.Pushes && f.AgentDone
 }
 
 func agentDigestCard(l i18n.Lang, s core, ctx context.Context, entries []agentDigestEntry, total int) (*botcard.Card, string) {

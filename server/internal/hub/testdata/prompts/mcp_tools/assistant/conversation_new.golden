@@ -1,6 +1,6 @@
 {
   "name": "conversation_new",
-  "description": "Open a chat the owner requested. Returns its ID and preset configuration. It reports via conversation_send; failure or silence leaves one notice. Respect read-only refusals.",
+  "description": "Open a requested chat; get ID and preset. Reports via conversation_send; failure or silence leaves one notice. Honor read-only refusals.",
   "input_schema": {
     "type": "object",
     "required": [
@@ -11,20 +11,24 @@
         "type": "string",
         "description": "Self-contained first message"
       },
+      "machine_id": {
+        "type": "string",
+        "description": "Target computer"
+      },
       "tags": {
         "type": "array",
         "items": {
           "type": "string"
         },
-        "description": "Only if asked; up to 10 tags, 32 characters each"
+        "description": "Only if asked; max 10 tags, 32 chars each"
       },
       "tier": {
         "type": "string",
-        "description": "Active profile preset or old name; unknown/assistant-incompatible: refused"
+        "description": "Active preset or alias; unknown/incompatible refused"
       },
       "pin": {
         "type": "boolean",
-        "description": "Ask for approval to pin after the first turn"
+        "description": "Request direction approval after turn one"
       },
       "quote": {
         "type": "string",

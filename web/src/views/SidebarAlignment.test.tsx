@@ -21,7 +21,8 @@ import { setSidebarCollapsed } from "../lib/layout";
 import { resetSidebarPrefs, setPageShown } from "../lib/sidebar-pages";
 import { connect, reset } from "../lib/store";
 import type { Machine, Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
+import { SessionRow, SidebarFooterLink } from "./shell/navigation/SidebarRows";
 import { GroupCount } from "./SidebarSection";
 import { MachineSection, SessionTally } from "./SidebarTree";
 
@@ -98,8 +99,8 @@ describe("sidebar alignment (#14892)", () => {
     expect(more).not.toBeNull();
     expect(more.textContent?.trim()).toBe(t("sidebar.more_pages"));
     expect(more.textContent).not.toMatch(/\d/);
-    // inbox + todos (explicitly hidden) and routines + kb + machines + settings (tucked by default)
-    expect(more.getAttribute("aria-label")).toBe(t("sidebar.more_pages_count", { count: 6 }));
+    // inbox + todos (explicitly hidden) and review-center + routines + kb + machines + settings (tucked by default)
+    expect(more.getAttribute("aria-label")).toBe(t("sidebar.more_pages_count", { count: 7 }));
     expect(more.querySelectorAll("svg").length).toBe(1);
     expect(grid.querySelector('a[href="/inbox"]')).toBeNull();
     expect(grid.querySelector('a[href="/todos"]')).toBeNull();
@@ -107,7 +108,7 @@ describe("sidebar alignment (#14892)", () => {
     act(() => more.click());
     expect(more.getAttribute("aria-expanded")).toBe("true");
     const items = [...document.querySelectorAll('[role="menu"] [role="menuitem"]')].map((el) => el.textContent);
-    expect(items).toEqual(expect.arrayContaining([t("sidebar.nav_inbox"), t("sidebar.nav_todos"), t("sidebar.nav_kb"), t("sidebar.nav_routines"), t("sidebar.nav_machines"), t("sidebar.nav_settings")]));
+    expect(items).toEqual(expect.arrayContaining([t("sidebar.nav_inbox"), t("sidebar.nav_todos"), t("review-sharing.nav_title"), t("sidebar.nav_kb"), t("sidebar.nav_routines"), t("sidebar.nav_machines"), t("sidebar.nav_settings")]));
     act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     await flush();
 
@@ -181,6 +182,46 @@ describe("sidebar alignment (#14892)", () => {
     expect(counts.length).toBeGreaterThanOrEqual(3);
     for (const el of counts) {
       expect(classes(el)).toEqual(expect.arrayContaining(["inline-block", "min-w-4", "text-right", "tabular-nums"]));
+    }
+  });
+
+  it("aligns branch-scoped footer links with TreeBranch while keeping Recent's View all chats on px-2 (#24436)", () => {
+    act(() => root.render(
+      <>
+        <SidebarFooterLink href="/history" label={t("sidebar.view_all_chats")} />
+        <SidebarFooterLink href="/todos?direction=lead-a" align="branch" label={t("external-sources.direction_details")} />
+      </>,
+    ));
+
+    const recentFooter = host.querySelector<HTMLAnchorElement>('a[href="/history"]');
+    const directionFooter = host.querySelector<HTMLAnchorElement>('a[href="/todos?direction=lead-a"]');
+    expect(classes(recentFooter)).toContain("px-2");
+    expect(classes(recentFooter)).not.toContain("sidebar-branch-start");
+    expect(classes(directionFooter)).toEqual(expect.arrayContaining(["sidebar-branch-start", "pr-2"]));
+    expect(classes(directionFooter)).not.toContain("px-2");
+  });
+
+  it("places origin marks directly beside the conversation title and keeps timestamps free of fixed flex-basis gaps", () => {
+    const noop = () => {};
+    const now = new Date().toISOString();
+    const forkChat = session("c-fork", { assistant: true, title: "sec Agent", origin: "fork", updated_at: now });
+    const plainChat = session("c-plain", { assistant: true, title: "persona", updated_at: now });
+    act(() => root.render(
+      <>
+        <SessionRow s={forkChat} k="c-fork" to={{ name: "persona", sid: "c-fork" }} reg={() => noop} hover={noop} active={false} go={() => noop} showState={false} icon="chat" />
+        <SessionRow s={plainChat} k="c-plain" to={{ name: "persona", sid: "c-plain" }} reg={() => noop} hover={noop} active={false} go={() => noop} showState={false} icon="chat" />
+      </>,
+    ));
+
+    const forkLink = host.querySelector<HTMLAnchorElement>('a[href="/persona/c-fork"]')!;
+    const origin = forkLink.querySelector<HTMLElement>("[data-origin-mark]")!;
+    expect(origin).not.toBeNull();
+    expect(origin.parentElement?.textContent).toContain("sec Agent");
+    const times = [...host.querySelectorAll<HTMLElement>("time")];
+    expect(times.length).toBe(2);
+    for (const timeEl of times) {
+      expect(classes(timeEl)).toEqual(expect.arrayContaining(["min-w-6", "shrink-[20]", "truncate"]));
+      expect(timeEl.className).not.toMatch(/basis-\[/);
     }
   });
 });

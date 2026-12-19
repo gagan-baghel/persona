@@ -363,6 +363,8 @@ func applyRun(cur *Subscription, c RunCommit, withState bool) {
 	}
 	if withState {
 		cur.RunState, cur.Error, cur.FailCount, cur.FailingSince = out.RunState, out.Error, out.FailCount, out.FailingSince
+		cur.syncReconnectSince = out.syncReconnectSince
+		cur.syncFailure = out.syncFailure
 		cur.PausedUntil, cur.ShapeMisses, cur.ToolFingerprint = out.PausedUntil, out.ShapeMisses, out.ToolFingerprint
 	}
 }

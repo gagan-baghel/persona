@@ -1,0 +1,68 @@
+title "Terminal"
+meta width = 900
+meta height = 640
+import hub
+import app
+
+// An id as one path segment, or as one query value: reserved characters escaped so it cannot split the path or the
+// query (docs/protocol/deep-links.md: an id holding "/" is one escaped segment). Other characters the host escapes.
+func seg(t) = replace(replace(replace(replace(replace(replace(str(t ?? ""), "%", "%25"), "/", "%2F"), "?", "%3F"), "#", "%23"), "\\", "%5C"), " ", "%20")
+func qv(t) = replace(replace(replace(seg(t), "&", "%26"), "=", "%3D"), "+", "%2B")
+
+state params = ["mid": "", "id": ""]
+state screen = ""
+state keys = ""
+state error = ""
+state live = true
+state ticker = nil
+
+func screenPath() = "/api/v1/sessions/\(seg(params.mid))/\(seg(params.id))/screen?lines=60&source=visible"
+
+on appear() {
+    emit("refresh")
+    ticker.cancel()
+    ticker = every(2) { if live { emit("refresh") } }
+}
+
+on refresh() {
+    if params.mid != "" && params.id != "" {
+        try {
+            let r = await hub.get(screenPath())
+            screen = r.text ?? join(r.lines ?? [], "\n")
+            error = ""
+        } catch err {
+            error = str(err)
+        }
+    }
+}
+
+exclusive on sendKeys() {
+    let text = keys
+    if text != "" {
+        try {
+            let r = await hub.post("/api/v1/sessions/\(seg(params.mid))/\(seg(params.id))/messages", ["text": text, "client_msg_id": hub.clientID()])
+            keys = ""
+            emit("refresh")
+        } catch err {
+            error = str(err)
+        }
+    }
+}
+
+Page(title: l10n("Session.Terminal"), subtitle: "\(params.mid) · \(params.id)") {
+    slot actions {
+        HStack(spacing: 8) {
+            Text(l10n("Terminal.Live")).font(.callout)
+            Toggle(isOn: $live).accessibilityLabel(l10n("Terminal.Live")).id("live")
+            Button(l10n("Action.OpenInBrowser")) { app.openWeb("/terminal/\(seg(params.mid))/\(seg(params.id))") }.id("web")
+        }
+    }
+    if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
+    ScrollView(anchor: .bottom) {
+        Text(screen).monospaced().font(.callout).selectable().padding(14).fillWidth()
+    }.background(.card).cornerRadius(8).padding(12).grow().id("screen")
+    HStack(spacing: 8) {
+        TextField(l10n("Terminal.Input"), text: $keys).onTap { emit("sendKeys") }.monospaced().padding(h: 4).background(.surface).cornerRadius(8).grow().id("keys")
+        Button(l10n("Action.Send")) { emit("sendKeys") }.disabled(keys == "").id("send")
+    }.padding(h: 12, bottom: 12)
+}

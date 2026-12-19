@@ -6,17 +6,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/nwverse/persona/server/internal/acceptloop"
-	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/rpc"
 	"io"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/errreport"
+	"github.com/nwverse/persona/server/internal/hooks"
+	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/link"
+	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
+	"github.com/nwverse/persona/server/internal/node/resident"
+	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
 
 // A resident node (`personad node --attach`, run by launchd in the user's login session on a Mac) and a relay
@@ -36,8 +42,15 @@ func AttachSocketPath() string {
 // Relay pipes r / w to a resident node if one is listening. ok is false when there is none (the caller serves the
 // connection itself); otherwise it returns when either side closes.
 func Relay(ctx context.Context, r io.Reader, w io.Writer) (ok bool, err error) {
-	c, err := dialResident(ctx, AttachSocketPath(), residentRestartWait)
+	path := AttachSocketPath()
+	c, err := dialResident(ctx, path, residentRestartWait)
 	if err != nil {
+		if ctx.Err() != nil {
+			return true, ctx.Err()
+		}
+		if residentRunLocked(path) {
+			return true, fmt.Errorf("resident node holds %s.run but cannot be reached: %w", path, err)
+		}
 		return false, nil
 	}
 	defer c.Close()
@@ -45,7 +58,22 @@ func Relay(ctx context.Context, r io.Reader, w io.Writer) (ok bool, err error) {
 	// relay is over: everything the node wrote must reach the hub, even after the hub stopped sending.
 	go func() { _, _ = io.Copy(c, r); _ = c.(*net.UnixConn).CloseWrite() }()
 	back := make(chan error, 1)
-	go func() { _, err := io.Copy(w, c); back <- err }()
+	go func() {
+		// A stalled resident can accept into its backlog without ever serving.
+		// Bound the initial response only. Once bytes arrive the relay is a stream.
+		_ = c.SetReadDeadline(time.Now().Add(residentReplyWait))
+		r := bufio.NewReader(c)
+		if _, err := r.Peek(1); err != nil {
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				err = fmt.Errorf("resident node did not answer on %s: %w", path, err)
+			}
+			back <- err
+			return
+		}
+		_ = c.SetReadDeadline(time.Time{})
+		_, err := io.Copy(w, r)
+		back <- err
+	}()
 	select {
 	case <-ctx.Done():
 		return true, ctx.Err()
@@ -59,18 +87,36 @@ func Relay(ctx context.Context, r io.Reader, w io.Writer) (ok bool, err error) {
 // here would put the assistant's conversations under this process, which ends with the hub's connection.
 var residentRestartWait = 8 * time.Second
 
-// dialResident dials the resident node's socket, again while it refuses (restarting) for up to wait; no socket at all
-// (no resident node) returns at once. Once the socket has refused, a missing socket is the restarted node between
-// removing the stale socket and listening on a new one (Attach), so that is waited for too.
+var residentReplyWait = 15 * time.Second
+
+// residentRunLocked checks contention; fallback still takes the lock at bind
+// time. Opening a missing lock would create one even for a relay-only caller.
+func residentRunLocked(path string) bool {
+	if _, err := os.Stat(path + ".run"); err != nil {
+		return false
+	}
+	release, err := link.LockFile(path+".run", false)
+	if err == nil {
+		release()
+	}
+	return errors.Is(err, link.ErrLocked)
+}
+
+// dialResident retries while the socket refuses or its run lock is held. An
+// installation without a resident can serve standalone immediately.
 func dialResident(ctx context.Context, path string, wait time.Duration) (net.Conn, error) {
-	deadline := time.Now().Add(wait)
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
 	restarting := false
 	for {
-		c, err := net.DialTimeout("unix", path, 2*time.Second)
-		restarting = restarting || errors.Is(err, syscall.ECONNREFUSED)
-		again := errors.Is(err, syscall.ECONNREFUSED) || restarting && errors.Is(err, syscall.ENOENT)
-		if err == nil || !again || time.Now().After(deadline) {
-			return c, err
+		dialer := net.Dialer{Timeout: 2 * time.Second}
+		c, err := dialer.DialContext(ctx, "unix", path)
+		if err == nil {
+			return c, nil
+		}
+		restarting = restarting || connectionRefused(err)
+		if ctx.Err() != nil || !(restarting || residentRunLocked(path)) {
+			return nil, err
 		}
 		select {
 		case <-ctx.Done():
@@ -90,70 +136,65 @@ func SetResident(program, version string) {
 	residentVersion.Store(version)
 }
 
-// Attach runs a resident node: it listens on AttachSocketPath and serves one hub connection at a time, each relayed
-// by `personad node --stdio`, or arriving on extra (the hub dialing in over tailcat, tailcat.go; nil: none). A new
-// connection replaces the one being served whichever way either came (the hub reconnected, maybe the other way; the
-// old one may not have noticed yet), as a new ssh-started node used to replace the old one. newNode makes the Node
-// for a connection. runtimes, when set, is the runtime socket (runtimehost.go): opened here, once this is the one
-// resident node, and shared by every connection's Node, so runtimes connect before the hub does and stay connected
-// while it reconnects.
-func Attach(ctx context.Context, newNode func() (*Node, error), extra <-chan net.Conn, runtimes *RuntimeHost) error {
-	transport, err := OpenResidentTransport()
-	if err != nil {
-		return err
-	}
-	defer transport.Close()
-	return AttachWithTransport(ctx, newNode, extra, runtimes, transport)
-}
-
-// AttachWithTransport serves on a resident-owned listener that can retain duplicates through an executable handover.
+// AttachWithTransport runs the resident's three protocols. A new manager
+// connection replaces only the session that answers local requests.
 func AttachWithTransport(ctx context.Context, newNode func() (*Node, error), extra <-chan net.Conn, runtimes *RuntimeHost, transport *ResidentTransport) error {
-	ln := transport.Listener
-	go func() { <-ctx.Done(); ln.Close() }()
-	logf := func(f string, a ...any) { fmt.Fprintf(os.Stderr, "node: "+f+"\n", a...) }
-	if runtimes != nil {
-		if err := runtimes.Listen(ctx); err != nil {
-			logf("runtime socket: %v", err)
-			runtimes = nil // each connection's Node opens its own, as without a resident node
-		} else {
-			defer runtimes.setAgyBridge(false)
-			defer runtimes.setAgyDesktopBridge(false)
-		}
-	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	config := transport.config
+	logger := log.New(errreport.Stderr, "node: ", log.LstdFlags|log.Lmsgprefix)
+	logf := logger.Printf
+	sp := hooks.OpenSpool(filepath.Join(config.DataDir, hooks.SpoolFile))
+	sb := newStandby(sp, logf)
+	sb.reload = transport.reload
+	services, stopLocal := transport.sockets.startLocal(ctx, config, runtimes, sb, logf)
+	defer stopLocal()
+
 	relayed := make(chan net.Conn)
+	attachDone := make(chan struct{})
 	go func() {
+		defer close(attachDone)
 		defer close(relayed)
-		acceptloop.Run(ctx, ln, logf, func(c net.Conn) {
+		transport.sockets.serve(ctx, config.AttachPath, logf, nil, func(c net.Conn, _ *socketBinding) {
 			select {
 			case relayed <- c:
-			case <-ctx.Done(): // ctx closes ln too, which ends the loop
-				c.Close()
+			case <-ctx.Done():
+				_ = c.Close()
 			}
 		})
 	}()
+	defer func() {
+		cancel()
+		<-attachDone
+	}()
 
+	// Process-long Resident kernel (issue-33387 Wave6-1): the node-free L1 aggregate owns the execution
+	// directory and the injectable generic slots. It is shared by every Node generation.
+	kernel := resident.New(filepath.Join(config.DataDir, "run", "perm-occurrences.json"))
+	// Process-long singleton: publish the empty recovery table before any process handoff, shared by keeper and all Nodes (#33387).
+	recoveryReg := assistantrecovery.NewRegistry[*assistantTurnRecovery]()
 	keeper := newAssistantKeeper()
-	go recordRunners(ctx, keeper) // handover records of runner-hosted conversations (runner_handover.go)
-	scans := &bgCarry{}           // background-task scans go on from one connection's Node to the next (carry.go)
-	finished := &finishedCarry{}  // finished-terminal grace clocks survive hub reconnects (carry.go)
-	// Launcher switches too: one that outlives its connection is seen, waited for and written by the next Node
-	// (switch_share.go).
-	switches := &switchShare{}
-	// No manager connected yet (or between connections): standby answers node.sock (spool_standby.go).
-	sp := openSpool(SpoolPath())
-	sb := newStandby(sp, logf)
-	if transport != nil {
-		sb.reload = transport.reload
+	keeper.recovery = recoveryReg
+	// The directory and switch share are process-long singletons injected into every new Node.
+	directory := kernel.Directory()
+	switches := &switchShare{sessions: assistant.NewSessions(directory)}
+	carry := &connectionCarry{
+		bg:         &bgCarry{},
+		finished:   &finishedCarry{},
+		ownerLines: newOwnerLineReport(filepath.Join(config.DataDir, ownerLinesFile), logf),
 	}
-	sb.want()
-	defer sb.unwant()
-	var mu sync.Mutex        // served, cur, and standby's want / unwant with them
+	var filesOnce sync.Once  // generated local configuration belongs to the process
+	var mu sync.Mutex        // cur is published for resume and unread carry
 	var served chan struct{} // closed when the connection being served has ended
 	var cur *attached        // the connection being served (attach_resume.go)
 	var current context.CancelFunc
 	var wg sync.WaitGroup
+	// Finish the last periodic snapshot before the keeper transfers ownership.
+	wg.Go(func() { recordRunners(ctx, keeper) })
 	defer keeper.stopAll() // after the last connection handed them over: this resident node is ending
+	defer carry.ownerLines.stop()
 	defer wg.Wait()
+	defer cancel() // cancel a served connection before waiting for it
 	// A new transport is served once its first line says what it is (attach_resume.go): read beside the loop, so one
 	// that says nothing holds up no other. Connections still replace each other in the order they came: one that came
 	// before the connection served, and spoke after it, is let go (an attempt the manager gave up on).
@@ -233,6 +274,15 @@ func AttachWithTransport(ctx context.Context, newNode func() (*Node, error), ext
 		servedCame = at
 		a := &attached{conn: c}
 		reader := connReader{Reader: io.MultiReader(bytes.NewReader(first), rest), a: a}
+		// What the previous connection wrote that its manager may not have read, taken before it is let go: a next
+		// manager asks for it in node.info (unread_carry.go).
+		mu.Lock()
+		was := cur
+		mu.Unlock()
+		var unread *unreadCarry
+		if was != nil {
+			unread = was.unreadOf()
+		}
 		if current != nil {
 			current() // the previous connection's node shuts down; its hooks retry on the new one (hooks.go)
 		}
@@ -242,54 +292,54 @@ func AttachWithTransport(ctx context.Context, newNode func() (*Node, error), ext
 		mu.Lock()
 		prev, done := served, make(chan struct{})
 		served, cur = done, a
-		sb.unwant() // the new connection's Node takes node.sock; under mu, so an ending one cannot want it back
 		mu.Unlock()
 		began := time.Now()
 		go func() {
 			defer wg.Done()
-			defer func() { // the last connection ended and no other came: standby until the next
-				mu.Lock()
-				defer mu.Unlock()
-				if time.Since(began) >= time.Minute { // a connection that held (replaced or not): the hold counts from now
+			defer func() {
+				if time.Since(began) >= time.Minute {
 					sb.managerSeen(time.Now())
 				}
-				if served != done || ctx.Err() != nil {
-					return
-				}
-				sb.want()
 			}()
 			defer close(done)
 			defer a.end(errReplaced)
 			defer cancel()
-			if prev != nil { // the last connection's Node hands its conversations over as it ends (assistant_keep.go)
+			if prev != nil { // let the previous session finish its carry and spool writes
 				select {
 				case <-prev:
 				case <-time.After(10 * time.Second):
 				}
 			}
-			n, err := newNode()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "node: %v\n", err)
+			if cctx.Err() != nil {
 				return
 			}
-			if runtimes != nil {
-				n.runtimeHost = runtimes // Serve attaches it for this connection
-				n.runtimes = runtimes.reg
+			n, err := newNode()
+			if err != nil {
+				logf("%v", err)
+				return
 			}
-			n.adoptBgScans(scans)
-			n.adoptFinishedTerminals(finished)
+			filesOnce.Do(n.prepareAgentFiles)
+			cc := *carry // per-connection copy: unread is this replacement's one-shot DTO
+			cc.unread = unread
+			cc.adopt(n)
 			n.share.Store(switches)
-			n.keeper = keeper // conversations go on from one connection to the next (assistant_keep.go)
-			n.spool = sp      // what standby took goes to this connection first (spool.go)
+			n.resident = kernel // the shared process-long kernel (resident package)
+			// W6-3b: Claude plugin permission ledger and session-level active-ask
+			// book outlive this Connection generation. Every Node of the process
+			// binds the same tables before serving plugin/hook requests.
+			n.ccPlugins.bindPermLedger(kernel.Approvals())
+			n.activeAsksShared = kernel.ActiveAsks()
+			n.keeperState = keeper   // conversations go on from one connection to the next (assistant_keep.go)
+			n.recovery = recoveryReg // the same cross-generation table the keeper uses
+			n.spool = sp             // what standby took goes to this connection first (spool.go)
 			// The connection outlives a transport that ends, for the manager to resume (attach_resume.go). It writes on c
 			// until a resume gives its frame writer the new transport (rpc.Peer.AcceptResume).
 			n.resumeWindow, n.onPeer = resumeWindow, a.setPeer
 			go func() { <-cctx.Done(); a.end(errReplaced) }() // a replaced connection stops at once, a waiting one too
-			if err := n.Serve(cctx, reader, c); err != nil && !errors.Is(err, io.EOF) && cctx.Err() == nil {
+			if err := n.Serve(cctx, reader, c, services); err != nil && !errors.Is(err, io.EOF) && cctx.Err() == nil {
 				n.logger.Printf("connection ended: %v", err)
 			}
-			n.handOverBgScans(scans)
-			n.handOverFinishedTerminals(finished)
+			carry.handOver(n)
 		}()
 	}
 }

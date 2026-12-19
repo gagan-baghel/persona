@@ -2,6 +2,7 @@
 このタスクの明示されたプロジェクトと方向の記録です。要約、結果、決定と理由、失敗からの教訓の順に読んでください。agent_reported はスーパーバイザーがまだ承認していない報告であることを意味します。
 {{with .Summary}}
 プロジェクト要約：
+この記録は {{ctx $.Owner}} が保守しています。要約に残る「私」はすべて {{ctx $.Owner}} を指します。
 {{ctx .}}
 {{end}}{{if .Outcomes}}
 最近の結果（新しい順）：
@@ -19,6 +20,7 @@
 This is the record of the task's explicit project and direction. Read the summary, outcomes, decisions with reasons, and pitfalls in that order. agent_reported means the supervisor has not accepted the report.
 {{with .Summary}}
 Project summary:
+This record is maintained by {{ctx $.Owner}}; any “I” left in the summary refers to {{ctx $.Owner}}.
 {{ctx .}}
 {{end}}{{if .Outcomes}}
 Recent outcomes (newest first):
@@ -36,6 +38,7 @@ Project background from extension “{{ctx .Name}}”:
 这是这件事明确所属项目和方向的记录。按顺序先看摘要，再看结果、决定和原因，最后看踩过的坑。agent_reported 表示主管还没有验收。
 {{with .Summary}}
 项目摘要：
+该档案由 {{ctx $.Owner}} 维护；摘要中若残留「我」，均指 {{ctx $.Owner}}。
 {{ctx .}}
 {{end}}{{if .Outcomes}}
 最近的结果（新的在前）：

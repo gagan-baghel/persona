@@ -6,7 +6,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../../lib/use-fs-live", () => ({ useFsLive: () => {} }));
 import { setToken } from "../../lib/api";
-import { FILES_TREE_WIDTH_KEY, TREE_PANE_DEFAULT, TREE_PANE_MAX, TREE_PANE_MIN } from "../../lib/layout";
+import { FILE_VIEWER_MIN, FILES_TREE_WIDTH_KEY, TREE_PANE_DEFAULT, TREE_PANE_MAX, TREE_PANE_MIN } from "../../lib/layout";
+import { t } from "../../i18n";
 import { getState } from "../../lib/store";
 import { RESIZE_STEP } from "../../ui/ResizeHandle";
 import { FilesPanel } from "./FilesPanel";
@@ -111,5 +112,70 @@ describe("FilesPanel resizable directory-tree sidebar (#14926)", () => {
     await act(async () => root.render(<FilesPanel mid="m1" sid="s1" cwd="/home/me/app" onClose={() => {}} />));
     await flush();
     expect(splitter()).toBeNull();
+  });
+});
+
+// The owner's layout A (#25415): the viewer is never narrower than FILE_VIEWER_MIN beside the tree; without room for the
+// tree at its chosen width and that, the tree folds away while a file is open and lays over it when asked for.
+describe("the file viewer's least width beside the tree (#25415)", () => {
+  const panelWidth = (w: number) =>
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const width = this.hasAttribute("data-files-panel") ? w : 0;
+      return { width, height: 600, top: 0, left: 0, right: width, bottom: 600, x: 0, y: 0, toJSON() {} } as DOMRect;
+    });
+  const tree = () => host.querySelector<HTMLElement>('[data-testid="file-workbench-tree"]');
+  const open = async () => {
+    await act(async () => root.render(<FilesPanel mid="m1" sid="s1" cwd="/home/me/app" file="/home/me/app/notes.txt" onClose={() => {}} />));
+    await flush();
+  };
+  const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.getAttribute("aria-label") === label);
+
+  it("keeps the tree beside the file where both fit, and a drag leaves the viewer its least", async () => {
+    panelWidth(TREE_PANE_DEFAULT + FILE_VIEWER_MIN);
+    await open();
+    expect(tree()?.className).not.toContain("absolute");
+    expect(splitter()?.getAttribute("aria-valuemax")).toBe(String(TREE_PANE_DEFAULT));
+  });
+
+  it("folds the tree away when its chosen width and the viewer's least do not fit, and lays it over the file when asked", async () => {
+    localStorage.setItem(FILES_TREE_WIDTH_KEY, "330");
+    panelWidth(640);
+    await open();
+    expect(tree()).toBeNull();
+    expect(splitter()).toBeNull();
+    expect(host.textContent).toContain("hello world");
+
+    await act(async () => button(t("files-tree.showTree"))!.click());
+    await flush();
+    expect(tree()?.className).toContain("absolute");
+    expect(splitter()).toBeNull();
+  });
+
+  it("puts the tree beside the file when the panel expands and folds it away when the panel narrows again", async () => {
+    localStorage.setItem(FILES_TREE_WIDTH_KEY, "330");
+    const observers: (() => void)[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(cb: () => void) {
+        observers.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const spy = panelWidth(640);
+    await open();
+    expect(tree()).toBeNull();
+    spy.mockRestore();
+    panelWidth(330 + FILE_VIEWER_MIN);
+    await act(async () => observers.forEach((cb) => cb()));
+    await flush();
+    expect(tree()?.className).not.toContain("absolute");
+    expect(splitter()?.getAttribute("aria-valuenow")).toBe("330");
+
+    panelWidth(640);
+    await act(async () => observers.forEach((cb) => cb()));
+    await flush();
+    expect(tree()).toBeNull();
+    expect(host.textContent).toContain("hello world");
   });
 });

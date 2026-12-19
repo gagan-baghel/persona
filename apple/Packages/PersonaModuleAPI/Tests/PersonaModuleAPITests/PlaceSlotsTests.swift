@@ -39,6 +39,9 @@ private struct ScreenModule: PersonaModule {
         registrar.view(at: .toolCall) { _ in Text("VNC") }
         registrar.settingsEntry(id: "live-screen", info: .init(title: "Live Screen")) { Text("page") }
         registrar.provide(Screen.self, FakeScreen())
+        if descriptor.keepsHistory {
+            registrar.handleURLs { $0.path == "/archive" }
+        }
     }
 }
 
@@ -75,6 +78,22 @@ struct PlaceSlotsTests {
             #expect(r.settingsEntries.isEmpty)
             #expect(r.capability(Screen.self) == nil)
         }
+    }
+
+    @Test func anArchiveKeepsItsSettingsPageAndLinksWithLiveCapabilitiesOff() throws {
+        var module = ScreenModule(log: Log())
+        module.descriptor = ModuleDescriptor(id: "screen-share", hubGated: true,
+                                             slots: module.descriptor.slots.union([.deepLinks]), keepsHistory: true)
+        let off = ModuleRegistry<PlaceHost>(modules: [module], hub: HubModules(hello: ["modules"]))
+        #expect(off.problems.isEmpty)
+        #expect(!off.isActive("screen-share"))
+        #expect(off.settingsEntry(id: "live-screen") != nil)
+        #expect(off.handle(try #require(URL(string: "example://app/archive"))))
+        #expect(off.views(at: .chatMenu).isEmpty)
+        #expect(off.capability(Screen.self) == nil)
+        let on = off.rebuilt(hub: HubModules(hello: ["modules", "module.screen-share"]))
+        #expect(on.isActive("screen-share"))
+        #expect(on.capability(Screen.self) != nil)
     }
 
     @Test func undeclaredSlotsAndDuplicatesAreRefused() {

@@ -1,0 +1,8 @@
+[Persona system notice for resource_lane. No reply or A2A report is required.]
+A slot on lane "staging:example" is reserved until 2026-01-01T00:01:30Z. Call resource_lane with action "claim", lane "staging:example" and lease_id "lease-id" before starting. If your wait is bound to a process, include that pid again. Only a granted reply authorizes work. If the claim fails, do not use the slot.
+[Persona system notice for resource_lane. No reply or A2A report is required.]
+Lease "lease-id" on lane "staging:example" ended (timeout, reservation_timeout). Stop using that lease. This notice does not affect any later lease.
+[Persona system notice for resource_lane. No reply or A2A report is required.]
+Lease "lease-id" on lane "staging:example" ended (reclaim, process_exited). Stop using that lease. This notice does not affect any later lease.
+[Persona system notice for resource_lane. No reply or A2A report is required.]
+Lease "lease-id" on lane "staging:example" ended (preempt). Stop using that lease. This notice does not affect any later lease.

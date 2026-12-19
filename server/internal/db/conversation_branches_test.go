@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -201,7 +201,7 @@ func TestConversationBranchesItemBoundsAndLargePayloads(t *testing.T) {
 	for i := range items {
 		text := fmt.Sprintf("turn-%04d", i)
 		if i == 0 {
-			text = strings.Repeat("A", conversationlog.MaxItemBytes+4096)
+			text = strings.Repeat("A", logwire.MaxItemBytes+4096)
 		}
 		items[i] = proto.Item{
 			ID:   fmt.Sprintf("item-%04d#0", i),

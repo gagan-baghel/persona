@@ -203,13 +203,25 @@ func wakeHelloWriter(ch chan struct{}) {
 	}
 }
 
+func (h *Hub) drainingHelloForCutover() bool {
+	// Only the final shutdown drain may flush admitted reports while writes are paused. By then the
+	// listening sockets and app sessions have closed, so the buffer cannot take more reports.
+	if h.upd == nil || h.upd.cutoverShutdown.Load() == nil {
+		return false
+	}
+	h.helloWrites.mu.Lock()
+	defer h.helloWrites.mu.Unlock()
+	return h.helloWrites.stopped
+}
+
 func (h *Hub) flushClientApps() bool {
 	// A snapshot waits for writes to finish and refuses new ones; the reports
 	// stay pending and a wake after resume writes them (quiesce.go).
-	if !h.quiesce.begin() {
+	if h.quiesce.begin() {
+		defer h.quiesce.end()
+	} else if !h.drainingHelloForCutover() {
 		return false
 	}
-	defer h.quiesce.end()
 	a := &h.apps
 	a.pendingMu.Lock()
 	if len(a.pending) == 0 {
@@ -236,10 +248,11 @@ func (h *Hub) flushClientApps() bool {
 }
 
 func (h *Hub) flushUserLangs() bool {
-	if !h.quiesce.begin() {
+	if h.quiesce.begin() {
+		defer h.quiesce.end()
+	} else if !h.drainingHelloForCutover() {
 		return false
 	}
-	defer h.quiesce.end()
 	g := &h.langs
 	g.pendingMu.Lock()
 	if len(g.pending) == 0 {
@@ -267,10 +280,11 @@ func (h *Hub) flushUserLangs() bool {
 }
 
 func (h *Hub) flushPhoneTools() bool {
-	if !h.quiesce.begin() {
+	if h.quiesce.begin() {
+		defer h.quiesce.end()
+	} else if !h.drainingHelloForCutover() {
 		return false
 	}
-	defer h.quiesce.end()
 	q := &h.phoneToolUpdates
 	q.mu.Lock()
 	if len(q.order) == 0 {

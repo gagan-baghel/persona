@@ -24,9 +24,7 @@ final class ExtensionPackTests: XCTestCase {
     }
 
     @MainActor private func launch(_ args: [String], hub hubOverride: String? = nil) throws -> XCUIApplication {
-        guard let hub = hubOverride ?? env["PERSONA_EXTENSION_PACK_HUB"] else {
-            throw XCTSkip("needs mock_hub.py with MOCK_EXTENSIONS=1 MOCK_EXTENSION_PACK=1 (PERSONA_EXTENSION_PACK_HUB)")
-        }
+        let hub = try hubOverride ?? UITestHub.url("PERSONA_EXTENSION_PACK_HUB", flags: "MOCK_EXTENSIONS=1 MOCK_EXTENSION_PACK=1")
         addUIInterruptionMonitor(withDescription: "notifications, the icon's note") { alert in
             for label in ["允许", "Allow", "OK", "好"] where alert.buttons[label].exists { alert.buttons[label].tap(); return true } // i18n-ignore
             return false
@@ -175,9 +173,7 @@ final class ExtensionPackTests: XCTestCase {
 
     @MainActor func testPackSwitchConfirmationAndFootnotes() async throws {
         if before { throw XCTSkip("the before build has no pack-switch confirmation") }
-        guard let hub = env["PERSONA_EXTENSION_PACK_HUB"] else {
-            throw XCTSkip("needs the current pack mock")
-        }
+        let hub = try UITestHub.url("PERSONA_EXTENSION_PACK_HUB", flags: "MOCK_EXTENSIONS=1 MOCK_EXTENSION_PACK=1")
         let switchLooks = [looks[0], looks[1],
                            (name: "large-dark", args: ["-ui.scheme", "dark", "-UIPreferredContentSizeCategoryName",
                                                        "UICTContentSizeCategoryAccessibilityXXXL"]),
@@ -286,9 +282,7 @@ final class ExtensionPackTests: XCTestCase {
 
     @MainActor func testPackSwitchOnLegacyHub() async throws {
         if before { throw XCTSkip("the before build uses the old mock fields") }
-        guard let hub = env["PERSONA_EXTENSION_PACK_OLD_HUB"] else {
-            throw XCTSkip("needs MOCK_EXTENSION_PACK=legacy (PERSONA_EXTENSION_PACK_OLD_HUB)")
-        }
+        let hub = try UITestHub.url("PERSONA_EXTENSION_PACK_OLD_HUB", flags: "MOCK_EXTENSIONS=1 MOCK_EXTENSION_PACK=legacy")
         let languages = [
             ("en", "en_US", "Turning the pack off turns off only the pack itself"),
             ("zh-Hans", "zh_CN", "停用合集只会停用合集本身"),

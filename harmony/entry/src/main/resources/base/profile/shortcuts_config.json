@@ -36,7 +36,7 @@
       "shortcutId": "quick_search",
       "label": "$string:shortcut_quick_search",
       "icon": "$media:layered_image",
-      "visible": true,
+      "visible": false,
       "wants": [
         {
           "bundleName": "com.example.persona.harmony",
@@ -60,6 +60,72 @@
           "abilityName": "EntryAbility",
           "parameters": {
             "personaShortcut": "voice_recording"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "new_chat",
+      "label": "$string:shortcut_home_new_chat",
+      "icon": "$media:layered_image",
+      "visible": true,
+      "wants": [
+        {
+          "bundleName": "com.example.persona.harmony",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "personaShortcutAction": "persona.shortcut.NEW_CHAT"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "open_todos",
+      "label": "$string:shortcut_home_open_todos",
+      "icon": "$media:layered_image",
+      "visible": true,
+      "wants": [
+        {
+          "bundleName": "com.example.persona.harmony",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "personaShortcutAction": "persona.shortcut.OPEN_TODOS"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "recent_chat_1",
+      "label": "$string:shortcut_home_recent_1",
+      "icon": "$media:layered_image",
+      "visible": false,
+      "wants": [
+        {
+          "bundleName": "com.example.persona.harmony",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "personaShortcutAction": "persona.shortcut.OPEN_CHAT",
+            "personaRecentSlot": "0"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "recent_chat_2",
+      "label": "$string:shortcut_home_recent_2",
+      "icon": "$media:layered_image",
+      "visible": false,
+      "wants": [
+        {
+          "bundleName": "com.example.persona.harmony",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "personaShortcutAction": "persona.shortcut.OPEN_CHAT",
+            "personaRecentSlot": "1"
           }
         }
       ]

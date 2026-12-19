@@ -114,6 +114,16 @@ func TestExportStdoutAndPrivateFile(t *testing.T) {
 	if err := Run(t.Context(), toFile, &out); err == nil || !strings.Contains(err.Error(), "already exists") || out.Len() != 0 || calls.Load() != 2 {
 		t.Fatalf("collision: err=%v, calls=%d, stdout=%q", err, calls.Load(), out.String())
 	}
+	for _, f := range []string{"webvtt", "WebVTT", " VTT "} {
+		out.Reset()
+		if err := Run(t.Context(), append(args, "--format", f, cliID), &out); err != nil || !strings.HasPrefix(out.String(), "WEBVTT\n") {
+			t.Fatalf("format %q: err=%v, out=%q", f, err, out.String())
+		}
+	}
+	out.Reset()
+	if err := Run(t.Context(), append(args, "--format", " Markdown ", cliID), &out); err != nil || !strings.HasPrefix(out.String(), "# Review\n") {
+		t.Fatalf("format Markdown: err=%v, out=%q", err, out.String())
+	}
 }
 
 func TestInvalidRepliesAndFailedExportLeaveNoOutput(t *testing.T) {
@@ -165,7 +175,7 @@ func TestRecordingCommandHelpAndSourceValidation(t *testing.T) {
 	if err := Run(t.Context(), []string{"export", "--help"}, &out); err != nil || !strings.Contains(out.String(), "PERSONA_RECORDINGS_TOKEN") {
 		t.Fatalf("help: %v, %s", err, out.String())
 	}
-	for _, args := range [][]string{nil, {"unknown"}, {"list", "extra"}, {"export"}, {"export", "--format", "html", cliID}, {"export", "../escape"}, {"export", "--output=", cliID}, {"list", "--hub", "http://example.com"}} {
+	for _, args := range [][]string{nil, {"unknown"}, {"list", "extra"}, {"export"}, {"export", "--format", "html", cliID}, {"export", "../escape"}, {"export", "--output=", cliID}, {"export", "--hub", "https://example.com", "--output", "   ", cliID}, {"list", "--hub", "http://example.com"}} {
 		var usageErr clitext.UsageError
 		if err := Run(t.Context(), args, io.Discard); !errors.As(err, &usageErr) {
 			t.Fatalf("%v: expected usage error, got %v", args, err)

@@ -243,7 +243,8 @@ export function parseWeeklyReviewMeetingState(raw: string): WeeklyReviewMeetingS
  * read (RFC 3339 starts, soonest first), whatever the state, so a booked meeting can be moved and a declined one
  * booked after all: none overlaps a timed to-do (other than the meeting's own) or the owner's quiet hours. Once
  * booked, at is the time its to-do says now (moving the to-do on the calendar moves the meeting) and todo_id that
- * to-do; deleting the to-do offers times again. minutes is how long it lasts.
+ * to-do; deleting the to-do offers times again. minutes is how long it lasts. call is what came of the booked time's
+ * call once it has come (#19127): only for the time booked now, so moving the to-do starts afresh.
  */
 export interface WeeklyReviewMeeting {
   state: WeeklyReviewMeetingState;
@@ -251,14 +252,16 @@ export interface WeeklyReviewMeeting {
   at?: string;
   todo_id?: TodoID;
   minutes: number;
+  call?: WeeklyReviewMeetingCall;
 }
 
 /**
  * What the owner picked for a review's meeting: slot, one of the offered times (at); document, the document only;
- * skip, no meeting this week. Closed: a newer choice decodes as unknown.
+ * skip, no meeting this week; call, ring now for the booked meeting (Call me now, #19127). Closed: a newer choice
+ * decodes as unknown.
  */
-export type WeeklyReviewMeetingChoice = "slot" | "document" | "skip";
-export const WEEKLY_REVIEW_MEETING_CHOICES: readonly WeeklyReviewMeetingChoice[] = ["slot", "document", "skip"];
+export type WeeklyReviewMeetingChoice = "slot" | "document" | "skip" | "call";
+export const WEEKLY_REVIEW_MEETING_CHOICES: readonly WeeklyReviewMeetingChoice[] = ["slot", "document", "skip", "call"];
 
 /** A WeeklyReviewMeetingChoice this app does not know, kept as it came. */
 export interface UnknownWeeklyReviewMeetingChoice {
@@ -276,6 +279,35 @@ export function parseWeeklyReviewMeetingChoice(raw: string): WeeklyReviewMeeting
     hook("WeeklyReviewMeetingChoice", raw);
   }
   const unknown: UnknownWeeklyReviewMeetingChoice = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * What came of a booked meeting's call (#19127): ringing, Persona is calling the owner's iPhone; answered, the call
+ * is on; missed, nobody answered or the owner declined (no second ring: a notification offers Call me now); ended,
+ * the meeting was held and its to-do is done; notified, no ring, a notification said the time had come (the owner
+ * chose notifications only, the time fell in quiet hours, or no iPhone could ring). Closed: a newer state decodes as
+ * unknown.
+ */
+export type WeeklyReviewMeetingCall = "ringing" | "answered" | "missed" | "ended" | "notified";
+export const WEEKLY_REVIEW_MEETING_CALLS: readonly WeeklyReviewMeetingCall[] = ["ringing", "answered", "missed", "ended", "notified"];
+
+/** A WeeklyReviewMeetingCall this app does not know, kept as it came. */
+export interface UnknownWeeklyReviewMeetingCall {
+  unknown: string;
+}
+
+/** A raw WeeklyReviewMeetingCall: one this app knows, or UnknownWeeklyReviewMeetingCall with the raw value. */
+export function parseWeeklyReviewMeetingCall(raw: string): WeeklyReviewMeetingCall | UnknownWeeklyReviewMeetingCall {
+  const known = WEEKLY_REVIEW_MEETING_CALLS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const hook = WeeklyReviewWireDefects.unknownEnum;
+  if (hook !== null) {
+    hook("WeeklyReviewMeetingCall", raw);
+  }
+  const unknown: UnknownWeeklyReviewMeetingCall = { unknown: raw };
   return unknown;
 }
 
@@ -310,8 +342,9 @@ export interface WeeklyReviewList {
 
 /**
  * GET and PUT /api/v1/weekly-review/settings, and the persona_settings value assistant.weekly_review: whether the
- * review is prepared on its own each week, on which weekday (1 Monday … 7 Sunday) and at what local time (HH:MM), and
- * which sources it reads. A review asked for by hand is prepared whatever enabled says.
+ * review is prepared on its own each week, on which weekday (1 Monday … 7 Sunday) and at what local time (HH:MM),
+ * which sources it reads and, call, how the owner is told a booked meeting has come (absent from a module before
+ * #19127: ring). A review asked for by hand is prepared whatever enabled says.
  */
 export interface WeeklyReviewSettings {
   enabled: boolean;
@@ -322,6 +355,33 @@ export interface WeeklyReviewSettings {
    * send only those: the others keep their stored value.
    */
   sources: WeeklyReviewSettingsSources;
+  call?: WeeklyReviewCallMode;
+}
+
+/**
+ * How the owner is told a booked review meeting has come (#19127): ring, Persona calls their iPhone at that time;
+ * notify, a notification only. Closed: a newer mode decodes as unknown.
+ */
+export type WeeklyReviewCallMode = "ring" | "notify";
+export const WEEKLY_REVIEW_CALL_MODES: readonly WeeklyReviewCallMode[] = ["ring", "notify"];
+
+/** A WeeklyReviewCallMode this app does not know, kept as it came. */
+export interface UnknownWeeklyReviewCallMode {
+  unknown: string;
+}
+
+/** A raw WeeklyReviewCallMode: one this app knows, or UnknownWeeklyReviewCallMode with the raw value. */
+export function parseWeeklyReviewCallMode(raw: string): WeeklyReviewCallMode | UnknownWeeklyReviewCallMode {
+  const known = WEEKLY_REVIEW_CALL_MODES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const hook = WeeklyReviewWireDefects.unknownEnum;
+  if (hook !== null) {
+    hook("WeeklyReviewCallMode", raw);
+  }
+  const unknown: UnknownWeeklyReviewCallMode = { unknown: raw };
+  return unknown;
 }
 
 /**

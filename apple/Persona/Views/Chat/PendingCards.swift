@@ -6,6 +6,9 @@ import SwiftUI
     var height: CGFloat = 0
     /// The footer's own height (the cards, the composer and what is between them): the conversation has the rest.
     var footer: CGFloat = 0
+    /// The composer's own height at the footer's foot, 0 while it is not shown: over a floating composer the fog lies
+    /// only behind what the footer holds above it (`ChatView.footerFog`, #28095).
+    var composer: CGFloat = 0
     /// How short the conversation's list may get besides what the header covers (its margin and the hairline).
     var listFloor: CGFloat = 0
     /// The header over the list: its height now (the Agents header folds to a slim bar), read only while the keyboard is
@@ -314,7 +317,7 @@ struct CardBlockedLine: View {
     var body: some View {
         // The interface stops at xxxLarge (RootView): there the words wrap beside the button.
         HStack(spacing: Theme.Space.s) {
-            Text(text)
+            Text(block.message)
                 .font(Theme.Font.caption).foregroundStyle(Theme.cautionText)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -338,12 +341,5 @@ struct CardBlockedLine: View {
         .background { GeometryReader { Color.clear.preference(key: Height.self, value: $0.size.height) } }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.card.blocked")
-    }
-
-    private var text: String {
-        switch block {
-        case .attach: String(localized: "Attach live to answer it here, or answer it on the computer.")
-        case .computer: String(localized: "This session can't be answered from here. Answer it on the computer.")
-        }
     }
 }

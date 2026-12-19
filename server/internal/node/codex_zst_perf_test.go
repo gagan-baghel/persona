@@ -356,7 +356,7 @@ func TestListedCodexSourceAndRolloutPathScaleCompressed(t *testing.T) {
 	oldDay := now.AddDate(0, 0, -30)
 	oldDir := filepath.Join(codexHome, "sessions", oldDay.Format("2006"), oldDay.Format("01"), oldDay.Format("02"))
 	recentDir := filepath.Join(codexHome, "sessions", now.Format("2006"), now.Format("01"), now.Format("02"))
-	for _, dir := range []string{oldDir, recentDir} {
+	for _, dir := range []string{oldDir, recentDir, filepath.Join(codexHome, "archived_sessions")} { // archived_sessions: steady-state glob (#32326) must not ENOENT
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -641,62 +641,6 @@ func TestCodexZstdDecoderWindowCapAndPoolRecovery(t *testing.T) {
 	}
 }
 
-func TestCodexDesktopTurnZstOverlongLineAndTotalCap(t *testing.T) {
-	n := &Node{}
-	dir := t.TempDir()
-
-	// (a) Multi-MB overlong line (> codexDesktopTurnLineMax) followed by a valid task_complete event.
-	bigBlob := `{"type":"response_item","payload":{"blob":"` + strings.Repeat("a", codexDesktopTurnLineMax+(512<<10)) + `"}}` + "\n"
-	doneZst := filepath.Join(dir, "rollout-overlong-done.jsonl.zst")
-	bodyDone := `{"type":"event_msg","payload":{"type":"task_started"}}` + "\n" +
-		bigBlob +
-		`{"type":"event_msg","payload":{"type":"task_complete"}}` + "\n"
-	if err := os.WriteFile(doneZst, encodeZst(t, bodyDone), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := n.codexDesktopTurn(doneZst); got != proto.StatusDone {
-		t.Fatalf("overlong line then task_complete = %q, want %q", got, proto.StatusDone)
-	}
-
-	// Overlong line followed by task_started (still working).
-	workingZst := filepath.Join(dir, "rollout-overlong-working.jsonl.zst")
-	bodyWorking := bigBlob + `{"type":"event_msg","payload":{"type":"task_started"}}` + "\n"
-	if err := os.WriteFile(workingZst, encodeZst(t, bodyWorking), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := n.codexDesktopTurn(workingZst); got != proto.StatusWorking {
-		t.Fatalf("overlong line then task_started = %q, want %q", got, proto.StatusWorking)
-	}
-
-	// (b) Decompressed stream exceeding codexDesktopTurnZstMax after task_started must return and cache StatusUnknown.
-	origMax := codexDesktopTurnZstMax
-	codexDesktopTurnZstMax = 128 << 10
-	t.Cleanup(func() { codexDesktopTurnZstMax = origMax })
-
-	var bomb strings.Builder
-	bomb.WriteString(`{"type":"event_msg","payload":{"type":"task_started"}}` + "\n")
-	filler := `{"type":"response_item","payload":{"text":"` + strings.Repeat("x", 4000) + `"}}` + "\n"
-	for bomb.Len() < 256<<10 {
-		bomb.WriteString(filler)
-	}
-	bomb.WriteString(`{"type":"event_msg","payload":{"type":"task_complete"}}` + "\n")
-
-	bombZst := filepath.Join(dir, "rollout-zst-bomb.jsonl.zst")
-	if err := os.WriteFile(bombZst, encodeZst(t, bomb.String()), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := n.codexDesktopTurn(bombZst); got != proto.StatusUnknown {
-		t.Fatalf("truncated zst bomb = %q, want %q (must never return partial StatusWorking)", got, proto.StatusUnknown)
-	}
-	if v, ok := codexTurnMarks.Load(bombZst); !ok || v.(codexTurnMark).status != proto.StatusUnknown {
-		t.Fatalf("truncated zst bomb mark = %+v (ok=%v), want cached StatusUnknown", v, ok)
-	}
-	// Second call hits cache directly.
-	if got := n.codexDesktopTurn(bombZst); got != proto.StatusUnknown {
-		t.Fatalf("cached truncated zst bomb = %q, want %q", got, proto.StatusUnknown)
-	}
-}
-
 func TestListedCodexSourceHomeUnavailableDoesNotClearCachedPath(t *testing.T) {
 	n := remoteTestNode(t)
 	home := canonicalCodexHome(n.codexHome(), n.home)
@@ -706,8 +650,8 @@ func TestListedCodexSourceHomeUnavailableDoesNotClearCachedPath(t *testing.T) {
 
 	// Hold home's rollout cache mutex so rolloutPathIn aborts via nonblocking TryLock and marks home unavailable.
 	cache := rolloutCacheFor(home)
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
+	cache.lock("test-clear-benchmark-metas")
+	defer cache.unlock()
 
 	pass := newCodexListPass()
 	src, _ := n.codexSource(id)

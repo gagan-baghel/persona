@@ -18,12 +18,14 @@ WKWebView ─ http://localhost:5173 ─▶ local 127.0.0.1:5173 (App listens)
 
 ## Discovering ports (node, `server/internal/node/ports.go`)
 
-- **Who owns it**: for each live Agent's pane, take the process the host reports (herdr's foreground process; the first one is claude / codex itself),
-  walk all its descendants, and add the processes on the same terminal (tty) (including ones adopted by init after `npm run dev &` and the outer shell exiting).
-  Listeners belonging to claude / codex themselves (IDE bridge, MCP) do not count. herdr lists the foreground group's leader first, which is a wrapper
-  when the launcher runs claude under one (`<wrapper> run -- <claude arguments>`), so the herdr client puts Claude Code's own process first: the one named
-  after a version (Claude Code names its process so), else one whose name or program file says claude. herdr 0.9.5 reports a process's `argv`, not
-  `argv0`. Taking the wrapper for the agent listed Claude Code's own loopback listener as a server it runs, which kept an idle Agent from Close (#14681).
+- **Who owns it**: for each live Agent's pane, walk the processes the host reports, their descendants and other processes
+  on the same terminal (including servers adopted by init after the shell exits). Skip the Agent's own listeners, such as
+  IDE bridges and internal loopback HTTP endpoints. A dev server started by the Agent still counts.
+  Classic herdr can list a launcher wrapper first. The client prefers the Agent's process name or executable basename
+  (`argv0` or `argv[0]`), giving Claude Code's version name priority (#14681). When only the wrapper appears, the scan
+  looks for the nearest Agent below it in the current process table, even when the wrapper PID is cached. This uses the
+  same descendant search as herdr-core. Otherwise an idle wrapped Agent such as `agy` can appear to be running a
+  server and block automatic retirement and archive with close (#32001).
   The host is asked for a pane's foreground processes only when the pane is new or its first process has changed (#5515): while that process is still in the
   process table with the same parent, terminal and name, the last answer is used again, less any other process in it that exited or whose pid now names a different process (a reused pid could belong to another pane). A shell first (the Agent not started yet) is asked for on every scan,
   so claude starting under it is not taken for one of the pane's servers. Before this, every scan made one herdr call per pane (about 10 calls/s with 40 Agents at work).
@@ -47,6 +49,14 @@ WKWebView ─ http://localhost:5173 ─▶ local 127.0.0.1:5173 (App listens)
   Ones that don't answer with HTTP (ssh, databases) are not listed. Results are cached per `pid:port` and dropped when the process or port goes away.
 - **How often**: every 15 seconds while there is a live Agent. When an Agent's transcript changes (usually a tool ran; starting / stopping a server is one tool call)
   or a forward finds the port gone, an extra scan runs within 4 seconds. No Agents, no scanning.
+  On macOS a scan a transcript change asked for runs `lsof` only when a process the Agents own appeared in the last 30 seconds (#21939), or when the last
+  listing is 15 seconds old; otherwise it reuses the last listing, minus the processes that have exited. A dev server is a new process that starts listening
+  seconds later, so the scans in the 30 seconds after it appears still list. A reused listing is never 15 seconds old, so a port an older process opens later
+  (or closes without exiting) shows up within about 15 to 19 seconds, even while transcript changes keep the 15-second scan from running on time. The
+  15-second scan always runs `lsof`, and so does the next scan that gets as far as listing sockets after a forward finds its port gone. While no new process
+  appears this is about 6 listings a minute (the 15-second scan, plus one when the last listing is 15 seconds old), down from about 15. For 30 seconds after
+  each new process the Agents own, a command an Agent runs included, every scan lists as before, so Agents that keep starting builds, tests or other commands
+  save little.
 - **How it is pushed**: results go in `Session.ports` and travel with the session list. If the port set (port, pid, title) hasn't changed, nothing is pushed (`listKey` includes it),
   so scanning adds no extra pushes (the lesson of #178: don't push what hasn't changed, don't make the UI recompute).
 

@@ -15,11 +15,13 @@ vi.hoisted(() => {
 import { t } from "../i18n";
 import { setToken } from "../lib/api";
 import { resetDirectionNames } from "../lib/direction-names";
+import type { Direction } from "../lib/direction-tree";
 import { chooseManager, resetManagerChoice, setRosterDefault } from "../lib/manager-choice";
+import { writeSidebarConversationTreeEnabled } from "../lib/sidebar-conversation-tree";
 import { setRecentCount } from "../lib/sidebar-recent";
-import { connect, refresh, reset } from "../lib/store";
+import { connect, refresh, reset, upsertSession } from "../lib/store";
 import type { Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -49,8 +51,10 @@ type LeaderFixture = {
   tasks?: { id: string; title: string; state: string; agents?: [] }[];
 };
 let named: { leaders: LeaderFixture[] } | undefined;
+let conversationWork: Direction[];
 let treeMissing = false;
 let assistantReads = 0;
+let sidebar: { unarchived_chat_count: number } | null | undefined;
 let posts: string[] = [];
 
 let host: HTMLDivElement;
@@ -63,13 +67,18 @@ const headings = () => [...host.querySelectorAll('[role="heading"]')].map((h) =>
 const newChat = () => host.querySelector<HTMLAnchorElement>(`a[href="/persona/new"][aria-label="${t("sidebar.new_chat")}"]`);
 const row = (sid: string) => host.querySelector<HTMLAnchorElement>(`a[href="/persona/${sid}"]`)!;
 const directionRow = (id: string) => host.querySelector<HTMLElement>(`[data-direction="${id}"]`)!;
+const historyLink = () => host.querySelector<HTMLAnchorElement>('a[href="/history"]:not([inert] *)');
+const recentHeading = () => [...host.querySelectorAll<HTMLButtonElement>('[role="heading"] button')].find((b) => b.textContent === t("sidebar.recent_chats"))!;
+const recentHelp = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("ui-atoms.about", { name: t("sidebar.recent_chats") })}"]`);
 
 beforeEach(() => {
   localStorage.clear();
   conversations = base;
   leaders = ["lead-a", "lead-b"];
   treeMissing = false;
+  conversationWork = [];
   assistantReads = 0;
+  sidebar = undefined;
   assistantManager = undefined;
   posts = [];
   named = { leaders: [
@@ -90,9 +99,9 @@ beforeEach(() => {
     if (path === "/api/v1/assistant/directions/tree") {
       const list = (named?.leaders ?? []).filter((l) => !l.ended);
       // `running` only where a case gives it: without it the tree is an older hub's
-      return Promise.resolve(new Response(JSON.stringify({ directions: [...list.map((l) => ({ id: l.id, name: l.name, external: l.external, machine_id: l.machine_id, session_id: l.session_id, counts: { stuck: 0, review: 0, ...(l.counts ?? {}) }, ...(l.running === undefined ? {} : { running: l.running }), tasks: l.tasks ?? [] })), { id: "main", name: "", secretary: true, counts: { working: 9, needs_you: 9, stuck: 0, review: 0 }, tasks: [] }] }), { headers: { "Content-Type": "application/json" } }));
+      return Promise.resolve(new Response(JSON.stringify({ directions: [...list.map((l) => ({ id: l.id, name: l.name, external: l.external, machine_id: l.machine_id, session_id: l.session_id, counts: { stuck: 0, review: 0, ...(l.counts ?? {}) }, ...(l.running === undefined ? {} : { running: l.running }), tasks: l.tasks ?? [] })), { id: "main", name: "", secretary: true, counts: { working: 9, needs_you: 9, stuck: 0, review: 0 }, tasks: [] }], conversations: conversationWork }), { headers: { "Content-Type": "application/json" } }));
     }
-    const body = path === "/api/v1/assistant" ? { manager: assistantManager, machine_id: "hub", main: "main", leaders, conversations } : path === "/api/v1/assistant/leaders" ? named : path === "/api/v1/machines" ? { machines: [{ id: "hub", name: "Hub", online: true }] } : {};
+    const body = path === "/api/v1/assistant" ? { manager: assistantManager, machine_id: "hub", main: "main", leaders, conversations, sidebar } : path === "/api/v1/assistant/leaders" ? named : path === "/api/v1/machines" ? { machines: [{ id: "hub", name: "Hub", online: true }] } : {};
     return Promise.resolve(new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }));
   }));
   history.replaceState(null, "", "/overview");
@@ -110,9 +119,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function renderSidebar() {
+async function renderSidebar(route: Parameters<typeof Sidebar>[0]["route"] = { name: "home" }) {
   await act(() => refresh());
-  act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
+  act(() => root.render(<Sidebar route={route} onSearch={() => {}} onNewAgent={() => {}} />));
   await flush();
 }
 
@@ -128,18 +137,25 @@ class FakeSocket {
 const push = (msg: unknown) => act(() => FakeSocket.last!.onmessage?.({ data: JSON.stringify(msg) }));
 
 describe("the leader conversations in the sidebar", () => {
-  it("are 常驻, in the hub's order, under their names with what they have open; then 最近, then 全部对话", async () => {
+  it.each([undefined, null, { unarchived_chat_count: 42 }, { unarchived_chat_count: 0 }])("uses the hub total with older-hub fallback: %j", async (value) => {
+    sidebar = value;
+    await renderSidebar();
+    const count = value?.unarchived_chat_count ?? conversations.length;
+    expect(historyLink()?.querySelector(`[title="${t("sidebar.unarchived_chat_count", { count })}"]`)?.querySelector("[aria-hidden]")?.textContent).toBe(String(count));
+  });
+
+  it("shows pinned directions in hub order, followed by Recent and its history footer", async () => {
     await renderSidebar();
     expect(rowIds()).toEqual(["lead-a", "lead-b", "newest", "mine"]);
     expect(headings()).toEqual([t("sidebar.directions"), t("sidebar.recent_chats")]);
-    expect(t("sidebar.directions")).toBe("常驻");
+    expect(t("sidebar.directions")).toBe("方向");
     expect(t("sidebar.recent_chats")).toBe("最近");
     expect(row("lead-a").textContent).toContain("Product");
     // what it has waiting on you in words; what runs under it is the arc alone, never "在做 N" as well (#6626)
-    expect(row("lead-a").textContent).toContain("待处理 1");
-    expect(row("lead-a").textContent).not.toContain("在做");
+    expect(row("lead-a").textContent).toContain(t("sidebar.leader_needs_you", { count: 1 }));
+    expect(row("lead-a").textContent).not.toContain("进行中");
     expect(row("lead-b").textContent).toContain("Infrastructure");
-    expect(row("lead-b").textContent).not.toContain("在做");
+    expect(row("lead-b").textContent).not.toContain("进行中");
     // 常驻 is marked only by its heading and counts (#6214): a lead with nothing running starts with the same quiet mark
     // a 最近 row does (a Persona chat's row leads with its state, the grey dot when nothing happens) — no pin glyph that
     // could read as a tappable button, and no chat icon repeated on every row. (lead-a has Agents working, so it carries
@@ -151,9 +167,18 @@ describe("the leader conversations in the sidebar", () => {
     expect(row("lead-b").firstElementChild!.contains(leadMark)).toBe(true);
     for (const id of ["lead-b", "newest"]) expect(row(id).querySelector("svg"), id).toBeNull();
     // 常驻 is marked only by its heading and counts (#6214): no pin glyph on the row that could read as a button
-    const allChats = host.querySelector<HTMLAnchorElement>('a[href="/history"]')!;
-    expect(allChats.textContent).toContain(t("sidebar.all_chats"));
-    expect(headings().join()).not.toMatch(/置顶|其他对话|方向/);
+    const allChats = historyLink()!;
+    expect(allChats.textContent).toContain("查看全部对话");
+    expect(allChats.parentElement).toBe(row("mine").closest(".sidebar-indent"));
+    expect(allChats.parentElement!.lastElementChild).toBe(allChats);
+    expect(recentHeading().hasAttribute("title")).toBe(false);
+    const help = recentHelp()!;
+    await act(async () => {
+      help.click();
+      await vi.dynamicImportSettled();
+    });
+    expect(document.getElementById(help.getAttribute("aria-describedby")!)?.textContent).toContain("不含主对话、方向、置顶");
+    expect(recentHeading().getAttribute("aria-expanded")).toBe("true");
   });
 
   it("spin the one working mark while anything under them runs, even when their own conversation is idle (#6230, #6626)", async () => {
@@ -173,9 +198,10 @@ describe("the leader conversations in the sidebar", () => {
     ] };
     await renderSidebar();
     expect(row("lead-a").querySelector('[data-shape="arc"][data-state="working"]')).not.toBeNull();
-    expect(row("lead-a").textContent).toContain("待处理 1");
+    expect(row("lead-a").textContent).toContain(t("sidebar.leader_needs_you", { count: 1 }));
     expect(row("lead-b").querySelector('[data-shape="arc"]')).toBeNull();
-    expect(row("lead-b").textContent).not.toMatch(/在做|待处理/);
+    expect(row("lead-b").textContent).not.toContain(t("sidebar.leader_needs_you", { count: 0 }));
+    expect(row("lead-b").textContent).not.toContain("进行中");
   });
 
   it("spin on a working task from an older hub whose tree has no running", async () => {
@@ -185,7 +211,7 @@ describe("the leader conversations in the sidebar", () => {
     ] };
     await renderSidebar();
     expect(row("lead-a").querySelector('[data-shape="arc"][data-state="working"]')).not.toBeNull();
-    expect(row("lead-a").textContent).not.toContain("在做");
+    expect(row("lead-a").textContent).not.toContain("进行中");
     expect(row("lead-b").querySelector('[data-shape="arc"]')).toBeNull();
   });
 
@@ -194,7 +220,7 @@ describe("the leader conversations in the sidebar", () => {
     await renderSidebar();
     const tally = host.querySelector<HTMLElement>("[data-sidebar-rows] [data-direction-counts]");
     expect(tally).not.toBeNull();
-    expect(tally!.textContent).toBe("待处理 1");
+    expect(tally!.textContent).toBe(t("sidebar.leader_needs_you", { count: 1 }));
     expect(tally!.querySelector('[data-shape="arc"][data-state="working"]')).not.toBeNull();
   });
 
@@ -206,8 +232,28 @@ describe("the leader conversations in the sidebar", () => {
     ] };
     await renderSidebar();
     const tally = host.querySelector<HTMLElement>("[data-sidebar-rows] [data-direction-counts]");
-    expect(tally!.textContent).toBe("待处理 3");
+    expect(tally!.textContent).toBe(t("sidebar.leader_needs_you", { count: 3 }));
     expect(tally!.querySelector('[data-shape="arc"]')).toBeNull();
+  });
+
+  it("keeps non-pinned work under Recent and tallies it only while the group is open", async () => {
+    writeSidebarConversationTreeEnabled(true);
+    conversationWork = [{
+      id: "newest",
+      name: "Weekend plans",
+      running: true,
+      counts: { working: 1, needs_you: 2, stuck: 0, review: 0 },
+      sessions: [{ machine_id: "garden", session_id: "weather", title: "Weather scout", state: "working", source: "leader" }],
+    }];
+    await renderSidebar();
+    expect(rowIds()).toEqual(["lead-a", "lead-b", "newest", "mine"]);
+    expect(row("newest").textContent).toContain("Trip plan");
+    expect(row("newest").textContent).toContain(t("sidebar.leader_needs_you", { count: 2 }));
+    expect(row("newest").textContent).not.toContain("Weekend plans");
+    const tally = () => host.querySelector("[data-direction-counts]")?.textContent;
+    expect(tally()).toBe(t("sidebar.leader_needs_you", { count: 3 }));
+    act(() => recentHeading().click());
+    expect(tally()).toBe(t("sidebar.leader_needs_you", { count: 1 }));
   });
 
   it("keeps mixed conversation and external rows, opens only a complete outside pair, and folds by direction id", async () => {
@@ -227,7 +273,7 @@ describe("the leader conversations in the sidebar", () => {
     const outside = directionRow("direction-outside");
     const outsideLink = outside.querySelector<HTMLAnchorElement>('a[href="/s/mac/agent-7"]')!;
     expect(outsideLink.textContent).toContain("Outside release");
-    expect(outsideLink.textContent).toContain("待处理 2");
+    expect(outsideLink.textContent).toContain(t("sidebar.leader_needs_you", { count: 2 }));
     expect(outside.textContent).not.toContain("agent-7");
     expect(outside.querySelector('a[href^="/persona/"]')).toBeNull();
     expect(outside.querySelector('[aria-haspopup="menu"]')).toBeNull();
@@ -242,6 +288,7 @@ describe("the leader conversations in the sidebar", () => {
     await flush();
     expect(localStorage.getItem("fold:direction:direction-outside")).toBe("0");
     expect(localStorage.getItem("fold:direction:agent-7")).toBeNull();
+    await act(async () => { await vi.dynamicImportSettled(); });
     expect(outside.querySelector('a[href="/todos?id=todo-outside"]')).not.toBeNull();
     act(() => outsideLink.click());
     await flush();
@@ -258,7 +305,7 @@ describe("the leader conversations in the sidebar", () => {
     ] };
     await renderSidebar();
     const tally = host.querySelector<HTMLElement>("[data-sidebar-rows] [data-direction-counts]")!;
-    expect(tally.textContent).toBe("待处理 3");
+    expect(tally.textContent).toBe(t("sidebar.leader_needs_you", { count: 3 }));
     expect(tally.querySelector('[data-shape="arc"][data-state="working"]')).not.toBeNull();
   });
 
@@ -300,11 +347,42 @@ describe("the leader conversations in the sidebar", () => {
     expect(links).toEqual([...["newest", "lead-a", "lead-b", "mine"].map((id) => `/persona/${id}`), "/history"]);
   });
 
-  it("leave 最近 out when every other chat is 常驻", async () => {
+  it("keeps history accessible inside Recent when every other chat is pinned", async () => {
     conversations = base.filter((c) => c.session_id === "main" || c.session_id.startsWith("lead-"));
+    localStorage.setItem("fold:recent-chats", "1");
     await renderSidebar();
     expect(rowIds()).toEqual(["lead-a", "lead-b"]);
-    expect(headings()).toEqual([t("sidebar.directions")]);
+    expect(recentHeading().getAttribute("aria-expanded")).toBe("false");
+    expect(historyLink()).toBeNull();
+    act(() => recentHeading().click());
+    expect(historyLink()?.textContent).toContain(t("sidebar.view_all_chats"));
+    await act(async () => {
+      historyLink()!.click();
+      await vi.dynamicImportSettled();
+    });
+    const popover = document.querySelector('[data-all-chats][role="dialog"]');
+    expect(popover?.getAttribute("aria-label")).toBe(t("sidebar.all_chats"));
+    expect(popover?.querySelector('a[href="/history"]')).not.toBeNull();
+    expect(historyLink()?.getAttribute("aria-current")).toBe("page");
+    act(() => recentHeading().click());
+    expect(document.querySelector("[data-all-chats]")).toBeNull();
+  });
+
+  it("keeps the flat history footer available when only archived chats remain", async () => {
+    leaders = [];
+    conversations = [{ ...base[1]!, archived: true }];
+    await renderSidebar();
+    expect(rowIds()).toEqual([]);
+    expect(headings()).toEqual([]);
+    expect(historyLink()?.textContent).toBe(t("sidebar.view_all_chats"));
+  });
+
+  it("reveals and highlights the history footer on a direct visit without changing the saved fold", async () => {
+    localStorage.setItem("fold:recent-chats", "1");
+    await renderSidebar({ name: "history" });
+    expect(recentHeading().getAttribute("aria-expanded")).toBe("true");
+    expect(historyLink()?.getAttribute("aria-current")).toBe("page");
+    expect(localStorage.getItem("fold:recent-chats")).toBe("1");
   });
 
   describe("最近 (#5146, #6228)", () => {
@@ -315,7 +393,6 @@ describe("the leader conversations in the sidebar", () => {
     const own = ["twin", "newest", "wx", "mine", ...older.map((c) => c.session_id).reverse()];
     const button = (text: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === text);
     const showMore = () => button(t("sidebar.show_more", { count: 5 }));
-    const recentHeading = () => [...host.querySelectorAll<HTMLElement>('[role="heading"] button')].find((b) => b.textContent?.includes(t("sidebar.recent_chats")));
     beforeEach(() => {
       conversations = [
         ...base,
@@ -342,7 +419,7 @@ describe("the leader conversations in the sidebar", () => {
       expect(button(t("sidebar.show_less"))).toBeUndefined();
       expect(rowIds()).toEqual(["lead-a", "lead-b", ...own.slice(0, 5)]);
       const allChats = host.querySelector<HTMLAnchorElement>('a[href="/history"]')!;
-      expect(allChats.textContent).toContain(t("sidebar.all_chats"));
+      expect(allChats.textContent).toContain(t("sidebar.view_all_chats"));
       expect(allChats.textContent).toContain(String(conversations.length));
       // a reload lists the same newest few
       act(() => root.unmount());
@@ -358,6 +435,157 @@ describe("the leader conversations in the sidebar", () => {
       expect(button(t("sidebar.show_more", { count: 10 }))).toBeUndefined();
     });
 
+    // #28535: a chat at work or holding an unread reply is listed wherever it sits and takes none of the count's places
+    const unread = { state: "unread", status: "done" } as const;
+    const working = { state: "working", status: "working" } as const;
+    const withStates = (states: Record<string, Partial<Session>>) => {
+      conversations = conversations.map((c) => (states[c.session_id] ? { ...c, ...states[c.session_id] } : c));
+    };
+
+    it("also lists every working or unread chat past the count, in its place, and fills the count with the others (#28535)", async () => {
+      // "mine" is unread within the newest 5, c18 unread and c10 working past them
+      withStates({ mine: unread, c18: unread, c10: working });
+      await renderSidebar();
+      expect(rowIds()).toEqual(["lead-a", "lead-b", "twin", "newest", "wx", "mine", "c20", "c19", "c18", "c10"]);
+      expect(host.querySelector('a[href="/history"]')!.textContent).toContain(String(conversations.length));
+    });
+
+    it("lists them all when more chats work or are unread than the count says (#28535)", async () => {
+      withStates(Object.fromEntries(["c01", "c02", "c03", "c04", "c05", "c06", "c07", "c08"].map((id, i) => [id, i % 2 ? working : unread])));
+      await renderSidebar();
+      expect(rowIds()).toEqual(["lead-a", "lead-b", ...own.slice(0, 5), "c08", "c07", "c06", "c05", "c04", "c03", "c02", "c01"]);
+    });
+
+    it("lists a working or unread chat once, the open one too, and only the count with the setting's number (#28535)", async () => {
+      withStates({ c12: unread, c11: working });
+      setRecentCount(10);
+      await renderSidebar({ name: "persona", sid: "c12" });
+      expect(rowIds()).toEqual(["lead-a", "lead-b", ...own.slice(0, 10), "c12", "c11"]);
+      expect(rowIds().filter((id) => id === "c12")).toHaveLength(1);
+    });
+
+    it("drops a chat past the count once it is read or stops working, the others where they were (#28535)", async () => {
+      withStates({ c18: unread, c10: working });
+      await renderSidebar();
+      expect(rowIds()).toEqual(["lead-a", "lead-b", ...own.slice(0, 5), "c18", "c10"]);
+      const chat = (sid: string) => conversations.find((c) => c.session_id === sid)!;
+      act(() => upsertSession({ ...chat("c18"), state: "idle", status: "idle" }));
+      await flush();
+      expect(rowIds()).toEqual(["lead-a", "lead-b", ...own.slice(0, 5), "c10"]);
+      act(() => upsertSession({ ...chat("c10"), state: "idle", status: "idle" }));
+      await flush();
+      expect(rowIds()).toEqual(["lead-a", "lead-b", ...own.slice(0, 5)]);
+    });
+
+    // 等你回复 (#28535): a question or an approval waiting on you, or a reply that asked you something, in a subgroup above Recent
+    const needsYou = { state: "needs_you", status: "done", pending_interactions: 1 } as const;
+    const asksYou = { state: "idle", status: "idle", awaits_reply: true } as const;
+    const subheadings = () => [...host.querySelectorAll('[role="heading"][aria-level="3"]')].map((h) => h.textContent);
+    const waitingIds = () => [...host.querySelectorAll<HTMLAnchorElement>('[data-waiting-chats] a[href^="/persona/"]')].map((a) => a.getAttribute("href")!.slice("/persona/".length));
+
+    it("lists every chat waiting on you under 等你回复 above Recent, taking none of Recent's places (#28535)", async () => {
+      withStates({ mine: asksYou, c15: needsYou, c05: asksYou, c18: working });
+      await renderSidebar();
+      expect(waitingIds()).toEqual(["mine", "c15", "c05"]);
+      expect(rowIds()).toEqual(["lead-a", "lead-b", "mine", "c15", "c05", "twin", "newest", "wx", "c20", "c19", "c18"]);
+      // after the pinned directions (and any pinned tag groups), before Recent
+      expect(subheadings()).toEqual([t("sidebar.directions"), t("sidebar.waiting_chats"), t("sidebar.recent_chats")]);
+      // where a waiting row is drawn follows its state: a press and hold does not move it
+      expect(row("c15").hasAttribute("data-arrange-row")).toBe(false);
+      expect(row("c19").getAttribute("data-arrange-row")).toBe("c19");
+    });
+
+    it("moves no row in for 等你回复: without pinned directions its rows and Recent's start where a flat list's do (#28535)", async () => {
+      leaders = [];
+      withStates({ c15: needsYou });
+      await renderSidebar();
+      expect(subheadings()).toEqual([t("sidebar.waiting_chats"), t("sidebar.recent_chats")]);
+      expect(row("c15").closest(".sidebar-indent")).toBeNull();
+      expect(row("twin").closest(".sidebar-indent")).toBeNull();
+      // pinned directions still set the section a level in, as before
+      act(() => root.unmount());
+      root = createRoot(host);
+      leaders = ["lead-a", "lead-b"];
+      await renderSidebar();
+      expect(row("c15").closest(".sidebar-indent")).not.toBeNull();
+    });
+
+    it("draws no 等你回复 while nothing waits on you, and drops a chat from it once answered (#28535)", async () => {
+      await renderSidebar();
+      expect(waitingIds()).toEqual([]);
+      expect(subheadings()).not.toContain(t("sidebar.waiting_chats"));
+      withStates({ c12: needsYou });
+      act(() => upsertSession(conversations.find((c) => c.session_id === "c12")!));
+      await flush();
+      expect(waitingIds()).toEqual(["c12"]);
+      expect(rowIds()).toEqual(["lead-a", "lead-b", "c12", ...own.slice(0, 5)]);
+      act(() => upsertSession({ ...conversations.find((c) => c.session_id === "c12")!, state: "idle", status: "idle", pending_interactions: 0 }));
+      await flush();
+      expect(waitingIds()).toEqual([]);
+      expect(subheadings()).not.toContain(t("sidebar.waiting_chats"));
+      expect(rowIds()).toEqual(["lead-a", "lead-b", ...own.slice(0, 5)]);
+    });
+
+    it("lists the open chat that waits on you once, under 等你回复 (#28535)", async () => {
+      withStates({ c09: needsYou });
+      await renderSidebar({ name: "persona", sid: "c09" });
+      expect(waitingIds()).toEqual(["c09"]);
+      expect(rowIds().filter((id) => id === "c09")).toHaveLength(1);
+      expect(rowIds()).toEqual(["lead-a", "lead-b", "c09", ...own.slice(0, 5)]);
+    });
+
+    // the cap (#28535): 等你回复, running and unread chats show at most 12 together; a row folds the rest, by kind
+    const foldRow = () => host.querySelector<HTMLButtonElement>("button[data-always-fold]");
+    const nums = (from: number, to: number) => Array.from({ length: from - to + 1 }, (_, i) => `c${String(from - i).padStart(2, "0")}`);
+
+    it("folds what is past 12 into a row that says what it holds, shown in place by a click and folded again (#28535)", async () => {
+      // 2 waiting, 8 running, 4 unread: the last two unread ones the list reaches (c08, c07) fold
+      withStates({ ...Object.fromEntries(nums(20, 19).map((id) => [id, needsYou])), ...Object.fromEntries(nums(18, 11).map((id) => [id, working])), ...Object.fromEntries(nums(10, 7).map((id) => [id, unread])) });
+      await renderSidebar();
+      expect(waitingIds()).toEqual(["c20", "c19"]);
+      expect(rowIds()).toEqual(["lead-a", "lead-b", "c20", "c19", "twin", "newest", "wx", "mine", ...nums(18, 9), "c06"]);
+      expect(foldRow()!.textContent).toBe(t("sidebar.more_always_unread", { count: 2 }));
+      expect(foldRow()!.getAttribute("aria-expanded")).toBe("false");
+      // it looks like View all chats: a chevron after the words, turned around while the rest shows
+      const chevron = () => foldRow()!.querySelector("svg")!;
+      expect(chevron().getAttribute("class")).not.toContain("rotate-180");
+      // at the end of Recent, before View all chats
+      expect(foldRow()!.nextElementSibling?.getAttribute("href")).toBe("/history");
+      act(() => foldRow()!.click());
+      expect(rowIds()).toEqual(["lead-a", "lead-b", "c20", "c19", "twin", "newest", "wx", "mine", ...nums(18, 6)]);
+      expect(foldRow()!.textContent).toBe(t("sidebar.show_less"));
+      expect(foldRow()!.getAttribute("aria-expanded")).toBe("true");
+      expect(chevron().getAttribute("class")).toContain("rotate-180");
+      act(() => foldRow()!.click());
+      expect(rowIds()).not.toContain("c08");
+      expect(foldRow()!.textContent).toBe(t("sidebar.more_always_unread", { count: 2 }));
+    });
+
+    it("names each kind the row folds when they are mixed (#28535)", async () => {
+      // 13 running and 2 unread after them: one running and both unread fold
+      withStates({ ...Object.fromEntries(nums(20, 8).map((id) => [id, working])), ...Object.fromEntries(nums(7, 6).map((id) => [id, unread])) });
+      await renderSidebar();
+      const parts = [t("sidebar.always_part_running", { count: 1 }), t("sidebar.always_part_unread", { count: 2 })].join(t("sidebar.always_part_separator"));
+      expect(foldRow()!.textContent).toBe(t("sidebar.more_always_mixed", { count: 3, parts }));
+      expect(rowIds()).not.toContain("c08");
+    });
+
+    it("folds under 等你回复 when more than 12 chats wait on you (#28535)", async () => {
+      withStates({ ...Object.fromEntries(nums(20, 7).map((id) => [id, needsYou])), c05: working });
+      await renderSidebar();
+      expect(waitingIds()).toEqual(nums(20, 9));
+      expect(host.querySelector("[data-waiting-chats] button[data-always-fold]")!.textContent)
+        .toBe(t("sidebar.more_always_mixed", { count: 3, parts: [t("sidebar.always_part_waiting", { count: 2 }), t("sidebar.always_part_running", { count: 1 })].join(t("sidebar.always_part_separator")) }));
+      expect(rowIds()).not.toContain("c05");
+    });
+
+    it("draws no fold row while 12 or fewer wait on you, work or are unread (#28535)", async () => {
+      withStates(Object.fromEntries(nums(20, 9).map((id) => [id, working])));
+      await renderSidebar();
+      expect(foldRow()).toBeNull();
+      expect(rowIds()).toEqual(["lead-a", "lead-b", "twin", "newest", "wx", "mine", ...nums(20, 9), "c08"]);
+    });
+
     it("has no Show more when the count covers every Recent chat", async () => {
       conversations = [...base, ...older.slice(0, 13)];
       setRecentCount(25);
@@ -369,7 +597,7 @@ describe("the leader conversations in the sidebar", () => {
 
     it("folds 最近 and keeps it folded after a reload; the open chat's row opens it by itself", async () => {
       await renderSidebar();
-      const heading = recentHeading()!;
+      const heading = recentHeading();
       // the box that clips the recent rows: its grid row goes to 0fr at once when folded (the Collapse's inert follows the animation)
       const recentBox = () => row("twin").closest(".grid") as HTMLElement;
       expect(heading.getAttribute("aria-expanded")).toBe("true");
@@ -378,15 +606,22 @@ describe("the leader conversations in the sidebar", () => {
       expect(heading.getAttribute("aria-expanded")).toBe("false");
       expect(localStorage.getItem("fold:recent-chats")).toBe("1");
       expect(recentBox().style.gridTemplateRows).toBe("0fr");
+      expect(historyLink()).toBeNull();
+      expect(recentHelp()).toBeNull();
+      const countLabel = t("sidebar.unarchived_chat_count", { count: conversations.length });
+      expect(heading.parentElement!.parentElement!.querySelector(`[title="${countLabel}"]`)).toBeNull();
       act(() => root.unmount());
       root = createRoot(host);
       await renderSidebar();
-      expect(recentHeading()!.getAttribute("aria-expanded")).toBe("false");
+      expect(recentHeading().getAttribute("aria-expanded")).toBe("false");
+      expect(recentHelp()).toBeNull();
       // folded from the start, its rows are not drawn at all (a folded group mounts no rows)
       expect(rowIds()).toEqual(["lead-a", "lead-b"]);
       // unfold again
-      act(() => recentHeading()!.click());
+      act(() => recentHeading().click());
       expect(rowIds()).toEqual(["lead-a", "lead-b", ...own.slice(0, 5)]);
+      expect(historyLink()).not.toBeNull();
+      expect(recentHelp()).not.toBeNull();
       expect(localStorage.getItem("fold:recent-chats")).toBe("0");
     });
   });
@@ -400,23 +635,24 @@ describe("the leader conversations in the sidebar", () => {
     expect(link!.parentElement!.textContent).toContain(t("sidebar.persona_chats"));
   });
 
-  it("are made and ended from the menu through the hub: 取消常驻 asks again, never 置顶 (#6214)", async () => {
+  it("are made and ended from the menu through the hub: 结束方向… asks again, and legacy hubs hide 置顶 (#6214, #31269)", async () => {
     await renderSidebar();
     act(() => row("lead-a").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 })));
     await flush();
-    const unpin = () => [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')]
-      .find((el) => el.textContent?.includes("取消常驻"));
+    const endDir = () => [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')]
+      .find((el) => el.textContent?.includes("结束方向…"));
     // The row menu is lazy; wait for its module before exercising the same two-step action.
-    await vi.waitFor(() => expect(unpin()).toBeDefined());
+    await vi.waitFor(() => expect(endDir()).toBeDefined());
+    // Legacy hub (conversation_pins_supported omitted) hides Convert to pin…
     expect([...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')]
       .some((el) => el.textContent?.includes("置顶"))).toBe(false);
-    // the first tap only arms the row and says what moves; nothing has reached the hub
-    act(() => unpin()!.click());
+    // the first tap only arms the row and says what happens; nothing has reached the hub
+    act(() => endDir()!.click());
     await flush();
     const asking = [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')]
-      .find((el) => el.textContent?.includes("确认取消常驻"));
+      .find((el) => el.textContent?.includes("确认结束方向"));
     expect(asking).toBeTruthy();
-    expect(asking!.textContent).toContain("最近");
+    expect(asking!.textContent).toContain("尝试交回主对话");
     expect(posts).toEqual([]);
     // the second tap runs the end call
     act(() => asking!.click());
@@ -467,9 +703,10 @@ describe("the leader conversations in the sidebar", () => {
     expect(rowIds()).toEqual(["lead-a", "lead-b", "mine", "newest"]);
     expect(row("mine").textContent).toContain("Docs sync");
     expect(row("mine").querySelector('[data-shape="arc"][data-state="working"]')).not.toBeNull();
-    expect(row("lead-a").textContent).toContain("待处理 3");
+    expect(row("lead-a").textContent).toContain(t("sidebar.leader_needs_you", { count: 3 }));
     // the secretary group's counts are never a lead's
-    expect(host.querySelector("[data-sidebar-rows]")!.textContent).not.toContain("待处理 9");
+    expect(host.querySelector("[data-direction-counts]")?.textContent).toBe(t("sidebar.leader_needs_you", { count: 3 }));
+    expect(host.querySelector("[data-main-chat-row]")?.hasAttribute("data-main-waiting")).toBe(false);
     named = { leaders: [{ id: "mine", name: "Docs sync", counts: { working: 1, needs_you: 0 }, running: true }] };
     push({ type: "directions" });
     await flush();

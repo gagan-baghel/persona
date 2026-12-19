@@ -5,6 +5,133 @@ import UIKit
 import PersonaWire
 
 struct AssistantTopBarTests {
+    @Test func conversationWorkRemainsInRecentBeyondBothLimits() throws {
+        func chat(_ id: String, order: Int, state: String = "idle") throws -> Session {
+            var row = try JSON.decoder.decode(Session.self, from: JSONSerialization.data(withJSONObject: [
+                "session_id": id, "machine_id": "hub", "status": state == "working" ? "working" : "idle", "state": state,
+                "title": id, "assistant": true, "origin": "user"
+            ]))
+            row.updatedAt = Date(timeIntervalSince1970: 1_800_000_000 - Double(order))
+            return row
+        }
+        let main = try chat("main", order: 0)
+        let active = try chat("old-chat", order: 20)
+        let pinned = try chat("pinned", order: 21)
+        let waiting = try chat("waiting", order: 2, state: "needs_you")
+        let rows = try (3...12).map { try chat("ordinary-\($0)", order: $0) } + [main, active, pinned, waiting]
+        let classic = AssistantSidebarGroups.sections(rows, leaders: [pinned.sessionID], main: main.key, background: nil, limit: 1)
+        let expanded = AssistantSidebarGroups.sections(rows, leaders: [pinned.sessionID], main: main.key, background: nil,
+                                                       limit: 1, runningConversationHomes: [active.sessionID, pinned.sessionID, waiting.sessionID])
+        #expect(expanded.recent.map(\.key) == classic.recent.map(\.key) + [active.key])
+        #expect(expanded.waiting.map(\.key) == [waiting.key])
+        #expect(classic.recent.count == AssistantSidebarGroups.recentLimit)
+    }
+
+    @Test func conversationHomeKeepsOneShortcutAndOmitsRepeatedAgents() {
+        let agent = DirectionTree.AgentNode(machineID: "machine", sessionID: "agent")
+        let child = DirectionTree.AgentNode(machineID: "machine", sessionID: "child")
+        let parent = DirectionTree.AgentNode(machineID: "machine", sessionID: "parent", children: [child])
+        let lone = DirectionTree.TaskNode(id: "a", agents: [agent])
+        let nested = DirectionTree.TaskNode(id: "b", agents: [parent])
+        #expect(SidebarConversationTaskPresentation.singleAgent(lone) == agent)
+        #expect(SidebarConversationTaskPresentation.singleAgent(nested) == nil)
+        #expect(SidebarConversationTaskPresentation.singleAgent(.init(id: "c", agents: [agent, child])) == nil)
+        #expect(SidebarConversationTaskPresentation.singleAgent(.init(id: "d", agents: [.init(machineID: "", sessionID: "agent")])) == nil)
+        let loose = DirectionTree.FiledSession(machineID: "machine", sessionID: "loose", state: "needs_you")
+        let home = DirectionTree.Direction(id: "chat", tasks: [lone, nested], sessions: [
+            .init(machineID: "machine", sessionID: "agent", state: "needs_you"),
+            .init(machineID: "machine", sessionID: "child"), loose, loose
+        ])
+        #expect(SidebarConversationTaskPresentation.looseAgents(home).map(\.sessionID) == ["loose"])
+        #expect(SidebarConversationTaskPresentation.countsWithLooseRequests(home).needsYou == 1)
+        #expect(SidebarConversationTaskPresentation.hasChildren(home))
+        #expect(!SidebarConversationTaskPresentation.hasChildren(.init(id: "empty")))
+    }
+
+    @Test func mainAttentionUnionsRequestsWithTaskHomesAndSeparatesReviewSubset() {
+        let mainAgent = DirectionTree.AgentNode(machineID: "machine", sessionID: "main-agent")
+        let otherAgent = DirectionTree.AgentNode(machineID: "machine", sessionID: "other-agent")
+        let main = DirectionTree.Direction(id: "main", secretary: true,
+            counts: .init(needsYou: 1, stuck: 2, review: 3, userCheck: 2),
+            tasks: [.init(id: "1", state: .needsYou, agents: [mainAgent])])
+        let other = DirectionTree.Direction(id: "other", tasks: [.init(id: "2", state: .needsYou, agents: [otherAgent])])
+        func ask(_ id: String, session: String, manager: String = "one", mirror: String? = nil) -> Interaction {
+            var request = Interaction(id: id, machineID: "machine", sessionID: session, kind: .question)
+            request.manager = manager
+            request.mirrorOf = mirror
+            return request
+        }
+        let counts = SidebarConversationTaskPresentation.mainCounts(main, conversations: [other], requests: [
+            ask("main-request", session: mainAgent.sessionID), ask("copy-covered", session: "main", mirror: "main-request"),
+            ask("other-request", session: otherAgent.sessionID), ask("main-own", session: "main"),
+            ask("copy-own", session: "main", mirror: "main-own"), ask("main-own", session: "main", manager: "two")
+        ], pending: 99)
+        #expect(counts.needsYou == 3)
+        #expect(counts.stuck == 2)
+        #expect(counts.userCheck == 2)
+        #expect(SidebarConversationTaskPresentation.reviewing(counts) == 1)
+        #expect(SidebarConversationTaskPresentation.attentionTotal(counts) == 8)
+        #expect(SidebarConversationTaskPresentation.mainCounts(main, conversations: [other], requests: [], pending: 1).needsYou == 1)
+        #expect(SidebarConversationTaskPresentation.mainCounts(main, conversations: [other], requests: [], pending: 4).needsYou == 4)
+    }
+
+    @MainActor @Test func workingSubtitleRequiresAnOnlineWorkingConversation() {
+        #expect(AssistantTopBar.showsWorkingSubtitle(state: .working, connection: .online))
+        #expect(!AssistantTopBar.showsWorkingSubtitle(state: nil, connection: .online))
+        for state in AgentState.allCases where state != .working {
+            #expect(!AssistantTopBar.showsWorkingSubtitle(state: state, connection: .online))
+        }
+        for phase in [ConnectionStatus.Phase.waitingForNetwork, .connecting, .updating, .rejected, .appTooOld, .hubTooOld] {
+            #expect(!AssistantTopBar.showsWorkingSubtitle(state: .working, connection: phase))
+        }
+    }
+
+    @MainActor @Test func personaStateIsOfflineWhenConnectionIsIncompatible() throws {
+        let working = try JSON.decoder.decode(Session.self, from: Data(
+            #"{"machine_id":"box","session_id":"s-work","status":"working","state":"working","assistant":true,"background_working":true}"#.utf8))
+        let model = AppModel(readHubRegistry: { .registry(HubRegistry()) })
+        let live = LiveConnection()
+        model.connection.lives = { [live] }
+        model.applySessions([MachineRef(group: "", id: "box"): [working]])
+
+        #expect(model.connection.shown == .online)
+        #expect(model.personaState(nil, machineID: "box") == .idle)
+        #expect(model.personaState(working.key, machineID: "box") == .working)
+
+        live.reportHTTPIncompatibility(.appTooOld, message: "Update app")
+        model.connection.update()
+        #expect(model.connection.shown == .appTooOld)
+        #expect(model.personaState(nil, machineID: "box") == .offline)
+        #expect(model.personaState(working.key, machineID: "box") == .offline)
+
+        live.reportHTTPIncompatibility(.hubTooOld, message: "Update hub")
+        model.connection.update()
+        #expect(model.connection.shown == .hubTooOld)
+        #expect(model.personaState(nil, machineID: "box") == .offline)
+        #expect(model.personaState(working.key, machineID: "box") == .offline)
+
+        live.disconnect()
+        model.connection.update()
+        #expect(model.connection.shown == .online)
+        #expect(model.personaState(nil, machineID: "box") == .idle)
+        #expect(model.personaState(working.key, machineID: "box") == .working)
+    }
+
+    @Test func sessionActionsKeepStableIdentifiersAndFollowAvailability() {
+        let full = AssistantSessionAction.available(hasCompactionEndpoint: true, takesContextCommands: true, canInterrupt: true)
+        #expect(full == [.switchModel, .compact, .viewContext, .interrupt, .info, .copyID])
+        #expect(full.map(\.accessibilityID) == [
+            "assistant-session-switch-model", "assistant-session-compact", "assistant-session-view-context",
+            "assistant-session-interrupt", "assistant-session-info", "assistant-session-copy-id",
+        ])
+        let legacy = AssistantSessionAction.available(hasCompactionEndpoint: false, takesContextCommands: true, canInterrupt: false)
+        #expect(legacy == [.switchModel, .compact, .viewContext, .info, .copyID])
+        let compactOnly = AssistantSessionAction.available(hasCompactionEndpoint: true, takesContextCommands: false, canInterrupt: false)
+        #expect(compactOnly == [.switchModel, .compact, .info, .copyID])
+        let unsupported = AssistantSessionAction.available(hasCompactionEndpoint: false, takesContextCommands: false, canInterrupt: false)
+        #expect(unsupported == [.switchModel, .info, .copyID])
+    }
+
     /// The chat chip's launcher submenus (#1644): the IDs typed before come marked, and "Other Model…" is offered for
     /// Claude Code and Codex launchers only.
     @MainActor @Test func theChipKnowsTypedModels() throws {
@@ -31,6 +158,27 @@ struct AssistantTopBarTests {
         #expect(!AssistantTopBar.offersTypedModel(claude, features: []))
         #expect(!AssistantTopBar.offersTypedModel(Launcher(name: "rt", agent: "dsh"), features: [ModelID.feature]))
         #expect(ModelID.feature == "typed_models")
+    }
+
+    @Test func directLauncherMenuBlocksCrossEngineAndRuntimeSwitchTargets() throws {
+        let agy = try JSON.decoder.decode(Session.self, from: Data(
+            #"{"machine_id":"box","session_id":"s1","launcher":"agy","agent":"agy","source_kind":"runtime","source_instance_id":"agy"}"#.utf8))
+        let claude = try JSON.decoder.decode(Session.self, from: Data(
+            #"{"machine_id":"box","session_id":"s2","launcher":"claude","agent":"claude"}"#.utf8))
+        let claudeLauncher = Launcher(name: "claude", agent: "claude", source: "builtin")
+        let claudeAlias = Launcher(name: "claude-alt", agent: "claude", source: "zshrc")
+        let codexLauncher = Launcher(name: "codex", agent: "codex", source: "path")
+        let agyLauncher = Launcher(name: "agy", agent: "antigravity", assistant: true, source: "agy")
+        let hostedClaude = Launcher(name: "hosted-claude", agent: "claude", assistant: true, source: "runtime-one")
+
+        #expect(!AssistantTopBar.canPickDirectly(claudeLauncher, for: agy))
+        #expect(!AssistantTopBar.canPickDirectly(codexLauncher, for: agy))
+        #expect(AssistantTopBar.canPickDirectly(agyLauncher, for: agy))
+        #expect(AssistantTopBar.canPickDirectly(claudeAlias, for: claude))
+        #expect(!AssistantTopBar.canPickDirectly(codexLauncher, for: claude))
+        #expect(!AssistantTopBar.canPickDirectly(agyLauncher, for: claude))
+        #expect(!AssistantTopBar.canPickDirectly(hostedClaude, for: claude))
+        #expect(AssistantTopBar.canPickDirectly(codexLauncher, for: nil))
     }
 
     @Test func foldedAliasesSelectTheCanonicalRowInsteadOfOtherModel() throws {
@@ -66,7 +214,7 @@ struct AssistantTopBarTests {
         // The new-conversation page: no session lines.
         let home = AssistantCopyText.info(title: nil, isMain: false, sessionID: nil, machine: nil, machineID: "server",
                                           cwd: "~/.persona/assistant", launcher: "claude", model: nil)
-        #expect(home == "Persona 助手（hub 上的 Claude）\n所在机器：server\n工作目录：~/.persona/assistant\n启动器：claude")
+        #expect(home == "Persona 助手（Persona 服务器上的 Claude）\n所在机器：server\n工作目录：~/.persona/assistant\n启动器：claude")
     }
 
     @Test func dragSettles() {
@@ -230,6 +378,112 @@ struct AssistantTopBarTests {
         // and the main chat and the direction still stay out.
         #expect(AssistantSidebarGroups.recent(all, leaders: ["lead"], main: main, background: "bg", withTasks: true).map(\.sessionID)
                 == ["bg", "inbox", "task", "a", "lark"])
+    }
+
+    /// Recent is the first five of one list (#28723): the rest of it, in its order, is what Forward To lists past Recent
+    /// (Other Persona Chats), so the two never disagree on an order.
+    @Test func recentIsTheFirstOfTheListForwardToContinues() throws {
+        func s(_ id: String, hoursAgo: Double) throws -> Session {
+            var x = try JSON.decoder.decode(Session.self, from: JSONSerialization.data(withJSONObject:
+                ["session_id": id, "machine_id": "hub", "status": "idle", "title": id, "assistant": true]))
+            x.updatedAt = Date(timeIntervalSince1970: 1_800_000_000 - hoursAgo * 3600)
+            return x
+        }
+        let all = try (0..<8).map { try s("c\($0)", hoursAgo: Double($0)) } + [try s("main", hoursAgo: 0)]
+        let main = all.last?.key
+        let list = AssistantSidebarGroups.ordered(all, leaders: ["c1"], main: main, background: nil, order: ["c6"])
+        #expect(list.map(\.sessionID) == ["c6", "c0", "c2", "c3", "c4", "c5", "c7"], "the user's order first, then the newest; no main, no direction")
+        #expect(AssistantSidebarGroups.recent(all, leaders: ["c1"], main: main, background: nil, order: ["c6"]).map(\.key)
+                == list.prefix(AssistantSidebarGroups.recentLimit).map(\.key))
+    }
+
+    /// Waiting for You and Recent (#28606, as on the web): the waiting chats above Recent; the running and unread ones
+    /// in Recent, in its order; none of them takes one of Recent's five places. Together they show at most the limit,
+    /// the waiting ones first, then in Recent's order; the rest fold into one row, under Waiting for You when the limit
+    /// reaches into it, else at the end of Recent; a tap shows them where they belong.
+    @Test func waitingRunningAndUnreadTakeNoneOfRecentsPlacesUpToTheLimit() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func s(_ id: String, _ minutesAgo: Double, _ state: String = "idle", awaits: Bool = false) throws -> Session {
+            var o: [String: Any] = ["session_id": id, "machine_id": "hub", "status": state == "working" ? "working" : "idle",
+                                    "state": state, "title": id, "assistant": true, "origin": "user"]
+            if awaits { o["awaits_reply"] = true }
+            var x = try JSON.decoder.decode(Session.self, from: JSONSerialization.data(withJSONObject: o))
+            x.updatedAt = now.addingTimeInterval(-minutesAgo * 60)
+            return x
+        }
+        let main = try s("main", 0)
+        // newest first: running r…, waiting w1 / a1, unread u…, and plain chats p1 … p7 between them
+        let all = [main, try s("r1", 1, "working"), try s("p1", 2), try s("w1", 3, "needs_you"), try s("u1", 4, "unread"),
+                   try s("p2", 5), try s("r2", 6, "working"), try s("a1", 7, awaits: true), try s("p3", 8), try s("p4", 9),
+                   try s("u2", 10, "unread"), try s("p5", 11), try s("p6", 12), try s("r3", 13, "working"), try s("p7", 14)]
+        let ids = { (rows: [Session]) in rows.map(\.sessionID) }
+        func plan(limit: Int, open: Bool = false) -> AssistantSidebarGroups.Sections {
+            AssistantSidebarGroups.sections(all, leaders: [], main: main.key, background: nil, limit: limit, open: open)
+        }
+
+        let roomy = plan(limit: 99)
+        #expect(ids(roomy.waiting) == ["w1", "a1"])
+        #expect(ids(roomy.recent) == ["r1", "p1", "u1", "p2", "r2", "p3", "p4", "u2", "p5", "r3"])
+        #expect(roomy.folded.isEmpty && roomy.foldAt == nil)
+        #expect(ids(AssistantSidebarGroups.recent(all, leaders: [], main: main.key, background: nil))
+                == ids(AssistantSidebarGroups.sections(all, leaders: [], main: main.key, background: nil).recent))
+
+        // 7 of them, a limit of 4: both waiting, then r1 and u1 in Recent's order; r2, u2 and r3 fold, at Recent's end,
+        // and take none of its five places either
+        let tight = plan(limit: 4)
+        #expect(ids(tight.waiting) == ["w1", "a1"])
+        #expect(ids(tight.recent) == ["r1", "p1", "u1", "p2", "p3", "p4", "p5"])
+        #expect(tight.folded == [.running: 2, .unread: 1])
+        #expect(tight.foldAt == .recent)
+        // open, every one shows where it belongs; the row still knows what it folds and stays where it was
+        let open = plan(limit: 4, open: true)
+        #expect(ids(open.waiting) == ["w1", "a1"] && ids(open.recent) == ids(roomy.recent))
+        #expect(open.folded == tight.folded && open.foldAt == .recent)
+
+        // more waiting than the limit: the row ends Waiting for You, and every running and unread one waits behind it
+        let waiting = plan(limit: 1)
+        #expect(ids(waiting.waiting) == ["w1"])
+        #expect(ids(waiting.recent) == ["p1", "p2", "p3", "p4", "p5"])
+        #expect(waiting.foldAt == .waiting)
+        #expect(waiting.folded == [.waiting: 1, .running: 3, .unread: 2])
+        #expect(AssistantSidebarGroups.attentionLimit == 5)
+
+        // at every limit, what folds is what is past it, each chat counted once under one kind
+        let attention = ids(roomy.waiting).count + roomy.recent.filter { AssistantSidebarGroups.attention(of: $0) != nil }.count
+        for limit in 0...8 {
+            let p = plan(limit: limit)
+            let folded = p.folded.values.reduce(0, +)
+            #expect(folded == max(0, attention - limit), "limit \(limit)")
+            #expect(p.waiting.count + p.recent.filter { AssistantSidebarGroups.attention(of: $0) != nil }.count + folded == attention, "limit \(limit)")
+            #expect((p.foldAt == nil) == (folded == 0), "limit \(limit)")
+        }
+    }
+
+    /// The fold row's total is the sum of the kinds it names (#28606), for one kind and for several, in every mix: the
+    /// first number in its words is the total, and the ones after it are each kind's count, in its order.
+    @Test func attentionFoldRowTotalIsTheSumOfItsKinds() {
+        let numbers = { (text: String) in text.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) } }
+        for w in 0...3 { for r in 0...3 { for u in 0...3 where w + r + u > 0 {
+            var folded: [AssistantSidebarGroups.Attention: Int] = [:]
+            if w > 0 { folded[.waiting] = w }
+            if r > 0 { folded[.running] = r }
+            if u > 0 { folded[.unread] = u }
+            let shown = numbers(AssistantSidebarGroups.Attention.foldedText(folded))
+            let parts = [w, r, u].filter { $0 > 0 }
+            #expect(shown.first == w + r + u, "\(folded)")
+            #expect(parts.count == 1 ? shown.count == 1 : Array(shown.dropFirst()) == parts, "\(folded)")
+        } } }
+    }
+
+    /// The fold row names how many it holds and of which kinds (#28606).
+    @Test func attentionFoldRowNamesWhatItHolds() {
+        let one = AssistantSidebarGroups.Attention.foldedText([.running: 3])
+        #expect(one == String(localized: "\(3) more running [Assistant Sidebar f54ff7]"))
+        let mixed = AssistantSidebarGroups.Attention.foldedText([.unread: 2, .waiting: 1])
+        let parts = [String(localized: "\(1) waiting for you [Assistant Sidebar f33b5b]"),
+                     String(localized: "\(2) unread [Assistant Sidebar dc1b1a]")].joined(separator: String(localized: ", [List Separator]"))
+        #expect(mixed == String(localized: "\(3) more: \(parts) [Assistant Sidebar 4b11bf]"))
+        #expect(mixed.contains("3") && mixed.contains("1") && mixed.contains("2"))
     }
 
     /// A scheduled task's chat the hub does not mark with an origin yet is still known from the tasks and runs

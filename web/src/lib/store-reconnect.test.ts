@@ -1,11 +1,18 @@
 // The socket's side of #1574: a drop is invisible inside the grace, a restart retries at once, and a resumed hello
 // refetches nothing while an ordinary one refreshes everything as before.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appSocketReady, applyMachine, checkSocket, connect, disconnect, getState, onAppSocket, onHello, onPrivateUIStream, onHubEvent, reconnectNow, refresh, refreshAssistant, refreshTodos, reset } from "./store";
+import { appSocketReady, syncConversationFeatures, applyMachine, checkSocket, connect, disconnect, evaluateHubCompat, getState, onAppSocket, onHello, onPrivateUIStream, onHubEvent, reconnectNow, refresh, refreshAssistant, refreshTodos, reset, send } from "./store";
+import { clientCompatRefusal, isWriteBlockedByCompat } from "./api";
 import { offlineNow } from "./feedback";
 import { liveEntry, resetLive } from "./live";
 import { messageFeedback } from "./message-send";
 import { clientInstance } from "./device-id";
+
+let firstMessages: Promise<void> | undefined;
+vi.mock("./first-screen-gate", () => ({
+  afterFirstMessages: () => firstMessages ?? Promise.resolve(),
+  isFirstScreenGateOpen: () => firstMessages === undefined,
+}));
 
 class FakeSocket {
   static OPEN = 1;
@@ -14,7 +21,7 @@ class FakeSocket {
   url: string;
   onopen: (() => void) | null = null;
   onmessage: ((ev: { data: string }) => void) | null = null;
-  onclose: ((ev: { code: number }) => void) | null = null;
+  onclose: ((ev: { code: number; reason?: string }) => void) | null = null;
   sent: string[] = [];
   constructor(url: string) {
     this.url = url;
@@ -46,6 +53,7 @@ let fetcher: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   vi.useFakeTimers();
+  firstMessages = undefined;
   FakeSocket.all = [];
   vi.stubGlobal("WebSocket", FakeSocket);
   vi.stubGlobal("location", { protocol: "http:", host: "hub" });
@@ -70,6 +78,68 @@ function online(features?: string[], receiptVersion?: number) {
   expect(getState().conn).toBe("online");
   return s;
 }
+
+describe("personal Agents on hello", () => {
+  const sources = "/api/v1/agents", prefs = `${sources}/prefs`, sessions = `${sources}/sessions`;
+  const reads = () => fetched(fetcher).filter((path) => [sources, prefs, sessions].includes(path)).sort();
+  const retireLogin = [
+    ["logout", reset],
+    ["a credential change", () => vi.stubGlobal("localStorage", { getItem: () => "replacement-token", setItem: () => {}, removeItem: () => {} })],
+  ] as const;
+  let openGate: () => void;
+
+  beforeEach(() => {
+    firstMessages = new Promise<void>((resolve) => {
+      openGate = () => { firstMessages = undefined; resolve(); };
+    });
+  });
+
+  it("waits for the first messages before reading sources and sessions, and reads prefs at hello", async () => {
+    online(["sessions_list", "agents_page_counts"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toEqual([prefs]);
+    openGate();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toEqual([sources, prefs, sessions]);
+    expect(fetcher.mock.calls.map(([url]) => String(url))).toContain(`${sessions}?summary=1&limit=50&with_counts=1`);
+  });
+
+  it("reads immediately on a non-resumed reconnect after the gate opens", async () => {
+    online();
+    openGate();
+    await vi.advanceTimersByTimeAsync(0);
+    fetcher.mockClear();
+    online();
+    expect(reads()).toEqual([sources, prefs, sessions]);
+  });
+
+  it("schedules only one cold read across non-resumed hellos before the gate opens", async () => {
+    online();
+    online();
+    openGate();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toEqual([sources, prefs, prefs, sessions]);
+  });
+
+  it.each(retireLogin)("drops the pending read after %s", async (_reason, retire) => {
+    online();
+    retire();
+    openGate();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toEqual([prefs]);
+  });
+
+  it.each(retireLogin)("schedules a new read at hello after %s while the gate is still closed", async (_reason, retire) => {
+    online();
+    retire();
+    fetcher.mockClear();
+    online();
+    expect(reads()).toEqual([prefs]);
+    openGate();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toEqual([sources, prefs, sessions]);
+  });
+});
 
 describe("reconnecting", () => {
   it("trusts send receipts only after this socket's authenticated capability hello", () => {
@@ -138,12 +208,12 @@ describe("reconnecting", () => {
   });
   it("first connect sends no resume point; reconnects resume from the last broadcast seen", () => {
     const s = online();
-    expect(s.url).toBe("ws://hub/api/v1/ws?token=tok&features=sessions_list,sessions_list_changes,sessions_delta,session_live,extension_ui_stream_v1,persona_contracts_v1,approval_mirrors"); // the session list comes as deltas; status lines are pushed
+    expect(s.url).toBe("ws://hub/api/v1/ws?features=sessions_list,sessions_list_changes,sessions_delta,session_live,extension_ui_stream_v1,persona_contracts_v1,approval_mirrors&platform=web&client_protocol=2&min_hub_protocol=1"); // the session list comes as deltas; status lines are pushed
     s.push({ type: "todos", event_seq: 6 });
     s.push({ type: "items", machine_id: "m", session_id: "x", items: [] });
     s.drop();
     vi.advanceTimersByTime(600);
-    expect(last().url).toBe("ws://hub/api/v1/ws?token=tok&event_stream=s1&event_seq=6&features=sessions_list,sessions_list_changes,sessions_delta,session_live,extension_ui_stream_v1,persona_contracts_v1,approval_mirrors");
+    expect(last().url).toBe("ws://hub/api/v1/ws?event_stream=s1&event_seq=6&features=sessions_list,sessions_list_changes,sessions_delta,session_live,extension_ui_stream_v1,persona_contracts_v1,approval_mirrors&platform=web&client_protocol=2&min_hub_protocol=1");
   });
 
   it("an ordinary drop stays invisible for 8 s, then shows as before", () => {
@@ -226,6 +296,63 @@ describe("reconnecting", () => {
     s.drop(1001);
     vi.advanceTimersByTime(20_000);
     expect(getState().conn).toBe("online");
+  });
+
+  it("keeps increasing ordinary backoff until an authenticated hello arrives", () => {
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    try {
+      online().drop();
+      vi.advanceTimersByTime(449);
+      expect(FakeSocket.all).toHaveLength(1);
+      vi.advanceTimersByTime(1);
+      expect(FakeSocket.all).toHaveLength(2);
+
+      last().open();
+      last().drop(); // open, but no hello: the first retry must not reset the backoff
+      vi.advanceTimersByTime(1199);
+      expect(FakeSocket.all).toHaveLength(2);
+      vi.advanceTimersByTime(1);
+      expect(FakeSocket.all).toHaveLength(3);
+
+      last().open();
+      last().drop();
+      vi.advanceTimersByTime(2400);
+      expect(FakeSocket.all).toHaveLength(4);
+
+      last().open();
+      last().push({ type: "hello", event_stream: "s1", event_seq: 6, resumed: true });
+      last().drop();
+      vi.advanceTimersByTime(450);
+      expect(FakeSocket.all).toHaveLength(5); // a real hello starts a fresh backoff sequence
+    } finally {
+      random.mockRestore();
+    }
+  });
+
+  it("keeps restart backoff across pre-hello drops and resets it only after hello", () => {
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    try {
+      const first = online();
+      first.push({ type: "hub_restarting" });
+      first.drop(1001);
+      vi.advanceTimersByTime(275);
+      expect(FakeSocket.all).toHaveLength(2);
+
+      last().open();
+      last().drop();
+      vi.advanceTimersByTime(749);
+      expect(FakeSocket.all).toHaveLength(2);
+      vi.advanceTimersByTime(1);
+      expect(FakeSocket.all).toHaveLength(3);
+
+      last().open();
+      last().push({ type: "hello", event_stream: "s1", event_seq: 6, resumed: true });
+      last().drop(1001);
+      vi.advanceTimersByTime(275);
+      expect(FakeSocket.all).toHaveLength(4);
+    } finally {
+      random.mockRestore();
+    }
   });
 });
 
@@ -332,14 +459,16 @@ describe("the facts behind the pill (lib/connection.ts)", () => {
 });
 
 describe("a slow refresh() does not put back an older snapshot", () => {
-  type Held = Record<string, ((body: unknown) => void)[]>;
+  type Held = Record<string, ((body: unknown, init?: ResponseInit) => void)[]>;
   /** GETs whose path is in `held` wait until their turn is resolved; the rest answer `answers[path]` (or {}) at once. */
   function holdFetch(held: string[], answers: Record<string, unknown> = {}): Held {
     const turns: Held = Object.fromEntries(held.map((p) => [p, []]));
-    const reply = (body: unknown) => ({ ok: true, status: 200, headers: new Headers(), text: async () => JSON.stringify(body) });
+    const reply = (body: unknown, { status = 200, headers }: ResponseInit = {}) => ({
+      ok: status === 200, status, headers: new Headers(headers), text: async () => status === 304 ? "" : JSON.stringify(body),
+    });
     fetcher.mockImplementation(async (url: string) => {
       const path = new URL(String(url), "http://hub").pathname.replace(/^\/api\/v1/, "");
-      if (turns[path]) return reply(await new Promise((r) => turns[path].push(r)));
+      if (turns[path]) return new Promise((resolve) => turns[path].push((body, init) => resolve(reply(body, init))));
       return reply(answers[path] ?? {});
     });
     return turns;
@@ -348,19 +477,39 @@ describe("a slow refresh() does not put back an older snapshot", () => {
     for (let i = 0; i < 20; i++) await Promise.resolve();
   };
   const session = (machine_id: string, session_id: string, state: string) => ({ machine_id, session_id, state, title: session_id });
+  const validators = (path: string) => fetcher.mock.calls
+    .filter(([url]) => new URL(String(url), "http://hub").pathname === `/api/v1${path}`)
+    .map(([, init]) => new Headers(init?.headers).get("If-None-Match"));
+  const todoValidators = () => validators("/todos");
 
-  it("lets a fast hello supply the only initial sidebar reads", async () => {
-    online();
-    await vi.advanceTimersByTimeAsync(300);
-    expect(fetched(fetcher).filter((p) => p === "/api/v1/assistant")).toHaveLength(1);
-    expect(fetched(fetcher).filter((p) => p === "/api/v1/todos")).toHaveLength(1);
+  it("starts both cold sidebar reads before the socket opens and waits for them on hello", async () => {
+    const turns = holdFetch(["/assistant", "/todos"]);
+    connect();
+    const sock = last();
+    expect(sock.readyState).toBe(0);
+    expect(turns["/assistant"]).toHaveLength(1);
+    expect(turns["/todos"]).toHaveLength(1);
+
+    sock.open();
+    sock.push({ type: "hello" });
+    await settle();
+    expect(turns["/assistant"]).toHaveLength(1);
+    expect(turns["/todos"]).toHaveLength(1);
+
+    turns["/assistant"][0]({ main: "initial" });
+    turns["/todos"][0]({ todos: [] });
+    await settle();
+    expect(turns["/assistant"]).toHaveLength(2);
+    expect(turns["/todos"]).toHaveLength(2);
+    turns["/assistant"][1]({ main: "current" });
+    turns["/todos"][1]({ todos: [] });
+    await settle();
   });
 
   it("shows cold sidebar data before a slow hello and refreshes again on hello", async () => {
     const turns = holdFetch(["/assistant", "/todos"]);
     connect();
     last().open();
-    await vi.advanceTimersByTimeAsync(300);
     expect(turns["/assistant"]).toHaveLength(1);
     expect(turns["/todos"]).toHaveLength(1);
     turns["/assistant"][0]({ main: "initial" });
@@ -377,14 +526,72 @@ describe("a slow refresh() does not put back an older snapshot", () => {
     expect(getState().todos.map((todo) => todo.id)).toEqual(["current"]);
   });
 
-  it("discards a cold sidebar read that finishes after a newer hello read", async () => {
+  it("serializes the first hello reads behind their respective cold sidebar reads", async () => {
+    const etag = 'W/"t1-initial"';
+    const assistantETag = 'W/"a1-initial"';
     const turns = holdFetch(["/assistant", "/todos"]);
     connect();
     last().open();
-    await vi.advanceTimersByTimeAsync(300);
+    expect(todoValidators()).toEqual([null]);
+    expect(turns["/assistant"]).toHaveLength(1);
+    last().push({ type: "hello" });
+    await settle();
+    expect(todoValidators()).toEqual([null]);
+    expect(turns["/assistant"]).toHaveLength(1);
+
+    turns["/todos"][0]({ todos: [{ id: "initial" }] }, { headers: { ETag: etag } });
+    await settle();
+    expect(todoValidators()).toEqual([null, etag]);
+    expect(turns["/assistant"]).toHaveLength(1);
+    const list = getState().todos;
+    expect(list.map((todo) => todo.id)).toEqual(["initial"]);
+    turns["/todos"][1](null, { status: 304 });
+    await settle();
+    expect(getState().todos).toBe(list);
+    expect(getState().todosError).toBeNull();
+
+    turns["/assistant"][0]({ manager: "assistant", main: "initial" }, { headers: { ETag: assistantETag } });
+    await settle();
+    expect(turns["/assistant"]).toHaveLength(2);
+    expect(getState().loaded).toBe(false);
+    expect(validators("/assistant")).toEqual([null, assistantETag]);
+    const initial = getState().assistant;
+    expect(initial?.main).toBe("initial");
+    turns["/assistant"][1](null, { status: 304 });
+    await settle();
+    expect(getState().assistant).toEqual(initial);
+    expect(getState().loaded).toBe(true);
+    expect(todoValidators()).toEqual([null, etag]);
+    expect(turns["/assistant"]).toHaveLength(2);
+  });
+
+  it("re-reads both lists normally when the cold reads fail after hello", async () => {
+    const turns = holdFetch(["/assistant", "/todos"]);
+    connect();
+    last().open();
+    last().push({ type: "hello" });
+    turns["/assistant"][0]({}, { status: 503 });
+    turns["/todos"][0]({}, { status: 503 });
+    await settle();
+    expect(todoValidators()).toEqual([null, null]);
+    expect(turns["/assistant"]).toHaveLength(2);
+    turns["/assistant"][1]({ main: "current" });
+    turns["/todos"][1]({ todos: [{ id: "current" }] });
+    await settle();
+    expect(getState().assistant?.main).toBe("current");
+    expect(getState().todos.map((todo) => todo.id)).toEqual(["current"]);
+    expect(getState().assistantError).toBeNull();
+    expect(getState().todosError).toBeNull();
+  });
+
+  it("discards a cold sidebar read that finishes after a replacement socket's hello read", async () => {
+    const turns = holdFetch(["/assistant", "/todos"]);
+    connect();
+    last().open();
     expect(turns["/assistant"]).toHaveLength(1);
     expect(turns["/todos"]).toHaveLength(1);
-    // Data changes before non-resumed hello: hello must issue fresh post-hello reads, not join pre-hello snapshots.
+    reconnectNow();
+    last().open();
     last().push({ type: "hello" });
     expect(turns["/assistant"]).toHaveLength(2);
     expect(turns["/todos"]).toHaveLength(2);
@@ -399,18 +606,18 @@ describe("a slow refresh() does not put back an older snapshot", () => {
     expect(getState().loaded).toBe(true);
   });
 
-  it("coalesces passive pre-hello reads with the cold timer, but detaches them at non-resumed hello", async () => {
+  it("coalesces passive pre-hello reads with the startup reads and detaches them on a non-resumed reconnect", async () => {
     const turns = holdFetch(["/assistant", "/todos"]);
     connect();
     last().open();
-    await vi.advanceTimersByTimeAsync(300);
-    // Passive mounts in the same pre-hello boundary coalesce with the 250ms fallback timer.
     void refreshAssistant({ coalesce: true }).catch(() => {});
     void refreshTodos({ coalesce: true });
     expect(turns["/assistant"]).toHaveLength(1);
     expect(turns["/todos"]).toHaveLength(1);
 
-    // Non-resumed hello crosses the freshness boundary: issues fresh reads and detaches pre-hello GETs.
+    // Non-resumed reconnect issues fresh reads and detaches pre-hello GETs.
+    reconnectNow();
+    last().open();
     last().push({ type: "hello" });
     expect(turns["/assistant"]).toHaveLength(2);
     expect(turns["/todos"]).toHaveLength(2);
@@ -434,7 +641,7 @@ describe("a slow refresh() does not put back an older snapshot", () => {
     fetcher.mockImplementation(async () => new Response("{}", { status: 503 }));
     connect();
     last().open();
-    await vi.advanceTimersByTimeAsync(300);
+    await settle();
     expect(getState().assistantError).toBeTruthy();
     expect(getState().todosError).toBeTruthy();
     holdFetch([], { "/assistant": { main: "recovered" }, "/todos": { todos: [{ id: "recovered" }] } });
@@ -449,7 +656,6 @@ describe("a slow refresh() does not put back an older snapshot", () => {
   it("drops cold sidebar responses after the credential changes", async () => {
     const turns = holdFetch(["/assistant", "/todos"]);
     connect();
-    await vi.advanceTimersByTimeAsync(300);
     vi.stubGlobal("localStorage", { getItem: () => "other-token" });
     turns["/assistant"][0]({ main: "old" });
     turns["/todos"][0]({ todos: [{ id: "old" }] });
@@ -457,6 +663,32 @@ describe("a slow refresh() does not put back an older snapshot", () => {
     expect(getState().assistant).toBeNull();
     expect(getState().todos).toEqual([]);
     expect(getState().todosLoaded).toBe(false);
+  });
+
+  it("does not wait for cold reads from a previous credential at hello", () => {
+    const turns = holdFetch(["/assistant", "/todos"]);
+    connect();
+    last().open();
+    vi.stubGlobal("localStorage", { getItem: () => "other-token" });
+    last().push({ type: "hello" });
+    expect(turns["/assistant"]).toHaveLength(2);
+    expect(turns["/todos"]).toHaveLength(2);
+  });
+
+  it.each([
+    ["disconnect", disconnect],
+    ["a credential change", () => vi.stubGlobal("localStorage", { getItem: () => "other-token" })],
+  ] as const)("drops waiting hello reads after %s", async (_reason, retire) => {
+    const turns = holdFetch(["/assistant", "/todos"]);
+    connect();
+    last().open();
+    last().push({ type: "hello" });
+    retire();
+    turns["/assistant"][0]({ main: "initial" });
+    turns["/todos"][0]({ todos: [{ id: "initial" }] });
+    await settle();
+    expect(turns["/assistant"]).toHaveLength(1);
+    expect(turns["/todos"]).toHaveLength(1);
   });
 
   it("a machines push that comes while GET /machines is out wins over its answer", async () => {
@@ -848,5 +1080,155 @@ describe("stale HTTP upgrade probe races (#15754)", () => {
     // disconnect() clears stale lastError so a later connect() starts clean.
     disconnect();
     expect(getState().link.lastError).toBeUndefined();
+  });
+});
+
+it("recovers live conversation features after hello and ignores older rosters or superseded reads", () => {
+  online(["assistant_model_pick"]);
+  const initial = getState().features;
+  const live = { online: true, assistant_segments: true, assistant_direction_clear: true, assistant_new_segment: true };
+  syncConversationFeatures(initial, live);
+  const ready = getState().features;
+  expect(ready).toEqual(["assistant_model_pick", "assistant_segments", "assistant_direction_clear", "assistant_new_segment"]);
+  syncConversationFeatures(initial, { ...live, online: false });
+  syncConversationFeatures(ready, { online: true });
+  expect(getState().features).toBe(ready);
+  syncConversationFeatures(ready, { ...live, assistant_direction_clear: false, assistant_new_segment: false });
+  expect(getState().features).toEqual(["assistant_model_pick", "assistant_segments"]);
+  syncConversationFeatures(getState().features, { ...live, online: false });
+  expect(getState().features).toEqual(["assistant_model_pick"]);
+  disconnect();
+  syncConversationFeatures(getState().features, live);
+  expect(getState().features).toEqual(["assistant_model_pick"]);
+});
+
+describe("protocol reporting, runtime admission, and N-1 decoding", () => {
+  it("declares the web platform and both protocols before admission and in client_hello", () => {
+    connect();
+    const s = last();
+    expect(new URL(s.url).searchParams.get("platform")).toBe("web");
+    expect(s.url).toContain("client_protocol=2");
+    expect(s.url).toContain("min_hub_protocol=1");
+
+    s.open();
+    const frames = s.sent.map((raw) => JSON.parse(raw) as Record<string, unknown>);
+    const hello = frames.find((f) => f.type === "client_hello");
+    expect(hello).toMatchObject({
+      type: "client_hello",
+      platform: "web",
+      client_protocol: 2,
+      min_hub_protocol: 1,
+    });
+  });
+
+  it("admits this client but rejects a protocol-1 tab at a client floor of 2", () => {
+    const hello = { protocol: 1, min_client_protocol: 2 };
+    expect(evaluateHubCompat(hello)).toBeNull();
+    expect(evaluateHubCompat(hello, 1)).toBe("app_too_old");
+  });
+
+  it("tolerates an N-1 protocol-1 Hub hello omitting min_client_protocol and records newer hello fields", () => {
+    const s = online();
+    expect(getState().hubProtocol).toBe(0);
+    expect(getState().minClientProtocol).toBe(0);
+    expect(getState().compatIssue).toBeNull();
+    expect(isWriteBlockedByCompat()).toBe(false);
+
+    s.push({ type: "hello", server_version: "v2", protocol: 1, min_client_protocol: 1, min_app_build: 100 });
+    expect(getState().hubProtocol).toBe(1);
+    expect(getState().minClientProtocol).toBe(1);
+    expect(getState().minAppBuild).toBe(100);
+    expect(getState().compatIssue).toBeNull();
+  });
+
+  const diagnostic = { type: "hello", server_version: "v3", build: 42, protocol: 1, min_client_protocol: 0, min_app_build: 500 };
+
+  it.each(["error", "close"])("waits for the %s after a build-only rejection without announcing a live socket", (frame) => {
+    connect();
+    const socket = last();
+    socket.open();
+    fetcher.mockClear();
+    const connected = vi.fn();
+    const hello = vi.fn();
+    const offSocket = onAppSocket(connected);
+    const offHello = onHello(hello);
+    try {
+      socket.push(diagnostic);
+      expect(appSocketReady()).toBe(false);
+      expect(getState()).toMatchObject({ compatIssue: null, minAppBuild: 500 });
+      expect(connected).not.toHaveBeenCalledWith(true);
+      expect(hello).not.toHaveBeenCalled();
+      expect(fetcher).not.toHaveBeenCalled();
+      if (frame === "error") socket.push({ type: "error", code: "app_too_old", error: "Update required" });
+      else socket.onclose?.({ code: 1008, reason: "app_too_old" });
+      expect(clientCompatRefusal()?.code).toBe("app_too_old");
+    } finally {
+      offHello();
+      offSocket();
+    }
+  });
+
+  it.each([{ hub_id: "hub" }, { features: [] }])("accepts a normal hello with %j despite a native build floor", (fields) => {
+    connect();
+    last().open();
+    last().push({ ...diagnostic, ...fields });
+    expect(appSocketReady()).toBe(true);
+  });
+
+  it("latches app_too_old on 6-field rejection hello + error + close 1008, skips refreshOnHello, stops reconnects, and blocks sends", () => {
+    connect();
+    const s = last();
+    s.open();
+    fetcher.mockClear();
+
+    // Server sends 6-field rejection hello, error frame, then closes with 1008 app_too_old.
+    s.push({
+      type: "hello",
+      server_version: "v3.0.0",
+      build: 42,
+      protocol: 2,
+      min_client_protocol: 3,
+      min_app_build: 500,
+    });
+    expect(appSocketReady()).toBe(false);
+    expect(getState().compatIssue).toMatchObject({ code: "app_too_old" });
+    expect(getState().hubProtocol).toBe(2);
+    expect(getState().minClientProtocol).toBe(3);
+    expect(getState().minAppBuild).toBe(500);
+    expect(isWriteBlockedByCompat()).toBe(true);
+    expect(fetcher).not.toHaveBeenCalled();
+
+    s.push({ type: "error", code: "app_too_old", error: "Hub requires protocol 3" });
+    expect(clientCompatRefusal()).toMatchObject({ code: "app_too_old", message: "Hub requires protocol 3" });
+
+    // Outgoing WS writes are dropped while blocked by app_too_old.
+    const sentBefore = s.sent.length;
+    send({ type: "subscribe", session_id: "s1" });
+    expect(s.sent.length).toBe(sentBefore);
+
+    // Close 1008 with reason app_too_old does NOT schedule reconnects or credential probes.
+    s.readyState = 3;
+    s.onclose?.({ code: 1008, reason: "app_too_old" });
+    const countAfterClose = FakeSocket.all.length;
+    vi.advanceTimersByTime(60_000);
+    expect(FakeSocket.all.length).toBe(countAfterClose);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("handles hub_too_old error frame and close 1008 without reconnecting", () => {
+    connect();
+    const s = last();
+    s.open();
+    fetcher.mockClear();
+
+    s.push({ type: "error", code: "hub_too_old", error: "Server protocol is too old" });
+    expect(getState().compatIssue).toMatchObject({ code: "hub_too_old", message: "Server protocol is too old" });
+    expect(clientCompatRefusal()).toMatchObject({ code: "hub_too_old", message: "Server protocol is too old" });
+
+    s.readyState = 3;
+    s.onclose?.({ code: 1008, reason: "hub_too_old" });
+    const countAfterClose = FakeSocket.all.length;
+    vi.advanceTimersByTime(60_000);
+    expect(FakeSocket.all.length).toBe(countAfterClose);
   });
 });

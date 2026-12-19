@@ -24,7 +24,6 @@ docs/operations/testing.md ("Count ratchets").
 """
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import sys
@@ -32,17 +31,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ratchet_base  # noqa: E402
 
-
-def _source_root():
-    configured = os.environ.get("PERSONA_CI_SOURCE_ROOT")
-    if configured:
-        if not Path(configured).is_absolute():
-            raise ValueError("PERSONA_CI_SOURCE_ROOT must be absolute")
-        return Path(configured)
-    return Path(__file__).resolve().parents[2]
-
-
-ROOT = _source_root()
+ROOT = ratchet_base.source_root(__file__)
 SETS = ("hub", "manager")
 MIGRATIONS = "server/internal/db/migrations"
 BASELINE_REL = "scripts/ci/migration_enum_baseline.json"
@@ -50,7 +39,8 @@ ENUM_SUFFIXES = ("status", "kind", "state", "role", "phase", "outcome")
 TEXT_TYPES = ("text", "varchar", "character")
 JSON_TYPES = ("json", "jsonb")
 OPAQUE = re.compile(r"\bopaque:\s*\S", re.IGNORECASE)
-IDENT = re.compile(r'"([^"]+)"|([A-Za-z_][A-Za-z0-9_$]*)')
+QUOTED_OR_IDENT = r'(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)'
+IDENT = re.compile(r'"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_$]*)')
 VERSION = re.compile(r"^([0-9]+)_")
 # Words that start a table constraint, not a column, inside CREATE TABLE ( ... ).
 TABLE_CONSTRAINT_WORDS = ("constraint", "check", "primary", "unique", "foreign", "exclude", "like")
@@ -66,6 +56,74 @@ class MigrationError(Exception):
 
 # --- Lexing ----------------------------------------------------------------------------------------------------------
 
+def block_comment_end(text, start):
+    """The index just past the nested PostgreSQL /* ... */ block comment starting at start."""
+    depth, i, n = 1, start + 2, len(text)
+    while i < n and depth:
+        if text.startswith("/*", i):
+            depth += 1
+            i += 2
+        elif text.startswith("*/", i):
+            depth -= 1
+            i += 2
+        else:
+            i += 1
+    return i
+
+
+def is_escape_string(text, start):
+    """Whether the single quote at start opens a PostgreSQL E'...' / e'...' escape string."""
+    return (start > 0 and text[start - 1] in ("E", "e")
+            and (start == 1 or not (text[start - 2].isalnum() or text[start - 2] in ("_", "$"))))
+
+
+def quote_end(text, start):
+    """The index just past the single-quoted SQL literal starting at start (handles '' and PostgreSQL E'...')."""
+    escape = is_escape_string(text, start)
+    i, n = start + 1, len(text)
+    while i < n:
+        c = text[i]
+        if escape and c == "\\":
+            i += 2
+            continue
+        if c == "'":
+            if i + 1 < n and text[i + 1] == "'":
+                i += 2
+                continue
+            return i + 1
+        i += 1
+    return n
+
+
+def double_quote_end(text, start):
+    """The index just past the double-quoted SQL identifier starting at start (handles "" escapes)."""
+    i, n = start + 1, len(text)
+    while i < n:
+        if text[i] == '"':
+            if i + 1 < n and text[i + 1] == '"':
+                i += 2
+                continue
+            return i + 1
+        i += 1
+    return n
+
+
+def skip_ws_comments(text, start=0):
+    """The index of the first token outside whitespace, -- comments, and nested /* */ comments."""
+    i, n = start, len(text)
+    while i < n:
+        if text[i].isspace():
+            i += 1
+        elif text.startswith("--", i):
+            end = text.find("\n", i)
+            i = n if end < 0 else end + 1
+        elif text.startswith("/*", i):
+            i = block_comment_end(text, i)
+        else:
+            break
+    return i
+
+
 def split_statements(text):
     """The statements of a migration, split on top-level semicolons, comments kept and dollar-quoted bodies blanked."""
     statements, current, i, n = [], [], 0, len(text)
@@ -77,21 +135,17 @@ def split_statements(text):
             current.append(text[i:end])
             i = end
         elif c == "/" and text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            end = n if end < 0 else end + 2
+            end = block_comment_end(text, i)
             current.append(text[i:end])
             i = end
         elif c == "'":
-            end = i + 1
-            while end < n:
-                if text[end] == "'":
-                    if end + 1 < n and text[end + 1] == "'":
-                        end += 2
-                        continue
-                    break
-                end += 1
-            current.append(text[i:end + 1])
-            i = end + 1
+            end = quote_end(text, i)
+            current.append(text[i:end])
+            i = end
+        elif c == '"':
+            end = double_quote_end(text, i)
+            current.append(text[i:end])
+            i = end
         elif c == "$":
             match = re.match(r"\$([A-Za-z_][A-Za-z0-9_]*)?\$", text[i:])
             if match:
@@ -116,7 +170,7 @@ def split_statements(text):
 
 
 def strip_comments(text):
-    """The text without -- and /* */ comments (quotes respected)."""
+    """The text without -- and nested /* */ comments (quotes and quoted identifiers respected)."""
     out, i, n = [], 0, len(text)
     while i < n:
         c = text[i]
@@ -124,44 +178,33 @@ def strip_comments(text):
             end = text.find("\n", i)
             i = n if end < 0 else end
         elif text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            i = n if end < 0 else end + 2
+            i = block_comment_end(text, i)
             out.append(" ")
         elif c == "'":
-            end = i + 1
-            while end < n:
-                if text[end] == "'":
-                    if end + 1 < n and text[end + 1] == "'":
-                        end += 2
-                        continue
-                    break
-                end += 1
-            out.append(text[i:end + 1])
-            i = end + 1
+            end = quote_end(text, i)
+            out.append(text[i:end])
+            i = end
+        elif c == '"':
+            end = double_quote_end(text, i)
+            out.append(text[i:end])
+            i = end
         else:
             out.append(c)
             i += 1
     return "".join(out)
 
 
-def quote_end(text, start):
-    """The index just past the single-quoted SQL literal starting at start."""
-    i, n = start + 1, len(text)
-    while i < n:
-        if text[i] == "'":
-            if i + 1 < n and text[i + 1] == "'":
-                i += 2
-                continue
-            return i + 1
-        i += 1
-    return n
-
-
 def blank_quotes(text):
-    """text with single-quoted SQL literals replaced by spaces of the same length (comments already stripped)."""
+    """text with single-quoted SQL literals (including E'...' prefix) replaced by spaces of the same length."""
     out, i, n = [], 0, len(text)
     while i < n:
-        if text[i] == "'":
+        if text[i] == '"':
+            end = double_quote_end(text, i)
+            out.append(text[i:end])
+            i = end
+        elif text[i] == "'":
+            if is_escape_string(text, i) and out and out[-1] in ("E", "e"):
+                out[-1] = " "
             end = quote_end(text, i)
             out.append(" " * (end - i))
             i = end
@@ -182,19 +225,21 @@ def comments_of(text):
             found.append(text[i + 2:end])
             i = end
         elif text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            end = n if end < 0 else end
-            found.append(text[i + 2:end])
-            i = end + 2
+            end = block_comment_end(text, i)
+            body_end = end - 2 if end >= i + 4 and text[end - 2:end] == "*/" else end
+            found.append(text[i + 2:body_end])
+            i = end
         elif text[i] == "'":
             i = quote_end(text, i)
+        elif text[i] == '"':
+            i = double_quote_end(text, i)
         else:
             i += 1
     return found
 
 
 def split_top(text):
-    """text split on commas outside parentheses, quotes and comments; each part keeps its comments."""
+    """text split on commas outside parentheses, quotes, quoted identifiers and comments; each part keeps its comments."""
     parts, current, depth, i, n = [], [], 0, 0, len(text)
     while i < n:
         c = text[i]
@@ -205,17 +250,19 @@ def split_top(text):
             i = end
             continue
         if text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            end = n if end < 0 else end + 2
+            end = block_comment_end(text, i)
             current.append(text[i:end])
             i = end
             continue
         if c == "'":
-            end = i + 1
-            while end < n and not (text[end] == "'" and not text.startswith("''", end)):
-                end += 2 if text.startswith("''", end) else 1
-            current.append(text[i:end + 1])
-            i = end + 1
+            end = quote_end(text, i)
+            current.append(text[i:end])
+            i = end
+            continue
+        if c == '"':
+            end = double_quote_end(text, i)
+            current.append(text[i:end])
+            i = end
             continue
         if c == "(":
             depth += 1
@@ -254,6 +301,9 @@ def matching_paren(text, start):
         if c == "'":
             i = quote_end(text, i)
             continue
+        if c == '"':
+            i = double_quote_end(text, i)
+            continue
         if c == "(":
             depth += 1
         elif c == ")":
@@ -267,19 +317,20 @@ def matching_paren(text, start):
 def ident(token):
     """An identifier, unquoted and folded to lower case unless it was quoted."""
     if token.startswith('"') and token.endswith('"'):
-        return token[1:-1]
+        return token[1:-1].replace('""', '"')
     return token.lower()
 
 
 def bare(name):
     """A table name without its schema."""
-    return ident(name.split(".")[-1])
+    parts = re.findall(QUOTED_OR_IDENT, name)
+    return ident(parts[-1]) if parts else ident(name.split(".")[-1])
 
 
 def idents_in(expr):
     """The identifiers an expression names, outside string literals."""
-    expr = re.sub(r"'(?:[^']|'')*'", " ", expr)
-    return {(m.group(1) if m.group(1) is not None else m.group(2).lower()) for m in IDENT.finditer(expr)}
+    return {(m.group(1).replace('""', '"') if m.group(1) is not None else m.group(2).lower())
+            for m in IDENT.finditer(blank_quotes(expr))}
 
 
 # --- The schema model ------------------------------------------------------------------------------------------------
@@ -337,12 +388,12 @@ def column_kind(rest):
     return None
 
 
-INLINE_CHECK = re.compile(r"\b(?:constraint\s+(\"[^\"]+\"|[A-Za-z_][A-Za-z0-9_]*)\s+)?check\s*\(", re.IGNORECASE)
+INLINE_CHECK = re.compile(r"\b(?:constraint\s+(" + QUOTED_OR_IDENT + r")\s+)?check\s*\(", re.IGNORECASE)
 
 
 def add_column(table, code, comments):
     """A column definition: name type [constraints ...]."""
-    match = re.match(r'\s*("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s+(.*)$', code, re.DOTALL)
+    match = re.match(r'\s*(' + QUOTED_OR_IDENT + r')\s+(.*)$', code, re.DOTALL)
     if not match:
         raise MigrationError("cannot read the column definition {0!r}".format(code[:80]))
     name, rest = ident(match.group(1)), match.group(2)
@@ -357,7 +408,7 @@ def add_column(table, code, comments):
 
 
 def add_table_constraint(table, code):
-    match = re.match(r'\s*(?:constraint\s+("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s+)?check\s*\(', code, re.IGNORECASE)
+    match = re.match(r'\s*(?:constraint\s+(' + QUOTED_OR_IDENT + r')\s+)?check\s*\(', code, re.IGNORECASE)
     if not match:
         return  # primary key, unique, foreign key, exclude: not a CHECK
     start = match.end() - 1
@@ -365,14 +416,14 @@ def add_table_constraint(table, code):
     table.add_check(ident(match.group(1)) if match.group(1) else None, code[start + 1:end])
 
 
-TABLE_NAME = r'((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)(?:\.(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*))?)'
+TABLE_NAME = r'(' + QUOTED_OR_IDENT + r'(?:\.' + QUOTED_OR_IDENT + r')?)'
 CREATE_TABLE = re.compile(r"^\s*create\s+(?:(?:temporary|temp|unlogged)\s+)?table\s+(if\s+not\s+exists\s+)?"
                           + TABLE_NAME + r"\s*\(", re.IGNORECASE)
 ALTER_TABLE = re.compile(r"^\s*alter\s+table\s+(if\s+exists\s+)?(?:only\s+)?" + TABLE_NAME + r"\s+(.*)$",
                          re.IGNORECASE | re.DOTALL)
 DROP_TABLE = re.compile(r"^\s*drop\s+table\s+(if\s+exists\s+)?(.*?)(?:\s+(?:cascade|restrict))?\s*$",
                         re.IGNORECASE | re.DOTALL)
-COMMENT_ON = re.compile(r"^\s*comment\s+on\s+column\s+" + TABLE_NAME + r"\.(\"[^\"]+\"|[A-Za-z_][A-Za-z0-9_]*)"
+COMMENT_ON = re.compile(r"^\s*comment\s+on\s+column\s+" + TABLE_NAME + r"\.(" + QUOTED_OR_IDENT + r")"
                         r"\s+is\s+'((?:[^']|'')*)'\s*$", re.IGNORECASE | re.DOTALL)
 
 
@@ -404,7 +455,7 @@ class Schema:
             return
         drop = DROP_TABLE.match(code)
         if drop:
-            for name in drop.group(2).split(","):
+            for name in split_top(drop.group(2)):
                 self.tables.pop(bare(name.strip()), None)
             return
         comment = COMMENT_ON.match(code)
@@ -429,19 +480,23 @@ class Schema:
 
     @staticmethod
     def _body_start(statement):
-        # The first "(" outside comments.
-        lowered = statement
-        i, n = 0, len(lowered)
+        # The first "(" outside comments, quotes, and double-quoted identifiers.
+        i, n = 0, len(statement)
         while i < n:
-            if lowered.startswith("--", i):
-                end = lowered.find("\n", i)
+            if statement.startswith("--", i):
+                end = statement.find("\n", i)
                 i = n if end < 0 else end
                 continue
-            if lowered.startswith("/*", i):
-                end = lowered.find("*/", i + 2)
-                i = n if end < 0 else end + 2
+            if statement.startswith("/*", i):
+                i = block_comment_end(statement, i)
                 continue
-            if lowered[i] == "(":
+            if statement[i] == "'":
+                i = quote_end(statement, i)
+                continue
+            if statement[i] == '"':
+                i = double_quote_end(statement, i)
+                continue
+            if statement[i] == "(":
                 return i
             i += 1
         raise MigrationError("CREATE TABLE without a body")
@@ -455,15 +510,14 @@ class Schema:
                 i = n if end < 0 else end
                 continue
             if statement.startswith("/*", i):
-                end = statement.find("*/", i + 2)
-                i = n if end < 0 else end + 2
+                i = block_comment_end(statement, i)
                 continue
             c = statement[i]
             if c == "'":
-                end = i + 1
-                while end < n and not (statement[end] == "'" and not statement.startswith("''", end)):
-                    end += 2 if statement.startswith("''", end) else 1
-                i = end + 1
+                i = quote_end(statement, i)
+                continue
+            if c == '"':
+                i = double_quote_end(statement, i)
                 continue
             if c == "(":
                 depth += 1
@@ -477,23 +531,25 @@ class Schema:
     def alter(self, name, statement):
         table = self.tables[name]
         # Drop the "ALTER TABLE [IF EXISTS] [ONLY] name" head, keeping comments in the actions.
-        head = re.match(r"(?:\s|--[^\n]*\n|/\*.*?\*/)*alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?"
-                        + TABLE_NAME, statement, re.IGNORECASE | re.DOTALL)
+        start = skip_ws_comments(statement)
+        head = re.match(r"alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?"
+                        + TABLE_NAME, statement[start:], re.IGNORECASE | re.DOTALL)
         if not head:
             raise MigrationError("cannot read ALTER TABLE {0}".format(name))
-        for code, comments in attach_comments(split_top(statement[head.end():])):
+        for code, comments in attach_comments(split_top(statement[start + head.end():])):
             self.action(table, code, comments)
 
     def action(self, table, code, comments):
         lowered = code.lower()
-        match = re.match(r"rename\s+to\s+(\S+)$", lowered)
+        match = re.match(r"rename\s+to\s+(" + TABLE_NAME + r")$", code, re.IGNORECASE)
         if match:
-            new = bare(re.match(r"rename\s+to\s+(\S+)$", code, re.IGNORECASE).group(1))
+            new = bare(match.group(1))
             self.tables.pop(table.name)
             table.name = new
             self.tables[new] = table
             return
-        match = re.match(r'rename\s+(?:column\s+)?("[^"]+"|\S+)\s+to\s+("[^"]+"|\S+)$', code, re.IGNORECASE)
+        match = re.match(r'rename\s+(?:column\s+)?(' + QUOTED_OR_IDENT + r')\s+to\s+(' + QUOTED_OR_IDENT + r')$',
+                         code, re.IGNORECASE)
         if match and match.group(1).lower() != "constraint":
             old, new = ident(match.group(1)), ident(match.group(2))
             column = table.columns.pop(old, None)
@@ -506,13 +562,14 @@ class Schema:
                     refs.discard(old)
                     refs.add(new)
             return
-        match = re.match(r'rename\s+constraint\s+("[^"]+"|\S+)\s+to\s+("[^"]+"|\S+)$', code, re.IGNORECASE)
+        match = re.match(r'rename\s+constraint\s+(' + QUOTED_OR_IDENT + r')\s+to\s+(' + QUOTED_OR_IDENT + r')$',
+                         code, re.IGNORECASE)
         if match:
             old, new = ident(match.group(1)), ident(match.group(2))
             if old in table.checks:
                 table.checks[new] = table.checks.pop(old)
             return
-        match = re.match(r"add\s+(constraint\s+\S+\s+)?check\s*\(", lowered)
+        match = re.match(r"add\s+(?:constraint\s+" + QUOTED_OR_IDENT + r"\s+)?check\s*\(", code, re.IGNORECASE)
         if match:
             add_table_constraint(table, code[len("add"):].strip())
             return
@@ -522,22 +579,22 @@ class Schema:
         match = re.match(r"add\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?(.*)$", code, re.IGNORECASE | re.DOTALL)
         if match:
             definition = match.group(1)
-            column = re.match(r'\s*("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)', definition)
+            column = re.match(r'\s*(' + QUOTED_OR_IDENT + r')', definition)
             if column and ident(column.group(1)) in table.columns and re.search(r"if\s+not\s+exists", lowered):
                 return
             add_column(table, definition, comments)
             return
-        match = re.match(r'drop\s+constraint\s+(?:if\s+exists\s+)?("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)', code, re.IGNORECASE)
+        match = re.match(r'drop\s+constraint\s+(?:if\s+exists\s+)?(' + QUOTED_OR_IDENT + r')', code, re.IGNORECASE)
         if match:
             table.checks.pop(ident(match.group(1)), None)
             return
-        match = re.match(r'drop\s+(?:column\s+)?(?:if\s+exists\s+)?("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)', code, re.IGNORECASE)
+        match = re.match(r'drop\s+(?:column\s+)?(?:if\s+exists\s+)?(' + QUOTED_OR_IDENT + r')', code, re.IGNORECASE)
         if match and match.group(1).lower() not in ("constraint",):
             column = ident(match.group(1))
             table.columns.pop(column, None)
             table.checks = {n: refs for n, refs in table.checks.items() if column not in refs}
             return
-        match = re.match(r'alter\s+(?:column\s+)?("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s+(?:set\s+data\s+)?type\s+(.*)$',
+        match = re.match(r'alter\s+(?:column\s+)?(' + QUOTED_OR_IDENT + r')\s+(?:set\s+data\s+)?type\s+(.*)$',
                          code, re.IGNORECASE | re.DOTALL)
         if match:
             column = table.columns.get(ident(match.group(1)))

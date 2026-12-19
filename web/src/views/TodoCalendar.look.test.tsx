@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 // The calendar as the iPhone draws it after Apple's Calendar (#18857, views/TodoCalendar.tsx): a day of the month shows
-// three to-dos, or two and "N more"; on the axis the to-dos whose lines would overlap fold into the first one's, which
-// lists them all; the All day row shows two, or one and "N more"; the year puts a dot under each day with an open to-do
-// and opens a month; a to-do's tick marks it done or open again without opening it; the Chinese calendar's days show in
-// Simplified Chinese only. The data is made up.
+// three to-dos, or two and "N more to-dos", which lists the day (#27121); on the axis every to-do is a line of its own in
+// its hour, the day's with its time, past six in an hour five and "N more to-dos"; a run of empty hours is a band that
+// opens; the All day row shows six on a day and three a day on a week, else one fewer and "N more to-dos"; the year puts
+// a dot under each day with an open to-do and opens a month; a to-do's tick marks it done or open again without opening
+// it; the Chinese calendar's days show in Simplified Chinese only. The data is made up.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -11,6 +12,7 @@ import { initI18n, t } from "../i18n";
 import type { CalendarMode } from "../lib/todo-calendar";
 import type { Todo } from "../lib/todos";
 import { TodoCalendar } from "./TodoCalendar";
+import { clock } from "./TodoCalendarParts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -71,7 +73,7 @@ afterEach(async () => {
 });
 
 describe("the month (#18857)", () => {
-  it("shows a day's three to-dos, or two and how many more; N more opens the day", () => {
+  it("shows a day's three to-dos, or two and how many more, which lists the day; Open this day opens it", () => {
     draw(
       [
         todo("a", { due_at: iso(at(3, 9)) }),
@@ -88,7 +90,27 @@ describe("the month (#18857)", () => {
     const more = all("todo-calendar-more", monthDay(4));
     expect(more.map((m) => m.textContent)).toEqual([t("todos.calendar_more", { count: 2 })]);
     click(more[0]);
+    expect(onMode).not.toHaveBeenCalled();
+    const list = document.querySelector<HTMLElement>('[data-testid="todo-calendar-fold-list"]')!;
+    expect(ids(all("todo-calendar-entry", list))).toEqual(["p", "q", "r", "s"]);
+    click(document.querySelector('[data-testid="todo-calendar-open-day"]')!);
     expect(onMode).toHaveBeenCalledWith("day", at(4, 0));
+    expect(document.querySelector('[data-testid="todo-calendar-fold-list"]')).toBeNull();
+  });
+
+  it("Escape puts a day's list away", () => {
+    draw(["p", "q", "r", "s"].map((id, i) => todo(id, { due_at: iso(at(4, 9 + i)) })), "month");
+    click(all("todo-calendar-more", monthDay(4))[0]);
+    expect(document.querySelector('[data-testid="todo-calendar-fold-list"]')).not.toBeNull();
+    act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    expect(document.querySelector('[data-testid="todo-calendar-fold-list"]')).toBeNull();
+  });
+
+  it("N more to-dos turns red while an overdue one is among those it hides", () => {
+    draw([...["p", "q", "r", "s"].map((id, i) => todo(id, { due_at: iso(at(4, 9 + i)) })), todo("late", { due_at: iso(at(1, 8)) }), ...["a", "b", "c"].map((id) => todo(id, { due_date: "2026-12-01" }))], "month");
+    expect(all("todo-calendar-more", monthDay(4))[0].dataset.late).toBeUndefined();
+    // all day first: a and b shown, c and the overdue 8:00 one hidden
+    expect(all("todo-calendar-more", monthDay(1))[0].dataset.late).toBe("true");
   });
 
   it("an overdue one's title is red; a done one is struck through and faded", () => {
@@ -134,44 +156,64 @@ describe("the day and the week (#18857)", () => {
     todo("late", { due_at: iso(at(1, 8)) }),
   ];
 
-  it("lines that would overlap fold into the first, which says how many more and lists them all", () => {
+  it("every to-do is a line of its own, the day's ending with its time, an overdue one's in red", () => {
     draw(crowded, "day");
     const column = all("todo-calendar-column")[0];
-    expect(ids(all("todo-calendar-entry", column))).toEqual(["late", "c"]);
-    const fold = all("todo-calendar-fold", column);
-    expect(ids(fold)).toEqual(["a"]);
-    expect(fold[0].textContent).toContain(t("todos.calendar_and_more", { count: 1 }));
-    // one thing at the end: Overdue in red
-    const late = all("todo-calendar-entry", column)[0];
-    expect(late.querySelector(".text-red")?.textContent).toBe(t("todos.calendar_overdue"));
-    click(fold[0]);
-    expect(onOpen).not.toHaveBeenCalled();
-    const list = host.ownerDocument.querySelector<HTMLElement>('[data-testid="todo-calendar-fold-list"]')!;
-    expect(ids(all("todo-calendar-entry", list))).toEqual(["a", "b"]);
-    expect(all("todo-calendar-tick", list)).toHaveLength(2);
-    click(all("todo-calendar-entry", list)[1]);
-    expect(onOpen).toHaveBeenCalledWith("b");
-    expect(document.querySelector('[data-testid="todo-calendar-fold-list"]')).toBeNull();
-  });
-
-  it("Escape puts the list away", () => {
+    expect(ids(all("todo-calendar-entry", column))).toEqual(["late", "a", "b", "c"]);
+    expect(all("todo-calendar-more", column)).toEqual([]);
+    expect(all("todo-calendar-entry-time", column).map((el) => el.textContent)).toEqual([
+      t("todos.calendar_overdue_at", { time: clock(at(1, 8)) }),
+      clock(at(1, 18)),
+      clock(at(1, 18, 20)),
+      clock(at(1, 18, 30)),
+    ]);
+    expect(all("todo-calendar-entry-time", column)[0].className).toContain("text-red");
+    // the 18:00 hour is as tall as its three lines, one under another
+    const tops = ["a", "b", "c"].map((id) => parseFloat((column.querySelector(`[data-todo-id="${id}"]`)!.parentElement as HTMLElement).style.top));
+    expect(tops[1] - tops[0]).toBe(26);
+    expect(tops[2] - tops[1]).toBe(26);
+    // the week's columns are too narrow for the time
     draw(crowded, "week");
-    click(all("todo-calendar-fold")[0]);
-    expect(document.querySelector('[data-testid="todo-calendar-fold-list"]')).not.toBeNull();
-    act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
-    expect(document.querySelector('[data-testid="todo-calendar-fold-list"]')).toBeNull();
+    expect(all("todo-calendar-entry-time")).toEqual([]);
+    expect(all("todo-calendar-entry")).toHaveLength(4);
   });
 
-  it("the All day row shows two, else one and N more, which lists them", () => {
-    draw([todo("x", { due_date: "2026-12-01" }), todo("y", { due_date: "2026-12-01" }), todo("z", { due_date: "2026-12-02" }), todo("w", { due_date: "2026-12-02" }), todo("v", { due_date: "2026-12-02" })], "week");
+  it("past six in an hour: five and N more to-dos, which opens the hour", () => {
+    const many = Array.from({ length: 8 }, (_, i) => todo(`t${i}`, { due_at: iso(at(1, 14, i)) }));
+    draw(many, "day");
+    expect(ids(all("todo-calendar-entry"))).toEqual(["t0", "t1", "t2", "t3", "t4"]);
+    const more = all("todo-calendar-more");
+    expect(more.map((m) => m.textContent)).toEqual([t("todos.calendar_more", { count: 3 })]);
+    click(more[0]);
+    expect(ids(all("todo-calendar-entry"))).toEqual(many.map((td) => td.id));
+    expect(all("todo-calendar-more")).toEqual([]);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("a run of empty hours is one band; a click opens its hours", () => {
+    draw([todo("a", { due_at: iso(at(1, 14)) })], "day");
+    const bands = () => all("todo-calendar-band").map((b) => [Number(b.dataset.from), Number(b.dataset.to)]);
+    // 9:00 is the moment's hour, never a band
+    expect(bands()).toEqual([[0, 9], [10, 14], [15, 24]]);
+    expect(all("todo-calendar-band")[1].getAttribute("aria-label")).toBe(t("todos.calendar_show_hours", { from: clock(at(1, 10)), to: clock(at(1, 14)) }));
+    click(all("todo-calendar-band")[1]);
+    expect(bands()).toEqual([[0, 9], [15, 24]]);
+  });
+
+  it("the All day row: six on a day, three a day on a week, else one fewer and N more to-dos, which shows them all", () => {
+    const allDay = (day: number, n: number) => Array.from({ length: n }, (_, i) => todo(`d${day}-${i}`, { due_date: `2026-12-0${day}` }));
+    draw([...allDay(1, 3), ...allDay(2, 4)], "week");
     const row = (day: number) => all("todo-calendar-all-day").find((c) => Number(c.dataset.day) === at(day, 0))!;
-    expect(ids(all("todo-calendar-entry", row(1)))).toEqual(["x", "y"]);
-    expect(ids(all("todo-calendar-entry", row(2)))).toEqual(["v"]);
+    expect(ids(all("todo-calendar-entry", row(1)))).toEqual(["d1-0", "d1-1", "d1-2"]);
+    expect(ids(all("todo-calendar-entry", row(2)))).toEqual(["d2-0", "d2-1"]);
     const more = all("todo-calendar-more", row(2));
     expect(more.map((m) => m.textContent)).toEqual([t("todos.calendar_more", { count: 2 })]);
     click(more[0]);
-    const list = document.querySelector<HTMLElement>('[data-testid="todo-calendar-fold-list"]')!;
-    expect(ids(all("todo-calendar-entry", list))).toEqual(["v", "w", "z"]);
+    expect(ids(all("todo-calendar-entry", row(2)))).toEqual(["d2-0", "d2-1", "d2-2", "d2-3"]);
+    expect(document.querySelector('[data-testid="todo-calendar-fold-list"]')).toBeNull();
+    draw(allDay(2, 6), "day", at(2, 0));
+    expect(all("todo-calendar-entry")).toHaveLength(6);
+    expect(all("todo-calendar-more")).toEqual([]);
   });
 
   it("the moment: a red line on today with its time in a capsule, faint across the week's other days", () => {

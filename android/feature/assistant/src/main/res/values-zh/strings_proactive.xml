@@ -27,7 +27,7 @@
     <string name="assistant_proactive_empty_body">点右上角的 ＋ 新建定时任务，或者在对话里对 Persona 说「每天 9 点给我早报」「一小时后提醒我」。</string>
     <string name="assistant_proactive_upcoming">接下来</string>
     <string name="assistant_proactive_routines">定时任务</string>
-    <string name="assistant_proactive_routines_note">到点时 Persona 按提示词去做，跑完推送到手机。时间按助手设置里的时区。</string>
+    <string name="assistant_proactive_routines_note">到点时 Persona 按提示词去做，按任务的推送设置通知手机。时间按助手设置里的时区。</string>
     <string name="assistant_proactive_followups">已安排的跟进</string>
     <string name="assistant_proactive_no_followups">没有安排的跟进</string>
     <plurals name="assistant_proactive_all_followups">
@@ -140,6 +140,15 @@
     </plurals>
 
     <!-- Runs and failures -->
+    <string name="assistant_proactive_phase_accepted">已接收</string>
+    <string name="assistant_proactive_phase_running">运行中</string>
+    <string name="assistant_proactive_phase_unconfirmed">结果未确认</string>
+    <string name="assistant_proactive_phase_succeeded">已完成</string>
+    <string name="assistant_proactive_phase_quiet">无事可报</string>
+    <string name="assistant_proactive_phase_owner_skipped">已由你跳过</string>
+    <string name="assistant_proactive_open_run_chat">打开此次运行的对话</string>
+    <string name="assistant_proactive_open_source_chat">打开来源对话</string>
+    <string name="assistant_proactive_run_legacy_fallback">已回退为旧版任务执行</string>
     <string name="assistant_proactive_outcome_ran">已运行</string>
     <string name="assistant_proactive_outcome_failed">没跑起来</string>
     <string name="assistant_proactive_outcome_skipped">已跳过</string>

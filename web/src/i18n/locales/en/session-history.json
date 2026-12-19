@@ -7,7 +7,7 @@
   "all_agents": "All agent types",
   "earlier": "Earlier",
   "empty": "No ended sessions yet.",
-  "older_search": "This hub searches titles and previews only. Update it to search conversations.",
+  "older_search": "This Persona server searches titles and previews only. Update it to search conversations.",
   "open_terminals": "Browse tabs",
   "resume_named": "Resume {title}"
 }

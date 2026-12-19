@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -19,7 +20,7 @@ func (s *Service) inboxRetryRoutes() {
 			apierr.Write(w, http.StatusForbidden, errAnswerOnly)
 			return
 		}
-		if !s.inboxUp(w, r) {
+		if !inboxItemUp(s, w, r) {
 			return
 		}
 		it, status, code, err := s.retryInboxHandling(r.Context(), r.PathValue("id"))
@@ -90,8 +91,9 @@ func (s *Service) retryInboxHandling(ctx context.Context, id string) (InboxItem,
 	// The superseded turn cannot write suggestions or finish an in-flight delivery against the new attempt.
 	a.ProcessingTurn = rand.Text()
 	a.Back, a.Wake, a.DeferredAt, a.WakeSlot = "", false, nil, false
-	a.Attempts, a.RetryAfter, a.StartedAt, a.DraftedAt = 0, nil, &now, nil
-	a.savingRetry = true
+	a.Attempts, a.RetryAfter, a.DebounceUntil, a.StartedAt, a.DraftedAt, a.RecoveryAttempts, a.TurnRetries = 0, nil, time.Time{}, &now, nil, 0, 0
+	a.Lost = inboxreconcile.TrimLostSessions(a.Lost)
+	a.deliveryFails, a.deliveryAfter, a.savingRetry = 0, time.Time{}, true
 	it.Agent = a
 	// Of advances when escalation queues source messages. The pending notes above already carry those messages.
 	if a.SessionID != "" && a.Of != it.Last && it.Context != "" {

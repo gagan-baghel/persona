@@ -1,7 +1,8 @@
 {
   "deleted": "Conversation deleted",
+  "tags_changed": "The conversation was deleted. Its tags could not be removed because tags changed on another device. Try deleting it again to finish.",
   "protected": "The main chat and background supervisor cannot be deleted. Clear the main chat's context first, then delete its archived conversation.",
-  "lead_protected": "A pinned chat can't be deleted. Unpin it first, then delete it.",
+  "lead_protected": "End this direction before deleting the chat.",
   "busy": "This conversation is working or has waiting messages or requests. Finish or stop that work before deleting it.",
   "unknown": "Conversation not found",
   "invalid": "Choose a computer and a valid conversation.",

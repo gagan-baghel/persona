@@ -1,17 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, enc, errorText } from "../../lib/api";
 import { continuationLaunch, takeoverBody, type CodexTakeoverPlan } from "../../lib/codex-takeover";
+import { resolveTakeover } from "../../lib/driver-descriptor";
 import { launchAgent } from "../../lib/new-agent";
 import { t } from "../../i18n";
 import type { Session } from "../../lib/types";
 import { Button, Dialog, IconButton, Menu, toast, useMenu } from "../../ui/atoms";
 import { upsertSession } from "../../lib/store";
+import { ClaudeTakeoverAction, claudeForkLabel } from "./ClaudeTakeoverAction";
 
 /** Localized labels for the top-bar overflow menu entries, loaded lazily with this chunk to stay off the first screen. */
-export function takeoverMenuLabels(): { takeOver: string; continueNew: string } {
+export function takeoverMenuLabels(claude = false): { takeOver: string; continueNew: string } {
   return {
     takeOver: t("chat-takeover.takeover"),
-    continueNew: t("chat-takeover.takeover_new"),
+    continueNew: claude ? claudeForkLabel() : t("chat-takeover.takeover_new"),
   };
 }
 
@@ -19,15 +21,7 @@ export function takeoverContinueLabel(): string {
   return t("chat-takeover.takeover_new");
 }
 
-export default function TakeoverAction({
-  session,
-  variant = "default",
-  takeOverRequested = false,
-  onTakeOverConsumed,
-  continueRequested = false,
-  onContinueConsumed,
-  onPendingChange,
-}: {
+export interface TakeoverActionProps {
   session: Session;
   variant?: "default" | "compact";
   /** One-shot request from the top-bar overflow menu (e.g. Terminal view); consumed via [onTakeOverConsumed]. */
@@ -38,7 +32,28 @@ export default function TakeoverAction({
   onContinueConsumed?: () => void;
   /** True while a request or confirmation dialog is active, so hosts keep this mounted across SSE updates. */
   onPendingChange?: (pending: boolean) => void;
-}) {
+}
+
+const TAKEOVER_VIEWS = {
+  claude: ClaudeTakeoverAction,
+  codex: CodexTakeoverAction,
+} as const;
+
+export default function TakeoverAction(props: TakeoverActionProps) {
+  const { kind } = resolveTakeover(props.session);
+  const View = kind === "claude" || kind === "codex" ? TAKEOVER_VIEWS[kind] : null;
+  return View ? <View {...props} /> : null;
+}
+
+function CodexTakeoverAction({
+  session,
+  variant = "default",
+  takeOverRequested = false,
+  onTakeOverConsumed,
+  continueRequested = false,
+  onContinueConsumed,
+  onPendingChange,
+}: TakeoverActionProps) {
   const [plan, setPlan] = useState<CodexTakeoverPlan | null>(null);
   const [loading, setLoading] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);

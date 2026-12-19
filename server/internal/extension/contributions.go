@@ -31,10 +31,12 @@ func (m *Manifest) SwitchedElsewhere(point, id string) bool {
 }
 
 // Without is the manifest with the contributions in disabled ("<point>/<id>") taken out: what takes effect. Keys it
-// does not have and the ones switched elsewhere (SwitchedElsewhere) are ignored. The manifest itself when nothing is
-// taken out.
+// does not have and the ones switched elsewhere (SwitchedElsewhere) are ignored.
 func (m *Manifest) Without(disabled []string) *Manifest {
-	if m == nil || len(disabled) == 0 {
+	if m == nil {
+		return nil
+	}
+	if len(disabled) == 0 {
 		return m
 	}
 	var out *Manifest

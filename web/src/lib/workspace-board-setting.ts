@@ -112,10 +112,22 @@ const subscribe = (l: () => void) => {
   };
 };
 
+const subscribePassive = (l: () => void) => {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+};
+
 /** The switch, and `retry` to read it again (Retry beside a failed read; the pages are lazy, and a name this module
  *  did not hand them before would rename the first screen's imports). */
 export function useWorkspaceBoardSetting(): WorkspaceBoardSetting & { retry: () => Promise<void> } {
   return { ...useSyncExternalStore(subscribe, getWorkspaceBoardSetting, getWorkspaceBoardSetting), retry: refreshWorkspaceBoardSetting };
+}
+
+/** Side-effect-free read of the already-loaded workspace board flag (never triggers a network fetch). */
+export function useLoadedWorkspaceBoardEnabled(): boolean | null {
+  return useSyncExternalStore(subscribePassive, () => state.enabled, () => null);
 }
 
 /** Only for tests: back to "not answered yet". */

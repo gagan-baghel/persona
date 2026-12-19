@@ -145,6 +145,24 @@ describe("translations", () => {
     expect(calls.list).toHaveLength(1);
   });
 
+  it("does not re-queue a text that is already in flight", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let finish!: (value: { texts: string[] }) => void;
+    calls.reply = () => new Promise<{ texts: string[] }>((resolve) => { finish = resolve; });
+
+    requestTranslation("In flight greeting", "zh-Hans");
+    await vi.advanceTimersByTimeAsync(350);
+    expect(calls.list).toHaveLength(1);
+
+    // Same text requested again before the first POST settles must not trigger a second POST.
+    requestTranslation("In flight greeting", "zh-Hans");
+    finish({ texts: ["译：In flight greeting"] });
+    await vi.advanceTimersByTimeAsync(350);
+
+    expect(calls.list).toHaveLength(1);
+    expect(translationOf("In flight greeting", "zh-Hans")).toBe("译：In flight greeting");
+  });
+
   it("asks for a mail's translation once", async () => {
     calls.reply = () => ({ subject: "主题", text: "正文" });
     const a = await translateMail("acc1", 504, "INBOX", "zh-Hans");

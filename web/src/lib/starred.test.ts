@@ -7,7 +7,8 @@ const io = vi.hoisted(() => ({
   fullItem: vi.fn(),
   signal: new Map<string, () => void>(),
   toast: vi.fn(),
-  rows: new Map<string, { id?: string; pending?: "add" | "remove" }>(),
+  rows: new Map<string, { id?: string; pending?: "add" | "remove"; seq?: number }>(),
+  canWrite: false,
 }));
 
 vi.mock("./api", async (original) => ({
@@ -28,7 +29,10 @@ vi.mock("../ui/atoms", async (original) => ({
 }));
 vi.mock("./starred-rows", async (original) => ({
   ...await original<typeof import("./starred-rows")>(),
-  setStarredRows: (rows: typeof io.rows) => { io.rows = rows; },
+  setStarredRows: (rows: typeof io.rows, canWrite?: boolean) => {
+    io.rows = rows;
+    if (canWrite !== undefined) io.canWrite = canWrite;
+  },
 }));
 
 import { setPairedToken, setToken } from "./api";
@@ -159,4 +163,29 @@ it("indexes identical item IDs separately in Agent and Assistant chats", async (
   await Promise.resolve();
   expect(io.rows.get(starKey(agent))?.id).toBe(agent.id);
   expect(io.rows.get(starKey(assistant))?.id).toBe(assistant.id);
+});
+
+it("propagates optional seq on addStar, compact index refs, and optimistic pending rows", async () => {
+  const sequenced = { ...star, id: "seq-star", item_id: "reply-9#0", seq: 42 };
+  refs = [sequenced];
+  startStarred();
+  await Promise.resolve();
+  expect(io.rows.get(starKey(sequenced))).toEqual({ id: "seq-star", seq: 42 });
+  expect(io.canWrite).toBe(true);
+
+  const nextInput: StarInput = { ...star, item_id: "reply-10#0", seq: 58, text: "Important conclusion" };
+  let finishPost: (data: { star: Star }) => void = () => {};
+  io.request.mockImplementationOnce(async (path: string, init?: { method?: string; json?: StarInput }) => {
+    expect(path).toBe("/assistant/starred");
+    expect(init?.method).toBe("POST");
+    expect(init?.json?.seq).toBe(58);
+    return new Promise((resolve) => { finishPost = resolve; });
+  });
+  const pendingAdd = addStar(nextInput);
+  expect(io.rows.get(starKey(nextInput))).toEqual({ id: undefined, pending: "add", seq: 58 });
+  const created: Star = { ...nextInput, id: "star-58", starred_at: "2026-12-02T00:00:00Z" };
+  refs = [sequenced, created];
+  finishPost({ star: created });
+  await pendingAdd;
+  expect(io.rows.get(starKey(nextInput))).toEqual({ id: "star-58", seq: 58 });
 });

@@ -30,10 +30,15 @@ import { StatusMark } from "../../ui/StatusMark";
 import { useNow } from "../../ui/atoms";
 import { AgentRowMenu } from "../AgentMenus";
 import { DeleteSessionDialog, RenameDialog } from "../chat/SessionDialogs";
+import { lazyDialog } from "../LazyOverlay";
 import { LinkTodoDialog } from "../LinkTodoDialog";
+
+const MoveToDirectionDialog = lazyDialog(() => import("../MoveToDirectionDialog").then((m) => m.MoveToDirectionDialog));
 import { type GoFn, GroupCount, type RegFn, type RowMenuFn, Section, SidebarGroup } from "../SidebarParts";
-import { SessionRow } from "../SidebarRows";
+import { useSidebarRows } from "../sidebar-rows-surface";
 import { NeedsCount, ShowMoreRow } from "../SidebarSection";
+import { ListLoading } from "../../ui/ListError";
+import { spaceLabel } from "../../lib/space-name";
 
 const REFRESH_THROTTLE_MS = 5_000;
 
@@ -75,6 +80,7 @@ function HighlightsSection({
   go: GoFn;
   onRowMenu: RowMenuFn;
 }) {
+  const { SessionRow } = useSidebarRows();
   const holds = group.items.some((it) => `s:${it.machine_id}/${it.session_id}` === activeKey);
   const [folded, toggleFolded] = useFolded(`highlights:${group.id}`, group.default_folded, { follow: true, holds });
   const [expandedAll, setExpandedAll] = useState(false);
@@ -100,7 +106,7 @@ function HighlightsSection({
     const k = `s:${s.machine_id}/${s.session_id}`;
     const where = [
       machines.length > 1 ? machineWithHub(s.machine_id, [...machines]) : "",
-      s.space_name || baseName(s.cwd),
+      spaceLabel(s) || baseName(s.cwd),
     ].filter(Boolean).join(" · ");
     const subline = formatHighlightReason(it, nowMs);
     return (
@@ -204,6 +210,7 @@ export function HighlightsList({
   const [renaming, setRenaming] = useState<Session | null>(null);
   const [deleting, setDeleting] = useState<Session | null>(null);
   const [linkTarget, setLinkTarget] = useState<Session | null>(null);
+  const [moveTarget, setMoveTarget] = useState<Session | null>(null);
   const onRowMenu = useCallback<RowMenuFn>((s, anchor, at, readSource) => {
     setRowMenu((m) => (!at && m?.anchor === anchor ? null : { s, anchor, at, readSource }));
   }, []);
@@ -293,17 +300,17 @@ export function HighlightsList({
   return (
     <div data-agents-highlights>
       {offlineOrError && data && (
-        <div data-highlights-offline className="mx-1 mt-1.5 rounded-[7px] bg-inset px-2 py-1 text-submeta text-ink-3">
+        <div data-highlights-offline className="mx-1 mt-1.5 rounded-row bg-inset px-2 py-1 text-submeta text-ink-3">
           {t("agents-highlights.offline_cached")}
         </div>
       )}
 
       {loading && !data && (
-        <div className="px-2 py-1.5 text-label text-ink-3">{t("sidebar.loading")}</div>
+        <ListLoading />
       )}
 
       {!loading && !data && error && (
-        <ListError text={t("sidebar.agents_read_failed", { error })} onRetry={() => load(true)} />
+        <ListError text={t("sidebar.agents_read_failed")} original={error} onRetry={() => load(true)} />
       )}
 
       {!loading && data && rawGroups.length === 0 && (
@@ -363,6 +370,7 @@ export function HighlightsList({
           onRename={setRenaming}
           onDelete={setDeleting}
           onLinkTodo={setLinkTarget}
+          onMoveToDirection={setMoveTarget}
         />
       )}
       {renaming && <RenameDialog open session={renaming} onClose={() => setRenaming(null)} />}
@@ -375,6 +383,7 @@ export function HighlightsList({
         />
       )}
       <LinkTodoDialog open={Boolean(linkTarget)} session={linkTarget ?? undefined} onClose={() => setLinkTarget(null)} />
+      <MoveToDirectionDialog open={Boolean(moveTarget)} session={moveTarget ?? undefined} onClose={() => setMoveTarget(null)} />
     </div>
   );
 }

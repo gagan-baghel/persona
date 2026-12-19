@@ -138,15 +138,20 @@ func TestMemorySourceOutlets(t *testing.T) {
 
 // fakeMemoryCaller answers memory.entries from pages by the cursor it is asked with ("" the first), or err.
 type fakeMemoryCaller struct {
-	pages map[string]json.RawMessage
-	err   error
-	asked []string
+	pages   map[string]json.RawMessage
+	err     error
+	asked   []string
+	contrib string
 }
 
 func (f *fakeMemoryCaller) Call(ctx context.Context, method string, params, out any) error {
 	p := params.(wire.MemoryEntriesParams)
 	f.asked = append(f.asked, p.After)
-	if method != "memory.entries" || p.Contribution != "memory" || p.Limit != 200 {
+	wantContrib := f.contrib
+	if wantContrib == "" {
+		wantContrib = "memory"
+	}
+	if method != "memory.entries" || p.Contribution != wantContrib || p.Limit != 200 {
 		return fmt.Errorf("asked %s %+v", method, p)
 	}
 	if f.err != nil {
@@ -291,7 +296,10 @@ func TestMemoryConnector(t *testing.T) {
 
 // memReadConnector is a fake connector with two read tools: <id>_read only the assistant gets, <id>_agentread the
 // coding agents get too.
-type memReadConnector struct{ id string }
+type memReadConnector struct {
+	id    string
+	calls int
+}
 
 func (c *memReadConnector) ID() string   { return c.id }
 func (c *memReadConnector) Name() string { return "QA" }
@@ -302,6 +310,7 @@ func (c *memReadConnector) Tools() []proto.Tool {
 	return []proto.Tool{{Name: c.id + "_read", Description: "qa: read"}, {Name: c.id + "_agentread", Description: "qa: read for agents"}}
 }
 func (c *memReadConnector) Call(context.Context, string, json.RawMessage) (string, error) {
+	c.calls++
 	return "qa: entries", nil
 }
 
@@ -315,6 +324,9 @@ func memorySourceRegistry(t *testing.T, contributes map[string]string) *extensio
 		if err := json.Unmarshal([]byte(c), &m.Contributes); err != nil {
 			t.Fatal(err)
 		}
+		if err := m.Validate(); err != nil {
+			t.Fatal(err)
+		}
 		if err := reg.AddBuiltin(m, "/opt/"+id, true); err != nil {
 			t.Fatal(err)
 		}
@@ -325,25 +337,99 @@ func memorySourceRegistry(t *testing.T, contributes map[string]string) *extensio
 	return reg
 }
 
-// The read tools of a declaring extension's connector are neither listed for the assistant's conversations nor callable
-// there, while the coding agents' list keeps its agent tool; another extension's connector keeps both. Its own MCP
-// servers do not reach the assistant either; another extension's do.
-func TestMemoryWithheldTools(t *testing.T) {
-	ctx := context.Background()
+func memoryOutletManager(t *testing.T) *Manager {
+	t.Helper()
 	h := newTestManager(t)
 	h.connectors = connector.NewRegistry(nil)
 	h.extensions = newExtensions(t.TempDir(), nil, h.logf)
 	h.extensions.reg = memorySourceRegistry(t, map[string]string{
 		"qa-memory": `{"memory_sources": [{"id": "memory", "name": "QA memory"}], "connectors": [{"id": "qamem", "name": "QA", "capabilities": ["tools"]}],
+			"ui": [{"id": "lists", "title": "Lists", "placement": "extension_page"}],
+			"prompts": [{"id": "review-list", "kind": "quick", "title": "Review", "text": "Review this list."}],
+			"skills": [{"id": "memory-docs", "source": "data", "dir": "skills"}],
 			"mcp_servers": [{"id": "qamemrecall", "command": "qa-memory", "args": ["mcp"]}]}`,
 		"qa-other": `{"connectors": [{"id": "qaother", "name": "QA", "capabilities": ["tools"]}],
+			"skills": [{"id": "other-docs", "source": "data", "dir": "skills"}],
 			"mcp_servers": [{"id": "qaotherrecall", "command": "qa-other", "args": ["mcp"]}]}`,
 	})
+	for _, id := range []string{"qa-memory", "qa-other"} {
+		mustWrite(t, filepath.Join(h.extensions.reg.DataDir(id), "skills", id, "SKILL.md"), "# "+id+"\n")
+	}
 	for _, id := range []string{"qamem", "qaother"} {
 		if err := h.addConnector(&memReadConnector{id: id}); err != nil {
 			t.Fatal(err)
 		}
 	}
+	return h
+}
+
+func TestMemoryWithheldTools(t *testing.T) {
+	manager := memoryOutletManager(t)
+	registry := manager.extensions.reg
+	for _, enabled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("export=%t", enabled), func(t *testing.T) {
+			if err := registry.SetContribution(t.Context(), "qa-memory", "memory_sources", "memory", enabled, "test"); err != nil {
+				t.Fatal(err)
+			}
+			if sources := registry.MemorySources(); len(sources) != 1 || sources[0].On != enabled {
+				t.Fatalf("expected a declared source with export=%t, got %+v", enabled, sources)
+			}
+			assertUnboundAssistantOutlets(t, manager)
+		})
+	}
+}
+
+func TestWorkspaceContractKeepsUnboundAssistantIsolated(t *testing.T) {
+	manager := memoryOutletManager(t)
+	registry := manager.extensions.reg
+	if err := registry.SetContribution(t.Context(), "qa-memory", "memory_sources", "memory", false, "test"); err != nil {
+		t.Fatal(err)
+	}
+	example := func(definition string) []byte {
+		t.Helper()
+		raw, err := os.ReadFile("../../../schema/extension/examples/plugin/" + definition + ".checklist.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	scope, err := registry.SnapshotExact("qa-memory").ParseConversationScope(example("ConversationScope"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, err := scope.ParseIntent("lists", example("ConversationIntent"))
+	if err != nil || intent.PromptID != "review-list" || intent.ObjectRef != "obj_7f2a" || intent.ContextRef != "ctx_91bd" {
+		t.Fatalf("open checklist: %+v, %v", intent, err)
+	}
+	read, err := scope.CheckTarget("checklist", "obj_7f2a", wire.WorkspaceOperationRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projection, err := read.ParseProjection("ctx_91bd", example("WorkspaceProjection"))
+	if err != nil || projection.Provenance != "reference" || len(projection.Entries) != 1 || len(projection.NotAttached) != 1 {
+		t.Fatalf("read checklist: %+v, %v", projection, err)
+	}
+	write, err := scope.CheckTarget("checklist", "obj_7f2a", wire.WorkspaceOperationProposeUpdate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal, err := write.ParseApplyRequest("req_38ca", projection.Revision, example("WorkspaceApplyRequest"))
+	if err != nil || proposal.Operations[0].EntryID != projection.Entries[0].EntryID {
+		t.Fatalf("propose checklist change: %+v, %v", proposal, err)
+	}
+	if _, err := extension.ParseWorkspaceApplyResult(proposal, example("WorkspaceApplyResult")); err != nil {
+		t.Fatal(err)
+	}
+	result, handled := manager.CallTool(t.Context(), "qa-machine", "qa-main", "qamem_read", example("ConversationIntent"), true)
+	if !handled || !result.IsError {
+		t.Fatalf("an intent in tool arguments bypassed the unbound session's filter: %+v", result)
+	}
+	assertUnboundAssistantOutlets(t, manager)
+}
+
+func assertUnboundAssistantOutlets(t *testing.T, h *Manager) {
+	t.Helper()
+	ctx := t.Context()
 	names := func(tools []proto.Tool) string {
 		var out []string
 		for _, tl := range tools {
@@ -362,6 +448,10 @@ func TestMemoryWithheldTools(t *testing.T) {
 		if !slices.ContainsFunc(offered, func(tl proto.Tool) bool { return tl.Name == name }) {
 			t.Errorf("%s not offered in the assistant's conversations: %s", name, names(offered))
 		}
+		result, handled := h.CallTool(ctx, "qa-machine", "qa-main", name, json.RawMessage(`{}`), true)
+		if !handled || result.IsError || len(result.Content) != 1 || result.Content[0].Text != "qa: entries" {
+			t.Errorf("ordinary read %s: %+v, handled=%t", name, result, handled)
+		}
 	}
 	if agents, _ := h.AgentTools(ctx, false); names(agents) != "qamem_agentread,qaother_agentread" {
 		t.Errorf("coding agents' tools = %s", names(agents))
@@ -370,6 +460,15 @@ func TestMemoryWithheldTools(t *testing.T) {
 		if res, handled := h.CallTool(ctx, "qa-machine", "qa-main", name, json.RawMessage(`{}`), true); !handled || !res.IsError {
 			t.Errorf("%s called in an assistant conversation: %+v %v", name, res, handled)
 		}
+	}
+	if calls := h.connectors.Get("qamem").(*memReadConnector).calls; calls != 0 {
+		t.Errorf("withheld reads reached the connector %d times", calls)
+	}
+	if local, _ := h.extensions.dataSkillsOf(h.extensions.reg.Get("qa-memory")); len(local) != 1 || local[0].Name != "qa-memory" {
+		t.Fatalf("expected a published data skill before Assistant filtering: %+v", local)
+	}
+	if skills := h.extensions.extensionSkills(""); len(skills) != 1 || skills[0].Extension != "qa-other" || string(skills[0].Files["SKILL.md"]) != "# qa-other\n" {
+		t.Errorf("only the ordinary extension's data skill should reach the Assistant: %+v", skills)
 	}
 	var servers []string
 	for _, s := range h.extensions.assistantMCPServers() {
@@ -412,5 +511,289 @@ func TestReadMemoryPagesMaxPagesBound(t *testing.T) {
 	pages, err := readMemoryPages(ctx, f, "memory", b)
 	if err != nil || len(pages) != 2 {
 		t.Fatalf("MaxPages=2: pages=%d err=%v", len(pages), err)
+	}
+}
+
+func TestMemoryChangedTargetedSingleSourceInvalidation(t *testing.T) {
+	h, _ := extensionTestHub(t)
+	ctx := context.Background()
+
+	installMem := func(id, contrib, name string) *extension.Extension {
+		dir := t.TempDir()
+		self, _ := os.Executable()
+		_ = os.MkdirAll(filepath.Join(dir, "bin"), 0o755)
+		_ = os.WriteFile(filepath.Join(dir, "bin", "memory"), []byte("#!/bin/sh\nPERSONA_TEST_PLUGIN=memory exec "+self+" \"$@\"\n"), 0o755)
+		manifest := fmt.Sprintf(`{"manifest_version": 1, "id": %q, "name": %q, "version": "1.0.0",
+			"engines": {"plugin_protocol": 1}, "runtime": {"command": {%q: "bin/memory"}},
+			"contributes": {"memory_sources": [{"id": %q, "name": %q}]}}`,
+			id, name, runtime.GOOS+"-"+runtime.GOARCH, contrib, name)
+		_ = os.WriteFile(filepath.Join(dir, extension.ManifestFile), []byte(manifest), 0o644)
+		installForTest(t, h, dir)
+		return h.extensions.reg.SnapshotExact(id)
+	}
+	pA := installMem("qa-mem-a", "memory-a", "QA Mem A")
+	pB := installMem("qa-mem-b", "memory-b", "QA Mem B")
+	plainPkg := declarativePackage(t, `{"manifest_version": 1, "id": "qa-plain-ext", "name": "QA Plain", "version": "1.0.0", "contributes": {"prompts": [{"id": "plain-about", "kind": "instructions", "file": "assistant/about.md"}]}}`)
+	_ = os.MkdirAll(filepath.Join(plainPkg, "assistant"), 0o755)
+	_ = os.WriteFile(filepath.Join(plainPkg, "assistant", "about.md"), []byte("qa plain note\n"), 0o644)
+	installForTest(t, h, plainPkg)
+	pPlain := h.extensions.reg.SnapshotExact("qa-plain-ext")
+
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	h.extensions.memory.now = func() time.Time { return now }
+	procGens := map[string]uint64{"qa-mem-a": 1, "qa-mem-b": 1}
+	h.extensions.memory.procGen = func(hp *hubExtension) uint64 {
+		if hp == nil {
+			return 0
+		}
+		return procGens[hp.id]
+	}
+
+	callerA := &fakeMemoryCaller{contrib: "memory-a", pages: map[string]json.RawMessage{
+		"": json.RawMessage(`{"entries": [{"id": "a-1", "text": "alpha v1", "status": "active"}], "tagged": true, "has_more": false}`),
+	}}
+	callerB := &fakeMemoryCaller{contrib: "memory-b", pages: map[string]json.RawMessage{
+		"": json.RawMessage(`{"entries": [{"id": "b-1", "text": "beta v1", "status": "active"}], "tagged": true, "has_more": false}`),
+	}}
+	h.extensions.memory.caller = func(ext string) memoryCaller {
+		switch ext {
+		case "qa-mem-a":
+			return callerA
+		case "qa-mem-b":
+			return callerB
+		default:
+			return nil
+		}
+	}
+
+	hpA := h.extensions.get("qa-mem-a")
+	hpB := h.extensions.get("qa-mem-b")
+	hpPlain := h.extensions.get("qa-plain-ext")
+	notified := 0
+	h.OnMemorySourcesChanged(func(context.Context) { notified++ })
+
+	// 1. Initial full read polls both active sources.
+	reads := h.MemorySourceReads(ctx, memoryTestBounds())
+	if len(reads) != 2 || len(callerA.asked) != 1 || len(callerB.asked) != 1 {
+		t.Fatalf("initial reads=%d askedA=%d askedB=%d", len(reads), len(callerA.asked), len(callerB.asked))
+	}
+
+	// 2. Non-memory extension, malformed JSON, unknown contribution, and cross-extension spoof of another active
+	// extension's contribution ("memory-b" from qa-mem-a) are all safely ignored.
+	h.extensions.memoryChanged(hpPlain, pPlain, json.RawMessage(`{"data_generation": 1}`))
+	h.extensions.memoryChanged(hpA, pA, json.RawMessage(`{invalid`))
+	h.extensions.memoryChanged(hpA, pA, json.RawMessage(`{"contribution": "other", "data_generation": 1}`))
+	h.extensions.memoryChanged(hpA, pA, json.RawMessage(`{"contribution": "memory-b", "data_generation": 1}`))
+	if notified != 0 {
+		t.Fatalf("ignored events notified=%d, want 0", notified)
+	}
+
+	// 3. Targeted memory.changed for qa-mem-a fires callback and re-reads ONLY qa-mem-a, reusing fresh qa-mem-b.
+	callerA.pages[""] = json.RawMessage(`{"entries": [{"id": "a-1", "text": "alpha v2 after mark_wrong", "status": "active"}], "tagged": true, "has_more": false}`)
+	h.extensions.memoryChanged(hpA, pA, json.RawMessage(`{"contribution": "memory-a", "data_generation": 1, "reason": "mark_wrong"}`))
+	if notified != 1 {
+		t.Fatalf("after gen=1 notified=%d, want 1", notified)
+	}
+	reads = h.MemorySourceReads(ctx, memoryTestBounds())
+	if len(reads) != 2 || len(callerA.asked) != 2 || len(callerB.asked) != 1 {
+		t.Fatalf("targeted read: reads=%d askedA=%d askedB=%d, want A=2 B=1", len(reads), len(callerA.asked), len(callerB.asked))
+	}
+	if reads[0].Pages[0].Entries[0].Text != "alpha v2 after mark_wrong" || reads[1].Pages[0].Entries[0].Text != "beta v1" {
+		t.Fatalf("unexpected targeted read contents: A=%+v B=%+v", reads[0].Pages, reads[1].Pages)
+	}
+
+	// 4. Duplicate or out-of-order data_generation is deduplicated.
+	h.extensions.memoryChanged(hpA, pA, json.RawMessage(`{"contribution": "memory-a", "data_generation": 1}`))
+	if notified != 1 {
+		t.Fatalf("duplicate gen=1 notified=%d, want 1", notified)
+	}
+
+	// 5. Higher data_generation invalidates again; omitted contribution/generation also invalidates unconditionally.
+	h.extensions.memoryChanged(hpA, pA, json.RawMessage(`{"contribution": "memory-a", "data_generation": 2}`))
+	if notified != 2 {
+		t.Fatalf("gen=2 notified=%d, want 2", notified)
+	}
+	_ = h.MemorySourceReads(ctx, memoryTestBounds())
+	if len(callerA.asked) != 3 || len(callerB.asked) != 1 {
+		t.Fatalf("after gen=2: askedA=%d askedB=%d, want A=3 B=1", len(callerA.asked), len(callerB.asked))
+	}
+	h.extensions.memoryChanged(hpA, pA, json.RawMessage(`{}`))
+	if notified != 3 {
+		t.Fatalf("empty params notified=%d, want 3", notified)
+	}
+	_ = h.MemorySourceReads(ctx, memoryTestBounds())
+	if len(callerA.asked) != 4 || len(callerB.asked) != 1 {
+		t.Fatalf("after empty params: askedA=%d askedB=%d, want A=4 B=1", len(callerA.asked), len(callerB.asked))
+	}
+
+	// 6. In-place host.Proc crash-restart / reconnect (same *hubExtension pointer, proc.Generation() incremented):
+	// (a) markChanged resets lastGen=2 so data_generation=1 from the restarted child is accepted (not dropped).
+	procGens["qa-mem-a"] = 2
+	h.extensions.memoryChanged(hpA, pA, json.RawMessage(`{"contribution": "memory-a", "data_generation": 1}`))
+	if notified != 4 {
+		t.Fatalf("in-place restart gen=1 notified=%d, want 4", notified)
+	}
+	_ = h.MemorySourceReads(ctx, memoryTestBounds())
+	if len(callerA.asked) != 5 || len(callerB.asked) != 1 {
+		t.Fatalf("after in-place restart gen=1: askedA=%d askedB=%d, want A=5 B=1", len(callerA.asked), len(callerB.asked))
+	}
+	// (b) If qa-mem-a crashes/restarts again (procGen 2 -> 3) and sibling qa-mem-b triggers a targeted refresh
+	// before qa-mem-a emits any event, beginRead must NOT reuse qa-mem-a's pre-restart cached read.
+	procGens["qa-mem-a"] = 3
+	callerA.pages[""] = json.RawMessage(`{"entries": [{"id": "a-1", "text": "alpha v3 after in-place restart", "status": "active"}], "tagged": true, "has_more": false}`)
+	h.extensions.memoryChanged(hpB, pB, json.RawMessage(`{"contribution": "memory-b", "data_generation": 1}`))
+	if notified != 5 {
+		t.Fatalf("sibling targeted event notified=%d, want 5", notified)
+	}
+	reads = h.MemorySourceReads(ctx, memoryTestBounds())
+	if len(callerA.asked) != 6 || len(callerB.asked) != 2 || reads[0].Pages[0].Entries[0].Text != "alpha v3 after in-place restart" {
+		t.Fatalf("in-place restart invalidated pre-crash cache: askedA=%d askedB=%d A=%+v", len(callerA.asked), len(callerB.asked), reads[0].Pages)
+	}
+
+	// 6b. Replacement *hubExtension runtime instance (applyRuntime) also resets generation tracking.
+	hpARestart := &hubExtension{id: "qa-mem-a"}
+	h.extensions.mu.Lock()
+	h.extensions.byID["qa-mem-a"] = hpARestart
+	h.extensions.mu.Unlock()
+	h.extensions.memoryChanged(hpARestart, pA, json.RawMessage(`{"contribution": "memory-a", "data_generation": 1}`))
+	if notified != 6 {
+		t.Fatalf("restarted runtime gen=1 notified=%d, want 6", notified)
+	}
+	_ = h.MemorySourceReads(ctx, memoryTestBounds())
+	if len(callerA.asked) != 7 || len(callerB.asked) != 2 {
+		t.Fatalf("after runtime restart gen=1: askedA=%d askedB=%d, want A=7 B=2", len(callerA.asked), len(callerB.asked))
+	}
+
+	// 7. Periodic refresh (no memory.changed) reads ALL active sources, keeping legacy extensions 100% compatible.
+	callerB.pages[""] = json.RawMessage(`{"entries": [{"id": "b-1", "text": "beta v2", "status": "active"}], "tagged": true, "has_more": false}`)
+	reads = h.MemorySourceReads(ctx, memoryTestBounds())
+	if len(callerA.asked) != 8 || len(callerB.asked) != 3 || reads[1].Pages[0].Entries[0].Text != "beta v2" {
+		t.Fatalf("periodic full read: askedA=%d askedB=%d B=%+v", len(callerA.asked), len(callerB.asked), reads[1].Pages)
+	}
+
+	// 8. When sibling cache exceeds memorySourceCacheFresh (60s), targeted refresh re-reads sibling too.
+	now = now.Add(memorySourceCacheFresh + time.Second)
+	h.extensions.memoryChanged(hpARestart, pA, json.RawMessage(`{"contribution": "memory-a", "data_generation": 2}`))
+	_ = h.MemorySourceReads(ctx, memoryTestBounds())
+	if len(callerA.asked) != 9 || len(callerB.asked) != 4 {
+		t.Fatalf("stale sibling during targeted read: askedA=%d askedB=%d, want A=9 B=4", len(callerA.asked), len(callerB.asked))
+	}
+
+	// 9. Disabled extension's memory.changed is ignored.
+	if err := h.extensions.reg.SetEnabled(ctx, "qa-mem-a", false, "test"); err != nil {
+		t.Fatalf("disable qa-mem-a: %v", err)
+	}
+	beforeNotified := notified
+	h.extensions.memoryChanged(hpARestart, pA, json.RawMessage(`{"contribution": "memory-a", "data_generation": 99}`))
+	if notified != beforeNotified {
+		t.Fatalf("disabled extension memory.changed notified=%d, want %d", notified, beforeNotified)
+	}
+}
+
+type sceneCaller struct {
+	requests []wire.MemoryEntriesParams
+	reject   error
+	paginate bool
+}
+
+func (c *sceneCaller) Call(_ context.Context, _ string, params, out any) error {
+	p := params.(wire.MemoryEntriesParams)
+	c.requests = append(c.requests, p)
+	if p.Query != "" && c.paginate && p.After == "" {
+		*(out.(*json.RawMessage)) = json.RawMessage(`{"entries":[],"tagged":true,"has_more":true,"after":"next"}`)
+		return nil
+	}
+	if p.Query != "" && c.reject != nil {
+		return c.reject
+	}
+	*(out.(*json.RawMessage)) = json.RawMessage(`{"entries":[{"id":"a","text":"a","status":"active","speaker_verified":false,"where":{"mode":"limited","places":[{"kind":"project","id":"demo"}]},"layer":"stance","domain":"work","topic":"demo","source_ref":"doc:a","updated_at":"2026-01-01T00:00:00Z"}],"tagged":true,"has_more":false}`)
+	return nil
+}
+func TestMemorySceneStrictFallbackAndRestart(t *testing.T) {
+	for _, err := range []error{&rpc.Error{Code: "invalid", Message: "invalid arguments: json: unknown field space"}, errors.New("json: unknown field query")} {
+		gen := uint64(1)
+		tracker := memorySourcesTracker{procGen: func(*hubExtension) uint64 { return gen }}
+		hp := &hubExtension{}
+		c := &sceneCaller{reject: err}
+		p := wire.MemoryEntriesParams{Space: "team", Domain: "work", Projects: []string{"demo"}, Layers: []string{"stance"}, Query: "demo"}
+		read := func() MemorySourceRead {
+			r := MemorySourceRead{Contribution: "memory"}
+			if !tracker.readScene(t.Context(), hp, gen, c, memoryTestBounds(), p, &r) {
+				r.Pages, r.Err = readMemoryPages(t.Context(), c, r.Contribution, memoryTestBounds())
+			}
+			if r.Err != nil || len(r.Pages) != 1 {
+				t.Fatal(r.Err)
+			}
+			return r
+		}
+		read()
+		read()
+		if len(c.requests) != 3 || c.requests[0].Space != "team" || len(c.requests[0].Layers) != 1 || len(c.requests[0].Projects) != 1 || c.requests[0].Domain != "work" {
+			t.Fatal(c.requests)
+		}
+		for _, req := range c.requests[1:] {
+			b, _ := json.Marshal(req)
+			if string(b) != `{"contribution":"memory","limit":200}` {
+				t.Fatal(string(b))
+			}
+		}
+		gen++
+		c.reject = nil
+		e := read().Pages[0].Entries[0]
+		if c.requests[3].Query != "demo" || e.SpeakerVerified == nil || *e.SpeakerVerified || e.Where.Places[0].ID != "demo" || e.Domain != "work" || e.Layer != "stance" || e.Topic != "demo" || e.SourceRef != "doc:a" || e.UpdatedAt == "" {
+			t.Fatal(e)
+		}
+	}
+}
+
+func TestMemorySceneTransientFailureKeepsCapability(t *testing.T) {
+	for _, tc := range []struct {
+		page    bool
+		message string
+	}{
+		{false, "invalid search"}, {true, "bad after"}, {true, "unknown field in cursor"},
+	} {
+		tracker, hp := memorySourcesTracker{}, &hubExtension{}
+		c := &sceneCaller{reject: &rpc.Error{Code: "invalid", Message: tc.message}, paginate: tc.page}
+		p := wire.MemoryEntriesParams{Query: "roadmap"}
+		r := MemorySourceRead{Contribution: "memory"}
+		if tracker.readScene(t.Context(), hp, 0, c, memoryTestBounds(), p, &r) || hp.legacyMemoryGeneration.Load() != nil || r.SceneMatched || len(r.Pages) != 0 {
+			t.Fatalf("failed scene must use local matching this turn: %+v", tc)
+		}
+		c.reject = nil
+		if !tracker.readScene(t.Context(), hp, 0, c, memoryTestBounds(), p, &r) || !r.SceneMatched || r.Err != nil {
+			t.Fatalf("lost scene support: %+v", r)
+		}
+	}
+}
+
+func TestMemorySceneTimeoutBorrowsPoolReadOnly(t *testing.T) {
+	h, _ := extensionTestHub(t)
+	installForTest(t, h, memorySourcePackage(t))
+	now := time.Now()
+	m := &h.extensions.memory
+	m.now = func() time.Time { return now }
+	c := &sceneCaller{}
+	m.caller = func(string) memoryCaller { return c }
+	b := memoryTestBounds()
+	if r := h.MemorySourceReads(t.Context(), b); len(r) != 1 || r[0].Err != nil {
+		t.Fatal(r)
+	}
+	key := memorySourceKey{extension: "qa-memory", contribution: "memory"}
+	now = now.Add(memorySourceCacheFresh + time.Second)
+	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	for _, age := range []time.Duration{0, 16 * time.Minute} {
+		now = now.Add(age)
+		r := h.MemorySceneReads(expired, b, wire.MemoryEntriesParams{Query: "demo"})
+		if len(r) != 1 || r[0].SceneMatched || (r[0].Err == nil) != (age == 0) || len(c.requests) != 1 {
+			t.Fatalf("invalid fallback at %v: %+v", age, r)
+		}
+		m.mu.Lock()
+		ok := m.entries[key].cachedOK
+		m.mu.Unlock()
+		if !ok {
+			t.Fatal("scene invalidated the pool")
+		}
 	}
 }

@@ -2,20 +2,24 @@
 // Dragging a to-do on the calendar (#2045, views/TodoCalendar.tsx): a mouse drag on the axis shows where it would land
 // and saves due_at there; a click without a move still opens it; Escape puts it back; it is drawn at the new time while
 // saving, and back where it was when saving fails; the All day row and a day of the month take it as a whole; a touch
-// that moves before it is held is the page's swipe. jsdom has no layout: the column and the block say where they are.
+// that moves before it is held is the page's swipe; held over a band of empty hours, it opens them (#27121). jsdom has no
+// layout: the column and the block say where they are, and the axis is where planAxis lays it out (as the page does).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
-import type { DuePatch } from "../lib/todo-calendar";
+import { axisY, calendarEntries, planAxis, type DuePatch } from "../lib/todo-calendar";
 import type { Todo } from "../lib/todos";
 import { TodoCalendar, type CalendarSlot } from "./TodoCalendar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const HOUR = 48; // px an hour on the axis
 const day = new Date(2026, 10, 12).getTime();
 const at = (hour: number, minute = 0, d = 12) => new Date(2026, 10, d, hour, minute).getTime();
 const todo = (id: string, extra: Partial<Todo>): Todo => ({ id, title: id, agents: [], ...extra }) as Todo;
+/** The day's axis as the page lays it out for these to-dos now (#27121): where a time is, where a to-do's line is. */
+const planFor = (todos: Todo[]) => planAxis([day], calendarEntries(todos, { showDone: false, from: day, to: day + 86_400_000, now: Date.now() }), Date.now());
+const yOf = (todos: Todo[], minutes: number) => axisY(planFor(todos), minutes);
+const lineOf = (todos: Todo[], id: string) => planFor(todos).columns[0].lines.find((l) => l.entry.todoId === id)!.top;
 
 let host: HTMLDivElement;
 let root: Root;
@@ -79,14 +83,15 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** Picks the 10:00 block up 10 px below its top edge and moves the pointer to clientY (the column starts at 0). */
-function dragTo(id: string, clientY: number) {
+/** Picks a to-do's line up 10 px below its top edge and moves the pointer to clientY (the column starts at 0). */
+function dragTo(todos: Todo[], id: string, clientY: number) {
   const column = host.querySelector('[data-testid="todo-calendar-column"]')!;
+  const top = lineOf(todos, id);
   place(column, 0);
-  place(entry(id), 10 * HOUR);
+  place(entry(id), top);
   under = entry(id);
-  pointer(entry(id), "pointerdown", 10 * HOUR + 10);
-  pointer(window, "pointermove", 10 * HOUR + 14); // under the slop: not a drag yet
+  pointer(entry(id), "pointerdown", top + 10);
+  pointer(window, "pointermove", top + 14); // under the slop: not a drag yet
   expect(ghost()).toBeNull();
   under = column;
   pointer(window, "pointermove", clientY);
@@ -94,57 +99,78 @@ function dragTo(id: string, clientY: number) {
 
 describe("dragging a to-do on the calendar (#2045)", () => {
   it("on the axis: where it would land, at the quarter hour, saved there when let go", async () => {
-    draw([todo("a", { due_at: new Date(at(10)).toISOString() })]);
-    dragTo("a", 14 * HOUR + 10 + 7); // its top edge 7 px (under 9 minutes) past 14:00
+    const todos = [todo("a", { due_at: new Date(at(10)).toISOString() })];
+    draw(todos);
+    dragTo(todos, "a", yOf(todos, 9 * 60 + 21) + 10); // its top edge at 9:21, in the moment's hour
     expect(ghost()).not.toBeNull();
-    expect(parseFloat(ghost()!.style.top)).toBe(14.25 * HOUR + 1);
+    expect(parseFloat(ghost()!.style.top)).toBe(yOf(todos, 9 * 60 + 15));
     expect(host.querySelector('[data-testid="todo-calendar"]')!.hasAttribute("data-dragging")).toBe(true);
-    pointer(window, "pointerup", 14 * HOUR + 17);
+    pointer(window, "pointerup", yOf(todos, 9 * 60 + 21) + 10);
     click(entry("a")); // the click the drag ends with
     expect(onOpen).not.toHaveBeenCalled();
     expect(onAdd).not.toHaveBeenCalled();
-    expect(onMove).toHaveBeenCalledWith("a", { due_at: new Date(at(14, 15)).toISOString() });
+    expect(onMove).toHaveBeenCalledWith("a", { due_at: new Date(at(9, 15)).toISOString() });
     expect(ghost()).toBeNull();
+    await act(async () => {});
+  });
+
+  it("over a band of empty hours: the time there, and held there the band opens into its hours", async () => {
+    const todos = [todo("a", { due_at: new Date(at(10)).toISOString() })];
+    draw(todos);
+    const bands = () => [...host.querySelectorAll<HTMLElement>('[data-testid="todo-calendar-band"]')].map((b) => b.dataset.from);
+    expect(bands()).toEqual(["0", "11"]);
+    dragTo(todos, "a", yOf(todos, 14 * 60 + 15) + 10);
+    expect(parseFloat(ghost()!.style.top)).toBe(yOf(todos, 14 * 60 + 15));
+    act(() => void vi.advanceTimersByTime(500));
+    expect(bands()).toEqual(["0"]);
+    pointer(window, "pointerup", yOf(todos, 14 * 60 + 15) + 10);
+    expect(onMove).toHaveBeenCalledWith("a", { due_at: new Date(at(14, 15)).toISOString() });
     await act(async () => {});
   });
 
   it("drawn at the new time while it saves, and back where it was if saving fails", async () => {
     let settle!: () => void;
     onMove.mockImplementation(() => new Promise<void>((r) => (settle = r)));
-    draw([todo("a", { due_at: new Date(at(10)).toISOString() })]);
-    dragTo("a", 16 * HOUR + 10);
-    pointer(window, "pointerup", 16 * HOUR + 10);
-    expect(blockTop("a")).toBe(16 * HOUR + 1);
+    const todos = [todo("a", { due_at: new Date(at(10)).toISOString() })];
+    draw(todos);
+    dragTo(todos, "a", yOf(todos, 16 * 60) + 10);
+    pointer(window, "pointerup", yOf(todos, 16 * 60) + 10);
+    expect(blockTop("a")).toBe(lineOf([todo("a", { due_at: new Date(at(16)).toISOString() })], "a"));
     await act(async () => settle()); // the page said why; the hub still has 10:00
-    expect(blockTop("a")).toBe(10 * HOUR + 1);
+    expect(blockTop("a")).toBe(lineOf(todos, "a"));
   });
 
-  it("a click without a move opens it; dropped where it was, nothing is saved", () => {
-    draw([todo("a", { due_at: new Date(at(10)).toISOString() })]);
-    pointer(entry("a"), "pointerdown", 10 * HOUR + 10);
-    pointer(window, "pointerup", 10 * HOUR + 10);
+  it("a click without a move opens it; let go where it was picked up, it keeps its time", () => {
+    // 10:10 is the second line of its hour, where 10:00 lines start: the place under it says another time
+    const todos = [todo("a", { due_at: new Date(at(10)).toISOString() }), todo("b", { due_at: new Date(at(10, 10)).toISOString() })];
+    draw(todos);
+    pointer(entry("a"), "pointerdown", lineOf(todos, "a") + 10);
+    pointer(window, "pointerup", lineOf(todos, "a") + 10);
     click(entry("a"));
     expect(onOpen).toHaveBeenCalledWith("a");
-    dragTo("a", 10 * HOUR + 10 + 3 * HOUR);
-    pointer(window, "pointermove", 10 * HOUR + 10); // back to its own place
-    pointer(window, "pointerup", 10 * HOUR + 10);
+    const home = lineOf(todos, "b") + 10;
+    dragTo(todos, "b", home + 120);
+    pointer(window, "pointermove", home); // back to its own place
+    pointer(window, "pointerup", home);
     expect(onMove).not.toHaveBeenCalled();
   });
 
   it("Escape puts it back: nothing saved, nothing opened", () => {
-    draw([todo("a", { due_at: new Date(at(10)).toISOString() })]);
-    dragTo("a", 15 * HOUR);
+    const todos = [todo("a", { due_at: new Date(at(10)).toISOString() })];
+    draw(todos);
+    dragTo(todos, "a", yOf(todos, 15 * 60));
     act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
     expect(ghost()).toBeNull();
-    pointer(window, "pointerup", 15 * HOUR);
+    pointer(window, "pointerup", yOf(todos, 15 * 60));
     click(entry("a"));
     expect(onMove).not.toHaveBeenCalled();
     expect(onOpen).not.toHaveBeenCalled();
   });
 
   it("the All day row takes it as a whole: due that day", () => {
-    draw([todo("a", { due_at: new Date(at(10)).toISOString() })]);
-    dragTo("a", 15 * HOUR);
+    const todos = [todo("a", { due_at: new Date(at(10)).toISOString() })];
+    draw(todos);
+    dragTo(todos, "a", yOf(todos, 15 * 60));
     under = host.querySelector('[data-testid="todo-calendar-all-day"]');
     pointer(window, "pointermove", 20);
     expect(under!.querySelector('[data-testid="todo-calendar-drop"]')).not.toBeNull();
@@ -170,23 +196,25 @@ describe("dragging a to-do on the calendar (#2045)", () => {
   });
 
   it("a touch drags once held still; one that moves first is the page's swipe", () => {
-    draw([todo("a", { due_at: new Date(at(10)).toISOString() })]);
+    const todos = [todo("a", { due_at: new Date(at(10)).toISOString() })];
+    draw(todos);
     const column = host.querySelector('[data-testid="todo-calendar-column"]')!;
+    const top = lineOf(todos, "a");
     place(column, 0);
-    place(entry("a"), 10 * HOUR);
-    pointer(entry("a"), "pointerdown", 10 * HOUR + 10, { pointerType: "touch" });
+    place(entry("a"), top);
+    pointer(entry("a"), "pointerdown", top + 10, { pointerType: "touch" });
     under = column;
-    pointer(window, "pointermove", 12 * HOUR, { pointerType: "touch" });
+    pointer(window, "pointermove", top + 60, { pointerType: "touch" });
     act(() => void vi.advanceTimersByTime(1000));
     expect(ghost()).toBeNull();
-    pointer(window, "pointerup", 12 * HOUR, { pointerType: "touch" });
+    pointer(window, "pointerup", top + 60, { pointerType: "touch" });
     expect(onMove).not.toHaveBeenCalled();
 
-    pointer(entry("a"), "pointerdown", 10 * HOUR + 10, { pointerType: "touch" });
+    pointer(entry("a"), "pointerdown", top + 10, { pointerType: "touch" });
     act(() => void vi.advanceTimersByTime(400)); // held
-    pointer(window, "pointermove", 12 * HOUR + 10, { pointerType: "touch" });
+    pointer(window, "pointermove", yOf(todos, 9 * 60 + 30) + 10, { pointerType: "touch" });
     expect(ghost()).not.toBeNull();
-    pointer(window, "pointerup", 12 * HOUR + 10, { pointerType: "touch" });
-    expect(onMove).toHaveBeenCalledWith("a", { due_at: new Date(at(12)).toISOString() });
+    pointer(window, "pointerup", yOf(todos, 9 * 60 + 30) + 10, { pointerType: "touch" });
+    expect(onMove).toHaveBeenCalledWith("a", { due_at: new Date(at(9, 30)).toISOString() });
   });
 });

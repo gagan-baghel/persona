@@ -101,7 +101,8 @@ nonisolated enum StateName: String, CaseIterable, Sendable {
     static var todoSomeday: String {
         kept("todoSomeday") { interfaceText("Someday [State Names]") } // perf-ok: resolved once per locale
     }
-    /// The mark on a to-do nothing has moved on for 48 hours: a flag in its section, not a section.
+    /// The mark on a to-do nothing has moved on for 48 hours: a flag in its section, and the title of the section that
+    /// folds such to-dos (`TodoSection.shelved`, the web's `section_shelved`, #21668).
     static var todoInactive: String {
         kept("todoInactive") { interfaceText("Inactive [State Names]") } // perf-ok: resolved once per locale
     }

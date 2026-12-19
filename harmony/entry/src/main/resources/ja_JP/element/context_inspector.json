@@ -1,0 +1,132 @@
+{
+  "string": [
+    {
+      "name": "ci_open",
+      "value": "コンテキストの内訳を見る"
+    },
+    {
+      "name": "ci_title",
+      "value": "コンテキスト使用量"
+    },
+    {
+      "name": "ci_preview",
+      "value": "内容のプレビュー"
+    },
+    {
+      "name": "ci_rules",
+      "value": "システムとルール"
+    },
+    {
+      "name": "ci_tools",
+      "value": "ツールと MCP"
+    },
+    {
+      "name": "ci_context",
+      "value": "Persona の情報"
+    },
+    {
+      "name": "ci_turns",
+      "value": "メッセージと結果"
+    },
+    {
+      "name": "ci_unknown",
+      "value": "不明"
+    },
+    {
+      "name": "ci_tokens",
+      "value": "{n} トークン"
+    },
+    {
+      "name": "ci_estimate",
+      "value": "推定使用量"
+    },
+    {
+      "name": "ci_free",
+      "value": "残り {n} トークン"
+    },
+    {
+      "name": "ci_threshold",
+      "value": "{n} で自動圧縮"
+    },
+    {
+      "name": "ci_reported",
+      "value": "報告された合計と読み込み済みのメッセージを基にした推定です。以前のメッセージは圧縮済みの場合があります。"
+    },
+    {
+      "name": "ci_loaded",
+      "value": "読み込み済みのメッセージと結果の長さから推定しています。実際の使用量と異なる場合があります。"
+    },
+    {
+      "name": "ci_partial",
+      "value": "一部の内容や使用量は取得できません。"
+    },
+    {
+      "name": "ci_largest",
+      "value": "読み込み済みの大きな項目"
+    },
+    {
+      "name": "ci_source_system",
+      "value": "システムメッセージ"
+    },
+    {
+      "name": "ci_source_tools",
+      "value": "このチャットで使われたツール"
+    },
+    {
+      "name": "ci_source_runtime",
+      "value": "詳細なし"
+    },
+    {
+      "name": "ci_source_context",
+      "value": "追加された情報"
+    },
+    {
+      "name": "ci_source_recovery",
+      "value": "復元された情報"
+    },
+    {
+      "name": "ci_source_user",
+      "value": "あなたのメッセージ"
+    },
+    {
+      "name": "ci_source_assistant",
+      "value": "返信"
+    },
+    {
+      "name": "ci_source_tool",
+      "value": "ツール呼び出しまたは結果"
+    },
+    {
+      "name": "ci_source_other",
+      "value": "その他の項目"
+    },
+    {
+      "name": "ci_overflow",
+      "value": "最初の 80 件のみを表示しています。"
+    },
+    {
+      "name": "ci_no_payload",
+      "value": "プレビューできる内容がありません。"
+    },
+    {
+      "name": "ci_empty",
+      "value": "この分類の項目は読み込まれていません。"
+    },
+    {
+      "name": "ci_observed",
+      "value": "読み込み済みの呼び出しで確認できた名前のみを表示します。ツール定義は取得できません。"
+    },
+    {
+      "name": "ci_truncated",
+      "value": "プレビューを省略しています。"
+    },
+    {
+      "name": "ci_jump",
+      "value": "チャットで表示"
+    },
+    {
+      "name": "ci_missing",
+      "value": "移動先のメッセージがありません。"
+    }
+  ]
+}

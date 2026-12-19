@@ -4,9 +4,9 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RunStep } from "../../lib/run-step";
-import { Icon } from "../../ui/icons";
+import { Icon, iconStroke } from "../../ui/icons";
 import { FADE_OUT_MS, LINGER_MS } from "../../ui/motion";
-import { formatBackgroundWhat, RunningStatusView, statusWords, WaitingView } from "./RunningStatusBar";
+import { formatBackgroundWhat, RunningStatusView, statusWords, WaitingView } from "../shell/chat/RunningStatusBar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -39,7 +39,6 @@ describe("the Agent session's state words (cindy's, #5312)", () => {
     expect(agent()).toBe("正在思考…");
     expect(agent({ kind: "thinking" })).toBe("正在思考…");
     expect(agent({ kind: "streaming" })).toBe("正在生成…");
-    expect(agent({ kind: "text" })).toBe("正在生成…");
     expect(agent(tool("Edit"))).toBe("正在编辑文件…");
     expect(agent(tool("Write"))).toBe("正在编辑文件…");
     expect(agent(tool("MultiEdit"))).toBe("正在编辑文件…");
@@ -49,7 +48,11 @@ describe("the Agent session's state words (cindy's, #5312)", () => {
     expect(agent(tool("Agent"))).toBe("Agent 运行中…");
     expect(agent(tool("Bash"))).toBe("Bash 运行中…");
     expect(agent(tool("mcp__github__create_issue"))).toBe("GitHub · Create issue 运行中…");
-    expect(agent({ kind: "after" })).toBe("正在工作…");
+    expect(agent({ kind: "after" })).toBe("进行中");
+  });
+
+  it("says working when the latest reply is already recorded", () => {
+    expect(agent({ kind: "text" })).toBe("进行中");
   });
 
   it("takes the status line's thinking and compacting over the steps, compacting with its own mark", () => {
@@ -104,9 +107,11 @@ describe("RunningStatusView", () => {
     expect(at(3600)).toMatch(/data-running-elapsed[^>]*>1 小时 0 分</);
   });
 
-  it("keeps its time while the chat's live work line ticks (cindy shows both; #3534's rule is gone)", () => {
-    const html = render({ live: { verb: "Frosting", elapsed_s: 975 }, working: true, clock: false });
-    expect(html).toMatch(/data-running-elapsed[^>]*>16 分 15 秒</);
+  it("yields the foreground clock to the live work line", () => {
+    const html = render({ live: { verb: "Frosting", elapsed_s: 975 }, working: true, clock: false, onStop: () => {} });
+    expect(html).not.toContain("data-running-elapsed");
+    expect(html).not.toContain("data-status-card");
+    expect(html).toContain("中断");
   });
 
   it("in the Persona conversation: plain words and the time only, no tokens or speed", () => {
@@ -187,7 +192,7 @@ describe("RunningStatusView", () => {
       expect(box.textContent).toContain("后台任务 · Build release");
       expect(box.querySelector("[data-running-done]")).toBeNull();
       expect(box.querySelector(".status-done")).toBeNull();
-      expect(box.querySelector("svg")?.getAttribute("stroke-width")).toBe("1.9");
+      expect(box.querySelector("svg")?.getAttribute("stroke-width")).toBe(String(iconStroke(14))); // the library's stroke at 14 px
       expect(box.querySelector("svg")?.outerHTML).toBe(statusIcon("terminal"));
       expect(box.innerHTML).not.toContain(statusIcon("sparkles"));
       act(() => { vi.advanceTimersByTime(LINGER_MS); });
@@ -390,6 +395,27 @@ describe("model request retries (#887)", () => {
     expect(html).toContain("4/10");
     expect(html).toMatch(/data-running-elapsed[^>]*>12 秒</);
     expect(html).not.toContain("Build release");
+  });
+
+  it("shows a runtime retry with no known maximum as which retry it is, in everyday words (#30411)", () => {
+    // The Antigravity runtime reports agy's own retry: the attempt now running, no maximum (agy does not say one).
+    const live = { verb: "Generating", elapsed_s: 200, retry_error: "stream reading error: unexpected EOF", retry_attempt: 2 };
+    const agents = render({ live, working: true });
+    expect(agents).toContain("正在重试（第 1 次）· 和模型服务的连接断了…");
+    expect(agents).not.toMatch(/\d\/\d/);
+    expect(agents).toContain("text-orange");
+    expect(agents).toContain(statusIcon("retry", "text-status-working"));
+    // Agents keep the observed error as the detail; a Persona conversation never shows it.
+    expect(agents).toContain('title="stream reading error: unexpected EOF"');
+    const plain = render({ live, working: true, plain: true });
+    expect(plain).toContain("正在重试（第 1 次）· 和模型服务的连接断了…");
+    expect(plain).not.toContain("stream");
+    expect(plain).not.toContain("EOF");
+    // A later attempt counts on; a known maximum keeps the attempt out of it.
+    expect(render({ live: { ...live, retry_attempt: 4 }, working: true })).toContain("正在重试（第 3 次）");
+    expect(render({ live: { ...live, retry_max: 10 }, working: true })).toContain("正在重试（2/10）· 和模型服务的连接断了…");
+    // Not while the turn is over.
+    expectNoRetry(render({ live, working: false }));
   });
 
   it("never infers a retry from elapsed time or attempt numbers without an observed error", () => {

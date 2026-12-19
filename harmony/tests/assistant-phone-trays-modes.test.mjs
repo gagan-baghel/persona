@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { readFileSync } from 'node:fs';
+import { resolveArkTSImport } from './support/arkts-import.mjs';
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -15,7 +16,7 @@ registerHooks({
     if (specifier === '../core/ModelSpeed')
       return { url: new URL('../core/ModelSpeed.ts', context.parentURL).href, shortCircuit: true };
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.'))
-      return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };
+      return resolveArkTSImport(specifier, context.parentURL);
     return next(specifier, context);
   },
   load(url, context, next) {
@@ -218,7 +219,7 @@ function owner() {
 }
 test('focused composer reads live model, offers server models, queues explicit effort and leaves the draft and message endpoint untouched',async()=>{
   const {client,trace,calls,model}=owner();await model.load(client);
-  assert.equal(composerModelName('claude-opus-5-5'),'Opus 5.5');assert.equal(composerModelName('other/any'),'other/any');
+  assert.equal(composerModelName('claude-opus-5-5'),'Opus 5.5');assert.equal(composerModelName('other/any'),'Any');
   assert.equal(model.modelName(client),'Opus 5.5');assert.equal(model.chosenModel(client),'opus');assert.equal(model.currentEffort(client),'high');
   assert.equal(await model.change(client,'model','opus',()=>true),false);
   assert.equal(await model.change(client,'model','unknown',()=>true),false);
@@ -354,7 +355,7 @@ test('an owned task failure rereads the target and its plan, submits one bodyles
  const {ctl,ctx,calls,todo}=recoveryCase();await settleRecovery(ctl);assert.equal(ctl.state,'ready');assert.equal(ctl.alternative,'codex');
  let next;ctx.nextRead=new Promise(r=>next=r);const p=ctl.act('retry');assert.equal(await ctl.act('retry'),false);next();assert.equal(await p,true);
  assert.deepEqual(calls.map(c=>[c.method,c.path]),[['GET','/api/v1/todos/failed?manager=owner'],['GET','/api/v1/task-plans/plan?manager=owner'],
- ['GET','/api/v1/todos/failed?manager=owner'],['GET','/api/v1/task-plans/plan?manager=owner'],['POST','/api/v1/todos/failed/retry?manager=owner']]);
+ ['GET','/api/v1/todos/failed?manager=owner'],['GET','/api/v1/task-plans/plan?manager=owner'],['POST','/api/v1/tasks/failed/retry?manager=owner']]);
  assert.equal(calls.at(-1).empty,true);assert.equal(ctl.state,'starting');assert.equal(todo.title,'Alignment');assert.equal(await ctl.act('retry'),false);
 });
 test('a different owner, failed round, revoked write authority or hidden sheet prevents retry and removal',async()=>{
@@ -408,7 +409,7 @@ test('task startup answers use the exact manager-bound route and one enumerated 
   const submitting=v.ctl.act('answer','q',question.attempt);
   assert.equal(await v.ctl.act('answer','q',question.attempt),false); assert.equal(await submitting,true);
   assert.equal(v.ctl.question,undefined);assert.equal(v.ctl.state,'starting');
-  assert.deepEqual(v.calls.filter(c=>c.method!=='GET'),[{path:'/api/v1/todos/failed/start/answer?manager=owner',method:'POST',body:{choice:'q'},empty:false}]);
+  assert.deepEqual(v.calls.filter(c=>c.method!=='GET'),[{path:'/api/v1/tasks/failed/start/answer?manager=owner',method:'POST',body:{choice:'q'},empty:false}]);
  }
 });
 
@@ -570,4 +571,40 @@ test('SessionComposerModes prefers Hub userMessage over generic failed/result_un
   failure=Object.assign(new Error('internal'),{status:502,code:'internal',resultUnknown:true,userMessage:''});
   assert.equal(await modes.change(client,'permission_mode','bypassPermissions',()=>true),false);
   assert.equal(modes.error,'result_unknown');
+});
+
+test('the Persona composer never relabels a requested or default selection with the answer',async()=>{
+  const {client,row,model}=owner();
+  client.mainId='chat';client.features=['assistant_model_pick'];
+  const change = fields=>{row.raw=JSON.stringify({agent:'claude',launcher:'claude',model:'gateway/echo',...fields})};
+  change({requested_model:'seed-lite'});
+  assert.equal(model.modelName(client),'Seed Lite');
+  change({requested_model:'seed-lite',model_pick:{launcher:'claude',model:'vendor/gpt-5.5',effort:'auto'}});
+  assert.equal(model.modelName(client),'GPT-5.5');
+  assert.equal(model.currentEffort(client),'');
+  for(const fields of [{requested_model:''},{model_pick:{launcher:'claude'},requested_model:'old'},{}]){
+    change(fields);assert.equal(model.modelName(client),'');
+  }
+});
+
+test('a running Agent restores effort only after a confirmed reset on the selected model and connection',async()=>{
+  for (const outcome of ['reset','retained','different','switched','pending','moved','unsupported']) {
+    const {client,row,model,calls,trace}=owner();
+    await model.load(client);
+    model.catalog.find(x=>x.id==='sonnet').efforts=outcome==='unsupported'?['low']:['low','high'];
+    assert.equal(model.unsupportedEffort(client,'sonnet'),outcome==='unsupported'?'high':'');
+    client.refresh=async()=>{
+      const data=JSON.parse(row.raw);
+      data.requested_model=outcome==='switched'?'other':'sonnet';
+      data.effort=outcome==='retained'?'high':outcome==='different'?'medium':'auto';
+      if(outcome==='pending')data.pending_effort='low';
+      if(outcome==='moved')trace.generation++;
+      row.raw=JSON.stringify(data);
+    };
+    await model.change(client,'model','sonnet',()=>true);
+    const writes=calls.filter(x=>x.method==='POST');
+    assert.equal(writes.length,outcome==='reset'?2:1,outcome);
+    assert.deepEqual(writes[0].body,{model:'sonnet'});
+    if(outcome==='reset')assert.deepEqual(writes[1].body,{effort:'high',queue_effort:true});
+  }
 });

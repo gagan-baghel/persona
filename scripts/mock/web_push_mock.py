@@ -105,7 +105,7 @@ def route(h, method, p, body=b""):
             h.send_json({"error": "This browser's push subscription keys are invalid.", "code": "bad_keys"}, 400)
             return True
         if b.get("key") != key():
-            h.send_json({"error": "The hub's push key has changed. Subscribe again.", "code": "key_changed", "key": key()}, 409)
+            h.send_json({"error": "The Persona server's push key has changed. Subscribe again.", "code": "key_changed", "key": key()}, 409)
             return True
         cur = SUBS.get(device) or {}
         SUBS[device] = {"endpoint": endpoint, "keys": keys, "key": b.get("key"), "locale": b.get("locale", ""),

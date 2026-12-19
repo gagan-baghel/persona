@@ -42,6 +42,17 @@ interface AgentOperations {
     /** Reconcile an unconfirmed Codex continuation start (`GET /api/v1/ops/{operationId}`). */
     suspend fun codexContinuationOperation(key: SessionKey, operationId: String): AgentStartResult =
         throw UnsupportedOperationException("Codex continuation receipt unavailable")
+    /** Whether this device holds full-device access (`GET /api/v1/auth/tokens`) on [machineId]'s hub. */
+    suspend fun fullDeviceAccess(machineId: String): Boolean = false
+    /** Preview closing a space (`POST /api/v1/machines/{mid}/spaces/close` with `preview: true`). */
+    suspend fun previewSpaceClose(machineId: String, request: SpaceClosePreviewRequest): SpaceClosePreview =
+        throw UnsupportedOperationException("Space close unavailable")
+    /** Confirm closing a space (`POST /api/v1/machines/{mid}/spaces/close` with `{token}`). */
+    suspend fun confirmSpaceClose(machineId: String, token: String): SpaceCloseResult =
+        throw UnsupportedOperationException("Space close unavailable")
+    /** Undo a space close within the 10-minute window (`POST /api/v1/machines/{mid}/spaces/close` with `{undo_token}`). */
+    suspend fun undoSpaceClose(machineId: String, undoToken: String): SpaceCloseUndoResult =
+        throw UnsupportedOperationException("Space close unavailable")
 }
 
 /** An ambiguous write must be verified before repeating a one-shot action. */

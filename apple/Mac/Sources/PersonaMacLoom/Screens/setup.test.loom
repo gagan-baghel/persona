@@ -1,0 +1,25 @@
+test "pair stays off until a pairing link is pasted" {
+    expect(element("pair").disabled)
+    type("link", "https://example.com")
+    expect(element("pair").disabled)
+    set(link: "persona://pair?url=http%3A%2F%2Fhub.example.com%3A18660&token=jp_test")
+    expect(!element("pair").disabled)
+}
+
+test "a successful pairing shows the hub" {
+    set(link: "persona://pair?url=http%3A%2F%2Fhub.example.com%3A18660&token=jp_test")
+    tap("pair")
+    advance(50)
+    expectCall("app.pair", args: ["persona://pair?url=http%3A%2F%2Fhub.example.com%3A18660&token=jp_test"])
+    expect(state("status") == "paired")
+    expect(element("paired").exists)
+}
+
+test "a failed pairing says why" {
+    fixture("failure")
+    set(link: "persona://pair?url=http%3A%2F%2Fhub.example.com%3A18660&token=jp_test")
+    tap("pair")
+    advance(50)
+    expect(state("status") == "failed")
+    expect(element("error").exists)
+}

@@ -99,7 +99,7 @@ final class FeishuDocsCommentsModel {
     var canSend: Bool { !sending && LarkComposer.canSend(draft) }
 
     /// Writes the draft where `target` says; on success the box empties and goes back to commenting on the document.
-    func send() async {
+    func send(willClearDraft: () -> Void = {}) async {
         guard canSend else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = "\(target)|\(text)"
@@ -121,6 +121,7 @@ final class FeishuDocsCommentsModel {
                 try await api.docComment(write)
             }
             pending = nil
+            willClearDraft()
             draft = ""
             mentions = []
             target = .document

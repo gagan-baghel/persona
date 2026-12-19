@@ -98,8 +98,8 @@ struct StreamRevealTests {
     }
 
     @Test func aTextThatDoesNotContinueShowsAtOnce() {
-        var r = StreamReveal("abc")
-        r.receive("abcdefgh", at: 0.1)
+        var r = StreamReveal("ab ")
+        r.receive("ab cd ef gh ", at: 0.1)
         r.advance(to: 0.15)
         r.receive("xyz", at: 0.2)
         #expect(r.shown == "xyz")
@@ -107,22 +107,22 @@ struct StreamRevealTests {
     }
 
     @Test func aChangeAfterWhatIsShownKeepsItsPlace() {
-        var r = StreamReveal("ab")
-        r.receive("abcdefgh", at: 0.1)
+        var r = StreamReveal("ab ")
+        r.receive("ab cd ef gh ", at: 0.1)
         let before = String(r.shown)
-        r.receive("abXYZ", at: 0.2) // only what was still to come changed
+        r.receive("ab XYZ!", at: 0.2) // only what was still to come changed
         #expect(r.shown == before[...])
         #expect(!r.caughtUp)
         var t = 0.2
         while !r.caughtUp, t < 2 { t += 1.0 / 60; r.advance(to: t) }
-        #expect(r.shown == "abXYZ")
+        #expect(r.shown == "ab XYZ!")
     }
 
     /// A pause in the frames (the app was busy, or the frames were stopped while caught up) does not make it jump.
     @Test func aStallResumesAtItsPace() {
-        var r = StreamReveal("a")
+        var r = StreamReveal("a ")
         r.advance(to: 0)
-        r.receive("a" + String(repeating: "b", count: 200), at: 5) // caught up until now: counts from 5, not 0
+        r.receive("a " + String(repeating: "b", count: 200), at: 5) // caught up until now: counts from 5, not 0
         r.advance(to: 5.016)
         #expect(r.shown.count < 20)
         r.advance(to: 9) // a 4 s frame counts as 0.1 s
@@ -139,5 +139,65 @@ struct StreamRevealTests {
             r.advance(to: t)
             #expect("👍🏽e\u{301}👨‍👩‍👧日本".hasPrefix(r.shown))
         }
+    }
+
+    // MARK: Whole words (#26224)
+
+    /// An English reply in the bursts above: no frame shows a word in half.
+    static let english = String(String(repeating: "The quick brown fox jumps over the lazy dog, then it runs back home again. ", count: 4).prefix(300))
+
+    @Test func neverEndsInsideAWord() {
+        var r = StreamReveal(String(Self.english.prefix(4)))
+        var next = 0
+        var t = 0.0
+        var previous = ""
+        while t <= 6 {
+            while next < Self.bursts.count, Self.bursts[next].0 <= t {
+                r.receive(String(Self.english.prefix(Self.bursts[next].1)), at: Self.bursts[next].0)
+                next += 1
+            }
+            if r.advance(to: t, maxStep: 0.2) {
+                let shown = String(r.shown)
+                #expect(Self.english.hasPrefix(shown) && shown.count > previous.count)
+                #expect(StreamWords.isBoundary(Self.english, at: Self.english.index(Self.english.startIndex, offsetBy: shown.count)),
+                        "stopped inside a word: \(shown.suffix(12))")
+                previous = shown
+            }
+            t += 0.1
+        }
+        #expect(r.shown == Self.english[...])
+    }
+
+    @Test func aFirstTextShowsItsFirstWord() {
+        #expect(StreamReveal("Sure, I can").shown == "Sure")
+        #expect(StreamReveal("Sure").shown.isEmpty) // all one word that may still grow
+    }
+
+    /// The word the arrived text ends in waits for the rest of it, and shows once the stream has paused `wordWait`.
+    @Test func aWordStillArrivingWaitsForItsEnd() {
+        var r = StreamReveal()
+        r.receive("Hello wor", at: 0)
+        for t in [0.1, 0.2, 0.3, 0.4] { r.advance(to: t) }
+        #expect(r.shown == "Hello ")
+        #expect(!r.caughtUp)
+        r.receive("Hello world, again", at: 0.5)
+        for t in [0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4] { r.advance(to: t) }
+        #expect(r.shown == "Hello world, ")
+        for t in [1.5, 1.6, 1.7] { r.advance(to: t) }
+        #expect(r.shown == "Hello world, again")
+        #expect(r.caughtUp)
+    }
+
+    /// A reply longer than `revealUpTo` shows as it arrives, and so does everything after.
+    @Test func aLongReplyShowsAsItArrives() {
+        var r = StreamReveal("Hi ")
+        let near = "Hi " + String(repeating: "word ", count: 6_000) // 30,003 characters
+        r.receive(near, at: 0.1)
+        #expect(!r.caughtUp)
+        let long = near + String(repeating: "more ", count: 500) // 32,503
+        r.receive(long, at: 0.2)
+        #expect(r.shown == long[...])
+        r.receive(long + "and on", at: 0.3)
+        #expect(r.shown == (long + "and on")[...])
     }
 }

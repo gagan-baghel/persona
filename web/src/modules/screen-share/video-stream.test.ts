@@ -1,8 +1,8 @@
 // One video stream in the browser (#6558), against the mock's real HEVC fixture: start out, hello / format / frames in,
 // a report for every frame, the newest picture of a burst handed on, and the ways it ends, as the iPhone's stream.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ScreenVideoStream, videoSocket, type StreamEvent } from "./video-stream";
-import { fakeDecoders, fixture, framed, prefix, scripted, tick } from "./video-test-helpers";
+import { relayTransport, ScreenVideoStream, videoSocket, type Decoder, type DecoderMaker, type Picture, type StreamEvent } from "./video-stream";
+import { concat, fakeDecoders, fixture, framed, prefix, scripted, tick } from "./video-test-helpers";
 import { ScreenVideoTiers } from "./video-tiers";
 import { decode, encode, VideoParser, type Hello } from "./video-wire";
 
@@ -109,8 +109,8 @@ describe("ScreenVideoStream", () => {
       { type: "ended", why: "closed" },
       { type: "ended", why: "closed" },
     ]);
-    expect(videoSocket({ protocol: "https:", host: "hub.example" }, "m 1", "t&k", "p1")).toBe(
-      "wss://hub.example/api/v1/machines/m%201/screen/video/connect?token=t%26k&pair=p1&refusals=close",
+    expect(videoSocket({ protocol: "https:", host: "hub.example" }, "m 1", "p1")).toBe(
+      "wss://hub.example/api/v1/machines/m%201/screen/video/connect?pair=p1&refusals=close",
     );
   });
 
@@ -192,5 +192,100 @@ describe("ScreenVideoStream", () => {
     t.feed(new Uint8Array([...message(1), ...message(2)]));
     expect(updates()).toHaveLength(3);
     expect(events.filter((e) => e.type === "tier").map((e) => (e as { change: { reason: string } }).change.reason).at(-1)).toBe("start");
+  });
+
+  it("closes pending VideoFrame from the previous decoder on a new hello and ignores late errors from replaced decoders", async () => {
+    const t = scripted(), events: StreamEvent[] = [];
+    const errors: ((e: unknown) => void)[] = [];
+    const pictures: (Picture & { closed: boolean })[] = [];
+    const make: DecoderMaker = (output, error) => {
+      errors.push(error);
+      const d: Decoder = {
+        configure: () => {},
+        decode: (chunk) => {
+          const p: Picture & { closed: boolean } = { timestamp: chunk.timestamp, closed: false, close() { this.closed = true; } };
+          pictures.push(p);
+          output(p);
+        },
+        close: () => {},
+        decodeQueueSize: 0,
+      };
+      return d;
+    };
+    const s = new ScreenVideoStream(t, start, (e) => events.push(e), { makeDecoder: make });
+    const raws = new VideoParser().push(prefix(3)); // hello, format, frame 1
+    const msg = (i: number) => encode(decode(raws[i].type, raws[i].body));
+
+    // Feed hello + format + frame 1 + a second hello in the same burst before microtask flush.
+    t.feed(concat([msg(0), msg(1), msg(2), msg(0)]));
+    await tick();
+
+    expect(pictures).toHaveLength(1);
+    expect(pictures[0].closed).toBe(true);
+    expect(events.filter((e) => e.type === "picture")).toEqual([]);
+    expect(errors).toHaveLength(2);
+
+    // Late async error from the replaced first decoder must not abort the active stream.
+    errors[0](new Error("late old decoder error"));
+    expect(events.some((e) => e.type === "ended")).toBe(false);
+    expect(t.closedHere()).toBe(false);
+
+    // The active second decoder continues decoding and emitting pictures normally.
+    t.feed(concat([msg(1), msg(2)]));
+    await tick();
+    expect(events.filter((e) => e.type === "picture")).toHaveLength(1);
+    s.close();
+  });
+
+  it("relayTransport detaches handlers, drops queued sends, and ignores late messages after close", () => {
+    const sockets: {
+      readyState: number;
+      binaryType: string;
+      onopen: (() => void) | null;
+      onmessage: ((e: { data: unknown }) => void) | null;
+      onclose: ((e: { code: number; reason: string }) => void) | null;
+      send: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+    }[] = [];
+    vi.stubGlobal(
+      "WebSocket",
+      class {
+        static CONNECTING = 0;
+        static OPEN = 1;
+        static CLOSING = 2;
+        static CLOSED = 3;
+        readyState = 0;
+        binaryType = "";
+        onopen: (() => void) | null = null;
+        onmessage: ((e: { data: unknown }) => void) | null = null;
+        onclose: ((e: { code: number; reason: string }) => void) | null = null;
+        send = vi.fn();
+        close = vi.fn(() => { this.readyState = 3; });
+        constructor() { sockets.push(this); }
+      },
+    );
+    try {
+      const transport = relayTransport("wss://hub.example/video");
+      const received: Uint8Array[] = [];
+      transport.onBytes = (b) => received.push(b);
+      const ws = sockets[0];
+      const onopenBeforeClose = ws.onopen;
+      const onmessageBeforeClose = ws.onmessage;
+
+      transport.send(Uint8Array.of(1, 2, 3));
+      transport.close();
+      transport.send(Uint8Array.of(4, 5, 6));
+
+      expect(ws.onopen).toBeNull();
+      expect(ws.onmessage).toBeNull();
+      expect(ws.onclose).toBeNull();
+      // Even if a buffered event handler reference fires after close, nothing is sent or delivered.
+      onopenBeforeClose?.();
+      onmessageBeforeClose?.({ data: Uint8Array.of(9).buffer });
+      expect(ws.send).not.toHaveBeenCalled();
+      expect(received).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

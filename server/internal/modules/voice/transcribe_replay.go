@@ -25,8 +25,17 @@ type trReplayWin struct {
 	aside    bool  // given more sessions, chosen as without a reference: too short to check against, too few agreed
 	sessions []*trSession
 	opening  int
+	firstErr error
 	state    int
 	doneAt   time.Time // every session had its audio
+}
+
+// hasUsable reports whether rw still has a started session that is alive or
+// already finished writing the window's audio before closing.
+func (rw *trReplayWin) hasUsable() bool {
+	return slices.ContainsFunc(rw.sessions, func(x *trSession) bool {
+		return x.started && (!x.lost || x.written.Load())
+	})
 }
 
 const (
@@ -198,7 +207,7 @@ func (j *trJob) replayCap(from int64, covered bool, bare [][2]int64) (int64, boo
 		}
 	}
 	for _, h := range j.holes {
-		if h[0] > from && h[0] < limit {
+		if h[0] > from && h[0] <= limit {
 			limit, edge = h[0], true
 		}
 	}
@@ -206,21 +215,38 @@ func (j *trJob) replayCap(from int64, covered bool, bare [][2]int64) (int64, boo
 }
 
 // replayCut decides where window rw ends: at its edge, else at the first silence after its length, at the latest
-// trReplayOver after it (or trReplayWindowMost), or where the audio ends.
+// trReplayOver after it (or trReplayWindowMost), at an audio hole, or where the audio ends.
 func (j *trJob) replayCut(rw *trReplayWin) {
 	gap := trSamples(trWindowGap)
+	holeAt := int64(-1)
+	for _, h := range j.holes {
+		if h[0] > rw.from && (holeAt < 0 || h[0] < holeAt) {
+			holeAt = h[0]
+		}
+	}
 	switch {
 	case rw.edgeCut && j.edge >= rw.cap:
 		rw.to = rw.cap
 	case !rw.edgeCut && j.edge >= rw.cap:
-		if at := j.vad.silenceAfter(rw.cap, gap, j.edge); at >= 0 {
+		hard := min(rw.from+trSamples(trReplayWindowMost), rw.cap+trSamples(trReplayOver))
+		searchEnd := j.edge
+		if holeAt >= 0 && holeAt < searchEnd {
+			searchEnd = holeAt
+		}
+		if at := j.vad.silenceAfter(rw.cap, gap, searchEnd); at >= 0 {
 			rw.to = at + gap/2
-		} else if hard := min(rw.from+trSamples(trReplayWindowMost), rw.cap+trSamples(trReplayOver)); j.edge >= hard {
+		} else if holeAt >= 0 && holeAt <= hard && j.edge >= holeAt {
+			rw.to = holeAt
+		} else if j.edge >= hard {
 			rw.to = hard
 		}
 	}
 	if rw.to < 0 && j.ending {
-		rw.to = j.edge
+		if holeAt >= 0 && holeAt < j.edge {
+			rw.to = holeAt
+		} else {
+			rw.to = j.edge
+		}
 	}
 	if rw.to >= 0 {
 		for _, s := range rw.sessions {
@@ -242,11 +268,15 @@ func (j *trJob) replayUp(u trUp) {
 	if u.err != nil {
 		j.logf("session %d (replay window %d) did not start: %s", s.no, rw.n, failure(u.err))
 		s.lost = true
-		if j.firstErr == nil {
-			j.firstErr = u.err
+		if rw.firstErr == nil {
+			rw.firstErr = u.err
 		}
-		if rw.opening == 0 && !slices.ContainsFunc(rw.sessions, func(x *trSession) bool { return x.started }) {
-			j.fatalErr(j.firstErr)
+		if rw.opening == 0 {
+			if !rw.hasUsable() {
+				j.fatalErr(rw.firstErr)
+				return
+			}
+			j.replayStep()
 		}
 		return
 	}
@@ -284,12 +314,7 @@ func (j *trJob) replayLost(s *trSession) {
 	if s.written.Load() {
 		return
 	}
-	for _, x := range rw.sessions {
-		if x.started && !x.lost {
-			return
-		}
-	}
-	if rw.opening == 0 {
+	if rw.opening == 0 && !rw.hasUsable() {
 		j.fatal(codeUpstreamFailed, "the transcription sessions dropped")
 	}
 }
@@ -368,6 +393,12 @@ func (j *trJob) replayPick(rw *trReplayWin) bool {
 			return false
 		}
 		kept = k
+		j.refUse[use]++
+		for _, early := range stopped {
+			if early {
+				j.stoppedEarly++
+			}
+		}
 		if pick >= 0 {
 			sentences = spreadSentences(pieces[pick], speech, trSeconds(rw.from), trSeconds(rw.to))
 			how = fmt.Sprintf("sent session %d's text", rw.sessions[pick].no)

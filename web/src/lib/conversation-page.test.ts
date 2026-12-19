@@ -30,4 +30,12 @@ describe("a conversation route with a known session row", () => {
     expect(inboxConversationPage("c1", "m2", undefined, "m1")).toEqual({ name: "persona", sid: "c1", mid: "m2" });
     expect(inboxConversationPage("c1", "m1", "work", "m1")).toEqual({ name: "persona", sid: "c1", mid: "m1", manager: "work" });
   });
+
+  it("names the computer of an assistant conversation hosted on another connected computer", () => {
+    const multi = {
+      machine_id: "m1",
+      conversations: [{ session_id: "c2", machine_id: "m2", assistant: true } as Session],
+    };
+    expect(conversationRoute("m2", "c2", {}, multi)).toEqual({ name: "persona", sid: "c2", mid: "m2" });
+  });
 });

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Unit tests for the checked device commands and bounded cleanup in the Settings window regression."""
 import io
+from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
@@ -45,6 +47,53 @@ class DisplayReadbackTest(unittest.TestCase):
 
 
 class CleanupTest(unittest.TestCase):
+    def test_runner_restores_the_prior_overrides_on_success_and_failure(self):
+        for initial, fail in (({}, False), ({"density": "240"}, False),
+                              ({"size": "1800x1440", "density": "240"}, True)):
+            with self.subTest(initial=initial, fail=fail), tempfile.TemporaryDirectory() as directory:
+                overrides = initial.copy()
+
+                def shell(*args):
+                    if args in (("wm", "size"), ("wm", "density")):
+                        field = args[1]
+                        physical = "2560x1600" if field == "size" else "320"
+                        override = f"\nOverride {field}: {overrides[field]}" if field in overrides else ""
+                        return f"Physical {field}: {physical}{override}"
+                    if args[0].startswith("wm ") or args[0] == "wm":
+                        for command in " ".join(args).split(" && "):
+                            _, field, value = command.split()
+                            if value == "reset":
+                                overrides.pop(field, None)
+                            else:
+                                overrides[field] = value
+                    if args[:2] == ("am", "start") and fail:
+                        raise flip.FlipFailure("synthetic launch failure")
+
+                device = mock.Mock()
+                device.shell.side_effect = shell
+                device.pid.return_value = "42"
+                device.fatal_count.return_value = 0
+                process = mock.Mock()
+                process.poll.return_value = 0
+                output = Path(directory) / "output"
+                args = ["-s", "emulator-5604", "--mock-port", "19001", "--rounds", "1", "--out", str(output)]
+                with (mock.patch.object(flip, "Device", return_value=device),
+                      mock.patch.object(flip.subprocess, "Popen", return_value=process),
+                      mock.patch.object(flip.time, "sleep"), redirect_stdout(io.StringIO()) as stdout):
+                    result = flip.main(args)
+                self.assertEqual(result, int(fail), stdout.getvalue())
+                self.assertEqual(overrides, initial)
+                device.run.assert_any_call("reverse", "--remove", "tcp:19001")
+
+    def test_cleanup_attempts_density_restore_when_size_restore_fails(self):
+        device = mock.Mock()
+        device.shell.side_effect = [flip.FlipFailure("size rejected"), None, "Physical size: 2560x1600",
+                                    "Physical density: 320\nOverride density: 240"]
+        with self.assertRaisesRegex(flip.FlipFailure, "size rejected.*display overrides did not return"):
+            flip.cleanup(device, None, None, 19001, True, ("1800x1440", "240"))
+        device.shell.assert_any_call("wm", "density", "240")
+        device.run.assert_called_once_with("reverse", "--remove", "tcp:19001")
+
     def test_an_unresponsive_mock_is_killed_and_the_timeout_is_reported(self):
         stop = getattr(flip, "stop_mock", None)
         self.assertTrue(callable(stop), "the bounded mock stop is missing")

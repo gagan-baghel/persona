@@ -14,7 +14,10 @@ import {
   entriesOn,
   firstHour,
   fitDay,
-  foldRows,
+  planAxis,
+  axisMinutes,
+  axisY,
+  AXIS,
   lanes,
   MORNING,
   minutesInto,
@@ -134,15 +137,98 @@ describe("to-dos on the calendar (#2029)", () => {
     expect(fitDay([1, 2, 3], 2)).toEqual({ shown: [1], more: 2 });
   });
 
-  it("lines on the axis that would overlap fold into the first one's (#18857)", () => {
-    // half-hour lines: 18:00 takes 18:00 and 18:20, not 18:30; done ones after open ones at the same moment
-    const rows = foldRows([entry("d", at(9, 18, 30)), entry("b", at(9, 18, 20)), entry("z", at(9, 18), { done: true }), entry("a", at(9, 18)), entry("e", at(9, 20))], 30);
-    expect(rows.map((r) => [r.entry.title, r.folded.map((e) => e.title)])).toEqual([
-      ["a", ["a", "z", "b"]],
-      ["d", ["d"]],
-      ["e", ["e"]],
+  it("the axis (#27121): a line for each to-do, an hour as tall as its lines, empty hours one band, the moment's hour never", () => {
+    const now = at(9, 15, 9);
+    const day = [
+      entry("rent", at(9, 9, 30)),
+      entry("parcel", at(9, 11, 30)),
+      entry("insurance", at(9, 11, 40)),
+      entry("leave", at(9, 15, 30)),
+      entry("z", at(9, 16), { done: true }),
+      entry("a", at(9, 16)),
+      entry("b", at(9, 16, 10)),
+      entry("late", at(9, 23, 59)),
+    ];
+    const plan = planAxis([at(9, 0)], day, now);
+    expect(plan.segments.map((s) => [s.from, s.to, s.band, s.top, s.height])).toEqual([
+      [0, 9, true, 0, 20],
+      [9, 10, false, 20, 40],
+      [10, 11, true, 60, 20],
+      [11, 12, false, 80, 58], // two lines: 6 + 2 × 26
+      [12, 15, true, 138, 20],
+      [15, 16, false, 158, 50], // the moment's hour: one line, and room for the moment
+      [16, 17, false, 208, 84], // three lines
+      [17, 23, true, 292, 20],
+      [23, 24, false, 312, 40],
     ]);
-    expect(foldRows([], 30)).toEqual([]);
+    expect(plan.height).toBe(352);
+    // 15:09 is 15 % into its hour (165.5) but its line goes no higher than the lines before it allow (none: 3 + 5 px)
+    expect(plan.now).toBe(166);
+    expect(plan.columns[0].lines.map((l) => [l.entry.title, l.top])).toEqual([
+      ["rent", 23],
+      ["parcel", 83],
+      ["insurance", 109],
+      ["leave", 171], // under the moment
+      ["a", 211], // open before done at one time
+      ["z", 237],
+      ["b", 263],
+      ["late", 315],
+    ]);
+    expect(plan.columns[0].more).toEqual([]);
+  });
+
+  it("the axis: the moment's hour keeps what was due before it above its line, the rest below", () => {
+    const plan = planAxis([at(9, 0)], [entry("early", at(9, 15, 5)), entry("later", at(9, 15, 50))], at(9, 15, 30));
+    const seg = plan.segments.find((s) => s.from === 15)!;
+    expect(seg.height).toBe(2 * AXIS.pad + 2 * AXIS.step + AXIS.nowGap);
+    const [early, later] = plan.columns[0].lines;
+    expect(early.top).toBe(seg.top + AXIS.pad);
+    expect(plan.now!).toBeGreaterThanOrEqual(early.top + AXIS.line);
+    expect(later.top).toBe(plan.now! + AXIS.nowGap / 2);
+    expect(later.top + AXIS.line).toBeLessThanOrEqual(seg.top + seg.height);
+    // no day of the week is today: no moment, and its hour can be a band
+    const away = planAxis([at(9, 0)], [], at(20, 15));
+    expect(away.now).toBeUndefined();
+    expect(away.segments).toEqual([{ from: 0, to: 24, band: true, top: 0, height: AXIS.band }]);
+  });
+
+  it("the axis of a week: the days share each hour's height, the busiest day's", () => {
+    const days = [at(9, 0), at(10, 0)];
+    const plan = planAxis(days, [entry("x", at(9, 14)), entry("p", at(10, 14)), entry("q", at(10, 14, 15)), entry("r", at(10, 14, 20))], at(20, 9));
+    const seg = plan.segments.find((s) => s.from === 14)!;
+    expect(seg.height).toBe(6 + 3 * 26);
+    expect(plan.columns.map((c) => c.lines.map((l) => l.top - seg.top))).toEqual([[3], [3, 29, 55]]);
+  });
+
+  it("the axis: past six lines an hour shows five and N more, until it is opened; an opened band is its hours", () => {
+    const many = Array.from({ length: 8 }, (_, i) => entry(`t${i}`, at(9, 10, i)));
+    const plan = planAxis([at(9, 0)], many, at(20, 9));
+    const seg = plan.segments.find((s) => s.from === 10)!;
+    expect(seg.height).toBe(6 + 6 * 26);
+    expect(plan.columns[0].lines.map((l) => l.entry.title)).toEqual(["t0", "t1", "t2", "t3", "t4"]);
+    expect(plan.columns[0].more).toEqual([{ hour: 10, top: seg.top + 3 + 5 * 26, hidden: many.slice(5) }]);
+    const full = planAxis([at(9, 0)], many, at(20, 9), { full: new Set([10]) });
+    expect(full.columns[0].lines).toHaveLength(8);
+    expect(full.columns[0].more).toEqual([]);
+    const open = planAxis([at(9, 0)], many, at(20, 9), { open: new Set([7, 8, 9]) });
+    expect(open.segments.slice(0, 4).map((s) => [s.from, s.to, s.band, s.height])).toEqual([
+      [0, 7, true, 20],
+      [7, 8, false, 40],
+      [8, 9, false, 40],
+      [9, 10, false, 40],
+    ]);
+  });
+
+  it("the axis: a moment's place and the moment a place stands for, in an hour and in a band", () => {
+    const plan = planAxis([at(9, 0)], [entry("rent", at(9, 9, 30))], at(20, 9));
+    // band 0–9 (20 px), 9:00 (40 px), band 10–24 (20 px)
+    expect(axisY(plan, 9 * 60 + 30)).toBe(40);
+    expect(axisMinutes(plan, 40)).toBe(9 * 60 + 30);
+    expect(axisMinutes(plan, 10)).toBe(4.5 * 60);
+    expect(axisY(plan, 0)).toBe(0);
+    expect(axisY(plan, 24 * 60)).toBe(80);
+    expect(axisMinutes(plan, 500)).toBe(24 * 60);
+    for (const m of [0, 75, 9 * 60, 9 * 60 + 45, 17 * 60]) expect(axisMinutes(plan, axisY(plan, m))).toBeCloseTo(m, 6);
   });
 
   it("the year: its months and the days with an open to-do", () => {
@@ -163,8 +249,11 @@ describe("to-dos on the calendar (#2029)", () => {
     // today's 10:00 to-do comes into sight before the moment's hour and a half
     expect(firstHour([at(9, 0)], [entry("x", at(9, 10))], now)).toBe(9);
     expect(firstHour([at(10, 0)], [entry("x", at(10, 9, 30))], now)).toBe(8);
-    // a week: its first timed to-do on any of its days; one on a day not shown does not count
-    expect(firstHour(calendarDays("week", at(11, 0), MON), [entry("x", at(12, 7)), entry("y", at(20, 3))], at(1, 9))).toBe(6);
+    // a week: its earliest hour of day across any shown day; an evening item on Monday does not hide a morning item later in the week
+    const week = calendarDays("week", at(11, 0), MON);
+    expect(firstHour(week, [entry("x", at(12, 7)), entry("y", at(20, 3))], at(1, 9))).toBe(6);
+    expect(firstHour(week, [entry("mon", at(9, 18)), entry("thu", at(12, 7))], at(1, 9))).toBe(6);
+    expect(firstHour(week, [entry("mon", at(9, 18)), entry("thu", at(12, 7))], now)).toBe(6);
     expect(firstHour([at(11, 0)], [], now)).toBe(MORNING);
   });
 
@@ -268,5 +357,20 @@ describe("calendar ranges across a midnight DST jump", () => {
     expect(calendarRange("day", +jump, SUN)).toEqual([+jump, next]);
     expect(calendarRange("week", +jump, MON)).toEqual([+new Date(2026, 7, 31), next]);
     expect(calendarRange("week", +jump, SUN)).toEqual([+jump, +new Date(2026, 8, 13)]);
+  });
+
+  it("keeps startOfWeek and calendarDays at local midnight instead of leaking 01:00 to other days", () => {
+    const jump = new Date(2026, 8, 6);
+    expect(jump.getHours()).toBe(1);
+    expect(startOfWeek(+jump, MON)).toBe(new Date(2026, 7, 31).getTime());
+
+    const monWeek = calendarDays("week", +jump, MON);
+    expect(monWeek[0]).toBe(new Date(2026, 7, 31).getTime());
+    expect(monWeek[5]).toBe(new Date(2026, 8, 5).getTime());
+
+    const sunWeek = calendarDays("week", +jump, SUN);
+    expect(sunWeek[1]).toBe(new Date(2026, 8, 7).getTime());
+    expect(sunWeek[6]).toBe(new Date(2026, 8, 12).getTime());
+    expect(openDays([entry("mon", new Date(2026, 8, 7, 9, 0).getTime())]).has(sunWeek[1])).toBe(true);
   });
 });

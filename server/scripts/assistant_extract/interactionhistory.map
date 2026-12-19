@@ -1,0 +1,50 @@
+# The card history's mappings (internal/assistant/feed, #7891): GET /api/v1/interactions/history (the cards that were
+# raised and how each ended, newest first, paged back by time with since, before and kind) and what an extension's
+# token is shown of the cards (extensionHiddenCards, failing closed, and ExtensionHidesInteraction, which the
+# feed's digest scope and a reanswer read too). interaction_history.go joins the feed component, whose scope already
+# reads the same spaces and conversations. Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set interaction_history.go -field zzinteractionhistory \
+#     -to internal/assistant/feed \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/interactionhistory.map rewrite
+# It runs without -tests: the root's interaction_history_test.go reads the history through the whole Service (the
+# fleet test rig's store, its sessions and the settings' hidden spaces) and stays. The component exists, so the
+# rewrite leaves host.go as it is and writes a zzinteractionhistory_wire.go adapter, which the hand edits drop. Then
+# the hand edits, which the move's commit lists:
+# - feed/interaction_history.go: c.host.FleetStore() and c.host.FleetMachine(mid) become one call of the Host's new
+#   InteractionStore with the query's machine_id, which answers the store the history is read from (nil when the
+#   manager keeps none) and the machine as the fleet names it, so no root type is in the Host's signatures; the
+#   query is read before it. The receivers the codemod names c are s, like the feed's other methods', and
+#   ServeInteractionHistory gets a doc line; the comment on the route stays above historyRecord.
+# - feed/host.go: the Host loses ExtensionHidesInteraction, which is the component's own method now, and gains
+#   InteractionStore, so its width stays; host.go declares the InteractionStore interface the Host answers, and the
+#   package doc and Component's say the feed holds the cards' history too. feed/shared.go gets the copies below
+#   (roleExtension, errNoTable, interactionPager). feed_scope.go's digest filter calls the component's
+#   ExtensionHidesInteraction. feed/host_test.go's fake Host answers InteractionStore, the pending cards it is given
+#   and the sessions it is given, recording which computers' lists were read.
+# - feed/hooks.go: ExtensionHiddenCards, for the root's reversible_settings_test.go (another PR holds it), which calls
+#   s.extensionHiddenCards; the root's history_timeout_test.go declares that name as a forwarder to the hook, since
+#   production code may not call a hook.
+# - The generated zzinteractionhistory_wire.go goes, and fleet_routes.go (other PRs hold it) comes back from the
+#   commit before the move. feed_wire.go's adapter drops ExtensionHidesInteraction and answers InteractionStore
+#   (fleetStore and fleetMachine), feed_wire.go keeps serveInteractionHistory as a forwarder for fleet_routes.go and
+#   the root's tests, and its header names fleet_routes.go; fleet_delegate.go's reanswer calls
+#   feedOf(s).ExtensionHidesInteraction. The root's interaction_history_test.go names feed/interaction_history.go.
+#
+# What stays in the root, and why: the store's guard (fleet.go's guardedStore, errNoTable and interactionPager, which
+# the rest of the fleet uses), the fleet's machines, the forwarder serveInteractionHistory, and the root's tests of
+# the history, which read it through the whole Service. The debt is that forwarder, the hook ExtensionHiddenCards and
+# its test forwarder.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host extensionHides ExtensionHides
+host notedSpaces NotedSpaces
+
+# Root objects: the component's own copies (shared.go, each naming the root file it copies).
+ident roleExtension roleExtension
+ident spaceOf spaceOf
+ident errNoTable errNoTable
+ident interactionPager interactionPager
+
+# What the rest of the package uses of the set, under the component's names.
+export serveInteractionHistory ServeInteractionHistory
+export extensionHidesInteraction ExtensionHidesInteraction

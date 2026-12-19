@@ -1,36 +1,55 @@
 // Assistant-owned references, not checkout locations or task authorization.
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
+import { bytes, whenExact } from "../../lib/format";
 import { api, credentialOwner, errorText, getToken, HubTimeoutError, pastHub } from "../../lib/api";
 import { sendDraft } from "../../lib/drafts";
 import { parseRepository, remoteHost, type RepositoryIdentity as Identity } from "../../lib/repository-identity";
-import { MANAGER_HEADER } from "../../lib/manager-choice";
+import { MANAGER_HEADER, useKnownDefault } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";
+import { useStore } from "../../lib/store";
 import {
-  InvalidRepositoryReply, isExtensionProvider, loadRepositoryCatalog, loadRepositoryProviders, previewRepository,
-  repositoryProviderName, repositorySource, repositoryVerificationFailed, saveRepository, validRepositoryBinding,
-  type RepositoryBinding as Binding, type RepositoryPreview, type RepositoryProvider, type RepositorySaveInput, type RepositoryTaskWorkflow,
+  InvalidRepositoryReply, isCustomProvider, isNodeAdapterProvider, loadRepositoryCatalog, loadRepositoryProviders,
+  previewRepository, repositoryProviderName, repositorySource, repositoryVerificationFailed, saveRepository,
+  validRepositoryBinding, type RepositoryBinding as Binding, type RepositoryPreview, type RepositoryProvider,
+  type RepositorySaveInput, type RepositoryTaskWorkflow,
 } from "../../lib/task-repositories";
 import { Button, Dialog, Loading, toast } from "../../ui/atoms";
 import { RepositoryMark } from "../../ui/RepositoryMark";
 import { ChoiceRows, Disclosure } from "./ProviderFields";
 import { repositoryAssistantPrompt } from "./repository-assistant-prompt";
+import {
+  configInputForMode, DEFAULT_MIRROR_SYNC_INTERVAL_MINUTES, deleteRepoMirror, loadRepoMirrorDefaults,
+  loadRepoMirrors, loadRepoMirrorStatus, saveRepoMirrorConfig, saveRepoMirrorDefaults, syncRepoMirror,
+  type MirrorMachineEntry, type PerMachineMirrorMode, type RepoMirrorDefaultMode, type RepoMirrorDefaultPolicy,
+  type RepoMirrorLiveInfo, type RepoMirrorRecord,
+} from "./repo-mirrors";
+import {
+  RepoMirrorDefaultsGroup, RepoMirrorDefaultsRows, RepoMirrorDeleteDialog, RepoMirrorSection,
+  type MirrorDeleteRequest,
+} from "./RepoMirrorSettings";
 import { Group, Pill, Row, settingsInputClass } from "./SettingsParts";
 
 type Draft = { id?: string; url: string; provider: string; name: string; aliases: string; purpose: string; task_workflow: "" | RepositoryTaskWorkflow };
 type Reply = { manager: string; repository?: Binding; receipt?: string };
-/** An extension source's reading of an address (`key`: its source and the address), or why it could not read it. */
+/** A custom source's reading of an address (`key`: its source and the address), or why it could not read it. */
 type Preview = { key: string; identity?: Identity; name?: string; error?: string; checkFailed?: boolean };
 const blank = (): Draft => ({ url: "", provider: "", name: "", aliases: "", purpose: "", task_workflow: "" });
 const publicHosts = ["github.com", "www.github.com", "api.github.com", "ssh.github.com", "gitlab.com", "altssh.gitlab.com"];
-/** How long typing pauses before an extension source is asked to read the address. */
+/** How long typing pauses before a custom source is asked to read the address. */
 const PREVIEW_PAUSE_MS = 400;
+const isNodeSource = (provider: string, info?: RepositoryProvider): boolean =>
+  info?.source_kind === "node_adapter" || isNodeAdapterProvider(provider);
 
-export function Repositories({ manager, owner }: { manager: string; owner: string }) {
+export function Repositories({ manager, owner, defaultExpanded = false }: {
+  manager: string;
+  owner: string;
+  defaultExpanded?: boolean;
+}) {
   const [token] = useState(getToken);
   const alive = useRef(true);
   const locked = useRef(false);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [rows, setRows] = useState<Binding[] | null>(null);
   const [supportsReferences, setSupportsReferences] = useState(false);
   const [busy, setBusy] = useState("");
@@ -40,6 +59,21 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
   const [reference, setReference] = useState<{ preview: RepositoryPreview; input: RepositorySaveInput }>();
   const [workflowOpen, setWorkflowOpen] = useState(false);
   const [removing, setRemoving] = useState<Binding | null>(null);
+  const [mirrorDefaults, setMirrorDefaults] = useState<RepoMirrorDefaultPolicy | null | undefined>(undefined);
+  const [mirrorDefaultsBusy, setMirrorDefaultsBusy] = useState(false);
+  const [mirrorDefaultsError, setMirrorDefaultsError] = useState("");
+  const [mirrors, setMirrors] = useState<RepoMirrorRecord[] | null | undefined>(undefined);
+  const [liveMirrors, setLiveMirrors] = useState<Record<string, RepoMirrorLiveInfo | undefined>>({});
+  const [openMirrorRepos, setOpenMirrorRepos] = useState<Record<string, boolean>>({});
+  const [mirrorBusyKeys, setMirrorBusyKeys] = useState<Record<string, string | undefined>>({});
+  const [refreshingMirrorRepos, setRefreshingMirrorRepos] = useState<Record<string, boolean>>({});
+  const [deletingMirror, setDeletingMirror] = useState<MirrorDeleteRequest | null>(null);
+  const [deleteMirrorBusy, setDeleteMirrorBusy] = useState(false);
+  const [deleteMirrorError, setDeleteMirrorError] = useState("");
+  const machines = useStore((s) => s.machines);
+  const defaultManager = useKnownDefault();
+  const formatMachines = (ids?: readonly string[]) =>
+    ids?.length ? ids.map((id) => machines.find((m) => m.id === id)?.name || id).join(", ") : undefined;
   // The sources of repositories, built-ins first; undefined until read (or when it could not be read): only the
   // built-ins are offered then, and no saved row is said to be unavailable.
   const [providers, setProviders] = useState<readonly RepositoryProvider[]>();
@@ -51,32 +85,33 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
   const host = remoteHost(draft?.url ?? "");
   const publicHost = !!host && publicHosts.includes(host);
   const editingReference = draft?.provider === "reference";
-  // The edited repository's source as listed now, followed through its extension's renames (the hub keeps the id it was
-  // saved with); undefined when it is not installed or the sources are not read.
-  const savedSource = original && isExtensionProvider(original.provider) ? repositorySource(original, providers) : undefined;
-  // An extension's address goes to its source: the one picked, or the one that declares the address's host. GitHub and
-  // GitLab, picked or detected, keep the local parse.
-  const extensionId = !draft ? undefined : isExtensionProvider(draft.provider) ? draft.provider
+  // The edited repository's source as listed now, followed through extension renames (the hub keeps the id it was
+  // saved with); undefined when it is offline, not installed, or the sources are not read.
+  const savedSource = original && isCustomProvider(original.provider) ? repositorySource(original, providers) : undefined;
+  // A custom source's address goes to its source: the one picked, or the one that declares the address's host. GitHub
+  // and GitLab, picked or detected, keep the local parse.
+  const customId = !draft ? undefined : isCustomProvider(draft.provider) ? draft.provider
     : draft.provider === "" ? sources?.find((value) => value.hosts.includes(host ?? ""))?.id : undefined;
-  const ownSource = !!extensionId && !!original && (original.provider === extensionId || savedSource?.id === extensionId);
-  const source = ownSource ? savedSource : sources?.find((value) => value.id === extensionId);
+  const ownSource = !!customId && !!original && (original.provider === customId || savedSource?.id === customId);
+  const source = ownSource ? savedSource : sources?.find((value) => value.id === customId);
+  const customIsNode = !!customId && isNodeSource(customId, source);
   const sourceName = (value: Pick<Binding, "provider" | "instance_url" | "provider_name">) =>
     repositorySource(value, providers)?.name || repositoryProviderName(value.provider, undefined, value.provider_name) || t("settings-repositories.another_source");
-  const extensionName = !extensionId ? "" : ownSource ? sourceName(original!) : source?.name || t("settings-repositories.another_source");
-  // A saved extension repository sent back with its own address keeps its identity: no source is asked (it may be off).
+  const customName = !customId ? "" : ownSource ? sourceName(original!) : source?.name || t("settings-repositories.another_source");
+  // A saved custom repository sent back with its own address keeps its identity: no source is asked (it may be off).
   const keep = ownSource && original!.canonical_url === draft?.url;
   const onHost = !!source && source.hosts.includes(host ?? "");
-  // Until the sources are read (or when they could not be), an extension picked for a saved repository is asked
+  // Until the sources are read (or when they could not be), a custom source picked for a saved repository is asked
   // anyway: the hub says whether its source can read the address, rather than this page calling it unavailable.
-  const previewKey = extensionId && !keep && (!providers || source?.state === "available" && onHost) ? `${extensionId}\n${draft!.url}` : "";
+  const previewKey = customId && !keep && (!providers || source?.state === "available" && onHost) ? `${customId}\n${draft!.url}` : "";
   const previewed = previewKey && preview?.key === previewKey ? preview : undefined;
   const identity: Identity | undefined = !draft ? undefined
     : editingReference ? (original?.canonical_url === draft.url ? original : undefined)
-    : !extensionId ? parseRepository(draft.url, draft.provider) : keep ? original : previewed?.identity;
+    : !customId ? parseRepository(draft.url, draft.provider) : keep ? original : previewed?.identity;
   const needsCheck = !original || original.canonical_url !== identity?.canonical_url || original.provider !== identity?.provider;
   const hasAddress = !!draft?.url.trim();
-  const invalidAddress = hasAddress && !identity && !extensionId;
-  const sourceUnavailable = !!extensionId && !!providers && source?.state !== "available";
+  const invalidAddress = hasAddress && !identity && !customId;
+  const sourceUnavailable = !!customId && !!providers && source?.state !== "available";
   const sourceProblem = sourceUnavailable || (!!source && !onHost && !identity) || !!previewed?.error;
   const referenceAddress = /^(https:\/\/|ssh:\/\/git@|git@)/i.test(draft?.url ?? "");
   const unknownHost = invalidAddress && !publicHost && (!!host || /^(https:\/\/|ssh:\/\/git@|git@)\[/i.test(draft?.url ?? ""));
@@ -103,6 +138,28 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
     const isCurrent = () => current() && read === providersRead.current && managerNow.current === manager;
     loadRepositoryProviders({ manager, owner, token, isCurrent }).then((list) => { if (isCurrent()) setProviders(list); }, () => {});
   };
+  const mirrorDefaultsRead = useRef(0);
+  const loadMirrorDefaults = () => {
+    const read = ++mirrorDefaultsRead.current;
+    const isCurrent = () => current() && read === mirrorDefaultsRead.current && managerNow.current === manager;
+    setMirrorDefaultsError("");
+    loadRepoMirrorDefaults({ manager, owner, token, isCurrent }).then(
+      (policy) => { if (isCurrent()) { setMirrorDefaults(policy); setMirrorDefaultsError(""); } },
+      (e) => {
+        if (!isCurrent()) return;
+        setMirrorDefaultsError(e instanceof InvalidRepositoryReply ? t("settings-repositories.mirror_defaults_load_failed") : errorText(e));
+      },
+    );
+  };
+  const mirrorsRead = useRef(0);
+  const loadMirrors = () => {
+    const read = ++mirrorsRead.current;
+    const isCurrent = () => current() && read === mirrorsRead.current && managerNow.current === manager;
+    loadRepoMirrors({ manager, owner, token, isCurrent }).then(
+      (list) => { if (isCurrent()) setMirrors(list); },
+      () => { if (isCurrent()) setMirrors((prev) => (prev === undefined ? [] : prev)); },
+    );
+  };
   // The source reads an extension's address once typing pauses; a newer address or a closed dialog retires the read.
   const previewRead = useRef(0);
   useEffect(() => {
@@ -114,7 +171,7 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
     const settle = (value: Omit<Preview, "key">) => { if (read === previewRead.current && current()) setPreview({ key: previewKey, ...value }); };
     const timer = setTimeout(() => {
       previewRepository(context, { url, provider }, controller.signal).then((result) => {
-        if (!isExtensionProvider(result.identity.provider)) throw new InvalidRepositoryReply();
+        if (!isCustomProvider(result.identity.provider)) throw new InvalidRepositoryReply();
         settle({ identity: result.identity, name: result.provider_name });
       }).catch((e) => {
         if (!controller.signal.aborted) settle({
@@ -174,8 +231,8 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
     }
   });
   const prepareReference = () => run("preview-reference", async () => {
-    // A checked public or extension page already has a root. Keep the entered transport for custom roots.
-    const url = ((publicHost || extensionId) && identity?.canonical_url) || draft!.url;
+    // A checked public or custom-source page already has a root. Keep the entered transport for custom roots.
+    const url = ((publicHost || customId) && identity?.canonical_url) || draft!.url;
     const input: RepositorySaveInput = { ...details(), url, save_mode: "reference" };
     const preview = await previewRepository(context, input);
     setReference({ preview, input });
@@ -186,6 +243,12 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
     if (!result.receipt) throw new Error(t("settings-repositories.save_unconfirmed"));
     if (!current()) return;
     setRows((values) => values!.filter((v) => v.id !== target.id)); setRemoving(null);
+    setOpenMirrorRepos((prev) => {
+      if (!prev[target.id]) return prev;
+      const next = { ...prev };
+      delete next[target.id];
+      return next;
+    });
     toast(t("settings-repositories.unbound"), "info", { label: t("settings-repositories.undo"), run: () => {
       void run("restore", async () => {
         const restored = await request(`/${encodeURIComponent(target.id)}/restore`, "POST", { receipt: result.receipt });
@@ -202,9 +265,267 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
       task_workflow: value.task_workflow ?? "",
     });
   };
-  // The list first, the sources beside it: the list never waits on them.
-  const refresh = () => { void load(); loadProviders(); };
-  const showSources = !!providers && (!!sources?.length || !!rows?.some((value) => isExtensionProvider(value.provider)));
+  // The list first, the sources and mirror state beside it: the list never waits on them.
+  const refresh = () => { void load(); loadProviders(); loadMirrorDefaults(); loadMirrors(); };
+  const autoLoad = useRef(defaultExpanded);
+  useEffect(() => {
+    if (!autoLoad.current) return;
+    autoLoad.current = false;
+    refresh();
+  });
+
+  const mirrorKey = (repoId: string, machineId: string) => `${repoId}:${machineId}`;
+  const setMachineBusy = (repoId: string, machineId: string, kind?: string) => {
+    const key = mirrorKey(repoId, machineId);
+    setMirrorBusyKeys((prev) => {
+      if (!kind) {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      }
+      return { ...prev, [key]: kind };
+    });
+  };
+  const upsertMirrorRecord = (record: RepoMirrorRecord) => {
+    setMirrors((prev) => [
+      ...(prev ?? []).filter((item) => !(item.repo_id === record.repo_id && item.machine_id === record.machine_id)),
+      record,
+    ]);
+  };
+  const removeMirrorRecord = (repoId: string, machineId: string) => {
+    setMirrors((prev) => (prev ?? []).filter((item) => !(item.repo_id === repoId && item.machine_id === machineId)));
+  };
+
+  const updateMirrorDefaults = async (nextPolicy: RepoMirrorDefaultPolicy) => {
+    if (!mirrorDefaults || mirrorDefaultsBusy || !current()) return;
+    if (
+      nextPolicy.mode === mirrorDefaults.mode &&
+      nextPolicy.sync_interval_minutes === mirrorDefaults.sync_interval_minutes
+    ) {
+      return;
+    }
+    const previous = mirrorDefaults;
+    setMirrorDefaultsBusy(true);
+    setMirrorDefaults(nextPolicy);
+    try {
+      const confirmed = await saveRepoMirrorDefaults(context, nextPolicy);
+      if (!current()) return;
+      setMirrorDefaults(confirmed);
+      toast(t("settings-repositories.mirror_defaults_saved"), "ok");
+    } catch (e) {
+      if (!current()) return;
+      setMirrorDefaults(previous);
+      toast(t("settings-repositories.mirror_save_failed", { error: errorText(e) }), "error");
+    } finally {
+      if (current()) setMirrorDefaultsBusy(false);
+    }
+  };
+
+  const handleMirrorModeChange = async (repoId: string, machineId: string, mode: PerMachineMirrorMode, intervalMinutes: number) => {
+    const key = mirrorKey(repoId, machineId);
+    if (mirrorBusyKeys[key] || !current()) return;
+    const prevRecord = mirrors?.find((item) => item.repo_id === repoId && item.machine_id === machineId);
+    const input = configInputForMode(mode, intervalMinutes);
+    const optimistic: RepoMirrorRecord = {
+      machine_id: machineId,
+      repo_id: repoId,
+      enabled: input.enabled,
+      auto_sync: input.auto_sync,
+      manual_only: Boolean(input.manual_only),
+      sync_interval_minutes: input.sync_interval_minutes ?? DEFAULT_MIRROR_SYNC_INTERVAL_MINUTES,
+      last_synced_at: prevRecord?.last_synced_at,
+      last_head_commit: prevRecord?.last_head_commit,
+      last_default_ref: prevRecord?.last_default_ref,
+      last_error: prevRecord?.last_error,
+      disk_bytes: prevRecord?.disk_bytes ?? 0,
+      consecutive_failures: prevRecord?.consecutive_failures ?? 0,
+      next_sync_at: prevRecord?.next_sync_at,
+      updated_at: prevRecord?.updated_at,
+    };
+    setMachineBusy(repoId, machineId, "config");
+    upsertMirrorRecord(optimistic);
+    try {
+      const saved = await saveRepoMirrorConfig(context, repoId, machineId, input);
+      if (!current()) return;
+      upsertMirrorRecord(saved);
+      toast(t("settings-repositories.mirror_saved"), "ok");
+    } catch (e) {
+      if (!current()) return;
+      if (prevRecord) upsertMirrorRecord(prevRecord);
+      else removeMirrorRecord(repoId, machineId);
+      toast(t("settings-repositories.mirror_save_failed", { error: errorText(e) }), "error");
+    } finally {
+      if (current()) setMachineBusy(repoId, machineId);
+    }
+  };
+
+  const handleMirrorIntervalChange = async (repoId: string, machineId: string, intervalMinutes: number) => {
+    await handleMirrorModeChange(repoId, machineId, "auto_sync", intervalMinutes);
+  };
+
+  const handleMirrorLiveOne = async (repoId: string, machineId: string, quiet = false) => {
+    const key = mirrorKey(repoId, machineId);
+    if (mirrorBusyKeys[key] || !current()) return;
+    setMachineBusy(repoId, machineId, "live");
+    try {
+      const result = await loadRepoMirrorStatus(context, repoId, machineId, true);
+      if (!current()) return;
+      if (result.configured) upsertMirrorRecord(result.mirror);
+      else removeMirrorRecord(repoId, machineId);
+      setLiveMirrors((prev) => ({ ...prev, [key]: result.live }));
+    } catch (e) {
+      if (!current()) return;
+      if (!quiet) toast(t("settings-repositories.mirror_live_failed", { error: errorText(e) }), "error");
+    } finally {
+      if (current()) setMachineBusy(repoId, machineId);
+    }
+  };
+
+  const handleMirrorLiveAll = async (repoId: string, entries: readonly MirrorMachineEntry[]) => {
+    if (refreshingMirrorRepos[repoId] || !current()) return;
+    const targets = entries.filter((entry) => entry.online);
+    if (targets.length === 0) return;
+    setRefreshingMirrorRepos((prev) => ({ ...prev, [repoId]: true }));
+    let failures = 0;
+    try {
+      await Promise.all(
+        targets.map(async (entry) => {
+          const key = mirrorKey(repoId, entry.id);
+          if (mirrorBusyKeys[key]) return;
+          setMachineBusy(repoId, entry.id, "live");
+          try {
+            const result = await loadRepoMirrorStatus(context, repoId, entry.id, true);
+            if (!current()) return;
+            if (result.configured) upsertMirrorRecord(result.mirror);
+            else removeMirrorRecord(repoId, entry.id);
+            setLiveMirrors((prev) => ({ ...prev, [key]: result.live }));
+          } catch {
+            failures++;
+          } finally {
+            if (current()) setMachineBusy(repoId, entry.id);
+          }
+        }),
+      );
+      if (current() && failures > 0) {
+        toast(t("settings-repositories.mirror_live_partial_failed"), "error");
+      }
+    } finally {
+      if (current()) {
+        setRefreshingMirrorRepos((prev) => {
+          const next = { ...prev };
+          delete next[repoId];
+          return next;
+        });
+      }
+    }
+  };
+
+  const handleMirrorSync = async (repoId: string, machineId: string, existing?: RepoMirrorRecord) => {
+    const key = mirrorKey(repoId, machineId);
+    if (mirrorBusyKeys[key] || !current()) return;
+    setMachineBusy(repoId, machineId, "sync");
+    try {
+      const needsExplicitEnable =
+        (existing && !existing.enabled) || (!existing && mirrorDefaults?.mode === "off");
+      if (needsExplicitEnable) {
+        const enableMode: PerMachineMirrorMode =
+          mirrorDefaults?.mode === "auto_sync" ? "auto_sync" : "on_demand";
+        const interval =
+          existing?.sync_interval_minutes ||
+          mirrorDefaults?.sync_interval_minutes ||
+          DEFAULT_MIRROR_SYNC_INTERVAL_MINUTES;
+        const enabled = await saveRepoMirrorConfig(
+          context,
+          repoId,
+          machineId,
+          configInputForMode(enableMode, interval),
+        );
+        if (!current()) return;
+        upsertMirrorRecord(enabled);
+      }
+      const synced = await syncRepoMirror(context, repoId, machineId, { force: true });
+      if (!current()) return;
+      upsertMirrorRecord(synced.mirror);
+      if (synced.live) {
+        setLiveMirrors((prev) => ({ ...prev, [key]: synced.live }));
+      }
+      toast(t("settings-repositories.mirror_synced_toast"), "ok");
+    } catch (e) {
+      if (!current()) return;
+      toast(t("settings-repositories.mirror_sync_failed_toast", { error: errorText(e) }), "error");
+      void loadRepoMirrorStatus(context, repoId, machineId, false).then(
+        (status) => {
+          if (!current()) return;
+          if (status.configured) upsertMirrorRecord(status.mirror);
+        },
+        () => {},
+      );
+    } finally {
+      if (current()) setMachineBusy(repoId, machineId);
+    }
+  };
+
+  const confirmDeleteMirror = async () => {
+    if (!deletingMirror || deleteMirrorBusy || !current()) return;
+    const req = deletingMirror;
+    const key = mirrorKey(req.repoId, req.machineId);
+    setDeleteMirrorBusy(true);
+    setDeleteMirrorError("");
+    try {
+      const result = await deleteRepoMirror(context, req.repoId, req.machineId, req.kind);
+      if (!current()) return;
+      setLiveMirrors((prev) => {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      if (result.outcome === "disabled") {
+        const existing = mirrors?.find((item) => item.repo_id === req.repoId && item.machine_id === req.machineId);
+        upsertMirrorRecord({
+          machine_id: req.machineId,
+          repo_id: req.repoId,
+          enabled: false,
+          auto_sync: false,
+          manual_only: false,
+          sync_interval_minutes:
+            existing?.sync_interval_minutes ??
+            mirrorDefaults?.sync_interval_minutes ??
+            DEFAULT_MIRROR_SYNC_INTERVAL_MINUTES,
+          disk_bytes: 0,
+          consecutive_failures: 0,
+          last_error: "",
+          updated_at: new Date().toISOString(),
+        });
+        toast(
+          result.removed && result.freed_bytes > 0
+            ? t("settings-repositories.mirror_deleted_disabled_freed", { size: bytes(result.freed_bytes) })
+            : t("settings-repositories.mirror_deleted_disabled"),
+          "ok",
+        );
+      } else if (result.outcome === "cache_deleted") {
+        removeMirrorRecord(req.repoId, req.machineId);
+        toast(
+          result.removed && result.freed_bytes > 0
+            ? t("settings-repositories.mirror_deleted_cache_freed", { size: bytes(result.freed_bytes) })
+            : t("settings-repositories.mirror_deleted_cache"),
+          "ok",
+        );
+      } else {
+        // outcome === "forgotten": Manager record removed only; offline machine disk was NOT touched.
+        removeMirrorRecord(req.repoId, req.machineId);
+        toast(t("settings-repositories.mirror_deleted_forgotten"), "info");
+      }
+      setDeletingMirror(null);
+    } catch (e) {
+      if (!current()) return;
+      setDeleteMirrorError(errorText(e));
+    } finally {
+      if (current()) setDeleteMirrorBusy(false);
+    }
+  };
+  const showSources = !!providers && (!!sources?.length || !!rows?.some((value) => isCustomProvider(value.provider)));
   const askAssistant = (details?: Draft) => {
     setDraft(null); setError("");
     sendDraft("persona-new", { type: "replace", text: repositoryAssistantPrompt(details) });
@@ -219,10 +540,47 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
         onChange={(e) => { setDraft({ ...draft!, [key]: e.target.value }); if (key === "url") { setError(""); setCheckFailed(false); dropFailedPreview(); } }} />
     </label>
   );
-  return <Group anchor="repositories" title={t("settings-repositories.title")} footer={t("settings-repositories.hint")}>
+  const showInlineMirrorDefaults = !defaultExpanded && expanded && (Boolean(mirrorDefaults) || Boolean(mirrorDefaultsError));
+  const mirrorsSupported = Array.isArray(mirrors);
+
+  return <>
+    {defaultExpanded && (
+      <RepoMirrorDefaultsGroup
+        policy={mirrorDefaults ?? null}
+        busy={mirrorDefaultsBusy}
+        error={mirrorDefaultsError}
+        onChangeMode={(mode: RepoMirrorDefaultMode) =>
+          mirrorDefaults && void updateMirrorDefaults({ ...mirrorDefaults, mode })
+        }
+        onChangeInterval={(minutes: number) =>
+          mirrorDefaults && void updateMirrorDefaults({ ...mirrorDefaults, sync_interval_minutes: minutes })
+        }
+        onRetry={loadMirrorDefaults}
+      />
+    )}
+    <Group anchor="repositories" title={t("settings-repositories.title")} footer={t("settings-repositories.hint")}>
     <Row label={t("settings-repositories.title")} hint={t("settings-repositories.scope")}>
       <Button expanded={expanded} onClick={() => { setExpanded(!expanded); if (!expanded && rows === null) refresh(); }}>{t("settings-repositories.manage")}</Button>
     </Row>
+    {showInlineMirrorDefaults && (
+      <div className="divide-y divide-line" data-settings-group="repository-mirror-defaults">
+        <RepoMirrorDefaultsRows
+          policy={mirrorDefaults ?? null}
+          busy={mirrorDefaultsBusy}
+          error={mirrorDefaultsError}
+          onChangeMode={(mode: RepoMirrorDefaultMode) =>
+            mirrorDefaults && void updateMirrorDefaults({ ...mirrorDefaults, mode })
+          }
+          onChangeInterval={(minutes: number) =>
+            mirrorDefaults && void updateMirrorDefaults({ ...mirrorDefaults, sync_interval_minutes: minutes })
+          }
+          onRetry={loadMirrorDefaults}
+        />
+        <p className="px-4 py-2 text-xs leading-relaxed text-ink-3">
+          {t("settings-repositories.mirror_defaults_scope_note")}
+        </p>
+      </div>
+    )}
     {expanded && <div className="space-y-3 px-4 py-3">
       <div className="flex flex-wrap gap-2">
         <Button disabled={!!busy || rows === null} onClick={() => { setError(""); setPreview(undefined); setCheckFailed(false); setWorkflowOpen(false); setDraft(blank()); }}>{t("settings-repositories.bind")}</Button>
@@ -240,26 +598,68 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
           </div>
         </div>
         <p className="break-all font-mono text-xs text-ink-2">{value.canonical_url}</p>
-        {isExtensionProvider(value.provider) && <SavedSource provider={value.provider} name={sourceName(value)} state={providers && (repositorySource(value, providers)?.state ?? "missing")} />}
+        {isCustomProvider(value.provider) && (() => {
+          const liveSource = repositorySource(value, providers);
+          return <SavedSource
+            provider={value.provider}
+            name={sourceName(value)}
+            state={providers && (liveSource?.state ?? "missing")}
+            node={isNodeSource(value.provider, liveSource)}
+            machines={liveSource?.state === "available" ? formatMachines(liveSource.machines) : undefined}
+          />;
+        })()}
         {value.aliases?.length ? <p className="text-label text-ink-2">{t("settings-repositories.aliases")}: {value.aliases.join(", ")}</p> : null}
         {value.purpose && <p className="break-words text-xs text-ink-2">{value.purpose}</p>}
         {value.task_workflow === "shared_branch" && <p data-repository-workflow className="text-xs text-ink-2">{t("settings-repositories.task_workflow_row", { value: t("settings-repositories.task_workflow_shared_branch") })}</p>}
         {value.verification_status === "unverified" ? <Pill>{t("settings-repositories.unverified")}</Pill>
-          : value.verified_at && <p className="text-xs text-ink-3">{t("settings-repositories.verified", { time: new Date(value.verified_at).toLocaleString() })}</p>}
+          : value.verified_at && <p className="text-xs text-ink-3">{t("settings-repositories.verified", { time: whenExact(value.verified_at) })}</p>}
         {value.agent_check_url && <p><a className="touch-hit text-xs text-accent-ink underline" href={value.agent_check_url} target="_blank" rel="noreferrer">{t("settings-repositories.agent_checked")}</a></p>}
+        {mirrorsSupported && (
+          <RepoMirrorSection
+            repoId={value.id}
+            repoName={value.name || value.path}
+            records={mirrors.filter((item) => item.repo_id === value.id)}
+            liveByMachine={Object.fromEntries(
+              Object.entries(liveMirrors)
+                .filter(([k]) => k.startsWith(`${value.id}:`))
+                .map(([k, v]) => [k.slice(value.id.length + 1), v]),
+            )}
+            machines={machines}
+            manager={manager}
+            defaultManager={defaultManager}
+            defaultPolicy={mirrorDefaults ?? null}
+            open={Boolean(openMirrorRepos[value.id])}
+            busyKeys={mirrorBusyKeys}
+            refreshingRepo={Boolean(refreshingMirrorRepos[value.id])}
+            onToggle={() => setOpenMirrorRepos((prev) => ({ ...prev, [value.id]: !prev[value.id] }))}
+            onRefreshLiveAll={(entries) => void handleMirrorLiveAll(value.id, entries)}
+            onRefreshLiveOne={(machineId) => void handleMirrorLiveOne(value.id, machineId)}
+            onChangeMode={(machineId, mode, interval) => void handleMirrorModeChange(value.id, machineId, mode, interval)}
+            onChangeInterval={(machineId, interval) => void handleMirrorIntervalChange(value.id, machineId, interval)}
+            onSync={(machineId, record) => void handleMirrorSync(value.id, machineId, record)}
+            onRequestDelete={(req) => {
+              setDeleteMirrorError("");
+              setDeletingMirror(req);
+            }}
+          />
+        )}
       </div>)}
       <div className="space-y-2 border-t border-line pt-3" data-repository-sources={showSources ? "" : undefined}>
         {showSources && <>
           <h3 className="text-meta font-medium text-ink">{t("settings-repositories.sources")}</h3>
           <p className="text-xs leading-relaxed text-ink-3">{t("settings-repositories.sources_hint")}</p>
           <ul className="space-y-1.5">
-            {providers!.map((value) => <li key={value.id} data-repository-source={value.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-              <RepositoryMark provider={value.id} />
-              <span className="text-meta text-ink">{value.name}</span>
-              {value.builtin ? <span className="text-xs text-ink-3">{t("settings-repositories.builtin")}</span>
-                : <span className="min-w-0 break-all font-mono text-xs text-ink-3">{value.hosts.join(", ")}</span>}
-              {value.state === "off" && <Pill>{t("settings-repositories.unavailable")}</Pill>}
-            </li>)}
+            {providers!.map((value) => {
+              const onlineMachines = isNodeSource(value.id, value) && value.state === "available" ? formatMachines(value.machines) : undefined;
+              return <li key={value.id} data-repository-source={value.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <RepositoryMark provider={value.id} />
+                <span className="text-meta text-ink">{value.name}</span>
+                {value.builtin ? <span className="text-xs text-ink-3">{t("settings-repositories.builtin")}</span>
+                  : <span className="min-w-0 break-all font-mono text-xs text-ink-3">{value.hosts.join(", ")}</span>}
+                {onlineMachines && <span data-repository-source-machines className="text-xs text-ink-3">{t("settings-repositories.online_machines", { machines: onlineMachines })}</span>}
+                {value.state === "off" && <Pill>{t("settings-repositories.unavailable")}</Pill>}
+              </li>;
+            })}
           </ul>
         </>}
         <Button tone="quiet" className="touch-hit" disabled={!!busy} onClick={() => askAssistant()}>{t("settings-repositories.ask_add_source")}</Button>
@@ -285,27 +685,31 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
           <select className={`${settingsInputClass} mt-1`} value={draft.provider} disabled={!!busy} onChange={(e) => { setDraft({ ...draft, provider: e.target.value }); setError(""); setCheckFailed(false); dropFailedPreview(); }}>
             <option value="">{t("settings-repositories.detect")}</option><option value="github">GitHub / GitHub Enterprise</option><option value="gitlab">GitLab</option>
             {original?.provider === "reference" && <option value="reference">{t("settings-repositories.unverified")}</option>}
-            {/* An extension's source by its name; one that is off can't read a new address, but stays shown for the
-                repository saved from it, under the id that repository keeps (renames included). */}
+            {/* A custom source by its name; one that is off can't read a new address, but stays shown for the
+                repository saved from it, under the id that repository keeps (extension renames included). */}
             {sources?.map((value) => {
               const own = !!savedSource && value.id === savedSource.id;
               return <option key={value.id} value={own ? original!.provider : value.id} disabled={value.state !== "available" && !own}>
                 {value.state === "available" ? value.name : t("settings-repositories.option_unavailable", { provider: value.name })}
               </option>;
             })}
-            {original && isExtensionProvider(original.provider) && !savedSource && <option value={original.provider}>
+            {original && isCustomProvider(original.provider) && !savedSource && <option value={original.provider}>
               {providers ? t("settings-repositories.option_unavailable", { provider: sourceName(original) }) : sourceName(original)}
             </option>}
           </select>
         </label>
         {identity && !editingReference && <div data-repository-preview role="status" aria-live="polite" className="rounded-control bg-field p-3 text-label text-ink-2">
-          <p>{extensionId ? previewed?.name || extensionName : identity.provider} · {identity.instance_url}</p><p className="break-all font-mono">{identity.path}</p>
+          <p>
+            {customId ? previewed?.name || customName : identity.provider} · {identity.instance_url}
+            {customIsNode && source?.state === "available" && source.machines?.length ? ` · ${t("settings-repositories.online_machines", { machines: formatMachines(source.machines)! })}` : ""}
+          </p>
+          <p className="break-all font-mono">{identity.path}</p>
           <p className="break-all font-mono">{identity.canonical_url}</p>
-          <p>{!needsCheck ? t("settings-repositories.edit_check") : extensionId ? t("settings-repositories.unchecked_extension", { provider: previewed?.name || extensionName })
+          <p>{!needsCheck ? t("settings-repositories.edit_check") : customId ? t("settings-repositories.unchecked_extension", { provider: previewed?.name || customName })
             : t("settings-repositories.unchecked")}</p>
         </div>}
         {invalidAddress && !offerReference && <p role="status" className="text-label text-ink-2">{t(sources?.length ? "settings-repositories.invalid_url_sources" : "settings-repositories.invalid_url")}</p>}
-        {hasAddress && extensionId && (!identity || sourceUnavailable) && <ExtensionStatus name={extensionName} source={source} known={!!providers} onHost={onHost}
+        {hasAddress && customId && (!identity || sourceUnavailable) && <CustomSourceStatus name={customName} source={source} node={customIsNode} known={!!providers} onHost={onHost}
           waiting={!!previewKey && !previewed} error={previewed?.error} />}
         {!error && hasAddress && (invalidAddress || sourceProblem) && (!offerReference || previewed?.error) && <div className="flex flex-wrap items-center gap-2">
           {previewed?.error && <Button tone="quiet" className="touch-hit" onClick={retryPreview}>{t("settings-repositories.retry")}</Button>}
@@ -330,7 +734,9 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
             ]}
           />
         </Disclosure>
-        {!editingReference && !offerReference && <p className="text-xs leading-relaxed text-ink-3">{extensionId ? t("settings-repositories.check_hint_extension", { provider: extensionName }) : t("settings-repositories.check_hint")}</p>}
+        {!editingReference && !offerReference && <p className="text-xs leading-relaxed text-ink-3">
+          {customId ? t(customIsNode ? "settings-repositories.check_hint_node" : "settings-repositories.check_hint_extension", { provider: customName }) : t("settings-repositories.check_hint")}
+        </p>}
         {busy === "save" && <Loading label={t(needsCheck ? "settings-repositories.checking" : "settings-repositories.saving")} />}
       </div>}
     </Dialog>
@@ -351,31 +757,48 @@ export function Repositories({ manager, owner }: { manager: string; owner: strin
       <p className="mt-3 text-meta leading-relaxed text-ink-2">{t("settings-repositories.unbind_hint")}</p>
       {error && <p role="alert" className="mt-3 text-xs text-red">{error}</p>}
     </Dialog>
-  </Group>;
+    <RepoMirrorDeleteDialog
+      request={deletingMirror}
+      busy={deleteMirrorBusy}
+      error={deleteMirrorError}
+      onClose={() => { setDeletingMirror(null); setDeleteMirrorError(""); }}
+      onConfirm={() => void confirmDeleteMirror()}
+    />
+  </Group></>;
 }
 
 /**
- * A saved extension repository's source by name, and whether it can still check the repository. `state` is unknown
- * while the sources are not read: nothing is claimed then.
+ * A saved custom repository's source by name, its online computers when provided by a node adapter, and whether it can
+ * still check the repository. `state` is unknown while the sources are not read: nothing is claimed then.
  */
-function SavedSource({ provider, name, state }: { provider: string; name: string; state?: RepositoryProvider["state"] | "missing" }) {
+function SavedSource({ provider, name, state, node, machines }: {
+  provider: string; name: string; state?: RepositoryProvider["state"] | "missing"; node?: boolean; machines?: string;
+}) {
   const unavailable = state === "off" || state === "missing";
   return <>
     <p className="flex flex-wrap items-center gap-1.5 text-xs text-ink-2" data-repository-source-name>
-      <RepositoryMark provider={provider} size={12} />{name}{unavailable && <Pill>{t("settings-repositories.unavailable")}</Pill>}
+      <RepositoryMark provider={provider} size={12} />{name}
+      {node && !unavailable && machines && <span data-repository-source-machines className="text-ink-3">· {t("settings-repositories.online_machines", { machines })}</span>}
+      {unavailable && <Pill>{t("settings-repositories.unavailable")}</Pill>}
     </p>
-    {unavailable && <p data-repository-note className="text-xs leading-relaxed text-ink-3">{t("settings-repositories.unavailable_hint", { provider: name })}</p>}
+    {unavailable && <p data-repository-note className="text-xs leading-relaxed text-ink-3">
+      {t(node ? "settings-repositories.node_unavailable_hint" : "settings-repositories.unavailable_hint", { provider: name })}
+    </p>}
   </>;
 }
 
 /**
- * Where an extension's address stands before its source answers: reading it, why it can't, or the source's refusal.
+ * Where a custom source's address stands before its source answers: reading it, why it can't, or the source's refusal.
  * `known`: the sources were read; until then only the hub's answer says the source is unavailable.
  */
-function ExtensionStatus({ name, source, known, onHost, waiting, error }: {
-  name: string; source?: RepositoryProvider; known: boolean; onHost: boolean; waiting: boolean; error?: string;
+function CustomSourceStatus({ name, source, node, known, onHost, waiting, error }: {
+  name: string; source?: RepositoryProvider; node: boolean; known: boolean; onHost: boolean; waiting: boolean; error?: string;
 }) {
-  if (known && (!source || source.state !== "available")) return <p role="status" className="text-label text-ink-2">{t("settings-repositories.source_unavailable", { provider: name })}</p>;
+  if (known && (!source || source.state !== "available")) {
+    return <p role="status" className="text-label text-ink-2">
+      {t(node ? "settings-repositories.node_source_unavailable" : "settings-repositories.source_unavailable", { provider: name })}
+    </p>;
+  }
   if (known && source && !onHost) return <p role="status" className="text-label text-ink-2">{t("settings-repositories.host_mismatch", { provider: name, hosts: source.hosts.join(", ") })}</p>;
   if (waiting) return <Loading label={t("settings-repositories.previewing", { provider: name })} />;
   return error ? <p role="status" className="text-label text-ink-2">{error}</p> : null;

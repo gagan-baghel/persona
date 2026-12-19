@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_tools_prompts
+
 package assistant
 
 import (
@@ -6,8 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,67 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// fakeRuleEvidence is the answers a suggested rule is counted from, without a database; like the database it returns
-// only what is inside the window.
-type fakeRuleEvidence struct {
-	decisions []db.TodoDecisionRow
-	plans     []*TaskPlan
-	events    []db.WorkEvent
-}
-
-func (f *fakeRuleEvidence) TodoDecisionsSince(_ context.Context, since time.Time) ([]db.TodoDecisionRow, error) {
-	var out []db.TodoDecisionRow
-	for _, r := range f.decisions {
-		if !r.CreatedAt.Before(since) {
-			out = append(out, r)
-		}
-	}
-	return out, nil
-}
-
-func (f *fakeRuleEvidence) TaskPlansMadeSince(_ context.Context, since time.Time) ([]db.TaskPlanRow, error) {
-	var out []db.TaskPlanRow
-	for _, p := range f.plans {
-		if p.CreatedAt.Before(since) || p.State == planOpen {
-			continue
-		}
-		raw, _ := json.Marshal(p.Tasks)
-		out = append(out, db.TaskPlanRow{ID: p.ID, Conversation: p.Conversation, Tasks: raw, State: p.State, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt})
-	}
-	return out, nil
-}
-
-func (f *fakeRuleEvidence) WorkEventsBetween(_ context.Context, since, _ time.Time, kinds []string) ([]db.WorkEvent, error) {
-	var out []db.WorkEvent
-	for _, e := range f.events {
-		if !e.At.Before(since) && slices.Contains(kinds, e.Kind) {
-			out = append(out, e)
-		}
-	}
-	return out, nil
-}
-
-// ruleStore is memStore with the revision-checked write standing authorizations need.
-type ruleStore struct{ *memStore }
-
-func (m ruleStore) CompareSetting(ctx context.Context, key string, revision int64, value any) (bool, error) {
-	var cur struct {
-		Revision int64 `json:"revision"`
-	}
-	if _, err := m.Setting(ctx, key, &cur); err != nil || cur.Revision != revision {
-		return false, err
-	}
-	return true, m.PutSetting(ctx, key, value)
-}
-
-func newRuleService(t *testing.T) (*Service, *fakeRuleEvidence) {
-	t.Helper()
-	s, _ := newTaskServiceOn(t, ruleStore{&memStore{}})
-	ev := &fakeRuleEvidence{}
-	s.rules.evidence = ev
-	return s, ev
-}
-
 func ruleAgo(d time.Duration) time.Time { return time.Now().UTC().Add(-d) }
 
 // rulePlan is a plan with one task that changes files in /code/app on box, made days ago.
@@ -86,16 +25,6 @@ func rulePlan(id, state string, days int, owner bool) *TaskPlan {
 	at := ruleAgo(time.Duration(days) * 24 * time.Hour)
 	return &TaskPlan{ID: id, Conversation: "conv1", State: state, CreatedAt: at, UpdatedAt: at,
 		Tasks: []PlanTask{{Title: "t", Machine: "box", Cwd: "/code/app", OwnerStarted: owner}}}
-}
-
-func ruleRequest(s *Service, role, path string) *httptest.ResponseRecorder {
-	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, path, nil)
-	if role != "" {
-		r.Header.Set(RoleHeader, role)
-	}
-	s.ServeHTTP(w, r)
-	return w
 }
 
 func TestRuleActionReadsOnlyGoAheadsARuleMayCover(t *testing.T) {
@@ -486,12 +415,12 @@ func TestDelegateSuggestionStoresNothing(t *testing.T) {
 	if s.cardSuggestion(ctx, permission, i18n.En) != nil {
 		t.Fatal("suggested on a tool permission card")
 	}
-	before := s.store().(ruleStore).putCount()
+	before := s.store().(ruleStore).Puts()
 	w := ruleRequest(s, roleFull, "/api/v1/assistant/rule-suggestions/"+sg.ID+"/always")
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"setting":"agents.delegate"`) || !strings.Contains(w.Body.String(), `"creates":""`) {
 		t.Fatalf("always: %d %s", w.Code, w.Body)
 	}
-	if puts := s.store().(ruleStore).putCount(); puts != before+1 { // the answer to the suggestion, and nothing else
+	if puts := s.store().(ruleStore).Puts(); puts != before+1 { // the answer to the suggestion, and nothing else
 		t.Fatalf("%d settings written", puts-before)
 	}
 	if s.cardSuggestion(ctx, question, i18n.En) != nil {
@@ -811,16 +740,26 @@ func TestRuleSuggestBotMessageSendThreeApprovalsAndAlways(t *testing.T) {
 		}
 	}
 
+	// A narrow Agent delegation must not make this general group rule look already covered.
+	now := time.Now().UTC()
+	delegation := StandingAuthorization{ID: "sa_delegation", Actions: []string{"send"}, Conditions: []string{}, Quote: "owner scope", Source: "owner", GrantedAt: now, Reversible: true,
+		Messages: &MessageAuthorization{Channel: "larkcli", Target: agentCommunicationLegacyTarget, Scenario: "assistant_message", Identity: "bot", Delegation: &agentCommunicationScope{
+			MachineID: "server", SessionID: "agent-session", Recipients: []string{"oc_exact"}, Topic: "example", ExpiresAt: now.Add(time.Hour),
+		}}}
+	if err := s.store().PutSetting(ctx, standingAuthorizationsKey, StandingAuthorizations{Revision: 1, Authorizations: []StandingAuthorization{delegation}}); err != nil {
+		t.Fatal(err)
+	}
+
 	// Full device Always creates a valid message-scoped bot standing authorization.
 	w := ruleRequest(s, roleFull, "/api/v1/assistant/rule-suggestions/"+id+"/always")
 	if w.Code != http.StatusOK {
 		t.Fatalf("always: %d %s", w.Code, w.Body)
 	}
 	list, err := s.standingAuthorizations(ctx)
-	if err != nil || list.Revision != 1 || len(list.Authorizations) != 1 {
+	if err != nil || list.Revision != 2 || len(list.Authorizations) != 2 {
 		t.Fatalf("registry: %+v %v", list, err)
 	}
-	g := list.Authorizations[0]
+	g := list.Authorizations[1]
 	if g.ID == "" || g.GrantedAt.IsZero() || !g.Reversible || g.Messages == nil ||
 		g.Messages.Channel != "larkcli" || g.Messages.Target != target ||
 		g.Messages.Scenario != "assistant_message" || g.Messages.Identity != "bot" {
@@ -915,5 +854,21 @@ func TestRuleMessageSendDeduplicatesReplayedInteractionIDs(t *testing.T) {
 	}
 	if sg := s.messageSendRuleSuggestion(ctx, "larkcli", target, "assistant_message", "bot", i18n.En); sg != nil {
 		t.Fatalf("replayed interaction ID must not trigger 3x rule suggestion: %+v", sg)
+	}
+}
+
+func TestRulePlanRunsIgnoreRotationRetirement(t *testing.T) {
+	d, ctx, now := todoTestDB(t), t.Context(), time.Now().UTC()
+	p := rulePlan("retired", planOpen, 8, false)
+	mustDo(t, d.CreateTaskPlan(ctx, db.TaskPlanRow{ID: p.ID, Conversation: p.Conversation, State: p.State, Tasks: marshalPlanTasks(p.Tasks), CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt}))
+	rows, err := d.RetireOpenPlans(ctx, p.Conversation, now)
+	if err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	events, err := d.WorkEventsBetween(ctx, now.Add(-ruleSuggestWindow), now, []string{taskPlanWithdrawnEvent})
+	mustDo(t, err)
+	plans := []*TaskPlan{rulePlan("start", planStarted, 10, true), planFromRow(rows[0])}
+	if runs, _ := rulePlanRuns(withoutWithdrawn(plans, events)); runs[trustKey(p.Tasks[0])] != 1 {
+		t.Fatal(runs, events)
 	}
 }

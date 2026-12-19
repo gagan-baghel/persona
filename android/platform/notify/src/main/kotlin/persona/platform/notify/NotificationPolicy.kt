@@ -15,7 +15,8 @@ import persona.core.domain.answer.AnswerContext
 import persona.core.domain.answer.AnswerDraft
 import persona.core.domain.answer.AnswerRetry
 import persona.core.domain.answer.RequestExpiry
-import persona.core.domain.answer.needsFieldValues
+import persona.core.domain.answer.blocksQuickAllow
+import persona.core.domain.answer.hasOptionPreview
 import persona.core.contracts.api.QuietHours
 import androidx.annotation.StringRes
 import java.time.DateTimeException
@@ -39,7 +40,7 @@ internal data class NotificationAction(
 internal object NotificationPolicy {
     fun expired(ix: Interaction, now: Instant = Instant.now()): Boolean = RequestExpiry.expired(ix.expiresAt, now)
 
-    fun actions(ix: Interaction): List<NotificationAction> = if (ix.isSecretHandoff) emptyList() else
+    fun actions(ix: Interaction): List<NotificationAction> = if (ix.isSecretHandoff || ix.isSupervisorHeld) emptyList() else
         ApprovalPolicy.actions(AnswerEntry.Notification, ix.kind, locked = true).sortedBy { order(it.id) }.flatMap { policy ->
             fun action(key: String, label: String?, answer: AnswerAction, draft: AnswerDraft = AnswerDraft(), @StringRes labelRes: Int? = null) =
                 NotificationAction(
@@ -49,8 +50,8 @@ internal object NotificationPolicy {
                     answer, draft, policy.retry, labelRes,
                 )
             when (policy.id) {
-                // A card with fields to fill in opens the app instead (#4987).
-                ApprovalAction.Allow -> if (ix.needsFieldValues) emptyList()
+                // A card with fields to fill in or selectable outbound senders opens the app instead (#4987).
+                ApprovalAction.Allow -> if (ix.blocksQuickAllow) emptyList()
                     else listOf(action(policy.id.wire, null, AnswerAction.Allow, labelRes = R.string.notify_action_allow))
                 ApprovalAction.Deny -> listOf(action(policy.id.wire, null, AnswerAction.Deny, labelRes = R.string.notify_action_deny))
                 ApprovalAction.ApproveEdits -> listOf(action(policy.id.wire, null, AnswerAction.ApproveEdits, labelRes = R.string.notify_action_approve))
@@ -58,7 +59,7 @@ internal object NotificationPolicy {
                 ApprovalAction.ChooseOption -> when {
                     AnswerRequirement.QuestionNotIrreversible in policy.requirements && ix.reversible == false -> emptyList()
                     AnswerRequirement.SingleQuestionSingleChoice in policy.requirements ->
-                        ix.questions?.singleOrNull()?.takeUnless { it.multiSelect }?.let { question ->
+                        ix.questions?.singleOrNull()?.takeUnless { it.multiSelect || ix.hasOptionPreview }?.let { question ->
                             question.options.take(policy.maxOptions ?: 0).mapIndexed { index, option ->
                                 action("answer.$index", option.label, AnswerAction.PickOption, AnswerDraft(optionIndex = index))
                             }
@@ -119,7 +120,8 @@ internal object NotificationPolicy {
     fun channel(event: NotifyEvent): String? = when (event.kind) {
         "done" -> Notifier.CH_DONE
         "reply" -> Notifier.CH_DONE // an agent still waiting on the user's answer (#5096): with its finished turn's
-        "assistant" -> Notifier.CH_ASSISTANT
+        // An explicit assistant reminder shows heads-up (#28878): an existing default-importance channel cannot be raised.
+        "assistant" -> Notifier.CH_ALERT
         "alert" -> Notifier.CH_ALERT
         else -> null
     }

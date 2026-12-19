@@ -27,6 +27,21 @@ func (s *Store) LookupExternalBindings(ctx context.Context, path []assistantwire
 	return out, err
 }
 
+// InboxTodoBindings reads the saved task bindings for the distinct refs in a page of Inbox paths.
+func (s *Store) InboxTodoBindings(ctx context.Context, refs []assistantwire.ExternalRef) ([]assistantwire.ExternalBindingMatch, error) {
+	var matches []assistantwire.ExternalBindingMatch
+	err := db.ReadSnapshot(ctx, s.database, func(tx pgx.Tx) error {
+		var err error
+		matches, err = explicitMatches(ctx, tx, `
+			SELECT b.external_ref, b.target_kind, b.target_id, b.id
+			FROM jsonb_array_elements($1::jsonb) AS paths(ref)
+			JOIN assistant_external_bindings b ON b.external_ref = paths.ref
+			WHERE b.target_kind = 'todo'`, refs)
+		return err
+	})
+	return matches, err
+}
+
 func lookupMatches(ctx context.Context, tx pgx.Tx, path []assistantwire.ExternalRef) ([]assistantwire.ExternalBindingMatch, error) {
 	matches, err := explicitMatches(ctx, tx, `
 		SELECT b.external_ref, b.target_kind, b.target_id, b.id
@@ -193,11 +208,13 @@ const externalSourceSummaryRows = `
 		ORDER BY t.todo_id, instance, path, kind, number, (COALESCE(link->>'role', '') IN ('', 'delivery')) DESC, role
 	), matches AS (
 		SELECT b.external_ref, b.target_kind, b.target_id, b.id AS binding_id,
-			COALESCE(td.title, '') AS target_title, COALESCE(td.target_status, '') AS target_status,
-			COALESCE(td.updated_at, to_timestamp(0)) AS updated_at,
+			COALESCE(td.title, ew.title, '') AS target_title,
+			COALESCE(td.target_status, CASE ew.status WHEN 'active' THEN 'open' WHEN 'completed' THEN 'completed' WHEN 'paused' THEN 'cancelled' END, '') AS target_status,
+			COALESCE(td.updated_at, ew.updated_at, to_timestamp(0)) AS updated_at,
 			''::text AS instance, ''::text AS path, ''::text AS kind, ''::text AS number, ''::text AS role
 		FROM assistant_external_bindings b
 		LEFT JOIN todo_targets td ON b.target_kind = 'todo' AND td.id = b.target_id
+		LEFT JOIN assistant_external_watches ew ON b.target_kind = 'watch' AND ew.id = b.target_id
 		WHERE ($1 = '' OR b.external_ref->>'provider' = $1)
 		  AND ($2::text IS NULL OR COALESCE(b.external_ref->>'channel', '') = $2)
 		UNION ALL

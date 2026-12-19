@@ -193,7 +193,7 @@ exit 1
 	_ = os.Unsetenv("PERSONA_ASSISTANT")
 	n := authNode(t, "2.1.308")
 	n.state = newState()
-	n.procs = map[string]*assistantProc{}
+
 	n.paths = map[string]string{}
 	n.cdirs = newClaudeDirs()
 	n.cdirs.scan = func() map[int]procEnv { return nil }

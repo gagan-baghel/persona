@@ -24,7 +24,7 @@
   "footer_set_offline": "机器当前离线，设置将在重新连接后生效。{text}",
   "default": "默认",
   "make_default": "设为默认",
-  "sets_unsupported": "该电脑的 node 版本过旧，目前仅支持使用默认引擎；更新 node 后，勾选的引擎设置才会生效。",
+  "sets_unsupported": "这台电脑上的 Persona 版本过旧，目前仅支持使用默认引擎；更新后，勾选的引擎设置才会生效。",
   "also_open": "同时在 {engines} 中打开：消息仅发送至此处",
   "start_in": "启动位置",
   "none": "不启用终端引擎",

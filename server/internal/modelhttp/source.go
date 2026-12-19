@@ -11,8 +11,8 @@ import (
 const SourceHostsEnv = "PERSONA_MODEL_SOURCE_HOSTS"
 
 func SourceAllowed(base string) bool {
-	u, err := url.Parse(base)
-	if err != nil || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+	u, err := url.Parse(strings.TrimSpace(base))
+	if err != nil || u.Opaque != "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
 		return false
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
@@ -20,7 +20,7 @@ func SourceAllowed(base string) bool {
 		return false
 	}
 	for _, entry := range strings.Split(os.Getenv(SourceHostsEnv), ",") {
-		entry = strings.ToLower(strings.TrimSpace(entry))
+		entry = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(entry)), ".")
 		if suffix, wildcard := strings.CutPrefix(entry, "*."); wildcard {
 			if suffix != "" && !strings.ContainsAny(suffix, "*/:@ ") && strings.HasSuffix(host, "."+suffix) && host != suffix {
 				return true
@@ -82,6 +82,9 @@ func ClearSource(h http.Header) {
 }
 
 func (s Source) Apply(h http.Header) {
+	if h == nil {
+		return
+	}
 	ClearSource(h)
 	s = s.Safe()
 	h.Set(RoleHeader, s.Role)
@@ -97,6 +100,9 @@ func (s Source) Apply(h http.Header) {
 }
 
 func (s Source) ApplyForURL(h http.Header, base string) {
+	if h == nil {
+		return
+	}
 	ClearSource(h)
 	if SourceAllowed(base) {
 		s.Apply(h)

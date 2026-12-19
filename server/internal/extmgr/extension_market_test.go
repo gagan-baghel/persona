@@ -394,7 +394,7 @@ func TestExtensionMarketGitHub(t *testing.T) {
 		t.Fatalf("searched by tag: %v", cat)
 	}
 	it := items[0].(map[string]any)
-	if it["id"] != "example-ui" || it["installed"] != nil || it["problem"] != nil || !strings.Contains(fmt.Sprint(it["permissions"]), "收到 hub 的事件") {
+	if it["id"] != "example-ui" || it["installed"] != nil || it["problem"] != nil || !strings.Contains(fmt.Sprint(it["permissions"]), "收到 Persona 服务器的事件") {
 		t.Fatalf("%v", it)
 	}
 	if _, cat := call(t, mux, "GET", "/api/v1/plugins/-/catalog?q=nothing-like-it", phone, ""); len(cat["plugins"].([]any)) != 0 {

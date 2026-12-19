@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { webcrypto } from "node:crypto";
+import { createHash, webcrypto } from "node:crypto";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { credentialOwner, setToken } from "./api";
 import { getState } from "./store";
@@ -29,6 +29,33 @@ afterEach(() => vi.unstubAllGlobals());
 const creates = () => fetcher.mock.calls.filter(([url]) => String(url).endsWith("/worktree/create"));
 
 describe("creation intent transport and recovery", () => {
+  it("creates on HTTP without SubtleCrypto and restores the same receipt on HTTPS", async () => {
+    const token = "synthetic-http-receipt";
+    setToken(token);
+    vi.stubGlobal("crypto", { getRandomValues: webcrypto.getRandomValues.bind(webcrypto) });
+    const session = await creationSession(request());
+    await session.submit(prepared);
+    expect(session.getSnapshot().intent?.phase).toBe("created");
+    const id = session.getSnapshot().intent!.id;
+    const keys = Object.keys(sessionStorage);
+    expect(keys.some((key) => key.includes(createHash("sha256").update(token).digest("hex")))).toBe(true);
+    expect(keys.some((key) => key.includes(token))).toBe(false);
+    vi.resetModules();
+    vi.stubGlobal("crypto", webcrypto);
+    const apiAgain = await import("./api");
+    const storeAgain = await import("./store");
+    Object.assign(storeAgain.getState(), { machines: [{ id: "computer", name: "Computer", online: true }] });
+    const reloaded = await import("./worktree-creation");
+    const recovered = await reloaded.creationSession({ ...request(), target: { ...request().target, owner: apiAgain.credentialOwner() } });
+    expect(recovered.getSnapshot().intent?.id).toBe(id);
+    await recovered.submit(prepared);
+    expect(creates()).toHaveLength(1);
+    vi.stubGlobal("crypto", { getRandomValues: webcrypto.getRandomValues.bind(webcrypto) });
+    apiAgain.setToken("another-synthetic-http-owner");
+    const other = await reloaded.creationSession({ ...request(), target: { ...request().target, owner: apiAgain.credentialOwner() } });
+    expect(other.getSnapshot().intent).toBeUndefined();
+  });
+
   it("keeps source/base independent of visual parent and preserves explicit branch/Chinese name without guessing a path", async () => {
     const parent = { machineId: "computer", host: "orca", workspaceId: "other-project-parent", cwd: "/collections/empty", owner: credentialOwner(), manager: "assistant" };
     const session = await creationSession(request({ parent }));

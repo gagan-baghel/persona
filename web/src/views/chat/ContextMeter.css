@@ -1,0 +1,120 @@
+/* Compact visual variants for ContextMeter (#28869 Phase 11-5): ring and percent pills
+   sized (~24px) to sit cleanly in the Composer bottom row or status bar using existing tokens. */
+.context-meter-ring-btn,
+.context-meter-percent-btn {
+  min-height: 1.5rem;
+  line-height: 1;
+}
+
+.context-meter-ring-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+}
+
+.context-meter-ring-btn:hover,
+.context-meter-ring-btn[aria-expanded="true"] {
+  border-color: var(--line-strong);
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.context-meter-percent-btn {
+  border: 1px solid var(--line);
+  background: var(--inset);
+  color: var(--ink-2);
+}
+
+.context-meter-percent-btn:hover,
+.context-meter-percent-btn[aria-expanded="true"] {
+  border-color: var(--line-strong);
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.context-meter-ring-btn[data-context-tier="warn"],
+.context-meter-percent-btn[data-context-tier="warn"] {
+  border-color: color-mix(in srgb, var(--orange) 32%, transparent);
+  background: var(--orange-tint);
+  color: var(--orange);
+}
+
+.context-meter-ring-btn[data-context-tier="warn"]:hover,
+.context-meter-ring-btn[data-context-tier="warn"][aria-expanded="true"],
+.context-meter-percent-btn[data-context-tier="warn"]:hover,
+.context-meter-percent-btn[data-context-tier="warn"][aria-expanded="true"] {
+  border-color: color-mix(in srgb, var(--orange) 52%, transparent);
+}
+
+/* On --danger-wash, text uses --ink (>=12:1 contrast across all tones) while --red accents the ring and alert icon. */
+.context-meter-ring-btn[data-context-tier="danger"],
+.context-meter-percent-btn[data-context-tier="danger"] {
+  border-color: color-mix(in srgb, var(--red) 36%, transparent);
+  background: var(--danger-wash);
+  color: var(--ink);
+}
+
+.context-meter-ring-btn[data-context-tier="danger"]:hover,
+.context-meter-ring-btn[data-context-tier="danger"][aria-expanded="true"],
+.context-meter-percent-btn[data-context-tier="danger"]:hover,
+.context-meter-percent-btn[data-context-tier="danger"][aria-expanded="true"] {
+  border-color: color-mix(in srgb, var(--red) 56%, transparent);
+}
+
+.context-meter-ring-svg {
+  display: block;
+  flex-shrink: 0;
+  transform: rotate(-90deg);
+}
+
+.context-meter-ring-track {
+  stroke: var(--hover-2);
+}
+
+.context-meter-ring-btn[data-context-tier="warn"] .context-meter-ring-track {
+  stroke: color-mix(in srgb, var(--orange) 22%, transparent);
+}
+
+.context-meter-ring-btn[data-context-tier="danger"] .context-meter-ring-track {
+  stroke: color-mix(in srgb, var(--red) 24%, transparent);
+}
+
+.context-meter-ring-arc {
+  stroke: var(--accent);
+}
+
+.context-meter-ring-btn[data-context-tier="warn"] .context-meter-ring-arc {
+  stroke: var(--orange);
+}
+
+.context-meter-ring-btn[data-context-tier="danger"] .context-meter-ring-arc {
+  stroke: var(--red);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .context-meter-ring-arc {
+    transition: stroke-dashoffset 300ms var(--ease-out-strong), stroke 150ms ease;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .context-meter-ring-arc {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .context-meter-ring-btn,
+  .context-meter-percent-btn {
+    border-color: ButtonBorder;
+  }
+
+  .context-meter-ring-track {
+    stroke: CanvasText;
+    stroke-opacity: 0.25;
+  }
+
+  .context-meter-ring-arc {
+    stroke: Highlight;
+  }
+}

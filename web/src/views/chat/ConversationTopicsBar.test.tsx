@@ -181,6 +181,47 @@ describe("ConversationTopicsBar", () => {
     expect(host.innerHTML).toBe("");
   });
 
+  it("renders nothing for a stale empty board whose only signal is a leftover last_error (#22454)", async () => {
+    mocks.fetchConversationTopics.mockResolvedValue(
+      makeRead({
+        logical_conversation_id: "chat-1",
+        goal: "",
+        version: 5,
+        freshness: "stale",
+        last_error: "model_error",
+        persistent: false,
+        updated_at: AT,
+        counts: { needs_action: 0, handed_off: 0, resolved: 0, total: 0 },
+        topics: [],
+      }),
+    );
+    await renderBar();
+    expect(host.innerHTML).toBe("");
+    expect(host.querySelector('[data-conversation-topics-bar="ready"]')).toBeNull();
+    expect(host.querySelector('[data-testid="topics-bar-freshness"]')).toBeNull();
+  });
+
+  it("still renders the error state for an empty failed board so the failure stays visible", async () => {
+    mocks.fetchConversationTopics.mockResolvedValue(
+      makeRead({
+        logical_conversation_id: "chat-1",
+        goal: "",
+        version: 6,
+        freshness: "error",
+        last_error: "model_error",
+        persistent: false,
+        updated_at: AT,
+        counts: { needs_action: 0, handed_off: 0, resolved: 0, total: 0 },
+        topics: [],
+      }),
+    );
+    await renderBar();
+    const section = host.querySelector<HTMLElement>('[data-conversation-topics-bar="ready"]');
+    expect(section).not.toBeNull();
+    expect(section?.getAttribute("data-topics-freshness")).toBe("error");
+    expect(host.querySelector('[data-testid="topics-bar-freshness"]')?.textContent).toContain("Last organization failed");
+  });
+
   it("shows explicit unavailable state without ever displaying 0 pending on capability unavailable or API failure", async () => {
     mocks.fetchConversationTopics.mockResolvedValue(makeRead(null, "unavailable"));
     await renderBar();
@@ -195,6 +236,7 @@ describe("ConversationTopicsBar", () => {
       host.querySelector<HTMLButtonElement>('[data-testid="topics-unavailable-retry"]')?.click();
     });
     await flush();
+    expect(mocks.fetchConversationTopics).toHaveBeenLastCalledWith("chat-1", { manager: undefined });
     expect(host.querySelector('[data-conversation-topics-bar="ready"]')).not.toBeNull();
   });
 
@@ -236,11 +278,12 @@ describe("ConversationTopicsBar", () => {
     await act(async () => { todoBadge?.click(); });
     expect(onOpenTodo).toHaveBeenCalledWith("todo-42");
 
-    // Source link carries ?at= and jumps in-place
+    // Source link carries ?at= and jumps in-place without leaving ?at= stuck in window.location.search
     const jump = host.querySelector<HTMLAnchorElement>('[data-testid="topic-jump-t-need"]');
     expect(jump?.getAttribute("href")).toBe("/persona/chat-1?at=item-1");
     await act(async () => { jump?.click(); });
     expect(onJumpToItem).toHaveBeenCalledWith("item-1");
+    expect(window.location.search).not.toContain("at=");
   });
 
   it("shows 'All recorded topics handled' only when fresh and non-persistent, and never shows wrap-up copy on persistent conversations", async () => {
@@ -271,18 +314,43 @@ describe("ConversationTopicsBar", () => {
       host.querySelector<HTMLButtonElement>('[data-testid="topics-bar-toggle"]')?.click();
     });
 
-    // 1. One-click resolve
+    // 1. One-click resolve of a topic without a conclusion must collect a nonblank resolution note first (#21118):
+    //    the backend rejects status=resolved with an empty resolution as 400 conversation_topics_invalid.
     const afterResolve = makeBoard({
       version: 4,
       counts: { needs_action: 0, handed_off: 1, resolved: 2, total: 3 },
-      topics: initial.topics.map((item) => (item.id === "t-need" ? { ...item, status: "resolved" as const, user_override: true } : item)),
+      topics: initial.topics.map((item) => (item.id === "t-need" ? { ...item, status: "resolved" as const, user_override: true, resolution: "Hotel booked near the venue." } : item)),
     });
     mocks.patchConversationTopic.mockResolvedValueOnce(makeRead(afterResolve));
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="topic-resolve-t-need"]')?.click();
     });
     await flush();
-    expect(mocks.patchConversationTopic).toHaveBeenCalledWith("chat-1", "t-need", { expected_version: 3, status: "resolved" }, { manager: undefined });
+    // the note dialog is a chunk of its own (ConversationTopicsResolveDialog.tsx)
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const resolveDialog = () => document.querySelector('[data-testid="topics-resolve-dialog"]');
+    expect(resolveDialog()).not.toBeNull();
+    const noteInput = document.querySelector<HTMLTextAreaElement>('[data-testid="topics-resolve-note"]')!;
+    const resolveConfirm = document.querySelector<HTMLButtonElement>('[data-testid="topics-resolve-confirm"]')!;
+    expect(resolveConfirm.disabled).toBe(true);
+    const textSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    await act(async () => {
+      textSetter.call(noteInput, "Hotel booked near the venue.");
+      noteInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+    expect(resolveConfirm.disabled).toBe(false);
+    await act(async () => {
+      resolveConfirm.click();
+    });
+    await flush();
+    expect(mocks.patchConversationTopic).toHaveBeenCalledWith(
+      "chat-1",
+      "t-need",
+      { expected_version: 3, status: "resolved", resolution: "Hotel booked near the venue." },
+      { manager: undefined },
+    );
+    expect(resolveDialog()).toBeNull();
     expect(host.querySelector('[data-testid="topics-group-needs_action"]')).toBeNull();
 
     // 2. One-click reopen
@@ -356,6 +424,7 @@ describe("ConversationTopicsBar", () => {
   it("refreshes in real time on WebSocket conversation_topics events with newer versions", async () => {
     mocks.fetchConversationTopics.mockResolvedValueOnce(makeRead(makeBoard({ version: 3, goal: "Initial goal" })));
     await renderBar();
+    expect(mocks.fetchConversationTopics).toHaveBeenLastCalledWith("chat-1", expect.objectContaining({ lane: "background" }));
     expect(host.querySelector('[data-testid="topics-bar-mainline"]')?.textContent).toBe("Initial goal");
 
     // Older/same version event is ignored (no redundant fetch)
@@ -368,6 +437,7 @@ describe("ConversationTopicsBar", () => {
     mocks.emitHub("conversation_topics", { type: "conversation_topics", conversation: "chat-1", version: 4 });
     await flush();
     expect(mocks.fetchConversationTopics).toHaveBeenCalledTimes(2);
+    expect(mocks.fetchConversationTopics).toHaveBeenLastCalledWith("chat-1", expect.objectContaining({ lane: "background" }));
     expect(host.querySelector('[data-testid="topics-bar-mainline"]')?.textContent).toBe("Updated via WebSocket");
   });
 
@@ -384,6 +454,157 @@ describe("ConversationTopicsBar", () => {
     await renderBar({ sid: "chat-ja" });
     expect(host.querySelector('[data-testid="topics-bar-summary"]')?.textContent).toContain("対応が必要 1");
     expect(host.querySelector('[data-testid="topics-bar-freshness"]')?.textContent).toContain("振り返りが不完全です");
+  });
+
+  it("preserves an existing resolution when resolving a reopened topic without asking again", async () => {
+    // A reopened topic can still carry its earlier conclusion; one-click resolve must send it back, not ask again.
+    const withNote = makeBoard({
+      topics: [
+        {
+          id: "t-again",
+          title: "Renew the vendor contract",
+          status: "needs_action",
+          resolution: "Signed the one-year renewal.",
+          source_state: "available",
+          user_override: true,
+          updated_at: AT,
+        },
+      ],
+      counts: { needs_action: 1, handed_off: 0, resolved: 0, total: 1 },
+    });
+    mocks.fetchConversationTopics.mockResolvedValue(makeRead(withNote));
+    await renderBar();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="topics-bar-toggle"]')?.click();
+    });
+    mocks.patchConversationTopic.mockResolvedValueOnce(makeRead(makeBoard({
+      version: 4,
+      counts: { needs_action: 0, handed_off: 0, resolved: 1, total: 1 },
+      topics: [{ ...withNote.topics[0], status: "resolved" as const }],
+    })));
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="topic-resolve-t-again"]')?.click();
+    });
+    await flush();
+    expect(document.querySelector('[data-testid="topics-resolve-dialog"]')).toBeNull();
+    expect(mocks.patchConversationTopic).toHaveBeenCalledWith(
+      "chat-1",
+      "t-again",
+      { expected_version: 3, status: "resolved", resolution: "Signed the one-year renewal." },
+      { manager: undefined },
+    );
+  });
+
+  it("opens the resolution note dialog for a bare pending topic and cancels without patching", async () => {
+    const bare = makeBoard({
+      topics: [
+        { id: "t-bare", title: "Decide the venue", status: "needs_action", source_state: "unknown", user_override: false, updated_at: AT },
+      ],
+      counts: { needs_action: 1, handed_off: 0, resolved: 0, total: 1 },
+    });
+    mocks.fetchConversationTopics.mockResolvedValue(makeRead(bare));
+    await renderBar();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="topics-bar-toggle"]')?.click();
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="topic-resolve-t-bare"]')?.click();
+    });
+    await flush();
+    // the note dialog is a chunk of its own (ConversationTopicsResolveDialog.tsx)
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const dialog = document.querySelector('[data-testid="topics-resolve-dialog"]');
+    expect(dialog).not.toBeNull();
+    const confirm = document.querySelector<HTMLButtonElement>('[data-testid="topics-resolve-confirm"]')!;
+    expect(confirm.disabled).toBe(true);
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-testid="topics-resolve-cancel"]')!.click();
+    });
+    await flush();
+    expect(document.querySelector('[data-testid="topics-resolve-dialog"]')).toBeNull();
+    expect(mocks.patchConversationTopic.mock.calls.filter((c) => c[1] === "t-bare")).toHaveLength(0);
+  });
+
+  it("requires a nonblank resolution in the add form when the new topic is resolved (#21118)", async () => {
+    mocks.fetchConversationTopics.mockResolvedValue(makeRead(makeBoard()));
+    await renderBar();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="topics-bar-toggle"]')?.click();
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="topics-add-toggle"]')?.click();
+    });
+    const title = host.querySelector<HTMLInputElement>('[data-testid="topics-add-title"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(title, "Close the billing question");
+      title.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const status = host.querySelector<HTMLSelectElement>('[data-testid="topics-add-status"]')!;
+    const selectSetter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+    await act(async () => {
+      selectSetter.call(status, "resolved");
+      status.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+    const submit = host.querySelector<HTMLButtonElement>('[data-testid="topics-add-submit"]')!;
+    expect(submit.disabled).toBe(true);
+    const note = host.querySelector<HTMLInputElement>('[data-testid="topics-add-resolution"]')!;
+    const noteSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      noteSetter.call(note, "Billing confirmed on the call.");
+      note.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+    expect(submit.disabled).toBe(false);
+    const afterAdd = makeRead(makeBoard({
+      version: 4,
+      counts: { needs_action: 1, handed_off: 1, resolved: 2, total: 4 },
+      topics: [...makeBoard().topics, { id: "t-added", title: "Close the billing question", status: "resolved" as const, resolution: "Billing confirmed on the call.", source_state: "unknown", user_override: true, updated_at: AT }],
+    }));
+    mocks.addConversationTopic.mockResolvedValueOnce(afterAdd);
+    await act(async () => {
+      host.querySelector<HTMLFormElement>('[data-testid="topics-add-form"]')?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await flush();
+    expect(mocks.addConversationTopic).toHaveBeenCalledWith(
+      "chat-1",
+      { expected_version: 3, title: "Close the billing question", status: "resolved", resolution: "Billing confirmed on the call." },
+      { manager: undefined },
+    );
+  });
+
+  it("lets the topmost resolve dialog own Escape while it is open, keeping the drawer open (#21132 ARK)", async () => {
+    const bare = makeBoard({
+      topics: [
+        { id: "t-bare", title: "Decide the venue", status: "needs_action", source_state: "unknown", user_override: false, updated_at: AT },
+      ],
+      counts: { needs_action: 1, handed_off: 0, resolved: 0, total: 1 },
+    });
+    mocks.fetchConversationTopics.mockResolvedValue(makeRead(bare));
+    await renderBar();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="topics-bar-toggle"]')?.click();
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="topic-resolve-t-bare"]')?.click();
+    });
+    await flush();
+    // the note dialog is a chunk of its own (ConversationTopicsResolveDialog.tsx)
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const dialog = document.querySelector('[data-testid="topics-resolve-dialog"]');
+    expect(dialog).not.toBeNull();
+
+    // The section's React keydown handler sits on the event path of the portaled dialog's React tree; with the
+    // dialog open it must bail out so the window-level overlay Escape stack closes the topmost dialog instead of
+    // collapsing the drawer and stealing the event.
+    const section = host.querySelector<HTMLElement>('[data-conversation-topics-bar="ready"]')!;
+    await act(async () => {
+      section.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    await flush();
+    expect(document.querySelector('[data-testid="topics-resolve-dialog"]')).toBeNull();
+    expect(host.querySelector('[data-testid="topics-drawer"]')).not.toBeNull();
   });
 
   it("shows pending delivery badge for queued handoffs in needs_action, recovers from 409 conflicts, handles rolling-upgrade drops, and closes drawer on Escape", async () => {
@@ -410,21 +631,48 @@ describe("ConversationTopicsBar", () => {
     expect(host.querySelector('[data-testid="topic-pending-delivery-t-queued"]')?.textContent).toBe("Waiting for delivery");
     expect(host.querySelector('[data-testid="topic-source-missing-t-queued"]')?.textContent).toBe("Original message unavailable");
 
-    // 409 conflict reloads latest board
+    // 409 conflict reloads latest board (the resolve note dialog is confirmed first, so the PATCH carries a note)
     mocks.patchConversationTopic.mockRejectedValueOnce(new ApiError(409, "conflict", { code: "conversation_topics_conflict" }));
     mocks.fetchConversationTopics.mockResolvedValueOnce(makeRead({ ...queuedBoard, version: 9 }));
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="topic-resolve-t-queued"]')?.click();
     });
     await flush();
+    // the note dialog is a chunk of its own (ConversationTopicsResolveDialog.tsx)
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const conflictNote = document.querySelector<HTMLTextAreaElement>('[data-testid="topics-resolve-note"]')!;
+    const conflictSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    await act(async () => {
+      conflictSetter.call(conflictNote, "Asked design and got the copy.");
+      conflictNote.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-testid="topics-resolve-confirm"]')!.click();
+    });
+    await flush();
+    expect(mocks.patchConversationTopic).toHaveBeenCalledWith(
+      "chat-1",
+      "t-queued",
+      { expected_version: 3, status: "resolved", resolution: "Asked design and got the copy." },
+      { manager: undefined },
+    );
     expect(mocks.fetchConversationTopics).toHaveBeenCalledTimes(2);
     expect(mocks.toast).toHaveBeenCalledWith("This review updated elsewhere. Loaded the latest version.", "info");
 
-    // Escape closes drawer and returns focus to toggle button
+    // Escape with the resolve dialog still open (the 409 kept it for retry) closes the topmost dialog only;
+    // a second Escape then closes the drawer and returns focus to the toggle button (#21132 ARK).
     const section = host.querySelector<HTMLElement>('[data-conversation-topics-bar="ready"]')!;
     await act(async () => {
-      section.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      section.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });
+    await flush();
+    expect(document.querySelector('[data-testid="topics-resolve-dialog"]')).toBeNull();
+    expect(host.querySelector('[data-testid="topics-drawer"]')).not.toBeNull();
+    await act(async () => {
+      section.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    await flush();
     expect(host.querySelector('[data-testid="topics-drawer"]')).toBeNull();
 
     // Rolling-upgrade feature drop transitions to unavailable (never 0 pending)

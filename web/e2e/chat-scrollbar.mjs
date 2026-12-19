@@ -71,7 +71,7 @@ async function geometry(page) {
     const r = sc.getBoundingClientRect(), n = nav?.getBoundingClientRect(), c = content.getBoundingClientRect();
     const css = getComputedStyle(content);
     return { left: r.left, right: r.right, top: r.top, height: sc.clientHeight, gutter: sc.offsetWidth - sc.clientWidth,
-      navLeft: n?.left, navRight: n?.right, contentLeft: c.left, paddingLeft: css.paddingLeft, paddingRight: css.paddingRight,
+      navLeft: n?.left, navRight: n?.right, contentLeft: c.left, contentRight: c.right, paddingLeft: css.paddingLeft, paddingRight: css.paddingRight,
       scrollTop: sc.scrollTop, scrollHeight: sc.scrollHeight, overflow: document.documentElement.scrollWidth - innerWidth };
   }, [CHAT, RAIL]);
 }
@@ -99,8 +99,8 @@ async function run(theme, width, { touch = false, large = false, fallback = fals
       assert.ok(g.overflow <= 1);
       assert.equal(g.paddingLeft, g.paddingRight, "The transcript keeps symmetric padding");
       if (hasRail) {
-        assert.equal(Math.round(g.navLeft - g.left), 16);
-        assert.ok(g.contentLeft - g.navRight >= 12, "The rail sits in the existing left gutter");
+        assert.equal(Math.round(g.right - g.gutter - g.navRight), 16, "The rail keeps 16 px from the scrollbar's inner edge");
+        assert.ok(g.navLeft - g.contentRight >= 12, "The rail sits in the existing right gutter");
       } else {
         assert.equal(await page.locator(RAIL).count(), 0);
       }
@@ -120,6 +120,7 @@ async function run(theme, width, { touch = false, large = false, fallback = fals
         const g = await geometry(page);
         assert.equal(g.gutter, beforeScroll.gutter);
         assert.equal(g.contentLeft, beforeScroll.contentLeft);
+        assert.equal(g.navLeft, beforeScroll.navLeft);
         assert.equal(g.navRight, beforeScroll.navRight);
         assert.equal(await sc.evaluate(el => getComputedStyle(el).scrollbarColor), "rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)");
         return { color: "transparent", gutter: g.gutter };
@@ -127,13 +128,26 @@ async function run(theme, width, { touch = false, large = false, fallback = fals
       if (!touch) {
         const g = await geometry(page);
         const x = g.right - Math.max(g.gutter / 2, 2), y = g.top + g.height * 0.5;
+        // The pointer reaches the strip first, without any scrolling: actual edge movement reveals the thumb.
         await page.mouse.move(x, y);
         await page.waitForFunction(chat => document.querySelector(chat).dataset.scrollbarVisible === "true", CHAT);
-        await page.waitForTimeout(1300);
-        await check(`${name} scrollbar-only hover remains visible`, async () => {
-          assert.equal(await sc.getAttribute("data-scrollbar-visible"), "true");
+        // It then stops and never moves again. Resting on the strip is not activity, so the idle fade still runs.
+        await page.waitForFunction(chat => !document.querySelector(chat).dataset.scrollbarVisible, CHAT);
+        await page.screenshot({ path: join(output, `${name}-edge-rest.png`) });
+        results.screenshots.push(`${name}-edge-rest.png`);
+        await check(`${name} motionless pointer on the edge fades after idle`, async () => {
+          assert.equal(await sc.getAttribute("data-scrollbar-visible"), null);
           assert.equal(await page.locator("[data-nav-preview]").count(), 0);
-          return { native: true };
+          return { pinnedWhileResting: false };
+        });
+        // Wheel again while the pointer is still parked on the edge: fresh scroll activity re-shows it,
+        // and once the wheel stops it fades again with no intervening pointer movement.
+        await page.mouse.wheel(0, -400);
+        await page.waitForFunction(chat => document.querySelector(chat).dataset.scrollbarVisible === "true", CHAT);
+        await page.waitForFunction(chat => !document.querySelector(chat).dataset.scrollbarVisible, CHAT);
+        await check(`${name} wheel at the parked edge re-shows and resting re-fades`, async () => {
+          assert.equal(await sc.getAttribute("data-scrollbar-visible"), null);
+          return { reShownOnScroll: true };
         });
         // Scroll near the middle, then drag the real native thumb, not a DOM imitation.
         await sc.evaluate(el => el.scrollTop = (el.scrollHeight - el.clientHeight) / 2);

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The hub replays the broadcasts a page missed only when it resumes the stream (hello `resumed`, docs/operations/hub-restart.md
 // "Event resume"). After a hello it could not resume, what these pages follow by a push is read again: "Scheduled tasks"
-// (assistant_schedule), the looks and the chosen one (personas, look), Settings › hub (hub_update), and Settings › Extensions' list and
+// (assistant_schedule), the looks and the chosen one (personas, look), Settings › hub (hub_update), and the Integrations catalog and
 // an extension's sign-in (extension_auth). A resumed hello reads nothing again.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -28,7 +28,7 @@ vi.mock("../lib/api", async (original) => {
       if (path === "/hub/update") return { version: "1.0.0", build: 1, channel: "release", can_update: true, state: "idle" };
       if (path === "/hub/update/history") return { history: [] };
       if (path === "/extensions" || path === "/plugins") return { extensions: [] };
-      if (/^\/(extensions|plugins)\/[^/]+\/-\/\?entry_lists=1$/.test(path)) return { id: "example-ext", name: "示例扩展", kind: "process", status: "running", source: "installed", enabled: true, auth: { title: "Account", state: "signed_in" } };
+      if (/^\/(extensions|plugins)\/[^/]+\/-\/\?entry_lists=1(&object_lists=1)?$/.test(path)) return { id: "example-ext", name: "示例扩展", kind: "process", status: "running", source: "installed", enabled: true, auth: { title: "Account", state: "signed_in" } };
       if (/^\/(extensions|plugins)\/[^/]+\/-\/auth$/.test(path)) return { state: "signed_in" };
       throw new real.ApiError(404, "not found", {});
     }),
@@ -54,7 +54,11 @@ vi.stubGlobal("Image", class { onload: (() => void) | null = null; onerror: (() 
 import { Routines } from "./assistant/Routines";
 import { refreshPersonas } from "./assistant/Persona";
 import { HubSettings } from "./settings/HubSettings";
-import { Extensions } from "./settings/Extensions";
+import { setRoster } from "../lib/managers";
+import { integrationScope } from "../lib/settings-href";
+import { getState } from "../lib/store";
+import { IntegrationDetail } from "../test/legacy-integration-detail";
+import { Integrations } from "./settings/Integrations";
 import { ExtensionUI } from "./settings/ExtensionView";
 
 vi.hoisted(() => {
@@ -146,21 +150,30 @@ describe("reads again after a hello the hub could not resume", () => {
     expect([count("/hub/update"), count("/hub/update/history")]).toEqual([2, 2]);
   });
 
-  it("设置 › 扩展: the list", async () => {
-    act(() => root.render(<Extensions open={null} onOpen={() => {}} />));
-    await flush();
-    const list = /^\/(extensions|plugins)$/;
-    expect(count(list)).toBe(1);
-    await hello(true);
-    expect(count(list)).toBe(1);
-    await hello(false);
-    expect(count(list)).toBe(2);
+  it("Settings › Integrations: the extension list", async () => {
+    const previousFeatures = getState().features;
+    getState().features = ["extension_manager"];
+    setRoster({ default: "assistant", managers: [{ id: "assistant", name: "Assistant", online: true, builtin: true }] });
+    try {
+      act(() => root.render(<Integrations route={{ scope: integrationScope(), view: { kind: "list" }, filter: "all" }} onOpen={() => {}} onBack={() => {}} />));
+      await flush();
+      const list = /^\/(extensions|plugins)$/;
+      expect(count(list)).toBe(1);
+      await hello(true);
+      expect(count(list)).toBe(1);
+      await hello(false);
+      expect(count(list)).toBe(2);
+    } finally {
+      act(() => root.render(null));
+      setRoster(null);
+      getState().features = previousFeatures;
+    }
   });
 
   it("an extension's page: its sign-in, not the whole page (what is typed into its settings stays)", async () => {
-    act(() => root.render(<Extensions open="example-ext" onOpen={() => {}} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "example-ext", manager: "assistant" }} />));
     await flush();
-    const detail = /^\/(extensions|plugins)\/example-ext\/-\/\?entry_lists=1$/;
+    const detail = /^\/(extensions|plugins)\/example-ext\/-\/\?entry_lists=1(&object_lists=1)?$/;
     const auth = /^\/(extensions|plugins)\/example-ext\/-\/auth$/;
     const before = [count(detail), count(auth)];
     expect(before[0]).toBe(1);

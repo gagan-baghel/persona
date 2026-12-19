@@ -1,0 +1,31 @@
+{
+  "string": [
+    { "name": "memory_dreaming_title", "value": "Organize memory automatically" },
+    { "name": "memory_dreaming_hint", "value": "Persona can organize lasting preferences from your main chat and learn how you write from edits to messages you approve." },
+    { "name": "memory_dreaming_footer", "value": "Off by default. See what changed and undo it from the history below." },
+    { "name": "memory_dreaming_status_on", "value": "On" },
+    { "name": "memory_dreaming_status_off", "value": "Off" },
+    { "name": "memory_dreaming_status_saving", "value": "Saving…" },
+    { "name": "memory_dreaming_unconfirmed", "value": "The hub did not confirm the memory consolidation setting. Reload before trying again." },
+    { "name": "memory_dreaming_badge", "value": "Dreaming" },
+    { "name": "memory_cards_title", "value": "Memory Cards" },
+    { "name": "memory_cards_search", "value": "Search memories" },
+    { "name": "memory_cards_empty", "value": "No matching memories." },
+    { "name": "memory_cat_all", "value": "All" },
+    { "name": "memory_cat_user", "value": "User" },
+    { "name": "memory_cat_feedback", "value": "Feedback" },
+    { "name": "memory_cat_project", "value": "Project" },
+    { "name": "memory_cat_reference", "value": "Reference" },
+    { "name": "memory_cat_uncategorized", "value": "Uncategorized" },
+    { "name": "memory_cat_other", "value": "Other" },
+    { "name": "memory_card_title_label", "value": "Title" },
+    { "name": "memory_card_category_label", "value": "Category" },
+    { "name": "memory_card_body_label", "value": "Content" },
+    { "name": "memory_card_read_only", "value": "Editing isn't available for this memory on older hubs." },
+    { "name": "memory_card_saved", "value": "Memory saved" },
+    { "name": "memory_card_edit", "value": "Edit Memory" },
+    { "name": "memory_open_button", "value": "Memory" },
+    { "name": "memory_raw_editor_title", "value": "Markdown Editor" },
+    { "name": "phone_search_alias_memory", "value": "memory dreaming preferences notes markdown cards" }
+  ]
+}

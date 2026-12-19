@@ -17,6 +17,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/nodeclient"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -171,17 +172,13 @@ func endLineAt(kind string, d time.Duration) string {
 
 // batch is a MessageDisplay input as Claude Code gives it.
 func batch(msg string, index int, final bool, delta string) []byte {
-	b, _ := json.Marshal(map[string]any{
-		"session_id": liveSession, "transcript_path": "/home/me/.claude/projects/-work/" + liveSession + ".jsonl",
-		"cwd": "/home/me/work", "prompt_id": livePrompt, "hook_event_name": "MessageDisplay", "turn_id": liveTurn,
-		"message_id": msg, "index": index, "final": final, "delta": delta,
-	})
+	b, _ := json.Marshal(displayInput{HookEventName: "MessageDisplay", SessionID: liveSession, PromptID: livePrompt, TurnID: liveTurn, MessageID: msg, Index: index, Final: final, Delta: delta})
 	return b
 }
 
 func turnHook(n *Node, event string) {
-	raw, _ := json.Marshal(map[string]any{"session_id": liveSession, "prompt_id": livePrompt, "hook_event_name": event,
-		"permission_mode": "auto", "last_assistant_message": "Mountain 1."})
+	raw, _ := json.Marshal(hookInput{SessionID: liveSession, PromptID: livePrompt, HookEventName: event,
+		PermissionMode: "auto", LastAssistantMessage: "Mountain 1."})
 	_, _ = n.handleHook(context.Background(), sockRequest{Kind: "hook", Input: raw})
 }
 
@@ -282,8 +279,7 @@ func TestLiveReplyEndsAtTheNextPrompt(t *testing.T) {
 	n, _, _, ev := replyNode(t, true)
 	n.displayHook(batch(liveFirst, 0, false, "Sea 1: waves.\n"))
 	ev.wait(t, 1)
-	raw, _ := json.Marshal(map[string]any{"session_id": liveSession, "prompt_id": "0965f16d-0000-4000-8000-000000000009",
-		"hook_event_name": "UserPromptSubmit", "prompt": "Something else."})
+	raw, _ := json.Marshal(hookInput{SessionID: liveSession, PromptID: "0965f16d-0000-4000-8000-000000000009", HookEventName: "UserPromptSubmit", Prompt: "Something else."})
 	_, _ = n.handleHook(context.Background(), sockRequest{Kind: "hook", Input: raw})
 	if got := ev.wait(t, 2); got[1] != "delta:" {
 		t.Fatalf("after the next prompt: %q", got)
@@ -316,7 +312,7 @@ func TestLiveReplyOnlyAnAgentsOwn(t *testing.T) {
 	sub["agent_id"] = "a1b2c3"
 	raw, _ := json.Marshal(sub)
 	n.displayHook(raw)
-	n.procs[liveSession] = &assistantProc{}
+	n.processes.Register(liveSession, "", &assistantProc{})
 	n.displayHook(batch(liveSecond, 0, false, "Mine.\n"))
 	time.Sleep(50 * time.Millisecond)
 	if got := ev.all(); len(got) != 0 {
@@ -429,7 +425,7 @@ func TestLiveReplyDoneOnceLandedWhole(t *testing.T) {
 	n.refresh(liveSession, f)
 	ev.wait(t, 4)
 	// the Stop of a turn the batches do not name (a wake's), then the wake
-	raw, _ := json.Marshal(map[string]any{"session_id": liveSession, "prompt_id": "0965f16d-0000-4000-8000-00000000000a", "hook_event_name": "Stop"})
+	raw, _ := json.Marshal(hookInput{SessionID: liveSession, PromptID: "0965f16d-0000-4000-8000-00000000000a", HookEventName: "Stop"})
 	_, _ = n.handleHook(context.Background(), sockRequest{Kind: "hook", Input: raw})
 	appendLines(t, path, endLine("wake"))
 	n.refresh(liveSession, f)
@@ -710,5 +706,138 @@ func TestLiveRepliesSettingQuickSwitchLeavesTheNewestResumeCommand(t *testing.T)
 		if !strings.Contains(r, " --plugin-dir "+live) {
 			t.Errorf("a report without the live replies plugin, the setting being on: %s", r)
 		}
+	}
+}
+
+// node.configure live_replies names the switch per engine (#26900): agy off stops Antigravity's ACP text and its rows'
+// landed-step activity, Claude's old field keeps working, and a hub that never sends the map leaves both as they are.
+func TestLiveRepliesEnginesConfigure(t *testing.T) {
+	n, home := testNode(t)
+	n.dir, n.bin = personaDir(home), "/x/personad"
+	if err := n.writeClaudeConfig(); err != nil {
+		t.Fatal(err)
+	}
+	configure := func(params map[string]any) {
+		t.Helper()
+		if _, err := request(t, n, "node.configure", params); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n.live.agyOff.Load() {
+		t.Fatal("agy off before anything said it")
+	}
+	configure(map[string]any{"live_replies": map[string]bool{"agy": false}})
+	if !n.live.agyOff.Load() || n.live.off.Load() {
+		t.Fatalf("agy off=%v claude off=%v", n.live.agyOff.Load(), n.live.off.Load())
+	}
+	configure(map[string]any{"herdr_autostart": true})
+	if !n.live.agyOff.Load() {
+		t.Fatal("a configure about something else turned agy back on")
+	}
+	configure(map[string]any{"live_replies": map[string]bool{"agy": true, "claude": false}})
+	if n.live.agyOff.Load() || !n.live.off.Load() {
+		t.Fatalf("agy off=%v claude off=%v", n.live.agyOff.Load(), n.live.off.Load())
+	}
+	configure(map[string]any{"claude_live_replies": true})
+	if n.live.off.Load() {
+		t.Fatal("the old field no longer turns Claude on")
+	}
+}
+
+// An Antigravity terminal row carries its newest landed step as activity, in the same wording a Claude row uses
+// (#26900): the call, never its output; an assistant text after it clears it; and the machine's switch for agy, off,
+// leaves the row as before.
+func TestAgyActivityFromLandedStep(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
+	n := &Node{home: t.TempDir()}
+	dir := n.agyDataRoot()
+	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	stamp := at.Format(time.RFC3339)
+	agyTestFile(t, dir, agyTestID,
+		`{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"`+stamp+`","content":"check it"}`+"\n"+
+			`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"`+stamp+`","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"go test ./...\"","Cwd":"\"`+dir+`\""}}]}`+"\n")
+	row := proto.Session{Status: proto.StatusWorking}
+	n.mergeAgyTranscript(&row, agyTestID)
+	if row.Activity != "在跑测试" || row.ActivityAt == nil || !row.ActivityAt.Equal(at) {
+		t.Fatalf("activity %q at %v, want the landed test run at %v", row.Activity, row.ActivityAt, at)
+	}
+	if summary, original := row.ActivitySummary(), row.ActivityOriginal(); summary != "在跑测试" || original != "" {
+		t.Fatalf("activity parts %q / %q", summary, original)
+	}
+
+	n.live.agyOff.Store(true)
+	off := proto.Session{Status: proto.StatusWorking}
+	n.mergeAgyTranscript(&off, agyTestID)
+	if off.Activity != "" || off.ActivityAt != nil {
+		t.Fatalf("activity with the switch off: %q %v", off.Activity, off.ActivityAt)
+	}
+	n.live.agyOff.Store(false)
+
+	agyTestAppend(t, filepath.Join(dir, "brain", agyTestID, agyTranscriptPath),
+		`{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"`+stamp+`","content":"all green"}`+"\n")
+	done := proto.Session{Status: proto.StatusWorking} // the append changed the file's size: the next read is fresh
+	n.mergeAgyTranscript(&done, agyTestID)
+	if done.Activity != "" {
+		t.Fatalf("activity after the reply's words: %q", done.Activity)
+	}
+}
+
+// Antigravity's ACP live text follows the same rules as a Claude session's (#26900): only a session the hub watches is
+// told, only while the machine's switch for agy is on; the turn's own presence is recorded either way.
+func TestAgyACPDeltaHonorsSwitchAndWatch(t *testing.T) {
+	n, hub := runtimeNode(t)
+	const conv = "11111111-1111-4111-8111-111111111111"
+	const acp = agyAgent + "-" + conv
+	host := dialRuntime(t, n, map[string]any{"runtime": "agy", "name": "Antigravity", "agent": "agy", "launcher": "agy",
+		"caps": map[string]any{"send": true, "interrupt": true}})
+	_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{{"session_id": acp, "status": "working"}}})
+	waitFor(t, "listed", func() bool { _, ok := listed(t, n)[acp]; return ok })
+	conn := n.runtimes.ownerOf(acp)
+	send := func(text string) {
+		n.runtimeEvent(conn, "session.delta", json.RawMessage(`{"session_id":"`+acp+`","text":"`+text+`"}`))
+	}
+	texts := func() []string {
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		out := make([]string, 0, len(hub.deltas))
+		for _, raw := range hub.deltas {
+			var p struct {
+				Text string `json:"text"`
+			}
+			_ = json.Unmarshal(raw, &p)
+			out = append(out, p.Text)
+		}
+		return out
+	}
+	// Nobody watches it: no full text goes out.
+	send("nobody")
+	// Watched: it does. That delta is the marker: whatever came before it is in the hub by then.
+	if _, err := nodeCall(t, n, "session.watch", map[string]any{"session_id": acp, "since_seq": 0}); err != nil {
+		t.Fatal(err)
+	}
+	send("watched")
+	waitFor(t, "the delta", func() bool { return len(texts()) == 1 })
+	if got := texts(); len(got) != 1 || got[0] != "watched" {
+		t.Fatalf("deltas before the watched one: %v", got)
+	}
+	// The switch off for agy: no more, while the turn's presence is still noted.
+	if _, err := request(t, n, "node.configure", map[string]any{"live_replies": map[string]bool{"agy": false}}); err != nil {
+		t.Fatal(err)
+	}
+	send("off")
+	n.runtimes.mu.Lock()
+	_, noted := n.runtimes.agyWork[conv]
+	n.runtimes.mu.Unlock()
+	if !noted {
+		t.Fatal("the turn's presence was not recorded with the switch off")
+	}
+	// On again.
+	if _, err := request(t, n, "node.configure", map[string]any{"live_replies": map[string]bool{"agy": true}}); err != nil {
+		t.Fatal(err)
+	}
+	send("again")
+	waitFor(t, "the delta again", func() bool { return len(texts()) == 2 })
+	if got := texts(); len(got) != 2 || got[1] != "again" {
+		t.Fatalf("deltas after the switch off: %v", got)
 	}
 }

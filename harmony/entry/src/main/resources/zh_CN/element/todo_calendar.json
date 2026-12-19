@@ -1,0 +1,24 @@
+{
+  "string": [
+    {
+      "name": "phone_calendar_year",
+      "value": "年"
+    },
+    {
+      "name": "phone_calendar_prev",
+      "value": "上一个"
+    },
+    {
+      "name": "phone_calendar_next",
+      "value": "下一个"
+    },
+    {
+      "name": "phone_calendar_up",
+      "value": "返回 {period}"
+    },
+    {
+      "name": "phone_calendar_year_month_todos",
+      "value": "{month}，{count} 项未完成待办"
+    }
+  ]
+}

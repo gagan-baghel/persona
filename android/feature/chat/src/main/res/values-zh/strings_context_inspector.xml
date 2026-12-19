@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_context_inspector_open">查看上下文明细</string>
+    <string name="chat_context_inspector_open_subtitle">按已加载消息估算占比</string>
+    <string name="chat_context_inspector_title">上下文检查器</string>
+    <string name="chat_context_inspector_preview_title">载荷预览</string>
+    <string name="chat_context_inspector_back">返回</string>
+    <string name="chat_context_inspector_overview_label">已加载估算</string>
+    <string name="chat_context_inspector_window_summary">窗口：%1$s / %2$s（%3$d%%）</string>
+    <string name="chat_context_inspector_reported_only">已上报：%1$s</string>
+    <string name="chat_context_inspector_loaded_tokens">约 %1$s 个 token</string>
+    <string name="chat_context_inspector_tokens_share">约 %1$s · %2$s</string>
+    <string name="chat_context_inspector_not_reported">未上报</string>
+    <string name="chat_context_inspector_unmeasured">未测量</string>
+    <string name="chat_context_inspector_bucket_system_and_rules">系统与规则</string>
+    <string name="chat_context_inspector_bucket_tools_and_mcp">工具与 MCP</string>
+    <string name="chat_context_inspector_bucket_persona_context">Persona 上下文</string>
+    <string name="chat_context_inspector_bucket_turns_and_outputs">回合与输出</string>
+    <string name="chat_context_inspector_scope_note">仅基于当前已加载消息估算占比。服务端私有系统提示词、内置工具结构与缓存边界不会暴露。</string>
+    <string name="chat_context_inspector_limited_note">更早的历史消息可能尚未加载，或超长条目已设上限；其余已加载内容仍计入估算总量。</string>
+    <string name="chat_context_inspector_largest_section">占用最高的已加载条目</string>
+    <string name="chat_context_inspector_categories_section">分类占比</string>
+    <string name="chat_context_inspector_empty_all">当前还没有可检查的已加载消息。</string>
+    <string name="chat_context_inspector_empty_bucket">此分类下没有可见的已加载条目。</string>
+    <string name="chat_context_inspector_kind_runtime">运行时基线</string>
+    <string name="chat_context_inspector_kind_system">系统</string>
+    <string name="chat_context_inspector_kind_tools">已观察到的工具</string>
+    <string name="chat_context_inspector_kind_context">注入上下文</string>
+    <string name="chat_context_inspector_kind_recovery">压缩恢复</string>
+    <string name="chat_context_inspector_kind_user">用户</string>
+    <string name="chat_context_inspector_kind_assistant">助手</string>
+    <string name="chat_context_inspector_kind_thinking">思考</string>
+    <string name="chat_context_inspector_kind_tool">工具</string>
+    <string name="chat_context_inspector_kind_other">其他</string>
+    <string name="chat_context_inspector_runtime_missing">服务端私有提示词与内置工具结构未对外暴露，无可用载荷。</string>
+    <string name="chat_context_inspector_tools_missing">仅列出已加载调用中出现的工具名称，并非完整已安装目录或结构。调用载荷已计入「回合与输出」。</string>
+    <string name="chat_context_inspector_overflow_note">其余已加载条目已折叠归并，以保持检查器流畅响应。</string>
+    <string name="chat_context_inspector_payload_missing">此条目没有可预览的文本载荷。</string>
+    <string name="chat_context_inspector_truncated">为保持流畅，预览已截断至最多 %1$d 字、%2$d 行。</string>
+    <string name="chat_context_inspector_copy">复制</string>
+    <string name="chat_context_inspector_copied">已复制预览内容</string>
+    <string name="chat_context_inspector_jump">跳转到消息</string>
+    <string name="chat_context_inspector_jump_unavailable">此条目未对应到单条可见消息行，无法直接跳转。</string>
+    <string name="chat_context_inspector_bar_segment_cd">%1$s：%2$s</string>
+    <string name="chat_context_inspector_item_count">%1$d 项</string>
+</resources>

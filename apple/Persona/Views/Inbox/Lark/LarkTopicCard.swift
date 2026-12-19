@@ -299,9 +299,8 @@ private struct LarkTopicFold<Content: View>: View {
         Button {
             withAnimation(Theme.Motion.layout) { open.toggle() }
         } label: {
-            Text(open ? String(localized: "Collapse") : String(localized: "Expand"))
-                .font(Theme.Font.labelMedium)
-                .lineLimit(1)
+            // The shared Full Text words and chevron (3.10.1 `.full`, #23900), on the pill that sits on the fade.
+            DisclosureLabel(kind: .full, open: open)
                 .padding(.horizontal, Theme.Space.l)
                 .padding(.vertical, Theme.Space.xs)
                 .surface(interactive: true, in: .capsule)
@@ -311,6 +310,7 @@ private struct LarkTopicFold<Content: View>: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .accessibilityValue(open ? String(localized: "Expanded") : String(localized: "Collapsed [Readiness Card ee6046]"))
         .accessibilityIdentifier("lark.topic.fold")
     }
 }

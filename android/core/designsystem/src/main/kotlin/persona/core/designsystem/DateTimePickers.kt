@@ -11,6 +11,10 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import java.time.LocalDate
 import java.time.LocalTime
@@ -43,6 +47,26 @@ fun JDatePickerDialog(initial: LocalDate?, onPick: (LocalDate) -> Unit, onDismis
         weekdayContentColor = palette.ink3, dayContentColor = palette.ink, selectedDayContainerColor = palette.accent,
         todayDateBorderColor = palette.accent, todayContentColor = palette.accent, selectedYearContainerColor = palette.accent)
     val densities = currentTextDensities()
+    // A window without an activity token (the assistant overlay) draws it in place (InWindowLayers.kt).
+    if (inWindowLayer {
+        InWindowScrim(onDismiss, androidx.compose.ui.Alignment.Center, tag = "in-window-date-picker") {
+            androidx.compose.foundation.layout.Column(
+                Modifier.clip(PersonaTheme.shapes.panelShape).background(palette.surfaceOpaque).layerSurface().padding(bottom = Tokens.Space.m),
+            ) {
+                DatePicker(state, colors = colors, showModeToggle = false)
+                androidx.compose.foundation.layout.Row(
+                    Modifier.align(androidx.compose.ui.Alignment.End).padding(horizontal = Tokens.Space.l),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Tokens.Space.s),
+                ) {
+                    JButton(stringResource(R.string.designsystem_cancel), onDismiss, kind = JButtonKind.Quiet, size = JButtonSize.Medium)
+                    JButton(stringResource(R.string.designsystem_done), {
+                        state.selectedDateMillis?.let { onPick(java.time.Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()) }
+                        onDismiss()
+                    }, kind = JButtonKind.Primary, size = JButtonSize.Medium, enabled = state.selectedDateMillis != null)
+                }
+            }
+        }
+    }) return
     DatePickerDialog(
         onDismissRequest = onDismiss, colors = colors, shape = PersonaTheme.shapes.panelShape, tonalElevation = androidx.compose.ui.unit.Dp.Hairline,
         confirmButton = {

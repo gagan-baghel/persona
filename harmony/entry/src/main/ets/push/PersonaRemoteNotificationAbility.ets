@@ -1,0 +1,55 @@
+import type { common } from '@kit.AbilityKit';
+import { RemoteNotificationExtensionAbility } from '@kit.PushKit';
+import type { pushCommon } from '@kit.PushKit';
+import { parsePushPayload } from '../platform/NativePushKit';
+import { MEETING_GUARD_CATEGORY } from '../core/MeetingGuard';
+
+/**
+ * Lightweight child-process extension for Push Kit remote notifications.
+ * Strictly obeys Push Kit RemoteNotificationExtensionAbility constraints:
+ * finishes well within 10s and never calls notification, widget, window, or live-view APIs.
+ */
+export default class PersonaRemoteNotificationAbility extends RemoteNotificationExtensionAbility {
+  private readLocalizedString(name: string, fallback: string): string {
+    try {
+      const ctx = this.context as Object as common.Context | undefined;
+      const value: string = ctx?.resourceManager ? ctx.resourceManager.getStringByNameSync(name) : '';
+      if (value.trim().length > 0) return value;
+    } catch (_) {}
+    return fallback;
+  }
+
+  async onReceiveMessage(
+    remoteNotificationInfo: pushCommon.RemoteNotificationInfo
+  ): Promise<pushCommon.RemoteNotificationContent> {
+    const parsed = parsePushPayload('DEFAULT', remoteNotificationInfo);
+    const title = parsed.title || this.readLocalizedString('push_remote_notification_title', 'Persona');
+    const text = parsed.body || this.readLocalizedString('push_remote_notification_body', 'Open Persona for the latest update.');
+    const params: Record<string, Object> = {};
+    if (parsed.profile) params['profile'] = parsed.profile;
+    if (parsed.manager) params['manager'] = parsed.manager;
+    if (parsed.machine) params['machine'] = parsed.machine;
+    if (parsed.session) params['session'] = parsed.session;
+    if (parsed.category) params['notificationCategory'] = parsed.category;
+    if (parsed.recordingId) params['recording_id'] = parsed.recordingId;
+    if (parsed.relatedKey) params['related_key'] = parsed.relatedKey;
+    if (parsed.link) params['link'] = parsed.link;
+    if (parsed.category === MEETING_GUARD_CATEGORY) {
+      if (!params['link']) params['link'] = '/meetings';
+      if (parsed.recordingId) params['meeting_guard_recording_id'] = parsed.recordingId;
+    }
+    const content: pushCommon.RemoteNotificationContent = {
+      title: title.slice(0, 120),
+      text: text.slice(0, 256),
+      wantAgent: {
+        abilityName: 'EntryAbility',
+        parameters: params
+      }
+    };
+    return content;
+  }
+
+  onDestroy(): void {
+    // No persistent resources held in the lightweight child process.
+  }
+}

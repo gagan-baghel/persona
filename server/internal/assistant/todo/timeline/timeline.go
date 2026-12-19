@@ -1,349 +1,264 @@
-// Package timeline groups a to-do's history into the rounds of its conversation (#10465, proposal 3.6 of
-// docs/design/proposals/todos-redesign.md): each instruction or answer of the owner's heads a round, and what followed
-// folds under it (relays, one line per run, asks, decisions, results, scope changes); supervision nobody asked for
-// forms one Background round a day. It also picks the to-do's results and what changed since the owner last looked
-// (the paper's Results and Since you looked). The rules are pinned by the shared cases in spec/fixtures/todo-rounds,
-// whose README says what each entry is read from, every rule, line key and judgement call.
-//
-// Stage 2 reads the timeline from today's stores: the conversation feed's items about the to-do, its decisions, its
-// ledger, its brief and its runs' links and sessions. Stage 3 stores the entries themselves (todo_activity).
-//
-// It is pure, as todo/projection is: no IO and no clock, and it imports only the standard library, proto (the
-// sessions as the apps get them) and assistantwire (the wire types). The manager's adapter reads the stores.
+// Package timeline pairs events in a to-do's history and assigns them to
+// conversation rounds. The reader supplies events in time and ID order,
+// elapsed nanoseconds and the owner's local days (spec/fixtures/todo-rounds).
 //
 //persona:layer core
 package timeline
 
-import (
-	"cmp"
-	"slices"
-	"strings"
-	"time"
+import "strings"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/proto"
+type source uint8
+
+const (
+	fromOther source = iota
+	fromInstruction
+	fromAnswered
+	fromRelayAnswer
+	fromManual
+	fromCard
+	fromLink
+	fromThread
+	fromResponse
 )
 
-// Derived is a to-do's conversation, its results and what changed since the owner looked.
-type Derived struct {
-	// Rounds are the conversation's rounds, oldest first; never nil.
-	Rounds []assistantwire.TodoRound
-	// Results are what its work produced, newest first, at most maxResults; nil when nothing was.
-	Results []assistantwire.TodoResult
-	// Recap is what changed since the owner last looked; nil when they never did, or nothing but their own did.
-	Recap *assistantwire.TodoRecap
+// Action describes how an entry can pair with another. The zero Action is
+// an ordinary entry that opens no round.
+type Action struct {
+	from         source
+	decision     bool
+	key, started string
 }
 
-// Derive works out one to-do's timeline from its stores.
-func Derive(in Input) Derived {
-	r := &reader{in: &in, changes: map[string]change{}}
-	r.read()
-	slices.SortFunc(r.items, byTime)
-	r.pair()
-	rounds := r.group()
-	out := Derived{Rounds: make([]assistantwire.TodoRound, 0, len(rounds)), Results: r.results()}
-	roundOf := map[*item]string{}
-	for _, rd := range rounds {
-		for _, it := range rd.items {
-			roundOf[it] = rd.out.ID
-		}
-		out.Rounds = append(out.Rounds, rd.out)
-	}
-	out.Recap = r.recap(roundOf)
-	return out
+// ParseInstruction associates an instruction with its feed ID and the run it started, if any.
+func ParseInstruction(feed, started string) Action {
+	return Action{from: fromInstruction, key: feed, started: started}
 }
 
-// byTime orders items by time, then id.
-func byTime(a, b *item) int {
-	return cmp.Or(a.e.At.Compare(b.e.At), strings.Compare(a.e.ID, b.e.ID))
+// ParseLink identifies the start of a run.
+func ParseLink(run string) Action { return Action{from: fromLink, key: run} }
+
+// ActionAnswered marks the owner's answer to a run's card.
+func ActionAnswered() Action { return Action{from: fromAnswered} }
+
+// ActionRelayAnswer marks the hub's relay of a choice.
+func ActionRelayAnswer() Action { return Action{from: fromRelayAnswer} }
+
+// ActionOwnerResponse is an answer recorded on a review alone.
+func ActionOwnerResponse() Action { return Action{from: fromResponse} }
+
+// ParseDecision ties a decision to its source message. Only a decision
+// with a stored ID participates in instruction and relay matching.
+func ParseDecision(origin, message string, recorded bool) Action {
+	a := Action{key: message, decision: recorded}
+	switch origin {
+	case "manual":
+		a.from = fromManual
+	case "card":
+		a.from = fromCard
+	case "thread":
+		a.from = fromThread
+	}
+	return a
 }
 
-// pair applies R1: one act of the owner's that left two rows makes one header, and a run an instruction started folds
-// under it.
-//   - a decision recorded with the instruction that carried it (its source message is the instruction's feed item)
-//     folds under the instruction;
-//   - the card decisions of one card (one per question, under the card's id as their source message) are one answer:
-//     the earliest stands for the card, and the others fold with it;
-//   - a card's decisions fold under the owner's answer of the card nearest the earliest, within pairWindow (both are
-//     written when the card is answered, in no fixed order, and the answer does not say its run);
-//   - the hub's relay of the owner's choice folds under the owner's decision it relays: the one nearest it within
-//     pairWindow when the choice was relayed, then recorded; else the latest before it within relayWindow, recorded
-//     before it was relayed (the owner's reply to its card in Lark). A relay with another decision beside it (the hub's
-//     default) relays that one;
-//   - the run an instruction started when every run had stopped folds under that instruction.
-func (r *reader) pair() {
-	instructions := map[string]*item{}
-	for _, it := range r.items {
-		if it.from == fromInstruction {
-			instructions[it.key] = it
-		}
-	}
-	for _, it := range r.items {
-		if it.e.Decision == "" || it.key == "" {
-			continue
-		}
-		if in, ok := instructions[it.key]; ok {
-			it.join, it.head = in.e.ID, false
-		}
-	}
-	cards := map[string]*item{}
-	for _, it := range r.items { // in time order: the earliest of a card's decisions comes first
-		if it.from != fromCard || !it.head || it.key == "" {
-			continue
-		}
-		if first, ok := cards[it.key]; ok {
-			it.join, it.head = first.e.ID, false
-		} else {
-			cards[it.key] = it
-		}
-	}
-	for _, it := range r.items {
-		var with *item
-		switch it.from {
-		case fromCard:
-			if it.head {
-				with = r.nearest(it.e.At, pairWindow, func(c *item) bool { return c.from == fromAnswered })
-			}
-		case fromRelayAnswer:
-			with = r.relayed(it)
-		}
-		if with != nil {
-			it.join, it.head = with.e.ID, false
-		}
-	}
-	for _, in := range r.items {
-		if in.started == "" {
-			continue
-		}
-		for _, it := range r.items {
-			if it.from == fromLink && it.key == in.started {
-				it.join = in.e.ID
-			}
-		}
-	}
-	byID := map[string]*item{}
-	for _, it := range r.items {
-		byID[it.e.ID] = it
-	}
-	for _, it := range r.items { // a card's later decisions go where its first went
-		if to := byID[it.join]; to != nil && to.join != "" {
-			it.join = to.join
-		}
-	}
+func (a Action) IsLink() bool   { return a.from == fromLink }
+func (a Action) IsManual() bool { return a.from == fromManual }
+func (a Action) IsCard() bool   { return a.from == fromCard }
+func (a Action) IsThread() bool { return a.from == fromThread }
+
+// Event holds an entry's identity and pairing facts. The zero Event is an
+// unnamed entry in the current round.
+type Event struct {
+	id     string
+	action Action
+	day    string
+	join   string
 }
 
-// relayed is the owner's decision relay it relays (pair); nil when it relays none of theirs.
-func (r *reader) relayed(relay *item) *item {
-	if d := r.nearest(relay.e.At, pairWindow, func(c *item) bool { return c.e.Decision != "" }); d != nil {
-		if d.from == fromManual && d.head {
-			return d
-		}
-		return nil
-	}
-	var out *item
-	for _, c := range r.items {
-		if c.from == fromManual && c.head && !c.e.At.After(relay.e.At) && relay.e.At.Sub(c.e.At) <= relayWindow &&
-			(out == nil || byTime(c, out) > 0) {
-			out = c
-		}
-	}
-	return out
+// ParseEvent marks unsolicited supervision with its local day. Other events have no day.
+func ParseEvent(id string, action Action, day string) Event {
+	return Event{id: id, action: action, day: day}
 }
 
-// round is a round being put together: the wire round, and the items it holds (its header's included).
-type round struct {
-	out   assistantwire.TodoRound
-	items []*item
+// OpensRound reports whether this act still heads a round after pairing.
+func (e Event) OpensRound() bool {
+	switch e.action.from {
+	case fromInstruction, fromAnswered, fromManual, fromCard, fromThread, fromResponse:
+		return !e.Paired()
+	}
+	return false
 }
 
-// group puts the items into rounds and orders them.
-//   - R1: every header opens an owner round, r:<header id>.
-//   - R2: an item belongs to the round of the latest header at or before it; one before every header to the start
-//     round, start, headed by the owner's request when the owner started the work. An item R1 paired goes with its
-//     header whatever its time.
-//   - R3: supervision nobody asked for goes to its day's Background round in the owner's zone, bg:<YYYY-MM-DD>.
-//   - R4: the turns of one run in one round make one line (collapse); the latest round's line of a run that works
-//     now is live.
-//
-// The start round comes first; the others by when they began, then id.
-func (r *reader) group() []*round {
-	headers := map[string]*round{}
-	start := &round{out: assistantwire.TodoRound{ID: "start", Kind: assistantwire.TodoRoundKindStart, Header: r.request}}
-	days := map[string]*round{}
-	var rounds []*round
-	for _, it := range r.items {
-		if it.head {
-			rd := &round{out: assistantwire.TodoRound{ID: "r:" + it.e.ID, Kind: assistantwire.TodoRoundKindOwner,
-				At: it.e.At, Header: &it.e}}
-			headers[it.e.ID] = rd
-			rounds = append(rounds, rd)
+// Paired excludes rows folded under an owner act from the recap.
+func (e Event) Paired() bool { return e.join != "" }
+
+// RoundID identifies a round across reads. The zero RoundID is no round.
+type RoundID struct{ roundID string }
+
+func (id RoundID) Wire() string { return id.roundID }
+
+// Group pairs the reader's events in place and returns their round IDs in
+// the same order. gap(i, j) is the signed difference between their times
+// in nanoseconds. A paired row can precede its header (R1). Everything
+// else follows the latest header (R2) or its own background day (R3).
+func Group(events []Event, gap func(i, j int) int64) []RoundID {
+	pair(events, gap)
+	headers := map[string]RoundID{}
+	for _, e := range events {
+		if e.OpensRound() {
+			headers[e.id] = RoundID{"r:" + e.id}
 		}
 	}
-	cur := start
-	for _, it := range r.items {
-		rd := cur
+	rounds := make([]RoundID, len(events))
+	current := RoundID{"start"}
+	for i, e := range events {
+		joined, hasHeader := headers[e.join]
 		switch {
-		case it.head:
-			rd = headers[it.e.ID]
-			cur = rd
-		case it.join != "" && headers[it.join] != nil:
-			rd = headers[it.join]
-		case it.bg:
-			day := it.e.At.In(r.zone()).Format("2006-01-02")
-			if rd = days[day]; rd == nil {
-				rd = &round{out: assistantwire.TodoRound{ID: "bg:" + day, Kind: assistantwire.TodoRoundKindBackground,
-					At: it.e.At}}
-				days[day] = rd
-				rounds = append(rounds, rd)
-			}
+		case e.OpensRound():
+			current = headers[e.id]
+			rounds[i] = current
+		case e.Paired() && hasHeader:
+			rounds[i] = joined
+		case e.day != "":
+			rounds[i] = RoundID{"bg:" + e.day}
+		default:
+			rounds[i] = current
 		}
-		rd.items = append(rd.items, it)
-	}
-	for _, rd := range rounds {
-		rd.collapse()
-	}
-	slices.SortFunc(rounds, func(a, b *round) int {
-		return cmp.Or(a.out.At.Compare(b.out.At), strings.Compare(a.out.ID, b.out.ID))
-	})
-	start.collapse()
-	if start.out.Header != nil {
-		start.out.At = start.out.Header.At
-	} else if len(start.out.Entries) > 0 {
-		start.out.At = start.out.Entries[0].At
-	}
-	if start.out.Header != nil || len(start.out.Entries) > 0 {
-		rounds = append([]*round{start}, rounds...)
-	}
-	if latest := latestRound(rounds); latest != nil {
-		r.live(latest)
 	}
 	return rounds
 }
 
-func (r *reader) zone() *time.Location {
-	if r.in.Loc != nil {
-		return r.in.Loc
-	}
-	return time.UTC
-}
+const (
+	second      = 1_000_000_000   // nanoseconds
+	pairWindow  = 10 * second     // two rows written in one go
+	relayWindow = 5 * 60 * second // a resumed run can take five minutes to receive a decision
+)
 
-// latestRound is the round a run line is live in: the latest round that is not a Background one.
-func latestRound(rounds []*round) *round {
-	for i := len(rounds) - 1; i >= 0; i-- {
-		if rounds[i].out.Kind != assistantwire.TodoRoundKindBackground {
-			return rounds[i]
+// pair folds decisions under their instruction or the first decision of
+// their card, then folds that card under its nearest answer. A link goes
+// with the instruction that started its run.
+func pair(events []Event, gap func(i, j int) int64) {
+	instructions := map[string]string{}
+	byID := map[string]*Event{}
+	for i := range events {
+		e := &events[i]
+		byID[e.id] = e
+		if e.action.from == fromInstruction {
+			instructions[e.action.key] = e.id
 		}
 	}
-	return nil
-}
-
-// PaperRounds is how many rounds the paper shows (proposal 3.5 row 10).
-const PaperRounds = 2
-
-// Latest are the n rounds the paper shows of a timeline's rounds (oldest first): the latest n that are not Background
-// ones, where the work and the owner's asks are; with fewer, the latest Background ones make up the rest. Oldest
-// first, as in the timeline. A Background round of today can begin after the round that holds the open ask, which the
-// paper must not lose.
-func Latest(rounds []assistantwire.TodoRound, n int) []assistantwire.TodoRound {
-	take := make([]bool, len(rounds))
-	left := n
-	for _, background := range []bool{false, true} {
-		for i := len(rounds) - 1; i >= 0 && left > 0; i-- {
-			if (rounds[i].Kind == assistantwire.TodoRoundKindBackground) == background {
-				take[i], left = true, left-1
+	cards := map[string]string{}
+	for i := range events {
+		e := &events[i]
+		a := e.action
+		if a.key == "" {
+			continue
+		}
+		if id, ok := instructions[a.key]; a.decision && ok {
+			e.join = id
+		}
+		if a.IsCard() && !e.Paired() {
+			if first, ok := cards[a.key]; ok {
+				e.join = first
+			} else {
+				cards[a.key] = e.id
 			}
 		}
 	}
-	var out []assistantwire.TodoRound
-	for i, rd := range rounds {
-		if take[i] {
-			out = append(out, rd)
+	for i := range events {
+		e := &events[i]
+		card := e.action.IsCard() && !e.Paired()
+		relay := e.action.from == fromRelayAnswer
+		if !card && !relay {
+			continue
+		}
+		// A card matches the nearest answer. A relay matches the nearest
+		// decision only if it was the owner's. Any other nearby decision
+		// blocks the fallback to a choice relayed after a run resumed.
+		var nearest, previous *Event
+		best := int64(pairWindow)
+		for j := range events {
+			c := &events[j]
+			d := gap(i, j)
+			if relay && c.manualHeader() && d >= 0 && d <= relayWindow {
+				previous = c
+			}
+			if card && c.action.from != fromAnswered || relay && !c.action.decision {
+				continue
+			}
+			// Keep the first match on ties (earliest time, then least ID).
+			if d < -pairWindow || d > pairWindow {
+				continue
+			}
+			if d < 0 {
+				d = -d
+			}
+			if nearest == nil || d < best {
+				nearest, best = c, d
+			}
+		}
+		if nearest == nil {
+			nearest = previous
+		}
+		if nearest != nil && (card || nearest.manualHeader()) {
+			e.join = nearest.id
 		}
 	}
-	return out
-}
-
-// runLineID is the id of run key's line in round (R4); an unnamed run's key is "?".
-func runLineID(key, round string) string { return "run:" + cmp.Or(key, "?") + "@" + round }
-
-// collapse writes the round's entries (R4): its items but the header, oldest first, each run's turns as one line at
-// its latest turn: that turn's summary, or interrupted when it was cut off, and how many turns there were.
-func (rd *round) collapse() {
-	out := make([]assistantwire.TodoTimelineEntry, 0, len(rd.items))
-	lines := map[string]int{}
-	for _, it := range rd.items {
-		switch {
-		case rd.out.Header == &it.e:
-			continue
-		case it.turn == nil:
-			out = append(out, it.e)
+	for _, in := range events {
+		if in.action.started == "" {
 			continue
 		}
-		e := it.e
-		e.ID, e.Turns = runLineID(it.turn.key, rd.out.ID), 1
-		if it.turn.interrupted {
-			e.Line = line(lineInterrupted, "run", title(it.turn.run))
-		}
-		if i, ok := lines[it.turn.key]; ok {
-			e.Turns += out[i].Turns
-			out[i] = e
-			continue
-		}
-		lines[it.turn.key] = len(out)
-		out = append(out, e)
-	}
-	slices.SortFunc(out, func(a, b assistantwire.TodoTimelineEntry) int {
-		return cmp.Or(a.At.Compare(b.At), strings.Compare(a.ID, b.ID))
-	})
-	rd.out.Entries = out
-}
-
-// live marks, in round rd, the line of every run that works now (its session's state is working): live, saying what
-// it does now when its session says (its activity, else the first line of its latest text), and no longer interrupted.
-// A run that has had no turn in the round yet gets a line of its own, from when it has worked (not before the round
-// began).
-func (r *reader) live(rd *round) {
-	for _, a := range r.in.Todo.Agents {
-		if a.ReleasedAt != nil || a.StartError != "" {
-			continue
-		}
-		s := r.session(a.MachineID, a.SessionID)
-		if s == nil || s.State != proto.StateWorking {
-			continue
-		}
-		key, run := runKey(a.MachineID, a.SessionID), r.ref(a.MachineID, a.SessionID)
-		text := s.Activity
-		if text == "" {
-			text = firstLine(s.LastText)
-		}
-		id := runLineID(key, rd.out.ID)
-		if i := slices.IndexFunc(rd.out.Entries, func(e assistantwire.TodoTimelineEntry) bool { return e.ID == id }); i >= 0 {
-			e := &rd.out.Entries[i]
-			e.Type, e.Line, e.Live, e.Text = assistantwire.TodoEntryTypeRun, nil, true, cmp.Or(text, e.Text)
-			continue
-		}
-		since := s.StateSince
-		if since.IsZero() {
-			since = s.UpdatedAt
-		}
-		if since.Before(rd.out.At) {
-			since = rd.out.At
-		}
-		rd.out.Entries = append(rd.out.Entries, assistantwire.TodoTimelineEntry{ID: id, Type: assistantwire.TodoEntryTypeRun,
-			At: since.UTC(), Actor: assistantwire.TodoActor{Kind: assistantwire.TodoActorKindRun, Run: run}, Run: run,
-			Text: text, Live: true})
-	}
-	slices.SortFunc(rd.out.Entries, func(a, b assistantwire.TodoTimelineEntry) int {
-		return cmp.Or(a.At.Compare(b.At), strings.Compare(a.ID, b.ID))
-	})
-}
-
-// firstLine is the first non-empty line of s, trimmed.
-func firstLine(s string) string {
-	for l := range strings.Lines(s) {
-		if l = strings.TrimSpace(l); l != "" {
-			return l
+		for i := range events {
+			e := &events[i]
+			if e.action.IsLink() && e.action.key == in.action.started {
+				e.join = in.id
+			}
 		}
 	}
-	return ""
+	for i := range events {
+		e := &events[i]
+		if to := byID[e.join]; to != nil && to.join != "" {
+			e.join = to.join
+		}
+	}
 }
+
+func (e Event) manualHeader() bool { return e.action.IsManual() && !e.Paired() }
+
+// PaperRounds is how many rounds the paper shows.
+const PaperRounds = 2
+
+// Selection marks the rounds shown on the paper. The zero Selection is empty.
+type Selection struct{ selection []bool }
+
+// ParseSelection favors the latest owner and start rounds, then fills any
+// remaining places with the latest background rounds.
+func ParseSelection(background []bool, n int) Selection {
+	take := make([]bool, len(background))
+	for _, bg := range []bool{false, true} {
+		for i := len(background) - 1; i >= 0 && n > 0; i-- {
+			if background[i] == bg {
+				take[i], n = true, n-1
+			}
+		}
+	}
+	return Selection{take}
+}
+
+// Includes reports whether the round at i was selected.
+func (s Selection) Includes(i int) bool { return s.selection[i] }
+
+// PRURL compares change results independent of case, query, fragment and
+// trailing slash. The zero PRURL is no change.
+type PRURL struct{ prurl string }
+
+// ParsePRURL builds the comparison key without changing the displayed URL.
+func ParsePRURL(raw string) PRURL {
+	raw = strings.TrimSpace(raw)
+	if i := strings.IndexAny(raw, "#?"); i >= 0 {
+		raw = raw[:i]
+	}
+	return PRURL{strings.ToLower(strings.TrimRight(raw, "/"))}
+}
+
+func (u PRURL) Wire() string { return u.prurl }

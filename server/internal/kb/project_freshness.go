@@ -2,15 +2,18 @@ package kb
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -37,8 +40,15 @@ type promptChat struct {
 // when messages arrive, so a message coming in while the model works does not reorder the input and void the
 // rewrite (commitProject compares the inputs); a chat summarized meanwhile does, as its new summary would anyway.
 func (e *Engine) projectPromptChats(p *Project) []promptChat {
+	return e.projectPromptChatsContext(context.Background(), p)
+}
+
+func (e *Engine) projectPromptChatsContext(ctx context.Context, p *Project) []promptChat {
 	chats := make([]promptChat, 0, len(p.Chats))
 	for _, id := range p.Chats {
+		if ctx.Err() != nil {
+			return nil
+		}
 		pc := promptChat{id: id}
 		if c, ok := e.Store.Chat(id); ok {
 			pc.c = c
@@ -62,6 +72,37 @@ type projectFieldRecord struct {
 	SummaryHash  string                `json:"summary_hash,omitempty"`
 	Cutoff       *kbwire.ProjectCutoff `json:"cutoff,omitempty"`
 	TimelineHash string                `json:"timeline_hash,omitempty"`
+	BeforeRezone *projectTimelineRange `json:"timeline_before_rezone,omitempty"`
+}
+
+type projectTimelineRange struct {
+	From    int64  `json:"from"`
+	Through int64  `json:"through"`
+	Hash    string `json:"hash"`
+}
+
+func (rec projectFieldRecord) timelineRange() projectTimelineRange {
+	return projectTimelineRange{rec.Cutoff.TimelineFrom, rec.Cutoff.TimelineThrough, rec.TimelineHash}
+}
+
+func (rec projectFieldRecord) withTimelineRange(span projectTimelineRange) projectFieldRecord {
+	cutoff := *rec.Cutoff
+	cutoff.TimelineFrom, cutoff.TimelineThrough = span.From, span.Through
+	rec.Cutoff, rec.TimelineHash = &cutoff, span.Hash
+	return rec
+}
+
+func (rec projectFieldRecord) timelineRangeIn(reader io.ReaderAt, size int64) (projectTimelineRange, bool) {
+	span := rec.timelineRange()
+	if hash, ok := timelineHash(reader, span.From, span.Through, size); ok && hash == span.Hash {
+		return span, true
+	}
+	if previous := rec.BeforeRezone; previous != nil {
+		if hash, ok := timelineHash(reader, previous.From, previous.Through, size); ok && hash == previous.Hash {
+			return *previous, true
+		}
+	}
+	return span, false
 }
 
 func evidenceHash(raw []byte) string {
@@ -77,32 +118,27 @@ func evidencePosition(value any) string {
 // projectTimeline retains the model's tail and counts newer entries by append position.
 // Reading a known cutoff only needs the tail and the bytes of that cutoff's window.
 type projectTimeline struct {
-	lines []string
-	count int
-	newer map[string]int
-	from  int64
-	end   int64
-	hash  string
-	valid map[string]bool
-	ok    bool
+	lines      []string
+	count      int
+	newer      map[string]int
+	from       int64
+	end        int64
+	hash       string
+	prefixHash string
+	valid      map[string]bool
+	ok         bool
 }
 
 func (s *Store) projectTimeline(p *Project, inspect bool) projectTimeline {
 	out := projectTimeline{ok: true, hash: evidenceHash(nil), valid: map[string]bool{}, newer: map[string]int{}}
-	s.mu.Lock()
-	var settleErr error
-	if !inspect {
-		_, settleErr = s.settleLogLocked(p.Slug)
-	}
 	f, err := os.Open(s.path(KindProject, p.Slug, "log.md"))
-	s.mu.Unlock()
 	if err != nil {
 		out.ok = errors.Is(err, os.ErrNotExist)
 		return out
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if settleErr != nil || err != nil {
+	if err != nil {
 		out.ok = false
 		return out
 	}
@@ -116,11 +152,11 @@ func (s *Store) projectTimeline(p *Project, inspect bool) projectTimeline {
 				floor = 0
 				continue
 			}
-			from, through := rec.Cutoff.TimelineFrom, rec.Cutoff.TimelineThrough
-			if hash, ok := timelineHash(f, from, through, size); ok && hash == rec.TimelineHash {
+			if span, ok := rec.timelineRangeIn(f, size); ok {
 				out.valid[field] = true
-				floor = min(floor, through)
-				cutoffs[field] = through
+				floor = min(floor, span.Through)
+				cutoffs[field] = span.Through
+				p.FieldCoverage[field] = rec.withTimelineRange(span)
 			}
 		}
 	}
@@ -141,7 +177,7 @@ func (s *Store) projectTimeline(p *Project, inspect bool) projectTimeline {
 				}
 			}
 			if len(out.lines) < projectLogWindow {
-				out.lines = append(out.lines, string(line))
+				out.lines = append(out.lines, withoutReplayLogMarker(string(line)))
 				out.from = pos
 			}
 		}
@@ -152,19 +188,19 @@ func (s *Store) projectTimeline(p *Project, inspect bool) projectTimeline {
 	slices.Reverse(out.lines)
 	out.hash, out.ok = timelineHash(f, out.from, out.end, size)
 	out.ok = out.ok && err == nil
+	if inspect && out.ok && out.end > 0 {
+		out.prefixHash, out.ok = timelineHash(f, 0, out.end, size)
+	}
 	return out
 }
 
-func timelineHash(f *os.File, from, end, size int64) (string, bool) {
+func timelineHash(f io.ReaderAt, from, end, size int64) (string, bool) {
 	if from < 0 || end < from || end > size {
 		return "", false
 	}
-	if from == end {
-		return evidenceHash(nil), true
-	}
-	raw := make([]byte, end-from)
-	_, err := f.ReadAt(raw, from)
-	return evidenceHash(raw), err == nil
+	digest := sha256.New()
+	copied, err := io.Copy(digest, io.NewSectionReader(f, from, end-from))
+	return hex.EncodeToString(digest.Sum(nil)), err == nil && copied == end-from
 }
 
 // projectInput contains the exact model snapshot alongside the positions it can cover.
@@ -205,11 +241,25 @@ func projectMemoryVerification(r ProjectMemoryRecord) (string, bool) {
 	return verification, verification == ProjectMemoryAgentReported
 }
 
+func projectMemoryBy(r ProjectMemoryRecord, lang i18n.Lang) string {
+	if r.Origin == OriginHuman || r.Verification == ProjectMemoryOwner {
+		return i18n.T(lang, "hub-kb.memory_by_user")
+	}
+	if agent := oneLine(r.Agent); agent != "" {
+		return i18n.T(lang, "hub-kb.memory_by_agent", i18n.Args{"agent": agent})
+	}
+	return i18n.T(lang, "hub-kb.memory_by_agent_unknown")
+}
+
 // projectEvidence reads the same bounded input on the read and refresh paths.
 // Pending chat messages are reported separately because they were not in the prompt.
 func (e *Engine) projectEvidence(p *Project, timeline projectTimeline) (projectInput, []kbwire.ProjectEvidenceRef) {
+	return e.projectEvidenceContext(context.Background(), p, timeline)
+}
+
+func (e *Engine) projectEvidenceContext(ctx context.Context, p *Project, timeline projectTimeline) (projectInput, []kbwire.ProjectEvidenceRef) {
 	in := projectInput{
-		KBProjectInput: prompts.KBProjectInput{Pinned: p.Pinned, Name: p.Name, Kind: p.Kind, Aliases: p.Aliases, Log: timeline.lines},
+		KBProjectInput: prompts.KBProjectInput{Owner: e.ownerName(), Pinned: p.Pinned, Name: p.Name, Kind: p.Kind, Aliases: p.Aliases, Log: timeline.lines},
 		cutoff: kbwire.ProjectCutoff{
 			TimelineFrom: timeline.from, TimelineThrough: timeline.end, TimelineTruncated: timeline.count > projectLogWindow,
 		},
@@ -222,7 +272,10 @@ func (e *Engine) projectEvidence(p *Project, timeline projectTimeline) (projectI
 	if p.Pinned != "" {
 		add(KindProject+"/"+p.Slug+"/meta.json#pinned", "", p.Pinned)
 	}
-	for _, linked := range e.projectPromptChats(p) {
+	for _, linked := range e.projectPromptChatsContext(ctx, p) {
+		if ctx.Err() != nil {
+			return in, nil
+		}
 		cid := linked.id
 		sum := e.Store.Summary(KindChat, cid)
 		if r := []rune(sum); len(r) > 1500 {
@@ -252,6 +305,9 @@ func (e *Engine) projectEvidence(p *Project, timeline projectTimeline) (projectI
 		}
 		in.Chats = append(in.Chats, pc)
 	}
+	if ctx.Err() != nil {
+		return in, nil
+	}
 	in.Moments = e.projectMomentsForPrompt(p, 5)
 	for _, moment := range in.Moments {
 		ref := "moments/posts/" + moment.ID
@@ -259,11 +315,12 @@ func (e *Engine) projectEvidence(p *Project, timeline projectTimeline) (projectI
 	}
 	if memory, ok := e.ProjectMemoryForDispatch(p.Slug, projectSummaryOutcomesMost, projectSummaryDecisionsMost, projectSummaryPitfallsMost); ok {
 		in.Memory = &prompts.KBProjectMemory{}
+		lang := e.ownerLang()
 		results := map[string]string{}
 		for _, r := range memory.Outcomes {
 			verification, unaccepted := projectMemoryVerification(r)
 			in.Memory.Outcomes = append(in.Memory.Outcomes, prompts.KBProjectMemoryOutcome{ID: r.ID, Text: r.Conclusion,
-				Links: r.Links, When: r.RecordedAt, Verification: verification, Unaccepted: unaccepted})
+				Links: r.Links, When: r.RecordedAt, Verification: verification, Unaccepted: unaccepted, By: projectMemoryBy(r, lang)})
 			results[r.ID] = r.Conclusion
 			add(KindProject+"/"+p.Slug+"/memory.jsonl#"+r.ID, r.ID, r)
 		}
@@ -271,13 +328,13 @@ func (e *Engine) projectEvidence(p *Project, timeline projectTimeline) (projectI
 			verification, unaccepted := projectMemoryVerification(r)
 			in.Memory.Decisions = append(in.Memory.Decisions, prompts.KBProjectMemoryDecision{ID: r.ID, Question: r.Question,
 				Choice: r.Decision, Reason: r.Reason, Result: results[projectMemoryResultID(r.ID)], When: r.RecordedAt,
-				Verification: verification, Unaccepted: unaccepted})
+				Verification: verification, Unaccepted: unaccepted, By: projectMemoryBy(r, lang)})
 			add(KindProject+"/"+p.Slug+"/memory.jsonl#"+r.ID, r.ID, r)
 		}
 		for _, r := range memory.Pitfalls {
 			verification, unaccepted := projectMemoryVerification(r)
 			in.Memory.Pitfalls = append(in.Memory.Pitfalls, prompts.KBProjectMemoryPitfall{Text: r.Conclusion,
-				When: r.RecordedAt, Verification: verification, Unaccepted: unaccepted})
+				When: r.RecordedAt, Verification: verification, Unaccepted: unaccepted, By: projectMemoryBy(r, lang)})
 			add(KindProject+"/"+p.Slug+"/memory.jsonl#"+r.ID, r.ID, r)
 		}
 	}
@@ -296,6 +353,10 @@ func (p *Project) recordProjectField(field, text, writer, source string, in *pro
 }
 
 func (e *Engine) projectFreshness(p *Project, summary string) (*kbwire.ProjectFreshness, []string) {
+	return e.projectFreshnessContext(context.Background(), p, summary)
+}
+
+func (e *Engine) projectFreshnessContext(ctx context.Context, p *Project, summary string) (*kbwire.ProjectFreshness, []string) {
 	known := *p
 	known.FieldCoverage = map[string]projectFieldRecord{}
 	for field, value := range map[string]string{"summary": summary, "one_line": p.OneLine} {
@@ -309,10 +370,11 @@ func (e *Engine) projectFreshness(p *Project, summary string) (*kbwire.ProjectFr
 		known.OneLineNeedsReview = true
 	}
 	timeline := e.Store.projectTimeline(&known, true)
-	in, pending := e.projectEvidence(p, timeline)
+	in, pending := e.projectEvidenceContext(ctx, p, timeline)
 	current := append(slices.Clone(in.cutoff.Sources), pending...)
 	result := &kbwire.ProjectFreshness{
-		TimelineEnd: timeline.end, Evidence: current, Fields: map[string]kbwire.ProjectFieldFreshness{},
+		TimelineEnd: timeline.end, TimelineHash: timeline.prefixHash,
+		Evidence: current, Fields: map[string]kbwire.ProjectFieldFreshness{},
 	}
 	for _, field := range []string{"summary", "one_line"} {
 		value := summary
@@ -383,9 +445,15 @@ func projectReview(field string, p *Project, rec projectFieldRecord, timeline pr
 
 func (e *Engine) projectEntry(p *Project, catalog func() map[string]kbwire.ProjectSource) Entry {
 	freshness, _ := e.projectFreshness(p, e.Store.Summary(KindProject, p.Slug))
+	var sources []kbwire.ProjectSource
+	if catalog != nil {
+		sources = e.projectSources(p, catalog)
+	} else if freshness != nil {
+		freshness = &kbwire.ProjectFreshness{NeedsReview: freshness.NeedsReview}
+	}
 	return Entry{Kind: KindProject, ID: p.Slug, Name: p.Name, OneLine: p.OneLine, Importance: p.Importance,
 		Relevance: p.Relevance, Tags: p.Tags, Updated: p.Updated, Extra: p.Kind + " · " + p.Status,
-		ProjectMode: p.Mode, Sources: e.projectSources(p, catalog),
+		ProjectMode: p.Mode, Sources: sources,
 		Freshness: freshness}
 }
 

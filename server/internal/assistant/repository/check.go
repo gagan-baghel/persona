@@ -93,6 +93,9 @@ func privateNetwork(p netip.Prefix) bool {
 // Check succeeds only for a bounded provider metadata response identifying this
 // exact remote. No permissions/identity endpoint or source-content endpoint runs.
 func (c Checker) Check(ctx context.Context, id Identity) error {
+	if id.Provider != GitHub && id.Provider != GitLab {
+		return &CheckError{"inconclusive"}
+	}
 	parsed, err := Parse(id.CanonicalURL, id.Provider)
 	if err != nil || parsed != id {
 		return &CheckError{"inconclusive"}

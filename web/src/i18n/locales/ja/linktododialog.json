@@ -1,7 +1,7 @@
 {
   "space_linked": "ToDo「{title}」に追加しました",
   "session_linked": "ToDo「{title}」に関連付けました",
-  "space_unsupported": "このハブはプロジェクト全体をToDoに追加できません",
+  "space_unsupported": "この Persona サーバーはプロジェクト全体をToDoに追加できません",
   "space_link_failed": "ToDoに追加できませんでした：{error}",
   "session_link_failed": "関連付けできませんでした：{error}",
   "space_unlinked": "ToDoから外しました",
@@ -10,7 +10,7 @@
   "session_unlink_failed": "関連付けを解除できませんでした：{error}",
   "space_created_linked": "ToDo「{title}」を作成して追加しました",
   "session_created_linked": "ToDo「{title}」を作成して関連付けました",
-  "created_space_unsupported": "ToDoは作成しましたが、このハブはプロジェクト全体を追加できません：{error}",
+  "created_space_unsupported": "ToDoは作成しましたが、この Persona サーバーはプロジェクト全体を追加できません：{error}",
   "created_space_link_failed": "ToDoは作成しましたが、追加できませんでした：{error}",
   "created_session_link_failed": "ToDoは作成しましたが、関連付けできませんでした：{error}",
   "create_failed": "作成できませんでした：{error}",

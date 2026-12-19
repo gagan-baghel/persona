@@ -39,6 +39,11 @@ type todoReminderSend struct {
 // A delayed callback must not replay an ambiguous send after the provider's one-hour UUID retention.
 func (l *Layer) TodoReminder(to assistantwire.SessionRef, reminder assistantwire.LarkReminder) {
 	s := l.chat()
+	runCtx, ok := s.beginPush()
+	if !ok {
+		return
+	}
+	defer s.t.workers.Done()
 	expires := time.Now().Add(time.Hour).Round(0)
 	send := &todoReminderSend{todo: reminder.Todo}
 	at, scheduled := reminder.Schedule.Occurrence()
@@ -49,7 +54,10 @@ func (l *Layer) TodoReminder(to assistantwire.SessionRef, reminder assistantwire
 		key = "t" + hex.EncodeToString(sum[:16]) + ":"
 	}
 	for attempt := 0; time.Now().Before(expires); attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(), pushTimeout)
+		if runCtx.Err() != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(runCtx, pushTimeout)
 		title, body, private := reminder.Copy(ctx)
 		send.private = private
 		err := s.postPush(ctx, to, title, body, key, assistantwire.LarkPushCopy{Delivered: reminder.Delivered}, send)
@@ -61,9 +69,8 @@ func (l *Layer) TodoReminder(to assistantwire.SessionRef, reminder assistantwire
 			s.logf("bots: todo reminder: given up after %d tries: %v", attempt+1, err)
 			return
 		}
-		<-time.After(s.timing("mirror_retry"))
-		if !reminder.Current() {
-			return // completed, deleted or re-armed while this occurrence waited
+		if !waitPushRetry(runCtx, s.timing("mirror_retry")) || runCtx.Err() != nil || !reminder.Current() {
+			return // stopped, or completed, deleted or re-armed while this occurrence waited
 		}
 	}
 }
@@ -103,7 +110,7 @@ func (s core) postPush(ctx context.Context, to assistantwire.SessionRef, title, 
 	// The body is laid out like the bot's answers. The push's title heads the first card, the open button goes under the last.
 	lang := s.botLang(ctx)
 	ctx = s.sendAs(ctx, "push", to.MachineID, to.SessionID)
-	cards := answerCards(lang, s.linkNamer(ctx), body, false, nil, "")
+	cards := answerCards(ctx, lang, s.linkNamer(ctx), body, false, nil, "", nil, nil)
 	head := botcard.NewCard("", "", title)
 	for i, ac := range cards {
 		if i == 0 {
@@ -146,6 +153,11 @@ func (s core) postPush(ctx context.Context, to assistantwire.SessionRef, title, 
 		mid, err := s.botPostTo(ctx, feishuTarget{}, "", ac.card, ac.fallback, k)
 		if err != nil {
 			s.logf("bots: push: %v", err)
+			// This is the owner's own DM: only 311176 proves that recipient invalid. 230006/230013 are
+			// attributed only by the explicit todo-topic send path, not as evidence about an external contact here.
+			if reminder != nil && botcard.RecipientInvalidCode(err) == 311176 {
+				s.h.ReportTodoRecipientInvalid(ctx, reminder.todo, 311176)
+			}
 			var refused *rpc.Error
 			if reminder != nil && errors.As(err, &refused) && refused.Code == assistantwire.CodeChatDenied {
 				return nil // the actual route definitively rejected the original pairing
@@ -193,7 +205,7 @@ func (l *Layer) Mirror(ctx context.Context, to assistantwire.LarkMirror, lang i1
 	if turn.Asked != "" && to.Main {
 		foot = i18n.T(lang, "assistant-feishu_cards.asked_elsewhere", i18n.Args{"asked": turn.Question})
 	}
-	cards := answerCards(lang, s.linkNamer(ctx), turn.Answer, false, nil, foot)
+	cards := answerCards(ctx, lang, s.linkNamer(ctx), turn.Answer, false, nil, foot, nil, nil)
 	if len(cards) > 0 {
 		labelAsHeader := false
 		if cards[0].card.Header == nil && label != "" {
@@ -230,6 +242,8 @@ type mirrorSend struct {
 	cards []botAnswerCard
 	key   string
 	sent  func()
+	// runCtx is nonnil when a registered retry parent can hand off to the next continuation.
+	runCtx context.Context
 }
 
 // postMirror sends each card with a stable key. If the first fails temporarily, the same cards go again
@@ -313,10 +327,52 @@ func (s core) postMirror(ctx context.Context, m mirrorSend, attempt int) {
 	}
 }
 
+// beginPush binds a background push to the layer's lifetime and Wait barrier.
+// Registration comes first: Wait either tracks the push or a canceled push rolls back without invoking callbacks.
+func (s core) beginPush() (context.Context, bool) {
+	ctx := s.runBaseCtx()
+	s.t.workers.Add(1)
+	if ctx.Err() != nil {
+		s.t.workers.Done()
+		return ctx, false
+	}
+	return ctx, true
+}
+
+// waitPushRetry waits for the next attempt without detaching it from shutdown.
+func waitPushRetry(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return ctx.Err() == nil
+	case <-ctx.Done():
+		return false
+	}
+}
+
 // retryMirror consumes the same bounded retry slots for status transport failures as for failed posts.
 func (s core) retryMirror(m mirrorSend, attempt int) {
-	time.AfterFunc(s.timing("mirror_retry"), func() {
-		ctx, cancel := context.WithTimeout(context.Background(), pushTimeout)
+	if m.runCtx == nil {
+		ctx, ok := s.beginPush()
+		if !ok {
+			return
+		}
+		m.runCtx = ctx
+	} else {
+		if m.runCtx.Err() != nil {
+			return
+		}
+		// Register the child before the parent's deferred Done so the wait barrier never observes a gap.
+		s.t.workers.Add(1)
+	}
+	runCtx := m.runCtx
+	go func() {
+		defer s.t.workers.Done()
+		if !waitPushRetry(runCtx, s.timing("mirror_retry")) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(runCtx, pushTimeout)
 		defer cancel()
 		st, err := s.pushStatus(ctx)
 		if err != nil {
@@ -324,6 +380,9 @@ func (s core) retryMirror(m mirrorSend, attempt int) {
 			if attempt < mirrorRetries {
 				s.retryMirror(m, attempt+1)
 			}
+			return
+		}
+		if runCtx.Err() != nil {
 			return
 		}
 		f := st.Features
@@ -334,7 +393,7 @@ func (s core) retryMirror(m mirrorSend, attempt int) {
 		if m.to.StillDue(ctx, f.Pushes || threadDelivery) {
 			s.postMirror(ctx, m, attempt)
 		}
-	})
+	}()
 }
 
 // AgentDone posts the one Feishu card for a background Agent's finished turn. High-priority endings
@@ -342,26 +401,49 @@ func (s core) retryMirror(m mirrorSend, attempt int) {
 // off the bot DM unless agent_done is explicitly enabled too.
 func (l *Layer) AgentDone(to assistantwire.SessionRef, view func(context.Context) (assistantwire.LarkAgentDone, bool)) {
 	s := l.chat()
-	ctx, cancel := context.WithTimeout(s.sendAs(context.Background(), "agent_done", to.MachineID, to.SessionID), pushTimeout)
+	runCtx, ok := s.beginPush()
+	if !ok {
+		return
+	}
+	defer s.t.workers.Done()
+	ctx, cancel := context.WithTimeout(s.sendAs(runCtx, "agent_done", to.MachineID, to.SessionID), pushTimeout)
 	defer cancel()
 	f, ready := s.feishuFeatures(ctx)
-	if !ready || !f.Pushes {
+	if !ready || !f.Pushes || runCtx.Err() != nil {
 		return
 	}
 	v, ok := view(ctx)
-	if !ok {
+	if !ok || runCtx.Err() != nil {
 		return
 	}
 	// A normal completion (not failed, blocked, or asking the owner) stays off the bot DM by default
 	// so routine background completions do not drown out interruptions; when opted in via agent_done
-	// it joins the window's digest card.
+	// it joins the window's digest card. It also closes any open blocked-card episode so a later
+	// block starts a fresh card.
 	if !v.Failed && !v.Blocked && !v.AwaitsReply {
+		l.blocks.retire(to)
 		if !f.AgentDone {
 			return
 		}
-		l.digestAgentDone(ctx, s, to, v)
+		l.digestAgentDone(ctx, to, v)
 		return
 	}
+	// A genuine failure must never be coalesced or delayed: post the red card immediately and close
+	// the session's waiting-card episode.
+	if v.Failed {
+		l.blocks.retire(to)
+		l.postAgentDoneCard(ctx, to, v)
+		return
+	}
+	// Blocked / awaiting-reply endings repeat for a stuck supervisor: identical repeats edit one
+	// card in place; the first and any changed state post immediately.
+	l.blocks.wait(ctx, to, v)
+}
+
+// postAgentDoneCard sends the ordinary full agent_done card immediately and binds its reply thread.
+// Failures use this helper; the coalescer keeps its own post path so it can retain the returned card ID.
+func (l *Layer) postAgentDoneCard(ctx context.Context, to assistantwire.SessionRef, v assistantwire.LarkAgentDone) {
+	s := l.chat()
 	card, fallback := agentDoneCard(s.botLang(ctx), v, s.openButton(ctx, to.MachineID, to.SessionID))
 	mid, err := s.botPost(ctx, "", card, fallback)
 	if err != nil {
@@ -396,18 +478,19 @@ func agentDoneState(v assistantwire.LarkAgentDone) (title, color, tag string) {
 }
 
 // leadAndRest cuts Markdown at the first paragraph break past n runes outside code: what shows open and what is folded
-// ("" when there is no such break).
+// ("" when there is no such break). A fenced block closes only on a line with its opener's character, a run at least
+// as long and nothing but whitespace after it (CommonMark), so a shorter look-alike inside it stays code (#12498).
 func leadAndRest(md string, n int) (lead, rest string) {
 	lines := strings.Split(md, "\n")
-	runes, fence := 0, ""
+	runes, fence := 0, "" // fence: the open block's opening run, "" outside code
 	for i, line := range lines {
 		t := strings.TrimSpace(line)
 		if fence != "" {
-			if strings.HasPrefix(t, fence) {
+			if run := fenceRun(t); run != "" && run[0] == fence[0] && len(run) >= len(fence) && len(run) == len(t) {
 				fence = ""
 			}
-		} else if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
-			fence = t[:3]
+		} else if run := fenceRun(t); run != "" {
+			fence = run
 		} else if t == "" && runes >= n && i < len(lines)-1 {
 			if r := strings.TrimSpace(strings.Join(lines[i+1:], "\n")); r != "" {
 				return strings.TrimSpace(strings.Join(lines[:i], "\n")), r
@@ -416,6 +499,18 @@ func leadAndRest(md string, n int) (lead, rest string) {
 		runes += len([]rune(line))
 	}
 	return md, ""
+}
+
+// fenceRun is the run of three or more backticks or tildes a trimmed line starts with, "" when it starts none.
+func fenceRun(t string) string {
+	if !strings.HasPrefix(t, "```") && !strings.HasPrefix(t, "~~~") {
+		return ""
+	}
+	end := 3
+	for end < len(t) && t[end] == t[0] {
+		end++
+	}
+	return t[:end]
 }
 
 // sanitizeAgentDoneBody strips leading single-line heading, blockquote, and GitHub alert markers from

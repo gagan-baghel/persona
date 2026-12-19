@@ -1,0 +1,16 @@
+{
+  "kicker": "等你过目",
+  "title": "{from} 发来一条消息，电脑上的 Claude 先扣下了",
+  "title_unknown": "电脑上的 Claude 扣下了一条消息",
+  "from": "来自",
+  "why_no_mode": "这个会话跳过权限确认，{from} 没说明自己的权限，所以要你看过再放行。",
+  "why_no_mode_unknown": "这个会话跳过权限确认，发件方没说明自己的权限，所以要你看过再放行。",
+  "why_mismatch": "{from} 的权限模式和这个会话不同，所以要你看过再放行。",
+  "why_mismatch_unknown": "发件方的权限模式和这个会话不同，所以要你看过再放行。",
+  "why_setting": "这个会话的设置要求别的会话发来的消息先经你过目。",
+  "message": "消息",
+  "deliver": "送达",
+  "deny": "不送",
+  "computer": "回电脑处理",
+  "no_keys": "Persona 在这里按不了这个对话框的键：回电脑上送达或拒绝。"
+}

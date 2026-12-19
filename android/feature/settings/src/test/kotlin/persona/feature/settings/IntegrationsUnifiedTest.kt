@@ -16,10 +16,8 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.serialization.json.JsonObject
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -32,9 +30,6 @@ import persona.core.contracts.ServerEvent
 import persona.core.contracts.Session
 import persona.core.contracts.api.AppUpdate
 import persona.core.contracts.api.AppUpdates
-import persona.core.contracts.api.AssistantManagerChoice
-import persona.core.contracts.api.AssistantRepository
-import persona.core.contracts.api.AssistantSnapshot
 import persona.core.contracts.api.BindPrompt
 import persona.core.contracts.api.ChannelChange
 import persona.core.contracts.api.ChannelDetail
@@ -80,14 +75,6 @@ import java.util.Locale
 @Config(sdk = [35], qualifiers = "en-w400dp-h2400dp-xhdpi")
 class IntegrationsUnifiedTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
-    @After fun reset() = AssistantManagerChoice.reset()
-
-    private class FakeAssistantRepo(initial: AssistantSnapshot) : AssistantRepository {
-        val state = MutableStateFlow(initial)
-        override val assistant: StateFlow<AssistantSnapshot> = state
-        var refreshes = 0
-        override suspend fun refresh() { refreshes++ }
-    }
 
     private class FakeChannels(private val items: List<HubChannel>) : ChannelManagement {
         override val available = MutableStateFlow(true)
@@ -129,7 +116,6 @@ class IntegrationsUnifiedTest {
     }
 
     private fun baseServices(
-        assistant: AssistantRepository? = null,
         channels: ChannelManagement? = null,
         connectors: ConnectorsApiStub? = null,
         extensions: ExtensionApiStub? = null,
@@ -158,17 +144,7 @@ class IntegrationsUnifiedTest {
         connectors = connectors,
         extensions = extensions,
         sent = sent,
-        assistant = assistant,
     )
-
-    @Test fun resolveIntegrationsV2HonorsModernTrueFalseOlderHubAndManagerMatch() {
-        assertFalse(resolveIntegrationsV2(null, "assistant"))
-        assertFalse(resolveIntegrationsV2(AssistantSnapshot(managerId = "assistant", integrationsV2 = null), "assistant"))
-        assertFalse(resolveIntegrationsV2(AssistantSnapshot(managerId = "assistant", integrationsV2 = false), "assistant"))
-        assertTrue(resolveIntegrationsV2(AssistantSnapshot(managerId = "assistant", integrationsV2 = true), "assistant"))
-        assertFalse(resolveIntegrationsV2(AssistantSnapshot(managerId = "assistant", integrationsV2 = true), "work"))
-        assertFalse(resolveIntegrationsV2(AssistantSnapshot(managerId = "assistant", integrationsV2 = true), "assistant", demo = true))
-    }
 
     @Test fun catalogDeduplicatesMultiCapabilityExtensionsAndSeparatesFaultsFromCalmUnconfigured() {
         val res = ApplicationProvider.getApplicationContext<Context>().resources
@@ -277,11 +253,9 @@ class IntegrationsUnifiedTest {
             snapshot.items.first { it.title == "WeChat" }.destination)
     }
 
-    @Test fun settingsHomeCollapsesFourEntriesWhenEnabledAndRollsBackLiveWhenDisabled() {
-        val repo = FakeAssistantRepo(AssistantSnapshot(managerId = "assistant", integrationsV2 = true))
-        val services = baseServices(assistant = repo)
+    @Test fun settingsHomeShowsOnlyUnifiedEntryWithoutAnAssistantSnapshot() {
+        var services by mutableStateOf(baseServices())
         val opened = mutableListOf<SettingsPage>()
-        val navigated = mutableListOf<NavKey>()
         val store = AppStyleStore(rule.activity)
 
         rule.setContent {
@@ -293,40 +267,23 @@ class IntegrationsUnifiedTest {
                         channelsAvailable = true, channelList = emptyList(), knowledgeSelectionAvailable = false,
                         connection = ConnectionState.Online, translationValue = null, hubUpdateStatus = null,
                         updateValue = null, selected = null,
-                        onOpen = { opened += it }, onNavigate = { navigated += it },
+                        onOpen = { opened += it }, onNavigate = {},
                         onClose = null, onDemo = null, onExitDemo = null, footer = {},
                     )
                 }
             }
         }
-        rule.waitForIdle()
-
-        // Unified mode: 4 legacy entries collapse into Integrations & Extensions.
-        rule.onNodeWithText("Integrations & Extensions").assertExists()
-        listOf("Connectors", "Inbox Sources", "Extensions", "Channels").forEach { label ->
-            assertEquals("Expected $label collapsed under integrations_v2=true", 0, rule.onAllNodesWithText(label).fetchSemanticsNodes().size)
+        for (demo in listOf(false, true)) {
+            rule.runOnIdle { services = services.copy(demo = demo) }
+            rule.onNodeWithText("Integrations & Extensions").assertExists().performClick()
+            listOf("Connectors", "Inbox Sources", "Extensions", "Channels").forEach { label ->
+                rule.onNodeWithText(label).assertDoesNotExist()
+            }
         }
-        assertTrue("SettingsHomePage should trigger assistant refresh", repo.refreshes >= 1)
-
-        rule.onNodeWithText("Integrations & Extensions").performClick()
-        assertEquals(listOf(SettingsPage.Integrations), opened)
-
-        // Live rollback to integrations_v2=false immediately restores all four legacy rows.
-        repo.state.value = AssistantSnapshot(managerId = "assistant", integrationsV2 = false)
-        rule.waitForIdle()
-        assertEquals(0, rule.onAllNodesWithText("Integrations & Extensions").fetchSemanticsNodes().size)
-        listOf("Connectors", "Inbox Sources", "Extensions", "Channels").forEach { label ->
-            assertEquals("Expected $label restored under integrations_v2=false", 1, rule.onAllNodesWithText(label).fetchSemanticsNodes().size)
-        }
-
-        // Older hub omitting integrations_v2 (null) keeps legacy layout.
-        repo.state.value = AssistantSnapshot(managerId = "assistant", integrationsV2 = null)
-        rule.waitForIdle()
-        assertEquals(0, rule.onAllNodesWithText("Integrations & Extensions").fetchSemanticsNodes().size)
-        rule.onNodeWithText("Connectors").assertExists()
+        assertEquals(listOf(SettingsPage.Integrations, SettingsPage.Integrations), opened)
     }
 
-    @Test fun settingsHomeTwoPaneHighlightAndSearchWorkInUnifiedMode() {
+    @Test fun settingsHomeSearchAndTwoPaneHighlightKeepIntegrationDestinations() {
         val integrationsRow = SettingsPageRoute(SettingsPage.Integrations)
         listOf(
             SettingsPageRoute(SettingsPage.Integrations),
@@ -347,12 +304,10 @@ class IntegrationsUnifiedTest {
         assertFalse(settingsHomeEntrySelected(integrationsRow, SettingsPageRoute(SettingsPage.Appearance), searching = false))
         assertFalse(settingsHomeEntrySelected(integrationsRow, ChannelRoute("wechat"), searching = true))
 
-        // Search under integrations_v2=true finds both unified Integrations & Extensions and direct child routes.
         var query by mutableStateOf("")
         val opened = mutableListOf<SettingsPage>()
         val navigated = mutableListOf<NavKey>()
-        val repo = FakeAssistantRepo(AssistantSnapshot(managerId = "assistant", integrationsV2 = true))
-        val services = baseServices(assistant = repo)
+        val services = baseServices()
         rule.setContent {
             PersonaTheme(reduceMotion = true) {
                 SettingsHomePage(
@@ -366,16 +321,30 @@ class IntegrationsUnifiedTest {
                 )
             }
         }
-        for (term in listOf("channels", "extensions", "connectors", "inbox sources", "market")) {
-            query = term
-            rule.waitForIdle()
-            assertTrue("Query '$term' should match Integrations & Extensions",
-                rule.onAllNodesWithText("Integrations & Extensions").fetchSemanticsNodes().isNotEmpty())
+        val pages = listOf(
+            "Channels" to SettingsPage.Channels,
+            "Extensions" to SettingsPage.Extensions,
+            "Connectors" to SettingsPage.Connectors,
+        )
+        for ((label, _) in pages) {
+            rule.runOnIdle { query = label.lowercase() }
+            rule.onNodeWithText("Integrations & Extensions").assertExists()
+            rule.onNodeWithText(label).performClick()
         }
-        query = "market"
-        rule.waitForIdle()
+        assertEquals(pages.map { it.second }, opened)
+
+        rule.runOnIdle { query = "inbox sources" }
+        rule.onNodeWithText("Integrations & Extensions").assertExists()
+        rule.onNodeWithText("Inbox Sources").performClick()
+
+        rule.runOnIdle { query = "market" }
+        rule.onNodeWithText("Integrations & Extensions").assertExists()
         rule.onNodeWithText("Extension market").performClick()
-        assertEquals(listOf<NavKey>(ExtensionMarketRoute), navigated)
+        assertEquals(listOf(ExtensionUiRoute(SUBSCRIPTIONS_UI, "pages", "Inbox Sources"), ExtensionMarketRoute), navigated)
+
+        rule.runOnIdle { query = "integrations" }
+        rule.onNodeWithText("Integrations & Extensions").assertExists()
+        rule.onNodeWithText("Labs").assertDoesNotExist()
     }
 
     @Test fun unifiedIntegrationsPageRendersGroupsFiltersAndDrillsIntoExistingScreens() {

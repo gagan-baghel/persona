@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
-import { MacBayTools, MacMainContour } from "../views/MacChrome";
+import { MacBayTools, MacMainContour } from "../views/shell/overlays/MacChrome";
 import { getLayout, setSidebarCollapsed, toggleMaximized } from "./layout";
 import { appleG2Contour, appleG2ContourAt, macHeaderInset, sidebarBayCutout, useMacChrome, useMacChromeMode } from "./mac-chrome";
 

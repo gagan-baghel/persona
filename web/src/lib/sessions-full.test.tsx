@@ -90,6 +90,30 @@ afterEach(async () => {
 });
 
 describe("complete session snapshots for the sidebar fallback", () => {
+  it("registers one first-screen wait across passive consumers and StrictMode remounts", async () => {
+    vi.resetModules();
+    const gate = await import("./first-screen-gate");
+    const wait = vi.spyOn(gate, "afterFirstMessages");
+    const { useFullAgentSessions: useCatalog } = await import("./sessions");
+    gate.openFirstScreenGateForRoute({ name: "persona" });
+    function Passive() {
+      useCatalog(true, true);
+      return null;
+    }
+    fixture.api.mockResolvedValue({ sessions: [row("ready")] });
+    root = createRoot(host);
+    try {
+      await act(async () => root!.render(<StrictMode><Passive /><Passive /></StrictMode>));
+      expect(wait).toHaveBeenCalledOnce();
+      expect(fixture.api).not.toHaveBeenCalled();
+      await act(async () => gate.openFirstScreenGate());
+      expect(fixture.api).toHaveBeenCalledOnce();
+    } finally {
+      await act(async () => gate.openFirstScreenGate());
+      wait.mockRestore();
+    }
+  });
+
   it("supports static rendering without starting a full-list transport", () => {
     expect(renderToStaticMarkup(<Probe />)).toContain('data-loaded="false"');
     expect(fixture.api).not.toHaveBeenCalled();

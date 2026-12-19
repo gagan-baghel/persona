@@ -32,22 +32,23 @@ export function retryOnLauncherNow(todo: Todo, launcher: string) {
 }
 
 /** A task whose Agent did not start, in Needs you: why, and Retry / Remove where it is (#5096: no panel to open for them;
- *  the title opens the to-do's page). */
-export function FailedTaskRow({ rowKey, todo, countsOpenAttr }: { rowKey: string; todo: Todo; countsOpenAttr: { "data-counts-open"?: string } }) {
+ *  the title opens the to-do's page). `hideTitle`: drawn inside its opened Needs you row (#24596), whose folded line
+ *  already says the title and why it did not start. */
+export function FailedTaskRow({ rowKey, todo, countsOpenAttr, hideTitle = false }: { rowKey: string; todo: Todo; countsOpenAttr: { "data-counts-open"?: string }; hideTitle?: boolean }) {
   const retrying = useRetrying(todo.id);
   const why = useFeed((s) => whyNotStarted(todo, s.plans));
   const { task, instead } = useFailedStart(todo);
   return (
     <div data-needs-row={rowKey} {...countsOpenAttr} data-failed-task={todo.id} className="flex flex-col gap-1.5 rounded-control bg-danger-wash px-3 py-2 text-sm">
-      <div className="flex min-w-0 items-center gap-2">
+      {!hideTitle && <div className="flex min-w-0 items-center gap-2">
         <Icon name="info" className="shrink-0 text-red" />
         <button type="button" onClick={() => openTask(todo.id)} className="min-w-0 flex-1 truncate text-left hover:underline">{todo.title}</button>
         <span className="shrink-0 text-xs text-ink">{waitsLabel(todo, "failed")}</span>
-      </div>
+      </div>}
       {/* in plain words, by its code first (#10365); the hub's raw error is the task's details' (#8237) */}
-      {why && <div className="truncate pl-6 text-xs text-ink">{startFailureCodeLine(task) ?? startFailureRowLine(why)}</div>}
+      {why && <div className={`truncate text-xs text-ink${hideTitle ? "" : " pl-6"}`}>{startFailureCodeLine(task) ?? startFailureRowLine(why)}</div>}
       {task?.error_code === "shell_waiting" && <Suspense fallback={null}><ShellQuestion todo={todo} task={task} /></Suspense>}
-      <div className={ROW_ACTIONS}>
+      <div className={hideTitle ? `${ROW_ACTIONS} pl-0` : ROW_ACTIONS}>
         {/* its launcher can't start there: the one-tap way out first, on the computer's other launcher (#10365) */}
         {instead && (
           <button type="button" data-retry-launcher={instead} disabled={retrying} onClick={() => retryOnLauncherNow(todo, instead)} className="touch-hit inline-flex min-w-0 items-center gap-1 whitespace-nowrap font-semibold text-ink hover:underline disabled:opacity-50 disabled:hover:no-underline">

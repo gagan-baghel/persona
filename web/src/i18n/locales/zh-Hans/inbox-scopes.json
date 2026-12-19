@@ -1,0 +1,12 @@
+{
+  "all": "所有频道",
+  "menu": "频道",
+  "menu_label": "频道：{name}",
+  "unavailable": "暂时无法确认「{name}」，先显示上次的内容。",
+  "unavailable_all": "暂时无法确认「{name}」，先显示所有频道。",
+  "unavailable_mark": "暂时无法确认「{name}」",
+  "gone": "「{name}」已不存在，已改为显示所有频道。",
+  "empty_title": "「{name}」中没有待处理的事项",
+  "empty_hint": "其他频道中可能还有内容。",
+  "done_hint": "更早的已处理事项可在「所有频道」中查看。"
+}

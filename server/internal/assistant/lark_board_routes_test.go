@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -56,7 +58,7 @@ func TestSwitchingTheModuleOffKeepsTheStoredChatState(t *testing.T) {
 	if err := st.PutSetting(ctx, botStateKey, seeded); err != nil {
 		t.Fatal(err)
 	}
-	raw := func() []byte { st.mu.Lock(); defer st.mu.Unlock(); return bytes.Clone(st.vals[botStateKey]) }
+	raw := func() []byte { stored, _ := st.Raw(botStateKey); return bytes.Clone(stored) }
 	before := raw()
 
 	off := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t), ModulesOff: []string{"lark"}}))

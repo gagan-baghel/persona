@@ -110,8 +110,8 @@ struct ModelLaunchersView: View {
                         } label: {
                             HStack(spacing: Theme.Space.xs) {
                                 header(String(localized: "Hidden"), hidden.count)
-                                ThemedIcon(Theme.Icon.disclosure).font(Theme.Font.labelStrong)
-                                    .rotationEffect(.degrees(open ? 90 : 0))
+                                DisclosureChevron(open: open).font(Theme.Font.labelStrong)
+                                    .foregroundStyle(Theme.accent)
                                 Spacer(minLength: 0)
                             }
                             .foregroundStyle(Color.secondary)
@@ -128,10 +128,23 @@ struct ModelLaunchersView: View {
                 if let sync, !sync.isEmpty, query.isEmpty {
                     Section {
                         ForEach(sync) { syncRow($0) }
+                        NavigationLink(value: DiscoveredToolsRoute()) {
+                            SettingsRow(title: String(localized: "Discovered local tools"), symbol: Theme.Icon.machines, tint: Theme.ai)
+                        }
+                        .lineLimit(1)
+                        .accessibilityIdentifier("launchers.discoveredTools")
                     } header: { header(String(localized: "Computers"), sync.count) } footer: {
                         if sync.contains(where: { !$0.ok }) {
                             Text("A computer that didn't connect or answer in time shows its last synced list, marked “Not updated”.")
                         }
+                    }
+                } else if query.isEmpty {
+                    Section {
+                        NavigationLink(value: DiscoveredToolsRoute()) {
+                            SettingsRow(title: String(localized: "Discovered local tools"), symbol: Theme.Icon.machines, tint: Theme.ai)
+                        }
+                        .lineLimit(1)
+                        .accessibilityIdentifier("launchers.discoveredTools")
                     }
                 }
             } else if let error {
@@ -149,7 +162,8 @@ struct ModelLaunchersView: View {
                 Menu {
                     Button { adding = .pick } label: { Label("Add Provider", systemImage: Theme.Icon.add) }
                     Button { adding = .importZshrc } label: { Label("Import from ~/.zshrc", systemImage: Theme.Icon.terminal) }
-                } label: { ThemedIcon(Theme.Icon.add) } primaryAction: { adding = .pick }
+                } label: { ToolbarIcon(Theme.Icon.add) } primaryAction: { adding = .pick }
+                .tint(.primary)
                 .accessibilityLabel("Add Provider")
                 .accessibilityIdentifier("launchers.add")
             }
@@ -435,6 +449,8 @@ struct ModelLauncherDetailView: View {
     @State private var editing = false
     @State private var confirmDelete = false
     @State private var showDefinition = false
+    @State private var savingDefaultMode = false
+    @State private var defaultModeError: String?
     /// Test Availability: per machine, running (nil) or done.
     @State private var checks: [String: LauncherCheck?] = [:]
     /// What plugins draw on this page (docs/extensions/extensions.md「Declarative UI」), and the link one of them opens.
@@ -502,6 +518,32 @@ struct ModelLauncherDetailView: View {
                         }
                     }
                 }
+                if l.agent == "cursor" || l.name == "cursor" {
+                    Section {
+                        Picker(
+                            String(localized: "Default permission mode"),
+                            selection: Binding(
+                                get: { l.defaultPermissionMode?.isEmpty == false ? l.defaultPermissionMode! : "bypassPermissions" },
+                                set: { next in Task { await saveDefaultPermissionMode(next) } }
+                            )
+                        ) {
+                            ForEach(Self.cursorPermissionModeOptions) { option in
+                                Text(option.title).tag(option.id)
+                            }
+                        }
+                        .disabled(savingDefaultMode)
+                        .accessibilityIdentifier("launcher.cursorDefaultPermissionMode")
+                        if let defaultModeError {
+                            Label(defaultModeError, systemImage: Theme.Icon.error)
+                                .font(Theme.Font.label)
+                                .foregroundStyle(Theme.danger)
+                        }
+                    } header: {
+                        Text("Permissions")
+                    } footer: {
+                        Text("Used when starting a new Cursor session without an explicit mode. Existing sessions keep their own mode when resumed.")
+                    }
+                }
                 if l.managed {
                     Section {
                         Text(l.kind == "api" ? String(localized: "The hub calls this API directly; no agent is launched on a computer. Pick it for each use in “Model Configuration”.") : String(localized: "Runs as `personad launch \(l.name)` on any computer: it gets these settings from the local node, then starts claude."))
@@ -520,7 +562,7 @@ struct ModelLauncherDetailView: View {
                 }
                 if let defs = l.definitions, !defs.isEmpty {
                     Section {
-                        DisclosureGroup(isExpanded: $showDefinition) {
+                        DisclosureSection(isExpanded: $showDefinition) {
                             ForEach(defs.sorted(by: { $0.key < $1.key }), id: \.key) { id, def in
                                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
                                     if defs.count > 1 { Text(model.machine(model.hubRef(id))?.name ?? id).font(Theme.Font.labelStrong).foregroundStyle(.secondary) }
@@ -672,6 +714,32 @@ struct ModelLauncherDetailView: View {
             Haptics.success()
             await load()
         } catch { model.show(error) }
+    }
+
+    private static let cursorPermissionModeIDs = ["bypassPermissions", "acceptEdits", "plan", "default"]
+
+    private static var cursorPermissionModeOptions: [SessionModes.Option] {
+        cursorPermissionModeIDs.compactMap { id in
+            SessionModes.assistantModes.first { $0.id == id }
+        }
+    }
+
+    private func saveDefaultPermissionMode(_ mode: String) async {
+        guard !savingDefaultMode, let api = requestScope.api(model) else { return }
+        savingDefaultMode = true
+        defaultModeError = nil
+        defer { savingDefaultMode = false }
+        do {
+            var updated = try await api.setLauncherDefaultPermissionMode(name, mode: mode)
+            if updated.defaultPermissionMode == nil {
+                updated.defaultPermissionMode = mode
+            }
+            launcher = updated
+            model.launchersChanged()
+            Haptics.success()
+        } catch {
+            defaultModeError = error.shown
+        }
     }
 }
 

@@ -3,6 +3,8 @@ package assistant
 import (
 	"context"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 )
 
 // Spot-check reviews (#3128, docs/assistant/todos.md "Spot-check reviews"): with
@@ -70,5 +72,5 @@ func autoCheckOf(criteria []string, got []autoCheckItem, delivery string) *taskA
 
 // sameCriterion: the judge copied criterion want as got (spacing aside).
 func sameCriterion(got, want string) bool {
-	return strings.Join(strings.Fields(got), " ") == strings.Join(strings.Fields(want), " ")
+	return taskapp.SameCriterion(got, want)
 }

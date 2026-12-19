@@ -11,7 +11,7 @@ import UIKit
         list.contentInset = UIEdgeInsets(top: 10, left: 0, bottom: 100, right: 0)
         list.contentOffset = CGPoint(x: 0, y: offset)
         let pin = ChatPin()
-        pin.list = list
+        pin.attach(list, owner: ObjectIdentifier(list))
         return (pin, list)
     }
 
@@ -27,6 +27,15 @@ import UIKit
         follow.scrolled(gap: gap)
         #expect(follow.near && follow.follows && follow.mode == .following)
         #expect(list.contentOffset == before)
+    }
+
+    @Test func anExistingNewestEdgeCanBeRestoredAfterUIKitMoves() {
+        let (pin, list) = fixture(offset: -10)
+        list.contentOffset = CGPoint(x: 12, y: 58)
+        #expect(pin.measuredNewestGap == 68)
+        #expect(pin.restoreNewestEdge())
+        #expect(list.contentOffset == CGPoint(x: 12, y: -10))
+        #expect(pin.measuredNewestGap == 0)
     }
 
     @Test func anInterruptedJumpDoesNotInventNearOrFollowing() throws {

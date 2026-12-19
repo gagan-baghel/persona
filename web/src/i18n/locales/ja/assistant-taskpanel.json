@@ -1,16 +1,19 @@
 {
   "title": "タスク",
+  "details": "To Do の詳細",
+  "open_todo": "To Do を開く",
   "gone": "このタスクはもうありません。",
   "more": "その他",
   "remove_ellipsis": "タスクを削除…",
   "start_failed": "エージェントを起動できませんでした",
   "retry": "再試行",
   "remove": "タスクを削除",
-  "starting": "エージェントを起動しています。起動するとここにチャットが表示されます。",
-  "no_agent": "このタスクを実行中のエージェントはいません。",
   "open_in_new_window": "新しいウィンドウで開く",
   "switch_agent": "Agent を切り替え",
   "report": "タスクの報告",
   "raw_session": "エージェントの実行履歴を見る",
-  "follow_up": "元の会話で返信"
+  "follow_up": "元の会話で返信",
+  "open_todo_detail": "タスク詳細を開く",
+  "subtasks_empty_hint": "この目標はサブタスクで進行しています。詳細ページで全体の進捗を確認できます。",
+  "start_role_pipeline": "ロールパイプラインで実行…"
 }

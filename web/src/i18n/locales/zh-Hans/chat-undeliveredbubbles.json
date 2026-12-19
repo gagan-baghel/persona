@@ -15,8 +15,18 @@
   "banner_behind_other": "后面还有 {count} 条排队，会自动发送。",
   "banner_queued_one": "{count} 条消息排队中，会自动发送。",
   "banner_queued_other": "{count} 条消息排队中，会自动发送。",
-  "banner_expired_one": "{count} 条消息超时未收到确认，已自动移出发送队列，后续消息正常发送。它可能已经送达，请先看一下对话，再选择重新发送或忽略。",
-  "banner_expired_other": "{count} 条消息超时未收到确认，已自动移出发送队列，后续消息正常发送。它们可能已经送达，请先看一下对话，再逐条选择重新发送或忽略。",
-  "banner_expired_more_one": "另有 {count} 条，见上方消息。",
-  "banner_expired_more_other": "另有 {count} 条，见上方消息。"
+  "banner_expired_one": "有 {count} 条消息未确认送达，不影响后续发送。重发前请先核对上方对话。",
+  "banner_expired_other": "有 {count} 条消息未确认送达，不影响后续发送。重发前请先核对上方对话。",
+  "queued_default": "已排队，等待发送",
+  "background_tasks_fallback_one": "还有 {count} 个后台任务在跑（{tasks}），结束后自动发送",
+  "background_tasks_fallback_other": "还有 {count} 个后台任务在跑（{tasks}），结束后自动发送",
+  "background_tasks_fallback_no_desc_one": "还有 {count} 个后台任务在跑，结束后自动发送",
+  "background_tasks_fallback_no_desc_other": "还有 {count} 个后台任务在跑，结束后自动发送",
+  "stop_background_and_send": "停止后台任务并发送",
+  "send_now": "立即发送",
+  "confirm_send_now_title": "立即发送这条消息？",
+  "confirm_send_now_body": "会先中断当前这一轮工作（正在运行的命令也会停下），然后马上发送这条消息。",
+  "confirm_send_now_label": "中断并发送",
+  "wait_activity": "{activity}，已 {duration}",
+  "waited": "已等 {duration}"
 }

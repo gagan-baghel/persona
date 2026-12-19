@@ -56,7 +56,6 @@ func TestSourceOf(t *testing.T) {
 			}
 			r := httptest.NewRequest("GET", "/", nil)
 			r.RemoteAddr = tc.remote
-			r.Header.Set("X-Forwarded-For", "127.0.0.1")
 			if tc.local != "" {
 				local, err := net.ResolveTCPAddr("tcp", tc.local)
 				if err != nil {

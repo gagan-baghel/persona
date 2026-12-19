@@ -1,5 +1,8 @@
 {
   "photo": "图片 {n}，点击查看大图",
+  "more_other": "还有 {count} 张图片，点击查看",
   "files_more_other": "还有 {count} 个文件",
-  "files_less": "收起"
+  "files_less": "收起",
+  "files_count_other": "{count} 个文件",
+  "picture_open": "查看 {name}"
 }

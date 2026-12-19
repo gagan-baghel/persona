@@ -1,0 +1,8 @@
+{
+  "device": "This device only",
+  "synced": "All devices",
+  "assistant": "This assistant",
+  "server": "Server-wide",
+  "next_session": "New sessions",
+  "restart": "Restart required"
+}

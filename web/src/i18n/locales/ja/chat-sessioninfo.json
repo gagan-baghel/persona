@@ -1,6 +1,5 @@
 {
   "group_run": "実行",
-  "model": "モデル",
   "launcher": "ランチャー",
   "effort": "思考の強さ",
   "version": "バージョン",
@@ -37,5 +36,8 @@
   "always_empty": "保存された権限はありません。",
   "always_unknown": "名前のない権限",
   "always_revoke": "取り消す",
-  "always_retry": "再試行"
+  "always_retry": "再試行",
+  "picked_model": "選んだモデル",
+  "answered_by": "実際に回答したモデル",
+  "context_window": "コンテキストウィンドウ"
 }

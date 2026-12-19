@@ -477,19 +477,23 @@ func (m *Machine) hasRouteLeaseAnnotations() bool {
 
 // loadRoutePins loads persisted owner route pins for m from Store (outside m.mu).
 func (m *Machine) loadRoutePins(ctx context.Context) {
+	_ = m.loadRoutePinsErr(ctx)
+}
+
+func (m *Machine) loadRoutePinsErr(ctx context.Context) error {
 	if m.d == nil || m.d.opts.Store == nil {
-		return
+		return nil
 	}
 	m.mu.Lock()
 	loaded := m.routeLeases.pinsLoaded
 	m.mu.Unlock()
 	if loaded {
-		return
+		return nil
 	}
 	var saved map[string]proto.SessionRouteRef
 	ok, err := m.d.opts.Store.Setting(ctx, routePinsKey(m.cfg.ID), &saved)
 	if err != nil {
-		return
+		return err
 	}
 	m.mu.Lock()
 	if !m.routeLeases.pinsLoaded {
@@ -508,6 +512,7 @@ func (m *Machine) loadRoutePins(ctx context.Context) {
 		}
 	}
 	m.mu.Unlock()
+	return nil
 }
 
 // SetSessionRoutePin sets (or clears when route is nil) the owner's pinned route for a session on machineID (#12604).
@@ -524,10 +529,30 @@ func (d *Devices) SetSessionRoutePin(ctx context.Context, machineID, sessionID s
 	if route != nil && !route.Valid() {
 		return fmt.Errorf("route kind and id are required")
 	}
-	m.loadRoutePins(ctx)
 
 	m.sessionsEventMu.Lock()
 	defer m.sessionsEventMu.Unlock()
+
+	if err := m.loadRoutePinsErr(ctx); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	pinsCopy := make(map[string]proto.SessionRouteRef, len(m.routeLeases.pins)+1)
+	for k, v := range m.routeLeases.pins {
+		pinsCopy[k] = v
+	}
+	m.mu.Unlock()
+	if route == nil {
+		delete(pinsCopy, sessionID)
+	} else {
+		pinsCopy[sessionID] = *route
+	}
+	if d.opts.Store != nil {
+		if err := d.opts.Store.PutSetting(ctx, routePinsKey(m.cfg.ID), pinsCopy); err != nil {
+			return err
+		}
+	}
 
 	m.mu.Lock()
 	if route == nil {
@@ -541,10 +566,6 @@ func (d *Devices) SetSessionRoutePin(ctx context.Context, machineID, sessionID s
 		if cur, ok := m.routeLeases.leases[sessionID]; ok && cur.holder != *route {
 			delete(m.routeLeases.leases, sessionID)
 		}
-	}
-	pinsCopy := make(map[string]proto.SessionRouteRef, len(m.routeLeases.pins))
-	for k, v := range m.routeLeases.pins {
-		pinsCopy[k] = v
 	}
 	// Re-reconcile current session list snapshot in place.
 	updated := slices.Clone(m.sessions)
@@ -564,12 +585,6 @@ func (d *Devices) SetSessionRoutePin(ctx context.Context, machineID, sessionID s
 	m.mu.Unlock()
 	m.lanes.observeSessions(updated)
 	m.sendRouteFences(fences)
-
-	if d.opts.Store != nil {
-		if err := d.opts.Store.PutSetting(ctx, routePinsKey(m.cfg.ID), pinsCopy); err != nil {
-			return err
-		}
-	}
 	if changed {
 		d.forward(m.cfg.ID, "sessions.changed", map[string]any{"sessions": updated})
 	}
@@ -614,7 +629,7 @@ func isSessionWriteMethod(method string) bool {
 	case "session.send", proto.MethodSessionSendUnseen, "session.send_once", "session.a2a.send", "session.send.a2a_idle",
 		"session.a2a.wake", "session.interrupt", "session.attach", "session.modes", "session.speed", "session.ultracode",
 		"session.rewind", "codex.answer", "session.keys", "session.queue.edit", "session.queue.send_now",
-		"session.rename", "session.close", "session.archive", "session.unarchive",
+		"session.rename", "session.close", nodeproto.MethodSessionClear, "session.archive", "session.unarchive",
 		"session.retire", "session.retire_guarded", "session.stop", nodeproto.StopIfIdle:
 		return true
 	default:

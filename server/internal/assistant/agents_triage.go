@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -15,18 +15,19 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // The triage's model (purpose agent.triage, "Model Settings › Triage"'s): the hub's models.json, the one place the Agents
 // business uses a model besides the tab names (agents_start.go).
 
-// triageOut is what the triage model answers (prompts/agents/triage.md).
+// triageOut is what the triage model answers (prompts/agents/triage.md). It classifies the stop and asks nothing:
+// a card that asks the user only comes from a structured ask (workByModel), so a question in the reply is not read.
 type triageOut struct {
-	Phase     string           `json:"phase"`
-	On        string           `json:"on"`
-	Line      string           `json:"line"`
-	Questions []proto.Question `json:"questions"`
-	Link      *struct {
+	Phase string `json:"phase"`
+	On    string `json:"on"`
+	Line  string `json:"line"`
+	Link  *struct {
 		URL     string `json:"url"`
 		Minutes int    `json:"minutes"`
 	} `json:"link"`
@@ -48,7 +49,7 @@ type triageOut struct {
 func (s *Service) triageTurnModel(ctx context.Context, v *workView, machine string, c proto.Session) (w *proto.WorkState, same bool, err error) {
 	ask, reply := s.triageRead(ctx, machine, c)
 	if reply == "" {
-		reply = turnReplyText(c.LastText, false)
+		reply = turnread.ReplyText(c.LastText, false)
 	}
 	if reply == "" {
 		return &proto.WorkState{}, false, nil
@@ -64,8 +65,8 @@ func (s *Service) triageTurnModel(ctx context.Context, v *workView, machine stri
 	}
 	in := prompts.AgentTriageInput{
 		Now: time.Now().In(s.location(ctx)).Format("2006-01-02 15:04 Mon"), Agent: agentLabel(c), Machine: name,
-		Cwd: c.Cwd, Ask: clipMiddleRunes(ask, 500), Reply: clipMiddleRunes(reply, 1500), Others: others,
-		Project: strings.Join(first(s.projectsFor(ctx, machine, c.Cwd), 3), "、"),
+		Cwd: c.Cwd, Ask: textfmt.ClipMiddle(ask, 500), Reply: textfmt.ClipMiddle(reply, 1500), Others: others,
+		Project: strings.Join(first(s.projectsFor(ctx, machine, c.SessionID, c.Cwd), 3), "、"),
 	}
 	s.work.mu.Lock()
 	if a, ok := s.work.approved[[2]string{machine, c.SessionID}]; ok {
@@ -81,9 +82,9 @@ func (s *Service) triageTurnModel(ctx context.Context, v *workView, machine stri
 		in.Answered = triageAnswered(records)
 	}
 	hello := s.hello(ctx)
-	return judgeTriageWith(ctx, s.purposeModel("agent.triage"), triageJudgeInput{
+	return judgeTriageWith(ctx, s.models().PurposeModel("agent.triage"), triageJudgeInput{
 		System: prompts.AgentTriage{Owner: strings.TrimSpace(hello.Owner), Language: answerLanguage(hello.Locale)},
-		Input:  in, Reply: reply, Others: byShort, Lang: i18n.Lang(hello.Locale).Or(i18n.Default),
+		Input:  in, Others: byShort, Lang: i18n.Lang(hello.Locale).Or(i18n.Default),
 	})
 }
 
@@ -92,13 +93,12 @@ func (s *Service) triageTurnModel(ctx context.Context, v *workView, machine stri
 type triageJudgeInput struct {
 	System prompts.AgentTriage
 	Input  prompts.AgentTriageInput
-	Reply  string                     // the whole last reply: a question must be copied from it (Input.Reply is clipped)
 	Others map[string]proto.WorkAgent // the agents it may wait for, by the ids in Input.Others
 	Lang   i18n.Lang                  // the texts the hub fills in itself
 }
 
-// judgeTriageWith asks the model to classify a stopped turn and select any unanswered user requests. Each question
-// must be copied from the full reply. The same result means the model recognized the wait the user approved (#3824).
+// judgeTriageWith asks the model to classify a stopped turn. The same result means the model recognized the wait the
+// user approved (#3824).
 func judgeTriageWith(ctx context.Context, m jsonModel, j triageJudgeInput) (w *proto.WorkState, same bool, err error) {
 	in := j.Input
 	in.Language = j.System.Language // One captured language for both halves of this model call.
@@ -107,10 +107,6 @@ func judgeTriageWith(ctx context.Context, m jsonModel, j triageJudgeInput) (w *p
 		return nil, false, err
 	}
 	same = out.Wait != nil && out.Wait.Approved && j.Input.ApprovedThen != ""
-	out.Questions = slices.DeleteFunc(out.Questions, func(q proto.Question) bool {
-		text := strings.TrimSpace(q.Question)
-		return text == "" || !strings.Contains(j.Reply, text)
-	})
 	return triageWork(out, j.Others, time.Now(), j.Lang), same, nil
 }
 
@@ -140,15 +136,15 @@ func triageAnswered(records []db.InteractionRecord) []prompts.AgentAnswerItem {
 	return answered
 }
 
-// projectsFor are the names of the knowledge base's projects whose directories hold cwd on machine (none when it
-// cannot say): the assistant's own knowledge base (kb.go).
-func (s *Service) projectsFor(ctx context.Context, machine, cwd string) []string {
-	e, err := s.kbGet(ctx)
+// projectsFor are the names of the knowledge base's projects the session on machine works for: the ones it was placed
+// in, else those whose directories hold cwd (none when it cannot say): the assistant's own knowledge base (kb.go).
+func (s *Service) projectsFor(ctx context.Context, machine, session, cwd string) []string {
+	e, err := s.knowledge.Get(ctx)
 	if err != nil || e == nil {
 		return nil
 	}
 	var names []string
-	for _, p := range e.ProjectsForDir(machine, cwd) {
+	for _, p := range e.ProjectsForAgent(machine, session, cwd) {
 		names = append(names, p.Name)
 	}
 	return names
@@ -159,11 +155,13 @@ func (s *Service) projectsFor(ctx context.Context, machine, cwd string) []string
 func triageWork(out triageOut, others map[string]proto.WorkAgent, now time.Time, lang i18n.Lang) *proto.WorkState {
 	w := &proto.WorkState{Line: clip(oneLine(out.Line), 60)}
 	for _, a := range first(out.Artifacts, 5) {
-		if k := strings.ToLower(strings.TrimSpace(a.Kind)); slices.Contains([]string{"pr", "commit", "doc", "build", "url", "file"}, k) && strings.TrimSpace(a.Ref) != "" {
-			w.Artifacts = append(w.Artifacts, proto.WorkArtifact{Kind: k, Ref: clip(strings.TrimSpace(a.Ref), 300)})
+		kind := proto.WorkArtifactKind(strings.ToLower(strings.TrimSpace(string(a.Kind))))
+		if slices.Contains([]proto.WorkArtifactKind{proto.WorkArtifactPR, proto.WorkArtifactCommit, proto.WorkArtifactDoc,
+			proto.WorkArtifactBuild, proto.WorkArtifactURL, "file"}, kind) && strings.TrimSpace(a.Ref) != "" {
+			w.Artifacts = append(w.Artifacts, proto.WorkArtifact{Kind: kind, Ref: clip(strings.TrimSpace(a.Ref), 300)})
 		}
 	}
-	switch strings.ToLower(strings.TrimSpace(out.Phase)) {
+	switch proto.WorkPhase(strings.ToLower(strings.TrimSpace(out.Phase))) {
 	case proto.WorkDone:
 		w.Phase = proto.WorkDone
 		if w.Line == "" {
@@ -198,12 +196,11 @@ func triageWork(out triageOut, others map[string]proto.WorkAgent, now time.Time,
 		w.Wait = w.Line
 	}
 	if w.On == proto.WaitUser {
-		w.Questions = cardQuestions(out.Questions, lang)
 		if l := out.Link; l != nil && httpsLink(l.URL) {
 			w.Link = &proto.WorkLink{URL: strings.TrimSpace(l.URL)}
 			if l.Minutes > 0 && l.Minutes <= 24*60 {
 				at := now.Add(time.Duration(l.Minutes) * time.Minute).UTC()
-				w.Link.ExpiresAt = &at
+				w.Link.ExpiresAt = at
 			}
 		}
 	}
@@ -211,39 +208,6 @@ func triageWork(out triageOut, others map[string]proto.WorkAgent, now time.Time,
 		w.Line = i18n.T(lang, "assistant-agents_triage.waiting_for_you")
 	}
 	return w
-}
-
-// cardQuestions are the model's questions as a card can ask them: at most 4, each with 2–4 options.
-func cardQuestions(qs []proto.Question, lang i18n.Lang) []proto.Question {
-	var out []proto.Question
-	seen := map[string]bool{}
-	for _, q := range qs {
-		text := strings.TrimSpace(q.Question)
-		if text == "" || seen[text] || len(out) == 4 {
-			continue
-		}
-		seen[text] = true
-		c := proto.Question{Question: clip(text, 500), Header: clip(oneLine(q.Header), 12), MultiSelect: q.MultiSelect}
-		labels := map[string]bool{}
-		for _, o := range q.Options {
-			l := clip(oneLine(o.Label), 60)
-			if l == "" || labels[l] || len(c.Options) == 4 {
-				continue
-			}
-			labels[l] = true
-			option := proto.QuestionOption{Label: l, Description: clip(oneLine(o.Description), 120)}
-			// Only triage single-choice cards can defer; never combine it with other answers.
-			if !q.MultiSelect && o.Action == proto.QuestionOptionDefer {
-				option.Action = proto.QuestionOptionDefer
-			}
-			c.Options = append(c.Options, option)
-		}
-		if len(c.Options) < 2 {
-			c.Options = append(c.Options, proto.QuestionOption{Label: answerLabel(lang, answerSkip)})
-		}
-		out = append(out, c)
-	}
-	return out
 }
 
 // triageOthers are the agents working on machine besides sid (what it may wait for), by short id.
@@ -260,7 +224,7 @@ func triageOthers(machine, sid string, list []proto.Session) ([]prompts.AgentTri
 			line = o.LastText
 		}
 		out = append(out, prompts.AgentTriageOther{ID: id, Label: agentLabel(o), Line: clip(oneLine(line), 80)})
-		by[id] = proto.WorkAgent{MachineID: machine, SessionID: o.SessionID, Label: agentLabel(o)}
+		by[id] = proto.WorkAgent{MachineID: wireids.MachineID(machine), SessionID: wireids.SessionID(o.SessionID), Label: agentLabel(o)}
 	}
 	return out, by
 }
@@ -279,7 +243,7 @@ func (s *Service) triageRead(ctx context.Context, machine string, c proto.Sessio
 	if ok && t.read != nil && sameTurn(c, t.turn) {
 		return t.read.ask, t.read.reply
 	}
-	ask, reply, items, err := s.lastTurnRead(ctx, machine, c.SessionID)
+	ask, reply, items, err := turnread.Last(ctx, s, machine, c.SessionID)
 	var re *rpc.Error
 	if err != nil && !(errors.As(err, &re) && re.Code == proto.CodeNotLoaded) {
 		return "", ""
@@ -291,37 +255,6 @@ func (s *Service) triageRead(ctx context.Context, machine string, c proto.Sessio
 	}
 	s.work.mu.Unlock()
 	return ask, reply
-}
-
-// lastTurnOf is a session's latest turn: what the user asked in it ("" when none) and its last reply ("" when none);
-// err when the turn could not be read.
-func (s *Service) lastTurnOf(ctx context.Context, machine, sid string) (ask, answer string, err error) {
-	ask, answer, _, err = s.lastTurnRead(ctx, machine, sid)
-	return ask, answer, err
-}
-
-// lastTurnRead also retains the exact items, so a later asynchronous step cannot mistake a newer turn for this one.
-func (s *Service) lastTurnRead(ctx context.Context, machine, sid string) (ask, answer string, items []proto.Item, err error) {
-	var res struct {
-		Items []proto.Item `json:"items"`
-	}
-	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	if err := s.call(cctx, machine, DeviceSessionItems, map[string]any{"session_id": sid, "turns": 1, "lazy_images": true}, &res); err != nil {
-		return "", "", nil, err
-	}
-	ask, answer = turnExchange(res.Items)
-	return ask, answer, res.Items, nil
-}
-
-// clipMiddleRunes keeps a long text's first and last n runes: a last answer says what was done first and what is
-// left last.
-func clipMiddleRunes(s string, n int) string {
-	if utf8.RuneCountInString(s) <= 2*n {
-		return s
-	}
-	r := []rune(s)
-	return string(r[:n]) + "\n…\n" + string(r[len(r)-n:])
 }
 
 func first[T any](s []T, n int) []T {
@@ -351,8 +284,4 @@ func renderDelegatedAnswer(items []agentAnswerItem, reason string, language stri
 		a.Items = append(a.Items, prompts.AgentAnswerItem{Question: oneLine(it.question), Answer: it.answer})
 	}
 	return prompts.RenderAgentAnswer(a)
-}
-
-func renderAuthRelayed(app string, language string) string {
-	return prompts.RenderAgentAuthRelayed(prompts.AgentAuthRelayed{Language: language, App: app})
 }

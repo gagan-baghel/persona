@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -147,11 +148,17 @@ func (s *Service) taskResultReport(ctx context.Context, t Todo) *taskResultRepor
 	loaded := s.turnsReadLocked(ctx)
 	e := b.doc.Turns[t.ID]
 	b.mu.Unlock()
+	if !loaded {
+		rejectTodoListCache(ctx)
+	}
 	if !loaded || !s.taskResultStillCurrent(t, e) || !s.supervisionAllowed(ctx, superviseSignal{Kind: sigReview}) ||
 		s.reporterStopped(ctx, t.Origin) {
 		return nil
 	}
-	if current, _ := s.taskResultRunCurrent(ctx, t.ID, e); !current {
+	if current, err := s.taskResultRunCurrent(ctx, t.ID, e); !current {
+		if err != nil {
+			rejectTodoListCache(ctx)
+		}
 		return nil
 	}
 	return s.resultReport(ctx, e)
@@ -206,6 +213,8 @@ func (s *Service) replaceDeferredTaskAction(ctx context.Context, id string, expe
 // come here, after checking that the Agent is stopped. Both use the same ledger
 // receipt and normal supervisor routing, under the lock used for new work.
 func (s *Service) resumeDeferredTaskAction(ctx context.Context, t Todo, expected taskTurn) bool {
+	var closed time.Time // the close stored as the review is released (roundClosed): its round is marked past the lock
+	defer markClosed(ctx, s, t.ID, &closed)
 	s.tasks.completionMu.Lock()
 	defer s.tasks.completionMu.Unlock()
 	e, ok := s.turnOf(ctx, t.ID)
@@ -245,7 +254,7 @@ func (s *Service) resumeDeferredTaskAction(ctx context.Context, t Todo, expected
 	if d.Close {
 		reason := c.Reason
 		if reason == "" {
-			reason = mc(s.lang(ctx), doneReasonFallback)
+			reason = models.Mc(s.lang(ctx), doneReasonFallback)
 		}
 		closed, err := s.autoDoneTodo(ctx, t.ID, reason, e.Work, c.run)
 		if closed {
@@ -253,16 +262,19 @@ func (s *Service) resumeDeferredTaskAction(ctx context.Context, t Todo, expected
 		}
 		return err == nil
 	}
+	// The round closes now, stored before the review is asked for: after a link written again while the review waited
+	// (it carried a start read before), before a rework of the review (it opens the next round). Not stored: not asked.
+	if closed, ok = roundClosed(ctx, s, t.ID, time.Now().UTC()); !ok {
+		closed = time.Time{}
+		return false
+	}
 	s.superviseJudged(ctx, t, e.Work, c, nil)
 	s.todosChanged(ctx)
 	now, _ := s.turnOf(ctx, t.ID)
-	if now.Signal != nil {
-		return true
-	}
 	// An independent review can take ownership before the parent is woken.
 	latest, _ := s.todoNow(t.ID)
 	a := latest.Supervision
-	return a != nil && a.AutoReview != nil && a.AutoReview.Work == e.Work.UTC().Format(time.RFC3339Nano)
+	return now.Signal != nil || a != nil && a.AutoReview != nil && a.AutoReview.Work == e.Work.UTC().Format(time.RFC3339Nano)
 }
 
 var errTaskResultChanged = errors.New("the task result has changed")
@@ -312,7 +324,7 @@ func (s *Service) requestTaskResult(ctx context.Context, id, resultID string) (*
 }
 
 func (s *Service) taskResultRoutes() {
-	s.handle("POST /api/v1/todos/{id}/send-result", func(w http.ResponseWriter, r *http.Request) {
+	taskRoutesOf(s).HandleWave0S1("POST /api/v1/todos/{id}/send-result", func(w http.ResponseWriter, r *http.Request) {
 		if !fullRole(r) {
 			apierr.Write(w, http.StatusForbidden, i18n.Err("assistant-tasks.result_owner_only"))
 			return
@@ -324,8 +336,7 @@ func (s *Service) taskResultRoutes() {
 			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-tasks.result_id_required"))
 			return
 		}
-		if err := s.ensureTodosLoaded(r.Context()); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(r.Context(), w) {
 			return
 		}
 		out, err := s.requestTaskResult(r.Context(), r.PathValue("id"), in.ResultID)

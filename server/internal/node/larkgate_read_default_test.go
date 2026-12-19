@@ -20,8 +20,8 @@ func gateReadDefaultNode(t *testing.T) (*Node, *fakeHub, proto.AssistantLark) {
 	cfg := proto.AssistantLark{Gates: []proto.CommandGate{gate}}
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
-	n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
-	n.procs[testThread] = &assistantProc{id: testThread, agent: "claude", exited: make(chan struct{})}
+	n.setPolicy(cfg, time.Now().Add(time.Hour))
+	n.processes.Register(testThread, "", &assistantProc{id: testThread, agent: "claude", exited: make(chan struct{})})
 	n.persistModes(testThread, proto.ModeDefault, "")
 	fh.answer = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: boolp(false)} }
 	return n, fh, cfg
@@ -77,18 +77,24 @@ func TestCommandGateDeletionGETAndHEADStillConfirm(t *testing.T) {
 			} {
 				t.Run(mode+"/"+method+"/"+rules.name, func(t *testing.T) {
 					n, fh, _ := gateReadDefaultNode(t)
-					n.larkCfg.Gates[0].Rules = rules.rules
+					n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Rules = rules.rules })
 					n.persistModes(testThread, mode, "")
 					fh.answer = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: boolp(true)} }
 					decision, _, err := n.larkCheck(context.Background(), testThread, t.TempDir(), "ex "+method+" /messages/om_1/recall",
 						proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
 					cards := fh.interactions()
-					if err != nil || decision != "allow" || len(cards) != 1 || !strings.Contains(cards[0].Summary, "删除") {
+					want := 1
+					if mode == proto.ModeBypass {
+						want = 0 // Full access lets the deletion through without a card (#25228)
+						if err != nil || decision != "allow" || len(cards) != 0 {
+							t.Fatalf("deletion decision=%q err=%v cards=%v, want allow without card in Full access", decision, err, cards)
+						}
+					} else if err != nil || decision != "allow" || len(cards) != 1 || !strings.Contains(cards[0].Summary, "删除") {
 						t.Fatalf("deletion decision=%q err=%v cards=%v, want one confirmed deletion", decision, err, cards)
 					}
 					decision, _, err = n.larkCheck(context.Background(), testThread, t.TempDir(), "ex "+method+" /messages/om_1",
 						proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
-					if err != nil || decision != "allow" || len(fh.interactions()) != 1 {
+					if err != nil || decision != "allow" || len(fh.interactions()) != want {
 						t.Fatalf("ordinary read decision=%q err=%v cards=%v, want no additional card", decision, err, fh.interactions())
 					}
 				})

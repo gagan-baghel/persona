@@ -17,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -53,8 +54,9 @@ type fakeHub struct {
 	onPageSent     func(string, []proto.Item) // observes the after_seq response snapshot; called with mu held
 
 	cards      []proto.Interaction // GET /api/v1/interactions
-	interrupts []string            // the sessions POST …/interrupt stopped
-	offline    bool                // the machine is not connected
+	calls      map[string]map[string]any
+	interrupts []string // the sessions POST …/interrupt stopped
+	offline    bool     // the machine is not connected
 	// resolved are the cards POST /api/v1/interactions/{id}/resolve answered; onResolve answers one instead (status
 	// 0: take it; below 0: the connection drops with no answer).
 	resolved  []resolvedCard
@@ -65,9 +67,17 @@ type fakeHub struct {
 	// interrupted conversation is still listed as working (the hub answers once the agent got its Esc).
 	triage  *triageSwitches
 	stopLag time.Duration
+	// style is what GET /api/v1/style/resolve answers (nil: an older hub, 404), styleStatus its failure instead (0:
+	// none), styleReads the queries it was asked.
+	style       *toneStyle
+	styleStatus int
+	styleReads  []string
+	styleHold   chan struct{} // non-nil: a read waits until it is closed
+
 	// rooms are the recordings' rooms GET /api/v1/recordings/{id}/live tells (a recording not in it: 404; nil: a
 	// recording without one); liveStatus answers it instead when set; liveReads are the paths and queries it was asked.
 	rooms      map[string]*liveRoom
+	artifacts  map[string][]map[string]any
 	liveStatus int
 	liveReads  []string
 	// files are the text files POST /api/v1/machines/{mid}/files/write made ("<mid>:<path>" -> text), dirs the
@@ -75,6 +85,16 @@ type fakeHub struct {
 	files   map[string]string
 	dirs    []string
 	onWrite func(mid, path string) (int, string)
+	// liveSeen are the calls going on now the extension reported (PUT …/live-calls/{id}: "put <id>" and the report;
+	// DELETE: "delete <id>"), liveEnding the calls whose report answers that another device asked to end them
+	// (live_call.go).
+	liveSeen   []liveSeen
+	liveEnding map[string]bool
+}
+
+type liveSeen struct {
+	what   string
+	report map[string]any
 }
 
 type resolvedCard struct {
@@ -102,6 +122,7 @@ type sentMsg struct {
 	Session, Text, ID string
 	ClearDraft        string
 	Dismiss           bool
+	OriginDevice      string
 }
 
 func newFakeHub(t *testing.T) *fakeHub {
@@ -165,6 +186,17 @@ func (h *fakeHub) server(t *testing.T) *httptest.Server {
 	mux.HandleFunc("GET /api/v1/kb-search", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"hits": []map[string]string{{"path": "people/x.md", "line": "x likes " + r.URL.Query().Get("q")}}})
 	})
+	mux.HandleFunc("GET /api/v1/assistant/calls/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		h.mu.Lock()
+		call, ok := h.calls[id]
+		h.mu.Unlock()
+		if !ok {
+			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(call)
+	})
 	mux.HandleFunc("GET /api/v1/assistant", func(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -177,7 +209,7 @@ func (h *fakeHub) server(t *testing.T) *httptest.Server {
 		h.main = "main1"
 		h.sessions["main1"] = &fakeSession{id: "main1", assistant: true, status: "working"}
 		h.mu.Unlock()
-		h.take(sentMsg{Session: "main1", Text: in.Prompt})
+		h.take(sentMsg{Session: "main1", Text: in.Prompt, OriginDevice: r.Header.Get(extwire.HeaderVoiceOriginDevice)})
 		_ = json.NewEncoder(w).Encode(map[string]any{"session": map[string]any{"machine_id": "m", "session_id": "main1", "assistant": true}})
 	})
 	mux.HandleFunc("POST /api/v1/sessions/m/{sid}/messages", func(w http.ResponseWriter, r *http.Request) {
@@ -188,7 +220,7 @@ func (h *fakeHub) server(t *testing.T) *httptest.Server {
 			DismissNotice bool   `json:"dismiss_notice"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
-		m := sentMsg{Session: r.PathValue("sid"), Text: in.Text, ID: in.ClientMsgID, ClearDraft: in.ClearDraft, Dismiss: in.DismissNotice}
+		m := sentMsg{Session: r.PathValue("sid"), Text: in.Text, ID: in.ClientMsgID, ClearDraft: in.ClearDraft, Dismiss: in.DismissNotice, OriginDevice: r.Header.Get(extwire.HeaderVoiceOriginDevice)}
 		h.mu.Lock()
 		delay, onSend, cut := h.delay, h.onSend, h.cut
 		h.mu.Unlock()
@@ -301,6 +333,26 @@ func (h *fakeHub) server(t *testing.T) *httptest.Server {
 		}
 		_, _ = io.WriteString(w, `{}`)
 	})
+	mux.HandleFunc("GET /api/v1/style/resolve", func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		h.styleReads = append(h.styleReads, r.URL.RawQuery)
+		style, status, hold := h.style, h.styleStatus, h.styleHold
+		h.mu.Unlock()
+		if hold != nil {
+			<-hold
+			h.mu.Lock()
+			style = h.style
+			h.mu.Unlock()
+		}
+		switch {
+		case status != 0:
+			http.Error(w, `{"error":"tone cards are unavailable"}`, status)
+		case style == nil:
+			http.NotFound(w, r)
+		default:
+			_ = json.NewEncoder(w).Encode(style)
+		}
+	})
 	mux.HandleFunc("GET /api/v1/agents/triage", func(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		sw := h.triage
@@ -401,6 +453,31 @@ func (h *fakeHub) server(t *testing.T) *httptest.Server {
 			out["room"] = room
 		}
 		_ = json.NewEncoder(w).Encode(out)
+	})
+	mux.HandleFunc("GET /api/v1/recordings/{id}/artifacts", func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		arts := slices.Clone(h.artifacts[r.PathValue("id")])
+		h.mu.Unlock()
+		if arts == nil {
+			arts = []map[string]any{}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"artifacts": arts})
+	})
+	mux.HandleFunc("PUT /api/v1/assistant/live-calls/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var report map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&report)
+		id := r.PathValue("id")
+		h.mu.Lock()
+		h.liveSeen = append(h.liveSeen, liveSeen{what: "put " + id, report: report})
+		ending := h.liveEnding[id]
+		h.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"ending": ending})
+	})
+	mux.HandleFunc("DELETE /api/v1/assistant/live-calls/{id}", func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		h.liveSeen = append(h.liveSeen, liveSeen{what: "delete " + r.PathValue("id")})
+		h.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /api/v1/ws", func(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
@@ -590,6 +667,13 @@ func (h *fakeHub) pushLocked(sid string, v any) {
 			cancel()
 		}
 	}
+}
+
+// live is what the extension reported of the calls going on now, in order.
+func (h *fakeHub) live() []liveSeen {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.liveSeen)
 }
 
 // raise puts a card up and tells every client, as the hub does (it broadcasts a card to all of them).

@@ -47,6 +47,8 @@ interface UploadOutcomeFlags {
   resultPending?: boolean;
 }
 
+export const ATTACHMENT_STATUS_PREPARING: string = 'preparing';
+
 @ObservedV2
 export class ChatAttachment {
   @Trace id: string = '';
@@ -189,13 +191,60 @@ export class ChatAttachments {
   private selectionRevision: number = 0;
   private opened: boolean = false;
   private restoring: boolean = false;
+  private demoMode: boolean = false;
+  private demoDirectory: string = '';
   private storageDirectory: string = '';
   private storage: LocalStore | undefined;
   private storageOpening: Promise<LocalStore> | undefined;
   private pendingStorageWrites: Map<string, Promise<void>> = new Map();
+  private cancelledPreparingIds: Set<string> = new Set();
+  private pasteQueue: Promise<boolean> = Promise.resolve(true);
+
+  hasPreparing(): boolean {
+    return this.attachments.some((item: ChatAttachment) => item.status === ATTACHMENT_STATUS_PREPARING);
+  }
+
+  private registerPreparingPlaceholder(name: string, previewUri: string = '', id: string = ''): ChatAttachment {
+    const placeholder = new ChatAttachment();
+    placeholder.id = id || util.generateRandomUUID();
+    placeholder.kind = 'image';
+    placeholder.name = this.cleanName(name || 'image.png');
+    placeholder.previewUri = previewUri;
+    placeholder.status = ATTACHMENT_STATUS_PREPARING;
+    placeholder.revision = 0;
+    this.attachments = this.attachments.concat([placeholder]);
+    return placeholder;
+  }
+
+  private consumePreparingCancelled(id: string): boolean {
+    if (!id) return false;
+    const cancelled = this.cancelledPreparingIds.delete(id);
+    if (cancelled) {
+      this.attachments = this.attachments.filter((item: ChatAttachment) => item.id !== id);
+    }
+    return cancelled;
+  }
+
+  private dropPreparingPlaceholder(id: string): void {
+    if (!id) return;
+    this.cancelledPreparingIds.delete(id);
+    this.attachments = this.attachments.filter(
+      (item: ChatAttachment) => !(item.id === id && item.status === ATTACHMENT_STATUS_PREPARING)
+    );
+  }
+
+  private mergeWithRemainingPreparing(savedAttachments: ChatAttachment[]): ChatAttachment[] {
+    const remainingPreparing = this.attachments.filter((item: ChatAttachment) =>
+      item.status === ATTACHMENT_STATUS_PREPARING &&
+      !this.cancelledPreparingIds.has(item.id) &&
+      !savedAttachments.some((saved: ChatAttachment) => saved.id === item.id)
+    );
+    return remainingPreparing.length > 0 ? savedAttachments.concat(remainingPreparing) : savedAttachments;
+  }
 
   private key(target: string): string { return 'attachments:' + target; }
   private ownedDirectory(context: common.UIAbilityContext): string { return context.filesDir + '/chat-attachments'; }
+  private demoCacheDirectory(context: common.UIAbilityContext): string { return context.cacheDir + '/demo-annotations'; }
 
   private async openStorage(context: common.UIAbilityContext): Promise<LocalStore> {
     if (this.storage) return this.storage;
@@ -218,6 +267,11 @@ export class ChatAttachments {
     await this.detachCurrent();
     if (requestRevision !== this.openRequestRevision) return;
     const openRevision = ++this.openRevision;
+    for (let i = 0; i < this.attachments.length; i++) {
+      if (this.attachments[i].status === ATTACHMENT_STATUS_PREPARING) {
+        this.cancelledPreparingIds.add(this.attachments[i].id);
+      }
+    }
     this.attachments = [];
     this.selectionRevision = 0;
     this.target = '';
@@ -277,7 +331,7 @@ export class ChatAttachments {
         const saved = await this.changeDraft(operation.target, storage, (latest: AttachmentDraft): void => {
           latest.attachments.forEach((item: ChatAttachment) => { if (item.status === 'uploading' || item.kind === 'file' && item.status === 'ready' && !item.remotePath) item.status = 'unknown'; });
         });
-        if (this.current(operation)) this.attachments = saved.attachments;
+        if (this.current(operation)) this.attachments = this.mergeWithRemainingPreparing(saved.attachments);
       }
       if (!this.current(operation)) return;
       this.restoring = false;
@@ -291,6 +345,41 @@ export class ChatAttachments {
     }
   }
 
+  /** Bind an ephemeral Demo attachment list backed by cacheDir/demo-annotations/. */
+  openDemo(model: ClientModel, context: common.UIAbilityContext, row: ResourceRow): void {
+    this.openRequestRevision++;
+    this.resetDemoState();
+    this.opened = false;
+    ChatAttachments.instances.delete(this);
+    this.restoring = false;
+    this.openRevision++;
+    this.busy = false;
+    this.picking = false;
+    this.errorKey = '';
+    this.demoMode = true;
+    this.model = model;
+    this.context = context;
+    this.row = row;
+    this.scope = model.scope();
+    this.modelTarget = model.target();
+    this.target = model.target(row);
+    this.demoDirectory = this.demoCacheDirectory(context);
+  }
+
+  /** Clear ephemeral Demo annotations and remove their cache files. */
+  clearDemo(): void {
+    this.resetDemoState();
+  }
+
+  private resetDemoState(): void {
+    if (this.demoMode) {
+      for (const item of this.attachments) this.removeDemoCopy(item.localPath);
+      this.attachments = [];
+    }
+    this.demoMode = false;
+    this.demoDirectory = '';
+  }
+
   /** Detach immediately; every visible mutation is already persisted before publication. */
   async close(): Promise<void> {
     this.openRequestRevision++;
@@ -299,6 +388,7 @@ export class ChatAttachments {
 
   private async detachCurrent(): Promise<void> {
     // Invalidate every picker/upload operation before yielding to storage I/O.
+    this.resetDemoState();
     this.opened = false;
     ChatAttachments.instances.delete(this);
     this.restoring = false;
@@ -306,6 +396,7 @@ export class ChatAttachments {
     this.busy = false;
     this.picking = false;
     this.attachments = [];
+    this.cancelledPreparingIds.clear();
     this.errorKey = '';
     this.model = undefined;
     this.context = undefined;
@@ -345,6 +436,7 @@ export class ChatAttachments {
     this.errorKey = '';
     let stagedPath: string = '';
     let helper: photoAccessHelper.PhotoAccessHelper | undefined;
+    const pendingBatchIds: string[] = [];
     try {
       const options = new photoAccessHelper.PhotoSelectOptions();
       options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
@@ -355,9 +447,17 @@ export class ChatAttachments {
       const selected = await new photoAccessHelper.PhotoViewPicker().select(options);
       if (this.current(operation)) this.picking = false;
       if (!this.current(operation) || selected.photoUris.length === 0) return;
+      const placeholders: ChatAttachment[] = selected.photoUris.map((uri: string): ChatAttachment => {
+        const placeholder = this.registerPreparingPlaceholder(this.pickedName(uri) || 'image', uri);
+        pendingBatchIds.push(placeholder.id);
+        return placeholder;
+      });
       helper = photoAccessHelper.getPhotoAccessHelper(operation.context);
-      for (const photoUri of selected.photoUris) {
+      for (let i = 0; i < selected.photoUris.length; i++) {
+        const photoUri = selected.photoUris[i];
+        const placeholder = placeholders[i];
         if (!this.current(operation)) return;
+        if (this.consumePreparingCancelled(placeholder.id)) continue;
         const predicates = new dataSharePredicates.DataSharePredicates().equalTo('uri', photoUri);
         const result = await helper.getAssets({ fetchColumns: ['uri', 'display_name', 'media_type'], predicates: predicates });
         let asset: photoAccessHelper.PhotoAsset | undefined;
@@ -367,31 +467,45 @@ export class ChatAttachments {
           asset = await result.getFirstObject();
         } finally { result.close(); }
         if (!this.current(operation)) return;
+        if (this.consumePreparingCancelled(placeholder.id)) continue;
         if (!asset || asset.photoType !== photoAccessHelper.PhotoType.IMAGE || asset.uri !== photoUri) throw new Error('chat_attachment_image_unsupported');
         const item = new ChatAttachment();
-        item.id = util.generateRandomUUID(); item.kind = 'image'; item.name = this.cleanName(asset.displayName || 'image');
+        item.id = placeholder.id; item.kind = 'image'; item.name = this.cleanName(asset.displayName || placeholder.name || 'image');
         item.localPath = this.pathFor(item.id, item.name); stagedPath = item.localPath;
         const copied = this.copyIntoSandbox(asset.uri, item.localPath, MAX_IMAGE_BYTES);
         item.size = copied.size;
         item.previewUri = fileUri.getUriFromPath(item.localPath);
         const info = await this.inspectImage(item.localPath);
-        if (!this.current(operation)) { this.removeOwnedCopy(item.localPath); stagedPath = ''; return; }
+        if (!this.current(operation) || this.consumePreparingCancelled(placeholder.id)) {
+          this.removeOwnedCopy(item.localPath); stagedPath = '';
+          if (!this.current(operation)) return;
+          continue;
+        }
         item.mime = info.mime; item.width = info.width; item.height = info.height;
         item.revision = ++this.selectionRevision;
         const storage = await this.openStorage(operation.context);
-        if (!this.current(operation)) { this.removeOwnedCopy(item.localPath); stagedPath = ''; return; }
+        if (!this.current(operation) || this.consumePreparingCancelled(placeholder.id)) {
+          this.removeOwnedCopy(item.localPath); stagedPath = '';
+          if (!this.current(operation)) return;
+          continue;
+        }
         const saved = await this.changeDraft(operation.target, storage, (draft: AttachmentDraft): void => {
           item.revision = Math.max(draft.selectionRevision + 1, item.revision); draft.selectionRevision = item.revision;
           draft.attachments = draft.attachments.concat([item]);
         });
         stagedPath = '';
         if (!this.current(operation)) return;
-        this.selectionRevision = saved.selectionRevision; this.attachments = saved.attachments;
+        this.selectionRevision = saved.selectionRevision;
+        this.attachments = this.mergeWithRemainingPreparing(saved.attachments);
       }
     } catch (error) {
       if (stagedPath) this.removeOwnedCopy(stagedPath);
       if (this.current(operation)) this.errorKey = this.errorKeyFor(error, 'chat_attachment_pick_failed');
-    } finally { try { await helper?.release(); } catch (_) {} if (this.current(operation)) { this.busy = false; this.picking = false; } }
+    } finally {
+      for (let i = 0; i < pendingBatchIds.length; i++) this.dropPreparingPlaceholder(pendingBatchIds[i]);
+      try { await helper?.release(); } catch (_) {}
+      if (this.current(operation)) { this.busy = false; this.picking = false; }
+    }
   }
 
   /** The system photo editor receives a read grant; its result is a separate selected attachment. */
@@ -577,7 +691,7 @@ export class ChatAttachments {
         });
         stagedPath = '';
         if (!this.current(operation)) return;
-        this.selectionRevision = saved.selectionRevision; this.attachments = saved.attachments;
+        this.selectionRevision = saved.selectionRevision; this.attachments = this.mergeWithRemainingPreparing(saved.attachments);
       }
     } catch (error) {
       if (stagedPath) this.removeOwnedCopy(stagedPath);
@@ -593,11 +707,17 @@ export class ChatAttachments {
     this.errorKey = '';
     let stagedPath: string = '';
     let addedCount = 0;
+    const placeholders: ChatAttachment[] = uris.map((uri: string): ChatAttachment =>
+      this.registerPreparingPlaceholder(this.pickedName(uri) || 'image', uri)
+    );
     try {
-      for (const uri of uris) {
+      for (let i = 0; i < uris.length; i++) {
+        const uri = uris[i];
+        const placeholder = placeholders[i];
         if (!this.current(operation)) return addedCount;
+        if (this.consumePreparingCancelled(placeholder.id)) continue;
         const name = this.pickedName(uri);
-        const id = util.generateRandomUUID();
+        const id = placeholder.id;
         const localPath = this.pathFor(id, name);
         stagedPath = localPath;
         const copied = this.copyIntoSandbox(uri, localPath, MAX_IMAGE_BYTES);
@@ -620,9 +740,17 @@ export class ChatAttachments {
           item.mime = attachmentMimeType(name);
           item.previewUri = '';
         }
-        if (!this.current(operation)) { this.removeOwnedCopy(item.localPath); stagedPath = ''; return addedCount; }
+        if (!this.current(operation) || this.consumePreparingCancelled(placeholder.id)) {
+          this.removeOwnedCopy(item.localPath); stagedPath = '';
+          if (!this.current(operation)) return addedCount;
+          continue;
+        }
         const storage = await this.openStorage(operation.context);
-        if (!this.current(operation)) { this.removeOwnedCopy(item.localPath); stagedPath = ''; return addedCount; }
+        if (!this.current(operation) || this.consumePreparingCancelled(placeholder.id)) {
+          this.removeOwnedCopy(item.localPath); stagedPath = '';
+          if (!this.current(operation)) return addedCount;
+          continue;
+        }
         const saved = await this.changeDraft(operation.target, storage, (draft: AttachmentDraft): void => {
           if (item.kind === 'file' && this.fileSlots(draft.attachments) === 0) throw new Error('chat_attachment_limit_reached');
           item.revision = Math.max(draft.selectionRevision + 1, ++this.selectionRevision);
@@ -632,7 +760,7 @@ export class ChatAttachments {
         stagedPath = '';
         if (!this.current(operation)) return addedCount;
         this.selectionRevision = saved.selectionRevision;
-        this.attachments = saved.attachments;
+        this.attachments = this.mergeWithRemainingPreparing(saved.attachments);
         addedCount++;
       }
       return addedCount;
@@ -641,12 +769,30 @@ export class ChatAttachments {
       if (this.current(operation)) this.errorKey = this.errorKeyFor(error, 'chat_attachment_pick_failed');
       return addedCount;
     } finally {
+      for (let i = 0; i < placeholders.length; i++) this.dropPreparingPlaceholder(placeholders[i].id);
       if (this.current(operation)) this.busy = false;
     }
   }
 
   /** Remove one selected item and only its copy inside this model's own attachment directory. */
   async remove(id: string): Promise<void> {
+    const preparingItem = this.attachments.find(
+      (item: ChatAttachment) => item.id === id && item.status === ATTACHMENT_STATUS_PREPARING
+    );
+    if (preparingItem) {
+      this.cancelledPreparingIds.add(id);
+      this.attachments = this.attachments.filter((item: ChatAttachment) => item.id !== id);
+      return;
+    }
+    if (this.demoMode) {
+      if (this.busy) return;
+      const removed = this.attachments.find((item: ChatAttachment) => item.id === id);
+      if (!removed) return;
+      this.attachments = this.attachments.filter((item: ChatAttachment) => item.id !== removed.id);
+      this.removeDemoCopy(removed.localPath);
+      this.errorKey = '';
+      return;
+    }
     const operation = this.capture();
     if (!operation || this.busy) return;
     const removed = this.attachments.find((item: ChatAttachment) => item.id === id);
@@ -657,11 +803,173 @@ export class ChatAttachments {
       const saved = await this.changeDraft(operation.target, storage, (draft: AttachmentDraft): void => {
         draft.attachments = draft.attachments.filter((item: ChatAttachment) => item.id !== removed.id || item.revision !== removed.revision);
       });
-      if (this.current(operation)) this.attachments = saved.attachments;
+      if (this.current(operation)) this.attachments = this.mergeWithRemainingPreparing(saved.attachments);
       this.removeOwnedCopy(removed.localPath);
       if (this.current(operation)) this.errorKey = '';
     } catch (_) { if (this.current(operation)) this.errorKey = 'chat_attachment_storage_unavailable'; }
     finally { if (this.current(operation)) this.busy = false; }
+  }
+
+  /** Attach or replace an image attachment from rendered annotation bytes (supports live and Demo modes). */
+  async attachAnnotatedImageBytes(data: ArrayBuffer, mime: string, name: string, replaceId?: string, preparingId?: string): Promise<ChatAttachment | undefined> {
+    if (this.busy) {
+      if (preparingId) this.dropPreparingPlaceholder(preparingId);
+      return undefined;
+    }
+    if (!data || !data.byteLength) {
+      if (preparingId) this.dropPreparingPlaceholder(preparingId);
+      this.errorKey = 'chat_attachment_file_read_failed';
+      return undefined;
+    }
+    if (data.byteLength > MAX_IMAGE_BYTES) {
+      if (preparingId) this.dropPreparingPlaceholder(preparingId);
+      this.errorKey = 'chat_attachment_image_too_large';
+      return undefined;
+    }
+    if (mime !== 'image/png' && mime !== 'image/jpeg') {
+      if (preparingId) this.dropPreparingPlaceholder(preparingId);
+      this.errorKey = 'chat_attachment_image_unsupported';
+      return undefined;
+    }
+    const clean = this.cleanName(name || (mime === 'image/png' ? 'annotated.png' : 'annotated.jpg'));
+    const activePreparingId = replaceId ? '' : (preparingId || this.registerPreparingPlaceholder(clean).id);
+    if (this.demoMode || this.model?.demo) {
+      const host = this.context;
+      if (!host) {
+        if (activePreparingId) this.dropPreparingPlaceholder(activePreparingId);
+        return undefined;
+      }
+      if (!this.demoDirectory) this.demoDirectory = this.demoCacheDirectory(host);
+      this.demoMode = true;
+      this.busy = true;
+      this.errorKey = '';
+      let stagedPath = '';
+      try {
+        const id = activePreparingId || util.generateRandomUUID();
+        const localPath = this.demoDirectory + '/' + id + '.' + attachmentExtension(clean);
+        stagedPath = localPath;
+        const size = this.writeBytesToDirectory(data, localPath, this.demoDirectory, MAX_IMAGE_BYTES);
+        const info = await this.inspectImage(localPath);
+        if (!this.demoMode || (activePreparingId && this.consumePreparingCancelled(activePreparingId))) {
+          this.removeDemoCopy(localPath);
+          stagedPath = '';
+          return undefined;
+        }
+        const item = new ChatAttachment();
+        item.id = id;
+        item.kind = 'image';
+        item.name = clean;
+        item.localPath = localPath;
+        item.previewUri = fileUri.getUriFromPath(localPath);
+        item.mime = info.mime;
+        item.width = info.width;
+        item.height = info.height;
+        item.size = size;
+        item.status = 'selected';
+        item.revision = ++this.selectionRevision;
+        stagedPath = '';
+        if (replaceId) {
+          const idx = this.attachments.findIndex((entry: ChatAttachment) => entry.id === replaceId);
+          if (idx >= 0) {
+            const oldPath = this.attachments[idx].localPath;
+            const next = this.attachments.slice();
+            next[idx] = item;
+            this.attachments = next;
+            this.removeDemoCopy(oldPath);
+            return item;
+          }
+        }
+        if (activePreparingId) {
+          const idx = this.attachments.findIndex((entry: ChatAttachment) => entry.id === activePreparingId);
+          if (idx >= 0) {
+            const next = this.attachments.slice();
+            next[idx] = item;
+            this.attachments = next;
+            return item;
+          }
+        }
+        this.attachments = this.attachments.concat([item]);
+        return item;
+      } catch (error) {
+        if (stagedPath) this.removeDemoCopy(stagedPath);
+        this.errorKey = this.errorKeyFor(error as Object, 'chat_attachment_image_unsupported');
+        return undefined;
+      } finally {
+        if (activePreparingId) this.dropPreparingPlaceholder(activePreparingId);
+        this.busy = false;
+      }
+    }
+
+    const operation = this.capture();
+    if (!operation) {
+      if (activePreparingId) this.dropPreparingPlaceholder(activePreparingId);
+      return undefined;
+    }
+    this.busy = true;
+    this.errorKey = '';
+    let stagedPath = '';
+    let replacedOldPath = '';
+    try {
+      const id = activePreparingId || util.generateRandomUUID();
+      const localPath = this.pathFor(id, clean);
+      stagedPath = localPath;
+      const size = this.writeOwnedBytes(data, localPath, MAX_IMAGE_BYTES);
+      const info = await this.inspectImage(localPath);
+      if (!this.current(operation) || (activePreparingId && this.consumePreparingCancelled(activePreparingId))) return undefined;
+      const item = new ChatAttachment();
+      item.id = id;
+      item.kind = 'image';
+      item.name = clean;
+      item.localPath = localPath;
+      item.previewUri = fileUri.getUriFromPath(localPath);
+      item.mime = info.mime;
+      item.width = info.width;
+      item.height = info.height;
+      item.size = size;
+      item.status = 'selected';
+      const storage = await this.openStorage(operation.context);
+      if (!this.current(operation) || (activePreparingId && this.consumePreparingCancelled(activePreparingId))) return undefined;
+      const saved = await this.changeDraft(operation.target, storage, (draft: AttachmentDraft): void => {
+        if (replaceId) {
+          const idx = draft.attachments.findIndex((entry: ChatAttachment) => entry.id === replaceId);
+          if (idx >= 0) {
+            replacedOldPath = draft.attachments[idx].localPath;
+            item.revision = Math.max(draft.selectionRevision + 1, ++this.selectionRevision);
+            draft.selectionRevision = item.revision;
+            draft.attachments = draft.attachments.map((entry: ChatAttachment, i: number) => i === idx ? item : entry);
+            return;
+          }
+        }
+        item.revision = Math.max(draft.selectionRevision + 1, ++this.selectionRevision);
+        draft.selectionRevision = item.revision;
+        draft.attachments = draft.attachments.concat([item]);
+      });
+      stagedPath = '';
+      if (replacedOldPath) this.removeOwnedCopy(replacedOldPath);
+      if (!this.current(operation)) return undefined;
+      this.selectionRevision = saved.selectionRevision;
+      this.attachments = this.mergeWithRemainingPreparing(saved.attachments);
+      return saved.attachments.find((entry: ChatAttachment) => entry.id === item.id) || item;
+    } catch (error) {
+      if (this.current(operation)) this.errorKey = this.errorKeyFor(error as Object, 'chat_attachment_image_unsupported');
+      return undefined;
+    } finally {
+      if (activePreparingId) this.dropPreparingPlaceholder(activePreparingId);
+      if (stagedPath) this.removeOwnedCopy(stagedPath);
+      if (this.current(operation)) this.busy = false;
+    }
+  }
+
+  /** Read raw bytes of an existing image/file attachment in the app sandbox or Demo cache. */
+  readAttachmentBytes(id: string): ArrayBuffer | undefined {
+    const item = this.attachments.find((entry: ChatAttachment) => entry.id === id);
+    if (!item || !item.localPath) return undefined;
+    if (!this.ownedPath(item.localPath) && !this.demoOwnedPath(item.localPath)) return undefined;
+    try {
+      return this.readSandboxFile(item.localPath, MAX_IMAGE_BYTES);
+    } catch (_) {
+      return undefined;
+    }
   }
 
   /** Prepare images and upload files for this exact target. Uploads are explicit and never auto-retried if uncertain. */
@@ -805,9 +1113,13 @@ export class ChatAttachments {
     try { return operation.model.repo() === repository; } catch (_) { return false; }
   }
 
+  private ensureDirectory(directory: string): void {
+    try { fileIo.statSync(directory); }
+    catch (_) { fileIo.mkdirSync(directory, true); }
+  }
+
   private ensureStorageDirectory(): void {
-    try { fileIo.statSync(this.storageDirectory); }
-    catch (_) { fileIo.mkdirSync(this.storageDirectory, true); }
+    this.ensureDirectory(this.storageDirectory);
   }
 
   private pathFor(id: string, name: string): string { return this.storageDirectory + '/' + id + '.' + attachmentExtension(name); }
@@ -816,15 +1128,26 @@ export class ChatAttachments {
     return !!this.storageDirectory && path.startsWith(this.storageDirectory + '/') && isAttachmentCopyName(path.substring(this.storageDirectory.length + 1));
   }
 
+  private demoOwnedPath(path: string): boolean {
+    return !!this.demoDirectory && path.startsWith(this.demoDirectory + '/') && isAttachmentCopyName(path.substring(this.demoDirectory.length + 1));
+  }
+
   private removeOwnedCopy(path: string): void {
     if (!this.ownedPath(path)) return;
     try { fileIo.unlinkSync(path); } catch (_) { /* An already removed attachment copy is safe. */ }
   }
 
-  private writeOwnedBytes(data: ArrayBuffer, destination: string, limit: number): number {
-    if (!this.ownedPath(destination) || !data.byteLength) throw new Error('chat_attachment_file_read_failed');
+  private removeDemoCopy(path: string): void {
+    if (!this.demoOwnedPath(path)) return;
+    try { fileIo.unlinkSync(path); } catch (_) { /* An already removed demo attachment copy is safe. */ }
+  }
+
+  private writeBytesToDirectory(data: ArrayBuffer, destination: string, directory: string, limit: number): number {
+    if (!directory || !destination.startsWith(directory + '/') || !isAttachmentCopyName(destination.substring(directory.length + 1)) || !data.byteLength) {
+      throw new Error('chat_attachment_file_read_failed');
+    }
     if (data.byteLength > limit) throw new Error('chat_attachment_image_too_large');
-    this.ensureStorageDirectory();
+    this.ensureDirectory(directory);
     let outputFd = -1;
     try {
       const output = fileIo.openSync(destination, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
@@ -839,9 +1162,14 @@ export class ChatAttachments {
       }
       return offset;
     } catch (error) {
-      this.removeOwnedCopy(destination);
+      try { fileIo.unlinkSync(destination); } catch (_) {}
       throw this.asError(error as Object, 'chat_attachment_file_read_failed');
     } finally { if (outputFd >= 0) fileIo.closeSync(outputFd); }
+  }
+
+  private writeOwnedBytes(data: ArrayBuffer, destination: string, limit: number): number {
+    if (!this.ownedPath(destination) || !data.byteLength) throw new Error('chat_attachment_file_read_failed');
+    return this.writeBytesToDirectory(data, destination, this.storageDirectory, limit);
   }
 
   private copyIntoSandbox(source: string, destination: string, limit: number): CopiedFile {
@@ -878,6 +1206,10 @@ export class ChatAttachments {
 
   private readOwnedFile(path: string, limit: number): ArrayBuffer {
     if (!this.ownedPath(path)) throw new Error('chat_attachment_file_read_failed');
+    return this.readSandboxFile(path, limit);
+  }
+
+  private readSandboxFile(path: string, limit: number): ArrayBuffer {
     const stat = fileIo.statSync(path);
     if (!Number.isSafeInteger(stat.size) || stat.size <= 0) throw new Error('chat_attachment_file_read_failed');
     if (stat.size > limit) throw new Error('chat_attachment_file_too_large');
@@ -1153,7 +1485,9 @@ export class ChatAttachments {
           const owner = instance.capture();
           if (instance.target === target && owner && instance.current(owner)) {
             instance.selectionRevision = result.selectionRevision;
-            instance.attachments = result.attachments.map((item: ChatAttachment) => instance.copyAttachment(item));
+            instance.attachments = instance.mergeWithRemainingPreparing(
+              result.attachments.map((item: ChatAttachment) => instance.copyAttachment(item))
+            );
           }
         }
       }
@@ -1177,6 +1511,50 @@ export class ChatAttachments {
       if (raw.length > Wire.maxBytes) throw new Error('chat_attachment_limit_reached');
     }
     await this.queueDraftWrite(target, raw, storage, epoch, admit);
+  }
+
+  /** Pack a pasted PixelMap from the system pasteboard as PNG and attach it cleanly inside sandbox storage. */
+  async attachPastedPixelMap(pixelMap: Object): Promise<boolean> {
+    const pm = pixelMap as image.PixelMap;
+    if (!pm) return false;
+    const placeholder = this.registerPreparingPlaceholder('pasted.png');
+    const capturedTarget = this.target;
+    const task = this.pasteQueue.catch(() => false).then(async (): Promise<boolean> => {
+      if (this.target !== capturedTarget || this.consumePreparingCancelled(placeholder.id)) {
+        this.dropPreparingPlaceholder(placeholder.id);
+        return false;
+      }
+      const packer = image.createImagePacker();
+      try {
+        const pngBytes = await packer.packToData(pm, { format: 'image/png', quality: 92 });
+        if (this.target !== capturedTarget || this.consumePreparingCancelled(placeholder.id)) {
+          this.dropPreparingPlaceholder(placeholder.id);
+          return false;
+        }
+        const deadline = Date.now() + 10000;
+        while (this.busy && Date.now() < deadline) {
+          if (this.target !== capturedTarget || this.consumePreparingCancelled(placeholder.id)) {
+            this.dropPreparingPlaceholder(placeholder.id);
+            return false;
+          }
+          await new Promise<void>((resolve: () => void) => { setTimeout(resolve, 25); });
+        }
+        if (this.target !== capturedTarget || this.consumePreparingCancelled(placeholder.id)) {
+          this.dropPreparingPlaceholder(placeholder.id);
+          return false;
+        }
+        const attached = await this.attachAnnotatedImageBytes(pngBytes, 'image/png', 'pasted.png', undefined, placeholder.id);
+        return !!attached;
+      } catch (error) {
+        this.dropPreparingPlaceholder(placeholder.id);
+        this.errorKey = this.errorKeyFor(error as Object, 'chat_attachment_image_unsupported');
+        return false;
+      } finally {
+        try { await packer.release(); } catch (_) {}
+      }
+    });
+    this.pasteQueue = task.catch(() => false);
+    return task;
   }
 
   private decodeDraft(raw: string, target: string): AttachmentDraft {

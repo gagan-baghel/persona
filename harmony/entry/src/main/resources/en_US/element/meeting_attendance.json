@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "meeting_bot_participant",
+      "value": "Participant"
+    },
+    {
+      "name": "meeting_bot_participant_hint",
+      "value": "Persona may answer by voice when addressed."
+    },
+    {
+      "name": "meeting_bot_listener",
+      "value": "Listener"
+    },
+    {
+      "name": "meeting_bot_listener_hint",
+      "value": "Persona only listens and stays silent in the meeting."
+    },
+    {
+      "name": "meeting_bot_speak",
+      "value": "Allow Persona to speak"
+    },
+    {
+      "name": "meeting_bot_switch_failed",
+      "value": "Couldn’t change speaking mode: {error}"
+    }
+  ]
+}

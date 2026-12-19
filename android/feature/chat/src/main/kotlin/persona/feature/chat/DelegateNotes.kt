@@ -10,7 +10,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import persona.core.contracts.Interaction
 import persona.core.contracts.parseTime
@@ -90,10 +92,41 @@ internal fun DelegateNotes(interaction: Interaction, recommendationOnOptions: Bo
     }
 }
 
+/**
+ * Read-only notice for a card held by its task's supervisor ([Interaction.isSupervisorHeld], #17453):
+ * no buttons answer it until the supervisor escalates it to the user.
+ */
 @Composable
-private fun DelegateWell(content: @Composable ColumnScope.() -> Unit) {
+fun SupervisorHeldNote(compact: Boolean = false, modifier: Modifier = Modifier) {
+    DelegateWell(
+        modifier
+            .testTag("interaction-supervisor-held")
+            .semantics(mergeDescendants = true) {},
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+            JIcon(PersonaIcons.view, null, size = Tokens.Size.markS, tint = PersonaTheme.palette.ink2, decorative = true)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
+                Text(
+                    stringResource(R.string.chat_delegate_supervisor_held),
+                    style = PersonaTheme.type.caption.copy(fontWeight = FontWeight.SemiBold),
+                    color = PersonaTheme.palette.ink,
+                )
+                if (!compact) {
+                    Text(
+                        stringResource(R.string.chat_delegate_supervisor_held_hint),
+                        style = PersonaTheme.type.caption,
+                        color = PersonaTheme.palette.ink2,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DelegateWell(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(Tokens.Radius.control))
+        modifier.fillMaxWidth().clip(RoundedCornerShape(Tokens.Radius.control))
             .background(PersonaTheme.palette.statusSurface).padding(Tokens.Space.m),
         verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
         content = content,

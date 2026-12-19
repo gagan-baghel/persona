@@ -5,6 +5,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { UIPlace } from "./extension-ui-slots";
 
 const hub = vi.hoisted(() => ({ listeners: new Map<string, ((m: Record<string, unknown>) => void)[]>() }));
 const STATE = vi.hoisted(() => ({ features: [] as string[], conn: "connecting", version: "1" }));
@@ -23,7 +24,7 @@ vi.mock("./store", async (original) => {
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-type Place = { extension: string; extension_name?: string; id: string; placement: string; title: string; icon?: string; opens?: string; size?: string };
+type Place = UIPlace;
 const today: Place = { extension: "example-today", id: "today", placement: "nav_page", title: "Today", icon: "calendar" };
 const index: Place = { extension: "-pages", extension_name: "Persona", id: "index", placement: "nav_page", title: "Dashboards", icon: "chart" };
 const run: Place = { extension: "-pages", extension_name: "Persona", id: "pg_3f9a1c0d5e7b2a41", placement: "nav_page", title: "Morning run", icon: "heart" };
@@ -153,13 +154,13 @@ describe("assistant_pages refreshes the places (#15017)", () => {
   });
 
   it("asks for places with ?pages_overview=1 and routes -pages g_ cards only to overview_card (#13020)", async () => {
-    expect(askedUrls).toEqual(["/api/v1/extensions/-/ui?pages_overview=1"]);
+    expect(askedUrls).toEqual(["/api/v1/extensions/-/ui?pages_overview=1&platform=web"]);
     answer = [today, index, rentCard];
     act(() => emit("assistant_pages"));
     await flush();
     expect(askedUrls).toEqual([
-      "/api/v1/extensions/-/ui?pages_overview=1",
-      "/api/v1/extensions/-/ui?pages_overview=1",
+      "/api/v1/extensions/-/ui?pages_overview=1&platform=web",
+      "/api/v1/extensions/-/ui?pages_overview=1&platform=web",
     ]);
     expect(overview()).toBe("-pages/g_1a2b3c4d5e6f7081:Elm Street rent->pg_1a2b3c4d5e6f7081");
     expect(entries()).toBe("example-today/today:Today,-pages/index:Dashboards");
@@ -176,4 +177,21 @@ describe("assistant_pages refreshes the places (#15017)", () => {
     await flush();
     expect(overview()).toBe("");
   });
+});
+
+it("discovers a custom subpage and its fallback without adding it to the sidebar slot", async () => {
+  const custom: UIPlace = {
+    extension: today.extension, id: "workbench", title: "Workbench", placement: "extension_page",
+    web_bundle: { tier: "static", entry: "index.html" }, fallback_ui: today.id,
+  };
+  function Subpage() {
+    const place = slots.useExtensionPlace(custom.extension, custom.id);
+    return <p data-subpage>{[place?.web_bundle?.entry, place?.fallback_ui].join(":")}</p>;
+  }
+  answer = [today, custom];
+  act(() => root.render(<><Sidebar /><Subpage /></>));
+  act(() => emit("hello", { server_version: "2" }));
+  await flush();
+  expect(host.querySelector("[data-subpage]")?.textContent).toBe("index.html:today");
+  expect(entries()).toBe("example-today/today:Today");
 });

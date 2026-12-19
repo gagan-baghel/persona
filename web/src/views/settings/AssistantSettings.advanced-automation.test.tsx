@@ -7,10 +7,11 @@ vi.mock("../../ui/Markdown", () => ({ Markdown: () => null }));
 vi.mock("../../lib/managers", () => ({
   useRoster: () => ({ default: "assistant", managers: [{ id: "assistant", name: "Personal" }] }),
   managerOrder: (r: { managers: unknown[] }) => r.managers,
+  managerOf: () => null,
 }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }), PersonaAvatar: () => null }));
 vi.mock("./Skills", () => ({ SkillsGroup: () => null }));
-vi.mock("../../lib/store", () => ({ useStore: () => [], refreshAssistant: vi.fn() }));
+vi.mock("../../lib/store", () => ({ useStore: () => [], refreshAssistant: vi.fn(), onHubEvent: () => () => {} }));
 import { initI18n, t } from "../../i18n";
 import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { AssistantSettings } from "./AssistantSettings";
@@ -38,7 +39,7 @@ beforeEach(async () => {
     manager: "assistant", notes: "", agent_tasks: false,
     main_supervises_own_tasks: false, auto_supervision_mode: "all", auto_supervision_messages: true,
     supervision_triage: false, delivery_gate: "merged", orchestration_policy: "guided", claude_interactive: false,
-    cache_keepalive: true, cache_keepalive_minutes: 55, cache_keepalive_max: 24, work_guide: true,
+    cache_keepalive: false, cache_keepalive_minutes: 55, cache_keepalive_max: 24, work_guide: true,
   };
   writes = [];
   writeStatus = 200;
@@ -100,13 +101,15 @@ describe("Settings › Assistant › Advanced automation", () => {
   });
 
   it("marks non-default values before the disclosure is opened", async () => {
-    stored = { ...stored, delivery_gate: "live", orchestration_policy: "model_led" };
+    stored = { ...stored, delivery_gate: "live", orchestration_policy: "autonomous" };
     await render();
     expect(disclosure()?.getAttribute("aria-expanded")).toBe("false");
     expect(disclosure()?.textContent).toContain(t("settings-assistantsettings.advanced_automation_customized"));
     await click(disclosure()!);
     expect(host.querySelector<HTMLSelectElement>(`select[aria-label="${t("settings-assistantsettings.delivery_gate")}"]`)?.value).toBe("live");
-    expect(host.querySelector<HTMLSelectElement>(`select[aria-label="${t("settings-assistantsettings.orchestration_policy")}"]`)?.value).toBe("model_led");
+    // Two tiers, Default and Autonomous; Autonomous is a non-default value.
+    expect(host.querySelector('[data-testid="orchestration-policy-autonomous"]')?.getAttribute("aria-checked")).toBe("true");
+    expect(host.querySelector("[data-orchestration-policy-current]")).toBeNull();
   });
 
   it.each([
@@ -160,7 +163,7 @@ describe("Settings › Assistant › Advanced automation", () => {
   });
 
   it.each([
-    { patch: { cache_keepalive: false }, anchor: "cache-keepalive" },
+    { patch: { cache_keepalive: true }, anchor: "cache-keepalive" },
     { patch: { cache_keepalive_minutes: 30 }, anchor: "cache-keepalive" },
     { patch: { cache_keepalive_max: 12 }, anchor: "cache-keepalive" },
     { patch: { work_guide: false }, anchor: "work-guide" },
@@ -194,13 +197,13 @@ describe("Settings › Assistant › Advanced automation", () => {
     expect(disclosure()?.textContent).toContain(t("settings-assistantsettings.advanced_automation_customized"));
 
     await click(restoreButton("cache-keepalive")!);
-    expect(writes.at(-1)).toEqual({ cache_keepalive: true, cache_keepalive_minutes: 55, cache_keepalive_max: 24 });
+    expect(writes.at(-1)).toEqual({ cache_keepalive: false, cache_keepalive_minutes: 55, cache_keepalive_max: 24 });
     expect(row("cache-keepalive")).toBeNull();
     expect(disclosure()?.textContent).not.toContain(t("settings-assistantsettings.advanced_automation_customized"));
   });
 
   it("opens legacy restore rows for search anchors and direct deep links", async () => {
-    stored = { ...stored, cache_keepalive: false, work_guide: false };
+    stored = { ...stored, cache_keepalive: true, work_guide: false };
     await render("cache-keepalive");
     expect(location.hash).toBe("");
     expect(disclosure()?.getAttribute("aria-expanded")).toBe("true");

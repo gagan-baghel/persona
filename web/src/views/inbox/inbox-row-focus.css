@@ -1,0 +1,11 @@
+/* Direct-child link focus ring for InboxList rows: loaded with Inbox, never on the first screen. */
+.inbox-item-row:has(> a:focus-visible) {
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+
+/* Inline follow-task link inside truncate spans: override unlayered styles.css a:focus-visible without clipping. */
+.inbox-follow-task-link:focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: 0;
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}

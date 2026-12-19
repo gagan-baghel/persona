@@ -8,7 +8,7 @@
 // `i18n-ignore` in a comment.
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, relative } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import ts from "typescript";
 import { catalogFiles } from "../../i18n-catalogs";
 import { describe, expect, it } from "vitest";
@@ -277,11 +277,20 @@ describe("catalogs", () => {
     }
   });
 
+  it("names Inbox correctly in Simplified Chinese", () => {
+    expect(source["settings-ui-layout"].scene_inbox).toBe("收件箱");
+  });
+
   it("keeps Persona untranslated", () => {
     for (const [ns, cat] of Object.entries(source)) {
       for (const [k, v] of Object.entries(cat)) {
         if (!v.includes("Persona")) continue;
-        for (const lang of LANGS) expect(all[lang][ns][k], `${lang}/${ns}.json "${k}"`).toContain("Persona");
+        for (const lang of LANGS) {
+          // A language that words this one in plural forms (k_one, k_other …) keeps Persona in each of them.
+          const words = all[lang][ns];
+          const forms = k in words ? [k] : Object.keys(words).filter((f) => f.startsWith(`${k}_`) && /_(zero|one|two|few|many|other)$/.test(f));
+          for (const f of forms) expect(words[f], `${lang}/${ns}.json "${f}"`).toContain("Persona");
+        }
       }
     }
   });
@@ -321,9 +330,10 @@ describe("client and admin catalogs", () => {
 });
 
 describe("code", () => {
-  // The independent viewer is a real resource consumer too, but never imports the authenticated translator.
-  const files = [...sourceFiles(SRC), ...sourceFiles(join(SRC, "..", "public-share"))];
-  const scans = new Map(files.map((f) => [relative(SRC, f), scan(f)]));
+  // The independent viewers are real resource consumers too, but never import the authenticated translator.
+  const files = [...sourceFiles(SRC), ...sourceFiles(join(SRC, "..", "public-share")), ...sourceFiles(join(SRC, "..", "public-review"))];
+  // named with "/" on every OS, like the baseline's keys and the admin/ prefix (#32505)
+  const scans = new Map(files.map((f) => [relative(SRC, f).split(sep).join("/"), scan(f)]));
   const sourceCatalog = CATALOGS[SOURCE_LANG];
   const texts = ({ key, vars }: Scan["keys"][number]) => {
     const dot = key.indexOf(".");

@@ -1,8 +1,15 @@
 // Shared launcher-first model column (#10249). Selection and setup controls stay in Row and Flyout.
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { agyBindings, agyProduct, isAgyAccount, isAgyProvider } from "../../lib/agy-account-group";
+import type { ModelPickerIntent } from "../../lib/model-switch";
+import { useAgyProfiles } from "../../lib/use-agy-profiles";
+import { machinePath } from "../../lib/machine-route";
+import { AgyAccountStrip } from "./AgyAccountStrip";
+import { askConfirm } from "../confirm";
 import "./ModelPanel.css";
 import { t } from "../../i18n";
+import { QuotaRecheckButton } from "../QuotaRecheckButton";
 import { afterBack, useCloseOnBack } from "../../lib/back-close";
 import {
   cleanSetup,
@@ -12,6 +19,7 @@ import {
   panelSections,
   rowBlock,
   rowCustomizable,
+  shownEffort,
   type PanelConfig,
   type PanelPreset,
   type PanelOverride,
@@ -25,17 +33,28 @@ import { launcherSections, launcherSearch, quickPicks } from "../../lib/launcher
 import { modelFirstView, type ModelFirstRecommendation } from "../../lib/model-first";
 import type { PanelBlock } from "../../lib/model-families";
 import { navigate } from "../../lib/router";
-import { weeklyQuota, type LauncherQuotaAnswer } from "../../lib/quota";
+import { quotaReset, weeklyQuota, type LauncherQuotaAnswer } from "../../lib/quota";
 import { hasFinePointer, keyboardFrame } from "../../lib/viewport";
-import { settingsHref } from "../../views/settings/nav";
-import { Button, cx, Spinner } from "../atoms";
+import { settingsHref } from "../../lib/settings-href";
+import { Button, cx, Spinner, toast } from "../atoms";
 import { Icon } from "../icons";
 import { NARROW_QUERY, returnFocus, SHEET_QUERY, useMedia } from "../overlay";
-import { LauncherColumn, LevelColumn, SAVED_SIDE, SpeedSwitch } from "./Columns";
+import { AxisColumn, HiddenLaunchersButton, LauncherColumn, LevelColumn, SAVED_SIDE, SpeedSwitch } from "./Columns";
+import { axisChoices, entryOf, pairSource, routeAxes, routeWords, runtimeName, sourceFor } from "../../lib/route-axes";
+import { effortTitle } from "../../lib/session-actions";
+import { AUTO_EFFORT } from "../../lib/session-models";
 import { Flyout, type FlyoutMode } from "./Flyout";
 import { LauncherRow } from "./LauncherRow";
 import { Row } from "./Row";
-import { usePanelStore } from "./store";
+import { useHiddenLaunchers, useModelGroupRules, usePanelStore } from "./store";
+
+/** A model's thinking efforts in a few words, for a row its list describes no further (#26534): "Thinking effort: Low to
+ *  Max", one level by its name, or that it takes none. */
+function effortRange(efforts: readonly string[]): string {
+  if (!efforts.length) return t("ui-modelpanel.desc_no_efforts");
+  if (efforts.length === 1) return t("ui-modelpanel.desc_effort", { level: effortTitle(efforts[0]) });
+  return t("ui-modelpanel.desc_efforts", { from: effortTitle(efforts[0]), to: effortTitle(efforts[efforts.length - 1]) });
+}
 
 export interface ModelPanelProps {
   /** The element it opens from (the pill); the panel opens above it, right edges aligned. */
@@ -47,10 +66,12 @@ export interface ModelPanelProps {
   /** Applies a whole setup (a row, a favorite, a recent entry); true when it was applied: the panel then records it in
    *  Recent and closes. false: the caller has said why; the panel stays open with the old setup. */
   onPick: (config: PanelConfig) => Promise<boolean>;
+  onPickAccount?: (config: PanelConfig) => Promise<boolean>;
   /** A live effort or speed edit on the current model keeps the panel open. */
   onApplyCurrent?: (patch: PanelOverride) => Promise<boolean>;
   /** Refreshes a provider's catalog (also used for Retry). */
   onReload?: (provider: string) => void;
+  onCheckQuota?: (provider: string) => Promise<void>;
   /** Forgets a typed model ID (#1644). */
   onForget?: (provider: string, model: string) => void;
   /** Drawn inside the flyout of the model that runs now, under its controls (Claude Code's ultracode switch, #3428). */
@@ -83,16 +104,22 @@ export interface ModelPanelProps {
   /** A dialog the caller opened about the pick on its way is above the panel: the panel sits under its backdrop and
    *  doesn't close on its clicks, focus or Escape (they are the dialog's). */
   held?: boolean;
-  /** Enables dual-view mode starting on the specified view ("models" = deduplicated model-first, "routes" = 3-column routes). */
+  /** Enables dual-view mode starting on the specified view ("models" = deduplicated model-first, "routes" = launcher-first 3-column picker with optional advanced Engine × Channel routing). */
   initialView?: "models" | "routes";
   /** Server-recommended execution combinations used to prefer the best runnable route in model-first view. */
   recommended?: readonly ModelFirstRecommendation[];
+  /** Display name supplied by the execution catalog for an explicit channel. */
+  routeChannelLabel?: (channel: string) => string;
   /** Compact banner rendered above the search bar (e.g. last-known-good recovery bar). */
   banner?: ReactNode;
   /** Inline combination verdict rendered above the model list. */
   routeNote?: ReactNode;
-  /** Notifies parent when the inspected config or active view changes so 4D validation stays in sync. */
-  onInspect?: (config: PanelConfig | null, view: "models" | "routes") => void;
+  /** Notifies parent when the inspected config, active view, or displayed effort row changes so 4D validation and model-specific quotas stay in sync. */
+  onInspect?: (config: PanelConfig | null, view: "models" | "routes", display?: PanelConfig | null) => void;
+  /** Machine ID for browser-local hidden launcher choices (when set, unavailable/redundant launchers can be hidden and restored). */
+  machineId?: string;
+  intent?: ModelPickerIntent;
+  onManageAccounts?: () => void;
 }
 
 /** The body's height (rail and list) when the window has room; the panel's own cap (Cindy's max-h). */
@@ -101,7 +128,8 @@ const BODY_MIN = 160;
 const PANEL_MAX = 560;
 const GAP = 6;
 const EDGE = 8;
-/** Wide enough for three columns (launchers, models, thinking levels, #12315); narrower keeps one launcher-first column. */
+/** Wide enough for the four columns (engine, channel, models, thinking levels; #12315, four-dimension picker); narrower groups
+ *  the launchers under their engine, each named by its channel. */
 const COLUMNS_QUERY = "(min-width: 768px)";
 /** The columns' body height: their rows are one line each, so the same list needs less room. */
 const COLUMNS_BODY = 352;
@@ -119,24 +147,57 @@ interface Geometry {
 
 const rowsOf = (list: HTMLElement | null) => (list ? [...list.querySelectorAll<HTMLElement>("[data-panel-row], [data-panel-launcher]")] : []);
 
-export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, onApplyCurrent, onReload, onForget, quotas, currentExtra, currentExtraReset, header, follow, presets, onPreset, engines, onHelp, onConfigure, held, initialView, recommended, banner, routeNote, onInspect }: ModelPanelProps): ReactNode {
-  const store = usePanelStore(scope);
+export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, onPickAccount = onPick, onApplyCurrent, onReload, onCheckQuota, onForget, quotas, currentExtra, currentExtraReset, header, follow, presets, onPreset, engines, onHelp, onConfigure, held, initialView, recommended, routeChannelLabel, banner, routeNote, onInspect, machineId, intent, onManageAccounts }: ModelPanelProps): ReactNode {
+  const store = usePanelStore(scope, machineId);
+  const accountData = useAgyProfiles(machineId ?? "", providers.some(provider => isAgyAccount(provider.id)));
+  const profiles = accountData.data?.profiles ?? [];
+  const bindings = agyBindings(profiles);
+  const accountCount = (items: PanelProvider[]) => !accountData.loading && !accountData.error && items.length &&
+    items.every(item => profiles.some(profile => profile.launcher === item.id)) ? bindings.count(items) : undefined;
+  const retryAccounts = accountData.error ? accountData.retry : undefined;
+  const [stackKey, setStackKey] = useState<string>();
+  const [chosenAccount, setChosenAccount] = useState<string>();
+  const hiddenStore = useHiddenLaunchers(scope, machineId);
+  const effectiveHidden = useMemo(() => {
+    const out = new Set<string>();
+    for (const id of hiddenStore.hidden) {
+      if (id !== state.current?.provider) out.add(id);
+    }
+    return out;
+  }, [hiddenStore.hidden, state.current?.provider]);
+  const shownProviders = useMemo(() => {
+    if (!effectiveHidden.size) return providers;
+    const kept = providers.filter((p) => !effectiveHidden.has(p.id));
+    return kept.length ? kept : providers;
+  }, [providers, effectiveHidden]);
+  const hiddenProviders = useMemo(() => {
+    if (!effectiveHidden.size || shownProviders === providers) return [];
+    return providers.filter((p) => effectiveHidden.has(p.id));
+  }, [providers, shownProviders, effectiveHidden]);
   const listId = useId();
   const dualView = initialView !== undefined;
-  const [view, setView] = useState<"models" | "routes">(initialView ?? "routes");
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(state.current ? [state.current.provider] : []));
+  const [view, setView] = useState<"models" | "routes">(intent ? "routes" : initialView ?? "routes");
+  const [routingMode, setRoutingMode] = useState<"launchers" | "axes">("launchers");
+  const initialProvider = intent ? shownProviders.find(item => item.id === intent.launcher)?.id
+    ?? shownProviders.find(item => isAgyAccount(item.id))?.id ?? intent.launcher : state.current?.provider;
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(initialProvider ? [initialProvider] : []));
   const [query, setQuery] = useState("");
   // families unfolded during this opening ("Earlier versions"); a new opening starts folded again
   const [openFamilies, setOpenFamilies] = useState<ReadonlySet<string>>(() => new Set());
+  // the user's own model groups (Settings › Models › Connections), before the series the panel recognizes by itself
+  const groupRules = useModelGroupRules();
   const searching = query.trim() !== "";
+  // reference prices per one million tokens are an Agents detail: a Persona chat says what a reply cost only in plain
+  // words (docs/web/web.md "What it cost", super rules 0 and 4), so its panel draws none, not even "Price unknown"
+  const showPrice = scope === "agent";
   // a wide screen draws three columns: the launcher chosen on the left lists its models in the middle
   const columns = useMedia(COLUMNS_QUERY);
-  const [side, setSide] = useState<string>(() => state.current?.provider ?? providers[0]?.id ?? SAVED_SIDE);
+  const [side, setSide] = useState<string>(() => initialProvider ?? shownProviders[0]?.id ?? SAVED_SIDE);
   // the model whose levels and extras the right column and the footer show: the one picked here, else the one that runs
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const input = useMemo(
     () => ({
-      providers,
+      providers: shownProviders,
       state,
       query,
       favorites: store.favorites,
@@ -144,8 +205,9 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
       overrides: store.overrides,
       presets,
       openFamilies,
+      groupRules,
     }),
-    [providers, state, query, store.favorites, store.recent, store.overrides, presets, openFamilies],
+    [shownProviders, state, query, store.favorites, store.recent, store.overrides, presets, openFamilies, groupRules],
   );
   const sections = useMemo(() => launcherSections(input), [input]);
   const quick = useMemo(() => quickPicks(input), [input]);
@@ -155,7 +217,7 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
     () =>
       dualView && view === "models"
         ? modelFirstView({
-            providers,
+            providers: shownProviders,
             state,
             query,
             favorites: store.favorites,
@@ -163,16 +225,10 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
             overrides: store.overrides,
             openFamilies,
             recommended,
+            groupRules,
           })
         : null,
-    [dualView, view, providers, state, query, store.favorites, store.recent, store.overrides, openFamilies, recommended],
-  );
-  const matches = providers.filter((p) =>
-    query
-      .trim()
-      .toLowerCase()
-      .split(/\s+/)
-      .every((word) => [p.name, p.id, p.engineLabel].some((value) => value?.toLowerCase().includes(word))),
+    [dualView, view, shownProviders, state, query, store.favorites, store.recent, store.overrides, openFamilies, recommended, groupRules],
   );
   const toggleLauncher = (id: string) => {
     setFly(null);
@@ -189,24 +245,109 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
       return next;
     });
   const sideSection = columns && side !== SAVED_SIDE ? sections.find((s) => s.provider?.id === side) : undefined;
+  // the four dimensions (four-dimension picker): the providers split into engines (runtimes only) and channels (gateways, sign-ins,
+  // launchers); the side is the provider of the chosen engine × channel
+  const axes = useMemo(() => routeAxes(shownProviders.map((p) => p.unavailable && p.unavailableUntil ? {
+    ...p,
+    unavailable: [p.unavailable, t("ui-modelpanel.quota_exhausted"), t("ui-modelpanel.quota_reset_estimate", { reset: quotaReset(p.unavailableUntil) })].join(" · "),
+  } : p)), [shownProviders]);
+  // a hub route its launcher already stands for is deduplicated (the route that runs now stays)
+  const visibleProviders = useMemo(
+    () => shownProviders.filter((p) => isAgyAccount(p.id) || !entryOf(axes, p.id)?.alias || p.id === state.current?.provider),
+    [shownProviders, axes, state.current?.provider],
+  );
+  const { accounts, products } = useMemo(() => agyProduct(visibleProviders, isAgyAccount(side) ? side : state.current?.provider),
+    [visibleProviders, side, state.current?.provider]);
+  const visibleSections = useMemo(() => {
+    const byId = new Map(sections.map(section => [section.provider?.id, section]));
+    return products.flatMap(provider => byId.get(provider.id) ?? []);
+  }, [products, sections]);
+  useEffect(() => {
+    if (side !== SAVED_SIDE && !shownProviders.some((p) => p.id === side)) {
+      setSide(state.current?.provider ?? visibleProviders[0]?.id ?? shownProviders[0]?.id ?? SAVED_SIDE);
+    }
+  }, [side, shownProviders, visibleProviders, state.current?.provider]);
+  const canHideLauncher = useCallback(
+    (p: PanelProvider) => Boolean(machineId) && p.id !== state.current?.provider && (Boolean(p.unavailable || p.locked) || visibleProviders.length > 1),
+    [machineId, state.current?.provider, visibleProviders.length],
+  );
+  const hideLauncher = useCallback(
+    (id: string) => {
+      if (id === state.current?.provider) return;
+      hiddenStore.hide(id);
+      if (side === id) {
+        const next = visibleProviders.find((p) => p.id !== id)?.id ?? state.current?.provider ?? SAVED_SIDE;
+        setSide(next);
+        setSelectedKey(null);
+      }
+    },
+    [state.current?.provider, hiddenStore, side, visibleProviders],
+  );
+  const matches = products.filter((p) =>
+    query
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .every((word) => [p.name, p.id, p.engineLabel].some((value) => value?.toLowerCase().includes(word))),
+  );
+  const sideEntry = side !== SAVED_SIDE ? entryOf(axes, side) : undefined;
+  const choices = useMemo(() => axisChoices(axes, { runtime: sideEntry?.runtime, channel: sideEntry?.channel }), [axes, sideEntry?.runtime, sideEntry?.channel]);
+  // In advanced 4D Engine × Channel routing, filter column 2 strictly to compatible channels and keep column 1 free of
+  // cross-channel mismatch clutter (genuine unavailability reasons on muted engines stay visible).
+  const axisRuntimes = useMemo(
+    () => choices.runtimes.map((r) => (r.muted ? r : { id: r.id, label: r.label })),
+    [choices.runtimes],
+  );
+  const axisChannels = useMemo(
+    () => choices.channels.filter((c) => !c.disabled),
+    [choices.channels],
+  );
+  const channelName = (id: string | undefined) => {
+    const e = entryOf(axes, id);
+    return e ? axes.channels.find((c) => c.id === e.channel)?.label : undefined;
+  };
   const rows = useMemo(
     () =>
       modelFirst
         ? searching
           ? modelFirst.rows
-          : [...modelFirst.quick, ...modelFirst.rows]
+          : [...modelFirst.quick, ...presetSections.flatMap((s) => s.rows), ...modelFirst.rows]
         : searching
           ? found
           : columns
             ? side === SAVED_SIDE
               ? [...quick, ...presetSections.flatMap((s) => s.rows)]
               : (sideSection?.rows ?? [])
-            : [...quick, ...presetSections.flatMap((s) => s.rows), ...sections.filter((s) => expanded.has(s.provider!.id)).flatMap((s) => s.rows)],
-    [modelFirst, searching, found, quick, presetSections, sections, expanded, columns, side, sideSection],
+            : [...quick, ...presetSections.flatMap((s) => s.rows), ...visibleSections.filter((s) => expanded.has(s.provider!.id)).flatMap((s) => s.rows)],
+    [modelFirst, searching, found, quick, presetSections, visibleSections, expanded, columns, side, sideSection],
   );
   const levelRow = columns
     ? (rows.find((r) => r.key === selectedKey) ?? rows.find((r) => r.current) ?? (modelFirst ? modelFirst.rows[0] : undefined))
     : undefined;
+  // the effort column never goes blank on an engine or channel whose models don't include the one that runs: it shows
+  // the new route's default model (else its first) until another is pointed at
+  const effortRow =
+    levelRow ??
+    (columns && !modelFirst && side !== SAVED_SIDE
+      ? (rows.find((r) => r.kind === "model" && r.model.currentDefault) ?? rows.find((r) => r.kind === "model" && r.model.providerDefault) ?? rows.find((r) => r.kind === "model"))
+      : undefined);
+
+  // the default view (model + effort) says which engine · channel · model · effort it picked for you (a Default row: the
+  // model it runs)
+  const autoRow = modelFirst ? (levelRow ?? rows.find((r) => r.current) ?? modelFirst.quick[0] ?? modelFirst.rows[0]) : undefined;
+  let autoRoute = "";
+  if (autoRow) {
+    const { runtime, channel } = autoRow.setup;
+    const explicit = Boolean(runtime || channel);
+    const channelLabel = channel?.startsWith("native:") ? t("ui-modelpanel.axis_native")
+      : channel ? routeChannelLabel?.(channel) || channelName(channel) || channel
+        : channelName(autoRow.provider.id);
+    const route = explicit
+      ? [runtimeName(runtime ?? entryOf(axes, autoRow.provider.id)?.runtime ?? ""), channelLabel].filter(Boolean).join(" · ")
+      : routeWords(axes, autoRow.provider.id);
+    const effort = explicit ? autoRow.setup.effort : shownEffort(autoRow.setup, autoRow.model);
+    autoRoute = [route, autoRow.model.runs || autoRow.model.name, effort && effortTitle(effort)].filter(Boolean).join(" · ");
+  }
 
   const onInspectRef = useRef(onInspect);
   onInspectRef.current = onInspect;
@@ -214,8 +355,8 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
     if (!onInspectRef.current) return;
     const inspected: PanelConfig | null =
       levelRow?.setup ?? (view === "routes" && side !== SAVED_SIDE ? { provider: side, model: "" } : null);
-    onInspectRef.current(inspected, view);
-  }, [levelRow, view, side]);
+    onInspectRef.current(inspected, view, effortRow?.setup ?? null);
+  }, [levelRow, effortRow, view, side]);
 
   const panel = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -240,6 +381,8 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
   const [flash, setFlash] = useState("");
   const closeFly = useCallback(() => setFly(null), []);
   const mounted = useRef(true);
+  const activeMachine = useRef(machineId);
+  activeMachine.current = machineId;
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -329,8 +472,9 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
   }, [onClose]);
 
   // ── closing from outside ──
+  const [confirming, setConfirming] = useState(false);
   const latest = useRef({ fly, onClose, held });
-  latest.current = { fly, onClose, held };
+  latest.current = { fly, onClose, held: held || confirming };
   // On a narrow screen Back closes it, its flyout with it, and stays where it opened
   useCloseOnBack(true, onClose, narrow);
   // Going elsewhere from it (Configure models, a provider's How to fix) waits for its entry to come off first: the caller
@@ -342,7 +486,7 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
   };
   const help = onHelp && ((provider: string) => leave(() => onHelp(provider)));
   useEffect(() => {
-    const inside = (n: Node | null) => Boolean(n && (panel.current?.contains(n) || anchor.contains(n) || (n instanceof Element && n.closest("[data-model-flyout]"))));
+    const inside = (n: Node | null) => Boolean(n && (panel.current?.contains(n) || anchor.contains(n) || (n instanceof Element && n.closest("[data-model-flyout], [data-menu]"))));
     const down = (e: PointerEvent) => {
       if (!latest.current.held && !inside(e.target as Node | null)) latest.current.onClose();
     };
@@ -351,6 +495,7 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
     };
     const key = (e: globalThis.KeyboardEvent) => {
       if (latest.current.held || e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
+      if (document.querySelector("[data-menu]")) return;
       e.preventDefault();
       e.stopPropagation();
       const { fly: open, onClose: close } = latest.current;
@@ -381,14 +526,17 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
   // Keep the follow row and launcher summaries visible on opening; a new search or view starts at the top.
   const viewKey = query.trim().toLowerCase();
   useLayoutEffect(() => {
-    if (list.current) list.current.scrollTop = 0;
-  }, [viewKey, view, side]);
+    if (!list.current) return;
+    list.current.scrollTop = 0;
+    if (intent && !viewKey && view === "routes") list.current.querySelector("[data-agy-accounts]")?.scrollIntoView?.({ block: "nearest" });
+  }, [viewKey, view, side, intent?.launcher, placed]);
 
   // ── the hover that glides from row to row ──
   const hot = useRef<HTMLElement | null>(null);
   const glideTo = (row: HTMLElement | null) => {
     const g = glide.current;
-    if (!g) return;
+    const container = list.current;
+    if (!g || !container) return;
     if (hot.current && hot.current !== row) delete hot.current.dataset.glide;
     hot.current = row;
     if (!row) {
@@ -397,11 +545,37 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
     }
     row.dataset.glide = "";
     const appearing = g.style.opacity !== "1";
+    // Compute position relative to `list.current` (the glide overlay's containing block) rather than `row.offsetParent`,
+    // because groups like `data-panel-quick` and `data-panel-section="presets"` establish their own `position: relative`
+    // offset parents (#22232).
+    const cr = container.getBoundingClientRect();
+    const rr = row.getBoundingClientRect();
+    let left: number;
+    let top: number;
+    let rowW: number;
+    let rowH: number;
+    if (cr.width > 0 || cr.height > 0 || rr.width > 0 || rr.height > 0) {
+      left = rr.left - cr.left + container.scrollLeft;
+      top = rr.top - cr.top + container.scrollTop;
+      rowW = rr.width;
+      rowH = rr.height;
+    } else {
+      left = 0;
+      top = 0;
+      let cur: HTMLElement | null = row;
+      while (cur && cur !== container) {
+        left += cur.offsetLeft;
+        top += cur.offsetTop;
+        cur = cur.offsetParent as HTMLElement | null;
+      }
+      rowW = row.offsetWidth;
+      rowH = row.offsetHeight;
+    }
     // it appears where it is wanted and glides only between rows
     if (appearing) g.style.transition = "none";
-    g.style.transform = `translate(${row.offsetLeft}px, ${row.offsetTop}px)`;
-    g.style.width = `${row.offsetWidth}px`;
-    g.style.height = `${row.offsetHeight}px`;
+    g.style.transform = `translate(${left}px, ${top}px)`;
+    g.style.width = `${rowW}px`;
+    g.style.height = `${rowH}px`;
     g.style.opacity = "1";
     if (appearing) {
       void g.offsetHeight;
@@ -413,28 +587,33 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
     const a = document.activeElement;
     return a instanceof HTMLElement && a.matches("[data-panel-row]:focus-visible") ? a : null;
   };
-  // rows drawn again (a list read, a star) keep their glide where it was
+  // Clear stale hover highlight when the list switches view, side, or search filter (#22232).
+  useLayoutEffect(() => {
+    glideTo(restingRow());
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally clears glide on list-scope switches
+  }, [view, side, viewKey]);
+  // rows drawn again (a list read, a star, follow-row or note changes, or panel reposition) keep their glide aligned
   useLayoutEffect(() => {
     const h = hot.current;
     if (h && !h.isConnected) glideTo(null);
     else if (h) glideTo(h);
     else if (fly?.el.isConnected) glideTo(fly.el);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- follows the rows, view and the flyout
-  }, [sections, modelFirst, view, fly]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- follows the rows, layout shifts, and the flyout
+  }, [sections, modelFirst, view, side, fly, follow?.active, follow?.detail, follow?.warning, state.busy, state.note, routeNote, geo]);
 
   // ── what a row does ──
   // a pick of a row, a preset, an engine in a flyout or the follow row: everything waits for it; once applied, the setup
   // (not the follow row's: it is no model of its own) goes into Recent and the panel closes. The columns stay open for
   // the effort and the speed after a model (#12315): they close from outside, and Recent takes the last setup applied.
-  const lastApplied = useRef<PanelConfig | null>(null);
-  const pushRecent = useRef(store.pushRecent);
-  pushRecent.current = store.pushRecent;
-  useEffect(
-    () => () => {
-      if (lastApplied.current) pushRecent.current(lastApplied.current);
-    },
-    [],
-  );
+  const lastApplied = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    lastApplied.current?.();
+    lastApplied.current = null;
+  }, [machineId, scope]);
+  const remember = (setup: PanelConfig) => {
+    if (columns && mounted.current && activeMachine.current === machineId) lastApplied.current = () => store.pushRecent(setup);
+    else store.pushRecent(setup);
+  };
   const apply = async (run: () => boolean | Promise<boolean>, setup: PanelConfig | null): Promise<boolean> => {
     if (picking) return false;
     setPicking(true);
@@ -444,24 +623,54 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
     } catch {
       ok = false;
     }
-    if (ok && setup) {
-      if (columns) lastApplied.current = setup;
-      else store.pushRecent(setup);
-    }
+    if (ok && setup) remember(setup);
     if (!mounted.current) return ok;
     setPicking(false);
     if (ok && !columns) onClose();
     return ok;
   };
-  const pick = (row: PanelRow) => {
+  const needsAccount = (row: PanelRow) => intent && state.starting && accounts.length > 1 &&
+    row.kind === "model" && isAgyAccount(row.provider.id) && chosenAccount !== row.provider.id;
+  const pick = async (row: PanelRow, fromAccount = false) => {
+    if (!fromAccount && (row.accounts || needsAccount(row))) {
+      setStackKey(row.key);
+      return false;
+    }
+    if (legacySaved(row) && !await confirmSaved(row)) return false;
     if (columns) setSelectedKey(row.key);
-    return apply(() => (row.kind === "preset" && row.preset && onPreset ? onPreset(row.preset.key) : onPick(row.setup)), row.setup);
+    const was = state.current?.effort;
+    const select = isAgyAccount(row.provider.id) ? onPickAccount : onPick;
+    const ok = await apply(() => (row.kind === "preset" && row.preset && onPreset ? onPreset(row.preset.key) : select(row.setup)), row.setup);
+    // a switch keeps the effort (rowSetup); one the new model doesn't take is said, never dropped quietly (#26534)
+    if (ok && row.kind === "model" && !row.current && !state.starting && was && was !== AUTO_EFFORT && !row.setup.effort && !row.model.variants) {
+      toast(t("ui-modelpanel.effort_not_kept", { model: row.model.name, effort: effortTitle(was) }), "info");
+    }
+    return ok;
   };
 
-  const star = (row: PanelRow) => {
+  function legacySaved(row: PanelRow) {
+    return (row.kind === "favorite" || row.kind === "recent") && isAgyProvider(row.provider.id) && !row.setup.machineId;
+  }
+
+  async function confirmSaved(row: PanelRow) {
+    if (!machineId) return false;
+    setConfirming(true);
+    try {
+      const accepted = await askConfirm({ title: t("agy-profiles.confirm_machine", { launcher: row.provider.id, machine: machineId }),
+        confirmLabel: t("agy-profiles.use_account") });
+      if (!accepted || !mounted.current || activeMachine.current !== machineId) return false;
+      store.claimSaved(row.favorite ?? row.setup);
+      return true;
+    } finally {
+      setConfirming(false);
+    }
+  }
+
+  const star = async (row: PanelRow) => {
     if (row.kind === "favorite" && row.favorite) store.removeFavorite(row.favorite.uid);
     else if (row.kind === "recent" && row.starredUid) store.removeFavorite(row.starredUid);
     else {
+      if (legacySaved(row) && !await confirmSaved(row)) return;
       store.addFavorite(row.setup);
       setFlash(row.key);
     }
@@ -503,7 +712,7 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
     }
     if (row.current && live) {
       if (!(await applyLive(row, patch))) return false;
-      if (columns) lastApplied.current = cleanSetup({ ...row.setup, ...patch });
+      if (columns) remember(cleanSetup({ ...row.setup, ...patch }));
     }
     store.setOverride(row.provider.id, variants?.base ?? row.model.id, patch);
     return !row.current || live;
@@ -531,6 +740,11 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
   // picked with that level (a model listed per level: that level's own model). Either way the level is kept as the
   // one this model opens at next time.
   const chooseLevel = async (row: PanelRow, effort: string) => {
+    if (row.accounts || needsAccount(row)) {
+      setStackKey(row.key);
+      return;
+    }
+    if (legacySaved(row) && !await confirmSaved(row)) return;
     if (row.current && row.kind === "model") {
       await edit(row, { effort });
       return;
@@ -546,25 +760,59 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
     }
   };
   const levelOff = (row: PanelRow | undefined) =>
-    picking || Boolean(applying) || !row || row.kind === "preset" || row.kind === "typed" || (Boolean(rowBlock(row.provider, state, row.current)) && !(row.current && rowCustomizable(row, state, live)));
+    picking || Boolean(applying) || !row || row.kind === "preset" || row.kind === "typed" || (Boolean(rowBlock(row.provider, state, row.current, row.model)) && !(row.current && rowCustomizable(row, state, live)));
   const chooseSide = (id: string) => {
     setFly(null);
     setSelectedKey(null);
     setQuery("");
     setSide(id);
   };
+  const manageAccounts = machineId ? () => leave(onManageAccounts ?? (() => navigate(`${machinePath(machineId, { subview: "management" })}#agy-accounts`))) : undefined;
+  const accountStrip = (provider: PanelProvider) => isAgyAccount(provider.id) && (
+    <AgyAccountStrip accounts={accounts} profiles={profiles} onRetry={retryAccounts} selected={provider.id} frozen={picking}
+      model={intent?.model || levelRow?.setup.model || (isAgyAccount(state.current?.provider) ? state.current?.model : undefined)}
+      onManage={manageAccounts} onSelect={account => {
+        setChosenAccount(account.id);
+        chooseSide(account.id);
+        setExpanded(now => new Set([...Array.from(now).filter(id => !isAgyAccount(id)), account.id]));
+        const target = intent?.model && account.models?.find(item => item.id === intent.model && !item.custom);
+        const profile = profiles.find(item => item.launcher === account.id);
+        if (target && !account.error && !account.loading && profile?.signed_in !== false && profile?.enabled !== false && !rowBlock(account, state, false, target)) {
+          const setup = { provider: account.id, model: target.id };
+          void apply(() => onPickAccount(setup), setup);
+        }
+      }} />
+  );
+  // an engine moves to its route on the channel chosen now, else its own sign-in, else its first; a channel to the
+  // chosen engine's route on it (a channel the engine has no route on is greyed and can't be chosen)
+  const chooseRuntime = (runtime: string) => {
+    const id = sourceFor(axes, runtime, sideEntry?.channel);
+    if (id) chooseSide(id);
+  };
+  const chooseChannel = (channel: string) => {
+    const runtime = sideEntry?.runtime ?? axes.entries.find((e) => e.channel === channel)?.runtime;
+    const id = pairSource(axes, runtime, channel);
+    if (id) chooseSide(id);
+  };
   const toggleView = () => {
     setFly(null);
     setSelectedKey(null);
     setQuery("");
     if (view === "models") {
-      const target = levelRow?.provider.id ?? state.current?.provider ?? providers[0]?.id ?? SAVED_SIDE;
+      const target = levelRow?.provider.id ?? state.current?.provider ?? visibleProviders[0]?.id ?? providers[0]?.id ?? SAVED_SIDE;
       setSide(target);
       if (target !== SAVED_SIDE) setExpanded(new Set([target]));
+      setRoutingMode("launchers");
       setView("routes");
     } else {
       setView("models");
     }
+  };
+  const toggleRoutingMode = () => {
+    setFly(null);
+    setSelectedKey(null);
+    setQuery("");
+    setRoutingMode((m) => (m === "launchers" ? "axes" : "launchers"));
   };
 
   const openFlyout = (row: PanelRow, el: HTMLElement, toggle: boolean, keyboard: boolean) => {
@@ -589,7 +837,8 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
     } else if (e.key === "Enter" && searching) {
       // a search and Enter: the first row that can be picked (a typed ID's "Use …" too)
       e.preventDefault();
-      const first = rows.find((r) => !rowBlock(r.provider, state, r.current));
+      const first = (intent && rows.find(row => row.accounts)) ??
+        rows.find(row => row.accounts || !rowBlock(row.provider, state, row.current, row.model));
       if (first) void pick(first);
     }
   };
@@ -609,21 +858,23 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
     if (row.kind === "preset") return { text: `${name} · ${row.preset?.description || row.model.name}` };
     if (row.model.custom) return { text: `${name} · ${t("ui-modelpanel.typed_before")}` };
     if (modelFirst && !columns && row.kind === "model") {
-      const q = weeklyQuota(quotas?.[row.provider.id]);
+      const q = isAgyAccount(row.provider.id) ? undefined : weeklyQuota(quotas?.[row.provider.id]);
       const via = q ? `${name} · ${q.remaining}%` : name;
       return { text: row.model.description ? `${via} · ${row.model.description}` : via };
     }
     if (row.kind === "model" && row.model.providerDefault && row.model.description) {
       return { text: searching ? `${name} · ${row.model.description}` : row.model.description };
     }
-    if (!searching && !columns && row.kind === "model" && providers.some((p) => p.id !== row.provider.id && p.models?.some((m) => m.name === row.model.name))) return { text: name };
-    if (!searching && row.kind === "model") return { text: row.model.description ?? "", describes: true };
+    if (!searching && !columns && row.kind === "model" && shownProviders.some((p) => p.id !== row.provider.id && p.models?.some((m) => m.name === row.model.name))) return { text: name };
+    // every model row says what it is in a line (#26534): its list's description, else the thinking it takes (the
+    // provider is the left column's already)
+    if (!searching && row.kind === "model") return { text: row.model.description || effortRange(row.model.efforts), describes: true };
     return { text: name };
   };
 
   const routeTagOf = (row: PanelRow) => {
     if (!modelFirst || !columns || row.kind === "favorite" || row.kind === "recent" || row.kind === "typed") return undefined;
-    const q = weeklyQuota(quotas?.[row.provider.id]);
+    const q = isAgyAccount(row.provider.id) ? undefined : weeklyQuota(quotas?.[row.provider.id]);
     if (!modelFirst.multiProvider && !q) return undefined;
     return {
       label: row.provider.name,
@@ -636,17 +887,24 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
     const customizable = rowCustomizable(row, state, live);
     const removes = row.kind === "favorite" || (row.kind === "recent" && Boolean(row.starredUid));
     const two = second(row);
+    const stack = row.accounts ?? (stackKey === row.key && needsAccount(row) ? [row] : undefined);
+    const first = stack?.find(item => item.provider.id === row.provider.id) ?? stack?.[0];
+    const extra = stack ? (accountCount(stack.map(item => item.provider)) ?? 1) - 1 : 0;
+    const identity = first?.provider.id === "agy" ? t("agy-profiles.default_badge") : first?.provider.id.slice(4);
     return (
+      <Fragment key={row.key}>
       <Row
-        key={row.key}
+        stack={stack && { label: `${identity}${extra ? ` +${extra}` : ""}`, open: stackKey === row.key,
+          toggle: () => setStackKey(stackKey === row.key ? undefined : row.key) }}
         row={row}
         asButton
         dense={columns}
+        showPrice={showPrice}
         routeTag={routeTagOf(row)}
         second={two.text}
         keepSecond={searching || row.kind === "recent" || row.kind === "favorite" || Boolean(modelFirst && !columns) || Boolean(row.kind === "model" && row.model.providerDefault)}
         describes={two.describes || row.kind === "preset"}
-        blocked={rowBlock(row.provider, state, row.current)}
+        blocked={rowBlock(row.provider, state, row.current, row.model)}
         customizable={customizable}
         flyoutOpen={fly?.key === row.key}
         starred={removes || flash === row.key}
@@ -658,12 +916,23 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
         onCustomizeKey={(el) => openFlyout(row, el, false, true)}
         onForget={onForget && (() => onForget(row.provider.id, row.model.id))}
       />
+      {stack && stackKey === row.key && <AgyAccountStrip accounts={stack.map(item => item.provider)} rows={stack}
+        model={row.model.variants ? row.model.id : undefined}
+        selected={state.current?.provider} profiles={profiles} onRetry={retryAccounts} frozen={picking || Boolean(state.busy)}
+        onManage={manageAccounts} onSelect={account => {
+          const choice = stack.find(item => item.provider === account);
+          if (choice && !rowBlock(account, state, choice.current, choice.model)) void pick(choice, true);
+        }} />}
+      </Fragment>
     );
   };
   // why the launcher chosen in the left column can't take a pick, its check's status or its list's error: said once,
   // above its models (the left column says it only in a tooltip)
   const sideNote = (p: PanelProvider, hideUnavailable = false) => {
-    const why = hideUnavailable && !(p.unavailable && help) ? undefined : (p.unavailable || p.locked);
+    const unavailable = p.unavailable && p.unavailableUntil
+      ? [p.unavailable, t("ui-modelpanel.quota_exhausted"), t("ui-modelpanel.quota_reset_estimate", { reset: quotaReset(p.unavailableUntil) })].join(" · ")
+      : p.unavailable;
+    const why = hideUnavailable && !(p.unavailable && help) ? undefined : (unavailable || p.locked);
     const status = p.status && p.status !== why ? p.status : undefined;
     if (!why && !status && !p.error) return null;
     return (
@@ -700,15 +969,20 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
     const p = s.provider!;
     const loading = s.loading || p.loading;
     const refresh = onReload && p.models !== null && !p.error && !p.unavailable && !p.locked;
-    if (!loading && !refresh) return null;
+    const checkQuota = onCheckQuota && p.engine === "agy";
+    if (!loading && !refresh && !checkQuota) return null;
     return (
-      <div className="flex items-center justify-end px-2">
+      <div className="flex items-center justify-end gap-1 px-2">
         {loading && (
           <div role="status" className="mr-auto flex items-center gap-2 px-1 py-2 text-label text-ink-3">
             <Spinner size={12} />
             {t("ui-modelpanel.loading")}
           </div>
         )}
+        {checkQuota && <QuotaRecheckButton key={`${machineId}\n${p.id}`} onCheck={async () => {
+          await onCheckQuota!(p.id);
+          if (isAgyAccount(p.id)) accountData.retry();
+        }} />}
         {refresh && (
           <Button
             tone="quiet"
@@ -799,11 +1073,11 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
   }[];
 
   const room = phone ? "calc(100vw - 16px)" : "calc(100vw - 48px)";
-  const desktopWidth = dualView && view === "models" ? "520px" : "640px";
+  const desktopWidth = dualView && view === "models" ? "520px" : routingMode === "axes" ? "800px" : "640px";
   const style: CSSProperties & Record<string, string | number | undefined> = {
     left: geo?.left ?? 0,
     top: geo?.top ?? 0,
-    // desktop columns: 520px for 2-col model-first view, 640px for 3-col routes view; one column: as wide as it has been
+    // desktop columns: 520px for 2-col model-first view, 640px for 3-col launcher-first view, 800px for 4-col advanced Engine × Channel routing; one column: as wide as it has been
     ...(columns ? { width: `min(${desktopWidth}, ${room})` } : { minWidth: width ? `max(300px, min(${width}px, ${room}))` : undefined, maxWidth: `min(460px, ${room})` }),
     visibility: geo ? undefined : "hidden",
     "--model-panel-from": geo?.from,
@@ -820,8 +1094,9 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
         aria-label={t("ui-modelpanel.list")}
         data-model-panel
         data-panel-view={dualView ? view : undefined}
-        data-held={held || undefined}
-        className={cx("fixed flex w-max min-w-[300px] flex-col overflow-hidden rounded-[12px] bg-surface text-ink shadow-overlay", held ? "z-30" : "z-50")}
+        data-panel-routing={columns && !modelFirst ? routingMode : undefined}
+        data-held={held || confirming || undefined}
+        className={cx("fixed flex w-max min-w-[300px] flex-col overflow-hidden rounded-[12px] bg-surface text-ink shadow-overlay", held || confirming ? "z-30" : "z-50")}
         style={style}
       >
         <div
@@ -832,6 +1107,11 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
         >
           {header && <div className="shrink-0">{header}</div>}
           {banner && <div className="shrink-0">{banner}</div>}
+          {autoRoute && (
+            <div data-panel-auto-route title={autoRoute} className="shrink-0 truncate border-b border-line px-3.5 py-1.5 text-submeta text-ink-3">
+              {t("ui-modelpanel.axis_auto_route", { route: autoRoute })}
+            </div>
+          )}
           <div className="flex shrink-0 items-center gap-2 border-b border-line px-3.5 py-3 text-ink-3">
             <Icon name="search" size={14} className="shrink-0" />
             <input
@@ -852,7 +1132,30 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
             />
           </div>
           <div ref={body} className="flex min-h-0 min-w-0 shrink" style={{ height: geo?.body ?? BODY }}>
-            {columns && !modelFirst && <LauncherColumn providers={providers} state={state} quotas={quotas} side={side} saved={quick.length > 0 || presetSections.length > 0} frozen={picking} onSide={chooseSide} />}
+            {columns && !modelFirst && (
+              routingMode === "axes" ? (
+                <>
+                  <AxisColumn axis="runtime" title={t("ui-modelpanel.axis_runtime")} options={axisRuntimes} selected={sideEntry?.runtime} frozen={picking} saved={quick.length > 0 || presetSections.length > 0} savedOn={side === SAVED_SIDE} onSaved={() => chooseSide(SAVED_SIDE)} onSelect={chooseRuntime} />
+                  <AxisColumn axis="channel" title={t("ui-modelpanel.axis_channel")} options={axisChannels} selected={sideEntry?.channel} frozen={picking} onSelect={chooseChannel} />
+                </>
+              ) : (
+                <LauncherColumn
+                  providers={products}
+                  accountCount={machineId || accounts.length > 1 ? accountCount(accounts) ?? null : undefined}
+                  state={state}
+                  quotas={quotas}
+                  side={side}
+                  saved={quick.length > 0 || presetSections.length > 0}
+                  frozen={picking}
+                  onSide={chooseSide}
+                  canHide={machineId ? canHideLauncher : undefined}
+                  onHide={machineId ? hideLauncher : undefined}
+                  hiddenProviders={hiddenProviders}
+                  onRestore={machineId ? hiddenStore.restore : undefined}
+                  onRestoreAll={machineId ? hiddenStore.restoreAll : undefined}
+                />
+              )
+            )}
             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
               <div
                 ref={list}
@@ -899,6 +1202,12 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
                             {modelFirst.quick.map(renderRow)}
                           </div>
                         )}
+                        {/* the presets stay one tap away in the default view too (New Agent's Agent presets) */}
+                        {presetSections.map((s) => (
+                          <div key={s.key} role="group" aria-label={t("ui-modelpanel.presets")} data-panel-section="presets" className="relative mb-1 border-b border-line pb-1">
+                            {s.rows.map(renderRow)}
+                          </div>
+                        ))}
                         {renderFamilyBlocks(modelFirst.blocks, modelFirst.rows)}
                         {modelFirst.loading && <div role="status" className="flex items-center gap-2 px-3 py-2 text-label text-ink-3"><Spinner size={12} />{t("ui-modelpanel.loading")}</div>}
                       </>
@@ -926,6 +1235,7 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
                     </>
                   ) : sideSection ? (
                     <div role="group" aria-label={sideSection.provider!.name} data-panel-section="provider">
+                      {accountStrip(sideSection.provider!)}
                       {sideNote(sideSection.provider!, Boolean(routeNote))}
                       {routeNote && <div className="mb-1.5 px-1">{routeNote}</div>}
                       {catalogActions(sideSection)}
@@ -954,6 +1264,7 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
                           <LauncherRow
                             key={p.id}
                             provider={p}
+                            product={isAgyAccount(p.id) && accounts.length > 1}
                             state={state}
                             quota={quotas?.[p.id]}
                             expanded={false}
@@ -970,39 +1281,62 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
                         {loading && <div role="status" className="flex items-center gap-2 px-3 py-2 text-label text-ink-3"><Spinner size={12} />{t("ui-modelpanel.loading")}</div>}
                       </>
                     ) : (
-                      sections.map((s) => (
-                        <div key={s.key} role="group" aria-label={s.provider!.name} data-panel-section="provider">
-                          <LauncherRow
-                            provider={s.provider!}
-                            state={state}
-                            quota={quotas?.[s.provider!.id]}
-                            expanded={expanded.has(s.provider!.id)}
-                            frozen={picking}
-                            onToggle={() => toggleLauncher(s.provider!.id)}
-                            onReload={onReload}
-                            onHelp={help}
-                          />
-                          {expanded.has(s.provider!.id) && (
-                            <div className="ml-2 border-l border-line pl-1">
-                              {catalogActions(s)}
-                              {renderBlocks(s)}
-                            </div>
-                          )}
-                        </div>
-                      ))
+                      <>
+                        {visibleSections.map((s) => (
+                          <div key={s.key} role="group" aria-label={s.provider!.name} data-panel-section="provider">
+                            <LauncherRow
+                              provider={s.provider!}
+                              product={isAgyAccount(s.provider!.id) && accounts.length > 1}
+                              state={state}
+                              quota={quotas?.[s.provider!.id]}
+                              expanded={expanded.has(s.provider!.id)}
+                              frozen={picking}
+                              onToggle={() => toggleLauncher(s.provider!.id)}
+                              onReload={onReload}
+                              onHelp={help}
+                              onHide={canHideLauncher(s.provider!) ? () => hideLauncher(s.provider!.id) : undefined}
+                            />
+                            {expanded.has(s.provider!.id) && (
+                              <div className="ml-2 border-l border-line pl-1">
+                                {accountStrip(s.provider!)}
+                                {catalogActions(s)}
+                                {renderBlocks(s)}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                        {hiddenProviders.length > 0 && machineId && (
+                          <div className="mt-1 border-t border-line pt-1">
+                            <HiddenLaunchersButton providers={hiddenProviders} frozen={picking} onRestore={hiddenStore.restore} onRestoreAll={hiddenStore.restoreAll} />
+                          </div>
+                        )}
+                      </>
                     )}
                   </>
                 )}
               </div>
             </div>
-            {columns && <LevelColumn row={levelRow} disabled={levelOff(levelRow)} onLevel={(effort) => levelRow && void chooseLevel(levelRow, effort)} />}
+            {columns && <LevelColumn row={effortRow} showPrice={showPrice} disabled={levelOff(effortRow)} onLevel={(effort) => effortRow && void chooseLevel(effortRow, effort)} />}
           </div>
-          <div className="flex shrink-0 items-center gap-2 border-t border-line px-3.5 py-[9px]">
+          <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-line px-3.5 py-[9px]">
             {columns && levelRow?.model.speeds && levelRow.kind !== "preset" && (
               <SpeedSwitch options={levelRow.model.speeds} speed={levelRow.setup.speed} disabled={picking || Boolean(applying) || !rowCustomizable(levelRow, state, live)} onSpeed={(speed) => void edit(levelRow, { speed })} />
             )}
             {columns && levelRow?.kind === "model" && levelRow.current && currentExtra && <div data-panel-extra className="min-w-0">{currentExtra}</div>}
             <div className={cx("flex shrink-0 items-center gap-3", (columns || dualView) && "ml-auto")}>
+              {columns && !modelFirst && (routingMode === "axes" || axes.channels.length > 1) && (
+                <button
+                  type="button"
+                  data-panel-routing-toggle
+                  disabled={picking}
+                  onClick={toggleRoutingMode}
+                  className="flex shrink-0 items-center gap-1 text-meta whitespace-nowrap text-ink-2 transition-colors duration-150 hover:text-ink disabled:opacity-50"
+                >
+                  {routingMode === "axes" && <Icon name="chevronLeft" size={13} className="shrink-0" />}
+                  <span>{t(routingMode === "axes" ? "ui-modelpanel.choose_route" : "ui-modelpanel.advanced_routing")}</span>
+                  {routingMode === "launchers" && <Icon name="chevronRight" size={13} className="shrink-0" />}
+                </button>
+              )}
               {dualView && (
                 <button
                   type="button"
@@ -1044,7 +1378,8 @@ export function ModelPanel({ anchor, onClose, providers, state, scope, onPick, o
           reposition={sections}
           extra={!columns && flyRow.kind === "model" && flyRow.current ? currentExtra : undefined}
           setupElsewhere={columns}
-          engines={engines ? engineChoices(providers, flyRow, state) : undefined}
+          showPrice={showPrice}
+          engines={engines ? engineChoices(shownProviders, flyRow, state) : undefined}
           onEngine={(choice) => {
             const setup = engineSetup(choice, flyRow.setup);
             void apply(() => onPick(setup), setup);

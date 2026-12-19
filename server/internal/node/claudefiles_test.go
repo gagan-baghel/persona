@@ -78,7 +78,7 @@ func TestLiveClaudesForgetsRemovedAndDeadFiles(t *testing.T) {
 	n, _, home := herdrNode(t)
 	old := time.Now().Add(-time.Hour)
 	path := claudeFileAt(t, home, os.Getpid(), "0bd545f1-681d-4d98-bf5a-eb7c1251a0f0", old)
-	claudeFileAt(t, home, 999999, "2e2f25fd-6a4c-4ebb-8615-788af4aaa7e2", old) // no such process
+	claudeFileAt(t, home, deadPID, "2e2f25fd-6a4c-4ebb-8615-788af4aaa7e2", old) // no such process
 	if got := len(n.liveClaudes()); got != 1 {
 		t.Fatalf("%d live claudes, want 1 (the dead one's file does not count)", got)
 	}

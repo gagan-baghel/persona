@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="designsystem_agent_comm_section_title">Agent communication</string>
+    <string name="designsystem_agent_comm_channel_lark">Lark (lark-cli)</string>
+    <string name="designsystem_agent_comm_identity_bot">Bot</string>
+    <string name="designsystem_agent_comm_identity_user">Me</string>
+    <string name="designsystem_agent_comm_status_active">Active</string>
+    <string name="designsystem_agent_comm_status_expired">Expired</string>
+    <string name="designsystem_agent_comm_task_badge">Task %1$s</string>
+    <string name="designsystem_agent_comm_label_topic">Topic</string>
+    <string name="designsystem_agent_comm_label_channel">Channel &amp; sender</string>
+    <string name="designsystem_agent_comm_channel_sender">%1$s · %2$s</string>
+    <string name="designsystem_agent_comm_label_capabilities">Permissions</string>
+    <string name="designsystem_agent_comm_capabilities_send_read">Send messages and read new messages (no purchase, delete, or approval)</string>
+    <string name="designsystem_agent_comm_capabilities_read_only">Read new messages only</string>
+    <string name="designsystem_agent_comm_label_recipients">Recipients</string>
+    <string name="designsystem_agent_comm_label_agent">Agent session</string>
+    <string name="designsystem_agent_comm_label_task">Bound task</string>
+    <string name="designsystem_agent_comm_label_expires">Expires</string>
+    <string name="designsystem_agent_comm_until_task_done">Ends when the task finishes or at the deadline, whichever comes first.</string>
+    <string name="designsystem_agent_comm_label_groups">Group messages</string>
+    <string name="designsystem_agent_comm_label_everyone">Everyone mentions</string>
+    <string name="designsystem_agent_comm_label_source">Source</string>
+    <string name="designsystem_agent_comm_yes">Allowed</string>
+    <string name="designsystem_agent_comm_no">Not allowed</string>
+    <string name="designsystem_agent_comm_revoke_note">Revocable anytime. Does not recall messages already sent.</string>
+    <string name="designsystem_agent_comm_revoke_button">Revoke…</string>
+    <string name="designsystem_agent_comm_revoke_dialog_title">Revoke communication grant?</string>
+    <string name="designsystem_agent_comm_revoke_dialog_body">This permanently removes the grant. The Agent will no longer send or read delegated messages under this scope. Messages already sent are not recalled.</string>
+    <string name="designsystem_agent_comm_revoke_dialog_confirm">Revoke grant</string>
+    <string name="designsystem_agent_comm_revoke_failed">Couldn\'t revoke this grant. It\'s still active. Check the connection and try again.</string>
+    <string name="designsystem_agent_comm_revoked_toast">Communication grant revoked</string>
+    <string name="designsystem_agent_comm_source_main">Main chat</string>
+    <string name="designsystem_agent_comm_source_chat">A chat</string>
+    <string name="designsystem_agent_comm_source_settings">Settings</string>
+    <string name="designsystem_agent_comm_all_chats">All chats</string>
+    <string name="designsystem_agent_comm_scenario_inbox_reply">Suggested Inbox replies</string>
+    <string name="designsystem_agent_comm_scenario_assistant_message">Assistant-authored messages</string>
+</resources>

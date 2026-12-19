@@ -15,7 +15,7 @@ import (
 )
 
 // Deleting a conversation (issue #801) only takes it out of the apps' lists: the hub notes when (settings
-// sessions.deleted, by "machine/session id") and leaves out of what it sends the apps an offline session that has
+// sessions.deleted, by "machine/conversation id") and leaves out of what it sends the apps an offline session that has
 // not been used since. The transcript stays on its computer; once the session is used again (resumed, a new
 // message) it is listed again. A start that failed (start_error) goes the same way, right away instead of when the
 // node forgets it. A finished one that is still open (idle, seen) goes too. Running sessions and the assistant's
@@ -92,21 +92,23 @@ func (h *Hub) deletedAt(machine string) map[string]time.Time {
 	return out
 }
 
-// stillDeleted reports whether s stays out of the list given when it was deleted: it has not run or been used since.
-// Finished, seen (idle) and interrupted sessions count like offline: the user asked for it to go, and only new work
-// brings it back (#6433 follow-up). Status alone is no use: being looked at turns done into idle, a Codex App thread
-// reads done / idle for days after its last turn (codex_desktop.go), and a restart can mark an unchanged transcript
-// interrupted. What counts is a turn running (working, blocked) or a newer updated_at, the session's last real exchange.
-func stillDeleted(s proto.Session, at time.Time) bool {
-	finished := s.Status == proto.StatusOffline || s.Status == proto.StatusDone || s.Status == proto.StatusIdle ||
-		s.Status == proto.StatusUnknown || s.Status == proto.StatusInterrupted
-	return finished && !s.Starting && !s.Assistant && s.PendingInteractions == 0 && !s.UpdatedAt.After(at)
+// deletedSnapshot returns a copy of all hub deletion notes ("machine/conversation id" → when deleted),
+// or false while the settings could not be read.
+func (h *Hub) deletedSnapshot(ctx context.Context) (map[string]time.Time, bool) {
+	b := &h.deleted
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !h.deletedLocked(ctx) {
+		return nil, false
+	}
+	out := make(map[string]time.Time, len(b.m))
+	maps.Copy(out, b.m)
+	return out, true
 }
 
 // sessionHiddenByDeletion applies the same precedence to normal and archived lists.
 func sessionHiddenByDeletion(s proto.Session, deleted map[string]time.Time) bool {
-	at, ok := deleted[s.SessionID]
-	return ok && (s.ArchiveChangedAt == nil || !s.ArchiveChangedAt.After(at)) && stillDeleted(s, at)
+	return proto.SessionHiddenByDeletion(s, deleted)
 }
 
 // shown is list (a machine's decorated sessions) without the ones the user deleted: what the apps get. When none is
@@ -155,7 +157,7 @@ func (h *Hub) deleteSession(w http.ResponseWriter, r *http.Request, m *Machine) 
 	case s.Assistant:
 		writeErr(w, http.StatusBadRequest, errDeleteAssistant)
 		return
-	case s.Starting || s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked:
+	case s.Starting || s.Status == proto.StatusWorking || (s.Status == proto.StatusBlocked && !s.IsUnanswerableClaudeBg()):
 		writeErr(w, http.StatusConflict, errDeleteRunning)
 		return
 	case holdsMessages(s):
@@ -164,10 +166,11 @@ func (h *Hub) deleteSession(w http.ResponseWriter, r *http.Request, m *Machine) 
 		writeErr(w, http.StatusConflict, errDeleteHeld)
 		return
 	}
-	if err := h.noteDeleted(r.Context(), m.cfg.ID, id, time.Now().UTC()); err != nil {
+	if err := h.noteDeleted(r.Context(), m.cfg.ID, s.ConversationID(), time.Now().UTC()); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	h.sessionCache.Invalidate(m.cfg.ID, id)
 	h.sessionsChanged(m) // the apps get the list without it now
 	writeJSON(w, map[string]any{"ok": true})
 }
@@ -186,8 +189,8 @@ func (h *Hub) noteDeleted(ctx context.Context, machine, id string, at time.Time)
 	}
 	b := &h.deleted
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if !h.deletedLocked(ctx) {
+		b.mu.Unlock()
 		return errors.New("deleted sessions could not be read")
 	}
 	next := make(map[string]time.Time, len(b.m)+1)
@@ -204,8 +207,11 @@ func (h *Hub) noteDeleted(ctx context.Context, machine, id string, at time.Time)
 	mine[sid] = at
 	byMachine[mk] = mine
 	if err := h.store.PutSetting(ctx, deletedSessionsKey, next); err != nil {
+		b.mu.Unlock()
 		return err
 	}
 	b.m, b.byMachine = next, byMachine
+	b.mu.Unlock()
+	h.deletedSessionsChanged()
 	return nil
 }

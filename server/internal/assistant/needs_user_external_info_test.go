@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -52,6 +53,11 @@ func setupNeedsUserTaskWithLark(t *testing.T, st Store) (*Service, *fakeHub, Tod
 	t.Helper()
 	presenceTimes(t, 0, 0)
 	ownerTurnTimes(t, 0, 0)
+	return newNeedsUserTaskWithLark(t, st)
+}
+
+func newNeedsUserTaskWithLark(t *testing.T, st Store) (*Service, *fakeHub, Todo, func() []string, func() []string) {
+	t.Helper()
 	s, f, todo, posts, _ := conclusionServiceOn(t, st, false)
 	var mu sync.Mutex
 	var updatedCards []string
@@ -268,6 +274,7 @@ func TestNeedsUserExternalInfoDraftPRFeedbackKeepsDecision(t *testing.T) {
 
 	supervisor.Status = proto.StatusIdle
 	hub.setSessions("server", supervisor)
+	s.drainRelays("server", []proto.Session{supervisor}) // the node lists it idle: what waited for its turn may go
 	s.supervise.mu.Lock()
 	s.supervise.last = time.Time{}
 	s.supervise.mu.Unlock()
@@ -345,6 +352,20 @@ func TestInboxAndThreadAndPrereqSignalsWakeDuringNeedsUser(t *testing.T) {
 		}
 		if got := askOf(s, todo.ID); got == nil || !got.AcceptedAt.IsZero() || todoNow(s, todo.ID).Supervision.State != reviewNeedsUser {
 			t.Fatalf("inbox wake mutated needs_user state or card: %+v", got)
+		}
+	})
+
+	t.Run("a linked thread of a PR the task does not deliver stays quiet", func(t *testing.T) {
+		s, _, todo, _, _ := setupNeedsUserTaskWithLark(t, nil)
+		turnInboxSignalsOn(t, s)
+		holdDigest(s)
+		it := linkedItem(s, "github:pr12", todo.ID, "c1", "Please rebase onto main.", 1)
+		s.inbox.mu.Lock()
+		it.Source, it.Connector = "github", &InboxConnector{Thread: "example/app#12", URL: "https://github.com/example/app/pull/12"}
+		s.inbox.mu.Unlock()
+		s.superviseInbox(context.Background(), []*InboxItem{it}, map[*InboxItem]bool{it: true})
+		if got := pendingKinds(s, todo.ID); slices.ContainsFunc(got, func(k string) bool { return strings.HasPrefix(k, sigNeedsUserExternalInfo) }) {
+			t.Fatalf("a comment on another task's PR woke the needs_user supervisor: %v", got)
 		}
 	})
 
@@ -510,7 +531,7 @@ func TestTaskReviewSupersedesNeedsUserCleanlyAcrossVerdicts(t *testing.T) {
 		},
 		{
 			name: "updated_needs_user",
-			args: map[string]any{
+			args: map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 				"verdict":         "needs_user",
 				"why_owner":       whyIrreversible,
 				"reason":          "PR #42 approved; confirm production deploy window?",

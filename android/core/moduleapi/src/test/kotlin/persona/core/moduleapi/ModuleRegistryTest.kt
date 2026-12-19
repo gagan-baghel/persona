@@ -165,6 +165,7 @@ class ModuleRegistryTest {
     @Test fun theContractsDefaultsAddNothing() {
         val bare = object : PersonaModule { override val id = "bare" }
         assertEquals(null, bare.feature)
+        assertFalse(bare.keepsHistory)
         assertEquals(null, bare.services(hub))
         assertTrue(bare.settingsPages().isEmpty())
         assertTrue(bare.audioUses.isEmpty())
@@ -187,5 +188,25 @@ class ModuleRegistryTest {
         val registry = ModuleRegistry(listOf(first, second))
         assertSame(first, registry.modules[0])
         assertSame(second, registry.active(emptySet())[1])
+    }
+
+    @Test fun keepsHistoryModulesStayInPageModulesWhileInactive() {
+        val page = ModuleSettingsPage("weekly-review", 0, persona.core.designsystem.icons.PersonaIcons.recent, Page)
+        val historyModule = object : PersonaModule {
+            override val id = "weekly-review"
+            override val feature = ModuleRegistry.moduleFeature(id)
+            override val keepsHistory = true
+            override fun settingsPages() = listOf(page)
+        }
+        val registry = ModuleRegistry(listOf(gated, historyModule))
+        val offFeatures = setOf(ModuleRegistry.MODULES_MARKER)
+        assertTrue(registry.active(offFeatures).isEmpty())
+        assertTrue(registry.settingsPages(offFeatures).isEmpty())
+        assertEquals(listOf(historyModule), registry.pageModules(offFeatures))
+
+        val onFeatures = setOf(ModuleRegistry.MODULES_MARKER, ModuleRegistry.moduleFeature("weekly-review"))
+        assertEquals(listOf(historyModule), registry.active(onFeatures))
+        assertEquals(listOf(page), registry.settingsPages(onFeatures))
+        assertEquals(listOf(historyModule), registry.pageModules(onFeatures))
     }
 }

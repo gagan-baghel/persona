@@ -25,13 +25,17 @@ baseline's "exceptions": {metric: {name: {"count": n, "pr": "#N", "why": "..."}}
 for review to see. --update only lowers: it drops names that are gone and lowers counts, and it refuses to raise or
 add a name (in "metrics" or "wide") or to create a baseline. With a base (--base, else CI_BASE_SHA;
 scripts/ci/ratchet_base.py) the baseline's own metrics and wide counts may not rise or gain a name against the merge
-base. Needs Go. See docs/operations/testing.md ("Count
-ratchets") and docs/lessons/testing.md.
+base. The counts are produced by the Go counter in server/internal/archguard/wirecount: the default backend runs
+`go test -count=1 -run ^TestEmit$` (run_counter). On a machine that must not compile Go, --counts-file (or the
+WIRE_COUNTS_FILE environment variable) reads the JSON document TestEmit writes to WIRE_COUNTS_OUT instead, so the
+same comparison runs against an artifact produced on a Go-capable gate runner; CI and the merge gate keep the Go
+default. See docs/operations/testing.md ("Count ratchets") and docs/lessons/testing.md.
 """
 import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -41,7 +45,11 @@ import ratchet_base  # noqa: E402
 
 BASELINE_REL = "scripts/ci/wire_types_baseline.json"
 COUNTER_PKG = "./internal/archguard/wirecount/"
+# A precomputed counts document (the JSON wirecount.TestEmit writes to WIRE_COUNTS_OUT). When set, the ratchet reads
+# it instead of spawning Go, so the comparison can run on a machine that never compiles the counter.
+COUNTS_FILE_ENV = "WIRE_COUNTS_FILE"
 GO_TIMEOUT = 300
+_PR_REF = re.compile(r"#[1-9][0-9]*\Z")
 METRICS = ("bare-enum-state", "bare-enum-kind", "bare-enum-type", "bare-enum-role", "bare-id", "bare-error",
            "map-any", "raw-json", "ptr-time", "ptr-bool", "ptr-error-string", "inline-event", "write-json-map",
            "literal-call")
@@ -78,28 +86,44 @@ def parse_baseline(text, label="baseline"):
     metrics = data.get("metrics") if isinstance(data, dict) else None
     if not isinstance(metrics, dict):
         raise WireTypesError("wire types ratchet: {0} has no \"metrics\" object".format(label))
+    raw_exceptions = data.get("exceptions")
+    if raw_exceptions is not None and not isinstance(raw_exceptions, dict):
+        raise WireTypesError("wire types ratchet: {0}: \"exceptions\" is not an object".format(label))
     exceptions = {}
-    for metric, names in (data.get("exceptions") or {}).items():
+    for metric, names in (raw_exceptions or {}).items():
+        if metric not in METRICS:
+            raise WireTypesError("wire types ratchet: {0}: exceptions has unknown metric {1}".format(label, metric))
+        if not isinstance(names, dict):
+            raise WireTypesError("wire types ratchet: {0}: exceptions.{1} is not an object".format(label, metric))
         for name, entry in names.items():
-            if not (isinstance(entry, dict) and isinstance(entry.get("count"), int) and entry["count"] > 0
-                    and str(entry.get("pr", "")).startswith("#") and entry.get("why")):
+            count = entry.get("count") if isinstance(entry, dict) else None
+            pr = entry.get("pr") if isinstance(entry, dict) else None
+            why = entry.get("why") if isinstance(entry, dict) else None
+            if not (isinstance(entry, dict) and not isinstance(count, bool) and isinstance(count, int) and count > 0
+                    and isinstance(pr, str) and _PR_REF.fullmatch(pr)
+                    and isinstance(why, str) and why.strip()):
                 raise WireTypesError("wire types ratchet: {0}: exception {1} {2} needs count, pr (#N) and why".format(
                     label, metric, name))
-            exceptions.setdefault(metric, {})[name] = entry["count"]
+            exceptions.setdefault(metric, {})[name] = count
     for metric, names in metrics.items():
         if metric not in METRICS:
             raise WireTypesError("wire types ratchet: {0}: unknown metric {1}".format(label, metric))
+        if not isinstance(names, dict):
+            raise WireTypesError("wire types ratchet: {0}: metrics.{1} is not an object".format(label, metric))
         for name, count in names.items():
-            if not isinstance(count, int) or count < 1:
+            if isinstance(count, bool) or not isinstance(count, int) or count < 1:
                 raise WireTypesError("wire types ratchet: {0}: {1} {2} has count {3!r}".format(label, metric, name, count))
-    wide = data.get("wide") or {}
-    if not isinstance(wide, dict):
+    raw_wide = data.get("wide")
+    if raw_wide is not None and not isinstance(raw_wide, dict):
         raise WireTypesError("wire types ratchet: {0}: \"wide\" is not an object".format(label))
+    wide = raw_wide or {}
     for metric, names in wide.items():
         if metric not in FIELD_METRICS:
             raise WireTypesError("wire types ratchet: {0}: wide has non-field metric {1}".format(label, metric))
+        if not isinstance(names, dict):
+            raise WireTypesError("wire types ratchet: {0}: wide.{1} is not an object".format(label, metric))
         for name, count in names.items():
-            if not isinstance(count, int) or count < 1:
+            if isinstance(count, bool) or not isinstance(count, int) or count < 1:
                 raise WireTypesError("wire types ratchet: {0}: wide {1} {2} has count {3!r}".format(label, metric, name, count))
     return metrics, exceptions, wide
 
@@ -128,8 +152,78 @@ def run_counter_in(server):
             raise WireTypesError("wire types ratchet: the counter failed: "
                                  + (result.stdout + result.stderr).decode("utf-8", "replace").strip())
         data = json.loads(out.read_text(encoding="utf-8"))
+    return filter_counts_document(data)
+
+
+def filter_counts_document(data):
+    """The {"metrics", "wide"} mapping the ratchet compares, with empty metric maps dropped."""
     return {key: {metric: names for metric, names in (data.get(key) or {}).items() if names}
             for key in ("metrics", "wide")}
+
+
+def parse_counts(text, label="counts document"):
+    """Validate a wirecount.TestEmit counts document and return the filtered mapping in the same shape run_counter_in
+    returns. The document is {"metrics": {metric: {name: count}}, "wide": {field metric: {name: count}}}."""
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        raise WireTypesError("wire types ratchet: {0} is not JSON: {1}".format(label, error))
+    if not isinstance(data, dict):
+        raise WireTypesError("wire types ratchet: {0}: counts document is not a JSON object".format(label))
+    result = {}
+    for key, allowed in (("metrics", METRICS), ("wide", FIELD_METRICS)):
+        section = data.get(key)
+        if section is None:
+            section = {}
+        if not isinstance(section, dict):
+            raise WireTypesError("wire types ratchet: {0}: {1} is not an object".format(label, key))
+        parsed = {}
+        for metric, names in section.items():
+            if metric not in allowed:
+                raise WireTypesError("wire types ratchet: {0}: {1} has unknown metric {2!r}".format(
+                    label, key, metric))
+            if not isinstance(names, dict):
+                raise WireTypesError("wire types ratchet: {0}: {1}.{2} is not an object".format(
+                    label, key, metric))
+            for name, count in names.items():
+                if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+                    raise WireTypesError("wire types ratchet: {0}: {1}.{2}.{3} has count {4!r}".format(
+                        label, key, metric, name, count))
+            if names:
+                parsed[metric] = dict(names)
+        result[key] = parsed
+    return result
+
+
+def counts_file_counter(path):
+    """A counter backed by a wirecount.TestEmit JSON document instead of a Go run. The document must hold the counts
+    of the tree the ratchet compares (the artifact TestEmit writes to WIRE_COUNTS_OUT on a Go-capable runner). The
+    root argument is accepted for the counter seam but unused: the artifact already names no package and is tree-bound
+    by whoever produced it."""
+    path = Path(path)
+
+    def counter(root=None):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as error:
+            raise WireTypesError("wire types ratchet: cannot read counts file {0}: {1}".format(path, error))
+        return parse_counts(text, str(path))
+
+    return counter
+
+
+def resolve_counter(counts_file=None, env=None):
+    """Select the count backend for a CLI run.
+
+    An explicit counts document (--counts-file or WIRE_COUNTS_FILE) is the pure-Python backend: it reads the JSON
+    wirecount.TestEmit emits and never starts Go. Without one, the built-in Go test counter is the default, which is
+    what CI, guards.sh and the merge gate use. The counted metrics and the comparison rules are identical either way;
+    this is a backend seam, not a platform or environment skip."""
+    env = os.environ if env is None else env
+    counts_file = counts_file or env.get(COUNTS_FILE_ENV)
+    if counts_file:
+        return counts_file_counter(counts_file)
+    return run_counter
 
 
 def lifted_names(actual, metrics, exceptions, wide):
@@ -304,13 +398,18 @@ def main(argv=None):
     parser.add_argument("--root", default=str(Path(__file__).resolve().parents[2]), help="repository root")
     parser.add_argument("--update", action="store_true", help="lower the baseline; refuses to raise or add a name")
     parser.add_argument("--print", action="store_true", help="print the current counts per metric and exit")
+    parser.add_argument("--counts-file",
+                        help="read counts from a wirecount.TestEmit JSON document instead of running the Go counter "
+                             "(also WIRE_COUNTS_FILE); no Go process is started")
     args = parser.parse_args(argv)
     notes = []
+    counter = resolve_counter(args.counts_file)
     try:
         if args.print:
-            print(summary(run_counter(args.root)["metrics"]))
+            print(summary(counter(args.root)["metrics"]))
             return 0
-        problems = update(args.root, args.base) if args.update else check(args.root, base=args.base, notes=notes)
+        problems = update(args.root, args.base, counter=counter) if args.update \
+            else check(args.root, base=args.base, notes=notes, counter=counter)
     except WireTypesError as error:
         print(error, file=sys.stderr)
         return 2

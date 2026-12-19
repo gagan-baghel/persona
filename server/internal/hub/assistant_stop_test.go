@@ -63,7 +63,7 @@ func managedRetryHub(t *testing.T) (*Hub, *db.DB, time.Time) {
 	store := managerDB(t, h)
 	if err := store.PutSessionWork(context.Background(), db.SessionWork{
 		MachineID: "server", SessionID: "agent-0005", TurnAt: turnAt, WakeAt: &wakeAt,
-		Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, TurnAt: turnAt, At: turnAt, WakeAt: &wakeAt},
+		Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, TurnAt: turnAt, At: turnAt, WakeAt: wakeAt},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func requireModelRetryRetired(t *testing.T, store *db.DB, since time.Time, actio
 		}
 		for _, row := range rows {
 			if row.MachineID == "server" && row.SessionID == "agent-0005" {
-				return row.WakeAt == nil && row.Work.RetiredAt != nil
+				return row.WakeAt == nil && !row.Work.RetiredAt.IsZero()
 			}
 		}
 		return false

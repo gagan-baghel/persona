@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -22,12 +23,16 @@ func (n *Node) desktopWorkspaces() ([]proto.Workspace, int, []proto.WorkspaceSou
 	sources := 0
 	homes := append([]string{n.codexHome()}, n.codexInventory().Homes...)
 	seenHomes := map[string]bool{}
+	deadline := time.Now().Add(n.codexHomeListBudget())
 	for _, home := range homes {
 		home = canonicalCodexHome(home, n.home)
 		if home == "" || seenHomes[folderKey(home)] {
 			continue
 		}
 		seenHomes[folderKey(home)] = true
+		if n.codices != nil && !n.codexHomeReadable(home, deadline) {
+			continue
+		}
 		projects, order, err := codexDesktopProjects(home)
 		if err != nil {
 			failures = append(failures, proto.WorkspaceSourceError{Source: "codex_app", Error: err.Error()})
@@ -57,10 +62,10 @@ func (n *Node) desktopWorkspaces() ([]proto.Workspace, int, []proto.WorkspaceSou
 		for i, id := range ids {
 			p := projects[id]
 			projectID := codexDesktopProjectID(home, id)
-			roots := p.RootPaths
+			roots := p.RootPaths()
 			if len(roots) == 0 {
 				out = append(out, proto.Workspace{ID: projectID, Source: "codex_app", SourceID: projectID,
-					Title: p.Name, ProjectID: projectID, ProjectName: p.Name, Index: i + 1, Online: true})
+					Title: p.Name(), ProjectID: projectID, ProjectName: p.Name(), Index: i + 1, Online: true})
 				continue
 			}
 			seenRoots := map[string]bool{}
@@ -80,8 +85,8 @@ func (n *Node) desktopWorkspaces() ([]proto.Workspace, int, []proto.WorkspaceSou
 				// Saved project identity distinguishes projects sharing a directory. Root-specific row IDs keep
 				// every directory of one project independently selectable.
 				out = append(out, proto.Workspace{ID: projectID + ":" + folderKey(cwd), Source: "codex_app", SourceID: projectID,
-					Title: firstNonEmpty(strings.TrimSpace(p.Name), filepath.Base(cwd)), Cwd: cwd,
-					ProjectID: projectID, ProjectName: p.Name, ProjectPath: cwd, Index: i + 1, Online: true, Available: real != ""})
+					Title: firstNonEmpty(strings.TrimSpace(p.Name()), filepath.Base(cwd)), Cwd: cwd,
+					ProjectID: projectID, ProjectName: p.Name(), ProjectPath: cwd, Index: i + 1, Online: true, Available: real != ""})
 			}
 		}
 	}
@@ -131,11 +136,11 @@ func (n *Node) desktopWorkspaces() ([]proto.Workspace, int, []proto.WorkspaceSou
 		index := readClaudeDesktopIndex(n.home)
 		projects := map[string]string{}
 		roots := map[string]string{}
-		for _, about := range index.about {
-			if _, saved := index.environments[about.environment]; saved {
+		for _, about := range index.About {
+			if _, saved := index.Environments[about.Environment]; saved {
 				continue
 			}
-			root := claudeDesktopProjectRoot(firstNonEmpty(about.originCwd, about.cwd), projects)
+			root := claudeDesktopProjectRoot(firstNonEmpty(about.OriginCwd, about.Cwd), projects)
 			if root == "" || inICloud(root) || n.cwdBlocked(root) {
 				continue
 			}
@@ -190,21 +195,35 @@ func (n *Node) decorateClaudeDesktop(s *proto.Session, index claudeDesktopIndex,
 		(s.SourceKind != "" && s.SourceKind != proto.SourceClaudeDesktop) {
 		return
 	}
-	about, indexed := index.about[s.SessionID]
-	if !indexed && s.SourceKind != proto.SourceClaudeDesktop && s.AgentSurface != transcript.SurfaceDesktop {
+	about, indexed := index.About[s.SessionID]
+	pendingImport := n.pendingClaudeDesktopImport(s.SessionID, index)
+	if !indexed && !pendingImport && s.SourceKind == "" && s.AgentSurface == transcript.SurfaceDesktop && n.state != nil {
+		if st, ok := n.state.get(s.SessionID); ok && st.ConfigDir != "" && st.Launcher != claudeDesktopLauncher {
+			// A fork of a Desktop transcript retains the historical entrypoint in its copied lines.
+			s.AgentSurface = ""
+			return
+		}
+	}
+	if !indexed && !pendingImport && s.SourceKind != proto.SourceClaudeDesktop && s.AgentSurface != transcript.SurfaceDesktop {
 		return
 	}
 	s.AgentName, s.AgentSurface, s.SourceKind = "Claude Desktop", transcript.SurfaceDesktop, proto.SourceClaudeDesktop
-	if index.scheduled[s.SessionID] {
+	if s.Capabilities == nil {
+		// Resting desktop rows carry SourceKind: claude_desktop, and clients treat any sourced row with nil
+		// capabilities as read-only / non-sendable. Populate explicit capabilities without touching live rows
+		// whose Capabilities already came from outsideCapabilities.
+		s.Capabilities = n.offlineClaudeDesktopCapabilities(s.SessionID, index, pendingImport)
+	}
+	if index.Scheduled[s.SessionID] {
 		s.SetAgentIntroduced(true)
 	}
-	root := claudeDesktopProjectRoot(firstNonEmpty(about.originCwd, about.cwd, s.Cwd), projects)
-	if environment, saved := index.environments[about.environment]; saved {
+	root := claudeDesktopProjectRoot(firstNonEmpty(about.OriginCwd, about.Cwd, s.Cwd), projects)
+	if environment, saved := index.Environments[about.Environment]; saved {
 		if root == "" {
 			root = claudeDesktopProjectRoot(environment.Cwd, projects)
 		}
 		s.RepoRoot = root
-		s.SpaceKind, s.SpaceID, s.SpaceName = proto.SourceClaudeDesktop, about.environment, environment.Name
+		s.SpaceKind, s.SpaceID, s.SpaceName = proto.SourceClaudeDesktop, about.Environment, environment.Name
 		return
 	}
 	if root == "" {
@@ -212,7 +231,7 @@ func (n *Node) decorateClaudeDesktop(s *proto.Session, index claudeDesktopIndex,
 	}
 	// Older Desktop entries can lack their original folder. A transcript in an actual
 	// worktree then identifies the repository even if the index only kept a plain directory.
-	if about.originCwd == "" && about.cwd != s.Cwd && filepath.IsAbs(s.Cwd) && !inICloud(s.Cwd) &&
+	if about.OriginCwd == "" && about.Cwd != s.Cwd && filepath.IsAbs(s.Cwd) && !inICloud(s.Cwd) &&
 		!codexRepositoryMarker(root) && codexRepositoryMarker(s.Cwd) {
 		root = claudeDesktopProjectRoot(s.Cwd, projects)
 	}
@@ -220,4 +239,55 @@ func (n *Node) decorateClaudeDesktop(s *proto.Session, index claudeDesktopIndex,
 	if id, name := claudeDesktopDirectoryProject(root, n.home); id != "" {
 		s.SpaceKind, s.SpaceID, s.SpaceName = proto.SourceClaudeDesktop, id, name
 	}
+}
+
+// claudeDesktopCapabilities returns baseline capabilities for a resting or newly started Claude Desktop row.
+// Modes and pane queue controls stay explicitly false to match live Claude Desktop rows (#1843, #12789).
+func claudeDesktopCapabilities(canSend bool) *proto.SessionCapabilities {
+	return &proto.SessionCapabilities{
+		Read:         true,
+		Send:         canSend,
+		Modes:        proto.CanModes(false),
+		QueueEdit:    proto.Bool(false),
+		QueueSendNow: proto.Bool(false),
+	}
+}
+
+// pendingClaudeDesktopImport reports whether session id is a persisted claude-desktop launch awaiting import
+// that ensureDesktopImport will still accept (not deleted, archived, or already replaced).
+func (n *Node) pendingClaudeDesktopImport(id string, index claudeDesktopIndex) bool {
+	if !claudeDesktopOpens || n.sessionScope != nil || n.state == nil || index.About[id].Local != "" {
+		return false
+	}
+	st, ok := n.state.get(id)
+	if !ok || st.Launcher != claudeDesktopLauncher {
+		return false
+	}
+	if !index.Named[id] && (index.Deleted[id] || index.DeletedFromEntry[id]) {
+		return false
+	}
+	if visible, known := index.Visible[id]; known && !visible {
+		return false
+	}
+	return len(index.Earlier[id]) == 0
+}
+
+// offlineClaudeDesktopCapabilities advertises Send only when this node can wake and deliver to the resting
+// session through sendThroughDesktopApp or desktopWentOn.
+func (n *Node) offlineClaudeDesktopCapabilities(id string, index claudeDesktopIndex, pendingImport bool) *proto.SessionCapabilities {
+	caps := claudeDesktopCapabilities(false)
+	if !claudeDesktopOpens || n.sessionScope != nil {
+		return caps
+	}
+	if index.About[id].Local != "" || pendingImport {
+		caps.Send = true
+		return caps
+	}
+	for _, next := range index.Earlier[id] {
+		if !next.Archived {
+			caps.Send = true
+			return caps
+		}
+	}
+	return caps
 }

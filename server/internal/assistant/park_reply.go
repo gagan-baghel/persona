@@ -4,12 +4,12 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 )
@@ -22,49 +22,10 @@ type parkReplyBook struct {
 }
 
 func parkReplyBinding(e *ParkEvidence) bool {
-	if e == nil || e.Kind != "person_reply" || e.Contact == nil || e.Reply == nil {
-		return false
-	}
-	w := e.Reply
-	if w.Source != "larkcli" || w.Brand != "feishu" && w.Brand != "lark" || w.AccountOpenID == w.PersonOpenID {
-		return false
-	}
-	for _, id := range []string{w.AppID.String(), w.AccountOpenID.String(), w.PersonOpenID.String(), w.ChatID.String(), w.ThreadID.String(), w.RequestMessageID.String()} {
-		if !parkReplyID(id) {
-			return false
-		}
-	}
-	return parkReplyURL(e.Contact.URL, *w) != ""
+	return e != nil && e.Kind == "person_reply" && e.Contact != nil && schedule.LarkReplyBinding(e.Contact.URL, e.Reply)
 }
 
-func parkReplyID(id string) bool {
-	return id != "" && len(id) <= 200 && strings.IndexFunc(id, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-')
-	}) < 0
-}
-
-// Only the source's exact topic AppLink can bind a reader. Request identity is checked again against the actual
-// source message; a display name, generic chat link or arbitrary URL never chooses a person/topic.
-func parkReplyURL(raw string, w connectorwire.LarkReplyWatch) string {
-	u, err := url.Parse(raw)
-	host := "applink.feishu.cn"
-	if w.Brand == "lark" {
-		host = "applink.larksuite.com"
-	}
-	if err != nil || u.Scheme != "https" || u.Host != host || u.User != nil || u.Path != "/client/thread/open" || u.Fragment != "" {
-		return ""
-	}
-	q, err := url.ParseQuery(u.RawQuery)
-	if err != nil || len(q["open_chat_id"]) != 1 || connectorwire.LarkChatID(q.Get("open_chat_id")) != w.ChatID ||
-		len(q["open_thread_id"]) != 1 || connectorwire.LarkThreadID(q.Get("open_thread_id")) != w.ThreadID {
-		return ""
-	}
-	if ids, present := q["message_id"]; present && (len(ids) != 1 || connectorwire.LarkMessageID(ids[0]) != w.RequestMessageID) {
-		return ""
-	}
-	u.RawQuery = q.Encode()
-	return u.String()
-}
+func parkReplyID(id string) bool { return schedule.LarkReplyID(id) }
 
 // The existing minute source pass owns these reads; no user request/snapshot waits for them and no new
 // subscription, feature switch, source write or automatic external message is introduced.
@@ -121,32 +82,11 @@ func (s *Service) sweepParkRepliesBounded(now time.Time) {
 }
 
 func parkReplyMatches(p *TaskReview, o connectorwire.LarkReplyObservation) bool {
-	if p == nil || p.At.IsZero() || p.WaitingOn != parkSomeoneElse || !parkReplyBinding(p.Evidence) || p.Reply != nil {
+	if p == nil || p.WaitingOn != parkSomeoneElse || p.Evidence == nil || p.Evidence.Kind != "person_reply" || p.Evidence.Contact == nil {
 		return false
 	}
-	e, w := p.Evidence, *p.Evidence.Reply
-	q, r := o.Request, o.Reply
-	if o.Watch != w || o.CheckedAt.Before(p.At) || o.CheckedAt.After(time.Now()) || q.ID != w.RequestMessageID ||
-		!parkReplyID(r.ID.String()) || r.ID == q.ID || e.Contact.Status != "sent" || e.Contact.SentAt.IsZero() ||
-		r.SenderType != connectorwire.LarkSenderTypeUser || r.IDType != connectorwire.LarkSenderIDTypeOpenID || r.SenderID != connectorwire.LarkSenderID(w.PersonOpenID) ||
-		r.AppID != "" || q.ChatID != w.ChatID || r.ChatID != w.ChatID || q.ThreadID != w.ThreadID || r.ThreadID != w.ThreadID {
-		return false
-	}
-	askedByUser := q.SenderType == connectorwire.LarkSenderTypeUser && q.IDType == connectorwire.LarkSenderIDTypeOpenID && q.SenderID == connectorwire.LarkSenderID(w.AccountOpenID) && q.AppID == ""
-	askedByBot := q.SenderType == connectorwire.LarkSenderTypeApp && q.SenderID != "" &&
-		(q.IDType == connectorwire.LarkSenderIDTypeAppID && q.SenderID == connectorwire.LarkSenderID(w.AppID) || q.AppID == w.AppID)
-	if !askedByUser && !askedByBot || parkReplyURL(q.URL, w) != parkReplyURL(e.Contact.URL, w) {
-		return false
-	}
-	for _, m := range []connectorwire.LarkReplyMessage{q, r} {
-		if m.At.IsZero() || !m.Before.After(m.At) || m.Before.Sub(m.At) > time.Minute || m.Before.After(o.CheckedAt) {
-			return false
-		}
-	}
-	// Source time is an interval, not a rounded instant. In particular a request/reply in the park's own
-	// ambiguous minute cannot establish that it was already sent / arrived afterwards.
-	return !e.Contact.SentAt.Before(q.At) && e.Contact.SentAt.Before(q.Before) && !q.Before.After(p.At) &&
-		r.At.After(p.At) && !r.At.Before(q.Before)
+	c := p.Evidence.Contact
+	return schedule.LarkReplyMatches(p.At, c.URL, c.Status, c.SentAt, p.Evidence.Reply, p.Reply != nil, o, time.Now())
 }
 
 func (s *Service) applyParkReply(ctx context.Context, t Todo, o connectorwire.LarkReplyObservation) error {
@@ -173,9 +113,65 @@ func (s *Service) applyParkReply(ctx context.Context, t Todo, o connectorwire.La
 		return err
 	}
 	if changed {
-		s.signal(superviseSignal{Todo: t.ID, Kind: sigReview, Key: reviewKey(&v),
+		s.signal(superviseSignal{Todo: t.ID, Kind: sigReview, Key: reviewKey(&v), ParkWake: true,
 			Detail: fmt.Sprintf("The named person replied in the bound Lark topic: %s (message %s). This is a source reply, not an owner decision or Agent delivery.",
 				held.Evidence.Contact.URL, o.Reply.ID)})
 	}
 	return nil
+}
+
+func (v *Supervision) lastParkWakeOn() *schedule.TaskWakeOn {
+	if v == nil {
+		return nil
+	}
+	for i := len(v.Reviews) - 1; i >= 0; i-- {
+		if r := &v.Reviews[i]; r.Verdict == reviewParked && r.Evidence != nil && r.Evidence.WakeOn != nil {
+			return r.Evidence.WakeOn
+		}
+	}
+	return nil
+}
+
+func (s *Service) listParkWakeOns(ctx context.Context, emit func(string, time.Time, *schedule.TaskWakeOn)) {
+	if s.ensureTodosLoaded(ctx) != nil {
+		return
+	}
+	for _, t := range s.todosWhere(ctx, "*", func(t *Todo) bool {
+		p := t.Supervision.parking()
+		return t.DoneAt == nil && p != nil && p.WaitingOn == parkSomeoneElse && !p.At.IsZero() &&
+			p.Evidence != nil && p.Evidence.WakeOn != nil && p.Evidence.WakeOn.Woke == nil
+	}) {
+		p := t.Supervision.parking()
+		emit(t.ID, p.At, p.Evidence.WakeOn)
+	}
+}
+
+func (s *Service) applyParkWakeOn(ctx context.Context, todoID string, parkedAt time.Time, read *schedule.TaskWakeOn, woke *schedule.TaskWakeReplies, _ time.Time) {
+	if woke == nil || len(woke.IDs) == 0 {
+		return
+	}
+	s.todos.writing.Lock()
+	defer s.todos.writing.Unlock()
+	var detail string
+	v, changed, err := s.updateSupervision(ctx, todoID, func(v *Supervision) bool {
+		p := v.parking()
+		cur, ok := s.todoNow(todoID)
+		if !ok || cur.DoneAt != nil || p == nil || p.WaitingOn != parkSomeoneElse || !p.At.Equal(parkedAt) ||
+			p.Evidence == nil || !p.Evidence.WakeOn.SameWait(read) {
+			return false
+		}
+		w := p.Evidence.WakeOn.Clone()
+		w.RecordWoke(woke)
+		p.Evidence.WakeOn = w
+		v.State = reviewPending
+		detail = schedule.ParkWakeDetail(w)
+		return true
+	})
+	if err != nil {
+		s.logf("task %s: save wake_on reply: %v", todoID, err)
+		return
+	}
+	if changed {
+		s.signal(superviseSignal{Todo: todoID, Kind: sigReview, Key: reviewKey(&v), ParkWake: true, Detail: detail})
+	}
 }

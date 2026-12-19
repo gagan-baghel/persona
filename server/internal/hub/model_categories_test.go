@@ -3,7 +3,7 @@ package hub
 import (
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -23,7 +23,7 @@ func TestScheduledExecutionUsesMainConversationCategoryAndNoOldOverrides(t *test
 	putModel(t, h, "assistant", assistantwire.ModelBinding{Provider: "launcher.claude", Model: "category-model", Effort: "high"})
 	putModel(t, h, "agent.new", assistantwire.ModelBinding{Provider: "launcher.agents", Model: "agents-model"})
 	putModel(t, h, "schedule", assistantwire.ModelBinding{Provider: "launcher.old-schedule"})
-	task := assistant.Task{ID: "one", Title: "任务", Prompt: "执行任务", Launcher: "old-task", Model: "old-model", Effort: "low", PermissionMode: "bypassPermissions", Repeat: "interval", EveryMinutes: 30, Enabled: true}
+	task := schedule.Task{ID: "one", Title: "任务", Prompt: "执行任务", Launcher: "old-task", Model: "old-model", Effort: "low", PermissionMode: "bypassPermissions", Repeat: "interval", EveryMinutes: 30, Enabled: true}
 	fromSource := task // the same task from a conversation: its runs go there first
 	fromSource.ID, fromSource.SessionID, fromSource.MachineID = "two", "source", "server"
 	seedTasks(t, h, task, fromSource)

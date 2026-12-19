@@ -62,7 +62,7 @@ final class MessageCardStateUITests: XCTestCase {
         default:
             XCTAssertTrue(app.staticTexts["按任务进度起草的回复"].exists, app.debugDescription)
             XCTAssertTrue(send.exists, "an open card has no Send")
-            XCTAssertTrue(app.buttons["messageCard.dismiss"].exists, "an open draft has no Don't handle")
+            XCTAssertTrue(app.buttons["messageCard.more"].exists, "an open draft has no ⋯ with Later and Don't handle")
             XCTAssertFalse(filedLine.exists)
         }
         try shot(app, message.isEmpty ? "open" : message)
@@ -95,6 +95,24 @@ final class MessageCardStateUITests: XCTestCase {
         }
     }
 
+    /// Don't handle, in the draft's ⋯ (#24224): the ⋯ opened, then its item by its words. SwiftUI carries no identifier
+    /// onto a menu's items on iOS 26, and only the open menu's items can be hit while it is open, so a decision's own
+    /// Don't handle button elsewhere in the tray is never the one pressed.
+    @MainActor private func dismissDraft(_ app: XCUIApplication, more: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        more.tap()
+        let items = app.buttons.matching(NSPredicate(format: "label == %@", "不处理"))
+        let deadline = Date().addingTimeInterval(3)
+        var item = items.allElementsBoundByIndex.first(where: { $0.isHittable })
+        while item == nil && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            item = items.allElementsBoundByIndex.first(where: { $0.isHittable })
+        }
+        guard let item else { return XCTFail("the draft's ⋯ has no Don't handle:\n\(app.debugDescription)", file: file, line: line) }
+        // Hittable while the menu still opens, a tap then only closes it: let it settle first.
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        item.tap()
+    }
+
     @MainActor func testDismissRemovesOnlyTheDraftUndoRestoresAndReloadKeepsItDismissed() async throws {
         _ = try await fixture("reset")
         let app = launchDraft()
@@ -104,14 +122,14 @@ final class MessageCardStateUITests: XCTestCase {
         let tray = app.otherElements["action-tray.needs-you"].firstMatch
         XCTAssertTrue(tray.waitForExistence(timeout: 5), app.debugDescription)
         app.expandTrayRows() // the reply draft's row is folded to a line (#5569)
-        let dismiss = tray.buttons["messageCard.dismiss"].firstMatch
+        let dismiss = tray.buttons["messageCard.more"].firstMatch
         XCTAssertTrue(dismiss.waitForExistence(timeout: 10), app.debugDescription)
         reveal(dismiss, in: tray)
         XCTAssertTrue(dismiss.isHittable, app.debugDescription)
         XCTAssertGreaterThanOrEqual(dismiss.frame.height, 44, "the pending decision target is too small")
         try shot(app, "needs-you-open")
         let countBefore = needs.label
-        dismiss.tap()
+        dismissDraft(app, more: dismiss)
         XCTAssertTrue(dismiss.waitForNonExistence(timeout: 10), "draft stayed in Needs you")
         let undo = app.buttons["toast-action"]
         XCTAssertTrue(undo.waitForExistence(timeout: 5), app.debugDescription)
@@ -128,7 +146,7 @@ final class MessageCardStateUITests: XCTestCase {
         reveal(edit, in: tray)
         edit.tap()
         reveal(dismiss, in: tray)
-        dismiss.tap()
+        dismissDraft(app, more: dismiss)
         XCTAssertTrue(dismiss.waitForNonExistence(timeout: 10))
         app.terminate()
         let reopened = launchDraft()
@@ -136,11 +154,11 @@ final class MessageCardStateUITests: XCTestCase {
         XCTAssertTrue(reopenedNeeds.waitForExistence(timeout: 20))
         reopenedNeeds.tap()
         reopened.expandTrayRows(timeout: 2)
-        XCTAssertFalse(reopened.otherElements["action-tray.needs-you"].buttons["messageCard.dismiss"].exists,
+        XCTAssertFalse(reopened.otherElements["action-tray.needs-you"].buttons["messageCard.more"].exists,
                        "a dismissed card returned after relaunch")
         _ = try await fixture("progress")
         reopened.expandTrayRows()
-        XCTAssertTrue(reopened.otherElements["action-tray.needs-you"].buttons["messageCard.dismiss"].firstMatch.waitForExistence(timeout: 10),
+        XCTAssertTrue(reopened.otherElements["action-tray.needs-you"].buttons["messageCard.more"].firstMatch.waitForExistence(timeout: 10),
                       "a new same-reference draft should still need attention")
         let evidence = try await fixture("evidence", method: "GET")
         XCTAssertEqual((evidence["sent"] as? [Any])?.count, 0, "Dismiss sent a reply")
@@ -161,16 +179,16 @@ final class MessageCardStateUITests: XCTestCase {
         _ = try await fixture("reset")
         _ = try await fixture("fail-next")
         let app = launchDraft()
-        let dismiss = app.buttons["messageCard.dismiss"].firstMatch
+        let dismiss = app.buttons["messageCard.more"].firstMatch
         XCTAssertTrue(dismiss.waitForExistence(timeout: 20), app.debugDescription)
-        dismiss.tap()
+        dismissDraft(app, more: dismiss)
         let toast = app.descendants(matching: .any).matching(
             NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "toast", "无法忽略草稿")
         ).firstMatch
         XCTAssertTrue(toast.waitForExistence(timeout: 5), "no failure toast:\n\(app.debugDescription)")
         XCTAssertTrue(dismiss.exists, "a failed request removed the draft")
         XCTAssertTrue(dismiss.isEnabled, "a failed request left the card busy")
-        dismiss.tap()
+        dismissDraft(app, more: dismiss)
         XCTAssertTrue(dismiss.waitForNonExistence(timeout: 10))
         let evidence = try await fixture("evidence", method: "GET")
         XCTAssertEqual((evidence["sent"] as? [Any])?.count, 0)

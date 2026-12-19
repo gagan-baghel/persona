@@ -43,6 +43,8 @@ internal fun MailAccountsPage(
     connectors: ConnectorsManagement?,
     onBack: () -> Unit,
     onAdd: () -> Unit,
+    externalSources: ExternalSourcesApi? = null,
+    onOpenTodo: ((String) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val feedback = LocalAppFeedback.current
@@ -53,6 +55,8 @@ internal fun MailAccountsPage(
     var deleting by remember { mutableStateOf<MailAccount?>(null) }
     var testingId by remember { mutableStateOf<String?>(null) }
     var actionAccount by remember { mutableStateOf<MailAccount?>(null) }
+    val mailAccountPairs = remember(accounts) { accounts.orEmpty().map { it.id to it.email } }
+    val externalHost = rememberEmbeddedExternalSourcesHost(api = externalSources, connectorId = "mail", accounts = mailAccountPairs)
 
     fun load() {
         if (connectors == null) {
@@ -124,12 +128,17 @@ internal fun MailAccountsPage(
                 Modifier.padding(horizontal = pagePadding, vertical = Tokens.Space.s),
             )
         }
+        if (!accounts.isNullOrEmpty()) {
+            embeddedExternalSourcesItems(externalHost, scope, onOpenTodo = onOpenTodo)
+        }
         error?.let { err ->
             item("error") {
                 JNotice(err, Modifier.padding(top = Tokens.Space.m), status = Status.NeedsYou)
             }
         }
     }
+
+    EmbeddedExternalSourcesOverlays(externalHost, onOpenTodo = onOpenTodo)
 
     actionAccount?.let { a ->
         JActionSheet(
@@ -456,6 +465,8 @@ internal fun FeishuConnectorPage(
     connectors: ConnectorsManagement?,
     onBack: () -> Unit,
     onAgentModel: () -> Unit,
+    externalSources: ExternalSourcesApi? = null,
+    onOpenTodo: ((String) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val res = LocalResources.current
@@ -466,6 +477,16 @@ internal fun FeishuConnectorPage(
     var displayPage by remember { mutableStateOf(false) }
     val homePreference = LocalAppStyleStore.current
     val homeMessages = homePreference?.larkHomeMessages?.collectAsState()?.value ?: false
+    val larkAccountPairs = remember(accounts) {
+        persona.core.domain.externalsources.ExternalSourcesDraft.larkAccountChannels(
+            accounts?.accounts.orEmpty().map { account ->
+                val channel = persona.core.domain.externalsources.ExternalSourcesDraft.larkAccountChannel(account.id)
+                val label = account.title.trim().ifBlank { channel }
+                account.id to label
+            },
+        )
+    }
+    val externalHost = rememberEmbeddedExternalSourcesHost(api = externalSources, connectorId = "lark", accounts = larkAccountPairs)
     if (displayPage) { LarkMessageDisplayPage(connectors, onBack = { displayPage = false }); return }
 
     fun load() {
@@ -620,12 +641,16 @@ internal fun FeishuConnectorPage(
                 JRow(stringResource(R.string.settings_src_lark_agent_model), subtitle = stringResource(R.string.settings_src_lark_agent_model_detail), leadingIcon = PhIcons.Brain, onClick = onAgentModel)
             }
         }
+        if (status?.configured == true) {
+            embeddedExternalSourcesItems(externalHost, scope, onOpenTodo = onOpenTodo)
+        }
         error?.let { err ->
             item("error") {
                 JNotice(err, Modifier.padding(top = Tokens.Space.m), status = Status.NeedsYou)
             }
         }
     }
+    EmbeddedExternalSourcesOverlays(externalHost, onOpenTodo = onOpenTodo)
 }
 
 /**
@@ -712,7 +737,17 @@ internal fun ConnectorSignInStep(
                 SignInWaiting(stringResource(R.string.settings_src_connector_waiting_confirm))
                 JButton(stringResource(R.string.settings_src_cancel), onCancel, Modifier.fillMaxWidth(), kind = JButtonKind.Secondary)
             }
-            view == StepView.LoopbackOAuth -> {
+            view == StepView.LoopbackOAuth || view == StepView.OAuth2 -> {
+                if (view == StepView.OAuth2) {
+                    if (rows.isNotEmpty()) {
+                        JQrCode(rows, Modifier.align(Alignment.CenterHorizontally), label = stringResource(R.string.settings_src_connector_qr_label, name))
+                    }
+                    prompt.link?.let { callback ->
+                        Text(stringResource(R.string.settings_oauth_redirect_uri), style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2)
+                        JSelectableText(callback, PersonaTheme.type.codeSmall, PersonaTheme.palette.ink)
+                        JButton(stringResource(R.string.settings_src_signin_copy_link), { copy(callback, null) }, kind = JButtonKind.Secondary)
+                    }
+                }
                 SignInWaiting(stringResource(R.string.settings_ext_auth_waiting_browser))
                 Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
                     prompt.url?.takeIf { StepView.isWebLink(it) }?.let { url ->

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -5,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,47 +25,6 @@ func existingInboxArgs(name string, todo Todo, item string) map[string]any {
 		}
 	}
 	return args
-}
-
-func existingInboxCall(t *testing.T, s *Service, name string, args map[string]any) (string, error) {
-	t.Helper()
-	if name == "agent_send(task)" {
-		name = "agent_send"
-	}
-	raw, err := json.Marshal(args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	result := s.Tool(t.Context(), ToolCall{MachineID: "server", SessionID: "conv1", Name: name, Arguments: raw})
-	if len(result.Content) == 0 {
-		t.Fatal("empty MCP response")
-	}
-	text := result.Content[0].Text
-	if result.IsError {
-		return text, errors.New(text)
-	}
-	return text, nil
-}
-
-func assertExistingInboxLink(t *testing.T, s *Service, id string, todo Todo) {
-	t.Helper()
-	raw, ok := s.InboxItemJSON(t.Context(), id)
-	var item InboxItem
-	if !ok || json.Unmarshal(raw, &item) != nil {
-		t.Fatal("Inbox detail is unavailable", string(raw))
-	}
-	if item.Agent == nil || item.Agent.TodoID != todo.ID || item.Agent.SessionID != "" {
-		t.Fatal("task backlink missing, or the processing conversation was replaced", item.Agent)
-	}
-	agentLinks := 0
-	for _, entry := range item.Chain {
-		if entry.Kind == ChainAgent && inboxChainSession(entry, todo.Agents[0].MachineID, todo.Agents[0].SessionID) {
-			agentLinks++
-		}
-	}
-	if agentLinks != 1 || !item.open() {
-		t.Fatalf("Inbox detail needs exactly one live Agent link and must remain open: %d, %+v", agentLinks, item)
-	}
 }
 
 func TestExistingTaskInboxHandoffBindsSendAndScopeWithoutTaskPlan(t *testing.T) {
@@ -255,7 +217,7 @@ func TestExistingTaskInboxHandoffSaveFailureReportsPartialSuccessAndRollsBack(t 
 	for _, name := range []string{"agent_send", "task_scope"} {
 		t.Run(name, func(t *testing.T) {
 			st := &taskInboxFailStore{DB: todoTestDB(t)}
-			s, f := newQuietServiceOn(t, st)
+			s, f := newQuietServiceOn(t, overrideDB(st.DB, st))
 			todo := agentTask(t, s, f)
 			it := taskInboxItem(t, s, "example:failed-save", "server", "conv1")
 			before := len(sentToAgent(f))
@@ -280,7 +242,7 @@ func TestExistingTaskInboxHandoffSaveFailureReportsPartialSuccessAndRollsBack(t 
 				}
 			}
 			st.failInbox.Store(false)
-			next, _ := newQuietServiceOn(t, st)
+			next, _ := newQuietServiceOn(t, overrideDB(st.DB, st))
 			if err := next.inboxReady(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -295,7 +257,7 @@ func TestExistingTaskInboxHandoffSaveFailureReportsPartialSuccessAndRollsBack(t 
 }
 
 type postSendInboxStore struct {
-	*db.DB
+	DB         *db.DB
 	beforeLink func(context.Context)
 }
 
@@ -320,21 +282,23 @@ func TestExistingTaskInboxHandoffPersistsAfterSendCallerEnds(t *testing.T) {
 				writes := 0
 				st := &postSendInboxStore{DB: todoTestDB(t), beforeLink: func(ctx context.Context) {
 					writes++
-					if ending != "deadline" {
-						cancel()
-					}
+					cancel()        // the caller is cancelled, or its deadline passes
 					<-caller.Done() // the send succeeded; its caller stops waiting during the association write
 					if err := ctx.Err(); err != nil {
 						t.Errorf("the delivered handoff still uses the finished send context: %v", err)
 					}
-					if deadline, ok := ctx.Deadline(); !ok || !deadline.After(time.Now()) || time.Until(deadline) > time.Minute {
+					deadline, ok := ctx.Deadline()
+					if !ok || !deadline.After(time.Now()) || time.Until(deadline) > time.Minute {
 						t.Error("the association write needs its own bounded deadline", deadline, ok)
+					}
+					if passed, ok := caller.Deadline(); ok && !deadline.After(passed) {
+						t.Error("the association write inherited the caller's deadline, which has passed", deadline, passed)
 					}
 					if ctx.Value(contextKey{}) != "kept" {
 						t.Error("the association write lost the caller's context values")
 					}
 				}}
-				s, f := newQuietServiceOn(t, st)
+				s, f := newQuietServiceOn(t, overrideDB(st.DB, st))
 				todo := agentTask(t, s, f)
 				it := taskInboxItem(t, s, "example:post-send", "server", "conv1")
 				before := len(sentToAgent(f))
@@ -350,7 +314,7 @@ func TestExistingTaskInboxHandoffPersistsAfterSendCallerEnds(t *testing.T) {
 				if ending != "deadline" {
 					caller, cancel = context.WithCancel(ctx)
 				} else {
-					caller, cancel = context.WithTimeout(ctx, 2*time.Second)
+					caller, cancel = deadlineWhenTold(ctx, 2*time.Second)
 				}
 				defer cancel()
 				args := existingInboxArgs("agent_send", todo, it.ID)
@@ -385,5 +349,31 @@ func TestExistingTaskInboxHandoffPersistsAfterSendCallerEnds(t *testing.T) {
 				assertExistingInboxLink(t, next, it.ID, todo)
 			})
 		}
+	}
+}
+
+// toldDeadline is a context with a deadline that passes when the test says so (its expire), not on the clock: a test of
+// what happens once a caller's deadline passed need not wait one out. Err is context.DeadlineExceeded after expire.
+type toldDeadline struct {
+	context.Context
+	deadline time.Time
+	done     chan struct{}
+	once     sync.Once
+}
+
+// deadlineWhenTold is parent with a deadline in after, and the function that makes it pass now.
+func deadlineWhenTold(parent context.Context, after time.Duration) (context.Context, context.CancelFunc) {
+	c := &toldDeadline{Context: parent, deadline: time.Now().Add(after), done: make(chan struct{})}
+	return c, func() { c.once.Do(func() { close(c.done) }) }
+}
+
+func (c *toldDeadline) Deadline() (time.Time, bool) { return c.deadline, true }
+func (c *toldDeadline) Done() <-chan struct{}       { return c.done }
+func (c *toldDeadline) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
 	}
 }

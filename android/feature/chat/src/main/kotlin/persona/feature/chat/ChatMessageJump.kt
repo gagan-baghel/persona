@@ -28,11 +28,16 @@ internal sealed interface MessageJumpStep {
 
 private data class MessageJumpSnapshot(
     val lines: List<ChatLine>, val expanded: Set<String>, val hasOlder: Boolean, val ready: Boolean, val pages: Int,
+    val canonicalItemIds: Map<String, String> = emptyMap(),
 )
 
 /** Where [itemId] is in [lines] (as chat search finds a hit), given what is open and what is left to load. */
-internal fun messageJumpStep(lines: List<ChatLine>, itemId: String, expanded: Set<String>, hasOlder: Boolean, pages: Int): MessageJumpStep {
-    val target = searchTarget(lines, itemId) ?: return if (hasOlder && pages < MESSAGE_JUMP_PAGE_LIMIT) MessageJumpStep.LoadOlder
+internal fun messageJumpStep(
+    lines: List<ChatLine>, itemId: String, expanded: Set<String>, hasOlder: Boolean, pages: Int,
+    canonicalItemIds: Map<String, String> = emptyMap(),
+): MessageJumpStep {
+    val displayId = canonicalItemIds.displayItemId(itemId)
+    val target = searchTarget(lines, displayId) ?: return if (hasOlder && pages < MESSAGE_JUMP_PAGE_LIMIT) MessageJumpStep.LoadOlder
         else MessageJumpStep.NotFound
     if (!expanded.containsAll(target.expand)) return MessageJumpStep.Expand(expanded + target.expand)
     return MessageJumpStep.Scroll(target.rowId)
@@ -47,6 +52,9 @@ internal fun messageJumpStep(lines: List<ChatLine>, itemId: String, expanded: Se
 internal fun ChatMessageJump(
     key: SessionKey, repository: ChatRepository, list: ChatListState, lines: List<ChatLine>,
     hasOlder: Boolean, loading: Boolean, search: ChatSearchState, onItem: (String?) -> Unit, onNotice: (String) -> Unit,
+    canonicalItemIds: Map<String, String> = emptyMap(),
+    navigationKey: suspend (String) -> String = { it },
+    onJumpToRow: ((String) -> Unit)? = null,
 ) {
     val res = LocalResources.current
     var item by remember { mutableStateOf<String?>(null) }
@@ -56,19 +64,23 @@ internal fun ChatMessageJump(
         MessageJumps.take(key.machineId, key.sessionId)?.let { item = it; pages = 0; onItem(it) }
     }
     fun done() { item = null; onItem(null) }
+    val resolve by rememberUpdatedState(navigationKey)
+    val jumpRead by rememberUpdatedState(onJumpToRow)
     val currentLines by rememberUpdatedState(lines)
     val currentHasOlder by rememberUpdatedState(hasOlder)
     val currentLoading by rememberUpdatedState(loading)
+    val currentCanonicalItemIds by rememberUpdatedState(canonicalItemIds)
     LaunchedEffect(item, key, repository, list, search) {
         val id = item ?: return@LaunchedEffect
         // Loading and lines change during a jump's own page request. Observe them without restarting (and cancelling)
         // that request; the suspending collector still waits for an unrelated load and prevents overlapping pages.
         snapshotFlow {
             MessageJumpSnapshot(currentLines, list.expanded, currentHasOlder,
-                ready = list.restored && !currentLoading, pages = pages)
+                ready = list.restored && !currentLoading, pages = pages,
+                canonicalItemIds = currentCanonicalItemIds)
         }.collect { snapshot ->
             if (!snapshot.ready) return@collect
-            when (val step = messageJumpStep(snapshot.lines, id, snapshot.expanded, snapshot.hasOlder, snapshot.pages)) {
+            when (val step = messageJumpStep(snapshot.lines, id, snapshot.expanded, snapshot.hasOlder, snapshot.pages, snapshot.canonicalItemIds)) {
                 MessageJumpStep.LoadOlder -> {
                     pages++
                     try { repository.loadOlder(key) } catch (e: CancellationException) { throw e }
@@ -78,9 +90,11 @@ internal fun ChatMessageJump(
                 is MessageJumpStep.Expand -> list.setExpanded(step.groups)
                 is MessageJumpStep.Scroll -> {
                     if (snapshot.lines.none { it.contentKey == step.rowId }) return@collect
+                    val target = resolve(step.rowId)
                     withFrameNanos { }
-                    if (list.scrollToEntry(ChatListEntry(step.rowId), alignTop = true)) {
+                    if (list.scrollToEntry(ChatListEntry(target), alignTop = true)) {
                         search.highlight = step.rowId
+                        jumpRead?.invoke(step.rowId)
                         done()
                     }
                 }

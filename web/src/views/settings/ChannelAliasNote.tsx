@@ -3,7 +3,7 @@
 // Models › Channels to change it. The hub refuses editing or deleting it on its own (400, err_alias_read_only); that
 // answer gets the same way there.
 import { t } from "../../i18n";
-import { ApiError, errorText } from "../../lib/api";
+import { api, ApiError, enc, errorText } from "../../lib/api";
 import { Button, Pill, toast } from "../../ui/atoms";
 import { openExecutionChannel } from "./ExecutionChannelsCard";
 
@@ -29,6 +29,17 @@ export function ChannelAliasNote({ channel, onLeave }: { channel: string; onLeav
       </Button>
     </div>
   );
+}
+
+/** The channel launcher `name` is an alias of now, read again from the hub (GET /launchers/{name} says `channel`);
+ *  undefined for a launcher of its own, a hub before it said so, or a failed read. For an editor opened on a list read
+ *  before the launcher was folded into a channel: its save is refused (400), and this finds where to go instead. */
+export async function aliasChannelNow(name: string): Promise<string | undefined> {
+  try {
+    return (await api<{ launcher?: { channel?: string } }>(`/launchers/${enc(name)}`)).launcher?.channel || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** A launcher write the hub refused: a channel alias's refusal (400) comes with the way to the Channels card. */

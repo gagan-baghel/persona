@@ -50,7 +50,7 @@
     },
     {
       "name": "agents",
-      "value": "Agents"
+      "value": "Agent"
     },
     {
       "name": "inbox",
@@ -530,7 +530,7 @@
     },
     {
       "name": "machines",
-      "value": "电脑与设备"
+      "value": "电脑"
     },
     {
       "name": "add_computer",
@@ -2921,16 +2921,8 @@
       "value": "接管此终端？"
     },
     {
-      "name": "session_tools_terminal_screen",
-      "value": "电脑屏幕"
-    },
-    {
       "name": "session_tools_terminal_screen_control_confirm",
-      "value": "允许在电脑屏幕上操作？"
-    },
-    {
-      "name": "session_tools_terminal_screen_input",
-      "value": "在电脑上输入"
+      "value": "允许向会话终端输入？"
     },
     {
       "name": "session_tools_trash_title",
@@ -3454,7 +3446,7 @@
     },
     {
       "name": "admin_interject_background",
-      "value": "允许在后台主动介入"
+      "value": "回复时的后续消息"
     },
     {
       "name": "admin_knowledge_topics",
@@ -4023,6 +4015,42 @@
     {
       "name": "extension_ui_stack_limit",
       "value": "扩展页面层级过多"
+    },
+    {
+      "name": "extension_ui_graph_previous",
+      "value": "上一步"
+    },
+    {
+      "name": "extension_ui_graph_next",
+      "value": "下一步"
+    },
+    {
+      "name": "extension_ui_graph_reset",
+      "value": "重置"
+    },
+    {
+      "name": "extension_ui_graph_fold",
+      "value": "折叠分支"
+    },
+    {
+      "name": "extension_ui_graph_unfold",
+      "value": "显示隐藏分支"
+    },
+    {
+      "name": "extension_ui_graph_empty",
+      "value": "没有可显示的节点"
+    },
+    {
+      "name": "extension_ui_table_sort_none",
+      "value": "原始顺序"
+    },
+    {
+      "name": "extension_ui_table_sort_ascending",
+      "value": "升序"
+    },
+    {
+      "name": "extension_ui_table_sort_descending",
+      "value": "降序"
     },
     {
       "name": "extension_ui_unknown_node",
@@ -5818,7 +5846,7 @@
     },
     {
       "name": "settings_alias_agents",
-      "value": "代理 智能体 启动器 自动化 工具 引擎"
+      "value": "Agent 代理 智能体 启动器 自动化 工具 引擎"
     },
     {
       "name": "machine_today",
@@ -6085,14 +6113,6 @@
       "value": "重命名"
     },
     {
-      "name": "session_tools_terminal_screen_control_active",
-      "value": "已开启终端控制"
-    },
-    {
-      "name": "session_tools_terminal_screen_view_only",
-      "value": "仅查看"
-    },
-    {
       "name": "upstream_error",
       "value": "连接的服务未能完成请求。"
     },
@@ -6190,7 +6210,7 @@
     },
     {
       "name": "settings_assistant_named",
-      "value": "{name}的设置"
+      "value": "{name} 的设置"
     },
     {
       "name": "machine_net_down",
@@ -6318,7 +6338,7 @@
     },
     {
       "name": "phone_agent_layout",
-      "value": "Agents 列表布局"
+      "value": "Agent 列表布局"
     },
     {
       "name": "phone_agent_tools_note",
@@ -6530,7 +6550,7 @@
     },
     {
       "name": "phone_todo_section_shelved",
-      "value": "搁置"
+      "value": "暂无进展"
     },
     {
       "name": "phone_todo_section_done",
@@ -6790,7 +6810,7 @@
     },
     {
       "name": "decision_scope_commands",
-      "value": "这段对话里的所有命令"
+      "value": "选择「总是允许」后，本对话中的所有命令都属于授权范围，而不只是当前这一条，包括之后会修改或删除文件的命令。"
     },
     {
       "name": "decision_scope_tool",
@@ -7822,7 +7842,7 @@
     },
     {
       "name": "phone_sidebar_directions",
-      "value": "常驻"
+      "value": "方向"
     },
     {
       "name": "phone_sidebar_show_scheduled",
@@ -7974,27 +7994,27 @@
     },
     {
       "name": "phone_chat_pin",
-      "value": "设为常驻"
+      "value": "设为方向…"
     },
     {
       "name": "phone_chat_unpin",
-      "value": "取消常驻"
+      "value": "结束方向…"
     },
     {
       "name": "phone_chat_pin_title",
-      "value": "设为常驻？"
+      "value": "设为方向？"
     },
     {
       "name": "phone_chat_pin_message",
-      "value": "这个对话会移到常驻区，不再出现在「最近」。"
+      "value": "设为方向后，这个对话会单独跟进它安排的任务。"
     },
     {
       "name": "phone_chat_unpin_title",
-      "value": "取消常驻？"
+      "value": "结束方向？"
     },
     {
       "name": "phone_chat_unpin_message",
-      "value": "「{name}」会回到「最近」；还在办的任务交还主对话督办，不会关闭或删除。"
+      "value": "将结束「{name}」这个方向，对话和历史记录会保留。进行中的任务将尝试交回主对话跟进。"
     },
     {
       "name": "phone_chat_unpin_filing",
@@ -8002,11 +8022,11 @@
     },
     {
       "name": "phone_chat_pinned",
-      "value": "已设为常驻"
+      "value": "已设为方向"
     },
     {
       "name": "phone_chat_unpinned",
-      "value": "已取消常驻"
+      "value": "已结束方向"
     },
     {
       "name": "phone_chat_archived",
@@ -8071,6 +8091,10 @@
     {
       "name": "phone_all_chats_empty_detail",
       "value": "收件箱的 AI 分身、定时任务、飞书 /agent 开的对话会按来源收在这里。"
+    },
+    {
+      "name": "phone_all_chats_total",
+      "value": "未归档对话 · {count}"
     },
     {
       "name": "phone_all_chats_filter_count",
@@ -8238,7 +8262,7 @@
     },
     {
       "name": "phone_follow_agents",
-      "value": "跟随 Agents"
+      "value": "跟随 Agent"
     },
     {
       "name": "phone_inbox_permission_hint",
@@ -8322,7 +8346,7 @@
     },
     {
       "name": "phone_search_alias_phone_agent_followup",
-      "value": "Agent 跟进 督办 闲置 停止 归档 会话 名字 改名 工作区 派任务 开始"
+      "value": "Agent 跟进 督办 闲置 停止 归档 会话 名字 改名 工作区 派任务 开始 修改的文件 botmux 聊天应用 原始消息"
     },
     {
       "name": "phone_search_alias_phone_look_color",
@@ -8730,7 +8754,7 @@
     },
     {
       "name": "project_agent_count_one",
-      "value": "1 个代理"
+      "value": "1 个 Agent"
     },
     {
       "name": "fold_inspector_title",
@@ -8738,7 +8762,7 @@
     },
     {
       "name": "fold_inspector_fleet",
-      "value": "代理态势"
+      "value": "Agent 态势"
     },
     {
       "name": "fold_posture_trifold",
@@ -8818,7 +8842,7 @@
     },
     {
       "name": "fold_workbench_pick_session",
-      "value": "选择一个智能体会话即可并排查看文件、Git 差异与终端。"
+      "value": "选择一个 Agent 会话即可并排查看文件、Git 差异与终端。"
     },
     {
       "name": "fold_relay_next",
@@ -9166,11 +9190,11 @@
     },
     {
       "name": "quick_palette_placeholder",
-      "value": "跳转到智能体、工作区或操作…"
+      "value": "跳转到 Agent、工作区或操作…"
     },
     {
       "name": "quick_palette_agents",
-      "value": "待处理与活跃智能体"
+      "value": "待处理与活跃 Agent"
     },
     {
       "name": "quick_palette_workspaces",
@@ -9642,7 +9666,7 @@
     },
     {
       "name": "personal_agents",
-      "value": "个人 Agents"
+      "value": "个人 Agent"
     },
     {
       "name": "personal_agents_hide",
@@ -9746,7 +9770,7 @@
     },
     {
       "name": "todo_decisions_empty",
-      "value": "此待办的决策会记录在这里。你对智能体问题的回答和任务完成结论会自动记下，也可以手动添加。"
+      "value": "此待办的决策会记录在这里。你对 Agent 问题的回答和任务完成结论会自动记下，也可以手动添加。"
     },
     {
       "name": "todo_decisions_show_all",
@@ -9802,7 +9826,7 @@
     },
     {
       "name": "todo_decision_revise_note",
-      "value": "先前的选择“{choice}”会保留在历史记录中并加删除线；只有新决定会传给智能体。"
+      "value": "先前的选择“{choice}”会保留在历史记录中并加删除线；只有新决定会传给 Agent。"
     },
     {
       "name": "todo_decision_question_label",
@@ -9834,11 +9858,11 @@
     },
     {
       "name": "todo_decision_source_outcome",
-      "value": "智能体完成时记下"
+      "value": "Agent 完成时记下"
     },
     {
       "name": "todo_decision_source_agent",
-      "value": "智能体执行中记下"
+      "value": "Agent 执行中记下"
     },
     {
       "name": "todo_decision_source_thread",
@@ -9846,7 +9870,7 @@
     },
     {
       "name": "todo_decision_source_card",
-      "value": "在智能体提问中回答"
+      "value": "在 Agent 提问中回答"
     },
     {
       "name": "todo_decision_recorded_toast",
@@ -9886,11 +9910,11 @@
     },
     {
       "name": "token_usage_by_agent_7d",
-      "value": "按智能体 · 最近 7 天"
+      "value": "按 Agent · 最近 7 天"
     },
     {
       "name": "token_usage_by_agent",
-      "value": "按智能体"
+      "value": "按 Agent"
     },
     {
       "name": "token_usage_by_launcher",
@@ -10230,7 +10254,7 @@
     },
     {
       "name": "assistant_full_search_title",
-      "value": "搜索对话与智能体"
+      "value": "搜索对话与 Agent"
     },
     {
       "name": "assistant_search_scope_chats",
@@ -10238,11 +10262,11 @@
     },
     {
       "name": "archived_agents_empty_title",
-      "value": "没有已归档的智能体"
+      "value": "没有已归档的 Agent"
     },
     {
       "name": "archived_agents_empty_message",
-      "value": "已归档的智能体会话会显示在这里，随时可恢复。"
+      "value": "已归档的 Agent 会话会显示在这里，随时可恢复。"
     },
     {
       "name": "agent_auto_rename",
@@ -10626,7 +10650,7 @@
     },
     {
       "name": "push_intercepts_title",
-      "value": "推送拦截 (/ln-mode)"
+      "value": "推送拦截"
     },
     {
       "name": "push_intercepts_unsupported_title",
@@ -10646,7 +10670,7 @@
     },
     {
       "name": "push_ln_mode_off_note",
-      "value": "低打扰模式已关闭，所有通知将正常推送。"
+      "value": "低打扰模式已关闭。非决策类推送不再分级；通知与响铃请求仍受服务端决策权限门禁限制。"
     },
     {
       "name": "push_intercepts_failed",
@@ -11322,7 +11346,7 @@
     },
     {
       "name": "widget_card_description",
-      "value": "随时查看待处理审批、运行中智能体、待办与今日用量。"
+      "value": "随时查看待处理审批、运行中 Agent、待办与今日用量。"
     },
     {
       "name": "widget_fleet_pulse",
@@ -11487,6 +11511,174 @@
     {
       "name": "talk_capsule_demo_unavailable",
       "value": "本地演示模式下语音转写不可用。"
+    },
+    {
+      "name": "phone_look_conversation_layout",
+      "value": "界面布局"
+    },
+    {
+      "name": "conversation_layout_sidebar",
+      "value": "侧栏"
+    },
+    {
+      "name": "conversation_layout_chat",
+      "value": "聊天"
+    },
+    {
+      "name": "conversation_layout_other",
+      "value": "其他区域"
+    },
+    {
+      "name": "conversation_layout_attach_local",
+      "value": "添加照片或文件"
+    },
+    {
+      "name": "conversation_layout_reference_file",
+      "value": "引用文件"
+    },
+    {
+      "name": "conversation_layout_reference_session",
+      "value": "引用会话"
+    },
+    {
+      "name": "conversation_layout_header",
+      "value": "会话顶栏"
+    },
+    {
+      "name": "conversation_layout_messages",
+      "value": "消息操作"
+    },
+    {
+      "name": "conversation_layout_composer",
+      "value": "输入框工具"
+    },
+    {
+      "name": "conversation_layout_below_message",
+      "value": "消息下方"
+    },
+    {
+      "name": "conversation_layout_in_message_menu",
+      "value": "消息菜单中"
+    },
+    {
+      "name": "conversation_layout_in_composer",
+      "value": "输入框中"
+    },
+    {
+      "name": "conversation_layout_in_tool_menu",
+      "value": "工具菜单中"
+    },
+    {
+      "name": "conversation_layout_sample_model",
+      "value": "示例模型"
+    },
+    {
+      "name": "conversation_layout_model_hint",
+      "value": "预览模型选择器，设置显示位置和样式。不会更换当前模型。"
+    },
+    {
+      "name": "conversation_layout_full_hint",
+      "value": "显示模型名称和推理强度。"
+    },
+    {
+      "name": "conversation_layout_compact_hint",
+      "value": "仅显示“模型”二字。"
+    },
+    {
+      "name": "conversation_layout_restore_style",
+      "value": "恢复默认样式"
+    },
+    {
+      "name": "conversation_layout_model_style",
+      "value": "模型选择器样式"
+    },
+    {
+      "name": "conversation_layout_model_full",
+      "value": "完整"
+    },
+    {
+      "name": "conversation_layout_model_compact",
+      "value": "紧凑"
+    },
+    {
+      "name": "conversation_layout_restore_section",
+      "value": "恢复此区域的默认设置"
+    },
+    {
+      "name": "conversation_layout_scope_compact",
+      "value": "当前设备为窄窗口。以下布局适用于连接此中枢的 HarmonyOS 窄窗口。"
+    },
+    {
+      "name": "conversation_layout_scope_regular",
+      "value": "当前设备为宽窗口。以下布局适用于连接此中枢的 HarmonyOS 宽窗口。"
+    },
+    {
+      "name": "conversation_layout_position_hint",
+      "value": "选择此项的显示位置。"
+    },
+    {
+      "name": "conversation_layout_in_title",
+      "value": "显示在顶栏"
+    },
+    {
+      "name": "conversation_layout_in_more",
+      "value": "收起至更多"
+    },
+    {
+      "name": "conversation_layout_hidden",
+      "value": "隐藏"
+    },
+    {
+      "name": "conversation_layout_prompt_shortcuts",
+      "value": "已保存提示词快捷入口"
+    },
+    {
+      "name": "conversation_layout_prompt_scope",
+      "value": "这些快捷入口仅适用于当前助手。"
+    },
+    {
+      "name": "conversation_layout_no_prompts",
+      "value": "还没有已保存的提示词。"
+    },
+    {
+      "name": "conversation_layout_above_draft",
+      "value": "显示在草稿上方"
+    },
+    {
+      "name": "conversation_layout_in_quick_commands",
+      "value": "显示在快速命令中"
+    },
+    {
+      "name": "conversation_layout_fill_prompt",
+      "value": "将 {name} 填入草稿"
+    },
+    {
+      "name": "conversation_layout_title_overflow",
+      "value": "顶栏空间不足时，其余操作会收起至更多。"
+    },
+    {
+      "name": "conversation_layout_restore",
+      "value": "恢复默认"
+    },
+    {
+      "name": "conversation_layout_checking",
+      "value": "正在读取布局…"
+    },
+    {
+      "name": "conversation_layout_legacy",
+      "value": "当前 Hub 版本仅支持查看布局。更新 Hub 后即可编辑。"
+    },
+    {
+      "name": "conversation_layout_offline",
+      "value": "暂时无法从 Hub 读取布局，目前只能查看。"
+    },
+    {
+      "name": "conversation_layout_conflict",
+      "value": "布局已在别处更改。请查看当前设置后再编辑。"
+    },
+    {
+      "name": "conversation_layout_unconfirmed",
+      "value": "无法确认更改结果。请查看当前设置后再试。"
     },
     {
       "name": "topics_title",
@@ -11881,8 +12073,12 @@
       "value": "桌面服务卡片"
     },
     {
+      "name": "xiaoyi_widget_card_title",
+      "value": "Fleet Pulse 智能体卡片"
+    },
+    {
       "name": "xiaoyi_pin_widget_action",
-      "value": "添加 Fleet Pulse 卡片到桌面"
+      "value": "添加到桌面"
     },
     {
       "name": "xiaoyi_pin_widget_note",
@@ -11931,6 +12127,1662 @@
     {
       "name": "agents_agent_introduced_unread_hint_one",
       "value": "有 1 个未读会话由 Agent 自行引入。"
+    },
+    {
+      "name": "computer_screen_show_keys",
+      "value": "打开 Mac 键盘"
+    },
+    {
+      "name": "computer_screen_hide_keys",
+      "value": "收起 Mac 键盘"
+    },
+    {
+      "name": "computer_screen_landscape",
+      "value": "横屏查看"
+    },
+    {
+      "name": "computer_screen_portrait",
+      "value": "竖屏查看"
+    },
+    {
+      "name": "computer_screen_fullscreen",
+      "value": "全屏查看"
+    },
+    {
+      "name": "computer_screen_exit_fullscreen",
+      "value": "退出全屏"
+    },
+    {
+      "name": "computer_screen_fit",
+      "value": "还原至适应屏幕"
+    },
+    {
+      "name": "computer_screen_control_short",
+      "value": "操控"
+    },
+    {
+      "name": "computer_screen_stop_short",
+      "value": "停止"
+    },
+    {
+      "name": "computer_screen_main_display",
+      "value": "主显示器"
+    },
+    {
+      "name": "computer_screen_display",
+      "value": "显示器"
+    },
+    {
+      "name": "computer_screen_mac_sign_in",
+      "value": "使用这台 Mac 的账号登录"
+    },
+    {
+      "name": "computer_screen_controlling",
+      "value": "正在操控"
+    },
+    {
+      "name": "computer_screen_account_hint",
+      "value": "这台 Mac 上的账户名"
+    },
+    {
+      "name": "computer_screen_password_hint",
+      "value": "该账户的登录密码"
+    },
+    {
+      "name": "computer_screen_remember",
+      "value": "在这台手机上记住"
+    },
+    {
+      "name": "computer_screen_remember_hint",
+      "value": "下次查看这台 Mac 时自动连接。"
+    },
+    {
+      "name": "computer_screen_forget_login",
+      "value": "忘记登录信息"
+    },
+    {
+      "name": "computer_screen_saved_rejected",
+      "value": "这台 Mac 未接受已保存的登录信息，请重新输入。"
+    },
+    {
+      "name": "computer_screen_store_unavailable",
+      "value": "暂时无法读取已保存的登录信息，仍可手动登录。"
+    },
+    {
+      "name": "computer_screen_save_failed",
+      "value": "已连接，本次登录信息未能保存到手机。"
+    },
+    {
+      "name": "computer_screen_forget_failed",
+      "value": "未能清除登录信息，请重试。"
+    },
+    {
+      "name": "computer_screen_authenticating",
+      "value": "正在验证 Mac 账号…"
+    },
+    {
+      "name": "computer_screen_waiting_frame",
+      "value": "正在等待电脑传来画面…"
+    },
+    {
+      "name": "computer_screen_auth_timeout",
+      "value": "Mac 登录验证超时，请重新连接。"
+    },
+    {
+      "name": "computer_screen_frame_failed",
+      "value": "无法显示电脑画面，请重新连接。"
+    },
+    {
+      "name": "computer_screen_frame_timeout",
+      "value": "Mac 未及时传来画面，请重新连接。"
+    },
+    {
+      "name": "computer_screen_shortcut_keys",
+      "value": "Mac 快捷键"
+    },
+    {
+      "name": "computer_screen_key_escape",
+      "value": "Esc，取消操作或关闭弹窗"
+    },
+    {
+      "name": "computer_screen_key_tab",
+      "value": "Tab，移到下一个输入项"
+    },
+    {
+      "name": "computer_screen_key_left",
+      "value": "左方向键，向左移动"
+    },
+    {
+      "name": "computer_screen_key_up",
+      "value": "上方向键，向上移动"
+    },
+    {
+      "name": "computer_screen_key_down",
+      "value": "下方向键，向下移动"
+    },
+    {
+      "name": "computer_screen_key_right",
+      "value": "右方向键，向右移动"
+    },
+    {
+      "name": "computer_screen_key_return",
+      "value": "回车，确认或换行"
+    },
+    {
+      "name": "computer_screen_keyboard_unavailable",
+      "value": "键盘未能打开，请再点一次键盘按钮。"
+    },
+    {
+      "name": "computer_screen_input_failed",
+      "value": "部分输入未送达 Mac，请核对电脑上的内容再补输。"
+    },
+    {
+      "name": "browser_qr_access",
+      "value": "允许后，这个浏览器可以完整访问你的 Hub。请确认是你本人发起的登录。"
+    },
+    {
+      "name": "browser_qr_ask",
+      "value": "允许这个浏览器登录吗？"
+    },
+    {
+      "name": "browser_qr_cancel",
+      "value": "取消登录"
+    },
+    {
+      "name": "browser_qr_checking",
+      "value": "正在核对登录请求…"
+    },
+    {
+      "name": "browser_qr_denied",
+      "value": "已拒绝本次登录"
+    },
+    {
+      "name": "browser_qr_done",
+      "value": "完成"
+    },
+    {
+      "name": "browser_qr_ended",
+      "value": "请求已结束"
+    },
+    {
+      "name": "browser_qr_enter",
+      "value": "在浏览器中输入这两位数"
+    },
+    {
+      "name": "browser_qr_expired",
+      "value": "二维码已过期"
+    },
+    {
+      "name": "browser_qr_failed",
+      "value": "无法核对本次登录"
+    },
+    {
+      "name": "browser_qr_internet",
+      "value": "互联网"
+    },
+    {
+      "name": "browser_qr_invalid",
+      "value": "无法识别这个登录码"
+    },
+    {
+      "name": "browser_qr_lan",
+      "value": "局域网"
+    },
+    {
+      "name": "browser_qr_manage",
+      "value": "你可以随时在「设备」中单独撤销这个浏览器的访问权限。"
+    },
+    {
+      "name": "browser_qr_number",
+      "value": "请勿把数字告诉他人。只有一次输入机会，输错会取消本次登录。"
+    },
+    {
+      "name": "browser_qr_other_hub",
+      "value": "这是另一个 Hub 的登录码"
+    },
+    {
+      "name": "browser_qr_refresh",
+      "value": "请在浏览器刷新二维码，再重新扫描。"
+    },
+    {
+      "name": "browser_qr_remote_access",
+      "value": "此请求来自互联网。请确认是你本人发起的登录，再允许浏览器完整访问你的 Hub。"
+    },
+    {
+      "name": "browser_qr_scan",
+      "value": "扫描网页登录码"
+    },
+    {
+      "name": "browser_qr_scan_web",
+      "value": "请打开浏览器中的 Persona 登录页，扫描页面上的二维码。"
+    },
+    {
+      "name": "browser_qr_success",
+      "value": "浏览器已登录"
+    },
+    {
+      "name": "browser_qr_switch",
+      "value": "请先切换到浏览器正在登录的 Hub，再重新扫码。"
+    },
+    {
+      "name": "browser_qr_title",
+      "value": "网页登录"
+    },
+    {
+      "name": "browser_qr_unknown",
+      "value": "未知网络"
+    },
+    {
+      "name": "browser_qr_voided",
+      "value": "数字不匹配，登录已取消"
+    },
+    {
+      "name": "browser_qr_waiting",
+      "value": "等待浏览器输入…"
+    },
+    {
+      "name": "device_kind_browser",
+      "value": "浏览器"
+    },
+    {
+      "name": "device_kind_link",
+      "value": "电脑连接"
+    },
+    {
+      "name": "device_kind_other",
+      "value": "其他设备"
+    },
+    {
+      "name": "device_kind_phone",
+      "value": "手机"
+    },
+    {
+      "name": "device_kind_watch",
+      "value": "手表"
+    },
+    {
+      "name": "devices",
+      "value": "设备"
+    },
+    {
+      "name": "devices_added",
+      "value": "添加时间"
+    },
+    {
+      "name": "devices_demo",
+      "value": "连接真实 Hub 后即可查看已登录设备。"
+    },
+    {
+      "name": "devices_empty",
+      "value": "暂无已登录设备。"
+    },
+    {
+      "name": "devices_last_used",
+      "value": "最近使用"
+    },
+    {
+      "name": "devices_load_failed",
+      "value": "未能加载设备列表，请刷新重试。"
+    },
+    {
+      "name": "devices_no_history",
+      "value": "暂无已撤销设备。"
+    },
+    {
+      "name": "devices_no_match",
+      "value": "没有匹配的设备。"
+    },
+    {
+      "name": "devices_revoke",
+      "value": "撤销"
+    },
+    {
+      "name": "devices_revoke_failed",
+      "value": "该设备仍有访问权限，请刷新后重试。"
+    },
+    {
+      "name": "devices_revoke_note",
+      "value": "这台设备将失去访问当前 Hub 的权限。重新配对后才能再次连接。"
+    },
+    {
+      "name": "devices_revoke_self",
+      "value": "本机将与当前 Hub 断开连接，需要重新配对。"
+    },
+    {
+      "name": "devices_revoke_unpair",
+      "value": "撤销并取消配对"
+    },
+    {
+      "name": "devices_revoked",
+      "value": "已撤销"
+    },
+    {
+      "name": "devices_revoked_at",
+      "value": "撤销时间"
+    },
+    {
+      "name": "devices_search",
+      "value": "搜索设备名称或类型"
+    },
+    {
+      "name": "devices_signed_in",
+      "value": "已登录"
+    },
+    {
+      "name": "devices_this",
+      "value": "本机"
+    },
+    {
+      "name": "hub_unreachable",
+      "value": "未能连接 Hub。请确认 Hub 正在运行，且手机可以访问该地址。"
+    },
+    {
+      "name": "hub_tour_title",
+      "value": "Persona 演示短片"
+    },
+    {
+      "name": "hub_tour_play",
+      "value": "播放短片"
+    },
+    {
+      "name": "hub_tour_pause",
+      "value": "暂停播放"
+    },
+    {
+      "name": "hub_tour_try",
+      "value": "进入互动演示"
+    },
+    {
+      "name": "hub_tour_note",
+      "value": "12 秒无声短片，演示机器总览、Agent 详情和新电脑确认。"
+    },
+    {
+      "name": "hub_tour_error",
+      "value": "短片暂时无法播放，可以直接进入互动演示。"
+    },
+    {
+      "name": "workspace_local_name",
+      "value": "名称仅在这台手机上显示，留空可恢复 Hub 名称。"
+    },
+    {
+      "name": "machine_rename",
+      "value": "修改电脑名称"
+    },
+    {
+      "name": "machine_rename_hint",
+      "value": "此 Hub 的所有设备都能看到新名称。留空可恢复电脑 ID。"
+    },
+    {
+      "name": "machine_name_invalid",
+      "value": "名称最多 40 个字符，不能包含控制字符。"
+    },
+    {
+      "name": "machine_rename_forbidden",
+      "value": "当前设备没有修改电脑名称的权限。"
+    },
+    {
+      "name": "workspace_disconnected",
+      "value": "未连接"
+    },
+    {
+      "name": "workspace_pair_again",
+      "value": "需要重新配对"
+    },
+    {
+      "name": "workspace_pair_action",
+      "value": "重新配对"
+    },
+    {
+      "name": "machine_admin_remove",
+      "value": "前往 Hub 管理页移除…"
+    },
+    {
+      "name": "machine_admin_unavailable",
+      "value": "无法打开 Hub 管理页。"
+    },
+    {
+      "name": "machine_admin_root",
+      "value": "请在 Hub 的直连地址打开管理页，移除这台电脑。"
+    },
+    {
+      "name": "schedule_push",
+      "value": "跑完推送"
+    },
+    {
+      "name": "schedule_push_every",
+      "value": "每次"
+    },
+    {
+      "name": "schedule_push_asked",
+      "value": "仅在主动提醒时"
+    },
+    {
+      "name": "schedule_push_every_note",
+      "value": "每次运行完都把回答推送到手机。"
+    },
+    {
+      "name": "schedule_push_asked_note",
+      "value": "只有这次运行判断你需要知道、主动提醒你时才推送，没事就不打扰；出错、被打断照常推送。"
+    },
+    {
+      "name": "agent_no_online_machine",
+      "value": "没有在线电脑"
+    },
+    {
+      "name": "agent_refresh_models",
+      "value": "刷新模型列表"
+    },
+    {
+      "name": "agent_custom_model",
+      "value": "输入模型 ID…"
+    },
+    {
+      "name": "agent_codex_desktop_model",
+      "value": "在 Codex 桌面端选择"
+    },
+    {
+      "name": "agent_model_id_invalid",
+      "value": "请输入有效的模型 ID，最多 256 个字符。"
+    },
+    {
+      "name": "agent_default_model",
+      "value": "Agent 默认模型"
+    },
+    {
+      "name": "agent_locked_model",
+      "value": "由启动器指定"
+    },
+    {
+      "name": "agent_models_unavailable",
+      "value": "暂时无法读取模型列表，可使用默认模型。"
+    },
+    {
+      "name": "agent_default_folder",
+      "value": "使用电脑默认目录"
+    },
+    {
+      "name": "agent_first_message",
+      "value": "首条消息"
+    },
+    {
+      "name": "agent_message_optional",
+      "value": "可以现在输入，也可以创建后发送"
+    },
+    {
+      "name": "agent_resume_session",
+      "value": "接管会话"
+    },
+    {
+      "name": "agent_continue_session",
+      "value": "在新会话中继续"
+    },
+    {
+      "name": "agent_confirm_resume",
+      "value": "接管后，电脑上当前运行的这轮任务会停止。"
+    },
+    {
+      "name": "agent_confirm_continue",
+      "value": "使用 Codex 提供的上下文，在这台电脑上另开会话继续？"
+    },
+    {
+      "name": "agent_new_session",
+      "value": "新建会话"
+    },
+    {
+      "name": "agent_machine_default",
+      "value": "使用电脑默认启动器"
+    },
+    {
+      "name": "agent_launchers_unavailable",
+      "value": "暂时无法读取启动器，可重试或输入启动器名称。"
+    },
+    {
+      "name": "turn_process",
+      "value": "执行过程"
+    },
+    {
+      "name": "turn_elapsed_hours",
+      "value": "用时 {h}小时 {m}分"
+    },
+    {
+      "name": "turn_elapsed_minutes",
+      "value": "用时 {m}分 {s}秒"
+    },
+    {
+      "name": "turn_elapsed_seconds",
+      "value": "用时 {s}秒"
+    },
+    {
+      "name": "turn_elapsed_short",
+      "value": "用时不足 1 秒"
+    },
+    {
+      "name": "ev_action_mcp",
+      "value": "扩展工具"
+    },
+    {
+      "name": "ev_action_skill",
+      "value": "调用技能"
+    },
+    {
+      "name": "ev_action_monitor",
+      "value": "监控命令"
+    },
+    {
+      "name": "ev_action_task",
+      "value": "管理任务"
+    },
+    {
+      "name": "ev_sleep",
+      "value": "暂停"
+    },
+    {
+      "name": "ev_wait_agent",
+      "value": "等待子 Agent"
+    },
+    {
+      "name": "ev_child_started",
+      "value": "启动子 Agent"
+    },
+    {
+      "name": "ev_child_contacted",
+      "value": "与子 Agent 交互"
+    },
+    {
+      "name": "ev_child_ended",
+      "value": "子 Agent 运行结束"
+    },
+    {
+      "name": "ev_child_failed",
+      "value": "子 Agent 执行失败"
+    },
+    {
+      "name": "ev_child_stopped",
+      "value": "子 Agent 已停止"
+    },
+    {
+      "name": "ev_child_waiting",
+      "value": "子 Agent 等待批准"
+    },
+    {
+      "name": "ev_children",
+      "value": "{n} 个子 Agent"
+    },
+    {
+      "name": "ev_children_ended",
+      "value": "{n} 个已结束运行"
+    },
+    {
+      "name": "ev_copy_code",
+      "value": "复制代码"
+    },
+    {
+      "name": "ev_code_copied",
+      "value": "代码已复制"
+    },
+    {
+      "name": "ev_code_copy_failed",
+      "value": "代码复制失败"
+    },
+    {
+      "name": "ev_wrap",
+      "value": "自动换行"
+    },
+    {
+      "name": "ev_no_wrap",
+      "value": "取消换行"
+    },
+    {
+      "name": "ev_action_shell",
+      "value": "运行命令"
+    },
+    {
+      "name": "ev_action_read",
+      "value": "读取文件"
+    },
+    {
+      "name": "ev_action_edit",
+      "value": "修改文件"
+    },
+    {
+      "name": "ev_action_search",
+      "value": "搜索"
+    },
+    {
+      "name": "ev_action_fetch",
+      "value": "读取网页"
+    },
+    {
+      "name": "ev_action_agent",
+      "value": "子 Agent 活动"
+    },
+    {
+      "name": "ev_action_wait",
+      "value": "等待"
+    },
+    {
+      "name": "ev_action_plan",
+      "value": "更新计划"
+    },
+    {
+      "name": "ev_action_question",
+      "value": "提问"
+    },
+    {
+      "name": "ev_peer",
+      "value": "来自其他会话"
+    },
+    {
+      "name": "ev_patrol",
+      "value": "定期检查"
+    },
+    {
+      "name": "ev_followup",
+      "value": "跟进"
+    },
+    {
+      "name": "ev_supervision",
+      "value": "监督记录"
+    },
+    {
+      "name": "ev_scheduled",
+      "value": "定时任务"
+    },
+    {
+      "name": "ev_meeting",
+      "value": "来自会议"
+    },
+    {
+      "name": "ev_external",
+      "value": "外部输入"
+    },
+    {
+      "name": "ev_system",
+      "value": "系统消息"
+    },
+    {
+      "name": "ev_queued",
+      "value": "本轮排队补充"
+    },
+    {
+      "name": "ev_agent",
+      "value": "子 Agent"
+    },
+    {
+      "name": "ev_task",
+      "value": "后台任务"
+    },
+    {
+      "name": "ev_background_command",
+      "value": "后台命令"
+    },
+    {
+      "name": "ev_monitor",
+      "value": "监控任务"
+    },
+    {
+      "name": "ev_workflow",
+      "value": "工作流"
+    },
+    {
+      "name": "ev_stopped",
+      "value": "已停止"
+    },
+    {
+      "name": "ev_awaiting",
+      "value": "等待批准"
+    },
+    {
+      "name": "ev_update",
+      "value": "新进展"
+    },
+    {
+      "name": "ev_ended",
+      "value": "已结束"
+    },
+    {
+      "name": "ev_started",
+      "value": "已启动"
+    },
+    {
+      "name": "ev_contacted",
+      "value": "已记录交互"
+    },
+    {
+      "name": "ev_pending",
+      "value": "待处理"
+    },
+    {
+      "name": "ev_recap",
+      "value": "会话回顾"
+    },
+    {
+      "name": "ev_elapsed",
+      "value": "本轮耗时"
+    },
+    {
+      "name": "ev_visualization",
+      "value": "可视化附件"
+    },
+    {
+      "name": "ev_model_fallback",
+      "value": "模型切换"
+    },
+    {
+      "name": "ev_model_refusal",
+      "value": "模型拒绝了请求"
+    },
+    {
+      "name": "ev_compaction",
+      "value": "上下文已压缩"
+    },
+    {
+      "name": "ev_compaction_auto",
+      "value": "上下文已自动压缩"
+    },
+    {
+      "name": "ev_compaction_manual",
+      "value": "上下文已手动压缩"
+    },
+    {
+      "name": "ev_compaction_idle",
+      "value": "空闲时已压缩上下文"
+    },
+    {
+      "name": "ev_tokens_before",
+      "value": "压缩前 {n} tokens"
+    },
+    {
+      "name": "ev_exit",
+      "value": "退出码 {n}"
+    },
+    {
+      "name": "ev_wake",
+      "value": "后台唤醒"
+    },
+    {
+      "name": "ev_action_required",
+      "value": "需要你处理"
+    },
+    {
+      "name": "ev_session_closed",
+      "value": "会话无法继续"
+    },
+    {
+      "name": "ev_no_output",
+      "value": "本轮结束时没有输出"
+    },
+    {
+      "name": "ev_turn_error",
+      "value": "本轮执行出错"
+    },
+    {
+      "name": "ev_service_error",
+      "value": "模型服务出错"
+    },
+    {
+      "name": "ev_limit",
+      "value": "已达用量上限"
+    },
+    {
+      "name": "ev_reset",
+      "value": "重置时间 {time}"
+    },
+    {
+      "name": "ev_will_resume",
+      "value": "已安排恢复"
+    },
+    {
+      "name": "ev_unchanged",
+      "value": "与上次读取相同"
+    },
+    {
+      "name": "ev_line_range",
+      "value": "第 {first}–{last} 行"
+    },
+    {
+      "name": "ev_result_n",
+      "value": "第 {n} 次结果"
+    },
+    {
+      "name": "ev_command",
+      "value": "命令"
+    },
+    {
+      "name": "ev_files",
+      "value": "文件"
+    },
+    {
+      "name": "ev_proposed_content",
+      "value": "请求写入的内容"
+    },
+    {
+      "name": "ev_proposed_diff",
+      "value": "请求的差异"
+    },
+    {
+      "name": "ev_replace_before",
+      "value": "待替换的原文"
+    },
+    {
+      "name": "ev_replace_after",
+      "value": "请求替换为"
+    },
+    {
+      "name": "ev_patch",
+      "value": "差异"
+    },
+    {
+      "name": "ev_patch_cut",
+      "value": "差异节选"
+    },
+    {
+      "name": "ev_patch_excerpt",
+      "value": "会话只记录了部分差异。"
+    },
+    {
+      "name": "ev_query",
+      "value": "查询"
+    },
+    {
+      "name": "ev_address",
+      "value": "地址"
+    },
+    {
+      "name": "ev_git",
+      "value": "Git 结果"
+    },
+    {
+      "name": "ev_answers",
+      "value": "已记录的回答"
+    },
+    {
+      "name": "ev_output_excerpt",
+      "value": "日志节选"
+    },
+    {
+      "name": "ev_output_excerpt_note",
+      "value": "节点返回的是这次输出的节选。"
+    },
+    {
+      "name": "ev_output_tail",
+      "value": "输出末尾"
+    },
+    {
+      "name": "ev_output_file",
+      "value": "输出文件"
+    },
+    {
+      "name": "ev_less",
+      "value": "收起详情"
+    },
+    {
+      "name": "ev_more",
+      "value": "展开剩余内容"
+    },
+    {
+      "name": "work_progress_calls",
+      "value": "{n}/{total} 已返回"
+    },
+    {
+      "name": "next_step_commit",
+      "value": "提交更改"
+    },
+    {
+      "name": "next_step_create_pr",
+      "value": "创建拉取请求"
+    },
+    {
+      "name": "next_step_merge",
+      "value": "合并更改"
+    },
+    {
+      "name": "next_step_fix_ci",
+      "value": "修复 CI"
+    },
+    {
+      "name": "next_step_address_comments",
+      "value": "处理评审意见"
+    },
+    {
+      "name": "next_step_resolve_conflicts",
+      "value": "解决冲突"
+    },
+    {
+      "name": "next_step_verify",
+      "value": "验证更改"
+    },
+    {
+      "name": "next_step_archive",
+      "value": "归档会话"
+    },
+    {
+      "name": "chat_model_change",
+      "value": "模型已从 {from} 切换至 {to}"
+    },
+    {
+      "name": "next_step_context",
+      "value": "建议依据"
+    },
+    {
+      "name": "next_step_send",
+      "value": "发送这条回复"
+    },
+    {
+      "name": "chat_execution_plan",
+      "value": "执行计划"
+    },
+    {
+      "name": "plan_done_count",
+      "value": "已完成 {n}/{total}"
+    },
+    {
+      "name": "plan_step_pending",
+      "value": "待执行"
+    },
+    {
+      "name": "plan_step_cancelled",
+      "value": "已取消"
+    },
+    {
+      "name": "plan_step_skipped",
+      "value": "已跳过"
+    },
+    {
+      "name": "plan_step_unknown",
+      "value": "状态未报告"
+    },
+    {
+      "name": "plan_all_done",
+      "value": "计划已完成"
+    },
+    {
+      "name": "plan_not_started",
+      "value": "等待开始"
+    },
+    {
+      "name": "plan_no_active_step",
+      "value": "当前没有进行中的步骤"
+    },
+    {
+      "name": "plan_view_steps",
+      "value": "查看计划步骤"
+    },
+    {
+      "name": "plan_loading_steps",
+      "value": "正在读取计划步骤…"
+    },
+    {
+      "name": "plan_steps_unavailable",
+      "value": "当前记录未能提供完整的计划步骤。"
+    },
+    {
+      "name": "work_progress_running",
+      "value": "执行中"
+    },
+    {
+      "name": "activity_running_shell",
+      "value": "正在运行命令"
+    },
+    {
+      "name": "activity_running_script",
+      "value": "正在执行脚本"
+    },
+    {
+      "name": "activity_failed_count",
+      "value": "%d 次失败"
+    },
+    {
+      "name": "activity_ran_command",
+      "value": "运行了 {command}"
+    },
+    {
+      "name": "activity_detail_read",
+      "value": "已读取"
+    },
+    {
+      "name": "activity_detail_image",
+      "value": "已查看"
+    },
+    {
+      "name": "activity_search_in",
+      "value": "已在 {path} 中搜索"
+    },
+    {
+      "name": "activity_separator",
+      "value": "、"
+    },
+    {
+      "name": "activity_shell_one",
+      "value": "运行了 1 条命令"
+    },
+    {
+      "name": "activity_shell_many",
+      "value": "运行了 {n} 条命令"
+    },
+    {
+      "name": "activity_read_one",
+      "value": "读取了 1 个文件"
+    },
+    {
+      "name": "activity_read_many",
+      "value": "读取了 {n} 个文件"
+    },
+    {
+      "name": "activity_edit_one",
+      "value": "修改了 1 个文件"
+    },
+    {
+      "name": "activity_edit_many",
+      "value": "修改了 {n} 个文件"
+    },
+    {
+      "name": "activity_search_one",
+      "value": "搜索了 1 次"
+    },
+    {
+      "name": "activity_search_many",
+      "value": "搜索了 {n} 次"
+    },
+    {
+      "name": "activity_image_one",
+      "value": "查看了 1 张图像"
+    },
+    {
+      "name": "activity_image_many",
+      "value": "查看了 {n} 张图像"
+    },
+    {
+      "name": "activity_fetch_one",
+      "value": "读取了 1 个网页"
+    },
+    {
+      "name": "activity_fetch_many",
+      "value": "读取了 {n} 个网页"
+    },
+    {
+      "name": "activity_other_one",
+      "value": "执行了 1 项操作"
+    },
+    {
+      "name": "activity_other_many",
+      "value": "执行了 {n} 项操作"
+    },
+    {
+      "name": "user_passage_more",
+      "value": "显示更多"
+    },
+    {
+      "name": "user_passage_less",
+      "value": "收起"
+    },
+    {
+      "name": "activity_total_calls",
+      "value": "{n} 次工具调用"
+    },
+    {
+      "name": "activity_read_named",
+      "value": "读取了 {name}"
+    },
+    {
+      "name": "browser_script",
+      "value": "运行了页面脚本"
+    },
+    {
+      "name": "browser_script_on",
+      "value": "在 {host} 运行了页面脚本"
+    },
+    {
+      "name": "browser_capture",
+      "value": "截取了页面"
+    },
+    {
+      "name": "browser_zoom",
+      "value": "放大查看"
+    },
+    {
+      "name": "browser_zoom_region",
+      "value": "放大查看 {x0}, {y0} 到 {x1}, {y1}"
+    },
+    {
+      "name": "browser_click",
+      "value": "点击了"
+    },
+    {
+      "name": "browser_type",
+      "value": "输入了文字"
+    },
+    {
+      "name": "browser_key",
+      "value": "按了按键"
+    },
+    {
+      "name": "browser_key_named",
+      "value": "按了 {key}"
+    },
+    {
+      "name": "browser_scroll",
+      "value": "滚动了页面"
+    },
+    {
+      "name": "browser_wait",
+      "value": "等待了"
+    },
+    {
+      "name": "browser_wait_seconds",
+      "value": "等待了 {n} 秒"
+    },
+    {
+      "name": "browser_hover",
+      "value": "悬停了"
+    },
+    {
+      "name": "browser_drag",
+      "value": "拖动了"
+    },
+    {
+      "name": "browser_resize",
+      "value": "调整了浏览器大小"
+    },
+    {
+      "name": "browser_resize_to",
+      "value": "把浏览器调整为 {w} x {h}"
+    },
+    {
+      "name": "browser_resize_reset",
+      "value": "恢复了浏览器大小"
+    },
+    {
+      "name": "browser_navigate",
+      "value": "打开了页面"
+    },
+    {
+      "name": "browser_navigate_to",
+      "value": "打开了 {host}"
+    },
+    {
+      "name": "browser_navigate_back",
+      "value": "返回了上一页"
+    },
+    {
+      "name": "browser_navigate_forward",
+      "value": "前进到下一页"
+    },
+    {
+      "name": "browser_read_text",
+      "value": "读取了页面文字"
+    },
+    {
+      "name": "browser_read_page",
+      "value": "读取了页面结构"
+    },
+    {
+      "name": "browser_find",
+      "value": "在页面中查找"
+    },
+    {
+      "name": "browser_find_named",
+      "value": "在页面中查找“{query}”"
+    },
+    {
+      "name": "browser_form",
+      "value": "填写了表单"
+    },
+    {
+      "name": "browser_console",
+      "value": "查看了控制台"
+    },
+    {
+      "name": "browser_network",
+      "value": "查看了网络请求"
+    },
+    {
+      "name": "browser_tabs",
+      "value": "查看了标签页"
+    },
+    {
+      "name": "browser_tab_open",
+      "value": "新建了标签页"
+    },
+    {
+      "name": "browser_tab_close",
+      "value": "关闭了标签页"
+    },
+    {
+      "name": "browser_tab_switch",
+      "value": "切换了标签页"
+    },
+    {
+      "name": "browser_preview_start",
+      "value": "启动了预览"
+    },
+    {
+      "name": "browser_preview_stop",
+      "value": "停止了预览"
+    },
+    {
+      "name": "browser_preview_list",
+      "value": "查看了预览列表"
+    },
+    {
+      "name": "browser_preview_logs",
+      "value": "查看了预览日志"
+    },
+    {
+      "name": "browser_batch",
+      "value": "执行了浏览器操作"
+    },
+    {
+      "name": "browser_repeat",
+      "value": "{action} {n} 次"
+    },
+    {
+      "name": "browser_more",
+      "value": "另外 {n} 项"
+    },
+    {
+      "name": "work_update_summary",
+      "value": "更新执行摘要"
+    },
+    {
+      "name": "work_failure_count",
+      "value": "{n} 次调用失败"
+    },
+    {
+      "name": "ev_browser",
+      "value": "浏览器"
+    },
+    {
+      "name": "work_tool_failed",
+      "value": "执行失败"
+    },
+    {
+      "name": "work_arguments",
+      "value": "输入参数"
+    },
+    {
+      "name": "tool_inspect_result",
+      "value": "结果"
+    },
+    {
+      "name": "tool_inspect_output",
+      "value": "输出"
+    },
+    {
+      "name": "tool_inspect_changes",
+      "value": "变更"
+    },
+    {
+      "name": "tool_inspect_input",
+      "value": "参数"
+    },
+    {
+      "name": "tool_inspect_returned",
+      "value": "已返回"
+    },
+    {
+      "name": "tool_inspect_empty",
+      "value": "此次调用没有记录文本输出。"
+    },
+    {
+      "name": "tool_inspect_more",
+      "value": "显示更多"
+    },
+    {
+      "name": "tool_inspect_copy",
+      "value": "复制{part}"
+    },
+    {
+      "name": "tool_inspect_error",
+      "value": "错误输出"
+    },
+    {
+      "name": "work_output",
+      "value": "输出结果"
+    },
+    {
+      "name": "work_notice",
+      "value": "提示"
+    },
+    {
+      "name": "work_expanded",
+      "value": "已展开"
+    },
+    {
+      "name": "work_collapsed",
+      "value": "已收起"
+    },
+    {
+      "name": "work_load_steps",
+      "value": "加载执行步骤"
+    },
+    {
+      "name": "work_awaiting_approval",
+      "value": "等待批准"
+    },
+    {
+      "name": "work_no_result",
+      "value": "未收到结果"
+    },
+    {
+      "name": "work_timed_out",
+      "value": "已超时"
+    },
+    {
+      "name": "work_denied",
+      "value": "已拒绝"
+    },
+    {
+      "name": "work_blocked",
+      "value": "已阻止"
+    },
+    {
+      "name": "work_interrupted",
+      "value": "已中断"
+    },
+    {
+      "name": "work_no_match",
+      "value": "无匹配结果"
+    },
+    {
+      "name": "work_background",
+      "value": "在后台运行"
+    },
+    {
+      "name": "claude_start_needs_input",
+      "value": "Claude 请求开启新会话"
+    },
+    {
+      "name": "claude_desktop_needs_input",
+      "value": "Claude 正在等你处理"
+    },
+    {
+      "name": "claude_desktop_view_request",
+      "value": "查看电脑屏幕"
+    },
+    {
+      "name": "claude_desktop_worktree_branch",
+      "value": "工作树分支 · {branch}"
+    },
+    {
+      "name": "claude_desktop_handle_on_computer",
+      "value": "请在这台电脑的 Claude 窗口处理请求。"
+    },
+    {
+      "name": "work_live_active",
+      "value": "正在处理"
+    },
+    {
+      "name": "work_live_reconnecting",
+      "value": "正在重新连接"
+    },
+    {
+      "name": "work_live_compacting",
+      "value": "正在压缩上下文"
+    },
+    {
+      "name": "composer_speed",
+      "value": "速度"
+    },
+    {
+      "name": "chat_show_sent_time",
+      "value": "查看发送时间"
+    },
+    {
+      "name": "chat_hide_sent_time",
+      "value": "收起发送时间"
+    },
+    {
+      "name": "chat_context_used",
+      "value": "上下文 {percent}%"
+    },
+    {
+      "name": "chat_jump_to_latest",
+      "value": "回到最新消息"
+    },
+    {
+      "name": "chat_new_messages",
+      "value": "有新消息"
+    },
+    {
+      "name": "chat_photo_previous",
+      "value": "上一张"
+    },
+    {
+      "name": "chat_photo_next",
+      "value": "下一张"
+    },
+    {
+      "name": "chat_photo_offline",
+      "value": "连接后加载图片"
+    },
+    {
+      "name": "chat_context_tokens",
+      "value": "已用 {used} / {window} tokens，剩余 {left}%"
+    },
+    {
+      "name": "hub_sync_too_large",
+      "value": "Hub 单次返回的数据过大，暂时无法同步。列表变化后可重试。"
+    },
+    {
+      "name": "workspace_pair_hint",
+      "value": "请在工作空间中重新配对此 Hub，配对后即可查看电脑。"
+    },
+    {
+      "name": "agent_subagents_running",
+      "value": "子 Agent {count} 个在跑"
+    },
+    {
+      "name": "agent_preview_first_message",
+      "value": "等第一条消息"
+    },
+    {
+      "name": "agent_preview_blocked_on",
+      "value": "卡在：{waiting}"
+    },
+    {
+      "name": "agent_preview_blocked",
+      "value": "卡住了"
+    },
+    {
+      "name": "agent_preview_not_done_missing",
+      "value": "没做完：{missing}"
+    },
+    {
+      "name": "agent_preview_not_done",
+      "value": "没做完"
+    },
+    {
+      "name": "agent_preview_reported_done",
+      "value": "自述已完成"
+    },
+    {
+      "name": "agent_preview_merged_checked",
+      "value": "已合并 ✓"
+    },
+    {
+      "name": "agent_preview_deployed_checked",
+      "value": "已部署 ✓"
+    },
+    {
+      "name": "agent_preview_not_merged",
+      "value": "未合并"
+    },
+    {
+      "name": "agent_preview_not_deployed",
+      "value": "未部署"
+    },
+    {
+      "name": "agent_preview_merged",
+      "value": "已合并"
+    },
+    {
+      "name": "agent_preview_deployed",
+      "value": "已部署"
+    },
+    {
+      "name": "agent_preview_claim_merged_false",
+      "value": "✗ 说已合并，实际没有"
+    },
+    {
+      "name": "agent_preview_claim_deployed_false",
+      "value": "✗ 说已部署，实际没有"
+    },
+    {
+      "name": "agent_preview_retrying_now",
+      "value": "马上重试"
+    },
+    {
+      "name": "agent_preview_waking_now",
+      "value": "马上叫醒"
+    },
+    {
+      "name": "agent_preview_retrying_in",
+      "value": "{time}后重试"
+    },
+    {
+      "name": "agent_preview_waking_in",
+      "value": "{time}后叫醒"
+    },
+    {
+      "name": "agent_preview_minutes",
+      "value": "{minutes} 分钟"
+    },
+    {
+      "name": "agent_preview_hours",
+      "value": "{hours} 小时"
+    },
+    {
+      "name": "agent_preview_hours_minutes",
+      "value": "{hours} 小时 {minutes} 分"
+    },
+    {
+      "name": "agent_preview_line_when",
+      "value": "{line}（{when}）"
+    },
+    {
+      "name": "relation_transcript_notice",
+      "value": "只读子任务记录 · 由主会话调度"
+    },
+    {
+      "name": "relation_side",
+      "value": "旁聊"
+    },
+    {
+      "name": "relation_task",
+      "value": "子任务"
+    },
+    {
+      "name": "relation_root",
+      "value": "主会话"
+    },
+    {
+      "name": "relation_chats",
+      "value": "关联会话"
+    },
+    {
+      "name": "relation_side_count",
+      "value": "{n} 个旁聊"
+    },
+    {
+      "name": "relation_task_count",
+      "value": "{n} 个子任务"
+    },
+    {
+      "name": "relation_needs_count",
+      "value": "{n} 项待处理"
+    },
+    {
+      "name": "relation_running_count",
+      "value": "{n} 个运行中"
+    },
+    {
+      "name": "agent_interrupt",
+      "value": "中断"
+    },
+    {
+      "name": "agent_collapse_all",
+      "value": "全部折叠"
+    },
+    {
+      "name": "agent_expand_all",
+      "value": "全部展开"
+    },
+    {
+      "name": "plan_before_last_message",
+      "value": "你最新消息之前的计划"
+    },
+    {
+      "name": "chat_history_failed",
+      "value": "加载失败，点按重试"
+    },
+    {
+      "name": "agent_default_effort",
+      "value": "Agent 默认"
+    },
+    {
+      "name": "minimal",
+      "value": "最低"
+    },
+    {
+      "name": "session_computer_screen",
+      "value": "电脑屏幕"
+    },
+    {
+      "name": "session_tools_terminal_text_mode",
+      "value": "文本模式"
+    },
+    {
+      "name": "session_tools_terminal_unavailable",
+      "value": "会话终端不可用"
+    },
+    {
+      "name": "relation_task_instructions",
+      "value": "任务说明"
+    },
+    {
+      "name": "relation_related",
+      "value": "关联"
+    },
+    {
+      "name": "agent_family_owner",
+      "value": "{kind} · 来自「{parent}」"
+    },
+    {
+      "name": "admin_hide_update_notice",
+      "value": "隐藏服务器更新提示"
+    },
+    {
+      "name": "admin_hub_hide_notice_policy_note",
+      "value": "在各端隐藏常规的 Persona 服务器更新提示横幅。兼容性警告、进行中的更新和回滚提示仍会显示。"
+    },
+    {
+      "name": "personal_agent_image_load",
+      "value": "从 {host} 加载图片"
+    },
+    {
+      "name": "follow_up_behavior_title",
+      "value": "回复时的后续消息"
+    },
+    {
+      "name": "follow_up_behavior_queue",
+      "value": "排队等待（默认）"
+    },
+    {
+      "name": "follow_up_behavior_steer",
+      "value": "立即发送（强制介入）"
+    },
+    {
+      "name": "follow_up_behavior_note",
+      "value": "同时适用于助手与 Agent，决定在回复过程中发送后续消息的处理方式。选择「排队等待」会等当前回复完成后再处理（仍可随时点「立即发送」）；选择「立即发送」会在支持时直接切入当前回复，否则先停止当前回复再发送新消息。等待你确认的卡片消息始终保持排队。"
+    },
+    {
+      "name": "follow_up_toggle_failed",
+      "value": "无法更新回复时发送方式：{error}"
+    },
+    {
+      "name": "follow_up_toggle_unconfirmed",
+      "value": "服务器未能确认该更改。"
     }
   ]
 }

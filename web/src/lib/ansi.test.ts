@@ -39,6 +39,12 @@ describe("stripAnsi", () => {
     expect(stripAnsi("a\u009fapc\u009cb")).toBe("ab");
   });
 
+  it("terminates C1 OSC and string sequences on 7-bit ST without swallowing trailing text", () => {
+    expect(stripAnsi("a\u009d0;title\u001b\\b")).toBe("ab");
+    expect(stripAnsi("a\u0090dcs\u001b\\b")).toBe("ab");
+    expect(stripAnsi("a\u009fapc\u001b\\b")).toBe("ab");
+  });
+
   it("drops two-byte ESC sequences and a lone ESC", () => {
     expect(stripAnsi("a\u001b=b")).toBe("ab");
     expect(stripAnsi("a\u001b(Bb")).toBe("ab");
@@ -81,5 +87,51 @@ describe("parseAnsi", () => {
   it("strips non-SGR CSI sequences and skips extended 38;5/38;2 parameters", () => {
     const runs = parseAnsi("\u001b[2K\u001b[38;5;208mwarn\u001b[0m \u001b[38;2;10;20;30mrgb\u001b[0m");
     expect(runs).toEqual([{ text: "warn rgb" }]);
+  });
+
+  it("strips OSC, DCS/APC, private/intermediate CSI, two-byte ESC, C1 escapes, and truncated CSI", () => {
+    const input =
+      "\u001b[?25l\u001b]8;;https://example.test\u0007\u001b[32mlink\u001b[0m\u001b]8;;\u0007" +
+      "\u001b[>4;2m\u001b[1 q \u001b(B\u001b_apc\u001b\\ok\r\nnext\u001b[?25h\u001b[1;3";
+    expect(parseAnsi(input)).toEqual([
+      { text: "link", fg: "text-green" },
+      { text: " ok\nnext" },
+    ]);
+    expect(parseAnsi("\u009b1;31mERR\u009b0m")).toEqual([{ text: "ERR", fg: "text-red", bold: true }]);
+  });
+
+  it("handles colon-separated SGR subparameters and skips 58 underline-color parameters", () => {
+    expect(parseAnsi("\u001b[1;4:3;38:2:255:0:0;58:5:196mwarn\u001b[4:0;59m ok\u001b[0m")).toEqual([
+      { text: "warn", bold: true, underline: true },
+      { text: " ok", bold: true },
+    ]);
+    expect(parseAnsi("\u001b[58;5;31mplain\u001b[0m \u001b[58;2;1;2;3mtext\u001b[0m")).toEqual([
+      { text: "plain text" },
+    ]);
+  });
+
+  it("clears previous fg on extended 38 colors while keeping fg across 48/58 and C1 ST", () => {
+    expect(parseAnsi("\u001b[31mred\u001b[38;5;208morange\u001b[0m")).toEqual([
+      { text: "red", fg: "text-red" },
+      { text: "orange" },
+    ]);
+    expect(parseAnsi("\u001b[31mred\u001b[38;2;0;128;255mblue\u001b[0m")).toEqual([
+      { text: "red", fg: "text-red" },
+      { text: "blue" },
+    ]);
+    expect(parseAnsi("\u001b[31mred\u001b[38:2::0:128:255mblue\u001b[38:5:208m2\u001b[0m")).toEqual([
+      { text: "red", fg: "text-red" },
+      { text: "blue2" },
+    ]);
+    expect(parseAnsi("\u001b[31mred\u001b[48;5;236mbg\u001b[58;5;32mul\u001b[0m")).toEqual([
+      { text: "redbgul", fg: "text-red" },
+    ]);
+    expect(parseAnsi("\u009d0;title\u001b\\\u001b[32mok\u001b[0m")).toEqual([
+      { text: "ok", fg: "text-green" },
+    ]);
+  });
+
+  it("ignores CSI m sequences with private parameter markers anywhere in the parameter list", () => {
+    expect(parseAnsi("\u001b[31;?mplain\u001b[0m")).toEqual([{ text: "plain" }]);
   });
 });

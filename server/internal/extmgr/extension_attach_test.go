@@ -118,7 +118,7 @@ func TestAttachedPackageKeepsItsPackageAndGetsAScopedToken(t *testing.T) {
 	}
 	ready(false)
 	skills := func() bool {
-		return slices.ContainsFunc(h.extensions.extensionSkills(), func(s ExtensionSkill) bool {
+		return slices.ContainsFunc(h.extensions.extensionSkills(""), func(s ExtensionSkill) bool {
 			return s.Extension == "scoped" && s.Name == "example-scoped" && len(s.Files["SKILL.md"]) > 0
 		})
 	}

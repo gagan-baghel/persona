@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/ownerwords"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -24,24 +25,20 @@ var (
 // session via activeTodoOf, which a supervisor conversation never is; this is the reverse
 // lookup: the open needs_user to-dos supervised by the conversation the owner wrote in.
 //
-// An exact option label settles the single to-do it uniquely matches, but only once the hub
-// says the message was delivered (#13041): the hub tells session.user_spoke before it sends, so
-// the choice waits by the send's client_msg_id (deferSupervisorSettle) and settles on a
-// session.assistant_sent reporting delivered (supervisorSettleOutcome). A failed or unknown send
-// the hub keeps for its manager to send later (undelivered.go) settles when that kept message goes
-// in or is found in the conversation; one that is never kept, fails or is deleted leaves the card
-// waiting. A spoke without an id (an older hub, or a client that names no
-// message) cannot be matched to its outcome, so it is handed back like free text instead of
-// settling. A lone option letter
-// ("A", "b") never settles here: unlike an Agent session, a supervisor / direction conversation
-// is usually the owner's main chat and carries unrelated replies (its own lettered or yes/no
-// questions), so a one-letter message cannot be tied to the card and is treated as free text
-// instead. Free text never guesses an option: each affected to-do pauses its default and hands
-// back to this conversation's supervisor through the existing decision_reply mechanism
-// (#11852), with the reply sourced from the supervisor conversation. Provenance-marked relay /
-// side-conversation input is not the owner answering and changes nothing. When one message
-// could settle several to-dos at once, none is settled silently: every candidate is handed back
-// for an explicit choice.
+// An exact option label settles the single to-do it uniquely matches, but only once the hub says the message was
+// delivered (#13041): the hub tells session.user_spoke before it sends, so the choice waits by the send's client_msg_id
+// (deferSupervisorSettle) and settles on a session.assistant_sent reporting delivered (supervisorSettleOutcome). A
+// failed or unknown send the hub keeps for its manager to send later (undelivered.go) settles when that kept message
+// goes in or is found in the conversation; one that is never kept, fails or is deleted leaves the card waiting. A spoke
+// without an id (an older hub, or a client that names no message) cannot be matched to its outcome, so it is handed
+// back like free text instead of settling. A lone option letter ("A", "b") never settles here: unlike an Agent session,
+// a supervisor / direction conversation is usually the owner's main chat and carries unrelated replies (its own
+// lettered or yes/no questions), so a one-letter message cannot be tied to the card and is treated as free text
+// instead. Free text never guesses an option: each affected to-do pauses its default and hands back to this
+// conversation's supervisor through the existing decision_reply mechanism (#11852), with the reply sourced from the
+// supervisor conversation. Provenance-marked relay / side-conversation input is not the owner answering and changes
+// nothing. When one message could settle several to-dos at once, none is settled silently: every candidate is handed
+// back for an explicit choice.
 func (s *Service) supervisorDecisionSpoke(ctx context.Context, r SessionRef, at time.Time, text, clientMsgID string) {
 	if !supervisorOwnerText(text) {
 		return
@@ -187,7 +184,9 @@ func (s *Service) settleSupervisorChoice(ctx context.Context, key [3]string, p s
 	if label == "" {
 		return
 	}
-	// Chat-typed settlement does not display the card's outbound preview; fail closed on composite grants.
+	// Chat-typed settlement does not display the card's outbound preview; fail closed on composite grants. This is an
+	// internal delivery outcome, not a fresh owner press: a failed transport keeps the card waiting as before.
+	ctx = withSupervisorDecisionSettlement(ctx)
 	if _, err := s.chooseOptionLocked(withoutCompositeOneShot(ctx), id, p.asked.UTC().Format(timeKeyLayout), label); err != nil {
 		s.logf("task %s: decision: deliver supervisor choice: %v", id, err)
 	}
@@ -322,6 +321,7 @@ type supervisorSettle struct {
 type supervisorSettleBook struct {
 	mu      sync.Mutex
 	pending map[[3]string]supervisorSettle // machine, session, client_msg_id
+	prompts ownerwords.PromptHold          // hook prompts waiting for their line's judgement (decision_agent_reply.go)
 	clock   func() time.Time               // nil: time.Now (tests set it before the first choice)
 }
 
@@ -447,15 +447,16 @@ func (s *Service) deferSupervisorSettle(ctx context.Context, r SessionRef, clien
 
 // supervisorSettlePending says whether an exact choice of the round to-do id's decision asks now still waits for its
 // send's outcome, or is being settled now that its message went in (its settler waits for the card's action lock or
-// holds it). A choice of an earlier round answers a question that is no longer asked: it is dropped here (one being
-// settled is left to its settler), and never holds the default of the round that replaced it.
+// holds it), or a hook prompt to its Agent waits for its line's judgement (holdForLine). A choice of an earlier round
+// answers a question that is no longer asked: it is dropped here (one being settled is left to its settler), and never
+// holds the default of the round that replaced it.
 func (s *Service) supervisorSettlePending(id string, now time.Time) bool {
 	s.reapSupervisorSettles(now)
 	cur, asking := s.askCopy(id) // before the book's lock: s.accept.mu and the book are never held together
 	b := &s.supervisorSettles
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	pending := false
+	pending := s.supervisorSettles.prompts.Holds(id, now)
 	for k, p := range b.pending {
 		if p.todo != id || !p.settling && !now.Before(p.expires) {
 			continue

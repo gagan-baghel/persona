@@ -10,6 +10,15 @@ import { resetPullGatesForTests } from "../../lib/pull-gate";
 import { useInputPreviews } from "./useInputPreviews";
 
 const pending = vi.hoisted(() => [] as { path: string; resolve: (value: unknown) => void; signal?: AbortSignal }[]);
+const hubEvents = vi.hoisted(() => new Map<string, Set<(msg: Record<string, unknown>) => void>>());
+vi.mock("../../lib/store", () => ({
+  onHubEvent: (type: string, fn: (msg: Record<string, unknown>) => void) => {
+    const set = hubEvents.get(type) ?? new Set();
+    set.add(fn);
+    hubEvents.set(type, set);
+    return () => { set.delete(fn); };
+  },
+}));
 vi.mock("../../lib/api", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../lib/api")>(),
   sessionPath: (mid: string, sid: string) => `/sessions/${mid}/${sid}`,
@@ -17,8 +26,24 @@ vi.mock("../../lib/api", async (importOriginal) => ({
 }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let destroy: (() => void) | undefined;
-afterEach(() => { destroy?.(); destroy = undefined; pending.length = 0; resetPullGatesForTests(); vi.useRealTimers(); });
+afterEach(() => { destroy?.(); destroy = undefined; pending.length = 0; hubEvents.clear(); resetPullGatesForTests(); vi.useRealTimers(); });
 const answer = (history: string, total = 2): UserInputIndex => ({ total, history, inputs: Array.from({ length: total }, (_, i) => ({ id: `input-${i}#0`, seq: i + 1 })) });
+
+type IndexProps = { sid?: string; history?: string; newestInput?: string; enabled?: boolean; reload?: () => void };
+
+function mountIndex(initial: IndexProps = {}) {
+  const root = createRoot(document.createElement("div"));
+  let got!: ReturnType<typeof useUserInputs>;
+  function Probe({ sid = "chat", history = "h1", newestInput = "u1", enabled = true, reload }: IndexProps) {
+    got = useUserInputs("example", sid, history, newestInput, enabled, reload, undefined, true);
+    return null;
+  }
+  const render = (props: IndexProps) => act(() => root.render(<Probe {...props} />));
+  const unmount = () => { act(() => root.unmount()); destroy = undefined; };
+  destroy = unmount;
+  render(initial);
+  return { render, unmount, read: () => got };
+}
 
 describe("independent user-input metadata", () => {
   it("requests and exposes the whole compact index while the transcript is only at its tail", async () => {
@@ -36,27 +61,79 @@ describe("independent user-input metadata", () => {
     expect(indexedNavTicks(legacy, [], [])[0]).toMatchObject({ preview: legacy.inputs[0].preview, loadPreview: false });
   });
 
-  it("fences conversation/history changes and refreshes when a genuine input arrives", async () => {
-    const host = document.createElement("div"); const root = createRoot(host);
-    let got: UserInputIndex | null = null;
-    const read = (): UserInputIndex | null => got;
-    function Probe({ sid, history, newest }: { sid: string; history: string; newest: string }) { got = useUserInputs("example", sid, history, newest, true).index; return null; }
-    const render = (sid: string, history: string, newest = "last") => act(() => root.render(<Probe sid={sid} history={history} newest={newest} />));
-    destroy = () => act(() => root.unmount());
-    render("a", "old"); render("b", "new");
-    expect(pending[0].signal?.aborted).toBe(true);
-    await act(async () => pending[0].resolve(answer("old")));
-    expect(got).toBeNull();
-    await act(async () => pending[1].resolve(answer("new")));
-    expect(read()?.total).toBe(2);
-    render("b", "new", "new-input");
-    await act(async () => pending[2].resolve(answer("new", 3)));
-    expect(read()?.total).toBe(3);
-    render("b", "rewritten");
-    expect(got).toBeNull();
-    await act(async () => pending[3].resolve(answer("new", 3)));
-    expect(got).toBeNull();
+  it("lets the initial read finish and combines newer inputs and highlights into one follow-up", async () => {
+    const reload = vi.fn();
+    const { render, read } = mountIndex({ reload });
+    const first = pending[0];
+    for (const newestInput of ["u2", "u3", "u4"]) render({ newestInput, reload });
+    act(() => { hubEvents.get("timeline_highlights")?.forEach((fn) => fn({ type: "timeline_highlights", conversation: "chat" })); });
+    render({ newestInput: "u4", reload: vi.fn() });
+    expect(first.signal?.aborted).toBe(false);
+    expect(pending).toHaveLength(1);
+
+    await act(async () => first.resolve(answer("h1")));
+    expect(pending).toHaveLength(2);
+    expect(read().index).toEqual(answer("h1"));
+    await act(async () => pending[1].resolve(answer("h1", 4)));
+    expect(pending).toHaveLength(2);
+    expect(read().index).toEqual(answer("h1", 4));
   });
+
+  it.each([
+    { change: "conversation", sid: "other", history: "h1" },
+    { change: "history", sid: "chat", history: "h2" },
+  ])("aborts on a $change change and drops the old response and follow-up", async ({ sid, history }) => {
+    const { render, read } = mountIndex();
+    render({ newestInput: "u2" });
+    render({ sid, history, newestInput: "u3" });
+    expect(pending[0].signal?.aborted).toBe(true);
+    expect(pending).toHaveLength(2);
+    expect(pending[1].path).toContain(`/example/${sid}/items`);
+    await act(async () => pending[0].resolve(answer("h1")));
+    expect(read().index).toBeNull();
+    await act(async () => pending[1].resolve(answer(history, 3)));
+    expect(read().index).toEqual(answer(history, 3));
+    expect(pending).toHaveLength(2);
+  });
+
+  it("aborts and drops the pending follow-up when disabled", async () => {
+    const { render, read } = mountIndex();
+    render({ newestInput: "u2" });
+    render({ enabled: false, newestInput: "u3" });
+    expect(pending[0].signal?.aborted).toBe(true);
+    await act(async () => pending[0].resolve(answer("h1")));
+    expect(pending).toHaveLength(1);
+    expect(read().index).toBeNull();
+
+    render({ newestInput: "u3" });
+    expect(pending).toHaveLength(2);
+    expect(read().index).toBeNull();
+    await act(async () => pending[1].resolve(answer("h1", 3)));
+    expect(pending).toHaveLength(2);
+    expect(read().index).toEqual(answer("h1", 3));
+  });
+
+  it("aborts and drops the pending follow-up on unmount", async () => {
+    const { render, unmount } = mountIndex();
+    render({ newestInput: "u2" });
+    unmount();
+    expect(pending[0].signal?.aborted).toBe(true);
+    await act(async () => pending[0].resolve(answer("h1")));
+    expect(pending).toHaveLength(1);
+  });
+
+  it("refreshes immediately when an input arrives after the previous read", async () => {
+    const { render, read } = mountIndex();
+    await act(async () => pending[0].resolve(answer("h1")));
+    const initial = read().index;
+    render({ newestInput: "u2" });
+    expect(pending).toHaveLength(2);
+    expect(read().index).toBe(initial);
+    await act(async () => pending[1].resolve(answer("h1", 3)));
+    expect(pending).toHaveLength(2);
+    expect(read().index).toEqual(answer("h1", 3));
+  });
+
   it("refreshes the transcript when the complete index discovers a different historical identity", async () => {
     const host = document.createElement("div"); const root = createRoot(host);
     const reload = vi.fn();
@@ -64,6 +141,44 @@ describe("independent user-input metadata", () => {
     act(() => root.render(<Probe />)); destroy = () => act(() => root.unmount());
     await act(async () => pending[0].resolve(answer("complete-history")));
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("reloads the transcript and follows up when a read discovers rewritten history", async () => {
+    const originalReload = vi.fn();
+    const reload = vi.fn();
+    const { render, read } = mountIndex({ reload: originalReload });
+    render({ newestInput: "u2", reload });
+    await act(async () => pending[0].resolve(answer("rewritten")));
+    expect(originalReload).not.toHaveBeenCalled();
+    expect(reload).toHaveBeenCalledOnce();
+    expect(read().invalidated).toBe(true);
+    expect(pending).toHaveLength(2);
+    render({ history: "rewritten", newestInput: "u2", reload });
+    expect(pending[1].signal?.aborted).toBe(true);
+    await act(async () => pending[1].resolve(answer("rewritten")));
+    expect(read().index).toBeNull();
+    await act(async () => pending[2].resolve(answer("rewritten", 3)));
+    expect(read().index).toEqual(answer("rewritten", 3));
+    expect(pending).toHaveLength(3);
+  });
+
+  it("uses the scheduled failure retry to satisfy a pending follow-up", async () => {
+    vi.useFakeTimers();
+    const { render, read } = mountIndex();
+    render({ newestInput: "u2" });
+    render({ newestInput: "u3" });
+    expect(pending).toHaveLength(1);
+    await act(async () => pending[0].resolve(Promise.reject(new Error("index read failed"))));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    render({ newestInput: "u4" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1999); });
+    expect(pending).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(pending).toHaveLength(2);
+    await act(async () => pending[1].resolve(answer("h1", 4)));
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(pending).toHaveLength(2);
+    expect(read().index).toEqual(answer("h1", 4));
   });
 
   // #11450: a computer that can't find this conversation's history says so for good; the hub's own 404 (a computer it
@@ -77,6 +192,18 @@ describe("independent user-input metadata", () => {
       { code: "not_found", reason: "no_transcript", detail: "transcript for session synthetic not found" }))));
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(pending).toHaveLength(1);
+  });
+
+  it("runs an explicitly queued refresh once after a terminal history 404", async () => {
+    vi.useFakeTimers();
+    const { render } = mountIndex();
+    render({ newestInput: "u2" });
+    const missing = new ApiError(404, "Persona can't find its history", { code: "not_found", reason: "no_transcript" });
+    await act(async () => pending[0].resolve(Promise.reject(missing)));
+    expect(pending).toHaveLength(2);
+    await act(async () => pending[1].resolve(Promise.reject(missing)));
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(pending).toHaveLength(2);
   });
 
   it("asks again after the hub's own 404", async () => {
@@ -119,6 +246,43 @@ describe("independent user-input metadata", () => {
     expect(pending).toHaveLength(2);
     await act(async () => pending[1].resolve(answer("fixture", 8)));
     expect(read()?.total).toBe(8);
+  });
+
+  // #28382: on a transcript of a few GB the computer could not read the index in its time, and every ask held the
+  // session's other reads up until the hub gave up on it.
+  it("stops asking after three timeouts in a row, until the chat is opened again", async () => {
+    vi.useFakeTimers();
+    const timeout = () => new ApiError(502, "The computer did not answer in time", { code: "timeout" });
+    const { render, unmount } = mountIndex();
+    await act(async () => pending[0].resolve(Promise.reject(timeout())));
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(pending).toHaveLength(2);
+    await act(async () => pending[1].resolve(Promise.reject(timeout())));
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(pending).toHaveLength(3);
+    await act(async () => pending[2].resolve(Promise.reject(timeout())));
+    await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000); });
+    expect(pending).toHaveLength(3);
+    render({ newestInput: "u2" }); // a new message does not ask either
+    act(() => { hubEvents.get("timeline_highlights")?.forEach((fn) => fn({ type: "timeline_highlights", conversation: "chat" })); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(pending).toHaveLength(3);
+
+    unmount();
+    const { read } = mountIndex(); // opened again: asked at once
+    expect(pending).toHaveLength(4);
+    await act(async () => pending[3].resolve(answer("h1", 5)));
+    expect(read().index).toEqual(answer("h1", 5));
+  });
+
+  it("keeps asking after failures that are not timeouts", async () => {
+    vi.useFakeTimers();
+    mountIndex();
+    for (let i = 0; i < 4; i++) {
+      await act(async () => pending[i].resolve(Promise.reject(new ApiError(503, "Unavailable", { code: "unavailable" }))));
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000 * 2 ** i); });
+      expect(pending).toHaveLength(i + 2);
+    }
   });
 
   it("does not read indexes on touch-only or unmounted chats", async () => {
@@ -196,5 +360,74 @@ describe("input previews", () => {
     expect(preview(50)?.excerpt).toBeUndefined();
     pick(50);
     expect(pending).toHaveLength(3);
+  });
+
+  it("refreshes highlights=1 index on matching timeline_highlights event and exposes highlights_pending", async () => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    let got: UserInputIndex | null = null;
+    const read = (): UserInputIndex | null => got;
+    function Probe() { got = useUserInputs("example", "chat-a", "h1", "u1#0", true, undefined, undefined, true).index; return null; }
+    act(() => root.render(<Probe />));
+    destroy = () => act(() => root.unmount());
+    expect(pending[0].path).toContain("highlights=1");
+    await act(async () => pending[0].resolve({ ...answer("h1", 2), highlights_pending: true }));
+    expect(read()?.highlights_pending).toBe(true);
+
+    // Event for a different conversation must not trigger a refresh.
+    act(() => { hubEvents.get("timeline_highlights")?.forEach((fn) => fn({ type: "timeline_highlights", conversation: "chat-b" })); });
+    expect(pending).toHaveLength(1);
+
+    // Event for this conversation refreshes the index.
+    act(() => { hubEvents.get("timeline_highlights")?.forEach((fn) => fn({ type: "timeline_highlights", conversation: "chat-a" })); });
+    expect(pending).toHaveLength(2);
+    await act(async () => pending[1].resolve({ ...answer("h1", 2), highlights_pending: false }));
+    expect(read()?.highlights_pending).toBe(false);
+  });
+
+  it("keeps scope and current index stable across soft timeline_highlights and assistant_starred refreshes", async () => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    let got!: ReturnType<typeof useUserInputs>;
+    function Probe() {
+      got = useUserInputs("example", "chat-stable", "h1", "u1#0", true, undefined, undefined, true);
+      return null;
+    }
+    act(() => root.render(<Probe />));
+    destroy = () => act(() => root.unmount());
+
+    const initial = { ...answer("h1", 4), highlights_pending: true };
+    await act(async () => pending[0].resolve(initial));
+    const scope0 = got.scope;
+    const index0 = got.index;
+    expect(index0).toEqual(initial);
+
+    // Trigger soft refresh via timeline_highlights event: while in flight, scope AND index must stay intact (no null drop / no NavRail reset).
+    act(() => { hubEvents.get("timeline_highlights")?.forEach((fn) => fn({ type: "timeline_highlights", conversation: "chat-stable" })); });
+    expect(pending).toHaveLength(2);
+    expect(got.scope).toBe(scope0);
+    expect(got.index).toBe(index0);
+
+    // Resolving with structurally identical data preserves object identity (zero extra render churn).
+    await act(async () => pending[1].resolve({ ...answer("h1", 4), highlights_pending: true }));
+    expect(got.scope).toBe(scope0);
+    expect(got.index).toBe(index0);
+
+    // Soft refresh via assistant_starred also preserves scope and updates marks smoothly in place.
+    act(() => { hubEvents.get("assistant_starred")?.forEach((fn) => fn({ type: "assistant_starred" })); });
+    expect(pending).toHaveLength(3);
+    expect(got.scope).toBe(scope0);
+    expect(got.index).toBe(index0);
+    const updated = answer("h1", 4);
+    updated.inputs[1].marks = ["starred"];
+    await act(async () => pending[2].resolve({ ...updated, highlights_pending: false }));
+    expect(got.scope).toBe(scope0);
+    expect(got.index?.inputs[1].marks).toEqual(["starred"]);
+    expect(got.index?.highlights_pending).toBe(false);
+
+    // Genuine history rewrite via historyChanged still bumps scope and clears stale index.
+    act(() => { got.historyChanged(); });
+    expect(got.scope).not.toBe(scope0);
+    expect(got.index).toBeNull();
   });
 });

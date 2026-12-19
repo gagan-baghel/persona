@@ -290,3 +290,139 @@ func TestZipIntoAFolderKeepsBoth(t *testing.T) {
 		t.Fatal("zipped ~/.ssh")
 	}
 }
+
+func TestZipInsideSourceDirSkipsSelfAndTempAndUnreadableFiles(t *testing.T) {
+	n, home := testNode(t)
+	makeFile(t, filepath.Join(home, "work", "a.txt"), "alpha")
+	makeFile(t, filepath.Join(home, "work", "sub", "b.txt"), "beta")
+
+	// 1. Zipping ~/work directly into ~/work must not include Archive.zip or .persona-zip-* temp files.
+	out, err := makeCall(t, n, "file.zip", map[string]any{
+		"paths": []string{"~/work"},
+		"dir":   "~/work",
+		"name":  "Archive.zip",
+	})
+	if err != nil {
+		t.Fatalf("zip into self: %v", err)
+	}
+	zipPath := filepath.Join(home, "work", out["name"].(string))
+	names := zipNames(t, zipPath)
+	for k := range names {
+		if strings.Contains(k, "Archive.zip") || strings.Contains(k, ".persona-zip-") {
+			t.Fatalf("archive included its own output or temp file %q (entries=%v)", k, names)
+		}
+	}
+	if names["work/a.txt"] != "file:alpha" || names["work/sub/b.txt"] != "file:beta" {
+		t.Fatalf("missing expected files in archive: %v", names)
+	}
+	assertNoZipTemps := func(dir string) {
+		t.Helper()
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range ents {
+			if strings.HasPrefix(e.Name(), ".persona-zip-") {
+				t.Fatalf("leftover temp zip file %q in %s", e.Name(), dir)
+			}
+		}
+	}
+	assertNoZipTemps(filepath.Join(home, "work"))
+
+	// 2. Zipping ~/work into a subdirectory ~/work/sub must also skip Nested.zip and its temp file
+	// even when a.txt is already compressed and flushed into the temp file before WalkDir reaches sub/.
+	makeFile(t, filepath.Join(home, "work", "00-payload.bin"), strings.Repeat("0123456789abcdef", 4096))
+	out2, err := makeCall(t, n, "file.zip", map[string]any{
+		"paths": []string{"~/work"},
+		"dir":   "~/work/sub",
+		"name":  "Nested.zip",
+	})
+	if err != nil {
+		t.Fatalf("zip into nested subdir: %v", err)
+	}
+	nestedZip := filepath.Join(home, "work", "sub", out2["name"].(string))
+	names2 := zipNames(t, nestedZip)
+	for k := range names2 {
+		if strings.Contains(k, "Nested.zip") || strings.Contains(k, ".persona-zip-") {
+			t.Fatalf("nested archive included its own output or temp file %q (entries=%v)", k, names2)
+		}
+	}
+	assertNoZipTemps(filepath.Join(home, "work", "sub"))
+
+	// 3. An unreadable regular file must not leave an empty stub entry in the archive and must
+	// reconcile file.operation progress totals to the actual written files and bytes.
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		secretPath := filepath.Join(home, "work2", "unreadable.txt")
+		makeFile(t, secretPath, "hidden")
+		makeFile(t, filepath.Join(home, "work2", "ok.txt"), "ok")
+		if err := os.Chmod(secretPath, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(secretPath, 0o600) })
+		out3, err := makeCall(t, n, "file.zip", map[string]any{
+			"paths":        []string{"~/work2"},
+			"dir":          "~/work2",
+			"name":         "Out.zip",
+			"operation_id": "op-zip-unreadable",
+		})
+		if err != nil {
+			t.Fatalf("zip with unreadable file: %v", err)
+		}
+		names3 := zipNames(t, filepath.Join(home, "work2", out3["name"].(string)))
+		if _, exists := names3["work2/unreadable.txt"]; exists {
+			t.Fatalf("unreadable file left bogus entry in zip: %v", names3)
+		}
+		if names3["work2/ok.txt"] != "file:ok" {
+			t.Fatalf("missing ok.txt in zip: %v", names3)
+		}
+		if gotFiles, _ := out3["files"].(float64); gotFiles != 2 {
+			t.Fatalf("out3[files] = %v, want 2 (work2/ + ok.txt)", out3["files"])
+		}
+		op, ok := n.fileOps.get("op-zip-unreadable")
+		if !ok || op.FilesDone != 2 || op.FilesTotal != 2 || op.BytesDone != 2 || op.BytesTotal != 2 {
+			t.Fatalf("reconciled progress = %+v (ok=%v), want FilesDone=FilesTotal=2 BytesDone=BytesTotal=2", op, ok)
+		}
+		assertNoZipTemps(filepath.Join(home, "work2"))
+	}
+
+	// 4. Download zip (dir == "") whose temp base lies inside a zipped source directory must skip
+	// its own persona-zips/z-* directory, and a cancelled download zip must remove its z-* dir.
+	tempRoot := filepath.Join(home, "tmpbox")
+	makeFile(t, filepath.Join(tempRoot, "keep.txt"), "kept")
+	t.Setenv("TMPDIR", tempRoot)
+	t.Setenv("TEMP", tempRoot)
+	t.Setenv("TMP", tempRoot)
+	out4, err := makeCall(t, n, "file.zip", map[string]any{
+		"paths": []string{"~/tmpbox"},
+		"name":  "Download.zip",
+	})
+	if err != nil {
+		t.Fatalf("download zip inside TMPDIR source: %v", err)
+	}
+	dlPath := out4["path"].(string)
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(dlPath)) })
+	names4 := zipNames(t, dlPath)
+	for k := range names4 {
+		if strings.Contains(k, "Download.zip") || strings.Contains(k, ".persona-zip-") || strings.Contains(k, filepath.Base(filepath.Dir(dlPath))) {
+			t.Fatalf("download archive included its own temp dir or archive %q (entries=%v)", k, names4)
+		}
+	}
+	if names4["tmpbox/keep.txt"] != "file:kept" {
+		t.Fatalf("download archive missing keep.txt: %v", names4)
+	}
+	// Cancelled download zip mid-write (after z-* temp directory is created) must remove its z-* dir.
+	makeFile(t, filepath.Join(tempRoot, "big.txt"), strings.Repeat("x", 64*1024))
+	prevEntries, _ := os.ReadDir(filepath.Join(tempRoot, "persona-zips"))
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	fileOperationAfterWrite = func() { cancel() }
+	t.Cleanup(func() { fileOperationAfterWrite = nil })
+	rawCancel, _ := json.Marshal(map[string]any{"paths": []string{"~/tmpbox"}, "name": "Cancelled.zip"})
+	if _, err := n.fileMake(cancelCtx, "file.zip", rawCancel); err == nil {
+		t.Fatal("expected cancelled download zip to fail")
+	}
+	fileOperationAfterWrite = nil
+	afterEntries, _ := os.ReadDir(filepath.Join(tempRoot, "persona-zips"))
+	if len(afterEntries) != len(prevEntries) {
+		t.Fatalf("cancelled download zip leaked z-* dir: before=%d after=%d", len(prevEntries), len(afterEntries))
+	}
+}

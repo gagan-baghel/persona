@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -17,7 +19,7 @@ func TestInboxReplayRetainsEqualTimestampWithoutReplacingUnselectedMove(t *testi
 		t.Run(precision.String(), func(t *testing.T) {
 			h := newInboxHub(t)
 			ctx := context.Background()
-			if err := h.inboxReady(ctx); err != nil {
+			if err := h.Service.inboxReady(ctx); err != nil {
 				t.Fatal(err)
 			}
 			h.setConfig(func(c *assistantwire.InboxConfig) { c.Agent.Enabled = false })
@@ -26,10 +28,10 @@ func TestInboxReplayRetainsEqualTimestampWithoutReplacingUnselectedMove(t *testi
 			prior := replayScopeItem("unselected", "larkcli", thread, "om_unselected", "Original source", at)
 			prior.Context, prior.Reason, prior.Count = "Preserved unselected request", "Original decision", 4
 			prior.TriagedAt = prior.Last
-			h.inbox.mu.Lock()
-			h.inbox.items[prior.ID] = prior
-			h.inbox.mu.Unlock()
-			if failed := h.saveInbox(ctx, []*InboxItem{prior}); len(failed) != 0 {
+			h.Service.inbox.mu.Lock()
+			h.Service.inbox.items[prior.ID] = prior
+			h.Service.inbox.mu.Unlock()
+			if failed := h.Service.saveInbox(ctx, []*InboxItem{prior}); len(failed) != 0 {
 				t.Fatalf("could not save original item: %v", failed)
 			}
 			before, err := json.Marshal(prior)
@@ -43,16 +45,16 @@ func TestInboxReplayRetainsEqualTimestampWithoutReplacingUnselectedMove(t *testi
 			}
 			id := replayWriteFailureItemID(thing)
 			for attempt := 0; attempt < 2; attempt++ {
-				if err := h.InboxCollected(ctx, round); err != nil {
+				if err := h.Service.InboxCollected(ctx, round); err != nil {
 					t.Fatal(err)
 				}
-				h.inbox.mu.Lock()
-				it := h.inbox.items[id]
+				h.Service.inbox.mu.Lock()
+				it := h.Service.inbox.items[id]
 				after, err := json.Marshal(prior)
 				kept := it != nil && it.Last == thing.Last && it.Context == thing.Context && it.Count == 1 && it.UpdatedAt.Equal(at)
-				unchanged := err == nil && string(after) == string(before) && h.inbox.items[prior.ID] == prior
-				count := len(h.inbox.items)
-				h.inbox.mu.Unlock()
+				unchanged := err == nil && string(after) == string(before) && h.Service.inbox.items[prior.ID] == prior
+				count := len(h.Service.inbox.items)
+				h.Service.inbox.mu.Unlock()
 				if !kept || !unchanged || count != 2 {
 					t.Fatalf("equal-time recovery lost the selected move or changed an unselected one: kept=%v unchanged=%v count=%d", kept, unchanged, count)
 				}
@@ -62,7 +64,7 @@ func TestInboxReplayRetainsEqualTimestampWithoutReplacingUnselectedMove(t *testi
 				if err != nil {
 					t.Fatal(err)
 				}
-				raw, err := h.toolInboxReplay(ctx, args)
+				raw, err := h.Service.toolInboxReplay(ctx, args)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -87,7 +89,7 @@ func TestInboxReplayClosedSelectionNeverHandsOffOrStartsAgent(t *testing.T) {
 		t.Run(tc.kind+"/"+tc.doneBy, func(t *testing.T) {
 			h := newInboxHub(t)
 			ctx := context.Background()
-			if err := h.inboxReady(ctx); err != nil {
+			if err := h.Service.inboxReady(ctx); err != nil {
 				t.Fatal(err)
 			}
 			h.setConfig(func(c *assistantwire.InboxConfig) { c.Agent.Enabled, c.Agent.Concurrency = true, 2 })
@@ -102,12 +104,12 @@ func TestInboxReplayClosedSelectionNeverHandsOffOrStartsAgent(t *testing.T) {
 			}
 			item := replayWriteFailureSeed(t, h, closed.Thread, closed.Last, tc.kind, string(closed.Tier))
 			doneAt := time.Now().Add(-time.Hour)
-			h.inbox.mu.Lock()
+			h.Service.inbox.mu.Lock()
 			item.UpdatedAt, item.DoneAt, item.DoneBy = at, &doneAt, tc.doneBy
 			item.Suggestion = &InboxSuggestion{}
 			item.Agent = &InboxAgent{State: AgentQueued, Of: "om_previous"}
-			h.inbox.mu.Unlock()
-			if failed := h.saveInbox(ctx, []*InboxItem{item}); len(failed) != 0 {
+			h.Service.inbox.mu.Unlock()
+			if failed := h.Service.saveInbox(ctx, []*InboxItem{item}); len(failed) != 0 {
 				t.Fatalf("could not save closed item: %v", failed)
 			}
 			before, err := json.Marshal(item)
@@ -116,22 +118,22 @@ func TestInboxReplayClosedSelectionNeverHandsOffOrStartsAgent(t *testing.T) {
 			}
 			ready := replayWriteFailureThing("thread:ready", "om_ready", "mention", connector.TierAction)
 			round := replayWriteFailureRound(closed, ready)
-			if err := h.InboxCollected(ctx, round); err != nil {
+			if err := h.Service.InboxCollected(ctx, round); err != nil {
 				t.Fatal(err)
 			}
 			readyID := replayWriteFailureItemID(ready)
 			waitFor(t, "open selected item finished the recovered start pass", func() bool {
-				h.inbox.mu.Lock()
-				defer h.inbox.mu.Unlock()
-				it := h.inbox.items[readyID]
+				h.Service.inbox.mu.Lock()
+				defer h.Service.inbox.mu.Unlock()
+				it := h.Service.inbox.items[readyID]
 				return it != nil && it.Agent != nil && it.Agent.Attempts > 0
 			})
-			h.inbox.handing.Lock()
-			h.inbox.handing.Unlock()
-			h.forwardLarkMentions(ctx, item.ID, readyID)
-			h.inbox.mu.Lock()
+			h.Service.inbox.handing.Lock()
+			h.Service.inbox.handing.Unlock()
+			h.Service.forwardLarkMentions(ctx, item.ID, readyID)
+			h.Service.inbox.mu.Lock()
 			after, err := json.Marshal(item)
-			h.inbox.mu.Unlock()
+			h.Service.inbox.mu.Unlock()
 			if err != nil || string(after) != string(before) || len(toMain(h.f)) != 0 {
 				t.Fatalf("closed selected activity was changed or handed off: changed=%v sends=%v err=%v", string(after) != string(before), toMain(h.f), err)
 			}
@@ -152,7 +154,7 @@ func TestInboxReplayEqualTimestampStillRespectsCompletedThread(t *testing.T) {
 		t.Run(offset.String(), func(t *testing.T) {
 			h := newInboxHub(t)
 			ctx := context.Background()
-			if err := h.inboxReady(ctx); err != nil {
+			if err := h.Service.inboxReady(ctx); err != nil {
 				t.Fatal(err)
 			}
 			at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
@@ -161,18 +163,18 @@ func TestInboxReplayEqualTimestampStillRespectsCompletedThread(t *testing.T) {
 			done := replayScopeItem("completed", "larkcli", thread, "om_completed", "Original", at.Add(offset))
 			doneAt := time.Now().Add(-time.Second)
 			done.DoneAt, done.DoneBy = &doneAt, "user"
-			h.inbox.mu.Lock()
-			h.inbox.items[open.ID], h.inbox.items[done.ID] = open, done
-			h.inbox.mu.Unlock()
+			h.Service.inbox.mu.Lock()
+			h.Service.inbox.items[open.ID], h.Service.inbox.items[done.ID] = open, done
+			h.Service.inbox.mu.Unlock()
 			thing := replayWriteFailureThing(thread, "om_recovered", "mention", connector.TierAction)
 			thing.At = at
-			if err := h.InboxCollected(ctx, replayWriteFailureRound(thing)); err != nil {
+			if err := h.Service.InboxCollected(ctx, replayWriteFailureRound(thing)); err != nil {
 				t.Fatal(err)
 			}
-			h.inbox.mu.Lock()
-			defer h.inbox.mu.Unlock()
-			if len(h.inbox.items) != 2 || open.Last != "om_open" || done.Last != "om_completed" ||
-				done.DoneAt == nil || !done.DoneAt.Equal(doneAt) || h.inbox.items[replayWriteFailureItemID(thing)] != nil {
+			h.Service.inbox.mu.Lock()
+			defer h.Service.inbox.mu.Unlock()
+			if len(h.Service.inbox.items) != 2 || open.Last != "om_open" || done.Last != "om_completed" ||
+				done.DoneAt == nil || !done.DoneAt.Equal(doneAt) || h.Service.inbox.items[replayWriteFailureItemID(thing)] != nil {
 				t.Fatal("equal-time recovery bypassed completion evidence or changed an unselected item")
 			}
 		})
@@ -182,23 +184,23 @@ func TestInboxReplayEqualTimestampStillRespectsCompletedThread(t *testing.T) {
 func TestInboxReplayOpenHandledSelectionCanContinue(t *testing.T) {
 	h := newInboxHub(t)
 	ctx := context.Background()
-	if err := h.inboxReady(ctx); err != nil {
+	if err := h.Service.inboxReady(ctx); err != nil {
 		t.Fatal(err)
 	}
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.Agent.Enabled = true })
 	thing := replayWriteFailureThing("thread:handled-open", "om_handled_open", "group", connector.TierFYI)
 	item := replayWriteFailureSeed(t, h, thing.Thread, thing.Last, thing.Kind, string(thing.Tier))
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	item.Suggestion = &InboxSuggestion{}
-	h.inbox.mu.Unlock()
-	h.inbox.handing.Lock()
-	t.Cleanup(func() { h.inbox.handing.Unlock() })
-	if err := h.InboxCollected(ctx, replayWriteFailureRound(thing)); err != nil {
+	h.Service.inbox.mu.Unlock()
+	h.Service.inbox.handing.Lock()
+	t.Cleanup(func() { h.Service.inbox.handing.Unlock() })
+	if err := h.Service.InboxCollected(ctx, replayWriteFailureRound(thing)); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "open handled selection reached continuation", func() bool {
-		h.inbox.mu.Lock()
-		defer h.inbox.mu.Unlock()
+		h.Service.inbox.mu.Lock()
+		defer h.Service.inbox.mu.Unlock()
 		return item.Agent != nil && item.Agent.State == AgentQueued && item.DoneAt == nil
 	})
 }

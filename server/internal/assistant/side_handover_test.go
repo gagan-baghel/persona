@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -12,62 +14,6 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// sideReviewFixture installs a pre-#5732 ledger: side1 handed out the task and still owns its pending review, with
-// the old supervision message already delivered there. New task_plan work is supervised by conv1; this fixture keeps
-// the legacy handover path testable without restoring that old routing. Both conversations are idle.
-func sideReviewFixture(t *testing.T) (*Service, *fakeHub, Todo) {
-	t.Helper()
-	s, f := newQuietService(t)
-	f.judge = `{"verdict":"done","reason":"PR 已合并"}`
-	f.known["side1"] = true
-	listSide(f, proto.StatusIdle)
-	raw, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
-		"title": "修登录崩溃", "prompt": "iPad 横屏时登录页崩溃，修好并补测试", "machine": "box", "cwd": "/code/app", "readonly": true,
-		"why": "这个仓库最近在 box 上", "done_when": []string{"PR 合并到 main"}, "expect_minutes": 30,
-	}}})
-	if _, err := s.toolTaskPlan(context.Background(), "side1", raw); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the link", func() bool { return len(onlyTodo(s).Agents) == 1 })
-	return s, f, deliverPendingReview(t, s, f, onlyTodo(s), "side1")
-}
-
-// deliverPendingReview starts the fixture with a review already delivered to its supervisor.
-func deliverPendingReview(t *testing.T, s *Service, f *fakeHub, todo Todo, supervisor string) Todo {
-	t.Helper()
-	v, _, err := s.updateSupervision(context.Background(), todo.ID, func(v *Supervision) bool {
-		v.Supervisor, v.State = supervisor, reviewPending
-		return true
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.signal(superviseSignal{Todo: todo.ID, Kind: sigReview, Key: reviewKey(&v), To: supervisor})
-	waitFor(t, "the initial review notice", func() bool { return reviewsTold(f, supervisor, todo.ID) == 1 })
-	if v := todoNow(s, todo.ID).Supervision; v == nil || v.Supervisor != supervisor || v.State != reviewPending {
-		t.Fatalf("ledger = %+v, want %s waiting for review", v, supervisor)
-	}
-	return todoNow(s, todo.ID)
-}
-
-// listSide has the assistant's machine list the main conversation conv1, idle, and the side conversation side1 in
-// status.
-func listSide(f *fakeHub, status string) {
-	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-		proto.Session{SessionID: "side1", MachineID: "server", Assistant: true, Status: status})
-}
-
-// reviewsTold counts the supervision messages sent into conversation conv that name task id.
-func reviewsTold(f *fakeHub, conv, id string) int {
-	n := 0
-	for _, text := range f.noticesTo(conv) {
-		if strings.Contains(text, "📋 督办") && strings.Contains(text, id) {
-			n++
-		}
-	}
-	return n
-}
 
 // A review a side conversation leaves waiting is handed to the main conversation's follow-up (#8043). Within the
 // bound, and while the side conversation is in a turn (it may be the review), the task stays its own. Past the bound
@@ -175,8 +121,8 @@ func TestReviewOfASideConversationThatIsGoneIsHandedOver(t *testing.T) {
 	f.mu.Lock()
 	f.down = nil
 	f.mu.Unlock()
-
 	s.superviseWatch(ctx, time.Now().Add(time.Hour))
+	s.superviseWatch(ctx, time.Now().Add(time.Hour)) // two independent passes (#33509)
 	if got := supervisor(); got != "conv1" {
 		t.Fatalf("the review of a conversation that is gone stays with %q", got)
 	}
@@ -186,6 +132,14 @@ func TestReviewOfASideConversationThatIsGoneIsHandedOver(t *testing.T) {
 // A direction keeps reviews for Agents it explicitly adopted (#5732). Even after
 // the cardless settle time, the reminder goes to that lead and the ledger stays its own.
 func TestReviewLeftWaitingByALeaderStaysWithIt(t *testing.T) {
+	t.Run("space", func(t *testing.T) {
+		s, _, todo := sideReviewFixture(t)
+		spaceSupervised(s, "space-alpha", "side1")
+		s.handOverUnreviewed(t.Context(), time.Now().Add(time.Hour))
+		if got := todoNow(s, todo.ID).Supervision.Supervisor; got != "side1" {
+			t.Fatal(got)
+		}
+	})
 	c := boxAgent("manual01")
 	s, f := leadTakeEnv(t, c)
 	if _, err := runJSON(t, s, "lead0001", "agent_supervise", map[string]any{"machine": "box", "session_id": c.SessionID}); err != nil {
@@ -201,14 +155,6 @@ func TestReviewLeftWaitingByALeaderStaysWithIt(t *testing.T) {
 	if n := reviewsTold(f, "conv1", todo.ID); n != 0 {
 		t.Fatalf("main got %d supervision messages for the lead's review", n)
 	}
-}
-
-func flushSuperviseDigest(t testing.TB, ctx context.Context, s *Service) {
-	t.Helper()
-	setSuperviseTimingsForTest(s, superviseTimings{gather: 1, every: 1, urgent: 1})
-	s.sendDigest(ctx)
-	setSuperviseTimingsForTest(s, superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour})
-	waitForTodoRelayDrain(t, s)
 }
 
 // reviewSignalsTold counts sigReview supervision notices sent to conv for task id, ignoring non-review wakes
@@ -258,12 +204,8 @@ func sideReviewProductionFixture(t *testing.T) (*Service, *fakeHub, Todo, superv
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.superviseTodo(ctx, todo.ID, "side1", []string{"PR merged to main"}, 30); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.linkTodoAgent(ctx, todo.ID, "box", "worker1", "Fix login crash", "/code/app", "claude"); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, s.superviseTodo(ctx, todo.ID, "side1", []string{"PR merged to main"}, 30))
+	mustDo(t, s.linkTodoAgent(ctx, todo.ID, "box", "worker1", "Fix login crash", "/code/app", "claude"))
 	f.setSessions("box", proto.Session{
 		SessionID: "worker1",
 		MachineID: "box",
@@ -323,10 +265,10 @@ func TestSideHandoverReviewDeliversToMainAfterSideDedup(t *testing.T) {
 					proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 				)
 				s.superviseWatch(ctx, time.Now())
+				s.superviseWatch(ctx, time.Now().Add(superviseTick)) // second pass confirms (#34221)
 			case "timeout":
 				s.superviseWatch(ctx, time.Now().Add(time.Hour))
 			}
-
 			cur := todoNow(s, todo.ID)
 			if cur.Supervision == nil || cur.Supervision.Supervisor != "conv1" {
 				t.Fatalf("after %s handover, supervisor = %+v, want conv1", mode, cur.Supervision)
@@ -399,9 +341,7 @@ func TestSideHandoverExternalPRSameKeyDeliversOnceToMain(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.superviseTodo(ctx, todo.ID, "side1", []string{"PR merged"}, 30, "plan"); err != nil {
-				t.Fatal(err)
-			}
+			mustDo(t, s.superviseTodo(ctx, todo.ID, "side1", []string{"PR merged"}, 30, "plan"))
 			args := externalPRParkArgs(externalPRSource)
 			args["todo_id"] = todo.ID
 			if _, err := runJSON(t, s, "side1", "task_review", args); err != nil {
@@ -591,9 +531,7 @@ func TestSideHandoverExternalPRSecondaryTransferToLeadDeliversOnce(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.superviseTodo(ctx, todo.ID, "side1", []string{"PR merged"}, 30, "plan"); err != nil {
-				t.Fatal(err)
-			}
+			mustDo(t, s.superviseTodo(ctx, todo.ID, "side1", []string{"PR merged"}, 30, "plan"))
 			args := externalPRParkArgs(externalPRSource)
 			args["todo_id"] = todo.ID
 			if _, err := runJSON(t, s, "side1", "task_review", args); err != nil {
@@ -684,9 +622,7 @@ func TestExternalPRDedupUpgradeCompatibilityPreservesLegacyReceipt(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.superviseTodo(ctx, todo.ID, "lead1", []string{"PR merged"}, 30, "plan"); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, s.superviseTodo(ctx, todo.ID, "lead1", []string{"PR merged"}, 30, "plan"))
 	args := externalPRParkArgs(externalPRSource)
 	args["todo_id"] = todo.ID
 	if _, err := runJSON(t, s, "lead1", "task_review", args); err != nil {
@@ -817,9 +753,7 @@ func TestAgySideConversationNotHandedOverWhileAgyRuntimeUnlisted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.superviseTodo(ctx, todo1.ID, agySide, []string{"Verified"}, 30, "plan"); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, s.superviseTodo(ctx, todo1.ID, agySide, []string{"Verified"}, 30, "plan"))
 	if _, _, err := s.updateSupervision(ctx, todo1.ID, func(v *Supervision) bool {
 		v.State = reviewPending
 		return true
@@ -831,9 +765,7 @@ func TestAgySideConversationNotHandedOverWhileAgyRuntimeUnlisted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.superviseTodo(ctx, todo2.ID, agyDel, []string{"Verified"}, 30, "plan"); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, s.superviseTodo(ctx, todo2.ID, agyDel, []string{"Verified"}, 30, "plan"))
 
 	// Simulate hub restart or missing runtimepkg where Claude assistant sessions are listed,
 	// while zero agy assistant sessions are reported.
@@ -868,7 +800,6 @@ func TestAgySideConversationNotHandedOverWhileAgyRuntimeUnlisted(t *testing.T) {
 	if !s.canReviewLedger(ctx, agySide, todoNow(s, todo1.ID), todoNow(s, todo1.ID).Supervision) {
 		t.Fatal("agySide lost review permission after agy runtime reconnected")
 	}
-
 	// When the agy runtime IS listing other agy assistant sessions and agySide is absent, it hands over as gone.
 	f.setSessions("server",
 		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
@@ -883,6 +814,7 @@ func TestAgySideConversationNotHandedOverWhileAgyRuntimeUnlisted(t *testing.T) {
 		},
 	)
 	s.superviseWatch(ctx, time.Now())
+	s.superviseWatch(ctx, time.Now().Add(superviseTick)) // two independent passes (#33509)
 	if got := todoNow(s, todo1.ID).Supervision.Supervisor; got != "conv1" {
 		t.Fatalf("todo1 supervisor = %q after agy runtime listed other sessions without agySide, want conv1", got)
 	}

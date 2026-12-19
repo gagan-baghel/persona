@@ -1,0 +1,9 @@
+{
+  "help": "默认连接本机中枢（~/.persona/hub.json）。连接其他中枢时，使用 --hub 或 PERSONA_TODO_HUB 指定中枢，并通过 --token-file 或 PERSONA_TODO_TOKEN 提供令牌。可使用唯一 ID 前缀或绑定目录。备注默认追加。",
+  "token": "无法读取已配对设备的令牌。",
+  "invalid": "cwd-todos.json 格式无效，请先检查文件再修改绑定。",
+  "unbound": "当前目录未绑定待办，请先使用 bind <id>。",
+  "missing": "没有匹配的待办。",
+  "ambiguous": "匹配到多个待办，请提供更长的 ID。",
+  "created": "已创建 {id}，但无法绑定目录。请使用 bind 重试。"
+}

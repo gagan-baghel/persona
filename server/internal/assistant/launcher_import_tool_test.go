@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_launcher
+
 package assistant
 
 import (
@@ -11,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -30,7 +33,7 @@ type launcherImportToolProvider struct {
 	Variants   []launcherImportToolProvider `json:"variants"`
 }
 
-func launcherImportToolService(t *testing.T, aliases []zshrcAlias, discoverErr error, stores ...Store) *Service {
+func launcherImportToolService(t *testing.T, aliases []models.ZshrcAlias, discoverErr error, stores ...Store) *Service {
 	t.Helper()
 	var s *Service
 	if len(stores) == 0 {
@@ -41,9 +44,12 @@ func launcherImportToolService(t *testing.T, aliases []zshrcAlias, discoverErr e
 		s = newServiceOn(t, f, stores[0])
 	}
 	profileToolsDevices(s)
-	old := zshrcAliases
-	zshrcAliases = func(context.Context, *Service, string) ([]zshrcAlias, error) { return aliases, discoverErr }
-	t.Cleanup(func() { zshrcAliases = old })
+	old := models.ZshrcAliases
+	models.ZshrcAliases = func(context.Context, *models.Component, string) ([]models.ZshrcAlias, error) {
+		return aliases, discoverErr
+	}
+	t.Cleanup(func() { models.ZshrcAliases = old })
+	setSettings(t, s, func(v *Settings) { off := false; v.ToolFolding = &off }) // legacy S2 import-flow fixture (#23568)
 	return s
 }
 
@@ -104,15 +110,15 @@ func TestLauncherImportToolPreviewRedactedAndSelectable(t *testing.T) {
 		}
 	}
 
-	sealed, err := s.sealKey(importKeyB)
+	sealed, err := s.models().SealKey(importKeyB)
 	if err != nil {
 		t.Fatal(err)
 	}
 	putLaunchers(t, s,
-		storedLauncher{KeySealed: sealed, ManagedLauncher: proto.ManagedLauncher{Name: "kimi", BaseURL: "https://k.example.com"}},
-		storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "gcc", BaseURL: "https://elsewhere.example.com"}},
+		models.StoredLauncher{KeySealed: sealed, ManagedLauncher: proto.ManagedLauncher{Name: "kimi", BaseURL: "https://k.example.com"}},
+		models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "gcc", BaseURL: "https://elsewhere.example.com"}},
 	)
-	before := s.storedLaunchers(context.Background())
+	before := s.models().StoredLaunchers(context.Background())
 	result = launcherImportToolCall(t, s, `{"action":"preview","machine":"m1","names":["gcc","kcc"]}`)
 	text = managedToolText(t, result)
 	requireLauncherImportRedacted(t, text)
@@ -124,7 +130,7 @@ func TestLauncherImportToolPreviewRedactedAndSelectable(t *testing.T) {
 		out.Providers[1].Name != "kcc" || out.Providers[1].Existing != "kimi" || out.Providers[1].CreateAs != "" {
 		t.Fatalf("preview landing: %+v", out.Providers)
 	}
-	if len(s.pendingQuestions()) != 0 || !reflect.DeepEqual(s.storedLaunchers(context.Background()), before) {
+	if len(s.pendingQuestions()) != 0 || !reflect.DeepEqual(s.models().StoredLaunchers(context.Background()), before) {
 		t.Fatal("valid preview created a card or changed stored providers")
 	}
 }
@@ -132,12 +138,12 @@ func TestLauncherImportToolPreviewRedactedAndSelectable(t *testing.T) {
 func TestLauncherImportToolStrictInputBeforeDiscovery(t *testing.T) {
 	s := launcherImportToolService(t, importAliases, nil)
 	var discoveries atomic.Int32
-	old := zshrcAliases
-	zshrcAliases = func(context.Context, *Service, string) ([]zshrcAlias, error) {
+	old := models.ZshrcAliases
+	models.ZshrcAliases = func(context.Context, *models.Component, string) ([]models.ZshrcAlias, error) {
 		discoveries.Add(1)
 		return importAliases, nil
 	}
-	t.Cleanup(func() { zshrcAliases = old })
+	t.Cleanup(func() { models.ZshrcAliases = old })
 	for _, args := range []string{
 		`{"action":"preview","machine":"m1","api_key":"strict-override-secret"}`,
 		`{"action":"preview","machine":"m1","headers":{"X-Test":"strict-override-secret"}}`,
@@ -160,7 +166,7 @@ func TestLauncherImportToolStrictInputBeforeDiscovery(t *testing.T) {
 	if discoveries.Load() != 0 {
 		t.Fatalf("invalid input discovered aliases %d times", discoveries.Load())
 	}
-	if len(s.pendingQuestions()) != 0 || len(s.storedLaunchers(context.Background())) != 0 {
+	if len(s.pendingQuestions()) != 0 || len(s.models().StoredLaunchers(context.Background())) != 0 {
 		t.Fatal("invalid input created a card or stored a provider")
 	}
 }
@@ -172,23 +178,23 @@ func TestLauncherImportToolErrorsAreRedacted(t *testing.T) {
 		`{"action":"commit","machine":"m1","names":["gcc"]}`,
 	} {
 		result := launcherImportToolCall(t, s, args)
-		if !result.IsError || toolText(result) != errLauncherImportDiscovery.Error() {
+		if !result.IsError || toolText(result) != models.ErrLauncherImportDiscovery.Error() {
 			t.Fatalf("discovery error result: %+v", result)
 		}
 		requireLauncherImportRedacted(t, toolText(result))
 	}
-	if len(s.pendingQuestions()) != 0 || len(s.storedLaunchers(context.Background())) != 0 {
+	if len(s.pendingQuestions()) != 0 || len(s.models().StoredLaunchers(context.Background())) != 0 {
 		t.Fatal("failed commit discovery created a card or stored a provider")
 	}
 }
 
 func TestLauncherImportToolPanicsAreRedacted(t *testing.T) {
 	s := launcherImportToolService(t, nil, nil)
-	old := zshrcAliases
-	zshrcAliases = func(context.Context, *Service, string) ([]zshrcAlias, error) {
+	old := models.ZshrcAliases
+	models.ZshrcAliases = func(context.Context, *models.Component, string) ([]models.ZshrcAlias, error) {
 		panic(errors.New("panic with " + importKeyA + " and " + importEnvSecret))
 	}
-	t.Cleanup(func() { zshrcAliases = old })
+	t.Cleanup(func() { models.ZshrcAliases = old })
 	result := launcherImportToolCall(t, s, `{"action":"preview","machine":"m1"}`)
 	if !result.IsError || !strings.Contains(toolText(result), "without diagnostic details") {
 		t.Fatalf("panic result: %+v", result)
@@ -204,24 +210,24 @@ func TestLauncherImportToolCommitFailuresAreSpecificRedactedAndUnlocked(t *testi
 		want      error
 		committed bool
 	}{
-		{name: "apply", failRead: 2, want: errLauncherImportCommit},
-		{name: "readback", failRead: 3, want: errLauncherImportReadback, committed: true},
-		{name: "readback panic", failRead: 3, panicRead: true, want: errLauncherImportReadback, committed: true},
+		{name: "apply", failRead: 2, want: models.ErrLauncherImportCommit},
+		{name: "readback", failRead: 3, want: models.ErrLauncherImportReadback, committed: true},
+		{name: "readback panic", failRead: 3, panicRead: true, want: models.ErrLauncherImportReadback, committed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := newSettingsFaultStore()
 			s := launcherImportToolService(t, importAliases, nil, st)
 			var armed atomic.Bool
 			var reads atomic.Int32
-			st.onRead = func(st *settingsFaultStore, key string, _ int) {
-				if !armed.Load() || key != launchersManagedKey || reads.Add(1) != tc.failRead {
+			st.setOnRead(func(st *settingsFaultStore, key string, _ int) {
+				if !armed.Load() || key != models.LaunchersManagedKey || reads.Add(1) != tc.failRead {
 					return
 				}
 				if tc.panicRead {
 					panic(errors.New("readback panic with " + importKeyA + " and " + importEnvSecret))
 				}
-				st.failRead = key
-			}
+				st.setFailRead(key)
+			})
 			result := runManagedProfileTool(t, s, "launcher_import", map[string]any{
 				"action": "commit", "machine": "m1", "names": []string{"gcc2"},
 			}, true, nil, func() { armed.Store(true) })
@@ -230,17 +236,17 @@ func TestLauncherImportToolCommitFailuresAreSpecificRedactedAndUnlocked(t *testi
 				t.Fatalf("commit failure result: %+v, want %q", result, tc.want)
 			}
 			requireLauncherImportRedacted(t, text)
-			st.onRead = nil
-			st.failRead = ""
-			list := s.storedLaunchers(context.Background())
+			st.setOnRead(nil)
+			st.setFailRead("")
+			list := s.models().StoredLaunchers(context.Background())
 			committed := len(list) == 1 && list[0].Name == "gcc2" && list[0].KeySealed != ""
 			if committed != tc.committed {
 				t.Fatalf("committed=%v, want %v", committed, tc.committed)
 			}
 			unlocked := make(chan struct{})
 			go func() {
-				s.models.mu.Lock()
-				s.models.mu.Unlock()
+				s.models().LockModels()
+				s.models().UnlockModels()
 				close(unlocked)
 			}()
 			select {
@@ -255,13 +261,13 @@ func TestLauncherImportToolCommitFailuresAreSpecificRedactedAndUnlocked(t *testi
 func TestLauncherImportToolCommitSealsMergesAndReadsBack(t *testing.T) {
 	s := launcherImportToolService(t, importAliases, nil)
 	ctx := context.Background()
-	sealed, err := s.sealKey(importKeyB)
+	sealed, err := s.models().SealKey(importKeyB)
 	if err != nil {
 		t.Fatal(err)
 	}
 	putLaunchers(t, s,
-		storedLauncher{KeySealed: sealed, ManagedLauncher: proto.ManagedLauncher{Name: "kimi", BaseURL: "https://k.example.com", Model: "kept", Models: []proto.ProviderModel{{ID: "kept"}}}},
-		storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "gcc", BaseURL: "https://elsewhere.example.com"}},
+		models.StoredLauncher{KeySealed: sealed, ManagedLauncher: proto.ManagedLauncher{Name: "kimi", BaseURL: "https://k.example.com", Model: "kept", Models: []proto.ProviderModel{{ID: "kept"}}}},
+		models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "gcc", BaseURL: "https://elsewhere.example.com"}},
 	)
 	result := runManagedProfileTool(t, s, "launcher_import", map[string]any{
 		"action": "commit", "machine": "m1", "names": []string{"gcc", "kcc"},
@@ -295,7 +301,7 @@ func TestLauncherImportToolCommitSealsMergesAndReadsBack(t *testing.T) {
 		!created.HasKey || !created.HasHeaders || !created.HasEnv || len(created.Models) != 2 {
 		t.Fatalf("created readback: %+v", created)
 	}
-	list := s.storedLaunchers(ctx)
+	list := s.models().StoredLaunchers(ctx)
 	if len(list) != 3 || list[2].Name != "gcc-2" || list[2].KeySealed == "" || list[2].HeadersSealed == "" || list[2].EnvSealed == "" ||
 		list[2].APIKey != "" || list[2].Headers != "" || list[2].Env != "" {
 		t.Fatalf("stored providers: %+v", list)
@@ -303,7 +309,7 @@ func TestLauncherImportToolCommitSealsMergesAndReadsBack(t *testing.T) {
 	if !reflect.DeepEqual(list[0].Models, []proto.ProviderModel{{ID: "kept"}, {ID: "kimi-k3", ContextWindow: 1000000}}) {
 		t.Fatalf("existing merge: %+v", list[0].Models)
 	}
-	if key, err := s.openKey(list[2].KeySealed); err != nil || key != importKeyA {
+	if key, err := s.models().OpenKey(list[2].KeySealed); err != nil || key != importKeyA {
 		t.Fatalf("created key was not sealed correctly: %v", err)
 	}
 	if len(s.pendingQuestions()) != 0 {
@@ -331,9 +337,10 @@ func TestLauncherImportToolCommitSplit(t *testing.T) {
 }
 
 func TestLauncherImportToolCommitHideOriginals(t *testing.T) {
-	s, _ := hideTestHub(t, []zshrcAlias{hideAlias}, map[string][]proto.Launcher{
+	s, _ := hideTestHub(t, []models.ZshrcAlias{hideAlias}, map[string][]proto.Launcher{
 		"m1": {{Name: "acc", BaseURL: "https://a.example.com", Model: "a1"}},
 	})
+	setSettings(t, s, func(v *Settings) { v.ToolFolding = ptr(false) }) // legacy S2 commit/approval fixture (#23568)
 	result := runManagedProfileTool(t, s, "launcher_import", map[string]any{
 		"action": "commit", "machine": "m1", "names": []string{"acc"}, "hide_originals": true,
 	}, true, nil, nil)
@@ -347,8 +354,8 @@ func TestLauncherImportToolCommitHideOriginals(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.Equal(out.Created, []string{"acc-2"}) || !slices.Equal(out.Hidden, []string{"acc"}) ||
-		!slices.Equal(s.hiddenLaunchers(context.Background()), []string{"acc"}) {
-		t.Fatalf("hide_originals readback=%+v hidden=%v", out, s.hiddenLaunchers(context.Background()))
+		!slices.Equal(s.models().HiddenLaunchers(context.Background()), []string{"acc"}) {
+		t.Fatalf("hide_originals readback=%+v hidden=%v", out, s.models().HiddenLaunchers(context.Background()))
 	}
 }
 
@@ -361,9 +368,9 @@ func TestLauncherImportToolDeniedOrStaleCommitWritesNothing(t *testing.T) {
 				"action": "commit", "machine": "m1", "names": []string{"gcc"},
 			}, allow, nil, func() {
 				if when == "stale" {
-					putLaunchers(t, s, storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "gcc", BaseURL: "https://elsewhere.example.com"}})
+					putLaunchers(t, s, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "gcc", BaseURL: "https://elsewhere.example.com"}})
 				}
-			})
+			}, when == "stale")
 			text := toolText(result)
 			requireLauncherImportRedacted(t, text)
 			if when == "denied" && !strings.Contains(text, "declined") {
@@ -372,7 +379,7 @@ func TestLauncherImportToolDeniedOrStaleCommitWritesNothing(t *testing.T) {
 			if when == "stale" && !strings.Contains(text, "changed after this card") {
 				t.Fatalf("stale result: %+v", result)
 			}
-			list := s.storedLaunchers(context.Background())
+			list := s.models().StoredLaunchers(context.Background())
 			if when == "denied" && len(list) != 0 {
 				t.Fatalf("denied commit stored providers: %+v", list)
 			}

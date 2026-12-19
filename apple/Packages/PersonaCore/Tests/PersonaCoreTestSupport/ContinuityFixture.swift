@@ -187,6 +187,7 @@ public extension ContinuityJSON {
             WireBatch(
                 itemsJson: try itemsJSON(), history: text("history"),
                 fromSeq: number("from_seq").map(Int64.init), toSeq: number("to_seq").map(Int64.init),
+                committedToSeq: number("committed_to_seq").map(Int64.init),
                 backlog: flag("backlog"), hasMore: boolean("has_more"), moreAfter: flag("more_after")
             )
         }
@@ -199,6 +200,7 @@ public extension ContinuityJSON {
         case "http_after": .after(batch: try wireBatch)
         case "http_reload": .reloaded(
             items_json: try itemsJSON(), history: text("history"), to_seq: number("to_seq").map(Int64.init),
+            committed_to_seq: number("committed_to_seq").map(Int64.init),
             has_more: try require(boolean("has_more"), "http_reload has_more")
         )
         case "http_older": .older(items_json: try itemsJSON(), has_more: try require(boolean("has_more"), "http_older has_more"))

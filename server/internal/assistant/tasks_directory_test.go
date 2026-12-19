@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -8,24 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-func directoryStats(path, kind string) any {
-	return map[string]any{"stats": []map[string]any{{"path": path, "kind": kind, "missing_confirmed": kind == "missing"}}}
-}
-
-func statRequestPath(t *testing.T, raw json.RawMessage) string {
-	t.Helper()
-	var in struct {
-		Paths []string `json:"paths"`
-	}
-	if err := json.Unmarshal(raw, &in); err != nil || len(in.Paths) != 1 {
-		t.Fatalf("directory check request = %s, error = %v", raw, err)
-	}
-	return in.Paths[0]
-}
 
 func TestFlexibleTaskSkipsMachinesWithoutItsDirectory(t *testing.T) {
 	for _, cwd := range []string{"/home/me/code/app", "/srv/app"} {
@@ -34,7 +22,7 @@ func TestFlexibleTaskSkipsMachinesWithoutItsDirectory(t *testing.T) {
 			ctx := context.Background()
 			blockWorkLauncher(s, "l4")
 			// A passing health record must not outrank a candidate that actually has the directory.
-			s.recordHealth(ctx, "server", "work", healthResult{ok: true, source: healthSourceCheck})
+			s.models().RecordHealth(ctx, "server", "work", models.HealthResult{Ok: true, Source: models.HealthSourceCheck})
 			var checked []string
 			f.nodes = map[string]nodeAnswer{"fs.stat": func(machine string, raw json.RawMessage) (any, error) {
 				path := statRequestPath(t, raw)
@@ -104,9 +92,9 @@ func TestFlexibleTaskDirectoryCheckStillAppliesWhenHealthRecheckCannotPass(t *te
 			ctx := context.Background()
 			failWorkLauncherCheck(s, "l4")
 			if probe == "throttled" {
-				s.health.mu.Lock()
-				s.health.recheckAt[healthKey("l4", "work")] = time.Now()
-				s.health.mu.Unlock()
+				s.models().HealthState().Mu.Lock()
+				s.models().HealthState().RecheckAt[models.HealthKey("l4", "work")] = time.Now()
+				s.models().HealthState().Mu.Unlock()
 			}
 			f.nodes = map[string]nodeAnswer{"fs.stat": func(_ string, raw json.RawMessage) (any, error) {
 				return directoryStats(statRequestPath(t, raw), "missing"), nil

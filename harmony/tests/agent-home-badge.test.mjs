@@ -17,12 +17,47 @@ registerHooks({
   }
 });
 const {ResourceRow}=await import('../entry/src/main/ets/models/Wire.ets');
-const {agentAttentionCards,waitingAgentBadge}=await import('../entry/src/main/ets/models/AgentAttention.ets');
+const {agentAttentionCards,assistantQuestionEvidenceRows,waitingAgentBadge}=await import('../entry/src/main/ets/models/AgentAttention.ets');
 const {AgentViewCore}=await import('../entry/src/main/ets/models/AgentViews.ets');
 const needsYou=JSON.parse(readFileSync(new URL('../../spec/fixtures/needs-you/cases.json',import.meta.url),'utf8'));
 const agentView=JSON.parse(readFileSync(new URL('../../spec/fixtures/agent-view/cases.json',import.meta.url),'utf8'));
 const withCore={skip:coreHelper ? false : 'set PERSONA_CORE_HOST_REPLAY for the core fallback'};
 const noCore=()=>{ throw new Error('every session carries its view'); };
+
+test('Needs You routes manager ask_user evidence to another Assistant chat in the current scope', () => {
+  const context = { fallback: 'One region.', sections: [{ items: [{ type: 'text', text: 'One region' }] }] };
+  const question = {
+    id: 'question', machine_id: 'test-node', session_id: 'side-chat', kind: 'question',
+    tool_name: 'ask_user', questions: [{ question: 'Roll out now?' }], context_view: context
+  };
+  const cards = agentAttentionCards([
+    { manager: 'another-manager', interaction: question },
+    { manager: 'owner', interaction: question },
+    { ...question, id: 'main', session_id: 'main-chat' },
+    { ...question, id: 'agent', session_id: 'agent-chat' },
+    { ...question, id: 'foreign', session_id: 'foreign-chat' },
+    { ...question, id: 'held', delegating: true },
+    { ...question, id: 'hidden', hidden_by_directory: true },
+    { ...question, id: 'resolved', status: 'resolved' },
+    { ...question, id: 'expired', expires_at: '2020-01-01T00:00:00Z' },
+    { ...question, id: 'permission', kind: 'permission' },
+    { ...question, id: 'private', private: true },
+    { ...question, id: 'mirror', mirror_of: 'question' },
+    { ...question, id: 'invalid', context_view: { sections: [] } },
+    { ...question, id: 'runtime', tool_name: 'AskUserQuestion' }
+  ], 'owner');
+  const chat = (id, kind = 'conversation', group = 'my-hub') => {
+    const row = ResourceRow.from({ id, machine_id: 'test-node', session_id: id, title: 'Release planning', assistant: true }, kind);
+    row.group = group;
+    row.manager = 'owner';
+    return row;
+  };
+  const primary = chat('main-chat'), side = chat('side-chat');
+  const evidence = assistantQuestionEvidenceRows(cards,
+    [primary, side, chat('agent-chat', 'session'), chat('foreign-chat', 'conversation', 'other-hub')], primary, 'my-hub', 'owner');
+  assert.deepEqual(evidence.map(({ row, card }) => [row, card.id, card.contextQuestion, card.contextView]),
+    [[side, 'question', 'Roll out now?', context]]);
+});
 
 function badge(example,views) {
   const {sessions,interactions,mutes,quiet}=example.input;

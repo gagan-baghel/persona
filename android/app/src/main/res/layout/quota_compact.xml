@@ -1,0 +1,14 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="vertical">
+    <TextView android:id="@+id/quota_label" style="@style/QuotaText.Detail"
+        android:layout_width="match_parent" android:text="@string/app_quota_preview_label" />
+    <TextView android:id="@+id/quota_value" style="@style/QuotaText"
+        android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+        android:gravity="center_vertical" android:autoSizeMinTextSize="18sp" android:autoSizeMaxTextSize="42sp"
+        android:textColor="@color/quota_normal" android:text="@string/app_quota_preview_value" />
+    <FrameLayout android:id="@+id/quota_meter" android:layout_width="match_parent" android:layout_height="5dp">
+        <ProgressBar style="@style/QuotaBar" />
+    </FrameLayout>
+    <TextView android:id="@+id/quota_reset" style="@style/QuotaText.Detail" android:layout_width="match_parent"
+        android:layout_marginTop="4dp" android:layout_marginBottom="4dp" android:text="@string/app_quota_preview" />
+</LinearLayout>

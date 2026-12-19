@@ -54,8 +54,8 @@ func startedID(f *fakeHerdr) string {
 }
 
 func writeUserLine(t *testing.T, home, cwd, id, text string) {
-	writeTranscript(t, home, cwd, id, time.Now(),
-		`{"type":"user","timestamp":"`+time.Now().UTC().Format(time.RFC3339Nano)+`","cwd":"`+cwd+`","message":{"role":"user","content":"`+text+`"}}`)
+	writeTranscript(t, home, cwd, id, time.Now(), jsonString(t, map[string]any{"type": "user", "timestamp": time.Now().UTC(),
+		"cwd": cwd, "message": map[string]string{"role": "user", "content": text}}))
 }
 
 // updatedScreen is a fresh Claude that updated itself on start and shows the auto mode notice above its empty box
@@ -78,6 +78,7 @@ func startPane(t *testing.T, f *fakeHerdr, plain, ansi string) {
 // The first message typed while Claude finishes drawing its update notice is dropped (the transcript never gets it,
 // the box stays empty): once the box is ready again it is typed a second time, and that one goes in.
 func TestStartTypesADroppedFirstMessageAgain(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, home := herdrNode(t)
 	cwd := mkdir(t, filepath.Join(home, "proj"))
 	plain, ansi := updatedScreen(t)
@@ -107,6 +108,7 @@ func TestStartTypesADroppedFirstMessageAgain(t *testing.T) {
 
 // A first message that stays in the box (typed, not submitted) gets one Enter, and is not typed a second time.
 func TestStartEntersAFirstMessageLeftInTheBox(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withSubmitGrace(t, 100*time.Millisecond)
 	n, f, home := herdrNode(t)
 	cwd := mkdir(t, filepath.Join(home, "proj"))
@@ -155,6 +157,7 @@ func TestStartSubmitsImageAndLongPaste(t *testing.T) {
 		{name: "Enter clears box but receipt is late", prompt: long, draft: "[Image #1][Pasted text #2 +26 lines]", clearOnEnter: true, why: lostTimeout},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			useSignedInClaudeProbe(t)
 			n, f, home := herdrNode(t)
 			withSubmitGrace(t, 60*time.Millisecond)
 			withFirstPromptWaits(t, 500*time.Millisecond, 3*time.Second)
@@ -302,6 +305,7 @@ func TestStartLeavesOtherPasteAndDialogAlone(t *testing.T) {
 		"fix the flaky test\n\n  1. Yes\n❯ 2. No\n\n Enter to confirm · Esc to cancel",
 	} {
 		t.Run(draft, func(t *testing.T) {
+			useSignedInClaudeProbe(t)
 			n, f, home := herdrNode(t)
 			withSubmitGrace(t, 60*time.Millisecond)
 			cwd := mkdir(t, filepath.Join(home, "proj"))
@@ -329,6 +333,7 @@ func TestStartLeavesOtherPasteAndDialogAlone(t *testing.T) {
 // A first message with a control character goes in inert, and the box showing it so is that message left there: it gets
 // its Enter.
 func TestStartEntersAnInertFirstMessageLeftInTheBox(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withSubmitGrace(t, 100*time.Millisecond)
 	n, f, home := herdrNode(t)
 	cwd := mkdir(t, filepath.Join(home, "proj"))
@@ -358,6 +363,7 @@ func TestStartEntersAnInertFirstMessageLeftInTheBox(t *testing.T) {
 // A start carries image bytes to the target machine, not a path on the sender's. The node saves those exact bytes and
 // gives Claude the same attachment and path lines as an ordinary image message (#11084).
 func TestStartDecodesImageAttachments(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, home := herdrNode(t)
 	withSubmitGrace(t, 60*time.Millisecond)
 	withFirstPromptWaits(t, 500*time.Millisecond, 3*time.Second)
@@ -412,6 +418,7 @@ func TestStartDecodesImageAttachments(t *testing.T) {
 // A first message that never reaches the transcript is typed firstPromptTries times; then the session is listed as
 // needing the user, saying why, until a message from the phone goes in.
 func TestStartMarksANeverDeliveredFirstMessage(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withSubmitGrace(t, 50*time.Millisecond)
 	n, f, home := herdrNode(t)
 	cwd := mkdir(t, filepath.Join(home, "proj"))
@@ -462,6 +469,7 @@ func TestALostFirstMessageClearsOnceTheTranscriptHasOne(t *testing.T) {
 
 // A claude that turns to working without the transcript showing the message yet took it: not typed twice.
 func TestStartDoesNotRetypeForAWorkingClaude(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, home := herdrNode(t)
 	cwd := mkdir(t, filepath.Join(home, "proj"))
 	startPane(t, f, screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi"))

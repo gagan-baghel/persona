@@ -46,19 +46,19 @@ vi.mock("../lib/readiness", async (importOriginal) => ({
   codedFailure: () => null,
 }));
 // the conversation page itself is not under test: which conversation it shows is
-vi.mock("./chat/ChatView", async (orig) => ({
-  ...(await orig<typeof import("./chat/ChatView")>()),
+vi.mock("./shell/chat/ChatView", async (orig) => ({
+  ...(await orig<typeof import("./shell/chat/ChatView")>()),
   ChatView: (p: { sid: string }) => <div data-chat={p.sid} />,
 }));
 
 import { clearMainContext, forgetMainCleared } from "../lib/main-clear";
 import { getState, refreshAssistant, reset } from "../lib/store";
-import { PersonaAssistant } from "./PersonaAssistant";
+import { PersonaAssistant } from "./shell/overlays/PersonaAssistant";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const WORDS = "帮我规划一下这个周末的行程";
-const WELCOME = "有什么我可以帮你的？";
+const WELCOME = "有什么可以帮你？";
 let host: HTMLDivElement;
 let root: Root;
 

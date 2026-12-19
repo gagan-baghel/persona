@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
 // Blocked Agent folders (node.configure agent_dirs_blocked, nodeproto.AgentDirsBlocked, #10053): the Agent folder rules
@@ -119,7 +120,7 @@ func (n *Node) sessionCwd(sid string) string {
 
 // blockedAgentDirsFile keeps the last patterns the hub gave (~/.persona/agent-dirs-blocked.json): a hook, a runtime's
 // card or a replay of what standby kept that comes before the hub's node.configure is held to them too.
-const blockedAgentDirsFile = "agent-dirs-blocked.json"
+const blockedAgentDirsFile = usagemeterlocal.BlockedAgentDirsFile
 
 func (n *Node) loadBlockedAgentDirs() {
 	if n.dir == "" {

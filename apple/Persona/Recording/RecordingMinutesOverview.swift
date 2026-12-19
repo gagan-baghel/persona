@@ -17,6 +17,8 @@ struct RecordingMinutesOverview: View {
     var overview: RecordingMinutesCards.Overview
     /// A time tapped: the page shows that line in its Transcript.
     var show: (Double) -> Void
+    var onJumpArtifact: ((Int) -> Void)? = nil
+    var onOpenArtifactURL: ((URL) -> Void)? = nil
 
     var body: some View {
         // The headline, else the minutes' own title where it says something the page's header does not.
@@ -24,7 +26,9 @@ struct RecordingMinutesOverview: View {
         let updates = RecordingMinutesUpdates.shows(entry, model, synced: synced)
         if heading != nil || overview.facts != nil || overview.attendees != nil || !overview.conclusions.isEmpty || updates {
             Section {
-                MinutesSummaryCard(heading: heading, overview: overview, recording: entry.id, show: show) {
+                MinutesSummaryCard(heading: heading, overview: overview, recording: entry.id, show: show,
+                                   references: summary.referencesByNumber, onJumpArtifact: onJumpArtifact,
+                                   onOpenArtifactURL: onOpenArtifactURL) {
                     if updates { RecordingMinutesUpdates(entry: entry, model: model, synced: synced, boxed: true) }
                 }
             }
@@ -36,13 +40,17 @@ struct RecordingMinutesOverview: View {
             ForEach(group.topics) { topic in
                 if let title = group.title, topic.id == group.topics.first?.id {
                     Section {
-                        MinutesTopicCard(topic: topic, recording: entry.id, show: show).id(topic.says)
+                        MinutesTopicCard(topic: topic, recording: entry.id, show: show,
+                                         references: summary.referencesByNumber, onJumpArtifact: onJumpArtifact,
+                                         onOpenArtifactURL: onOpenArtifactURL).id(topic.says)
                     } header: {
                         MinutesGroupHeading(title: title, hue: group.hue).accessibilityIdentifier("minutes-\(group.id)")
                     }
                 } else {
                     Section {
-                        MinutesTopicCard(topic: topic, recording: entry.id, show: show).id(topic.says)
+                        MinutesTopicCard(topic: topic, recording: entry.id, show: show,
+                                         references: summary.referencesByNumber, onJumpArtifact: onJumpArtifact,
+                                         onOpenArtifactURL: onOpenArtifactURL).id(topic.says)
                     }
                 }
             }
@@ -52,8 +60,16 @@ struct RecordingMinutesOverview: View {
             if let card = summary.cards.first(where: { $0.kind == kind }) {
                 Section {
                     MinutesCard(card: card, recording: entry.id, offered: summary.offered, addable: summary.addable,
-                                asking: model.asking, add: add, show: show, circles: true)
+                                asking: model.asking, add: add, show: show, circles: true,
+                                references: summary.referencesByNumber, onJumpArtifact: onJumpArtifact,
+                                onOpenArtifactURL: onOpenArtifactURL)
                 }
+            }
+        }
+        if !summary.references.isEmpty {
+            Section {
+                MinutesReferencesCard(recording: entry.id, references: summary.references,
+                                      onJump: onJumpArtifact, onOpenURL: onOpenArtifactURL)
             }
         }
         Section {
@@ -71,11 +87,14 @@ struct RecordingMinutesOverview: View {
 
 /// The summary card: the headline (a heading), when · where and who was there where the page's header does not say them,
 /// the Core Conclusions box, then `below` (Updating, Regenerate).
-private struct MinutesSummaryCard<Below: View>: View {
+struct MinutesSummaryCard<Below: View>: View {
     var heading: String?
     var overview: RecordingMinutesCards.Overview
     var recording: UUID
     var show: (Double) -> Void
+    var references: [Int: RecordingMinutes.Reference] = [:]
+    var onJumpArtifact: ((Int) -> Void)? = nil
+    var onOpenArtifactURL: ((URL) -> Void)? = nil
     @ViewBuilder var below: Below
 
     var body: some View {
@@ -97,7 +116,9 @@ private struct MinutesSummaryCard<Below: View>: View {
                 }
             }
             if !overview.conclusions.isEmpty {
-                MinutesConclusions(items: overview.conclusions, recording: recording, show: show)
+                MinutesConclusions(items: overview.conclusions, recording: recording, show: show,
+                                   references: references, onJumpArtifact: onJumpArtifact,
+                                   onOpenArtifactURL: onOpenArtifactURL)
             }
             below
         }
@@ -118,6 +139,9 @@ private struct MinutesConclusions: View {
     var items: [RecordingMinutesCards.Item]
     var recording: UUID
     var show: (Double) -> Void
+    var references: [Int: RecordingMinutes.Reference] = [:]
+    var onJumpArtifact: ((Int) -> Void)? = nil
+    var onOpenArtifactURL: ((URL) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
@@ -133,7 +157,9 @@ private struct MinutesConclusions: View {
             .accessibilityLabel(Text("Core Conclusions"))
             .accessibilityAddTraits(.isHeader)
             ForEach(items) { item in
-                MinutesItemRow(item: item, recording: recording, open: false, toggle: {}, show: show, chip: Self.chip, byWidth: true) {
+                MinutesItemRow(item: item, recording: recording, open: false, toggle: {}, show: show, chip: Self.chip,
+                               byWidth: true, reference: item.artifact.flatMap { references[$0] },
+                               onJumpArtifact: onJumpArtifact, onOpenArtifactURL: onOpenArtifactURL) {
                     EmptyView()
                 }
                     .accessibilityElement(children: .contain)
@@ -149,7 +175,7 @@ private struct MinutesConclusions: View {
 }
 
 /// A group's heading over its first topic card: a dot in the group's tint (decoration) and its name, which wraps.
-private struct MinutesGroupHeading: View {
+struct MinutesGroupHeading: View {
     var title: String
     var hue: Int
 
@@ -184,6 +210,9 @@ struct MinutesTopicCard: View {
     var topic: RecordingMinutesCards.Topic
     var recording: UUID
     var show: (Double) -> Void
+    var references: [Int: RecordingMinutes.Reference] = [:]
+    var onJumpArtifact: ((Int) -> Void)? = nil
+    var onOpenArtifactURL: ((URL) -> Void)? = nil
     @State private var open: Set<String> = []
     @State private var unfolded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -203,7 +232,9 @@ struct MinutesTopicCard: View {
             header(tint)
             ForEach(bullets) { bullet in
                 MinutesItemRow(item: bullet, recording: recording, open: open.contains(bullet.id), toggle: { toggle(bullet.id) },
-                               show: show, mark: bullet.decision ? .decision(tint) : .point(tint), byWidth: true) { EmptyView() }
+                               show: show, mark: bullet.decision ? .decision(tint) : .point(tint), byWidth: true,
+                               reference: bullet.artifact.flatMap { references[$0] },
+                               onJumpArtifact: onJumpArtifact, onOpenArtifactURL: onOpenArtifactURL) { EmptyView() }
                     .transition(.opacity)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier(bullet.decision ? "minutes-decision" : "minutes-point")
@@ -233,19 +264,18 @@ struct MinutesTopicCard: View {
         }
     }
 
-    /// Show N More, or Show Less once open: one line, in the accent, a finger's height. VoiceOver hears which topic.
+    /// Show All N (the topic's bullets) / Show Less (3.10.1 `.all`, #23900): one line, a finger's height. VoiceOver
+    /// hears which topic.
     private var fold: some View {
-        let more = String(localized: "Show \(topic.folded) More")
-        return Button {
+        Button {
             withAnimation(reduceMotion ? nil : (unfolded ? Theme.Motion.conceal : Theme.Motion.reveal)) { unfolded.toggle() }
         } label: {
-            Text(unfolded ? String(localized: "Show Less") : more).lineLimit(1).minimumScaleFactor(0.8)
+            DisclosureLabel(kind: .all(topic.bullets.count), open: unfolded)
         }
-        .font(Theme.Font.captionStrong)
         .buttonStyle(.plain)
-        .foregroundStyle(Theme.accent)
         .tapTargetHeight()
-        .accessibilityLabel(unfolded ? String(localized: "Show less of \(topic.title)") : String(localized: "Show \(topic.folded) more in \(topic.title)"))
+        .accessibilityValue(unfolded ? String(localized: "Expanded") : String(localized: "Collapsed [Readiness Card ee6046]"))
+        .accessibilityHint(topic.title)
         .accessibilityIdentifier(unfolded ? "minutes-topic-less" : "minutes-topic-more")
     }
 
@@ -280,7 +310,7 @@ struct MinutesTodoCircle: View {
     static func open(_ todo: TodoItem, now: Date) -> Bool {
         TodoTriageLogic.checksAsOpen(todo, among: { TodoStore.shared.todos },
                                      lookup: { TodosLogic.makeSessionLookup(AppModel.shared.sessionsNow) },
-                                     now: now, calendar: TodoCalendar.userCalendar)
+                                     now: now, calendar: TodoCalendar.userCalendar, views: TodoStore.shared.views)
     }
 
     var body: some View {
@@ -317,7 +347,7 @@ struct MinutesTodoCircle: View {
 
 /// The note under the summary card's layout: AI wrote these minutes, check what matters (the same words as the hub's
 /// Markdown ends on).
-private struct MinutesAINote: View {
+struct MinutesAINote: View {
     var body: some View {
         Label {
             Text("AI-generated from the recording. Check anything important.")

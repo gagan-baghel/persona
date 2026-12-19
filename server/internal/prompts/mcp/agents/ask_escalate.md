@@ -1,17 +1,35 @@
-Give routed cards to the user when only they can decide: forms or secrets, outward messages in their name, spending, deletion, or decisions that are irreversible, visible to others, change a goal or revisit a prior decision. Use interaction_answer within your authority. Pass exactly one ID. With todo_id, the supervisor or main sends the task's waiting cards together and answers become task decisions. Main hears of a leader's escalation. With interaction_id, the current reviewer returns one card without a task. Add your reason and recommendation; avoid asking the user twice.{{template "shared/mcp_language" .}}
+Hand routed cards to the owner only for owner-only decisions (secrets, spending, deletion, outward messages, irreversible or goal changes); otherwise use interaction_answer. Exactly one of todo_id or interaction_id. Ordinary owner decisions need recommend, prior_decision and new_context; personal action, secret and form cards are exempt. Do not ask twice.{{template "shared/mcp_language" .}}
 
 ```json
 {
   "type": "object",
   "required": ["reason"],
   "properties": {
+    "links": {
+      "type": "array",
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "required": [
+          "label",
+          "url"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "link": {"type": "string"},
     "todo_id": {
-      "type": "string",
-      "description": "task ID from the supervision message"
+      "type": "string"
     },
     "interaction_id": {
-      "type": "string",
-      "description": "routed card ID for a card without a task"
+      "type": "string"
     },
     "reason": {
       "type": "string",
@@ -19,7 +37,15 @@ Give routed cards to the user when only they can decide: forms or secrets, outwa
     },
     "recommend": {
       "type": "string",
-      "description": "recommended option label or short advice"
+      "description": "recommended choice"
+    },
+    "prior_decision": {
+      "type": "string",
+      "description": "earlier owner position and date, or \"none\""
+    },
+    "new_context": {
+      "type": "string",
+      "description": "what changed or why the prior decision does not cover this"
     },
     "why_owner": {
       "type": "string",

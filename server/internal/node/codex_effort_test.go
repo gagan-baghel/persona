@@ -473,7 +473,7 @@ func TestCodexAppServerModelSwitchAndPendingFallback(t *testing.T) {
 	}
 
 	// Switching to acme/gpt-5-pro reconciles xhigh -> medium.
-	if _, _, _, err := n.setModelAndModes(ctx, remoteRaw, "acme/gpt-5-pro", "", "", false); err != nil {
+	if _, _, _, err := n.setModelAndModes(ctx, remoteRaw, "acme/gpt-5-pro", "", "", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	up := f.sent("thread/settings/update")
@@ -488,10 +488,10 @@ func TestCodexAppServerModelSwitchAndPendingFallback(t *testing.T) {
 	f.mu.Lock()
 	f.reject, f.rejectCode = "thread/settings/update", -32601
 	f.mu.Unlock()
-	if _, _, _, err := n.setModelAndModes(ctx, remoteRaw, "beta/gpt-5-pro", "", "", false); err != nil {
+	if _, _, _, err := n.setModelAndModes(ctx, remoteRaw, "beta/gpt-5-pro", "", "", false, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := n.setModelAndModes(ctx, remoteRaw, "", "", "xhigh", false); err != nil {
+	if _, _, _, err := n.setModelAndModes(ctx, remoteRaw, "", "", "xhigh", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if s := paneRow(t, n, remoteRaw); s.Model != "beta/gpt-5-pro" || s.Effort != "xhigh" {
@@ -503,5 +503,47 @@ func TestCodexAppServerModelSwitchAndPendingFallback(t *testing.T) {
 	starts := f.sent("turn/start")
 	if len(starts) != 1 || starts[0]["model"] != "beta/gpt-5-pro" || starts[0]["effort"] != "xhigh" {
 		t.Fatalf("turn/start = %v", starts)
+	}
+}
+
+func TestCodexAppServerPendingNoEffortModelClearsThreadEffort(t *testing.T) {
+	n, f, c := effortPane(t)
+	ctx := context.Background()
+	f.mu.Lock()
+	f.models = map[string]any{"data": []any{
+		map[string]any{"id": "beta/gpt-5-pro", "model": "beta/gpt-5-pro", "defaultReasoningEffort": "high", "supportedReasoningEfforts": []any{
+			map[string]any{"reasoningEffort": "low"}, map[string]any{"reasoningEffort": "high"}}},
+		map[string]any{"id": "no-effort-model", "model": "no-effort-model", "supportedReasoningEfforts": []any{}},
+		map[string]any{"id": "gamma/o4", "model": "gamma/o4", "defaultReasoningEffort": "medium", "supportedReasoningEfforts": []any{
+			map[string]any{"reasoningEffort": "low"}, map[string]any{"reasoningEffort": "medium"}, map[string]any{"reasoningEffort": "high"}}},
+	}}
+	f.threadModel = "beta/gpt-5-pro"
+	f.threadEffort = "high"
+	f.reject, f.rejectCode = "thread/settings/update", -32601
+	f.mu.Unlock()
+	c.loadModels()
+	if err := c.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	joinPane(t, n)
+
+	if _, _, _, err := n.setModelAndModes(ctx, remoteRaw, "no-effort-model", "", "", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.send(ctx, remoteRaw, "run on no-effort", nil, sendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	starts := f.sent("turn/start")
+	if len(starts) != 1 || starts[0]["model"] != "no-effort-model" || starts[0]["effort"] != nil {
+		t.Fatalf("turn/start = %v", starts)
+	}
+	if got := threadOf(c, remoteRaw); got.model != "no-effort-model" || got.effort != "" {
+		t.Fatalf("thread settings after no-effort turn/start = model %q effort %q, want no-effort-model / empty", got.model, got.effort)
+	}
+	if _, _, _, err := n.setModelAndModes(ctx, remoteRaw, "gamma/o4", "", "", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if s := paneRow(t, n, remoteRaw); s.Model != "gamma/o4" || s.Effort != "medium" {
+		t.Fatalf("row after switching from no-effort model to gamma/o4: model=%q effort=%q, want gamma/o4 / medium", s.Model, s.Effort)
 	}
 }

@@ -8,15 +8,15 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { initI18n, t } from "../../i18n";
 import { loadPages } from "../../lib/lazy-page";
 
-type Place = { extension: string; id: string; title?: string; extension_name?: string; icon?: string };
+type Place = { extension: string; id: string; title?: string; extension_name?: string; icon?: string; web_bundle?: { tier: "static" | "privileged"; entry: string } };
 const data = vi.hoisted(() => ({ places: [] as Place[], title: undefined as string | undefined, props: [] as Record<string, unknown>[] }));
 vi.mock("../../lib/extension-slots", () => ({
-  useExtensionPlace: (extension: string, id: string) => data.places.find((p) => p.extension === extension && p.id === id),
+  useExtensionPlaceLookup: () => (extension: string, id: string) => data.places.find((p) => p.extension === extension && p.id === id),
   useExtensionSlot: () => [],
 }));
 vi.mock("../settings/ExtensionView", () => ({
   // the page's view, drawn: it says its title as the hub wrote it
-  ExtensionUI: (props: { onTitle?: (title?: string) => void; onWide?: (wide: boolean) => void }) => {
+  ExtensionUI: (props: { onTitle?: (title?: string) => void; onWide?: (wide: boolean) => void; onFullViewport?: (active: boolean) => void }) => {
     data.props.push(props);
     const { onTitle } = props;
     useEffect(() => {
@@ -27,7 +27,8 @@ vi.mock("../settings/ExtensionView", () => ({
 }));
 const routes = vi.hoisted(() => [] as unknown[]);
 vi.mock("../../lib/router", async (original) => ({ ...(await original<typeof import("../../lib/router")>()), navigate: (to: unknown) => routes.push(to) }));
-import { ExtensionNavPage, OverviewCards } from "./ExtensionSlots";
+import { ExtensionNavPage } from "./ExtensionSlots";
+import { OverviewCards } from "./ExtensionPlaces";
 import { arrangeOverview, type ArrangedCard } from "../../lib/overview-cards";
 import type { UIPlace } from "../../lib/extension-ui";
 
@@ -113,7 +114,9 @@ describe("a Dashboards page's top bar (#15017)", () => {
     await open("example", "usage");
     expect(heading()).toBe("usage");
     expect(data.props.at(-1)!.onTitle).toBeUndefined();
-    expect(data.props.at(-1)!.openPage).toBeUndefined();
+    const openPage = data.props.at(-1)!.openPage as (p: { ui?: string }) => boolean;
+    expect(openPage({ ui: "declarative-detail" })).toBe(false);
+    expect(routes).toHaveLength(0);
   });
 
   it("opens a page the index pushes as a page of its own, and leaves other pushes to the page's stack", async () => {
@@ -147,6 +150,53 @@ describe("a Dashboards page's top bar (#15017)", () => {
     await open("example-plain", "summary");
     expect(container().className).toContain("max-w-[880px]");
     expect(container().className).not.toContain("max-w-[1680px]");
+  });
+
+  it("expands to a full-viewport flex workspace only while an authorized Web bundle host is active and restores reading width on revoke or navigation (#27741)", async () => {
+    data.places = [
+      { extension: "steam", id: "mahjong-table", title: "Mahjong Table", extension_name: "Steam", web_bundle: { tier: "static", entry: "index.html" } },
+      { extension: "steam", id: "steam", title: "Steam", extension_name: "Steam" },
+    ];
+    const container = () => host.querySelector<HTMLElement>("[data-extension-page-container]")!;
+    const viewport = () => container().parentElement!;
+
+    // Risk card / loading state on a web_bundle page stays in the centered reading column with vertical scroll.
+    await open("steam", "mahjong-table");
+    expect(container().getAttribute("data-extension-page-layout")).toBe("reading");
+    expect(container().className).toContain("max-w-[880px]");
+    expect(container().className).not.toContain("max-w-[1680px]");
+    expect(viewport().className).toContain("overflow-y-auto");
+    expect(viewport().className).not.toContain("overflow-hidden");
+
+    // Authorized active Web bundle switches the workspace to full width & remaining viewport height.
+    const reportFullViewport = data.props.at(-1)!.onFullViewport as (active: boolean) => void;
+    await act(async () => reportFullViewport(true));
+    expect(container().getAttribute("data-extension-page-layout")).toBe("full-viewport");
+    expect(container().className).toContain("flex-1");
+    expect(container().className).toContain("min-h-0");
+    expect(container().className).toContain("w-full");
+    expect(container().className).not.toContain("p-2");
+    expect(container().className).not.toContain("p-3");
+    expect(container().className).not.toContain("max-w-[880px]");
+    expect(container().className).not.toContain("max-w-[1680px]");
+    expect(viewport().getAttribute("data-extension-page-viewport")).toBe("full");
+    expect(viewport().className).toContain("overflow-hidden");
+    expect(viewport().className).toContain("flex-col");
+
+    // Revoking back to ExtensionWebRiskCard restores centered reading column + vertical scrolling.
+    await act(async () => reportFullViewport(false));
+    expect(container().getAttribute("data-extension-page-layout")).toBe("reading");
+    expect(container().className).toContain("max-w-[880px]");
+    expect(viewport().getAttribute("data-extension-page-viewport")).toBeNull();
+    expect(viewport().className).toContain("overflow-y-auto");
+
+    // Navigating away while full-viewport is active immediately resets the layout for the destination page.
+    await act(async () => reportFullViewport(true));
+    expect(container().getAttribute("data-extension-page-layout")).toBe("full-viewport");
+    await open("steam", "steam");
+    expect(container().getAttribute("data-extension-page-layout")).toBe("reading");
+    expect(container().className).toContain("max-w-[880px]");
+    expect(viewport().className).toContain("overflow-y-auto");
   });
 });
 

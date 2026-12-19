@@ -62,7 +62,7 @@ import AVFoundation
         guard let (api, group, probe) = await probe() else { return [] }
         var choices: [(id: String, name: String)] = []
         for ext in probe.extensions {
-            if await MeetingVoiceRoutes.shared.readySpeech(ext, api: api, group: group) != nil {
+            if await MeetingVoiceRoutes.shared.readySpeech(ext, api: api, group: group, manager: probe.manager(of: ext)) != nil {
                 choices.append((ext.id, ext.name))
             }
         }
@@ -188,17 +188,18 @@ import AVFoundation
 extension MeetingVoiceRoutes {
     func replyRoute(_ engine: String, api: APIClient, group: String, probe: VoiceSupport.Probe) async -> MeetingVoiceRoute? {
         for ext in probe.extensions where engine == "auto" || engine == "extension:" + ext.id {
-            if let route = await readySpeech(ext, api: api, group: group) { return route }
+            if let route = await readySpeech(ext, api: api, group: group, manager: probe.manager(of: ext)) { return route }
         }
         guard engine == "auto" else { return nil }
         return await realtimeRoute(api: api, group: group, probe: probe)
     }
 
-    fileprivate func readySpeech(_ ext: HubExtension, api: APIClient, group: String) async -> MeetingVoiceRoute? {
+    /// `manager`: the one `ext` runs on (`VoiceSupport.Probe.manager(of:)`), which its contributions are asked of.
+    fileprivate func readySpeech(_ ext: HubExtension, api: APIClient, group: String, manager: String?) async -> MeetingVoiceRoute? {
         guard ext.status == "running", VoiceAvailability.validID(ext.id),
               let contributions = ext.contributes?[SpeechInfo.point] else { return nil }
         for id in contributions where VoiceAvailability.validID(id) {
-            if let route = await speechRoute(api: api, group: group, extensionID: ext.id, contribution: id) { return route }
+            if let route = await speechRoute(api: api, group: group, extensionID: ext.id, contribution: id, manager: manager) { return route }
         }
         return nil
     }

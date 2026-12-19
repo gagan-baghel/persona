@@ -11,7 +11,12 @@ type Call = { path: string; resolve: (v: unknown) => void; reject: (e: unknown) 
 const calls: Call[] = [];
 vi.mock("../../lib/api", async (orig) => ({
   ...(await orig<typeof import("../../lib/api")>()),
-  api: (path: string) => path === "/connectors/sent/chat-rules" ? Promise.resolve({ rules: [], most: 500 }) : new Promise((resolve, reject) => calls.push({ path, resolve, reject })),
+  api: (path: string) => {
+    if (path === "/managers") return Promise.resolve({ default: "assistant", managers: [{ id: "assistant", name: "Persona", online: true }] });
+    if (path === "/connectors/sent/chat-rules") return Promise.resolve({ rules: [], most: 500 });
+    if (path === "/connectors/sent/auto-allow-rules") return Promise.resolve({ rules: [] });
+    return new Promise((resolve, reject) => calls.push({ path, resolve, reject }));
+  },
 }));
 const copied: string[] = [];
 vi.mock("../../ui/atoms", async (orig) => ({
@@ -251,7 +256,7 @@ describe("设置 › 以你的名义发出", () => {
   it("no database: says so (not that the hub is down)", async () => {
     await render();
     await refuse(reads()[0], new ApiError(503, "no database: there is no ledger", { error: "no database: there is no ledger", code: "no_database" }));
-    expect(text()).toContain("当前 hub 未启用数据库");
+    expect(text()).toContain("当前 Persona 服务器未启用数据库");
     expect(text()).not.toContain("暂时无法响应");
     expect(button("重试")).toBeUndefined();
   });
@@ -265,7 +270,7 @@ describe("设置 › 以你的名义发出", () => {
   it("an older hub (404, no code): says to update the hub", async () => {
     await render();
     await refuse(reads()[0], new ApiError(404, "404 page not found", { error: "404 page not found" }, false));
-    expect(text()).toContain("升级 hub");
+    expect(text()).toContain("升级 Persona 服务器");
   });
 
   it("another failure shows the error with Retry, which reads again", async () => {

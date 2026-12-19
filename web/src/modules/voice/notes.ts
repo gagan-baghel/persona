@@ -2,12 +2,14 @@
 // none, and what stays after one ended by itself ("Voice ended · Continue"). Pure; the extension's or the upstream's own
 // words only go under Details (docs/lessons/voice.md "Implementation reminders").
 import { t } from "../../i18n";
+import { integrationHref } from "../../lib/settings-href";
+import { otherManager } from "../../lib/manager-choice";
 import type { VoiceAvailability } from "./availability";
 import type { VoiceEnd } from "./conversation";
 
 /** Where "Open settings" goes: an in-app path. */
-export function extensionSettings(id?: string): string {
-  return id ? `/settings?tab=extensions&extension=${encodeURIComponent(id)}` : "/settings?tab=extensions";
+export function extensionSettings(id?: string, manager?: string): string {
+  return id ? integrationHref({ kind: "extension", id }, otherManager(manager)) : integrationHref({ kind: "list" });
 }
 
 export function modelSettings(id: string): string {
@@ -27,8 +29,8 @@ export interface VoiceUnavailableNote {
 export function unavailableNote(a: VoiceAvailability, https: string | null): VoiceUnavailableNote | null {
   switch (a.kind) {
     case "needsSetup": {
-      const why = a.reasons.filter(Boolean).join("\n");
-      return { title: t("voice.unavailable_setup_title"), message: why || t("voice.unavailable_setup"), settings: extensionSettings(a.extensionID) };
+      const why = a.reasons.map((r) => r.trim()).filter(Boolean).join("\n");
+      return { title: t("voice.unavailable_setup_title"), message: why || t("voice.unavailable_setup"), settings: extensionSettings(a.extensionID, a.manager) };
     }
     case "outdated":
       return { title: t("voice.unavailable_outdated_title"), message: t("voice.unavailable_outdated"), settings: extensionSettings() };
@@ -54,7 +56,7 @@ export interface VoiceEndNote {
 }
 
 /** Null for the user's own endings (End, leaving the conversation, another call): nothing stays. */
-export function endNote(end: VoiceEnd, extensionID: string): VoiceEndNote | null {
+export function endNote(end: VoiceEnd, extensionID: string, manager?: string): VoiceEndNote | null {
   const note = (text: string, again: VoiceEndNote["again"] = "resume", extra: Partial<VoiceEndNote> = {}): VoiceEndNote => ({ text, again, ...extra, details: extra.details || undefined });
   switch (end.kind) {
     case "user":
@@ -86,13 +88,13 @@ export function endNote(end: VoiceEnd, extensionID: string): VoiceEndNote | null
     case "failed":
       switch (end.code) {
         case "upstream_forbidden":
-          return note(t("voice.end_upstream_forbidden"), "retry", { settings: extensionSettings(extensionID), details: end.message });
+          return note(t("voice.end_upstream_forbidden"), "retry", { settings: extensionSettings(extensionID, manager), details: end.message });
         case "upstream_unavailable":
           return note(t("voice.end_upstream_unavailable"), "retry", { details: end.message });
         case "upstream_failed":
           return note(t("voice.end_upstream_failed"), "retry", { details: end.message });
         case "no_upstream":
-          return note(t("voice.unavailable_setup_title"), "retry", { settings: extensionSettings(extensionID), details: end.message });
+          return note(t("voice.unavailable_setup_title"), "retry", { settings: extensionSettings(extensionID, manager), details: end.message });
         case "target_gone":
         case "target_read_only":
           return note(t("voice.end_target"), null, { details: end.message });
@@ -102,6 +104,8 @@ export function endNote(end: VoiceEnd, extensionID: string): VoiceEndNote | null
           return note(t("voice.end_model"), "retry", { settings: modelSettings(extensionID), details: end.message });
         case "machine_offline":
           return note(t("voice.end_machine_offline"), "retry", { details: end.message });
+        case "ended_elsewhere": // another of the owner's devices ended it (#21320): nothing to retry or fix here
+          return note(t("voice.end_elsewhere"), null);
         default:
           return note(t("voice.end_failed"), "retry", { details: end.message });
       }

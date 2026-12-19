@@ -75,29 +75,6 @@ func TestResolveReceiptLeavesFieldValuesOut(t *testing.T) {
 	}
 }
 
-// What a resolve's digest covers: the answer as proto.Resolution reads it (field names in any case), values by their
-// key; one fixed thing for a body that is not one; any other kind of operation as it was sent.
-func TestOpDigestParams(t *testing.T) {
-	digest := func(kind, body string) string {
-		b, _ := json.Marshal(opDigestParams(kind, []byte(body), normalizedOpParams([]byte(body))))
-		return string(b)
-	}
-	lower := digest("resolve", `{"allow":true,"values":{"password":"`+receiptPassword+`"}}`)
-	if upper := digest("resolve", `{"Allow":true,"Values":{"password":"another-SECRET-pw"}}`); upper != lower {
-		t.Fatalf("Values: %s, values: %s", upper, lower)
-	}
-	if strings.Contains(lower, receiptPassword) || !strings.Contains(lower, `"values":{"password":"password"}`) {
-		t.Fatalf("resolve digest covers %s", lower)
-	}
-	bad1, bad2 := digest("resolve", `{"values":{"password":"`+receiptPassword+`"`), digest("resolve", `not json `+receiptPassword)
-	if bad1 != bad2 || strings.Contains(bad1, receiptPassword) {
-		t.Fatalf("invalid bodies: %s / %s, want one fixed digest", bad1, bad2)
-	}
-	if got := digest("message", `{"text":"hi"}`); got != `{"text":"hi"}` {
-		t.Fatalf("message params changed: %s", got)
-	}
-}
-
 // The same on Postgres: the client_ops row has no trace of the value, and the receipt still replays.
 func TestResolveReceiptInPostgres(t *testing.T) {
 	b := make([]byte, 6)

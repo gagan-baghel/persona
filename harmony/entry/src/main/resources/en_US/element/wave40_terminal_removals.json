@@ -1,0 +1,788 @@
+{
+  "string": [
+    {
+      "name": "home_terminal_title",
+      "value": "Terminal"
+    },
+    {
+      "name": "home_terminal_my_terminals",
+      "value": "My terminals"
+    },
+    {
+      "name": "home_terminal_new_shell",
+      "value": "New shell"
+    },
+    {
+      "name": "home_terminal_reopen_last",
+      "value": "Reopen last"
+    },
+    {
+      "name": "home_terminal_empty_title",
+      "value": "No home shells yet"
+    },
+    {
+      "name": "home_terminal_empty_body",
+      "value": "Open a shell in your home workspace to run commands directly."
+    },
+    {
+      "name": "home_terminal_shell_default",
+      "value": "Shell"
+    },
+    {
+      "name": "home_terminal_no_computer",
+      "value": "No computers are connected to this hub."
+    },
+    {
+      "name": "home_terminal_offline",
+      "value": "This computer is currently offline."
+    },
+    {
+      "name": "home_terminal_node_outdated",
+      "value": "This computer needs a Persona update to open Terminal."
+    },
+    {
+      "name": "home_terminal_no_engine",
+      "value": "Terminal service is unavailable on this computer."
+    },
+    {
+      "name": "home_terminal_other_engine",
+      "value": "Terminal tabs are not supported on this engine."
+    },
+    {
+      "name": "home_terminal_unsupported",
+      "value": "Update your Persona Hub to use Home Terminal."
+    },
+    {
+      "name": "home_terminal_unavailable_detail",
+      "value": "Check that your computer and node service are online."
+    },
+    {
+      "name": "home_terminal_open_failed",
+      "value": "Could not open terminal session."
+    },
+    {
+      "name": "home_terminal_close_running_body",
+      "value": "Close {name}? Any running command in this shell will stop."
+    },
+    {
+      "name": "home_terminal_saved_commands",
+      "value": "Saved commands"
+    },
+    {
+      "name": "home_terminal_command_title_hint",
+      "value": "Command label"
+    },
+    {
+      "name": "home_terminal_command_text_hint",
+      "value": "Shell command (e.g. git status)"
+    },
+    {
+      "name": "home_terminal_command_staged",
+      "value": "Ready command: {cmd}"
+    },
+    {
+      "name": "home_terminal_all_terminals",
+      "value": "All terminals"
+    },
+    {
+      "name": "terminals_close_tab",
+      "value": "Close tab"
+    },
+    {
+      "name": "terminals_close_confirm_action",
+      "value": "Close"
+    },
+    {
+      "name": "terminals_rename_placeholder",
+      "value": "Tab name"
+    },
+    {
+      "name": "bg_stall_quiet_min",
+      "value": "Background commands quiet for {n} min"
+    },
+    {
+      "name": "bg_stall_quiet_hr",
+      "value": "Background commands quiet for {n} hr"
+    },
+    {
+      "name": "bg_stall_quiet_days",
+      "value": "Background commands quiet for {n} days"
+    },
+    {
+      "name": "removal_danger_zone",
+      "value": "Danger zone"
+    },
+    {
+      "name": "removal_remove_machine_title",
+      "value": "Remove computer?"
+    },
+    {
+      "name": "removal_remove_machine_body",
+      "value": "Remove {name} from this Hub? Its credentials will be revoked and active sessions will disconnect."
+    },
+    {
+      "name": "removal_remove_machine_action",
+      "value": "Remove computer"
+    },
+    {
+      "name": "removal_remove_machine_hint",
+      "value": "Removing a computer revokes its Hub access until it is paired again."
+    },
+    {
+      "name": "removal_hub_protected",
+      "value": "The Hub host computer cannot be removed here."
+    },
+    {
+      "name": "removal_link_switch_in_progress",
+      "value": "Cannot remove while a connection switch is in progress."
+    },
+    {
+      "name": "removal_machine_restart_required",
+      "value": "Computer removed. Restart the Hub to finish removing it from hub.json."
+    },
+    {
+      "name": "removal_machine_removed_toast",
+      "value": "Removed {name}."
+    },
+    {
+      "name": "removal_machine_failed",
+      "value": "Could not remove computer."
+    },
+    {
+      "name": "removal_delete_conversation_title",
+      "value": "Delete conversation permanently?"
+    },
+    {
+      "name": "removal_delete_conversation_body",
+      "value": "Permanently delete \"{name}\"? This cannot be undone."
+    },
+    {
+      "name": "removal_delete_conversation_action",
+      "value": "Delete permanently"
+    },
+    {
+      "name": "conversation_deleted_toast",
+      "value": "Conversation deleted."
+    },
+    {
+      "name": "conversation_deleted_notice",
+      "value": "This conversation was already deleted."
+    },
+    {
+      "name": "conversation_delete_busy",
+      "value": "Wait for this conversation to finish working before deleting."
+    },
+    {
+      "name": "conversation_delete_protected",
+      "value": "This conversation is protected and cannot be deleted."
+    },
+    {
+      "name": "conversation_delete_failed",
+      "value": "Could not delete conversation."
+    },
+    {
+      "name": "integrations_hosted_connectors",
+      "value": "Hosted connectors"
+    },
+    {
+      "name": "demo_mode_banner_text",
+      "value": "Demo mode — sample data"
+    },
+    {
+      "name": "demo_mode_exit",
+      "value": "Exit"
+    },
+    {
+      "name": "agent_share_title",
+      "value": "Share session"
+    },
+    {
+      "name": "assistant_share_title",
+      "value": "Share conversation"
+    },
+    {
+      "name": "share_created_heading",
+      "value": "Share link ready"
+    },
+    {
+      "name": "share_created_once_notice",
+      "value": "Copy this link now. For security, the full token is only shown once."
+    },
+    {
+      "name": "share_copy_link",
+      "value": "Copy link"
+    },
+    {
+      "name": "share_link_copied",
+      "value": "Link copied to clipboard."
+    },
+    {
+      "name": "share_claim_title",
+      "value": "Confirm session ownership"
+    },
+    {
+      "name": "share_claim_body",
+      "value": "Verify these initial messages match your session to claim ownership before creating a share link."
+    },
+    {
+      "name": "share_claim_action",
+      "value": "Confirm ownership"
+    },
+    {
+      "name": "share_claim_preview_heading",
+      "value": "Messages to verify"
+    },
+    {
+      "name": "share_claim_confirm_label",
+      "value": "I confirm these messages are from my own session."
+    },
+    {
+      "name": "share_claim_confirmed_toast",
+      "value": "Ownership confirmed."
+    },
+    {
+      "name": "share_omissions_heading",
+      "value": "Filtered from shared link"
+    },
+    {
+      "name": "share_automated_summary_warning",
+      "value": "Contains an automated summary; review carefully before sharing."
+    },
+    {
+      "name": "share_selection_heading",
+      "value": "Messages to include"
+    },
+    {
+      "name": "share_mode_all",
+      "value": "All messages"
+    },
+    {
+      "name": "share_mode_from",
+      "value": "From a message"
+    },
+    {
+      "name": "share_mode_individual",
+      "value": "Pick messages"
+    },
+    {
+      "name": "share_lifetime_heading",
+      "value": "Link expires after"
+    },
+    {
+      "name": "share_days_1",
+      "value": "1 day"
+    },
+    {
+      "name": "share_days_3",
+      "value": "3 days"
+    },
+    {
+      "name": "share_days_7",
+      "value": "7 days"
+    },
+    {
+      "name": "share_days_30",
+      "value": "30 days"
+    },
+    {
+      "name": "share_include_future",
+      "value": "Include future replies"
+    },
+    {
+      "name": "share_show_tools",
+      "value": "Show tool details"
+    },
+    {
+      "name": "share_http_risk_ack",
+      "value": "I understand this Hub connection uses HTTP (unencrypted) rather than HTTPS."
+    },
+    {
+      "name": "share_preview_action",
+      "value": "Preview"
+    },
+    {
+      "name": "share_create_action",
+      "value": "Create share link"
+    },
+    {
+      "name": "share_preview_summary",
+      "value": "{selected} messages included · {omitted} omitted"
+    },
+    {
+      "name": "share_new_link_action",
+      "value": "New share link"
+    },
+    {
+      "name": "share_list_empty_title",
+      "value": "No shared links"
+    },
+    {
+      "name": "share_list_empty_body",
+      "value": "Create a read-only sanitized link for this session."
+    },
+    {
+      "name": "share_item_messages",
+      "value": "{count} messages"
+    },
+    {
+      "name": "share_status_active",
+      "value": "Active"
+    },
+    {
+      "name": "share_status_revoked",
+      "value": "Revoked"
+    },
+    {
+      "name": "share_status_expired",
+      "value": "Expired"
+    },
+    {
+      "name": "share_pub_live",
+      "value": "Live updates"
+    },
+    {
+      "name": "share_pub_paused",
+      "value": "Paused"
+    },
+    {
+      "name": "share_pub_frozen",
+      "value": "Snapshot"
+    },
+    {
+      "name": "share_revoke_action",
+      "value": "Revoke link"
+    },
+    {
+      "name": "share_revoke_confirm_title",
+      "value": "Revoke share link?"
+    },
+    {
+      "name": "share_revoke_confirm_body",
+      "value": "Anyone with this link will immediately lose access."
+    },
+    {
+      "name": "share_revoked_toast",
+      "value": "Share link revoked."
+    },
+    {
+      "name": "share_guidance_ownership_unbound_title",
+      "value": "Ownership not bound"
+    },
+    {
+      "name": "share_guidance_ownership_unbound_body",
+      "value": "Sessions started before device enrollment or by an assistant cannot be shared directly yet."
+    },
+    {
+      "name": "share_guidance_ownership_unbound_hint",
+      "value": "Open Hub Admin › Sharing › Claim sessions."
+    },
+    {
+      "name": "share_guidance_enrollment_title",
+      "value": "Device enrollment required"
+    },
+    {
+      "name": "share_guidance_enrollment_body",
+      "value": "Enroll this device in Hub Admin before creating shared links."
+    },
+    {
+      "name": "share_guidance_enrollment_hint",
+      "value": "Open Hub Admin › Devices."
+    },
+    {
+      "name": "share_guidance_manager_unbound_title",
+      "value": "Assistant ownership not bound"
+    },
+    {
+      "name": "share_guidance_manager_unbound_body",
+      "value": "Bind ownership for this assistant in Hub Admin before sharing conversations."
+    },
+    {
+      "name": "share_guidance_empty_filter_title",
+      "value": "No shareable messages"
+    },
+    {
+      "name": "share_guidance_empty_filter_body",
+      "value": "All messages in this conversation were filtered out by privacy rules."
+    },
+    {
+      "name": "share_guidance_outdated_title",
+      "value": "Hub update required"
+    },
+    {
+      "name": "share_guidance_outdated_body",
+      "value": "Your Persona Hub does not support this sharing feature yet."
+    },
+    {
+      "name": "share_guidance_not_owner_title",
+      "value": "Not session owner"
+    },
+    {
+      "name": "share_guidance_not_owner_body",
+      "value": "Only the owner who created this session can share or manage links."
+    },
+    {
+      "name": "share_guidance_archived_title",
+      "value": "Conversation unavailable"
+    },
+    {
+      "name": "share_guidance_archived_body",
+      "value": "Archived or cleared conversations cannot be shared."
+    },
+    {
+      "name": "share_guidance_unavailable_title",
+      "value": "Sharing unavailable"
+    },
+    {
+      "name": "share_guidance_unavailable_body",
+      "value": "Could not verify sharing permissions with the Hub. Try refreshing."
+    },
+    {
+      "name": "share_omit_unknown_provenance",
+      "value": "Unverified source"
+    },
+    {
+      "name": "share_omit_unfinished_turn",
+      "value": "In-progress turn"
+    },
+    {
+      "name": "share_omit_unassociated_execution",
+      "value": "Unlinked execution"
+    },
+    {
+      "name": "share_omit_component_incomplete",
+      "value": "Incomplete item"
+    },
+    {
+      "name": "share_omit_component_limit",
+      "value": "Truncated section"
+    },
+    {
+      "name": "share_omit_context_snapshot",
+      "value": "Context snapshot"
+    },
+    {
+      "name": "share_omit_forwarded_content",
+      "value": "Forwarded content"
+    },
+    {
+      "name": "share_omit_relayed_turn",
+      "value": "Relayed message"
+    },
+    {
+      "name": "share_omit_tool_output",
+      "value": "Tool output"
+    },
+    {
+      "name": "share_omit_unattended_turn",
+      "value": "Unattended turn"
+    },
+    {
+      "name": "share_omit_compaction_summary",
+      "value": "Compaction summary"
+    },
+    {
+      "name": "share_omit_card_or_approval",
+      "value": "Approval card"
+    },
+    {
+      "name": "share_omit_delegation_brief",
+      "value": "Delegation brief"
+    },
+    {
+      "name": "share_omit_incomplete_or_unclosed",
+      "value": "Unclosed block"
+    },
+    {
+      "name": "share_omit_filtered",
+      "value": "Filtered item"
+    },
+    {
+      "name": "web_publish_title",
+      "value": "Published Pages"
+    },
+    {
+      "name": "web_publish_owner_enrollment_title",
+      "value": "This device needs approval"
+    },
+    {
+      "name": "web_publish_owner_enrollment",
+      "value": "This server has multiple owners, so each new device needs approval to manage published pages. Ask the server administrator to allow this device under Server admin › Devices, then tap Retry."
+    },
+    {
+      "name": "web_publish_disabled_title",
+      "value": "Web publishing is off"
+    },
+    {
+      "name": "web_publish_disabled_body",
+      "value": "Enable web publishing in Hub configuration to host and manage pages."
+    },
+    {
+      "name": "web_publish_draft_review",
+      "value": "Review web page draft"
+    },
+    {
+      "name": "web_publish_untitled",
+      "value": "Untitled page"
+    },
+    {
+      "name": "web_publish_files_meta",
+      "value": "{count} files · {size}"
+    },
+    {
+      "name": "web_publish_views_count",
+      "value": "{count} views"
+    },
+    {
+      "name": "web_publish_net_offline",
+      "value": "Offline"
+    },
+    {
+      "name": "web_publish_net_standard",
+      "value": "Standard"
+    },
+    {
+      "name": "web_publish_net_open",
+      "value": "Open network"
+    },
+    {
+      "name": "web_publish_net_unknown",
+      "value": "Standard"
+    },
+    {
+      "name": "web_publish_warning_secret",
+      "value": "Possible secret-like content detected."
+    },
+    {
+      "name": "web_publish_life_1d",
+      "value": "1 day"
+    },
+    {
+      "name": "web_publish_life_7d",
+      "value": "7 days"
+    },
+    {
+      "name": "web_publish_life_30d",
+      "value": "30 days"
+    },
+    {
+      "name": "web_publish_life_long_term",
+      "value": "Long-term"
+    },
+    {
+      "name": "web_publish_auto_update_optin",
+      "value": "Allow this session to auto-update page"
+    },
+    {
+      "name": "web_publish_decline_action",
+      "value": "Decline"
+    },
+    {
+      "name": "web_publish_confirm_action",
+      "value": "Publish page"
+    },
+    {
+      "name": "web_publish_published_toast",
+      "value": "Page published."
+    },
+    {
+      "name": "web_publish_paused_notice",
+      "value": "Web publishing is globally paused by Hub Admin."
+    },
+    {
+      "name": "web_publish_search_placeholder",
+      "value": "Search pages, sessions, or computers"
+    },
+    {
+      "name": "web_publish_upload_action",
+      "value": "Upload"
+    },
+    {
+      "name": "web_publish_summary_hint",
+      "value": "Short description (optional)"
+    },
+    {
+      "name": "web_publish_choose_bundle",
+      "value": "Choose .html or .zip bundle"
+    },
+    {
+      "name": "web_publish_unsupported_bundle",
+      "value": "Please select an .html or .zip file."
+    },
+    {
+      "name": "web_publish_filter_all",
+      "value": "All"
+    },
+    {
+      "name": "web_publish_filter_active",
+      "value": "Active"
+    },
+    {
+      "name": "web_publish_filter_expired",
+      "value": "Expired"
+    },
+    {
+      "name": "web_publish_filter_revoked",
+      "value": "Revoked"
+    },
+    {
+      "name": "web_publish_status_active",
+      "value": "Active"
+    },
+    {
+      "name": "web_publish_status_expired",
+      "value": "Expired"
+    },
+    {
+      "name": "web_publish_status_revoked",
+      "value": "Revoked"
+    },
+    {
+      "name": "web_publish_pending_drafts",
+      "value": "Pending drafts"
+    },
+    {
+      "name": "web_publish_versions_heading",
+      "value": "Version history"
+    },
+    {
+      "name": "web_publish_versions_action",
+      "value": "Versions"
+    },
+    {
+      "name": "web_publish_restore_action",
+      "value": "Restore"
+    },
+    {
+      "name": "web_publish_restored_toast",
+      "value": "Version restored."
+    },
+    {
+      "name": "web_publish_empty_title",
+      "value": "No published pages"
+    },
+    {
+      "name": "web_publish_empty_body",
+      "value": "Upload an HTML/ZIP bundle or ask your assistant to publish a page."
+    },
+    {
+      "name": "web_publish_auto_update_on",
+      "value": "Auto-update enabled"
+    },
+    {
+      "name": "web_publish_turn_off_auto",
+      "value": "Turn off"
+    },
+    {
+      "name": "web_publish_revoke_action",
+      "value": "Take offline"
+    },
+    {
+      "name": "web_publish_revoke_title",
+      "value": "Take page offline?"
+    },
+    {
+      "name": "web_publish_revoke_body",
+      "value": "Take \"{name}\" offline? You can republish or permanently delete it afterwards."
+    },
+    {
+      "name": "web_publish_revoked_toast",
+      "value": "Page taken offline."
+    },
+    {
+      "name": "web_publish_republish_action",
+      "value": "Republish"
+    },
+    {
+      "name": "web_publish_perm_delete_action",
+      "value": "Delete permanently"
+    },
+    {
+      "name": "web_publish_perm_delete_title",
+      "value": "Permanently delete page?"
+    },
+    {
+      "name": "web_publish_perm_delete_body",
+      "value": "Permanently delete \"{name}\"? All versions will be erased and this link can never be published again."
+    },
+    {
+      "name": "web_publish_perm_delete_second_title",
+      "value": "Confirm permanent deletion"
+    },
+    {
+      "name": "web_publish_perm_delete_second_body",
+      "value": "This cannot be undone for \"{name}\"."
+    },
+    {
+      "name": "web_publish_perm_delete_confirm_verb",
+      "value": "Delete Permanently"
+    },
+    {
+      "name": "web_publish_perm_deleted_toast",
+      "value": "Page permanently deleted."
+    },
+    {
+      "name": "web_publish_origin_drafted",
+      "value": "Drafted by Agent {session} on {computer}"
+    },
+    {
+      "name": "web_publish_origin_published",
+      "value": "Published by Agent {session} on {computer}"
+    },
+    {
+      "name": "web_publish_origin_rejected",
+      "value": "Blocked unsafe publishing link outside configured origin."
+    },
+    {
+      "name": "web_publish_draft_changed",
+      "value": "Draft changed on the Hub. Reloaded latest version — review again."
+    },
+    {
+      "name": "web_publish_revision_conflict",
+      "value": "Page changed elsewhere. Refreshed latest version."
+    },
+    {
+      "name": "web_publish_link_key_unavailable",
+      "value": "Link cannot be decrypted on this session."
+    },
+    {
+      "name": "web_publish_not_revoked",
+      "value": "Take the page offline before permanently deleting it."
+    },
+    {
+      "name": "web_publish_disabled",
+      "value": "Web publishing is currently disabled."
+    },
+    {
+      "name": "web_publish_not_found",
+      "value": "Page not found."
+    },
+    {
+      "name": "web_publish_action_failed",
+      "value": "Web publishing request failed."
+    },
+    {
+      "name": "hub_update_source_label",
+      "value": "Update Source"
+    },
+    {
+      "name": "hub_source_release",
+      "value": "Release"
+    },
+    {
+      "name": "hub_source_beta",
+      "value": "Beta (prereleases)"
+    },
+    {
+      "name": "hub_source_web_dev",
+      "value": "Web development"
+    },
+    {
+      "name": "hub_update_cancel",
+      "value": "Cancel Update"
+    },
+    {
+      "name": "hub_update_cancelling",
+      "value": "Cancelling…"
+    }
+  ]
+}

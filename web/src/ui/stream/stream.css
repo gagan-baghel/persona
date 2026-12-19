@@ -5,13 +5,13 @@
 @keyframes stream-word-in { from { opacity: 0; } to { opacity: 1; } }
 /* ::marker animates color only; the end is the marker's own color. */
 @keyframes stream-marker-in { from { color: transparent; } }
-/* The running status bar breathes once per change in its words or token count, and its "Done" pops once, transform
-   only so it never covers the fade (cindy's status-bar-shimmer and status-bar-done; views/chat/RunningStatusBar.tsx). */
+/* The running status bar breathes once per change in its words or token count. "Done" scales into place,
+   leaving opacity to the row's fade (views/shell/chat/RunningStatusBar.tsx). */
 .status-breath { animation: status-breath 1.5s steps(18, end) 1; }
 @keyframes status-breath { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
 @keyframes status-breath-again { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
-.status-done { animation: status-done-pop .4s cubic-bezier(.34, 1.56, .64, 1) both; }
-@keyframes status-done-pop { 0% { transform: scale(.85); } 50% { transform: scale(1.08); } 100% { transform: scale(1); } }
+.status-done { animation: status-done-in 200ms var(--ease-out-strong) both; }
+@keyframes status-done-in { from { transform: scale(.96); } to { transform: scale(1); } }
 @media (prefers-reduced-motion: reduce) { .stream-word, [data-stream-marker]::marker, .status-breath, .status-done { animation: none; } }
 
 /* Markdown in the chat (cindy's markdown rules): headings 20 / 18 / 16 at 500, code blocks with a 12px corner that
@@ -21,6 +21,14 @@
 .prose-j.prose-j:not(.prose-compact) h1 { font-size: 20px; }
 .prose-j.prose-j:not(.prose-compact) h2 { font-size: 18px; }
 .prose-j.prose-j:not(.prose-compact) h3 { font-size: 16px; }
+/* A file's Markdown in a column under 420px (the Files panel beside its tree, a phone; #25415): headings a step down,
+   relative to the reading size (so they follow the text size setting), and a long title takes two or three lines, not
+   five. The column is views/session/files/FileView.tsx's @container/file-md; after the rules above, so it wins. */
+@container file-md (max-width: 419.98px) {
+  .prose-j.prose-j:not(.prose-compact) h1 { font-size: 1.2em; }
+  .prose-j.prose-j:not(.prose-compact) h2 { font-size: 1.1em; }
+  .prose-j.prose-j:not(.prose-compact) h3 { font-size: 1.05em; }
+}
 .prose-j.prose-j :not(pre):not(a) > code { cursor: pointer; transition: background-color 150ms; }
 .prose-j.prose-j :not(pre):not(a) > code:hover { background: var(--hover-2); }
 .prose-j.prose-j pre { border-radius: 12px; padding: 12px 14px; overflow-x: auto; white-space: pre; }

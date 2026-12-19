@@ -8,7 +8,7 @@ import (
 
 func TestGitHubRepositoryAndLinksResolveWithoutAnyProvider(t *testing.T) {
 	registry := Registry{}
-	providers := registry.Providers()
+	providers := registry.Providers(t.Context())
 	if len(providers) != 2 || providers[0].ID != GitHub || providers[1].ID != GitLab {
 		t.Fatalf("providers without extensions: %+v", providers)
 	}

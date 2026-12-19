@@ -8,31 +8,37 @@ struct WeeklyReviewSettingsView: View {
     @State private var opened: WeeklyReviewID?
 
     var body: some View {
+        let active = WeeklyReviewModule.isActive
         SettingsForm {
-            Section {
-                Text("Persona looks back over your last seven days: what got done, what hasn’t moved, where the work went and when you were busy.")
-                    .font(Theme.Font.secondary)
-                    .foregroundStyle(.secondary)
+            if active {
+                Section {
+                    Text("Persona looks back over your last seven days: what got done, what hasn’t moved, where the work went and when you were busy.")
+                        .font(Theme.Font.secondary)
+                        .foregroundStyle(.secondary)
+                }
             }
-            if let settings = model.settings {
+            if active, let settings = model.settings {
                 WeeklyReviewScheduleSection(settings: settings, saving: model.saving) { next in Task { await model.save(next) } }
+                WeeklyReviewCallSection(settings: settings, saving: model.saving) { next in Task { await model.save(next) } }
                 WeeklyReviewSourcesSection(settings: settings, saving: model.saving) { next in Task { await model.save(next) } }
             } else if let error = model.loadError {
                 Section {
                     Text(error).foregroundStyle(.secondary)
-                    Button(String(localized: "Retry")) { Task { await model.load() } }
+                    Button(String(localized: "Retry")) { Task { await model.load(active: active) } }
                 }
-            } else {
+            } else if model.reviews == nil {
                 Section { ProgressView().frame(maxWidth: .infinity) }
             }
             Section {
-                Button {
-                    Task { opened = await model.start() }
-                } label: {
-                    Label(String(localized: "Review My Week"), systemImage: Theme.Icon.run)
+                if active {
+                    Button {
+                        Task { opened = await model.start() }
+                    } label: {
+                        Label(String(localized: "Review My Week"), systemImage: Theme.Icon.run)
+                    }
+                    .disabled(model.starting)
+                    .accessibilityIdentifier("weekly-review-start")
                 }
-                .disabled(model.starting)
-                .accessibilityIdentifier("weekly-review-start")
                 ForEach(model.reviews ?? [], id: \.id) { r in
                     Button { opened = r.id } label: { WeeklyReviewRow(review: r) }
                         .accessibilityIdentifier("weekly-review-row-\(r.id.rawValue)")
@@ -43,12 +49,12 @@ struct WeeklyReviewSettingsView: View {
             } header: {
                 Text("Reviews")
             } footer: {
-                if let error = model.saveError { Text(error) }
+                if active, let error = model.saveError { Text(error) }
             }
         }
         .navigationTitle(String(localized: "Weekly Review"))
-        .task {
-            await model.load()
+        .task(id: active) {
+            await model.load(active: active)
             #if DEBUG
             if WeeklyReviewSample.presentsOnOpen, let sample = WeeklyReviewSample.current {
                 WeeklyReviewSample.presentsOnOpen = false
@@ -106,6 +112,36 @@ private struct WeeklyReviewScheduleSection: View {
         var next = settings
         change(&next)
         return next
+    }
+}
+
+/// What happens at a booked meeting's time (#19127): Persona calls the iPhone, or only sends a notification. Shown only
+/// while the hub says (`call`): a hub from before refuses settings that carry it.
+private struct WeeklyReviewCallSection: View {
+    let settings: WeeklyReviewSettings
+    let saving: Bool
+    let save: (WeeklyReviewSettings) -> Void
+
+    var body: some View {
+        if let call = settings.call, WeeklyReviewCallMode.all.contains(call) {
+            Section {
+                Picker(String(localized: "At the Meeting Time"),
+                       selection: Binding(get: { call }, set: { c in
+                           var next = settings
+                           next.call = c
+                           save(next)
+                       })) {
+                    Text("Persona Calls You").tag(WeeklyReviewCallMode.ring)
+                    Text("Notification Only").tag(WeeklyReviewCallMode.notify)
+                }
+                .disabled(saving)
+                .accessibilityIdentifier("weekly-review-call-mode")
+            } header: {
+                Text("Review Meeting")
+            } footer: {
+                Text("When you book a time to go through a review, Persona calls your iPhone then. If you miss it, Persona doesn’t call again.")
+            }
+        }
     }
 }
 

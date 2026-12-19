@@ -60,7 +60,7 @@ export struct TaskStartupQuestionCard {
     Button({type:ButtonType.Capsule}) {
       Stack() {
         Text(this.label(choice)).fontSize(ReadinessStyle.font(ReadinessStyle.body)).minFontSize(ReadinessStyle.metric(12,16.8)+'vp')
-          .maxFontSize(ReadinessStyle.font(ReadinessStyle.body)).fontWeight(FontWeight.Medium).maxLines(1).fontColor(Colors.link)
+          .maxFontSize(ReadinessStyle.font(ReadinessStyle.body)).minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary')).fontWeight(FontWeight.Medium).maxLines(1).fontColor(Colors.link)
           .opacity(this.submitting===JSON.stringify([attempt,choice]) ? 0 : 1)
         if (this.submitting===JSON.stringify([attempt,choice])) {
           LoadingProgress().width(ReadinessStyle.metric(15,20)).height(ReadinessStyle.metric(15,20))
@@ -92,13 +92,14 @@ export struct TaskStartupQuestionCard {
             Row({space:ReadinessStyle.metric(8.3,10)}) {
               SymbolGlyph(this.details?Symbols.up:Symbols.down).fontSize(ReadinessStyle.font(ReadinessStyle.label)).fontColor([this.secondaryText])
               Text(tr('details')).fontSize(ReadinessStyle.font(ReadinessStyle.label))
+                .minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label'))
                 .lineHeight(ReadinessStyle.line(14.3,21.7)).fontColor(this.secondaryText).maxLines(1)
             }
-          }.height(ReadinessStyle.metric(14.3,21.7)).padding(0).backgroundColor(Color.Transparent)
+          }.constraintSize({minHeight:ReadinessStyle.metric(14.3,21.7)}).responseRegion({x:0,y:-12,width:'100%',height:Tokens.controlBar}).padding(0).backgroundColor(Color.Transparent)
             .accessibilityText(tr('details')).accessibilityDescription(tr(this.details?'control_expanded':'control_collapsed'))
             .onClick(()=>this.details=!this.details).id('task.start.details')
         }.width('100%').justifyContent(FlexAlign.End)
-        if (this.details) Text(this.question.screen).fontSize(ReadinessStyle.font(Tokens.caption)).fontFamily('monospace').copyOption(CopyOptions.LocalDevice)
+        if (this.details) Text(this.question.screen).fontSize(ReadinessStyle.font(Tokens.caption)).minFontScale(Tokens.typeMinScale('codeBlock')).maxFontScale(Tokens.typeMaxScale('codeBlock')).fontFeature(Tokens.tabularNumerals).fontFamily('monospace').copyOption(CopyOptions.LocalDevice)
           .fontColor(this.secondaryText).width('100%').padding(Tokens.gap).backgroundColor(Colors.control).borderRadius(Tokens.gap)
       }
     }.width('100%').alignItems(HorizontalAlign.Start).onAreaChange((_old:Area,next:Area)=>{
@@ -116,9 +117,10 @@ export struct TaskStartupQuestionCard {
             .border({width:1,radius:2,color:this.secondaryText}).accessibilityLevel('no')
           Column({space:Tokens.fine}) {
             Text(tr('task_start_title').replace('{value}',this.question.line)).fontSize(ReadinessStyle.font(ReadinessStyle.label))
+              .minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label'))
               .lineHeight(ReadinessStyle.line(14.3,22.3)).lineBreakStrategy(LineBreakStrategy.BALANCED).fontWeight(600).fontColor(Colors.ink)
-            Text(this.hint()).fontSize(ReadinessStyle.font(ReadinessStyle.body)).lineHeight(ReadinessStyle.line(19,25.7)).fontColor(this.secondaryText)
-            if (this.recovery.error) Text(tr(this.recovery.error)).fontSize(ReadinessStyle.font(ReadinessStyle.body)).fontColor(Colors.danger)
+            Text(this.hint()).fontSize(ReadinessStyle.font(ReadinessStyle.body)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontFeature(Tokens.tabularNumerals).lineHeight(ReadinessStyle.line(19,25.7)).fontColor(this.secondaryText)
+            if (this.recovery.error) Text(tr(this.recovery.error)).fontSize(ReadinessStyle.font(ReadinessStyle.body)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor(Colors.danger)
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         }.width('100%').alignItems(VerticalAlign.Top)
         Row() { this.actions() }.width('100%').padding({left:Tokens.page})

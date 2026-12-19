@@ -123,7 +123,9 @@ func (v *workView) listedSessions(machine string) []proto.Session {
 	}
 	list, err := v.s.listedSessions(v.ctx, machine)
 	if err != nil {
-		v.s.logf("work: sessions of %s: %v", machine, err)
+		if err != errUnknownSessionList { // the index reader logs the outage
+			v.s.logf("work: sessions of %s: %v", machine, err)
+		}
 		v.failed[machine] = true
 	}
 	v.listed[machine] = list

@@ -41,6 +41,7 @@ chat can show, including behind a disclosure; nothing that is never shown.
 | `<persona-view-errors>`, attached image paths, `[Image #n]` | never | no | no |
 | A file card (`<persona-file>`) | its name | its name | no |
 | An injected message (`docs/protocol/protocol.md` ("Messages injected by Persona")) | one line (and its detail) | the line and detail, not its words for the model | no |
+| A message Persona delivered for someone else (another conversation's relay, a notice, an A2A delivery, an extension's event, a meeting's batch: its source, #22046) | as the chat shows it | as the chat shows it | no: not the owner's words |
 | The assistant's reply, cards included (their visible text, `AssistantCardText` in `sdk/go/wire`) | the reply | Messages | yes, without Markdown's markup (#7072) |
 | Thoughts | open to read | Thinking | no |
 | Tool names, input and output, folded or not | open to read | their groups | no |
@@ -131,6 +132,13 @@ without injected prompts or tools) is a few tens of MB at most: a scan of 10 to 
 - **Offline and gone**: an offline computer's chats wait for its next `sessions.changed`. A transcript the node says is
   gone, or a deleted chat, drops its rows. `personad assistant search-reindex` (`personad manager search-reindex` for a
   manager made in the app) empties it, and the manager reads its chats again from the start (#6340).
+- **Which chats**: the chats "All chats" lists and every older one of the manager's own: its origin book (every
+  conversation its assistant started, with its computer; `conversationhistory.Book`, read at most every 10 minutes,
+  #25046), never a deleted one or one noted in the health space. A computer's live list keeps only the last seven days
+  of quiet conversations, and its history scan is no list of the manager's (on the hub only what it has a launch
+  record of, on another computer its Agent sessions). A booked chat whose transcript is gone (`not_found`) is marked
+  read until it changes. `owner_messages` lists the Persona conversations the same way, each booked one with its
+  latest message the index holds as its last activity.
 - **Several assistants**: each manager indexes its own chats in its own database.
 
 ## 6. Speed

@@ -5,7 +5,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
 import type { Session } from "../../lib/types";
+import { Icon } from "../../ui/icons";
 
 const hub = vi.hoisted(() => ({
   fetched: [] as unknown[],
@@ -153,6 +155,6 @@ it("finds the main conversation by its displayed Main chat label and keeps the h
   await type("主对话");
   const main = [...host.querySelectorAll("a")].find((a) => a.textContent?.includes("主对话"));
   expect(main).toBeDefined();
-  expect(main?.querySelector('path[d^="M3 10.5 12 3"]')).not.toBeNull();
+  expect(main?.querySelector("svg")?.innerHTML).toBe(renderToStaticMarkup(<Icon name="house" />).replace(/^<svg[^>]*>|<\/svg>$/g, "")); // the house
   expect(main?.textContent).not.toContain("对话 main");
 });

@@ -71,6 +71,9 @@ func (h *Manager) declaredRoutes(api *http.ServeMux) {
 		out := []ThemeView{}
 		h.extensions.declared(func(p *extension.Extension) {
 			for _, it := range p.Manifest.Themes() {
+				if it.Tokens != nil {
+					continue // The static tokens have their own gated contract and content-only scope.
+				}
 				out = append(out, ThemeView{Extension: p.Record.ID, ExtensionName: p.Full.Name, ID: it.ID, Name: it.Name,
 					Light: it.Light, Dark: it.Dark, Problems: extension.ThemeProblems(it)})
 			}
@@ -109,4 +112,5 @@ func (h *Manager) declaredRoutes(api *http.ServeMux) {
 		})
 		writeJSON(w, extwire.WebShellsResponse{WebShells: out})
 	})
+	h.staticCustomizationRoutes(api)
 }

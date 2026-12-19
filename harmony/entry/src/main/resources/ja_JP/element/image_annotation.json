@@ -1,0 +1,116 @@
+{
+  "string": [
+    {
+      "name": "annotate",
+      "value": "注釈"
+    },
+    {
+      "name": "image_editor_title",
+      "value": "画像を編集"
+    },
+    {
+      "name": "image_editor_redo",
+      "value": "やり直す"
+    },
+    {
+      "name": "image_editor_share",
+      "value": "共有"
+    },
+    {
+      "name": "image_editor_tool_box",
+      "value": "四角"
+    },
+    {
+      "name": "image_editor_tool_arrow",
+      "value": "矢印"
+    },
+    {
+      "name": "image_editor_tool_pen",
+      "value": "ペン"
+    },
+    {
+      "name": "image_editor_tool_text",
+      "value": "テキスト"
+    },
+    {
+      "name": "image_editor_tool_crop",
+      "value": "切り抜き"
+    },
+    {
+      "name": "image_editor_rotate",
+      "value": "回転"
+    },
+    {
+      "name": "image_editor_aspect",
+      "value": "縦横比"
+    },
+    {
+      "name": "image_editor_reset",
+      "value": "リセット"
+    },
+    {
+      "name": "image_editor_shape_free",
+      "value": "自由"
+    },
+    {
+      "name": "image_editor_shape_original",
+      "value": "オリジナル"
+    },
+    {
+      "name": "image_editor_shape_square",
+      "value": "正方形"
+    },
+    {
+      "name": "image_editor_text_placeholder",
+      "value": "テキストを入力…"
+    },
+    {
+      "name": "image_editor_text_apply",
+      "value": "追加"
+    },
+    {
+      "name": "image_editor_ink_0",
+      "value": "赤"
+    },
+    {
+      "name": "image_editor_ink_1",
+      "value": "黄"
+    },
+    {
+      "name": "image_editor_ink_2",
+      "value": "緑"
+    },
+    {
+      "name": "image_editor_ink_3",
+      "value": "青"
+    },
+    {
+      "name": "image_editor_ink_4",
+      "value": "白"
+    },
+    {
+      "name": "image_editor_ink_5",
+      "value": "黒"
+    },
+    {
+      "name": "image_editor_width_0",
+      "value": "細"
+    },
+    {
+      "name": "image_editor_width_1",
+      "value": "中"
+    },
+    {
+      "name": "image_editor_width_2",
+      "value": "太"
+    },
+    {
+      "name": "image_editor_demo_entry",
+      "value": "サンプル画像を注釈"
+    },
+    {
+      "name": "image_editor_export_failed",
+      "value": "画像を書き出せませんでした"
+    }
+  ]
+}

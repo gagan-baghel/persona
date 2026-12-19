@@ -1,6 +1,6 @@
 {
   "err_offline": "このコンピューターはオフラインです。接続後に読み込んでください",
-  "outdated": "このコンピューターのpersonadは古いため~/.zshrcを読み取れません。nodeを更新してください",
+  "outdated": "このコンピューターの Persona は古いため~/.zshrcを読み取れません。更新してください",
   "err_nothing_named": "読み込める{name}はありません",
   "err_machine_required": "machineが必要です",
   "err_machine_providers_required": "machineとprovidersが必要です",

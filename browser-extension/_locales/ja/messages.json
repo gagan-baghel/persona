@@ -1,0 +1,422 @@
+{
+  "extName": {
+    "message": "Persona"
+  },
+  "extDescription": {
+    "message": "Webページ上の選択テキストにコメントを添えて、Personaのメイン会話へ直接送信します。"
+  },
+  "contextMenuSend": {
+    "message": "Personaにコメント送信"
+  },
+  "selectionButtonLabel": {
+    "message": "Personaに聞く"
+  },
+  "popoverTitle": {
+    "message": "Personaへ送信"
+  },
+  "popoverClose": {
+    "message": "閉じる"
+  },
+  "popoverPlaceholder": {
+    "message": "コメントや質問を入力…"
+  },
+  "popoverCancel": {
+    "message": "キャンセル"
+  },
+  "popoverSend": {
+    "message": "送信"
+  },
+  "popoverSending": {
+    "message": "送信中…"
+  },
+  "popoverRetry": {
+    "message": "再試行"
+  },
+  "popoverSentToast": {
+    "message": "Personaに送信しました"
+  },
+  "popoverDefaultComment": {
+    "message": "上の内容を見てください。"
+  },
+  "popoverHintShortcut": {
+    "message": "Ctrl/⌘ + Enter で送信"
+  },
+  "errorNotSignedIn": {
+    "message": "先にPersonaへサインインしてください。ブラウザのツールバーからPersona拡張アイコンをクリックします。"
+  },
+  "errorSessionExpired": {
+    "message": "サインインが失効または取り消されました。Persona拡張アイコンから再度サインインしてください。"
+  },
+  "errorUpdateExtension": {
+    "message": "Persona のブラウザ拡張機能を更新してください。"
+  },
+  "errorUpdateServer": {
+    "message": "Persona サーバーを更新してください。"
+  },
+  "errorSendFailed": {
+    "message": "送信できませんでした：$REASON$",
+    "placeholders": {
+      "reason": {
+        "content": "$1"
+      }
+    }
+  },
+  "errorNoSelection": {
+    "message": "先にページ上のテキストを選択してください。"
+  },
+  "errorContextInvalidated": {
+    "message": "Persona 拡張機能が更新されました。このページを再読み込みしてから、もう一度お試しください。"
+  },
+  "popupTitle": {
+    "message": "Persona"
+  },
+  "popupSubtitle": {
+    "message": "選択したWebページの文章とコメントをメイン会話へ送信します。"
+  },
+  "popupServerLabel": {
+    "message": "Personaアドレス"
+  },
+  "popupServerPlaceholder": {
+    "message": "https://persona.example.com"
+  },
+  "popupConnectButton": {
+    "message": "QRコードで接続"
+  },
+  "popupWebAuthButton": {
+    "message": "ログイン済みの Persona Web で承認"
+  },
+  "popupWebAuthWaiting": {
+    "message": "Persona Web タブで「承認する」をクリックし、表示された2桁の数字を入力してください。"
+  },
+  "popupConnecting": {
+    "message": "接続中…"
+  },
+  "popupQrTitle": {
+    "message": "スマホのPersonaでスキャン"
+  },
+  "popupQrHint": {
+    "message": "スマホのPersonaで「設定 › デバイス › ブラウザのサインインコードをスキャン」を開きます。"
+  },
+  "popupQrScanned": {
+    "message": "読み取り済み — 続行するには承認してください。"
+  },
+  "popupQrNumberLabel": {
+    "message": "Persona Web またはスマホに表示された2桁の数字を入力"
+  },
+  "popupQrConfirm": {
+    "message": "確認"
+  },
+  "popupQrConfirming": {
+    "message": "確認中…"
+  },
+  "popupQrRefresh": {
+    "message": "新しいコード"
+  },
+  "popupQrDenied": {
+    "message": "スマホでサインインが拒否されました。"
+  },
+  "popupQrVoided": {
+    "message": "数字が一致しませんでした。新しいコードでやり直してください。"
+  },
+  "popupQrExpired": {
+    "message": "サインインコードの有効期限が切れました。"
+  },
+  "popupQrCancel": {
+    "message": "戻る"
+  },
+  "popupConnectedBadge": {
+    "message": "接続済み"
+  },
+  "popupToggleSelectionButton": {
+    "message": "テキスト選択時にボタンを表示"
+  },
+  "popupToggleSelectionHint": {
+    "message": "オンにすると選択したテキストの横にボタンが表示されます。オフでもポップアップからコメントできます。"
+  },
+  "popupUrlRulesModeLabel": {
+    "message": "ページツールを使うサイト"
+  },
+  "popupUrlRulesModeBlacklist": {
+    "message": "ブロックしたサイト以外"
+  },
+  "popupUrlRulesModeWhitelist": {
+    "message": "許可したサイトのみ"
+  },
+  "popupUrlRulesListLabel": {
+    "message": "ドメインまたはワイルドカードを 1 行に 1 件"
+  },
+  "popupUrlRulesHint": {
+    "message": "例: example.com、*.example.com/*、https://news.site.org/article/*。連携中の Persona アドレスは常にブロックされます。Persona Web には独自の選択コメントがあり、2 つの吹き出しが重なるのを防ぐためです。"
+  },
+  "popupUrlRulesSaved": {
+    "message": "保存しました"
+  },
+  "popupOpenPersona": {
+    "message": "Personaを開く"
+  },
+  "popupSignOut": {
+    "message": "サインアウト"
+  },
+  "popupSignOutConfirm": {
+    "message": "サインアウトして、この拡張機能の認証を取り消しますか？"
+  },
+  "popupSignOutYes": {
+    "message": "サインアウト"
+  },
+  "popupSignOutCancel": {
+    "message": "キャンセル"
+  },
+  "popupSignOutAnyway": {
+    "message": "ローカルのみ解除"
+  },
+  "popupSignOutUpgrade": {
+    "message": "$UPDATE$ローカルでサインアウトした後、「設定 › デバイス」からこのサインインを取り消せます。",
+    "placeholders": {
+      "update": {
+        "content": "$1"
+      }
+    }
+  },
+  "popupSignOutRevokeFailed": {
+    "message": "Personaに接続できず認証を取り消せませんでした（$REASON$）。ローカルで解除した後、「設定 › デバイス」から取り消せます。",
+    "placeholders": {
+      "reason": {
+        "content": "$1"
+      }
+    }
+  },
+  "popupErrorBadUrl": {
+    "message": "有効な http:// または https:// のPersonaアドレスを入力してください。"
+  },
+  "popupErrorNoQrSupport": {
+    "message": "このPersonaサーバーはブラウザQRサインインに対応していません。"
+  },
+  "popupDeviceName": {
+    "message": "Persona ブラウザ拡張"
+  },
+  "contextMenuDisableSite": {
+    "message": "このサイトで Persona をオフ"
+  },
+  "popoverDisableSite": {
+    "message": "このサイトで Persona をオフ"
+  },
+  "toastSiteDisabled": {
+    "message": "このサイトで Persona をオフにしました"
+  },
+  "urlRulesAddRule": {
+    "message": "追加"
+  },
+  "urlRulesRemoveRule": {
+    "message": "削除"
+  },
+  "urlRulesCurrentRules": {
+    "message": "保存済みサイトルール"
+  },
+  "urlRulesEmpty": {
+    "message": "サイトルールはまだありません。"
+  },
+  "urlRulesDisableCurrentSite": {
+    "message": "現在のサイトでオフ"
+  },
+  "commandTogglePersona": {
+    "message": "選択ボタンの表示を切り替える"
+  },
+  "commandAnnotatePage": {
+    "message": "このページの要素を選択して注釈"
+  },
+  "popupPickElementCta": {
+    "message": "このページの要素を選択"
+  },
+  "popupPickElementCtaHint": {
+    "message": "要素や範囲を選んでメモを追加できます。"
+  },
+  "popupPickElementReloadRetry": {
+    "message": "ページを再読み込みして再試行"
+  },
+  "popupPickElementStaleHint": {
+    "message": "Persona を起動するには、このページを一度再読み込みしてください。"
+  },
+  "popupPickElementBlockedSite": {
+    "message": "このサイトでは Persona がオフになっています。"
+  },
+  "popupPickElementDisabledHint": {
+    "message": "「ページツールとショートカット」で要素ピッカーをオンにしてください。"
+  },
+  "popupPickElementNoTab": {
+    "message": "アクティブな Web ページが見つかりません。"
+  },
+  "popupPickElementUnsupportedPage": {
+    "message": "通常のウェブページでお試しください。"
+  },
+  "annotationBlockedSiteToast": {
+    "message": "このサイトでは Persona がオフです"
+  },
+  "annotationUnavailableToast": {
+    "message": "要素ピッカーを起動できませんでした。ページを再読み込みして再試行してください"
+  },
+  "popupToggleAnnotate": {
+    "message": "要素ピッカーと注釈"
+  },
+  "popupToggleAnnotateHint": {
+    "message": "オンにするとここやコメント欄から要素を選べます。オフにすると選択を終了し、ピッカーを非表示にします。"
+  },
+  "popupInPageHotkeysHint": {
+    "message": "選択ボタンの表示を切り替えたり、有効なピッカーを起動したりできます。オフにすると両方のキー操作を無視します。"
+  },
+  "popoverPickElement": {
+    "message": "代わりに要素を選択"
+  },
+  "annotationDisabledToast": {
+    "message": "要素ピッカーはオフです。Persona ポップアップでオンにできます"
+  },
+  "popupShortcutsTitle": {
+    "message": "キーボードショートカット"
+  },
+  "popupShortcutsEdit": {
+    "message": "ショートカットを変更"
+  },
+  "popupShortcutNotSet": {
+    "message": "未設定 — クリックして設定"
+  },
+  "popupShortcutFallbackTitle": {
+    "message": "ブラウザがコマンドを未割り当てでも、Persona は Web ページ上でこのキーを直接検出します。グローバルに割り当てるには「ショートカットを変更」をクリック。"
+  },
+  "popupShortcutHint": {
+    "message": "ブラウザで未設定の場合はページ上で上記のキーを使えます。Mac では Ctrl の代わりに ⌘ を使います。"
+  },
+  "annotationInspectHint": {
+    "message": "クリックで要素を選択 · ↑ 親 ↓ 子 ← → 兄弟 · Shift+クリックで複数選択 · Enter で注釈"
+  },
+  "annotationModeRegion": {
+    "message": "領域ドラッグ"
+  },
+  "annotationModeInspect": {
+    "message": "要素を選択"
+  },
+  "annotationBarHint": {
+    "message": "領域をドラッグ · 「要素を選択」で DOM ツリーセレクタ · Space 長押しでページを操作"
+  },
+  "annotationCancel": {
+    "message": "終了"
+  },
+  "annotationCancel2": {
+    "message": "キャンセル"
+  },
+  "annotationComposerTitle": {
+    "message": "注釈を Persona に送信"
+  },
+  "annotationPlaceholder": {
+    "message": "この注釈にメモを追加…"
+  },
+  "annotationSend": {
+    "message": "送信"
+  },
+  "annotationSendFailed": {
+    "message": "注釈を送信できませんでした"
+  },
+  "draftSendTo": {
+    "message": "送信先"
+  },
+  "draftMain": {
+    "message": "メイン会話"
+  },
+  "destinationPinned": {
+    "message": "ピン留め"
+  },
+  "destinationRecent": {
+    "message": "最近の会話"
+  },
+  "destinationAgents": {
+    "message": "アクティブなコーディングエージェント"
+  },
+  "destinationAutomated": {
+    "message": "自動処理と定期タスクの会話"
+  },
+  "destinationUntitled": {
+    "message": "無題"
+  },
+  "destinationSearch": {
+    "message": "会話を検索"
+  },
+  "destinationClearSearch": {
+    "message": "検索をクリア"
+  },
+  "destinationLoading": {
+    "message": "会話を更新中…"
+  },
+  "destinationNoMatches": {
+    "message": "一致する会話がありません"
+  },
+  "destinationNeedsYou": {
+    "message": "対応が必要"
+  },
+  "destinationWorking": {
+    "message": "処理中"
+  },
+  "destinationUnread": {
+    "message": "未読"
+  },
+  "destinationIdle": {
+    "message": "待機中"
+  },
+  "destinationDone": {
+    "message": "完了"
+  },
+  "destinationOffline": {
+    "message": "オフライン"
+  },
+  "draftTitle": {
+    "message": "注釈の下書き"
+  },
+  "draftHeading": {
+    "message": "注釈の下書き（$1）"
+  },
+  "draftEdit": {
+    "message": "注釈 $1 を確認"
+  },
+  "draftNote": {
+    "message": "メモ"
+  },
+  "draftRegion": {
+    "message": "選択した範囲"
+  },
+  "draftSave": {
+    "message": "メモを保存"
+  },
+  "draftRemove": {
+    "message": "下書きを削除"
+  },
+  "draftSendAll": {
+    "message": "すべて送信"
+  },
+  "draftClear": {
+    "message": "下書きをすべて削除"
+  },
+  "draftUndo": {
+    "message": "元に戻す"
+  },
+  "draftAdd": {
+    "message": "下書きに追加"
+  },
+  "errorBatchBudget": {
+    "message": "下書きの長さまたは件数が上限を超えました。メモを短くするか下書きを削除して、もう一度お試しください。"
+  },
+  "errorTargetUnavailable": {
+    "message": "この送信先は使用できません。別の会話には送信されていません。"
+  },
+  "errorSendUncertain": {
+    "message": "送信を確認できませんでした。再試行すると、送信先を変更せず同じ送信を確認します。"
+  },
+  "popupCommentSelection": {
+    "message": "選択したテキストにコメント"
+  },
+  "popupPageTools": {
+    "message": "ページツールとショートカット"
+  },
+  "popupToggleContextMenus": {
+    "message": "右クリックメニュー"
+  },
+  "popupToggleContextMenusHint": {
+    "message": "選択範囲へのコメントとサイトごとの無効化をメニューに追加します。オフにすると両方とも消えます。"
+  }
+}

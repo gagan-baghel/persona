@@ -1,6 +1,6 @@
 {
-  "owner_only": "Extensions can only be installed, updated and removed on the hub machine (personad extension …) or in the hub’s admin page",
-  "market_only": "This extension can only be installed, updated and removed on the hub machine (personad extension …) or in the hub’s admin page. From a phone you can only install extensions from a marketplace",
-  "node_confirm": "This runs “{name}”’s program on this computer, as the node’s system user and outside a sandbox.",
+  "owner_only": "Extensions can only be installed, updated and removed on the computer running the Persona server (personad extension …) or in the Persona server’s admin page",
+  "market_only": "This extension can only be installed, updated and removed on the computer running the Persona server (personad extension …) or in the Persona server’s admin page. From a phone you can only install extensions from a marketplace",
+  "node_confirm": "This runs “{name}”’s program on this computer, as the same system user as Persona and outside a sandbox.",
   "no_handoff_rule": "There is no such hand-off rule."
 }

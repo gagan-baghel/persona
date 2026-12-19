@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_undelivered_stop_background_and_send">停止后台任务并发送</string>
+    <plurals name="chat_undelivered_background_tasks_fallback">
+        <item quantity="other">还有 %1$d 个后台任务在跑（%2$s），结束后自动发送</item>
+    </plurals>
+    <plurals name="chat_undelivered_background_tasks_fallback_no_desc">
+        <item quantity="other">还有 %1$d 个后台任务在跑，结束后自动发送</item>
+    </plurals>
+</resources>

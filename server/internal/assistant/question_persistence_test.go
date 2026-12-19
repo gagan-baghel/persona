@@ -1,62 +1,24 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-var errQuestionWrite = errors.New("question storage unavailable")
-
-type questionFaultStore struct {
-	*fleetMem
-	mu                                 sync.Mutex
-	failInsert, failFinish, skipFinish bool
-	entered, release                   chan struct{}
-	finishCount                        int
-}
-
-func (m *questionFaultStore) InsertInteraction(ctx context.Context, ix proto.Interaction) error {
-	m.mu.Lock()
-	fail := m.failInsert
-	m.mu.Unlock()
-	if fail {
-		return errQuestionWrite
-	}
-	return m.fleetMem.InsertInteraction(ctx, ix)
-}
-
-func (m *questionFaultStore) FinishInteraction(ctx context.Context, id, status string, r *proto.Resolution) error {
-	m.mu.Lock()
-	fail, skip, entered, release := m.failFinish, m.skipFinish, m.entered, m.release
-	m.entered, m.release = nil, nil
-	m.finishCount++
-	m.mu.Unlock()
-	if entered != nil {
-		close(entered)
-		<-release
-	}
-	if fail {
-		return errQuestionWrite
-	}
-	if skip {
-		return nil
-	}
-	return m.fleetMem.FinishInteraction(ctx, id, status, r)
-}
-
-func questionPersistenceFixture(t *testing.T) (*fleetTest, *questionFaultStore, *pending) {
+func questionPersistenceFixture(t *testing.T) (*fleetTest, *questionFaults, *pending) {
 	t.Helper()
 	ft := newFleetTest(t)
-	st := &questionFaultStore{fleetMem: ft.st}
-	ft.s = New(Options{Hub: ft.f, Store: func() Store { return st }, Logf: t.Logf, Devices: ft.d})
+	st := &questionFaults{}
+	store := st.store(ft.st)
+	ft.s = New(Options{Hub: ft.f, Store: func() Store { return store }, Logf: t.Logf, Devices: ft.d})
 	ix := proto.Interaction{ID: "triage-durable", Kind: proto.IxQuestion, ToolName: workCardTool, CanCancel: true, ExpiresAt: time.Now().Add(time.Hour)}
 	p := &pending{ix: ix, done: make(chan proto.Resolution, 1)}
 	ft.s.fleet.mu.Lock()

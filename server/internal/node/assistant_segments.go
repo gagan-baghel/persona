@@ -6,24 +6,14 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
 
-const segmentInputReceiptCap = 64
-
-type segmentStarts struct {
-	mu   sync.Mutex
-	seen map[string]bool
-}
-
-type segmentInputs struct {
-	mu   sync.Mutex
-	seen map[string][]string
-}
+const segmentInputReceiptCap = assistant.ReceiptCap
 
 type segmentTitleKey struct{}
 
@@ -35,31 +25,6 @@ func isSyntheticSegmentMsgID(id string) bool {
 	return strings.HasPrefix(id, "segment-once:") || strings.HasPrefix(id, "segment-input:")
 }
 
-func appendSegmentInput(list []string, client string) ([]string, bool) {
-	if client == "" || slices.Contains(list, client) {
-		return list, false
-	}
-	next := make([]string, 0, min(len(list)+1, segmentInputReceiptCap))
-	if len(list) >= segmentInputReceiptCap {
-		next = append(next, list[len(list)-(segmentInputReceiptCap-1):]...)
-	} else {
-		next = append(next, list...)
-	}
-	next = append(next, client)
-	return next, true
-}
-
-func mergeSegmentInputs(older, newer []string) []string {
-	var out []string
-	for _, id := range older {
-		out, _ = appendSegmentInput(out, id)
-	}
-	for _, id := range newer {
-		out, _ = appendSegmentInput(out, id)
-	}
-	return out
-}
-
 // recordSegmentInput records a positively accepted logical client_msg_id on
 // sessionID so assistant.segment.input can reconcile a lost RPC reply without
 // tagging relay or internal transcript items as owner messages.
@@ -67,17 +32,10 @@ func (n *Node) recordSegmentInput(sessionID, clientMsgID string) {
 	if sessionID == "" || clientMsgID == "" {
 		return
 	}
-	n.segmentInputs.mu.Lock()
-	if n.segmentInputs.seen == nil {
-		n.segmentInputs.seen = map[string][]string{}
-	}
-	if next, changed := appendSegmentInput(n.segmentInputs.seen[sessionID], clientMsgID); changed {
-		n.segmentInputs.seen[sessionID] = next
-	}
-	n.segmentInputs.mu.Unlock()
+	n.assistantExec().Segments().Record(sessionID, clientMsgID)
 	if n.state != nil {
 		n.state.update(sessionID, func(st *sessionState) bool {
-			next, changed := appendSegmentInput(st.SegmentInputs, clientMsgID)
+			next, changed := assistant.Append(st.SegmentInputs, clientMsgID)
 			if !changed {
 				return false
 			}
@@ -91,10 +49,7 @@ func (n *Node) segmentInputAccepted(sessionID, clientMsgID string) bool {
 	if sessionID == "" || clientMsgID == "" {
 		return false
 	}
-	n.segmentInputs.mu.Lock()
-	found := slices.Contains(n.segmentInputs.seen[sessionID], clientMsgID)
-	n.segmentInputs.mu.Unlock()
-	if found {
+	if n.assistantExec().Segments().Accepted(sessionID, clientMsgID) {
 		return true
 	}
 	if n.state != nil {
@@ -111,21 +66,10 @@ func (n *Node) flushSegmentInputs() {
 	if n.state == nil {
 		return
 	}
-	n.segmentInputs.mu.Lock()
-	if len(n.segmentInputs.seen) == 0 {
-		n.segmentInputs.mu.Unlock()
-		return
-	}
-	pending := make(map[string][]string, len(n.segmentInputs.seen))
-	for sid, ids := range n.segmentInputs.seen {
-		if len(ids) > 0 {
-			pending[sid] = slices.Clone(ids)
-		}
-	}
-	n.segmentInputs.mu.Unlock()
+	pending := n.assistantExec().Segments().Snapshot()
 	for sid, ids := range pending {
 		n.state.update(sid, func(st *sessionState) bool {
-			merged := mergeSegmentInputs(st.SegmentInputs, ids)
+			merged := assistant.Merge(st.SegmentInputs, ids)
 			if slices.Equal(st.SegmentInputs, merged) {
 				return false
 			}
@@ -147,72 +91,39 @@ func (n *Node) segmentReceipt(operation string) (string, bool) {
 	}
 	return "", false
 }
+
+// segmentShellAgent resolves the engine of a non-runtime, non-managed, non-external launcher for
+// assistant.segment.check. Unlike assistantAgent, unrecognized launcher names still fail closed (empty agent ->
+// unknown_engine), while discovered shell/PATH Claude and Codex wrappers stay switchable when a shell probe fails or
+// returns no agent.
+func (n *Node) segmentShellAgent(ctx context.Context, launcher string) string {
+	if _, ok := n.codexArgv(launcher); ok {
+		return "codex"
+	}
+	if d, _ := n.launcherProbeCached(ctx, launcher); d.Agent != "" {
+		return d.Agent
+	}
+	if !n.knownLauncher(ctx, launcher) {
+		return ""
+	}
+	if _, ok := n.codexArgv(launcher); ok {
+		return "codex"
+	}
+	return n.agentKindOf(launcher, "")
+}
+
 func (n *Node) assistantSegment(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	var p map[string]any
 	if json.Unmarshal(raw, &p) != nil {
 		return nil, errors.New("invalid segment parameters")
 	}
-	if method == "assistant.segment.retire" || method == "assistant.segment.restore" {
+	if method == "assistant.segment.retire" {
 		id, _ := p["session_id"].(string)
-		epoch, superseded := segmentEpochParam(p["segment_epoch"]), segmentEpochParam(p["superseded_at_epoch"])
-		if method == "assistant.segment.retire" && superseded > 0 {
-			// The seal after an activation: only the fence moves, so it never waits on the session's locks.
-			n.state.update(id, func(st *sessionState) bool {
-				st.SegmentRetired = true
-				st.MinSegmentEpoch = max(st.MinSegmentEpoch, superseded)
-				return true
-			})
-			return map[string]bool{"ok": true}, nil
-		}
-		if err := n.segmentEpochRefusal(ctx, id, epoch, method == "assistant.segment.restore"); err != nil {
-			return nil, err
-		}
-		unlock, ok := n.typing.tryLock(id)
-		if !ok {
-			return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_supervision_busy"), nil)
-		}
-		defer unlock()
-		life, ok := n.assistantLife.tryLock(id)
-		if !ok {
-			return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_supervision_busy"), nil)
-		}
-		defer life()
-		retired := method == "assistant.segment.retire"
-		if retired {
-			n.mu.Lock()
-			process := n.procs[id]
-			n.mu.Unlock()
-			if process != nil {
-				process.refreshIdleCodexTasks(ctx)
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
-				process.mu.Lock()
-				busy := process.busy || process.compacting || len(process.tasks) > 0
-				process.mu.Unlock()
-				if busy {
-					return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_supervision_busy"), nil)
-				}
-			}
-			if h, _, _ := n.runtimes.belongs(id); h != nil {
-				status := n.runtimeStatus(h, id)
-				if status == proto.StatusWorking || status == proto.StatusBlocked {
-					return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_supervision_busy"), nil)
-				}
-			}
-			n.cancelAssistantRecovery(id)
-		}
-		if err := n.segmentEpochRefusal(ctx, id, epoch, !retired); err != nil {
-			return nil, err // re-checked under the locks: a seal may have landed meanwhile
-		}
-		n.state.update(id, func(st *sessionState) bool {
-			st.SegmentRetired = retired
-			if retired {
-				st.RetiredAtEpoch = max(st.RetiredAtEpoch, epoch)
-			}
-			return true
-		})
-		return map[string]bool{"ok": true}, nil
+		return n.assistantSegmentRetire(ctx, id, segmentEpochParam(p["segment_epoch"]), segmentEpochParam(p["superseded_at_epoch"]))
+	}
+	if method == "assistant.segment.restore" {
+		id, _ := p["session_id"].(string)
+		return n.assistantSegmentRestore(ctx, id, segmentEpochParam(p["segment_epoch"]))
 	}
 	if method == "assistant.segment.input" {
 		id, _ := p["session_id"].(string)
@@ -246,7 +157,10 @@ func (n *Node) assistantSegment(ctx context.Context, method string, raw json.Raw
 				if provider, known := n.managedLauncher(launcher); known {
 					agent = provider.AgentType()
 				} else if !proto.IsExternalLauncher(launcher) {
-					agent = n.launcherProbeCached(ctx, launcher).Agent
+					agent = n.segmentShellAgent(ctx, launcher)
+					if agent == agyAgent {
+						runtime = n.assistantRuntime(launcher)
+					}
 				} else {
 					var err error
 					agent, err = n.assistantAgent(ctx, launcher)
@@ -279,10 +193,17 @@ func (n *Node) assistantSegment(ctx context.Context, method string, raw json.Raw
 		if engine == "" || !registered {
 			return nil, refusal("unknown_engine", i18n.T(i18n.From(ctx), "assistant-conversation_segments.unknown_engine"), nil)
 		}
-		return map[string]any{"engine": engine, "registered": registered, "supervision_policy": policy, "prepare": true}, nil
+		result := map[string]any{"engine": engine, "registered": registered, "supervision_policy": policy, "prepare": true}
+		if id, _ := p["resume_session"].(string); id != "" && agent == agyAgent && n.canResumeAgy(ctx, runtime, launcher, id) {
+			result["resume_session"] = id
+		}
+		return result, nil
 	}
 	if operation == "" || len(operation) > 128 {
 		return nil, errors.New("invalid segment operation")
+	}
+	if err := n.state.loaded(ctx); err != nil {
+		return nil, err
 	}
 	if id, ok := n.segmentReceipt(operation); ok {
 		return map[string]any{"session_id": id, "prepared": true}, nil
@@ -290,16 +211,9 @@ func (n *Node) assistantSegment(ctx context.Context, method string, raw json.Raw
 	if method == "assistant.segment.receipt" {
 		return map[string]any{"unknown": true}, nil
 	}
-	n.segmentStarts.mu.Lock()
-	if n.segmentStarts.seen == nil {
-		n.segmentStarts.seen = map[string]bool{}
-	}
-	if n.segmentStarts.seen[operation] {
-		n.segmentStarts.mu.Unlock()
+	if !n.assistantExec().Segments().Start(operation) {
 		return map[string]any{"unknown": true}, nil
 	}
-	n.segmentStarts.seen[operation] = true
-	n.segmentStarts.mu.Unlock()
 	// The preparation API accepts no input. The manager's role policy (supervision_instructions) is kept: the first
 	// input after epoch activation carries the same policy, so the prepared process needs no restart, which for a
 	// Codex thread with no turn yet would start another thread under a new id.
@@ -324,10 +238,17 @@ func (n *Node) assistantSegment(ctx context.Context, method string, raw json.Raw
 	if json.Unmarshal(out, &reply) != nil || strings.TrimSpace(reply.SessionID) == "" {
 		return nil, errors.New("segment start returned no identity")
 	}
-	state, _ := n.state.get(reply.SessionID)
-	state.SegmentOperation = operation
-	n.state.put(reply.SessionID, state)
+	if !n.state.update(reply.SessionID, func(st *sessionState) bool {
+		st.SegmentOperation = operation
+		return true
+	}) {
+		return nil, missingSegmentGeneration(ctx)
+	}
 	return map[string]any{"session_id": reply.SessionID, "prepared": true}, nil
+}
+
+func missingSegmentGeneration(ctx context.Context) error {
+	return refusal("missing_generation", i18n.T(i18n.From(ctx), "assistant-conversation_segments.missing_generation"), nil)
 }
 
 // segmentEpochParam reads an optional epoch parameter; anything but a positive whole number is none.
@@ -345,10 +266,168 @@ func segmentEpochParam(v any) int64 {
 	return 0
 }
 
+func (n *Node) assistantSegmentRetire(ctx context.Context, id string, epoch, superseded int64) (any, error) {
+	if superseded > 0 {
+		// The seal after an activation: only the fence moves, so it never waits on the session's locks.
+		n.state.update(id, func(st *sessionState) bool {
+			st.SegmentRetired = true
+			st.MinSegmentEpoch = max(st.MinSegmentEpoch, superseded)
+			return true
+		})
+		return map[string]bool{"ok": true}, nil
+	}
+	if err := n.segmentEpochRefusal(ctx, id, epoch, false); err != nil {
+		return nil, err
+	}
+	segUnlock, ok := n.assistantExec().Segments().Retire(id)
+	if !ok {
+		return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_supervision_busy"), nil)
+	}
+	defer segUnlock()
+	unlock, ok := n.execution().Writes().TryTake(id)
+	if !ok {
+		return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_supervision_busy"), nil)
+	}
+	defer unlock()
+	life, ok := n.assistantExec().Life().TryTake(id)
+	if !ok {
+		return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_supervision_busy"), nil)
+	}
+	defer life()
+	if n.segmentHasInteraction(id) || !n.execution().Input().Idle(id, 0) || n.runtimes.activeCompaction(id) != nil {
+		return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "assistant-conversation_segments.busy"), nil)
+	}
+	n.mu.Lock()
+	process := n.processes.Session(id)
+	n.mu.Unlock()
+	if process != nil {
+		process.refreshCodexTasksForRetire(ctx)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if h, _, _ := n.runtimes.belongs(id); h != nil {
+		row, _ := h.row(id)
+		if row.Status == proto.StatusWorking || row.Status == proto.StatusBlocked || row.Starting ||
+			len(row.Queued) > 0 || len(row.Background) > 0 || runtimeRowSubagentRunning(row) || n.runtimes.agyTurnActive(h, id) || n.agySwarmWorks(id) {
+			return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_supervision_busy"), nil)
+		}
+	}
+	// A card or input can arrive while the runtime is answering the background inventory probe.
+	if n.segmentHasInteraction(id) || !n.execution().Input().Idle(id, 0) {
+		return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "assistant-conversation_segments.busy"), nil)
+	}
+	if err := n.markAssistantSegmentRetired(ctx, id, epoch, process); err != nil {
+		return nil, err
+	}
+	n.cancelAssistantRecovery(id)
+	return map[string]bool{"ok": true}, nil
+}
+
+func (n *Node) markAssistantSegmentRetired(ctx context.Context, id string, epoch int64, process *assistantProc) error {
+	n.state.persistMu.Lock()
+	defer n.state.persistMu.Unlock()
+	st, persist, err := n.retireIdleSegmentState(ctx, id, epoch, process)
+	if persist != nil {
+		persist(id, st)
+	}
+	return err
+}
+
+func (n *Node) retireIdleSegmentState(ctx context.Context, id string, epoch int64, process *assistantProc) (sessionState, func(string, sessionState), error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	idle := n.processes.Session(id) == process
+	if idle && process != nil {
+		process.mu.Lock()
+		defer process.mu.Unlock()
+		idle = !process.workingLocked()
+		if idle && process.cx != nil && process.alive() {
+			process.cx.mu.Lock()
+			defer process.cx.mu.Unlock()
+			idle = process.tasksEmptyLocked() && process.cx.turnID == ""
+		}
+	}
+	if !idle {
+		return sessionState{}, nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_supervision_busy"), nil)
+	}
+	var fenceErr error
+	st, persist, _ := n.state.updateRecordLocked(id, nil, func(st *sessionState) bool {
+		if err := segmentEpochRefusalState(ctx, *st, epoch, false); err != nil {
+			fenceErr = err // re-checked atomically under state locks: a seal may have landed meanwhile
+			return false
+		}
+		st.SegmentRetired = true
+		st.RetiredAtEpoch = max(st.RetiredAtEpoch, epoch)
+		return true
+	})
+	return st, persist, fenceErr
+}
+
+func (n *Node) assistantSegmentRestore(ctx context.Context, id string, epoch int64) (any, error) {
+	if err := n.segmentEpochRefusal(ctx, id, epoch, true); err != nil {
+		return nil, err
+	}
+	segUnlock, ok := n.assistantExec().Segments().Restore(id)
+	if !ok {
+		return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_supervision_busy"), nil)
+	}
+	defer segUnlock()
+	st, exists := n.state.get(id)
+	if !exists {
+		return map[string]bool{"ok": true}, nil
+	}
+	if err := segmentEpochRefusalState(ctx, st, epoch, true); err != nil {
+		return nil, err
+	}
+	if !st.SegmentRetired {
+		return map[string]bool{"ok": true}, nil
+	}
+	// The segment is currently retired: guard lifting SegmentRetired with typing
+	// and assistantLife so restoration cannot interleave with a close, compaction,
+	// or interrupt running on the retired session.
+	unlock, ok := n.execution().Writes().TryTake(id)
+	if !ok {
+		return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_supervision_busy"), nil)
+	}
+	defer unlock()
+	life, ok := n.assistantExec().Life().TryTake(id)
+	if !ok {
+		return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_supervision_busy"), nil)
+	}
+	defer life()
+	var fenceErr error
+	n.state.update(id, func(st *sessionState) bool {
+		if err := segmentEpochRefusalState(ctx, *st, epoch, true); err != nil {
+			fenceErr = err // re-checked atomically under state locks: a seal may have landed meanwhile
+			return false
+		}
+		if !st.SegmentRetired {
+			return false
+		}
+		st.SegmentRetired = false
+		return true
+	})
+	if fenceErr != nil {
+		return nil, fenceErr
+	}
+	return map[string]bool{"ok": true}, nil
+}
+
 // segmentEpochRefusal is the node's monotonic segment fence (#18578). A call naming an epoch below the segment's
 // MinSegmentEpoch comes from a manager that lost its lease to an activation (a GC pause, a late network packet):
 // it is refused with conversation_retired, nothing delivered. A restore also may not name an epoch below the one its
 // retirement named. A call without an epoch (an older manager) is never refused here.
+func segmentEpochRefusalState(ctx context.Context, st sessionState, epoch int64, restore bool) error {
+	if epoch <= 0 {
+		return nil
+	}
+	if assistant.Stale(epoch, st.MinSegmentEpoch, st.RetiredAtEpoch, restore) {
+		return refusal("conversation_retired", i18n.T(i18n.From(ctx), "rpc-errors.conversation_retired"), nil)
+	}
+	return nil
+}
+
 func (n *Node) segmentEpochRefusal(ctx context.Context, id string, epoch int64, restore bool) error {
 	if epoch <= 0 || id == "" {
 		return nil
@@ -357,10 +436,7 @@ func (n *Node) segmentEpochRefusal(ctx context.Context, id string, epoch int64, 
 	if !ok {
 		return nil
 	}
-	if epoch < st.MinSegmentEpoch || restore && epoch < st.RetiredAtEpoch {
-		return refusal("conversation_retired", i18n.T(i18n.From(ctx), "rpc-errors.conversation_retired"), nil)
-	}
-	return nil
+	return segmentEpochRefusalState(ctx, st, epoch, restore)
 }
 
 // segmentSendRefusal applies the fence to a send that names its segment epoch.

@@ -4,6 +4,7 @@
 // Also "Close finished terminals": the terminals stopped Agents left, previewed, confirmed, then closed. Pure, tested
 // without a DOM.
 import { api, enc } from "./api";
+import { browserStorage } from "./compatibility";
 import type { TermSpace } from "./terminals";
 
 export type TerminalListView = "sessions" | "terminals";
@@ -17,17 +18,21 @@ export function parseListView(v: string | null | undefined): TerminalListView | 
 }
 
 /** The list this browser showed last; the sessions when it never chose. */
-export function readListView(store: Store = localStorage): TerminalListView {
+export function readListView(store?: Store): TerminalListView {
+  const s = store ?? browserStorage();
+  if (!s) return "sessions";
   try {
-    return parseListView(store.getItem(KEY)) ?? "sessions";
+    return parseListView(s.getItem(KEY)) ?? "sessions";
   } catch {
     return "sessions";
   }
 }
 
-export function rememberListView(view: TerminalListView, store: Store = localStorage) {
+export function rememberListView(view: TerminalListView, store?: Store) {
+  const s = store ?? browserStorage();
+  if (!s) return;
   try {
-    store.setItem(KEY, view);
+    s.setItem(KEY, view);
   } catch {
     // private mode, storage full: the choice lasts the page
   }

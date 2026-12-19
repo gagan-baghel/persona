@@ -54,9 +54,14 @@ func (s *Service) archiveRoutes(handle func(string, http.HandlerFunc)) {
 // archiveReader: a full credential, or one the hub let through on a read route because it holds health.archive.read
 // (a scoped device token or an extension). Read-only and answer-only devices are refused.
 func archiveReader(w http.ResponseWriter, r *http.Request) bool {
-	switch r.Header.Get(assistantwire.RoleHeader) {
-	case "", "full", "scoped", "extension":
+	if fullRole(r) {
 		return true
+	}
+	if role, ok := singleRole(r); ok {
+		switch role {
+		case "scoped", "extension":
+			return true
+		}
 	}
 	archiveForbidden(w)
 	return false
@@ -118,13 +123,21 @@ func (s *Service) putArchiveSettings(w http.ResponseWriter, r *http.Request) {
 	if !archiveWriter(w, r) {
 		return
 	}
-	var req assistantwire.HealthArchiveSettings
+	var payload *struct {
+		Enabled  *bool  `json:"enabled"`
+		Revision *int64 `json:"revision"`
+	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	if err := dec.Decode(&payload); err != nil || payload == nil || payload.Enabled == nil || payload.Revision == nil || *payload.Revision < 0 {
 		apierr.WriteCode(w, http.StatusBadRequest, "invalid_health_archive_settings", i18n.Err("assistant-health_archive.invalid_settings"))
 		return
 	}
+	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
+		apierr.WriteCode(w, http.StatusBadRequest, "invalid_health_archive_settings", i18n.Err("assistant-health_archive.invalid_settings"))
+		return
+	}
+	req := assistantwire.HealthArchiveSettings{Enabled: *payload.Enabled, Revision: *payload.Revision}
 	s.archiveMu.Lock()
 	defer s.archiveMu.Unlock()
 	cur, err := s.archiveSettings(r.Context())
@@ -317,14 +330,19 @@ func (s *Service) getArchiveChanges(w http.ResponseWriter, r *http.Request) {
 	after, a := intakeQueryInt(r, "after", 0, 0, math.MaxInt64)
 	limit, b := archiveLimit(r)
 	var types []assistantwire.HealthArchiveSampleType
-	if raw := r.URL.Query().Get("types"); raw != "" {
-		for _, t := range strings.Split(raw, ",") {
-			v := assistantwire.HealthArchiveSampleType(strings.TrimSpace(t))
-			if !v.Valid() || len(types) >= 200 {
-				b = false
-				break
+	if q := r.URL.Query(); q.Has("types") {
+		raw := q.Get("types")
+		if raw == "" {
+			b = false
+		} else {
+			for _, t := range strings.Split(raw, ",") {
+				v := assistantwire.HealthArchiveSampleType(strings.TrimSpace(t))
+				if !v.Valid() || len(types) >= 200 {
+					b = false
+					break
+				}
+				types = append(types, v)
 			}
-			types = append(types, v)
 		}
 	}
 	if !a || !b {
@@ -361,9 +379,9 @@ func (s *Service) getArchiveSamples(w http.ResponseWriter, r *http.Request) {
 	from, a := archiveTimeParam(r, "start")
 	until, b := archiveTimeParam(r, "end")
 	limit, c := archiveLimit(r)
-	deleted, err := strconv.ParseBool(q.Get("include_deleted"))
-	if q.Get("include_deleted") == "" {
-		deleted, err = false, nil
+	deleted, err := false, error(nil)
+	if q.Has("include_deleted") {
+		deleted, err = strconv.ParseBool(q.Get("include_deleted"))
 	}
 	_, _, cursorOK := assistantwire.ParseHealthArchiveCursor(q.Get("cursor"))
 	if !of.Valid() || !a || !b || !c || err != nil || !from.IsZero() && !until.IsZero() && !from.Before(until) || q.Get("cursor") != "" && !cursorOK {

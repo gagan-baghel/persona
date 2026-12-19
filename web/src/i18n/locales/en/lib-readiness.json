@@ -14,7 +14,7 @@
   "action_test_assistant": "Try it",
   "action_main_chat_model": "Choose another app or setup",
   "action_pick_model": "Choose another model",
-  "action_open_admin": "Open hub admin",
+  "action_open_admin": "Open Server admin",
   "turn_not_logged_in": "Model not connected: Claude Code CLI isn't signed in",
   "turn_not_logged_in_detail": "The Claude desktop app's sign-in doesn't count for it. Run claude auth login in a terminal on that computer, or use an API key instead.",
   "turn_not_logged_in_other": "Model not connected: not signed in",
@@ -25,5 +25,8 @@
   "turn_model_route": "Model not connected: this model isn't available",
   "turn_model_route_detail": "The model name is wrong or the model isn't available now. Try another one.",
   "turn_tool_search_unsupported": "Model not connected: this gateway can't load tools on demand",
-  "turn_tool_search_unsupported_detail": "Try again."
+  "turn_tool_search_unsupported_detail": "Try again.",
+  "turn_upstream_invalid_argument": "The model service refused this request",
+  "turn_upstream_invalid_argument_detail": "Nothing in your setup is wrong, and the planned steps haven't run. Switch to another model or try again.",
+  "turn_upstream_invalid_argument_switch": "Switch model"
 }

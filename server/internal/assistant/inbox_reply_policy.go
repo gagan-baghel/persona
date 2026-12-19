@@ -7,15 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"maps"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
+	"github.com/nwverse/persona/server/internal/assistant/inboxsend"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -24,23 +23,14 @@ import (
 // Server-side reply policy gates for Inbox owner drafts. The legacy Task 2 schema and the upstream compiled schema
 // share the same fresh visibility boundary, but each interprets only its own explicit configuration fields.
 
-// legacyReplyPolicyConfig identifies the original Task 2 policy schema. The upstream compiled schema and the legacy
-// schema are deliberately disjoint: a classifier category must never be interpreted under the other schema's routes.
+// legacyReplyPolicyConfig is the root forwarder of inboxsend.IsLegacyReplyPolicyConfig (#34788, Lane I1).
 func legacyReplyPolicyConfig(cfg *assistantwire.InboxReplyPolicyConfig) bool {
-	// Sources and RequireIndependentReview are shared with the compiled schema. Only fields unique to the original
-	// Task 2 schema select legacy routing; otherwise a compiled source scope or review requirement would disable itself.
-	return cfg != nil && (cfg.Routes != nil || cfg.UnknownMode != "")
+	return inboxsend.IsLegacyReplyPolicyConfig(cfg)
 }
 
+// replyPolicyConfigOf is the root forwarder of inboxsend.ReplyPolicyConfigOf (#34788, Lane I1).
 func replyPolicyConfigOf(input any) *assistantwire.InboxReplyPolicyConfig {
-	switch cfg := input.(type) {
-	case *assistantwire.InboxReplyPolicyConfig:
-		return cfg
-	case assistantwire.InboxReplyPolicyConfig:
-		return &cfg
-	default:
-		return nil
-	}
+	return inboxsend.ReplyPolicyConfigOf(input)
 }
 
 const (
@@ -52,45 +42,22 @@ const (
 
 var errReplyPolicyDenied = errCannotReply
 
-var replyPolicyCategories = map[string]bool{
-	"personal_transaction": true, "security_compliance": true, "approval_permission": true,
-	"decision_delegation": true, "technical_qa": true, "research": true, "alert_triage": true,
-	"ppe_deploy": true, "mr_precheck": true, "no_reply": true, "ordinary_coordination": true,
-	"logistical_followup": true, "acknowledgement": true, "other_owner_reply": true, "unknown": true,
-}
+// replyPolicyCategories and forcedReplyRoutes are the root aliases of the pure
+// legacy-schema tables that moved to inboxsend (#34788, Lanes I1/I2).
+var (
+	replyPolicyCategories = inboxsend.LegacyReplyPolicyCategories
+	forcedReplyRoutes     = inboxsend.ForcedLegacyReplyRoutes
+)
 
-var forcedReplyRoutes = map[string]string{
-	"personal_transaction": ReplyRouteOwnerOnly, "security_compliance": ReplyRouteOwnerOnly,
-	"approval_permission": ReplyRouteOwnerOnly, "decision_delegation": ReplyRouteOwnerOnly,
-	"technical_qa": ReplyRouteBot, "research": ReplyRouteBot, "alert_triage": ReplyRouteBot,
-	"ppe_deploy": ReplyRouteBot, "mr_precheck": ReplyRouteBot, "no_reply": ReplyRouteNoReply,
-	"unknown": ReplyRouteOwnerOnly, "": ReplyRouteOwnerOnly,
-}
-
+// validReplyRoute is the root forwarder of inboxsend.ValidLegacyReplyRoute (#34788, Lane I1).
 func validReplyRoute(route string) bool {
-	switch route {
-	case ReplyRouteOwnerDraft, ReplyRouteBot, ReplyRouteOwnerOnly, ReplyRouteNoReply:
-		return true
-	default:
-		return false
-	}
+	return inboxsend.ValidLegacyReplyRoute(route)
 }
 
-// validReplyPolicyConfig rejects the whole enabled specification, rather than letting one safe-looking category hide
-// a malformed route elsewhere. A disabled or absent policy is the legacy path and needs no validation here.
+// validReplyPolicyConfig is the root forwarder of
+// inboxsend.ValidLegacyReplyPolicyConfig (#34788, Lane I1).
 func validReplyPolicyConfig(cfg *assistantwire.InboxReplyPolicyConfig) bool {
-	if cfg == nil || !cfg.Enabled {
-		return true
-	}
-	if strings.TrimSpace(cfg.Revision) == "" || cfg.UnknownMode != "" && !validReplyRoute(cfg.UnknownMode) {
-		return false
-	}
-	for category, route := range cfg.Routes {
-		if !replyPolicyCategories[category] || !validReplyRoute(route) {
-			return false
-		}
-	}
-	return true
+	return inboxsend.ValidLegacyReplyPolicyConfig(cfg)
 }
 
 // replyPolicyApplies selects sources explicitly, or every source when an enabled policy has no source list. A disabled
@@ -121,21 +88,8 @@ func replyPolicyApplies(input any, source string) bool {
 	return false
 }
 
-// replyPolicySourceUnion is the durable set of sources whose text a row still carries. It includes the empty source:
-// an enabled policy with no source list applies to it too. Sorting makes the authorization content version stable.
 func replyPolicySourceUnion(groups ...[]string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, group := range groups {
-		for _, source := range group {
-			if !seen[source] {
-				seen[source] = true
-				out = append(out, source)
-			}
-		}
-	}
-	sort.Strings(out)
-	return out
+	return inboxsend.ReplyPolicySourceUnion(groups...)
 }
 
 func replyPolicySourceSet(it *InboxItem) []string {
@@ -198,16 +152,7 @@ func replyRoute(category string, input any) string {
 		}
 		return route
 	}
-	if !validReplyPolicyConfig(cfg) || !replyPolicyCategories[category] {
-		return ReplyRouteOwnerOnly
-	}
-	if route, forced := forcedReplyRoutes[category]; forced {
-		return route
-	}
-	if route := cfg.Routes[category]; validReplyRoute(route) {
-		return route
-	}
-	return ReplyRouteOwnerOnly
+	return inboxsend.LegacyReplyRouteFor(category, cfg)
 }
 
 // replyPolicyContentVersion covers the exact text the classifier saw, not only the latest source version. Merges can
@@ -259,22 +204,12 @@ func replyPolicyContentVersion(it *InboxItem) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// replyPolicyClassificationCurrent is the legacy schema's "classify again?" check. The compiled schema never asks it:
+// its gates authorize through replyPolicySpec.allowsOwnerDraft, so a compiled configuration is never current here.
 func replyPolicyClassificationCurrent(it *InboxItem, input any) bool {
 	cfg := replyPolicyConfigOf(input)
 	if cfg != nil && !legacyReplyPolicyConfig(cfg) {
-		policy := compileReplyPolicy(cfg)
-		if !policy.appliesToItem(it) {
-			return true
-		}
-		snap := it.ReplyPolicy
-		if snap == nil || snap.ContentVersion == "" || snap.ContentVersion != replyPolicyContentVersion(it) || snap.PolicyRevision != policy.revision {
-			return false
-		}
-		category, route, err := policy.resolve(snap.Category)
-		if err != nil || snap.Category != category || snap.Route != route {
-			return false
-		}
-		return route != assistantwire.ReplyRouteOwnerDraft || !policy.requireIndependentReview || snap.Reviewed
+		return false
 	}
 	if it == nil {
 		return false
@@ -300,9 +235,6 @@ func replyPolicySnapshotCurrent(it *InboxItem, input any) bool {
 	}
 	if !replyPolicyClassificationCurrent(it, cfg) {
 		return false
-	}
-	if cfg != nil && !legacyReplyPolicyConfig(cfg) {
-		return it.ReplyPolicy != nil && it.ReplyPolicy.Route == ReplyRouteOwnerDraft
 	}
 	route := replyRoute(it.ReplyCategory, cfg)
 	return route == ReplyRouteOwnerDraft && it.ReplyMode == route
@@ -452,47 +384,8 @@ func snapshotReplyPolicy(g *InboxSuggestion, it *InboxItem, input any) {
 	g.ReplyClassifiedOf, g.ReplyPolicyRev, g.ReplyReviewed = it.ReplyClassifiedOf, it.ReplyPolicyRev, it.ReplyReviewed
 }
 
-// strictReplyPolicyCategory accepts exactly one flat JSON object with no duplicate keys. Authorization must never
-// depend on JSON's first-object-wins extraction or last-duplicate-wins unmarshalling.
 func strictReplyPolicyCategory(raw string) (string, error) {
-	dec := json.NewDecoder(strings.NewReader(strings.TrimSpace(raw)))
-	opening, err := dec.Token()
-	if err != nil || opening != json.Delim('{') {
-		return "", errors.New("reply policy response is not one JSON object")
-	}
-	seen := map[string]bool{}
-	category := ""
-	for dec.More() {
-		token, err := dec.Token()
-		if err != nil {
-			return "", err
-		}
-		key, ok := token.(string)
-		if !ok || seen[key] {
-			return "", errors.New("ambiguous duplicate reply policy key")
-		}
-		if key != "category" {
-			return "", errors.New("unexpected reply policy key")
-		}
-		seen[key] = true
-		var value json.RawMessage
-		if err := dec.Decode(&value); err != nil {
-			return "", err
-		}
-		if key == "category" {
-			if err := json.Unmarshal(value, &category); err != nil {
-				return "", errors.New("invalid reply policy category")
-			}
-		}
-	}
-	if _, err := dec.Token(); err != nil {
-		return "", err
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return "", errors.New("multiple reply policy JSON values")
-	}
-	return strings.TrimSpace(category), nil
+	return inboxsend.StrictReplyPolicyCategory(raw)
 }
 
 // classifyReplyPolicyInput returns only a category. The server, not the model, maps it to a route. Independent review
@@ -554,38 +447,12 @@ func (s *Service) classifyReplyPolicyText(ctx context.Context, cfg *assistantwir
 	return s.classifyReplyPolicyInput(ctx, cfg, prompts.InboxReplyPolicyInput{Text: text})
 }
 
-// classifyInboxReplyPolicies classifies actionable items before their queue pass. Failures are persisted as unknown /
-// owner_only for this exact content and policy revision, so a model outage cannot turn into a draft on a later gate.
+// classifyInboxReplyPolicies classifies actionable items before their queue pass under the legacy schema (the compiled
+// schema classifies in gateReplyPolicyQueue). Failures are persisted as unknown / owner_only for this exact content and
+// policy revision, so a model outage cannot turn into a draft on a later gate.
 func (s *Service) classifyInboxReplyPolicies(ctx context.Context, input any) {
 	cfg := replyPolicyConfigOf(input)
-	if cfg != nil && !legacyReplyPolicyConfig(cfg) {
-		policy := compileReplyPolicy(cfg)
-		if !policy.enabled {
-			return
-		}
-		b := &s.inbox
-		b.mu.Lock()
-		var todo []*InboxItem
-		for _, it := range b.items {
-			if it.VisibilityExcluded || !it.open() || !policy.appliesToItem(it) {
-				continue
-			}
-			if it.Tier != TierAction && b.policyTwin(it) != TwinFirst && !it.handled() {
-				continue
-			}
-			if !replyPolicyClassificationCurrent(it, cfg) {
-				todo = append(todo, it)
-			}
-		}
-		b.mu.Unlock()
-		for _, it := range todo {
-			if err := s.classifyInboxReplyPolicyItem(ctx, cfg, it); err != nil {
-				s.logf("inbox: reply policy classification for %s: %v", it.ID, err)
-			}
-		}
-		return
-	}
-	if cfg == nil || !cfg.Enabled || !validReplyPolicyConfig(cfg) {
+	if !legacyReplyPolicyConfig(cfg) || !cfg.Enabled || !validReplyPolicyConfig(cfg) {
 		return
 	}
 	b := &s.inbox
@@ -629,54 +496,11 @@ func (s *Service) classifyInboxReplyPolicyForDraft(ctx context.Context, id strin
 	return s.classifyInboxReplyPolicyItem(ctx, cfg, it)
 }
 
-// classifyInboxReplyPolicyItem classifies one current item and persists the exact content/policy snapshot. Model
-// failures become the durable unknown/owner_only result; only a failed persistence write is returned to the caller.
+// classifyInboxReplyPolicyItem classifies one current item under the legacy schema and persists the exact content/policy
+// snapshot. Model failures become the durable unknown/owner_only result; only a failed persistence write is returned.
 func (s *Service) classifyInboxReplyPolicyItem(ctx context.Context, input any, it *InboxItem) error {
 	cfg := replyPolicyConfigOf(input)
-	if cfg != nil && !legacyReplyPolicyConfig(cfg) {
-		policy := compileReplyPolicy(cfg)
-		if !policy.enabled {
-			return nil
-		}
-		b := &s.inbox
-		b.mu.Lock()
-		if it.VisibilityExcluded || !it.open() || !policy.appliesToItem(it) || replyPolicyClassificationCurrent(it, cfg) {
-			b.mu.Unlock()
-			return nil
-		}
-		data := snapshotItemForReplyPolicyLocked(it)
-		it.replyClassifySerial++
-		serial := it.replyClassifySerial
-		b.mu.Unlock()
-
-		allowed, visibilityErr := s.inboxVisibilityModelAllowed(ctx, it)
-		if visibilityErr == nil && !allowed {
-			return nil
-		}
-		var snap *InboxReplyPolicySnapshot
-		if visibilityErr != nil {
-			snap = replyPolicyVisibilityFailSnapshot(policy, data.contentVersion, visibilityErr)
-		} else {
-			snap, _ = s.classifyReplyPolicy(ctx, policy, data, "")
-		}
-		if ctx.Err() != nil {
-			return nil
-		}
-		b.mu.Lock()
-		if it.VisibilityExcluded || !it.open() || replyPolicyContentVersion(it) != data.contentVersion || it.replyClassifySerial != serial {
-			b.mu.Unlock()
-			return nil
-		}
-		w := beginWrite(it)
-		it.ReplyPolicy = snap
-		b.settle(w)
-		b.mu.Unlock()
-		if failed := s.saveWrites(ctx, []*inboxWrite{w}, "its reply policy classification"); failed[data.id] {
-			return errInboxNotPersisted
-		}
-		return nil
-	}
-	if cfg == nil || !cfg.Enabled || !validReplyPolicyConfig(cfg) {
+	if !legacyReplyPolicyConfig(cfg) || !cfg.Enabled || !validReplyPolicyConfig(cfg) {
 		return nil
 	}
 	b := &s.inbox
@@ -877,83 +701,16 @@ type replyPolicySpec struct {
 	timeout                  time.Duration
 }
 
-func validReplyPolicyRoute(route string) bool {
-	switch route {
-	case assistantwire.ReplyRouteOwnerDraft,
-		assistantwire.ReplyRouteBot,
-		assistantwire.ReplyRouteOwnerOnly,
-		assistantwire.ReplyRouteNoReply:
-		return true
-	default:
-		return false
-	}
-}
+func validReplyPolicyRoute(route string) bool { return inboxsend.ValidReplyPolicyRoute(route) }
 
 // compileReplyPolicy normalizes inbox.reply_policy and derives a deterministic effective policy revision.
 // Disabled or zero-value configuration returns an inactive spec so existing behavior stays byte-for-byte identical.
 func compileReplyPolicy(input any) replyPolicySpec {
-	var cfg assistantwire.InboxReplyPolicyConfig
-	switch value := input.(type) {
-	case assistantwire.InboxReplyPolicyConfig:
-		cfg = value
-	case *assistantwire.InboxReplyPolicyConfig:
-		if value == nil {
-			return replyPolicySpec{}
-		}
-		cfg = *value
-	default:
+	cfg := replyPolicyConfigOf(input)
+	if cfg == nil || !cfg.Enabled || legacyReplyPolicyConfig(cfg) {
 		return replyPolicySpec{}
 	}
-	if !cfg.Enabled || legacyReplyPolicyConfig(&cfg) {
-		return replyPolicySpec{}
-	}
-	rawCats := cfg.Categories
-	if len(rawCats) == 0 {
-		rawCats = DefaultReplyPolicyCategories()
-	}
-	cats := make(map[string]string, len(rawCats))
-	// Sort raw keys so duplicate case/whitespace collisions resolve deterministically to invalid (fail closed).
-	rawKeys := slices.Sorted(maps.Keys(rawCats))
-	for _, k := range rawKeys {
-		normKey := strings.ToLower(strings.TrimSpace(k))
-		if normKey == "" {
-			continue
-		}
-		normVal := strings.ToLower(strings.TrimSpace(rawCats[k]))
-		if prev, exists := cats[normKey]; exists && prev != normVal {
-			cats[normKey] = "" // ambiguous config fails closed
-			continue
-		}
-		cats[normKey] = normVal
-	}
-	names := slices.Sorted(maps.Keys(cats))
-	sources := map[string]bool{}
-	for _, source := range cfg.Sources {
-		if source = strings.TrimSpace(source); source != "" {
-			sources[source] = true
-		}
-	}
-	sourceNames := slices.Sorted(maps.Keys(sources))
-	rules := strings.TrimSpace(cfg.Rules)
-	timeout := defaultReplyPolicyTimeout
-	if cfg.TimeoutSeconds > 0 {
-		timeout = time.Duration(cfg.TimeoutSeconds) * time.Second
-	}
-
-	h := sha256.New()
-	explicitRev := strings.TrimSpace(cfg.Revision)
-	fmt.Fprintf(h, "rev=%s\nrules=%s\ntimeout=%d\nindependent_review=%t\n", explicitRev, rules, int(timeout/time.Second), cfg.RequireIndependentReview)
-	for _, source := range sourceNames {
-		fmt.Fprintf(h, "source=%s\n", source)
-	}
-	for _, name := range names {
-		fmt.Fprintf(h, "%s=%s\n", name, cats[name])
-	}
-	digest := hex.EncodeToString(h.Sum(nil))
-	rev := "sha256:" + digest[:16]
-	if explicitRev != "" {
-		rev = explicitRev + "@" + digest[:12]
-	}
+	rev, cats, names, sources, rules, timeout := inboxsend.CompileReplyPolicyFields(*cfg, DefaultReplyPolicyCategories(), defaultReplyPolicyTimeout)
 	return replyPolicySpec{
 		enabled:                  true,
 		revision:                 rev,
@@ -1060,59 +817,8 @@ func replyPolicyItemWithInstruction(item replyPolicyItemData, instruction *Inbox
 	return item
 }
 
-// strictReplyPolicyClassifierOutput accepts exactly one flat JSON object with no duplicate or unexpected keys.
-// Authorization must not depend on first-object extraction or last-duplicate-wins unmarshalling.
 func strictReplyPolicyClassifierOutput(raw string) (category, reason string, err error) {
-	dec := json.NewDecoder(strings.NewReader(raw))
-	opening, err := dec.Token()
-	if err != nil || opening != json.Delim('{') {
-		return "", "", errors.New("reply policy response is not one JSON object")
-	}
-	seen := map[string]bool{}
-	routeSeen := false
-	for dec.More() {
-		token, err := dec.Token()
-		if err != nil {
-			return "", "", err
-		}
-		key, ok := token.(string)
-		if !ok || seen[key] {
-			return "", "", errors.New("ambiguous duplicate reply policy key")
-		}
-		if key != "category" && key != "reason" && key != "route" {
-			return "", "", errors.New("unexpected reply policy key")
-		}
-		seen[key] = true
-		var value json.RawMessage
-		if err := dec.Decode(&value); err != nil {
-			return "", "", err
-		}
-		if key == "route" {
-			// Parse the whole object so the failed attempt can retain the server-resolved category, but never accept the
-			// model's route or use it as authorization.
-			routeSeen = true
-			continue
-		}
-		target := &category
-		if key == "reason" {
-			target = &reason
-		}
-		if err := json.Unmarshal(value, target); err != nil {
-			return "", "", fmt.Errorf("invalid reply policy %s", key)
-		}
-	}
-	closing, err := dec.Token()
-	if err != nil || closing != json.Delim('}') {
-		return "", "", errors.New("unterminated reply policy JSON object")
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return "", "", errors.New("multiple reply policy JSON values")
-	}
-	if routeSeen {
-		return category, reason, errors.New("unexpected reply policy key")
-	}
-	return category, reason, nil
+	return inboxsend.StrictReplyPolicyClassifierOutput(raw)
 }
 
 // classifyReplyPolicy invokes the small-task classifier model to obtain a category name and maps it to a route
@@ -1311,9 +1017,7 @@ func (b *inboxBook) needsReplyPolicyQueueCheckLocked(it *InboxItem, policy reply
 	if it.VisibilityExcluded || !policy.appliesToItem(it) || !it.open() || it.Context == "" {
 		return false
 	}
-	cv := replyPolicyContentVersion(it)
-	if it.ReplyPolicy != nil && it.ReplyPolicy.Error == "" &&
-		it.ReplyPolicy.ContentVersion == cv && it.ReplyPolicy.PolicyRevision == policy.revision {
+	if it.ReplyPolicy != nil && it.ReplyPolicy.Error == "" && !replyPolicyCompiledPendingLocked(it, policy) {
 		return false // already has a non-error classification for this exact content and policy revision
 	}
 	if replyPolicyContextTruncated(it) {
@@ -1328,15 +1032,24 @@ func (b *inboxBook) needsReplyPolicyQueueCheckLocked(it *InboxItem, policy reply
 	if a != nil && (a.Of == it.Last && !a.InterruptedByDisable || a.savingRetry) {
 		return false
 	}
-	handled := it.handled()
 	twin := b.policyTwin(it)
-	if !handled && (twin == TwinNever || it.Tier != TierAction && twin != TwinFirst || !it.tiered()) {
+	if !it.handlesNewMessages() &&
+		(!it.tiered() || twin == TwinNever || !it.handled() && it.Tier != TierAction && twin != TwinFirst) {
 		return false
 	}
 	if (a == nil || a.Of == "" && a.StartedAt == nil && a.SessionID == "") && !it.UpdatedAt.After(since) {
 		return false
 	}
 	return true
+}
+
+func replyPolicyCompiledPendingLocked(it *InboxItem, policy replyPolicySpec) bool {
+	s := it.ReplyPolicy
+	if s == nil {
+		return inboxreconcile.CompiledReplyPolicyPending(policy.appliesToItem(it), false, "", "", "", "", "", false, false)
+	}
+	return inboxreconcile.CompiledReplyPolicyPending(policy.appliesToItem(it), true,
+		s.ContentVersion, replyPolicyContentVersion(it), s.PolicyRevision, policy.revision, s.Error, policy.requireIndependentReview, s.Reviewed)
 }
 
 // replyPolicyAllowsQueueLocked is Gate 1's enforcement check in escalateWithPolicy and startInboxAgents.

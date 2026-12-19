@@ -200,10 +200,14 @@ nonisolated struct RewindEditEligibility: Codable, Hashable, Sendable {
         if it.retiredSegment == true { return editAsNew(.retiredSegment, imageOnly: imageOnly) }
         if it.beforeCompact == true { return editAsNew(.beforeCompact, imageOnly: imageOnly) }
 
-        if s.state == "offline" || s.starting == true { return transientBlocked(.offline, imageOnly: imageOnly) }
+        // An idle assistant conversation is listed offline (not running) while its headless process is released, and
+        // still rewinds and edits; one that is starting is Working (#22457, `assistant-offline/eligibility.json`).
+        if !s.assistant && (s.state == "offline" || s.starting == true) { return transientBlocked(.offline, imageOnly: imageOnly) }
         if s.switching == true { return transientBlocked(.switching, imageOnly: imageOnly) }
         if s.state == "needs_you" || (s.pendingInteractions ?? 0) > 0 { return transientBlocked(.needsYou, imageOnly: imageOnly) }
-        if s.state == "working" || s.localSending == true { return transientBlocked(.working, imageOnly: imageOnly) }
+        if s.state == "working" || s.localSending == true || (s.assistant && s.starting == true) {
+            return transientBlocked(.working, imageOnly: imageOnly)
+        }
         if s.hasQueuedMessages == true || s.hasPendingInput == true { return transientBlocked(.queued, imageOnly: imageOnly) }
 
         let canCode: Bool
@@ -251,9 +255,10 @@ nonisolated struct RewindEditEligibility: Codable, Hashable, Sendable {
         )
     }
 
-    /// Evaluates eligibility for a live `Session` + `Item` inside the current transcript.
+    /// Evaluates eligibility for a live `Session` + `Item` inside the current transcript. `localSending`: this device is
+    /// sending to the conversation (or rewinding it); `localQueued`: this device's outbox holds a message waiting to go.
     static func evaluate(session: Session?, item: Item, items: [Item],
-                         viewerRole: String = "full", localSending: Bool = false) -> Self {
+                         viewerRole: String = "full", localSending: Bool = false, localQueued: Bool = false) -> Self {
         guard let session else { return denied(.unsupported) }
         let entry = item.id.split(separator: "#").first.map(String.init) ?? item.id
         let sameEntry = items.filter { ($0.id.split(separator: "#").first.map(String.init) ?? $0.id) == entry }
@@ -267,8 +272,9 @@ nonisolated struct RewindEditEligibility: Codable, Hashable, Sendable {
         let sourceKind = MessageSource.of(item)?.kind ?? ""
         let isLoopTick = item.role == "user" && item.kind == .text && (item.text ?? "").hasPrefix("/loop")
         let isGuest = session.guest == true || session.origin == "guest" || session.assistantSpace == "guest"
-        let isSwitching = session.switching == true || session.compaction?.state == .running
-        let hasQueued = session.ownQueuedCount > 0 || !(session.undelivered ?? []).isEmpty
+        // A running compaction is Working, as on the web (#22457); only a waiting undelivered message is still on its way.
+        let isBusy = localSending || session.compaction?.state == .running
+        let hasQueued = session.ownQueuedCount > 0 || session.hasWaitingUndelivered || localQueued
         let hasPendingInput = session.pendingInput == true
         let readOnly = !session.canSend || session.isStopped || session.isTerminalOnly
         let itemInput = RewindEditItemInput(
@@ -301,8 +307,8 @@ nonisolated struct RewindEditEligibility: Codable, Hashable, Sendable {
             pendingInteractions: session.pendingInteractions,
             hasQueuedMessages: hasQueued,
             hasPendingInput: hasPendingInput,
-            switching: isSwitching,
-            localSending: localSending,
+            switching: session.switching == true,
+            localSending: isBusy,
             capabilities: session.capabilities
         )
         return evaluate(RewindEditEligibilityInput(viewerRole: viewerRole, session: sessionInput, item: itemInput))
@@ -347,6 +353,12 @@ nonisolated struct RewindEditEligibility: Codable, Hashable, Sendable {
         }
         return (turnsAfter, backgroundTurnsAfter)
     }
+}
+
+nonisolated extension Session {
+    /// One of the owner's undelivered messages is waiting to be sent again by itself (a failed one gave up): it holds
+    /// rewind and in-place edit as Queued (#22457).
+    var hasWaitingUndelivered: Bool { (undelivered ?? []).contains { $0.state == "waiting" } }
 }
 
 // MARK: - Historical branch view projection (spec/fixtures/rewind-edit/branch_view.json)

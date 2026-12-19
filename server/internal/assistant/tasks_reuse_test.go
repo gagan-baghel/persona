@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -13,22 +15,6 @@ import (
 
 // task_plan's todo_id (#5279): a task runs on a todo the conversation opened (a Lark topic's) instead of making one.
 
-// reuseArgs is a plan of tasks, each on the todo named (empty: a todo of its own). readonly tasks start at once; the
-// rest wait for the user's "Start".
-func reuseArgs(readonly bool, todoIDs ...string) json.RawMessage {
-	var tasks []map[string]any
-	for _, id := range todoIDs {
-		task := map[string]any{"title": "发版", "prompt": "把 1.3 版发出去", "machine": "box", "cwd": "/code/app",
-			"readonly": readonly, "permission": "bypassPermissions", "why": "这个仓库在 box 上", "done_when": []string{"PR 合并到 master"}}
-		if id != "" {
-			task["todo_id"] = id
-		}
-		tasks = append(tasks, task)
-	}
-	raw, _ := json.Marshal(map[string]any{"tasks": tasks})
-	return raw
-}
-
 // openedTodo is the todo a topic's first message opens (the main conversation m1 its origin).
 func (e *threadEnv) openedTodo() Todo {
 	e.t.Helper()
@@ -38,19 +24,6 @@ func (e *threadEnv) openedTodo() Todo {
 		e.t.Fatalf("%d todos, want the one a topic opened", todoCount(e.s))
 	}
 	return todo
-}
-
-// planOf is the one plan in conversation's feed.
-func planOf(t *testing.T, s *Service, conversation string) *TaskPlan {
-	t.Helper()
-	_, plans, err := s.feed(context.Background(), conversation, time.Time{})
-	if err != nil || len(plans) != 1 {
-		t.Fatalf("plans %v %v", plans, err)
-	}
-	for _, p := range plans {
-		return p
-	}
-	return nil
 }
 
 // A task with todo_id runs on that todo: no todo is made, the agent is linked to it, the task card is the one the topic
@@ -204,9 +177,11 @@ func TestTaskPlanTodoIDIsCheckedAgainOnStart(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		do   func(e *threadEnv, todo Todo)
-		want string
+		want string // the task's error; "" when the to-do it takes covers it instead
 	}{
-		{"closed meanwhile", func(e *threadEnv, todo Todo) { e.must("PATCH", "/api/v1/todos/"+todo.ID, `{"done":true}`) }, "already done"},
+		// A to-do closed for good is confirmed existing work: the task is settled as covered by it, not started and not
+		// an error (#20861).
+		{"closed meanwhile", func(e *threadEnv, todo Todo) { e.must("PATCH", "/api/v1/todos/"+todo.ID, `{"done":true}`) }, ""},
 		{"given an agent meanwhile", func(e *threadEnv, todo Todo) { e.must("PUT", "/api/v1/todos/"+todo.ID+"/agents/box/agent01", "") }, "an agent is already working on it"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -221,7 +196,11 @@ func TestTaskPlanTodoIDIsCheckedAgainOnStart(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(p.Tasks[0].Error, c.want) || p.Tasks[0].TodoID != "" {
+			if c.want == "" {
+				if task := p.Tasks[0]; !task.Skipped || task.CoveredBy == nil || string(task.CoveredBy.TodoID) != todo.ID || task.Error != "" || task.TodoID != "" {
+					t.Fatalf("plan task %+v, want it covered by %s", task, todo.ID)
+				}
+			} else if !strings.Contains(p.Tasks[0].Error, c.want) || p.Tasks[0].TodoID != "" {
 				t.Fatalf("plan task %+v", p.Tasks[0])
 			}
 			time.Sleep(100 * time.Millisecond) // a start that went on would have asked a machine by now

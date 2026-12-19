@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -5,6 +7,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -14,7 +17,7 @@ func conversationSpecFixture(t *testing.T) (*Service, *fakeHub) {
 	f.ownModels = true
 	f.launcherList = []proto.Launcher{{Name: "claude"}, {Name: "codex", Agent: "codex"}}
 	setModel(t, s, "assistant", ModelBinding{Provider: "launcher.claude", Model: "previous-model"})
-	if err := s.saveChannel(t.Context(), proto.ChannelConfig{
+	if err := s.models().SaveChannel(t.Context(), proto.ChannelConfig{
 		Name: "fresh-route", BaseURL: "https://gateway.example.com", APIKey: fakeKey,
 		Endpoints:   []proto.ChannelEndpoint{{Protocol: proto.ProtocolOpenAIResponses}},
 		ModelPolicy: &proto.ModelPolicy{Mode: proto.ModelPolicyPassthrough},
@@ -49,7 +52,7 @@ func TestConversationStartExecutionSpec(t *testing.T) {
 				s.devs = spaceDevs{fleetDevs: fd} // the fixture announces support for track spaces and SPACE.md
 			}
 			if tc.carried {
-				if err := s.saveHandoff(t.Context(), mainHandoff{Pick: &modelPick{Launcher: "claude", Model: "carried-model"}}); err != nil {
+				if err := s.saveHandoff(t.Context(), mainHandoff{Pick: &models.ModelPick{Launcher: "claude", Model: "carried-model"}}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -94,7 +97,7 @@ func TestConversationStartExecutionSpec(t *testing.T) {
 			if sess.Space != tc.space || sess.ModelPick == nil || sess.ModelPick.Runtime != "codex" || sess.ModelPick.Channel != "fresh-route" || sess.ModelPick.Model != wantModel {
 				t.Fatalf("response lost the route: %+v pick=%+v", sess, sess.ModelPick)
 			}
-			kept, ok, err := s.readModelPick(t.Context(), sess.MachineID, sess.SessionID)
+			kept, ok, err := s.models().ReadModelPick(t.Context(), sess.MachineID, sess.SessionID)
 			if err != nil || !ok || kept.Runtime != "codex" || kept.Channel != "fresh-route" || kept.Model != wantModel {
 				t.Fatalf("later turns lost the route: %+v %v %v", kept, ok, err)
 			}

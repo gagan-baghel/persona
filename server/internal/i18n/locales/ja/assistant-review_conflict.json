@@ -1,0 +1,14 @@
+{
+  "label": "マージ競合",
+  "sender": "マージ状態の確認",
+  "reason": "進行中のタスクに関連する自分のマージリクエストに競合があります。",
+  "body": "マージリクエストに競合があります: {url}\nヘッド: {head}\n確認時の対象ブランチの先端: {base}",
+  "deploy_title": "ローカルデプロイで PR #{number} をスキップ",
+  "deploy_sender": "ローカルデプロイ",
+  "deploy_main": "メインブランチと競合",
+  "deploy_batch": "同じバッチで先に取り込んだ変更と競合",
+  "deploy_dependency": "依存するプルリクエストがスキップされました",
+  "deploy_build": "変更を組み合わせたビルドが失敗",
+  "deploy_body": "{url}\nコミット: {head}\n理由: {reason}\n関連ファイル: {files}\n確認済みの競合 PR: {blockers}\nバッチ: {batch}\nログ: {log}",
+  "deploy_wake": "待機していたコミットがローカルデプロイでスキップされました。理由を確認し、競合があれば自分のブランチで通常のマージを使って解消してから、新しいコミットのデプロイを待ってください。\n\n{evidence}"
+}

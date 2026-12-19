@@ -41,7 +41,7 @@ const stale = 6 * time.Hour
 
 var ownName = lazyre.New(`^persona_test_(\d{10})_[0-9a-f]{8}$`)
 
-// ownLeftover is a run's database or one made next to it: the second one the assistant made (owndb.go,
+// ownLeftover is a run's database or one made next to it: the second one the assistant made (assistant/owndb,
 // "<database>_manager"; a test that starts the assistant with a state directory of its own gets one), a template a
 // test migrated once to copy (Template, "<database>_tpl_<random>"), or one test's own database (Scratch,
 // "<database>_t_<random>"). Each outlives the run unless dropped.
@@ -65,7 +65,7 @@ func Main(m *testing.M) int {
 	if base == "" || ownedBy(base) {
 		// A test binary a test started again (a fake node, a plugin) runs on its parent's database, which the parent
 		// drops: its child is often killed before it could.
-		return m.Run()
+		return bin.run(m.Run)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	own, done, err := Own(ctx, base)
@@ -76,10 +76,9 @@ func Main(m *testing.M) int {
 	}
 	defer done()
 	_ = identity.Setenv(Env, own)
-	code := m.Run()
-	if recycled, refused := bin.counts(); testing.Verbose() && recycled+refused > 0 {
-		fmt.Printf("dbtest: %d test databases recycled, %d refused\n", recycled, refused)
-	}
+	// The returns of test databases still under way end before done drops the run's databases (recycle.go).
+	code := bin.run(m.Run)
+	bin.summary()
 	return code
 }
 
@@ -123,9 +122,8 @@ func Own(ctx context.Context, base string) (string, func(), error) {
 			return // the run's databases stay until a later run's sweep
 		}
 		// The tests' own and the templates first, the assistant's second database last: in parallel when slots are free
-		// (drops.go), and in this order as far as one connection goes.
+		// (drops.go), and in this order as far as one connection goes. The drops still waiting at the deadline go on.
 		dropAll(ctx, base, admin, runDatabases(ctx, admin, name))
-		_ = admin.Close(context.WithoutCancel(ctx))
 	}, nil
 }
 

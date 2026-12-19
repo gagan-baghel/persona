@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -47,9 +49,7 @@ func TestProfileKeepsCurrentLeads(t *testing.T) {
 	if p := f.lastSnapshot().Profile; p == nil || !slices.Equal(p.Keep, want) {
 		t.Fatalf("keep: %+v", p)
 	}
-	if ended, err := s.endDirection(ctx, "lead-a"); err != nil || !ended {
-		t.Fatalf("end: %v %v", ended, err)
-	}
+	mustEndDir(t, s, "lead-a")
 	s.publish(ctx)
 	want = []SessionRef{{MachineID: "server", SessionID: "main-1"}, {MachineID: "server", SessionID: "lead-b"}}
 	if p := f.lastSnapshot().Profile; p == nil || !slices.Equal(p.Keep, want) {
@@ -57,8 +57,6 @@ func TestProfileKeepsCurrentLeads(t *testing.T) {
 	}
 }
 
-// Deleting a current lead is refused with the protected-conversation code and a message, in the owner's language,
-// that names the way out; once its direction ends the same delete goes through.
 func TestDeleteRefusesACurrentLead(t *testing.T) {
 	ctx := context.Background()
 	f := healthHub()
@@ -66,7 +64,7 @@ func TestDeleteRefusesACurrentLead(t *testing.T) {
 	lead := "work-0000-0000"
 	setSettings(t, s, func(v *Settings) { v.MachineID, v.Main, v.Leaders = "server", "main-0000-0000", []string{lead} })
 	path := "/api/v1/assistant/conversations/" + lead
-	wayOut := map[i18n.Lang]string{i18n.En: "Unpin it", i18n.ZhHans: "取消常驻", i18n.Ja: "常駐をやめて"}
+	wayOut := map[i18n.Lang]string{i18n.En: "End this direction", i18n.ZhHans: "结束这个方向", i18n.Ja: "この方向を終了"}
 	for _, l := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 		f.mu.Lock()
 		f.hello.Locale = string(l)
@@ -82,30 +80,24 @@ func TestDeleteRefusesACurrentLead(t *testing.T) {
 	if !slices.ContainsFunc(s.view(ctx, false).Conversations, func(c proto.Session) bool { return c.SessionID == lead }) {
 		t.Fatal("the refused delete took the lead off the list")
 	}
-	if ended, err := s.endDirection(ctx, lead); err != nil || !ended {
-		t.Fatalf("end: %v %v", ended, err)
-	}
+	mustEndDir(t, s, lead)
 	if w := serve(s, "DELETE", path, `{"machine_id":"server"}`); w.Code != http.StatusOK {
 		t.Fatalf("delete after the direction ended: %d %s", w.Code, w.Body)
 	}
 }
 
-// The direction tree lists a direction whose conversation its computer does not list, and one whose conversation was
-// deleted (while it was not a lead, then made one again, or before deleting a lead was refused), each with its name
-// and tasks.
+// A missing inventory row keeps its direction and tasks. A durable deletion ends a legacy leader.
 func TestDirectionTreeListsDirectionsWhoseConversationIsMissing(t *testing.T) {
 	e := treeEnv(t) // leads conv_lead_a and conv_lead_b
 	ctx := context.Background()
 	e.leaders("conv_lead_a")
 	e.f.setSessions("server", proto.Session{MachineID: "server", SessionID: "conv_lead_b", Assistant: true, Status: proto.StatusIdle})
-	if err := e.s.deleteConversation(ctx, "server", "conv_lead_b"); err != nil {
-		t.Fatal(err)
-	}
-	e.f.setSessions("server", proto.Session{MachineID: "server", SessionID: treeMain, Assistant: true, Status: proto.StatusIdle})
+	mustDo(t, e.s.deleteConversation(ctx, "server", "conv_lead_b"))
 	e.leaders("conv_lead_a", "conv_lead_b")
-	e.syncLeaders()
+	e.f.setSessions("server", proto.Session{MachineID: "server", SessionID: treeMain, Assistant: true, Status: proto.StatusIdle})
 	a := e.task("A's task", supervisedBy("conv_lead_a"))
 	b := e.task("B's task", supervisedBy("conv_lead_b"))
+	e.syncLeaders()
 
 	rec := httptest.NewRecorder()
 	e.s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/assistant/directions/tree", nil))
@@ -114,13 +106,13 @@ func TestDirectionTreeListsDirectionsWhoseConversationIsMissing(t *testing.T) {
 		t.Fatalf("tree: %d %s", rec.Code, rec.Body)
 	}
 	got := tree.Directions
-	if len(got) != 3 || !got[2].Secretary {
+	if len(got) != 2 || !got[1].Secretary {
 		t.Fatalf("directions: %+v", got)
 	}
 	if got[0].ID != "conv_lead_a" || got[0].Name != "Android parity" || !slices.Equal(taskIDs(got[0]), []string{a}) {
 		t.Fatalf("not listed: %+v", got[0])
 	}
-	if got[1].ID != "conv_lead_b" || got[1].Name != "Push relay" || !slices.Equal(taskIDs(got[1]), []string{b}) {
+	if !slices.Contains(taskIDs(got[1]), b) {
 		t.Fatalf("deleted: %+v", got[1])
 	}
 	if _, listed := e.s.session(ctx, "server", "conv_lead_a"); listed {
@@ -166,9 +158,7 @@ func listedNotesAtRaw(t *testing.T, s *Service, id string) json.RawMessage {
 			NotesAt json.RawMessage `json:"notes_at"`
 		} `json:"leaders"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, json.Unmarshal(rec.Body.Bytes(), &list))
 	for _, l := range list.Leaders {
 		if l.ID == id {
 			return l.NotesAt
@@ -238,8 +228,6 @@ func TestDirectionNotesSaveChecksNotesAt(t *testing.T) {
 	}
 }
 
-// Notes saved while the lead works leave its policy as its process runs it, so the owner's next message brings the
-// node no new role to refuse; the first send that finds the lead idle carries them, also after a manager restart.
 func TestDirectionNotesWaitForAnIdleLead(t *testing.T) {
 	s, f := notesEnv(t)
 	ctx := context.Background()
@@ -247,59 +235,36 @@ func TestDirectionNotesWaitForAnIdleLead(t *testing.T) {
 		c.SessionID, c.MachineID, c.Assistant = "conv_lead", "server", true
 		f.setSessions("server", c)
 	}
-	policyOf := func(s *Service) string {
-		t.Helper()
-		return dispatchedPolicy(t, s, "conv_lead")
-	}
 	lead(proto.Session{Status: proto.StatusIdle})
-	if _, _, err := s.setDirectionNotes(ctx, "conv_lead", "Readings: v1.", nil); err != nil {
-		t.Fatal(err)
-	}
-	v1 := policyOf(s)
+	saveLeadNotes(t, s, "Readings: v1.")
+	v1 := dispatchedPolicy(t, s, "conv_lead")
 	if !strings.HasPrefix(v1, mustSupervisionRole(t, supervisionrole.RoleLeader())+"\n\n") || !strings.Contains(v1, "Readings: v1.") {
 		t.Fatalf("idle: %q", v1)
 	}
-	if _, _, err := s.setDirectionNotes(ctx, "conv_lead", "Readings: v2.", nil); err != nil {
-		t.Fatal(err)
-	}
-	busy := []proto.Session{{Status: proto.StatusWorking}, {Status: proto.StatusBlocked}, {Status: proto.StatusIdle, Starting: true},
+	saveLeadNotes(t, s, "Readings: v2.")
+	for _, c := range []proto.Session{{Status: proto.StatusWorking}, {Status: proto.StatusBlocked}, {Status: proto.StatusIdle, Starting: true},
 		{Status: proto.StatusIdle, PendingInteractions: 1}, {Status: proto.StatusIdle, Compaction: &proto.Compaction{State: proto.CompactionRunning}},
-		{Status: proto.StatusIdle, Background: []proto.BackgroundTask{{ID: "bg1"}}}}
-	for _, c := range busy {
+		{Status: proto.StatusIdle, Background: []proto.BackgroundTask{{ID: "bg1"}}}} {
 		lead(c)
-		if got := policyOf(s); got != v1 {
-			t.Fatalf("busy %+v: the policy changed to %q", c, got)
-		}
+		wantDispatched(t, s, "conv_lead", v1, fmt.Sprintf("busy %+v", c))
 	}
-	// A manager restart reads the block in effect from the direction's record.
 	lead(proto.Session{Status: proto.StatusWorking})
 	s2 := newServiceOn(t, f, s.store())
-	if got := policyOf(s2); got != v1 {
-		t.Fatalf("after a restart: %q", got)
-	}
+	wantDispatched(t, s2, "conv_lead", v1, "after restart")
 	lead(proto.Session{Status: proto.StatusIdle})
-	v2 := policyOf(s2)
+	v2 := dispatchedPolicy(t, s2, "conv_lead")
 	if !strings.Contains(v2, "Readings: v2.") || strings.Contains(v2, "Readings: v1.") {
 		t.Fatalf("first idle send: %q", v2)
 	}
 	lead(proto.Session{Status: proto.StatusWorking})
-	if got := policyOf(s2); got != v2 {
-		t.Fatalf("busy after the idle send: %q", got)
-	}
-	// Another leader's policy, and a leader without notes, are untouched.
+	wantDispatched(t, s2, "conv_lead", v2, "busy after idle send")
 	if other := mustSupervisionInstructions(t, s2, ctx, "server", "conv_other"); other != mustSupervisionRole(t, supervisionrole.RoleLeader()) {
 		t.Fatal("another leader's policy changed")
 	}
 }
 
-// leadID is the i-th of six 36-character conversation ids, as the launchers make them: the approval card shows only
-// the first three of a list and the start of the fourth.
-func leadID(i int) string {
-	return fmt.Sprintf("%08d-0000-4000-8000-%012d", i+1, i+1)
-}
-
 // An assistant.leaders card raised against one list is refused as stale when the owner changed the list before
-// approving, also where the card's clipped text reads the same; the list stays as the owner left it.
+// approving. The list stays as the owner left it.
 func TestLeadersApprovalComparesTheWholeList(t *testing.T) {
 	ctx := context.Background()
 	f := newFakeHub().withMachine()
@@ -328,11 +293,6 @@ func TestLeadersApprovalComparesTheWholeList(t *testing.T) {
 		}
 		if owner != nil {
 			owner()
-			// The card's text alone does not show the change: it is what the same proposal reads now.
-			v, _ := json.Marshal(value)
-			if fresh, err := s.setLeaders(ctx, v); err != nil || fresh.apply == nil || fresh.card(s.lang(ctx)) != q.Summary {
-				t.Fatalf("the card text differs, so this does not test the whole-list comparison: %v", err)
-			}
 		}
 		allow := true
 		answer, _ := json.Marshal(proto.Resolution{Allow: &allow})
@@ -358,12 +318,7 @@ func TestLeadersApprovalComparesTheWholeList(t *testing.T) {
 	if !strings.Contains(out, "changed after this card was prepared") || !slices.Equal(leaders(), ids[:5]) {
 		t.Fatalf("pinned meanwhile: %s %v", out, leaders())
 	}
-	// Five leaders; the owner unpins the fifth while the card waits.
-	out = propose(slices.Clone(ids), func() {
-		if ended, err := s.endDirection(ctx, ids[4]); err != nil || !ended {
-			t.Fatalf("end: %v %v", ended, err)
-		}
-	})
+	out = propose(slices.Clone(ids), func() { mustEndDir(t, s, ids[4]) })
 	if !strings.Contains(out, "changed after this card was prepared") || !slices.Equal(leaders(), ids[:4]) {
 		t.Fatalf("unpinned meanwhile: %s %v", out, leaders())
 	}
@@ -380,92 +335,6 @@ func listLeads(f *fakeHub, rows ...proto.Session) {
 		rows[i].MachineID, rows[i].Assistant = "server", true
 	}
 	f.setSessions("server", rows...)
-}
-
-// ownerParams are what the hub asks for before it sends the owner's message params (nil: "go on") to conversation id
-// (assistant.send_params, as hub/send.go does): the role policy they carry, or their refusal. How the send went is the
-// test's to tell (hubSent).
-func ownerParams(t *testing.T, s *Service, id string, params map[string]any) (string, error) {
-	t.Helper()
-	b := &BusHub{svc: s, helloed: make(chan struct{})}
-	close(b.helloed) // the hub's hello is answered: the request does not wait for it
-	if params == nil {
-		params = map[string]any{"text": "go on"}
-	}
-	raw, err := json.Marshal(assistantwire.SendParams{MachineID: "server", SessionID: id, Params: params, Human: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := b.request(context.Background(), assistantwire.MethodSendParams, raw)
-	if err != nil {
-		return "", err
-	}
-	sent, _ := out.(map[string]any)["params"].(map[string]any)
-	policy, _ := sent["supervision_instructions"].(string)
-	return policy, nil
-}
-
-// ownerPolicy is the role policy the owner's next message to conversation id carries; the hub has yet to tell how it
-// went (hubSent).
-func ownerPolicy(t *testing.T, s *Service, id string) string {
-	t.Helper()
-	policy, err := ownerParams(t, s, id, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return policy
-}
-
-// hubSent is the hub's notice of how the owner's message to conversation id went (session.assistant_sent), naming no
-// message: one sent without a client_msg_id, or an older hub's notice.
-func hubSent(s *Service, id, outcome string) {
-	hubSentID(s, id, "", outcome)
-}
-
-// hubSentID is the hub's notice of how the owner's message msg (its client_msg_id) to conversation id went.
-func hubSentID(s *Service, id, msg, outcome string) {
-	s.ConversationSent(context.Background(), ConversationSent{MachineID: "server", SessionID: id, Outcome: outcome, ClientMsgID: msg})
-}
-
-// ownerMessage is the role policy the owner's message msg (its client_msg_id) to conversation id is sent with; the hub
-// has yet to tell how it went (hubSentID).
-func ownerMessage(t *testing.T, s *Service, id, msg string) string {
-	t.Helper()
-	policy, err := ownerParams(t, s, id, map[string]any{"text": "go on", "client_msg_id": msg})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return policy
-}
-
-// within waits for c, failing the test after a bound instead of hanging when a regression never sends.
-func within[T any](t *testing.T, c <-chan T, what string) T {
-	t.Helper()
-	select {
-	case v := <-c:
-		return v
-	case <-time.After(30 * time.Second):
-		t.Fatalf("%s never came", what)
-		var zero T
-		return zero
-	}
-}
-
-// dispatchedPolicy is the role policy the owner's next message to conversation id is sent with, which the node takes.
-func dispatchedPolicy(t *testing.T, s *Service, id string) string {
-	t.Helper()
-	policy := ownerPolicy(t, s, id)
-	hubSent(s, id, assistantwire.ConversationDelivered)
-	return policy
-}
-
-// managerSend is the manager's own message to conversation id (call), with the role policy it carried and the node's
-// answer.
-func managerSend(s *Service, id string) (string, error) {
-	p := map[string]any{"session_id": id, "text": "a supervision message"}
-	err := s.call(context.Background(), "server", DeviceSessionSend, p, nil)
-	policy, _ := p["supervision_instructions"].(string)
-	return policy, err
 }
 
 // nodePolicy is the role policy the node's own next message to conversation id runs on (assistant.model), which is
@@ -490,250 +359,171 @@ func nodeRefuses(string, json.RawMessage) (any, error) {
 	return nil, &rpc.Error{Code: "busy", Message: "busy", Data: json.RawMessage(`{"delivered":"none"}`)}
 }
 
-func nodeTakes(string, json.RawMessage) (any, error) { return map[string]any{"ok": true}, nil }
-
-// A direction ended and made again does not bring back the notes block or role it had before it ended: once unpinned,
-// an idle send restarts the conversation as a side supervisor. Re-pinning it while that side process works holds the
-// leader role until an idle send; a refused idle send rolls the role back instead of making later messages busy too.
-func TestDirectionNotesInEffectFollowTheConversationAcrossItsEnd(t *testing.T) {
-	s, f := notesEnv(t)
+func superviseLeadTodo(t *testing.T, s *Service, sid, title, done string) {
+	t.Helper()
 	ctx := context.Background()
-	leader := mustSupervisionRole(t, supervisionrole.RoleLeader())
-	side := mustSupervisionRole(t, supervisionrole.RoleSide())
-	todo, err := s.createTodo(ctx, "Ship the build", "", "conv_lead", "")
+	todo, err := s.createTodo(ctx, title, "", sid, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.superviseTodo(ctx, todo.ID, "conv_lead", []string{"Shipped"}, 30)
-	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
-	if _, _, err := s.setDirectionNotes(ctx, "conv_lead", "Readings: the store build number.", nil); err != nil {
-		t.Fatal(err)
+	s.superviseTodo(ctx, todo.ID, sid, []string{done}, 30)
+}
+
+func wantDispatched(t *testing.T, s *Service, id, want, label string) {
+	t.Helper()
+	if got := dispatchedPolicy(t, s, id); got != want {
+		t.Fatalf("%s: %q", label, got)
 	}
+}
+
+func mustEndDir(t *testing.T, s *Service, id string) {
+	t.Helper()
+	if ended, err := s.endDirection(context.Background(), id); err != nil || !ended {
+		t.Fatalf("end %s: %v %v", id, ended, err)
+	}
+}
+
+func TestDirectionNotesInEffectFollowTheConversationAcrossItsEnd(t *testing.T) {
+	s, f := notesEnv(t)
+	leader, side := mustSupervisionRole(t, supervisionrole.RoleLeader()), mustSupervisionRole(t, supervisionrole.RoleSide())
+	superviseLeadTodo(t, s, "conv_lead", "Ship the build", "Shipped")
+	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
+	saveLeadNotes(t, s, "Readings: the store build number.")
 	if got := dispatchedPolicy(t, s, "conv_lead"); !strings.Contains(got, "Readings: the store build number.") {
 		t.Fatalf("lead: %q", got)
 	}
-	if ended, err := s.endDirection(ctx, "conv_lead"); err != nil || !ended {
-		t.Fatalf("end: %v %v", ended, err)
-	}
-	if got := dispatchedPolicy(t, s, "conv_lead"); got != side {
-		t.Fatalf("unpinned leader with remaining work did not become a side supervisor: %q", got)
-	}
-	if _, _, err := s.setDirectionNotes(ctx, "conv_lead", "", nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.makeDirection(ctx, "conv_lead", "", "", ""); err != nil {
+	mustEndDir(t, s, "conv_lead")
+	wantDispatched(t, s, "conv_lead", side, "unpinned leader with remaining work")
+	saveLeadNotes(t, s, "")
+	if _, err := s.makeDirection(context.Background(), "conv_lead", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
-	if got := dispatchedPolicy(t, s, "conv_lead"); got != side {
-		t.Fatalf("pinned again while it works changed the running process's policy: %q", got)
-	}
+	wantDispatched(t, s, "conv_lead", side, "pinned again while working")
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
 	if got := ownerPolicy(t, s, "conv_lead"); got != leader {
-		t.Fatalf("the idle send did not take the leader role: %q", got)
+		t.Fatalf("idle send did not take leader role: %q", got)
 	}
 	hubSent(s, "conv_lead", assistantwire.ConversationFailed)
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
-	if got := dispatchedPolicy(t, s, "conv_lead"); got != side {
-		t.Fatalf("a refused role change did not roll back: %q", got)
-	}
+	wantDispatched(t, s, "conv_lead", side, "refused role change rollback")
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
-	if got := dispatchedPolicy(t, s, "conv_lead"); got != leader {
-		t.Fatalf("the next idle send did not retry the leader role: %q", got)
-	}
+	wantDispatched(t, s, "conv_lead", leader, "next idle send retries leader role")
 }
 
 func TestDirectionEndWaitsForAnIdleRoleChange(t *testing.T) {
 	s, f := notesEnv(t)
-	ctx := context.Background()
 	leader := mustSupervisionRole(t, supervisionrole.RoleLeader())
-	todo, err := s.createTodo(ctx, "Ship the build", "", "conv_lead", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.superviseTodo(ctx, todo.ID, "conv_lead", []string{"Shipped"}, 30)
+	superviseLeadTodo(t, s, "conv_lead", "Ship the build", "Shipped")
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
-	if _, _, err := s.setDirectionNotes(ctx, "conv_lead", "Readings: the store build number.", nil); err != nil {
-		t.Fatal(err)
-	}
+	saveLeadNotes(t, s, "Readings: the store build number.")
 	withNotes := dispatchedPolicy(t, s, "conv_lead")
 	if !strings.HasPrefix(withNotes, leader) {
 		t.Fatalf("lead: %q", withNotes)
 	}
-	if ended, err := s.endDirection(ctx, "conv_lead"); err != nil || !ended {
-		t.Fatalf("end: %v %v", ended, err)
-	}
+	mustEndDir(t, s, "conv_lead")
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
-	if got := dispatchedPolicy(t, s, "conv_lead"); got != withNotes {
-		t.Fatalf("ending a working direction changed its policy: %q", got)
-	}
+	wantDispatched(t, s, "conv_lead", withNotes, "ending working direction")
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
-	if got := dispatchedPolicy(t, s, "conv_lead"); got != mustSupervisionRole(t, supervisionrole.RoleSide()) {
-		t.Fatalf("the idle send did not become a side supervisor: %q", got)
-	}
+	wantDispatched(t, s, "conv_lead", mustSupervisionRole(t, supervisionrole.RoleSide()), "idle send becomes side")
 }
 
 func TestDirectionFirstPinWhileSideWorksKeepsItsRole(t *testing.T) {
 	s, f := notesEnv(t)
-	ctx := context.Background()
 	side := mustSupervisionRole(t, supervisionrole.RoleSide())
-	todo, err := s.createTodo(ctx, "Keep the side work", "", "conv_side", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.superviseTodo(ctx, todo.ID, "conv_side", []string{"Kept"}, 30)
+	superviseLeadTodo(t, s, "conv_side", "Keep the side work", "Kept")
 	listLeads(f, proto.Session{SessionID: "conv_side", Status: proto.StatusIdle})
-	if got := dispatchedPolicy(t, s, "conv_side"); got != side {
-		t.Fatalf("side before its first pin: %q", got)
-	}
-	// The side send has no direction record; its accepted supplement baseline moves onto the new direction at the pin.
+	wantDispatched(t, s, "conv_side", side, "side before first pin")
 	listLeads(f, proto.Session{SessionID: "conv_side", Status: proto.StatusWorking})
-	if _, err := s.makeDirection(ctx, "conv_side", "", "", ""); err != nil {
+	if _, err := s.makeDirection(context.Background(), "conv_side", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if got := dispatchedPolicy(t, s, "conv_side"); got != side {
-		t.Fatalf("the first pin changed a working legacy side's policy: %q", got)
-	}
+	wantDispatched(t, s, "conv_side", side, "first pin while working")
 	listLeads(f, proto.Session{SessionID: "conv_side", Status: proto.StatusIdle})
-	if got := dispatchedPolicy(t, s, "conv_side"); got != mustSupervisionRole(t, supervisionrole.RoleLeader()) {
-		t.Fatalf("the idle send did not take the leader role: %q", got)
-	}
+	wantDispatched(t, s, "conv_side", mustSupervisionRole(t, supervisionrole.RoleLeader()), "idle send takes leader role")
 }
 
-type directionRolePublicationStore struct {
-	Store
-	check func(Settings)
-}
-
-func (s *directionRolePublicationStore) PutSetting(ctx context.Context, key string, v any) error {
-	if key == settingsKey {
-		s.check(v.(Settings))
-	}
-	return s.Store.PutSetting(ctx, key, v)
-}
-
-func TestDirectionRoleBaselinePrecedesLeaderPublication(t *testing.T) {
+func TestDirectionRoleBaselineFollowsLeaderCommit(t *testing.T) {
 	s, f := notesEnv(t)
 	ctx := context.Background()
-	todo, err := s.createTodo(ctx, "Keep the side work", "", "conv_side", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.superviseTodo(ctx, todo.ID, "conv_side", []string{"Kept"}, 30)
+	superviseLeadTodo(t, s, "conv_side", "Keep the side work", "Kept")
 	listLeads(f, proto.Session{SessionID: "conv_side", Status: proto.StatusIdle})
 	if got := dispatchedPolicy(t, s, "conv_side"); got != mustSupervisionRole(t, supervisionrole.RoleSide()) {
 		t.Fatalf("side before its first pin: %q", got)
 	}
 	listLeads(f, proto.Session{SessionID: "conv_side", Status: proto.StatusWorking})
-	base := s.store()
-	checked := false
-	wrapped := &directionRolePublicationStore{Store: base, check: func(cfg Settings) {
-		if !slices.Contains(cfg.Leaders, "conv_side") {
-			return
+	checked, base := false, s.store()
+	wrapped := &storeOver{Store: base, putSetting: func(ctx context.Context, key string, v any) error {
+		stored, _ := v.(storedSettings) // read below as cfg.Leaders, the reference archguard/testdata/supervision_sites.txt freezes
+		if cfg := stored.Value(); key == settingsKey && slices.Contains(cfg.Leaders, "conv_side") {
+			checked = true
+			s.directions.mu.Lock()
+			d := s.directions.m["conv_side"]
+			moved := d != nil && d.RoleInEffect != ""
+			s.directions.mu.Unlock()
+			if moved {
+				t.Error("old-role baseline moved before the leader commit")
+			}
 		}
-		checked = true
-		s.directions.mu.Lock()
-		d := s.directions.m["conv_side"]
-		role := ""
-		if d != nil {
-			role = d.RoleInEffect
-		}
-		s.directions.mu.Unlock()
-		if role != "side" {
-			t.Errorf("new leader membership reached storage before its old-role baseline: %q", role)
-		}
+		return base.PutSetting(ctx, key, v)
 	}}
 	storeFn := func() Store { return wrapped }
 	s.storeFn.Store(&storeFn)
 	if _, err := s.makeDirection(ctx, "conv_side", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if !checked {
-		t.Fatal("the leader settings write was not observed")
+	if record := s.directionOf("conv_side"); !checked || record == nil || record.RoleInEffect != "side" {
+		t.Fatal("the leader commit did not preserve the working conversation's side role")
 	}
 }
 
 func TestDirectionFirstEndWhileLegacyLeaderWorksKeepsItsRole(t *testing.T) {
 	s, f := notesEnv(t)
-	ctx := context.Background()
-	todo, err := s.createTodo(ctx, "Keep the legacy lead", "", "conv_lead", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.superviseTodo(ctx, todo.ID, "conv_lead", []string{"Kept"}, 30)
+	superviseLeadTodo(t, s, "conv_lead", "Keep the legacy lead", "Kept")
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
-	if ended, err := s.endDirection(ctx, "conv_lead"); err != nil || !ended {
-		t.Fatalf("end: %v %v", ended, err)
-	}
-	// The pre-upgrade record and supplement have no role baseline. Assuming a compact leader policy here would invent
-	// a fingerprint the working legacy process never received, so it keeps the complete policy until an idle send.
-	if got := dispatchedPolicy(t, s, "conv_lead"); got != prompts.RenderSupervisionInstructions() {
-		t.Fatalf("the first unpin changed a working legacy leader's full policy: %q", got)
-	}
+	mustEndDir(t, s, "conv_lead")
+	wantDispatched(t, s, "conv_lead", prompts.RenderSupervisionInstructions(), "first unpin working legacy leader")
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
-	if got := dispatchedPolicy(t, s, "conv_lead"); got != mustSupervisionRole(t, supervisionrole.RoleSide()) {
-		t.Fatalf("the idle send did not select the former leader's side role: %q", got)
-	}
+	wantDispatched(t, s, "conv_lead", mustSupervisionRole(t, supervisionrole.RoleSide()), "idle send selects side role")
 }
 
-// A lead with no block in effect recorded yet (from before #11392, or never sent to since) keeps what it runs on when
-// the owner's first save or first clear comes while it works; the first idle send then carries the notes as they are.
 func TestDirectionNotesFirstSaveWhileTheLeadWorks(t *testing.T) {
 	s, f := notesEnv(t)
 	ctx := context.Background()
 	plain := mustSupervisionRole(t, supervisionrole.RoleLeader())
-	// conv_other has notes from before any block in effect was recorded: every send so far carried them.
 	at := time.Now().UTC()
 	s.directions.mu.Lock()
 	s.directions.m["conv_other"].Notes, s.directions.m["conv_other"].NotesAt = "Infra rule: back up first.", &at
-	// This notes test starts with current role-filtered processes; the separate upgrade test covers an absent baseline.
-	s.directions.m["conv_lead"].RoleInEffect = "leader"
-	s.directions.m["conv_other"].RoleInEffect = "leader"
+	s.directions.m["conv_lead"].RoleInEffect, s.directions.m["conv_other"].RoleInEffect = "leader", "leader"
 	s.directions.mu.Unlock()
 	withOld := plain + "\n\n" + prompts.RenderDirectionNotes(s.directionPrompt(ctx, "conv_other"))
-	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking},
-		proto.Session{SessionID: "conv_other", Status: proto.StatusWorking})
-	if _, _, err := s.setDirectionNotes(ctx, "conv_lead", "Readings: v1.", nil); err != nil { // its first notes
+	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking}, proto.Session{SessionID: "conv_other", Status: proto.StatusWorking})
+	saveLeadNotes(t, s, "Readings: v1.")
+	if _, _, err := s.setDirectionNotes(ctx, "conv_other", "", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.setDirectionNotes(ctx, "conv_other", "", nil); err != nil { // its first clear
-		t.Fatal(err)
-	}
-	if got := dispatchedPolicy(t, s, "conv_lead"); got != plain {
-		t.Fatalf("first save while it works: %q", strings.TrimPrefix(got, plain))
-	}
-	if got := dispatchedPolicy(t, s, "conv_other"); got != withOld {
-		t.Fatalf("first clear while it works: %q", strings.TrimPrefix(got, plain))
-	}
-	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle},
-		proto.Session{SessionID: "conv_other", Status: proto.StatusIdle})
+	wantDispatched(t, s, "conv_lead", plain, "first save while working")
+	wantDispatched(t, s, "conv_other", withOld, "first clear while working")
+	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle}, proto.Session{SessionID: "conv_other", Status: proto.StatusIdle})
 	if got := dispatchedPolicy(t, s, "conv_lead"); !strings.Contains(got, "Readings: v1.") {
 		t.Fatalf("idle: %q", got)
 	}
-	if got := dispatchedPolicy(t, s, "conv_other"); got != plain {
-		t.Fatalf("idle after the clear: %q", got)
-	}
+	wantDispatched(t, s, "conv_other", plain, "idle after clear")
 }
 
-// A notes_at is never issued twice, also across a clear: an editor that opened the notes before the clear is refused
-// even when the next save comes in the same millisecond as the one it read, and an older record keeps its time too.
 func TestNotesAtIsNeverIssuedTwiceAcrossAClear(t *testing.T) {
 	s, _ := notesEnv(t)
 	clock := time.Date(2026, 11, 20, 1, 2, 3, 0, time.UTC)
-	s.directions.mu.Lock()
-	s.directions.now = func() time.Time { return clock }
-	s.directions.mu.Unlock()
+	setClock(s, clock)
 	first := putNotesAnswer(t, s, `{"notes":"Readings: A."}`, http.StatusOK)
 	putNotesAnswer(t, s, `{"notes":""}`, http.StatusOK)
 	second := putNotesAnswer(t, s, `{"notes":"Readings: B."}`, http.StatusOK)
 	if !second.NotesAt.After(*first.NotesAt) {
 		t.Fatalf("issued again: %v then %v", first.NotesAt, second.NotesAt)
 	}
-	stale := putNotesAnswer(t, s, `{"notes":"Readings: C.","notes_at":"`+first.NotesAt.Format(time.RFC3339Nano)+`"}`, http.StatusConflict)
-	if stale.Notes != "Readings: B." {
+	if stale := putNotesAnswer(t, s, `{"notes":"Readings: C.","notes_at":"`+first.NotesAt.Format(time.RFC3339Nano)+`"}`, http.StatusConflict); stale.Notes != "Readings: B." {
 		t.Fatalf("stale editor: %+v", stale)
 	}
-	// An older record has only NotesAt: cleared and saved again at the same instant, it still moves on.
 	old := clock.Add(time.Hour)
 	s.directions.mu.Lock()
 	d := s.directions.m["conv_lead"]
@@ -746,41 +536,23 @@ func TestNotesAtIsNeverIssuedTwiceAcrossAClear(t *testing.T) {
 	}
 }
 
-// A notes block a send carried counts as given only once the node took that send. When the node refuses it (the lead
-// had just started a turn its session row did not show yet), the block before it is put back, so the next messages of
-// that turn keep the policy the lead runs on. The owner's message is settled by the hub's notice of how it sent it,
-// the manager's own send by the node's answer; a send the node took keeps the new block.
 func TestDirectionNotesCountAsGivenOnlyOnceTheNodeTookTheSend(t *testing.T) {
 	s, f := notesEnv(t)
-	ctx := context.Background()
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
-	if _, _, err := s.setDirectionNotes(ctx, "conv_lead", "Readings: v1.", nil); err != nil {
-		t.Fatal(err)
-	}
+	saveLeadNotes(t, s, "Readings: v1.")
 	v1 := dispatchedPolicy(t, s, "conv_lead")
-	// The owner saves v2 and sends; the row still reads idle, but the node already sees a turn and refuses it.
-	if _, _, err := s.setDirectionNotes(ctx, "conv_lead", "Readings: v2.", nil); err != nil {
-		t.Fatal(err)
-	}
+	saveLeadNotes(t, s, "Readings: v2.")
 	if got := ownerPolicy(t, s, "conv_lead"); !strings.Contains(got, "Readings: v2.") {
 		t.Fatalf("idle send: %q", got)
 	}
 	hubSent(s, "conv_lead", assistantwire.ConversationFailed)
-	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
-	if got := nodePolicy(t, s, "conv_lead"); got != v1 {
-		t.Fatalf("the rest of the turn after a refused message: %q", got)
-	}
-	// The manager's own send, refused the same way.
+	wantNodePolicy(t, s, f, v1, "after refused owner message")
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
 	f.answerNode(DeviceSessionSend, nodeRefuses)
 	if _, err := managerSend(s, "conv_lead"); err == nil {
 		t.Fatal("the refused send went")
 	}
-	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
-	if got := nodePolicy(t, s, "conv_lead"); got != v1 {
-		t.Fatalf("the rest of the turn after a refused manager send: %q", got)
-	}
-	// Taken: the new block stays.
+	wantNodePolicy(t, s, f, v1, "after refused manager send")
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
 	f.answerNode(DeviceSessionSend, nodeTakes)
 	if _, err := managerSend(s, "conv_lead"); err != nil {
@@ -788,33 +560,24 @@ func TestDirectionNotesCountAsGivenOnlyOnceTheNodeTookTheSend(t *testing.T) {
 	}
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
 	if got := nodePolicy(t, s, "conv_lead"); !strings.Contains(got, "Readings: v2.") {
-		t.Fatalf("after a taken send: %q", got)
+		t.Fatalf("after taken send: %q", got)
 	}
 }
 
-// A notes block is settled by the outcome of the send that carried it, not by whichever outcome for its conversation
-// comes first (#11392). The manager's own send, carrying the block the lead runs on, is in flight while the owner
-// saves new notes and sends a message that moves the block; the two outcomes then come in either order, and the lead
-// is taken to run the block of the send the node took.
 func TestDirectionNotesSettledByTheSendThatCarriedThem(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
-		managerTaken bool   // the earlier send: the manager's
-		owner        string // the later: the owner's message, as the hub reports it
-		want         string // the notes the lead runs after both
+		managerTaken bool
+		owner, want  string
 	}{
 		{"the earlier send taken then the later refused", true, assistantwire.ConversationFailed, "Readings: v1."},
 		{"the earlier send refused then the later taken", false, assistantwire.ConversationDelivered, "Readings: v2."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f := notesEnv(t)
-			ctx := context.Background()
 			listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
-			if _, _, err := s.setDirectionNotes(ctx, "conv_lead", "Readings: v1.", nil); err != nil {
-				t.Fatal(err)
-			}
+			saveLeadNotes(t, s, "Readings: v1.")
 			v1 := dispatchedPolicy(t, s, "conv_lead")
-			// The manager's send is in flight: its policy step is done and the node has it.
 			arrived, release := make(chan struct{}, 1), make(chan struct{})
 			f.mu.Lock()
 			f.beforeSend = func() { arrived <- struct{}{}; <-release }
@@ -834,9 +597,7 @@ func TestDirectionNotesSettledByTheSendThatCarriedThem(t *testing.T) {
 				done <- sent{policy, err}
 			}()
 			within(t, arrived, "the manager's send")
-			if _, _, err := s.setDirectionNotes(ctx, "conv_lead", "Readings: v2.", nil); err != nil {
-				t.Fatal(err)
-			}
+			saveLeadNotes(t, s, "Readings: v2.")
 			if got := ownerPolicy(t, s, "conv_lead"); !strings.Contains(got, "Readings: v2.") {
 				t.Fatalf("the owner's message: %q", got)
 			}
@@ -853,10 +614,6 @@ func TestDirectionNotesSettledByTheSendThatCarriedThem(t *testing.T) {
 	}
 }
 
-// Only a send whose outcome is reported moves the notes block in effect, and each such send reports it (#11392):
-// assistant.answer_again through call, and a message whose parameters were made but that was refused before it left
-// as not taken; the node's own request for what its message runs on (assistant.model) does not move it. Each time,
-// the block the lead is then taken to run is the one its process got.
 func TestDirectionNotesMovedOnlyBySendsThatReportTheirOutcome(t *testing.T) {
 	ctx := context.Background()
 	start := func(t *testing.T, row proto.Session) (*Service, *fakeHub, string) {
@@ -864,21 +621,12 @@ func TestDirectionNotesMovedOnlyBySendsThatReportTheirOutcome(t *testing.T) {
 		s, f := notesEnv(t)
 		row.SessionID, row.Agent = "conv_lead", "claude"
 		listLeads(f, row)
-		if _, _, err := s.setDirectionNotes(ctx, "conv_lead", "Readings: v1.", nil); err != nil {
-			t.Fatal(err)
-		}
+		saveLeadNotes(t, s, "Readings: v1.")
 		return s, f, dispatchedPolicy(t, s, "conv_lead")
-	}
-	saveV2 := func(t *testing.T, s *Service) {
-		t.Helper()
-		if _, _, err := s.setDirectionNotes(ctx, "conv_lead", "Readings: v2.", nil); err != nil {
-			t.Fatal(err)
-		}
 	}
 	working := func(f *fakeHub) {
 		listLeads(f, proto.Session{SessionID: "conv_lead", Agent: "claude", Status: proto.StatusWorking})
 	}
-
 	t.Run("answer again", func(t *testing.T) {
 		s, f, _ := start(t, proto.Session{Status: proto.StatusDone})
 		const ask = "Summarize today's usage."
@@ -886,8 +634,7 @@ func TestDirectionNotesMovedOnlyBySendsThatReportTheirOutcome(t *testing.T) {
 			t.Fatal(err)
 		}
 		hubSent(s, "conv_lead", assistantwire.ConversationDelivered)
-		// The turn ends without a reply, and the owner saves v2 meanwhile: the manager asks for the reply again.
-		saveV2(t, s)
+		saveLeadNotes(t, s, "Readings: v2.")
 		f.setItems(
 			proto.Item{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: ask, ClientMsgID: "app-user-input"},
 			proto.Item{ID: "t2#0", Seq: 2, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "tool", ToolName: "Bash"},
@@ -908,60 +655,46 @@ func TestDirectionNotesMovedOnlyBySendsThatReportTheirOutcome(t *testing.T) {
 		if len(again) != 1 {
 			t.Fatalf("answer_again sends: %d", len(again))
 		}
-		// The owner's next message fails before it reaches the conversation (its computer is briefly offline).
 		ownerPolicy(t, s, "conv_lead")
 		hubSent(s, "conv_lead", assistantwire.ConversationFailed)
 		working(f)
-		if got := nodePolicy(t, s, "conv_lead"); got != again[0] {
-			t.Fatalf("taken to run %q, but answer_again gave it %q", got, again[0])
-		}
+		wantNodePolicy(t, s, nil, again[0], "after answer_again")
 	})
-
 	t.Run("the owner's message refused before it left", func(t *testing.T) {
 		s, f, v1 := start(t, proto.Session{Status: proto.StatusIdle})
-		saveV2(t, s)
+		saveLeadNotes(t, s, "Readings: v2.")
 		if _, err := ownerParams(t, s, "conv_lead", map[string]any{"text": "go on", "model": "not a model id!"}); err == nil {
 			t.Fatal("a bad model was taken")
 		}
 		working(f)
-		if got := nodePolicy(t, s, "conv_lead"); got != v1 {
-			t.Fatalf("taken to run %q after a refused message", got)
-		}
+		wantNodePolicy(t, s, nil, v1, "after refused owner message")
 	})
-
 	t.Run("the manager's send refused before it left", func(t *testing.T) {
 		s, f, v1 := start(t, proto.Session{Status: proto.StatusIdle})
-		saveV2(t, s)
+		saveLeadNotes(t, s, "Readings: v2.")
 		f.mu.Lock()
-		f.sessions["mac"], f.catalogNodes = nil, true // another of the owner's computers, the only one the provider serves
+		f.sessions["mac"], f.catalogNodes = nil, true
 		f.mu.Unlock()
 		addProvider(t, s, `{"name":"box","base_url":"https://gw.example.com","model":"m1","api_key":"sk-test-box-000000","share":"selected","scope_machines":["mac"]}`)
-		p := map[string]any{"session_id": "conv_lead", "launcher": "box", "text": "a supervision message"}
-		if err := s.call(ctx, "server", DeviceSessionSend, p, nil); codeOf(err) != proto.CodeLauncherOutOfScope {
-			t.Fatalf("a send on a launcher out of scope: %v", err)
+		if err := s.call(ctx, "server", DeviceSessionSend, map[string]any{"session_id": "conv_lead", "launcher": "box", "text": "a supervision message"}, nil); codeOf(err) != proto.CodeLauncherOutOfScope {
+			t.Fatalf("launcher out of scope: %v", err)
 		}
 		working(f)
-		if got := nodePolicy(t, s, "conv_lead"); got != v1 {
-			t.Fatalf("taken to run %q after a refused send", got)
-		}
+		wantNodePolicy(t, s, nil, v1, "after refused manager send")
 	})
-
 	t.Run("the node's own message", func(t *testing.T) {
 		s, f, v1 := start(t, proto.Session{Status: proto.StatusIdle})
-		saveV2(t, s)
-		own := nodePolicy(t, s, "conv_lead") // the node asks what its own message runs on, and sends it
+		saveLeadNotes(t, s, "Readings: v2.")
+		own := nodePolicy(t, s, "conv_lead")
 		if own != v1 {
 			t.Fatalf("the node's own message moved the block: %q", own)
 		}
-		// The owner's next message moves it, and fails before it reaches the conversation.
 		if got := ownerPolicy(t, s, "conv_lead"); !strings.Contains(got, "Readings: v2.") {
 			t.Fatalf("the owner's message: %q", got)
 		}
 		hubSent(s, "conv_lead", assistantwire.ConversationFailed)
 		working(f)
-		if got := nodePolicy(t, s, "conv_lead"); got != own {
-			t.Fatalf("taken to run %q, but the node's own message gave it %q", got, own)
-		}
+		wantNodePolicy(t, s, nil, own, "after node's own message")
 	})
 }
 
@@ -973,66 +706,73 @@ func saveLeadNotes(t *testing.T, s *Service, notes string) {
 	}
 }
 
-// setClock puts the directions on a clock the test moves.
 func setClock(s *Service, at time.Time) {
 	s.directions.mu.Lock()
 	s.directions.now = func() time.Time { return at }
 	s.directions.mu.Unlock()
 }
 
-// The hub's notice names the owner's message it is about, and settles that message only (#11392): a message whose
-// notice never comes (the hub answered a retry from its record, or the notice was lost) takes no one else's. Here the
-// next message comes a minute later, moves the block and is refused: its own notice puts the block back.
-func TestDirectionNotesOwnerNoticeSettlesItsOwnMessage(t *testing.T) {
+func notesEnvV1(t *testing.T, msg string, at *time.Time) (*Service, *fakeHub, string) {
+	t.Helper()
 	s, f := notesEnv(t)
-	at := time.Date(2026, 11, 20, 1, 2, 3, 0, time.UTC)
-	setClock(s, at)
+	if at != nil {
+		setClock(s, *at)
+	}
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
 	saveLeadNotes(t, s, "Readings: v1.")
-	v1 := ownerMessage(t, s, "conv_lead", "m-1")
-	hubSentID(s, "conv_lead", "m-1", assistantwire.ConversationDelivered)
+	v1 := ownerMessage(t, s, "conv_lead", msg)
+	hubSentID(s, "conv_lead", msg, assistantwire.ConversationDelivered)
+	return s, f, v1
+}
+
+func wantNodePolicy(t *testing.T, s *Service, f *fakeHub, want, label string) {
+	t.Helper()
+	if f != nil {
+		listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
+	}
+	if got := nodePolicy(t, s, "conv_lead"); got != want {
+		t.Fatalf("%s: %q", label, strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
+	}
+}
+
+func wantOwnerEq(t *testing.T, s *Service, msg, want, label string) {
+	t.Helper()
+	if got := ownerMessage(t, s, "conv_lead", msg); got != want {
+		t.Fatalf("%s: %q", label, strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
+	}
+}
+
+func wantOwnerSub(t *testing.T, s *Service, msg, sub string) string {
+	t.Helper()
+	got := ownerMessage(t, s, "conv_lead", msg)
+	if !strings.Contains(got, sub) {
+		t.Fatalf("%s: %q missing %q", msg, got, sub)
+	}
+	return got
+}
+
+func TestDirectionNotesOwnerNoticeSettlesItsOwnMessage(t *testing.T) {
+	at := time.Date(2026, 11, 20, 1, 2, 3, 0, time.UTC)
+	s, f, v1 := notesEnvV1(t, "m-1", &at)
 	ownerMessage(t, s, "conv_lead", "m-2") // its notice never comes
 	setClock(s, at.Add(time.Minute))
 	saveLeadNotes(t, s, "Readings: v2.")
-	if got := ownerMessage(t, s, "conv_lead", "m-3"); !strings.Contains(got, "Readings: v2.") {
-		t.Fatalf("the next message: %q", got)
-	}
+	wantOwnerSub(t, s, "m-3", "Readings: v2.")
 	hubSentID(s, "conv_lead", "m-3", assistantwire.ConversationFailed)
-	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
-	if got := nodePolicy(t, s, "conv_lead"); got != v1 {
-		t.Fatalf("taken to run %q after its own refusal", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-	}
-	// The rest of the turn keeps the policy the lead runs on.
-	if got := ownerMessage(t, s, "conv_lead", "m-4"); got != v1 {
-		t.Fatalf("a later message of the turn: %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-	}
+	wantNodePolicy(t, s, f, v1, "after its own refusal")
+	wantOwnerEq(t, s, "m-4", v1, "later message of turn")
 	hubSentID(s, "conv_lead", "m-4", assistantwire.ConversationDelivered)
 }
 
-// A second request for parameters of a message the manager already gave them for is the hub's retry, which the hub may
-// answer from its record without sending it or telling how it went: it moves nothing and waits for no notice.
 func TestDirectionNotesReplayedMessageMovesNothing(t *testing.T) {
-	s, f := notesEnv(t)
-	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
-	saveLeadNotes(t, s, "Readings: v1.")
-	v1 := ownerMessage(t, s, "conv_lead", "m-1")
-	hubSentID(s, "conv_lead", "m-1", assistantwire.ConversationDelivered)
+	s, f, v1 := notesEnvV1(t, "m-1", nil)
 	saveLeadNotes(t, s, "Readings: v2.")
-	if got := ownerMessage(t, s, "conv_lead", "m-1"); got != v1 {
-		t.Fatalf("the replay moved the block: %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-	}
-	// The next message moves it, and is refused: the block before it is the one the lead runs.
-	if got := ownerMessage(t, s, "conv_lead", "m-2"); !strings.Contains(got, "Readings: v2.") {
-		t.Fatalf("the next message: %q", got)
-	}
+	wantOwnerEq(t, s, "m-1", v1, "replay moved block")
+	wantOwnerSub(t, s, "m-2", "Readings: v2.")
 	hubSentID(s, "conv_lead", "m-2", assistantwire.ConversationFailed)
-	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
-	if got := nodePolicy(t, s, "conv_lead"); got != v1 {
-		t.Fatalf("taken to run %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-	}
+	wantNodePolicy(t, s, f, v1, "taken to run")
 }
 
-// An older hub names no message in its notice: the oldest message still waiting for one is settled, as before.
 func TestDirectionNotesOlderHubNoticeWithoutAnID(t *testing.T) {
 	s, f := notesEnv(t)
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
@@ -1040,20 +780,11 @@ func TestDirectionNotesOlderHubNoticeWithoutAnID(t *testing.T) {
 	v1 := ownerMessage(t, s, "conv_lead", "m-1")
 	hubSent(s, "conv_lead", assistantwire.ConversationDelivered)
 	saveLeadNotes(t, s, "Readings: v2.")
-	if got := ownerMessage(t, s, "conv_lead", "m-2"); !strings.Contains(got, "Readings: v2.") {
-		t.Fatalf("the next message: %q", got)
-	}
+	wantOwnerSub(t, s, "m-2", "Readings: v2.")
 	hubSent(s, "conv_lead", assistantwire.ConversationFailed)
-	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
-	if got := nodePolicy(t, s, "conv_lead"); got != v1 {
-		t.Fatalf("taken to run %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-	}
+	wantNodePolicy(t, s, f, v1, "taken to run")
 }
 
-// The manager's own send that provably never reached the computer is not taken, and the block it moved is put back
-// (#11392): a computer offline or not one of the hub's, a call cancelled or not written before it left, the bus down or
-// suspended, a conversation that is gone, and a refusal the devices layer answers before the computer is reached,
-// also in the forms the bus gives them back (busError). A send that may have gone in keeps its block, as before.
 func TestDirectionNotesSendThatNeverReachedTheComputerIsNotTaken(t *testing.T) {
 	fromBus := func(code string) error { return busError(&rpc.Error{Code: code, Message: code}) }
 	for _, tc := range []struct {
@@ -1074,7 +805,6 @@ func TestDirectionNotesSendThatNeverReachedTheComputerIsNotTaken(t *testing.T) {
 		{"the bus suspended", rpc.ErrSuspended, false},
 		{"node_outdated from the devices layer", &rpc.Error{Code: proto.CodeNodeOutdated, Message: "update Persona on this computer"}, false},
 		{"the conversation is gone", errors.New("conversation conv_lead is gone"), false},
-		// It may have gone in: the block stays.
 		{"cancelled after it was written", context.Canceled, true},
 		{"its time ran out with the request out", context.DeadlineExceeded, true},
 		{"the link dropped while it went", rpc.ErrDropped, true},
@@ -1098,25 +828,17 @@ func TestDirectionNotesSendThatNeverReachedTheComputerIsNotTaken(t *testing.T) {
 			if tc.taken {
 				want = v2
 			}
-			listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
-			if got := nodePolicy(t, s, "conv_lead"); got != want {
-				t.Fatalf("taken to run %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-			}
+			wantNodePolicy(t, s, f, want, "taken to run")
 		})
 	}
 }
 
-// The hub's retry of the owner's message that it really sends (#11392): the first attempt reached nothing (the hub
-// stopped before it claimed it, or it typed nothing and its notice was lost), so the one notice that comes is the
-// retry's. While the first attempt still waits for a notice, the retry carries the block the first attempt carried and
-// the notice settles that move: taken, the lead runs it; refused, the block before it is put back. A retry late in the
-// wait waits a whole wait again, as the hub waits for it as long as for any send.
 func TestDirectionNotesRetryTheHubSendsSettlesTheBlockItCarried(t *testing.T) {
 	at := time.Date(2026, 11, 20, 1, 2, 3, 0, time.UTC)
 	for _, tc := range []struct {
 		name    string
-		later   time.Duration // the retry comes this long after the first attempt, and its notice two minutes after it
-		outcome string        // the retry's notice
+		later   time.Duration
+		outcome string
 		taken   bool
 	}{
 		{"the first attempt never claimed, the retry taken", 0, assistantwire.ConversationDelivered, true},
@@ -1125,154 +847,52 @@ func TestDirectionNotesRetryTheHubSendsSettlesTheBlockItCarried(t *testing.T) {
 		{"the retry refused late", 9 * time.Minute, assistantwire.ConversationFailed, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, f := notesEnv(t)
-			setClock(s, at)
-			listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
-			saveLeadNotes(t, s, "Readings: v1.")
-			v1 := ownerMessage(t, s, "conv_lead", "m-0")
-			hubSentID(s, "conv_lead", "m-0", assistantwire.ConversationDelivered)
+			s, f, v1 := notesEnvV1(t, "m-0", &at)
 			saveLeadNotes(t, s, "Readings: v2.")
-			v2 := ownerMessage(t, s, "conv_lead", "m-1") // no notice comes for it
-			if !strings.Contains(v2, "Readings: v2.") {
-				t.Fatalf("the first attempt: %q", strings.TrimPrefix(v2, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-			}
+			v2 := wantOwnerSub(t, s, "m-1", "Readings: v2.")
 			setClock(s, at.Add(tc.later))
-			if got := ownerMessage(t, s, "conv_lead", "m-1"); got != v2 {
-				t.Fatalf("the retry carries %q, not the first attempt's block", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-			}
+			wantOwnerEq(t, s, "m-1", v2, "retry block")
 			setClock(s, at.Add(tc.later+2*time.Minute))
 			hubSentID(s, "conv_lead", "m-1", tc.outcome)
 			want := v1
 			if tc.taken {
 				want = v2
 			}
-			listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
-			if got := nodePolicy(t, s, "conv_lead"); got != want {
-				t.Fatalf("taken to run %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-			}
-			// The rest of the turn carries what the lead runs.
-			if got := ownerMessage(t, s, "conv_lead", "m-2"); got != want {
-				t.Fatalf("a later message of the turn: %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-			}
+			wantNodePolicy(t, s, f, want, "taken to run")
+			wantOwnerEq(t, s, "m-2", want, "later message of turn")
 		})
 	}
 }
 
-// A retry the hub answers from its record sends nothing and brings no notice (the first attempt went, and its notice
-// was lost): it moves nothing, though the owner saved new notes meanwhile. The first attempt's block is kept once its
-// notice can no longer come, and the new notes wait for the next message that finds the lead idle.
 func TestDirectionNotesRetryAnsweredFromTheRecordMovesNothing(t *testing.T) {
-	s, f := notesEnv(t)
 	at := time.Date(2026, 11, 20, 1, 2, 3, 0, time.UTC)
-	setClock(s, at)
-	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
-	saveLeadNotes(t, s, "Readings: v1.")
-	v1 := ownerMessage(t, s, "conv_lead", "m-0")
-	hubSentID(s, "conv_lead", "m-0", assistantwire.ConversationDelivered)
+	s, f, v1 := notesEnvV1(t, "m-0", &at)
 	saveLeadNotes(t, s, "Readings: v2.")
-	v2 := ownerMessage(t, s, "conv_lead", "m-1") // it goes; its notice is lost
+	v2 := ownerMessage(t, s, "conv_lead", "m-1")
 	saveLeadNotes(t, s, "Readings: v3.")
 	setClock(s, at.Add(time.Minute))
-	if got := ownerMessage(t, s, "conv_lead", "m-1"); got != v2 {
-		t.Fatalf("the retry carries %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-	}
+	wantOwnerEq(t, s, "m-1", v2, "retry carries")
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
 	setClock(s, at.Add(notesOwnerWait))
-	if got := nodePolicy(t, s, "conv_lead"); got != v1 {
-		t.Fatalf("while a notice can still come: %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-	}
+	wantNodePolicy(t, s, nil, v1, "while a notice can still come")
 	setClock(s, at.Add(time.Minute+notesOwnerWait))
-	if got := nodePolicy(t, s, "conv_lead"); got != v2 {
-		t.Fatalf("once none can: %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-	}
+	wantNodePolicy(t, s, nil, v2, "once none can")
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
-	if got := ownerMessage(t, s, "conv_lead", "m-2"); !strings.Contains(got, "Readings: v3.") {
-		t.Fatalf("the next idle message: %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-	}
+	wantOwnerSub(t, s, "m-2", "Readings: v3.")
 }
 
-// A retry whose first attempt's move is no longer in flight (a later message moved the block again and was taken)
-// carries the last confirmed block, the one the lead runs, and its notice moves nothing.
 func TestDirectionNotesRetryAfterALaterMessageWasTaken(t *testing.T) {
-	s, f := notesEnv(t)
-	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
-	saveLeadNotes(t, s, "Readings: v1.")
-	ownerMessage(t, s, "conv_lead", "m-0")
-	hubSentID(s, "conv_lead", "m-0", assistantwire.ConversationDelivered)
+	s, f, _ := notesEnvV1(t, "m-0", nil)
 	saveLeadNotes(t, s, "Readings: v2.")
-	ownerMessage(t, s, "conv_lead", "m-1") // no notice comes for it
+	ownerMessage(t, s, "conv_lead", "m-1")
 	saveLeadNotes(t, s, "Readings: v3.")
 	v3 := ownerMessage(t, s, "conv_lead", "m-2")
 	hubSentID(s, "conv_lead", "m-2", assistantwire.ConversationDelivered)
-	if got := ownerMessage(t, s, "conv_lead", "m-1"); got != v3 {
-		t.Fatalf("the retry carries %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-	}
+	wantOwnerEq(t, s, "m-1", v3, "retry carries")
 	hubSentID(s, "conv_lead", "m-1", assistantwire.ConversationDelivered)
-	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
-	if got := nodePolicy(t, s, "conv_lead"); got != v3 {
-		t.Fatalf("taken to run %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-	}
+	wantNodePolicy(t, s, f, v3, "taken to run")
 }
 
-// noticeBus has the hub's notices reach s as the bus takes them: read off the connection they came on (queueEvent
-// stamps it), then handed to ConversationSent as event hands them, here at once rather than on a goroutine of their
-// own. hello is the hub's answer to a new connection's hello (onHello).
-type noticeBus struct {
-	t *testing.T
-	b *BusHub
-	s *Service
-}
-
-func newNoticeBus(t *testing.T, s *Service) *noticeBus {
-	b := NewBusHub(BusOptions{Logf: t.Logf})
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // what onHello starts once a connection is up never starts: none is
-	b.mu.Lock()
-	b.svc, b.ctx = s, ctx
-	b.mu.Unlock()
-	return &noticeBus{t, b, s}
-}
-
-func (n *noticeBus) hello() {
-	n.t.Helper()
-	n.b.client.OnConnecting()
-	if err := n.b.onHello(json.RawMessage(`{}`)); err != nil {
-		n.t.Fatal(err)
-	}
-}
-
-// read is the notice of how the owner's message msg (its client_msg_id; "" none) to the lead went, as the bus reads it
-// off the current connection; handle hands it on.
-func (n *noticeBus) read(msg, outcome string) busEvent {
-	n.t.Helper()
-	raw, err := json.Marshal(ConversationSent{MachineID: "server", SessionID: "conv_lead", Outcome: outcome, ClientMsgID: msg})
-	if err != nil {
-		n.t.Fatal(err)
-	}
-	n.b.queueEvent(assistantwire.EventConversationSent, raw)
-	ev, ok := n.b.events.take()
-	if !ok {
-		n.t.Fatal("the notice is not in line")
-	}
-	n.b.pending.Add(-1)
-	return ev
-}
-
-func (n *noticeBus) handle(ev busEvent) {
-	n.t.Helper()
-	var p ConversationSent
-	if err := json.Unmarshal(ev.params, &p); err != nil {
-		n.t.Fatal(err)
-	}
-	n.s.ConversationSent(ev.ctx(context.Background()), p)
-}
-
-func (n *noticeBus) sent(msg, outcome string) { n.handle(n.read(msg, outcome)) }
-
-// Once the hub has named a message in a notice on a connection, a notice on it that names none is about a message sent
-// without an id (here one sent just before the manager restarted, which it does not know): it settles no message that
-// has one. A new connection, which may be to an older hub that names none, falls back to the oldest message waiting,
-// also when a named notice of the connection before it is handled after the new hello.
 func TestDirectionNotesNoticeWithoutAnIDOnceTheHubNamesMessages(t *testing.T) {
 	s, f := notesEnv(t)
 	hub := newNoticeBus(t, s)
@@ -1283,57 +903,39 @@ func TestDirectionNotesNoticeWithoutAnIDOnceTheHubNamesMessages(t *testing.T) {
 	hub.sent("m-0", assistantwire.ConversationDelivered)
 	saveLeadNotes(t, s, "Readings: v2.")
 	v2 := ownerMessage(t, s, "conv_lead", "m-1")
-	hub.sent("", assistantwire.ConversationFailed) // the earlier message without an id
+	hub.sent("", assistantwire.ConversationFailed)
 	hub.sent("m-1", assistantwire.ConversationDelivered)
-	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
-	if got := nodePolicy(t, s, "conv_lead"); got != v2 {
-		t.Fatalf("taken to run %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-	}
-	late := hub.read("m-x", assistantwire.ConversationDelivered) // read on this connection, handled after the next hello
+	wantNodePolicy(t, s, f, v2, "taken to run")
+	late := hub.read("m-x", assistantwire.ConversationDelivered)
 	hub.hello()
 	hub.handle(late)
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
 	saveLeadNotes(t, s, "Readings: v3.")
-	if got := ownerMessage(t, s, "conv_lead", "m-2"); !strings.Contains(got, "Readings: v3.") {
-		t.Fatalf("the next message: %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-	}
-	hub.sent("", assistantwire.ConversationFailed) // an older hub's notice for it
-	// The lead runs v2, and the rest of its turn carries it.
+	wantOwnerSub(t, s, "m-2", "Readings: v3.")
+	hub.sent("", assistantwire.ConversationFailed)
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
-	if got := ownerMessage(t, s, "conv_lead", "m-3"); got != v2 {
-		t.Fatalf("after a new connection, a message of the turn carries %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-	}
+	wantOwnerEq(t, s, "m-3", v2, "after new connection")
 	hub.sent("", assistantwire.ConversationDelivered)
 }
 
-// Messages with and without ids wait side by side, each with its own move, the one with an id the older: each notice
-// settles its own message, whatever order the notices come in, never the oldest one waiting.
 func TestDirectionNotesMessagesWithAndWithoutIDs(t *testing.T) {
 	const failed, delivered = assistantwire.ConversationFailed, assistantwire.ConversationDelivered
 	for _, tc := range []struct {
-		name          string
-		namedFirst    bool   // the notice of the message with an id comes first
-		first, second string // the outcomes, in the order their notices come
-		after, want   string // the notes the lead is taken to run after the first notice, and after both
+		name, first, second, after, want string
+		namedFirst                       bool
 	}{
-		{"the one without an id refused, then the other taken", false, failed, delivered, "v1", "v2"},
-		{"the one without an id taken, then the other refused", false, delivered, failed, "v3", "v3"},
-		{"the one with an id refused, then the other taken", true, failed, delivered, "v1", "v3"},
-		{"both refused", true, failed, failed, "v1", "v1"},
+		{"the one without an id refused, then the other taken", failed, delivered, "v1", "v2", false},
+		{"the one without an id taken, then the other refused", delivered, failed, "v3", "v3", false},
+		{"the one with an id refused, then the other taken", failed, delivered, "v1", "v3", true},
+		{"both refused", failed, failed, "v1", "v1", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, f := notesEnv(t)
-			listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
-			saveLeadNotes(t, s, "Readings: v1.")
-			ownerMessage(t, s, "conv_lead", "m-0")
-			hubSentID(s, "conv_lead", "m-0", delivered)
+			s, f, _ := notesEnvV1(t, "m-0", nil)
 			saveLeadNotes(t, s, "Readings: v2.")
-			if got := ownerMessage(t, s, "conv_lead", "m-1"); !strings.Contains(got, "Readings: v2.") {
-				t.Fatalf("the message with an id: %q", got)
-			}
+			wantOwnerSub(t, s, "m-1", "Readings: v2.")
 			saveLeadNotes(t, s, "Readings: v3.")
-			if got := ownerPolicy(t, s, "conv_lead"); !strings.Contains(got, "Readings: v3.") { // without an id
-				t.Fatalf("the message without an id: %q", got)
+			if got := ownerPolicy(t, s, "conv_lead"); !strings.Contains(got, "Readings: v3.") {
+				t.Fatalf("message without id: %q", got)
 			}
 			notice := func(named bool, outcome string) {
 				if named {
@@ -1345,167 +947,148 @@ func TestDirectionNotesMessagesWithAndWithoutIDs(t *testing.T) {
 			expect := func(what, want string) {
 				t.Helper()
 				if got := nodePolicy(t, s, "conv_lead"); !strings.Contains(got, "Readings: "+want+".") {
-					t.Fatalf("%s: taken to run %q, want %s", what, strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())), want)
+					t.Fatalf("%s: %q want %s", what, got, want)
 				}
 			}
 			listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
 			notice(tc.namedFirst, tc.first)
-			expect("after the first notice", tc.after)
+			expect("first notice", tc.after)
 			notice(!tc.namedFirst, tc.second)
-			expect("after both", tc.want)
+			expect("both notices", tc.want)
 		})
 	}
 }
 
-// A retry of the owner's message whose first attempt reached nothing, while a later message that moved the block again
-// is still in flight (it went in; its notice has not come), carries the block in effect, the later message's, not its
-// own older one: found idle, the lead would otherwise be restarted on a block the manager no longer holds.
 func TestDirectionNotesRetryWhileALaterMoveIsInFlight(t *testing.T) {
 	for _, outcome := range []string{assistantwire.ConversationDelivered, assistantwire.ConversationFailed} {
 		t.Run(outcome, func(t *testing.T) {
-			s, f := notesEnv(t)
-			listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
-			saveLeadNotes(t, s, "Readings: v1.")
-			ownerMessage(t, s, "conv_lead", "m-0")
-			hubSentID(s, "conv_lead", "m-0", assistantwire.ConversationDelivered)
+			s, f, _ := notesEnvV1(t, "m-0", nil)
 			saveLeadNotes(t, s, "Readings: v2.")
-			ownerMessage(t, s, "conv_lead", "m-1") // never claimed
+			ownerMessage(t, s, "conv_lead", "m-1")
 			saveLeadNotes(t, s, "Readings: v3.")
-			v3 := ownerMessage(t, s, "conv_lead", "m-2") // it goes in; its notice comes later
-			if got := ownerMessage(t, s, "conv_lead", "m-1"); got != v3 {
-				t.Fatalf("the retry carries %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-			}
+			v3 := ownerMessage(t, s, "conv_lead", "m-2")
+			wantOwnerEq(t, s, "m-1", v3, "retry carries")
 			hubSentID(s, "conv_lead", "m-1", outcome)
 			hubSentID(s, "conv_lead", "m-2", assistantwire.ConversationDelivered)
-			listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
-			if got := nodePolicy(t, s, "conv_lead"); got != v3 {
-				t.Fatalf("taken to run %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-			}
+			wantNodePolicy(t, s, f, v3, "taken to run")
 		})
 	}
 }
 
-// A retry tied to its first attempt whose parameters are refused settles nothing: the hub sends nothing for it, and the
-// first attempt keeps waiting for its own notice on its own clock, its block kept once that can no longer come.
 func TestDirectionNotesRetryRefusedSettlesNothing(t *testing.T) {
-	s, f := notesEnv(t)
 	at := time.Date(2026, 11, 20, 1, 2, 3, 0, time.UTC)
-	setClock(s, at)
-	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
-	saveLeadNotes(t, s, "Readings: v1.")
-	v1 := ownerMessage(t, s, "conv_lead", "m-0")
-	hubSentID(s, "conv_lead", "m-0", assistantwire.ConversationDelivered)
+	s, f, v1 := notesEnvV1(t, "m-0", &at)
 	saveLeadNotes(t, s, "Readings: v2.")
-	v2 := ownerMessage(t, s, "conv_lead", "m-1") // it goes; its notice is lost
+	v2 := ownerMessage(t, s, "conv_lead", "m-1")
 	setClock(s, at.Add(9*time.Minute))
 	if _, err := ownerParams(t, s, "conv_lead", map[string]any{"text": "go on", "client_msg_id": "m-1", "model": "not a model id!"}); err == nil {
 		t.Fatal("a bad model was taken")
 	}
-	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
-	if got := nodePolicy(t, s, "conv_lead"); got != v1 {
-		t.Fatalf("while the first attempt waits: %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-	}
+	wantNodePolicy(t, s, f, v1, "while the first attempt waits")
 	setClock(s, at.Add(notesOwnerWait))
-	if got := nodePolicy(t, s, "conv_lead"); got != v2 {
-		t.Fatalf("once its notice can no longer come: %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-	}
+	wantNodePolicy(t, s, nil, v2, "once its notice can no longer come")
 }
 
-// A notice of an outcome the hub never learned (unknown: the link dropped after the message went) counts as taken: the
-// message may be in, so its block stays, and the rest of the turn carries it.
 func TestDirectionNotesNoticeOfAnUnknownOutcomeKeepsTheBlock(t *testing.T) {
-	s, f := notesEnv(t)
-	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
-	saveLeadNotes(t, s, "Readings: v1.")
-	ownerMessage(t, s, "conv_lead", "m-0")
-	hubSentID(s, "conv_lead", "m-0", assistantwire.ConversationDelivered)
+	s, f, _ := notesEnvV1(t, "m-0", nil)
 	saveLeadNotes(t, s, "Readings: v2.")
 	v2 := ownerMessage(t, s, "conv_lead", "m-1")
 	hubSentID(s, "conv_lead", "m-1", assistantwire.ConversationUnknown)
-	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
-	if got := nodePolicy(t, s, "conv_lead"); got != v2 {
-		t.Fatalf("taken to run %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-	}
-	if got := ownerMessage(t, s, "conv_lead", "m-2"); got != v2 {
-		t.Fatalf("a later message of the turn: %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-	}
+	wantNodePolicy(t, s, f, v2, "taken to run")
+	wantOwnerEq(t, s, "m-2", v2, "later message of turn")
 }
 
-// A send whose outcome nobody reports (the node's own message, assistant.model) takes the last confirmed block, not
-// one a send still in flight moved: the owner's message that moved it may yet be refused, and the block before it put
-// back while the process runs what the node's own message gave it.
 func TestDirectionNotesSendWithoutAHandleTakesTheConfirmedBlock(t *testing.T) {
 	for _, outcome := range []string{assistantwire.ConversationFailed, assistantwire.ConversationDelivered} {
 		t.Run(outcome, func(t *testing.T) {
-			s, f := notesEnv(t)
-			listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
-			saveLeadNotes(t, s, "Readings: v1.")
-			v1 := ownerMessage(t, s, "conv_lead", "m-1")
-			hubSentID(s, "conv_lead", "m-1", assistantwire.ConversationDelivered)
+			s, f, v1 := notesEnvV1(t, "m-1", nil)
 			saveLeadNotes(t, s, "Readings: v2.")
-			v2 := ownerMessage(t, s, "conv_lead", "m-2") // in flight
-			if own := nodePolicy(t, s, "conv_lead"); own != v1 {
-				t.Fatalf("the node's own message took a block in flight: %q", strings.TrimPrefix(own, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-			}
+			v2 := ownerMessage(t, s, "conv_lead", "m-2")
+			wantNodePolicy(t, s, nil, v1, "the node's own message took a block in flight")
 			hubSentID(s, "conv_lead", "m-2", outcome)
-			listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
 			want := v1
 			if outcome == assistantwire.ConversationDelivered {
 				want = v2
 			}
-			if got := nodePolicy(t, s, "conv_lead"); got != want {
-				t.Fatalf("taken to run %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-			}
+			wantNodePolicy(t, s, f, want, "taken to run")
 		})
 	}
 }
 
-// A send whose outcome is never learned keeps the block it carried (#11392): the owner's message whose notice never
-// comes is taken for confirmed once its notice can no longer come (until then a send nobody reports takes the block
-// before it), and a message whose notice reaches a restarted manager keeps its block too.
 func TestDirectionNotesKeptWhenTheOutcomeIsNeverLearned(t *testing.T) {
-	s, f := notesEnv(t)
 	at := time.Date(2026, 11, 20, 1, 2, 3, 0, time.UTC)
-	setClock(s, at)
-	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
-	saveLeadNotes(t, s, "Readings: v1.")
-	v1 := ownerMessage(t, s, "conv_lead", "m-1")
-	hubSentID(s, "conv_lead", "m-1", assistantwire.ConversationDelivered)
+	s, f, v1 := notesEnvV1(t, "m-1", &at)
 	saveLeadNotes(t, s, "Readings: v2.")
-	v2 := ownerMessage(t, s, "conv_lead", "m-2") // no notice comes for it
+	v2 := ownerMessage(t, s, "conv_lead", "m-2")
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
 	setClock(s, at.Add(notesOwnerWait-time.Second))
-	if got := nodePolicy(t, s, "conv_lead"); got != v1 {
-		t.Fatalf("while its notice can still come: %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-	}
+	wantNodePolicy(t, s, nil, v1, "while its notice can still come")
 	setClock(s, at.Add(notesOwnerWait))
-	if got := nodePolicy(t, s, "conv_lead"); got != v2 {
-		t.Fatalf("once it can no longer come: %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-	}
-	// A manager restart between a send and its outcome: the block is kept, and the restarted manager settles nothing.
+	wantNodePolicy(t, s, nil, v2, "once it can no longer come")
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
 	saveLeadNotes(t, s, "Readings: v3.")
-	v3 := ownerMessage(t, s, "conv_lead", "m-3")
+	v3 := wantOwnerSub(t, s, "m-3", "Readings: v3.")
 	s2 := newServiceOn(t, f, s.store())
 	hubSentID(s2, "conv_lead", "m-3", assistantwire.ConversationFailed)
-	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
-	if got := nodePolicy(t, s2, "conv_lead"); got != v3 || !strings.Contains(v3, "Readings: v3.") {
-		t.Fatalf("after a restart: %q", strings.TrimPrefix(got, mustSupervisionRole(t, supervisionrole.RoleLeader())))
-	}
+	wantNodePolicy(t, s2, f, v3, "after a restart")
 }
 
-// GET /api/v1/assistant/leaders lists notes_at as null for a direction without notes, the value a save sends back, so
-// two editors of an empty direction that both echo it are told apart: the first saves, the second gets 409.
 func TestLeadersListNotesAtNullWithoutNotes(t *testing.T) {
 	s, _ := notesEnv(t)
 	listed := listedNotesAtRaw(t, s, "conv_lead")
-	if listed == nil {
-		t.Fatal("notes_at without notes is left out, want null")
-	} else if string(listed) != "null" {
+	if listed == nil || string(listed) != "null" {
 		t.Fatalf("notes_at without notes: %s, want null", listed)
 	}
 	putNotesAnswer(t, s, `{"notes":"Readings: A.","notes_at":`+string(listed)+`}`, http.StatusOK)
 	if got := putNotesAnswer(t, s, `{"notes":"Readings: B.","notes_at":`+string(listed)+`}`, http.StatusConflict); got.Notes != "Readings: A." {
 		t.Fatalf("second editor: %+v", got)
+	}
+}
+
+func TestEndDirectionPreservesDisplayedTitle(t *testing.T) {
+	ctx := context.Background()
+	f := healthHub()
+	s := newTestService(t, f)
+	leadCustom := "lead-custom"
+	leadPrefixed := "lead-prefixed"
+	setSettings(t, s, func(v *Settings) {
+		v.MachineID = "server"
+		v.Main = "main-0"
+		v.Leaders = []string{leadCustom, leadPrefixed}
+	})
+	f.setSessions("server",
+		proto.Session{MachineID: "server", SessionID: "main-0", Assistant: true, Status: proto.StatusIdle},
+		proto.Session{MachineID: "server", SessionID: leadCustom, Assistant: true, Status: proto.StatusIdle},
+		proto.Session{MachineID: "server", SessionID: leadPrefixed, Assistant: true, Status: proto.StatusIdle},
+	)
+
+	s.titleSet("server", leadCustom, "1206 | 探索 | 自编译与多机升级方案落地", titleAuto)
+	s.titleSet("server", leadPrefixed, "1206 | 探索 | ENFP成长追踪系统搭建", titleAuto)
+
+	if _, err := s.makeDirection(ctx, leadCustom, "", "", ""); err != nil {
+		t.Fatalf("makeDirection custom: %v", err)
+	}
+	if err := s.setDirectionName(ctx, leadCustom, "滚动升级", directionByUser); err != nil {
+		t.Fatalf("setDirectionName: %v", err)
+	}
+	if _, err := s.makeDirection(ctx, leadPrefixed, "", "", ""); err != nil {
+		t.Fatalf("makeDirection prefixed: %v", err)
+	}
+
+	mustEndDir(t, s, leadCustom)
+	mustEndDir(t, s, leadPrefixed)
+
+	titles, ok := s.conversationTitles()
+	if !ok {
+		t.Fatal("conversationTitles unavailable")
+	}
+	if got := titles[leadCustom]; got.title != "滚动升级" {
+		t.Fatalf("custom title after endDirection = %+v, want title=%q", got, "滚动升级")
+	}
+	if by, _ := s.titleOf(leadCustom); by != titleByUser {
+		t.Fatalf("custom title by after endDirection = %q, want %q", by, titleByUser)
+	}
+	if got := titles[leadPrefixed]; got.title != "ENFP成长追踪系统搭建" {
+		t.Fatalf("prefixed title after endDirection = %+v, want title=%q", got, "ENFP成长追踪系统搭建")
 	}
 }

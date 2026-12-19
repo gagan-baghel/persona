@@ -16,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -34,12 +35,13 @@ const (
 
 // ConnectorInfo is a registered connector as subscriptions see it.
 type ConnectorInfo struct {
-	ID        string
-	Extension string // the extension that brings it; "" for a built-in one
-	Status    string // connector.StateOK when it can be called
-	Enabled   bool
-	Direct    Direct
-	Conn      connector.Connector
+	ID           string
+	Extension    string // the extension that brings it; "" for a built-in one
+	Status       string // connector.StateOK when it can be called
+	Enabled      bool
+	Direct       Direct
+	Conn         connector.Connector
+	LoginRefused bool
 }
 
 func (c ConnectorInfo) ready() bool {
@@ -465,6 +467,12 @@ func (s *Service) DryRun(ctx context.Context, in DryRunRequest) (DryRun, error) 
 	if in.Connector == "" || in.Source == "" {
 		return DryRun{}, errorf(http.StatusBadRequest, CodeBadRequest, "a dry run needs id, or connector and source")
 	}
+	if sub != nil && !s.readAllowed(ctx, *sub) {
+		dr := newDryRun()
+		dr.Error = readPausedProblem()
+		dr.Warnings = append(unknownWarnings(in.Unknown), dr.Warnings...)
+		return dr, nil
+	}
 	c, ok := s.o.Connectors.Find(ctx, in.Connector)
 	if !ok {
 		return DryRun{}, notFound("connector")
@@ -478,22 +486,34 @@ func (s *Service) DryRun(ctx context.Context, in DryRunRequest) (DryRun, error) 
 	return dr, nil
 }
 
+func newDryRun() DryRun {
+	return DryRun{
+		Checks:   []Check{{Key: CheckReadOnly}, {Key: CheckArgs}, {Key: CheckFields}, {Key: CheckDedup}, {Key: CheckInterval}},
+		Items:    []Preview{},
+		Paths:    []PathValue{},
+		Warnings: []Warning{},
+	}
+}
+
+func readPausedProblem() *Problem {
+	return &Problem{CodeNotConnected, "The source is paused by private-chat visibility."}
+}
+
 // check is a full validation of a recipe on a source: read-only, arguments, a real call and its fields, dedup and
 // the interval it would run at (-1: the default for the recipe; daily set: once a day). With no recipe, the source's
 // first own one is used. t is filled as far as it got.
 func (s *Service) check(ctx context.Context, c ConnectorInfo, sourceID string, recipe *Recipe, sub *Subscription, interval int, daily string) (DryRun, target) {
-	dr := DryRun{Checks: []Check{{Key: CheckReadOnly}, {Key: CheckArgs}, {Key: CheckFields}, {Key: CheckDedup}, {Key: CheckInterval}},
-		Items: []Preview{}, Paths: []PathValue{}, Warnings: []Warning{}}
+	dr := newDryRun()
 	t := target{conn: c, sub: sub}
 	fail := func(p *Problem) (DryRun, target) {
 		dr.Error = p
 		return dr, t
 	}
+	if sub != nil && !s.readAllowed(ctx, *sub) {
+		return fail(readPausedProblem())
+	}
 	if !c.ready() {
 		return fail(&Problem{CodeNotConnected, "The connector cannot be reached now."})
-	}
-	if sub != nil && !s.readAllowed(ctx, *sub) {
-		return fail(&Problem{CodeNotConnected, "The source is paused by private-chat visibility."})
 	}
 	sources, err := s.catalog(ctx, c, time.Minute)
 	if err != nil {
@@ -739,6 +759,8 @@ func withRecipe(sub Subscription, t target, dr DryRun, origin string, now time.T
 	next.ToolFingerprint, next.WeakDedup, next.Shape = fingerprint(t.tool), dr.WeakDedup, dr.Shape
 	next.SourceMin, next.MaxCallsPerHour = intOr(t.source.MinIntervalSeconds), intOr(t.source.MaxCallsPerHour)
 	next.RunState, next.Error, next.FailCount, next.FailingSince, next.ShapeMisses = StateOK, nil, 0, nil, 0
+	next.syncReconnectSince = time.Time{}
+	next.syncFailure = connectorwire.SyncHealth{}
 	if !SameRecipe(t.recipe, sub.Recipe) {
 		next.Continuation = nil
 		next.Answer, next.AnswerAt = nil, nil // another recipe's answer: each thread's newest stored until its next run
@@ -821,6 +843,11 @@ func (s *Service) Update(ctx context.Context, id string, p Patch, by Actor) (Sub
 	now := s.now()
 	var changed []string
 	if p.Recipe != nil {
+		if !s.readAllowed(ctx, *cur) {
+			dr := newDryRun()
+			dr.Error = readPausedProblem()
+			return Subscription{}, refused(dr)
+		}
 		c, ok := s.o.Connectors.Find(ctx, cur.Connector)
 		if !ok {
 			return Subscription{}, errorf(http.StatusServiceUnavailable, CodeNotConnected, "the connector is not registered")
@@ -1042,7 +1069,7 @@ func (s *Service) delete(ctx context.Context, id string, withData bool, by Actor
 		return conflictWith(sub)
 	}
 	if withData && s.o.Forget != nil {
-		if sub, err = s.switchOff(ctx, *sub); err != nil {
+		if sub, err = s.switchOff(ctx, *sub, expected); err != nil {
 			return err
 		}
 		if expected != nil && sub.Revision != *expected {
@@ -1084,9 +1111,10 @@ func (s *Service) delete(ctx context.Context, id string, withData bool, by Actor
 	return nil
 }
 
-// switchOff turns both destinations of sub off (a delete with its data, before the destinations remove theirs),
-// at whatever revision it is now.
-func (s *Service) switchOff(ctx context.Context, sub Subscription) (*Subscription, error) {
+// switchOff turns both destinations of sub off (a delete with its data, before the destinations remove theirs).
+// When expected is nil (unconditional Delete), it retries at whatever revision the subscription has now; when
+// expected is non-nil (DeleteAt), a CAS miss returns a conflict instead of overwriting a concurrent update.
+func (s *Service) switchOff(ctx context.Context, sub Subscription, expected *int64) (*Subscription, error) {
 	for range 3 {
 		if !on(sub) {
 			return &sub, nil
@@ -1109,6 +1137,9 @@ func (s *Service) switchOff(ctx context.Context, sub Subscription) (*Subscriptio
 		}
 		if cur == nil {
 			return nil, notFound("subscription")
+		}
+		if expected != nil {
+			return nil, conflictWith(cur)
 		}
 		sub = *cur
 	}
@@ -1136,6 +1167,15 @@ func (e *Error) MarshalJSON() ([]byte, error) {
 func (s *Service) Recent(ctx context.Context, id string, n int) ([]Held, error) {
 	if n <= 0 {
 		return []Held{}, nil
+	}
+	if s.o.ReadAllowed != nil {
+		sub, err := s.o.Store.GetSubscription(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if sub == nil || !s.readAllowed(ctx, *sub) {
+			return []Held{}, nil
+		}
 	}
 	held, err := s.o.Store.HeldItems(ctx, id, ItemQuery{Limit: n, Newest: true})
 	if err != nil {

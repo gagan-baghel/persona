@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "extension-notifications.schema.json",
+  "title": "Extension alert categories",
+  "description": "The owner-facing list of the alert categories extensions declare with `contributes.notification_categories[]` (#13402; the notification-categories extension point is documented in docs/extensions/extensions.md). The manager answers GET /api/v1/extensions/-/notification-categories with ExtensionAlertCategories: enabled extensions only, sorted by extension name and then manifest order, titles localized for the request. The web, Android and Apple Settings › Notifications \"Extension alerts\" section draws one switch per category; the mute is the existing per-contribution switch stored on the server. This schema pins the wire shapes and fixtures; producing the list is a later slice.",
+  "x-out": {
+    "go": "server/internal/extwire/extension_notifications_gen.go",
+    "ts": "web/src/lib/extension-notifications-wire.ts",
+    "swift": "apple/Packages/PersonaWire/Sources/PersonaWire/ExtensionNotificationsWire.swift",
+    "kotlin": "android/core/contracts/src/main/kotlin/persona/core/contracts/generated/ExtensionNotificationsWire.kt"
+  },
+  "x-guard": ["arkts", "rust"],
+  "$defs": {
+    "ExtensionAlertCategoryID": {
+      "type": "string",
+      "x-id": "ExtensionAlertCategoryID",
+      "minLength": 1,
+      "maxLength": 40,
+      "description": "The alert category's id within its extension, the manifest `notification_categories[].id` slug (`^[a-z0-9][a-z0-9_-]{0,31}$`). Alerts name it in `POST /api/v1/notify` as `category`; Android builds the channel id `ext.<extension>.<category>` from it."
+    },
+    "ExtensionAlertPriority": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["P0", "P1", "P2"],
+      "description": "The category's default alert priority, with the same meaning as `push_level`: P0 and P1 are high-importance alerts (the existing Needs-you gate and high-importance Android channel), P2 is lower importance. The manifest default is P1; an alert without an explicit push level takes its category's priority. Closed: a client decodes a newer value as unknown and keeps the alert's own level."
+    },
+    "ExtensionAlertCategory": {
+      "type": "object",
+      "description": "One declared alert category with its localized title and the owner's current switch state. The list is the single home of the Extension alerts switches on every client.",
+      "required": ["extension", "extension_name", "id", "title", "priority", "enabled", "can_disable"],
+      "additionalProperties": false,
+      "properties": {
+        "extension": {
+          "type": "string",
+          "x-id": "ExtensionID",
+          "description": "The id of the extension that declares the category, the shared ExtensionID from ids.schema.json. It scopes the category and builds the Android channel group."
+        },
+        "extension_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "The extension's display name in the request language, shown beneath the category title in the Extension alerts section so owners know which extension sends it."
+        },
+        "id": {
+          "$ref": "#/$defs/ExtensionAlertCategoryID",
+          "description": "The category id within the extension."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "The category's translated plain-text title from the extension's l10n (`notification_categories.<id>`), 1 to 40 characters; it is the switch label."
+        },
+        "priority": {
+          "$ref": "#/$defs/ExtensionAlertPriority",
+          "description": "The category's default priority."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the category's contribution switch is on for the owner. The server enforces the mute on every device through the existing per-contribution setting; a switched-off category's alerts are answered muted and are not delivered."
+        },
+        "can_disable": {
+          "type": "boolean",
+          "description": "Whether the owner may switch this category off. When false the client shows the category without an enabled toggle (a category the product requires, for example critical reminders)."
+        }
+      }
+    },
+    "ExtensionAlertCategories": {
+      "type": "object",
+      "description": "The answer of GET /api/v1/extensions/-/notification-categories: every category of every enabled extension, ordered by extension name and then manifest order. The route is a kept route, so the hub serves the last answer while the manager is away; clients hide the Extension alerts section when the hub lacks the `extension_notify_categories` feature or the list is empty.",
+      "required": ["categories"],
+      "additionalProperties": false,
+      "properties": {
+        "categories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExtensionAlertCategory"
+          },
+          "description": "The declared categories; empty when no enabled extension declares any."
+        }
+      }
+    }
+  }
+}

@@ -122,6 +122,79 @@ struct SettingsOwnerLinksTests {
         #expect(home.settingsPath == NavigationPath([SettingsPage.plugins, SettingsPage.plugin("notes")]))
     }
 
+    @Test(arguments: [false, true])
+    func thePhoneConnectorActionOpensThisDevicesSettings(_ usesPadRouter: Bool) async throws {
+        let savedTab = UserDefaults.standard.object(forKey: "app.tab")
+        defer { UserDefaults.standard.set(savedTab, forKey: "app.tab") }
+        let hub = FakeHub()
+        hub.on("POST", "/api/v1/plugins/notes/-/ui/home", json: #"{"open_url":"persona://settings/connectors/phone"}"#)
+        let page = ExtensionViewModel(plugin: "notes", ui: "home", deps: .init(api: { hub.client }), manager: "work")
+        let outcome = await page.perform(ExtensionAction(id: "settings"))
+        #expect(outcome.url?.absoluteString == "persona://settings/connectors/phone")
+
+        let app = try model()
+        let router = PadRouter()
+        if usesPadRouter { router.attach(to: app) }
+        defer { router.detach(from: app) }
+        app.settingsPath = NavigationPath([SettingsPage.connectors])
+        app.extensionOpen = ExtensionSystemOpen(link: .init(owner: "notes", ui: "home", group: ""))
+        var link: LinkTarget?
+        ExtensionOutcome.show(outcome, app: app, link: Binding(get: { link }, set: { link = $0 }))
+
+        #expect(app.settingsPath == NavigationPath([SettingsPage.phoneData]))
+        #expect(app.extensionOpen == nil)
+        #expect(link == nil)
+        if usesPadRouter {
+            #expect(app.shellSettings)
+        } else {
+            #expect(app.selectedTab == .settings)
+        }
+    }
+
+    @Test(arguments: [
+        "persona://settings/connectors/phone/",
+        "persona://settings/connectors/phone?tab=safety",
+        "persona://settings/connectors/phone?",
+        "persona://settings/connectors/phone#section",
+        "persona://settings/connectors/phone#",
+        "persona://settings/connectors/phone/extra",
+        "persona://settings/connectors/phone/../mail",
+        "persona://settings/connectors/PHONE",
+        "persona://settings/connectors/ph%6Fne",
+        "persona://SETTINGS/connectors/phone",
+        "PERSONA://settings/connectors/phone",
+        " persona://settings/connectors/phone",
+        "persona://settings/connectors/phone ",
+        "\tpersona://settings/connectors/phone\n",
+        "persona://settings/connectors/mail",
+        "persona://settings/connectors",
+        "persona://user@settings/connectors/phone",
+        "persona://settings:80/connectors/phone",
+        "http://settings/connectors/phone",
+        "intent://settings/connectors/phone",
+        "javascript:alert(1)",
+        "file:///settings/connectors/phone",
+        "\(LegacyNames.urlScheme)://settings/connectors/phone",
+    ])
+    func thePhoneConnectorActionRejectsLookAlikeLinks(_ raw: String) async throws {
+        let response = try JSONEncoder().encode(ExtensionActionResult(openUrl: raw))
+        let hub = FakeHub()
+        hub.on("POST", "/api/v1/plugins/notes/-/ui/home") { _ in response }
+        let page = ExtensionViewModel(plugin: "notes", ui: "home", deps: .init(api: { hub.client }))
+
+        let outcome = await page.perform(ExtensionAction(id: "settings"))
+        #expect(outcome.error == nil)
+        #expect(outcome.url == nil)
+    }
+
+    @Test func aWebPageWithTheSamePathIsStillAWebLink() throws {
+        let app = try model()
+        let url = try #require(URL(string: "https://settings/connectors/phone"))
+        #expect(ExtensionViewModel.opens(url, item: nil, owner: "notes"))
+        #expect(!ExtensionOutcome.openHandoff(.init(url: url, settingsOwner: .page(nil)), app: app))
+        #expect(app.settingsPath.isEmpty)
+    }
+
     /// Messages' Settings opens the chat connector page of the default assistant, whose account its chats follow; the
     /// Connectors row opens the current assistant's.
     @Test func messagesSettingsOpensTheDefaultsChatConnector() throws {

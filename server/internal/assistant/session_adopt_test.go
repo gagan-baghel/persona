@@ -1,13 +1,13 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -176,32 +176,11 @@ func validSessionIDShape(id string) bool {
 	return true
 }
 
-// failTodoLoadStore is a store whose todo book cannot be read: every other method delegates to the in-memory task
-// store, so only ensureTodosLoaded fails.
-type failTodoLoadStore struct {
-	*profileTaskStore
-	todoStore
-	block <-chan struct{}
-}
-
-func (st *failTodoLoadStore) ListTodos(ctx context.Context) ([]db.TodoRow, error) {
-	if st.block != nil {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-st.block:
-		}
-	}
-	return nil, errors.New("the todo book is unavailable")
-}
-
 // When the open-todo book cannot be read the heuristic adopts nothing rather than guess: the exclusion that keeps a
 // task from stealing another task's agent cannot be evaluated. Both the upfront read (no exact id) and the lazy read
 // after a missing exact id fail closed.
 func TestAdoptFailsClosedWhenTheTodoBookCannotLoad(t *testing.T) {
-	st := &failTodoLoadStore{profileTaskStore: &profileTaskStore{
-		memStore: &memStore{vals: map[string][]byte{}}, plans: map[string]db.TaskPlanRow{},
-	}}
+	st := newFailTodoLoadStore()
 	f := newFakeHub()
 	f.sessions["box"] = nil
 	f.settings = &Settings{Timezone: "Asia/Shanghai"}
@@ -223,9 +202,7 @@ func TestAdoptFailsClosedWhenTheTodoBookCannotLoad(t *testing.T) {
 // that database read, not only the session lists; otherwise a stuck store can block the task forever (#7772).
 func TestTaskStartFinalAdoptionBoundsTheTodoLoad(t *testing.T) {
 	release := make(chan struct{})
-	st := &failTodoLoadStore{profileTaskStore: &profileTaskStore{
-		memStore: &memStore{vals: map[string][]byte{}}, plans: map[string]db.TaskPlanRow{},
-	}}
+	st := newFailTodoLoadStore()
 	f := newFakeHub()
 	f.sessions["box"] = nil
 	f.settings = &Settings{Timezone: "Asia/Shanghai"}

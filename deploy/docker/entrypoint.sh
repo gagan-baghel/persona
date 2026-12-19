@@ -43,14 +43,29 @@ seed_config() {
     if [ -e "$f" ] || [ -L "$f" ]; then return 0; fi
   done
   mkdir -p "$DATA"
+  # Two containers sharing the data volume (edge and hub-blue on cold start) can both run as PID 1, so stage
+  # defaults in a unique 0600 file and publish atomically with hard-link creation (fails with EEXIST if another
+  # container already created hub.json, never overwriting an existing config).
+  tmp="$(umask 077 && mktemp "$DATA/hub.json.new.XXXXXX")"
   (
     umask 077
     printf '{\n  "public_url": "",\n  "public": {\n    "tls_listen": ":%s"\n  },\n  "admin": {\n    "first_setup": "code"\n  },\n  "machines": [],\n  "assistant": {\n    "mode": "service"\n  }\n}\n' \
-      "$TLS_PORT" > "$DATA/hub.json.new"
+      "$TLS_PORT" > "$tmp"
   )
-  mv "$DATA/hub.json.new" "$DATA/hub.json"
-  echo "first start: wrote hub.json with the defaults for a new hub in a container (TLS on port $TLS_PORT, no" \
-    "computers yet, the built-in manager a process of its own)" >&2
+  created=0
+  if ln "$tmp" "$DATA/hub.json" 2>/dev/null; then
+    created=1
+  elif [ ! -e "$DATA/hub.json" ] && [ ! -L "$DATA/hub.json" ]; then
+    # Fallback when the underlying mount does not support hard links (e.g. SMB/CIFS shares).
+    if mv "$tmp" "$DATA/hub.json" 2>/dev/null; then
+      created=1
+    fi
+  fi
+  rm -f "$tmp"
+  if [ "$created" -eq 1 ]; then
+    echo "first start: wrote hub.json with the defaults for a new hub in a container (TLS on port $TLS_PORT, no" \
+      "computers yet, the built-in manager a process of its own)" >&2
+  fi
 }
 
 # Not the hub: an app-made manager (manager …), or the built-in manager in a container of its own (supervise
@@ -100,8 +115,8 @@ if [ "$(id -u)" = 0 ]; then
   sed -i "s/^persona:x:[0-9]*:/persona:x:$PGID:/" /etc/group
   [ -n "$not_hub" ] || seed_config
   # Anything not the hub's (PUID changed, files copied in with sudo) is handed over: a root-owned 0600 hub.json
-  # would keep the hub from starting.
-  find "$DATA" \( ! -user "$PUID" -o ! -group "$PGID" \) -exec chown -h "$PUID:$PGID" {} +
+  # would keep the hub from starting. Skip ephemeral seed_config staging files that a peer container may unlink.
+  find "$DATA" ! -name 'hub.json.new.*' \( ! -user "$PUID" -o ! -group "$PGID" \) -exec chown -h "$PUID:$PGID" {} +
   chown "$PUID:$PGID" "$HOME"
   chmod 700 "$DATA"
 else

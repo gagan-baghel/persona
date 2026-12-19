@@ -42,6 +42,31 @@ func (h *Hub) sessionModes(w http.ResponseWriter, r *http.Request, m *Machine) {
 		writeErr(w, http.StatusNotFound, errDeleteUnknown)
 		return
 	}
+	queue, cancelQueue := false, false
+	for field, dst := range map[string]*bool{"queue": &queue, "cancel_queued_model": &cancelQueue} {
+		if v, exists := p[field]; exists {
+			value, ok := v.(bool)
+			if !ok {
+				writeErr(w, http.StatusBadRequest, errors.New(field+" must be a boolean"))
+				return
+			}
+			*dst = value
+		}
+	}
+	if queue || cancelQueue {
+		for field := range p {
+			if field == "queue" && queue && !cancelQueue || field == "cancel_queued_model" && cancelQueue && !queue ||
+				queue && !cancelQueue && (field == "model" || field == "effort") {
+				continue
+			}
+			writeErr(w, http.StatusBadRequest, i18n.Err("model-queue.separate_request"))
+			return
+		}
+		if !m.announces(nodeproto.ModelQueue) {
+			writeCode(w, http.StatusConflict, proto.CodeNodeOutdated, i18n.T(h.requestLang(r), "rpc-errors.node_outdated"), nil)
+			return
+		}
+	}
 	// Keep speed separate from session.modes, which older nodes ignore unknown fields in.
 	if tier, exists := p["service_tier"]; exists {
 		if value, ok := tier.(string); !ok || value == "" || len(p) != 1 {
@@ -81,7 +106,8 @@ func (h *Hub) sessionModes(w http.ResponseWriter, r *http.Request, m *Machine) {
 		writeCode(w, http.StatusConflict, proto.CodeNodeOutdated, i18n.T(h.requestLang(r), "hub-machine.node_no_launcher_switch"), nil)
 		return
 	}
-	p["session_id"] = r.PathValue("sid")
+	sid := r.PathValue("sid")
+	p["session_id"] = sid
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
 	// Both node calls share the original 90-second deadline.
@@ -89,7 +115,11 @@ func (h *Hub) sessionModes(w http.ResponseWriter, r *http.Request, m *Machine) {
 	var out json.RawMessage
 	modesApplied := false
 	if len(p) > 1 || len(ultra) == 1 {
-		sid := r.PathValue("sid")
+		if s, ok := m.session(sid); ok && sessionModesRejectedByRow(s, p) {
+			writeCode(w, http.StatusConflict, proto.CodeModesUnsupported, i18n.T(h.requestLang(r), "rpc-errors.session_modes_unavailable"),
+				map[string]any{"delivered": "none"})
+			return
+		}
 		var ok bool
 		out, ok = h.callNode(w, r, m, "session.modes", p, 90*time.Second, "", nil, func(err error) bool {
 			if m.oldEngineRefusal(sid, p, err) {
@@ -130,6 +160,25 @@ func (h *Hub) sessionModes(w http.ResponseWriter, r *http.Request, m *Machine) {
 		out = json.RawMessage(`{}`)
 	}
 	writeRawJSON(w, out)
+}
+
+// sessionModesRejectedByRow follows the per-field capability rules in assistant/agent_modes.go (#21852).
+// The node validates specific values and handles requests that include a launcher.
+func sessionModesRejectedByRow(s proto.Session, p map[string]any) bool {
+	caps := s.Capabilities
+	if _, hasLauncher := p["launcher"]; hasLauncher || caps == nil || caps.Modes == nil {
+		return false
+	}
+	permission, _ := p["permission_mode"].(string)
+	model, _ := p["model"].(string)
+	effort, _ := p["effort"].(string)
+	permissionDenied := !*caps.Modes && caps.PermissionModes == 0
+	modelDenied := caps.Model != nil && !*caps.Model
+	effortDenied := !*caps.Modes && len(s.Efforts) == 0 && (caps.Model == nil || !*caps.Model)
+	return (permission != "" || model != "" || effort != "") &&
+		(permission == "" || permissionDenied) &&
+		(model == "" || modelDenied) &&
+		(effort == "" || effortDenied)
 }
 
 // writePartialModesError answers a failed second RPC (session.ultracode) after session.modes already succeeded in the

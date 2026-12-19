@@ -3,9 +3,12 @@ import XCTest
 
 /// A Claude whose turn ended while a multi-agent workflow runs in the background (#2935): the Agents list shows it as
 /// working with the workflow's name, phase and progress; its chat's header has a card per workflow, and the Workflow call
-/// that launched one is drawn as its run's card (#3436) with its phases, which follows the hub's pushes. Against
-/// scripts/mock/mock_hub.py with `MOCK_WORKFLOW=1` (PERSONA_MOCK_HUB); with PERSONA_SHOTS set the
-/// screenshots are written there too (PERSONA_SHOTS_APPEARANCE names the simulator's appearance in the file names).
+/// that launched one is drawn as its run's card (#3436) with its phases, which follows the hub's pushes; the card sits in
+/// its turn's folded work summary until the reader opens it (#2753). Against scripts/mock/mock_hub.py with
+/// `MOCK_WORKFLOW=1 MOCK_MANAGERS=1` (PERSONA_MOCK_HUB): one assistant, so the Agents list shows every computer's
+/// agents (with several it lists the current assistant's only, #5587, and the review agent's MacBook belongs to the
+/// mock's second assistant, m-3fa21c). With PERSONA_SHOTS set the screenshots are written there too
+/// (PERSONA_SHOTS_APPEARANCE names the simulator's appearance in the file names).
 final class WorkflowUITests: XCTestCase {
     private var app: XCUIApplication!
 
@@ -60,26 +63,47 @@ final class WorkflowUITests: XCTestCase {
         app.buttons.matching(identifier: "workflow.phase").matching(NSPredicate(format: "label BEGINSWITH %@", title + "，")).firstMatch
     }
 
-    /// Drags the chat until `target`'s top is just under `top` (the header): slowly and held at the end, so the
+    /// Where the chat starts under the header: under its workflow section while the header is open, under the folded
+    /// header's bar once a drag toward the newest has folded it (the chrome follows the finger; `-holdChromeOpen` only
+    /// keeps it from folding by itself).
+    @MainActor private func chatTop() -> CGFloat {
+        let section = app.descendants(matching: .any)["workflow.section"]
+        if section.exists { return section.frame.maxY }
+        let bar = app.buttons["chat.compactTitle"].firstMatch
+        return bar.exists ? bar.frame.maxY : 0
+    }
+
+    /// Drags the chat until `target`'s top is just under the header (`chatTop`): slowly and held at the end, so the
     /// upside-down list does not fling past it (docs/lessons/ios.md), checking where it is between drags.
-    @MainActor private func bring(_ target: XCUIElement, under top: XCUIElement) {
+    @MainActor private func bring(_ target: XCUIElement) {
         let window = app.windows.firstMatch.frame
         let origin = app.coordinate(withNormalizedOffset: .zero)
         for _ in 0..<6 {
-            let want = top.frame.maxY + 12
+            let top = chatTop()
+            let want = top + 12
             let off = want - target.frame.minY
             if abs(off) < 12 { break }
             // From near the top of the chat down (older content comes down), or from lower up; at most a third of the
             // screen at a time, within the chat (under the header, over the composer).
             let reach = window.height / 3
             let d = max(-reach, min(reach, off))
-            let y = d > 0 ? top.frame.maxY + 24 : window.height * 0.72
+            let y = d > 0 ? top + 24 : window.height * 0.72
             let from = origin.withOffset(CGVector(dx: window.midX, dy: y))
             from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: d)), withVelocity: .slow,
                        thenHoldForDuration: 0.4)
             sleep(1)
         }
-        XCTAssertGreaterThanOrEqual(target.frame.minY, top.frame.maxY - 2, "\(target) is still under the header")
+        XCTAssertGreaterThanOrEqual(target.frame.minY, chatTop() - 2, "\(target) is still under the header")
+    }
+
+    /// Opens the newest turn's work summary (the lowest on the screen): a finished turn's tool calls fold into it, the
+    /// Workflow call's card too (#2753).
+    @MainActor private func openNewestWork() {
+        let heads = app.buttons.matching(identifier: "work-head")
+        XCTAssertTrue(heads.firstMatch.waitForExistence(timeout: 15), "no work summary in the chat:\n\(app.debugDescription)")
+        let newest = heads.allElementsBoundByIndex.filter(\.isHittable).max { $0.frame.minY < $1.frame.minY }
+        XCTAssertNotNil(newest, "no work summary in view")
+        newest?.tap()
     }
 
     /// Where an element's top is now, once the chat has settled (the pin corrects over a few frames).
@@ -90,7 +114,7 @@ final class WorkflowUITests: XCTestCase {
 
     @MainActor func testWorkflowInTheListTheChatAndItsAgents() throws {
         guard let hub = ProcessInfo.processInfo.environment["PERSONA_MOCK_HUB"] else {
-            throw XCTSkip("needs scripts/mock/mock_hub.py with MOCK_WORKFLOW=1 (PERSONA_MOCK_HUB)")
+            throw XCTSkip("needs scripts/mock/mock_hub.py with MOCK_WORKFLOW=1 MOCK_MANAGERS=1 (PERSONA_MOCK_HUB)")
         }
         try step(hub, 0)
         app = XCUIApplication()
@@ -117,6 +141,8 @@ final class WorkflowUITests: XCTestCase {
         XCTAssertTrue(card.waitForExistence(timeout: 15), "no workflow card in the chat")
         XCTAssertTrue(card.label.contains("169/185"), card.label)
         XCTAssertTrue(labelled("Error: Workflow aborted").exists, "the killed one's error is missing")
+        // The call is in the turn that launched the run, the newest one: its work summary opens to the card.
+        openNewestWork()
         let call = app.buttons.matching(identifier: "workflow.call").matching(NSPredicate(format: "label CONTAINS %@", "parity-audit")).firstMatch
         XCTAssertTrue(call.waitForExistence(timeout: 15), "the Workflow call is not drawn as its run's card")
         XCTAssertTrue(counts("169/185+").waitForExistence(timeout: 5), "no done / started+ on the card")
@@ -144,8 +170,7 @@ final class WorkflowUITests: XCTestCase {
 
         // The card's own head, the Audit block and its rows in view (under the header): the frames before and after a
         // count changes are taken here.
-        let section = app.descendants(matching: .any)["workflow.section"]
-        bring(call, under: section)
+        bring(call)
         let audit = phase("Audit")
         let settings = agentRow("audit:settings-170")
         XCTAssertTrue(audit.isHittable && settings.isHittable, "the Audit block's head and rows are not in view under the card's head")
@@ -208,7 +233,7 @@ final class WorkflowUITests: XCTestCase {
     /// leaves the chat most of a short screen; a tap opens where it is now, its progress and its phases.
     @MainActor func testSideBarsHeaderKeepsRunningWorkflowsToTheirHeads() throws {
         guard let hub = ProcessInfo.processInfo.environment["PERSONA_MOCK_HUB"] else {
-            throw XCTSkip("needs scripts/mock/mock_hub.py with MOCK_WORKFLOW=1 (PERSONA_MOCK_HUB)")
+            throw XCTSkip("needs scripts/mock/mock_hub.py with MOCK_WORKFLOW=1 MOCK_MANAGERS=1 (PERSONA_MOCK_HUB)")
         }
         try step(hub, 0)
         app = XCUIApplication()
@@ -250,7 +275,7 @@ final class WorkflowUITests: XCTestCase {
     /// one's error kept); the section stays in the top part of the screen, its phases and ten agents scroll inside it.
     @MainActor func testCrowdedWorkflowsLeaveRoomForTheChat() throws {
         guard let hub = ProcessInfo.processInfo.environment["PERSONA_MOCK_HUB_CROWDED"] else {
-            throw XCTSkip("needs scripts/mock/mock_hub.py with MOCK_WORKFLOW=crowded (PERSONA_MOCK_HUB_CROWDED)")
+            throw XCTSkip("needs scripts/mock/mock_hub.py with MOCK_WORKFLOW=crowded MOCK_MANAGERS=1 (PERSONA_MOCK_HUB_CROWDED)")
         }
         app = XCUIApplication()
         let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"

@@ -18,6 +18,11 @@ test("Link commands have fixed argv and pairing credentials only on stdin", () =
   assert.equal(linkArguments({ action: "pair-active", value: "https://evil.test" }), undefined);
   assert.equal(linkArguments({ action: "rename", value: "x".repeat(41) }), undefined);
   assert.equal(linkArguments({ action: "pair-passive", value: "--help" }), undefined);
+  assert.equal(linkArguments({ action: "pair-passive", value: ":0" }), undefined);
+  assert.equal(linkArguments({ action: "pair-passive", value: ":65536" }), undefined);
+  assert.equal(linkArguments({ action: "pair-passive", value: ":99999" }), undefined);
+  assert.equal(linkArguments({ action: "pair-passive", value: ":08080" }), undefined);
+  assert.deepEqual(linkArguments({ action: "pair-passive", value: ":8080" }), { args: ["pair", "--listen", ":8080"] });
   assert.deepEqual(linkArguments({ action: "plugin-install" }), { args: ["plugin", "install"] });
   assert.deepEqual(linkArguments({ action: "plugin-uninstall" }), { args: ["plugin", "uninstall"] });
 });
@@ -40,4 +45,26 @@ test("reverse-proxy prefixes on one origin have separate web sessions", () => {
   assert.notEqual(first, second);
   assert.equal(first, hubPartition(parseHubAddress("https://hub.example/one/")));
   assert.match(first, /^persist:hub-[a-f0-9]{32}$/);
+});
+
+test("extractLinkPairURI rejects control characters, fragments, and extra paths while allowing a trailing slash", () => {
+  assert.equal(
+    extractLinkPairURI("persona://link/?url=https%3A%2F%2Fhub.example&token=example"),
+    "persona://link/?url=https%3A%2F%2Fhub.example&token=example",
+  );
+  assert.equal(
+    extractLinkPairURI("persona-link pair 'persona://link/?url=https%3A%2F%2Fhub.example&token=example'"),
+    "persona://link/?url=https%3A%2F%2Fhub.example&token=example",
+  );
+  for (const bad of [
+    "persona://link?token=example\u0000",
+    "persona://link?token=example\nextra",
+    "persona-link pair 'persona://link?token=example\u0000'",
+    "persona://link?token=example#frag",
+    "persona-link pair 'persona://link?token=example#frag'",
+    "persona://link/extra?token=example",
+  ]) {
+    assert.equal(extractLinkPairURI(bad), undefined, bad);
+    assert.equal(linkArguments({ action: "pair-active", value: bad }), undefined, bad);
+  }
 });

@@ -4,14 +4,21 @@
 // launcher and its engine come with it, and the engine's mark stays on the pill and on every row. A "Follow Model
 // settings" row on top goes back to the default, the profile's presets are a group of their own, the thinking effort and
 // Claude Code's ultracode switch are in the chosen model's flyout. The panel's data is lib/new-agent-panel.ts.
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { startCatalogHost, type PickerTier, type UnavailableLauncher } from "../lib/launcher-models";
 import type { ModelBinding } from "../lib/model-config";
 import type { PanelConfig } from "../lib/model-panel";
+import type { ModelPickerIntent } from "../lib/model-switch";
+import { t } from "../i18n";
+import { usePanelQuotas } from "../lib/panel-quotas";
+import { checkAGYQuota } from "../lib/manual-quota";
+import { defaultManager } from "../lib/manager-choice";
+import { getState } from "../lib/store";
+import { isAgyAccount } from "../lib/agy-account-group";
 import type { SpeedOption } from "../lib/session-speed";
 import { lazyPage } from "../lib/lazy-page";
 import { errorText } from "../lib/api";
-import { refreshExecutionChannelModels } from "../lib/execution";
+import { recommendedPicks, refreshExecutionChannelModels } from "../lib/execution";
 import { useExecutionCatalog } from "./execution/hooks";
 import { formChoice, newAgentPanel, newAgentPill, type ModelChoice } from "../lib/new-agent-panel";
 import { launcherBlock } from "../lib/launcher-health";
@@ -39,6 +46,9 @@ export function useModelList(mid: string, launcher: string, host?: string): Mode
 }
 
 export interface NewAgentModelProps {
+  intent?: ModelPickerIntent;
+  exhaustedLauncher?: string;
+  onManageAccounts?: () => void;
   mid: string;
   host?: string;
   startHost: string;
@@ -66,24 +76,38 @@ export interface NewAgentModelProps {
   /** The workflow mark on the pill: ultracode is on. */
   ultracodeOn?: boolean;
   onChoice: (choice: ModelChoice) => void;
+  onAccountChoice?: (choice: ModelChoice) => void;
   onPreset: (name: string) => void;
   onFollow: () => void;
   /** "How to fix" of a launcher that failed its check here (#1643), or of a provider in `unavailable`. */
   onHelp: (launcher: string) => void;
   /** "Configure models": the dialog closes, Settings › Model providers opens. */
   onConfigure: () => void;
+  /** Called when the anchored ModelPanel opens or closes so the host modal can avoid mid-interaction layout shifts. */
+  onOpenChange?: (open: boolean) => void;
 }
 
 export function NewAgentModel(props: NewAgentModelProps) {
-  const { mid, host, startHost, launchers, ready, onRetry, choice, runs, configured, fallback, ultracodeOn } = props;
+  const { mid, host, startHost, launchers, ready, onRetry, choice, runs, configured, fallback, ultracodeOn, onOpenChange } = props;
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
   const close = useCallback(() => setAnchor(null), []);
+  const panelOpen = Boolean(anchor && ready);
+  useEffect(() => {
+    onOpenChange?.(panelOpen);
+    return () => {
+      if (panelOpen) onOpenChange?.(false);
+    };
+  }, [onOpenChange, panelOpen]);
   // a different computer closes it (its providers are another computer's)
   const opened = useRef(mid);
   useEffect(() => {
     if (opened.current !== mid) setAnchor(null);
     opened.current = mid;
   }, [mid]);
+  useEffect(() => {
+    if (ready && props.intent) setAnchor(button.current);
+  }, [ready, props.intent, mid]);
   // the pill follows the one list it names; the panel, mounted only while open, follows every launcher's
   const catalogHost = startCatalogHost(launchers.find((l) => l.name === runs), host, startHost);
   const pill = newAgentPill({ launchers, runs, list: useModelList(mid, runs, catalogHost), choice, configured, fallback, startHost });
@@ -91,6 +115,7 @@ export function NewAgentModel(props: NewAgentModelProps) {
   return (
     <>
       <ModelPill
+        buttonRef={button}
         current={onRetry ? { ...pill, model: undefined } : pill}
         loading={!onRetry && (pill.loading || !ready)}
         failed={Boolean(onRetry) || pill.failed}
@@ -99,7 +124,7 @@ export function NewAgentModel(props: NewAgentModelProps) {
         onOpen={onRetry ? () => onRetry() : (el) => setAnchor((a) => (a ? null : el))}
         workflow={ultracodeOn ? {} : undefined}
       />
-      {anchor && ready && <NewAgentPanel {...props} anchor={anchor} onClose={close} />}
+      {anchor && ready && <NewAgentPanel key={mid} {...props} anchor={anchor} onClose={close} />}
     </>
   );
 }
@@ -107,14 +132,20 @@ export function NewAgentModel(props: NewAgentModelProps) {
 /** The panel while it is open: the computer's launchers with their lists, read again behind the ones shown once per
  *  opening (the one that runs first; not the ones that can't start here, whose rows are off anyway; at most three at a
  *  time, as each may start its agent's CLI on the computer). */
-function NewAgentPanel({ mid, host, startHost, launchers, choice, runs, configured, tiers, unavailable, follow, speed, ultracode, onChoice, onPreset, onFollow, onHelp, onConfigure, anchor, onClose }: NewAgentModelProps & { anchor: HTMLElement; onClose: () => void }) {
+function NewAgentPanel({ mid, host, startHost, launchers, choice, runs, configured, tiers, unavailable, follow, speed, ultracode, onChoice, onAccountChoice, onPreset, onFollow, onHelp, onConfigure, anchor, onClose, intent, onManageAccounts, exhaustedLauncher }: NewAgentModelProps & { anchor: HTMLElement; onClose: () => void }) {
   const version = useModelLists();
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, [mid]);
+  const owner = () => getState().machines.find(machine => machine.id === mid)?.manager || defaultManager();
   const omp = launchers.find((l) => l.name === "omp");
   const catalogHost = (name: string) => name === "omp" ? startCatalogHost(omp, host, startHost) : host;
   useEffect(() => {
     for (const l of launchers) if (l.name === runs || !launcherBlock(l)) void readModels(mid, l.name, { again: true, first: l.name === runs, host: catalogHost(l.name) });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refresh on opening or when the selected host changes
-  }, [host, startHost]);
+  }, [mid, host, startHost]);
   const { catalog, reload: reloadExecution } = useExecutionCatalog(mid || undefined);
   const { providers, state, presets } = useMemo(
     () => newAgentPanel({ catalog, machine: mid, launchers, listOf: (name) => modelList(mid, name, undefined, catalogHost(name)), choice, configured, runs, tiers, unavailable, startHost }),
@@ -122,6 +153,13 @@ function NewAgentPanel({ mid, host, startHost, launchers, choice, runs, configur
     [launchers, mid, host, choice.launcher, choice.model, choice.effort, configured, runs, tiers, unavailable, version, startHost, catalog, choice.runtime, choice.channel],
   );
 
+  // The optional model-first view uses the hub's recommended routes.
+  const recommended = useMemo(() => recommendedPicks(catalog), [catalog]);
+  const quotas = usePanelQuotas(mid, providers, launchers, state.current);
+  const choices = useMemo(() => exhaustedLauncher && intent ? providers.map(item =>
+    item.id === exhaustedLauncher ? { ...item, unavailable: t("ui-modelpanel.quota_exhausted") } : item) : providers,
+  [exhaustedLauncher, intent, providers]);
+  const target = providers.find(provider => provider.id === intent?.launcher) ?? providers.find(provider => isAgyAccount(provider.id));
   const onPick = async (config: PanelConfig) => {
     onChoice(formChoice(config));
     return true;
@@ -137,13 +175,30 @@ function NewAgentPanel({ mid, host, startHost, launchers, choice, runs, configur
 
   return (
     <ModelPanel
+      machineId={mid}
+      intent={intent && target ? { ...intent, launcher: target.id } : undefined}
+      onManageAccounts={onManageAccounts}
+      quotas={quotas}
+      onCheckQuota={async provider => {
+        const manager = owner();
+        await checkAGYQuota(mid, provider, manager);
+        if (!active.current || owner() !== manager) throw new DOMException("Superseded", "AbortError");
+        await readModels(mid, provider, { again: true, host: catalogHost(provider) });
+        if (!active.current || owner() !== manager) throw new DOMException("Superseded", "AbortError");
+      }}
       anchor={anchor}
       onClose={onClose}
-      providers={providers}
+      providers={choices}
       state={state}
       scope="agent"
       onPick={onPick}
-      onApplyCurrent={onApplyCurrent}
+      onPickAccount={async config => {
+        const selected = formChoice(config);
+        if (!active.current || !isAgyAccount(selected.launcher) || !launchers.some(item => item.name === selected.launcher)) return false;
+        (onAccountChoice ?? onChoice)(selected);
+        return true;
+      }}
+      onApplyCurrent={intent ? undefined : onApplyCurrent}
       onReload={(provider) => {
         const route = providers.find((p) => p.id === provider);
         if (route?.channel) void refreshExecutionChannelModels(route.channel).then(reloadExecution).catch((e) => toast(errorText(e), "error"));
@@ -152,8 +207,8 @@ function NewAgentPanel({ mid, host, startHost, launchers, choice, runs, configur
       onForget={onForget}
       currentExtra={speed ? <SpeedSwitch options={speed.options} speed={speed.value} disabled={false} onSpeed={speed.onChange} /> : ultracode}
       currentExtraReset={speed?.value && speed.value !== "standard" ? () => speed.onChange("standard") : undefined}
-      follow={follow && { ...follow, onFollow: () => (onFollow(), true) }}
-      presets={presets}
+      follow={!intent && follow ? { ...follow, onFollow: () => (onFollow(), true) } : undefined}
+      presets={intent ? undefined : presets}
       onPreset={(key) => (onPreset(key), true)}
       engines
       onHelp={(launcher) => {
@@ -161,6 +216,8 @@ function NewAgentPanel({ mid, host, startHost, launchers, choice, runs, configur
         onHelp(launcher);
       }}
       onConfigure={onConfigure}
+      initialView="routes"
+      recommended={recommended}
     />
   );
 }

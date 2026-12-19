@@ -6,11 +6,32 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // subagentTools are the calls that launch a subagent (Claude Code's Task, renamed Agent).
 var subagentTools = map[string]bool{"Task": true, "Agent": true}
+
+var collaborationHandle = lazyre.New(`^@?[a-z0-9_-]+$`)
+
+// The transcript is independent of the assistant's Labs preference. Keep the call and receipt
+// available so a client can promote them on opt-in, including from an already loaded page.
+func collaborationCall(it proto.Item) bool {
+	switch compat.MCPToolIdentity(it.ToolName) {
+	case "task_spawn":
+		return true
+	case "agent_start":
+		var input struct{ Tier string }
+		return json.Unmarshal(it.ToolInput, &input) == nil && collaborationHandle.MatchString(input.Tier)
+	case "task_plan":
+		var input struct{ Tasks []struct{ Tier string } }
+		return json.Unmarshal(it.ToolInput, &input) == nil && len(input.Tasks) == 1 && collaborationHandle.MatchString(input.Tasks[0].Tier)
+	default:
+		return false
+	}
+}
 
 // A run of work shorter than this (and lighter than foldMinBytes) stays on the page: opening it would cost a round
 // trip for a few hundred bytes.
@@ -83,7 +104,7 @@ func foldWorkKeeping(items []proto.Item, latestPage bool, opening map[int]bool) 
 		switch it.Kind {
 		case proto.KindToolUse:
 			taskUses[it.ToolUseID] = *it
-			if subagentTools[it.ToolName] {
+			if subagentTools[it.ToolName] || collaborationCall(*it) {
 				agents[it.ToolUseID] = true
 			}
 		case proto.KindToolResult:
@@ -114,12 +135,15 @@ func foldWorkKeeping(items []proto.Item, latestPage bool, opening map[int]bool) 
 			// a subagent's call stays on the page: the chat draws it as a card, which never folds (#5602)
 			use, hasUse := taskUses[it.ToolUseID]
 			result, hasResult := results[it.ToolUseID]
+			if it.ToolUseID == "" || !hasUse || !hasResult || agents[it.ToolUseID] {
+				return false
+			}
 			// Keep the silent receipt and its call so even a partial history replay can respect the disposition.
 			// A successful notification's pair also stays: its input is the visible card's content after history reloads.
 			// Clients still collapse the tool execution itself (super rule 2).
-			keepNotification := hasUse && hasResult && !result.IsError && supervisionToolName(use.ToolName) == "notify_user"
-			return it.ToolUseID != "" && hasUse && hasResult && !agents[it.ToolUseID] && !keepNotification &&
-				!silentSupervisionFinish(use.ToolName, *result) && use.ToolName != claudeDesktopWrapUp &&
+			name, _ := supervisionToolCall(use)
+			keepNotification := !result.IsError && name == "notify_user"
+			return !keepNotification && !silentSupervisionFinish(name, *result) && use.ToolName != claudeDesktopWrapUp &&
 				(use.ToolName != claudeDesktopPlan || taskObject(use.ToolInput)["items"] != nil)
 		}
 		return false
@@ -141,6 +165,7 @@ func foldWorkKeeping(items []proto.Item, latestPage bool, opening map[int]bool) 
 		} else {
 			it := fold(items[i:j])
 			it.Fold.Tasks = foldTaskSnapshots(items[i:j], taskUses)
+			it.Fold.PlanSnapshot = lastPlanSnapshot(items[i:j])
 			it.Fold.Images = ViewedImages(items[i:j], taskUses)
 			it.Fold.ToolViews = FoldToolViews(items[i:j], taskUses)
 			it.Fold.SupervisionUser = supervisionUserAction(items[i:j], taskUses)
@@ -193,7 +218,7 @@ func fold(run []proto.Item) proto.Item {
 	fo.Usage = foldUsage(run)
 	fo.Sources = foldSources(run)
 	item := proto.Item{ID: "fold:" + first.ID, Seq: first.Seq, TS: first.TS, Role: "assistant", Kind: proto.KindFold, Fold: fo, TTFTMS: proto.CloneTTFTMS(firstTTFT)}
-	if latestTool >= 0 && run[latestTool].ToolName == "Bash" {
+	if latestTool >= 0 && (run[latestTool].ToolName == "Bash" || run[latestTool].ToolName == "PowerShell") {
 		// Keep the same public caption when the client replaces the calls with this range.
 		var input struct {
 			Description string `json:"description"`

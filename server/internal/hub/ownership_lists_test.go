@@ -17,6 +17,12 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
+func TestExtensionsClientCanceledRequestIs499(t *testing.T) {
+	h := newTestHub(t)
+	h.bus.idents = &rosterReadErrorStore{newMemManagerStore()}
+	testGETReadCancellation(t, h, "/api/v1/extensions", http.StatusServiceUnavailable, `code=internal detail="roster read: context canceled"`)
+}
+
 // legacyWriteMerged and legacyStampManager are writeMerged and stampManager as they were before the scan (#2807),
 // with one change: a 2xx body of null is no answer (it panicked, assigning to a nil map). The tests hold the merge to
 // them byte for byte.

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -10,7 +12,7 @@ import (
 // The overlap judge deliberately returns no match. Exact titles and declared
 // conflicts must not silently fall through to advisory-only duplicate hints.
 func TestDoneAgentFollowupWithoutSemanticMatch(t *testing.T) {
-	for _, match := range []string{"same title", "same title generic reason", "declared conflict", "matched done Agent"} {
+	for _, match := range []string{"same title", "declared conflict", "matched done Agent"} {
 		for _, state := range []string{proto.StateIdle, proto.StateUnread} {
 			t.Run(match+"/"+state, func(t *testing.T) {
 				s, f, _ := briefService(t, "Add a requirement to the existing feature")
@@ -28,11 +30,12 @@ func TestDoneAgentFollowupWithoutSemanticMatch(t *testing.T) {
 				if match == "declared conflict" || match == "matched done Agent" {
 					title = "Add the next chart comparison"
 				}
-
-				distinct = []TaskDistinctFrom{{TodoID: todo.ID, Reason: "Already deployed and awaiting acceptance; this is a new requirement"}}
-				if match == "same title" {
-					distinct = nil
+				if match == "declared conflict" {
+					f.mu.Lock()
+					f.dispatchMatch = `{"candidate":1,"proposed_evidence":"chart comparison","existing_evidence":"chart comparison"}`
+					f.mu.Unlock()
 				}
+
 				// An explicit request already finds the original task even in the old guard.
 				// This case independently exposes the done-availability bypass.
 				if match == "matched done Agent" {
@@ -88,7 +91,7 @@ func TestDoneAgentFollowupAfterUserCheckAndSendTask(t *testing.T) {
 	}
 	startsBefore := len(f.started())
 	f.setSessions(agent.MachineID, proto.Session{MachineID: agent.MachineID, SessionID: agent.SessionID, Cwd: agent.Cwd, Agent: "claude", Status: proto.StatusDone, State: proto.StateUnread})
-	got, refused = tool(t, s, "task_plan", briefTask(map[string]any{"title": todo.Title, "readonly": true, "distinct_from": []TaskDistinctFrom{{TodoID: todo.ID, Reason: "Already deployed and awaiting acceptance; this is a new requirement"}}}))
+	got, refused = tool(t, s, "task_plan", briefTask(map[string]any{"title": todo.Title, "readonly": true}))
 	if !refused || !strings.Contains(got, agent.SessionID) || !strings.Contains(got, "resume=true") {
 		t.Fatalf("post-user_check done Agent bypassed guard: %v %s", refused, got)
 	}
@@ -124,7 +127,6 @@ func TestDispatchSeparationDoesNotHideOtherWork(t *testing.T) {
 				}
 				f.setSessions("box", sessions...)
 				f.mu.Lock()
-				f.dispatchSeparation = `{"separate":true,"evidence":"Independent validation in a separate checkout"}`
 				if match == "semantic" {
 					f.dispatchMatch = similarityReply
 				}

@@ -67,6 +67,7 @@ internal class TerminalCanvasView(context: Context, terminalText: Int, terminalB
     private var state = TerminalUiState()
     private var display = emptyList<DisplayLine>()
     private var perLine = 1
+    internal val currentOffsetY: Float get() = offsetY
     private var offsetY = 0f
     private var offsetX = 0f
     /** At the live end: the view moves with the content (the latest line watching, the screen's top driving). */
@@ -82,12 +83,34 @@ internal class TerminalCanvasView(context: Context, terminalText: Int, terminalB
     private var wrap = true
     private var foreground = terminalText
     private var background = terminalBackground
+    private var darkTerminal = true
+    private var cursorStyle = TerminalCursorStyle.DEFAULT
+    private var cursorBlink = false
+    private var reduceMotion = false
+    private var cursorBlinkVisible = true
+    private var findHighlights = TerminalFindHighlights.EMPTY
+    private var matchesByRow: Map<Int, List<Pair<TerminalFindMatch, Boolean>>> = emptyMap()
+    private var matchBgColor = DEFAULT_MATCH_BG
+    private var activeMatchBgColor = DEFAULT_ACTIVE_MATCH_BG
+    private var activeMatchBorderColor = DEFAULT_ACTIVE_MATCH_BORDER
+    private var lastFindRevision = 0
     private var _keyboard = false
+    private val blinkRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (!shouldBlinkCursor()) {
+                cursorBlinkVisible = true
+                return
+            }
+            cursorBlinkVisible = !cursorBlinkVisible
+            invalidate()
+            postDelayed(this, CURSOR_BLINK_MS)
+        }
+    }
     private val driving get() = state.driving
     /** Typing goes to the hub whenever it is reachable (straight in while driving, through /keys while watching). */
     private val typing get() = state.online
-    /** A drag is herdr's wheel only while driving a node that takes it. */
-    private val wheelDrags get() = driving && state.wheel
+    /** A drag is herdr's wheel only while driving a node that takes it and mouse reporting is enabled. */
+    private val wheelDrags get() = driving && state.wheel && state.mouseReporting
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
 
     init {
@@ -112,7 +135,18 @@ internal class TerminalCanvasView(context: Context, terminalText: Int, terminalB
         invalidate()
     }
 
-    fun render(value: TerminalUiState, wrap: Boolean, fg: Int, bg: Int) {
+    fun render(
+        value: TerminalUiState,
+        wrap: Boolean,
+        fg: Int,
+        bg: Int,
+        darkPalette: Boolean = true,
+        reduceMotion: Boolean = false,
+        highlights: TerminalFindHighlights = TerminalFindHighlights.EMPTY,
+        matchBg: Int = DEFAULT_MATCH_BG,
+        activeMatchBg: Int = DEFAULT_ACTIVE_MATCH_BG,
+        activeMatchBorder: Int = DEFAULT_ACTIVE_MATCH_BORDER,
+    ) {
         val layoutChanged = state.lines !== value.lines || state.cursor != value.cursor || this.wrap != wrap ||
             state.control != value.control || state.screenStart != value.screenStart || state.online != value.online
         if (state.control != value.control || state.online != value.online) {
@@ -120,8 +154,19 @@ internal class TerminalCanvasView(context: Context, terminalText: Int, terminalB
             if (value.driving != state.driving) { offsetX = 0f; follow = true }
             if (!value.online) { composition.clear(); buffer.clear() }
         }
-        state = value; this.wrap = wrap; foreground = fg; background = bg
+        val blinkConfigChanged = cursorBlink != value.cursorBlink || this.reduceMotion != reduceMotion ||
+            (state.cursor == null) != (value.cursor == null)
+        val highlightsChanged = findHighlights != highlights
+        state = value; this.wrap = wrap; foreground = fg; background = bg; darkTerminal = darkPalette
+        cursorStyle = value.cursorStyle; cursorBlink = value.cursorBlink; this.reduceMotion = reduceMotion
+        matchBgColor = matchBg; activeMatchBgColor = activeMatchBg; activeMatchBorderColor = activeMatchBorder
+        if (highlightsChanged) {
+            findHighlights = highlights
+            matchesByRow = indexMatchesByRow(highlights)
+        }
         if (layoutChanged) layout()
+        applyPendingFindScroll()
+        if (layoutChanged || blinkConfigChanged) updateCursorBlink(resetVisible = true)
         invalidate()
     }
     fun keyboard(show: Boolean) {
@@ -130,11 +175,69 @@ internal class TerminalCanvasView(context: Context, terminalText: Int, terminalB
         val manager = context.getSystemService(InputMethodManager::class.java)
         if (show && typing) { requestFocus(); manager.restartInput(this); manager.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT) }
         else { composition.clear(); buffer.clear(); manager.hideSoftInputFromWindow(windowToken, 0); clearFocus() }
+        updateCursorBlink(resetVisible = true)
         invalidate()
     }
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        updateCursorBlink(resetVisible = true)
+    }
     override fun onDetachedFromWindow() {
+        removeCallbacks(blinkRunnable)
         composition.clear(); buffer.clear(); scroller.forceFinished(true); velocity?.recycle(); velocity = null
         super.onDetachedFromWindow()
+    }
+
+    private fun shouldBlinkCursor(): Boolean = cursorBlink && !reduceMotion && isAttachedToWindow && state.cursor != null
+
+    private fun updateCursorBlink(resetVisible: Boolean) {
+        removeCallbacks(blinkRunnable)
+        if (resetVisible) cursorBlinkVisible = true
+        if (shouldBlinkCursor()) postDelayed(blinkRunnable, CURSOR_BLINK_MS)
+    }
+
+    private fun indexMatchesByRow(highlights: TerminalFindHighlights): Map<Int, List<Pair<TerminalFindMatch, Boolean>>> {
+        if (highlights.isEmpty) return emptyMap()
+        val grouped = HashMap<Int, MutableList<Pair<TerminalFindMatch, Boolean>>>()
+        highlights.matches.forEachIndexed { idx, match ->
+            grouped.getOrPut(match.row) { ArrayList() }.add(match to (idx == highlights.activeIndex))
+        }
+        return grouped
+    }
+
+    private fun applyPendingFindScroll(): Boolean {
+        if (findHighlights.revision == lastFindRevision) return false
+        val active = findHighlights.activeMatch
+        if (active == null) {
+            lastFindRevision = findHighlights.revision
+            return false
+        }
+        if (scrollToMatch(active)) {
+            lastFindRevision = findHighlights.revision
+            return true
+        }
+        return false
+    }
+
+    private fun scrollToMatch(match: TerminalFindMatch): Boolean {
+        if (display.isEmpty() || height <= 0) return false
+        val displayIdx = display.indexOfFirst { line ->
+            line.row == match.row && match.startCol < line.to && match.endColExclusive > line.from
+        }.takeIf { it >= 0 } ?: display.indexOfFirst { it.row == match.row }
+        if (displayIdx < 0) return false
+        scroller.forceFinished(true)
+        follow = false
+        val targetTop = displayIdx * cellHeight
+        val centered = targetTop - (height - cellHeight) / 2f
+        offsetY = centered
+        if (!wrap && !driving && width > 0) {
+            val matchLeft = match.startCol * cellWidth
+            if (matchLeft < offsetX || matchLeft + cellWidth > offsetX + width) {
+                offsetX = matchLeft - width / 4f
+            }
+        }
+        clampOffsets()
+        return true
     }
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = grid()
 
@@ -145,8 +248,10 @@ internal class TerminalCanvasView(context: Context, terminalText: Int, terminalB
     }
     private fun layout() {
         display = TerminalWrap.lines(state.lines, state.cursor, perLine, wrap && !driving)
-        if (follow || wheelDrags) offsetY = liveOffset()
-        clampOffsets()
+        if (!applyPendingFindScroll()) {
+            if (follow || wheelDrags) offsetY = liveOffset()
+            clampOffsets()
+        }
     }
     /**
      * Where the view rests at the live end. Driving, the screen's first row is at the top (a screen taller than the
@@ -172,15 +277,44 @@ internal class TerminalCanvasView(context: Context, terminalText: Int, terminalB
             val line = display[index]
             val row = state.lines.getOrNull(line.row) ?: continue
             val top = index * cellHeight - offsetY
+            val rowMatches = matchesByRow[line.row]
+            if (!rowMatches.isNullOrEmpty()) {
+                for ((match, active) in rowMatches) {
+                    val segFrom = max(match.startCol, line.from)
+                    val segTo = min(match.endColExclusive, line.to)
+                    if (segFrom >= segTo) continue
+                    val left = (segFrom - line.from + line.indent) * cellWidth - offsetX
+                    val right = (segTo - line.from + line.indent) * cellWidth - offsetX
+                    paint.color = if (active) activeMatchBgColor else matchBgColor
+                    paint.style = Paint.Style.FILL
+                    canvas.drawRect(left, top, right, top + cellHeight, paint)
+                    if (active) {
+                        paint.color = activeMatchBorderColor
+                        paint.style = Paint.Style.STROKE
+                        paint.strokeWidth = lineWidth * 1.5f
+                        canvas.drawRect(left, top, right, top + cellHeight, paint)
+                    }
+                }
+                paint.style = Paint.Style.FILL; paint.alpha = 255
+            }
             for (col in line.from until min(line.to, row.size)) {
                 val cell = row[col]
                 if (cell.width == 0) continue
                 val left = (col - line.from + line.indent) * cellWidth - offsetX
                 val right = left + cell.width * cellWidth
-                var fg = color(cell.style.fg, foreground)
                 var bg = color(cell.style.bg, background)
-                if (cell.style.inverse) { val swap = fg; fg = bg; bg = swap }
-                if (bg != background) {
+                val inFindMatch = rowMatches != null && rowMatches.any { (m, _) -> col in m.startCol until m.endColExclusive }
+                val fg = resolveCellForegroundColor(
+                    styleFg = cell.style.fg,
+                    styleBg = cell.style.bg,
+                    inverse = cell.style.inverse,
+                    inFindMatch = inFindMatch,
+                    defaultFg = foreground,
+                    defaultBg = background,
+                    resolveColor = ::color,
+                )
+                if (cell.style.inverse) bg = color(cell.style.fg, foreground)
+                if (bg != background && !inFindMatch) {
                     paint.color = bg; paint.style = Paint.Style.FILL; paint.alpha = 255
                     canvas.drawRect(left, top, right, top + cellHeight, paint)
                 }
@@ -208,9 +342,29 @@ internal class TerminalCanvasView(context: Context, terminalText: Int, terminalB
             }
             state.cursor?.takeIf { it.row == line.row && it.col in line.from until line.to }?.let { cursor ->
                 val x = (cursor.col - line.from + line.indent) * cellWidth - offsetX
-                paint.color = foreground; paint.alpha = if (_keyboard && typing) 100 else 220; paint.strokeWidth = lineWidth
-                paint.style = if (_keyboard && typing) Paint.Style.FILL else Paint.Style.STROKE
-                canvas.drawRect(x, top, x + cellWidth, top + cellHeight, paint)
+                if (cursorBlinkVisible || !cursorBlink || reduceMotion) {
+                    paint.color = foreground
+                    paint.strokeWidth = lineWidth
+                    when (cursorStyle) {
+                        TerminalCursorStyle.Block -> {
+                            paint.alpha = if (_keyboard && typing) 100 else 220
+                            paint.style = if (_keyboard && typing) Paint.Style.FILL else Paint.Style.STROKE
+                            canvas.drawRect(x, top, x + cellWidth, top + cellHeight, paint)
+                        }
+                        TerminalCursorStyle.Underline -> {
+                            val barHeight = max(lineWidth * 2f, cellHeight * 0.14f)
+                            paint.alpha = 230
+                            paint.style = Paint.Style.FILL
+                            canvas.drawRect(x, top + cellHeight - barHeight, x + cellWidth, top + cellHeight, paint)
+                        }
+                        TerminalCursorStyle.Bar -> {
+                            val barWidth = max(lineWidth * 2f, cellWidth * 0.2f)
+                            paint.alpha = 230
+                            paint.style = Paint.Style.FILL
+                            canvas.drawRect(x, top, x + barWidth, top + cellHeight, paint)
+                        }
+                    }
+                }
                 paint.style = Paint.Style.FILL; paint.alpha = 255; paint.isFakeBoldText = false; paint.textSkewX = 0f
                 if (state.marked.isNotEmpty() && typing) {
                     paint.color = background
@@ -288,7 +442,7 @@ internal class TerminalCanvasView(context: Context, terminalText: Int, terminalB
         is TermColor.Indexed -> {
             val i = value.index.coerceIn(0, 255)
             when {
-                i < 16 -> palette[i]
+                i < 16 -> (if (darkTerminal) darkPalette else lightPalette)[i]
                 i >= 232 -> (8 + (i - 232) * 10).let { Color.rgb(it, it, it) }
                 else -> { val n = i - 16; fun part(v: Int) = if (v == 0) 0 else 55 + v * 40
                     Color.rgb(part(n / 36), part(n / 6 % 6), part(n % 6)) }
@@ -337,7 +491,7 @@ internal class TerminalCanvasView(context: Context, terminalText: Int, terminalB
                 if (!dragged) {
                     performClick()
                     val link = linkAt(event.x, event.y)
-                    if (link != null) onLink(link) else if (driving) onCell(cell(event.x, event.y))
+                    if (link != null) onLink(link) else if (driving && state.mouseReporting) onCell(cell(event.x, event.y))
                 }
                 else {
                     velocity?.computeCurrentVelocity(1000)
@@ -433,8 +587,33 @@ internal class TerminalCanvasView(context: Context, terminalText: Int, terminalB
         return super.onKeyDown(keyCode, event)
     }
     companion object {
-        private val palette = intArrayOf(0xff202124.toInt(), 0xffcc5555.toInt(), 0xff60a060.toInt(), 0xffbd9620.toInt(),
+        private const val CURSOR_BLINK_MS = 530L
+        private val DEFAULT_MATCH_BG = 0x55ff9f0a
+        private val DEFAULT_ACTIVE_MATCH_BG = 0x700a84ff
+        private val DEFAULT_ACTIVE_MATCH_BORDER = 0xff0a84ff.toInt()
+        private val darkPalette = intArrayOf(0xff202124.toInt(), 0xffcc5555.toInt(), 0xff60a060.toInt(), 0xffbd9620.toInt(),
             0xff5d80cc.toInt(), 0xffae70bd.toInt(), 0xff3d9fa0.toInt(), 0xffd0d0d0.toInt(), 0xff777777.toInt(),
             0xffff7777.toInt(), 0xff8cce8c.toInt(), 0xffffd75f.toInt(), 0xff8caaff.toInt(), 0xffdca0eb.toInt(), 0xff80dede.toInt(), 0xfff5f5f5.toInt())
+        private val lightPalette = intArrayOf(0xff1f2328.toInt(), 0xffcf222e.toInt(), 0xff1a7f37.toInt(), 0xff9a6700.toInt(),
+            0xff0969da.toInt(), 0xff8250df.toInt(), 0xff1b7c83.toInt(), 0xff6e7781.toInt(), 0xff57606a.toInt(),
+            0xffa40e26.toInt(), 0xff116329.toInt(), 0xff7d4e00.toInt(), 0xff0550ae.toInt(), 0xff6639ba.toInt(), 0xff136066.toInt(), 0xff24292f.toInt())
+
+        /**
+         * Resolves the glyph foreground color for a cell. When a cell is inside a Find highlight and styled inverse
+         * (e.g. tmux/vim status bars), its inverted background fill is suppressed in favor of the find highlight, so
+         * using [defaultFg] prevents the text from turning nearly invisible against the canvas background.
+         */
+        internal fun resolveCellForegroundColor(
+            styleFg: TermColor,
+            styleBg: TermColor,
+            inverse: Boolean,
+            inFindMatch: Boolean,
+            defaultFg: Int,
+            defaultBg: Int,
+            resolveColor: (TermColor, Int) -> Int,
+        ): Int {
+            if (inFindMatch && inverse) return defaultFg
+            return if (inverse) resolveColor(styleBg, defaultBg) else resolveColor(styleFg, defaultFg)
+        }
     }
 }

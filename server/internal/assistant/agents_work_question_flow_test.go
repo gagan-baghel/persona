@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -94,6 +96,7 @@ func TestWorkQuestionCancelAndPauseThroughPhoneLifecycle(t *testing.T) {
 			waitWorkQuestionDelivered(t, s, ix.ID)
 			ft.waitPending(0)
 			s.askOnPhone(nil)
+			s.fleet.resolvedRuns.Wait()
 			s.waitWorkEvents()
 			s = newServiceOn(t, f, store)
 			s.workTick(context.Background(), time.Now())
@@ -109,7 +112,7 @@ func TestWorkQuestionCancelAndPauseThroughPhoneLifecycle(t *testing.T) {
 			c := stopped("s1", "Continue now?")
 			c.UpdatedAt = time.Now().UTC()
 			f.setSessions("box", c)
-			triage(t, s, "s1")
+			ruleCard(t, s, "s1", "Choose when to continue", choice("Continue now?", "Continue", "Later"))
 			cards := s.workCards()
 			if len(cards) != 1 || cards[0].ID == ix.ID {
 				t.Fatal("new turn's question was swallowed")
@@ -123,6 +126,7 @@ func TestWorkQuestionCancelAndPauseThroughPhoneLifecycle(t *testing.T) {
 				t.Fatal("normal answer did not reach the agent exactly once")
 			}
 			s.askOnPhone(nil)
+			s.fleet.resolvedRuns.Wait()
 			s.waitWorkEvents()
 		})
 	}

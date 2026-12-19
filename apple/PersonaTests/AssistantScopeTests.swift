@@ -53,6 +53,7 @@ struct AssistantScopeTests {
         let model = AppModel(stateFolder: folder ?? FileManager.default.temporaryDirectory.appending(path: "assistant-scope-" + UUID().uuidString))
         model.linkHooksForTests = (transport: try #require(hub.client.transport), socket: { SyncSocket() })
         model.connectOnly(.demo)
+        model.countsHello(HubHello(), group: "")
         model.managerRosters[""] = roster
         return model
     }

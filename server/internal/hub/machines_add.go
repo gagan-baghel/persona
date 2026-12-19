@@ -12,10 +12,11 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/machineid"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-// Adding a computer (docs/assistant/onboarding.md 4.2 "Your computer ↔ hub", 5.3). The admin page adds one (admin_machines.go), and so
+// Adding a computer (docs/assistant/onboarding.md 4.2 "Your computers ↔ hub", 5.3). The admin page adds one (admin_machines.go), and so
 // does a signed-in full device or `personad hub pair --machine <id> --add` through POST /api/v1/auth/pair-codes with
 // {"add": …}: one function writes the hub.json entry and hands it to the manager (addMachine). A computer a device
 // adds is pending (machine_trust.go) until the user confirms it; one the master token adds over loopback, or the admin
@@ -35,6 +36,7 @@ type addMachineError struct {
 
 func (e *addMachineError) Error() string { return e.err.Error() }
 func (e *addMachineError) Unwrap() error { return e.err }
+func (e *addMachineError) Code() string  { return e.code }
 
 func refuseAdd(status int, code string, err error) *addMachineError {
 	return &addMachineError{status: status, code: code, err: err}
@@ -89,7 +91,11 @@ func (h *Hub) addMachineMoving(mc *MachineConfig, by string) error {
 		mc.Icon = "laptop"
 	}
 	exists := h.knownEntry(mc.ID) != nil
-	if !h.machineIDTaken(mc.ID) {
+	taken := h.machineIDTaken(mc.ID)
+	if mc.Kind == kindSSH && taken {
+		return refuseAdd(http.StatusConflict, "exists", i18n.Err("hub-admin_machines.exists"))
+	}
+	if !taken {
 		// A credential of a computer this id named before would connect as this one. Bounded: d.moving is held.
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		_, err := h.revokeComputer(ctx, mc.ID)
@@ -100,7 +106,7 @@ func (h *Hub) addMachineMoving(mc *MachineConfig, by string) error {
 	}
 	d := &h.devices
 	d.mu.Lock()
-	target := cmp.Or(d.assign[mc.ID], devicesOwner) // a dedicated machine's reserved owner (machines_owned_local.go)
+	target := cmp.Or(d.assign[mc.ID], h.devicesOwner()) // a dedicated machine's reserved owner (machines_owned_local.go)
 	d.mu.Unlock()
 	if !exists && h.keepsList(target) {
 		entry, err := marshalNoEscape(*mc)
@@ -180,7 +186,7 @@ type machineAddRequest struct {
 // there. One the roster lacks is 404 no_manager, one still being installed 409 installing; an offline one is fine,
 // as for a move (POST /api/v1/managers/{id}/machines): the computer waits in hub.json until it connects.
 func (h *Hub) addTarget(ctx context.Context, id string) error {
-	if id == "" || id == devicesOwner {
+	if id == "" || id == h.devicesOwner() {
 		return nil
 	}
 	m, err := h.managerByID(ctx, id)
@@ -212,37 +218,6 @@ func toManagerErr(err error) error {
 		return refuseAdd(http.StatusServiceUnavailable, "assistant_offline", i18n.Err("hub-pairing.assistant_away"))
 	}
 	return err
-}
-
-// machineSlug is an id for a computer named name (which may be Chinese): its ASCII letters and digits, lower case,
-// the rest one "-" between them; with none, the system's name. Not checked against the ids there are.
-func machineSlug(name, os string) string {
-	var b strings.Builder
-	dash := false
-	for _, r := range strings.ToLower(name) {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
-			if dash && b.Len() > 0 {
-				b.WriteByte('-')
-			}
-			dash = false
-			b.WriteRune(r)
-		default:
-			dash = true
-		}
-		if b.Len() >= 40 {
-			break
-		}
-	}
-	s := strings.Trim(b.String(), "-")
-	if s == "" {
-		switch os {
-		case "mac", "linux", "windows":
-			return os
-		}
-		return "computer"
-	}
-	return s
 }
 
 // machineIDTaken: something answers to id already (an entry the hub has or hub.json has, a computer the manager
@@ -371,7 +346,7 @@ func (h *Hub) computerForScoped(ctx context.Context, machine string, add *machin
 		if name == "" {
 			return "", false, refuseAdd(http.StatusBadRequest, "invalid_name", i18n.Err("hub-pairing.name_required"))
 		}
-		base := machineSlug(name, osName)
+		base := machineid.Slug(name, osName)
 		for n := 1; ; n++ {
 			id = base
 			if n > 1 {
@@ -417,7 +392,7 @@ func (h *Hub) computerForScoped(ctx context.Context, machine string, add *machin
 // addComputer adds mc for the carrier (owner "" or the carrier: addMachine, as before add.manager), else as owner's
 // from the start (addMachineTo).
 func (h *Hub) addComputer(ctx context.Context, mc *MachineConfig, owner, by string) error {
-	if owner == "" || owner == devicesOwner {
+	if owner == "" || owner == h.devicesOwner() {
 		return h.addMachine(mc, by)
 	}
 	return toManagerErr(h.addMachineTo(ctx, mc, owner, by))
@@ -469,7 +444,7 @@ func (h *Hub) computerInstall(pairURL string) map[string]string {
 }
 
 // notifyComputerCode tells the other paired devices that one made a code for a computer: a code was handed out
-// that lets a computer in (docs/assistant/onboarding.md 4.2 "Receipt"). It is a security receipt, so it goes out on purpose without
+// that lets a computer in (docs/assistant/onboarding.md 4.2 "Visible receipts"). It is a security receipt, so it goes out on purpose without
 // the devices' notification prefs, mute or desktop-open suppression (sendBuilt, not sendLocalized).
 func (h *Hub) notifyComputerCode(by principal, machine string) {
 	name := machine
@@ -480,16 +455,16 @@ func (h *Hub) notifyComputerCode(by principal, machine string) {
 		h.logf("device %q (%s) made a pairing code for computer %q (push unavailable)", by.Name, by.ID, machine)
 		return
 	}
-	// This receipt goes through sendBuilt on purpose (no preference or push grading), so the daily counts record it
-	// explicitly: the hub's own pairing alerts are P0 and manager "".
-	h.push.recordSent(pushPolicy{level: assistantwire.LevelP0}, assistantwire.LevelP0, h.push.now())
-	h.push.sendBuilt(func(l i18n.Lang) map[string]any {
+	// This receipt goes through sendBuiltWithTracked on purpose (no preference or push grading), so the daily counts
+	// record it explicitly: the hub's own pairing alerts are P0 and manager "".
+	pushID := h.push.recordSent(pushPolicy{level: assistantwire.LevelP0}, assistantwire.LevelP0, h.push.now())
+	h.push.sendBuiltWithTracked(pushTrackMeta{pushID: pushID}, func(l i18n.Lang) map[string]any {
 		device := by.Name
 		if device == "" { // never the credential id: ids only go in `pair`
 			device = i18n.T(l, "hub-pairing.some_device")
 		}
 		return computerCodePayload(l, device, name, by.ID, machine)
-	}, "", "alert", "10", func(d Device) bool { return d.Credential != by.ID && d.CredentialID != by.ID })
+	}, "", "alert", "10", func(d Device) bool { return d.Credential != by.ID && d.CredentialID != by.ID }, nil)
 }
 
 // Pairing receipts (docs/protocol/protocol.md "Computer pairing codes"): aps.category picks the notification's buttons

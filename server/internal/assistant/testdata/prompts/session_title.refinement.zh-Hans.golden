@@ -1,0 +1,13 @@
+用户：
+Please check this.
+
+<title-context title="Invoice &amp; exports" source="Example sender">The billing export contained an old invoice.</title-context>
+
+助手：
+I have asked someone to look.
+
+用户：
+What did they find?
+
+助手：
+The export cache keeps expired invoices.

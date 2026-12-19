@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -7,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -17,59 +18,8 @@ import (
 
 const lateAskQuestion = "Merge the release PR now?"
 
-func askRecord(t *testing.T, database *db.DB, id string) *db.InteractionRecord {
-	t.Helper()
-	rec, err := database.InteractionRecord(context.Background(), id)
-	if err != nil || rec == nil {
-		t.Fatalf("history of %s: %v %v", id, rec, err)
-	}
-	return rec
-}
-
 func askArgs(deadline, reversible string) string {
 	return strings.Replace(strings.Replace(askDeadlineArgsJSON, "%s", deadline, 1), "%s", reversible, 1)
-}
-
-// expireRecorded is askTodoEnv.expireWith with the card's history written as the fleet writes it in a manager
-// (fleet_ix_own.go: the card when it goes up, "expired" before the tool hears of it); this env runs without the fleet.
-func expireRecorded(e *askTodoEnv, database *db.DB, args string) (proto.Interaction, string) {
-	e.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	done := make(chan string, 1)
-	go func() {
-		text, err := e.s.toolAskUser(ctx, "server", "c1x1x1", json.RawMessage(args))
-		if err != nil {
-			text = "error: " + err.Error()
-		}
-		done <- text
-	}()
-	var ix proto.Interaction
-	waitFor(e.t, "the question card", func() bool {
-		if qs := e.s.pendingQuestions(); len(qs) == 1 {
-			ix = qs[0]
-			return true
-		}
-		return false
-	})
-	expired := proto.Resolution{Dismiss: true, Reason: proto.DismissedExpired}
-	if err := database.InsertInteraction(ctx, ix); err != nil {
-		e.t.Fatal(err)
-	}
-	if err := database.FinishInteraction(ctx, ix.ID, "expired", &expired); err != nil {
-		e.t.Fatal(err)
-	}
-	answer, _ := json.Marshal(expired)
-	if _, err := e.s.Action(ctx, Action{Op: "answer", InteractionID: ix.ID, Answer: answer}); err != nil {
-		e.t.Fatal(err)
-	}
-	select {
-	case text := <-done:
-		return ix, text
-	case <-ctx.Done():
-		e.t.Fatal("ask_user did not return")
-		return ix, ""
-	}
 }
 
 func TestAskUserCardKeepsTheDecisionFields(t *testing.T) {
@@ -135,18 +85,18 @@ func TestIrreversibleAskUserHistoryStaysUnanswered(t *testing.T) {
 	}
 }
 
-// Without a deadline the card has none of the fields (nothing is guessed); the user's answer on its to-do afterwards is
-// the user's own in the history.
+// Without a deadline the card has no deadline or reversible and the asker's own recommend (nothing is guessed); the
+// user's answer on its to-do afterwards is the user's own in the history.
 func TestAskUserAnsweredOnItsTodoIsTheUsers(t *testing.T) {
 	database := todoTestDB(t)
 	e := newAskTodoEnv(t, database)
 	ix, _ := expireRecorded(e, database, askTodoArgs)
 	rec := askRecord(t, database, ix.ID)
-	if rec.Interaction.Deadline != nil || rec.Interaction.Reversible != nil || rec.Interaction.Questions[0].Recommend != "" {
+	if rec.Interaction.Deadline != nil || rec.Interaction.Reversible != nil || rec.Interaction.Questions[0].Recommend != "Merge (Recommended)" {
 		t.Fatalf("fields without a deadline: %+v", rec.Interaction)
 	}
 	raw, _ := json.Marshal(rec.Interaction)
-	for _, key := range []string{`"deadline"`, `"reversible"`, `"recommend"`} {
+	for _, key := range []string{`"deadline"`, `"reversible"`} {
 		if strings.Contains(string(raw), key) {
 			t.Fatalf("%s written without a value: %s", key, raw)
 		}
@@ -182,27 +132,6 @@ func TestLateAnswerLeavesAnsweredCards(t *testing.T) {
 	}
 }
 
-// A recommend is kept when it names one of the question's options, with or without a deadline; reversible as the
-// asker said it.
-func TestAskRecommendAndReversible(t *testing.T) {
-	opts := []proto.QuestionOption{{Label: "A"}, {Label: "B"}}
-	var a askDeadlineArgs
-	_ = json.Unmarshal([]byte(`{"reversible":false,"questions":[{"recommend":" B "},{"recommend":"C"},{}]}`), &a)
-	if got := []string{askRecommend(a, 0, opts), askRecommend(a, 1, opts), askRecommend(a, 2, opts), askRecommend(a, 3, opts)}; strings.Join(got, ",") != "B,,," {
-		t.Fatalf("recommends %q", got)
-	}
-	var ix proto.Interaction
-	keepAskDecision(&ix, a, askDeadline{})
-	if ix.Deadline != nil || ix.Reversible == nil || *ix.Reversible {
-		t.Fatalf("no deadline, reversible false: %+v %+v", ix.Deadline, ix.Reversible)
-	}
-	ix = proto.Interaction{}
-	keepAskDecision(&ix, askDeadlineArgs{}, askDeadline{})
-	if ix.Deadline != nil || ix.Reversible != nil {
-		t.Fatalf("nothing said: %+v %+v", ix.Deadline, ix.Reversible)
-	}
-}
-
 // A task's needs_user decision is no card: its review on the to-do keeps the recommendation, the deadline and whether it
 // can be undone, so they can still be read once it is decided.
 func TestNeedsUserReviewKeepsTheDecisionFields(t *testing.T) {
@@ -217,7 +146,7 @@ func TestNeedsUserReviewKeepsTheDecisionFields(t *testing.T) {
 	} {
 		s, f, todo, _, _ := conclusionService(t, false)
 		waitsForReview(t, s, f, todo.ID, "两种走法：A 先灰度，B 直接全量。")
-		args := map[string]any{"verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"}
+		args := map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "先灰度还是直接全量", "recommend": "先灰度 10%"}
 		for k, v := range c.args {
 			args[k] = v
 		}

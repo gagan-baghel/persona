@@ -1,7 +1,9 @@
 package cliwire
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"time"
 )
 
@@ -40,6 +42,8 @@ type Profile struct {
 	Brand       string `json:"brand,omitempty"`
 	User        string `json:"user,omitempty"`
 	TokenStatus string `json:"token_status,omitempty"`
+	// Active: lark-cli's default profile (`active` in its list), the one a command without --profile uses.
+	Active bool `json:"active,omitempty"`
 }
 
 // DaysUntilExpiry returns the rounded-up number of calendar days remaining for
@@ -72,18 +76,91 @@ func (a AuthStatus) RefreshWindowNeedsReminder(now time.Time) bool {
 	return remaining > 0 && remaining < 24*time.Hour
 }
 
+// ChatGroupFlag is the closed three-state representation of an optional is_group JSON boolean.
+// ChatGroupUnspecified is the zero value (absent or null on the wire); ChatGroupTrue and
+// ChatGroupFalse represent explicit JSON true and false values.
+type ChatGroupFlag uint8
+
+const (
+	// ChatGroupUnspecified means is_group was absent or null.
+	ChatGroupUnspecified ChatGroupFlag = iota
+	// ChatGroupTrue means is_group was explicitly true (a group chat).
+	ChatGroupTrue
+	// ChatGroupFalse means is_group was explicitly false (not a group chat).
+	ChatGroupFalse
+)
+
+// Valid reports whether f is one of the three closed states.
+func (f ChatGroupFlag) Valid() bool {
+	switch f {
+	case ChatGroupUnspecified, ChatGroupTrue, ChatGroupFalse:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsZero reports ChatGroupUnspecified so omitzero omits absent values on the wire.
+func (f ChatGroupFlag) IsZero() bool { return f == ChatGroupUnspecified }
+
+// Bool returns the explicit boolean value and true when f is ChatGroupTrue or ChatGroupFalse.
+// It returns (false, false) for ChatGroupUnspecified or any invalid value.
+func (f ChatGroupFlag) Bool() (value, specified bool) {
+	switch f {
+	case ChatGroupTrue:
+		return true, true
+	case ChatGroupFalse:
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+// MarshalJSON writes true or false; ChatGroupUnspecified writes null (a field tagged omitzero
+// leaves it out instead). Any value outside the three defined states returns an error.
+func (f ChatGroupFlag) MarshalJSON() ([]byte, error) {
+	switch f {
+	case ChatGroupUnspecified:
+		return []byte("null"), nil
+	case ChatGroupTrue:
+		return []byte("true"), nil
+	case ChatGroupFalse:
+		return []byte("false"), nil
+	default:
+		return nil, errors.New("cliwire: ChatGroupFlag is not one of its three values")
+	}
+}
+
+// UnmarshalJSON reads true or false, and null as ChatGroupUnspecified. Any other JSON token fails.
+func (f *ChatGroupFlag) UnmarshalJSON(data []byte) error {
+	switch string(bytes.TrimSpace(data)) {
+	case "null":
+		*f = ChatGroupUnspecified
+		return nil
+	case "true":
+		*f = ChatGroupTrue
+		return nil
+	case "false":
+		*f = ChatGroupFalse
+		return nil
+	default:
+		return errors.New("cliwire: is_group must be a JSON boolean or null")
+	}
+}
+
 // Chat is the stable subset of a shortcut chat item used by Persona.
 type Chat struct {
-	ChatID        string `json:"chat_id"`
-	Name          string `json:"name,omitempty"`
-	Description   string `json:"description,omitempty"`
-	OwnerID       string `json:"owner_id,omitempty"`
-	ChatType      string `json:"chat_type,omitempty"`
-	ChatMode      string `json:"chat_mode,omitempty"`
-	P2PTargetType string `json:"p2p_target_type,omitempty"`
-	P2PTargetID   string `json:"p2p_target_id,omitempty"`
-	External      bool   `json:"external,omitempty"`
-	ChatStatus    string `json:"chat_status,omitempty"`
+	ChatID        string        `json:"chat_id"`
+	Name          string        `json:"name,omitempty"`
+	Description   string        `json:"description,omitempty"`
+	OwnerID       string        `json:"owner_id,omitempty"`
+	ChatType      string        `json:"chat_type,omitempty"`
+	ChatMode      string        `json:"chat_mode,omitempty"`
+	IsGroup       ChatGroupFlag `json:"is_group,omitzero"`
+	P2PTargetType string        `json:"p2p_target_type,omitempty"`
+	P2PTargetID   string        `json:"p2p_target_id,omitempty"`
+	External      bool          `json:"external,omitempty"`
+	ChatStatus    string        `json:"chat_status,omitempty"`
 }
 
 // ChatList is the normalized result of +chat-list or +chat-search.
@@ -129,6 +206,7 @@ type Message struct {
 	ChatName        string          `json:"chat_name,omitempty"`
 	ChatType        string          `json:"chat_type,omitempty"`
 	ChatMode        string          `json:"chat_mode,omitempty"`
+	IsGroup         ChatGroupFlag   `json:"is_group,omitzero"`
 	ChatPartner     json.RawMessage `json:"chat_partner,omitempty"`
 	Deleted         bool            `json:"deleted,omitempty"`
 	Updated         bool            `json:"updated,omitempty"`
@@ -258,4 +336,51 @@ func (o SearchOptions) NormalizedLimit() int {
 		return 50
 	}
 	return o.Limit
+}
+
+// MemberOpenID is a validated Lark Open Platform "ou_..." open_id for a chat member.
+type MemberOpenID string
+
+// BotAppID is a Lark Open Platform application ID for a bot chat member.
+type BotAppID string
+
+// MemberChatID is an exact Lark "oc_..." chat ID for a chat-member roster.
+type MemberChatID string
+
+// ChatMemberType identifies the bucket name reported in a chat-members truncation entry.
+type ChatMemberType string
+
+// ChatMember is one normalized user or bot member returned by
+// `lark-cli im +chat-members-list --member-id-type open_id`.
+// OpenID is populated only when the member carries a valid "ou_..." open_id;
+// entries without a valid open_id are retained so callers still detect name
+// collisions across users[] and bots[].
+type ChatMember struct {
+	OpenID    MemberOpenID
+	Name      string
+	AppID     BotAppID
+	TenantKey string
+	IsBot     bool
+}
+
+// ChatMemberTruncation records one server-capped bucket reported by
+// `lark-cli im +chat-members-list`.
+type ChatMemberTruncation struct {
+	MemberType ChatMemberType `json:"member_type,omitempty"`
+	Limit      int            `json:"limit,omitempty"`
+}
+
+// ChatMembers is the normalized result of read-only `im +chat-members-list`.
+// Incomplete is true whenever the server capped any bucket (Truncations non-empty),
+// pagination stopped early (HasMore true), or reported bucket totals exceed the
+// returned items, so callers fail closed instead of matching on a partial roster.
+type ChatMembers struct {
+	ChatID      MemberChatID
+	Users       []ChatMember
+	Bots        []ChatMember
+	UserTotal   int
+	BotTotal    int
+	Truncations []ChatMemberTruncation
+	HasMore     bool
+	Incomplete  bool
 }

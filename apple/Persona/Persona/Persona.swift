@@ -34,7 +34,7 @@ nonisolated struct Persona: Identifiable, Sendable, Hashable {
     var palette: PersonaPalette? {
         manifest?.colors.flatMap { PersonaPalette(light: $0.light, dark: $0.dark) }
     }
-    /// The home screen icon (docs/apple/persona.md「App 图标」): a built-in's own; a package's `app_icon_fallback`, the
+    /// The home screen icon (docs/apple/persona.md「App icon」): a built-in's own; a package's `app_icon_fallback`, the
     /// built-in whose icon it takes, as iOS switches only to icons the app ships; else the default's.
     var appIcon: AppIconChoice {
         let look = isBuiltin ? id : manifest?.appIconFallback

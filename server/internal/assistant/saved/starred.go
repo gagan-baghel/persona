@@ -46,6 +46,9 @@ type StarInput struct {
 	Text          string     `json:"text"`
 	// A paged or previously saved message can already be clipped by the client.
 	Omitted int `json:"omitted_chars,omitempty"`
+	// Seq is the optional 1-based transcript sequence number of the starred item.
+	// When present, timeline highlights can map starred items in cold non-persisted node sessions to their turn.
+	Seq int `json:"seq,omitempty"`
 }
 
 type Star struct {
@@ -56,7 +59,8 @@ type Star struct {
 
 type starRef struct {
 	StarSource
-	ID string `json:"id"`
+	ID  string `json:"id"`
+	Seq int    `json:"seq,omitempty"`
 }
 
 type starCollection struct {
@@ -98,7 +102,9 @@ func (in *StarInput) validate() error {
 		!validStarID(in.Session) || !validStarID(in.Item) ||
 		(in.SourceManager != "" && !validStarID(in.SourceManager)) ||
 		(in.Conversation != "assistant" && in.Conversation != "agent") ||
-		(in.Role != "user" && in.Role != "assistant") || in.Omitted < 0 || in.Omitted > 1_000_000_000 {
+		(in.Role != "user" && in.Role != "assistant") ||
+		in.Omitted < 0 || in.Omitted > 1_000_000_000 ||
+		in.Seq < 0 || in.Seq > proto.MaxNavigationSeq {
 		return errStarInput
 	}
 	if in.SourceFingerprint != "" {
@@ -250,7 +256,7 @@ func (b *starBook) list(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if index {
-			refs = append(refs, starRef{StarSource: star.StarSource, ID: star.ID})
+			refs = append(refs, starRef{StarSource: star.StarSource, ID: star.ID, Seq: star.Seq})
 		} else {
 			stars = append(stars, star)
 		}

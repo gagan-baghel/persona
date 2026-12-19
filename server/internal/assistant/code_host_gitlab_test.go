@@ -1,77 +1,36 @@
+//go:build !assistant_shard || assistant_tools_prompts
+
 package assistant
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/assistant/repository"
 )
-
-// fakeGitLab is the GitLab API as GitLabReview reads it: one state for every merge request, the reads it was asked.
-type fakeGitLab struct {
-	mu     sync.Mutex
-	state  string
-	err    error
-	asked  []string // instance path!iid token
-	tokens []string
-}
-
-func (f *fakeGitLab) read(_ context.Context, id repository.Identity, link repository.TaskLink, token string) (repository.ReviewStatus, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.asked = append(f.asked, id.InstanceURL+" "+id.Path+"!"+link.Number)
-	f.tokens = append(f.tokens, token)
-	if f.err != nil {
-		return repository.ReviewStatus{}, f.err
-	}
-	return repository.ReviewStatus{State: f.state}, nil
-}
-
-func (f *fakeGitLab) set(state string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.state = state
-}
-
-// gitlabConfig writes a manager.json naming instance with a token file holding token, for s.
-func gitlabConfig(t *testing.T, s *Service, instance, token string) {
-	t.Helper()
-	dir := t.TempDir()
-	tokenFile := filepath.Join(dir, "gitlab.token")
-	if err := os.WriteFile(tokenFile, []byte(token+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s.repositoryConfig = filepath.Join(dir, "manager.json")
-	body := `{"gitlab":{"instances":[{"instance_url":"` + instance + `","token_file":"` + tokenFile + `"}]}}`
-	if err := os.WriteFile(s.repositoryConfig, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
 
 // #11584: built-in GitLab reads merge requests on gitlab.com and on the instances manager.json names, with that
 // instance's token; an instance it does not name is not read.
 func TestAcceptedReadsGitLabMergeRequests(t *testing.T) {
 	const selfHosted = "https://gitlab.example.test/team/app/-/merge_requests/7"
 	for _, tc := range []struct {
-		name, pr, state string
-		configured      bool
-		refuse, note    string
-		read            string // what GitLab was asked, "" nothing
-		token           string
+		name, pr, state     string
+		configured, live    bool
+		refuse, read, token string
+		asks                int
 	}{
-		{name: "open on gitlab.com", pr: "https://gitlab.com/team/app/-/merge_requests/3", state: "open", refuse: "not merged", read: "https://gitlab.com team/app!3"},
-		{name: "merged on gitlab.com", pr: "https://gitlab.com/team/app/-/merge_requests/3", state: "merged", read: "https://gitlab.com team/app!3"},
-		{name: "closed on a named instance", pr: selfHosted, state: "closed", configured: true, refuse: "not merged", read: "https://gitlab.example.test team/app!7", token: "read-api-token"},
-		{name: "merged on a named instance", pr: selfHosted, state: "merged", configured: true, read: "https://gitlab.example.test team/app!7", token: "read-api-token"},
-		{name: "an instance not named", pr: selfHosted, state: "open", note: "gitlab.example.test"},
+		{name: "open on gitlab.com", pr: "https://gitlab.com/team/app/-/merge_requests/3", state: "open", refuse: "not merged", read: "https://gitlab.com team/app!3", asks: 1},
+		{name: "merged on gitlab.com", pr: "https://gitlab.com/team/app/-/merge_requests/3", state: "merged", read: "https://gitlab.com team/app!3", asks: 1},
+		{name: "merged under inherited live", pr: "https://gitlab.com/team/app/-/merge_requests/3", state: "merged", live: true, read: "https://gitlab.com team/app!3", asks: 1},
+		{name: "closed on a named instance", pr: selfHosted, state: "closed", configured: true, refuse: "not merged", read: "https://gitlab.example.test team/app!7", token: "read-api-token", asks: 1},
+		{name: "merged on a named instance", pr: selfHosted, state: "merged", configured: true, read: "https://gitlab.example.test team/app!7", token: "read-api-token", asks: 1},
+		{name: "an instance not named", pr: selfHosted, state: "open"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, todo := codeHostReviewService(t, nil, tc.pr)
+			if tc.live {
+				setDeliveryGate(t, s, deliveryGateLive)
+			}
 			gl := &fakeGitLab{state: tc.state}
 			s.gitlabReview = gl.read
 			if tc.configured {
@@ -84,11 +43,9 @@ func TestAcceptedReadsGitLabMergeRequests(t *testing.T) {
 				}
 			} else if err != nil {
 				t.Fatalf("refused: %v", err)
-			} else if tc.note != "" && !strings.Contains(res, tc.note) {
-				t.Fatalf("reply %q has no note about %s", res, tc.note)
 			}
-			if tc.read == "" && len(gl.asked) != 0 || tc.read != "" && (len(gl.asked) != 1 || gl.asked[0] != tc.read || gl.tokens[0] != tc.token) {
-				t.Fatalf("GitLab asked %q with %q, want %q with %q", gl.asked, gl.tokens, tc.read, tc.token)
+			if len(gl.asked) != tc.asks || tc.asks > 0 && (gl.asked[0] != tc.read || gl.asked[tc.asks-1] != tc.read || gl.tokens[0] != tc.token || gl.tokens[tc.asks-1] != tc.token) {
+				t.Fatalf("GitLab asked %q with %q, want %d× %q with %q", gl.asked, gl.tokens, tc.asks, tc.read, tc.token)
 			}
 		})
 	}

@@ -146,6 +146,8 @@ type TodoWait struct {
 	PrBlockers []TodoWaitPRBlocker `json:"pr_blockers,omitempty"`
 	// Title of the child step whose wait rolled up onto this parent to-do; absent when the to-do itself is waiting.
 	Step string `json:"step,omitempty"`
+	// Current parked watch, absent for other waits or older peers.
+	Watch *TodoWaitWatch `json:"watch,omitempty"`
 }
 
 // TodoRepositoryID: A bound repository ID, or the canonical host and path of an unbound repository.
@@ -195,9 +197,163 @@ type TodoPrimaryWait struct {
 	BlockerID  TodoBlockerID      `json:"blocker_id,omitempty"`
 }
 
+type TodoWaitWatchResult struct {
+	ExitCode   int    `json:"exit_code"`
+	OutputHash string `json:"output_hash,omitempty"`
+	Summary    string `json:"summary,omitempty"`
+	Matched    bool   `json:"matched,omitempty"`
+}
+
+type TodoWaitWatchObservation struct {
+	CheckedAt time.Time             `json:"checked_at,omitzero"`
+	Result    *TodoWaitWatchResult  `json:"result,omitempty"`
+	Failures  int                   `json:"failures,omitempty"`
+	Hit       bool                  `json:"hit,omitempty"`
+	Failure   *TodoWaitWatchFailure `json:"failure,omitempty"`
+}
+
+// TodoWaitWatch: an admitted watch and its current observation. park_at is the latest review time and must be echoed
+// unchanged to watch/check and watch/stop; never derive it on a client.
+type TodoWaitWatch struct {
+	ParkAt    time.Time `json:"park_at"`
+	Machine   string    `json:"machine"`
+	Command   string    `json:"command"`
+	IntervalS int       `json:"interval_s"`
+	TimeoutS  int       `json:"timeout_s"`
+	// Independent stall bound in seconds, shorter than until; 0 means the hub default, -1 disables the max-wait guard
+	// for this watch.
+	MaxWaitS int `json:"max_wait_s,omitempty"`
+	// Same output-hash limit in seconds before an unchanged-reading stall; 0 means the hub default, -1 disables the
+	// no-change guard for this watch.
+	StallAfterS int                       `json:"stall_after_s,omitempty"`
+	Trigger     TodoWaitWatchTrigger      `json:"trigger"`
+	ExitCode    int                       `json:"exit_code"`
+	Match       string                    `json:"match,omitempty"`
+	Risk        TodoWaitWatchRisk         `json:"risk"`
+	Observation *TodoWaitWatchObservation `json:"observation,omitempty"`
+	// The owner stopped checks for this parking round; older hubs omit it.
+	Stopped bool `json:"stopped,omitempty"`
+}
+
+// TodoWaitWatchTrigger is a closed set of values.
+// A value this side does not know keeps its raw string and is not Valid.
+type TodoWaitWatchTrigger string
+
+const (
+	TodoWaitWatchTriggerExitCode TodoWaitWatchTrigger = "exit_code"
+	TodoWaitWatchTriggerChanged  TodoWaitWatchTrigger = "changed"
+	TodoWaitWatchTriggerMatch    TodoWaitWatchTrigger = "match"
+)
+
+// TodoWaitWatchTriggers are the values of TodoWaitWatchTrigger, in order.
+var TodoWaitWatchTriggers = []TodoWaitWatchTrigger{TodoWaitWatchTriggerExitCode, TodoWaitWatchTriggerChanged, TodoWaitWatchTriggerMatch}
+
+// Valid reports whether v is one of TodoWaitWatchTriggers.
+func (v TodoWaitWatchTrigger) Valid() bool {
+	switch v {
+	case TodoWaitWatchTriggerExitCode, TodoWaitWatchTriggerChanged, TodoWaitWatchTriggerMatch:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TodoWaitWireUnknownEnum.
+func (v *TodoWaitWatchTrigger) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = TodoWaitWatchTrigger(raw)
+	if !v.Valid() && TodoWaitWireUnknownEnum != nil {
+		TodoWaitWireUnknownEnum("TodoWaitWatchTrigger", raw)
+	}
+	return nil
+}
+
+// TodoWaitWatchRisk is a closed set of values.
+// A value this side does not know keeps its raw string and is not Valid.
+type TodoWaitWatchRisk string
+
+const (
+	TodoWaitWatchRiskLow       TodoWaitWatchRisk = "low"
+	TodoWaitWatchRiskHigh      TodoWaitWatchRisk = "high"
+	TodoWaitWatchRiskForbidden TodoWaitWatchRisk = "forbidden"
+)
+
+// TodoWaitWatchRisks are the values of TodoWaitWatchRisk, in order.
+var TodoWaitWatchRisks = []TodoWaitWatchRisk{TodoWaitWatchRiskLow, TodoWaitWatchRiskHigh, TodoWaitWatchRiskForbidden}
+
+// Valid reports whether v is one of TodoWaitWatchRisks.
+func (v TodoWaitWatchRisk) Valid() bool {
+	switch v {
+	case TodoWaitWatchRiskLow, TodoWaitWatchRiskHigh, TodoWaitWatchRiskForbidden:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TodoWaitWireUnknownEnum.
+func (v *TodoWaitWatchRisk) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = TodoWaitWatchRisk(raw)
+	if !v.Valid() && TodoWaitWireUnknownEnum != nil {
+		TodoWaitWireUnknownEnum("TodoWaitWatchRisk", raw)
+	}
+	return nil
+}
+
+// TodoWaitWatchFailureCode is a closed set of values.
+// A value this side does not know keeps its raw string and is not Valid.
+type TodoWaitWatchFailureCode string
+
+const (
+	TodoWaitWatchFailureCodeUnavailable     TodoWaitWatchFailureCode = "unavailable"
+	TodoWaitWatchFailureCodeTimeout         TodoWaitWatchFailureCode = "timeout"
+	TodoWaitWatchFailureCodeCancelled       TodoWaitWatchFailureCode = "cancelled"
+	TodoWaitWatchFailureCodeInvalidResult   TodoWaitWatchFailureCode = "invalid_result"
+	TodoWaitWatchFailureCodeExecutionFailed TodoWaitWatchFailureCode = "execution_failed"
+)
+
+// TodoWaitWatchFailureCodes are the values of TodoWaitWatchFailureCode, in order.
+var TodoWaitWatchFailureCodes = []TodoWaitWatchFailureCode{TodoWaitWatchFailureCodeUnavailable, TodoWaitWatchFailureCodeTimeout, TodoWaitWatchFailureCodeCancelled, TodoWaitWatchFailureCodeInvalidResult, TodoWaitWatchFailureCodeExecutionFailed}
+
+// Valid reports whether v is one of TodoWaitWatchFailureCodes.
+func (v TodoWaitWatchFailureCode) Valid() bool {
+	switch v {
+	case TodoWaitWatchFailureCodeUnavailable, TodoWaitWatchFailureCodeTimeout, TodoWaitWatchFailureCodeCancelled, TodoWaitWatchFailureCodeInvalidResult, TodoWaitWatchFailureCodeExecutionFailed:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TodoWaitWireUnknownEnum.
+func (v *TodoWaitWatchFailureCode) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = TodoWaitWatchFailureCode(raw)
+	if !v.Valid() && TodoWaitWireUnknownEnum != nil {
+		TodoWaitWireUnknownEnum("TodoWaitWatchFailureCode", raw)
+	}
+	return nil
+}
+
+type TodoWaitWatchFailure struct {
+	Code    TodoWaitWatchFailureCode `json:"code"`
+	Message string                   `json:"message"`
+}
+
 // todoWaitDefs makes a value of each definition, for tests that read examples by definition name.
 var todoWaitDefs = map[string]func() any{
-	"TodoWaitContact": func() any { return new(TodoWaitContact) },
-	"TodoWait":        func() any { return new(TodoWait) },
-	"TodoPrimaryWait": func() any { return new(TodoPrimaryWait) },
+	"TodoWaitContact":          func() any { return new(TodoWaitContact) },
+	"TodoWait":                 func() any { return new(TodoWait) },
+	"TodoPrimaryWait":          func() any { return new(TodoPrimaryWait) },
+	"TodoWaitWatchResult":      func() any { return new(TodoWaitWatchResult) },
+	"TodoWaitWatchObservation": func() any { return new(TodoWaitWatchObservation) },
+	"TodoWaitWatch":            func() any { return new(TodoWaitWatch) },
+	"TodoWaitWatchFailure":     func() any { return new(TodoWaitWatchFailure) },
 }

@@ -369,7 +369,7 @@ struct AvatarUploadTests {
         // Already gone from the hub (404): as deleted.
         hub.on("DELETE", "/api/v1/looks/uploads/\(Self.id)") { _ in
             try Self.serve([], on: hub)
-            throw APIError(status: 404, message: "这个形象已经不在 hub 上了", fields: ["code": "not_found"])
+            throw APIError(status: 404, message: "这个形象已经不在 Persona 服务器上了", fields: ["code": "not_found"])
         }
         #expect(await model.delete(p))
         #expect(model.error == nil && s.current.isBuiltin)

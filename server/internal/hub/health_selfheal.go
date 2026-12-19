@@ -21,7 +21,7 @@ import (
 // EnvSelfHealAutoRestart controls whether threshold 4 of the four-threshold hysteresis circuit
 // actively restarts a saturated child manager process. Default is OFF (observe + /ready 503 +
 // alert log + goroutine stack dump only); set to "1", "true", or "on" to enable auto-restart
-// (#18578 PR-3).
+// (#18578).
 const EnvSelfHealAutoRestart = "PERSONA_SELF_HEAL_AUTO_RESTART"
 
 func selfHealAutoRestartEnabled() bool {
@@ -37,6 +37,7 @@ type healthProbeStore interface {
 	QueryRow(ctx context.Context, query string, args ...any) pgx.Row
 	PoolStats() db.PoolStatsReport
 	AgedIdleInTx(ctx context.Context, minAge time.Duration) ([]db.IdleInTx, error)
+	LockWaits(ctx context.Context, minAge time.Duration) ([]db.LockWait, error)
 }
 
 type healthCircuitConfig struct {
@@ -387,6 +388,8 @@ type hubDeepSection struct {
 	AgedIdleInTx                int                           `json:"aged_idle_in_tx"`
 	DBPoolReentrantAcquireTotal int64                         `json:"db_pool_reentrant_acquire_total"`
 	DBPoolSaturatedTotal        int64                         `json:"db_pool_saturated_total"`
+	DBLockWaiting               int                           `json:"db_lock_waiting"`
+	DBLockNotAvailableTotal     int64                         `json:"db_lock_not_available_total"`
 }
 
 type healthDeepResponse struct {
@@ -397,6 +400,8 @@ type healthDeepResponse struct {
 	ManagerError                  string                          `json:"manager_error,omitempty"`
 	AgedIdleInTx                  int                             `json:"aged_idle_in_tx"`
 	DBPoolReentrantAcquireTotal   int64                           `json:"db_pool_reentrant_acquire_total"`
+	DBLockWaiting                 int                             `json:"db_lock_waiting"`
+	DBLockNotAvailableTotal       int64                           `json:"db_lock_not_available_total"`
 	ExtensionLeaseRenewAgeSeconds float64                         `json:"extension_lease_renew_age_seconds"`
 	Circuit                       healthCircuitState              `json:"circuit"`
 	Timestamp                     time.Time                       `json:"timestamp"`
@@ -419,6 +424,7 @@ func (h *Hub) probeHubDB(ctx context.Context) hubDeepSection {
 	stats := hdb.PoolStats()
 	sec.DBPoolReentrantAcquireTotal = stats.ReentrantAcquireTotal
 	sec.DBPoolSaturatedTotal = stats.SaturatedTotal
+	sec.DBLockNotAvailableTotal = stats.LockNotAvailableTotal
 	for _, p := range stats.Pools {
 		sat := p.MaxConns > 0 && p.Acquired >= p.MaxConns && p.Waiting > 0
 		sec.Pools = append(sec.Pools, assistantwire.PoolStatView{
@@ -446,6 +452,9 @@ func (h *Hub) probeHubDB(ctx context.Context) hubDeepSection {
 	}
 	if aged, err := hdb.AgedIdleInTx(pctx, 5*time.Second); err == nil {
 		sec.AgedIdleInTx = len(aged)
+	}
+	if waits, err := hdb.LockWaits(pctx, 0); err == nil {
+		sec.DBLockWaiting = len(waits)
 	}
 	return sec
 }
@@ -527,6 +536,8 @@ func (h *Hub) probeDeepHealth(ctx context.Context, advanceCircuit bool) (healthD
 		Hub:                         hubSec,
 		AgedIdleInTx:                hubSec.AgedIdleInTx,
 		DBPoolReentrantAcquireTotal: hubSec.DBPoolReentrantAcquireTotal,
+		DBLockWaiting:               hubSec.DBLockWaiting,
+		DBLockNotAvailableTotal:     hubSec.DBLockNotAvailableTotal,
 		Circuit:                     cState,
 		Timestamp:                   now,
 	}
@@ -538,6 +549,8 @@ func (h *Hub) probeDeepHealth(ctx context.Context, advanceCircuit bool) (healthD
 			resp.Manager = &repCopy
 			resp.AgedIdleInTx += mgrRep.AgedIdleInTx
 			resp.DBPoolReentrantAcquireTotal += mgrRep.DBPoolReentrantAcquireTotal
+			resp.DBLockWaiting += mgrRep.DBLockWaiting
+			resp.DBLockNotAvailableTotal += mgrRep.DBLockNotAvailableTotal
 			resp.ExtensionLeaseRenewAgeSeconds = mgrRep.ExtensionLeaseRenewAgeSeconds
 		}
 	}
@@ -545,7 +558,7 @@ func (h *Hub) probeDeepHealth(ctx context.Context, advanceCircuit bool) (healthD
 }
 
 // ready answers GET /api/v1/ready with 200 when Hub PG and child manager are ready,
-// or 503 when PG is unreachable or the hysteresis readiness threshold has tripped (#18578 PR-3).
+// or 503 when PG is unreachable or the hysteresis readiness threshold has tripped (#18578).
 // GET /api/v1/health stays pure in-memory 200 for the self-update watchdog.
 func (h *Hub) ready(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -568,6 +581,24 @@ func (h *Hub) ready(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+// healthz answers GET /healthz, the path general-purpose monitors probe: GET /api/v1/ready's answer (200 while the
+// hub can serve, else 503, as JSON), and on a member hub also 503 center_unreachable while it has no way to its
+// center, since every app request then fails there. Before it was a route it fell through to the web app, whose
+// index.html answered 200 whatever the hub's state (#28863). /api/v1/health stays the in-memory liveness answer the
+// update watchdog and the container's health check read.
+func (h *Hub) healthz(w http.ResponseWriter, r *http.Request) {
+	if h.isMember() {
+		if l := h.nextLink(h.centerID()); l == nil || l.proxy == nil { // as forwardToCenter finds no way there
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ready": false, "reason": "center_unreachable"})
+			return
+		}
+	}
+	h.ready(w, r)
 }
 
 // healthDeep answers GET /api/v1/health/deep with full three-pool (:fg/:bg/:ctl), aged_idle_in_tx,

@@ -27,6 +27,8 @@
       "properties": {
         "id": {"type": "string"},
         "leader": {"type": "string"},
+        "scope": {"type": "string"},
+        "space_slug": {"type": "string"},
         "kind": {"type": "string", "enum": ["reached", "decision", "stuck", "progress"]},
         "todo": {"type": "string"},
         "plan": {"type": "string"},
@@ -40,6 +42,315 @@
         "level": {"type": "string", "enum": ["P0", "P1"], "description": "set only while the hub's push tiering (low-distraction switch) is on: P1 for progress, reached and stuck (keep it in the log and the briefing, alert nobody), P0 for a decision"}
       },
       "required": ["id", "leader", "kind", "todo", "text", "at"]
+    },
+    "SupervisorProjectionID": {
+      "type": "string",
+      "x-id": "SupervisorProjectionID",
+      "description": "Opaque supervisor conversation identity in the progress projection."
+    },
+    "SupervisorProjectionScope": {
+      "type": "string",
+      "enum": [
+        "direction",
+        "space"
+      ],
+      "x-enum": "closed"
+    },
+    "SupervisorProjectionState": {
+      "type": "string",
+      "enum": [
+        "needs_you",
+        "review",
+        "stuck",
+        "working",
+        "waiting",
+        "planned"
+      ],
+      "x-enum": "closed"
+    },
+    "SupervisorProjectionAgentState": {
+      "type": "string",
+      "x-text": "SupervisorProjectionAgentState",
+      "description": "Session state supplied by the connected runtime; empty when unavailable."
+    },
+    "SupervisorProjectionCounts": {
+      "type": "object",
+      "properties": {
+        "working": {
+          "type": "integer"
+        },
+        "needs_you": {
+          "type": "integer"
+        },
+        "stuck": {
+          "type": "integer"
+        },
+        "review": {
+          "type": "integer"
+        },
+        "user_check": {
+          "type": "integer"
+        },
+        "waiting": {
+          "type": "integer"
+        },
+        "planned": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "working",
+        "needs_you",
+        "stuck",
+        "review",
+        "planned"
+      ]
+    },
+    "SupervisorProjectionAgent": {
+      "type": "object",
+      "properties": {
+        "machine_id": {
+          "$ref": "#/$defs/SupervisorProjectionMachineID"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SupervisorProjectionSessionID"
+        },
+        "title": {
+          "type": "string"
+        },
+        "agent": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/SupervisorProjectionAgentState"
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SupervisorProjectionAgent"
+          }
+        }
+      },
+      "required": [
+        "machine_id",
+        "session_id",
+        "title",
+        "agent",
+        "state"
+      ]
+    },
+    "SupervisorProjectionTask": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/SupervisorProjectionTaskID"
+        },
+        "title": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/SupervisorProjectionState"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "wait_kind": {
+          "$ref": "#/$defs/SupervisorProjectionWaitKind"
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SupervisorProjectionAgent"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "state",
+        "agents"
+      ]
+    },
+    "SupervisorProjectionProgress": {
+      "type": "object",
+      "properties": {
+        "reached": {
+          "type": "string"
+        },
+        "doing": {
+          "type": "string"
+        },
+        "needs_you": {
+          "type": "string"
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "at"
+      ]
+    },
+    "SpaceSupervisorProjection": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/SupervisorProjectionID"
+        },
+        "name": {
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/SupervisorProjectionScope"
+        },
+        "space_slug": {
+          "type": "string"
+        },
+        "private": {
+          "type": "boolean"
+        },
+        "counts": {
+          "$ref": "#/$defs/SupervisorProjectionCounts"
+        },
+        "running": {
+          "type": "boolean"
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SupervisorProjectionTask"
+          }
+        },
+        "progress": {
+          "$ref": "#/$defs/SupervisorProjectionProgress"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "scope",
+        "space_slug",
+        "counts",
+        "running",
+        "tasks"
+      ],
+      "description": "Optional directions/tree space_supervisors row. Privacy hides name, task details and progress; opaque identity and aggregate state remain. Missing array means no space supervisor projection on older hubs."
+    },
+    "ScopedSupervisorProjection": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/SupervisorProjectionID"
+        },
+        "name": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/SupervisorProjectionScope"
+        },
+        "space_slug": {
+          "type": "string"
+        },
+        "private": {
+          "type": "boolean"
+        },
+        "by": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "title",
+        "scope",
+        "space_slug",
+        "by",
+        "at"
+      ]
+    },
+    "SupervisorProjectionWaitKind": {
+      "type": "string",
+      "enum": [
+        "person_reply",
+        "merge_review",
+        "pr_merge",
+        "external_event",
+        "date",
+        "todo_handoff",
+        "agent",
+        "usage_limit",
+        "parked"
+      ],
+      "x-enum": "closed",
+      "description": "The task display wait kind in this HTTP projection; future values decode as unknown."
+    },
+    "SupervisorProjectionTaskID": {
+      "type": "string",
+      "x-id": "SupervisorProjectionTaskID",
+      "description": "Opaque task identity in the progress projection."
+    },
+    "SupervisorProjectionMachineID": {
+      "type": "string",
+      "x-id": "SupervisorProjectionMachineID",
+      "description": "Opaque machine identity in the progress projection."
+    },
+    "SupervisorProjectionSessionID": {
+      "type": "string",
+      "x-id": "SupervisorProjectionSessionID",
+      "description": "Opaque session identity in the progress projection."
+    },
+    "SupervisorProjectionAssignment": {
+      "type": "object",
+      "properties": {
+        "conversation_id": {
+          "$ref": "#/$defs/SupervisorProjectionID"
+        }
+      },
+      "required": [
+        "conversation_id"
+      ],
+      "description": "Assignment receipt; empty conversation_id confirms removal."
+    },
+    "SupervisorProjectionTrackState": {
+      "type": "string",
+      "enum": [
+        "active"
+      ],
+      "x-enum": "closed"
+    },
+    "SupervisorProjectionTrackSupervisor": {
+      "type": "object",
+      "description": "The existing read-only track.supervisor assignment; state is active while assigned.",
+      "required": [
+        "conversation_id",
+        "name",
+        "state"
+      ],
+      "properties": {
+        "conversation_id": {
+          "$ref": "#/$defs/SupervisorProjectionID"
+        },
+        "name": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/SupervisorProjectionTrackState"
+        }
+      }
     }
   }
 }

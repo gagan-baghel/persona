@@ -51,3 +51,35 @@ test("a failed update leaves the original state and permits a later serialized w
   assert.equal(state.hub, "https://old.example/");
   assert.equal(state.window.width, 1000);
 });
+
+test("settled write chains release their static pendingWrites entry after normal and failed updates", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "persona-store-leak-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, "desktop-state.json");
+  const pendingWrites = (JSONStore as unknown as { pendingWrites: Map<string, Promise<void>> }).pendingWrites;
+  const store = new JSONStore(file);
+  const originalRead = store.read.bind(store);
+  let releaseFirst: (() => void) | undefined;
+  let reads = 0;
+  store.read = async <T,>(): Promise<T | undefined> => {
+    reads++;
+    if (reads === 1) await new Promise<void>(done => { releaseFirst = done; });
+    return originalRead<T>();
+  };
+
+  const first = store.update({ hub: "https://one.example/" });
+  const second = store.update({ window: { width: 900 } });
+  await new Promise(done => setImmediate(done));
+  assert.equal(pendingWrites.has(file), true);
+  releaseFirst?.();
+  await Promise.all([first, second]);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(pendingWrites.has(file), false, "settled write chain must be evicted from static pendingWrites");
+
+  store.read = async () => { throw new Error("read boom"); };
+  await assert.rejects(store.update({ hub: "https://two.example/" }), /read boom/);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(pendingWrites.has(file), false, "failed write chain must also be evicted from static pendingWrites");
+});

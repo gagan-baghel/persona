@@ -221,7 +221,7 @@ struct PersonaTests {
         await s.choose(try #require(s.offered.last), api: nil)
         #expect(s.current.isBuiltin)
         #expect(defaults.string(forKey: PersonaStore.chosenKey) == nil)
-        #expect(s.error?.contains("连上 hub") == true)
+        #expect(s.error?.contains("连上 Persona 服务器") == true)
         // Choosing one that is on the phone then clears the message.
         await s.choose(Persona.builtin, api: nil)
         #expect(s.current.id == Persona.builtinID)

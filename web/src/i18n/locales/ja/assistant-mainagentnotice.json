@@ -1,3 +1,4 @@
 {
-  "main_other_kind": "このメインチャットは {actual} を使っています。新しいメインチャットの既定は {configured} です。新規作成して切り替えられます。"
+  "main_other_kind": "このメインチャットは {actual} を使っています。新しいメインチャットの既定は {configured} です。新規作成して切り替えられます。",
+  "direction_other_kind": "この方向では {actual} を使用しています。既定は {configured} です。"
 }

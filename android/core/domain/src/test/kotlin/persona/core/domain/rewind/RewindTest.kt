@@ -5,16 +5,103 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import persona.core.contracts.HeldAgentMessage
 import persona.core.contracts.Item
+import persona.core.contracts.JsonCodec
 import persona.core.contracts.Session
 import persona.core.contracts.SessionCapabilities
+import persona.core.contracts.SessionCompaction
 import persona.core.contracts.api.DeliveryState
 import persona.core.contracts.api.RewindReason
 import persona.core.contracts.api.RewindTarget
+import persona.core.contracts.generated.AgentPhase
+import persona.core.contracts.generated.AgentView
+import persona.core.contracts.generated.ReasonNotRunning
 
 /** "Rewind to here" and in-place edit target / session rules (web lib/rewind.test.ts, #18238). */
 class RewindTest {
     private fun user(id: String, text: String?, kind: String = "text") = Item(id, role = "user", kind = kind, text = text)
+
+    private val assistant = Session(
+        "m", "s", status = "offline", assistant = true,
+        view = AgentView(AgentPhase.Idle, ReasonNotRunning(), rank = 42),
+        capabilities = SessionCapabilities(read = true, send = true, rewind = true, rewindCode = true, editInPlace = true),
+    )
+
+    @Test fun assistantCanEditAndRewindWhileAtRest() {
+        val message = user("u#0", "Draft a reply")
+        for (session in listOf(
+            assistant,
+            assistant.copy(view = null),
+            assistant.copy(view = null, status = "idle", state = "idle"),
+            assistant.copy(view = null, status = "done", state = "unread"),
+            assistant.copy(view = null, status = "done", state = null),
+        )) {
+            assertNull(Rewind.block(session, busy = false))
+            assertFalse(Rewind.restoresCode(session))
+            val eligibility = Rewind.eligibility(session, message)
+            assertTrue(eligibility.canEditInPlace)
+            assertTrue(eligibility.canRewind)
+            assertFalse(eligibility.canRewindCode)
+            assertNull(eligibility.blockReason)
+            assertEquals(RewindConfirmNotice.AssistantBaseline, eligibility.confirmNotice)
+        }
+    }
+
+    @Test fun bothActionsUseTheSameTransientPriority() {
+        val message = user("u#0", "Draft a reply")
+        fun assertBlocked(reason: EditBlockReason, session: Session, sending: Boolean = false) {
+            assertEquals(reason.name, Rewind.block(session, busy = sending)?.name)
+            val eligibility = Rewind.eligibility(session, message, localSending = sending)
+            assertEquals(EditActionLabel.Edit, eligibility.actionLabel)
+            assertTrue(eligibility.isEditDisabled)
+            assertFalse(eligibility.canRewind)
+            assertEquals(reason, eligibility.blockReason)
+        }
+
+        val waiting = assistant.copy(undelivered = listOf(HeldAgentMessage("next")))
+        val working = waiting.copy(view = null, state = "working")
+        val compacting = waiting.copy(compaction = SessionCompaction(state = "running"))
+        val needsYou = compacting.copy(view = null, state = "needs_you")
+        val switching = needsYou.copy(undelivered = listOf(HeldAgentMessage("next", reason = "switch_pending")))
+        assertBlocked(EditBlockReason.Queued, waiting)
+        assertBlocked(EditBlockReason.Queued, assistant.copy(queued = listOf("mine", "relayed"), queuedRelayed = 1))
+        assertBlocked(EditBlockReason.Working, waiting, sending = true)
+        assertBlocked(EditBlockReason.Working, working)
+        assertBlocked(EditBlockReason.Working, waiting.copy(starting = true))
+        assertBlocked(EditBlockReason.Working, compacting)
+        assertBlocked(EditBlockReason.NeedsYou, needsYou)
+        assertBlocked(EditBlockReason.NeedsYou, compacting.copy(pendingInteractions = 1))
+        assertBlocked(EditBlockReason.Switching, switching)
+        assertBlocked(EditBlockReason.Offline, compacting.copy(assistant = false))
+        assertBlocked(EditBlockReason.Offline, switching.copy(assistant = false, starting = true))
+    }
+
+    @Test fun liveRowsUseSwitchingAndPendingInputFromTheWire() {
+        val message = user("u#0", "Draft a reply")
+        for ((flags, reason) in listOf(
+            "\"pending_input\":true" to EditBlockReason.Queued,
+            "\"switching\":true,\"pending_input\":true" to EditBlockReason.Switching,
+        )) {
+            val session = JsonCodec.decodeFromString<Session>(
+                """{"machine_id":"m","session_id":"s","assistant":true,"state":"offline","capabilities":{"send":true,"rewind":true},$flags}""",
+            )
+            assertEquals(reason.name, Rewind.block(session, busy = false)?.name)
+            assertEquals(reason, Rewind.eligibility(session, message).blockReason)
+        }
+    }
+
+    @Test fun relayedAndFailedMessagesDoNotHoldEitherAction() {
+        val session = assistant.copy(
+            view = null, state = "idle",
+            queued = listOf("relayed"), queuedRelayed = 1,
+            undelivered = listOf(HeldAgentMessage("failed", state = "failed", reason = "switch_pending")),
+        )
+        assertNull(Rewind.block(session, busy = false))
+        val eligibility = Rewind.eligibility(session, user("u#0", "Draft a reply"))
+        assertTrue(eligibility.canEditInPlace)
+        assertTrue(eligibility.canRewind)
+    }
 
     @Test fun aMessageIsCountedFromTheEndAmongTheSameWords() {
         val items = listOf(
@@ -100,5 +187,7 @@ class RewindTest {
         assertTrue(Rewind.forkable("6f1c2a#3"))
         assertFalse(Rewind.forkable("line12"))
         assertFalse(Rewind.forkable("no-separator"))
+        assertFalse(Rewind.forkable("realtime-delta:m1/s1:1#0"))
+        assertFalse(Rewind.forkable("realtime-screen:m1/s1#0"))
     }
 }

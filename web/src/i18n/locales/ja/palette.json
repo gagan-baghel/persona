@@ -23,13 +23,15 @@
   "words_history": "チャット 履歴",
   "words_home": "概要 ホーム",
   "words_inbox": "メール 受信箱",
+  "words_inbox_history": "通知 リマインダー 履歴",
   "words_health": "ヘルス",
   "words_messages": "チャット グループ",
   "words_board": "ボード",
   "words_todos": "タスク ToDo",
   "words_routines": "定期 スケジュール",
   "words_kb": "ナレッジ プロジェクト ドキュメント 会議",
-  "words_machines": "コンピューター 監視 メモリ",
+  "words_meetings": "会議を開始 録音 議事録",
+  "words_machines": "コンピューター マシン 監視 メモリ トークン 使用量 利用枠",
   "words_terminal": "ターミナル",
   "words_settings": "設定 環境設定",
   "group_sessions": "チャット",
@@ -38,6 +40,8 @@
   "archived": "アーカイブ済み",
   "previous_chat": "前の会話に戻る",
   "place_terminals": "タブ一覧を開く",
+  "open_terminal_on": "{computer} でターミナルを開く",
+  "place_inbox_history": "受信トレイ › 履歴",
   "filter_agents_list": "Agents の一覧を「{query}」で絞り込む",
   "agent_conditions": "Agent の条件",
   "cond_state": "状態",
@@ -48,5 +52,6 @@
   "saved_searches": "保存した検索",
   "save_search": "検索を保存",
   "saved_searches_failed": "検索ツールを読み込めませんでした。",
-  "saved_searches_retry": "再試行"
+  "saved_searches_retry": "再試行",
+  "open_split_stage": "分割ステージを開く"
 }

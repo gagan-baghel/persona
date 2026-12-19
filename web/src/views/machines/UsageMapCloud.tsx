@@ -4,6 +4,7 @@
 // A drop from the local side lands here even while nothing is drawn yet.
 import { useState } from "react";
 import { t } from "../../i18n";
+import { integrationHref } from "../../lib/settings-href";
 import type { OffloadInventory, OffloadProvider } from "../../lib/usage-map";
 import { navigate } from "../../lib/router";
 import { cx } from "../../ui/atoms";
@@ -70,7 +71,7 @@ export function UsageMapCloud({
         <div className="rounded-[10px] border border-dashed border-line-strong px-3 py-3 text-meta text-ink-3" data-testid="usage-cloud-empty">
           <Icon name="cloud" size={16} className="mb-1 text-ink-3" />
           <p>{t("machines-usagemap.cloud_empty")}</p>
-          <button type="button" className="mt-1 text-accent-ink hover:underline" onClick={() => navigate("/settings?tab=extensions")} data-testid="usage-cloud-settings">
+          <button type="button" className="mt-1 text-accent-ink hover:underline" onClick={() => navigate(integrationHref({ kind: "list" }))} data-testid="usage-cloud-settings">
             {t("machines-usagemap.cloud_settings")}
           </button>
         </div>

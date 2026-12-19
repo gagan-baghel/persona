@@ -1,36 +1,14 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
-	"encoding/json"
 	"errors"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/channel"
 )
-
-// feishuPushHub pairs the bot with the pushes switch on; the FeishuPost handler enters entered, blocks on release,
-// then returns fail (nil for success).
-func feishuPushHub(t *testing.T, fail error) (s *Service, entered, release chan struct{}) {
-	f := newFakeHub().withMachine()
-	f.ownModels = true // Push delivery needs no model or HTTP fixture.
-	f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
-		return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_a", PairedAt: time.Unix(100, 0),
-			Features: FeishuFeatures{Main: true, Cards: true, Pushes: true}}, nil
-	})
-	entered = make(chan struct{}, 1)
-	release = make(chan struct{})
-	f.answerAppBlocking(AppFeishu, FeishuPost, func(json.RawMessage) (any, error) {
-		entered <- struct{}{}
-		<-release
-		if fail != nil {
-			return nil, fail
-		}
-		return map[string]any{"message_id": "om_push"}, nil
-	})
-	return newTestService(t, f), entered, release
-}
 
 // notify_user marks the conversation "pushed" only once the first Feishu card lands: never while it is in flight,
 // never when it fails (#4448).

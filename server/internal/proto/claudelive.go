@@ -35,3 +35,10 @@ const (
 	// is what the node and the hub match on, so it stays as it is.
 	AttentionClaudeAnswer = "它在问你一个问题：直接回复就是回答"
 )
+
+// ReadOnlyAgyTerminal: an Antigravity conversation agy has open in a terminal no Persona engine runs, an agy started
+// without a token the node can read (node/agyexited.go, node/agyoutside.go, #22517). Like the sentences above, the hub rewrites it in the app's language (assistant/fleet_text.go).
+// ReadOnlyAgyTerminalBefore22853 is the sentence used before #22853, retained so a new hub localizes an older node.
+const ReadOnlyAgyTerminalBefore22853 = "这个 Antigravity 对话正在电脑终端里的 agy 中打开，Persona 连不到那个终端：手机上只能看，回复请在那个终端里，或先在那边退出 agy"
+
+const ReadOnlyAgyTerminal = "这个 Antigravity 对话正在电脑终端里的 agy 中打开，Persona 连不到那个终端：手机上只能看。回复请在那个终端里；在那边用「~/.persona/bin/persona-node agy」启动 agy，这里发的消息就能送过去"

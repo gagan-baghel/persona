@@ -3,13 +3,13 @@ package voice
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/nwverse/persona/sdk/go/ext"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -21,8 +21,8 @@ import (
 // hub drops a client whose queue fills up (hub/http.go), so each listener gets its events on a bounded channel and one
 // that is full is marked dirty instead; a run's check reads everything again, so a lost event loses nothing.
 //
-// The hub only subscribes its own machines (a mesh member's are not followed here): a run on one of those is followed
-// by its 5 s look alone.
+// On a mesh center, the hub subscribes both its own machines and mesh members' machines via localMachine (hub/machines.go);
+// runs still keep their 5 s fallback look in case a live event is missed.
 
 type linkKey struct{ machine, session string }
 
@@ -58,12 +58,16 @@ type hubLink struct {
 	since      map[linkKey]int // what a subscription catches up from (a run's base, moved on by the lines seen: saw)
 	seen       map[linkKey]string
 	conn       *websocket.Conn
+	writer     *linkWriter
+	ctx        context.Context // active run's context (nil when stopped)
 	cancel     context.CancelFunc
 	lang       i18n.Lang
 	hubID      string
 	machineHub map[string]string
 	elsewhere  map[string]bool // machines already logged as not this hub's
 	down       bool            // the last dial failed (logged once until it works again)
+	// endCalls ends the calls another device asked to end (the live_calls message's end, live_call.go); nil: none.
+	endCalls func(ids []string)
 }
 
 func newHubLink(hub *hubClient, logf func(string, ...any)) *hubLink {
@@ -86,7 +90,7 @@ func (h *hubLink) listen() *linkListener {
 	h.listeners[l] = struct{}{}
 	if h.cancel == nil {
 		ctx, cancel := context.WithCancel(context.Background())
-		h.cancel = cancel
+		h.ctx, h.cancel = ctx, cancel
 		go h.run(ctx, linkBackoff) // read here: a test sets it back while a closed link's loop is still on its way out
 	}
 	return l
@@ -106,7 +110,7 @@ func (l *linkListener) close() {
 	delete(h.listeners, l)
 	var stop context.CancelFunc
 	if len(h.listeners) == 0 && h.cancel != nil {
-		stop, h.cancel = h.cancel, nil
+		stop, h.cancel, h.ctx, h.conn, h.writer = h.cancel, nil, nil, nil, nil
 	}
 	h.mu.Unlock()
 	if stop != nil {
@@ -128,15 +132,14 @@ func (l *linkListener) watch(k linkKey, since int) {
 	if first || since < h.since[k] {
 		h.since[k] = since
 	}
-	conn := h.conn
+	if first && h.writer != nil {
+		h.writer.enqueue(linkSubMsg{typ: "subscribe", key: k, since: since})
+	}
 	if hub, ok := h.machineHub[k.machine]; ok && hub != "" && h.hubID != "" && hub != h.hubID && !h.elsewhere[k.machine] {
 		h.elsewhere[k.machine] = true
 		h.logf("hub link: %s is another hub's machine: its conversations are followed by the 5 s look only", k.machine)
 	}
 	h.mu.Unlock()
-	if first && conn != nil {
-		h.subscribe(conn, "subscribe", k, since)
-	}
 }
 
 func (l *linkListener) unwatch(k linkKey) {
@@ -161,19 +164,90 @@ func (h *hubLink) unwatchLocked(k linkKey) {
 	delete(h.subs, k)
 	delete(h.since, k)
 	delete(h.seen, k)
-	if conn := h.conn; conn != nil {
-		go h.subscribe(conn, "unsubscribe", k, 0)
+	if h.writer != nil {
+		h.writer.enqueue(linkSubMsg{typ: "unsubscribe", key: k})
 	}
 }
 
-func (h *hubLink) subscribe(conn *websocket.Conn, typ string, k linkKey, since int) {
-	f := map[string]any{"type": typ, "machine_id": k.machine, "session_id": k.session}
-	if typ == "subscribe" {
-		f["since_seq"], f["lazy_images"] = since, true
+type linkSubMsg struct {
+	typ   string
+	key   linkKey
+	since int
+}
+
+// linkWriter serializes outbound subscribe and unsubscribe frames for one WebSocket connection in the exact
+// order h.mu updated h.subs.
+type linkWriter struct {
+	conn *websocket.Conn
+	wake chan struct{}
+
+	mu     sync.Mutex
+	queue  []linkSubMsg
+	closed bool
+}
+
+func newLinkWriter(conn *websocket.Conn, initial []linkSubMsg) *linkWriter {
+	w := &linkWriter{conn: conn, wake: make(chan struct{}, 1), queue: initial}
+	if len(initial) > 0 {
+		w.wake <- struct{}{}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	return w
+}
+
+func (w *linkWriter) enqueue(msg linkSubMsg) {
+	w.mu.Lock()
+	if !w.closed {
+		w.queue = append(w.queue, msg)
+		select {
+		case w.wake <- struct{}{}:
+		default:
+		}
+	}
+	w.mu.Unlock()
+}
+
+func (w *linkWriter) stop() {
+	w.mu.Lock()
+	w.closed = true
+	w.queue = nil
+	w.mu.Unlock()
+}
+
+func (w *linkWriter) run(ctx context.Context) {
+	for {
+		w.mu.Lock()
+		if len(w.queue) == 0 {
+			w.mu.Unlock()
+			select {
+			case <-w.wake:
+				continue
+			case <-ctx.Done():
+				return
+			}
+		}
+		batch := w.queue
+		w.queue = nil
+		w.mu.Unlock()
+		for _, msg := range batch {
+			if ctx.Err() != nil {
+				return
+			}
+			if err := writeLinkSub(ctx, w.conn, msg); err != nil {
+				_ = w.conn.CloseNow()
+				return
+			}
+		}
+	}
+}
+
+func writeLinkSub(parent context.Context, conn *websocket.Conn, msg linkSubMsg) error {
+	f := map[string]any{"type": msg.typ, "machine_id": msg.key.machine, "session_id": msg.key.session}
+	if msg.typ == "subscribe" {
+		f["since_seq"], f["lazy_images"] = msg.since, true
+	}
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
-	_ = writeJSON(ctx, conn, f)
+	return writeJSON(ctx, conn, f)
 }
 
 // run keeps the link up while there are listeners, waiting backoff between attempts.
@@ -187,6 +261,10 @@ func (h *hubLink) run(ctx context.Context, backoff []time.Duration) {
 			attempt = 0 // it was up: the backoff starts over
 		}
 		h.mu.Lock()
+		if h.ctx != ctx {
+			h.mu.Unlock()
+			return
+		}
 		if !h.down {
 			h.logf("hub link: %v (reconnecting; the runs look every 5 s meanwhile)", err)
 		}
@@ -204,7 +282,7 @@ func (h *hubLink) run(ctx context.Context, backoff []time.Duration) {
 func (h *hubLink) session(ctx context.Context) (connected bool, err error) {
 	u := "ws" + strings.TrimPrefix(h.hub.url, "http") + "/api/v1/ws"
 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	conn, _, err := websocket.Dial(dctx, u, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + h.hub.token}}})
+	conn, _, err := websocket.Dial(dctx, u, &websocket.DialOptions{HTTPHeader: ext.HubHeaders(h.hub.token)})
 	cancel()
 	if err != nil {
 		return false, err
@@ -212,27 +290,43 @@ func (h *hubLink) session(ctx context.Context) (connected bool, err error) {
 	conn.SetReadLimit(64 << 20)
 	defer conn.CloseNow()
 	h.mu.Lock()
+	if h.ctx != ctx || ctx.Err() != nil {
+		h.mu.Unlock()
+		return false, ctx.Err()
+	}
+	initial := make([]linkSubMsg, 0, len(h.subs))
+	for k := range h.subs {
+		initial = append(initial, linkSubMsg{typ: "subscribe", key: k, since: h.since[k]})
+	}
+	w := newLinkWriter(conn, initial)
 	h.conn = conn
+	h.writer = w
 	if h.down {
 		h.logf("hub link: connected again")
 	}
 	h.down = false
-	subs := make(map[linkKey]int, len(h.subs))
-	for k := range h.subs {
-		subs[k] = h.since[k]
-	}
 	clear(h.seen)
 	h.mu.Unlock()
+	wctx, wcancel := context.WithCancel(ctx)
+	wdone := make(chan struct{})
+	go func() {
+		defer close(wdone)
+		w.run(wctx)
+	}()
 	defer func() {
 		h.mu.Lock()
 		if h.conn == conn {
 			h.conn = nil
 		}
+		if h.writer == w {
+			h.writer = nil
+		}
 		h.mu.Unlock()
+		w.stop()
+		wcancel()
+		_ = conn.CloseNow()
+		<-wdone
 	}()
-	for k, since := range subs {
-		h.subscribe(conn, "subscribe", k, since)
-	}
 	// Whatever happened while the link was down: everyone checks.
 	h.dispatch(linkEvent{})
 	for {
@@ -332,6 +426,13 @@ func (h *hubLink) handle(b []byte) {
 		}
 	case "interaction_resolved":
 		h.dispatch(linkEvent{}) // it names only the card
+	case "live_calls":
+		var f struct {
+			End []string `json:"end"`
+		}
+		if json.Unmarshal(b, &f) == nil && len(f.End) > 0 && h.endCalls != nil {
+			h.endCalls(f.End) // never waits on a call (endLiveCalls)
+		}
 	}
 }
 
@@ -379,7 +480,7 @@ func (h *hubLink) sessions(machine string, b []byte) {
 func fingerprint(s *proto.Session) string {
 	work := ""
 	if s.Work != nil {
-		work = s.Work.Phase
+		work = string(s.Work.Phase)
 	}
 	b, _ := json.Marshal([]any{s.Status, s.State, s.Starting, s.PendingInteractions, len(s.Background), s.Subagents, s.TurnError, work})
 	return string(b)

@@ -11,17 +11,24 @@ vi.hoisted(() => {
 import { t } from "../../../i18n";
 import type { FileContent } from "../../../lib/files";
 import { bytes } from "../../../lib/format";
+import { closePanel, getPanel, openPanel } from "../../../lib/panel";
+import { MachinePathLink } from "../../../ui/PathLinks";
 
 const pages: ((path: string) => Promise<unknown>)[] = [];
 const requested: string[] = [];
-vi.mock("../../../lib/api", async (orig) => ({
-  ...(await orig<typeof import("../../../lib/api")>()),
-  api: (path: string) => {
-    requested.push(path);
-    const next = pages.shift();
-    return next ? next(path) : Promise.reject(new Error("unexpected request " + path));
-  },
-}));
+vi.mock("../../../lib/api", async (orig) => {
+  const { mockUrlSignResponse } = await import("../../../test/url-sign-fixture");
+  return {
+    ...(await orig<typeof import("../../../lib/api")>()),
+    getToken: () => "tok",
+    api: (path: string, init?: { json?: unknown }) => {
+      if (path === "/auth/url-sign") return Promise.resolve(mockUrlSignResponse(init));
+      requested.push(path);
+      const next = pages.shift();
+      return next ? next(path) : Promise.reject(new Error("unexpected request " + path));
+    },
+  };
+});
 vi.mock("../../../ui/atoms", async (orig) => ({ ...(await orig<typeof import("../../../ui/atoms")>()), toast: () => {} }));
 
 const { FileView } = await import("./FileView");
@@ -70,6 +77,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  closePanel();
   host.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -79,6 +87,60 @@ async function open(path = "/w/big.log", line?: number) {
   await act(async () => root.render(<FileView mid="m1" path={path} cwd="/w" line={line} onClose={() => {}} onOpenPath={() => {}} />));
   await flush();
 }
+
+describe("playing a linked video in the file panel", () => {
+  const path = "/w/Sample video.mp4";
+  const sample = text({ path, name: "Sample video.mp4", stream: true, mime: "video/mp4" });
+  const link = <MachinePathLink mid="m1" cwd="/w" path="/w/Sample%20video.mp4">Play</MachinePathLink>;
+  const activate = async () => {
+    await act(async () => { host.querySelector("a")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); });
+  };
+
+  it("matches the requested home path while streaming the absolute path returned by the node", async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    const requested = "~/Movies/sample.mp4";
+    await act(async () => root.render(<MachinePathLink mid="m1" cwd="/w" path={requested}>Play</MachinePathLink>));
+    await activate();
+    expect(getPanel()).toMatchObject({ path: requested });
+    const resolved = "/home/example/Movies/sample.mp4";
+    pages.push(async () => ({ ...sample, name: "sample.mp4", path: resolved }));
+    await open(requested);
+    expect(new URL(host.querySelector("video")!.src).searchParams.get("path")).toBe(resolved);
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it("plays once when the signed video mounts, and again only on another click", async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    await act(async () => root.render(link));
+    await activate();
+    expect(play).not.toHaveBeenCalled();
+    pages.push(async () => sample);
+    const view = <>{link}<FileView mid="m1" path={path} cwd="/w" onClose={() => {}} onOpenPath={() => {}} /></>;
+    await act(async () => root.render(view));
+    await flush();
+    const video = host.querySelector("video")!;
+    expect(video.src).toContain("sig=");
+    expect(video.muted).toBe(false);
+    expect(play).toHaveBeenCalledTimes(1);
+    await activate();
+    expect(play).toHaveBeenCalledTimes(2);
+    const saved = getPanel();
+    await act(async () => { closePanel(); openPanel(saved); });
+    expect(play).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a normal preview quiet and leaves controls usable when playback is blocked", async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockRejectedValue(new DOMException("blocked", "NotAllowedError"));
+    pages.push(async () => sample);
+    await act(async () => root.render(<>{link}<FileView mid="m1" path={path} cwd="/w" onClose={() => {}} onOpenPath={() => {}} /></>));
+    await flush();
+    expect(play).not.toHaveBeenCalled();
+    await activate();
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("video")?.controls).toBe(true);
+    expect(host.querySelector("video")?.autoplay).toBe(false);
+  });
+});
 
 async function click(label: string) {
   const button = byLabel(label);

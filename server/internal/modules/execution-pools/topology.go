@@ -119,14 +119,22 @@ func normalizeAndCheckTopology(in proto.ExecutionTopologyConfig) (proto.Executio
 		if zone != "" && !seenZone[zone] {
 			return out, i18n.Err("assistant-execution.err_pool_field", i18n.Args{"pool": id.String(), "field": "zone"})
 		}
+		match := strings.TrimSpace(r.Match)
+		if len([]rune(match)) > topoDescLimit {
+			return out, i18n.Err("assistant-execution.err_pool_field", i18n.Args{"pool": id.String(), "field": "match"})
+		}
+		defaultPool := proto.ExecutionPoolID(strings.TrimSpace(r.DefaultPool.String()))
+		if defaultPool != "" && !validPoolID(defaultPool.String()) {
+			return out, i18n.Err("assistant-execution.err_pool_field", i18n.Args{"pool": id.String(), "field": "default_pool"})
+		}
 		seenRoute[id] = true
 		out.ProjectRoutes = append(out.ProjectRoutes, proto.ProjectRoute{
 			ID:          id,
 			Name:        name,
-			Match:       strings.TrimSpace(r.Match),
+			Match:       match,
 			Zone:        zone,
 			Machines:    cleanUniqueStrings(r.Machines),
-			DefaultPool: proto.ExecutionPoolID(strings.TrimSpace(r.DefaultPool.String())),
+			DefaultPool: defaultPool,
 		})
 	}
 	slices.SortFunc(out.ProjectRoutes, func(a, b proto.ProjectRoute) int { return cmp.Compare(a.ID, b.ID) })
@@ -196,12 +204,13 @@ func (s *Service) resolveProjectPlacement(ctx context.Context, projectOrPath str
 		}
 	}
 	if matched == nil {
+		bestLen := 0
 		for i := range cfg.ProjectRoutes {
 			r := &cfg.ProjectRoutes[i]
 			pattern := strings.ToLower(strings.TrimSpace(cmp.Or(r.Match, r.ID.String())))
-			if pattern != "" && strings.Contains(needle, pattern) {
+			if len(pattern) > bestLen && strings.Contains(needle, pattern) {
 				matched = r
-				break
+				bestLen = len(pattern)
 			}
 		}
 	}

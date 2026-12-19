@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 // Separate module registry from AgentFilterMenu.dismiss.test.tsx: this suite must exercise the menu before its first
 // chunk resolves, not after another test has populated lazyPage's cache.
-import { act } from "react";
+import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DEFAULT_DIMENSION_FILTERS, NO_FACETS } from "../../lib/agent-chatlist-filter";
 import { NARROW_QUERY } from "../../ui/overlay";
-import { AgentFilterButton } from "./AgentChatListControls";
+import { AgentFilterMenuHost, useAgentFilterMenu } from "./AgentFilterEntry";
 
 const gate = vi.hoisted(() => ({ release: () => {} }));
 vi.mock("./AgentFilterMenu", async (load) => {
@@ -24,6 +24,19 @@ const setNarrow = (next: boolean) => {
   narrow = next;
   mediaListeners.forEach((listener) => listener({} as MediaQueryListEvent));
 };
+
+/** The Agents title row's ⋯ in small (Sidebar.tsx's ListMenuButton): choosing its Filter row opens the Filter's menu at
+ *  it (`openAt`), and a press while that menu is open closes it. */
+function FilterHost() {
+  const menu = useAgentFilterMenu();
+  const button = useRef<HTMLButtonElement>(null);
+  return (
+    <>
+      <button ref={button} type="button" data-testid="agents-list-menu" aria-expanded={Boolean(menu.anchor)} onClick={() => (menu.anchor ? menu.close() : menu.openAt(button.current))} />
+      <AgentFilterMenuHost menu={menu} filters={DEFAULT_DIMENSION_FILTERS} onChange={() => {}} facets={NO_FACETS} chatList={false} onToggleChatList={() => {}} />
+    </>
+  );
+}
 
 beforeEach(() => {
   narrow = false;
@@ -50,9 +63,9 @@ afterEach(async () => {
 
 it("cancels Tab, outside-click, Back and plain Escape while the filter chunk is pending, but not IME Escape", async () => {
   await act(async () => root.render(
-    <AgentFilterButton filters={DEFAULT_DIMENSION_FILTERS} onChange={() => {}} facets={NO_FACETS} chatList={false} onToggleChatList={() => {}} />,
+    <FilterHost />,
   ));
-  const button = () => host.querySelector<HTMLButtonElement>('[data-testid="agent-filter-button"]')!;
+  const button = () => host.querySelector<HTMLButtonElement>('[data-testid="agents-list-menu"]')!;
   const expanded = () => button().getAttribute("aria-expanded");
 
   await act(async () => button().click());
@@ -79,7 +92,7 @@ it("cancels Tab, outside-click, Back and plain Escape while the filter chunk is 
   await act(async () => root.unmount());
   root = createRoot(host);
   await act(async () => root.render(
-    <AgentFilterButton filters={DEFAULT_DIMENSION_FILTERS} onChange={() => {}} facets={NO_FACETS} chatList={false} onToggleChatList={() => {}} />,
+    <FilterHost />,
   ));
   await act(async () => button().click());
   await act(async () => {

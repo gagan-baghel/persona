@@ -120,12 +120,12 @@ The "Needs" column: unread = Lark's unread / read position; feed = the conversat
 ```
 
 - `lark.cli.bin`: command name or absolute path, looked up on the login shell's PATH by default (npm global installs often live in the nvm directory). Without `lark.cli` it is not enabled.
-- `lark.cli.profile`: optional explicit lark-cli profile (`--profile`); it always wins. When empty and the built-in Lark bot has credentials, the manager uses managed profile `persona`: it reads `lark-cli --profile persona config show`, and only when `appId` is missing or differs runs `lark-cli config init --name persona --app-id <id> --app-secret-stdin --brand <feishu|lark>` with the bot secret on stdin. The secret never enters argv, logs, errors or status. With no bot credentials, empty uses lark-cli's default profile. The effective profile is passed to every hub call, the connector runner and the assistant wrapper.
+- `lark.cli.profile`: optional explicit profile for the manager and connector. When empty and the built-in Lark bot has credentials, the manager uses managed profile `persona`: it reads `lark-cli --profile persona config show`, and only when `appId` is missing or differs runs `lark-cli config init --name persona --app-id <id> --app-secret-stdin --brand <feishu|lark>` with the bot secret on stdin. The secret never enters argv, logs, errors or status. With no bot credentials, empty uses lark-cli's default profile. The manager passes the effective profile to hub calls and the connector runner. Assistant receives it as the overridable `LARKSUITE_CLI_PROFILE` default.
 - `lark.cli.inbox_poll_seconds`: optional Inbox poll interval; defaults to 120 seconds and is clamped to a minimum of 60 seconds.
 - `lark.cli.inbox_page_limit`: optional maximum `+messages-search` pages per Inbox round; remaining pages continue in later rounds (default 5).
 - `lark.prefer`: which source is primary when both are configured: unset (default, the Lark gateway) or `cli`; any other value is passed as-is to the extension that provides Lark (see "Shape").
 - App credentials do not go into `hub.json`: lark-cli uses the app bound in its own `config`.
-- **Enable every permission that can be enabled** (historical user decision 2026-11-03): Settings › Connectors › Lark used to start `lark-cli auth login --domain all` as a blocking background process. The current app rule is narrower: sign-in passes `--scope` with the connector's exported read-as-me scope list, covering only the commands the connector uses (messages, the message Inbox path, user display lookup when needed, document comments, and Wiki discovery). The App polls until it exits. The terminal command remains a secondary hint, and `--domain all` is still an optional manual step for people who want the assistant wrapper to reach more of Lark. Permissions that need admin approval are unavailable until approved: the settings page lists what is missing with `auth check`, and a missing feature says which permission it needs, instead of being reported as a connection failure. Missing scopes include the bound app's Open Platform permission page.
+- **Enable every permission that can be enabled** (historical user decision 2026-11-03): Settings › Connectors › Lark used to start `lark-cli auth login --domain all` as a blocking background process. The current app rule is narrower: sign-in passes `--scope` with the connector's exported read-as-me scope list, covering only the commands the connector uses (messages, the message Inbox path, user display lookup when needed, document comments, and Wiki discovery). The App polls until it exits. The terminal command remains a secondary hint, and `--domain all` is still an optional manual step for people who want to use more Lark features through the CLI. Permissions that need admin approval are unavailable until approved: the settings page lists what is missing with `auth check`, and a missing feature says which permission it needs, instead of being reported as a connection failure. Missing scopes include the bound app's Open Platform permission page.
 - Settings › Connectors › Lark: shows the status of each source, which one is currently primary, the account lark-cli is logged in as, when the token expires, and missing permissions; the lark-cli status lives in the Lark group, and when it has expired, it says to run `lark-cli auth login` on the hub machine.
 
 ## What the Inbox collects (lark-cli source)
@@ -143,14 +143,34 @@ User decision 2026-11-03: **@me, my direct chats, and new replies in topics I ta
 
 One poll's search may page through a lot (tenants with many large groups): `--page-limit` caps it, the rest continues in the next round, and the volume is measured in L4.
 
+### Inbox image display
+
+For everyday Inbox readers, standalone image messages expose typed `media` on conversation messages and
+`preview_media` on the Inbox connector block. Web shows a thumbnail and reuses the full-size image viewer.
+Loading and failure remain visible; Retry requests the image again. The authenticated image download starts when
+the tile intersects the viewport, so mounted rows clipped by collapsed sections or outside the scroll view do not
+fetch images. Browsers without IntersectionObserver keep the existing immediate-load fallback. Older clients ignore these optional fields.
+The same message can gain preview media after an upgrade without increasing its unread or message count.
+Retained image placeholders are upgraded locally from their saved source projection, without replaying history or
+adding CLI reads. Completed rows also gain this metadata for the exact saved message while staying completed, including deliveries
+that already carry a read/replied completion receipt. Media enrichment happens before lifecycle early returns.
+
+The hub re-reads the exact source message and verifies its image key before invoking
+`im +messages-resources-download --as user`. The CLI owns authorization. A private temporary download is removed
+on every outcome; only passive raster images of at most 4 MiB enter the existing authenticated connector media
+cache. Web fetches bytes with authorization headers and renders a revocable blob URL, without putting credentials
+in image URLs. Images that exceed the limit, revoked resources and permission failures show a retry placeholder.
+This display path does not add image inference calls to Inbox triage or summaries.
+
 ## Gate (done in the first step)
 
-Every Bash call from the assistant goes through the PreToolUse gate in `node/larkgate.go`, which today only recognizes `ol`. Add a branch that recognizes `lark-cli`:
+The static gate in `node/larkgate.go` classifies `lark-cli` commands received from Assistant hooks. These are the default decisions.
 
 | Command | Handling |
 | --- | --- |
 | `--help`, `--version`, `schema`, `skills`, `--dry-run`, `whoami`, `doctor`, `auth status / check / scopes / list`, `event list / schema / status` | Allow |
-| `auth login / logout`, `config …`, `profile …`, `update`, switching `--profile`, reading lark-cli's credential files | Deny: logging in, switching apps and changing config are done by the user |
+| `auth login / logout`, `config …`, `profile …`, `update`, reading lark-cli's credential files | Deny: logging in, switching apps and changing config are done by the user |
+| `--profile <name>`, `--profile=<name>`, setting or unsetting `LARKSUITE_CLI_PROFILE` | Use the selected profile and classify the underlying command as usual |
 | `api GET / HEAD …` | Allow |
 | Other `api` methods | Phone confirmation; the card shows the method, path and `--data` |
 | Domain commands (`im +messages-send` etc.) | Ask lark-cli for the risk level by running the same words plus `--help` (cached per command): `read` is allowed; `write`, `high-risk-write`, or no answer all need phone confirmation, with the full command on the card. A command lark-cli does not have (its `--help` is the parent group's, whose `Available Commands` lack the last word) runs, and lark-cli answers "unknown subcommand" (#10845) |
@@ -163,7 +183,7 @@ Codex app-server approvals use the same `larkCheck`.
 ## Step-by-step plan
 
 - [ ] **L0 Proposal**: this document (this PR).
-- [x] **L1 Assistant**: the gate recognizes lark-cli (`node/larkcligate.go`); config `lark.cli`, `lark.prefer`; a `lark-cli` wrapper on the assistant's PATH; prompts (one more section in CLAUDE.md,
+- [x] **L1 Assistant**: the gate recognizes lark-cli (`larkgate/larkcligate.go`); config `lark.cli`, `lark.prefer`; direct CLI lookup on the assistant's PATH; prompts (one more section in CLAUDE.md,
   no separate built-in skill: for domain guides the Agent reads the ones built into the CLI with `lark-cli skills read`) say which source to use based on what is configured; `docs/extensions/feishu.md`, `docs/operations/config.md`,
   `docs/assistant/assistant.md` ("Lark: lark-cli"), documenting `auth login --domain all`.
   Acceptance: the assistant can look up recent messages, documents and calendar; sending a message shows a confirmation card and nothing is sent after denial; hubs with the Lark gateway behave the same (existing goldens unchanged).
@@ -194,3 +214,41 @@ One PR per step; all existing tests for hubs with the Lark gateway pass.
 - **Different message content formats**: Open Platform `content` is JSON per `msg_type` (text / post / interactive …) and must be converted to the knowledge base's current text format.
 - **Duplicates when both sources coexist**: while the primary source switches, the same message may arrive from both sides; content-based dedup can misjudge (the same person sending two identical messages in the same second); verify with real data in L3 / L4.
 - **The token expires after a week**: the hub calls at least once a day to keep it refreshed; if it really expires, the settings page and the Inbox ask you to log in again, never failing silently.
+
+## Local CLI execution and approval boundaries
+
+Assistant users can run scripts that select a different profile for each call (#33480). The wrapper introduced
+in #22473 put Persona ahead of the user's CLI and required an approval address that a script might not inherit.
+An absolute path already bypassed it. During environment preparation the node now removes only old Persona
+`lark-cli` wrappers identified by their header comments. It creates no replacement or `PERSONA_LARK_CLI_GATE` lease.
+If the configured CLI resolves to an absolute path outside the wrapper location, its directory goes at the end
+of PATH unless present already. An explicit `--profile` takes precedence over the environment default.
+
+The node still applies static rules to commands it sees. A script that calls the local CLI internally receives
+no per-invocation approval from Persona. Runtime permissions and the CLI's own authorization apply. The CLI
+reads its local environment, including configuration and home overrides. The node still filters those overrides
+for its own risk probes and legacy approved executions.
+
+The node still protects credential paths, process environments and gate secrets. Authenticated command proxies and
+structured writes such as Inbox replies retain their own approval checks. The legacy `personad lark-cli-run`
+entry point remains available pending separate removal.
+
+### Stronger broker design (not implemented)
+
+A future broker could run the CLI in a separate module or extension that holds the credentials. It must keep
+profiles, keychain entries, tokens and private execution files out of the Agent's reach. A same-UID daemon,
+a different HOME or environment scrubbing alone is not isolation: use an OS-enforced execution/credential boundary
+and verify all supported runtimes against it. Align with the existing Lark module migration rather than importing
+a module into the core.
+
+Bind trusted session/task/space/remote/origin and identity at launch; never trust argv or cwd to weaken them.
+Snapshot bounded stdin, `@file` and uploads before asking, and execute only that snapshot. Bind grants to the actual
+account, target, method/query/body and identity. A document-update grant must not authorize hidden sends/deletes in
+subsequent API calls. Recheck rules/revocation immediately before execution, consume grants atomically, and refuse
+cross-session reuse or replay. Cancellation, timeout and pending approval execute nothing. Record attempted input
+and actual outcomes without logging credentials, and distinguish success, failure and unknown delivery without
+retrying an unknown send.
+
+Only after absolute-path/PATH/copy/direct-HTTP/credential-read/context-forgery tests prove complete mediation should
+the isolated runtime claim enforcement. A later task grant can authorize one document's updates until expiry or
+task completion, without extending to sends, deletion, other documents, spaces or child tasks automatically.

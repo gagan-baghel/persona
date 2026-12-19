@@ -27,8 +27,9 @@ var (
 	RestartRetry     = 250 * time.Millisecond
 )
 
-// RestartMarkPath is where the mark lives, beside the socket.
-func RestartMarkPath() string { return filepath.Join(filepath.Dir(SocketPath()), restartMarkFile) }
+// RestartMarkPath is where the mark lives in the node data directory, staying stable across
+// Windows socket subdirectory isolation so N and N-1 binaries share the same restart marker.
+func RestartMarkPath() string { return filepath.Join(DataDir(), restartMarkFile) }
 
 // WriteRestartMark says the node is restarting now. The time is in the file and its modification time; either says.
 func WriteRestartMark(now time.Time) error {

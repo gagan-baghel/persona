@@ -1,0 +1,6 @@
+{
+  "exec_allow": "Always allow commands starting with {prefix} across sessions",
+  "network_allow": "Always allow access to {host} across sessions",
+  "network_deny": "Always deny access to {host} across sessions",
+  "rule_scope": "Codex saves this rule in CODEX_HOME ({home}) and uses it in future sessions."
+}

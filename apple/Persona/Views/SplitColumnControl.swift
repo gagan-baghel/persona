@@ -365,12 +365,46 @@ final class SplitColumnState {
     /// A finger is moving the column: the split lays it over the page meanwhile, which is not its posture.
     var dragging = false
     weak var split: UISplitViewController?
+    /// Quantized, echo-guarded, and transition-latched top safe-area padding state (`SplitNavigation`, #12777).
+    /// Lazy so constructing `SplitColumnState` as a `@State` initial value stays trivial (P3).
+    lazy var topPad = SplitTopPadState()
+    private weak var observedTransition: AnyObject?
 
     /// The page beside the column is at least its least width at the split's size now (`SplitColumns.fitsBeside`); nil
     /// before the split is laid out.
     @MainActor var fitsBeside: Bool? {
         guard let width = split?.view.bounds.width, width > 0 else { return nil }
         return SplitColumns.fitsBeside(width: width)
+    }
+
+    /// Active transition coordinator on any `UINavigationController` inside the detail column (including an interactive
+    /// back-swipe under `_UINavigationParallaxTransition`). Nil when settled.
+    @MainActor var detailTransitionCoordinator: (any UIViewControllerTransitionCoordinator)? {
+        guard let split, let page = split.viewController(for: .secondary) else { return nil }
+        var queue: [UIViewController] = [page]
+        while let next = queue.popLast() {
+            if let nav = next as? UINavigationController, let coordinator = nav.transitionCoordinator { return coordinator }
+            queue.append(contentsOf: next.children)
+        }
+        return nil
+    }
+
+    /// True while a detail navigation transition (such as an interactive pop) is in progress.
+    @MainActor var detailTransitioning: Bool { detailTransitionCoordinator != nil }
+
+    /// Schedules `onSettled` once after the current detail navigation transition finishes or cancels.
+    @MainActor func whenDetailSettled(_ onSettled: @escaping @MainActor () -> Void) {
+        guard let coordinator = detailTransitionCoordinator else { return }
+        let token = coordinator as AnyObject
+        guard observedTransition !== token else { return }
+        observedTransition = token
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.observedTransition = nil
+                onSettled()
+            }
+        }
     }
 }
 #endif

@@ -67,6 +67,29 @@ import Testing
     func deactivate() { handler?.systemDeactivatedAudio() }
 
     var ended: [CallEndedReport] { reports.compactMap { if case .ended(_, let why) = $0 { why } else { nil } } }
+
+    // MARK: Leftovers (#28350)
+
+    /// The conversations it ended as leftovers, with what it heard.
+    private(set) var leftoversEnded: [(id: UUID, reason: CallEndedReport)] = []
+    private(set) var invalidations = 0
+    /// Conversations it will not let go (stuck on its call UI): only `invalidate` ends them.
+    var stuck: Set<UUID> = []
+
+    var conversationIDs: [UUID] { Array(known) }
+
+    func endLeftover(_ id: UUID, reason: CallEndedReport) {
+        leftoversEnded.append((id, reason))
+        guard !stuck.contains(id), known.remove(id) != nil else { return }
+        handler?.system(changed: id, state: .left)
+    }
+
+    func invalidate() {
+        invalidations += 1
+        known = []
+        stuck = []
+        handler = nil
+    }
 }
 
 /// A `PersonaCalls` on the fake system, the voice on `VoiceRig`'s fakes, the clock moved by hand.
@@ -107,10 +130,21 @@ import Testing
             self?.shownName ?? self?.persona?.name ?? self?.assistant ?? ""
         }, assistantOwner: { [weak self] in
             self?.owner ?? CallAssistant.Owner(group: "g", manager: nil)
-        }, prepareSystem: { [weak self] in self?.systemSteps.append("prepared") }, handleKind: { [weak self] in self?.handleKind ?? .generic })
+        }, prepareSystem: { [weak self] in self?.systemSteps.append("prepared") }, handleKind: { [weak self] in self?.handleKind ?? .generic },
+           ledger: CallLedger())
         calls.callLeft = { [weak self] in self?.left.append($0) }
+        // A leftover sweep runs only when a test says so (`sweepsAtOnce`, or `sweepLeftovers` called itself).
+        calls.leftoverWait = CallRig.noSweep
         return calls
     }()
+
+    /// A leftover sweep's wait that does not end while a test runs (#28350).
+    static let noSweep: @MainActor (Duration) async -> Void = { _ in try? await Task.sleep(for: .seconds(3600)) }
+    /// No wait at all.
+    static let sweepNow: @MainActor (Duration) async -> Void = { _ in }
+
+    /// Leftover sweeps run at once, without their waits (#28350).
+    func sweepsAtOnce() { calls.leftoverWait = CallRig.sweepNow }
 
     /// A call to Persona the system was asked to start (it has not handed Start back yet).
     func dial() async -> PersonaCall {

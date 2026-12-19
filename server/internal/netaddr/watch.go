@@ -12,17 +12,7 @@ const (
 	pollInterval = time.Minute
 )
 
-// Watch signals that callers should run List again. An initial signal requests a
-// baseline after the subscription is installed; call Watch before the first List
-// to avoid a startup gap. Signals carry no addresses and may be coalesced.
-//
-// Linux subscribes to IPv4/IPv6 address and link changes. Every platform also
-// polls snapshots as a recovery path; failed subscriptions fall back to polling.
-// Events in a fixed window are merged (the timer is not reset by more events).
-// The output buffers one pending refresh, never blocks a reader, and closes when
-// ctx is cancelled. Errors do not publish empty snapshots: retry List on the next
-// signal. The channel has no error payload, so callers needing diagnostics must
-// report List errors themselves.
+// Watch signals an initial snapshot, coalesces interface changes, and polls for recovery until cancellation.
 func Watch(ctx context.Context) <-chan struct{} {
 	out := make(chan struct{}, 1)
 	if ctx.Err() != nil {
@@ -51,19 +41,10 @@ func runWatch(ctx context.Context, out chan<- struct{}, events <-chan struct{}, 
 	previous, err := list()
 	havePrevious := err == nil
 	previous = comparableSnapshot(previous)
-	var timer *time.Timer
+	timer := time.NewTimer(window)
+	timer.Stop()
+	defer timer.Stop()
 	var ready <-chan time.Time
-	defer func() {
-		if timer != nil {
-			timer.Stop()
-		}
-	}()
-	changed := func() {
-		if ready == nil {
-			timer = time.NewTimer(window)
-			ready = timer.C
-		}
-	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -71,30 +52,29 @@ func runWatch(ctx context.Context, out chan<- struct{}, events <-chan struct{}, 
 		case _, ok := <-events:
 			if !ok {
 				events = nil
-			} else {
-				changed()
-			}
-		case <-ticks:
-			current, err := list()
-			if err != nil {
-				changed()
 				continue
 			}
-			current = comparableSnapshot(current)
-			if !havePrevious || !slices.Equal(previous, current) {
-				changed()
+		case <-ticks:
+			if current, err := list(); err == nil {
+				current = comparableSnapshot(current)
+				if havePrevious && slices.Equal(previous, current) {
+					continue
+				}
+				previous, havePrevious = current, true
 			}
-			previous = current
-			havePrevious = true
 		case <-ready:
 			notify(out)
 			ready = nil
+			continue
+		}
+		if ready == nil {
+			timer.Reset(window)
+			ready = timer.C
 		}
 	}
 }
 
-// Ignore countdown noise, but retain transitions to expired or infinite. Actual
-// renewals still generate Linux notifications. Non-Linux lifetimes are unknown.
+// Ignore finite lifetime countdowns, preserving expiry and infinite lifetimes.
 func comparableSnapshot(addrs []Addr) []Addr {
 	out := slices.Clone(addrs)
 	for i := range out {

@@ -1,5 +1,26 @@
 # Lessons: Android
 
+## A pane that fits has no priority on a smaller screen (#32644)
+
+The Tasks workspace saved both fold flags as false on first use and after reopening a conversation. Those flags
+alone cannot tell which pane the user wants beside the list when only one fits. Keep detail visible for that old
+default. Remember a request to show the conversation when the user makes it, and never write a choice on resize.
+Test both directions across the width boundary and restore the saved state after each explicit choice.
+
+## A responsive widget knows its page size at the point of the tap
+
+The launcher picks a RemoteViews variant from the size map. Passing the widget ID alone makes it easy to advance
+by the wrong capacity. Give each instance its own request code and each capacity a distinct intent identifier.
+Extras alone do not distinguish pending intents. Clamp the page independently for each variant without writing
+during layout construction. Test the actual host selection at fractional sizes and right above and below each step.
+
+## A widget update can be caused by its own worker
+
+WorkManager can enable and disable its reschedule receiver around a one-time job. On some launchers the resulting
+package change sends another widget update. Unique work alone cannot coalesce it once the previous job has finished.
+Record automatic attempts before enqueueing, including failures. A repeated broadcast can redraw cached data without
+another fetch. Keep manual refresh independent and check the job count after a real launcher add and resize.
+
 ## A delayed settings GET must not undo an acknowledged PUT (#12680)
 
 A pull-to-refresh can remain pending while a settings switch is saved. Protecting the credential form alone does not
@@ -102,6 +123,10 @@ nothing creates another one later. `Robolectric.setupContentProvider(FileProvide
 and `FileProvider.attachInfo` throws `Provider must grant uri permissions`. And before choosing a wait for a file a page deletes, read where it deletes:
 the camera's cancel callback does it at once on the main thread, while `discard` runs on `Dispatchers.IO`.
 
+A test that only shares a file needs the same setup (`useChatFileProvider` in `:feature:chat`): `getUriForFile` reads `sCache`, so after any
+earlier test in the same JVM had used the provider, `MediaShare.shareImageFiles` found no root for `ChatExportTest`'s PNGs and returned false. It
+showed only on Windows, where the test classes run in name order and `ChatComposerStateTest` comes first (#32440).
+
 ## Selecting a message's words in place: what `SelectionContainer` leaves to you (#4210 T5)
 
 `rememberSelectionState()` and `SelectionContainer(state, …)` are public in Compose Foundation 1.12: `selectAll()`, `clear()`
@@ -194,6 +219,77 @@ keys match, a new worktree's test task can come `FROM-CACHE` with no pictures, a
 undeclared output is only safe where the task cannot be restored, so `--tests` runs (how screenshots are captured)
 skip the build cache (`android/build-logic/convention/src/main/kotlin/persona/buildlogic/TestRuns.kt`), and a
 whole-suite capture adds `--rerun`.
+
+## Native libraries on a Windows host (#32355)
+
+Building `:core:rustcore-android` and `:core:terminal-vt-android` on Windows (`docs/android/android.md`, "Windows host")
+ran into these:
+
+- **The Windows NDK's per-target clang is a `.cmd` script** (`aarch64-linux-android30-clang.cmd`), which Rust cannot run
+  as its linker. Run `clang.exe` with the `--target=aarch64-linux-android30` the script adds: for cargo through
+  `CARGO_TARGET_<TRIPLE>_LINKER` plus `-Clink-arg=--target=…` in the target's RUSTFLAGS, with `cygpath -m` paths, since
+  cargo is not an MSYS program and does not get Git Bash's path conversion.
+- **Rust's default Windows host links with MSVC's `link.exe`**, which every build script and proc macro needs even in an
+  Android cross build. Without Visual Studio's C++ build tools, the self-contained `1.98.0-x86_64-pc-windows-gnu` links
+  them. The Android targets' standard library belongs to one toolchain, so `rustup target add --toolchain` names the one
+  in use, and Gradle's inputs read that toolchain's sysroot. Decide by linking an empty program (`RustHostToolchain`):
+  the `link.exe` Git Bash finds first is coreutils' `link`.
+- **Ghostty's header declares its API `__declspec(dllimport)` for a Windows target** unless `GHOSTTY_STATIC` is defined;
+  linking the static archive into the host DLL then fails with `undefined symbol: __declspec(dllimport) ghostty_…`. Zig
+  also names a Windows target's static library `ghostty-vt-static.lib`, not `libghostty-vt.a`.
+- **KSP refuses a processor argument with whitespace**, and `:core:data` passes `room.schemaLocation` as an absolute
+  path, so a checkout under `C:\Users\<first last>` fails while Gradle stores the configuration cache:
+  `Processor arguments not in the format \S+=\S+`. Other modules' KSP runs there fine. Build through a `subst` drive.
+- **The build scripts stay bash 3.2**: on macOS Gradle runs `/bin/bash`, which has no `mapfile`, `readarray` or
+  associative arrays. A function that runs the right compiler works in both.
+- **Check the other hosts with stubs**: a change made for Windows should leave the macOS and Linux commands as they were.
+  Running origin/main's script and the changed one with stub `cargo`, `rustup`, NDK tools and Python helpers that record
+  their arguments and environment, then diffing the two records, shows that without an NDK or Rust installed.
+
+## Robolectric tests on a Windows host (#32440)
+
+Robolectric runs Android and androidx code on the host's `java.io.File`, whose paths use `\` on Windows, while code
+written for a device may assume `/`:
+
+- **androidx `FileProvider` counts a file as inside a root only when its path starts with the root plus `/`**
+  (`SimplePathStrategy.belongsToRoot`). On Windows `getUriForFile` finds no root ("Failed to find configured root that
+  contains") and every open or delete through the provider throws "Resolved path jumped beyond configured root": 48
+  `:feature:chat` tests failed. `ShadowFileProviderPathStrategy` hands androidx's own check both paths with `\` written
+  as `/`, and passes them unchanged where the separator already is `/`. It was first registered for `:feature:chat`
+  alone, and 23 tests in `:feature:agents`, `:feature:files`, `:feature:assistant` and `:app` kept failing on Windows
+  the same way (#33144); it now sits with the shared shadows described next, so every module's tests have it.
+- **The framework's `AtomicFile` cannot replace its file on Windows** (#32501): `finishWrite` moves `<name>.new` over the
+  file with `File.renameTo`, which on Windows refuses an existing target, and only logs `E/AtomicFile: Failed to rename …`.
+  So under Robolectric every write after the first was dropped and the file kept its first contents (`AdaptiveProbeTest`
+  failed 5 of 9, `ChatComposerAdaptiveProbeTest` timed out waiting for its evidence). A device, Linux and macOS replace
+  the file, so product code is fine. `ShadowAtomicFile` moves the file over the target on Windows and calls the
+  framework's own `rename` everywhere else. It lives in `android/build-logic/robolectric-shadows`, which the Android
+  conventions compile into every module's tests and register for every `persona.*` test (`persona/robolectric.properties`;
+  Robolectric adds up the shadows of every package level). Put a host shadow there, for framework and androidx classes
+  alike: a shadow kept in one module is missed by the next module whose tests reach the same class.
+- **Compare a host path as a `File`, not as text**: a `file:` URI of a Windows path reads `file:///C:%5C…%5CDownload/name`,
+  so `endsWith("/Download/name")` never matches; `File(URI(uri.toString()))` is the file on every host.
+- **SQLite cannot open a database whose path is over 260 characters on Windows** (#33147), even with long paths switched
+  on: Room fails with `SQLiteCantOpenDatabaseException` (code 14, `SQLITE_CANTOPEN`), though `java.io.File` made its
+  folders without complaint. Robolectric's per-test folder, `robolectric-<class>_<method><19 digits>`, plus
+  `org.robolectric.default-dataDir\cache` already take 150 characters or more, so a database nested under `cacheDir` gets
+  there quickly. Give such a test's files a root of their own (`TemporaryFolder`, directly under `java.io.tmpdir`).
+- **Robolectric cannot load its native runtime from a Maven repository path with a space**, the default under
+  `C:\Users\<first last>`: graphics tests fail with "Unable to load Robolectric native runtime library", caused by a
+  `NoSuchFileException` for the android-all jar under `…\<first>%20<last>\.m2\…`. Give the test JVM the same repository by
+  its 8.3 short path, for example `JAVA_TOOL_OPTIONS=-Dmaven.repo.local=<short path of %USERPROFILE%\.m2\repository>`.
+- **Windows cannot delete a file that is open through `FileOutputStream`** (#33149), which opens it without
+  `FILE_SHARE_DELETE`; Linux and Android unlink it and the writer goes on. So `deleteRecursively()` of a folder holding a
+  download's `.part` file returns false there, and the folders above the file stay. `InboxMailAttachmentsTest` deletes a
+  pairing while a download writes: on a host that keeps the open file it checks that only that file and its folders are
+  left, and deletes the rest once the download has closed and removed it.
+- **A Glass page costs about a second per draw** (#32514): its floating bars use Haze's Liquid glass, a `RuntimeShader`
+  that Robolectric's native graphics renders on the CPU. On a Windows host one capture of the export preview window took
+  0.8–1.5 s (Frosted about 0.15 s, Solid 0.03 s, Brief 0.01 s); Linux CI runs the same tests 3–6 times faster, so it is
+  not Windows-only, only larger there. A `waitUntil` that captures on every poll multiplies it: `ChatExportUiAndShotsTest`
+  drew the window on each of the 3–12 polls an export takes, and its Glass previews took 10–16 s against a 15 s wait.
+  Capture only when something new needs drawing: Robolectric draws nothing by itself, so the export's staging layout
+  still needs one capture to record its layers, and one records all of them.
 
 ## Reusing an onboarding checklist for ordinary settings (#5233)
 
@@ -303,6 +399,11 @@ reads, many hints, a few watched rows): that is what regressed, not any single r
 When adding a defaulted method to a transport interface, look for `object : X by delegate` fakes that override the old method: the
 new default runs on the delegate and bypasses the override.
 
+A projection change also changes what the cursor names (#25102). A failed transition must keep the former list and its cursor.
+An item absent from a smaller projection can still exist, so preserve its draft until a read can establish whether it changed.
+Budget nested JSON per row and the whole response separately. A long list of ordinary rows can exceed the structural limit
+of a single document even when every row fits comfortably.
+
 ## Installed extension details need their own dependency metadata (#1315)
 
 Decoding dependency and pack fields in an installation preview does not retain them in the installed detail's separate
@@ -345,6 +446,17 @@ still win over both a write response and rollback. Persist confirmed results wit
 Test delayed reads, delayed writes, new messages during writes, pairing replacement, duplicate manager IDs and cache-only restoration.
 Virtual-clock request timings prove ordering and request counts, not phone frame times or production latency. Run filesystem-backed
 restoration waits with a real timeout: a virtual timeout can fire before the IO dispatcher gets a turn.
+
+## A default method the production binding forgets compiles and fails silently (#30205)
+
+Contract interfaces give newer methods an Unsupported or null default so older fakes keep compiling. A hand-written
+production binding (the Hilt wrappers in `MachineManagementModule`) that does not override such a method still compiles,
+and the shipped app quietly takes the default, while feature tests and screenshots on fakes pass. Switch all models never
+showed on a phone because the model configuration binding did not forward `switchSources`, `switchAll` and
+`restoreOverrides`, and because its gate read the plain catalog, which never carries `switch_all` (only
+`?view=inheritance` does). Make the binding a named class and test it with a `java.lang.reflect.Proxy` delegate: every
+call must reach the delegate, and the test's list of calls must equal the interface's methods, so a new method fails it
+(`ForwardingModelConfigurationTest`). Test a gate's request path against the real HTTP client, not a fake catalog.
 
 ## Host-owned lifecycle controls need real application wiring (#2397)
 
@@ -436,11 +548,17 @@ Pitfalls in the new multi-module Android App (`android/`, `docs/android/android.
 
 - Android's `AndroidView` does not clip to its layout bounds. A View calling `drawColor` in `onDraw` covers siblings above it (the terminal toolbar was entirely covered by the background); add `Modifier.clipToBounds()`.
 - A full-page Compose `Dialog(usePlatformDefaultWidth = false)` does not extend under system bars by default, leaving gray strips at the status bar and gesture bar (the scrim behind it).
-  After adding `decorFitsSystemWindows = false`, the dialog's status-bar icons still do not follow the Activity and remain white on a light page (seen on historical sessions). Use `JFullScreen` for all full-page overlays.
+  After adding `decorFitsSystemWindows = false`, the dialog's status-bar icons still do not follow the Activity and remain white on a light page (seen on historical sessions). Hence `JFullScreen`; the token baseline's `dialog` category counts direct `Dialog` calls in pages.
 - Glass-page scroll edges assume the page starts at the screen top. A `JPage` embedded below another UI (a Lark document in a link card) has no top bar, and top blur obscures its first content line. Do not draw a top edge without a top bar (`PageFrame`).
 - The blurred top edge reaches 28dp below the bar, and a plain `JPage` draws it all the time. Controls kept still at the content top (the to-dos List / Calendar and Day / Week / Month toggles) sat inside that band; on a phone some frames drew it at full strength to a hard line, hiding the top half of their text (#6159). Robolectric does not render the blur, so screenshots there look fine. Pass `JPage(underTop = …)` with what can actually be under the bar.
 - Haze blurs content at about 0.78× resolution by default. Pages with many overlays (chat top bar, task bar, status row, input bar) doubled frame time on a phone. Setting `LocalHazePerformanceMode`
   to `Performance` (0.25×) produced no visible screenshot difference (`PersonaTheme`). The simulator GPU is emulated; glass takes over 100 ms per frame. Measure performance only on physical devices (`scripts/diag/android_scroll_perf.py`).
+- `am start -W` can exit successfully while reporting `Status: timeout` (#21885). Check the launch report before resetting frame counters or swiping, so frames from another screen do not enter the requested scenario's report.
+- Validate every name in a performance capture's `ONLY` filter before contacting ADB (#23366). The build comparison offers
+  `chat` only with a `CHAT` session. A silently skipped scenario can make an old report look like a new measurement.
+  Validate the entire ordered style list before ADB as well (#29766). An invalid later style can leave a partial
+  report and stop the app after earlier styles have already run.
+- A page-wait loop cannot bound a blocking `uiautomator dump` on its own (#23182). Pass the remaining wait time to the ADB subprocess so a stalled dump cannot outlive the wait or supply a late observation.
 - Several causes of Android page-switch flicker (isolated frame by frame 2026-11-01): ① Nav3 `NavDisplay` composes only the current tab; changing `key(selected)` rebuilds the whole page, flashing empty state, spinner,
   and "No messages yet" in sequence. Keep visited tabs composed but unplaced while hidden, and disable their back handling with `rememberNavigationEventDispatcherOwner(enabled = false)`.
   ② Measuring overlay height in `onSizeChanged` and writing it to state leaves no space on the first frame; the title jumps down from below the status bar. Measure in one pass with `SubcomposeLayout` (`PageFrame`).
@@ -461,10 +579,10 @@ Pitfalls in the new multi-module Android App (`android/`, `docs/android/android.
   (`ANDROID_ADB_SERVER_PORT` / `-P`, with `ADB_LOCAL_TRANSPORT_MAX_PORT` covering the emulator's port) restarted in a `nohup` loop, every adb call waiting for the port and retried once,
   and the mock reached through a relay inside the emulator instead of `adb reverse` (forwards die with the server): `nc -4 -s 127.0.0.1 -p <port> -L nc -4 <emulator's host alias> <port>` (the address the emulator gives the host's loopback).
   `debug.mockAddress` accepts only 127.0.0.1. Check every capture: a step lost to a restart leaves the previous page on screen.
-- Pages' own `PersonaTheme` wrappers default to `isSystemInDarkTheme()`; passing `darkTheme` only at the root does not override them. DEBUG-fixed light / dark mode must change `LocalConfiguration` uiMode (`MainActivity.AppearanceOverride`), or dark screenshots mix in light pages.
+- Pages' own `PersonaTheme` wrappers default to `isSystemInDarkTheme()`; passing `darkTheme` only at the root does not override them. DEBUG-fixed light / dark mode must change `LocalConfiguration` uiMode (`MainActivity.AppearanceOverride`), or dark screenshots mix in light pages. Pages read `appDarkTheme()` (`dark_theme` in the token baseline).
 - Kotlin trailing lambdas match only the final function parameter. After adding an optional function parameter to `AppNavigator`, existing `AppNavigator(...) { group tabs by session }` calls silently bound to the new parameter. Put new function parameters last, and name parameters at call sites.
 - Do not key a feedback effect to a phase that also carries a one-shot navigation acknowledgement. Clearing `openRequested` after a successful hand-off otherwise replays the success toast and haptic. Observe navigation with the full phase, but key presentation to a copy without the transient open flag (`InboxHandOffBar`).
-- Do not use `Modifier.alpha` for changing opacity in Compose. At 1 it adds no layer, so switching adds / removes a graphicsLayer in the modifier chain. After `clip` + `background`, removing the layer in Compose UI 1.12.1 stops drawing that background (Android `JButton` lost everything but text when enabled). The design system uses `Modifier.stableAlpha` (`docs/android/android.md`, "Lessons").
+- Why `Modifier.alpha` is counted (`alpha` in the token baseline): at 1 it adds no layer, so switching adds / removes a graphicsLayer in the modifier chain. After `clip` + `background`, removing the layer in Compose UI 1.12.1 stops drawing that background (Android `JButton` lost everything but text when enabled). The design system uses `Modifier.stableAlpha` (`docs/android/android.md`, "Lessons").
 - `Modifier.clip` on a frame also clips touches (2026-11-10, DS-06). Compose gives any control smaller than 48 dp a 48 dp touch target, even past its own clip, but a clipping parent at least 48 dp across rejects every touch outside itself first: the 36 dp segments inside `JSegmented`'s clipped Glass capsule and Board frame lost the taps just above them, while unclipped buttons, chips and switches kept the full 48 dp. A frame that only needs to keep its children's drawing inside its shape uses `clipDrawing`. Test touch targets with real text metrics (`@GraphicsMode(NATIVE)`): Robolectric's legacy text measurement drew the segments 53-61 dp tall and hid the miss (`TouchTargetTest`, which also checks that a tap just past 48 dp misses).
 - material3-adaptive `ListDetailSceneStrategy.detailPane()` returns new metadata without `equals` every time, so equality comparisons always fail (Android two-column left selection never highlighted). Identify detail pages by route type (`ShellPanes.kt`).
 - A container with `height(IntrinsicSize.Min)` (to stretch a left color block) crashes as soon as it contains a lazy list or `BoxWithConstraints`
@@ -479,7 +597,7 @@ Pitfalls in the new multi-module Android App (`android/`, `docs/android/android.
   redraws at 24 fps used p50 12% of one core on the simulator; at 12 fps, p50 was 7.4% (15 samples each). Update slow decorative animations at the lowest frame rate without visible stepping (quantize frame time before writing state,
   read only in draw), not the display refresh rate; stop them in power-saving mode.
 - `JSegmented` must not be inside `horizontalScroll`. Each board-style segment uses `weight(1f, fill = false)`; infinite scroll width shrinks all segments away, leaving a vertical line (plugin-page `segmented`, #1451, found only with Robolectric screenshots; glass and morning were fine). A horizontal row must receive finite parent width.
-- Plugin UI can be screenshotted on the JVM. `feature:settings` `PluginSlotsShotsTest` uses Robolectric native rendering (`@GraphicsMode(NATIVE)`) and `captureToImage()` to save PNGs, with working Chinese fonts and no emulator. Inspect new pure Compose components this way first.
+- Plugin UI can be screenshotted on the JVM. `feature:settings` `ExtensionSlotsShotsTest` uses Robolectric native rendering (`@GraphicsMode(NATIVE)`) and `captureToImage()` to save PNGs, with working Chinese fonts and no emulator. Inspect new pure Compose components this way first.
 - Screenshot-test comments suggesting `-Dpersona.shots=<dir>` do not pass that property to the test JVM through `./gradlew … -D` (convention plugins do not forward it; 2026-11-05, Inbox phase 1). PNGs still go to the module's `build/<name>-shots/`; copy them afterward for another location. Pure `LocalizedFormats` functions (time formatting) throw `RuntimeException` in ordinary JUnit because they use Android `DateFormat`; add `@RunWith(AndroidJUnit4::class)` and run with Robolectric.
 - A large Robolectric run can exhaust the default temporary filesystem even when Gradle's own temporary directory is elsewhere (#2878). `GRADLE_OPTS=-Djava.io.tmpdir=...` configures Gradle, not every forked test JVM. Set `JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=<task-owned directory>` as well so the test processes use the intended filesystem. Keep the original failure result, rerun the full checks, and do not delete another task's caches or reduce test coverage to hide the resource failure.
 - In Robolectric screenshot tests, with `rule.mainClock.autoAdvance = false` (spinners / timers never stop), changing `mutableStateOf` (such as `dark = true`) then calling `advanceTimeByFrame()` may not recompose: snapshot changes are not applied yet, so the dark screenshot is still light (#3350's first pair was identical). After changing state, call `Snapshot.sendApplyNotifications()` before advancing frames, and assert that the images' pixels differ (`LiveTurnShotsTest`).
@@ -526,7 +644,7 @@ Pitfalls in the new multi-module Android App (`android/`, `docs/android/android.
 
 - A shot diff against `main` needs the images' own noise first (2026-11-12, #4339). `android_shots_diff.py` on one run of `main` and one of a branch with no relevant change calls hundreds of the ~1,700 images different: live clocks ("21:30"), a shimmer, the dither of dark Brief and Board, text heights that jump by 4 px between two runs of the same code. Run each side at least twice (`clean…UnitTest` and `--no-build-cache`, or Gradle replays the results without redrawing a picture), take the pixels that differ between two runs of one side as that image's noise, and count only the differences outside it, with a pixel of margin; what is left is what the change drew, and it is looked at by eye. Shots drawn by tests whose class name does not end in `ShotsTest` need a `--tests` pattern of their own.
 
-- A fixture time fed to code that reads the real clock is a time bomb (2026-11-12, #5530). The Assistant's trays build In progress with `System.currentTimeMillis()`, and an open task that hasn't moved for 48 hours, with nothing running, is shelved (`SHELVE_AFTER_MS`). `AssistantTraysShotsTest` and `CloseoutShotsTest` pinned their tasks to `2026-11-10T08:00:00Z`. They passed on the day they merged and failed from 2026-11-12T08:00Z on every commit, so a bisect over the day's merges pointed at nothing. Build such times from `Instant.now()` (as the chat shot tests do), or pass the code a fixed `now` when it takes one (`TodosScreen(now = …)`). To see whether a test will break later, move its date literals back N days in a scratch copy and run it: to code that reads the real clock, that is the same test N days later.
+- A fixture time fed to code that reads the real clock is a time bomb (2026-11-12, #5530). The Assistant's trays build In progress with `System.currentTimeMillis()`, and an open task that hasn't moved for 48 hours, with nothing running, is shelved (`SHELVE_AFTER_MS`). `AssistantTraysShotsTest` and `CloseoutShotsTest` pinned their tasks to `2026-11-10T08:00:00Z`. They passed on the day they merged and failed from 2026-11-12T08:00Z on every commit, so a bisect over the day's merges pointed at nothing. Build such times from `Instant.now()` (as the chat shot tests do), or pass the code a fixed `now` when it takes one (the pure `TodoCalendar` and `TodoListFilter` rules take an explicit `now: Instant`; the old `TodosScreen(now = …)` example was retired with that shell in #34278 PR-4). To see whether a test will break later, move its date literals back N days in a scratch copy and run it: to code that reads the real clock, that is the same test N days later.
 
 ## Isolate retained screenshots by invocation
 
@@ -578,6 +696,7 @@ memory; output isolation must not become a reason to compare against a file anot
 
 ## System capabilities
 
+- A `CancellationException` a callee throws on purpose is not this coroutine's cancellation (#28878). `WiredDeviceSettings` throws `CancellationException("Pairing changed")` when the route a preferences lookup started on was replaced, which happens at every reconnect. `HubService`'s delivery loop rethrew every non-timeout `CancellationException`, so one such lookup ended the collector without a log; `observing` stayed true, so nothing restarted it, and every later reminder was accepted by the socket and never posted. In a long-lived collector, call `currentCoroutineContext().ensureActive()` (only a real cancellation passes through), then handle the rest as one failed item: retry it within a bound, log it, and keep collecting (`deliverTo`, `NotificationReceipts`; `ReminderDeliveryTest`).
 - The notification tray has separate state and does not follow the pending list (#3401). If reconnect does not resume (`resumed=false`), missed `interaction_resolved` events are not replayed; full refresh fixes only the App list. Once `HubService` is online and the list has been stable for 1.5 seconds, compare question notifications carrying `persona.request` with the list and remove absent ones (`InteractionNotificationReconciler`). Do not infer from "list shorter than before"; leftovers from a prior process must also disappear on cold start. Skip unopened groups (disabled or IDs changed by merge), whose requests remain unanswered.
 - Hub pushes `fleet` only on change (`liveactivity.go` compares with the last broadcast), so a newly connected client gets nothing. Persistent notifications and widgets remain at 0 until an Agent changes state. Every connection must `GET /api/v1/fleet` once on connect (`FleetFeed`).
 - PendingIntent identity depends only on action, data, component, and categories, not extras or flags. If Allow on the persistent notification uses the same data URI as a Needs you notification, Android treats them as identical (one mutable with reply input, one immutable) and the later one overwrites the earlier. Persistent-notification buttons use their own `persona-notify://ongoing/…`.
@@ -646,7 +765,7 @@ Stable task-card upserts are identity hints, not newer than live to-dos by defin
 
 ## Voice chat
 
-- After receiving a WebSocket close frame, OkHttp calls only `onClosing`. If the listener does not call `close()` itself, the connection stays half-closed and `onClosed` never arrives; MockWebServer also fails to shut down ("Gave up waiting for queue to shut down"). Reply with `close` in `onClosing` (`HttpVoicePlugins`), using code 1000. Reserved codes such as 1005 throw when passed to `close`.
+- After receiving a WebSocket close frame, OkHttp calls only `onClosing`. If the listener does not call `close()` itself, the connection stays half-closed and `onClosed` never arrives; MockWebServer also fails to shut down ("Gave up waiting for queue to shut down"). Reply with `close` in `onClosing` (`HttpVoiceExtensions`), using code 1000. Reserved codes such as 1005 throw when passed to `close`.
 - Emulators start with `-no-audio` as required, so `AudioRecord` cannot open and the voice page only shows "Cannot open microphone." For screenshots, use DEBUG argument `debug.voiceAudio fake` (fake audio exists only in the debug source set).
 - The mock hub changes hub_id each launch; restarting breaks the App's pairing identity checks. Change mock behavior with runtime switches (`/mock/voice?mode=…`), not restarts.
 - Glass takes over 100 ms per emulator frame; color animation may take one or two seconds after a state change. Allow over 2 seconds before timed screenshots or they capture the previous state's color. Each `uiautomator dump` takes one or two seconds too; include that time.
@@ -819,6 +938,9 @@ When the APK download reuses the constrained paired connection, HTTP metadata an
 ## The floating capsule resident, reading and fast (#2124)
 
 - `PhoneToolsRuntime.setForeground(false)` controls phone tools, not the WebSocket; check the real PID, foreground service and socket heartbeats before concluding the app is offline in the background.
+- `register_phone` replaces the device's tool table on the hub: never shrink it because the app left the screen, the resident service stopped or the socket dropped. A tool missing from the table reaches the model as `Unknown folded tool`, which it reads as "switched off or not permitted"; keep it registered and refuse the call ("open Persona, then retry"), as iOS does (#26114).
+- The digital assistant overlay (`VoiceInteractionSession`) stops `MainActivity`, so `ProcessLifecycleOwner` says background while the user talks to Persona in it. Feed overlay visibility separately (`AssistOverlayPresence`, one token per session so an old session's late `onDestroy` cannot clear a new `onShow`); let it run foreground-only tools but not take confirmations in-app, since the overlay does not host the confirmation dialog (#26114).
+- A `distinctUntilChanged()` before a retried send remembers a value whose every attempt failed, and the same value never goes out again. Remember only what the far end accepted (#26114).
 - An attached capsule window is not the visible overlay Android 15 requires to start a foreground service from the background: after the first real draw check `windowVisibility`, attachment, `isShown` and the keyguard before publishing the start eligibility.
 - Reads from the capsule reuse the app's read path, which is foreground-gated in places: prove the reply is stably visible in the viewport, the snapshot verified and the captured version current, and have the callback say whether the receipt was confirmed.
 - The Feishu extension decodes a read's `position` as a string (the web sends it so); a JSON number fails to decode and every read comes back 400 "position is required". Messages at or before Feishu's `read_position` count as read, or loaded windows keep conversations unread after a restart.
@@ -892,7 +1014,7 @@ Compose `WindowInsets.getLeft` and `getRight` require both `Density` and `Layout
 
 ## Route shortcut help through the focused input and its dialog
 
-Compose `FocusOwner` is internal even though `LocalFocusManager` may implement it at runtime; production code must use public focus-state APIs rather than casting to it. A text field can also consume Ctrl+/ before a parent's `onKeyEvent`, while changing the parent to `onPreviewKeyEvent` would steal keys from a terminal. Shared text inputs therefore handle only the help chord themselves and leave every other key on the ordinary path. When the input belongs to a sheet or dialog, propagate a stable help-owner token and render the help dialog from that layer; opening it only from the main shell puts it behind the sheet that received the shortcut. Test both an editor that consumes the chord and a terminal-style child that must retain it.
+Compose `FocusOwner` is internal even though `LocalFocusManager` may implement it at runtime (`focus_owner` in the token baseline keeps it out). A text field can also consume Ctrl+/ before a parent's `onKeyEvent`, while changing the parent to `onPreviewKeyEvent` would steal keys from a terminal. Shared text inputs therefore handle only the help chord themselves and leave every other key on the ordinary path. When the input belongs to a sheet or dialog, propagate a stable help-owner token and render the help dialog from that layer; opening it only from the main shell puts it behind the sheet that received the shortcut. Test both an editor that consumes the chord and a terminal-style child that must retain it.
 
 ## Keep adaptive Settings in one dialog composition
 
@@ -930,6 +1052,15 @@ A one-shot picker request cannot depend on a control whose composition ends when
 With the Settings card open, a tablet window that went below 600dp and back to a regular width within a fraction of a second (`wm size` then `wm density`, or a free window's edge dragged across the boundary) threw `ArrayIndexOutOfBoundsException` from `SlotWriter.isNode` in `Operation.DetermineMovableContentNodeIndex`. The same crash happened on a clean `main`. It is not the shell's own `movableContentOf` calls: replacing the Settings content, the composer's trailing slot and the message words with plain calls left it unchanged. Navigation 3 wraps every page's content in movable content (`SceneSetupNavEntryDecorator`), and the list-detail strategy hands a one-pane window to the single-page scene, so narrowing the window moved every page between two scenes inside the sheet's dialog window. Without Settings open, the Agents list-detail scene survived the same changes. Bisecting on the device: a plain call instead of the nested `NavDisplay`, or the default single-page strategy, never crashed; removing the nested `BoxWithConstraints`, or the pane animations, did not help.
 
 `SettingsSheetPanes` keeps one list-detail scene in a window that has ever been regular (`shouldHandleSinglePaneLayout`, latched by `RegularWindowLatch`), so narrowing only changes the scaffold's geometry and pages never change scenes. A window that was never regular, every phone, still uses the single-page scene and looks and animates as before. Robolectric and a Compose harness with the same sheet and scenes did not reproduce it; an emulator whose real display size and density change did, every time. `scripts/app/android_settings_window_flip.py` is the device regression: it changes the display of a tablet emulator while the real Settings page is open and checks the process id and the log. Report its round counts, not a rate.
+
+Keep the round's physical display baseline separate from the emulator's original overrides (#23196). Restore size and
+density independently and read back both overrides during cleanup, including after a failed round.
+## Keep early exits outside nested Compose key groups (#25105)
+
+The Kotlin compiler can emit a call to a synthetic method with the illegal JVM name `<anonymous>` for an early
+`return@key` inside nested Compose content lambdas. Kotlin compilation alone succeeded, but Robolectric could not load
+the class. Check for missing input before entering the keyed block and exercise the actual screen in a Compose test.
+
 ## Compose test: state delegates need imports, and one rule takes one setContent (#6969)
 
 Two failures that only show at `compileDebugUnitTestKotlin` / first composition, both from writing a fresh Robolectric test:
@@ -1083,6 +1214,21 @@ status through service wrappers: merge returned rows into the prior list by mach
 prior rows until a complete refresh. Translate the identities in partial results just as in successful ones. A malformed
 or missing workspace list is a failure, not evidence that every workspace disappeared.
 
+## Never copy the whole chat per item of a batch, and bound chats nobody watches (#21189)
+
+A phone ran out of its 256 MiB heap in `ContinuityReducer.merge`, which copied the whole chat once per changed fold and once
+per work item of every batch (`for (old in byId.values.toList())` inside both loops), besides a copy of the map, of every
+item for the promotion evidence and of every promoted item on every merge. A running agent's pushes made it thousands of
+items, and up to 64 chats stayed in memory, the closed ones still subscribed or awaiting a transcript. Rewrite such loops as one
+pass with an iterator's `remove`, skip work that has no evidence, and keep the old implementation in the tests as a reference
+(`LegacyContinuityReducer`, `ContinuityMergeEquivalenceTest`) with an allocation budget (`ContinuityMergeBudgetTest`, thread
+allocated bytes). Bound what no page shows: an unobserved chat keeps its newest items with `hasMore` true, never cut inside a
+seq or a fold, never while an older page or range is on its way (it would land below the window and leave a hole).
+
+The same phone still read the 2.37 MB Inbox about 1.5 times a minute after #19756: the held cursor was dropped on every
+`managers` push, and the hub sends one whenever a "Needs you" count moves. A push that can mean "nothing you hold changed"
+needs a cheap check (whom the merged list asks) before throwing away a delta cursor. `largeHeap` would only have moved the limit.
+
 ## The NDK prebuilt host directory follows the OS (#9327)
 
 Choose `darwin-x86_64` on macOS and `linux-x86_64` on Linux for the release `llvm-readelf` check and the Gradle `ndkHost` / `ndkTools` inputs; NDK 29 has no `linux-x86_64` tree on a Mac, so a hard-coded path fails that check after the libraries build.
@@ -1100,8 +1246,32 @@ A cap can cut a label the uncapped bar showed whole: in a fixed 560dp the Japane
 the text size in Glass, 1.5 in Brief and Board (every label was whole at 370dp). Scale the cap with `LocalDensity.current.fontScale`, as `ToolDetails` does its `box120`.
 
 Test it with a method-level `@Config(qualifiers = "en-w840dp-h700dp-xhdpi")` (the window is what `PageFrame` measures) and the
-buttons' `getUnclippedBoundsInRoot()`, in every style and with a one-button state too (`TodoBottomBarWidthTest`). A label's cut is
+buttons' `getUnclippedBoundsInRoot()`, in every style and with a one-button state too. A label's cut is
 `isLineEllipsized(0)` on its text node's layout under `@GraphicsMode(NATIVE)`: `hasVisualOverflow` was true for every `JButton` label
 (`softWrap = false`), cut or not. Draw each language at each text size (`LocalDensity` with the font scale, not the configuration). To
 draw `main` for a side-by-side, run a shots test that does not name the new token in a worktree of `main`: the same file draws both
 sides, and `android_shots_diff.py` shows a phone's pictures identical and the difference on a wide one only inside the bar.
+
+## Preserve menu visibility on the first reorder (#28869)
+
+Adopting a binding with no previous visibility copies the recommendation into the saved layout. For
+an existing Android menu tool whose new binding recommends hidden, a reorder can therefore remove
+the tool or a visible neighbor. Include the native visibility in the same edit for newly adopted,
+visible peers only. Test both window sizes and a menu with an unranked navigation action between tools.
+
+## PICO Space Pro: engine classes are on the headset, optional hardware stays optional, and API 37 builds (#21529)
+
+- **PICO ECS code runs only on a headset.** The Spatial SDK jars (`com.pico.spatial:core` and `ui-foundation` 6.3.4) reference
+  engine bindings (`com.pico.spatial.foundation.extensions.*`) that no Maven artifact contains: PICO OS provides them at run time.
+  `Entity` and `SpatialViewContent` also check they are on the main thread. Keep what a scene should look like in a pure model
+  (`VoiceOrbVisuals`) that JVM tests pin, make the ECS glue (`VoiceOrbScene`) idempotent because `SpatialView`'s `update` runs on
+  every recomposition, and catch `ResourceLoadingException` from every resource factory with a flat fallback.
+- **compileSdk 37 with PICO Spatial BOM 6.3.4 builds**: `:spacepro` went from `compileSdk = 35` to 37 for
+  `androidx.appfunctions` 1.0.0 (its `AppFunctionManager` references API 37.0 classes, so 36 is not enough) and the PICO aars,
+  lint, unit tests and R8 were all fine; `minSdk`/`targetSdk` stay 35. The platform package is `android-37.0`.
+- **Optional hardware stays optional in the merged manifest.** Declare a feature you only use when present (such as
+  `android.hardware.camera.any` for `:spacepro`'s photos) with `android:required="false"` yourself instead of trusting the
+  dependencies to stay quiet: the `CAMERA` permission alone implies a camera, and any aar can add a `<uses-feature>`. Check the
+  result with `aapt2 dump badging` (`uses-feature-not-required`) and `build/outputs/logs/manifest-merger-*-report.txt`.
+- **`:spacepro` treats a dropped must-use result as a compile error** (`configureReturnValueChecks()`): a `runCatching { … }`
+  statement or `list.add(x)` at the end of a `Unit` lambda fails the build; write `val _ = …`.

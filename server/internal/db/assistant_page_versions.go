@@ -10,12 +10,12 @@ import (
 
 var ErrAssistantPageVersionNotFound = errors.New("assistant page version is no longer available")
 
-const assistantPageVersionSummary = `page_id, version, title, by_kind, by_machine, by_session, by_device, note, at`
+const assistantPageVersionSummary = `page_id, version, title, by_kind, by_machine, by_session, by_run_id, by_device, note, at`
 const assistantPageVersionColumns = assistantPageVersionSummary + ", view"
 
 func scanAssistantPageVersion(row pgx.Row) (AssistantPageVersionRow, error) {
 	var v AssistantPageVersionRow
-	err := row.Scan(&v.PageID, &v.Version, &v.Title, &v.By.Kind, &v.By.Machine, &v.By.Session, &v.By.Device,
+	err := row.Scan(&v.PageID, &v.Version, &v.Title, &v.By.Kind, &v.By.Machine, &v.By.Session, &v.By.RunID, &v.By.Device,
 		&v.By.Note, &v.At, &v.View)
 	return v, err
 }
@@ -88,7 +88,7 @@ func (d *DB) RestoreAssistantPageVersion(ctx context.Context, id string, expecte
 		// History stores the title and view. Keep the current watch, readings and owner settings.
 		row, err := scanAssistantPage(tx.QueryRow(ctx, `UPDATE assistant_pages SET
 			title = $3, title_key = $4, view = (SELECT view FROM assistant_page_versions WHERE page_id = $1 AND version = $2),
-			version = version + 1, paused = true, paused_by = 'restore', refresh_asked_at = NULL, refresh_device = '',
+			version = version + 1, paused = true, paused_by = 'restore', refresh_asked_at = NULL, refresh_device = '', refresh_id = NULL,
 			updated_at = $5, content_at = $5 WHERE id = $1 RETURNING `+assistantPageColumns, id, version, title, key, at), true)
 		if err != nil {
 			return err
@@ -102,5 +102,6 @@ func (d *DB) RestoreAssistantPageVersion(ctx context.Context, id string, expecte
 	if err != nil {
 		return nil, mapTitleConflict(err)
 	}
+	pageSlotCommitted(ctx, nil)
 	return restored, nil
 }

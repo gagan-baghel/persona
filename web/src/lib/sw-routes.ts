@@ -22,19 +22,24 @@ export function strategy(url: URL, origin: string, method: string, mode: string)
   const p = url.pathname;
   if (p === "/v1/projects" || p.startsWith("/v1/projects/")) return "pass";
   if (p === "/api" || p.startsWith("/api/") || p === "/admin" || p.startsWith("/admin/")) return "pass";
-  if (p === "/sw.js" || p === "/share" || p.startsWith("/share/") || p === "/share-assets" || p.startsWith("/share-assets/") || p === "/public-share" || p.startsWith("/public-share/")) return "pass";
+  if (p === "/sw.js" || p === "/share" || p.startsWith("/share/") || p === "/share-assets" || p.startsWith("/share-assets/") || p === "/public-share" || p.startsWith("/public-share/") || p === "/r" || p.startsWith("/r/") || p === "/review-assets" || p.startsWith("/review-assets/") || p === "/public-review" || p.startsWith("/public-review/")) return "pass";
   if (url.searchParams.has("shell")) return "pass";
-  if (mode === "navigate") return "shell";
+  if (mode === "navigate") return url.searchParams.getAll("safe_ui").includes("1") ? "pass" : "shell";
   if (p.startsWith("/assets/")) return "asset";
   if (/^\/[^/]+\.(png|webmanifest)$/.test(p)) return "static";
   return "pass";
 }
 
-/** The /assets/ files a shell loads up front (its script, CSS and preloads), cached with it so it starts offline. The
- * build writes them relative to the page's <base> ("./assets/…", vite.config.ts), which is "/" wherever the worker runs
+/** The /assets/ files a shell loads up front (its static script/CSS/preloads plus startup-preload's dynamic first-screen
+ * manifest in <head>), cached with it so it can boot offline or across a hub restart without missing chunks. The build
+ * writes static tags relative to the page's <base> ("./assets/…", vite.config.ts), which is "/" wherever the worker runs
  * (lib/pwa.ts registers it only at the root). */
 export function assetsIn(html: string): string[] {
   const out = new Set<string>();
   for (const m of html.matchAll(/(?:src|href)="(?:\.)?(\/assets\/[^"?#]+)"/g)) out.add(m[1]);
+  if (out.size === 0) return [];
+  const headEnd = html.indexOf("</head>");
+  const head = headEnd >= 0 ? html.slice(0, headEnd) : html;
+  for (const m of head.matchAll(/["'](?:\.?\/)?(assets\/[^"'?#\s]+\.(?:js|css))["']/g)) out.add(`/${m[1]}`);
   return [...out];
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/searchindex"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -35,9 +36,9 @@ func (m *failingDeletedDrop) DropSearchConversation(ctx context.Context, machine
 func TestSearchDeletedCleanupRetry(t *testing.T) {
 	s, _, store := searchService(t)
 	ctx := context.Background()
-	s.searchSweep(ctx)
+	s.searchIndex().SweepIndex(ctx)
 	broken := &failingDeletedDrop{memSearch: store, failure: errors.New("synthetic index unavailable")}
-	s.search.store = broken
+	s.searchIndex().UseIndexFakes(nil, broken)
 	if err := s.deleteConversation(ctx, "server", "trip"); err == nil {
 		t.Fatal("failed index cleanup acknowledged")
 	}
@@ -62,13 +63,13 @@ func TestSearchDeletedLastConversation(t *testing.T) {
 	ctx := context.Background()
 	list.f.setSessions("server", proto.Session{MachineID: "server", SessionID: "trip", Assistant: true, Title: "Single", Rev: 1})
 	setSettings(t, s, func(v *Settings) { v.Main = "" })
-	s.searchSweep(ctx)
+	s.searchIndex().SweepIndex(ctx)
 	if err := s.deleteConversation(ctx, "server", "trip"); err != nil {
 		t.Fatal(err)
 	}
-	s.searchSweep(ctx)
+	s.searchIndex().SweepIndex(ctx)
 	w := serve(s, "GET", "/api/v1/assistant/search?q=BlueLane", "")
-	var answer searchAnswer
+	var answer searchindex.IndexAnswer
 	if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil || w.Code != 200 || len(answer.Results) != 0 || answer.Indexed.Total != 0 || answer.Indexed.Done != 0 {
 		t.Fatalf("last-chat search: %d %s %v", w.Code, w.Body.String(), err)
 	}
@@ -80,12 +81,12 @@ func TestSearchDeletedLastConversation(t *testing.T) {
 func TestSearchReindexPreservesDeletedConversation(t *testing.T) {
 	s, _, store := searchService(t)
 	ctx := context.Background()
-	s.searchSweep(ctx)
+	s.searchIndex().SweepIndex(ctx)
 	if err := s.deleteConversation(ctx, "server", "trip"); err != nil {
 		t.Fatal(err)
 	}
 	store.resetIndex()
-	s.searchSweep(ctx)
+	s.searchIndex().SweepIndex(ctx)
 	store.mu.Lock()
 	deleted := len(store.rows[searchKey{"server", "trip"}])
 	control := len(store.rows[searchKey{"server", "old"}])
@@ -153,9 +154,9 @@ func TestSearchDeletedConcurrentQuery(t *testing.T) {
 	s, feed, store := searchService(t)
 	feed.items["trip"] = []proto.Item{msg(1, "user", "marker private-deleted-words")}
 	feed.items["old"] = []proto.Item{msg(1, "user", "marker surviving-words")}
-	s.searchSweep(context.Background())
+	s.searchIndex().SweepIndex(context.Background())
 	held := &heldDeletedSearch{memSearch: store, entered: make(chan struct{}), release: make(chan struct{})}
-	s.search.store = held
+	s.searchIndex().UseIndexFakes(nil, held)
 	w := httptest.NewRecorder()
 	done := make(chan struct{})
 	go func() {
@@ -172,7 +173,7 @@ func TestSearchDeletedConcurrentQuery(t *testing.T) {
 	if w.Code != 200 || strings.Contains(w.Body.String(), "private-deleted-words") || strings.Contains(w.Body.String(), `"session_id":"trip"`) || !strings.Contains(w.Body.String(), "surviving-words") {
 		t.Fatalf("stale search response: %d %s", w.Code, w.Body.String())
 	}
-	var result searchAnswer
+	var result searchindex.IndexAnswer
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || result.Indexed.Total != 3 || result.Indexed.Done != 3 {
 		t.Fatalf("deleted chat counted: %+v %v", result.Indexed, err)
 	}
@@ -180,7 +181,7 @@ func TestSearchDeletedConcurrentQuery(t *testing.T) {
 
 func TestSearchDeletedDropsRowsAndCursor(t *testing.T) {
 	s, _, store := searchService(t)
-	s.searchSweep(context.Background())
+	s.searchIndex().SweepIndex(context.Background())
 	if err := s.deleteConversation(context.Background(), "server", "trip"); err != nil {
 		t.Fatal(err)
 	}
@@ -196,14 +197,14 @@ func TestSearchDeletedDropsRowsAndCursor(t *testing.T) {
 func TestSearchDeletedCannotReindexLatePage(t *testing.T) {
 	s, _, store := searchService(t)
 	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	s.search.fetch = func(context.Context, string, string, int) (searchPage, error) {
+	s.searchIndex().UseIndexFakes(func(context.Context, string, string, int) (searchindex.IndexPage, error) {
 		close(entered)
 		<-release
-		return searchPage{History: "h", Items: []proto.Item{msg(1, "user", "private-late-page")}}, nil
-	}
+		return searchindex.IndexPage{History: "h", Items: []proto.Item{msg(1, "user", "private-late-page")}}, nil
+	}, nil)
 	go func() {
 		defer close(done)
-		_, _, _ = s.searchRead(context.Background(), store, proto.Session{MachineID: "server", SessionID: "trip"}, searchCursor{}, false)
+		_, _, _ = s.searchIndex().ReadIntoIndex(context.Background(), store, proto.Session{MachineID: "server", SessionID: "trip"}, searchindex.IndexCursor{}, false)
 	}()
 	awaitDeletedSearch(t, entered)
 	if err := s.deleteConversation(context.Background(), "server", "trip"); err != nil {
@@ -221,15 +222,15 @@ func TestSearchDeletedCannotReindexLatePage(t *testing.T) {
 
 func TestSearchDeletedRestartPurgesWithEmptyInventory(t *testing.T) {
 	s, feed, store, list := searchFixture(t)
-	s.searchSweep(context.Background())
+	s.searchIndex().SweepIndex(context.Background())
 	ctx := context.Background()
 	if err := s.store().PutSetting(ctx, deletedConversationsKey, map[string]deletedConversation{runtimeListID("server", "trip"): {Machine: "server", ID: "trip", At: time.Now()}}); err != nil {
 		t.Fatal(err)
 	}
 	list.f.setSessions("server")
 	restarted := newServiceOn(t, list.f, s.store())
-	restarted.search.store, restarted.search.fetch = store, feed.fetch
-	restarted.searchSweep(ctx)
+	restarted.searchIndex().UseIndexFakes(feed.fetch, store)
+	restarted.searchIndex().SweepIndex(ctx)
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	if len(store.rows[searchKey{"server", "trip"}]) != 0 || store.cursors[searchKey{"server", "trip"}].SessionID != "" {

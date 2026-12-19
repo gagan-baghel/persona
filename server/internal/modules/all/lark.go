@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/modules/lark/larkauth"
 	"github.com/nwverse/persona/server/internal/modules/lark/larkcli"
 	"github.com/nwverse/persona/server/internal/modules/lark/larksync"
+	"github.com/nwverse/persona/server/internal/modules/lark/meetingbot"
 )
 
 // The Feishu / Lark module: the bot's client (internal/botport) and the lark-cli adapter and its connector
@@ -32,6 +33,13 @@ func init() {
 	botport.Provide(lark.Module{}.Info().ID, botport.Provider{
 		New: func(appID, appSecret, domain string, h *http.Client) botport.Client {
 			c := feishubot.New(appID, appSecret, domain)
+			if h != nil {
+				c = c.WithHTTP(h)
+			}
+			return c
+		},
+		NewWithTokens: func(appID string, tokens botcard.TokenSource, domain string, h *http.Client) botport.Client {
+			c := feishubot.NewWithTokens(appID, tokens, domain)
 			if h != nil {
 				c = c.WithHTTP(h)
 			}
@@ -57,6 +65,12 @@ func init() {
 		},
 		NewSyncService: func(h botport.SyncHost) botport.SyncService {
 			return larksync.NewService(h)
+		},
+		NewMeetingService: func(h botport.MeetingHost) botport.MeetingService {
+			if h == nil {
+				return meetingbot.NewService(nil)
+			}
+			return meetingbot.NewService(h)
 		},
 	})
 	larkhost.Provide(lark.Module{}.Info().ID, func(h larkhost.Host) larkhost.Layer { return lark.New(h) })

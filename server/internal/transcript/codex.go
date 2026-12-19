@@ -29,8 +29,11 @@ type codexLine struct {
 }
 
 type codexPayload struct {
-	Type       string          `json:"type"`
-	TurnID     string          `json:"turn_id"`
+	Type        string `json:"type"`
+	TurnID      string `json:"turn_id"`
+	Attribution struct {
+		Trigger string `json:"turn_trigger"`
+	} `json:"turn_attribution"`
 	DurationMS json.RawMessage `json:"duration_ms"`
 	// task_complete: what failed the turn, null when it ended well ({message, codex_error_info}, CodexTurnError)
 	Error json.RawMessage `json:"error"`
@@ -297,14 +300,26 @@ type historyMutation struct {
 	} `json:"display_completions"`
 }
 
+func isCodexResponseItemLine(line []byte) bool {
+	idx := bytes.Index(line, []byte(`"type":"response_item"`))
+	if idx <= 0 || idx > 160 {
+		return false
+	}
+	prefix := line[:idx]
+	return !bytes.Contains(prefix, []byte(`"payload"`)) && !bytes.Contains(prefix, []byte(`"text"`)) && !bytes.Contains(prefix, []byte(`"content"`))
+}
+
 func parseCodexLine(seq int, line []byte, meta *Meta) []proto.Item {
+	if len(meta.codexPlanCalls) == 0 && isCodexResponseItemLine(line) && !bytes.Contains(line, []byte("update_plan")) {
+		return nil
+	}
 	var l codexLine
-	if json.Unmarshal(line, &l) != nil {
+	if unmarshalLine(line, &l) != nil {
 		return nil
 	}
 	if l.Type == "history_mutation" {
 		var h historyMutation
-		if json.Unmarshal(l.Payload, &h) != nil {
+		if unmarshalLine(l.Payload, &h) != nil {
 			return nil
 		}
 		var out []proto.Item
@@ -320,7 +335,7 @@ func parseCodexLine(seq int, line []byte, meta *Meta) []proto.Item {
 		return meta.codexPlanResponse(seq, l)
 	}
 	var p codexChatPayload
-	if json.Unmarshal(l.Payload, &p) != nil {
+	if unmarshalLine(l.Payload, &p) != nil {
 		return nil
 	}
 	switch l.Type {
@@ -360,9 +375,7 @@ func parseCodexLine(seq int, line []byte, meta *Meta) []proto.Item {
 		if p.ThreadSettings == nil {
 			return nil
 		}
-		previous := meta.Model
-		meta.observeCodexSettings(*p.ThreadSettings, l.Timestamp)
-		if previous != "" && p.ThreadSettings.Model != "" && previous != meta.Model {
+		if previous := meta.applyCodexSettings(*p.ThreadSettings, l.Timestamp); previous != "" {
 			it := mk(0, "", "system", "model_change")
 			it.Text, it.Model = previous, meta.Model
 			return []proto.Item{it}
@@ -370,12 +383,28 @@ func parseCodexLine(seq int, line []byte, meta *Meta) []proto.Item {
 		return nil
 	case "token_count":
 		if p.Info != nil {
-			meta.ContextTokens, meta.OutputTokens = int(p.Info.Last.Input), int(p.Info.Total.Output)
+			meta.OutputTokens = int(p.Info.Total.Output)
 			if p.Info.ModelContextWindow > 0 {
 				meta.ContextWindow = p.Info.ModelContextWindow
 			}
-			meta.codexRequest(p.Info.Total.Total, p.Info.Last)
+			newRequest := meta.codexRequest(p.Info.Total.Total, p.Info.Last)
+			tokens := int(p.Info.Last.Input)
+			if newRequest && tokens > 0 && PlausibleContext(tokens, int64(meta.ContextWindow)) {
+				meta.ContextTokens, meta.ContextCompacted = tokens, false
+				meta.ContextAt = l.Timestamp
+				meta.CodexContextTotal = p.Info.Total.Total
+			} else if p.Info.Total.Total <= 0 {
+				// Preserve older records' context, without claiming a request time.
+				meta.ContextTokens = tokens
+				meta.ContextAt, meta.CodexContextTotal = time.Time{}, 0
+			} else if !meta.ContextCompacted && meta.CodexContextTotal == 0 {
+				// A window seed can report tokens without proving a new request.
+				meta.ContextTokens = tokens
+				meta.ContextAt = time.Time{}
+			}
+
 		}
+
 		if p.RateLimits != nil { // none: the provider gave none this time, the last ones stand
 			if until, ok := p.RateLimits.fullUntil(); ok {
 				meta.codexLimitFull = until
@@ -384,6 +413,7 @@ func parseCodexLine(seq int, line []byte, meta *Meta) []proto.Item {
 		return nil
 	case "task_started":
 		meta.TurnOpen, meta.TurnClosed = true, false
+		meta.GoalTurn = p.Attribution.Trigger == "goal"
 		meta.CodexClosedTurnID = ""
 		meta.codexTurnID, meta.codexUserID, meta.codexTurnModel = p.TurnID, "", ""
 		meta.codexUsage = proto.TokenUsage{}
@@ -434,7 +464,7 @@ func parseCodexLine(seq int, line []byte, meta *Meta) []proto.Item {
 	case "thread_goal_updated":
 		return meta.codexGoalUpdated(p.Goal, l.Timestamp, func() proto.Item { return mk(0, "", "system", proto.KindNotice) })
 	case "context_compacted", "compacted":
-		meta.ContextTokens, meta.ContextCompacted = 0, true
+		meta.ContextTokens, meta.ContextCompacted, meta.ContextAt = 0, true, time.Time{}
 		meta.ContextStats.ResetCompacted()
 		return nil
 	case "item_completed":
@@ -533,6 +563,11 @@ func codexItemLines(seq int, ts time.Time, turnID string, it *codexItem, meta *M
 	}
 	switch it.Type {
 	case "UserMessage":
+		sameTurn := turnID == "" || meta.codexTurnID == "" || turnID == meta.codexTurnID
+		if !sameTurn && meta.TurnOpen {
+			meta.codexTurnID, meta.codexUserID = turnID, ""
+		}
+		midTurn := meta.TurnOpen && meta.codexUserID != "" && sameTurn
 		var parts, images []string
 		for _, c := range it.Content {
 			switch {
@@ -549,6 +584,7 @@ func codexItemLines(seq int, ts time.Time, turnID string, it *codexItem, meta *M
 				u := mk(0, it.ID, "user", proto.KindText)
 				u.Source = &proto.MessageSource{Kind: proto.SourceScheduledTask}
 				u.Text = clip(prompt)
+				u.Queued = midTurn
 				if meta.codexUserID == "" {
 					meta.codexUserID = u.ID
 				}
@@ -565,12 +601,19 @@ func codexItemLines(seq int, ts time.Time, turnID string, it *codexItem, meta *M
 				quoted = replies
 			}
 		}
-		text := strings.TrimSpace(strings.Join(parts, "\n"))
-		items, paseo := paseoInput(func(n int, role, kind string) proto.Item { return mk(n, it.ID, role, kind) }, 0, text)
+		rawText := strings.TrimSpace(strings.Join(parts, "\n"))
+		meta.observeUserText(rawText, false)
+		items, paseo := paseoInput(func(n int, role, kind string) proto.Item { return mk(n, it.ID, role, kind) }, 0, rawText)
 		if paseo && (len(images) == 0 || attachImages(items, images)) {
-			meta.observeUserText(text, false)
 			if len(images) > 0 {
 				meta.ContextStats.ConversationBytes += int64(len(images)) * imageTokenBytesEstimate
+			}
+			if midTurn {
+				for i := range items {
+					if items[i].Role == "user" {
+						items[i].Queued = true
+					}
+				}
 			}
 			if meta.codexUserID == "" && len(items) > 0 { // it started the turn: its notices woke the agent
 				markWake(items)
@@ -581,15 +624,15 @@ func codexItemLines(seq int, ts time.Time, turnID string, it *codexItem, meta *M
 			}
 			return items
 		}
-		fullText := strings.TrimSpace(text + imagesNote(images))
+		fullText := strings.TrimSpace(StripAutomaticPromptContext(rawText) + imagesNote(images))
 		if fullText == "" {
 			return nil
 		}
-		meta.observeUserText(text, false)
 		if len(images) > 0 {
 			meta.ContextStats.ConversationBytes += int64(len(images)) * imageTokenBytesEstimate
 		}
 		u := mk(0, it.ID, "user", proto.KindText)
+		u.Queued = midTurn
 		clipUserText(&u, fullText)
 		if visibleParts == 1 {
 			u.QuestionReplies = quoted
@@ -729,7 +772,7 @@ func codexItemLines(seq int, ts time.Time, turnID string, it *codexItem, meta *M
 		return codexCollabCall(meta, mk, it)
 	case "ContextCompaction":
 		meta.Compactions++
-		meta.ContextTokens, meta.ContextCompacted = 0, true
+		meta.ContextTokens, meta.ContextCompacted, meta.ContextAt = 0, true, time.Time{}
 		meta.ContextStats.ResetCompacted()
 		n := mk(0, it.ID, "system", proto.KindNotice)
 		n.Text = CompactedNotice

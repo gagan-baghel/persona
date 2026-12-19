@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -35,6 +36,51 @@ func askCall(id, toolUse, input string) string {
 func toolResult(id, toolUse, text string) string {
 	return `{"type":"user","uuid":"r-` + toolUse + `","timestamp":"2026-11-04T09:01:00Z","sessionId":"` + id + `","message":{"role":"user",` +
 		`"content":[{"type":"tool_result","tool_use_id":"` + toolUse + `","content":"` + text + `"}]}}`
+}
+
+func TestOutsideAskPluginPermissionsOwnQuestionUntilInactive(t *testing.T) {
+	for _, entrypoint := range []string{"cli", "claude-desktop-3p"} {
+		t.Run(entrypoint, func(t *testing.T) {
+			n, f, home := herdrNode(t)
+			noPaneEnv(t)
+			p := bgTranscript(t, home, home, sidA, "pick")
+			appendLines(t, p, askCall(sidA, "toolu_plugin", multiAsk))
+			writeOutsideClaude(t, home, sidA, entrypoint, "waiting", newFakeInbox(t, p), nil)
+			f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+			assertFallback := func(want bool) {
+				t.Helper()
+				c, ok := n.outsideClaude(sidA)
+				if !ok {
+					t.Fatal("outside Claude missing")
+				}
+				if ix, ok := n.outsideAskCard(c); ok != want || (ok && !strings.HasPrefix(ix.ID, outsideAskPrefix)) {
+					t.Fatalf("outsideAskCard = %+v, %v; want fallback %v", ix, ok, want)
+				}
+				cards := n.outsideAskCards()
+				if (len(cards) == 1) != want || len(cards) > 1 {
+					t.Fatalf("outsideAskCards = %+v; want fallback %v", cards, want)
+				}
+				s := byID(listSessions(t, n))[sidA]
+				if s.Status != proto.StatusBlocked || s.Capabilities == nil || !s.Capabilities.Approve ||
+					(s.AttentionReason == proto.AttentionClaudeAnswer) != want {
+					t.Fatalf("question session = %+v, caps %+v; want fallback %v", s, s.Capabilities, want)
+				}
+			}
+			assertFallback(true)
+			n.syncCodexCards(context.Background()) // exercise an already-published clq_ during plugin authorization
+			status, out := pluginPost(t, pluginSocket(t, n), "poll", map[string]any{
+				"session_id": sidA, "plugin_version": "0.3.0", "capabilities": []string{"permissions"}, "wait_ms": 50,
+			})
+			if status != 200 || out["permissions"] != true || !n.ccPluginPermissionsCapable(sidA, os.Getpid()) {
+				t.Fatalf("plugin permission authorization: %d %v", status, out)
+			}
+			assertFallback(false) // native ix_ owns the ask even before its permission request arrives
+			n.ccPlugins.mu.Lock()
+			n.ccPlugins.sessions[sidA].seen = time.Now().Add(-ccPluginStale - time.Second)
+			n.ccPlugins.mu.Unlock()
+			assertFallback(true)
+		})
+	}
 }
 
 // A Claude session in the desktop app (no hook of Persona's runs there) that asks several questions at once: before,
@@ -118,7 +164,7 @@ func TestAnOutsideClaudesQuestionIsACard(t *testing.T) {
 	}
 }
 
-func TestOutsideAnswerWithTrailingTextUsesNow(t *testing.T) {
+func TestOutsideAnswerRequiresExplicitInterruptWithoutHook(t *testing.T) {
 	n, f, home := herdrNode(t)
 	noPaneEnv(t)
 	shortPeerWait(t, 3*time.Second)
@@ -132,7 +178,15 @@ func TestOutsideAnswerWithTrailingTextUsesNow(t *testing.T) {
 	if len(cards) != 1 {
 		t.Fatalf("pending question cards = %d, want 1", len(cards))
 	}
-	if err := n.codexAnswer(context.Background(), sidA, cards[0].ID, proto.Resolution{Answers: map[string]string{"Which one?": "B"}}); err != nil {
+	resolution := proto.Resolution{Answers: map[string]string{"Which one?": "B"}}
+	if !cards[0].CanQueueAnswer || !cards[0].CanInterruptAnswer || cards[0].CanAnswerWorking {
+		t.Fatalf("unsafe fallback capabilities: %+v", cards[0])
+	}
+	if err := n.codexAnswerAtDelivery(t.Context(), sidA, cards[0].ID, cards[0].CreatedAt, resolution, true, true); refusalCode(err) != proto.CodexAnswerBusy || len(inbox.users()) != 0 {
+		t.Fatalf("an ordinary answer interrupted the question: %v", err)
+	}
+	resolution.Action = "interrupt_and_deliver"
+	if err := n.codexAnswerAtDelivery(t.Context(), sidA, cards[0].ID, cards[0].CreatedAt, resolution, true, true); err != nil {
 		t.Fatalf("answer returned error: %v", err)
 	}
 	priority, _ := inboxPriority(t, inbox, 0)
@@ -416,7 +470,7 @@ func TestOutsideAskCardChangesPokeSessionsAndSurviveFlicker(t *testing.T) {
 	writeOutsideClaude(t, home, sidA, "claude-desktop-3p", "busy", inbox, nil)
 
 	// Publish initial baseline (Approve=false).
-	n.publish(n.sessionList(context.Background(), false))
+	n.publish(n.sessionList(context.Background(), false), false)
 	waitFor(t, "baseline sessions.changed", func() bool { return len(rec.snapshot()) >= 1 })
 	rec.clear()
 	n.events.drained()
@@ -502,7 +556,7 @@ func TestFallbackHookSessionKeepsApproveWhileHookActive(t *testing.T) {
 
 	// Start with no inbox to verify active hook approval works without peer inbox, and establish it as outside-listed.
 	writeOutsideClaude(t, home, sidA, "cli", "waiting", nil, nil)
-	n.publish(n.sessionList(context.Background(), false))
+	n.publish(n.sessionList(context.Background(), false), false)
 	waitFor(t, "initial fallback sessions.changed", func() bool { return len(rec.snapshot()) >= 1 })
 	if s := byID(rec.snapshot()[0].sessions)[sidA]; s.Capabilities == nil || s.Capabilities.Approve || s.AttentionReason != proto.AttentionClaudeComputer {
 		t.Fatalf("before hook: row=%+v caps=%+v", s, s.Capabilities)
@@ -516,7 +570,7 @@ func TestFallbackHookSessionKeepsApproveWhileHookActive(t *testing.T) {
 		Cwd:           home,
 		ToolName:      "Bash",
 		ToolUseID:     "toolu_hook_bash",
-		ToolInput:     json.RawMessage(`{"command":"go test ./..."}`),
+		ToolInput:     hookwire.Payload(`{"command":"go test ./..."}`),
 	})
 	go func() {
 		_, err := n.handleHook(context.Background(), sockRequest{Kind: "hook", SessionID: sidA, Input: rawIn})
@@ -553,14 +607,14 @@ func TestFallbackHookSessionKeepsApproveWhileHookActive(t *testing.T) {
 
 	// Only an active AskUserQuestion hook covering the same tool_use_id suppresses the duplicate clq_ card, while a
 	// different tool_use_id stays visible.
-	_, leaveOtherAsk := n.activeAsks.enter(proto.Interaction{SessionID: sidA, Kind: proto.IxQuestion, ToolName: askTool, ToolUseID: "toolu_other_ask"})
+	_, leaveOtherAsk := n.activeAsks.Enter(t.Context(), proto.Interaction{SessionID: sidA, Kind: proto.IxQuestion, ToolName: askTool, ToolUseID: "toolu_other_ask"})
 	if cards := n.outsideAskCards(); len(cards) != 1 || cards[0].ToolUseID != "toolu_hook_ask" {
 		leaveOtherAsk()
 		t.Fatalf("AskUserQuestion hook for a different tool_use_id hid clq_ card: %+v", cards)
 	}
 	leaveOtherAsk()
 
-	_, leaveSameAsk := n.activeAsks.enter(proto.Interaction{SessionID: sidA, Kind: proto.IxQuestion, ToolName: askTool, ToolUseID: "toolu_hook_ask"})
+	_, leaveSameAsk := n.activeAsks.Enter(t.Context(), proto.Interaction{SessionID: sidA, Kind: proto.IxQuestion, ToolName: askTool, ToolUseID: "toolu_hook_ask"})
 	if cards := n.outsideAskCards(); len(cards) != 0 {
 		leaveSameAsk()
 		t.Fatalf("AskUserQuestion hook for the same tool_use_id emitted duplicate clq_ card: %+v", cards)
@@ -634,8 +688,8 @@ func TestHookSessionFallingBackMidHookKeepsApproveUntilAllAsksFinish(t *testing.
 			SessionID:     sidA,
 			Cwd:           home,
 			ToolName:      "Bash",
-			ToolUseID:     toolID,
-			ToolInput:     json.RawMessage(`{"command":"echo hi"}`),
+			ToolUseID:     hookwire.ToolUseID(toolID),
+			ToolInput:     hookwire.Payload(`{"command":"echo hi"}`),
 		})
 		go func(input json.RawMessage) {
 			_, err := n.handleHook(context.Background(), sockRequest{Kind: "hook", SessionID: sidA, Input: input})
@@ -803,7 +857,7 @@ func TestOutsideAskFlushesApproveEvenWhenLastListPreUpdated(t *testing.T) {
 	// Capture a stale pollAgents snapshot (Approve=false) before the question appears, and publish baseline.
 	staleGen := n.outsideListGen.Load()
 	staleList := n.sessionList(context.Background(), false)
-	n.publish(staleList)
+	n.publish(staleList, false)
 	waitFor(t, "baseline list", func() bool { return len(rec.snapshot()) >= 1 })
 	rec.clear()
 
@@ -828,7 +882,7 @@ func TestOutsideAskFlushesApproveEvenWhenLastListPreUpdated(t *testing.T) {
 
 	// A stale pollAgents snapshot captured at staleGen must be dropped rather than overwriting Approve=true.
 	rec.clear()
-	n.publishGen(staleList, staleGen)
+	n.publishGen(staleList, staleGen, false)
 	if len(rec.snapshot()) != 0 {
 		t.Fatalf("stale pollAgents snapshot overwrote flushed list: %+v", rec.snapshot())
 	}

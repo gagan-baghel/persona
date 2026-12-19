@@ -66,7 +66,7 @@ class PlanCardFailureReasonTest {
                 AssistantExtraLine(AssistantExtra.Feed(FeedItem("f1", "main", kind = "plan", ref = "plan1")), host)
             }
         }
-        rule.onNodeWithText("「写发布说明」没开起来：原因不明").assertExists()
+        rule.onNodeWithText("「写发布说明」没开起来：未知原因").assertExists()
         rule.onNodeWithText("「看崩溃报告」没开起来：launcher not found").assertExists()
         rule.onNodeWithText("「整理待办」", substring = true).assertDoesNotExist()
     }

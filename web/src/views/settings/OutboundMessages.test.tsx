@@ -11,12 +11,13 @@ let host: HTMLDivElement, root: Root;
 let grants: { id: string; messages: object }[], identity: string, requests: { body: Record<string, unknown>; headers: HeadersInit | undefined }[];
 let approve: boolean, release: (() => void) | undefined;
 let status: 'pending' | 'approved' | 'declined' | undefined;
+let agentCommunication: boolean | undefined;
 const changed = vi.fn();
 beforeEach(async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   await initI18n("en");
   setToken("synthetic-token");
-  identity = "bot"; grants = []; requests = []; approve = true; release = undefined; status = undefined; changed.mockReset();
+  agentCommunication = undefined; identity = "bot"; grants = []; requests = []; approve = true; release = undefined; status = undefined; changed.mockReset();
   vi.useFakeTimers();
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
     let body: object;
@@ -27,6 +28,7 @@ beforeEach(async () => {
       release = () => {
         if (approve) {
           if (request.scope) grants.push({ id: "sa_example", messages: request.scope });
+          else if ("agent_communication" in request) agentCommunication = request.agent_communication;
           else identity = request.identity;
         }
         status = approve ? "approved" : "declined";
@@ -36,7 +38,7 @@ beforeEach(async () => {
       body = { status };
     } else {
       body = url.includes("standing-authorizations") ? { revision: grants.length, authorizations: grants } :
-        { identity, approval_id: status === "pending" ? "ix_example" : undefined };
+        { identity, agent_communication: agentCommunication, approval_id: status === "pending" ? "ix_example" : undefined };
     }
     return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
   }));
@@ -71,7 +73,7 @@ it("keeps automatic sending off and requires an exact chat or explicit all-chats
 
 it("does not claim an activation when the owner declines the permission card", async () => {
   approve = false;
-  await act(async () => host.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+  await act(async () => host.querySelector<HTMLInputElement>("input[type=checkbox]:not([role=switch])")!.click());
   await act(async () => button("Request one-time approval").click());
   expect((requests[0].body.scope as { target: string }).target).toBe("");
   await act(async () => {
@@ -115,4 +117,27 @@ it("recovers a pending approval on reload and reads the completed grant", async 
   expect(grants).toHaveLength(1);
   expect(host.textContent).toContain("Approved setting read back");
   expect(changed).toHaveBeenCalledOnce();
+});
+
+it("defaults Agent communication off, submits once and waits for authoritative approval", async () => {
+  const toggle = () => host.querySelector<HTMLButtonElement>('[role="switch"]')!;
+  expect(toggle().getAttribute("aria-checked")).toBe("false");
+  await act(async () => toggle().click());
+  expect(requests).toHaveLength(1);
+  expect(requests[0].body).toEqual({ agent_communication: true });
+  expect(toggle().getAttribute("aria-checked")).toBe("false");
+  expect(toggle().disabled).toBe(true);
+  await act(async () => { release!(); await vi.advanceTimersByTimeAsync(2000); });
+  expect(toggle().getAttribute("aria-checked")).toBe("true");
+  expect(changed).toHaveBeenCalledOnce();
+  await act(async () => toggle().click());
+  expect(requests[1].body).toEqual({ agent_communication: false });
+});
+
+it("keeps Agent communication off when phone confirmation is declined", async () => {
+  approve = false;
+  await act(async () => host.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
+  await act(async () => { release!(); await vi.advanceTimersByTimeAsync(2000); });
+  expect(host.querySelector<HTMLButtonElement>('[role="switch"]')!.getAttribute("aria-checked")).toBe("false");
+  expect(changed).not.toHaveBeenCalled();
 });

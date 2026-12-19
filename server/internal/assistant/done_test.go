@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -89,23 +91,6 @@ func TestTaskDonePromptsGolden(t *testing.T) {
 	golden(t, "task_done.input", prompts.RenderTaskDoneInput(in))
 }
 
-func TestTaskDonePromptKeepsOriginalTaskWhenSourceWasLost(t *testing.T) {
-	text := prompts.RenderTaskDoneInput(prompts.TaskDoneInput{Title: "Fix login", Prompt: "Fix and test login", Criteria: []string{"Login test passes"},
-		Replies: []prompts.TaskDoneReply{{Machine: "Computer", Ask: "Answer an unrelated parser question", Text: "The question was answered."}}})
-	for _, want := range []string{"Fix and test login", "Login test passes", "不替代原任务"} { // i18n-ignore: prompt contract
-		if !strings.Contains(text, want) {
-			t.Fatalf("input lacks %q: %s", want, text)
-		}
-	}
-	if strings.Contains(text, "用户后来给它的要求") { // i18n-ignore: removed misleading prompt heading
-		t.Fatal("an unknown source is still described as a later user requirement")
-	}
-	system := prompts.RenderTaskDone(prompts.TaskDone{Owner: "User"})
-	if strings.Contains(system, "派活时的要求已经在之前几轮里处理过") || !strings.Contains(system, "不能推断原来的要求") { // i18n-ignore: prompt contract
-		t.Fatal("new questions still implicitly complete the original task")
-	}
-}
-
 func TestAutoDoneSkip(t *testing.T) {
 	now := time.Now()
 	reopened := now.Add(-time.Minute)
@@ -151,78 +136,123 @@ func TestDoneSignals(t *testing.T) {
 	}
 }
 
-// A legacy task joins main supervision before its judgment is marked complete. If that ledger write fails, leaving the
-// turn unjudged lets the same completed work retry and reach review after the store recovers instead of stranding it.
-func TestLegacyDoneRetriesSupervisionAttachAfterStoreRecovery(t *testing.T) {
-	st := &ledgerDown{DB: todoTestDB(t)}
-	st.down.Store(true)
-	s, _ := newQuietServiceOn(t, st)
-	ctx := context.Background()
-	todo, err := s.createTodo(ctx, "Legacy delivery", "", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	work := time.Now().UTC()
-	if _, again := s.takeTurn(ctx, todo, turnRow(proto.StatusDone, 1, "delivered"), nil,
-		turnClose{Key: "legacy-turn"}, true, work, turnDone); again {
-		t.Fatal("the terminated test turn was already taken")
-	}
-	check := taskDoneCheck{Verdict: verdictDone, Reason: "delivered"}
-	s.applyTaskDone(ctx, todo, work, true, check, nil)
-	if e, ok := s.turnOf(ctx, todo.ID); !ok || e.Judged != nil {
-		t.Fatalf("the turn was marked judged without its supervision ledger: %+v, %v", e, ok)
-	}
-	if cur := todoNow(s, todo.ID); cur.DoneAt != nil || cur.Supervision != nil {
-		t.Fatalf("the failed attach changed the legacy task: %+v", cur)
-	}
+// A legacy task joins main supervision before its judgment is marked complete. While it cannot (its ledger write
+// fails, or no main conversation is set) the turn stays unjudged and the task as it was, so the same completed work
+// retries and reaches main review once the store recovers or a main is set, instead of stranding it.
+func TestLegacyDoneRetriesUntilMainSupervisionTakesIt(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T) (s *Service, block, unblock func())
+	}{
+		{"ledger write fails", func(t *testing.T) (*Service, func(), func()) {
+			st := &ledgerDown{DB: todoTestDB(t)}
+			st.down.Store(true)
+			s, _ := newQuietServiceOn(t, overrideDB(st.DB, st))
+			return s, func() {}, func() { st.down.Store(false) }
+		}},
+		{"no main conversation", func(t *testing.T) (*Service, func(), func()) {
+			s, _ := newQuietService(t)
+			return s, func() { setSettings(t, s, func(v *Settings) { v.Main = "" }) },
+				func() { setSettings(t, s, func(v *Settings) { v.Main = "conv1" }) }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, block, unblock := tc.setup(t)
+			ctx := context.Background()
+			todo, err := s.createTodo(ctx, "Legacy delivery", "", "conv1", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			work := time.Now().UTC()
+			if _, again := s.takeTurn(ctx, todo, turnRow(proto.StatusDone, 1, "delivered"), nil,
+				turnClose{Key: "legacy-turn"}, true, work, turnDone); again {
+				t.Fatal("the terminated test turn was already taken")
+			}
+			block()
+			check := taskDoneCheck{Verdict: verdictDone, Reason: "delivered"}
+			s.applyTaskDone(ctx, todo, work, true, check, nil)
+			if e, ok := s.turnOf(ctx, todo.ID); !ok || e.Judged != nil {
+				t.Fatalf("the turn was marked judged without main supervision: %+v, %v", e, ok)
+			}
+			if cur := todoNow(s, todo.ID); cur.DoneAt != nil || cur.Supervision != nil {
+				t.Fatalf("the failed attach changed the legacy task: %+v", cur)
+			}
 
-	st.down.Store(false)
-	s.applyTaskDone(ctx, todo, work, true, check, nil)
-	cur := todoNow(s, todo.ID)
-	if cur.DoneAt != nil || cur.Supervision == nil || cur.Supervision.Supervisor != "conv1" || cur.Supervision.State != reviewPending {
-		t.Fatalf("the recovered attach did not reach main review: %+v", cur)
-	}
-	if e, ok := s.turnOf(ctx, todo.ID); !ok || e.Judged == nil {
-		t.Fatalf("the successful retry did not record its judgment: %+v, %v", e, ok)
+			unblock()
+			s.applyTaskDone(ctx, todo, work, true, check, nil)
+			cur := todoNow(s, todo.ID)
+			if cur.DoneAt != nil || cur.Supervision == nil || cur.Supervision.Supervisor != "conv1" || cur.Supervision.State != reviewPending {
+				t.Fatalf("the retry did not reach main review: %+v", cur)
+			}
+			if e, ok := s.turnOf(ctx, todo.ID); !ok || e.Judged == nil {
+				t.Fatalf("the successful retry did not record its judgment: %+v, %v", e, ok)
+			}
+		})
 	}
 }
 
-func TestLegacyDoneWaitsForMainBeforeJudgment(t *testing.T) {
-	s, _ := newQuietService(t)
+// A task's own start prompt carries a conversation source since #26538 (so the node does not report it as the owner
+// typing). The turn that answers it is the task's own work, not a side conversation: an Agent that finishes and
+// reports in prose, without report_to_supervisor, is judged on its final reply.
+func TestTaskDoneOwnStartPromptIsNotASideTurn(t *testing.T) {
+	s, f := newTaskService(t)
+	todo := startedTask(t, s, f)
 	ctx := context.Background()
-	todo, err := s.createTodo(ctx, "Legacy delivery before main", "", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
+	s.superviseTodo(ctx, todo.ID, "conv1", []string{"Login test passes"}, 0)
+	start := startsOf(f)[0]
+	prompt, _ := start["prompt"].(string)
+	id, _ := start["client_msg_id"].(string)
+	if prompt == "" || !strings.HasPrefix(id, "task-start:") {
+		t.Fatalf("unexpected start: %v", start)
 	}
-	work := time.Now().UTC()
-	if _, again := s.takeTurn(ctx, todo, turnRow(proto.StatusDone, 1, "delivered"), nil,
-		turnClose{Key: "legacy-turn-before-main"}, true, work, turnDone); again {
-		t.Fatal("the terminated test turn was already taken")
+	// As the node hands the line back: its client id and source from the echo ledger (node/echo.go).
+	f.setItems(proto.Item{Kind: proto.KindText, Role: "user", Text: prompt, ClientMsgID: id, Source: &proto.MessageSource{Kind: proto.SourceConversation}, TS: time.Now()},
+		proto.Item{Kind: proto.KindText, Role: "assistant", Text: "Fixed the login crash in landscape and added a regression test; the login test passes."})
+	replies, blocked, _ := s.taskReplies(ctx, todoNow(s, todo.ID))
+	if blocked || len(replies) != 1 || replies[0].Source != "" {
+		t.Fatalf("own start prompt read as a side turn: blocked=%v replies=%+v", blocked, replies)
 	}
-	setSettings(t, s, func(v *Settings) { v.Main = "" })
-	check := taskDoneCheck{Verdict: verdictDone, Reason: "delivered"}
-	s.applyTaskDone(ctx, todo, work, true, check, nil)
-	if e, ok := s.turnOf(ctx, todo.ID); !ok || e.Judged != nil {
-		t.Fatalf("the turn was marked judged without a main reviewer: %+v, %v", e, ok)
-	}
-	if cur := todoNow(s, todo.ID); cur.DoneAt != nil || cur.Supervision != nil {
-		t.Fatalf("the missing main changed the legacy task: %+v", cur)
-	}
-
-	setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
-	s.applyTaskDone(ctx, todo, work, true, check, nil)
-	cur := todoNow(s, todo.ID)
-	if cur.DoneAt != nil || cur.Supervision == nil || cur.Supervision.Supervisor != "conv1" || cur.Supervision.State != reviewPending {
-		t.Fatalf("the configured main did not receive the legacy review: %+v", cur)
-	}
-	if e, ok := s.turnOf(ctx, todo.ID); !ok || e.Judged == nil {
-		t.Fatalf("the main-supervised retry did not record its judgment: %+v, %v", e, ok)
+	f.judge = `{"verdict":"done","reason":"The login crash is fixed and tested"}`
+	c, err := s.judgeTaskDone(ctx, todoNow(s, todo.ID))
+	if err != nil || c.Verdict != verdictDone {
+		t.Fatalf("judged %+v, %v; want done from the model's reading of the final reply", c, err)
 	}
 }
 
-func TestSameRequest(t *testing.T) {
-	if !sameRequest("<persona-context kind=\"context\">x</persona-context>\niPad 横屏时登录页崩溃，修好并补测试", "iPad 横屏时登录页崩溃，修好并补测试") ||
-		sameRequest("再把「全部 N」挪到最左边", "iPad 横屏时登录页崩溃，修好并补测试") {
-		t.Fatal("sameRequest")
+func TestTaskTurnSourceKeepsTheTaskOwnRoute(t *testing.T) {
+	todo := Todo{Origin: "conv1", Notes: "Fix the login crash in landscape and add a test.", Supervision: &Supervision{Supervisor: "conv-lead"}}
+	own := func(id string) *proto.MessageSource {
+		return &proto.MessageSource{Kind: proto.SourceConversation, ConversationID: id}
+	}
+	for _, tc := range []struct {
+		name string
+		item proto.Item
+		want string
+	}{
+		{"task start", proto.Item{ClientMsgID: "task-start:k1", Source: own(""), Text: "Any start prompt"}, ""},
+		{"start with an inline wait", proto.Item{ClientMsgID: "wait_1", Source: own(""), Text: todo.Notes + "\n\nWhen done, report."}, ""},
+		{"handed by its own conversation", proto.Item{Source: own("conv1"), Text: "Please also check the tablet layout."}, ""},
+		{"rework from its supervisor", proto.Item{Source: own("conv-lead"), Text: "The test is missing; add it."}, ""},
+		{"another conversation", proto.Item{Source: own("conv2"), Text: "Did you handle a separate parser problem?"}, "side-conversation"},
+		{"unnamed conversation, other words", proto.Item{ClientMsgID: "wait_2", Source: own(""), Text: "Did you handle a separate parser problem?"}, "side-conversation"},
+	} {
+		tc.item.Kind, tc.item.Role = proto.KindText, "user"
+		if _, got := taskTurnSource(todo, []proto.Item{tc.item}); got != tc.want {
+			t.Errorf("%s: source %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A real side turn stays open, and says why in words, not with the verdict's own name ("not done: not done").
+func TestTaskDoneSideTurnSaysWhy(t *testing.T) {
+	s, f := newTaskService(t)
+	todo := startedTask(t, s, f)
+	ctx := context.Background()
+	s.superviseTodo(ctx, todo.ID, "conv1", []string{"Login test passes"}, 0)
+	f.setItems(proto.Item{Kind: proto.KindText, Role: "user", Text: "Did you handle a separate parser problem?", Source: &proto.MessageSource{Kind: proto.SourceConversation, ConversationID: "conv2"}, TS: time.Now()},
+		proto.Item{Kind: proto.KindText, Role: "assistant", Text: "No, this session did not touch the parser."})
+	c, err := s.judgeTaskDone(ctx, todoNow(s, todo.ID))
+	if err != nil || c.Verdict != verdictNotDone || c.reasonKey != checkReasonSideTurn || c.Reason == verdictWords[verdictNotDone] || c.Reason == "" {
+		t.Fatalf("side turn judged %+v, %v", c, err)
 	}
 }

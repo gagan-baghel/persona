@@ -77,7 +77,7 @@ func (s *Service) persistedPlacementAudit(ctx context.Context, since time.Time, 
 			at = row.At
 		}
 		entries = append(entries, placementAuditEntry{
-			ID: row.ID, At: at, Action: p.SchedulerAction, Machine: firstNonEmpty(row.Machine, p.Choice),
+			ID: row.ID, At: at, Action: p.SchedulerAction, Machine: firstNonEmpty(row.Machine, p.Choice, p.Target),
 			TaskID: firstNonEmpty(row.TaskID, p.TaskID), PlacementID: row.ID,
 			Reason: p.SchedulerReason, ForceReason: p.SchedulerForceReason,
 		})
@@ -185,7 +185,11 @@ func (s *Service) recordPlacementVerdictAudit(ctx context.Context, t *PlanTask, 
 	p := newPlacement(machine, "enforce")
 	p.At = s.placementNow()
 	p.TaskID = firstNonEmpty(t.TodoID, t.ReuseTodo, t.ReservedTodoID)
-	p.Choice = machine
+	if action == "blocked" {
+		p.markFailed(machine, verdict.Reason)
+	} else {
+		p.markPending(machine)
+	}
 	p.ReasonKey = "scheduler_" + action
 	p.Reason = verdict.Reason
 	p.SchedulerAction = action
@@ -216,6 +220,13 @@ func validatePlacementForceReason(t *PlanTask) error {
 		return errors.New("force_reason requires force_machine")
 	}
 	return nil
+}
+
+func (t *PlanTask) placementForceReason() string {
+	if !t.ForceMachine {
+		return ""
+	}
+	return strings.TrimSpace(t.ForceReason)
 }
 
 func placementSchedulerWarning(verdict placementMachineVerdict) string {
@@ -263,8 +274,7 @@ func (s *Service) enforcePlacementMachineVerdictMode(ctx context.Context, t *Pla
 	}
 	switch verdict.Level {
 	case placementMachineVerdictBlocked:
-		forceReason := strings.TrimSpace(t.ForceReason)
-		if t.ForceMachine && forceReason != "" {
+		if forceReason := t.placementForceReason(); forceReason != "" {
 			if auditForce && !t.schedulerForceAudited {
 				s.recordPlacementVerdictAudit(ctx, t, machine, "forced", verdict, forceReason)
 				t.schedulerForceAudited = true
@@ -410,8 +420,7 @@ func (s *Service) placementVerdictRoutes() {
 
 		visible := map[string]bool{}
 		if fromExt {
-			if err := s.ensureTodosLoaded(r.Context()); err != nil {
-				apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+			if !s.todosReadable(r.Context(), w) {
 				return
 			}
 			ids := make([]string, 0, len(entries))

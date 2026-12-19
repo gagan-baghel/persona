@@ -173,7 +173,7 @@ func (d *DB) SetAssistantPageAlert(ctx context.Context, id string, on bool, at t
 		if err != nil {
 			return err
 		}
-		p, err = scanAssistantPage(tx.QueryRow(ctx, `UPDATE assistant_pages SET alert = $2, updated_at = $3
+		p, err = scanAssistantPage(tx.QueryRow(ctx, `UPDATE assistant_pages SET alert = $2, updated_at = GREATEST(updated_at, $3)
 			WHERE id = $1 RETURNING `+assistantPageSummary, id, raw, at), false)
 		changed = err == nil
 		return err
@@ -207,7 +207,7 @@ func (d *DB) RecordAssistantPageAlertState(ctx context.Context, id string, tripp
 		if err != nil {
 			return err
 		}
-		out, err = scanAssistantPage(tx.QueryRow(ctx, `UPDATE assistant_pages SET alert = $2, updated_at = $3
+		out, err = scanAssistantPage(tx.QueryRow(ctx, `UPDATE assistant_pages SET alert = $2, updated_at = GREATEST(updated_at, $3)
 			WHERE id = $1 RETURNING `+assistantPageSummary, id, raw, at), false)
 		return err
 	})
@@ -245,7 +245,7 @@ func (d *DB) EvaluateAssistantPageAlert(ctx context.Context, id string, tripped 
 		if err != nil {
 			return err
 		}
-		p, err = scanAssistantPage(tx.QueryRow(ctx, `UPDATE assistant_pages SET alert = $2, updated_at = $3
+		p, err = scanAssistantPage(tx.QueryRow(ctx, `UPDATE assistant_pages SET alert = $2, updated_at = GREATEST(updated_at, $3)
 			WHERE id = $1 RETURNING `+assistantPageSummary, id, raw, at), false)
 		return err
 	})
@@ -270,15 +270,22 @@ func (d *DB) PauseAssistantPage(ctx context.Context, id string, paused bool, at 
 		if paused {
 			pausedBy = AssistantPagePausedByOwner
 		}
-		if old.Paused == paused && old.PausedBy == pausedBy {
+		if old.Paused == paused && old.PausedBy == pausedBy && (!paused || old.RefreshAskedAt == nil && old.RefreshDevice == "" && old.RefreshID == "") {
 			p = old
 			return nil
 		}
-		p, err = scanAssistantPage(tx.QueryRow(ctx, `UPDATE assistant_pages SET paused = $2, paused_by = $3, updated_at = $4
+		p, err = scanAssistantPage(tx.QueryRow(ctx, `UPDATE assistant_pages SET paused = $2, paused_by = $3, updated_at = $4,
+			refresh_asked_at = CASE WHEN $2 THEN NULL ELSE refresh_asked_at END,
+			refresh_device = CASE WHEN $2 THEN '' ELSE refresh_device END,
+			refresh_id = CASE WHEN $2 THEN NULL ELSE refresh_id END
 			WHERE id = $1 RETURNING `+assistantPageSummary, id, paused, pausedBy, at), false)
+		if err == nil && paused {
+			p.ClearedRefresh = old.RefreshMark()
+		}
 		changed = err == nil
 		return err
 	})
+	pageSlotCommitted(ctx, err)
 	return p, changed, err
 }
 
@@ -287,6 +294,14 @@ func (d *DB) PauseAssistantPage(ctx context.Context, id string, paused bool, at 
 // returns *AssistantPageRoutineBoundError (wrapping ErrAssistantPageHasRoutine); binding a routine already owned by
 // another page returns ErrAssistantPageRoutineTaken. Removed pages are refused with ErrAssistantPageRemoved.
 func (d *DB) BindAssistantPageRoutine(ctx context.Context, pageID, routineID string, at time.Time) (p *AssistantPageRow, changed bool, err error) {
+	return d.bindAssistantPageRoutine(ctx, pageID, routineID, at, nil)
+}
+
+func (d *DB) BindAssistantPageRoutineWithGrant(ctx context.Context, pageID, routineID string, at time.Time, grantedBy string) (*AssistantPageRow, bool, error) {
+	return d.bindAssistantPageRoutine(ctx, pageID, routineID, at, &grantedBy)
+}
+
+func (d *DB) bindAssistantPageRoutine(ctx context.Context, pageID, routineID string, at time.Time, grantedBy *string) (p *AssistantPageRow, changed bool, err error) {
 	if pageID == "" || routineID == "" || at.IsZero() {
 		return nil, false, errors.New("binding a routine needs a page id, a routine id and a time")
 	}
@@ -312,8 +327,12 @@ func (d *DB) BindAssistantPageRoutine(ctx context.Context, pageID, routineID str
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		p, err = scanAssistantPage(tx.QueryRow(ctx, `UPDATE assistant_pages SET routine_id = $2, updated_at = $3
+		p, err = scanAssistantPage(tx.QueryRow(ctx, `UPDATE assistant_pages SET routine_id = $2,
+			routine_epoch = routine_epoch + 1, updated_at = GREATEST(updated_at, $3)
 			WHERE id = $1 RETURNING `+assistantPageSummary, pageID, routineID, at), false)
+		if err == nil && p.Status == AssistantPageActive && grantedBy != nil {
+			err = grantInitialPageRoutine(ctx, tx, p, *grantedBy, nil, at)
+		}
 		changed = err == nil
 		return err
 	})
@@ -341,7 +360,8 @@ func (d *DB) UnbindAssistantPageRoutine(ctx context.Context, pageID string, at t
 			pageID, AssistantPageGrantRoutine, routineID); err != nil {
 			return err
 		}
-		p, err = scanAssistantPage(tx.QueryRow(ctx, `UPDATE assistant_pages SET routine_id = '', updated_at = $2
+		p, err = scanAssistantPage(tx.QueryRow(ctx, `UPDATE assistant_pages SET routine_id = '', updated_at = GREATEST(updated_at, $2),
+			refresh_asked_at = NULL, refresh_device = '', refresh_id = NULL
 			WHERE id = $1 RETURNING `+assistantPageSummary, pageID, at), false)
 		return err
 	})
@@ -368,7 +388,8 @@ func (d *DB) UnbindAssistantPageByRoutine(ctx context.Context, routineID string,
 			old.ID, AssistantPageGrantRoutine, routineID); err != nil {
 			return err
 		}
-		out, err = scanAssistantPage(tx.QueryRow(ctx, `UPDATE assistant_pages SET routine_id = '', updated_at = $2
+		out, err = scanAssistantPage(tx.QueryRow(ctx, `UPDATE assistant_pages SET routine_id = '', updated_at = GREATEST(updated_at, $2),
+			refresh_asked_at = NULL, refresh_device = '', refresh_id = NULL
 			WHERE id = $1 RETURNING `+assistantPageSummary, old.ID, at), false)
 		return err
 	})
@@ -401,11 +422,35 @@ func (d *DB) MarkAssistantPageRefresh(ctx context.Context, id, device string, at
 		if old.Paused {
 			return ErrAssistantPagePaused
 		}
-		out, err = scanAssistantPage(tx.QueryRow(ctx, `UPDATE assistant_pages SET refresh_asked_at = $2, refresh_device = $3,
+		if old.RoutineID != "" {
+			if _, err := lockPageRoutineGrant(ctx, tx, old); err != nil {
+				return err
+			}
+		}
+		out, err = scanAssistantPage(tx.QueryRow(ctx, `UPDATE assistant_pages SET refresh_asked_at = $2, refresh_device = $3, refresh_id = gen_random_uuid(),
 			updated_at = $2 WHERE id = $1 RETURNING `+assistantPageSummary, id, at, device), false)
 		return err
 	})
 	return out, err
+}
+
+func (page *AssistantPageRow) RefreshMark() *AssistantPageRow {
+	if page == nil || page.RefreshAskedAt == nil {
+		return nil
+	}
+	asked := *page.RefreshAskedAt
+	return &AssistantPageRow{ID: page.ID, RefreshID: page.RefreshID, RefreshAskedAt: &asked, RefreshDevice: page.RefreshDevice}
+}
+
+func (d *DB) DiscardAssistantPageRefresh(ctx context.Context, mark *AssistantPageRow) error {
+	if mark == nil || mark.ID == "" || mark.RefreshAskedAt == nil {
+		return errors.New("discarding a refresh needs its persisted mark")
+	}
+	_, err := d.pool.Exec(ctx, `UPDATE assistant_pages SET refresh_asked_at = NULL, refresh_device = '', refresh_id = NULL
+		WHERE id = $1 AND refresh_id IS NOT DISTINCT FROM NULLIF($2::text, '')::uuid
+			AND refresh_asked_at = $3 AND refresh_device = $4`,
+		mark.ID, mark.RefreshID, *mark.RefreshAskedAt, mark.RefreshDevice)
+	return err
 }
 
 // ClearAssistantPageRefresh clears any pending manual refresh request on page id. Returns changed false when none was set.
@@ -423,7 +468,7 @@ func (d *DB) ClearAssistantPageRefresh(ctx context.Context, id string, at time.T
 			p = old
 			return nil
 		}
-		p, err = scanAssistantPage(tx.QueryRow(ctx, `UPDATE assistant_pages SET refresh_asked_at = NULL, refresh_device = '',
+		p, err = scanAssistantPage(tx.QueryRow(ctx, `UPDATE assistant_pages SET refresh_asked_at = NULL, refresh_device = '', refresh_id = NULL,
 			updated_at = $2 WHERE id = $1 RETURNING `+assistantPageSummary, id, at), false)
 		changed = err == nil
 		return err

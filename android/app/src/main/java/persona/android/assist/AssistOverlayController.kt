@@ -2,6 +2,8 @@ package persona.android.assist
 
 import android.graphics.Bitmap
 import android.util.Log
+import java.time.Instant
+import java.time.OffsetDateTime
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -12,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import persona.core.contracts.FeedItem
 import persona.core.contracts.ModelPick
 import persona.core.contracts.ProtocolCompatibility
 import persona.core.domain.injectedOf
@@ -21,6 +24,10 @@ import persona.core.contracts.api.DeliveryState
 import persona.core.contracts.api.DigitalAssistantModelCatalog
 import persona.core.contracts.api.DigitalAssistantModelChoice
 import persona.core.contracts.api.OutboxMessage
+import persona.core.designsystem.AssistantVisualSettings
+import persona.core.domain.models.ModelPanel
+import persona.core.domain.tasks.TasksStore
+import persona.core.domain.views.AssistantCardsHost
 import persona.feature.chat.ChatLinkContext
 import persona.feature.chat.ComposerAttachment
 
@@ -73,8 +80,16 @@ internal data class AssistOverlayTurn(
     val eventKind: String? = null,
     val eventState: String? = null,
     val eventDetail: String? = null,
+    /**
+     * The transcript item id the hub keys this reply's ```persona-view blocks under (`<item id>/<n>`,
+     * docs/assistant/assistant-views.md "Card identity"); [id] when the hub settled no other.
+     */
+    val canonicalId: String = id,
+    /** A live card of the conversation (a feed `view` item's ref), drawn as the hub's latest version of it. */
+    val viewRef: String? = null,
 ) {
     val isEventStrip: Boolean get() = eventKind != null
+    val isLiveCard: Boolean get() = viewRef != null
 }
 
 /** Target conversation routed by the Digital Assistant floating overlay. */
@@ -115,6 +130,12 @@ internal data class AssistHubSnapshot(
     val availableConversationKeys: Set<SessionKey>? = null,
     val chatSnapshot: ChatSnapshot? = null,
     val outbox: List<OutboxMessage> = emptyList(),
+    /** The pairing's tasks store, whose card store and actions the overlay's cards answer through (as the chat's). */
+    val tasks: TasksStore? = null,
+    /** The observed conversation's live cards (`view` feed items), in feed order. */
+    val feedViews: List<FeedItem> = emptyList(),
+    /** The hub's visual answers preferences, as the app provides them to the chat. */
+    val visualSettings: AssistantVisualSettings = AssistantVisualSettings(),
 )
 
 internal data class AssistOverlayUiState(
@@ -132,12 +153,17 @@ internal data class AssistOverlayUiState(
     val modelChoice: DigitalAssistantModelChoice = DigitalAssistantModelChoice(),
     val modelPickerOpen: Boolean = false,
     val modelCatalog: DigitalAssistantModelCatalog = DigitalAssistantModelCatalog(),
+    val modelEffortSpecs: Map<AssistModelMetaKey, AssistModelEffortSpec> = emptyMap(),
+    val recentModels: List<DigitalAssistantModelChoice> = emptyList(),
     val modelFallbackAvailable: Boolean = false,
     val draftText: String = "",
     val sending: Boolean = false,
     val awaitingReply: Boolean = false,
     val errorMessage: String? = null,
     val turns: List<AssistOverlayTurn> = emptyList(),
+    /** The target conversation's cards (store and actions); null: cards only draw. */
+    val cardsHost: AssistantCardsHost? = null,
+    val visualSettings: AssistantVisualSettings = AssistantVisualSettings(),
 ) {
     val expanded: Boolean get() = !deviceLocked && (turns.isNotEmpty() || sending)
     val canSend: Boolean
@@ -189,9 +215,11 @@ internal class AssistOverlayController(
     private val loadModelCatalog: suspend (Boolean) -> DigitalAssistantModelCatalog = {
         DigitalAssistantModelCatalog(loading = false, groups = emptyList(), hubAvailable = false)
     },
+    private val loadOverlayModelCatalog: (suspend (Boolean) -> AssistOverlayModelCatalogPayload)? = null,
     private val onPersistDefaultModel: () -> Unit = {},
     private val onPersistModelChoice: (DigitalAssistantModelChoice) -> Unit = {},
     private val onPersistSelection: (AssistOverlaySelection) -> Unit = {},
+    private val onRecordRecentModel: (DigitalAssistantModelChoice) -> Unit = {},
     private val publishDraftForFullApp: (String, ComposerAttachment?, ChatLinkContext?, String, SessionKey?) -> Unit,
     private val onWakeHub: () -> Unit,
     private val onLaunchFullApp: (SessionKey?) -> Unit,
@@ -201,17 +229,24 @@ internal class AssistOverlayController(
     private val defaultModelStartError: () -> String = defaultSendError,
     private val initialModelChoice: DigitalAssistantModelChoice = DigitalAssistantModelChoice(),
     private val initialSelection: AssistOverlaySelection = AssistOverlaySelection(),
+    private val initialRecentModels: List<DigitalAssistantModelChoice> = emptyList(),
     private val screenshotWaitTimeoutMillis: Long = SCREENSHOT_WAIT_TIMEOUT_MILLIS,
     private val noFlagScreenshotGraceMillis: Long = NO_FLAG_SCREENSHOT_GRACE_MILLIS,
     private val nextId: () -> String = { UUID.randomUUID().toString() },
     private val log: (String) -> Unit = { message -> Log.i(ASSIST_LOG_TAG, message) },
 ) {
-    private val mutableState = MutableStateFlow(AssistOverlayUiState(modelChoice = initialModelChoice))
+    private val mutableState = MutableStateFlow(
+        AssistOverlayUiState(
+            modelChoice = initialModelChoice,
+            recentModels = initialRecentModels,
+        ),
+    )
     val state: StateFlow<AssistOverlayUiState> = mutableState.asStateFlow()
 
     private var invocationOpen = false
     private var invocationId = ""
     private var deviceLockedForInvocation = false
+    private var cachedCardsHost: AssistantCardsHost? = null
     private var captureDiscardedForInvocation = false
     private var stagedBitmap: Bitmap? = null
     private var stagedContext: ChatLinkContext? = null
@@ -224,13 +259,17 @@ internal class AssistOverlayController(
     private var baselineCaptured = false
     private val sentTurns = mutableListOf<SentOverlayTurn>()
     private val confirmedClientIds = mutableSetOf<String>()
+    private val workingSeenClientIds = mutableSetOf<String>()
+    private var heldProjection: OverlayTurnsProjection? = null
     private var persistedModelChoice: DigitalAssistantModelChoice = initialModelChoice
     private var persistedSelection: AssistOverlaySelection = initialSelection
+    private var persistedRecentModels: List<DigitalAssistantModelChoice> = initialRecentModels
     private var justCreatedTargetKey: SessionKey? = null
     private var clearMainModelOnNextSend = false
     private var userModifiedTargetModel = false
     private var clearTargetModelOnNextSend = false
     private var cachedCatalog: DigitalAssistantModelCatalog? = null
+    private var cachedEffortSpecs: Map<AssistModelMetaKey, AssistModelEffortSpec> = emptyMap()
 
     private var screenshotWaitJob: Job? = null
     private var stageJob: Job? = null
@@ -278,6 +317,8 @@ internal class AssistOverlayController(
         sentTurns.clear()
         justCreatedTargetKey = null
         confirmedClientIds.clear()
+        workingSeenClientIds.clear()
+        heldProjection = null
         userModifiedTargetModel = false
         clearTargetModelOnNextSend = false
         val restored = resolveInitialSelectionForSession()
@@ -310,6 +351,8 @@ internal class AssistOverlayController(
             ),
             modelChoice = restored.modelChoice,
             modelCatalog = cachedCatalog ?: DigitalAssistantModelCatalog(),
+            modelEffortSpecs = cachedEffortSpecs,
+            recentModels = persistedRecentModels,
         )
         val effectiveWaitMillis = if (expectScreenshotFromFlags) {
             screenshotWaitTimeoutMillis
@@ -364,6 +407,12 @@ internal class AssistOverlayController(
     /** Keeps the overlay's persisted target/model selection synced when Hub scope changes. */
     fun onSelectionUpdated(selection: AssistOverlaySelection) {
         persistedSelection = selection
+    }
+
+    /** Keeps recently picked overlay models synced when Hub scope changes. */
+    fun onRecentModelsUpdated(recent: List<DigitalAssistantModelChoice>) {
+        persistedRecentModels = recent
+        mutableState.update { it.copy(recentModels = recent) }
     }
 
     /** Updates live Hub connection, conversation list, target metadata, and streaming transcript snapshot. */
@@ -437,6 +486,7 @@ internal class AssistOverlayController(
             }
         }
         val projection = projectForTarget(snapshot, updatedTarget)
+        val cards = cardsHostFor(snapshot, updatedTarget)
         val updatedConversations = mergeAvailableConversations(
             remote = snapshot.conversations,
             target = updatedTarget,
@@ -464,8 +514,31 @@ internal class AssistOverlayController(
                 modelChoice = syncedModelChoice,
                 turns = projection.turns,
                 awaitingReply = projection.awaitingReply,
+                cardsHost = cards,
+                visualSettings = snapshot.visualSettings,
             )
         }
+    }
+
+    /**
+     * The target conversation's cards host: the hub's card store and actions, as the chat page builds it
+     * (`ChatPageState.rememberChatPageLinks`). Kept while nothing it holds changes, so the overlay's cards are not
+     * recomposed on each streamed delta. Cards answer only on a ready hub with the device unlocked.
+     */
+    private fun cardsHostFor(snapshot: AssistHubSnapshot, target: AssistTargetConversation): AssistantCardsHost? {
+        val tasks = snapshot.tasks
+        val conversation = snapshot.activeSession?.sessionId?.takeIf { snapshotMatchesTarget(snapshot, target) }
+        if (tasks == null || conversation.isNullOrBlank()) {
+            cachedCardsHost = null
+            return null
+        }
+        val interactive = snapshot.status == AssistHubStatus.Ready && !deviceLockedForInvocation
+        val held = cachedCardsHost
+        if (held != null && held.store === tasks.cards && held.conversation == conversation && held.interactive == interactive) {
+            return held
+        }
+        return AssistantCardsHost(conversation, tasks.cards, tasks.cardActions, interactive = interactive)
+            .also { cachedCardsHost = it }
     }
 
     /** Handles `onHandleScreenshot(Bitmap?)`: stages safely in memory ONLY; never writes to disk or attaches. */
@@ -727,11 +800,25 @@ internal class AssistOverlayController(
         }
     }
 
-    fun selectModel(choice: DigitalAssistantModelChoice) {
+    fun selectModel(choice: DigitalAssistantModelChoice) =
+        applyModelSelection(choice, closePicker = true)
+
+    fun selectModelKeepingPickerOpen(choice: DigitalAssistantModelChoice) =
+        applyModelSelection(choice, closePicker = false)
+
+    fun selectModelEffort(choice: DigitalAssistantModelChoice) =
+        applyModelSelection(choice, closePicker = false)
+
+    private fun applyModelSelection(
+        choice: DigitalAssistantModelChoice,
+        closePicker: Boolean,
+    ) {
         if (choice.pick == null) {
             selectDefaultModel()
             return
         }
+        persistedRecentModels = pushAssistRecentModel(persistedRecentModels, choice)
+        onRecordRecentModel(choice)
         val target = mutableState.value.targetConversation
         if (target is AssistTargetConversation.Main) {
             persistedModelChoice = choice
@@ -741,7 +828,8 @@ internal class AssistOverlayController(
             mutableState.update {
                 it.copy(
                     modelChoice = choice,
-                    modelPickerOpen = false,
+                    recentModels = persistedRecentModels,
+                    modelPickerOpen = if (closePicker) false else it.modelPickerOpen,
                     modelFallbackAvailable = false,
                     errorMessage = null,
                 )
@@ -760,7 +848,8 @@ internal class AssistOverlayController(
         mutableState.update {
             it.copy(
                 modelChoice = choice,
-                modelPickerOpen = false,
+                recentModels = persistedRecentModels,
+                modelPickerOpen = if (closePicker) false else it.modelPickerOpen,
                 modelFallbackAvailable = false,
                 errorMessage = null,
             )
@@ -894,6 +983,8 @@ internal class AssistOverlayController(
                         baselineCaptured = true
                         sentTurns.clear()
                         confirmedClientIds.clear()
+                        workingSeenClientIds.clear()
+                        heldProjection = null
                         val boundTarget = AssistTargetConversation.Existing(
                             key = createdKey,
                             title = "",
@@ -1100,6 +1191,8 @@ internal class AssistOverlayController(
         sentTurns.clear()
         justCreatedTargetKey = null
         confirmedClientIds.clear()
+        workingSeenClientIds.clear()
+        heldProjection = null
         userModifiedTargetModel = false
         clearTargetModelOnNextSend = false
         onSelectObservedSession(null)
@@ -1112,6 +1205,8 @@ internal class AssistOverlayController(
             availableConversations = hubSnapshot.conversations,
             modelChoice = persistedModelChoice,
             modelCatalog = cachedCatalog ?: DigitalAssistantModelCatalog(),
+            modelEffortSpecs = cachedEffortSpecs,
+            recentModels = persistedRecentModels,
         )
         cleanupJobsAndResources(deleteAttached = true, attachedToDelete = previousState.attachedScreenshot)
         handedOffAttachment = null
@@ -1139,20 +1234,25 @@ internal class AssistOverlayController(
             it.copy(modelCatalog = it.modelCatalog.copy(loading = true, error = null))
         }
         catalogJob = mainScope.launch {
-            val loaded = try {
-                loadModelCatalog(refresh)
+            val payload = try {
+                loadOverlayModelCatalog?.invoke(refresh)
+                    ?: AssistOverlayModelCatalogPayload(catalog = loadModelCatalog(refresh))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                DigitalAssistantModelCatalog(
-                    loading = false,
-                    groups = emptyList(),
-                    error = error.message?.takeIf(String::isNotBlank) ?: defaultSendError(),
-                    hubAvailable = true,
+                AssistOverlayModelCatalogPayload(
+                    catalog = DigitalAssistantModelCatalog(
+                        loading = false,
+                        groups = emptyList(),
+                        error = error.message?.takeIf(String::isNotBlank) ?: defaultSendError(),
+                        hubAvailable = true,
+                    ),
                 )
             }
             if (!invocationOpen || invocationId != activeId) return@launch
+            val loaded = payload.catalog
             cachedCatalog = loaded
+            cachedEffortSpecs = payload.effortSpecs
             mutableState.update { current ->
                 val target = current.targetConversation
                 val upgradedChoice = when {
@@ -1164,9 +1264,14 @@ internal class AssistOverlayController(
                         choice = current.modelChoice,
                         target = target,
                         catalog = loaded,
+                        effortSpecs = payload.effortSpecs,
                     )
                 }
-                current.copy(modelCatalog = loaded, modelChoice = upgradedChoice)
+                current.copy(
+                    modelCatalog = loaded,
+                    modelEffortSpecs = payload.effortSpecs,
+                    modelChoice = upgradedChoice,
+                )
             }
         }
     }
@@ -1208,12 +1313,13 @@ internal class AssistOverlayController(
         choice: DigitalAssistantModelChoice,
         target: AssistTargetConversation,
         catalog: DigitalAssistantModelCatalog,
+        effortSpecs: Map<AssistModelMetaKey, AssistModelEffortSpec> = cachedEffortSpecs,
     ): DigitalAssistantModelChoice {
         if (choice.isDefault) return choice
         if (catalog.loading || catalog.error != null || !catalog.hubAvailable || catalog.groups.isEmpty()) {
             return choice
         }
-        val matched = matchModelChoiceInCatalog(choice, catalog)
+        val matched = matchModelChoiceInCatalog(choice, catalog, effortSpecs)
         if (matched != null) {
             if (matched != choice) {
                 if (target is AssistTargetConversation.Main) {
@@ -1311,6 +1417,8 @@ internal class AssistOverlayController(
     private fun resetProjectionForConversationSwitch() {
         sentTurns.clear()
         confirmedClientIds.clear()
+        workingSeenClientIds.clear()
+        heldProjection = null
         baselineItemIds = emptySet()
         baselineCaptured = false
         userModifiedTargetModel = false
@@ -1347,10 +1455,17 @@ internal class AssistOverlayController(
             baselineItemIds = baselineItemIds,
             baselineCaptured = baselineCaptured,
             confirmedClientIds = confirmedClientIds,
+            workingSeenClientIds = workingSeenClientIds,
         )
         if (projection.matchedClientIds.isNotEmpty()) {
             confirmedClientIds += projection.matchedClientIds
         }
+        projection.workingClientId?.let { workingSeenClientIds += it }
+        // A snapshot without the transcript (a resubscribe, another conversation's frame) says nothing about these
+        // turns: keep showing the last ones instead of emptying the card for a frame.
+        val held = heldProjection
+        if (projection.turns.isEmpty() && safeSnapshot.chatSnapshot?.items.isNullOrEmpty() && held != null) return held
+        heldProjection = projection.takeIf { it.turns.isNotEmpty() }
         return projection
     }
 
@@ -1432,6 +1547,8 @@ internal data class OverlayTurnsProjection(
     val turns: List<AssistOverlayTurn>,
     val awaitingReply: Boolean,
     val matchedClientIds: Set<String> = emptySet(),
+    /** This overlay's message the hub was seen working on in this snapshot, so its reply has begun. */
+    val workingClientId: String? = null,
 )
 
 /**
@@ -1476,19 +1593,41 @@ internal fun resolveModelChoiceForPick(
 internal fun matchModelChoiceInCatalog(
     choice: DigitalAssistantModelChoice,
     catalog: DigitalAssistantModelCatalog,
+    effortSpecs: Map<AssistModelMetaKey, AssistModelEffortSpec> = emptyMap(),
 ): DigitalAssistantModelChoice? {
     val pick = choice.pick ?: return choice
+    fun sanitizeEffort(candidate: ModelPick): ModelPick {
+        val modelId = candidate.model?.trim().orEmpty()
+        if (modelId.isEmpty() || effortSpecs.isEmpty()) return candidate
+        val spec = effortSpecs[AssistModelMetaKey(candidate.launcher, modelId)] ?: return candidate
+        if (spec.explicitNoEfforts) {
+            return if (candidate.effort != null) candidate.copy(effort = null) else candidate
+        }
+        val normalized = ModelPanel.normalizeEffort(candidate.effort)
+        if (normalized != null && spec.efforts.isNotEmpty() && normalized !in spec.efforts) {
+            return candidate.copy(effort = spec.defaultEffort)
+        }
+        return candidate
+    }
     for (group in catalog.groups) {
         val exact = group.options.firstOrNull { it.pick == pick }
-        if (exact != null) return exact.toChoice()
+        if (exact != null) {
+            val sanitized = sanitizeEffort(exact.pick)
+            return exact.toChoice().copy(pick = sanitized)
+        }
     }
     for (group in catalog.groups) {
         val sameModel = group.options.firstOrNull {
             it.pick.launcher == pick.launcher && it.pick.model == pick.model
         }
         if (sameModel != null) {
+            val upgradedPick = if (pick.effort.isNullOrBlank() && !sameModel.pick.effort.isNullOrBlank()) {
+                pick.copy(effort = sameModel.pick.effort)
+            } else {
+                pick
+            }
             return DigitalAssistantModelChoice(
-                pick = pick,
+                pick = sanitizeEffort(upgradedPick),
                 modelLabel = sameModel.modelLabel,
                 launcherLabel = sameModel.launcherLabel,
             )
@@ -1503,6 +1642,7 @@ internal fun projectOverlayTurns(
     baselineItemIds: Set<String>,
     baselineCaptured: Boolean = true,
     confirmedClientIds: Set<String> = emptySet(),
+    workingSeenClientIds: Set<String> = emptySet(),
 ): OverlayTurnsProjection {
     if (sentTurns.isEmpty()) return OverlayTurnsProjection(emptyList(), awaitingReply = false)
     val items = hub.chatSnapshot?.items.orEmpty()
@@ -1534,7 +1674,9 @@ internal fun projectOverlayTurns(
         -1
     }
 
+    val canonicalIds = hub.chatSnapshot?.canonicalItemIds.orEmpty()
     val projected = mutableListOf<AssistOverlayTurn>()
+    val turnTimes = HashMap<String, Instant?>()
     var lastMatchedUserClientId: String? = null
     if (firstIndex >= 0) {
         for (i in firstIndex until items.size) {
@@ -1589,11 +1731,20 @@ internal fun projectOverlayTurns(
                             text = body,
                             streaming = item.id in streamingIds,
                             delivery = AssistTurnDelivery.Sent,
+                            canonicalId = canonicalIds[item.id] ?: item.id,
                         )
                         lastMatchedUserClientId = null
                     }
                 }
             }
+            projected.lastOrNull()?.takeIf { it.id == item.id }?.let { turnTimes[it.id] = parseOverlayInstant(item.ts) }
+        }
+        // Live cards the assistant showed (view_show) since this overlay's first message, where the chat draws them.
+        val withCards = withOverlayLiveCards(projected, turnTimes, parseOverlayInstant(items[firstIndex].ts), hub.feedViews)
+        if (withCards.size != projected.size) {
+            if (withCards.last().isLiveCard) lastMatchedUserClientId = null
+            projected.clear()
+            projected += withCards
         }
     }
 
@@ -1633,14 +1784,70 @@ internal fun projectOverlayTurns(
         !last.id.startsWith("pending:") &&
         lastMatchedUserClientId != null &&
         lastMatchedUserClientId !in confirmedClientIds
+    // This overlay's message is in the transcript but the hub has not yet been seen working on it: its reply is still
+    // coming. The working flag follows the session list, which can lag the transcript or blink between snapshots, so
+    // on its own it would drop and bring back the "replying" row until the reply starts.
+    val lastSentClientId = lastMatchedUserClientId?.takeIf { last != null && last.fromUser && !last.id.startsWith("pending:") }
+    val replyNotStarted = lastSentClientId != null && lastSentClientId !in workingSeenClientIds
     val awaitingReply = last != null && (
         (last.fromUser &&
             last.delivery != AssistTurnDelivery.Failed &&
-            (hub.activeWorking || lastPendingUnconfirmed || lastTranscriptUserFresh)) ||
-            (last.isEventStrip && hub.activeWorking)
+            (hub.activeWorking || lastPendingUnconfirmed || lastTranscriptUserFresh || replyNotStarted)) ||
+            ((last.isEventStrip || last.isLiveCard) && hub.activeWorking)
         )
 
-    return OverlayTurnsProjection(projected, awaitingReply, matchedClientIds = matchedClientIds)
+    return OverlayTurnsProjection(
+        projected,
+        awaitingReply,
+        matchedClientIds = matchedClientIds,
+        workingClientId = lastSentClientId?.takeIf { hub.activeWorking },
+    )
+}
+
+/**
+ * [turns] with the conversation's live cards ([views], `view` feed items) put where the chat draws them: after the
+ * transcript item a card is anchored to (`after_item_id`), else by time among the turns ([turnTimes]); a card from
+ * before [since] (this overlay's first message) belongs to the conversation's history and is not shown. Each card once.
+ */
+internal fun withOverlayLiveCards(
+    turns: List<AssistOverlayTurn>,
+    turnTimes: Map<String, Instant?>,
+    since: Instant?,
+    views: List<FeedItem>,
+): List<AssistOverlayTurn> {
+    if (views.isEmpty() || turns.isEmpty()) return turns
+    val out = turns.toMutableList()
+    val times = HashMap(turnTimes)
+    val shown = out.mapNotNullTo(HashSet()) { it.viewRef }
+    for (view in views) {
+        val ref = view.ref?.takeIf(String::isNotBlank) ?: continue
+        if (view.kind != "view" || ref in shown) continue
+        val at = parseOverlayInstant(view.at)
+        val anchor = view.afterItemId?.let { after ->
+            out.indexOfLast { !it.isLiveCard && (it.id == after || it.canonicalId == after) }.takeIf { it >= 0 }
+        }
+        val position = when {
+            anchor != null -> {
+                var p = anchor + 1
+                while (p < out.size && out[p].isLiveCard) p++
+                p
+            }
+            at != null && since != null && !at.isBefore(since) ->
+                out.indexOfLast { turn -> times[turn.id]?.let { !it.isAfter(at) } == true } + 1
+            else -> continue
+        }
+        val card = AssistOverlayTurn(id = "view:$ref", fromUser = false, text = "", viewRef = ref)
+        out.add(position, card)
+        times[card.id] = at
+        shown += ref
+    }
+    return out
+}
+
+internal fun parseOverlayInstant(raw: String?): Instant? {
+    if (raw.isNullOrBlank()) return null
+    return runCatching { Instant.parse(raw) }.getOrNull()
+        ?: runCatching { OffsetDateTime.parse(raw).toInstant() }.getOrNull()
 }
 
 internal data class StrippedWireMessage(
@@ -1650,9 +1857,17 @@ internal data class StrippedWireMessage(
 
 private val ATTACHED_IMAGES_REGEX = Regex("<attached_images>[\\s\\S]*?</attached_images>\\s*")
 
+/**
+ * The tag the hub ends a card's answer with (docs/assistant/assistant-views.md "Persistent submission"), an HTML
+ * card's `html: true` payload included: machine text the chat never shows (`ContentPresentation.kt` "From card").
+ */
+private val CARD_ANSWER_TAG_REGEX =
+    Regex("""\n?<persona-action view="[^"<>]*" action="[^"<>]*">\{[^<>]*\}</persona-action>\s*\z""")
+
 internal fun stripOverlayWireTags(raw: String): StrippedWireMessage {
     val hasImage = ATTACHED_IMAGES_REGEX.containsMatchIn(raw)
     val cleaned = ProtocolCompatibility.stripContextBlocks(raw, "", trimTrailingWhitespace = true)
+        .replace(CARD_ANSWER_TAG_REGEX, "")
         .replace(ProtocolCompatibility.fileTag, "\n")
         .replace(ATTACHED_IMAGES_REGEX, "")
         .trim()

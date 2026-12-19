@@ -40,11 +40,21 @@ func autoUpgradeTo(t *testing.T, h *Manager, mk *upgradeMarket, dir, mid, v stri
 	if _, err := h.marketRead(ctx, mid); err != nil {
 		t.Fatal(err)
 	}
-	h.extensionUpgrades().upgrade(ctx)
+	upgradeWhenIdle(t, h)
 	waitLong(t, "running "+v, func() bool {
 		p := h.extensions.reg.Get("example-ui")
 		return p.Record.Version == v && h.extensions.view(ctx, p).Status == "running"
 	})
+}
+
+// upgradeWhenIdle runs one automatic-upgrade pass once example-ui's program has no call in flight. A pass that finds
+// it busy only waits for the next tick (the loop's), which a test never gets: on a busy runner the program just
+// started or upgraded could still be answering, and the pass did nothing.
+func upgradeWhenIdle(t *testing.T, h *Manager) {
+	t.Helper()
+	u := h.extensionUpgrades()
+	waitLong(t, "example-ui idle", func() bool { return u.busy("example-ui") == "" })
+	u.upgrade(context.Background())
 }
 
 // Before each automatic upgrade the extension's data is backed up; at most three backups are kept; the upgrade that
@@ -92,7 +102,7 @@ func TestExtensionAutoUpgradeRollbackRestoresData(t *testing.T) {
 	if _, err := h.marketRead(ctx, mid); err != nil {
 		t.Fatal(err)
 	}
-	h.extensionUpgrades().upgrade(ctx)
+	upgradeWhenIdle(t, h)
 	waitLong(t, "the rollback", func() bool {
 		_, d := call(t, mux, "GET", "/api/v1/plugins/example-ui/-/", phone, "")
 		n, _ := d["upgrade_note"].(map[string]any)
@@ -130,7 +140,7 @@ func TestExtensionAutoUpgradeHealthCheckAndPrepare(t *testing.T) {
 	if _, err := h.marketRead(ctx, mid); err != nil {
 		t.Fatal(err)
 	}
-	h.extensionUpgrades().upgrade(ctx)
+	upgradeWhenIdle(t, h)
 	var note map[string]any
 	waitLong(t, "the rollback", func() bool {
 		_, d := call(t, mux, "GET", "/api/v1/plugins/example-ui/-/", phone, "")
@@ -167,7 +177,7 @@ func TestExtensionAutoUpgradeRequiredBackupFails(t *testing.T) {
 	if _, err := h.marketRead(ctx, mid); err != nil {
 		t.Fatal(err)
 	}
-	h.extensionUpgrades().upgrade(ctx)
+	upgradeWhenIdle(t, h)
 	waitLong(t, "the failure", func() bool {
 		_, d := call(t, mux, "GET", "/api/v1/plugins/example-ui/-/", phone, "")
 		n, _ := d["upgrade_note"].(map[string]any)

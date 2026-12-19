@@ -102,11 +102,9 @@ func (s *Service) Routes(handle func(pattern string, fn http.HandlerFunc)) {
 		var in struct {
 			Revision *int64 `json:"revision,omitempty"`
 		}
-		if r.ContentLength != 0 {
-			if err := decodeBody(w, r, &in, 1<<12); err != nil {
-				writeBodyErr(w, err, err)
-				return
-			}
+		if err := decodeOptionalBody(w, r, &in, 1<<12); err != nil {
+			writeBodyErr(w, err, err)
+			return
 		}
 		changed(w, r, s.rollbackExecutionPools(r.Context(), in.Revision), map[string]any{})
 	}))

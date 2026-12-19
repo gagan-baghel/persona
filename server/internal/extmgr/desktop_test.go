@@ -129,7 +129,7 @@ func TestLinuxDesktopVNCProjection(t *testing.T) {
 
 	t.Run("module off", func(t *testing.T) {
 		h := newTestManager(t)
-		h.opts.Modules = moduleswitch.Off(screenShareModule)
+		h.SyncModules(moduleswitch.Off(screenShareModule))
 		box, asked := desktopNode(t, h, "box", "linux", &tiger)
 		if d := h.refreshDesktop(ctx, box); d != nil || asked() != 0 {
 			t.Fatalf("the module off: nothing reported, the node not asked: %+v (asked %d)", d, asked())

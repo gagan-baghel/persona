@@ -28,6 +28,7 @@ MODIFIERS = {
     'override', 'actual', 'expect', 'suspend', 'operator', 'infix', 'tailrec', 'external',
 }
 OPEN, CLOSE = '([{<', ')]}>'
+BRACKET_OPEN, BRACKET_CLOSE = '([{', ')]}'
 
 
 def _skip_ws(code, i):
@@ -80,24 +81,63 @@ def _strip_annotations(text):
     return ''.join(out)
 
 
+def _generic_end(code, start):
+    """End index of a balanced generic argument list at code[start] == '<', or -1 if it is a comparison."""
+    n = len(code)
+    angle = 0
+    bracket = 0
+    i = start
+    while i < n:
+        c = code[i]
+        if c == '-' and code.startswith('->', i):
+            i += 2
+            continue
+        if c in BRACKET_OPEN:
+            bracket += 1
+        elif c in BRACKET_CLOSE:
+            if bracket == 0:
+                return -1
+            bracket -= 1
+        elif bracket == 0:
+            if c == '<':
+                angle += 1
+            elif c == '>':
+                angle -= 1
+                if angle == 0:
+                    return i
+            elif c in '=;+-/%^!|' or (c == ':' and not code.startswith('::', i) and (i == start or code[i - 1] != ':')):
+                return -1
+            elif c == '&' and code.startswith('&&', i):
+                return -1
+        i += 1
+    return -1
+
+
 def parameters(code, start):
     """The top-level parameters of the list opening at code[start] == '('."""
-    depth, current, out, i = 0, [], [], start
-    while i < len(code):
+    depth, current, out, i, n = 0, [], [], start, len(code)
+    while i < n:
         c = code[i]
         if c == '-' and code.startswith('->', i):
             current.append('->')
             i += 2
             continue
-        if c in OPEN:
+        if c in BRACKET_OPEN:
             depth += 1
             if depth > 1:
                 current.append(c)
-        elif c in CLOSE:
+        elif c in BRACKET_CLOSE:
             depth -= 1
             if depth == 0:
                 out.append(''.join(current))
                 break
+            current.append(c)
+        elif c == '<' and depth == 1:
+            end = _generic_end(code, i)
+            if end >= 0:
+                current.append(code[i:end + 1])
+                i = end + 1
+                continue
             current.append(c)
         elif c == ',' and depth == 1:
             out.append(''.join(current))
@@ -110,16 +150,24 @@ def parameters(code, start):
 
 def split_top(text, sep):
     """[text] split at its first [sep] outside brackets and generics."""
-    depth = 0
-    for i, c in enumerate(text):
+    depth, i, n = 0, 0, len(text)
+    while i < n:
+        c = text[i]
         if c == '-' and text.startswith('->', i):
+            i += 2
             continue
-        if c in OPEN:
+        if c in BRACKET_OPEN:
             depth += 1
-        elif c in CLOSE and not (c == '>' and i and text[i - 1] == '-'):
+        elif c in BRACKET_CLOSE:
             depth -= 1
+        elif c == '<' and depth == 0:
+            end = _generic_end(text, i)
+            if end >= 0:
+                i = end + 1
+                continue
         elif c == sep and depth == 0:
             return text[:i], text[i + 1:]
+        i += 1
     return text, ''
 
 

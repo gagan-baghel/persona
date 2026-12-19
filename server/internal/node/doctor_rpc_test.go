@@ -193,3 +193,32 @@ func TestDoctorRPCWithoutThePreflight(t *testing.T) {
 		t.Errorf("runs %d", runs)
 	}
 }
+
+// n.doctorOptions wires AgyHooksFile for read-only reporting when Antigravity is installed, and node.doctor.fix
+// (InsideNode) never rewrites agy-hooks.
+func TestDoctorRPCReportsAgyHooksReadOnly(t *testing.T) {
+	e := newDoctorEnv(t)
+	e.healthy(t)
+	agyDir := filepath.Join(e.n.home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(agyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", e.n.home)
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", agyDir)
+
+	opts := e.n.doctorOptions()
+	if opts.AgyHooksFile != e.n.agyHooksFile() {
+		t.Fatalf("doctorOptions().AgyHooksFile = %q, want %q", opts.AgyHooksFile, e.n.agyHooksFile())
+	}
+	e.opts.AgyHooksFile = opts.AgyHooksFile
+	e.opts.InsideNode = true
+
+	rep := callDoctor(t, e, "node.doctor.fix", `{}`)
+	wantStatus(t, rep, agyHooksCheck, DoctorWarn, "")
+	if slices.Contains(rep.Fixed, agyHooksCheck) {
+		t.Fatalf("node.doctor.fix modified agy-hooks: %v", rep.Fixed)
+	}
+	if _, err := os.Stat(agyPluginFile(opts.AgyHooksFile, "hooks.json")); !os.IsNotExist(err) {
+		t.Fatalf("node.doctor.fix wrote agy plugin hooks: %v", err)
+	}
+}

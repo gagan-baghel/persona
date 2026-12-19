@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -31,6 +32,7 @@ type TodoContextHandoffRow struct {
 	Generator      string
 	Summary        string
 	MissingSources json.RawMessage
+	Metadata       json.RawMessage
 	SupersedesID   string
 	DeliveryStatus string
 	DeliveryError  string
@@ -42,7 +44,7 @@ type TodoContextHandoffRow struct {
 const todoContextHandoffCols = `id, operation_id, todo_id, source_machine, source_session, source_launcher, source_agent,
 	target_machine, target_session, target_launcher, target_agent,
 	source_ranges, brief_revision, diff_ref, strategy, generator, summary, missing_sources,
-	supersedes_id, delivery_status, delivery_error, created_at, updated_at, delivered_at`
+	supersedes_id, delivery_status, delivery_error, created_at, updated_at, delivered_at, metadata`
 
 func scanTodoContextHandoff(row pgx.Row) (*TodoContextHandoffRow, error) {
 	var r TodoContextHandoffRow
@@ -51,7 +53,7 @@ func scanTodoContextHandoff(row pgx.Row) (*TodoContextHandoffRow, error) {
 		&r.SourceMachine, &r.SourceSession, &r.SourceLauncher, &r.SourceAgent,
 		&r.TargetMachine, &r.TargetSession, &r.TargetLauncher, &r.TargetAgent,
 		&r.SourceRanges, &r.BriefRevision, &r.DiffRef, &r.Strategy, &r.Generator, &r.Summary, &r.MissingSources,
-		&r.SupersedesID, &r.DeliveryStatus, &r.DeliveryError, &r.CreatedAt, &r.UpdatedAt, &r.DeliveredAt,
+		&r.SupersedesID, &r.DeliveryStatus, &r.DeliveryError, &r.CreatedAt, &r.UpdatedAt, &r.DeliveredAt, &r.Metadata,
 	)
 	if err != nil {
 		return nil, err
@@ -59,9 +61,40 @@ func scanTodoContextHandoff(row pgx.Row) (*TodoContextHandoffRow, error) {
 	return &r, nil
 }
 
+// cleanHandoffText drops NUL and invalid UTF-8, which a TEXT column refuses (SQLSTATE 22021).
+func cleanHandoffText(s string) string {
+	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "")
+}
+
+// sanitizeTodoContextHandoffRow strips NUL from r's descriptive text and from the strings of its JSONB documents
+// (raw or escaped; JSONB refuses either with SQLSTATE 22P05): a snapshot of a predecessor's tool output can carry it
+// and must not fail the continuation (#34869). The identity columns (id, operation_id, todo_id, supersedes_id) are kept
+// as given, so a NUL there is refused rather than turned into another row's key, as is one in a JSON object key.
+func sanitizeTodoContextHandoffRow(r TodoContextHandoffRow) (TodoContextHandoffRow, error) {
+	for _, s := range []*string{
+		&r.SourceMachine, &r.SourceSession, &r.SourceLauncher, &r.SourceAgent,
+		&r.TargetMachine, &r.TargetSession, &r.TargetLauncher, &r.TargetAgent,
+		&r.BriefRevision, &r.Strategy, &r.Generator, &r.Summary, &r.DeliveryStatus, &r.DeliveryError,
+	} {
+		*s = cleanHandoffText(*s)
+	}
+	for _, doc := range []*json.RawMessage{&r.SourceRanges, &r.DiffRef, &r.MissingSources, &r.Metadata} {
+		clean, err := sanitizeSettingJSONB("todo_context_handoffs "+r.ID, *doc)
+		if err != nil {
+			return r, err
+		}
+		*doc = clean
+	}
+	return r, nil
+}
+
 // CreateTodoContextHandoff inserts r if no handoff exists for (todo_id, operation_id).
 // On conflict it returns the existing row with created=false so callers stay strictly idempotent.
 func (d *DB) CreateTodoContextHandoff(ctx context.Context, r TodoContextHandoffRow) (*TodoContextHandoffRow, bool, error) {
+	r, err := sanitizeTodoContextHandoffRow(r)
+	if err != nil {
+		return nil, false, err
+	}
 	sourceRanges := r.SourceRanges
 	if len(sourceRanges) == 0 {
 		sourceRanges = json.RawMessage(`[]`)
@@ -69,6 +102,10 @@ func (d *DB) CreateTodoContextHandoff(ctx context.Context, r TodoContextHandoffR
 	missingSources := r.MissingSources
 	if len(missingSources) == 0 {
 		missingSources = json.RawMessage(`[]`)
+	}
+	metadata := r.Metadata
+	if len(metadata) == 0 {
+		metadata = json.RawMessage(`{}`)
 	}
 	var diffRef any
 	if len(r.DiffRef) > 0 && string(r.DiffRef) != "null" {
@@ -87,18 +124,18 @@ func (d *DB) CreateTodoContextHandoff(ctx context.Context, r TodoContextHandoffR
 		id, operation_id, todo_id, source_machine, source_session, source_launcher, source_agent,
 		target_machine, target_session, target_launcher, target_agent,
 		source_ranges, brief_revision, diff_ref, strategy, generator, summary, missing_sources,
-		supersedes_id, delivery_status, delivery_error, created_at, updated_at, delivered_at
+		supersedes_id, delivery_status, delivery_error, created_at, updated_at, delivered_at, metadata
 	) VALUES (
 		$1, $2, $3, $4, $5, $6, $7,
 		$8, $9, $10, $11,
 		$12, $13, $14, $15, $16, $17, $18,
-		$19, $20, $21, $22, $23, $24
+		$19, $20, $21, $22, $23, $24, $25
 	) ON CONFLICT (todo_id, operation_id) DO NOTHING
 	RETURNING `+todoContextHandoffCols,
 		r.ID, r.OperationID, r.TodoID, r.SourceMachine, r.SourceSession, r.SourceLauncher, r.SourceAgent,
 		r.TargetMachine, r.TargetSession, r.TargetLauncher, r.TargetAgent,
 		[]byte(sourceRanges), r.BriefRevision, diffRef, r.Strategy, r.Generator, r.Summary, []byte(missingSources),
-		r.SupersedesID, r.DeliveryStatus, r.DeliveryError, r.CreatedAt, r.UpdatedAt, r.DeliveredAt,
+		r.SupersedesID, r.DeliveryStatus, r.DeliveryError, r.CreatedAt, r.UpdatedAt, r.DeliveredAt, []byte(metadata),
 	))
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return row, err == nil, err
@@ -111,8 +148,10 @@ func (d *DB) CreateTodoContextHandoff(ctx context.Context, r TodoContextHandoffR
 	return existing, false, err
 }
 
-// UpdateTodoContextHandoffDelivery updates the delivery outcome of handoff id.
+// UpdateTodoContextHandoffDelivery updates the delivery outcome of handoff id, its text without NUL (#34869).
 func (d *DB) UpdateTodoContextHandoffDelivery(ctx context.Context, id, targetMachine, targetSession, targetAgent, status, deliveryError string, at time.Time) (*TodoContextHandoffRow, error) {
+	targetMachine, targetSession, targetAgent = cleanHandoffText(targetMachine), cleanHandoffText(targetSession), cleanHandoffText(targetAgent)
+	status, deliveryError = cleanHandoffText(status), cleanHandoffText(deliveryError)
 	if at.IsZero() {
 		at = time.Now().UTC()
 	}

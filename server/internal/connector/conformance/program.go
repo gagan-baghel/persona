@@ -24,7 +24,7 @@ import (
 // What CheckProgram asks for, the way the hub does: a thread's page, an archive call's conversations.
 const (
 	programThreadLimit  = 20
-	programArchiveMost  = 20 // assistant/kb_sources.go: kbConnectorLimit
+	programArchiveMost  = 20 // assistant/knowledge/kb_sources.go: kbConnectorLimit
 	programArchiveCall  = 6  // calls to follow the archive's cursor to its end
 	programHistoryChats = 3  // conversations whose history is read back
 	programHistoryPages = 4  // pages read back in each
@@ -40,7 +40,7 @@ const (
 // or outbound.send (writes only run after explicit owner approval).
 var programCaps = []connector.Capability{connector.CapStatus, connector.CapTools, connector.CapActions, connector.CapEvents,
 	connector.CapInbox, connector.CapArchive, connector.CapItems, connector.CapLogin, connector.CapThreads, connector.CapFallback,
-	connector.CapRecall, connector.CapHistory, connector.CapHistoryAnchors, connector.CapCatalog, connector.CapOutboundSend}
+	connector.CapRecall, connector.CapHistory, connector.CapHistoryAnchors, connector.CapHistoryLocalAnchors, connector.CapCatalog, connector.CapOutboundSend}
 
 // ProgramOption tunes CheckProgram.
 type ProgramOption func(*programOptions)
@@ -402,6 +402,9 @@ func (p *probe) checkManifest(it extension.ConnectorItem) {
 	if p.has(connector.CapHistoryAnchors) && !p.has(connector.CapHistory) {
 		p.failf("declares history_anchors without history")
 	}
+	if p.has(connector.CapHistoryLocalAnchors) && !p.has(connector.CapHistoryAnchors) {
+		p.failf("declares history_local_anchors without history_anchors")
+	}
 }
 
 func (p *probe) snapshot() []observed {
@@ -650,7 +653,7 @@ func (p *probe) history() {
 					break
 				}
 			}
-			if page.Unreadable || page.Pace != nil || !page.More || len(page.Messages) == 0 {
+			if !page.Advances(q) && (page.Unreadable || page.Pace != nil || page.Deferred || !page.More) {
 				break
 			}
 			newer, q.Before = &page, page.Older

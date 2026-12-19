@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Route choices made on this phone for one pairing (docs/android/android.md "Connection addresses"). The hub's endpoint list never
- * overwrites them, and they are erased together with the pairing (unpair, revocation, pairing again).
+ * overwrites them. Re-pairing the same hub carries them over. Unpairing or revocation erases them.
  */
 data class EndpointOverrides(
     /** Canonical base URLs the user added (`scheme://host:port`, explicit port, IPv6 in brackets), oldest first. */

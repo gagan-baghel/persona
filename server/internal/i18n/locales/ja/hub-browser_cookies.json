@@ -5,5 +5,5 @@
   "err_bad_cookies": "インポートするCookieを読み取れません",
   "err_no_cookies": "インポートするCookieがありません",
   "err_which_sites": "どのサイトを消去しますか？",
-  "err_outdated": "このコンピューターのpersonadは古いため、まだCookieをインポートできません。再デプロイしてください"
+  "err_outdated": "このコンピューターの Persona は古いため、まだCookieをインポートできません。再デプロイしてください"
 }

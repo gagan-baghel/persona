@@ -4,6 +4,7 @@
 // "Load earlier and keep searching" pages back through the history, up to 20 pages a go.
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChatSearchHit, ChatSearchResults, SearchCategory } from "../../lib/chat-search";
+import { foldHolding } from "../../lib/chat-search-history";
 import { groupHits, searchChat, snippetParts } from "../../lib/chat-search-match";
 import type { Item } from "../../lib/types";
 import { t } from "../../i18n";
@@ -11,6 +12,7 @@ import { Button, Dialog, Spinner } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { Empty } from "../assistant/parts";
 import { composing } from "../../lib/send-history";
+import { useFoldSearch } from "./useFoldSearch";
 
 /** The wait after the last key before searching (Android's 200 ms). */
 const SETTLE_MS = 200;
@@ -37,6 +39,8 @@ export interface ChatSearchProps {
   onQuery: (q: string) => void;
   /** Loaded chat items searched by default when controlled `results` are not provided. */
   items?: Item[];
+  /** When set, fetches folded work ranges on demand while the search dialog is open. */
+  foldSession?: { mid: string; sid: string; history?: string };
   /** The folded work is being fetched for the search (useFoldSearch). */
   foldsLoading?: boolean;
   /** Some folded work is not searched (its fetch failed, or past the budget). */
@@ -46,7 +50,7 @@ export interface ChatSearchProps {
   hasMore: boolean;
   /** Pages back (up to 20) until the start, an error or `stop()`; `onPage` counts the pages in. */
   onLoadEarlier?: (onPage: (n: number) => void, stopped: () => boolean) => Promise<LoadOutcome> | void;
-  onPick: (hit: ChatSearchHit) => void;
+  onPick: (hit: ChatSearchHit, fold?: Item) => void;
   onClose: () => void;
   /** Controlled search results skip the default `searchChat` pass over `items`. */
   results?: ChatSearchResults;
@@ -68,6 +72,7 @@ export function ChatSearch({
   query,
   onQuery,
   items = NO_ITEMS,
+  foldSession,
   foldsLoading = false,
   foldsPartial = false,
   rounds,
@@ -104,13 +109,18 @@ export function ChatSearch({
     ? query.trim() !== "" && (Boolean(controlledSearching) || controlledResultsStale)
     : controlledSearching ?? effectiveApplied !== query;
   const activeQuery = hasControlledResults ? query : effectiveApplied;
+  const folds = useFoldSearch(foldSession?.mid ?? "", foldSession?.sid ?? "", foldSession?.history, items, Boolean(foldSession && open));
+  const searchableItems = useMemo(
+    () => (foldSession && folds.items.length ? [...items, ...folds.items] : items),
+    [foldSession, items, folds.items],
+  );
   // only while the panel shows: the query stays after a pick, and the chat keeps changing under it. A controlled
   // result set or matcher replaces searchChat but keeps the same debounce path.
   const results = useMemo(() => {
     if (!open) return NO_RESULTS;
     if (hasControlledResults) return controlledResultsStale ? NO_RESULTS : controlledResults;
-    return (searchItems ?? searchChat)(items, effectiveApplied);
-  }, [open, items, effectiveApplied, hasControlledResults, controlledResults, controlledResultsStale, searchItems]);
+    return (searchItems ?? searchChat)(searchableItems, effectiveApplied);
+  }, [open, searchableItems, effectiveApplied, hasControlledResults, controlledResults, controlledResultsStale, searchItems]);
   const groups = useMemo(() => groupHits(results.hits), [results.hits]);
 
   const [internalLoading, setInternalLoading] = useState(false);
@@ -165,11 +175,19 @@ export function ChatSearch({
     }
   };
 
+  const effectiveFoldsLoading = foldsLoading || (Boolean(foldSession) && folds.loading);
+  const effectiveFoldsPartial = foldsPartial || (Boolean(foldSession) && folds.partial);
+  const pickHit = (hit: ChatSearchHit) => {
+    const fold = foldSession && !items.some((i) => i.id === hit.itemId) ? foldHolding(folds.fetched, hit.itemId) : undefined;
+    if (fold !== undefined) onPick(hit, fold);
+    else onPick(hit);
+  };
+
   const count = `${results.hits.length}${results.truncated ? "+" : ""}`;
   const footer = (
     <div className="flex w-full min-w-0 items-center gap-3">
       <span role="status" className="min-w-0 flex-1 truncate text-[12px] text-ink-3">
-        {loadingEarlier ? t("chat-chatsearch.loading_pages", { count: loadedPages }) : notice ?? (foldsLoading ? t("chat-chatsearch.searching_folds") : foldsPartial ? t("chat-chatsearch.folds_partial") : hasMore ? "" : t("chat-chatsearch.at_start"))}
+        {loadingEarlier ? t("chat-chatsearch.loading_pages", { count: loadedPages }) : notice ?? (effectiveFoldsLoading ? t("chat-chatsearch.searching_folds") : effectiveFoldsPartial ? t("chat-chatsearch.folds_partial") : hasMore ? "" : t("chat-chatsearch.at_start"))}
       </span>
       {loadingEarlier ? (
         <Button tone="quiet" onClick={stopLoading}>
@@ -199,7 +217,7 @@ export function ChatSearch({
               const first = results.hits[0];
               if (first && !searching) {
                 e.preventDefault();
-                onPick(first);
+                pickHit(first);
               }
             }}
             placeholder={t("chat-chatsearch.placeholder")}
@@ -226,7 +244,7 @@ export function ChatSearch({
                     key={`${hit.itemId}/${i}`}
                     type="button"
                     role="listitem"
-                    onClick={() => onPick(hit)}
+                    onClick={() => pickHit(hit)}
                     className="flex w-full min-w-0 items-start gap-2 rounded-control px-2 py-2 text-left transition-colors hover:bg-hover"
                     data-search-result={category}
                   >

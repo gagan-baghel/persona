@@ -1,14 +1,22 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/webpublishadapt"
+	"github.com/nwverse/persona/server/internal/assistant/webpublishadapt/integration"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -82,7 +90,7 @@ func TestOriginNotedAtStart(t *testing.T) {
 	}
 
 	// A scheduled task: task, of the task, titled after it at once.
-	setTasks(s, Task{ID: "r", Title: "早报", Prompt: "给我今天的早报", Repeat: repeatDaily, Time: "09:00", Enabled: true})
+	setTasks(s, schedule.Task{ID: "r", Title: "早报", Prompt: "给我今天的早报", Repeat: schedule.RepeatDaily, Time: "09:00", Enabled: true})
 	run, err := runNow(t, s, "r")
 	if err != nil {
 		t.Fatal(err)
@@ -142,11 +150,12 @@ func TestOriginOfARequest(t *testing.T) {
 // prompt's first line (the sidebar's "This is an item from the inbox; as…").
 func TestInboxAgentOriginAndTitle(t *testing.T) {
 	h := agentHub(t)
+	h.enableTwin()
 	it := actionItem("lark:f1:11", time.Now())
 	it.Title = "张三问 1013 合了吗"
 	it.Agent = &InboxAgent{State: AgentQueued, Task: "查 1013 是否合入"}
-	h.inbox.items[it.ID] = it
-	h.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
+	h.Service.inbox.items[it.ID] = it
+	h.Service.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
 	id := it.Agent.SessionID
 	if o, ref := originOf(h.f, id); o != OriginInbox || ref != it.ID {
 		t.Fatalf("origin %q %q", o, ref)
@@ -161,29 +170,6 @@ func TestInboxAgentOriginAndTitle(t *testing.T) {
 	}
 }
 
-func TestGuessOrigin(t *testing.T) {
-	relay := prompts.RenderRelay(prompts.Relay{FromID: "abcd-1234", FromTitle: "1105 | 研究 | 竞品", Tool: "conversation_new", Hop: 1, MaxHops: 3, Text: "去查"})
-	ev := originEvidence{inbox: map[string]*InboxItem{"in": {ID: "mail:1"}}, tasks: map[string]string{"run": "morning"}}
-	for _, c := range []struct {
-		id, title, by, origin, ref string
-	}{
-		{"in", "随便什么", "", OriginInbox, "mail:1"},
-		{"run", "随便什么", "", OriginTask, "morning"},
-		{"x", "1101 | 定时 | 早报", titleByTask, OriginTask, ""},
-		{"x", "1101 | 收件箱 | 张三", titleByInbox, OriginInbox, ""},
-		{"x", "这是收件箱里的一件事，你作为我的 AI 分身先处理它…", "", OriginInbox, ""},
-		{"x", "⏰ 早报（定时任务）", "", OriginTask, ""},
-		{"x", relay, titleAuto, OriginSpawned, "abcd-1234"},
-		{"x", `<persona-context kind="instructions" title="给 Agent 的说明">` + "\n我在飞书「群」里用 /agent 叫你。", titleAuto, OriginLarkAgent, ""},
-		{"x", "帮我看看明天的会", titleAuto, OriginUser, ""},
-		{"x", "", "", OriginUser, ""},
-	} {
-		if o, ref := guessOrigin(c.id, c.title, c.by, ev); o != c.origin || ref != c.ref {
-			t.Errorf("guessOrigin(%q, %q, %q) = %q %q", c.id, c.title, c.by, o, ref)
-		}
-	}
-}
-
 // The backfill fills what has no origin yet from what the hub still knows, never touches one the start noted, and
 // can run again: nothing changes the second time, and a redo never takes one back to the user's.
 func TestBackfillOrigins(t *testing.T) {
@@ -194,15 +180,15 @@ func TestBackfillOrigins(t *testing.T) {
 	dir := "/home/me/.persona/assistant"
 	it := actionItem("mail:1", time.Now())
 	it.Title, it.Agent = "李四的周报", &InboxAgent{State: AgentDrafted, SessionID: "old-inbox"}
-	h.inbox.items[it.ID] = it
-	setTasks(h.Service, Task{ID: "r", Title: "早报", Repeat: repeatDaily, Time: "09:00", Enabled: true, RunSessionID: "old-task"})
+	h.Service.inbox.items[it.ID] = it
+	setTasks(h.Service, schedule.Task{ID: "r", Title: "早报", Repeat: schedule.RepeatDaily, Time: "09:00", Enabled: true, RunSessionID: "old-task"})
 
-	started, err := h.Start(ctx, StartParams{Text: "x", Origin: OriginExtension, OriginRef: "github"})
+	started, err := h.Service.Start(ctx, StartParams{Text: "x", Origin: OriginExtension, OriginRef: "github"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	relay := prompts.RenderRelay(prompts.Relay{FromID: "main", FromTitle: "主对话", Tool: "conversation_new", Hop: 1, MaxHops: 3, Text: "去查"})
-	h.titleNew("server", "old-spawned", time.Now())
+	h.Service.titleNew("server", "old-spawned", time.Now())
 	f.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: relay})
 	list := []proto.Session{
 		{SessionID: "main", Cwd: dir, Title: "早"},
@@ -214,7 +200,7 @@ func TestBackfillOrigins(t *testing.T) {
 		{SessionID: started.SessionID, Cwd: dir, Title: "x"},
 		{SessionID: "agent", Cwd: "/home/me/code/app", PaneID: "w1:p1", Title: "这是收件箱里的一件事"}, // not an assistant conversation
 	}
-	res, err := h.backfillOrigins(ctx, "server", list, false)
+	res, err := h.Service.backfillOrigins(ctx, "server", list, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,16 +223,16 @@ func TestBackfillOrigins(t *testing.T) {
 		t.Errorf("the AI 分身's old conversation is named after its item: %q", got)
 	}
 
-	again, err := h.backfillOrigins(ctx, "server", list, false)
+	again, err := h.Service.backfillOrigins(ctx, "server", list, false)
 	if err != nil || again.Checked != 0 || len(again.Filled) != 0 {
 		t.Fatalf("a second run: %+v %v", again, err)
 	}
 	// A redo over the hub's decorated list (titles over the first messages, the item forgotten) keeps what it found.
-	delete(h.inbox.items, it.ID)
+	delete(h.Service.inbox.items, it.ID)
 	f.setItems()
 	decorated := []proto.Session{{SessionID: "old-spawned", Cwd: dir, Assistant: true, Title: "1105 | 研究 | 竞品"},
 		{SessionID: "old-inbox", Cwd: dir, Assistant: true, Title: "1105 | 收件箱 | 李四的周报"}}
-	if _, err := h.backfillOrigins(ctx, "server", decorated, true); err != nil {
+	if _, err := h.Service.backfillOrigins(ctx, "server", decorated, true); err != nil {
 		t.Fatal(err)
 	}
 	if o, _ := originOf(f, "old-spawned"); o != OriginSpawned {
@@ -286,8 +272,7 @@ func TestBackfillRoute(t *testing.T) {
 	}
 }
 
-// The lists the manager decorates for the apps carry the origin of the assistant's conversations (fleet_sessions.go),
-// and a new origin is a change of the machine's list.
+// The lists the manager decorates for the apps carry the origin of the assistant's conversations.
 func TestFleetListsOrigins(t *testing.T) {
 	ft := newFleetTestNoStore(t)
 	s := ft.s
@@ -303,10 +288,6 @@ func TestFleetListsOrigins(t *testing.T) {
 	}
 	if c := listed(t, s, "server", "agent-0001"); c.Origin != "" {
 		t.Fatalf("an agent has no origin: %q", c.Origin)
-	}
-	old := map[string]SessionView{"conv-0001": {MachineID: "server", SessionID: "conv-0001"}}
-	if got := changedMachines(old, map[string]SessionView{"conv-0001": view}); len(got) != 1 || got[0] != "server" {
-		t.Fatalf("changed: %v", got)
 	}
 }
 
@@ -446,5 +427,218 @@ func TestOpenedByIsTheExtensionThatAsked(t *testing.T) {
 	s.publish(ctx)
 	if got := openedBy("old"); got != "" {
 		t.Fatalf("noted before opened_by was: %q", got)
+	}
+}
+
+func originBackfillFixture(t *testing.T, store Store, ids ...string) (*Service, *fakeHub) {
+	t.Helper()
+	f := newFakeHub().withMachine()
+	f.settings = &Settings{MachineID: "server"}
+	origins := map[string]*convOrigin{}
+	for _, id := range ids {
+		origins[id] = &convOrigin{MachineID: "server", Origin: OriginUser, By: originByBackfill}
+	}
+	if err := store.PutSetting(t.Context(), originsKey, origins); err != nil {
+		t.Fatal(err)
+	}
+	return newServiceOn(t, f, store), f
+}
+
+func TestOriginsSkipAndPruneAgentIntroducedSessionsInAssistantDir(t *testing.T) {
+	s, f := originBackfillFixture(t, &memStore{}, "sub")
+	row := proto.Session{SessionID: "sub", Assistant: true, Cwd: "/home/me/.persona/assistant"}
+	row.SetAgentIntroduced(true)
+	if isAssistantSession(&row, row.Cwd, s.id) || s.assistantsConversation(t.Context(), "server", row) {
+		t.Fatal("an agent-introduced session was classified as an assistant conversation")
+	}
+	s.publish(t.Context())
+	for _, machine := range []string{"other", "server"} {
+		if _, err := s.backfillOrigins(t.Context(), machine, []proto.Session{row}, false); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := originOf(f, "sub"); (got != "") != (machine == "other") {
+			t.Fatalf("after processing %s, published origin = %q", machine, got)
+		}
+	}
+}
+
+func TestBackfillOriginsRollsBackOnSaveError(t *testing.T) {
+	var saveErr error
+	base := &memStore{}
+	st := &storeOver{Store: base, putSetting: func(ctx context.Context, key string, val any) error {
+		if key == originsKey && saveErr != nil {
+			return saveErr
+		}
+		return base.PutSetting(ctx, key, val)
+	}}
+	s, f := originBackfillFixture(t, st, "sub")
+	rows := []proto.Session{{SessionID: "sub"}, {SessionID: "real", Assistant: true, Title: "Ordinary chat"}}
+	rows[0].SetAgentIntroduced(true)
+	saveErr = errors.New("db write failed")
+	for _, list := range [][]proto.Session{rows[:1], rows} {
+		if _, err := s.backfillOrigins(t.Context(), "server", list, false); !errors.Is(err, saveErr) {
+			t.Fatalf("backfill error = %v, want %v", err, saveErr)
+		}
+		s.publish(t.Context())
+		sub, _ := originOf(f, "sub")
+		real, _ := originOf(f, "real")
+		if sub != OriginUser || real != "" {
+			t.Fatalf("after failed save: sub = %q, real = %q", sub, real)
+		}
+	}
+	saveErr = nil
+	if res, err := s.backfillOrigins(t.Context(), "server", rows, false); err != nil || res.Filled[OriginUser] != 1 {
+		t.Fatalf("retry after save failure: %+v, %v", res, err)
+	}
+}
+
+func TestOriginsChangedQueuesConcurrentMachines(t *testing.T) {
+	s, f := originBackfillFixture(t, &memStore{})
+	f.sessions["other"] = nil
+	started, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	f.answerNodeLoopback(DeviceSessionItems, func(_ string, _ json.RawMessage) (any, error) {
+		close(started)
+		<-release
+		return map[string]any{"items": []proto.Item{}}, nil
+	})
+	s.originsChanged("server", []proto.Session{{SessionID: "first", Assistant: true}})
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first machine did not start its transcript read")
+	}
+	s.originsChanged("other", []proto.Session{{SessionID: "second", Title: "Ordinary chat", Assistant: true}})
+	unblock()
+	waitFor(t, "the other machine's queued backfill", func() bool {
+		o, _ := originOf(f, "second")
+		s.origins.mu.Lock()
+		defer s.origins.mu.Unlock()
+		return o == OriginUser && !s.origins.running
+	})
+}
+
+func TestBackfillPrunesInternalSubagentNotice(t *testing.T) {
+	s, f := originBackfillFixture(t, &memStore{}, "offline", "ordinary")
+	f.answerNode(DeviceSessionItems, func(_ string, raw json.RawMessage) (any, error) {
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		item := proto.Item{Role: "system", Kind: proto.KindNotice, Text: "Subagent · Worker"}
+		if p.SessionID == "ordinary" {
+			item = proto.Item{Role: "user", Kind: proto.KindText, Text: "Ordinary chat"}
+		}
+		return map[string]any{"items": []proto.Item{item}}, nil
+	})
+	live := []proto.Session{{SessionID: "live", Assistant: true, LogicalPlaceholder: true}}
+	for _, redo := range []bool{false, true} {
+		if res, err := s.backfillOrigins(t.Context(), "server", live, redo); err != nil || len(res.Filled) != 0 {
+			t.Fatalf("backfill redo=%v: %+v, %v", redo, res, err)
+		}
+	}
+	for id, want := range map[string]string{"live": OriginSubagent, "offline": OriginSubagent, "ordinary": OriginUser} {
+		if got, _ := originOf(f, id); got != want {
+			t.Fatalf("%s origin = %q, want %q", id, got, want)
+		}
+	}
+	s.fleet.rep.sessions = map[string]SessionView{}
+	for _, view := range f.lastSnapshot().Sessions {
+		s.fleet.rep.sessions[view.SessionID] = view
+	}
+	if other := s.decorateInventory("other", []proto.Session{live[0]}, true)[0]; other.IsSubagent || other.IsAgentIntroduced() {
+		t.Fatalf("subagent markers leaked across machines: %+v", other)
+	}
+	decorated := s.decorateInventory("server", live, true)
+	if len(decorated) != 1 || !decorated[0].IsSubagent || !decorated[0].IsAgentIntroduced() || decorated[0].Origin != "" {
+		t.Fatalf("expected a hidden subagent, got %+v", decorated)
+	}
+	if _, err := s.backfillOrigins(t.Context(), "server", decorated, true); err != nil {
+		t.Fatal(err)
+	}
+	if origin, _ := originOf(f, "live"); origin != OriginSubagent {
+		t.Fatalf("redo with decorated rows lost the subagent origin: %q", origin)
+	}
+}
+
+func TestDecorateInventorySameHostView(t *testing.T) {
+	s := newFleetTestNoStore(t).s
+	view := SessionView{MachineID: "m1", SessionID: "shared", Title: "Private title", Archived: true,
+		Tags: []string{"tag"}, Origin: OriginInbox, OriginRef: "mail:1", OpenedBy: "example",
+		ModelPick: &proto.ModelPick{Launcher: "test"}, Queued: []string{"queued"}, Undelivered: []proto.UndeliveredMessage{{ID: "pending"}}}
+	s.fleet.rep.sessions = map[string]SessionView{"shared": view}
+	row := func(machine string) proto.Session {
+		return s.decorateInventory(machine, []proto.Session{{SessionID: "shared", Title: "Local", Assistant: true, LogicalPlaceholder: true}}, true)[0]
+	}
+	if got := row("m1"); got.Title != view.Title || !got.Archived || got.Tags == nil || len(*got.Tags) != 1 || got.Origin != view.Origin ||
+		got.OriginRef != view.OriginRef || got.OpenedBy != view.OpenedBy || got.ModelPick == nil || len(got.Queued) != 1 || got.Undelivered == nil {
+		t.Fatalf("local view did not apply: %+v", got)
+	}
+	if got := row("m4"); got.Title != "Local" || got.Archived || got.Tags != nil || got.Origin != "" ||
+		got.OriginRef != "" || got.OpenedBy != "" || got.ModelPick != nil || len(got.Queued) != 0 || got.Undelivered != nil {
+		t.Fatalf("metadata leaked across machines: %+v", got)
+	}
+}
+
+type webPublishTestHub struct {
+	Hub
+	webpublishadapt.HubClient
+	cfg assistantwire.ArtifactBusConfig
+}
+
+func (h *webPublishTestHub) ArtifactsConfig(context.Context) (assistantwire.ArtifactBusConfig, error) {
+	return h.cfg, nil
+}
+func (h *webPublishTestHub) ArtifactsConversationList(context.Context, assistantwire.ArtifactConversationListParams) (assistantwire.ArtifactConversationListResult, error) {
+	return assistantwire.ArtifactConversationListResult{}, nil
+}
+
+func TestAgentWebPublishDiscoveryAndExternalOriginRefusal(t *testing.T) {
+	ctx := context.Background()
+	st, fh := &memStore{}, newFakeHub().withMachine()
+	hub := &webPublishTestHub{Hub: fh, cfg: assistantwire.ArtifactBusConfig{Enabled: true, PublicOrigin: "https://pages.example.com"}}
+	s := New(Options{Hub: hub, Store: func() Store { return st }, Logf: testLogf(t)})
+	s.SetExtensions(integration.Manager(t))
+	fh.setSessions("server",
+		proto.Session{MachineID: "server", SessionID: "ag-owner", Title: "Build page"},
+		proto.Session{MachineID: "server", SessionID: "ag-ext", Title: "Ext worker"},
+		proto.Session{MachineID: "server", SessionID: "ag-inbox", Title: "Inbox worker"},
+		proto.Session{MachineID: "server", SessionID: "ag-lark", Title: "Lark worker"},
+	)
+	if _, err := s.recordExternalAgentOrigin(ctx, assistantwire.AgentExternalOriginParams{MachineID: "server", SessionID: "ag-ext", Role: assistantwire.AgentExternalRoleExtension, Extension: "ext_a"}); err != nil {
+		t.Fatal(err)
+	}
+	s.inbox.init()
+	s.inbox.mu.Lock()
+	s.inbox.items["lark:c1:1"] = &InboxItem{ID: "lark:c1:1", Source: "lark", Chain: []InboxChainEntry{{Kind: ChainAgent, Link: &InboxChainLink{Type: LinkSession, MachineID: "server", SessionID: "ag-inbox"}}}}
+	s.inbox.loaded.Store(true)
+	s.inbox.mu.Unlock()
+	s.originSet(ctx, "server", "conv-lark", OriginLarkAgent, "chat1", "")
+	s.todos.mu.Lock()
+	s.todos.loaded, s.todos.todos = true, map[string]*Todo{"todo_lark": {ID: "todo_lark", Origin: "conv-lark", Agents: []TodoAgent{{MachineID: "server", SessionID: "ag-lark"}}}}
+	s.todos.mu.Unlock()
+
+	listHas := func(sid string) bool {
+		return toolListed(s.sessionMCPTools(ctx, "server", sid, false, false), assistantwire.ArtifactToolName)
+	}
+	call := func(sid, orig string) proto.ToolResult {
+		return s.mcpCallWithOrigin(ctx, "server", sid, assistantwire.ArtifactToolName, json.RawMessage(`{"action":"list"}`), false, orig)
+	}
+	if !listHas("ag-owner") || call("ag-owner", "").IsError {
+		t.Fatal("owner Agent must discover and call web_publish")
+	}
+	if !listHas("") || !call("", "").IsError {
+		t.Fatal("shared discovery must list web_publish while unattributed empty-session call fails closed")
+	}
+	for _, sid := range []string{"ag-ext", "ag-inbox", "ag-lark", "ag-unknown"} {
+		if listHas(sid) || !call(sid, "").IsError {
+			t.Errorf("%s must neither discover nor call web_publish", sid)
+		}
+	}
+	if !call("ag-owner", OriginInbox).IsError {
+		t.Fatal("node-attested origin=inbox must be refused")
 	}
 }

@@ -15,13 +15,14 @@ Existing tags: 发布
 
 # Direction memory (newest first; source records)
 ## Outcomes
-- [todo-demo/machine-demo/session-demo/3/1] 周四灰度已完成 https://example.com/pr/42 · 2026-10-30T03:00:00Z · agent_reported · not supervisor-accepted
+- [todo-demo/machine-demo/session-demo/3/1] 周四灰度已完成 https://example.com/pr/42 · 2026-10-30T03:00:00Z · agent_reported · not supervisor-accepted · reported by an agent
 ## Effective decisions and reasons (distinct IDs stay separate)
-- [todo-demo/machine-demo/session-demo/3/1/decision/1] 哪天灰度？ → 周四灰度; reason: 周五有冻结; result: 周四灰度已完成; source time: 2026-10-30T03:00:00Z · agent_reported · not supervisor-accepted
+- [todo-demo/machine-demo/session-demo/3/1/decision/1] 哪天灰度？ → 周四灰度; reason: 周五有冻结; result: 周四灰度已完成; source time: 2026-10-30T03:00:00Z · agent_reported · not supervisor-accepted · reported by an agent
 ## Pitfalls
-- 不要只看旧摘要 · 2026-10-30T03:00:00Z · agent_reported · not supervisor-accepted
+- 不要只看旧摘要 · 2026-10-30T03:00:00Z · agent_reported · not supervisor-accepted · reported by an agent
 
 # Related chats
+“I” in a related-chat summary refers to 示例用户.
 
 ## lark-f1
 State (recorded by the source): merged (2026-10-30)

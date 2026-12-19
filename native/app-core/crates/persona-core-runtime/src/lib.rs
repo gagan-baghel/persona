@@ -654,7 +654,7 @@ fn refused(error: DecodeError) -> String {
 fn payload_step(session: &mut Session, chat: &str, payload: Payload) -> Result<Option<Step>, String> {
     let step = match payload {
         Payload::Latest { body } => {
-            session.received(transport::decode_latest(body.as_bytes()).map_err(refused)?.into_batch())
+            session.latest(transport::decode_latest(body.as_bytes()).map_err(refused)?.into_batch())
         }
         Payload::Newer { body } => {
             session.after(transport::decode_newer(body.as_bytes()).map_err(refused)?.into_batch())
@@ -665,8 +665,9 @@ fn payload_step(session: &mut Session, chat: &str, payload: Payload) -> Result<O
                 has_more,
                 history,
                 to_seq,
+                committed_to_seq,
             } = transport::decode_latest(body.as_bytes()).map_err(refused)?;
-            session.reload(items, history, to_seq, has_more)
+            session.reload_with_committed(items, history, to_seq, committed_to_seq, has_more)
         }
         Payload::Older { body } => {
             let page = transport::decode_latest(body.as_bytes()).map_err(refused)?;
@@ -716,6 +717,7 @@ fn batch(wire: WireBatch, backlog: bool) -> Result<Batch, String> {
         history: wire.history,
         from_seq: wire.from_seq,
         to_seq: wire.to_seq,
+        committed_to_seq: wire.committed_to_seq,
         backlog,
         has_more: wire.has_more,
         more_after: wire.more_after,
@@ -724,7 +726,7 @@ fn batch(wire: WireBatch, backlog: bool) -> Result<Batch, String> {
 
 fn apply(session: &mut Session, event: ChatEvent) -> Result<Step, String> {
     Ok(match event {
-        ChatEvent::Latest { batch: b } => session.received(batch(b, true)?),
+        ChatEvent::Latest { batch: b } => session.latest(batch(b, true)?),
         ChatEvent::Pushed { batch: b } => {
             let backlog = b.backlog;
             session.received(batch(b, backlog)?)
@@ -734,8 +736,9 @@ fn apply(session: &mut Session, event: ChatEvent) -> Result<Step, String> {
             items_json,
             history,
             to_seq,
+            committed_to_seq,
             has_more,
-        } => session.reload(items_from(&items_json)?, history, to_seq, has_more),
+        } => session.reload_with_committed(items_from(&items_json)?, history, to_seq, committed_to_seq, has_more),
         ChatEvent::Older { items_json, has_more } => session.older(items_from(&items_json)?, has_more),
         ChatEvent::Range {
             fold_id,

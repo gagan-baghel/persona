@@ -5,19 +5,9 @@ import PersonaWire
 
 extension APIClient {
     struct AccountsResponse: Decodable { var accounts: [MailAccount] }
-    struct MessagesResponse: Decodable {
-        var messages: [MailSummary]
-        var hasMore: Bool
-        enum CodingKeys: String, CodingKey { case messages; case hasMore = "has_more" }
-    }
     struct MessageResponse: Decodable { var message: MailMessage }
-    struct MailboxesResponse: Decodable { var mailboxes: [Mailbox] }
 
     func mailAccounts() async throws -> [MailAccount] { try await get("/api/v1/mail/accounts", as: AccountsResponse.self).accounts }
-    func mailMessages(account: String?, mailbox: String = "INBOX", beforeUID: UInt32? = nil, query: String = "") async throws -> MessagesResponse {
-        try await get("/api/v1/mail/messages", query: ["account_id": account ?? "", "mailbox": mailbox, "limit": "40",
-                                                         "before_uid": beforeUID.map { String($0) } ?? "", "q": query])
-    }
     func mailMessage(account: String, uid: UInt32, mailbox: String) async throws -> MailMessage {
         try await get("/api/v1/mail/messages/\(account)/\(uid)", query: ["mailbox": mailbox], as: MessageResponse.self).message
     }

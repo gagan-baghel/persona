@@ -5,7 +5,7 @@ import { readFileSync, existsSync, statSync } from "node:fs";
 import { dirname, resolve, extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
-import { build } from "esbuild";
+import { build } from "vite";
 const web = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const [mainPort = "10305", publicPort = "10306"] = process.argv.slice(2);
 const machine = "synthetic-computer", sessionID = "synthetic-session", manager = "assistant";
@@ -21,7 +21,7 @@ const messages = [
   ...Array.from({ length: 99 }, (_, i) => ({ message_id: `message-${i + 3}`, role: i % 2 ? "assistant" : "user", text: `Synthetic historical message ${i + 3}.` })),
 ];
 let shares = []; let selections = new Map(); let activePublicShare = null; let prepared = new Map(); let previewCounter = 0; let creation = 0; let mode = "ok";
-const publicHeaders = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, noarchive", "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; worker-src 'none'" };
+const publicHeaders = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, noarchive", "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; worker-src 'none'" };
 const json = (res, data, status = 200) => { res.writeHead(status, { ...publicHeaders, "Content-Type": "application/json" }); res.end(JSON.stringify(data)); };
 const project = (rows, tools = false) => rows.map(({ execution, ...m }) => ({ ...m, ...(tools && execution ? { execution } : {}) }));
 const choose = (selection) => selection.mode === "all" ? messages : selection.mode === "from" ? messages.slice(messages.findIndex((m) => m.message_id === selection.from_message_id)) : messages.filter((m) => selection.message_ids.includes(m.message_id));
@@ -51,18 +51,24 @@ async function api(req, res, url, publicHost) {
   if (p === "/api/v1/agent-shares") {
     if (req.method === "POST") {
       if (!body.acknowledgement?.insecure_transport || !prepared.has(body.acknowledgement?.preview_id)) return json(res, { code: "preview_required" }, 409);
-      const rows = choose(body.selection); const share = { share_id: `share-${++creation}`, revision: 1, content_version: 1, selection: { mode: body.selection.mode, count: rows.length }, include_future: body.include_future, show_tools: body.show_tools, created_at: stamp(), updated_at: stamp(), expires_at: new Date(Date.now() + body.expires_in_days * 86400000).toISOString(), status: "active", publication_status: body.include_future ? "live" : "frozen", pause_reason: null };
-      shares.push(share); selections.set(share.share_id, rows); activePublicShare = share.share_id; return json(res, { share, public_url: `http://127.0.0.1:${publicPort}/share/${token}` }, 201);
+      const publicURL = `http://127.0.0.1:${publicPort}/share/${token}`;
+      const rows = choose(body.selection); const share = { share_id: `share-${++creation}`, revision: 1, content_version: 1, selection: { mode: body.selection.mode, count: rows.length }, include_future: body.include_future, show_tools: body.show_tools, created_at: stamp(), updated_at: stamp(), expires_at: new Date(Date.now() + body.expires_in_days * 86400000).toISOString(), status: "active", publication_status: body.include_future ? "live" : "frozen", pause_reason: null, public_url: publicURL };
+      shares.push(share); selections.set(share.share_id, rows); activePublicShare = share.share_id; return json(res, { share, public_url: publicURL }, 201);
     }
     return json(res, { shares });
   }
   if (p.startsWith("/api/v1/agent-shares/")) {
     const id = p.split("/")[4], share = shares.find((s) => s.share_id === id); if (!share) return json(res, {}, 404);
     if (p.endsWith("/messages")) return json(res, { revision: share.revision, content_version: share.content_version, ...paginate(project(share.status === "active" ? selections.get(id) : [], share.show_tools), url.searchParams.get("cursor")) });
+    if (p.endsWith("/link") && req.method === "POST") {
+      if (share.status !== "active") return json(res, {}, 404);
+      share.public_url ||= `http://127.0.0.1:${publicPort}/share/${token}`;
+      return json(res, { share, public_url: share.public_url, preserved_previous: true });
+    }
     if (req.method === "PATCH" || req.method === "DELETE") {
       if (body.expected_revision !== share.revision) return json(res, { code: "revision_conflict" }, 409);
       share.revision++; share.content_version++;
-      if (req.method === "DELETE") { share.status = "revoked"; return json(res, { share_id: id, revision: share.revision, status: "revoked" }); }
+      if (req.method === "DELETE") { share.status = "revoked"; delete share.public_url; return json(res, { share_id: id, revision: share.revision, status: "revoked" }); }
       for (const key of ["show_tools", "include_future", "expires_at"]) if (key in body) share[key] = body[key];
       if (body.selection) { const rows = choose(body.selection); selections.set(id, rows); share.selection = { mode: body.selection.mode, count: rows.length }; }
       if (body.remove_message_ids) { const rows = selections.get(id).filter((m) => !body.remove_message_ids.includes(m.message_id)); selections.set(id, rows); share.selection.count = rows.length; }
@@ -84,17 +90,23 @@ async function api(req, res, url, publicHost) {
   return json(res, {});
 }
 // Compile the actual pre-sharing worker and its actual transitive helpers, not a stand-in algorithm.
-const legacy = await build({ entryPoints: [resolve(web, "src/sw.ts")], bundle: true, write: false, format: "iife", target: "es2022", plugins: [{
-  name: "baseline-worker",
-  setup(build) {
-    build.onLoad({ filter: /\.ts$/ }, ({ path }) => {
+// Vite's own build (no config file): each TypeScript module's source is the one at 307790f7b, resolved as today.
+const legacy = await build({
+  configFile: false, root: web, logLevel: "silent",
+  build: { write: false, target: "es2022", minify: false, lib: { entry: resolve(web, "src/sw.ts"), formats: ["iife"], name: "legacyWorker" } },
+  plugins: [{
+    name: "baseline-worker",
+    enforce: "pre",
+    load(id) {
+      const path = id.split("?")[0];
+      if (!path.endsWith(".ts")) return null;
       if (!path.startsWith(resolve(web, "src") + "/")) throw new Error("Legacy worker left its source graph");
       const repoPath = `web/${path.slice(web.length + 1)}`;
-      return { contents: execFileSync("git", ["-C", resolve(web, ".."), "show", `307790f7b:${repoPath}`], { encoding: "utf8" }), loader: "ts", resolveDir: dirname(path) };
-    });
-  },
-}] });
-const oldWorker = legacy.outputFiles[0].text;
+      return execFileSync("git", ["-C", resolve(web, ".."), "show", `307790f7b:${repoPath}`], { encoding: "utf8" });
+    },
+  }],
+});
+const oldWorker = (Array.isArray(legacy) ? legacy[0] : legacy).output[0].code;
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".png": "image/png", ".woff2": "font/woff2" };
 function server(publicHost) {
   const s = createServer(async (req, res) => {

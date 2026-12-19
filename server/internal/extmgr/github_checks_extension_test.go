@@ -95,7 +95,7 @@ func TestGitHubSnapshotExtensionRateLimit(t *testing.T) {
 }
 
 // standaloneGitHubConnector models an installed standalone GitHub extension (like github 0.5.3 / *proc.Conn):
-// it does NOT implement githubwire.Connector, exposes only prose read tools, and reports status + auth source.
+// it exposes only prose read tools, and reports status + auth source.
 type standaloneGitHubConnector struct {
 	mu      sync.Mutex
 	host    string
@@ -208,9 +208,6 @@ func TestGitHubExtensionGetAndConnectedDeviceFlow(t *testing.T) {
 	h.githubExt.apiRoot = srv.URL
 
 	ext := &standaloneGitHubConnector{auth: serve.AuthView{Source: githubwire.SourceDevice}}
-	if _, builtin := any(ext).(githubwire.Connector); builtin {
-		t.Fatal("fixture must not implement built-in githubwire.Connector")
-	}
 	if err := h.connectors.Add(ext); err != nil {
 		t.Fatal(err)
 	}
@@ -222,6 +219,10 @@ func TestGitHubExtensionGetAndConnectedDeviceFlow(t *testing.T) {
 		t.Fatal("GitHubConnected = false for signed-in standalone GitHub extension")
 	}
 
+	if _, _, available, err := h.PRChecks(ctx, "o/r", 9); available || err != nil || reqCount.Load() != 0 {
+		t.Fatal("a prose-only connector must leave snapshots unavailable")
+	}
+
 	var pr struct {
 		Merged bool   `json:"merged"`
 		SHA    string `json:"merge_commit_sha"`
@@ -231,6 +232,10 @@ func TestGitHubExtensionGetAndConnectedDeviceFlow(t *testing.T) {
 		t.Fatalf("GitHubGet PR = ok=%v err=%v pr=%+v", ok, err, pr)
 	}
 
+	// The legacy reader can still use the saved choice while auth.get is unavailable.
+	ext.mu.Lock()
+	ext.authErr = &rpc.Error{Code: serve.CodeNoCapability}
+	ext.mu.Unlock()
 	var cmpResp struct {
 		Status string `json:"status"`
 	}
@@ -312,6 +317,11 @@ func TestGitHubExtensionGetMachineAuthErrorsAndGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// An extension reporting a machine does not grant access to it.
+	if ok, err := h.GitHubGet(ctx, "/repos/o/r/pulls/9", nil); ok || err != nil || devs.requests != 0 {
+		t.Fatalf("unselected machine: ok=%v err=%v node_requests=%d", ok, err, devs.requests)
+	}
+	h.cfg.GitHub = &githubwire.Config{Auth: githubwire.AuthConfig{FromMachine: "box"}}
 	var pr map[string]any
 	ok, err := h.GitHubGet(ctx, "/repos/o/r/pulls/9", &pr)
 	if !ok || err != nil || pr["merged"] != true {
@@ -354,6 +364,9 @@ func TestGitHubExtensionGetMachineAuthErrorsAndGuards(t *testing.T) {
 	ext.mu.Unlock()
 	if !h.GitHubConnected(ctx) {
 		t.Fatal("rate-limited extension should still report GitHubConnected=true")
+	}
+	if _, reset, available, err := h.PRChecks(ctx, "o/r", 9); !available || reset.IsZero() || err != nil {
+		t.Fatalf("rate-limited snapshot: available=%v reset=%v err=%v", available, reset, err)
 	}
 	if ok, err := h.GitHubGet(ctx, "/repos/o/r/pulls/9", &pr); !ok || err == nil || !strings.Contains(err.Error(), "429") {
 		t.Fatalf("rate-limited GitHubGet = ok=%v err=%v", ok, err)

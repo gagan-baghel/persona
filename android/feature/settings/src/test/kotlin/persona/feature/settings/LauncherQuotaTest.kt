@@ -20,6 +20,7 @@ import persona.core.designsystem.Tone
 import java.io.IOException
 import java.time.Instant
 import java.time.ZoneId
+import java.util.Locale
 
 /** "Quota" on a launcher's page (docs/integrations/launchers.md "Quota"): numbers read as on iOS and the web; reading, ↻ and a failed ↻. */
 // Robolectric: the words come from the app's resources, in Simplified Chinese (robolectric.properties).
@@ -34,8 +35,8 @@ class LauncherQuotaTest {
     @Test fun amountsReadByTheirUnit() {
         assertEquals("$496 / $800", QuotaText.amount(res, w(ratio = 0.62, used = 496.0, limit = 800.0, unit = "usd")))
         assertEquals("$12.50 / $50.00", QuotaText.amount(res, w(used = 12.5, limit = 50.0, unit = "usd")))
-        assertEquals("6401 / 1 万", QuotaText.amount(res, w(ratio = 0.64, used = 6401.0, limit = 10000.0, unit = "credits")))
-        assertEquals("8400 / 50 万 token", QuotaText.amount(res, w(used = 8400.0, limit = 500000.0, unit = "tokens")))
+        assertEquals("6.4K / 10K", QuotaText.amount(res, w(ratio = 0.64, used = 6401.0, limit = 10000.0, unit = "credits")))
+        assertEquals("8.4K / 500K token", QuotaText.amount(res, w(used = 8400.0, limit = 500000.0, unit = "tokens")))
         assertEquals("3 / 100 次", QuotaText.amount(res, w(used = 3.0, limit = 100.0, unit = "requests")))
         // percent, or no numbers: the ratio
         assertEquals("已用 42%", QuotaText.amount(res, w(ratio = 0.42, used = 42.0, limit = 100.0, unit = "percent")))
@@ -47,14 +48,30 @@ class LauncherQuotaTest {
     }
 
     @Test fun countsMoneyAndUsage() {
-        assertEquals("287", QuotaText.count(res, 287.0))
-        assertEquals("1.2 万", QuotaText.count(res, 12000.0))
-        assertEquals("2.1 亿", QuotaText.count(res, 210552323.0))
-        assertEquals("60.1 亿", QuotaText.count(res, 6.012e9))
         assertEquals("123", QuotaText.money(123.12))
         assertEquals("9.90", QuotaText.money(9.9))
-        assertEquals("287 次 · 2.1 亿 token · $123", QuotaText.usage(res, QuotaUsage("今日", 287, 210552323, 123.12)))
-        assertEquals("3 次 · 1200 token", QuotaText.usage(res, QuotaUsage("今日", 3, 1200)))
+        assertEquals("287 次 · 211M token · $123", QuotaText.usage(res, QuotaUsage("今日", 287, 210552323, 123.12)))
+        assertEquals("3 次 · 1.2K token", QuotaText.usage(res, QuotaUsage("今日", 3, 1200)))
+    }
+
+    @Test fun tokenAndAdjacentQuotaBoundariesInEveryLanguage() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        data class Example(val locale: Locale, val usage: String, val requests: String, val credits: String, val tokens: String)
+        val examples = listOf(
+            Example(Locale.ENGLISH, "12K requests · 1K tokens", "10K / 10K requests", "10K / 10K", "999 / 1K tokens"),
+            Example(Locale.SIMPLIFIED_CHINESE, "12K 次 · 1K token", "10K / 10K 次", "10K / 10K", "999 / 1K token"),
+            Example(Locale.JAPANESE, "12K回・1Kトークン", "10K / 10K回", "10K / 10K", "999 / 1Kトークン"),
+        )
+        for (example in examples) {
+            val config = android.content.res.Configuration(context.resources.configuration).apply { setLocale(example.locale) }
+            val localized = context.createConfigurationContext(config).resources
+            assertEquals(example.locale.toString(), example.usage, QuotaText.usage(localized, QuotaUsage("today", 12000, 1000)))
+            assertEquals(example.locale.toString(), example.requests, QuotaText.amount(localized, w(used = 9999.0, limit = 10000.0, unit = "requests")))
+            assertEquals(example.locale.toString(), example.credits, QuotaText.amount(localized, w(used = 9999.0, limit = 10000.0, unit = "credits")))
+            assertEquals(example.locale.toString(), example.tokens, QuotaText.amount(localized, w(used = 999.0, limit = 1000.0, unit = "tokens")))
+            assertEquals(example.locale.toString(), "999K / 1M", QuotaText.amount(localized, w(used = 999499.0, limit = 999500.0, unit = "credits")))
+            assertEquals(example.locale.toString(), "-1K / 1K", QuotaText.amount(localized, w(used = -999.6, limit = 999.6, unit = "credits")))
+        }
     }
 
     @Test fun tonesTitlesAndTrouble() {

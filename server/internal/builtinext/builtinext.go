@@ -7,7 +7,7 @@
 // it in the init of the module's file, under the module's build constraint. With the module left out of the build
 // nothing is provided: the subcommand is unknown and the extension host registers no such extension, exactly as
 // before the extension existed. Switched off in the `modules` setting (moduleswitch), the extension host gets nothing
-// either (VolcSpeech, VoiceExtension), so it registers and starts no such extension; the program stays a subcommand
+// either (StandardExtensions, VoiceExtension), so it registers and starts no such extension; the program stays a subcommand
 // of the binary, which only a build without the module removes, and nothing in the manager runs it.
 //
 // Everything is provided while the program initializes, before main runs, and only read afterwards.
@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 )
@@ -44,7 +45,9 @@ func AddProgram(module, name, summary string, run Program) {
 		panic("builtinext: program " + name + " provided twice")
 	}
 	programs[name] = program{run, summary, module}
-	moduleswitch.Provided("builtinext.AddProgram", module, func(s moduleswitch.Set) bool { return !ProgramOff(s, name) })
+	if module != "" {
+		moduleswitch.Provided("builtinext.AddProgram", module, func(s moduleswitch.Set) bool { return !ProgramOff(s, name) })
+	}
 }
 
 // ProgramOff reports whether name is a module's program and s has that module switched off: the extension host
@@ -75,55 +78,46 @@ func ProgramUsage(command string) string {
 	return b.String()
 }
 
-// Volc is what the extension host shows of the built-in Volcengine speech extension (internal/modules/volc,
-// docs/extensions/volcengine-speech.md): its ids and the choices of its settings form.
-type Volc struct {
-	// ExtensionID is the extension's id; TranscriptionContribution and SpeechContribution its contributions' ids.
-	ExtensionID, TranscriptionContribution, SpeechContribution string
-	// StatusPage is its page's id, SecretKey the name of its key's secret.
-	StatusPage, SecretKey string
-	// Voices and ASRModels are the form's choices, the default first.
-	Voices, ASRModels []string
-}
-
-var volc = moduleswitch.NewPort[Volc]("builtinext.ProvideVolc")
-
-// ProvideVolc provides the Volcengine speech extension under its module's id (init only).
-func ProvideVolc(module string, v Volc) { volc.Provide(module, v) }
-
-// VolcSpeech is the Volcengine speech extension, if its module is in this build and s has it on (the `modules`
-// setting the manager started with): switched off, the extension host registers no such extension.
-func VolcSpeech(s moduleswitch.Set) (Volc, bool) { return volc.Get(s) }
-
 // Voice is what the extension host needs of the built-in voice extension (internal/modules/voice, `personad voice`,
 // docs/assistant/voice.md): the id of its transcription contribution, the meeting transcription a hub without a
 // chosen one uses, and how its settings merge, which the host reads to say what the extension lacks.
 type Voice struct {
 	// TranscriptionContribution is the id of its transcription contribution.
 	TranscriptionContribution string
+	// PackageVersion is the version of the official voice package that carries this build's voice code (#28665): an
+	// installed official package of a lower version runs older code, and the host runs this built-in in its place.
+	PackageVersion string
 	// GatewayProvider is the upstream a quota gateway extension's settings give the extension (config, its name and
 	// API key), serialized as the extension reads PERSONA_VOICE_GATEWAY_CONFIG; false when they give none.
 	GatewayProvider func(config json.RawMessage, name, key string) (json.RawMessage, bool)
+	// VolcProvider is the upstream the Volcengine Speech extension's key gives the extension (its name, its key; #1229):
+	// one key for meetings and calls.
+	VolcProvider func(name, key string) (json.RawMessage, bool)
 	// State is what the extension lacks before a conversation can start ("" nothing) and the settings it does not
 	// take, merged as the extension merges them; an error when they do not merge (the extension says why itself).
 	State func(VoiceSources) (setup string, warnings []string, err error)
-	// FormURL is the address in the settings form config ("" none).
-	FormURL func(config json.RawMessage) string
-	// FormTTSURL is the streaming TTS endpoint address in the settings form config ("" none).
-	FormTTSURL func(config json.RawMessage) string
 	// Handler serves the extension's HTTP side in this process on a configuration as hub.json gives it, reaching
 	// the hub at hubURL with hubToken: the manager's end-to-end tests of meeting transcription run it so.
 	Handler func(config json.RawMessage, hubURL, hubToken string, logger *log.Logger) (http.Handler, error)
+	// ShortenTranscriptionWaits shortens, for the rest of the process, how long the transcription jobs Handler runs
+	// wait in wall-clock time for a live window's last replies (settle) and a replay window's (quiet): those tests'
+	// stand-in answers at once. Called before any job runs.
+	ShortenTranscriptionWaits func(settle, quiet time.Duration)
 }
 
 // VoiceSources are where the voice extension's settings come from (the extension's own Sources).
 type VoiceSources struct {
-	// Form is the settings form, Key and TTSKey its secrets ("set" when only whether each is set is known).
+	// Form is the settings form, Key, STTKey and TTSKey its secrets ("set" when only whether each is set is known).
 	Form   json.RawMessage
 	Key    string
+	STTKey string
 	TTSKey string
-	// HubJSON is the config of the hub.json entry the extension took over; Gateway the upstream a quota gateway gives.
-	HubJSON, Gateway json.RawMessage
+	// AvatarKey, AvatarRoomAPIKey and AvatarRoomAPISecret are the avatar stage's secrets (#29340), "set" likewise.
+	AvatarKey, AvatarRoomAPIKey, AvatarRoomAPISecret string
+	// HubJSON is the config of the hub.json entry the extension took over; Gateway the upstream a quota gateway gives;
+	// Volc the upstream the Volcengine Speech extension's key gives; DeepSeek the upstream the DeepSeek Speech
+	// extension's settings and key give.
+	HubJSON, Gateway, Volc, DeepSeek json.RawMessage
 }
 
 var voice = moduleswitch.NewPort[Voice]("builtinext.ProvideVoice")

@@ -17,6 +17,11 @@ const (
 	TodoBlockerStateSatisfied = "satisfied"
 	// TodoBlockerStateCancelled indicates the blocker edge was explicitly cancelled.
 	TodoBlockerStateCancelled = "cancelled"
+
+	// N-1 writers use these values during a rollback. They remain canonical in
+	// storage for the old readers and become satisfied/pr_merged after scanning.
+	todoBlockerStateResolvedLegacy  = "resolved"
+	todoBlockerKindExternalPRLegacy = "external_pr"
 )
 
 // TodoBlockerRow persists one pull-based blocker edge for a to-do under todos_v2 (#15731).
@@ -141,6 +146,18 @@ func ScanTodoBlocker(row pgx.Row) (*TodoBlockerRow, error) {
 	)
 	if err != nil {
 		return nil, err
+	}
+	if r.State == todoBlockerStateResolvedLegacy {
+		r.State = TodoBlockerStateSatisfied
+		if r.ObservedAt == nil {
+			r.ObservedAt = r.ResolvedAt
+			if r.ObservedAt == nil {
+				r.ObservedAt = &r.UpdatedAt
+			}
+		}
+	}
+	if r.Kind == todoBlockerKindExternalPRLegacy {
+		r.Kind = "pr_merged"
 	}
 	return &r, nil
 }
@@ -277,7 +294,7 @@ func reactivateSatisfiedTodoDoneDependentsTx(ctx context.Context, tx pgx.Tx, pre
 		SET state = $4, edge_epoch = b.edge_epoch + 1, updated_at = $2,
 		    observed_at = NULL, resolved_at = NULL, wake_pending = false
 		FROM todos AS t
-		WHERE b.todo_id = t.id AND b.target_ref = $1 AND b.kind = 'todo_done' AND b.state = $3
+		WHERE b.todo_id = t.id AND b.target_ref = $1 AND b.kind = 'todo_done' AND b.state IN ($3, 'resolved')
 		  AND ($5::text[] IS NULL OR b.todo_id = ANY($5))
 		  AND (t.done_at IS NULL OR t.start_error <> '') AND t.done_by <> 'cancelled'
 		  AND COALESCE(t.execution_state, 'idle') IN ('idle', 'queued', 'start_failed')

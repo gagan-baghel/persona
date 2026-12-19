@@ -193,9 +193,10 @@ func TestAttachedGraceThenErrorThenBack(t *testing.T) {
 	if err := p.Call(context.Background(), "demo.pid", struct{}{}, &n); err != nil || n != os.Getpid() {
 		t.Fatal(n, err)
 	}
-	if lines := hubLines(o); !strings.Contains(strings.Join(lines, "|"), "connected after") {
-		t.Fatalf("the host's lines %q", lines)
-	}
+	// The state turns running before up() logs that it connected, so the line may follow the state by a moment.
+	waitFor(t, "the host's connected line", func() bool {
+		return strings.Contains(strings.Join(hubLines(o), "|"), "connected after")
+	})
 
 	time.Sleep(OfflineGrace + 100*time.Millisecond) // a program restarted after a long time up
 	lost := time.Now()

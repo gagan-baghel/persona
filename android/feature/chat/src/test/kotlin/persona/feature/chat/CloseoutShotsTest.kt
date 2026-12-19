@@ -169,9 +169,9 @@ class CloseoutShotsTest {
                 rule.onNodeWithText("Added a test for the restart path").assertIsDisplayed()
                 rule.onNodeWithText("PR #128").assertIsDisplayed()
                 rule.onNodeWithTag("closeout-claim-merged-confirmed", useUnmergedTree = true).assertIsDisplayed()
-                rule.onNodeWithText("Hub confirmed", useUnmergedTree = true).assertIsDisplayed()
+                rule.onNodeWithText("Persona server confirmed", useUnmergedTree = true).assertIsDisplayed()
                 rule.onNodeWithTag("closeout-claim-deployed-unchecked", useUnmergedTree = true).assertIsDisplayed()
-                rule.onNodeWithText("Not checked by the hub", useUnmergedTree = true).assertIsDisplayed()
+                rule.onNodeWithText("Not checked by the Persona server", useUnmergedTree = true).assertIsDisplayed()
                 // the reply keeps its words and loses exactly the block
                 rule.onNodeWithText("The import now retries once", substring = true).assertIsDisplayed()
                 rule.onAllNodesWithText("<closeout", substring = true).assertCountEquals(0)
@@ -180,8 +180,8 @@ class CloseoutShotsTest {
 
                 work = contradicted; rows.value = listOf(agent(summary(contradicted)).copy(waiting = false, rev = 2)); settle()
                 rule.onNodeWithTag("closeout-claim-merged-contradicted", useUnmergedTree = true).assertIsDisplayed()
-                rule.onNodeWithText("Hub found it isn't merged", useUnmergedTree = true).assertIsDisplayed()
-                rule.onNodeWithText("Hub found it isn't deployed", useUnmergedTree = true).assertIsDisplayed()
+                rule.onNodeWithText("Persona server found it isn't merged", useUnmergedTree = true).assertIsDisplayed()
+                rule.onNodeWithText("Persona server found it isn't deployed", useUnmergedTree = true).assertIsDisplayed()
                 rule.onNodeWithText("A review of the pull request").assertIsDisplayed()
                 shot("card-contradicted-${variant(s, d)}")
 

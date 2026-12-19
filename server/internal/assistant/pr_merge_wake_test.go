@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_repo_pr
+
 package assistant
 
 import (
@@ -11,18 +13,6 @@ import (
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
-
-func pendingPRMerged(s *Service, id, url string) (superviseSignal, bool) {
-	b := &s.supervise
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for _, g := range b.pending {
-		if g.Todo == id && g.Kind == sigPRMerged && normalizePRKey(g.PRURL) == normalizePRKey(url) {
-			return g, true
-		}
-	}
-	return superviseSignal{}, false
-}
 
 func TestGoldenPRMergedWakeLanguages(t *testing.T) {
 	const pr1 = "https://github.com/example/app/pull/42"
@@ -110,7 +100,7 @@ func TestPRMergedWakeUnparkedOpenTaskTransition(t *testing.T) {
 	if !ok {
 		t.Fatal("unparked PR transition to merged did not queue sigPRMerged")
 	}
-	if !g.urgent() || !supervisionBatchImmediate(g) {
+	if !g.immediate() {
 		t.Fatalf("sigPRMerged should be urgent and batch-immediate: %+v", g)
 	}
 
@@ -334,11 +324,14 @@ func TestPRMergedWakeIdempotentAcrossSweepsAndRestart(t *testing.T) {
 		t.Fatalf("initial merge wake failed: %q", f1.notices())
 	}
 
-	// Repeated sweep on the same service must not re-emit.
+	setDeliveryGate(t, s1, deliveryGateLive)
+	s1.watchDeploy(ctx, task.ID, deployWatch{PR: prURL, State: deployOut, Since: now, Merged: true})
+	s1.writeTaskDelivery(ctx, task.ID, s1.heldDelivery(ctx, task.ID, deployResult{State: deployOut}, true), true)
+	setDeliveryGate(t, s1, deliveryGateMerged)
 	s1.sweepPRStatuses(ctx, now.Add(2*deployRecheck))
 	sendPendingPRConflicts(t, s1)
-	if len(f1.notices()) != 1 {
-		t.Fatalf("repeated sweep emitted duplicate wake: %q", f1.notices())
+	if got := todoNow(s1, task.ID); len(f1.notices()) != 1 || got.DoneAt != nil || got.Delivery == nil || got.Delivery.Gate != "" {
+		t.Fatalf("policy change or replay closed the task or duplicated a wake: %q", f1.notices())
 	}
 
 	// Restart service sharing the same persisted store and reloaded open task -> still 0 new wakes.

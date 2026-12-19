@@ -42,6 +42,7 @@ internal fun ComposeContentTestRule.reselectAgentsTab() {
 internal fun agentsDependencies(
     sessions: List<Session>, machines: List<Machine>, pins: List<String> = emptyList(), mutes: List<String> = emptyList(),
     pinnedSpaces: List<String> = emptyList(), mutedSpaces: List<String> = emptyList(),
+    connectionState: ConnectionState = ConnectionState.Online, wiring: AgentsWiring = AgentsWiring.Empty,
 ): AgentsDependencies = object : AgentsDependencies {
     private val repository = object : SessionsRepository {
         override val sessions = MutableStateFlow(sessions)
@@ -54,7 +55,7 @@ internal fun agentsDependencies(
         override suspend fun resolve(id: String, resolution: Resolution) = Unit
     }
     private val hub = object : HubConnection {
-        override val state = MutableStateFlow(ConnectionState.Online)
+        override val state = MutableStateFlow(connectionState)
         override val events = MutableSharedFlow<ServerEvent>()
         override fun reconnect() = Unit
         override fun send(message: JsonObject) = true
@@ -81,6 +82,7 @@ internal fun agentsDependencies(
     override fun connection() = hub
     override fun sender() = outgoing
     override fun preferences() = stored
+    override fun wiring() = wiring
     override fun machines(): MachineManagement? = null
 }
 

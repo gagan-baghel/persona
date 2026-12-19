@@ -95,13 +95,6 @@ func IsOfficialMarket(spec string) bool {
 	if err != nil {
 		return false
 	}
-	if got.Kind == "git" {
-		u, err := url.Parse(got.URL)
-		if err == nil && (strings.EqualFold(u.Hostname(), "github.com") || strings.EqualFold(u.Hostname(), "ssh.github.com")) {
-			return strings.EqualFold(strings.TrimSuffix(strings.Trim(path.Clean(u.Path), "/"), ".git"), want.Owner+"/"+want.Repo)
-		}
-		return false
-	}
 	if got.Kind != "https" {
 		return false
 	}
@@ -109,11 +102,11 @@ func IsOfficialMarket(spec string) bool {
 	if err != nil || u.Scheme != "https" || u.Port() != "" && u.Port() != "443" {
 		return false
 	}
-	p := strings.Split(strings.Trim(u.Path, "/"), "/")
+	p := strings.Split(strings.Trim(path.Clean("/"+u.Path), "/"), "/")
 	ownerRepo := func(i int) bool {
 		return len(p) > i+1 && strings.EqualFold(p[i], want.Owner) && strings.EqualFold(p[i+1], want.Repo)
 	}
-	switch strings.ToLower(u.Hostname()) {
+	switch normalizeDNSName(u.Hostname()) {
 	case "raw.githubusercontent.com", "raw.github.com":
 		return len(p) >= 4 && ownerRepo(0) && p[len(p)-1] == IndexFile
 	case "api.github.com":

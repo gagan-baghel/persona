@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -102,6 +103,54 @@ class MessagePointerMenuTest {
         assertNull(menu.pointerAnchor)
     }
 
+    @Test
+    @Config(qualifiers = "en-w400dp-h900dp-xhdpi")
+    fun offlineAssistantAndAgentShowDifferentAvailabilityInTheLongPressMenu() {
+        val assistant = IdleRewindTestChat(assistant = true)
+        val agent = IdleRewindTestChat(assistant = false)
+        var showAssistant by mutableStateOf(false)
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                key(showAssistant) {
+                    if (showAssistant) assistant.Page(ChatRenderStyle.Assistant) else agent.Page(ChatRenderStyle.Agent)
+                }
+            }
+        }
+        agent.longPressMessage(rule)
+        rule.onNodeWithText("Edit (Not running)").assertIsNotEnabled()
+        rule.onNodeWithText("Rewind to here (Not running)").assertIsNotEnabled()
+
+        rule.runOnIdle { showAssistant = true }
+        assistant.longPressMessage(rule)
+        rule.onNodeWithText("Edit").assertIsEnabled()
+        rule.onNodeWithText("Rewind to here").assertIsEnabled()
+    }
+
+    @Test
+    @Config(qualifiers = "en-w400dp-h900dp-xhdpi")
+    fun assistantStyleAlsoLetsAnOfflineSessionEditAndRewindConversationOnly() {
+        val chat = IdleRewindTestChat(assistant = false)
+        rule.setContent { PersonaTheme(reduceMotion = true) { chat.Page(ChatRenderStyle.Assistant) } }
+
+        chat.longPressMessage(rule)
+        rule.onNodeWithText("Edit").assertIsEnabled()
+        rule.onNodeWithText("Rewind to here").assertIsEnabled().performClick()
+        rule.onNodeWithText(resources.getString(R.string.chat_rewind_confirm_assistant_note)).assertExists()
+        rule.onNodeWithText(resources.getString(R.string.chat_rewind_code_and_conversation)).assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "en-w400dp-h900dp-xhdpi")
+    fun aLocalQueuedMessageDisablesBothActionsWhileTheAssistantIsAtRest() {
+        val chat = IdleRewindTestChat(assistant = true)
+        chat.queueMessage()
+        rule.setContent { PersonaTheme(reduceMotion = true) { chat.Page(ChatRenderStyle.Assistant) } }
+
+        chat.longPressMessage(rule)
+        rule.onNodeWithText("Edit (Messages queued)").assertIsNotEnabled()
+        rule.onNodeWithText("Rewind to here (Messages queued)").assertIsNotEnabled()
+    }
+
     private data class Render(val pointer: Boolean, val target: MessageTarget, val rewindBlock: String?, val generation: Int)
 
     @Test fun bothPresentationsKeepActionOrderEnabledStateResultsAndFollowUps() {
@@ -118,6 +167,7 @@ class MessagePointerMenuTest {
                             onNotice = { events += "notice:$it" }, onFork = { events += "fork:$it" },
                             rewind = RewindMenu(render.rewindBlock) { target, restore -> events += "rewind:${target.id}:$restore" },
                             onDelete = { events += "delete:${it.id}" },
+                            onSelectMessages = { events += "select:${it.id}" },
                             share = ShareCardSource("Claude", null, "space › tab"))
                     }
                 }
@@ -137,6 +187,7 @@ class MessagePointerMenuTest {
             val expected = messageActions(target, writes = true, forward = false, extras = extras)
             open(pointer, target)
             assertActionOrder(expected, target)
+            rule.onNodeWithText(label(MessageAction.SelectMessages, target)).assertDoesNotExist()
             for (action in expected) {
                 open(pointer, target)
                 rule.onNodeWithText(label(action, target)).performClick()
@@ -146,6 +197,7 @@ class MessagePointerMenuTest {
                         val clipboard = context.getSystemService(ClipboardManager::class.java)
                         assertEquals(target.text, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
                     }
+                    MessageAction.Translate -> Unit
                     MessageAction.Select -> {
                         assertEquals(target, menu.selecting)
                         assertNull(menu.target)
@@ -169,6 +221,8 @@ class MessagePointerMenuTest {
                         rule.waitForIdle()
                         assertEquals("rewind:${target.id}:${RewindRestore.CodeAndConversation}", events.last())
                     }
+                    MessageAction.RewindCode, MessageAction.Usage, MessageAction.SelectMessages ->
+                        error("Only available as placed actions")
                     MessageAction.Delete -> assertEquals("delete:${target.id}", events.last())
                 }
             }

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { t } from "../../i18n";
+import { withModelSource } from "../../lib/model-copy";
 import { suggestModelId, typedModelProblem, type ModelIdSuggestionCandidate } from "../../lib/model-id-input";
 import type { ProviderModel } from "../../lib/providers";
 import { Icon } from "../../ui/icons";
@@ -86,7 +87,7 @@ export function ApiModelSelect({
           )}
           {models.map((item) => (
             <option key={item.id} value={item.id}>
-              {item.name && item.name !== item.id ? `${item.name} (${item.id})` : item.id}
+              {[item.name && item.name !== item.id ? `${item.name} (${item.id})` : item.id, withModelSource(item.owned_by)].filter(Boolean).join(" · ")}
             </option>
           ))}
         </select>

@@ -20,10 +20,17 @@ vi.mock("../../lib/panel", async (original) => ({
   ...(await original<typeof import("../../lib/panel")>()),
   openPanel: (p: unknown) => panels.opened.push(p),
 }));
+import { setToken } from "../../lib/api";
 import { loadPages } from "../../lib/lazy-page";
+import { resetSignedURLCache } from "../../lib/url-sign";
+import { mockUrlSignFetch } from "../../test/url-sign-fixture";
+import { t } from "../../i18n";
 import { ActionRow } from "./ActionRow";
 import { forgetExpanded } from "./expanded";
+import { ChatActionsContext } from "./chat-actions";
+import { NoticeRow } from "./Steps";
 import { Answer, UserBubble } from "./SegmentView";
+import { ThinkingRow } from "./ThinkingRow";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 globalThis.ResizeObserver ??= class {
@@ -62,12 +69,15 @@ afterEach(() => {
 });
 
 describe("a Codex file change (G001)", () => {
-  it("counts its patch's lines and opens it in the changes panel", () => {
+  it("counts its patch's lines, folds its diff open in place and opens it in the changes panel", () => {
     render(step(use("Edit", { file_path: "/w/src/a.ts", change: "update", diff: "@@ -1,2 +1,3 @@\n keep\n-old\n+new\n+more" }), result("update /w/src/a.ts")));
     expect(host.textContent).toContain("+2");
     expect(host.textContent).toContain("-1");
-    openRow();
     expect(document.querySelector("[data-diff-line]")).toBeNull();
+    openRow();
+    expect([...document.querySelectorAll("[data-diff-line]")].map((l) => l.getAttribute("data-diff-line"))).toEqual(["same", "del", "add", "add"]);
+    expect(panels.opened).toEqual([]);
+    act(() => host.querySelector<HTMLButtonElement>("[data-open-changes]")!.click());
     expect(panels.opened).toEqual([
       expect.objectContaining({ kind: "changes", mid: "m", sid: "s", at: { path: "/w/src/a.ts", call: "c1" } }),
     ]);
@@ -223,11 +233,24 @@ describe("plans and questions (G017)", () => {
 });
 
 describe("photos sent with a message (G026)", () => {
+  beforeEach(() => {
+    resetSignedURLCache();
+    setToken("tok-test");
+    vi.stubGlobal("fetch", mockUrlSignFetch());
+  });
+  afterEach(() => {
+    resetSignedURLCache();
+    vi.unstubAllGlobals();
+  });
+
   it("draws them over the bubble and opens them in the viewer", async () => {
     act(() => root.render(<UserBubble msg={{ id: "u1", text: "看图", images: [], contexts: [], photos: ["/tmp/persona/a.jpg", "/tmp/persona/b.png"] }} mid="m" sid="s" />));
+    await flush();
     const thumbs = host.querySelectorAll<HTMLImageElement>("[data-attached-photos] img");
     expect(thumbs).toHaveLength(2);
     expect(thumbs[0].getAttribute("src")).toContain("/machines/m/file/thumb?path=%2Ftmp%2Fpersona%2Fa.jpg");
+    expect(thumbs[0].getAttribute("src")).toContain("sig=v1.test");
+    expect(thumbs[0].getAttribute("src")).not.toContain("token=");
     act(() => button((b) => b.getAttribute("aria-label")?.startsWith("图片 2") ?? false).click());
     // the viewer is a chunk of its own (LazyImageViewer.tsx), drawn once it is in
     const viewer = await vi.waitFor(() => {
@@ -235,17 +258,131 @@ describe("photos sent with a message (G026)", () => {
       expect(v).not.toBeNull();
       return v;
     });
+    await flush();
     expect(viewer!.querySelector("img")?.getAttribute("src")).toContain("/machines/m/file/download?path=%2Ftmp%2Fpersona%2Fb.png");
+    expect(viewer!.querySelector("img")?.getAttribute("src")).toContain("sig=v1.test");
   });
 
-  it("falls back from the thumbnail to the file, then to a glyph", () => {
+  it("falls back from the thumbnail to the file, then to a glyph", async () => {
     act(() => root.render(<UserBubble msg={{ id: "u1", text: "", images: [], contexts: [], photos: ["/tmp/persona/a.jpg"] }} mid="m" sid="s" />));
+    await flush();
     const img = () => host.querySelector<HTMLImageElement>("[data-attached-photos] img");
     expect(img()!.getAttribute("src")).toContain("/file/thumb?");
+    expect(img()!.getAttribute("src")).toContain("sig=v1.test");
     act(() => { img()!.dispatchEvent(new Event("error")); });
+    await flush();
     expect(img()!.getAttribute("src")).toContain("/file/download?");
+    expect(img()!.getAttribute("src")).toContain("sig=v1.test");
     act(() => { img()!.dispatchEvent(new Event("error")); });
     expect(img()).toBeNull();
     expect(host.querySelector("[data-attached-photos] button svg")).not.toBeNull();
+  });
+});
+
+describe("cut full_size recovery in user bubbles, thinking, notices, and copy", () => {
+  it("offers Show full text on cut user bubbles, expands on click, and copies complete text", async () => {
+    const rawText = "长提问开头\n…（已截断，共 90000 字节）";
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      const msg = {
+        id: "u-cut#0",
+        text: rawText,
+        images: [],
+        contexts: [],
+        rawInput: [{ id: "u-cut#0", seq: 1, role: "user" as const, kind: "text" as const, text: rawText, full_size: 90_000 }],
+      };
+      act(() => root.render(
+        <ChatActionsContext.Provider value={{ draftKey: "m/s", canCompose: false, speaker: "Persona", title: "Chat", images: () => [] }}>
+          <UserBubble msg={msg} mid="m" sid="s" />
+        </ChatActionsContext.Provider>,
+      ));
+      expect(host.textContent).toContain("长提问开头");
+      expect(host.textContent).not.toContain("共 90000 字节");
+      const more = host.querySelector<HTMLButtonElement>("[data-full-text]")!;
+      expect(more).not.toBeNull();
+
+      await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-messageactions.copy_message")}"]`)!.click());
+      await flush();
+      expect(full.calls).toEqual(["u-cut#0"]);
+      expect(writeText).toHaveBeenCalledWith("全部的输出\n第二行");
+      expect(host.textContent).toContain("全部的输出\n第二行");
+      expect(host.querySelector("[data-full-text]")).toBeNull();
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  it("loads complete text for Quote, Use as context, and Select text on cut user bubbles", async () => {
+    const { onDraftEvent, setQuotes } = await import("../../lib/drafts");
+    const { getContexts, removeContext } = await import("../../lib/links");
+    const drafts: unknown[] = [];
+    const stopDraft = onDraftEvent("m/s", (ev) => drafts.push(ev));
+    setQuotes("m/s", []);
+    for (const c of getContexts("m/s")) removeContext("m/s", c.id);
+    const rawText = "长提问开头\n…（已截断，共 90000 字节）";
+    const msg = {
+      id: "u-ctx#0",
+      text: rawText,
+      images: [],
+      contexts: [],
+      rawInput: [{ id: "u-ctx#0", seq: 1, role: "user" as const, kind: "text" as const, text: rawText, full_size: 90_000 }],
+    };
+    const menuItem = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.trim() === label)!;
+    try {
+      act(() => root.render(
+        <ChatActionsContext.Provider value={{ draftKey: "m/s", canCompose: true, speaker: "Persona", title: "Chat", images: () => [] }}>
+          <UserBubble msg={msg} mid="m" sid="s" />
+        </ChatActionsContext.Provider>,
+      ));
+      await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-messageactions.quote")}"]`)!.click());
+      await flush();
+      expect(drafts).toEqual([expect.objectContaining({ type: "quote", text: "全部的输出\n第二行" })]);
+
+      await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-messageactions.more")}"]`)!.click());
+      await act(async () => { await vi.dynamicImportSettled(); });
+      await act(async () => menuItem(t("chat-messageactions.use_as_context")).click());
+      await flush();
+      expect(getContexts("m/s").at(-1)?.text).toBe("全部的输出\n第二行");
+
+      const { SelectMessageText } = await import("../shell/chat/ReplyBar");
+      await act(async () => root.render(
+        <SelectMessageText open onClose={() => {}} text="前缀" load={async () => {
+          const it = await (await import("../../lib/api")).fullItem("m", "s", "sel#0");
+          return it.text ?? "";
+        }} />,
+      ));
+      await flush();
+      const selection = document.querySelector<HTMLElement>('[role="dialog"] .select-text');
+      expect(selection?.textContent).toBe("全部的输出\n第二行");
+      expect(full.calls).toEqual(["u-ctx#0", "sel#0"]);
+    } finally {
+      stopDraft();
+      setQuotes("m/s", []);
+      for (const c of getContexts("m/s")) removeContext("m/s", c.id);
+    }
+  });
+
+  it("offers Show full text in expanded ThinkingRow and NoticeRow", async () => {
+    const thought: Item = { id: "th-cut#0", seq: 2, role: "assistant", kind: "thinking", text: "思考开头\n…（已截断，共 90000 字节）", full_size: 90_000 };
+    act(() => root.render(<ThinkingRow item={thought} scope="test:" mid="m" sid="s" />));
+    expect(host.textContent).toContain("思考开头");
+    expect(host.textContent).not.toContain("共 90000 字节");
+    act(() => host.querySelector<HTMLDivElement>('[data-thinking="words"] [role="button"]')!.click());
+    await flush();
+    act(() => host.querySelector<HTMLButtonElement>("[data-full-text]")!.click());
+    await flush();
+    expect(full.calls).toContain("th-cut#0");
+    expect(host.textContent).toContain("全部的输出");
+
+    full.calls = [];
+    const notice: Item = { id: "nt-cut#0", seq: 3, role: "system", kind: "notice", text: "普通通知前缀\n…（已截断，共 90000 字节）", full_size: 90_000 };
+    act(() => root.render(<NoticeRow item={notice} mid="m" sid="s" />));
+    expect(host.textContent).toContain("普通通知前缀");
+    expect(host.textContent).not.toContain("共 90000 字节");
+    act(() => host.querySelector<HTMLButtonElement>("[data-full-text]")!.click());
+    await flush();
+    expect(full.calls).toEqual(["nt-cut#0"]);
+    expect(host.textContent).toContain("全部的输出");
   });
 });

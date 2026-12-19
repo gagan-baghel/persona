@@ -131,3 +131,37 @@ test('a subagent call is the apps\' Agent, with its description', () => {
   assert.equal(toolName('subagent_fork'), 'Agent')
   assert.equal(toolName('bash'), 'Bash')
 })
+
+test('eventItems guards non-finite or out-of-range timestamps and non-array content', () => {
+  for (const badTime of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1e20, -1e20]) {
+    const items = eventItems({
+      type: 'user/message',
+      seq: 1,
+      time: badTime,
+      data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] },
+    })
+    assert.equal(items.length, 1)
+    assert.ok(Number.isFinite(Date.parse(items[0].ts)), `expected valid ISO ts for ${badTime}`)
+  }
+
+  for (const badContent of ['plain string', { text: 'obj' }, 42]) {
+    assert.deepEqual(
+      eventItems({ type: 'user/message', seq: 2, time: 0, data: { source: { kind: 'user' }, content: badContent } }),
+      [],
+    )
+    assert.deepEqual(
+      eventItems({ type: 'assistant/message', seq: 3, time: 0, data: { message: { content: badContent } } }),
+      [],
+    )
+    const toolItems = eventItems({
+      type: 'tool/result',
+      seq: 4,
+      time: 0,
+      surfaceOp: 'append',
+      data: { message: { toolCallId: 'c1', content: badContent } },
+    })
+    assert.equal(toolItems.length, 1)
+    assert.equal(toolItems[0].kind, 'tool_result')
+    assert.equal(toolItems[0].text, '')
+  }
+})

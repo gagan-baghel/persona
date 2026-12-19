@@ -6,6 +6,7 @@ import persona.core.domain.tasks.DayLabel
 import persona.core.contracts.CoreText
 import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
 import kotlinx.serialization.json.Json
@@ -21,10 +22,14 @@ import persona.core.contracts.Item
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.Session
 import persona.core.contracts.Todo
+import persona.core.domain.lines.ApiErrorInfo
 import persona.core.domain.lines.ChatLine
 import persona.core.domain.lines.ChatRow
+import persona.core.domain.lines.ChatTurn
+import persona.core.domain.lines.Compaction
 import persona.core.domain.lines.LineItem
 import persona.core.domain.lines.ToolCall
+import persona.core.domain.lines.ViewedImage
 import persona.core.domain.lines.WorkItem
 
 /** The assistant's feed among the chat's lines (docs/assistant/unified-entry.md), as iOS ChatLines.mergeFeed and web displayLines. */
@@ -266,5 +271,156 @@ class AssistantLinesTest {
         org.junit.Assert.assertNull(blank.time)
         org.junit.Assert.assertNull(bad.time)
         org.junit.Assert.assertNull(garbage.time)
+    }
+
+    @Test fun backgroundLinesOrderNewestDayFirstWithoutInversionOrDuplicateDayKeys() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val compaction = ChatLine.Row(
+            ChatRow(
+                "notice",
+                LineItem(
+                    Item("compact-1", seq = 10, role = "system", kind = "notice", ts = "2026-12-08T06:40:00Z"),
+                    compaction = Compaction(trigger = "auto", preTokens = 313_000),
+                ),
+            ),
+        )
+        val feed = listOf(
+            FeedItem("plan-old", "main", "2026-11-27T16:27:47Z", "plan", "plan-1"), // 2026-11-28 00:27 +08:00
+            FeedItem("task-old", "main", "2026-11-27T16:28:10Z", "task", "todo-1"), // 2026-11-28 00:28 +08:00
+            FeedItem("plan-today-early", "main", "2026-12-08T01:00:00Z", "plan", "plan-2"), // 2026-12-08 09:00 +08:00
+            FeedItem("notice-today-late", "main", "2026-12-08T07:05:00Z", "notice"), // 2026-12-08 15:05 +08:00
+        )
+
+        val out = AssistantLines.backgroundLines(listOf(compaction), feed, zone)
+        val ids = out.map { it.id }
+        val dayKeys = ids.filter { it.startsWith("day-") }
+
+        assertEquals(listOf("day-2026-12-08", "day-2026-11-28"), dayKeys)
+        assertEquals(dayKeys.size, dayKeys.toSet().size)
+        assertEquals(ids.size, ids.toSet().size)
+        assertEquals(
+            listOf(
+                "day-2026-12-08",
+                "feed-notice-today-late",
+                "compact-1",
+                "feed-plan-today-early",
+                "day-2026-11-28",
+                "feed-task-old",
+                "feed-plan-old",
+            ),
+            ids,
+        )
+    }
+
+    @Test fun backgroundLinesKeepMultiLineRoundsInReadingOrderAndSplitCrossDayWork() {
+        val zone = ZoneOffset.UTC
+        val round1User = ChatLine.Row(ChatRow("user", LineItem(Item("u-r1", role = "user", kind = "text", ts = "2026-12-08T09:00:00Z"))))
+        val round1Work = ChatLine.Work("w-r1", emptyList(), live = false, start = Instant.parse("2026-12-08T09:00:02Z"), end = Instant.parse("2026-12-08T09:00:05Z"), open = false)
+        val round1Viewed = ChatLine.Viewed("vi-r1", listOf(ViewedImage("img-1", item = null, path = null, source = ViewedImage.Source.Screenshot, tool = "Read")))
+        val round1Reply = ChatLine.Row(ChatRow("reply", LineItem(Item("a-r1", role = "assistant", kind = "text", ts = null))))
+        val round2User = ChatLine.Row(ChatRow("user", LineItem(Item("u-r2", role = "user", kind = "text", ts = "2026-12-08T11:00:00Z"))))
+        val round2Reply = ChatLine.Row(ChatRow("reply", LineItem(Item("a-r2", role = "assistant", kind = "text", ts = "2026-12-08T11:00:10Z"))))
+        val laterDayOrphanWork = ChatLine.Work("w-next", emptyList(), live = false, start = Instant.parse("2026-12-09T14:00:00Z"), end = Instant.parse("2026-12-09T14:00:08Z"), open = false)
+
+        val feed = listOf(
+            FeedItem("mid-plan", "main", "2026-12-08T10:00:00Z", "plan", "p-mid"),
+            FeedItem("earlier-day", "main", "2026-12-07T18:00:00Z", "notice"),
+        )
+
+        val out = AssistantLines.backgroundLines(
+            listOf(round1User, round1Work, round1Viewed, round1Reply, round2User, round2Reply, laterDayOrphanWork),
+            feed,
+            zone,
+        )
+
+        assertEquals(
+            listOf(
+                "day-2026-12-09",
+                "w-next",
+                "day-2026-12-08",
+                "u-r2",
+                "a-r2",
+                "feed-mid-plan",
+                "u-r1",
+                "w-r1",
+                "vi-r1",
+                "a-r1",
+                "day-2026-12-07",
+                "feed-earlier-day",
+            ),
+            out.map { it.id },
+        )
+    }
+
+    @Test fun backgroundLinesExtractTimestampsAcrossAllBackgroundLineTypes() {
+        val zone = ZoneOffset.UTC
+        val work = ChatLine.Work("w-dec8", emptyList(), live = false, start = Instant.parse("2026-12-08T12:00:00Z"), end = Instant.parse("2026-12-08T12:01:00Z"), open = false)
+        val recaps = ChatLine.Recaps(
+            listOf(
+                LineItem(Item("r1", kind = "recap", ts = "2026-12-07T10:00:00Z")),
+                LineItem(Item("r2", kind = "recap", ts = "2026-12-07T16:00:00Z")),
+            ),
+        )
+        val wakes = ChatLine.Wakes(
+            turn = ChatTurn(
+                id = "t-wake",
+                users = emptyList(),
+                process = emptyList(),
+                answer = null,
+                trailing = emptyList(),
+                wakes = listOf(LineItem(Item("wk-1", kind = "notice", wake = true, ts = "2026-12-07T08:30:00Z"))),
+                afterWake = emptyList(),
+                tail = emptyList(),
+                ordered = emptyList(),
+                start = Instant.parse("2026-12-07T08:00:00Z"),
+                end = Instant.parse("2026-12-07T08:30:00Z"),
+            ),
+            live = false,
+            drawer = emptyList(),
+        )
+        val userImages = ChatLine.UserImages(listOf(LineItem(Item("pic-1", role = "user", kind = "image", ts = "2026-12-06T15:00:00Z"))))
+        val apiError = ChatLine.ApiError(
+            LineItem(Item("err-1", role = "assistant", kind = "text", ts = "2026-12-06T09:00:00Z")),
+            ApiErrorInfo(502, CoreText.of(CoreText.Key.ApiFailed), transient = true, requestId = null, session = null, raw = "502"),
+            count = 1,
+        )
+        val emptyResp = ChatLine.EmptyResponse("empty-1", LineItem(Item("u-empty", role = "user", kind = "text", ts = "2026-12-05T20:00:00Z")))
+        val untimedNotice = ChatLine.Row(ChatRow("notice", LineItem(Item("n-untimed", role = "system", kind = "notice", ts = null))))
+        val stepIgnored = ChatLine.Step("w-dec8", WorkItem.Thought(LineItem(Item("th-1", kind = "thinking", ts = "2026-12-08T12:00:30Z"))), first = true)
+        val endIgnored = ChatLine.End("w-dec8", count = 1)
+        val staleDayIgnored = ChatLine.Extra("day-2026-12-07", AssistantExtra.Day(LocalDate.of(2026, 12, 7)))
+        val embeddedFeed = ChatLine.Extra("feed-dup", AssistantExtra.Feed(FeedItem("dup", "main", "2026-12-07T12:00:00Z", "notice")))
+
+        val feed = listOf(
+            FeedItem("dup", "main", "2026-12-07T12:00:00Z", "notice"),
+            FeedItem("untimed-feed", "main", at = null, kind = "task", ref = "t-0"),
+        )
+
+        val out = AssistantLines.backgroundLines(
+            listOf(staleDayIgnored, emptyResp, apiError, userImages, wakes, recaps, work, stepIgnored, endIgnored, embeddedFeed, untimedNotice),
+            feed,
+            zone,
+        )
+        val ids = out.map { it.id }
+
+        assertEquals(ids.size, ids.toSet().size)
+        assertEquals(
+            listOf(
+                "day-2026-12-08",
+                "w-dec8",
+                "day-2026-12-07",
+                "rc-r1",
+                "feed-dup",
+                "wk-t-wake",
+                "day-2026-12-06",
+                "img-pic-1",
+                "err-1",
+                "day-2026-12-05",
+                "empty-1",
+                "feed-untimed-feed",
+                "n-untimed",
+            ),
+            ids,
+        )
     }
 }

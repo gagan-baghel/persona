@@ -93,13 +93,13 @@ struct PairView: View {
     private static func pairedText(_ p: PassivePairing) -> String {
         let hub: String = p.hubName.map { linkText("paired hub suffix \($0)") } ?? ""
         let machine: String = p.machine.map { linkText(" (this computer is “\($0)” above)") } ?? ""
-        return linkText("Already paired with the hub\(hub)\(machine). Making a new link and pairing another hub would cut this one off.")
+        return linkText("Already paired with the Persona server\(hub)\(machine). Making a new link and pairing another Persona server would cut this one off.")
     }
 
     private var passivePairing: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(linkText("Let the hub connect to this computer")).font(.title3.weight(.semibold))
-            Text(linkText("This computer listens on a local port, and the hub connects in using the fingerprint it got when pairing. It suits computers the hub can reach directly: a desktop or server with a fixed address. A laptop that changes networks can't be reached; choose “I connect to the hub”."))
+            Text(linkText("Let the Persona server connect to this computer")).font(.title3.weight(.semibold))
+            Text(linkText("This computer listens on a local port, and the Persona server connects in using the fingerprint it got when pairing. It suits computers the Persona server can reach directly: a desktop or server with a fixed address. A laptop that changes networks can't be reached; choose “This computer connects”."))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -111,7 +111,7 @@ struct PairView: View {
                 }
                 .font(.callout)
             }
-            switchBack(to: "passive", paired: model.passivePairing?.paired == true, what: linkText("Now in “I connect to the hub”. The passive pairing is still there; no need to pair again."))
+            switchBack(to: "passive", paired: model.passivePairing?.paired == true, what: linkText("Now in “This computer connects”. The passive pairing is still there; no need to pair again."))
             HStack(spacing: 10) {
                 Text(linkText("Listen")).font(.callout).foregroundStyle(.secondary)
                 TextField(":18663", text: $listen)
@@ -129,7 +129,7 @@ struct PairView: View {
             }
             if let invite {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(linkText("Paste this link into the hub admin page under “Computers › Add Computer › Hub connects”. It is good for 10 minutes and works once:"))
+                    Text(linkText("Paste this link into Server admin under “Computers › Add computer › Server connects”. It is good for 10 minutes and works once:"))
                         .font(.callout)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(alignment: .top, spacing: 10) {
@@ -187,7 +187,7 @@ struct PairView: View {
         var lines: [String] = []
         let addrs = URLComponents(string: link)?.queryItems?.filter { $0.name == "addr" }.compactMap(\.value) ?? []
         if !addrs.isEmpty {
-            lines.append(linkText("The hub tries these addresses in order: \(addrs.joined(separator: linkText("address list separator"))). If none works, change the addresses in the hub admin page."))
+            lines.append(linkText("The Persona server tries these addresses in order: \(addrs.joined(separator: linkText("address list separator"))). If none works, change the addresses in Server admin."))
         }
         // i18n-ignore: persona-link's own output, not UI text
         lines += stderr.split(separator: "\n").map(String.init).filter { $0.hasPrefix("防火墙") }
@@ -197,7 +197,7 @@ struct PairView: View {
     private var pairing: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(model.pairedMachine == nil ? linkText("Pair This Computer") : linkText("Pair Again")).font(.title3.weight(.semibold))
-            switchBack(to: "active", paired: model.pairedMachine != nil, what: linkText("Now in “The hub connects to me”. The active pairing is still there; no need to pair again."))
+            switchBack(to: "active", paired: model.pairedMachine != nil, what: linkText("Now in “Persona server connects”. The active pairing is still there; no need to pair again."))
             if let notice = model.incomingNotice {
                 Label {
                     Text(notice).fixedSize(horizontal: false, vertical: true)
@@ -303,7 +303,7 @@ struct PairView: View {
     private var sshSection: some View {
         DisclosureGroup(isExpanded: $sshExpanded) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(linkText("Reach the hub through an SSH server using this Mac's ssh client, keys and ~/.ssh/config."))
+                Text(linkText("Reach the Persona server through an SSH server using this Mac's ssh client, keys and ~/.ssh/config."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -315,7 +315,7 @@ struct PairView: View {
                         .onChange(of: sshServer) { _, _ in sshNotice = nil }
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(linkText("Hub address as that server sees it")).font(.caption).foregroundStyle(.secondary)
+                    Text(linkText("Persona server address as the SSH server sees it")).font(.caption).foregroundStyle(.secondary)
                     TextField(sshTargetPlaceholder, text: Binding(
                         get: { sshTarget },
                         set: { next in
@@ -336,7 +336,7 @@ struct PairView: View {
                     }
                 ))
                 .font(.callout)
-                Text(linkText("When off, direct hub addresses are tried first and SSH is used only if they fail."))
+                Text(linkText("When off, the Persona server's direct addresses are tried first and SSH is used only if they fail."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -393,20 +393,20 @@ struct PairView: View {
     private func linkSummary(_ l: PairLink) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Label {
-                Text(l.hubHost.map { linkText("Hub to connect to: \($0)") } ?? linkText("The link doesn't say the hub's address")).textSelection(.enabled)
+                Text(l.hubHost.map { linkText("Persona server to connect to: \($0)") } ?? linkText("The link doesn't say the Persona server's address")).textSelection(.enabled)
             } icon: {
                 Image(systemName: "server.rack").foregroundStyle(.secondary)
             }
             if l.pinned {
                 Label {
-                    Text(linkText("Carries a security fingerprint: connects only to the hub it was made for"))
+                    Text(linkText("Carries a security fingerprint: connects only to the Persona server it was made for"))
                 } icon: {
                     Image(systemName: "lock.shield").foregroundStyle(.green)
                 }
             }
             if let m = l.machine {
                 Label {
-                    Text(linkText("This computer is named “\(m)” on the hub"))
+                    Text(linkText("This computer is named “\(m)” on the Persona server"))
                 } icon: {
                     Image(systemName: "laptopcomputer").foregroundStyle(.secondary)
                 }
@@ -461,16 +461,16 @@ struct PairView: View {
         let items = addressItems
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text(linkText("Hub Addresses")).font(.headline)
-                Text(linkText("Tried in this order; the hub updates this list once connected")).font(.caption).foregroundStyle(.secondary)
+                Text(linkText("Persona Server Addresses")).font(.headline)
+                Text(linkText("Tried in this order; the Persona server updates this list once connected")).font(.caption).foregroundStyle(.secondary)
             }
             if model.liveStatus?.systemTrust == true {
-                Label(linkText("\(LinkText.systemTrust): checked against the system's trusted CAs and the domain name; the hub's public key is not pinned"), systemImage: "lock.shield")
+                Label(linkText("\(LinkText.systemTrust): checked against the system's trusted CAs and the domain name; the Persona server's public key is not pinned"), systemImage: "lock.shield")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             if items.isEmpty {
-                Text(linkText("None yet: pairing fills these in from the link and the hub.")).font(.callout).foregroundStyle(.secondary)
+                Text(linkText("None yet: pairing fills these in from the link and the Persona server.")).font(.callout).foregroundStyle(.secondary)
             } else {
                 VStack(spacing: 0) {
                     ForEach(items) { item in

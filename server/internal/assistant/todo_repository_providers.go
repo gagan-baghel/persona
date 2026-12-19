@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -13,25 +12,22 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/repositorywire"
 )
 
-// A to-do's links to an extension provider's repositories are resolved here, before the store's transaction and
-// outside todos.writing: a link the to-do already has comes from storage (no call, so it is kept while the provider
-// is off or gone), a new one from the provider (repo.link, and repo.describe for a missing title). Built-in links never
-// reach a provider, and only a plain link on the provider's own hosts is sent to it (linkShape). Agents' reports never
-// wait on a provider: the links it must be asked about are resolved off the hub's event loops (askReportedLater).
-// Reads only say how the provider is now (describeProviderRow), without asking it anything.
+// Custom links are resolved before a store transaction and outside todos.writing. Already saved links can be edited
+// offline. Agent reports use cached discovery and defer provider calls off the hub's event loops (askReportedLater).
 
-// describeProviderRow sets an extension row's provider state and link labels for a read (never stored).
-func (s *Service) describeProviderRow(row *repository.TaskRepository) {
+// describeProviderRow adds the current provider state and link labels to the read view.
+func (s *Service) describeProviderRow(ctx context.Context, row *repository.TaskRepository) {
 	provider := row.SourceSnapshot.Identity.Provider
-	if !repository.IsExtensionProvider(provider) {
+	if !repository.IsCustomProvider(provider) {
 		return
 	}
-	info, ok := s.repositoryProvider(provider)
+	info, ok := s.repositoryProvider(ctx, provider)
 	switch {
-	case !ok && !s.providersListed():
-		row.ProviderState = repository.ProviderOff // not running yet, right after a restart
+	case !ok && (repositorywire.IsNodeAdapterProvider(provider) || !s.providersListed()):
+		row.ProviderState = repository.ProviderOff
 	case !ok:
 		row.ProviderState = repository.ProviderMissing
 	case info.State == repository.ProviderAvailable:
@@ -126,7 +122,7 @@ func (s *Service) resolveSetInput(ctx context.Context, id string, in repository.
 		c := doc.taskCatalog()
 		return &c
 	}
-	return s.resolveTaskInputs(ctx, cur.Repositories, catalog, in.Repositories)
+	return s.resolveTaskInputs(s.withTaskRepoMachine(ctx, id), cur.Repositories, catalog, in.Repositories)
 }
 
 // resolveCreateBindings fills the links of a new to-do's repositories (POST /todos, todo_create).
@@ -158,10 +154,10 @@ func (s *Service) resolveLinksInput(ctx context.Context, id, repoID string, in r
 	if err != nil || cur.Revision != *in.ExpectedRevision {
 		return nil
 	}
-	return s.resolveTaskInputs(ctx, cur.Repositories, nil, []repository.TaskInput{{RepoID: repoID, Links: in.Links}})
+	return s.resolveTaskInputs(s.withTaskRepoMachine(ctx, id), cur.Repositories, nil, []repository.TaskInput{{RepoID: repoID, Links: in.Links}})
 }
 
-// resolveTaskInputs fills the links of every input on an extension provider's repository: rows are the saved ones,
+// resolveTaskInputs fills the links of every input on a custom provider's repository: rows are the saved ones,
 // catalog (read only when a new repository has links) the saved catalog for the others.
 func (s *Service) resolveTaskInputs(ctx context.Context, rows []repository.TaskRepository, catalog func() *repository.Catalog, inputs []repository.TaskInput) error {
 	ctx = withProviderBudget(ctx)
@@ -189,7 +185,21 @@ func (s *Service) resolveTaskInputs(ctx context.Context, rows []repository.TaskR
 			entry := saved.Repositories[i]
 			source = repository.SourceSnapshot{Identity: entry.Identity, ProviderName: entry.ProviderName}
 		}
-		if !repository.IsExtensionProvider(source.Identity.Provider) {
+		if source.Identity.Provider == repository.Generic {
+			for j := range in.Links {
+				link := &in.Links[j]
+				if link.URL != "" || link.Kind == "" || link.Number == "" {
+					continue
+				}
+				if i := slices.IndexFunc(stored, func(l repository.TaskLink) bool {
+					return l.Kind == link.Kind && l.Number == link.Number
+				}); i >= 0 {
+					link.Resolved = &repository.ResolvedLink{Source: source, Link: stored[i]}
+				}
+			}
+			continue
+		}
+		if !repository.IsCustomProvider(source.Identity.Provider) {
 			continue
 		}
 		for j := range in.Links {
@@ -201,7 +211,7 @@ func (s *Service) resolveTaskInputs(ctx context.Context, rows []repository.TaskR
 	return nil
 }
 
-// resolveRowLink fills one link of an extension repository: the saved link it names (by kind and number, or by its
+// resolveRowLink fills one link of a custom repository: the saved link it names (by kind and number, or by its
 // address), else the provider's answer. An input that is neither is left for the store to refuse.
 func (s *Service) resolveRowLink(ctx context.Context, source repository.SourceSnapshot, stored []repository.TaskLink, in *repository.LinkInput) error {
 	if in.URL != "" && (in.Kind != "" || in.Number != "") || in.URL == "" && (in.Kind != "issue" && in.Kind != "pull_request" || in.Number == "") {
@@ -221,54 +231,44 @@ func (s *Service) resolveRowLink(ctx context.Context, source repository.SourceSn
 	return nil
 }
 
-// linkShape: a link input as the built-ins take one, the only kind a provider is sent: a kind and a number (1 to 20
-// digits, no leading zero), or an http(s) address with nothing but a path (no credentials, query or fragment).
-func linkShape(in repository.LinkInput) error {
-	if in.URL == "" {
-		n := in.Number
-		if in.Kind != "issue" && in.Kind != "pull_request" || n == "" || len(n) > 20 || n[0] == '0' || strings.Trim(n, "0123456789") != "" {
-			return repository.Problem("invalid")
-		}
-		return nil
-	}
-	u, err := url.Parse(in.URL)
-	if err != nil || len(in.URL) > 2048 || u.Scheme != "http" && u.Scheme != "https" || u.Opaque != "" || u.User != nil || u.Host == "" ||
-		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" {
-		return repository.Problem("link_repository_mismatch")
-	}
-	return nil
-}
-
-// providerLink asks source's provider for a link (repo.link), and for its title (repo.describe) when neither the
-// caller nor the answer gave one, the repository does not have the link yet and it is of the kind wanted (only; ""
-// any). A failed describe only means no title. A link that is not plain, or not on the provider's hosts, is refused
-// without asking.
+// providerLink asks the source's provider for a plain link. Extensions may supply a missing title via repo.describe.
 func (s *Service) providerLink(ctx context.Context, source repository.SourceSnapshot, stored []repository.TaskLink, in repository.LinkInput, only string) (repository.TaskLink, error) {
-	if err := linkShape(in); err != nil {
-		return repository.TaskLink{}, err
-	}
 	provider := source.Identity.Provider
 	call, cancel := providerCall(ctx)
 	defer cancel()
-	s.awaitProviders(call)
-	info, ok := s.repositoryProvider(provider)
-	switch {
-	case !ok && !s.providersListed():
-		return repository.TaskLink{}, providerProblem(providersStarting, provider, source.ProviderName)
-	case !ok:
-		return repository.TaskLink{}, noProvider(provider, source.ProviderName)
-	case info.State != repository.ProviderAvailable:
-		return repository.TaskLink{}, providerProblem(&repository.ProviderError{Code: "provider_off", Provider: info.Name}, provider, source.ProviderName)
-	case in.URL != "" && repository.CheckProviderRemote(info, in.URL) != nil:
-		return repository.TaskLink{}, repository.Problem("link_repository_mismatch")
+	registry := s.repositoryRegistry()
+	name, contribution := source.ProviderName, ""
+	if repository.IsExtensionProvider(provider) {
+		if err := repository.CheckLinkInput(in); err != nil {
+			return repository.TaskLink{}, err
+		}
+		s.awaitProviders(call)
+		info, ok := registry.ProviderByID(call, provider)
+		switch {
+		case !ok && !s.providersListed():
+			return repository.TaskLink{}, providerProblem(providersStarting, provider, name)
+		case !ok:
+			return repository.TaskLink{}, noProvider(provider, name)
+		case info.State != repository.ProviderAvailable:
+			return repository.TaskLink{}, providerProblem(&repository.ProviderError{Code: "provider_off", Provider: info.Name}, provider, name)
+		case in.URL != "" && repository.CheckProviderRemote(info, in.URL) != nil:
+			return repository.TaskLink{}, repository.Problem("link_repository_mismatch")
+		}
+		name, contribution = info.Name, info.ID
 	}
-	link, err := s.repoExt.RepositoryLink(call, source.Identity, repository.LinkInput{URL: in.URL, Kind: in.Kind, Number: in.Number})
+	link, err := registry.Link(call, source.Identity, repository.LinkInput{URL: in.URL, Kind: in.Kind, Number: in.Number})
 	if err != nil {
-		return repository.TaskLink{}, providerProblem(err, provider, info.Name)
+		var problem repository.Problem
+		if errors.As(err, &problem) {
+			return repository.TaskLink{}, err
+		}
+		return repository.TaskLink{}, providerProblem(err, provider, name)
 	}
-	known := slices.ContainsFunc(stored, func(l repository.TaskLink) bool { return l.Kind == link.Kind && l.Number == link.Number })
-	if strings.TrimSpace(in.Title) == "" && link.Title == "" && !known && (only == "" || link.Kind == only) {
-		if d, err := s.repoExt.RepositoryDescribe(call, info.ID, link.CanonicalURL); err == nil {
+	if contribution != "" && strings.TrimSpace(in.Title) == "" && link.Title == "" && (only == "" || link.Kind == only) &&
+		!slices.ContainsFunc(stored, func(l repository.TaskLink) bool { return l.Kind == link.Kind && l.Number == link.Number }) {
+		repo := source.Identity
+		repo.Provider = contribution // follow an extension rename for describe
+		if d, err := registry.Describe(call, repo, link.CanonicalURL); err == nil {
 			link.Title = d.Title
 		}
 	}
@@ -280,17 +280,14 @@ type linkRoute int
 
 const (
 	routeBuiltin  linkRoute = iota // the built-in rules, offline
-	routeSaved                     // a link the to-do saved on an extension repository (in.Resolved is set)
+	routeSaved                     // a stored custom link (in.Resolved is set)
 	routeProvider                  // the provider claiming the address's host, to be asked
 	routeUnknown                   // the providers are not listed yet: no one can tell
 )
 
-// routeLinkURL says who answers for a URL-only link (todo_repository_links_add, reports, stages, legacy links),
-// asking no one. A saved extension link with that address comes from storage. An address the built-in rules give a
-// GitHub or GitLab repository the to-do or the catalog already has stays with those rules: that choice was explicit,
-// on any host. Otherwise a host an installed provider claims is its own; a host only saved extension repositories use
-// (the to-do's or the catalog's) is no_provider, never a built-in guess; anything else keeps the built-in rules.
-func (s *Service) routeLinkURL(src linkSources, in *repository.LinkInput) (repository.ProviderInfo, linkRoute, error) {
+// routeLinkURL selects the source of a URL-only link. Saved custom links and explicitly bound built-ins take
+// precedence. Report and legacy readers can disable discovery to route only from the existing inventory.
+func (s *Service) routeLinkURL(ctx context.Context, src linkSources, in *repository.LinkInput, discover bool) (repository.ProviderInfo, linkRoute, error) {
 	var info repository.ProviderInfo
 	if in.Kind != "" || in.Number != "" || in.Resolved != nil {
 		return info, routeBuiltin, nil
@@ -300,7 +297,7 @@ func (s *Service) routeLinkURL(src linkSources, in *repository.LinkInput) (repos
 		return info, routeBuiltin, nil
 	}
 	for _, row := range src.rows() {
-		if !repository.IsExtensionProvider(row.SourceSnapshot.Identity.Provider) {
+		if !repository.IsCustomProvider(row.SourceSnapshot.Identity.Provider) {
 			continue
 		}
 		if i := slices.IndexFunc(row.Links, func(l repository.TaskLink) bool { return l.CanonicalURL == in.URL }); i >= 0 {
@@ -308,11 +305,9 @@ func (s *Service) routeLinkURL(src linkSources, in *repository.LinkInput) (repos
 			return info, routeSaved, nil
 		}
 	}
-	route, err := routeUnknown, error(nil)
-	if s.providersListed() {
-		if info, route, err = s.hostRoute(src, host); route == routeBuiltin && err == nil {
-			return info, route, nil
-		}
+	info, route, err := s.hostRoute(ctx, src, host, discover)
+	if route == routeBuiltin && err == nil {
+		return info, route, nil
 	}
 	if guess, _, gerr := repository.ParseTaskLink(in.URL); gerr == nil &&
 		(slices.ContainsFunc(src.rows(), func(r repository.TaskRepository) bool { return r.SourceSnapshot.Identity == guess }) ||
@@ -322,39 +317,50 @@ func (s *Service) routeLinkURL(src linkSources, in *repository.LinkInput) (repos
 	return info, route, err
 }
 
-// hostRoute is who answers for an address on host (no built-in's): the installed provider claiming it, else
-// no_provider when saved extension repositories use it, else the built-in rules.
-func (s *Service) hostRoute(src linkSources, host string) (repository.ProviderInfo, linkRoute, error) {
-	if s.repoExt != nil {
-		if info, ok := s.repoExt.RepositoryProviderForHost(host); ok {
-			return info, routeProvider, nil
+// hostRoute checks for a custom source on a host without a built-in provider.
+func (s *Service) hostRoute(ctx context.Context, src linkSources, host string, discover bool) (repository.ProviderInfo, linkRoute, error) {
+	registry := s.repositoryRegistry()
+	listed := s.providersListed()
+	if !listed {
+		registry.Extensions = nil
+	}
+	if !discover {
+		nodes := s.nodeRepositoryAdapters()
+		if len(nodes.missingInventory(nodes.connections())) != 0 {
+			return repository.ProviderInfo{}, routeUnknown, nil
 		}
+		nodes.cachedOnly = true
+		registry.NodeAdapters = nodes
+	}
+	if info, ok := registry.ProviderForHost(ctx, host); ok && (listed || info.State == repository.ProviderAvailable) {
+		return info, routeProvider, nil
+	}
+	if !listed {
+		return repository.ProviderInfo{}, routeUnknown, nil
 	}
 	for _, row := range src.rows() {
-		if id := row.SourceSnapshot.Identity; repository.IsExtensionProvider(id.Provider) && identityHost(id) == host {
+		if id := row.SourceSnapshot.Identity; repository.IsCustomProvider(id.Provider) && identityHost(id) == host {
 			return repository.ProviderInfo{}, routeBuiltin, noProvider(id.Provider, row.SourceSnapshot.ProviderName)
 		}
 	}
 	for _, entry := range src.catalog() {
-		if repository.IsExtensionProvider(entry.Provider) && identityHost(entry.Identity) == host {
+		if repository.IsCustomProvider(entry.Provider) && identityHost(entry.Identity) == host {
 			return repository.ProviderInfo{}, routeBuiltin, noProvider(entry.Provider, entry.ProviderName)
 		}
 	}
 	return repository.ProviderInfo{}, routeBuiltin, nil
 }
 
-// resolveLinkURL fills a URL-only link that belongs to an extension provider (routeLinkURL), asking it when it must
-// (repo.parse, then repo.link); right after a restart it first waits, within ctx's budget, for the providers to be
-// listed. handled is false for a link the built-in rules take, offline. only is the kind the caller keeps ("" any).
+// resolveLinkURL fills a URL-only link that belongs to a custom provider. only is the kind the caller keeps ("" any).
 func (s *Service) resolveLinkURL(ctx context.Context, src linkSources, in *repository.LinkInput, only string) (handled bool, err error) {
 	ctx = withProviderBudget(ctx)
-	info, route, err := s.routeLinkURL(src, in)
+	call, cancel := providerCall(ctx)
+	info, route, err := s.routeLinkURL(call, src, in, true)
 	if route == routeUnknown {
-		wait, cancel := providerCall(ctx)
-		s.awaitProviders(wait)
-		cancel()
-		info, route, err = s.routeLinkURL(src, in)
+		s.awaitProviders(call)
+		info, route, err = s.routeLinkURL(call, src, in, true)
 	}
+	cancel()
 	switch {
 	case err != nil:
 		return true, err
@@ -371,7 +377,7 @@ func (s *Service) resolveLinkURL(ctx context.Context, src linkSources, in *repos
 // or the catalog saved under an earlier id of the provider's extension keeps the identity it was saved with, so the
 // store finds it (sameRepository).
 func (s *Service) resolveProviderURL(ctx context.Context, info repository.ProviderInfo, src linkSources, in *repository.LinkInput, only string) error {
-	if err := linkShape(*in); err != nil {
+	if err := repository.CheckLinkInput(*in); err != nil {
 		return err
 	}
 	if info.State != repository.ProviderAvailable {
@@ -379,7 +385,7 @@ func (s *Service) resolveProviderURL(ctx context.Context, info repository.Provid
 	}
 	ctx = withProviderBudget(ctx)
 	call, cancel := providerCall(ctx)
-	parsed, err := s.repositoryRegistry().Parse(call, in.URL, info.ID)
+	parsed, err := s.repositoryRegistry().ParseProvider(call, info, in.URL, false)
 	cancel()
 	if errors.Is(err, repository.ErrRemote) {
 		return repository.Problem("invalid")
@@ -427,11 +433,11 @@ func (s *Service) sameProvider(a, b string) bool {
 	if a == b {
 		return true
 	}
-	if !repository.IsExtensionProvider(a) || !repository.IsExtensionProvider(b) {
+	if s.repoExt == nil || !repository.IsExtensionProvider(a) || !repository.IsExtensionProvider(b) {
 		return false
 	}
-	pa, ok := s.repositoryProvider(a)
-	pb, ok2 := s.repositoryProvider(b)
+	pa, ok := s.repoExt.RepositoryProvider(a)
+	pb, ok2 := s.repoExt.RepositoryProvider(b)
 	return ok && ok2 && pa.ID == pb.ID
 }
 
@@ -454,16 +460,6 @@ func (s *Service) storedIdentity(identity repository.Identity, saved []repositor
 func identityHost(id repository.Identity) string {
 	host, _ := repository.RemoteHost(id.InstanceURL)
 	return host
-}
-
-// claimedHost: raw is on a host an installed extension provider claims, on or off. No call.
-func (s *Service) claimedHost(raw string) bool {
-	host, ok := repository.RemoteHost(raw)
-	if !ok || s.repoExt == nil || slices.Contains(repository.BuiltinHosts, host) {
-		return false
-	}
-	_, ok = s.repoExt.RepositoryProviderForHost(host)
-	return ok
 }
 
 type acceptedReportLink struct {
@@ -508,7 +504,7 @@ func (s *Service) importReportedLinksWithRoles(ctx context.Context, id string, r
 	var links []repository.LinkInput
 	var later []string
 	for _, raw := range raws {
-		in, ask, err := s.reportedLink(src, raw, only)
+		in, ask, err := s.reportedLink(ctx, src, raw, only)
 		switch {
 		case err != nil:
 			s.logf("task %s: repository link skipped: %v", id, err)
@@ -518,8 +514,12 @@ func (s *Service) importReportedLinksWithRoles(ctx context.Context, id string, r
 			cached, found := b.resolved[id+" "+raw]
 			until := b.until[id+" "+raw]
 			b.mu.Unlock()
-			if found && time.Now().Before(until) && s.providersListed() {
-				if info, ok := s.repositoryProvider(cached.Resolved.Source.Identity.Provider); ok && info.State == repository.ProviderAvailable {
+			if found && cached.Resolved != nil && time.Now().Before(until) && s.providersListed() {
+				registry := s.repositoryRegistry()
+				nodes := s.nodeRepositoryAdapters()
+				nodes.cachedOnly = true
+				registry.NodeAdapters = nodes
+				if info, ok := registry.ProviderByID(ctx, cached.Resolved.Source.Identity.Provider); ok && info.State == repository.ProviderAvailable {
 					if role := roles[raw]; role != "" {
 						cached.Role = role
 					}
@@ -551,13 +551,9 @@ func (s *Service) importReportedLinksWithRoles(ctx context.Context, id string, r
 
 // reportedLink is a reported address as a link to record now (nil: none), or ask when its provider must be asked
 // first, or the providers are not listed yet. It asks no one.
-func (s *Service) reportedLink(src linkSources, raw, only string) (*repository.LinkInput, bool, error) {
-	_, link, err := repository.ParseTaskLink(raw)
-	if err != nil && s.providersListed() && !s.claimedHost(raw) {
-		return nil, false, nil // not a link of any provider's
-	}
+func (s *Service) reportedLink(ctx context.Context, src linkSources, raw, only string) (*repository.LinkInput, bool, error) {
 	in := repository.LinkInput{URL: raw}
-	info, route, rerr := s.routeLinkURL(src, &in)
+	info, route, rerr := s.routeLinkURL(ctx, src, &in, false)
 	switch {
 	case rerr != nil:
 		return nil, false, rerr
@@ -566,10 +562,11 @@ func (s *Service) reportedLink(src linkSources, raw, only string) (*repository.L
 	case route == routeProvider && info.State != repository.ProviderAvailable:
 		return nil, false, providerProblem(&repository.ProviderError{Code: "provider_off", Provider: info.Name}, info.ID, "")
 	case route == routeProvider:
-		return nil, linkShape(in) == nil, nil // an address with a query or a fragment is no link
+		return nil, repository.CheckLinkInput(in) == nil, nil
 	case route == routeSaved:
 		return keptLink(in, only), false, nil
 	}
+	_, link, err := repository.ParseTaskLink(raw)
 	if err != nil || only != "" && link.Kind != only {
 		return nil, false, nil
 	}
@@ -643,7 +640,7 @@ func (s *Service) askReportedLater(ctx context.Context, id string, raws []string
 	b.runs.Add(1)
 	go func() {
 		defer b.runs.Done()
-		ctx := context.WithoutCancel(ctx)
+		ctx := s.withTaskRepoMachine(context.WithoutCancel(ctx), id)
 		wait, cancel := context.WithTimeout(ctx, reportedLinkStart)
 		s.awaitProviders(wait)
 		cancel()
@@ -766,5 +763,5 @@ func (s *Service) taskRepositoryToolError(ctx context.Context, err error) error 
 		return err
 	}
 	code := providerCode(pe)
-	return fmt.Errorf("task_repositories_%s: %s", code, i18n.T(s.lang(ctx), "task-repositories."+code, providerArgs(pe)))
+	return fmt.Errorf("task_repositories_%s: %s", code, i18n.T(s.lang(ctx), "task-repositories."+providerMessageCode(pe, code), providerArgs(pe)))
 }

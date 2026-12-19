@@ -281,12 +281,10 @@ class ChatBottomChromeCompactTest {
             settle()
             rule.onNode(hasSetTextAction()).performClick()
             settle()
-            // Expand Glass queue so we inspect both folded and expanded states.
-            if (s == AppStyle.Glass) {
-                saveShot("stacked-folded-${s.name.lowercase()}-${if (isDark) "dark" else "light"}")
-                rule.onAllNodesWithContentDescription("queued · Persona", substring = true)[0].performClick()
-                settle()
-            }
+            // Expand queue across all three styles so we inspect both folded and expanded states.
+            saveShot("stacked-folded-${s.name.lowercase()}-${if (isDark) "dark" else "light"}")
+            rule.onAllNodesWithContentDescription("queued · Persona", substring = true)[0].performClick()
+            settle()
             val trayBar = rule.onNodeWithTag("assistant-tray-bar").getUnclippedBoundsInRoot()
             val trayEntry = rule.onNodeWithTag("assistant-entry-needs").getUnclippedBoundsInRoot()
             val trayEntryTouch = rule.onNodeWithTag("assistant-entry-needs").fetchSemanticsNode().touchBoundsInRoot
@@ -308,23 +306,21 @@ class ChatBottomChromeCompactTest {
             assertTrue("$s dark=$isDark: input field above bottom toolbar", field.bottom <= add.top)
             assertTrue("$s dark=$isDark: add button touch width >= 48dp", addTouch.width >= minTouchPx - 0.5f)
             assertTrue("$s dark=$isDark: add button touch height >= 48dp", addTouch.height >= minTouchPx - 0.5f)
+            val modelPillNode = rule.onNodeWithTag("model-pill")
+            val modelPill = modelPillNode.getUnclippedBoundsInRoot()
+            val modelPillTouch = modelPillNode.fetchSemanticsNode().touchBoundsInRoot
+            assertTrue("$s dark=$isDark: model pill sits inside bottom toolbar below field", field.bottom <= modelPill.top + 0.5.dp)
+            assertTrue("$s dark=$isDark: model pill stays inside viewport", modelPill.bottom <= root.bottom)
+            assertTrue("$s dark=$isDark: model pill sits beside add button without overlap", modelPill.left >= add.right - 0.5.dp)
+            assertTrue("$s dark=$isDark: model pill keeps >= 48dp touch height", modelPillTouch.height >= minTouchPx - 0.5f)
+            // Redundant composer modeHint / legacy launcher chip row is removed; permission mode uses the single leading HeaderModeButton.
+            assertEquals("$s dark=$isDark: redundant modeHint chip absent", 0,
+                rule.onAllNodesWithTag("chat-composer-mode-hint").fetchSemanticsNodes().size)
+            assertEquals("$s dark=$isDark: legacy launcher chip absent", 0,
+                rule.onAllNodesWithText("Default: agy").fetchSemanticsNodes().size)
+            val modeButtonTouch = rule.onNodeWithTag("chat-mode").fetchSemanticsNode().touchBoundsInRoot
+            assertTrue("$s dark=$isDark: composer mode button keeps 48dp touch height", modeButtonTouch.height >= minTouchPx - 0.5f)
             if (s != AppStyle.Glass) {
-                val launcherChip = rule.onNodeWithText("Default: agy").getUnclippedBoundsInRoot()
-                val launcherTouch = rule.onNodeWithText("Default: agy").fetchSemanticsNode().touchBoundsInRoot
-                val modeChip = rule.onNodeWithTag("chat-composer-mode-hint").getUnclippedBoundsInRoot()
-                val queueToLauncher = launcherChip.top - queueItem.bottom
-                val chipRowToFieldText = field.top - launcherChip.bottom
-                assertTrue("$s dark=$isDark: launcher meta chip (${launcherChip.height}) is slimmer than 36dp JChip and >= ${Tokens.Size.wellXS}",
-                    launcherChip.height < JChipTokens.height && launcherChip.height >= Tokens.Size.wellXS - 0.5.dp)
-                assertEquals("$s dark=$isDark: mode hint chip matches launcher visual height", launcherChip.height.value, modeChip.height.value, 0.5f)
-                assertTrue("$s dark=$isDark: launcher chip keeps 48dp touch height", launcherTouch.height >= minTouchPx - 0.5f)
-                // Queue row bottom includes 2dp card bottom + 2dp strip bottom + 4dp composer top = 8dp (down from 14-16dp).
-                assertTrue("$s dark=$isDark: queue-to-launcher gap ($queueToLauncher) in 4..9dp", queueToLauncher in 4.dp..9.dp)
-                // Launcher and mode chips share one flush row with matching top/bottom visual bounds (#13661) and no 48dp box bloat.
-                assertEquals("$s dark=$isDark: launcher and mode chips align on top edge", launcherChip.top.value, modeChip.top.value, 0.5f)
-                assertEquals("$s dark=$isDark: launcher and mode chips align on bottom edge", launcherChip.bottom.value, modeChip.bottom.value, 0.5f)
-                assertTrue("$s dark=$isDark: mode chip sits beside launcher without overlap", modeChip.left >= launcherChip.right + Tokens.Space.s - 0.5.dp)
-                assertTrue("$s dark=$isDark: chip row sits tight above input field ($chipRowToFieldText)", chipRowToFieldText in 4.dp..20.dp)
                 // Expanded toolbar uses 36dp vertical layout box with 4dp top/bottom breathing room and 48dp width.
                 assertEquals("$s dark=$isDark: toolbar button height is balanced 36dp", JChipTokens.height.value, add.height.value, 0.5f)
                 assertEquals("$s dark=$isDark: toolbar button width stays 48dp", Tokens.MinTouch.android.value, add.width.value, 0.5f)
@@ -352,10 +348,8 @@ class ChatBottomChromeCompactTest {
             settle()
             rule.onNode(hasSetTextAction()).performClick()
             settle()
-            if (s == AppStyle.Glass) {
-                rule.onAllNodesWithContentDescription("queued · Persona", substring = true)[0].performClick()
-                settle()
-            }
+            rule.onAllNodesWithContentDescription("queued · Persona", substring = true)[0].performClick()
+            settle()
             val trayBar = rule.onNodeWithTag("assistant-tray-bar").getUnclippedBoundsInRoot()
             val queueItem = rule.onNodeWithContentDescription("Item 1: Check the release checklist and regression results").getUnclippedBoundsInRoot()
             val field = rule.onNode(hasSetTextAction()).getUnclippedBoundsInRoot()
@@ -450,21 +444,13 @@ class ChatBottomChromeCompactTest {
             assertTrue("$s no-queue: add button keeps 48dp touch height", addTouch.height >= minTouchPx - 0.5f)
             assertTrue("$s no-queue: input sits above toolbar without overlap", field.bottom <= add.top)
 
-            if (s != AppStyle.Glass) {
-                val launcher = rule.onNodeWithText("Default: agy").getUnclippedBoundsInRoot()
-                val trayToLauncher = launcher.top - trayEntry.bottom
-                // Exact surface gap: AssistantTrays bottom (2dp) + ComposerFrame top (4dp) = 6dp (down from 16dp).
-                assertTrue("$s no-queue: tray-to-launcher visible gap ($trayToLauncher) in 4..6.5dp", trayToLauncher in 4.dp..6.5.dp)
-                // Launcher chip sits directly above input (no modeHint): gap from chip bottom to field text top stays tight
-                // (4dp accessory bottom + input box vertical centering ~12-14dp = <= 20dp, down from ~26dp).
-                val launcherToFieldText = field.top - launcher.bottom
-                assertTrue("$s no-queue: launcher-to-field gap ($launcherToFieldText) <= 20dp", launcherToFieldText in 4.dp..20.dp)
-            } else {
-                // Glass has no accessory chip: tray capsule sits 6dp above the composer card, keeping tray-to-field-text <= 26dp
-                // (down from ~33dp before removing the capsule's +9dp touch-box padding) while preserving 44dp field / 4dp fieldBottom.
-                val trayToFieldText = field.top - trayEntry.bottom
-                assertTrue("$s no-queue: tray-to-field gap ($trayToFieldText) in 6..26dp", trayToFieldText in 6.dp..26.dp)
-            }
+            // All three styles host PersonaModelPill in the expanded toolbar instead of an accessory chip row above the field.
+            val trayToFieldText = field.top - trayEntry.bottom
+            assertTrue("$s no-queue: tray-to-field gap ($trayToFieldText) in 4..26dp", trayToFieldText in 4.dp..26.dp)
+            val modelPill = rule.onNodeWithTag("model-pill").getUnclippedBoundsInRoot()
+            assertTrue("$s no-queue: model pill sits in bottom toolbar below field", field.bottom <= modelPill.top + 0.5.dp)
+            assertEquals("$s no-queue: legacy launcher chip absent", 0,
+                rule.onAllNodesWithText("Default: agy").fetchSemanticsNodes().size)
             saveShot("no-queue-open-${s.name.lowercase()}-dark")
         }
     }

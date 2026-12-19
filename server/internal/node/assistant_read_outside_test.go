@@ -17,7 +17,7 @@ func touchFile(t *testing.T, p string) {
 }
 
 // Read, Glob and Grep outside the conversation's directory go without a card, except the health space, other spaces,
-// Persona's state directory and credentials (decision rights, 2026-11-24).
+// Persona's state directory and credentials.
 func TestReadOutsideTheWorkspace(t *testing.T) {
 	home := t.TempDir()
 	state := filepath.Join(home, ".persona")

@@ -1,12 +1,13 @@
 {
-  "online": "ハブに接続済み",
+  "online": "Persona サーバーに接続済み",
   "online_detail": "メッセージと状態は最新です。",
   "no_network": "ネットワークなし",
   "no_network_detail": "このデバイスは今ネットワークに接続していません。ネットワークが戻ると自動で接続します。",
-  "restarting": "ハブを更新中…",
-  "restarting_detail": "ハブが再起動しています（新しいバージョンへの更新、または計画的な再起動）。しばらく切断され、終わると自動で接続します。",
+  "restarting": "Persona サーバーを更新中…",
+  "restarting_detail": "Persona サーバーが再起動しています（新しいバージョンへの更新、または計画的な再起動）。しばらく切断され、終わると自動で接続します。",
   "connecting": "接続中…",
-  "unreachable_detail": "ネットワークはありますが、ハブに接続できません（ハブのコンピューターが電源オフ、スリープ、またはオフラインの可能性があります）。自動で再試行し続けます。",
+  "unreachable_detail": "ネットワークはありますが、Persona サーバーに接続できません（Persona サーバーを動かしているコンピューターが電源オフ、スリープ、またはオフラインの可能性があります）。自動で再試行し続けます。",
+  "socket_refused": "Persona サーバーには接続でき、サインインも有効ですが、リアルタイム接続を開けませんでした。再試行の間隔を広げます。",
   "retry_in_one": "{count} 秒後に再試行",
   "retry_in_other": "{count} 秒後に再試行",
   "retrying": "再試行中…",
@@ -17,6 +18,6 @@
   "minutes_ago_other": "{count} 分前",
   "retry_now": "今すぐ再試行",
   "show_details": "{state}、接続の詳細を表示",
-  "not_done_hub": "ハブに接続できません。今の操作は反映されていません",
+  "not_done_hub": "Persona サーバーに接続できません。今の操作は反映されていません",
   "not_done_network": "ネットワークがありません。今の操作は反映されていません"
 }

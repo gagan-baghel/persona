@@ -4,7 +4,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-vi.mock("./error-reports", () => ({ reportBoundary: () => {} }));
+vi.mock("./error-hook", () => ({ reportBoundary: () => {} }));
 import { logCaughtError } from "./caught-error";
 import { PageBoundary } from "../views/PageBoundary";
 

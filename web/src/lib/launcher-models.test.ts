@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { codexDefaultModels } from "./launcher-model-binding.fixture";
 import { exactModelMatch } from "./launcher-model-binding";
 import {
-  customModel, defaultDetail, defaultLabel, effortChoices, effortRule, fitEffort, followedBinding, forgetCustomModel, launcherAgent, launcherModels, listedModel, listedModes, modelDetail,
-  modelName, modelRows, nativeOmpStart, pickerLauncher, machineLaunchers, providerModels, startPicks, takesEffort, takesTypedModel, tierLeftOut, typedModelOffered, withoutCustom,
+  customModel, defaultDetail, defaultLabel, effortChoices, effortModelId, effortOfModel, effortRule, fitEffort, followedBinding, forgetCustomModel, launcherAgent, launcherModels, listedModel, listedModes, modelDetail,
+  modelEffortIds, modelName, modelRows, nativeOmpStart, pickerLauncher, machineLaunchers, providerModels, startPicks, takesEffort, takesTypedModel, tierLeftOut, typedModelOffered, withoutCustom,
   type AgentModel, type LauncherModels,
 } from "./launcher-models";
 
@@ -58,10 +58,13 @@ describe("模型显示名称", () => {
     ["gpt-4o-mini", "GPT-4o Mini"],
     ["gpt-4.1-2025-04-14", "GPT-4.1 2025 04 14"],
     ["gpt-oss-120b", "GPT-oss 120b"],
-    ["claude-opus-5-5", "claude-opus-5-5"],
-    ["model-x", "model-x"],
-    ["gpt-", "gpt-"],
-    ["gpt-6.1--sol", "gpt-6.1--sol"],
+    // every id by its name for people (#26534, spec/fixtures/model-names): no route, no context-window marker
+    ["claude-opus-5-5", "Opus 5.5"],
+    ["model-x", "Model X"],
+    ["seed-ultrafast[1m]", "Seed Ultrafast"],
+    ["passthrough/model_api/seed-flash", "Seed Flash"],
+    ["gpt-", "GPT"],
+    ["gpt-6.1--sol", "GPT 6.1 Sol"],
     ["", ""],
   ])("formats %s as %s without a model catalog", (id, label) => {
     expect(modelName({ id })).toBe(label);
@@ -230,6 +233,69 @@ describe("思考强度", () => {
     expect(startPicks({ agent: "codex", list: codexRich, model: "gpt-5.5-plain", effort: "high" })).toEqual({ model: "gpt-5.5-plain" });
     expect(startPicks({ agent: "codex", list: codexRich, model: "unlisted-codex", effort: "high" })).toEqual({ model: "unlisted-codex" });
   });
+
+  it("renders server-supplied effort_rule and effort_options directly without agent-specific derivation", () => {
+    const cursorCatalog: LauncherModels = {
+      agent: "cursor",
+      effort_rule: "listed",
+      models: [
+        { id: "auto", name: "Auto", default: true },
+        {
+          id: "gpt-5.3-codex",
+          name: "Codex 5.3",
+          default_effort: "high",
+          effort_options: [
+            { id: "minimal", model: "gpt-5.3-codex-minimal" },
+            { id: "low", model: "gpt-5.3-codex-low" },
+            { id: "medium", model: "gpt-5.3-codex" },
+            { id: "high", model: "gpt-5.3-codex-high" },
+            { id: "xhigh", model: "gpt-5.3-codex-xhigh" },
+          ],
+          efforts: ["minimal", "low", "medium", "high", "xhigh"],
+          effort_models: {
+            minimal: "gpt-5.3-codex-minimal",
+            low: "gpt-5.3-codex-low",
+            medium: "gpt-5.3-codex",
+            high: "gpt-5.3-codex-high",
+            xhigh: "gpt-5.3-codex-xhigh",
+          },
+        },
+        {
+          id: "custom-model",
+          name: "Custom",
+          effort_options: [
+            { id: "low", model: "custom-model-low" },
+            { id: "max", model: "custom-model-max" },
+          ],
+        },
+      ],
+    };
+    expect(effortRule("cursor", undefined, cursorCatalog)).toBe("listed");
+    expect(takesEffort("cursor", undefined, cursorCatalog)).toBe(true);
+    // Without server-supplied effort_rule (older server), cursor does not get client-derived effort rules.
+    expect(effortRule("cursor")).toBe("none");
+    expect(takesEffort("cursor")).toBe(false);
+
+    expect(effortChoices(cursorCatalog, "")).toEqual([]);
+    expect(effortChoices(cursorCatalog, "gpt-5.3-codex")).toEqual(["minimal", "low", "medium", "high", "xhigh"]);
+    // Server-supplied effort_options are preserved verbatim (not filtered through Codex levels).
+    expect(effortChoices(cursorCatalog, "custom-model")).toEqual(["low", "max"]);
+    expect(effortChoices(cursorCatalog, "typed-unlisted")).toEqual([]);
+
+    const codexRow = cursorCatalog.models[1];
+    expect(modelEffortIds(codexRow)).toEqual(["minimal", "low", "medium", "high", "xhigh"]);
+    expect(effortModelId(codexRow, "medium")).toBe("gpt-5.3-codex");
+    expect(effortModelId(codexRow, "xhigh")).toBe("gpt-5.3-codex-xhigh");
+    expect(effortOfModel(codexRow, "gpt-5.3-codex-xhigh")).toBe("xhigh");
+    expect(effortOfModel(codexRow, "GPT-5.3-CODEX-MINIMAL")).toBe("minimal");
+
+    expect(startPicks({ agent: "cursor", list: cursorCatalog, model: "gpt-5.3-codex", effort: "xhigh" }))
+      .toEqual({ model: "gpt-5.3-codex", effort: "xhigh" });
+    expect(startPicks({ agent: "cursor", list: cursorCatalog, model: "gpt-5.3-codex", effort: "max" }))
+      .toEqual({ model: "gpt-5.3-codex" });
+    expect(startPicks({ agent: "cursor", list: cursorCatalog, model: "auto", effort: "high" }))
+      .toEqual({ model: "auto" });
+  });
 });
 
 describe("启动时发什么", () => {
@@ -261,15 +327,15 @@ describe("启动时发什么", () => {
 
 describe("启动器的默认值 (#2455)", () => {
   it("names the default's provider and model", () => {
-    expect(defaultLabel({ provider: "kcc", model: "kimi-k2.6", effort: "high" })).toBe("默认：kcc · kimi-k2.6");
-    expect(defaultLabel({ provider: "kcc", model: "gateway/glm-5.3" })).toBe("默认：kcc · glm-5.3");
+    expect(defaultLabel({ provider: "kcc", model: "kimi-k2.6", effort: "high" })).toBe("默认：kcc · Kimi K2.6");
+    expect(defaultLabel({ provider: "kcc", model: "gateway/glm-5.3" })).toBe("默认：kcc · GLM 5.3");
     expect(defaultLabel({ provider: "kcc", model: "" })).toBe("默认：kcc");
     expect(defaultLabel(null, "claude")).toBe("默认：Claude Code");
     expect(defaultLabel(undefined)).toBe("默认");
   });
   it("titles the default's provider by its display name (#5029)", () => {
     const names = [{ name: "relay-example-com", display_name: "我的中转 站" }, { name: "kcc" }];
-    expect(defaultLabel({ provider: "relay-example-com", model: "glm-5.3" }, "", names)).toBe("默认：我的中转 站 · glm-5.3");
+    expect(defaultLabel({ provider: "relay-example-com", model: "glm-5.3" }, "", names)).toBe("默认：我的中转 站 · GLM 5.3");
     expect(defaultLabel(null, "relay-example-com", names)).toBe("默认：我的中转 站");
     // an rc alias, or one not in the list: its ID as before
     expect(defaultLabel({ provider: "kcc", model: "" }, "", names)).toBe("默认：kcc");

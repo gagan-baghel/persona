@@ -37,8 +37,12 @@ registerHooks({
     if (specifier === '../platform/LocalStore') return { url: 'parity-stub:local-store', shortCircuit: true };
     if (specifier === './MutationStore') return { url: 'parity-stub:mutation-store', shortCircuit: true };
     if (specifier === '@kit.ArkTS') return { url: 'parity-stub:arkts', shortCircuit: true };
+    if (specifier === '../core/DemoRichMediaFixtures') return { url: new URL('../core/DemoRichMediaFixtures.ts', context.parentURL).href, shortCircuit: true };
     if (specifier === './ClientModel' && context.parentURL?.endsWith('/TodoWorkspace.ets')) {
       return { url: 'parity-stub:client', shortCircuit: true };
+    }
+    if (context.parentURL?.endsWith('.ets') && (specifier === '../core/OutboundSenders' || specifier === '../core/ClientLocale' || specifier === '../core/SupervisionFleet' || specifier === '../core/DriverDescriptor')) {
+      return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {
       return { url: new URL(specifier.endsWith('.ets') ? specifier : specifier + '.ets', context.parentURL).href, shortCircuit: true };
@@ -365,14 +369,14 @@ test('New sheets have zero hardcoded hex literals, P2 cleanup applied, and trili
     assert.deepEqual(matches, [], `${file} contains hardcoded hex literals: ${matches.join(', ')}`);
   }
 
-  // Wave 1 P2 cleanup check
+  // Wave 1 P2 / Wave 19 env usage check
   const primitives = readEts('design/NormalizedPrimitives.ets');
   const headerBlock = primitives.slice(primitives.indexOf('export struct PersonaSheetHeader'), primitives.indexOf('export struct PersonaStatusPill'));
-  assert.equal(headerBlock.includes('private env:'), false, 'PersonaSheetHeader should not retain unused env field');
+  assert.equal(headerBlock.includes('this.env.isCompactSlab'), true, 'PersonaSheetHeader uses env.isCompactSlab for compact typography');
 
   // Menu ordering check: export_chat and fork_continue_new_chat placed before stop in Index.ets
   const indexSrc = readEts('pages/Index.ets');
-  const showActionsBlock = indexSrc.slice(indexSrc.indexOf('private showChatActions('), indexSrc.indexOf('private syncConversationRows('));
+  const showActionsBlock = indexSrc.slice(indexSrc.indexOf('private collectChatActions('), indexSrc.indexOf('private showChatActions('));
   assert.ok(showActionsBlock.indexOf("tr('export_chat')") < showActionsBlock.indexOf("tr('stop')"));
   assert.ok(showActionsBlock.indexOf("tr('fork_continue_new_chat')") < showActionsBlock.indexOf("tr('stop')"));
 
@@ -402,4 +406,92 @@ test('New sheets have zero hardcoded hex literals, P2 cleanup applied, and trili
       assert.ok(map.has(key) && String(map.get(key)).trim().length > 0, `${locale} missing string key: ${key}`);
     }
   }
+});
+
+test('Wave 23B: Markdown monotonic heading scale across 0.85x-3.20x, Flex table dividers, ChatExportSheet segments, and Talk/Dock polish', () => {
+  const md = readEts('components/MarkdownText.ets');
+  const tokensSrc = readEts('design/Tokens.ets');
+  const Tokens = new Function('return ' + stripTypeScriptTypes(tokensSrc.slice(tokensSrc.indexOf('export class Tokens')).replace('export class ', 'class ')))();
+
+  const extractMethod = (name) => {
+    const m = new RegExp('  private ' + name + '\\(').exec(md);
+    assert.ok(m, `missing ${name}`);
+    const start = m.index, body = md.indexOf('{', start);
+    let depth = 1, i = body + 1;
+    for (; i < md.length && depth; i++) {
+      if (md[i] === '{') depth++;
+      else if (md[i] === '}') depth--;
+    }
+    return md.slice(start, i);
+  };
+
+  const ScaleProbe = new Function('Tokens', stripTypeScriptTypes(
+    'class ScaleProbe {\n' + ['headingSize', 'textRoleFontSize', 'textRoleMinScale', 'textRoleMaxScale'].map(extractMethod).join('\n') + '\n}'
+  ) + '\nreturn ScaleProbe;')(Tokens);
+
+  for (const compact of [false, true]) {
+    for (const chatReply of [true, false]) {
+      for (const maxReadingScale of [3.0, 1.85]) {
+        const probe = Object.assign(new ScaleProbe(), {
+          fixedType: false,
+          chatReply,
+          compactHeadings: false,
+          agentReply: false,
+          agentPrompt: false,
+          recapReading: false,
+          scaleAgentProse: false,
+          maxReadingScale,
+          environment: { fontScale: 1, isCompactSlab: compact }
+        });
+        for (const scale of [0.85, 1.0, 1.35, 1.85, 2.5, 3.0, 3.2]) {
+          const rendered = (headingLevel, isTableCell) => {
+            const base = Number(probe.textRoleFontSize(17, false, false, headingLevel, isTableCell));
+            const minS = probe.textRoleMinScale(headingLevel, isTableCell);
+            const maxS = probe.textRoleMaxScale(headingLevel, isTableCell);
+            return base * Math.max(minS, Math.min(maxS, scale));
+          };
+          const h1 = rendered(1, false);
+          const h2 = rendered(2, false);
+          const h3 = rendered(3, false);
+          const body = rendered(0, false);
+          const table = rendered(0, true);
+          assert.ok(h1 > h2, `H1 (${h1}) > H2 (${h2}) at ${scale}x compact=${compact} chatReply=${chatReply} cap=${maxReadingScale}`);
+          assert.ok(h2 > h3, `H2 (${h2}) > H3 (${h3}) at ${scale}x compact=${compact} chatReply=${chatReply} cap=${maxReadingScale}`);
+          assert.ok(h3 >= body, `H3 (${h3}) >= body (${body}) at ${scale}x compact=${compact} chatReply=${chatReply} cap=${maxReadingScale}`);
+          assert.ok(body > table, `body (${body}) > table (${table}) at ${scale}x compact=${compact} chatReply=${chatReply} cap=${maxReadingScale}`);
+        }
+      }
+    }
+  }
+
+  assert.match(md, /Flex\(\{\s*direction:\s*FlexDirection\.Row,\s*alignItems:\s*ItemAlign\.Stretch\s*\}\)/);
+  assert.match(md, /\.fontFeature\(isTableCell \? Tokens\.tabularNumerals/);
+  assert.match(md, /\.width\(28\)/);
+
+  const starred = readEts('components/StarredMessagesSheet.ets');
+  assert.match(starred, /maxReadingScale:\s*1\.85/);
+  assert.match(starred, /maxFontScale\(1\.80\)/);
+  assert.match(starred, /dateStyle:\s*'medium',\s*timeStyle:\s*'short'/);
+
+  const exportSheet = readEts('components/ChatExportSheet.ets');
+  assert.match(exportSheet, /ButtonStyles\.barTouchRegion\(Tokens\.controlCompact\)/);
+  assert.doesNotMatch(exportSheet, /ButtonStyles\.touchRegion\(Tokens\.controlCompact\)/);
+  assert.match(exportSheet, /Tokens\.cappedFontVp\('badge',\s*1,\s*false\)/);
+  assert.match(exportSheet, /cardBrandFillColor\(/);
+
+  const form = readEts('components/InteractionDecisionForm.ets');
+  const dockPanel = form.slice(form.indexOf('@Builder dockPanel()'), form.indexOf('private inlineSpace()'));
+  assert.ok(dockPanel.indexOf('RuleSuggestionBar(') < dockPanel.indexOf(".id('interaction.body')"));
+  assert.match(form, /this\.headerEnvironment\.fontScale >= 1\.35/);
+
+  const capsule = readEts('components/ComposerTalkCapsule.ets');
+  assert.match(capsule, /ButtonStyles\.barTouchRegion\(Tokens\.controlCompact\)/);
+  assert.match(capsule, /margin\(\{\s*top:\s*3,\s*bottom:\s*3\s*\}\)/);
+
+  const conv = readEts('components/Conversation.ets') + '\n' + readEts('components/ConversationInteractionHost.ets');
+  assert.match(conv, /Math\.min\(300,\s*Math\.max\(220,\s*Math\.round\(this\.availableWidth \* 0\.68\)\)\)/);
+  assert.match(conv, /ButtonStyles\.barTouchRegion\(Tokens\.controlCompact\)/);
+
+  const heading = readEts('components/PhoneSessionHeading.ets');
+  assert.match(heading, /Math\.max\(40,\s*this\.available - 44\)/);
 });

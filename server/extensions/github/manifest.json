@@ -1,0 +1,51 @@
+{
+  "manifest_version": 1,
+  "id": "github",
+  "name": "GitHub",
+  "version": "1.0.0",
+  "engines": {"extension_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/github-linux-amd64",
+      "linux-arm64": "bin/github-linux-arm64",
+      "darwin-amd64": "bin/github-darwin-amd64",
+      "darwin-arm64": "bin/github-darwin-arm64"
+    },
+    "rpc": "stdio"
+  },
+  "permissions": {
+    "gh_login": true,
+    "network": ["github.com", "api.github.com", "avatars.githubusercontent.com", "*.actions.githubusercontent.com"]
+  },
+  "contributes": {
+    "connectors": [{
+      "id": "github",
+      "name": "GitHub",
+      "capabilities": ["status", "tools", "actions", "events", "inbox", "settle", "archive", "login", "options", "threads", "machines", "catalog", "recall"],
+      "hosts": ["github.com"],
+      "unlisted": ["github_ci_snapshot_v1"],
+      "kinds": ["review_requested", "mention", "team_mention", "assign", "author", "ci_failed"],
+      "autolinks": ["#"],
+      "visible_writes": [
+        {"action":"github_comment","audience":"human_external","format":"markdown","visible_text_fields":["body"]},
+        {"action":"github_review","audience":"human_external","format":"markdown","visible_text_fields":["body"]}
+      ]
+    }]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "triage_rules": {"type": "string", "maxLength": 4000},
+      "inbox": {
+        "type": "object",
+        "properties": {
+          "repos": {"type": "array", "maxItems": 200, "uniqueItems": true, "items": {"type": "string", "pattern": "^[A-Za-z0-9_.*?-]+/[A-Za-z0-9_.*?-]+$", "maxLength": 200}},
+          "exclude_repos": {"type": "array", "maxItems": 200, "uniqueItems": true, "items": {"type": "string", "pattern": "^[A-Za-z0-9_.*?-]+/[A-Za-z0-9_.*?-]+$", "maxLength": 200}},
+          "skip_kinds": {"type": "array", "uniqueItems": true, "items": {"type": "string", "enum": ["review_requested", "mention", "team_mention", "assign", "author", "ci_failed"]}}
+        }
+      },
+      "host": {"type": "string"},
+      "proxy": {"type": "string"}
+    }
+  }
+}

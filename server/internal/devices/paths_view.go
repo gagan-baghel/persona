@@ -39,36 +39,64 @@ func (d *Devices) pathInfos(m *Machine) []pathInfo {
 	return out
 }
 
+type pathProbe struct {
+	path     *nodePath
+	peer     *rpc.Peer
+	rev, gen uint64
+}
+
+func (m *Machine) pathProbe() pathProbe {
+	f := &m.d.fleet
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.online || m.active == nil || m.peer == nil || m.peer.Lost() {
+		return pathProbe{}
+	}
+	return pathProbe{m.active, m.peer, m.routeRev, f.healthLocked(m.active.key).gen}
+}
+
+func (m *Machine) recordPathRTT(probe pathProbe, rtt int) {
+	f := &m.d.fleet
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if owner := f.pathOwner[probe.path.key]; owner != nil && owner != m {
+		return
+	}
+	if !m.online || m.active != probe.path || m.peer != probe.peer || m.routeRev != probe.rev || probe.peer.Lost() {
+		return
+	}
+	hl := f.health[probe.path.key]
+	if hl.gen == probe.gen && (hl.rtt == 0 || max(rtt-hl.rtt, hl.rtt-rtt) > max(2, hl.rtt/5)) {
+		hl.rtt = rtt
+	}
+}
+
 // measureNodes measures the round trip to every computer this hub drives, over the path in use. A connection that
 // leaves pingMissLimit pings in a row unanswered is closed so the machine reconnects (#7510): a half-open link (an
 // ssh proxy that still answers keepalives while the node behind it is gone) otherwise holds every call sent on it
 // until its own wait runs out, a task's start for minutes.
 func (d *Devices) measureNodes(ctx context.Context) {
 	for _, m := range d.machinesNow() {
-		m.mu.Lock()
-		p, peer, rev, online := m.active, m.peer, m.routeRev, m.online
-		m.mu.Unlock()
-		if p == nil || !online {
-			continue
-		}
-		if peer == nil || peer.Lost() { // waiting to be resumed: no transport to ping (resume.go)
+		probe := m.pathProbe()
+		if probe.peer == nil {
 			continue
 		}
 		cctx, cancel := context.WithTimeout(ctx, pingWait)
 		start := time.Now()
 		// Probe the connection whose activity and misses this round attributes the result to. m.call could wait for
 		// or select a replacement peer, mixing one connection's timeout with another's traffic.
-		_, err := buswire.Call(cctx, peer, devicewire.PingMethod, buswire.None{})
+		_, err := buswire.Call(cctx, probe.peer, devicewire.PingMethod, buswire.None{})
 		cancel()
 		m.logCall("ping", err, time.Since(start), 1)
-		m.mu.Lock()
-		sameRoute := m.peer == peer && m.active == p && m.routeRev == rev
-		m.mu.Unlock()
-		if err == nil && sameRoute { // a preserved pong may arrive after a resume moved the route
-			d.pathRTT(p, max(1, int(time.Since(start).Milliseconds())))
+		if err == nil {
+			m.recordPathRTT(probe, max(1, int(time.Since(start).Milliseconds())))
 		}
 		if ctx.Err() == nil {
-			m.pingAnswered(peer, err)
+			m.pingAnswered(probe.peer, err)
 		}
 	}
 }
@@ -180,6 +208,9 @@ func (d *Devices) decorate(m *Machine, s proto.Machine) proto.Machine {
 	f.mu.Unlock()
 	if uid := m.nodeUID(); uid != "" {
 		s.MachineUID = uid
+	}
+	if waits(cfg, m.cfg.ID) {
+		s.MachineUID = "" // not on its card until it is confirmed
 	}
 	infos := d.pathInfos(m)
 	route := &proto.MachineRoute{Via: kindOf(m.cfg)}

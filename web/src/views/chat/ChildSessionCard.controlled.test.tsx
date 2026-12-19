@@ -25,7 +25,7 @@ vi.mock("../../lib/store", () => ({ useStore: mocks.useStore, getSession: mocks.
 vi.mock("./chat-context", () => ({ useChatContext: mocks.useChatContext }));
 vi.mock("./expanded", () => ({ useExpanded: mocks.useExpanded }));
 vi.mock("../../lib/child-detail", () => ({ readChildDetail: mocks.readChildDetail }));
-vi.mock("../../lib/panel", () => ({ openPanel: mocks.openPanel }));
+vi.mock("../../lib/panel", () => ({ openPanel: mocks.openPanel, useReadOnlyFile: () => false }));
 
 const { ChildSessionCard, childToolName } = await import("./ChildSessionCard");
 const { childCardKey } = await import("../../lib/child-cards");

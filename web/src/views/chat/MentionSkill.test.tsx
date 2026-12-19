@@ -14,8 +14,8 @@ import { inlineReferences } from "../../lib/inline-message";
 import { parseUserText } from "../../lib/turns";
 import { onModelPicker } from "../../lib/model-switch";
 import { onPermissionPicker } from "../../lib/permissions-command";
-import { Composer, type Outgoing } from "./Composer";
-import type { MentionSource } from "./ComposerPanel";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
+import type { MentionSource } from "../shell/chat/ComposerPanel";
 import type { ComposerCommand } from "../../lib/extension-prompts";
 import { changeComposerField, composerField, composerFieldText } from "./composer-test-field";
 
@@ -101,7 +101,10 @@ it("searches name/description locally, disambiguates equal names, selects with k
   expect(localStorage.getItem("draft:skill-test") ?? "").toBe("");
   key("ArrowUp");
   expect(text()).toBe("Check review please");
-  expect(picked()[0].attrs?.ref).toBe("a");
+  // #21880 makes a pure ArrowUp recall a transient recall state that is not persisted to the draft storage until the
+  // user edits; the skill identity is still restored in the live editor as the atomic inline token.
+  await vi.waitFor(() => expect(tokens()).toHaveLength(1));
+  expect(tokens()[0]!.title).toBe("project · .");
   key("ArrowDown");
   expect(text()).toBe("");
   expect(getContexts("skill-test")).toHaveLength(0);
@@ -332,7 +335,9 @@ it("selects a slash skill with the keyboard and retains its identity through ret
   expect(onSend.mock.calls[1][0].text).toBe(attempted);
   key("ArrowUp");
   expect(text()).toBe("review Check this");
-  expect(picked()[0].attrs?.ref).toBe("a");
+  // #21880 recall is a transient history state (not persisted as the draft); the skill identity is restored live.
+  await vi.waitFor(() => expect(tokens()).toHaveLength(1));
+  expect(tokens()[0]!.title).toBe("project · .");
 });
 
 it.each([{ name: "Ctrl", modifier: { ctrlKey: true } }, { name: "Cmd", modifier: { metaKey: true } }])("sends the draft on $name+Enter instead of picking the highlighted slash skill", async ({ modifier }) => {
@@ -438,13 +443,13 @@ it("keeps commands and the highlighted row stable while the slash catalog loads,
   expect(focused()?.textContent).toBe("beta");
   act(() => options()[0].dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
   expect(focused()?.textContent).toBe("beta"); // a shifted command under a resting pointer is not a hover either
-  act(() => options()[0].dispatchEvent(new MouseEvent("mousemove", { bubbles: true })));
+  act(() => options()[0].dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientY: 20 })));
   expect(focused()?.textContent).toBe("echo");
   key("ArrowDown");
   expect(focused()?.textContent).toBe("beta");
   act(() => options()[2].dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
   expect(focused()?.textContent).toBe("beta"); // appearing under a resting pointer does not steal the row
-  act(() => options()[2].dispatchEvent(new MouseEvent("mousemove", { bubbles: true })));
+  act(() => options()[2].dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientY: 92 })));
   expect(focused()?.textContent).toContain("Inspect security boundaries");
   key("ArrowUp");
   expect(focused()?.textContent).toBe("beta");

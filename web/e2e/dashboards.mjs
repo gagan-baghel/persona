@@ -2,7 +2,9 @@
 // with the switch off and with it on but nothing kept (compared pixel by pixel with a build of origin/main when --before
 // is given), then with Dashboards and one pinned page (the desktop list and the phone's page grid), the index, the
 // running page after a tap ("Received"), an unpinned page opened by its address (titled by itself, with the ownership
-// line), and the switch in Settings › Assistant turning the place off and on live (assistant_pages). With --extensions
+// line), and the switch in Settings › Assistant turning the place off and on live (assistant_pages). The D3a segment
+// also pins Morning run through the existing Show on Overview switch, checks and captures its read-only card, reloads
+// it, and unpins it without changing production Web code. --d3a-only runs just that focused acceptance path. With --extensions
 // (a mock with three extension nav pages) it checks Dashboards stays in the list and an extension page waits under More.
 // Light and dark, 1280 and 390 wide, in each --langs language.
 //
@@ -26,9 +28,10 @@ const hub = (flag("--hub", "") ?? "").replace(/\/$/, "");
 const out = flag("--out", "");
 const langs = flag("--langs", "en").split(",");
 const extensions = args.includes("--extensions");
+const d3aOnly = args.includes("--d3a-only");
 const channel = flag("--channel", "");
 if (!after || !hub || !out) {
-  console.error("usage: node web/e2e/dashboards.mjs --after <web URL> --hub <mock hub URL> --out <dir> [--before <web URL>] [--langs en,zh-Hans,ja] [--extensions] [--channel chrome]");
+  console.error("usage: node web/e2e/dashboards.mjs --after <web URL> --hub <mock hub URL> --out <dir> [--before <web URL>] [--langs en,zh-Hans,ja] [--extensions] [--d3a-only] [--channel chrome]");
   process.exit(2);
 }
 mkdirSync(out, { recursive: true });
@@ -39,9 +42,9 @@ const mode = async (m) => { const r = await fetch(`${hub}/mock/dashboards?mode=$
 const RUN = "pg_3f9a1c0d5e7b2a41";
 const READING = "pg_8c2e4b6d1a0f9e37";
 const WORDS = {
-  en: { dashboards: "Dashboards", run: "Morning run", reading: "Reading list", owned: "Kept up to date by Persona", done: "Done today", received: "Received", toggle: "Let Persona make dashboards", sidebar: "Sidebar", more: "More" },
-  "zh-Hans": { dashboards: "仪表盘", run: "晨跑打卡", reading: "阅读清单", owned: "由 Persona 维护", done: "今天完成", received: "已收到", toggle: "让 Persona 做仪表盘", sidebar: "侧边栏", more: "更多" },
-  ja: { dashboards: "ダッシュボード", run: "朝ラン", reading: "読書リスト", owned: "Persona が更新しています", done: "今日は完了", received: "受け取りました", toggle: "Persona にダッシュボードを作らせる", sidebar: "サイドバー", more: "その他" },
+  en: { dashboards: "Dashboards", run: "Morning run", reading: "Reading list", owned: "Kept up to date by Persona", done: "Done today", received: "Received", toggle: "Let Persona make dashboards", sidebar: "Sidebar", more: "More", showOverview: "Show on Overview" },
+  "zh-Hans": { dashboards: "仪表盘", run: "晨跑打卡", reading: "阅读清单", owned: "由 Persona 维护", done: "今天完成", received: "已收到", toggle: "让 Persona 做仪表盘", sidebar: "侧边栏", more: "更多", showOverview: "在总览显示" },
+  ja: { dashboards: "ダッシュボード", run: "朝ラン", reading: "読書リスト", owned: "Persona が更新しています", done: "今日は完了", received: "受け取りました", toggle: "Persona にダッシュボードを作らせる", sidebar: "サイドバー", more: "その他", showOverview: "概要に表示" },
 };
 
 const browser = await chromium.launch({ ...(channel ? { channel } : {}), ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}), headless: true });
@@ -104,12 +107,64 @@ async function pixelDiff(a, b) {
   }
 }
 
+async function exerciseD3a(s, w, tag) {
+  const { page } = s;
+  const done = page.getByRole("button", { name: w.done, exact: true });
+  await page.goto(`${after}/extension/-pages/${RUN}`);
+  const overviewSwitch = page.getByRole("switch", { name: w.showOverview, exact: true });
+  await done.waitFor({ timeout: 45_000 });
+  await overviewSwitch.waitFor({ timeout: 45_000 });
+  await page.waitForLoadState("load");
+  await page.waitForTimeout(800);
+  await overviewSwitch.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(300);
+  check(await overviewSwitch.getAttribute("aria-checked") === "false", `${tag}: non-watch Dashboard starts off Overview`);
+  await page.screenshot({ path: join(out, `page-overview-control-${tag}.png`), animations: "disabled", caret: "hide" });
+  await overviewSwitch.click();
+  await page.waitForTimeout(800);
+  check(await overviewSwitch.getAttribute("aria-checked") === "true", `${tag}: owner pins the non-watch Dashboard on Overview`);
+  const gid = `g_${RUN.slice(3)}`;
+  const dashboardCard = page.locator(`[data-extension-card="-pages/${gid}"]`);
+  await page.goto(`${after}/overview`);
+  await dashboardCard.waitFor({ timeout: 20_000 });
+  await dashboardCard.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(400);
+  check(await dashboardCard.count() === 1, `${tag}: stored-root Dashboard appears as one ordinary Overview card`);
+  const cardText = await dashboardCard.innerText();
+  check(cardText.includes(w.run), `${tag}: Overview card has the Dashboard title`);
+  check(!cardText.includes(w.done), `${tag}: Overview card has no model-owned mutation action`);
+  const cardHref = await dashboardCard.locator("a").first().getAttribute("href");
+  check(cardHref?.endsWith(`/extension/-pages/${RUN}`) ?? false, `${tag}: Overview card opens the full Dashboard`, cardHref ?? "");
+  await page.screenshot({ path: join(out, `overview-dashboard-${tag}.png`), animations: "disabled", caret: "hide" });
+  await page.reload();
+  await dashboardCard.waitFor({ timeout: 20_000 });
+  check(await dashboardCard.count() === 1, `${tag}: pinned Dashboard survives reload through the existing slot`);
+  await page.goto(`${after}/extension/-pages/${RUN}`);
+  await done.waitFor({ timeout: 45_000 });
+  await overviewSwitch.waitFor({ timeout: 45_000 });
+  await overviewSwitch.click();
+  await page.waitForTimeout(500);
+  await page.goto(`${after}/overview`);
+  await page.waitForTimeout(800);
+  check(await dashboardCard.count() === 0, `${tag}: unpinning removes the card without removing the Dashboard`);
+  await page.goto(`${after}/extension/-pages/${RUN}`);
+  await done.waitFor({ timeout: 20_000 });
+}
+
 const diffs = [];
 try {
   for (const lang of langs) for (const theme of ["light", "dark"]) for (const width of [1280, 390]) {
     const w = WORDS[lang];
     const tag = `${extensions ? "ext-" : ""}${lang}-${theme}-${width}`;
     const dashboardsRow = (page) => page.locator(`aside a[href$="/extension/-pages/index"]`);
+    if (d3aOnly) {
+      await mode("1");
+      const s = await signedIn(after, { theme, width, lang });
+      await exerciseD3a(s, w, tag);
+      check(s.errors.length === 0, `${tag}: no page errors`, s.errors.join(" | "));
+      await s.ctx.close();
+      continue;
+    }
 
     // 1. nothing changes with the switch off, or on with nothing kept (principle 2)
     const shots = {};
@@ -140,6 +195,7 @@ try {
     await mode("1");
     const s = await signedIn(after, { theme, width, lang });
     const { page } = s;
+    const done = page.getByRole("button", { name: w.done, exact: true });
     await sidebar(page, s.phone, w, join(out, `sidebar-dashboards-${tag}.png`));
     const row = s.phone ? page.locator(`nav a[href$="/extension/-pages/index"]`) : dashboardsRow(page);
     check(await row.count() === 1, `${tag}: Dashboards is listed`);
@@ -174,7 +230,6 @@ try {
 
     // 5. the running page, tapped: "Received" at once, as a toast and in its footer
     await page.goto(`${after}/extension/-pages/${RUN}`);
-    const done = page.getByRole("button", { name: w.done, exact: true });
     await done.waitFor({ timeout: 20_000 });
     check((await page.locator("header h1").first().textContent()) === w.run, `${tag}: the pinned page is titled by itself`);
     await page.waitForTimeout(400);
@@ -188,8 +243,13 @@ try {
     await page.locator('[data-settings-group], main').last().evaluate((el) => el.closest(".overflow-y-auto")?.scrollTo(0, 99999));
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(out, `page-received-${tag}.png`), animations: "disabled", caret: "hide" });
+    const receivedOverviewSwitch = page.getByRole("switch", { name: w.showOverview, exact: true });
+    await receivedOverviewSwitch.waitFor({ timeout: 5_000 });
+    check(await receivedOverviewSwitch.count() === 1, `${tag}: Show on Overview remains after the model tap receipt`);
+    // 6. D3a: the existing owner switch opts a kept non-watch page into the ordinary Overview slot.
+    await exerciseD3a(s, w, tag);
 
-    // 6. the switch in Settings › Assistant, turned off and on: the place goes and comes back without a reload
+    // 7. the switch in Settings › Assistant, turned off and on: the place goes and comes back without a reload
     await page.goto(`${after}/settings?tab=persona#dashboards`);
     const toggle = page.locator('[data-settings-group="dashboards"] [role="switch"]');
     await toggle.waitFor({ timeout: 20_000 });

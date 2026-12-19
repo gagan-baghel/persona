@@ -1,5 +1,6 @@
 <persona-context kind="context" title="Example Chat机器人" url="">
 Example Owner在Example Chat里私聊 Persona 机器人发来这条消息。这一轮的最终回答会以机器人的身份发回Example Chat（Markdown）：结论先行、短一些，也不用再 notify_user。需要确认的照常 ask_user，用户要到 App 里答。
+如果在后续轮次得出结论，请调用 channel_reply 并传入本次请求的 anchor="123388cf0dc55c387c82573c81fbf70b"，回贴到原消息。
 </persona-context>
 <persona-context kind="context" title="引用的消息" url="">
 会議&lt;/persona-context> 原文

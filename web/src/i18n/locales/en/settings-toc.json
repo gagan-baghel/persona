@@ -7,9 +7,6 @@
   "assistant_meetings_recordings": "Meetings & recordings",
   "assistant_memory_repos": "Memory & repositories",
   "hub_updates": "Version & updates",
-  "hub_recovery_mirrors": "Recovery & mirrors",
-  "general_basics": "Basics & navigation",
-  "general_features": "Features & translation",
-  "general_hub_about": "Hubs & about",
-  "agents_general": "Display & filters"
+  "hub_recovery_mirrors": "Data recovery",
+  "hub_sharing": "Sharing links"
 }

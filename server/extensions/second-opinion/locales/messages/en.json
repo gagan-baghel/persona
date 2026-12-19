@@ -1,0 +1,17 @@
+{
+  "default_uncovered": "This review covers only the submitted text and explicitly attached files; runtime behavior, external systems, and unattached repository files were not inspected.",
+  "default_summary_blocking_one": "Blocking risk identified ({count} finding); inspect before proceeding.",
+  "default_summary_blocking_other": "Blocking risks identified ({count} findings); inspect before proceeding.",
+  "default_summary_clear": "No blocking issues found based on the provided input; check uncovered scope and assumptions.",
+  "outcome_blocking": "Blocking issues found",
+  "outcome_clear": "No blocking issues found",
+  "advisory": "advisory only",
+  "findings": "Findings",
+  "evidence": "Evidence",
+  "reconsider": "What would change decision",
+  "scope": "Uncovered Scope & Assumptions",
+  "files": "Context Files Read",
+  "none": "None",
+  "truncated": "truncated",
+  "bytes": "bytes"
+}

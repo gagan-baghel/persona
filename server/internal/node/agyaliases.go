@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -102,6 +103,16 @@ func (n *Node) rememberAgyPanes(panes map[string]string, now time.Time) map[stri
 		n.agyShown = make(map[string]agyShown, len(panes))
 	}
 	for id, conversation := range panes {
+		cleared := false
+		for pane, set := range n.agyCleared {
+			if set[conversation] && otherSession(host.Agent{Agent: agyAgent, PaneID: pane}) == id {
+				cleared = true
+				break
+			}
+		}
+		if cleared {
+			continue
+		}
 		n.agyShown[id] = agyShown{conversation: conversation, at: now}
 	}
 	newest := func(a, b string) int {

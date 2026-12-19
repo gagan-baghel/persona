@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -9,55 +11,55 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// channelPushService has two connected extension channels and one completed main-chat or scheduled-task turn.
-func channelPushService(t *testing.T, main bool) (*Service, *fakeHub) {
-	t.Helper()
-	f := newFakeHub().withMachine()
-	f.ownModels = true // These tests use no model or HTTP transport.
-	f.hello.Locale = "en"
-	f.settings = &Settings{MachineID: "server", Main: "s1"}
-	if !main {
-		f.settings.Main = "main"
+// Every push entry point with the lark module absent or switched off (#13404, open question 2): nil, and notify_user's
+// copy report says skipped for the Feishu copy.
+func TestFeishuPushesAreSkippedWithoutTheLarkModule(t *testing.T) {
+	s := serviceWithLarkOff(t)
+	ctx := context.Background()
+
+	report := pushgrade.NewCopyReport(1)
+	if err := s.feishuPushTold(ctx, "m1", "s1", "title", "body", "", report); err != nil {
+		t.Fatalf("pushTold: %v", err)
 	}
-	f.setSessions("server", proto.Session{SessionID: "s1", Assistant: true})
-	f.setItems(proto.Item{ID: "q1", Role: "user", Kind: proto.KindText, Text: "Check status"},
-		proto.Item{ID: "a1", Role: "assistant", Kind: proto.KindText, Text: "The full answer"})
-	f.answerApp(AppChannels, ChannelsList, func(json.RawMessage) (any, error) {
-		var views []channel.View
-		for _, id := range []string{"examplechat", "otherchat"} {
-			views = append(views, channel.View{ID: id, Name: id, Source: channel.SourcePlugin, Kind: channel.KindIM,
-				Installed: true, Enabled: true, State: channel.StateConnected, Capabilities: channel.Capabilities{Push: true}})
-		}
-		return map[string]any{"channels": views}, nil
-	})
-	f.answerApp(AppChannels, ChannelsSend, func(json.RawMessage) (any, error) { return map[string]any{}, nil })
-	f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) { return FeishuStatus{}, nil })
-	s := newTestService(t, f)
-	s.chans.mu.Lock()
-	s.loadChannelsLocked(context.Background())
-	for _, id := range []string{"examplechat", "otherchat"} {
-		s.channelPrefLocked(id).Features = map[string]bool{channel.FeaturePushes: true, channel.FeatureSync: true}
+	copies := report.Answer()
+	if len(copies) != 1 || copies[0].Channel != channel.Feishu || copies[0].State != pushgrade.CopySkipped {
+		t.Fatalf("copies %+v, want one skipped Feishu copy", copies)
 	}
-	s.chans.mu.Unlock()
-	if !main {
-		setTasks(s, Task{ID: "task1", Title: "Status report", RunMachineID: "server", RunSessionID: "s1"})
+	if err := (recordingHost{s: s}).FeishuPushKeyed(ctx, "m1", "s1", "title", "body", "key"); err != nil {
+		t.Fatalf("recording push would retry: %v", err)
 	}
-	return s, f
+	s.feishuPush("m1", "s1", "title", "body")
+	remind := time.Now().Add(time.Minute)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sendTestLarkReminder(s, "m1", "s1", "title", "body", Todo{ID: "todo_1", RemindAt: &remind})
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the reminder keeps trying")
+	}
+	s.feishuAgentDone("m1", proto.Session{SessionID: "s2"}, "head", "text", "place", false)
+	s.feishuMirror(ctx, "m1", "s1")
 }
 
-func enableChannelPushFeishu(f *fakeHub) {
-	f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
-		return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_owner", PairedAt: time.Unix(100, 0),
-			Features: FeishuFeatures{Pushes: true, Sync: true}}, nil
-	})
-	f.answerApp(AppFeishu, FeishuPost, func(json.RawMessage) (any, error) {
-		return map[string]any{"message_id": "om_push"}, nil
-	})
+func TestFeishuPushWithTheModuleOnIsNotSkipped(t *testing.T) {
+	needsLarkLayer(t)
+	s := newTestService(t, newFakeHub())
+	report := pushgrade.NewCopyReport(1)
+	_ = s.feishuPushTold(t.Context(), "m1", "s1", "title", "body", "", report)
+	for _, copy := range report.Answer() {
+		if copy.State == pushgrade.CopySkipped {
+			t.Fatalf("skipped with the module on: %+v", copy)
+		}
+	}
 }
 
 func TestExtensionPushSkipsItsTurnEndMirror(t *testing.T) {
@@ -247,7 +249,7 @@ func TestExtensionPushMarksOnlyAfterSuccessfulSend(t *testing.T) {
 }
 
 func TestChannelPushMarksAreIsolatedAndExpire(t *testing.T) {
-	s := &Service{}
+	s := withKnowledge(&Service{})
 	now := time.Unix(100, 0)
 	s.chans.now = func() time.Time { return now }
 	s.markPushed("examplechat", "server", "s1")

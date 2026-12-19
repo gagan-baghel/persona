@@ -178,7 +178,7 @@ class ReleaseSwitchNamesTest(unittest.TestCase):
         bad = []
         for path in sources():
             for number, name, line in collisions(path.read_text(encoding="utf-8"), names):
-                bad.append(f"{path.relative_to(ROOT)}:{number}: {name}: {line[:100]}")
+                bad.append(f"{path.relative_to(ROOT).as_posix()}:{number}: {name}: {line[:100]}")
         self.assertEqual(bad, [], "these names reach the Release binary and equal a DEBUG launch switch in "
                                   "scripts/release/debug_switches.txt, so release.sh refuses the build: rename them "
                                   "(closures: on… / select…), or move the code into #if DEBUG")

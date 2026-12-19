@@ -82,7 +82,7 @@ func TestTheGateOpensAtTheProbesAnswer(t *testing.T) {
 	t.Cleanup(end) // before the server's Close, so a failed test does not hang it
 	c := New(Config{BaseURL: srv.URL, APIKey: "probe-stream", Model: "m"})
 	heldGate(t, clk, c)
-	g := gateFor(srv.URL, "probe-stream")
+	g := gateForModel(srv.URL, "probe-stream", "m")
 	g.mu.Lock()
 	g.cap = 2 // room for one more beside the probe, which keeps its slot under the cap for as long as it streams
 	g.mu.Unlock()
@@ -175,7 +175,7 @@ func TestRequestsWaitForTheProbe(t *testing.T) {
 	u := newProbeUpstream(t)
 	c := New(Config{BaseURL: u.srv.URL, APIKey: "probe-wait", Model: "m"})
 	heldGate(t, clk, c)
-	g := gateFor(u.srv.URL, "probe-wait")
+	g := gateForModel(u.srv.URL, "probe-wait", "m")
 	g.mu.Lock()
 	g.cap = 0 // the cap is another test's: here every request may go once the gate does
 	g.mu.Unlock()
@@ -410,7 +410,7 @@ func TestEveryExitGivesItsSlotBack(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	g := gateFor(srv.URL, "every-exit")
+	g := gateForModel(srv.URL, "every-exit", "m")
 	g.mu.Lock()
 	inflight, probing, until := g.inflight, g.probing, g.pause.Until
 	g.mu.Unlock()

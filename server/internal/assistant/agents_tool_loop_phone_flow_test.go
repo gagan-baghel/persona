@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -9,30 +11,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-type loopPhoneStore struct {
-	*fleetMem
-	failLoop atomic.Bool
-	reopened atomic.Int32
-}
-
-func (s *loopPhoneStore) InsertInteraction(ctx context.Context, ix proto.Interaction) error {
-	status, _, err := s.fleetMem.InteractionOutcome(ctx, ix.ID)
-	if err != nil {
-		return err
-	}
-	if status != "" && status != "pending" {
-		s.reopened.Add(1)
-	}
-	return s.fleetMem.InsertInteraction(ctx, ix)
-}
-
-func (s *loopPhoneStore) PutSetting(ctx context.Context, key string, value any) error {
-	if key == toolLoopsSetting && s.failLoop.Load() {
-		return errors.New("loop settings unavailable")
-	}
-	return s.fleetMem.PutSetting(ctx, key, value)
-}
 
 func waitLoopFlow(t *testing.T, what string, ready func() bool) {
 	t.Helper()
@@ -74,7 +52,24 @@ func TestToolLoopPhoneAnswerRetriesAfterWriteFailureAndRestart(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ft := newFleetTest(t)
-			store := &loopPhoneStore{fleetMem: ft.st}
+			// The store's tool loop writes fail while failLoop is set; reopened counts the ended cards written again.
+			var failLoop atomic.Bool
+			var reopened atomic.Int32
+			store := &fleetOver{fleetMem: ft.st, insertInteraction: func(ctx context.Context, ix proto.Interaction) error {
+				status, _, err := ft.st.InteractionOutcome(ctx, ix.ID)
+				if err != nil {
+					return err
+				}
+				if status != "" && status != "pending" {
+					reopened.Add(1)
+				}
+				return ft.st.InsertInteraction(ctx, ix)
+			}, putSetting: func(ctx context.Context, key string, value any) error {
+				if key == toolLoopsSetting && failLoop.Load() {
+					return errors.New("loop settings unavailable")
+				}
+				return ft.st.PutSetting(ctx, key, value)
+			}}
 			ft.s.setStore(func() Store { return store })
 			ft.s.work.switches = &TriageSwitches{Enabled: true, ToolLoop: true}
 			c := proto.Session{SessionID: "s1", Status: proto.StatusWorking, ToolLoop: &proto.ToolLoop{Tool: "Read", Count: 30, Since: time.Now().Add(-time.Minute).UTC()}}
@@ -91,7 +86,7 @@ func TestToolLoopPhoneAnswerRetriesAfterWriteFailureAndRestart(t *testing.T) {
 			if card.ToolName != toolLoopCardTool || len(card.Questions) != 1 || len(card.Questions[0].Options) != 2 {
 				t.Fatalf("unexpected card: %+v", card)
 			}
-			store.failLoop.Store(true)
+			failLoop.Store(true)
 			answer := proto.Resolution{Answers: map[string]string{card.Questions[0].Question: card.Questions[0].Options[tc.option].Label}}
 			resolveWorkQuestionHTTP(t, ft.s, card.ID, answer)
 			waitLoopFlow(t, "held answer", func() bool { return ft.s.answerKept(card.ID) })
@@ -106,7 +101,7 @@ func TestToolLoopPhoneAnswerRetriesAfterWriteFailureAndRestart(t *testing.T) {
 				t.Fatal("interrupted before the decision was saved")
 			}
 			ft.s.askOnPhone(nil)
-			store.failLoop.Store(false)
+			failLoop.Store(false)
 			if tc.restart {
 				s := New(Options{Hub: ft.f, Store: func() Store { return store }, Logf: testLogf(t), Devices: ft.d})
 				s.work.switches = &TriageSwitches{Enabled: true, ToolLoop: true}
@@ -123,7 +118,7 @@ func TestToolLoopPhoneAnswerRetriesAfterWriteFailureAndRestart(t *testing.T) {
 				ft.s.deliverAnswers()
 			}
 			waitLoopFlow(t, "owner decision", func() bool { return len(ft.s.workCards()) == 0 })
-			if len(ft.s.pendingInteractions()) != 0 || store.reopened.Load() != 0 {
+			if len(ft.s.pendingInteractions()) != 0 || reopened.Load() != 0 {
 				t.Fatal("replay asked the user again")
 			}
 			want := 0

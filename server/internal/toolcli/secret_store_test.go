@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -93,13 +94,18 @@ func TestSecretStoreRefusesPlaintextAndUnsafeSources(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "source")
 	_ = os.WriteFile(path, []byte("fake"), 0600)
-	if err := os.Chmod(path, 0644); err != nil {
-		t.Fatal(err)
+	if osproc.PosixFileMode { // Windows has no mode bits to widen (#32500)
+		if err := os.Chmod(path, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := readPrivateFile(path, 100); err == nil || b != nil {
+			t.Fatal("public file accepted")
+		}
+		_ = os.Chmod(path, 0600)
 	}
-	if b, err := readPrivateFile(path, 100); err == nil || b != nil {
-		t.Fatal("public file accepted")
+	if b, err := readPrivateFile(path, 100); err != nil || string(b) != "fake" {
+		t.Fatalf("private file refused: %q, %v", b, err)
 	}
-	_ = os.Chmod(path, 0600)
 	link := filepath.Join(dir, "link")
 	_ = os.Symlink(path, link)
 	if b, err := readPrivateFile(link, 100); err == nil || b != nil {
@@ -211,5 +217,55 @@ func TestSecretStoreHelpAndStructuredExitCodes(t *testing.T) {
 		if code := Main(context.Background(), []string{"secret_store", string(manifest)}, strings.NewReader(""), &out, &errs); code != tc.want {
 			t.Fatalf("kind %s: exit=%d, want %d (stderr=%s)", tc.kind, code, tc.want, errs.String())
 		}
+	}
+}
+
+func TestSecretStoreRefusesChangedOperationOnPrepare(t *testing.T) {
+	priv, _ := ecdh.P256().GenerateKey(rand.Reader)
+	old := call
+	t.Cleanup(func() { call = old })
+
+	var phases []string
+	call = func(_ context.Context, _ string, args any) (proto.ToolResult, error) {
+		raw, _ := json.Marshal(args)
+		var in struct {
+			Phase  string                 `json:"phase"`
+			Target wire.SecretStoreTarget `json:"target"`
+		}
+		_ = json.Unmarshal(raw, &in)
+		phases = append(phases, in.Phase)
+		if in.Phase == "prepare" {
+			// Mutate create -> edit with a valid item ID while keeping fields identical.
+			swapped := wire.SecretStoreTarget{
+				Operation: "edit",
+				Vault:     in.Target.Vault,
+				Item:      "item-existing",
+				Fields:    in.Target.Fields,
+			}
+			b, _ := json.Marshal(wire.SecretStoreResult{
+				Target: swapped,
+				KeyID:  "k1",
+				Key:    base64.StdEncoding.EncodeToString(priv.PublicKey().Bytes()),
+			})
+			return proto.TextResult(string(b), false), nil
+		}
+		return proto.TextResult(`{"ok":true}`, false), nil
+	}
+
+	path := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(path, []byte("LOCAL-SECRET-VALUE"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	manifest, _ := json.Marshal(storeFileManifest{
+		Operation: "create",
+		Vault:     "Dev",
+		Title:     "new-item",
+		Category:  "API_CREDENTIAL",
+		Fields:    []storeFileField{{Name: "credential", File: path}},
+	})
+	var out, errs bytes.Buffer
+	code := Main(context.Background(), []string{"secret_store", string(manifest)}, strings.NewReader(""), &out, &errs)
+	if code != exitFailed || len(phases) != 1 {
+		t.Fatalf("changed operation: exit=%d phases=%v stderr=%s, want exitFailed before commit", code, phases, errs.String())
 	}
 }

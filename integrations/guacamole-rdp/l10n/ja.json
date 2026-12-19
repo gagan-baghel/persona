@@ -1,0 +1,11 @@
+{
+  "name": "Guacamole リモートデスクトップ",
+  "description": "Apache Guacamole を経由して、設定済みのコンピュータのリモートデスクトップを開きます。",
+  "ui": {
+    "guacamole-rdp": "リモートデスクトップ"
+  },
+  "desktop": {
+    "open": "リモートデスクトップを開く",
+    "offline": "このコンピュータはオフラインです。"
+  }
+}

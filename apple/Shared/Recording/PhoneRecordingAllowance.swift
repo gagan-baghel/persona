@@ -85,6 +85,24 @@ nonisolated enum PhoneRecordingAllowance: Hashable, Sendable, Codable {
     }
 }
 
+/// A tap on an unavailable complication still opens Recordings. Only the one-tap Record
+/// link asks to start, even if the phone enables recording between drawing the face and opening the app.
+nonisolated enum WatchRecordingLink: String, Identifiable, Sendable {
+    case open = "persona://record"
+    case meeting = "persona://record?meeting=1"
+
+    var id: Self { self }
+
+    static func complication(offersStart: Bool) -> Self { offersStart ? .meeting : .open }
+
+    /// The caller checks the scheme, including links from older installations.
+    init?(url: URL) {
+        guard url.host() == "record" else { return nil }
+        let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        self = parts?.path == "" && parts?.queryItems == [URLQueryItem(name: "meeting", value: "1")] ? .meeting : .open
+    }
+}
+
 /// What the watch's recording pages offer for an allowance (#15214). With the hub's recording module off nothing new
 /// starts and nothing is marked; what stops the microphone or removes the user's own audio always stays, so a recording
 /// that was running when the module went off can be paused, ended and saved: its file stays on the watch and goes to

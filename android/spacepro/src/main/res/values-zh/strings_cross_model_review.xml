@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spacepro_review_action">独立评审</string>
+    <string name="spacepro_review_this_work">独立审查这项工作</string>
+    <string name="spacepro_review_with">指定评审员…</string>
+    <string name="spacepro_review_picker_title">选择独立评审员</string>
+    <string name="spacepro_review_default_tag">默认</string>
+    <string name="spacepro_review_blocking">%1$d 条阻塞</string>
+    <string name="spacepro_review_busy">Agent 正忙、正在启动，或正在等待其他回答</string>
+    <string name="spacepro_review_running">已有一项审查正在进行</string>
+    <string name="spacepro_review_no_change">暂无可审查的改动</string>
+    <string name="spacepro_review_checking">正在检查是否可以审查…</string>
+    <string name="spacepro_review_starting">正在启动审查…</string>
+    <string name="spacepro_review_requested">已请求审查</string>
+    <string name="spacepro_review_failed">无法启动审查：%1$s</string>
+    <string name="spacepro_review_kicker_default">独立评审</string>
+    <string name="spacepro_review_kind_plan">方案二审</string>
+    <string name="spacepro_review_kind_decision">决策二审</string>
+    <string name="spacepro_review_advisory_only">仅供参考，不会自动批准</string>
+    <string name="spacepro_review_empty_report">未附带评审报告内容。</string>
+    <string name="spacepro_review_findings_heading">评审发现</string>
+    <string name="spacepro_review_refresh">刷新</string>
+    <plurals name="spacepro_review_findings">
+        <item quantity="other">%1$d 条发现</item>
+    </plurals>
+</resources>

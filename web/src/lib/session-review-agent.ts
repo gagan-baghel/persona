@@ -5,10 +5,28 @@ import { isSessionReview } from "./types";
 
 export { isSessionReview };
 
+export interface SessionReviewOption {
+  launcher: string;
+  label: string;
+  agent?: string;
+}
+
 export interface SessionReviewStatus {
   running: boolean;
   has_changes: boolean;
+  not_git_repo?: boolean;
   started_at?: string;
+  default_launcher?: string;
+  default_model?: string;
+  default_effort?: string;
+  reviewers?: SessionReviewOption[];
+}
+
+export interface SessionReviewStartOptions {
+  provider?: string;
+  launcher?: string;
+  model?: string;
+  effort?: string;
 }
 
 export function sessionReviewRoute(mid: string, sid: string): string {
@@ -19,6 +37,7 @@ export function loadSessionReview(mid: string, sid: string): Promise<SessionRevi
   return api<SessionReviewStatus>(sessionReviewRoute(mid, sid));
 }
 
-export function startSessionReview(mid: string, sid: string): Promise<unknown> {
-  return api<unknown>(sessionReviewRoute(mid, sid), { method: "POST" });
+export function startSessionReview(mid: string, sid: string, opts?: SessionReviewStartOptions): Promise<unknown> {
+  const hasOpts = Boolean(opts && (opts.provider || opts.launcher || opts.model || opts.effort));
+  return api<unknown>(sessionReviewRoute(mid, sid), hasOpts ? { method: "POST", json: opts } : { method: "POST" });
 }

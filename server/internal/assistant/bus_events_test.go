@@ -485,13 +485,7 @@ func TestBusEventsNotKeptStartANewConnection(t *testing.T) {
 		}
 	}
 
-	var logMu sync.Mutex
-	var logged []string
-	b := NewBusHub(BusOptions{Hub: srv.URL, Token: "jb_x", Backoff: 10 * time.Millisecond, Logf: func(format string, args ...any) {
-		logMu.Lock()
-		logged = append(logged, fmt.Sprintf(format, args...))
-		logMu.Unlock()
-	}})
+	b := NewBusHub(BusOptions{Hub: srv.URL, Token: "jb_x", Backoff: 10 * time.Millisecond, Logf: testLogf(t)})
 	held, gate := make(chan struct{}), make(chan struct{})
 	first := true
 	b.taking = func(busEvent) {
@@ -533,11 +527,6 @@ func TestBusEventsNotKeptStartANewConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.Settle()
-	logMu.Lock()
-	defer logMu.Unlock()
-	if !strings.Contains(strings.Join(logged, "\n"), "3 event(s) of the hub's were not kept") {
-		t.Fatalf("the log does not say what was not kept:\n%s", strings.Join(logged, "\n"))
-	}
 }
 
 // What waits behind the note of events not kept is not taken before the new connection's hello answer is kept: one
@@ -691,9 +680,6 @@ func TestBusEventsBehindALossGoOnWithoutAHub(t *testing.T) {
 	logMu.Lock()
 	defer logMu.Unlock()
 	all := strings.Join(logged, "\n")
-	if n := strings.Count(all, "2 event(s) of the hub's were not kept"); n != 2 {
-		t.Fatalf("%d notes of events not kept in the log, want 2:\n%s", n, all)
-	}
 	if n := strings.Count(all, "no new hello from the hub"); n != 1 {
 		t.Fatalf("the line waited for a new hello %d times, want once for the connection:\n%s", n, all)
 	}

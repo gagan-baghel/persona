@@ -20,7 +20,7 @@ import (
 // the conversations' undelivered routes carry them.
 
 // heldFleet is a fleet whose machine "mac" lists the assistant's conversation conv9, with message msg-9 kept for it
-// (undelivered.go), and the Agents agent1 and agent2; the devices hold held-1 for agent1.
+// (assistant/undelivered), and the Agents agent1 and agent2; the devices hold held-1 for agent1.
 func heldFleet(t *testing.T) (*fleetTest, proto.UndeliveredMessage, proto.UndeliveredMessage) {
 	t.Helper()
 	ft := newFleetTest(t)
@@ -30,7 +30,7 @@ func heldFleet(t *testing.T) (*fleetTest, proto.UndeliveredMessage, proto.Undeli
 		{SessionID: "agent1", MachineID: "mac", Agent: "claude", Cwd: "/home/u/project", Status: proto.StatusUnknown},
 		{SessionID: "agent2", MachineID: "mac", Agent: "codex", Cwd: "/home/u/other", Status: proto.StatusUnknown},
 	})
-	kept, err := ft.s.KeepUndelivered(context.Background(), assistantwire.KeepUndeliveredParams{MachineID: "mac", SessionID: "conv9",
+	kept, err := ft.s.keptMessages().KeepUndelivered(context.Background(), assistantwire.KeepUndeliveredParams{MachineID: "mac", SessionID: "conv9",
 		Params: map[string]any{"text": "hello", "client_msg_id": "msg-9"}})
 	if err != nil {
 		t.Fatal(err)
@@ -71,6 +71,7 @@ func TestHeldMessagesAreDrawnOnAgentRowsOnly(t *testing.T) {
 	ft.f.hello.Locale = "ja"
 	ft.f.mu.Unlock()
 	s.fleetTakeSnapshot(s.snapshot(context.Background()))
+	settleOriginsBackfill(t, s)
 	ft.d.mu.Lock()
 	before := ft.d.heldAsked["mac"]
 	ft.d.mu.Unlock()

@@ -8,7 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../i18n";
 import { askChoice, askConfirm, askText, getAsk } from "../lib/node-ask";
-import { NodePrompt } from "./NodePrompt";
+import { NodePrompt } from "./shell/overlays/NodePrompt";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -82,8 +82,8 @@ describe("NodePrompt", () => {
   });
 
   it("keeps the dialogs out of the first screen's module", () => {
-    const source = readFileSync(resolve(__dirname, "NodePrompt.tsx"), "utf8");
-    expect(source).not.toMatch(/from ["']\.\.\/ui\/atoms["']/);
-    expect(source).toMatch(/import\(["']\.\/NodeAskDialog["']\)/);
+    const source = readFileSync(resolve(__dirname, "shell/overlays/NodePrompt.tsx"), "utf8");
+    expect(source).not.toMatch(/from ["'](?:\.\.\/)+ui\/atoms["']/);
+    expect(source).toMatch(/import\(["'](?:\.\.\/)+NodeAskDialog["']\)/);
   });
 });

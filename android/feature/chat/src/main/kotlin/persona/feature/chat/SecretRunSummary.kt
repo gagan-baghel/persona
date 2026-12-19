@@ -34,7 +34,7 @@ fun SecretRunSummary(request: Interaction) {
             // command (as iOS), so Run never sits under an empty list.
             request.summary?.takeIf(String::isNotBlank)?.let { JCodeBlock(it) }
         } else {
-            if (run.purpose.isNotEmpty()) Text(run.purpose, style = PersonaTheme.type.body)
+            if (run.purpose.isNotEmpty()) CardLinkText(run.purpose, style = PersonaTheme.type.body.copy(color = PersonaTheme.palette.ink), whole = true)
             Text(stringResource(R.string.chat_request_secret_run_commands), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
             // One block per command: a long one that wraps never reads as two.
             run.commands.forEach { JCodeBlock(it) }

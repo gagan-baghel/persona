@@ -1,0 +1,18 @@
+{
+  "width": 760,
+  "height": 600,
+  "libraries": {
+    "hub.get": {"value": {"items": [
+      {"id": "m1", "source": "mail", "kind": "mail", "account": "a1", "account_name": "Work", "title": "Quarterly report", "sender": "Alex", "updated_at": "2026-12-06T08:00:00Z", "done_at": null, "version": 1},
+      {"id": "g1", "source": "github", "kind": "review_requested", "account": "a2", "account_name": "GitHub", "title": "Review requested", "where": "example/repo", "updated_at": "2026-12-06T07:30:00Z", "done_at": null, "version": 1,
+       "connector": {"thread": "example/repo#12", "label": "Review requested", "url": "https://github.com/example/repo/pull/12"}},
+      {"id": "m0", "source": "mail", "kind": "mail", "account": "a1", "account_name": "Work", "title": "Lunch on Friday", "sender": "Sam", "updated_at": "2026-12-05T12:00:00Z", "done_at": "2026-12-05T13:00:00Z", "done_by": "user", "version": 2}
+    ], "as_of": "2026-12-06T09:00:00Z", "triage": {"state": "idle", "waiting": 0}}, "delayMs": 2},
+    "hub.post": {"value": {"id": "m1", "source": "mail", "title": "Quarterly report", "done_at": "2026-12-06T09:01:00Z"}, "delayMs": 2},
+    "app.openWeb": null
+  },
+  "scenarios": {
+    "loaded": {"actions": [{"handle": "appear"}, {"advance": 20}]},
+    "dark": {"theme": "dark", "actions": [{"handle": "appear"}, {"advance": 20}]}
+  }
+}

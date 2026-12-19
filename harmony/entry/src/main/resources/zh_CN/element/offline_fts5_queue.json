@@ -1,0 +1,19 @@
+{
+  "string": [
+    { "name": "offline_archive_section_title", "value": "本地归档（即时 / 离线）" },
+    { "name": "offline_archive_kind_chat", "value": "对话" },
+    { "name": "offline_archive_kind_message", "value": "消息" },
+    { "name": "offline_archive_kind_knowledge", "value": "知识库" },
+    { "name": "offline_queue_banner_title", "value": "离线队列" },
+    { "name": "offline_queue_banner_count", "value": "离线队列（{count}）" },
+    { "name": "offline_queue_opt_in_toggle", "value": "离线自动入队" },
+    { "name": "offline_queue_stage_button", "value": "离线时加入队列" },
+    { "name": "offline_queue_auto_send", "value": "重连后自动发送" },
+    { "name": "offline_queue_send_now", "value": "立即发送" },
+    { "name": "offline_queue_status_pending", "value": "待发送" },
+    { "name": "offline_queue_status_sending", "value": "发送中" },
+    { "name": "offline_queue_status_paused", "value": "已暂停" },
+    { "name": "offline_queue_status_failed", "value": "失败" },
+    { "name": "offline_queue_unknown_warning", "value": "发送结果未知，请先核对对话再重发" }
+  ]
+}

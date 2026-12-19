@@ -44,6 +44,9 @@ func TestQuietCardPushHonoursTheManagersLevel(t *testing.T) {
 // With the switch off every card alerts, whatever level the manager named.
 func TestQuietOffCardPushIgnoresLevel(t *testing.T) {
 	h, _ := gradingHub(t)
+	if err := h.push.setPushGrading(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
 	attempts := gradingAttempts(h)
 	h.notifyInteractionAt("", proto.Interaction{ID: "ix1", MachineID: "m1", SessionID: "s1", Kind: proto.IxPermission, Summary: "ls"},
 		"box", false, assistantwire.LevelP1, "")
@@ -86,8 +89,8 @@ func TestQuietSwitchReachesTheManagerOverTheHello(t *testing.T) {
 	h.push.store = newGradingStore()
 	a := connectAssistant(t, h)
 	quietPush := func() bool { hello, _ := a.bh.Hello(context.Background()); return hello.QuietPush }
-	if quietPush() {
-		t.Fatal("the manager's hello says on before the switch was turned on")
+	if !quietPush() {
+		t.Fatal("the manager's hello says off when push grading defaults on")
 	}
 	mux := http.NewServeMux()
 	h.pushGradingRoutes(mux)
@@ -103,13 +106,16 @@ func TestQuietSwitchReachesTheManagerOverTheHello(t *testing.T) {
 			t.Fatalf("PUT: %d %s", rec.Code, rec.Body.String())
 		}
 	}
+	put(false)
+	if hello, _ := (assistantLink{h}).Hello(context.Background()); hello.QuietPush {
+		t.Fatal("the hub's hello did not clear the switch")
+	}
+	eventually(t, 5*time.Second, "the manager told the switch is off", func() bool { return !quietPush() })
 	put(true)
 	if hello, _ := (assistantLink{h}).Hello(context.Background()); !hello.QuietPush {
 		t.Fatal("the hub's hello does not carry the switch")
 	}
 	eventually(t, 5*time.Second, "the manager told the switch is on", quietPush)
-	put(false)
-	eventually(t, 5*time.Second, "the manager told the switch is off", func() bool { return !quietPush() })
 }
 
 // Held pushes (P1, P2, and 12h dedup repeats) must skip WS notify, offline notifyring, and closed-browser Web Push
@@ -187,7 +193,7 @@ func TestPushGradingGatesWebSocketAndWebPush(t *testing.T) {
 		{assistantwire.LevelP2, interceptReasonP2},
 	} {
 		out, err := h.deliverNotify(notifyRequest{Title: "Held " + tc.level, Body: "b", Level: levelActive, PushLevel: tc.level}, "box", "", "manager-a")
-		if err != nil || out["sent"] != false || out["held"] != true || out["reason"] != tc.reason {
+		if err != nil || out.Sent || !out.Held || out.Reason != tc.reason {
 			t.Fatalf("deliverNotify %s = %+v, %v", tc.level, out, err)
 		}
 		if msg, ok := readWS(); ok {
@@ -196,7 +202,7 @@ func TestPushGradingGatesWebSocketAndWebPush(t *testing.T) {
 		f.none(t)
 	}
 	p0Out, err := h.deliverNotify(notifyRequest{Title: "Urgent", Body: "act now", ID: "k1", Level: levelActive, PushLevel: assistantwire.LevelP0}, "box", "", "manager-a")
-	if err != nil || p0Out["sent"] != true {
+	if err != nil || !p0Out.Sent {
 		t.Fatalf("deliverNotify P0 = %+v, %v", p0Out, err)
 	}
 	if msg, ok := readWS(); !ok || msg["type"] != "notify" || msg["title"] != "Urgent" {
@@ -208,7 +214,7 @@ func TestPushGradingGatesWebSocketAndWebPush(t *testing.T) {
 
 	// 12h dedup: repeated P1 under same relatedKey skips WS + Web Push.
 	dupOut, err := h.deliverNotify(notifyRequest{Title: "Urgent repeat", Body: "later", ID: "k1", Level: levelActive, PushLevel: assistantwire.LevelP1}, "box", "", "manager-a")
-	if err != nil || dupOut["sent"] != false || dupOut["held"] != true || dupOut["reason"] != interceptReasonDedup {
+	if err != nil || dupOut.Sent || !dupOut.Held || dupOut.Reason != interceptReasonDedup {
 		t.Fatalf("dedup deliverNotify = %+v, %v", dupOut, err)
 	}
 	if msg, ok := readWS(); ok {
@@ -273,8 +279,8 @@ func TestPushGradingHelloAndLiveBroadcast(t *testing.T) {
 	h.push.store = newGradingStore()
 	c := &client{device: "web-1", out: make(chan []byte, 4)}
 	addTestClient(h, c)
-	if h.hello().PushGrading {
-		t.Fatal("hello push_grading = true before enabling")
+	if !h.hello().PushGrading {
+		t.Fatal("hello push_grading = false when default on")
 	}
 	mux := http.NewServeMux()
 	h.pushGradingRoutes(mux)
@@ -286,19 +292,19 @@ func TestPushGradingHelloAndLiveBroadcast(t *testing.T) {
 			t.Fatalf("PUT %s: %d %s", body, rec.Code, rec.Body.String())
 		}
 	}
-	put(`{"enabled":true}`)
-	if !h.hello().PushGrading {
-		t.Fatal("hello push_grading = false after enabling")
-	}
-	var msg map[string]any
-	if err := json.Unmarshal(<-c.out, &msg); err != nil || msg["type"] != "push_grading" || msg["enabled"] != true {
-		t.Fatalf("broadcast = %+v, err=%v", msg, err)
-	}
 	put(`{"enabled":false}`)
 	if h.hello().PushGrading {
 		t.Fatal("hello push_grading = true after disabling")
 	}
+	var msg map[string]any
 	if err := json.Unmarshal(<-c.out, &msg); err != nil || msg["type"] != "push_grading" || msg["enabled"] != false {
+		t.Fatalf("broadcast = %+v, err=%v", msg, err)
+	}
+	put(`{"enabled":true}`)
+	if !h.hello().PushGrading {
+		t.Fatal("hello push_grading = false after enabling")
+	}
+	if err := json.Unmarshal(<-c.out, &msg); err != nil || msg["type"] != "push_grading" || msg["enabled"] != true {
 		t.Fatalf("broadcast = %+v, err=%v", msg, err)
 	}
 }

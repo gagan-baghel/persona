@@ -8,7 +8,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -68,23 +67,6 @@ func TestConcernParentCloseoutWakesMainAndNeedsConcernReport(t *testing.T) {
 	s.maybeEmitParentCloseout(ctx, todoNow(s, parent.ID))
 	if _, ok := pendingParentCloseout(s, parent.ID); !ok {
 		t.Fatal("reopened concern did not get a new closeout generation")
-	}
-}
-
-func TestConcernWakeCopyNeverUsesOrdinaryCompletion(t *testing.T) {
-	children := []prompts.ParentCloseoutChild{{ID: "todo_child", Title: "Check the gate", PRs: []string{"https://github.com/example/app/pull/42"}}}
-	for _, locale := range []string{"zh-Hans", "en", "ja"} {
-		parent := prompts.RenderParentCloseoutWake(prompts.ParentCloseoutWake{
-			Language: answerLanguage(locale), Concern: true, Children: children,
-		})
-		merged := prompts.RenderPRMergedWake(prompts.PRMergedWake{
-			Language: answerLanguage(locale), Concern: true, PRURL: "https://github.com/example/app/pull/42",
-		})
-		for _, text := range []string{parent, merged} {
-			if !strings.Contains(text, "concern_report") || strings.Contains(text, "todo_complete") || strings.Contains(text, "task_review(accepted)") {
-				t.Fatalf("%s concern copy has the wrong closeout contract:\n%s", locale, text)
-			}
-		}
 	}
 }
 

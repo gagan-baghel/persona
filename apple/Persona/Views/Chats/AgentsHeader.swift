@@ -272,6 +272,7 @@ struct AgentsHeaderRow<Filters: View>: View {
     let header: AgentsHeader
     @Binding var query: String
     var begin: () -> Void
+    var showsSearch = true
     @ViewBuilder var filters: Filters
     /// A row of its own the filters were at least this tall, centered in it (BeautifulUI's are shorter: 2 pt above and
     /// below); in this row they keep that.
@@ -281,7 +282,7 @@ struct AgentsHeaderRow<Filters: View>: View {
         VStack(spacing: 0) {
             // Always in the row: a row that changes height is laid out again over two passes, the rows under it
             // moving twice. Laid out for searching, the list's top inset hides the band (`compact`).
-            AgentsFoldingField(header: header, query: $query, begin: begin)
+            if showsSearch { AgentsFoldingField(header: header, query: $query, begin: begin) }
             filters
                 .frame(minHeight: rowHeight)
                 .padding(.top, AgentsHeader.filtersMargin)
@@ -585,39 +586,20 @@ struct AgentsSearchField: UIViewRepresentable {
         /// An inset grouped list rounds its section's cells (a 26 pt corner configuration, clipped): the field's corners
         /// in the first row were cut deeper than the drawer's. The row has no background, so its cell is left unclipped,
         /// and clipped again once the field leaves it (the cell may be reused).
-        private weak var cell: UICollectionViewCell?
-        /// The list sets it again when it configures the cell (a search closed: the field back in the row).
-        private var clipping: NSKeyValueObservation?
+        private let unclipper = ListCellUnclipper()
 
         override func layoutSubviews() {
             super.layoutSubviews()
-            unclipCell()
+            unclipper.unclip(from: self)
         }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
             if window == nil {
-                clipping = nil
-                cell?.clipsToBounds = true
-                cell = nil
+                unclipper.restore()
             } else {
-                unclipCell()
+                unclipper.unclip(from: self)
                 fitText()
-            }
-        }
-
-        private func unclipCell() {
-            if cell == nil {
-                var v = superview
-                while let x = v, !(x is UICollectionViewCell) { v = x.superview }
-                cell = v as? UICollectionViewCell
-            }
-            guard let cell else { return }
-            if cell.clipsToBounds { cell.clipsToBounds = false }
-            if clipping == nil {
-                clipping = cell.layer.observe(\.masksToBounds, options: [.new]) { layer, _ in
-                    if layer.masksToBounds { layer.masksToBounds = false } // on the main thread, where the list set it
-                }
             }
         }
     }

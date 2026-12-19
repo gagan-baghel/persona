@@ -1,0 +1,112 @@
+{
+  "string": [
+    {
+      "name": "mention_menu_action",
+      "value": "メンション"
+    },
+    {
+      "name": "mention_menu_title",
+      "value": "ファイル、ワークスペース、またはセッションをメンション"
+    },
+    {
+      "name": "mention_section_files",
+      "value": "ファイルとフォルダ"
+    },
+    {
+      "name": "mention_section_workspaces",
+      "value": "ワークスペース"
+    },
+    {
+      "name": "mention_section_sessions",
+      "value": "他のエージェントセッション"
+    },
+    {
+      "name": "mention_used_in_session",
+      "value": "このセッションで使用"
+    },
+    {
+      "name": "mention_session_folder",
+      "value": "セッションフォルダ"
+    },
+    {
+      "name": "mention_folder",
+      "value": "フォルダ"
+    },
+    {
+      "name": "mention_as_context_pill",
+      "value": "コンテキストとして"
+    },
+    {
+      "name": "mention_reading_folder",
+      "value": "フォルダを読み込み中…"
+    },
+    {
+      "name": "mention_no_match_in_folder",
+      "value": "このフォルダに一致する項目はありません"
+    },
+    {
+      "name": "mention_no_match",
+      "value": "一致する項目はありません"
+    },
+    {
+      "name": "mention_quote_session",
+      "value": "別のセッション：{title}（{agent}）"
+    },
+    {
+      "name": "mention_quote_cwd",
+      "value": "フォルダ：{cwd}"
+    },
+    {
+      "name": "mention_quote_last",
+      "value": "最近の発言：{text}"
+    },
+    {
+      "name": "mention_workspace_title",
+      "value": "ワークスペース：{title}"
+    },
+    {
+      "name": "mention_workspace_machine",
+      "value": "コンピュータ：{machine}"
+    },
+    {
+      "name": "mention_workspace_branch",
+      "value": "ブランチ：{branch}"
+    },
+    {
+      "name": "context_remaining_title",
+      "value": "コンテキスト残量"
+    },
+    {
+      "name": "context_left_percent",
+      "value": "残り {left}%"
+    },
+    {
+      "name": "context_used_window",
+      "value": "{used} / {window} トークン"
+    },
+    {
+      "name": "context_cache_hit",
+      "value": "キャッシュヒット {rate}%"
+    },
+    {
+      "name": "context_cache_expired",
+      "value": "プロンプトキャッシュの有効期限が切れました"
+    },
+    {
+      "name": "edit_images_kept",
+      "value": "このメッセージの画像はそのまま残ります。"
+    },
+    {
+      "name": "branch_loading_history",
+      "value": "以前のバージョンを読み込み中…"
+    },
+    {
+      "name": "branch_archived_notice",
+      "value": "このメッセージは編集されました（バージョン {current}/{total}）。"
+    },
+    {
+      "name": "branch_history_picker_title",
+      "value": "バージョン履歴"
+    }
+  ]
+}

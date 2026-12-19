@@ -1,5 +1,6 @@
 {
   "verb_edit": "编辑",
+  "open_side": "在右侧查看",
   "verb_create": "创建",
   "verb_run": "运行",
   "verb_read": "读取",
@@ -36,8 +37,12 @@
   "verb_read_mcp_resource": "读取 MCP 资源",
   "verb_skill": "使用技能",
   "status_running": "进行中",
+  "status_awaiting_approval": "等待批准",
   "status_error": "出错",
   "status_done": "完成",
+  "verb_denied": "已拒绝",
   "no_content": "无内容",
-  "diff_skipped_other": "省略 {count} 行"
+  "diff_skipped_other": "省略 {count} 行",
+  "borrow_chip": "仅本轮借阅 · {space}",
+  "borrow_note": "仅本轮临时只读借阅你的「{space}」空间，不写入记忆、知识库和搜索。"
 }

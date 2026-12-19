@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_launcher
+
 package assistant
 
 import (
@@ -7,87 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func TestReplacementPriorityAndTaskClassification(t *testing.T) {
-	if pAgy, pClaude, pWrapper, pPi, pCodex :=
-		replacementPriority("agy", "agy"),
-		replacementPriority("claude", "claude"),
-		replacementPriority("gw-custom", ""),
-		replacementPriority("pi", "pi"),
-		replacementPriority("codex", "codex"); !(pAgy < pClaude && pClaude == pWrapper && pWrapper < pPi && pPi < pCodex) {
-		t.Fatalf("unexpected priority order: agy=%d claude=%d wrapper=%d pi=%d codex=%d",
-			pAgy, pClaude, pWrapper, pPi, pCodex)
-	}
-
-	cases := []struct {
-		name string
-		tier string
-		desc string
-		want bool
-	}{
-		{name: "dev tier", tier: "dev", desc: "Development, debugging and research", want: false},
-		{name: "core tier", tier: "core", desc: "Core design and implementation", want: false},
-		{name: "research tier", tier: "research", desc: "Long-context research", want: false},
-		{name: "deploy tier", tier: "deploy", desc: "Follow a runbook", want: true},
-		{name: "ops tier", tier: "ops", desc: "Routine operations", want: true},
-		{name: "localized ops desc", tier: "custom", desc: "按手册执行运维部署", want: true},
-		{name: "mixed dev and deploy stays non-ops", tier: "dev-deploy", desc: "Development and deployment", want: false},
-	}
-	for _, tc := range cases {
-		if got := isRunbookOpsTier(tc.tier, tc.desc); got != tc.want {
-			t.Errorf("%s: isRunbookOpsTier(%q, %q) = %v, want %v", tc.name, tc.tier, tc.desc, got, tc.want)
-		}
-	}
-}
-
-func TestLauncherInsteadPrefersAgyThenClaudeThenCodex(t *testing.T) {
-	agy := proto.Launcher{Name: "agy", Agent: "agy", Source: proto.HostAgy}
-	claude := proto.Launcher{Name: "claude", Agent: "claude", Source: "zshrc"}
-	wrapper := proto.Launcher{Name: "gw-claude", Agent: "claude", Source: "persona"}
-	codex := proto.Launcher{Name: "codex", Agent: "codex", Source: "zshrc"}
-	codexApp := proto.Launcher{Name: "codex-app", Agent: "codex", Source: "codex_app"}
-
-	cases := []struct {
-		name string
-		dev  Device
-		list []proto.Launcher
-		want string
-	}{
-		{
-			name: "all three available picks agy first",
-			dev:  Device{ClaudeVersion: "2.1.300"},
-			list: []proto.Launcher{codex, claude, agy},
-			want: "agy",
-		},
-		{
-			name: "no agy falls back to claude instead of codex",
-			dev:  Device{ClaudeVersion: "2.1.300"},
-			list: []proto.Launcher{codex, wrapper},
-			want: "claude",
-		},
-		{
-			name: "no agy and no plain claude picks claude wrapper before codex",
-			dev:  Device{},
-			list: []proto.Launcher{codex, wrapper},
-			want: "gw-claude",
-		},
-		{
-			name: "only codex available uses codex as last resort",
-			dev:  Device{},
-			list: []proto.Launcher{codexApp, codex},
-			want: "codex",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := launcherInstead(tc.dev, tc.list); got != tc.want {
-				t.Fatalf("launcherInstead = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
 
 func TestRetryLaunchersPriorityAndTaskTypeGuard(t *testing.T) {
 	setup := func(t *testing.T) (*Service, Device) {
@@ -105,8 +29,10 @@ func TestRetryLaunchersPriorityAndTaskTypeGuard(t *testing.T) {
 			{Name: "agy", Agent: "agy", Source: proto.HostAgy},
 		}
 		f.hello.Agents.LauncherHealth.Enabled = new(true)
+		// What agy runs when a start names no model, as a retry's alternative does: its quota failures name it (#19402).
+		f.agentModels = map[string][]proto.AgentModel{"agy": {{ID: "agy-default", Default: true}, {ID: "agy-pro"}}}
 		s := newTestService(t, f)
-		putTierProfiles(t, s, "default", map[string]ModelTier{
+		putTierProfiles(t, s, "default", map[string]models.ModelTier{
 			"dev":    {Launcher: "agy", Description: "Development, debugging and research"},
 			"deploy": {Launcher: "agy", Description: "Follow a runbook"},
 		}, nil)
@@ -127,7 +53,7 @@ func TestRetryLaunchersPriorityAndTaskTypeGuard(t *testing.T) {
 
 	t.Run("agy usage limit falls back to claude without jumping to codex", func(t *testing.T) {
 		s, m := setup(t)
-		s.recordHealth(ctx, "box", "agy", healthResult{err: "API Error: Individual quota reached. Resets in 12h.", source: healthSourceCheck})
+		s.models().RecordHealth(ctx, "box", "agy", models.HealthResult{Agent: "agy", Model: "agy-default", Err: "API Error: Individual quota reached. Resets in 12h.", Source: models.HealthSourceCheck})
 		task := PlanTask{Machine: "box", Launcher: "work", Tier: "dev", Title: "Debug memory leak"}
 		got := s.retryLaunchers(ctx, m, task, terminalRefusal(proto.CodeLauncherMissing, "work"))
 		want := []string{"claude", "work2"}
@@ -136,11 +62,22 @@ func TestRetryLaunchersPriorityAndTaskTypeGuard(t *testing.T) {
 		}
 	})
 
+	t.Run("agy quota on a model it does not run by default keeps agy", func(t *testing.T) {
+		s, m := setup(t)
+		s.models().RecordHealth(ctx, "box", "agy", models.HealthResult{Agent: "agy", Model: "agy-pro", Err: "API Error: Individual quota reached. Resets in 12h.", Source: models.HealthSourceCheck})
+		task := PlanTask{Machine: "box", Launcher: "work", Tier: "dev", Title: "Fix bug"}
+		got := s.retryLaunchers(ctx, m, task, terminalRefusal(proto.CodeLauncherMissing, "work"))
+		want := []string{"agy", "claude", "work2"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("retryLaunchers = %v, want %v", got, want)
+		}
+	})
+
 	t.Run("agy and claude all unavailable falls back to codex", func(t *testing.T) {
 		s, m := setup(t)
-		s.recordHealth(ctx, "box", "agy", healthResult{err: "API Error: Individual quota reached. Resets in 12h.", source: healthSourceCheck})
-		s.recordHealth(ctx, "box", "claude", healthResult{err: "You've hit your session limit", source: healthSourceCheck})
-		s.recordHealth(ctx, "box", "work2", healthResult{err: "401 invalid api key", source: healthSourceCheck})
+		s.models().RecordHealth(ctx, "box", "agy", models.HealthResult{Agent: "agy", Model: "agy-default", Err: "API Error: Individual quota reached. Resets in 12h.", Source: models.HealthSourceCheck})
+		s.models().RecordHealth(ctx, "box", "claude", models.HealthResult{Err: "You've hit your session limit", Source: models.HealthSourceCheck})
+		s.models().RecordHealth(ctx, "box", "work2", models.HealthResult{Err: "401 invalid api key", Source: models.HealthSourceCheck})
 		task := PlanTask{Machine: "box", Launcher: "work", Tier: "dev", Title: "Fix bug"}
 		got := s.retryLaunchers(ctx, m, task, terminalRefusal(proto.CodeLauncherMissing, "work"))
 		want := []string{"cx"}
@@ -151,7 +88,7 @@ func TestRetryLaunchersPriorityAndTaskTypeGuard(t *testing.T) {
 
 	t.Run("runbook ops task keeps codex last behind agy and claude", func(t *testing.T) {
 		s, m := setup(t)
-		s.recordHealth(ctx, "box", "work2", healthResult{err: "401 invalid api key", source: healthSourceCheck})
+		s.models().RecordHealth(ctx, "box", "work2", models.HealthResult{Err: "401 invalid api key", Source: models.HealthSourceCheck})
 		task := PlanTask{Machine: "box", Launcher: "work", Tier: "deploy", Title: "Run release checklist"}
 		got := s.retryLaunchers(ctx, m, task, terminalRefusal(proto.CodeLauncherMissing, "work"))
 		want := []string{"agy", "claude", "cx"}
@@ -183,7 +120,7 @@ func TestRetryLaunchersPriorityAndTaskTypeGuard(t *testing.T) {
 }
 
 func TestTierPickAutoSwitchAndMetadataAlignment(t *testing.T) {
-	newRig := func(t *testing.T, tiers map[string]ModelTier) (*Service, *fleetDevs) {
+	newRig := func(t *testing.T, tiers map[string]models.ModelTier) (*Service, *fleetDevs) {
 		t.Helper()
 		f := newFakeHub().withMachine()
 		f.launcherList = []proto.Launcher{
@@ -195,28 +132,28 @@ func TestTierPickAutoSwitchAndMetadataAlignment(t *testing.T) {
 		d := newFleetDevs()
 		s.devs = d
 		ctx := context.Background()
-		s.recordHealth(ctx, "server", "codex", healthResult{ok: true, agent: "codex", source: healthSourceCheck})
-		s.recordHealth(ctx, "server", "claude", healthResult{ok: true, agent: "claude", source: healthSourceCheck})
-		s.recordHealth(ctx, "server", "agy", healthResult{ok: true, agent: "agy", source: healthSourceCheck})
+		s.models().RecordHealth(ctx, "server", "codex", models.HealthResult{Ok: true, Agent: "codex", Source: models.HealthSourceCheck})
+		s.models().RecordHealth(ctx, "server", "claude", models.HealthResult{Ok: true, Agent: "claude", Source: models.HealthSourceCheck})
+		s.models().RecordHealth(ctx, "server", "agy", models.HealthResult{Ok: true, Agent: "agy", Source: models.HealthSourceCheck})
 		putTierProfiles(t, s, "economy", tiers, nil)
 		return s, d
 	}
 
-	devTier := ModelTier{
+	devTier := models.ModelTier{
 		Launcher:    "codex",
 		Model:       "gpt-default",
 		Description: "Development, debugging and research",
-		Candidates: []TierCandidate{
+		Candidates: []models.TierCandidate{
 			{Launcher: "codex", Model: "gpt-default"},
 			{Launcher: "claude", Model: "claude-default"},
 			{Launcher: "agy", Model: "agy-default"},
 		},
 	}
-	deployTier := ModelTier{
+	deployTier := models.ModelTier{
 		Launcher:    "codex",
 		Model:       "gpt-ops",
 		Description: "Follow a runbook",
-		Candidates: []TierCandidate{
+		Candidates: []models.TierCandidate{
 			{Launcher: "codex", Model: "gpt-ops"},
 			{Launcher: "claude", Model: "claude-ops"},
 			{Launcher: "agy", Model: "agy-ops"},
@@ -227,14 +164,14 @@ func TestTierPickAutoSwitchAndMetadataAlignment(t *testing.T) {
 	now := time.Now().UTC()
 
 	t.Run("all three available picks agy and aligns metadata presets", func(t *testing.T) {
-		s, d := newRig(t, map[string]ModelTier{"dev": devTier, "deploy": deployTier})
+		s, d := newRig(t, map[string]models.ModelTier{"dev": devTier, "deploy": deployTier})
 		// Even with higher codex headroom (17pp) than claude (10pp) and agy (7pp), agy still wins.
 		d.accounts = []proto.UsageAccount{
 			{ID: "codex-1", Provider: "codex", SampledAt: now, Windows: []proto.UsageWindow{paceAt(now, "5h", 300, time.Hour, 0, "")}},
 			{ID: "claude-1", Provider: "claude", SampledAt: now, Windows: []proto.UsageWindow{paceAt(now, "5h", 300, time.Hour, 7, "")}},
 			{ID: "agy-1", Provider: "antigravity", SampledAt: now, Windows: []proto.UsageWindow{paceAt(now, "5h", 300, time.Hour, 10, "")}},
 		}
-		pick, err := s.pickTierCandidate(ctx, "dev", tierFacts{Machine: "server"})
+		pick, err := s.models().PickTierCandidate(ctx, "dev", models.TierFacts{Machine: "server"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -247,12 +184,12 @@ func TestTierPickAutoSwitchAndMetadataAlignment(t *testing.T) {
 		if err != nil || !cands["dev"].Available || cands["dev"].Launcher != "agy" {
 			t.Fatalf("candidateSource = %+v (%v), want agy", cands, err)
 		}
-		_, picker := s.pickerTiers(ctx, "server", []ConfiguredLauncher{
+		_, picker := s.models().PickerTiers(ctx, "server", []ConfiguredLauncher{
 			{Launcher: proto.Launcher{Name: "codex", Agent: "codex"}, AgentType: "codex"},
 			{Launcher: proto.Launcher{Name: "claude", Agent: "claude"}, AgentType: "claude"},
 			{Launcher: proto.Launcher{Name: "agy", Agent: "agy", Source: proto.HostAgy}, AgentType: "agy"},
 		})
-		var devPicker *pickerTier
+		var devPicker *models.PickerTier
 		for i := range picker {
 			if picker[i].Name == "dev" {
 				devPicker = &picker[i]
@@ -264,13 +201,13 @@ func TestTierPickAutoSwitchAndMetadataAlignment(t *testing.T) {
 	})
 
 	t.Run("agy exhausted or unhealthy falls back to claude and never jumps to codex", func(t *testing.T) {
-		s, d := newRig(t, map[string]ModelTier{"dev": devTier})
+		s, d := newRig(t, map[string]models.ModelTier{"dev": devTier})
 		d.accounts = []proto.UsageAccount{
 			{ID: "codex-1", Provider: "codex", SampledAt: now, Windows: []proto.UsageWindow{paceAt(now, "5h", 300, time.Hour, 0, "")}},
 			{ID: "claude-1", Provider: "claude", SampledAt: now, Windows: []proto.UsageWindow{paceAt(now, "5h", 300, time.Hour, 10, "")}},
 			{ID: "agy-1", Provider: "antigravity", SampledAt: now, Windows: []proto.UsageWindow{paceAt(now, "5h", 300, time.Hour, 95, "")}},
 		}
-		pick, err := s.pickTierCandidate(ctx, "dev", tierFacts{Machine: "server"})
+		pick, err := s.models().PickTierCandidate(ctx, "dev", models.TierFacts{Machine: "server"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -279,7 +216,7 @@ func TestTierPickAutoSwitchAndMetadataAlignment(t *testing.T) {
 		}
 
 		// Health failure on agy also aligns pickTierCandidate and metadata to claude.
-		s.recordHealth(ctx, "server", "agy", healthResult{err: "API Error: Individual quota reached. Resets in 24h.", source: healthSourceCheck})
+		s.models().RecordHealth(ctx, "server", "agy", models.HealthResult{Agent: "agy", Model: "agy-default", Err: "API Error: Individual quota reached. Resets in 24h.", Source: models.HealthSourceCheck})
 		cands, err := s.candidateSource().candidates(ctx, "server", []string{"dev"})
 		if err != nil || !cands["dev"].Available || cands["dev"].Launcher != "claude" {
 			t.Fatalf("candidateSource with agy down = %+v (%v), want claude", cands, err)
@@ -287,13 +224,13 @@ func TestTierPickAutoSwitchAndMetadataAlignment(t *testing.T) {
 	})
 
 	t.Run("agy and claude both exhausted falls back to codex as last resort", func(t *testing.T) {
-		s, d := newRig(t, map[string]ModelTier{"dev": devTier})
+		s, d := newRig(t, map[string]models.ModelTier{"dev": devTier})
 		d.accounts = []proto.UsageAccount{
 			{ID: "codex-1", Provider: "codex", SampledAt: now, Windows: []proto.UsageWindow{paceAt(now, "5h", 300, time.Hour, 5, "")}},
 			{ID: "claude-1", Provider: "claude", SampledAt: now, Windows: []proto.UsageWindow{paceAt(now, "5h", 300, time.Hour, 95, "")}},
 			{ID: "agy-1", Provider: "antigravity", SampledAt: now, Windows: []proto.UsageWindow{paceAt(now, "5h", 300, time.Hour, 95, "")}},
 		}
-		pick, err := s.pickTierCandidate(ctx, "dev", tierFacts{Machine: "server"})
+		pick, err := s.models().PickTierCandidate(ctx, "dev", models.TierFacts{Machine: "server"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -303,72 +240,72 @@ func TestTierPickAutoSwitchAndMetadataAlignment(t *testing.T) {
 	})
 
 	t.Run("all over pace still prefers agy over codex on dev tier", func(t *testing.T) {
-		s, d := newRig(t, map[string]ModelTier{"dev": devTier})
+		s, d := newRig(t, map[string]models.ModelTier{"dev": devTier})
 		d.accounts = []proto.UsageAccount{
 			{ID: "codex-1", Provider: "codex", SampledAt: now, Windows: []proto.UsageWindow{paceAt(now, "5h", 300, time.Hour, 95, "")}},
 			{ID: "claude-1", Provider: "claude", SampledAt: now, Windows: []proto.UsageWindow{paceAt(now, "5h", 300, time.Hour, 95, "")}},
 			{ID: "agy-1", Provider: "antigravity", SampledAt: now, Windows: []proto.UsageWindow{paceAt(now, "5h", 300, time.Hour, 95, "")}},
 		}
-		pick, err := s.pickTierCandidate(ctx, "dev", tierFacts{Machine: "server"})
+		pick, err := s.models().PickTierCandidate(ctx, "dev", models.TierFacts{Machine: "server"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if pick.Reason != dispatchOverPace || pick.Tier.Launcher != "agy" {
+		if pick.Reason != models.DispatchOverPace || pick.Tier.Launcher != "agy" {
 			t.Fatalf("over_pace pick = %+v, want agy (over_pace)", pick)
 		}
 	})
 
 	t.Run("continuation auto-switch follows agy > claude > codex", func(t *testing.T) {
-		s, d := newRig(t, map[string]ModelTier{"dev": devTier})
+		s, d := newRig(t, map[string]models.ModelTier{"dev": devTier})
 		d.accounts = []proto.UsageAccount{
 			{ID: "codex-1", Provider: "codex", SampledAt: now, Windows: []proto.UsageWindow{paceAt(now, "5h", 300, time.Hour, 0, "")}},
 			{ID: "claude-1", Provider: "claude", SampledAt: now, Windows: []proto.UsageWindow{paceAt(now, "5h", 300, time.Hour, 10, "")}},
 			{ID: "agy-1", Provider: "antigravity", SampledAt: now, Windows: []proto.UsageWindow{paceAt(now, "5h", 300, time.Hour, 10, "")}},
 		}
 		// Previous claude hit rework limit -> switches to agy (not codex).
-		keepClaude := &tierKeep{
-			Prev:   TaskDispatch{Tier: "dev", Candidate: 1, Of: 3, Launcher: "claude", Model: "claude-default"},
-			Rework: keepReworkRounds,
+		keepClaude := &models.TierKeep{
+			Prev:   models.TaskDispatch{Tier: "dev", Candidate: 1, Of: 3, Launcher: "claude", Model: "claude-default"},
+			Rework: models.KeepReworkRounds,
 		}
-		pick, err := s.pickTierCandidate(ctx, "dev", tierFacts{Machine: "server", Keep: keepClaude})
-		if err != nil || pick.Reason != dispatchSwitched || pick.Tier.Launcher != "agy" {
+		pick, err := s.models().PickTierCandidate(ctx, "dev", models.TierFacts{Machine: "server", Keep: keepClaude})
+		if err != nil || pick.Reason != models.DispatchSwitched || pick.Tier.Launcher != "agy" {
 			t.Fatalf("rework switch from claude = %+v (%v), want switched to agy", pick, err)
 		}
 
 		// Previous agy hit rework limit -> switches to claude (not codex, even though codex has more headroom).
-		keepAgy := &tierKeep{
-			Prev:   TaskDispatch{Tier: "dev", Candidate: 2, Of: 3, Launcher: "agy", Model: "agy-default"},
-			Rework: keepReworkRounds,
+		keepAgy := &models.TierKeep{
+			Prev:   models.TaskDispatch{Tier: "dev", Candidate: 2, Of: 3, Launcher: "agy", Model: "agy-default"},
+			Rework: models.KeepReworkRounds,
 		}
-		pick, err = s.pickTierCandidate(ctx, "dev", tierFacts{Machine: "server", Keep: keepAgy})
-		if err != nil || pick.Reason != dispatchSwitched || pick.Tier.Launcher != "claude" {
+		pick, err = s.models().PickTierCandidate(ctx, "dev", models.TierFacts{Machine: "server", Keep: keepAgy})
+		if err != nil || pick.Reason != models.DispatchSwitched || pick.Tier.Launcher != "claude" {
 			t.Fatalf("rework switch from agy = %+v (%v), want switched to claude", pick, err)
 		}
 
 		// Previous claude hit failed starts while agy is unhealthy -> falls back to codex.
-		s.recordHealth(ctx, "server", "agy", healthResult{err: "API Error: Individual quota reached. Resets in 24h.", source: healthSourceCheck})
-		keepFailed := &tierKeep{
-			Prev: TaskDispatch{Tier: "dev", Candidate: 1, Of: 3, Launcher: "claude", Model: "claude-default", Failed: keepFailStreak},
+		s.models().RecordHealth(ctx, "server", "agy", models.HealthResult{Agent: "agy", Model: "agy-default", Err: "API Error: Individual quota reached. Resets in 24h.", Source: models.HealthSourceCheck})
+		keepFailed := &models.TierKeep{
+			Prev: models.TaskDispatch{Tier: "dev", Candidate: 1, Of: 3, Launcher: "claude", Model: "claude-default", Failed: models.KeepFailStreak},
 		}
-		pick, err = s.pickTierCandidate(ctx, "dev", tierFacts{Machine: "server", Keep: keepFailed})
-		if err != nil || pick.Reason != dispatchSwitched || pick.Tier.Launcher != "codex" {
+		pick, err = s.models().PickTierCandidate(ctx, "dev", models.TierFacts{Machine: "server", Keep: keepFailed})
+		if err != nil || pick.Reason != models.DispatchSwitched || pick.Tier.Launcher != "codex" {
 			t.Fatalf("last-resort switch = %+v (%v), want switched to codex", pick, err)
 		}
 	})
 
 	t.Run("runbook ops tier still prefers agy then claude and allows codex fallback", func(t *testing.T) {
-		s, _ := newRig(t, map[string]ModelTier{"deploy": deployTier})
-		pick, err := s.pickTierCandidate(ctx, "deploy", tierFacts{Machine: "server"})
+		s, _ := newRig(t, map[string]models.ModelTier{"deploy": deployTier})
+		pick, err := s.models().PickTierCandidate(ctx, "deploy", models.TierFacts{Machine: "server"})
 		if err != nil || pick.Tier.Launcher != "agy" {
 			t.Fatalf("deploy pick = %+v (%v), want agy", pick, err)
 		}
-		s.recordHealth(ctx, "server", "agy", healthResult{err: "API Error: Individual quota reached. Resets in 24h.", source: healthSourceCheck})
-		pick, err = s.pickTierCandidate(ctx, "deploy", tierFacts{Machine: "server"})
+		s.models().RecordHealth(ctx, "server", "agy", models.HealthResult{Agent: "agy", Model: "agy-ops", Err: "API Error: Individual quota reached. Resets in 24h.", Source: models.HealthSourceCheck})
+		pick, err = s.models().PickTierCandidate(ctx, "deploy", models.TierFacts{Machine: "server"})
 		if err != nil || pick.Tier.Launcher != "claude" {
 			t.Fatalf("deploy with agy down = %+v (%v), want claude", pick, err)
 		}
-		s.recordHealth(ctx, "server", "claude", healthResult{err: "You've hit your session limit", source: healthSourceCheck})
-		pick, err = s.pickTierCandidate(ctx, "deploy", tierFacts{Machine: "server"})
+		s.models().RecordHealth(ctx, "server", "claude", models.HealthResult{Err: "You've hit your session limit", Source: models.HealthSourceCheck})
+		pick, err = s.models().PickTierCandidate(ctx, "deploy", models.TierFacts{Machine: "server"})
 		if err != nil || pick.Tier.Launcher != "codex" {
 			t.Fatalf("deploy with agy+claude down = %+v (%v), want codex", pick, err)
 		}
@@ -384,14 +321,14 @@ func TestExplicitUserConfigurationsPreserved(t *testing.T) {
 	}
 	s := newTestService(t, f)
 	ctx := context.Background()
-	s.recordHealth(ctx, "server", "codex", healthResult{ok: true, agent: "codex", source: healthSourceCheck})
-	s.recordHealth(ctx, "server", "claude", healthResult{ok: true, agent: "claude", source: healthSourceCheck})
-	s.recordHealth(ctx, "server", "agy", healthResult{ok: true, agent: "agy", source: healthSourceCheck})
-	putTierProfiles(t, s, "economy", map[string]ModelTier{
+	s.models().RecordHealth(ctx, "server", "codex", models.HealthResult{Ok: true, Agent: "codex", Source: models.HealthSourceCheck})
+	s.models().RecordHealth(ctx, "server", "claude", models.HealthResult{Ok: true, Agent: "claude", Source: models.HealthSourceCheck})
+	s.models().RecordHealth(ctx, "server", "agy", models.HealthResult{Ok: true, Agent: "agy", Source: models.HealthSourceCheck})
+	putTierProfiles(t, s, "economy", map[string]models.ModelTier{
 		"dev": {
 			Launcher:    "claude",
 			Description: "Development",
-			Candidates:  []TierCandidate{{Launcher: "claude"}, {Launcher: "agy"}, {Launcher: "codex"}},
+			Candidates:  []models.TierCandidate{{Launcher: "claude"}, {Launcher: "agy"}, {Launcher: "codex"}},
 		},
 		"codex-only": {
 			Launcher:    "codex",
@@ -402,8 +339,8 @@ func TestExplicitUserConfigurationsPreserved(t *testing.T) {
 			Launcher:        "codex",
 			Model:           "gpt-ordered",
 			Description:     "Development with explicit ordered policy",
-			CandidatePolicy: candidatePolicyOrdered,
-			Candidates: []TierCandidate{
+			CandidatePolicy: models.CandidatePolicyOrdered,
+			Candidates: []models.TierCandidate{
 				{Launcher: "codex", Model: "gpt-ordered"},
 				{Launcher: "claude", Model: "claude-ordered"},
 				{Launcher: "agy", Model: "agy-ordered"},
@@ -412,32 +349,32 @@ func TestExplicitUserConfigurationsPreserved(t *testing.T) {
 	}, nil)
 
 	// 1. Explicit launcher bypasses the tier instead of rewriting to agy/claude.
-	pick, err := s.pickTierCandidate(ctx, "dev", tierFacts{Machine: "server", Launcher: "codex"})
+	pick, err := s.models().PickTierCandidate(ctx, "dev", models.TierFacts{Machine: "server", Launcher: "codex"})
 	if err != nil || !pick.Bypass {
 		t.Fatalf("explicit launcher should bypass tier: %+v (%v)", pick, err)
 	}
 
 	// 2. Single-candidate Codex tier stays Codex untouched.
-	pick, err = s.pickTierCandidate(ctx, "codex-only", tierFacts{Machine: "server"})
-	if err != nil || pick.Reason != tierReasonOnly || pick.Tier.Launcher != "codex" || pick.Tier.Model != "gpt-explicit" {
+	pick, err = s.models().PickTierCandidate(ctx, "codex-only", models.TierFacts{Machine: "server"})
+	if err != nil || pick.Reason != models.TierReasonOnly || pick.Tier.Launcher != "codex" || pick.Tier.Model != "gpt-explicit" {
 		t.Fatalf("single-candidate codex tier = %+v (%v)", pick, err)
 	}
 
 	// 3. Explicit candidate_policy: "ordered" preserves declared order across pick, start-defaults, and picker metadata.
-	pick, err = s.pickTierCandidate(ctx, "strict-ordered", tierFacts{Machine: "server"})
-	if err != nil || pick.Candidate != 0 || pick.Tier.Launcher != "codex" || pick.Policy != candidatePolicyOrdered {
+	pick, err = s.models().PickTierCandidate(ctx, "strict-ordered", models.TierFacts{Machine: "server"})
+	if err != nil || pick.Candidate != 0 || pick.Tier.Launcher != "codex" || pick.Policy != models.CandidatePolicyOrdered {
 		t.Fatalf("ordered tier pick = %+v (%v), want codex at 0", pick, err)
 	}
 	cands, err := s.candidateSource().candidates(ctx, "server", []string{"strict-ordered"})
 	if err != nil || !cands["strict-ordered"].Available || cands["strict-ordered"].Launcher != "codex" {
 		t.Fatalf("ordered candidateSource = %+v (%v), want codex", cands, err)
 	}
-	_, picker := s.pickerTiers(ctx, "server", []ConfiguredLauncher{
+	_, picker := s.models().PickerTiers(ctx, "server", []ConfiguredLauncher{
 		{Launcher: proto.Launcher{Name: "codex", Agent: "codex"}, AgentType: "codex"},
 		{Launcher: proto.Launcher{Name: "claude", Agent: "claude"}, AgentType: "claude"},
 		{Launcher: proto.Launcher{Name: "agy", Agent: "agy", Source: proto.HostAgy}, AgentType: "agy"},
 	})
-	var orderedPicker *pickerTier
+	var orderedPicker *models.PickerTier
 	for i := range picker {
 		if picker[i].Name == "strict-ordered" {
 			orderedPicker = &picker[i]
@@ -468,7 +405,7 @@ func TestMachineFallbackLauncherOrder(t *testing.T) {
 		if name == "primary" {
 			return segmentTarget{Registered: false}, nil
 		}
-		return segmentTarget{Registered: true, Engine: replacementAgentKind(name, ""), SupervisionPolicy: true, Prepare: true}, nil
+		return segmentTarget{Registered: true, Engine: models.ReplacementAgentKind(name, ""), SupervisionPolicy: true, Prepare: true}, nil
 	})
 	s := newTestService(t, f)
 	ctx := context.Background()
@@ -480,7 +417,7 @@ func TestMachineFallbackLauncherOrder(t *testing.T) {
 	}
 
 	// With agy unhealthy, falls back to claude (not codex even though codex is listed first).
-	s.recordHealth(ctx, "backup", "agy", healthResult{err: "API Error: Individual quota reached. Resets in 12h.", source: healthSourceCheck})
+	s.models().RecordHealth(ctx, "backup", "agy", models.HealthResult{Err: "API Error: Individual quota reached. Resets in 12h.", Source: models.HealthSourceCheck})
 	got, _ = s.machineFallbackLauncher(ctx, "backup", "primary", Settings{})
 	if got != "claude" {
 		t.Fatalf("agy-unhealthy machineFallbackLauncher = %q, want claude", got)

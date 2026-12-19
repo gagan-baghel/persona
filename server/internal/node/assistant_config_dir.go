@@ -1,17 +1,17 @@
 package node
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -21,7 +21,11 @@ import (
 func (n *Node) assistantProfileSelection(ctx context.Context, id, launcher, asked string, resume bool) (string, error) {
 	normalize := func(dir string) (string, error) {
 		if dir == "legacy" {
-			dir = n.legacyAssistantProfile(ctx, launcher)
+			var err error
+			dir, err = n.legacyAssistantProfile(ctx, launcher)
+			if err != nil {
+				return "", err
+			}
 		}
 		if dir == "default" {
 			return dir, nil
@@ -34,7 +38,11 @@ func (n *Node) assistantProfileSelection(ctx context.Context, id, launcher, aske
 	}
 	if n.sessionScope != nil {
 		if asked == "legacy" {
-			asked = n.legacyAssistantProfile(ctx, launcher) // the dedicated node's own existing profile
+			var err error
+			asked, err = n.legacyAssistantProfile(ctx, launcher) // the dedicated node's own existing profile
+			if err != nil {
+				return "", err
+			}
 		}
 		if asked != "" && asked != n.sessionScope.claude {
 			return "", errors.New("config_dir must stay in the node's session scope")
@@ -47,7 +55,11 @@ func (n *Node) assistantProfileSelection(ctx context.Context, id, launcher, aske
 		if _, managed := n.managedLauncher(launcher); managed || itself {
 			return "", nil
 		}
-		if own := n.assistantLauncherProfile(ctx, launcher); own != "" {
+		own, err := n.assistantLauncherProfile(ctx, launcher)
+		if err != nil {
+			return "", err
+		}
+		if own != "" {
 			return normalize(own)
 		}
 		return "", nil
@@ -58,7 +70,7 @@ func (n *Node) assistantProfileSelection(ctx context.Context, id, launcher, aske
 		st, _ := n.state.get(id)
 		selected = st.ConfigDir
 		n.mu.Lock()
-		p := n.procs[id]
+		p := n.processes.Session(id)
 		n.mu.Unlock()
 		running := false
 		if p != nil {
@@ -95,7 +107,10 @@ func (n *Node) assistantProfileSelection(ctx context.Context, id, launcher, aske
 				// projects/ holds the transcript by real path. The path found
 				// need not name it: ~/.claude/projects (or ~/.claude) may be
 				// a symlink to a wrapper's profile, which is the one in use.
-				legacy := n.legacyAssistantProfile(ctx, launcher)
+				legacy, err := n.legacyAssistantProfile(ctx, launcher)
+				if err != nil {
+					return "", err
+				}
 				if sameScopePath(projects, filepath.Join(n.assistantConfigPath(legacy), "projects")) {
 					newest = legacy
 				} else if sameScopePath(newest, filepath.Join(n.home, ".claude")) {
@@ -116,12 +131,20 @@ func (n *Node) assistantProfileSelection(ctx context.Context, id, launcher, aske
 			}
 		}
 		if selected == "" {
-			selected = n.legacyAssistantProfile(ctx, launcher)
+			var err error
+			selected, err = n.legacyAssistantProfile(ctx, launcher)
+			if err != nil {
+				return "", err
+			}
 		}
 	} else if asked != "" {
 		selected = asked
 	} else {
-		selected = n.assistantLauncherProfile(ctx, launcher)
+		var err error
+		selected, err = n.assistantLauncherProfile(ctx, launcher)
+		if err != nil {
+			return "", err
+		}
 		if selected == "" {
 			root := n.dir
 			if root == "" {
@@ -193,7 +216,11 @@ func (n *Node) assistantProfileSelection(ctx context.Context, id, launcher, aske
 func (n *Node) assistantAuthProfile(ctx context.Context, launcher, conversation, asked string) (string, bool, error) {
 	normalize := func(dir string) (string, error) {
 		if dir == "legacy" {
-			dir = n.legacyAssistantProfile(ctx, launcher)
+			var err error
+			dir, err = n.legacyAssistantProfile(ctx, launcher)
+			if err != nil {
+				return "", err
+			}
 		}
 		if dir == "default" {
 			return dir, nil
@@ -220,7 +247,11 @@ func (n *Node) assistantAuthProfile(ctx context.Context, launcher, conversation,
 	itself := conversation != "" && n.claudeItself(conversation, launcher)
 	own := ""
 	if _, managed := n.managedLauncher(launcher); !managed && !itself {
-		if raw := n.assistantLauncherProfile(ctx, launcher); raw != "" {
+		raw, err := n.assistantLauncherProfile(ctx, launcher)
+		if err != nil {
+			return "", false, err
+		}
+		if raw != "" {
 			var err error
 			own, err = normalize(raw)
 			if err != nil {
@@ -234,7 +265,11 @@ func (n *Node) assistantAuthProfile(ctx context.Context, launcher, conversation,
 			if own != "" {
 				return own, nil
 			}
-			sel = n.assistantLauncherProfile(ctx, launcher)
+			var err error
+			sel, err = n.assistantLauncherProfile(ctx, launcher)
+			if err != nil {
+				return "", err
+			}
 			if sel == "" {
 				sel = filepath.Join(n.assistantProfilesRoot(), launcher)
 			}
@@ -259,7 +294,7 @@ func (n *Node) assistantAuthProfile(ctx context.Context, launcher, conversation,
 			selected = st.ConfigDir
 		}
 		n.mu.Lock()
-		p := n.procs[conversation]
+		p := n.processes.Session(conversation)
 		n.mu.Unlock()
 		running := false
 		if p != nil {
@@ -279,7 +314,10 @@ func (n *Node) assistantAuthProfile(ctx context.Context, launcher, conversation,
 				newest := filepath.Dir(projects)
 				st, lerr := os.Lstat(projects)
 				if !n.privateProfile(newest) || (lerr == nil && st.Mode()&os.ModeSymlink != 0) {
-					legacy := n.legacyAssistantProfile(ctx, launcher)
+					legacy, err := n.legacyAssistantProfile(ctx, launcher)
+					if err != nil {
+						return "", false, err
+					}
 					if sameScopePath(projects, filepath.Join(n.assistantConfigPath(legacy), "projects")) {
 						newest = legacy
 					} else if sameScopePath(newest, filepath.Join(n.home, ".claude")) {
@@ -332,10 +370,6 @@ func (n *Node) claudeItself(id, launcher string) bool {
 	return startedOnAgentSDK(n.transcriptPath(id))
 }
 
-// firstEntrypointReach bounds how far into a transcript startedOnAgentSDK looks for its first entrypoint: a first
-// message with images or a long snapshot runs to a few hundred KB.
-const firstEntrypointReach = 8 << 20
-
 // startedOnAgentSDK says whether the first entrypoint on the transcript at path is the Agent SDK's.
 func startedOnAgentSDK(path string) bool {
 	if path == "" {
@@ -346,29 +380,7 @@ func startedOnAgentSDK(path string) bool {
 		return false
 	}
 	defer f.Close()
-	key := []byte(`"entrypoint":"`)
-	var head []byte
-	buf := make([]byte, 64<<10)
-	at := -1 // where the first entrypoint's value starts, once read
-	for len(head) < firstEntrypointReach {
-		got, err := f.Read(buf)
-		from := max(0, len(head)-len(key)+1) // a key cut by the last read is whole now
-		head = append(head, buf[:got]...)
-		if at < 0 {
-			if i := bytes.Index(head[from:], key); i >= 0 {
-				at = from + i + len(key)
-			}
-		}
-		if at >= 0 {
-			if j := bytes.IndexByte(head[at:], '"'); j >= 0 {
-				return string(head[at:at+j]) == "sdk-ts"
-			}
-		}
-		if err != nil {
-			return false
-		}
-	}
-	return false
+	return readFirstEntrypoint(f, firstEntrypointReach) == "sdk-ts"
 }
 
 // holdsNewestCopy reports whether copy exists and is no older than newest: the same file reached through a symlink, or
@@ -389,55 +401,65 @@ func sameAssistantProfile(a, b string) bool {
 	return sameScopePath(a, b)
 }
 
-func (n *Node) assistantLauncherProfile(ctx context.Context, launcher string) string {
+func (n *Node) assistantLauncherProfile(ctx context.Context, launcher string) (string, error) {
+	if proto.IsExternalLauncher(launcher) {
+		return "", nil // the adapter owns startup; no local shell launcher runs
+	}
 	var env map[string]string
 	if l, managed := n.managedLauncher(launcher); managed {
 		env = providerEnv(l, "", "", true)
-	} else if e, ok := n.launcherProfileEnv(ctx, launcher); ok { // not a login shell per message (#8947)
-		env = e
+	} else {
+		var err error
+		env, err = n.launcherProfileEnv(ctx, launcher)
+		if err != nil {
+			return "", nodekit.PreparationFailed(err) // a probe that ran out of time: nothing was spawned or written
+		}
 	}
 	if dir, set := env["CLAUDE_CONFIG_DIR"]; set {
 		if launcher == "claude" {
 			if d := n.claudeStartDir.Load(); d != nil && proto.ExpandHome(*d, n.home) == dir {
-				return "" // the probe's machine assignment is not a launcher-owned profile
+				return "", nil // the probe's machine assignment is not a launcher-owned profile
 			}
 		}
 		if dir == "" {
-			return "default"
+			return "default", nil
 		}
-		return dir
+		return dir, nil
 	}
-	return ""
+	return "", nil
 }
 
 // Capture the pre-change rules, only for a pre-existing unrecorded session (or
 // an explicit new-session "legacy" request). Never guess the new private path.
-func (n *Node) legacyAssistantProfile(ctx context.Context, launcher string) string {
-	if own := n.assistantLauncherProfile(ctx, launcher); own != "" {
-		return own
+func (n *Node) legacyAssistantProfile(ctx context.Context, launcher string) (string, error) {
+	if own, err := n.assistantLauncherProfile(ctx, launcher); err != nil || own != "" {
+		return own, err
 	}
 	if launcher == "claude" {
 		if d := n.claudeStartDir.Load(); d != nil && *d != "" {
-			return proto.ExpandHome(*d, n.home)
+			return proto.ExpandHome(*d, n.home), nil
 		}
 	}
-	// Neither names one: the service's CLAUDE_CONFIG_DIR, or the one a login shell sets.
-	dir := os.Getenv("CLAUDE_CONFIG_DIR")
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	cmd := loginShell(ctx, `printf '\n__PERSONA_LEGACY_PROFILE__%s\n' "$CLAUDE_CONFIG_DIR"`)
-	if out, err := cmd.Output(); err == nil {
-		for _, line := range strings.Split(string(out), "\n") {
-			if value, ok := strings.CutPrefix(line, "__PERSONA_LEGACY_PROFILE__"); ok {
-				dir = value
-			}
-		}
+	// Neither names one: the login shell's, as this start's launcher probe saw it, else the kept shell probe's.
+	var started map[string]string
+	if _, managed := n.managedLauncher(launcher); !managed && !proto.IsExternalLauncher(launcher) {
+		p, _ := n.keptProbe(ctx, launcher) // the probe assistantLauncherProfile just read; on a failure no Shell
+		started = p.Shell
+	}
+	dir, err := nodekit.LegacyShellConfigDir(ctx, started, func(ctx context.Context) (map[string]string, error) {
+		p, err := n.keptProbe(ctx, "")
+		return p.Shell, err
+	}, os.Getenv("CLAUDE_CONFIG_DIR"))
+	if err != nil {
+		return "", err
 	}
 	if dir == "" {
-		return "default"
+		return "default", nil
 	}
-	return proto.ExpandHome(dir, n.home)
+	return proto.ExpandHome(dir, n.home), nil
 }
+
+func markedLine(out, marker string) (string, bool) { return nodekit.MarkedLine(out, marker) }
 
 func (n *Node) assistantConfigDir(launcher, selected string) string {
 	if n.sessionScope != nil {
@@ -481,9 +503,15 @@ func (n *Node) claudeProcessEnv(base []string, dir string) []string {
 	return identity.Environment(base, "CLAUDE_CONFIG_DIR="+dir)
 }
 
-// Terminal Agents keep launcherCommand unchanged; only this assistant start
-// overrides a shell's default after startup, using its saved selection.
+// launcherCommandIn overrides the shell's profile for an assistant start or a terminal resuming a pinned profile.
 func (n *Node) launcherCommandIn(name, dir string, q func(string) string) string {
+	if runtime.GOOS == "windows" {
+		command := "& " + powerShellQuote(name)
+		if _, managed := n.managedLauncher(name); managed {
+			command = "& " + powerShellQuote(n.bin) + " launch " + powerShellQuote(name)
+		}
+		return commandInProfile(command, dir, powerShellQuote)
+	}
 	if proto.IsExternalLauncher(name) {
 		return "false" // external starts bypass shell command construction entirely
 	}
@@ -558,6 +586,12 @@ func profileHasOAuthLogin(profile string) bool {
 
 // commandInProfile is shell command cmd run in Claude profile dir ("" for "default").
 func commandInProfile(cmd, dir string, q func(string) string) string {
+	if runtime.GOOS == "windows" {
+		if dir == "" {
+			return localUnset("CLAUDE_CONFIG_DIR", cmd)
+		}
+		return localEnvironment("CLAUDE_CONFIG_DIR", dir, cmd)
+	}
 	if dir == "" {
 		// "default": unset after the shell's rc files, not an empty value (claudeProcessEnv)
 		return "unset CLAUDE_CONFIG_DIR; " + cmd

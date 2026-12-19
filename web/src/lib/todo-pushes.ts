@@ -11,6 +11,7 @@ type Hooks = [
   refresh: () => Promise<void>,
   inFront: () => boolean,
   request: typeof api,
+  refreshDetails: () => void,
 ];
 
 const TODO_PUSH_SETTLE = 200;
@@ -37,7 +38,11 @@ async function refreshPushedTodos(epoch: number) {
       headers: { "If-None-Match": revision },
       onResponse: (_headers, code) => { status = code; },
     });
-    if (status === 304) return;
+    if (epoch !== pushedEpoch) return;
+    if (status === 304) {
+      h[4]();
+      return;
+    }
   } catch {
     // A manager can become old or unavailable between hello and this request. The original full read is the fallback
     // for 404/409/503 and network failures alike, and remains responsible for the page's error state.

@@ -1,6 +1,9 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,8 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/fleetcount/fleetcountadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -32,6 +36,7 @@ type branchTestNode struct {
 	rewindCalls     []map[string]any
 	nodeBranches    map[string][]proto.BranchPoint
 	nodeSubtrees    map[string][]proto.Item
+	rawNodeSubtree  json.RawMessage
 	branchCallCount int
 	sessions        map[string]proto.Session
 }
@@ -151,6 +156,9 @@ func (n *branchTestNode) dispatch(method string, params json.RawMessage) (json.R
 		return json.Marshal(map[string]any{"branches": n.nodeBranches[sid]})
 
 	case assistantwire.DeviceSessionBranchSubtree:
+		if n.rawNodeSubtree != nil {
+			return n.rawNodeSubtree, nil
+		}
 		rootUUID, _ := p["root_uuid"].(string)
 		items := slices.Clone(n.nodeSubtrees[rootUUID])
 		if items == nil {
@@ -435,6 +443,9 @@ func TestConversationBranchesPreRewindSnapshotOverlayOfflineAndFallbackPostgres(
 	if !brResp.ReadOnly || brResp.Source != proto.BranchSourceHub || brResp.BranchID != rewRes.BranchID || brResp.ItemCount != 5 {
 		t.Fatalf("unexpected branch response metadata: %+v", brResp)
 	}
+	if brResp.VersionIndex != 1 || brResp.Total != 3 || brResp.ReturnVersionIndex != 3 {
+		t.Fatalf("expected offline history version 1/3 and return 3/3, got %+v", brResp)
+	}
 	// Default fold_work=1 folds thinking + tool_use + tool_result into a work fold (Super Rule 2): 3 items (u2_v1, fold, a2_v1).
 	if len(brResp.Items) != 3 || brResp.Items[1].Fold == nil {
 		t.Fatalf("expected default fold_work=1 to fold tool execution, got %+v", brResp.Items)
@@ -603,7 +614,7 @@ func TestConversationBranchesNodeMergeDeduplicationAndSubtree(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
 	if !resp.ReadOnly || resp.Source != proto.BranchSourceNode || len(resp.Items) != 2 || resp.Items[0].ID != "u2_manual#0" ||
 		resp.GroupID != bg.GroupID || resp.AnchorItemID != "a1#0" || resp.ReplacedItemID != "u2_manual#0" ||
-		resp.SupersededByItemID != "u2_new#0" || resp.VersionIndex != 1 {
+		resp.SupersededByItemID != "u2_new#0" || resp.VersionIndex != 1 || resp.Total != 2 || resp.ReturnVersionIndex != 2 {
 		t.Fatalf("unexpected node branch response: %+v", resp)
 	}
 
@@ -630,6 +641,65 @@ func TestConversationBranchesNodeMergeDeduplicationAndSubtree(t *testing.T) {
 	bg = page.Items[2].BranchGroup
 	if bg == nil || bg.Total != 2 || bg.Versions[0].BranchID != "br_hub_dup" || bg.Versions[0].Source != proto.BranchSourceHub {
 		t.Fatalf("expected Hub branch to deduplicate node branch, got %+v", bg)
+	}
+}
+
+func TestConversationBranchesSuppressInterruptOnlyVersions(t *testing.T) {
+	s, _, _, node := newBranchTestHarness(t, nil)
+	ctx := context.Background()
+	node.nodeBranches["agent-1"] = []proto.BranchPoint{
+		{RootUUID: "interrupted-empty", AnchorUUID: "anchor", SupersededUUID: "current"},
+		{RootUUID: "interrupted-identical", AnchorUUID: "anchor", SupersededUUID: "current", Preview: "Current prompt", ItemCount: 2},
+		{RootUUID: "interrupted-partial", AnchorUUID: "anchor", SupersededUUID: "current", Preview: "Other prompt", ItemCount: 3},
+		{RootUUID: "empty-manual", AnchorUUID: "anchor", SupersededUUID: "current", Manual: true},
+	}
+	if _, err := s.logicalHistory().SnapshotBranch(ctx, db.ConversationBranchSnapshot{
+		ID: "br_empty", GroupID: "bg_edit", MachineID: "server", SessionID: "agent-1",
+		AnchorItemID: "anchor#0", ReplacedItemID: "empty#0", Kind: proto.BranchKindRewind,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.logicalHistory().CommitPendingBranch(ctx, "br_empty"); err != nil {
+		t.Fatal(err)
+	}
+	params := json.RawMessage(`{"session_id":"agent-1","limit":80}`)
+	page := json.RawMessage(`{"history":"h1.r4","items":[
+		{"id":"anchor#0","seq":1,"role":"assistant","kind":"text","text":"Previous reply"},
+		{"id":"current#0","seq":8,"role":"user","kind":"text","text":"Current prompt"}
+	]}`)
+	if got := s.logicalHistory().OverlayBranches(ctx, "server", params, page); !bytes.Equal(got, page) {
+		t.Fatalf("interrupt-only branches changed the page: %s", got)
+	}
+	node.nodeBranches["agent-1"] = append(node.nodeBranches["agent-1"], proto.BranchPoint{
+		RootUUID: "edited", AnchorUUID: "anchor", SupersededUUID: "current", Preview: "Original prompt", ItemCount: 1, Manual: true,
+	})
+	got := s.logicalHistory().OverlayBranches(ctx, "server", params, page)
+	var projected historyPage
+	if err := json.Unmarshal(got, &projected); err != nil {
+		t.Fatal(err)
+	}
+	group := projected.Items[1].BranchGroup
+	if group == nil || group.CurrentIndex != 2 || group.Total != 2 || group.Versions[0].BranchID != "node:edited" {
+		t.Fatalf("expected only the recorded edit, got %+v", group)
+	}
+}
+
+func TestConversationBranchesNodeSnapshotDropsStreamingState(t *testing.T) {
+	s, _, _, node := newBranchTestHarness(t, nil)
+	node.rawNodeSubtree = json.RawMessage(`{"root_uuid":"edited","streaming":"live preview","items":[
+		{"id":"edited#0","seq":1,"role":"user","kind":"text","text":"Original prompt"},
+		{"id":"reply#0","seq":2,"role":"assistant","kind":"text","text":"Recorded partial reply","streaming":true}
+	]}`)
+	rec := getBranchHTTP(t, s, "/api/v1/assistant/conversations/server/agent-1/branches/node:edited")
+	if rec.Code != http.StatusOK || bytes.Contains(rec.Body.Bytes(), []byte(`"streaming"`)) {
+		t.Fatalf("expected a static snapshot, got %d %s", rec.Code, rec.Body.String())
+	}
+	var response assistantwire.ConversationBranchResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if !response.ReadOnly || len(response.Items) != 2 || response.Items[1].Text != "Recorded partial reply" {
+		t.Fatalf("snapshot must retain the transcript text: %+v", response)
 	}
 }
 
@@ -703,7 +773,7 @@ func TestConversationBranchesOperationalKillSwitch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hDefault := own.over(Hello{})
+	hDefault := own.Over(Hello{})
 	if hDefault.Assistant.AssistantRewindOff {
 		t.Fatal("expected assistant_rewind_enabled default true (AssistantRewindOff=false)")
 	}
@@ -716,7 +786,7 @@ func TestConversationBranchesOperationalKillSwitch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hOff := ownOff.over(Hello{})
+	hOff := ownOff.Over(Hello{})
 	if !hOff.Assistant.AssistantRewindOff {
 		t.Fatal("expected assistant_rewind_enabled=false to set AssistantRewindOff=true")
 	}
@@ -735,15 +805,15 @@ func TestConversationBranchesOperationalKillSwitch(t *testing.T) {
 
 	// Turn off Assistant rewind on Service.
 	f.setHello(func(h *Hello) { h.Assistant.AssistantRewindOff = hOff.Assistant.AssistantRewindOff })
-	if s.assistantRewindEnabled(ctx) {
+	if s.logicalHistory().RewindOn(ctx) {
 		t.Fatal("expected assistantRewindEnabled=false")
 	}
 
 	// Assistant row capabilities are stripped; Agent row capabilities are untouched.
 	asstRow := proto.Session{Assistant: true, Capabilities: &proto.SessionCapabilities{Rewind: proto.Bool(true), EditInPlace: true}}
 	agentRow := proto.Session{Assistant: false, Capabilities: &proto.SessionCapabilities{Rewind: proto.Bool(true), EditInPlace: true}}
-	s.applyAssistantRewindSwitch(ctx, &asstRow)
-	s.applyAssistantRewindSwitch(ctx, &agentRow)
+	s.logicalHistory().ApplyRewindSwitch(ctx, &asstRow)
+	s.logicalHistory().ApplyRewindSwitch(ctx, &agentRow)
 	if asstRow.Capabilities.Rewind == nil || *asstRow.Capabilities.Rewind || asstRow.Capabilities.EditInPlace {
 		t.Fatalf("expected Assistant rewind capabilities stripped when disabled, got %+v", asstRow.Capabilities)
 	}
@@ -793,7 +863,7 @@ func TestConversationBranchesLogicalRetiredSegmentAndBusyGuardsPostgres(t *testi
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var seg2 conversationlog.Segment
+	var seg2 logwire.Segment
 	seg2.ID = "seg2"
 	seg2.MachineID = "server"
 	seg2.SessionID = "seg-two"
@@ -1130,8 +1200,21 @@ func TestConversationBranchesPersonaContextDedupAndNodeSubtreeMetaPostgres(t *te
 	}
 	if resp.BranchID != "node:u2_v2" || resp.GroupID != rewRes.BranchGroupID || resp.AnchorItemID != "a1#1" ||
 		resp.ReplacedItemID != "u2_v2#1" || resp.SupersededByItemID != "u2_v3#1" || resp.VersionIndex != 2 ||
+		resp.Total != bg.Total || resp.ReturnVersionIndex != bg.CurrentIndex ||
 		!resp.CreatedAt.Equal(base.Add(10*time.Second)) || resp.Source != proto.BranchSourceNode || !resp.ReadOnly {
 		t.Fatalf("unexpected node:u2_v2 metadata: %+v", resp)
+	}
+	recHub := getBranchHTTP(t, s, "/api/v1/assistant/conversations/server/main-chat/branches/"+string(rewRes.BranchID))
+	if recHub.Code != http.StatusOK {
+		t.Fatalf("GET hub version failed: %d %s", recHub.Code, recHub.Body.String())
+	}
+	var hubVersion assistantwire.ConversationBranchResponse
+	if err := json.Unmarshal(recHub.Body.Bytes(), &hubVersion); err != nil {
+		t.Fatal(err)
+	}
+	if hubVersion.VersionIndex != 1 || hubVersion.Total != bg.Total ||
+		hubVersion.ReturnVersionIndex != bg.CurrentIndex || hubVersion.SupersededByItemID != "u2_v3#1" {
+		t.Fatalf("expected hub version 1/3 with the same return target as the node version, got %+v", hubVersion)
 	}
 
 	// 3. Multi-block user message (attributed skill-instructions #1 + user text #2):
@@ -1210,5 +1293,96 @@ func TestConversationBranchesPersonaContextDedupAndNodeSubtreeMetaPostgres(t *te
 	if resp2.GroupID != "bg_node_a10" || resp2.AnchorItemID != "a10#1" || resp2.ReplacedItemID != "u11_v2#1" ||
 		resp2.SupersededByItemID != "u11_v3#1" || resp2.VersionIndex != 2 {
 		t.Fatalf("unexpected pure node v2 response: %+v", resp2)
+	}
+}
+
+func TestOfflineAssistantConversationsStateProjectionRewindAndEdit(t *testing.T) {
+	s, _, bh, node := newBranchTestHarness(t, nil)
+	base := time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)
+
+	// Main, direction leader, and ordinary assistant conversations at rest all report StatusOffline
+	// with rewind/edit_in_place capabilities; verify hub projection -> StateOffline + view.reason.kind=not_running,
+	// and verify handleSessionRewind + follow-up edit send succeed while offline (#22457).
+	convs := []struct {
+		id     string
+		origin string
+	}{
+		{id: "main-chat", origin: ""},
+		{id: "leader-chat", origin: "direction"},
+		{id: "ordinary-chat", origin: ""},
+	}
+	list := make([]proto.Session, 0, len(convs))
+	for _, c := range convs {
+		sess := proto.Session{
+			MachineID: "server",
+			SessionID: c.id,
+			Assistant: true,
+			Origin:    c.origin,
+			Status:    proto.StatusOffline,
+			UpdatedAt: base,
+			Capabilities: &proto.SessionCapabilities{
+				Read:        true,
+				Send:        true,
+				Rewind:      proto.Bool(true),
+				RewindCode:  proto.Bool(false),
+				EditInPlace: true,
+			},
+		}
+		sess.State = agentState(sess, base)
+		if sess.State != proto.StateOffline {
+			t.Fatalf("%s: expected agentState(StatusOffline) = %q, got %q", c.id, proto.StateOffline, sess.State)
+		}
+		list = append(list, sess)
+		node.sessions["server/"+c.id] = sess
+		node.items[c.id] = []proto.Item{
+			{ID: "u1#0", Seq: 1, TS: base, Role: "user", Kind: proto.KindText, Text: "First ask"},
+			{ID: "a1#0", Seq: 2, TS: base.Add(time.Second), Role: "assistant", Kind: proto.KindText, Text: "First reply"},
+			{ID: "u2#0", Seq: 3, TS: base.Add(2 * time.Second), Role: "user", Kind: proto.KindText, Text: "Second ask"},
+			{ID: "a2#0", Seq: 4, TS: base.Add(3 * time.Second), Role: "assistant", Kind: proto.KindText, Text: "Second reply"},
+		}
+		node.history[c.id] = "h1"
+	}
+
+	fleetcountadapt.AttachViews(list, func(*proto.Session) bool { return false }, nil)
+	for _, sess := range list {
+		v := sess.View()
+		if v == nil || v.Phase != "idle" || v.Reason == nil || v.Reason.Kind != "not_running" {
+			t.Fatalf("%s: expected view {phase: idle, reason: not_running}, got %+v", sess.SessionID, v)
+		}
+	}
+
+	for _, c := range convs {
+		rewRaw, err := busNodeCall(t, bh, "server", assistantwire.DeviceSessionRewind, map[string]any{
+			"session_id":       c.id,
+			"target_item_id":   "u2#0",
+			"expected_history": "h1",
+			"restore":          "conversation",
+			"reason":           "edit",
+		})
+		if err != nil {
+			t.Fatalf("%s: handleSessionRewind while offline failed: %v", c.id, err)
+		}
+		var rew struct {
+			Prompt        string              `json:"prompt"`
+			BranchID      proto.BranchID      `json:"branch_id"`
+			BranchGroupID proto.BranchGroupID `json:"branch_group_id"`
+			History       string              `json:"history"`
+		}
+		if err := json.Unmarshal(rewRaw, &rew); err != nil {
+			t.Fatalf("%s: unmarshal rewind reply: %v", c.id, err)
+		}
+		if rew.Prompt != "Second ask" || rew.BranchID == "" || rew.BranchGroupID == "" || rew.History != "h1.r1" {
+			t.Fatalf("%s: unexpected offline rewind reply: %+v", c.id, rew)
+		}
+		if _, err := busNodeCall(t, bh, "server", DeviceSessionSend, map[string]any{
+			"session_id":    c.id,
+			"text":          "Edited second ask",
+			"edit_group_id": string(rew.BranchGroupID),
+		}); err != nil {
+			t.Fatalf("%s: follow-up edit send while offline failed: %v", c.id, err)
+		}
+		if got := s.logicalHistory().PendingEditGroup("server", c.id); got != rew.BranchGroupID {
+			t.Fatalf("%s: expected pending edit_group_id %q recorded for resend, got %q", c.id, rew.BranchGroupID, got)
+		}
 	}
 }

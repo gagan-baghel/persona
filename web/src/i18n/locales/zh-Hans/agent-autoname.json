@@ -1,0 +1,7 @@
+{
+  "renamed_to": "已命名为「{title}」",
+  "undo": "撤销",
+  "restored": "已恢复原名",
+  "undo_failed": "没能恢复原名：{error}",
+  "retry": "重试"
+}

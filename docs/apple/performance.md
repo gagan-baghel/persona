@@ -91,9 +91,8 @@ struct Assets: @unchecked Sendable { let list: [PHAsset] }
 Start the work before the user needs it where it is free to do so (prefetch when the composer appears, not when + is
 tapped), and show the panel at once with a placeholder.
 
-**Check.** `scripts/test/isolation-lint.sh` reads where each Photos fetch, file read and directory listing runs and fails
-when a file gains one on the main actor, or one it cannot place ("Isolation lint"). In review: every new call to a system framework or the file system names the thread it runs on. Measure with
-Time Profiler (main thread, "Hide system libraries" off) or `sample <pid>` during the first tap on a cold launch.
+**Check.** Isolation lint ("Automated checks"). Review: every new system-framework or file-system call names its thread;
+measure with Time Profiler or `sample <pid>` during the first tap on a cold launch.
 
 ### P2. Keychain and UserDefaults: read once, off the hot path
 
@@ -114,8 +113,8 @@ unlocking. Every UserDefaults write, for any key, makes every `@AppStorage` view
 **Do.** One reader, `Keychain` (`apple/Packages/PersonaWire/Sources/PersonaWire/Keychain.swift`), called from the code that loads credentials at launch or
 pairing; keep the value in the model and pass it down. For new persisted state pick `StateCache` first.
 
-**Check.** The isolation lint counts `SecItemCopyMatching` on the main actor and the ratchet counts `synchronize()`; `AppStorageRatchetTests` keeps the list of files
-holding `@AppStorage` from growing. Review: no `@AppStorage` key written more than once per user action; no keychain read reachable from `body`, a row, or a push handler.
+**Check.** Isolation lint, `defaults-synchronize` and `AppStorageRatchetTests` ("Automated checks"). Review: no `@AppStorage`
+key written more than once per user action; no keychain read reachable from `body`, a row, or a push handler.
 
 ### P3. `@State` initial values are cheap and have no side effects
 
@@ -144,15 +143,9 @@ for expensive objects.
 the value in. Keep the model's `init` empty and create its expensive parts lazily (`@ObservationIgnored private lazy var
 manager = PHCachingImageManager()`), or own the object one level up (the page's model) and pass it in.
 
-**Check.** Review: open every class used as a `@State` initial value and read its `init`. To measure, log or count the
-`init` in DEBUG (`PerfTrace.event`) and open the page: more than one instance per page open is the bug.
-
-Automated: `scripts/test/test_apple_state_initial_values.py` matches `@State … = T(…)` against classes declared under
-`apple/`. An `init` is trivial only when empty or made of assignments without calls or blocks; an eager stored-property
-initial value is non-trivial if it contains a function/constructor call or a block. This deliberately counts even cheap
-value constructors. Static/lazy properties, stored closure bodies, property observers, computed properties and ordinary
-methods are excluded; comments and literal string contents are ignored (interpolations count as calls). This is a lexical
-check, not overload, inheritance or default-argument analysis; same-named classes are treated together. Review remains required.
+**Check.** `scripts/test/test_apple_state_initial_values.py` (what counts as trivial is in its docstring; "Automated
+checks"). It is lexical, so review still reads each class's `init`; to measure, count the `init` in DEBUG
+(`PerfTrace.event`): more than one instance per page open is the bug.
 
 ### P4. `body` only arranges views
 
@@ -167,7 +160,7 @@ every push and every frame of a scroll.
 
 **Counter-examples.**
 - Fixed before: `apple/Persona/Views/Inbox/Lark/LarkInline.swift` compiled a regular expression on every call, and another per attribute, from every Lark card node's `body`; the three fixed expressions are now `static let`.
-- `apple/Persona/Views/Knowledge/KnowledgeView.swift:1092`: a new `DateFormatter` per call from `body` (`apple/Persona/Views/Knowledge/KnowledgeView.swift:826`).
+- Formatters created outside a `static`: counted per file by `scripts/test/test_apple_perf_patterns.py` (`formatter-instance`).
 - Fixed before, `apple/Shared/StateNames.swift`: `StateName.text` called `interfaceText(_:)` each time it was read. With an explicit locale,
   `String(localized:)` reads the string tables on every call (1–2 ms each on the simulator, against the cached lookup of
   the default locale). The Agents filter chips (`QuickFilterBar.plainChips` → `AgentFilter.title`) and row badges read it
@@ -194,10 +187,8 @@ var text: String {
 }
 ```
 
-**Check.** The ratchet counts `localized-lookup`: every `interfaceText(` call and every `String(localized:…, locale:)`
-(63 in 5 files when the rule was added); a new one fails unless its line says why it is fine (`// perf-ok: resolved once per
-locale`). The rest is review: measure with the SwiftUI instrument (Xcode 26: long view body updates) or `PerfTrace.body`
-counts with `-perfCounts YES`.
+**Check.** `localized-lookup` in `scripts/test/test_apple_perf_patterns.py` ("Automated checks"). The rest is review: measure
+with the SwiftUI instrument or `PerfTrace.body` counts with `-perfCounts YES`.
 
 ### P5. A view reads only what it draws
 
@@ -292,10 +283,10 @@ value written back into state that changes the layout loops for ever and hangs t
 - Fixed before: the chat's programmatic jumps animated SwiftUI's `ScrollPosition` (`withAnimation { position.scrollTo(…) }`),
   a SwiftUI update every frame that put the content at a new fractional pixel offset and drew every text layer on screen
   again. With CoreGraphics' 1 MB glyph cache, a long Chinese answer had its glyphs rendered anew each frame (#5076,
-  docs/lessons/ios.md「Animated jumps redraw every text they pass」). Jumps to the newest end now move the
+  docs/lessons/ios.md "Animated jumps redraw every text they pass"). Jumps to the newest end now move the
   `UIScrollView` (`ChatJumpRun`); jumps to a line keep SwiftUI's (a far one measured a longer frame on the list).
 
-- Fixed before: the composer kept where its 「+」 is in the window in `@State`
+- Fixed before: the composer kept where its "+" is in the window in `@State`
   (`.onGeometryChange { $0.frame(in: .global) } action: { plusFrame = $0 }`), for the panel a tap opens. While the
   shell's strip slides, every window frame on both pages changes on every frame: the bar's body ran about 30 times a
   switch, each run building its menus and updating its text field again (`PlatformTextFieldCoordinator.update` →
@@ -316,8 +307,7 @@ programmatic scroll on its `UIScrollView` (a display link, whole pixels; `ChatJu
 scroll position; put a far target a screen short first (`ChatJump`).
 
 **Check.** `-perfCounts YES` push time and bodies; the mock hub's `/mock/churn` and `/mock/say?stream=1` drive the load
-(`docs/operations/testing.md`, "Persona page (long main chat)"). The ratchet counts `window-frame`, every
-`frame(in: .global)`: a new one fails unless its line says why it is fine (`// perf-ok: only y, kept unobserved`).
+(`docs/operations/testing.md`, "Persona page (long main chat)"). `window-frame` in `scripts/test/test_apple_perf_patterns.py`.
 
 ### P8. Decode and downsample images off the main thread
 
@@ -349,8 +339,7 @@ decode takes tens of milliseconds. `UIImage(data:)` decodes lazily at first draw
 `Task.detached { decode(data, maxPixel:) }` with a `nonisolated` ImageIO thumbnail, in-flight requests shared, an `NSCache`
 with a byte cost. Photos thumbnails come from `PHCachingImageManager` at the cell's pixel size.
 
-**Check.** The isolation lint counts `UIImage(data:)` / `UIImage(contentsOfFile:)` / `NSImage(data:)` on the main actor. Allocations shows
-full-size `CGImage` backing stores.
+**Check.** Isolation lint ("Automated checks"). Allocations shows full-size `CGImage` backing stores.
 
 ### P9. Work stops when nobody sees it
 
@@ -369,16 +358,18 @@ a running `TimelineView(.animation)` relayouts the window every frame (`docs/les
 - `apple/PersonaWatch/PersonaWatchApp.swift:285-288`: an endless poll whose `try?` sleep swallows cancellation.
 - Fixed before: hidden chats kept their transcript subscription and read owner after a tab switch (`docs/lessons/ios.md`,
   "Retained chat visibility").
-- The other side of the same rule: `.tabActiveTask` restarts every time its page comes back, so what it does is paid on
-  every switch. `apple/Persona/Views/Chat/ChatView.swift` refetches the user-input index (`loadUserInputIndex`, #4912) each
-  time the chat is in front again, and writes it to `@State`, which redraws the chat. Work that only needs to happen when
-  its input changed is keyed by that input (`.tabActiveTask(id: revision)`) and skipped when the result is already held.
+- Fixed before: `.tabActiveTask` restarts every time its page comes back, so work in it is paid on every switch.
+  `apple/Persona/Views/Chat/ChatView.swift` used to refetch the user-input index each time the chat came back to the
+  front (#4912) and write it to `@State`, redrawing the chat; `ChatUserInputIndexLoader` (run by
+  `runUserInputIndexLoader`) now skips the request on a tab return while its settled index still covers the current
+  state (#21117, `ChatUserNavigationTests.loaderSkipsRedundantFetchOnTabReturnWhenAlreadySettled`). Work that only
+  needs to happen when its input changed is keyed by that input (`.tabActiveTask(id: revision)`) and skipped when the
+  result is already held; the loader is that example.
 
 **Do.** `.tabActiveTask { … }` for polling; `TimelineView(.animation(paused: !visible || reduceMotion))`; persistent
 animations on the Mac in Core Animation (`MacBreathingRing`).
 
-**Check.** The ratchet counts `TimelineView(.animation…)` without `paused:`; `ContinuousMotionTests`; `HoldSourceTests`
-(no timers in model-following feeds). Leaks and the memory graph after leaving the page. Work that reruns on every return
+**Check.** `unpaused-animation`, `ContinuousMotionTests`, `HoldSourceTests` ("Automated checks"). Leaks and the memory graph after leaving the page. Work that reruns on every return
 cannot be found by text: `PerfAssistantTests/testTabSwitchAssistantAgentsByCue` measures the Assistant ⇄ Agents switch against
 its budget ("Budgets"); a page with its own switch-back cost gets a test of the same shape.
 
@@ -409,8 +400,8 @@ launch histogram in Xcode Organizer for TestFlight builds.
 
 ### P11. Bounded memory
 
-**Rule.** Every cache has a bound in entries and bytes (`NSCache` with `totalCostLimit`, or a bounded LRU as in commit
-`02730aa09` for Markdown highlights). Pages that stay mounted release their large data when hidden and fetch it again
+**Rule.** Every cache has a bound in entries and bytes (an `NSCache` without `totalCostLimit` or `countLimit` fails
+`scripts/test/test_apple_perf_patterns.py`; a bounded LRU as in commit `02730aa09` for Markdown highlights). Pages that stay mounted release their large data when hidden and fetch it again
 (`since_seq`) when shown. Extensions (widgets, share, notification service, Live Activity) decode images only at the size
 they draw and never load whole transcripts.
 
@@ -491,6 +482,12 @@ Start from a reproduction, measure the base, change one thing, measure again.
    `PerfAssistantTests`, `PerfComposerTests`, …) do this with `XCTHitchMetric` and report through
    `scripts/app/perf_report.py`.
 
+   `scripts/app/perf-test.sh quotas` measures Resources › Subscription Quotas at rest across countdown ticks and during
+   a scroll glide with 300 mock accounts. Use `-perfCounts YES` to inspect `UsageAccountBlock` and `UsageTimelineRow` redraws.
+
+   The reporter's `--compare` directory must contain a saved report or raw results with at least one test ID in common
+   with the current run. A missing or unrelated baseline is an input error and leaves the output directory untouched.
+
    `scripts/app/perf-test.sh launch` instead runs `PerfLaunchTests` with `XCTApplicationLaunchMetric` and no frame probe.
    Cold launches reset the saved pairing and delete the development snapshot before each fresh process; the host-side test
    runner performs that deletion in its assigned simulator's container, without changing app-side cleanup. Warm launches
@@ -517,12 +514,13 @@ Report the device or simulator, OS, build settings, data set, number of runs and
 
 | Check | What it does | State |
 | --- | --- | --- |
-| `scripts/test/test_apple_perf_patterns.py` | Ratchet over Swift under `apple/` (tests excluded): `UserDefaults.synchronize()`, `TimelineView(.animation…)` without `paused:`, localization lookups with an explicit locale (`interfaceText(`, `String(localized:…, locale:)`; P4), and reads of a view's frame in the window (`frame(in: .global)`; P7). Each file's counts (`scripts/test/apple_perf_baseline.json`) may only go down; a call verified to be fine is marked `// perf-ok: <reason>`. After removing calls, run it with `--update`; `--list` prints every counted call. Runs in `scripts/ci/python-tests.py`. | Implemented |
+| `scripts/test/test_apple_perf_patterns.py` | Ratchet over Swift under `apple/` (tests excluded): `UserDefaults.synchronize()`, `TimelineView(.animation…)` without `paused:`, localization lookups with an explicit locale (`interfaceText(`, `String(localized:…, locale:)`; P4), Foundation formatters created outside a `static let` / `static var` or its initializer closure (`formatter-instance`; P4), and reads of a view's frame in the window (`frame(in: .global)`; P7). With no baseline: every `NSCache` sets `totalCostLimit` or `countLimit` (P11). Each file's counts (`scripts/test/apple_perf_baseline.json`) may only go down; a call verified to be fine is marked `// perf-ok: <reason>`. After removing calls, run it with `--update`; `--list` prints every counted call. Runs in `scripts/ci/python-tests.py`. | Implemented |
 | `RenderBudgetTests`, `AllSessionsReadersTests`, `AppStorageRatchetTests`, `HoldSourceTests`, `ContinuousMotionTests` | Views per push and per switch between Assistant and Agents (`testShellSwitch`: no page's body runs, the composer bar's at most three times; `testTabsSwitch` on the tabs at regular width: no message, column or Agents page runs), who reads `allSessions`, files still holding `@AppStorage`, no self-managed waits, every unending animation stops under Reduce Motion | Existing |
 | `scripts/app/perf-test.sh` | Scroll, navigation and composer hitches per page, plus cold / warm first-frame launch timing | Existing, run by hand |
 | `scripts/test/isolation-lint.sh` | Isolation lint over Swift under `apple/` (tests excluded): Photos fetches, `SecItemCopyMatching`, `Data` / `String(contentsOf:)`, directory listings and `UIImage(data:)` / `(contentsOfFile:)` / `NSImage(data:)`, each with where it runs: on the main actor, off it, or unknown. Only the first and the last count; each file's counts (`scripts/test/apple_isolation_baseline.json`) may only go down, and no comment clears a call ("Isolation lint"). Runs in `scripts/ci/apple.sh`. | Implemented, #4262 |
 | `scripts/test/test_apple_state_initial_values.py` | P3 ratchet over Swift under `apple/`, including tests: class construction in `@State` with non-trivial `init` bodies or eager stored-property initial values. Each file/type count (`scripts/test/apple_state_initial_values_baseline.json`) may only go down; new entries start at zero. `--update` lowers the baseline; `--list` prints every counted site and its reason. Automatically discovered by `scripts/ci/python-tests.py` in the scripts lane. | Implemented, #4263 |
 | DEBUG main-thread watchdog | A background thread pings the main run loop and logs a `PerfTrace.event` plus a main-thread sample when it is blocked over 100 ms, so UI tests and runtime CLI scenarios catch blocks without Instruments | Implemented, #4264 |
+| Developing Persona hang recorder | In every build, TestFlight included, while Settings › About › Developing Persona is on: a main thread that does not answer for a second is sampled every half second while it hangs, and each sample's frames (binary, UUID, offset, symbol where the system gives one) go into the diagnostics bundle at once (`DevHangRecorder`, `docs/operations/developing-persona.md`). The stack capture is the watchdog's (`MainThreadStack`). Off, no thread runs | Implemented, #28858 |
 | MetricKit | Subscribe `MXMetricManager` in TestFlight builds; send hang (`MXHangDiagnostic`), launch and memory payloads into Copy Diagnostics | Proposed, #4265 |
 | Launch metric | `PerfLaunchTests` measures fresh-state and snapshot-restored process launches with `XCTApplicationLaunchMetric`; `scripts/app/perf-test.sh launch` uses the large mock and `perf_report.py` reports median, range and spread without a simulator device-budget gate | Implemented, #4266; run by hand |
 
@@ -614,6 +612,36 @@ The lint is syntax-only on purpose: a SourceKit index would give the compiler's 
 needs a full build of every target for every platform first, and it still does not say where `nonisolated` code is
 called from, which is most of the answers above.
 
+### Editor layout and lifecycle baseline (#32102)
+
+For people maintaining Assistant and Agents on iOS, the Debug frame report includes `chat_layout`.
+Its counts cover the foreground frame window. `proposal` and `placement` count the box's two layout
+callers. `fieldFit` counts calls into its field subview. `committedWidth` counts width publications,
+`textMeasurement` samples the sizing text's geometry, and `heightPublication` counts changed measured
+heights. TextKit can reuse layout inside a fit request. Sample the main thread to attribute its actual work.
+The remaining counts cover footer and transcript measurements, transcript projection, and writes from
+entry, follow, newest-edge restoration, pin and jump code. A missing count in a collected window means
+that operation did not run. Keep the whole-line correctness probe off during timing.
+
+Run the composer suite with `scripts/app/perf-test.sh composer`. Its long-draft pair makes the same
+one-character edit in a 4,096-character unbroken draft on the starter and over the main conversation.
+Seed and validate the draft before the frame window. The quoted Agent case measures a focused edit in
+the full-page editor, then checks the folded draft after Home and return. The Assistant streaming trace
+and starter typing fixtures also keep the whole-line probe off.
+
+For lifecycle tests, start the mock with `MOCK_LONG_HISTORY=1 MOCK_AGENTS=1` and pass its loopback URL as
+`TEST_RUNNER_PERSONA_MOCK_HUB`. Select `ChatFollowTests/testLatestCheckpointAfterInactiveAndBackground`
+and `ChatFollowTests/testPersonaReopensWhereItWasLeft` in the Persona UI test target. The latest control
+visits Control Center and waits for a streamed reply to become a durable item before going Home.
+The reading case requires a saved checkpoint in the open chat
+after returning, then checks the restored position on a controlled relaunch. Both start with the same
+4,096-character unbroken draft. The relaunch checks its length without reseeding it. Neither case needs a frame
+upload. With `-composerBaseline YES`, collect the `Persona.Performance` subsystem's `ChatBaseline`
+category externally. Completed intervals report microseconds for clearing or saving the reading anchor,
+synchronous cache flush and asynchronous background drain. A termination notification has its own flush
+interval. A missing interval has no duration. Only a device trace covering system termination can
+establish the watchdog path. Use the same device and optimized build settings for follow-up comparisons.
+
 ## Review checklist
 
 Paste into a PR that touches `apple/`, marking each item done, not applicable, or deviated (with the reason):
@@ -663,7 +691,7 @@ Grep counts are across `apple/` without tests; they are leads to read, not each 
 - `apple/Persona/Views/Knowledge/KnowledgeView.swift:1092`: a new `DateFormatter` per call, from `body` (`apple/Persona/Views/Knowledge/KnowledgeView.swift:826`); same in `apple/Persona/Views/Settings/ExtensionCodeViews.swift:382-389` (`ISO8601DateFormatter`, `RelativeDateTimeFormatter`).
 - `apple/Shared/Models.swift:2505`: `storageText` creates a `ByteCountFormatter` on each read; 35 callers, many in rows and in a progress label (`apple/Persona/Views/Chat/VideoFileView.swift:145`).
 - `apple/Persona/Views/Session/ReviewPage.swift:267-283`: rebuilds a file's diff rows, scans them for the widest line number and filters the drafts once per line, on every `body`.
-- Counts: 22 `DateFormatter()`, 13 `ISO8601DateFormatter()`.
+- Counts: `formatter-instance` in `scripts/test/apple_perf_baseline.json` (34 at its introduction).
 - Good: `ChatScratch`'s memoized lines (`apple/Persona/Views/Chat/ChatView.swift:880`), `TextMemo` (`apple/Packages/PersonaWire/Sources/PersonaWire/TextMemo.swift`), `InboxProjectionMemo`.
 
 **P5 / P7: reads and high-frequency updates**

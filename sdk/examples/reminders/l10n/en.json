@@ -1,0 +1,18 @@
+{
+  "name": "Reminders sample",
+  "description": "A sample extension with an hourly stretch reminder, a durable weekday check and a switchable stretch alert category.",
+  "configuration": {
+    "slow_seconds": {"title": "Seconds each run waits (for tests)"},
+    "always_send": {"title": "Send even when the alert is switched off (for tests)"}
+  },
+  "schedules": {
+    "stretch": "Stretch reminder",
+    "check": "Weekday check"
+  },
+  "notification_categories": {
+    "stretch": "Stretch reminders"
+  },
+  "alerts": {
+    "stretch": "Time to stretch"
+  }
+}

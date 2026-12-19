@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  canSendStep, chatHeadline, connectorBrand, connectorOpenTitle, connectorState, connectorSummary, connectorTone, deletedLine, feedsFooter, fieldInput, githubInboxFooter, githubMachineLine,
-  githubOptions, githubScopeAdvice, deleteIMessageData, imessageAIFooter, setIMessageAI, isPolledStep, isStarting, labelColor, listConnectors, logoutMessage, mediaLine, mergeNewest, mergeOlder, mutableRepo,
-  otherConnectors, reachMessage, setGitHubAuth, signInFooter, signsInHere, startsGroup, stepView, storesData, switchFooter, switchLabel, undescribed,
+  canSendStep, chatHeadline, connectorBrand, connectorNeedsRecheck, connectorOpenTitle, connectorReportsSignedOut, connectorState,
+  connectorSummary, connectorTone, deletedLine, feedsFooter, fieldInput, githubInboxFooter, githubMachineLine,
+  githubOptions, githubScopeAdvice, deleteIMessageData, imessageAIFooter, hasBoundAccount, hasSignedOutContradiction, setIMessageAI,
+  isPolledStep, isSignedIn, isStarting, labelColor, listConnectors, logoutMessage, mediaLine, mergeNewest, mergeOlder, mutableRepo,
+  otherConnectors, reachMessage, setGitHubAuth, signInFooter, signsInHere, needsSignIn, startsGroup, stepView, storesData, switchFooter, switchLabel, undescribed,
   type HubConnector, type ThreadMessage, type ThreadPage,
 } from "./connectors";
-import { connectorHasAccountAuth, connectorViaLabel, showConnectorHubSideNote } from "../views/settings/HubConnector";
+import { connectorHasAccountAuth, connectorViaLabel, showConnectorHubSideNote } from "../views/settings/integrations/ConnectorControls";
 
 const conn = (status: string, extra: Partial<HubConnector> = {}): HubConnector => ({ id: "github", name: "GitHub", status, ...extra });
 
@@ -37,6 +39,28 @@ describe("连接器的状态", () => {
     expect(isStarting(conn("disabled", { capabilities: [], enabled: false }))).toBe(false);
   });
 
+  it("surfaces the sign-in flow for a login connector whose ok payload contradicts a signed-out error (#20212)", () => {
+    // lark-bridge with a secondary host integration reports status "ok" while its chat login is expired and puts
+    // the not-signed-in sentence in error plus a guide; account is empty. The plain status gate hid SignInSteps.
+    const contradictory = conn("ok", {
+      id: "lark-bridge", name: "Lark Bridge", capabilities: ["status", "login"],
+      account: "", error: "还没登录飞书", guide: ["在主机上运行 lark-cli login"],
+    });
+    expect(isSignedIn(contradictory)).toBe(true); // protocol status is still ok
+    expect(needsSignIn(contradictory)).toBe(true);
+    // A healthy logged-in login connector (account present) needs no sign-in.
+    const healthy = conn("ok", { id: "github", name: "GitHub", capabilities: ["status", "login"], account: "alice" });
+    expect(needsSignIn(healthy)).toBe(false);
+    // An ok login connector without account/error/guide (older hub, status-only) keeps the old behaviour.
+    const legacy = conn("ok", { id: "legacy", name: "Legacy", capabilities: ["status", "login"] });
+    expect(needsSignIn(legacy)).toBe(false);
+    // A non-login connector with an error/guide is not offered the interactive sign-in flow.
+    const noLoginCap = conn("ok", { id: "catalog", name: "Catalog", capabilities: ["status", "tools"], error: "x", guide: ["g"] });
+    expect(needsSignIn(noLoginCap)).toBe(false);
+    // The ordinary not_signed_in status already needs sign-in regardless of the contradiction heuristic.
+    expect(needsSignIn(conn("not_signed_in", { capabilities: ["login"] }))).toBe(true);
+  });
+
   it("leaves mail and Feishu to their own groups", () => {
     const list = [conn("ok", { id: "lark" }), conn("ok", { id: "larkcli" }), conn("ok", { id: "mail" }), conn("ok"), conn("ok", { id: "telegram" })];
     expect(otherConnectors(list).map((c) => c.id)).toEqual(["github", "telegram"]);
@@ -55,13 +79,13 @@ describe("连接器的状态", () => {
     expect(switchFooter(off("telegram", "Telegram"))).toContain("私聊和群");
     expect(signInFooter(conn("not_signed_in", { id: "telegram", name: "Telegram" }))).toContain("api_id");
     // an extension's connector says its own storage words in its sign-in hint, so the footer is the generic one
-    expect(signInFooter(conn("not_signed_in", { id: "examplechat", name: "示例聊天" }))).toBe("登录状态会加密保存在 hub 上，退出登录时将自动删除。");
+    expect(signInFooter(conn("not_signed_in", { id: "examplechat", name: "示例聊天" }))).toBe("登录状态会加密保存在 Persona 服务器上，退出登录时将自动删除。");
     expect(connectorOpenTitle("telegram")).toBe("在 Telegram 中回复");
 
     // not in the table: the generic wording, with the connector's own name where one is shown
     const plugin = off("example", "示例");
     expect(switchFooter(plugin)).toBe("开启后即可登录。登录后，其内容将同步至知识库和收件箱，助手也可以搜索相关内容。");
-    expect(signInFooter(plugin)).toBe("登录状态会加密保存在 hub 上，退出登录时将自动删除。");
+    expect(signInFooter(plugin)).toBe("登录状态会加密保存在 Persona 服务器上，退出登录时将自动删除。");
     expect(connectorOpenTitle("example")).toBeUndefined();
     expect(switchFooter({ ...plugin, enabled: true })).toContain("关闭后将停止读取 示例");
     for (const text of [switchFooter(plugin), signInFooter(plugin)]) expect(text).not.toMatch(/Telegram|api_id|私聊和群/);
@@ -88,7 +112,7 @@ describe("连接器的状态", () => {
   it("tells a sign-out that ends the remote session from one that only forgets the hub's copy", () => {
     // Telegram's log-out call ends the session at Telegram: the old wording stays, word for word
     expect(logoutMessage(conn("ok", { id: "telegram", name: "Telegram" }))).toBe(
-      "hub 上保存的 API 凭据和登录状态将被删除，同时会终止该设备在 Telegram 中的会话。下次使用需重新登录。",
+      "Persona 服务器上保存的 API 凭据和登录状态将被删除，同时会终止该设备在 Telegram 中的会话。下次使用需重新登录。",
     );
     // An extension's app key, GitHub's device token, an unknown plugin or an Object.prototype name: nothing is ended or revoked over there
     for (const [id, name] of [["examplechat", "示例聊天"], ["github", "GitHub"], ["example", "示例"], ["constructor", "示例"]]) {
@@ -109,6 +133,86 @@ describe("连接器的状态", () => {
   });
 });
 
+describe("connector sign-in policy: status plus bound account", () => {
+  // Generic, vendor-neutral fixtures: a chat bridge that signs in through the web and reports the eight wire states.
+  const bridge = (status: string, extra: Partial<HubConnector> = {}): HubConnector =>
+    conn(status, { id: "chatbridge", name: "Chat Bridge", capabilities: ["status", "login"], ...extra });
+
+  it("routes the explicit credential-missing statuses to the sign-in block", () => {
+    expect(needsSignIn(bridge("not_signed_in"))).toBe(true);
+    expect(needsSignIn(bridge("not_configured"))).toBe(true);
+    expect(connectorNeedsRecheck(bridge("not_signed_in"))).toBe(false);
+    expect(connectorNeedsRecheck(bridge("not_configured"))).toBe(false);
+  });
+
+  it("keeps a transient error with a bound account out of the sign-in block and offers recheck", () => {
+    const withGuide = bridge("error", {
+      account: "bridge-user",
+      error: "Upstream service is restarting; not ready yet.",
+      guide: ["Wait for the upstream service to be ready."],
+    });
+    expect(hasBoundAccount(withGuide)).toBe(true);
+    expect(connectorReportsSignedOut(withGuide)).toBe(false);
+    expect(hasSignedOutContradiction(withGuide)).toBe(false); // the contradiction heuristic is ok-only
+    expect(needsSignIn(withGuide)).toBe(false);
+    expect(connectorNeedsRecheck(withGuide)).toBe(true);
+
+    const withoutGuide = bridge("error", { account: "bridge-user", error: "connection refused: upstream unavailable" });
+    expect(needsSignIn(withoutGuide)).toBe(false);
+    expect(connectorNeedsRecheck(withoutGuide)).toBe(true);
+  });
+
+  it("shows the sign-in block for an error payload with no account and explicit signed-out wording", () => {
+    const english = bridge("error", {
+      account: "",
+      error: "The connector is not signed in anymore.",
+      guide: ["Sign in again to reconnect."],
+    });
+    expect(connectorReportsSignedOut(english)).toBe(true);
+    expect(needsSignIn(english)).toBe(true);
+    expect(connectorNeedsRecheck(english)).toBe(false);
+
+    // The CJK signed-out phrases the hub/extensions may send are covered by the same wording rule.
+    const cjk = bridge("error", { account: undefined, error: "登录已过期，请重新登录" });
+    expect(connectorReportsSignedOut(cjk)).toBe(true);
+    expect(needsSignIn(cjk)).toBe(true);
+  });
+
+  it("treats a guide-less error with no account and no signed-out wording as recovery, not sign-in", () => {
+    const transient = bridge("error", { account: "", error: "upstream temporarily unreachable" });
+    expect(hasBoundAccount(transient)).toBe(false);
+    expect(connectorReportsSignedOut(transient)).toBe(false);
+    expect(needsSignIn(transient)).toBe(false);
+    expect(connectorNeedsRecheck(transient)).toBe(true);
+  });
+
+  it("keeps no_permission with a bound account in the recovery path", () => {
+    const missingScopes = bridge("no_permission", { account: "bridge-user", error: "missing required scope: messages.read" });
+    expect(needsSignIn(missingScopes)).toBe(false);
+    expect(connectorNeedsRecheck(missingScopes)).toBe(true);
+
+    const signedOutWithoutAccount = bridge("no_permission", { account: "", error: "not signed in" });
+    expect(needsSignIn(signedOutWithoutAccount)).toBe(true);
+    expect(connectorNeedsRecheck(signedOutWithoutAccount)).toBe(false);
+  });
+
+  it("preserves the #20212 ok contradiction and the starting/rate-limited/disabled regressions", () => {
+    const contradiction = bridge("ok", { account: "", error: "not signed in", guide: ["sign in"] });
+    expect(hasSignedOutContradiction(contradiction)).toBe(true);
+    expect(needsSignIn(contradiction)).toBe(true);
+
+    expect(needsSignIn(bridge("ok", { account: "bridge-user" }))).toBe(false);
+    expect(needsSignIn(bridge("ok"))).toBe(false); // legacy status-only ok payload
+    expect(needsSignIn(bridge("starting"))).toBe(false); // the view draws the calm starting notice
+    expect(needsSignIn(bridge("rate_limited", { account: "bridge-user", guide: ["wait a moment"] }))).toBe(false);
+    expect(needsSignIn(bridge("disabled", { enabled: false }))).toBe(false);
+    expect(needsSignIn(bridge("future_status"))).toBe(false); // a newer hub's unknown state is not a login gate
+    expect(connectorNeedsRecheck(bridge("starting"))).toBe(false);
+    expect(connectorNeedsRecheck(bridge("rate_limited"))).toBe(false);
+    expect(connectorNeedsRecheck(bridge("disabled", { enabled: false }))).toBe(false);
+  });
+});
+
 describe("分步登录", () => {
   it("sends a step only when every field is filled in", () => {
     const p = { step: "credentials", fields: [{ name: "api_id", label: "api_id" }, { name: "api_hash", label: "api_hash", secret: true }] };
@@ -122,6 +226,9 @@ describe("分步登录", () => {
     const rows = ["101", "010", "101"];
     expect(stepView({ step: "credentials", fields: [{ name: "phone", label: "手机号" }] })).toBe("fields");
     expect(stepView({ kind: "device_code", user_code: "ABCD-1234" })).toBe("device_code");
+    expect(stepView({ kind: "oauth2", url: "https://example.com/authorize", state: "synthetic-state" })).toBe("oauth2");
+    expect(isPolledStep({ kind: "oauth2", url: "https://example.com/authorize", state: "synthetic-state" })).toBe(true);
+    expect(stepView({ kind: "oauth2", url: "https://example.com/authorize" })).toBe("unsupported");
     expect(stepView({ kind: "qr", url: "https://example.com/q", qr: { size: 3, rows } })).toBe("qr");
     expect(stepView({ kind: "qr", url: "https://example.com/q" })).toBe("qr_link");
     expect(stepView({ kind: "qr", qr: { size: 0, rows: [] } })).toBe("unsupported");
@@ -254,7 +361,7 @@ describe("会话页", () => {
 describe("信息 (iMessage)", () => {
   it("says what 交给 Persona does on and off", () => {
     expect(imessageAIFooter(true)).toContain("关闭后立即停止同步");
-    expect(imessageAIFooter(false)).toContain("hub 上此前已保存的数据仍会保留");
+    expect(imessageAIFooter(false)).toContain("Persona 服务器上此前已保存的数据仍会保留");
   });
 
   it("puts the switch and deletes the data on the hub's iMessage API", async () => {

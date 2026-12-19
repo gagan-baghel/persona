@@ -6,9 +6,11 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/hub/transcripttext"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // featureCardRing: the client draws a ```persona-card of type ring (#3068). A client declares it in client_hello's
@@ -97,26 +99,31 @@ func toolViewCompatItems(allow bool, items []proto.Item) []proto.Item {
 	return out
 }
 
-// cardCompatItems is items as a client gets them: a copy with each assistant text's paseo-ui blocks written as cards
-// (paseoUIConverted), unsupported rings rewritten (ringCardsDowngraded), and complete Markdown reports
-// projected for older closeout cards. The node's slice is shared and never modified.
+// cardCompatItems projects assistant cards for the client and hides automatic
+// prompt context still present in a saved user item or an older node's output.
+// The node's slice is shared and never modified.
 func cardCompatItems(l i18n.Lang, ring, markdownCloseout bool, items []proto.Item) []proto.Item {
 	var out []proto.Item
 	for i := range items {
 		it := items[i]
-		if it.Kind != proto.KindText || it.Role != "assistant" {
+		if it.Kind != proto.KindText {
 			continue
 		}
 		text := it.Text
-		if !markdownCloseout && it.FullSize == 0 {
-			if report, ok := textfmt.FinalWorkReport(text); ok {
-				text = report.LegacyText(text)
+		switch it.Role {
+		case "user":
+			text = transcript.DisplayUserPrompt(it)
+		case "assistant":
+			if !markdownCloseout && it.FullSize == 0 {
+				if report, ok := textfmt.FinalWorkReport(text); ok {
+					text = report.LegacyText(text)
+				}
 			}
+			if !ring {
+				text = ringCardsDowngraded(l, text)
+			}
+			text = transcripttext.ConvertPaseoUI(l, text)
 		}
-		if !ring {
-			text = ringCardsDowngraded(l, text)
-		}
-		text = paseoUIConverted(l, text)
 		if text == it.Text {
 			continue
 		}
@@ -211,7 +218,7 @@ func ringReplacement(l i18n.Lang, c wire.PersonaCard, asView bool) string {
 		for _, p := range shown[3:] {
 			other += p.Value
 		}
-		shown = append(append([]wire.CardPart{}, shown[:3]...), wire.CardPart{Label: tt(l, "card_other"), Value: other})
+		shown = append(append([]wire.CardPart{}, shown[:3]...), wire.CardPart{Label: transcripttext.T(l, "card_other"), Value: other})
 	}
 	var series []wire.ChartSeries
 	for i, p := range shown {
@@ -269,23 +276,23 @@ func ringSummaryOf(l i18n.Lang, c wire.PersonaCard) ringSummary {
 	if ringIsFood(r.unit) {
 		done = "card_eaten"
 	}
-	r.bar = tt(l, done)
+	r.bar = transcripttext.T(l, done)
 	// A goal of nothing is no goal.
 	if c.Total == nil || c.Total.Value <= 0 {
-		r.label, r.headline = tt(l, "card_total"), r.amount(sum)
+		r.label, r.headline = transcripttext.T(l, "card_total"), r.amount(sum)
 		return r
 	}
-	r.goal, r.label = true, tt(l, "card_progress")
-	r.headline = tt(l, "card_of_goal", i18n.Args{"done": r.bar, "value": wire.Number(sum), "goal": wire.Number(c.Total.Value)})
+	r.goal, r.label = true, transcripttext.T(l, "card_progress")
+	r.headline = transcripttext.T(l, "card_of_goal", i18n.Args{"done": r.bar, "value": wire.Number(sum), "goal": wire.Number(c.Total.Value)})
 	if r.unit != "" {
 		r.headline += " " + r.unit
 	}
 	switch goal := c.Total.Value; {
 	case wire.Number(sum) == wire.Number(goal):
 	case sum < goal:
-		r.left = tt(l, "card_remaining") + " " + r.amount(goal-sum)
+		r.left = transcripttext.T(l, "card_remaining") + " " + r.amount(goal-sum)
 	default:
-		r.left = tt(l, "card_over") + " " + r.amount(sum-goal)
+		r.left = transcripttext.T(l, "card_over") + " " + r.amount(sum-goal)
 	}
 	return r
 }

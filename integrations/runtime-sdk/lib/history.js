@@ -11,10 +11,11 @@ export function historyAt(row) {
 }
 const deleted=r=>r?.status==="deleted"||r?.deleted===!0;
 const bad=m=>new RpcError(m,"invalid");
-export function historyParams(p={}){const since=Date.parse(p.since);if(typeof p.since!="string"||Number.isNaN(since))throw bad("since must be an RFC 3339 time");
+export function historyParams(p={}){if(!p||typeof p!="object")throw bad("since must be an RFC 3339 time");const since=Date.parse(p.since);if(typeof p.since!="string"||Number.isNaN(since))throw bad("since must be an RFC 3339 time");
 let until=Date.now();if(p.until!=null&&p.until!==""){until=Date.parse(p.until);if(typeof p.until!="string"||Number.isNaN(until))throw bad("until must be an RFC 3339 time")}
-let limit=HISTORY_LIMIT;if(p.limit!=null){limit=Math.trunc(Number(p.limit));if(!(limit>=1))throw bad("limit must be a positive number");limit=Math.min(limit,HISTORY_MAX)}
-const cursor=typeof p.cursor=="string"?p.cursor:"";return{since,until,limit,cursor}}
+let limit=HISTORY_LIMIT;if(p.limit!=null){if(typeof p.limit!="number"||!Number.isFinite(p.limit))throw bad("limit must be a positive number");limit=Math.trunc(p.limit);if(!(limit>=1))throw bad("limit must be a positive number");limit=Math.min(limit,HISTORY_MAX)}
+if(p.cursor!=null&&typeof p.cursor!="string")throw bad("malformed cursor");
+const cursor=p.cursor??"";return{since,until,limit,cursor}}
 function decode(c){if(!c)return;try{const v=JSON.parse(Buffer.from(c,"base64url").toString());if(Number.isFinite(v.t)&&typeof v.k=="string")return v}catch{}throw bad("malformed cursor")}
 /**
  * Rows in [since, until), newest first with ties by session ID.

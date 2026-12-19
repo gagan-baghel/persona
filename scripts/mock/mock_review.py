@@ -124,7 +124,7 @@ def answer(q, root, tree, repo, commits, edit_old, edit_new):
     if mode == "nofolder":
         return {"error": "the folder is not there", "code": "no_folder"}, 409
     if mode == "outdated":
-        return {"error": "personad on this computer is too old to review changes. Update it", "code": "node_outdated"}, 409
+        return {"error": "Persona on this computer is too old to review changes. Update it", "code": "node_outdated"}, 409
     if scope not in ("uncommitted", "branch", "commit") or (scope == "commit" and not base):
         return {"error": "scope is uncommitted, branch or commit", "code": "bad_scope"}, 409
     head = commits[0]

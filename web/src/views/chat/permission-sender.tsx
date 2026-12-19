@@ -1,5 +1,5 @@
 import type { Interaction } from "../../lib/types";
-import { OutboundSenderPicker, useOutboundSenderSelection } from "./outbound-sender";
+import { OutboundSenderPicker, useOutboundSenderSelection, type OutboundToneAdaptState } from "./outbound-sender";
 
 export interface PermissionSenderOptions {
   busy?: boolean;
@@ -11,25 +11,30 @@ export interface PermissionSenderOptions {
  *  and `data-permission-sender` marker). */
 export function usePermissionSender(ix: Interaction, options: PermissionSenderOptions = {}) {
   const { busy = false } = options;
+  const scopeKey = `${ix.id}\0${ix.created_at ?? ""}`;
   const selection = useOutboundSenderSelection({
-    scopeKey: `${ix.id}\0${ix.created_at ?? ""}`,
+    scopeKey,
     options: ix.sender_options,
     defaultSender: ix.default_sender,
     busy,
   });
 
-  const picker = selection.hasOptions ? (
+  const renderPicker = (tone?: OutboundToneAdaptState) => (selection.hasOptions ? (
     <OutboundSenderPicker
       selection={selection}
       variant="cards"
       actionTone="allow"
       compactSingle={false}
       permissionMarker
+      tone={tone}
     />
-  ) : null;
+  ) : null);
 
   return {
-    picker,
+    scopeKey,
+    selection,
+    picker: renderPicker(),
+    renderPicker,
     hasOptions: selection.hasOptions,
     selectedKey: selection.selectedKey,
     selected: selection.selected,

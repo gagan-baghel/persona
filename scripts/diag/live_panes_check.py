@@ -12,7 +12,9 @@ import json, os, subprocess, sys, urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 cfg = json.load(open(os.path.expanduser("~/.persona/hub.json")))
 port = cfg.get("listen", ":18660").rsplit(":", 1)[-1]
-req = urllib.request.Request(f"http://127.0.0.1:{port}/api/v1/sessions", headers={"Authorization": "Bearer " + cfg["token"]})
+req = urllib.request.Request(f"http://127.0.0.1:{port}/api/v1/sessions",
+                             headers={"Authorization": "Bearer " + cfg["token"], "X-Persona-Client": "pane-check/1",
+                                      "X-Persona-Client-Protocol": "2", "X-Persona-Min-Hub-Protocol": "1"})
 listed = json.load(urllib.request.urlopen(req, timeout=60))["sessions"]
 by_pane = {(s["machine_id"], s.get("pane_id")): s for s in listed if s.get("pane_id")}
 probe = open(os.path.join(HERE, "pane_probe.py"), "rb").read()

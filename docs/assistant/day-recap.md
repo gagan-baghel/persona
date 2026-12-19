@@ -20,7 +20,7 @@ reads it, and the user gets one push.
 Decided for the first version (#4741); each changes only with a new decision there.
 
 1. **Transcription stays on the phone**, offline (`SpeechAnalyzer` / `SpeechTranscriber`, as recordings do today).
-   The hub receives text only, never audio.
+   The phone sends only text to the hub. Optional staging requires a separate uploader.
 2. **Raw audio lives only on the user's devices**: on the phone it is deleted 3 days after the day's final recap; on
    every device it is gone at most 7 days after the day (or `recording_audio_days`, when shorter). The watch keeps only
    audio the phone has not acknowledged yet ("Retention and privacy").
@@ -428,6 +428,13 @@ The recap is `detail.recap`, present once one was written:
   `todo_id` in every later version that has an action with the same `who` and `what` (trimmed, case-folded) and an
   `at` within 15 minutes of it, even after a version that left it out; each confirmed to-do goes to at most one action
   of a version, and one reworded by the model is a new suggestion.
+- When the recording has a speaker timeline ([meeting-minutes.md](meeting-minutes.md) "Speakers (#17674)"), the chunk
+  and merge prompts also receive the aligned anonymous speaker ids of the cited lines, and the owner's existing
+  `me` mapping when there is one. Suggested actions are then limited to what the owner promised or planned, what
+  someone explicitly delegated to the owner without a refusal, and what the owner must follow up; arrangements only
+  between other speakers stay background, obvious media or narration stays out unless the owner comments on it, and
+  an action based on an uncertain (`?`) line must say that its speaker is unconfirmed. A chunk with no labelled line
+  keeps the previous plain transcript and prompt, and a recording with no timeline behaves exactly as before.
 - A day with text but nothing worth noting gets a recap with only its `summary`. Sections with nothing in them are
   omitted.
 
@@ -602,3 +609,28 @@ the user either way.
 - The recap on the watch (the minutes relay can carry a short version later), and a "today" timeline on the phone.
 - Hub transcription of the day's audio.
 - Searching the knowledge base by date, and project timeline updates from the recap.
+
+## Optional temporary audio for day recordings
+
+Operators can set `PERSONA_DAY_AUDIO_STAGING=1` on the assistant manager and restart it.
+Every other value disables new uploads. Unset the variable and restart to disable staging.
+The standard phone upload, transcript and recap work unchanged. Enabling staging neither
+starts audio capture nor authorizes an extension.
+
+After creating a day recording, a fully authenticated uploader can send
+`PUT /api/v1/recordings/{id}/audio?from_sample=0`. Send a nonempty binary body of at most
+10 MiB of mono 16 kHz `pcm_s16le`. Count samples from the recording start, including pauses.
+The interval must fit within [0, 1382400000). A request crossing the limit fails in full.
+The hub stores missing samples only, in any order, and returns the current union of
+half-open intervals as `held` in seconds. Keep the same origin for retries. The meeting
+socket and the meeting gap uploader do not stage day audio.
+
+The first accepted upload starts one 36-hour window per recording. Further uploads never
+extend it. A consumer reads through `kb.read_recording_audio` and, after consuming all
+intervals, closes the recording's audio with `kb.ack_recording_audio` and the last complete
+`held` list. A changed list requires a fresh read. Acknowledgement deletes all PCM and its
+index immediately. At expiry reads stop and the next writable retention pass removes the
+files, even with the recording module disabled. A closed marker rejects delayed retries
+across restarts. Recaps have no role in this lifecycle. Recording deletion and trimming
+still remove the attachments. The entire `attachments/audio/` subtree uses the same
+backup exclusion as temporary meeting audio.

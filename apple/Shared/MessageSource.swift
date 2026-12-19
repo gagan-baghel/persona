@@ -7,36 +7,87 @@ nonisolated struct MessageSource: Hashable, Sendable {
     var kind: String
     var conversationID: String?
     var title: String?
+    var ownerSubscribed = false
+    var ownerQuoted = false
+
+    var ownerVisible: Bool { ownerSubscribed || ownerQuoted }
+    var isCollaborationRole: Bool { kind == "supervision" }
 
     var identity: String { kind + "|" + (conversationID ?? title ?? "") }
     var automated: Bool { kind != "conversation" }
 
     var name: String {
-        if let title, !title.isEmpty { return title }
+        if let title, !title.isEmpty, title != "Persona" { return title }
         switch kind {
         case "conversation": return String(localized: "Conversation [Message Source]")
         case "patrol": return String(localized: "Patrol [Message Source]")
         case "followup": return String(localized: "Follow-up [Message Source]")
         case "scheduled_task": return String(localized: "Sent by a scheduled task")
         case "supervision": return String(localized: "Supervision [Message Source]")
+        case "notice": return String(localized: "Task Notifications")
+        case "extension": return String(localized: "Extension [Integrations]")
         // A batch from a recorded meeting the session attends (#2981); its title is the meeting's name when it has one.
         case "meeting": return String(localized: "Meeting [Message Source]")
         default: return String(localized: "System [Message Source]")
         }
     }
 
-    var mention: String { kind == "scheduled_task" ? name : "@" + name }
+    var displayLabel: String {
+        let name = name
+        return isCollaborationRole && !name.hasPrefix("@") ? "@" + name : name
+    }
     var origin: String? {
         guard kind == "conversation", let title, !title.isEmpty else { return nil }
         return String(localized: "From conversation “\(title)” [Message Source]")
     }
 
+    /// The compact header for a source that reaches the main conversation's timeline.
+    func compactLabel(_ item: Item) -> String? {
+        switch kind {
+        case "notice":
+            if inboxForwardFallback(item) != nil {
+                let task = name.hasPrefix("Task ") ? String(name.dropFirst("Task ".count)) : name
+                return Self.inboxForwardLabel(task)
+            }
+            return displayLabel
+        case "patrol", "extension": return displayLabel
+        case "followup":
+            let state = Injected.of(item)?.state
+            // These inputs resume the owner's own turn.
+            return state == "limit_continue" || state == "wake" ? nil : displayLabel
+        default: return nil
+        }
+    }
+
+    static func inboxForwardLabel(_ task: String) -> String {
+        String(localized: "Inbox") + " · " + task
+    }
+
+    struct InboxForwardFallback {
+        var taskID: String
+        var inboxItemID: String?
+    }
+
+    /// The hub's fallback transcript and feed audit describe the same event. The task and Inbox IDs occur in
+    /// the hub-written header, above the external payload. Compacted events can omit the Inbox ID.
+    func inboxForwardFallback(_ item: Item) -> InboxForwardFallback? {
+        let prefix = "Inbox auto-forward fallback for task \""
+        guard kind == "notice", let raw = item.text, raw.contains(prefix) else { return nil }
+        let lines = HubNaming.stripLeadingContextBlocks(raw).prefix(4096).split(separator: "\n", omittingEmptySubsequences: false)
+        guard let header = lines.first, header.hasPrefix(prefix), header.hasSuffix(")"),
+              let taskStart = header.range(of: "\" (", options: .backwards) else { return nil }
+        let taskID = header[taskStart.upperBound...].dropLast()
+        guard !taskID.isEmpty, !taskID.contains(where: \.isWhitespace) else { return nil }
+        let idPrefix = "inbox_item_id: "
+        let fields = lines.drop(while: { $0 != "<persona-untrusted-inbox-event>" }).dropFirst()
+        let idField = fields.first?.hasPrefix("source: ") == true ? fields.dropFirst().first : nil
+        let id = idField.flatMap { $0.hasPrefix(idPrefix) ? Self.clean(String($0.dropFirst(idPrefix.count))) : nil }
+        return InboxForwardFallback(taskID: String(taskID), inboxItemID: id)
+    }
+
     static func of(_ item: Item) -> MessageSource? {
         guard item.role == "user", item.kind == .text else { return nil }
-        if let value = item.source, let kind = clean(string(value["kind"])) {
-            return MessageSource(kind: kind, conversationID: clean(string(value["conversation_id"])),
-                                 title: clean(string(value["title"])))
-        }
+        if let value = item.source, let source = decode(value) { return source }
         // Only unmarked runtime input is text-inferred. Explicit injected metadata still carries server provenance.
         let inferText = item.clientMsgID == nil && item.from == nil
         if inferText {
@@ -62,6 +113,13 @@ nonisolated struct MessageSource: Hashable, Sendable {
             return injected.detail.flatMap { $0.isEmpty ? nil : $0 } ?? injected.line
         }
         return legacyBody(item.cutText)
+    }
+
+    private static func decode(_ value: JSONValue) -> MessageSource? {
+        guard let kind = clean(string(value["kind"])) else { return nil }
+        return MessageSource(kind: kind, conversationID: clean(string(value["conversation_id"])),
+                             title: clean(string(value["title"])), ownerSubscribed: value["owner_subscribed"]?.bool == true,
+                             ownerQuoted: value["owner_quoted"]?.bool == true)
     }
 
     /// JSONValue.string deliberately coerces numbers/bools for generic UI; provenance requires actual strings.
@@ -96,6 +154,12 @@ nonisolated struct MessageSource: Hashable, Sendable {
         return result.found && result.source == nil
     }
 
+    /// The frame may predate persisted source metadata. When present, only supervision metadata permits parsing it.
+    static func permitsSupervisionFrame(_ text: String) -> Bool {
+        let result = metadata(text)
+        return !result.found || result.source?.isCollaborationRole == true
+    }
+
     static func strippingMetadata(_ text: String) -> String {
         strippedMemo(text) { raw in
             let blocks = HubNaming.findContextBlocks(raw)
@@ -127,11 +191,8 @@ nonisolated struct MessageSource: Hashable, Sendable {
             for block in HubNaming.findLeadingContextBlocks(raw).blocks {
                 if block.attributes.contains(#"kind="message-source""#) {
                     let value = try? JSONDecoder().decode(JSONValue.self, from: Data(block.body.utf8))
-                    guard string(value?["author"]) != "user", let kind = clean(string(value?["kind"])) else {
-                        return Metadata(found: true, source: nil)
-                    }
-                    return Metadata(found: true, source: MessageSource(kind: kind,
-                        conversationID: clean(string(value?["conversation_id"])), title: clean(string(value?["title"]))))
+                    guard let value, string(value["author"]) != "user" else { return Metadata(found: true, source: nil) }
+                    return Metadata(found: true, source: decode(value))
                 }
             }
             return Metadata(found: false, source: nil)

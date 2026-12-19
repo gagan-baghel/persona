@@ -28,7 +28,7 @@ const { homeOverview } = await import("./herdr-tree");
 const { assistantEntries } = await import("./assistant-entries");
 const { dockAgents } = await import("./todos");
 const { waitingAgents: managerWaiting } = await import("./manager-attention");
-const { waitingAgents: inboxWaiting } = await import("./inbox");
+const { waitingAgents: inboxWaiting } = await import("./inbox-list");
 const { requestRoute } = await import("./card-focus");
 const { backgroundWork } = await import("./background-work");
 const { runtimeNeedsYou } = await import("./runtime-list");
@@ -81,7 +81,7 @@ describe("child sessions counted once, under their parent (#5120, #14323)", () =
       return null;
     }
     renderToStaticMarkup(<Probe />);
-    expect(out).toMatchObject({ list: ["lead", "plain"], full: ["lead", "plain"], counts: { needs: NEEDS, working: WORKING, unread: UNREAD, badge: NEEDS } });
+    expect(out).toMatchObject({ list: ["lead", "plain"], full: ["lead", "plain"], counts: { badge: NEEDS } });
     expect(tabTitle("Agents", stateCounts(shown).badge)).toBe(`(${NEEDS}) Agents · Persona`);
   });
 

@@ -31,6 +31,7 @@ type Candidate struct {
 	openEMA       OpenEMA
 	todo          Todo
 	direction     Direction
+	delegation    Delegation
 	updatedAt     instant.Instant
 	lastOpenedAt  instant.Instant
 	lastUserMsgAt instant.Instant
@@ -81,10 +82,10 @@ func (s CandidateSignalsStep) Signals(pin Pin, quiet Quiet, woke Woke, ema OpenE
 	return CandidateContextStep{candidateContextStep: c}
 }
 
-// Context sets the session's open to-do link and standing direction membership.
-func (s CandidateContextStep) Context(todo Todo, direction Direction) CandidateTimesStep {
+// Context sets the session's open to-do link, standing direction membership, and whether Persona supervises it.
+func (s CandidateContextStep) Context(todo Todo, direction Direction, delegation Delegation) CandidateTimesStep {
 	c := s.candidateContextStep
-	c.todo, c.direction = todo, direction
+	c.todo, c.direction, c.delegation = todo, direction, delegation
 	return CandidateTimesStep{candidateTimesStep: c}
 }
 
@@ -114,6 +115,7 @@ func (b CandidateBuilder) Build() (out outcome.Of[Candidate, Fail]) {
 	parts = appendWrong(parts, c.woke != (Woke{}), "agenthighlights.candidate.no_woke", "woke")
 	parts = appendWrong(parts, c.todo != (Todo{}), "agenthighlights.candidate.no_todo", "todo")
 	parts = appendWrong(parts, c.direction != (Direction{}), "agenthighlights.candidate.no_direction", "direction")
+	parts = appendWrong(parts, c.delegation != (Delegation{}), "agenthighlights.candidate.no_delegation", "delegation")
 	if len(parts) > 0 {
 		return out.Err(invalidParts(parts))
 	}

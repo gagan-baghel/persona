@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -27,7 +28,7 @@ func TestOmpNewAgentModel(t *testing.T) {
 			f.launcherList = []proto.Launcher{{Name: "omp", Agent: "omp", Source: "path"}}
 			f.ownModels = true
 			setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.omp", Model: bound, Effort: "high"})
-			saveTiers(t, s, map[string]ModelTier{
+			saveTiers(t, s, map[string]models.ModelTier{
 				"standard": {Launcher: "omp", Model: preset, Effort: "medium"},
 				"local":    {Launcher: "omp", Effort: "high"},
 			})
@@ -140,9 +141,9 @@ func TestOmpNewAgentModelLeavesOtherStartsAndResumesAlone(t *testing.T) {
 			}
 		})
 	}
-	putLaunchers(t, s, storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "omp", Agent: "claude"}})
+	putLaunchers(t, s, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "omp", Agent: "claude"}})
 	for _, name := range []string{"omp", "claude"} {
-		setModel(t, s, "agent.new", ModelBinding{Provider: launcherProvider(name), Model: bound, Effort: "high"})
+		setModel(t, s, "agent.new", ModelBinding{Provider: models.LauncherProvider(name), Model: bound, Effort: "high"})
 		p, err := s.AgentStartParams(t.Context(), AgentStartParams{MachineID: "box", Params: map[string]any{"launcher": name}})
 		if err != nil || p["model"] != bound || p["effort"] != "high" {
 			t.Fatalf("%s lost its configured model: %+v, %v", name, p, err)
@@ -184,7 +185,7 @@ func TestOmpNewAgentModelOnOrca(t *testing.T) {
 func TestOmpNewAgentModelKeepsExplicitEffortForNodeRefusal(t *testing.T) {
 	s, _ := noModesService(t, "omp")
 	setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.omp", Model: "settings-model", Effort: "high"})
-	saveTier(t, s, "standard", ModelTier{Launcher: "omp", Model: "preset-model", Effort: "medium"})
+	saveTier(t, s, "standard", models.ModelTier{Launcher: "omp", Model: "preset-model", Effort: "medium"})
 	p, err := s.AgentStartParams(t.Context(), AgentStartParams{MachineID: "box", Params: map[string]any{
 		"tier": "standard", "effort": "low", "permission_mode": "plan",
 	}})

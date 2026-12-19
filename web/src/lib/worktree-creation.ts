@@ -1,6 +1,7 @@
 import { t } from "../i18n";
 import { ApiError, credentialOwner, getToken } from "./api";
 import { uuid } from "./format";
+import { worktreeCredentialDigest } from "./worktree-digest";
 import { defaultManager } from "./manager-choice";
 import { getState } from "./store";
 import { refreshWorkspaceCatalog } from "./workspace-catalog";
@@ -172,9 +173,8 @@ export async function creationSession(request: WorktreeRequest): Promise<Worktre
     cwd: request.source.cwd, label: request.source.label, owner: request.source.owner, manager: request.source.manager } : request.target;
   const source: WorktreeTarget = { ...requested, owner: requested.owner ?? owner, manager: requested.manager ?? manager };
   if (!worktreeAdmission(source)) throw new Error(t("worktree.owner_changed"));
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  const partition = await worktreeCredentialDigest(token);
   if (credentialOwner() !== owner || getToken() !== token || !worktreeAdmission(source)) throw new Error(t("worktree.owner_changed"));
-  const partition = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
   const placement = request.parent === null ? "none" : request.parent ? JSON.stringify([request.parent.manager ?? manager, request.parent.machineId, request.parent.host, request.parent.workspaceId]) : "source";
   const key = `persona.worktree-create.v1.${partition}.${sourceKey(source)}.${placement}`;
   const cached = sessions.get(`${owner}:${key}`);

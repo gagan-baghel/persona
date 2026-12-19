@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -15,7 +17,7 @@ func TestInboxReplayRetainsEachSelectedMoveForReadOnlyReceipt(t *testing.T) {
 		t.Run(thread, func(t *testing.T) {
 			h := newInboxHub(t)
 			ctx := context.Background()
-			if err := h.inboxReady(ctx); err != nil {
+			if err := h.Service.inboxReady(ctx); err != nil {
 				t.Fatal(err)
 			}
 			h.setConfig(func(c *assistantwire.InboxConfig) { c.Agent.Enabled = false })
@@ -34,7 +36,7 @@ func TestInboxReplayRetainsEachSelectedMoveForReadOnlyReceipt(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					raw, err := h.toolInboxReplay(ctx, args)
+					raw, err := h.Service.toolInboxReplay(ctx, args)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -73,12 +75,12 @@ func TestInboxReplayRetainsEachSelectedMoveForReadOnlyReceipt(t *testing.T) {
 				}
 				return ids
 			}
-			if err := h.InboxCollected(ctx, replayWriteFailureRound(things...)); err != nil {
+			if err := h.Service.InboxCollected(ctx, replayWriteFailureRound(things...)); err != nil {
 				t.Fatal(err)
 			}
 			ids := check()
 			// Exact-ID recovery remains stable even if the caller reverses its selection.
-			if err := h.InboxCollected(ctx, assistantwire.InboxRound{Replay: true,
+			if err := h.Service.InboxCollected(ctx, assistantwire.InboxRound{Replay: true,
 				Sources: []assistantwire.InboxSource{{ID: "larkcli", Things: []connector.InboxThing{things[1], things[0]}}},
 			}); err != nil {
 				t.Fatal(err)
@@ -89,23 +91,23 @@ func TestInboxReplayRetainsEachSelectedMoveForReadOnlyReceipt(t *testing.T) {
 					t.Fatalf("recovery replaced a retained item: before=%v after=%v", ids, again)
 				}
 			}
-			h.inbox.mu.Lock()
-			handled := h.inbox.items[ids["om_first"]]
+			h.Service.inbox.mu.Lock()
+			handled := h.Service.inbox.items[ids["om_first"]]
 			doneAt := time.Now()
 			handled.done(doneAt, "user")
-			h.inbox.mu.Unlock()
-			if failed := h.saveInbox(ctx, []*InboxItem{handled}); len(failed) != 0 {
+			h.Service.inbox.mu.Unlock()
+			if failed := h.Service.saveInbox(ctx, []*InboxItem{handled}); len(failed) != 0 {
 				t.Fatalf("could not save synthetic handled item: %v", failed)
 			}
-			if err := h.InboxCollected(ctx, assistantwire.InboxRound{Replay: true,
+			if err := h.Service.InboxCollected(ctx, assistantwire.InboxRound{Replay: true,
 				Sources: []assistantwire.InboxSource{{ID: "larkcli", Things: things}},
 			}); err != nil {
 				t.Fatal(err)
 			}
 			check()
-			h.inbox.mu.Lock()
-			defer h.inbox.mu.Unlock()
-			if handled.DoneAt == nil || !handled.DoneAt.Equal(doneAt) || len(h.inbox.items) != 2 {
+			h.Service.inbox.mu.Lock()
+			defer h.Service.inbox.mu.Unlock()
+			if handled.DoneAt == nil || !handled.DoneAt.Equal(doneAt) || len(h.Service.inbox.items) != 2 {
 				t.Fatal("recovery reopened or duplicated a handled selected move")
 			}
 		})

@@ -1,0 +1,61 @@
+# The owner style component's mappings (internal/assistant/ownerstyle, #7891): the owner's own words as style samples
+# for a reply draft (owner_style_samples.go: the recent messages the owner typed in a conversation, never one an Agent
+# or the assistant sent in their name, with the knowledge base's communication style as a cold start), and the
+# outbound tone adaptation that rewrites a draft between the owner's voice and the bot's (outbound_tone.go: its route,
+# its model call and the deterministic guard that the adapted text keeps every number, link, mention and code span).
+# Replay it from server/ on the commit before the move, after the preparation commit that moved the files' pure root
+# helpers down into outboundvoice, requestrole and outboundtext:
+#   go run ./scripts/assistant_extract -tests -export-members -trim ownerStyle \
+#     -set owner_style_samples.go,outbound_tone.go \
+#     -state toneAdaptLimiter,toneAdaptModel -field zzownerstyle -to internal/assistant/ownerstyle \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/ownerstyle.map rewrite
+# Then the hand edits, which the move's commit lists: s.zzownerstyle.X becomes s.ownerstyle().X (ownerstyle_wire.go
+# makes the component on first use, and its Host adapter over platform.Base and platform.Routes); the Service's field
+# becomes ownerstyleComponent; ownerstyle/host.go (the package doc, the layer, the Host, which also embeds
+# platform.Routes for the tone route, Component and New); the names only tests read go back to unexported (the tone
+# route's body and token limits, the draft tag, the limiter's cap, the two sample lookups by source and conversation
+# and the style lookup's timeout); ownerstyle/hooks.go (what only the root's integration tests call: the tone model
+# they fake, the style lookup's timeout they shorten, and those two lookups, which no production code calls); the
+# tone route's own tests, which need no root code, move into ownerstyle/outbound_tone_route_test.go over a fake Host;
+# and the root tests that set the component's state through those hooks.
+# A later hand commit, after review: the samples' six bounds and the tone's model purpose, which only the root's
+# tests read, go back to unexported too (their root names, ownerStyleTargetSamples ... ownerStyleMaxTotalBytes and
+# outboundTonePurpose), and hooks.go names them for those tests (StyleSamplesTarget ... StyleSamplesTotalBytes and
+# TonePurpose); the dead ownerStyleSamplesWithVisibility goes.
+#
+# What stays in the root, and why: the inbox's side of owner style, which reads the inbox's book under its lock (the
+# target an inbox item names, ownerStyleTargetLocked, and the visibility rules the Host answers), and the memory
+# dream's and entity summary's use of the cold-start checks. They call the component.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host inboxConfigFresh InboxConfigFresh
+host inboxConversationVisibilityExcluded ConversationVisibilityExcluded
+host inboxVisibilityProviderAllowed VisibilityProviderAllowed
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# The root's pure helpers, which live in leaf packages (the preparation commit moved the last three down).
+ident validOutboundChannel outboundvoice.ValidOutboundChannel github.com/nwverse/persona/server/internal/assistant/outboundvoice
+ident validOutboundTarget outboundvoice.ValidOutboundTarget github.com/nwverse/persona/server/internal/assistant/outboundvoice
+ident messageTarget outboundvoice.MessageTarget github.com/nwverse/persona/server/internal/assistant/outboundvoice
+ident larkChatFeed outboundvoice.LarkChatFeed github.com/nwverse/persona/server/internal/assistant/outboundvoice
+ident ownFullDevice requestrole.OwnFullDevice github.com/nwverse/persona/server/internal/assistant/requestrole
+ident hasOutboundPrivacySignal outboundscan.HasSignal github.com/nwverse/persona/server/internal/assistant/outboundscan
+
+# The exported names the rest of the package reads, in the component's own words (-trim ownerStyle names the others).
+export collectOwnerStyleTargetIDs TargetIDs
+export isLarkFamilySource IsLarkFamilySource
+export kbChatDirectPersonSensitive ChatDirectPersonSensitive
+export kbEntitySensitive EntitySensitive
+export kbPersonConnector PersonConnector
+export newOwnerStyleTag NewTag
+export newOwnerStyleProfileTag NewProfileTag
+export normalizeOwnerStyleTarget NormalizeTarget
+export outboundTonePurpose TonePurpose
+export outboundToneRoutes Routes
+export resolveOwnerStyleChats ResolveChats
+export resolveOwnerStyleDirectPeople ResolveDirectPeople
+export splitToneFencedBlocks SplitToneFencedBlocks
+export startsWithToneFence StartsWithToneFence
+export stringContainsLetter ContainsLetter

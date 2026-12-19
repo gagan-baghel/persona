@@ -54,6 +54,7 @@ class SurfacesRuntime internal constructor(
     private val sessions: SessionsRepository,
     private val assistant: AssistantRepository,
     private val interactions: InteractionCenter,
+    private val mainChatTray: MainChatTraySource = MainChatTraySource.None,
     private val onlineWarmupGraceMillis: Long = ONLINE_WARMUP_GRACE_MILLIS,
     private val redrawDebounceMillis: Long = REDRAW_DEBOUNCE_MILLIS,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
@@ -65,12 +66,14 @@ class SurfacesRuntime internal constructor(
         sessions: SessionsRepository,
         assistant: AssistantRepository,
         interactions: InteractionCenter,
+        mainChatTray: MainChatTraySource,
     ) : this(
         context = context,
         fleet = fleet,
         sessions = sessions,
         assistant = assistant,
         interactions = interactions,
+        mainChatTray = mainChatTray,
         onlineWarmupGraceMillis = ONLINE_WARMUP_GRACE_MILLIS,
     )
 
@@ -106,24 +109,26 @@ class SurfacesRuntime internal constructor(
             var warmupPairing: String? = null
             var observedPairing: String? = null
             var repoReadiness = MainChatWidgetState.MainChatRepoReadiness()
+            var loadedFeed: String? = null
 
-            val repoFlow = combine(assistant.assistant, sessions.sessions, interactions.pending) { snapshot, list, pending ->
-                Triple(snapshot, list, pending)
+            val repoFlow = combine(assistant.assistant, sessions.sessions, interactions.pending, mainChatTray.tray) { snapshot, list, pending, tray ->
+                RepoObservation(snapshot, list, pending, tray)
             }
             combine(
                 fleet.paired,
                 fleet.connectionState,
                 repoFlow,
                 mutableMainChatLivePairing,
-            ) { paired, connState, (snapshot, list, pending), settledPairing ->
+            ) { paired, connState, repo, settledPairing ->
                 MainChatObservation(
                     paired = paired,
                     activePairing = if (paired) fleet.activePairing()?.takeIf(String::isNotBlank) else null,
                     online = connState == ConnectionState.Online,
-                    assistant = snapshot,
-                    sessions = list,
-                    interactions = pending,
+                    assistant = repo.assistant,
+                    sessions = repo.sessions,
+                    interactions = repo.interactions,
                     settledPairing = settledPairing,
+                    tray = repo.tray,
                 )
             }
                 .distinctUntilChanged()
@@ -133,18 +138,27 @@ class SurfacesRuntime internal constructor(
                         warmupJob = null
                         warmupPairing = null
                         observedPairing = null
+                        loadedFeed = null
                         repoReadiness = MainChatWidgetState.MainChatRepoReadiness()
                         mutableMainChatLivePairing.value = null
                         refreshHooks.clearMainChatSnapshots(context)
                         return@onEach
                     }
 
+                    // the main conversation's plans and drafts are in its feed, which no page may have read yet
+                    obs.assistant.mainSession?.sessionId?.takeIf { obs.tray != null }?.let { main ->
+                        if (main != loadedFeed) {
+                            loadedFeed = main
+                            mainChatTray.load(main)
+                        }
+                    }
                     val activePairing = obs.activePairing
                     if (activePairing != observedPairing) {
                         warmupJob?.cancel()
                         warmupJob = null
                         warmupPairing = null
                         observedPairing = activePairing
+                        loadedFeed = null
                         repoReadiness = MainChatWidgetState.MainChatRepoReadiness()
                         if (mutableMainChatLivePairing.value != activePairing) {
                             mutableMainChatLivePairing.value = null
@@ -252,6 +266,7 @@ class SurfacesRuntime internal constructor(
             sessions = obs.sessions,
             interactions = obs.interactions,
             resources = context.resources,
+            tray = obs.tray,
         )
         val boundSnapshots = LinkedHashMap<String, MainChatWidgetSnapshot>()
         if (activePairing != null) {
@@ -297,6 +312,13 @@ class SurfacesRuntime internal constructor(
     /** What a recent agent's shortcut shows: republish only when that changes. */
     private fun label(session: Session) = Triple(session.key, session.displayTitle, session.assistant)
 
+    private data class RepoObservation(
+        val assistant: AssistantSnapshot,
+        val sessions: List<Session>,
+        val interactions: List<Interaction>,
+        val tray: MainChatTray?,
+    )
+
     private data class MainChatObservation(
         val paired: Boolean,
         val activePairing: String?,
@@ -305,6 +327,7 @@ class SurfacesRuntime internal constructor(
         val sessions: List<Session>,
         val interactions: List<Interaction>,
         val settledPairing: String?,
+        val tray: MainChatTray? = null,
     )
 
     private data class MainChatRenderPayload(
@@ -406,6 +429,8 @@ internal interface SurfacesDependencies {
     fun interactions(): InteractionCenter
     fun pairing(): PairingService
     fun surfaces(): SurfacesRuntime
+    fun mainChatTray(): MainChatTraySource
+    fun safePause(): persona.platform.phonetools.control.SafePauseController
 
     companion object {
         fun of(context: Context): SurfacesDependencies =

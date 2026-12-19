@@ -1,0 +1,200 @@
+{
+  "string": [
+    {
+      "name": "summary_entry_title",
+      "value": "Summary"
+    },
+    {
+      "name": "summary_entry_new",
+      "value": "New"
+    },
+    {
+      "name": "summary_open_title",
+      "value": "Open “{title}”"
+    },
+    {
+      "name": "summary_empty",
+      "value": "No summary yet."
+    },
+    {
+      "name": "share_transport_http_warning",
+      "value": "Your connection to this Hub uses unencrypted HTTP. Confirm you want to send share contents over HTTP."
+    },
+    {
+      "name": "share_claim_candidate_title",
+      "value": "Claim this conversation to share"
+    },
+    {
+      "name": "share_claim_candidate_body",
+      "value": "This conversation was started on your behalf by an assistant. Claim it under your account to create a sharing link."
+    },
+    {
+      "name": "share_claim_candidate_action",
+      "value": "Claim conversation"
+    },
+    {
+      "name": "share_claim_primary_hub_notice",
+      "value": "Ownership claiming is only available on the primary hub. Open this conversation on the primary hub to claim it."
+    },
+    {
+      "name": "share_claim_conflict_notice",
+      "value": "The conversation changed while claiming ownership. Try again."
+    },
+    {
+      "name": "share_summary_heading",
+      "value": "Share summary"
+    },
+    {
+      "name": "share_summary_range",
+      "value": "{start} – {end}"
+    },
+    {
+      "name": "share_summary_recent_heading",
+      "value": "Latest messages"
+    },
+    {
+      "name": "share_privacy_notice_compact",
+      "value": "Credentials are hidden automatically, and images and attachments aren't included."
+    },
+    {
+      "name": "share_privacy_notice_with_tools",
+      "value": "Credentials are hidden automatically, and images, attachments, and tool output aren't included."
+    },
+    {
+      "name": "share_open_at_heading",
+      "value": "Open at"
+    },
+    {
+      "name": "share_open_at_start",
+      "value": "Start of conversation"
+    },
+    {
+      "name": "share_open_at_latest",
+      "value": "Latest message"
+    },
+    {
+      "name": "share_open_at_hint",
+      "value": "Choose where the shared page opens for readers."
+    },
+    {
+      "name": "share_preview_sheet_title",
+      "value": "Share preview"
+    },
+    {
+      "name": "share_preview_load_older",
+      "value": "Load older messages"
+    },
+    {
+      "name": "share_preview_loading_older",
+      "value": "Loading older messages…"
+    },
+    {
+      "name": "share_preview_empty",
+      "value": "No messages selected to preview."
+    },
+    {
+      "name": "share_created_recoverable_notice",
+      "value": "Copy this link now or anytime later from Existing links until it expires or is revoked."
+    },
+    {
+      "name": "share_get_copyable_link",
+      "value": "Get copyable link"
+    },
+    {
+      "name": "share_getting_copyable_link",
+      "value": "Issuing copyable link…"
+    },
+    {
+      "name": "share_legacy_recovery_notice",
+      "value": "Created before link recovery was added. Get a copyable link—your existing link keeps working until this share expires or is revoked."
+    },
+    {
+      "name": "share_copyable_link_ready_notice",
+      "value": "Copyable link ready. Your previous link keeps working until this share expires or is revoked."
+    },
+    {
+      "name": "share_action_share",
+      "value": "Share"
+    },
+    {
+      "name": "share_omissions_intro",
+      "value": "Some records aren't included in shared links:"
+    },
+    {
+      "name": "share_omit_unsupported_content",
+      "value": "Unsupported item types (such as search cards or subagent events)"
+    },
+    {
+      "name": "share_omit_count_item",
+      "value": "{label} ({count})"
+    },
+    {
+      "name": "share_edit_heading",
+      "value": "Edit share link"
+    },
+    {
+      "name": "share_save_action",
+      "value": "Save changes"
+    },
+    {
+      "name": "share_saving_action",
+      "value": "Saving…"
+    },
+    {
+      "name": "share_saved_toast",
+      "value": "Share link updated."
+    },
+    {
+      "name": "share_remove_selected_action",
+      "value": "Remove {count} selected"
+    },
+    {
+      "name": "share_sealed_messages_heading",
+      "value": "Published messages ({count})"
+    },
+    {
+      "name": "share_load_more_messages",
+      "value": "Load more messages"
+    },
+    {
+      "name": "share_replace_mode_hint",
+      "value": "Updating which messages are included replaces the current set."
+    },
+    {
+      "name": "share_replace_selection_action",
+      "value": "Replace selection…"
+    },
+    {
+      "name": "share_paused_cleared_notice",
+      "value": "Future sharing paused because the conversation was cleared with /clear. Sealed history is kept; save with future messages on to resume."
+    },
+    {
+      "name": "share_paused_rewound_notice",
+      "value": "Future sharing paused because the conversation was edited, rewound, or changed. Sealed history is kept; save with future messages on to resume."
+    },
+    {
+      "name": "share_paused_other_notice",
+      "value": "The source changed or its limits were reached. Sealed history is kept; save with future messages on to resume."
+    },
+    {
+      "name": "share_stale_refresh_notice",
+      "value": "Sharing changed elsewhere or this snapshot expired. Refresh and try again."
+    },
+    {
+      "name": "share_role_you",
+      "value": "You"
+    },
+    {
+      "name": "share_role_assistant",
+      "value": "Assistant"
+    },
+    {
+      "name": "share_role_system",
+      "value": "System"
+    },
+    {
+      "name": "share_existing_links_heading",
+      "value": "Existing links"
+    }
+  ]
+}

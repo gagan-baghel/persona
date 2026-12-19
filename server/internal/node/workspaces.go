@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 const workspaceDirectoryCacheTTL = 30 * time.Second
@@ -54,6 +55,19 @@ func (n *Node) sessionWorkspaceCwd(cwd string) string {
 	}
 	c.entries[path] = workspaceDirectoryEntry{cwd: real, at: time.Now()}
 	return real
+}
+
+// cachedSessionWorkspaceCwd is sessionWorkspaceCwd's last answer for cwd, however old, without reading the
+// filesystem: "" when nothing was cached (#29180, personal_folders.go).
+func (n *Node) cachedSessionWorkspaceCwd(cwd string) string {
+	path := n.resolvePath(cwd, "")
+	if path == "" || inICloud(path) {
+		return ""
+	}
+	c := &n.workspaceDirs
+	c.Lock()
+	defer c.Unlock()
+	return c.entries[path].cwd
 }
 
 // fillSpaceDirectories uses actual pane directories only when they agree. A
@@ -133,6 +147,13 @@ func (n *Node) listWorkspaces(ctx context.Context) (proto.WorkspacesResponse, er
 			if s.ID == "" || seen[s.ID] {
 				continue
 			}
+			if homeSpaceCandidate(h, s) {
+				// The home space (or another workspace labelled as it is, which could take over from it) keeps the
+				// user's own shells, not a folder an Agent works in: no row, so the Agents workspace tree, the board and
+				// the task pickers neither show nor offer it, as the automatic placements leave it out (panes_home.go).
+				// herdr's own "~" workspace is an ordinary one and keeps its row.
+				continue
+			}
 			seen[s.ID] = true
 			if s.Pinned {
 				untimed[len(out.Workspaces)] = true
@@ -206,6 +227,9 @@ func rankNativePins(rows []proto.Workspace, untimed map[int]bool, first string) 
 	}
 }
 
+// workspaceDirectoryFromHandle lets tests exercise the fallback without a Windows junction.
+var workspaceDirectoryFromHandle = openWorkspaceDirectory
+
 // resolveWorkspace validates a directory binding on the machine that owns it.
 // It performs no host, terminal, agent, or Git operations. The id is the physical path; so is the cwd, unless terminal
 // asks for the spelling an Agent is started in: the home's own spelling of that directory when the home is a link
@@ -224,7 +248,10 @@ func (n *Node) resolveWorkspace(asked string, terminal bool) (proto.Workspace, e
 	}
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return proto.Workspace{}, fmt.Errorf("resolve workspace directory: %w", err)
+		real = workspaceDirectoryFromHandle(path)
+		if real == "" {
+			return proto.Workspace{}, fmt.Errorf("resolve workspace directory: %w", err)
+		}
 	}
 	if inICloud(real) {
 		return proto.Workspace{}, fmt.Errorf("iCloud Drive files are not readable remotely")
@@ -239,8 +266,8 @@ func (n *Node) resolveWorkspace(asked string, terminal bool) (proto.Workspace, e
 	cwd := real
 	if terminal {
 		cwd = n.visiblePath(real)
-		if top := worktreeTop(real); top != "" {
-			n.portableWorktreeLinks(top)
+		if top := localws.WorktreeTop(real); top != "" {
+			n.localWorkspace().PortableWorktreeLinks(top)
 		}
 	}
 	return proto.Workspace{ID: real, Source: "directory", SourceID: real, Title: filepath.Base(real),

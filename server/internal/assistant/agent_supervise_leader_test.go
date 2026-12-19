@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -21,7 +23,7 @@ func TestAdoptTaskLeader(t *testing.T) {
 			c.Cwd, c.Agent, c.PaneID = "/code/app", tc.agent, "w1:p1"
 			s, f := leadTakeEnv(t, c)
 			const exe = "/opt/task tools/persona-node"
-			s.hub = &taskHandoffTestHub{fakeHub: f, info: map[string]proto.NodeInfo{"box": {Executable: exe}}}
+			s.hub = &hubOver{Hub: f, deviceCall: (&taskHandoffTestHub{Hub: f, info: map[string]proto.NodeInfo{"box": {Executable: exe}}}).deviceCall}
 			args := map[string]any{"machine": "box", "session_id": c.SessionID, "role": "leader", "done_when": []string{"checks pass"}}
 			res, err := runJSON(t, s, tc.caller, "agent_supervise", args)
 			if err != nil {
@@ -163,18 +165,20 @@ func TestAdoptTaskLeaderRetriesNoteOnSameTask(t *testing.T) {
 
 func TestAdoptTaskLeaderEntryUsesSessionSource(t *testing.T) {
 	for _, tc := range []struct {
-		name, source, host, thread, executable string
-		mcp, terminal                          bool
+		name, agent, source, host, inst, thread, executable string
+		mcp, terminal                                       bool
 	}{
-		{name: "Codex desktop thread", source: "codex_app_server", thread: "thread1", executable: "/opt/personad", terminal: true},
-		{name: "Codex on Paseo", source: proto.SourceRuntime, host: proto.EnginePaseo, executable: "/opt/personad", mcp: true},
-		{name: "third-party runtime", source: proto.SourceRuntime, executable: "/opt/personad"},
-		{name: "unknown executable", executable: "relative/path"},
+		{name: "Codex desktop thread", agent: "codex", source: "codex_app_server", thread: "thread1", executable: "/opt/personad", terminal: true},
+		{name: "Codex on Paseo", agent: "codex", source: proto.SourceRuntime, host: proto.EnginePaseo, executable: "/opt/personad", mcp: true},
+		{name: "Antigravity ACP runtime", agent: "agy", source: proto.SourceRuntime, inst: proto.HostAgy, executable: "/opt/personad", mcp: true},
+		{name: "Antigravity desktop", agent: "antigravity-desktop", source: proto.SourceRuntime, inst: "antigravity-desktop", executable: "/opt/personad"},
+		{name: "third-party runtime", agent: "codex", source: proto.SourceRuntime, executable: "/opt/personad"},
+		{name: "unknown executable", agent: "codex", executable: "relative/path"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f := newQuietService(t)
-			s.hub = &taskHandoffTestHub{fakeHub: f, info: map[string]proto.NodeInfo{"box": {Executable: tc.executable}}}
-			entry := s.adoptedTaskEntry(t.Context(), "box", proto.Session{Agent: "codex", SourceKind: tc.source, Host: tc.host, SourceThreadID: tc.thread})
+			s.hub = &hubOver{Hub: f, deviceCall: (&taskHandoffTestHub{Hub: f, info: map[string]proto.NodeInfo{"box": {Executable: tc.executable}}}).deviceCall}
+			entry := s.adoptedTaskEntry(t.Context(), "box", proto.Session{Agent: tc.agent, SourceKind: tc.source, Host: tc.host, SourceInstanceID: tc.inst, SourceThreadID: tc.thread})
 			if entry.MCP != tc.mcp || entry.Terminal() != tc.terminal {
 				t.Fatalf("entry: %+v", entry)
 			}

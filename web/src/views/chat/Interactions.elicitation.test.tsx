@@ -5,7 +5,7 @@
 // the subset has no Submit; a session that can't approve can't open, submit or decline. The hub is faked (apiOp).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
@@ -16,7 +16,10 @@ vi.mock("../../lib/ops", () => ({
     return {};
   }),
 }));
-import { InteractionCard } from "./Interactions";
+import { InteractionCard, preloadInteractionCards } from "./Interactions";
+
+// these cards load with the first such interaction (#20767): in, so each draws at once
+beforeAll(() => preloadInteractionCards());
 import { dropElicitationDraft } from "../../lib/elicitation";
 import { getState } from "../../lib/store";
 import { t } from "../../i18n";

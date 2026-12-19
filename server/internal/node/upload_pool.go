@@ -34,17 +34,17 @@ func (l *uploadLease) stopIdleLocked() {
 }
 
 // uploadPool manages active streaming uploads keyed by upload ID with idle expiry and abort cleanup.
-type uploadPool[T uploadSlot] struct {
+type uploadPool[ID ~string, T uploadSlot] struct {
 	mu   sync.Mutex
-	open map[string]T
+	open map[ID]T
 }
 
-func (p *uploadPool[T]) insert(id string, entry T, idle time.Duration) {
+func (p *uploadPool[ID, T]) insert(id ID, entry T, idle time.Duration) {
 	l := entry.lease()
 	l.mu.Lock()
 	p.mu.Lock()
 	if p.open == nil {
-		p.open = map[string]T{}
+		p.open = map[ID]T{}
 	}
 	p.open[id] = entry
 	p.mu.Unlock()
@@ -52,14 +52,14 @@ func (p *uploadPool[T]) insert(id string, entry T, idle time.Duration) {
 	l.mu.Unlock()
 }
 
-func (p *uploadPool[T]) lookup(id string) T {
+func (p *uploadPool[ID, T]) lookup(id ID) T {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.open[id]
 }
 
 // start grants exclusive file ownership while keeping the entry discoverable for cancellation.
-func (p *uploadPool[T]) start(id string) (T, error) {
+func (p *uploadPool[ID, T]) start(id ID) (T, error) {
 	var zero T
 	entry := p.lookup(id)
 	if entry == zero {
@@ -79,7 +79,7 @@ func (p *uploadPool[T]) start(id string) (T, error) {
 	return entry, nil
 }
 
-func (p *uploadPool[T]) armLocked(id string, entry T, idle time.Duration) {
+func (p *uploadPool[ID, T]) armLocked(id ID, entry T, idle time.Duration) {
 	l := entry.lease()
 	l.stopIdleLocked()
 	epoch := l.epoch
@@ -88,7 +88,7 @@ func (p *uploadPool[T]) armLocked(id string, entry T, idle time.Duration) {
 
 // retireLocked marks entry permanently retired and removes it from the registry.
 // Callers must hold entry.lease().mu.
-func (p *uploadPool[T]) retireLocked(id string, entry T) {
+func (p *uploadPool[ID, T]) retireLocked(id ID, entry T) {
 	l := entry.lease()
 	l.retired = true
 	l.stopIdleLocked()
@@ -99,7 +99,7 @@ func (p *uploadPool[T]) retireLocked(id string, entry T) {
 	p.mu.Unlock()
 }
 
-func (p *uploadPool[T]) expire(id string, entry T, epoch uint64) {
+func (p *uploadPool[ID, T]) expire(id ID, entry T, epoch uint64) {
 	l := entry.lease()
 	l.mu.Lock()
 	if l.retired || l.epoch != epoch {
@@ -114,7 +114,7 @@ func (p *uploadPool[T]) expire(id string, entry T, epoch uint64) {
 	}
 }
 
-func (p *uploadPool[T]) abort(id string) {
+func (p *uploadPool[ID, T]) abort(id ID) {
 	var zero T
 	entry := p.lookup(id)
 	if entry == zero {
@@ -134,9 +134,9 @@ func (p *uploadPool[T]) abort(id string) {
 	}
 }
 
-func (p *uploadPool[T]) abortAll() {
+func (p *uploadPool[ID, T]) abortAll() {
 	p.mu.Lock()
-	ids := make([]string, 0, len(p.open))
+	ids := make([]ID, 0, len(p.open))
 	for id := range p.open {
 		ids = append(ids, id)
 	}

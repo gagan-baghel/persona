@@ -4,17 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/extension"
 )
 
 func TestVolcMeetingTranscriptionChoiceBusWire(t *testing.T) {
-	volc := needsVolcModule(t)
+	program := needsVolcModule(t)
 	h := newTestManager(t)
-	h.extensions = newExtensions(t.TempDir(), nil, t.Logf)
-	h.addVolcExtension(t.Context(), h.extensions.reg, nil)
-	p := h.extensions.reg.GetExact(volc.ExtensionID)
-	if p == nil {
-		t.Fatal("built-in extension is missing")
+	ctx := withPrincipal(t.Context(), principal{Role: roleFull})
+	registry := extension.NewRegistry(t.TempDir(), newExtensionStore(), nil, 0)
+	if err := h.addStandardBuiltin(registry, program); err != nil {
+		t.Fatal(err)
 	}
+	if err := registry.SetEnabled(ctx, volcSpeechID, true, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	provider := registry.SnapshotExact(volcSpeechID)
+	h.extensions = &extensions{reg: registry, h: h}
 
 	const (
 		device = `{"extension":"","default":"device"}`
@@ -39,14 +45,13 @@ func TestVolcMeetingTranscriptionChoiceBusWire(t *testing.T) {
 		return json.RawMessage(want.reply), nil
 	}
 
-	for _, raw := range []json.RawMessage{json.RawMessage(`{"meetings":true}`), json.RawMessage(`{"meetings":false}`)} {
-		rest, meetings := volcConfigDraft(raw)
-		if err := h.setVolcMeetings(t.Context(), p, meetings); err != nil || string(rest) != "{}" {
-			t.Fatalf("save %s: settings = %s, error = %v", raw, rest, err)
+	for _, want := range []bool{true, false} {
+		if on, err := h.extensions.meetingTranscription(ctx, provider, &want); err != nil || on != want {
+			t.Fatalf("save %v: on = %v, error = %v", want, on, err)
 		}
 	}
-	if on, known := h.volcMeetings(t.Context()); on || !known {
-		t.Fatalf("after turning off: on = %v, known = %v", on, known)
+	if on, err := h.extensions.meetingTranscription(ctx, provider, nil); on || err != nil {
+		t.Fatalf("after turning off: on = %v, error = %v", on, err)
 	}
 	if len(calls) != 0 {
 		t.Fatalf("missing assistant calls: %+v", calls)

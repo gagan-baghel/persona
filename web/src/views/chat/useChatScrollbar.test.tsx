@@ -29,7 +29,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 const wait = () => act(() => vi.advanceTimersByTime(CHAT_SCROLLBAR.idleMs + 1));
-const mouse = (type: string, x: number) => sc.dispatchEvent(new MouseEvent(type, { clientX: x, button: 0 }));
+const partial = () => act(() => vi.advanceTimersByTime(CHAT_SCROLLBAR.idleMs - 400));
+const mouse = (type: string, x: number, target: EventTarget = sc) =>
+  target.dispatchEvent(new MouseEvent(type, { clientX: x, clientY: 300, button: 0, bubbles: true }));
 
 describe("native conversation scrollbar", () => {
   it("rearms after StrictMode replay, fades after quiet, and never rerenders the conversation", () => {
@@ -41,14 +43,52 @@ describe("native conversation scrollbar", () => {
     expect(sc.dataset.scrollbarVisible).toBeUndefined();
     expect(commits).toBe(mounted);
   });
-  it("reveals only on the scrollbar edge, not over messages or the inset navigation rail", () => {
+  it("fades after scrolling stops even while the mouse rests motionless on the edge", () => {
+    sc.dispatchEvent(new Event("scroll"));
+    mouse("mousemove", 495);
+    expect(sc.dataset.scrollbarVisible).toBe("true");
+    // The mouse stops here and never moves again: resting on the strip must not pin the thumb.
+    wait();
+    expect(sc.dataset.scrollbarVisible).toBeUndefined();
+  });
+  it("re-shows on a fresh scroll, then fades again when activity stops", () => {
+    sc.dispatchEvent(new Event("scroll"));
+    wait();
+    expect(sc.dataset.scrollbarVisible).toBeUndefined();
+    sc.dispatchEvent(new Event("scroll"));
+    expect(sc.dataset.scrollbarVisible).toBe("true");
+    wait();
+    expect(sc.dataset.scrollbarVisible).toBeUndefined();
+  });
+  it("reveals only for actual mouse movement inside the edge strip, never for movement over messages", () => {
     mouse("mousemove", 470);
+    wait();
     expect(sc.dataset.scrollbarVisible).toBeUndefined();
     mouse("mousemove", 495);
-    wait();
     expect(sc.dataset.scrollbarVisible).toBe("true");
+    wait();
+    expect(sc.dataset.scrollbarVisible).toBeUndefined();
     mouse("mousemove", 470);
     wait();
+    expect(sc.dataset.scrollbarVisible).toBeUndefined();
+  });
+  it("re-arms the idle timer on every edge movement, so active edge work keeps the thumb shown", () => {
+    sc.dispatchEvent(new Event("scroll"));
+    partial();
+    mouse("mousemove", 495);
+    partial();
+    expect(sc.dataset.scrollbarVisible).toBe("true");
+    wait();
+    expect(sc.dataset.scrollbarVisible).toBeUndefined();
+  });
+  it("never postpones a pending fade for mouse movement over the message body", () => {
+    sc.dispatchEvent(new Event("scroll"));
+    // All of this happens inside the single idle window opened by the scroll.
+    for (let i = 0; i < 20; i++) mouse("mousemove", 200 + i * 5);
+    act(() => vi.advanceTimersByTime(CHAT_SCROLLBAR.idleMs - 1));
+    expect(sc.dataset.scrollbarVisible).toBe("true");
+    // Fires exactly one idle period after the scroll, not after the last body movement.
+    act(() => vi.advanceTimersByTime(2));
     expect(sc.dataset.scrollbarVisible).toBeUndefined();
   });
   it("holds visibility through dragging outside the edge and releases on mouseup or window blur", () => {
@@ -56,7 +96,7 @@ describe("native conversation scrollbar", () => {
     mouse("mousemove", 400);
     wait();
     expect(sc.dataset.scrollbarVisible).toBe("true");
-    window.dispatchEvent(new MouseEvent("mouseup"));
+    mouse("mouseup", 400, window);
     wait();
     expect(sc.dataset.scrollbarVisible).toBeUndefined();
     mouse("mousedown", 495);
@@ -71,6 +111,16 @@ describe("native conversation scrollbar", () => {
     expect(sc.dataset.scrollbarVisible).toBeUndefined();
     mouse("mousedown", 495);
     window.dispatchEvent(new MouseEvent("mouseup", { clientX: 495, clientY: 700 }));
+    wait();
+    expect(sc.dataset.scrollbarVisible).toBeUndefined();
+  });
+  it("ignores non-mouse pointers at the edge: touch presses never start a thumb drag", () => {
+    sc.dispatchEvent(new PointerEvent("pointerdown", { clientX: 495, clientY: 300, pointerType: "touch", bubbles: true }));
+    wait();
+    expect(sc.dataset.scrollbarVisible).toBeUndefined();
+    // Touch visibility still follows real scroll activity, including inertial scroll events.
+    sc.dispatchEvent(new Event("scroll"));
+    expect(sc.dataset.scrollbarVisible).toBe("true");
     wait();
     expect(sc.dataset.scrollbarVisible).toBeUndefined();
   });

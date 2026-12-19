@@ -1,0 +1,10 @@
+{
+  "op": "patch_model",
+  "protocol": 2,
+  "surface_id": "surf_decode_1",
+  "seq": 2,
+  "patch": {
+    "batch": 128,
+    "ridge_point": 156
+  }
+}

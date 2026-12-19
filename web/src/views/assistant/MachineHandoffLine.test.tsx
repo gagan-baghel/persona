@@ -25,11 +25,15 @@ it("keeps one collapsed summary and updates the expanded per-Agent outcomes in p
 
   try {
     act(() => root.render(<MachineHandoffLine item={item} />));
-    const details = host.querySelector("details")!;
-    expect(details.open).toBe(false);
-    expect(details.querySelector("summary")?.textContent).toContain("Backup computer");
+    const details = host.querySelector<HTMLElement>("[data-testid=machine-handoff-summary]")!;
+    const header = details.querySelector<HTMLButtonElement>(":scope > button[aria-expanded]")!;
+    expect(host.querySelector("details, summary")).toBeNull();
+    expect(header.getAttribute("aria-expanded")).toBe("false");
+    expect(header.textContent).toContain("Backup computer");
+    // folded, the per-Agent outcomes are there but inert
+    expect(details.querySelector("[data-handoff-state]")?.closest("[inert]")).not.toBeNull();
+    act(() => header.click());
     expect(details.querySelector("[data-handoff-state=waiting_for_source]")?.textContent).toContain(t("machines-alerts.handoff_waiting"));
-    details.open = true;
 
     act(() => root.render(<MachineHandoffLine item={{
       ...item,
@@ -41,12 +45,12 @@ it("keeps one collapsed summary and updates the expanded per-Agent outcomes in p
         ],
       },
     }} />));
-    expect(host.querySelectorAll("details")).toHaveLength(1);
-    expect(host.querySelector("details")).toBe(details);
-    expect(details.open).toBe(true);
+    expect(host.querySelectorAll("[data-testid=machine-handoff-summary]")).toHaveLength(1);
+    expect(host.querySelector("[data-testid=machine-handoff-summary]")).toBe(details);
+    expect(header.getAttribute("aria-expanded")).toBe("true");
     expect(details.querySelector("[data-handoff-state=moved] a")?.getAttribute("href")).toBe("/s/backup/new-a");
     expect(details.querySelector("[data-handoff-state=failed]")?.textContent).toContain(t("machines-alerts.handoff_workspace_unavailable"));
-    expect(details.querySelector("summary")?.textContent).toContain(t("machines-alerts.handoff_moved_count", { count: 1, total: 2 }));
+    expect(header.textContent).toContain(t("machines-alerts.handoff_moved_count", { count: 1, total: 2 }));
   } finally {
     act(() => root.unmount());
   }

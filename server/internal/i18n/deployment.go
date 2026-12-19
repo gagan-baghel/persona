@@ -112,44 +112,22 @@ func makeDeploymentTemplates() []deploymentTemplate {
 	})
 }
 
+// makeCatalogTemplates reads the eligible keys of every language's catalog, and their retired wordings too (a record
+// or an older computer may still carry one), as templates under the key.
 func makeCatalogTemplates(eligible func(string) bool) []deploymentTemplate {
 	var out []deploymentTemplate
 	for _, l := range Langs {
 		for key, text := range readCatalog(l) {
-			if !eligible(key) {
-				continue
+			if eligible(key) {
+				out = append(out, catalogTemplate(key, text))
 			}
-			base := key
-			for _, suffix := range []string{"_zero", "_one", "_two", "_few", "_many", "_other"} {
-				if strings.HasSuffix(key, suffix) {
-					base = strings.TrimSuffix(key, suffix)
-					break
+		}
+		for key, texts := range retired(l) {
+			if eligible(key) {
+				for _, text := range texts {
+					out = append(out, catalogTemplate(key, text))
 				}
 			}
-			var pattern strings.Builder
-			pattern.WriteString("(?s)^")
-			names := []string{}
-			at, fixed := 0, 0
-			var literals []string
-			for _, loc := range deploymentPlaceholders.FindAllStringIndex(text, -1) {
-				literal := text[at:loc[0]]
-				literals = append(literals, literal)
-				pattern.WriteString(regexp.QuoteMeta(literal))
-				fixed += len(literal)
-				name := text[loc[0]+1 : loc[1]-1]
-				names = append(names, name)
-				if name == "count" {
-					pattern.WriteString("([0-9]+)")
-				} else {
-					pattern.WriteString("(.+?)")
-				}
-				at = loc[1]
-			}
-			pattern.WriteString(regexp.QuoteMeta(text[at:]))
-			fixed += len(text[at:])
-			pattern.WriteString("$")
-			literals = append(literals, text[at:])
-			out = append(out, deploymentTemplate{base, &templatePattern{src: pattern.String()}, names, fixed, literals})
 		}
 	}
 	// A more specific template (e.g. not_back_why) must precede its shorter, open-ended counterpart.
@@ -163,6 +141,41 @@ func makeCatalogTemplates(eligible func(string) bool) []deploymentTemplate {
 		return strings.Compare(a.pattern.src, b.pattern.src)
 	})
 	return out
+}
+
+// catalogTemplate is text's template under key, its plural forms under the base key.
+func catalogTemplate(key, text string) deploymentTemplate {
+	base := key
+	for _, suffix := range []string{"_zero", "_one", "_two", "_few", "_many", "_other"} {
+		if strings.HasSuffix(key, suffix) {
+			base = strings.TrimSuffix(key, suffix)
+			break
+		}
+	}
+	var pattern strings.Builder
+	pattern.WriteString("(?s)^")
+	names := []string{}
+	at, fixed := 0, 0
+	var literals []string
+	for _, loc := range deploymentPlaceholders.FindAllStringIndex(text, -1) {
+		literal := text[at:loc[0]]
+		literals = append(literals, literal)
+		pattern.WriteString(regexp.QuoteMeta(literal))
+		fixed += len(literal)
+		name := text[loc[0]+1 : loc[1]-1]
+		names = append(names, name)
+		if name == "count" {
+			pattern.WriteString("([0-9]+)")
+		} else {
+			pattern.WriteString("(.+?)")
+		}
+		at = loc[1]
+	}
+	pattern.WriteString(regexp.QuoteMeta(text[at:]))
+	fixed += len(text[at:])
+	pattern.WriteString("$")
+	literals = append(literals, text[at:])
+	return deploymentTemplate{base, &templatePattern{src: pattern.String()}, names, fixed, literals}
 }
 
 func deploymentText(l Lang, text string, depth int) string {

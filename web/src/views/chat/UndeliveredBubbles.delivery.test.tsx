@@ -5,14 +5,19 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { t } from "../../i18n";
+import { currentLanguage, initI18n, t } from "../../i18n";
 import type { UndeliveredMessage } from "../../lib/types";
 
 const actions = vi.hoisted(() => ({
   retry: vi.fn<(mid: string, sid: string, m: { id: string }) => Promise<void>>(),
   remove: vi.fn<(mid: string, sid: string, m: { id: string }) => Promise<void>>(),
+  stopBackground: vi.fn<(mid: string, sid: string, m: { id: string }) => Promise<void>>(),
 }));
-vi.mock("../../lib/undelivered-actions", () => ({ retryUndelivered: actions.retry, deleteUndelivered: actions.remove }));
+vi.mock("../../lib/undelivered-actions", () => ({
+  retryUndelivered: actions.retry,
+  deleteUndelivered: actions.remove,
+  stopBackgroundTasksAndSend: actions.stopBackground,
+}));
 vi.mock("./SegmentView", () => ({
   UserBubble: ({ msg, dimmed, gutterState, onDelete }: { msg: { text: string }; dimmed?: boolean; gutterState?: string; onDelete?: () => void }) => (
     <div data-bubble={msg.text} data-dimmed={dimmed ? "" : undefined} data-gutter={gutterState} data-deletable={onDelete ? "" : undefined} />
@@ -38,6 +43,7 @@ describe("logical delivery queue in the chat", () => {
     vi.setSystemTime(now);
     actions.retry.mockReset();
     actions.remove.mockReset();
+    actions.stopBackground.mockReset();
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
@@ -50,7 +56,7 @@ describe("logical delivery queue in the chat", () => {
   });
 
   const buttons = () => [...host.querySelectorAll("button")].map((b) => b.textContent);
-  const button = (label: string, scope: ParentNode = host) => [...scope.querySelectorAll("button")].find((b) => b.textContent === label)!;
+  const button = (label: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === label)!;
 
   it("counts down while its receipt is awaited, with nothing to delete or retry", () => {
     act(() => root.render(<UndeliveredBubble mid="m" sid="s" m={head} />));
@@ -86,21 +92,40 @@ describe("logical delivery queue in the chat", () => {
     expect(actions.remove).toHaveBeenCalledTimes(1);
   });
 
-  it("sums up the queue over the composer and acts on expired inputs from there", async () => {
-    actions.remove.mockResolvedValue();
+  it("keeps the countdown and a neutral expired count together without repeating recovery actions", () => {
     act(() => root.render(<DeliveryBanner mid="m" sid="s" list={[expired, head, behind]} />));
     const status = host.querySelector('[data-delivery-status="awaiting"]')!.textContent!;
     expect(status).toContain(t("chat-undeliveredbubbles.banner_awaiting", { seconds: 90 }));
     expect(status).toContain(t("chat-undeliveredbubbles.banner_behind", { count: 2 }));
-    const alert = host.querySelector('[role="alert"]')!;
-    expect(alert.textContent).toContain(t("chat-undeliveredbubbles.banner_expired", { count: 1 }));
-    expect(alert.querySelector('[data-delivery-expired="old"]')!.textContent).toContain("lost words");
-    await act(async () => { button(t("chat-undeliveredbubbles.ignore"), alert).click(); await Promise.resolve(); });
-    expect(actions.remove).toHaveBeenCalledTimes(1);
-    expect(actions.remove.mock.calls[0]![2].id).toBe("old");
+    const summary = host.querySelector('[data-delivery-status="expired"]')!;
+    expect(summary.textContent).toBe(t("chat-undeliveredbubbles.banner_expired", { count: 1 }));
+    expect(host.textContent).not.toContain(expired.text);
+    expect(host.querySelector('[role="alert"], .text-red, button')).toBeNull();
     // past the deadline: it says the input leaves the queue now, not a countdown stuck at zero
     act(() => vi.advanceTimersByTime(91_000));
     expect(host.querySelector('[data-delivery-status="awaiting"]')!.textContent).toContain(t("chat-undeliveredbubbles.banner_awaiting_now"));
+  });
+
+  it.each(["zh-Hans", "en", "ja"])("uses natural expired counts for one and two messages in %s", async (lang) => {
+    const previous = currentLanguage();
+    try {
+      await initI18n(lang);
+      for (const count of [1, 2]) {
+        const list = Array.from({ length: count }, (_, i) => ({ ...expired, id: String(i) }));
+        act(() => root.render(<DeliveryBanner mid="m" sid="s" list={list} />));
+        const text = host.querySelector('[data-delivery-status="expired"]')!.textContent;
+        if (lang === "zh-Hans") {
+          expect(text).toBe(`有 ${count} 条消息未确认送达，不影响后续发送。重发前请先核对上方对话。`);
+        } else if (lang === "ja") {
+          expect(text).toContain(`${count} 件のメッセージ`);
+          expect(text).not.toContain("1件ずつ");
+        } else {
+          expect(text).toContain(count === 1 ? "1 message." : "2 messages.");
+        }
+      }
+    } finally {
+      await initI18n(previous);
+    }
   });
 
   it("draws nothing for a chat without logical input on its way", () => {
@@ -108,5 +133,101 @@ describe("logical delivery queue in the chat", () => {
     expect(host.innerHTML).toBe("");
     act(() => root.render(<DeliveryBanner mid="m" sid="s" list={[{ ...behind, blocked_by: undefined, reason: "queued" }]} />));
     expect(host.querySelector('[data-delivery-status="queued"]')!.textContent).toBe(t("chat-undeliveredbubbles.banner_queued", { count: 1 }));
+  });
+
+  it("shows a requeued resend without the old alert while waiting for the next update", () => {
+    const resent: UndeliveredMessage = { ...expired, state: "waiting", reason: "queued", error: undefined };
+    act(() => root.render(<UndeliveredBubble mid="m" sid="s" m={resent} />));
+    expect(host.querySelector('[role="status"]')?.textContent).toBe(t("chat-undeliveredbubbles.queued_default"));
+    expect(host.querySelector('[role="alert"], button')).toBeNull();
+  });
+
+  it("keeps receipt uncertainty and expired-message actions visible during compaction", () => {
+    act(() => root.render(<>
+      <UndeliveredBubble mid="m" sid="s" m={expired} compacting />
+      <DeliveryBanner mid="m" sid="s" list={[head, behind, expired]} compacting />
+    </>));
+    expect(host.querySelector('[data-delivery-status="awaiting"]')?.textContent).toContain(
+      t("chat-undeliveredbubbles.banner_awaiting", { seconds: 90 }),
+    );
+    expect(buttons()).toEqual([t("chat-undeliveredbubbles.resend"), t("chat-undeliveredbubbles.ignore")]);
+  });
+
+  it("renders a busy/compacting queued kept message in neutral style without Not delivered wrapper and keeps Delete", () => {
+    const queued: UndeliveredMessage = {
+      id: "q-busy",
+      text: "follow up",
+      at,
+      state: "waiting",
+      queued: true,
+      error: "Queued — will send when the current work finishes",
+    };
+    act(() => root.render(<UndeliveredBubble mid="m" sid="s" m={queued} />));
+    const wrap = host.querySelector('[data-undelivered="q-busy"]')!;
+    expect(wrap.hasAttribute("data-undelivered-queued")).toBe(true);
+    expect(host.querySelector('[data-gutter="waiting"]')).not.toBeNull();
+    const status = host.querySelector('[role="status"] span')!;
+    expect(status.className).toContain("text-ink-2");
+    expect(status.className).not.toContain("text-orange");
+    expect(status.textContent).toBe("Queued — will send when the current work finishes");
+    expect(buttons()).toEqual([t("chat-outboxbubbles.delete")]);
+    expect(host.querySelector("[data-deletable]")).not.toBeNull();
+
+    // Without server error text, falls back to localized queued copy.
+    act(() => root.render(<UndeliveredBubble mid="m" sid="s" m={{ ...queued, error: undefined }} />));
+    expect(host.querySelector('[role="status"] span')!.textContent).toBe(t("chat-undeliveredbubbles.queued_default"));
+
+    // Legacy / offline waiting (queued omitted) keeps caution warning styling and Not delivered copy.
+    act(() => root.render(<UndeliveredBubble mid="m" sid="s" m={{ id: "off", text: "offline", at, state: "waiting", error: "The assistant could not start" }} />));
+    expect(host.querySelector('[data-gutter="inDoubt"]')).not.toBeNull();
+    const warn = host.querySelector('[role="status"] span')!;
+    expect(warn.className).toContain("text-orange");
+    expect(warn.textContent).toBe(t("chat-undeliveredbubbles.waiting", { reason: "The assistant could not start" }));
+  });
+
+  it("shows the background-task blocker reason and single-flight Stop background tasks and send action on bubble and banner", async () => {
+    let finish!: () => void;
+    actions.stopBackground.mockImplementation(() => new Promise<void>((done) => { finish = done; }));
+    const blocked: UndeliveredMessage = {
+      id: "q-bg",
+      text: "check status",
+      at,
+      state: "waiting",
+      queued: true,
+      blocker: "background_tasks",
+      background_tasks: [{ description: "sleep 4200", started_at: new Date(now - 12 * 60_000).toISOString() }],
+      background_tasks_count: 1,
+      error: "Waiting for 1 background task: sleep 4200, running 12 min — will send when it ends",
+    };
+
+    // Bubble shows the hub-produced reason in caution tone (even when compacting prop is true) with Stop + Delete.
+    act(() => root.render(<UndeliveredBubble mid="m" sid="s" m={blocked} compacting />));
+    const bubbleStatus = host.querySelector('[role="status"] span')!;
+    expect(bubbleStatus.className).toContain("text-orange");
+    expect(bubbleStatus.textContent).toContain("sleep 4200");
+    expect(bubbleStatus.textContent).toContain("running 12 min");
+    expect(buttons()).toEqual([t("chat-undeliveredbubbles.stop_background_and_send"), t("chat-outboxbubbles.delete")]);
+
+    const bubbleStop = host.querySelector<HTMLButtonElement>('[data-undelivered-stop-background="q-bg"]')!;
+    act(() => { bubbleStop.click(); bubbleStop.click(); });
+    expect(actions.stopBackground).toHaveBeenCalledTimes(1);
+    expect(actions.stopBackground.mock.calls[0]![2].id).toBe("q-bg");
+    await act(async () => { finish(); await Promise.resolve(); });
+
+    // Composer DeliveryBanner also renders the blocker reason and owner stop action.
+    actions.stopBackground.mockReset();
+    actions.stopBackground.mockResolvedValue();
+    act(() => root.render(<DeliveryBanner mid="m" sid="s" list={[blocked]} />));
+    const bannerRow = host.querySelector('[data-delivery-status="background_tasks"]')!;
+    expect(bannerRow.textContent).toContain("sleep 4200");
+    expect(bannerRow.textContent).toContain("running 12 min");
+    const bannerStop = host.querySelector<HTMLButtonElement>('[data-delivery-stop-background="q-bg"]')!;
+    await act(async () => { bannerStop.click(); await Promise.resolve(); });
+    expect(actions.stopBackground).toHaveBeenCalledTimes(1);
+    expect(actions.stopBackground.mock.calls[0]![2].id).toBe("q-bg");
+
+    // Fallback text renders cleanly when server error is absent.
+    act(() => root.render(<DeliveryBanner mid="m" sid="s" list={[{ ...blocked, error: undefined }]} />));
+    expect(host.querySelector('[data-delivery-status="background_tasks"]')!.textContent).toContain("sleep 4200");
   });
 });

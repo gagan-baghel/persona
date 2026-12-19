@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -6,18 +8,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// leadTakeEnv is a quiet service whose conversation lead0001 is a direction's lead beside the main conversation conv1.
-func leadTakeEnv(t *testing.T, box ...proto.Session) (*Service, *fakeHub) {
-	t.Helper()
-	s, f := newQuietService(t)
-	f.known["lead0001"] = true
-	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-		proto.Session{SessionID: "lead0001", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
-	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead0001"} })
-	f.setSessions("box", box...)
-	return s, f
-}
 
 // A lead resumes, with its own task, an agent whose earlier task (the main conversation's here, any direction's alike)
 // is closed (#12953): the agent is resumed on a new task the lead originates and supervises (#13362), and the

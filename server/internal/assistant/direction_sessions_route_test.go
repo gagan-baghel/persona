@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -70,45 +72,6 @@ type directionReadAnswer struct {
 	More       bool                     `json:"more"`
 	// SessionsUnavailable (#11458): what places sessions could not be read; the ended tasks are still there.
 	SessionsUnavailable bool `json:"sessions_unavailable"`
-}
-
-// directionFilingEnv has two current directions, a main chat, a background supervisor, ordinary chats in this
-// manager's own and health spaces, and a chat belonging to another manager. All ids and titles are placeholders.
-func directionFilingEnv(t *testing.T, st Store) *todoEventEnv {
-	t.Helper()
-	if st == nil {
-		st = &memStore{}
-	}
-	e := newTodoEventEnv(t, st)
-	if err := e.s.ensureTodosLoaded(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	setSettings(t, e.s, func(v *Settings) {
-		v.MachineID, v.Main = "server", treeMain
-		v.Leaders = []string{"conv_lead_a", "conv_lead_b"}
-		v.BackgroundSupervisor, v.BackgroundSupervisorMachineID = "conv_background", "server"
-	})
-	e.title("conv_lead_a", "1110 | 功能 | Android parity")
-	e.title("conv_lead_b", "1110 | 功能 | Push relay")
-	e.syncLeaders()
-	directionFilingSetSessions(e)
-	return e
-}
-
-func directionFilingSetSessions(e *todoEventEnv, extra ...proto.Session) {
-	list := []proto.Session{
-		{MachineID: "server", SessionID: treeMain, Cwd: "/home/u/.persona/assistant", Assistant: true, Status: proto.StatusIdle, Title: "Main"},
-		{MachineID: "server", SessionID: "conv_lead_a", Cwd: "/home/u/.persona/assistant", Assistant: true, Status: proto.StatusIdle, Title: "Android parity"},
-		{MachineID: "server", SessionID: "conv_lead_b", Cwd: "/home/u/.persona/assistant", Assistant: true, Status: proto.StatusIdle, Title: "Push relay"},
-		{MachineID: "server", SessionID: "conv_background", Cwd: "/home/u/.persona/assistant", Assistant: true, Status: proto.StatusIdle, Title: "Background"},
-		{MachineID: "server", SessionID: "chat-a", Cwd: "/home/u/.persona/assistant", Assistant: true, Status: proto.StatusIdle, State: proto.StateIdle, Title: "Original chat title"},
-		{MachineID: "server", SessionID: "chat-b", Cwd: "/home/u/.persona/assistant", Assistant: true, Status: proto.StatusIdle, State: proto.StateIdle, Title: "Second chat"},
-		{MachineID: "server", SessionID: "chat-opened", Cwd: "/home/u/.persona/assistant", Assistant: true, Status: proto.StatusIdle, State: proto.StateIdle, Title: "Opened by a leader"},
-		{MachineID: "server", SessionID: "chat-health", Cwd: "/home/u/.persona/health", Assistant: true, Space: SpaceHealth, Status: proto.StatusIdle, Title: "Health chat"},
-		{MachineID: "server", SessionID: "chat-other-manager", Cwd: "/home/u/.persona/assistant-m-0d0d0d", Assistant: true, Status: proto.StatusIdle, Title: "Another manager's chat"},
-	}
-	list = append(list, extra...)
-	e.f.setSessions("server", list...)
 }
 
 func directionFilingPut(s *Service, role, lang, machine, session, direction string) directionFilingAnswer {
@@ -318,24 +281,19 @@ func TestDirectionFilingPersistsMovesOnOwnAndUndoAcrossRestart(t *testing.T) {
 	}
 }
 
-type directionFailingStore struct {
-	*memStore
-	failWrites bool
-}
-
-func (st *directionFailingStore) PutSetting(ctx context.Context, key string, value any) error {
-	if st.failWrites && key == directionSessionsSettingKey {
-		return errors.New("synthetic direction book write failure")
-	}
-	return st.memStore.PutSetting(ctx, key, value)
-}
-
 func TestDirectionFilingWriteFailureIsAtomic(t *testing.T) {
-	st := &directionFailingStore{memStore: &memStore{}}
+	failWrites := false
+	st := &memOver{memStore: &memStore{}}
+	st.putSetting = func(ctx context.Context, key string, value any) error {
+		if failWrites && key == directionSessionsSettingKey {
+			return errors.New("synthetic direction book write failure")
+		}
+		return st.memStore.PutSetting(ctx, key, value)
+	}
 	e := directionFilingEnv(t, st)
 	directionFilingMustPut(t, e.s, "server", "chat-a", "conv_lead_a")
 	before := directionBookSnapshot(t, e.s)
-	st.failWrites = true
+	failWrites = true
 	out := directionFilingPut(e.s, roleFull, "en", "server", "chat-a", "conv_lead_b")
 	if out.Status != http.StatusInternalServerError && out.Status != http.StatusServiceUnavailable {
 		t.Fatalf("failed save: got %d, want 500 or 503: %s", out.Status, out.Raw)
@@ -346,7 +304,7 @@ func TestDirectionFilingWriteFailureIsAtomic(t *testing.T) {
 	if got := directionBookSnapshot(t, e.s); got != before {
 		t.Fatalf("failed save changed durable book:\nbefore %s\nafter  %s", before, got)
 	}
-	st.failWrites = false
+	failWrites = false
 	// The failed in-memory change must not survive the next lazy load.
 	if got := directionMustRead(t, e.s, "", "conv_lead_a"); !slices.Contains(directionSessionIDs(got.Sessions), "chat-a") {
 		t.Fatalf("failed save changed current placement: %+v", got.Sessions)
@@ -475,9 +433,9 @@ func TestDirectionFilingRefusals(t *testing.T) {
 	}
 }
 
-func TestDirectionFilingRequiresFullDeviceAndDirectionReadAllowsReadOnly(t *testing.T) {
+func TestDirectionFilingRequiresWriterAndDirectionReadAllowsReadOnly(t *testing.T) {
 	e := directionFilingEnv(t, nil)
-	for _, role := range []string{"answer", "readonly", roleExtension} {
+	for _, role := range []string{"answer", "readonly"} {
 		before := directionBookSnapshot(t, e.s)
 		out := directionFilingPut(e.s, role, "", "server", "chat-a", "conv_lead_a")
 		if out.Status != http.StatusForbidden {
@@ -559,7 +517,7 @@ func directionBookHas(t *testing.T, s *Service, machine, session string) bool {
 }
 
 func TestDirectionFilingAddsNoMCPToolAndSessionsChangeDoesNotFile(t *testing.T) {
-	e := directionFilingEnv(t, nil)
+	e := directionFilingEnv(t, nil, taskWorkspaceID)
 	for _, tool := range append(e.s.Tools(context.Background()), e.s.AgentTools()...) {
 		if strings.Contains(tool.Name, "direction") && tool.Name != "direction_name" && tool.Name != "leader_progress" {
 			t.Fatalf("filing gained an MCP tool or prompt: %s", tool.Name)
@@ -571,5 +529,386 @@ func TestDirectionFilingAddsNoMCPToolAndSessionsChangeDoesNotFile(t *testing.T) 
 	}}})
 	if got := directionBookSnapshot(t, e.s); got != before {
 		t.Fatalf("a computer report filed or refiled a session without the owner:\nbefore %s\nafter  %s", before, got)
+	}
+}
+
+func TestDirectionFilingExtensionScopeAndSpaceIsolation(t *testing.T) {
+	e := directionFilingEnv(t, nil)
+	setSettings(t, e.s, func(v *Settings) {
+		v.Leaders = []string{"conv_lead_a", "conv_lead_b", "conv_lead_health", "conv_lead_private", "conv_lead_offline_unknown"}
+	})
+	directionFilingSetSessions(e,
+		proto.Session{MachineID: "server", SessionID: "conv_lead_health", Cwd: "/home/u/.persona/health", Assistant: true, Space: SpaceHealth, Status: proto.StatusIdle, Title: "Health lead"},
+		proto.Session{MachineID: "server", SessionID: "conv_lead_private", Cwd: "/home/u/.persona/tracks/private-vault", Assistant: true, Space: "private-vault", Status: proto.StatusIdle, Title: "Private lead"},
+		proto.Session{MachineID: "server", SessionID: "chat-private", Cwd: "/home/u/.persona/tracks/private-vault", Assistant: true, Space: "private-vault", Status: proto.StatusIdle, Title: "Private chat"},
+		proto.Session{MachineID: "server", SessionID: "agent-public", Cwd: "/work/repo", Agent: "claude", Status: proto.StatusIdle, State: proto.StateIdle, Title: "Public agent"},
+		proto.Session{MachineID: "server", SessionID: "agent-health-dir", Cwd: "/home/u/.persona/health/sub", Agent: "claude", Status: proto.StatusIdle, State: proto.StateIdle, Title: "Health subfolder agent"},
+	)
+	e.syncLeaders()
+
+	// Scoped extension (leaders.write) can file, move, set on-own, and remove a visible session into a visible direction.
+	filed := directionFilingPut(e.s, roleExtension, "en", "server", "agent-public", "conv_lead_a")
+	if filed.Status != http.StatusOK || directionValue(filed.Direction) != "conv_lead_a" || filed.Previous != nil || !filed.Changed {
+		t.Fatalf("extension file public agent: %+v", filed)
+	}
+	var book map[string]struct {
+		Direction string `json:"direction"`
+		By        string `json:"by"`
+	}
+	if found, err := e.s.store().Setting(context.Background(), directionSessionsSettingKey, &book); err != nil || !found {
+		t.Fatalf("read book: found=%v err=%v", found, err)
+	}
+	if rec := book[runtimeListID("server", "agent-public")]; rec.Direction != "conv_lead_a" || rec.By != titleByUser {
+		t.Fatalf("extension filing record = %+v, want by=%q", rec, titleByUser)
+	}
+
+	// Extension can read visible direction via GET /api/v1/assistant/directions/{id} (leaders.read).
+	read := directionMustRead(t, e.s, roleExtension, "conv_lead_a")
+	if !slices.Contains(directionSessionIDs(read.Sessions), "agent-public") {
+		t.Fatalf("extension direction read missing filed public agent: %+v", read.Sessions)
+	}
+
+	// Extension can move, set on-own, and remove visible sessions.
+	moved := directionFilingPut(e.s, roleExtension, "en", "server", "agent-public", "conv_lead_b")
+	if moved.Status != http.StatusOK || directionValue(moved.Direction) != "conv_lead_b" || directionValue(moved.Previous) != "conv_lead_a" {
+		t.Fatalf("extension move: %+v", moved)
+	}
+	onOwn := directionFilingPut(e.s, roleExtension, "en", "server", "agent-public", "")
+	if onOwn.Status != http.StatusOK || directionValue(onOwn.Direction) != "" || directionValue(onOwn.Previous) != "conv_lead_b" {
+		t.Fatalf("extension on-own: %+v", onOwn)
+	}
+	removed := directionFilingPutBody(e.s, roleExtension, "en", "server", "agent-public", `{"direction":null}`)
+	if removed.Status != http.StatusOK || removed.Direction != nil || directionValue(removed.Previous) != "" {
+		t.Fatalf("extension remove: %+v", removed)
+	}
+
+	// Owner files a health chat into the health direction, and a private chat into the private direction.
+	directionFilingMustPut(t, e.s, "server", "chat-health", "conv_lead_health")
+	directionFilingMustPut(t, e.s, "server", "chat-private", "conv_lead_private")
+	before := directionBookSnapshot(t, e.s)
+
+	// Extension must receive 404 on every protected-space read or write attempt.
+	for _, hiddenDir := range []string{"conv_lead_health", "conv_lead_private", "conv_lead_offline_unknown"} {
+		code, _, raw := directionReadGet(t, e.s, roleExtension, "/api/v1/assistant/directions/"+hiddenDir)
+		if code != http.StatusNotFound || !strings.Contains(raw, `"direction_not_found"`) {
+			t.Fatalf("extension read hidden direction %s: %d %s", hiddenDir, code, raw)
+		}
+		out := directionFilingPut(e.s, roleExtension, "en", "server", "agent-public", hiddenDir)
+		if out.Status != http.StatusNotFound || out.Code != "direction_not_found" {
+			t.Fatalf("extension file into hidden direction %s: %+v", hiddenDir, out)
+		}
+	}
+	for _, hiddenSess := range []string{"chat-health", "chat-private", "agent-health-dir"} {
+		for _, body := range []string{`{"direction":"conv_lead_a"}`, `{"direction":""}`, `{"direction":null}`} {
+			out := directionFilingPutBody(e.s, roleExtension, "en", "server", hiddenSess, body)
+			if out.Status != http.StatusNotFound || out.Code != "session_not_found" {
+				t.Fatalf("extension write hidden session %s (%s): %+v", hiddenSess, body, out)
+			}
+		}
+	}
+	if got := directionBookSnapshot(t, e.s); got != before {
+		t.Fatalf("refused extension writes mutated the book:\nbefore %s\nafter  %s", before, got)
+	}
+
+	// Hidden-space ended tasks and hidden-space sessions on an otherwise visible direction must be omitted for extensions.
+	doneAt := time.Now().UTC()
+	e.task("Visible done task", func(todo *Todo) {
+		todo.DirectionID = "conv_lead_a"
+		todo.Origin = "conv_lead_a"
+		todo.Supervision = &Supervision{Supervisor: "conv_lead_a"}
+		todo.DoneAt = &doneAt
+	})
+	e.task("Private health done task", func(todo *Todo) {
+		todo.DirectionID = "conv_lead_a"
+		todo.Origin = "chat-health"
+		todo.Supervision = &Supervision{Supervisor: "conv_lead_a"}
+		todo.DoneAt = &doneAt
+	})
+	directionFilingMustPut(t, e.s, "server", "agent-public", "conv_lead_a")
+	directionFilingMustPut(t, e.s, "server", "agent-health-dir", "conv_lead_a")
+
+	fullRead := directionMustRead(t, e.s, roleFull, "conv_lead_a")
+	if len(fullRead.EndedTasks) != 2 || len(fullRead.Sessions) != 2 {
+		t.Fatalf("full device read got %d ended tasks and %d sessions, want 2 and 2", len(fullRead.EndedTasks), len(fullRead.Sessions))
+	}
+	extRead := directionMustRead(t, e.s, roleExtension, "conv_lead_a")
+	if len(extRead.EndedTasks) != 1 || extRead.EndedTasks[0].Title != "Visible done task" {
+		t.Fatalf("extension read leaked hidden ended task: %+v", extRead.EndedTasks)
+	}
+	if ids := directionSessionIDs(extRead.Sessions); !slices.Equal(ids, []string{"agent-public"}) {
+		t.Fatalf("extension read sessions = %v, want [agent-public]", ids)
+	}
+}
+
+func TestDirectionFilingExtensionWorksOnOutsideDirection(t *testing.T) {
+	e := outsideDirectionEnv(t, &memStore{})
+	e.f.setSessions("box", proto.Session{SessionID: "agent-1", MachineID: "box", Agent: "claude", Status: proto.StatusIdle, State: proto.StateIdle, Title: "Outside worker"})
+	dir := reportingDirection(t, e)
+	e.syncLeaders()
+
+	filed := directionFilingPut(e.s, roleExtension, "en", "box", "agent-1", dir)
+	if filed.Status != http.StatusOK || directionValue(filed.Direction) != dir || !filed.Changed {
+		t.Fatalf("extension file into outside direction: %+v", filed)
+	}
+	read := directionMustRead(t, e.s, roleExtension, dir)
+	if ids := directionSessionIDs(read.Sessions); !slices.Equal(ids, []string{"agent-1"}) {
+		t.Fatalf("extension read outside direction sessions = %v, want [agent-1]", ids)
+	}
+}
+
+func TestDirectionFileNodeRequest(t *testing.T) {
+	ft := directionFilingFleetEnv(t, newFleetMem())
+	ft.sessions("mac",
+		proto.Session{MachineID: "mac", SessionID: treeMain, Cwd: "/home/u/.persona/assistant", Assistant: true, Status: proto.StatusIdle, Title: "Main"},
+		proto.Session{MachineID: "mac", SessionID: "conv_lead_a", Cwd: "/home/u/.persona/assistant", Assistant: true, Status: proto.StatusIdle, Title: "Android parity"},
+		proto.Session{MachineID: "mac", SessionID: "conv_lead_b", Cwd: "/home/u/.persona/assistant", Assistant: true, Status: proto.StatusIdle, Title: "Push relay"},
+		proto.Session{MachineID: "mac", SessionID: "ext-term-1", Cwd: "/work/app", Agent: "claude", Status: proto.StatusIdle, State: proto.StateIdle, Title: "Terminal work"},
+	)
+
+	// Omitting machine_id uses the calling node's canonical machine id, bypasses logical caller validation, and makes zero model calls.
+	m := privacyRequest(t, ft.s, "old-mac", "direction.file", json.RawMessage(`{"session_id":"ext-term-1","direction":"conv_lead_a"}`)).(map[string]any)
+	if m["status"] != "ok" || directionValue(m["direction"].(*string)) != "conv_lead_a" || m["previous"].(*string) != nil || m["changed"] != true {
+		t.Fatalf("file reply: %+v", m)
+	}
+	if len(ft.f.modelCalls()) != 0 || len(ft.f.sends) != 0 || len(ft.f.agentSent) != 0 {
+		t.Fatalf("direction.file triggered unexpected model/send side effects")
+	}
+	if got := directionMustRead(t, ft.s, roleFull, "conv_lead_a"); !slices.Contains(directionSessionIDs(got.Sessions), "ext-term-1") {
+		t.Fatalf("direction read missing node-filed session: %+v", got.Sessions)
+	}
+
+	// Mark on own.
+	om := privacyRequest(t, ft.s, "mac", "direction.file", json.RawMessage(`{"machine_id":"old-mac","session_id":"ext-term-1","direction":""}`)).(map[string]any)
+	if om["status"] != "ok" || directionValue(om["direction"].(*string)) != "" || directionValue(om["previous"].(*string)) != "conv_lead_a" || om["changed"] != true {
+		t.Fatalf("own reply: %+v", om)
+	}
+
+	// Remove filing.
+	rm := privacyRequest(t, ft.s, "mac", "direction.file", json.RawMessage(`{"session_id":"ext-term-1","direction":null}`)).(map[string]any)
+	if rm["status"] != "ok" || rm["direction"].(*string) != nil || directionValue(rm["previous"].(*string)) != "" || rm["changed"] != true {
+		t.Fatalf("remove reply: %+v", rm)
+	}
+
+	// Missing direction key is invalid; unknown direction is failed with code.
+	inv, handled, err := ft.s.NodeRequest(context.Background(), "mac", "direction.file", json.RawMessage(`{"session_id":"ext-term-1"}`))
+	if !handled || err != nil || inv.(map[string]any)["status"] != "invalid" {
+		t.Fatalf("missing direction reply: handled=%v reply=%+v err=%v", handled, inv, err)
+	}
+	fm := privacyRequest(t, ft.s, "mac", "direction.file", json.RawMessage(`{"session_id":"ext-term-1","direction":"dir_missing"}`)).(map[string]any)
+	if fm["status"] != "failed" || fm["code"] != "direction_not_found" || fm["error"] == "" {
+		t.Fatalf("unknown direction reply: %+v", fm)
+	}
+}
+
+func TestDirectionFilingSessionInfoFallbackAndReadBack(t *testing.T) {
+	ft := directionFilingFleetEnv(t, newFleetMem())
+	ft.sessions("mac",
+		proto.Session{MachineID: "mac", SessionID: treeMain, Cwd: "/home/u/.persona/assistant", Assistant: true, Status: proto.StatusIdle, Title: "Main"},
+		proto.Session{MachineID: "mac", SessionID: "conv_lead_a", Cwd: "/home/u/.persona/assistant", Assistant: true, Status: proto.StatusIdle, Title: "Android parity"},
+		proto.Session{MachineID: "mac", SessionID: "conv_lead_b", Cwd: "/home/u/.persona/assistant", Assistant: true, Status: proto.StatusIdle, Title: "Push relay"},
+		proto.Session{MachineID: "mac", SessionID: "deleted-conv", Cwd: "/home/u/.persona/assistant", Assistant: true, Status: proto.StatusIdle, Title: "Deleted chat"},
+	)
+
+	// Record a deleted conversation (then drop it from sessions.list) and an open supervised task to verify fallback guards.
+	if code, _ := doRoute(t, ft.s, http.MethodDelete, "/api/v1/assistant/conversations/deleted-conv", `{"machine_id":"mac"}`, roleFull); code != http.StatusOK {
+		t.Fatalf("delete conversation: %d", code)
+	}
+	ft.sessions("mac",
+		proto.Session{MachineID: "mac", SessionID: treeMain, Cwd: "/home/u/.persona/assistant", Assistant: true, Status: proto.StatusIdle, Title: "Main"},
+		proto.Session{MachineID: "mac", SessionID: "conv_lead_a", Cwd: "/home/u/.persona/assistant", Assistant: true, Status: proto.StatusIdle, Title: "Android parity"},
+		proto.Session{MachineID: "mac", SessionID: "conv_lead_b", Cwd: "/home/u/.persona/assistant", Assistant: true, Status: proto.StatusIdle, Title: "Push relay"},
+	)
+	ft.s.todos.mu.Lock()
+	ft.s.todos.loaded = true
+	ft.s.todos.todos["todo-open-1"] = &Todo{
+		ID:          "todo-open-1",
+		Title:       "Open supervised task",
+		DirectionID: "conv_lead_b",
+		Supervision: &Supervision{Supervisor: "conv_lead_b"},
+	}
+	ft.s.todos.mu.Unlock()
+
+	ft.f.answerNode("session.info", func(_ string, raw json.RawMessage) (any, error) {
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		switch p.SessionID {
+		case "agy-unlisted-1":
+			return map[string]any{
+				"session_id": "agy-unlisted-1",
+				"agent":      "agy",
+				"cwd":        "/work/demo-app",
+				"model":      "demo-model",
+				"title":      "Terminal session",
+				"status":     proto.StatusWorking,
+				"state":      proto.StateWorking,
+			}, nil
+		case "agy-unlisted-notitle":
+			return map[string]any{
+				"session_id": "agy-unlisted-notitle",
+				"agent":      "agy",
+				"cwd":        "/work/fallback-title",
+				"model":      "demo-model",
+			}, nil
+		case "agy-health-unlisted":
+			return map[string]any{
+				"session_id": "agy-health-unlisted",
+				"agent":      "agy",
+				"cwd":        "/home/u/.persona/health/work",
+				"model":      "demo-model",
+			}, nil
+		case "chat-health-unlisted":
+			return map[string]any{
+				"session_id": "chat-health-unlisted",
+				"agent":      "claude",
+				"cwd":        "/home/u/.persona/health",
+				"assistant":  true,
+			}, nil
+		case "agy-task-unlisted":
+			return map[string]any{
+				"session_id": "agy-task-unlisted",
+				"agent":      "agy",
+				"cwd":        "/work/task-repo",
+				"task_id":    "todo-open-1",
+			}, nil
+		case "deleted-conv":
+			return map[string]any{
+				"session_id": "deleted-conv",
+				"agent":      "claude",
+				"cwd":        "/home/u/.persona/assistant",
+				"assistant":  true,
+			}, nil
+		case "agy-missing":
+			return nil, errors.New("session not found")
+		default:
+			return map[string]any{}, nil
+		}
+	})
+
+	// 1. Unlisted session verified via session.info can be filed by scoped extension HTTP PUT and read back cleanly.
+	filed := directionFilingPut(ft.s, roleExtension, "en", "mac", "agy-unlisted-1", "conv_lead_a")
+	if filed.Status != http.StatusOK || directionValue(filed.Direction) != "conv_lead_a" || !filed.Changed {
+		t.Fatalf("extension file unlisted session: %+v", filed)
+	}
+	read := directionMustRead(t, ft.s, roleExtension, "conv_lead_a")
+	gotRow := directionFindSession(t, read.Sessions, "agy-unlisted-1")
+	if gotRow.Title != "Terminal session" || gotRow.State != proto.StateWorking {
+		t.Fatalf("unlisted session read-back = %+v, want title=Terminal session state=working", gotRow)
+	}
+	keep, err := ft.s.directionKeep(context.Background(), ft.s.settings(context.Background()))
+	if err != nil || !slices.Contains(keep, SessionRef{MachineID: "mac", SessionID: "agy-unlisted-1"}) {
+		t.Fatalf("directionKeep missing unlisted filed session: keep=%+v err=%v", keep, err)
+	}
+
+	// 2. Unlisted session without title/state can be filed via local CLI direction.file RPC, derives folder title and reads back as idle (not not_listed).
+	cliReply, handled, err := ft.s.NodeRequest(context.Background(), "old-mac", "direction.file", json.RawMessage(`{"session_id":"agy-unlisted-notitle","direction":"conv_lead_a"}`))
+	if !handled || err != nil {
+		t.Fatalf("direction.file unlisted: handled=%v err=%v", handled, err)
+	}
+	cm := cliReply.(map[string]any)
+	if cm["status"] != "ok" || directionValue(cm["direction"].(*string)) != "conv_lead_a" || cm["changed"] != true {
+		t.Fatalf("direction.file unlisted reply: %+v", cm)
+	}
+	readAfterCLI := directionMustRead(t, ft.s, roleFull, "conv_lead_a")
+	gotCLI := directionFindSession(t, readAfterCLI.Sessions, "agy-unlisted-notitle")
+	if gotCLI.Title != "fallback-title" || gotCLI.State != proto.StateIdle {
+		t.Fatalf("unlisted CLI session read-back = %+v, want title=fallback-title state=idle", gotCLI)
+	}
+
+	// 3. Nonexistent sessions (error or empty payload from session.info) still return 404 session_not_found.
+	for _, sid := range []string{"agy-missing", "agy-empty"} {
+		res := directionFilingPut(ft.s, roleFull, "en", "mac", sid, "conv_lead_a")
+		if res.Status != http.StatusNotFound || res.Code != "session_not_found" {
+			t.Fatalf("%s: got %d %q, want 404 session_not_found", sid, res.Status, res.Code)
+		}
+	}
+
+	// 4. Protected-space isolation and space-mismatch guards still hold for unlisted sessions.
+	if res := directionFilingPut(ft.s, roleExtension, "en", "mac", "agy-health-unlisted", "conv_lead_a"); res.Status != http.StatusNotFound || res.Code != "session_not_found" {
+		t.Fatalf("extension file unlisted health-dir session: %d %q, want 404 session_not_found", res.Status, res.Code)
+	}
+	if res := directionFilingPutBody(ft.s, roleExtension, "en", "mac", "agy-health-unlisted", `{"direction":null}`); res.Status != http.StatusNotFound || res.Code != "session_not_found" {
+		t.Fatalf("extension remove unlisted health-dir session: %d %q, want 404 session_not_found", res.Status, res.Code)
+	}
+	if res := directionFilingPut(ft.s, roleExtension, "en", "mac", "chat-health-unlisted", "conv_lead_a"); res.Status != http.StatusNotFound || res.Code != "session_not_found" {
+		t.Fatalf("extension file unlisted health conversation: %d %q, want 404 session_not_found", res.Status, res.Code)
+	}
+	if res := directionFilingPut(ft.s, roleFull, "en", "mac", "chat-health-unlisted", "conv_lead_a"); res.Status != http.StatusConflict || res.Code != "direction_space_mismatch" {
+		t.Fatalf("full file unlisted health conversation into default direction: %d %q, want 409 direction_space_mismatch", res.Status, res.Code)
+	}
+	// If the owner files an unlisted health-subfolder coding session, extension read still hides it via session.info cwd.
+	directionFilingMustPut(t, ft.s, "mac", "agy-health-unlisted", "conv_lead_a")
+	if extAfterHealth := directionMustRead(t, ft.s, roleExtension, "conv_lead_a"); slices.Contains(directionSessionIDs(extAfterHealth.Sessions), "agy-health-unlisted") {
+		t.Fatalf("extension read leaked unlisted health-subfolder session: %+v", extAfterHealth.Sessions)
+	}
+
+	// 5. Open supervised task guard and deleted-conversation guard still hold on session.info fallback.
+	if res := directionFilingPut(ft.s, roleFull, "en", "mac", "agy-task-unlisted", "conv_lead_a"); res.Status != http.StatusConflict || res.Code != "direction_supervised_task" {
+		t.Fatalf("unlisted supervised task session: %d %q, want 409 direction_supervised_task", res.Status, res.Code)
+	}
+	if res := directionFilingPut(ft.s, roleFull, "en", "mac", "deleted-conv", "conv_lead_a"); res.Status != http.StatusNotFound || res.Code != "session_not_found" {
+		t.Fatalf("deleted conversation resurrected via session.info: %d %q, want 404 session_not_found", res.Status, res.Code)
+	}
+	if len(ft.f.modelCalls()) != 0 || len(ft.f.sends) != 0 || len(ft.f.agentSent) != 0 {
+		t.Fatalf("session.info fallback filing triggered unexpected model/send side effects")
+	}
+}
+
+func TestDirectionFilingAliasedSession(t *testing.T) {
+	e := directionFilingEnv(t, nil)
+	pane := proto.Session{
+		MachineID: "box",
+		SessionID: "agy-ws1-p2",
+		Agent:     "agy",
+		Cwd:       "/work/app",
+		Status:    proto.StatusWorking,
+		State:     proto.StateWorking,
+		Title:     "Live pane",
+	}
+	pane.SetAliases([]string{"agy-conv-uuid-1"})
+	healthPane := proto.Session{
+		MachineID: "box",
+		SessionID: "agy-ws2-p1",
+		Agent:     "agy",
+		Cwd:       "/home/u/.persona/health/work",
+		Status:    proto.StatusIdle,
+		State:     proto.StateIdle,
+		Title:     "Private pane",
+	}
+	healthPane.SetAliases([]string{"agy-conv-health-1"})
+	e.f.setSessions("box", pane, healthPane)
+
+	// Filing by alias succeeds and reads back the live pane's state and title (not not_listed).
+	filed := directionFilingPut(e.s, roleExtension, "en", "box", "agy-conv-uuid-1", "conv_lead_a")
+	if filed.Status != http.StatusOK || directionValue(filed.Direction) != "conv_lead_a" || !filed.Changed {
+		t.Fatalf("file aliased session: %+v", filed)
+	}
+	read := directionMustRead(t, e.s, roleExtension, "conv_lead_a")
+	got := directionFindSession(t, read.Sessions, "agy-conv-uuid-1")
+	if got.State != proto.StateWorking || got.Title != "Live pane" {
+		t.Fatalf("aliased session read-back = %+v, want state=working title=Live pane", got)
+	}
+
+	// Extension cannot file or remove an aliased session running in a protected space.
+	if res := directionFilingPut(e.s, roleExtension, "en", "box", "agy-conv-health-1", "conv_lead_a"); res.Status != http.StatusNotFound || res.Code != "session_not_found" {
+		t.Fatalf("extension file aliased health session: %d %q, want 404 session_not_found", res.Status, res.Code)
+	}
+	if res := directionFilingPutBody(e.s, roleExtension, "en", "box", "agy-conv-health-1", `{"direction":null}`); res.Status != http.StatusNotFound || res.Code != "session_not_found" {
+		t.Fatalf("extension remove aliased health session: %d %q, want 404 session_not_found", res.Status, res.Code)
+	}
+
+	// When the live pane joins an open supervised task under its canonical pane ID, both filing and read honor rule 1.
+	e.task("Pane task", func(todo *Todo) {
+		todo.DirectionID = "conv_lead_b"
+		todo.Supervision = &Supervision{Supervisor: "conv_lead_b"}
+		todo.Agents = []TodoAgent{{MachineID: "box", SessionID: "agy-ws1-p2"}}
+	})
+	if res := directionFilingPut(e.s, roleFull, "en", "box", "agy-conv-uuid-1", "conv_lead_b"); res.Status != http.StatusConflict || res.Code != "direction_supervised_task" {
+		t.Fatalf("file aliased supervised pane: %d %q, want 409 direction_supervised_task", res.Status, res.Code)
+	}
+	readAfterTask := directionMustRead(t, e.s, roleFull, "conv_lead_a")
+	if slices.Contains(directionSessionIDs(readAfterTask.Sessions), "agy-conv-uuid-1") {
+		t.Fatalf("aliased supervised pane stayed placed in direction: %+v", readAfterTask.Sessions)
 	}
 }

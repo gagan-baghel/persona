@@ -37,6 +37,15 @@ Each case defines:
     which notice the in-place edit / rewind confirmation shows (`assistant_baseline` states that already-issued tasks,
     messages, and settings are not automatically undone).
 
+### `assistant-offline/eligibility.json`
+
+Overlay for #22457 (allow Edit and Rewind to here on idle/offline Assistant conversations while keeping regular Agent
+sessions blocked when `offline` or `starting`, and keeping `starting` Assistant conversations blocked as `working`).
+Each case replaces the case of the same name in `eligibility.json` and appends the new cases after them. Clients that
+adopt #22457 replay `eligibility.json` overlaid with `assistant-offline/eligibility.json` (keeping the top-level
+`eligibility.json` unchanged so clients still adopting the rule stay green); the last client to adopt #22457 folds this
+overlay into `eligibility.json` and removes `assistant-offline/`.
+
 ### `branch_view.json`
 
 `{ "version": 1, "cases": [...] }`

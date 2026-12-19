@@ -49,6 +49,7 @@ describe("the displays offered", () => {
     expect(machineDisplays("two")).toEqual([]);
     expect(machineDisplays([{ id: 1, x: 0, y: 0, width: "240", height: 150 }])).toEqual([]);
     expect(machineDisplays([null])).toEqual([]);
+    expect(machineDisplays([{ id: 1, x: 0, y: 0, width: 240, height: 150 }, { id: 1, x: 240, y: 0, width: 240, height: 150 }])).toEqual([]);
   });
 });
 
@@ -72,6 +73,8 @@ describe("one display on the page", () => {
     expect(f.clip).toEqual({ x: 0, y: 187.5, w: 1000, h: 625 });
     expect(f.inner.w).toBeCloseTo(2000);
     expect(framing({ w: 0, h: 0 }, { w: 960, h: 300 }, { x: 0, y: 0, w: 480, h: 300 })).toBeNull();
+    expect(framing({ w: 240, h: 200 }, { w: 960, h: 300 }, { x: 0, y: 0, w: 0, h: 0 })).toBeNull();
+    expect(framing({ w: 240, h: 200 }, { w: 960, h: 300 }, { x: 0, y: 0, w: 0, h: 300 })).toBeNull();
   });
 
   it("keeps a point inside the box, on its last pixel at most", () => {

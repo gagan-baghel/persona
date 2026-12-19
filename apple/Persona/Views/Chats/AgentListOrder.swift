@@ -8,6 +8,9 @@ nonisolated struct AgentListOrder {
     /// Under a quick filter, or sorted by Recently Updated (`AgentSort`), rows are ordered by time only: an agent seen from a
     /// quick filter keeps its place.
     var byRank = true
+    /// Fixed Order (`AgentSort.structural`, #21953): rows in the computers' and herdr's own layout (`inLayoutOrder`), whatever
+    /// their state or time, as the web's and Android's Fixed Order list them. Over `byRank`.
+    var inLayout = false
     /// The open agent that had unseen work when it was opened (`AppModel.heldInList`): until it is left it keeps that place
     /// and stays out of the idle folds, so it does not go from under the pointer while it is read (#2213).
     var held: SessionKey? = nil
@@ -77,7 +80,8 @@ nonisolated struct AgentListOrder {
     /// same session id on two machines, by the complete id (hub group, machine, session), so equal times never swap
     /// between renders or with the order the machines answered in: the core's last key too (#9064).
     func ordered(_ list: [Session]) -> [Session] {
-        list.map { session -> (session: Session, rank: Int, sortDate: Date) in
+        if inLayout { return list.sorted(by: Self.inLayoutOrder) }
+        return list.map { session -> (session: Session, rank: Int, sortDate: Date) in
             (session: session, rank: byRank ? rank(session) : 0, sortDate: session.sortDate)
         }.sorted { a, b in
             if a.rank != b.rank { return a.rank < b.rank }
@@ -86,6 +90,19 @@ nonisolated struct AgentListOrder {
             return a.session.id < b.session.id
         }
         .map(\.session)
+    }
+
+    /// Fixed Order's rows (#21953): by computer, then herdr's space (`space_index`, an agent in no space after its
+    /// computer's spaces), tab and pane (`TabPanes.inTabOrder`), then by id. Neither the state nor the time moves a row.
+    nonisolated static func inLayoutOrder(_ a: Session, _ b: Session) -> Bool {
+        if a.group != b.group { return a.group < b.group }
+        if a.machineID != b.machineID { return a.machineID < b.machineID }
+        let sa = a.spaceIndex ?? Int.max, sb = b.spaceIndex ?? Int.max
+        if sa != sb { return sa < sb }
+        if (a.spaceID ?? "") != (b.spaceID ?? "") { return (a.spaceID ?? "") < (b.spaceID ?? "") }
+        if TabPanes.inTabOrder(a, b) { return true }
+        if TabPanes.inTabOrder(b, a) { return false }
+        return a.id < b.id
     }
 
     /// A flat activity timeline, including idle and offline history. Reading a reply does not move its row.
@@ -108,12 +125,25 @@ nonisolated struct AgentListOrder {
 
     /// A space that folds into Idle Spaces: every agent in it quiet, none awaiting the user's reply, and none held.
     func isQuiet(_ g: SpaceGroup) -> Bool { g.isQuiet && !g.sessions.contains { heldPlace($0) == .unread || awaitsReply($0) || justFinished($0) } }
+    /// By Machine's machines (#28723: its list and Forward To's): those with live agents, in their own order; under
+    /// Recently Updated (`latestFirst`) the one with the latest agent first.
+    static func machines(_ machines: [Machine], live: [Session], latestFirst byLatest: Bool) -> [Machine] {
+        let shown = machines.filter { m in live.contains { $0.machineRef == m.ref } }
+        guard byLatest else { return shown }
+        return latestFirst(shown, date: { m in
+            live.filter { $0.machineRef == m.ref }.map(\.sortDate).max() ?? .distantPast
+        }, id: \.ref.path)
+    }
+
     /// Newest first by `date`, then by `id` so equal times never swap between renders: spaces under a quick filter,
     /// spaces and machines under Recently Updated. `date` is a `sortDate`, so a working agent's every step does not move them.
     static func latestFirst<T>(_ items: [T], date: (T) -> Date, id: (T) -> String) -> [T] {
-        items.map { (item: $0, at: date($0), id: id($0)) }
-            .sorted { $0.at != $1.at ? $0.at > $1.at : $0.id < $1.id }
-            .map(\.item)
+        // Typed and split: Xcode 26.0's Swift spent about 4 s inferring the one-chain version (#34374).
+        let keyed: [(item: T, at: Date, id: String)] = items.map { item in (item: item, at: date(item), id: id(item)) }
+        let sorted = keyed.sorted { (a: (item: T, at: Date, id: String), b: (item: T, at: Date, id: String)) -> Bool in
+            a.at != b.at ? a.at > b.at : a.id < b.id
+        }
+        return sorted.map(\.item)
     }
 
     /// The fold ids of the sections shown now (Collapse All): one per machine with live agents, or one per rank in use.

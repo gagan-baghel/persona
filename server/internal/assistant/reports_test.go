@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -7,56 +9,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// testReportDelay is the tests' reportDelay: short, set on each service (never the shared constant).
-const testReportDelay = 50 * time.Millisecond
-
-// reportService is a task service whose Feishu bot is paired, with reports on (or off) and the execution steps on (the
-// card as it was before #3218), recording the posts.
-func reportService(t *testing.T, on bool, stores ...Store) (*Service, *fakeHub, func() []string) {
-	t.Helper()
-	return reportServiceWith(t, FeishuFeatures{Main: true, Cards: true, Reports: on, ReportSteps: true}, stores...)
-}
-
-// reportServiceWith is reportService with the bot's switches as given.
-func reportServiceWith(t *testing.T, feats FeishuFeatures, stores ...Store) (*Service, *fakeHub, func() []string) {
-	t.Helper()
-	var st Store
-	if len(stores) > 0 {
-		st = stores[0]
-	}
-	s, f := newTaskServiceOn(t, st)
-	s.reports.mu.Lock()
-	s.reports.delay = testReportDelay
-	s.reports.mu.Unlock()
-	var mu sync.Mutex
-	var posts []string
-	f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
-		return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_me", PublicURL: "https://hub.example.com",
-			Features: feats}, nil
-	})
-	f.answerApp(AppFeishu, FeishuPost, func(p json.RawMessage) (any, error) {
-		var m struct {
-			Card string `json:"card"`
-		}
-		_ = json.Unmarshal(p, &m)
-		mu.Lock()
-		posts = append(posts, m.Card)
-		mu.Unlock()
-		return map[string]any{"message_id": "om_r"}, nil
-	})
-	return s, f, func() []string {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]string(nil), posts...)
-	}
-}
 
 // A task's turn that ends with a merged PR is one card in the chat: the task, its stage, what was said, links to the
 // task's page, the PR and the agent; never a bare id. The todo carries the stage and the PR for the apps.
@@ -111,31 +70,32 @@ func TestTaskReportDrawsAChartAsNumbers(t *testing.T) {
 // is posted.
 func TestTaskReportsMergeAndPutDecisionsFirst(t *testing.T) {
 	needsLarkLayer(t)
-	s, f, posts := reportService(t, true)
-	todo := startedTask(t, s, f)
-	agentTurn(s, f, proto.StatusBlocked, "", 1)
-	ix := proto.Interaction{ID: "ix1", MachineID: "box", SessionID: "s1", Kind: proto.IxQuestion,
-		Questions: []proto.Question{{Question: "用哪个分支？", Options: []proto.QuestionOption{{Label: "main"}, {Label: "dev"}}}}}
-	f.answerApp(AppInteractions, InteractionsGet, func(json.RawMessage) (any, error) { return map[string]any{"ok": true, "interaction": ix}, nil })
-	s.taskReport(todo, reportFailed, "box", [2]string{}, "那台电脑离线", nil)
-	s.taskReport(todo, reportNeeds, "box", [2]string{"box", "s1"}, noticeAsk(ix), &ix)
-	waitFor(t, "the report and the question's card", func() bool { return len(posts()) == 2 })
-	card := posts()[0]
-	if !strings.Contains(card, "1 件事等你拍板") || !strings.Contains(card, "等你拍板") || !strings.Contains(card, "用哪个分支") {
-		t.Fatalf("report:\n%s", card)
-	}
-	if !strings.Contains(posts()[1], "main") || !strings.Contains(posts()[1], `"a":"ix"`) {
-		t.Fatalf("question card:\n%s", posts()[1])
-	}
-
-	s2, f2, posts2 := reportService(t, false)
-	startedTask(t, s2, f2)
-	agentTurn(s2, f2, proto.StatusWorking, "", 0)
-	agentTurn(s2, f2, proto.StatusDone, "做完了", 0)
-	time.Sleep(6 * testReportDelay)
-	if got := posts2(); len(got) != 0 {
-		t.Fatalf("reports off, posted %q", got)
-	}
+	reportBubble(t, true, testReportDelay, 0, func(t *testing.T, s *Service, f *fakeHub, posts func() []string) {
+		todo := startedTask(t, s, f)
+		agentTurn(s, f, proto.StatusBlocked, "", 1)
+		ix := proto.Interaction{ID: "ix1", MachineID: "box", SessionID: "s1", Kind: proto.IxQuestion,
+			Questions: []proto.Question{{Question: "用哪个分支？", Options: []proto.QuestionOption{{Label: "main"}, {Label: "dev"}}}}}
+		f.answerApp(AppInteractions, InteractionsGet, func(json.RawMessage) (any, error) { return map[string]any{"ok": true, "interaction": ix}, nil })
+		s.taskReport(todo, reportFailed, "box", [2]string{}, "那台电脑离线", nil)
+		s.taskReport(todo, reportNeeds, "box", [2]string{"box", "s1"}, noticeAsk(ix), &ix)
+		waitFor(t, "the report and the question's card", func() bool { return len(posts()) == 2 })
+		card := posts()[0]
+		if !strings.Contains(card, "1 件事等你拍板") || !strings.Contains(card, "等你拍板") || !strings.Contains(card, "用哪个分支") {
+			t.Fatalf("report:\n%s", card)
+		}
+		if !strings.Contains(posts()[1], "main") || !strings.Contains(posts()[1], `"a":"ix"`) {
+			t.Fatalf("question card:\n%s", posts()[1])
+		}
+	})
+	reportBubble(t, false, testReportDelay, 0, func(t *testing.T, s2 *Service, f2 *fakeHub, posts2 func() []string) {
+		startedTask(t, s2, f2)
+		agentTurn(s2, f2, proto.StatusWorking, "", 0)
+		agentTurn(s2, f2, proto.StatusDone, "做完了", 0)
+		time.Sleep(6 * testReportDelay) // sleep-ok: on the bubble's clock, a window in which no further card may come
+		if got := posts2(); len(got) != 0 {
+			t.Fatalf("reports off, posted %q", got)
+		}
+	})
 }
 
 func TestStageOf(t *testing.T) {
@@ -174,25 +134,6 @@ func TestStageOf(t *testing.T) {
 		t.Errorf("open at develop = %s", got)
 	}
 	_ = context.Background
-}
-
-func TestStageOfSelectsOnlyAnUnambiguousLegacyPR(t *testing.T) {
-	const delivery = "https://github.com/example/project/pull/12"
-	const unrelated = "https://github.com/example/project/pull/13"
-	for _, tc := range []struct {
-		name, text, want string
-	}{
-		{"one distinct PR", delivery + "\n" + delivery + "#discussion_r123", delivery},
-		{"multiple prose PRs", delivery + "\n" + unrelated, ""},
-		{"explicit closeout", delivery + "\n<closeout status=\"done\">\nartifact: pr " + unrelated + "\nartifact: url " + delivery + "\n</closeout>", unrelated},
-		{"closeout without a PR", unrelated + "\n" + researchNoPRCloseout, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, got := stageOf(tc.text); got != tc.want {
-				t.Fatalf("stage PR = %q, want %q", got, tc.want)
-			}
-		})
-	}
 }
 
 func TestAdvanceTaskReplyPreservesDeliveryBinding(t *testing.T) {
@@ -321,17 +262,18 @@ func TestAdvanceTaskReplyLegacyDeliveryAfterReferences(t *testing.T) {
 
 // A decision whose question card the bot already posted (cards / all_cards) is not told again as waiting.
 func TestTaskReportSkipsAskAlreadyInChat(t *testing.T) {
-	s, f, posts := reportService(t, true)
-	todo := startedTask(t, s, f)
-	agentTurn(s, f, proto.StatusBlocked, "", 1)
-	ix := proto.Interaction{ID: "ix2", MachineID: "box", SessionID: "s1", Kind: proto.IxQuestion,
-		Questions: []proto.Question{{Question: "用哪个分支？", Options: []proto.QuestionOption{{Label: "main"}}}}}
-	keepChatCard(s, ix.ID, &botCard{}) // claimed: the bot is posting its card
-	s.taskReport(todo, reportNeeds, "box", [2]string{"box", "s1"}, noticeAsk(ix), &ix)
-	time.Sleep(6 * testReportDelay)
-	if got := posts(); len(got) != 0 {
-		t.Fatalf("posted %q", got)
-	}
+	reportBubble(t, true, testReportDelay, 0, func(t *testing.T, s *Service, f *fakeHub, posts func() []string) {
+		todo := startedTask(t, s, f)
+		agentTurn(s, f, proto.StatusBlocked, "", 1)
+		ix := proto.Interaction{ID: "ix2", MachineID: "box", SessionID: "s1", Kind: proto.IxQuestion,
+			Questions: []proto.Question{{Question: "用哪个分支？", Options: []proto.QuestionOption{{Label: "main"}}}}}
+		keepChatCard(s, ix.ID, &botCard{}) // claimed: the bot is posting its card
+		s.taskReport(todo, reportNeeds, "box", [2]string{"box", "s1"}, noticeAsk(ix), &ix)
+		time.Sleep(6 * testReportDelay) // sleep-ok: on the bubble's clock, a window in which no further card may come
+		if got := posts(); len(got) != 0 {
+			t.Fatalf("posted %q", got)
+		}
+	})
 }
 
 // Realistic replies: told as deployed or not (negated, deferred, asked). A false "deployed" sends a bogus "Please verify" card.
@@ -355,8 +297,8 @@ func TestSaidDeployed(t *testing.T) {
 }
 
 // failingPosts replaces the FeishuPost answer: every card is recorded; report cards (the header emoji marks them)
-// fail — the first attempt only, or every attempt with alwaysFail — anything else goes through.
-func failingPosts(f *fakeHub, alwaysFail bool) (posts func() []string, reportAttempts func() int) {
+// fail on their first fails attempts (every attempt when fails < 0); anything else goes through.
+func failingPosts(f *fakeHub, fails int) (posts func() []string, reportAttempts func() int) {
 	var mu sync.Mutex
 	var got []string
 	var attempts int
@@ -371,7 +313,7 @@ func failingPosts(f *fakeHub, alwaysFail bool) (posts func() []string, reportAtt
 		if isReport {
 			attempts++
 		}
-		fail := isReport && (alwaysFail || attempts == 1)
+		fail := isReport && (fails < 0 || attempts <= fails)
 		mu.Unlock()
 		if fail {
 			return nil, errors.New("network jitter")
@@ -395,134 +337,138 @@ func reportsState(s *Service) (n int, timer bool) {
 	return len(s.reports.pending), s.reports.timer != nil
 }
 
+// reportBubble runs fn in a synctest bubble on a service like reportService's (a paired bot, execution steps on, reports
+// on or off, the report delay and the retry after a failed send as given, 0: the product's) on a hub with no model server,
+// whose accept loop would hold the bubble's clock. Delays and no-card windows pass on that clock, so a late card lands in them.
+func reportBubble(t *testing.T, on bool, delay, retry time.Duration, fn func(t *testing.T, s *Service, f *fakeHub, posts func() []string)) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeHub()
+		f.sessions["box"], f.settings, f.ownModels = nil, &Settings{Timezone: "Asia/Shanghai"}, true
+		s := newServiceOn(t, f, nil)
+		endFleetQueue(t, s)
+		s.reports.mu.Lock()
+		s.reports.delay, s.reports.retry = delay, retry
+		s.reports.mu.Unlock()
+		f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
+			return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_me", PublicURL: "https://hub.example.com",
+				Features: FeishuFeatures{Main: true, Cards: true, Reports: on, ReportSteps: true}}, nil
+		})
+		posts, _ := failingPosts(f, 0)
+		fn(t, s, f, posts)
+	})
+}
+
 // A transport failure keeps the whole batch (its terminal reports with it), schedules a retry; the second attempt
 // posts the card and only then the needs decision card; success clears pending and the timer.
 func TestTaskReportRetriesAfterTransportFailure(t *testing.T) {
 	needsLarkLayer(t)
-	s, f, _ := reportService(t, true)
-	s.reports.mu.Lock()
-	s.reports.retry = testReportDelay
-	s.reports.mu.Unlock()
-	todo := startedTask(t, s, f)
-	agentTurn(s, f, proto.StatusBlocked, "", 1)
-	// A second todo, whose failure is reported together with the first one's decision.
-	other := Todo{ID: "todo_b", Title: "修支付崩溃", Origin: "conv1"}
-	s.todos.mu.Lock()
-	s.todos.todos[other.ID] = &other
-	s.todos.mu.Unlock()
-	ix := proto.Interaction{ID: "ix-r1", MachineID: "box", SessionID: "s1", Kind: proto.IxQuestion,
-		Questions: []proto.Question{{Question: "用哪个分支？", Options: []proto.QuestionOption{{Label: "main"}}}}}
-	f.answerApp(AppInteractions, InteractionsGet, func(json.RawMessage) (any, error) {
-		return map[string]any{"ok": true, "interaction": ix}, nil
-	})
-	posts, attempts := failingPosts(f, false)
-	s.taskReport(todo, reportNeeds, "box", [2]string{"box", "s1"}, noticeAsk(ix), &ix)
-	s.taskReport(other, reportFailed, "box", [2]string{}, "另一台离线", nil)
-	waitFor(t, "the first failed attempt", func() bool { return attempts() == 1 })
-	waitFor(t, "the batch back in pending with a retry timer", func() bool {
-		n, timer := reportsState(s)
-		return n == 2 && timer
-	})
-	waitFor(t, "the retried report and the question card", func() bool { return len(posts()) == 3 })
-	got := posts()
-	for i := 0; i < 2; i++ {
-		if !strings.Contains(got[i], "1 件事等你拍板") || !strings.Contains(got[i], "另一台离线") ||
-			!strings.Contains(got[i], "修支付崩溃") {
-			t.Fatalf("attempt %d report:\n%s", i+1, got[i])
+	reportBubble(t, true, testReportDelay, testReportDelay, func(t *testing.T, s *Service, f *fakeHub, _ func() []string) {
+		todo := startedTask(t, s, f)
+		agentTurn(s, f, proto.StatusBlocked, "", 1)
+		// A second todo, whose failure is reported together with the first one's decision.
+		other := Todo{ID: "todo_b", Title: "修支付崩溃", Origin: "conv1"}
+		s.todos.mu.Lock()
+		s.todos.todos[other.ID] = &other
+		s.todos.mu.Unlock()
+		ix := proto.Interaction{ID: "ix-r1", MachineID: "box", SessionID: "s1", Kind: proto.IxQuestion,
+			Questions: []proto.Question{{Question: "用哪个分支？", Options: []proto.QuestionOption{{Label: "main"}}}}}
+		f.answerApp(AppInteractions, InteractionsGet, func(json.RawMessage) (any, error) {
+			return map[string]any{"ok": true, "interaction": ix}, nil
+		})
+		posts, attempts := failingPosts(f, 1)
+		s.taskReport(todo, reportNeeds, "box", [2]string{"box", "s1"}, noticeAsk(ix), &ix)
+		s.taskReport(other, reportFailed, "box", [2]string{}, "另一台离线", nil)
+		waitFor(t, "the first failed attempt", func() bool { return attempts() == 1 })
+		waitFor(t, "the batch back in pending with a retry timer", func() bool { n, timer := reportsState(s); return n == 2 && timer })
+		waitFor(t, "the retried report and the question card", func() bool { return len(posts()) == 3 })
+		got := posts()
+		for i := 0; i < 2; i++ {
+			if !strings.Contains(got[i], "1 件事等你拍板") || !strings.Contains(got[i], "另一台离线") ||
+				!strings.Contains(got[i], "修支付崩溃") {
+				t.Fatalf("attempt %d report:\n%s", i+1, got[i])
+			}
 		}
-	}
-	if !strings.Contains(got[2], `"a":"ix"`) || !strings.Contains(got[2], "main") {
-		t.Fatalf("question card posted without the retried report:\n%s", got[2])
-	}
-	waitFor(t, "pending cleared after success", func() bool {
-		n, timer := reportsState(s)
-		return n == 0 && !timer
+		if !strings.Contains(got[2], `"a":"ix"`) || !strings.Contains(got[2], "main") {
+			t.Fatalf("question card posted without the retried report:\n%s", got[2])
+		}
+		waitFor(t, "pending cleared after success", func() bool { n, timer := reportsState(s); return n == 0 && !timer })
+		time.Sleep(4 * testReportDelay) // sleep-ok: on the bubble's clock, a window in which no further card may come
+		if len(posts()) != 3 {
+			t.Fatalf("%d posts after success", len(posts()))
+		}
 	})
-	time.Sleep(4 * testReportDelay)
-	if len(posts()) != 3 {
-		t.Fatalf("%d posts after success", len(posts()))
-	}
 }
 
 // While the bot is unpaired the batch stays dropped (a later card says how things are then): becoming ready does not
 // deliver it, and no retry timer is left.
 func TestTaskReportDroppedWhenBotNotReady(t *testing.T) {
-	s, f, _ := reportService(t, true)
-	todo := startedTask(t, s, f)
-	f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
-		return FeishuStatus{Ready: false}, nil
+	reportBubble(t, true, testReportDelay, 0, func(t *testing.T, s *Service, f *fakeHub, _ func() []string) {
+		todo := startedTask(t, s, f)
+		f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
+			return FeishuStatus{Ready: false}, nil
+		})
+		posts, _ := failingPosts(f, 1)
+		s.taskReport(todo, reportDone, "box", [2]string{}, "做完了", nil)
+		time.Sleep(6 * testReportDelay) // sleep-ok: on the bubble's clock, a window in which no further card may come
+		if got := posts(); len(got) != 0 {
+			t.Fatalf("not ready, posted %q", got)
+		}
+		if n, timer := reportsState(s); n != 0 || timer {
+			t.Fatalf("not ready: %d pending, timer=%v", n, timer)
+		}
+		f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
+			return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_me", PublicURL: "https://hub.example.com",
+				Features: FeishuFeatures{Main: true, Cards: true, Reports: true, ReportSteps: true}}, nil
+		})
+		time.Sleep(6 * testReportDelay) // sleep-ok: on the bubble's clock, a window in which no further card may come
+		if got := posts(); len(got) != 0 {
+			t.Fatalf("the dropped batch was sent after the bot got ready: %q", got)
+		}
 	})
-	posts, _ := failingPosts(f, false)
-	s.taskReport(todo, reportDone, "box", [2]string{}, "做完了", nil)
-	time.Sleep(6 * testReportDelay)
-	if got := posts(); len(got) != 0 {
-		t.Fatalf("not ready, posted %q", got)
-	}
-	if n, timer := reportsState(s); n != 0 || timer {
-		t.Fatalf("not ready: %d pending, timer=%v", n, timer)
-	}
-	f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
-		return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_me", PublicURL: "https://hub.example.com",
-			Features: FeishuFeatures{Main: true, Cards: true, Reports: true, ReportSteps: true}}, nil
-	})
-	time.Sleep(6 * testReportDelay)
-	if got := posts(); len(got) != 0 {
-		t.Fatalf("the dropped batch was sent after the bot got ready: %q", got)
-	}
 }
 
 // After reportMaxRetries retries the batch is given up: the queue does not pin a dead transport forever.
 func TestTaskReportGivesUpAfterMaxRetries(t *testing.T) {
 	needsLarkLayer(t)
-	s, f, _ := reportService(t, true)
-	s.reports.mu.Lock()
-	s.reports.retry = testReportDelay
-	s.reports.mu.Unlock()
-	todo := startedTask(t, s, f)
-	posts, attempts := failingPosts(f, true)
-	s.taskReport(todo, reportDone, "box", [2]string{}, "做完了", nil)
-	want := reportMaxRetries + 1
-	waitFor(t, "the first send and every retry to fail", func() bool { return attempts() == want })
-	time.Sleep(8 * testReportDelay)
-	if got := attempts(); got != want {
-		t.Fatalf("%d report attempts, want %d then stop", got, want)
-	}
-	if n, timer := reportsState(s); n != 0 || timer {
-		t.Fatalf("after giving up: %d pending, timer=%v", n, timer)
-	}
-	if len(posts()) != want {
-		t.Fatalf("%d posts, want %d", len(posts()), want)
-	}
+	reportBubble(t, true, testReportDelay, testReportDelay, func(t *testing.T, s *Service, f *fakeHub, _ func() []string) {
+		todo := startedTask(t, s, f)
+		posts, attempts := failingPosts(f, -1)
+		s.taskReport(todo, reportDone, "box", [2]string{}, "做完了", nil)
+		want := reportMaxRetries + 1
+		waitFor(t, "the first send and every retry to fail", func() bool { return attempts() == want })
+		time.Sleep(8 * testReportDelay) // sleep-ok: on the bubble's clock, a window in which no further card may come
+		if got := attempts(); got != want {
+			t.Fatalf("%d report attempts, want %d then stop", got, want)
+		}
+		if n, timer := reportsState(s); n != 0 || timer {
+			t.Fatalf("after giving up: %d pending, timer=%v", n, timer)
+		}
+		if len(posts()) != want {
+			t.Fatalf("%d posts, want %d", len(posts()), want)
+		}
+	})
 }
 
 // A newer change of the same todo arriving while a failed batch waits for retry replaces the failed item; the retry
 // sends the newer state.
 func TestTaskReportRetryKeepsNewerChange(t *testing.T) {
 	needsLarkLayer(t)
-	s, f, _ := reportService(t, true)
-	s.reports.mu.Lock()
-	s.reports.retry = time.Second
-	s.reports.mu.Unlock()
-	todo := startedTask(t, s, f)
-	posts, attempts := failingPosts(f, false)
-	s.taskReport(todo, reportFailed, "box", [2]string{}, "第一次失败原因", nil)
-	waitFor(t, "the first failed attempt", func() bool { return attempts() == 1 })
-	waitFor(t, "the batch back in pending", func() bool {
-		n, timer := reportsState(s)
-		return n == 1 && timer
-	})
-	s.taskReport(todo, reportDone, "box", [2]string{"box", "s1"}, "第二次进展", nil)
-	waitFor(t, "the retried report", func() bool { return attempts() == 2 && len(posts()) == 2 })
-	card := posts()[1]
-	if !strings.Contains(card, "第二次进展") || !strings.Contains(card, "这一轮做完") {
-		t.Fatalf("retried card lacks the newer done change:\n%s", card)
-	}
-	if strings.Contains(card, "第一次失败原因") || strings.Contains(card, "没开起来") {
-		t.Fatalf("retried card still carries the superseded failure:\n%s", card)
-	}
-	waitFor(t, "pending cleared", func() bool {
-		n, timer := reportsState(s)
-		return n == 0 && !timer
+	reportBubble(t, true, testReportDelay, time.Second, func(t *testing.T, s *Service, f *fakeHub, _ func() []string) {
+		todo := startedTask(t, s, f)
+		posts, attempts := failingPosts(f, 1)
+		s.taskReport(todo, reportFailed, "box", [2]string{}, "第一次失败原因", nil)
+		waitFor(t, "the first failed attempt", func() bool { return attempts() == 1 })
+		waitFor(t, "the batch back in pending", func() bool { n, timer := reportsState(s); return n == 1 && timer })
+		s.taskReport(todo, reportDone, "box", [2]string{"box", "s1"}, "第二次进展", nil)
+		waitFor(t, "the retried report", func() bool { return attempts() == 2 && len(posts()) == 2 })
+		card := posts()[1]
+		if !strings.Contains(card, "第二次进展") || !strings.Contains(card, "这一轮做完") {
+			t.Fatalf("retried card lacks the newer done change:\n%s", card)
+		}
+		if strings.Contains(card, "第一次失败原因") || strings.Contains(card, "没开起来") {
+			t.Fatalf("retried card still carries the superseded failure:\n%s", card)
+		}
+		waitFor(t, "pending cleared", func() bool { n, timer := reportsState(s); return n == 0 && !timer })
 	})
 }
 
@@ -531,66 +477,50 @@ func TestTaskReportRetryKeepsNewerChange(t *testing.T) {
 // newer change landed.
 func TestTaskReportMergesChangeArrivedDuringPost(t *testing.T) {
 	needsLarkLayer(t)
-	s, f, _ := reportService(t, true)
-	s.reports.mu.Lock()
-	s.reports.delay = time.Second // the newer change's normal-delay timer must not fire while the post is gated
-	s.reports.retry = testReportDelay
-	s.reports.mu.Unlock()
-	todo := startedTask(t, s, f)
-	var mu sync.Mutex
-	var got []string
-	var attempts int
-	entered := make(chan struct{})
-	gate := make(chan struct{})
-	var once sync.Once
-	f.answerApp(AppFeishu, FeishuPost, func(p json.RawMessage) (any, error) {
-		var m struct {
-			Card string `json:"card"`
+	// A 1 s delay: the newer change's normal-delay timer must not fire while the post is gated.
+	reportBubble(t, true, time.Second, testReportDelay, func(t *testing.T, s *Service, f *fakeHub, _ func() []string) {
+		todo := startedTask(t, s, f)
+		var mu sync.Mutex
+		var got []string
+		var attempts int
+		entered := make(chan struct{})
+		gate := make(chan struct{})
+		var once sync.Once
+		f.answerApp(AppFeishu, FeishuPost, func(p json.RawMessage) (any, error) {
+			var m struct {
+				Card string `json:"card"`
+			}
+			_ = json.Unmarshal(p, &m)
+			mu.Lock()
+			got = append(got, m.Card)
+			firstReport := strings.Contains(m.Card, `"content":"汇报"}`)
+			if firstReport {
+				attempts++
+			}
+			first := firstReport && attempts == 1
+			mu.Unlock()
+			if first {
+				once.Do(func() { close(entered) })
+				<-gate
+				return nil, errors.New("network jitter")
+			}
+			return map[string]any{"message_id": "om_r"}, nil
+		})
+		state := func() (int, int) { mu.Lock(); defer mu.Unlock(); return attempts, len(got) }
+		cards := func() []string { mu.Lock(); defer mu.Unlock(); return append([]string(nil), got...) }
+		s.taskReport(todo, reportFailed, "box", [2]string{}, "第一次失败原因", nil)
+		<-entered // the first post is in flight, pending already cleared
+		s.taskReport(todo, reportDone, "box", [2]string{}, "第二次进展", nil)
+		close(gate)
+		waitFor(t, "the retried report", func() bool { a, n := state(); return a == 2 && n == 2 })
+		card := cards()[1]
+		if !strings.Contains(card, "第二次进展") || !strings.Contains(card, "这一轮做完") {
+			t.Fatalf("retried card lacks the newer done change:\n%s", card)
 		}
-		_ = json.Unmarshal(p, &m)
-		mu.Lock()
-		got = append(got, m.Card)
-		firstReport := strings.Contains(m.Card, `"content":"汇报"}`)
-		if firstReport {
-			attempts++
+		if strings.Contains(card, "第一次失败原因") || strings.Contains(card, "没开起来") {
+			t.Fatalf("the superseded failure was posted:\n%s", card)
 		}
-		first := firstReport && attempts == 1
-		mu.Unlock()
-		if first {
-			once.Do(func() { close(entered) })
-			<-gate
-			return nil, errors.New("network jitter")
-		}
-		return map[string]any{"message_id": "om_r"}, nil
-	})
-	state := func() (int, int) {
-		mu.Lock()
-		defer mu.Unlock()
-		return attempts, len(got)
-	}
-	cards := func() []string {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]string(nil), got...)
-	}
-	s.taskReport(todo, reportFailed, "box", [2]string{}, "第一次失败原因", nil)
-	<-entered // the first post is in flight, pending already cleared
-	s.taskReport(todo, reportDone, "box", [2]string{}, "第二次进展", nil)
-	close(gate)
-	waitFor(t, "the retried report", func() bool {
-		a, n := state()
-		return a == 2 && n == 2
-	})
-	card := cards()[1]
-	if !strings.Contains(card, "第二次进展") || !strings.Contains(card, "这一轮做完") {
-		t.Fatalf("retried card lacks the newer done change:\n%s", card)
-	}
-	if strings.Contains(card, "第一次失败原因") || strings.Contains(card, "没开起来") {
-		t.Fatalf("the superseded failure was posted:\n%s", card)
-	}
-	waitFor(t, "pending cleared", func() bool {
-		n, timer := reportsState(s)
-		return n == 0 && !timer
+		waitFor(t, "pending cleared", func() bool { n, timer := reportsState(s); return n == 0 && !timer })
 	})
 }
 

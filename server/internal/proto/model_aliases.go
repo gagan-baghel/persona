@@ -32,15 +32,15 @@ func (a ModelAliases) Validate() error {
 	return nil
 }
 
+// Env is the Claude Code environment the aliases set. subagent_model sets CLAUDE_CODE_SUBAGENT_MODEL alone: Claude
+// Code's workflow steps that name no model follow it too, while CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL would replace the
+// model an agent() call names (#28427).
 func (a ModelAliases) Env() map[string]string {
-	env := make(map[string]string, len(a)+1)
+	env := make(map[string]string, len(a))
 	for key, model := range a {
 		if name, ok := modelAliasEnv[key]; ok {
 			env[name] = model
 		}
-	}
-	if model := a["subagent_model"]; model != "" {
-		env["CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL"] = model
 	}
 	return env
 }

@@ -7,6 +7,8 @@
     <string name="notify_connection_local_network">需要本地网络权限</string>
     <string name="notify_connection_certificate">hub 的证书变了</string>
     <string name="notify_connection_revoked">配对已失效</string>
+    <string name="notify_connection_app_too_old">需要更新 App</string>
+    <string name="notify_connection_hub_too_old">需要更新服务器</string>
     <string name="notify_result_expired_title">已过期，回到终端处理</string>
     <string name="notify_result_expired_detail">请打开终端处理。</string>
     <string name="notify_result_gone_title">已在电脑上处理</string>

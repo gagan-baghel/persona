@@ -18,13 +18,20 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
@@ -38,6 +45,7 @@ import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -170,13 +178,13 @@ class InboxSectionBarShotsTest {
 
     private fun out(): File = File(System.getProperty("persona.shots") ?: "build/inbox-section-bar-page-shots").also { it.mkdirs() }
 
-    /** [view] in [s], light then dark: `<view>-light.png`, `<view>-dark.png`. */
-    private fun capture(view: String, s: AppStyle = AppStyle.Glass, themes: List<Boolean> = listOf(false, true)) {
+    /** [view] in [s], light then dark, with [suffix] after the theme name. */
+    private fun capture(view: String, s: AppStyle = AppStyle.Glass, themes: List<Boolean> = listOf(false, true), suffix: String = "") {
         for (d in themes) {
             style = s; dark = d
             Snapshot.sendApplyNotifications(); rule.waitForIdle()
             val bitmap = rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap()
-            File(out(), "$view-${if (d) "dark" else "light"}.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            File(out(), "$view-${if (d) "dark" else "light"}$suffix.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
     }
 
@@ -229,6 +237,38 @@ class InboxSectionBarShotsTest {
         capture("phone-glass-large")
         capture("phone-brief-large", AppStyle.Brief, listOf(false))
         capture("phone-board-large", AppStyle.Board, listOf(false))
+    }
+
+    @Test fun collapsedChoice() = collapsedChoiceShots()
+
+    @Test fun collapsedChoiceLargeText() {
+        fontScale = 2f
+        collapsedChoiceShots(suffix = "-large")
+    }
+
+    private fun collapsedChoiceShots(suffix: String = "") {
+        val otherRecords = listOf(needsYou[0], needsYou[1], working[2], fyi[3], done[4])
+        val collapsed = noise[5]
+        show(Inbox(otherRecords + collapsed, emptyList(), emptyList()), 400f, 860f)
+        capture("inbox-collapsed-bar", suffix = suffix)
+        choice("需要你").assertIsSelected()
+
+        val label = "已折叠"
+        val neighbours = hasText("知悉即可") or hasText(label) or hasText("已处理")
+        val order = rule.onAllNodes(neighbours and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected))
+            .fetchSemanticsNodes().map { it.config[SemanticsProperties.Text].first().text }
+        // Older builds only have the bar shot. Capture it before trying to select the new choice.
+        if (label in order) {
+            choice(label).performScrollTo().performClick()
+            capture("inbox-collapsed-chosen", suffix = suffix)
+        }
+
+        assertEquals(listOf("知悉即可", label, "已处理"), order)
+        choice(label).assertIsSelected().assertIsDisplayed().assert(hasText("1") and hasContentDescription("$label，1"))
+        rule.onNode(isHeading() and hasAnyDescendant(hasText(label)), useUnmergedTree = true)
+            .assertIsDisplayed().assertHasNoClickAction()
+        rule.onNodeWithText(collapsed.item.title).assertIsDisplayed()
+        otherRecords.forEach { rule.onNodeWithText(it.item.title).assertDoesNotExist() }
     }
 
     @Config(qualifiers = "zh-w1280dp-h800dp-xhdpi")

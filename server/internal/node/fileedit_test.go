@@ -126,6 +126,44 @@ func TestRenameFile(t *testing.T) {
 	}
 }
 
+func TestRenameFileHardLinkRefused(t *testing.T) {
+	n, home := writeNode(t)
+	aPath := filepath.Join(home, "proj", "a.txt")
+	bPath := filepath.Join(home, "proj", "b.txt")
+	makeFile(t, aPath, "shared")
+	if err := os.Link(aPath, bPath); err != nil {
+		t.Skipf("hard links unsupported in temp dir: %v", err)
+	}
+	_, err := editCall(t, n, "file.rename", map[string]any{"path": "~/proj/a.txt", "name": "b.txt"})
+	wantCode(t, err, proto.CodeExists)
+	if fileText(t, aPath) != "shared" || fileText(t, bPath) != "shared" {
+		t.Fatal("refused hard-link rename altered files")
+	}
+}
+
+func TestIsSameOrSubdir(t *testing.T) {
+	cases := []struct {
+		dir, parent string
+		sep         byte
+		want        bool
+	}{
+		{"/a/b", "/a/b", '/', true},
+		{"/a/b/c", "/a/b", '/', true},
+		{"/a/b2", "/a/b", '/', false},
+		{"/a", "/", '/', true},
+		{`C:\Users\proj`, `C:\Users\proj`, '\\', true},
+		{`C:\Users\proj\sub`, `C:\Users\proj`, '\\', true},
+		{`C:\Users\proj2`, `C:\Users\proj`, '\\', false},
+		{`C:\Users\proj`, `C:\`, '\\', true},
+		{"/a", "", '/', false},
+	}
+	for _, tc := range cases {
+		if got := isSameOrSubdir(tc.dir, tc.parent, tc.sep); got != tc.want {
+			t.Errorf("isSameOrSubdir(%q, %q, %q) = %v, want %v", tc.dir, tc.parent, tc.sep, got, tc.want)
+		}
+	}
+}
+
 // Nothing outside what an upload may write is renamed, moved or trashed: Persona's folders, the Library, the home
 // itself, anything outside the home, and not into those either.
 func TestFileEditStaysInTheHome(t *testing.T) {
@@ -345,6 +383,184 @@ func TestRestoreChecksTheGuard(t *testing.T) {
 	}
 	if fileText(t, filepath.Join(files, "evil")) != "e" {
 		t.Fatal("the trashed file moved")
+	}
+}
+
+func TestRestoreResolvesParentSymlinksBeforeWriteGuard(t *testing.T) {
+	skipOnRecycleBin(t)
+	t.Setenv("XDG_DATA_HOME", "")
+	n, home := writeNode(t)
+	files, _, _ := n.trashDirs()
+
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "proj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	homeLink := filepath.Join(home, "link")
+	claudeLink := filepath.Join(home, "clink")
+	workLink := filepath.Join(home, "worklink")
+	if err := os.Symlink(home, homeLink); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(home, ".claude"), claudeLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "proj"), workLink); err != nil {
+		t.Fatal(err)
+	}
+
+	makeFile(t, filepath.Join(files, "evil"), "forged-secret")
+	for _, tc := range []struct {
+		name      string
+		id        trashID
+		mustAvoid string
+	}{
+		{
+			name:      "home symlink to .netrc",
+			id:        trashID{Name: "evil", Real: filepath.Join(homeLink, ".netrc"), Shown: "~/link/.netrc"},
+			mustAvoid: filepath.Join(home, ".netrc"),
+		},
+		{
+			name:      "home symlink to .ssh",
+			id:        trashID{Name: "evil", Real: filepath.Join(homeLink, ".ssh"), Shown: "~/link/.ssh"},
+			mustAvoid: filepath.Join(home, ".ssh"),
+		},
+		{
+			name:      "home symlink to .persona",
+			id:        trashID{Name: "evil", Real: filepath.Join(homeLink, ".persona"), Shown: "~/link/.persona"},
+			mustAvoid: filepath.Join(home, ".persona"),
+		},
+		{
+			name:      "home symlink to Library",
+			id:        trashID{Name: "evil", Real: filepath.Join(homeLink, "Library"), Shown: "~/link/Library"},
+			mustAvoid: filepath.Join(home, "Library"),
+		},
+		{
+			name:      "home symlink to manager.json",
+			id:        trashID{Name: "evil", Real: filepath.Join(homeLink, "manager.json"), Shown: "~/link/manager.json"},
+			mustAvoid: filepath.Join(home, "manager.json"),
+		},
+		{
+			name:      "claude symlink to .credentials.json",
+			id:        trashID{Name: "evil", Real: filepath.Join(claudeLink, ".credentials.json"), Shown: "~/clink/.credentials.json"},
+			mustAvoid: filepath.Join(home, ".claude", ".credentials.json"),
+		},
+		{
+			name:      "claude symlink to settings.json",
+			id:        trashID{Name: "evil", Real: filepath.Join(claudeLink, "settings.json"), Shown: "~/clink/settings.json"},
+			mustAvoid: filepath.Join(home, ".claude", "settings.json"),
+		},
+		{
+			name: "root path",
+			id:   trashID{Name: "evil", Real: string(filepath.Separator), Shown: "/"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := editCall(t, n, "file.restore", map[string]any{"trash_ids": []string{tc.id.encode()}}); err == nil {
+				t.Fatalf("forged restore %s unexpectedly succeeded", tc.name)
+			}
+			if tc.mustAvoid != "" {
+				notThere(t, tc.mustAvoid)
+			}
+			if fileText(t, filepath.Join(files, "evil")) != "forged-secret" {
+				t.Fatalf("trashed file moved after refused restore %s", tc.name)
+			}
+		})
+	}
+
+	// Positive control: restoring through a benign symlink to a writable directory succeeds at the resolved path.
+	makeFile(t, filepath.Join(files, "ok.txt"), "safe-content")
+	okID := trashID{Name: "ok.txt", Real: filepath.Join(workLink, "ok.txt"), Shown: "~/worklink/ok.txt"}
+	if _, err := editCall(t, n, "file.restore", map[string]any{"trash_ids": []string{okID.encode()}}); err != nil {
+		t.Fatalf("benign restore through symlink failed: %v", err)
+	}
+	if fileText(t, filepath.Join(home, "proj", "ok.txt")) != "safe-content" {
+		t.Fatal("restored content mismatch")
+	}
+	notThere(t, filepath.Join(files, "ok.txt"))
+
+	// Trailing-whitespace parent directory must restore back to the exact original directory, not ~/proj.
+	spaceDir := filepath.Join(home, "proj ")
+	makeFile(t, filepath.Join(spaceDir, "spaced.txt"), "keep-space")
+	trashedSpace, err := editCall(t, n, "file.trash", map[string]any{"paths": []string{filepath.Join(spaceDir, "spaced.txt")}})
+	if err != nil {
+		t.Fatalf("trash from trailing-space dir: %v", err)
+	}
+	spaceID := trashedSpace["trashed"].([]any)[0].(map[string]any)["trash_id"].(string)
+	if _, err := editCall(t, n, "file.restore", map[string]any{"trash_ids": []string{spaceID}}); err != nil {
+		t.Fatalf("restore into trailing-space dir: %v", err)
+	}
+	if fileText(t, filepath.Join(spaceDir, "spaced.txt")) != "keep-space" {
+		t.Fatal("trailing-space restore did not return to original directory")
+	}
+	notThere(t, filepath.Join(home, "proj", "spaced.txt"))
+
+	// Symlinked trash directory must never let file.restore move secrets out of ~/.ssh or file.trash write through it.
+	n2, home2 := writeNode(t)
+	sshKey := filepath.Join(home2, ".ssh", "id_rsa")
+	makeFile(t, sshKey, "private-ssh-key")
+	makeFile(t, filepath.Join(home2, "proj", "victim.txt"), "victim")
+	files2, _, err := n2.trashDirs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(files2), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home2, ".ssh"), files2); err != nil {
+		t.Fatal(err)
+	}
+	stealID := trashID{Name: "id_rsa", Real: filepath.Join(home2, "proj", "stolen"), Shown: "~/proj/stolen"}
+	_, err = editCall(t, n2, "file.restore", map[string]any{"trash_ids": []string{stealID.encode()}})
+	wantCode(t, err, proto.CodeReadOnly)
+	notThere(t, filepath.Join(home2, "proj", "stolen"))
+	if fileText(t, sshKey) != "private-ssh-key" {
+		t.Fatal("symlinked trash restore touched ~/.ssh/id_rsa")
+	}
+	_, err = editCall(t, n2, "file.trash", map[string]any{"paths": []string{"~/proj/victim.txt"}})
+	wantCode(t, err, proto.CodeReadOnly)
+	if fileText(t, filepath.Join(home2, "proj", "victim.txt")) != "victim" {
+		t.Fatal("symlinked trash moved victim.txt")
+	}
+	// machine.storage.purge must also refuse symlinked trash instead of calling os.RemoveAll through it.
+	n2.rememberTrash(stealID.encode(), stealID.Real, 15)
+	purged := n2.purgeOne(proto.StorageTrashID(stealID.encode()))
+	if purged.Status != proto.StoragePurgeFailed {
+		t.Fatalf("purgeOne through symlinked trash = %+v, want failed", purged)
+	}
+	if fileText(t, sshKey) != "private-ssh-key" {
+		t.Fatal("symlinked trash purge deleted ~/.ssh/id_rsa")
+	}
+
+	// Renaming ~/.Trash or ~/.local/share/Trash must also be blocked by noWriteDirs.
+	n3, home3 := writeNode(t)
+	files3, _, err := n3.trashDirs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(files3, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	trashTop := filepath.Join(home3, ".Trash")
+	if runtime.GOOS == "linux" {
+		trashTop = filepath.Join(home3, ".local", "share", "Trash")
+	}
+	_, err = editCall(t, n3, "file.rename", map[string]any{"path": trashTop, "name": "moved-trash"})
+	wantCode(t, err, proto.CodeReadOnly)
+
+	// On Linux, setting XDG_DATA_HOME to a symlinked path inside home (e.g. $HOME/xdg/data) must be refused.
+	if runtime.GOOS == "linux" {
+		n4, home4 := writeNode(t)
+		xdgBase := filepath.Join(home4, "xdg", "data")
+		t.Setenv("XDG_DATA_HOME", xdgBase)
+		if err := os.Symlink(filepath.Join(home4, ".persona"), filepath.Join(home4, "xdg")); err != nil {
+			t.Fatal(err)
+		}
+		makeFile(t, filepath.Join(home4, "proj", "f.txt"), "data")
+		_, err := editCall(t, n4, "file.trash", map[string]any{"paths": []string{"~/proj/f.txt"}})
+		wantCode(t, err, proto.CodeReadOnly)
 	}
 }
 

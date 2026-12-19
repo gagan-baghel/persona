@@ -3,6 +3,7 @@ package persona.core.domain.tasks
 import org.junit.Test
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import persona.core.contracts.JsonCodec
@@ -49,6 +50,19 @@ class ReviewTest {
         assertEquals(ReviewStage.Accepted, waiting.copy(doneAt = "2026-11-05T10:00:00Z").reviewStage)
         assertEquals("accepted", waiting.copy(doneAt = "2026-11-05T10:00:00Z").reviewState)
         assertFalse(waiting.copy(doneAt = "2026-11-05T10:00:00Z").waitsForOwner())
+    }
+
+    @Test
+    fun acceptanceRecheckDecodesWithReasonAndQueueState() {
+        val queued = todo("""{"id":"t-rc","supervision":{"supervisor":"m","state":"user_check","acceptance_recheck":{"reason":"links","requested_at":"2026-12-13T08:00:00Z","queued":true}}}""")
+        val recheck = queued.supervision?.acceptanceRecheck
+        assertNotNull(recheck)
+        assertEquals("links", recheck!!.reason)
+        assertEquals("2026-12-13T08:00:00Z", recheck.requestedAt)
+        assertTrue(recheck.queued)
+        val retrying = todo("""{"id":"t-rc2","supervision":{"supervisor":"m","state":"user_check","acceptance_recheck":{"reason":"delivery","queued":false}}}""")
+        assertEquals("delivery", retrying.supervision?.acceptanceRecheck?.reason)
+        assertEquals(false, retrying.supervision?.acceptanceRecheck?.queued)
     }
 
     @Test

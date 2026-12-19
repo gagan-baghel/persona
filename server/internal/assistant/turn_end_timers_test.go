@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -12,12 +14,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// elapse moves the bubble's clock on by d (no real wait) and lets what it woke run.
-func elapse(d time.Duration) {
-	<-time.After(d)
-	synctest.Wait()
-}
 
 // The turn ends a list shows wait out their windows on timers, not goroutines asleep through them (#2472): a hundred
 // pending ends hold no goroutine each; none is pushed before its delay, and each is pushed once after it.

@@ -21,7 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
-// Machines › Add a computer (docs/assistant/onboarding.md 4.2 "Your computer <-> hub", after the web's AddComputer): pick the system, name it, and the
+// Machines › Add a computer (docs/assistant/onboarding.md 4.2 "Your computers ↔ hub", after the web's AddComputer): pick the system, name it, and the
 // hub adds the computer and gives its Persona Link a pairing link (POST /api/v1/auth/pair-codes {"add"}, feature
 // machines_add). The page then says how to use the link on that system, waits for the computer to come online and asks,
 // on the same screen, whether it is yours (…/confirm | …/reject). Opened to confirm one, it starts at that question.

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -124,13 +126,13 @@ func inboxWakeSlotsWirePublicItem(now time.Time) *InboxItem {
 func inboxWakeSlotsWireHub(t *testing.T, item *InboxItem) *inboxHub {
 	t.Helper()
 	h := newInboxHub(t)
-	if err := h.inboxReady(context.Background()); err != nil {
+	if err := h.Service.inboxReady(context.Background()); err != nil {
 		t.Fatalf("prepare the inbox: %v", err)
 	}
 	waitNeedsYouIdle(t, h.Service)
-	h.inbox.mu.Lock()
-	h.inbox.items[item.ID] = item
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items[item.ID] = item
+	h.Service.inbox.mu.Unlock()
 	return h
 }
 
@@ -225,5 +227,38 @@ func inboxWakeSlotsWireAssertLegacyAgent(t *testing.T, item map[string]any, now 
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ordinary public agent content changed:\ngot:  %#v\nwant: %#v", got, want)
+	}
+}
+
+// The compatibility control must independently cover the ordinary public Agent
+// fields whose survival it claims to prove. A same-listed() actual/control
+// comparison cannot catch both sides losing a field that its legacy shape and
+// fixtures omit.
+func TestInboxWakeSlotsLegacyAgentCoverage(t *testing.T) {
+	legacy := reflect.TypeOf(inboxWakeSlotsWireLegacyAgent{})
+	for _, name := range []string{"Changes", "Error", "RetryAfter"} {
+		if _, ok := legacy.FieldByName(name); !ok {
+			t.Errorf("the independent legacy Agent omits existing public field %s", name)
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		item *InboxItem
+	}{
+		{name: "listed fixture", item: inboxWakeSlotsListedCompatFixture(true, true, true)},
+		{name: "wire fixture", item: inboxWakeSlotsWirePublicItem(time.Now().UTC())},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if len(tc.item.Agent.Changes) == 0 {
+				t.Error("fixture leaves public Agent.Changes empty, so its survival is not checked")
+			}
+			if tc.item.Agent.Error == "" {
+				t.Error("fixture leaves public Agent.Error empty, so its survival is not checked")
+			}
+			if tc.item.Agent.RetryAfter == nil {
+				t.Error("fixture leaves public Agent.RetryAfter nil, so its survival is not checked")
+			}
+		})
 	}
 }

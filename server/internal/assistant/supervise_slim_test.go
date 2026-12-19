@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -29,7 +31,7 @@ func TestSuperviseQuotesTheStartOfALongRequest(t *testing.T) {
 	}
 	text := prompts.RenderSupervise(prompts.Supervise{Entries: []prompts.SuperviseEntry{e}})
 	// The pointer is short: the task's link is in the entry's first line already, not repeated here.
-	if strings.Contains(text, long) || !strings.Contains(text, "…（只引了开头，全文见任务链接或 todo_get）") ||
+	if strings.Contains(text, long) || !strings.Contains(text, "…（只引了开头，全文见任务链接或 task_get）") ||
 		strings.Count(text, "https://hub.example/todos/"+todo.ID) != 1 {
 		t.Fatalf("message:\n%s", text)
 	}
@@ -43,41 +45,8 @@ func TestSuperviseQuotesTheStartOfALongRequest(t *testing.T) {
 	short := prompts.SuperviseEntry{ID: onlyTodo(s2).ID, Kind: sigIdle}
 	s2.briefEntry(context.Background(), short.ID, &short)
 	text = prompts.RenderSupervise(prompts.Supervise{Entries: []prompts.SuperviseEntry{short}})
-	if short.AskedCut || !strings.Contains(text, "用户原话）：please fix the login crash before Friday\n") || strings.Contains(text, "todo_get "+short.ID) {
+	if short.AskedCut || !strings.Contains(text, "用户原话）：please fix the login crash before Friday\n") || strings.Contains(text, "task_get "+short.ID) {
 		t.Fatalf("short request: cut %v\n%s", short.AskedCut, text)
-	}
-}
-
-// A report its Agent makes and the end of the same turn are one entry of one message: the stop entry says what the
-// Agent reported, with its words and evidence, and the report has no entry of its own.
-func TestJoinTurnReportsMakesOneEntry(t *testing.T) {
-	list := []prompts.SuperviseEntry{
-		{ID: "todo_a", Title: "修登录", Kind: sigReport, Report: upReportDone, Said: "PR 已合并", Evidence: []string{"https://example.com/pr/1"}, Session: "s1"},
-		{ID: "todo_b", Title: "别的任务", Kind: sigStalled, Minutes: 30},
-		{ID: "todo_a", Title: "修登录", Kind: sigUnjudged, Detail: "判定模型出错", Last: "做完了", Session: "s1", Evidence: []string{"criterion 1"}},
-	}
-	got := joinTurnReports(list)
-	if len(got) != 2 || got[0].ID != "todo_b" || got[1].Kind != sigUnjudged || got[1].Reported != upReportDone ||
-		got[1].Said != "PR 已合并" || len(got[1].Evidence) != 2 || got[1].Last != "做完了" {
-		t.Fatalf("joined = %+v", got)
-	}
-	if list[0].Kind != sigReport || len(list[2].Evidence) != 1 {
-		t.Fatalf("the caller's entries changed: %+v", list)
-	}
-	text := prompts.RenderSupervise(prompts.Supervise{Entries: got})
-	if strings.Count(text, "todo_a") != 1 || !strings.Contains(text, "停下前它主动向你汇报说做完了（同一轮，合成这一条）") ||
-		!strings.Contains(text, "它说：\n   PR 已合并") {
-		t.Fatalf("message:\n%s", text)
-	}
-
-	// Another session's report, or a report with no stop, stays an entry of its own.
-	alone := []prompts.SuperviseEntry{
-		{ID: "todo_a", Kind: sigReport, Report: upReportQuestion, Session: "s2"},
-		{ID: "todo_a", Kind: sigIdle, Session: "s1"},
-		{ID: "todo_c", Kind: sigReport, Report: upReportBlocked},
-	}
-	if got := joinTurnReports(alone); len(got) != 3 || got[1].Reported != "" {
-		t.Fatalf("joined = %+v", got)
 	}
 }
 

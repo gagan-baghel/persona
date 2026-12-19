@@ -126,10 +126,31 @@ type ConversationTopic struct {
 // ConversationTopicFailure is a stable organization failure code; an empty value means no failure.
 type ConversationTopicFailure string
 
-const ConversationTopicOrganizationFailed ConversationTopicFailure = "organization_failed"
+const (
+	ConversationTopicOrganizationFailed ConversationTopicFailure = "organization_failed"
+	ConversationTopicReadHistoryFailed  ConversationTopicFailure = "read_history"
+	ConversationTopicModelTruncated     ConversationTopicFailure = "model_truncated"
+	ConversationTopicModelError         ConversationTopicFailure = "model_error"
+	ConversationTopicInvalidSource      ConversationTopicFailure = "invalid_source"
+	ConversationTopicReconcileFailed    ConversationTopicFailure = "reconcile"
+	ConversationTopicBoardInvalid       ConversationTopicFailure = "board_invalid"
+)
 
 // Valid reports whether f is a known organization failure.
-func (f ConversationTopicFailure) Valid() bool { return f == ConversationTopicOrganizationFailed }
+func (f ConversationTopicFailure) Valid() bool {
+	switch f {
+	case ConversationTopicOrganizationFailed,
+		ConversationTopicReadHistoryFailed,
+		ConversationTopicModelTruncated,
+		ConversationTopicModelError,
+		ConversationTopicInvalidSource,
+		ConversationTopicReconcileFailed,
+		ConversationTopicBoardInvalid:
+		return true
+	default:
+		return false
+	}
+}
 
 // ConversationTopicBoard is the authoritative thin-client projection.
 type ConversationTopicBoard struct {

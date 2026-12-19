@@ -3,6 +3,8 @@ package node
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -18,8 +20,9 @@ func TestLarkGatePost15922Hardening(t *testing.T) {
 	t.Setenv("HOME", home)
 	dir := t.TempDir()
 	dangling := filepath.Join(dir, "dangling")
-	if err := os.Symlink("/dev/nonexistent-child", dangling); err != nil {
-		t.Fatal(err)
+	symlinkErr := os.Symlink("/dev/nonexistent-child", dangling)
+	if symlinkErr != nil && runtime.GOOS != "windows" {
+		t.Fatal(symlinkErr)
 	}
 
 	for _, tc := range []struct {
@@ -56,6 +59,14 @@ func TestLarkGatePost15922Hardening(t *testing.T) {
 		{"HOME override heredoc to tilde dev null", "HOME=/dev; cat > ~/null <<'EOF'\nlark-cli im +messages-send --text hi\nEOF", 1},
 		{"var-path heredoc to dangling symlink dir", "d=" + dangling + "; cat > \"$d/note.md\" <<'EOF'\nlark-cli im +messages-send --text hi\nEOF", 1},
 	} {
-		t.Run(tc.name, func(t *testing.T) { assertAssistantBypassClassification(t, tc.command, tc.cards) })
+		t.Run(tc.name, func(t *testing.T) {
+			if runtime.GOOS == "windows" && tc.name == "HOME var-path heredoc note write" {
+				t.Skip("POSIX HOME heredoc path fixture; Windows uses native PowerShell command tests")
+			}
+			if symlinkErr != nil && strings.Contains(tc.command, dangling) {
+				t.Skipf("symlink creation unavailable: %v", symlinkErr)
+			}
+			assertAssistantBypassClassification(t, tc.command, tc.cards)
+		})
 	}
 }

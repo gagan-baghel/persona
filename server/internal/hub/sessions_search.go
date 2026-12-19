@@ -50,7 +50,7 @@ func (h *Hub) runtimeSearchContext(r *http.Request, opts sessionlist.Options) (*
 	for _, key := range pins.Sessions {
 		for _, m := range machines {
 			if sid, ok := strings.CutPrefix(key, m.ID+"/"); ok {
-				ctx.Pinned[runtimeListID(m.ID, sid)] = true
+				ctx.Pinned[sessionlist.ListID(m.ID, sid)] = true
 			}
 		}
 	}
@@ -62,7 +62,7 @@ func (h *Hub) runtimeSearchContext(r *http.Request, opts sessionlist.Options) (*
 				mid = ix.FoldedUnderMachineID
 			}
 		}
-		ctx.Errors[runtimeListID(mid, sid)] = true
+		ctx.Errors[sessionlist.ListID(mid, sid)] = true
 	}
 	return ctx, nil
 }

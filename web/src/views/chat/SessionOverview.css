@@ -8,6 +8,15 @@
   border-block-end: 1px solid var(--line);
 }
 
+/* the right-hand workspace's Overview tab (#30419, D3): it fills the side panel's place for it */
+.session-overview[data-in-panel] {
+  flex: 1 1 auto;
+  max-block-size: none;
+  inline-size: auto;
+  border-block-end: 0;
+  border-inline-start: 0;
+}
+
 @container session (min-width: 47.5rem) {
   .session-workspace:has(> .session-overview) {
     flex-direction: row;
@@ -19,5 +28,17 @@
     inline-size: calc(var(--spacing) * 84);
     border-block-end: 0;
     border-inline-start: 1px solid var(--line);
+  }
+
+  /* over the chat while it opens or closes (ui/panel-motion.ts): the chat keeps its layout until it rests */
+  .session-workspace:has(> .session-overview) {
+    position: relative;
+  }
+
+  .session-overview[data-floating] {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    z-index: 10;
   }
 }

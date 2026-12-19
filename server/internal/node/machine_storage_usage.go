@@ -20,8 +20,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/node/diskmap"
-	"github.com/nwverse/persona/server/internal/node/machdiag"
+	"github.com/nwverse/persona/server/internal/node/netdiag"
+	"github.com/nwverse/persona/server/internal/node/workspace"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -46,7 +46,7 @@ const trashSizingMost = 20 * time.Second
 // memory only, so after the node restarts a purge answers missing and the user empties the trash themselves.
 type usageMapState struct {
 	once sync.Once
-	m    *diskmap.Map
+	m    *workspace.Map
 
 	mu      sync.Mutex
 	trashed map[string]trashedItem
@@ -59,7 +59,7 @@ type trashedItem struct {
 }
 
 // diskMap is the node's usage map, made on first use.
-func (n *Node) diskMap() *diskmap.Map {
+func (n *Node) diskMap() *workspace.Map {
 	s := &n.usageMap
 	s.once.Do(func() {
 		var agents []string
@@ -72,8 +72,8 @@ func (n *Node) diskMap() *diskmap.Map {
 		if n.home != "" {
 			persona = append(persona, identity.DataDir(n.home))
 		}
-		s.m = diskmap.New(diskmap.Options{Home: n.home, Caches: machdiag.CacheFolders(runtime.GOOS, n.home, os.Getenv),
-			CachesInUse: machdiag.CachesInUse, AgentDirs: agents, PersonaDirs: persona})
+		s.m = workspace.New(workspace.Options{Home: n.home, Caches: netdiag.CacheFolders(runtime.GOOS, n.home, os.Getenv),
+			CachesInUse: netdiag.CachesInUse, AgentDirs: agents, PersonaDirs: persona})
 	})
 	return s.m
 }
@@ -86,7 +86,7 @@ func (n *Node) storageUsage(ctx context.Context, p proto.StorageUsageParams) (pr
 		return proto.StorageUsageReport{}, errors.New("no home folder")
 	}
 	r, err := n.diskMap().Usage(ctx, p)
-	if errors.Is(err, diskmap.ErrBadPath) {
+	if errors.Is(err, workspace.ErrBadPath) {
 		return r, storageBadRequest("not a folder the map opens")
 	}
 	return r, err
@@ -143,10 +143,10 @@ func (n *Node) storageTrash(_ context.Context, p proto.StorageTrashParams) (prot
 }
 
 // volumeFree is the home volume's free bytes, read now.
-func (n *Node) volumeFree(m *diskmap.Map) int64 { return m.Free() }
+func (n *Node) volumeFree(m *workspace.Map) int64 { return m.Free() }
 
 // trashOne checks and (unless dryRun) trashes one path, sizing it within sizeFor.
-func (n *Node) trashOne(m *diskmap.Map, path string, dryRun bool, seen *[]string, sizeFor time.Duration) proto.StorageTrashItem {
+func (n *Node) trashOne(m *workspace.Map, path string, dryRun bool, seen *[]string, sizeFor time.Duration) proto.StorageTrashItem {
 	it := proto.StorageTrashItem{Path: path, Display: path}
 	real, err := m.Resolve(path)
 	if err != nil {
@@ -185,7 +185,7 @@ func (n *Node) trashOne(m *diskmap.Map, path string, dryRun bool, seen *[]string
 		it.Status, it.Error = proto.StorageTrashFailed, err.Error()
 		return it
 	}
-	it.Status, it.TrashID = proto.StorageTrashTrashed, id
+	it.Status, it.TrashID = proto.StorageTrashTrashed, proto.StorageTrashID(id)
 	m.Removed(real, it.Bytes)
 	n.rememberTrash(id, real, it.Bytes)
 	return it
@@ -233,14 +233,14 @@ func (n *Node) storageUntrash(_ context.Context, p proto.StorageUntrashParams) (
 	}
 	out := proto.StorageUntrashResult{Restored: []proto.StorageRestoredItem{}}
 	for _, s := range p.TrashIDs {
-		t, err := decodeTrashID(s)
+		t, err := decodeTrashID(string(s))
 		if err != nil {
 			return out, storageBadRequest("bad trash_id")
 		}
 		if err := n.restoreOne(files, info, t); err != nil {
 			return out, err
 		}
-		rec, ok := n.takeTrash(s)
+		rec, ok := n.takeTrash(string(s))
 		if ok {
 			n.diskMap().Restored(t.Real, rec.bytes)
 		}
@@ -277,13 +277,13 @@ func (n *Node) storagePurge(_ context.Context, p proto.StoragePurgeParams) (prot
 
 // purgeOne deletes one trashed item for good: only one this flow put there, under a plain name in the node's own
 // trash folder.
-func (n *Node) purgeOne(id string) proto.StoragePurgeItem {
+func (n *Node) purgeOne(id proto.StorageTrashID) proto.StoragePurgeItem {
 	it := proto.StoragePurgeItem{TrashID: id, Status: proto.StoragePurgeMissing}
 	if runtime.GOOS == "windows" {
 		it.Status = proto.StoragePurgeUnsupported
 		return it
 	}
-	t, err := decodeTrashID(id)
+	t, err := decodeTrashID(string(id))
 	if err != nil {
 		return it
 	}
@@ -292,7 +292,11 @@ func (n *Node) purgeOne(id string) proto.StoragePurgeItem {
 		it.Status, it.Error = proto.StoragePurgeUnsupported, "no trash folder"
 		return it
 	}
-	if _, ok := n.takeTrash(id); !ok {
+	if err := n.verifyTrashDirs(); err != nil {
+		it.Status, it.Error = proto.StoragePurgeFailed, err.Error()
+		return it
+	}
+	if _, ok := n.takeTrash(string(id)); !ok {
 		return it // not put there by this flow (or before the node restarted): the user empties the trash
 	}
 	at := filepath.Join(files, t.Name)

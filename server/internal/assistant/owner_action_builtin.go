@@ -8,43 +8,17 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 )
-
-// ownerBuiltinWrite is the closed set of built-in writes owner_action_prepare
-// can approve. Reads, runtime prompts and capture keep their existing paths.
-func ownerBuiltinWrite(tool string) bool {
-	switch tool {
-	case "persona_settings", "model_profile_switch", "model_profile_rollback", "model_profile_deactivate", "model_profile_clear":
-		return true
-	default:
-		return false
-	}
-}
 
 type ownerBuiltinPreparation struct {
 	display           string
 	digest            string
 	revision          *int64
 	modelProfileWrite bool
-	profileAfter      map[string]ModelProfile
+	profileAfter      map[string]models.ModelProfile
 	clearsProfiles    bool
-}
-
-type ownerProfilePlan struct {
-	loaded   bool
-	profiles modelProfiles
-}
-
-type ownerProfilePlanContextKey struct{}
-
-func withOwnerProfilePlan(ctx context.Context) context.Context {
-	return context.WithValue(ctx, ownerProfilePlanContextKey{}, &ownerProfilePlan{})
-}
-
-func ownerProfilePlanFrom(ctx context.Context) *ownerProfilePlan {
-	plan, _ := ctx.Value(ownerProfilePlanContextKey{}).(*ownerProfilePlan)
-	return plan
 }
 
 // advanceOwnerProfilePlan applies one prepared catalog write only to the
@@ -54,18 +28,18 @@ func advanceOwnerProfilePlan(ctx context.Context, prepared ownerBuiltinPreparati
 	if !prepared.modelProfileWrite && !prepared.clearsProfiles {
 		return nil
 	}
-	plan := ownerProfilePlanFrom(ctx)
-	if plan == nil || !plan.loaded || prepared.revision == nil || (!prepared.clearsProfiles && len(prepared.profileAfter) == 0) {
+	plan := models.OwnerProfilePlanFrom(ctx)
+	if plan == nil || !plan.Loaded || prepared.revision == nil || (!prepared.clearsProfiles && len(prepared.profileAfter) == 0) {
 		return errors.New("a model-profile batch write did not produce its complete planned after-image")
 	}
 	if prepared.clearsProfiles {
-		plan.profiles = modelProfiles{Revision: *prepared.revision + 1}
+		plan.Profiles = models.ModelProfiles{Revision: *prepared.revision + 1}
 		return nil
 	}
 	for id, after := range prepared.profileAfter {
 		i := -1
-		for j := range plan.profiles.Profiles {
-			if plan.profiles.Profiles[j].ID == id {
+		for j := range plan.Profiles.Profiles {
+			if plan.Profiles.Profiles[j].ID == id {
 				i = j
 				break
 			}
@@ -73,9 +47,9 @@ func advanceOwnerProfilePlan(ctx context.Context, prepared ownerBuiltinPreparati
 		if i < 0 {
 			return fmt.Errorf("planned model profile %s disappeared", id)
 		}
-		plan.profiles.Profiles[i] = cloneModelProfile(after)
+		plan.Profiles.Profiles[i] = models.CloneModelProfile(after)
 	}
-	plan.profiles.Revision = *prepared.revision + 1
+	plan.Profiles.Revision = *prepared.revision + 1
 	return nil
 }
 
@@ -116,20 +90,14 @@ func (s *Service) prepareOwnerBuiltin(ctx context.Context, machine, session, too
 		proposal := change.card(s.lang(ctx))
 		digest := change.effectiveDigest(a.Key, a.Action, proposal)
 		display := proposal
-		if isSensitiveSettingKey(a.Key) || (change.preview != nil && change.preview.redacted) {
-			title := setting.Title
-			if setting.cardTitle != nil {
-				title = setting.cardTitle(s.lang(ctx))
-			} else if k, ok := settingTitles[setting.Key]; ok {
-				title = i18n.T(s.lang(ctx), "assistant-settings_tool."+k)
-			}
-			display = redactSensitiveSummary(title, a.Action)
+		if settings.SensitiveKey(a.Key) || (change.preview != nil && change.preview.redacted) {
+			display = settings.RedactSensitiveSummary(settingCardTitle(setting, s.lang(ctx)), a.Action)
 		}
 		return ownerBuiltinPreparation{display: display, digest: digest, revision: change.revision,
 			modelProfileWrite: change.modelProfileWrite, profileAfter: change.profileAfter}, nil
 	}
 
-	var approval modelProfileApproval
+	var approval models.ModelProfileApproval
 	var err error
 	switch tool {
 	case "model_profile_switch":
@@ -139,18 +107,18 @@ func (s *Service) prepareOwnerBuiltin(ctx context.Context, machine, session, too
 		dec := json.NewDecoder(bytes.NewReader(input))
 		dec.DisallowUnknownFields()
 		if err = dec.Decode(&in); err == nil {
-			approval, err = s.prepareModelProfileSwitch(ctx, in.ID)
+			approval, err = s.models().PrepareModelProfileSwitch(ctx, in.ID)
 		}
 	case "model_profile_rollback":
 		var in struct{}
 		dec := json.NewDecoder(bytes.NewReader(input))
 		dec.DisallowUnknownFields()
 		if err = dec.Decode(&in); err == nil {
-			approval, err = s.prepareModelProfileRollback(ctx)
+			approval, err = s.models().PrepareModelProfileRollback(ctx)
 		}
 	case "model_profile_deactivate", "model_profile_clear":
-		if err = decodeManagedProfileJSON(input, &struct{}{}); err == nil {
-			approval, err = s.prepareModelProfileRemoval(ctx, tool)
+		if err = models.DecodeManagedProfileJSON(input, &struct{}{}); err == nil {
+			approval, err = s.models().PrepareModelProfileRemoval(ctx, tool)
 		}
 	default:
 		return ownerBuiltinPreparation{}, fmt.Errorf("%s is not a supported built-in write", tool)
@@ -158,7 +126,7 @@ func (s *Service) prepareOwnerBuiltin(ctx context.Context, machine, session, too
 	if err != nil {
 		return ownerBuiltinPreparation{}, err
 	}
-	return ownerBuiltinPreparation{display: approval.display, revision: &approval.revision, clearsProfiles: tool == "model_profile_clear"}, nil
+	return ownerBuiltinPreparation{display: approval.Display, digest: approval.Digest(), revision: &approval.Revision, clearsProfiles: tool == "model_profile_clear"}, nil
 }
 
 func ownerChangeMatches(change *ownChange, display, digest string, item ownerActionItem) bool {
@@ -181,7 +149,7 @@ func (s *Service) consumeOwnerBuiltin(ctx context.Context, machine, session, too
 		// built-in grant. Keep the ordinary direct-call path available.
 		return nil, nil
 	}
-	return book.consumeBuiltin(ctx, machine, session, tool, input)
+	return book.ConsumeBuiltin(ctx, machine, session, tool, input)
 }
 
 type ownerActionCompletedError struct{ err error }
@@ -203,7 +171,7 @@ func (s *Service) finishOwnerBuiltin(ctx context.Context, execution ownerActionE
 		completed = true
 		runErr = afterWrite.err
 	}
-	report, recordErr := book.finishBuiltin(ctx, execution, runErr, completed)
+	report, recordErr := book.FinishBuiltin(ctx, execution, runErr, completed)
 	if runErr != nil {
 		if recordErr != nil {
 			return "", fmt.Errorf("built-in batch item %d/%d failed: %v; recording the stopping point also failed: %v. Do not retry or execute later items", execution.Position, execution.Total, runErr, recordErr)

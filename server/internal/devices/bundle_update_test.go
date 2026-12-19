@@ -103,3 +103,16 @@ func TestDevicesTriggerBundleUpdate(t *testing.T) {
 		t.Fatal("expected error triggering bundle update while offline")
 	}
 }
+
+func TestNodeVersionMismatchLogForBundleManagedNode(t *testing.T) {
+	wantSkipped := "managed by Persona Link.app; hub node update skipped"
+	if got := nodeVersionMismatchLog(kindLink, proto.NodeInfo{UpdateManagedBy: proto.UpdateManagedByPersonaLinkApp}); got != wantSkipped {
+		t.Fatalf("UpdateManagedBy log = %q, want %q", got, wantSkipped)
+	}
+	if got := nodeVersionMismatchLog(kindLink, proto.NodeInfo{Protocol: nodeproto.Version, Capabilities: []string{nodeproto.MacBundleUpdate}}); got != wantSkipped {
+		t.Fatalf("MacBundleUpdate capability log = %q, want %q", got, wantSkipped)
+	}
+	if got := nodeVersionMismatchLog(kindLink, proto.NodeInfo{}); got != "an update is offered" {
+		t.Fatalf("standalone link node log = %q, want %q", got, "an update is offered")
+	}
+}

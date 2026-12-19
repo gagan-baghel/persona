@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -37,6 +39,7 @@ func TestParkReadyPRUsesCurrentHeadAndFreshFacts(t *testing.T) {
 	s, _, task := newSupervisedService(t)
 	holdDigest(s)
 	ctx := context.Background()
+	s.setTaskStage(ctx, task.ID, "review", externalPRSource) // its own PR: a PR it only waits on is not its to chase
 	if _, err := reviewErr(s, task.ID, externalPRParkArgs(externalPRSource)); err != nil {
 		t.Fatal(err)
 	}

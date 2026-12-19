@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -14,48 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// outcomeEnv is an assistant with a knowledge base whose weather App project keeps its code in box:/code/weather, and a
-// task (a todo from conversation conv1) whose agent box/s1 worked there and said reply last.
-func outcomeEnv(t *testing.T, st Store, reply string) (*Service, *fakeHub, Todo) {
-	t.Helper()
-	f := newFakeHub().withMachine()
-	f.setSessions("box", proto.Session{SessionID: "s1", Title: "修登录", Cwd: "/code/weather/ios"})
-	// The conversation that hands the task out, outside the health space: its outcome goes to a project (todo_scope.go).
-	f.setSessions("server", proto.Session{SessionID: "conv1", Title: "Persona", Assistant: true})
-	f.setItems(proto.Item{Kind: proto.KindText, Role: "assistant", Text: reply})
-	var s *Service
-	if st == nil {
-		s = newKBService(t, f)
-	} else {
-		s = newKBServiceOn(t, f, st)
-	}
-	e := kbEng(t, s)
-	if _, err := e.Apply(kb.KindProject, "天气 App", kb.Update{Dirs: []string{"box:/code/weather"}}); err != nil {
-		t.Fatal(err)
-	}
-	p, _ := e.Store.Project("天气-app")
-	p.OneLine = "天气 App 的 iOS 和安卓版"
-	// Seed an owner-written legacy OneLine. Ordinary PutProject now preserves that field on existing projects.
-	raw, err := json.Marshal(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(e.Store.Path(kb.KindProject, p.Slug, "meta.json"), raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	todo, err := s.createTodo(ctx, "修 · 登录页横屏崩溃", "iPad 横屏时登录页崩溃，修好并补测试", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.linkTodoAgent(ctx, todo.ID, "box", "s1", "修登录", "/code/weather/ios", "claude"); err != nil {
-		t.Fatal(err)
-	}
-	return s, f, todoNow(s, todo.ID)
-}
-
-const outcomeReply = "修好了：登录页在横屏时用了固定宽度。PR https://github.com/o/weather/pull/12 已合并。注意 iPad 模拟器要用原版的，瘦身的复现不了。"
 
 // A finished task's outcome, decisions and pitfalls go in its decisions (source outcome, once per completion) and its
 // project's timeline; the next new agent for the project gets them before its prompt.
@@ -389,7 +349,7 @@ func TestProjectContextSummaryUsesLongProjectBudget(t *testing.T) {
 	if start < 0 || end < 0 || end <= start {
 		t.Fatalf("summary section = %q", got)
 	}
-	summary := strings.TrimSpace(got[start+len("Project summary:\n") : end])
+	_, summary, _ := strings.Cut(strings.TrimSpace(got[start+len("Project summary:\n"):end]), "\n")
 	if len([]rune(summary)) != projectSummaryLongRunes || !strings.HasSuffix(summary, "…") {
 		t.Fatalf("summary has %d runes, want %d with an ellipsis", len([]rune(summary)), projectSummaryLongRunes)
 	}
@@ -444,18 +404,9 @@ func TestOutcomeLogLineKeepsLinks(t *testing.T) {
 	}
 }
 
-type phaseOutcomeStore struct {
-	*ctxAwareLinkStore
-	decisions []db.TodoDecisionRow
-}
-
-func (s *phaseOutcomeStore) ListTodoDecisions(context.Context, string, bool) ([]db.TodoDecisionRow, error) {
-	return append([]db.TodoDecisionRow(nil), s.decisions...), nil
-}
-
 func TestTodoOutcomeAfterReopening(t *testing.T) {
 	ctx := context.Background()
-	store := &phaseOutcomeStore{ctxAwareLinkStore: newCtxAwareLinkStore()}
+	store := newCtxAwareLinkStore()
 	s := newServiceOn(t, newFakeHub(), store)
 	first := time.Date(2026, 11, 14, 1, 0, 0, 0, time.UTC)
 	second := first.Add(time.Hour)

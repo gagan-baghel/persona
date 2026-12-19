@@ -1,0 +1,5 @@
+{
+  "title": "屏蔽的 Codex 配置目录",
+  "block": "在 {machine} 上屏蔽 Codex 配置目录 {path}（里面的会话不再出现在 Agents，且不再扫描或写入 hooks；文件不动）",
+  "unblock": "在 {machine} 上取消屏蔽 Codex 配置目录 {path}（里面的会话可重新出现在 Agents）"
+}

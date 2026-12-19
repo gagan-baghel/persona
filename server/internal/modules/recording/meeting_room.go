@@ -3,21 +3,20 @@ package recording
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
-	"github.com/nwverse/persona/server/internal/kbwire"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"path"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/recording/livealgo"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/kbwire"
+	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -31,7 +30,7 @@ import (
 // Its state is meeting.json's (recordingwire.MeetingRoom): none until the role is not off, then starting (made once, also across
 // a restart: the creation is written as pending, under a session id derived from the recording, before the node is
 // asked), ready, or unavailable with a problem (machine_offline and start_failed retried every minute); ended at the
-// meeting's end; deleted at the transcript's cut or with the recording (meetingRoomsSweep). The feeder looks at a
+// meeting's end; deleted at the transcript's cut or with the recording (RoomsSweep). The feeder looks at a
 // room meeting as it looks at an attended one (attendLook → roomLook): it moves the room along and feeds it batches.
 
 // purposeMeetingRoom is the model purpose a room starts on (#7980, the In-meeting conversation): the main chat's
@@ -64,33 +63,38 @@ const (
 )
 
 // meetingSessionID is the session id of recording's conversation part: a UUID derived from both, so a creation asked
-// again after a restart asks for the same one.
+// again after a restart asks for the same one. The derivation is livealgo.MeetingSessionID.
 func meetingSessionID(recording, part string) string {
-	sum := sha256.Sum256([]byte("persona-meeting:" + part + ":" + strings.ToLower(recording)))
-	sum[6], sum[8] = sum[6]&0x0f|0x40, sum[8]&0x3f|0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
+	return livealgo.MeetingSessionID(recording, part)
 }
 
 // meetingEnd is when recording r's meeting is over for its room ("The meeting's end"): the first upload carrying both
 // ended_at and complete, else feedEndWait after the first one carrying ended_at; a meeting no upload ended is over
 // feedStale after its last upload, and a trimmed one has ended. Zero while none of these has come; due says it has.
+// The rule is livealgo.MeetingEnd; the stored recording/live shapes are mapped onto the pure snapshot.
 func meetingEnd(r recordingwire.Recording, l recordingwire.Live, now time.Time) (at time.Time, due bool) {
-	switch {
-	case r.Trimmed():
-		return now, true
-	case r.EndedAt != nil && r.Complete:
-		return cmp.Or(l.EndedAt, now), true
-	case !l.EndedAt.IsZero():
-		at = l.EndedAt.Add(feedEndWait)
-	default:
-		at = feedLatest(r.Updated, l.EndedAt).Add(feedStale)
-	}
-	return at, !now.Before(at)
+	return livealgo.MeetingEnd(livealgo.MeetingEndInput{
+		Trimmed:     r.Trimmed(),
+		EndedAtSet:  r.EndedAt != nil,
+		Complete:    r.Complete,
+		LiveEndedAt: l.EndedAt,
+		Updated:     r.Updated,
+	}, now)
+}
+
+// A room reads images from the same knowledge base that tracks their delivery.
+type roomStore struct {
+	writers *writers.Writers
+	// photoImage and artifactImage read one whole legacy media asset through
+	// KBDocStore.GetAsset (reserved photo-<n> / artifact-<n> ids), preserving
+	// the historical not-found/deleted error classifications.
+	photoImage, artifactImage func(ctx context.Context, id string, n int) (string, []byte, error)
 }
 
 // roomLook is attendLook for a room meeting: it moves the room along (starting it, retrying it, ending it) and feeds
 // it what is due; when to look again (zero: when it next changes).
-func (s *Recordings) roomLook(ctx context.Context, e *kb.Engine, id string, l recordingwire.Live, r recordingwire.Recording, now time.Time) time.Time {
+func (s *Recordings) roomLook(ctx context.Context, store roomStore, id string, l recordingwire.Live, r recordingwire.Recording, now time.Time) time.Time {
+	w := store.writers
 	room := r.Conv.Room
 	endAt, ended := meetingEnd(r, l, now)
 	var next time.Time
@@ -102,23 +106,23 @@ func (s *Recordings) roomLook(ctx context.Context, e *kb.Engine, id string, l re
 		if ended || !r.Attending() {
 			return time.Time{} // none: the role has been off from the start, also after the end
 		}
-		return feedEarliest(s.roomStart(ctx, e, id, now), next)
+		return feedEarliest(s.roomStart(ctx, w, id, now), next)
 	case recordingwire.RoomStarting:
 		switch {
 		case ended:
-			s.roomSet(e, id, func(rm *recordingwire.MeetingRoom) { rm.State = recordingwire.RoomEnded })
+			s.roomSet(w, id, func(rm *recordingwire.MeetingRoom) { rm.State = recordingwire.RoomEnded })
 			return time.Time{}
 		case now.Sub(room.StartingAt) >= roomStartWithin:
-			s.roomSet(e, id, func(rm *recordingwire.MeetingRoom) {
+			s.roomSet(w, id, func(rm *recordingwire.MeetingRoom) {
 				rm.State, rm.Problem, rm.Pending, rm.RetryAt = recordingwire.RoomUnavailable, recordingwire.RoomStartFailed, false, now.Add(roomRetry)
 			})
 			s.roomAsksFallBack(id)
 			return feedEarliest(now.Add(roomRetry), next)
 		}
-		return feedEarliest(s.roomStart(ctx, e, id, now), next)
+		return feedEarliest(s.roomStart(ctx, w, id, now), next)
 	case recordingwire.RoomUnavailable:
 		if ended {
-			s.roomSet(e, id, func(rm *recordingwire.MeetingRoom) { rm.State = recordingwire.RoomEnded })
+			s.roomSet(w, id, func(rm *recordingwire.MeetingRoom) { rm.State = recordingwire.RoomEnded })
 			return time.Time{}
 		}
 		if room.Problem != recordingwire.RoomMachineOffline && room.Problem != recordingwire.RoomStartFailed {
@@ -130,22 +134,22 @@ func (s *Recordings) roomLook(ctx context.Context, e *kb.Engine, id string, l re
 		if now.Before(room.RetryAt) {
 			return feedEarliest(room.RetryAt, next)
 		}
-		s.roomSet(e, id, func(rm *recordingwire.MeetingRoom) {
+		s.roomSet(w, id, func(rm *recordingwire.MeetingRoom) {
 			rm.State, rm.StartingAt, rm.Pending = recordingwire.RoomStarting, now, true
 		})
-		return feedEarliest(s.roomStart(ctx, e, id, now), next)
+		return feedEarliest(s.roomStart(ctx, w, id, now), next)
 	case recordingwire.RoomReady:
 		if ended {
-			return s.roomEnding(ctx, e, id, l, r, now)
+			return s.roomEnding(ctx, store, id, l, r, now)
 		}
-		return feedEarliest(s.roomFeed(ctx, e, id, l, r, now, false), next)
+		return feedEarliest(s.roomFeed(ctx, store, id, l, r, now, false), next)
 	}
 	return time.Time{} // ended, deleted: nothing more until the sweep deletes it
 }
 
 // roomSet changes recording id's room with fn (writers.MeetingUpdate); what it is after, false when it could not be written.
-func (s *Recordings) roomSet(e *kb.Engine, id string, fn func(rm *recordingwire.MeetingRoom)) (recordingwire.MeetingRoom, bool) {
-	m, err := writersOf(e).MeetingUpdate(id, func(m *recordingwire.Meeting, _ recordingwire.Recording) error {
+func (s *Recordings) roomSet(w *writers.Writers, id string, fn func(rm *recordingwire.MeetingRoom)) (recordingwire.MeetingRoom, bool) {
+	m, err := w.MeetingUpdate(id, func(m *recordingwire.Meeting, _ recordingwire.Recording) error {
 		if m.Room == nil {
 			return errNoRoom
 		}
@@ -165,10 +169,10 @@ var errNoRoom = errors.New("not a room meeting")
 
 // roomStart starts recording id's room, or settles a start a restart left pending: under the session id derived
 // from the recording, written as pending first, so the node makes it once ("Made once"). When to look again.
-func (s *Recordings) roomStart(ctx context.Context, e *kb.Engine, id string, now time.Time) time.Time {
+func (s *Recordings) roomStart(ctx context.Context, w *writers.Writers, id string, now time.Time) time.Time {
 	machine := s.settings(ctx).MachineID
 	sid := meetingSessionID(id, partRoom)
-	room, ok := s.roomSet(e, id, func(rm *recordingwire.MeetingRoom) {
+	room, ok := s.roomSet(w, id, func(rm *recordingwire.MeetingRoom) {
 		if rm.State == "" || rm.State == recordingwire.RoomNone {
 			rm.Batching = recordingwire.RoomBatchingLean // started by this manager: lean batches (meeting_room_lean.go)
 		}
@@ -184,7 +188,7 @@ func (s *Recordings) roomStart(ctx context.Context, e *kb.Engine, id string, now
 	}
 	machine = cmp.Or(room.MachineID, machine)
 	unavailable := func(problem string) time.Time {
-		s.roomSet(e, id, func(rm *recordingwire.MeetingRoom) {
+		s.roomSet(w, id, func(rm *recordingwire.MeetingRoom) {
 			rm.State, rm.Problem, rm.Pending, rm.RetryAt = recordingwire.RoomUnavailable, problem, false, now.Add(roomRetry)
 		})
 		s.roomAsksFallBack(id)
@@ -196,7 +200,7 @@ func (s *Recordings) roomStart(ctx context.Context, e *kb.Engine, id string, now
 	if _, online := s.attendeeMachine(ctx, machine); !online {
 		return unavailable(recordingwire.RoomMachineOffline)
 	}
-	_, r, err := writersOf(e).MeetingRead(id)
+	_, r, err := w.MeetingRead(id)
 	if err != nil {
 		return time.Time{}
 	}
@@ -211,8 +215,9 @@ func (s *Recordings) roomStart(ctx context.Context, e *kb.Engine, id string, now
 		}
 		return now.Add(feedBusyPoll) // tried again while it may still be ready in time
 	}
-	s.roomSet(e, id, func(rm *recordingwire.MeetingRoom) {
+	s.roomSet(w, id, func(rm *recordingwire.MeetingRoom) {
 		rm.State, rm.Problem, rm.Pending, rm.MachineID, rm.SessionID, rm.Started = recordingwire.RoomReady, "", false, machine, got, true
+		rm.Told = r.AttendanceRole() // the role its first message named (roomHeader)
 	})
 	s.meetingKick(id) // the meeting so far, and the asks that waited for it
 	return time.Time{}
@@ -225,11 +230,22 @@ func (s *Recordings) roomStart(ctx context.Context, e *kb.Engine, id string, now
 func (s *Recordings) roomCreate(ctx context.Context, machine, sid string, r recordingwire.Recording) (string, string, error) {
 	lang := cmp.Or(strings.TrimSpace(r.Language), string(s.lang(ctx)))
 	lean := r.Conv != nil && r.Conv.Room != nil && r.Conv.Room.Batching >= recordingwire.RoomBatchingLean // an older room keeps its own
-	md := prompts.RenderMeetingRoomClaudeMD(prompts.MeetingRoomClaudeMD{Owner: s.owner(ctx), Language: lang, Lean: lean})
+	wantWebRead := s.meetingPolicy(ctx).RoomWebRead
+	owner := s.owner(ctx)
+	assistantName := s.hello(ctx).AssistantName
+	renderMD := func(webSearch, webRead bool) string {
+		return prompts.RenderMeetingRoomClaudeMD(prompts.MeetingRoomClaudeMD{
+			Owner: owner, Assistant: assistantName, Language: lang, Lean: lean,
+			WebSearch: webSearch, WebRead: webRead,
+		})
+	}
+	md := renderMD(false, false)
 	var prep struct {
 		Cwd      string `json:"cwd"`
 		Kind     string `json:"kind"`
 		StartIDs bool   `json:"start_ids"`
+		MaxTools int    `json:"max_tools"`
+		WebRead  bool   `json:"web_read"`
 	}
 	dir := path.Join(meetingRoomDir, string(r.ID))
 	if err := s.call(ctx, machine, DeviceAssistantGuestPrepare, map[string]any{"dir": dir, "claude_md": md, "kind": guestKindMeeting}, &prep); err != nil {
@@ -244,23 +260,38 @@ func (s *Recordings) roomCreate(ctx context.Context, machine, sid string, r reco
 	if prep.Kind != guestKindMeeting || !prep.StartIDs || prep.Cwd == "" {
 		return "", recordingwire.RoomNodeTooOld, nil // an older node: it would start an ordinary guest, with the owner's setup
 	}
-	if err := s.guestSetRoom(ctx, machine, sid, string(r.ID)); err != nil {
+	allowWebRead := wantWebRead && prep.WebRead
+	if prep.WebRead {
+		var ignored struct{}
+		if err := s.call(ctx, machine, DeviceAssistantGuestPrepare, map[string]any{
+			"dir":       dir,
+			"claude_md": renderMD(prep.WebRead, allowWebRead),
+			"kind":      guestKindMeeting,
+		}, &ignored); err != nil {
+			if errors.Is(err, ErrNoDevice) || offlineErr(err) {
+				return "", recordingwire.RoomMachineOffline, nil
+			}
+			return "", "", err
+		}
+	}
+	roomTools := meetingRoomStartToolNames(prep.MaxTools, s.h.RoomWorkTools())
+	if err := s.guestSetRoom(ctx, machine, sid, string(r.ID), roomTools...); err != nil {
 		return "", "", err // its tool calls could not be told from an ordinary guest's
 	}
 	s.originSet(ctx, machine, sid, OriginMeeting, string(r.ID), "")
 	s.titleFixed(machine, sid, r.StartedAt, titleMeeting, feedMeetingName(r, s.location(ctx)))
 	text := prompts.RenderMeetingRoomHeader(roomHeader(r, lang, s.location(ctx)))
 	params := map[string]any{"cwd": prep.Cwd, "text": text, "new_session_id": sid, "is_main": false,
-		"guest":          map[string]any{"tools": meetingRoomToolNames(), "kind": guestKindMeeting},
+		"guest":          map[string]any{"tools": roomTools, "kind": guestKindMeeting, "web_read": allowWebRead},
 		"message_source": &proto.MessageSource{Kind: proto.SourceMeeting, Title: feedMeetingName(r, s.location(ctx))},
 		"client_msg_id":  "meeting-" + r.ID}
 	// The In-meeting conversation's launcher and model (the main chat's while it follows it). A room keeps them until
 	// it is deleted.
-	if err := s.applyModel(ctx, purposeMeetingRoom, params); err != nil {
+	if err := s.h.ApplyModel(ctx, purposeMeetingRoom, params); err != nil {
 		return "", "", err
 	}
 	delete(params, "permission_mode")
-	finish := s.beginAssistantStart(machine)
+	finish := s.h.BeginAssistantStart(machine)
 	defer finish()
 	var res struct {
 		SessionID    string `json:"session_id"`
@@ -287,11 +318,11 @@ func (s *Recordings) roomCreate(ctx context.Context, machine, sid string, r reco
 		}
 		// A verified guest-isolated runtime uses its own runtime-prefixed session ID; mirror room ownership onto it so
 		// follow-up turns, feeds, and teardown address the live runtime session directly (#20011).
-		if err := s.guestSetRoom(ctx, machine, res.SessionID, string(r.ID)); err != nil {
+		if err := s.guestSetRoom(ctx, machine, res.SessionID, string(r.ID), roomTools...); err != nil {
 			return "", "", err
 		}
 		s.originSet(ctx, machine, res.SessionID, OriginMeeting, string(r.ID), "")
-		// Drop the placeholder origin so meetingRoomsSweep tracks only the adopted runtime session and never
+		// Drop the placeholder origin so RoomsSweep tracks only the adopted runtime session and never
 		// misclassifies sid as an orphan to delete. Keep the sid guest mapping until roomDelete so node-side
 		// GuestRoomID MCP lookups keep resolving for the room's lifetime.
 		s.originDrop(ctx, sid)
@@ -343,34 +374,49 @@ func guestAgentRefused(err error) bool {
 // soon. A room started with lean batches gets one at most every two minutes, the lists only at the boundaries, and its
 // scheduled compaction (meeting_room_lean.go), which holds the photos and the batch while it may run. When to look
 // again; with end, zero once the end batch went (or there was none to send) and no photo message is left failing.
-func (s *Recordings) roomFeed(ctx context.Context, e *kb.Engine, id string, l recordingwire.Live, r recordingwire.Recording, now time.Time, end bool) (next time.Time) {
+func (s *Recordings) roomFeed(ctx context.Context, store roomStore, id string, l recordingwire.Live, r recordingwire.Recording, now time.Time, end bool) (next time.Time) {
+	w := store.writers
 	room := r.Conv.Room
 	lean := room.Batching >= recordingwire.RoomBatchingLean
 	if !r.Attending() {
-		s.attendNote(e, id, func(l *recordingwire.Live) { l.FedTo, l.Problem = nil, "" }) // turned on again: the meeting so far
-		_, withdraw := writersOf(e).PhotosForRoom(id)
+		s.attendNote(w, id, func(l *recordingwire.Live) { l.FedTo, l.Problem = nil, "" }) // turned on again: the meeting so far
+		_, withdraw := w.PhotosForRoom(id)
 		if lean && !room.Lean.CompactStartedAt.IsZero() && len(withdraw) > 0 {
 			// A compaction asked of the node holds the withdrawals too: settled here, none is started.
-			if at, held, _ := s.roomCompaction(ctx, e, id, l, r, now, false, true, s.roomRowRead(ctx, room)); held {
+			if at, held, _ := s.roomCompaction(ctx, w, id, l, r, now, false, true, s.roomRowRead(ctx, room)); held {
 				return at
 			}
 		}
-		next, _ = s.roomPhotos(ctx, e, id, r, now, nil, withdraw, nil)
+		next, _ = s.roomPhotos(ctx, store, id, r, now, nil, withdraw, nil)
 		return next
 	}
 	if roomAskWaiting(l) {
 		// An ask a restart left pending is taken up again here too (settleAsksLocked), not only when the asks are
 		// read: a phone that only streams lines reads none, and the batches, the end batch too, would wait for it.
-		if fresh, _, err := s.asksRead(e, id); err == nil {
+		if fresh, _, err := s.asksRead(w, id); err == nil {
 			l = fresh
 		}
 	}
 	if roomAskWaiting(l) {
 		return now.Add(feedBusyPoll) // an ask goes first; the batch after it
 	}
-	queued, withdraw := writersOf(e).PhotosForRoom(id)
+	queued, withdraw := w.PhotosForRoom(id)
+	artQueuedAll := w.ArtifactsForRoom(id)
+	var artQueued []recordingwire.RoomArtifact
+	var artNext time.Time
 	if end {
 		queued = nil // none after the meeting's end
+	} else {
+		for _, a := range artQueuedAll {
+			if !a.NotBefore.IsZero() && now.Before(a.NotBefore) {
+				artNext = feedEarliest(artNext, a.NotBefore)
+				continue
+			}
+			artQueued = append(artQueued, a)
+		}
+	}
+	if !artNext.IsZero() {
+		defer func() { next = feedEarliest(next, artNext) }()
 	}
 	every, ln := feedBatchEvery, room.Lean
 	var rd *roomRead      // a lean room's row, read once for the look's checks
@@ -379,19 +425,31 @@ func (s *Recordings) roomFeed(ctx context.Context, e *kb.Engine, id string, l re
 		every = roomLeanEvery
 		read := s.roomRowRead(ctx, room)
 		var held bool
-		if compact, held, ln = s.roomCompaction(ctx, e, id, l, r, now, !end, len(queued) > 0 || len(withdraw) > 0, read); held {
-			return compact // the photos and the batch wait for the compaction, as for a turn
+		if compact, held, ln = s.roomCompaction(ctx, w, id, l, r, now, !end, len(queued) > 0 || len(withdraw) > 0 || len(artQueued) > 0, read); held {
+			return compact // the photos, artifacts and batch wait for the compaction, as for a turn
 		}
 		defer func() { next = feedEarliest(next, compact) }()
 		rd = &read
 	}
-	photos, held := s.roomPhotos(ctx, e, id, r, now, queued, withdraw, rd)
+	// A role changed since the room was last told goes first: the photos, artifacts and batch after its turn (#28665).
+	if at, held := s.roomRole(ctx, w, id, r, now, rd); held {
+		return at
+	}
+	photos, held := s.roomPhotos(ctx, store, id, r, now, queued, withdraw, rd)
 	if held {
 		return photos // the batch waits for the photo's turn
 	}
 	defer func() { next = feedEarliest(next, photos) }() // a photo message failing: tried again first at the next look
 	if len(queued) > 0 || len(withdraw) > 0 {
-		rd = nil // a photo message may have gone: the batch reads the room's row again
+		rd = nil // a photo message may have gone: the next send reads the room's row again
+	}
+	artifacts, artHeld := s.roomArtifacts(ctx, store, id, r, now, artQueued, rd)
+	if artHeld {
+		return artifacts // the batch waits for the shared artifact's turn
+	}
+	defer func() { next = feedEarliest(next, artifacts) }()
+	if len(artQueued) > 0 {
+		rd = nil // an artifact message may have gone: the batch reads the room's row again
 	}
 	if !end && !l.FedAt.IsZero() && now.Before(l.FedAt.Add(every)) {
 		return l.FedAt.Add(every)
@@ -419,12 +477,12 @@ func (s *Recordings) roomFeed(ctx context.Context, e *kb.Engine, id string, l re
 	b.answers = slices.DeleteFunc(b.answers, func(a recordingwire.LiveAsk) bool { return a.Via == recordingwire.AskViaRoom })
 	if b.empty() {
 		if end && l.FedTo == nil {
-			s.attendNote(e, id, func(l *recordingwire.Live) { l.EndFed = true })
+			s.attendNote(w, id, func(l *recordingwire.Live) { l.EndFed = true })
 			return time.Time{}
 		}
 		if !end {
 			if !fresh && b.upto > l.Fed {
-				s.attendNote(e, id, func(l *recordingwire.Live) { l.Fed = max(l.Fed, b.upto) })
+				s.attendNote(w, id, func(l *recordingwire.Live) { l.Fed = max(l.Fed, b.upto) })
 			}
 			return time.Time{}
 		}
@@ -446,7 +504,7 @@ func (s *Recordings) roomFeed(ctx context.Context, e *kb.Engine, id string, l re
 		return now.Add(feedRetry)
 	}
 	fedTo := target.ref
-	s.attendNote(e, id, func(l *recordingwire.Live) {
+	s.attendNote(w, id, func(l *recordingwire.Live) {
 		if fresh {
 			l.Fed = b.upto
 		} else {
@@ -463,7 +521,7 @@ func (s *Recordings) roomFeed(ctx context.Context, e *kb.Engine, id string, l re
 		}
 	})
 	if lean {
-		ln = s.roomBatchNote(e, id, b, sent, ln)
+		ln = s.roomBatchNote(w, id, b, sent, ln)
 		if fresh { // the feed position after it, as noted above: the span is read up to it
 			l.Fed = b.upto
 		} else {
@@ -492,16 +550,17 @@ func roomAskWaiting(l recordingwire.Live) bool {
 // roomEnding ends a ready room at the meeting's end: with the role on, it gets the end batch and turns ended once
 // that turn ends, feedEndWait after the end at the latest (an end batch not delivered by then is dropped); with the
 // role off at once.
-func (s *Recordings) roomEnding(ctx context.Context, e *kb.Engine, id string, l recordingwire.Live, r recordingwire.Recording, now time.Time) time.Time {
+func (s *Recordings) roomEnding(ctx context.Context, store roomStore, id string, l recordingwire.Live, r recordingwire.Recording, now time.Time) time.Time {
+	w := store.writers
 	room := r.Conv.Room
 	if room.EndingAt.IsZero() {
-		if rm, ok := s.roomSet(e, id, func(rm *recordingwire.MeetingRoom) { rm.EndingAt = now }); ok {
+		if rm, ok := s.roomSet(w, id, func(rm *recordingwire.MeetingRoom) { rm.EndingAt = now }); ok {
 			room = &rm
 		}
 	}
 	deadline := room.EndingAt.Add(feedEndWait)
 	done := func() time.Time {
-		s.roomSet(e, id, func(rm *recordingwire.MeetingRoom) { rm.State = recordingwire.RoomEnded })
+		s.roomSet(w, id, func(rm *recordingwire.MeetingRoom) { rm.State = recordingwire.RoomEnded })
 		s.roomAsksFallBack(id)
 		return time.Time{}
 	}
@@ -515,8 +574,8 @@ func (s *Recordings) roomEnding(ctx context.Context, e *kb.Engine, id string, l 
 		}
 		return feedEarliest(now.Add(feedBusyPoll), deadline)
 	}
-	next := s.roomFeed(ctx, e, id, l, r, now, true)
-	if l2, _, err := writersOf(e).LiveRead(id); err == nil && l2.EndFed && l2.FedTo == nil {
+	next := s.roomFeed(ctx, store, id, l, r, now, true)
+	if l2, _, err := w.LiveRead(id); err == nil && l2.EndFed && l2.FedTo == nil {
 		return done() // nothing was ever said to it: no end to tell
 	}
 	return feedEarliest(cmp.Or(next, now.Add(feedBusyPoll)), deadline)
@@ -539,18 +598,19 @@ func (s *Recordings) roomAsksFallBack(id string) {
 	s.room.wake(id)
 }
 
-// meetingRoomsSweep deletes the rooms whose transcript is cut ("Deletion"), at every retention pass: a room of a
+// RoomsSweep deletes the rooms whose transcript is cut ("Deletion"), at every retention pass: a room of a
 // trimmed recording, and one its origin record names for a recording that is gone, trimmed, or whose meeting.json does
 // not name it (an older manager's trim or delete after a rollback removed the file). A node offline or too old for
 // assistant.guest_delete is asked again at the next pass; the room stays ended meanwhile.
-func (s *Recordings) meetingRoomsSweep(ctx context.Context, e *kb.Engine) {
-	if e == nil || e.Store.ReadOnly() {
+func (s *Recordings) RoomsSweep(ctx context.Context, p recordingwire.Provider) {
+	w := writers.Of(p)
+	if w == nil {
 		return
 	}
 	type room struct{ recording, machine, session string }
 	var rooms []room
 	seen := map[string]bool{}
-	for _, r := range writersOf(e).RoomMeetings() {
+	for _, r := range w.RoomMeetings() {
 		rm := r.Conv.Room
 		if r.Trimmed() && rm.SessionID != "" && rm.State != recordingwire.RoomDeleted {
 			rooms = append(rooms, room{string(r.ID), rm.MachineID, rm.SessionID})
@@ -561,7 +621,7 @@ func (s *Recordings) meetingRoomsSweep(ctx context.Context, e *kb.Engine) {
 		if seen[o.session] {
 			continue
 		}
-		m, r, err := writersOf(e).MeetingRead(o.ref)
+		m, r, err := w.MeetingRead(o.ref)
 		switch {
 		case errors.Is(err, kbwire.ErrNotFound), errors.Is(err, recordingwire.ErrRecordingDeleted):
 		case err != nil:
@@ -573,26 +633,26 @@ func (s *Recordings) meetingRoomsSweep(ctx context.Context, e *kb.Engine) {
 		rooms = append(rooms, room{o.ref, o.machine, o.session})
 	}
 	for _, rm := range rooms {
-		s.roomDelete(ctx, e, rm.recording, rm.machine, rm.session)
+		s.roomDelete(ctx, w, rm.recording, rm.machine, rm.session)
 	}
 }
 
 // roomDelete deletes recording's room session on machine: the node removes its transcript and files, the hub forgets
 // it, and meeting.json says deleted (while the recording keeps one). False when the node could not be asked.
-func (s *Recordings) roomDelete(ctx context.Context, e *kb.Engine, recording, machine, session string) bool {
+func (s *Recordings) roomDelete(ctx context.Context, w *writers.Writers, recording, machine, session string) bool {
 	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	err := s.call(dctx, machine, DeviceAssistantGuestDelete, map[string]any{"dir": path.Join(meetingRoomDir, recording), "session_id": session}, nil)
 	if err != nil {
 		s.logf("meeting %s: delete its room: %v", short(recording), err)
-		s.roomSet(e, recording, func(rm *recordingwire.MeetingRoom) {
+		s.roomSet(w, recording, func(rm *recordingwire.MeetingRoom) {
 			if rm.SessionID == session && rm.State != recordingwire.RoomDeleted {
 				rm.State = recordingwire.RoomEnded // a copy is still on the assistant's computer
 			}
 		})
 		return false
 	}
-	s.roomSet(e, recording, func(rm *recordingwire.MeetingRoom) {
+	s.roomSet(w, recording, func(rm *recordingwire.MeetingRoom) {
 		if rm.SessionID == session {
 			rm.State, rm.Problem, rm.MachineID, rm.SessionID, rm.Pending = recordingwire.RoomDeleted, "", "", "", false
 		}
@@ -626,5 +686,5 @@ func (s *Recordings) roomRefusesSend(ctx context.Context, machine, session, lang
 	if err == nil && m.Room != nil && m.Room.SessionID == session && m.Room.State != recordingwire.RoomEnded && m.Room.State != recordingwire.RoomDeleted {
 		return nil
 	}
-	return &rpc.Error{Code: CodeMeetingEnded, Message: i18n.T(s.appLang(ctx, lang), "assistant-meeting.meeting_ended")}
+	return &rpc.Error{Code: CodeMeetingEnded, Message: i18n.T(s.h.AppLang(ctx, lang), "assistant-meeting.meeting_ended")}
 }

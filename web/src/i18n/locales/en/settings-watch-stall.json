@@ -1,0 +1,10 @@
+{
+  "title": "Watch stall guard",
+  "enable": "Wake the supervisor when a watch waits too long or its reading stays unchanged",
+  "hint": "On by default. A watch past its maximum wait, or returning the same output for longer than the unchanged-reading limit, wakes its supervisor with the elapsed time, bound and latest reading. If the supervisor does not act within the escalation window, the main conversation is told once. Off restores the previous hit/failure-only behavior.",
+  "max_wait": "Default maximum wait (minutes)",
+  "stall_after": "Unchanged-reading limit (minutes)",
+  "escalate": "Supervisor escalation window (minutes)",
+  "minutes_hint": "{min}–{max}; 0 disables the default for this detector (per-watch values still apply)",
+  "unconfirmed": "The Persona server did not confirm the watch stall setting. Reload before trying again."
+}

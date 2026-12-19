@@ -1,0 +1,10 @@
+{
+  "untitled": "System event summary",
+  "source": "Source: {source}",
+  "stored_on_hub": "Summary shown here. Full details are saved on the Persona server.",
+  "open_link": "Open source link",
+  "status_relayed": "Relayed",
+  "status_fyi": "FYI",
+  "status_forwarded": "Forwarded",
+  "status_update": "Update"
+}

@@ -1,71 +1,17 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// dispatchPolicyHarness is an assistant with five conversations: the main one, a leader, the background supervisor,
-// the scheduled task's own conversation and an ordinary side conversation. All ids are placeholders.
-type dispatchPolicyHarness struct {
-	*spawnHarness
-	mainID   string
-	leaderID string
-	bgID     string
-	patrolID string
-	sideID   string
-}
-
-func newDispatchPolicyHarness(t *testing.T) *dispatchPolicyHarness {
-	t.Helper()
-	return newDispatchPolicyHarnessOn(t, &memStore{})
-}
-
-// newDispatchPolicyHarnessOn is newDispatchPolicyHarness with st as its database.
-func newDispatchPolicyHarnessOn(t *testing.T, st Store) *dispatchPolicyHarness {
-	t.Helper()
-	h := newSpawnHarnessOn(t, st)
-	h.f.hello.Locale = string(i18n.En) // assertions below match the English refusal catalog
-	d := &dispatchPolicyHarness{
-		spawnHarness: h,
-		mainID:       "main-dp-1",
-		leaderID:     "leader-dp-1",
-		bgID:         "bg-dp-1",
-		patrolID:     "patrol-dp-1",
-		sideID:       "side-dp-1",
-	}
-	setSettings(t, h.s, func(v *Settings) {
-		v.Main = d.mainID
-		v.Leaders = []string{d.leaderID}
-		v.BackgroundSupervisor = d.bgID
-	})
-	for _, id := range []string{d.mainID, d.leaderID, d.bgID, d.patrolID, d.sideID} {
-		h.f.known[id] = true
-	}
-	h.f.setSessions("server",
-		proto.Session{MachineID: "server", SessionID: d.mainID, Assistant: true, Status: proto.StatusIdle},
-		proto.Session{MachineID: "server", SessionID: d.leaderID, Assistant: true, Status: proto.StatusIdle},
-		proto.Session{MachineID: "server", SessionID: d.bgID, Assistant: true, Status: proto.StatusIdle},
-		proto.Session{MachineID: "server", SessionID: d.patrolID, Assistant: true, Status: proto.StatusIdle},
-		proto.Session{MachineID: "server", SessionID: d.sideID, Assistant: true, Status: proto.StatusIdle},
-	)
-	sc := h.s.loadSchedule(context.Background())
-	sc.mu.Lock()
-	sc.tasks = append(sc.tasks, Task{
-		ID: "task_patrol", Title: "rounds", Prompt: "p", Repeat: repeatInterval, EveryMinutes: 30,
-		Enabled: true, RunMachineID: "server", RunSessionID: d.patrolID,
-	})
-	sc.mu.Unlock()
-	return d
-}
 
 // scheduledPolicy denies every guardable action of a scheduled conversation, with the rule's own note.
 func scheduledPolicy(expiry *time.Time) *DispatchPolicy {
@@ -80,18 +26,6 @@ func scheduledPolicy(expiry *time.Time) *DispatchPolicy {
 		}},
 		ExpiresAt: expiry,
 	}
-}
-
-func (d *dispatchPolicyHarness) putPolicy(t *testing.T, p *DispatchPolicy) {
-	t.Helper()
-	setSettings(t, d.s, func(v *Settings) { v.DispatchPolicy = p })
-}
-
-func (d *dispatchPolicyHarness) tool(t *testing.T, session, name string, args string) proto.ToolResult {
-	t.Helper()
-	return d.s.Tool(context.Background(), ToolCall{
-		MachineID: "server", SessionID: session, Name: name, Arguments: json.RawMessage(args),
-	})
 }
 
 func TestDispatchPolicyClassifiesConversations(t *testing.T) {
@@ -158,10 +92,10 @@ func TestDispatchPolicyRefusesScheduledConversationDispatch(t *testing.T) {
 
 	// Deleting, cancelling or scheduling tasks is refused too: changing the schedule would let the still-running
 	// turn alter or drop its scheduled class and bypass the policy.
-	sc := d.s.loadSchedule(context.Background())
-	sc.mu.Lock()
-	beforeCount := len(sc.tasks)
-	sc.mu.Unlock()
+	sc := d.s.schedule().LoadSchedule(context.Background())
+	sc.Mu.Lock()
+	beforeCount := len(sc.Tasks)
+	sc.Mu.Unlock()
 	for _, tc := range []struct {
 		name string
 		args string
@@ -176,16 +110,16 @@ func TestDispatchPolicyRefusesScheduledConversationDispatch(t *testing.T) {
 			t.Fatalf("%s: refusal expected, got %+v", tc.name, res)
 		}
 	}
-	sc = d.s.loadSchedule(context.Background())
-	sc.mu.Lock()
+	sc = d.s.schedule().LoadSchedule(context.Background())
+	sc.Mu.Lock()
 	kept := false
-	for _, task := range sc.tasks {
+	for _, task := range sc.Tasks {
 		if task.ID == "task_patrol" {
 			kept = true
 		}
 	}
-	afterCount := len(sc.tasks)
-	sc.mu.Unlock()
+	afterCount := len(sc.Tasks)
+	sc.Mu.Unlock()
 	if !kept {
 		t.Fatal("the refused call deleted the scheduled task")
 	}
@@ -194,10 +128,10 @@ func TestDispatchPolicyRefusesScheduledConversationDispatch(t *testing.T) {
 	}
 
 	// Even once the task is gone (deleted by the owner in the app), the origin book keeps the turn's class.
-	sc = d.s.loadSchedule(context.Background())
-	sc.mu.Lock()
-	sc.tasks = nil
-	sc.mu.Unlock()
+	sc = d.s.schedule().LoadSchedule(context.Background())
+	sc.Mu.Lock()
+	sc.Tasks = nil
+	sc.Mu.Unlock()
 	d.s.originSet(context.Background(), "server", d.patrolID, OriginTask, "task_patrol", "")
 	if got := d.s.dispatchConversationClass(context.Background(), "server", d.patrolID); got != dispatchClassScheduled {
 		t.Fatalf("the turn dropped to %q after its task was deleted", got)

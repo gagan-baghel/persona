@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -170,4 +171,98 @@ func TestAccountAvatarProxiedAndHidesRawURL(t *testing.T) {
 	if _, err := s.AccountAvatar(ctx, "unknown", "a1"); HTTPStatus(err) != http.StatusNotFound {
 		t.Fatalf("unknown source: %v", err)
 	}
+}
+
+func TestDecodeAvatarRejectsActiveContentAndSniffsSafeRaster(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("rejects_xhtml_xml_data_url", func(t *testing.T) {
+		raw := `data:image/xhtml+xml,<html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></html>`
+		if a, err := decodeAvatar(ctx, raw); err == nil {
+			t.Fatalf("expected active image/xhtml+xml data URL to be rejected, got contentType=%q len=%d", a.ContentType, len(a.Data))
+		}
+	})
+
+	t.Run("rejects_arbitrary_plus_xml_http_response", func(t *testing.T) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "image/foo+xml")
+			_, _ = w.Write([]byte(`<root xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></root>`))
+		}))
+		defer srv.Close()
+		old := avatarHTTP
+		avatarHTTP = srv.Client()
+		defer func() { avatarHTTP = old }()
+
+		if a, err := decodeAvatar(ctx, srv.URL+"/avatar"); err == nil {
+			t.Fatalf("expected active image/foo+xml response to be rejected, got contentType=%q len=%d", a.ContentType, len(a.Data))
+		}
+	})
+
+	t.Run("rejects_spoofed_png_with_html_payload", func(t *testing.T) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write([]byte(`<html><script>alert(1)</script></html>`))
+		}))
+		defer srv.Close()
+		old := avatarHTTP
+		avatarHTTP = srv.Client()
+		defer func() { avatarHTTP = old }()
+
+		if a, err := decodeAvatar(ctx, srv.URL+"/avatar.png"); err == nil {
+			t.Fatalf("expected spoofed image/png carrying HTML to be rejected, got contentType=%q len=%d", a.ContentType, len(a.Data))
+		}
+	})
+
+	t.Run("rasterizes_svg_after_many_xml_comments", func(t *testing.T) {
+		payload := strings.Repeat("<!-- pad -->", 20) + svgCircle
+		raw := "data:image/x-svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(payload))
+		a, err := decodeAvatar(ctx, raw)
+		if err != nil {
+			t.Fatalf("expected SVG after 20 XML comments to rasterize: %v", err)
+		}
+		if a.ContentType != "image/png" {
+			t.Fatalf("contentType = %q, want image/png", a.ContentType)
+		}
+		if _, err := png.Decode(bytes.NewReader(a.Data)); err != nil {
+			t.Fatalf("rasterized avatar is not valid PNG: %v", err)
+		}
+	})
+
+	t.Run("rasterizes_svg_after_doctype_internal_subset", func(t *testing.T) {
+		payload := `<!DOCTYPE svg [<!ENTITY x ">">]>` + svgCircle
+		raw := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte(payload))
+		a, err := decodeAvatar(ctx, raw)
+		if err != nil {
+			t.Fatalf("expected SVG after DOCTYPE internal subset to rasterize: %v", err)
+		}
+		if a.ContentType != "image/png" {
+			t.Fatalf("contentType = %q, want image/png", a.ContentType)
+		}
+		if _, err := png.Decode(bytes.NewReader(a.Data)); err != nil {
+			t.Fatalf("rasterized avatar is not valid PNG: %v", err)
+		}
+	})
+
+	t.Run("normalizes_untrusted_image_header_on_valid_png", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+			t.Fatalf("encode png: %v", err)
+		}
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "image/xhtml+xml")
+			_, _ = w.Write(buf.Bytes())
+		}))
+		defer srv.Close()
+		old := avatarHTTP
+		avatarHTTP = srv.Client()
+		defer func() { avatarHTTP = old }()
+
+		a, err := decodeAvatar(ctx, srv.URL+"/avatar")
+		if err != nil {
+			t.Fatalf("valid PNG with bogus header failed: %v", err)
+		}
+		if a.ContentType != "image/png" {
+			t.Fatalf("contentType = %q, want sniffed image/png", a.ContentType)
+		}
+	})
 }

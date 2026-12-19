@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { accountAvatar, accountGroup, addSection, agentPath, arrangeSessions, assignSection, blockView, dateBucket, emptyPrefs, isDefaultView, mergeMessages, normalizePrefs, pendingOutgoing, providerLabel, providerMarkAgent, removeSection, resetView, setView, setupHints, toggleProvider, togglePin, totalUnread, viewOf, type AgentMessage, type AgentSession, type AgentSourceStatus, type Outgoing } from "./agents";
+import { accountAvatar, accountGroup, addSection, agentPath, arrangeSessions, assignSection, attachmentName, blockView, isImageAttachmentKind, safeAttachmentURL, dateBucket, emptyPrefs, isDefaultView, mergeMessages, normalizePrefs, pendingOutgoing, providerLabel, providerMarkAgent, removeSection, resetView, setView, setupHints, toggleProvider, togglePin, totalUnread, viewOf, type AgentMessage, type AgentSession, type AgentSourceStatus, type Outgoing } from "./agents";
 import { agentLetter, markId } from "./agent-kind";
 
 const s = (id: string, provider: string, rank: number, unread = 0, title = id): AgentSession => ({ id, source: "lark-bridge", sessionKey: id, provider, title, canSend: true, unreadCount: unread, rankTimeMs: rank });
@@ -30,6 +30,44 @@ describe("blockView", () => {
     expect(blockView({ type: "reaction" }).kind).toBe("raw");
     const raw = blockView({ type: "image", url: "u" });
     expect(raw.kind === "raw" && JSON.parse(raw.json)).toEqual({ type: "image", url: "u" });
+  });
+});
+
+describe("attachment blocks (#31778)", () => {
+  it("shows an image with a safe https address and never the raw JSON", () => {
+    expect(blockView({ type: "attachment", kind: "image", name: "Generated image 1", url: "https://example.com/a/b.png" }))
+      .toEqual({ kind: "attachment", name: "Generated image 1", image: true, url: "https://example.com/a/b.png" });
+    expect(blockView({ type: "attachment", kind: "image/png", url: "https://example.com/a/cat%20photo.png?x=1" }))
+      .toEqual({ kind: "attachment", name: "cat photo.png", image: true, url: "https://example.com/a/cat%20photo.png?x=1" });
+  });
+
+  it("names a local file by its base name only, with no link", () => {
+    expect(blockView({ type: "attachment", kind: "image/png", name: "/Users/someone/Library/Caches/gemini/out-1.png" }))
+      .toEqual({ kind: "attachment", name: "out-1.png", image: true, url: null });
+    expect(blockView({ type: "attachment", kind: "file", name: "C:\\Users\\someone\\report.pdf" }))
+      .toEqual({ kind: "attachment", name: "report.pdf", image: false, url: null });
+    expect(blockView({ type: "attachment" })).toEqual({ kind: "attachment", name: "", image: false, url: null });
+  });
+
+  it("never loads or links an address that is not https", () => {
+    for (const bad of ["javascript:alert(1)", "JAVASCRIPT:alert(1)", " javascript:alert(1)", "data:image/png;base64,AAAA", "file:///etc/passwd",
+      "http://example.com/a.png", "//example.com/a.png", "/api/v1/x", "https://user:pw@example.com/a.png", "https://", "", 7, null]) {
+      expect(safeAttachmentURL(bad)).toBeNull();
+      const v = blockView({ type: "attachment", kind: "image", name: "a.png", url: bad as string });
+      expect(v).toEqual({ kind: "attachment", name: "a.png", image: true, url: null });
+    }
+    expect(safeAttachmentURL(" https://EXAMPLE.com/x.png ")).toBe("https://example.com/x.png");
+  });
+
+  it("reads kinds and names defensively", () => {
+    expect(["image", "IMAGE", " image/jpeg ", "image/webp"].every(isImageAttachmentKind)).toBe(true);
+    expect([undefined, "", "imagery", "application/pdf", "file", 3].some(isImageAttachmentKind)).toBe(false);
+    expect(attachmentName("a\u0000b\nc.png", null)).toBe("abc.png");
+    expect(attachmentName("dir/", null)).toBe("dir");
+    expect(attachmentName("x".repeat(300), null)).toHaveLength(200);
+    expect(attachmentName("", "https://example.com/p/%E5%9B%BE.png")).toBe("图.png");
+    expect(attachmentName("", "https://example.com/p/%E0%A4%A.png")).toBe("%E0%A4%A.png");
+    expect(attachmentName("", "https://example.com/a%2F..%2Fsecret")).toBe("secret");
   });
 });
 
@@ -188,13 +226,13 @@ describe("account groups (#16248)", () => {
   });
 
   it("labels the agent-source providers", () => {
-    expect(["grok_bot", "muse", "muse2api", "cue", "dots", "claude_duet", "gemini_tasks", "groq"].map(providerLabel))
-      .toEqual(["Grok Bot", "Muse", "Muse", "Cue", "Dots", "Claude Duet", "Gemini", "Groq"]);
+    expect(["grok_bot", "muse", "muse2api", "cue", "dots", "claude_duet", "gemini_tasks", "gemini_app", "groq"].map(providerLabel))
+      .toEqual(["Grok Bot", "Muse", "Muse", "Cue", "Dots", "Claude Duet", "Gemini", "Gemini for Mac", "Groq"]);
   });
 
   it("draws a provider with its product's bundled mark, else its label's letter, never Claude Code's for an unknown one", () => {
     const mark = (p: string) => markId(providerMarkAgent(p));
-    expect(["claude_duet", "gemini_tasks"].map(mark)).toEqual(["claude", "gemini"]);
+    expect(["claude_duet", "gemini_tasks", "gemini_app"].map(mark)).toEqual(["claude", "gemini", "gemini"]);
     for (const [p, letter] of [["grok_bot", "G"], ["dots", "D"], ["muse", "M"], ["muse2api", "M"], ["cue", "C"], ["groq", "G"], ["some_new_bot", "S"]]) {
       expect(mark(p)).not.toMatch(/^(claude|codex|opencode|pi|gemini|cursor|trae|grok|agy|dsh|kimi|copilot)$/);
       expect(agentLetter(providerMarkAgent(p))).toBe(letter);

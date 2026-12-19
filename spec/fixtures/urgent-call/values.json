@@ -24,6 +24,14 @@
         "definition": "CallRingFailureReason",
         "value": "refused"
       }
+    },
+    {
+      "name": "review_kind",
+      "description": "A ring for the weekly review meeting the owner booked (#19127); an urgent call's ring names no kind.",
+      "expected": {
+        "definition": "UrgentCallKind",
+        "value": "review"
+      }
     }
   ]
 }

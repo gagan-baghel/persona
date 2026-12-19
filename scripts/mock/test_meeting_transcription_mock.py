@@ -617,7 +617,7 @@ class MeetingEchoRuleTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("echo_rule_mock", HERE / "mock_hub.py")
         hub = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(hub)
-        cases = json.loads((HERE.parents[1] / "spec" / "fixtures" / "meeting-echo" / "cases.json").read_text())["cases"]
+        cases = json.loads((HERE.parents[1] / "spec" / "fixtures" / "meeting-echo" / "cases.json").read_text(encoding="utf-8"))["cases"]
         self.assertGreaterEqual(len(cases), 20)
         for c in cases:
             line = c["input"]["line"]

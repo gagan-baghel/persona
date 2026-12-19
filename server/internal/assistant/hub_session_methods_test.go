@@ -41,8 +41,8 @@ func TestHubAgentTabNameBusReply(t *testing.T) {
 	close(b.helloed)
 	p := assistantwire.AgentTabNameParams{Prompt: "Fix the login page"}
 	out, err := b.answer(t.Context(), assistantwire.AgentTabNameMethod.Name, mustJSON(p))
-	if got, ok := out.(assistantwire.AgentTabNameResult); err != nil || !ok || got.Name != "fix-login" {
-		t.Fatalf("agent tab name = %+v (%T), %v, want fix-login", out, out, err)
+	if got, ok := out.(assistantwire.AgentTabNameResult); err != nil || !ok || got.Name != "Fix Login" {
+		t.Fatalf("agent tab name = %+v (%T), %v, want Fix Login", out, out, err)
 	}
 }
 

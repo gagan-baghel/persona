@@ -6,12 +6,17 @@ import { t } from "../../i18n";
 import { archiveSession } from "../../lib/agent-archives";
 import { api } from "../../lib/api";
 import { apiOp } from "../../lib/ops";
+import { chooseManager, resetManagerChoice } from "../../lib/manager-choice";
 import { toast } from "../../ui/atoms";
 import { navigate } from "../../lib/router";
 import { getState, reset } from "../../lib/store";
 import type { Session } from "../../lib/types";
-import { ContextRestartNotice } from "./ContextRestartNotice";
+import { ContextRestartNotice } from "../shell/chat/ContextRestartNotice";
 
+const segment = vi.hoisted(() => ({ open: vi.fn(), disabled: false, available: true }));
+vi.mock("../assistant/AssistantChat", () => ({
+  useAssistantMenu: () => ({ newSegment: segment.available ? segment : undefined, dialogs: <div data-segment-host /> }),
+}));
 vi.mock("../../lib/router", async (original) => ({
   ...(await original<typeof import("../../lib/router")>()),
   navigate: vi.fn(),
@@ -41,7 +46,10 @@ const action = (label: string) => [...notice()!.querySelectorAll("button")].find
 beforeEach(() => {
   reset();
   vi.clearAllMocks();
+  segment.disabled = false;
+  segment.available = true;
   localStorage.clear();
+  resetManagerChoice();
   getState().features = ["assistant_main_new"];
   host = document.createElement("div");
   document.body.append(host);
@@ -50,6 +58,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  resetManagerChoice();
   reset();
 });
 
@@ -67,7 +76,49 @@ describe("post-compaction context usage notice", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  const direction = { ...main, session_id: "travel", assistant: true };
+  const showDirection = () => act(async () => root.render(
+    <ContextRestartNotice session={direction} assistant isMain={false} isDirectionLeader />,
+  ));
+
+  it("opens the direction’s in-place segment dialog only when ready", async () => {
+    getState().features = ["assistant_new_segment"];
+    segment.disabled = true;
+    await showDirection();
+    const start = () => action(t("chat-contextrestart.new_segment"));
+    expect(notice()?.textContent).toContain(t("chat-contextrestart.direction"));
+    expect(action(t("chat-contextrestart.continue"))).toBeUndefined();
+    expect(start().disabled).toBe(true);
+    segment.disabled = false;
+    await showDirection();
+    await act(async () => start().click());
+    expect(segment.open).toHaveBeenCalledOnce();
+    expect(host.querySelector("[data-segment-host]")).not.toBeNull();
+    expect(apiOp).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it.each(["hub", "client"])("keeps the direction open when the %s lacks segment support", async (missing) => {
+    if (missing === "client") {
+      getState().features = ["assistant_new_segment"];
+      segment.available = false;
+    }
+    await showDirection();
+    expect(notice()?.textContent).toContain(t("chat-contextrestart.direction_unavailable"));
+    expect(action(t("chat-contextrestart.continue"))).toBeUndefined();
+    const start = action(t("chat-contextrestart.new_segment"));
+    expect(start.disabled).toBe(true);
+    await act(async () => start.click());
+    expect(host.querySelector("[data-segment-host]")).toBeNull();
+    await act(async () => notice()!.querySelector<HTMLButtonElement>("button[aria-label]")!.click());
+    expect(notice()).toBeNull();
+    expect(segment.open).not.toHaveBeenCalled();
+    expect(apiOp).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])("carries a side chat or Agent in one click (assistant=%s)", async (assistant) => {
+    history.replaceState(null, "", assistant ? "/persona/source" : "/s/hub/source");
     const side = { ...main, session_id: "source", assistant };
     const next = { ...side, session_id: "fresh" };
     vi.mocked(apiOp).mockResolvedValueOnce({ state: "pending" }).mockResolvedValueOnce({ session: next });
@@ -88,6 +139,92 @@ describe("post-compaction context usage notice", () => {
     } else {
       expect(archiveSession).toHaveBeenCalledWith(side);
     }
+  });
+
+  it.each([
+    [true, "/persona/source?at=message#latest"],
+    [false, "/s/hub/source?view=chat#latest"],
+    [false, "/t/hub/project/slot/source?view=chat"],
+  ])("opens after the same conversation address changes (assistant=%s, %s)", async (assistant, address) => {
+    history.replaceState(null, "", assistant ? "/persona/source" : "/s/hub/source");
+    vi.mocked(apiOp).mockImplementationOnce(async () => {
+      history.replaceState(null, "", address);
+      return { session: { ...main, session_id: "fresh" } };
+    });
+    await show({ ...main, session_id: "source", assistant }, assistant, false);
+    await act(async () => action(t("chat-contextrestart.continue")).click());
+    expect(navigate).toHaveBeenCalledWith(assistant
+      ? { name: "persona", sid: "fresh" } : { name: "session", mid: "hub", sid: "fresh" });
+    expect(getState().sessions.hub?.some((s) => s.session_id === "fresh")).toBe(true);
+  });
+
+  it.each([
+    ["/tracks/travel/source", true],
+    ["/tracks/travel/source?at=message#latest", true],
+    ["/tracks/travel/other", false],
+    ["/tracks/travel/new", false],
+    ["/tracks/travel", false],
+    ["/settings", false],
+  ])("continues from a space track while respecting navigation to %s", async (address, automatic) => {
+    history.replaceState(null, "", "/tracks/travel/source");
+    vi.mocked(apiOp).mockImplementationOnce(async () => {
+      history.replaceState(null, "", address);
+      return { session: { ...main, session_id: "fresh" } };
+    });
+    await show({ ...main, session_id: "source", assistant: true }, true, false);
+    await act(async () => action(t("chat-contextrestart.continue")).click());
+    expect(apiOp).toHaveBeenCalledOnce();
+    const target = { name: "persona", sid: "fresh" };
+    const followUp = vi.mocked(toast).mock.calls[0]?.[2];
+    if (automatic) {
+      expect(navigate).toHaveBeenCalledExactlyOnceWith(target);
+      expect(followUp?.label).toBe(t("chat-contextrestart.archive"));
+      await act(async () => followUp?.run());
+      expect(api).toHaveBeenCalledWith("/assistant/conversations/source/archive", { method: "POST", json: {} });
+    } else {
+      expect(navigate).not.toHaveBeenCalled();
+      expect(followUp?.label).toBe(t("chat-contextrestart.open"));
+      await act(async () => followUp?.run());
+      expect(navigate).toHaveBeenCalledExactlyOnceWith(target);
+      expect(api).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    [true, "/persona/other"],
+    [true, "/persona/source?machine=elsewhere"],
+    [true, "/persona/source?manager=other"],
+    [false, "/s/elsewhere/source"],
+    [false, "/s/hub/other"],
+    [false, "/settings"],
+  ])("preserves navigation away and offers the created chat (assistant=%s, %s)", async (assistant, address) => {
+    history.replaceState(null, "", assistant ? "/persona/source" : "/s/hub/source");
+    vi.mocked(apiOp).mockImplementationOnce(async () => {
+      history.replaceState(null, "", address);
+      return { session: { ...main, session_id: "fresh" } };
+    });
+    await show({ ...main, session_id: "source", assistant }, assistant, false);
+    await act(async () => action(t("chat-contextrestart.continue")).click());
+    expect(navigate).not.toHaveBeenCalled();
+    const open = vi.mocked(toast).mock.calls[0]?.[2];
+    expect(open?.label).toBe(t("chat-contextrestart.open"));
+    await act(async () => open?.run());
+    expect(navigate).toHaveBeenCalledWith(assistant
+      ? { name: "persona", sid: "fresh" } : { name: "session", mid: "hub", sid: "fresh" });
+    expect(archiveSession).not.toHaveBeenCalled();
+  });
+
+  it("preserves a manager switch on the same space track address", async () => {
+    history.replaceState(null, "", "/tracks/travel/source");
+    vi.mocked(apiOp).mockImplementationOnce(async () => {
+      chooseManager("other");
+      return { session: { ...main, session_id: "fresh" } };
+    });
+    await show({ ...main, session_id: "source", assistant: true }, true, false);
+    await act(async () => action(t("chat-contextrestart.continue")).click());
+    expect(navigate).not.toHaveBeenCalled();
+    expect(vi.mocked(toast).mock.calls[0]?.[2]?.label).toBe(t("chat-contextrestart.open"));
+    expect(api).not.toHaveBeenCalledWith(expect.stringContaining("/archive"), expect.anything());
   });
 
   it("leaves the source open and never offers archive when the new chat failed to start", async () => {

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_tools_prompts
+
 package assistant
 
 import (
@@ -34,36 +36,6 @@ func visibilityAGYLegacyMCPName(name string) string {
 // Other-server names are intentionally left alone by exact alias matching.
 func visibilityOtherMCPName(name string) string {
 	return "mcp__other__" + name
-}
-
-func visibilityNearMCPName(name string) string {
-	return "mcp__" + compat.MCPServer + "_extra__" + name
-}
-
-func visibilityDiscovery(t *testing.T, s *Service, ctx context.Context, input string) assistantwire.MCPToolsReply {
-	t.Helper()
-	out := requestVisibilityDiscovery(t, s, ctx, input)
-	if out.Error != "" {
-		t.Fatalf("discovery: %s", out.Error)
-	}
-	return out
-}
-
-func requestVisibilityDiscovery(t *testing.T, s *Service, ctx context.Context, input string) assistantwire.MCPToolsReply {
-	t.Helper()
-	res, handled, err := s.NodeRequest(ctx, "mac", assistantwire.NodeMCPTools, json.RawMessage(input))
-	if err != nil || !handled {
-		t.Fatalf("discovery handled=%t: %v", handled, err)
-	}
-	raw, err := json.Marshal(res)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out assistantwire.MCPToolsReply
-	if err := json.Unmarshal(raw, &out); err != nil {
-		t.Fatalf("discovery: %s (%v)", raw, err)
-	}
-	return out
 }
 
 func putVisibility(t *testing.T, s *Service, body string, want int) {
@@ -122,11 +94,7 @@ func TestToolVisibilityDiscoveryAndCallsAgree(t *testing.T) {
 	}
 	for _, alias := range []string{ownerTool, compat.SettingsTool, "mcp__persona__persona_settings", visibilityLegacyMCPName("persona_settings"), visibilityAGYLegacyMCPName("persona_settings")} {
 		direct := s.Tool(ctx, ToolCall{MachineID: "mac", SessionID: "ordinary-chat", Name: alias})
-		params, _ := json.Marshal(map[string]string{"session_id": "ordinary-chat", "name": alias})
-		out, handled, err := s.NodeRequest(ctx, "mac", "mcp.call", params)
-		if err != nil || !handled {
-			t.Fatalf("call %s handled=%t: %v", alias, handled, err)
-		}
+		out := privacyRequest(t, s, "mac", "mcp.call", map[string]string{"session_id": "ordinary-chat", "name": alias})
 		for _, result := range []proto.ToolResult{direct, out.(proto.ToolResult)} {
 			if !result.IsError || resultText(result) != i18n.T(s.lang(ctx), visibilityRefusedKey) {
 				t.Fatalf("%s was not refused by visibility: %+v", alias, result)
@@ -170,33 +138,6 @@ func TestToolVisibilityDiscoveryAndCallsAgree(t *testing.T) {
 	}
 }
 
-func TestToolVisibilityExpiryAndExactAliasMatching(t *testing.T) {
-	expires := time.Date(2035, 3, 1, 0, 0, 0, 0, time.UTC)
-	rule, err := normalizeVisibilityRule(assistantwire.ToolVisibilityRule{
-		Denylist: []string{visibilityLegacyMCPName("persona_settings"), "mcp__persona__ask_persona"}, ExpiresAt: expires,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	decision := visibilityOpen
-	applyVisibilityRule(&decision, rule, expires.Add(-time.Nanosecond))
-	for _, name := range []string{"persona_settings", compat.SettingsTool, compat.VoiceTool, visibilityLegacyMCPName("ask_persona")} {
-		if decision.Allows(compat.MCPToolIdentity(name)) {
-			t.Errorf("denied alias %q was allowed", name)
-		}
-	}
-	for _, name := range []string{"my_" + compat.SettingsTool, visibilityNearMCPName("persona_settings"), "mcp__other__ask_persona", compat.SettingsTool + "_extra"} {
-		if !decision.Allows(compat.MCPToolIdentity(name)) {
-			t.Errorf("near match %q was denied", name)
-		}
-	}
-	decision = visibilityOpen
-	applyVisibilityRule(&decision, rule, expires)
-	if !decision.Allows("persona_settings") {
-		t.Fatal("expiry remained restrictive at its boundary")
-	}
-}
-
 func TestToolVisibilityPolicyRequiresFullCredentialsAndValidTargets(t *testing.T) {
 	s := newFleetTest(t).s
 	const path = assistantwire.ToolVisibilityRoute
@@ -219,29 +160,16 @@ func TestToolVisibilityPolicyRequiresFullCredentialsAndValidTargets(t *testing.T
 	}
 }
 
-type toolVisibilityTestStore struct {
-	*fleetMem
-	failRead atomic.Bool
-	onPut    func()
-}
-
-func (s *toolVisibilityTestStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	if key == toolVisibilityKey && s.failRead.Load() {
-		return false, errors.New("settings unavailable")
-	}
-	return s.fleetMem.Setting(ctx, key, out)
-}
-
-func (s *toolVisibilityTestStore) PutSetting(ctx context.Context, key string, value any) error {
-	if key == toolVisibilityKey && s.onPut != nil {
-		s.onPut()
-	}
-	return s.fleetMem.PutSetting(ctx, key, value)
-}
-
 func TestToolVisibilityColdStartFailsClosedAndRecovers(t *testing.T) {
-	st := &toolVisibilityTestStore{fleetMem: newFleetMem()}
-	st.failRead.Store(true)
+	m := newFleetMem()
+	var failRead atomic.Bool // the store's visibility reads fail while it is set
+	st := &fleetOver{fleetMem: m, setting: func(ctx context.Context, key string, out any) (bool, error) {
+		if key == toolVisibilityKey && failRead.Load() {
+			return false, errors.New("settings unavailable")
+		}
+		return m.Setting(ctx, key, out)
+	}}
+	failRead.Store(true)
 	ft := newFleetTestOn(t, st)
 	s, ctx := ft.s, t.Context()
 	const query = `{"session_id":"ordinary-chat","with_visibility":true}`
@@ -260,13 +188,13 @@ func TestToolVisibilityColdStartFailsClosedAndRecovers(t *testing.T) {
 	if res := s.Tool(ctx, ToolCall{MachineID: "mac", SessionID: "ordinary-chat", Name: "resource_status"}); !res.IsError {
 		t.Fatal("a direct tool call survived a cold settings failure")
 	}
-	st.failRead.Store(false)
+	failRead.Store(false)
 	if res := visibilityDiscovery(t, s, ctx, query); len(res.Tools) == 0 || res.ToolVisibility.Mode != assistantwire.ToolVisibilityOpen {
 		t.Fatalf("settings recovery returned %+v", res)
 	}
 	putVisibility(t, s, `{"tool_visibility":{"roles":{"ordinary":{"denylist":["resource_status"]}}}}`, http.StatusOK)
-	st.failRead.Store(true)
-	s.refreshToolVisibility(ctx, func() bool { return true }, func() {})
+	failRead.Store(true)
+	s.refreshToolVisibility(ctx, true, false, func() {})
 	if res := visibilityDiscovery(t, s, ctx, query); toolListed(res.Tools, "resource_status") || res.ToolVisibility.Mode != assistantwire.ToolVisibilityCheck {
 		t.Fatalf("failed refresh discarded the last good policy: %+v", res)
 	}
@@ -275,7 +203,14 @@ func TestToolVisibilityColdStartFailsClosedAndRecovers(t *testing.T) {
 func TestToolVisibilityInvalidatesBeforeSavingAndRejectsFailedFanout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	st := &toolVisibilityTestStore{fleetMem: newFleetMem()}
+	m := newFleetMem()
+	var onPut func() // runs before each of the store's visibility writes
+	st := &fleetOver{fleetMem: m, putSetting: func(ctx context.Context, key string, value any) error {
+		if key == toolVisibilityKey && onPut != nil {
+			onPut()
+		}
+		return m.PutSetting(ctx, key, value)
+	}}
 	ft := newFleetTestOn(t, st)
 	first := ft.d.machines["mac"]
 	first.away = true
@@ -311,7 +246,7 @@ func TestToolVisibilityInvalidatesBeforeSavingAndRejectsFailedFanout(t *testing.
 			return struct{}{}, nil
 		}
 	}
-	st.onPut = func() {
+	onPut = func() {
 		if active.Load() != 0 || finished.Load() != total {
 			t.Error("stored a policy before all connected nodes had replied")
 		}
@@ -375,8 +310,8 @@ func TestToolVisibilityReconnectOrdersUpdatedAndOmitsExtensionHelloPolicy(t *tes
 	n := d.add("mac", "Mac")
 	s := New(Options{Hub: newFakeHub(), Store: func() Store { return st }, Devices: d, Logf: testLogf(t)})
 	b.svc, b.ctx = s, ctx
-	firstEvents := b.client.OnConnecting()
-	if err := b.onHello(json.RawMessage(`{"owner":"first"}`)); err != nil {
+	firstEvents, firstHello := b.client.OnConnecting()
+	if err := firstHello(json.RawMessage(`{"owner":"first"}`)); err != nil {
 		t.Fatal(err)
 	}
 	<-ext.payloads
@@ -387,16 +322,13 @@ func TestToolVisibilityReconnectOrdersUpdatedAndOmitsExtensionHelloPolicy(t *tes
 	}); err != nil {
 		t.Fatal(err)
 	}
-	nextEvents := b.client.OnConnecting()
+	nextEvents, nextHello := b.client.OnConnecting()
 	var invalidations atomic.Int32
 	n.call = func(method string, _ json.RawMessage) (any, error) {
 		if method == assistantwire.NodeMCPVisibilityInvalidate {
 			i := invalidations.Add(1)
 			owner := b.helloNow().Owner
 			want := "first"
-			if i == 2 {
-				want = "second"
-			}
 			if owner != want || s.toolVisibilityDecision(ctx, "mac", "chat", false).Mode != assistantwire.ToolVisibilityFailClosed {
 				t.Errorf("during invalidation %d, owner=%q, want %q with discovery closed", i, owner, want)
 			}
@@ -411,10 +343,13 @@ func TestToolVisibilityReconnectOrdersUpdatedAndOmitsExtensionHelloPolicy(t *tes
 	}
 	update := make(chan error, 1)
 	go func() { update <- b.event(ctx, ev) }()
-	if err := b.onHello(json.RawMessage(`{"owner":"second","tool_visibility":{"secret":true}}`)); err != nil {
+	if err := nextHello(json.RawMessage(`{"owner":"second","tool_visibility":{"secret":true}}`)); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-update; err != nil {
+		t.Fatal(err)
+	}
+	if err := firstHello(json.RawMessage(`{"owner":"late hello"}`)); err != nil {
 		t.Fatal(err)
 	}
 	firstEvents(assistantwire.EventUpdated, json.RawMessage(`{"owner":"stale"}`))
@@ -425,7 +360,7 @@ func TestToolVisibilityReconnectOrdersUpdatedAndOmitsExtensionHelloPolicy(t *tes
 	if err := b.event(ctx, stale); err != nil {
 		t.Fatal(err)
 	}
-	if b.helloNow().Owner != "updated" || invalidations.Load() != 2 ||
+	if b.helloNow().Owner != "updated" || invalidations.Load() != 1 ||
 		s.toolVisibilityDecision(ctx, "mac", "chat", false).Allows("resource_status") {
 		t.Fatal("reconnect and update did not publish the latest hello and policy in order")
 	}

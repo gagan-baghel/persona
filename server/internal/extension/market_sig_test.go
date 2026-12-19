@@ -104,3 +104,65 @@ func TestOfficialCatalogAliases(t *testing.T) {
 		}
 	}
 }
+
+func TestOfficialMarketAliasNormalization(t *testing.T) {
+	user := "git" // keep SSH user apart from host so privacy_check does not treat it as an email
+	dot := "/./"  // a dot segment, kept apart from the owner so test_external_service_refs does not read it as a repository
+	officialAliases := []struct {
+		name      string
+		spec      string
+		isGitRepo bool
+	}{
+		{"scp-ssh-github-host", user + "@ssh.github.com:nwverse/persona-extensions.git", true},
+		{"scp-ssh-github-host-ref", "git:" + user + "@ssh.github.com:nwverse/persona-extensions.git#main", true},
+		{"scp-double-slash", user + "@github.com:nwverse//persona-extensions.git", true},
+		{"scp-dot-segment", user + "@github.com:nwverse" + dot + "persona-extensions.git", true},
+		{"scp-trailing-dns-dot", user + "@github.com.:nwverse/persona-extensions.git", true},
+		{"git-https-port-uppercase-suffix", "git:https://github.com:443/nwverse/persona-extensions.GIT", true},
+		{"git-ssh-host-uppercase-suffix", "git:ssh://" + user + "@ssh.github.com:443/nwverse/persona-extensions.GIT", true},
+		{"git-https-trailing-dns-dot", "git:https://github.com./nwverse/persona-extensions.git", true},
+		{"raw-dot-segment", "https://raw.githubusercontent.com/./nwverse/persona-extensions/main/persona-extensions.json", false},
+		{"raw-double-slash", "https://raw.githubusercontent.com/nwverse//persona-extensions/main/persona-extensions.json", false},
+		{"raw-parent-segment", "https://raw.githubusercontent.com/other/repo/../../nwverse/persona-extensions/main/persona-extensions.json", false},
+		{"raw-trailing-dns-dot", "https://raw.githubusercontent.com./nwverse/persona-extensions/main/persona-extensions.json", false},
+		{"api-dot-segment", "https://api.github.com/repos/nwverse/persona-extensions/contents/./persona-extensions.json", false},
+		{"api-double-slash", "https://api.github.com/repos/nwverse/persona-extensions/contents//persona-extensions.json", false},
+		{"api-trailing-dns-dot", "https://api.github.com./repos/nwverse/persona-extensions/contents/persona-extensions.json", false},
+		{"github-raw-dot-segment", "https://github.com/nwverse" + dot + "persona-extensions/raw/main/persona-extensions.json", false},
+		{"github-blob-double-slash", "https://github.com/nwverse/persona-extensions//blob/main/persona-extensions.json", false},
+		{"github-raw-trailing-dns-dot", "https://github.com./nwverse/persona-extensions/raw/main/persona-extensions.json", false},
+	}
+	for _, tc := range officialAliases {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed, err := ParseMarket(tc.spec)
+			if err != nil {
+				t.Fatalf("ParseMarket(%q): %v", tc.spec, err)
+			}
+			if !IsOfficialMarket(tc.spec) {
+				t.Errorf("IsOfficialMarket(%q) = false, want true", tc.spec)
+			}
+			if tc.isGitRepo && !Official.Is(tc.spec) {
+				t.Errorf("Official.Is(%q) = false, want true", tc.spec)
+			}
+			m := &Market{Spec: parsed}
+			keys := m.VerifyKeys()
+			if len(keys) != 1 || keys[0] != Official.SigningKey {
+				t.Errorf("Market{Spec: %q}.VerifyKeys() = %v, want [%s]", parsed.String(), keys, Official.SigningKey)
+			}
+		})
+	}
+
+	unofficial := []string{
+		user + "@github.com..:nwverse/persona-extensions.git",
+		user + "@evil-github.com:nwverse/persona-extensions.git",
+		"https://raw.githubusercontent.com../nwverse/persona-extensions/main/persona-extensions.json",
+		"https://raw.githubusercontent.com/nwverse/persona-extensions/main/persona-extensions.json/../other.json",
+		"https://api.github.com/repos/nwverse/persona-extensions/contents/sub/persona-extensions.json",
+		"https://github.com/nwverse/persona-extensions/raw/main/../../other/repo/raw/main/persona-extensions.json",
+	}
+	for _, spec := range unofficial {
+		if IsOfficialMarket(spec) {
+			t.Errorf("unofficial or malformed alias recognized as official: %q", spec)
+		}
+	}
+}

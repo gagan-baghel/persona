@@ -4,9 +4,10 @@
 // switch of its own).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../../i18n";
-import { AppearanceRow, RendererRow } from "./TerminalOptions";
+import { AppearanceRow, RendererRow, TerminalOptions } from "./TerminalOptions";
+import type { FeedView, TerminalFeed } from "./feed";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -75,5 +76,51 @@ describe("Renderer in Terminal settings", () => {
     act(() => open.click());
     expect(opened).toBe(1);
     expect(location.pathname + location.search).toBe(at);
+  });
+});
+
+describe("Mouse in Terminal settings", () => {
+  it("lists Select locally first as the default and switches to Send to program", () => {
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    const setMouse = vi.fn();
+    const feed = { setMouse, setWrap: vi.fn(), setFontSize: vi.fn(), setCursorStyle: vi.fn(), setCursorBlink: vi.fn() } as unknown as TerminalFeed;
+    const v = {
+      typing: true,
+      control: "active",
+      wrap: false,
+      fontSize: 13,
+      mouse: "local",
+      cursorStyle: "block",
+      cursorBlink: true,
+      renderer: "standard",
+      rendererFellBack: false,
+    } as unknown as FeedView;
+
+    act(() =>
+      root.render(
+        <TerminalOptions
+          anchor={anchor}
+          feed={feed}
+          v={v}
+          keyBar={false}
+          onKeyBar={() => {}}
+          onEditShortcuts={() => {}}
+          onOpenLabs={() => {}}
+          onClose={() => {}}
+        />,
+      ),
+    );
+
+    const group = document.querySelector(`[role="radiogroup"][aria-label="${t("terminal-mouse.label")}"]`)!;
+    const options = [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    expect(options.map((b) => b.textContent)).toEqual([t("terminal-mouse.mode_local"), t("terminal-mouse.mode_program")]);
+    expect(options[0].getAttribute("aria-checked")).toBe("true");
+    expect(options[1].getAttribute("aria-checked")).toBe("false");
+    expect(document.body.textContent).toContain(t("terminal-mouse.hint_local"));
+
+    act(() => options[1].click());
+    expect(setMouse).toHaveBeenCalledWith("program");
+    anchor.remove();
   });
 });

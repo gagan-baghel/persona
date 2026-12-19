@@ -3,6 +3,10 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import repository_symlinks  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY = "scripts/compatibility-identifiers.json"
@@ -89,6 +93,9 @@ def repository_findings(root=ROOT, registry=None, paths=None):
     registry = load_registry(Path(root) / REGISTRY) if registry is None else registry
     paths = repository_paths(root) if paths is None else paths
     present, present_refs, found = {}, {}, []
+    # Where git writes symlinks as plain files (Windows: core.symlinks false), the repository's own record says
+    # which of them are symlinks and to what (#32941); elsewhere this is empty and the work tree decides.
+    stand_ins = repository_symlinks.checkout_stand_ins(root)
     for name in paths:
         file = Path(root) / name
         if not file.is_file() and not file.is_symlink():
@@ -97,8 +104,8 @@ def repository_findings(root=ROOT, registry=None, paths=None):
             # Schema validation permits legacy text only in exact contract fields, never arbitrary metadata.
             continue
         text = ""
-        if file.is_symlink():
-            target = file.readlink().as_posix()
+        if file.is_symlink() or name in stand_ins:
+            target = file.readlink().as_posix() if file.is_symlink() else stand_ins[name]
             text = target
             if name in registry and registry[name].get("symlink_target") != target:
                 found.append(name + ": compatibility symlink target differs from its exact registration")

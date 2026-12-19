@@ -1,19 +1,24 @@
 package hub
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/link"
 )
 
-// ---- the handover ----
+// Each Manager normally uses the same package source as the Hub.
+var managerPackageSource = func(h *Hub, _ string) (string, string) { return h.nodePackages() }
 
 // devicesConfigFor is what the hub hands manager id: the machines it carries (ownership.go); the mesh's members
 // only to the carrier.
@@ -39,6 +44,16 @@ func (h *Hub) devicesConfigFor(id string) devicewire.Config {
 			}
 		}
 	}
+	if len(out.ShareRoutingHandle) == 0 {
+		if store := h.managerShareHandleStore(); store != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			handle, err := store.EnsureManagerShareHandle(ctx, id)
+			cancel()
+			if err == nil && len(handle) == 16 {
+				out.ShareRoutingHandle = handle
+			}
+		}
+	}
 	out.AutoUpdateNodes = h.upd.nodesEnabled() && h.upd.isConfirmed()
 	for _, mc := range h.cfgEntries() {
 		if h.entryOwner(mc.ID) != id {
@@ -54,13 +69,23 @@ func (h *Hub) devicesConfigFor(id string) devicewire.Config {
 		out.WebURL = h.webURL()
 		out.LinkSwitch = h.linkPairable() // and it answers devices.link_switch.* (link_switch.go)
 	}
-	out.NodePackagesURL, out.NodePackagesProxy = h.nodePackages()
+	out.NodePackagesURL, out.NodePackagesProxy = managerPackageSource(h, id)
 	if h.upd != nil {
 		target, hold := h.upd.confirmedDevelopment()
-		if h.managerCan(id, devicewire.PublishedPackagesCapability) {
+		if id != assistantwire.AssistantID {
+			var err error
+			out.ManagerFromGeneration, err = managerPredecessor()
+			if err != nil {
+				h.logf("holding Manager update: %v", err)
+				target, hold = nil, true
+			} else if publishedManagerPredecessor != nil {
+				out.ManagerFromGeneration = publishedManagerPredecessor()
+			}
+		}
+		if !hold && h.managerCan(id, devicewire.PublishedPackagesCapability) {
 			out.PublishedTarget = h.upd.publishedBuild()
 		}
-		if target != nil && id != devicesOwner {
+		if target != nil && id != assistantwire.AssistantID {
 			if h.managerCan(id, devicewire.DevelopmentPackagesCapability) {
 				out.DevelopmentTarget = target
 			} else {
@@ -76,11 +101,11 @@ func (h *Hub) devicesConfigFor(id string) devicewire.Config {
 		out.LinkPingMS, out.LinkPingTimeoutMS = int(every.Milliseconds()), int(timeout.Milliseconds())
 	}
 	msg := h.linkEndpoints()
-	out.MeshHubs = msg.MeshHubs
+	out.MeshHubs, out.LinkVia = msg.MeshHubs, msg.Via
 	for _, e := range msg.Endpoints {
 		out.Endpoints = append(out.Endpoints, devicewire.LinkEndpoint{URL: e.URL, Kind: e.Kind})
 	}
-	if id == devicesOwner {
+	if id == h.devicesOwner() {
 		out.Mesh = h.devicesMesh()
 	}
 	out.MachinesOwn = h.ownsList(id) // its own list is the list; the hub edits it (machines_kept.go)
@@ -181,6 +206,70 @@ func (h *Hub) devicesConfigChanged() {
 	h.queueDevicesConfig(false)
 }
 
+func (h *Hub) devicesPushLock(id string) *sync.Mutex {
+	d := &h.devices
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.pushMu == nil {
+		d.pushMu = map[string]*sync.Mutex{}
+	}
+	mu := d.pushMu[id]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		d.pushMu[id] = mu
+	}
+	return mu
+}
+
+// pushDevicesConfigNow hands every connected manager the latest config synchronously when it changed.
+func (h *Hub) pushDevicesConfigNow() {
+	for _, p := range h.busRoster() {
+		if p.Role != bus.RoleManager {
+			continue
+		}
+		h.pushDevicesConfigFor(p.ID)
+	}
+}
+
+func (h *Hub) pushDevicesConfigFor(id string) {
+	mu := h.devicesPushLock(id)
+	mu.Lock()
+	defer mu.Unlock()
+	c := h.busConnOf(id)
+	if c == nil || c.peer == nil || c.devicesHelloPending.Load() > 0 {
+		return
+	}
+	cfg := h.devicesConfigFor(id)
+	b, _ := json.Marshal(cfg)
+	if h.busConnOf(id) != c || c.devicesHelloPending.Load() > 0 {
+		return
+	}
+	d := &h.devices
+	d.mu.Lock()
+	same := d.sentConn[id] == c && bytes.Equal(b, d.sent[id])
+	d.mu.Unlock()
+	if same {
+		return
+	}
+	ctx := cmp.Or(c.ctx, context.Background())
+	if err := c.peer.NotifyContext(ctx, devicewire.EventConfig, json.RawMessage(b)); err != nil {
+		return
+	}
+	if h.busConnOf(id) != c {
+		return
+	}
+	d.mu.Lock()
+	if d.sent == nil {
+		d.sent = map[string][]byte{}
+	}
+	if d.sentConn == nil {
+		d.sentConn = map[string]*busConn{}
+	}
+	d.sent[id] = b
+	d.sentConn[id] = c
+	d.mu.Unlock()
+}
+
 // An explicit policy write can be repeated after the publisher activates its
 // immutable packages. It must reach managers even when the config is unchanged.
 func (h *Hub) queueDevicesConfig(checkNodes bool) {
@@ -199,27 +288,7 @@ func (h *Hub) queueDevicesConfig(checkNodes bool) {
 		checkNodes := d.nodeUpdateDue
 		d.nodeUpdateDue = false
 		d.mu.Unlock()
-		for _, p := range h.busRoster() {
-			if p.Role != bus.RoleManager {
-				continue
-			}
-			cfg := h.devicesConfigFor(p.ID)
-			b, _ := json.Marshal(cfg)
-			d.mu.Lock()
-			same := string(b) == string(d.sent[p.ID])
-			d.mu.Unlock()
-			if !same {
-				if err := h.notifyBus(p.ID, devicewire.EventConfig, json.RawMessage(b)); err != nil {
-					continue
-				}
-				d.mu.Lock()
-				if d.sent == nil {
-					d.sent = map[string][]byte{}
-				}
-				d.sent[p.ID] = b
-				d.mu.Unlock()
-			}
-		}
+		h.pushDevicesConfigNow()
 		if checkNodes && h.upd.nodesEnabled() && h.upd.isConfirmed() {
 			h.updateNodes(context.Background())
 		}
@@ -228,16 +297,47 @@ func (h *Hub) queueDevicesConfig(checkNodes bool) {
 
 // devicesHello is the hello's devices section for manager id: the machines it carries (none, for most).
 func (h *Hub) devicesHello(id string) *devicewire.Config {
+	return h.devicesHelloForConn(id, h.busConnOf(id), false)
+}
+
+func (h *Hub) devicesHelloForConn(id string, c *busConn, clearPending bool) *devicewire.Config {
+	mu := h.devicesPushLock(id)
+	mu.Lock()
+	defer mu.Unlock()
 	cfg := h.devicesConfigFor(id)
 	b, _ := json.Marshal(cfg)
+	if c != nil {
+		if clearPending {
+			c.devicesHelloPending.Add(-1)
+		}
+		if h.busConnOf(id) != c {
+			return &cfg
+		}
+	}
 	d := &h.devices
 	d.mu.Lock()
 	if d.sent == nil {
 		d.sent = map[string][]byte{}
 	}
+	if d.sentConn == nil {
+		d.sentConn = map[string]*busConn{}
+	}
 	d.sent[id] = b
+	d.sentConn[id] = c
 	d.mu.Unlock()
 	return &cfg
+}
+
+func (h *Hub) forgetDevicesSentConn(c *busConn) {
+	if c == nil || c.ident.ID == "" {
+		return
+	}
+	d := &h.devices
+	d.mu.Lock()
+	if d.sentConn[c.ident.ID] == c {
+		delete(d.sentConn, c.ident.ID)
+	}
+	d.mu.Unlock()
 }
 
 // cfgEntries is hub.json's machines and those added since it started.

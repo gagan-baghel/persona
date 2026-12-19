@@ -214,7 +214,7 @@ describe("agents by space", () => {
     expect(groups[1].sessions.map((s) => s.session_id)).toEqual(["b1", "b2"]);
     expect(groups[0].sessions.map((s) => s.session_id)).toEqual(["a1"]);
     expect(groups[0].counts).toEqual({ needs: 1, working: 0, unread: 0 });
-    expect(countsText(groups[1].counts)).toBe("1 个工作中");
+    expect(countsText(groups[1].counts)).toBe("1 个进行中");
     expect(countsText({ needs: 0, working: 0, unread: 0 })).toBe("");
   });
 
@@ -243,10 +243,10 @@ describe("system", () => {
     expect(get("核心")).toBe("14 核");
     expect(get("开机时间")).toContain("已运行 3 天 4 小时");
     expect(get("Claude Code")).toBe("2.1.320");
-    expect(get("连接方式")).toBe("hub 通过 ssh macbook 连接");
+    expect(get("连接方式")).toBe("Persona 服务器通过 ssh macbook 连接");
     const off = systemFacts(sys, { ...m, online: false }, 1_790_000_000 + 100, 0);
     expect(off.find((f) => f[0] === "开机时间")?.[1]).not.toContain("已运行");
-    expect(connectionText({ ...m, kind: "local" })).toBe("hub 所在的机器，直接运行 node");
+    expect(connectionText({ ...m, kind: "local" })).toBe("运行 Persona 服务器的电脑，Persona 直接在这台电脑上运行");
   });
 });
 

@@ -171,9 +171,9 @@ func describeStep(st Step) string {
 			return ""
 		case t.N > 0:
 			return fmt.Sprintf("[%d]", t.N)
-		case t.Label != "":
-			if t.Role != "" {
-				return words(t.Role) + " " + strconv.Quote(t.Label)
+		case strings.TrimSpace(t.Label) != "":
+			if r := roleWords(t.Role); r != "" {
+				return r + " " + strconv.Quote(t.Label)
 			}
 			return strconv.Quote(t.Label)
 		}

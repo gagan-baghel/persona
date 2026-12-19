@@ -14,15 +14,15 @@
     <string name="chat_execution_panel_title">Model</string>
     <string name="chat_execution_more_models">All models and providers</string>
     <string name="chat_execution_apply">Use</string>
-    <string name="chat_execution_advanced_show">Advanced: engine and channel</string>
-    <string name="chat_execution_advanced_hide">Hide engine and channel</string>
+    <string name="chat_execution_advanced_show">Advanced</string>
+    <string name="chat_execution_advanced_hide">Hide advanced</string>
     <string name="chat_execution_advanced_hint">Persona picks the engine and the channel for you. Choose them here only to run on a specific route.</string>
     <string name="chat_execution_last_good">Last working setup: %1$s</string>
     <string name="chat_execution_restore">Restore</string>
     <string name="chat_execution_restore_none">This chat has no working setup to go back to yet</string>
     <string name="chat_execution_restored">Back on the last working setup</string>
     <string name="chat_execution_restore_failed">Couldn\'t restore the last working setup: %1$s</string>
-    <string name="chat_execution_route_show">Engine and channel</string>
-    <string name="chat_execution_route_hide">Hide engine and channel</string>
+    <string name="chat_execution_route_show">Advanced</string>
+    <string name="chat_execution_route_hide">Hide advanced</string>
     <string name="chat_execution_route_use">Use this route</string>
 </resources>

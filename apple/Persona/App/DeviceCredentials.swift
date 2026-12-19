@@ -78,7 +78,7 @@ extension AppModel {
     /// still on the old token goes on with it at once: whatever address or route it took (a candidate address, a mesh
     /// peer, the SSH tunnel), whichever group the hub is in by now (a hello may regroup it while the trade is out).
     /// Comparing whole configs missed those, and the socket stayed on the pairing token until the hub dropped it after
-    /// its grace (docs/protocol/protocol.md「临时配对」): 401 on every attempt, Connecting… for good (#2766).
+    /// its grace (docs/protocol/protocol.md「Temporary pairing」): 401 on every attempt, Connecting… for good (#2766).
     func adoptDeviceToken(hub id: String, old: String, token: String, deviceID: String) {
         tradedTokens[old] = token
         // nil: paired again with another link meanwhile; that pairing trades its own.
@@ -197,7 +197,7 @@ nonisolated enum DeviceCredentialTrade {
               r.hubs[i].config == expected.config, r.hubs[i].watch == expected.watch,
               r.hubs[i].watchDeviceID == expected.watchDeviceID else { return nil }
         var out = r
-        out.hubs[i].watch = ServerConfig(url: expected.config.url, token: token.token)
+        out.hubs[i].watch = ServerConfig(url: expected.config.url, token: token.token, spkiPin: expected.config.spkiPin)
         out.hubs[i].watchDeviceID = token.id
         return out
     }
@@ -321,15 +321,15 @@ struct DevicesView: View {
     @State private var loaded = false
     @State private var revoking: APIClient.DeviceToken?
     @State private var connecting = false
-    /// Scan Browser Sign-in Code open (#10293).
+    /// Scan to sign in on the web (BrowserLoginSheet) open (#10293, renamed to the canonical root-entry name #26595).
     @State private var scanningBrowser = false
 
     var body: some View {
         SettingsForm {
             Section {
-                if canApproveBrowsers {
+                if BrowserLoginEntry.isAvailable(features: model.hubFeatures) {
                     Button { scanningBrowser = true } label: {
-                        Label("Scan Browser Sign-in Code", systemImage: Theme.Icon.scanCode).lineLimit(1)
+                        Label("Scan to sign in on the web", systemImage: Theme.Icon.scanCode).lineLimit(1)
                     }
                     .accessibilityIdentifier("devices.scanBrowser")
                 }
@@ -406,19 +406,6 @@ struct DevicesView: View {
         } message: { t in
             Text(t.id == current ? Self.revokeSelfNote : String(localized: "That device disconnects right away and has to be paired again."))
         }
-    }
-
-    #if DEBUG
-    /// `-showBrowserLoginSample`, read once.
-    private static let browserSampleOn = UserDefaults.standard.string(forKey: "showBrowserLoginSample") != nil
-    #endif
-
-    /// The hub matches a number (`browser_qr_match`): only then can this device approve a browser.
-    private var canApproveBrowsers: Bool {
-        #if DEBUG
-        if Self.browserSampleOn { return true }
-        #endif
-        return model.hubFeatures.contains(APIClient.browserQRMatchFeature)
     }
 
     private static let upgradeNote = String(localized: "After the hub updates, this iPhone switches to its own credentials automatically.")

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -14,37 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// closeTestService has one idle Claude agent open in a pane on "mac" (the node's list) whose node takes session.retire.
-func closeTestService(t *testing.T, edit func(*proto.Session)) (*fleetTest, proto.Session) {
-	t.Helper()
-	ft := newFleetTest(t)
-	ft.f.mu.Lock()
-	ft.f.sessions["mac"] = nil // the fake hub reaches mac's node
-	ft.f.mu.Unlock()
-	row := proto.Session{MachineID: "mac", SessionID: "open-claude", Agent: "claude", Title: "open", PaneID: "w1:p1",
-		Status: proto.StatusIdle, State: proto.StateIdle, StartedByPersona: true, UpdatedAt: time.Now().Add(-time.Hour).UTC()}
-	if edit != nil {
-		edit(&row)
-	}
-	ft.d.setSessions("mac", []proto.Session{row})
-	return ft, row
-}
-
-func retiredOf(ft *fleetTest) []string {
-	ft.f.mu.Lock()
-	defer ft.f.mu.Unlock()
-	return append([]string(nil), ft.f.retired...)
-}
-
-func archivedIDs(t *testing.T, s *Service) map[string]bool {
-	t.Helper()
-	out := map[string]bool{}
-	for _, row := range archiveRows(t, s) {
-		out[row.SessionID] = true
-	}
-	return out
-}
 
 func TestArchiveAndCloseRetiresAndArchives(t *testing.T) {
 	ft, row := closeTestService(t, nil)

@@ -58,7 +58,10 @@ esac
 
 func externalAssistantFixture(t *testing.T, warm ...bool) (*cliFixture, string, modelExecution, func(string)) {
 	t.Helper()
-	trustRoot, err := os.MkdirTemp("", "external-assistant-")
+	// Under /tmp with a short name, not the run's TMPDIR: a runner-hosted test's gate socket sits below this root
+	// (<root>/pr4-…/run/runners/<id>.gate), and a unix socket address holds 108 bytes on Linux and 104 on macOS. Under
+	// scripts/test/server_test_env.py's /tmp/pst-…/tmp the path came to 120 bytes or more (#23124).
+	trustRoot, err := os.MkdirTemp("/tmp", "ea-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +190,7 @@ func TestExternalAdapterResidentHandoverLoadsColdInventory(t *testing.T) {
 	pid := p.cmd.Process.Pid
 	state, _ := f.n.state.get(id)
 	keeper := newAssistantKeeper()
-	f.n.keeper = keeper
+	f.n.keeperState = keeper
 	f.n.handOverAssistants()
 	f.n.external.Close()
 	t.Cleanup(keeper.stopAll)
@@ -198,7 +201,7 @@ func TestExternalAdapterResidentHandoverLoadsColdInventory(t *testing.T) {
 
 	next := codexTestNode(t)
 	next.home, next.dir, next.bin = f.n.home, f.n.dir, f.n.bin
-	next.keeper = keeper
+	next.keeperState = keeper
 	next.state.put(id, state)
 	withFakeHub(t, next)
 	var err error

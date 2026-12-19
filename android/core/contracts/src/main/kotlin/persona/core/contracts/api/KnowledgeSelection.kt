@@ -26,6 +26,14 @@ interface KnowledgeSelection {
     /** `GET /api/v1/kb/selection/candidates?source=`; 404 means this source offers no chat history. */
     suspend fun candidates(source: String): KnowledgeSelectionCandidates
 
+    /**
+     * `GET /api/v1/kb/selection/sources`: the manager-advertised importable chat sources (K2b of #16266).
+     * Returns null when the hub predates the route (404) or does not advertise it; the caller then keeps
+     * the connectors' `history` capability check for rolling upgrade. A present value with `available=false`
+     * means the knowledge-history importer is absent or switched off and the source list is empty.
+     */
+    suspend fun sources(): KnowledgeSelectionSources? = null
+
     /** `GET /api/v1/kb/docs`, for choosing a document's per-item selection. */
     suspend fun documents(): KnowledgeList
 
@@ -66,4 +74,21 @@ data class KnowledgeSelectionCandidate(
     /** `whole`, `personal`, or `none`. */
     val read: String,
     val days: Int = 0,
+)
+
+/** The manager-advertised importable chat sources of `GET /api/v1/kb/selection/sources` (K2b #16266). */
+@Serializable
+data class KnowledgeSelectionSources(
+    /** False when the knowledge-history importer is not in the build or switched off. */
+    val available: Boolean,
+    /** The closed reason [available] is false (`history_unavailable` today); absent when available. */
+    val reason: String? = null,
+    val sources: List<KnowledgeSelectionSource> = emptyList(),
+)
+
+/** One importable source: the connector id a candidates call takes as `source`. */
+@Serializable
+data class KnowledgeSelectionSource(
+    val id: String,
+    @SerialName("history_anchors") val historyAnchors: Boolean = false,
 )

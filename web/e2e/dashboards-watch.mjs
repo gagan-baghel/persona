@@ -1,7 +1,8 @@
 // Dashboards phase 2 watch pages and Overview cards on the web (#13020) against the mock hub's Dashboards domain
 // (scripts/mock/dashboards_mock.py, MOCK_DASHBOARDS=watch):
 //   1. Pixel-identical regression check against --before (origin/main) for MOCK_DASHBOARDS=off and MOCK_DASHBOARDS=1
-//      (phase 1), comparing both the sidebar and Overview (top + bottom) in light and dark at 1280 and 390 wide.
+//      (phase 1), comparing both the sidebar and Overview (top + bottom) in light and dark at 1280 and 390 wide,
+//      plus identical places-request counts. --layout-only runs only this default/no-pin acceptance section.
 //   2. Watch pages (number, status, table, trend) in empty, normal and alert states, light and dark, 1280 and 390 wide
 //      in en; the index rows' value, spark and icon color; no wrapped button text; no page errors.
 //   3. Watch footer transitions: Checked…/next line, Refresh now -> Checking now… -> Already checking -> ?advance=1,
@@ -30,8 +31,9 @@ const before = (flag("--before", "") ?? "").replace(/\/$/, "");
 const hub = (flag("--hub", "") ?? "").replace(/\/$/, "");
 const out = flag("--out", "");
 const channel = flag("--channel", "");
+const layoutOnly = args.includes("--layout-only");
 if (!after || !hub || !out) {
-  console.error("usage: node web/e2e/dashboards-watch.mjs --after <web URL> --hub <mock hub URL> --out <dir> [--before <web URL>] [--channel chrome]");
+  console.error("usage: node web/e2e/dashboards-watch.mjs --after <web URL> --hub <mock hub URL> --out <dir> [--before <web URL>] [--layout-only] [--channel chrome]");
   process.exit(2);
 }
 mkdirSync(out, { recursive: true });
@@ -236,6 +238,7 @@ try {
         const tag = `${m}-en-${theme}-${width}`;
         const w = WORDS.en;
         const shots = {};
+        const placeRequestCounts = {};
         for (const [which, base] of [["before", before], ["after", after]]) {
           const s = await signedIn(base, { theme, width, lang: "en" });
           shots[`${which}-sidebar`] = join(out, `diff-sidebar-${which}-${tag}.png`);
@@ -244,6 +247,7 @@ try {
           await captureOverview(s.page, false, shots[`${which}-overview-top`]);
           shots[`${which}-overview-bot`] = join(out, `diff-overview-bot-${which}-${tag}.png`);
           await captureOverview(s.page, true, shots[`${which}-overview-bot`]);
+          placeRequestCounts[which] = s.placesRequests.length;
           if (which === "after") {
             check(await s.page.locator('[data-extension-card^="-pages/"]').count() === 0, `${tag}: no -pages Overview cards in mode=${m}`);
             check(s.placesRequests.some((u) => u.includes("pages_overview=1")), `${tag}: places requested with ?pages_overview=1`);
@@ -251,6 +255,7 @@ try {
           }
           await s.ctx.close();
         }
+        check(placeRequestCounts.before === placeRequestCounts.after, `${tag}: no additional places request or idle preload`, `before=${placeRequestCounts.before}, after=${placeRequestCounts.after}`);
         for (const surface of ["sidebar", "overview-top", "overview-bot"]) {
           const d = await pixelDiff(shots[`before-${surface}`], shots[`after-${surface}`]);
           diffs.push({ mode: m, surface, theme, width, ...d });
@@ -260,6 +265,7 @@ try {
     }
   }
 
+  if (!layoutOnly) {
   // ── 2. Four watch displays (empty / normal / alert), index rows, and Overview cards in en ──
   await setMode("watch");
   for (const theme of ["light", "dark"]) for (const width of [1280, 390]) {
@@ -455,6 +461,7 @@ try {
 
     check(s.errors.length === 0, `${tag}: no page errors`, s.errors.join(" | "));
     await s.ctx.close();
+  }
   }
 } finally {
   writeFileSync(join(out, "pixel-diff-watch.json"), JSON.stringify(diffs, null, 2));

@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // The tests of #2368: Claude Code writes the shell's directory after a Bash `cd` into every transcript line's cwd
@@ -309,7 +311,7 @@ func TestStoppedAssistantConversationStaysPut(t *testing.T) {
 	path := writeDrift(t, home, sidA, assistant, skill)
 	n.mu.Lock()
 	n.paths[sidA] = path
-	n.procs[sidA] = &assistantProc{id: sidA, cwd: assistant, agent: "claude", exited: make(chan struct{})}
+	n.processes.Register(sidA, "", &assistantProc{id: sidA, cwd: assistant, agent: "claude", exited: make(chan struct{})})
 	n.mu.Unlock()
 	row := func() proto.Session {
 		t.Helper()
@@ -339,7 +341,7 @@ func TestStoppedAssistantConversationStaysPut(t *testing.T) {
 		t.Errorf("session.info running: %q", c)
 	}
 	n.mu.Lock()
-	delete(n.procs, sidA) // as interrupt leaves it
+	n.processes.Forget(sidA, "", n.processes.Session(sidA)) // as interrupt leaves it
 	n.mu.Unlock()
 	if s := row(); s.Cwd != assistant || s.Status != proto.StatusOffline {
 		t.Fatalf("stopped: %q %s", s.Cwd, s.Status)
@@ -364,8 +366,8 @@ func TestHookCardsArePlacedInTheConversationsDirectory(t *testing.T) {
 	fh := withFakeHub(t, n)
 	assistant, health := identity.AssistantDir(n.home), identity.HealthDir(n.home)
 	const healthSession, mainSession, agentSession = "11111111-0000-4000-8000-000000000001", "11111111-0000-4000-8000-000000000002", "11111111-0000-4000-8000-000000000003"
-	n.procs[healthSession] = &assistantProc{id: healthSession, agent: "claude", cwd: health, exited: make(chan struct{})}
-	n.procs[mainSession] = &assistantProc{id: mainSession, agent: "claude", cwd: assistant, exited: make(chan struct{})}
+	n.processes.Register(healthSession, "", &assistantProc{id: healthSession, agent: "claude", cwd: health, exited: make(chan struct{})})
+	n.processes.Register(mainSession, "", &assistantProc{id: mainSession, agent: "claude", cwd: assistant, exited: make(chan struct{})})
 	question, _ := json.Marshal(map[string]any{"questions": []map[string]any{{"question": "Which one?", "options": []map[string]any{{"label": "A"}, {"label": "B"}}}}})
 	for i, c := range []struct{ name, session, hookCwd, want, title string }{
 		{"health, from its reports", healthSession, filepath.Join(health, "reports"), health, "health"},
@@ -374,8 +376,8 @@ func TestHookCardsArePlacedInTheConversationsDirectory(t *testing.T) {
 		{"main, from a skill's folder", mainSession, filepath.Join(assistant, ".claude", "skills", "x"), assistant, "assistant"},
 		{"no process", agentSession, "/work/app/web", "/work/app/web", "web"},
 	} {
-		raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", ToolName: "AskUserQuestion", SessionID: c.session,
-			Cwd: c.hookCwd, ToolUseID: "toolu_" + string(rune('a'+i)), ToolInput: question})
+		raw, _ := json.Marshal(hookInput{HookEventName: "PermissionRequest", ToolName: "AskUserQuestion", SessionID: wireids.SessionID(c.session),
+			Cwd: c.hookCwd, ToolUseID: hookwire.ToolUseID("toolu_" + string(rune('a'+i))), ToolInput: question})
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_, err := n.handleHook(ctx, sockRequest{Input: raw, Attempt: "a1"})
 		cancel()
@@ -399,9 +401,7 @@ func TestCodexApprovalCardIsPlacedInTheConversationsDirectory(t *testing.T) {
 	t.Setenv("PERSONA_HOME", "")
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = olCfg(proto.LarkRule{Method: "POST", Path: "/conversations/7123/messages", Action: "allow"}), time.Now().Add(time.Hour)
-	n.mu.Unlock()
+	n.setPolicy(olCfg(proto.LarkRule{Method: "POST", Path: "/conversations/7123/messages", Action: "allow"}), time.Now().Add(time.Hour))
 	assistant, health := identity.AssistantDir(n.home), identity.HealthDir(n.home)
 	skill := filepath.Join(assistant, ".claude", "skills", "x")
 	p, c, f := newFakeCodex(t, n, assistant)

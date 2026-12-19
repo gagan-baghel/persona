@@ -1,5 +1,6 @@
 package persona.feature.agents
 
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -10,15 +11,12 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withTimeout
-import kotlin.time.Duration.Companion.milliseconds
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.Machine
@@ -27,6 +25,7 @@ import persona.core.contracts.SessionKey
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.PersonaTheme
 import persona.core.domain.sort.AgentGrouping
+import persona.core.domain.sort.AgentSeenRows
 import persona.core.domain.sort.AgentSession
 import java.io.File
 
@@ -37,7 +36,7 @@ import java.io.File
 class AgentsHeldInListShotsTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun threeStylesLightAndDark() = runTest(timeout = 120_000.milliseconds) {
+    @Test fun threeStylesLightAndDark() {
         val visible = MutableStateFlow<SessionKey?>(SessionKey("machine", "summary"))
         val sessions = MutableStateFlow(listOf(
             session("summary", "Unread report", "unread"),
@@ -50,39 +49,44 @@ class AgentsHeldInListShotsTest {
             override suspend fun refresh() = Unit
         }
         val dependencies = agentsDependencies(emptyList(), emptyList())
+        val preferences = dependencies.preferences()
+        runBlocking {
+            preferences.grouping(AgentGrouping.State)
+            preferences.range("", AgentRange.All)
+            preferences.setSeenRows(AgentSeenRows.Leave)
+        }
         val model = AgentsViewModel(repository, dependencies.interactions(), dependencies.connection(),
-            dependencies.sender(), dependencies.preferences(), visibleChat = visible,
+            dependencies.sender(), preferences, visibleChat = visible,
             heldChat = MutableStateFlow(SessionKey("machine", "summary")))
-        val modelReference = model
         var style by mutableStateOf(AppStyle.Glass)
         var dark by mutableStateOf(false)
-        rule.setContent {
-            PersonaTheme(darkTheme = dark, reduceMotion = true, style = style) {
-                AgentsScreen(modelReference, NoNavigation, AgentsMetadata())
+        try {
+            rule.setContent {
+                PersonaTheme(darkTheme = dark, reduceMotion = true, style = style) {
+                    AgentsScreen(model, NoNavigation, AgentsMetadata())
+                }
             }
-        }
-        withTimeout(10_000) { model.page.first { it.loaded } }
-        model.grouping(AgentGrouping.State)
-        model.range(AgentRange.All)
-        awaitRows(model, "state/unread", "machine/summary")
-        sessions.value = sessions.value.map { if (it.sessionId == "summary") it.copy(state = "idle") else it }
-        awaitRows(model, "state/unread", "machine/summary")
+            awaitRows(model, "state/done", "machine/summary")
+            rule.runOnIdle { sessions.value = sessions.value.map { if (it.sessionId == "summary") it.copy(state = "idle") else it } }
+            awaitRows(model, "state/done", "machine/summary")
 
-        val out = File(System.getProperty("persona.shots") ?: "build/held-in-list-shots").also { it.mkdirs() }
-        for (styleOption in AppStyle.entries) for (darkOption in listOf(false, true)) {
-            rule.runOnIdle { style = styleOption; dark = darkOption }
-            rule.waitForIdle()
-            capture(rule, out, "${styleOption.name.lowercase()}-${if (darkOption) "dark" else "light"}-held")
+            val out = File(System.getProperty("persona.shots") ?: "build/held-in-list-shots").also { it.mkdirs() }
+            for (styleOption in AppStyle.entries) for (darkOption in listOf(false, true)) {
+                rule.runOnIdle { style = styleOption; dark = darkOption }
+                rule.waitForIdle()
+                capture(rule, out, "${styleOption.name.lowercase()}-${if (darkOption) "dark" else "light"}-held")
+            }
+            rule.runOnIdle { visible.value = null }
+            awaitRows(model, "state/idle", "machine/seen", "machine/summary", visibleRows = false)
+            awaitRows(model, "state/working", "machine/working")
+            for (styleOption in AppStyle.entries) for (darkOption in listOf(false, true)) {
+                rule.runOnIdle { style = styleOption; dark = darkOption }
+                rule.waitForIdle()
+                capture(rule, out, "${styleOption.name.lowercase()}-${if (darkOption) "dark" else "light"}-left")
+            }
+        } finally {
+            model.viewModelScope.cancel()
         }
-        visible.value = null
-        awaitRows(model, "state/idle", "machine/seen", "machine/summary", visibleRows = false)
-        awaitRows(model, "state/working", "machine/working")
-        for (styleOption in AppStyle.entries) for (darkOption in listOf(false, true)) {
-            rule.runOnIdle { style = styleOption; dark = darkOption }
-            rule.waitForIdle()
-            capture(rule, out, "${styleOption.name.lowercase()}-${if (darkOption) "dark" else "light"}-left")
-        }
-        model.viewModelScope.cancel()
     }
 
     private fun session(id: String, title: String, state: String) = Session("machine", id, title = title,
@@ -93,14 +97,15 @@ class AgentsHeldInListShotsTest {
             else -> "2026-01-01T00:00:30Z"
         })
 
-    private suspend fun awaitRows(model: AgentsViewModel, section: String, vararg ids: String, visibleRows: Boolean = true) {
-        withTimeout(10_000) {
-            model.page.first {
-                it.list.groups.singleOrNull { group -> group.id == section }?.let { group ->
-                group.rows.map(AgentSession::id) == ids.toList() &&
-                    (if (visibleRows) group.visibleRows.map(AgentSession::id) == ids.toList() else group.visibleRows.isEmpty())
-            } == true
-            }
+    private fun awaitRows(model: AgentsViewModel, section: String, vararg ids: String, visibleRows: Boolean = true) {
+        val expected = ids.toList()
+        val visible = if (visibleRows) expected else emptyList()
+        rule.waitUntil(10_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            val page = model.page.value
+            val group = page.list.groups.singleOrNull { it.id == section }
+            page.loaded && group != null && group.rows.map(AgentSession::id) == expected &&
+                group.visibleRows.map(AgentSession::id) == visible
         }
         rule.waitForIdle()
     }

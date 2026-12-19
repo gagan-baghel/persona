@@ -18,6 +18,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apns"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -78,6 +79,25 @@ func (s *gradingStore) addRowsLocked(entries []db.PushSent) int {
 	return added
 }
 
+func (s *gradingStore) UpdatePushSentOutcome(_ context.Context, out db.PushSentOutcome) error {
+	if out.PushID == "" {
+		return errors.New("push sent outcome has no push id")
+	}
+	s.sentMu.Lock()
+	defer s.sentMu.Unlock()
+	for i := range s.sentRows {
+		if s.sentRows[i].ID == out.PushID {
+			s.sentRows[i].Outcome = out.Outcome
+			s.sentRows[i].AcceptedCount = out.AcceptedCount
+			s.sentRows[i].RefusedCount = out.RefusedCount
+			s.sentRows[i].UnknownCount = out.UnknownCount
+			s.sentRows[i].LastErrorSummary = out.LastErrorSummary
+			break
+		}
+	}
+	return nil
+}
+
 func (s *gradingStore) PushSentAfter(_ context.Context, after time.Time, limit int) ([]db.PushSent, error) {
 	s.sentMu.Lock()
 	defer s.sentMu.Unlock()
@@ -134,6 +154,9 @@ func (s *gradingStore) ReconcilePushDevices(context.Context, time.Time, time.Dur
 }
 func (s *gradingStore) Devices(context.Context) ([]db.Device, error)  { return nil, nil }
 func (s *gradingStore) UpsertDevice(context.Context, db.Device) error { return nil }
+func (s *gradingStore) DeleteDeviceIfCurrent(context.Context, db.Device) (bool, error) {
+	return true, nil
+}
 func (s *gradingStore) SetDevicePrefs(context.Context, string, string, json.RawMessage) error {
 	return nil
 }
@@ -223,9 +246,78 @@ func gradingNotification(level, key, title string) assistantwire.Notification {
 	}
 }
 
+// The briefing's notify_user and its finished push (NotifyDone, no level) pass grading; other pushes are held as before.
+func TestPushGradingScheduledBriefingDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name, from, kind, level, basis, held string
+		asked, briefing, gradingOff          bool
+	}{
+		{name: "ordinary P1", from: assistantwire.AssistantID, kind: assistantwire.NotifyPush, level: assistantwire.LevelP1, held: interceptReasonP1, asked: true},
+		{name: "scheduled briefing", from: assistantwire.AssistantID, kind: assistantwire.NotifyPush, level: assistantwire.LevelP1, basis: assistantwire.GradingBasisScheduledBriefing, asked: true, briefing: true},
+		{name: "implicit push with briefing marker", from: assistantwire.AssistantID, kind: assistantwire.NotifyPush, level: assistantwire.LevelP1, held: interceptReasonP1, briefing: true},
+		{name: "grading disabled", from: assistantwire.AssistantID, kind: assistantwire.NotifyPush, level: assistantwire.LevelP1, asked: true, briefing: true, gradingOff: true},
+		{name: "briefing finished push", from: assistantwire.AssistantID, kind: assistantwire.NotifyDone, basis: assistantwire.GradingBasisScheduledBriefing, briefing: true},
+		{name: "ordinary finished turn", from: assistantwire.AssistantID, kind: assistantwire.NotifyDone, held: interceptReasonP2},
+		{name: "finished push marker from another manager", from: "devices", kind: assistantwire.NotifyDone, held: interceptReasonP2, briefing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub, apns := gradingHub(t)
+			if err := hub.push.setPushGrading(t.Context(), !tc.gradingOff); err != nil {
+				t.Fatal(err)
+			}
+			notification := gradingNotification(tc.level, "report", "Report")
+			notification.GateClass = assistantwire.PushGateSubscribed
+			notification.Kind, notification.Asked, notification.ScheduledBriefing = tc.kind, tc.asked, tc.briefing
+			out, err := hub.deliverPushFrom(tc.from, notification)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := notifyAnswer(out)
+			delivered := tc.held == ""
+			if result.Held == delivered || result.Devices == nil || (*result.Devices > 0) != delivered {
+				t.Fatalf("unexpected routing result: %+v", result)
+			}
+			if delivered {
+				if result.GradingBasis != tc.basis || len(apns.calls(t, 1)) != 1 {
+					t.Fatalf("missing briefing routing evidence: %+v", result)
+				}
+			} else if result.Reason != tc.held || result.GradingBasis != "" {
+				t.Fatalf("unexpected hold: %+v", result)
+			}
+		})
+	}
+}
+
+// disablePushGradingForTest explicitly turns push grading off for unit tests that exercise
+// non-graded push delivery (e.g. NotifyDone, P1 health reminders, or default-level POST /api/v1/notify)
+// on hubs with or without a backing store.
+func disablePushGradingForTest(t *testing.T, p *Pusher) {
+	t.Helper()
+	if p == nil {
+		return
+	}
+	if p.store != nil {
+		if err := p.setPushGrading(context.Background(), false); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	v := false
+	p.gradingMu.Lock()
+	p.gradingCached = &v
+	p.gradingExplicit = true
+	p.gradingCachedAt = p.now()
+	p.gradingVersion++
+	p.gradingMu.Unlock()
+	p.effectiveCache().invalidate()
+}
+
 // With the switch off every push goes out, whatever level it carries: existing behavior is unchanged.
 func TestPushGradingOffPushesEverything(t *testing.T) {
 	h, f := gradingHub(t)
+	if err := h.push.setPushGrading(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
 	attempts := gradingAttempts(h)
 	for _, level := range []string{assistantwire.LevelP0, assistantwire.LevelP1, assistantwire.LevelP2} {
 		if err := h.deliverPush(gradingNotification(level, "key-"+level, "card "+level)); err != nil {
@@ -473,6 +565,9 @@ func TestPushGradingInterceptsHeldToManager(t *testing.T) {
 // before instead of panicking while the held-push text is read.
 func TestPushGradingOffPayloadWithoutAPS(t *testing.T) {
 	h, f := gradingHub(t)
+	if err := h.push.setPushGrading(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
 	attempts := gradingAttempts(h)
 	build := func(i18n.Lang) map[string]any { return map[string]any{"custom": "x"} }
 	h.push.sendFrom("manager-a", build, "", nil, quietNone, nil)
@@ -592,4 +687,170 @@ func TestPushGradingStaleRefreshDoesNotUndoSet(t *testing.T) {
 	if !p.pushGradingOn() {
 		t.Fatal("a stale refresh turned the switch back off")
 	}
+}
+
+func TestSourceSyncP1HeldAndCriticalP0PassesNotifyRequest(t *testing.T) {
+	h, apns := gradingHub(t)
+	if err := h.push.setPushGrading(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	health := connectorwire.SyncHealth{Subject: "account", State: connectorwire.SyncReconnect, FailureSince: at, Sustained: true}
+	source := connectorwire.SyncIncident{Source: "mail", Category: connectorwire.SyncCategoryMail, Health: health, BlocksInbox: true}
+	attempts := gradingAttempts(h)
+	for _, alert := range connectorwire.SyncNotices([]connectorwire.SyncIncident{source}, at.Add(time.Hour), true) {
+		n := assistantwire.Notification{ID: alert.ID(), Kind: assistantwire.NotifyPush, Level: string(alert.Level),
+			RelatedKey: alert.RelatedKey(), Title: "Source sync", Body: "Reconnect mail in Settings"}
+		res := gradingNotifyBusCall(t, h, n)
+		if n.Level == assistantwire.LevelP1 && (res["held"] != true || res["reason"] != interceptReasonP1) {
+			t.Errorf("P1 bypassed grading: %v", res)
+		}
+		if n.Level == assistantwire.LevelP0 && res["held"] == true {
+			t.Errorf("critical P0 was held: %v", res)
+		}
+	}
+	if *attempts != 1 || len(h.push.heldPushesView("", 0)) != 1 {
+		t.Fatalf("got %d phone pushes and %d held, want one each", *attempts, len(h.push.heldPushesView("", 0)))
+	}
+	apns.calls(t, 1)
+}
+
+// Push grading defaults to ON when hub.ln_mode is absent in hub_settings, while explicit saved
+// true/false rows are preserved without rewriting stored values. GET /api/v1/push/ln-mode,
+// GET /api/v1/push/grading, wsHello.PushGrading, Hello.QuietPush, effectiveGradingFor, snapshots,
+// and attention-mode restoration all stay consistent.
+func TestPushGradingDefaultEnabledAndExplicitPreserved(t *testing.T) {
+	ctx := context.Background()
+
+	getRoute := func(t *testing.T, h *Hub, path string) bool {
+		t.Helper()
+		mux := http.NewServeMux()
+		h.pushGradingRoutes(mux)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("GET %s decode: %v", path, err)
+		}
+		return out.Enabled
+	}
+
+	// 1. No hub.ln_mode row -> default ON (and must not fabricate a hub.ln_mode row).
+	t.Run("no row defaults to on", func(t *testing.T) {
+		store := newGradingStore()
+		p := newPusher(t.TempDir(), store, t.Logf)
+		h := &Hub{push: p}
+		h.push.quiesce = &h.quiesce
+
+		if !p.pushGradingOn() {
+			t.Fatal("pushGradingOn() = false with absent hub.ln_mode row, want true")
+		}
+		for _, path := range []string{"/api/v1/push/ln-mode", "/api/v1/push/grading"} {
+			if got := getRoute(t, h, path); !got {
+				t.Fatalf("GET %s = %v with absent hub.ln_mode row, want true", path, got)
+			}
+		}
+		if !h.hello().PushGrading {
+			t.Fatal("wsHello.PushGrading = false with absent hub.ln_mode row, want true")
+		}
+		if hello, _ := (assistantLink{h}).Hello(ctx); !hello.QuietPush || hello.PushGradingCards == nil {
+			t.Fatalf("manager Hello = {QuietPush:%v Cards:%+v}, want true with default cards", hello.QuietPush, hello.PushGradingCards)
+		}
+		cfg, baseCfg := p.effectiveGradingFor(ctx, assistantwire.AssistantID)
+		if !cfg.Enabled || cfg.By["enabled"] != "default" || !baseCfg.Enabled || baseCfg.By["enabled"] != "default" {
+			t.Fatalf("effectiveGradingFor absent row = cfg(%+v) base(%+v), want Enabled=true By=default", cfg, baseCfg)
+		}
+		if def := resolvePushGrading(nil, nil, ""); !def.Enabled || def.By["enabled"] != "default" {
+			t.Fatalf("resolvePushGrading(nil,nil) = %+v, want Enabled=true By=default", def)
+		}
+		// Must not write hub.ln_mode merely by reading the default.
+		store.mu.Lock()
+		_, wrote := store.vals[gradingSwitchSettingKey]
+		store.mu.Unlock()
+		if wrote {
+			t.Fatal("reading default push grading fabricated a hub.ln_mode row")
+		}
+	})
+
+	// 2. Explicit false row -> stays OFF across startup/restart and overrides extension layers.
+	t.Run("explicit false stays off", func(t *testing.T) {
+		store := newGradingStore()
+		if err := store.PutSetting(ctx, gradingSwitchSettingKey, false); err != nil {
+			t.Fatal(err)
+		}
+		p := newPusher(t.TempDir(), store, t.Logf)
+		h := &Hub{push: p}
+		h.push.quiesce = &h.quiesce
+
+		if p.pushGradingOn() {
+			t.Fatal("pushGradingOn() = true with explicit hub.ln_mode=false, want false")
+		}
+		if got := getRoute(t, h, "/api/v1/push/ln-mode"); got {
+			t.Fatal("GET /api/v1/push/ln-mode = true with explicit false, want false")
+		}
+		if h.hello().PushGrading {
+			t.Fatal("wsHello.PushGrading = true with explicit false, want false")
+		}
+		if hello, _ := (assistantLink{h}).Hello(ctx); hello.QuietPush || hello.PushGradingCards != nil {
+			t.Fatalf("manager Hello with explicit false = {QuietPush:%v Cards:%+v}, want false nil", hello.QuietPush, hello.PushGradingCards)
+		}
+		cfg, baseCfg := p.effectiveGradingFor(ctx, assistantwire.AssistantID)
+		if cfg.Enabled || cfg.By["enabled"] != "base" || baseCfg.Enabled || baseCfg.By["enabled"] != "base" {
+			t.Fatalf("effectiveGradingFor explicit false = cfg(%+v) base(%+v), want Enabled=false By=base", cfg, baseCfg)
+		}
+	})
+
+	// 3. Explicit true row -> stays ON with base attribution.
+	t.Run("explicit true stays on", func(t *testing.T) {
+		store := newGradingStore()
+		if err := store.PutSetting(ctx, gradingSwitchSettingKey, true); err != nil {
+			t.Fatal(err)
+		}
+		p := newPusher(t.TempDir(), store, t.Logf)
+		h := &Hub{push: p}
+		h.push.quiesce = &h.quiesce
+
+		if !p.pushGradingOn() {
+			t.Fatal("pushGradingOn() = false with explicit hub.ln_mode=true, want true")
+		}
+		if got := getRoute(t, h, "/api/v1/push/ln-mode"); !got {
+			t.Fatal("GET /api/v1/push/ln-mode = false with explicit true, want true")
+		}
+		cfg, _ := p.effectiveGradingFor(ctx, assistantwire.AssistantID)
+		if !cfg.Enabled || cfg.By["enabled"] != "base" {
+			t.Fatalf("effectiveGradingFor explicit true = %+v, want Enabled=true By=base", cfg)
+		}
+	})
+
+	// 4. Attention mode ending with absent hub.ln_mode keeps default ON without mutating hub_settings.
+	t.Run("attention mode end keeps default on without writing hub.ln_mode", func(t *testing.T) {
+		h, _ := gradingHub(t)
+		attempts := gradingAttempts(h)
+		setAttention(h, assistantwire.AttentionImmersive, 10*time.Minute, nil)
+		if err := h.deliverPush(gradingNotification(assistantwire.LevelP1, "", "during")); err != nil {
+			t.Fatal(err)
+		}
+		moveGradingClock(h, h.push.now().Add(11*time.Minute))
+		if err := h.deliverPush(gradingNotification(assistantwire.LevelP1, "", "after")); err != nil {
+			t.Fatal(err)
+		}
+		if !h.push.pushGradingOn() {
+			t.Fatal("pushGradingOn() = false after attention mode ended with absent row, want true")
+		}
+		if *attempts != 0 {
+			t.Fatalf("P1 pushed after attention mode ended under default-on grading: attempts=%d, want 0", *attempts)
+		}
+		st := h.push.store.(*gradingStore)
+		st.mu.Lock()
+		_, wrote := st.vals[gradingSwitchSettingKey]
+		st.mu.Unlock()
+		if wrote {
+			t.Fatal("attention mode wrote hub.ln_mode")
+		}
+	})
 }

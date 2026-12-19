@@ -160,6 +160,91 @@ func TestTraexFreshHerdrSessionList(t *testing.T) {
 	}
 }
 
+func TestTraexNewWriterThreadOutlivesFirstPromptTitle(t *testing.T) {
+	n, _, home := herdrNode(t)
+	pid := os.Getpid()
+	start, ok := traexLogStart(pid)
+	if !ok {
+		t.Fatal("missing kernel process start")
+	}
+	const (
+		cwd    = "/work/app"
+		prompt = "只回复一句：PERSONA_UPDATE_OK"
+		answer = "PERSONA_UPDATE_OK"
+	)
+	created := start.Add(time.Second).UnixMilli()
+	writeCodexApp(t, n.traexHome(), cwd, codexAppSchema+fmt.Sprintf(`
+		INSERT INTO threads (id,rollout_path,created_at,updated_at,source,cwd,title,archived,updated_at_ms)
+		VALUES ('%[1]s','',%[2]d,%[2]d,'cli','%[3]s','%[4]s',0,%[2]d);
+		ALTER TABLE threads ADD COLUMN created_at_ms INTEGER;
+		ALTER TABLE threads ADD COLUMN thread_source TEXT;
+		UPDATE threads SET created_at_ms=%[2]d, thread_source='user';
+		INSERT INTO threads (id,rollout_path,created_at,updated_at,source,cwd,title,archived,updated_at_ms,created_at_ms)
+		VALUES ('%[5]s','',%[2]d,%[2]d,'cli','%[6]s','%[4]s',0,%[2]d,%[2]d);`,
+		threadMain, created, cwd, prompt, threadOld, "/work/other"))
+	traexHistoryRevisionSQL(t, codexAppDBPath(n.traexHome()), "ALTER TABLE threads ADD COLUMN history_mode TEXT DEFAULT 'paginated';")
+	writeCodexHistory(t, n.traexHome(), nil)
+	freshTraexLogs(t, n, "")
+	invalidateCodexPaginated(n.traexHome())
+	writeTraexOwnerWithName(t, home, threadMain, pid, "TRAE CLI", time.Now())
+	withProcessArgvStub(t, func(int) ([]string, error) { return []string{"traex"}, nil })
+	setLauncherList(t, []proto.Launcher{{Name: "traex", Agent: traexAgent, Source: "zshrc"}})
+	cacheTraexOwnerPane(t, pid)
+	got := n.traexFreshThreads(t.Context(), []host.Agent{{
+		PaneID: "w4:pE", ForegroundPID: pid, ForegroundCwd: cwd, RawTitle: answer + " | app",
+	}}, nil, &traexHostEvidence{})
+	if got["w4:pE"] != threadMain {
+		t.Fatalf("new writer with a summary title = %q, want %s", got["w4:pE"], threadMain)
+	}
+}
+
+func TestTraexNewWriterThreadBeforeMetadataRow(t *testing.T) {
+	n, _, home := herdrNode(t)
+	pid := os.Getpid()
+	start, ok := traexLogStart(pid)
+	if !ok {
+		t.Fatal("missing kernel process start")
+	}
+	const (
+		cwd   = "/work/app"
+		title = "只回复一句：PERSONA_UPDATE_OK"
+		name  = "PERSONA_UPDATE_OK"
+	)
+	created := start.Add(time.Second).UnixMilli()
+	writeCodexApp(t, n.traexHome(), cwd, codexAppSchema+fmt.Sprintf(`
+		INSERT INTO threads (id,rollout_path,created_at,updated_at,source,cwd,title,archived,updated_at_ms,name)
+		VALUES ('%[1]s','',%[2]d,%[2]d,'cli','%[3]s','%[4]s',0,%[2]d,'%[5]s');
+		ALTER TABLE threads ADD COLUMN created_at_ms INTEGER;
+		ALTER TABLE threads ADD COLUMN thread_source TEXT;
+		UPDATE threads SET created_at_ms=%[2]d, thread_source='user';`,
+		threadMain, created, cwd, title, name))
+	traexHistoryRevisionSQL(t, codexAppDBPath(n.traexHome()), "ALTER TABLE threads ADD COLUMN history_mode TEXT DEFAULT 'paginated';")
+	writeCodexHistory(t, n.traexHome(), nil)
+	freshTraexLogs(t, n, "")
+	invalidateCodexPaginated(n.traexHome())
+	writeTraexOwnerWithName(t, home, threadMain, pid, "TRAE CLI", time.Now())
+	withProcessArgvStub(t, func(int) ([]string, error) { return []string{"traex"}, nil })
+	setLauncherList(t, []proto.Launcher{{Name: "traex", Agent: traexAgent, Source: "zshrc"}})
+	cacheTraexOwnerPane(t, pid)
+
+	// The row is visible to a direct state read but not in the paginated metadata snapshot.
+	codexPagedDBs.Lock()
+	delete(codexPagedDBs.byHome, n.traexHome())
+	codexPagedDBs.Unlock()
+	got := n.traexFreshThreads(t.Context(), []host.Agent{{
+		PaneID: "w4:pE", ForegroundPID: pid, ForegroundCwd: cwd, RawTitle: "A different conversation",
+	}}, nil, &traexHostEvidence{})
+	if got["w4:pE"] != "" {
+		t.Fatalf("new writer before metadata row with an unrelated title = %q, want no binding", got["w4:pE"])
+	}
+	got = n.traexFreshThreads(t.Context(), []host.Agent{{
+		PaneID: "w4:pE", ForegroundPID: pid, ForegroundCwd: cwd, RawTitle: name + " | app",
+	}}, nil, &traexHostEvidence{})
+	if got["w4:pE"] != threadMain {
+		t.Fatalf("new writer before metadata row = %q, want %s", got["w4:pE"], threadMain)
+	}
+}
+
 func TestTraexFreshClaimsAcrossHosts(t *testing.T) {
 	n, _, _ := herdrNode(t)
 	fresh := host.Agent{Agent: traexAgent, PaneID: "w1:p1", AgentSession: &host.AgentSession{Kind: "id", Value: threadMain, Source: traexForegroundSource}}

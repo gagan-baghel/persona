@@ -56,4 +56,19 @@ class NotificationRequestLinkTest {
         assertEquals(ChatRoute("machine", "session", ConversationKind.Agent),
             Router { _, _ -> ConversationKind.Agent }.parse(RouteInput.DeepLink("persona://open?machine=machine&session=session&request="))!!.key)
     }
+
+    @Test fun standalonePaneTerminalRestoresWithoutSyntheticChatBelowIt() {
+        val stacks = stacks()
+        val pane = ResolvedRoute(AppTab.Agents, TerminalRoute("machine", "pane:p-1"))
+        assertEquals(AppTab.Agents, pane.open(stacks))
+        assertEquals(listOf(AgentsRoute, TerminalRoute("machine", "pane:p-1")), stacks.getValue(AppTab.Agents))
+
+        val sessionStacks = stacks()
+        val sessionTerminal = ResolvedRoute(AppTab.Agents, TerminalRoute("machine", "sess-1"))
+        assertEquals(AppTab.Agents, sessionTerminal.open(sessionStacks))
+        assertEquals(
+            listOf(AgentsRoute, ChatRoute("machine", "sess-1", ConversationKind.Agent), TerminalRoute("machine", "sess-1")),
+            sessionStacks.getValue(AppTab.Agents),
+        )
+    }
 }

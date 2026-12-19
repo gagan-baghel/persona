@@ -1,17 +1,25 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/maincompact"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 func newMainAutoCompactTestFixture(t *testing.T, mainID string) (*Service, *fakeHub, *time.Time, func(time.Duration)) {
@@ -20,11 +28,11 @@ func newMainAutoCompactTestFixture(t *testing.T, mainID string) (*Service, *fake
 	s := newTestService(t, f)
 	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	var clockMu sync.Mutex
-	s.mainAutoCompact.now = func() time.Time {
+	s.mainAutoCompact.SetNow(func() time.Time {
 		clockMu.Lock()
 		defer clockMu.Unlock()
 		return now
-	}
+	})
 	advance := func(d time.Duration) {
 		clockMu.Lock()
 		now = now.Add(d)
@@ -38,57 +46,70 @@ func newMainAutoCompactTestFixture(t *testing.T, mainID string) (*Service, *fake
 	return s, f, &now, advance
 }
 
-func makeMainAutoCompactStepItems(fromSeq, toSeq int, ts time.Time) []proto.Item {
-	if toSeq < fromSeq {
-		return nil
-	}
-	items := make([]proto.Item, 0, toSeq-fromSeq+1)
-	for seq := fromSeq; seq <= toSeq; seq++ {
-		role := "assistant"
-		if seq%2 == 1 {
-			role = "user"
+func wireCompactAndSendRecorder(f *fakeHub, onCompact func() error) (events func() []string, sends *atomic.Int32, compacts *atomic.Int32) {
+	var mu sync.Mutex
+	var order []string
+	var sentItems []proto.Item
+	var sendCount, compactCount atomic.Int32
+	f.answerNode(DeviceAssistantCompact, func(_ string, _ json.RawMessage) (any, error) {
+		compactCount.Add(1)
+		mu.Lock()
+		order = append(order, "compact")
+		mu.Unlock()
+		if onCompact != nil {
+			if err := onCompact(); err != nil {
+				return nil, err
+			}
 		}
-		items = append(items, proto.Item{
-			Seq:  seq,
-			TS:   ts,
-			Role: role,
-			Kind: proto.KindText,
-			Text: "step",
-		})
-	}
-	return items
+		return map[string]any{"ok": true}, nil
+	})
+	f.answerNode(DeviceAssistantSend, func(_ string, raw json.RawMessage) (any, error) {
+		var p struct {
+			Text string `json:"text"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		order = append(order, "send")
+		sentItems = append(sentItems, proto.Item{Seq: len(sentItems) + 1, Role: "user", Kind: proto.KindText, Text: p.Text})
+		mu.Unlock()
+		sendCount.Add(1)
+		return map[string]any{"ok": true}, nil
+	})
+	f.answerNode(DeviceSessionItems, func(_ string, _ json.RawMessage) (any, error) {
+		mu.Lock()
+		cp := append([]proto.Item(nil), sentItems...)
+		mu.Unlock()
+		return map[string]any{"items": cp}, nil
+	})
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), order...)
+	}, &sendCount, &compactCount
 }
 
-func TestMainAutoCompactTokenThresholdMath(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		cfg    Settings
-		window int
-		want   int
-	}{
-		{"default 400k caps 1M Gemini window", Settings{}, 1_048_576, 300_000},
-		{"default 400k respects smaller 200k window", Settings{}, 200_000, 150_000},
-		{"default 400k respects 131k window", Settings{}, 131_072, 98_304},
-		{"default 400k applies when model window unknown", Settings{}, 0, 300_000},
-		{"main_compact_window=0 follows 1M model window", Settings{MainCompactWindow: ptr(0)}, 1_048_576, 786_432},
-		{"main_compact_window=0 follows 200k model window", Settings{MainCompactWindow: ptr(0)}, 200_000, 150_000},
-		{"main_compact_window=0 with unknown model window", Settings{MainCompactWindow: ptr(0)}, 0, 0},
-		{"custom main_compact_window=240k on 1M model", Settings{MainCompactWindow: ptr(240_000)}, 1_048_576, 180_000},
-		{"custom main_compact_window=240k on 200k model", Settings{MainCompactWindow: ptr(240_000)}, 200_000, 150_000},
-		{"saved idle_auto_compact_tokens overrides window ratio", Settings{IdleAutoCompactTokens: ptr(210_000)}, 1_048_576, 210_000},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := mainAutoCompactTokenThreshold(tc.cfg, tc.window); got != tc.want {
-				t.Fatalf("mainAutoCompactTokenThreshold(%+v, %d) = %d, want %d", tc.cfg, tc.window, got, tc.want)
-			}
-		})
+type compactHookHub struct {
+	Hub           Hub
+	mu            sync.Mutex
+	beforeCompact func()
+}
+
+func (h *compactHookHub) setBeforeCompact(fn func()) {
+	h.mu.Lock()
+	h.beforeCompact = fn
+	h.mu.Unlock()
+}
+
+func (h *compactHookHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+	if p.Method == DeviceAssistantCompact {
+		h.mu.Lock()
+		fn := h.beforeCompact
+		h.mu.Unlock()
+		if fn != nil {
+			fn()
+		}
 	}
-	if !plausibleMainContext(1_020_000, 1_048_576) {
-		t.Fatal("1.02M tokens on a 1,048,576 Gemini window must be plausible")
-	}
-	if plausibleMainContext(1_700_000, 1_048_576) || plausibleMainContext(1_200_000, 0) {
-		t.Fatal("impossible gateway token spike must be rejected")
-	}
+	return h.Hub.DeviceCall(ctx, p)
 }
 
 func TestMainAutoCompactTriggersOnIdleTurnEndForAgyAndHonorsSettings(t *testing.T) {
@@ -161,7 +182,7 @@ func TestMainAutoCompactTriggersOnIdleTurnEndForAgyAndHonorsSettings(t *testing.
 	}
 
 	// Complete the compaction and advance past cooldown.
-	started := s.mainAutoCompact.clock()
+	started := s.mainAutoCompact.Now()
 	s.SessionsChanged(ctx, DeviceSessions{
 		MachineID: "server",
 		Sessions: []proto.Session{{
@@ -170,7 +191,7 @@ func TestMainAutoCompactTriggersOnIdleTurnEndForAgyAndHonorsSettings(t *testing.
 			Compaction: &proto.Compaction{State: proto.CompactionDone, StartedAt: started},
 		}},
 	})
-	advance(defaultMainAutoCompactCooldown + time.Minute)
+	advance(maincompact.DefaultCooldown + time.Minute)
 
 	// With main_compact_window = 0 (follow 1M model window -> 786,432 threshold), 350k does not trigger; 800k does.
 	setSettings(t, s, func(v *Settings) { v.MainCompactWindow = ptr(0) })
@@ -194,114 +215,6 @@ func TestMainAutoCompactTriggersOnIdleTurnEndForAgyAndHonorsSettings(t *testing.
 	}
 }
 
-func TestMainAutoCompactFallbackStepsBytesAndCompactionBoundary(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("unreported tokens triggers on incremental item volume bytes", func(t *testing.T) {
-		mainID := "agy-22222222-2222-3333-4444-555555555555"
-		s, f, _, _ := newMainAutoCompactTestFixture(t, mainID)
-		var compacts atomic.Int32
-		f.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
-			compacts.Add(1)
-			return map[string]any{"ok": true}, nil
-		})
-		f.setItems(
-			proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, Text: "Analyze logs"},
-			proto.Item{Seq: 10, Role: "user", Kind: proto.KindToolResult, Text: "clipped", FullSize: 300 * 1024},
-			proto.Item{Seq: 24, Role: "user", Kind: proto.KindToolResult, Text: "clipped", FullSize: 280 * 1024},
-		)
-		f.setSessions("server", proto.Session{
-			SessionID: mainID, Assistant: true, Agent: "agy", Launcher: "agy",
-			Status: proto.StatusDone, Rev: 25, ContextTokens: 0, ContextWindow: 1_048_576,
-		})
-		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
-		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-		if compacts.Load() != 1 {
-			t.Fatalf("compacts = %d, want 1 via fallback byte volume", compacts.Load())
-		}
-	})
-
-	t.Run("recent compaction notice in items resets baseline and prevents false trigger", func(t *testing.T) {
-		mainID := "agy-33333333-2222-3333-4444-555555555555"
-		s, f, _, _ := newMainAutoCompactTestFixture(t, mainID)
-		var compacts atomic.Int32
-		f.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
-			compacts.Add(1)
-			return map[string]any{"ok": true}, nil
-		})
-		// High historical Rev and OutputTokens after restart, but CHECKPOINT notice landed at seq 390.
-		f.setItems(
-			proto.Item{Seq: 300, Role: "user", Kind: proto.KindToolResult, Text: "old huge output", FullSize: 900 * 1024},
-			proto.Item{Seq: 390, Role: "system", Kind: proto.KindNotice, Text: transcript.CompactedNotice},
-			proto.Item{Seq: 395, Role: "user", Kind: proto.KindText, Text: "Short follow-up"},
-			proto.Item{Seq: 400, Role: "assistant", Kind: proto.KindText, Text: "Short reply"},
-		)
-		f.setSessions("server", proto.Session{
-			SessionID: mainID, Assistant: true, Agent: "agy", Launcher: "agy",
-			Status: proto.StatusDone, Rev: 400, ContextTokens: 0, Hierarchy: &proto.SessionHierarchy{OutputTokens: 120_000},
-		})
-		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
-		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-		if compacts.Load() != 0 {
-			t.Fatalf("compacts = %d, want 0 because recent compaction notice was at seq 390", compacts.Load())
-		}
-	})
-
-	t.Run("unreported tokens triggers on incremental steps", func(t *testing.T) {
-		mainID := "agy-44444444-2222-3333-4444-555555555555"
-		s, f, _, _ := newMainAutoCompactTestFixture(t, mainID)
-		var compacts atomic.Int32
-		f.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
-			compacts.Add(1)
-			return map[string]any{"ok": true}, nil
-		})
-		f.setItems(makeMainAutoCompactStepItems(1, 170, time.Time{})...)
-		f.setSessions("server", proto.Session{
-			SessionID: mainID, Assistant: true, Agent: "agy", Launcher: "agy",
-			Status: proto.StatusDone, Rev: 170, ContextTokens: 0,
-		})
-		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
-		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-		if compacts.Load() != 1 {
-			t.Fatalf("compacts = %d, want 1 via fallback step count", compacts.Load())
-		}
-	})
-
-	t.Run("stale frozen tokens fall back to step count while fresh tokens stay authoritative", func(t *testing.T) {
-		mainID := "agy-55555555-2222-3333-4444-555555555555"
-		s, f, _, _ := newMainAutoCompactTestFixture(t, mainID)
-		var compacts atomic.Int32
-		f.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
-			compacts.Add(1)
-			return map[string]any{"ok": true}, nil
-		})
-		// Fresh token update at Rev 180 (120k < 300k): must NOT falsely trigger fallback.
-		row := proto.Session{
-			SessionID: mainID, Assistant: true, Agent: "agy", Launcher: "agy",
-			Status: proto.StatusDone, Rev: 10, ContextTokens: 100_000, ContextWindow: 1_048_576,
-		}
-		s.SessionsChanged(ctx, DeviceSessions{MachineID: "server", Sessions: []proto.Session{row}})
-		row.Rev, row.ContextTokens = 180, 120_000
-		f.setSessions("server", row)
-		s.SessionsChanged(ctx, DeviceSessions{MachineID: "server", Sessions: []proto.Session{row}})
-		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
-		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-		if compacts.Load() != 0 {
-			t.Fatalf("fresh below-threshold tokens falsely triggered fallback: %d", compacts.Load())
-		}
-
-		// Now tokens stay frozen at 120k while 170 real transcript steps accumulate -> stale fallback triggers.
-		row.Rev = 350
-		f.setSessions("server", row)
-		f.setItems(makeMainAutoCompactStepItems(181, 350, time.Time{})...)
-		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
-		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-		if compacts.Load() != 1 {
-			t.Fatalf("stale frozen tokens failed to trigger fallback: %d", compacts.Load())
-		}
-	})
-}
-
 func TestMainAutoCompactDelayedExportAfterTurnEnd(t *testing.T) {
 	ctx := context.Background()
 	mainID := "agy-66666666-2222-3333-4444-555555555555"
@@ -312,7 +225,6 @@ func TestMainAutoCompactDelayedExportAfterTurnEnd(t *testing.T) {
 		return map[string]any{"ok": true}, nil
 	})
 
-	// Turn ends before transcript_full.jsonl flushes: pre-turn tokens are still below threshold.
 	stale := proto.Session{
 		SessionID: mainID, Assistant: true, Agent: "agy", Launcher: "agy",
 		Status: proto.StatusDone, Rev: 40, ContextTokens: 260_000, ContextWindow: 1_048_576,
@@ -324,7 +236,6 @@ func TestMainAutoCompactDelayedExportAfterTurnEnd(t *testing.T) {
 		t.Fatalf("compacted before delayed usage arrived: %d", compacts.Load())
 	}
 
-	// Delayed export arrives while still idle with updated context_tokens over threshold.
 	flushed := stale
 	flushed.Rev = 44
 	flushed.ContextTokens = 325_000
@@ -336,14 +247,13 @@ func TestMainAutoCompactDelayedExportAfterTurnEnd(t *testing.T) {
 func TestMainAutoCompactBusyAndActiveGuards(t *testing.T) {
 	ctx := context.Background()
 	mainID := "agy-77777777-2222-3333-4444-555555555555"
-
 	base := proto.Session{
 		SessionID: mainID, Assistant: true, Agent: "agy", Launcher: "agy",
 		Status: proto.StatusDone, Rev: 40, ContextTokens: 360_000, ContextWindow: 1_048_576,
 	}
 	undelivered := []proto.UndeliveredMessage{{ID: "u1", Text: "pending"}}
 
-	cases := []struct {
+	for _, tc := range []struct {
 		name   string
 		mutate func(*Service, *proto.Session)
 	}{
@@ -370,9 +280,7 @@ func TestMainAutoCompactBusyAndActiveGuards(t *testing.T) {
 			svc.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
 			svc.UserSpoke(ctx, SessionRef{MachineID: "server", SessionID: mainID})
 		}},
-	}
-
-	for _, tc := range cases {
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f, _, _ := newMainAutoCompactTestFixture(t, mainID)
 			var compacts atomic.Int32
@@ -391,665 +299,723 @@ func TestMainAutoCompactBusyAndActiveGuards(t *testing.T) {
 	}
 }
 
-type compactHookHub struct {
-	*fakeHub
-	mu            sync.Mutex
-	beforeCompact func()
-}
-
-func (h *compactHookHub) setBeforeCompact(fn func()) {
-	h.mu.Lock()
-	h.beforeCompact = fn
-	h.mu.Unlock()
-}
-
-func (h *compactHookHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
-	if p.Method == DeviceAssistantCompact {
-		h.mu.Lock()
-		fn := h.beforeCompact
-		h.mu.Unlock()
-		if fn != nil {
-			fn()
-		}
-	}
-	return h.fakeHub.DeviceCall(ctx, p)
-}
-
-func TestMainAutoCompactReentrancyCooldownAndRecovery(t *testing.T) {
+func TestMainAutoCompactThresholdDecoupledFromIdleTokens(t *testing.T) {
 	ctx := context.Background()
-	mainID := "agy-88888888-2222-3333-4444-555555555555"
-	f := newFakeHub().withMachine()
-	hub := &compactHookHub{fakeHub: f}
-	st := &memStore{}
-	s := withSettings(t, f, New(Options{Hub: hub, Store: func() Store { return st }, Logf: testLogf(t)}))
-	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
-	var clockMu sync.Mutex
-	s.mainAutoCompact.now = func() time.Time {
-		clockMu.Lock()
-		defer clockMu.Unlock()
-		return now
-	}
-	advance := func(d time.Duration) {
-		clockMu.Lock()
-		now = now.Add(d)
-		clockMu.Unlock()
-	}
-	setSettings(t, s, func(v *Settings) {
-		v.MachineID = "server"
-		v.Main = mainID
-		v.MainMachineID = "server"
-	})
+	mainID := "claude-decouple-1111-2222-3333-444455555555"
+	s, f, _, advance := newMainAutoCompactTestFixture(t, mainID)
 
-	startedRPC := make(chan struct{}, 1)
-	releaseRPC := make(chan struct{})
-	var blockOnce sync.Once
-	hub.setBeforeCompact(func() {
-		blockOnce.Do(func() {
-			startedRPC <- struct{}{}
-			<-releaseRPC
-		})
-	})
-
-	var rpcErr error
-	var rpcMu sync.Mutex
 	var compacts atomic.Int32
 	f.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
 		compacts.Add(1)
-		rpcMu.Lock()
-		err := rpcErr
-		rpcMu.Unlock()
-		return map[string]any{"ok": true}, err
+		return map[string]any{"ok": true}, nil
 	})
+
+	setSettings(t, s, func(v *Settings) { v.IdleAutoCompactTokens = ptr(200_000) })
+	if got := s.idleAutoCompactTokens(ctx); got != 200_000 {
+		t.Fatalf("idleAutoCompactTokens = %d, want 200000", got)
+	}
+	if policy := s.idleCompactionPolicy(ctx); policy.ContextTokens != 200_000 || policy.ReleaseTokens != 200_000 {
+		t.Fatalf("idleCompactionPolicy = %+v, want ContextTokens=200000 ReleaseTokens=200000", policy)
+	}
+	if agyPolicy := s.agyIdleCompactionPolicy(ctx, s.settings(ctx)); agyPolicy.AssistantContextTokens != 200_000 {
+		t.Fatalf("agyIdleCompactionPolicy = %+v, want AssistantContextTokens=200000", agyPolicy)
+	}
+
+	f.setSessions("server", proto.Session{
+		SessionID: mainID, Assistant: true, Agent: "claude", Launcher: "claude",
+		Status: proto.StatusDone, Rev: 10, ContextTokens: 250_000, ContextWindow: 1_048_576,
+	})
+	s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
+	s.mainAutoCompactTurnSettled(ctx, "server", mainID)
+	if compacts.Load() != 0 {
+		t.Fatalf("post-turn check compacted at 250k using idle_auto_compact_tokens=200k instead of 75%% default (300k): %d", compacts.Load())
+	}
+
+	f.setSessions("server", proto.Session{
+		SessionID: mainID, Assistant: true, Agent: "claude", Launcher: "claude",
+		Status: proto.StatusDone, Rev: 20, ContextTokens: 310_000, ContextWindow: 1_048_576,
+	})
+	s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
+	s.mainAutoCompactTurnSettled(ctx, "server", mainID)
+	if compacts.Load() != 1 {
+		t.Fatalf("post-turn check did not compact at 310k (75%% default 300k): %d", compacts.Load())
+	}
+
+	started := s.mainAutoCompact.Now()
+	s.SessionsChanged(ctx, DeviceSessions{
+		MachineID: "server",
+		Sessions: []proto.Session{{
+			SessionID: mainID, Assistant: true, Agent: "claude", Launcher: "claude",
+			Status: proto.StatusDone, Rev: 21, ContextTokens: 0, ContextWindow: 1_048_576,
+			Compaction: &proto.Compaction{State: proto.CompactionDone, StartedAt: started},
+		}},
+	})
+	advance(maincompact.DefaultCooldown + time.Minute)
+
+	setSettings(t, s, func(v *Settings) { v.MainAutoCompactTokens = ptr(240_000) })
+	if policy := s.idleCompactionPolicy(ctx); policy.ContextTokens != 200_000 || policy.ReleaseTokens != 200_000 {
+		t.Fatalf("idleCompactionPolicy changed when main_auto_compact_tokens was set: %+v", policy)
+	}
+	if agyPolicy := s.agyIdleCompactionPolicy(ctx, s.settings(ctx)); agyPolicy.AssistantContextTokens != 200_000 {
+		t.Fatalf("agyIdleCompactionPolicy changed when main_auto_compact_tokens was set: %+v", agyPolicy)
+	}
+
+	f.setSessions("server", proto.Session{
+		SessionID: mainID, Assistant: true, Agent: "claude", Launcher: "claude",
+		Status: proto.StatusDone, Rev: 30, ContextTokens: 230_000, ContextWindow: 1_048_576,
+	})
+	s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
+	s.mainAutoCompactTurnSettled(ctx, "server", mainID)
+	if compacts.Load() != 1 {
+		t.Fatalf("post-turn check compacted at 230k below explicit 240k threshold: %d", compacts.Load())
+	}
+
+	f.setSessions("server", proto.Session{
+		SessionID: mainID, Assistant: true, Agent: "claude", Launcher: "claude",
+		Status: proto.StatusDone, Rev: 35, ContextTokens: 245_000, ContextWindow: 1_048_576,
+	})
+	s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
+	s.mainAutoCompactTurnSettled(ctx, "server", mainID)
+	if compacts.Load() != 2 {
+		t.Fatalf("post-turn check did not compact at 245k above explicit 240k threshold: %d", compacts.Load())
+	}
+}
+
+func TestMainAutoCompactTokensSettingToolAndAPI(t *testing.T) {
+	ctx := context.Background()
+	s := newTestService(t, newFakeHub().withMachine())
+	tool := settingsToolAs(ctx, s, "c1")
+	approve := func(wantCard string) {
+		go func() {
+			q, ok := awaitCard(s)
+			if !ok {
+				return
+			}
+			if wantCard != "" && cardChange(q.Summary) != wantCard {
+				t.Errorf("approval card: %q want %q", q.Summary, wantCard)
+			}
+			allowed := true
+			answer, _ := json.Marshal(proto.Resolution{Allow: &allowed})
+			if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
+				t.Errorf("approve: %v", err)
+			}
+		}()
+	}
+
+	if settingTitles["assistant.main_auto_compact_tokens"] != "title_main_auto_compact_tokens" {
+		t.Fatal("missing approval-card title for assistant.main_auto_compact_tokens")
+	}
+	if isSensitiveSettingKey("assistant.main_auto_compact_tokens") {
+		t.Fatal("assistant.main_auto_compact_tokens must not be classified as sensitive")
+	}
+
+	if got, isErr := tool(`{"action":"get","key":"assistant.main_auto_compact_tokens"}`); isErr || got != "0" {
+		t.Fatalf("default get: %q error=%v", got, isErr)
+	}
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/assistant", nil))
+	var view map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil || rec.Code != http.StatusOK || view["main_auto_compact_tokens"] != float64(0) {
+		t.Fatalf("default API view: code=%d err=%v val=%v", rec.Code, err, view["main_auto_compact_tokens"])
+	}
+
+	for _, bad := range []string{"-1", "1", "9999", "10000001", `"250000"`, "2.5", "null"} {
+		if out, isErr := tool(fmt.Sprintf(`{"action":"set","key":"assistant.main_auto_compact_tokens","value":%s}`, bad)); !isErr {
+			t.Fatalf("invalid value %s accepted: %q", bad, out)
+		}
+	}
+	if len(s.pendingQuestions()) != 0 {
+		t.Fatal("invalid values created approval cards")
+	}
+
+	if out, isErr := tool(`{"action":"set","key":"assistant.main_auto_compact_tokens","value":0}`); isErr || len(s.pendingQuestions()) != 0 {
+		t.Fatalf("setting 0 while already default should be a no-op: %q error=%v", out, isErr)
+	}
+
+	change, err := s.setMainAutoCompactTokens(ctx, json.RawMessage(`250000`))
+	if err != nil || change.apply == nil {
+		t.Fatalf("prepare set 250000: %+v %v", change, err)
+	}
+	for _, l := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		want := i18n.T(l, "assistant-settings_tool.change_main_auto_compact_tokens", i18n.Args{
+			"before": i18n.T(l, "assistant-settings_tool.main_auto_compact_tokens_default"),
+			"after":  i18n.T(l, "assistant-settings_tool.main_auto_compact_tokens_value", i18n.Args{"tokens": i18n.TokenCount(250_000)}),
+		})
+		if got := change.card(l); got != want || strings.Contains(got, "{") || !strings.Contains(got, "250K") {
+			t.Fatalf("%s card = %q, want %q", l, got, want)
+		}
+	}
+
+	approve(change.card(i18n.Default))
+	if out, isErr := tool(`{"action":"set","key":"assistant.main_auto_compact_tokens","value":250000}`); isErr {
+		t.Fatalf("approved set 250000 failed: %q", out)
+	}
+	if got, _ := tool(`{"action":"get","key":"assistant.main_auto_compact_tokens"}`); got != "250000" {
+		t.Fatalf("after set 250000: get=%q", got)
+	}
+	if got := s.idleAutoCompactTokens(ctx); got != defaultIdleAutoCompactTokens {
+		t.Fatalf("idle_auto_compact_tokens mutated to %d", got)
+	}
+	if policy := s.idleCompactionPolicy(ctx); policy.ReleaseTokens != 0 {
+		t.Fatalf("setting main_auto_compact_tokens must not set ReleaseTokens: %+v", policy)
+	}
+	if out, isErr := tool(`{"action":"set","key":"assistant.main_auto_compact_tokens","value":250000}`); isErr || len(s.pendingQuestions()) != 0 {
+		t.Fatalf("setting same value should be a no-op: %q error=%v", out, isErr)
+	}
+
+	wantResetCard := i18n.T(i18n.Default, "assistant-settings_tool.change_main_auto_compact_tokens", i18n.Args{
+		"before": i18n.T(i18n.Default, "assistant-settings_tool.main_auto_compact_tokens_value", i18n.Args{"tokens": i18n.TokenCount(250_000)}),
+		"after":  i18n.T(i18n.Default, "assistant-settings_tool.main_auto_compact_tokens_default"),
+	})
+	approve(wantResetCard)
+	if out, isErr := tool(`{"action":"set","key":"assistant.main_auto_compact_tokens","value":0}`); isErr {
+		t.Fatalf("approved reset to 0 failed: %q", out)
+	}
+	if got, _ := tool(`{"action":"get","key":"assistant.main_auto_compact_tokens"}`); got != "0" || s.settings(ctx).MainAutoCompactTokens != nil {
+		t.Fatalf("after reset to 0: get=%q saved=%v", got, s.settings(ctx).MainAutoCompactTokens)
+	}
+
+	put := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRecorder()
+		s.ServeHTTP(r, httptest.NewRequest(http.MethodPut, "/api/v1/assistant", strings.NewReader(body)))
+		return r
+	}
+	for _, body := range []string{
+		`{"main_auto_compact_tokens":-1}`,
+		`{"main_auto_compact_tokens":9999}`,
+		`{"main_auto_compact_tokens":10000001}`,
+		`{"main_auto_compact_tokens":"250000"}`,
+		`{"main_auto_compact_tokens":2.5}`,
+	} {
+		if r := put(body); r.Code != http.StatusBadRequest {
+			t.Fatalf("invalid PUT %s: %d %s", body, r.Code, r.Body.String())
+		}
+	}
+	if r := put(`{"main_auto_compact_tokens":220000}`); r.Code != http.StatusOK || s.mainAutoCompactTokens(ctx) != 220_000 {
+		t.Fatalf("valid PUT 220000: code=%d got=%d body=%s", r.Code, s.mainAutoCompactTokens(ctx), r.Body.String())
+	}
+	if r := put(`{"notes":"unrelated setting"}`); r.Code != http.StatusOK || s.mainAutoCompactTokens(ctx) != 220_000 {
+		t.Fatalf("partial PUT reset main_auto_compact_tokens: code=%d got=%d", r.Code, s.mainAutoCompactTokens(ctx))
+	}
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/assistant", nil))
+	view = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil || view["main_auto_compact_tokens"] != float64(220_000) {
+		t.Fatalf("API view after PUT: err=%v val=%v", err, view["main_auto_compact_tokens"])
+	}
+	if r := put(`{"main_auto_compact_tokens":0}`); r.Code != http.StatusOK || s.mainAutoCompactTokens(ctx) != 0 || s.settings(ctx).MainAutoCompactTokens != nil {
+		t.Fatalf("PUT 0 did not restore default: code=%d got=%d saved=%v", r.Code, s.mainAutoCompactTokens(ctx), s.settings(ctx).MainAutoCompactTokens)
+	}
+}
+
+func TestMainAutoCompactRPCPreservesAutomaticOrigin(t *testing.T) {
+	ctx := context.Background()
+	id := "claude-automatic-origin"
+	s, f, _, _ := newMainAutoCompactTestFixture(t, id)
+	var called bool
+	f.answerNode(DeviceAssistantCompact, func(_ string, raw json.RawMessage) (any, error) {
+		var args map[string]any
+		if err := json.Unmarshal(raw, &args); err != nil {
+			t.Fatal(err)
+		}
+		if args["compact_origin"] != "auto" {
+			t.Errorf("origin = %v, want auto", args["compact_origin"])
+		}
+		called = true
+		return map[string]any{"ok": true}, nil
+	})
+	f.setSessions("server", proto.Session{SessionID: id, Assistant: true, Agent: "claude", Status: proto.StatusDone, Rev: 10, ContextTokens: 350000, ContextWindow: 1000000})
+	s.noteMainAutoCompactTurnEnded(ctx, "server", id)
+	s.mainAutoCompactTurnSettled(ctx, "server", id)
+	if !called {
+		t.Fatal("automatic compaction not called")
+	}
+}
+
+func TestMainAutoCompactTurnEndDefaultOffPreservesExistingBehavior(t *testing.T) {
+	ctx := context.Background()
+	mainID := "agy-turnend-disabled-1111"
+	s, f, _, _ := newMainAutoCompactTestFixture(t, mainID)
+	f.hello.DoneDelayMS = 60_000
+	s.mainAutoCompact.SetTurnEndDelay(5 * time.Second)
+	s.mainAutoCompact.SetRelayWait(50 * time.Millisecond)
+
+	var delayMu sync.Mutex
+	var scheduledDelays []time.Duration
+	s.mainAutoCompact.SetAfterFunc(func(d time.Duration, _ func()) *time.Timer {
+		delayMu.Lock()
+		scheduledDelays = append(scheduledDelays, d)
+		delayMu.Unlock()
+		return nil
+	})
+	_, sends, compacts := wireCompactAndSendRecorder(f, nil)
 
 	row := proto.Session{
 		SessionID: mainID, Assistant: true, Agent: "agy", Launcher: "agy",
-		Status: proto.StatusDone, Rev: 50, ContextTokens: 350_000, ContextWindow: 1_048_576,
+		Status: proto.StatusDone, Rev: 10, ContextTokens: 350_000, ContextWindow: 1_048_576,
 	}
 	f.setSessions("server", row)
 
-	// 1. Re-entrancy guard: a second concurrent check while the first RPC is in flight is ignored.
-	doneFirst := make(chan struct{})
-	go func() {
-		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
-		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-		close(doneFirst)
-	}()
-	<-startedRPC
-	s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-	close(releaseRPC)
-	<-doneFirst
-	if compacts.Load() != 1 {
-		t.Fatalf("concurrent checks sent %d compacts, want 1", compacts.Load())
+	// Default off uses the full 60s DoneDelayMS rather than turnEndDelay.
+	s.TurnEnded(ctx, SessionRef{MachineID: "server", SessionID: mainID})
+	delayMu.Lock()
+	gotDelays := append([]time.Duration(nil), scheduledDelays...)
+	delayMu.Unlock()
+	if len(gotDelays) != 1 || gotDelays[0] != 60*time.Second || compacts.Load() != 0 {
+		t.Fatalf("default-off settle delays=%v compacts=%d, want [1m0s] and 0", gotDelays, compacts.Load())
 	}
 
-	// 2. While waiting for node CompactionDone (still inFlight), another settled check does not re-trigger.
-	row.Rev = 52
-	row.ContextTokens = 360_000
-	f.setSessions("server", row)
+	// Default off: queued supervision blocks post-turn compaction and drains directly without compacting.
+	s.queueRelay(mainID, relayMsg{From: superviseTool, FromTitle: "Supervision", Tool: superviseTool, Text: "pending supervise", At: time.Now().UTC()})
 	s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-	if compacts.Load() != 1 {
-		t.Fatalf("in-flight compaction re-triggered: %d", compacts.Load())
+	if compacts.Load() != 0 {
+		t.Fatalf("default-off compacted while supervision relay was queued: %d", compacts.Load())
+	}
+	s.SessionsChanged(ctx, DeviceSessions{MachineID: "server", Sessions: []proto.Session{row}})
+	waitFor(t, "queued supervision drained without compaction when switch off", func() bool { return sends.Load() == 1 })
+	if compacts.Load() != 0 {
+		t.Fatalf("default-off compacted ahead of queued supervision relay: %d", compacts.Load())
 	}
 
-	// 3. Compaction finishes -> cooldown prevents immediate re-trigger even if tokens exceed threshold again.
-	doneStart := s.mainAutoCompact.clock()
-	s.SessionsChanged(ctx, DeviceSessions{
-		MachineID: "server",
-		Sessions: []proto.Session{{
-			SessionID: mainID, Assistant: true, Agent: "agy", Launcher: "agy",
-			Status: proto.StatusDone, Rev: 53, ContextTokens: 0, ContextWindow: 1_048_576,
-			Compaction: &proto.Compaction{State: proto.CompactionDone, StartedAt: doneStart},
-		}},
+	// Direct supervision relay also sends directly when switch is off.
+	direct := relayMsg{From: superviseTool, FromTitle: "Supervision", Tool: superviseTool, Text: "direct supervise", At: time.Now().UTC()}
+	if err := s.tryDirectRelay(ctx, "server", mainID, &direct); err != nil {
+		t.Fatalf("default-off tryDirectRelay failed: %v", err)
+	}
+	if compacts.Load() != 0 || sends.Load() != 2 {
+		t.Fatalf("default-off direct relay: compacts=%d sends=%d, want 0 and 2", compacts.Load(), sends.Load())
+	}
+}
+
+func TestMainAutoCompactTurnEndShortSettleAndLowThreshold(t *testing.T) {
+	ctx := context.Background()
+	mainID := "agy-turnend-short-2222"
+	s, f, _, _ := newMainAutoCompactTestFixture(t, mainID)
+	f.hello.DoneDelayMS = 60_000
+
+	var delayMu sync.Mutex
+	var capturedDelay time.Duration
+	var capturedFn func()
+	s.mainAutoCompact.SetAfterFunc(func(d time.Duration, fn func()) *time.Timer {
+		delayMu.Lock()
+		capturedDelay, capturedFn = d, fn
+		delayMu.Unlock()
+		return nil
 	})
-	row.Rev = 60
-	row.ContextTokens = 340_000
-	f.setSessions("server", row)
-	advance(5 * time.Minute)
-	s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
-	s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-	if compacts.Load() != 1 {
-		t.Fatalf("re-triggered inside cooldown window: %d", compacts.Load())
+	_, _, compacts := wireCompactAndSendRecorder(f, nil)
+
+	f.setSessions("server", proto.Session{
+		SessionID: mainID, Assistant: true, Agent: "agy", Launcher: "agy",
+		Status: proto.StatusDone, Rev: 12, ContextTokens: 65_000, ContextWindow: 1_048_576,
+	})
+
+	// Low threshold (60K) with opt-in turn-end ON while idle_auto_compact=false must not compact.
+	setSettings(t, s, func(v *Settings) {
+		v.MainAutoCompactTokens = ptr(60_000)
+		v.MainAutoCompactTurnEnd = ptr(true)
+		v.IdleAutoCompact = ptr(false)
+	})
+	s.TurnEnded(ctx, SessionRef{MachineID: "server", SessionID: mainID})
+	delayMu.Lock()
+	d, fn := capturedDelay, capturedFn
+	delayMu.Unlock()
+	if d != maincompact.DefaultTurnEndDelay || fn == nil {
+		t.Fatalf("turn-end settle delay = %v (fn=%v), want %v", d, fn != nil, maincompact.DefaultTurnEndDelay)
+	}
+	fn()
+	if compacts.Load() != 0 {
+		t.Fatalf("compacted while idle_auto_compact=false: %d", compacts.Load())
 	}
 
-	// 4. After cooldown expires -> busy refusal backs off briefly and allows retry on next turn end.
-	advance(defaultMainAutoCompactCooldown)
-	rpcMu.Lock()
-	rpcErr = &rpc.Error{Code: "busy", Message: "busy"}
-	rpcMu.Unlock()
+	// Re-enabling idle_auto_compact triggers promptly through real time.AfterFunc via turnEndDelay.
+	s.mainAutoCompact.SetAfterFunc(nil)
+	s.mainAutoCompact.SetTurnEndDelay(time.Millisecond)
+	setSettings(t, s, func(v *Settings) { v.IdleAutoCompact = nil })
+	s.TurnEnded(ctx, SessionRef{MachineID: "server", SessionID: mainID})
+	waitFor(t, "opt-in turn-end compaction triggered at low threshold", func() bool { return compacts.Load() == 1 })
+}
+
+func TestMainAutoCompactTurnEndPreemptsQueuedSupervisionAndDrainsAfterDone(t *testing.T) {
+	ctx := context.Background()
+	mainID := "agy-turnend-queue-3333"
+	s, f, _, advance := newMainAutoCompactTestFixture(t, mainID)
+	s.mainAutoCompact.SetRelayWait(5 * time.Second)
+	setSettings(t, s, func(v *Settings) {
+		v.MainAutoCompactTokens = ptr(60_000)
+		v.MainAutoCompactTurnEnd = ptr(true)
+	})
+	events, _, _ := wireCompactAndSendRecorder(f, nil)
+
+	// Fast (<5s inputQuiet) prior supervision turn whose SessionsChanged(StatusDone) arrives before TurnEnded.
+	s.noteMainAutoCompactInput("server", mainID)
+	workingRow := proto.Session{
+		SessionID: mainID, Assistant: true, Agent: "agy", Launcher: "agy",
+		Status: proto.StatusWorking, Rev: 19, ContextTokens: 65_000, ContextWindow: 1_048_576,
+	}
+	f.setSessions("server", workingRow)
+	s.SessionsChanged(ctx, DeviceSessions{MachineID: "server", Sessions: []proto.Session{workingRow}})
+
+	advance(2 * time.Second)
+	overRow := workingRow
+	overRow.Status, overRow.Rev, overRow.ContextTokens = proto.StatusDone, 20, 70_000
+	f.setSessions("server", overRow)
+	s.queueRelay(mainID, relayMsg{From: superviseTool, FromTitle: "Supervision", Tool: superviseTool, Text: "supervise after compact", At: time.Now().UTC()})
+
+	s.SessionsChanged(ctx, DeviceSessions{MachineID: "server", Sessions: []proto.Session{overRow}})
+	waitFor(t, "pre-relay compaction started", func() bool {
+		got := events()
+		return len(got) == 1 && got[0] == "compact"
+	})
+	waitFor(t, "drain goroutine finished deferring", func() bool { return drainFinished(s, mainID) })
+	if s.queuedFor(mainID) != 1 {
+		t.Fatalf("queued relays during compaction = %d, want 1", s.queuedFor(mainID))
+	}
+	s.relays.mu.Lock()
+	_, isStuck := s.relays.stuck[mainID]
+	_, hasFailed := s.relays.failedAt[mainID]
+	s.relays.mu.Unlock()
+	if isStuck || hasFailed {
+		t.Fatalf("compaction-deferred relay must not record stuck=%v or failedAt=%v", isStuck, hasFailed)
+	}
+
+	// Running compaction neither sends nor re-compacts.
+	started := s.mainAutoCompact.Now()
+	runningRow := overRow
+	runningRow.Rev = 21
+	runningRow.Compaction = &proto.Compaction{State: proto.CompactionRunning, StartedAt: started}
+	f.setSessions("server", runningRow)
+	s.SessionsChanged(ctx, DeviceSessions{MachineID: "server", Sessions: []proto.Session{runningRow}})
+	waitFor(t, "running compaction drain settled", func() bool { return drainFinished(s, mainID) })
+	if got := events(); len(got) != 1 || got[0] != "compact" {
+		t.Fatalf("unexpected RPCs while compaction running: %v", got)
+	}
+
+	// Compaction finishes: SessionsChanged clears inFlight BEFORE drainRelays, so supervision drains immediately.
+	doneRow := overRow
+	doneRow.Rev, doneRow.ContextTokens = 22, 20_000
+	doneRow.Compaction = &proto.Compaction{State: proto.CompactionDone, StartedAt: started}
+	f.setSessions("server", doneRow)
+	s.SessionsChanged(ctx, DeviceSessions{MachineID: "server", Sessions: []proto.Session{doneRow}})
+	waitFor(t, "supervision drained immediately after CompactionDone", func() bool {
+		got := events()
+		return len(got) == 2 && got[0] == "compact" && got[1] == "send"
+	})
+	waitFor(t, "queue empty after supervision delivered", func() bool { return s.queuedFor(mainID) == 0 })
+}
+
+func TestMainAutoCompactTurnEndPreemptsDirectSupervisionAndSparesNonPreemptible(t *testing.T) {
+	ctx := context.Background()
+	mainID := "agy-turnend-direct-4444"
+	s, f, _, advance := newMainAutoCompactTestFixture(t, mainID)
+	setSettings(t, s, func(v *Settings) {
+		v.MainAutoCompactTokens = ptr(60_000)
+		v.MainAutoCompactTurnEnd = ptr(true)
+	})
+	_, sends, compacts := wireCompactAndSendRecorder(f, nil)
+
+	overRow := proto.Session{
+		SessionID: mainID, Assistant: true, Agent: "agy", Launcher: "agy",
+		Status: proto.StatusDone, Rev: 30, ContextTokens: 75_000, ContextWindow: 1_048_576,
+	}
+	f.setSessions("server", overRow)
+
+	// Owner input within inputQuiet is never interrupted by turn-end compaction.
 	s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
+	s.UserSpoke(ctx, SessionRef{MachineID: "server", SessionID: mainID})
+	s.mainAutoCompactTurnSettled(ctx, "server", mainID)
+	if compacts.Load() != 0 {
+		t.Fatalf("recent owner input interrupted by turn-end compaction: %d", compacts.Load())
+	}
+	advance(maincompact.DefaultInputQuiet + time.Second)
+
+	nonPreemptible := []struct {
+		name    string
+		msg     relayMsg
+		wantErr error
+	}{
+		{"ask_answer", relayMsg{From: "card1", FromTitle: "Owner", Tool: askAnswerTool, Text: "yes", At: time.Now().UTC()}, nil},
+		{"owner_flag", relayMsg{From: "card2", FromTitle: "Owner", Tool: noticeTool, Owner: true, Text: "owner action", At: time.Now().UTC()}, nil},
+		{"interject", relayMsg{From: superviseTool, FromTitle: "Supervision", Tool: superviseTool, Interject: true, Text: "decision reply", At: time.Now().UTC()}, nil},
+		{"continuation", relayMsg{From: "approval", FromTitle: "Approval", Tool: noticeTool, Continuation: true, Text: "continue", At: time.Now().UTC()}, nil},
+		{"standalone_permission", relayMsg{From: "perm", FromTitle: "Perm", Tool: "agent_permission", Card: "ix-1", Text: "approve?", At: time.Now().UTC()}, errStandalonePermissionStale},
+		{"already_tried", relayMsg{From: superviseTool, FromTitle: "Supervision", Tool: superviseTool, TriedAt: time.Now().UTC(), Text: "retried", At: time.Now().UTC()}, nil},
+		{"in_doubt", relayMsg{From: superviseTool, FromTitle: "Supervision", Tool: superviseTool, DoubtedAt: time.Now().UTC(), Text: "doubted", At: time.Now().UTC()}, nil},
+		{"direct_conversation_send", relayMsg{From: "conv-other", FromTitle: "Other", Tool: "conversation_send", Text: "hello", At: time.Now().UTC()}, nil},
+		{"direct_conversation_new", relayMsg{From: "conv-other", FromTitle: "Other", Tool: "conversation_new", Text: "spawned", At: time.Now().UTC()}, nil},
+	}
+	var wantSends int32
+	for _, tc := range nonPreemptible {
+		msg := tc.msg
+		err := s.tryDirectRelay(ctx, "server", mainID, &msg)
+		if tc.wantErr != nil {
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("non-preemptible case %q err = %v, want %v", tc.name, err, tc.wantErr)
+			}
+		} else {
+			if err != nil {
+				t.Fatalf("non-preemptible case %q failed: %v", tc.name, err)
+			}
+			wantSends++
+		}
+		if compacts.Load() != 0 || sends.Load() != wantSends {
+			t.Fatalf("non-preemptible case %q: compacts=%d sends=%d want 0 and %d", tc.name, compacts.Load(), sends.Load(), wantSends)
+		}
+	}
+	advance(maincompact.DefaultInputQuiet + time.Second)
+
+	// Direct supervision and routine notice wakes are preempted with CodeConversationCompacting.
+	sup := relayMsg{From: superviseTool, FromTitle: "Supervision", Tool: superviseTool, Text: "direct supervise wake", At: time.Now().UTC()}
+	var re *rpc.Error
+	if err := s.tryDirectRelay(ctx, "server", mainID, &sup); !errors.As(err, &re) || re.Code != assistantwire.CodeConversationCompacting {
+		t.Fatalf("direct supervision err = %v, want rpc.Error{%s}", err, assistantwire.CodeConversationCompacting)
+	}
+	if compacts.Load() != 1 || sends.Load() != wantSends {
+		t.Fatalf("after direct supervision preemption: compacts=%d sends=%d", compacts.Load(), sends.Load())
+	}
+
+	finishCompact := func(rev int64, nextRev int64, nextTokens int32) {
+		doneRow := overRow
+		doneRow.Rev, doneRow.ContextTokens = rev, 18_000
+		doneRow.Compaction = &proto.Compaction{State: proto.CompactionDone, StartedAt: s.mainAutoCompact.Now()}
+		f.setSessions("server", doneRow)
+		s.SessionsChanged(ctx, DeviceSessions{MachineID: "server", Sessions: []proto.Session{doneRow}})
+		advance(maincompact.DefaultCooldown + time.Minute)
+		next := overRow
+		next.Rev, next.ContextTokens = nextRev, nextTokens
+		f.setSessions("server", next)
+	}
+
+	finishCompact(31, 35, 80_000)
+	notice := relayMsg{From: "todo-1", FromTitle: "Task", Tool: noticeTool, State: "done", Text: "routine notice", At: time.Now().UTC()}
+	if err := s.tryDirectRelay(ctx, "server", mainID, &notice); !errors.As(err, &re) || re.Code != assistantwire.CodeConversationCompacting || compacts.Load() != 2 {
+		t.Fatalf("direct routine notice err=%v compacts=%d", err, compacts.Load())
+	}
+
+	// Post-turn settled skips when a non-preemptible relay is queued, and proceeds when only preemptible relays wait.
+	finishCompact(36, 40, 82_000)
+	s.queueRelay(mainID, relayMsg{From: "card-q", FromTitle: "Owner", Tool: askAnswerTool, Owner: true, Text: "answer", At: time.Now().UTC()})
 	s.mainAutoCompactTurnSettled(ctx, "server", mainID)
 	if compacts.Load() != 2 {
-		t.Fatalf("expected busy attempt after cooldown: %d", compacts.Load())
+		t.Fatalf("post-turn settled compacted with queued ask_answer relay: %d", compacts.Load())
 	}
-	// Inside busy cooldown: skipped.
-	s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-	if compacts.Load() != 2 {
-		t.Fatalf("retried during busy cooldown: %d", compacts.Load())
-	}
-	// After busy cooldown with error cleared: succeeds even on same Rev watermark because busy cleared it.
-	advance(defaultMainAutoCompactBusyCooldown + time.Second)
-	rpcMu.Lock()
-	rpcErr = nil
-	rpcMu.Unlock()
+	s.relays.mu.Lock()
+	delete(s.relays.st.Queue, mainID)
+	s.relays.mu.Unlock()
+	s.queueRelay(mainID, relayMsg{From: superviseTool, FromTitle: "Supervision", Tool: superviseTool, Text: "queued routine", At: time.Now().UTC()})
 	s.mainAutoCompactTurnSettled(ctx, "server", mainID)
 	if compacts.Load() != 3 {
-		t.Fatalf("did not retry after busy cooldown expired: %d", compacts.Load())
-	}
-
-	// 5. Unknown-method refusal permanently disables auto-compact for this unsupported node/session.
-	failStart := s.mainAutoCompact.clock()
-	s.SessionsChanged(ctx, DeviceSessions{
-		MachineID: "server",
-		Sessions: []proto.Session{{
-			SessionID: mainID, Assistant: true, Agent: "agy", Launcher: "agy",
-			Status: proto.StatusDone, Rev: 61, ContextTokens: 0, ContextWindow: 1_048_576,
-			Compaction: &proto.Compaction{State: proto.CompactionDone, StartedAt: failStart},
-		}},
-	})
-	advance(defaultMainAutoCompactCooldown + time.Minute)
-	rpcMu.Lock()
-	rpcErr = errors.New("unknown method assistant.compact")
-	rpcMu.Unlock()
-	row.Rev = 70
-	row.ContextTokens = 350_000
-	f.setSessions("server", row)
-	s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-	if compacts.Load() != 4 {
-		t.Fatalf("expected unsupported probe attempt: %d", compacts.Load())
-	}
-	advance(time.Hour)
-	row.Rev = 80
-	row.ContextTokens = 380_000
-	f.setSessions("server", row)
-	s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-	if compacts.Load() != 4 {
-		t.Fatalf("retried after permanent unknown-method refusal: %d", compacts.Load())
+		t.Fatalf("post-turn settled did not compact with only preemptible relay queued: %d", compacts.Load())
 	}
 }
 
-func TestMainAutoCompactOmittedTokensPreserveBaseline(t *testing.T) {
+func TestMainAutoCompactTurnEndFailOpenAndFastCompletionRace(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("omitted context_tokens keeps lastTokens/peakTokens/baselineSeq intact for primary threshold", func(t *testing.T) {
-		mainID := "agy-91111111-2222-3333-4444-555555555555"
+	t.Run("compaction RPC failure fails open without deadlocking supervision", func(t *testing.T) {
+		mainID := "agy-turnend-failopen-5555"
 		s, f, _, _ := newMainAutoCompactTestFixture(t, mainID)
-		var compacts atomic.Int32
-		f.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
-			compacts.Add(1)
-			return map[string]any{"ok": true}, nil
+		setSettings(t, s, func(v *Settings) {
+			v.MainAutoCompactTokens = ptr(60_000)
+			v.MainAutoCompactTurnEnd = ptr(true)
 		})
-
-		// First plausible reading below threshold.
+		_, sends, compacts := wireCompactAndSendRecorder(f, func() error {
+			return &rpc.Error{Code: "internal", Message: "compact failed"}
+		})
 		row := proto.Session{
 			SessionID: mainID, Assistant: true, Agent: "agy", Launcher: "agy",
-			Status: proto.StatusDone, Rev: 20, ContextTokens: 220_000, ContextWindow: 1_048_576, Hierarchy: &proto.SessionHierarchy{OutputTokens: 10_000},
+			Status: proto.StatusDone, Rev: 40, ContextTokens: 70_000, ContextWindow: 1_048_576,
 		}
 		f.setSessions("server", row)
+		s.queueRelay(mainID, relayMsg{From: superviseTool, FromTitle: "Supervision", Tool: superviseTool, Text: "must still deliver", At: time.Now().UTC()})
 		s.SessionsChanged(ctx, DeviceSessions{MachineID: "server", Sessions: []proto.Session{row}})
-
-		// Ordinary usage-stripped idle snapshot omits ContextTokens (0): must NOT reset baseline or clear lastTokens/peakTokens.
-		stripped := row
-		stripped.Rev = 22
-		stripped.ContextTokens = 0
-		stripped.ContextWindow = 0
-		f.setSessions("server", stripped)
-		s.SessionsChanged(ctx, DeviceSessions{MachineID: "server", Sessions: []proto.Session{stripped}})
-
-		ref := SessionRef{MachineID: "server", SessionID: mainID}
-		s.mainAutoCompact.mu.Lock()
-		st := s.mainAutoCompact.bySession[ref]
-		gotBase, gotLast, gotPeak, gotChange := st.baselineSeq, st.lastTokens, st.peakTokens, st.lastTokenChangeRev
-		s.mainAutoCompact.mu.Unlock()
-		if gotBase != 0 || gotLast != 220_000 || gotPeak != 220_000 || gotChange != 20 {
-			t.Fatalf("omitted snapshot clobbered state: baselineSeq=%d lastTokens=%d peakTokens=%d lastTokenChangeRev=%d",
-				gotBase, gotLast, gotPeak, gotChange)
-		}
-
-		// Subsequent plausible reading crossing 75% (300k) triggers primary threshold.
-		row.Rev = 25
-		row.ContextTokens = 320_000
-		f.setSessions("server", row)
-		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
-		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
+		waitFor(t, "supervision delivered after compaction error", func() bool { return sends.Load() == 1 })
 		if compacts.Load() != 1 {
-			t.Fatalf("compacts = %d, want 1 after omitted snapshot followed by growth", compacts.Load())
+			t.Fatalf("compacts = %d, want 1", compacts.Load())
 		}
 	})
 
-	t.Run("over-threshold omitted snapshot still triggers without compaction notice, and suppresses with explicit notice", func(t *testing.T) {
-		// Case A: no compaction notice in items -> triggers via retained lastTokens >= 300k.
-		mainID := "agy-92222222-2222-3333-4444-555555555555"
-		s, f, _, _ := newMainAutoCompactTestFixture(t, mainID)
-		var compacts atomic.Int32
-		f.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
-			compacts.Add(1)
-			return map[string]any{"ok": true}, nil
+	t.Run("synchronous compaction completion delivers queued supervision without waiting relayWait", func(t *testing.T) {
+		mainID := "agy-turnend-fastsync-6666"
+		f := newFakeHub().withMachine()
+		hub := &compactHookHub{Hub: f}
+		st := &memStore{}
+		s := withSettings(t, f, New(Options{Hub: &hubOver{Hub: f, deviceCall: hub.deviceCall}, Store: func() Store { return st }, Logf: testLogf(t)}))
+		now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+		s.mainAutoCompact.SetNow(func() time.Time { return now })
+		s.mainAutoCompact.SetRelayWait(10 * time.Second)
+		setSettings(t, s, func(v *Settings) {
+			v.MachineID, v.Main, v.MainMachineID = "server", mainID, "server"
+			v.MainAutoCompactTokens = ptr(60_000)
+			v.MainAutoCompactTurnEnd = ptr(true)
 		})
-		high := proto.Session{
+		overRow := proto.Session{
 			SessionID: mainID, Assistant: true, Agent: "agy", Launcher: "agy",
-			Status: proto.StatusWorking, Rev: 40, ContextTokens: 320_000, ContextWindow: 1_048_576,
+			Status: proto.StatusDone, Rev: 50, ContextTokens: 75_000, ContextWindow: 1_048_576,
 		}
-		s.SessionsChanged(ctx, DeviceSessions{MachineID: "server", Sessions: []proto.Session{high}})
-		f.setItems(proto.Item{Seq: 41, Role: "assistant", Kind: proto.KindText, Text: "Done without usage"})
-		omitted := proto.Session{
-			SessionID: mainID, Assistant: true, Agent: "agy", Launcher: "agy",
-			Status: proto.StatusDone, Rev: 41, ContextTokens: 0, ContextWindow: 0,
-		}
-		f.setSessions("server", omitted)
-		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
-		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-		if compacts.Load() != 1 {
-			t.Fatalf("omitted snapshot without compaction notice triggered %d times, want 1", compacts.Load())
-		}
-
-		// Case B: explicit compaction notice at seq 41 clears retained tokens and prevents duplicate trigger.
-		mainID2 := "agy-93333333-2222-3333-4444-555555555555"
-		s2, f2, _, _ := newMainAutoCompactTestFixture(t, mainID2)
-		var compacts2 atomic.Int32
-		f2.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
-			compacts2.Add(1)
-			return map[string]any{"ok": true}, nil
+		f.setSessions("server", overRow)
+		hub.setBeforeCompact(func() {
+			doneRow := overRow
+			doneRow.Rev, doneRow.ContextTokens = 51, 18_000
+			doneRow.Compaction = &proto.Compaction{State: proto.CompactionDone, StartedAt: s.mainAutoCompact.Now()}
+			f.setSessions("server", doneRow)
+			s.mainAutoCompactSessions(ctx, "server", []proto.Session{doneRow})
 		})
-		high2 := high
-		high2.SessionID = mainID2
-		s2.SessionsChanged(ctx, DeviceSessions{MachineID: "server", Sessions: []proto.Session{high2}})
-		f2.setItems(proto.Item{Seq: 41, Role: "system", Kind: proto.KindNotice, Text: transcript.CompactedNotice})
-		omitted2 := omitted
-		omitted2.SessionID = mainID2
-		f2.setSessions("server", omitted2)
-		s2.noteMainAutoCompactTurnEnded(ctx, "server", mainID2)
-		s2.mainAutoCompactTurnSettled(ctx, "server", mainID2)
-		if compacts2.Load() != 0 {
-			t.Fatalf("omitted snapshot with explicit compaction notice triggered %d times, want 0", compacts2.Load())
-		}
+		events, _, _ := wireCompactAndSendRecorder(f, nil)
+		s.queueRelay(mainID, relayMsg{From: superviseTool, FromTitle: "Supervision", Tool: superviseTool, Text: "fast complete supervise", At: time.Now().UTC()})
+		s.SessionsChanged(ctx, DeviceSessions{MachineID: "server", Sessions: []proto.Session{overRow}})
+		waitFor(t, "supervision sent immediately after fast compaction", func() bool {
+			got := events()
+			return len(got) == 2 && got[0] == "compact" && got[1] == "send"
+		})
 	})
 
-	t.Run("repeated omitted snapshots never advance baselineSeq to mask fallback step growth", func(t *testing.T) {
-		mainID := "agy-94444444-2222-3333-4444-555555555555"
-		s, f, _, _ := newMainAutoCompactTestFixture(t, mainID)
-		var compacts atomic.Int32
-		f.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
-			compacts.Add(1)
-			return map[string]any{"ok": true}, nil
+	t.Run("concurrent pre-relay checks start only one compaction", func(t *testing.T) {
+		mainID := "agy-turnend-race-7777"
+		f := newFakeHub().withMachine()
+		hub := &compactHookHub{Hub: f}
+		st := &memStore{}
+		s := withSettings(t, f, New(Options{Hub: &hubOver{Hub: f, deviceCall: hub.deviceCall}, Store: func() Store { return st }, Logf: testLogf(t)}))
+		now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+		s.mainAutoCompact.SetNow(func() time.Time { return now })
+		setSettings(t, s, func(v *Settings) {
+			v.MachineID, v.Main, v.MainMachineID = "server", mainID, "server"
+			v.MainAutoCompactTokens = ptr(60_000)
+			v.MainAutoCompactTurnEnd = ptr(true)
 		})
-		row := proto.Session{
+		inRPC := make(chan struct{}, 1)
+		release := make(chan struct{})
+		var once sync.Once
+		hub.setBeforeCompact(func() {
+			once.Do(func() {
+				inRPC <- struct{}{}
+				<-release
+			})
+		})
+		_, _, compacts := wireCompactAndSendRecorder(f, nil)
+		f.setSessions("server", proto.Session{
 			SessionID: mainID, Assistant: true, Agent: "agy", Launcher: "agy",
-			Status: proto.StatusDone, Rev: 20, ContextTokens: 180_000, ContextWindow: 1_048_576,
+			Status: proto.StatusDone, Rev: 60, ContextTokens: 80_000, ContextWindow: 1_048_576,
+		})
+		msg := relayMsg{From: superviseTool, FromTitle: "Supervision", Tool: superviseTool, Text: "wake", At: now}
+		done1 := make(chan bool, 1)
+		go func() {
+			_, hold, tracked := s.maybeCompactMainBeforeRelay(ctx, "server", mainID, msg, true)
+			done1 <- hold && tracked
+		}()
+		<-inRPC
+		if _, hold2, tracked2 := s.maybeCompactMainBeforeRelay(ctx, "server", mainID, msg, true); !hold2 || !tracked2 {
+			t.Fatalf("second concurrent check: hold=%v tracked=%v, want true true", hold2, tracked2)
 		}
-		s.SessionsChanged(ctx, DeviceSessions{MachineID: "server", Sessions: []proto.Session{row}})
-		for _, rev := range []int64{50, 100, 150} {
-			stripped := row
-			stripped.Rev = rev
-			stripped.ContextTokens = 0
-			s.SessionsChanged(ctx, DeviceSessions{MachineID: "server", Sessions: []proto.Session{stripped}})
-		}
-		final := row
-		final.Rev = 170
-		final.ContextTokens = 0
-		f.setSessions("server", final)
-		f.setItems(makeMainAutoCompactStepItems(1, 170, time.Time{})...)
-		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
-		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-		if compacts.Load() != 1 {
-			t.Fatalf("repeated omitted snapshots masked fallback growth: compacts = %d, want 1", compacts.Load())
+		close(release)
+		if !<-done1 || compacts.Load() != 1 {
+			t.Fatalf("concurrent pre-relay checks sent %d compacts, want 1", compacts.Load())
 		}
 	})
 }
 
-func TestMainAutoCompactCompactionNoticePreservesPostBoundaryOutput(t *testing.T) {
+func TestMainAutoCompactTurnEndSettingToolAndAPI(t *testing.T) {
 	ctx := context.Background()
+	s := newTestService(t, newFakeHub().withMachine())
+	tool := settingsToolAs(ctx, s, "c1")
+	approve := func(wantCard string) {
+		go func() {
+			q, ok := awaitCard(s)
+			if !ok {
+				return
+			}
+			if wantCard != "" && cardChange(q.Summary) != wantCard {
+				t.Errorf("approval card: %q want %q", q.Summary, wantCard)
+			}
+			allowed := true
+			answer, _ := json.Marshal(proto.Resolution{Allow: &allowed})
+			if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
+				t.Errorf("approve: %v", err)
+			}
+		}()
+	}
 
-	t.Run("reconstructs output baseline from post-boundary item usage and deduplicates usage IDs", func(t *testing.T) {
-		mainID := "agy-95555555-2222-3333-4444-555555555555"
-		s, f, _, _ := newMainAutoCompactTestFixture(t, mainID)
-		var compacts atomic.Int32
-		f.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
-			compacts.Add(1)
-			return map[string]any{"ok": true}, nil
-		})
+	if settingTitles["assistant.main_auto_compact_turn_end"] != "title_main_auto_compact_turn_end" || isSensitiveSettingKey("assistant.main_auto_compact_turn_end") {
+		t.Fatal("unexpected metadata for assistant.main_auto_compact_turn_end")
+	}
+	if got, isErr := tool(`{"action":"get","key":"assistant.main_auto_compact_turn_end"}`); isErr || got != "false" {
+		t.Fatalf("default get: %q error=%v", got, isErr)
+	}
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/assistant", nil))
+	var view map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil || rec.Code != http.StatusOK || view["main_auto_compact_turn_end"] != false {
+		t.Fatalf("default API view: code=%d err=%v val=%v", rec.Code, err, view["main_auto_compact_turn_end"])
+	}
 
-		// Session has cumulative 150k output; compaction notice at seq 60 is followed by 50k post-boundary output
-		// (30k repeated under the same usage ID + 20k inside a folded run).
-		f.setItems(
-			proto.Item{Seq: 50, Role: "assistant", Kind: proto.KindText, Text: "Old reply", Usage: []proto.TokenUsage{{Model: "gemini-2.5-pro", Output: 90_000}}},
-			proto.Item{Seq: 60, Role: "system", Kind: proto.KindNotice, Text: transcript.CompactedNotice},
-			proto.Item{Seq: 80, Role: "assistant", Kind: proto.KindText, Text: "Post 1", Usage: []proto.TokenUsage{{ID: "req-1", Model: "gemini-2.5-pro", Output: 30_000}}},
-			proto.Item{Seq: 81, Role: "assistant", Kind: proto.KindText, Text: "Post 1 dup", Usage: []proto.TokenUsage{{ID: "req-1", Model: "gemini-2.5-pro", Output: 30_000}}},
-			proto.Item{Seq: 120, Role: "assistant", Kind: proto.KindFold, Fold: &proto.Fold{
-				Items: 3, Usage: []proto.TokenUsage{{Model: "gemini-2.5-pro", Output: 20_000}},
-			}},
-		)
-		row := proto.Session{
-			SessionID: mainID, Assistant: true, Agent: "agy", Launcher: "agy",
-			Status: proto.StatusDone, Rev: 120, ContextTokens: 0, Hierarchy: &proto.SessionHierarchy{OutputTokens: 150_000},
+	for _, bad := range []string{"null", `"true"`, "1", "0"} {
+		if out, isErr := tool(fmt.Sprintf(`{"action":"set","key":"assistant.main_auto_compact_turn_end","value":%s}`, bad)); !isErr {
+			t.Fatalf("invalid value %s accepted: %q", bad, out)
 		}
-		f.setSessions("server", row)
-		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
-		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-		if compacts.Load() != 0 {
-			t.Fatalf("compacted early at 50k post-boundary output: %d", compacts.Load())
-		}
+	}
+	if len(s.pendingQuestions()) != 0 {
+		t.Fatal("invalid values created approval cards")
+	}
+	if out, isErr := tool(`{"action":"set","key":"assistant.main_auto_compact_turn_end","value":false}`); isErr || len(s.pendingQuestions()) != 0 {
+		t.Fatalf("setting false while off should be a no-op: %q error=%v", out, isErr)
+	}
 
-		// Baseline must be 150k - 50k = 100k, NOT 150k, so adding 35k more output (total 85k post-compaction) triggers.
-		ref := SessionRef{MachineID: "server", SessionID: mainID}
-		s.mainAutoCompact.mu.Lock()
-		gotBaseOut := s.mainAutoCompact.bySession[ref].baselineOutputTokens
-		s.mainAutoCompact.mu.Unlock()
-		if gotBaseOut != 100_000 {
-			t.Fatalf("baselineOutputTokens = %d, want 100000", gotBaseOut)
+	change, err := s.setMainAutoCompactTurnEnd(ctx, json.RawMessage(`true`))
+	if err != nil || change.apply == nil {
+		t.Fatalf("prepare set true: %+v %v", change, err)
+	}
+	for _, l := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		want := i18n.T(l, "assistant-settings_tool.change_main_auto_compact_turn_end", i18n.Args{
+			"before": i18n.T(l, "assistant-settings_tool.off"),
+			"after":  i18n.T(l, "assistant-settings_tool.on"),
+		})
+		if got := change.card(l); got != want || strings.Contains(got, "{") {
+			t.Fatalf("%s card = %q, want %q", l, got, want)
 		}
+	}
 
-		row.Rev = 130
-		row.SetOutputTokens(185_000)
-		f.setSessions("server", row)
-		f.setItems(
-			proto.Item{Seq: 60, Role: "system", Kind: proto.KindNotice, Text: transcript.CompactedNotice},
-			proto.Item{Seq: 80, Role: "assistant", Kind: proto.KindText, Text: "Post 1", Usage: []proto.TokenUsage{{ID: "req-1", Model: "gemini-2.5-pro", Output: 30_000}}},
-			proto.Item{Seq: 120, Role: "assistant", Kind: proto.KindFold, Fold: &proto.Fold{
-				Items: 3, Usage: []proto.TokenUsage{{Model: "gemini-2.5-pro", Output: 20_000}},
-			}},
-			proto.Item{Seq: 130, Role: "assistant", Kind: proto.KindText, Text: "Post 2", Usage: []proto.TokenUsage{{Model: "gemini-2.5-pro", Output: 35_000}}},
-		)
-		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
-		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-		if compacts.Load() != 1 {
-			t.Fatalf("compacts = %d, want 1 once post-boundary output reached 85k", compacts.Load())
-		}
-	})
+	approve(change.card(i18n.Default))
+	if out, isErr := tool(`{"action":"set","key":"assistant.main_auto_compact_turn_end","value":true}`); isErr || strings.Contains(out, "%!") {
+		t.Fatalf("approved set true failed: out=%q err=%v", out, isErr)
+	}
+	if got, _ := tool(`{"action":"get","key":"assistant.main_auto_compact_turn_end"}`); got != "true" {
+		t.Fatalf("after set true: get=%q", got)
+	}
 
-	t.Run("triggers immediately when probed items after compaction notice already exceed 80k output", func(t *testing.T) {
-		mainID := "agy-96666666-2222-3333-4444-555555555555"
-		s, f, _, _ := newMainAutoCompactTestFixture(t, mainID)
-		var compacts atomic.Int32
-		f.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
-			compacts.Add(1)
-			return map[string]any{"ok": true}, nil
-		})
-		f.setItems(
-			proto.Item{Seq: 60, Role: "system", Kind: proto.KindNotice, Text: transcript.CompactedNotice},
-			proto.Item{Seq: 90, Role: "assistant", Kind: proto.KindText, Text: "Big post-compact reply 1", Usage: []proto.TokenUsage{{Model: "gemini-2.5-pro", Output: 45_000}}},
-			proto.Item{Seq: 120, Role: "assistant", Kind: proto.KindText, Text: "Big post-compact reply 2", Usage: []proto.TokenUsage{{Model: "gemini-2.5-pro", Output: 40_000}}},
-		)
-		f.setSessions("server", proto.Session{
-			SessionID: mainID, Assistant: true, Agent: "agy", Launcher: "agy",
-			Status: proto.StatusDone, Rev: 120, ContextTokens: 0, Hierarchy: &proto.SessionHierarchy{OutputTokens: 150_000},
-		})
-		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
-		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-		if compacts.Load() != 1 {
-			t.Fatalf("compacts = %d, want 1 immediately on 85k post-boundary output", compacts.Load())
-		}
-	})
+	offChange, err := s.setMainAutoCompactTurnEnd(ctx, json.RawMessage(`false`))
+	if err != nil || offChange.apply == nil {
+		t.Fatalf("prepare set false: %+v %v", offChange, err)
+	}
+	approve(offChange.card(i18n.Default))
+	if out, isErr := tool(`{"action":"set","key":"assistant.main_auto_compact_turn_end","value":false}`); isErr || strings.Contains(out, "%!") {
+		t.Fatalf("approved set false failed: out=%q err=%v", out, isErr)
+	}
+	if got, _ := tool(`{"action":"get","key":"assistant.main_auto_compact_turn_end"}`); got != "false" {
+		t.Fatalf("after set false: get=%q", got)
+	}
 
-	t.Run("without per-item usage, boundary discovery subtracts only output observed before the boundary", func(t *testing.T) {
-		// Case A: timestamp attribution works even when Session.Rev is byte-sized (4096 -> 9000 -> 140000).
-		mainID := "claude-97777777-2222-3333-4444-555555555555"
-		s, f, _, _ := newMainAutoCompactTestFixture(t, mainID)
-		var compacts atomic.Int32
-		f.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
-			compacts.Add(1)
-			return map[string]any{"ok": true}, nil
-		})
-		t0 := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
-		for _, snap := range []proto.Session{
-			{SessionID: mainID, Assistant: true, Agent: "claude", Launcher: "claude", Status: proto.StatusDone, Rev: 4096, UpdatedAt: t0, Hierarchy: &proto.SessionHierarchy{OutputTokens: 20_000}},
-			{SessionID: mainID, Assistant: true, Agent: "claude", Launcher: "claude", Status: proto.StatusDone, Rev: 9000, UpdatedAt: t0.Add(5 * time.Minute), Hierarchy: &proto.SessionHierarchy{OutputTokens: 30_000}},
-		} {
-			s.SessionsChanged(ctx, DeviceSessions{MachineID: "server", Sessions: []proto.Session{snap}})
-		}
-
-		// Compaction notice lands at seq 26 (t0+6m); 75k post-boundary output (105k total) stays below 80k threshold.
-		f.setItems(
-			proto.Item{Seq: 26, TS: t0.Add(6 * time.Minute), Role: "system", Kind: proto.KindNotice, Text: transcript.CompactedNotice},
-			proto.Item{Seq: 27, TS: t0.Add(10 * time.Minute), Role: "assistant", Kind: proto.KindText, Text: "Reply A"},
-		)
-		f.setSessions("server", proto.Session{
-			SessionID: mainID, Assistant: true, Agent: "claude", Launcher: "claude",
-			Status: proto.StatusDone, Rev: 120_000, UpdatedAt: t0.Add(10 * time.Minute), ContextTokens: 0, Hierarchy: &proto.SessionHierarchy{OutputTokens: 105_000},
-		})
-		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
-		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-		if compacts.Load() != 0 {
-			t.Fatalf("compacts = %d, want 0 at 75k post-boundary output", compacts.Load())
-		}
-		ref := SessionRef{MachineID: "server", SessionID: mainID}
-		s.mainAutoCompact.mu.Lock()
-		gotBaseOut := s.mainAutoCompact.bySession[ref].baselineOutputTokens
-		s.mainAutoCompact.mu.Unlock()
-		if gotBaseOut != 30_000 {
-			t.Fatalf("baselineOutputTokens = %d, want 30000 from pre-boundary timestamp sample", gotBaseOut)
-		}
-
-		// Adding 10k more output (85k post-boundary) crosses 80k and triggers.
-		f.setItems(
-			proto.Item{Seq: 26, TS: t0.Add(6 * time.Minute), Role: "system", Kind: proto.KindNotice, Text: transcript.CompactedNotice},
-			proto.Item{Seq: 27, TS: t0.Add(10 * time.Minute), Role: "assistant", Kind: proto.KindText, Text: "Reply A"},
-			proto.Item{Seq: 28, TS: t0.Add(15 * time.Minute), Role: "assistant", Kind: proto.KindText, Text: "Reply B"},
-		)
-		f.setSessions("server", proto.Session{
-			SessionID: mainID, Assistant: true, Agent: "claude", Launcher: "claude",
-			Status: proto.StatusDone, Rev: 140_000, UpdatedAt: t0.Add(15 * time.Minute), ContextTokens: 0, Hierarchy: &proto.SessionHierarchy{OutputTokens: 115_000},
-		})
-		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
-		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-		if compacts.Load() != 1 {
-			t.Fatalf("compacts = %d, want 1 once post-boundary output reached 85k", compacts.Load())
-		}
-
-		// Case B: probe-recorded Item.Seq output attribution works even when Item.TS is zero.
-		mainID2 := "agy-98888888-2222-3333-4444-555555555555"
-		s2, f2, _, _ := newMainAutoCompactTestFixture(t, mainID2)
-		var compacts2 atomic.Int32
-		f2.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
-			compacts2.Add(1)
-			return map[string]any{"ok": true}, nil
-		})
-		// Initial probe records (seq=25, output=30_000) in seqOutputHistory without needing timestamps.
-		f2.setItems(proto.Item{Seq: 25, Role: "assistant", Kind: proto.KindText, Text: "Before compact"})
-		f2.setSessions("server", proto.Session{
-			SessionID: mainID2, Assistant: true, Agent: "agy", Launcher: "agy",
-			Status: proto.StatusDone, Rev: 9000, ContextTokens: 0, Hierarchy: &proto.SessionHierarchy{OutputTokens: 30_000},
-		})
-		s2.noteMainAutoCompactTurnEnded(ctx, "server", mainID2)
-		s2.mainAutoCompactTurnSettled(ctx, "server", mainID2)
-		if compacts2.Load() != 0 {
-			t.Fatalf("pre-compact probe compacted unexpectedly: %d", compacts2.Load())
-		}
-		// Compaction notice lands at seq 26 (zero TS), followed by 85k more output.
-		f2.setItems(
-			proto.Item{Seq: 26, Role: "system", Kind: proto.KindNotice, Text: transcript.CompactedNotice},
-			proto.Item{Seq: 27, Role: "assistant", Kind: proto.KindText, Text: "After compact"},
-		)
-		f2.setSessions("server", proto.Session{
-			SessionID: mainID2, Assistant: true, Agent: "agy", Launcher: "agy",
-			Status: proto.StatusDone, Rev: 140_000, ContextTokens: 0, Hierarchy: &proto.SessionHierarchy{OutputTokens: 115_000},
-		})
-		s2.noteMainAutoCompactTurnEnded(ctx, "server", mainID2)
-		s2.mainAutoCompactTurnSettled(ctx, "server", mainID2)
-		if compacts2.Load() != 1 {
-			t.Fatalf("compacts2 = %d, want 1 via seq-attributed 85k post-boundary output", compacts2.Load())
-		}
-	})
-}
-
-func TestMainAutoCompactByteSizedRevDoesNotFalseTrigger(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("native Claude byte-sized Rev growth with missing context_tokens does not false-trigger on small turns", func(t *testing.T) {
-		mainID := "claude-10000001-2222-3333-4444-555555555555"
-		s, f, _, _ := newMainAutoCompactTestFixture(t, mainID)
-		var compacts atomic.Int32
-		f.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
-			compacts.Add(1)
-			return map[string]any{"ok": true}, nil
-		})
-
-		// Initial transcript is 4096 bytes; ordinary small turn appends 2404 bytes (Rev 4096 -> 6500) with only 2 items.
-		f.setItems(
-			proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, Text: "What is 2+2?"},
-			proto.Item{Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "4"},
-		)
-		s.SessionsChanged(ctx, DeviceSessions{
-			MachineID: "server",
-			Sessions: []proto.Session{{
-				SessionID: mainID, Assistant: true, Agent: "claude", Launcher: "claude",
-				Status: proto.StatusDone, Rev: 4096, ContextTokens: 0,
-			}},
-		})
-		f.setSessions("server", proto.Session{
-			SessionID: mainID, Assistant: true, Agent: "claude", Launcher: "claude",
-			Status: proto.StatusDone, Rev: 6500, ContextTokens: 0,
-		})
-		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
-		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-		if compacts.Load() != 0 {
-			t.Fatalf("byte-sized Rev delta (4096->6500) false-triggered compaction: %d", compacts.Load())
-		}
-
-		// Another small append (Rev 6500 -> 9000, 4 total items): still must not trigger.
-		f.setItems(
-			proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, Text: "What is 2+2?"},
-			proto.Item{Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "4"},
-			proto.Item{Seq: 3, Role: "user", Kind: proto.KindText, Text: "And 3+3?"},
-			proto.Item{Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "6"},
-		)
-		f.setSessions("server", proto.Session{
-			SessionID: mainID, Assistant: true, Agent: "claude", Launcher: "claude",
-			Status: proto.StatusDone, Rev: 9000, ContextTokens: 0,
-		})
-		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
-		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-		if compacts.Load() != 0 {
-			t.Fatalf("second byte-sized Rev delta (6500->9000) false-triggered compaction: %d", compacts.Load())
-		}
-	})
-
-	t.Run("native Codex byte-sized Rev with frozen below-threshold context_tokens does not false-trigger", func(t *testing.T) {
-		mainID := "codex-10000002-2222-3333-4444-555555555555"
-		s, f, _, _ := newMainAutoCompactTestFixture(t, mainID)
-		var compacts atomic.Int32
-		f.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
-			compacts.Add(1)
-			return map[string]any{"ok": true}, nil
-		})
-		t0 := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
-
-		// Fresh below-threshold reading at Rev 4096 (90k < 300k), then small append to Rev 6500 with identical 90k tokens.
-		s.SessionsChanged(ctx, DeviceSessions{
-			MachineID: "server",
-			Sessions: []proto.Session{{
-				SessionID: mainID, Assistant: true, Agent: "codex", Launcher: "codex",
-				Status: proto.StatusDone, Rev: 4096, UpdatedAt: t0, ContextTokens: 90_000, ContextWindow: 400_000,
-			}},
-		})
-		// Even with 170 pre-freeze items (at t0), only 2 items arrived after t0 -> must NOT trigger.
-		items := makeMainAutoCompactStepItems(1, 170, t0)
-		items = append(items,
-			proto.Item{Seq: 171, TS: t0.Add(2 * time.Minute), Role: "user", Kind: proto.KindText, Text: "Quick ping"},
-			proto.Item{Seq: 172, TS: t0.Add(2 * time.Minute), Role: "assistant", Kind: proto.KindText, Text: "Pong"},
-		)
-		f.setItems(items...)
-		f.setSessions("server", proto.Session{
-			SessionID: mainID, Assistant: true, Agent: "codex", Launcher: "codex",
-			Status: proto.StatusDone, Rev: 6500, UpdatedAt: t0.Add(2 * time.Minute), ContextTokens: 90_000, ContextWindow: 400_000,
-		})
-		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
-		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-		if compacts.Load() != 0 {
-			t.Fatalf("frozen tokens with 2 new items and byte-sized Rev (4096->6500) false-triggered: %d", compacts.Load())
-		}
-
-		// Once 165 genuine post-freeze items accumulate while tokens stay frozen at 90k -> triggers.
-		postFreeze := makeMainAutoCompactStepItems(171, 335, t0.Add(5*time.Minute))
-		f.setItems(postFreeze...)
-		f.setSessions("server", proto.Session{
-			SessionID: mainID, Assistant: true, Agent: "codex", Launcher: "codex",
-			Status: proto.StatusDone, Rev: 95_000, UpdatedAt: t0.Add(10 * time.Minute), ContextTokens: 90_000, ContextWindow: 400_000,
-		})
-		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
-		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-		if compacts.Load() != 1 {
-			t.Fatalf("compacts = %d, want 1 after 165 genuine post-freeze steps", compacts.Load())
-		}
-	})
-
-	t.Run("byte-sized Rev compaction notice clears retained over-threshold tokens without comparing Seq to Rev", func(t *testing.T) {
-		mainID := "claude-10000003-2222-3333-4444-555555555555"
-		s, f, _, _ := newMainAutoCompactTestFixture(t, mainID)
-		var compacts atomic.Int32
-		f.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
-			compacts.Add(1)
-			return map[string]any{"ok": true}, nil
-		})
-		// High pre-compaction context at large byte Rev 40000, then compaction notice at small Item.Seq 20.
-		s.SessionsChanged(ctx, DeviceSessions{
-			MachineID: "server",
-			Sessions: []proto.Session{{
-				SessionID: mainID, Assistant: true, Agent: "claude", Launcher: "claude",
-				Status: proto.StatusWorking, Rev: 40_000, ContextTokens: 320_000, ContextWindow: 400_000,
-			}},
-		})
-		f.setItems(
-			proto.Item{Seq: 20, Role: "system", Kind: proto.KindNotice, Text: transcript.CompactedNotice},
-			proto.Item{Seq: 21, Role: "user", Kind: proto.KindText, Text: "Hi"},
-			proto.Item{Seq: 22, Role: "assistant", Kind: proto.KindText, Text: "Hello"},
-		)
-		f.setSessions("server", proto.Session{
-			SessionID: mainID, Assistant: true, Agent: "claude", Launcher: "claude",
-			Status: proto.StatusDone, Rev: 42_000, ContextTokens: 0, ContextWindow: 400_000,
-		})
-		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
-		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-		if compacts.Load() != 0 {
-			t.Fatalf("compaction notice at Seq 20 under Rev 40000 failed to suppress duplicate compact: %d", compacts.Load())
-		}
-	})
-
-	t.Run("byte-sized Rev still triggers on real 160+ steps (including folded runs) and 512 KiB item bytes", func(t *testing.T) {
-		// Case A: real 160+ steps including a KindFold run.
-		mainID := "claude-10000004-2222-3333-4444-555555555555"
-		s, f, _, _ := newMainAutoCompactTestFixture(t, mainID)
-		var compacts atomic.Int32
-		f.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
-			compacts.Add(1)
-			return map[string]any{"ok": true}, nil
-		})
-		f.setItems(
-			proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, Text: "Run build"},
-			proto.Item{Seq: 2, Role: "assistant", Kind: proto.KindFold, Fold: &proto.Fold{Items: 160, ThroughSeq: 161}},
-			proto.Item{Seq: 162, Role: "assistant", Kind: proto.KindText, Text: "Done"},
-		)
-		f.setSessions("server", proto.Session{
-			SessionID: mainID, Assistant: true, Agent: "claude", Launcher: "claude",
-			Status: proto.StatusDone, Rev: 85_000, ContextTokens: 0,
-		})
-		s.noteMainAutoCompactTurnEnded(ctx, "server", mainID)
-		s.mainAutoCompactTurnSettled(ctx, "server", mainID)
-		if compacts.Load() != 1 {
-			t.Fatalf("compacts = %d, want 1 via 162 real post-compact steps (including fold)", compacts.Load())
-		}
-
-		// Case B: real 512 KiB uncompacted item bytes with small step count.
-		mainID2 := "codex-10000005-2222-3333-4444-555555555555"
-		s2, f2, _, _ := newMainAutoCompactTestFixture(t, mainID2)
-		var compacts2 atomic.Int32
-		f2.answerNode(DeviceAssistantCompact, func(string, json.RawMessage) (any, error) {
-			compacts2.Add(1)
-			return map[string]any{"ok": true}, nil
-		})
-		f2.setItems(
-			proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, Text: "Inspect dumps"},
-			proto.Item{Seq: 2, Role: "user", Kind: proto.KindToolResult, Text: "clipped", FullSize: 300 * 1024},
-			proto.Item{Seq: 3, Role: "user", Kind: proto.KindToolResult, Text: "clipped", FullSize: 280 * 1024},
-		)
-		f2.setSessions("server", proto.Session{
-			SessionID: mainID2, Assistant: true, Agent: "codex", Launcher: "codex",
-			Status: proto.StatusDone, Rev: 620_000, ContextTokens: 0,
-		})
-		s2.noteMainAutoCompactTurnEnded(ctx, "server", mainID2)
-		s2.mainAutoCompactTurnSettled(ctx, "server", mainID2)
-		if compacts2.Load() != 1 {
-			t.Fatalf("compacts2 = %d, want 1 via 580 KiB item volume", compacts2.Load())
-		}
-	})
+	put := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRecorder()
+		s.ServeHTTP(r, httptest.NewRequest(http.MethodPut, "/api/v1/assistant", strings.NewReader(body)))
+		return r
+	}
+	if r := put(`{"main_auto_compact_turn_end":"true"}`); r.Code != http.StatusBadRequest {
+		t.Fatalf("invalid PUT string: %d %s", r.Code, r.Body.String())
+	}
+	if r := put(`{"main_auto_compact_turn_end":true}`); r.Code != http.StatusOK || !s.mainAutoCompactTurnEnd(ctx) {
+		t.Fatalf("valid PUT true: code=%d got=%v body=%s", r.Code, s.mainAutoCompactTurnEnd(ctx), r.Body.String())
+	}
+	if r := put(`{"notes":"unrelated setting"}`); r.Code != http.StatusOK || !s.mainAutoCompactTurnEnd(ctx) {
+		t.Fatalf("partial PUT reset main_auto_compact_turn_end: code=%d got=%v", r.Code, s.mainAutoCompactTurnEnd(ctx))
+	}
+	rec = httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/assistant", nil))
+	view = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil || view["main_auto_compact_turn_end"] != true {
+		t.Fatalf("API view after PUT: err=%v val=%v", err, view["main_auto_compact_turn_end"])
+	}
+	if r := put(`{"main_auto_compact_turn_end":false}`); r.Code != http.StatusOK || s.mainAutoCompactTurnEnd(ctx) {
+		t.Fatalf("PUT false did not disable: code=%d got=%v", r.Code, s.mainAutoCompactTurnEnd(ctx))
+	}
 }

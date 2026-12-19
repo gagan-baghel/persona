@@ -59,6 +59,5 @@
   "running": "実行中",
   "queued": "待機中",
   "granted": "受付済み",
-  "joined": "ほかに {count} 件が同じ結果を待機中",
-  "raw": "ランナー出力"
+  "joined": "ほかに {count} 件が同じ結果を待機中"
 }

@@ -169,7 +169,7 @@ func TestCodexSourceShellRunsAfterLauncherEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(home, ".zshrc"), "provider() { OPENAI_BASE_URL=https://gw.example.com command codex -c 'model_provider=custom' \"$@\"; }\n")
-	cmd := exec.Command(shell, "-ic", codexShell("provider"), "persona", "-c", "features.apps=false")
+	cmd := exec.Command(shell, "-ic", codexShell("provider"), "persona", "-c", "features.memories=false")
 	cmd.Env = []string{"HOME=" + home, "ZDOTDIR=" + home, "PATH=/usr/bin:/bin", "SOURCE_OUT=" + out, modelhttp.SourceHostsEnv + "=*.example.com", modelSourceBinEnv + "=" + helper}
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("shell failed: %v: %s", err, output)
@@ -178,7 +178,7 @@ func TestCodexSourceShellRunsAfterLauncherEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(seen) != "https://gw.example.com\nmodel-source\ncodex\n-c\nmodel_provider=custom\napp-server\n-c\nfeatures.apps=false\n" {
+	if string(seen) != "https://gw.example.com\nmodel-source\ncodex\n-c\nmodel_provider=custom\napp-server\n-c\nfeatures.memories=false\n" {
 		t.Fatalf("final helper arguments=%s", seen)
 	}
 }

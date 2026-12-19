@@ -45,10 +45,12 @@ final class AssistantSettingsModelTests: XCTestCase {
 
     @MainActor func testAssistantPageHasNoModelRows() {
         let app = launch(["-openAssistantPage", "assistant"])
-        let workdir = app.staticTexts["工作目录"].firstMatch
-        XCTAssertTrue(app.staticTexts["定时任务"].firstMatch.waitForExistence(timeout: 10))
-        for _ in 0..<6 where !workdir.isHittable { app.swipeUp() }
-        XCTAssertTrue(workdir.exists)
+        openProfileSection("computers", in: app)
+        let runtime = app.staticTexts["运行环境"].firstMatch
+        for _ in 0..<6 where !runtime.isHittable { app.swipeUp() }
+        XCTAssertTrue(runtime.waitForExistence(timeout: 10))
+        runtime.tap()
+        XCTAssertTrue(app.staticTexts["工作目录"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["model-config-link"].exists, "no 模型配置 shortcut on 设置 › 助手")
         XCTAssertFalse(app.staticTexts["对话模型"].exists, "no 对话模型 row on 设置 › 助手")
         shot(app, "assistant-page-settings")
@@ -59,7 +61,7 @@ final class AssistantSettingsModelTests: XCTestCase {
         try setQuiet(true)
         let app = launch(["-openAssistantPage", "assistant"])
         let toggle = app.switches["assistant-main-tasks-quiet"].firstMatch
-        XCTAssertTrue(app.staticTexts["定时任务"].firstMatch.waitForExistence(timeout: 10))
+        app.openAssistantProfileChatSettings()
         for _ in 0..<6 where !toggle.isHittable { app.swipeUp() }
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         XCTAssertEqual(toggle.value as? String, "1")
@@ -82,7 +84,7 @@ final class AssistantSettingsModelTests: XCTestCase {
         // would open the page under the Persona tab as well, and the query could find that copy.
         let app = launch(["-openAssistantPage", "assistant"])
         let row = app.descendants(matching: .any)["assistant-agent-follow-up"].firstMatch
-        XCTAssertTrue(app.staticTexts["定时任务"].firstMatch.waitForExistence(timeout: 10))
+        openProfileSection("activity", in: app)
         for _ in 0..<6 where !(row.exists && row.isHittable) { app.swipeUp() }
         row.tap()
         let toggle = app.switches["assistant-main-supervises-own-tasks"].firstMatch
@@ -117,7 +119,7 @@ final class AssistantSettingsModelTests: XCTestCase {
         defer { try? setFlag(key, false) }
         let app = launch(["-openAssistantPage", "assistant"])
         let toggle = app.switches["assistant-next-suggestions"].firstMatch
-        XCTAssertTrue(app.staticTexts["定时任务"].firstMatch.waitForExistence(timeout: 10))
+        app.openAssistantProfileChatSettings()
         for _ in 0..<8 where !toggle.isHittable { app.swipeUp() }
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         XCTAssertEqual(toggle.value as? String, "0")
@@ -139,7 +141,7 @@ final class AssistantSettingsModelTests: XCTestCase {
         XCTAssertEqual(try hubFlag("next_suggestions"), false, "the untouched hub default must be off")
         let app = launch(["-openAssistantPage", "assistant"])
         let toggle = app.switches["assistant-next-suggestions"].firstMatch
-        XCTAssertTrue(app.staticTexts["定时任务"].firstMatch.waitForExistence(timeout: 10))
+        app.openAssistantProfileChatSettings()
         for _ in 0..<8 where !toggle.isHittable { app.swipeUp() }
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         XCTAssertEqual(toggle.value as? String, "0")
@@ -154,7 +156,7 @@ final class AssistantSettingsModelTests: XCTestCase {
         defer { try? setFlag(key, false) }
         let app = launch(["-openAssistantPage", "assistant", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"])
         let toggle = app.switches["assistant-next-suggestions"].firstMatch
-        XCTAssertTrue(app.navigationBars["Persona"].waitForExistence(timeout: 10))
+        app.openAssistantProfileChatSettings()
         for _ in 0..<8 where !toggle.isHittable { app.swipeUp() }
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         XCTAssertEqual(toggle.value as? String, "0")
@@ -170,7 +172,7 @@ final class AssistantSettingsModelTests: XCTestCase {
         defer { try? setFlag(key, false) }
         let app = launch(["-openAssistantPage", "assistant", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         let toggle = app.switches["assistant-next-suggestions"].firstMatch
-        XCTAssertTrue(app.navigationBars["Persona"].waitForExistence(timeout: 10))
+        app.openAssistantProfileChatSettings()
         for _ in 0..<12 where !toggle.isHittable { app.swipeUp() }
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         XCTAssertTrue(toggle.isHittable, "the largest text must leave the switch reachable")
@@ -193,19 +195,21 @@ final class AssistantSettingsModelTests: XCTestCase {
         guard try hubFlag("next_suggestions") == nil else { throw XCTSkip("requires MOCK_LEGACY_HUB=1") }
         let app = launch(["-openAssistantPage", "assistant", "-probes", "YES"])
         let toggle = app.switches["assistant-next-suggestions"].firstMatch
-        let workdir = app.staticTexts["工作目录"].firstMatch
+        app.openAssistantProfileChatSettings()
         eventually("the app's legacy assistant response", within: 10) {
             app.probe("assistant-next-suggestions", as: [String: Bool].self)?["loaded"] == true ? [] : ["the successful read has not landed"]
         }
         XCTAssertEqual(app.probe("assistant-next-suggestions", as: [String: Bool].self)?["loaded"], true)
-        XCTAssertTrue(app.staticTexts["定时任务"].firstMatch.waitForExistence(timeout: 10))
-        var seen = toggle.exists
-        for _ in 0..<8 where !workdir.isHittable {
+        for _ in 0..<6 {
+            XCTAssertFalse(toggle.exists, "a missing next_suggestions field must hide the row")
             app.swipeUp()
-            seen = seen || toggle.exists
         }
-        XCTAssertTrue(workdir.exists)
-        XCTAssertFalse(seen || toggle.exists, "a missing next_suggestions field must hide the row")
+    }
+
+    @MainActor private func openProfileSection(_ section: String, in app: XCUIApplication) {
+        let tab = app.buttons["assistant-profile-tab-\(section)"].firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        tab.tap()
     }
 
     private func hubQuiet() throws -> Bool? { try hubFlag("main_tasks_quiet") }

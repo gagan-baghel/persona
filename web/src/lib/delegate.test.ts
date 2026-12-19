@@ -106,7 +106,7 @@ describe("reanswer", () => {
     expect(reanswerError(new ApiError(409, "x", {}))).toBe("该问题并非由助手代答，无法在此修改回答。");
     expect(reanswerError(new ApiError(400, "x", {}))).toBe("请先选择一个回答");
     expect(reanswerError(new ApiError(502, "node unreachable", {}))).toBe("无法将新回答发送给 Agent：node unreachable");
-    expect(reanswerError(new ApiError(404, "404 page not found", {}, false))).toBe("当前 hub 暂不支持修改回答，请先更新 hub。");
+    expect(reanswerError(new ApiError(404, "404 page not found", {}, false))).toBe("当前 Persona 服务器暂不支持修改回答，请先更新 Persona 服务器。");
     expect(reanswerError(new ApiError(500, "boom", {}))).toContain("修改回答失败");
   });
 });

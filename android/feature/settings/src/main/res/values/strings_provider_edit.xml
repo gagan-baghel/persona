@@ -11,6 +11,9 @@
     <string name="settings_pedit_model_needed">Enter the default model.</string>
     <string name="settings_pedit_key_needed">Enter the API key.</string>
     <string name="settings_pedit_models">Models</string>
+    <string name="settings_pedit_models_selected">%1$d of %2$d selected</string>
+    <string name="settings_pedit_filter_models">Filter models</string>
+    <string name="settings_pedit_filter_models_none">No model matches.</string>
     <string name="settings_pedit_models_note">Check the models to use with this gateway; the default model always goes with them. Fetch models adds what the gateway serves.</string>
     <string name="settings_pedit_add_model">Add a model ID</string>
     <string name="settings_pedit_add">Add</string>

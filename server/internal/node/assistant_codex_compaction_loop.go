@@ -86,7 +86,9 @@ func (c *codexConn) stopCompactionLoop(input, window int64, model string) {
 	defer cancel()
 	if err := c.interrupt(ctx); err != nil {
 		n.logger.Printf("assistant codex %s: stop the compaction loop: %v", short(c.p.id), err)
+		return
 	}
+	c.requestTaskSync()
 }
 
 // endTurnLoop is the reason the loop stopped the turn ending now, "" when it did not, and the model it ran on; the

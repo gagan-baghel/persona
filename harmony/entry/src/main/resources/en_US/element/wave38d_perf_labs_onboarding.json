@@ -1,0 +1,288 @@
+{
+  "string": [
+    {
+      "name": "labs_visual_answers_group",
+      "value": "Visual answers"
+    },
+    {
+      "name": "labs_intelligent_ui_v1_title",
+      "value": "Seamless visual cards & automatic theme sync"
+    },
+    {
+      "name": "labs_intelligent_ui_v1_hint",
+      "value": "Use the streamlined card frame with floating controls, display mode switching, and live theme token injection."
+    },
+    {
+      "name": "labs_intelligent_ui_v1_rollback",
+      "value": "Turn this off anytime to return to the classic card frame immediately."
+    },
+    {
+      "name": "labs_visual_answers_density_title",
+      "value": "Visual answer density"
+    },
+    {
+      "name": "labs_visual_answers_density_hint",
+      "value": "Choose how interactive cards and diagrams appear in assistant replies."
+    },
+    {
+      "name": "labs_visual_answers_density_auto",
+      "value": "Auto"
+    },
+    {
+      "name": "labs_visual_answers_density_compact",
+      "value": "Compact"
+    },
+    {
+      "name": "labs_visual_answers_density_text_only",
+      "value": "Text only"
+    },
+    {
+      "name": "labs_visual_answers_density_rollback",
+      "value": "Choose Auto to show interactive cards and diagrams again. Nothing is lost."
+    },
+    {
+      "name": "labs_visual_answers_scope",
+      "value": "Applies to the selected assistant across your devices."
+    },
+    {
+      "name": "labs_visual_answers_activation",
+      "value": "Takes effect immediately on open and newly received cards."
+    },
+    {
+      "name": "labs_visual_answers_saved",
+      "value": "Saved. Open chats update immediately."
+    },
+    {
+      "name": "labs_visual_answers_unsupported",
+      "value": "Update this assistant to change this setting."
+    },
+    {
+      "name": "labs_area_task_reviews",
+      "value": "Task reviews & triage"
+    },
+    {
+      "name": "labs_verify_drawer_title",
+      "value": "New To verify drawer"
+    },
+    {
+      "name": "labs_verify_drawer_hint",
+      "value": "See the summary and deliverables first in the main chat, with more room and review actions within reach."
+    },
+    {
+      "name": "labs_verify_drawer_activation",
+      "value": "Applies immediately on this device."
+    },
+    {
+      "name": "labs_verify_drawer_rollback",
+      "value": "Turn it off to restore the original drawer. Your tasks and reviews are kept."
+    },
+    {
+      "name": "labs_owner_words_triage_title",
+      "value": "Create tasks from my messages"
+    },
+    {
+      "name": "labs_owner_words_triage_hint",
+      "value": "Off by default. When turned on, Persona scans recent messages and creates or groups tasks automatically."
+    },
+    {
+      "name": "labs_owner_words_triage_saved",
+      "value": "Automatic task creation setting saved."
+    },
+    {
+      "name": "labs_owner_words_triage_unsupported",
+      "value": "Enable Task Workspace on this assistant to configure automatic message triage."
+    },
+    {
+      "name": "labs_settings_v2_title",
+      "value": "Settings preview"
+    },
+    {
+      "name": "labs_settings_v2_hint",
+      "value": "Try the upcoming Settings layout and portable multi-assistant settings copy."
+    },
+    {
+      "name": "labs_settings_v2_scope",
+      "value": "Applies to this assistant across web, desktop, and Settings copy."
+    },
+    {
+      "name": "labs_settings_v2_activation",
+      "value": "Immediately."
+    },
+    {
+      "name": "labs_settings_v2_rollback",
+      "value": "Turn it off to return to classic Settings without losing any saved configuration."
+    },
+    {
+      "name": "labs_settings_v2_saved",
+      "value": "Settings preview preference saved."
+    },
+    {
+      "name": "settings_copy_to_others",
+      "value": "Copy to other assistants"
+    },
+    {
+      "name": "settings_copy_dialog_title",
+      "value": "Copy portable settings from {source}"
+    },
+    {
+      "name": "settings_copy_isolation_note",
+      "value": "Secrets, authorizations, and local paths stay isolated per assistant and are never copied."
+    },
+    {
+      "name": "settings_copy_refresh_preview",
+      "value": "Refresh preview"
+    },
+    {
+      "name": "settings_copy_close",
+      "value": "Close"
+    },
+    {
+      "name": "settings_copy_apply",
+      "value": "Copy selected"
+    },
+    {
+      "name": "settings_copy_step_keys",
+      "value": "1. Portable preferences"
+    },
+    {
+      "name": "settings_copy_step_targets",
+      "value": "2. Target assistants"
+    },
+    {
+      "name": "settings_copy_previewing",
+      "value": "Checking differences…"
+    },
+    {
+      "name": "settings_copy_value_on",
+      "value": "On"
+    },
+    {
+      "name": "settings_copy_value_off",
+      "value": "Off"
+    },
+    {
+      "name": "settings_copy_key_diff_count",
+      "value": "{count} differ"
+    },
+    {
+      "name": "settings_copy_key_all_match",
+      "value": "All match"
+    },
+    {
+      "name": "settings_copy_targets_limit",
+      "value": "Showing up to {max} targets"
+    },
+    {
+      "name": "settings_copy_preview_changes",
+      "value": "{count} to update"
+    },
+    {
+      "name": "settings_copy_preview_match",
+      "value": "Matches"
+    },
+    {
+      "name": "settings_copy_status_offline",
+      "value": "Offline"
+    },
+    {
+      "name": "settings_copy_status_conflict",
+      "value": "Conflict"
+    },
+    {
+      "name": "settings_copy_status_denied",
+      "value": "Settings preview off"
+    },
+    {
+      "name": "settings_copy_status_unknown",
+      "value": "Unavailable"
+    },
+    {
+      "name": "settings_copy_receipts_title",
+      "value": "Per-assistant results"
+    },
+    {
+      "name": "settings_copy_receipt_ok",
+      "value": "Updated ({count})"
+    },
+    {
+      "name": "settings_copy_receipt_unchanged",
+      "value": "Already matched"
+    },
+    {
+      "name": "settings_copy_receipt_offline",
+      "value": "Offline · Not written"
+    },
+    {
+      "name": "settings_copy_receipt_conflict",
+      "value": "Conflict · Changed since preview"
+    },
+    {
+      "name": "settings_copy_receipt_denied",
+      "value": "Denied · Settings preview off"
+    },
+    {
+      "name": "settings_copy_receipt_unknown",
+      "value": "Unconfirmed · Check target"
+    },
+    {
+      "name": "settings_copy_toast_done",
+      "value": "Copied settings to {ok} of {total} assistants."
+    },
+    {
+      "name": "settings_copy_source_conflict",
+      "value": "The source assistant's settings changed since preview. Refresh preview before applying."
+    },
+    {
+      "name": "settings_copy_unavailable",
+      "value": "Multi-assistant portable settings copy is unavailable on this Hub or assistant."
+    },
+    {
+      "name": "settings_copy_key_main_tasks_quiet",
+      "value": "Keep background task updates quiet in main chat"
+    },
+    {
+      "name": "settings_copy_key_supervised_tasks_quiet_unread",
+      "value": "Keep supervised task sessions out of Unread"
+    },
+    {
+      "name": "settings_copy_key_main_background_folded",
+      "value": "Fold background task progress in main chat"
+    },
+    {
+      "name": "settings_copy_key_recent_task_chats",
+      "value": "Show scheduled task chats in sidebar Recent"
+    },
+    {
+      "name": "settings_copy_key_idle_auto_compact",
+      "value": "Auto-compact idle conversations"
+    },
+    {
+      "name": "verify_drawer_open_action",
+      "value": "Review summary"
+    },
+    {
+      "name": "verify_drawer_summary_label",
+      "value": "Review summary"
+    },
+    {
+      "name": "verify_drawer_deliverables_label",
+      "value": "Deliverables"
+    },
+    {
+      "name": "verify_drawer_goal_label",
+      "value": "Task goal"
+    },
+    {
+      "name": "verify_drawer_checks_count",
+      "value": "Verification checks ({passed}/{total})"
+    },
+    {
+      "name": "verify_drawer_checks_label",
+      "value": "Verification checks"
+    },
+    {
+      "name": "verify_drawer_detail_label",
+      "value": "Details"
+    }
+  ]
+}

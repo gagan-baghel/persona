@@ -40,7 +40,11 @@ func TestRunnerCommandLinux(t *testing.T) {
 			cmd := RunnerCommand("/runner", args, "a/b")
 			want := append([]string{"/runner"}, args...)
 			if tc.scope {
-				want = append([]string{filepath.Join(dir, "systemd-run"), "--user", "--scope", "--unit=" + runnerUnit("a/b"), "--", "/runner"}, args...)
+				want = append([]string{filepath.Join(dir, "systemd-run"), "--user", "--scope", "--collect", "", "--", "/runner"}, args...)
+				// The unit is this launch's own: the conversation's name and a random suffix (TestRunnerLaunchUnit).
+				if len(cmd.Args) == len(want) && strings.HasPrefix(cmd.Args[4], "--unit="+runnerUnit("a/b")+"-") {
+					want[4] = cmd.Args[4]
+				}
 			}
 			if !reflect.DeepEqual(cmd.Args, want) {
 				t.Fatalf("args = %q; want %q", cmd.Args, want)
@@ -81,6 +85,25 @@ func TestRunnerUnit(t *testing.T) {
 		seen[unit] = true
 		if unit != runnerUnit(id) {
 			t.Fatal("unstable unit")
+		}
+	}
+}
+
+// Two launches for one conversation never share a scope: the previous runner may still be leaving its scope, or have
+// left it failed, when the conversation starts again, and systemd-run refuses a unit name that is loaded.
+func TestRunnerLaunchUnit(t *testing.T) {
+	valid := regexp.MustCompile(`^persona-runner-[A-Za-z0-9_-]*-[0-9a-f]{16}-[0-9a-f]{8}$`)
+	seen := map[string]bool{}
+	for _, id := range []string{"a/b", strings.Repeat("a", 501)} {
+		for range 64 {
+			unit := runnerLaunchUnit(id)
+			if !valid.MatchString(unit) || len(unit+".scope") > 255 || !strings.HasPrefix(unit, runnerUnit(id)+"-") {
+				t.Fatalf("invalid launch unit %q", unit)
+			}
+			if seen[unit] {
+				t.Fatalf("launch unit reused: %q", unit)
+			}
+			seen[unit] = true
 		}
 	}
 }

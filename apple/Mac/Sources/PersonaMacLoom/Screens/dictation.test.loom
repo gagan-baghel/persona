@@ -1,0 +1,25 @@
+test "listening shows the words so far" {
+    set(phase: "listening", text: "Book a table for two")
+    expect(element("title").text == "Dictation.Listening")
+    expect(element("detail").text == "Book a table for two")
+}
+
+test "listening before any words says how to finish" {
+    set(phase: "listening", text: "")
+    expect(element("detail").text == "Dictation.ReleaseToInsert")
+}
+
+test "a finished dictation says where the text went" {
+    set(phase: "pasted")
+    expect(element("title").text == "Dictation.Pasted")
+    expect(!element("detail").exists)
+    set(phase: "copied")
+    expect(element("title").text == "Dictation.Copied")
+    set(phase: "secure")
+    expect(element("title").text == "Dictation.Secure")
+}
+
+test "a failure shows its error" {
+    set(phase: "failed", error: "on_device_unavailable")
+    expect(element("title").text == "Dictation.Error.on_device_unavailable")
+}

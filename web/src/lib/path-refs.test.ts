@@ -18,6 +18,18 @@ describe("findPathRefs", () => {
     expect("at src/a.ts:12.".slice(r.start, r.end)).toBe("src/a.ts:12");
   });
 
+  it.each([String.raw`C:\workspace\src\example.cs:28`, "C:/workspace/src/example.cs:28:5"])(
+    "finds Windows drive paths in prose and code: %s", (path) => {
+      for (const text of [`See ${path}.`, `See \`${path}\``]) {
+        const [ref] = findPathRefs(text);
+        expect(ref).toMatchObject({ path: path.replace(/:28(?::5)?$/, ""), line: 28 });
+        expect(ref.col).toBe(path.endsWith(":5") ? 5 : undefined);
+        expect(text.slice(ref.start, ref.end)).toBe(path);
+      }
+      expect(findPathRefs(`https://example.com/${path}`)).toEqual([]);
+    },
+  );
+
   it("ends an ASCII path at Chinese text, full-width punctuation and a sentence's full stop", () => {
     expect(paths("写到 /tmp/a.md里了")).toEqual(["/tmp/a.md"]);
     expect(paths("已写入 /tmp/out/report.md。")).toEqual(["/tmp/out/report.md"]);
@@ -100,6 +112,31 @@ describe("findPathRefs", () => {
 });
 
 describe("codePathRef", () => {
+  it.each([
+    ["/samples/src/example.go:10-20,30-40,55", "/samples/src/example.go"],
+    ["src/example.go:10-20,30-40", "src/example.go"],
+    ["example.go:10-20,30-40", "example.go"],
+    ["/samples/My Notes/example.go:10-20,30-40", "/samples/My Notes/example.go"],
+  ])("keeps every cited range in the label and uses the first line for %s", (citation, path) => {
+    const code = `（${citation}）`;
+    expect(codePathRef(code)).toMatchObject({ path, line: 10, start: 1, end: 1 + citation.length });
+    expect(codePathRef(citation + ")")).toMatchObject({ path, line: 10, start: 0, end: citation.length });
+    const source = `See \`${code}\`.`;
+    const [ref] = findPathRefs(source);
+    expect(ref.path).toBe(path);
+    expect(source.slice(ref.start, ref.end)).toBe(citation);
+  });
+
+  it("stops at prose punctuation and keeps parentheses in actual filenames", () => {
+    const text = "(/samples/a.go:10-20,30-40), （/samples/b.go:15）.";
+    expect(findPathRefs(text).map(({ start, end }) => text.slice(start, end))).toEqual([
+      "/samples/a.go:10-20,30-40", "/samples/b.go:15",
+    ]);
+    expect(codePathRef("/samples/a(1).go:12)")).toMatchObject({ path: "/samples/a(1).go", line: 12 });
+    expect(codePathRef("/samples/file)")).toMatchObject({ path: "/samples/file)" });
+    expect(codePathRef("example.go")).toBeUndefined();
+  });
+
   it.each(["/tmp/report.", "/tmp/report...", "~/notes/result..", "/tmp/My Notes/report."])("keeps the exact code path %j including its final dots", (path) => {
     expect(codePathRef(path)).toMatchObject({ path, start: 0, end: path.length });
     const text = `See \`${path}\``;

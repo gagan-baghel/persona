@@ -431,7 +431,7 @@ func (s *Service) prMergedDigestEntry(ctx context.Context, g superviseSignal, we
 		e.DoneWhen, e.Round = v.DoneWhen, v.Round
 		e.LastReview = s.lastReviewEntry(ctx, v)
 	}
-	s.setEntryOrigin(ctx, t, web, &e)
+	s.setEntryTaskContext(ctx, t, web, &e)
 	s.briefEntry(ctx, t.ID, &e)
 	return e, true, false
 }

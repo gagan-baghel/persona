@@ -6,6 +6,8 @@ import { isContextKey, menuAtFromContext, type MenuAt } from "./menu-model";
 export function contextMenuProps(open: (at: MenuAt, el: HTMLElement) => void) {
   return {
     onContextMenu: (e: React.MouseEvent<HTMLElement>) => {
+      // Shift + right click leaves the browser its own menu ("Open link in new tab"), as web apps do; the desktop app has none
+      if (e.shiftKey && !window.personaDesktop) return;
       e.preventDefault();
       open(menuAtFromContext(e), e.currentTarget);
     },

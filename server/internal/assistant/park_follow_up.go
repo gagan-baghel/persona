@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
 )
 
 const (
@@ -15,12 +17,14 @@ const (
 
 func parkFollowUpSignals(t Todo, now time.Time) []superviseSignal {
 	p := todoParking(t)
-	if p == nil || p.Handoff != nil || p.Evidence == nil {
+	if p == nil || p.Handoff != nil || p.Evidence == nil || p.AgentWait != nil {
+		// An Agent-owned wait owns its wake until the condition or timeout. Only parked_due may return it to its
+		// supervisor early; ordinary contact and review nagging would recreate the polling pressure this avoids.
 		return nil
 	}
 	var signals []superviseSignal
 	e := p.Evidence
-	if c := e.Contact; c != nil && c.Status == "sent" && !c.SentAt.IsZero() && c.Request != "" && parkSourceURL(c.URL) {
+	if c := e.Contact; c != nil && c.Status == "sent" && !c.SentAt.IsZero() && c.Request != "" && parkwatch.SourceURL(c.URL) {
 		var after time.Duration
 		switch e.Kind {
 		case "person_reply":
@@ -34,7 +38,7 @@ func parkFollowUpSignals(t Todo, now time.Time) []superviseSignal {
 		}
 	}
 	o := p.ExternalPR
-	if o != nil && o.URL == externalParkPRURL(p) && o.State == "open" && o.HeadOID != "" &&
+	if o != nil && o.Delivers && o.URL == externalParkPRURL(p) && o.State == "open" && o.HeadOID != "" && // its own PR
 		o.CurrentHeadReviewed != nil && !*o.CurrentHeadReviewed && !o.ReadySince.IsZero() &&
 		o.CheckedAt.Sub(o.ReadySince) >= parkPRReviewAfter && !now.Before(o.CheckedAt) &&
 		now.Sub(o.CheckedAt) <= deployRecheck+time.Minute {

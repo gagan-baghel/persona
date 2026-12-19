@@ -8,9 +8,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -29,18 +33,22 @@ type automaticPark struct {
 	SummaryTo  string    `json:"summary_to,omitempty"`
 }
 
-var closeoutDate = lazyre.New(`\b\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2}))?\b`)
+var (
+	reportedWaitDeadline = taskapp.ReportedWaitDeadline
+	reportedTimedAction  = taskapp.ReportedTimedAction
+	reportedWaitIntent   = taskapp.ReportedWaitIntent
+)
 var closeoutSource = lazyre.New(`https?://[^\s<>"]+`)
 var closeoutPRWait = lazyre.New(`(?i)\b(review|reviews|re-review|merge|merging)\b`)
-var closeoutOwnPRWork = lazyre.New(`(?i)\b(?:my|our|own)\s+(?:(?:final|upstream)\s+)*(?:review|merge|merging)\b|\b(?:i|we)\s+(?:(?:will|must|need to|have to)\s+)?(?:review|merge|finish|complete|fix|test|verify)\b|\b(?:review|merge|merging)\s+by\s+(?:me|us)\b`)
+var closeoutOwnPRWork = lazyre.New(`(?i)\b(?:my|our|own)\s+(?:(?:final|upstream)\s+)*(?:review|merge|merging)\b|\b(?:i|we)\s+(?:(?:will|must|need to|have to)\s+)?(?:review|merge|finish|complete|fix|test|verify|deploy)\b|\b(?:review|merge|merging)\s+by\s+(?:me|us)\b`)
 
 // The optional park line uses task_review's existing evidence contract, not another waiting schema.
 func closeoutPark(reply string, previous *TaskReview, now time.Time, loc *time.Location) (Parked, bool) {
-	c, artifacts, ok := closeout.Parse(reply)
-	if !ok || closeoutDisproved(c) {
+	c, artifacts, ok := closeout.ParseForWait(reply)
+	if !ok || strings.HasSuffix(c.Waiting, "…") || closeoutDisproved(c) {
 		return Parked{}, false
 	}
-	if c.Unblock == unblockUser || c.Unblock == unblockAgent {
+	if (c.Unblock == unblockUser || c.Unblock == unblockAgent) && !reportedTimedAction(c.Waiting, now, loc) {
 		return Parked{}, false
 	}
 	if c.Waiting == "" && c.Unblock == unblockOther && (c.Delivery == deliveryPR || c.Delivery == deliveryMerged || c.Delivery == deliveryOff) {
@@ -106,14 +114,11 @@ func closeoutPark(reply string, previous *TaskReview, now time.Time, loc *time.L
 			if input.Evidence.Kind == "date" {
 				input.Until = previous.Until.Format(time.RFC3339)
 			}
-		} else if date := closeoutDate.FindString(c.Waiting); date != "" {
-			at, err := time.Parse(time.RFC3339, date)
-			if len(date) == len(time.DateOnly) {
-				at, err = time.ParseInLocation(time.DateOnly, date, loc)
-			}
-			if err != nil {
-				return Parked{}, false
-			}
+		} else if deployment := reportedDeploymentWait(c.Waiting); deployment != nil {
+			input.WaitingOn = parkExternalEvent
+			input.Evidence = &ParkEvidence{Kind: parkExternalEvent, Target: c.Waiting, Wake: c.Waiting,
+				NextActor: nextActorExternal, Deploy: deployment}
+		} else if at, dated := reportedWaitDeadline(c.Waiting, now, loc); dated {
 			input.WaitingOn, input.Until = parkDate, at.Format(time.RFC3339)
 			input.Evidence = &ParkEvidence{Kind: "date", Target: c.Waiting, Wake: c.Waiting, NextActor: nextActorExternal}
 		} else if source := prSource; source != "" && upstreamCloseout(c.Waiting) {
@@ -136,7 +141,7 @@ func closeoutPark(reply string, previous *TaskReview, now time.Time, loc *time.L
 					if i := strings.LastIndex(name, "/"); i >= 0 {
 						name = name[i+1:]
 					}
-					if len(name) >= 3 && strings.Contains(c.Waiting, name) && parkSourceURL(a.Ref) {
+					if len(name) >= 3 && strings.Contains(c.Waiting, name) && parkwatch.SourceURL(a.Ref) {
 						if source != "" && source != a.Ref {
 							return Parked{}, false
 						}
@@ -144,12 +149,17 @@ func closeoutPark(reply string, previous *TaskReview, now time.Time, loc *time.L
 					}
 				}
 			}
-			if source == "" || parkReviewURL(source) {
+			if source == "" || parkwatch.ReviewURL(source) {
 				return Parked{}, false // review/contact evidence must not be invented from a PR link
 			}
 			input.WaitingOn = parkExternalEvent
 			input.Evidence = &ParkEvidence{Kind: "external_event", Target: c.Waiting, URL: source, Wake: c.Waiting,
 				NextActor: nextActorExternal}
+		}
+		if input.Evidence != nil && input.Until == "" && input.Evidence.Kind != parkDate {
+			// Synthesized closeout waits carry no until field in plain closeout text; apply the documented
+			// bounded automatic-closeout fallback deadline (#9914, #21277).
+			input.Until = parkDefault.String()
 		}
 	}
 	p, err := readPark(c.Waiting, input.Until, input.WaitingOn, input.Evidence, now)
@@ -161,7 +171,7 @@ func closeoutPark(reply string, previous *TaskReview, now time.Time, loc *time.L
 
 func upstreamCloseout(waiting string) bool {
 	// i18n-ignore: literal Agent upstream-wait inputs, not a sent-contact assertion.
-	intent := closeoutPRWait.MatchString(waiting) || containsAny(waiting, []string{"评审", "复审", "复评", "合并", "レビュー", "マージ"})
+	intent := closeoutPRWait.MatchString(waiting) || containsAny(waiting, []string{"评审", "复审", "复评", "合并", "合入", "レビュー", "マージ"})
 	// i18n-ignore: require an external actor; generic pending/waiting wording is not evidence of one.
 	external := containsAny(strings.ToLower(waiting), []string{"upstream", "maintainer", "reviewer", "上游", "维护者", "评审人", "评审者", "メンテナー", "レビュアー", "レビュー担当"})
 	return intent && external
@@ -171,7 +181,7 @@ func closeoutPRSource(reply string) string {
 	var source string
 	for _, link := range closeoutSource.FindAllString(reply, -1) {
 		link = triageNormalizePRURL(strings.TrimRight(link, ".,;)]}`"))
-		if !parkReviewURL(link) {
+		if !parkwatch.ReviewURL(link) {
 			continue
 		}
 		if source != "" && source != link {
@@ -192,8 +202,13 @@ func (s *Service) backfillCloseout(ctx context.Context, t Todo, lists machineSes
 	if st != "" && st != reviewRework {
 		return t, false
 	}
-	timedRuntimeWait := t.Phase == assistantwire.TaskPhaseWaiting && t.WaitState != nil &&
-		t.WaitState.WaitingOn == assistantwire.WaitExternal && !waitsForSupervisor(t, t.WaitState) && runtimeWaitSource(t, t.WaitState) == ""
+	waiting := t.Phase == assistantwire.TaskPhaseWaiting && t.WaitState != nil
+	externalWithoutURL := waiting && t.WaitState.WaitingOn == assistantwire.WaitExternal &&
+		!waitsForSupervisor(t, t.WaitState) && runtimeWaitSource(t, t.WaitState) == ""
+	if externalWithoutURL && taskReportedDoneProgress(t) && runtimeDeploymentWait(t.WaitState) == nil {
+		return t, false
+	}
+	timedRuntimeWait := externalWithoutURL || waiting && t.WaitState.WaitingOn == assistantwire.WaitDate
 	agents := s.taskAgentsIn(ctx, t, lists)
 	for _, a := range t.Agents {
 		if a.ReleasedAt == nil && a.DismissedAt == nil && lists[a.MachineID].err != nil {
@@ -201,6 +216,9 @@ func (s *Service) backfillCloseout(ctx context.Context, t Todo, lists machineSes
 		}
 	}
 	agents = currentTaskAgents(agents, supersededAgents(t, agents))
+	if current, changed := s.backfillStoppedWait(ctx, t, agents, now); changed {
+		return current, true
+	}
 	if len(agents) != 1 || agents[0].Status != proto.StatusDone || !timedRuntimeWait && agents[0].UpdatedAt.After(s.born) {
 		return t, false
 	}
@@ -296,7 +314,7 @@ func closeoutBinds(c proto.Closeout, artifacts []proto.WorkArtifact, e *ParkEvid
 	}
 	switch e.Kind {
 	case "external_event":
-		if parkReviewURL(e.URL) {
+		if parkwatch.ReviewURL(e.URL) {
 			return upstreamCloseout(c.Waiting)
 		}
 		return externalCloseout(c.Waiting)
@@ -357,8 +375,19 @@ func runtimeCloseoutPark(t Todo, now time.Time) (Parked, bool) {
 			return Parked{}, false
 		}
 		e.Kind = parkExternalEvent
+		e.Deploy = runtimeDeploymentWait(w)
 		e.URL = runtimeWaitSource(t, w)
-		if e.URL == "" {
+		if githubParkPRURL(e.URL) != "" && upstreamCloseout(w.Reason) {
+			e.PREvent = prEventTerminalOrReview
+			// i18n-ignore: literal Agent merge-wait input.
+			if containsAny(strings.ToLower(w.Reason), []string{"merge", "合入", "合并", "マージ"}) {
+				e.PREvent = prEventMerged
+			}
+		}
+		if e.URL == "" && e.Deploy == nil {
+			if taskReportedDoneProgress(t) {
+				return Parked{}, false
+			}
 			// The runtime report names the wait. A timer can bring it back without claiming a provider subscription.
 			deadline := w.Until
 			if deadline.IsZero() {
@@ -373,7 +402,13 @@ func runtimeCloseoutPark(t Todo, now time.Time) (Parked, bool) {
 	default:
 		return Parked{}, false // an owner decision or an unresolved reference goes through supervision
 	}
-	p, err := readPark(w.Reason, until, e.Kind, e, now)
+	// This deadline was already accepted or recovered from a stopped turn. Keep its original instant even
+	// when recovery is late; only new manual parks need a full minute of remaining lead time.
+	validationNow := now
+	if !w.Until.IsZero() && w.Until.Sub(now) < parkMin {
+		validationNow = w.Until.Add(-parkMin)
+	}
+	p, err := readPark(w.Reason, until, e.Kind, e, validationNow)
 	return p, err == nil
 }
 
@@ -408,7 +443,7 @@ func (s *Service) parkCloseout(ctx context.Context, t Todo, c proto.Session, now
 		return false
 	}
 	target, err := s.resolveParkTarget(ctx, t, p.Evidence)
-	if t.hasTaskRuntime() && p.WaitingOn == parkExternalEvent && p.Evidence.URL == "" && parkSourceURL(p.Evidence.Target) {
+	if t.hasTaskRuntime() && p.WaitingOn == parkExternalEvent && p.Evidence.URL == "" && parkwatch.SourceURL(p.Evidence.Target) {
 		// Even a timed recheck must not treat a link back to the task or its supervisor as an external source.
 		source := *p.Evidence
 		source.URL = p.Evidence.Target
@@ -419,9 +454,10 @@ func (s *Service) parkCloseout(ctx context.Context, t Todo, c proto.Session, now
 	}
 	dependency := automaticDependency(p)
 	prWait := p.Evidence.Kind == "merge_review" ||
-		p.Evidence.Kind == "external_event" && parkReviewURL(p.Evidence.URL)
+		p.Evidence.Kind == "external_event" && parkwatch.ReviewURL(p.Evidence.URL)
 	if prWait {
-		if (t.PRURL != p.Evidence.URL && !slices.Contains(t.PRs, p.Evidence.URL)) || !s.stagePRDelivers(ctx, t.ID, p.Evidence.URL) {
+		excluded, err := s.stagePRExclusions(ctx, t.ID) // the task's own PR, unless a saved role or removal says otherwise
+		if (t.PRURL != p.Evidence.URL && !slices.Contains(t.PRs, p.Evidence.URL)) || err != nil || excluded[normalizePRKey(p.Evidence.URL)] {
 			return false
 		}
 		fact := prFacts(t, p.Evidence.URL)
@@ -437,7 +473,11 @@ func (s *Service) parkCloseout(ctx context.Context, t Todo, c proto.Session, now
 	}
 	turn := c.MachineID + "/" + c.SessionID + "@" + c.UpdatedAt.UTC().Format(time.RFC3339Nano)
 	latest, present := s.session(ctx, c.MachineID, c.SessionID)
-	if !present || !sameTurn(latest, c.UpdatedAt) || latest.Status != proto.StatusDone ||
+	recoveredStop := false
+	if b := t.currentRuntimeBlock(); b != nil && t.WaitState != nil {
+		recoveredStop = b.Agent.MachineID == c.MachineID && b.Agent.SessionID == c.SessionID && b.Since.Equal(c.UpdatedAt)
+	}
+	if !present || !sameTurn(latest, c.UpdatedAt) || (latest.Status != proto.StatusDone && !(recoveredStop && latest.Status == proto.StatusIdle)) ||
 		latest.State == proto.StateWorking || latest.State == proto.StateNeedsYou ||
 		latest.PendingInteractions > 0 || len(latest.Queued) != 0 || latest.TurnError != "" || latest.ReadOnlyReason != "" {
 		return false
@@ -480,7 +520,7 @@ func (s *Service) parkCloseout(ctx context.Context, t Todo, c proto.Session, now
 		}
 		v.State, v.Waits = reviewParked, nil
 		v.Reviews = append(v.Reviews, TaskReview{At: now.UTC(), Verdict: reviewParked, By: "closeout",
-			Reason: p.Reason, Until: p.Until, WaitingOn: p.WaitingOn, Parks: a.Count, Evidence: p.Evidence, Automatic: &a})
+			Reason: p.Reason, Until: p.Until, WaitingOn: p.WaitingOn, Parks: a.Count, Evidence: p.Evidence, Automatic: &a, WaitReading: v.captureParkReading(p, nil)})
 		if len(v.Reviews) > 20 {
 			v.Reviews = v.Reviews[len(v.Reviews)-20:]
 		}
@@ -542,4 +582,129 @@ func (s *Service) automaticParksTold(ctx context.Context, list []superviseSignal
 			s.logf("task %s: automatic parking summary receipt: %v", g.Todo, err)
 		}
 	}
+}
+
+// A final blocked closeout is not an ordinary progress report. Recover its durable wait even when an earlier
+// progress report initialized runtime working. A settled helper does not prevent the primary's deployment wait.
+func (s *Service) backfillStoppedWait(ctx context.Context, t Todo, agents []proto.Session, now time.Time) (Todo, bool) {
+	if !t.hasTaskRuntime() || len(agents) == 0 || t.Supervision.Waits != nil {
+		return t, false
+	}
+	var primary proto.Session
+	gone := supersededAgents(t, agents)
+	for _, a := range t.Agents {
+		if a.ReleasedAt != nil || a.DismissedAt != nil || gone[[2]string{a.MachineID, a.SessionID}] {
+			continue
+		}
+		var session proto.Session
+		for _, c := range agents {
+			if c.MachineID == a.MachineID && c.SessionID == a.SessionID {
+				session = c
+				break
+			}
+		}
+		if session.SessionID == "" || session.UpdatedAt.IsZero() || session.UpdatedAt.Before(a.LinkedAt) || !taskAgentSettledIn(t, agents, session) || session.State == proto.StateWorking || session.Starting || session.AwaitsReply || session.Loop != nil || len(session.Queued) != 0 || session.TurnError != "" || session.ReadOnlyReason != "" {
+			return t, false
+		}
+		if a.Via == "" {
+			if primary.SessionID != "" {
+				return t, false
+			}
+			primary = session
+		}
+	}
+	if primary.SessionID == "" || primary.UpdatedAt.After(now) {
+		return t, false
+	}
+	if work := t.Supervision.ownerSessionWork(primary.MachineID, primary.SessionID); work != nil &&
+		work.Instruction != nil && work.Instruction.NeedsReport {
+		return t, false // a verified new owner instruction needs the supervisor's disposition first
+	}
+	if t.WaitState != nil {
+		if runtimeDeploymentWait(t.WaitState) != nil && s.parkCloseout(ctx, t, primary, now) {
+			current, _ := s.todoNow(t.ID)
+			return current, true
+		}
+		return t, false
+	}
+	if (t.Phase != assistantwire.TaskPhaseWorking && t.Phase != assistantwire.TaskPhaseReviewing) || !primary.UpdatedAt.After(t.runtimeAt) {
+		return t, false
+	}
+	_, reply := s.triageRead(ctx, primary.MachineID, primary)
+	if reply == "" {
+		reply = primary.LastText
+	}
+	co, artifacts, ok := closeout.ParseForWait(reply)
+	if !ok || closeoutDisproved(co) || (co.Status != proto.CloseoutBlocked && co.Status != proto.CloseoutNotDone) || co.Waiting == "" {
+		return t, false
+	}
+	latest, exists := s.session(ctx, primary.MachineID, primary.SessionID)
+	if !exists || !sameTurn(latest, primary.UpdatedAt) || latest.State == proto.StateWorking || latest.PendingInteractions > 0 || len(latest.Queued) != 0 {
+		return t, false
+	}
+	declaration := co.Waiting
+	if len(reportedDeploymentHead.FindAllString(declaration, -1)) == 0 {
+		for _, artifact := range artifacts {
+			if artifact.Kind == "commit" {
+				if match := reportedDeploymentHead.FindStringSubmatch("commit " + artifact.Ref); len(match) == 2 && match[1] == artifact.Ref {
+					declaration += " commit " + artifact.Ref
+				}
+			} else if artifact.Kind == "pr" {
+				for _, raw := range closeoutSource.FindAllString(artifact.Ref, -1) {
+					if url := githubParkPRURL(strings.TrimRight(raw, ").,;")); strings.HasPrefix(url, "https://github.com/nwverse/persona/pull/") && slices.Contains(polledPRs(t), url) {
+						declaration += " " + strings.Join(reportedDeploymentHead.FindAllString(artifact.Ref, -1), " ")
+						break
+					}
+				}
+			}
+		}
+	}
+	var wait *assistantwire.TaskWaitState
+	phase := assistantwire.TaskPhaseWorking
+	if d := reportedTaskDeploymentWait(t, declaration, now); d != nil && co.Unblock != unblockUser && !strings.HasSuffix(co.Waiting, "…") {
+		deploymentNote := " [wait until local_hub nwverse/persona contains commit " + d.Commit + "]"
+		reason := knowledge.ClipBytes(oneLine(co.Waiting), 600-len(deploymentNote)) + deploymentNote
+		candidate := &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal, Target: assistantwire.TaskWaitTarget{Ref: d.Commit, Summary: clip(oneLine(co.Waiting), 200)}, Reason: reason, Until: primary.UpdatedAt.Add(reportedBlockRecheck)}
+		if runtimeDeploymentWait(candidate) == nil {
+			candidate.Reason = deploymentNote
+		}
+		if runtimeDeploymentWait(candidate) != nil {
+			wait, phase = candidate, assistantwire.TaskPhaseWaiting
+		}
+	}
+	if wait == nil {
+		// Parse the completed turn's date against its own stop time, so a later recovery cannot move it.
+		if p, ok := closeoutPark(reply, nil, primary.UpdatedAt, s.location(ctx)); ok && p.WaitingOn == parkDate {
+			wait = &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitDate,
+				Target: assistantwire.TaskWaitTarget{Kind: assistantwire.WaitTargetTime, Ref: p.Until.Format(time.RFC3339)},
+				Reason: knowledge.ClipBytes(oneLine(co.Waiting), 600), Until: p.Until}
+			phase = assistantwire.TaskPhaseWaiting
+		}
+	}
+	if old := t.currentRuntimeBlock(); old != nil {
+		if wait == nil {
+			return t, false // the existing reported blocker already owns its reminder and deadline
+		}
+		if wait.WaitingOn == assistantwire.WaitExternal && !old.Due.IsZero() && old.Due.Before(wait.Until) {
+			wait.Until = old.Due
+		}
+	}
+	block, _ := newTaskRuntimeBlock(t, SessionRef{MachineID: primary.MachineID, SessionID: primary.SessionID}, wait, "", co.Waiting, primary.UpdatedAt)
+	block.Closeout = true
+	if err := s.recordTaskRuntimeReport(ctx, t, primary.MachineID, primary.SessionID, upReportBlocked, phase, wait, "", block, primary.UpdatedAt); err != nil {
+		return t, false
+	}
+	current, exists := s.todoNow(t.ID)
+	if !exists {
+		return t, false
+	}
+	s.logf("task %s: recovered stopped closeout wait (deployment=%t, due=%s)", t.ID, wait != nil, block.Due.UTC().Format(time.RFC3339))
+	if wait != nil {
+		s.parkCloseout(ctx, current, primary, now)
+		current, _ = s.todoNow(t.ID)
+	} else if !taskHasActiveBoundWake(current, now) {
+		s.signal(superviseSignal{Todo: t.ID, Kind: sigReport, Report: upReportBlocked, Key: "closeout-wait@" + primary.UpdatedAt.UTC().Format(time.RFC3339Nano), Machine: primary.MachineID, Session: primary.SessionID,
+			Detail: prompts.RenderAgentWaitUnscheduled(prompts.AgentWaitUnscheduled{Lang: string(s.botLang(ctx)), Text: co.Waiting})})
+	}
+	return current, true
 }

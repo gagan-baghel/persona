@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -21,28 +23,6 @@ func (f *fakeHub) hangChannel(channel string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.hungChannel = channel
-}
-
-// hungAppCall is AppCall's part for hangChannel: the error a call ends with, or nil to answer it as usual.
-func (f *fakeHub) hungAppCall(ctx context.Context, p AppCall) error {
-	f.mu.Lock()
-	hung := f.hungChannel
-	f.mu.Unlock()
-	if hung == "" {
-		return nil
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if p.AppID == AppChannels && p.Method == ChannelsSend {
-		var m struct{ Channel string }
-		_ = json.Unmarshal(p.Params, &m)
-		if m.Channel == hung {
-			<-ctx.Done()
-			return ctx.Err()
-		}
-	}
-	return nil
 }
 
 // fanOutPastHungChannel runs fanOut with examplechat's program hung (examplechat comes first in the hub's list). It

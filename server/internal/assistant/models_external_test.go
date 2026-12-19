@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_models
+
 package assistant
 
 import (
@@ -12,34 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-func externalTestLauncher() proto.Launcher {
-	e := &proto.ExternalLauncher{AdapterID: "sample-adapter", ExternalTarget: proto.ExternalTarget{
-		ID: "sample-target", Name: "Sample connection", Engine: "claude-code", Revision: "recipe-one",
-		Capabilities:    proto.ExternalCapabilities{Contexts: []string{"main-chat"}, Runtimes: []string{"cli"}, Platforms: []string{"posix"}},
-		CredentialState: "configured",
-		Models:          []proto.AgentModel{{ID: "vendor/model-one", Name: "First model", Default: true}, {ID: "vendor/model-two", Name: "Second model"}},
-	}}
-	return proto.Launcher{Name: proto.ExternalLauncherName(e.AdapterID, e.ID), Source: proto.ExternalLauncherSource,
-		Agent: "claude", Assistant: true, External: e}
-}
-
-func externalPickFixture(t *testing.T) (*Service, *fakeHub, proto.Launcher) {
-	t.Helper()
-	s, f := pickFixture(t)
-	l := externalTestLauncher()
-	f.mu.Lock()
-	f.launcherList = append(f.launcherList, l)
-	f.devices = []Device{{ID: "server", Name: "Computer", Online: true, Reachable: true, ExternalInventory: true}}
-	f.agentModels = map[string][]proto.AgentModel{l.Name: l.External.Models}
-	f.mu.Unlock()
-	return s, f, l
-}
 
 func setExternalAdvertisement(f *fakeHub, l proto.Launcher) {
 	f.mu.Lock()
@@ -52,19 +32,6 @@ func setExternalAdvertisement(f *fakeHub, l proto.Launcher) {
 	}
 	f.launcherList = list
 	f.agentModels[l.Name] = l.External.Models
-}
-
-func pickExternal(t *testing.T, s *Service, l proto.Launcher, model string) modelPick {
-	t.Helper()
-	r := putPick(t, s, "main", fmt.Sprintf(`{"launcher":%q,"model":%q}`, l.Name, model))
-	if r.Code != 200 {
-		t.Fatalf("external pick: %d %s", r.Code, r.Body.String())
-	}
-	pick, ok := s.modelPickOf(t.Context(), "server", "main")
-	if !ok {
-		t.Fatal("external pick was not kept")
-	}
-	return pick
 }
 
 func requireExternalError(t *testing.T, err error, suffix string) {
@@ -149,7 +116,7 @@ func TestExternalDefaultPickPinsRawModelAndNotDirectoryRevision(t *testing.T) {
 	if first["model_fingerprint"] != second["model_fingerprint"] || second["model"] != "vendor/model-one" {
 		t.Fatalf("catalog refresh switched a picked model or its execution fingerprint: %v -> %v", first, second)
 	}
-	if kept, _ := s.modelPickOf(t.Context(), "server", "main"); kept != pick {
+	if kept, _ := s.models().ModelPickOf(t.Context(), "server", "main"); kept != pick {
 		t.Fatalf("catalog refresh changed the pick: %+v", kept)
 	}
 	// Selecting the default again is an explicit adoption of the new raw ID.
@@ -179,7 +146,7 @@ func TestExternalPickFailureKeepsSelectionAndNeverFallsBack(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f, l := externalPickFixture(t)
 			pick := pickExternal(t, s, l, "vendor/model-one")
-			if !s.launcherModelSet(withLauncherPurpose(t.Context(), "assistant"), "server", l.Name)[pick.Model] {
+			if !s.models().LauncherModelSet(models.WithLauncherPurpose(t.Context(), "assistant"), "server", l.Name)[pick.Model] {
 				t.Fatal("the model metadata cache was not primed")
 			}
 			changed := externalTestLauncher()
@@ -198,7 +165,7 @@ func TestExternalPickFailureKeepsSelectionAndNeverFallsBack(t *testing.T) {
 			if p["launcher"] != nil || p["external"] != nil {
 				t.Fatalf("refused pick changed the connection: %v", p)
 			}
-			if kept, _ := s.modelPickOf(t.Context(), "server", "main"); kept != pick {
+			if kept, _ := s.models().ModelPickOf(t.Context(), "server", "main"); kept != pick {
 				t.Fatalf("refusal changed the selection: %+v", kept)
 			}
 			requireProfileStoreUnchanged(t, s.store().(*memStore), before, puts)
@@ -221,7 +188,7 @@ func TestExternalPickFailureKeepsSelectionAndNeverFallsBack(t *testing.T) {
 		s, _, l := externalPickFixture(t)
 		pick := pickExternal(t, s, l, "vendor/model-one")
 		requireExternalError(t, s.sendModel(t.Context(), "server", "main", map[string]any{"runtime": "agentsdk"}, i18n.En), "runtime_unsupported")
-		if kept, _ := s.modelPickOf(t.Context(), "server", "main"); kept != pick {
+		if kept, _ := s.models().ModelPickOf(t.Context(), "server", "main"); kept != pick {
 			t.Fatalf("runtime refusal changed the pick: %+v", kept)
 		}
 	})
@@ -236,25 +203,25 @@ func TestExternalExecutionRequiresActualPersistedMainPick(t *testing.T) {
 			t.Fatalf("a message's forged binding granted execution for %s", sid)
 		}
 	}
-	p := modelPick{MachineID: "server", Launcher: l.Name, Model: "vendor/model-one", At: time.Now().UTC()}
-	_, err := s.externalPickContext(t.Context(), "server", "main", p)
+	p := models.ModelPick{MachineID: "server", Launcher: l.Name, Model: "vendor/model-one", At: time.Now().UTC()}
+	_, err := s.models().ExternalPickContext(t.Context(), "server", "main", p)
 	requireExternalError(t, err, "scope_required")
-	if err := s.setModelPick(t.Context(), "side", &p); err == nil {
+	if err := s.models().SetModelPick(t.Context(), "side", &p); err == nil {
 		t.Fatal("a side conversation acquired an external pick")
 	}
 	pick := pickExternal(t, s, l, "vendor/model-one")
-	_, err = s.externalPickContext(t.Context(), "elsewhere", "main", pick)
+	_, err = s.models().ExternalPickContext(t.Context(), "elsewhere", "main", pick)
 	requireExternalError(t, err, "scope_required")
-	_, err = s.externalPickContext(t.Context(), "server", "side", pick)
+	_, err = s.models().ExternalPickContext(t.Context(), "server", "side", pick)
 	requireExternalError(t, err, "scope_required")
 	fake := pick
 	fake.Model = "vendor/model-two"
-	_, err = s.externalPickContext(t.Context(), "server", "main", fake)
+	_, err = s.models().ExternalPickContext(t.Context(), "server", "main", fake)
 	requireExternalError(t, err, "scope_required")
 	for _, purpose := range []string{"assistant", "agent.new", "schedule"} {
 		params := map[string]any{"launcher": l.Name, "model": pick.Model, "is_main": true,
 			"external": &proto.ExternalExecution{Scope: proto.ExternalMainChatScope, SessionID: "main"}}
-		if err := s.applyModel(t.Context(), purpose, params); err == nil {
+		if err := s.models().ApplyModel(t.Context(), purpose, params); err == nil {
 			t.Fatalf("purpose %s accepted an untrusted external binding", purpose)
 		}
 	}
@@ -271,9 +238,9 @@ func TestExternalExecutionRequiresActualPersistedMainPick(t *testing.T) {
 	}
 	// Making another session the main one removes scope, but never deletes the old pick.
 	setSettings(t, s, func(v *Settings) { v.Main = "another-main" })
-	_, err = s.externalPickContext(t.Context(), "server", "main", pick)
+	_, err = s.models().ExternalPickContext(t.Context(), "server", "main", pick)
 	requireExternalError(t, err, "scope_required")
-	picks, _ := s.modelPicksSet()
+	picks, _ := s.models().ModelPicksSet()
 	if !reflect.DeepEqual(picks["main"], pick) {
 		t.Fatal("changing main deleted its external selection")
 	}
@@ -345,15 +312,15 @@ func TestExternalScopeUsesActualDeviceSessionClassification(t *testing.T) {
 func TestExternalScopeRechecksThePersistedPickAtExecution(t *testing.T) {
 	s, _, l := externalPickFixture(t)
 	pick := pickExternal(t, s, l, "vendor/model-one")
-	ctx, err := s.externalPickContext(t.Context(), "server", "main", pick)
+	ctx, err := s.models().ExternalPickContext(t.Context(), "server", "main", pick)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.setModelPick(t.Context(), "main", nil); err != nil {
+	if err := s.models().SetModelPick(t.Context(), "main", nil); err != nil {
 		t.Fatal(err)
 	}
 	params := map[string]any{"external": &proto.ExternalExecution{Scope: proto.ExternalMainChatScope}}
-	err = s.finishModel(ctx, "assistant", params, ModelBinding{Provider: launcherProvider(l.Name), Model: pick.Model})
+	err = s.models().FinishModel(ctx, "assistant", params, ModelBinding{Provider: models.LauncherProvider(l.Name), Model: pick.Model})
 	requireExternalError(t, err, "scope_required")
 	if params["external"] != nil {
 		t.Fatal("a revoked pick retained a binding")
@@ -427,7 +394,7 @@ func TestExternalRuntimeAdmissionKeepsTheRawRequest(t *testing.T) {
 func TestExternalLegacyStoredRuntimeDoesNotChooseTheRuntime(t *testing.T) {
 	s, _, l := externalPickFixture(t)
 	pickExternal(t, s, l, "vendor/model-one")
-	putRawSetting(t, s, modelRecordKey("assistant"),
+	putRawSetting(t, s, models.ModelRecordKey("assistant"),
 		`{"revision":2,"binding":{"provider":"launcher.gw","runtime":"agentsdk"}}`)
 	params, err := send(t, s, "main", map[string]any{})
 	if err != nil {
@@ -477,7 +444,7 @@ func TestExternalClearRestoresTheExplicitPickOnTheNextMain(t *testing.T) {
 		sess.SessionID == "main" || sess.SessionID == "" || params["launcher"] != pick.Launcher || params["model"] != pick.Model || params["is_main"] != true {
 		t.Fatalf("the new main was not bound to the carried selection: session=%+v params=%v", sess, params)
 	}
-	if kept, ok := s.modelPickOf(t.Context(), "server", sess.SessionID); !ok || kept.Launcher != pick.Launcher || kept.Model != pick.Model {
+	if kept, ok := s.models().ModelPickOf(t.Context(), "server", sess.SessionID); !ok || kept.Launcher != pick.Launcher || kept.Model != pick.Model {
 		t.Fatalf("the new main did not keep its external pick: %+v %v", kept, ok)
 	}
 	if h := s.loadHandoff(t.Context()); h.Pick != nil {
@@ -565,19 +532,6 @@ func TestExternalClearRetryUsesTheSameServerOwnedSession(t *testing.T) {
 	}
 }
 
-type externalReservationStore struct {
-	Store
-	afterHandoff func(context.Context)
-}
-
-func (st externalReservationStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	ok, err := st.Store.Setting(ctx, key, out)
-	if key == mainHandoffKey && err == nil {
-		st.afterHandoff(ctx)
-	}
-	return ok, err
-}
-
 func TestExternalClearRetryCannotOverwriteConcurrentPick(t *testing.T) {
 	s, f, l := externalPickFixture(t)
 	original := pickExternal(t, s, l, "vendor/model-one")
@@ -597,9 +551,9 @@ func TestExternalClearRetryCannotOverwriteConcurrentPick(t *testing.T) {
 	}
 	userHeld, releaseUser := make(chan struct{}), make(chan struct{})
 	userDone := make(chan error, 1)
-	changed := modelPick{MachineID: "server", Launcher: "gw", Model: "user-model", At: time.Now().UTC()}
+	changed := models.ModelPick{MachineID: "server", Launcher: "gw", Model: "user-model", At: time.Now().UTC()}
 	go func() {
-		userDone <- s.updateModelPick(t.Context(), h.For, func(current modelPick, had bool) (*modelPick, bool) {
+		userDone <- s.models().UpdateModelPick(t.Context(), h.For, func(current models.ModelPick, had bool) (*models.ModelPick, bool) {
 			if !had || current != original {
 				t.Errorf("reserved selection changed before the user edit: %+v %v", current, had)
 			}
@@ -615,10 +569,12 @@ func TestExternalClearRetryCannotOverwriteConcurrentPick(t *testing.T) {
 	var arm, blocked atomic.Bool
 	waiting, releaseRetry := make(chan struct{}), make(chan struct{})
 	base := s.store()
-	wrapped := externalReservationStore{Store: base, afterHandoff: func(ctx context.Context) {
-		if ctx.Value(retryKey{}) == true && !blocked.Load() {
+	wrapped := &storeOver{Store: base, setting: func(ctx context.Context, key string, out any) (bool, error) {
+		ok, err := base.Setting(ctx, key, out)
+		if key == mainHandoffKey && err == nil && ctx.Value(retryKey{}) == true && !blocked.Load() {
 			arm.Store(true)
 		}
+		return ok, err
 	}}
 	s.setStore(func() Store {
 		if arm.CompareAndSwap(true, false) {
@@ -649,7 +605,7 @@ func TestExternalClearRetryCannotOverwriteConcurrentPick(t *testing.T) {
 	if err := <-retryDone; err == nil {
 		t.Fatal("the retry overwrote a concurrent user choice")
 	}
-	if kept, ok := s.modelPickOf(t.Context(), "server", h.For); !ok || kept != changed {
+	if kept, ok := s.models().ModelPickOf(t.Context(), "server", h.For); !ok || kept != changed {
 		t.Fatalf("the retry replaced the user's new choice: %+v %v", kept, ok)
 	}
 	if next := s.loadHandoff(t.Context()); next.For != h.For || next.Pick == nil || *next.Pick != original || len(f.sends) != 0 {
@@ -740,15 +696,6 @@ func TestExternalRelaysFailClosedBeforeTheOldOrdinaryConversationRuns(t *testing
 	}
 }
 
-type externalPickUnreadableStore struct{ Store }
-
-func (st externalPickUnreadableStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	if key == modelPicksKey {
-		return false, errors.New("example selection store unavailable")
-	}
-	return st.Store.Setting(ctx, key, out)
-}
-
 func TestExternalRelayUnreadablePickBookDoesNotUseTheOldConnection(t *testing.T) {
 	s, f, l := externalPickFixture(t)
 	pickExternal(t, s, l, "vendor/model-one")
@@ -758,7 +705,13 @@ func TestExternalRelayUnreadablePickBookDoesNotUseTheOldConnection(t *testing.T)
 		f.sessions["server"][i].MachineID = "server"
 	}
 	f.mu.Unlock()
-	again := newServiceOn(t, f, externalPickUnreadableStore{Store: s.store()})
+	base := s.store()
+	again := newServiceOn(t, f, &storeOver{Store: base, setting: func(ctx context.Context, key string, out any) (bool, error) {
+		if key == models.ModelPicksKey {
+			return false, errors.New("example selection store unavailable")
+		}
+		return base.Setting(ctx, key, out)
+	}})
 	out, err := again.toolConversationSend(t.Context(), "side", json.RawMessage(`{"id":"main","text":"sample relay"}`))
 	if err == nil || strings.Contains(out, "Sent") {
 		t.Fatalf("an unreadable external pick fell back during relay: %q %v", out, err)
@@ -803,7 +756,7 @@ func TestExternalRelayChangesLeaveOrdinaryLegacyDeliveryIntact(t *testing.T) {
 			}
 			f.mu.Unlock()
 			if launcher != "" {
-				if err := s.setModelPick(t.Context(), "main", &modelPick{MachineID: "server", Launcher: launcher, At: time.Now().UTC()}); err != nil {
+				if err := s.models().SetModelPick(t.Context(), "main", &models.ModelPick{MachineID: "server", Launcher: launcher, At: time.Now().UTC()}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -825,30 +778,30 @@ func TestExternalAgentKindChecksNeverReadTheOrdinaryShell(t *testing.T) {
 						pickExternal(t, s, l, "vendor/model-one")
 					}
 					f.setSessions("server", proto.Session{SessionID: "main", MachineID: "server", Assistant: true, Agent: agent, Launcher: "gw"})
-					if !s.launcherModelSet(withLauncherPurpose(t.Context(), "assistant"), "server", l.Name)["vendor/model-one"] {
+					if !s.models().LauncherModelSet(models.WithLauncherPurpose(t.Context(), "assistant"), "server", l.Name)["vendor/model-one"] {
 						t.Fatal("the model metadata cache was not primed")
 					}
 					var ordinary atomic.Int32
-					s.hub = externalInventoryContextHub{Hub: f, list: func(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
+					s.hub = externalInventoryContextHub(f, func(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
 						var params map[string]any
 						if err := json.Unmarshal(call.Params, &params); err != nil {
 							return nil, err
 						}
 						if params["source"] == "external" {
-							return json.Marshal(launcherListing{Source: "external", Launchers: []proto.Launcher{l}})
+							return json.Marshal(models.LauncherListing{Source: "external", Launchers: []proto.Launcher{l}})
 						}
 						ordinary.Add(1)
 						if slow {
 							<-ctx.Done()
 						}
 						return nil, errors.New("example login shell failed")
-					}}
+					})
 					ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
 					defer cancel()
 					var params map[string]any
 					var err error
 					if entry == "pick" {
-						_, err = s.pickModel(ctx, "main", "server", proto.ModelPick{Launcher: l.Name, Model: "vendor/model-one"}, i18n.En)
+						_, err = s.models().PickModel(ctx, "main", "server", proto.ModelPick{Launcher: l.Name, Model: "vendor/model-one"}, i18n.En)
 					} else {
 						params, err = s.SendParams(ctx, SendParams{MachineID: "server", SessionID: "main", Lang: "en", Params: map[string]any{"text": "hi"}})
 					}
@@ -880,7 +833,7 @@ func TestExternalAgentKindChecksNeverReadTheOrdinaryShell(t *testing.T) {
 func TestExternalAgentKindCacheDoesNotGrantScope(t *testing.T) {
 	s, f, l := externalPickFixture(t)
 	f.setSessions("server", proto.Session{SessionID: "main", MachineID: "server", Assistant: true, Agent: "claude", Launcher: "gw"})
-	if !s.launcherModelSet(withLauncherPurpose(t.Context(), "assistant"), "server", l.Name)["vendor/model-one"] {
+	if !s.models().LauncherModelSet(models.WithLauncherPurpose(t.Context(), "assistant"), "server", l.Name)["vendor/model-one"] {
 		t.Fatal("the model metadata cache was not primed")
 	}
 	_, err := s.SendParams(t.Context(), SendParams{MachineID: "server", SessionID: "main", Params: map[string]any{
@@ -923,9 +876,9 @@ func TestExternalColdInventoryRestoresPersistedMainPick(t *testing.T) {
 			t.Errorf("inventory read on %q, want %q", machine, pick.MachineID)
 		}
 		if params["refresh"] == true {
-			return launcherListing{Source: proto.ExternalLauncherSource, Launchers: []proto.Launcher{l}}, nil
+			return models.LauncherListing{Source: proto.ExternalLauncherSource, Launchers: []proto.Launcher{l}}, nil
 		}
-		return launcherListing{Source: proto.ExternalLauncherSource, Launchers: []proto.Launcher{}}, nil
+		return models.LauncherListing{Source: proto.ExternalLauncherSource, Launchers: []proto.Launcher{}}, nil
 	})
 	params, err := send(t, again, "main", map[string]any{})
 	if err != nil {
@@ -935,7 +888,7 @@ func TestExternalColdInventoryRestoresPersistedMainPick(t *testing.T) {
 	if params["launcher"] != pick.Launcher || params["model"] != pick.Model {
 		t.Fatalf("cold inventory changed the selected target or raw model: %v", params)
 	}
-	if kept, ok := again.modelPickOf(t.Context(), pick.MachineID, "main"); !ok || kept != pick {
+	if kept, ok := again.models().ModelPickOf(t.Context(), pick.MachineID, "main"); !ok || kept != pick {
 		t.Fatalf("cold inventory changed the persisted pick: %+v %v", kept, ok)
 	}
 	f.mu.Lock()
@@ -959,9 +912,9 @@ func TestExternalColdInventoryValidatesExplicitPick(t *testing.T) {
 			refreshes++
 		}
 		if refreshes > 0 {
-			return launcherListing{Source: proto.ExternalLauncherSource, Launchers: []proto.Launcher{l}}, nil
+			return models.LauncherListing{Source: proto.ExternalLauncherSource, Launchers: []proto.Launcher{l}}, nil
 		}
-		return launcherListing{Source: proto.ExternalLauncherSource}, nil
+		return models.LauncherListing{Source: proto.ExternalLauncherSource}, nil
 	})
 	pick := pickExternal(t, s, l, "")
 	if pick.Model != "vendor/model-one" {
@@ -1008,16 +961,16 @@ func TestExternalColdInventoryFailsClosed(t *testing.T) {
 					return nil, err
 				}
 				if !params.Refresh {
-					return launcherListing{Source: proto.ExternalLauncherSource}, nil
+					return models.LauncherListing{Source: proto.ExternalLauncherSource}, nil
 				}
 				refreshes++
 				if tc.refreshErr != nil {
 					return nil, tc.refreshErr
 				}
 				if tc.missing {
-					return launcherListing{Source: proto.ExternalLauncherSource}, nil
+					return models.LauncherListing{Source: proto.ExternalLauncherSource}, nil
 				}
-				return launcherListing{Source: proto.ExternalLauncherSource, Launchers: []proto.Launcher{changed}}, nil
+				return models.LauncherListing{Source: proto.ExternalLauncherSource, Launchers: []proto.Launcher{changed}}, nil
 			})
 			before, puts := profileStoreSnapshot(s.store().(*memStore))
 			params := map[string]any{}
@@ -1025,7 +978,7 @@ func TestExternalColdInventoryFailsClosed(t *testing.T) {
 			if params["launcher"] != nil || params["external"] != nil {
 				t.Fatalf("refused cold pick changed the connection: %v", params)
 			}
-			if kept, _ := s.modelPickOf(t.Context(), pick.MachineID, "main"); kept != pick {
+			if kept, _ := s.models().ModelPickOf(t.Context(), pick.MachineID, "main"); kept != pick {
 				t.Fatalf("refused refresh changed the pick: %+v", kept)
 			}
 			requireProfileStoreUnchanged(t, s.store().(*memStore), before, puts)
@@ -1038,16 +991,14 @@ func TestExternalColdInventoryFailsClosed(t *testing.T) {
 	}
 }
 
-type externalInventoryContextHub struct {
-	Hub
-	list func(context.Context, DeviceCall) (json.RawMessage, error)
-}
-
-func (h externalInventoryContextHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
-	if p.Method == DeviceLaunchersList {
-		return h.list(ctx, p)
-	}
-	return h.Hub.DeviceCall(ctx, p)
+// externalInventoryContextHub is f with list answering launchers.list.
+func externalInventoryContextHub(f Hub, list func(context.Context, DeviceCall) (json.RawMessage, error)) *hubOver {
+	return &hubOver{Hub: f, deviceCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+		if p.Method == DeviceLaunchersList {
+			return list(ctx, p)
+		}
+		return f.DeviceCall(ctx, p)
+	}}
 }
 
 func TestExternalColdInventoryRefreshKeepsCallerContextAndBound(t *testing.T) {
@@ -1065,16 +1016,16 @@ func TestExternalColdInventoryRefreshKeepsCallerContextAndBound(t *testing.T) {
 			}
 			defer cancel()
 			calls := 0
-			s.hub = externalInventoryContextHub{Hub: f, list: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+			s.hub = externalInventoryContextHub(f, func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 				calls++
 				if string(p.Params) != `{"refresh":true,"source":"external"}` {
-					return json.Marshal(launcherListing{Source: proto.ExternalLauncherSource})
+					return json.Marshal(models.LauncherListing{Source: proto.ExternalLauncherSource})
 				}
 				if ctx.Value(contextKey{}) != "caller" {
 					t.Error("refresh discarded caller context")
 				}
 				deadline, ok := ctx.Deadline()
-				if !ok || time.Until(deadline) > launcherSyncTimeout {
+				if !ok || time.Until(deadline) > models.LauncherSyncTimeout {
 					t.Error("refresh has no bounded deadline")
 				}
 				if parentDeadline, ok := parent.Deadline(); ok && deadline.After(parentDeadline) {
@@ -1083,7 +1034,7 @@ func TestExternalColdInventoryRefreshKeepsCallerContextAndBound(t *testing.T) {
 				cancel()
 				<-ctx.Done()
 				return nil, ctx.Err()
-			}}
+			})
 			requireExternalError(t, s.sendModel(parent, "server", "main", map[string]any{}, i18n.En), "target_not_found")
 			if calls != 2 {
 				t.Fatalf("canceled inventory calls=%d, want 2", calls)
@@ -1101,13 +1052,13 @@ func TestExternalColdInventoryDoesNotGrantAnotherMachineScope(t *testing.T) {
 	var calls int
 	f.answerNode(DeviceLaunchersList, func(_ string, _ json.RawMessage) (any, error) {
 		calls++
-		return launcherListing{Source: proto.ExternalLauncherSource, Launchers: []proto.Launcher{l}}, nil
+		return models.LauncherListing{Source: proto.ExternalLauncherSource, Launchers: []proto.Launcher{l}}, nil
 	})
-	_, err := s.externalPickContext(t.Context(), "other", "main", pick)
+	_, err := s.models().ExternalPickContext(t.Context(), "other", "main", pick)
 	requireExternalError(t, err, "scope_required")
 	forged := pick
 	forged.MachineID = "other"
-	_, err = s.resolveExternalPick(t.Context(), "main", forged)
+	_, err = s.models().ResolveExternalPick(t.Context(), "main", forged)
 	requireExternalError(t, err, "scope_required")
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1134,7 +1085,7 @@ func TestExternalHotInventoryAndOrdinaryListsDoNotRefresh(t *testing.T) {
 				if params["refresh"] != nil || len(params) != 0 && !reflect.DeepEqual(params, map[string]any{"source": "external"}) {
 					t.Errorf("hot/ordinary list refreshed or changed its source: %s", raw)
 				}
-				return launcherListing{Source: proto.ExternalLauncherSource, Launchers: []proto.Launcher{l}}, nil
+				return models.LauncherListing{Source: proto.ExternalLauncherSource, Launchers: []proto.Launcher{l}}, nil
 			})
 			err := s.sendModel(t.Context(), "server", "main", map[string]any{}, i18n.En)
 			if invalid {
@@ -1142,13 +1093,13 @@ func TestExternalHotInventoryAndOrdinaryListsDoNotRefresh(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.listLaunchers(t.Context(), Device{ID: "server", Online: true}); err != nil {
+			if _, err := s.models().ListLaunchers(t.Context(), Device{ID: "server", Online: true}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.listLaunchers(t.Context(), Device{ID: "server", Online: true}, false); err != nil {
+			if _, err := s.models().ListLaunchers(t.Context(), Device{ID: "server", Online: true}, false); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.machineLaunchers(t.Context(), "server"); err != nil {
+			if _, err := s.models().MachineLaunchers(t.Context(), "server"); err != nil {
 				t.Fatal(err)
 			}
 			f.mu.Lock()
@@ -1160,29 +1111,25 @@ func TestExternalHotInventoryAndOrdinaryListsDoNotRefresh(t *testing.T) {
 	}
 }
 
-func TestExternalUnavailableCodesAreSanitized(t *testing.T) {
-	for _, suffix := range []string{"config_conflict", "credentials_missing", "runtime_unsupported", "platform_unsupported", "revision_mismatch", "timeout"} {
-		requireExternalError(t, externalUnavailableError("adapter_"+suffix), suffix)
+func TestExternalSpaceConversationAllowedAndScoped(t *testing.T) {
+	s, f := spaceTrackService(t)
+	s.devs = spaceDevs{fleetDevs: newFleetDevs()}
+	l := externalTestLauncher()
+	f.mu.Lock()
+	f.launcherList, f.devices[0].Reachable, f.devices[0].ExternalInventory = append(f.launcherList, l), true, true
+	f.agentModels = map[string][]proto.AgentModel{l.Name: l.External.Models}
+	f.mu.Unlock()
+	sess, err := s.Start(t.Context(), StartParams{Space: "qa-plain", Launcher: l.Name, Model: "vendor/model-two", Text: "hi"})
+	if err != nil || sess.ModelPick == nil || sess.ModelPick.Launcher != l.Name || sess.ModelPick.Model != "vendor/model-two" {
+		t.Fatalf("space external start: sess=%+v err=%v", sess, err)
 	}
-	requireExternalError(t, externalUnavailableError("private diagnostic: https://example.invalid/token"), "target_not_found")
-}
-
-func TestExternalFailureDoesNotTriggerHealthChecks(t *testing.T) {
-	s, f, l := externalPickFixture(t)
-	s.recordStartFailure(t.Context(), "server", l.Name, errors.New("adapter_config_conflict"))
-	if _, ok := s.launcherHealth(t.Context(), "server", l.Name); ok {
-		t.Fatal("adapter configuration failure became provider health")
+	if _, err := send(t, s, sess.SessionID, map[string]any{}); err != nil {
+		t.Fatalf("space external follow-up send: %v", err)
 	}
-	if _, asked := s.probeLauncherHealth(t.Context(), "server", l.Name); asked {
-		t.Fatal("external source was automatically probed")
+	if _, handled, err := s.NodeAnswer(t.Context(), "server", "assistant.model", json.RawMessage(fmt.Sprintf(`{"session_id":%q}`, sess.SessionID))); err != nil || !handled {
+		t.Fatalf("space assistant.model readback: handled=%v err=%v", handled, err)
 	}
-	list, _, err := s.healthLaunchers(t.Context(), "server")
-	if err != nil || slices.Contains(list, l.Name) || len(f.checked) != 0 {
-		t.Fatalf("external source entered automatic health polling: %v %v %v", list, err, f.checked)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := s.applyPick(ctx, map[string]any{}, modelPick{MachineID: "server", Launcher: l.Name, Model: "vendor/model-one"}); err == nil {
-		t.Fatal("an arbitrary modelPick struct granted external scope")
+	if _, err := s.Start(t.Context(), StartParams{Space: SpaceHealth, Launcher: l.Name, Model: "vendor/model-one", Text: "hi"}); err == nil {
+		t.Fatal("health space acquired external adapter scope")
 	}
 }

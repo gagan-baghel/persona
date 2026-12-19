@@ -19,41 +19,46 @@
       }
     },
     {
-      "name": "tool_error_is_not_turn_error",
-      "description": "A failing tool_result or non-zero fold.errors during self-healing work must never mark the turn as error.",
+      "name": "process_noise_edits_errors_and_interrupts_produce_no_marks",
+      "description": "File edits, visualizations, reply document paths, tool failures, API errors, and interruptions are process noise and emit no deterministic marks.",
       "input": {
         "items": [
-          { "id": "u1#0", "seq": 1, "role": "user", "kind": "text", "text": "Run the unit tests" },
-          { "id": "t1#0", "seq": 2, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_bash", "tool_name": "Bash", "tool_input": { "command": "go test ./..." } },
-          { "id": "r1#0", "seq": 3, "role": "user", "kind": "tool_result", "tool_use_id": "call_bash", "is_error": true, "text": "exit status 1" },
-          { "id": "f1#0", "seq": 4, "role": "assistant", "kind": "fold", "fold": { "calls": 2, "errors": 1 } },
-          { "id": "a1#0", "seq": 5, "role": "assistant", "kind": "text", "text": "Fixed the failing test and re-ran cleanly." }
+          { "id": "u1#0", "seq": 1, "role": "user", "kind": "text", "text": "Refactor auth and run tests" },
+          { "id": "t1#0", "seq": 2, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_e1", "tool_name": "Edit", "tool_input": { "file_path": "/repo/auth.go", "old_string": "a", "new_string": "b" } },
+          { "id": "r1#0", "seq": 3, "role": "user", "kind": "tool_result", "tool_use_id": "call_e1", "text": "ok" },
+          { "id": "t2#0", "seq": 4, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_bash", "tool_name": "Bash", "tool_input": { "command": "go test ./..." } },
+          { "id": "r2#0", "seq": 5, "role": "user", "kind": "tool_result", "tool_use_id": "call_bash", "is_error": true, "text": "exit status 1" },
+          { "id": "f1#0", "seq": 6, "role": "assistant", "kind": "fold", "fold": { "calls": 2, "errors": 1 } },
+          { "id": "v1#0", "seq": 7, "role": "assistant", "kind": "visualization", "visualization": { "path": "/tmp/chart.html" } },
+          { "id": "a1#0", "seq": 8, "role": "assistant", "kind": "text", "text": "Saved summary to ~/reports/q4-summary.pdf." },
+          { "id": "u2#0", "seq": 9, "role": "user", "kind": "text", "text": "Second turn hits API error" },
+          { "id": "n2#0", "seq": 10, "role": "system", "kind": "notice", "text": "API 错误：500 internal error" },
+          { "id": "u3#0", "seq": 11, "role": "user", "kind": "text", "text": "Third turn interrupted" },
+          { "id": "n3#0", "seq": 12, "role": "system", "kind": "notice", "text": "已中断" }
         ]
       },
       "expected": {
         "inputs": [
-          { "id": "u1#0", "seq": 1 }
+          { "id": "u1#0", "seq": 1 },
+          { "id": "u2#0", "seq": 9 },
+          { "id": "u3#0", "seq": 11 }
         ]
       }
     },
     {
-      "name": "five_categories_and_priority_order",
-      "description": "A turn hitting multiple categories emits marks in canonical priority order with unique changed file count.",
+      "name": "deterministic_categories_and_priority_order",
+      "description": "A turn with live needs_you, manual star, and answered substantive decision card emits marks in canonical priority order without changed_files or delivered.",
       "input": {
         "pending_tool_use_ids": ["call_ask_live"],
         "starred_item_ids": ["a1#0"],
         "items": [
-          { "id": "u1#0", "seq": 1, "role": "user", "kind": "text", "text": "Refactor auth and confirm rollout" },
+          { "id": "u1#0", "seq": 1, "role": "user", "kind": "text", "text": "Confirm rollout scope" },
           { "id": "t1#0", "seq": 2, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_q", "tool_name": "AskUserQuestion", "tool_input": { "questions": [] } },
           { "id": "r1#0", "seq": 3, "role": "user", "kind": "tool_result", "tool_use_id": "call_q", "text": "{\"answers\":{\"Scope\":\"Phase 1\"}}" },
           { "id": "t2#0", "seq": 4, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_e1", "tool_name": "Edit", "tool_input": { "file_path": "/repo/auth.go", "old_string": "a", "new_string": "b" } },
           { "id": "r2#0", "seq": 5, "role": "user", "kind": "tool_result", "tool_use_id": "call_e1", "text": "ok" },
-          { "id": "t3#0", "seq": 6, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_e2", "tool_name": "Write", "tool_input": { "file_path": "/repo/auth_test.go", "content": "package auth\n" } },
-          { "id": "r3#0", "seq": 7, "role": "user", "kind": "tool_result", "tool_use_id": "call_e2", "text": "ok" },
-          { "id": "t4#0", "seq": 8, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_e3", "tool_name": "Edit", "tool_input": { "file_path": "/repo/auth.go", "old_string": "b", "new_string": "c" } },
-          { "id": "r4#0", "seq": 9, "role": "user", "kind": "tool_result", "tool_use_id": "call_e3", "text": "ok" },
-          { "id": "a1#0", "seq": 10, "role": "assistant", "kind": "text", "text": "Auth refactored; ready to confirm rollout." },
-          { "id": "t5#0", "seq": 11, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_ask_live", "tool_name": "ExitPlanMode", "tool_input": {} }
+          { "id": "a1#0", "seq": 6, "role": "assistant", "kind": "text", "text": "Ready to confirm rollout." },
+          { "id": "t3#0", "seq": 7, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_ask_live", "tool_name": "ExitPlanMode", "tool_input": {} }
         ]
       },
       "expected": {
@@ -61,37 +66,34 @@
           {
             "id": "u1#0",
             "seq": 1,
-            "marks": ["needs_you", "starred", "decision", "delivered"],
-            "changed_files": 2
+            "marks": ["needs_you", "starred", "decision"]
           }
         ]
       }
     },
     {
-      "name": "turn_error_vs_interrupted",
-      "description": "Terminal API error produces error; user interruption produces interrupted; in-flight retry notice is ignored.",
+      "name": "withdrawn_and_cancelled_decisions_not_marked",
+      "description": "Withdrawn, cleared, expired, or cancelled decision cards do not mark decision.",
       "input": {
         "items": [
-          { "id": "u1#0", "seq": 1, "role": "user", "kind": "text", "text": "First turn with transient retry" },
-          { "id": "n1#0", "seq": 2, "role": "system", "kind": "notice", "text": "API 错误：overloaded（正在重试）" },
-          { "id": "a1#0", "seq": 3, "role": "assistant", "kind": "text", "text": "Recovered cleanly." },
-          { "id": "u2#0", "seq": 4, "role": "user", "kind": "text", "text": "Second turn hits API error" },
-          { "id": "n2#0", "seq": 5, "role": "system", "kind": "notice", "text": "API 错误：500 internal error" },
-          { "id": "u3#0", "seq": 6, "role": "user", "kind": "text", "text": "Third turn interrupted" },
-          { "id": "n3#0", "seq": 7, "role": "system", "kind": "notice", "text": "已中断" }
+          { "id": "u1#0", "seq": 1, "role": "user", "kind": "text", "text": "Ask but withdraw" },
+          { "id": "t1#0", "seq": 2, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_w", "tool_name": "mcp__persona__ask_user", "tool_input": {} },
+          { "id": "r1#0", "seq": 3, "role": "user", "kind": "tool_result", "tool_use_id": "call_w", "text": "{\"dismiss\":true,\"reason\":\"withdrawn\"}" },
+          { "id": "u2#0", "seq": 4, "role": "user", "kind": "text", "text": "Ask and cancel" },
+          { "id": "t2#0", "seq": 5, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_c", "tool_name": "AskUserQuestion", "tool_input": {} },
+          { "id": "r2#0", "seq": 6, "role": "user", "kind": "tool_result", "tool_use_id": "call_c", "text": "{\"cancelled\":true}" }
         ]
       },
       "expected": {
         "inputs": [
           { "id": "u1#0", "seq": 1 },
-          { "id": "u2#0", "seq": 4, "marks": ["error"] },
-          { "id": "u3#0", "seq": 6, "marks": ["interrupted"] }
+          { "id": "u2#0", "seq": 4 }
         ]
       }
     },
     {
       "name": "non_user_visible_important_vs_silent_background",
-      "description": "Visible important non-user turns enter with origin; silently folded supervision rounds and quiet schedules stay excluded.",
+      "description": "Visible non-user turns enter only when waiting on the user, starred, or holding an owner-answered decision card; silent supervision, routine errors, and task_review escalations stay excluded.",
       "input": {
         "pending_tool_use_ids": ["call_sup_ask"],
         "items": [
@@ -115,47 +117,86 @@
           },
           { "id": "t_sa#0", "seq": 5, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_sup_ask", "tool_name": "mcp__persona__ask_user", "tool_input": {} },
           {
-            "id": "sched_ok#0",
-            "seq": 6,
-            "role": "user",
-            "kind": "text",
-            "source": { "kind": "scheduled_task", "title": "Hourly check" },
-            "text": "Run check"
-          },
-          { "id": "a_so#0", "seq": 7, "role": "assistant", "kind": "text", "text": "No response requested." },
-          {
             "id": "sched_err#0",
-            "seq": 8,
+            "seq": 6,
             "role": "user",
             "kind": "text",
             "source": { "kind": "scheduled_task", "title": "Morning brief" },
             "text": "Generate brief"
           },
-          { "id": "n_se#0", "seq": 9, "role": "system", "kind": "notice", "is_error": true, "text": "API 错误：upstream timeout" },
+          { "id": "n_se#0", "seq": 7, "role": "system", "kind": "notice", "is_error": true, "text": "API 错误：upstream timeout" },
           {
-            "id": "sup_review#0",
-            "seq": 10,
+            "id": "sup_accepted#0",
+            "seq": 8,
             "role": "user",
             "kind": "text",
             "source": { "kind": "supervision", "title": "Task acceptance" },
             "text": "Review deliverable"
           },
-          { "id": "t_tr#0", "seq": 11, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_tr", "tool_name": "mcp__persona__task_review", "tool_input": { "verdict": "accepted" } },
-          { "id": "r_tr#0", "seq": 12, "role": "user", "kind": "tool_result", "tool_use_id": "call_tr", "text": "{\"ok\":true}" }
+          { "id": "t_ta#0", "seq": 9, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_ta", "tool_name": "mcp__persona__task_review", "tool_input": { "verdict": "accepted" } },
+          { "id": "r_ta#0", "seq": 10, "role": "user", "kind": "tool_result", "tool_use_id": "call_ta", "text": "{\"ok\":true}" },
+          {
+            "id": "sup_needs_user#0",
+            "seq": 11,
+            "role": "user",
+            "kind": "text",
+            "source": { "kind": "supervision", "title": "Decision needed" },
+            "text": "Escalate decision"
+          },
+          { "id": "t_tn#0", "seq": 12, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_tn", "tool_name": "mcp__persona__task_review", "tool_input": { "verdict": "needs_user" } },
+          { "id": "r_tn#0", "seq": 13, "role": "user", "kind": "tool_result", "tool_use_id": "call_tn", "text": "{\"ok\":true}" },
+          {
+            "id": "sup_owner_answered#0",
+            "seq": 14,
+            "role": "user",
+            "kind": "text",
+            "source": { "kind": "supervision", "title": "Deploy sign-off" },
+            "text": "Confirm production cutover"
+          },
+          { "id": "t_oa#0", "seq": 15, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_oa", "tool_name": "mcp__persona__ask_user", "tool_input": {} },
+          { "id": "r_oa#0", "seq": 16, "role": "user", "kind": "tool_result", "tool_use_id": "call_oa", "text": "The user answered:\n- Proceed with cutover? → Yes\n" }
         ]
       },
       "expected": {
         "inputs": [
           { "id": "sup_ask#0", "seq": 4, "marks": ["needs_you"], "origin": "supervision" },
-          { "id": "sched_err#0", "seq": 8, "marks": ["error"], "origin": "scheduled_task" },
-          { "id": "sup_review#0", "seq": 10, "marks": ["delivered"], "origin": "supervision" }
+          { "id": "sup_owner_answered#0", "seq": 14, "marks": ["decision"], "origin": "supervision" }
+        ]
+      }
+    },
+    {
+      "name": "non_owner_decisions_and_task_plan_excluded",
+      "description": "task_plan dispatches, supervisor/assistant-answered cards, deadline-defaulted answers, and unwaited/released questions never mark decision; only owner-answered decision cards do.",
+      "input": {
+        "items": [
+          { "id": "u_plan#0", "seq": 1, "role": "user", "kind": "text", "text": "Dispatch the implementation task" },
+          { "id": "t_plan#0", "seq": 2, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_plan", "tool_name": "mcp__persona__task_plan", "tool_input": { "tasks": [] } },
+          { "id": "r_plan#0", "seq": 3, "role": "user", "kind": "tool_result", "tool_use_id": "call_plan", "text": "Queued 1 task(s) for dispatch without asking (plan plan_123)." },
+          { "id": "u_sup_ans#0", "seq": 4, "role": "user", "kind": "text", "text": "Handle internal check" },
+          { "id": "t_sup_ans#0", "seq": 5, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_sup_ans", "tool_name": "mcp__persona__ask_user", "tool_input": { "decision_scope": "internal" } },
+          { "id": "r_sup_ans#0", "seq": 6, "role": "user", "kind": "tool_result", "tool_use_id": "call_sup_ans", "text": "The designated supervisor answered as the assistant:\n- Branch → main\n" },
+          { "id": "u_default#0", "seq": 7, "role": "user", "kind": "text", "text": "Ask with reversible deadline" },
+          { "id": "t_default#0", "seq": 8, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_def", "tool_name": "mcp__persona__ask_user", "tool_input": {} },
+          { "id": "r_default#0", "seq": 9, "role": "user", "kind": "tool_result", "tool_use_id": "call_def", "text": "Nobody answered by the deadline (2026-12-02 10:00). You said this can be undone, so your recommended options were taken by default and recorded as decisions on to-do todo_1." },
+          { "id": "u_owner#0", "seq": 10, "role": "user", "kind": "text", "text": "Confirm release target" },
+          { "id": "t_owner#0", "seq": 11, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_own", "tool_name": "mcp__persona__ask_user", "tool_input": {} },
+          { "id": "r_owner#0", "seq": 12, "role": "user", "kind": "tool_result", "tool_use_id": "call_own", "text": "The user answered:\n- Target → Production\n" }
+        ]
+      },
+      "expected": {
+        "inputs": [
+          { "id": "u_plan#0", "seq": 1 },
+          { "id": "u_sup_ans#0", "seq": 4 },
+          { "id": "u_default#0", "seq": 7 },
+          { "id": "u_owner#0", "seq": 10, "marks": ["decision"] }
         ]
       }
     },
     {
       "name": "botmux_trigger_and_bot_excluded_from_own_inputs",
-      "description": "BotMux triggers and bot sender messages are treated as non-user turns (extension origin), while real user messages stay genuine inputs.",
+      "description": "BotMux triggers and bot messages stay excluded unless they carry a deterministic importance mark (such as starred or needs_you), while human messages stay genuine inputs.",
       "input": {
+        "starred_item_ids": ["bm_bot_star#0"],
         "items": [
           {
             "id": "bm_user#0",
@@ -176,46 +217,20 @@
           },
           { "id": "a_bm2#0", "seq": 4, "role": "assistant", "kind": "text", "text": "All quiet." },
           {
-            "id": "bm_bot_err#0",
+            "id": "bm_bot_star#0",
             "seq": 5,
             "role": "user",
             "kind": "text",
-            "botmux": { "kind": "message", "sender": "CI Bot", "sender_type": "bot", "text": "Build alert" },
-            "text": "Build alert"
+            "botmux": { "kind": "message", "sender": "CI Bot", "sender_type": "bot", "text": "Release summary" },
+            "text": "Release summary"
           },
-          { "id": "n_bm3#0", "seq": 6, "role": "system", "kind": "notice", "is_error": true, "text": "API 错误：rate limited" }
+          { "id": "a_bm3#0", "seq": 6, "role": "assistant", "kind": "text", "text": "Noted." }
         ]
       },
       "expected": {
         "inputs": [
           { "id": "bm_user#0", "seq": 1 },
-          { "id": "bm_bot_err#0", "seq": 5, "marks": ["error"], "origin": "extension" }
-        ]
-      }
-    },
-    {
-      "name": "structured_deliverables_without_length_guessing",
-      "description": "Visualizations, media/document reply paths, SendUserFile, and report_to_supervisor done with delivery_pr mark delivered; withdrawn decisions do not mark decision.",
-      "input": {
-        "items": [
-          { "id": "u1#0", "seq": 1, "role": "user", "kind": "text", "text": "Export summary PDF" },
-          { "id": "a1#0", "seq": 2, "role": "assistant", "kind": "text", "text": "Saved the summary to ~/reports/q4-summary.pdf." },
-          { "id": "u2#0", "seq": 3, "role": "user", "kind": "text", "text": "Render chart" },
-          { "id": "v2#0", "seq": 4, "role": "assistant", "kind": "visualization", "visualization": { "path": "/tmp/chart.html" } },
-          { "id": "u3#0", "seq": 5, "role": "user", "kind": "text", "text": "Ask but withdraw" },
-          { "id": "t3#0", "seq": 6, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_w", "tool_name": "mcp__persona__ask_user", "tool_input": {} },
-          { "id": "r3#0", "seq": 7, "role": "user", "kind": "tool_result", "tool_use_id": "call_w", "text": "{\"dismiss\":true,\"reason\":\"withdrawn\"}" },
-          { "id": "u4#0", "seq": 8, "role": "user", "kind": "text", "text": "Report PR done" },
-          { "id": "t4#0", "seq": 9, "role": "assistant", "kind": "tool_use", "tool_use_id": "call_rep", "tool_name": "mcp__persona__report_to_supervisor", "tool_input": { "kind": "done", "delivery_pr": "https://github.com/example/repo/pull/42" } },
-          { "id": "r4#0", "seq": 10, "role": "user", "kind": "tool_result", "tool_use_id": "call_rep", "text": "{\"ok\":true}" }
-        ]
-      },
-      "expected": {
-        "inputs": [
-          { "id": "u1#0", "seq": 1, "marks": ["delivered"] },
-          { "id": "u2#0", "seq": 3, "marks": ["delivered"] },
-          { "id": "u3#0", "seq": 5 },
-          { "id": "u4#0", "seq": 8, "marks": ["delivered"] }
+          { "id": "bm_bot_star#0", "seq": 5, "marks": ["starred"], "origin": "extension" }
         ]
       }
     }

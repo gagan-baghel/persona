@@ -124,7 +124,7 @@ final class AttachGridTapTests: XCTestCase {
         }
         XCTAssertTrue(app.buttons["attach-photo"].firstMatch.waitForExistence(timeout: 15), "no photo in the panel (library empty or not allowed?):\n\(app.debugDescription)")
         XCTAssertTrue(pickedFrames(app).isEmpty, "a photo is picked before any tap (left by an earlier run?)")
-        app.buttons["attach-tab-photos"].firstMatch.tap() // the tab shown: opens the panel all the way
+        app.buttons["attach-tab-media"].firstMatch.tap() // the tab shown: opens the panel all the way
         settle()
         return app
     }
@@ -134,7 +134,7 @@ final class AttachGridTapTests: XCTestCase {
     /// picture's whole frame, centred on the cell.
     @MainActor private func visibleCells(_ app: XCUIApplication) -> [CGRect] {
         let grid = app.descendants(matching: .any)["attach-grid"].firstMatch.frame
-        let bar = app.buttons["attach-tab-photos"].firstMatch.frame.minY - 12
+        let bar = app.buttons["attach-tab-media"].firstMatch.frame.minY - 12
         let width = app.windows.firstMatch.frame.width
         return app.buttons.matching(identifier: "attach-photo").allElementsBoundByIndex.map { square($0.frame) }
             .filter { $0.minY >= grid.minY && $0.maxY <= min(grid.maxY, bar) && $0.minX >= 0 && $0.maxX <= width }

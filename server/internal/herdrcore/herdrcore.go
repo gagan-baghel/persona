@@ -189,15 +189,12 @@ type episode struct {
 }
 
 func (c *Client) note(method string, err error) {
-	if c.Log == nil {
-		return
-	}
 	e := &c.trips
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var he *Error
 	if err == nil || errors.As(err, &he) { // an answer, even an error one, means it is reachable
-		if e.failing {
+		if e.failing && c.Log != nil {
 			c.Log("herdr-core: reachable again after %s (%d failed calls)", time.Since(e.since).Round(time.Second), e.failures)
 		}
 		e.failing, e.failures, e.seen = false, 0, true
@@ -209,7 +206,9 @@ func (c *Client) note(method string, err error) {
 	e.failures++
 	if !e.failing { // one line when an episode starts, one when it ends
 		e.failing, e.since = true, time.Now()
-		c.Log("herdr-core: %s failed: %v", method, err)
+		if c.Log != nil {
+			c.Log("herdr-core: %s failed: %v", method, err)
+		}
 	}
 }
 
@@ -259,7 +258,10 @@ func (c *Client) callOnce(ctx context.Context, timeout time.Duration, method str
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
 	defer stop()
-	id := c.seq.Add(1)
+	return requestReply(ctx, conn, bufio.NewReaderSize(conn, 64<<10), c.seq.Add(1), method, params, out)
+}
+
+func requestReply(ctx context.Context, conn net.Conn, r *bufio.Reader, id int64, method string, params, out any) error {
 	idStr := strconv.FormatInt(id, 10)
 	if err := writeRequest(conn, id, method, params); err != nil {
 		if ctx.Err() != nil {
@@ -267,7 +269,6 @@ func (c *Client) callOnce(ctx context.Context, timeout time.Duration, method str
 		}
 		return fmt.Errorf("herdr-core %s: %w", method, err)
 	}
-	r := bufio.NewReaderSize(conn, 64<<10)
 	for {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("herdr-core %s: %w", method, err)
@@ -331,10 +332,17 @@ func (r response) decode(out any) error {
 		}
 		return &Error{Code: r.Error.Code, Message: r.Error.Message, Kind: data.Kind}
 	}
-	if out == nil || len(r.Result) == 0 {
+	raw := bytes.TrimSpace(r.Result)
+	if len(raw) == 0 {
+		return errors.New("herdr-core: response missing result and error")
+	}
+	if out == nil {
 		return nil
 	}
-	return json.Unmarshal(r.Result, out)
+	if bytes.Equal(raw, []byte("null")) {
+		return errors.New("herdr-core: unexpected null result")
+	}
+	return json.Unmarshal(raw, out)
 }
 
 // readLine reads one newline-terminated line of at most max bytes.
@@ -352,7 +360,7 @@ func readLine(r *bufio.Reader, max int) ([]byte, error) {
 		case errors.Is(err, bufio.ErrBufferFull):
 			continue
 		case len(buf) > 0 && errors.Is(err, io.EOF):
-			return buf, nil
+			return nil, io.ErrUnexpectedEOF
 		default:
 			return nil, err
 		}

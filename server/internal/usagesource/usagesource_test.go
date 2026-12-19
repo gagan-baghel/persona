@@ -466,3 +466,96 @@ func TestMapRelayCapsWindowsAndClips(t *testing.T) {
 		t.Errorf("ref has %d runes", c)
 	}
 }
+
+func TestGenericSourceCapsKeptAccountsNotRawEntries(t *testing.T) {
+	var rawAccounts []string
+	for i := 0; i < AccountsMost; i++ {
+		rawAccounts = append(rawAccounts, fmt.Sprintf(`{"id":"empty-%d","provider":"codex","windows":[]}`, i))
+	}
+	for i := 0; i < AccountsMost+5; i++ {
+		rawAccounts = append(rawAccounts, fmt.Sprintf(`{"id":"valid-%d","provider":"codex","name":"seat-%d","windows":[{"label":"5h","used_percent":15}]}`, i, i))
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"accounts":[`+strings.Join(rawAccounts, ",")+`]}`)
+	}))
+	defer srv.Close()
+
+	res, err := Fetch(context.Background(), Config{Type: TypeGeneric, URL: srv.URL, Key: testKey}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Accounts) != AccountsMost || res.Seen.Accounts != AccountsMost {
+		t.Fatalf("generic kept accounts = %d (seen %d), want %d", len(res.Accounts), res.Seen.Accounts, AccountsMost)
+	}
+}
+
+func TestRelayIgnoresCaseInsensitiveDisabledAndUnrequestedUsageEntries(t *testing.T) {
+	accounts := `{"accounts":[
+		{"id":"c1","name":"active seat","provider":"codex","status":"active"},
+		{"id":"d1","name":"upper disabled","provider":"codex","status":"Disabled"},
+		{"id":"d2","name":"padded disabled","provider":"codex","status":" disabled "},
+		{"id":"d3","name":"lower disabled","provider":"codex","status":"disabled"}
+	]}`
+	usage := `{"accounts":[
+		{"account_id":" c1 ","plan":"pro","windows":[{"kind":"five_hour","used_ratio":0.3,"checked_at":"2026-11-05T08:50:00Z"}]},
+		{"account_id":"d1","plan":"pro","windows":[{"kind":"five_hour","used_ratio":0.9,"checked_at":"2026-11-05T08:50:00Z"}]},
+		{"account_id":"d3","plan":"pro","windows":[{"kind":"five_hour","used_ratio":0.8,"checked_at":"2026-11-05T08:50:00Z"}]}
+	]}`
+	var asked []string
+	g := newGateway(t, accounts, func(ids []string) (int, string) {
+		asked = append(asked, ids...)
+		return 200, usage
+	})
+	res, err := Fetch(context.Background(), g.cfg(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(asked) != "[c1]" {
+		t.Fatalf("asked = %v, want [c1]", asked)
+	}
+	if len(res.Accounts) != 1 || res.Accounts[0].Ref != "c1" {
+		t.Fatalf("accounts = %+v, want only c1", res.Accounts)
+	}
+	for _, inv := range res.Inventory {
+		if inv.AccountID == "c1" {
+			continue
+		}
+		if inv.Status != "disabled" || !inv.Stale {
+			t.Errorf("disabled inventory %s = %+v, want status=disabled stale=true", inv.AccountID, inv)
+		}
+	}
+}
+
+func TestRelayUsageCapsAccountsMostWhenGatewayReturnsExtraEntries(t *testing.T) {
+	var list, usageEntries []string
+	for i := 0; i < AccountsMost+2; i++ {
+		list = append(list, fmt.Sprintf(`{"id":"id%03d","name":"n","provider":"codex","status":"active"}`, i))
+		usageEntries = append(usageEntries, fmt.Sprintf(`{"account_id":"id%03d","windows":[{"kind":"five_hour","used_ratio":0.1,"checked_at":"2026-11-05T08:50:00Z"}]}`, i))
+	}
+	allUsage := `{"accounts":[` + strings.Join(usageEntries, ",") + `]}`
+	g := newGateway(t, `{"accounts":[`+strings.Join(list, ",")+`]}`, echoUsage(allUsage))
+	res, err := Fetch(context.Background(), g.cfg(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Accounts) != AccountsMost || res.Seen.Accounts != AccountsMost {
+		t.Fatalf("relay kept accounts = %d (seen %d), want %d", len(res.Accounts), res.Seen.Accounts, AccountsMost)
+	}
+}
+
+func TestGenericKeepsExplicitWindowMinutesOverLabel(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"accounts":[{"id":"s1","provider":"codex","windows":[
+			{"label":"monthly","window_minutes":44640,"used_percent":15},
+			{"label":"daily_3h","window_minutes":180,"used_percent":20}
+		]}]}`)
+	}))
+	defer srv.Close()
+	res, err := Fetch(context.Background(), Config{Type: TypeGeneric, URL: srv.URL, Key: testKey}, now)
+	if err != nil || len(res.Accounts) != 1 || len(res.Accounts[0].Windows) != 2 {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if got := res.Accounts[0].Windows; got[0].WindowMinutes != 180 || got[1].WindowMinutes != 44640 {
+		t.Fatalf("explicit window_minutes overwritten by label: %+v", got)
+	}
+}

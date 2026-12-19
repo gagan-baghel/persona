@@ -1,0 +1,8 @@
+{
+  "device": "このデバイスのみ",
+  "synced": "全デバイスに同期",
+  "assistant": "このアシスタント",
+  "server": "サーバー全体",
+  "next_session": "次のセッションから",
+  "restart": "再起動が必要"
+}

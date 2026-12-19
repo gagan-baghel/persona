@@ -9,15 +9,19 @@ import (
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 )
 
-// TestTakeoverScreenHostTernDisabledReturnsNil verifies that codex takeover safely falls back (returns nil) when
-// engines-extra is switched off or omitted from the build.
-func TestTakeoverScreenHostTernDisabledReturnsNil(t *testing.T) {
-	prevHub := hubModules.Load()
-	t.Cleanup(func() { hubModules.Store(prevHub) })
-	setHubModules([]string{moduleswitch.Marker})
-
+func TestTakeoverScreenHostTern(t *testing.T) {
+	useWatchDrivers(t, "module."+testExtraModule)
 	n, _ := testNode(t)
-	if h := n.takeoverScreenHost(host.Tern); h != nil {
-		t.Fatalf("takeoverScreenHost(host.Tern) with engines-extra off = %v, want nil", h)
+	opened := n.takeoverScreenHost(host.Tern)
+	if opened == nil || opened.Kind() != host.Tern || n.takeoverScreenHost(host.Rex) != nil {
+		t.Fatalf("unexpected takeover fallback: %v", opened)
+	}
+	setHubModules([]string{moduleswitch.Marker})
+	if n.takeoverScreenHost(host.Tern) != nil {
+		t.Fatal("takeover opened a disabled driver")
+	}
+	n.hosts = host.NewRegistry(opened)
+	if n.takeoverScreenHost(host.Tern) != opened {
+		t.Fatal("takeover ignored the running host")
 	}
 }

@@ -33,17 +33,24 @@ final class AssistantChatSearchUITests: XCTestCase {
 
     @MainActor private func search(_ app: XCUIApplication, _ words: String) {
         // An iPad starts with the sidebar column open, Search at its foot, and no sidebar button in the page's bar while
-        // the column is out (#4206); an iPhone's drawer opens with that button, its search behind 「搜索对话」 in the drawer.
+        // The column is out (#4206); in the iPhone drawer the search field is already in its bottom bar.
         let open = app.buttons["assistant-sidebar-button"].firstMatch
         let footSearch = app.buttons["sidebar-search"].firstMatch
         let either = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in open.exists || footSearch.exists }, object: nil)
         XCTAssertEqual(XCTWaiter().wait(for: [either], timeout: 20), .completed, "no sidebar button or Search:\n\(app.debugDescription)")
+        let inline = app.textFields["assistant-sidebar-search"].firstMatch
         if footSearch.exists, footSearch.isHittable {
             footSearch.tap()
         } else {
             open.tap()
-            let reveal = app.buttons["搜索对话"].firstMatch
-            if reveal.waitForExistence(timeout: 5), reveal.isHittable { reveal.tap() }
+            if !inline.waitForExistence(timeout: 5) {
+                if footSearch.isHittable {
+                    footSearch.tap()
+                } else {
+                    let reveal = app.buttons["搜索对话"].firstMatch
+                    if reveal.waitForExistence(timeout: 5), reveal.isHittable { reveal.tap() }
+                }
+            }
         }
         let field = app.textFields.matching(NSPredicate(format: "placeholderValue == %@ OR label == %@", "搜索对话", "搜索对话")).firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5), "no search field:\n\(app.debugDescription)")

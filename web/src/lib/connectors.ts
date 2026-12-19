@@ -1,6 +1,6 @@
 // The hub's connectors (docs/extensions/connectors.md, docs/protocol/protocol.md "Connector API"): GitHub, Telegram, an extension's, as
 // GET /api/v1/connectors lists them, their sign-in a step at a time, their switches, and the threads their inbox items
-// open as (GET /api/v1/connectors/{id}/thread). Mail and Feishu keep their own pages (settings/Connectors.tsx).
+// open as (GET /api/v1/connectors/{id}/thread). The Integrations detail composes the individual service controls.
 // iOS: ConnectorsViews.swift, ConnectorSignInViews.swift, GitHubAuthViews.swift, GitHubInboxSettings.swift,
 // ConnectorThread/*.
 //
@@ -73,7 +73,9 @@ export interface PromptQR {
 export interface ConnectorPrompt {
   step?: string;
   fields?: PromptField[];
-  kind?: string; // "" | device_code | qr
+  state?: string;
+  expires_at?: string;
+  kind?: string; // "" | device_code | qr | oauth2
   url?: string;
   /** url's QR code for a qr step, filled in by the hub on its way to the page. */
   qr?: PromptQR;
@@ -119,6 +121,11 @@ export interface GitHubAuth {
   scopes?: string[];
   scopes_known?: boolean;
   missing?: GitHubMissing[];
+}
+
+export interface RepoMuteChange {
+  repo: string;
+  muted: boolean;
 }
 
 export interface GitHubInboxOptions {
@@ -207,6 +214,72 @@ export function isSignedIn(c: HubConnector): boolean {
   return c.status === "ok" || c.status === "rate_limited";
 }
 
+/** Signed-out wording a connector/extension may put in `error`/`guide` even when its coarse status is `ok`
+ *  (a secondary host integration keeps the status green while the chat account is signed out, #20212), or when an
+ *  `error` payload really means the saved session was dropped. */
+const SIGNED_OUT_TEXT = /not\s*signed\s*in|signed\s*out|sign[-\s]?in\s*(?:is\s*)?(?:required|expired|invalid)|未登录|还没登录|登录失效|登录已过期|请先登录|重新登录/i;
+
+/** The connector already has a bound account name in the hub's list. A transient `error` from its upstream
+ *  (a restart, a not-ready service) does not erase that binding, so the detail must not present the whole
+ *  first-time sign-in flow as if the account were gone. */
+export function hasBoundAccount(c: HubConnector): boolean {
+  return Boolean(c.account && c.account.trim());
+}
+
+/** Whether the connector's own `error`/`guide` text explicitly says the sign-in was lost (the #20212 signal). */
+export function connectorReportsSignedOut(c: HubConnector): boolean {
+  const signals = [c.error ?? "", ...(c.guide ?? [])];
+  return signals.some((s) => SIGNED_OUT_TEXT.test(String(s ?? "")));
+}
+
+/** The narrow #20212 contradiction: a `login`-capable connector whose coarse status is `ok`, has no account, and
+ *  whose error/guide carries signed-out wording (e.g. a chat bridge reporting `state:"ok"` because a host CLI
+ *  integration is present while the chat login expired). The plain `status === "ok"` gate hid SignInSteps. */
+export function hasSignedOutContradiction(c: HubConnector): boolean {
+  if (c.status !== "ok" || !signsInHere(c)) return false;
+  if (hasBoundAccount(c)) return false;
+  return connectorReportsSignedOut(c);
+}
+
+/**
+ * Whether the Settings detail should render the guided `<SignInSteps />` block for `c`.
+ *
+ * The coarse `status` is the hub's operational verdict and is not itself a login verdict. Equating this with
+ * `!isSignedIn(c)` made a connector with a bound account pop the full sign-in card whenever its upstream briefly
+ * restarted and reported `error`, and made `no_permission` (an account that lacks scopes) look like a logged-out
+ * state. The sign-in block is reserved for the cases that genuinely ask for credentials:
+ *  - `not_signed_in` / `not_configured`: the hub says no sign-in is in place;
+ *  - the #20212 contradictory `ok` payload (no account plus explicit signed-out wording);
+ *  - `error` / `no_permission` with no bound account AND explicit signed-out wording.
+ *
+ * `starting` and undescribed connectors keep their calm starting notice in the view; `ok` / `rate_limited` with a
+ * session do not render the block. A transient `error` / `no_permission` with a bound account (or without
+ * signed-out wording) is a recovery state: the error text, the hub's fix guide and a Recheck action cover it.
+ */
+export function needsSignIn(c: HubConnector): boolean {
+  switch (c.status) {
+    case "not_signed_in":
+    case "not_configured":
+      return true;
+    case "ok":
+      return hasSignedOutContradiction(c);
+    case "error":
+    case "no_permission":
+      return !hasBoundAccount(c) && connectorReportsSignedOut(c);
+    default:
+      // starting / rate_limited / disabled / an unknown newer-hub status: no guided sign-in block from this gate.
+      return false;
+  }
+}
+
+/** A broken or permission-limited connector whose detail should offer an in-context Recheck instead of the
+ *  sign-in flow: `error` / `no_permission` states that `needsSignIn` does not route to SignInSteps. When the hub
+ *  sent a `guide`, the fix-guide group already carries the Recheck button; the view adds the same entry for a
+ *  guide-less failure so the user always has a refresh action beside the error. */
+export function connectorNeedsRecheck(c: HubConnector): boolean {
+  return (c.status === "error" || c.status === "no_permission") && !needsSignIn(c);
+}
+
 /** True when `c.error` is a calm progress/wait notice rather than a failure alert. */
 export function isCalmConnectorNotice(c?: HubConnector | null): boolean {
   return c?.status === "starting" || c?.status === "rate_limited";
@@ -279,12 +352,14 @@ export function canSendStep(p: ConnectorPrompt | null, values: Record<string, st
 /** How the page draws a sign-in step: fields to fill in, a device code, a QR code (or, without its modules, the
  * link it encodes), or a step this page cannot draw (a kind it does not know, a QR code with nothing to show, a form
  * with no fields) — said so, with what to do instead, rather than an empty form whose "Next" never lights up. */
-export type StepView = "fields" | "device_code" | "qr" | "qr_link" | "unsupported";
+export type StepView = "oauth2" | "fields" | "device_code" | "qr" | "qr_link" | "unsupported";
 
 export function stepView(p: ConnectorPrompt): StepView {
   switch (p.kind ?? "") {
     case "":
       return p.fields?.length ? "fields" : "unsupported";
+    case "oauth2":
+      return (p.url ?? "").startsWith("https://") && !!p.state ? "oauth2" : "unsupported";
     case "device_code":
       return p.user_code ? "device_code" : "unsupported";
     case "qr":
@@ -299,7 +374,7 @@ export function stepView(p: ConnectorPrompt): StepView {
 export function isPolledStep(p?: ConnectorPrompt | null): boolean {
   if (!p || p.done) return false;
   const v = stepView(p);
-  return v === "device_code" || v === "qr" || v === "qr_link";
+  return v === "oauth2" || v === "device_code" || v === "qr" || v === "qr_link";
 }
 
 /** What a field's input should be: digits for codes, a phone keypad, a password. */
@@ -424,7 +499,7 @@ export function connectorLogout(id: string, client?: ScopedAssistantClient): Pro
 
 /** The switch (`enabled`), "Add to knowledge base" (`archive`), "Add to Inbox" (`inbox`) or its own settings (`options`).
  *  `manager`: whose connector (another manager's extension page names it); none: the default's, or the page's pin. */
-export function setConnector(id: string, body: { enabled?: boolean; archive?: boolean; inbox?: boolean; options?: unknown }, manager?: string, client?: ScopedAssistantClient): Promise<HubConnector> {
+export function setConnector(id: string, body: { enabled?: boolean; archive?: boolean; inbox?: boolean; options?: unknown } | { repo_mute: RepoMuteChange }, manager?: string, client?: ScopedAssistantClient): Promise<HubConnector> {
   const path = `/connectors/${enc(id)}/settings`;
   const mutation = { method: "PUT", json: body } as const;
   return client

@@ -67,8 +67,19 @@ final class ShellToastTests: XCTestCase {
         XCTAssertEqual(row() ?? -1, rowBefore ?? -2, accuracy: 0.5, "the first row moved as the toast showed")
         XCTAssertEqual(new.frame.minY, newBefore.minY, accuracy: 0.5, "新建会话 moved as the toast showed")
         rowStayedFolded("Agents")
-        // Below the top bar, not on the switch (it hid Assistant / Agents), and the top bar takes its taps meanwhile.
-        XCTAssertGreaterThanOrEqual(toast.frame.minY, newBefore.maxY - 1, "the toast \(toast.frame) is on the top bar (新建会话 \(newBefore))")
+        // Below the top bar on regular iPhones; clear of the vertical side rail on iPhone Duo.
+        let screen = app.windows.firstMatch.frame
+        if newBefore.minY > screen.midY {
+            XCTAssertFalse(toast.frame.intersects(newBefore), "the toast \(toast.frame) overlaps the side rail (new session \(newBefore))")
+            if newBefore.midX > screen.midX {
+                XCTAssertLessThanOrEqual(toast.frame.maxX, newBefore.minX + 1, "the toast \(toast.frame) is on the trailing side rail (new session \(newBefore))")
+            } else {
+                XCTAssertGreaterThanOrEqual(toast.frame.minX, newBefore.maxX - 1, "the toast \(toast.frame) is on the leading side rail (new session \(newBefore))")
+            }
+        } else {
+            // Below the top bar, not on the switch (it hid Assistant / Agents), and the top bar takes its taps meanwhile.
+            XCTAssertGreaterThanOrEqual(toast.frame.minY, newBefore.maxY - 1, "the toast \(toast.frame) is on the top bar (新建会话 \(newBefore))")
+        }
         finger.switchTo(agents: false, "助手 tapped while the toast shows")
         XCTAssertTrue(toast.exists, "the toast went with the tap: it took it")
         finger.switchTo(agents: true, "Agents tapped while the toast shows")

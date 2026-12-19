@@ -150,9 +150,9 @@ final class AddComputerTests: XCTestCase {
             shot(app, "error-code-\(scheme)")
             app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Mac Studio")).firstMatch.tap()
             let details = element(app, "machine.problemDetails")
-            XCTAssertTrue(details.waitForExistence(timeout: 10), "no 详情 on its page:\n\(app.debugDescription)")
+            XCTAssertTrue(details.waitForExistence(timeout: 10), "no 原文 on its page:\n\(app.debugDescription)")
             details.tap()
-            XCTAssertTrue(text(app, "failed to get reader").waitForExistence(timeout: 5), "the hub's words are not under 详情")
+            XCTAssertTrue(text(app, "failed to get reader").waitForExistence(timeout: 5), "the hub's words are not under 原文")
             shot(app, "error-details-\(scheme)")
             app.terminate()
         }

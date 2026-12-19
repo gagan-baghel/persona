@@ -164,6 +164,46 @@ class NodeArtifactTests(unittest.TestCase):
                 with self.subTest(platform=platform, size=len(content)), self.assertRaises(ValueError):
                     artifacts.verify_binary(binary, platform, self.manifest)
 
+    def test_binary_identity_scans_past_rodata_magic_and_enforces_single_framed_header(self):
+        binary = Path(self.temporary.name) / 'binary'
+        valid = go_binary('linux-amd64')
+        elf_header, buildinfo = valid[:64], valid[64:]
+
+        # Unaligned literal magic in .rodata (as in binaries importing debug/buildinfo) before .go.buildinfo.
+        rodata_unaligned = b'xxxx' + b'\xff Go buildinf:' + b'==' + bytes(12)  # 32 bytes total -> keeps buildinfo 16-aligned
+        binary.write_bytes(elf_header + rodata_unaligned + buildinfo)
+        artifacts.verify_binary(binary, 'linux-amd64', self.manifest)
+
+        # Aligned decoy header without valid framing markers before real .go.buildinfo.
+        rodata_aligned = b'\xff Go buildinf:\x08\x02' + bytes(16) + encoded_string(b'go1.24.13') + encoded_string(b'x' * 40)
+        rodata_aligned += bytes((-len(rodata_aligned)) % 16)
+        binary.write_bytes(elf_header + rodata_aligned + buildinfo)
+        artifacts.verify_binary(binary, 'linux-amd64', self.manifest)
+
+        # Corrupted framing markers must be rejected even if inner text looks right.
+        bad_framed = valid.replace(bytes.fromhex('3077af0c9274080241e1c107e6d618e6'), b'0' * 16, 1)
+        binary.write_bytes(bad_framed)
+        with self.assertRaisesRegex(ValueError, 'Unsupported Go build info'):
+            artifacts.verify_binary(binary, 'linux-amd64', self.manifest)
+
+        # Appending a valid buildinfo block to a mismatched binary must be rejected (no duplicate headers).
+        wrong = go_binary('linux-amd64', commit='b' * 40)
+        padded_wrong = wrong + bytes((-len(wrong)) % 16)
+        binary.write_bytes(padded_wrong + buildinfo)
+        with self.assertRaisesRegex(ValueError, 'Unsupported Go build info'):
+            artifacts.verify_binary(binary, 'linux-amd64', self.manifest)
+
+        # A valid buildinfo with a valueless build\t line must not crash settings parsing.
+        start_marker = bytes.fromhex('3077af0c9274080241e1c107e6d618e6')
+        end_marker = bytes.fromhex('f932433186182072008242104116d8f2')
+        mod_start = valid.index(start_marker)
+        mod_end = valid.index(end_marker) + 16
+        mod_text = valid[mod_start + 16:mod_end - 16] + b'build\t-trimpath\n'
+        new_module = start_marker + mod_text + end_marker
+        info_prefix = valid[:64 + 32] + encoded_string(b'go1.24.13')
+        binary.write_bytes(info_prefix + encoded_string(new_module))
+        artifacts.verify_binary(binary, 'linux-amd64', self.manifest)
+
     def test_prepare_checks_both_packages_without_changing_pointer(self):
         old = self.old_publication()
         with patch.object(artifacts.subprocess, 'check_output', return_value=native_result(self.manifest)):
@@ -343,6 +383,57 @@ class NodeArtifactTests(unittest.TestCase):
         self.assertTrue(self.pointer.is_dir())
         self.assertFalse(self.pointer.is_symlink())
 
+    def test_digest_and_verify_archive_work_without_file_digest(self):
+        with patch.object(artifacts.hashlib, 'file_digest', create=True,
+                          side_effect=AttributeError('file_digest unavailable in Python 3.9')):
+            path = artifacts.verify_archive(self.staged, self.manifest['files']['darwin-arm64'])
+            self.assertEqual(artifacts.digest(path), self.manifest['files']['darwin-arm64']['sha256'])
+
+    def test_manifest_and_archive_reject_non_dict_or_non_int_fields(self):
+        for bad_manifest in [
+            None,
+            [],
+            dict(self.manifest, build=str(BUILD)),
+            dict(self.manifest, build=True),
+            dict(self.manifest, files=['linux-amd64', 'darwin-arm64']),
+        ]:
+            with self.subTest(manifest=bad_manifest), self.assertRaises(ValueError):
+                artifacts.validate_node_manifest(bad_manifest)
+
+        (self.staged / 'node-manifest.json').write_text('[]')
+        with self.assertRaises(ValueError):
+            artifacts.node_manifest(self.staged, self.hub)
+        (self.staged / 'node-manifest.json').write_text(json.dumps(self.manifest))
+
+        tiny = self.staged / 'tiny.gz'
+        tiny.write_bytes(b'x')
+        for bad_artifact in [
+            None,
+            [],
+            {'name': 'tiny.gz', 'size': True, 'sha256': hashlib.sha256(b'x').hexdigest(), 'binary_sha256': '0' * 64},
+        ]:
+            with self.subTest(artifact=bad_artifact), self.assertRaises(ValueError):
+                artifacts.verify_archive(self.staged, bad_artifact)
+        tiny.unlink()
+
+        destination = self.publish()
+        (destination / 'manifest.json').write_text('[]')
+        self.assertFalse(artifacts.managed_nodes(self.root))
+
+    def test_activation_requires_strict_boolean_ok_and_dict_health(self):
+        old = self.old_publication()
+        with patch.object(artifacts.subprocess, 'check_output', return_value=native_result(self.manifest)):
+            destination = artifacts.prepare_nodes(self.root, self.staged, self.manifest)
+        for bad_health in [
+            None,
+            [],
+            dict(health(self.manifest), ok='false'),
+            dict(health(self.manifest), ok=1),
+        ]:
+            with self.subTest(health=bad_health), self.assertRaises(RuntimeError):
+                artifacts.activate_nodes(self.root, destination, self.manifest, bad_health)
+            self.assertEqual(self.pointer.resolve(), old)
+
 
 
 class NodeRetentionTests(unittest.TestCase):
@@ -372,6 +463,16 @@ class NodeRetentionTests(unittest.TestCase):
             self.assertFalse(versions[1].exists())
             self.assertTrue(all(p.exists() for p in versions[2:]))
             self.assertTrue(unrelated.exists())
+
+    def test_retention_handles_missing_parent_and_rejects_invalid_keep(self):
+        from node_artifacts import prune_nodes
+        with tempfile.TemporaryDirectory() as directory:
+            empty_root = Path(directory) / 'hub-only'
+            (empty_root / 'bin').mkdir(parents=True)
+            prune_nodes(empty_root)
+            for bad_keep in (0, -1, True, False, '3'):
+                with self.subTest(keep=bad_keep), self.assertRaises(ValueError):
+                    prune_nodes(empty_root, keep=bad_keep)
 
 if __name__ == '__main__':
     unittest.main()

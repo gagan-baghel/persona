@@ -1,55 +1,33 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // What an extension's token is shown of the to-dos (todo_scope.go, #10941): nothing of a to-do whose history may hold
 // the health space's words, on any route of the to-dos, a write's answer, an event or the knowledge base it writes to;
 // every row it is shown is a device's. The names, titles and words below are made up.
-
-const (
-	scopeAsk    = "Did the new dose help you sleep?"
-	scopeAnswer = "Yes, much better"
-	scopeReport = "Plotted the blood pressure readings against the new dose"
-	scopeReply  = "Your resting heart rate dropped to 48 after the new dose"
-	scopeTold   = "Resting heart rate was 48 all week"
-)
-
-// scopeSession is a session of the owner's, idle.
-func scopeSession(id, title, cwd string) proto.Session {
-	c := proto.Session{SessionID: id, Title: title, Cwd: cwd, Status: proto.StatusIdle, State: proto.StateIdle}
-	if identity.InHealthSpace(cwd) {
-		c.Space = SpaceHealth
-	}
-	return c
-}
-
-// scopeListed are the sessions server lists: the main conversation conv1, a health conversation h0, a health run h1
-// whose last reply is scopeReply, a health run h3 in the Journal workspace and a run s1 outside the space.
-func scopeListed() []proto.Session {
-	health := identity.HealthDir("/home/owner")
-	main, h0 := scopeSession("conv1", "Persona", ""), scopeSession("h0", "Health", health)
-	main.Assistant, h0.Assistant = true, true
-	h1, journal := scopeSession("h1", "Sleep log", health), scopeSession("h3", "Journal notes", health)
-	h1.LastText, journal.SpaceName = scopeReply, "Journal"
-	return []proto.Session{main, h0, h1, journal, scopeSession("s1", "Paperwork", "/home/owner/forms")}
-}
 
 // scopeHistory writes what to-do id's run sid was told in the main conversation.
 func scopeHistory(t *testing.T, e *todoEnv, id, sid string) {
@@ -57,16 +35,6 @@ func scopeHistory(t *testing.T, e *todoEnv, id, sid string) {
 	if _, err := e.s.appendFeedAt(context.Background(), "conv1", feedRouted, id, map[string]string{"text": scopeTold,
 		"machine_id": "server", "session_id": sid}, time.Now().UTC().Add(time.Minute)); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// noneOf fails when body carries any of words.
-func noneOf(t *testing.T, what string, body []byte, words ...string) {
-	t.Helper()
-	for _, w := range words {
-		if bytes.Contains(body, []byte(w)) {
-			t.Errorf("%s carries %q: %s", what, w, body)
-		}
 	}
 }
 
@@ -84,8 +52,6 @@ func TestTodoRowsToAnExtension(t *testing.T) {
 		"I can't sleep since the new dose, please book the clinic"
 	health := identity.HealthDir("/home/owner")
 	todoStores(t, func(t *testing.T, e *todoEnv, database *db.DB) {
-		// The legacy view carries live run questions into the list text used below.
-		setTodosV2Enabled(t, e.s, false)
 		ctx := context.Background()
 		// Universal-main supervision requires the fixture's supervisor to be the actual main conversation (#5732).
 		setSettings(t, e.s, func(v *Settings) { v.Main = "conv1" })
@@ -135,7 +101,7 @@ func TestTodoRowsToAnExtension(t *testing.T) {
 		}
 		e.s.putWork(ctx, db.SessionWork{MachineID: "server", SessionID: "h6", TurnAt: time.Now().UTC(),
 			Work: proto.WorkState{Line: did, Closeout: &proto.Closeout{Status: "not_done", Did: []string{did}}}})
-		if out, err := reviewErr(e.s, deciding, map[string]any{"verdict": "needs_user", "why_owner": "priority",
+		if out, err := reviewErr(e.s, deciding, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "why_owner": "priority",
 			"reason": "Which dose schedule to chart", "recommend": "Morning", "cost_of_waiting": "a day",
 			"options": []map[string]string{{"label": "Morning", "leads_to": "a"}, {"label": "Night", "leads_to": "b"}}}); err != nil {
 			t.Fatalf("review: %v %s", err, out)
@@ -149,9 +115,16 @@ func TestTodoRowsToAnExtension(t *testing.T) {
 			StartedBy: briefByOwner, Conversation: "h0", Goal: clinic}, handed.ID); err != nil {
 			t.Fatal(err)
 		}
+		if database != nil {
+			for id, sid := range map[string]string{asking: "h1", step: "h4", plain: "s1"} {
+				storeTodoViewState(t, database, id, db.TodoStateRecord{Lifecycle: "open", ExecutionState: "waiting_agent_input",
+					AskID: "run:server/" + sid + "@" + at.Format(time.RFC3339Nano), WaitActor: "owner"})
+			}
+		}
 		if database != nil { // the owner answers each asking run's card: a decision of its to-do
 			for _, c := range []struct{ sid, q, a string }{{"h1", scopeAsk, scopeAnswer}, {"s1", form, "The blue one"}} {
 				e.s.cardDecisions(ctx, proto.Interaction{ID: "ix_" + c.sid, MachineID: "server", SessionID: c.sid, Kind: proto.IxQuestion,
+					TodoID:    wireids.TodoID(map[string]string{"h1": asking, "s1": plain}[c.sid]),
 					Questions: []proto.Question{{Question: c.q, Options: []proto.QuestionOption{{Label: c.a}, {Label: "Not yet"}}}}},
 					proto.Resolution{Answers: map[string]string{c.q: c.a}}, "resolved")
 			}
@@ -215,114 +188,6 @@ func TestTodoRowsToAnExtension(t *testing.T) {
 		}
 		if _, after := rowsAs(t, e, ""); !bytes.Equal(after, before) {
 			t.Errorf("a device's list changed with an extension's reads:\n%s\n%s", before, after)
-		}
-	})
-}
-
-// An extension's list reads each computer at most once for the runs it decides by (their links keep no directory and
-// no view read them), whatever the number of to-dos, and nothing more than a device's does when every run is read
-// already or keeps its directory; the conversations the to-dos came from are told by the spaces the manager noted of
-// them (conversation_space.go) without reading the computer, and those it never noted by one read of the assistant's
-// computer, not one a conversation.
-func TestTodoListToAnExtensionReadsEachComputerOnce(t *testing.T) {
-	read := func(t *testing.T, e *todoEnv, role string, want int) (lists, gets int) {
-		t.Helper()
-		// The hub's background workers can also read the computer. Measure the list request's calls.
-		var trace []DeviceCall
-		ctx := context.WithValue(t.Context(), deviceCallsForTest{}, &trace)
-		w := e.doAsContext(ctx, role, "GET", "/api/v1/todos", "")
-		rows, _ := readTodoRows(t, role, w)
-		if len(rows) != want {
-			t.Fatalf("%q reads %d rows, want %d", role, len(rows), want)
-		}
-		for _, r := range rows { // every run listed outside the space: shown
-			if a := r["agents"].([]any); len(a) != 1 || a[0].(map[string]any)["title"] == "" {
-				t.Fatalf("%q reads %v", role, r)
-			}
-		}
-		e.f.mu.Lock()
-		defer e.f.mu.Unlock()
-		for _, call := range trace {
-			switch call.Method {
-			case DeviceSessionsList:
-				lists++
-			case DeviceSessionGet:
-				gets++
-			}
-		}
-		return lists, gets
-	}
-	t.Run("runs", func(t *testing.T) {
-		e := newTodoEnv(t, nil)
-		var listed []proto.Session
-		for i := range 5 {
-			listed = append(listed, proto.Session{SessionID: fmt.Sprint("s", i), Title: fmt.Sprint("Letters ", i), Status: proto.StatusIdle, State: proto.StateIdle})
-		}
-		e.sessions("server", listed...)
-		for i := range 5 {
-			id := e.create(fmt.Sprint("Answer the letters ", i)).ID
-			e.must("PUT", fmt.Sprintf("/api/v1/todos/%s/agents/server/s%d", id, i), "")
-			e.must("PATCH", "/api/v1/todos/"+id, `{"done":true}`) // its view reads no run
-		}
-		device, _ := read(t, e, "", 5)
-		if ext, _ := read(t, e, roleExtension, 5); ext != device+1 {
-			t.Fatalf("sessions.list: a device's list %d calls, an extension's %d, want one more", device, ext)
-		}
-		e.sessions("server", append(listed, proto.Session{SessionID: "s9", Title: "Filed", Cwd: "/home/owner/letters"})...)
-		id := e.create("File the letters").ID
-		e.must("PUT", "/api/v1/todos/"+id+"/agents/server/s9", "")
-		for i := range 5 { // their runs' links keep a directory now
-			e.s.todos.mu.Lock()
-			for _, todo := range e.s.todos.todos {
-				for k := range todo.Agents {
-					if todo.Agents[k].SessionID == fmt.Sprint("s", i) {
-						todo.Agents[k].Cwd = "/home/owner/letters"
-					}
-				}
-			}
-			e.s.todos.mu.Unlock()
-		}
-		device, _ = read(t, e, "", 6)
-		if ext, _ := read(t, e, roleExtension, 6); ext != device {
-			t.Fatalf("sessions.list: a device's list %d calls, an extension's %d, want the same", device, ext)
-		}
-	})
-	t.Run("conversations", func(t *testing.T) {
-		e := newTodoEnv(t, nil)
-		var listed []proto.Session
-		chats := func(from, to int) {
-			t.Helper()
-			for i := from; i < to; i++ {
-				c := scopeSession(fmt.Sprint("chat", i), fmt.Sprint("Chat ", i), "")
-				c.Assistant = true
-				listed = append(listed, c, scopeSession(fmt.Sprint("s", i), fmt.Sprint("Letters ", i), "/home/owner/letters"))
-			}
-		}
-		tasks := func(from, to int) {
-			t.Helper()
-			for i := from; i < to; i++ {
-				task, err := e.s.createTaskTodo(context.Background(), fmt.Sprint("Answer the letters ", i), "", fmt.Sprint("chat", i), "", "")
-				if err != nil {
-					t.Fatal(err)
-				}
-				e.must("PUT", fmt.Sprintf("/api/v1/todos/%s/agents/server/s%d", task.ID, i), "")
-				e.must("PATCH", "/api/v1/todos/"+task.ID, `{"done":true}`)
-			}
-		}
-		chats(0, 6)
-		e.sessions("server", listed...) // noted from the list
-		tasks(0, 6)
-		device, _ := read(t, e, "", 6)
-		if ext, gets := read(t, e, roleExtension, 6); ext != device || gets != 0 {
-			t.Fatalf("an extension's list: %d sessions.list (a device's %d) and %d session.get, want as many lists and no get", ext, device, gets)
-		}
-		// Six more the computer lists that the manager never noted (no list of them came to it).
-		chats(6, 12)
-		e.f.setSessions("server", listed...)
-		tasks(6, 12)
-		device, _ = read(t, e, "", 12)
-		if ext, gets := read(t, e, roleExtension, 12); ext != device+1 || gets != 0 {
-			t.Fatalf("an extension's list: %d sessions.list (a device's %d) and %d session.get, want one more list and no get", ext, device, gets)
 		}
 	})
 }
@@ -474,6 +339,7 @@ func TestTodoEventsLeaveOutHiddenTodos(t *testing.T) {
 		if database != nil {
 			for _, c := range []struct{ sid, q, a string }{{"h1", scopeAsk, scopeAnswer}, {"s1", "Which form?", "The blue one"}} {
 				e.s.cardDecisions(ctx, proto.Interaction{ID: "ix_" + c.sid, MachineID: "server", SessionID: c.sid, Kind: proto.IxQuestion,
+					TodoID:    wireids.TodoID(map[string]string{"h1": hidden, "s1": plain}[c.sid]),
 					Questions: []proto.Question{{Question: c.q, Options: []proto.QuestionOption{{Label: c.a}, {Label: "Not yet"}}}}},
 					proto.Resolution{Answers: map[string]string{c.q: c.a}}, "resolved")
 			}
@@ -578,7 +444,7 @@ func TestTodoItemRoutesRejudgeAfterCopy(t *testing.T) {
 				e.s.todoItemCopyHook = func(id string) {
 					if !fired && id == plainUntold {
 						fired = true
-						e.must("PUT", "/api/v1/todos/"+id+"/agents/server/s9", "")
+						e.linkUnlisted(id, "server", "s9")
 					}
 				}
 				w = e.doAs(roleExtension, "GET", "/api/v1/todos/"+plainUntold, "")
@@ -625,7 +491,7 @@ func TestTodoItemRoutesRejudgeAfterCopy(t *testing.T) {
 				e.s.editWriteHook = func(id string) {
 					if !fired && id == plainPatchUntold {
 						fired = true
-						e.must("PUT", "/api/v1/todos/"+id+"/agents/server/s9", "")
+						e.linkUnlisted(id, "server", "s9")
 					}
 				}
 				w = e.doAs(roleExtension, "PATCH", "/api/v1/todos/"+plainPatchUntold, `{"notes":"express"}`)
@@ -655,9 +521,9 @@ func TestLeaderReportEventsRespectHealthSpaceVerdict(t *testing.T) {
 	plainTask := e.leaderTask("Renew the passport", "conv_lead_a")
 	e.must("PUT", "/api/v1/todos/"+plainTask+"/agents/server/s1", "")
 	untoldPlain := e.leaderTask("Sort the invoices", "conv_lead_a")
-	e.must("PUT", "/api/v1/todos/"+untoldPlain+"/agents/server/u1", "")
+	e.linkUnlisted(untoldPlain, "server", "u1")
 	untoldHealth := e.leaderTask("Check blood panel", "conv_lead_a")
-	e.must("PUT", "/api/v1/todos/"+untoldHealth+"/agents/server/h9", "")
+	e.linkUnlisted(untoldHealth, "server", "h9")
 
 	e.review(hiddenTask, reviewNeedsUser, scopeAsk)
 	e.review(plainTask, reviewAccepted, "All paperwork verified")
@@ -716,7 +582,7 @@ func TestTodoPiecesErrorsHideHiddenTodosFromExtensions(t *testing.T) {
 		e.must("PATCH", "/api/v1/todos/"+hiddenPiece, `{"part_of":"`+hiddenRoot+`"}`)
 
 		untoldTarget := e.create("Pending run").ID
-		e.must("PUT", "/api/v1/todos/"+untoldTarget+"/agents/server/s9", "")
+		e.linkUnlisted(untoldTarget, "server", "s9")
 
 		errMsg := func(w *httptest.ResponseRecorder) string {
 			var res struct{ Error string }
@@ -756,7 +622,7 @@ func TestTodoPiecesErrorsHideHiddenTodosFromExtensions(t *testing.T) {
 			}
 		}
 
-		// Moving a visible sibling that a hidden sibling waits on still refuses, without naming the hidden waiter.
+		// A visible to-do a hidden one waits for leaves its request freely (#26743): the hidden one keeps waiting, unnamed.
 		mixedRoot := e.create("Mixed request").ID
 		visibleSib := e.create("Visible sibling").ID
 		hiddenWaiter := e.create("Hidden waiter").ID
@@ -764,13 +630,10 @@ func TestTodoPiecesErrorsHideHiddenTodosFromExtensions(t *testing.T) {
 		e.must("PATCH", "/api/v1/todos/"+hiddenWaiter, `{"part_of":"`+mixedRoot+`","after":["`+visibleSib+`"]}`)
 		e.must("PUT", "/api/v1/todos/"+hiddenWaiter+"/agents/server/h1", "")
 		w := e.doAs(roleExtension, "PATCH", "/api/v1/todos/"+visibleSib, `{"part_of":""}`)
-		if w.Code != http.StatusBadRequest {
+		if w.Code != http.StatusOK || todoNow(e.s, visibleSib).PartOf != "" || len(todoNow(e.s, hiddenWaiter).After) != 1 {
 			t.Errorf("extension moving waited-on sibling: %d %s", w.Code, w.Body)
 		}
-		noneOf(t, "extension moving waited-on sibling", w.Body.Bytes(), hiddenWaiter, mixedRoot)
-		if got := todoNow(e.s, visibleSib).PartOf; got != mixedRoot {
-			t.Errorf("visibleSib left request despite hidden waiter: %q", got)
-		}
+		noneOf(t, "extension moving waited-on sibling", w.Body.Bytes(), hiddenWaiter)
 
 		// Positive control: extension links visible to-dos, and device still gets full piece error details.
 		if w := e.doAs(roleExtension, "PATCH", "/api/v1/todos/"+visibleOwn, `{"part_of":"`+visibleRoot+`","after":["`+visibleA+`"]}`); w.Code != http.StatusOK {
@@ -838,4 +701,211 @@ func TestTodoBriefFromHealthChatHidesHandmadeTodo(t *testing.T) {
 			}
 		}
 	})
+}
+
+// How an extension's token is told what it cannot be told yet (#12216, items 12 and 13): an answer it can try again,
+// never one that reads as "does not exist", which an extension that mirrors the to-dos would take as a deletion. What
+// is told to be of the health space stays as unknown as before (todo_scope_test.go).
+
+// extList is an extension's GET /api/v1/todos: the ids it lists and whether the list says it is partial.
+func extList(t *testing.T, e *todoEnv) (ids map[string]bool, partial bool, body string) {
+	t.Helper()
+	w := e.doAs(roleExtension, "GET", "/api/v1/todos", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("an extension's list: %d %s", w.Code, w.Body)
+	}
+	var l struct {
+		Todos   []struct{ ID string }
+		Partial bool
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &l); err != nil {
+		t.Fatal(err)
+	}
+	ids = map[string]bool{}
+	for _, td := range l.Todos {
+		ids[td.ID] = true
+	}
+	return ids, l.Partial, w.Body.String()
+}
+
+// A to-do whose run its computer does not list and whose link keeps no directory cannot be told yet: an extension's
+// routes of it answer 503 todo_not_told_yet with Retry-After (a write as a read), not 404 todo_not_found, and the list
+// leaves it out marked partial, not as if it were deleted. Once its run is listed outside the space it is shown as a
+// device's; once one is listed in the space it is hidden as before: 404 and off the list, no longer partial. A to-do
+// of the space stays 404 and off the list throughout, and nothing of the space is in any answer.
+func TestTodoUntoldToAnExtensionIsRetryable(t *testing.T) {
+	health := identity.HealthDir("/home/owner")
+	todoStores(t, func(t *testing.T, e *todoEnv, database *db.DB) {
+		e.sessions("server", scopeListed()...)
+		plain := e.create("Renew the passport").ID
+		e.must("PUT", "/api/v1/todos/"+plain+"/agents/server/s1", "")
+		hidden := e.create("Log the week").ID
+		e.must("PUT", "/api/v1/todos/"+hidden+"/agents/server/h1", "")
+		// Two runs the computer does not list (linked while it was off, or dropped from its list since): neither link
+		// keeps a directory.
+		letters := e.create("Sort the letters").ID
+		e.linkUnlisted(letters, "server", "s9")
+		diary := e.create("Write it down").ID
+		e.linkUnlisted(diary, "server", "h9")
+		for _, id := range []string{letters, diary} {
+			if v := e.s.todoVerdicts(context.Background(), []string{id}, nil, nil)[id]; v != todoUntold {
+				t.Fatalf("the verdict of a to-do whose run is not listed: %d, want untold", v)
+			}
+		}
+		words := []string{"Sleep log", health, scopeReply, "Diary"}
+
+		ids, partial, body := extList(t, e)
+		noneOf(t, "an extension's list", []byte(body), words...)
+		if !ids[plain] || ids[hidden] || ids[letters] || ids[diary] || !partial {
+			t.Errorf("an extension's list while two to-dos cannot be told: %v partial %v", ids, partial)
+		}
+		if dev := e.must("GET", "/api/v1/todos", "").Body.String(); strings.Contains(dev, `"partial"`) {
+			t.Errorf("a device's list says partial: %s", dev)
+		}
+		for _, id := range []string{letters, diary} {
+			for _, req := range []struct{ method, path, body string }{
+				{"GET", "/api/v1/todos/" + id, ""},
+				{"GET", "/api/v1/todos/" + id + "/timeline", ""},
+				{"PATCH", "/api/v1/todos/" + id, `{"title":"Renamed"}`},
+			} {
+				w := e.doAs(roleExtension, req.method, req.path, req.body)
+				noneOf(t, "an extension at "+req.path, w.Body.Bytes(), words...)
+				if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"todo_not_told_yet"`) ||
+					w.Header().Get("Retry-After") == "" {
+					t.Errorf("an extension's %s %s of a to-do it cannot be told about yet: %d %s %v", req.method, req.path, w.Code, w.Body, w.Header())
+				}
+			}
+			if got := todoNow(e.s, id).Title; got == "Renamed" {
+				t.Errorf("an extension's refused PATCH renamed the to-do")
+			}
+		}
+		if w := e.doAs(roleExtension, "GET", "/api/v1/todos/"+hidden, ""); w.Code != http.StatusNotFound ||
+			!strings.Contains(w.Body.String(), `"todo_not_found"`) || w.Header().Get("Retry-After") != "" {
+			t.Errorf("an extension's read of a to-do of the space: %d %s", w.Code, w.Body)
+		}
+
+		// Its computer lists the runs: s9 outside the space, h9 in it.
+		e.sessions("server", append(scopeListed(), scopeSession("s9", "Letters", "/home/owner/letters"),
+			scopeSession("h9", "Diary", health))...)
+		waitFor(t, "s9 agent title backfilled", func() bool {
+			agents := todoNow(e.s, letters).Agents
+			return len(agents) == 1 && agents[0].Title == "Letters"
+		})
+		ids, partial, body = extList(t, e)
+		noneOf(t, "an extension's list", []byte(body), words...)
+		if !ids[plain] || !ids[letters] || ids[hidden] || ids[diary] || partial {
+			t.Errorf("an extension's list once both are told: %v partial %v", ids, partial)
+		}
+		if w, dev := e.doAs(roleExtension, "GET", "/api/v1/todos/"+letters, ""), e.must("GET", "/api/v1/todos/"+letters, ""); w.Code != http.StatusOK ||
+			w.Body.String() != dev.Body.String() {
+			t.Errorf("an extension's read of a to-do told outside the space: %d %s\na device's: %s", w.Code, w.Body, dev.Body)
+		}
+		for _, id := range []string{hidden, diary} {
+			w := e.doAs(roleExtension, "GET", "/api/v1/todos/"+id, "")
+			noneOf(t, "an extension's read of a to-do of the space", w.Body.Bytes(), words...)
+			if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), `"todo_not_found"`) {
+				t.Errorf("an extension's read of a to-do of the space: %d %s", w.Code, w.Body)
+			}
+		}
+	})
+}
+
+// A store that cannot tell the to-dos' history answers an extension 503 on the list and on a to-do's routes, not a
+// list without them nor 404; a to-do its run's link tells of the space is 404 still, a device's list as before.
+func TestTodoStoreErrorToAnExtensionIs503(t *testing.T) {
+	var fail atomic.Bool // the store's read of the to-dos' history conversations fails while it is set: a store-wide error
+	st := &memOver{memStore: &memStore{}}
+	st.feedConversations = func(ctx context.Context, refs, kinds []string) (map[string][]string, error) {
+		if fail.Load() {
+			return nil, errors.New("the store is not answering")
+		}
+		return st.memStore.FeedConversations(ctx, refs, kinds)
+	}
+	e := newTodoEnv(t, st)
+	e.sessions("server", scopeListed()...)
+	plain := e.create("Renew the passport").ID
+	e.must("PUT", "/api/v1/todos/"+plain+"/agents/server/s1", "")
+	hidden := e.create("Log the week").ID
+	e.must("PUT", "/api/v1/todos/"+hidden+"/agents/server/h1", "")
+	if ids, partial, _ := extList(t, e); !ids[plain] || ids[hidden] || partial {
+		t.Fatalf("an extension's list while the store answers: %v partial %v", ids, partial)
+	}
+
+	fail.Store(true)
+	if w := e.doAs(roleExtension, "GET", "/api/v1/todos", ""); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("an extension's list while the store cannot tell: %d %s", w.Code, w.Body)
+	}
+	for _, method := range []string{"GET", "PATCH"} {
+		w := e.doAs(roleExtension, method, "/api/v1/todos/"+plain, `{}`)
+		if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "todo_not_found") {
+			t.Errorf("an extension's %s of a to-do while the store cannot tell: %d %s", method, w.Code, w.Body)
+		}
+	}
+	if w := e.doAs(roleExtension, "GET", "/api/v1/todos/"+hidden, ""); w.Code != http.StatusNotFound ||
+		strings.Contains(w.Body.String(), "Sleep log") {
+		t.Errorf("an extension's read of a to-do of the space while the store cannot tell: %d %s", w.Code, w.Body)
+	}
+	if w := e.do("GET", "/api/v1/todos", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Log the week") {
+		t.Errorf("a device's list while the store cannot tell: %d %s", w.Code, w.Body)
+	}
+
+	fail.Store(false)
+	if ids, partial, _ := extList(t, e); !ids[plain] || ids[hidden] || partial {
+		t.Errorf("an extension's list once the store answers again: %v partial %v", ids, partial)
+	}
+}
+
+// An extension's take of a run its computer does not list answers by the computer: 404 machine_not_found for one that
+// is not one of the hub's, 503 machine_offline with Retry-After for one that is off (or does not answer the read),
+// and 409 agent_not_listed with Retry-After only on one that is on. Nothing is linked.
+func TestTodoTakeOfAnExtensionByComputer(t *testing.T) {
+	e := newTodoEnv(t, nil)
+	e.sessions("server", scopeListed()...)
+	e.f.mu.Lock()
+	e.f.sessions["laptop"], e.f.sessions["desk"] = nil, nil
+	e.f.down = map[string]bool{"laptop": true}
+	// desk's read fails as the hub answers a computer that is not connected; every other is read as the fake does.
+	e.f.nodes = map[string]nodeAnswer{DeviceSessionGet: func(machine string, params json.RawMessage) (any, error) {
+		if machine == "desk" {
+			return nil, apierr.ErrOffline
+		}
+		var a struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(params, &a)
+		for _, c := range e.f.sessions[machine] {
+			if c.SessionID == a.SessionID {
+				return map[string]any{"session": c, "ok": true}, nil
+			}
+		}
+		return map[string]any{"ok": false}, nil
+	}}
+	e.f.mu.Unlock()
+
+	var own struct{ Todo Todo }
+	if err := json.Unmarshal(e.doAs(roleExtension, "POST", "/api/v1/todos", `{"title":"Sync"}`).Body.Bytes(), &own); err != nil || own.Todo.ID == "" {
+		t.Fatalf("an extension's to-do: %v", err)
+	}
+	for _, c := range []struct {
+		machine, code string
+		status        int
+		retry         bool
+	}{
+		{"nowhere", "machine_not_found", http.StatusNotFound, false},
+		{"laptop", "machine_offline", http.StatusServiceUnavailable, true},
+		{"desk", "machine_offline", http.StatusServiceUnavailable, true},
+		{"server", "agent_not_listed", http.StatusConflict, true},
+	} {
+		w := e.doAs(roleExtension, "PUT", "/api/v1/todos/"+own.Todo.ID+"/agents/"+c.machine+"/gone", "")
+		if w.Code != c.status || !strings.Contains(w.Body.String(), `"`+c.code+`"`) || (w.Header().Get("Retry-After") != "") != c.retry {
+			t.Errorf("an extension takes a run %s does not list: %d %s %v, want %d %s", c.machine, w.Code, w.Body, w.Header(), c.status, c.code)
+		}
+	}
+	if a := todoNow(e.s, own.Todo.ID).Agents; len(a) != 0 {
+		t.Errorf("the extension's own to-do took %+v", a)
+	}
+	// A run the computer lists outside the space is taken as before.
+	if w := e.doAs(roleExtension, "PUT", "/api/v1/todos/"+own.Todo.ID+"/agents/server/s1", ""); w.Code != http.StatusOK {
+		t.Errorf("an extension takes a listed run: %d %s", w.Code, w.Body)
+	}
 }

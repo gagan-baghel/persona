@@ -1,6 +1,7 @@
 #if DEBUG
 // i18n-ignore-file: DEBUG-only made-up recording for screenshots
 import Foundation
+import PersonaWire
 #if os(iOS)
 import AVFoundation
 import UIKit
@@ -724,6 +725,300 @@ extension RecordingSamples {
         return lines.enumerated().map { i, text in
             RecordingSentence(start: Double(i) * share, end: Double(i) * share + share * 0.9, text: text)
         }
+    }
+
+    // MARK: Shared meeting material samples (`-showArtifactSample full|legacy|after|readonly|readonly-overview`)
+
+    /// Local recording ID for `-showArtifactSample full|legacy|after`.
+    static let artifactFullMeeting = UUID(uuidString: "00000000-0000-0000-0000-000000025440")!
+    /// Hub-only Feishu meeting bot recording ID for `-showArtifactSample readonly|readonly-overview`.
+    static let artifactReadOnlyMeeting = UUID(uuidString: "00000000-0000-0000-0000-000000025441")!
+
+    /// Installs offline mock recording, photos, and shared meeting material (example.com URLs and synthetic images only)
+    /// when `-showArtifactSample` is set on launch.
+    @MainActor static func installArtifactSampleIfAsked() {
+        guard let mode = UserDefaults.standard.string(forKey: "showArtifactSample"), !mode.isEmpty else {
+            if RecordingLibrary.shared.entry(artifactFullMeeting) != nil {
+                try? RecordingLibrary.shared.remove(artifactFullMeeting)
+            }
+            MeetingArtifacts.shared.clearSample(artifactFullMeeting)
+            MeetingArtifacts.shared.clearSample(artifactReadOnlyMeeting)
+            return
+        }
+        let targetID = mode.hasPrefix("readonly") ? artifactReadOnlyMeeting : artifactFullMeeting
+        let artifacts = sampleArtifacts()
+        let diagramPNG = sampleImageData(title: "Rollout Topology", subtitle: "Canary 5% -> 25% -> 100%", accent: .systemBlue)
+        let whiteboardPNG = sampleImageData(title: "Whiteboard Notes", subtitle: "Q3 Milestones & Owners", accent: .systemTeal)
+        MeetingArtifacts.shared.installSample(targetID, artifacts: artifacts, images: [2: diagramPNG])
+        let photo = MeetingPhoto(
+            n: 1,
+            id: "sample-photo-1",
+            at: 112,
+            mime: "image/png",
+            width: 320,
+            height: 240,
+            text: "Q3 release milestones whiteboard",
+            caption: "Whiteboard milestones",
+            cited: false
+        )
+        MeetingPhotos.shared.installSample(targetID, photos: [photo], images: ["sample-photo-1": whiteboardPNG])
+
+        guard !mode.hasPrefix("readonly") else { return }
+        let start = Date(timeIntervalSince1970: 1_800_250_000)
+        RecordingLibrary.shared.restore(artifactFullMeeting)
+        var entry = RecordingEntry(
+            id: artifactFullMeeting,
+            createdAt: start,
+            source: .phone,
+            title: "Q3 Launch Readiness Review",
+            active: false,
+            expectedSegments: 1
+        )
+        entry.meeting = RecordingMeeting(
+            eventID: "sample-q3-launch",
+            title: "Q3 Launch Readiness Review",
+            start: start,
+            end: start.addingTimeInterval(2400),
+            location: "Online Meeting",
+            attendees: ["Alex Chen", "Maya Lin", "Jordan Lee"]
+        )
+        entry.attendance = RecordingAttendance.room(.listener, private: false, photos: true, liveView: true)
+        entry.segments = [RecordingSegment(index: 0, start: 0, duration: 300, sentences: sampleArtifactSentences())]
+        try? RecordingLibrary.shared.save(entry)
+    }
+
+    /// Returns offline mock minutes and device for `RecordingMinutesModel` when `-showArtifactSample` is active.
+    static func artifactSampleMinutes(for id: UUID) -> (minutes: RecordingMinutes, device: String?)? {
+        guard id == artifactFullMeeting,
+              let mode = UserDefaults.standard.string(forKey: "showArtifactSample"),
+              !mode.isEmpty, !mode.hasPrefix("readonly") else { return nil }
+        return (sampleMinutes(overview: mode != "legacy"), "lark")
+    }
+
+    /// Returns an offline mock `KBDetailResponse` for `KnowledgeDetailView` when `-showArtifactSample readonly*` is active.
+    static func readOnlyDetailIfAsked(entry: KBEntry) -> KBDetailResponse? {
+        guard entry.kind == KBKind.recordings.rawValue,
+              entry.id.lowercased() == artifactReadOnlyMeeting.uuidString.lowercased(),
+              let mode = UserDefaults.standard.string(forKey: "showArtifactSample"),
+              mode.hasPrefix("readonly") else { return nil }
+        let overview = mode == "readonly-overview"
+        let minutes = sampleMinutes(overview: overview)
+        let segments = sampleArtifactSentences().map { KBRecordingSegment(start: $0.start, end: $0.end, text: $0.text, echo: false) }
+        var fields: [String: JSONValue] = [
+            "name": .string("Q3 Launch Readiness Review"),
+            "kind": .string("meeting"),
+            "device": .string("lark"),
+            "started_at": .string("2026-12-07T09:00:00Z"),
+            "duration_sec": .number(2400),
+            "one_line": .string("Online meeting reviewing release gates, regional canary failover, and vendor security sign-off."),
+        ]
+        installMeetingAttendanceSampleIfAsked(entry.id, meta: &fields)
+        let meta: JSONValue = .object(fields)
+        let detail = KBDetail(
+            kind: KBKind.recordings.rawValue,
+            id: entry.id,
+            path: "recordings/\(entry.id)",
+            meta: meta,
+            summary: nil,
+            minutes: minutes,
+            segments: segments
+        )
+        return KBDetailResponse(detail: detail)
+    }
+
+    /// `-showMeetingAttendanceSample running|participant|failed|nospeak|ended` (with `-showArtifactSample readonly`): the
+    /// Feishu meeting bot's Persona role (#28480) as a running meeting whose bot can speak shows it (Listener,
+    /// Participant, a switch the hub refused), as one whose bot can't speak, or after the meeting ended. Offline: no hub
+    /// is read, and a switch is taken as the hub would take it.
+    private static func installMeetingAttendanceSampleIfAsked(_ id: String, meta: inout [String: JSONValue]) {
+        #if os(iOS)
+        guard let mode = UserDefaults.standard.string(forKey: "showMeetingAttendanceSample"), !mode.isEmpty,
+              let recording = UUID(uuidString: id) else { return }
+        meta["attendance"] = .string(mode == "participant" ? "participant" : "listener")
+        if mode == "ended" { meta["ended_at"] = .string("2026-12-07T09:40:00Z") }
+        var state = HubMeetingAttendanceState()
+        state.hubRole = mode == "participant" ? .participant : .listener
+        state.canSpeak = mode != "nospeak" && mode != "ended"
+        state.roomEnded = mode == "ended"
+        if mode == "failed" { state.problem = HubMeetingAttendance.problem(HubMeetingAttendanceState.NoHub()) }
+        HubMeetingAttendance.shared.installSample(recording, state)
+        #endif
+    }
+
+    private static func sampleArtifacts() -> [RecordingArtifact] {
+        [
+            RecordingArtifact(
+                n: 1,
+                id: "ms-q3-checklist",
+                kind: "doc",
+                source: "magic_share",
+                at: 75,
+                sharer: "Alex Chen",
+                title: "Q3 Launch Checklist",
+                url: "https://example.com/docs/q3-launch-checklist",
+                content: "Release Gate Checklist\n1. Verify zero-downtime migration script on staging.\n2. Confirm canary rollback thresholds (<0.2% error rate).\n3. Publish customer migration guide 48 hours before rollout.",
+                cited: true
+            ),
+            RecordingArtifact(
+                n: 2,
+                id: "chat-img-topology",
+                kind: "image",
+                source: "chat",
+                at: 162,
+                sharer: "Maya Lin",
+                title: "Release Architecture Diagram",
+                caption: "Updated staging rollout topology",
+                note: "Shows regional canary stages and automated failover boundary.",
+                hasImage: true,
+                mime: "image/png",
+                width: 320,
+                height: 240,
+                cited: true
+            ),
+            RecordingArtifact(
+                n: 3,
+                id: "ms-vendor-security",
+                kind: "doc",
+                source: "magic_share",
+                at: 248,
+                sharer: "Jordan Lee",
+                title: "Vendor Security Questionnaire",
+                url: "https://example.com/docs/vendor-security",
+                unreadableReason: "Missing document read permission",
+                cited: false
+            ),
+        ]
+    }
+
+    private static func sampleArtifactSentences() -> [RecordingSentence] {
+        [
+            RecordingSentence(start: 15, end: 32, text: "Let's walk through the Q3 Launch Checklist and verify all release gates."),
+            RecordingSentence(start: 75, end: 98, text: "Canary rollback stays locked at 0.2% error rate across all staging regions."),
+            RecordingSentence(start: 162, end: 185, text: "Maya shared the updated rollout topology diagram in chat; regional failover looks solid."),
+            RecordingSentence(start: 210, end: 230, text: "Alex will publish the customer migration guide 48 hours before rollout."),
+            RecordingSentence(start: 248, end: 270, text: "We still need confirmation on the vendor security questionnaire timeline."),
+        ]
+    }
+
+    private static func sampleMinutes(overview: Bool) -> RecordingMinutes {
+        let refs: [RecordingMinutes.Reference] = [
+            RecordingMinutes.Reference(
+                n: 1, kind: "doc", title: "Q3 Launch Checklist",
+                url: "https://example.com/docs/q3-launch-checklist", sharer: "Alex Chen", at: 75, cited: true
+            ),
+            RecordingMinutes.Reference(
+                n: 2, kind: "image", title: "Release Architecture Diagram",
+                sharer: "Maya Lin", at: 162, cited: true, hasImage: true
+            ),
+            RecordingMinutes.Reference(
+                n: 3, kind: "doc", title: "Vendor Security Questionnaire",
+                url: "https://example.com/docs/vendor-security", sharer: "Jordan Lee", at: 248,
+                cited: false, unreadableReason: "Missing document read permission"
+            ),
+        ]
+        let points = [
+            RecordingMinutes.Item(text: "Zero-downtime migration passed staging dry runs.", at: 15, who: "Alex Chen", artifact: 1),
+            RecordingMinutes.Item(text: "Regional canary failover boundary verified against the topology diagram.", at: 162, who: "Maya Lin", artifact: 2),
+        ]
+        let decisions = [
+            RecordingMinutes.Item(text: "Keep canary rollback threshold at 0.2% error rate.", at: 75, artifact: 1),
+            RecordingMinutes.Item(text: "Roll out in three regional waves (5%, 25%, 100%).", at: 162, artifact: 2),
+        ]
+        let actions = [
+            RecordingMinutes.Item(text: "Publish customer migration guide 48 hours ahead of launch.", at: 210, who: "Alex Chen", by: "Wednesday", id: "a1", artifact: 1),
+            RecordingMinutes.Item(text: "Share regional alert dashboard links with on-call leads.", at: 220, who: "Maya Lin", by: "Thursday", id: "a2", artifact: 2),
+        ]
+        let openQuestions = [
+            RecordingMinutes.Item(text: "When will vendor security sign-off be finalized?", at: 248, artifact: 3),
+        ]
+        let cardOverview: RecordingMinutes.Overview? = overview ? RecordingMinutes.Overview(
+            headline: "Launch gates passed; three-wave regional rollout approved",
+            conclusions: [
+                RecordingMinutes.Overview.Line(
+                    text: "Staging migration passed and rollback threshold stays at 0.2%.",
+                    strong: ["0.2%"], at: 75, artifact: 1
+                ),
+                RecordingMinutes.Overview.Line(
+                    text: "Three-wave regional canary topology approved for launch week.",
+                    strong: ["Three-wave"], at: 162, artifact: 2
+                ),
+            ],
+            groups: [
+                RecordingMinutes.Overview.TopicGroup(
+                    title: "Release Readiness",
+                    topics: [
+                        RecordingMinutes.Overview.Topic(
+                            title: "Rollout Gates & Topology",
+                            icon: .release,
+                            bullets: [
+                                RecordingMinutes.Overview.Line(
+                                    text: "Zero-downtime migration script verified on staging.",
+                                    strong: ["Zero-downtime"], at: 15, artifact: 1, who: "Alex Chen"
+                                ),
+                                RecordingMinutes.Overview.Line(
+                                    text: "Keep canary rollback threshold at 0.2% error rate.",
+                                    strong: ["0.2%"], at: 75, artifact: 1, decision: true
+                                ),
+                                RecordingMinutes.Overview.Line(
+                                    text: "Roll out in three regional waves (5%, 25%, 100%).",
+                                    strong: ["5%, 25%, 100%"], at: 162, artifact: 2, decision: true
+                                ),
+                            ]
+                        ),
+                    ]
+                ),
+            ]
+        ) : nil
+        var minutes = RecordingMinutes(
+            title: "Q3 Launch Readiness Review",
+            when: "2026-12-07 09:00–09:40",
+            place: "Online Meeting",
+            attendees: ["Alex Chen", "Maya Lin", "Jordan Lee"],
+            points: points,
+            decisions: decisions,
+            actions: actions,
+            openQuestions: openQuestions,
+            overview: cardOverview,
+            references: refs
+        )
+        minutes.version = 1
+        return minutes
+    }
+
+    private static func sampleImageData(title: String, subtitle: String, accent: UIColor) -> Data {
+        let size = CGSize(width: 320, height: 240)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let image = renderer.image { ctx in
+            UIColor.secondarySystemBackground.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            let card = CGRect(x: 16, y: 16, width: size.width - 32, height: size.height - 32)
+            let path = UIBezierPath(roundedRect: card, cornerRadius: Theme.Radius.card)
+            accent.withAlphaComponent(0.14).setFill()
+            path.fill()
+            accent.setStroke()
+            path.lineWidth = 3
+            path.stroke()
+
+            let titleAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 22, weight: .bold),
+                .foregroundColor: accent,
+            ]
+            let subAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 15, weight: .medium),
+                .foregroundColor: UIColor.label,
+            ]
+            title.draw(at: CGPoint(x: 34, y: 74), withAttributes: titleAttrs)
+            subtitle.draw(at: CGPoint(x: 34, y: 118), withAttributes: subAttrs)
+
+            // Simple 3-node diagram bar
+            for index in 0..<3 {
+                let x = CGFloat(34 + index * 86)
+                let node = UIBezierPath(roundedRect: CGRect(x: x, y: 158, width: 68, height: 34), cornerRadius: Theme.Radius.badge)
+                accent.withAlphaComponent(0.25 + CGFloat(index) * 0.25).setFill()
+                node.fill()
+            }
+        }
+        return image.pngData() ?? Data()
     }
 }
 #endif

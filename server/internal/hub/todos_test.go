@@ -56,7 +56,7 @@ type Todo = assistant.Todo
 // hubCall is one of the apps' requests with the hub's token, through all of the hub's routes.
 func hubCall(h *Hub, method, path, body string) *httptest.ResponseRecorder {
 	req := todoRequest(method, path, strings.NewReader(body))
-	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	w := httptest.NewRecorder()
 	h.routes().ServeHTTP(w, req)
 	return w
@@ -199,10 +199,11 @@ func TestStartSessionAndSendMessageWithTodoID(t *testing.T) {
 	if w := hubCall(h, "POST", "/api/v1/sessions/macbook/s2/messages", `{"text":"hi","todo_id":"`+active.ID+`"}`); w.Code != http.StatusOK {
 		t.Fatalf("send: %d %s", w.Code, w.Body)
 	}
-	for _, sid := range []string{"s_new", "s2"} {
-		if s := sessionOf(h, m, sid); s.Todo == nil || s.Todo.ID != active.ID {
-			t.Fatalf("%s's todo = %+v", sid, s.Todo)
-		}
+	for _, sid := range []string{"s_new", "s2"} { // the lists' decoration follows the snapshot asynchronously (#25290)
+		waitFor(t, sid+" linked to the to-do in the lists", func() bool {
+			s := sessionOf(h, m, sid)
+			return s.Todo != nil && s.Todo.ID == active.ID
+		})
 	}
 	if got := todoNow(h, active.ID); len(got.Agents) != 2 || got.Agents[0].Title == "" {
 		t.Fatalf("todo = %+v", got)
@@ -282,7 +283,7 @@ func TestTodoHandoffReadOnlyForbidden(t *testing.T) {
 		{"POST", "/api/v1/sessions", `{"machine_id":"macbook","cwd":"/code","todo_id":"any_id"}`},
 	} {
 		req := todoRequest(c.method, c.path, strings.NewReader(c.body))
-		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header = http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		w := httptest.NewRecorder()
 		h.routes().ServeHTTP(w, req)
 		if w.Code != http.StatusForbidden {

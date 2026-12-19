@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_models
+
 package assistant
 
 import (
@@ -14,33 +16,28 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/secrets"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// secret_run (secret_run.go) and the hardening of cards with secret fields that came with it (#1137). The password
-// is a made-up value; every test checks it never shows up where it must not.
+// secret_run (secrets/secret_run.go) and the hardening of cards with secret fields that came with it (#1137). The password is a made-up value; every test checks it never shows up where it must not.
 
 const testPassword = "hunter2-SECRET-xyz"
 
-// secretRig is a manager with the fleet on, the assistant's computer "server" and the target "mac" (named "Mac
-// mini"), a node there that answers secret.run, and everything the manager writes, logs or tells kept for a look.
+// secretRig is a manager with the fleet on, the assistant's computer "server" and the target "mac" (a desktop machine), a node there that answers secret.run, and everything the manager writes, logs or tells kept for a look.
 type secretRig struct {
-	t   *testing.T
-	s   *Service
-	f   *fakeHub
-	mem *fleetMem
-
-	mu       sync.Mutex
-	logs     strings.Builder
-	checks   int
-	runs     []proto.SecretRunParams
-	checkErr error
-	runErr   error
-	results  func(p proto.SecretRunParams) []proto.SecretRunResult // the node's results (nil: each command exits 0, echoing the password)
-	ended    []string                                              // what the channels were told (fleetEnded), as JSON
-	resolved []string                                              // what the assistant was told (InteractionResolved), as JSON
-	owner    int                                                   // interactions.owner_action calls
+	t                *testing.T
+	s                *Service
+	f                *fakeHub
+	mem              *fleetMem
+	mu               sync.Mutex
+	logs             strings.Builder
+	checks, owner    int
+	runs             []proto.SecretRunParams
+	checkErr, runErr error
+	results          func(p proto.SecretRunParams) []proto.SecretRunResult // the node's results (nil: each command exits 0, echoing the password)
+	ended, resolved  []string                                              // what channels (fleetEnded) and assistant (InteractionResolved) were told, as JSON
 }
 
 // newSecretRig is a secretRig on store st (nil: its in-memory interactions table, mem).
@@ -63,6 +60,7 @@ func newSecretRig(t *testing.T, st Store) *secretRig {
 		st = r.mem
 	}
 	r.s = withSettings(t, r.f, New(Options{Hub: r.f, Store: func() Store { return st }, Logf: r.logf, Devices: d}))
+	setSettings(t, r.s, func(v *Settings) { off := false; v.ToolFolding = &off }) // legacy secret_run flow fixture (#23568)
 	r.s.fleetEnded = func(ix proto.Interaction, res *proto.Resolution) {
 		b, _ := json.Marshal(map[string]any{"ix": ix, "resolution": res})
 		r.mu.Lock()
@@ -128,14 +126,6 @@ func (r *secretRig) wantNoRun() {
 	}
 }
 
-// resultText is a tool result's text.
-func resultText(res proto.ToolResult) string {
-	if len(res.Content) == 0 {
-		return ""
-	}
-	return res.Content[0].Text
-}
-
 // call runs secret_run as the main conversation on "server" calls it; its result comes on the channel.
 func (r *secretRig) call(args string) chan proto.ToolResult {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -190,7 +180,7 @@ func (r *secretRig) post(id, body string) *httptest.ResponseRecorder {
 }
 
 // outcome is the call's JSON result.
-func (r *secretRig) outcome(done chan proto.ToolResult) (secretRunOutcome, string) {
+func (r *secretRig) outcome(done chan proto.ToolResult) (secrets.RunOutcome, string) {
 	r.t.Helper()
 	select {
 	case res := <-done:
@@ -198,14 +188,14 @@ func (r *secretRig) outcome(done chan proto.ToolResult) (secretRunOutcome, strin
 		if res.IsError {
 			r.t.Fatalf("secret_run failed: %s", text)
 		}
-		var out secretRunOutcome
+		var out secrets.RunOutcome
 		if err := json.Unmarshal([]byte(text), &out); err != nil {
 			r.t.Fatalf("result %q: %v", text, err)
 		}
 		return out, text
 	case <-time.After(5 * time.Second):
 		r.t.Fatal("secret_run did not return")
-		return secretRunOutcome{}, ""
+		return secrets.RunOutcome{}, ""
 	}
 }
 
@@ -285,7 +275,7 @@ func TestSecretRunRunsWithAPasswordNothingElseSees(t *testing.T) {
 		t.Fatalf("answer: %d %s", w.Code, w.Body)
 	}
 	out, text := r.outcome(done)
-	if out.Status != secretRan || out.Machine != "Mac mini" || len(out.Results) != 2 || !strings.Contains(out.Message, "Ran 2 commands on Mac mini") {
+	if out.Status != secrets.StatusRan || out.Machine != "Mac mini" || len(out.Results) != 2 || !strings.Contains(out.Message, "Ran 2 commands on Mac mini") {
 		t.Fatalf("outcome = %s", text)
 	}
 	if r0 := out.Results[0]; r0.Command != input.Commands[0] || r0.Output != "" || !r0.OutputWithheld {
@@ -342,7 +332,7 @@ func TestSecretRunKeepsNoPasswordInPostgres(t *testing.T) {
 	if w := r.post(ix.ID, `{"allow":true,"values":{"password":"`+testPassword+`","note":"undeclared-SECRET-abc"}}`); w.Code != http.StatusOK {
 		t.Fatalf("answer: %d %s", w.Code, w.Body)
 	}
-	if out, text := r.outcome(done); out.Status != secretRan {
+	if out, text := r.outcome(done); out.Status != secrets.StatusRan {
 		t.Fatalf("outcome = %s", text)
 	}
 	recs, err := database.Interactions(context.Background(), "server", "s1", 50)
@@ -369,9 +359,7 @@ func TestSecretRunKeepsNoPasswordInPostgres(t *testing.T) {
 
 // Not filled in in time after being viewed: expired, and the node never runs anything.
 func TestSecretRunExpiresWithoutRunning(t *testing.T) {
-	old := secretRunCardWait
-	secretRunCardWait = 250 * time.Millisecond
-	t.Cleanup(func() { secretRunCardWait = old })
+	shorten(t, &secretRunCardWait, 25*time.Millisecond)
 	r := newSecretRig(t, nil)
 	done := r.call(secretArgs)
 	ix := r.card()
@@ -386,7 +374,7 @@ func TestSecretRunExpiresWithoutRunning(t *testing.T) {
 		t.Fatal("markInteractionSeen returned false")
 	}
 	out, text := r.outcome(done)
-	if out.Status != secretExpired || len(out.Results) != 0 {
+	if out.Status != secrets.StatusExpired || len(out.Results) != 0 {
 		t.Fatalf("outcome = %s", text)
 	}
 	r.wantNoRun()
@@ -403,7 +391,7 @@ func TestSecretRunDeclined(t *testing.T) {
 	if w := r.post(ix.ID, `{"allow":false}`); w.Code != http.StatusOK {
 		t.Fatalf("decline: %d %s", w.Code, w.Body)
 	}
-	if out, text := r.outcome(done); out.Status != secretDeclined {
+	if out, text := r.outcome(done); out.Status != secrets.StatusDeclined {
 		t.Fatalf("outcome = %s", text)
 	}
 	r.wantNoRun()
@@ -418,7 +406,7 @@ func TestSecretRunDismissedIsDeclined(t *testing.T) {
 	if w := r.post(ix.ID, `{"dismiss":true}`); w.Code != http.StatusOK {
 		t.Fatalf("dismiss: %d %s", w.Code, w.Body)
 	}
-	if out, text := r.outcome(done); out.Status != secretDeclined || !strings.Contains(out.Message, "closed the password card") {
+	if out, text := r.outcome(done); out.Status != secrets.StatusDeclined || !strings.Contains(out.Message, "closed the password card") {
 		t.Fatalf("outcome = %s", text)
 	}
 	r.wantNoRun()
@@ -440,6 +428,7 @@ func TestSecretRunDismissAfterTheDeadlineIsExpired(t *testing.T) {
 	f.devices = []Device{{ID: "server", Name: "Server", Online: true}, {ID: "mac", Name: "Mac mini", Online: true}}
 	f.answerNode(proto.MethodSecretRun, func(string, json.RawMessage) (any, error) { return map[string]any{"ok": true}, nil })
 	s := newTestService(t, f) // no fleet: the card waits for an answer through Action only
+	setSettings(t, s, func(v *Settings) { off := false; v.ToolFolding = &off })
 	done := make(chan proto.ToolResult, 1)
 	go func() {
 		done <- s.Tool(context.Background(), ToolCall{Name: "secret_run", MachineID: "server", SessionID: "s1", Arguments: json.RawMessage(secretArgs)})
@@ -452,25 +441,12 @@ func TestSecretRunDismissAfterTheDeadlineIsExpired(t *testing.T) {
 	}
 	select {
 	case res := <-done:
-		var out secretRunOutcome
-		if err := json.Unmarshal([]byte(resultText(res)), &out); err != nil || out.Status != secretExpired {
+		var out secrets.RunOutcome
+		if err := json.Unmarshal([]byte(resultText(res)), &out); err != nil || out.Status != secrets.StatusExpired {
 			t.Fatalf("result %q (%v), want expired", resultText(res), err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("secret_run did not return")
-	}
-}
-
-// Dismissed before the deadline: the user closed the card; at it, or a moment before by another clock: it expired.
-func TestSecretRunDismissal(t *testing.T) {
-	expires := time.Now()
-	for _, c := range []struct {
-		at   time.Duration
-		want string
-	}{{-10 * time.Minute, secretDeclined}, {-3 * time.Second, secretDeclined}, {-time.Second, secretExpired}, {0, secretExpired}, {time.Minute, secretExpired}} {
-		if got, _ := secretRunDismissal(proto.Resolution{Dismiss: true}, expires.Add(c.at), expires); got != c.want {
-			t.Errorf("dismissed %v from the deadline: %s, want %s", c.at, got, c.want)
-		}
 	}
 }
 
@@ -493,7 +469,7 @@ func TestSecretRunAllowWithoutPasswordStaysPending(t *testing.T) {
 	default:
 	}
 	r.post(ix.ID, `{"allow":false}`)
-	if out, text := r.outcome(done); out.Status != secretDeclined {
+	if out, text := r.outcome(done); out.Status != secrets.StatusDeclined {
 		t.Fatalf("outcome = %s", text)
 	}
 	r.wantNoRun()
@@ -516,7 +492,7 @@ func TestSecretRunRefusesAnswersNotTypedOnTheCard(t *testing.T) {
 				t.Fatal(err)
 			}
 			out, text := r.outcome(done)
-			if out.Status != secretRefused {
+			if out.Status != secrets.StatusRefused {
 				t.Fatalf("outcome = %s", text)
 			}
 			r.wantNoRun()
@@ -547,7 +523,7 @@ func TestSecretRunChannelCanOnlyDecline(t *testing.T) {
 	} else if m, _ := res.(map[string]any); m["ok"] != true {
 		t.Fatalf("decline = %v", res)
 	}
-	if out, text := r.outcome(done); out.Status != secretDeclined {
+	if out, text := r.outcome(done); out.Status != secrets.StatusDeclined {
 		t.Fatalf("outcome = %s", text)
 	}
 	r.wantNoRun()
@@ -562,7 +538,7 @@ func TestSecretRunFailures(t *testing.T) {
 		results func(proto.SecretRunParams) []proto.SecretRunResult
 		runErr  error
 		want    []string
-		check   func(t *testing.T, out secretRunOutcome)
+		check   func(t *testing.T, out secrets.RunOutcome)
 	}{
 		"exit": {results: func(p proto.SecretRunParams) []proto.SecretRunResult {
 			return []proto.SecretRunResult{{Command: p.Commands[0]}, {Command: p.Commands[1], ExitCode: 3, Output: "no"}}
@@ -573,16 +549,16 @@ func TestSecretRunFailures(t *testing.T) {
 		"node error": {runErr: errors.New("connection lost"), want: []string{"failed after the user approved: connection lost"}},
 		"output with the password": {results: func(p proto.SecretRunParams) []proto.SecretRunResult {
 			return []proto.SecretRunResult{{Command: p.Commands[0], Output: "home: /Users/" + testPassword}, {Command: p.Commands[1], Output: "ok"}}
-		}, check: func(t *testing.T, out secretRunOutcome) {
+		}, check: func(t *testing.T, out secrets.RunOutcome) {
 			if a, b := out.Results[0], out.Results[1]; a.Output != "" || !a.OutputWithheld || b.Output != "ok" || b.OutputWithheld {
 				t.Fatalf("results %+v: want the first withheld, the second whole", out.Results)
 			}
 		}, want: []string{"output of command 1 was withheld"}},
 		"long output": {results: func(p proto.SecretRunParams) []proto.SecretRunResult {
 			return []proto.SecretRunResult{{Command: p.Commands[0], Output: long}, {Command: p.Commands[1]}}
-		}, check: func(t *testing.T, out secretRunOutcome) {
+		}, check: func(t *testing.T, out secrets.RunOutcome) {
 			o := out.Results[0]
-			if !o.Truncated || len([]rune(o.Output)) != secretRunOutputRunes || !strings.HasSuffix(o.Output, "b") {
+			if !o.Truncated || len([]rune(o.Output)) != secrets.OutputRunes || !strings.HasSuffix(o.Output, "b") {
 				t.Fatalf("output %d runes, truncated %v", len([]rune(o.Output)), o.Truncated)
 			}
 		}},
@@ -594,9 +570,9 @@ func TestSecretRunFailures(t *testing.T) {
 			ix := r.card()
 			r.post(ix.ID, `{"allow":true,"values":{"password":"`+testPassword+`"}}`)
 			out, text := r.outcome(done)
-			wantStatus := secretFailed
+			wantStatus := secrets.StatusFailed
 			if c.check != nil {
-				wantStatus = secretRan
+				wantStatus = secrets.StatusRan
 				c.check(t, out)
 			}
 			if out.Status != wantStatus {
@@ -608,53 +584,6 @@ func TestSecretRunFailures(t *testing.T) {
 				}
 			}
 			r.noLeak(text, testPassword)
-		})
-	}
-}
-
-// What is checked before any card: the arguments, the machine, and whether its node can run it at all.
-func TestSecretRunChecksBeforeTheCard(t *testing.T) {
-	for name, c := range map[string]struct {
-		args     string
-		checkErr error
-		want     string
-	}{
-		"no -S":          {args: `{"machine":"mac","purpose":"p","commands":["sudo launchctl list"]}`, want: "sudo -S -k -p ''"},
-		"no -S later":    {args: `{"machine":"mac","purpose":"p","commands":["true","cd /tmp && sudo -k rm x"]}`, want: "command 2 calls sudo without -S"},
-		"six commands":   {args: `{"machine":"mac","purpose":"p","commands":["a","b","c","d","e","f"]}`, want: "1 to 5"},
-		"no commands":    {args: `{"machine":"mac","purpose":"p","commands":[]}`, want: "1 to 5"},
-		"two lines":      {args: `{"machine":"mac","purpose":"p","commands":["true\nrm -rf x"]}`, want: "character 5 is U+000A"},
-		"escape":         {args: `{"machine":"mac","purpose":"p","commands":["echo \u001b[2Khidden"]}`, want: "command 1 cannot go on the card: character 6 is U+001B"},
-		"bidi":           {args: `{"machine":"mac","purpose":"p","commands":["echo \u202eevil"]}`, want: "character 6 is U+202E"},
-		"line separator": {args: `{"machine":"mac","purpose":"p","commands":["true \u2028# ; rm -rf x"]}`, want: "character 6 is U+2028"},
-		"zero width":     {args: `{"machine":"mac","purpose":"p","commands":["brew\u200b services start x"]}`, want: "character 5 is U+200B"},
-		"no-break space": {args: `{"machine":"mac","purpose":"p","commands":["true","ls\u00a0/tmp"]}`, want: "command 2 cannot go on the card: character 3 is U+00A0"},
-		"cyrillic":       {args: `{"machine":"mac","purpose":"p","commands":["ec\u0430o hi"]}`, want: "character 3 is U+0430"},
-		"purpose zw":     {args: `{"machine":"mac","purpose":"why\u200b","commands":["true"]}`, want: "purpose"},
-		"two sudo":       {args: `{"machine":"mac","purpose":"p","commands":["sudo -S -k -p '' a && sudo -S -k -p '' b"]}`, want: "calls sudo 2 times"},
-		"sudo in a pipe": {args: `{"machine":"mac","purpose":"p","commands":["echo x | sudo -S -k -p '' tee /etc/x"]}`, want: "after a pipe"},
-		"no machine":     {args: `{"purpose":"p","commands":["true"]}`, want: "machine must name"},
-		"timeout wraps":  {args: `{"machine":"mac","purpose":"p","commands":["true"],"timeout_seconds":18446744074}`, want: "1 to 1800"},
-		"too long":       {args: `{"machine":"mac","purpose":"p","commands":["` + strings.Repeat("x", 1001) + `"]}`, want: "longer than 1000"},
-		"no purpose":     {args: `{"machine":"mac","commands":["true"]}`, want: "purpose"},
-		"purpose lines":  {args: `{"machine":"mac","purpose":"why\n$ true","commands":["true"]}`, want: "purpose"},
-		"timeout":        {args: `{"machine":"mac","purpose":"p","commands":["true"],"timeout_seconds":1801}`, want: "1 to 1800"},
-		"delivery":       {args: `{"machine":"mac","purpose":"p","commands":["true"],"delivery":"askpass"}`, want: "only stdin"},
-		"machine":        {args: `{"machine":"nowhere","purpose":"p","commands":["true"]}`, want: "unknown machine"},
-		"node":           {args: `{"machine":"mac","purpose":"p","commands":["true"]}`, checkErr: errors.New("unknown method secret.run"), want: "unknown method secret.run"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := newSecretRig(t, nil)
-			r.checkErr = c.checkErr
-			res := <-r.call(c.args)
-			text := resultText(res)
-			if !res.IsError || !strings.Contains(text, c.want) {
-				t.Fatalf("result %v %q, want an error with %q", res.IsError, text, c.want)
-			}
-			if len(r.s.pendingQuestions()) != 0 || len(r.s.pendingInteractions()) != 0 {
-				t.Fatal("a card went up")
-			}
-			r.wantNoRun()
 		})
 	}
 }
@@ -819,7 +748,7 @@ func TestSecretRunRefusesAPasswordWithAControlCharacter(t *testing.T) {
 		t.Fatalf("answer: %d %s", w.Code, w.Body)
 	}
 	out, text := r.outcome(done)
-	if out.Status != secretRefused || !strings.Contains(out.Message, "control character") {
+	if out.Status != secrets.StatusRefused || !strings.Contains(out.Message, "control character") {
 		t.Fatalf("outcome = %s", text)
 	}
 	r.wantNoRun()
@@ -836,7 +765,7 @@ func TestSecretRunRefusesAPasswordTooLong(t *testing.T) {
 		t.Fatalf("answer: %d %s", w.Code, w.Body)
 	}
 	out, text := r.outcome(done)
-	if out.Status != secretRefused || !strings.Contains(out.Message, "nothing ran") {
+	if out.Status != secrets.StatusRefused || !strings.Contains(out.Message, "nothing ran") {
 		t.Fatalf("outcome = %s", text)
 	}
 	r.wantNoRun()
@@ -855,18 +784,22 @@ func TestSecretRunNamesTheComputerUnambiguously(t *testing.T) {
 			r.f.mu.Lock()
 			r.f.devices = append(r.f.devices, other)
 			r.f.mu.Unlock()
-			r.call(secretArgs)
-			ix := r.card()
-			var input struct {
-				MachineName string `json:"machine_name"`
-			}
-			_ = json.Unmarshal(ix.ToolInput, &input)
-			want := "Mac mini (mac)"
-			if name == "no other match" {
+			args, want := secretArgs, "Mac mini (mac)"
+			if name == "same name" {
+				if res := <-r.call(secretArgs); !res.IsError || !strings.Contains(resultText(res), "unknown machine") {
+					t.Fatalf("duplicate name = %+v, want refusal", res)
+				}
+				r.wantNoRun()
+				args = strings.Replace(secretArgs, `"Mac mini"`, `"mac"`, 1)
+			} else if name == "no other match" {
 				want = "Mac mini"
 			}
-			if input.MachineName != want || !strings.Contains(ix.Summary, want) {
-				t.Fatalf("machine_name %q, summary %q; want %q", input.MachineName, ix.Summary, want)
+			r.call(args)
+			ix := r.card()
+			var input map[string]any
+			_ = json.Unmarshal(ix.ToolInput, &input)
+			if input["machine_name"] != want || !strings.Contains(ix.Summary, want) {
+				t.Fatalf("machine_name %q, summary %q; want %q", input["machine_name"], ix.Summary, want)
 			}
 		})
 	}
@@ -903,4 +836,308 @@ func TestSecretRunCallEndsWithItsConnection(t *testing.T) {
 		t.Fatalf("a late answer: %d %s, want 410", w.Code, w.Body)
 	}
 	r.wantNoRun()
+}
+
+const secretRunEnvArgs = `{"machine":"Mac mini","purpose":"Authenticate the one-off LAN CLI",` +
+	`"commands":["printf 'first\\n'","printf 'second\\n'"],"delivery":"env"}`
+
+// secretRunEnvCard accepts either a card or an early tool result. On the untouched base the early result makes the
+// missing env support a prompt assertion failure instead of a timeout waiting for a card that can never appear.
+func secretRunEnvCard(t *testing.T, r *secretRig, done chan proto.ToolResult) proto.Interaction {
+	t.Helper()
+	var ix proto.Interaction
+	var early *proto.ToolResult
+	waitFor(t, "the env password card or an early refusal", func() bool {
+		select {
+		case res := <-done:
+			early = &res
+			return true
+		default:
+		}
+		questions := r.s.pendingQuestions()
+		if len(questions) != 1 {
+			return false
+		}
+		got, ok := r.s.pendingIx(questions[0].ID)
+		ix = got
+		return ok
+	})
+	if early != nil {
+		t.Fatalf("env delivery returned before a fresh password card: %s", resultText(*early))
+	}
+	waitAnnounced(t, r.f, ix.ID)
+	return ix
+}
+
+// secretRunEnvPost answers through the manager route with the vouched full-device approval by default. Passing nil
+// simulates an older client that cannot prove it rendered the env card.
+func secretRunEnvPost(t *testing.T, r *secretRig, id, body string, proof ...*assistantwire.HandoffApprover) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/interactions/"+id+"/resolve", strings.NewReader(body))
+	if len(proof) == 0 {
+		proof = append(proof, &assistantwire.HandoffApprover{DeviceID: "device-env", DeviceName: "Phone"})
+	}
+	if proof[0] != nil {
+		req = req.WithContext(assistantwire.WithHandoffApprover(req.Context(), *proof[0]))
+	}
+	w := httptest.NewRecorder()
+	r.s.fleetHandler(http.NotFoundHandler()).ServeHTTP(w, req)
+	return w
+}
+
+func secretRunEnvSummaryWarns(summary string, phrases []string) bool {
+	if !strings.Contains(summary, "PERSONA_SECRET") {
+		return false
+	}
+	lower := strings.ToLower(summary)
+	for _, phrase := range phrases {
+		if strings.Contains(lower, strings.ToLower(phrase)) {
+			return true
+		}
+	}
+	return false
+}
+
+// A complete env run carries delivery in preflight before the password is typed, shows the risk on the server
+// summary, and sends the exact approved commands and one-use password to the node. Manager-side output and history
+// retain the same withholding and redaction as stdin.
+func TestSecretRunEnvRunsOnlyAfterFreshWarningAndApproval(t *testing.T) {
+	r := newSecretRig(t, nil)
+	r.f.mu.Lock()
+	r.f.hello.Locale = "en"
+	r.f.mu.Unlock()
+	var checkDeliveries, runDeliveries []string
+	r.f.answerNode(proto.MethodSecretRun, func(machine string, params json.RawMessage) (any, error) {
+		var wire struct {
+			Check    bool   `json:"check"`
+			Delivery string `json:"delivery"`
+		}
+		_ = json.Unmarshal(params, &wire)
+		r.mu.Lock()
+		if wire.Check {
+			checkDeliveries = append(checkDeliveries, wire.Delivery)
+		} else {
+			runDeliveries = append(runDeliveries, wire.Delivery)
+		}
+		r.mu.Unlock()
+		return r.node(machine, params)
+	})
+
+	done := r.call(secretRunEnvArgs)
+	ix := secretRunEnvCard(t, r, done)
+	r.mu.Lock()
+	checks := append([]string(nil), checkDeliveries...)
+	r.mu.Unlock()
+	if len(checks) != 1 || checks[0] != "env" {
+		secretRunEnvPost(t, r, ix.ID, `{"allow":false}`)
+		t.Fatalf("preflight deliveries before typing = %v, want exactly [env]", checks)
+	}
+	var input struct {
+		Delivery string   `json:"delivery"`
+		Commands []string `json:"commands"`
+	}
+	if err := json.Unmarshal(ix.ToolInput, &input); err != nil {
+		t.Fatal(err)
+	}
+	if input.Delivery != "env" || len(input.Commands) != 2 {
+		t.Fatalf("env tool_input = %s", ix.ToolInput)
+	}
+	if !secretRunEnvSummaryWarns(ix.Summary, []string{"every command", "each command", "all commands"}) {
+		t.Fatalf("env summary %q does not warn that every listed command receives PERSONA_SECRET", ix.Summary)
+	}
+	for _, command := range []string{"printf 'first\\n'", "printf 'second\\n'"} {
+		if !strings.Contains(ix.Summary, "\n$ "+command) {
+			t.Fatalf("env summary %q omits approved command %q", ix.Summary, command)
+		}
+	}
+	if w := secretRunEnvPost(t, r, ix.ID, `{"allow":true,"values":{"password":"`+testPassword+`"}}`, nil); w.Code != http.StatusForbidden ||
+		!strings.Contains(w.Body.String(), "secret_run_env_elsewhere") {
+		t.Fatalf("an older client's unfeatured env approval: %d %s", w.Code, w.Body)
+	}
+	if _, pending := r.s.pendingIx(ix.ID); !pending {
+		t.Fatal("an unfeatured env approval consumed the card")
+	}
+	if checks, runs, _ := r.counts(); checks != 1 || runs != 0 {
+		t.Fatalf("an unfeatured env approval reached execution: checks %d, runs %d", checks, runs)
+	}
+	if w := secretRunEnvPost(t, r, ix.ID, `{"allow":true,"values":{"password":"`+testPassword+`"}}`); w.Code != 200 {
+		t.Fatalf("answer: %d %s", w.Code, w.Body)
+	}
+	out, text := r.outcome(done)
+	if out.Status != secrets.StatusRan || len(out.Results) != 2 {
+		t.Fatalf("env outcome = %s", text)
+	}
+	for i, result := range out.Results {
+		if result.Command != input.Commands[i] || result.Output != "" || !result.OutputWithheld {
+			t.Errorf("env result %d = %+v, want approved command and withheld password-bearing output", i+1, result)
+		}
+	}
+	r.mu.Lock()
+	if len(r.runs) != 1 {
+		r.mu.Unlock()
+		t.Fatalf("node runs = %d, want one", len(r.runs))
+	}
+	run := r.runs[0]
+	runs := append([]string(nil), runDeliveries...)
+	r.mu.Unlock()
+	if string(run.Password) != testPassword || len(run.Commands) != 2 || len(runs) != 1 || runs[0] != "env" {
+		t.Fatalf("node run = %+v, delivery fields %v", run, runs)
+	}
+
+	if w := secretRunEnvPost(t, r, ix.ID, `{"allow":true,"values":{"password":"another-SECRET-pw"}}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"already":true`) {
+		t.Fatalf("second env answer: %d %s", w.Code, w.Body)
+	}
+	if checks, runs, _ := r.counts(); checks != 1 || runs != 1 {
+		t.Fatalf("after replay: checks %d, runs %d; want one each", checks, runs)
+	}
+	status, kept, _ := r.mem.InteractionOutcome(context.Background(), ix.ID)
+	if status != "resolved" || kept == nil || kept.Values["password"] != redactedValue || len(kept.Values) != 1 {
+		t.Fatalf("env history: %s %+v", status, kept)
+	}
+	waitFor(t, "the env answer told to the assistant", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return len(r.resolved) > 0
+	})
+	r.noLeak(text, testPassword, "another-SECRET-pw")
+}
+
+// Similar spellings are not silent aliases for the deliberate env opt-in.
+func TestSecretRunRefusesUnknownDeliveryBeforeCardOrRun(t *testing.T) {
+	for _, delivery := range []string{"environment", "ENV", "env "} {
+		t.Run(delivery, func(t *testing.T) {
+			r := newSecretRig(t, nil)
+			args := `{"machine":"Mac mini","purpose":"One-off authentication","commands":["true"],"delivery":"` + delivery + `"}`
+			res := <-r.call(args)
+			text := resultText(res)
+			if !res.IsError || !strings.Contains(text, "delivery") {
+				t.Fatalf("unknown delivery result = %q, want a delivery refusal", text)
+			}
+			if len(r.s.pendingQuestions()) != 0 || len(r.s.pendingInteractions()) != 0 {
+				t.Fatal("unknown delivery created a card")
+			}
+			if checks, runs, _ := r.counts(); checks != 0 || runs != 0 {
+				t.Fatalf("unknown delivery reached the node: checks %d, runs %d", checks, runs)
+			}
+		})
+	}
+}
+
+// Env delivery needs this run's newly typed password. Remembered and assistant answers are rejected even if they carry
+// a value; quick approval surfaces have no fresh field value and cannot run either.
+func TestSecretRunEnvRequiresFreshPerRunPasswordAnswer(t *testing.T) {
+	yes := true
+	cases := []struct {
+		name       string
+		resolution proto.Resolution
+	}{
+		{name: "remembered", resolution: proto.Resolution{Allow: &yes, Values: map[string]string{"password": testPassword}, Remembered: true}},
+		{name: "assistant", resolution: proto.Resolution{Allow: &yes, Values: map[string]string{"password": testPassword}, AnsweredBy: proto.AnsweredByAssistant}},
+	}
+	for _, source := range []string{"quick", "notification", "Live Activity", "Siri"} {
+		cases = append(cases, struct {
+			name       string
+			resolution proto.Resolution
+		}{name: source, resolution: proto.Resolution{Allow: &yes}})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSecretRig(t, nil)
+			done := r.call(secretRunEnvArgs)
+			ix := secretRunEnvCard(t, r, done)
+			if err := r.s.resolveApproved(context.Background(), ix.ID, tc.resolution, &assistantwire.HandoffApprover{DeviceID: "device-env", DeviceName: "Phone"}); err != nil {
+				// A fieldless approval is already invalid at the interaction boundary. It never reaches the tool;
+				// decline the still-pending card so this case also leaves no work behind.
+				secretRunEnvPost(t, r, ix.ID, `{"allow":false}`)
+				if out, text := r.outcome(done); out.Status != secrets.StatusDeclined {
+					t.Fatalf("cleanup after a fieldless env refusal = %s", text)
+				}
+				r.wantNoRun()
+				r.noLeak(err.Error(), testPassword)
+				return
+			}
+			out, text := r.outcome(done)
+			if out.Status != secrets.StatusRefused {
+				t.Fatalf("non-fresh env answer = %s, want refused", text)
+			}
+			r.wantNoRun()
+			r.noLeak(text, testPassword)
+		})
+	}
+}
+
+// A channel may decline env delivery but may not supply its password or consume the card's owner action with Run.
+func TestSecretRunEnvChannelCanOnlyDecline(t *testing.T) {
+	r := newSecretRig(t, nil)
+	done := r.call(secretRunEnvArgs)
+	ix := secretRunEnvCard(t, r, done)
+	yes, no := true, false
+	if _, err := r.s.channelResolve(context.Background(), "chat", ix.ID,
+		proto.Resolution{Allow: &yes, Values: map[string]string{"password": testPassword}}, "press-env-1"); err == nil {
+		t.Fatal("a channel's env Run was accepted")
+	}
+	if _, pending := r.s.pendingIx(ix.ID); !pending {
+		t.Fatal("the refused env Run ended the card")
+	}
+	if _, _, owner := r.counts(); owner != 0 {
+		t.Fatalf("the refused env Run consumed %d owner actions", owner)
+	}
+	if _, err := r.s.channelResolve(context.Background(), "chat", ix.ID, proto.Resolution{Allow: &no}, "press-env-2"); err != nil {
+		t.Fatal(err)
+	}
+	if out, text := r.outcome(done); out.Status != secrets.StatusDeclined {
+		t.Fatalf("channel env decline = %s", text)
+	}
+	r.wantNoRun()
+	r.noLeak("", testPassword)
+}
+
+func TestSecretRunEnvDeclined(t *testing.T) {
+	r := newSecretRig(t, nil)
+	done := r.call(secretRunEnvArgs)
+	ix := secretRunEnvCard(t, r, done)
+	secretRunEnvPost(t, r, ix.ID, `{"allow":false}`)
+	if out, text := r.outcome(done); out.Status != secrets.StatusDeclined {
+		t.Fatalf("env decline = %s", text)
+	}
+	r.wantNoRun()
+}
+
+func TestSecretRunEnvRejectsHandoffOnlyScopedApprover(t *testing.T) {
+	r := newSecretRig(t, nil)
+	done := r.call(secretRunEnvArgs)
+	ix := secretRunEnvCard(t, r, done)
+	body := fmt.Sprintf(`{"allow":true,"values":{"password":%q}}`, testPassword)
+	handoffOnly := &assistantwire.HandoffApprover{DeviceID: "device-env", DeviceName: "Phone", Scoped: true, SecretHandoff: true}
+	if w := secretRunEnvPost(t, r, ix.ID, body, handoffOnly); w.Code != http.StatusForbidden {
+		t.Fatalf("handoff-only scoped approver on secret_run env = %d %s, want 403", w.Code, w.Body.String())
+	}
+	if _, pending := r.s.pendingIx(ix.ID); !pending {
+		t.Fatal("refused cross-feature env approval consumed the card")
+	}
+	secretRunEnvPost(t, r, ix.ID, `{"allow":false}`)
+	if out, text := r.outcome(done); out.Status != secrets.StatusDeclined {
+		t.Fatalf("cleanup decline = %s", text)
+	}
+	r.wantNoRun()
+}
+
+func TestSecretRunEnvExpiresWithoutRunning(t *testing.T) {
+	old := secretRunCardWait
+	secretRunCardWait = 300 * time.Millisecond
+	t.Cleanup(func() { secretRunCardWait = old })
+	r := newSecretRig(t, nil)
+	done := r.call(secretRunEnvArgs)
+	ix := secretRunEnvCard(t, r, done)
+	// Once viewed in the app, the countdown starts and expires it.
+	if !r.s.markInteractionSeen(context.Background(), ix.ID) {
+		t.Fatal("markInteractionSeen returned false")
+	}
+	if out, text := r.outcome(done); out.Status != secrets.StatusExpired {
+		t.Fatalf("unanswered env card = %s", text)
+	}
+	r.wantNoRun()
+	if status, _, _ := r.mem.InteractionOutcome(context.Background(), ix.ID); status != "expired" {
+		t.Fatalf("env card history = %s, want expired", status)
+	}
 }

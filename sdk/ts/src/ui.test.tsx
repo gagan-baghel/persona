@@ -1,7 +1,7 @@
 /** @jsxImportSource @persona/extension */
 import { describe, expect, test } from "bun:test";
 import {
-  Button, Code, Grid, Graph, Map as MapView, Progress, Section, Text, View, callback, createElement, mount, useEffect, useFetch, useInterval, useState,
+  Button, Code, Field, Grid, Graph, Map as MapView, Progress, Section, Text, View, callback, createElement, mount, useEffect, useFetch, useInterval, useState,
   type TimerAdapter, type Renderer, type UIEvent,
 } from "./ui.ts";
 
@@ -58,6 +58,28 @@ describe("server JSX reconciler", () => {
     expect(serialized).not.toContain("invoke"); expect(serialized).not.toContain("callbackBrand");
     await settle(); const last = session.current(); session.dispose(); set(8); await settle(); expect((last.view.sections[0].items[0] as { text: string }).text).toBe("3");
     expect(() => session.current()).toThrow("not mounted");
+  });
+
+  test("UI v18 preserves native form props without registering a copy callback", async () => {
+    const copy = { text: "Example", sensitive: true, clear_after_seconds: 30, toast: "Copied" };
+    const session = mount(
+      <View key="root" no_cache model={{ show: true }}>
+        <Section key="form" columns={2} collapsible collapsed={false}>
+          <Field key="field" name="enabled" kind="toggle" label="Show" bind="show" span="auto" />
+          <Button key="copy" title="Copy" visible={{ $expr: ["get", "show"] }} span="full" action={{ id: "copy", copy }} />
+          <Button key="open" title="Details" action={callback(() => {}, { push: { presentation: "sheet" } })} />
+        </Section>
+      </View>, allow,
+    );
+    const { view } = session.current();
+    expect(view).toMatchObject({ no_cache: true, model: { show: true } });
+    expect(view.sections[0]).toMatchObject({ columns: 2, collapsible: true, collapsed: false });
+    const [field, button, open] = view.sections[0].items;
+    expect(field).toMatchObject({ bind: "show", span: "auto" });
+    expect(button).toMatchObject({ span: "full", visible: { $expr: ["get", "show"] }, action: { id: "copy", copy } });
+    expect(open).toMatchObject({ action: { push: { presentation: "sheet" } } });
+    await expect(session.event(event(session, "copy"))).rejects.toThrow("unknown or stale callback");
+    session.dispose();
   });
 
   test("lowers Section layout/link props and Code navigate action while rejecting widget-only Progress style", async () => {
@@ -272,6 +294,23 @@ describe("server callback registry", () => {
     expect(value).toBe(4);
     await expect(session.event(event(session, "press", "bad", "4"))).rejects.toThrow("expected number"); session.dispose();
   });
+
+  test("callback actions reject non-object options, push, and values", () => {
+    for (const badOptions of [
+      null,
+      [],
+      123,
+      true,
+      { push: true },
+      { push: 123 },
+      { push: [] },
+      { values: "bad" },
+      { values: ["a"] },
+      { values: 123 },
+    ]) {
+      expect(() => mount(page(callback(() => {}, badOptions as any)), allow)).toThrow("invalid callback action options");
+    }
+  });
 });
 
 describe("server hook effects and visibility", () => {
@@ -320,6 +359,32 @@ describe("server hook effects and visibility", () => {
     function Page({ url }: { url: string }) { const result = useFetch(url); return <View key="root"><Section key="main"><Text key="value" text={result.error ? "error" : result.data ? String(result.data) : "pending"} /></Section></View>; }
     const session = mount(<Page key="page" url="https://example.com/a" />, { ...allow, fetch: () => results[index++].promise });
     session.render(<Page key="page" url="https://example.com/b" />); results[0].reject(new Error("aborted")); results[1].resolve(new Response("no", { status: 503 })); await settle(); expect(text(session)).toBe("error"); session.dispose();
+  });
+
+  test("useFetch cancels response bodies abandoned on non-OK status or post-abort resolution", async () => {
+    let abortedCancelled = false;
+    let nonOkCancelled = false;
+    const makeStream = (onCancel: () => void) => new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new Uint8Array([120])); },
+      cancel() { onCancel(); },
+    });
+    const results = [deferred<Response>(), deferred<Response>()];
+    let index = 0;
+    function Page({ url }: { url: string }) {
+      const result = useFetch(url);
+      return <View key="root"><Section key="main"><Text key="value" text={result.error ? "error" : result.data ? "ok" : "pending"} /></Section></View>;
+    }
+    const session = mount(<Page key="page" url="https://example.com/first" />, { ...allow, fetch: () => results[index++].promise });
+    session.render(<Page key="page" url="https://example.com/second" />);
+    // First fetch resolves after its effect was already aborted by URL replacement.
+    results[0].resolve(new Response(makeStream(() => { abortedCancelled = true; }), { status: 200 }));
+    // Second fetch resolves with a non-OK status.
+    results[1].resolve(new Response(makeStream(() => { nonOkCancelled = true; }), { status: 502 }));
+    await settle();
+    expect(text(session)).toBe("error");
+    expect(abortedCancelled).toBe(true);
+    expect(nonOkCancelled).toBe(true);
+    session.dispose();
   });
 
   test("intervals keep their latest callback, pause completely while hidden, and resume without backlog", async () => {

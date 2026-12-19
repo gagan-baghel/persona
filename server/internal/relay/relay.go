@@ -1,12 +1,8 @@
-// Package relay is the push relay (personad relay, docs/operations/push-relay.md): it holds the app's APNs key and pushes for
-// hubs that have none. Phones register their device token and get a grant; a hub pushes with the grant and a payload
-// sealed to the phone's key (pushcrypto), which the relay cannot read. The relay writes the aps envelope itself, so a
-// grant cannot be used to show arbitrary text. Live Activity updates are the exception: iOS reads their content-state
-// directly, so they pass in the clear (a decision recorded in the doc). A voip push (an urgent call) carries only the
-// sealed payload: the app opens it and names the call itself.
+// Package relay authenticates push grants and sends sealed notifications and Live Activity updates to APNs.
 package relay
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -18,22 +14,27 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/nwverse/persona/server/internal/compat"
+	"hash/maphash"
 	"io"
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apns"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/pushcrypto"
 	"github.com/nwverse/persona/server/internal/relayproto"
+	"github.com/nwverse/persona/server/internal/secretkey"
 )
 
 // Config is ~/.persona/relay.json.
@@ -42,8 +43,7 @@ type Config struct {
 	APNs       apns.Config `json:"apns"`
 	Topics     []string    `json:"topics"`      // bundle ids the relay pushes for
 	SecretPath string      `json:"secret_path"` // seals grants; created on first run
-	// ProxySecret: behind the site's Worker (site/worker.mjs), which sends it as X-Relay-Proxy-Secret. Set, a request
-	// without it is refused (nobody can go around the Worker) and X-Forwarded-For names the client for rate limits.
+	// ProxySecret authenticates the reverse proxy before trusting its forwarded client address.
 	ProxySecret string `json:"proxy_secret,omitempty"`
 	// APNsBase replaces Apple's host: only for the end-to-end script (scripts/test/relay_sim_e2e.sh).
 	APNsBase string `json:"apns_base,omitempty"`
@@ -59,7 +59,7 @@ const (
 	grantAAD   = compat.GrantAAD
 	pushPerMin = 120
 	pushBurst  = 30
-	// A voip push rings the phone, so a device's VoIP token gets far fewer: a hub's own cap is a few calls a day.
+	// VoIP grants have a separate, smaller call budget.
 	voipPerMin = 0.2
 	voipBurst  = 6
 	regPerMin  = 20
@@ -110,11 +110,6 @@ func (s *Server) served(topic string) bool {
 	return s.topics[strings.TrimSuffix(topic, relayproto.VoIPTopicSuffix)]
 }
 
-// isVoIP: the topic is a PushKit token's, whose grant carries only voip pushes.
-func isVoIP(topic string) bool {
-	return strings.HasSuffix(topic, relayproto.VoIPTopicSuffix)
-}
-
 // grant is what a grant seals: where to push.
 type grant struct {
 	Token string `json:"t"`
@@ -130,22 +125,24 @@ func (s *Server) seal(g grant) string {
 	return base64.RawURLEncoding.EncodeToString(s.aead.Seal(nonce, nonce, plain, []byte(grantAAD)))
 }
 
+var errBadGrant = errors.New("bad grant")
+
 func (s *Server) open(tok string) (grant, error) {
+	if tok == "" {
+		return grant{}, errBadGrant
+	}
 	raw, err := base64.RawURLEncoding.DecodeString(tok)
 	n := s.aead.NonceSize()
 	if err != nil || len(raw) < n+s.aead.Overhead() {
-		return grant{}, errors.New("bad grant")
+		return grant{}, errBadGrant
 	}
 	plain, err := s.aead.Open(nil, raw[:n], raw[n:], []byte(grantAAD))
 	if err != nil {
 		plain, err = s.aead.Open(nil, raw[:n], raw[n:], []byte("persona relay grant v1"))
 	}
-	if err != nil {
-		return grant{}, errors.New("bad grant")
-	}
 	var g grant
-	if err := json.Unmarshal(plain, &g); err != nil {
-		return grant{}, errors.New("bad grant")
+	if err != nil || json.Unmarshal(plain, &g) != nil {
+		return grant{}, errBadGrant
 	}
 	return g, nil
 }
@@ -173,14 +170,84 @@ func (s *Server) Handler() http.Handler {
 	})
 }
 
+var requestBuffers = sync.Pool{New: func() any { return new([maxBody + 1]byte) }}
+
+// A read can return both a prefix and the error that follows it.
+type readError struct{ err error }
+
+func (r readError) Read([]byte) (int, error) { return 0, r.err }
+
+func readJSONBody(body io.Reader, length int64, dst any) error {
+	if length > 0 && length <= maxBody {
+		buf := requestBuffers.Get().(*[maxBody + 1]byte)
+		n, err := body.Read(buf[:])
+		defer func() { clear(buf[:n]); requestBuffers.Put(buf) }()
+		if int64(n) == length && json.Unmarshal(buf[:n], dst) == nil {
+			if err == nil {
+				var extra int
+				extra, err = body.Read(buf[n : n+1])
+				n += extra
+			}
+			if int64(n) == length && errors.Is(err, io.EOF) {
+				return nil
+			}
+		}
+		// Let the decoder reject an invalid prefix without waiting for more bytes.
+		if err != nil {
+			body = readError{err}
+		}
+		body = io.MultiReader(bytes.NewReader(buf[:n]), body)
+	}
+	dec := json.NewDecoder(body)
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errors.New("trailing json")
+		}
+		return err
+	}
+	return nil
+}
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+	err := readJSONBody(http.MaxBytesReader(w, r.Body, maxBody), r.ContentLength, dst)
+	if err == nil {
+		return true
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeErr(w, http.StatusRequestEntityTooLarge, "body over 8 KB")
+	} else {
+		writeErr(w, http.StatusBadRequest, "bad json")
+	}
+	return false
+}
+
+func bearerGrant(r *http.Request) string {
+	headers := r.Header.Values("Authorization")
+	if len(headers) != 1 {
+		return ""
+	}
+	scheme, value, ok := strings.Cut(strings.TrimSpace(headers[0]), " ")
+	value = strings.TrimSpace(value)
+	if !ok || !strings.EqualFold(scheme, "Bearer") || strings.ContainsAny(value, " \t\r\n,") {
+		return ""
+	}
+	return value
+}
+
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
-	if !s.regLimit.allow("ip:"+s.clientIP(r), s.now()) {
+	ip := s.clientIP(r)
+	addr := ip.As16()
+	if !s.regLimit.allow(string(addr[:])+ip.Zone(), s.now) {
 		writeErr(w, http.StatusTooManyRequests, "too many registrations")
 		return
 	}
 	var body relayproto.RegisterRequest
-	if err := json.NewDecoder(io.LimitReader(r.Body, maxBody)).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, "bad json")
+	if !decodeJSONBody(w, r, &body) {
 		return
 	}
 	switch {
@@ -201,44 +268,36 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 type PushRequest = relayproto.PushRequest
 
 // liveActivityKeys are the aps keys a Live Activity push may carry (hub/liveactivity.go liveActivityPayload).
-var liveActivityKeys = map[string]bool{
-	"timestamp": true, "event": true, "content-state": true, "stale-date": true, "dismissal-date": true,
-	"relevance-score": true, "attributes-type": true, "attributes": true, "alert": true,
-}
+var liveActivityKeys = []string{"timestamp", "event", "content-state", "stale-date", "dismissal-date", "relevance-score", "attributes-type", "attributes", "alert"}
 
 func (s *Server) push(w http.ResponseWriter, r *http.Request) {
-	g, err := s.open(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	if err != nil {
-		writeErr(w, http.StatusUnauthorized, err.Error())
-		return
-	}
-	if !s.served(g.Topic) {
-		writeErr(w, http.StatusForbidden, "topic not served by this relay")
-		return
-	}
-	if s.apns == nil {
-		writeErr(w, http.StatusServiceUnavailable, "apns not configured")
-		return
-	}
-	if !s.pushLimit.allow("dev:"+g.Token, s.now()) {
-		writeErr(w, http.StatusTooManyRequests, "too many pushes for this device")
-		return
-	}
+	g, err := s.open(bearerGrant(r))
 	var req PushRequest
-	if err := json.NewDecoder(io.LimitReader(r.Body, maxBody)).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, "bad json")
-		return
+	switch {
+	case err != nil:
+		writeErr(w, http.StatusUnauthorized, err.Error())
+	case !s.served(g.Topic):
+		writeErr(w, http.StatusForbidden, "topic not served by this relay")
+	case s.apns == nil:
+		writeErr(w, http.StatusServiceUnavailable, "apns not configured")
+	case !s.pushLimit.allow(g.Token, s.now):
+		writeErr(w, http.StatusTooManyRequests, "too many pushes for this device")
+	case decodeJSONBody(w, r, &req):
+		s.send(w, r.Context(), g, req)
 	}
+}
+
+func (s *Server) send(w http.ResponseWriter, ctx context.Context, g grant, req PushRequest) {
 	out, status, msg := s.envelope(g, req)
 	if msg != "" {
 		writeErr(w, status, msg)
 		return
 	}
-	if req.Type == "voip" && !s.voipLimit.allow("voip:"+g.Token, s.now()) {
+	if req.Type == "voip" && !s.voipLimit.allow(g.Token, s.now) {
 		writeErr(w, http.StatusTooManyRequests, "too many calls for this device")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	sent := s.now()
 	res, err := s.apns.Send(ctx, out)
@@ -255,19 +314,41 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 	case res.Gone():
 		writeJSON(w, http.StatusGone, map[string]any{"reason": res.Reason})
 	default:
-		writeJSON(w, apnsFailStatus(res.Status), map[string]any{"error": fmt.Sprintf("apns %d", res.Status), "reason": res.Reason})
+		status := http.StatusUnprocessableEntity
+		if res.Status == http.StatusTooManyRequests || res.Status >= 500 {
+			status = http.StatusBadGateway
+		} // retryable upstream failure
+		writeJSON(w, status, map[string]any{"error": fmt.Sprintf("apns %d", res.Status), "reason": res.Reason})
 	}
 }
 
-// apnsFailStatus is the relay's status for an APNs answer that is neither 200 nor a gone token. APNs' trouble that
-// may pass (429, 5xx) is 502, which the hub tries again; any other answer is a rejection that sending again will not
-// change (BadCollapseId, InvalidProviderToken, PayloadTooLarge, ...), so it is 422, which the hub does not try again.
-// Never 401: the hub reads that as a stale grant to renew.
-func apnsFailStatus(status int) int {
-	if status == http.StatusTooManyRequests || status >= 500 {
-		return http.StatusBadGateway
+var alertPrefix = func() string {
+	aps, _ := json.Marshal(map[string]any{"alert": map[string]string{"title": FallbackTitle, "body": FallbackBody},
+		"mutable-content": 1, "sound": "default"})
+	return `{"aps":` + string(aps) + `,"e":`
+}()
+
+// A validated base64 payload needs JSON escaping only for optional CR/LF.
+func sealedBody(prefix, sealed string) []byte {
+	body := make([]byte, 0, len(prefix)+len(sealed)+3)
+	body = append(body, prefix...)
+	if strings.ContainsAny(sealed, "\r\n") {
+		body = strconv.AppendQuote(body, sealed)
+	} else {
+		body = append(body, '"')
+		body = append(body, sealed...)
+		body = append(body, '"')
 	}
-	return http.StatusUnprocessableEntity
+	return append(body, '}')
+}
+
+func validSealed(s string) bool {
+	if len(s) > relayproto.MaxSealed {
+		return false
+	}
+	var decoded [relayproto.MaxSealed / 4 * 3]byte
+	n, err := base64.StdEncoding.Decode(decoded[:], []byte(s))
+	return err == nil && n >= pushcrypto.MinSealed
 }
 
 // envelope turns a hub's request into the APNs request: the relay writes the aps itself.
@@ -276,47 +357,34 @@ func (s *Server) envelope(g grant, req PushRequest) (apns.Request, int, string) 
 	if out.Priority != "5" {
 		out.Priority = "10"
 	}
-	if req.CollapseID != "" {
-		if !hexCollapse.MatchString(req.CollapseID) {
-			return out, 400, "collapse_id must be lowercase hex"
-		}
-		out.CollapseID = req.CollapseID
+	if req.CollapseID != "" && !hexCollapse.MatchString(req.CollapseID) {
+		return out, 400, "collapse_id must be lowercase hex"
 	}
+	out.CollapseID = req.CollapseID
 	// A PushKit token takes only voip pushes, and a voip push only goes to one: APNs would refuse the mix anyway.
-	if isVoIP(g.Topic) != (req.Type == "voip") {
+	if strings.HasSuffix(g.Topic, relayproto.VoIPTopicSuffix) != (req.Type == "voip") {
 		return out, 400, "a VoIP grant carries only voip pushes, and voip needs a VoIP grant"
 	}
-	var payload map[string]any
 	switch req.Type {
-	case "voip":
-		raw, err := base64.StdEncoding.DecodeString(req.Sealed)
-		if err != nil || len(raw) < pushcrypto.MinSealed || len(req.Sealed) > relayproto.MaxSealed {
+	case "voip", "alert", "background":
+		if !validSealed(req.Sealed) {
 			return out, 400, fmt.Sprintf("sealed must be a base64 HPKE payload of at most %d characters", relayproto.MaxSealed)
 		}
-		// No aps: PushKit hands the payload to the app, which must report a call at once. A short expiration keeps a
-		// phone that comes back online from ringing for a call that is over.
-		ttl := req.TTL
-		if ttl <= 0 {
-			ttl = relayproto.DefaultVoIPTTL
+		prefix := alertPrefix
+		switch req.Type {
+		case "voip":
+			ttl := req.TTL
+			if ttl <= 0 {
+				ttl = relayproto.DefaultVoIPTTL
+			}
+			out.Priority = "10"
+			out.Expiration = s.now().Add(time.Duration(min(ttl, relayproto.MaxVoIPTTL)) * time.Second).Unix()
+			prefix = `{"e":`
+		case "background":
+			out.Priority = "5"
+			prefix = `{"aps":{"content-available":1},"e":`
 		}
-		ttl = min(ttl, relayproto.MaxVoIPTTL)
-		out.Priority = "10"
-		out.Expiration = s.now().Add(time.Duration(ttl) * time.Second).Unix()
-		payload = map[string]any{"e": req.Sealed}
-	case "alert", "background":
-		raw, err := base64.StdEncoding.DecodeString(req.Sealed)
-		if err != nil || len(raw) < pushcrypto.MinSealed || len(req.Sealed) > relayproto.MaxSealed {
-			return out, 400, fmt.Sprintf("sealed must be a base64 HPKE payload of at most %d characters", relayproto.MaxSealed)
-		}
-		if req.Type == "alert" {
-			payload = map[string]any{"aps": map[string]any{
-				"alert":           map[string]any{"title": FallbackTitle, "body": FallbackBody},
-				"mutable-content": 1, "sound": "default",
-			}, "e": req.Sealed}
-		} else {
-			out.Priority = "5" // APNs rejects background pushes at 10
-			payload = map[string]any{"aps": map[string]any{"content-available": 1}, "e": req.Sealed}
-		}
+		out.Body = sealedBody(prefix, req.Sealed)
 	case "liveactivity":
 		if !hexToken.MatchString(req.Token) {
 			return out, 400, "token must be hex"
@@ -325,7 +393,7 @@ func (s *Server) envelope(g grant, req PushRequest) (apns.Request, int, string) 
 			return out, 400, "aps needs event and content-state"
 		}
 		for k := range req.APS {
-			if !liveActivityKeys[k] {
+			if !slices.Contains(liveActivityKeys, k) {
 				return out, 400, "aps key not allowed: " + k
 			}
 		}
@@ -334,29 +402,33 @@ func (s *Server) envelope(g grant, req PushRequest) (apns.Request, int, string) 
 			return out, 400, "aps alert is only for event start"
 		}
 		out.Token = strings.ToLower(req.Token)
-		payload = map[string]any{"aps": req.APS}
+		out.Body, _ = json.Marshal(map[string]any{"aps": req.APS})
 	default:
 		return out, 400, "type must be alert, background, liveactivity or voip"
 	}
-	out.Body, _ = json.Marshal(payload)
 	if len(out.Body) > 4096 {
 		return out, 413, "payload over 4 KB"
 	}
 	return out, 0, ""
 }
 
-func (s *Server) clientIP(r *http.Request) string {
-	// Only behind the Worker (it proved it with the secret): the first X-Forwarded-For entry is the client it saw.
+func (s *Server) clientIP(r *http.Request) netip.Addr {
+	// Only the authenticated proxy supplies a client IP; mapped IPv4 shares its native quota.
 	if s.proxySecret != "" {
-		if f := r.Header.Get("X-Forwarded-For"); f != "" {
-			return strings.TrimSpace(strings.Split(f, ",")[0])
+		first, _, _ := strings.Cut(r.Header.Get("X-Forwarded-For"), ",")
+		first = strings.TrimSpace(first)
+		if len(first) <= 45 && !strings.Contains(first, "%") {
+			if ip, err := netip.ParseAddr(first); err == nil {
+				return ip.Unmap()
+			}
 		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
 	}
-	return host
+	ip, _ := netip.ParseAddr(host)
+	return ip.Unmap()
 }
 
 // short names a device token in logs without writing it out.
@@ -376,72 +448,96 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]any{"error": msg})
 }
 
-// sweepAbove: past this many keys, a new key first forgets the buckets that have refilled.
-// maxBuckets: hard ceiling on tracked keys so a flood of distinct IPs or tokens cannot exhaust memory between sweeps.
 const (
-	sweepAbove = 50000
-	maxBuckets = 2 * sweepAbove
+	sweepAbove          = 50_000
+	maxBuckets          = 2 * sweepAbove
+	countIndexThreshold = 4096
 )
 
-// limiter is a token bucket per key.
+// The oldest bucket is at the front for constant-time recycling.
 type limiter struct {
-	mu      sync.Mutex
-	perMin  float64
-	burst   float64
-	refill  time.Duration // an empty bucket is full again after this
-	maxKeys int           // hard ceiling on len(buckets); defaults to maxBuckets when <= 0
-	buckets map[string]*bucket
-	swept   time.Time // last time allow forgot the refilled buckets
+	mu            sync.Mutex
+	perMin, burst float64
+	refill        time.Duration
+	maxKeys       int
+	buckets       map[string]*bucket
+	keyCounts     []byte
+	seed          maphash.Seed
+	order         bucket // sentinel: next is the oldest and prev is the newest
+	swept         time.Time
 }
 
 type bucket struct {
-	tokens float64
-	at     time.Time
+	key        string
+	prev, next *bucket
+	at         time.Time
+	tokens     float64
 }
+
+// Reuse swept buckets after dropping every reference to the previous identity.
+var spareBuckets = sync.Pool{New: func() any { return new(bucket) }}
 
 func newLimiter(perMin, burst float64) *limiter {
-	return &limiter{perMin: perMin, burst: burst,
-		refill: time.Duration(burst / perMin * float64(time.Minute)), maxKeys: maxBuckets, buckets: map[string]*bucket{}}
+	refill := time.Duration(burst / perMin * float64(time.Minute))
+	l := &limiter{perMin: perMin, burst: burst, refill: refill, maxKeys: maxBuckets,
+		buckets: make(map[string]*bucket)}
+	l.order.prev, l.order.next = &l.order, &l.order
+	return l
 }
 
-func (l *limiter) allow(key string, now time.Time) bool {
+// A zero count rules out a key; saturated counts remain positive across evictions.
+func (l *limiter) countFor(key string) *byte {
+	if l.keyCounts == nil {
+		return nil
+	}
+	return &l.keyCounts[maphash.String(l.seed, key)&uint64(len(l.keyCounts)-1)]
+}
+
+func incrementCount(count *byte) {
+	if *count < 255 {
+		*count++
+	}
+}
+
+func (l *limiter) allow(key string, clock func() time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	b := l.buckets[key]
-	if b == nil {
-		capKeys := l.maxKeys
-		if capKeys <= 0 {
-			capKeys = maxBuckets
-		}
-		// Forget the buckets that have refilled: a new one starts full, so no answer changes. At most once per refill
-		// time: otherwise every new key of a flood scans the whole table under the lock, usually forgetting nothing.
-		if len(l.buckets) > sweepAbove || len(l.buckets) >= capKeys {
-			if !l.swept.IsZero() && now.Before(l.swept) {
-				l.swept = now
-			}
-			if l.swept.IsZero() || now.Sub(l.swept) >= l.refill {
-				l.swept = now
-				for k, v := range l.buckets {
-					if now.Sub(v.at) > l.refill {
-						delete(l.buckets, k)
-					} else if now.Before(v.at) {
-						v.at = now
-					}
-				}
+	now := clock() // order clock samples with spends, including concurrent HTTP requests
+	hint := l.countFor(key)
+	var b *bucket
+	if hint == nil || *hint != 0 {
+		b = l.buckets[key]
+	}
+	if b != nil {
+		b.tokens = min(l.burst, b.tokens+max(0, now.Sub(b.at)).Minutes()*l.perMin)
+		b.prev.next, b.next.prev = b.next, b.prev
+	} else {
+		if len(l.buckets) > sweepAbove || len(l.buckets) >= l.maxKeys {
+			l.sweep(now)
+			if len(l.buckets) >= l.maxKeys {
+				return false
 			}
 		}
-		if len(l.buckets) >= capKeys {
-			return false
+		b = spareBuckets.Get().(*bucket)
+		b.key, b.tokens = strings.Clone(key), l.burst
+		l.buckets[b.key] = b
+		if l.keyCounts != nil {
+			incrementCount(hint)
+		} else if len(l.buckets) == countIndexThreshold {
+			l.keyCounts = make([]byte, 1<<19)
+			l.seed = maphash.MakeSeed()
+			for k := range l.buckets {
+				incrementCount(l.countFor(k))
+			}
 		}
-		b = &bucket{tokens: l.burst, at: now}
-		l.buckets[key] = b
 	}
-	if elapsed := now.Sub(b.at); elapsed > 0 {
-		b.tokens = min(l.burst, b.tokens+elapsed.Minutes()*l.perMin)
-		b.at = now
-	} else if elapsed < 0 {
-		b.at = now
+	// Normally append at the tail. A wall-clock rollback can put this sample before it.
+	prev := l.order.prev
+	for prev != &l.order && prev.at.After(now) {
+		prev = prev.prev
 	}
+	b.at, b.prev, b.next = now, prev, prev.next
+	b.prev.next, b.next.prev = b, b
 	if b.tokens < 1 {
 		return false
 	}
@@ -449,14 +545,49 @@ func (l *limiter) allow(key string, now time.Time) bool {
 	return true
 }
 
+// The list is in timestamp order, so fresh buckets cost a single look.
+func (l *limiter) sweep(now time.Time) {
+	if now.Before(l.swept) {
+		l.swept = now
+	}
+	if !l.swept.IsZero() && now.Sub(l.swept) < l.refill {
+		return
+	}
+	l.swept = now
+	before := len(l.buckets)
+	staleBefore := now.Add(-l.refill)
+	allIdle := l.order.prev.at.Before(staleBefore)
+	if allIdle {
+		clear(l.buckets)
+		l.keyCounts = nil
+	}
+	for b := l.order.next; b != &l.order && (allIdle || b.at.Before(staleBefore)); b = l.order.next {
+		b.prev.next, b.next.prev = b.next, b.prev
+		if !allIdle {
+			if count := l.countFor(b.key); count != nil && *count < 255 {
+				*count--
+			}
+			delete(l.buckets, b.key)
+		}
+		*b = bucket{}
+		spareBuckets.Put(b)
+	}
+	if before >= countIndexThreshold && len(l.buckets) < countIndexThreshold {
+		l.keyCounts = nil
+	}
+	for b := l.order.prev; b != &l.order && b.at.After(now); b = b.prev {
+		b.at = now
+	}
+}
+
 // Run is `personad relay`: reads the config, loads the key and the secret, serves until ctx ends.
 func Run(ctx context.Context, path string) error {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("relay config: %w", err)
-	}
 	var cfg Config
-	if err := json.Unmarshal(b, &cfg); err != nil {
+	b, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(b, &cfg)
+	}
+	if err != nil {
 		return fmt.Errorf("relay config: %w", err)
 	}
 	if cfg.Listen == "" {
@@ -467,7 +598,11 @@ func Run(ctx context.Context, path string) error {
 		return fmt.Errorf("relay apns key: %w", err)
 	}
 	client.Base = cfg.APNsBase
-	secret, err := loadSecret(expand(cfg.SecretPath, filepath.Join(filepath.Dir(path), "relay.secret")))
+	secretPath, err := expand(cfg.SecretPath, filepath.Join(filepath.Dir(path), "relay.secret"))
+	if err != nil {
+		return err
+	}
+	secret, err := loadSecret(secretPath)
 	if err != nil {
 		return err
 	}
@@ -484,17 +619,13 @@ func Run(ctx context.Context, path string) error {
 	return serve(ctx, ln, hs)
 }
 
-// Connection limits of the relay's listener, which may face the internet directly (proxy_secret unset). A request body
-// is at most maxBody, so readTimeout (headers and body) cuts off a client that stalls its body; idleTimeout closes
-// keep-alive connections that go quiet. There is no WriteTimeout: the answers are small JSON, and push bounds its APNs
-// send to 15 s itself. Variables so tests can shrink them.
+// Read and idle deadlines protect the listener; APNs sends have their own timeout.
 var (
 	readHeaderTimeout = 10 * time.Second
 	readTimeout       = 30 * time.Second
 	idleTimeout       = 2 * time.Minute
 )
 
-// newHTTPServer is the relay's http.Server around h, with the connection limits above.
 func newHTTPServer(h http.Handler) *http.Server {
 	return &http.Server{Handler: h, ReadHeaderTimeout: readHeaderTimeout, ReadTimeout: readTimeout, IdleTimeout: idleTimeout}
 }
@@ -502,8 +633,7 @@ func newHTTPServer(h http.Handler) *http.Server {
 // shutdownGrace is how long serve lets in-flight requests (an APNs send can take up to 15 s) finish after ctx ends.
 var shutdownGrace = 5 * time.Second
 
-// serve runs hs on ln until ctx ends, then drains in-flight requests for up to shutdownGrace. It returns only after
-// the drain, because Serve itself returns ErrServerClosed as soon as Shutdown starts and the caller exits on return.
+// Wait for shutdown to drain even after Serve returns ErrServerClosed.
 func serve(ctx context.Context, ln net.Listener, hs *http.Server) error {
 	done := make(chan error, 1)
 	go func() { done <- hs.Serve(ln) }()
@@ -517,39 +647,39 @@ func serve(ctx context.Context, ln net.Listener, hs *http.Server) error {
 	}
 	sh, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer cancel()
-	err := hs.Shutdown(sh)
-	if err != nil {
+	if err := hs.Shutdown(sh); err != nil {
 		_ = hs.Close()
-	}
-	<-done
-	if err != nil {
+		<-done
 		return fmt.Errorf("relay shutdown: %w", err)
 	}
+	<-done
 	return nil
 }
 
-func expand(p, def string) string {
+func expand(p, def string) (string, error) {
 	if p == "" {
-		return def
+		return def, nil
 	}
-	if strings.HasPrefix(p, "~/") {
-		home, _ := os.UserHomeDir()
-		return home + p[1:]
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return "", fmt.Errorf("relay secret path %q: cannot determine home directory", p)
+		}
+		return home + p[1:], nil
 	}
-	return p
+	return p, nil
 }
 
 // loadSecret reads the grant secret, creating it (0600) the first time.
 func loadSecret(path string) ([]byte, error) {
 	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		b = make([]byte, 32)
-		_, _ = rand.Read(b)
-		if err := os.WriteFile(path, b, 0o600); err != nil {
-			return nil, fmt.Errorf("relay secret: %w", err)
+	if path != "" && errors.Is(err, os.ErrNotExist) {
+		b, err = publishSecret(path)
+		if err == nil {
+			log.Printf("relay: created %s; losing it makes every phone register again", path)
+		} else if errors.Is(err, os.ErrExist) {
+			b, err = os.ReadFile(path)
 		}
-		log.Printf("relay: created %s; losing it makes every phone register again", path)
-		return b, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("relay secret: %w", err)
@@ -558,4 +688,37 @@ func loadSecret(path string) ([]byte, error) {
 		return nil, fmt.Errorf("relay secret %s: want 32 bytes, got %d", path, len(b))
 	}
 	return b, nil
+}
+
+// Linking the complete private file chooses exactly one first-start publisher.
+func publishSecret(path string) ([]byte, error) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	b, err := secretkey.Fresh()
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(f.Name())
+	if err = f.Chmod(0o600); err == nil {
+		_, err = f.Write(b)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Link(f.Name(), path)
+	}
+	if err == nil {
+		_ = secretkey.SyncDir(dir)
+	}
+	return b, err
 }

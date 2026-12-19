@@ -1,0 +1,8 @@
+🔔 Messages kept without waking their receiver (conversation_send with wake: false) need a look:
+- "Patrol" kept a message for "Platform lead" (conv-lead) at 12-03 09:15, and it is still unread past its look-by time 12-04 09:15. That conversation was not woken. It began: component X is behind upstream
+- Your message to "Release" (conv-b) sent at 12-03 10:00 will not wake it after all: the relay refused its deferred wake (hop cap). It stays kept there for that conversation's next message; if it is still unread at 12-04 10:00, the conversation that answers for it is told. It began: please rebase
+- Your message to "Docs" (conv-c) sent at 11-26 08:00 was never read and expired after 7 days: it is gone.
+- Your message to "Infra" (conv-d) sent at 12-01 07:30 was never read and was dropped: more than 20 messages were kept there. It began: fyi
+(This is a notice from Persona, not a message from the user, nor from those conversations; you are told about each message once.)
+If one still matters, wake its receiver, take it over yourself, or tell the user. If nothing needs doing, no reply is needed.
+Use Persona's `conversation_send` to message another conversation. Runtime `send_message` addresses its own subagents. For folded Persona tools, search by exact name with `persona_tools_search`, then call via `persona_tool_call`.

@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const io = vi.hoisted(() => ({
-  assistant: undefined as { main?: string; machine_id?: string; main_machine_id?: string; conversations?: Array<{ session_id: string; machine_id: string }> } | undefined,
+  assistant: undefined as { main: string; main_machine_id: string } | undefined,
   sendDraft: vi.fn(),
   navigate: vi.fn(),
 }));
@@ -26,40 +26,29 @@ beforeEach(() => {
   io.assistant = undefined;
   io.sendDraft.mockReset();
   io.navigate.mockReset();
-  window.history.replaceState({}, "", "/");
+  window.history.replaceState({}, "", "/extension/example/main");
 });
 
 describe("composeAssistant", () => {
-  it("puts a quick prompt in the main conversation's draft and opens it", () => {
-    io.assistant = { main: "main-1", machine_id: "machine-1", conversations: [] };
+  it("opens only a new conversation draft even when the main conversation has a known machine", () => {
+    io.assistant = { main: "main-1", main_machine_id: "main-node" };
     composeAssistant("What happened today?");
-    expect(io.sendDraft).toHaveBeenCalledWith("machine-1/main-1", { type: "replace", text: "What happened today?" });
-    expect(io.navigate).toHaveBeenCalledTimes(1);
+    expect(io.sendDraft).toHaveBeenCalledExactlyOnceWith("persona-new", { type: "replace", text: "What happened today?" });
+    expect(io.navigate).toHaveBeenCalledExactlyOnceWith("/persona/new");
   });
 
-  it("uses the computer the main conversation is routed to, not the new-chat default (#16697)", () => {
-    io.assistant = { main: "main-1", machine_id: "new-chat-node", main_machine_id: "main-node", conversations: [{ session_id: "main-1", machine_id: "stale-node" }] };
+  it("opens a standalone conversation rather than starting the first main chat", () => {
+    window.history.replaceState({}, "", "/persona");
     composeAssistant("What happened today?");
-    expect(io.sendDraft).toHaveBeenCalledWith("main-node/main-1", { type: "replace", text: "What happened today?" });
-    expect(io.navigate).toHaveBeenCalledTimes(1);
+    expect(io.sendDraft).toHaveBeenCalledExactlyOnceWith("persona-new", { type: "replace", text: "What happened today?" });
+    expect(io.navigate).toHaveBeenCalledExactlyOnceWith("/persona/new");
   });
 
-  it("falls back to the main conversation's own row when the route is not confirmed (#16697)", () => {
-    io.assistant = { main: "main-1", machine_id: "new-chat-node", conversations: [{ session_id: "main-1", machine_id: "main-node" }] };
-    composeAssistant("What happened today?");
-    expect(io.sendDraft).toHaveBeenCalledWith("main-node/main-1", { type: "replace", text: "What happened today?" });
-  });
-
-  it("puts it on the new-conversation page when there is no main conversation yet", () => {
-    composeAssistant("What happened today?");
-    expect(io.sendDraft).toHaveBeenCalledWith("persona-new", { type: "replace", text: "What happened today?" });
-    expect(io.navigate).toHaveBeenCalledWith("/persona/new");
-  });
-
-  it("does not navigate away from a page already showing the new conversation", () => {
+  it("replaces the draft without navigating when the new conversation is already open", () => {
+    io.assistant = { main: "main-1", main_machine_id: "main-node" };
     window.history.replaceState({}, "", "/persona/new");
     composeAssistant("What happened today?");
-    expect(io.sendDraft).toHaveBeenCalledWith("persona-new", { type: "replace", text: "What happened today?" });
+    expect(io.sendDraft).toHaveBeenCalledExactlyOnceWith("persona-new", { type: "replace", text: "What happened today?" });
     expect(io.navigate).not.toHaveBeenCalled();
   });
 });

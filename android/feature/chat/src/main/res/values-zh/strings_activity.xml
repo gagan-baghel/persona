@@ -10,9 +10,9 @@
     <string name="chat_activity_looping_spoken">循环中，%1$s</string>
     <string name="chat_activity_tap_to_view">%1$s，点按查看</string>
     <string name="chat_activity_list_separator">"，"</string>
-    <string name="chat_activity_cron">按计划 %1$s</string>
+    <string name="chat_activity_cron">Cron %1$s</string>
     <string name="chat_activity_next_wakeup">下次唤醒 %1$s（%2$s）</string>
-    <string name="chat_activity_running_round">正在执行这一轮</string>
+    <string name="chat_activity_running_round">正在执行本轮</string>
     <string name="chat_activity_hours_minutes_left">还有 %1$d 小时 %2$d 分</string>
     <string name="chat_activity_stop">停止循环</string>
     <string name="chat_activity_stop_title">停止这个循环？</string>
@@ -28,7 +28,7 @@
     <string name="chat_activity_expand">展开</string>
     <string name="chat_activity_collapse">收起</string>
     <string name="chat_activity_background_command">后台命令</string>
-    <string name="chat_activity_subagent">子代理</string>
+    <string name="chat_activity_subagent">子 Agent</string>
     <plurals name="chat_activity_background_count">
         <item quantity="other">%1$d 个后台任务</item>
     </plurals>

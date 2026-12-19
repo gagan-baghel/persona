@@ -18,14 +18,18 @@ const environment = (globalThis as { process?: { env: Record<string, string | un
 /** Whether this run is the core-only lane. */
 export const CORE_ONLY = environment.PERSONA_WEB_MODULES === "none";
 
-const MODULES_DIR = fileURLToPath(new URL("./src/modules/", import.meta.url));
+/** A path with "/" between its parts: how Vite names a module on every OS (`C:/…/web/src/…` on Windows, #32505). */
+const slashed = (path: string) => path.split(sep).join("/");
+
+const MODULES_DIR = slashed(fileURLToPath(new URL("./src/modules/", import.meta.url)));
 const EMPTY_LIST = "\0persona-core-only:modules";
 
 /** Where a resolved id lies relative to src/modules: "list" for the module list, "module" for a module's own file. */
 export function moduleFileKind(id: string, modulesDir = MODULES_DIR): "list" | "module" | null {
-  const file = id.split("?")[0]!;
-  if (!file.startsWith(modulesDir)) return null;
-  const rest = file.slice(modulesDir.length);
+  const file = slashed(id.split("?")[0]!);
+  const dir = slashed(modulesDir);
+  if (!file.startsWith(dir)) return null;
+  const rest = file.slice(dir.length);
   // the list, and its part main.tsx imports (the modules with a page of their own)
   if (rest === "index.ts" || rest === "index" || rest === "standalone.ts" || rest === "standalone") return "list";
   return "module";

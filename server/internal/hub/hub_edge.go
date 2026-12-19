@@ -15,14 +15,14 @@ import (
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/procs"
 	"github.com/nwverse/persona/server/internal/update"
+	installupgrade "github.com/nwverse/persona/server/internal/upgrade"
 )
 
-// The hub's edge (internal/hubedge, docs/operations/hub-restart.md "Blue-green switching: the hub's edge"): `personad hub run` holds the ports and runs the
-// hub as a slot behind them (`personad hub slot`), so an update or a deploy starts the new binary next to the one
-// serving and switches only once it is up. Without the edge (Windows, Docker, PERSONA_HUB_EDGE=0) the hub serves by
-// itself, as before.
+// The edge keeps the public ports while hub slots start, switch and drain.
+// Docker slots register over the shared control socket.
 
 // EnvEdge set to 0 runs the hub without its edge.
 const EnvEdge = "PERSONA_HUB_EDGE"
@@ -40,11 +40,10 @@ func edgeRunDir() string {
 
 // edgeOff says why this hub serves without its edge, or "" when it runs behind one.
 func edgeOff(b update.Build) string {
+	_ = b
 	switch {
 	case runtime.GOOS != "linux" && runtime.GOOS != "darwin":
 		return "the edge runs on Linux and macOS"
-	case b.Channel == update.Docker:
-		return "a Docker hub is updated by its image"
 	case identity.Getenv(EnvEdge) == "0":
 		return EnvEdge + "=0"
 	}
@@ -52,6 +51,33 @@ func edgeOff(b update.Build) string {
 		return "the data directory's path is too long for its sockets (" + p + ")"
 	}
 	return ""
+}
+
+func listenEdgePorts(cfg *Config, logger *log.Logger) ([]net.Listener, error) {
+	addrs := []string{cfg.Listen}
+	if cfg.Public.TLSListen != "" {
+		addrs = append(addrs, cfg.Public.TLSListen)
+	}
+	var lns []net.Listener
+	for i, a := range addrs {
+		ln, activated, err := listenTCP(a)
+		if err != nil && i > 0 && tlsAddressGone(a, err) {
+			// A moved TLS address can be skipped when another listener is available.
+			logger.Printf("hub edge: %s is not an address of this machine now: no TLS port", a)
+			continue
+		}
+		if err != nil {
+			for _, l := range lns {
+				_ = l.Close()
+			}
+			return nil, err
+		}
+		if activated {
+			logger.Printf("hub edge: %s is the socket systemd passed", ln.Addr())
+		}
+		lns = append(lns, ln)
+	}
+	return lns, nil
 }
 
 // Serve is `personad hub run`: the hub behind its edge, or by itself where the edge does not run.
@@ -73,56 +99,85 @@ func Serve(ctx context.Context, b update.Build) error {
 	if err != nil {
 		return err
 	}
-	addrs := []string{cfg.Listen}
-	if cfg.Public.TLSListen != "" {
-		addrs = append(addrs, cfg.Public.TLSListen)
-	}
-	var lns []net.Listener
-	for i, a := range addrs {
-		ln, activated, err := listenTCP(a)
-		if err != nil && i > 0 && tlsAddressGone(a, err) {
-			// The TLS address is not this machine's now (DHCP moved it): serve without it, as the hub does by itself
-			// (public.go startPublic); the slot finds no socket for it and turns TLS off.
-			logger.Printf("hub edge: %s is not an address of this machine now: no TLS port", a)
-			continue
-		}
-		if err != nil {
-			for _, l := range lns {
-				_ = l.Close()
-			}
-			return err
-		}
-		if activated {
-			logger.Printf("hub edge: %s is the socket systemd passed", ln.Addr())
-		}
-		lns = append(lns, ln)
+	lns, err := listenEdgePorts(cfg, logger)
+	if err != nil {
+		return err
 	}
 	logUnclaimedInherited(logger.Printf)
 	return hubedge.Run(ctx, hubedge.Options{
 		Listeners: lns, Binary: binary, Args: []string{"hub", "slot"},
 		RunDir: edgeRunDir(), Control: ControlPath(), Version: b.Version, Logf: logger.Printf,
-		RestoreUpdate: restoreUpdate,
+		RestoreUpdate: func(build int64, cause error) (string, bool, error) {
+			return restoreUpdateIn(update.Dir(), build, cause)
+		},
+		AdmitStart:              func(binary string) (bool, error) { return admitEdgeStart(update.Dir(), binary, 0) },
+		AdmitSwitch:             func(m hubedge.Msg) error { return admitEdgeSwitch(ctx, update.Dir(), m) },
+		ClaimActivationRollback: func(build int64, controlled bool) error { return claimEdgeRollback(update.Dir(), build, controlled) },
+		ExecEdge: func(binary string, sockets []*os.File) error {
+			return osproc.ExecKeepingListeners(binary, os.Args, os.Environ(), sockets, "")
+		},
 	})
 }
 
-// restoreUpdate is the edge's way back from an update whose new slot failed (hubedge.Options.RestoreUpdate): the
-// pending marker's binaries go back, the rollback is written down for the old version to record (history, bad build:
-// selfupdate.go recordRolledBack), and the program the hub ran as runs again (Pending.RunPath: persona-hub for a hub
-// that ran as persona-hub; an edge older than Pending.Run goes back to personad, which serves the same hub).
-func restoreUpdate(build int64, cause error) (string, bool, error) {
-	return restoreUpdateIn(update.Dir(), build, cause)
+// ServeExternalEdge is `personad hub edge --external-slots`: runs the edge alone, holding the hub's TCP ports and
+// accepting externally managed blue/green slot containers over the shared run/ control socket.
+func ServeExternalEdge(ctx context.Context, b update.Build) error {
+	claimInherited()
+	procs.AtStart()
+	logger := log.New(os.Stderr, "", log.LstdFlags)
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		return errors.New("hub edge: external-slots edge runs on Linux and macOS only")
+	}
+	if p := filepath.Join(edgeRunDir(), "slot-green-65535.sock"); len(p) > maxSocketPath {
+		return fmt.Errorf("hub edge: the data directory's path is too long for its sockets (%s)", p)
+	}
+	cfg, err := LoadConfig()
+	if err != nil {
+		return err
+	}
+	lns, err := listenEdgePorts(cfg, logger)
+	if err != nil {
+		return err
+	}
+	logUnclaimedInherited(logger.Printf)
+	return hubedge.Run(ctx, hubedge.Options{
+		Listeners:     lns,
+		RunDir:        edgeRunDir(),
+		Control:       ControlPath(),
+		Version:       b.Version,
+		ExternalSlots: true,
+		Logf:          logger.Printf,
+	})
 }
 
 func restoreUpdateIn(dir string, build int64, cause error) (string, bool, error) {
 	var p update.Pending
 	ok, err := update.Load(update.PendingPath(dir), &p)
-	if err != nil {
+	store := installState(dir)
+	if err != nil || !ok || (build != 0 && p.ToBuild != build) {
+		status, inspectErr := store.Inspect()
+		// Confirmation retires pending before resolving the attempt. The serving build still owns the commit.
+		if err == nil && !ok && inspectErr == nil && build != 0 && status.Phase() == installupgrade.Committed() &&
+			status.Intent().IsCutoverBuild(build) {
+			return "", false, fmt.Errorf("%w: %w", hubedge.ErrUpdateCommitted, installupgrade.ErrInstallState)
+		}
+		if inspectErr != nil || status.Phase() != installupgrade.NoAttempt() {
+			return "", false, errors.Join(installupgrade.ErrInstallState, inspectErr)
+		}
 		return "", false, err
 	}
-	if !ok || (build != 0 && p.ToBuild != build) {
-		return "", false, nil
-	}
-	if err := update.RestoreAll(p); err != nil {
+	if err := store.RollbackPrograms(p.ControlledAttempt, func() error { return update.RestoreAll(p) }); err != nil {
+		if p.ControlledAttempt != "" && errors.Is(err, installupgrade.ErrInstallState) {
+			if status, inspectErr := store.Inspect(); inspectErr == nil {
+				id, _ := installupgrade.ParseAttemptID(p.ControlledAttempt)
+				if status.Resolved(id) {
+					return "", false, nil
+				}
+				if matchesAttempt(status, p) && status.Phase() == installupgrade.Committed() {
+					return "", false, fmt.Errorf("%w: %w", hubedge.ErrUpdateCommitted, err)
+				}
+			}
+		}
 		log.Printf("hub edge: restore %s: %v", p.Prev, err)
 		return "", false, err
 	}
@@ -143,8 +198,7 @@ func restoreUpdateIn(dir string, build int64, cause error) (string, bool, error)
 	return p.RunPath(), true, nil
 }
 
-// RunSlot is `personad hub slot`: the hub as the edge started it. A standby checks itself (its config, the database)
-// and waits; once activated, or started active, it serves on the edge's sockets until the edge releases it.
+// RunSlot verifies a standby before activation and serves until its edge releases it.
 func RunSlot(ctx context.Context, b update.Build) error {
 	claimInherited() // before anything can start a process (listen.go); the edge's pipes stay readable here
 	procs.AtStart()  // the edge's cap, out of the environment before the slot starts anything
@@ -155,6 +209,23 @@ func RunSlot(ctx context.Context, b update.Build) error {
 	if slot == nil {
 		return errors.New("hub slot: only the hub's edge starts slots (personad hub run)")
 	}
+	return runSlot(ctx, b, slot)
+}
+
+// RunRegisteredSlot is `personad hub slot --register --slot <name> [--standby]`: connects to an external-slots edge
+// over the shared control socket and serves the same slot lifecycle as RunSlot.
+func RunRegisteredSlot(ctx context.Context, b update.Build, slotName string, standby bool) error {
+	claimInherited()
+	procs.AtStart()
+	slot, err := hubedge.Register(ctx, ControlPath(), slotName, standby, b.Version, b.Number)
+	if err != nil {
+		return err
+	}
+	return runSlot(ctx, b, slot)
+}
+
+func runSlot(ctx context.Context, b update.Build, slot *hubedge.Slot) error {
+	defer slot.Close()
 	slot.Hello(b.Version, b.Number)
 	logger := slotLogger(slot)
 	// An update that keeps failing goes back before anything else can fail, the config included (selfupdate.go).
@@ -162,20 +233,28 @@ func RunSlot(ctx context.Context, b update.Build) error {
 		slot.Failed(err.Error())
 		return err
 	}
-	updating, err := newUpdater(&Hub{build: b, version: b.Version, logger: logger, slot: slot}).boot()
+	boot := newUpdater(&Hub{build: b, version: b.Version, logger: logger, slot: slot})
+	updating, err := boot.boot()
 	if err != nil {
 		return fail(fmt.Errorf("update recovery: %w", err))
 	}
-	cfg, err := LoadConfig()
+	cfg, err := boot.loadStartupConfig()
 	if err != nil {
 		return fail(err)
 	}
 	if slot.Standby {
-		cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		err := db.Check(cctx, cfg.DatabaseURL)
-		cancel()
-		if err != nil {
-			return fail(fmt.Errorf("database: %w", err))
+		if violations, err := db.CheckEmbeddedMigrations(db.AllSets); err != nil {
+			return fail(fmt.Errorf("migration contract: %w", err))
+		} else if len(violations) > 0 {
+			return fail(fmt.Errorf("%w: %s", db.ErrContractMigration, violations[0].String()))
+		}
+		if boot.controlledBoot == nil {
+			cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+			err := db.RequireMigrationCompatibility(cctx, cfg.DatabaseURL, db.CurrentCompatibility(db.HubMigrationTrack()))
+			cancel()
+			if err != nil {
+				return fail(fmt.Errorf("database: %w", err))
+			}
 		}
 		if err := slot.StandbyReady(ctx); err != nil {
 			if errors.Is(err, hubedge.ErrReleased) {
@@ -194,7 +273,7 @@ func RunSlot(ctx context.Context, b update.Build) error {
 		case <-ctx.Done():
 		}
 	}()
-	if err := runConfigured(ctx, b, cfg, updating, slot); err != nil {
+	if err := runConfigured(ctx, b, cfg, updating, slot, boot.controlledBoot); err != nil {
 		return fail(err)
 	}
 	return nil

@@ -4,7 +4,10 @@
 import { act, useState, type KeyboardEvent } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { setToken } from "../lib/api";
 import type { LarkPerson } from "../lib/lark-people";
+import { resetSignedURLCache } from "../lib/url-sign";
+import { mockUrlSignFetch } from "../test/url-sign-fixture";
 import { LarkPeopleMenu, useLarkPeoplePicker, type FindPeople, type PeoplePicker } from "./LarkPeoplePicker";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -66,6 +69,9 @@ function key(name: string, shiftKey = false) {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  resetSignedURLCache();
+  setToken("tok-test");
+  vi.stubGlobal("fetch", mockUrlSignFetch());
   lookups = [];
   apply = vi.fn<(text: string, caret: number) => void>();
   onPicked = vi.fn<(p: LarkPerson) => void>();
@@ -78,6 +84,8 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  resetSignedURLCache();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -96,21 +104,25 @@ async function aliceShownWhileBobLoads() {
 }
 
 describe("useLarkPeoplePicker Enter / Tab", () => {
-  it("draws member pictures through their owning hub, including legacy paths and missing pictures", () => {
+  it("draws member pictures through their owning hub, including legacy paths and missing pictures", async () => {
     Element.prototype.scrollIntoView = vi.fn();
     const result = { ...picker, token: { start: 0, end: 1, query: "" }, rows: [
       { ...alice, avatar: "/agent/v1/media/old-alice", avatar_url: "/api/v1/avatars/lark/YWxpY2U?lark_account=4" },
       { ...bob, avatar: "/agent/v1/media/bob?ol_account=4" },
       { user_id: "other", name: "Other", avatar: "https://example.test/external.png" },
     ] };
-    act(() => root.render(<LarkPeopleMenu picker={result} manager="docs-owner" />));
+    await act(async () => root.render(<LarkPeopleMenu picker={result} manager="docs-owner" />));
+    for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
     const options = host.querySelectorAll("[role=option]");
     const aliceUrl = new URL(options[0].querySelector("img")!.src);
     expect(aliceUrl.pathname).toBe("/api/v1/avatars/lark/YWxpY2U");
     expect([aliceUrl.searchParams.get("lark_account"), aliceUrl.searchParams.get("size"), aliceUrl.searchParams.get("manager")]).toEqual(["4", "24", "docs-owner"]);
+    expect(aliceUrl.searchParams.get("sig")).toBe("v1.test");
+    expect(aliceUrl.searchParams.get("token")).toBeNull();
     const bobUrl = new URL(options[1].querySelector("img")!.src);
     expect(bobUrl.pathname).toBe("/api/v1/lark/media/bob");
     expect([bobUrl.searchParams.get("ol_account"), bobUrl.searchParams.get("manager")]).toEqual(["4", "docs-owner"]);
+    expect(bobUrl.searchParams.get("sig")).toBe("v1.test");
     expect(options[2].querySelector("img")).toBeNull();
     expect(options[2].textContent).toContain("Other");
   });

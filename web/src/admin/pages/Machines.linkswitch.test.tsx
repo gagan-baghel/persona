@@ -65,3 +65,45 @@ describe("admin Machines: switching to Persona Link", () => {
     expect(host.querySelector("[data-step=checking]")?.getAttribute("data-state")).toBe("current");
   });
 });
+
+it("uses the Admin session for the advanced SSH test and refreshes only after adding", async () => {
+  let added = false;
+  setTransport(async (path, init) => {
+    calls.push({ path, init });
+    const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+    if (path === "/api/v1/admin/machines/ssh/test") return reply({ code: "ssh_refused", error: "电脑拒绝了 SSH 连接。" }, 502);
+    if (init.method === "POST") {
+      added = true;
+      return reply({ machine: machine("build", {}), restart: { required: false, reasons: [] } });
+    }
+    return reply({ machines: added ? [machine("build", {})] : [], ssh_setup: true, tls: true, restart: { required: false, reasons: [] } });
+  });
+  await act(async () => root.render(<Machines />));
+  await flush();
+  // The SSH setup folds with the shared Disclosure (#23412): its header button opens it and says whether it is open.
+  const details = host.querySelector<HTMLElement>("[data-ssh-setup]")!;
+  const header = details.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  expect(details.querySelector("form")).toBeNull();
+  await act(async () => header.click());
+  await vi.waitFor(() => expect(details.querySelector("input")).not.toBeNull());
+  const input = details.querySelector("input")!;
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => {
+    set.call(input, "build-dev");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => button("测试连接")[0]!.click());
+  expect(details.querySelector("[role=alert]")?.textContent).toBe("电脑拒绝了 SSH 连接。");
+  expect(added).toBe(false);
+
+  await act(async () => button("通过 SSH 添加")[0]!.click());
+  await flush();
+  expect(header.getAttribute("aria-expanded")).toBe("false");
+  expect(host.textContent).toContain("build");
+  const posts = calls.filter((c) => c.init.method === "POST");
+  expect(posts.map(({ path, init }) => [path, JSON.parse(String(init.body))])).toEqual([
+    ["/api/v1/admin/machines/ssh/test", { ssh_host: "build-dev" }],
+    ["/api/v1/admin/machines", { kind: "ssh", ssh_host: "build-dev" }],
+  ]);
+  expect(posts.every(({ init }) => init.credentials === "same-origin" && (init.headers as Record<string, string>)["X-Persona-CSRF"] === "tok")).toBe(true);
+});

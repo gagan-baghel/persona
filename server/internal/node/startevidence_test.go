@@ -159,6 +159,7 @@ func TestOrcaStartTrustDialogStillCounts(t *testing.T) {
 // never in it. The start fails as terminal_not_ready after the wait for the shell, closes the tab and keeps none, and
 // its start file goes with it; not agent_start_stalled after the wait for claude, with the tab kept.
 func TestOrcaStartWhoseLineNeverArrivedIsNotDelivered(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	const start, ready = 1500 * time.Millisecond, 300 * time.Millisecond
 	n, o, procs, root := orcaStartNode(t, start, ready)
 	procs.set(orcaFirstPane, orcaProc{pid: 4242, agent: "claude"})

@@ -19,7 +19,7 @@ import { usePersona } from "../assistant/Persona";
 import { Segmented } from "../assistant/parts";
 import { askAssistant, ExtensionUI } from "../settings/ExtensionView";
 import { InboxForwardSetting } from "../settings/InboxForwardSetting";
-import { useScopedAssistant } from "../settings/integrations/useScopedAssistant";
+import { useScopedAssistant } from "../../lib/useScopedAssistant";
 import { SubscriptionSections } from "./SubscriptionSections";
 
 // The relationship view and its layout are a chunk of their own, loaded when it is first shown.

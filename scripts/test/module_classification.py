@@ -5,6 +5,7 @@ Used by test_module_classification.py (every unit classified, no stale line) and
 (test_apple_module_refs.py), which takes a module's Apple directories from here.
 """
 from dataclasses import dataclass
+from functools import cached_property
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import re
@@ -12,7 +13,8 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
 FILE = ROOT / "schema" / "module-classification.txt"
-KINDS = ("go", "apple", "gradle", "web")
+KINDS = ("go", "apple", "gradle", "web", "harmony")
+HARMONY_ROOT = "harmony/entry/src/main/ets"
 CORE = "core"
 
 
@@ -31,6 +33,7 @@ class Rule:
     def exact(self):
         return not self.recursive and "*" not in self.pattern
 
+    @cached_property
     def regex(self):
         sep = ":" if self.kind == "gradle" else "/"
         body = self.pattern[:-4] if self.recursive else self.pattern
@@ -43,7 +46,7 @@ class Rule:
 
     def match(self, unit):
         """The class this rule gives unit, or None when it does not match."""
-        m = self.regex().match(unit)
+        m = self.regex.match(unit)
         if not m:
             return None
         return m.group(1) if self.target == "*" else self.target
@@ -88,7 +91,7 @@ def parse(text):
 
 
 def tracked_files(root=ROOT):
-    out = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", "server", "sdk/go", "apple", "web/src"],
+    out = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", "server", "sdk/go", "apple", "web/src", HARMONY_ROOT],
                          check=True, capture_output=True).stdout.decode()
     return [p for p in out.split("\0") if p]
 
@@ -113,7 +116,8 @@ def inventory(files, settings_text):
     apple = {d for d in dirs if re.fullmatch(r"apple/[^/]+", d) and d not in ("apple/Persona", "apple/Packages")}
     apple |= {d for d in dirs if re.fullmatch(r"apple/(Modules|Persona|Packages)/[^/]+", d)}
     web = {d for d in dirs if d.startswith("web/src/")}
-    return {"go": go, "apple": apple, "gradle": set(gradle_projects(settings_text)), "web": web}, dirs
+    harmony = {d for d in dirs if d.startswith(HARMONY_ROOT + "/")}
+    return {"go": go, "apple": apple, "gradle": set(gradle_projects(settings_text)), "web": web, "harmony": harmony}, dirs
 
 
 def load(root=ROOT):

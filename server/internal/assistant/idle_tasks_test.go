@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -12,14 +14,15 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// idleTaskHub holds the device outside fakeHub's mutex, so an idle check can still read the hub's settings.
+// idleTaskHub holds the device outside fakeHub's mutex, so an idle check can still read the hub's settings. Its
+// channels are made with it: the setup's timers (a to-dos push) broadcast while a test goes on.
 type idleTaskHub struct {
-	*fakeHub
+	Hub                      Hub
 	entered, release         chan struct{}
 	recording, finishRecords chan struct{}
 }
 
-func (h *idleTaskHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+func (h *idleTaskHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Method == DeviceSessionStart {
 		h.entered <- struct{}{}
 		select {
@@ -28,21 +31,19 @@ func (h *idleTaskHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMes
 			return nil, ctx.Err()
 		}
 	}
-	return h.fakeHub.DeviceCall(ctx, p)
+	return h.Hub.DeviceCall(ctx, p)
 }
 
-func (h *idleTaskHub) Broadcast(ctx context.Context, b Broadcast) {
-	if h.recording != nil {
-		var event struct {
-			Type string    `json:"type"`
-			Plan *TaskPlan `json:"plan"`
-		}
-		if json.Unmarshal(b.Message, &event) == nil && event.Type == "task_plan" && event.Plan != nil && event.Plan.Tasks[0].Error != "" {
-			h.recording <- struct{}{}
-			<-h.finishRecords
-		}
+func (h *idleTaskHub) broadcast(ctx context.Context, b Broadcast) {
+	var event struct {
+		Type string    `json:"type"`
+		Plan *TaskPlan `json:"plan"`
 	}
-	h.fakeHub.Broadcast(ctx, b)
+	if json.Unmarshal(b.Message, &event) == nil && event.Type == "task_plan" && event.Plan != nil && event.Plan.Tasks[0].Error != "" {
+		h.recording <- struct{}{}
+		<-h.finishRecords
+	}
+	h.Hub.Broadcast(ctx, b)
 }
 
 func idleTaskService(t *testing.T, n int) (*Service, *idleTaskHub, *TaskPlan) {
@@ -51,8 +52,8 @@ func idleTaskService(t *testing.T, n int) (*Service, *idleTaskHub, *TaskPlan) {
 	f.ownModels = true
 	f.sessions["box"] = nil
 	s := newStorelessService(t, f)
-	h := &idleTaskHub{fakeHub: f, entered: make(chan struct{}, n), release: make(chan struct{})}
-	setHub(s, h)
+	h := &idleTaskHub{Hub: f, entered: make(chan struct{}, n), release: make(chan struct{}), recording: make(chan struct{}, 1), finishRecords: make(chan struct{})}
+	setHub(s, &hubOver{Hub: f, deviceCall: h.deviceCall, broadcast: h.broadcast})
 	p := &TaskPlan{ID: "plan_idle", Conversation: "conv1", State: planStarted, CreatedAt: time.Now(), UpdatedAt: time.Now()}
 	for i := range n {
 		title := fmt.Sprintf("Check example %d", i)
@@ -67,9 +68,7 @@ func idleTaskService(t *testing.T, n int) (*Service, *idleTaskHub, *TaskPlan) {
 	}
 	t.Cleanup(func() {
 		close(h.release)
-		if h.finishRecords != nil {
-			close(h.finishRecords)
-		}
+		close(h.finishRecords)
 		s.supervise.mu.Lock()
 		if s.supervise.timer != nil {
 			s.supervise.timer.Stop()
@@ -81,7 +80,8 @@ func idleTaskService(t *testing.T, n int) (*Service, *idleTaskHub, *TaskPlan) {
 
 func wantTaskStartIdle(t *testing.T, s *Service, want bool) {
 	t.Helper()
-	idle, why := s.idle(context.Background())
+	report := s.idle(context.Background())
+	idle, why := report.Idle(), report.Reason()
 	if idle != want || !want && why != "a task's agent is starting" {
 		t.Fatalf("idle = %v (%q), want %v", idle, why, want)
 	}
@@ -129,12 +129,11 @@ func TestTaskStartIdleIncludesFailureAndRemedyBookkeeping(t *testing.T) {
 		t.Run(fmt.Sprintf("remedy=%v", remedy), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s, h, p := idleTaskService(t, 1)
-				h.failStart = errors.New("launcher unavailable")
+				h.Hub.(*fakeHub).setFailStart(errors.New("launcher unavailable"))
 				if remedy {
-					h.failStart = keptRefusal(proto.CodeShellWaiting)
+					h.Hub.(*fakeHub).setFailStart(keptRefusal(proto.CodeShellWaiting))
 					s.superviseTodo(context.Background(), p.Tasks[0].TodoID, "conv1", nil, 0)
 				}
-				h.recording, h.finishRecords = make(chan struct{}, 1), make(chan struct{})
 				done := make(chan struct{})
 				go func() {
 					defer close(done)

@@ -2,8 +2,11 @@
   "unknown_machine": "This computer does not exist.",
   "no_store": "No storage is available to save settings.",
   "need_on": "on is required.",
+  "need_engines": "live replies need on or engines.",
   "need_autostart": "autostart is required.",
   "not_herdr": "This computer does not use the herdr engine.",
   "orca_chat_starts_read_only": "This device can't change how this computer starts new Agents.",
-  "persona_session_filter_read_only": "This device can't change session visibility for this hub."
+  "persona_session_filter_read_only": "This device can't change session visibility for this Persona server.",
+  "machine_persona_session_filter_read_only": "This device can't change session visibility for this computer.",
+  "codex_dirs_read_only": "This device can't view or change this computer's Codex home folders."
 }

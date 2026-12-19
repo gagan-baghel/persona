@@ -7,6 +7,7 @@ import android.util.LruCache
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -36,13 +37,23 @@ import java.io.File
  * this phone's old choice moves up once when the hub has none, a choice made here goes to the hub, and another
  * device's arrives as a `look` push ([follow]). [AppStyleStore.personaId] is then this phone's copy of it.
  */
-class PersonaStore(context: Context, private val style: AppStyleStore, private val packs: () -> PersonaPacks?) {
+class PersonaStore internal constructor(
+    context: Context, private val style: AppStyleStore, private val frameDispatcher: CoroutineDispatcher,
+    private val packs: () -> PersonaPacks?,
+) {
+    constructor(context: Context, style: AppStyleStore, packs: () -> PersonaPacks?) :
+        this(context, style, Dispatchers.IO, packs)
+
     private val app = context.applicationContext
     private val root = rootDir(app)
     private val index = File(root, "index.json")
     private val thumbnails = File(root, ".thumbnails")
     private val lock = Mutex()
-    private val frameCache = LruCache<String, PersonaFrames>(6)
+    private val frameLock = Mutex()
+    private data class FrameKey(val file: File, val pixels: Int, val fps: Double?)
+    private val frameCache = object : LruCache<FrameKey, PersonaFrames>(MAX_FRAME_BYTES) {
+        override fun sizeOf(key: FrameKey, value: PersonaFrames) = value.bitmaps.sumOf { it.allocationByteCount }
+    }
 
     private val _offered = MutableStateFlow(readIndex())
     /** The hub's packages that check out, as last listed. */
@@ -268,19 +279,24 @@ class PersonaStore(context: Context, private val style: AppStyleStore, private v
     }
 
     /** The state's frames (by its wire name), decoded once and kept for the states last shown. */
-    suspend fun frames(p: PersonaInfo, state: PersonaState): PersonaFrames? {
+    suspend fun frames(p: PersonaInfo, state: PersonaState, pixels: Int): PersonaFrames? {
         val spec = p.manifest.dotState(state.wire) ?: return null
         val file = File(directory(p), spec.file)
-        frameCache.get(file.path)?.let { return it }
-        return withContext(Dispatchers.Default) {
-            runCatching { decodeApng(file.readBytes(), spec.fps) }.getOrNull()
-        }?.also { frameCache.put(file.path, it) }
+        val key = FrameKey(file, pixels, spec.fps)
+        frameCache.get(key)?.let { return it }
+        return frameLock.withLock {
+            frameCache.get(key) ?: withContext(frameDispatcher) {
+                runCatching { file.readImageBytes(MAX_DOT_FILE_BYTES)?.let { decodeApng(it, spec.fps, pixels) } }.getOrNull()
+            }?.also { frameCache.put(key, it) }
+        }
     }
 
     /** The face [pixels] wide (its dark one when [dark]), from the package, or its thumbnail while the package is not on the phone. */
     suspend fun avatar(p: PersonaInfo, pixels: Int, dark: Boolean = false): Bitmap? = withContext(Dispatchers.IO) {
         val file = if (onPhone(p)) p.manifest.avatarFile(pixels, dark)?.let { File(directory(p), it) } else thumbnail(p)
-        file?.takeIf { it.isFile }?.let { BitmapFactory.decodeFile(it.path) }
+        file?.takeIf { it.isFile }?.let { image ->
+            decodeSampledBitmap(pixels) { options -> BitmapFactory.decodeFile(image.path, options) }
+        }
     }
 
     private fun writeWhole(file: File, bytes: ByteArray) {

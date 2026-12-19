@@ -9,13 +9,15 @@ import type { WebPushState, WebPushSupport } from "../../lib/web-push";
 
 type Pending = { method: string; json?: unknown; resolve: (v: unknown) => void; reject: (e: unknown) => void };
 const pending: Pending[] = [];
+// Urgent calls › Ring computers too reads the manager's settings on its own (#20818): kept apart too, never answered here
+const urgentCall: Pending[] = [];
 // The hub-wide push grading switch at the end of the page reads the legacy route (#8157, LowDistractionSettings.test.tsx):
 // kept apart, so pending is this device's prefs as before.
 const lnMode: Pending[] = [];
 vi.mock("../../lib/api", async (original) => ({
   ...(await original<typeof import("../../lib/api")>()),
   api: (path: string, init?: { method?: string; json?: unknown }) =>
-    new Promise((resolve, reject) => (path === "/push/ln-mode" ? lnMode : pending).push({ method: init?.method ?? "GET", json: init?.json, resolve, reject })),
+    new Promise((resolve, reject) => (path === "/push/ln-mode" ? lnMode : path === "/assistant/urgent-call" ? urgentCall : pending).push({ method: init?.method ?? "GET", json: init?.json, resolve, reject })),
   enc: encodeURIComponent,
   errorText: (e: unknown) => (e instanceof Error ? e.message : String(e)),
 }));
@@ -193,12 +195,12 @@ describe("设置 › 通知", () => {
       localStorage.setItem("persona.systemNotify", "1");
       await render();
       expect(always().disabled).toBe(false);
-      expect(host.textContent).toContain("Persona 打开时显示；浏览器和 hub 支持时，关闭后也会送达");
+      expect(host.textContent).toContain(t("settings-notifications.system_on"));
       await act(async () => always().click());
       expect(always().getAttribute("aria-checked")).toBe("true");
       expect(localStorage.getItem("persona.systemNotifyAlways")).toBe("1");
       expect(host.textContent).toContain("即使 Persona 标签页在前台也显示；支持时，关闭后也会送达");
-      expect(host.textContent).toContain("只要页面打开，即使 Persona 标签页在前台也会通知");
+      expect(host.textContent).toContain(t("settings-notifications.system_footer_always"));
       expect(pending).toHaveLength(1); // only the prefs load: this switch is not the hub's
       await act(async () => always().click());
       expect(localStorage.getItem("persona.systemNotifyAlways")).toBeNull();
@@ -268,7 +270,7 @@ describe("unified browser notifications", () => {
     await act(async () => browser().click());
     expect(turnOnPush).not.toHaveBeenCalled();
     expect(browser().getAttribute("aria-checked")).toBe("true");
-    expect(host.textContent).toContain("当前 hub 版本过旧");
+    expect(host.textContent).toContain(t("settings-notifications.webpush_old_hub"));
   });
 
   it("keeps the switch usable and reports a failed automatic subscription without rolling back local notifications", async () => {

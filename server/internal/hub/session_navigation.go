@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hub/transcripttext"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -104,6 +105,7 @@ func navigationNumber(s string) int {
 }
 
 func (h *Hub) sessionInputPreviews(ctx context.Context, w http.ResponseWriter, r *http.Request, m *Machine, p proto.InputPreviewRequest) {
+	defer h.enterForegroundRead(m)()
 	var out proto.InputPreviews
 	if err := m.call(ctx, proto.MethodSessionInputPreviews, p, &out); err != nil {
 		h.sessionNavigationError(w, r, err)
@@ -121,6 +123,7 @@ func (h *Hub) sessionInputPreviews(ctx context.Context, w http.ResponseWriter, r
 }
 
 func (h *Hub) sessionItemsWindow(ctx context.Context, w http.ResponseWriter, r *http.Request, m *Machine, p proto.ItemsWindowRequest, target int) {
+	defer h.enterForegroundRead(m)()
 	var out proto.ItemsWindow
 	if err := m.call(ctx, proto.MethodSessionItemsWindow, p, &out); err != nil {
 		h.sessionNavigationError(w, r, err)
@@ -138,9 +141,10 @@ func (h *Hub) sessionItemsWindow(ctx context.Context, w http.ResponseWriter, r *
 		writeErr(w, http.StatusNotFound, i18n.Err("chat-navigation.target_missing"))
 		return
 	}
+	h.noteInlineViewPage(m.cfg.ID, string(p.SessionID), out.Items, out.History, out.MoreAfter || p.BeforeSeq > 0)
 	lang := h.requestLang(r)
-	out.Items = clientItemsCompat(lang, h.requestWants(r, featureCardRing), h.requestWants(r, featureMarkdownCloseout), h.requestWants(r, proto.FeatureToolViews), localizedItems(lang, h.withInjected(out.Items)))
-	h.ttft.annotate(m.cfg.ID, string(p.SessionID), out.Items, false)
+	out.Items = clientItemsCompat(lang, h.requestWants(r, featureCardRing), h.requestWants(r, featureMarkdownCloseout), h.requestWants(r, proto.FeatureToolViews), transcripttext.Items(lang, h.withInjected(out.Items)))
+	h.ttft.Annotate(m.cfg.ID, string(p.SessionID), out.Items, false)
 	out.Items = proto.WithoutImageData(out.Items)
 	writeItemsJSON(w, out)
 }

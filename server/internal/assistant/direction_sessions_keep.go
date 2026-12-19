@@ -34,7 +34,7 @@ func (s *Service) directionKeep(ctx context.Context, cfg Settings) ([]SessionRef
 		return nil, err
 	}
 	look := newDirectionLook(s, nil)
-	look.frozen = true
+	look.Freeze()
 	placed, err := s.directionPlacements(ctx, rules, records, current, look)
 	if err != nil {
 		return nil, err

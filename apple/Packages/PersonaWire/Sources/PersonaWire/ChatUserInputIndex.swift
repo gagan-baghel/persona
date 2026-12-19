@@ -18,6 +18,12 @@ public nonisolated struct ChatUserInputIndex: Decodable, Equatable, Sendable {
         }
     }
 
+    public var clearFloorSeq: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case total, inputs, history, clearFloorSeq = "clear_floor_seq"
+    }
+
     public var total: Int
     public var inputs: [Position]
     public var history: String

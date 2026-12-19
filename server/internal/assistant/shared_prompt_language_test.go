@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/kb"
-	"github.com/nwverse/persona/server/internal/prompts"
 )
 
 // Compare the shared blocks from the actual Inbox session start. Its processing token and temporary KB directory
@@ -17,7 +16,8 @@ func TestGoldenSharedKBAtInboxStart(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, e := newInboxHubKB(t)
-			if err := h.inboxReady(t.Context()); err != nil {
+			h.enableTwin()
+			if err := h.Service.inboxReady(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			waitNeedsYouIdle(t, h.Service)
@@ -37,8 +37,8 @@ func TestGoldenSharedKBAtInboxStart(t *testing.T) {
 			}
 			it := actionItem("lark:f1:42", time.Now())
 			it.Agent = &InboxAgent{State: AgentQueued, Task: "Original task #42"}
-			h.inbox.items[it.ID] = it
-			h.startInboxAgents(t.Context(), InboxAgentConfig{Enabled: true})
+			h.Service.inbox.items[it.ID] = it
+			h.Service.startInboxAgents(t.Context(), InboxAgentConfig{Enabled: true})
 			p := h.f.lastSend(t)
 			text, _ := p["text"].(string)
 			if it.Agent.SessionID == "" || p["origin"] != OriginInbox || !strings.Contains(text, chatID) {
@@ -57,26 +57,5 @@ func TestGoldenSharedKBAtInboxStart(t *testing.T) {
 			}
 			golden(t, "channel_locale.kb."+tc.name, blocks+end)
 		})
-	}
-}
-
-// Delegate's explicit Chinese aliases predate the Inbox contract; other language names use the existing English
-// fallback while the supplied rule stays in its original language.
-func TestSharedRulesHonorDelegateLanguageAliases(t *testing.T) {
-	const rule = "No envíes sin confirmación. 原文 #42"
-	legacy := prompts.RenderAgentDelegate(prompts.AgentDelegate{Rules: rule})
-	for _, l := range []string{"zh-Hans", "简体中文"} {
-		if text := prompts.RenderAgentDelegate(prompts.AgentDelegate{Language: l, Rules: rule}); text != legacy {
-			t.Fatalf("legacy alias %s changed the policy", l)
-		}
-	}
-	for _, tc := range []struct{ language, heading string }{
-		{"English", "The user's own rules (take precedence over the defaults above):"},
-		{"日本語", "ユーザー自身のルール（上の既定の判断より優先）："},
-		{"Français", "The user's own rules (take precedence over the defaults above):"},
-	} {
-		if text := prompts.RenderAgentDelegate(prompts.AgentDelegate{Language: tc.language, Rules: rule}); !strings.HasSuffix(text, tc.heading+"\n"+rule) {
-			t.Fatalf("rules in %s: %q", tc.language, text)
-		}
 	}
 }

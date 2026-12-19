@@ -29,7 +29,10 @@ vi.mock("./legacy-lark-chats", async (original) => {
   };
 });
 import { t } from "../../i18n";
+import { setToken } from "../../lib/api";
 import { setMessagesHome } from "../../lib/messages-home";
+import { resetSignedURLCache } from "../../lib/url-sign";
+import { mockUrlSignResponse } from "../../test/url-sign-fixture";
 import { Messages } from "./Messages";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -62,14 +65,19 @@ const type = async (text: string) => {
 const rowText = (id: string) => host.querySelector(`a[data-chat="${id}"]`)?.textContent ?? "";
 
 beforeEach(async () => {
+  resetSignedURLCache();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   vi.setSystemTime(new Date(2026, 10, 4, 15, 0));
   hub.rowRenders = 0;
   chats = Array.from({ length: ROWS }, (_, i) => chat(i + 1));
   localStorage.clear();
+  setToken("tok-test");
   setMessagesHome(true);
   // Every read answers with fresh objects, as the hub's JSON does.
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith("/auth/url-sign")) {
+      return { ok: true, status: 200, text: async () => JSON.stringify(mockUrlSignResponse(init)), headers: new Headers() };
+    }
     let body: unknown = { error: "not found" };
     let status = 404;
     if (url.includes("/lark/conversations?")) {
@@ -96,6 +104,7 @@ beforeEach(async () => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  resetSignedURLCache();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });

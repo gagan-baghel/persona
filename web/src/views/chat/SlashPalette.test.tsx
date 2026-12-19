@@ -99,7 +99,7 @@ describe("rows", () => {
     render([CONTINUE, COMPACT], 1);
     expect(options().map((o) => o.getAttribute("aria-selected"))).toEqual(["false", "true"]);
     expect(options()[1].className).toContain("font-medium");
-    act(() => options()[0].dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+    act(() => options()[0].dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientY: 30 })));
     expect(onHover).toHaveBeenCalledWith(0);
     const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
     act(() => options()[0].dispatchEvent(down));
@@ -127,6 +127,64 @@ describe("command-only parity with the skill-aware view", () => {
 });
 
 describe("the card", () => {
+  it("reserves the inside card on the first hover and only reveals a row on keyboard selection", () => {
+    Object.defineProperty(window, "innerWidth", { value: 390, configurable: true });
+    vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+      return this.matches("[role=option]") ? options().indexOf(this as HTMLButtonElement) * 36 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(36);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(70);
+    const rows = [PLAIN, CONTINUE, COMPACT];
+    render(rows);
+    const list = host.querySelector<HTMLElement>("[role=listbox]")!;
+    const slot = list.nextElementSibling;
+    const glide = list.querySelector<HTMLElement>(":scope > [aria-hidden]")!;
+    list.scrollTop = 20;
+    const move = (index: number, clientY: number) => act(() => options()[index].dispatchEvent(
+      new MouseEvent("mousemove", { bubbles: true, clientY }),
+    ));
+    move(2, 72);
+    expect(onHover).toHaveBeenLastCalledWith(2);
+    render(rows, 2);
+    expect(card()).toBe(slot);
+    expect(list.scrollTop).toBe(20);
+    expect(glide.style.transform).toBe("translateY(72px)");
+    expect(glide.style.height).toBe("36px");
+    expect(options()[2].getAttribute("aria-selected")).toBe("true");
+    move(1, 72);
+    expect(onHover).toHaveBeenCalledTimes(1);
+
+    // Keeping the hovered item's identity when the catalog inserts a row also leaves the scroll position alone.
+    render([PLAIN, CONTINUE, PROMPT, COMPACT], 3);
+    expect(list.scrollTop).toBe(20);
+    expect(glide.style.transform).toBe("translateY(108px)");
+
+    // The next controlled selection stands in for ArrowUp going back to the first row.
+    render(rows, 0);
+    expect(list.scrollTop).toBe(0);
+    expect(glide.style.transform).toBe("translateY(0px)");
+  });
+
+  it("repositions the same detail element to either side without changing the selected row", () => {
+    let left = 40;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => new DOMRect(left, 400, 320, 200));
+    const rows = [CONTINUE, COMPACT];
+    render(rows, 1);
+    const detail = card();
+    expect(detail?.style.left).toBe("328px");
+    left = 700;
+    render(rows, 1);
+    expect(card()).toBe(detail);
+    expect(detail?.style.left).toBe("-288px");
+    left = 10;
+    Object.defineProperty(window, "innerWidth", { value: 390, configurable: true });
+    render(rows, 1);
+    expect(card()).toBe(detail);
+    expect(detail?.style.left).toBe("");
+    expect(options()[1].getAttribute("aria-selected")).toBe("true");
+    expect(onHover).not.toHaveBeenCalled();
+  });
+
   it("places the details inside when the enclosing dialog clips both sides on desktop", () => {
     host.setAttribute("role", "dialog");
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(408, 400, 320, 200));

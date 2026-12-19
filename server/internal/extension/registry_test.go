@@ -35,6 +35,54 @@ func newMemStore() *memStore {
 	return &memStore{rows: map[string]Record{}, secrets: map[string]map[string]string{}}
 }
 
+func TestStandardBuiltinInstallation(t *testing.T) {
+	store := newMemStore()
+	const id = "standard-test"
+	newRegistry := func(version string, enabled bool) *Registry {
+		t.Helper()
+		registry := NewRegistry(t.TempDir(), store, nil, 0)
+		manifest := &Manifest{ID: id, Version: version, Runtime: &Runtime{Command: Command{Path: "personad"}, Args: []string{"sample"}}}
+		if err := registry.AddStandardBuiltin(manifest, enabled, nil); err != nil {
+			t.Fatal(err)
+		}
+		return registry
+	}
+	registry := newRegistry("1.0.0", false)
+	if err := registry.Load(t.Context()); err != nil || len(store.rows) != 0 {
+		t.Fatalf("default-off registration wrote an installation: %v", err)
+	}
+	denied := errors.New("not ready")
+	registry = newRegistry("1.0.0", true)
+	registry.CanEnable = func(context.Context, Record, *Manifest) error { return denied }
+	if err := registry.Load(t.Context()); !errors.Is(err, denied) || registry.Get(id).Problem == "" || len(store.rows) != 0 {
+		t.Fatalf("default-on registration bypassed admission: %v", err)
+	}
+	load := func(version string, enabled bool) Record {
+		t.Helper()
+		registry = newRegistry(version, enabled)
+		if err := registry.Load(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return registry.Get(id).Record
+	}
+	first := load("1.0.0", true)
+	if first.InstalledAt.IsZero() || !first.UsesPublicRuntime() || first.UpdatedAt != store.rows[id].UpdatedAt {
+		t.Fatal("no durable installation for the default-on program")
+	}
+	if again := load("1.0.0", false); !again.Enabled || again.UpdatedAt != first.UpdatedAt {
+		t.Fatal("reloading changed the switch or rewrote the installation")
+	}
+	if next := load("1.1.0", false); next.InstalledAt != first.InstalledAt || !next.UpdatedAt.After(first.UpdatedAt) || store.rows[id].Version != next.Version {
+		t.Fatal("new build did not refresh the same installation")
+	}
+	if err := registry.SetEnabled(t.Context(), id, false, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if current := load("1.2.0", true); current.Enabled || current.UpdatedAt != store.rows[id].UpdatedAt || store.rows[id].Version != "1.1.0" {
+		t.Fatal("new build overwrote the owner's disabled installation")
+	}
+}
+
 func (s *memStore) Extensions(context.Context) ([]Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -173,7 +221,12 @@ func newTestRegistry(t *testing.T) (*Registry, *memStore, *[]Change) {
 	store := newMemStore()
 	r := NewRegistry(t.TempDir(), store, rot13{}, 202611100000)
 	var changes []Change
-	r.OnChange = func(c Change) { changes = append(changes, c) }
+	var changesMu sync.Mutex
+	r.OnChange = func(change Change) {
+		changesMu.Lock()
+		defer changesMu.Unlock()
+		changes = append(changes, change)
+	}
 	return r, store, &changes
 }
 

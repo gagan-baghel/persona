@@ -11,7 +11,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "test"))
-from fake_gh import FAKE_GH, rows  # noqa: E402
+import fake_gh  # noqa: E402
+from fake_gh import rows  # noqa: E402
 spec = importlib.util.spec_from_file_location("core_change_check", ROOT / "scripts/hooks/core-change-check.py")
 ccc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ccc)
@@ -29,7 +30,7 @@ class RuleTests(unittest.TestCase):
                       [CORE.replace(".go", "_test.go")], ["server/internal/hub/testdata/a.json"],
                       ["web/src/views/chat/Chat.test.tsx"], [],
                       # the default panel (tier panel) is not Core
-                      ["web/src/views/chat/ChatView.tsx", "web/src/App.tsx"], ["android/feature/agents/src/main/kotlin/A.kt"],
+                      ["web/src/views/shell/chat/ChatView.tsx", "web/src/App.tsx"], ["android/feature/agents/src/main/kotlin/A.kt"],
                       ["android/app/src/main/kotlin/A.kt", "apple/Persona/Views/Chat/ChatView.swift"],
                       # web/src/lib files that serve one page, menu or popover (the review of #14928)
                       ["web/src/lib/model-panel.ts", "web/src/lib/session-panel.ts", "web/src/lib/node-palette.ts",
@@ -59,8 +60,29 @@ class RuleTests(unittest.TestCase):
         ok, message = self.ok([CORE], ("core-change",), WHY)
         self.assertIn("core change with label and reason", message)
 
+    def test_message_carries_extension_first_ladder_and_three_questions(self):
+        # #34326 PR1: every Core-touching advisory names the marketplace-first ladder and the three falsifiable questions,
+        # in both the missing-meta and the complete branches, while the first line stays the stable notice prefix.
+        for labels, body, first_prefix in (
+            ((), "", "core-change-check: this PR changes Persona Core"),
+            (("core-change",), WHY, "core-change-check: core change with label and reason."),
+        ):
+            ok, message = self.ok([CORE], labels, body)
+            self.assertTrue(ok)
+            self.assertTrue(message.splitlines()[0].startswith(first_prefix), message.splitlines()[0])
+            self.assertIn("nwverse/persona-extensions", message)
+            self.assertIn("experimental", message)
+            self.assertIn("builtin_standard", message)
+            self.assertIn("server/extensions/<id>", message)
+            for question in ccc.CORE_REASON_QUESTIONS:
+                self.assertIn(question, message)
+        # The questions stay advisory guidance: a real reason still satisfies the check and evaluate never blocks.
+        ok, message = self.ok([CORE], ("core-change",), WHY)
+        self.assertTrue(ok)
+        self.assertIn("Extension-first triage (#34326)", message)
+
     def test_core_paths_named_even_without_label(self):
-        ok, message = self.ok(["web/src/views/chat/ChatView.tsx", "web/src/lib/model-config.ts"])
+        ok, message = self.ok(["web/src/views/shell/chat/ChatView.tsx", "web/src/lib/model-config.ts"])
         self.assertTrue(ok)
         self.assertIn("tier core", message)
         self.assertIn("web/src/lib/model-config.ts", message)
@@ -121,14 +143,12 @@ class RuleTests(unittest.TestCase):
 class CliTests(unittest.TestCase):
     def run_cli(self, state, *args):
         with tempfile.TemporaryDirectory() as d:
-            gh = Path(d) / "gh"
-            gh.write_text("#!" + sys.executable + "\n" + FAKE_GH)
-            gh.chmod(0o755)
-            (Path(d) / "state.json").write_text(json.dumps(dict(state, pr=state.get("pr", {"labels": state["labels"], "body": state["body"]}))))
+            fake_gh.write(d)
+            (Path(d) / "state.json").write_text(json.dumps(dict(state, pr=state.get("pr", {"labels": state["labels"], "body": state["body"]}))), encoding="utf-8")
             env = dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"], FAKE_GH_STATE=str(Path(d) / "state.json"),
                        FAKE_GH_LOG=str(Path(d) / "log"))
             return subprocess.run([sys.executable, str(ROOT / "scripts/hooks/core-change-check.py"), *args], env=env,
-                                  capture_output=True, text=True, timeout=60)
+                                  capture_output=True, encoding="utf-8", timeout=60)
 
     def test_cli_verdicts(self):
         r = self.run_cli({"labels": [], "body": "", "files": rows(CORE)}, "9")
@@ -155,12 +175,11 @@ class CliTests(unittest.TestCase):
     def test_the_fake_serves_one_page_without_paginate(self):
         # The fake itself: no --paginate means one page, like the real CLI (so a script that forgets it fails above).
         with tempfile.TemporaryDirectory() as d:
-            (Path(d) / "gh").write_text("#!" + sys.executable + "\n" + FAKE_GH)
-            (Path(d) / "gh").chmod(0o755)
-            (Path(d) / "state.json").write_text(json.dumps({"files": rows(*[f"f{i:03d}" for i in range(250)])}))
+            gh = fake_gh.write(d)
+            (Path(d) / "state.json").write_text(json.dumps({"files": rows(*[f"f{i:03d}" for i in range(250)])}), encoding="utf-8")
             env = dict(os.environ, FAKE_GH_STATE=str(Path(d) / "state.json"), FAKE_GH_LOG=str(Path(d) / "log"))
             def call(*a):
-                return subprocess.run([str(Path(d) / "gh"), "api", *a], env=env, capture_output=True, text=True)
+                return subprocess.run([str(gh), "api", *a], env=env, capture_output=True, encoding="utf-8")
             jq = ["--jq", '.[] | [.filename, (.previous_filename // "")] | @tsv']
             url = "repos/o/r/pulls/9/files?per_page=100"
             self.assertEqual(len(call(url, *jq).stdout.split()), 100)

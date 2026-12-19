@@ -63,9 +63,9 @@ func TestCheckEnginesUpdateGuidanceLanguages(t *testing.T) {
 		lang i18n.Lang
 		want string
 	}{
-		{i18n.ZhHans, "这个扩展需要更新版本的 hub，请先更新 hub（需要 >=202612010000，现在是 202611041200）"},
-		{i18n.En, "This extension needs a newer hub. Update the hub first (required: >=202612010000, current: 202611041200)."},
-		{i18n.Ja, "この拡張機能には新しいバージョンのハブが必要です。先にハブを更新してください（必要なビルド：>=202612010000、現在：202611041200）"},
+		{i18n.ZhHans, "这个扩展需要更新版本的 Persona 服务器，请先更新 Persona 服务器（需要 >=202612010000，现在是 202611041200）"},
+		{i18n.En, "This extension needs a newer version of the Persona server. Update the Persona server first (required: >=202612010000, current: 202611041200)."},
+		{i18n.Ja, "この拡張機能には新しいバージョンの Persona サーバーが必要です。先に Persona サーバーを更新してください（必要なビルド：>=202612010000、現在：202611041200）"},
 	} {
 		t.Run(string(tc.lang), func(t *testing.T) {
 			if got := i18n.Localize(err, tc.lang); got != tc.want {
@@ -73,7 +73,7 @@ func TestCheckEnginesUpdateGuidanceLanguages(t *testing.T) {
 			}
 		})
 	}
-	if got := err.Error(); !strings.HasPrefix(got, "这个扩展需要更新版本的 hub，请先更新 hub") {
+	if got := err.Error(); !strings.HasPrefix(got, "这个扩展需要更新版本的 Persona 服务器，请先更新 Persona 服务器") {
 		t.Fatalf("log/CLI message must remain Chinese: %q", got)
 	}
 }
@@ -94,7 +94,7 @@ func TestLoadedEngineProblemLanguages(t *testing.T) {
 	r := NewRegistry(t.TempDir(), nil, nil, 202611040000)
 	p := r.fromRow(Record{ID: "example-notes", Source: SourceInstalled, Manifest: []byte(exampleManifest), Remote: &Remote{}})
 	for _, loaded := range []*Extension{p, snapshotExtension(p)} {
-		if got := loaded.ProblemText(i18n.En); !strings.HasPrefix(got, "This extension needs a newer hub. Update the hub first") {
+		if got := loaded.ProblemText(i18n.En); !strings.HasPrefix(got, "This extension needs a newer version of the Persona server. Update the Persona server first") {
 			t.Fatalf("loaded problem lost its translation: %q", got)
 		}
 		if got := loaded.ProblemText(i18n.ZhHans); got != loaded.Problem {

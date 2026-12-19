@@ -7,8 +7,10 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../i18n";
-import { formatRate, shownRate, turnAverage, useRateHistory, type RateHistory, type RateSample } from "../../lib/token-rate";
-import type { SessionLive } from "../../lib/types";
+import { formatRate, emptyRateHistory, loadRateHistory, shownRate, turnAverage, useRateHistory, type RateHistory, type RateSample } from "../../lib/token-rate";
+import { itemUsage } from "../../lib/turn-usage";
+import { buildBlocks, isInterruptNotice, isUserInput } from "../../lib/turns";
+import type { Item, SessionLive } from "../../lib/types";
 import { hasFinePointer } from "../../lib/viewport";
 import { formatTokens } from "../../lib/tokens";
 import { EASE, EXIT_MS, useExit } from "../../ui/atoms";
@@ -26,6 +28,147 @@ export interface SpeedCardData {
   average: number | null;
   output: number;
   history: RateHistory;
+}
+
+export interface SettledTurnSpeed {
+  card: SpeedCardData;
+  elapsedSeconds: number | null;
+}
+
+const positiveNum = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+
+function parseItemTs(ts?: string): number | null {
+  if (!ts || ts === "0001-01-01T00:00:00Z") return null;
+  const ms = Date.parse(ts);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function sampleWeightedAverage(history: RateHistory): number | null {
+  if (!history.samples.length) return null;
+  let weightedSum = 0;
+  let weightTotal = 0;
+  let prevDuration = 0;
+  for (const sample of history.samples) {
+    if (!Number.isFinite(sample.rate) || sample.rate <= 0) continue;
+    const delta = sample.durationMs - prevDuration;
+    const weight = delta > 0 ? delta : 1;
+    weightedSum += sample.rate * weight;
+    weightTotal += weight;
+    prevDuration = sample.durationMs;
+  }
+  return weightTotal > 0 ? weightedSum / weightTotal : null;
+}
+
+/** Extracts latest-turn and multi-turn output tok/s from transcript items when streaming samples are absent (#26174). */
+export function summarizeTranscriptTurnSpeed(items?: readonly Item[]): {
+  startMs: number | null;
+  rate: number;
+  average: number | null;
+  peak: number;
+  output: number;
+  durationMs: number;
+  samples: RateSample[];
+} | null {
+  if (!items?.length) return null;
+  let latest: { startMs: number; rate: number; output: number; durationMs: number } | null = null;
+  let timedOutput = 0;
+  let totalElapsedMs = 0;
+  let peak = 0;
+  const samples: RateSample[] = [];
+
+  for (const block of buildBlocks(items)) {
+    if (block.kind !== "turn") continue;
+    const { ordered, process, trailing } = block.turn;
+    const first = ordered[0];
+    const start = first && (first.wake || (isUserInput(first) && !first.queued)) ? parseItemTs(first.ts) : null;
+    if (start === null) continue;
+    let end: number | null = null;
+    let missingTime = false;
+    let output = 0;
+
+    for (const group of [process, trailing]) {
+      for (const item of group) {
+        if (item.wake || (item.kind === "notice" && !isInterruptNotice(item))) continue;
+        const at = parseItemTs(item.ts);
+        const until = parseItemTs(item.fold?.until);
+        const itemEnd = until !== null && (at === null || until > at) ? until : at;
+        if (itemEnd === null || itemEnd < start) missingTime = true;
+        else if (end === null || itemEnd > end) end = itemEnd;
+        if (item.usage || item.fold?.usage) {
+          for (const usage of itemUsage(item)) output += positiveNum(usage.out);
+        }
+      }
+    }
+
+    if (missingTime || end === null || end <= start || output <= 0) continue;
+    const durationMs = end - start;
+    const rate = positiveNum((output * 1000) / durationMs);
+    if (rate <= 0) continue;
+    timedOutput += output;
+    totalElapsedMs += durationMs;
+    peak = Math.max(peak, rate);
+    samples.push({ durationMs: totalElapsedMs, rate });
+    latest = { startMs: start, rate, output, durationMs };
+  }
+
+  if (!latest) return null;
+  return {
+    startMs: latest.startMs,
+    rate: latest.rate,
+    average: totalElapsedMs > 0 ? positiveNum((timedOutput * 1000) / totalElapsedMs) || null : latest.rate,
+    peak,
+    output: latest.output,
+    durationMs: latest.durationMs,
+    samples: samples.slice(-60),
+  };
+}
+
+/** Resolves the settled latest-turn speed for an idle Assistant chat from streaming RateHistory or transcript turns (#26174). */
+export function resolveSettledSpeed(
+  speedKey: string,
+  items?: readonly Item[],
+  lastLiveTokens?: number,
+  lastElapsedSeconds?: number,
+): SettledTurnSpeed | null {
+  const history = speedKey ? loadRateHistory(speedKey) : null;
+  const transcript = summarizeTranscriptTurnSpeed(items);
+  const streamRate = history
+    ? positiveNum(history.latestRate) || positiveNum(turnAverage(history))
+    : 0;
+  const historyTurnMs = history?.turn ? parseItemTs(history.turn) : null;
+  const transcriptNewer = Boolean(
+    transcript && transcript.startMs !== null && historyTurnMs !== null && transcript.startMs > historyTurnMs + 5_000,
+  );
+
+  if (history && streamRate > 0 && !transcriptNewer) {
+    const output = positiveNum(lastLiveTokens) || positiveNum(history.last?.tokens) || transcript?.output || history.genTokens;
+    const average = positiveNum(turnAverage(history)) || positiveNum(sampleWeightedAverage(history)) || transcript?.average || streamRate;
+    const elapsedSeconds = positiveNum(lastElapsedSeconds) || (transcript ? Math.max(1, Math.round(transcript.durationMs / 1000)) : null);
+    return {
+      card: { rate: streamRate, average, output, history },
+      elapsedSeconds,
+    };
+  }
+
+  if (transcript) {
+    const mergedHistory: RateHistory = {
+      ...(history ?? emptyRateHistory()),
+      samples: history?.samples.length ? history.samples : transcript.samples,
+      peak: Math.max(history?.peak ?? 0, transcript.peak),
+      latestRate: transcript.rate,
+    };
+    return {
+      card: {
+        rate: transcript.rate,
+        average: transcript.average,
+        output: transcript.output,
+        history: mergedHistory,
+      },
+      elapsedSeconds: Math.max(1, Math.round(transcript.durationMs / 1000)),
+    };
+  }
+
+  return null;
 }
 
 /** cindy's card: 320 wide (less the screen's margins), 8 above the button. */
@@ -287,7 +430,7 @@ function SpeedButton({ elapsed, card, onPinned, onEngaged, children }: { elapsed
  *  call pauses it and there is a fresh one, else the tokens (`count`), never both (cindy). With a speed the two are a
  *  button, and it stays one while it is pointed at, focused or pinned (its card says "—" then); otherwise the tokens
  *  stand without one. Fed with each status line while the turn runs (`working`) and the hub is in reach. */
-export function RunningSpeed({ speedKey, turn, live, working, paused, offline, now, elapsed, time, count, onPinned }: {
+export function RunningSpeed({ speedKey, turn, live, working, paused, offline, now, elapsed, time, count, settled, onPinned }: {
   speedKey: string;
   turn: string | undefined;
   live: SessionLive | null;
@@ -299,24 +442,31 @@ export function RunningSpeed({ speedKey, turn, live, working, paused, offline, n
   elapsed: string;
   time: ReactNode;
   count: ReactNode;
+  /** Settled latest-turn speed kept clickable after the turn in opt-in Assistant mode (#26174). */
+  settled?: SettledTurnSpeed | null;
   onPinned: (pinned: boolean) => void;
 }) {
-  const history = useRateHistory(speedKey, turn, live?.tokens_down, live?.at, working && !offline, paused);
-  // a turn that is over generates nothing: its tokens stand where its speed was
-  const rate = working && !offline ? shownRate(history, now, paused) : null;
+  const isPaused = Boolean(paused || live?.paused);
+  const history = useRateHistory(speedKey, turn, live?.tokens_down, live?.at, working && !offline, isPaused);
+  const liveRate = working && !offline ? shownRate(history, now, isPaused) : null;
+  const settledCard = !working && !offline ? settled?.card ?? null : null;
+  // a turn that is over generates nothing: in Agent mode its tokens stand where its speed was; in opt-in Assistant mode
+  // the settled latest-turn speed remains clickable for speed details (#26174).
+  const rate = liveRate ?? settledCard?.rate ?? null;
   const [engaged, setEngaged] = useState(false);
   const speed = rate !== null ? <span data-running-rate>{rateText(rate)}</span> : count;
   const shown = (
     <>
       {time}
-      {speed && <span aria-hidden>·</span>}
+      {time && speed && <span aria-hidden>·</span>}
       {speed}
     </>
   );
   // the hub out of reach: no speed, and a pinned card closes (cindy)
   if (offline || (rate === null && !engaged)) return shown;
+  const card: SpeedCardData = settledCard ?? { rate: liveRate, average: turnAverage(history), output: live?.tokens_down ?? 0, history };
   return (
-    <SpeedButton elapsed={elapsed} onPinned={onPinned} onEngaged={setEngaged} card={{ rate, average: turnAverage(history), output: live?.tokens_down ?? 0, history }}>
+    <SpeedButton elapsed={elapsed} onPinned={onPinned} onEngaged={setEngaged} card={card}>
       {shown}
     </SpeedButton>
   );

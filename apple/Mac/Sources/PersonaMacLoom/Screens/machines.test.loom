@@ -1,0 +1,12 @@
+test "lists the computers with their state" {
+    handle("appear")
+    advance(20)
+    expect(element("machine-laptop").exists && element("machine-desk").exists)
+}
+
+test "opening a computer goes to its page" {
+    handle("appear")
+    advance(20)
+    tap("machine-laptop")
+    expectCall("app.open", args: ["/machines/laptop"])
+}

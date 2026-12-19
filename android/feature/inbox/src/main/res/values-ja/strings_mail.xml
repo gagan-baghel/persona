@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="inbox_mail_translate_failed">ハブで今は翻訳できないため、原文を表示しています。</string>
+    <string name="inbox_mail_translate_failed">Persona サーバーで今は翻訳できないため、原文を表示しています。</string>
     <string name="inbox_mail_sync_failed">状態を同期できませんでした。もう一度お試しいただくか、先に戻ってください。</string>
     <string name="inbox_mail_flag_failed">スターを更新できませんでした。もう一度お試しください。</string>
     <string name="inbox_mail_no_web_entry">アプリ内でのWebページ表示はまだ使えません</string>
@@ -21,7 +21,7 @@
     <string name="inbox_mail_from">差出人</string>
     <string name="inbox_mail_to">宛先</string>
     <string name="inbox_mail_cc">CC</string>
-    <string name="inbox_mail_bcc">BCC</string>
+    <string name="inbox_mail_bcc">Bcc</string>
     <string name="inbox_mail_time">日時</string>
     <string name="inbox_mail_date">日付</string>
     <string name="inbox_mail_subject">件名</string>
@@ -37,7 +37,7 @@
     <string name="inbox_mail_mark_unread">未読にする</string>
     <string name="inbox_mail_mark_read">既読にする</string>
     <string name="inbox_mail_seen_failed">既読状態を変更できませんでした。更新してもう一度お試しください。</string>
-    <string name="inbox_mail_translation_clipped">メールが長いため、冒頭だけを翻訳しました。全文は原文をご覧ください。</string>
+    <string name="inbox_mail_translation_clipped">メールが長いため、冒頭のみ翻訳しました。全文は原文をご覧ください。</string>
     <string name="inbox_mail_images_allowed">リモート画像を表示中</string>
     <string name="inbox_mail_images_blocked">リモート画像と埋め込みをブロック中</string>
     <string name="inbox_mail_show_images">画像を表示</string>
@@ -64,8 +64,8 @@
     <string name="inbox_mail_keep_editing">編集を続ける</string>
     <string name="inbox_mail_no_account">アカウント未選択</string>
     <string name="inbox_mail_switch_account">アカウントを切り替え</string>
-    <string name="inbox_mail_today">今日%1$s</string>
-    <string name="inbox_mail_yesterday">昨日%1$s</string>
+    <string name="inbox_mail_today">今日 %1$s</string>
+    <string name="inbox_mail_yesterday">昨日 %1$s</string>
     <string name="inbox_mail_untitled_attachment">名前のない添付ファイル</string>
     <string name="inbox_mail_unknown_type">不明な形式</string>
     <string name="inbox_mail_downloading">ダウンロード中</string>
@@ -109,7 +109,7 @@
     <plurals name="inbox_mail_bytes">
         <item quantity="other">%dバイト</item>
     </plurals>
-    <string name="inbox_mail_module_off">ハブのマシンでメールがオフのため、メールの全文と添付ファイルは読み込めません。Persona が保存していたテキストを表示しています。</string>
-    <string name="inbox_mail_module_off_clipped">ハブのマシンでメールがオフのため、メールの全文と添付ファイルは読み込めません。Persona が保存していたテキストを表示しています。このテキストは途中までです。</string>
+    <string name="inbox_mail_module_off">Persona サーバーのマシンでメールがオフのため、メールの全文と添付ファイルは読み込めません。Persona が保存していたテキストを表示しています。</string>
+    <string name="inbox_mail_module_off_clipped">Persona サーバーのマシンでメールがオフのため、メールの全文と添付ファイルは読み込めません。Persona が保存していたテキストを表示しています。このテキストは途中までです。</string>
     <string name="inbox_mail_stored_empty">このメールのテキストは保存されていません。</string>
 </resources>

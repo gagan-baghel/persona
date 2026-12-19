@@ -1,0 +1,116 @@
+{
+  "string": [
+    {
+      "name": "collab_handoff_summary",
+      "value": "Handoff summary"
+    },
+    {
+      "name": "collab_handoff_label",
+      "value": "Handoff"
+    },
+    {
+      "name": "collab_transcript_collaborator",
+      "value": "Collaborator"
+    },
+    {
+      "name": "collab_transcript_speed_fast",
+      "value": "Fast"
+    },
+    {
+      "name": "collab_transcript_speed_standard",
+      "value": "Standard"
+    },
+    {
+      "name": "collab_transcript_open_agent",
+      "value": "Open agent conversation"
+    },
+    {
+      "name": "collab_handoff_unavailable",
+      "value": "Handoff details are unavailable."
+    },
+    {
+      "name": "collab_handoff_unknown",
+      "value": "Delivery could not be confirmed."
+    },
+    {
+      "name": "collab_handoff_pending",
+      "value": "Waiting for delivery"
+    },
+    {
+      "name": "collab_handoff_accepted",
+      "value": "Handoff delivered"
+    },
+    {
+      "name": "collab_handoff_rejected",
+      "value": "Handoff delivery failed"
+    },
+    {
+      "name": "collab_handoff_check",
+      "value": "Check delivery"
+    },
+    {
+      "name": "collab_handoff_rerun_confirm",
+      "value": "Confirm rerun"
+    },
+    {
+      "name": "collab_handoff_switch_confirm",
+      "value": "Confirm switch"
+    },
+    {
+      "name": "collab_handoff_preview",
+      "value": "Preview handoff"
+    },
+    {
+      "name": "collab_handoff_rerun",
+      "value": "Rerun with a role"
+    },
+    {
+      "name": "collab_handoff_switch",
+      "value": "Switch engine"
+    },
+    {
+      "name": "collab_handoff_pick_role",
+      "value": "Choose a role"
+    },
+    {
+      "name": "collab_handoff_pick_engine",
+      "value": "Choose an engine"
+    },
+    {
+      "name": "collab_handoff_no_targets",
+      "value": "No options available"
+    },
+    {
+      "name": "collab_handoff_delivered_at",
+      "value": "Delivered {time}"
+    },
+    {
+      "name": "collab_handoff_from",
+      "value": "From {value}"
+    },
+    {
+      "name": "collab_handoff_to",
+      "value": "To {value}"
+    },
+    {
+      "name": "collab_handoff_ranges",
+      "value": "Source transcript ranges"
+    },
+    {
+      "name": "collab_handoff_range",
+      "value": "Items {from}–{to}"
+    },
+    {
+      "name": "collab_handoff_omitted_range",
+      "value": "Omitted items {from}–{to}"
+    },
+    {
+      "name": "collab_handoff_shortened_range",
+      "value": "Shortened items {from}–{to}"
+    },
+    {
+      "name": "collab_handoff_budget",
+      "value": "{kept} of {limit} tokens used · {reserved} reserved · {omitted} items omitted"
+    }
+  ]
+}

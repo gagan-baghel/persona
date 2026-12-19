@@ -2,15 +2,17 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { t } from "../../i18n";
 import { api, ApiError, enc, errorText } from "../../lib/api";
 import { formatSpan, type KBDetail, type MinutesAction, type MinutesPoint } from "../../lib/kb";
-import { citedPhoto, minutesKeptUntil, recordingClock, transcriptTarget, type RecordingView } from "./recording-view";
+import { citedArtifact, citedPhoto, minutesKeptUntil, minutesReferences, recordingClock, transcriptTarget, type RecordingView } from "./recording-view";
 import { minutesOverview, type OverviewCite } from "./minutes-overview";
 import { decisionAnchor, minutesDebates } from "./minutes-debates";
 import { minutesWait } from "./minutes-wait";
 import { documentPage, visiblePoll } from "../../lib/visible-poll";
-import { Button, copyText, cx, toast } from "../../ui/atoms";
+import { Button, cx, toast } from "../../ui/atoms";
+import { copyMarkdown } from "../../ui/copyMarkdown";
 import { Icon } from "../../ui/icons";
 import { Card, SectionTitle, TonePill } from "../../views/knowledge/KBParts";
 import { MinutesDebatesSection, MinutesOverviewCard } from "./MinutesOverview";
+import { ArtifactCite, MinutesReferencesSection, type MeetingArtifacts } from "./RecordingArtifacts";
 import { PhotoCite, type MeetingPhotos } from "./RecordingPhotos";
 import { decodeSpeakers, type DetailSpeakers } from "./speakers";
 
@@ -27,16 +29,33 @@ type Props = {
   highlighted?: string;
   /** The meeting's photos (#3862 phase 3): an item citing one shows it in place of its transcript time. */
   photos?: MeetingPhotos;
+  /** Shared online-meeting artifacts (magic-share docs and chat images/files/links). */
+  artifacts?: MeetingArtifacts;
   /** Reconciled / optimistic speaker roster (#17675), falling back to `detail.speakers` when omitted. */
   speakers?: DetailSpeakers | null;
 };
+
+function minutesFailedText(reason: unknown): string {
+  switch (reason) {
+    case "truncated":
+      return t("recording.minutes_failed_truncated");
+    case "timeout":
+      return t("recording.minutes_failed_timeout");
+    case "refused":
+      return t("recording.minutes_failed_refused");
+    case "unusable":
+      return t("recording.minutes_failed_unusable");
+    default:
+      return t("recording.minutes_failed");
+  }
+}
 
 /** Minutes are retained during regeneration; suggested actions become to-dos only on explicit confirmation. A trimmed
  *  recording (its transcript expired, #3780) keeps its minutes and their to-dos, but they can't be made again. An item
  *  may cite a meeting photo instead of a transcript line (`"photo": n`): its thumbnail goes to it under **Photos**.
  *  Minutes with a usable overview (#6563) read as one summary card (MinutesOverview.tsx); the others as before.
  *  Minutes with disagreements (#16728) show them via MinutesDebatesSection in both layouts. */
-export function RecordingMinutes({ detail, rec, auth, current, refresh, onSaved, onJump, highlighted, photos, speakers: speakersProp }: Props) {
+export function RecordingMinutes({ detail, rec, auth, current, refresh, onSaved, onJump, highlighted, photos, artifacts, speakers: speakersProp }: Props) {
   const heading = useId();
   const minutes = detail.minutes;
   const state = detail.meta?.minutes_state;
@@ -52,6 +71,7 @@ export function RecordingMinutes({ detail, rec, auth, current, refresh, onSaved,
     () => minutesDebates(minutes?.debates, Array.isArray(minutes?.decisions) ? minutes.decisions.length : 0),
     [minutes?.debates, minutes?.decisions],
   );
+  const references = useMemo(() => minutesReferences(minutes?.references), [minutes?.references]);
   // While the hub checks the whole recording before writing them, the line says so, with how far it is (#13461).
   const wait = minutesWait(detail.meta?.transcription, state, !!minutes);
   const waitText = wait?.line === "checking"
@@ -62,17 +82,35 @@ export function RecordingMinutes({ detail, rec, auth, current, refresh, onSaved,
   const disabled = busy || needsRefresh;
   const canGenerate = !rec.trimmedAt && (!!minutes || state === "failed" || (!rec.partial && !state));
   const time = (at: number) => <TranscriptTime rec={rec} at={at} onJump={onJump} />;
-  // An item's source: the photo it cites, else its time in the transcript.
-  const cite = (item: { at: number; photo?: number }) => {
-    const n = citedPhoto(item);
-    return n ? <PhotoCite n={n} at={item.at} rec={rec} photos={photos} onJump={onJump} /> : time(item.at);
+  // An item's source: the photo it cites, else its time in the transcript, plus any cited shared artifact.
+  const cite = (item: { at: number; photo?: number; artifact?: number }) => {
+    const p = citedPhoto(item);
+    const a = citedArtifact(item);
+    const primary = p ? <PhotoCite n={p} at={item.at} rec={rec} photos={photos} onJump={onJump} /> : time(item.at);
+    if (!a) return primary;
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1.5">
+        <ArtifactCite n={a} artifacts={artifacts} references={references} onJump={onJump} />
+        {primary}
+      </span>
+    );
   };
-  // A summary-card line's source the same way; one whose time did not read shows none.
-  const overviewCite = (item: OverviewCite) => item.photo ? <PhotoCite n={item.photo} at={item.at} rec={rec} photos={photos} onJump={onJump} /> : item.at === undefined ? null : time(item.at);
+  // A summary-card line's source the same way; one whose time did not read shows none unless it cites a photo/artifact.
+  const overviewCite = (item: OverviewCite) => {
+    const primary = item.photo ? <PhotoCite n={item.photo} at={item.at} rec={rec} photos={photos} onJump={onJump} /> : item.at === undefined ? null : time(item.at);
+    if (!item.artifact) return primary;
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1.5">
+        <ArtifactCite n={item.artifact} artifacts={artifacts} references={references} onJump={onJump} />
+        {primary}
+      </span>
+    );
+  };
+  const referencesSection = references.length > 0 ? <MinutesReferencesSection references={references} artifacts={artifacts} onJump={onJump} /> : null;
   const actions = (level: 3 | 4) => <ActionItems key={`${detail.id}:${minutes?.version}`} level={level} title={t("recording.minutes_actions")} actions={minutes?.actions} disabled={disabled} time={(_at, action) => cite(action)} onAdd={(ids) => void run(ids)} />;
   const points = (title: string, items?: MinutesPoint[], itemId?: (index: number) => string) => items?.length ? (
     <div className="px-4 py-3.5">
-      <h4 className="mb-2 text-[13px] font-semibold text-ink">{title}</h4>
+      <h4 className="mb-2 text-meta font-semibold text-ink">{title}</h4>
       <PointList items={items} time={time} cite={cite} itemId={itemId} highlighted={highlighted} />
     </div>
   ) : null;
@@ -81,19 +119,19 @@ export function RecordingMinutes({ detail, rec, auth, current, refresh, onSaved,
     <section aria-labelledby={heading} data-recording-minutes>
       <SectionTitle title={<span id={heading}>{t("recording.minutes")}</span>} right={
         <div className="flex shrink-0 items-center gap-1.5">
-          {minutes && <Button tone="quiet" disabled={busy} onClick={() => void copyText(minutes.markdown)}>{t("recording.minutes_copy")}</Button>}
+          {minutes && <Button tone="quiet" disabled={busy} onClick={() => void copyMarkdown(minutes.markdown)}>{t("recording.minutes_copy")}</Button>}
           {canGenerate && <Button tone="secondary" disabled={disabled || rec.partial || state === "pending"} onClick={() => void run()}>
             {t(minutes || state === "failed" ? "recording.minutes_regenerate" : "recording.minutes_make")}
           </Button>}
         </div>
       } />
-      {rec.trimmedAt && <p data-minutes-kept className="mb-2 px-1 text-[12.5px] leading-relaxed text-ink-3">
+      {rec.trimmedAt && <p data-minutes-kept className="mb-2 px-1 text-tree-row leading-relaxed text-ink-3">
         {minutesDays === 0 ? t("recording.minutes_kept_forever") : keptUntil ? t("recording.minutes_kept_until", { date: keptUntil }) : t("recording.minutes_transcript_expired")}
       </p>}
-      {!rec.trimmedAt && (state === "pending" || state === "failed") && <p role="status" className="mb-2 px-1 text-[12.5px] leading-relaxed text-ink-3">
-        {state === "failed" ? t("recording.minutes_failed") : minutes ? t("recording.minutes_updating") : waitText}
+      {!rec.trimmedAt && (state === "pending" || state === "failed") && <p role="status" className="mb-2 px-1 text-tree-row leading-relaxed text-ink-3">
+        {state === "failed" ? minutesFailedText(detail.meta?.minutes_fail_reason) : minutes ? t("recording.minutes_updating") : waitText}
       </p>}
-      {!minutes && !state && rec.partial && <p className="px-1 text-[12.5px] text-ink-3">{t("recording.minutes_waiting")}</p>}
+      {!minutes && !state && rec.partial && <p className="px-1 text-tree-row text-ink-3">{t("recording.minutes_waiting")}</p>}
       {needsRefresh && !busy && <div className="mb-2 px-1">
         <Button tone="secondary" onClick={() => void run(undefined, true)}>{t("recording.minutes_retry_refresh")}</Button>
       </div>}
@@ -106,18 +144,20 @@ export function RecordingMinutes({ detail, rec, auth, current, refresh, onSaved,
         time={time}
         actions={actions(4)}
         open={minutes.open?.length ? <PointList items={minutes.open} time={time} cite={cite} /> : null}
+        references={referencesSection}
         highlighted={highlighted}
         onJump={onJump}
       />}
       {minutes && !overview && <Card>
         <div className="px-4 py-3.5">
           <h3 className="break-words text-[14px] font-semibold leading-relaxed text-ink">{minutes.title}</h3>
-          <div className="mt-1.5 space-y-1 break-words text-[12.5px] leading-relaxed text-ink-2">
+          <div className="mt-1.5 space-y-1 break-words text-tree-row leading-relaxed text-ink-2">
             {(minutes.start || minutes.when) && <p data-minutes-when>{formatSpan(minutes.start, minutes.end, minutes.when)}</p>}
             {minutes.where && <p>{t("recording.minutes_where", { where: minutes.where })}</p>}
             {!!minutes.attendees?.length && <p>{t("recording.minutes_attendees", { attendees: minutes.attendees.join(" · ") })}</p>}
           </div>
-          {minutes.partial && <p className="mt-2 text-[12.5px] leading-relaxed text-ink-3">{t("recording.minutes_partial")}</p>}
+          {minutes.partial && <p className="mt-2 text-tree-row leading-relaxed text-ink-3">{t("recording.minutes_partial")}</p>}
+          {minutes.materials_truncated && <p className="mt-2 text-label leading-relaxed text-ink-3">{t("recording.minutes_materials_truncated")}</p>}
         </div>
         {points(t("recording.minutes_points"), minutes.points)}
         {points(t("recording.minutes_decisions"), minutes.decisions, decisionAnchor)}
@@ -131,6 +171,7 @@ export function RecordingMinutes({ detail, rec, auth, current, refresh, onSaved,
           className="px-4 py-3.5"
         />
         {points(t("recording.minutes_open"), minutes.open)}
+        {referencesSection}
       </Card>}
     </section>
   );
@@ -167,17 +208,28 @@ export function useMinutesRequests({ id, version, pending, open = false, recap =
   const [busy, setBusy] = useState(false);
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const inFlight = useRef(false);
+  const polling = useRef(false);
+  const scopeSeq = useRef(0);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-  const valid = () => alive.current && current();
+  useEffect(() => {
+    scopeSeq.current += 1;
+    inFlight.current = false;
+    polling.current = false;
+    setBusy(false);
+    setNeedsRefresh(false);
+  }, [id]);
+  const validFor = (seq: number) => alive.current && scopeSeq.current === seq && current();
 
   // One read at a time, whichever poll started it: a switch between the two (a recap turning pending) waits for the
   // read on its way, all of it, and none starts while a write is on its way.
-  const polling = useRef(false);
   const readOnce = useCallback((read: () => Promise<boolean>) => {
     if (polling.current || inFlight.current || !current()) return;
+    const seq = scopeSeq.current;
     polling.current = true;
-    void read().catch(() => {}).finally(() => { polling.current = false; });
+    void read().catch(() => {}).finally(() => {
+      if (scopeSeq.current === seq) polling.current = false;
+    });
   }, [current]);
 
   useEffect(() => {
@@ -195,21 +247,22 @@ export function useMinutesRequests({ id, version, pending, open = false, recap =
   }, [pending, open, poll, readOnce]);
 
   // A successful write (or stale-version rejection) must be read back before another mutation is allowed.
-  const readback = async () => {
+  const readback = async (seq: number) => {
     setNeedsRefresh(true);
     try {
-      if (await refresh() && valid()) {
+      if (await refresh() && validFor(seq)) {
         setNeedsRefresh(false);
         onSaved();
       }
     } catch (err) {
-      if (valid()) toast(t(recap ? "recording.recap_refresh_failed" : "recording.minutes_refresh_failed", { error: errorText(err) }), "error");
+      if (validFor(seq)) toast(t(recap ? "recording.recap_refresh_failed" : "recording.minutes_refresh_failed", { error: errorText(err) }), "error");
     }
   };
 
   // `writes`: the actions to confirm, recording by recording, in order; null asks for this recording's minutes (recap).
   const send = async (writes: ConfirmedActions[] | null, refreshOnly: boolean) => {
-    if (inFlight.current || !valid() || (needsRefresh && !refreshOnly) || writes?.length === 0) return;
+    const seq = scopeSeq.current;
+    if (inFlight.current || !validFor(seq) || (needsRefresh && !refreshOnly) || writes?.length === 0) return;
     inFlight.current = true;
     setBusy(true);
     try {
@@ -218,7 +271,7 @@ export function useMinutesRequests({ id, version, pending, open = false, recap =
         let changed = false, stale = false, failure: { err: unknown } | undefined;
         for (const write of writes ?? [null]) {
           // The next part's write goes only while the page that asked still shows: its route, credential and assistant.
-          if (!valid()) return;
+          if (!validFor(seq)) return;
           try {
             await api(write ? `/recordings/${enc(write.id)}/minutes/todos` : `/recordings/${enc(id)}/minutes`, {
               method: "POST", ...auth,
@@ -226,20 +279,23 @@ export function useMinutesRequests({ id, version, pending, open = false, recap =
             });
             changed = true;
           } catch (err) {
-            if (!valid()) return;
+            if (!validFor(seq)) return;
             if (!(err instanceof ApiError && err.status === 409 && err.code === "minutes_stale")) { failure = { err }; break; }
             if (!stale) toast(t(recap ? "recording.recap_stale" : "recording.minutes_stale"), "error");
             stale = changed = true;
           }
         }
         if (failure && !changed) throw failure.err;
-        if (valid()) await readback();
+        if (validFor(seq)) await readback(seq);
         if (failure) throw failure.err;
-      } else if (valid()) await readback();
+      } else if (validFor(seq)) await readback(seq);
     } catch (err) {
-      if (valid()) toast(t(recap ? "recording.recap_request_failed" : "recording.minutes_request_failed", { error: errorText(err) }), "error");
+      if (validFor(seq)) toast(t(recap ? "recording.recap_request_failed" : "recording.minutes_request_failed", { error: errorText(err) }), "error");
     } finally {
-      if (valid()) { inFlight.current = false; setBusy(false); }
+      if (scopeSeq.current === seq) {
+        inFlight.current = false;
+        if (alive.current) setBusy(false);
+      }
     }
   };
   const run = (actions?: string[], refreshOnly = false) => send(actions ? [{ id, version, actions }] : null, refreshOnly);
@@ -274,7 +330,7 @@ export function TranscriptTime({ rec, at, onJump }: { rec: RecordingView; at: nu
       aria-controls={target}
       disabled={!target}
       onClick={() => { if (target) onJump(target); }}
-      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-control text-[11.5px] text-accent-ink tabular-nums hover:bg-hover disabled:text-ink-3"
+      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-control text-submeta text-accent-ink tabular-nums hover:bg-hover disabled:text-ink-3"
     >
       <Icon name="clock" size={12} />{clock}
     </button>
@@ -299,7 +355,7 @@ export function PointList({ items, time, cite, itemId, highlighted }: {
             id={id}
             tabIndex={id ? -1 : undefined}
             className={cx(
-              "flex flex-wrap gap-x-3 gap-y-1 text-[13px] leading-relaxed",
+              "flex flex-wrap gap-x-3 gap-y-1 text-meta leading-relaxed",
               citedPhoto(item) ? "items-center" : "items-baseline",
               id && "rounded-control outline-none transition-colors",
               id && highlighted === id && "bg-accent-tint",

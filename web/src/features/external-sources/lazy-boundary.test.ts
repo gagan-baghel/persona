@@ -42,9 +42,9 @@ it("keeps the binding API and both feature panels off the startup static imports
   }
 });
 
-it("does not statically load the editor from either of its work and Inbox entries", () => {
+it("does not statically load the editor from its direction, Inbox, or Settings entry", () => {
   const editor = source("features/external-sources/ExternalSourceBindingEditor.tsx");
-  for (const entry of ["views/Todos.tsx", "views/inbox/InboxDetail.tsx", "features/external-sources/ExternalSourceConnections.tsx"]) {
+  for (const entry of ["features/external-sources/DirectionDetail.tsx", "views/inbox/InboxDetail.tsx", "features/external-sources/ExternalSourceConnections.tsx"]) {
     expect(staticSources(entry).has(editor), entry).toBe(false);
   }
 });

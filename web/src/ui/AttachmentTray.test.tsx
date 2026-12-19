@@ -51,6 +51,25 @@ describe("AttachmentTray", () => {
     expect(onRemove).toHaveBeenCalledWith("a");
   });
 
+  it("does not open a long picture's tile, so it is never marked up (#35218)", () => {
+    const onOpen = vi.fn();
+    act(() => root.render(
+      <AttachmentTray
+        attachments={[{ id: "long", name: "capture.png", url: "blob:long", parts: 6, openable: false }, { id: "a", name: "a.png", url: "blob:a" }]}
+        onOpen={onOpen}
+        onRemove={() => {}}
+      />,
+    ));
+    const tile = host.querySelector<HTMLElement>('[data-attachment-id="long"]')!;
+    expect(button("编辑 capture.png")).toBeNull();
+    expect([...tile.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["移除 capture.png"]);
+    act(() => tile.querySelector("img")?.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(tile.querySelector("[data-attachment-parts-label]")?.textContent).toBe("已切成 6 张");
+    act(() => button("编辑 a.png").click());
+    expect(onOpen).toHaveBeenCalledWith("a");
+  });
+
   it("keeps a read-only picture opener's label and omits remove", () => {
     const onOpen = vi.fn();
     act(() => root.render(<AttachmentTray attachments={[{ id: "a", name: "a.png", url: "blob:a" }]} onOpen={onOpen} openLabel={(name) => `View ${name}`} />));
@@ -115,5 +134,54 @@ describe("AttachmentTray", () => {
     expect(down.defaultPrevented).toBe(true);
     act(() => tileB.click());
     expect(onOpen).toHaveBeenCalledWith("b");
+  });
+
+  it("renders a non-clickable 52x52 preparing tile with shimmer, progress, busy spinner, and visible cancel button", () => {
+    const onOpen = vi.fn();
+    const onRemove = vi.fn();
+    act(() =>
+      root.render(
+        <AttachmentTray
+          attachments={[{ id: "prep-1", name: "shot.png", url: "blob:prep", preparing: true }]}
+          onOpen={onOpen}
+          onRemove={onRemove}
+          keepFocus
+        />,
+      ),
+    );
+    const tile = host.querySelector<HTMLElement>('[data-attachment-id="prep-1"]')!;
+    expect(tile).not.toBeNull();
+    expect(tile.hasAttribute("data-preparing")).toBe(true);
+    expect(tile.getAttribute("aria-busy")).toBe("true");
+    expect(tile.classList.contains("size-[52px]")).toBe(true);
+    expect(tile.querySelector('[role="status"]')?.getAttribute("aria-label")).toBe("正在准备 shot.png");
+    expect(tile.querySelector(".attachment-shimmer")).not.toBeNull();
+    expect(tile.querySelector(".attachment-progress-fill")).not.toBeNull();
+    expect(tile.querySelector(".busy-motion")).not.toBeNull();
+    expect(tile.querySelector('button[aria-label="编辑 shot.png"]')).toBeNull();
+
+    // Clicking the preparing body does not open the image editor.
+    act(() => tile.querySelector<HTMLElement>('[role="status"]')!.click());
+    expect(onOpen).not.toHaveBeenCalled();
+
+    // Cancel button is immediately visible and invokes onRemove without stealing focus.
+    const cancel = button("取消 shot.png");
+    expect(cancel).not.toBeNull();
+    expect(cancel.classList.contains("opacity-100")).toBe(true);
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    act(() => { cancel.dispatchEvent(down); });
+    expect(down.defaultPrevented).toBe(true);
+    act(() => cancel.click());
+    expect(onRemove).toHaveBeenCalledWith("prep-1");
+  });
+
+  it("gates preparing shimmer and progress sweep behind prefers-reduced-motion: no-preference", () => {
+    const css = readFileSync(join(__dirname, "../styles.css"), "utf8");
+    const motionBlock = /@media \(prefers-reduced-motion: no-preference\) and \(forced-colors: none\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
+    expect(motionBlock).toContain(".attachment-shimmer");
+    expect(motionBlock).toContain("animation: shimmer-text");
+    expect(motionBlock).toContain(".attachment-progress-fill");
+    expect(motionBlock).toContain("animation: indeterminate");
+    expect(css).toMatch(/\.attachment-progress-fill\s*\{\s*width:\s*45%;\s*\}\s*\n@media \(prefers-reduced-motion: no-preference\)/);
   });
 });

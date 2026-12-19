@@ -3,7 +3,7 @@ import Testing
 @testable import Persona
 import PersonaWire
 
-/// The voice bar's words and buttons (docs/assistant/voice.md 6.2, 1.3; 6.10「VoiceBarLine 的各种相位」): what the bound
+/// The voice bar's words and buttons (docs/assistant/voice.md 6.10 "Captions/state", 6.2 "Second row", 1.3 "Errors"): what the bound
 /// conversation does, what needs the user, why an instruction did not go and what can be done, and the first line's
 /// state beside the orb.
 struct VoiceBarLineTests {
@@ -210,7 +210,7 @@ struct VoiceNotesTests {
         #expect(VoiceUnavailableNote.make(.available(extensionID: "voice"), extensionID: "voice") == nil)
         #expect(VoiceUnavailableNote.make(.unsupported, extensionID: nil) == nil)
         let none = try #require(VoiceUnavailableNote.make(.noExtension, extensionID: nil))
-        #expect(none.title == "hub 上还没开实时语音" && none.settings == .extensions)
+        #expect(none.title == "Persona 服务器上还没开实时语音" && none.settings == .extensions)
         let off = try #require(VoiceUnavailableNote.make(.noExtension, extensionID: "voice"))
         #expect(off.settings == .voiceExtension("voice"))
         let setup = try #require(VoiceUnavailableNote.make(.needsSetup(["还没填 Key"]), extensionID: "voice"))

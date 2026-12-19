@@ -1,4 +1,5 @@
 #if os(iOS)
+import PersonaKit
 import SwiftUI
 
 /// The meeting page's one thread (#3862, docs/assistant/meeting-minutes.md「One thread」). While the meeting records: the
@@ -568,7 +569,7 @@ struct MeetingThreadView: View {
                     Text(title)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                    ThemedIcon(isOpen ? Theme.Icon.collapse : Theme.Icon.expand).accessibilityHidden(true)
+                    DisclosureChevron(open: isOpen).accessibilityHidden(true)
                 }
                 .font(Theme.Font.caption)
                 .foregroundStyle(.secondary)
@@ -630,12 +631,12 @@ struct MeetingThreadView: View {
                 .lineLimit(all ? nil : Theme.Recording.materialLines)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
-            if long, !all {
-                Button { _ = whole.insert(id) } label: { Text("Show All").lineLimit(1) }
-                    .font(Theme.Font.secondaryStrong)
-                    .buttonStyle(.borderless)
-                    .scaledFrame(minHeight: Theme.Size.tapTarget)
-                    .accessibilityIdentifier("meeting-thread-material-all")
+            if long {
+                // A long material cut to its first lines: the shared Full Text fold, both ways (3.10.1 `.full`, #23900).
+                DisclosureButton(kind: .full, open: all, identifier: "meeting-thread-material-all") {
+                    withAnimation(Theme.Motion.standard) { if all { whole.remove(id) } else { _ = whole.insert(id) } }
+                }
+                .scaledFrame(minHeight: Theme.Size.tapTarget)
             }
         }
     }
@@ -900,6 +901,7 @@ struct MeetingPhotoThumb: View {
     var photoID: String
     var n: Int?
     var ready: Bool
+    var api: APIClient? = nil
 
     @Environment(\.displayScale) private var scale
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -921,7 +923,7 @@ struct MeetingPhotoThumb: View {
         .contentShape(.rect(cornerRadius: Theme.Radius.control, style: .continuous))
         .task(id: "\(photoID)|\(n ?? 0)|\(ready)|\(side)") {
             guard ready else { return }
-            if let loaded = await MeetingPhotos.shared.thumbnail(recording, photoID: photoID, n: n, side: side) { image = loaded }
+            if let loaded = await MeetingPhotos.shared.thumbnail(recording, photoID: photoID, n: n, side: side, api: api) { image = loaded }
         }
     }
 }
@@ -951,6 +953,7 @@ private struct MeetingPhotoReading: View {
 struct MeetingPhotoViewer: View {
     var recording: UUID
     var item: MeetingPhotoItem
+    var api: APIClient? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var image: ViewerImage?
@@ -987,7 +990,7 @@ struct MeetingPhotoViewer: View {
     }
 
     private func load() async {
-        guard let data = await MeetingPhotos.shared.data(recording, photoID: item.photoID, n: item.n) else {
+        guard let data = await MeetingPhotos.shared.data(recording, photoID: item.photoID, n: item.n, api: api) else {
             failed = true
             return
         }
@@ -1057,7 +1060,7 @@ private struct MeetingAnswerText: View, Equatable {
 
     var body: some View {
         Group {
-            if markdown, let rich = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+            if markdown, let rich = try? AttributedString(markdown: SingleTildeEscape.apply(text), options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
                 Text(rich)
             } else {
                 Text(verbatim: text)

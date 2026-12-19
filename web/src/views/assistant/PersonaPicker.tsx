@@ -17,7 +17,7 @@ import { currentLanguage, t } from "../../i18n";
 import { tRich } from "../../i18n/rich";
 import { BASE } from "../../lib/base";
 import { navigate } from "../../lib/router";
-import { settingsHref } from "../../lib/settings-href";
+import { integrationHref } from "../../lib/settings-href";
 import {
   choosePersona, patchPersonaStore, PersonaAvatar, personaChoiceMark, PersonaDot, personaSnapshot, readPersonasAgain,
   recordPersonaEdit, refreshPersonas, takePersonaChoice, usePersona, usePersonaStore,
@@ -94,7 +94,7 @@ function Swatches({ p }: { p: PersonaInfo }) {
  * (#3597). onExtensions opens it in place (Settings keeps its own tab state); without it the link goes to the page.
  */
 export function NoOtherLooks({ onExtensions }: { onExtensions?: () => void }) {
-  const to = settingsHref("extensions", null, false);
+  const to = integrationHref({ kind: "list" });
   const open = (e: React.MouseEvent) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
     e.preventDefault();
@@ -192,7 +192,7 @@ function UploadedLookCard({
  * extensions' looks, and the chosen one's dot in each state. On a hub that keeps the choice every device follows it; the
  * page's colors follow it only with theme color "Match avatar" (ui/look.ts).
  */
-export function PersonaPicker({ onExtensions }: { onExtensions?: () => void } = {}) {
+export function PersonaPicker({ onExtensions, compact = false }: { onExtensions?: () => void; compact?: boolean } = {}) {
   const s = usePersonaStore();
   const current = usePersona();
   const lang = currentLanguage();
@@ -228,11 +228,15 @@ export function PersonaPicker({ onExtensions }: { onExtensions?: () => void } = 
         const about = p.manifest.subtitle ? localized(p.manifest.subtitle, p.manifest.subtitles, lang) : "";
         return { id: p.id, title, label: title, uploaded: true, info: p, sub: sub(about || t("assistant-persona.uploaded")), face: <PersonaAvatar size={56} persona={p} fallback={<MochiFace size={56} />} /> };
       }
+      // The bundled frog's manifest carries the same tier caption in every language.
+      const about = p.id === "nwverse" && look?.source !== "extension" && !from
+        ? t("assistant-persona.built_in_avatar")
+        : p.manifest.about;
       return {
         id: p.id,
         title,
         label: title,
-        sub: p.manifest.about ? sub(p.manifest.about) : from ? sub(t("assistant-persona.from_extension", { name: from })) : <Swatches p={p} />,
+        sub: about ? sub(about) : from ? sub(t("assistant-persona.from_extension", { name: from })) : <Swatches p={p} />,
         face: <PersonaAvatar size={56} persona={p} fallback={<MochiFace size={56} />} />,
       };
     }),
@@ -300,11 +304,11 @@ export function PersonaPicker({ onExtensions }: { onExtensions?: () => void } = 
           </button>
         )}
       </div>
-      <div className="grid grid-cols-5 gap-1 rounded-card bg-inset py-2.5 shadow-hairline" aria-label={t("assistant-persona.states_label", { name: current.name })} role="img">
+      <div className={cx("grid grid-cols-5 gap-1 rounded-card bg-inset shadow-hairline", compact ? "py-1.5" : "py-2.5")} aria-label={t("assistant-persona.states_label", { name: current.name })} role="img">
         {PERSONA_STATES.map((st) => (
-          <span key={st.id} className="flex flex-col items-center gap-1">
-            <PersonaDot size={40} state={st.id} />
-            <span className="text-[11px] whitespace-nowrap text-ink-3">{st.title}</span>
+          <span key={st.id} className={cx("flex flex-col items-center", compact ? "min-w-0 gap-0.5 text-center" : "gap-1")}>
+            <PersonaDot size={compact ? 28 : 40} state={st.id} />
+            <span className={cx("text-ink-3", compact ? "text-submeta" : "text-[11px] whitespace-nowrap")}>{st.title}</span>
           </span>
         ))}
       </div>

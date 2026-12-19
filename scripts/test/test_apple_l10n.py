@@ -350,6 +350,43 @@ class SourceKeysTest(unittest.TestCase):
         src = '#if DEBUG\nText("中文")\nString(localized: "Missing")\n#endif\n#Preview { Text("中文") }'
         self.assertEqual(self.check_source(src), [])
 
+    def test_preview_brace_tracking_ignores_strings_comments_and_non_code_directives(self):
+        # An unbalanced '{' in a string or comment inside #Preview must not swallow production code below it.
+        after_string_brace = '#Preview {\n    Text("{")\n}\nText("中文")\nString(localized: "Missing")\n'
+        problems = self.check_source(after_string_brace)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("source literal", problems[0])
+        self.assertIn("localized key not in Localizable", problems[1])
+
+        after_comment_brace = '#Preview {\n    // {\n    Text("ok")\n}\nText("中文")\n'
+        self.assertEqual(len(self.check_source(after_comment_brace)), 1)
+
+        # An unbalanced '}' in a string or comment inside #Preview must not end the preview early.
+        closing_in_string = '#Preview {\n    let s = "}"\n    // }\n    Text("中文")\n}\n'
+        self.assertEqual(self.check_source(closing_in_string), [])
+
+        # #Preview or #if DEBUG inside block comments or multi-line strings must not disable checks.
+        for decoy in (
+            '/*\n#Preview {\n*/\nText("中文")\n',
+            '/*\n#if DEBUG\n*/\nText("中文")\n',
+            'let note = """\n#if DEBUG\n"""\nText("中文")\n',
+        ):
+            self.assertEqual(len(self.check_source(decoy)), 1, decoy)
+
+    def test_debug_conditional_compilation_handles_compound_elseif_and_negated_branches(self):
+        # Negating another flag in a DEBUG guard (e.g. #if DEBUG && !WIDGET_EXTENSION) is still DEBUG-only.
+        self.assertEqual(self.check_source('#if DEBUG && !WIDGET_EXTENSION\nText("中文")\n#endif\n'), [])
+        # #elseif DEBUG must not be mistaken for #else.
+        self.assertEqual(self.check_source('#if os(iOS)\nText("Open")\n#elseif DEBUG\nText("中文")\n#endif\n'), [])
+        # The #else branch of #if !DEBUG is DEBUG-only, while the #if !DEBUG branch ships in Release.
+        negated = '#if !DEBUG\nText("发布")\n#else\nText("调试")\n#endif\n'
+        problems = self.check_source(negated)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("发布", problems[0])
+        # #if DEBUG || os(iOS) ships in Release builds on iOS and must still be checked.
+        ships_on_ios = '#if DEBUG || os(iOS)\nText("中文")\n#endif\n'
+        self.assertEqual(len(self.check_source(ships_on_ios)), 1)
+
     def test_explicit_resource_and_key_bindings_require_known_keys(self):
         for typ in ("LocalizedStringResource", "LocalizedStringKey"):
             self.assertEqual(self.check_source(f'let title: {typ} = "Open"'), [])

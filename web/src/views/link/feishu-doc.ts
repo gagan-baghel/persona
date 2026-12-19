@@ -8,6 +8,7 @@ import { safeWebURL } from "../../lib/format";
 import { safeApiPath } from "../../lib/safe-media-url";
 import { docKind, DOC_LABEL, setLinkPrefetcher, type DocKind } from "../../lib/links";
 import { itemHeaders, otherManager, withManager } from "../../lib/manager-choice";
+import { snapshotRevision } from "../../lib/text-digest";
 import { t } from "../../i18n";
 
 export interface DocNode {
@@ -23,9 +24,25 @@ interface Authority {
 }
 
 export type DocContent =
-  | { kind: "markdown"; title: string; markdown: string; copy: boolean; partial: boolean }
-  | { kind: "tree"; title: string; doc: DocNode; copy: boolean; partial: boolean }
+  | { kind: "markdown"; title: string; markdown: string; copy: boolean; partial: boolean; revision?: string }
+  | { kind: "tree"; title: string; doc: DocNode; copy: boolean; partial: boolean; revision?: string }
   | { kind: "unsupported"; title: string; doc: DocKind; message: string; image?: string; file?: string };
+
+function docRevision(revision: unknown, snapshot: () => string): string | Promise<string | undefined> {
+  if (typeof revision === "string" && revision.trim()) return revision;
+  if (typeof revision === "number" && Number.isSafeInteger(revision)) return String(revision);
+  return snapshotRevision(snapshot());
+}
+
+/** Attributes on a private quote only. The URL without sharing parameters or a fragment identifies the document. */
+export function privateDocAttrs(url: string, revision: string | undefined, block: string | undefined): Record<string, string> {
+  const { origin, pathname } = new URL(url);
+  return {
+    document_id: origin + pathname,
+    ...(revision ? { revision } : {}),
+    ...(block && /^[\w-]{1,128}$/.test(block) ? { block_id: block } : {}),
+  };
+}
 
 export interface DocInfo {
   owner?: string;
@@ -114,7 +131,7 @@ function bool(v: unknown, fallback: boolean) {
   return typeof v === "boolean" ? v : fallback;
 }
 
-function fromTree(r: Record<string, unknown>, url: string, title?: string): DocContent {
+async function fromTree(r: Record<string, unknown>, url: string, title?: string): Promise<DocContent> {
   const kind = docKind(url);
   const name = (typeof r.title === "string" && r.title) || title || DOC_LABEL[kind];
   const copy = bool((r.authority as Authority | undefined)?.copy, true);
@@ -129,7 +146,8 @@ function fromTree(r: Record<string, unknown>, url: string, title?: string): DocC
   const blocks = doc.content ?? [];
   const first = blocks[0];
   const body = first?.type === "heading" && plainText(first).trim() === name.trim() ? { ...doc, content: blocks.slice(1) } : doc;
-  return { kind: "tree", title: name, doc: body, copy, partial: r.partial === true };
+  const revision = await docRevision(r.revision, () => JSON.stringify(doc));
+  return { kind: "tree", title: name, doc: body, copy, partial: r.partial === true, revision };
 }
 
 /** Markdown when the owner allows export, else the JSON tree; what neither can show becomes `unsupported`. */
@@ -141,7 +159,9 @@ export async function readDoc(url: string, title: string | undefined, get: Get =
       const r = await get(`documents/read?url=${enc(url)}&format=markdown`);
       if (typeof r.markdown === "string") {
         const name = (typeof r.title === "string" && r.title) || title || DOC_LABEL[kind];
-        return { kind: "markdown", title: name, markdown: r.markdown, copy: bool((r.authority as Authority | undefined)?.copy, true), partial: r.partial === true };
+        const markdown = r.markdown;
+        const revision = await docRevision(r.revision, () => markdown);
+        return { kind: "markdown", title: name, markdown, copy: bool((r.authority as Authority | undefined)?.copy, true), partial: r.partial === true, revision };
       }
       // a Lark gateway (or the mock hub) that answers with the tree anyway: no second request
       if (r.content && typeof r.content === "object") return fromTree(r, url, title);
@@ -181,7 +201,7 @@ export const BR = "\u2028";
 const GATEWAY_API_RE = /^https?:\/\/[A-Za-z0-9.-]+(:\d+)?\/api\/(?!v1\/)/i;
 const GATEWAY_API_URL_RE = /https?:\/\/[A-Za-z0-9.-]+(:\d+)?\/api\/(?!v1\/)[^)\s>]+/gi;
 
-export function prepareMarkdown(md: string, title?: string, token = "", base = BASE, manager?: string): string {
+export function prepareMarkdown(md: string, title?: string, _token = "", base = BASE, manager?: string): string {
   let lines = md
     .replace(GATEWAY_API_URL_RE, (match) => {
       const candidate = match.replace(GATEWAY_API_RE, "/api/v1/lark/raw/");
@@ -208,18 +228,19 @@ export function prepareMarkdown(md: string, title?: string, token = "", base = B
     }
     return line.replace(/<br\s*\/?>/gi, BR);
   });
-  const withToken = (u: string) => (token ? `${u}${u.includes("?") ? "&" : "?"}token=${enc(token)}` : u);
-  // under the sub-path the page is served at (lib/base.ts): images with the token, other links to the hub as they are;
+  // under the sub-path the page is served at (lib/base.ts): keep URLs tokenless (Markdown <img> signs on render);
   // both name the manager that read the document
   return lines
     .join("\n")
     .replace(/(!\[[^\]]*\]\(<?)(\/api\/v1\/[^)>\s]+)/g, (_, pre: string, u: string) => {
       const safe = safeApiPath(u, "/api/v1/", base);
-      return safe ? pre + base + withToken(withManager(safe, manager)) : pre;
+      return safe ? pre + base + withManager(safe, manager) : pre;
     })
     .replace(/((?<!!)\[[^\]]*\]\(<?)(\/api\/v1\/[^)>\s]+)/g, (_, pre: string, u: string) => {
       const safe = safeApiPath(u, "/api/v1/", base);
-      return safe ? pre + base + withManager(safe, manager) : pre;
+      if (!safe) return pre;
+      const target = withManager(safe, manager);
+      return `${pre}${base}/file?${new URLSearchParams({ target })}`;
     });
 }
 
@@ -272,9 +293,9 @@ export function plainText(n: DocNode): string {
   return (n.content ?? []).map(plainText).join("");
 }
 
-/** Media under the hub (`/api/v1/…`) needs the token on the URL, and the manager that read the document; a Lark gateway
- *  path is moved under the hub first. Unsafe schemes and traversing paths return "". */
-export function mediaURL(src: string, manager?: string, token = getToken()): string {
+/** Tokenless media URL under the hub (`/api/v1/…`), naming the manager that read the document; a Lark gateway
+ *  path is moved under the hub first. Unsafe schemes and traversing paths return "". Media elements sign via url-sign. */
+export function mediaURL(src: string, manager?: string, _token?: string): string {
   const trimmed = src.trim();
   if (!trimmed) return "";
   const rewritten = GATEWAY_API_RE.test(trimmed);
@@ -283,7 +304,7 @@ export function mediaURL(src: string, manager?: string, token = getToken()): str
     const safe = safeApiPath(moved, rewritten ? "/api/v1/lark/raw/" : "/api/v1/");
     if (!safe) return "";
     const u = withManager(safe, manager);
-    return `${BASE}${u}${u.includes("?") ? "&" : "?"}token=${enc(token)}`;
+    return `${BASE}${u}`;
   }
   return safeWebURL(moved) ?? "";
 }

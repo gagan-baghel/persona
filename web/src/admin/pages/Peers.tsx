@@ -96,7 +96,7 @@ export function Peers() {
           </Card>
           <Card title={t("admin-pages-peers.discovered")} footer={t("admin-pages-peers.discovered_footer")}>
             {data.discovered.length === 0 ? (
-              <div className="flex items-center gap-2.5 px-4 py-3 text-[12.5px] text-ink-3">
+              <div className="flex items-center gap-2.5 px-4 py-3 text-tree-row text-ink-3">
                 <AdminIcon name="radar" size={14} />
                 {t("admin-pages-peers.discovered_empty")}
               </div>
@@ -111,7 +111,7 @@ export function Peers() {
                       <span className="truncate text-[13.5px] font-medium text-ink">{d.name}</span>
                       {d.version && <span className="font-mono text-[11px] text-ink-3">{d.version}</span>}
                     </div>
-                    <div className="mt-1 truncate font-mono text-[11.5px] text-ink-3" title={d.addresses.join("\n")}>
+                    <div className="mt-1 truncate font-mono text-submeta text-ink-3" title={d.addresses.join("\n")}>
                       {d.addresses.join(" · ")}
                     </div>
                     <div className="mt-0.5 truncate font-mono text-[11px] text-ink-3" title={d.fp}>
@@ -160,7 +160,7 @@ function PeerRow({ p, onGone }: { p: Peer; onGone: () => void }) {
             {p.hub_id.slice(0, 8)}
           </span>
         </div>
-        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-ink-3">
+        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-submeta text-ink-3">
           <span className="flex items-center gap-1.5 whitespace-nowrap">
             <Dot tone={st.tone} pulse={p.state === "connecting"} />
             <span className={st.tone === "green" ? "text-green" : st.tone === "orange" ? "text-orange" : "text-ink-2"}>{st.label}</span>
@@ -171,7 +171,7 @@ function PeerRow({ p, onGone }: { p: Peer; onGone: () => void }) {
           <span className="whitespace-nowrap">{t("admin-pages-peers.computers", { count: p.machines })}</span>
           {p.since && <span className="whitespace-nowrap">{p.state === "connected" ? t("admin-pages-peers.connected_since", { time: ago(p.since) }) : t("admin-pages-peers.disconnected_at", { time: ago(p.since) })}</span>}
         </div>
-        {st.error && <div className="mt-1 text-[11.5px] break-words text-red">{st.error}</div>}
+        {st.error && <div className="mt-1 text-submeta break-words text-red">{st.error}</div>}
       </div>
       <ConfirmButton label={t("admin-pages-peers.disconnect")} confirm={t("admin-pages-peers.disconnect")} icon="unlink" busy={busy} onConfirm={drop} />
     </div>
@@ -198,7 +198,7 @@ function Group({ mesh, onChanged }: { mesh: MeshView; onChanged: () => void }) {
                 <Tag tone={h.role === "center" ? "accent" : "gray"}>{h.role === "center" ? t("admin-pages-peers.role_center") : t("admin-pages-peers.role_member")}</Tag>
                 {h.self && <Tag>{t("admin-pages-peers.this_hub_tag")}</Tag>}
               </div>
-              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-ink-3">
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-submeta text-ink-3">
                 <span className="flex items-center gap-1.5 whitespace-nowrap">
                   <Dot tone={h.online || h.self ? "green" : "gray"} />
                   <span className={h.online || h.self ? "text-green" : "text-ink-2"}>{h.online || h.self ? t("admin-pages-peers.online") : t("admin-pages-peers.unreachable")}</span>
@@ -273,17 +273,17 @@ function SetCenter({ mesh, target, onClose, onDone }: { mesh: MeshView; target: 
       }
     >
       <div className="space-y-3">
-        <p className="text-[12.5px] leading-relaxed text-ink-2">
+        <p className="text-tree-row leading-relaxed text-ink-2">
           {say(offline ? "admin-pages-peers.set_center_body" : "admin-pages-peers.set_center_body_demote", { old })}
         </p>
         {offline && (
-          <div className="flex items-start gap-2 rounded-control bg-orange-tint px-3 py-2.5 text-[12.5px] leading-relaxed text-orange" style={{ animation: "fade-in 160ms ease-out both" }}>
+          <div className="flex items-start gap-2 rounded-control bg-orange-tint px-3 py-2.5 text-tree-row leading-relaxed text-orange" style={{ animation: "fade-in 160ms ease-out both" }}>
             <AdminIcon name="alert" size={14} className="mt-0.5 shrink-0" />
             <span>{t("admin-pages-peers.old_center_offline", { old })}</span>
           </div>
         )}
         {error && (
-          <p className="text-[12.5px] text-red" role="alert">
+          <p className="text-tree-row text-red" role="alert">
             {error}
           </p>
         )}
@@ -312,11 +312,11 @@ function MakeCode({ open, onClose }: { open: boolean; onClose: () => void }) {
   const left = code ? countdown(code.expires_at, now) : "";
   return (
     <Dialog open={open} onClose={onClose} title={t("admin-pages-peers.code_title")} width={520}>
-      {!code && !error && <div className="py-6 text-center text-[12.5px] text-ink-3">{t("admin-pages-peers.code_making")}</div>}
-      {error && <p className="py-3 text-[12.5px] text-red">{error}</p>}
+      {!code && !error && <div className="py-6 text-center text-tree-row text-ink-3">{t("admin-pages-peers.code_making")}</div>}
+      {error && <p className="py-3 text-tree-row text-red">{error}</p>}
       {code && (
         <div className="space-y-3">
-          <p className="text-[12.5px] leading-relaxed text-ink-2">
+          <p className="text-tree-row leading-relaxed text-ink-2">
             {left
               ? tRich("admin-pages-peers.code_hint_left", { left: <span className="font-mono text-ink">{left}</span> })
               : tRich("admin-pages-peers.code_hint_expired", { expired: <span className="text-red">{t("admin-pages-peers.code_expired")}</span> })}
@@ -324,7 +324,7 @@ function MakeCode({ open, onClose }: { open: boolean; onClose: () => void }) {
           <div className="rounded-control bg-inset p-2.5 shadow-hairline">
             <CopyValue value={code.code} />
           </div>
-          <p className="text-[11.5px] leading-relaxed text-ink-3">{t("admin-pages-peers.code_warning")}</p>
+          <p className="text-submeta leading-relaxed text-ink-3">{t("admin-pages-peers.code_warning")}</p>
         </div>
       )}
     </Dialog>
@@ -428,28 +428,28 @@ function AddPeer({ target, onClose, onJoined }: { target: DiscoveredHub | true |
           <div className="overflow-hidden rounded-control bg-inset shadow-hairline" style={{ animation: "fade-in 160ms ease-out both" }}>
             <div className="divide-y divide-line">
               <ProbeLine label={t("admin-pages-peers.probe_name")}>
-                <span className="text-[13px] font-medium text-ink">{probe.name}</span>
-                {probe.version && <span className="font-mono text-[11px] text-ink-3">{probe.version}</span>}
+                <span className="text-meta font-medium text-ink">{probe.name}</span>
+                {probe.version && <span className="font-mono text-submeta text-ink-3">{probe.version}</span>}
               </ProbeLine>
               <ProbeLine label={t("admin-pages-peers.probe_hub_id")}>
-                <span className="truncate font-mono text-[12px] text-ink-2" title={probe.hub_id}>
+                <span className="truncate font-mono text-label text-ink-2" title={probe.hub_id}>
                   {probe.hub_id}
                 </span>
               </ProbeLine>
               <ProbeLine label={t("admin-pages-peers.probe_fp")}>
                 {probe.fp ? (
-                  <span className="font-mono text-[12px] break-all text-ink">{probe.fp}</span>
+                  <span className="font-mono text-label break-all text-ink">{probe.fp}</span>
                 ) : (
-                  <span className="text-[12px] text-ink-3">{t("admin-pages-peers.none")}</span>
+                  <span className="text-label text-ink-3">{t("admin-pages-peers.none")}</span>
                 )}
               </ProbeLine>
             </div>
             {ok ? (
-              <p className="border-t border-line px-3 py-2 text-[11.5px] leading-relaxed text-ink-3">
+              <p className="border-t border-line px-3 py-2 text-submeta leading-relaxed text-ink-3">
                 {t("admin-pages-peers.probe_ok")}
               </p>
             ) : (
-              <div className="flex items-start gap-2 border-t border-line bg-orange-tint px-3 py-2 text-[12px] leading-relaxed text-orange">
+              <div className="flex items-start gap-2 border-t border-line bg-orange-tint px-3 py-2 text-submeta leading-relaxed text-orange">
                 <AdminIcon name="lock" size={13} className="mt-0.5 shrink-0" />
                 {t("admin-pages-peers.probe_no_tls")}
               </div>
@@ -468,7 +468,7 @@ function AddPeer({ target, onClose, onJoined }: { target: DiscoveredHub | true |
           disabled={!ok}
         />
         {error && (
-          <p className="text-[12.5px] text-red" role="alert">
+          <p className="text-meta text-red" role="alert">
             {error}
           </p>
         )}
@@ -480,7 +480,7 @@ function AddPeer({ target, onClose, onJoined }: { target: DiscoveredHub | true |
 function ProbeLine({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex items-center gap-3 px-3 py-2">
-      <span className="min-w-12 shrink-0 whitespace-nowrap text-[11.5px] text-ink-3">{label}</span>
+      <span className="min-w-12 shrink-0 whitespace-nowrap text-submeta text-ink-3">{label}</span>
       <div className="flex min-w-0 flex-1 items-center gap-2">{children}</div>
     </div>
   );

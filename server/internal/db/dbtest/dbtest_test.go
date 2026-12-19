@@ -94,7 +94,7 @@ func TestOwnDatabases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The assistant a test starts makes a second database next to the run's (assistant/owndb.go): done drops it too.
+	// The assistant a test starts makes a second database next to the run's (assistant/owndb): done drops it too.
 	runPath, _ := url.Parse(runURL)
 	ownManager := "/" + strings.TrimPrefix(runPath.Path, "/") + "_manager"
 	if _, err := admin.Exec(ctx, `CREATE DATABASE "`+strings.TrimPrefix(ownManager, "/")+`"`); err != nil {

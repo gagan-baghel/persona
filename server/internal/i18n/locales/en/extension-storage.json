@@ -1,4 +1,5 @@
 {
+  "secrets_unavailable": "This extension’s private keys are unavailable.",
   "denied": "This extension has no permission to access this stored data.",
   "invalid": "The storage request is invalid.",
   "quota": "The extension storage quota is full. No data was changed.",
@@ -8,6 +9,7 @@
   "expired": "This storage request has expired. Do not repeat an uncertain operation with a new request ID.",
   "corrupt": "The stored data could not be validated. It has not been replaced with defaults.",
   "unknown": "The storage commit outcome is unknown. Retry only the original request ID and payload.",
+  "cleanup_failed": "The retained records were deleted. Some files remain. Remove {path} by hand to finish cleanup.",
   "unavailable": "Extension storage is unavailable. No in-memory replacement was used.",
   "canceled": "The storage request was canceled.",
   "timeout": "The storage request timed out. Its commit outcome may be unknown.",

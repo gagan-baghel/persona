@@ -21,11 +21,8 @@ import { ago } from "../../../lib/format";
 import { resetManagerChoice } from "../../../lib/manager-choice";
 import { setRoster } from "../../../lib/managers";
 import { applyCompleteSessions } from "../../../lib/store";
-import { AuthGroup } from "../ExtensionAuth";
-import { FEATURES, TopicGroups } from "../FeishuBot";
-import { DataGroup, FeedsGroup, IMessageGroups } from "../HubConnector";
-import { IntegrationDetail } from "../IntegrationDetail";
-import { LarkSyncSection } from "../LarkSyncSection";
+import { FEATURES } from "./FeishuBotControls";
+import { IntegrationDetail } from "../../../test/legacy-integration-detail";
 import { FEISHU_CORE_FEATURE_KEYS } from "./FeishuBotSection";
 import { partitionExtensionFields, partitionExtensionSecrets } from "./model";
 import { toast } from "../../../ui/atoms";
@@ -68,7 +65,7 @@ let connectors: HubConnector[];
 let extensions: Record<string, HubExtensionDetail>;
 let policies: Record<string, Record<string, unknown>>;
 let bindingsByProvider: Record<string, unknown[]>;
-let imessageAI: boolean;
+let imessageAI: boolean | undefined;
 let invalidArrayPath: string;
 
 const flush = async () => {
@@ -390,7 +387,7 @@ beforeEach(() => {
       }
       return ok(feishuBot);
     }
-    if (url.includes("/api/v1/imessage/data") && method === "DELETE") return ok({ deleted: 12 });
+    if (url.includes("/api/v1/imessage/data") && method === "DELETE") return ok({ chats: 2, people: 1, inbox: 3 });
     if (url.includes("/api/v1/imessage/settings")) {
       if (method === "PUT" && body && typeof body === "object") {
         const next = (body as { ai?: boolean }).ai;
@@ -925,42 +922,43 @@ describe("Phase 3 PR 5 — 4. Tool Extensions & iMessage (§3.10)", () => {
     await act(async () => confirmBtn.click());
     await flush();
     expect(requests.some((r) => r.method === "DELETE" && r.url.includes("/imessage/data"))).toBe(true);
+    expect(danger.textContent).toContain(t("lib-connectors.deleted_with_inbox", { chats: 2, people: 1, inbox: 3 }));
+  });
+
+  it("shows the read-only note and no handing-off or deletion control when the hub omits the Messages setting", async () => {
+    imessageAI = undefined;
+    await act(async () => root.render(<IntegrationDetail target={{ kind: "builtin", id: "imessage", manager: "assistant" }} />));
+    await flush();
+    expect(host.textContent).toContain(t("settings-hubconnector.imessage_read_only"));
+    expect(host.querySelector(`[role="switch"][aria-label="${t("settings-hubconnector.imessage_ai")}"]`)).toBeNull();
+    expect(host.querySelector("[data-integration-danger]")).toBeNull();
+  });
+
+  it("blocks Messages changes and deletion while a write is pending, then displays its failure and restores the controls", async () => {
+    imessageAI = false;
+    const originalFetch = fetch;
+    let fail!: (error: Error) => void;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).includes("/imessage/settings") && init?.method === "PUT"
+        ? new Promise((_, reject) => { fail = reject; })
+        : originalFetch(input, init));
+    await act(async () => root.render(<IntegrationDetail target={{ kind: "builtin", id: "imessage", manager: "assistant" }} />));
+    await flush();
+    const handoff = host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${t("settings-hubconnector.imessage_ai")}"]`)!;
+    const remove = host.querySelector<HTMLButtonElement>("[data-integration-danger] button")!;
+    expect(remove.disabled).toBe(false);
+    await act(async () => handoff.click());
+    expect(handoff.disabled).toBe(true);
+    expect(remove.disabled).toBe(true);
+    await act(async () => fail(new Error("Save failed")));
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Save failed");
+    expect(handoff.getAttribute("aria-checked")).toBe("false");
+    expect(handoff.disabled).toBe(false);
+    expect(remove.disabled).toBe(false);
   });
 });
 
-describe("Phase 3 PR 5 — 5. Legacy 4-Page Zero-Regression", () => {
-  it("keeps default props on IMessageGroups, FeedsGroup, DataGroup, AuthGroup, TopicGroups, and LarkSyncSection 100% unchanged", async () => {
-    const feedConn: HubConnector = { id: "github", name: "GitHub", status: "ok", enabled: true, inbox: true, archive: true, capabilities: ["login", "inbox", "archive"] };
-    const actions = { busy: "", run: async () => {}, id: "github", client: undefined };
-
-    act(() => {
-      root.render(
-        <div>
-          <IMessageGroups ai={true} busy="" deleted="" error="" confirm={false} onAI={() => {}} onDelete={() => {}} onCancel={() => {}} onConfirm={() => {}} />
-          <FeedsGroup c={feedConn} a={actions} />
-          <DataGroup c={feedConn} a={actions} logout />
-          <AuthGroup id="steam" enabled auth={{ title: "Steam", state: "signed_in", account: "gamer42" }} onChange={() => {}} />
-          <TopicGroups status={makeFeishuBot()} saving={false} save={async () => true} />
-          <LarkSyncSection appID="cli_a1b2c3d4e5f67890" />
-        </div>,
-      );
-    });
-    await flush();
-
-    // Legacy IMessageGroups keeps inline delete & read-only note.
-    expect(host.textContent).toContain(t("settings-hubconnector.imessage_delete"));
-    expect(host.textContent).toContain(t("settings-hubconnector.imessage_read_only"));
-    // Legacy FeedsGroup & DataGroup keep inline delete archive & delete data.
-    expect(host.textContent).toContain(t("settings-hubconnector.delete_data"));
-    expect(host.textContent).toContain(t("settings-hubconnector.delete_archive"));
-    // Legacy AuthGroup keeps Sign out button.
-    expect(host.textContent).toContain(t("settings-extensionauth.sign_out"));
-    // Legacy TopicGroups keeps standalone topic group title.
-    expect(host.textContent).toContain(t("settings-feishubot.topic_groups"));
-    // Legacy LarkSyncSection keeps inline Remove button (not v2 ⋯ menu).
-    expect(host.textContent).toContain(t("settings-larksync.remove"));
-  });
-
+describe("Feishu Bot failure feedback", () => {
   it("surfaces Feishu Bot write failures via toast & inline credential alert and hides 404 PolicySummaryGroup without ghost card", async () => {
     vi.mocked(toast).mockClear();
     const fetchBase = fetch;

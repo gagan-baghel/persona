@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -15,11 +16,15 @@ import kotlinx.serialization.json.JsonPrimitive
 import persona.core.contracts.Item
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
+import persona.core.contracts.api.ModelRole
 import persona.core.contracts.api.SessionFileEntry
+import persona.core.contracts.api.SkillCatalogEntry
+import persona.core.domain.matchingSkills
+import persona.core.domain.models.AgentModelPanel
 
 /**
  * The composer's @ menu (iOS `PromptItems.files` / `sessions`, web `lib/mentions.ts`): files this chat's tools read or
- * wrote (picking one types `@path`, which Claude Code and Codex read as that file), then other agents' sessions
+ * wrote (picking one types `@path`), then other agents' sessions
  * (picking one quotes it as a `<persona-context>` before the message, not as text). In Persona's conversations the
  * conversation's open tasks come first (iOS `TaskMentionList`): picking one routes the next message to it. With
  * [folders], the session's own folder lists its entries after the files (relative to it), and a word with a slash lists
@@ -39,7 +44,17 @@ data class ComposerMentions(
     val tasks: List<MentionTask>? = null,
     /** Where folders are read: the session's own and a typed one; null: no entries, and a slash only narrows the files, as before. */
     val folders: MentionFolders? = null,
+    /** The enabled Assistant's catalog, opened on demand. */
+    val roles: MentionRoles? = null,
+    /** Execution-environment skills for `/` keyword search and `@` mention picking; null when unavailable. */
+    val skills: MentionSkills? = null,
+    /** Mentionable Assistant directions projected from the loaded snapshot; empty outside Assistant chats. */
+    val directions: List<DirectionMention> = emptyList(),
 )
+
+fun interface MentionRoles {
+    suspend fun list(): Map<String, ModelRole>
+}
 
 /**
  * Reads a folder on the computer for the @ list (iOS `MentionSource.machine` and `listDir`, the web's `/fs`): a chat
@@ -112,10 +127,16 @@ internal fun otherSessions(all: List<Session>, except: SessionKey?, query: Strin
 
 internal fun sessionMentionDetail(session: Session): String = listOf(session.agentLabel, session.folderName).filter(String::isNotEmpty).joinToString(" · ")
 
-/** One row of the @ menu: a task to route the next message to, a file to type, or a session to quote. */
+/** One row of the @ menu: a role or file to type, a task to message, or a session to quote. */
 internal sealed interface MentionRow {
     val key: String
+    data class Role(val handle: String, val detail: String) : MentionRow {
+        override val key = "role:$handle"
+        val insert = "@$handle "
+    }
     data class Task(val task: MentionTask, override val key: String = "task:${task.id}") : MentionRow
+    data class Skill(val skill: SkillCatalogEntry, override val key: String = "skill:${skill.id}") : MentionRow
+    data class Direction(val direction: DirectionMention, override val key: String = "direction:${direction.id}") : MentionRow
     data class File(val path: String, val insert: String, override val key: String = "file:$path") : MentionRow
     data class Quote(val session: Session, override val key: String = "session:${session.key.path}") : MentionRow
     /**
@@ -169,12 +190,18 @@ private fun byPrefix(entries: List<SessionFileEntry>, filter: String): List<Sess
 /**
  * The @ menu for [query]. A word with a slash, where [ComposerMentions.folders] lists folders, shows that folder's
  * [listing] alone (null until read): its folders, then its files, each with the names that start with the filter first.
- * Otherwise the tasks whose title contains it, the files whose relative path does, the session folder's own entries
+ * Otherwise the matching roles and tasks, the files whose relative path contains it, the session folder's own entries
  * ([listing] is the session's folder then, as iOS lists it: folders first, at most twelve, none the chat used already),
  * then the sessions it matches. iOS lists every task whatever follows the @ in a panel of its own; here they share the
  * files' list, so the typed word narrows them too.
  */
-internal fun mentionRows(mentions: ComposerMentions, query: String, listing: List<SessionFileEntry>? = null): List<MentionRow> {
+internal fun mentionRows(
+    mentions: ComposerMentions,
+    query: String,
+    listing: List<SessionFileEntry>? = null,
+    roles: Map<String, ModelRole> = emptyMap(),
+    skills: List<SkillCatalogEntry> = emptyList(),
+): List<MentionRow> {
     val browse = mentions.folders?.let { mentionBrowse(query, mentions.cwd) }
     if (browse != null) {
         val hits = listing.orEmpty().filter { nameMatches(it.name, browse.filter) }
@@ -183,6 +210,7 @@ internal fun mentionRows(mentions: ComposerMentions, query: String, listing: Lis
     }
     val q = query.lowercase()
     val tasks = mentions.tasks.orEmpty().filter { q.isEmpty() || it.title.lowercase().contains(q) }.map { MentionRow.Task(it) }
+    val skillRows = if (mentions.skills != null) matchingSkills(skills, query).map { MentionRow.Skill(it) } else emptyList()
     val used = mentions.files.map { relativeMentionPath(it, mentions.cwd) to it }
         .filter { (relative, _) -> q.isEmpty() || relative.lowercase().contains(q) }
     val files = used.map { (relative, path) -> MentionRow.File(path, "@$relative ") }
@@ -191,7 +219,48 @@ internal fun mentionRows(mentions: ComposerMentions, query: String, listing: Lis
     val own = if (mentions.folders == null || mentions.cwd.isEmpty()) emptyList() else listing.orEmpty().filter { nameMatches(it.name, q) && it.name !in listed }
     val top = (byPrefix(own.filter { it.dir }, q) + byPrefix(own.filterNot { it.dir }, q)).take(TOP_LIMIT)
         .map { MentionRow.Entry(it.name, it.dir, "", top = true) }
-    return tasks + files + top + otherSessions(mentions.sessions, mentions.except, query).map { MentionRow.Quote(it) }
+    val roleRows = if (mentions.roles != null) roleMentionRows(roles, q) else emptyList()
+    val directionRows = directionMentionRows(mentions.directions, query)
+    return roleRows + tasks + skillRows + directionRows + files + top + otherSessions(mentions.sessions, mentions.except, query).map { MentionRow.Quote(it) }
+}
+
+/** Match by identity first, then by purpose. The model only supplies a caption when the purpose is blank. */
+private fun roleMentionRows(roles: Map<String, ModelRole>, query: String): List<MentionRow.Role> {
+    val identity = mutableListOf<MentionRow.Role>()
+    val purpose = mutableListOf<MentionRow.Role>()
+    for ((handle, role) in roles) {
+        val description = role.tier.description.orEmpty().trim()
+        val matchedIdentity = handle.contains(query, ignoreCase = true) ||
+            role.tier.displayName.orEmpty().contains(query, ignoreCase = true)
+        if (!matchedIdentity && !description.contains(query, ignoreCase = true)) continue
+        val detail = description.ifBlank {
+            role.resolved?.modelName?.trim()?.takeIf(String::isNotEmpty)
+                ?: sequenceOf(role.resolved?.model, role.tier.candidates.firstOrNull()?.model, role.tier.model)
+                    .mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
+                    .firstOrNull()?.let(AgentModelPanel::modelLabel)
+                ?: role.resolved?.providerName.orEmpty().trim()
+        }
+        val matches = if (matchedIdentity) identity else purpose
+        matches += MentionRow.Role(handle, detail)
+    }
+    return identity + purpose
+}
+
+/** Load once while an @ word is open. Null denotes a pending catalog read. */
+@Composable
+internal fun rememberMentionRoles(source: MentionRoles?, query: String?): Map<String, ModelRole>? {
+    if (source == null || query == null || '/' in query) return emptyMap()
+    val roles = remember(source) { mutableStateOf<Map<String, ModelRole>?>(null) }
+    LaunchedEffect(source) {
+        roles.value = try {
+            source.list()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+    return roles.value
 }
 
 /**

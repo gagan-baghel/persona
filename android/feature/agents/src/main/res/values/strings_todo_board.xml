@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_todos_view_board">Board</string>
+    <string name="agents_todo_board_group_status">By status</string>
+    <string name="agents_todo_board_group_project">By project</string>
+    <string name="agents_todo_board_group_direction">By direction</string>
+    <string name="agents_todo_board_no_project">No project</string>
+    <string name="agents_todo_board_uncategorized">Uncategorized</string>
+    <string name="agents_todo_board_unassigned">Unassigned</string>
+    <string name="agents_todo_board_no_progress">No progress yet</string>
+    <string name="agents_todo_board_stale">Stale</string>
+    <string name="agents_todo_board_stale_chip">Stale &gt; %1$sh</string>
+    <string name="agents_todo_board_stale_hours_title">Stale after (hours)</string>
+    <string name="agents_todo_board_stale_hours_hint">Open to-dos are marked stale using their latest progress time, or creation time when there is none.</string>
+    <string name="agents_todo_board_invalid_hours">Enter a positive number of hours</string>
+    <string name="agents_todo_board_show_closed">Show closed</string>
+    <string name="agents_todo_board_empty">No open to-dos</string>
+    <string name="agents_todo_board_empty_hint">Open to-dos appear here grouped by status, project, or direction.</string>
+    <string name="agents_todo_board_column_empty">Nothing here</string>
+    <string name="agents_todo_board_open_count">%1$d open</string>
+    <string name="agents_todo_board_waiting_count">%1$d needs you</string>
+    <string name="agents_todo_board_stale_count">%1$d stale</string>
+    <string name="agents_todo_board_parent_hint">Part of %1$s</string>
+    <string name="agents_todo_board_parent_fallback">Parent goal</string>
+    <string name="agents_todo_board_goal_progress">%1$d/%2$d</string>
+    <string name="agents_todo_board_goal_working">%1$d working</string>
+    <string name="agents_todo_board_goal_blocked">%1$d needs you</string>
+    <string name="agents_todo_board_section_needs_you">Needs you</string>
+    <string name="agents_todo_board_section_can_wait">Can wait</string>
+    <string name="agents_todo_board_section_in_progress">In progress</string>
+    <string name="agents_todo_board_section_pending_review">To review</string>
+    <string name="agents_todo_board_section_waiting">Waiting</string>
+    <string name="agents_todo_board_section_todo">To do</string>
+    <string name="agents_todo_board_section_someday">Someday</string>
+    <string name="agents_todo_board_section_done">Done</string>
+    <string name="agents_todo_board_section_cancelled">Cancelled</string>
+    <string name="agents_todo_board_quick_done">Mark done</string>
+    <string name="agents_todo_board_quick_reopen">Reopen</string>
+    <string name="agents_todo_board_quick_got_it">Got it</string>
+    <string name="agents_todo_board_apply">Apply</string>
+    <string name="agents_todo_board_cancel">Cancel</string>
+</resources>

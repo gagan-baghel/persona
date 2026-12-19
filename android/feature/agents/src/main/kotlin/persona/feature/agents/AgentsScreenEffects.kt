@@ -56,6 +56,7 @@ import persona.feature.chat.CodexTakeoverDialogs
 import persona.feature.chat.codexTakeoverMenuActions
 import persona.feature.chat.rememberCodexTakeoverCoordinator
 import kotlinx.coroutines.delay
+import java.time.Clock
 import java.time.Instant
 
 /**
@@ -72,7 +73,7 @@ internal fun AgentsScreenEffects(
     allRequestsState: MutableState<Boolean>, requestDetailState: MutableState<Interaction?>,
     nowState: MutableState<Instant>, machines: List<Machine>, connection: ConnectionState, feedback: AppFeedback?,
     toast: JToastState, archives: AgentArchivesState?, archiveState: AgentArchiveSnapshot, showArchives: Boolean,
-    notice: AgentText?,
+    notice: AgentText?, clock: Clock,
 ) {
     var newAgent by newAgentState
     var historyMachine by historyMachineState
@@ -90,6 +91,15 @@ internal fun AgentsScreenEffects(
             model.refresh()
         }
     }
+    LaunchedEffect(creation?.startedCompareGroupId) {
+        creation?.startedCompareGroupId?.let { groupId ->
+            newAgent = false
+            historyMachine = null
+            historySession = null
+            navigator.navigate(CompareRunsRoute(groupId))
+            creationModel?.compareOpened()
+        }
+    }
     val cardRequest by cardRequests.requests.collectAsStateWithLifecycle()
     LaunchedEffect(cardRequest, everyRequest) {
         val asked = cardRequest ?: return@LaunchedEffect
@@ -105,9 +115,9 @@ internal fun AgentsScreenEffects(
             model.watchWorkspaceCatalog(workspaceService)
         }
     }
-    LaunchedEffect(lifecycle) {
+    LaunchedEffect(lifecycle, clock) {
         lifecycle.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) { now = Instant.now(); delay(1_000) }
+            while (true) { now = clock.instant(); delay(1_000) }
         }
     }
     LaunchedEffect(lifecycle, model.herdr, machines, connection) {

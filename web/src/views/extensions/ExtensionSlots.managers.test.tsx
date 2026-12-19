@@ -7,7 +7,10 @@ import { loadPages } from "../../lib/lazy-page";
 
 const hub = vi.hoisted(() => ({ listeners: new Map<string, ((m: Record<string, unknown>) => void)[]>() }));
 const STATE = vi.hoisted(() => ({
-  features: ["extension_ui_slots", "extensions"], conn: "online", version: "1", machines: [{ id: "work-mac", name: "Work Mac", online: true, manager: "m-1" }],
+  features: ["extension_ui_slots", "extensions"], conn: "online", version: "1", machines: [
+    { id: "work-mac", name: "Work Mac", online: true, manager: "m-1" },
+    { id: "other-mac", name: "Other Mac", online: true, manager: "m-1" },
+  ],
 }));
 vi.mock("../../lib/store", async (original) => {
   const real = await original<typeof import("../../lib/store")>();
@@ -27,7 +30,7 @@ import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { getWorkspaceBoardSetting } from "../../lib/workspace-board-setting";
 import { InboxExtensionBody } from "../inbox/InboxExtensionBody";
 import { ExtensionUI } from "../settings/ExtensionView";
-import { MachineExtensionSections } from "./ExtensionSlots";
+import { MachineExtensionSections } from "./ExtensionPlaces";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -46,8 +49,12 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const header = new Headers(init?.headers).get("X-Persona-Manager");
-    const action = init?.body ? JSON.parse(String(init.body)).action : undefined;
+    const request = init?.body ? JSON.parse(String(init.body)) : {};
+    const { action } = request;
     calls.push({ url, header, action });
+    if (url.includes("/work-ext/-/ui/mac") && request.context?.machine === "other-mac") {
+      return { ok: false, status: 404, text: async () => JSON.stringify({ code: "unsupported", error: "No section for this machine" }), headers: new Headers() };
+    }
     let body: unknown = {};
     if (url.includes("/-/ui") && !url.includes("/-/ui/")) {
       // each manager's own places
@@ -127,6 +134,22 @@ describe("the extensions' places of each manager", () => {
     await flush();
     expect(host.textContent).toContain("work-ext mac");
     expect(calls.find((c) => c.url.includes("/work-ext/-/ui/mac"))?.header).toBe("m-1");
+  });
+
+  it("hides an unsupported machine section and redraws it when switching to a supported machine", async () => {
+    resetManagerChoice();
+    setRosterDefault("assistant");
+    const renderMachine = async (mid: string) => {
+      act(() => root.render(<MachineExtensionSections mid={mid} heading={(title) => <h3>{title}</h3>} />));
+      await flush();
+    };
+    await renderMachine("other-mac");
+    expect(calls.some((c) => c.url.includes("/work-ext/-/ui/mac"))).toBe(true);
+    expect(host.querySelector("[data-extension-section]")).toBeNull();
+    await renderMachine("work-mac");
+    expect(host.querySelector("[data-extension-section]")?.textContent).toContain("work-ext mac");
+    await renderMachine("other-mac");
+    expect(host.querySelector("[data-extension-section]")).toBeNull();
   });
 
   it("invalidates only the matching manager's view when both assistants draw the same extension and UI", async () => {

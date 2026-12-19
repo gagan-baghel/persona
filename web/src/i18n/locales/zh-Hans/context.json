@@ -6,5 +6,7 @@
   "summary": "上下文已用 {used}%，剩余 {left}%",
   "hint_ok": "上下文表示 Agent 在当前对话中能够记住的内容容量。用满后会自动压缩，较早的对话内容将仅保留摘要。",
   "hint_warn": "上下文即将用满。用满后会自动压缩，较早的内容将仅保留摘要。如需先整理收尾，可发送 /compact 手动压缩，或新建一个 Agent 继续处理。",
-  "tokens": "{used} / {window} token"
+  "tokens": "{used} / {window} token",
+  "meter": "上下文 {tokens}",
+  "meter_share": "上下文 {tokens} · {percent}%"
 }

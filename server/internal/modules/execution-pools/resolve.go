@@ -133,16 +133,72 @@ func (s *Service) releaseExecutionPoolSlot(id assistantwire.ExecutionPoolReserva
 	return true
 }
 
-// AdmissionLimit returns the synthetic admission launcher group (name, launchers, cap) for poolID when it is a capped
-// node pool, or ok=false when no pool cap applies.
-func (s *Service) AdmissionLimit(ctx context.Context, poolID, launcher string) (string, []string, int, bool) {
+// poolCandidateLaunchers resolves the declared launchers for a channel-scoped candidate (c.Launcher == "" and
+// c.Spec.Channel != ""). Declared channel aliases are narrowed to c.Spec.Runtime when set; if none match, only
+// self-identifying native ("native:<rt>") and shell ("shell:<name>") channels fall back to their implied launcher
+// name, so a non-native gateway channel never falls back to a bare runtime name.
+func poolCandidateLaunchers(decl execDecl, c proto.ExecutionPoolCandidate) []string {
+	var out []string
+	if decl != nil {
+		for _, name := range decl.LaunchersForChannel(c.Spec.Channel) {
+			if c.Spec.Runtime != "" {
+				if aliasSpec, ok := decl.Alias(name); ok && aliasSpec.Runtime != "" && aliasSpec.Runtime != c.Spec.Runtime {
+					continue
+				}
+			}
+			out = append(out, name)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	if nativeRT, isNative := proto.NativeChannelRuntime(c.Spec.Channel); isNative && (c.Spec.Runtime == "" || c.Spec.Runtime == nativeRT) {
+		return []string{nativeRT}
+	}
+	if shellLauncher, isShell := proto.ShellChannelLauncher(c.Spec.Channel); isShell {
+		return []string{shellLauncher}
+	}
+	return nil
+}
+
+// resolveMachineNames trims, resolves known display names or host/canonical aliases via Host.MachineIDByName (never
+// calling Host.ExecDecl), and deduplicates machine references, keeping trimmed fallback names for unknown/offline
+// entries.
+func (s *Service) resolveMachineNames(ctx context.Context, raw []string) []string {
+	var out []string
+	for _, entry := range raw {
+		m := strings.TrimSpace(entry)
+		if m == "" {
+			continue
+		}
+		if s.h != nil {
+			if resolved, ok := s.h.MachineIDByName(ctx, m); ok {
+				if resolved = strings.TrimSpace(resolved); resolved != "" {
+					m = resolved
+				}
+			}
+		}
+		if !slices.Contains(out, m) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (s *Service) poolExplicitMachines(ctx context.Context, p proto.ExecutionPoolConfig) []string {
+	return s.resolveMachineNames(ctx, p.Machines)
+}
+
+// AdmissionLimit returns the synthetic admission launcher group (name, launchers, machines, machineScoped, cap) for
+// poolID when it is a capped node pool, or ok=false when no pool cap applies.
+func (s *Service) AdmissionLimit(ctx context.Context, poolID, launcher string) (string, []string, []string, bool, int, bool) {
 	s.sweepExpiredReservations(time.Now())
 	if strings.TrimSpace(poolID) == "" {
-		return "", nil, 0, false
+		return "", nil, nil, false, 0, false
 	}
 	ep, ok := s.lookupEffectivePool(ctx, poolID)
 	if !ok || ep.config.Kind != proto.ExecutionPoolNode || ep.config.MaxConcurrentTasks <= 0 {
-		return "", nil, 0, false
+		return "", nil, nil, false, 0, false
 	}
 	var launchers []string
 	add := func(name string) {
@@ -151,17 +207,42 @@ func (s *Service) AdmissionLimit(ctx context.Context, poolID, launcher string) (
 			launchers = append(launchers, name)
 		}
 	}
+	var (
+		decl       execDecl
+		declLoaded bool
+	)
 	for _, c := range poolCandidates(ep.config) {
-		add(c.Launcher)
-		if c.Launcher == "" {
-			add(c.Spec.Runtime)
+		if c.Launcher != "" {
+			add(c.Launcher)
+			continue
 		}
+		if c.Spec.Channel != "" {
+			if !declLoaded {
+				if s.h != nil {
+					decl = s.h.ExecDecl(ctx)
+				}
+				declLoaded = true
+			}
+			for _, name := range poolCandidateLaunchers(decl, c) {
+				add(name)
+			}
+			continue
+		}
+		add(c.Spec.Runtime)
 	}
 	add(launcher)
 	if len(launchers) == 0 {
-		return "", nil, 0, false
+		return "", nil, nil, false, 0, false
 	}
-	return poolAdmissionGroupName(ep.config.ID), launchers, ep.config.MaxConcurrentTasks, true
+	var (
+		machines      []string
+		machineScoped bool
+	)
+	if ep.config.MemberMode == proto.PoolMembersExplicit {
+		machineScoped = true
+		machines = s.poolExplicitMachines(ctx, ep.config)
+	}
+	return poolAdmissionGroupName(ep.config.ID), launchers, machines, machineScoped, ep.config.MaxConcurrentTasks, true
 }
 
 // HandleBus serves execution.pool_resolve, execution.pool_reserve and execution.pool_release.
@@ -259,10 +340,10 @@ func (v candidateVerdict) wire(lang i18n.Lang) proto.CombinationVerdict {
 }
 
 // poolCandidateMachines returns the ordered list of computers eligible for pool p, narrowed by allowed when non-empty.
-func poolCandidateMachines(p proto.ExecutionPoolConfig, decl execDecl, allowed []string) []string {
+func (s *Service) poolCandidateMachines(ctx context.Context, p proto.ExecutionPoolConfig, decl execDecl, allowed []string) []string {
 	var base []string
 	if p.MemberMode == proto.PoolMembersExplicit {
-		base = slices.Clone(p.Machines)
+		base = s.poolExplicitMachines(ctx, p)
 	} else {
 		base = decl.MachineIDs()
 	}
@@ -270,10 +351,8 @@ func poolCandidateMachines(p proto.ExecutionPoolConfig, decl execDecl, allowed [
 		return base
 	}
 	allowSet := map[string]bool{}
-	for _, m := range allowed {
-		if m = strings.TrimSpace(m); m != "" {
-			allowSet[m] = true
-		}
+	for _, m := range s.resolveMachineNames(ctx, allowed) {
+		allowSet[m] = true
 	}
 	if len(allowSet) == 0 {
 		return base
@@ -308,38 +387,45 @@ func resolvePoolCandidateVerdict(decl execDecl, cand proto.ExecutionPoolCandidat
 
 // countPoolActiveTasks counts currently working sessions across the pool's member scope and launchers.
 func (s *Service) countPoolActiveTasks(ctx context.Context, p proto.ExecutionPoolConfig) int {
-	if p.Kind != proto.ExecutionPoolNode {
+	if p.Kind != proto.ExecutionPoolNode || s.h == nil {
 		return 0
 	}
 	cands := poolCandidates(p)
 	launchers := map[string]bool{}
 	runtimes := map[string]bool{}
 	models := map[string]bool{}
-	var decl execDecl
+	var (
+		decl       execDecl
+		declLoaded bool
+	)
 	for _, c := range cands {
 		if c.Launcher != "" {
 			launchers[c.Launcher] = true
+			continue
+		}
+		if c.Spec.Channel != "" {
+			if !declLoaded {
+				if s.h != nil {
+					decl = s.h.ExecDecl(ctx)
+				}
+				declLoaded = true
+			}
+			for _, name := range poolCandidateLaunchers(decl, c) {
+				launchers[name] = true
+			}
+			continue
 		}
 		if c.Spec.Runtime != "" {
 			runtimes[c.Spec.Runtime] = true
+			continue
 		}
-		if c.Launcher == "" && c.Spec.Runtime == "" {
-			if c.Spec.Model != "" {
-				models[c.Spec.Model] = true
-			}
-			if c.Spec.Channel != "" {
-				if decl == nil {
-					decl = s.h.ExecDecl(ctx)
-				}
-				for _, name := range decl.LaunchersForChannel(c.Spec.Channel) {
-					launchers[name] = true
-				}
-			}
+		if c.Spec.Model != "" {
+			models[c.Spec.Model] = true
 		}
 	}
 	var machineIDs []string
 	if p.MemberMode == proto.PoolMembersExplicit {
-		machineIDs = p.Machines
+		machineIDs = s.poolExplicitMachines(ctx, p)
 	} else {
 		machineIDs = s.h.DeviceIDs(ctx)
 	}
@@ -354,11 +440,15 @@ func (s *Service) countPoolActiveTasks(ctx context.Context, p proto.ExecutionPoo
 				continue
 			}
 			matched := false
-			if sess.Launcher != "" && launchers[sess.Launcher] {
+			if sess.Launcher != "" {
+				matched = launchers[sess.Launcher]
+			} else if sess.Agent != "" && launchers[sess.Agent] {
 				matched = true
-			} else if sess.Agent != "" && runtimes[sess.Agent] {
+			}
+			if !matched && sess.Agent != "" && runtimes[sess.Agent] {
 				matched = true
-			} else if sess.Model != "" && models[sess.Model] {
+			}
+			if !matched && sess.Model != "" && models[sess.Model] {
 				matched = true
 			}
 			if matched {
@@ -412,7 +502,16 @@ type poolHeadroom struct {
 }
 
 func (s *Service) resolveExecutionPoolWorking(ctx context.Context, req proto.ExecutionPoolResolveRequest, lang i18n.Lang) (proto.ExecutionPoolResolveResult, int, error) {
-	ep, ok := s.lookupEffectivePool(ctx, req.Pool)
+	var matchedRoute *proto.ProjectRoute
+	var projMachines []string
+	if proj := strings.TrimSpace(req.Project); proj != "" {
+		matchedRoute, projMachines = s.resolveProjectPlacement(ctx, proj)
+	}
+	poolRef := strings.TrimSpace(req.Pool)
+	if poolRef == "" && matchedRoute != nil && matchedRoute.DefaultPool != "" {
+		poolRef = matchedRoute.DefaultPool.String()
+	}
+	ep, ok := s.lookupEffectivePool(ctx, poolRef)
 	if !ok {
 		return proto.ExecutionPoolResolveResult{}, 0, errPoolNotFound
 	}
@@ -425,6 +524,9 @@ func (s *Service) resolveExecutionPoolWorking(ctx context.Context, req proto.Exe
 		Kind:               p.Kind,
 		Of:                 len(cands),
 		MaxConcurrentTasks: p.MaxConcurrentTasks,
+	}
+	if matchedRoute != nil {
+		out.MatchedProject = matchedRoute.ID
 	}
 
 	if p.Kind == proto.ExecutionPoolAPI {
@@ -455,20 +557,18 @@ func (s *Service) resolveExecutionPoolWorking(ctx context.Context, req proto.Exe
 			sticky = mID
 		}
 	}
-	allowed := cleanUniqueStrings(req.AllowedMachines)
-	projectConstrained := false
-	if proj := strings.TrimSpace(req.Project); proj != "" {
-		if route, projMachines := s.resolveProjectPlacement(ctx, proj); route != nil {
-			out.MatchedProject = route.ID
-			// A route that names where its project runs holds even while nothing is there (an empty zone): the
-			// project then has no computer, rather than every computer of the pool.
-			if route.Zone != "" || len(route.Machines) > 0 {
-				projectConstrained = true
-				if len(projMachines) == 0 {
-					allowed = nil
-				} else {
-					allowed = intersectMachineLists(allowed, projMachines)
-				}
+	constrained := len(req.AllowedMachines) > 0
+	allowed := s.resolveMachineNames(ctx, req.AllowedMachines)
+	if matchedRoute != nil {
+		// A route that names where its project runs holds even while nothing is there (an empty zone): the
+		// project then has no computer, rather than every computer of the pool.
+		if matchedRoute.Zone != "" || len(matchedRoute.Machines) > 0 {
+			constrained = true
+			projResolved := s.resolveMachineNames(ctx, projMachines)
+			if len(projResolved) == 0 || (len(req.AllowedMachines) > 0 && len(allowed) == 0) {
+				allowed = nil
+			} else {
+				allowed = intersectMachineLists(allowed, projResolved)
 			}
 		}
 	}
@@ -476,10 +576,10 @@ func (s *Service) resolveExecutionPoolWorking(ctx context.Context, req proto.Exe
 		out.AllowedMachines = slices.Clone(allowed)
 	}
 	var machines []string
-	if projectConstrained && len(allowed) == 0 {
+	if constrained && len(allowed) == 0 {
 		machines = nil
 	} else {
-		machines = poolCandidateMachines(p, decl, allowed)
+		machines = s.poolCandidateMachines(ctx, p, decl, allowed)
 	}
 	checkHeadroom := s.h.HeadroomChecker(ctx)
 	now := time.Now()
@@ -692,5 +792,11 @@ func (s *Service) ResolveTask(ctx context.Context, pool, project, cwd, machine, 
 	if explicit != "" && res.Machine != explicit {
 		return "", "", "", "", "", "", "", fmt.Errorf("pool %q: %s", poolID, i18n.T(i18n.Lang("en"), "assistant-execution.err_pool_no_ready_machine", i18n.Args{"pool": poolID}))
 	}
-	return res.Machine, res.ResolvedCwd, res.Launcher, res.Spec.Model, res.Spec.Effort, res.Speed, res.PermissionMode, nil
+	resolvedModel = cmp.Or(res.Verdict.WireModel, res.Spec.Model)
+	if res.Verdict.WireModel != "" && res.Verdict.WireModel != res.Spec.Model {
+		resolvedEffort = res.Verdict.WireEffort
+	} else {
+		resolvedEffort = cmp.Or(res.Verdict.WireEffort, res.Spec.Effort)
+	}
+	return res.Machine, res.ResolvedCwd, res.Launcher, resolvedModel, resolvedEffort, res.Speed, res.PermissionMode, nil
 }

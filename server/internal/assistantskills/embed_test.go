@@ -4,12 +4,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/nodeproto"
 )
 
 func skill(t *testing.T, dir, name, desc string) {
@@ -134,9 +138,197 @@ func TestNoStampNoMove(t *testing.T) {
 
 // A built-in skill is one Persona may redistribute: anything else goes in the user's space.
 func TestBuiltinsAreRedistributable(t *testing.T) {
-	for _, n := range builtinNames() {
+	for _, n := range embeddedBuiltinNames(true) {
 		if Redistributable[n] == "" {
 			t.Errorf("built-in skill %s is not registered as redistributable (embed.go)", n)
+		}
+	}
+}
+
+func TestSettingsSkillRouting(t *testing.T) {
+	guide, err := fs.Sub(builtin, settingsSkillName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := fs.ReadFile(guide, "SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(strings.Split(strings.TrimSuffix(string(body), "\n"), "\n")); n > 35 || len(body) > 1536 {
+		t.Errorf("settings router has %d lines and %d bytes, want at most 35 lines and 1536 bytes", n, len(body))
+	}
+	header, err := readHeader(strings.NewReader(string(body)))
+	if err != nil || HeaderValue(header, "name") != settingsSkillName || description(header) == "" {
+		t.Fatalf("invalid settings skill frontmatter: %q (%v)", header, err)
+	}
+	var links []string
+	for _, match := range regexp.MustCompile(`\]\(([^)]*)\)`).FindAllStringSubmatch(string(body), -1) {
+		link := match[1]
+		if !fs.ValidPath(link) {
+			t.Errorf("invalid relative link %q", link)
+			continue
+		}
+		if st, err := fs.Stat(guide, link); err != nil || !st.Mode().IsRegular() {
+			t.Errorf("linked reference is not a file: %q (%v)", link, err)
+		}
+		links = append(links, link)
+	}
+	want := []string{
+		"references/preferences.md", "references/intelligence.md", "references/capabilities.md", "references/system.md",
+		"references/multi-assistant-and-device.md",
+	}
+	refs, err := fs.ReadDir(guide, "references")
+	if err != nil || len(refs) != len(want) || !slices.Equal(links, want) {
+		t.Fatalf("router links %v with %d references present (%v), want %v", links, len(refs), err, want)
+	}
+}
+
+func TestSettingsSkillSyncFollowsSelection(t *testing.T) {
+	t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", t.TempDir())
+	cwd, user := t.TempDir(), t.TempDir()
+	skill(t, user, "notes", "My notes")
+	claude := filepath.Join(cwd, ".claude", "skills")
+	codex := filepath.Join(cwd, ".agents", "skills")
+	selection := Selection{WorkGuide: true}
+	var legacyList string
+	var legacyStamps []string
+	for _, enabled := range []bool{false, true, false} {
+		selection.SettingsSkill = enabled
+		var stamps []string
+		for _, dir := range []string{claude, codex} {
+			if err := Sync(dir, user, selection, t.Logf); err != nil {
+				t.Fatal(err)
+			}
+			stamps = append(stamps, readString(t, filepath.Join(dir, builtinStamp)))
+			at := filepath.Join(dir, settingsSkillName)
+			if !enabled {
+				if _, err := os.Lstat(at); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("disabled guide remains at %s: %v", at, err)
+				}
+				continue
+			}
+			if err := fs.WalkDir(builtin, settingsSkillName, func(path string, entry fs.DirEntry, err error) error {
+				if err != nil || entry.IsDir() {
+					return err
+				}
+				want, err := fs.ReadFile(builtin, path)
+				if err != nil {
+					return err
+				}
+				if got := readString(t, filepath.Join(dir, filepath.FromSlash(path))); got != string(want) {
+					t.Errorf("the installed %s differs from its embedded file", path)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		listed := List(user, selection)
+		if got := slices.ContainsFunc(listed, func(s Skill) bool { return s.Name == settingsSkillName && s.Source == "builtin" }); got != enabled {
+			t.Fatalf("SettingsSkill=%t, List contains guide: %t", enabled, got)
+		}
+		entries, err := LocalCatalog([]Root{{Path: claude, Source: "project"}, {Path: codex, Source: "project"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries = slices.DeleteFunc(entries, func(e Entry) bool { return e.Name != settingsSkillName })
+		if enabled && len(entries) != 1 || !enabled && len(entries) != 0 {
+			t.Fatalf("SettingsSkill=%t, native catalog entries: %+v", enabled, entries)
+		}
+		if !enabled {
+			encoded, err := json.Marshal(listed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if legacyStamps == nil {
+				legacyList, legacyStamps = string(encoded), stamps
+			} else if string(encoded) != legacyList || !slices.Equal(stamps, legacyStamps) {
+				t.Fatal("disabling the settings guide changed the legacy skill list or installation stamps")
+			}
+		}
+	}
+}
+
+func TestSettingsSkillYieldsToOverrides(t *testing.T) {
+	for _, source := range []string{"user", "plugin"} {
+		t.Run(source, func(t *testing.T) {
+			cwd, user, plugins := t.TempDir(), t.TempDir(), t.TempDir()
+			t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", plugins)
+			selection := Selection{SettingsSkill: true}
+			var want string
+			if source == "user" {
+				skill(t, user, settingsSkillName, "My guide")
+				want = readString(t, filepath.Join(user, settingsSkillName, "SKILL.md"))
+			} else {
+				want = "Extension guide"
+				guide := PluginSkill{Name: settingsSkillName, Plugin: "example", Digest: "v1", Files: map[string][]byte{"SKILL.md": []byte(want)}}
+				if need, err := ApplyPlugins(plugins, []PluginSkill{guide}); err != nil || len(need) != 0 {
+					t.Fatal(need, err)
+				}
+			}
+			for _, root := range []string{".claude", ".agents"} {
+				dir := filepath.Join(cwd, root, "skills")
+				if err := Sync(dir, user, selection, t.Logf); err != nil {
+					t.Fatal(err)
+				}
+				if got := readString(t, filepath.Join(dir, settingsSkillName, "SKILL.md")); got != want {
+					t.Fatalf("%s: expected %s guide, got %q", root, source, got)
+				}
+			}
+			var sources []string
+			for _, entry := range List(user, selection) {
+				if entry.Name == settingsSkillName {
+					sources = append(sources, entry.Source)
+				}
+			}
+			if !slices.Equal(sources, []string{source}) || SettingsSkillReady(cwd) {
+				t.Fatalf("expected only the %s guide, got %v, managed: %t", source, sources, SettingsSkillReady(cwd))
+			}
+		})
+	}
+}
+
+func TestSettingsSkillLinkRequiresInstalledGuide(t *testing.T) {
+	t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", t.TempDir())
+	cwd, user := t.TempDir(), t.TempDir()
+	claude := filepath.Join(cwd, ".claude", "skills")
+	codex := filepath.Join(cwd, ".agents", "skills")
+	selection := Selection{SettingsSkill: true}
+	for _, dir := range []string{claude, codex} {
+		if err := Sync(dir, user, selection, t.Logf); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(claude, settingsSkillName, "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Sync(codex, user, selection, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(codex, settingsSkillName)); !os.IsNotExist(err) || SettingsSkillReady(cwd) {
+		t.Fatalf("missing managed file still considered installed: link error %v", err)
+	}
+}
+
+func TestSettingsSkillSyncKeepsLocalReplacement(t *testing.T) {
+	t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", t.TempDir())
+	dir, user := t.TempDir(), t.TempDir()
+	if err := Sync(dir, user, Selection{SettingsSkill: true}, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	at := filepath.Join(dir, settingsSkillName)
+	if err := os.RemoveAll(at); err != nil {
+		t.Fatal(err)
+	}
+	skill(t, dir, settingsSkillName, "My own settings guide")
+	path := filepath.Join(at, "SKILL.md")
+	want := readString(t, path)
+	for _, enabled := range []bool{false, true} {
+		if err := Sync(dir, user, Selection{SettingsSkill: enabled}, t.Logf); err != nil {
+			t.Fatal(err)
+		}
+		if got := readString(t, path); got != want {
+			t.Fatalf("SettingsSkill=%t replaced the local skill", enabled)
 		}
 	}
 }
@@ -158,7 +350,7 @@ func TestListAndDescriptions(t *testing.T) {
 	got := List(user, Selection{})
 	// The user's, then the built-in ones that need no connector (persona-office and persona-views).
 	if len(got) != 4 || got[0] != (Skill{"alpha", "quoted one", "user"}) || got[1] != (Skill{"folded", "first line second line", "user"}) ||
-		got[2].Name != "persona-office" || got[2].Source != "builtin" || !strings.HasPrefix(got[2].Description, "生成 Word") ||
+		got[2].Name != "persona-office" || got[2].Source != "builtin" || !strings.HasPrefix(got[2].Description, "Create Word") ||
 		got[3].Name != "persona-views" || got[3].Source != "builtin" || !strings.HasPrefix(got[3].Description, "Use before constructing persona-view") {
 		t.Fatalf("%+v", got)
 	}
@@ -271,15 +463,15 @@ func TestWritePlugin(t *testing.T) {
 // The skill's script runs `personad office …` with the node's personad (PERSONA_BIN), or says there is none.
 func TestOfficeScript(t *testing.T) {
 	dir := t.TempDir()
-	if err := copyBuiltin("persona-office", filepath.Join(dir, "skill")); err != nil {
+	if err := copyBuiltin("persona-office", filepath.Join(dir, "skill"), nodeproto.WorkGuideFeatures{}); err != nil {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(dir, "personad")
 	os.WriteFile(bin, []byte("#!/bin/sh\necho \"$@\"\n"), 0o755)
 	script := filepath.Join(dir, "skill", "scripts", "office.sh")
-	cmd := exec.Command("sh", script, "docx", "周报.md", "-o", "周报.docx")
+	cmd := exec.Command("sh", script, "docx", "report.md", "-o", "report.docx")
 	cmd.Env = []string{"PERSONA_BIN=" + bin, "HOME=" + dir, "PATH=/usr/bin:/bin"}
-	if out, err := cmd.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "office docx 周报.md -o 周报.docx" {
+	if out, err := cmd.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "office docx report.md -o report.docx" {
 		t.Fatalf("%v %s", err, out)
 	}
 	cmd = exec.Command("sh", script, "check", "x.docx")
@@ -512,12 +704,15 @@ func TestWorkGuideRoutesToNativeReferences(t *testing.T) {
 	}
 	entry := read("SKILL.md")
 	catalog := description(entry)
+	if strings.Contains(catalog, "Agent status") || strings.Contains(catalog, "machine availability") {
+		t.Errorf("catalog suggests loading the guide for status checks: %q", catalog)
+	}
 	for _, area := range []struct{ cue, reference, operation string }{
 		{"to-do", "record", "todo_create"},
-		{"delegation", "delegate", "task_plan"},
+		{"delegation", "task-plan", "task_plan"},
+		{"delegation", "delegate", "a2a_send"},
 		{"review", "review", "task_review"},
 		{"Agent", "agents-and-machines", "agents_list"},
-		{"machine", "agents-and-machines", "machines_list"},
 		{"conversation", "conversations", "conversation_tags_set"},
 		{"repository", "repositories", "todo_repositories_set"},
 	} {
@@ -525,6 +720,91 @@ func TestWorkGuideRoutesToNativeReferences(t *testing.T) {
 		if !strings.Contains(catalog, area.cue) || !strings.Contains(entry, "]("+ref+")") || !strings.Contains(read(ref), area.operation) {
 			t.Errorf("%s must route from the catalog to %s and its %s workflow", area.cue, ref, area.operation)
 		}
+	}
+}
+
+func TestWorkGuidePrunesUnavailableReferences(t *testing.T) {
+	cwd, user := t.TempDir(), t.TempDir()
+	t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", t.TempDir())
+	claude := filepath.Join(cwd, ".claude", "skills")
+	codex := filepath.Join(cwd, ".agents", "skills")
+	seen := map[nodeproto.WorkGuideFeatures]string{}
+	link := regexp.MustCompile(`\]\(([^()#]+\.md)\)`)
+	for _, tc := range []struct {
+		name     string
+		features nodeproto.WorkGuideFeatures
+	}{
+		{"base", nodeproto.WorkGuideFeatures{}},
+		{"kernel", nodeproto.WorkGuideFeatures{TasksKernel: true}},
+		{"personal", nodeproto.WorkGuideFeatures{TasksKernel: true, PersonalTodos: true}},
+		{"workspace", nodeproto.WorkGuideFeatures{TasksKernel: true, TaskWorkspace: true}},
+		{"all", nodeproto.WorkGuideFeatures{TasksKernel: true, PersonalTodos: true, TaskWorkspace: true}},
+		{"base-restored", nodeproto.WorkGuideFeatures{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, dir := range []string{claude, codex} {
+				if err := Sync(dir, user, Selection{WorkGuide: true, WorkGuideFeatures: tc.features}, t.Logf); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !WorkGuideReady(cwd) {
+				t.Fatal("rendered guide is not managed in both skill roots")
+			}
+			digest := strings.TrimSpace(readString(t, filepath.Join(claude, guideDigestFile)))
+			if prior, ok := seen[tc.features]; ok && prior != digest {
+				t.Error("restoring a selection changed its digest")
+			}
+			for features, prior := range seen {
+				if features != tc.features && prior == digest {
+					t.Error("different selections share a digest")
+				}
+			}
+			seen[tc.features] = digest
+
+			root := os.DirFS(filepath.Join(codex, workGuideName))
+			var all strings.Builder
+			err := fs.WalkDir(root, ".", func(path string, d fs.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return err
+				}
+				body, err := fs.ReadFile(root, path)
+				if err != nil {
+					return err
+				}
+				for _, ref := range link.FindAllStringSubmatch(string(body), -1) {
+					target := filepath.ToSlash(filepath.Join(filepath.Dir(path), ref[1]))
+					if _, err := fs.ReadFile(root, target); err != nil {
+						t.Errorf("%s links to %s: %v", path, target, err)
+					}
+				}
+				all.Write(body)
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			md := all.String()
+			t.Logf("%d UTF-8 bytes installed", len(md))
+			for _, family := range []struct {
+				enabled bool
+				tools   []string
+			}{
+				{tc.features.PersonalTodos, []string{"personal_todo_list", "personal_todo_create", "personal_todo_update", "personal_todo_complete", "personal_todo_delegate"}},
+				{tc.features.TaskWorkspace, []string{"workspace_hierarchy_get", "workspace_task_trace"}},
+				{tc.features.TasksKernel, []string{"task_create", "task_update", "task_list", "task_get", "task_gates", "task_links", "task_decisions", "task_external_run"}},
+				{true, []string{"todo_create", "todo_update", "todo_complete", "task_scope", "task_decided", "task_retry", "todo_repositories_set", "todo_repository_links_add", "leader_progress"}},
+			} {
+				for _, tool := range family.tools {
+					if got := strings.Contains(md, "`"+tool+"("); got != family.enabled {
+						t.Errorf("signature for %s present = %t, want %t", tool, got, family.enabled)
+					}
+				}
+			}
+			if (!tc.features.PersonalTodos && strings.Contains(md, "personal_todo_")) ||
+				(!tc.features.TaskWorkspace && strings.Contains(md, "workspace_")) || strings.Contains(md, "{{") {
+				t.Error("guide includes inactive module tools or template directives")
+			}
+		})
 	}
 }
 

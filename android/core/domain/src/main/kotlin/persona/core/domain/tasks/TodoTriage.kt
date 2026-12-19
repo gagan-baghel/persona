@@ -21,9 +21,10 @@ import persona.core.domain.lines.ApiErrorInfo
 // the SOP's table, in its order, and the first that holds wins. A change to the rules changes every client.
 
 /**
- * Where a to-do shows, in the page's order (#5707), with cancelled separate from Done (#5732).
+ * Where a to-do shows, in the page's order (#5707). Check and close follows Just finished and stays open (#19378).
+ * Cancelled stays separate from Done (#5732).
  */
-enum class TriageSection { Waiting, Working, Pr, Other, JustDone, Shelved, Done, Cancelled;
+enum class TriageSection { Waiting, Working, Pr, Other, JustDone, Check, Shelved, Done, Cancelled;
 
     /** Starts folded: Shelved, Done and Cancelled; unfinished to-dos stay open. */
     val folded: Boolean get() = this == Shelved || this == Done || this == Cancelled
@@ -244,8 +245,8 @@ private fun Todo.shelvable(now: Long, zone: ZoneId): Boolean {
     return agents.isNotEmpty() || !origin.isNullOrEmpty()
 }
 
-/** Got It files a finished turn only when no acceptance is still required. An open concern goes to Other open rather
- *  than Done after Seen and bypasses only the ordinary live-delivery restriction, never review or supervision (#5732, #3582). */
+/** Got It files a finished turn only when no acceptance is still required. An open concern goes to Other open and
+ *  bypasses only the ordinary live-delivery restriction, never review or supervision (#5732, #3582). */
 val Todo.seenCanFile: Boolean
     get() = (kind == "concern" || delivery?.state != "live") && reviewState != "pending_review" && supervision?.supervisor.isNullOrEmpty()
 
@@ -262,8 +263,8 @@ val Todo.seenCanFile: Boolean
  *  7. FinishedUnseen its delivery is live, not accepted                 → Delivered · awaiting review, no timeout
  *  8. FinishedUnseen an agent finished unseen, awaits review, or a done ask → Delivered · awaiting review
  *  9. PrOpen         its PR is open, nothing running                    → PR to merge (however old)
- *  9a. Seen          rule 8 without supervision, seen since it last moved, no PR open → Done
- * 10. Stale          a task with no activity for 48 h                   → Shelved
+ * 10. Stale          a task with no activity for 48 h                   → Shelved (before 9a)
+ *  9a. Seen          rule 8 without supervision, seen since it last moved, no PR open → Check and close, open (#19378)
  * 11. Rest           anything else                                      → Other open
  *
  * An open concern keeps rules 1–4, 8 and 9, never uses 6, 7, 9a or 10, and an old failed start is Rest.
@@ -315,9 +316,10 @@ fun Todo.triage(
     // Parked open-PR work is not awaiting acceptance; keep it in PR to Merge, matching Apple and the web (#5732).
     if (finished && (!seen(last) || acceptanceRequired) && supervision?.state != "parked") return at(TriageSection.JustDone, TriageRule.FinishedUnseen)
     if (hasOpenPR(now)) return at(TriageSection.Pr, TriageRule.PrOpen)
-    // seen since it last moved, and no PR waits on the owner; an open concern is never Done
-    if (finished && !concern) return at(TriageSection.Done, TriageRule.Seen)
+    // Rule 10 wins once 48 hours pass without a move, including after the owner has seen the finished turn.
     if (shelvable(now, zone) && now - last >= SHELVE_AFTER_MS) return at(TriageSection.Shelved, TriageRule.Stale)
+    // Rule 9a leaves a seen finished turn open for the owner to check and tick (#19378).
+    if (finished && !concern) return at(TriageSection.Check, TriageRule.Seen)
     return at(TriageSection.Other, TriageRule.Rest)
 }
 
@@ -335,7 +337,7 @@ fun Todo.showsJustFinished(t: Triage, now: Long): Boolean {
 
 /**
  * Whether a to-do counts toward the header's open count: not closed, accepted or shelved. An unaccepted delivery
- * still counts after being seen; only an unsupervised finished turn can be filed by Seen (#5707, #5732).
+ * still counts after being seen, as does a finished turn filed under Check and close (#19378).
  */
 fun Todo.countsAsOpen(t: Triage): Boolean {
     // a failed start has done_at too (the hub ends it), yet while it waits on the owner it is theirs to retry: open
@@ -346,9 +348,8 @@ fun Todo.countsAsOpen(t: Triage): Boolean {
 
 /**
  * When a to-do the triage filed with the finished ones (Just finished or Done) finished, epoch ms: the moment its rule
- * reads in [triage] — its close, its accepting review, its deploy — else its last move (a finished turn the owner has
- * seen since). The Assistant's Finished entry lists what finished less than [JUST_DONE_MS] ago, seen or not (#10922; web
- * `finishedAt`). 0 when nothing says.
+ * reads in [triage]: its close, its accepting review, its deploy, or its last move. The Assistant's Finished entry
+ * lists what finished less than [JUST_DONE_MS] ago, seen or not (#10922; web `finishedAt`). 0 when nothing says.
  */
 fun Todo.finishedAt(t: Triage): Long = when (t.rule) {
     TriageRule.Closed -> ms(doneAt)

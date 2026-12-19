@@ -1,0 +1,507 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "session_offline_temporarily_blocks_edit",
+      "description": "Idle Assistant conversations at rest are reported as state=offline (not_running) while their headless process is released; Edit and Rewind to here remain enabled (#22457).",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "conv-main-001",
+          "assistant": true,
+          "assistant_kind": "main",
+          "agent": "claude",
+          "source_kind": null,
+          "is_subagent": false,
+          "guest": false,
+          "archived": false,
+          "read_only": false,
+          "state": "offline",
+          "starting": false,
+          "pending_interactions": 0,
+          "has_queued_messages": false,
+          "has_pending_input": false,
+          "switching": false,
+          "local_sending": false,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true
+          }
+        },
+        "item": {
+          "id": "11111111-1111-4111-8111-111111111111#0",
+          "role": "user",
+          "kind": "text",
+          "text": "Draft a reply",
+          "has_images": false,
+          "image_only": false,
+          "queued": false,
+          "wake": false,
+          "from": "",
+          "injected": false,
+          "source_kind": "",
+          "before_compact": false,
+          "retired_segment": false
+        }
+      },
+      "expected": {
+        "show_edit_action": true,
+        "action_label": "edit",
+        "can_edit_in_place": true,
+        "can_rewind": true,
+        "can_rewind_code": false,
+        "block_reason": null,
+        "confirm_notice": "assistant_baseline"
+      }
+    },
+    {
+      "name": "assistant_leader_offline_eligible",
+      "description": "Direction leader Assistant conversation at rest (state=offline) allows Edit and conversation-only Rewind (#22457).",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "conv-leader-001",
+          "assistant": true,
+          "assistant_kind": "leader",
+          "agent": "claude",
+          "source_kind": null,
+          "is_subagent": false,
+          "guest": false,
+          "archived": false,
+          "read_only": false,
+          "state": "offline",
+          "starting": false,
+          "pending_interactions": 0,
+          "has_queued_messages": false,
+          "has_pending_input": false,
+          "switching": false,
+          "local_sending": false,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true
+          }
+        },
+        "item": {
+          "id": "22222222-2222-4222-8222-222222222222#0",
+          "role": "user",
+          "kind": "text",
+          "text": "Review the milestone schedule",
+          "has_images": false,
+          "image_only": false,
+          "queued": false,
+          "wake": false,
+          "from": "",
+          "injected": false,
+          "source_kind": "",
+          "before_compact": false,
+          "retired_segment": false
+        }
+      },
+      "expected": {
+        "show_edit_action": true,
+        "action_label": "edit",
+        "can_edit_in_place": true,
+        "can_rewind": true,
+        "can_rewind_code": false,
+        "block_reason": null,
+        "confirm_notice": "assistant_baseline"
+      }
+    },
+    {
+      "name": "assistant_codex_offline_eligible",
+      "description": "Codex-backed Assistant conversation at rest (state=offline) allows Edit and conversation-only Rewind (#22457).",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "conv-codex-asst-001",
+          "assistant": true,
+          "assistant_kind": "ordinary",
+          "agent": "codex",
+          "source_kind": null,
+          "is_subagent": false,
+          "guest": false,
+          "archived": false,
+          "read_only": false,
+          "state": "offline",
+          "starting": false,
+          "pending_interactions": 0,
+          "has_queued_messages": false,
+          "has_pending_input": false,
+          "switching": false,
+          "local_sending": false,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true
+          }
+        },
+        "item": {
+          "id": "turn-1#0",
+          "role": "user",
+          "kind": "text",
+          "text": "Draft an agenda",
+          "has_images": false,
+          "image_only": false,
+          "queued": false,
+          "wake": false,
+          "from": "",
+          "injected": false,
+          "source_kind": "",
+          "before_compact": false,
+          "retired_segment": false
+        }
+      },
+      "expected": {
+        "show_edit_action": true,
+        "action_label": "edit",
+        "can_edit_in_place": true,
+        "can_rewind": true,
+        "can_rewind_code": false,
+        "block_reason": null,
+        "confirm_notice": "assistant_baseline"
+      }
+    },
+    {
+      "name": "assistant_starting_blocks_edit_as_working",
+      "description": "An Assistant conversation that is currently starting stays blocked with block_reason=working (#22457).",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "conv-main-001",
+          "assistant": true,
+          "assistant_kind": "main",
+          "agent": "claude",
+          "source_kind": null,
+          "is_subagent": false,
+          "guest": false,
+          "archived": false,
+          "read_only": false,
+          "state": "offline",
+          "starting": true,
+          "pending_interactions": 0,
+          "has_queued_messages": false,
+          "has_pending_input": false,
+          "switching": false,
+          "local_sending": false,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true
+          }
+        },
+        "item": {
+          "id": "11111111-1111-4111-8111-111111111111#0",
+          "role": "user",
+          "kind": "text",
+          "text": "Draft a reply",
+          "has_images": false,
+          "image_only": false,
+          "queued": false,
+          "wake": false,
+          "from": "",
+          "injected": false,
+          "source_kind": "",
+          "before_compact": false,
+          "retired_segment": false
+        }
+      },
+      "expected": {
+        "show_edit_action": true,
+        "action_label": "edit",
+        "can_edit_in_place": false,
+        "can_rewind": false,
+        "can_rewind_code": false,
+        "block_reason": "working",
+        "confirm_notice": null
+      }
+    },
+    {
+      "name": "assistant_offline_needs_you_blocks_edit",
+      "description": "An offline Assistant conversation with pending interactions remains blocked with block_reason=needs_you (#22457).",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "conv-main-001",
+          "assistant": true,
+          "assistant_kind": "main",
+          "agent": "claude",
+          "source_kind": null,
+          "is_subagent": false,
+          "guest": false,
+          "archived": false,
+          "read_only": false,
+          "state": "offline",
+          "starting": false,
+          "pending_interactions": 1,
+          "has_queued_messages": false,
+          "has_pending_input": false,
+          "switching": false,
+          "local_sending": false,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true
+          }
+        },
+        "item": {
+          "id": "11111111-1111-4111-8111-111111111111#0",
+          "role": "user",
+          "kind": "text",
+          "text": "Approve the schedule",
+          "has_images": false,
+          "image_only": false,
+          "queued": false,
+          "wake": false,
+          "from": "",
+          "injected": false,
+          "source_kind": "",
+          "before_compact": false,
+          "retired_segment": false
+        }
+      },
+      "expected": {
+        "show_edit_action": true,
+        "action_label": "edit",
+        "can_edit_in_place": false,
+        "can_rewind": false,
+        "can_rewind_code": false,
+        "block_reason": "needs_you",
+        "confirm_notice": null
+      }
+    },
+    {
+      "name": "assistant_offline_queued_blocks_edit",
+      "description": "An offline Assistant conversation with queued or pending inputs remains blocked with block_reason=queued (#22457).",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "conv-main-001",
+          "assistant": true,
+          "assistant_kind": "main",
+          "agent": "claude",
+          "source_kind": null,
+          "is_subagent": false,
+          "guest": false,
+          "archived": false,
+          "read_only": false,
+          "state": "offline",
+          "starting": false,
+          "pending_interactions": 0,
+          "has_queued_messages": true,
+          "has_pending_input": false,
+          "switching": false,
+          "local_sending": false,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true
+          }
+        },
+        "item": {
+          "id": "11111111-1111-4111-8111-111111111111#0",
+          "role": "user",
+          "kind": "text",
+          "text": "Check status",
+          "has_images": false,
+          "image_only": false,
+          "queued": false,
+          "wake": false,
+          "from": "",
+          "injected": false,
+          "source_kind": "",
+          "before_compact": false,
+          "retired_segment": false
+        }
+      },
+      "expected": {
+        "show_edit_action": true,
+        "action_label": "edit",
+        "can_edit_in_place": false,
+        "can_rewind": false,
+        "can_rewind_code": false,
+        "block_reason": "queued",
+        "confirm_notice": null
+      }
+    },
+    {
+      "name": "assistant_offline_switching_blocks_edit",
+      "description": "An offline Assistant conversation mid-switch remains blocked with block_reason=switching (#22457).",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "conv-main-001",
+          "assistant": true,
+          "assistant_kind": "main",
+          "agent": "claude",
+          "source_kind": null,
+          "is_subagent": false,
+          "guest": false,
+          "archived": false,
+          "read_only": false,
+          "state": "offline",
+          "starting": false,
+          "pending_interactions": 0,
+          "has_queued_messages": false,
+          "has_pending_input": false,
+          "switching": true,
+          "local_sending": false,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": false,
+            "edit_in_place": true
+          }
+        },
+        "item": {
+          "id": "11111111-1111-4111-8111-111111111111#0",
+          "role": "user",
+          "kind": "text",
+          "text": "Switch engines",
+          "has_images": false,
+          "image_only": false,
+          "queued": false,
+          "wake": false,
+          "from": "",
+          "injected": false,
+          "source_kind": "",
+          "before_compact": false,
+          "retired_segment": false
+        }
+      },
+      "expected": {
+        "show_edit_action": true,
+        "action_label": "edit",
+        "can_edit_in_place": false,
+        "can_rewind": false,
+        "can_rewind_code": false,
+        "block_reason": "switching",
+        "confirm_notice": null
+      }
+    },
+    {
+      "name": "agent_claude_terminal_offline_still_blocks_edit",
+      "description": "Regular Agent sessions (assistant=false) remain temporarily blocked with block_reason=offline when offline (#22457).",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "sess-claude-term",
+          "assistant": false,
+          "agent": "claude",
+          "source_kind": null,
+          "is_subagent": false,
+          "guest": false,
+          "archived": false,
+          "read_only": false,
+          "state": "offline",
+          "starting": false,
+          "pending_interactions": 0,
+          "has_queued_messages": false,
+          "has_pending_input": false,
+          "switching": false,
+          "local_sending": false,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": true,
+            "edit_in_place": true
+          }
+        },
+        "item": {
+          "id": "77777777-7777-4777-8777-777777777777#0",
+          "role": "user",
+          "kind": "text",
+          "text": "Refactor the parser",
+          "has_images": false,
+          "image_only": false,
+          "queued": false,
+          "wake": false,
+          "from": "",
+          "injected": false,
+          "source_kind": "",
+          "before_compact": false,
+          "retired_segment": false
+        }
+      },
+      "expected": {
+        "show_edit_action": true,
+        "action_label": "edit",
+        "can_edit_in_place": false,
+        "can_rewind": false,
+        "can_rewind_code": false,
+        "block_reason": "offline",
+        "confirm_notice": null
+      }
+    },
+    {
+      "name": "agent_claude_terminal_starting_still_blocks_edit",
+      "description": "Regular Agent sessions (assistant=false) remain blocked with block_reason=offline while starting (#22457).",
+      "input": {
+        "viewer_role": "full",
+        "session": {
+          "session_id": "sess-claude-term",
+          "assistant": false,
+          "agent": "claude",
+          "source_kind": null,
+          "is_subagent": false,
+          "guest": false,
+          "archived": false,
+          "read_only": false,
+          "state": "idle",
+          "starting": true,
+          "pending_interactions": 0,
+          "has_queued_messages": false,
+          "has_pending_input": false,
+          "switching": false,
+          "local_sending": false,
+          "capabilities": {
+            "read": true,
+            "send": true,
+            "rewind": true,
+            "rewind_code": true,
+            "edit_in_place": true
+          }
+        },
+        "item": {
+          "id": "77777777-7777-4777-8777-777777777777#0",
+          "role": "user",
+          "kind": "text",
+          "text": "Refactor the parser",
+          "has_images": false,
+          "image_only": false,
+          "queued": false,
+          "wake": false,
+          "from": "",
+          "injected": false,
+          "source_kind": "",
+          "before_compact": false,
+          "retired_segment": false
+        }
+      },
+      "expected": {
+        "show_edit_action": true,
+        "action_label": "edit",
+        "can_edit_in_place": false,
+        "can_rewind": false,
+        "can_rewind_code": false,
+        "block_reason": "offline",
+        "confirm_notice": null
+      }
+    }
+  ]
+}

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -9,53 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func TestTaskReviewDismissalErrorsLocalized(t *testing.T) {
-	for _, lang := range []i18n.Lang{"en", "zh-Hans", "ja"} {
-		for _, key := range []string{"assistant-tasks.decision_review_changed", "assistant-tasks.decision_review_fields"} {
-			body := apierr.LocalizedBody(409, "", i18n.ErrEnglish(key), lang)
-			want := i18n.T(lang, key)
-			if got := body["error"]; got != want || want == key {
-				t.Fatalf("%s %s: got %v, want %s", lang, key, got, want)
-			}
-		}
-	}
-}
-
-func dismissalEnv(t *testing.T, st *memStore, at time.Time, ask bool) *todoEnv {
-	t.Helper()
-	e := newTodoEnv(t, st)
-	e.s.todos.loaded = true
-	e.s.todos.todos = map[string]*Todo{"task": {ID: "task", Title: "Example task", Supervision: &Supervision{
-		State: reviewNeedsUser, Reviews: []TaskReview{{At: at, Verdict: reviewNeedsUser, Note: "Original explanation"}},
-	}}}
-	if ask {
-		e.s.accept.loaded = true
-		e.s.accept.asks = map[string]*acceptAsk{"task": {AskedAt: at.Add(time.Second), Conclusion: true, Outcome: outcomeDecide,
-			Reason: "Which option?", Recommend: "Option A", Options: []DecisionOption{{Label: "Option A"}, {Label: "Option B"}},
-			Deadline: at.Add(-time.Minute), Reversible: true}}
-	}
-	return e
-}
-
-func dismissalBody(at time.Time, receipt string) string {
-	b, _ := json.Marshal(map[string]string{"review_at": at.Format(time.RFC3339Nano), "dismissal_id": receipt})
-	return string(b)
-}
-
-func dismissReview(t *testing.T, e *todoEnv, at time.Time) decisionReview {
-	t.Helper()
-	w := e.must("POST", "/api/v1/todos/task/decision-dismiss", dismissalBody(at, ""))
-	var state decisionReview
-	if err := json.Unmarshal(w.Body.Bytes(), &state); err != nil || state.DismissalID == "" || !state.ReviewAt.Equal(at) {
-		t.Fatalf("dismissal receipt: %s (%v)", w.Body, err)
-	}
-	return state
-}
 
 func TestTaskReviewDismissalReceiptAndRestart(t *testing.T) {
 	for _, ask := range []bool{false, true} {
@@ -170,12 +127,12 @@ func TestTaskReviewDismissalAnswerUndoesIt(t *testing.T) {
 }
 
 type dismissalSlowSendHub struct {
-	*fakeHub
+	Hub     Hub
 	entered chan struct{}
 	release chan struct{}
 }
 
-func (h *dismissalSlowSendHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+func (h *dismissalSlowSendHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Method == DeviceSessionSend {
 		close(h.entered)
 		select {
@@ -185,7 +142,7 @@ func (h *dismissalSlowSendHub) DeviceCall(ctx context.Context, p DeviceCall) (js
 			return nil, ctx.Err()
 		}
 	}
-	return h.fakeHub.DeviceCall(ctx, p)
+	return h.Hub.DeviceCall(ctx, p)
 }
 
 func TestTaskReviewDismissalSlowAcceptDoesNotBlockTodoList(t *testing.T) {
@@ -200,8 +157,8 @@ func TestTaskReviewDismissalSlowAcceptDoesNotBlockTodoList(t *testing.T) {
 				State: reviewNeedsUser, Reviews: []TaskReview{{At: at, Verdict: reviewNeedsUser, Note: "Original explanation"}},
 			}}
 			e.f.sessions["server"] = []proto.Session{{MachineID: "server", SessionID: "worker", Status: proto.StatusIdle}}
-			h := &dismissalSlowSendHub{fakeHub: e.f, entered: make(chan struct{}), release: make(chan struct{})}
-			e.s.hub = h
+			h := &dismissalSlowSendHub{Hub: e.f, entered: make(chan struct{}), release: make(chan struct{})}
+			e.s.hub = &hubOver{Hub: e.f, deviceCall: h.deviceCall}
 			a, _ := e.s.askCopy("task")
 			body, _ := json.Marshal(map[string]string{"asked_at": a.AskedAt.Format(time.RFC3339Nano), "option": option})
 			accepted := make(chan int, 1)
@@ -286,7 +243,7 @@ func TestTaskReviewDismissalAcceptFailsClosed(t *testing.T) {
 	st := &memStore{}
 	e := dismissalEnv(t, st, at, true)
 	a, _ := e.s.askCopy("task")
-	st.failKey(taskReviewDismissalsKey, errors.New("read failed"))
+	st.FailKey(taskReviewDismissalsKey, errors.New("read failed"))
 	body, _ := json.Marshal(map[string]string{"asked_at": a.AskedAt.Format(time.RFC3339Nano)})
 	if w := e.do("POST", "/api/v1/todos/task/accept", string(body)); w.Code != 503 {
 		t.Fatalf("unread dismissal book accepted: %d %s", w.Code, w.Body)
@@ -310,7 +267,7 @@ func TestTaskReviewDismissalFailuresAndValidation(t *testing.T) {
 			t.Fatalf("invalid: %d", w.Code)
 		}
 	}
-	st.failKey(taskReviewDismissalsKey, errors.New("read failed"))
+	st.FailKey(taskReviewDismissalsKey, errors.New("read failed"))
 	if w := e.do("GET", "/api/v1/todos", ""); w.Code != 503 {
 		t.Fatalf("failed read exposed decision: %d", w.Code)
 	}
@@ -320,24 +277,24 @@ func TestTaskReviewDismissalFailuresAndValidation(t *testing.T) {
 	if e.s.reviewDismissals.loaded {
 		t.Fatal("failed read marked loaded")
 	}
-	st.failKey(taskReviewDismissalsKey, nil)
-	st.setFailPut(errors.New("write failed"))
+	st.FailKey(taskReviewDismissalsKey, nil)
+	st.FailPuts(errors.New("write failed"))
 	if w := e.do("POST", "/api/v1/todos/task/decision-dismiss", body); w.Code != 503 {
 		t.Fatalf("failed write dismissed: %d", w.Code)
 	}
 	if len(e.s.reviewDismissals.byTodo) != 0 {
 		t.Fatal("failed write not rolled back")
 	}
-	st.setFailPut(nil)
+	st.FailPuts(nil)
 	d := dismissReview(t, e, at)
-	st.setFailPut(errors.New("undo failed"))
+	st.FailPuts(errors.New("undo failed"))
 	if w := e.do("POST", "/api/v1/todos/task/decision-undo-dismiss", dismissalBody(at, d.DismissalID)); w.Code != 503 {
 		t.Fatalf("failed undo: %d", w.Code)
 	}
 	if e.s.reviewDismissals.byTodo["task"].Undone {
 		t.Fatal("failed undo not rolled back")
 	}
-	st.setFailPut(nil)
+	st.FailPuts(nil)
 	for _, mutate := range []func(*Todo){func(t *Todo) { t.Supervision.State = reviewPending }, func(t *Todo) { t.DoneAt = &at }} {
 		mutate(e.s.todos.todos["task"])
 		if w := e.do("POST", "/api/v1/todos/task/decision-dismiss", body); w.Code != 409 {

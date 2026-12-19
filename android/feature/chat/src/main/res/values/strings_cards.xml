@@ -8,6 +8,8 @@
         <item quantity="other">Checked %1$d places</item>
     </plurals>
     <!-- A hand-off card (#5110): how the Agent came to the task, and when it last moved. New reuses chat_new_agent_started. -->
+    <string name="chat_handoff_role">\@%1$s</string>
+    <string name="chat_handoff_role_and_agent">\@%1$s · %2$s</string>
     <string name="chat_handoff_wake_active">Already active</string>
     <string name="chat_handoff_wake_resumed">Resumed</string>
     <string name="chat_handoff_last_active">last active %1$s</string>
@@ -36,6 +38,37 @@
     <!-- #4314: a background round of the main conversation folded into one line. -->
     <string name="chat_background_round">%1$s · Reported from the background</string>
     <string name="chat_background_round_live">%1$s · Working in the background…</string>
+    <!-- Web #22683: a routed internal card review folded into one line; %1$s is the card's source (agent_question). -->
+    <string name="chat_card_review">Reviewed background card (%1$s)</string>
+    <string name="chat_card_review_live">Reviewing background card (%1$s)…</string>
     <!-- Needs you grouped by supervising conversation: a conversation without a title. -->
     <string name="chat_tray_other_conversation">Another conversation</string>
+    <string name="chat_card_reply_chosen_show">Chosen · Show full text</string>
+    <string name="chat_card_reply_chosen_hide">Chosen · Hide</string>
+    <string name="chat_card_reply_show">Show full text</string>
+    <string name="chat_card_reply_hide">Hide</string>
+    <string name="chat_card_reply_receipt">Answered on a card</string>
+    <string name="chat_card_reply_go_to_card">Go to the card</string>
+    <!-- Read-only audit cards inside Assistant background records. -->
+    <string name="chat_audit_kind_plan">Task plan</string>
+    <string name="chat_audit_kind_task">Task dispatched</string>
+    <string name="chat_audit_kind_notice">System notice</string>
+    <string name="chat_audit_kind_message">Message record</string>
+    <string name="chat_audit_kind_routed">Routed to task</string>
+    <string name="chat_audit_kind_event">Background event</string>
+    <string name="chat_audit_plan_started">Started</string>
+    <string name="chat_audit_plan_open">Pending</string>
+    <string name="chat_audit_plan_dismissed">Cancelled</string>
+    <plurals name="chat_audit_plan_task_count">
+        <item quantity="one">%1$d task</item>
+        <item quantity="other">%1$d tasks</item>
+    </plurals>
+    <string name="chat_audit_read_only">Read-only</string>
+    <string name="chat_audit_untitled_task">Untitled task</string>
+    <string name="chat_audit_task_new">New</string>
+    <string name="chat_audit_task_handover">Handed over</string>
+    <string name="chat_audit_message_sent">Sent</string>
+    <string name="chat_audit_message_filed">Archived</string>
+    <string name="chat_audit_message_dismissed">Dismissed</string>
+    <string name="chat_audit_message_draft">Draft</string>
 </resources>

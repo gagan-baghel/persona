@@ -1,6 +1,8 @@
 {
   "kind_inbox": "事件",
   "kind_todo": "待办",
+  "kind_task": "任务",
+  "kind_personal_todo": "个人待办",
   "kind_session": "Agent 会话",
   "kind_agent": "个人 Agent",
   "gone": "已不在收件箱中",

@@ -30,24 +30,25 @@ class AwaitingReplyTest {
 
     @Test fun onlyASeenAgentAwaitsTheReply() {
         assertTrue(row("a", "idle", awaits = true).asksYou)
-        // not seen yet: still the question, unseen (rank 30 before a seen one's 31)
+        // not seen yet: still the question, unseen (rank 20 before a seen one's 21)
         assertTrue(row("a", "unread", awaits = true).asksYou)
-        assertEquals(listOf(30, 31), listOf(row("a", "unread", awaits = true), row("a", "idle", awaits = true)).map { it.view.rank })
+        assertEquals(listOf(20, 21), listOf(row("a", "unread", awaits = true), row("a", "idle", awaits = true)).map { it.view.rank })
         assertFalse(row("a", "idle").asksYou)
         assertFalse(row("a", "idle", awaits = true).awaitsReply(AgentPreferences(sessions = listOf("m/a"))))
     }
 
-    @Test fun statusFirstPutsAwaitingReplyAfterWorkingAndUnread() {
+    @Test fun statusFirstPutsAwaitingReplyAfterUnreadAndBeforeWorking() {
         val list = buildAgentList(all, machines, mutes = mutes, settings = AgentListSettings(grouping = AgentGrouping.MachineSpace))
         val space = list.groups.single()
-        assertEquals(listOf("needs", "muted", "working", "unread", "awaiting", "idle", "waiting").map { "m/$it" }, space.rows.map { it.id })
+        // #19635 rank bands order phases Needs you (10) -> Done unread/asks (20/21) -> Working (30) -> Idle (40).
+        assertEquals(listOf("needs", "unread", "awaiting", "muted", "working", "idle", "waiting").map { "m/$it" }, space.rows.map { it.id })
         // the plain seen one folds into 已看; 待你回复 stays out with the busy ones
-        assertEquals(listOf("needs", "muted", "working", "unread", "awaiting", "waiting").map { "m/$it" }, space.visibleRows.map { it.id })
+        assertEquals(listOf("needs", "unread", "awaiting", "muted", "working", "waiting").map { "m/$it" }, space.visibleRows.map { it.id })
     }
 
     @Test fun byStateListsAwaitingReplyInDone() {
         val list = buildAgentList(all, machines, mutes = mutes, settings = AgentListSettings(grouping = AgentGrouping.State))
-        assertEquals(listOf("needs", "working", "done", "idle").map { "state/$it" }, list.groups.map { it.id })
+        assertEquals(listOf("needs", "done", "working", "idle").map { "state/$it" }, list.groups.map { it.id })
         val done = list.groups.single { it.id == "state/done" }
         assertEquals("已完成", done.title.zh())
         assertEquals(listOf("m/unread", "m/awaiting"), done.visibleRows.map { it.id })

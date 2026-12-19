@@ -6,7 +6,7 @@ import { useSyncExternalStore } from "react";
 import tokens from "../styles.css?page-tokens";
 
 export type Scheme = "light" | "dark";
-export const TONES = ["default", "graphite", "dimmed", "warm", "midnight"] as const;
+export const TONES = ["default", "graphite", "dimmed", "warm", "midnight", "oled", "forest", "lavender", "paper"] as const;
 export type Tone = (typeof TONES)[number];
 
 /** index.html reads these before the first paint. */

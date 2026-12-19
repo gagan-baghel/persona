@@ -61,7 +61,9 @@ func TestMoveRouteRecordsOldPathFailureAndResetsStart(t *testing.T) {
 	}
 	after := time.Now()
 	oldHealth := d.pathState(oldPath)
-	if !oldHealth.failUntil.After(time.Now()) || oldHealth.err != moveCause.Error() {
+	// A backoff that ends after the move began, not after now: the test asks whether one was set, and a pause in a
+	// loaded test can outlast a short one.
+	if !oldHealth.failUntil.After(before) || oldHealth.err != moveCause.Error() {
 		t.Errorf("old path health = %+v, want a failure backoff and error %q", oldHealth, moveCause)
 	}
 	_, via, rev, started := c.routeState()

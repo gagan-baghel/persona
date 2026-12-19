@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 const (
@@ -40,7 +41,7 @@ func trustScopeRequest(t *testing.T, srv *httptest.Server, method, path, manager
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.Header.Set("Authorization", "Bearer "+token)
+	r.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	if manager != "" {
 		r.Header.Set(ManagerHeader, manager)
 	}
@@ -150,12 +151,10 @@ func TestExtensionTrustThroughManagerRouting(t *testing.T) {
 	scoped := issue(`{"kind":"other","scopes":["agents.read"]}`, roleScoped)
 	assertScopedInfoAccessRoster(t, srv, full, map[string]bool{builtin: true, trustManager: true})
 	for _, id := range []string{builtin, trustManager} {
-		var settings struct {
-			Labs *bool `json:"integrations_v2"`
-		}
+		var settings map[string]json.RawMessage
 		raw := trustScopeRequest(t, srv, http.MethodGet, "/api/v1/assistant", id, full, "", http.StatusOK)
-		if err := json.Unmarshal(raw, &settings); err != nil || settings.Labs == nil || !*settings.Labs {
-			t.Fatalf("%s: expected integrations_v2 on in the default settings (%v)", id, err)
+		if err := json.Unmarshal(raw, &settings); err != nil || string(settings["tasks_kernel"]) != "true" || settings["integrations_v2"] != nil {
+			t.Fatalf("%s: expected retired integrations_v2 absent and tasks_kernel on (%v, %s)", id, err, raw)
 		}
 	}
 	// Each Assistant keeps its own store, so an item lists the revision (#18003) that its own Assistant's last PUT
@@ -303,7 +302,7 @@ func TestExtensionReadAuthorizationUsesCurrentAssistant(t *testing.T) {
 		id := pair.machine
 		pair.m.report(t, devicewire.State{Machine: proto.Machine{ID: id, Name: id}})
 		eventually(t, 5*time.Second, id+" in the hub", func() bool { return h.localMachine(id) != nil })
-		h.takeFleetSessions(assistantwire.FleetSessions{MachineID: id, Sessions: []proto.Session{
+		h.takeFleetSessions(assistantwire.FleetSessions{MachineID: wireids.MachineID(id), Sessions: []proto.Session{
 			{MachineID: id, SessionID: "regular", Title: "REGULAR", Cwd: "/work/project"},
 			{MachineID: id, SessionID: "track", Title: "TRACK-" + id, Space: "health"},
 		}})

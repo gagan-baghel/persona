@@ -3,15 +3,20 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/update"
+	installupgrade "github.com/nwverse/persona/server/internal/upgrade"
 )
 
 func TestWebDevelopmentBuildChecksReleaseAndBeta(t *testing.T) {
@@ -72,7 +77,7 @@ func TestBetaSettingsPersistAndInvalidateTheOtherChannel(t *testing.T) {
 	call := func(body string) (int, updateView) {
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/hub/update/settings", strings.NewReader(body))
 		req.RemoteAddr = net.JoinHostPort(netip.MustParseAddr("127.0.0.1").String(), "1")
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		w := httptest.NewRecorder()
 		srv.Config.Handler.ServeHTTP(w, req)
 		var view updateView
@@ -123,7 +128,7 @@ func TestBetaSettingsRejectCustomSourcesAndBusySwitches(t *testing.T) {
 		srv := httptest.NewServer(h.routes())
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/hub/update/settings", strings.NewReader(`{"source":"beta"}`))
 		req.RemoteAddr = net.JoinHostPort(netip.MustParseAddr("127.0.0.1").String(), "1")
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		w := httptest.NewRecorder()
 		srv.Config.Handler.ServeHTTP(w, req)
 		srv.Close()
@@ -138,10 +143,162 @@ func TestBetaSettingsRejectCustomSourcesAndBusySwitches(t *testing.T) {
 	defer srv.Close()
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/hub/update/settings", strings.NewReader(`{"source":"release"}`))
 	req.RemoteAddr = net.JoinHostPort(netip.MustParseAddr("127.0.0.1").String(), "1")
-	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	w := httptest.NewRecorder()
 	srv.Config.Handler.ServeHTTP(w, req)
 	if w.Code != http.StatusConflict || h.upd.settings.Source != update.ChannelBeta {
 		t.Fatalf("busy switch: %d", w.Code)
+	}
+}
+
+func TestFreshReleaseDoesNotOverwriteSwitchedChannelOrRace(t *testing.T) {
+	h := newTestHub(t)
+	h.version = "0.7.0"
+	h.build = update.Make(h.version, update.Release, "202611171200", "https://github.com/nwverse/persona/releases/latest/download")
+	h.store = &settingsStore{vals: map[string][]byte{}}
+	h.upd.settings.Source = update.ChannelBeta
+	h.upd.loaded = true
+	manifest := update.Manifest{
+		Version: "0.9.0-beta.1", Build: 202612011200, Channel: update.ChannelBeta, Edition: h.build.Edition.Marker(),
+		Files: map[string]update.File{"linux-amd64": {Name: "personad-linux-amd64.gz"}},
+	}
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	h.upd.client = &http.Client{Transport: updateLoopTransport(func(r *http.Request) (*http.Response, error) {
+		once.Do(func() {
+			close(entered)
+			<-release
+		})
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(data)))}, nil
+	})}
+	handler := h.routes()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.upd.freshRelease(t.Context())
+	}()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("freshRelease did not start HTTP check")
+	}
+
+	// Switch channel from beta back to stable while freshRelease is in flight.
+	w := securityRequest(handler, http.MethodPut, "/api/v1/hub/update/settings", h.cfg.Token, `{"source":"release"}`, "127.0.0.1:1", false)
+	if w.Code != http.StatusOK {
+		t.Fatalf("channel switch during freshRelease failed: %d %s", w.Code, w.Body)
+	}
+
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("freshRelease did not finish")
+	}
+
+	view := h.upd.view()
+	if view.Source != "release" {
+		t.Fatalf("source = %q, want release", view.Source)
+	}
+	if view.Latest != nil {
+		t.Fatalf("stale beta freshRelease overwrote switched stable channel: latest=%+v", view.Latest)
+	}
+	if view.State != "idle" {
+		t.Fatalf("state = %q, want idle after stale cross-channel freshRelease", view.State)
+	}
+}
+
+func TestSyncAndroidConcurrentChannelSwitchNoRace(t *testing.T) {
+	h := newTestHub(t)
+	h.version = "0.7.0"
+	h.build = update.Make(h.version, update.Release, "202611171200", "https://github.com/nwverse/persona/releases/latest/download")
+	h.store = &settingsStore{vals: map[string][]byte{}}
+	h.upd.loaded = true
+	h.upd.client = &http.Client{Transport: updateLoopTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})}
+	handler := h.routes()
+
+	start := make(chan struct{})
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				h.upd.syncAndroid(t.Context())
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		defer close(stop)
+		<-start
+		for i := range 40 {
+			src := update.ChannelBeta
+			if i%2 == 1 {
+				src = "release"
+			}
+			w := securityRequest(handler, http.MethodPut, "/api/v1/hub/update/settings", h.cfg.Token, `{"source":"`+src+`"}`, "127.0.0.1:1", false)
+			if w.Code != http.StatusOK {
+				t.Errorf("switch %d (%s): %d %s", i, src, w.Code, w.Body)
+				return
+			}
+		}
+	}()
+	close(start)
+	wg.Wait()
+}
+
+func TestCheckModeMidCheckRecoveryFailureClearsCheckingState(t *testing.T) {
+	h := newTestHub(t)
+	h.version = "0.7.0"
+	h.build = update.Make(h.version, update.Release, "202611171200", "https://github.com/nwverse/persona/releases/latest/download")
+	h.upd.dir = filepath.Join(t.TempDir(), "update")
+	manifest := update.Manifest{
+		Version: "0.7.0", Build: 202611171200, Channel: update.ChannelStable, Edition: h.build.Edition.Marker(),
+		Files: map[string]update.File{"linux-amd64": {Name: "personad-linux-amd64.gz"}},
+	}
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var store installupgrade.InstallState
+	var attemptID installupgrade.AttemptID
+	h.upd.client = &http.Client{Transport: updateLoopTransport(func(r *http.Request) (*http.Response, error) {
+		var p update.Pending
+		store, p = prepareControlledAttempt(t, h.upd.dir)
+		attemptID, _ = installupgrade.ParseAttemptID(p.ControlledAttempt)
+		if err := store.MarkMayCommit(attemptID); err != nil {
+			t.Errorf("MarkMayCommit: %v", err)
+		}
+		if err := store.RecordCommitted(attemptID); err != nil {
+			t.Errorf("RecordCommitted: %v", err)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(data)))}, nil
+	})}
+
+	if _, err := h.upd.check(t.Context()); !errors.Is(err, errUpgradeRecovery) {
+		t.Fatalf("check err = %v, want errUpgradeRecovery", err)
+	}
+	if err := store.Resolve(attemptID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.upd.admitUpdate(); err != nil {
+		t.Fatalf("admitUpdate after resolve: %v", err)
+	}
+	if got := h.upd.view().State; got != "idle" {
+		t.Fatalf("state after mid-check recovery resolved = %q, want idle (stuck checking)", got)
 	}
 }

@@ -10,9 +10,9 @@ import (
 	"net/http/httptest"
 	"net/http/httptrace"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,14 +41,10 @@ func requireDiagnostic(t *testing.T, l *diagnosticLines, want ...string) {
 	t.Helper()
 	text := l.text()
 	for _, part := range want {
-		if !strings.Contains(text, part) {
-			t.Fatalf("missing %q: %s", part, text)
-		}
+		requireThat(t, strings.Contains(text, part), "missing %q: %s", part, text)
 	}
 	for _, forbidden := range []string{"127.0.0.1", "secret-token", "private-stream", "sensitive.invalid", "raw-private-error"} {
-		if strings.Contains(text, forbidden) {
-			t.Fatalf("leaked %q: %s", forbidden, text)
-		}
+		requireThat(t, !strings.Contains(text, forbidden), "leaked %q: %s", forbidden, text)
 	}
 }
 
@@ -66,12 +62,10 @@ func TestDiagnosticDialRealTLSAndUpgrade(t *testing.T) {
 			logs := &diagnosticLines{}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			client := pinned(pinOf(srv), nil)
+			client := Pinned(pinOf(srv))
 			defer client.CloseIdleConnections()
 			c, _, err := diagnosticDial(diagnosticContext(ctx, logs), wsURL(srv.URL, "/private-stream"), &websocket.DialOptions{HTTPClient: client, HTTPHeader: bearer("secret-token")}, role, "lan", 2)
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			c.CloseNow()
 			requireDiagnostic(t, logs, "role="+role, "candidate=2 kind=lan", "phase=upgrade outcome=success", "dns_us=0", "tcp_us=", "tls_us=", "upgrade_us=")
 		})
@@ -80,28 +74,22 @@ func TestDiagnosticDialRealTLSAndUpgrade(t *testing.T) {
 
 func TestDiagnosticDialFailedTCP(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	addr := listener.Addr().String()
 	listener.Close()
 	logs := &diagnosticLines{}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	client := pinned("unused", nil)
+	client := Pinned("unused")
 	defer client.CloseIdleConnections()
 	_, _, err = diagnosticDial(diagnosticContext(ctx, logs), "wss://"+addr, &websocket.DialOptions{HTTPClient: client}, "control", "raw-private-error", 1)
-	if err == nil {
-		t.Fatal("TCP unexpectedly connected")
-	}
+	requireThat(t, err != nil, "TCP unexpectedly connected")
 	requireDiagnostic(t, logs, "kind=other phase=tcp outcome=error", "tls_us=0 upgrade_us=0")
 }
 
 func TestDiagnosticDialStalledTLS(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	defer listener.Close()
 	accepted := make(chan net.Conn, 1)
 	go func() {
@@ -113,13 +101,11 @@ func TestDiagnosticDialStalledTLS(t *testing.T) {
 	logs := &diagnosticLines{}
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
-	client := pinned("unused", nil)
+	client := Pinned("unused")
 	defer client.CloseIdleConnections()
 	start := time.Now()
 	_, _, err = diagnosticDial(diagnosticContext(ctx, logs), "wss://"+listener.Addr().String(), &websocket.DialOptions{HTTPClient: client}, "control", "lan", 1)
-	if err == nil || time.Since(start) > time.Second {
-		t.Fatalf("deadline changed: %v", err)
-	}
+	requireThat(t, err != nil && time.Since(start) <= time.Second, "deadline changed: %v", err)
 	select {
 	case c := <-accepted:
 		c.Close()
@@ -143,13 +129,11 @@ func TestDiagnosticDialStalledUpgradeAndCancellation(t *testing.T) {
 			if cancelEarly {
 				go func() { <-entered; cancel() }()
 			}
-			client := pinned(pinOf(srv), nil)
+			client := Pinned(pinOf(srv))
 			defer client.CloseIdleConnections()
 			start := time.Now()
 			_, _, err := diagnosticDial(diagnosticContext(ctx, logs), wsURL(srv.URL, "/private-stream"), &websocket.DialOptions{HTTPClient: client}, "stream", "lan", 1)
-			if err == nil || time.Since(start) > time.Second {
-				t.Fatalf("deadline changed: %v", err)
-			}
+			requireThat(t, err != nil && time.Since(start) <= time.Second, "deadline changed: %v", err)
 			outcome := "timeout"
 			if cancelEarly {
 				outcome = "canceled"
@@ -169,23 +153,17 @@ func TestDiagnosticDialRefusalAndPinCheck(t *testing.T) {
 			if wrongPin {
 				fp = "unused"
 			}
-			client := pinned(fp, nil)
+			client := Pinned(fp)
 			defer client.CloseIdleConnections()
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
 			_, resp, err := diagnosticDial(diagnosticContext(ctx, logs), wsURL(srv.URL, ""), &websocket.DialOptions{HTTPClient: client}, "control", "lan", 1)
-			if err == nil {
-				t.Fatal("expected refusal")
-			}
+			requireThat(t, err != nil, "expected refusal")
 			if wrongPin {
-				if resp != nil {
-					t.Fatal("pin accepted")
-				}
+				requireThat(t, resp == nil, "pin accepted")
 				requireDiagnostic(t, logs, "phase=tls outcome=error")
 			} else {
-				if resp.StatusCode != 403 {
-					t.Fatal(resp.StatusCode)
-				}
+				requireEqual(t, resp.StatusCode, 403)
 				requireDiagnostic(t, logs, "phase=upgrade outcome=http_refused")
 			}
 		})
@@ -212,9 +190,7 @@ func TestDiagnosticDialDNSAndConcurrentTCPRedaction(t *testing.T) {
 		return nil, errors.New("raw-private-error")
 	})}
 	_, _, err := diagnosticDial(diagnosticContext(context.Background(), logs), "wss://sensitive.invalid/private-stream", &websocket.DialOptions{HTTPClient: client}, "control", "name", 1)
-	if err == nil {
-		t.Fatal("expected synthetic failure")
-	}
+	requireThat(t, err != nil, "expected synthetic failure")
 	requireDiagnostic(t, logs, "phase=tcp outcome=error", "dns_us=", "tcp_us=")
 }
 
@@ -226,7 +202,7 @@ func TestDiagnosticWaitWakeReasons(t *testing.T) {
 			redial := make(chan struct{}, 1)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			path := filepath.Join(t.TempDir(), "link.json")
+			path := newConfigPath(t)
 			o := Options{Path: path, Check: check, Redial: redial, PairCheck: time.Millisecond, Logf: logs.logf}
 			d := time.Hour
 			switch reason {
@@ -239,11 +215,9 @@ func TestDiagnosticWaitWakeReasons(t *testing.T) {
 			case "redial":
 				redial <- struct{}{}
 			case "config_changed":
-				if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
-					t.Fatal(err)
-				}
+				requireNoError(t, os.WriteFile(path, []byte("{}"), 0600))
 			}
-			o.wait(ctx, d, fileStamp{})
+			o.waitWithProbe(ctx, d, fileStamp{}, nil)
 			requireDiagnostic(t, logs, "retry_wait planned_us=", "actual_us=", "wake="+reason)
 		})
 	}
@@ -259,10 +233,7 @@ func TestDiagnosticRunSeparatesControlAndNodeStream(t *testing.T) {
 			logs.logf("%s", line)
 		}
 		if strings.Contains(line, "role=stream") {
-			select {
-			case loggedStream <- struct{}{}:
-			default:
-			}
+			trySend(loggedStream, struct{}{})
 		}
 	}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -281,20 +252,12 @@ func TestDiagnosticRunSeparatesControlAndNodeStream(t *testing.T) {
 		if err := c.Write(r.Context(), websocket.MessageText, []byte(`{"type":"open","id":"private-stream"}`)); err != nil {
 			return
 		}
-		for {
-			if _, _, err := c.Read(r.Context()); err != nil {
-				return
-			}
-		}
+		drainTestLink(r.Context(), c)
 	}))
 	t.Cleanup(srv.Close)
 	ch := runAgainst(t, srv, "secret-token", Options{Target: node.path, Logf: logf})
-	waitFor(t, ch, func(s Status) bool { return s.State == "connected" })
-	select {
-	case <-loggedStream:
-	case <-time.After(3 * time.Second):
-		t.Fatal("no node stream diagnostic")
-	}
+	waitFor(t, ch, inState("connected"))
+	receiveWithin(t, loggedStream, 3*time.Second, "no node stream diagnostic")
 	requireDiagnostic(t, logs, "role=control candidate=1 kind=lan phase=upgrade outcome=success", "role=stream candidate=1 kind=lan phase=upgrade outcome=success")
 }
 
@@ -307,9 +270,7 @@ func TestDiagnosticDialPreservesCallerTrace(t *testing.T) {
 		return nil, errors.New("raw-private-error")
 	})}
 	_, _, err := diagnosticDial(diagnosticContext(ctx, logs), "wss://sensitive.invalid", &websocket.DialOptions{HTTPClient: client}, "control", "name", 1)
-	if err == nil || !called {
-		t.Fatalf("caller trace lost: called=%v err=%v", called, err)
-	}
+	requireThat(t, err != nil && called, "caller trace lost: called=%v err=%v", called, err)
 	requireDiagnostic(t, logs, "phase=dns outcome=error")
 }
 
@@ -370,9 +331,7 @@ func TestDiagnosticDialThroughHTTPSProxy(t *testing.T) {
 	logs := &diagnosticLines{}
 	ctx := diagnosticContext(context.Background(), logs)
 	conn, err := dialProxy(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	conn.closeNow()
 	requireDiagnostic(t, logs, "role=control candidate=1 kind=proxy phase=upgrade outcome=success")
 
@@ -385,5 +344,49 @@ func TestDiagnosticDialThroughHTTPSProxy(t *testing.T) {
 		if strings.Contains(logs.text(), private) {
 			t.Fatalf("diagnostics exposed %q: %s", private, logs.text())
 		}
+	}
+}
+
+func TestDiagnosticPreservesCallerTLSCounts(t *testing.T) {
+	for _, diagnostics := range []bool{false, true} {
+		t.Run(fmt.Sprint(diagnostics), func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Upgrade") != "websocket" {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				conn, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					t.Errorf("accept: %v", err)
+					return
+				}
+				conn.CloseNow()
+			}))
+			defer srv.Close()
+			var starts, dones atomic.Int64
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+				TLSHandshakeStart: func() { starts.Add(1) },
+				TLSHandshakeDone:  func(tls.ConnectionState, error) { dones.Add(1) },
+			})
+			client := Pinned(pinOf(srv))
+			defer client.CloseIdleConnections()
+			if diagnostics {
+				logs := &diagnosticLines{}
+				conn, _, err := diagnosticDial(diagnosticContext(ctx, logs), wsURL(srv.URL, Path), &websocket.DialOptions{HTTPClient: client}, "control", "lan", 1)
+				requireNoError(t, err)
+				conn.CloseNow()
+				requireDiagnostic(t, logs, "phase=upgrade outcome=success")
+			} else {
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+				requireNoError(t, err)
+				resp, err := client.Do(req)
+				requireNoError(t, err)
+				requireNoError(t, resp.Body.Close())
+			}
+			t.Logf("caller TLS callbacks: start=%d done=%d", starts.Load(), dones.Load())
+			requireThat(t, starts.Load() == 1 && dones.Load() == 1, "single handshake changed the caller TLS callback count")
+		})
 	}
 }

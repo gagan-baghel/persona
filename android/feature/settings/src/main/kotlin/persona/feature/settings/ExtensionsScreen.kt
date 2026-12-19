@@ -2,9 +2,12 @@ package persona.feature.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardActions
@@ -18,6 +21,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -30,6 +34,9 @@ import persona.core.contracts.api.HubConnector
 import persona.core.contracts.Machine
 import persona.core.contracts.api.HubExtension
 import persona.core.contracts.api.HubLauncher
+import persona.core.contracts.api.LauncherModels
+import persona.core.contracts.api.ModelCatalog
+import persona.core.contracts.api.ModelConfiguration
 import persona.core.contracts.api.ExtensionDetail
 import persona.core.contracts.api.ExtensionField
 import persona.core.contracts.api.ExtensionManagement
@@ -49,6 +56,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -120,10 +128,26 @@ internal fun ExtensionsPage(extensions: ExtensionManagement?, onBack: () -> Unit
                     JGroupItem(GroupPosition.of(index, shown.size)) {
                         val downloads = catalogDownloads(res, extension.downloads)
                         val subtitle = listOfNotNull(ExtensionText.listLine(res, extension), downloads).joinToString("\n")
-                        JRow(extension.name.ifBlank { extension.id }, subtitle = subtitle, subtitleLines = installedSubtitleLines(downloads), leading = { ExtensionLogo(extension.iconUrl, logoApi, logoLoader) },
-                            trailing = { ExtensionStateMark(extension) }, chevron = true,
-                            selected = (detail as? ExtensionRoute)?.let { it.extensionId == extension.id && roster.ownerOrDefault(it.manager) == roster.ownerOrDefault(extension.manager) } == true,
-                            onClick = { onExtension(extension.id, extension.manager?.takeIf { it != roster?.defaultManagerId }) })
+                        val rowTitle = extension.name.ifBlank { extension.id }
+                        val rowSelected = (detail as? ExtensionRoute)?.let { it.extensionId == extension.id && roster.ownerOrDefault(it.manager) == roster.ownerOrDefault(extension.manager) } == true
+                        val openRow = { onExtension(extension.id, extension.manager?.takeIf { it != roster?.defaultManagerId }) }
+                        val clientSupport = ExtensionClientSupportPresentation.of(res, extension.clients)
+                        if (clientSupport.badgeLabels.isEmpty()) {
+                            JRow(rowTitle, subtitle = subtitle, subtitleLines = installedSubtitleLines(downloads), leading = { ExtensionLogo(extension.iconUrl, logoApi, logoLoader) },
+                                trailing = { ExtensionStateMark(extension) }, chevron = true,
+                                selected = rowSelected,
+                                onClick = openRow)
+                        } else {
+                            JRow(trailing = { ExtensionStateMark(extension) }, chevron = true, selected = rowSelected, onClick = openRow) {
+                                ExtensionLogo(extension.iconUrl, logoApi, logoLoader)
+                                Spacer(Modifier.width(Tokens.Space.m))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+                                    Text(rowTitle, style = PersonaTheme.type.body, color = PersonaTheme.palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(subtitle, style = PersonaTheme.type.caption.copy(fontWeight = FontWeight.Normal), color = PersonaTheme.palette.ink2, maxLines = installedSubtitleLines(downloads), overflow = TextOverflow.Ellipsis)
+                                    ExtensionClientSupportBadges(clientSupport)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -179,6 +203,12 @@ fun ExtensionPage(
     onSubscriptions: (() -> Unit)? = null,
     /** What it may read of personal information (#13500), the default manager's; null, or another manager's page: left out. */
     trust: persona.core.contracts.api.ExtensionTrustSource? = null,
+    /** The hub's model configuration, to show the extension's own model purpose (`extension.<id>`); null leaves the row out. */
+    models: ModelConfiguration? = null,
+    /** Fetches machine-scoped launcher models (`GET /api/v1/machines/{id}/launchers/{name}/models`) for `format: "model"` fields. */
+    launcherModels: (suspend (machineId: String, launcher: String) -> LauncherModels?)? = null,
+    /** Opens that purpose (its id and this page's manager); without it the row is left out. */
+    onModel: ((String, String?) -> Unit)? = null,
 ) {
     val subscriptionCounts = rememberSubscriptionCounts(extensions.takeIf { manager == null && onSubscriptions != null }) { it.extension == extensionId }
     val owner = remember(extensions, extensionId, manager) { ExtensionOwners.of(manager) }
@@ -192,7 +222,25 @@ fun ExtensionPage(
     val providerApi = rememberPinned(extensions, listOf(listOf("extensions"), listOf("plugins")), owner)
     val res = LocalResources.current
     val uri = LocalUriHandler.current
-    val model = remember(api, extensionId, res, owner) { ExtensionModel(api, extensionId, res, owner) }
+    val roster = LocalManagerRoster.current
+    val modelsDefault = roster?.defaultManagerId
+    val readLauncherModels by rememberUpdatedState(launcherModels)
+    val readModels by rememberUpdatedState(models)
+    val hasCatalogSource = models != null || launcherModels != null
+    val model = remember(api, extensionId, res, owner, hasCatalogSource, modelsDefault) {
+        val fetcher: (suspend (String, String?) -> LauncherModels?)? = if (!hasCatalogSource) null else { launcher, machine ->
+            val trimmedMachine = machine?.trim().orEmpty()
+            val scopedModels = readModels?.namingOwner(owner, modelsDefault)
+            if (trimmedMachine.isNotEmpty()) {
+                val machineReader = readLauncherModels
+                if (machineReader != null) machineReader(trimmedMachine, launcher)
+                else scopedModels?.providerModels("launcher.$launcher", refresh = false, machine = trimmedMachine)?.toLauncherModels()
+            } else {
+                scopedModels?.providerModels("launcher.$launcher", refresh = false, machine = null)?.toLauncherModels()
+            }
+        }
+        ExtensionModel(api, extensionId, res, owner, fetchModelCatalog = fetcher)
+    }
     // What it may read of personal information (#13500): the default manager's grants, so another manager's page has none.
     val trustAccess = rememberExtensionInfoAccess(trust.takeIf { manager == null }, extensionId)
     val logoLoader = rememberExtensionLogoLoader(api)
@@ -200,23 +248,19 @@ fun ExtensionPage(
     val scope = rememberCoroutineScope()
     val feedback = LocalAppFeedback.current
     var editingSecret by remember { mutableStateOf<EditingSecret?>(null) }
-    var choosing by remember { mutableStateOf<Pair<ExtensionField, List<String>>?>(null) }
+    var sheetRequest by remember { mutableStateOf<ExtensionFieldSheetRequest?>(null) }
     var removing by remember { mutableStateOf(false) }
     var removingRule by remember { mutableStateOf<HandoffRule?>(null) }
     // Only what a machine's row shows: live metrics would redraw the page every few seconds.
     val machineList by remember(machines) {
         (machines ?: flowOf(emptyList())).map { list -> list.map { ExtensionMachine(it.id, it.displayName, it.os, it.online, it.computer) } }.distinctUntilChanged()
     }.collectAsState(emptyList())
-    // Read once per open page, and only for a form that picks a launcher (#2448). By the page, not the function: callers
-    // pass a new one each time they are drawn, and every read asks each machine.
+    // Read once per open page, and only for a form that picks a launcher or model (#2448, #26304). By the page, not the
+    // function: callers pass a new one each time they are drawn, and every read asks each machine.
     val readLaunchers by rememberUpdatedState(launchers)
     var launcherList by remember(extensionId) { mutableStateOf<List<HubLauncher>?>(null) }
     var launchersLoading by remember(extensionId) { mutableStateOf(false) }
-    val picksLauncher = state.detail?.form.orEmpty().any { field ->
-        field.picksLauncher ||
-            field.fields.orEmpty().any { it.picksLauncher } ||
-            field.items?.fields.orEmpty().any { it.picksLauncher }
-    }
+    val picksLauncher = ExtensionModelFields.hasLauncherField(state.detail?.form)
     LaunchedEffect(extensionId, picksLauncher, launchers != null) {
         val read = readLaunchers
         if (read == null || !picksLauncher || launcherList != null) return@LaunchedEffect
@@ -285,7 +329,6 @@ fun ExtensionPage(
         if (!auth.signedIn && detail.extension.enabled != false) authController.start(auth)
     }
     val contributed = detail?.takeIf { it.extension.enabled ?: true }?.extension?.contributes.orEmpty()["connectors"].orEmpty()
-    val roster = LocalManagerRoster.current
     val connectorPins = remember(contributed, owner) { ManagerPins.of(contributed.map { listOf("connectors", it) }, owner) }
     var hubConnectors by remember(connectors, extensionId, manager) { mutableStateOf<List<HubConnector>>(emptyList()) }
     LaunchedEffect(connectors, contributed, owner) {
@@ -297,6 +340,23 @@ fun ExtensionPage(
         }
         catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() } // the connector's page says what is wrong
     }
+    // Its own model purpose (`extension.<id>`, declared by extensions that call models): read once the extension is on.
+    val enabled = detail?.extension?.enabled != false
+    ExtensionModelCatalogEffect(detail, state.draft, model)
+    var modelCatalog by remember(models, extensionId, owner) { mutableStateOf<ModelCatalog?>(null) }
+    LaunchedEffect(models, extensionId, owner, modelsDefault, detail != null && enabled, onModel != null, lifecycle) {
+        if (models == null || onModel == null || detail == null || !enabled) {
+            modelCatalog = null
+            return@LaunchedEffect
+        }
+        val scoped = models.namingOwner(owner, modelsDefault)
+        // Read again each time the page is back in front, so a choice made on the purpose's page shows here.
+        // No row while it cannot be read: the Models page says what is wrong.
+        lifecycle.startedFlow().distinctUntilChanged().filter { it }.collect {
+            modelCatalog = try { scoped.catalog() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        }
+    }
+    val modelPurpose = modelCatalog?.let { extensionModelPurpose(extensionId, it) }.takeIf { enabled && onModel != null }
     val hasForm = detail != null && !detail.readOnly && detail.form.isNotEmpty()
     val fixedSecrets = detail?.secrets.orEmpty().filterNot { it.isEntrySecret }
     // A form of machine lists only saves each switch at once: nothing waits for "Save".
@@ -318,6 +378,8 @@ fun ExtensionPage(
                 if (onChannel != null) channelLink(detail, onChannel)
                 val pages = detail.ui.filter { auth?.page.isNullOrBlank() || it.id != auth.page }
                 if (onPage != null) extensionPages(pages, onPage)
+                val catalog = modelCatalog
+                if (modelPurpose != null && catalog != null && onModel != null) extensionModelEntry(modelPurpose, catalog, res) { onModel(modelPurpose.id, manager) }
                 if (onSubscriptions != null) subscriptionsEntry(subscriptionCounts, onSubscriptions)
                 if (connectors != null) connectorInbox(hubConnectors, onConnector) { c, on ->
                     scope.launch {
@@ -329,7 +391,28 @@ fun ExtensionPage(
                         }
                     }
                 }
-                if (hasForm) form(detail, state, model, lists, onChoose = { field, path -> choosing = field to path },
+                state.configConflict?.let { conflict ->
+                    item("configuration-conflict") {
+                        SettingsConflictRecoveryCard(
+                            bodyText = stringResource(R.string.settings_integ_v2_conflict_extension_body),
+                            latestLoaded = conflict.latestLoaded,
+                            busy = state.saving || state.busy || state.loading,
+                            onApplyMine = {
+                                scope.launch {
+                                    if (model.applyDraftToLatest()) feedback?.notice(res.getString(R.string.settings_ext_saved_restart))
+                                }
+                            },
+                            onReloadKeepDraft = { scope.launch { model.reloadKeepingDraft() } },
+                            onDiscardUseLatest = {
+                                scope.launch {
+                                    if (model.discardDraftAndUseLatest()) feedback?.notice(res.getString(R.string.settings_integ_v2_extension_discarded))
+                                }
+                            },
+                            testTagPrefix = "extension-conflict",
+                        )
+                    }
+                }
+                if (hasForm) form(detail, state, model, lists, onOpenSheet = { sheetRequest = it },
                     onSecret = { secret, entryTitle ->
                         scope.launch {
                             recheckReferences()
@@ -339,7 +422,7 @@ fun ExtensionPage(
                     secretsAvailable = referencesAllowed != null)
                 if (!detail.readOnly && fixedSecrets.isNotEmpty()) secrets(fixedSecrets, state, available = referencesAllowed != null,
                     onEdit = { secret -> scope.launch { recheckReferences(); editingSecret = EditingSecret(secret, secret.label) } })
-                if (!hasForm && fixedSecrets.isEmpty() && auth == null && (onPage == null || pages.isEmpty()) && hubConnectors.isEmpty() &&
+                if (!hasForm && modelPurpose == null && fixedSecrets.isEmpty() && auth == null && (onPage == null || pages.isEmpty()) && hubConnectors.isEmpty() &&
                     (onChannel == null || detail.extension.contributes.orEmpty()["channel"].isNullOrEmpty()))
                     item("configuration-empty") { Note(stringResource(R.string.settings_extension_empty)) }
                 if (waitsForSave) item("configuration-save") {
@@ -352,6 +435,7 @@ fun ExtensionPage(
                 secretProviderDetails(detail, machineList, res, busy = state.busy || state.saving || state.loadFailed,
                     onRemove = { removingRule = it })
                 contributions(detail, state.busy || state.saving || state.loadFailed, res) { item, on -> scope.launch { model.setContribution(item, on) } }
+                schedules(detail, res)
                 sandbox(detail.extension.sandbox, detail.extension.name.ifBlank { extensionId },
                     onAllow = api.adminNetworkUrl(extensionId)?.let { url -> { uri.openUri(url) } })
                 permissions(detail)
@@ -417,16 +501,7 @@ fun ExtensionPage(
                 }
             })
     }
-    choosing?.let { (field, path) ->
-        val current = state.value(path)
-        // A machine or a launcher picks from the hub's; any other choice from the field's own.
-        val options = ExtensionPickers.choices(res, field, (current as? JsonPrimitive)?.contentOrNull, machineList, launcherList)
-            ?.map { JsonPrimitive(it.value) to it.label } ?: field.enum.orEmpty().map { it.value to it.label }
-        JActionSheet(listOf(JAction(ExtensionText.placeholder(res, field), checked = current == null, onClick = { model.edit(path, null) })) +
-            options.map { (value, label) ->
-                JAction(label, checked = current == value, onClick = { model.edit(path, value) })
-            }, { choosing = null }, title = ExtensionText.fieldTitle(res, field))
-    }
+    ExtensionFieldSheets(sheetRequest, state, model, lists) { sheetRequest = null }
     editingSecret?.let { editing ->
         val secret = editing.secret
         ExtensionSecretSheet(secret, title = editing.title, busy = state.busy, referencesAllowed = referencesAllowed == true, onDismiss = { editingSecret = null },
@@ -462,6 +537,16 @@ private fun LazyListScope.header(id: String, state: ExtensionState, res: Resourc
         }
     }
     extension?.description?.takeIf { it.isNotBlank() }?.let { item("description") { Note(it) } }
+    val clientSupport = ExtensionClientSupportPresentation.of(res, extension?.clients)
+    if (clientSupport.hasContent) {
+        item("client-support") {
+            ExtensionClientSupportBlock(
+                clientSupport,
+                Modifier.padding(vertical = Tokens.Space.xs),
+                badgePadding = PaddingValues(horizontal = rowPadding),
+            )
+        }
+    }
     extension?.let { ExtensionText.runNote(res, it, state.detail.packMembersFollow) }?.let { item("run-note") { Note(it) } }
     extension?.needsSetup?.takeIf { it.isNotEmpty() }?.let { needs ->
         item("needs") { JInlineStatus(stringResource(R.string.settings_ext_still_needed, needs.joinToString(res.getString(R.string.settings_ext_list_separator))), Modifier.padding(top = Tokens.Space.s), tone = InlineTone.Caution) }
@@ -520,23 +605,25 @@ private data class EditingSecret(val secret: ExtensionSecret, val title: String)
 
 private fun LazyListScope.form(
     detail: ExtensionDetail, state: ExtensionState, model: ExtensionModel, lists: FormLists,
-    onChoose: (ExtensionField, List<String>) -> Unit,
+    onOpenSheet: (ExtensionFieldSheetRequest) -> Unit,
     onSecret: (ExtensionSecret, String) -> Unit,
     secretsAvailable: Boolean,
 ) {
     val plain = detail.form.filter { it.type != "object" }
+    val rootScope = ExtensionFieldScope(detail.form)
     if (plain.isNotEmpty()) {
         item("form-title") { JSectionHeader(stringResource(R.string.settings_ext_settings)) }
         plain.forEach { field ->
-            item("field-${field.name}") { ExtensionFieldBlock(field, listOf(field.name), state, model, lists, onChoose, onSecret, secretsAvailable) }
+            item("field-${field.name}") { ExtensionFieldBlock(field, listOf(field.name), state, model, lists, rootScope, onOpenSheet, onSecret, secretsAvailable) }
         }
     }
     if (ExtensionDraft.paths(detail.form, state.draft).isNotEmpty() && detail.form.flatMap { if (it.type == "object") it.fields.orEmpty() else listOf(it) }.any { it.items?.machines != true })
         item("form-note") { Note(stringResource(R.string.settings_ext_form_note)) }
     detail.form.filter { it.type == "object" }.forEach { group ->
         item("group-${group.name}") { JSectionHeader(group.label) }
+        val groupScope = ExtensionFieldScope(group.fields.orEmpty())
         group.fields.orEmpty().forEach { field ->
-            item("field-${group.name}.${field.name}") { ExtensionFieldBlock(field, listOf(group.name, field.name), state, model, lists, onChoose, onSecret, secretsAvailable) }
+            item("field-${group.name}.${field.name}") { ExtensionFieldBlock(field, listOf(group.name, field.name), state, model, lists, groupScope, onOpenSheet, onSecret, secretsAvailable) }
         }
         group.description?.takeIf { it.isNotBlank() }?.let { item("group-note-${group.name}") { Note(it) } }
     }
@@ -547,13 +634,14 @@ internal data class FormLists(val machines: List<ExtensionMachine>, val launcher
 
 /**
  * One field of an extension's form, by its type: a text field, a number (a whole one with a stepper), a switch, a
- * choice (the field's own, or one of the hub's machines or launchers), a list of texts or of choices, or an entry list
- * with per-entry sealed secrets. Its description and the hub's word on it below.
+ * choice (the field's own, or one of the hub's machines or launchers), linked model/effort pickers, a list of texts
+ * or choices, a plain object list, or an entry list with per-entry sealed secrets.
  */
 @Composable
-private fun ExtensionFieldBlock(
+internal fun ExtensionFieldBlock(
     field: ExtensionField, path: List<String>, state: ExtensionState, model: ExtensionModel, lists: FormLists,
-    onChoose: (ExtensionField, List<String>) -> Unit,
+    scope: ExtensionFieldScope,
+    onOpenSheet: (ExtensionFieldSheetRequest) -> Unit,
     onSecret: (ExtensionSecret, String) -> Unit,
     secretsAvailable: Boolean,
     topPadding: Dp = Tokens.Space.m,
@@ -577,13 +665,27 @@ private fun ExtensionFieldBlock(
                 if (asking) JDialog({ asking = false }, title = stringResource(R.string.settings_ext_turn_on_title, field.label), text = field.confirm,
                     confirm = stringResource(R.string.settings_ext_turn_on) to { asking = false; model.edit(path, JsonPrimitive(true)) })
             }
-            field.isEntryList -> ExtensionEntryListField(field, title, path, state, model, lists, enabled, onChoose, onSecret, secretsAvailable)
+            field.isEntryList -> ExtensionEntryListField(field, title, path, state, model, lists, enabled, onOpenSheet, onSecret, secretsAvailable)
+            field.isObjectList -> ExtensionObjectListField(field, title, path, state, model, lists, enabled, onOpenSheet, onSecret, secretsAvailable)
             field.type == "array" && field.items?.machines == true -> MachineSwitches(field, title, path, state, model, lists.machines)
             field.type == "array" -> ExtensionListField(field, title, path, state, model, enabled)
+            field.picksModel -> ExtensionModelFieldControl(field, title, description, error, path, state, model, lists, scope, enabled, onOpenSheet)
+            field.picksEffort -> ExtensionEffortFieldControl(field, title, description, error, path, state, model, scope, enabled, onOpenSheet)
             picks != null -> {
-                val label = picks.firstOrNull { it.value == picked }?.label ?: ExtensionText.placeholder(res, field)
+                val choice = picks.firstOrNull { it.value == picked }
+                val label = choice?.label ?: ExtensionText.placeholder(res, field)
                 JGroupItem(GroupPosition.Single) {
-                    JRow(title, subtitle = description, value = label, enabled = enabled, onClick = { onChoose(field, path) })
+                    JRow(title, subtitle = description, value = label, enabled = enabled, onClick = {
+                        onOpenSheet(ExtensionFieldSheetRequest.Choice(field, path, scope))
+                    })
+                }
+                if (field.picksLauncher && choice?.missing == true) {
+                    JInlineStatus(
+                        stringResource(R.string.settings_ext_model_launcher_missing_warning, choice.value),
+                        Modifier.testTag("field-warning-${ExtensionDraft.fieldPath(path)}"),
+                        tone = InlineTone.Caution,
+                        maxLines = 4,
+                    )
                 }
             }
             field.enum != null -> {
@@ -591,7 +693,9 @@ private fun ExtensionFieldBlock(
                 val label = field.enum.orEmpty().firstOrNull { it.value == current }?.label
                     ?: (current as? JsonPrimitive)?.contentOrNull ?: ExtensionText.placeholder(res, field)
                 JGroupItem(GroupPosition.Single) {
-                    JRow(title, subtitle = description, value = label, enabled = enabled, onClick = { onChoose(field, path) })
+                    JRow(title, subtitle = description, value = label, enabled = enabled, onClick = {
+                        onOpenSheet(ExtensionFieldSheetRequest.Choice(field, path, scope))
+                    })
                 }
             }
             field.type == "integer" || field.type == "number" -> {
@@ -615,7 +719,10 @@ private fun ExtensionFieldBlock(
                 val text = (state.value(path) as? JsonPrimitive)?.contentOrNull.orEmpty()
                 // A launcher is typed until the hub's are in, or when they could not be read.
                 val loading = field.picksLauncher && lists.launchersLoading
-                JTextField(text, { model.edit(path, it.takeIf { v -> v.isNotEmpty() }?.let(::JsonPrimitive)) }, Modifier.fillMaxWidth(),
+                JTextField(text, { next ->
+                    if (field.picksLauncher) model.editLauncher(path, next, scope.scopeFields, scope.listField)
+                    else model.edit(path, next.takeIf { v -> v.isNotEmpty() }?.let(::JsonPrimitive))
+                }, Modifier.fillMaxWidth(),
                     label = title, placeholder = ExtensionText.placeholder(res, field),
                     supportingText = error ?: (if (loading) stringResource(R.string.settings_ext_launchers_loading) else description), singleLine = field.name != "triage_rules",
                     enabled = enabled, isError = error != null,
@@ -623,11 +730,12 @@ private fun ExtensionFieldBlock(
                         keyboardType = when (field.format) { "uri" -> KeyboardType.Uri; "email" -> KeyboardType.Email; else -> KeyboardType.Text }))
             }
         }
-        // Text and number fields carry their description and error themselves (supportingText); a switch or a choice
+        // Text, number, model and effort fields carry their own description and error; a switch or a choice
         // has its description in its row, a list below it.
-        val textField = field.type != "boolean" && field.type != "array" && field.enum == null && picks == null
+        val selfSupported = (field.type != "boolean" && field.type != "array" && field.enum == null && picks == null) ||
+            field.picksModel || field.picksEffort
         if (field.type == "array") description?.takeIf { error == null }?.let { FieldSupport(it, isError = false) }
-        if (!textField) error?.let { FieldSupport(it, isError = true) }
+        if (!selfSupported) error?.let { FieldSupport(it, isError = true) }
     }
 }
 
@@ -729,11 +837,12 @@ private fun ExtensionListField(field: ExtensionField, title: String, path: List<
 @Composable
 private fun ExtensionEntryListField(
     field: ExtensionField, title: String, path: List<String>, state: ExtensionState, model: ExtensionModel,
-    lists: FormLists, enabled: Boolean, onChoose: (ExtensionField, List<String>) -> Unit,
+    lists: FormLists, enabled: Boolean, onOpenSheet: (ExtensionFieldSheetRequest) -> Unit,
     onSecret: (ExtensionSecret, String) -> Unit, secretsAvailable: Boolean,
 ) {
     val res = LocalResources.current
     val entries = ExtensionDraft.entryItems(state.draft, path)
+    val itemScope = remember(field.items?.fields) { ExtensionFieldScope(field.items?.fields.orEmpty()) }
     val maxItems = field.maxItems ?: ExtensionModel.DEFAULT_MAX_ENTRIES
     val minItems = field.minItems ?: 0
     val canRemove = enabled && !(field.required == true && entries.size <= minItems)
@@ -774,7 +883,7 @@ private fun ExtensionEntryListField(
                         state.fieldError(listOf(field.name, index.toString(), "_id"))?.let { FieldSupport(it, isError = true) }
                         field.items?.fields.orEmpty().forEach { subField ->
                             ExtensionFieldBlock(subField, path + listOf(index.toString(), subField.name), state, model, lists,
-                                onChoose, onSecret, secretsAvailable, topPadding = Tokens.Space.xs)
+                                itemScope, onOpenSheet, onSecret, secretsAvailable, topPadding = Tokens.Space.xs)
                         }
                     }
                 }
@@ -893,6 +1002,26 @@ private fun LazyListScope.contributions(
     itemsIndexed(points, key = { _, it -> "point-${it.first}" }) { index, (point, ids) ->
         JGroupItem(GroupPosition.of(index, points.size)) { JRow(ExtensionText.point(res, point), value = ids.joinToString(res.getString(R.string.settings_ext_list_separator))) }
     }
+}
+
+/**
+ * Automatic runs (#13402, design section 8): one read-only row per `schedules[]` view of the details answer, right
+ * after the Contributions list whose per-job switches are the `schedules/<id>` contribution toggles above. Each row
+ * shows the server-translated job title and the composed second line ([ExtensionScheduleText]): the server's rule
+ * words, the server-worded `next_text` (or the old-hub device-zone fallback with an explicit zone label), the Off/Held
+ * words and the newest run's localized status. The section is omitted entirely when the details answer has no
+ * `schedules` field or an empty list (an older hub/manager).
+ */
+private fun LazyListScope.schedules(detail: ExtensionDetail, res: Resources) {
+    val schedules = detail.schedules?.takeIf { it.isNotEmpty() } ?: return
+    item("schedules-title") { JSectionHeader(stringResource(R.string.settings_ext_schedules_title)) }
+    itemsIndexed(schedules, key = { _, schedule -> "schedule-${schedule.id.raw}" }) { index, schedule ->
+        JGroupItem(GroupPosition.of(index, schedules.size)) {
+            val subtitle = ExtensionScheduleText.secondaryLine(res, schedule, locale = currentLocale)
+            JRow(schedule.title.ifBlank { schedule.id.raw }, subtitle = subtitle, subtitleLines = Int.MAX_VALUE, chevron = false)
+        }
+    }
+    item("schedules-note") { Note(stringResource(R.string.settings_ext_schedules_footer)) }
 }
 
 private fun LazyListScope.permissions(detail: ExtensionDetail) {

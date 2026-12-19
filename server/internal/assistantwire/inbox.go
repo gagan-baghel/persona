@@ -1,14 +1,18 @@
 package assistantwire
 
 import (
-	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"iter"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/nwverse/persona/sdk/go/mailwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // The inbox (docs/assistant/inbox.md) is the manager's: the items and their state (admission, triage, events, mutes, done,
@@ -25,14 +29,18 @@ var InboxRoutes = []string{
 	"GET /api/v1/inbox",
 	"GET /api/v1/inbox/done",
 	"GET /api/v1/inbox/done/days",
+	"GET /api/v1/inbox/scopes",
+	"GET /api/v1/inbox/sources",
 	"GET /api/v1/inbox/{id}",
 	"GET /api/v1/inbox/{id}/senders",
 	"POST /api/v1/inbox/{id}/done",
 	"POST /api/v1/inbox/{id}/draft",
+	"POST /api/v1/inbox/{id}/draft-agent",
 	"POST /api/v1/inbox/{id}/reply",
 	"POST /api/v1/inbox/{id}/retry",
 	"POST /api/v1/inbox/{id}/suggestion",
 	"POST /api/v1/inbox/{id}/handoff",
+	RouteQueueInboxHandoff,
 	"POST /api/v1/inbox/{id}/task-link/recheck",
 	"POST /api/v1/inbox/{id}/doc/status",
 	"PUT /api/v1/inbox/{id}/parent",
@@ -45,6 +53,7 @@ var InboxRoutes = []string{
 	"POST /api/v1/inbox/bulk",
 	"POST /api/v1/inbox/merge",
 	"POST /api/v1/inbox/merge/undo",
+	"GET /api/v1/inbox/groups",
 	"POST /api/v1/inbox/todo",
 	"POST /api/v1/inbox/todo/undo",
 	"GET /api/v1/inbox/mutes",
@@ -66,6 +75,8 @@ const (
 	// round older than one it applied is dropped; while it could not read what it keeps it refuses the round
 	// (CodeInboxUnavailable) and the extension manager hands it again.
 	MethodInboxCollected = "inbox.collected"
+	// MethodInboxTwinChanged: a saved AI twin switch invalidates the configuration cache and wakes the assistant.
+	MethodInboxTwinChanged = "inbox.twin_changed"
 	// MethodInboxItem: {id} → {item, ok}: one item as it is stored (JSON), for an extension's inbox_item slot.
 	MethodInboxItem = "inbox.item"
 	// MethodInboxForget: {source} → {deleted}: the user deleted a source's data; its items go too.
@@ -109,6 +120,12 @@ const (
 	// InboxChatTitle: InboxChatTitleParams → InboxChatTitleResult: best-effort read-only lookup
 	// of a chat's display name for outbound approval cards.
 	InboxChatTitle = "inbox.chat_title"
+	// InboxMessageChat: InboxMessageChatParams → InboxMessageChatResult: strict read-only lookup
+	// of the owning chat for a replied-to message before allowing a standing-grant bot group reply.
+	InboxMessageChat = "inbox.message_chat"
+	// InboxThreadPage: InboxThreadPageParams → connectorwire.ThreadPage: the newest messages of an enabled
+	// connector's thread, read-only and without media, for a follow-up that waits for a reply in a chat.
+	InboxThreadPage = "inbox.thread_page"
 	// InboxOutboundPrepare: InboxOutboundPrepareParams → InboxOutboundPrepareResult:
 	// concurrent read-only preflight across enabled connectors declaring CapOutboundSend.
 	InboxOutboundPrepare = "inbox.outbound_prepare"
@@ -175,6 +192,36 @@ type InboxSent struct {
 	MessageRef string `json:"message_ref,omitempty"`
 }
 
+// InboxDraftSent rides on a reply (InboxReply's and InboxReplyMail's "draft") that sends, with the default sender, a
+// model's draft (#28305): a suggestion the owner confirmed, a task's message card, or a draft POST /draft handed the
+// composer. The extension manager then keeps the send in the sent-as-user ledger, as the audited sends are. Absent for
+// every other reply; an older extension manager ignores it and keeps no row, as before. Authored is model or
+// model_edited, Surface where the draft was sent from (empty: a suggestion, as before the field), ToneCard the tone card
+// the draft used and ToneCardVersion its version (0: not known), MachineID and SessionID the conversation that wrote it.
+type InboxDraftSent struct {
+	Authored        proto.SentAuthored    `json:"authored"`
+	Surface         InboxDraftSurface     `json:"surface,omitempty"`
+	ToneCard        proto.ToneCardID      `json:"tone_card,omitempty"`
+	ToneCardVersion proto.ToneCardVersion `json:"tone_card_version,omitempty"`
+	MachineID       wireids.MachineID     `json:"machine_id,omitempty"`
+	SessionID       wireids.SessionID     `json:"session_id,omitempty"`
+}
+
+// InboxDraftSurface is where a model's draft that a reply sends with the default sender came from: the ledger row's
+// let_through surface. A value from a newer manager that this build does not know stays as it came: Known is false.
+type InboxDraftSurface string
+
+const (
+	InboxDraftSuggestion InboxDraftSurface = "inbox_suggestion" // the item's reply suggestion, confirmed
+	InboxDraftTaskCard   InboxDraftSurface = "task_draft"       // a task's message card, sent from its conversation
+	InboxDraftOnDemand   InboxDraftSurface = "inbox_draft"      // a draft POST /draft handed the composer, sent with "Send"
+)
+
+// Known says whether this build knows the value.
+func (s InboxDraftSurface) Known() bool {
+	return s == InboxDraftSuggestion || s == InboxDraftTaskCard || s == InboxDraftOnDemand
+}
+
 // InboxChatTitleParams requests a connector's read-only display name for Target.
 type InboxChatTitleParams struct {
 	Source string `json:"source"`
@@ -186,10 +233,34 @@ type InboxChatTitleResult struct {
 	Title string `json:"title,omitempty"`
 }
 
+// InboxMessageChatParams requests a connector's strict read-only lookup of the
+// chat that owns ReplyTo under Identity.
+type InboxMessageChatParams struct {
+	Source   string                         `json:"source"`
+	Identity connectorwire.OutboundIdentity `json:"identity"`
+	ReplyTo  string                         `json:"reply_to"`
+}
+
+// InboxMessageChatResult reports the owning chat of ReplyTo when positively
+// verified (Found == true and Target != "").
+type InboxMessageChatResult struct {
+	Target string `json:"target,omitempty"`
+	Found  bool   `json:"found,omitempty"`
+}
+
+// InboxThreadPageParams names a connector (Source) and one of its threads, as its Inbox items and its thread pages
+// key them. Limit is at most connectorwire.ThreadMost; 0 asks for that many.
+type InboxThreadPageParams struct {
+	Source string `json:"source"`
+	Thread string `json:"thread"`
+	Limit  int    `json:"limit,omitempty"`
+}
+
 // InboxOutboundPrepareParams asks the extension manager to prepare outbound
 // sender options across enabled CapOutboundSend connectors before showing an
 // outbound approval card or sender picker.
 type InboxOutboundPrepareParams struct {
+	Connector       string                          `json:"connector,omitempty"`
 	Channel         string                          `json:"channel"`
 	Target          string                          `json:"target"`
 	Text            string                          `json:"text"`
@@ -221,9 +292,16 @@ type InboxOutboundOption struct {
 }
 
 // InboxOutboundPrepareResult is the deterministically ordered list of sender
-// options aggregated across enabled CapOutboundSend connectors.
+// options aggregated across enabled CapOutboundSend connectors, plus an
+// optional sanitized preview of the replied-to message verified in phase 1,
+// all phase-1 sanitized canonical target aliases (so visibility checks remain
+// fail-closed even when phase 2 is skipped or fails), and whether any enabled
+// connector declared CapOutboundSend for the prepare request.
 type InboxOutboundPrepareResult struct {
-	Options []InboxOutboundOption `json:"options,omitempty"`
+	Options            []InboxOutboundOption `json:"options,omitempty"`
+	ReplyPreview       string                `json:"reply_preview,omitempty"`
+	CanonicalTargets   []string              `json:"canonical_targets,omitempty"`
+	HasCapOutboundSend bool                  `json:"has_cap_outbound_send,omitempty"`
 }
 
 // InboxSendersResponse is the strongly-typed response for
@@ -265,6 +343,10 @@ const (
 	// CodeInboxUnavailable: the inbox could not read what it keeps (the database did not answer): it takes nothing
 	// and writes nothing until it can (its routes answer 503 with this code).
 	CodeInboxUnavailable = "inbox_unavailable"
+	// CodeInboxScopeUnavailable: the extension that offers an Inbox scope could not be asked what it covers (off,
+	// restarting, too slow): GET /api/v1/inbox?scope answers 503 with this code and no list, and the apps keep what
+	// they show.
+	CodeInboxScopeUnavailable = "scope_unavailable"
 	// CodeAssistantInDoubt: the hub's link to the manager dropped while a request was with it: it may have been done
 	// (a reply may have gone out). The apps get it with delivered "unknown"; sending the same reply again is safe.
 	CodeAssistantInDoubt = "assistant_in_doubt"
@@ -332,6 +414,8 @@ type InboxRound struct {
 	Sources []InboxSource `json:"sources"`
 	// Mail is the mail accounts read (nil: mail was not read this round, or the accounts could not be listed).
 	Mail *InboxMailRead `json:"mail,omitempty"`
+	// MailReadError is a failed account inventory, independent of any held pages.
+	MailReadError connectorwire.SyncReadCode `json:"mail_read_error,omitempty"`
 	// Names are the connectors the extension manager has now, by id (a source that is gone keeps no held-back count;
 	// mutes are listed with these names).
 	Names map[string]string `json:"names,omitempty"`
@@ -396,7 +480,17 @@ type InboxMailFailed struct {
 	ID        string `json:"id"`
 	Email     string `json:"email"`
 	ReadError string `json:"read_error"`
+	// Notice is the durable grace-round result. Absent when sent by an older manager.
+	Notice MailReadNotice `json:"notice,omitempty"`
 }
+
+// MailReadNotice is whether a failed account has passed the Inbox read-error grace rounds.
+type MailReadNotice string
+
+const (
+	MailReadPending MailReadNotice = "pending"
+	MailReadVisible MailReadNotice = "visible"
+)
 
 // InboxMailAccount is one mail account and its latest messages.
 type InboxMailAccount struct {
@@ -432,10 +526,7 @@ func (a InboxMailAccount) Mailboxes() iter.Seq[InboxMailFolder] {
 // MailFolderKey preserves the account-only identity of historical INBOX data. Other IMAP names are case-sensitive
 // and may contain the delimiters used in an Inbox item ID or an archive cursor.
 func MailFolderKey(account, mailbox string) string {
-	if mailbox == "" || strings.EqualFold(mailbox, "INBOX") {
-		return account
-	}
-	return account + ":m:" + base64.RawURLEncoding.EncodeToString([]byte(mailbox))
+	return mailwire.FolderKey(account, mailbox)
 }
 
 // MailAddress is a mail's sender or recipient (mail.Address).
@@ -512,7 +603,11 @@ type InboxConfig struct {
 	Translate []string `json:"translate,omitempty"`
 	// Extensions are the connectors a plugin provides (installed, or hub.json's), whether or not a round read them:
 	// their items have no fallback tier (a model sorts them, or they wait), from the manager's start on.
-	Extensions []string `json:"extensions,omitempty"`
+	Extensions              []string `json:"extensions,omitempty"`
+	AgentPrefixes           []string `json:"agent_prefixes,omitempty"`
+	AgentPrefixesUnreadable bool     `json:"agent_prefixes_unreadable,omitempty"`
+	// SourceOptions are registered connectors that can feed the Inbox.
+	SourceOptions []InboxSourceChoice `json:"source_options,omitempty"`
 }
 
 // InboxVisibilityConfig quarantines matching stored items from AI handling. Explicit chat ids work for groups and
@@ -540,14 +635,83 @@ func (c *InboxVisibilityConfig) AppliesTo(source string) bool {
 	return false
 }
 
+const (
+	// DefaultInboxAutoStartDelayMinutes is the default wait window before auto-starting a kind="agent" suggestion.
+	DefaultInboxAutoStartDelayMinutes = 5
+	// MaxInboxAutoStartDelayMinutes is the upper bound for the configurable auto-start wait window.
+	MaxInboxAutoStartDelayMinutes = 60
+	// DefaultInboxAutoStartDelaySeconds is the default wait window in seconds (5 min = 300 s).
+	DefaultInboxAutoStartDelaySeconds = DefaultInboxAutoStartDelayMinutes * 60
+	// MaxInboxAutoStartDelaySeconds is the upper bound for the configurable auto-start wait window in seconds (60 min = 3600 s).
+	MaxInboxAutoStartDelaySeconds = MaxInboxAutoStartDelayMinutes * 60
+	// DefaultInboxAgentConcurrency is the default number of Inbox AI twin agents running concurrently.
+	DefaultInboxAgentConcurrency = 1
+	// MinInboxAgentConcurrency is the lower bound for configurable Inbox AI twin concurrency.
+	MinInboxAgentConcurrency = 1
+	// MaxInboxAgentConcurrency is the upper bound for configurable Inbox AI twin concurrency.
+	MaxInboxAgentConcurrency = 5
+	// DefaultInboxGroupDebounceSeconds is the default inbound debounce window for group chats (0 = disabled).
+	DefaultInboxGroupDebounceSeconds = 0
+	// MaxInboxGroupDebounceSeconds is the upper bound for configurable group chat inbound debounce in seconds.
+	MaxInboxGroupDebounceSeconds = 120
+	// DefaultInboxDMDebounceSeconds is the default inbound debounce window for direct chats (0 = disabled).
+	DefaultInboxDMDebounceSeconds = 0
+	// MaxInboxDMDebounceSeconds is the upper bound for configurable direct chat inbound debounce in seconds.
+	MaxInboxDMDebounceSeconds = 120
+	// DefaultInboxActiveChatCooldownSeconds is the default cooldown window after the owner's own reply in a chat.
+	DefaultInboxActiveChatCooldownSeconds = 180
+	// MaxInboxActiveChatCooldownSeconds is the upper bound for configurable active-chat cooldown in seconds (30 min).
+	MaxInboxActiveChatCooldownSeconds = 1800
+	// DefaultInboxSessionReuseMinutes is the default short window (in minutes) for same-chat AI twin context/session reuse.
+	DefaultInboxSessionReuseMinutes = 20
+	// MaxInboxSessionReuseMinutes is the upper bound for configurable same-chat AI twin reuse window in minutes.
+	MaxInboxSessionReuseMinutes = 60
+)
+
+// InboxResponseTier classifies how an action Inbox item should be handled by the AI twin:
+// L0 ("notify_only"): notify owner only, do not auto-start AI twin (owner may still manually draft/instruct).
+// L1 ("direct_reply"): lightweight AI twin direct reply only; forbids starting a downstream Agent.
+// L2 ("agent_eligible"): allows suggesting kind="agent" (and auto-start per policy) for genuine multi-step work.
+// Empty preserves legacy default behavior.
+type InboxResponseTier string
+
+const (
+	ResponseTierNotifyOnly    InboxResponseTier = "notify_only"
+	ResponseTierDirectReply   InboxResponseTier = "direct_reply"
+	ResponseTierAgentEligible InboxResponseTier = "agent_eligible"
+)
+
+// Valid reports whether t is empty or one of the closed response tier values.
+func (t InboxResponseTier) Valid() bool {
+	return t == "" || t == ResponseTierNotifyOnly || t == ResponseTierDirectReply || t == ResponseTierAgentEligible
+}
+
 // InboxAgentConfig is manager.json's inbox.agent: the AI twin (docs/assistant/inbox.md).
 type InboxAgentConfig struct {
 	Enabled bool `json:"enabled"`
+	// AutoStartAgent automatically starts kind="agent" suggestions after the configured delay when Enabled is true.
+	AutoStartAgent bool `json:"auto_start_agent,omitempty"`
+	// AutoStartDelayMinutes is how many minutes to wait before auto-starting (0 starts immediately; nil defaults to 5; range 0..60).
+	AutoStartDelayMinutes *int `json:"auto_start_delay_minutes,omitempty"`
+	// AutoStartDelaySeconds is how many seconds to wait before auto-starting (0..3600; takes precedence over AutoStartDelayMinutes when set).
+	AutoStartDelaySeconds *int `json:"auto_start_delay_seconds,omitempty"`
+	// AutoStartOffHoursOnly restricts global auto-start to off-hours (outside Mon–Fri 09:00–19:00 in the user's timezone).
+	AutoStartOffHoursOnly bool `json:"auto_start_off_hours_only,omitempty"`
+	// AutoStartOffHoursDelayMinutes overrides the auto-start wait window during off-hours (nil uses AutoStartDelayMinutes; range 0..60).
+	AutoStartOffHoursDelayMinutes *int `json:"auto_start_off_hours_delay_minutes,omitempty"`
 	// Machine and Launcher run the agent; default: the assistant's.
 	Machine  string `json:"machine,omitempty"`
 	Launcher string `json:"launcher,omitempty"`
-	// Concurrency is how many agents work at once (default 1).
+	// Concurrency is how many agents work at once (default 1; configurable 1..5).
 	Concurrency int `json:"concurrency,omitempty"`
+	// GroupDebounceSeconds delays starting/delivering inbound group chat turns until rapid messages settle (default 0; range 0..120).
+	GroupDebounceSeconds int `json:"group_debounce_seconds,omitempty"`
+	// DMDebounceSeconds delays starting/delivering inbound 1:1 direct chat turns until rapid messages settle (default 0; range 0..120).
+	DMDebounceSeconds int `json:"dm_debounce_seconds,omitempty"`
+	// ActiveChatCooldownSeconds extends the start buffer when a chat receives a new message shortly after the owner's own reply (nil defaults to 180; 0 disables; range 0..1800).
+	ActiveChatCooldownSeconds *int `json:"active_chat_cooldown_seconds,omitempty"`
+	// SessionReuseWindowMinutes bounds the short window in minutes for same-chat AI twin context and healthy session reuse (nil defaults to 20; 0 disables; range 0..60).
+	SessionReuseWindowMinutes *int `json:"session_reuse_window_minutes,omitempty"`
 	// TimeoutMinutes gives up on an agent that has not drafted by then (default 15).
 	TimeoutMinutes int `json:"timeout_minutes,omitempty"`
 	// MaxAgeHours: items whose newest message is older are not handed over (default 24), so turning this on does
@@ -561,6 +725,73 @@ type InboxAgentConfig struct {
 	// (extmgr/self_settings.go inboxAgentRules). The database value wins once set; without either, what the twin takes on
 	// is set by inbox policies. Kept so older hub.json files still parse.
 	Rules string `json:"rules,omitempty"`
+}
+
+// EffectiveAutoStartDelaySeconds returns the clamped wait window in seconds, preferring AutoStartDelaySeconds when set,
+// falling back to AutoStartDelayMinutes * 60, and defaulting unset pointers to DefaultInboxAutoStartDelaySeconds.
+func (c InboxAgentConfig) EffectiveAutoStartDelaySeconds() int {
+	if c.AutoStartDelaySeconds != nil {
+		return min(max(*c.AutoStartDelaySeconds, 0), MaxInboxAutoStartDelaySeconds)
+	}
+	if c.AutoStartDelayMinutes != nil {
+		return min(max(*c.AutoStartDelayMinutes, 0), MaxInboxAutoStartDelayMinutes) * 60
+	}
+	return DefaultInboxAutoStartDelaySeconds
+}
+
+// EffectiveAutoStartDelayMinutes returns the clamped wait window in whole minutes, preserving an explicit 0 while
+// defaulting nil (unset) to DefaultInboxAutoStartDelayMinutes.
+func (c InboxAgentConfig) EffectiveAutoStartDelayMinutes() int {
+	if c.AutoStartDelaySeconds != nil {
+		return c.EffectiveAutoStartDelaySeconds() / 60
+	}
+	if c.AutoStartDelayMinutes == nil {
+		return DefaultInboxAutoStartDelayMinutes
+	}
+	return min(max(*c.AutoStartDelayMinutes, 0), MaxInboxAutoStartDelayMinutes)
+}
+
+// EffectiveAutoStartOffHoursDelayMinutes returns a clamped copy of the off-hours wait override, or nil when unset.
+func (c InboxAgentConfig) EffectiveAutoStartOffHoursDelayMinutes() *int {
+	if c.AutoStartOffHoursDelayMinutes == nil {
+		return nil
+	}
+	v := min(max(*c.AutoStartOffHoursDelayMinutes, 0), MaxInboxAutoStartDelayMinutes)
+	return &v
+}
+
+// EffectiveConcurrency returns the clamped AI twin concurrency (default 1, range 1..5).
+func (c InboxAgentConfig) EffectiveConcurrency() int {
+	if c.Concurrency <= 0 {
+		return DefaultInboxAgentConcurrency
+	}
+	return min(max(c.Concurrency, MinInboxAgentConcurrency), MaxInboxAgentConcurrency)
+}
+
+// EffectiveGroupDebounceSeconds returns the clamped group inbound debounce window in seconds (default 0, range 0..120).
+func (c InboxAgentConfig) EffectiveGroupDebounceSeconds() int {
+	return min(max(c.GroupDebounceSeconds, 0), MaxInboxGroupDebounceSeconds)
+}
+
+// EffectiveDMDebounceSeconds returns the clamped direct chat inbound debounce window in seconds (default 0, range 0..120).
+func (c InboxAgentConfig) EffectiveDMDebounceSeconds() int {
+	return min(max(c.DMDebounceSeconds, 0), MaxInboxDMDebounceSeconds)
+}
+
+// EffectiveActiveChatCooldownSeconds returns the clamped active-chat cooldown window in seconds (default 180, range 0..1800; 0 disables).
+func (c InboxAgentConfig) EffectiveActiveChatCooldownSeconds() int {
+	if c.ActiveChatCooldownSeconds == nil {
+		return DefaultInboxActiveChatCooldownSeconds
+	}
+	return min(max(*c.ActiveChatCooldownSeconds, 0), MaxInboxActiveChatCooldownSeconds)
+}
+
+// EffectiveSessionReuseWindowMinutes returns the clamped same-chat reuse window in minutes (default 20, range 0..60; 0 disables).
+func (c InboxAgentConfig) EffectiveSessionReuseWindowMinutes() int {
+	if c.SessionReuseWindowMinutes == nil {
+		return DefaultInboxSessionReuseMinutes
+	}
+	return min(max(*c.SessionReuseWindowMinutes, 0), MaxInboxSessionReuseMinutes)
 }
 
 // InboxReplyPolicyConfig is manager.json's opt-in inbox.reply_policy configuration.
@@ -628,11 +859,22 @@ type InboxMute struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
+// InboxSinceHead carries the manager's delta metadata alongside the Inbox rows.
+// A partial response identifies the exact subset supplied for catch-up.
+type InboxSinceHead struct {
+	Cursor  string            `json:"cursor"`
+	Delta   bool              `json:"delta"`
+	Partial bool              `json:"partial"`
+	Removed []json.RawMessage `json:"removed"`
+}
+
 // InboxNeedsYou is EventInboxNeedsYou's params: how many open items are in "Needs you" (status action; the ones not
 // triaged yet count), the connectors' among them, read or not: this manager's inbox part of the switchers' badges. The
 // apps' Inbox badge is not this number: it counts only the unread ones.
 type InboxNeedsYou struct {
-	Count int `json:"count"`
+	Count           int   `json:"count"`
+	Unread          *int  `json:"unread,omitempty"` // absent from older managers
+	HasOpenHandoffs *bool `json:"has_open_handoffs,omitempty"`
 }
 
 // InboxChanged is EventInboxChanged's params: the items that changed and were stored (the extension manager tells the
@@ -662,9 +904,57 @@ type InboxItemResult struct {
 	OK   bool            `json:"ok"`
 }
 
-// AsksAgent: text posted as the user would come back as their request to start an agent (a plugin's /agent:
-// "/agent", then nothing, a space or a colon; any case).
-func AsksAgent(text string) bool {
-	rest, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(text)), "/agent")
-	return ok && (rest == "" || strings.HasPrefix(rest, " ") || strings.HasPrefix(rest, ":") || strings.HasPrefix(rest, "：") || strings.HasPrefix(rest, "\n"))
+const (
+	// MaxInboxSourceLabel bounds user/extension custom sub-source labels on Inbox items and schedules.
+	MaxInboxSourceLabel = 24
+	inboxFolderMaxDepth = 6
+	inboxFolderMaxSeg   = 40
+	inboxFolderMaxBytes = 200
+)
+
+// CheckInboxSourceLabel validates a trimmed Inbox source label for length and control characters.
+func CheckInboxSourceLabel(label string) error {
+	if utf8.RuneCountInString(label) > MaxInboxSourceLabel || strings.ContainsFunc(label, unicode.IsControl) {
+		return errors.New("inbox source labels must be at most 24 characters and contain no control characters")
+	}
+	return nil
+}
+
+// NormalizeInboxFolder normalizes a slash-delimited folder path (collapsing whitespace, stripping "." / "..",
+// and capping depth, segment runes, and total byte length).
+func NormalizeInboxFolder(s string) string {
+	var segs []string
+	size := 0
+	for _, seg := range strings.Split(strings.ReplaceAll(s, "\\", "/"), "/") {
+		seg = strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return ' '
+			}
+			return r
+		}, seg)
+		seg = strings.Join(strings.Fields(seg), " ")
+		if seg == "" || seg == "." || seg == ".." {
+			continue
+		}
+		if utf8.RuneCountInString(seg) > inboxFolderMaxSeg {
+			seg = strings.TrimSpace(string([]rune(seg)[:inboxFolderMaxSeg]))
+		}
+		if len(segs) == inboxFolderMaxDepth || size+len(seg)+len(segs) > inboxFolderMaxBytes {
+			break
+		}
+		segs = append(segs, seg)
+		size += len(seg)
+	}
+	return strings.Join(segs, "/")
+}
+
+type InboxSourceOptions struct {
+	SourceOptions []InboxSourceChoice `json:"source_options"`
+}
+
+func CompareInboxSourceOptions(a, b InboxSourceChoice) int {
+	if order := strings.Compare(a.Source, b.Source); order != 0 {
+		return order
+	}
+	return strings.Compare(a.SourceLabel, b.SourceLabel)
 }

@@ -1,6 +1,6 @@
 // The question editor loads only when its card action opens it; the first screen
 // carries just the additive Have a question action.
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { APPROVAL_QUESTION_MAX, approvalQuestionReady, askApprovalQuestion } from "../../lib/approval-question";
 import { errorText } from "../../lib/api";
 import { uuid } from "../../lib/format";
@@ -8,6 +8,7 @@ import { composing } from "../../lib/send-history";
 import type { Interaction } from "../../lib/types";
 import { t } from "../../i18n";
 import { Button, cx, toast } from "../../ui/atoms";
+import type { DecisionEditor, EditorDraft } from "./decision-card";
 
 export interface ApprovalQuestionProps {
   ix: Interaction;
@@ -15,48 +16,56 @@ export interface ApprovalQuestionProps {
   onClose: () => void;
   onSubmitQuestion?: (text: string) => Promise<void>;
   onSuccess?: (message: string) => void;
+  editor?: DecisionEditor;
   onError?: (message: string) => void;
 }
 
-export function ApprovalQuestion({ ix, busy, onClose, onSubmitQuestion, onSuccess, onError }: ApprovalQuestionProps) {
-  const [question, setQuestion] = useState("");
-  const [sending, setSending] = useState(false);
-  const delivery = useRef({ text: "", id: "" });
+export function ApprovalQuestion({ ix, busy, onClose, onSubmitQuestion, onSuccess, onError, editor }: ApprovalQuestionProps) {
+  const [local, setLocal] = useState<EditorDraft>({ version: "", open: true, text: "" });
+  const draft = editor?.value ?? local;
+  const { text: question, sending } = draft;
   const ask = async () => {
     if (sending || busy || !approvalQuestionReady(question)) return;
     // An uncertain retry of the unchanged draft keeps both IDs. Editing starts a
     // new question instead of accidentally deduplicating different owner text.
-    if (delivery.current.text !== question || !delivery.current.id) {
-      delivery.current = { text: question, id: uuid() };
-    }
-    setSending(true);
+    const attempt = draft.attempt?.text === question ? draft.attempt : { text: question, id: uuid() };
+    const pending = { ...draft, attempt, sending: true };
+    if (editor) editor.change(pending);
+    else setLocal(pending);
     try {
       if (onSubmitQuestion) await onSubmitQuestion(question);
-      else await askApprovalQuestion(ix, question, delivery.current.id);
-      setQuestion("");
-      delivery.current = { text: "", id: "" };
+      else await askApprovalQuestion(ix, question, attempt.id);
+      if (editor) editor.change(undefined, pending);
+      else {
+        setLocal({ version: "", open: true, text: "" });
+        onClose();
+      }
       const message = t("approval-question.sent_pending");
       if (onSuccess) onSuccess(message);
       else toast(message, "ok");
-      onClose();
     } catch (e) {
       // Keep the editor and every character on failure; Allow and Deny stay live.
+      const failed = { ...pending, sending: false };
+      if (editor) editor.change(failed, pending);
+      else setLocal(failed);
       const message = t("chat-interactions.send_failed", { error: errorText(e) });
       if (onError) onError(message);
       else toast(message, "error");
-    } finally {
-      setSending(false);
     }
   };
   const tooLong = Array.from(question.trim()).length > APPROVAL_QUESTION_MAX;
   return (
-    <div data-approval-question className="mt-2 rounded-control bg-inset p-2 shadow-hairline">
+    <div data-approval-question className="mt-2 rounded-control bg-inset p-2 shadow-hairline dark:border dark:border-line dark:shadow-none">
       <textarea
-        autoFocus
+        autoFocus={typeof document === "undefined" || !document.documentElement.classList.contains("is-spatial")}
         rows={3}
         value={question}
         disabled={busy || sending}
-        onChange={(e) => setQuestion(e.target.value)}
+        onChange={(e) => {
+          const next = { ...draft, text: e.target.value };
+          if (editor) editor.change(next);
+          else setLocal(next);
+        }}
         onKeyDown={(e) => {
           if (e.key !== "Enter" || e.shiftKey || composing(e.nativeEvent)) return;
           e.preventDefault();

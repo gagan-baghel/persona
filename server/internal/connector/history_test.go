@@ -51,6 +51,7 @@ func TestCheckHistory(t *testing.T) {
 	}{
 		{"history declared and implemented", historyFake{[]Capability{CapArchive, CapHistory}}, ""},
 		{"anchors declared and implemented", anchorsFake{historyFake{[]Capability{CapArchive, CapHistory, CapHistoryAnchors}}}, ""},
+		{"local anchors declared with anchors", anchorsFake{historyFake{[]Capability{CapArchive, CapHistory, CapHistoryAnchors, CapHistoryLocalAnchors}}}, ""},
 		{"history declared, not implemented", archiveOnly{[]Capability{CapArchive, CapHistory}}, `declares "history" but is no History`},
 		{"anchors declared, not implemented", historyFake{[]Capability{CapArchive, CapHistory, CapHistoryAnchors}},
 			`declares "history_anchors" but is no HistoryAnchors`},
@@ -59,6 +60,8 @@ func TestCheckHistory(t *testing.T) {
 			`is a HistoryAnchors but does not declare "history_anchors"`},
 		{"history without an archive", historyFake{[]Capability{CapHistory}}, "declares history without an archive"},
 		{"anchors without history", anchorsFake{historyFake{[]Capability{CapArchive, CapHistoryAnchors}}}, "declares history_anchors without history"},
+		{"local anchors without anchors", historyFake{[]Capability{CapArchive, CapHistory, CapHistoryLocalAnchors}}, "declares history_local_anchors without history_anchors"},
+		{"local anchors without history or anchors", archiveOnly{[]Capability{CapArchive, CapHistoryLocalAnchors}}, "declares history_local_anchors without history_anchors"},
 	} {
 		err := Check(c.c)
 		switch {
@@ -84,5 +87,8 @@ func TestHistoryIsFoundByItsDeclaration(t *testing.T) {
 	}
 	if _, ok := As[History](anchorsFake{historyFake{[]Capability{CapArchive}}}); ok {
 		t.Fatal("history found without its declaration")
+	}
+	if !Known(CapHistoryLocalAnchors) {
+		t.Fatal("CapHistoryLocalAnchors is not known")
 	}
 }

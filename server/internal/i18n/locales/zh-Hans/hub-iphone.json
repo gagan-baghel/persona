@@ -1,5 +1,5 @@
 {
-  "note_outdated": "这台电脑上的 personad 太旧，还不会操控 iPhone：重新部署它",
+  "note_outdated": "这台电脑上的 Persona 太旧，还不会操控 iPhone：重新部署它",
   "err_off": "操控手机的扩展没打开，或这台电脑连不了 iPhone",
   "err_consent_device": "只有你自己登录的 Persona App 能同意操控 iPhone",
   "err_no_device": "没说是哪台 iPhone",
@@ -8,7 +8,7 @@
   "manifest_machines_title": "能操控手机的电脑",
   "manifest_machines_description": "助手只经这里打开、并和 iPhone 配对过的电脑操控它。开关即时生效，和电脑机器页上的「允许助手经这台电脑操控 iPhone」是同一个",
   "manifest_phones_title": "同意被操控的 iPhone",
-  "manifest_phones_description": "每台 iPhone 在自己的 Persona › 设置 › 连接器 › 这台 iPhone 里同意后加进来；不在这里的 iPhone 助手不会操控",
+  "manifest_phones_description": "每台 iPhone 在自己的 Persona › 设置 › 设备与 Persona 服务器 › 这台 iPhone 里同意后加进来；不在这里的 iPhone 助手不会操控",
   "manifest_confirm_title": "每次操作前在手机上确认",
   "manifest_confirm_description": "打开后，助手每次点按、滑动、输入之前都先问你；关着时只有付款、发送、删除这类敏感操作才问",
   "err_not_enabled": "操控手机没有对这台电脑打开",

@@ -1,9 +1,12 @@
 package persona.feature.agents
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -11,6 +14,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -18,9 +22,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import android.content.res.Resources
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import persona.core.contracts.Machine
 import persona.core.contracts.PaseoAgent
 import persona.core.contracts.TraeCliDisplayName
@@ -28,6 +34,7 @@ import persona.core.contracts.api.AgentLauncher
 import persona.core.contracts.api.PickerTier
 import persona.core.contracts.isTraeCliId
 import persona.core.designsystem.*
+import persona.core.designsystem.R as DesignR
 import persona.core.designsystem.dense
 import persona.feature.chat.UltracodeQuotaLines
 import persona.feature.chat.rememberUltracodeQuota
@@ -58,6 +65,8 @@ internal fun NewAgentDialog(
     var picking by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
     val prompt = rememberPromptFocus(state, list)
+    val activeBlocker = if (state.browsing || state.starting) null else firstFooterStartBlocker(state, machines, online)
+    val locator = rememberNewAgentBlockerLocator(state, activeBlocker, list, prompt, query) { query = it }
     val pickers = rememberNewAgentPickers(model)
     CloseAttachmentsOnLeave(model)
     val close = { if (!state.starting) { if (state.browsing) model.closeBrowser() else onDismiss() } }
@@ -66,13 +75,18 @@ internal fun NewAgentDialog(
         Box(Modifier.fillMaxWidth().weight(1f)) {
             Column(Modifier.fillMaxSize().imePadding()) {
                 LazyColumn(Modifier.weight(1f), list, contentPadding = PaddingValues(bottom = 16.dp.dense), verticalArrangement = Arrangement.spacedBy(8.dp.dense)) {
-                    newAgentItems(state, model, machines, query, { query = it }, close, onModels = { picking = true }, prompt,
-                        onBlocked = { helping = NewAgentBlockedChoice(it) },
-                        onTierBlocked = { tier, launcher -> helping = NewAgentBlockedChoice(launcher, tier) }, pickers,
-                        onOpenProvider = onOpenProvider?.let { open -> { name: String -> onDismiss(); open(name) } },
-                        presetHelpFor = helping?.tier?.launcher)
+                    trackItemIndices(locator.itemIndices) {
+                        newAgentItems(state, model, machines, query, { query = it }, close, onModels = { picking = true }, prompt,
+                            onBlocked = { helping = NewAgentBlockedChoice(it) },
+                            onTierBlocked = { tier, launcher -> helping = NewAgentBlockedChoice(launcher, tier) }, pickers,
+                            onOpenProvider = onOpenProvider?.let { open -> { name: String -> onDismiss(); open(name) } },
+                            presetHelpFor = helping?.tier?.launcher,
+                            activeBlocker = activeBlocker,
+                            orchestratorFocusRequest = locator.orchestratorFocusRequest)
+                    }
                 }
-                NewAgentFooter(state, model, machines, online, Modifier.fillMaxWidth().padding(top = 8.dp.dense))
+                NewAgentFooter(state, model, online, activeBlocker, Modifier.fillMaxWidth().padding(top = 8.dp.dense),
+                    onLocateBlocker = locator.locate)
             }
             NewAgentToast(model, Modifier.align(Alignment.TopCenter))
         }
@@ -119,18 +133,25 @@ internal fun NewAgentPage(
     var picking by remember(initialModelQuery) { mutableStateOf(initialModelQuery != null) }
     val list = rememberLazyListState()
     val prompt = rememberPromptFocus(state, list)
+    val activeBlocker = if (state.browsing || state.starting) null else firstFooterStartBlocker(state, machines, online)
+    val locator = rememberNewAgentBlockerLocator(state, activeBlocker, list, prompt, query) { query = it }
     val pickers = rememberNewAgentPickers(model)
     CloseAttachmentsOnLeave(model)
     val close = { if (!state.starting) { if (state.browsing) model.closeBrowser() else onBack() } }
     BackHandler(onBack = close)
     Box(Modifier.fillMaxSize()) {
         JListPage(title = stringResource(R.string.agents_action_new_session), onBack = close, largeTitle = false, state = list, bottomBar = {
-            NewAgentFooter(state, model, machines, online, Modifier.fillMaxWidth().padding(horizontal = pagePadding, vertical = Tokens.Space.s))
+            NewAgentFooter(state, model, online, activeBlocker, Modifier.fillMaxWidth().padding(horizontal = pagePadding, vertical = Tokens.Space.s),
+                onLocateBlocker = locator.locate)
         }) {
-            newAgentItems(state, model, machines, query, { query = it }, close, onModels = { picking = true }, prompt,
-                onBlocked = { helping = NewAgentBlockedChoice(it) },
-                onTierBlocked = { tier, launcher -> helping = NewAgentBlockedChoice(launcher, tier) }, pickers,
-                onOpenProvider = onOpenProvider, presetHelpFor = helping?.tier?.launcher)
+            trackItemIndices(locator.itemIndices) {
+                newAgentItems(state, model, machines, query, { query = it }, close, onModels = { picking = true }, prompt,
+                    onBlocked = { helping = NewAgentBlockedChoice(it) },
+                    onTierBlocked = { tier, launcher -> helping = NewAgentBlockedChoice(launcher, tier) }, pickers,
+                    onOpenProvider = onOpenProvider, presetHelpFor = helping?.tier?.launcher,
+                    activeBlocker = activeBlocker,
+                    orchestratorFocusRequest = locator.orchestratorFocusRequest)
+            }
         }
         NewAgentToast(model, Modifier.align(Alignment.TopCenter).statusBarsPadding())
     }
@@ -157,6 +178,128 @@ private fun rememberPromptFocus(state: NewAgentState, list: LazyListState): Focu
     return requester
 }
 
+/** Tracks item key → list index during lazy-list construction so blocker navigation stays exact across dynamic items. */
+private class ItemIndexRef(var map: Map<String, Int> = emptyMap())
+
+@OptIn(ExperimentalFoundationApi::class)
+private class TrackingLazyListScope(
+    private val inner: LazyListScope,
+    private val indices: MutableMap<String, Int>,
+) : LazyListScope by inner {
+    private var next = 0
+
+    override fun item(key: Any?, contentType: Any?, content: @Composable LazyItemScope.() -> Unit) {
+        if (key is String) indices[key] = next
+        next++
+        inner.item(key = key, contentType = contentType, content = content)
+    }
+
+    override fun items(
+        count: Int,
+        key: ((index: Int) -> Any)?,
+        contentType: (index: Int) -> Any?,
+        itemContent: @Composable LazyItemScope.(index: Int) -> Unit,
+    ) {
+        if (key != null) {
+            for (i in 0 until count) {
+                val itemKey = key(i)
+                if (itemKey is String) indices[itemKey] = next + i
+            }
+        }
+        next += count
+        inner.items(count = count, key = key, contentType = contentType, itemContent = itemContent)
+    }
+
+    override fun stickyHeader(key: Any?, contentType: Any?, content: @Composable LazyItemScope.(index: Int) -> Unit) {
+        if (key is String) indices[key] = next
+        next++
+        inner.stickyHeader(key = key, contentType = contentType, content = content)
+    }
+}
+
+private fun LazyListScope.trackItemIndices(ref: ItemIndexRef, block: LazyListScope.() -> Unit) {
+    val indices = HashMap<String, Int>()
+    TrackingLazyListScope(this, indices).block()
+    ref.map = indices
+}
+
+private class NewAgentBlockerLocator(
+    val itemIndices: ItemIndexRef,
+    val orchestratorFocusRequest: Int,
+    val locate: (NewAgentStartBlocker) -> Unit,
+)
+
+/**
+ * Coordinates automatic locating of off-screen configuration/validation blockers (once per blocker key) and explicit
+ * tap-to-locate from [NewAgentFooter] (including clearing a hiding launcher filter and focusing text fields).
+ */
+@Composable
+private fun rememberNewAgentBlockerLocator(
+    state: NewAgentState,
+    activeBlocker: NewAgentStartBlocker?,
+    list: LazyListState,
+    prompt: FocusRequester,
+    query: String,
+    onQuery: (String) -> Unit,
+): NewAgentBlockerLocator {
+    val itemIndices = remember { ItemIndexRef() }
+    val scope = rememberCoroutineScope()
+    val reduceMotion = PersonaTheme.reduceMotion
+    var orchestratorFocus by remember { mutableIntStateOf(0) }
+    var lastAutoKey by remember { mutableStateOf("") }
+    val latestState by rememberUpdatedState(state)
+    val latestQuery by rememberUpdatedState(query)
+    val latestOnQuery by rememberUpdatedState(onQuery)
+
+    suspend fun scrollAndReveal(target: NewAgentBlockerTarget, onlyIfOffScreen: Boolean, requestFieldFocus: Boolean) {
+        if (target == NewAgentBlockerTarget.Launcher && latestQuery.isNotBlank()) {
+            latestOnQuery("")
+            withFrameNanos { }
+        }
+        val itemKey = target.itemKey(latestState)
+        if (onlyIfOffScreen && list.layoutInfo.visibleItemsInfo.any { it.key == itemKey }) {
+            return
+        }
+        val index = itemIndices.map[itemKey]
+        if (index != null) {
+            if (reduceMotion) list.scrollToItem(index) else list.animateScrollToItem(index)
+        }
+        if (requestFieldFocus) {
+            when (target) {
+                NewAgentBlockerTarget.Prompt -> {
+                    withFrameNanos { }
+                    val _ = runCatching { prompt.requestFocus() }
+                }
+                NewAgentBlockerTarget.Orchestrator -> {
+                    orchestratorFocus++
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    LaunchedEffect(state.browsing, state.machineId, activeBlocker?.code) {
+        if (state.browsing || activeBlocker == null || !activeBlocker.autoLocate) {
+            lastAutoKey = ""
+            return@LaunchedEffect
+        }
+        val target = activeBlocker.target ?: return@LaunchedEffect
+        val key = "${state.machineId}:${activeBlocker.code}"
+        if (lastAutoKey == key) return@LaunchedEffect
+        lastAutoKey = key
+        withFrameNanos { }
+        scrollAndReveal(target, onlyIfOffScreen = true, requestFieldFocus = false)
+    }
+
+    val locate: (NewAgentStartBlocker) -> Unit = { blocker ->
+        val target = blocker.target
+        if (target != null && !blocker.transient) {
+            scope.launch { scrollAndReveal(target, onlyIfOffScreen = false, requestFieldFocus = true) }
+        }
+    }
+    return NewAgentBlockerLocator(itemIndices, orchestratorFocus, locate)
+}
+
 private fun LazyListScope.newAgentItems(
     state: NewAgentState, model: NewAgentViewModel, machines: List<Machine>, query: String, onQuery: (String) -> Unit, close: () -> Unit,
     onModels: () -> Unit, prompt: FocusRequester, onBlocked: (persona.core.contracts.api.AgentLauncher) -> Unit,
@@ -167,6 +310,10 @@ private fun LazyListScope.newAgentItems(
     onOpenProvider: ((String) -> Unit)? = null,
     /** A preset help sheet owns its launcher's health reason; hide the duplicates behind it only while it is open. */
     presetHelpFor: String? = null,
+    /** Active start blocker, used to show inline field errors on offending inputs. */
+    activeBlocker: NewAgentStartBlocker? = null,
+    /** Incremented when the footer locates an invalid Orchestrator field so its custom input takes focus. */
+    orchestratorFocusRequest: Int = 0,
 ) {
     val editable = !state.locked && !state.loading
     // while a workspace engine's launchers are read (#19313) its list stays, waiting; the folder can still change
@@ -237,6 +384,13 @@ private fun LazyListScope.newAgentItems(
                 } else JRow(stringResource(R.string.agents_new_choose_directory), subtitle = state.selection.cwd.takeIf { it.isNotBlank() }, leadingIcon = icon,
                     enabled = editable && state.machineId.isNotBlank(), onClick = { model.browse() })
             }
+            if (activeBlocker?.code == NewAgentStartBlockerCode.DirectoryInvalid) {
+                JInlineStatus(
+                    text = stringResource(R.string.agents_new_blocked_directory_invalid),
+                    modifier = Modifier.padding(top = Tokens.Space.xs).testTag("newAgent.directory.error"),
+                    tone = InlineTone.Failed,
+                )
+            }
         }
         itemsIndexed(state.recent, key = { _, recent -> "recent:${recent.path}" }) { index, recent ->
             JGroupItem(GroupPosition.of(index, state.recent.size)) {
@@ -269,6 +423,36 @@ private fun LazyListScope.newAgentItems(
             Text(stringResource(R.string.agents_worktree_checks_out, home?.takeIf { it.isNotEmpty() && path.startsWith("$it/") }
                 ?.let { "~" + path.removePrefix(it) } ?: path), maxLines = 2,
                 style = PersonaTheme.type.codeSmall, color = PersonaTheme.palette.ink2)
+        }
+        if (state.runsOffered) {
+            Column(
+                modifier = Modifier.padding(top = Tokens.Space.s),
+                verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+            ) {
+                Text(
+                    text = stringResource(R.string.agents_new_runs_label),
+                    style = PersonaTheme.type.labelSmall,
+                    color = PersonaTheme.palette.ink2,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+                    (1..persona.core.domain.compareruns.COMPARE_MAX_RUNS).forEach { count ->
+                        JChip(
+                            text = count.toString(),
+                            selected = state.runCount == count,
+                            onClick = if (editable) ({ model.runTimes(count) }) else null,
+                            modifier = Modifier.testTag("newAgent.runs.$count"),
+                        )
+                    }
+                }
+                if (state.runCount > 1) {
+                    Text(
+                        text = stringResource(R.string.agents_new_runs_hint, state.runCount),
+                        style = PersonaTheme.type.caption,
+                        color = PersonaTheme.palette.ink2,
+                        modifier = Modifier.testTag("newAgent.runs.hint"),
+                    )
+                }
+            }
         }
     } }
     if (state.tiers.isNotEmpty()) {
@@ -378,10 +562,26 @@ private fun LazyListScope.newAgentItems(
             // Nothing of it to pick here: its radio is off and the hub's words say why, in full (they say what to change).
             // How to fix, under them so they keep the row's width at every text size, opens its page in Settings, where
             // "Computers" has the switch (the web's New Agent panel, #8122).
-            JRow(u.title, Modifier.testTag("newAgent.leftOut"),
-                subtitle = listOfNotNull(u.reason.trim().takeIf(String::isNotEmpty), AgentModelPanel.engineId(u.agent).takeUnless { it == PaseoAgent }?.agentLabel())
+            val engine = AgentModelPanel.unavailableAgentType(u.kind, u.agent)
+            val isDirectApi = u.kind.equals(AgentModelPanel.DIRECT_API_ENGINE, ignoreCase = true) ||
+                AgentModelPanel.isDirectApiEngine(engine)
+            val engineLabel = when {
+                isDirectApi -> stringResource(DesignR.string.designsystem_modelpanel_direct_api)
+                engine == PaseoAgent -> null
+                else -> engine.agentLabel()
+            }
+            JRow(
+                u.title,
+                Modifier.testTag("newAgent.leftOut"),
+                subtitle = listOfNotNull(u.reason.trim().takeIf(String::isNotEmpty), engineLabel)
                     .joinToString("\n"),
-                subtitleLines = Int.MAX_VALUE, leading = { JRadio(false, null, enabled = false) }, chevron = false)
+                subtitleLines = Int.MAX_VALUE,
+                titleAccessory = if (isDirectApi) ({
+                    JDirectApiTag()
+                }) else null,
+                leading = { JRadio(false, null, enabled = false) },
+                chevron = false,
+            )
             fix?.let { open ->
                 JTextButton(stringResource(R.string.agents_launcher_help_how), { open(u.name) },
                     Modifier.align(Alignment.End).padding(end = rowPadding), enabled = launcherEditable)
@@ -398,6 +598,7 @@ private fun LazyListScope.newAgentItems(
                 defaultPlanner = defaults?.planner,
                 defaultExecutor = defaults?.executor,
                 enabled = launcherEditable,
+                focusInvalidRequest = orchestratorFocusRequest,
                 onChange = model::orchestrator,
             )
         }
@@ -406,12 +607,25 @@ private fun LazyListScope.newAgentItems(
     // everything where it lists that too, and only the efforts its model lists; never Claude Code's five modes or the
     // choice remembered for them. One with its own approval alone shows no mode, one whose model lists none no effort.
     state.providerModes?.let { listed -> item("provider-options") {
-        val choices = listOf("" to R.string.agents_mode_follow) + permissionModes.filter { (id, _) -> id.isNotEmpty() && id != "default" && id in listed }
-        if (choices.size > 1) {
-            val bypass = state.providerMode == "bypassPermissions"
-            ChoiceMenu(stringResource(R.string.agents_new_permission_mode), state.providerMode.takeIf { it in listed }.orEmpty(), choices, launcherEditable, model::providerMode)
-            Text(stringResource(if (bypass) R.string.agents_new_bypass_warning else R.string.agents_new_provider_mode_hint),
-                color = if (bypass) PersonaTheme.palette.cautionText else PersonaTheme.palette.ink2, style = PersonaTheme.type.caption)
+        val resources = agentResources()
+        val rawChoices = listOf("" to R.string.agents_mode_follow) + permissionModes.filter { (id, _) -> id.isNotEmpty() && id != "default" && id in listed }
+        if (rawChoices.size > 1) {
+            val selected = state.providerMode.takeIf { it in listed }.orEmpty()
+            val resolved = state.resolvedDefaultPermissionMode
+            val choices = labeledPermissionChoices(resources, rawChoices, resolved)
+            LabeledChoiceMenu(
+                stringResource(R.string.agents_new_permission_mode),
+                selected,
+                choices,
+                launcherEditable,
+                model::providerMode,
+                modifier = Modifier.testTag("newAgent.permissionMode"),
+            )
+            PermissionModeHintLine(
+                selectedMode = selected,
+                resolvedDefaultMode = resolved,
+                providerFallback = true,
+            )
         }
         val efforts = state.providerEfforts
         if (efforts.isNotEmpty() && !state.isOrchestratorActive) ChoiceMenu(stringResource(R.string.agents_new_effort), state.providerEffort, effortChoices(efforts), launcherEditable, model::providerEffort)
@@ -421,8 +635,22 @@ private fun LazyListScope.newAgentItems(
         if (efforts.isNotEmpty()) ChoiceMenu(stringResource(R.string.agents_new_effort), state.providerEffort, effortChoices(efforts), launcherEditable, model::providerEffort)
     }
     if (state.claudeModes) item("claude-options") {
-        ChoiceMenu(stringResource(R.string.agents_new_permission_mode), state.selection.mode, permissionModes, launcherEditable) { model.selection(state.selection.copy(mode = it)) }
-        if (state.selection.mode == "bypassPermissions") Text(stringResource(R.string.agents_new_bypass_warning), color = PersonaTheme.palette.cautionText, style = PersonaTheme.type.caption)
+        val resources = agentResources()
+        val resolved = state.resolvedDefaultPermissionMode
+        val choices = labeledPermissionChoices(resources, permissionModes, resolved)
+        LabeledChoiceMenu(
+            stringResource(R.string.agents_new_permission_mode),
+            state.selection.mode,
+            choices,
+            launcherEditable,
+            { model.selection(state.selection.copy(mode = it)) },
+            modifier = Modifier.testTag("newAgent.permissionMode"),
+        )
+        PermissionModeHintLine(
+            selectedMode = state.selection.mode,
+            resolvedDefaultMode = resolved,
+            providerFallback = false,
+        )
         // Only the levels the model that will run takes; none: it has no effort setting.
         val efforts = state.modelEfforts
         if (!state.isOrchestratorActive) {
@@ -473,7 +701,9 @@ private fun followSummary(res: Resources, state: NewAgentState): String {
     val eff = detail.purpose.effective
     val effIsOrch = state.configuredLauncher?.agentType == "agy" &&
         OrchestratorModelLogic.isOrchestratorModelId(eff.model)
-    val summary = if (effIsOrch) {
+    val separator = res.getString(R.string.agents_new_summary_separator)
+    val notConfigured = res.getString(R.string.agents_new_not_configured)
+    val baseSummary = if (effIsOrch) {
         val orchSummary = OrchestratorModelLogic.formatSummary(
             config = eff.orchestrator,
             models = state.modelList?.models.orEmpty(),
@@ -486,11 +716,19 @@ private fun followSummary(res: Resources, state: NewAgentState): String {
             },
             eff.model?.takeIf { it.isNotBlank() },
             orchSummary,
-        ).joinToString(res.getString(R.string.agents_new_summary_separator))
-            .ifEmpty { res.getString(R.string.agents_new_not_configured) }
+        ).joinToString(separator)
+            .ifEmpty { notConfigured }
     } else {
-        detail.purpose.summaryParts(detail.providers).joinToString(res.getString(R.string.agents_new_summary_separator))
-            .ifEmpty { res.getString(R.string.agents_new_not_configured) }
+        detail.purpose.summaryParts(detail.providers).joinToString(separator)
+            .ifEmpty { notConfigured }
+    }
+    val resolvedMode = state.resolvedDefaultPermissionMode
+    val followingPermissionDefault = (state.claudeModes && state.selection.mode.isEmpty()) ||
+        (state.providerModes != null && state.providerMode.isEmpty())
+    val summary = if (baseSummary != notConfigured && resolvedMode != null && followingPermissionDefault) {
+        baseSummary + separator + resolvedPermissionModeLabel(res, resolvedMode)
+    } else {
+        baseSummary
     }
     val provider = detail.purpose.effective.provider.orEmpty()
     val missing = provider.startsWith("launcher.") && state.launchers.isNotEmpty() && state.configuredLauncher == null
@@ -500,11 +738,20 @@ private fun followSummary(res: Resources, state: NewAgentState): String {
 }
 
 @Composable
-private fun NewAgentFooter(state: NewAgentState, model: NewAgentViewModel, machines: List<Machine>, online: Boolean, modifier: Modifier) {
+private fun NewAgentFooter(
+    state: NewAgentState,
+    model: NewAgentViewModel,
+    online: Boolean,
+    blocker: NewAgentStartBlocker?,
+    modifier: Modifier,
+    onLocateBlocker: ((NewAgentStartBlocker) -> Unit)? = null,
+) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp.dense)) {
         if (state.pending != null) PendingBadge(if (state.starting) PendingStatus.Verifying else PendingStatus.Unconfirmed)
         state.error?.let { Text(it.resolve(), color = PersonaTheme.palette.ink2, style = PersonaTheme.type.callout) }
-        if (!online) Text(stringResource(R.string.agents_new_offline_footer), color = PersonaTheme.palette.ink2, style = PersonaTheme.type.callout)
+        if (state.browsing && !online) {
+            Text(stringResource(R.string.agents_new_offline_footer), color = PersonaTheme.palette.ink2, style = PersonaTheme.type.callout)
+        }
         // Where this start goes when the computer starts new Agents as Orca chats (#17650): said over Start
         state.opensAsOrcaChat?.takeIf { state.pending == null && !state.browsing }?.let {
             Text(stringResource(if (it.dropped) R.string.agents_new_opens_orca_chat_own else R.string.agents_new_opens_orca_chat, it.title),
@@ -514,27 +761,73 @@ private fun NewAgentFooter(state: NewAgentState, model: NewAgentViewModel, machi
         state.hostDropped?.takeIf { state.pending == null && !state.browsing }?.let {
             Text(it.resolve(), Modifier.testTag("newAgent.hostDropped"), color = PersonaTheme.palette.ink2, style = PersonaTheme.type.callout)
         }
-        if (state.presetNeedsModels) Text(stringResource(R.string.agents_new_preset_loading),
-            Modifier.testTag("newAgent.presetLoading"), color = PersonaTheme.palette.ink2, style = PersonaTheme.type.callout)
-        // What the attachments hold Start back for (iOS `notReadyReason`): uploads still going, a failed one, a launcher that takes none.
-        if (state.pending == null && !state.browsing) state.attachmentsHold?.let {
-            Text(it.resolve(), Modifier.testTag("newAgent.attachHold"), color = PersonaTheme.palette.ink2, style = PersonaTheme.type.callout)
+        if (!state.browsing && blocker != null) {
+            NewAgentStartBlockerBanner(
+                blocker = blocker,
+                onLocate = onLocateBlocker?.takeIf { blocker.target != null && !blocker.transient }?.let { locate -> { locate(blocker) } },
+            )
         }
         if (state.browsing) {
             JButton(stringResource(R.string.agents_new_use_directory), { model.closeBrowser(use = true) }, enabled = state.browser != null && !state.loading, modifier = Modifier.fillMaxWidth())
         } else {
-            JButton(stringResource(if (state.pending != null) R.string.agents_new_retry_check else R.string.agents_new_start), model::submit, loading = state.starting,
-                enabled = online && !state.starting && !state.loading && !state.hostLoading && !state.presetNeedsModels && state.initialized && (state.pending != null || startable(state, machines)),
+            val startLabel = when {
+                state.pending != null -> stringResource(R.string.agents_new_retry_check)
+                state.runCount > 1 -> stringResource(R.string.agents_new_start_runs, state.runCount)
+                else -> stringResource(R.string.agents_new_start)
+            }
+            JButton(startLabel, model::submit, loading = state.starting,
+                enabled = !state.starting && blocker == null,
                 modifier = Modifier.fillMaxWidth())
         }
     }
 }
 
-/** A folder, a launcher or the configuration to follow, an online machine, a first message when required, and attachments ready to go. */
+@Composable
+private fun NewAgentStartBlockerBanner(
+    blocker: NewAgentStartBlocker,
+    onLocate: (() -> Unit)?,
+) {
+    val text = blocker.message.resolve()
+    val (inlineTone, icon) = when (blocker.tone) {
+        NewAgentStartBlockerTone.Busy -> InlineTone.Busy to null
+        NewAgentStartBlockerTone.Info -> InlineTone.Busy to PersonaIcons.info
+        NewAgentStartBlockerTone.Error -> InlineTone.Failed to null
+    }
+    val locateLabel = stringResource(R.string.agents_new_blocker_locate)
+    val statusModifier = if (onLocate != null) {
+        Modifier
+            .clip(PersonaTheme.shapes.controlShape)
+            .heightIn(min = Tokens.MinTouch.android)
+            .clickable(role = Role.Button, onClickLabel = locateLabel, onClick = onLocate)
+    } else {
+        Modifier
+    }
+    val trailing: (@Composable () -> Unit)? = if (onLocate != null) {
+        {
+            val tint = if (inlineTone == InlineTone.Failed) PersonaTheme.palette.danger.text else PersonaTheme.palette.ink3
+            JIcon(PersonaIcons.disclosure, null, size = Tokens.Size.markS, tint = tint, decorative = true)
+        }
+    } else null
+    val banner: @Composable () -> Unit = {
+        JInlineStatus(
+            text = text,
+            modifier = statusModifier.testTag("newAgent.startBlocker"),
+            tone = inlineTone,
+            icon = icon,
+            action = trailing,
+        )
+    }
+    val legacyTag = blocker.legacyTag
+    if (legacyTag != null) {
+        Box(Modifier.testTag(legacyTag)) { banner() }
+    } else {
+        banner()
+    }
+}
+
+/** A folder, a launcher or the configuration to follow, an online machine, valid Orchestrator roles, a first message when required, and attachments ready to go. */
 internal fun startable(state: NewAgentState, machines: List<Machine>): Boolean =
-    !state.presetNeedsModels && !state.orchestratorProblem && state.selection.cwd.isNotBlank() && (state.selection.launcher.isNotBlank() || state.following) &&
-        machines.any { it.id == state.machineId && it.online } &&
-        (!state.promptRequired || state.prompt.isNotBlank() || usableForward(state.context) != null) && state.attachmentsHold == null
+    firstStartBlocker(state, machines) == null
 
 internal fun String.agentLabel() = when {
     this == "claude" -> "Claude Code"
@@ -551,18 +844,118 @@ internal fun String.agentLabel() = when {
 internal fun agentTypeTitle(type: String): String =
     if (type == PaseoAgent) stringResource(R.string.agents_new_type_other) else type.agentLabel()
 
-/** A launcher row's line naming what it runs; none for a Paseo provider ([PaseoAgent]), whose own name says it (#8143). */
-internal fun launcherAgentLine(launcher: AgentLauncher): String? = launcher.agentType.takeUnless { it == PaseoAgent }?.agentLabel()
+/** A launcher row's line naming what it runs; descriptor display name wins, none for a Paseo provider ([PaseoAgent], #8143). */
+internal fun launcherAgentLine(launcher: AgentLauncher): String? =
+    launcher.driver?.displayName?.trim()?.takeIf(String::isNotEmpty)
+        ?: launcher.agentType.takeUnless { it == PaseoAgent }?.agentLabel()
 internal val permissionModes = listOf("" to R.string.agents_mode_follow, "default" to R.string.agents_mode_default,
     "acceptEdits" to R.string.agents_mode_accept_edits, "plan" to R.string.agents_mode_plan, "auto" to R.string.agents_mode_auto,
     "bypassPermissions" to R.string.agents_mode_bypass)
 internal val effortLevels = listOf("" to R.string.agents_mode_follow, "low" to R.string.agents_effort_low, "medium" to R.string.agents_effort_medium,
     "high" to R.string.agents_effort_high, "xhigh" to R.string.agents_effort_xhigh, "max" to R.string.agents_effort_max)
+internal val effortLabelRes: Map<String, Int> = mapOf(
+    "" to R.string.agents_mode_follow,
+    "minimal" to persona.feature.chat.R.string.chat_modes_effort_minimal,
+    "low" to R.string.agents_effort_low,
+    "medium" to R.string.agents_effort_medium,
+    "high" to R.string.agents_effort_high,
+    "xhigh" to R.string.agents_effort_xhigh,
+    "max" to R.string.agents_effort_max,
+    "ultra" to persona.feature.chat.R.string.chat_modes_effort_ultra,
+)
+
+internal fun resolvedPermissionModeLabel(res: Resources, id: String): String {
+    val resId = permissionModes.firstOrNull { it.first == id }?.second
+    return if (resId != null && resId != 0) res.getString(resId) else id
+}
+
+internal fun resolvedPermissionModeDetail(res: Resources, id: String): String = when (id) {
+    "default" -> res.getString(persona.feature.chat.R.string.chat_modes_default_detail)
+    "acceptEdits" -> res.getString(persona.feature.chat.R.string.chat_modes_accept_edits_detail)
+    "plan" -> res.getString(persona.feature.chat.R.string.chat_modes_plan_detail)
+    "auto" -> res.getString(persona.feature.chat.R.string.chat_modes_auto_detail)
+    "bypassPermissions" -> res.getString(persona.feature.chat.R.string.chat_modes_bypass_detail_running)
+    else -> ""
+}
+
+internal fun labeledPermissionChoices(
+    res: Resources,
+    options: List<Pair<String, Int>>,
+    resolvedDefaultMode: String?,
+): List<Pair<String, String>> = options.map { (id, labelRes) ->
+    val label = when {
+        id.isEmpty() && !resolvedDefaultMode.isNullOrBlank() ->
+            res.getString(R.string.agents_mode_follow_resolved, resolvedPermissionModeLabel(res, resolvedDefaultMode))
+        labelRes != 0 -> res.getString(labelRes)
+        else -> id
+    }
+    id to label
+}
+
+@Composable
+private fun PermissionModeHintLine(
+    selectedMode: String,
+    resolvedDefaultMode: String?,
+    providerFallback: Boolean,
+) {
+    val resources = agentResources()
+    val effectiveMode = selectedMode.ifEmpty { resolvedDefaultMode.orEmpty() }
+    val caution = effectiveMode == "bypassPermissions"
+    val text = when {
+        selectedMode == "bypassPermissions" -> stringResource(R.string.agents_new_bypass_warning)
+        selectedMode.isEmpty() && !resolvedDefaultMode.isNullOrBlank() -> {
+            val modeLabel = resolvedPermissionModeLabel(resources, resolvedDefaultMode)
+            val detail = resolvedPermissionModeDetail(resources, resolvedDefaultMode)
+            if (detail.isNotEmpty()) {
+                stringResource(R.string.agents_new_permission_mode_resolved, modeLabel, detail)
+            } else {
+                modeLabel
+            }
+        }
+        providerFallback -> stringResource(R.string.agents_new_provider_mode_hint)
+        else -> stringResource(R.string.agents_new_permission_mode_hint)
+    }
+    Text(
+        text = text,
+        modifier = Modifier.testTag("newAgent.permissionModeHint"),
+        color = if (caution) PersonaTheme.palette.cautionText else PersonaTheme.palette.ink2,
+        style = PersonaTheme.type.caption,
+    )
+}
+
+@Composable
+private fun LabeledChoiceMenu(
+    title: String,
+    value: String,
+    options: List<Pair<String, String>>,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val display = options.firstOrNull { it.first == value }?.second ?: value
+    val useSubtitle = display.length > 16
+    JRow(
+        title,
+        modifier = modifier,
+        subtitle = if (useSubtitle) display else null,
+        subtitleLines = 2,
+        value = if (useSubtitle) null else display,
+        enabled = enabled,
+        onClick = { expanded = true },
+    )
+    if (expanded) JActionSheet(
+        options.map { (id, label) -> JAction(label, checked = id == value, onClick = { onSelect(id) }) },
+        { expanded = false },
+        title = title,
+    )
+}
 
 @Composable
 private fun ChoiceMenu(title: String, value: String, options: List<Pair<String, Int>>, enabled: Boolean, onSelect: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-    JRow(title, value = options.firstOrNull { it.first == value }?.second?.let { stringResource(it) } ?: value, enabled = enabled, onClick = { expanded = true })
-    if (expanded) JActionSheet(options.map { (id, label) -> JAction(stringResource(label), checked = id == value, onClick = { onSelect(id) }) },
+    val display = options.firstOrNull { it.first == value }?.let { (id, resId) -> if (resId != 0) stringResource(resId) else id } ?: value
+    JRow(title, value = display, enabled = enabled, onClick = { expanded = true })
+    if (expanded) JActionSheet(options.map { (id, label) -> JAction(if (label != 0) stringResource(label) else id, checked = id == value, onClick = { onSelect(id) }) },
         { expanded = false }, title = title)
 }

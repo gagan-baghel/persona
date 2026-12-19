@@ -13,7 +13,7 @@ func (h *Hub) gate(next http.Handler) http.Handler {
 	}
 	h.checkPlainPeers()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.TLS == nil && !h.cfg.Security.AllowPublicPlaintext && h.sourceOf(r) == sourcePublic && !h.plainPeerRequest(r) {
+		if r.TLS == nil && !h.cfg.Security.AllowPublicPlaintext && h.sourceOf(r) == sourcePublic && !h.httpProxyTransport(r) && !h.plainPeerRequest(r) {
 			h.noteGatewayPlaintext(r)
 			h.securityError(w, r, http.StatusForbidden, "tls_required", 0)
 			return

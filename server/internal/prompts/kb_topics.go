@@ -17,9 +17,11 @@ type KBTopicRef struct {
 // compressed context.
 type KBTopicDistillInput struct {
 	Language string // Instruction language; source fields remain unchanged.
-	Project  bool
-	Name     string
-	Goal     string
+	// Today is the owner's day (YYYY-MM-DD, in their zone): what dates written without a year are read against.
+	Today   string
+	Project bool
+	Name    string
+	Goal    string
 	// A project's timeline lines From–To (1-based) of Total.
 	Lines           []string
 	From, To, Total int

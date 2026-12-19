@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/osproc"
 )
 
 // TestSupervisorHelper is not a test: the tests below run this binary as the programs the supervisor looks after.
@@ -49,6 +50,34 @@ func TestSupervisorHelper(t *testing.T) {
 		fmt.Println(child.Process.Pid)
 		time.Sleep(time.Minute)
 		os.Exit(0)
+	case "supervisor-breakaway": // killWithMe, verify 0x2800, start one normal child and one breakaway child
+		if err := killWithMe(); err != nil {
+			fmt.Println("error", err)
+			os.Exit(1)
+		}
+		if err := osproc.CheckRunnerBreakaway(); err != nil {
+			fmt.Println("error", err)
+			os.Exit(1)
+		}
+		_, flags, err := osproc.CurrentJobLimitFlags()
+		if err != nil {
+			fmt.Println("error", err)
+			os.Exit(1)
+		}
+		normal := exec.Command(os.Args[0], "-test.run=TestSupervisorHelper")
+		normal.Env = append(os.Environ(), "SUPERVISE_TEST_ROLE=sleep")
+		if err := normal.Start(); err != nil {
+			fmt.Println("error", err)
+			os.Exit(1)
+		}
+		detached := osproc.RunnerCommand(os.Args[0], []string{"-test.run=TestSupervisorHelper"}, "breakaway-child")
+		detached.Env = append(os.Environ(), "SUPERVISE_TEST_ROLE=sleep")
+		if err := osproc.StartRunnerCommand(detached); err != nil {
+			fmt.Println("error", err)
+			os.Exit(1)
+		}
+		fmt.Printf("%d %d 0x%08x\n", normal.Process.Pid, detached.Process.Pid, flags)
+		select {}
 	case "sleep":
 		time.Sleep(time.Minute)
 		os.Exit(0)
@@ -205,5 +234,82 @@ func TestWhatTheSupervisorStartsEndsWithIt(t *testing.T) {
 	_ = sup.Wait()
 	if ev, _ := windows.WaitForSingleObject(child, 10_000); ev != windows.WAIT_OBJECT_0 {
 		t.Fatal("the child outlived the supervisor")
+	}
+}
+
+// A session host launched with CREATE_BREAKAWAY_FROM_JOB (osproc.RunnerCommand) breaks away from killWithMe's
+// Job Object (0x2800) and survives when the supervisor ends, while a normal child is still terminated with it.
+func TestSupervisorJobAllowsBreakawayChildToSurvive(t *testing.T) {
+	if supervisorJobLimitFlags != (windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK) {
+		t.Fatalf("supervisorJobLimitFlags = 0x%08x, want 0x%08x",
+			supervisorJobLimitFlags, windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE|windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK)
+	}
+	sup := exec.Command(os.Args[0], "-test.run=TestSupervisorHelper")
+	sup.Env = append(os.Environ(), "SUPERVISE_TEST_ROLE=supervisor-breakaway")
+	out, err := sup.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sup.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer sup.Process.Kill()
+	line, err := bufio.NewReader(out).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(line)
+	if len(fields) != 3 {
+		t.Fatalf("supervisor-breakaway said %q", line)
+	}
+	normalPID, err := strconv.Atoi(fields[0])
+	if err != nil {
+		t.Fatalf("normal pid in %q: %v", line, err)
+	}
+	breakawayPID, err := strconv.Atoi(fields[1])
+	if err != nil {
+		t.Fatalf("breakaway pid in %q: %v", line, err)
+	}
+	flags, err := strconv.ParseUint(strings.TrimPrefix(fields[2], "0x"), 16, 32)
+	if err != nil {
+		t.Fatalf("limit flags in %q: %v", line, err)
+	}
+	if uint32(flags)&supervisorJobLimitFlags != supervisorJobLimitFlags {
+		t.Fatalf("job limit flags = 0x%08x, want 0x%08x", flags, supervisorJobLimitFlags)
+	}
+
+	normalHandle, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_TERMINATE, false, uint32(normalPID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = windows.TerminateProcess(normalHandle, 0)
+		_ = windows.CloseHandle(normalHandle)
+	})
+
+	breakawayHandle, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(breakawayPID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = windows.TerminateProcess(breakawayHandle, 0)
+		_ = windows.CloseHandle(breakawayHandle)
+	})
+
+	if err := sup.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, out)
+	_ = sup.Wait()
+
+	if ev, _ := windows.WaitForSingleObject(normalHandle, 10_000); ev != windows.WAIT_OBJECT_0 {
+		t.Fatal("normal child outlived the supervisor")
+	}
+	if ev, _ := windows.WaitForSingleObject(breakawayHandle, 0); ev != uint32(windows.WAIT_TIMEOUT) {
+		t.Fatal("breakaway child died when the supervisor exited")
+	}
+	var exitCode uint32
+	if err := windows.GetExitCodeProcess(breakawayHandle, &exitCode); err != nil || exitCode != 259 {
+		t.Fatalf("breakaway child exitCode = %d (err=%v), want 259 (STILL_ACTIVE)", exitCode, err)
 	}
 }

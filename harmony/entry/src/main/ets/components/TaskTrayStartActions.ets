@@ -6,6 +6,7 @@ import { ClientModel } from '../models/ClientModel';
 import { TaskStartRecovery } from '../models/TaskStartRecovery';
 import { ResourceRow, Wire } from '../models/Wire';
 import { TaskStartupQuestionCard } from './TaskStartupQuestionCard';
+import { nativeEnvironment } from '../platform/NativeEnvironment';
 
 @ComponentV2
 export struct TaskTrayStartActions {
@@ -35,7 +36,7 @@ export struct TaskTrayStartActions {
       primaryButton:{value:tr('cancel'),action:()=>{}},secondaryButton:{value:tr('remove'),action:apply}});
   }
   @Builder action(key:string,label:string) {
-    Button(label,{type:ButtonType.Capsule}).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13))
+    Button(label,{type:ButtonType.Capsule}).fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption'))
       .constraintSize({minHeight:30}).padding({left:10,right:10}).backgroundColor(key==='remove' ? Colors.control : Colors.link)
       .responseRegion({ x: 0, y: -7, width: '100%', height: Tokens.controlBar })
       .fontColor(key==='remove' ? Colors.ink : Color.White).enabled(this.recovery.canAct(key==='remove'?'remove':'retry'))
@@ -47,7 +48,7 @@ export struct TaskTrayStartActions {
       if (this.recovery.question) TaskStartupQuestionCard({recovery:this.recovery,question:this.recovery.question!})
       if (this.recovery.alternative) this.action('retry-launcher',tr('task_recovery_instead').replace('{launcher}',this.recovery.alternative))
       Row({space:6}) { this.action('retry',tr('retry')); this.action('remove',tr('remove')) }
-      if (this.recovery.statusMessage() && !this.recovery.question) Text(tr(this.recovery.statusMessage())).fontSize(13).fontColor(Colors.secondary)
+      if (this.recovery.statusMessage() && !this.recovery.question) Text(tr(this.recovery.statusMessage())).fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontColor(Colors.secondary)
     }.width('100%').padding({left:36,right:12,bottom:6}).alignItems(HorizontalAlign.Start)
   }
 }

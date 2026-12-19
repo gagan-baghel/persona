@@ -1,11 +1,9 @@
-"""AGENTS.md is CLAUDE.md through a symlink (#12723).
+"""Each AGENTS.md links to the CLAUDE.md in its own directory (#12723, #31805).
 
-Agents that read AGENTS.md rather than CLAUDE.md get the repository's rules from the same file, with no second copy to
-drift or to conflict on every edit. The test reads what git records for the two paths, not the checkout: a checkout
-without symlink support (Windows with core.symlinks off) holds a plain file whose text is the link's target, and git
-still records the link, so that checkout passes the same way.
+Read the Git index so the same checks work on systems without symlink support. With core.symlinks off,
+the checkout holds a plain file containing the target name while Git still records the symlink.
 """
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import os
 import subprocess
 import tempfile
@@ -29,36 +27,48 @@ def git(root, *args, data=None):
                           timeout=30).stdout
 
 
-def index_entries(root, path):
-    """(mode, object, stage) of each index entry git ls-files -s lists for exactly this path (one unless it is
-    unmerged)."""
-    found = []
-    for record in git(root, "ls-files", "-s", "-z", "--", path).decode("utf-8", "surrogateescape").split("\0"):
-        meta, _, name = record.partition("\t")
-        if name == path:
+def index_entries(root):
+    """Read the mode and blob of each guide. All stages of a conflict are nonzero."""
+    entries = {}
+    listing = git(root, "ls-files", "-s", "-z", "--", f":(glob)**/{LINK}", f":(glob)**/{TARGET}")
+    for record in listing.decode("utf-8", "surrogateescape").split("\0"):
+        if record:
+            meta, name = record.split("\t", 1)
             mode, blob, stage = meta.split()
-            found.append((mode, blob, stage))
-    return found
+            entries[PurePosixPath(name)] = (mode, blob) if stage == "0" else ("unmerged", None)
+    return entries
 
 
 def problems(root=ROOT):
-    """What is wrong with AGENTS.md and CLAUDE.md as root's index records them; empty when AGENTS.md is a symlink
-    whose target is exactly CLAUDE.md and CLAUDE.md is a regular file."""
+    """Require the root pair and check every directory where either guide is tracked."""
     found = []
-    link = index_entries(root, LINK)
-    if not link:
-        found.append(f"{LINK} is not tracked: {FIX}")
-    elif len(link) > 1:
-        found.append(f"{LINK} is unmerged: {FIX}")
-    elif link[0][0] != SYMLINK:
-        found.append(f"{LINK} is recorded with mode {link[0][0]}, not as a symlink ({SYMLINK}), so it is a copy "
-                     f"that drifts from {TARGET}: {FIX}")
-    else:
-        target = git(root, "cat-file", "-p", link[0][1])
-        if target != TARGET.encode():
-            found.append(f"{LINK} points to {target.decode('utf-8', 'replace')!r}, not exactly {TARGET!r}: {FIX}")
-    if [mode for mode, _, _ in index_entries(root, TARGET)] != [REGULAR]:
-        found.append(f"{TARGET} is not tracked as a regular file ({REGULAR}), so {LINK} points at no rules")
+    entries = index_entries(root)
+    directories = {path.parent for path in entries}
+    directories.add(PurePosixPath("."))
+    for directory in sorted(directories):
+        link, target = directory / LINK, directory / TARGET
+        fix = f"from {directory}, {FIX}" if directory.parts else FIX
+        mode, blob = entries.get(link, (None, None))
+        if mode is None:
+            found.append(f"{link} is not tracked: {fix}")
+        elif mode == "unmerged":
+            found.append(f"{link} is unmerged: {fix}")
+        elif mode != SYMLINK:
+            found.append(f"{link} is recorded with mode {mode}, not as a symlink ({SYMLINK}): {fix}")
+        else:
+            dest = git(root, "cat-file", "-p", blob)
+            if dest != TARGET.encode():
+                found.append(f"{link} points to {dest.decode('utf-8', 'replace')!r}, not exactly {TARGET!r}: {fix}")
+
+        mode, blob = entries.get(target, (None, None))
+        if mode != REGULAR:
+            found.append(f"{target} is not tracked as a regular file ({REGULAR}), so {link} points at no rules")
+        elif directory.parts:
+            # The existing server domain guide is 48 lines. The root has its own size ratchet.
+            limit = 48 if directory == PurePosixPath("server/internal") else 40
+            lines = len(git(root, "cat-file", "-p", blob).splitlines())
+            if lines > limit:
+                found.append(f"{target} has {lines} lines, limit {limit}. Move details to the topic docs.")
     return found
 
 
@@ -90,6 +100,25 @@ class AgentsMdTests(unittest.TestCase):
         # What git writes when it cannot make a symlink: a plain file holding the target's name.
         (root / LINK).write_text(TARGET)
         self.assertEqual([], problems(root))
+
+    def test_nested_guides_need_their_own_pair_in_both_directions(self):
+        root = self.repository(link=(SYMLINK, TARGET))
+        self.record(root, "one/deep/CLAUDE.md", REGULAR, "# Rules\n")
+        self.record(root, "two/AGENTS.md", SYMLINK, TARGET)
+        found = problems(root)
+        self.assertEqual(2, len(found), found)
+        self.assertIn("one/deep/AGENTS.md is not tracked", found[0])
+        self.assertIn("two/CLAUDE.md is not tracked", found[1])
+
+    def test_nested_guides_must_link_locally_and_stay_short(self):
+        root = self.repository(link=(SYMLINK, TARGET))
+        self.record(root, "sub/CLAUDE.md", REGULAR, "line\n" * 40)
+        self.record(root, "sub/AGENTS.md", SYMLINK, "../CLAUDE.md")
+        self.assertIn("sub/AGENTS.md points to", problems(root)[0])
+        self.record(root, "sub/AGENTS.md", SYMLINK, TARGET)
+        self.assertEqual([], problems(root))
+        self.record(root, "sub/CLAUDE.md", REGULAR, "line\n" * 41)
+        self.assertIn("sub/CLAUDE.md has 41 lines", problems(root)[0])
 
     def test_a_copy_another_target_or_no_link_is_caught(self):
         cases = {

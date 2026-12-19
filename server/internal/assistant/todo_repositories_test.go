@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -190,11 +192,7 @@ func TestTodoRepositoryToolsExposeLinkRoles(t *testing.T) {
 }
 
 func TestTodoRepositoryAgentReportsUseUnifiedStore(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	s, f := newQuietServiceOn(t, repositorystore.New(database))
 	todo := agentTask(t, s, f)
 	text := "Opened https://github.com/example/web/pull/7 and https://github.com/example/web/pull/8; https://gitlab.example.com/team/api/-/merge_requests/7"
@@ -233,11 +231,7 @@ func TestTodoRepositoryAgentReportsUseUnifiedStore(t *testing.T) {
 }
 
 func TestAgentRepositoryToolsStayOnTheirOwnTodo(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	e := newTodoEnv(t, database)
 	e.f.setSessions("box", proto.Session{SessionID: "linked"}, proto.Session{SessionID: "idle"})
 	own, other := e.create("Related work").ID, e.create("Other work").ID
@@ -269,11 +263,7 @@ func TestAgentRepositoryToolsStayOnTheirOwnTodo(t *testing.T) {
 }
 
 func TestTodoRepositoryReportsNotifyWithoutChangingLegacyProgress(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	s, f := newQuietServiceOn(t, repositorystore.New(database))
 	todo := agentTask(t, s, f)
 	first := "https://github.com/example/web/pull/7"
@@ -281,17 +271,17 @@ func TestTodoRepositoryReportsNotifyWithoutChangingLegacyProgress(t *testing.T) 
 	reply := artifactReportProof(f, todo, first, first)
 	s.advanceTaskReplyAt(t.Context(), todo, machine, session, first, reply.TS)
 	todo = todoNow(s, todo.ID)
-	todosTold(t, s)
+	todosToldNow(t, s)
 	before := strings.Count(f.eventTypes(), "todos")
 	reply = artifactReportProof(f, todo, "https://github.com/example/web/pull/8 "+first, first, "https://github.com/example/web/pull/8")
 	s.advanceTaskReplyAt(t.Context(), todo, machine, session, reply.Text, reply.TS)
-	todosTold(t, s)
+	todosToldNow(t, s)
 	after := strings.Count(f.eventTypes(), "todos")
 	if after <= before {
 		t.Fatal("new association with unchanged legacy stage/PR sent no update")
 	}
 	s.advanceTaskReplyAt(t.Context(), todo, machine, session, reply.Text, reply.TS)
-	todosTold(t, s)
+	todosToldNow(t, s)
 	if got := strings.Count(f.eventTypes(), "todos"); got != after {
 		t.Fatal("replayed links emitted another update", after, got)
 	}
@@ -307,15 +297,11 @@ func TestTodoRepositoryReportsNotifyWithoutChangingLegacyProgress(t *testing.T) 
 	if got := todoNow(s, todo.ID); got.Stage != "merge" || got.DoneAt != nil {
 		t.Fatal("metadata limit changed legacy progress", got)
 	}
-	todosTold(t, s)
+	todosToldNow(t, s)
 }
 
 func TestTodoRepositoryLegacyPRsImportOnceBeforeFirstEdit(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	s, _ := repositoryService(t, database)
 	todo, err := s.createPlainTodo(t.Context(), "Historic work", "", db.TodoEdit{})
 	if err != nil {
@@ -371,11 +357,7 @@ func TestTodoRepositoryLegacyPRsImportOnceBeforeFirstEdit(t *testing.T) {
 }
 
 func TestTodoRepositoryEmptyTodoNeedsNoCatalog(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	s, _ := repositoryService(t, database)
 	todo, err := s.createPlainTodo(t.Context(), "Plain work", "", db.TodoEdit{})
 	if err != nil {

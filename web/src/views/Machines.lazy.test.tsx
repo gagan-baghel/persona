@@ -3,7 +3,8 @@
 // Machines renders cards on mount while loading AddComputer, HelpDialog (ReadinessHelp), and MachineDeploy strictly on
 // demand via lazyDialog / lazyOverlay (no idle preload), leaving AddComputer.tsx, MachineDeploy.tsx, and Readiness.tsx
 // untouched.
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -13,24 +14,33 @@ import { resetManagerChoice, settleRosterDefault } from "../lib/manager-choice";
 import { resetRoster } from "../lib/managers";
 import type { Machine, Session } from "../lib/types";
 
-const mocks = vi.hoisted(() => ({
-  addComputerLoads: vi.fn(),
-  helpLoads: vi.fn(),
-  deployRenders: vi.fn(),
-}));
+const mocks = vi.hoisted(() => {
+  // each lazy module's load as an event the tests wait for: resolved once the real module is in
+  const loaded = () => {
+    let done = () => {};
+    const promise = new Promise<void>((resolve) => { done = resolve; });
+    return { promise, done: () => done() };
+  };
+  return { addComputerLoads: vi.fn(), helpLoads: vi.fn(), deployRenders: vi.fn(), addComputer: loaded(), help: loaded(), deploy: loaded() };
+});
 
 vi.mock("./machines/AddComputer", async (importOriginal) => {
   mocks.addComputerLoads();
-  return importOriginal<typeof import("./machines/AddComputer")>();
+  const real = await importOriginal<typeof import("./machines/AddComputer")>();
+  mocks.addComputer.done();
+  return real;
 });
 
 vi.mock("./assistant/ReadinessHelp", async (importOriginal) => {
   mocks.helpLoads();
-  return importOriginal<typeof import("./assistant/ReadinessHelp")>();
+  const real = await importOriginal<typeof import("./assistant/ReadinessHelp")>();
+  mocks.help.done();
+  return real;
 });
 
 vi.mock("./machines/MachineDeploy", async (importOriginal) => {
   const real = await importOriginal<typeof import("./machines/MachineDeploy")>();
+  mocks.deploy.done();
   return {
     ...real,
     MachineDeploy: (props: Parameters<typeof real.MachineDeploy>[0]) => {
@@ -74,11 +84,25 @@ const staticReadinessImport = /^import\s+(?!type\b)[^;]*from\s+["']\.\/assistant
 const staticMachineDeployImport = /^import\s+(?!type\b)[^;]*from\s+["']\.\/machines\/MachineDeploy["']/m;
 
 function sources(dir: string): string[] {
-  return readdirSync(dir).flatMap((name) => {
-    const p = join(dir, name);
-    if (statSync(p).isDirectory()) return sources(p);
-    return /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name) ? [p] : [];
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const p = join(dir, entry.name);
+    if (entry.isDirectory()) return sources(p);
+    return /\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name) ? [p] : [];
   });
+}
+
+/** Reads these files a few dozen at a time: one by one, two thousand opens took seconds on a busy machine and ran the
+ *  test past its timeout. */
+async function readAll(files: string[], width = 64): Promise<string[]> {
+  const out: string[] = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: width }, async () => {
+    while (next < files.length) {
+      const i = next++;
+      out[i] = await readFile(files[i], "utf8");
+    }
+  }));
+  return out;
 }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -90,11 +114,11 @@ const flush = async () => {
   for (let i = 0; i < 12; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 };
 
-const waitFor = async (check: () => unknown) => {
-  for (let i = 0; i < 80; i++) {
-    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
-    if (check()) return;
-  }
+/** Lets a lazy overlay draw once its module is in. It waits for the load itself (the mocks above), not a fixed number
+ *  of ticks: on a busy machine a real module load can outlast any fixed count. */
+const afterLoad = async (load: { promise: Promise<void> }) => {
+  await act(async () => { await load.promise; });
+  await flush();
 };
 
 beforeEach(async () => {
@@ -132,10 +156,10 @@ afterEach(async () => {
 });
 
 describe("Machines lazy dialog and deployment overlay boundaries", () => {
-  it("keeps AddComputer out of all static imports and keeps HelpDialog and MachineDeploy off Machines.tsx without idle preloading", () => {
-    for (const file of sources(rootDir)) {
-      expect(readFileSync(file, "utf8"), file).not.toMatch(staticAddComputerImport);
-    }
+  it("keeps AddComputer out of all static imports and keeps HelpDialog and MachineDeploy off Machines.tsx without idle preloading", async () => {
+    const files = sources(rootDir);
+    const texts = await readAll(files);
+    files.forEach((file, i) => expect(texts[i], file).not.toMatch(staticAddComputerImport));
     const source = readFileSync(resolve(__dirname, "Machines.tsx"), "utf8");
     expect(source).toMatch(/^import\s+type\s+\{\s*PendingComputer\s*\}\s+from\s+["']\.\/machines\/AddComputer["']/m);
     expect(source).not.toMatch(staticReadinessImport);
@@ -163,7 +187,7 @@ describe("Machines lazy dialog and deployment overlay boundaries", () => {
     const addButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === t("machines.add"));
     expect(addButton).toBeDefined();
     await act(async () => addButton!.click());
-    await waitFor(() => document.querySelector('[role="dialog"]'));
+    await afterLoad(mocks.addComputer);
 
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(t("machines-addcomputer.title"));
     expect(mocks.addComputerLoads).toHaveBeenCalledTimes(1);
@@ -177,7 +201,7 @@ describe("Machines lazy dialog and deployment overlay boundaries", () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
 
     await act(async () => addButton!.click());
-    await waitFor(() => document.querySelector('[role="dialog"]'));
+    await afterLoad(mocks.addComputer);
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(t("machines-addcomputer.title"));
     expect(mocks.addComputerLoads).toHaveBeenCalledTimes(1);
   });
@@ -196,7 +220,7 @@ describe("Machines lazy dialog and deployment overlay boundaries", () => {
     const addButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === t("machines.add"));
     expect(addButton).toBeDefined();
     await act(async () => addButton!.click());
-    await waitFor(() => document.querySelector('[role="dialog"]'));
+    await afterLoad(mocks.help);
 
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(t("assistant-readiness.help_add_title"));
     expect(mocks.helpLoads).toHaveBeenCalledTimes(1);
@@ -209,7 +233,7 @@ describe("Machines lazy dialog and deployment overlay boundaries", () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
 
     await act(async () => addButton!.click());
-    await waitFor(() => document.querySelector('[role="dialog"]'));
+    await afterLoad(mocks.help);
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(t("assistant-readiness.help_add_title"));
     expect(mocks.helpLoads).toHaveBeenCalledTimes(1);
   });
@@ -223,7 +247,7 @@ describe("Machines lazy dialog and deployment overlay boundaries", () => {
 
     fake.machines = [{ id: "node-1", name: "Build Node", online: true, can_deploy: true, node_mismatch: true }];
     await act(async () => root.render(<Machines onToggleSidebar={() => {}} />));
-    await waitFor(() => host.querySelector('[data-testid="deploy-details"]'));
+    await afterLoad(mocks.deploy);
 
     expect(mocks.deployRenders).toHaveBeenCalledWith("node-1");
     expect(host.textContent).toContain(t("lib-machine-deploy.redeploy"));
@@ -254,7 +278,7 @@ describe("Machines lazy dialog and deployment overlay boundaries", () => {
     const newCodeButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === t("machines.new_code"));
     expect(newCodeButton).toBeDefined();
     await act(async () => newCodeButton!.click());
-    await waitFor(() => document.querySelector('[role="dialog"]'));
+    await afterLoad(mocks.addComputer);
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(t("machines-addcomputer.title_again", { name: "Spare Mac" }));
   });
 

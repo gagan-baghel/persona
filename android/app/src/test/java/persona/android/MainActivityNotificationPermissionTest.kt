@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
-/** Notification permission is an explicit readiness action, never a startup, pairing or deep-link side effect. */
+/** Automatic notification requests belong to the one-time paired setup, not unrelated entry points. */
 class MainActivityNotificationPermissionTest {
     private val permissionRequests = listOf(
         Regex("""(?s)\.launch\s*\([^)]*POST_NOTIFICATIONS"""),
@@ -21,7 +21,7 @@ class MainActivityNotificationPermissionTest {
     }
 
     @Test
-    fun startupPairingAndDeepLinkSourcesDoNotRequestNotificationPermission() {
+    fun onlyPairedSetupOwnsAutomaticNotificationPermissionRequests() {
         val root = repositoryRoot(File("."))
         val appSources = listOf("main", "debug").flatMap { sourceSet ->
             File(root, "android/app/src/$sourceSet").walkTopDown()
@@ -32,12 +32,14 @@ class MainActivityNotificationPermissionTest {
         assertTrue("PairingScreen.kt must exist", pairing.isFile)
 
         // Readiness and phone tools live outside these roots and keep their explicit user-action permission flows.
+        val setup = File(root, "android/app/src/main/java/persona/android/platform/NotificationSetup.kt")
+        assertTrue("NotificationSetup.kt must exist", setup.isFile)
         val offenders = (appSources + pairing).filter { source ->
             val content = source.readText()
-            permissionRequests.any { it.containsMatchIn(content) }
+            source != setup && permissionRequests.any { it.containsMatchIn(content) }
         }
         assertTrue(
-            "Startup, Application, pairing and deep-link sources must not request notification permission: " +
+            "Only the paired setup may automatically request notification permission: " +
                 offenders.joinToString { it.relativeTo(root).path },
             offenders.isEmpty(),
         )
@@ -56,7 +58,7 @@ class MainActivityNotificationPermissionTest {
         val root = repositoryRoot(File("."))
         val content = File(root, "android/app/src/main/java/persona/android/MainActivity.kt").readText()
         for (forbidden in listOf("RequestPermission", "requestPermissions(")) {
-            assertFalse("MainActivity must leave runtime permissions to their explicit screens: $forbidden", forbidden in content)
+            assertFalse("MainActivity must leave runtime permission launchers to their owner: $forbidden", forbidden in content)
         }
     }
 }

@@ -1,0 +1,24 @@
+{
+  "manifest_version": 1,
+  "id": "cache-monitor",
+  "name": "Cache monitor",
+  "description": "See prompt cache hits and cold wakes on the computer running the Persona server.",
+  "version": "1.0.0",
+  "categories": ["governance_ops"],
+  "engines": {"extension_protocol": 1},
+  "runtime": {"command": "cache-monitor", "rpc": "stdio"},
+  "activation_events": ["on_startup"],
+  "permissions": {"hub": ["machines.usage.read"]},
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "usage_machine": {"type": "string", "format": "machine", "title": "Local computer", "description": "Choose the computer running the Persona server to read its cache usage."}
+    }
+  },
+  "contributes": {
+    "ui": [
+      {"id": "cache", "title": "Cache monitor", "placement": "nav_page", "icon": "chart"},
+      {"id": "summary", "title": "Prompt cache · 24h", "placement": "overview_card", "opens": "cache"}
+    ]
+  }
+}

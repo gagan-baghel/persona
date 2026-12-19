@@ -18,6 +18,13 @@ import (
 	rq "github.com/nwverse/persona/server/internal/resourcequeue"
 )
 
+var (
+	gateRenewInterval = 20 * time.Second
+	gateRenewGrace    = 60 * time.Second
+	errGateFenced     = errors.New("gate lease fenced")
+	errGateRenewLost  = errors.New("gate lease renewal lost")
+)
+
 var resourceCall = func(ctx context.Context, name string, args any, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -208,23 +215,23 @@ func gateCommand(ctx context.Context, args []string, stdin io.Reader, stdout, st
 		}
 	}
 	request.Token = lease.Token
-	run, cancel := context.WithCancel(ctx)
-	defer cancel()
+	run, cancelRun := context.WithCancelCause(ctx)
+	defer cancelRun(nil)
 	renewDone := make(chan struct{})
 	go func() {
 		defer close(renewDone)
 		last := time.Now()
-		for gatePause(run, 20*time.Second) {
+		for gatePause(run, gateRenewInterval) {
 			var rep rq.Reply
 			if err := resourceCall(run, "resource_renew", request, &rep); err == nil {
 				if rep.Status == "fenced" {
-					cancel()
+					cancelRun(errGateFenced)
 					return
 				}
 				last = time.Now()
 			}
-			if time.Since(last) > 60*time.Second {
-				cancel()
+			if time.Since(last) > gateRenewGrace {
+				cancelRun(errGateRenewLost)
 				return
 			}
 		}
@@ -239,9 +246,32 @@ func gateCommand(ctx context.Context, args []string, stdin io.Reader, stdout, st
 		words = append(words, "--tag", lease.ID)
 	}
 	var capture gateCapture
-	code := gateSSH(run, def.Mirror, words, input, io.MultiWriter(stdout, &capture), stderr)
-	cancel()
+	code, sshErr := gateSSHResult(run, def.Mirror, words, input, io.MultiWriter(stdout, &capture), stderr)
+	runErr := run.Err()
+	cause := context.Cause(run)
+	cancelRun(nil)
 	<-renewDone
+	// Local cancellation, lease fencing, renewal loss, or a signal-killed ssh client does not
+	// prove the remote runner job exited; leave the lease to expire instead of freeing the slot
+	// early or settling joiners with a fabricated failure outcome.
+	if sshErr != nil && (runErr != nil || code < 0) {
+		switch {
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			fmt.Fprintln(stderr, "RESOURCE_STATUS=timeout")
+			return 75
+		case ctx.Err() != nil:
+			return 130
+		case errors.Is(cause, errGateFenced):
+			fmt.Fprintln(stderr, "gate lease fenced; leaving lease to expire")
+			return 75
+		case errors.Is(cause, errGateRenewLost):
+			fmt.Fprintln(stderr, "gate lease renewal lost; leaving lease to expire")
+			return 75
+		default:
+			fmt.Fprintln(stderr, "gate runner terminated before completion; leaving lease to expire")
+			return 75
+		}
+	}
 	outcome := &rq.Outcome{Exit: code, Run: capture.result(), Output: string(capture.data)}
 	request.Outcome = outcome
 	release, done := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -293,6 +323,12 @@ func (c *gateCapture) result() string {
 	return ""
 }
 func gatePause(ctx context.Context, d time.Duration) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if d <= 0 {
+		return true
+	}
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
@@ -303,16 +339,22 @@ func gatePause(ctx context.Context, d time.Duration) bool {
 	}
 }
 func gateSSH(ctx context.Context, m rq.Mirror, words []string, input io.Reader, out, errout io.Writer) int {
+	code, _ := gateSSHResult(ctx, m, words, input, out, errout)
+	return code
+}
+func gateSSHResult(ctx context.Context, m rq.Mirror, words []string, input io.Reader, out, errout io.Writer) (int, error) {
 	err := rq.SSH(ctx, m, words, input, out, errout)
 	if err == nil {
-		return 0
+		return 0, nil
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		return exit.ExitCode()
+		return exit.ExitCode(), err
 	}
-	fmt.Fprintln(errout, "runner unavailable")
-	return 255
+	if ctx.Err() == nil {
+		fmt.Fprintln(errout, "runner unavailable")
+	}
+	return 255, err
 }
 func printGateOutcome(l *rq.Lease, out, errout io.Writer) int {
 	if l == nil || l.Outcome == nil {

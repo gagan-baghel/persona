@@ -1,0 +1,377 @@
+name: ios-release
+
+# Independent per-platform release entry point (owner directive 2026-12-04):
+# iOS/TestFlight no longer waits for a green full CI chain, a release PR, or the
+# other platforms. This workflow runs the same signed archive/export/upload and
+# TestFlight verification steps as the release-pr.yml apple job, but from any
+# chosen main commit with only the Apple signing secrets.
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "Git ref (branch/tag/SHA) to build the iOS release from"
+        required: true
+        default: "main"
+      marketing_version:
+        description: "CFBundleShortVersionString to stamp into apple/project.yml (empty = keep the repo value)"
+        required: false
+        default: ""
+      build_number:
+        description: "CFBundleVersion/build number (empty = next App Store Connect build + 1)"
+        required: false
+        default: ""
+      wait_minutes:
+        description: "Minutes to wait for TestFlight processing and group attachment"
+        required: false
+        default: "45"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ios-testflight-release:
+    name: Archive, sign and upload iPhone/Watch to TestFlight
+    runs-on: xcode-27
+    timeout-minutes: 360
+    environment: persona-release
+    steps:
+      - name: Authorize the iOS release publisher
+        env:
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          if [[ "$ACTOR" != "chyroc" || "$TRIGGERING_ACTOR" != "chyroc" ]]; then
+            echo "Only chyroc can trigger an independent iOS release." >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select and verify Xcode 27 for native iPhone Duo SDK
+        run: |
+          set -euo pipefail
+          if [ -d /Applications/Xcode_27.2.app/Contents/Developer ]; then
+            DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+          else
+            DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+          fi
+          sudo xcode-select --switch "$DEVELOPER_DIR"
+          printf 'DEVELOPER_DIR=%s\n' "$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          version_output="$(DEVELOPER_DIR="$DEVELOPER_DIR" xcodebuild -version)"
+          printf '%s\n' "$version_output"
+          version="${version_output%%$'\n'*}"
+          case "$version" in
+            "Xcode 27."*) ;;
+            *)
+              echo "Expected Xcode 27.x for native iPhone Duo SDK support, got: $version" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Install the locked Apple build tools
+        run: |
+          set -euo pipefail
+          brew install xcodegen rustup
+          rustup toolchain install 1.98.0 --profile minimal
+
+      - name: Prepare protected App Store Connect configuration without logging secrets
+        env:
+          PERSONA_APPLE_API_KEY: ${{ secrets.PERSONA_APPLE_API_KEY }}
+          PERSONA_APPLE_API_KEY_ID: ${{ secrets.PERSONA_APPLE_API_KEY_ID }}
+          PERSONA_APPLE_API_ISSUER: ${{ secrets.PERSONA_APPLE_API_ISSUER }}
+          PERSONA_APPLE_APP_ID: ${{ secrets.PERSONA_APPLE_APP_ID }}
+          PERSONA_APPLE_TEAM_ID: ${{ secrets.PERSONA_APPLE_TEAM_ID }}
+          PERSONA_APP_BUNDLE_ID: ${{ secrets.PERSONA_APP_BUNDLE_ID }}
+          PERSONA_APP_GROUP: ${{ secrets.PERSONA_APP_GROUP }}
+          PERSONA_WATCH_WIDGET_BUNDLE_ID: ${{ secrets.PERSONA_WATCH_WIDGET_BUNDLE_ID }}
+          PERSONA_WATCH_APP_GROUP: ${{ secrets.PERSONA_WATCH_APP_GROUP }}
+          PERSONA_TESTFLIGHT_FEEDBACK_EMAIL: ${{ secrets.PERSONA_TESTFLIGHT_FEEDBACK_EMAIL }}
+          PERSONA_TESTFLIGHT_EXTERNAL_JSON: ${{ secrets.PERSONA_TESTFLIGHT_EXTERNAL_JSON }}
+          # The push relay the App registers with (app.push_relay): without it the build ships an empty
+          # PersonaPushRelay and hubs without their own APNs key cannot push to it (#25892).
+          PERSONA_PUSH_RELAY: ${{ secrets.PERSONA_PUSH_RELAY }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 scripts/operations/ci_release_config.py apple --directory "$RUNNER_TEMP/persona-apple"
+          printf 'PERSONA_CONFIG=%s\n' "$RUNNER_TEMP/persona-apple/config.json" >> "$GITHUB_ENV"
+
+      - name: Install the Apple Distribution identity and provisioning profiles
+        env:
+          PERSONA_APPLE_DISTRIBUTION_P12_BASE64: ${{ secrets.PERSONA_APPLE_DISTRIBUTION_P12_BASE64 }}
+          PERSONA_APPLE_DISTRIBUTION_P12_PASSWORD: ${{ secrets.PERSONA_APPLE_DISTRIBUTION_P12_PASSWORD }}
+          PERSONA_APPLE_PROFILE_1_BASE64: ${{ secrets.PERSONA_APPLE_PROFILE_1_BASE64 }}
+          PERSONA_APPLE_PROFILE_2_BASE64: ${{ secrets.PERSONA_APPLE_PROFILE_2_BASE64 }}
+          PERSONA_APPLE_PROFILE_3_BASE64: ${{ secrets.PERSONA_APPLE_PROFILE_3_BASE64 }}
+          PERSONA_APPLE_PROFILE_4_BASE64: ${{ secrets.PERSONA_APPLE_PROFILE_4_BASE64 }}
+          PERSONA_APPLE_PROFILE_5_BASE64: ${{ secrets.PERSONA_APPLE_PROFILE_5_BASE64 }}
+          PERSONA_APPLE_PROFILE_6_BASE64: ${{ secrets.PERSONA_APPLE_PROFILE_6_BASE64 }}
+          PERSONA_SIGNING_KEYCHAIN: ${{ runner.temp }}/persona-release.keychain
+          PERSONA_SIGNING_KEYCHAIN_PASSWORD: ${{ secrets.PERSONA_SIGNING_KEYCHAIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$PERSONA_APPLE_DISTRIBUTION_P12_BASE64"
+          test -n "$PERSONA_APPLE_DISTRIBUTION_P12_PASSWORD"
+          test -n "$PERSONA_APPLE_PROFILE_1_BASE64"
+          test -n "$PERSONA_APPLE_PROFILE_2_BASE64"
+          test -n "$PERSONA_APPLE_PROFILE_3_BASE64"
+          test -n "$PERSONA_APPLE_PROFILE_4_BASE64"
+          test -n "$PERSONA_APPLE_PROFILE_5_BASE64"
+          test -n "$PERSONA_APPLE_PROFILE_6_BASE64"
+          test -n "$PERSONA_SIGNING_KEYCHAIN_PASSWORD"
+          umask 077
+          printf '%s' "$PERSONA_APPLE_DISTRIBUTION_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/apple-distribution.p12"
+          security create-keychain -p "$PERSONA_SIGNING_KEYCHAIN_PASSWORD" "$PERSONA_SIGNING_KEYCHAIN"
+          python3 - "$PERSONA_SIGNING_KEYCHAIN" <<'PY'
+          import subprocess, sys
+          existing = subprocess.check_output(["security", "list-keychains", "-d", "user"], text=True).splitlines()
+          paths = [path.strip().strip('"') for path in existing if path.strip()]
+          subprocess.run(["security", "list-keychains", "-d", "user", "-s", sys.argv[1], *paths], check=True)
+          PY
+          security list-keychains -d user | grep -F "$PERSONA_SIGNING_KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$PERSONA_SIGNING_KEYCHAIN"
+          security unlock-keychain -p "$PERSONA_SIGNING_KEYCHAIN_PASSWORD" "$PERSONA_SIGNING_KEYCHAIN"
+          security import "$RUNNER_TEMP/apple-distribution.p12" -k "$PERSONA_SIGNING_KEYCHAIN" -P "$PERSONA_APPLE_DISTRIBUTION_P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$PERSONA_SIGNING_KEYCHAIN_PASSWORD" "$PERSONA_SIGNING_KEYCHAIN"
+          security find-identity -v -p codesigning | grep 'Apple Distribution'
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          for i in 1 2 3 4 5 6; do
+            name="PERSONA_APPLE_PROFILE_${i}_BASE64"
+            printf '%s' "${!name}" | base64 --decode > "$RUNNER_TEMP/profile-$i.mobileprovision"
+            cp "$RUNNER_TEMP/profile-$i.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/"
+          done
+
+      - name: Rebuild store provisioning profiles against the installed certificate
+        env:
+          PERSONA_CONFIG: ${{ env.PERSONA_CONFIG }}
+        run: |
+          set -euo pipefail
+          # The six profile secrets can predate the current Distribution certificate: the first
+          # independent run archived successfully but export failed for "Persona Share App Store"
+          # and "Persona Watch Widgets App Store" because those profiles did not include the
+          # installed Apple Distribution identity. Rebuild every store profile through the ASC
+          # API with the team's current distribution certificate (scripts/release/asc_signing.py,
+          # the documented idempotent path), install the fresh profiles, and remove the
+          # secret-copied profiles first so a stale same-name profile cannot be selected.
+          PROFILE_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$PROFILE_DIR"
+          find "$PROFILE_DIR" -name '*.mobileprovision' -delete
+          # Every archive with -allowProvisioningUpdates mints a new "Apple Development:
+          # Created via API" certificate on the fresh runner; without pruning they accumulate
+          # until the ASC cap blocks signing prep (#29873). Keep the two newest and revoke the
+          # older exact-name CI certs only. Runs before the archive, so the newly minted cert is
+          # never the one removed by a concurrent run's prune (the delete is limited to stale ones).
+          python3 scripts/release/asc_signing.py --prune-ci-dev-certificates
+          python3 scripts/release/asc_signing.py
+          python3 scripts/release/asc_signing.py --check >/dev/null
+          # Fail fast (before the ~2h archive) if every export-mapped profile does not embed the
+          # exact Distribution certificate imported from the P12 secret.
+          python3 - <<'PY'
+          import glob, hashlib, plistlib, subprocess, sys
+          from pathlib import Path
+          profile_dir = Path.home() / "Library/MobileDevice/Provisioning Profiles"
+          # DER of the Distribution certificate in the keychain (the temporary keychain is first
+          # in the search list).
+          pem = subprocess.check_output(
+              ["security", "find-certificate", "-a", "-c", "Apple Distribution", "-p"],
+              stderr=subprocess.DEVNULL)
+          der = subprocess.run(["openssl", "x509", "-outform", "DER"], input=pem,
+                               capture_output=True, check=True).stdout
+          wanted = hashlib.sha1(der).hexdigest().upper()
+          print("keychain Distribution cert SHA-1:", wanted)
+          checked = 0
+          for mp in sorted(profile_dir.glob("*.mobileprovision")):
+              try:
+                  raw = subprocess.check_output(["security", "cms", "-D", "-i", str(mp)],
+                                                stderr=subprocess.DEVNULL)
+                  pl = plistlib.loads(raw)
+              except Exception as exc:
+                  print("skip unreadable profile", mp.name, exc)
+                  continue
+              certs = pl.get("DeveloperCertificates", [])
+              has = any(hashlib.sha1(c).hexdigest().upper() == wanted for c in certs)
+              name = pl.get("Name", mp.name)
+              print(f"profile {name!r}: {len(certs)} cert(s), matches installed cert={has}")
+              if name in ("Persona App Store", "Persona Watch App Store",
+                          "Persona Watch Widgets App Store", "Persona Live Activity App Store",
+                          "Persona Notify App Store", "Persona Share App Store"):
+                  checked += 1
+                  if not has:
+                      sys.exit(f"profile {name!r} does not contain the installed Distribution certificate")
+          if checked < 6:
+              sys.exit(f"expected 6 store profiles to verify, found {checked}")
+          print("all six store profiles embed the installed Distribution certificate")
+          PY
+
+      - name: Prepare the explicitly public privacy waiver without logging private values
+        env:
+          PERSONA_PRIVACY_PUBLIC_WORDS: ${{ secrets.PERSONA_PRIVACY_PUBLIC_WORDS }}
+        run: |
+          set -euo pipefail
+          test "$PERSONA_PRIVACY_PUBLIC_WORDS" = 'chyroc'
+          umask 077
+          mkdir -p "$RUNNER_TEMP/persona-public-config/persona"
+          # !chyroc takes back the public account identifier. !chen takes back the ASC review
+          # contact's surname carried by the Apple release config: the same token is a generic
+          # Chinese surname used by committed public test fixtures (e.g. "Alice Chen"), so the
+          # release scan must not treat that common word as a repo leak (#24338). The scanner,
+          # its baselines and every other private value stay active; the value is never printed.
+          printf '# Public identifiers/generic fixture words are not private; all other checks remain active.\n!chyroc\n!chen\n' > "$RUNNER_TEMP/persona-public-config/persona/private-words.txt"
+          printf 'XDG_CONFIG_HOME=%s\n' "$RUNNER_TEMP/persona-public-config" >> "$GITHUB_ENV"
+
+      - name: Stage the exact source and its Meta-specific package-resolution input
+        env:
+          PERSONA_META_WEARABLES: ${{ vars.PERSONA_META_WEARABLES }}
+        run: |
+          set -euo pipefail
+          meta="${PERSONA_META_WEARABLES:-NO}"
+          python3 scripts/ci/apple_release_source.py --source "$GITHUB_WORKSPACE" --destination "$RUNNER_TEMP/apple-release-source" --meta "$meta"
+          printf 'PERSONA_RELEASE_SOURCE=%s\n' "$RUNNER_TEMP/apple-release-source" >> "$GITHUB_ENV"
+
+      - name: Resolve the TestFlight build number and stamp the marketing version
+        run: |
+          set -euo pipefail
+          BUILD="${{ inputs.build_number }}"
+          if [ -z "$BUILD" ]; then
+            BUILD="$(python3 scripts/release/asc_testflight.py next-build)"
+          fi
+          echo "PERSONA_TESTFLIGHT_BUILD=$BUILD" >> "$GITHUB_ENV"
+          echo "iOS release build number: $BUILD"
+          VERSION="${{ inputs.marketing_version }}"
+          if [ -n "$VERSION" ]; then
+            sed -i '' "s/MARKETING_VERSION: \"[^\"]*\"/MARKETING_VERSION: \"${VERSION}\"/" "$PERSONA_RELEASE_SOURCE/apple/project.yml"
+            grep -n 'MARKETING_VERSION' "$PERSONA_RELEASE_SOURCE/apple/project.yml" | head -2
+            echo "iOS marketing version stamped: $VERSION"
+          fi
+
+      - name: Archive, export and upload the formal iPhone/Watch build to TestFlight
+        env:
+          RUSTUP_TOOLCHAIN: '1.98.0'
+          NO_PUBLISH: '1'
+          UPLOADER: asc
+        run: |
+          set -euo pipefail
+          # Keep the ASC upload table (Upload/File ids + IPA size) as a small
+          # artifact so closure evidence does not depend on re-downloading the
+          # whole job log after the run (#34601). pipefail preserves the
+          # release.sh failure code through tee.
+          mkdir -p release-evidence
+          scripts/release/release.sh "$PERSONA_TESTFLIGHT_BUILD" 2>&1 | tee release-evidence/asc-upload.log
+
+      - name: Wait for VALID and attach Internal/Friends with Beta App Review
+        run: python3 scripts/release/asc_testflight.py wait "${{ inputs.wait_minutes }}" "$PERSONA_TESTFLIGHT_BUILD"
+
+      - name: Read back TestFlight availability; record the asynchronous Beta Review state
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, 'scripts/release')
+          import asc_testflight as tf
+          build = tf.build_by_version(os.environ['PERSONA_TESTFLIGHT_BUILD'])
+          assert build and build['attributes']['processingState'] == 'VALID', build
+          # Internal testing becomes available as soon as processing is VALID and the wait step attached the
+          # build (the Internal group has auto-approval). This is the synchronous release contract.
+          internal = tf.find_group('Internal', True)
+          assert internal, 'Internal beta group not found'
+          internal_builds = {item['id'] for item in tf.get_all('/v1/betaGroups/' + internal['id'] + '/builds')}
+          internal_available = (
+              build['id'] in internal_builds
+              or internal['attributes'].get('hasAccessToAllBuilds') is True
+          )
+          assert internal_available, 'VALID build is not visible to the Internal group'
+          # The Friends/external gate is asynchronous: `wait` only links the external group and submits Beta
+          # App Review best-effort (share_external never fails the release on a submission-limit/API error), and
+          # Apple approval can take minutes to days. externalBuildState == IN_BETA_TESTING is therefore evidence,
+          # not a job-success gate (issue #22622). A missing submission is completed later via
+          # `asc_testflight.py external` / `catch-up`.
+          detail = tf.request('GET', f"/v1/builds/{build['id']}/buildBetaDetail")['data']['attributes']
+          external_state = detail.get('externalBuildState')
+          friends = tf.find_group('Friends', False)
+          friends_linked = False
+          if friends:
+              friends_builds = {item['id'] for item in tf.get_all('/v1/betaGroups/' + friends['id'] + '/builds')}
+              friends_linked = (
+                  build['id'] in friends_builds
+                  or friends['attributes'].get('hasAccessToAllBuilds') is True
+              )
+          print(f"TestFlight VALID; Internal available={internal_available}; "
+                f"Friends linked={friends_linked}; external_state={external_state}")
+          if external_state not in tf.SUBMITTED and not friends_linked:
+              print('WARNING: the Friends group link or Beta App Review submission is not visible yet; '
+                    'the iOS build is published for Internal testers. Complete the external rollout with '
+                    '`python3 scripts/release/asc_testflight.py external <build>` or `catch-up`.', file=sys.stderr)
+          PY
+
+      - name: Record the store verification evidence
+        run: |
+          set -euo pipefail
+          mkdir -p release-evidence
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, 'scripts/release')
+          import asc_testflight as tf
+          build = tf.build_by_version(os.environ['PERSONA_TESTFLIGHT_BUILD'])
+          detail = tf.request('GET', f"/v1/builds/{build['id']}/buildBetaDetail")['data']['attributes']
+          # Authoritative checkout truth: actions/checkout pinned inputs.source_ref
+          # and left the workspace at that exact commit. GITHUB_SHA is the
+          # workflow_dispatch ref head and can be newer (the headSha trap).
+          try:
+              checkout_sha = subprocess.check_output(
+                  ['git', 'rev-parse', 'HEAD'], text=True).strip()
+          except Exception:
+              checkout_sha = None
+          evidence = {
+              'platform': 'ios',
+              'build': os.environ['PERSONA_TESTFLIGHT_BUILD'],
+              'marketing_version': '${{ inputs.marketing_version }}',
+              'source_ref': '${{ inputs.source_ref }}',
+              'checkout_sha': checkout_sha,
+              'source_sha': os.environ.get('GITHUB_SHA'),
+              'processing_state': build['attributes']['processingState'],
+              'internal_state': detail.get('internalBuildState'),
+              'external_state': detail.get('externalBuildState'),
+              'groups': ['Internal', 'Friends'],
+          }
+          with open('release-evidence/ios-testflight.json', 'w') as f:
+              json.dump(evidence, f, indent=2)
+              f.write('\n')
+          # Supplement the ASC API read-back with the Upload/File ids, IPA byte
+          # size and checkout prefix captured at upload time. Missing fields
+          # stay absent rather than rendering placeholders; the parser is pure
+          # and covered by scripts/release/test_ios_upload_evidence.py (#34601).
+          # The checked-out tree is inputs.source_ref, which may predate this
+          # helper when the workflow is dispatched from a newer workflow ref;
+          # a missing helper must never fail an already-uploaded build's
+          # evidence step — asc-upload.log is uploaded as the raw evidence.
+          upload_log = Path('release-evidence/asc-upload.log')
+          if upload_log.exists():
+              try:
+                  import ios_upload_evidence as ie
+              except ImportError:
+                  print('WARNING: scripts/release/ios_upload_evidence.py is absent from the pinned '
+                        'source_ref; keeping raw asc-upload.log as evidence and skipping enrichment')
+              else:
+                  merged = ie.merge_into_evidence('release-evidence/ios-testflight.json', upload_log.read_text(errors='replace'))
+                  print('upload evidence:', {k: merged.get(k) for k in (
+                      'asc_upload_id', 'asc_file_id', 'ipa_bytes', 'checkout_head')})
+          print(Path('release-evidence/ios-testflight.json').read_text())
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-testflight-evidence-${{ github.run_id }}
+          path: |
+            release-evidence/ios-testflight.json
+            release-evidence/asc-upload.log
+          if-no-files-found: error
+          retention-days: 30

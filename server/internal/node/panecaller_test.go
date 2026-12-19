@@ -28,6 +28,8 @@ func TestMCPCaller(t *testing.T) {
 		assistant     bool
 		want          string
 	}{
+		{assistantwire.AgentCommunicationTool, "", false, "sess-pane"},
+		{assistantwire.AgentCommunicationTool, "", true, ""},
 		{"report_to_supervisor", "", false, "sess-pane"},
 		{"todo_decisions", "", false, "sess-pane"},
 		{"todo_decision_add", "", false, "sess-pane"},

@@ -5,6 +5,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agentref"
 	"github.com/nwverse/persona/server/internal/agentref/agentrefadapt"
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
@@ -38,6 +39,7 @@ func (m inboxModule) Register(k seam.Kernel) {
 	s.routesThrough(k, s.inboxRoutes) // its route functions as they are (inbox_api.go)
 	// The extension manager's calls about the Inbox (assistantwire.MethodInbox*).
 	k.Bus(seam.NewTypedBusMethod(assistantwire.InboxCollectedMethod, s.inboxCollectedCall))
+	k.Bus(seam.NewTypedBusMethod(assistantwire.InboxTwinChangedMethod, s.inboxTwinChangedCall))
 	k.Bus(seam.NewTypedBusMethod(assistantwire.InboxItemMethod, s.inboxItemCall))
 	k.Bus(seam.NewTypedBusMethod(assistantwire.InboxForgetMethod, s.inboxForgetCall))
 	k.Bus(seam.NewTypedBusMethod(assistantwire.InboxRepoMutesMethod, s.inboxRepoMutesCall))
@@ -45,6 +47,7 @@ func (m inboxModule) Register(k seam.Kernel) {
 	k.Bus(seam.NewTypedBusMethod(assistantwire.InboxPostMethod, s.inboxPostCall))
 	k.Bus(seam.NewTypedBusMethod(assistantwire.InboxTriagePreviewMethod, s.inboxTriagePreviewCall))
 	k.Bus(seam.NewTypedBusMethod(assistantwire.InboxUnmuteMethod, s.inboxUnmuteCall))
+	k.Tool(seam.NewTool(inboxreconcile.ToolName, s.toolInboxReconcile))
 	k.TurnSettled(s.inboxTurnSettled)
 	k.Connected(s.inboxConnected)
 	k.Snapshot(s.inboxSnapshot)

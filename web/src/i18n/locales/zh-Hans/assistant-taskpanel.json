@@ -1,16 +1,19 @@
 {
   "title": "任务",
+  "details": "待办详情",
+  "open_todo": "打开待办",
   "gone": "此任务已不存在。",
   "more": "更多",
   "remove_ellipsis": "移除任务…",
   "start_failed": "Agent 启动失败",
   "retry": "重试",
   "remove": "移除任务",
-  "starting": "正在启动 Agent，启动完成后将在此显示对话内容。",
-  "no_agent": "当前没有 Agent 正在执行此任务。",
   "open_in_new_window": "在新窗口打开",
   "switch_agent": "切换 Agent",
   "report": "任务汇报",
   "raw_session": "查看原始 Agent 会话",
-  "follow_up": "在对话中回复"
+  "follow_up": "在对话中回复",
+  "open_todo_detail": "查看待办详情",
+  "subtasks_empty_hint": "此父任务由子任务推进，可前往待办详情查看完整进度。",
+  "start_role_pipeline": "按协作角色流水线运行…"
 }

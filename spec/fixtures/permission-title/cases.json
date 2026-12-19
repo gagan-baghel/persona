@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "persona_tool_todo_complete",
+      "input": { "tool_name": "personal_todo_complete" },
+      "expected": { "key": "permission_todo_complete" }
+    },
+    {
+      "name": "persona_tool_todo_create",
+      "input": { "tool_name": "todo_create" },
+      "expected": { "key": "permission_todo_create" }
+    },
+    {
+      "name": "persona_tool_todo_update",
+      "input": { "tool_name": "personal_todo_update" },
+      "expected": { "key": "permission_todo_update" }
+    },
+    {
+      "name": "persona_tool_mail_send",
+      "input": { "tool_name": "mail_send" },
+      "expected": { "key": "permission_mail_send" }
+    },
+    {
+      "name": "persona_tool_message_send",
+      "input": { "tool_name": "message_send" },
+      "expected": { "key": "permission_message_send" }
+    },
+    {
+      "name": "persona_tool_schedule_followup",
+      "input": { "tool_name": "schedule_followup" },
+      "expected": { "key": "permission_reminder_set" }
+    },
+    {
+      "name": "persona_tool_schedule_routine",
+      "input": { "tool_name": "schedule_routine" },
+      "expected": { "key": "permission_routine_set" }
+    },
+    {
+      "name": "persona_tool_kb_update",
+      "input": { "tool_name": "kb_update" },
+      "expected": { "key": "permission_knowledge_write" }
+    },
+    {
+      "name": "ol_calendar_event",
+      "input": { "tool_name": "Bash", "command": "ol POST /calendar/events '{\"summary\":\"Weekly sync\"}'" },
+      "expected": { "key": "permission_calendar_event_add" }
+    },
+    {
+      "name": "ol_todo_update",
+      "input": { "tool_name": "Bash", "command": "ol PATCH /todos/td_42 '{\"done\":true}'" },
+      "expected": { "key": "permission_todo_update" }
+    },
+    {
+      "name": "ol_message_in_a_chat",
+      "input": { "tool_name": "Bash", "command": "ol POST /conversations/oc_example/messages '{\"text\":\"Shipping tonight\"}'" },
+      "expected": { "key": "permission_message_send" }
+    },
+    {
+      "name": "ol_path_nobody_named",
+      "input": { "tool_name": "Bash", "command": "ol POST /labs/experiment '{\"on\":true}'" },
+      "expected": { "key": "permission_run_fallback", "values": { "what": "ol POST /labs/experiment '{\"on\":true}'" } }
+    },
+    {
+      "name": "plain_command",
+      "input": { "tool_name": "Bash", "command": "npm run deploy" },
+      "expected": { "key": "permission_run_fallback", "values": { "what": "npm run deploy" } }
+    },
+    {
+      "name": "tool_nobody_named",
+      "input": { "tool_name": "Edit" },
+      "expected": { "key": "permission_run_fallback", "values": { "what": "Edit" } }
+    },
+    {
+      "name": "a_long_command_is_cut_to_its_first_line",
+      "input": { "tool_name": "Bash", "command": "cd /tmp && ./build.sh \\\n  --release" },
+      "expected": { "key": "permission_run_fallback", "values": { "what": "cd /tmp && ./build.sh \\" } }
+    },
+    {
+      "name": "nothing_to_go_by",
+      "input": {},
+      "expected": { "key": "" }
+    }
+  ]
+}

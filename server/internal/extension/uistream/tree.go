@@ -235,7 +235,21 @@ func DecodeClientEnvelope(raw []byte) (wire.UIStreamClientEnvelope, error) {
 // ValidateActionResult checks original bounded presentation JSON, before DTO projection.
 // It carries no callback, tree mutation or result-based authority.
 func ValidateActionResult(raw []byte) error {
-	return validateRaw("UIStreamActionResult", raw, RequestMost)
+	if err := validateRaw("UIStreamActionResult", raw, RequestMost); err != nil {
+		return err
+	}
+	if len(raw) > wire.WorkspaceEnvelopeMost {
+		var result struct {
+			Conversation json.RawMessage `json:"conversation"`
+		}
+		if err := json.Unmarshal(raw, &result); err != nil {
+			return err
+		}
+		if len(result.Conversation) > wire.WorkspaceEnvelopeMost {
+			return errors.New("conversation exceeds workspace byte limit")
+		}
+	}
+	return nil
 }
 
 // DecodeRequest checks the 64 KiB boundary before parsing. Authorization,
@@ -403,7 +417,7 @@ func exactShape(source any, typ reflect.Type) error {
 	for typ.Kind() == reflect.Pointer {
 		typ = typ.Elem()
 	}
-	if typ == rawMessageType {
+	if typ == rawMessageType || typ == reflect.TypeFor[wire.DataModel]() {
 		return nil
 	}
 	switch typ.Kind() {

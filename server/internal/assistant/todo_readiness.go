@@ -5,16 +5,18 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/gates"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
 type todoReadiness struct {
-	prerequisites []prompts.SupervisePrerequisite
-	after         []string
-	active        []db.TodoBlockerRow
-	blockerRound  string
+	prerequisites   []prompts.SupervisePrerequisite
+	prerequisiteIDs []string // all current todo_done targets, including unsatisfied and non-legacy edges
+	after           []string
+	active          []db.TodoBlockerRow
+	blockerRound    string
 }
 
 type todoStartBlocked struct {
@@ -34,8 +36,8 @@ func (s *Service) checkTodoStartReadiness(ctx context.Context, task PlanTask) er
 	return nil
 }
 
-func (s *Service) todoDispatchGate(ctx context.Context, task PlanTask) db.TodoDispatchGate {
-	return db.TodoDispatchGate{EnforceAfter: enforceLegacyAfter(task, s.settings(ctx).todosV2On()), RequestRoot: task.RequestGate}
+func (s *Service) todoDispatchGate(_ context.Context, task PlanTask) db.TodoDispatchGate {
+	return db.TodoDispatchGate{EnforceAfter: true, RequestRoot: task.RequestGate}
 }
 
 func (s *Service) checkTodoDispatch(ctx context.Context, task PlanTask) error {
@@ -111,13 +113,11 @@ func (s *Service) taskTodoReadiness(ctx context.Context, todo Todo, task PlanTas
 
 func (s *Service) readTodoReadiness(ctx context.Context, todo Todo, task PlanTask, dispatch bool) (todoReadiness, error) {
 	st := s.todoBlockerDB()
-	v2 := s.settings(ctx).todosV2On()
 	if st == nil {
 		// Storeless to-dos have no persisted graph.
-		if dispatch && !enforceLegacyAfter(task, v2) {
-			return todoReadiness{}, nil
-		}
-		return s.evaluateTodoReadiness(ctx, todo, task, nil, v2)
+		result, err := s.evaluateTodoAfter(ctx, todo, task)
+		result.prerequisiteIDs = cleanIDs(slices.Concat(todo.After, task.After))
+		return result, err
 	}
 	rows, err := st.ListTodoBlockersByTodo(ctx, firstNonEmpty(todo.ID, task.TodoID))
 	if err != nil {
@@ -145,36 +145,27 @@ func (s *Service) readTodoReadiness(ctx context.Context, todo Todo, task PlanTas
 			}
 		}
 	}
-	return s.evaluateTodoReadiness(ctx, todo, task, rows, v2 || !dispatch)
-}
-
-func enforceLegacyAfter(task PlanTask, v2 bool) bool {
-	return v2 || task.RequestGate != "" || task.Queue != nil &&
-		(task.Queue.Workspace != nil || task.Queue.Key == blockerWaitQueueKey)
+	return s.evaluateTodoReadiness(ctx, todo, task, rows)
 }
 
 // evaluateTodoReadiness projects the persisted graph. The legacy request option
 // also requires the original request to exist and its own review policy to hold.
-func (s *Service) evaluateTodoReadiness(ctx context.Context, todo Todo, task PlanTask, rows []db.TodoBlockerRow, v2 bool) (todoReadiness, error) {
-	if s.todoBlockerDB() == nil {
-		todo.After = cleanIDs(slices.Concat(todo.After, task.After))
-		return s.evaluateTodoAfter(ctx, todo, task, v2)
-	}
+func (s *Service) evaluateTodoReadiness(ctx context.Context, todo Todo, task PlanTask, rows []db.TodoBlockerRow) (todoReadiness, error) {
 	var result todoReadiness
 	if task.RequestGate != "" {
 		result.after = s.requestBlockersForRows(ctx, task, rows)
 	}
-	requireAccepted := task.RequestGate != "" || v2 && todo.RequireAcceptedAfter
+	requireAccepted := task.RequestGate != "" || todo.RequireAcceptedAfter
 	if task.RequestGate == "" && todo.PartOf != "" && s.hasRequestGate(todo.PartOf) {
 		requireAccepted = true
 	}
 	var last db.TodoBlockerRow
 	for _, row := range rows {
-		if row.LegacyAfter && !enforceLegacyAfter(task, v2) {
-			continue
-		}
-		if (!row.LegacyAfter || row.EdgeEpoch > 1) && laterBlockerResolution(row, last) {
+		if (!row.LegacyAfter || row.EdgeEpoch > 1) && gates.LaterResolution(row, last) {
 			last = row
+		}
+		if row.Kind == topology.TodoDone && (row.State == db.TodoBlockerStateActive || row.State == db.TodoBlockerStateSatisfied) {
+			result.prerequisiteIDs = append(result.prerequisiteIDs, row.TargetRef)
 		}
 		switch row.State {
 		case db.TodoBlockerStateActive:
@@ -192,7 +183,7 @@ func (s *Service) evaluateTodoReadiness(ctx context.Context, todo Todo, task Pla
 				continue
 			}
 			if row.LegacyAfter {
-				p, satisfied, err := s.prerequisiteSatisfied(ctx, dep, requireAccepted, v2)
+				p, satisfied, err := s.prerequisiteSatisfied(ctx, dep, requireAccepted, true)
 				if err != nil {
 					return todoReadiness{}, err
 				}
@@ -204,19 +195,21 @@ func (s *Service) evaluateTodoReadiness(ctx context.Context, todo Todo, task Pla
 			}
 		}
 	}
+	result.prerequisiteIDs = cleanIDs(result.prerequisiteIDs)
 	result.after = cleanIDs(result.after)
-	result.blockerRound = blockerResolutionKey(last)
+	result.blockerRound = topology.ResolutionKey(last)
 	return result, nil
 }
 
-func (s *Service) evaluateTodoAfter(ctx context.Context, todo Todo, task PlanTask, v2 bool) (todoReadiness, error) {
+func (s *Service) evaluateTodoAfter(ctx context.Context, todo Todo, task PlanTask) (todoReadiness, error) {
+	todo.After = cleanIDs(slices.Concat(todo.After, task.After))
 	if len(todo.After) == 0 && task.RequestGate == "" {
 		return todoReadiness{}, nil
 	}
 	if task.RequestGate == "" && todo.PartOf != "" && s.hasRequestGate(todo.PartOf) {
 		task.RequestGate = todo.PartOf
 	}
-	if v2 && s.todoAfterCycleReachable(todo) {
+	if s.todoAfterCycleReachable(todo) {
 		return todoReadiness{after: todo.After}, nil
 	}
 	var result todoReadiness
@@ -228,10 +221,10 @@ func (s *Service) evaluateTodoAfter(ctx context.Context, todo Todo, task PlanTas
 			return result, nil
 		}
 	}
-	requireAccepted := task.RequestGate != "" || v2 && todo.RequireAcceptedAfter
+	requireAccepted := task.RequestGate != "" || todo.RequireAcceptedAfter
 	for _, id := range todo.After {
 		if dep, ok := s.todoNow(id); ok {
-			p, satisfied, err := s.prerequisiteSatisfied(ctx, dep, requireAccepted, v2)
+			p, satisfied, err := s.prerequisiteSatisfied(ctx, dep, requireAccepted, true)
 			if err != nil {
 				return todoReadiness{}, err
 			}

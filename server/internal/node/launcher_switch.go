@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/shellcmd"
@@ -108,14 +109,12 @@ func (n *Node) putPendingSwitch(id string, ps *proto.PendingSwitch) {
 	} else {
 		n.switches().setPending(id, ps)
 	}
+	if ps != nil {
+		n.clearQueuedModelMemory(id)
+	}
 	n.notifySessions()
 }
 
-// launcherModes is session.modes with a launcher (from: the launcher the client saw the session on, "" from an older
-// client). One other than the session's own is a switch to it: checked, then kept as the session's pending switch
-// with the model and effort, the permission mode applied after (handled). The session's own launcher drops a switch
-// that waits; handled false then when the request asks for more (a model, mode or effort), which goes on as it would
-// without a launcher.
 // validSwitchID reports whether id is a valid session identifier for launcher/engine switching: a UUID (Claude Code,
 // Codex) or a live terminal Antigravity pane row ID (otherSession).
 func (n *Node) validSwitchID(id string) bool {
@@ -126,14 +125,65 @@ func (n *Node) validSwitchID(id string) bool {
 	return live && a.Agent == agyAgent
 }
 
+// checkRuntimeModesLauncher checks the launcher echoed by a session.modes request on a runtime route, including
+// runtime-backed assistant conversations. An explicit terminal or app-server route keeps its own launcher handling.
+func (n *Node) checkRuntimeModesLauncher(ctx context.Context, id, launcher, from string, route proto.SessionRouteRef) (bool, error) {
+	var own string
+	if !n.runtimeAssistant(id) {
+		switch route.Kind {
+		case proto.SessionRouteAppServer, proto.SessionRouteTerminal:
+			return false, nil
+		case proto.SessionRouteRuntime:
+			h, targetID, ok := n.runtimeForRoute(route)
+			if !ok {
+				return true, routeUnavailable(route)
+			}
+			id = targetID
+			if st, ok := n.state.get(id); ok && st.Launcher != "" {
+				own = st.Launcher
+			} else {
+				row, _ := h.row(id)
+				own = row.Launcher
+			}
+		default:
+			if _, _, known := n.runtimes.belongs(id); !known {
+				return false, nil
+			}
+		}
+	}
+	if own == "" {
+		if name, known := n.ownLauncher(id); known {
+			own = name
+		}
+	}
+	launcher, from = strings.TrimSpace(launcher), strings.TrimSpace(from)
+	if current := cmp.Or(own, from); current != "" && launcher != current {
+		return true, refusal(proto.CodeLauncherIncompatible,
+			i18n.T(i18n.From(ctx), "rpc-errors.runtime_launcher_switch_unsupported"),
+			map[string]any{"delivered": "none", "reason": "runtime_launcher_switch_unsupported"})
+	}
+	if own != "" && from != "" && from != own {
+		return true, refusal(proto.CodeSwitchStale, fmt.Sprintf("the session runs on launcher %s now, not %s", own, from), map[string]any{"delivered": "none"})
+	}
+	return true, nil
+}
+
+// launcherModes is session.modes with a launcher (from: the launcher the client saw the session on, "" from an older
+// client). One other than the session's own is a switch to it: checked, then kept as the session's pending switch
+// with the model and effort, the permission mode applied after (handled). The session's own launcher drops a switch
+// that waits; handled false then when the request asks for more (a model, mode or effort), which goes on as it would
+// without a launcher.
 func (n *Node) launcherModes(ctx context.Context, id, launcher, from, model, mode, effort string) (handled, changed bool, err error) {
 	launcher, from = strings.TrimSpace(launcher), strings.TrimSpace(from)
 	if !n.validSwitchID(id) {
 		return true, false, fmt.Errorf("invalid session id %q", id)
 	}
 	// What the request changes must not be overwritten by the hub's copy of the record still on its way (#5510).
-	if err := n.state.loaded(ctx); err != nil {
+	if err := n.awaitStateLoaded(ctx); err != nil {
 		return true, false, err
+	}
+	if isGuest, _, _, _, _ := n.guestSessionInfo(id, ""); isGuest {
+		return true, false, switchUnsupported("a guest conversation cannot switch launchers or models")
 	}
 	ps := proto.PendingSwitch{Launcher: launcher, Model: strings.TrimSpace(model), Effort: effort}
 	// An agent whose claude Persona did not start with its command (herdr's bare resume, offlauncher.go) does not run
@@ -166,7 +216,7 @@ func (n *Node) launcherModes(ctx context.Context, id, launcher, from, model, mod
 	}
 	// One at a time with the messages: one carrying a switch out writes the record anew, and would drop a pick made
 	// meanwhile; this one waits for it, and is then taken against the launcher the agent runs on by then.
-	unlock := n.typing.lock(id)
+	unlock := n.execution().Writes().Take(id)
 	own, _ := n.engineOwnLauncher(id, n.liveEngine(id))
 	// Off its launcher (again by then: a switch carried out meanwhile puts it back on), picking that launcher is the
 	// switch back to it, unless a switch to another one waits: that pick cancels it, as it does for an agent on it.
@@ -187,6 +237,7 @@ func (n *Node) launcherModes(ctx context.Context, id, launcher, from, model, mod
 		return model == "" && mode == "" && effort == "", cancelled, nil
 	}
 	before := n.pendingSwitch(id)
+	beforeModel := n.queuedModelOf(id)
 	ps.At = time.Now().UTC()
 	n.putPendingSwitch(id, &ps)
 	unlock()
@@ -196,9 +247,13 @@ func (n *Node) launcherModes(ctx context.Context, id, launcher, from, model, mod
 	}
 	if err := n.setModes(ctx, id, mode, ""); err != nil {
 		// The request did not go through: the switch it recorded goes too, the one before it back.
-		unlock := n.typing.lock(id)
+		unlock := n.execution().Writes().Take(id)
 		if cur := n.pendingSwitch(id); cur != nil && *cur == ps {
 			n.putPendingSwitch(id, before)
+			if beforeModel != nil {
+				n.putQueuedModel(id, beforeModel)
+				n.notifySessionsSoon()
+			}
 		}
 		unlock()
 		return true, false, err
@@ -309,9 +364,17 @@ func (n *Node) switchSession(ctx context.Context, id string, engine bool) (host.
 	if engine {
 		unsupported = engineUnsupported
 	}
+	return n.switchTerminalSession(ctx, id, engine, unsupported)
+}
+
+func (n *Node) switchTerminalSession(ctx context.Context, id string, engine bool, unsupported func(string) error) (host.Agent, host.Host, host.PaneRef, error) {
+	var a host.Agent
+	var ref host.PaneRef
 	switch {
 	case n.isAssistantSession(id) || n.runtimeAssistant(id):
 		return a, nil, ref, unsupported("an assistant conversation switches in its own chip")
+	case func() bool { isGuest, _, _, _, _ := n.guestSessionInfo(id, ""); return isGuest }():
+		return a, nil, ref, unsupported("a guest conversation cannot switch launchers or models")
 	case !engine && (n.externalCodex(id) || n.codexPath(id) != "" || n.traexPath(id) != ""):
 		return a, nil, ref, unsupported("this is a Codex session")
 	case engine && (n.externalCodex(id) || n.traexPath(id) != ""):
@@ -323,12 +386,35 @@ func (n *Node) switchSession(ctx context.Context, id string, engine bool) (host.
 	if _, ok := n.terminalOnly(id); ok {
 		return a, nil, ref, unsupported("another agent runs in this terminal")
 	}
-	if _, err := n.paneFor(ctx, id); err != nil {
+	pane, err := n.paneFor(ctx, id)
+	if err != nil {
 		return a, nil, ref, n.noPaneForModes(id)
 	}
 	a, live := n.agent(id)
 	if !live {
-		return a, nil, ref, n.noPaneForModes(id) // a claude in a terminal Persona does not drive
+		h, _, hostErr := n.paneHost(pane)
+		if hostErr != nil || h.Kind() == host.Tmux {
+			return a, nil, ref, n.noPaneForModes(id) // a claude in a terminal Persona does not drive
+		}
+		p, paneErr := n.listedPane(ctx, pane)
+		if paneErr != nil {
+			return a, nil, ref, n.noPaneForModes(id)
+		}
+		if sid := p.SessionID(); sid != "" && sid != id {
+			return a, nil, ref, n.noPaneForModes(id)
+		}
+		proc := n.liveClaudeProcessInfo(ctx, id)
+		if !proc.known() || (proc.pane != "" && proc.pane != pane) {
+			return a, nil, ref, n.noPaneForModes(id)
+		}
+		a = host.Agent{
+			PaneID:      pane,
+			TabID:       p.TabID,
+			WorkspaceID: p.WorkspaceID,
+			Cwd:         paneDir(p),
+			Agent:       "claude",
+			AgentStatus: proto.StatusIdle,
+		}
 	}
 	if a.Agent != "" && a.Agent != "claude" && (!engine || !isSwitchEngine(a.Agent)) {
 		return a, nil, ref, unsupported(a.Agent + " runs in this terminal")
@@ -461,7 +547,7 @@ func (n *Node) checkSwitchConfigDir(id, launcher, dir string, known bool) error 
 var loginShellConfigDir = func(ctx context.Context) (string, bool) {
 	ctx, cancel := context.WithTimeout(ctx, onboardingShellEnvTimeout)
 	defer cancel()
-	out, err := loginShell(ctx, `printf '%s\n' "__PERSONA_CONFIG_DIR__$CLAUDE_CONFIG_DIR" </dev/null`).Output()
+	out, err := loginShell(ctx, localEnvironmentRead("CLAUDE_CONFIG_DIR", "__PERSONA_CONFIG_DIR__")).Output()
 	if err != nil {
 		return "", false
 	}
@@ -654,6 +740,8 @@ func (n *Node) retargetStopped(ctx context.Context, id, launcher, from, model st
 	switch {
 	case n.isAssistantSession(id) || n.runtimeAssistant(id):
 		return switchUnsupported("an assistant conversation switches in its own chip")
+	case func() bool { isGuest, _, _, _, _ := n.guestSessionInfo(id, ""); return isGuest }():
+		return switchUnsupported("a guest conversation cannot switch launchers or models")
 	case n.codexPath(id) != "" || n.traexPath(id) != "":
 		return switchUnsupported("this is a Codex session")
 	}
@@ -848,6 +936,9 @@ func (n *Node) liveBackground(path string, since time.Time) int {
 	}
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
+	if sc.pending {
+		return 1
+	}
 	count := 0
 	for _, t := range sc.meta.Background {
 		switch {
@@ -867,7 +958,7 @@ func (n *Node) liveBackground(path string, since time.Time) int {
 // lets --resume bring back the model the conversation last ran), and the mode a plan goes on in. Not the transcript's
 // model: a gateway may answer under another name than the id it takes.
 func (n *Node) ranExecution(id string, prev sessionState) modelExecution {
-	ex := modelExecution{Source: prev.ModelSource, Model: prev.Model, Fingerprint: prev.ModelFingerprint, PlanThen: prev.PlanThen}
+	ex := modelExecution{Source: prev.ModelSource, Model: prev.Model, Fingerprint: prev.ModelFingerprint, PlanThen: prev.PlanThen, EnforceReadonly: prev.DispatchReadonly}
 	n.mu.Lock()
 	var picked string
 	if m, ok := n.modes[id]; ok && m.Model != nil {
@@ -898,6 +989,9 @@ func (n *Node) restarting(id string) bool {
 // cdThen is cmd typed after changing to dir, for a shell among shells: `cd <dir> && cmd`, and `cd <dir>; cmd` in nu
 // and elvish, which have no &&.
 func cdThen(dir, cmd string, shells ...string) string {
+	if powerShellPane(shells...) {
+		return "Set-Location -LiteralPath " + powerShellQuote(dir) + "; " + cmd
+	}
 	sep := " && "
 	for _, s := range shells {
 		switch strings.TrimPrefix(filepath.Base(s), "-") {
@@ -928,7 +1022,7 @@ func (n *Node) awaitSwitch(ctx context.Context, id string) {
 	}
 	_ = n.starts.wait(ctx, id)
 	_ = n.switches().wait(ctx, id)
-	n.typing.lock(id)() // the message's turn, whose switch registers only once it is under way
+	n.execution().Writes().Take(id)() // the message's turn, whose switch registers only once it is under way
 }
 
 // resumeTurn is the user's Resume of session id taking its turn: once no switch quits it, starts it again or holds it
@@ -1002,12 +1096,12 @@ func (n *Node) applySwitch(ctx context.Context, id, pane string, ps proto.Pendin
 		return "", false, err // as for any message: nothing done, the switch waits (the assistant's is dropped)
 	}
 	row := proto.Session{SessionID: id, Cwd: plan.cwd, Launcher: ps.Launcher, Agent: "claude", Status: proto.StatusIdle,
-		Starting: true, StartedByPersona: had, UpdatedAt: time.Now().UTC(), WorkspaceID: plan.a.WorkspaceID, PendingSwitch: &ps}
+		Starting: true, StartedByPersona: had, UpdatedAt: time.Now().UTC(), WorkspaceID: plan.a.WorkspaceID, SessionPending: &proto.SessionPending{PendingSwitch: &ps}}
 	if !n.switches().begin(id, row) {
 		n.logf("session %s: switch to launcher %s refused: another one is under way", id, ps.Launcher)
 		return "", false, switchUnderWay() // not typed into a pane that one is quitting and starting again (whether or not it ended since)
 	}
-	var serving *Node
+	var serving switchEndpoint
 	defer func() {
 		// last: what the switch wrote is written by then, here or by the Node serving now (the next connection's),
 		// whose list then shows the row on its launcher again
@@ -1181,7 +1275,7 @@ func (n *Node) quitStillOpen(id, engine string) error {
 		return nil
 	}
 	if engine == agyAgent {
-		if conv := n.agyHandoffConversation(id); conv != "" && agyPresenceHeld(n.agyDataRoot(), conv) {
+		if conv := n.agyHandoffConversation(id); conv != "" && agyPresenceHeld(n.agyRootFor(conv), conv) {
 			return errors.New("an Antigravity process still has the conversation open")
 		}
 		return nil
@@ -1196,6 +1290,10 @@ func (n *Node) quitStillOpen(id, engine string) error {
 // running (stopped on a sign-in or another screen of its own) is quit with Ctrl+C, as quitAgent does, then as
 // shellAfterQuit.
 func (n *Node) clearPane(ctx context.Context, id string, a host.Agent, h host.Host, ref host.PaneRef) ([]string, string, error) {
+	return n.clearPaneFor(ctx, id, "claude", a, h, ref)
+}
+
+func (n *Node) clearPaneFor(ctx context.Context, id, engine string, a host.Agent, h host.Host, ref host.PaneRef) ([]string, string, error) {
 	f, ok := h.(host.ForegroundNamer)
 	if !ok {
 		return nil, "", fmt.Errorf("%s cannot say what runs in %s", h.Kind(), a.PaneID)
@@ -1213,5 +1311,5 @@ func (n *Node) clearPane(ctx context.Context, id string, a host.Agent, h host.Ho
 		}
 	}
 	_ = n.refreshHosts(ctx)
-	return n.shellAfterQuit(ctx, id, "claude", a, h, ref)
+	return n.shellAfterQuit(ctx, id, engine, a, h, ref)
 }

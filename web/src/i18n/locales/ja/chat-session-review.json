@@ -1,8 +1,12 @@
 {
   "this_work": "この作業を独立レビュー",
+  "review_with": "レビュアーを指定…",
+  "default_tag": "デフォルト",
+  "blocking": "{count}件ブロッキング",
   "busy": "Agent が実行中、起動中、または別の回答を待っています",
   "running": "レビューはすでに実行中です",
   "no_change": "レビューする変更はありません",
+  "not_git": "Git リポジトリが必要です",
   "checking": "レビューできるか確認しています…",
   "starting": "レビューを開始しています…",
   "requested": "レビューをリクエストしました",

@@ -1,0 +1,9 @@
+{
+  "approval_always": "把这个命令加进 Cursor 的允许列表",
+  "approval_changed": "电脑上的审批已经变了（可能在电脑上答过了），这次什么都没按。",
+  "approval_no_choice": "审批要选同意或拒绝。",
+  "approval_no_option": "这个审批没有对应的选项。",
+  "approval_still_open": "按了「{option}」，审批还在电脑上：在电脑上看看。",
+  "pane_unlinked": "Persona 还没找到这个 Cursor 对话。Cursor 开始第一轮后就会显示在这里；在那之前，手机上能发消息、看终端。",
+  "pane_unread": "Persona 还不读 {agent} 的对话：手机上能发消息、看终端。"
+}

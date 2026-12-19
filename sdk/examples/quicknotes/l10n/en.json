@@ -1,2 +1,9 @@
-{"name": "Quick notes",
- "ui": {"quicknotes": "Quick notes"}}
+{
+  "name": "Quick notes",
+  "ui": {"quicknotes": "Quick notes"},
+  "mcp_tools": {
+    "quicknotes_find": {
+      "description": "Find the owner's quick notes whose text has every given word (case does not matter); returns at most 20, newest first."
+    }
+  }
+}

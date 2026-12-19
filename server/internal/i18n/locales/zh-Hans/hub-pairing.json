@@ -3,15 +3,15 @@
   "assistant_installing": "这个助手还没装好，装好后再添加电脑",
   "computer_code": "{device} 给电脑「{name}」出了一个配对码",
   "computer_joining": "新电脑「{name}」想加入：打开 App 确认是不是你的",
-  "confirmed_computer": "这台电脑已经确认过。要重新配对，在 hub 的管理页或 hub 所在的机器上出码",
+  "confirmed_computer": "这台电脑已经确认过。要重新配对，在 Persona 服务器的管理页或运行 Persona 服务器的电脑上出码",
   "invalid_os": "os 只能是 mac、linux 或 windows",
-  "mesh_member": "这台 hub 是互联组里的成员，在中心 hub 上添加电脑",
+  "mesh_member": "这台 Persona 服务器是互联组里的成员，在中心服务器上添加电脑",
   "name_required": "给这台电脑起个名字",
   "new_device": "有新设备配对：{name}",
   "no_assistant": "没有这个助手",
   "no_computer": "没有这台电脑",
   "some_device": "一台设备",
-  "tls_required": "hub 还没打开安全连接，电脑接不进来",
+  "tls_required": "Persona 服务器还没打开安全连接，电脑接不进来",
   "too_many_pending": "已经加了 {count} 台电脑还没处理完（有的可能还没连上来过）。删掉用不上的，再添加新的",
   "unknown_machine": "没有要「电脑来连」的电脑「{id}」"
 }

@@ -4,12 +4,13 @@ import { PhoneStyle } from '../design/PhoneStyle';
 import { Symbols } from '../design/Symbols';
 import { Tokens } from '../design/Tokens';
 import { assistantChatTitleParts } from '../models/AssistantRecentChats';
-import { nativeEnvironment } from '../platform/NativeEnvironment';
+import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 
 export function assistantSourceSymbol(key: string): Resource {
   switch (key) {
     case 'all': return $r('sys.symbol.list_bullet_square');
     case 'mine': return $r('sys.symbol.person');
+    case 'directions': return $r('sys.symbol.compass');
     case 'inbox': return $r('sys.symbol.inbox');
     case 'task': return $r('sys.symbol.alarm');
     case 'lark_agent': return $r('sys.symbol.text_bubble_left_2');
@@ -23,14 +24,20 @@ export function assistantSourceSymbol(key: string): Resource {
 export struct AssistantChatTitle {
   @Require @Param title: string;
   @Param source: string = '';
+  @Require @Param isDirection: boolean;
+  @Require @Param showDirectionBadges: boolean;
   @Param gap: number = 4;
   @Param identity: string = '';
+  @Local private env: NativeEnvironment = nativeEnvironment;
   build() {
-    Flex({direction:FlexDirection.Row,alignItems:ItemAlign.Center,space:{main:LengthMetrics.vp(this.gap)}}) {
+    Flex({direction:FlexDirection.Row,alignItems:ItemAlign.Center,alignContent:FlexAlign.Center,space:{main:LengthMetrics.vp(this.gap)}}) {
+      if (this.showDirectionBadges && this.isDirection) SymbolGlyph($r('sys.symbol.compass'))
+        .fontSize(Tokens.interfaceFontVp(13,nativeEnvironment.fontScale)).fontColor([Colors.link])
+        .flexShrink(0).accessibilityLevel('no').id(this.identity+'.direction')
       Text() {
         Span(assistantChatTitleParts(this.title)[0]).fontColor(Colors.secondary)
         Span(assistantChatTitleParts(this.title)[1]).fontColor(Colors.ink)
-      }.fontSize(Tokens.body).maxFontScale(Tokens.interfaceScaleFor(Tokens.body))
+      }.fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab)).minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi'))
         .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).flexShrink(1).constraintSize({minWidth:0}).id(this.identity+'.title')
       if (this.source === 'lark_agent') Image($r('app.media.brand_lark'))
         .width(PhoneStyle.sidebarMetric(14,nativeEnvironment.fontScale)).aspectRatio(1).objectFit(ImageFit.Contain)

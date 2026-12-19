@@ -298,7 +298,7 @@ struct SentModelTests {
 
     @Test func noDatabaseIsSaidAsThatNotAsTheHubBeingUnavailable() {
         let p = SentText.problem(APIError(status: 503, message: "no database: there is no ledger", fields: ["code": "no_database"]))
-        #expect(p == SentProblem(kind: .noDatabase, text: "这台 hub 没有数据库，所以不记录以你的名义发出的内容。"))
+        #expect(p == SentProblem(kind: .noDatabase, text: "这台 Persona 服务器没有数据库，所以不记录以你的名义发出的内容。"))
     }
 
     @Test func a503WithNoSuchCodeIsTheUsualError() {
@@ -313,7 +313,7 @@ struct SentModelTests {
 
     @Test func a404WithNoCodeIsAHubFromBeforeTheLedgerAndOneWithACodeIsAnOrdinaryFailure() {
         let old = SentText.problem(APIError(status: 404, message: "404 page not found"))
-        #expect(old.kind == .unsupported && old.text.contains("升级 hub"))
+        #expect(old.kind == .unsupported && old.text.contains("升级 Persona 服务器"))
         #expect(SentText.problem(APIError(status: 404, message: "no such thing", fields: ["code": "not_found"])).kind == .error)
     }
 
@@ -321,7 +321,7 @@ struct SentModelTests {
         let internalFailure = SentText.problem(APIError(status: 500, message: "boom", fields: ["code": "internal"]))
         #expect(internalFailure.kind == .error && internalFailure.text.contains("HTTP 500") && !internalFailure.text.contains("boom"))
         #expect(SentText.problem(URLError(.timedOut)).text != String(localized: "Can't reach the hub"))
-        #expect(SentText.problem(URLError(.notConnectedToInternet)) == SentProblem(kind: .error, text: "连不上 hub"))
+        #expect(SentText.problem(URLError(.notConnectedToInternet)) == SentProblem(kind: .error, text: "连不上 Persona 服务器"))
     }
 
     // MARK: the model, over a fake hub
@@ -575,7 +575,7 @@ struct SentModelTests {
         #expect(say(504, "recall_unknown") == String(localized: "It isn't known whether the message was removed. Try again to check."))
         #expect(say(502, "recall_refused", "the comment is locked").hasSuffix("the comment is locked"))
         #expect(say(409, "something_new", "what the hub said") == "what the hub said")
-        #expect(SentText.recallProblem(URLError(.notConnectedToInternet)) == "连不上 hub")
+        #expect(SentText.recallProblem(URLError(.notConnectedToInternet)) == "连不上 Persona 服务器")
     }
 
     @Test func recallPostsTheConfirmationReplacesTheRowAndReadsTheFirstPageAgain() async throws {

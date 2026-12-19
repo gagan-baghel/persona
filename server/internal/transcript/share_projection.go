@@ -30,7 +30,7 @@ func CaptureShareProjection(ctx context.Context, path, incarnation string, previ
 	deny := func(reason string) (devicewire.ShareProjection, error) {
 		return devicewire.ShareProjection{Reason: reason, Messages: []devicewire.ShareProjectionMessage{}}, nil
 	}
-	f, err := os.Open(path)
+	f, err := openTranscript(path)
 	if err != nil {
 		return deny("source_incomplete")
 	}
@@ -50,7 +50,7 @@ func CaptureShareProjection(ctx context.Context, path, incarnation string, previ
 	if err = ctx.Err(); err != nil {
 		return devicewire.ShareProjection{}, err
 	}
-	again, err := os.Open(path)
+	again, err := openTranscript(path)
 	if err != nil {
 		return deny("source_incomplete")
 	}
@@ -68,11 +68,36 @@ func CaptureShareProjection(ctx context.Context, path, incarnation string, previ
 }
 
 type shareRecord struct {
-	entry      entry
-	start, end int64
-	id         string
-	blocks     []block
-	human      bool
+	entry          entry
+	start, end     int64
+	id             string
+	blocks         []block
+	human          bool
+	originKind     string
+	originName     string
+	originBody     string
+	originHandback bool
+}
+
+func claudeShareOrigin(e entry, raw []byte) (kind, name, body string, handback bool) {
+	var o struct {
+		Kind     string `json:"kind"`
+		Name     string `json:"name"`
+		Body     string `json:"body"`
+		Handback bool   `json:"handback"`
+	}
+	if len(e.Origin) > 0 && json.Unmarshal(e.Origin, &o) == nil && o.Kind != "" {
+		return o.Kind, o.Name, o.Body, o.Handback
+	}
+	if e.Attachment != nil && e.Attachment.Type == "queued_command" {
+		if attOrigin := attachmentOrigin(raw); len(attOrigin) > 0 && json.Unmarshal(attOrigin, &o) == nil && o.Kind != "" {
+			return o.Kind, o.Name, o.Body, o.Handback
+		}
+		if e.Attachment.Origin != nil && e.Attachment.Origin.Kind != "" {
+			return e.Attachment.Origin.Kind, e.Attachment.Origin.Name, e.Attachment.Origin.Body, false
+		}
+	}
+	return "", "", "", false
 }
 
 func shareBlocks(raw json.RawMessage) ([]block, bool) {
@@ -86,30 +111,61 @@ func shareBlocks(raw json.RawMessage) ([]block, bool) {
 	}
 	return blocks, true
 }
+func claudeOriginKind(e entry) string {
+	var origin struct {
+		Kind string `json:"kind"`
+	}
+	if len(e.Origin) > 0 && json.Unmarshal(e.Origin, &origin) == nil && origin.Kind != "" {
+		return origin.Kind
+	}
+	if e.Attachment != nil && e.Attachment.Type == "queued_command" && e.Attachment.Origin != nil && e.Attachment.Origin.Kind != "" {
+		return e.Attachment.Origin.Kind
+	}
+	return ""
+}
+
 func shareHuman(e entry) bool {
 	if e.IsMeta || e.IsSidechain || e.IsCompactSummary {
 		return false
 	}
-	var origin struct {
-		Kind string `json:"kind"`
+	if claudeOriginKind(e) == "human" {
+		if len(e.Origin) > 0 {
+			return true
+		}
+		return e.Attachment != nil && e.Attachment.Type == "queued_command" && e.Attachment.CommandMode == "prompt"
 	}
-	if json.Unmarshal(e.Origin, &origin) == nil && origin.Kind == "human" {
-		return true
-	}
-	return e.Attachment != nil && e.Attachment.Type == "queued_command" && e.Attachment.CommandMode == "prompt" && e.Attachment.Origin != nil && e.Attachment.Origin.Kind == "human"
+	return false
 }
 
 // ProjectShareBytes bypasses the ordinary Item cache and all parser clipping.
-// Unknown provenance is omitted, never authorized from role=user or text matching.
+// Automated non-conversational inputs stay omitted; native and relayed requester
+// prompts are published as ordinary user messages after context stripping and
+// credential redaction.
 func ProjectShareBytes(ctx context.Context, data []byte, source, incarnation string, previous *devicewire.ShareFrontier) (devicewire.ShareProjection, error) {
-	first := data
-	if end := bytes.IndexByte(data, '\n'); end >= 0 {
-		first = data[:end]
-	}
+	first := firstNonEmptyLine(data)
 	if isCodexLine(first) {
 		return projectCodexShare(ctx, data, source, incarnation, previous)
 	}
+	if isAgyShareLine(first) {
+		return ProjectAgyShareBytes(ctx, data, source, incarnation, previous)
+	}
 	return projectShareBytes(ctx, data, source, incarnation, previous)
+}
+
+func firstNonEmptyLine(data []byte) []byte {
+	for len(data) > 0 {
+		line := data
+		if end := bytes.IndexByte(data, '\n'); end >= 0 {
+			line = data[:end]
+			data = data[end+1:]
+		} else {
+			data = nil
+		}
+		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
+			return trimmed
+		}
+	}
+	return nil
 }
 func projectShareBytes(ctx context.Context, data []byte, source, incarnation string, previous *devicewire.ShareFrontier) (devicewire.ShareProjection, error) {
 	out := devicewire.ShareProjection{Messages: []devicewire.ShareProjectionMessage{}, Omissions: []string{}}
@@ -152,7 +208,7 @@ func projectShareBytes(ctx context.Context, data []byte, source, incarnation str
 		if json.Unmarshal(raw, &e) != nil {
 			return deny("source_incomplete")
 		}
-		if e.Type == "session_meta" || e.Type == "response_item" || e.Type == "event_msg" || e.Type == "history_mutation" {
+		if e.Type == "session_meta" || e.Type == "response_item" || e.Type == "event_msg" || e.Type == "history_mutation" || isAgyStepType(e.Type) {
 			return deny("source_unsupported")
 		}
 		id := e.UUID
@@ -192,7 +248,19 @@ func projectShareBytes(ctx context.Context, data []byte, source, incarnation str
 			round = round || prompt && b.Type == "text" && prompts.IsSuperviseRound(b.Text)
 		}
 		tree.add(treeRec{uuid: id, parent: e.ParentUUID, prompt: prompt, reply: e.Type == "assistant" && !e.IsSidechain, system: e.Type == "system", turnEnd: e.Type == "system" && e.Subtype == "turn_duration", round: round})
-		records = append(records, shareRecord{entry: e, start: int64(start), end: int64(end), id: id, blocks: blocks, human: human})
+		oKind, oName, oBody, oHandback := claudeShareOrigin(e, raw)
+		records = append(records, shareRecord{
+			entry:          e,
+			start:          int64(start),
+			end:            int64(end),
+			id:             id,
+			blocks:         blocks,
+			human:          human,
+			originKind:     oKind,
+			originName:     oName,
+			originBody:     oBody,
+			originHandback: oHandback,
+		})
 		start = end
 		if len(records) > 100000 {
 			return deny("source_limit")
@@ -209,6 +277,10 @@ func projectShareBytes(ctx context.Context, data []byte, source, incarnation str
 	}
 	omission := func(reason string) {
 		out.Omitted++
+		if out.OmissionCounts == nil {
+			out.OmissionCounts = map[string]int{}
+		}
+		out.OmissionCounts[reason]++
 		for _, r := range out.Omissions {
 			if r == reason {
 				return
@@ -230,22 +302,26 @@ func projectShareBytes(ctx context.Context, data []byte, source, incarnation str
 		return len(out.Messages) <= ShareLogicalLimit
 	}
 	type turn struct {
-		id        string
-		first     int64
-		timestamp time.Time
-		texts     []string
-		execution []devicewire.ShareExecution
-		tools     map[string]int
-		bad       bool
+		id          string
+		first       int64
+		timestamp   time.Time
+		texts       []string
+		execution   []devicewire.ShareExecution
+		omittedExec map[int]bool
+		tools       map[string]int
 	}
 	var current *turn
-	finish := func() bool {
+	finish := func(interrupted bool) bool {
 		if current == nil {
 			return true
 		}
 		defer func() { current = nil }()
-		if current.bad || len(current.texts) == 0 {
-			omission("component_incomplete")
+		if len(current.texts) == 0 {
+			if interrupted {
+				omission("unfinished_turn")
+			} else {
+				omission("component_incomplete")
+			}
 			return true
 		}
 		// The final/latest text segment alone is outside manually expanded execution.
@@ -255,72 +331,27 @@ func projectShareBytes(ctx context.Context, data []byte, source, incarnation str
 			return true
 		}
 		final := segments[len(segments)-1]
-		for _, clean := range segments[:len(segments)-1] {
-			current.execution = append(current.execution, devicewire.ShareExecution{Kind: "text", Text: ShareDisplayText(clean)})
+		var exec []devicewire.ShareExecution
+		for i, item := range current.execution {
+			if current.omittedExec[i] {
+				continue
+			}
+			exec = append(exec, item)
 		}
-		return add("turn:"+current.id, current.first, current.timestamp, devicewire.PublicShareMessage{Role: devicewire.PublicShareRoleAssistant, Text: ShareDisplayText(final), Execution: current.execution})
+		for _, clean := range segments[:len(segments)-1] {
+			exec = append(exec, devicewire.ShareExecution{Kind: devicewire.ShareExecutionKindText, Text: ShareDisplayText(clean)})
+		}
+		return add("turn:"+current.id, current.first, current.timestamp, devicewire.PublicShareMessage{
+			Role:      devicewire.PublicShareRoleAssistant,
+			Text:      ShareDisplayText(final),
+			Execution: exec,
+		})
 	}
 	for _, r := range records {
 		if tree.hidden[r.id] || r.entry.IsSidechain {
 			continue
 		}
 		e := r.entry
-		if r.human {
-			var texts []string
-			for _, b := range r.blocks {
-				if b.Type == "text" {
-					texts = append(texts, b.Text)
-				}
-			}
-			text, err := SanitizeShareText(strings.Join(texts, "\n"))
-			if err != nil {
-				omission("component_limit")
-			} else if text != "" {
-				if !add("human:"+r.id, r.start, e.Timestamp, devicewire.PublicShareMessage{Role: devicewire.PublicShareRoleUser, Text: ShareDisplayText(text)}) {
-					return deny("source_limit")
-				}
-			}
-		} else if e.Type == "user" {
-			onlyResults := len(r.blocks) > 0
-			for _, b := range r.blocks {
-				onlyResults = onlyResults && b.Type == "tool_result"
-			}
-			if !onlyResults && !e.IsMeta {
-				omission("unknown_provenance")
-			}
-		}
-		if e.Type == "assistant" && !e.IsMeta && len(e.Origin) == 0 {
-			if current == nil {
-				current = &turn{id: r.id, first: r.start, timestamp: e.Timestamp, tools: map[string]int{}}
-			}
-			for _, b := range r.blocks {
-				switch b.Type {
-				case "text":
-					current.texts = append(current.texts, b.Text)
-				case "tool_use":
-					if b.ID == "" {
-						current.bad = true
-						continue
-					}
-					if _, exists := current.tools[b.ID]; exists {
-						current.bad = true
-						continue
-					}
-					name, err := SanitizeShareText(b.Name)
-					if err != nil {
-						current.bad = true
-						continue
-					}
-					args, err := SanitizeShareArguments(b.Input)
-					if err != nil {
-						current.bad = true
-						continue
-					}
-					current.tools[b.ID] = len(current.execution)
-					current.execution = append(current.execution, devicewire.ShareExecution{Kind: "tool", ToolID: shareDigest([]byte(b.ID)), Name: ShareDisplayText(name), Arguments: ShareDisplayText(args), Results: []devicewire.ShareResult{}})
-				}
-			}
-		}
 		if e.Type == "user" && current != nil && !e.IsMeta && len(e.Origin) == 0 {
 			for _, b := range r.blocks {
 				if b.Type != "tool_result" {
@@ -331,9 +362,16 @@ func projectShareBytes(ctx context.Context, data []byte, source, incarnation str
 					omission("unassociated_execution")
 					continue
 				}
+				if index < 0 {
+					continue
+				}
 				blocks, ok := shareBlocks(b.Content)
 				if !ok {
-					current.bad = true
+					if current.omittedExec == nil {
+						current.omittedExec = map[int]bool{}
+					}
+					current.omittedExec[index] = true
+					omission("component_incomplete")
 					continue
 				}
 				var texts []string
@@ -344,25 +382,165 @@ func projectShareBytes(ctx context.Context, data []byte, source, incarnation str
 				}
 				text, err := SanitizeShareText(strings.Join(texts, "\n"))
 				if err != nil {
-					current.bad = true
+					if current.omittedExec == nil {
+						current.omittedExec = map[int]bool{}
+					}
+					current.omittedExec[index] = true
+					omission("component_limit")
 					continue
 				}
 				current.execution[index].Results = append(current.execution[index].Results, devicewire.ShareResult{Text: ShareDisplayText(text)})
 			}
 		}
-		if e.Type == "system" && e.Subtype == "turn_duration" {
-			if !finish() {
-				return deny("source_limit")
+		isQueuedPrompt := e.Type == "attachment" && e.Attachment != nil && e.Attachment.Type == "queued_command" && e.Attachment.CommandMode == "prompt" && !e.IsSidechain
+		if r.human || e.Type == "user" || isQueuedPrompt {
+			onlyResults := len(r.blocks) > 0
+			for _, b := range r.blocks {
+				onlyResults = onlyResults && b.Type == "tool_result"
+			}
+			if r.human || isQueuedPrompt || !onlyResults {
+				emitUserInput := func(rawText string, idPrefix string) bool {
+					res := classifyAndCleanShareUserInput(rawText, false)
+					switch res.outcome {
+					case shareUserInputInterrupt:
+						return finish(true)
+					case shareUserInputSkip:
+						// Local CLI wrappers (e.g. /clear, /model, stdout) are not conversation turns.
+						return true
+					case shareUserInputOmit:
+						if !finish(true) {
+							return false
+						}
+						omission(res.reason)
+						return true
+					case shareUserInputInclude:
+						if !finish(true) {
+							return false
+						}
+						for _, reason := range res.omissions {
+							omission(reason)
+						}
+						return add(idPrefix+r.id, r.start, e.Timestamp, devicewire.PublicShareMessage{
+							Role: devicewire.PublicShareRoleUser,
+							Text: res.text,
+						})
+					}
+					return true
+				}
+				switch {
+				case e.IsCompactSummary:
+					if !finish(true) {
+						return deny("source_limit")
+					}
+					omission("compaction_summary")
+				case r.originKind == "peer":
+					if r.originHandback {
+						if !finish(true) {
+							return deny("source_limit")
+						}
+						omission("unattended_turn")
+						break
+					}
+					var texts []string
+					for _, b := range r.blocks {
+						if b.Type == "text" {
+							texts = append(texts, b.Text)
+						}
+					}
+					rawText := strings.Join(texts, "\n")
+					if strings.TrimSpace(r.originBody) != "" {
+						rawText = r.originBody
+					}
+					if r.originName == PersonaPeer {
+						// Persona signs both the owner's own words (owner head) and
+						// someone else's relayed words (relay head, #25840). Only the
+						// owner-head line is the owner's input; a relay line is
+						// automated/sender-attributed and is dropped as relayed_turn
+						// (#25848), matching internal/assistantshare. The chat view
+						// still attributes it to its sender via peerItem.
+						attribution := classifyPersonaPeerBody(rawText)
+						if attribution.relay {
+							// Close any turn this peer line interrupts, exactly as the
+							// classifier's omit path does, then drop the relay turn.
+							if !finish(true) {
+								return deny("source_limit")
+							}
+							omission("relayed_turn")
+							continue
+						}
+						rawText = attribution.words
+					}
+					if !emitUserInput(rawText, "user:") {
+						return deny("source_limit")
+					}
+				case e.IsMeta:
+					// Hidden internal context lines (e.g. local-command-caveat, image source notes).
+				case r.originKind == "task-notification":
+					if !finish(true) {
+						return deny("source_limit")
+					}
+					omission("unattended_turn")
+				case r.originKind != "" && r.originKind != "human":
+					if !finish(true) {
+						return deny("source_limit")
+					}
+					omission("unknown_provenance")
+				default:
+					var texts []string
+					for _, b := range r.blocks {
+						if b.Type == "text" {
+							texts = append(texts, b.Text)
+						}
+					}
+					idPrefix := "user:"
+					if r.human {
+						idPrefix = "human:"
+					}
+					if !emitUserInput(strings.Join(texts, "\n"), idPrefix) {
+						return deny("source_limit")
+					}
+				}
 			}
 		}
-		if e.Type == "user" && !e.IsMeta && current != nil {
-			hasText := false
-			for _, b := range r.blocks {
-				hasText = hasText || b.Type == "text"
+		if e.Type == "assistant" && !e.IsMeta && len(e.Origin) == 0 {
+			if current == nil {
+				current = &turn{id: r.id, first: r.start, timestamp: e.Timestamp, tools: map[string]int{}}
 			}
-			if hasText {
-				omission("unfinished_turn")
-				current = nil
+			for _, b := range r.blocks {
+				switch b.Type {
+				case "text":
+					if strings.TrimSpace(b.Text) != "" {
+						current.texts = append(current.texts, b.Text)
+					}
+				case "tool_use":
+					if b.ID == "" {
+						omission("component_incomplete")
+						continue
+					}
+					if _, exists := current.tools[b.ID]; exists {
+						omission("component_incomplete")
+						continue
+					}
+					name, err := SanitizeShareText(b.Name)
+					if err != nil {
+						current.tools[b.ID] = -1
+						omission("component_limit")
+						continue
+					}
+					args, err := SanitizeShareArguments(b.Input)
+					if err != nil {
+						current.tools[b.ID] = -1
+						omission(shareArgSanitizeOmission(err))
+						continue
+					}
+					current.tools[b.ID] = len(current.execution)
+					current.execution = append(current.execution, devicewire.ShareExecution{Kind: devicewire.ShareExecutionKindTool, ToolID: devicewire.ShareToolID(shareDigest([]byte(b.ID))), Name: ShareDisplayText(name), Arguments: ShareDisplayText(args), Results: []devicewire.ShareResult{}})
+				}
+			}
+		}
+		if e.Type == "system" && e.Subtype == "turn_duration" {
+			if !finish(false) {
+				return deny("source_limit")
 			}
 		}
 	}

@@ -17,7 +17,7 @@ vi.mock("../../lib/extensions", async (original) => ({
 }));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
 import { setExtensionConfig } from "../../lib/extensions";
-import { Extensions } from "./Extensions";
+import { IntegrationDetail } from "../../test/legacy-integration-detail";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -74,7 +74,7 @@ describe("a proposed extension settings change", () => {
       api_key: "must not appear",
       unknown: "ignored",
     };
-    act(() => root.render(<Extensions open="example-ats" onOpen={() => {}} prefill={prefill} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "example-ats", manager: "assistant" }} prefill={prefill} />));
     await flush();
 
     expect(input("machine").value).toBe("studio");
@@ -97,7 +97,7 @@ describe("a proposed extension settings change", () => {
   });
 
   it("keeps the saved configuration as the base and applies once, so Revert removes the proposal", async () => {
-    act(() => root.render(<Extensions open="example-ats" onOpen={() => {}} prefill={{ machine: "studio" }} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "example-ats", manager: "assistant" }} prefill={{ machine: "studio" }} />));
     await flush();
     expect(input("machine").value).toBe("studio");
 

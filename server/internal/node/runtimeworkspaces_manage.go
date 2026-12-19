@@ -18,6 +18,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // workspaceRenameTimeout bounds workspace.rename, within the 20 s the hub gives space.rename and the 30 s of
@@ -210,7 +211,7 @@ func (n *Node) inspectRuntimeDeletion(ctx context.Context, h *runtimeConn, kind,
 	if err != nil {
 		return nil, 0, err
 	}
-	common, err := absGit(ctx, path, "--git-common-dir")
+	common, err := localws.AbsGit(ctx, path, "--git-common-dir")
 	if err != nil {
 		return nil, 0, err
 	}
@@ -302,7 +303,7 @@ func (n *Node) runtimeWorktreeDelete(ctx context.Context, kind, id string, in wo
 	if err != nil {
 		return nil, err
 	}
-	if err := n.guardBackendDeletion(n.catalogDir(current.runtime.workspace.Cwd)); err != nil {
+	if err := n.localWorkspace().GuardBackendDeletion(n.catalogDir(current.runtime.workspace.Cwd)); err != nil {
 		return nil, err
 	}
 	if in.Preview {
@@ -310,7 +311,7 @@ func (n *Node) runtimeWorktreeDelete(ctx context.Context, kind, id string, in wo
 		if err != nil {
 			return nil, err
 		}
-		return proto.WorktreeDeletePreview{WorkspaceID: id, Kind: kind, HostID: "local", InstanceID: current.runtime.instance,
+		return proto.WorktreeDeletePreview{WorkspaceID: proto.PaneWorkspaceID(id), Kind: proto.WorktreeDeletePreviewKind(kind), HostID: "local", InstanceID: proto.WorktreeInstanceID(current.runtime.instance),
 			Path: n.catalogDir(current.runtime.workspace.Cwd), Branch: current.runtime.branch, Dirty: dirty, PreviewToken: token}, nil
 	}
 	if time.Since(prior.created) > 10*time.Minute || !sameRuntimeDeletion(prior, current) {
@@ -334,7 +335,7 @@ func (n *Node) runtimeWorktreeDelete(ctx context.Context, kind, id string, in wo
 		}
 		if !isRPCError(err) || ctx.Err() != nil {
 			// No answer: whether the runtime archived anything is not known; reconcile tells.
-			return proto.WorktreeDeleteResult{WorkspaceID: id, State: "unknown"}, nil
+			return proto.WorktreeDeleteResult{WorkspaceID: proto.PaneWorkspaceID(id), State: proto.WorktreeDeleteResultStateUnknown}, nil
 		}
 		return nil, runtimeErr(h, err)
 	}
@@ -380,7 +381,7 @@ func (n *Node) runtimeAgentWorktreeRemove(ctx context.Context, h *runtimeConn, s
 			flag = "-D"
 		}
 		if _, err := git(ctx, st.Root, "branch", flag, st.Branch); err != nil {
-			return res, refusal("worktree_failed", gitFailure(err), map[string]any{"removed": true})
+			return res, refusal("worktree_failed", localws.GitFailure(err), map[string]any{"removed": true})
 		}
 		res.BranchDeleted = true
 	}
@@ -392,18 +393,18 @@ func (n *Node) runtimeAgentWorktreeRemove(ctx context.Context, h *runtimeConn, s
 // unknown otherwise (the runtime away, or archived with its folder left on the disk).
 func (n *Node) reconcileRuntimeDeletion(prior *composerDeletion) proto.WorktreeDeleteResult {
 	target := prior.runtime
-	result := proto.WorktreeDeleteResult{WorkspaceID: target.workspace.ID, State: "unknown"}
+	result := proto.WorktreeDeleteResult{WorkspaceID: proto.PaneWorkspaceID(target.workspace.ID), State: proto.WorktreeDeleteResultStateUnknown}
 	h, _, ok := n.runtimeEngine(target.kind)
 	if !ok || h == nil || !h.makesWorkspaces() || !h.listsWorkspaces() {
 		return result
 	}
 	if _, listed := h.workspaceByID(target.workspace.ID); listed {
-		result.State = "present"
+		result.State = proto.WorktreeDeleteResultStatePresent
 		return result
 	}
 	if _, err := os.Lstat(filepath.Clean(target.workspace.Cwd)); !os.IsNotExist(err) {
 		return result
 	}
-	result.Removed, result.State = true, "removed"
+	result.Removed, result.State = true, proto.WorktreeDeleteResultStateRemoved
 	return result
 }

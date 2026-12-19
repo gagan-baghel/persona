@@ -15,5 +15,10 @@
   "high": "高値",
   "low": "安値",
   "close": "終値",
-  "volume": "出来高"
+  "volume": "出来高",
+  "references": "参考注記：{references}",
+  "reference_line": "基準線 {value}",
+  "reference_line_labeled": "{label}、基準線 {value}",
+  "reference_band": "基準範囲 {from}～{to}",
+  "reference_band_labeled": "{label}、基準範囲 {from}～{to}"
 }

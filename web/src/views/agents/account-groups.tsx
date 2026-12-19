@@ -5,6 +5,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { accountAvatar, accountGroup, providerLabel, providerMarkAgent, useAgentList, type AccountAvatarTarget } from "../../lib/agents";
 import { AgentMark } from "../../ui/AgentMark";
+import { SignedImg } from "../../ui/SignedImg";
 import { SESSION_LIST_METRICS } from "../../ui/list-metrics";
 import { agentAccountAvatarURL, agentAvatarURL } from "./AgentAvatar";
 
@@ -23,7 +24,7 @@ export function AccountMark({ provider, avatar }: { provider: string; avatar?: A
         className="inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-inset"
         style={{ width: size, height: size }}
       >
-        <img src={url} alt="" width={size} height={size} loading="lazy" decoding="async" className="size-full object-cover" onError={() => setFailed(url)} />
+        <SignedImg src={url} alt="" width={size} height={size} loading="lazy" decoding="async" className="size-full object-cover" onError={() => setFailed(url)} />
       </span>
     );
   }

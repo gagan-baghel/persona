@@ -177,6 +177,9 @@ func TestExtensionToolsAndAuth(t *testing.T) {
 	if _, ok := auth["expires_at"]; ok {
 		t.Fatalf("signed-out status should omit an absent expiration: %v", auth)
 	}
+	if row := capabilityExtensionAt(t, h, "example-auth"); row.Blocker != "signed_out" {
+		t.Fatalf("catalog missed the cached sign-in requirement: %+v", row)
+	}
 	_, detail := call(t, mux, "GET", "/api/v1/extensions/example-auth/-/", master, "")
 	if a, _ := detail["auth"].(map[string]any); a["state"] != "signed_out" || !strings.Contains(fmt.Sprint(detail["warnings"]), "还没登录（示例登录）") {
 		t.Fatalf("the detail says so, for old apps too: %v %v", detail["auth"], detail["warnings"])
@@ -201,6 +204,9 @@ func TestExtensionToolsAndAuth(t *testing.T) {
 	_, auth = call(t, mux, "GET", "/api/v1/extensions/example-auth/-/auth", master, "")
 	if auth["state"] != "signed_in" || auth["account"] != "me@example.com" || auth["expires_at"] != testAuthExpiry {
 		t.Fatalf("%v", auth)
+	}
+	if row := capabilityExtensionAt(t, h, "example-auth"); row.Blocker != "" {
+		t.Fatalf("catalog still blocked after sign-in: %+v", row)
 	}
 	waitLong(t, "extension_auth signed_in", func() bool {
 		return strings.Contains(fmt.Sprint(hubOf(h).broadcastsOf("extension_auth")), "state:signed_in")

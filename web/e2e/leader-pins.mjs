@@ -1,10 +1,10 @@
 // End-to-end check of the leader conversations in the sidebar (#3623, #4331, #4873, #6214, docs/web/web.md "Persona chats"): with
-// the hub's `assistant.leaders` set, a fresh browser shows Persona chats as the leaders, the 常驻 group, in the hub's order
-// under each one's name from GET /api/v1/assistant/leaders with what waits on you (等你 N; what runs under it is the row's
+// the hub's `assistant.leaders` set, a fresh browser shows the leaders under Pinned in the hub's order
+// under each one's name from GET /api/v1/assistant/leaders with what waits on you (待处理 N; what runs under it is the row's
 // arc, never 在做 N, #6626), then 最近, the newest
 // 5 other chats (a fresh browser's default, #5146 / #6228) whoever opened them except the scheduled tasks' own chats, the hub's
 // own with their origin's mark (#5195); every other chat is under 全部对话; the 最近 heading folds its rows away (#7440) and
-// keeps that (#6228); New chat is the compose icon on the section's title; a lead's menu has 取消常驻 (no 置顶 anywhere) which asks a second time
+// keeps that (#6228); New chat is the compose icon on the section's title; a lead's menu has 取消常驻, which asks a second time
 // (确认取消常驻, saying the chat returns to 最近 and its open tasks go back to the main chat), then ends it on the hub and takes it
 // out of 常驻; 全部对话's menu has 设为常驻, which asks once (确认设为常驻) and brings it back.
 //
@@ -106,7 +106,7 @@ async function rowsBecome(page, want, ms = 5000) {
 
 const browser = await chromium.launch(executable ? { executablePath: executable } : { channel: "chrome" });
 const counted = new Map(((await hub("/assistant/directions/tree")).directions ?? []).filter((d) => !d.secretary).map((d) => [d.id, d.counts]));
-const label = (c) => (c?.needs_you ? `等你 ${c.needs_you}` : "");
+const label = (c) => (c?.needs_you ? `待处理 ${c.needs_you}` : "");
 try {
   for (const theme of ["light", "dark"]) {
     for (const width of [1280, 390]) {
@@ -120,14 +120,15 @@ try {
         if ((label(counted.get(id)) && !text.includes(label(counted.get(id)))) || text.includes("在做")) fail(`${where}: leader ${id} does not say just ${label(counted.get(id)) || "its name"}: ${text}`);
       }
       const hs = await headings(page);
-      if (JSON.stringify(hs) !== JSON.stringify(["常驻", "最近"])) fail(`${where}: group titles are ${hs.join(" | ")}`);
-      if (!(await page.locator('aside a[href="/history"]', { hasText: "全部对话" }).count())) fail(`${where}: no 全部对话`);
+      if (JSON.stringify(hs) !== JSON.stringify(["置顶", "最近"])) fail(`${where}: group titles are ${hs.join(" | ")}`);
+      const footer = page.locator('aside a[href="/history"]', { hasText: "查看全部对话" });
+      if (!(await footer.count())) fail(`${where}: no View all chats footer`);
       const compose = page.locator('aside .group\\/sec a[href="/persona/new"][aria-label="新对话"]');
       if (!(await compose.count()) || (await compose.first().textContent()) !== "") fail(`${where}: New chat is not the icon on the Persona chats title`);
       const marks = await page.$$eval('aside a[href^="/persona/"]', (as) => as.map((a) => [a.getAttribute("href").slice("/persona/".length).split("?")[0], a.querySelector("[data-origin-mark]")?.getAttribute("data-origin-mark") ?? ""]));
       const marked = marks.filter(([id, m]) => m && recent.includes(id)).map(([id]) => id);
       if (JSON.stringify(marked) !== JSON.stringify(recent.filter((id) => markedIds.includes(id)))) fail(`${where}: the rows with an origin mark are ${marked.join(",")}, not the hub's own in 最近`);
-      ok(`${where}: Persona chats are 常驻 (${leaders.map((id) => `${names.get(id)}${label(counted.get(id)) ? " " + label(counted.get(id)) : ""}`).join(" / ")}), 最近 (${recent.length}, ${marked.length} with their origin's mark) then 全部对话; New chat is the title's icon`);
+      ok(`${where}: Persona chats are 置顶 (${leaders.map((id) => `${names.get(id)}${label(counted.get(id)) ? " " + label(counted.get(id)) : ""}`).join(" / ")}), 最近 (${recent.length}, ${marked.length} with their origin's mark) and its 查看全部对话 footer. New chat is the title's icon`);
       // #6228: the 最近 heading folds its rows, keeps the state in this browser, and opens again
       const fold = page.locator('aside [role="heading"] button[aria-expanded]', { hasText: "最近" }).first();
       if (!(await fold.count())) fail(`${where}: no foldable 最近 heading`);
@@ -138,6 +139,7 @@ try {
       // once the fold has closed its rows are gone: a folded sidebar group holds no rows (#7440)
       const gone = await page.waitForFunction((id) => !document.querySelector(`aside a[href^="/persona/${id}"]`), recent[0], { timeout: 3000 }).then(() => true, () => false);
       if (!gone) fail(`${where}: folding 最近 left its rows in the page`);
+      if (await footer.count()) fail(`${where}: folding Recent left its history footer in the page`);
       await fold.click();
       if ((await fold.getAttribute("aria-expanded")) !== "true") fail(`${where}: 最近 did not open again`);
       await page.waitForFunction((id) => {

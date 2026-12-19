@@ -1,6 +1,6 @@
 import XCTest
 
-/// #8578: Settings › Agent › Agent Folders, the Agents menu's temporary reveal, and a hidden folder's pending
+/// #8578: Settings › Agents & Repositories › Agent Folders, the Agents menu's temporary reveal, and a hidden folder's pending
 /// approval coming back once its rule is off. #10053: a Block rule's Agent is gone even from Show hidden sessions, and
 /// the rule's action can be switched from the page. Against scripts/mock/mock_hub.py (`TEST_RUNNER_PERSONA_MOCK_HUB`), whose
 /// Mac Studio has one Agent in `/Users/me/code/photo-sync` with three pending cards. `TEST_RUNNER_PERSONA_SHOTS=<dir>`
@@ -204,9 +204,8 @@ final class HiddenAgentDirsUITests: XCTestCase {
     @MainActor private func openHiddenFoldersPage() {
         app.terminate()
         launch(["-tab", "settings"])
-        XCTAssertTrue(app.openSettingsAdvancedPage(), "no Settings › Advanced:\n\(app.debugDescription)")
-        let agent = app.settingsAdvancedRow("settings-agents")
-        XCTAssertTrue(agent.waitForExistence(timeout: 20), "no Settings › Advanced › Agent:\n\(app.debugDescription)")
+        let agent = app.settingsEntry("settings-agents")
+        XCTAssertTrue(agent.waitForExistence(timeout: 20), "no Settings › Agents & Repositories:\n\(app.debugDescription)")
         agent.tap()
         let page = app.buttons["Agent Folders"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 10), "no Agent Folders row:\n\(app.debugDescription)")

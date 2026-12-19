@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/orcahost"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/orcart"
 	"github.com/nwverse/persona/server/internal/orcart/orcarttest"
@@ -42,9 +43,9 @@ func fitNode(t *testing.T) (*Node, *orcarttest.Fake, *rpc.Peer, func() []termEve
 		c, r := o.Size(fitHandle)
 		return c, r, nil
 	}
-	old, oldAge := fitCheckEvery, orcaFitListAge
-	fitCheckEvery, orcaFitListAge = 20*time.Millisecond, 50*time.Millisecond
-	t.Cleanup(func() { fitCheckEvery, orcaFitListAge = old, oldAge })
+	old, oldAge := fitCheckEvery, orcahost.FitListAge
+	fitCheckEvery, orcahost.FitListAge = 20*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { fitCheckEvery, orcahost.FitListAge = old, oldAge })
 	ctx, cancel := context.WithCancel(context.Background())
 	n2hR, n2hW := io.Pipe()
 	h2nR, h2nW := io.Pipe()
@@ -285,9 +286,13 @@ func TestFitGivenBackWhenTheEngineSwitches(t *testing.T) {
 	if _, err := n.terminalWatch(context.Background(), fitPane, fitControl(44, 30)); err != nil {
 		t.Fatal(err)
 	}
-	n.endTermStreams("the machine's terminal engine changed")
+	t.Cleanup(n.engLists.Wait)
+	if err := n.useEngine(t.Context(), proto.EngineHerdrCore); err != nil {
+		t.Fatal(err)
+	}
 	waitFor(t, "the computer's size back", sizeIs(o, 120, 40))
-	if e := endOf(events()); e == nil || !e.Control {
+	waitFor(t, "the terminal end event", func() bool { return endOf(events()) != nil })
+	if e := endOf(events()); !e.Control {
 		t.Fatalf("end = %+v", e)
 	}
 }
@@ -407,8 +412,8 @@ func TestFitLeftByAnEarlierRunIsGivenBack(t *testing.T) {
 	if _, err := (&orcart.Client{MetaPath: o.MetaPath}).Fit(context.Background(), orcart.Target{Handle: fitHandle}, orcart.ClientID, 44, 30); err != nil {
 		t.Fatal(err)
 	}
-	hold := orcaFitHold{Pane: "tab1:leaf1", Handle: fitHandle, Incarnation: "inc-" + fitHandle, Cols: 44, Rows: 30}
-	rec := []fitRecord{{ID: "earlier", Kind: host.Orca, Pane: "orca:tab1:leaf1", Hold: hold.encode(), At: time.Now()}}
+	hold := `{"pane":"tab1:leaf1","handle":"term_1","incarnation":"inc-term_1","cols":44,"rows":30}`
+	rec := []fitRecord{{ID: "earlier", Kind: host.Orca, Pane: "orca:tab1:leaf1", Hold: hold, At: time.Now()}}
 	b, _ := json.Marshal(rec)
 	if err := os.WriteFile(filepath.Join(n.dir, fitsFile), b, 0o600); err != nil {
 		t.Fatal(err)
@@ -436,8 +441,8 @@ func TestFitLeftBehindIsGivenBackWithoutOrcaInTheEngineSet(t *testing.T) {
 	t.Setenv("ORCA_USER_DATA_PATH", filepath.Dir(o.MetaPath)) // where the fresh client finds this runtime
 	n.hosts = host.NewRegistry()
 	n.eng.name = proto.EngineHerdr
-	hold := orcaFitHold{Pane: "tab1:leaf1", Handle: fitHandle}
-	b, _ := json.Marshal([]fitRecord{{ID: "earlier", Kind: host.Orca, Pane: "orca:tab1:leaf1", Hold: hold.encode(), At: time.Now()}})
+	hold := `{"pane":"tab1:leaf1","handle":"term_1"}`
+	b, _ := json.Marshal([]fitRecord{{ID: "earlier", Kind: host.Orca, Pane: "orca:tab1:leaf1", Hold: hold, At: time.Now()}})
 	if err := os.WriteFile(filepath.Join(n.dir, fitsFile), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -453,8 +458,8 @@ func TestFitLeftBehindIsGivenBackWithoutOrcaInTheEngineSet(t *testing.T) {
 // Orca not running: the record stays for a later sweep (nothing is dropped on a guess).
 func TestFitRecordKeptWhileOrcaIsDown(t *testing.T) {
 	n, o, _, _ := fitNode(t)
-	hold := orcaFitHold{Pane: "tab1:leaf1", Handle: fitHandle}
-	b, _ := json.Marshal([]fitRecord{{ID: "earlier", Kind: host.Orca, Pane: "orca:tab1:leaf1", Hold: hold.encode(), At: time.Now()}})
+	hold := `{"pane":"tab1:leaf1","handle":"term_1"}`
+	b, _ := json.Marshal([]fitRecord{{ID: "earlier", Kind: host.Orca, Pane: "orca:tab1:leaf1", Hold: hold, At: time.Now()}})
 	if err := os.WriteFile(filepath.Join(n.dir, fitsFile), b, 0o600); err != nil {
 		t.Fatal(err)
 	}

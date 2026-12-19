@@ -10,7 +10,7 @@ export type RepositoryVerificationStatus = "verified" | "unverified";
 export type RepositoryBinding = RepositoryIdentity & {
   id: string; name?: string; aliases?: string[]; purpose?: string; clone_url?: string;
   verification_status?: RepositoryVerificationStatus; verified_at?: string; agent_check_url?: string;
-  /** An extension source's name when the reference was saved, so it still reads once the source is gone. */
+  /** A custom source's name when the reference was saved, so it still reads once the source is offline or gone. */
   provider_name?: string;
   /** Optional per-repository default task-collaboration cadence ("isolated" / unset or "shared_branch"). */
   task_workflow?: RepositoryTaskWorkflow;
@@ -18,16 +18,20 @@ export type RepositoryBinding = RepositoryIdentity & {
 export type RepositoryLinkKind = "issue" | "pull_request";
 /** A source's own word for a link kind (MR for a pull request); the kinds stay these two. */
 export type RepositoryLinkLabel = { kind: RepositoryLinkKind; label: string };
-/** How a to-do's extension row's source is now: `missing` once it is uninstalled. */
+/** How a to-do's custom source is now: `missing` once it is offline or uninstalled. */
 export type RepositoryProviderState = "available" | "off" | "missing";
-/** A source of repositories (docs/extensions/repository-providers.md): GitHub and GitLab built in, then extensions'. */
+/** Where a repository provider runs. */
+export type RepositoryProviderSourceKind = "builtin" | "node_adapter" | "extension";
+/** A source of repositories: GitHub and GitLab built in, online node adapters, and extensions. */
 export type RepositoryProvider = {
   id: string; name: string; builtin: boolean; hosts: string[]; state: "available" | "off"; link_kinds?: RepositoryLinkLabel[];
+  source_kind?: RepositoryProviderSourceKind;
+  machines?: string[];
 };
 export type RequestedRef = { kind: "default"; value?: never } | { kind: "branch" | "tag" | "commit" | "ref"; value: string };
 export type RepositoryLayout = "root" | "container";
 export type RepositorySourceSnapshot = {
-  /** `provider`: an extension's row cloned from the address its source answered (never a GitHub or GitLab row). */
+  /** `provider`: a custom source's row cloned from the address its source answered (never a GitHub or GitLab row). */
   identity: RepositoryIdentity; clone_url: string; transport_origin: "catalog" | "canonical_default" | "provider"; catalog_revision: number;
   provider_name?: string;
 };
@@ -39,7 +43,7 @@ export type TaskRepository = Omit<TaskRepositoryInput, "links" | "requested_ref"
   requested_ref: RequestedRef; source_snapshot: RepositorySourceSnapshot; links: TaskRepositoryLink[];
   /** `unlisted`: the Agent linked a repository that is not in the saved catalog (its source is kept). */
   catalog_state?: "current" | "removed" | "identity_changed" | "unlisted";
-  /** An extension source's rows only, computed on reads like `catalog_state`: how the source is now, its link words. */
+  /** Custom source rows only, computed on reads like `catalog_state`: how the source is now, its link words. */
   provider_state?: RepositoryProviderState; link_kinds?: RepositoryLinkLabel[];
 };
 export type TaskRepositorySet = { schema_version: 1; manager: string; todo_id: string; revision: number; repositories: TaskRepository[] };
@@ -84,66 +88,20 @@ export function repositoryDraft(rows: TaskRepository[]): TaskRepositoryInput[] {
     }) }));
 }
 
-/**
- * Delivery role of a bound repository in the multi-repo matrix (#14685):
- * - `"target"` (Target Repo): no links or at least one gating (`delivery` or unset) link — governs delivery gate (weakest-link rule).
- * - `"reference"` (Reference Repo): at least one link and every link is `role === "reference"` — read-only context, never blocks closure.
- */
-export type TaskRepositoryRole = "target" | "reference";
-export type TaskRepositoryMatrixEntry = { repository: TaskRepository; role: TaskRepositoryRole };
-
-export function isReferenceRepositoryLink(link: Pick<TaskRepositoryLink, "role">): boolean {
-  return link.role === "reference";
-}
-
-export function classifyTaskRepositoryRole(repo: Pick<TaskRepository, "links">): TaskRepositoryRole {
-  const links = repo.links ?? [];
-  if (links.length === 0) return "target";
-  return links.every(isReferenceRepositoryLink) ? "reference" : "target";
-}
-
-/**
- * Partitions bound repositories for the `todos_v2` multi-repo matrix: Target Repos first, Reference Repos second,
- * keeping relative order stable within each group.
- */
-export function partitionTaskRepositories(repositories: readonly TaskRepository[]): {
-  target: TaskRepository[];
-  reference: TaskRepository[];
-  ordered: TaskRepositoryMatrixEntry[];
-} {
-  const target: TaskRepository[] = [];
-  const reference: TaskRepository[] = [];
-  for (const repository of repositories) {
-    if (classifyTaskRepositoryRole(repository) === "reference") reference.push(repository);
-    else target.push(repository);
-  }
-  return {
-    target,
-    reference,
-    ordered: [
-      ...target.map((repository) => ({ repository, role: "target" as const })),
-      ...reference.map((repository) => ({ repository, role: "reference" as const })),
-    ],
-  };
-}
-
-/** Compact label for a non-default requested_ref; undefined when using the repository's default branch. */
-export function formatRequestedRef(ref?: RequestedRef): string | undefined {
-  if (!ref || ref.kind === "default") return undefined;
-  const value = ref.value.trim();
-  if (!value) return undefined;
-  return ref.kind === "commit" ? value.slice(0, 7) : value;
-}
-
 const EXTENSION_PROVIDER = /^ext:[a-z0-9][a-z0-9_-]{0,31}\/[a-z0-9][a-z0-9_-]{0,31}$/;
+const NODE_ADAPTER_PROVIDER = /^node:[a-z0-9][a-z0-9_-]{0,31}$/;
 /** An extension's source id, `ext:<extension>/<contribution>`, each part the manifest's id rule. */
 export const isExtensionProvider = (provider: unknown): boolean => typeof provider === "string" && EXTENSION_PROVIDER.test(provider);
+/** A node adapter's source id, `node:<adapter_id>`, matching the adapter registration id rule. */
+export const isNodeAdapterProvider = (provider: unknown): boolean => typeof provider === "string" && NODE_ADAPTER_PROVIDER.test(provider);
+/** Any non-built-in source id: an extension contribution (`ext:`) or a node adapter (`node:`). */
+export const isCustomProvider = (provider: unknown): boolean => isExtensionProvider(provider) || isNodeAdapterProvider(provider);
 const LINK_NUMBER = /^[1-9][0-9]{0,19}$/;
 const BUILTIN_NAMES: Record<string, string> = { github: "GitHub", gitlab: "GitLab" };
 
 /**
- * One issue or pull request of a bound repository, ready to display. `pending`: an address pasted for an extension's
- * repository, which its source reads when the to-do is saved, so its kind and number are not known before then.
+ * One issue or pull request of a bound repository, ready to display. `pending`: an address pasted for a custom
+ * source's repository, which its source reads when the to-do is saved, so its kind and number are not known before then.
  */
 export type RepositoryLinkView =
   | { kind: RepositoryLinkKind; number: string; url: string; label: string; title?: string; pending?: undefined }
@@ -168,6 +126,33 @@ export function underRepository(identity: RepositoryIdentity, url: unknown): boo
   return !!rest && rest.length <= 512 && parts.length <= 20 && parts.every((part) => /^[A-Za-z0-9._~-]+$/.test(part) && part !== "." && part !== "..");
 }
 
+const GENERIC_LINK_SEGMENTS: ReadonlyArray<readonly [RepositoryLinkKind, string]> = [
+  ["pull_request", "merge_requests"],
+  ["pull_request", "pulls"],
+  ["pull_request", "pull-requests"],
+  ["pull_request", "pull"],
+  ["issue", "issues"],
+];
+const isMergeRequestURL = (provider: string, url: string) => provider === "gitlab" || url.includes("/merge_requests/");
+
+function parseGenericLinkURL(identity: RepositoryIdentity, raw: string): { kind: RepositoryLinkKind; number: string; url: string } | null {
+  if (!raw || raw.length > 2048) return null;
+  let url: URL, base: URL;
+  try { url = new URL(raw); base = new URL(identity.canonical_url); } catch { return null; }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password
+    || url.search || url.hash || (raw.includes("?") && !url.search)
+    || url.origin !== base.origin) return null;
+  const prefix = `/${identity.path.replace(/^\/+|\/+$/g, "").toLowerCase()}/`;
+  const path = url.pathname.toLowerCase();
+  for (const [kind, segment] of GENERIC_LINK_SEGMENTS) {
+    if (!path.startsWith(prefix + segment + "/")) continue;
+    const number = path.slice(prefix.length + segment.length + 1);
+    if (!number || number.includes("/") || !LINK_NUMBER.test(number)) return null;
+    return { kind, number, url: `${identity.canonical_url}/${segment}/${number}` };
+  }
+  return null;
+}
+
 /**
  * Reads an issue/PR link of a repository from either form the store accepts: a pasted URL (held to the saved identity
  * exactly as `repository.NormalizeLink` does) or a saved kind + number. Null when it does not belong to this repository.
@@ -175,7 +160,8 @@ export function underRepository(identity: RepositoryIdentity, url: unknown): boo
  * (`saved`), and a new address under the repository is pending until the save asks its source.
  */
 export function repositoryLinkView(identity: RepositoryIdentity, link: TaskRepositoryLink | RepositoryLinkInput, saved: readonly TaskRepositoryLink[] = []): RepositoryLinkView | null {
-  if (isExtensionProvider(identity.provider)) return extensionLinkView(identity, link, saved);
+  if (isCustomProvider(identity.provider)) return customLinkView(identity, link, saved);
+  if (identity.provider === "git") return genericLinkView(identity, link, saved);
   const segments = LINK_SEGMENTS[identity.provider as keyof typeof LINK_SEGMENTS];
   if (!segments) return null;
   let kind: string | undefined, number: string | undefined;
@@ -214,7 +200,27 @@ export function repositoryLinkView(identity: RepositoryIdentity, link: TaskRepos
   const title = repositoryLinkTitle(link.title);
   return { kind, number, url, label, ...(title ? { title } : {}) };
 }
-function extensionLinkView(identity: RepositoryIdentity, link: TaskRepositoryLink | RepositoryLinkInput, saved: readonly TaskRepositoryLink[]): RepositoryLinkView | null {
+function genericLinkView(identity: RepositoryIdentity, link: TaskRepositoryLink | RepositoryLinkInput, saved: readonly TaskRepositoryLink[]): RepositoryLinkView | null {
+  let resolved: { kind: RepositoryLinkKind; number: string; url: string } | null = null;
+  let storedTitle: string | undefined;
+  if ("canonical_url" in link) {
+    if (!validTaskRepositoryLink(identity, link)) return null;
+    resolved = { kind: link.kind, number: link.number, url: link.canonical_url };
+    storedTitle = link.title;
+  } else if (link.url !== undefined) {
+    resolved = parseGenericLinkURL(identity, link.url.trim());
+  } else {
+    const stored = saved.find((value) => value.kind === link.kind && value.number === link.number);
+    if (!stored || !validTaskRepositoryLink(identity, stored)) return null;
+    resolved = { kind: stored.kind, number: stored.number, url: stored.canonical_url };
+    storedTitle = stored.title;
+  }
+  if (!resolved) return null;
+  const label = resolved.kind === "issue" ? `#${resolved.number}` : `${isMergeRequestURL(identity.provider, resolved.url) ? "MR !" : "PR #"}${resolved.number}`;
+  const title = repositoryLinkTitle(link.title ?? storedTitle);
+  return { ...resolved, label, ...(title ? { title } : {}) };
+}
+function customLinkView(identity: RepositoryIdentity, link: TaskRepositoryLink | RepositoryLinkInput, saved: readonly TaskRepositoryLink[]): RepositoryLinkView | null {
   let stored: TaskRepositoryLink | undefined;
   if ("canonical_url" in link) stored = link;
   else if (link.url !== undefined) {
@@ -231,8 +237,11 @@ function extensionLinkView(identity: RepositoryIdentity, link: TaskRepositoryLin
 /** The same canonical-source check for a saved link, used before trusting a response's kind, number, URL or title. */
 export function validTaskRepositoryLink(identity: RepositoryIdentity, link: TaskRepositoryLink): boolean {
   if (!link || !["issue", "pull_request"].includes(link.kind) || typeof link.number !== "string" || !LINK_NUMBER.test(link.number)) return false;
-  if (isExtensionProvider(identity.provider)) {
+  if (isCustomProvider(identity.provider)) {
     if (!underRepository(identity, link.canonical_url)) return false;
+  } else if (identity.provider === "git") {
+    const parsed = parseGenericLinkURL(identity, link.canonical_url);
+    if (!parsed || parsed.kind !== link.kind || parsed.number !== link.number || parsed.url !== link.canonical_url) return false;
   } else {
     const segments = LINK_SEGMENTS[identity.provider as keyof typeof LINK_SEGMENTS];
     if (!segments || link.canonical_url !== linkURL(identity, link.kind, link.number)) return false;
@@ -242,17 +251,17 @@ export function validTaskRepositoryLink(identity: RepositoryIdentity, link: Task
 }
 const revision = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0;
 /**
- * Checks the server-owned envelope of an identity; repository normalization remains in the shared parser. An
- * extension's identity is always https (its source's instance), GitHub's and GitLab's may be self-hosted http.
+ * Checks the server-owned envelope of an identity; repository normalization remains in the shared parser. A custom
+ * source's identity is always https (its source's instance), GitHub's and GitLab's may be self-hosted http.
  */
 export function validRepositoryIdentity(identity: RepositoryIdentity | undefined, includeReferences = false): identity is RepositoryIdentity {
-  const extension = !!identity && isExtensionProvider(identity.provider);
+  const custom = !!identity && isCustomProvider(identity.provider);
   const reference = includeReferences && identity?.provider === "reference";
-  if (!identity || (!extension && !reference && !["github", "gitlab"].includes(identity.provider)) || typeof identity.instance_url !== "string"
+  if (!identity || (!custom && !reference && !["github", "gitlab", "git"].includes(identity.provider)) || typeof identity.instance_url !== "string"
     || typeof identity.path !== "string" || !identity.path || identity.canonical_url !== `${identity.instance_url}/${identity.path}`) return false;
   try {
     const instance = new URL(identity.instance_url);
-    return (extension || reference ? instance.protocol === "https:" : ["https:", "http:"].includes(instance.protocol)) && instance.origin === identity.instance_url;
+    return (custom || reference ? instance.protocol === "https:" : ["https:", "http:"].includes(instance.protocol)) && instance.origin === identity.instance_url;
   } catch { return false; }
 }
 
@@ -290,7 +299,7 @@ export function repositoryLinkKey(identity: RepositoryIdentity, link: Repository
   // A provider decides a new address's kind/number on save. Distinct pending addresses must not collapse into an
   // undefined kind/number; an address already saved can still meet its structured identity above.
   if (view) return prefix + (view.pending ? `url|${view.url}` : `${view.kind}|${view.number}`);
-  if (isExtensionProvider(identity.provider) && !("canonical_url" in link) && link.url === undefined
+  if (isCustomProvider(identity.provider) && !("canonical_url" in link) && link.url === undefined
     && (link.kind === "issue" || link.kind === "pull_request") && LINK_NUMBER.test(link.number)) return prefix + `${link.kind}|${link.number}`;
   return undefined;
 }
@@ -362,32 +371,37 @@ export const validProviderName = (name: unknown): boolean => name === undefined 
 /** Optional per-repository task workflow preference: absent/empty (default isolated), "isolated", or "shared_branch". */
 export const validTaskWorkflow = (value: unknown): boolean => value === undefined || value === "" || value === "isolated" || value === "shared_branch";
 const LINK_KINDS = ["issue", "pull_request"];
+const PROVIDER_SOURCE_KINDS = ["builtin", "node_adapter", "extension"];
 const validLinkKinds = (value: unknown): boolean => value === undefined || (Array.isArray(value) && value.length <= LINK_KINDS.length
   && value.every((entry: RepositoryLinkLabel) => !!entry && LINK_KINDS.includes(entry.kind) && typeof entry.label === "string"
     && !!entry.label.trim() && [...entry.label].length <= 24));
+const validSourceKind = (value: unknown): boolean =>
+  value === undefined || (typeof value === "string" && PROVIDER_SOURCE_KINDS.includes(value));
+const validProviderMachines = (value: unknown): boolean =>
+  value === undefined || (Array.isArray(value) && value.every((machine) => typeof machine === "string" && !!machine.trim()));
 function validRepositoryProvider(value: RepositoryProvider): boolean {
-  return !!value && typeof value.id === "string" && (value.builtin === true ? ["github", "gitlab"].includes(value.id) : value.builtin === false && isExtensionProvider(value.id))
+  return !!value && typeof value.id === "string" && (value.builtin === true ? ["github", "gitlab"].includes(value.id) : value.builtin === false && isCustomProvider(value.id))
     && typeof value.name === "string" && !!value.name.trim() && [...value.name].length <= 80
     && Array.isArray(value.hosts) && value.hosts.length <= 16 && value.hosts.every((host) => typeof host === "string")
-    && ["available", "off"].includes(value.state) && validLinkKinds(value.link_kinds);
+    && ["available", "off"].includes(value.state) && validLinkKinds(value.link_kinds)
+    && validSourceKind(value.source_kind) && validProviderMachines(value.machines);
 }
 /** GitHub and GitLab, as the manager lists them first; all an older manager (no providers route) knows. */
 export const BUILTIN_REPOSITORY_PROVIDERS: readonly RepositoryProvider[] = [
-  { id: "github", name: "GitHub", builtin: true, hosts: ["github.com"], state: "available" },
-  { id: "gitlab", name: "GitLab", builtin: true, hosts: ["gitlab.com"], state: "available" },
+  { id: "github", name: "GitHub", builtin: true, hosts: ["github.com"], state: "available", source_kind: "builtin" },
+  { id: "gitlab", name: "GitLab", builtin: true, hosts: ["gitlab.com"], state: "available", source_kind: "builtin" },
 ];
 /**
  * The name a repository's source is shown by: the live source's, else the one saved with the repository, else the
- * built-in's. Never the raw `ext:` id: undefined lets the caller say "another source" in its own words.
+ * built-in's. Never the raw `ext:` or `node:` id: undefined lets the caller say "another source" in its own words.
  */
 export function repositoryProviderName(provider: string, providers?: readonly RepositoryProvider[], saved?: string): string | undefined {
   return providers?.find((value) => value.id === provider)?.name || saved || BUILTIN_NAMES[provider] || undefined;
 }
 /**
- * The listed source a saved repository comes from. The hub keeps the provider id a repository was saved with and
- * follows its extension's renames, while the list has current ids only: so an extension's repository missing from it by
- * id is the listed extension source with the same contribution that claims the repository's host (an installed host
- * has one claim). Undefined when no listed source is it: not installed, or the sources are not read.
+ * The listed source a saved repository comes from. Matches by exact provider id first (covering built-ins, node
+ * adapters and extensions); an extension repository missing by id falls back to a renamed extension with the same
+ * contribution claiming its host. Undefined when no listed source matches: offline, uninstalled, or not yet read.
  */
 export function repositorySource(identity: Pick<RepositoryIdentity, "provider" | "instance_url">, providers?: readonly RepositoryProvider[]): RepositoryProvider | undefined {
   const exact = providers?.find((value) => value.id === identity.provider);
@@ -395,7 +409,7 @@ export function repositorySource(identity: Pick<RepositoryIdentity, "provider" |
   const contribution = identity.provider.slice(identity.provider.indexOf("/"));
   let host = "";
   try { host = new URL(identity.instance_url).hostname; } catch { return undefined; }
-  return providers.find((value) => !value.builtin && value.id.endsWith(contribution) && value.hosts.includes(host));
+  return providers.find((value) => !value.builtin && isExtensionProvider(value.id) && value.id.endsWith(contribution) && value.hosts.includes(host));
 }
 /** A source's own word for a link kind (`link_kinds`), shown as given; undefined keeps the localized word. */
 export const repositoryLinkKindLabel = (kind: RepositoryLinkKind, labels?: readonly RepositoryLinkLabel[]): string | undefined =>
@@ -409,7 +423,7 @@ export function validRepositorySet(set: TaskRepositorySet, manager: string, todo
       && (row.provider_state === undefined || ["available", "off", "missing"].includes(row.provider_state))
       && typeof row.source_snapshot.clone_url === "string" && revision(row.source_snapshot.catalog_revision)
       && (["catalog", "canonical_default"].includes(row.source_snapshot.transport_origin)
-        || row.source_snapshot.transport_origin === "provider" && isExtensionProvider(row.source_snapshot.identity.provider))
+        || row.source_snapshot.transport_origin === "provider" && isCustomProvider(row.source_snapshot.identity.provider))
       && Array.isArray(row.links) && row.links.every((link) => validTaskRepositoryLink(row.source_snapshot.identity, link)));
 }
 export type RepositoryRequestContext = { manager: string; owner: string; token: string; isCurrent: () => boolean };

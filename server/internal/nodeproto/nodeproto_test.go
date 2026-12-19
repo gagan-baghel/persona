@@ -104,6 +104,18 @@ func TestScratchWorkspaceCapabilityAnnounced(t *testing.T) {
 	}
 }
 
+func TestSpaceWorkspaceCapabilityAnnounced(t *testing.T) {
+	if !slices.Contains(Announced, SpaceWorkspace) {
+		t.Fatalf("Announced lacks %q", SpaceWorkspace)
+	}
+}
+
+func TestRepoAdaptersCapabilityRequiresLocalRegistration(t *testing.T) {
+	if slices.Contains(Announced, RepoAdapters) || slices.Contains(Required, RepoAdapters) {
+		t.Fatalf("%q must depend on a node's local adapter registration", RepoAdapters)
+	}
+}
+
 // node_instance_v1 is announced: every node built from this code reports its instance in node.info.
 func TestNodeInstanceIsAnnounced(t *testing.T) {
 	if !slices.Contains(Announced, NodeInstance) {
@@ -111,6 +123,15 @@ func TestNodeInstanceIsAnnounced(t *testing.T) {
 	}
 	if slices.Contains(Required, NodeInstance) {
 		t.Fatalf("%q is required: managers must keep driving nodes from before it", NodeInstance)
+	}
+}
+
+func TestCodexReadOnlyNetworkCapabilityAnnouncedAndOptional(t *testing.T) {
+	if !slices.Contains(Announced, CodexReadOnlyNetwork) {
+		t.Fatalf("Announced lacks %q", CodexReadOnlyNetwork)
+	}
+	if slices.Contains(Required, CodexReadOnlyNetwork) {
+		t.Fatalf("%q is required: managers must keep driving older nodes without it", CodexReadOnlyNetwork)
 	}
 }
 
@@ -126,5 +147,41 @@ func TestReservedHotUpdateCapabilitiesAreNotAnnounced(t *testing.T) {
 		if slices.Contains(Required, c) {
 			t.Errorf("reserved capability %q is required", c)
 		}
+	}
+}
+
+// session_host_v1 is optional for rolling upgrades and never in Announced: a node adds it only
+// behind its exit-handover gate (node.Node.capabilities), so a node that cannot hand over never claims it.
+func TestSessionHostCapabilityOptionalAndGated(t *testing.T) {
+	if SessionHost != "session_host_v1" {
+		t.Fatalf("SessionHost = %q, want session_host_v1", SessionHost)
+	}
+	if slices.Contains(Required, SessionHost) {
+		t.Fatalf("%q is required: managers must keep driving older nodes without it", SessionHost)
+	}
+	if slices.Contains(Announced, SessionHost) {
+		t.Fatalf("%q must not be in Announced: only a node that hands over announces it", SessionHost)
+	}
+}
+
+// The home space (#24420) is announced with its method and the params both ends read.
+func TestPaneHomeSpaceIsAnnounced(t *testing.T) {
+	if !slices.Contains(Announced, PaneHomeSpace) || slices.Contains(Required, PaneHomeSpace) {
+		t.Fatalf("Announced %v, Required %v: want %q announced and not required", Announced, Required, PaneHomeSpace)
+	}
+	if MethodPanesHome != "panes.home" || PaneHomeSpace != "pane_home_space" {
+		t.Fatalf("names changed: %q %q", MethodPanesHome, PaneHomeSpace)
+	}
+}
+
+func TestComputerInspectCapabilityAnnouncedAndOptional(t *testing.T) {
+	if ComputerInspect != "computer_inspect_v1" {
+		t.Fatalf("ComputerInspect = %q, want computer_inspect_v1", ComputerInspect)
+	}
+	if !slices.Contains(Announced, ComputerInspect) {
+		t.Fatalf("Announced lacks %q", ComputerInspect)
+	}
+	if slices.Contains(Required, ComputerInspect) {
+		t.Fatalf("%q is required: managers must keep driving older nodes without it", ComputerInspect)
 	}
 }

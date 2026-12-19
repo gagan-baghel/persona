@@ -122,6 +122,7 @@ struct InboxDocDetailView: View {
     var item: InboxItem
     @Environment(AppModel.self) private var model
     @Environment(\.feishuOpen) private var feishuOpen
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         let doc = item.doc
@@ -131,14 +132,19 @@ struct InboxDocDetailView: View {
                     if let doc { InboxDocIcon(doc: doc) }
                     VStack(alignment: .leading, spacing: Theme.Space.xs) {
                         Text(item.title).font(Theme.Font.heading).lineLimit(2)
-                        Text([doc?.typeName, item.preview, LarkTime.short(item.updatedAt)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                        Text([doc?.typeName, item.preview, WhenText.text(of: item.updatedAt)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
                 }
                 .padding(.vertical, Theme.Space.xs)
                 if let doc, let url = URL(string: doc.url) {
                     Button {
-                        feishuOpen?(.doc(url: url.absoluteString, title: item.title, manager: model.linkManager(item.manager)))
+                        let lark = model.larkFeatures
+                        if let feishuOpen, lark.chats || (lark.docsOnly && FeishuLinks.hubReadable(url)) {
+                            feishuOpen(.doc(url: url.absoluteString, title: item.title, manager: model.linkManager(item.manager)))
+                        } else {
+                            openURL(url)
+                        }
                     } label: {
                         Label("Open \(doc.typeName) [Inbox Doc Views 4f91d8]", systemImage: Theme.Icon.openDocument).lineLimit(1)
                     }

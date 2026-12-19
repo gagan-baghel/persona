@@ -10,7 +10,7 @@ import { t } from "../../i18n";
 export function ContextChipList({ refs, onRemove }: { refs: ContextRef[]; onRemove: (id: string) => void }) {
   if (!refs.length) return null;
   return (
-    <div className="flex flex-wrap gap-1.5 px-0.5 pt-0.5" aria-label={t("link-contextchips.label")}>
+    <div className="flex flex-wrap gap-1.5" aria-label={t("link-contextchips.label")} data-context-chips>
       {refs.map((r) => {
         const whole = r.text === WHOLE;
         const workspace = r.kind === "workspace";
@@ -23,7 +23,8 @@ export function ContextChipList({ refs, onRemove }: { refs: ContextRef[]; onRemo
           <span
             key={r.id}
             title={skill ? label : `${r.kind === "edit" ? t("link-contextchips.edit_title") : kindLabel} · ${r.title}\n${whole ? r.url : r.text}`}
-            className={`flex ${skill || file ? "min-h-11 max-w-full" : "h-7 max-w-[280px]"} min-w-0 items-center gap-1.5 rounded-full bg-accent-tint pr-1 pl-2.5 text-accent-ink`}
+            // one height for every chip above the input (#29430); on a touch screen the × alone grows to 44 px (touch-hit)
+            className={`flex h-7 ${skill || file ? "max-w-full" : "max-w-[280px]"} min-w-0 items-center gap-1.5 rounded-full bg-accent-tint pr-1 pl-2.5 text-accent-ink`}
             style={{ animation: `pop-in 180ms ${EASE} both` }}
           >
             {file ? <Icon name="file" size={12} /> : r.kind === "edit" || skill ? <Icon name="spark" size={11} /> : workspace ? <Icon name="folder" size={12} /> : repository ? <Icon name="git" size={12} /> : <QuoteIcon size={12} />}
@@ -34,7 +35,7 @@ export function ContextChipList({ refs, onRemove }: { refs: ContextRef[]; onRemo
               aria-label={t("link-contextchips.remove_label")}
               title={t("link-contextchips.remove")}
               onClick={() => onRemove(r.id)}
-              className={`flex ${skill || file ? "size-11" : "size-5"} shrink-0 items-center justify-center rounded-full transition-colors hover:bg-accent-tint`}
+              className="touch-hit flex size-5 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-accent-tint"
             >
               <Icon name="x" size={11} stroke={2.4} />
             </button>

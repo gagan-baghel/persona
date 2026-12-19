@@ -1,0 +1,196 @@
+{
+  "string": [
+    {
+      "name": "assistant_watches_title",
+      "value": "正在帮你盯的事"
+    },
+    {
+      "name": "assistant_watches_settings_hint",
+      "value": "查看 Persona 正在帮你盯的邮件、消息和动态，随时暂停或关掉"
+    },
+    {
+      "name": "assistant_watches_footer",
+      "value": "Persona 会自动留意新邮件、消息和动态，命中条件时直接通知你，或叫醒助手读了再跟进。"
+    },
+    {
+      "name": "assistant_watches_empty_title",
+      "value": "还没有正在盯的事"
+    },
+    {
+      "name": "assistant_watches_empty_body",
+      "value": "在对话中告诉 Persona，例如「有 Alice 的邮件告诉我」或「群里有人提账单时提醒我」，设置好后就会显示在这里。"
+    },
+    {
+      "name": "assistant_watches_load_failed",
+      "value": "无法加载正在盯的事：{error}"
+    },
+    {
+      "name": "assistant_watches_refresh_failed",
+      "value": "刷新失败：{error}"
+    },
+    {
+      "name": "assistant_watches_retry",
+      "value": "重试"
+    },
+    {
+      "name": "assistant_watches_active_count",
+      "value": "{count} 项进行中"
+    },
+    {
+      "name": "assistant_watches_paused_count",
+      "value": "{count} 项已暂停"
+    },
+    {
+      "name": "assistant_watches_status_active",
+      "value": "正在盯"
+    },
+    {
+      "name": "assistant_watches_status_paused",
+      "value": "已暂停"
+    },
+    {
+      "name": "assistant_watches_status_completed",
+      "value": "已触发"
+    },
+    {
+      "name": "assistant_watches_action_notify",
+      "value": "直接发通知"
+    },
+    {
+      "name": "assistant_watches_action_wake",
+      "value": "让助手读了再跟进"
+    },
+    {
+      "name": "assistant_watches_lifecycle_standing",
+      "value": "一直有效，直到关掉"
+    },
+    {
+      "name": "assistant_watches_lifecycle_once",
+      "value": "只触发一次"
+    },
+    {
+      "name": "assistant_watches_last_matched",
+      "value": "上次命中：{when}"
+    },
+    {
+      "name": "assistant_watches_never_matched",
+      "value": "尚未命中"
+    },
+    {
+      "name": "assistant_watches_match_count",
+      "value": "已命中 {count} 次"
+    },
+    {
+      "name": "assistant_watches_pause",
+      "value": "暂停"
+    },
+    {
+      "name": "assistant_watches_resume",
+      "value": "恢复"
+    },
+    {
+      "name": "assistant_watches_watch_again",
+      "value": "再次盯住"
+    },
+    {
+      "name": "assistant_watches_pause_label",
+      "value": "暂停「{title}」"
+    },
+    {
+      "name": "assistant_watches_resume_label",
+      "value": "恢复「{title}」"
+    },
+    {
+      "name": "assistant_watches_watch_again_label",
+      "value": "再次盯住「{title}」"
+    },
+    {
+      "name": "assistant_watches_delete_label",
+      "value": "删除「{title}」"
+    },
+    {
+      "name": "assistant_watches_delete_title",
+      "value": "删除这项盯事？"
+    },
+    {
+      "name": "assistant_watches_delete_body",
+      "value": "删除后，Persona 会立刻停止盯「{title}」。以后需要时可以随时在对话里重新让它帮你盯。"
+    },
+    {
+      "name": "assistant_watches_delete_confirm",
+      "value": "删除"
+    },
+    {
+      "name": "assistant_watches_deleted",
+      "value": "已删除「{title}」"
+    },
+    {
+      "name": "assistant_watches_delete_failed",
+      "value": "无法删除「{title}」，Persona 仍在帮你盯。"
+    },
+    {
+      "name": "assistant_watches_paused_toast",
+      "value": "已暂停「{title}」"
+    },
+    {
+      "name": "assistant_watches_resumed_toast",
+      "value": "已恢复「{title}」"
+    },
+    {
+      "name": "assistant_watches_already_completed",
+      "value": "这条一次性盯事已经触发完成了。"
+    },
+    {
+      "name": "assistant_watches_forbidden_title",
+      "value": "需要完整访问权限"
+    },
+    {
+      "name": "assistant_watches_forbidden_body",
+      "value": "只有拥有完整访问权限的设备才能查看和更改 Persona 正在帮你盯的事。"
+    },
+    {
+      "name": "assistant_watches_unsupported_title",
+      "value": "这台 hub 还不支持"
+    },
+    {
+      "name": "assistant_watches_unsupported_body",
+      "value": "更新 hub 机器上的 Persona 后，就能在这里查看和管理它正在帮你盯的事。"
+    },
+    {
+      "name": "assistant_watches_match_from",
+      "value": "发件人：{value}"
+    },
+    {
+      "name": "assistant_watches_match_keywords",
+      "value": "关键词：{value}"
+    },
+    {
+      "name": "assistant_watches_match_mentions",
+      "value": "提及 {value}"
+    },
+    {
+      "name": "assistant_watches_match_any",
+      "value": "有新动态时"
+    },
+    {
+      "name": "assistant_watches_source_mail",
+      "value": "邮件"
+    },
+    {
+      "name": "assistant_watches_source_lark",
+      "value": "飞书"
+    },
+    {
+      "name": "assistant_watches_source_github",
+      "value": "GitHub"
+    },
+    {
+      "name": "assistant_watches_source_subscription",
+      "value": "订阅"
+    },
+    {
+      "name": "phone_search_alias_assistant_watches",
+      "value": "正在帮你盯的事 盯事 提醒 邮件 飞书 订阅 关注 监控"
+    }
+  ]
+}

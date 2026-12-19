@@ -5,20 +5,23 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { assistantInfoText, conversationKey, effectiveLauncher, shortModel, usePickedLauncher } from "../../lib/assistant-chat";
 import { isBackgroundSupervisor, isBackgroundSupervisorInteraction } from "../../lib/background-supervisor";
-import { COMPACT_FEATURE, COMPACT_REQUESTED_EVENT, compactionView, NEW_MAIN_FEATURE, type CompactionView } from "../../lib/compaction";
+import { canStartFreshSession, COMPACT_FEATURE, COMPACT_REQUESTED_EVENT, DONE_RECENT_MS, FAILED_RECENT_MS, NEW_MAIN_FEATURE } from "../../lib/compaction";
 import { runtimeFallbackText } from "../../lib/runtime-fallback";
 import { personaState } from "../../lib/persona";
 import { conversationPage } from "../../lib/conversation-page";
 import { lazyPage } from "../../lib/lazy-page";
 import { CLEAR_MAIN_FEATURE, useMainClearing } from "../../lib/main-clear";
 import { shownManager } from "../../lib/manager-choice";
+import { executionMachineId } from "../../lib/mesh";
 import { navigate } from "../../lib/router";
 import { hubHas, useStore } from "../../lib/store";
 import type { Item, Session } from "../../lib/types";
-import { copyText, IconButton, Spinner, type MenuItem } from "../../ui/atoms";
+import type { HeaderMenuItem } from "../chat/fixed-chat-placements";
+import { copyText, Spinner, type MenuItem } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { assistantContextItems, conversationArchiveItem } from "../ConversationMenu";
 import { lazyDialog } from "../LazyOverlay";
+import { PageBoundary } from "../PageBoundary";
 import { PersonaDot, usePersona } from "./Persona";
 import { t } from "../../i18n";
 
@@ -30,7 +33,7 @@ const ModelFallbackCard = lazy(() => import("../chat/ModelFallbackCard").then((m
 export function AssistantFace({ session, last }: { session?: Session; last?: Pick<Item, "role" | "kind"> }) {
   const persona = usePersona();
   const conn = useStore((s) => s.conn);
-  const machineOnline = useStore((s) => s.machines.find((m) => m.id === (session?.machine_id ?? s.assistant?.machine_id))?.online);
+  const machineOnline = useStore((s) => s.machines.find((m) => m.id === (session ? executionMachineId(session) : s.assistant?.machine_id))?.online);
   const waiting = useStore((s) => {
     if (!session) return 0;
     const isMainSession = Boolean(s.assistant?.main && s.assistant.main === session.session_id);
@@ -46,19 +49,31 @@ export function AssistantFace({ session, last }: { session?: Session; last?: Pic
 
 /** The header menu's Persona part: "Details" (the profile), "Knowledge", "Back to main chat", an ordinary conversation's
  *  "Archive" (the sidebar row's action), "Compact context", the main conversation's "Clear context" and "New main chat"
- *  (when the hub can), "Copy info"; `dialogs` goes with them. Empty for an agent. */
+ *  (when the hub can), "Copy info"; `dialogs` goes with them. Empty for an agent. The menu draws them in the phone's
+ *  sections and order (views/agent-menu-layout.ts groupAssistantMenu). */
+const NewSegmentDialog = lazyDialog(() => import("./NewSegmentDialog").then((m) => m.NewSegmentDialog));
 const NewMainDialog = lazyDialog(() => import("./NewMainDialog").then((m) => m.NewMainDialog));
+const ConversationProjectDialog = lazyDialog(() => import("./ConversationProjectDialog").then((m) => m.ConversationProjectDialog));
 
-export function useAssistantMenu(session: Session | undefined): { items: MenuItem[]; dialogs: React.ReactNode } {
+export function useAssistantMenu(session: Session | undefined, row?: { scope: number; onClose: () => void }): {
+  items: MenuItem[];
+  dialogs: React.ReactNode;
+  dialogOpen?: boolean;
+  newSegment?: { disabled: boolean; open: () => void };
+} {
   const assistant = useStore((s) => s.assistant);
-  const machine = useStore((s) => (session ? s.machines.find((m) => m.id === session.machine_id)?.name ?? "" : ""));
+  const runningMachineId = session ? executionMachineId(session) : "";
+  const machine = useStore((s) => (runningMachineId ? s.machines.find((m) => m.id === runningMachineId)?.name ?? "" : ""));
   const canCompact = useStore((s) => hubHas(s.features, COMPACT_FEATURE));
   const canNewMain = useStore((s) => hubHas(s.features, NEW_MAIN_FEATURE));
   const canClear = useStore((s) => hubHas(s.features, CLEAR_MAIN_FEATURE));
   const clearing = useMainClearing(session?.session_id);
   const picked = usePickedLauncher(session ? conversationKey(session.machine_id, session.session_id) : "");
   const isMain = Boolean(session && assistant?.main === session.session_id);
-  const mainScope = session ? JSON.stringify([session.machine_id, session.session_id, session.manager ?? "", isMain, canNewMain]) : "";
+  const supportsSegments = useStore((s) => hubHas(s.features, "assistant_new_segment"));
+  const canRotate = supportsSegments && canStartFreshSession(assistant, session);
+  const segmentBusy = Boolean(session?.starting || session?.status === "working" || session?.status === "blocked" || session?.compaction?.state === "running");
+  const mainScope = session ? JSON.stringify([session.machine_id, session.session_id, session.manager ?? "", isMain, canNewMain, canRotate, row?.scope]) : "";
   const [mainScopeState, setMainScopeState] = useState<{ scope: string; epoch: number }>(() => ({ scope: mainScope, epoch: 1 }));
   const mainEpoch = mainScopeState.scope === mainScope ? mainScopeState.epoch : mainScopeState.epoch + 1;
   if (mainScopeState.scope !== mainScope) {
@@ -67,15 +82,21 @@ export function useAssistantMenu(session: Session | undefined): { items: MenuIte
   const [newMainState, setNewMainState] = useState<{ epoch: number; open: boolean }>({ epoch: mainEpoch, open: false });
   const newMain = newMainState.epoch === mainEpoch && newMainState.open;
   const setNewMain = (open: boolean) => setNewMainState({ epoch: mainEpoch, open });
+  const [segmentEpoch, setSegmentEpoch] = useState<number | null>(null);
+  const [projectEpoch, setProjectEpoch] = useState<number | null>(null);
+  const projectOpen = projectEpoch === mainEpoch;
+  const setProjectOpen = (open: boolean) => setProjectEpoch(open ? mainEpoch : null);
   if (!session) return { items: [], dialogs: null };
   const launcher = effectiveLauncher({ isMain, picked: session.model_pick?.launcher || picked, session: session.launcher, config: assistant?.launcher });
   const cwd = session.cwd || assistant?.cwd || "~/.persona/assistant";
   const title = !isMain && session.title && session.title !== "Claude Code" ? session.title : undefined;
   const items: MenuItem[] = [
-    { key: "profile", label: t("assistant-assistantchat.details"), icon: "info", onSelect: () => navigate({ name: "profile" }) },
+    { key: "profile", label: t("assistant-assistantchat.details"), icon: "person", onSelect: () => navigate({ name: "profile" }) } satisfies HeaderMenuItem<"profile">,
     { key: "kb", label: t("assistant-assistantchat.knowledge"), icon: "book", onSelect: () => navigate({ name: "kb" }) },
-    ...(assistant?.main && !isMain ? [{ key: "main", label: t("assistant-assistantchat.back_to_main"), icon: "home" as const, onSelect: () => navigate(conversationPage(assistant.main!, assistant.machine_id, shownManager())) }] : []),
+    ...(assistant?.main && !isMain ? [{ key: "main", label: t("assistant-assistantchat.back_to_main"), icon: "home" as const, onSelect: () => navigate(conversationPage(assistant.main!, assistant.machine_id, shownManager())) } satisfies HeaderMenuItem<"main">] : []),
     ...(!isMain && !isBackgroundSupervisor(assistant, session.session_id) ? [conversationArchiveItem(session)] : []),
+    // The knowledge-base project its new tasks go into (#31854); the main chat hands out every kind of work, so it has none.
+    ...(!isMain && !isBackgroundSupervisor(assistant, session.session_id) ? [{ key: "conversation-project", label: t("assistant-conversation-project.menu"), icon: "folder" as const, onSelect: () => setProjectOpen(true) } satisfies HeaderMenuItem<"conversation-project">] : []),
     ...assistantContextItems(session, {
       canCompact, canClearMain: isMain && canClear, canNewMain: isMain && canNewMain,
       clearingMain: clearing, onNewMain: () => setNewMain(true),
@@ -84,43 +105,62 @@ export function useAssistantMenu(session: Session | undefined): { items: MenuIte
       key: "copyinfo",
       label: t("assistant-assistantchat.copy_info"),
       icon: "copy",
-      onSelect: () => void copyText(assistantInfoText({ title, isMain, sessionId: session.session_id, machine, machineId: session.machine_id, cwd, launcher, model: shortModel(session.model) || undefined })),
-    },
+      onSelect: () => void copyText(assistantInfoText({ title, isMain, sessionId: session.session_id, machine, machineId: runningMachineId, cwd, launcher, model: shortModel(session.model) || undefined })),
+    } satisfies HeaderMenuItem<"copyinfo">,
   ];
-  const dialogs = isMain && canNewMain ? <NewMainDialog open={newMain} onClose={() => setNewMain(false)} session={session} scopeKey={`${mainEpoch}:${mainScope}`} /> : null;
-  return { items, dialogs };
+  const dialogs = (
+    <>
+      {isMain && canNewMain && <NewMainDialog open={newMain} onClose={() => setNewMain(false)} session={session} scopeKey={`${mainEpoch}:${mainScope}`} />}
+      {canRotate && segmentEpoch === mainEpoch && (
+        <NewSegmentDialog key={mainEpoch} open session={session} blocked={segmentBusy}
+          onClose={() => { setSegmentEpoch(null); row?.onClose(); }} />
+      )}
+      <ConversationProjectDialog open={projectOpen} conversationId={session.session_id} onClose={() => { setProjectOpen(false); row?.onClose(); }} />
+    </>
+  );
+  const newSegment = canRotate ? {
+    disabled: segmentBusy,
+    open: () => { if (!segmentBusy) setSegmentEpoch(mainEpoch); },
+  } : undefined;
+  return { items, dialogs, newSegment, dialogOpen: projectOpen || segmentEpoch === mainEpoch };
 }
 
 // ── Compact context ─────────────────────────────────────
 
-const dismissedKey = (mid: string, sid: string) => `compact-dismissed:${mid}/${sid}`;
-/** How long a done compaction's notice stays. */
-const DONE_SHOWN_MS = 4000;
 /** How long the strip says "Compacting" after asking, before the hub's word on it arrives. */
 const REQUEST_GRACE_MS = 15_000;
+const CompactionOutcome = lazyPage(() => import("./CompactionOutcome").then((m) => m.CompactionOutcome));
 
 const MainChatAgentNotice = lazyPage(() => import("./MainChatAgentNotice").then((m) => m.MainChatAgentNotice));
 
-/** Only the main conversation loads the mismatch check; the existing New-main dialog is shared with the header menu. */
-function MainChatAgentNoticeHost({ session }: { session: Session }) {
+/** Only persistent chats follow a default here. Replacing a chat is exclusive to the main one. */
+function PersistentAgentNoticeHost({ session }: { session: Session }) {
   const isMain = useStore((s) => s.assistant?.main === session.session_id);
+  const direction = useStore((s) => !session.archived && !session.read_only_reason && !s.readOnlySession &&
+    s.assistant?.leaders?.includes(session.session_id) &&
+    (!session.manager || !s.assistant.manager || session.manager === s.assistant.manager));
   const canNewMain = useStore((s) => hubHas(s.features, NEW_MAIN_FEATURE));
   const [open, setOpen] = useState(false);
+  if (!isMain && !direction) return null;
   return (
     <>
-      {isMain && <Suspense fallback={null}><MainChatAgentNotice session={session} isMain onNewMain={canNewMain ? () => setOpen(true) : undefined} /></Suspense>}
+      <Suspense fallback={null}>
+        <MainChatAgentNotice session={session} isMain={isMain} onNewMain={isMain && canNewMain ? () => setOpen(true) : undefined} />
+      </Suspense>
       {isMain && canNewMain && <NewMainDialog open={open} onClose={() => setOpen(false)} session={session} />}
     </>
   );
 }
 
 /** Above the composer of an assistant conversation: its runtime fallback (#2455), then the compaction strip. */
-export function CompactionStrip({ session }: { session: Session }) {
+export function CompactionStrip({ session, showAssistantNotices = true }: { session: Session; showAssistantNotices?: boolean }) {
   return (
     <>
-      <MainChatAgentNoticeHost session={session} />
-      {session.runtime_fallback && <RuntimeFallbackNote reason={session.runtime_fallback} />}
-      {session.model_fallback && <AssistantModelFallback session={session} />}
+      {showAssistantNotices && <>
+        <PersistentAgentNoticeHost key={session.session_id} session={session} />
+        {session.runtime_fallback && <RuntimeFallbackNote reason={session.runtime_fallback} />}
+        {session.model_fallback && <AssistantModelFallback session={session} />}
+      </>}
       <Compaction session={session} />
     </>
   );
@@ -152,73 +192,54 @@ export function RuntimeFallbackNote({ reason }: { reason: string }) {
   );
 }
 
-/** Above the composer while the conversation compacts ("Compacting context…"), briefly once it is done ("Context compacted"), and a
- *  failure until it is closed (lib/compaction.ts compactionView: only what this page saw change, or just now). */
+/** Keep progress available immediately. Completion and failure are loaded when the hub reports an outcome. */
 function Compaction({ session }: { session: Session }) {
   const mid = session.machine_id;
   const sid = session.session_id;
-  const c = session.compaction;
-  const sig = c ? `${c.started_at}|${c.state}|${c.finished_at ?? ""}|${c.error ?? ""}` : "";
-  const prev = useRef<NonNullable<typeof c>["state"] | undefined>(undefined);
-  const [view, setView] = useState<CompactionView>(null);
-  // asked here and the hub has not said anything new yet: already compacting
-  const [requested, setRequested] = useState<{ sig: string; at: number } | null>(null);
+  const compaction = session.compaction;
+  const running = compaction?.state === "running";
+  const sessionKey = `${mid}/${sid}`;
+  const runKey = compaction ? `${sessionKey}|${compaction.started_at}` : sessionKey;
+  const revision = compaction ? `${runKey}|${compaction.state}|${compaction.finished_at ?? ""}|${compaction.error ?? ""}` : runKey;
+  const observedRun = useRef<string>(undefined);
+  const [requested, setRequested] = useState(false);
+  const observedRunning = observedRun.current === runKey;
+  const recentlyFinished = compaction && Date.now() - Date.parse(compaction.finished_at ?? "") <=
+    (compaction.state === "done" ? DONE_RECENT_MS : FAILED_RECENT_MS);
 
   useEffect(() => {
-    const v = compactionView(c, prev.current, Date.now(), localStorage.getItem(dismissedKey(mid, sid)) ?? undefined);
-    prev.current = c?.state;
-    setView(v);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mid, sid, sig]);
-
-  useEffect(() => {
+    if (running) observedRun.current = runKey;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    setRequested(false);
     const on = (e: Event) => {
       const d = (e as CustomEvent<{ mid: string; sid: string }>).detail;
-      if (d.mid === mid && d.sid === sid) setRequested({ sig, at: Date.now() });
+      if (d.mid !== mid || d.sid !== sid) return;
+      setRequested(true);
+      clearTimeout(timer);
+      timer = setTimeout(() => setRequested(false), REQUEST_GRACE_MS);
     };
     window.addEventListener(COMPACT_REQUESTED_EVENT, on);
-    return () => window.removeEventListener(COMPACT_REQUESTED_EVENT, on);
-  }, [mid, sid, sig]);
-  useEffect(() => {
-    if (!requested) return;
-    if (requested.sig !== sig) {
-      setRequested(null);
-      return;
-    }
-    const timer = setTimeout(() => setRequested(null), REQUEST_GRACE_MS);
-    return () => clearTimeout(timer);
-  }, [requested, sig]);
-  useEffect(() => {
-    if (view?.kind !== "done") return;
-    const timer = setTimeout(() => setView(null), DONE_SHOWN_MS);
-    return () => clearTimeout(timer);
-  }, [view]);
-
-  const shown: CompactionView = requested ? { kind: "running" } : view;
-  if (!shown) return null;
-  const dismiss = () => {
-    if (shown.kind === "failed") localStorage.setItem(dismissedKey(mid, sid), shown.key);
-    setView(null);
-  };
+    return () => {
+      window.removeEventListener(COMPACT_REQUESTED_EVENT, on);
+      clearTimeout(timer);
+    };
+  }, [mid, sid, revision, runKey, running]);
   return (
-    <div role="status" className="flex min-h-9 items-center gap-2 rounded-[12px] bg-surface px-3 py-1.5 text-[12.5px] text-ink-2 shadow-card" style={{ animation: "fade-up 200ms ease-out both" }}>
-      {shown.kind === "running" ? (
-        <>
+    <>
+      {(requested || running) && (
+        <div role="status" className="flex items-center gap-2 px-3 py-1 text-xs text-ink-2">
           <Spinner size={12} />
-          <span className="min-w-0 flex-1 truncate">{t("assistant-assistantchat.compacting")}</span>
-        </>
-      ) : shown.kind === "done" ? (
-        <>
-          <Icon name="check" size={13} stroke={2.2} className="shrink-0 text-green" />
-          <span className="min-w-0 flex-1 truncate">{t("assistant-assistantchat.compacted")}</span>
-        </>
-      ) : (
-        <>
-          <Icon name="info" size={13} className="shrink-0 text-red" />
-          <span className="min-w-0 flex-1 break-words">{t("assistant-assistantchat.compact_failed", { error: shown.error })}</span>
-          <IconButton icon="x" label={t("assistant-assistantchat.close")} onClick={dismiss} size={24} iconSize={13} />
-        </>
+          <span>{t("assistant-assistantchat.compacting")}</span>
+        </div>
       )}
-    </div>
+      {compaction && !running && (observedRunning || recentlyFinished) && (
+        <PageBoundary page="compaction-outcome">
+          <Suspense fallback={null}>
+            <CompactionOutcome key={revision} sessionKey={sessionKey} compaction={compaction}
+              observedRunning={observedRunning} hidden={requested} />
+          </Suspense>
+        </PageBoundary>
+      )}
+    </>
   );
 }

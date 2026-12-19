@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""End-to-end check of the mouse on a terminal the web page drives (#2441): press / drag / release with the button and
-modifiers go to the hub as `terminal_input.mouse` (one drag event per cell), Shift keeps the pointer on the page (a
-selection in xterm, Persona's right-click menu), "Select locally" turns that around, a touch-less watcher sends nothing, and the
-wheel is untouched.
+"""End-to-end check of the mouse on a terminal the web page drives (#2441, #27676): "Select locally" is the default
+(plain drag selects text in xterm, plain right-click opens Persona's menu, Shift sends press / drag / release to the
+hub as `terminal_input.mouse`), "Send to program" turns that around (one drag event per cell, Shift keeps the pointer
+on the page), a touch-less watcher sends nothing, and the wheel is untouched.
 
 Needs the fake hub with terminals (and panes), a running web page against it, and Playwright for Python (the installed
 Chrome, or the browser PERSONA_E2E_CHROMIUM points at):
@@ -92,8 +92,8 @@ def menu(page):
     return page.locator('[role="menu"]').count()
 
 
-def defaults(browser, base, hub, token, shots):
-    ctx, page = open_terminal(browser, base, token)
+def program_mode(browser, base, hub, token, shots):
+    ctx, page = open_terminal(browser, base, token, mode="program")
     g = Grid(page)
     assert g.cw > 3 and g.rows > 5, (g.cw, g.rows)
     start = len(mouse(hub))
@@ -216,7 +216,7 @@ def defaults(browser, base, hub, token, shots):
 
 
 def local_mode(browser, base, hub, token, shots):
-    ctx, page = open_terminal(browser, base, token, mode="local")
+    ctx, page = open_terminal(browser, base, token)
     g = Grid(page)
     start = len(mouse(hub))
     new = lambda: mouse(hub)[start:]
@@ -285,13 +285,13 @@ def setting(browser, base, token, shots):
     ctx, page = open_terminal(browser, base, token)
     page.get_by_role("button", name="终端设置").click()
     group = page.get_by_role("radiogroup", name="鼠标")
-    expect(group.get_by_role("radio", name="交给程序")).to_have_attribute("aria-checked", "true")
-    group.get_by_role("radio", name="本地选择").click()
     expect(group.get_by_role("radio", name="本地选择")).to_have_attribute("aria-checked", "true")
-    assert page.evaluate("localStorage.getItem('persona.terminal.mouse')") == "local"
+    group.get_by_role("radio", name="交给程序").click()
+    expect(group.get_by_role("radio", name="交给程序")).to_have_attribute("aria-checked", "true")
+    assert page.evaluate("localStorage.getItem('persona.terminal.mouse')") == "program"
     if shots:
         page.screenshot(path=os.path.join(shots, "mouse-setting-light.png"))
-    group.get_by_role("radio", name="交给程序").click()
+    group.get_by_role("radio", name="本地选择").click()
     assert page.evaluate("localStorage.getItem('persona.terminal.mouse')") is None
     ok("终端设置 › 鼠标 switches the mode and remembers it (the default stores nothing)")
     ctx.close()
@@ -300,14 +300,12 @@ def setting(browser, base, token, shots):
 def dark_shot(browser, base, token, shots):
     ctx, page = open_terminal(browser, base, token, scheme="dark")
     g = Grid(page)
-    page.keyboard.down("Shift")
     page.mouse.move(*g.at(2, 3))
     page.mouse.down()
     page.mouse.move(*g.at(20, 3), steps=6)
     page.mouse.up()
-    page.keyboard.up("Shift")
     page.wait_for_timeout(300)
-    page.screenshot(path=os.path.join(shots, "mouse-shift-selection-dark.png"))
+    page.screenshot(path=os.path.join(shots, "mouse-selection-dark.png"))
     ctx.close()
     ctx, page = open_terminal(browser, base, token, viewport={"width": 390, "height": 800})
     page.screenshot(path=os.path.join(shots, "mouse-narrow-light.png"))
@@ -328,8 +326,8 @@ def main():
         browser = p.chromium.launch(executable_path=exe) if exe else p.chromium.launch(channel="chrome")
         try:
             base, hub = a.base.rstrip("/"), a.hub.rstrip("/")
-            defaults(browser, base, hub, a.token, a.shots)
             local_mode(browser, base, hub, a.token, a.shots)
+            program_mode(browser, base, hub, a.token, a.shots)
             watching(browser, base, hub, a.token)
             setting(browser, base, a.token, a.shots)
             if a.shots:

@@ -2,7 +2,7 @@ package proto
 
 import "time"
 
-// HealthReport is one report in the health space's reports/ (docs/assistant/health.md"Health reports"): an original, its record, or both.
+// HealthReport is one report in the health space's reports/ (docs/assistant/health.md"Checkup reports"): an original, its record, or both.
 type HealthReport struct {
 	Name       string    `json:"name"`                  // the file: the key to delete it
 	Title      string    `json:"title"`                 // the name without the upload's time

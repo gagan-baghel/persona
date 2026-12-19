@@ -9,11 +9,9 @@ import type { NavRailTick } from "./nav-rail";
 
 export const HIGHLIGHT_MARKS = [
   "needs_you",
-  "error",
-  "interrupted",
   "starred",
   "decision",
-  "delivered",
+  "conclusion",
 ] as const;
 
 export type HighlightMark = (typeof HIGHLIGHT_MARKS)[number];
@@ -32,13 +30,12 @@ export type HighlightFilter =
   | "all"
   | "important"
   | "needs_you"
-  | "error"
   | "starred"
   | "decision"
-  | "delivered";
+  | "conclusion";
 
-export type HighlightShape = "diamond" | "triangle" | "star" | "diamond-open" | "square";
-export type HighlightTone = "orange" | "red" | "attention" | "green";
+export type HighlightShape = "diamond" | "star" | "diamond-open" | "square";
+export type HighlightTone = "orange" | "attention" | "accent" | "green";
 
 export interface HighlightTierSpec {
   width: number;
@@ -46,17 +43,14 @@ export interface HighlightTierSpec {
   opacity: number;
   shape: HighlightShape;
   tone: HighlightTone;
-  pulse?: boolean;
 }
 
-/** Exact static visual dimensions and semantic tones per tier (design doc Section 3.1). */
+/** Static visual dimensions and semantic tones for the importance-based timeline highlights (#18813). */
 export const HIGHLIGHT_TIER_STYLE: Record<HighlightMark, HighlightTierSpec> = {
-  needs_you: { width: 16, height: 2.5, opacity: 1, shape: "diamond", tone: "orange", pulse: true },
-  error: { width: 14, height: 2, opacity: 1, shape: "triangle", tone: "red" },
-  interrupted: { width: 14, height: 2, opacity: 1, shape: "triangle", tone: "red" },
+  needs_you: { width: 16, height: 2.5, opacity: 1, shape: "diamond", tone: "orange" },
   starred: { width: 14, height: 2, opacity: 1, shape: "star", tone: "attention" },
-  decision: { width: 11, height: 1.5, opacity: 0.72, shape: "diamond-open", tone: "orange" },
-  delivered: { width: 11, height: 1.5, opacity: 1, shape: "square", tone: "green" },
+  decision: { width: 14, height: 2, opacity: 1, shape: "diamond-open", tone: "accent" },
+  conclusion: { width: 12, height: 1.5, opacity: 1, shape: "square", tone: "green" },
 };
 
 export const NAV_RAIL_COMPRESS_THRESHOLD = 120;
@@ -65,7 +59,8 @@ export const NAV_RAIL_RECENT_KEEP = 8;
 const MARK_RANK = new Map<string, number>(HIGHLIGHT_MARKS.map((m, i) => [m, i]));
 const ORIGIN_SET = new Set<string>(HIGHLIGHT_ORIGINS);
 
-/** Return known highlight marks deduplicated and sorted in strict P0–P4 priority order. */
+/** Return known highlight marks deduplicated and sorted in canonical priority order.
+ * Legacy Phase 1 marks (error, interrupted, delivered) and unknown future marks are ignored safely. */
 export function normalizeHighlightMarks(marks?: readonly string[]): HighlightMark[] {
   if (!marks || marks.length === 0) return [];
   const seen = new Set<HighlightMark>();
@@ -90,10 +85,10 @@ export function primaryHighlightMark(marks?: readonly string[]): HighlightMark |
   return best;
 }
 
-/** P0/P1 primary marks keep a 3px amber right-edge dot when the turn is also starred (Section 3.2). */
+/** P0 (`needs_you`) primary marks keep a 3px amber right-edge dot when the turn is also starred. */
 export function hasHighlightStarOverlay(marks?: readonly string[]): boolean {
   const primary = primaryHighlightMark(marks);
-  if (primary !== "needs_you" && primary !== "error" && primary !== "interrupted") return false;
+  if (primary !== "needs_you") return false;
   return Boolean(marks?.includes("starred"));
 }
 
@@ -102,14 +97,16 @@ export function isImportantTick(tick: Pick<NavRailTick, "marks">): boolean {
 }
 
 export function normalizeHighlightOrigin(origin?: string): HighlightOrigin | null {
-  return origin && ORIGIN_SET.has(origin) ? (origin as HighlightOrigin) : null;
+  if (!origin) return null;
+  if (origin === "scheduled_task") return "scheduled";
+  if (origin === "conversation") return "relay";
+  return ORIGIN_SET.has(origin) ? (origin as HighlightOrigin) : null;
 }
 
 export function tickMatchesFilter(tick: Pick<NavRailTick, "marks">, filter: HighlightFilter): boolean {
   if (filter === "all") return true;
   const marks = normalizeHighlightMarks(tick.marks);
   if (filter === "important") return marks.length > 0;
-  if (filter === "error") return marks.includes("error") || marks.includes("interrupted");
   return marks.includes(filter);
 }
 
@@ -117,10 +114,9 @@ export interface HighlightCategoryCounts {
   all: number;
   important: number;
   needs_you: number;
-  error: number;
   starred: number;
   decision: number;
-  delivered: number;
+  conclusion: number;
 }
 
 /** Single-pass category counts computed directly from the active UserInputIndex ticks. */
@@ -129,20 +125,18 @@ export function countHighlightCategories(ticks: readonly Pick<NavRailTick, "mark
     all: ticks.length,
     important: 0,
     needs_you: 0,
-    error: 0,
     starred: 0,
     decision: 0,
-    delivered: 0,
+    conclusion: 0,
   };
   for (const tick of ticks) {
     const marks = normalizeHighlightMarks(tick.marks);
     if (marks.length === 0) continue;
     counts.important++;
     if (marks.includes("needs_you")) counts.needs_you++;
-    if (marks.includes("error") || marks.includes("interrupted")) counts.error++;
     if (marks.includes("starred")) counts.starred++;
     if (marks.includes("decision")) counts.decision++;
-    if (marks.includes("delivered")) counts.delivered++;
+    if (marks.includes("conclusion")) counts.conclusion++;
   }
   return counts;
 }
@@ -288,7 +282,7 @@ export function buildNavRailSlots(
     }
   };
   for (let i = 0; i < n; i++) {
-    if (isImportantTick(ticks[i]) || ticks[i].id === activeId) keep(i);
+    if (isImportantTick(ticks[i]) || Boolean(ticks[i].pin) || ticks[i].id === activeId) keep(i);
   }
   for (let i = Math.max(0, n - NAV_RAIL_RECENT_KEEP); i < n; i++) keep(i);
 
@@ -438,9 +432,27 @@ export function findAdjacentImportant(
 
 const LIVE_NEEDS_YOU_KINDS = new Set(["question", "plan", "permission", "screen", "elicitation"]);
 
+/** Extract the underlying item ID from a `seg:<itemId>` nav-rail tick ID. */
+export function tickItemId(tick: Pick<NavRailTick, "id">): string {
+  return tick.id.startsWith("seg:") ? tick.id.slice(4) : tick.id;
+}
+
+function findTurnIndexBySeq(ticks: readonly NavRailTick[], seq: number): number {
+  if (!Number.isSafeInteger(seq) || seq <= 0 || ticks.length === 0) return -1;
+  let best = -1;
+  for (let i = 0; i < ticks.length; i++) {
+    const s = ticks[i].seq;
+    if (s === undefined || s <= 0) continue;
+    if (s <= seq) best = i;
+    else break;
+  }
+  return best;
+}
+
 /**
- * Overlay local client starred rows (including optimistic adds/removes on loaded turns, covering cold Agent sessions)
- * and live non-folded pending interactions onto the tick list for immediate local-first feedback.
+ * Overlay local client starred rows (including optimistic adds/removes on loaded and unloaded turns, covering cold
+ * non-persisted Agent sessions via additive star.seq) and live non-folded pending interactions onto the tick list
+ * for immediate local-first feedback.
  */
 export function overlayLocalHighlights(
   ticks: readonly NavRailTick[],
@@ -448,30 +460,36 @@ export function overlayLocalHighlights(
   items: readonly Item[],
   mid: string,
   sid: string,
-  starredRows: ReadonlyMap<string, { id?: string; pending?: "add" | "remove" }>,
+  starredRows: ReadonlyMap<string, { id?: string; pending?: "add" | "remove"; seq?: number }>,
   interactions: readonly Interaction[],
 ): NavRailTick[] {
   if (ticks.length === 0) return ticks as NavRailTick[];
 
-  // 1. Parse session-local starred item IDs and fingerprints.
-  const starredAdded = new Map<string, string>(); // item_id -> proof fingerprint (or "")
-  const starredRemoved = new Set<string>();
+  // 1. Parse session-local starred item IDs, fingerprints, and optional sequence numbers.
+  interface LocalStarEntry { itemId: string; proof: string; seq?: number }
+  const starredAdded = new Map<string, LocalStarEntry>(); // item_id -> entry
+  const starredRemoved = new Map<string, LocalStarEntry>();
   for (const [rawKey, mark] of starredRows) {
     let parsed: unknown;
     try { parsed = JSON.parse(rawKey); } catch { continue; }
     if (!Array.isArray(parsed) || parsed.length < 5) continue;
     const [m, s, itemId, , proof] = parsed as [string, string, string, string, string];
     if (m !== mid || s !== sid || !itemId) continue;
+    const entry: LocalStarEntry = {
+      itemId,
+      proof: typeof proof === "string" ? proof : "",
+      seq: typeof mark.seq === "number" && Number.isSafeInteger(mark.seq) && mark.seq > 0 ? mark.seq : undefined,
+    };
     if (mark.pending === "remove") {
-      starredRemoved.add(itemId);
+      starredRemoved.set(itemId, entry);
     } else if (mark.id || mark.pending === "add") {
-      starredAdded.set(itemId, typeof proof === "string" ? proof : "");
+      starredAdded.set(itemId, entry);
     }
   }
 
-  // 2. Active non-folded pending interactions for this exact session.
+  // 2. Active owner-facing (non-folded, non-delegating, non-mirrored) pending interactions for this exact session.
   const activeIx = interactions.filter(
-    (ix) => ix.machine_id === mid && ix.session_id === sid && !ix.folded_under && !ix.folded_side && LIVE_NEEDS_YOU_KINDS.has(ix.kind),
+    (ix) => ix.machine_id === mid && ix.session_id === sid && !ix.folded_under && !ix.folded_side && !ix.delegating && !ix.mirror_of && LIVE_NEEDS_YOU_KINDS.has(ix.kind),
   );
   const activeToolUseIds = new Set(activeIx.map((ix) => ix.tool_use_id).filter((id): id is string => Boolean(id)));
 
@@ -487,30 +505,65 @@ export function overlayLocalHighlights(
     if (it.tool_use_id && activeToolUseIds.has(it.tool_use_id)) toolUseItemIds.add(it.id);
   }
 
+  const fingerprintMatches = (entry: LocalStarEntry): boolean => {
+    if (!positionalStar(entry.itemId)) return true;
+    const fp = itemFingerprint.get(entry.itemId) ?? "";
+    if (fp) return entry.proof === fp;
+    // Unloaded positional item: require non-empty proof (server validates authoritative fingerprint).
+    return entry.proof !== "";
+  };
+
   // Map loaded line ID -> local star / pending overlays.
   const lineStarAdd = new Set<string>();
   const lineStarRemove = new Set<string>();
   const lineNeedsYou = new Set<string>();
+  const matchedLoadedItemIds = new Set<string>();
   for (const line of lines) {
     const ids = lineItemIds(line);
     let anyStarred = false;
     let anyRemoved = false;
     for (const id of ids) {
       if (toolUseItemIds.has(id)) lineNeedsYou.add(line.id);
-      const proof = starredAdded.get(id);
-      if (proof !== undefined) {
-        if (positionalStar(id)) {
-          const fp = itemFingerprint.get(id) ?? "";
-          if (!fp || proof !== fp) continue;
+      const added = starredAdded.get(id);
+      if (added) {
+        matchedLoadedItemIds.add(id);
+        if (fingerprintMatches(added)) anyStarred = true;
+      } else {
+        const removed = starredRemoved.get(id);
+        if (removed) {
+          matchedLoadedItemIds.add(id);
+          if (fingerprintMatches(removed)) anyRemoved = true;
         }
-        anyStarred = true;
-      } else if (starredRemoved.has(id)) {
-        anyRemoved = true;
       }
     }
     if (anyStarred) lineStarAdd.add(line.id);
     else if (anyRemoved) lineStarRemove.add(line.id);
   }
+
+  // Also map unloaded indexed ticks by direct item ID or additive star.seq.
+  const tickStarAdd = new Set<number>();
+  const tickStarRemove = new Set<number>();
+  const tickIndexByItemId = new Map<string, number>();
+  for (let i = 0; i < ticks.length; i++) {
+    tickIndexByItemId.set(tickItemId(ticks[i]), i);
+  }
+  const mapUnloaded = (entries: Map<string, LocalStarEntry>, target: Set<number>) => {
+    for (const entry of entries.values()) {
+      if (matchedLoadedItemIds.has(entry.itemId)) continue;
+      if (!fingerprintMatches(entry)) continue;
+      const direct = tickIndexByItemId.get(entry.itemId);
+      if (direct !== undefined) {
+        target.add(direct);
+        continue;
+      }
+      if (entry.seq !== undefined) {
+        const bySeq = findTurnIndexBySeq(ticks, entry.seq);
+        if (bySeq >= 0) target.add(bySeq);
+      }
+    }
+  };
+  mapUnloaded(starredAdded, tickStarAdd);
+  mapUnloaded(starredRemoved, tickStarRemove);
 
   const matchedToolNeedsYou = lineNeedsYou.size > 0;
   const anyServerNeedsYou = ticks.some((tk) => tk.marks?.includes("needs_you"));
@@ -521,8 +574,8 @@ export function overlayLocalHighlights(
     const localId = tick.lineId ?? tick.retainedLineId ?? tick.id;
     const add: HighlightMark[] = [];
     const remove: HighlightMark[] = [];
-    if (lineStarAdd.has(localId)) add.push("starred");
-    else if (lineStarRemove.has(localId)) remove.push("starred");
+    if (lineStarAdd.has(localId) || tickStarAdd.has(idx)) add.push("starred");
+    else if (lineStarRemove.has(localId) || tickStarRemove.has(idx)) remove.push("starred");
     if (lineNeedsYou.has(localId) || idx === fallbackNeedsYouIndex) add.push("needs_you");
     if (add.length === 0 && remove.length === 0) return tick;
     const merged = mergeTickMarks(tick.marks, add, remove);

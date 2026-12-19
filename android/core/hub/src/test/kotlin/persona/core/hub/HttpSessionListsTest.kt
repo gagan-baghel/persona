@@ -11,18 +11,33 @@ import org.junit.Test
 import persona.core.contracts.api.*
 
 class HttpSessionListsTest {
-    private fun transport(server: MockWebServer): HubChatTransport {
+    private fun transport(server: MockWebServer, pageBytes: Long = 16L shl 20): HubChatTransport {
         val client = OkHttpClient.Builder().retryOnConnectionFailure(false).build()
         return HubChatTransport({ path, method, body, headers ->
             client.newCall(Request.Builder().url(server.url(path)).method(method, body).apply {
                 headers.forEach { (key, value) -> header(key, value) }
             }.build()).execute()
-        })
+        }, snapshotPageBytes = pageBytes)
     }
 
     private val page = """{"sessions":[{"machine_id":"demo","session_id":"chat","waiting":true,"background_count":2,"running_subagents":1,"running_workflows":1}],"remove":["[\"demo\",\"gone/chat\"]"],"has_more":true,"next_cursor":"next+/=","revision":"checkpoint","total":8000}"""
     private val counts = """{"total":8000,"machine":{"demo":8000},"project":{"/demo/app":8000},"group":{"space":8000},"state":{"working":8000},"revision":"checkpoint"}"""
     private val filter = SessionListFilter("working", "demo /+&", "/demo/a & b", "space/+", "runtime&one", "agent+one", "words & 日本語")
+
+    @Test fun oversizedChunkedSnapshotRetriesOneRowAtTheSameCursor() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setChunkedBody(page + " ".repeat(1024), 32))
+            server.enqueue(MockResponse().setBody(page))
+            val result = transport(server, page.length.toLong()).sessionPage(filter, "cursor", "since")
+            assertEquals("chat", result.sessions.single().sessionId)
+            val first = server.takeRequest().requestUrl!!
+            val retry = server.takeRequest().requestUrl!!
+            assertEquals("50", first.queryParameter("limit"))
+            assertEquals("1", retry.queryParameter("limit"))
+            assertEquals("cursor", retry.queryParameter("cursor"))
+            assertEquals("since", retry.queryParameter("since"))
+        }
+    }
 
     @Test fun pageEncodesEveryFilterAndOpaqueTokenAndDecodesSummary() = runBlocking {
         MockWebServer().use { server ->

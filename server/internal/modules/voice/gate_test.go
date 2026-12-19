@@ -435,8 +435,8 @@ func TestGateExplainsItsDecision(t *testing.T) {
 		{"before the agent's words", speechGate{agent: agent, agentBy: agentReconnect, caption: sec(-3), typed: sec(-3), voice: sec(-3)}, agent,
 			"agent words 2s before (reconnect), caption 3s before (not counted: not after the agent words), " +
 				"typed line 3s before (not counted: not after the agent words), own voice 3s before (not counted: not after the agent words)"},
-		{"no echo cancellation, old, late", speechGate{caption: sec(-1), typed: sec(-40), voice: sec(0.3), echoes: true}, time.Time{},
-			"caption 1s before (not counted: no echo cancellation), typed line 40s before (not counted: over 30s old), " +
+		{"no echo cancellation, old, late", speechGate{caption: sec(-1), typed: sec(-100), voice: sec(0.3), echoes: true}, time.Time{},
+			"caption 1s before (not counted: no echo cancellation), typed line 1m40s before (not counted: over 1m30s old), " +
 				"own voice 300ms after (not counted: after the handover)"},
 		{"a caption after the handover", speechGate{agent: agent, agentBy: agentSent, caption: sec(0.4)}, agent, "caption 400ms after (counted)"},
 	} {

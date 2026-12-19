@@ -239,7 +239,7 @@ private struct Folding<Words: View>: View {
                 .accessibilityElement(children: folded ? .combine : .contain)
                 .accessibilityAddTraits(folded ? .isStaticText : [])
             if long {
-                FoldToggle(open: open, prefix: "bubble", tint: tint, showMore: true) {
+                FoldToggle(open: open, prefix: "bubble", tint: tint, wide: true) {
                     BubbleFoldKey.flip(key, pinKey: fold.pin, open: open, pin: pin, unfold: $unfold)
                 }
                 // Its row spans the words' width: where the next long message's start wraps. Not state: nothing redraws.

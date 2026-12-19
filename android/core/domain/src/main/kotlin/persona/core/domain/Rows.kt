@@ -30,9 +30,10 @@ sealed interface Row {
 
 /** Tool uses and results share tool_use_id: merge them into one row (as the iOS chat does). */
 fun buildRows(items: List<Item>, photo: String): List<Row> {
-    val results = items.filter { it.kind == "tool_result" && it.toolUseId != null }.associateBy { it.toolUseId!! }
+    val visible = items.withoutWithdrawn()
+    val results = visible.filter { it.kind == "tool_result" && it.toolUseId != null }.associateBy { it.toolUseId!! }
     val rows = mutableListOf<Row>()
-    for (it in items) {
+    for (it in visible) {
         when (it.kind) {
             "text" -> {
                 val t = cleanText(it.text.orEmpty(), photo)

@@ -45,6 +45,14 @@ class HubConnectionLivenessTest {
         }
     }
 
+    @Test fun helloSendsProtocolVersionsAsNumbers() = runBlocking {
+        Fixture(appPing = true).use { fixture ->
+            val hello = fixture.start().sent.first { it["type"] == JsonPrimitive("client_hello") }
+            assertEquals(JsonPrimitive(2), hello["client_protocol"])
+            assertEquals(JsonPrimitive(1), hello["min_hub_protocol"])
+        }
+    }
+
     /** client_hello carries the shown language and is sent again when it changes (docs/protocol/i18n.md "Protocol"). */
     @Test fun helloCarriesTheLanguageAndRepeatsWhenItChanges() = runBlocking {
         try {

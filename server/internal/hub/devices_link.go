@@ -8,21 +8,17 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// The computers are the manager's (docs/server/machines.md "Who connects to computers", devicewire): the manager that carries them — the
-// chief, the assistant's process, during the migration to managers — connects every one and holds what is known of it.
+// The computers are the manager's (docs/server/machines.md "Who connects to computers", devicewire). The carrier
+// configured by devices_owner, or the Assistant by default, connects the computers without an explicit manager.
 // The hub hands it hub.json's machines as defaults (the hello's devices section, devices.config when they change),
 // relays the apps' calls and streams to it (busNode: devices.call, devices.notify), and keeps what it reports
 // (devices.state, devices.event) to show the apps and drive its own features. It never dials or accepts a computer;
 // a Persona Link that dials the hub's address is relayed to the manager as it is (devices_relay.go).
-
-// devicesOwner is the manager that carries the machines.
-const devicesOwner = assistantwire.AssistantID
 
 // errManagerOffline: the manager that carries the machine is not connected; an app's call is answered 503
 // assistant_offline. It counts as offline (apierr.ErrOffline) for the code that only asks that.
@@ -60,10 +56,10 @@ type devicesState struct {
 	reportedSave     sync.Mutex
 	// kept: the machines their manager keeps in its own list, out of hub.json (machines_kept.go), machine → manager;
 	// keptRead: that is what machinesKeptKey holds. putTried: the hub.json machines put to their manager's own list
-	// (settleOwnList), each once per manager.
-	kept     map[string]string
-	keptRead bool
-	putTried map[string]string
+	// (settleOwnList), each once per manager. left: machinesLeftKey, the machines the hub took away from a manager.
+	kept, left map[string]string
+	keptRead   bool
+	putTried   map[string]string
 	// ownListHeld: each manager's last report said it holds its own list in its manager.json (States.OwnList);
 	// lastNamed: the entries its last report named (accepted or not); settleDue: a settleOwnList waits for it;
 	// saidLost: the kept machines its list lacked, said once; warnedOld: the keepers whose build lost machines.own,
@@ -88,8 +84,14 @@ type devicesState struct {
 	// fresh: the manager's connection is new (by manager); at its first report the hub asks it to watch what the
 	// apps watch.
 	fresh map[string]bool
-	// sent is the config last handed over; due: a devices.config is to go out.
-	sent map[string][]byte // by manager
+	// sent is the config last handed over; sentConn is the busConn it went to; pushMu serializes
+	// devicesHello and devices.config pushes per manager; due: a devices.config is to go out.
+	sent     map[string][]byte      // by manager
+	sentConn map[string]*busConn    // by manager
+	pushMu   map[string]*sync.Mutex // by manager
+	// Node feature pushes take turns and each reads the current default manager before sending.
+	nodeFeaturesMu       sync.Mutex
+	nodeFeaturesDisabled []string
 	// assign: hub.json's machines handed to another manager than the carrier (ownership.go), machine → manager.
 	assign map[string]string
 	// assignRead: assign is what machineOwnersKey holds (read, or nothing to read); a move writes only over a read one.

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_models
+
 package assistant
 
 import (
@@ -8,31 +10,25 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestModelTierSpeedSummaryKeepsStandardModel11141(t *testing.T) {
-	got := (ModelTier{Launcher: "codex", Model: "standard", Speed: "fast"}).runs()
-	if !strings.Contains(got, "standard") || !strings.Contains(got, "fast") {
-		t.Fatalf("tier summary dropped a model named standard: %q", got)
-	}
-}
-
 func TestModelTierSpeedSettingRoundTrip11141(t *testing.T) {
 	for _, speed := range []string{"", "standard", "fast", "ultrafast"} {
-		tiers := map[string]ModelTier{"standard": speedTier11141(t, ModelTier{Launcher: "codex", Model: "gpt-tier"}, speed)}
-		if err := checkModelTiers(tiers); err != nil {
+		tiers := map[string]models.ModelTier{"standard": speedTier11141(t, models.ModelTier{Launcher: "codex", Model: "gpt-tier"}, speed)}
+		if err := models.CheckModelTiers(tiers); err != nil {
 			t.Errorf("valid speed %q: %v", speed, err)
 		}
 	}
-	if tiers := map[string]ModelTier{"standard": speedTier11141(t, ModelTier{Launcher: "codex"}, "ludicrous")}; checkModelTiers(tiers) == nil {
+	if tiers := map[string]models.ModelTier{"standard": speedTier11141(t, models.ModelTier{Launcher: "codex"}, "ludicrous")}; models.CheckModelTiers(tiers) == nil {
 		t.Error("an invalid preset speed passed validation")
 	}
 
 	f := newFakeHub().withMachine()
 	f.launcherList = []proto.Launcher{{Name: "codex", Agent: "codex"}, {Name: "claude", Agent: "claude"}}
 	s := newTestService(t, f)
-	putTierProfiles(t, s, "economy", map[string]ModelTier{"standard": {Launcher: "codex", Model: "gpt-tier"}}, nil)
+	putTierProfiles(t, s, "economy", map[string]models.ModelTier{"standard": {Launcher: "codex", Model: "gpt-tier"}}, nil)
 	call := ToolCall{MachineID: "server", SessionID: "c1", Name: "persona_settings",
 		Arguments: json.RawMessage(`{"action":"set","key":"model_profiles.tiers","value":{"tier":"standard","speed":"fast","profiles":["economy"]}}`)}
 	out := runSpeedTool11141(t, s, f, call, true)
@@ -50,7 +46,7 @@ func TestModelTierSpeedSettingRoundTrip11141(t *testing.T) {
 			} `json:"tiers"`
 		} `json:"profiles"`
 	}
-	if ok, err := s.store().Setting(context.Background(), modelProfilesKey, &saved); err != nil || !ok {
+	if ok, err := s.store().Setting(context.Background(), models.ModelProfilesKey, &saved); err != nil || !ok {
 		t.Fatalf("read saved tiers: ok %v err %v", ok, err)
 	}
 	// stored under its kind-of-work name (#14700)
@@ -68,7 +64,7 @@ func TestModelTierSpeedRefusedBeforeTierApproval11141(t *testing.T) {
 	f := newFakeHub().withMachine()
 	f.launcherList = []proto.Launcher{{Name: "codex", Agent: "codex"}}
 	s := newTestService(t, f)
-	putTierProfiles(t, s, "economy", map[string]ModelTier{"standard": {Launcher: "codex"}}, nil)
+	putTierProfiles(t, s, "economy", map[string]models.ModelTier{"standard": {Launcher: "codex"}}, nil)
 	out := runSpeedTool11141(t, s, f, ToolCall{MachineID: "server", SessionID: "c1", Name: "persona_settings",
 		Arguments: json.RawMessage(`{"action":"set","key":"model_profiles.tiers","value":{"tier":"standard","speed":"ludicrous"}}`)}, false)
 	if !out.result.IsError || out.card != nil || len(startsOf(f)) != 0 {
@@ -79,8 +75,8 @@ func TestModelTierSpeedRefusedBeforeTierApproval11141(t *testing.T) {
 func newSpeedPresetService11141(t *testing.T, speed string) *Service {
 	t.Helper()
 	s, _ := defaultsHub(t)
-	saveTiers(t, s, map[string]ModelTier{
-		"deep":  speedTier11141(t, ModelTier{Launcher: "gateway", Model: "gw-deep", Effort: "high", Description: "deep work"}, speed),
+	saveTiers(t, s, map[string]models.ModelTier{
+		"deep":  speedTier11141(t, models.ModelTier{Launcher: "gateway", Model: "gw-deep", Effort: "high", Description: "deep work"}, speed),
 		"plain": {Launcher: "claude"},
 	})
 	return s
@@ -163,14 +159,7 @@ func speedSchemaFields11141(t *testing.T, tool proto.Tool, nested bool) (speed, 
 
 func TestSpeedToolSchemas11141(t *testing.T) {
 	s, _, _ := newProfileTaskService(t)
-	raw, err := json.Marshal(map[string]any{"session_id": "main", "assistant": true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, handled, err := s.NodeRequest(context.Background(), "server", "mcp.tools", raw)
-	if err != nil || !handled {
-		t.Fatalf("mcp.tools: handled %v err %v", handled, err)
-	}
+	out := privacyRequest(t, s, "server", "mcp.tools", map[string]any{"session_id": "main", "assistant": true})
 	listed, ok := out.(map[string]any)["tools"].([]proto.Tool)
 	if !ok {
 		t.Fatalf("mcp.tools result: %+v", out)

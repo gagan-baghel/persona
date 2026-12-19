@@ -1,6 +1,7 @@
 package persona.feature.agents
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -25,15 +26,22 @@ import persona.core.contracts.api.AgentStartRequest
 import persona.core.contracts.api.AgentStartResult
 import persona.core.designsystem.PlaceholderScreen
 import persona.core.navigation.AgentsRoute
+import persona.core.navigation.CompareRunsRoute
 import persona.core.navigation.ChatRoute
 import persona.core.navigation.ConnectionSettingsRoute
+import persona.core.navigation.CoreTaskDetailRoute
+import persona.core.navigation.CoreTasksRoute
 import persona.core.navigation.Navigator
 import persona.core.navigation.NewAgentRoute
+import persona.core.navigation.PersonalTodoDetailRoute
+import persona.core.navigation.PersonalTodosRoute
 import persona.core.navigation.TodoDetailRoute
 import persona.core.navigation.TodosRoute
 import persona.core.navigation.NewTodoRoute
-import persona.core.navigation.NewTodoOpen
-import persona.core.navigation.NewTodoRequests
+import persona.feature.agents.taskskernel.TasksKernelCoreDetailHost
+import persona.feature.agents.taskskernel.TasksKernelCoreListHost
+import persona.feature.agents.taskskernel.TasksKernelPersonalDetailHost
+import persona.feature.agents.taskskernel.TasksKernelPersonalListHost
 import persona.core.domain.answer.requestSourceLabel
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -61,6 +69,12 @@ interface AgentsDependencies {
     /** Latest reported host abilities from `GET /machines/{mid}/panes` (#17053). */
     fun hostAbilities(): kotlinx.coroutines.flow.StateFlow<persona.core.domain.engines.HostAbilitiesSnapshot> =
         kotlinx.coroutines.flow.MutableStateFlow(persona.core.domain.engines.HostAbilitiesSnapshot.EMPTY)
+    /** Scoped Tasks Kernel APIs; null in demo mode or tests that do not supply them. */
+    fun coreTasksApi(): CoreTasksApi? = null
+    fun personalTodosApi(): PersonalTodosApi? = null
+    fun assistantModulesApi(): AssistantModulesApi? = null
+    fun standingAuthorizations(): StandingAuthorizationsSource? = null
+    fun hubFeatures(): kotlinx.coroutines.flow.StateFlow<Set<String>> = kotlinx.coroutines.flow.MutableStateFlow(emptySet())
 }
 
 /** Supply one immutable pairing scope; close callbacks synchronize navigation and notifications. */
@@ -80,6 +94,9 @@ val LocalAgentsDraftSource = staticCompositionLocalOf<AgentsDraftSource?> { null
 /** App supplies a service bound to the active pairing and pinned HTTP route. */
 val LocalAgentCreationService = staticCompositionLocalOf<AgentCreationService?> { null }
 
+/** App supplies the authority-bound sharing provider for the active hub groups. */
+val LocalAgentSharesProvider = staticCompositionLocalOf<AgentSharesProvider?> { null }
+
 @Suppress("UNUSED_PARAMETER")
 fun EntryProviderScope<NavKey>.agentsEntries(
     navigator: Navigator,
@@ -91,6 +108,8 @@ fun EntryProviderScope<NavKey>.agentsEntries(
     connectionSettingsContent: @Composable () -> Unit = { PlaceholderScreen(stringResource(R.string.agents_connection_settings)) },
     /** Whether a hub lists terminal panes (feature terminal_panes): the list menu then opens "Terminal". */
     terminalPanes: kotlinx.coroutines.flow.Flow<Boolean> = flowOf(false),
+    /** Whether a hub supports the personal Terminal home space (feature pane_home_space). */
+    homeTerminal: kotlinx.coroutines.flow.Flow<Boolean> = flowOf(false),
     /** Only the list's picks may replace an overlaid root detail; shared destinations use [navigator]. */
     listNavigator: Navigator = navigator,
     listOwner: androidx.lifecycle.ViewModelStoreOwner? = null,
@@ -98,137 +117,50 @@ fun EntryProviderScope<NavKey>.agentsEntries(
 ) {
     entry<AgentsRoute> {
         if (listReplacement != null) listReplacement()
-        else AgentsListHost(listNavigator, dependenciesOverride, initialMachine, onMachineSelected, terminalPanes, listOwner)
+        else AgentsListHost(listNavigator, dependenciesOverride, initialMachine, onMachineSelected, terminalPanes, listOwner, homeTerminal = homeTerminal)
     }
     entry<ConnectionSettingsRoute> { connectionSettingsContent() }
     entry<NewAgentRoute> { NewAgentDestination(it, navigator, dependenciesOverride) }
-    // "New to-do" from the launcher shortcut is the same page; its sheet opens each time the shortcut asks.
-    val todosPage: @Composable (NewTodoRequests?) -> Unit = { newTodo ->
-        val context = LocalContext.current.applicationContext
-        val dependencies = remember(context, dependenciesOverride) {
-            dependenciesOverride ?: EntryPointAccessors.fromApplication(context, AgentsDependencies::class.java)
-        }
-        val wiring by dependencies.wiring().state.collectAsStateWithLifecycle()
-        val tasksStore = dependencies.tasks() ?: wiring.tasks
-        val sessions by dependencies.sessions().sessions.collectAsStateWithLifecycle()
-        val machines by dependencies.sessions().machines.collectAsStateWithLifecycle()
-        val todos by (tasksStore?.todos ?: flowOf(emptyList())).collectAsStateWithLifecycle(emptyList())
-        val pending by dependencies.interactions().pending.collectAsStateWithLifecycle()
-        // The selected assistant's direction tree (#4352), for grouping the list by direction.
-        val assistantSnapshot = (wiring.operations ?: LocalAgentsOperations.current)?.assistant?.assistant
-        val directionTree = assistantSnapshot?.collectAsStateWithLifecycle()?.value?.directionTree
-        // The current assistant's to-dos (docs/assistant/managers.md "Clients"): the hub's list is every manager's.
-        val assistant = persona.core.designsystem.currentAssistant()
-        TodosScreen(
-            todos = remember(todos, assistant) { todos.filter { assistant.owns(it.manager) } },
-            sessions = sessions,
-            pending = pending,
-            tasks = tasksStore,
-            onBack = { navigator.back() },
-            onOpenTodo = { todoId -> navigator.navigate(TodoDetailRoute(todoId)) },
-            newTodoRequests = newTodo,
-            assistant = assistant,
-            directions = directionTree,
-            machines = machines,
+    entry<CoreTasksRoute> {
+        TasksKernelCoreListHost(navigator = navigator, dependenciesOverride = dependenciesOverride)
+    }
+    entry<CoreTaskDetailRoute> { route ->
+        TasksKernelCoreDetailHost(
+            manager = route.manager,
+            taskId = route.taskId,
+            navigator = navigator,
+            dependenciesOverride = dependenciesOverride,
         )
     }
-    entry<TodosRoute> { todosPage(null) }
-    entry<NewTodoRoute> { todosPage(NewTodoOpen) }
-    entry<TodoDetailRoute> { route ->
-        val context = LocalContext.current.applicationContext
-        val dependencies = remember(context, dependenciesOverride) {
-            dependenciesOverride ?: EntryPointAccessors.fromApplication(context, AgentsDependencies::class.java)
-        }
-        val wiring by dependencies.wiring().state.collectAsStateWithLifecycle()
-        val tasksStore = dependencies.tasks() ?: wiring.tasks
-        val sessions by dependencies.sessions().sessions.collectAsStateWithLifecycle()
-        val machines by dependencies.sessions().machines.collectAsStateWithLifecycle()
-        val todos by (tasksStore?.todos ?: flowOf(emptyList())).collectAsStateWithLifecycle(emptyList())
-        val creationService = wiring.creation ?: LocalAgentCreationService.current
-        // New Agent's memory on this hub, which "Start a new one" starts from (#2134).
-        val creationStore = remember(context, wiring.creationPreferences) {
-            wiring.creationPreferences?.let { AgentCreationPreferences(context, it) } ?: AgentCreationPreferences(context)
-        }
-        var handOffTodo by remember { mutableStateOf<Todo?>(null) }
-        val scope = rememberCoroutineScope()
-        val pending by dependencies.interactions().pending.collectAsStateWithLifecycle()
-        TodoDetailScreen(
+    entry<PersonalTodosRoute> {
+        TasksKernelPersonalListHost(navigator = navigator, dependenciesOverride = dependenciesOverride)
+    }
+    entry<PersonalTodoDetailRoute> { route ->
+        TasksKernelPersonalDetailHost(
+            manager = route.manager,
             todoId = route.todoId,
-            todos = todos,
-            machines = machines,
-            sessions = sessions,
-            pending = pending,
-            tasks = tasksStore,
-            onBack = { navigator.back() },
-            onOpenSession = { key -> navigator.navigate(ChatRoute(key.machineId, key.sessionId)) },
-            onHandOff = { todo -> handOffTodo = todo },
-            onOpenTodo = { todoId -> navigator.navigate(TodoDetailRoute(todoId)) },
+            navigator = navigator,
+            dependenciesOverride = dependenciesOverride,
         )
-        // Kept while the to-do is open, so an unconfirmed start is checked again rather than posted a second time.
-        var handOffPending by remember(route.todoId) { mutableStateOf<TodoHandOffOperation?>(null) }
-        var handOffStarting by remember { mutableStateOf(false) }
-        var handOffError by remember { mutableStateOf<AgentText?>(null) }
-        handOffTodo?.let { targetTodo ->
-            val todoNameHint = stringResource(R.string.agents_row_todo, targetTodo.title)
-            TodoHandOffSheet(
-                todo = targetTodo,
-                machines = machines,
-                sessions = sessions,
-                onDismiss = { handOffTodo = null; handOffError = null },
-                starting = handOffStarting,
-                error = handOffError?.resolve(),
-                store = creationStore.takeIf { creationService != null },
-                scope = creationService?.scope.orEmpty(),
-                onHandOffNew = { machineId, cwd, launcher, permissionMode, prompt ->
-                    handOffStarting = true
-                    handOffError = null
-                    scope.launch {
-                        val request = AgentStartRequest(
-                            machineId = machineId,
-                            cwd = cwd,
-                            launcher = launcher,
-                            permissionMode = permissionMode,
-                            prompt = null,
-                            nameHint = todoNameHint,
-                            async = true,
-                            todoId = targetTodo.id
-                        )
-                        // finally: a pairing change cancels the start, and the sheet must not stay on "Starting…".
-                        val outcome = try {
-                            handOffToNewAgent(creationService, request, prompt, dependencies.sender(),
-                                adopt = { dependencies.sessions().adopt(it) }, pending = handOffPending)
-                        } finally { handOffStarting = false }
-                        when (outcome) {
-                            is HandOffOutcome.Opened -> {
-                                handOffPending = null
-                                handOffTodo = null
-                                navigator.navigate(ChatRoute(outcome.session.machineId, outcome.session.sessionId))
-                            }
-                            is HandOffOutcome.Failed -> { handOffPending = null; handOffError = outcome.message }
-                            is HandOffOutcome.Unconfirmed -> { handOffPending = outcome.operation; handOffError = outcome.message }
-                        }
-                    }
-                },
-                onHandOffExisting = { target, prompt ->
-                    handOffStarting = true
-                    handOffError = null
-                    scope.launch {
-                        val failed = try {
-                            handOffToRunningAgent(
-                                link = { tasksStore?.linkTodoAgent(targetTodo.id, target.machineId, target.sessionId) },
-                                send = { dependencies.sender().send(target, prompt, java.util.UUID.randomUUID().toString()) },
-                            )
-                        } finally { handOffStarting = false }
-                        if (failed != null) {
-                            handOffError = failed
-                        } else {
-                            handOffTodo = null
-                            navigator.navigate(ChatRoute(target.machineId, target.sessionId))
-                        }
-                    }
-                }
-            )
-        }
+    }
+    // Legacy to-do routes unconditionally enter Core Tasks (or show a read-only upgrade notice on older hubs).
+    entry<TodosRoute> {
+        TasksKernelCoreListHost(navigator = navigator, dependenciesOverride = dependenciesOverride)
+    }
+    entry<NewTodoRoute> {
+        TasksKernelCoreListHost(
+            navigator = navigator,
+            dependenciesOverride = dependenciesOverride,
+            openCreateInitially = true,
+        )
+    }
+    entry<TodoDetailRoute> { route ->
+        TasksKernelCoreDetailHost(
+            manager = null,
+            taskId = route.todoId,
+            navigator = navigator,
+            dependenciesOverride = dependenciesOverride,
+        )
     }
 }
 
@@ -244,6 +176,7 @@ fun AgentsListHost(
     listOwner: androidx.lifecycle.ViewModelStoreOwner? = null,
     sidebar: AgentsSidebarLayout? = null,
     providedListState: LazyListState? = null,
+    homeTerminal: kotlinx.coroutines.flow.Flow<Boolean> = flowOf(false),
 ) {
     val owner = listOwner ?: checkNotNull(androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner.current)
     val context = LocalContext.current.applicationContext
@@ -260,15 +193,19 @@ fun AgentsListHost(
     androidx.compose.runtime.CompositionLocalProvider(
         LocalAgentsOperations provides (wiring.operations ?: LocalAgentsOperations.current),
         LocalAgentCreationService provides (wiring.creation ?: LocalAgentCreationService.current),
+        LocalAgentSharesProvider provides (wiring.agentShares ?: LocalAgentSharesProvider.current),
         LocalAgentsDraftSource provides (wiring.drafts ?: LocalAgentsDraftSource.current),
         persona.feature.chat.LocalHostAbilities provides hostAbilities,
     ) {
         val operations = LocalAgentsOperations.current
         val tasksStore = dependencies.tasks() ?: wiring.tasks
         val assistant = persona.core.designsystem.currentAssistant()
+        val appBuild = remember(context) {
+            runCatching { context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode }.getOrDefault(1L)
+        }
         val model = viewModel(viewModelStoreOwner = owner, key = "agents:${wiring.scope}:${operations?.operations?.scope.orEmpty()}") {
             AgentsViewModel(dependencies.sessions(), dependencies.interactions(), dependencies.connection(), dependencies.sender(), dependencies.preferences(), operations, wiring.mainSender,
-                wiring.scope.ifEmpty { operations?.operations?.scope.orEmpty() }, renamer, tasksStore, hubUpdates = dependencies.hubUpdates(), machineManagement = dependencies.machines(),
+                wiring.scope.ifEmpty { operations?.operations?.scope.orEmpty() }, renamer, tasksStore, hubUpdates = dependencies.hubUpdates(), appBuild = appBuild, machineManagement = dependencies.machines(),
                 hubGroups = dependencies.groups(), listContext = kotlinx.coroutines.Dispatchers.Default, archiveService = wiring.archives,
                 listAdapter = dependencies.listAdapter(), visibleChat = dependencies.visibleChat(), heldChat = dependencies.heldChat(),
                 finishedChat = dependencies.finishedChat())
@@ -291,20 +228,29 @@ fun AgentsListHost(
         }
         val creationService = LocalAgentCreationService.current
         val starPrompt = persona.core.designsystem.LocalStarPrompt.current
+        val compareHost = persona.feature.agents.compareruns.LocalCompareRunsHost.current
         // New Agent's attachments go up through the chat's upload service of the machine's hub group (#2321).
         val uploads = rememberNewAgentUploads()
         val creationModel = creationService?.let { service ->
-            viewModel(viewModelStoreOwner = owner, key = "new-agent:${service.scope}:${System.identityHashCode(service)}") {
+            viewModel(viewModelStoreOwner = owner, key = "new-agent:${service.scope}:${System.identityHashCode(service)}:${compareHost?.runner != null}") {
                 NewAgentViewModel(service, wiring.creationPreferences?.let { AgentCreationPreferences(context, it) }
                     ?: AgentCreationPreferences(context), dependencies.sessions().machines,
                     sender = dependencies.sender(), adopt = dependencies.sessions()::adopt,
                     usage = dependencies.machines()?.let { m -> { id: String -> m.usageWindows(id) } },
-                    launched = { starPrompt?.launched() }, uploads = uploads)
+                    launched = { starPrompt?.launched() }, uploads = uploads,
+                    onStartCompare = compareHost?.runner?.let { r -> { input -> r.start(input) } })
             }
         }
         val groups by dependencies.groups().groups.collectAsStateWithLifecycle()
         val panes by terminalPanes.collectAsStateWithLifecycle(false)
-        AgentsScreen(model, navigator, metadata.copy(rows = rows), creationModel, onMachineSelected, groups, panes,
-            sidebar = sidebar, providedListState = providedListState)
+        val homeTerm by homeTerminal.collectAsStateWithLifecycle(false)
+        CompositionLocalProvider(
+            persona.feature.agents.compareruns.LocalCompareRunsOpen provides { id ->
+                navigator.navigate(CompareRunsRoute(id))
+            },
+        ) {
+            AgentsScreen(model, navigator, metadata.copy(rows = rows), creationModel, onMachineSelected, groups, panes,
+                homeTerminal = homeTerm, sidebar = sidebar, providedListState = providedListState)
+        }
     }
 }

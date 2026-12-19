@@ -143,6 +143,7 @@ internal object ModeChangeWords {
         }
         val who = who(change, res)
         if (change.applied == "restart") return res.getString(R.string.chat_mode_change_restart_queued, who, to)
+        if (change.applied == "resume") return res.getString(R.string.chat_mode_change_resume_saved, who, to)
         val from = mode(change.from, session, res)
         return if (from.isEmpty() || from == to) res.getString(R.string.chat_mode_change_changed_to, who, to)
         else res.getString(R.string.chat_mode_change_changed_from, who, from, to)
@@ -152,7 +153,12 @@ internal object ModeChangeWords {
 /** A noninteractive timeline separator; long wording wraps alone instead of leaving dotted or crooked hairlines. */
 @Composable
 internal fun ModeChangeDivider(change: ModeChange, session: Session? = null) {
-    val label = ModeChangeWords.label(change, LocalResources.current, session)
+    WrappingTimelineMark(ModeChangeWords.label(change, LocalResources.current, session))
+}
+
+/** A noninteractive separator that keeps long timeline labels visible and readable. */
+@Composable
+internal fun WrappingTimelineMark(label: String) {
     val palette = PersonaTheme.palette
     val type = PersonaTheme.type.micro
     val measurer = rememberTextMeasurer()

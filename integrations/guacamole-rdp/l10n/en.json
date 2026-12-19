@@ -1,0 +1,11 @@
+{
+  "name": "Guacamole Remote Desktop",
+  "description": "Opens configured computers' remote desktops through an Apache Guacamole server.",
+  "ui": {
+    "guacamole-rdp": "Remote Desktop"
+  },
+  "desktop": {
+    "open": "Open remote desktop",
+    "offline": "This computer is offline."
+  }
+}

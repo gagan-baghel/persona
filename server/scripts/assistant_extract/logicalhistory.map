@@ -1,0 +1,102 @@
+# The logical history component's mappings (internal/assistant/logicalhistory, #7891): a logical conversation's history
+# read across its segments (pages, single items and images, the user-input index, the handoff) and the conversation
+# branches a rewind or an edit leaves (the snapshot before a rewind, the overlay on session.items, the archived items,
+# the branch route). Replay it from server/ on the commit before the move, after the preparation commit that put the
+# root's side in logicalhistory_wire.go (the host lines below name Service methods that exist only there):
+#   go run ./scripts/assistant_extract -tests -export-members \
+#     -set logical_history.go,conversation_branches.go \
+#     -state branches -field zzlogicalhistory -to internal/assistant/logicalhistory \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/logicalhistory.map rewrite
+# Then the hand edits, which the move's commit lists: s.zzlogicalhistory.X becomes s.logicalHistory().X
+# (logicalhistory_wire.go makes the component on first use, in the Service's own branches field, so the move adds no
+# field); the generated zzlogicalhistory_wire.go folds into logicalhistory_wire.go, whose adapter answers the narrow
+# Host methods itself (the preparation's root methods historyRefusal, historyMissingTranscript, logicalHandoffJSON,
+# branchIsMain, readOnlyLogicalPhysical, logicalRewindCall, presentBranchFeed, branchCachedFeed and
+# markHistoryDirtyForRewind go) and embeds platform.Routes; service.go names the field's type through the wire file's
+# alias logicalHistoryRef, so it imports nothing new; logicalhistory/host.go (the package doc, the layer, the Host over
+# platform.Base and platform.Routes with each method's doc, Component, New); logicalhistory/shared.go (the copies
+# below); logicalhistory/hooks.go, for the four entry points only the root's tests call: RewindOn, SnapshotBranch,
+# CommitPendingBranch and PendingEditGroup wrap assistantRewindEnabled, createPendingBranch, commitBranch and
+# peekEditGroup, which keep their names (so do logicalPageLimit and its callers); a test of the component on the
+# platform's fake (logicalhistory/host_test.go); comments that named a root name (two in the moved files, three in
+# histguard/paging.go); and the codemod's rewrites of the files below that keep forwarders are undone.
+#
+# The root forwarders the move keeps in logicalhistory_wire.go, each a follow-up:
+# - For files #19908's lane owns, which compile unchanged; they go when that lane can name the component:
+#   visibleSegments (supervise_owner_result.go) and physicalHistoryCall (todo_context_snapshot.go).
+# - For the topics component's adapter (topics_wire.go: physicalHistoryCall, logicalHistoryPage, logicalFullItem) and
+#   the root's topics test (conversation_topics_test.go: logicalPageLimit, a one-line copy over histguard), which the
+#   move leaves as they are; they go when those files are next edited.
+# - visibleSegments also for conversations_switch_fresh_segment_test.go, whose import of the component would add a
+#   root test line.
+#
+# What stays in the root, and why: the root tests of the branches and of logical history (conversation_branches_test.go,
+# logical_history_unit_test.go and the logical and history tests that read pages), since each builds a Service with
+# its hub, bus and node fakes; they reach the component through s.logicalHistory() and hooks.go. Each of them needs
+# root production code, so none moves.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host canonicalMachine Canonical
+host conversationAvailable ConversationAvailable
+host feedHiddenFromExtension HiddenFromExtension
+host historyCall HistoryAnswer
+host historySession ListedSession
+host hub Hub
+host isUnwrittenSegmentReadable UnwrittenSegmentReadable
+host logicalChanged LogicalChanged
+host logicalInputPreviews InputPreviews
+host logicalItemsWindow ItemsWindow
+host physicalDevices PhysicalDevices
+host physicalLogicalConversation LogicalConversation
+host rawFeed RawFeed
+host supersedeQuotes SupersedeQuotes
+host supervises Supervises
+host historyRefusal Refusal
+host historyMissingTranscript MissingTranscript
+host logicalHandoffJSON Handoff
+host branchIsMain IsMain
+host readOnlyLogicalPhysical ReadPhysical
+host logicalRewindCall LogicalRewind
+host presentBranchFeed PresentFeed
+host branchCachedFeed CachedFeed
+host markHistoryDirtyForRewind HistoryRewound
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# Root objects: the read marks are histguard's; the component's own copies (shared.go).
+ident withLiveHistoryRead histguard.WithLiveRead github.com/nwverse/persona/server/internal/assistant/histguard
+ident withoutLiveHistoryRead histguard.WithoutLiveRead github.com/nwverse/persona/server/internal/assistant/histguard
+ident withFrozenSegmentRead histguard.WithFrozenSegment github.com/nwverse/persona/server/internal/assistant/histguard
+ident historyPageMeta historyPageMeta
+ident withHistoryPageMeta withHistoryPageMeta
+ident intValue intValue
+ident randomHex randomHex
+ident errNoSuchConversation errNoSuchConversation
+ident roleExtension roleExtension
+
+# What the rest of the package uses of the set, under the component's names.
+export activeLogicalItemID ActiveItemID
+export applyAssistantRewindSwitch ApplyRewindSwitch
+export branchRewindInnerKey RewindInnerKey
+export checkLogicalRead CheckRead
+export conversationBranchRoutes Routes
+export fallbackArchivedBranchItem ArchivedItem
+export filterArchivedFeed FilterArchivedFeed
+export handleSessionRewind Rewind
+export historySegments HistorySegments
+export logicalFullItem FullItem
+export logicalHistoryCall Call
+export logicalHistoryPage Page
+export noteSendEditGroup NoteSendEditGroup
+export observeReadSource ObserveReadSource
+export overlayConversationBranches OverlayBranches
+export physicalHistoryCall PhysicalCall
+export visibleSegments VisibleSegments
+# Only the root's tests call these, so the hand edits give the component its own names back: hooks.go wraps the first
+# four under the names below, and the root keeps its own logicalPageLimit for the topics' test.
+export assistantRewindEnabled RewindOn
+export commitBranch CommitPendingBranch
+export createPendingBranch SnapshotBranch
+export peekEditGroup PendingEditGroup
+export logicalPageLimit PageLimit

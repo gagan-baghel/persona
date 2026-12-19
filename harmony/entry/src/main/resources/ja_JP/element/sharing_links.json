@@ -1,0 +1,304 @@
+{
+  "string": [
+    {
+      "name": "sharing_links",
+      "value": "共有リンク"
+    },
+    {
+      "name": "sharing_address",
+      "value": "共有アドレス"
+    },
+    {
+      "name": "sharing_address_intro",
+      "value": "共有した会話を開くためのアドレスを設定します。"
+    },
+    {
+      "name": "sharing_address_example",
+      "value": "https://share.example.com"
+    },
+    {
+      "name": "sharing_address_hint",
+      "value": "ウェブアドレスを入力すると保存できます。"
+    },
+    {
+      "name": "sharing_address_current",
+      "value": "このアドレスを使用中です。"
+    },
+    {
+      "name": "sharing_address_save_hint",
+      "value": "すべての共有会話に適用されます。"
+    },
+    {
+      "name": "sharing_address_saved",
+      "value": "共有アドレスを保存しました。"
+    },
+    {
+      "name": "sharing_address_invalid",
+      "value": "パスやログイン情報、追加のパラメータを含まないアドレスを入力してください。"
+    },
+    {
+      "name": "sharing_address_same",
+      "value": "このバージョンの Persona では共有専用のアドレスが必要です。"
+    },
+    {
+      "name": "sharing_address_conflict",
+      "value": "他のページで使用中です。別のアドレスを指定してください。"
+    },
+    {
+      "name": "sharing_address_public",
+      "value": "インターネットからアクセスできるアドレスを入力してください。"
+    },
+    {
+      "name": "sharing_address_private",
+      "value": "この Hub はプライベートネットワーク専用のため、リンクでの共有はオフです。"
+    },
+    {
+      "name": "sharing_address_member",
+      "value": "最初に Persona を設定した場所で変更してください。"
+    },
+    {
+      "name": "sharing_address_config",
+      "value": "このアドレスは Persona を設定した方が管理しています。"
+    },
+    {
+      "name": "sharing_address_admin",
+      "value": "Persona を設定した方にアドレスの設定を依頼してください。"
+    },
+    {
+      "name": "sharing_address_failed",
+      "value": "変更を確認できませんでした。アドレスを確認して再試行してください。"
+    },
+    {
+      "name": "sharing_before",
+      "value": "共有する前に"
+    },
+    {
+      "name": "sharing_need_device",
+      "value": "Persona を設定した方に、この端末からの共有を許可してもらってください。"
+    },
+    {
+      "name": "sharing_need_site",
+      "value": "読む人が開くアドレスを設定してください。"
+    },
+    {
+      "name": "sharing_need_site_read",
+      "value": "共有アドレスを確認できませんでした。接続を確認して再試行してください。"
+    },
+    {
+      "name": "sharing_need_viewer",
+      "value": "Persona を設定した方に閲覧ページの有効化を依頼してください。"
+    },
+    {
+      "name": "sharing_need_claim",
+      "value": "Persona の外で開始されたセッションです。ご自身のものか確認してください。"
+    },
+    {
+      "name": "sharing_need_ownership",
+      "value": "Persona を設定した方に、この会話の共有を許可してもらってください。"
+    },
+    {
+      "name": "sharing_need_update",
+      "value": "パソコンの Persona を更新し、もう一度確認してください。"
+    },
+    {
+      "name": "sharing_need_offline",
+      "value": "パソコンを再接続し、もう一度確認してください。"
+    },
+    {
+      "name": "sharing_need_links",
+      "value": "既存のリンクを読み込めませんでした。接続を確認して再試行してください。"
+    },
+    {
+      "name": "sharing_need_catalog",
+      "value": "メッセージを読み込めませんでした。接続を確認して再試行してください。"
+    },
+    {
+      "name": "sharing_need_incomplete",
+      "value": "会話全体が読み込まれてから、もう一度確認してください。"
+    },
+    {
+      "name": "sharing_need_stale",
+      "value": "メッセージが変更されました。共有前に再読み込みしてください。"
+    },
+    {
+      "name": "sharing_need_empty",
+      "value": "共有できるメッセージがまだありません。返信後にもう一度確認してください。"
+    },
+    {
+      "name": "sharing_need_unsupported",
+      "value": "この会話は共有できません。別の会話を選択してください。"
+    },
+    {
+      "name": "sharing_need_limit",
+      "value": "会話が長すぎます。短い会話を選んでください。"
+    },
+    {
+      "name": "sharing_need_archived",
+      "value": "この会話を復元してから共有してください。"
+    },
+    {
+      "name": "sharing_mine",
+      "value": "自分のセッションです"
+    },
+    {
+      "name": "sharing_claim_done",
+      "value": "このセッションを共有できるようになりました。"
+    },
+    {
+      "name": "sharing_check_again",
+      "value": "もう一度確認"
+    },
+    {
+      "name": "sharing_messages",
+      "value": "メッセージ"
+    },
+    {
+      "name": "sharing_mode_all",
+      "value": "すべて"
+    },
+    {
+      "name": "sharing_mode_from",
+      "value": "ここから"
+    },
+    {
+      "name": "sharing_mode_individual",
+      "value": "選択"
+    },
+    {
+      "name": "sharing_details",
+      "value": "作業の詳細を含める"
+    },
+    {
+      "name": "sharing_future",
+      "value": "新着メッセージを追加し続ける"
+    },
+    {
+      "name": "sharing_privacy",
+      "value": "リンクを知っている人は選択したメッセージを読めます。"
+    },
+    {
+      "name": "sharing_options",
+      "value": "リンク設定"
+    },
+    {
+      "name": "sharing_keep",
+      "value": "現在の期限"
+    },
+    {
+      "name": "sharing_until",
+      "value": "期限 {date}"
+    },
+    {
+      "name": "sharing_older",
+      "value": "停止済み・期限切れ（{count}）"
+    },
+    {
+      "name": "sharing_stop",
+      "value": "共有を停止"
+    },
+    {
+      "name": "sharing_stop_title",
+      "value": "このリンクの共有を停止しますか？"
+    },
+    {
+      "name": "sharing_stop_body",
+      "value": "このリンクで閲覧できなくなります。この操作は取り消せません。"
+    },
+    {
+      "name": "sharing_stopped",
+      "value": "共有を停止しました。"
+    },
+    {
+      "name": "sharing_http_notice",
+      "value": "HTTP のリンクです。同じネットワークの人に共有内容が見える可能性があります。"
+    },
+    {
+      "name": "sharing_copy_failed",
+      "value": "リンクをコピーできませんでした。コピーを押して再試行してください。"
+    },
+    {
+      "name": "sharing_pick_start",
+      "value": "共有を始めるメッセージを選択してください。"
+    },
+    {
+      "name": "sharing_pick_messages",
+      "value": "1～1,000 件のメッセージを選択してください。"
+    },
+    {
+      "name": "sharing_preview_required",
+      "value": "更新されたプレビューを確認してから再試行してください。"
+    },
+    {
+      "name": "sharing_cannot_expand",
+      "value": "共有範囲を広げる前に会話を確認してください。削除は別に保存してください。"
+    },
+    {
+      "name": "sharing_unchanged",
+      "value": "設定を変更するか、削除するメッセージを選択してください。"
+    },
+    {
+      "name": "sharing_developer",
+      "value": "開発者"
+    },
+    {
+      "name": "sharing_compact",
+      "value": "コンテキストを圧縮"
+    },
+    {
+      "name": "sharing_compact_requested",
+      "value": "圧縮をリクエストしました。"
+    },
+    {
+      "name": "sharing_copy_folder",
+      "value": "フォルダのパスをコピー"
+    },
+    {
+      "name": "sharing_copy_info",
+      "value": "情報をコピー"
+    },
+    {
+      "name": "sharing_copy_id",
+      "value": "セッション ID をコピー"
+    },
+    {
+      "name": "sharing_copy_resume",
+      "value": "再開コマンドをコピー"
+    },
+    {
+      "name": "sharing_address_default",
+      "value": "Hub のアドレスを既定で使用中"
+    },
+    {
+      "name": "sharing_address_custom",
+      "value": "共有専用のアドレスを使用中"
+    },
+    {
+      "name": "sharing_address_hub",
+      "value": "保存した Hub のアドレスを使用中"
+    },
+    {
+      "name": "sharing_address_optional",
+      "value": "共有専用のアドレス（任意）"
+    },
+    {
+      "name": "sharing_address_use_hub",
+      "value": "Hub のアドレスに戻す"
+    },
+    {
+      "name": "sharing_address_restore_hint",
+      "value": "次の既定のアドレスに戻せます。"
+    },
+    {
+      "name": "sharing_address_internet",
+      "value": "共有にはインターネットから開けるアドレスが必要です。"
+    },
+    {
+      "name": "sharing_address_use_current",
+      "value": "このアドレスを使う"
+    },
+    {
+      "name": "sharing_address_other",
+      "value": "別のアドレスを入力"
+    }
+  ]
+}

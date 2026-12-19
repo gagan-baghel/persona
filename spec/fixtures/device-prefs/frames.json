@@ -1,0 +1,32 @@
+{
+  "cases": [
+    {
+      "name": "browser offers the receiver",
+      "expected": {
+        "definition": "DevicePrefReady",
+        "value": {"type": "device_pref_ready", "kind": "browser"}
+      }
+    },
+    {
+      "name": "address of one live socket",
+      "expected": {
+        "definition": "DevicePrefTargetID",
+        "value": "0123456789abcdef01234567"
+      }
+    },
+    {
+      "name": "approved theme reset",
+      "expected": {
+        "definition": "DevicePrefRequest",
+        "value": {"type": "device_pref_request", "call_id": "0123456789abcdef01234567", "query": {"key": "device.theme", "change": {"before": "dark", "after": "system"}}}
+      }
+    },
+    {
+      "name": "current choice and its default read from the client",
+      "expected": {
+        "definition": "DevicePrefReceipt",
+        "value": {"type": "device_pref_receipt", "call_id": "0123456789abcdef01234567", "result": {"status": "ok", "value": "dark", "default": "system"}}
+      }
+    }
+  ]
+}

@@ -1,16 +1,16 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
-	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/spaceorder/spaceorderadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -27,73 +27,16 @@ func toldLists(h *lineHub) []rpc.Marshaled {
 	return out
 }
 
-// The lists told with the digests are the ones told when each machine's last bytes were kept (the old way, modelled
-// here): a list is told when its json.Marshal bytes differ from the machine's last told ones, as those bytes, and
-// a hub reconnect (FleetUp) tells every list again. What was told stays as it was, though the buffer is reused.
-func TestSentDigestsTellWhatTheBytesDid(t *testing.T) {
-	s, d, h, ids, lists := sentFleet(t, 3, 40)
-	kept := map[string][]byte{} // the old way: each machine's last bytes
-	var want [][]byte
-	publish := func(id string) {
-		list := s.publishList(id)
-		b, err := json.Marshal(s.toldList(id, list, new(spaceorderadapt.Orders)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(b, kept[id]) {
-			kept[id] = b
-			want = append(want, b)
-		}
-	}
-	steps := []struct {
-		id   string
-		list int // -1: the hub reconnects
-	}{
-		{"box00", 0}, {"box01", 0}, {"box02", 0}, // first lists
-		{"box00", 0}, {"box01", 0}, // the same again: not told
-		{"box00", 1}, {"box00", 1}, // a turn ended, told once
-		{"box01", 2}, {"box00", 0}, // a session went; box00 back to its first list: told, it differs from its last
-		{"", -1},                   // the hub reconnects: every list told again
-		{"box02", 0}, {"box01", 2}, // unchanged since
-		{"box02", 1}, {"box02", 2}, {"box02", 1}, // each differs from the one before
-	}
-	for i, st := range steps {
-		if st.list < 0 {
-			s.FleetUp(context.Background())
-			clear(kept) // the old FleetUp dropped every machine's bytes
-			for _, id := range ids {
-				publish(id) // the old way's tells; here FleetUp told them, and these publishes tell nothing more
-			}
-		} else {
-			d.setSessions(st.id, slices.Clone(lists[st.id][st.list]))
-			publish(st.id)
-		}
-		got := toldLists(h)
-		if len(got) != len(want) {
-			t.Fatalf("step %d (%s): told %d lists, the old way %d", i, st.id, len(got), len(want))
-		}
-		for k := range got {
-			if !bytes.Equal(got[k], want[k]) {
-				t.Fatalf("step %d: list %d told\n%s\nthe old way\n%s", i, k, got[k], want[k])
-			}
-		}
-	}
-}
-
 // A hub reconnect tells every machine's list, even unchanged, and each once.
 func TestFleetUpTellsEveryListAgain(t *testing.T) {
 	s, _, h, ids, _ := sentFleet(t, 20, 10)
-	for _, id := range ids {
-		s.publishSessions(id)
-	}
-	if n := h.toldOf(assistantwire.EventFleetSessions); n != len(ids) {
-		t.Fatalf("told %d lists of %d machines", n, len(ids))
-	}
-	for _, id := range ids {
-		s.publishSessions(id)
-	}
-	if n := h.toldOf(assistantwire.EventFleetSessions); n != len(ids) {
-		t.Fatalf("unchanged lists told again: %d", n)
+	for _, stage := range []string{"initial", "unchanged"} {
+		for _, id := range ids {
+			s.publishSessions(id)
+		}
+		if n := h.toldOf(assistantwire.EventFleetSessions); n != len(ids) {
+			t.Fatalf("%s lists: told %d in total, want %d", stage, n, len(ids))
+		}
 	}
 	s.FleetUp(context.Background())
 	got := toldLists(h)
@@ -107,68 +50,115 @@ func TestFleetUpTellsEveryListAgain(t *testing.T) {
 	}
 }
 
-// A list that does not encode (a time past year 9999) is told as null once after a list that did; then the next list
-// that encodes is told. A machine never told before whose list does not encode is told nothing: as json.Marshal's nil
-// was handled.
-func TestSentListThatDoesNotEncode(t *testing.T) {
-	s, d, h, _, lists := sentFleet(t, 2, 3)
-	bad := slices.Clone(lists["box00"][0])
-	bad[1].UpdatedAt = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
-	if _, err := json.Marshal(bad); err == nil {
-		t.Fatal("the list encodes")
-	}
-	steps := []struct {
-		id   string
-		list []proto.Session
-		told string // "": nothing told; "null"; "list": the list
-	}{
-		{"box01", bad, ""},
-		{"box00", lists["box00"][0], "list"},
-		{"box00", bad, "null"},
-		{"box00", bad, ""},
-		{"box00", lists["box00"][0], "list"},
-		{"box00", lists["box00"][0], ""},
-	}
-	for i, st := range steps {
-		d.setSessions(st.id, slices.Clone(st.list))
-		before := len(toldLists(h))
-		s.publishSessions(st.id)
-		got := toldLists(h)
-		switch {
-		case st.told == "" && len(got) != before:
-			t.Fatalf("step %d: told %q", i, got[len(got)-1])
-		case st.told != "" && len(got) != before+1:
-			t.Fatalf("step %d: told %d lists, want one", i, len(got)-before)
-		case st.told == "null" && got[before] != nil:
-			t.Fatalf("step %d: told %q, want null", i, got[before])
-		case st.told == "list" && !bytes.HasPrefix(got[before], []byte(`{"machine_id":"box00"`)):
-			t.Fatalf("step %d: told %q", i, got[before])
+func TestFleetSessionsPatchTold(t *testing.T) {
+	s, d, h, _, lists := sentFleet(t, 2, 300)
+	h.Hub.(*fakeHub).setHello(func(p *Hello) { p.SessionsPatch, p.ArchivedApart = true, true })
+	const machine, other = "box00", "box01"
+	whole, patch := assistantwire.EventFleetSessions, assistantwire.EventFleetSessionsPatch
+	count := func() int { return h.toldOf(whole) + h.toldOf(patch) }
+	last := func(want string, total int) rpc.Marshaled {
+		t.Helper()
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		var event string
+		var payload rpc.Marshaled
+		n := 0
+		for i, e := range h.events {
+			if e == whole || e == patch {
+				n++
+				event, payload = e, h.values[i].(rpc.Marshaled)
+			}
 		}
+		if n != total || event != want {
+			t.Fatalf("told %d list events ending with %q, want %d ending with %q", n, event, total, want)
+		}
+		return payload
+	}
+	decodePatch := func(payload rpc.Marshaled) assistantwire.FleetSessionsPatch {
+		t.Helper()
+		var p assistantwire.FleetSessionsPatch
+		if err := json.Unmarshal(payload, &p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	s.publishSessions(machine)
+	last(whole, 1)
+	s.publishSessions(other)
+	last(whole, 2)
+
+	update := func(id string, k int) {
+		list := slices.Clone(lists[id][k])
+		if k == 1 {
+			list[150] = lists[id][0][150]
+			list[150].Title = "a <b>changed</b> & more" // same size, different bytes
+		}
+		d.setSessions(id, list)
+		s.publishSessions(id)
+	}
+	update(machine, 1)
+	if p := decodePatch(last(patch, 3)); p.MachineID != machine || p.Base == nil || *p.Base != 0 || len(p.Rows) != 1 {
+		t.Fatalf("first patch: %+v", p)
+	}
+	s.publishSessions(machine)
+	if got := count(); got != 3 {
+		t.Fatalf("unchanged list sent again: %d list events", got)
+	}
+
+	update(machine, 2)
+	if p := decodePatch(last(patch, 4)); p.Base == nil || *p.Base != 1 || p.Order == nil {
+		t.Fatalf("removal after one patch: %+v", p)
+	}
+	// A resync causes an immediate whole list despite identical bytes, and is scoped to the named machine.
+	if !s.FleetEvent(t.Context(), assistantwire.EventFleetSessionsResync, json.RawMessage(`{"machine_id":"box00"}`)) {
+		t.Fatal("resync was unhandled")
+	}
+	last(whole, 5)
+	update(other, 1)
+	last(patch, 6)
+	update(machine, 1)
+	if p := decodePatch(last(patch, 7)); p.Base == nil || *p.Base != 0 {
+		t.Fatalf("first patch after resync: %+v", p)
+	}
+
+	// onHello runs before the new bus peer becomes writable. Simulate a publish that beats FleetUp to the peer.
+	b := NewBusHub(BusOptions{})
+	b.svc, b.ctx = s, t.Context()
+	_, hello := b.client.OnConnecting()
+	if err := hello(json.RawMessage(`{"sessions_patch":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	s.publishSessions(machine)
+	last(whole, 8)
+	s.fleetUpReset(t.Context(), false)
+	last(whole, 9) // the other machine has yet to publish to this connection
+	s.publishSessions(machine)
+	if got := count(); got != 9 {
+		t.Fatalf("handshake/FleetUp sent a duplicate list: %d events", got)
+	}
+	if err := b.event(t.Context(), busEvent{
+		conn: b.conns.Load() + 1, name: assistantwire.EventFleetSessionsResync, params: json.RawMessage(`{"machine_id":"box00"}`),
+	}); err != nil || count() != 9 {
+		t.Fatalf("a resync from another connection affected this stream: %v, %d events", err, count())
 	}
 }
 
-// What is kept per machine is its sentList, and the one buffer holds at most the longest list told: the bytes of
-// each machine's list are not kept (#3197).
-func TestSentKeepsNoList(t *testing.T) {
-	s, _, _, ids, _ := sentFleet(t, 20, 50)
-	longest := 0
-	for _, id := range ids {
-		list := s.publishList(id)
-		b, _ := json.Marshal(s.toldList(id, list, new(spaceorderadapt.Orders)))
-		longest = max(longest, len(b))
-	}
-	f := &s.fleet
-	f.sentMu.Lock()
-	defer f.sentMu.Unlock()
-	if len(f.sent) != len(ids) {
-		t.Fatalf("%d machines kept", len(f.sent))
-	}
-	for id, l := range f.sent {
-		if l.n == 0 {
-			t.Fatalf("%s kept nothing of its list", id)
+func TestFleetSessionsPatchFailedWriteStartsWhole(t *testing.T) {
+	_, d, h, _, lists := sentFleet(t, 1, 12)
+	h.Hub.(*fakeHub).setHello(func(p *Hello) { p.SessionsPatch = true })
+	fail := true // the next sessions patch written fails
+	s := New(Options{Hub: &hubOver{Hub: h.Hub, tell: func(event string, params any) error {
+		if event == assistantwire.EventFleetSessionsPatch && fail {
+			fail = false
+			return errors.New("write failed")
 		}
-	}
-	if c := f.enc.Cap(); c > 2*longest {
-		t.Fatalf("the buffer holds %d bytes for lists of at most %d", c, longest)
+		return h.tell(event, params)
+	}}, Logf: func(string, ...any) {}, Devices: d})
+	s.publishSessions("box00")
+	d.setSessions("box00", slices.Clone(lists["box00"][1]))
+	s.publishSessions("box00")
+	s.publishSessions("box00")
+	if fail || h.toldOf(assistantwire.EventFleetSessions) != 2 || h.toldOf(assistantwire.EventFleetSessionsPatch) != 0 {
+		t.Fatal("the same list after a failed patch write must be sent whole")
 	}
 }

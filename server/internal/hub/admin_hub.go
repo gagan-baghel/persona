@@ -154,6 +154,7 @@ func (h *Hub) adminReload() error {
 }
 
 func (h *Hub) adminHubRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/admin/managers", h.getAdminManagers)
 	mux.HandleFunc("GET /api/v1/admin/overview", func(w http.ResponseWriter, r *http.Request) {
 		total, online := 0, 0
 		for _, m := range h.machineList() {
@@ -240,9 +241,7 @@ func (h *Hub) adminHubRoutes(mux *http.ServeMux) {
 			return
 		}
 		writeJSON(w, map[string]any{"ok": true})
-		if f, ok := w.(http.Flusher); ok {
-			f.Flush()
-		}
+		_ = http.NewResponseController(w).Flush()
 		go func() {
 			time.Sleep(300 * time.Millisecond) // the answer gets out first
 			h.restartHub()

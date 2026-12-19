@@ -1,15 +1,16 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/db"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
-
-	"github.com/nwverse/persona/server/internal/db"
 )
 
 func orgDatabaseRows(t *testing.T, database *db.DB) map[string]string {
@@ -29,7 +30,7 @@ func orgDatabaseRows(t *testing.T, database *db.DB) map[string]string {
 func TestOrganizationSnapshotPostgresColdAndWarmReadsDoNotWrite(t *testing.T) {
 	database := todoTestDB(t)
 	seed := newTodoEventEnv(t, database)
-	seed.s.tpush.after = seed.clock.After
+	seed.s.tpush.SetAfter(seed.clock.After)
 	setSettings(t, seed.s, func(v *Settings) { v.Main, v.Timezone = "conv_main", "UTC" })
 	todo, err := seed.s.createTodo(context.Background(), "Postgres worker", "", "conv_main", "")
 	if err != nil {
@@ -41,7 +42,6 @@ func TestOrganizationSnapshotPostgresColdAndWarmReadsDoNotWrite(t *testing.T) {
 	if err := seed.s.superviseTodo(context.Background(), todo.ID, "conv_main", []string{"Read contract passes"}, 0); err != nil {
 		t.Fatal(err)
 	}
-
 	// Seed writes queue notifications. Share the database with the read service,
 	// and give the reader a fresh hub so those notifications are attributed to the writer.
 	readHub := newFakeHub().withMachine()

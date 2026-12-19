@@ -27,42 +27,80 @@ func TestPersonaNodeDoesNotLinkTheHubOrTheManager(t *testing.T) {
 	}
 	// The hub's and the manager's own packages, and their sources and channels (they run in the manager).
 	forbidden := []string{"internal/hub", "internal/hubedge", "internal/assistant", "internal/manager", "internal/devices",
-		"internal/extmgr", "internal/db", "internal/relay", "internal/modules/voice", "internal/modules/mail", "internal/lark",
+		"internal/extmgr", "internal/db", "internal/relay", "internal/modules/voice", "extensions/mail", "internal/lark",
 		"internal/modules/lark", "internal/botport", "internal/apns", "internal/bus", "internal/workspaceboard",
 		"internal/usagesource", "internal/admin"}
-	// No database driver either, wherever it comes from.
-	drivers := []string{"github.com/jackc/pgx", "github.com/lib/pq", "database/sql/driver"}
+	// One go list -deps per platform, the five at once (in turn they took 11 s on the test machine's full run).
 	for _, target := range []string{"linux/amd64", "linux/arm64", "darwin/arm64", "darwin/amd64", "windows/amd64"} {
-		goos, goarch, _ := strings.Cut(target, "/")
-		cmd := exec.Command(goBin, "list", "-deps", "-f", "{{.ImportPath}}", ".")
-		cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch)
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("go list -deps (%s): %v", target, err)
+		t.Run(target, func(t *testing.T) {
+			t.Parallel()
+			checkNodeDeps(t, goBin, forbidden, target)
+		})
+	}
+}
+
+// checkNodeDeps fails t for each package persona-node links for target (GOOS/GOARCH) that it must not.
+func checkNodeDeps(t *testing.T, goBin string, forbidden []string, target string) {
+	goos, goarch, _ := strings.Cut(target, "/")
+	cmd := exec.Command(goBin, "list", "-deps", "-f", "{{.ImportPath}}", ".")
+	cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list -deps (%s): %v", target, err)
+	}
+	for _, dep := range strings.Fields(string(out)) {
+		if linksDatabase(dep) { // no database driver either, wherever it comes from
+			t.Errorf("persona-node (%s) links the database package %s", target, dep)
 		}
-		for _, dep := range strings.Fields(string(out)) {
-			for _, d := range drivers {
-				if dep == d || strings.HasPrefix(dep, d+"/") {
-					t.Errorf("persona-node (%s) links the database driver %s", target, dep)
-				}
+		rel, ok := strings.CutPrefix(dep, modulePath)
+		if !ok {
+			continue
+		}
+		if rel == "internal/modules/all" { // the manager's list; the node's is internal/modules/all/node
+			t.Errorf("persona-node (%s) links the manager's modules (%s): a node-side module goes into "+
+				"internal/modules/all/node (docs/architecture/core-and-modules.md \"The node's modules\")", target, dep)
+		}
+		if rel == "internal/modules/lark/larkgate" { // node-side gate rules leaf (internal/modules/all/node/lark.go)
+			continue
+		}
+		for _, f := range forbidden {
+			if rel == f || strings.HasPrefix(rel, f+"/") {
+				t.Errorf("persona-node (%s) depends on %s: the device's program reaches the manager only over the node "+
+					"protocol; move what it needs into internal/node, internal/nodecmd or a contract package", target, dep)
 			}
-			rel, ok := strings.CutPrefix(dep, modulePath)
-			if !ok {
-				continue
-			}
-			if rel == "internal/modules/all" { // the manager's list; the node's is internal/modules/all/node
-				t.Errorf("persona-node (%s) links the manager's modules (%s): a node-side module goes into "+
-					"internal/modules/all/node (docs/architecture/core-and-modules.md \"The node's modules\")", target, dep)
-			}
-			if rel == "internal/modules/lark/larkgate" { // node-side gate rules leaf (internal/modules/all/node/lark.go)
-				continue
-			}
-			for _, f := range forbidden {
-				if rel == f || strings.HasPrefix(rel, f+"/") {
-					t.Errorf("persona-node (%s) depends on %s: the device's program reaches the manager only over the node "+
-						"protocol; move what it needs into internal/node, internal/nodecmd or a contract package", target, dep)
-				}
-			}
+		}
+	}
+}
+
+// linksDatabase says whether dep, a package the device program links, means database code in it: database/sql, which
+// every database/sql driver registers itself with (sql.Register), or a Postgres driver by name, as pgx can be linked
+// without database/sql. database/sql/driver on its own is not: it holds only interfaces, which libraries implement for
+// their own types (go-colorful's HexColor, linked with the node's terminal emulator, #22803).
+func linksDatabase(dep string) bool {
+	if dep == "database/sql" {
+		return true
+	}
+	for _, d := range []string{"github.com/jackc/pgx", "github.com/lib/pq"} {
+		if dep == d || strings.HasPrefix(dep, d+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// The database check still catches a real driver, wherever it comes from; only the interface package passes (#22803).
+func TestTheDatabaseCheckCatchesRealDrivers(t *testing.T) {
+	for dep, want := range map[string]bool{
+		"database/sql":                       true, // any database/sql driver, and anything that opens a database
+		"github.com/jackc/pgx/v5":            true,
+		"github.com/jackc/pgx/v5/stdlib":     true,
+		"github.com/jackc/pgx/v5/pgconn":     true,
+		"github.com/lib/pq":                  true,
+		"database/sql/driver":                false,
+		"github.com/lucasb-eyer/go-colorful": false,
+	} {
+		if got := linksDatabase(dep); got != want {
+			t.Errorf("linksDatabase(%q) = %v, want %v", dep, got, want)
 		}
 	}
 }
@@ -149,6 +187,11 @@ func TestPersonaNodeCommandLine(t *testing.T) {
 	if out, code := run("node-update-check"); code != 0 || !strings.Contains(out, `"version":"dev"`) ||
 		!strings.Contains(out, `"program":"persona-node"`) {
 		t.Fatalf("node-update-check: %d %q", code, out)
+	}
+	// Runner hosting spawns os.Executable() with "runner": persona-node must dispatch it through nodecmd.Run.
+	if out, code := run("runner"); code != 1 || !strings.Contains(out, "runner requires data-dir and log-dir") ||
+		strings.Contains(out, "has no") {
+		t.Fatalf("runner: %d %q", code, out)
 	}
 }
 

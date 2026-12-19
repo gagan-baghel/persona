@@ -1,0 +1,8 @@
+{
+  "string": [
+    { "name": "personal_todos_delegate", "value": "Hand to Persona" },
+    { "name": "personal_todos_move_active", "value": "Move to Active" },
+    { "name": "personal_todos_move_someday", "value": "Move to Someday" },
+    { "name": "personal_todos_restore", "value": "Restore" }
+  ]
+}

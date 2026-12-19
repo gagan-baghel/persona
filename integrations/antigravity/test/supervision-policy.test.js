@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { toAgyId, workspacePathOf } from '../lib/map.js'
-import { AGY_RULE_MAX_BYTES, isPolicyDir, POLICY_DIR_NAME, policyDirOf, readPolicy, removePolicy, splitPolicy, SUPERVISION_ERROR_CODE, syncPolicy } from '../lib/policy.js'
+import { AGY_RULE_MAX_BYTES, isPolicyDir, parsePolicyVersion, POLICY_DIR_NAME, POLICY_META_FILE, policyDigest, policyDirOf, policyTemplateKey, readPolicy, readPolicyMeta, removePolicy, splitPolicy, SUPERVISION_ERROR_CODE, sweepOrphanPolicies, syncPolicy } from '../lib/policy.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 import { AgyAcpClient } from '../lib/acp.js'
 
@@ -600,4 +600,107 @@ test('syncPolicy, readPolicy, and removePolicy refuse symlink traversal and repl
   symlinkSync(join(base, 'missing-target'), secondaryPath)
   syncPolicy(realRoot, sessId, '')
   assert.equal(lstatSync(sessDir, { throwIfNoEntry: false }), undefined)
+})
+
+test('policy metadata tracks version/hash, refreshes stale templates on !hasPolicy resume preserving direction notes, and sweeps orphan dirs', async (t) => {
+  const env = setupAgy(t)
+  const { n } = await startRuntime(t, env, { policyOrphanGraceMs: 0 })
+
+  const v1LeaderBase = '<!-- persona-supervision-policy: v1 -->\n## Task supervision\n\n- A direction (leader conversation) supervises old rules.'
+  const notesSuffix = "\n\n## This direction's notes\n\nKeep the release branch green."
+  const v1LeaderFull = v1LeaderBase + notesSuffix
+  const v2LeaderBase = '<!-- persona-supervision-policy: v2 -->\n## Task supervision\n\n- A direction (leader conversation) supervises upgraded rules.'
+
+  assert.equal(parsePolicyVersion(v1LeaderFull), 'v1')
+  assert.equal(parsePolicyVersion('## Task supervision\nLegacy'), '')
+  assert.equal(policyTemplateKey(v1LeaderFull), 'guided:leader')
+  assert.equal(policyTemplateKey(v2LeaderBase), 'guided:leader')
+
+  // Start leader session A with v1 policy + direction notes.
+  const startA = await n.peer.call('session.start', {
+    cwd: env.assistantDir,
+    assistant: true,
+    supervision_instructions: v1LeaderFull,
+  })
+  const pidA = startA.session.session_id
+  const rawA = toAgyId(pidA)
+  const dirA = policyDirOf(env.policyRoot, rawA)
+  const metaA = readPolicyMeta(env.policyRoot, rawA)
+  assert.equal(metaA?.version, 'v1')
+  assert.equal(metaA?.hash, policyDigest(v1LeaderFull))
+  assert.equal(metaA?.key, 'guided:leader')
+  assert.equal(existsSync(join(dirA, POLICY_META_FILE)), true)
+  assert.equal(readFileSync(join(dirA, 'AGENTS.md'), 'utf8'), v1LeaderFull)
+
+  // Start leader session B with upgraded v2 template (registers latest guided:leader template).
+  const startB = await n.peer.call('session.start', {
+    cwd: env.assistantDir,
+    assistant: true,
+    supervision_instructions: v2LeaderBase,
+  })
+  const rawB = toAgyId(startB.session.session_id)
+  assert.equal(readPolicyMeta(env.policyRoot, rawB)?.version, 'v2')
+
+  // Simulate legacy session A missing .policy-meta.json before resuming without explicit supervision_instructions (!hasPolicy).
+  rmSync(join(dirA, POLICY_META_FILE))
+  await n.peer.call('session.send', {
+    session_id: pidA,
+    text: 'resume without explicit policy',
+    assistant: true,
+    client_msg_id: 'resume-refresh-1',
+  })
+  await until('resumed turn done', () => received(env.record).filter((m) => m.ended === rawA).length >= 1, SLOW)
+
+  const wantRefreshed = v2LeaderBase + notesSuffix
+  assert.equal(readPolicy(env.policyRoot, rawA), wantRefreshed, 'stale v1 leader policy must refresh to v2 while preserving direction notes')
+  const metaAAfter = readPolicyMeta(env.policyRoot, rawA)
+  assert.equal(metaAAfter?.version, 'v2')
+  assert.equal(metaAAfter?.hash, policyDigest(wantRefreshed))
+
+  // Direct orphan sweep unit checks: removes archived and unknown dirs, keeps active/known dirs, refuses symlinks.
+  const gcRoot = mkdtempSync(join(tmpdir(), 'agy-policy-gc-'))
+  t.after(() => rmSync(gcRoot, { recursive: true, force: true }))
+  const outside = mkdtempSync(join(tmpdir(), 'agy-policy-outside-'))
+  t.after(() => rmSync(outside, { recursive: true, force: true }))
+  writeFileSync(join(outside, 'keep.txt'), 'SAFE')
+
+  syncPolicy(gcRoot, 'sess-active', 'ACTIVE')
+  syncPolicy(gcRoot, 'sess-known', 'KNOWN')
+  syncPolicy(gcRoot, 'sess-archived', 'ARCHIVED')
+  syncPolicy(gcRoot, 'sess-orphan', 'ORPHAN')
+  symlinkSync(outside, join(gcRoot, 'sess-symlink'))
+
+  const res = sweepOrphanPolicies(gcRoot, {
+    activeIds: new Set(['sess-active']),
+    archivedIds: new Set(['sess-archived']),
+    knownSessionIds: new Set(['sess-active', 'sess-known']),
+    orphanGraceMs: 0,
+  })
+  assert.deepEqual(res.removed.sort(), ['sess-archived', 'sess-orphan'])
+  assert.equal(existsSync(policyDirOf(gcRoot, 'sess-active')), true)
+  assert.equal(existsSync(policyDirOf(gcRoot, 'sess-known')), true)
+  assert.equal(existsSync(policyDirOf(gcRoot, 'sess-archived')), false)
+  assert.equal(existsSync(policyDirOf(gcRoot, 'sess-orphan')), false)
+  assert.equal(lstatSync(join(gcRoot, 'sess-symlink')).isSymbolicLink(), true, 'symlinked dir must never be deleted')
+  assert.equal(readFileSync(join(outside, 'keep.txt'), 'utf8'), 'SAFE')
+
+  // Startup orphan sweep in createAgyRuntime cleans orphaned and closed dirs on start while keeping live sessions.
+  const env2 = setupAgy(t)
+  const orphanId = '99999999-2222-4333-8444-000000000001'
+  const closedId = '99999999-2222-4333-8444-000000000002'
+  const liveId = '99999999-2222-4333-8444-000000000003'
+  syncPolicy(env2.policyRoot, orphanId, 'ORPHAN_ON_STARTUP')
+  syncPolicy(env2.policyRoot, closedId, 'CLOSED_ON_STARTUP')
+  syncPolicy(env2.policyRoot, liveId, 'LIVE_ON_STARTUP')
+  mkdirSync(join(env2.agyDir, 'brain', closedId), { recursive: true })
+  writeFileSync(join(env2.agyDir, 'brain', closedId, '.persona-session.json'), JSON.stringify({
+    version: 1, raw_id: closedId, runtime: 'agy', launcher: 'agy', prefix: 'agy-',
+    created_at: Date.now() - 60_000, cwd: env2.assistantDir, assistant: true, deferred: false, awaiting_first_message: false, closed: true,
+  }))
+  mkdirSync(join(env2.agyDir, 'brain', liveId), { recursive: true })
+
+  await startRuntime(t, env2, { policyOrphanGraceMs: 0 })
+  assert.equal(existsSync(policyDirOf(env2.policyRoot, orphanId)), false, 'startup sweep removes orphaned policy dir')
+  assert.equal(existsSync(policyDirOf(env2.policyRoot, closedId)), false, 'startup sweep removes closed session policy dir')
+  assert.equal(existsSync(policyDirOf(env2.policyRoot, liveId)), true, 'startup sweep keeps live session policy dir')
 })

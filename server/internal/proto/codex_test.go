@@ -40,6 +40,30 @@ func TestSessionCapabilitiesTakeoverAndRewindRoundTrip(t *testing.T) {
 	}
 }
 
+func TestClaudeTakeoverSessionCapabilityRoundTrip(t *testing.T) {
+	var legacy, current Session
+	if err := json.Unmarshal([]byte(`{"session_id":"legacy","capabilities":{"read":true,"takeover":{"running":true,"can_resume":true}}}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.Capabilities.ClaudeTakeover != nil || legacy.Capabilities.Takeover == nil {
+		t.Fatal("a legacy Codex capability must not opt in to Claude takeover")
+	}
+	current = Session{SessionID: "claude", Agent: "claude", CanFork: true, Capabilities: &SessionCapabilities{
+		Read: true, ClaudeTakeover: &ClaudeTakeover{Running: true, Reason: ClaudeTakeoverDesktop},
+	}}
+	b, err := json.Marshal(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Session
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Capabilities.ClaudeTakeover == nil || *got.Capabilities.ClaudeTakeover != *current.Capabilities.ClaudeTakeover || !got.CanFork || got.Capabilities.Takeover != nil {
+		t.Fatalf("Claude takeover and Fork did not survive the session wire: %s", b)
+	}
+}
+
 // A row's permission modes (#8261) go as the list of Persona's ids, in PermissionModes' order, and only when there are
 // some; reading them keeps the ids Persona knows and takes anything that is not a list of strings for none, never an
 // error that would lose the rest of the row. The set stays one byte in the bools' padding: SessionCapabilities is no

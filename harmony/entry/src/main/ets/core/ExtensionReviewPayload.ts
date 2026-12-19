@@ -1,3 +1,5 @@
+import { formatWhen, isMeaningfulTime, parseTimeMs } from './TimeRule.ts';
+
 export type ExtensionDiffSide = 'old' | 'new';
 export type ExtensionDiffDirection = 'up' | 'down';
 
@@ -154,21 +156,24 @@ export function lineWindowOffset(requestedStart: number, resultStart: number, li
 }
 
 export function chartRows(chartValue: Record<string, Object>): ExtensionChartRow[] {
-  const kind = text(chartValue, 'kind'), unit = text(chartValue, 'unit');
+  const kind = text(chartValue, 'kind'), unit = text(chartValue, 'unit'), rightUnit = text(chartValue, 'right_unit');
   const rows: ExtensionChartRow[] = [];
   const allSeries = array(chartValue['series']);
   for (let seriesIndex = 0; seriesIndex < allSeries.length; seriesIndex++) {
     const series = record(allSeries[seriesIndex]), seriesName = text(series, 'name'), points = array(series['points']);
+    const seriesUnit = text(series, 'axis') === 'right' && rightUnit ? rightUnit : unit;
     for (let pointIndex = 0; pointIndex < points.length; pointIndex++) {
-      const point = record(points[pointIndex]), rawValue = String(number(point, 'value')) + unit;
-      const display = text(point, 'display');
+      const point = record(points[pointIndex]);
+      const isMissing = point['missing'] === true;
+      const rawValue = isMissing ? '—' : String(number(point, 'value')) + seriesUnit;
+      const display = isMissing ? '' : text(point, 'display');
       const row: ExtensionChartRow = { series: seriesName, label: text(point, 'label'), value: display ? display + ' · ' + rawValue : rawValue,
         open: '', high: '', low: '', close: '', volume: '' };
       if (kind === 'candlestick') {
-        row.open = hasNumber(point, 'open') ? String(number(point, 'open')) + unit : '';
-        row.high = hasNumber(point, 'high') ? String(number(point, 'high')) + unit : '';
-        row.low = hasNumber(point, 'low') ? String(number(point, 'low')) + unit : '';
-        row.close = hasNumber(point, 'close') ? String(number(point, 'close')) + unit : rawValue;
+        row.open = hasNumber(point, 'open') ? String(number(point, 'open')) + seriesUnit : '';
+        row.high = hasNumber(point, 'high') ? String(number(point, 'high')) + seriesUnit : '';
+        row.low = hasNumber(point, 'low') ? String(number(point, 'low')) + seriesUnit : '';
+        row.close = hasNumber(point, 'close') ? String(number(point, 'close')) + seriesUnit : rawValue;
         row.volume = hasNumber(point, 'volume') ? String(number(point, 'volume')) : '';
       }
       rows.push(row);
@@ -295,4 +300,26 @@ export class LatestControlValue {
   }
   fail(serverValue: string): void { this.flight = false; this.current = serverValue; this.pending = ''; this.hasPending = false; this.ready = false; }
   discardPending(serverValue: string): void { this.current = serverValue; this.pending = ''; this.hasPending = false; this.ready = false; }
+}
+
+/**
+ * Formats a code-review comment timestamp according to Design System 5.8 (#25798 / #25845):
+ * - Empty or blank input returns `''`.
+ * - Non-date descriptive text returns as it arrived.
+ * - Valid ISO/numeric instants format with `formatWhen` ("Just now", minutes/hours today, date before today)
+ *   and return `''` when carrying zero-value placeholders (`0001-01-01`, `1970-01-01`, `2001-01-01`).
+ */
+export function formatCodeCommentTime(
+  raw: string | undefined | null,
+  nowMs: number = Date.now(),
+  locale: string = 'en',
+  timeZone?: string
+): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const ms = parseTimeMs(trimmed);
+  if (!Number.isFinite(ms)) return trimmed;
+  if (!isMeaningfulTime(ms, nowMs)) return '';
+  return formatWhen(ms, nowMs, locale, timeZone);
 }

@@ -6,41 +6,35 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/livesnapshot"
+	"github.com/nwverse/persona/server/internal/assistant/spaceprofile/spaceprofileadapt"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
-// A conversation in a track other than the main space (a domain space, the health space) gets a short context of its
-// own with each message instead of the main chat's snapshot (#13499, docs/assistant/health.md "Tracks and kinds"):
-// the time, the track and the owner's language. What the snapshot tells (Agents, computers, unread Lark chats, tasks,
-// the knowledge base) is the main chat's work, and a track's conversation neither acts on it nor should see it.
+// Space conversations query other resources on demand, keeping the main snapshot out of each turn.
+const (
+	spaceContextMax    = 600
+	spaceOwnerMax      = 40
+	spaceLookupTimeout = 2 * time.Second
+)
 
-// spaceContextMax bounds a track conversation's context, in characters.
-const spaceContextMax = 600
-
-// spaceOwnerMax bounds the owner's name in it, in characters (a track's title is bounded by trackTitleMax).
-const spaceOwnerMax = 40
-
-// spaceLookupTimeout bounds asking the conversation's computer for its space when the manager never noted it.
-const spaceLookupTimeout = 2 * time.Second
-
-// contextTrack is the track conversation p.SessionID works in when that is one other than the main space, else "".
-// The main conversation, a leader and the background supervisor are the main space's and are not looked up, so their
-// context is what it was. Another is told as the manager noted it (notedSpaces), else as its computer lists it, a
-// directory inside a track counting as the track (runSpace: telling a track's conversation for the main space's would
-// show it the snapshot). Before the first turn's session is noted or listed (including an empty-id Codex start), the
-// node's reported directory p.Cwd resolves the space; for older nodes without Cwd, in-flight starts on the machine
-// resolve an unambiguous space, and suppressMain is true when concurrent starts span different spaces so a space
-// conversation never receives the main snapshot (#17557).
-func (s *Service) contextTrack(ctx context.Context, p ContextParams, background bool) (track string, suppressMain bool) {
+// contextSpace prefers the recorded space, then the session and its directory. For older nodes
+// without a directory, ambiguous in-flight starts suppress the main snapshot. Unknown sessions
+// also omit the main-only notification list.
+func (s *Service) contextSpace(ctx context.Context, p ContextParams, background bool) (track string, suppressMain, known bool) {
 	id := p.SessionID
-	if background || (id != "" && (s.isMain(ctx, id) || s.isLeader(ctx, id))) {
-		return "", false
+	sup, _ := s.activeSupervisor(ctx, id)
+	if background || s.isMain(ctx, id) || sup.IsDirection() {
+		return "", false, true
 	}
 	if id != "" {
 		if space, ok := s.notedSpaces(ctx, []string{id})[id]; ok {
-			return space, false
+			return space, false, true
+		}
+		if sup.IsSpace() {
+			return sup.Space, false, true
 		}
 	}
 	machine := cmp.Or(p.MachineID, s.settings(ctx).MachineID)
@@ -48,42 +42,70 @@ func (s *Service) contextTrack(ctx context.Context, p ContextParams, background 
 		lctx, cancel := context.WithTimeout(ctx, spaceLookupTimeout)
 		defer cancel()
 		if c, ok := s.session(lctx, machine, id); ok {
-			return runSpace(c), false
+			return runSpace(c), false, true
 		}
 	}
 	if cwd := strings.TrimSpace(p.Cwd); cwd != "" {
-		return runSpace(proto.Session{Cwd: cwd}), false
+		return runSpace(proto.Session{Cwd: cwd}), false, true
 	}
 	if machine != "" {
 		if space, known, ambiguous := s.startingSpace(machine, id); known {
-			return space, false
+			return space, false, true
 		} else if ambiguous {
-			return "", true
+			return "", true, false
 		}
 	}
-	return "", false
+	return "", false, false
 }
 
-// spaceContext is the context of a conversation in track slug (prompts/assistant/space_context.md), at most
-// spaceContextMax characters; "" for a track whose kind asks for none (context "none"). A track the registry does not
-// know (an archived kind's, one from a newer manager) still gets this one, never the main chat's snapshot, named by
-// its slug. A kind asking for the engineering context gets this one too for now: the snapshot is the main
-// conversation's, and a track of the orchestration kind has no leaders of its own yet.
-func (s *Service) spaceContext(ctx context.Context, slug string) string {
+func (s *Service) spaceProfile(ctx context.Context, slug string) spaceprofileadapt.Record {
+	e, _ := s.trackEntryOf(ctx, slug)
+	e.Slug = slug
+	var seat string
+	if slug != "" {
+		if lead, ok := s.supervisors(ctx).SpaceSupervisorOf(ctx, slug); ok {
+			seat = lead.ID
+		}
+	}
+	return e.contextProfile(seat)
+}
+
+func (e trackEntry) contextProfile(seat string) spaceprofileadapt.Record {
+	slug := e.Slug
+	c := e.Config
+	p, err := spaceprofileadapt.Context(spaceprofileadapt.Record{Slug: slug, DirName: e.DirName, WorkDirRoot: c.WorkDirRoot, Domain: c.Domain, Projects: c.Projects, ContextMode: c.Context, SupervisionPolicy: c.Supervision, Assembly: c.Assembly}, seat)
+	if err != nil {
+		return spaceprofileadapt.Record{Slug: slug, DirName: e.DirName, WorkDirRoot: c.WorkDirRoot, Domain: "", ContextMode: "none", Assembly: "track"}
+	}
+	return p
+}
+
+// Unknown tracks still get an isolated context named by slug.
+func (s *Service) spaceContext(ctx context.Context, slug, sessionID string) string {
+	profile := s.spaceProfile(ctx, slug)
+	if profile.ContextMode == "none" {
+		return ""
+	}
 	title := slug
 	health := false
 	if e, ok := s.trackEntryOf(ctx, slug); ok {
-		if e.Config.Context == "none" {
-			return ""
-		}
-		title, health = e.Title, e.Title == "" && slug == SpaceHealth
-		if title == "" {
-			title = slug
-		}
+		title, health = cmp.Or(e.Title, slug), e.Title == "" && slug == SpaceHealth
 	}
 	hello := s.hello(ctx)
 	c := prompts.SpaceContext{Now: time.Now().In(s.location(ctx)), Health: health, Language: answerLanguage(hello.Locale),
 		Title: textfmt.Cut(oneLine(title), trackTitleMax), Owner: textfmt.Cut(oneLine(hello.Owner), spaceOwnerMax)}
 	c.Zone = c.Now.Location().String()
-	return textfmt.Cut(prompts.RenderSpaceContext(c), spaceContextMax)
+	var name string
+	c.Role, c.SpaceSupervisorID, name = s.supervisors(ctx).SpaceContextRole(ctx, slug, sessionID)
+	if c.SpaceSupervisorID != "" {
+		titles, _ := s.conversationTitles()
+		c.SpaceSupervisorTitle = textfmt.Cut(cmp.Or(oneLine(titles[c.SpaceSupervisorID].title), oneLine(name)), spaceOwnerMax)
+	}
+	s.live.mu.Lock()
+	snap, at := s.live.snap, s.live.at
+	s.live.mu.Unlock()
+	if time.Since(at) > snapshotStale {
+		snap = nil
+	}
+	return livesnapshot.Space(c, slug, sessionID, profile.ContextMode, profile.Projects, snap, spaceContextMax)
 }

@@ -2,7 +2,7 @@
 <html>
 <head>
 <meta charset="utf-8">
-<!-- Formulas and diagrams for the app (docs/apple/ios.md「Math and diagrams」): only this bundle's scripts, styles and fonts; nothing
+<!-- Formulas and diagrams for the app (docs/apple/ios.md "Math and diagrams"): only this bundle's scripts, styles and fonts; nothing
      from the network. What to draw arrives as arguments of renderMath / renderMermaid, never as markup. -->
 <meta http-equiv="Content-Security-Policy"
       content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src data:; img-src data:">
@@ -17,7 +17,7 @@
   .katex { font-size: 1em; }
 </style>
 <script src="katex.min.js"></script>
-<script src="mermaid.min.js"></script>
+<!-- mermaid.min.js is added by render.js on the first diagram. -->
 <script src="render.js"></script>
 </head>
 <body><div id="out"></div></body>

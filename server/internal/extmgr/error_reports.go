@@ -112,7 +112,12 @@ func (h *Manager) takeErrorReport(r wire.ErrorReport, sender string, sources []s
 
 // errorScrubber hides the names of this machine, of every computer and of their users, and extra.
 func (h *Manager) errorScrubber(extra []string) *errreport.Scrubber {
-	names := slices.Clone(extra)
+	return errreport.NewScrubber(append(slices.Clone(extra), h.scrubNames()...)...)
+}
+
+// scrubNames are the names of this machine, of every computer and of their users: no error report and nothing
+// telemetry sends carries them (telemetry.Names, Run).
+func (h *Manager) scrubNames() (names []string) {
 	if host, err := os.Hostname(); err == nil {
 		names = append(names, host)
 	}
@@ -124,7 +129,7 @@ func (h *Manager) errorScrubber(extra []string) *errreport.Scrubber {
 		names = append(names, m.name(), m.cfg.ID, m.sshHost(), m.info.Hostname, filepath.Base(m.info.Home))
 		m.mu.Unlock()
 	}
-	return errreport.NewScrubber(names...)
+	return names
 }
 
 // deliverErrorReports gives the queued reports to the extensions that take them, in batches.

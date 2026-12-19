@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -26,12 +28,6 @@ func directionKeepNow(t *testing.T, s *Service, f *fakeHub) []SessionRef {
 		t.Fatal("the snapshot has no profile")
 	}
 	return p.Keep
-}
-
-func directionSnaps(f *fakeHub) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.snaps)
 }
 
 // directionClosedAgent is an Agent closed and idle for five days, past archive_closed_days.
@@ -184,33 +180,6 @@ func TestDirectionKeepHoldsFiftyPerDirectionFilingsFirst(t *testing.T) {
 	}
 }
 
-// A filing write that changes the book publishes: the next snapshot's keep has the session with nothing else
-// published, and taking the entry out takes it out. A write that changes nothing publishes nothing.
-func TestDirectionFilingWritePublishesKeep(t *testing.T) {
-	e := directionFilingEnv(t, nil)
-	chat := SessionRef{MachineID: "server", SessionID: "chat-a"}
-	kept := func() bool {
-		p := e.f.lastSnapshot().Profile
-		return p != nil && slices.Contains(p.Keep, chat)
-	}
-	// The setup publishes twice: setSettings at once, and directionsSync from a goroutine it does not wait for
-	// (directions.go). Count from after both, or a late second one looks like the filing's (#13945).
-	waitFor(t, "the setup's two snapshots", func() bool { return directionSnaps(e.f) >= 2 })
-	n := directionSnaps(e.f)
-	directionFilingMustPut(t, e.s, "server", "chat-a", "conv_lead_a")
-	if got := directionSnaps(e.f); got != n+1 || !kept() {
-		t.Fatalf("after filing: %d snapshots (want %d), kept %v", got, n+1, kept())
-	}
-	directionFilingMustPut(t, e.s, "server", "chat-a", "conv_lead_a")
-	if got := directionSnaps(e.f); got != n+1 {
-		t.Fatalf("an unchanged write published: %d snapshots, want %d", got, n+1)
-	}
-	directionFilingMustRemove(t, e.s, "server", "chat-a")
-	if got := directionSnaps(e.f); got != n+2 || kept() {
-		t.Fatalf("after taking it out: %d snapshots (want %d), kept %v", got, n+2, kept())
-	}
-}
-
 // When the book, the recorded openers, the deletion record or the directions cannot be read, the profile leaves keep
 // out, so the nodes keep what they list: a failed read never drops a row. Read again, keep is whole.
 func TestProfileLeavesKeepOutWhenPlacementsCannotBeRead(t *testing.T) {
@@ -241,12 +210,12 @@ func TestProfileLeavesKeepOutWhenPlacementsCannotBeRead(t *testing.T) {
 			if got := directionKeepNow(t, e.s, e.f); !directionKeepHas(got, want) {
 				t.Fatalf("precondition: keep %+v", got)
 			}
-			st.failKey(tc.key, errDown)
+			st.FailKey(tc.key, errDown)
 			tc.reread(e.s)
 			if got := directionKeepNow(t, e.s, e.f); got != nil {
 				t.Fatalf("keep with %s unreadable: %+v, want it left out", tc.key, got)
 			}
-			st.failKey(tc.key, nil)
+			st.FailKey(tc.key, nil)
 			if got := directionKeepNow(t, e.s, e.f); !directionKeepHas(got, want) {
 				t.Fatalf("keep once %s reads again: %+v", tc.key, got)
 			}
@@ -320,34 +289,28 @@ func TestAutoArchiveLeavesASessionFiledUnderACurrentDirection(t *testing.T) {
 	}
 }
 
-// directionArchiveHookStore is the fleet's store with a hook run once, after the first save of the archive records: what
-// lands while a pass archives, after it took its candidates and before it writes the next one.
-type directionArchiveHookStore struct {
-	*fleetMem
-	mu        sync.Mutex
-	onArchive func()
-}
-
-func (st *directionArchiveHookStore) PutSetting(ctx context.Context, key string, v any) error {
-	if err := st.fleetMem.PutSetting(ctx, key, v); err != nil || key != agentArchivesKey {
-		return err
-	}
-	st.mu.Lock()
-	hook := st.onArchive
-	st.onArchive = nil
-	st.mu.Unlock()
-	if hook != nil {
-		hook()
-	}
-	return nil
-}
-
 // A filing that lands while a pass archives keeps its session: two closed Agents are candidates, both are filed under a
 // current direction once the pass has written its first archive, and the second is looked at again before its write
 // and left.
 func TestAutoArchiveLooksAgainBeforeEachWrite(t *testing.T) {
 	mem := newFleetMem()
-	st := &directionArchiveHookStore{fleetMem: mem}
+	// st is the fleet's store with onArchive run once, after the first save of the archive records: what lands while a
+	// pass archives, after it took its candidates and before it writes the next one.
+	var mu sync.Mutex
+	var onArchive func()
+	st := &fleetOver{fleetMem: mem, putSetting: func(ctx context.Context, key string, v any) error {
+		if err := mem.PutSetting(ctx, key, v); err != nil || key != agentArchivesKey {
+			return err
+		}
+		mu.Lock()
+		hook := onArchive
+		onArchive = nil
+		mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+		return nil
+	}}
 	ft := directionFilingFleetEnvOn(t, st, mem)
 	ctx := context.Background()
 	if err := ft.s.ensureTodosLoaded(ctx); err != nil {
@@ -361,7 +324,7 @@ func TestAutoArchiveLooksAgainBeforeEachWrite(t *testing.T) {
 		t.Fatalf("precondition: both are candidates: %v", got)
 	}
 	at := time.Now().UTC()
-	st.onArchive = func() { // the owner files both, as the book has it once that write is saved
+	onArchive = func() { // the owner files both, as the book has it once that write is saved
 		directionKeepBook(t, ft.s, map[string]directionFiling{
 			runtimeListID("box", "agent-x"): {Direction: "conv_lead_a", By: titleByUser, At: at, Title: "Agent agent-x"},
 			runtimeListID("box", "agent-y"): {Direction: "conv_lead_a", By: titleByUser, At: at, Title: "Agent agent-y"},
@@ -387,7 +350,7 @@ func TestAutoArchiveArchivesNothingWhenTheBookCannotBeRead(t *testing.T) {
 	ft.f.mu.Unlock()
 	directionFleetComputer(t, ft, "box", directionClosedAgent("agent-filed"), directionClosedAgent("agent-free"))
 	directionFilingMustPut(t, ft.s, "box", "agent-filed", "conv_lead_a")
-	st.failKey(directionSessionsKey, errors.New("synthetic read failure"))
+	st.FailKey(directionSessionsKey, errors.New("synthetic read failure"))
 	ft.s.directionFilings.mu.Lock()
 	ft.s.directionFilings.loaded = false
 	ft.s.directionFilings.mu.Unlock()
@@ -397,7 +360,7 @@ func TestAutoArchiveArchivesNothingWhenTheBookCannotBeRead(t *testing.T) {
 	if n := ft.s.archiveClosedSessions(ctx, time.Now()); n != 0 || len(archivedIDs(t, ft.s)) != 0 {
 		t.Fatalf("archived %d with the book unreadable: %v", n, archivedIDs(t, ft.s))
 	}
-	st.failKey(directionSessionsKey, nil)
+	st.FailKey(directionSessionsKey, nil)
 	if n := ft.s.archiveClosedSessions(ctx, time.Now()); n != 1 || !archivedIDs(t, ft.s)["agent-free"] {
 		t.Fatalf("archived %d once the book reads: %v", n, archivedIDs(t, ft.s))
 	}

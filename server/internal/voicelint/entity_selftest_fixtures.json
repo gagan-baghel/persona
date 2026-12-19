@@ -1,0 +1,702 @@
+{
+  "cases": [
+    {
+      "name": "clean_plain_zh_reply",
+      "category": "clean",
+      "text": "收到，这边先排查下发布配置，有进展随时同步"
+    },
+    {
+      "name": "clean_plain_en_reply",
+      "category": "clean",
+      "text": "Got it, checking the rollout notes now and will follow up shortly."
+    },
+    {
+      "name": "clean_url_only_no_redundant_id",
+      "category": "clean",
+      "text": "上线单已经提了：https://ops.example.com/deploy/15528421"
+    },
+    {
+      "name": "clean_markdown_link_readable_label",
+      "category": "clean",
+      "text": "详情看 [回滚发布单](https://ops.example.com/deploy/15528421) 和 [修复 PR](https://git.example.com/org/repo/pull/258)"
+    },
+    {
+      "name": "clean_short_numbers_and_semver",
+      "category": "clean",
+      "text": "已升级到 2.4.0，影响了 3 台机器，端口 8080 和状态码 503 已恢复"
+    },
+    {
+      "name": "clean_fenced_code_backticks",
+      "category": "code_exempt",
+      "text": "请执行下面 SQL 排查：\n```sql\nSELECT * FROM tasks WHERE id = 305132802 AND cluster_id = 501410382;\n```"
+    },
+    {
+      "name": "clean_fenced_code_tildes",
+      "category": "code_exempt",
+      "text": "配置示例：\n~~~\ncluster_id: 501410382\nuuid: 550e8400-e29b-41d4-a716-446655440000\n~~~"
+    },
+    {
+      "name": "clean_unclosed_fenced_code_to_eof",
+      "category": "code_exempt",
+      "text": "日志片段如下：\n```\ntask 305132802 failed on cluster 501410382\n550e8400-e29b-41d4-a716-446655440000"
+    },
+    {
+      "name": "prose_before_fenced_code_still_scanned",
+      "category": "code_exempt",
+      "text": "任务 305132802 报错，日志如下：\n```\ncluster 501410382\n```",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "clean_inline_code_sql_and_cli",
+      "category": "code_exempt",
+      "text": "先跑 `SELECT * FROM tasks WHERE id=12345678` 再执行 `kubectl logs pod-98765432 -n prod`"
+    },
+    {
+      "name": "clean_inline_code_file_path",
+      "category": "code_exempt",
+      "text": "配置文件在 `/var/log/deploy/15528421/output.json` 里"
+    },
+    {
+      "name": "backtick_laundering_bare_numeric_id",
+      "category": "backtick_laundering",
+      "text": "帮忙看下 `501410382` 现在的健康状态",
+      "expect": [
+        { "code": "BARE_NUMERIC_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "backtick_laundering_labeled_numeric_id",
+      "category": "backtick_laundering",
+      "text": "集群 `501410382` 扩容还没完成",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "backtick_laundering_uuid",
+      "category": "backtick_laundering",
+      "text": "对应记录是 `550e8400-e29b-41d4-a716-446655440000`",
+      "expect": [
+        { "code": "RAW_INTERNAL_HANDLE", "count": 1 }
+      ]
+    },
+    {
+      "name": "backtick_laundering_registered_handle",
+      "category": "backtick_laundering",
+      "text": "消息发到了 `ch_9f8e7d6c5b` 群里",
+      "handle_prefixes": ["ch_", "usr_"],
+      "expect": [
+        { "code": "RAW_INTERNAL_HANDLE", "count": 1 }
+      ]
+    },
+    {
+      "name": "backtick_laundering_redundant_url_id",
+      "category": "backtick_laundering",
+      "text": "见 https://ops.example.com/deploy/15528421，单号 `15528421` 已回滚",
+      "expect": [
+        { "code": "REDUNDANT_URL_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "clean_at_tag_and_email",
+      "category": "exempt_tags",
+      "text": "<at user_id=\"1234567890\">Alex</at> 权限申请请发邮件到 ops12345678@example.com"
+    },
+    {
+      "name": "url_cjk_comma_boundary_does_not_swallow_next_id",
+      "category": "url_boundary",
+      "text": "见https://ops.example.com/deploy/15528421，任务305132802已完成",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "redundant_url_id_path_segment_not_double_counted",
+      "category": "url_boundary",
+      "text": "见https://ops.example.com/deploy/15528421，发布单15528421已完成",
+      "expect": [
+        { "code": "REDUNDANT_URL_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "redundant_url_id_in_markdown_link_label",
+      "category": "url_boundary",
+      "text": "请审批 [发布单 15528421](https://ops.example.com/deploy/15528421)",
+      "expect": [
+        { "code": "REDUNDANT_URL_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "redundant_url_id_entity_query_param",
+      "category": "url_boundary",
+      "text": "详情见 https://ops.example.com/work?work_item_id=7387108219&tab=detail，需求 7387108219 已提测",
+      "expect": [
+        { "code": "REDUNDANT_URL_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "url_timestamp_query_param_does_not_collide_as_redundant",
+      "category": "url_boundary",
+      "text": "见 https://ops.example.com/logs?ts=15528421&page=2&limit=50，发布单 15528421 已上线",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "url_misc_query_params_clean",
+      "category": "url_boundary",
+      "text": "日志链接：https://ops.example.com/logs?from=1734153600&to=1734157200&cursor=99887766"
+    },
+    {
+      "name": "logid_local_exemption_only_exempts_adjacent_token",
+      "category": "diagnostic_exempt",
+      "text": "LogID: 2026121400012345，任务 305132802 重试后仍失败",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "trace_id_and_request_id_clean",
+      "category": "diagnostic_exempt",
+      "text": "trace_id=550e8400-e29b-41d4-a716-446655440000 request_id: 987654321098 span_id=1234567890"
+    },
+    {
+      "name": "trace_id_does_not_exempt_second_uuid",
+      "category": "diagnostic_exempt",
+      "text": "trace_id=550e8400-e29b-41d4-a716-446655440000, actor 123e4567-e89b-12d3-a456-426614174000",
+      "expect": [
+        { "code": "RAW_INTERNAL_HANDLE", "count": 1 }
+      ]
+    },
+    {
+      "name": "logid_backtick_wrapped_exempt",
+      "category": "diagnostic_exempt",
+      "text": "排查凭证 LogID: `2026121400012345` 已附在工单里"
+    },
+    {
+      "name": "human_ref_exempt_numeric_and_handle",
+      "category": "human_ref",
+      "text": "确认任务 305132802 和频道 ch_9f8e7d6c5b 已同步更新",
+      "handle_prefixes": ["ch_"],
+      "human_refs": ["305132802", "ch_9f8e7d6c5b"]
+    },
+    {
+      "name": "human_ref_does_not_exempt_other_id",
+      "category": "human_ref",
+      "text": "任务 305132802 没问题，但集群 501410382 还有告警",
+      "human_refs": ["305132802"],
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "transition_pair_ascii_arrow_exempt",
+      "category": "transition_pair",
+      "text": "工单已切换：119644535 -> 120529065"
+    },
+    {
+      "name": "transition_pair_unicode_arrow_exempt",
+      "category": "transition_pair",
+      "text": "已从 119644535 → 120529065 迁移完成"
+    },
+    {
+      "name": "transition_pair_fat_arrow_exempt",
+      "category": "transition_pair",
+      "text": "Ticket mapping: 119644535 => 120529065"
+    },
+    {
+      "name": "transition_pair_zh_old_new_clause_exempt",
+      "category": "transition_pair",
+      "text": "旧单 119644535 已废弃，后续请跟进新单 120529065"
+    },
+    {
+      "name": "transition_pair_en_replaced_by_exempt",
+      "category": "transition_pair",
+      "text": "Old ticket 119644535 was replaced by new ticket 120529065."
+    },
+    {
+      "name": "transition_pair_en_superseded_by_exempt",
+      "category": "transition_pair",
+      "text": "Ticket 119644535 is superseded by 120529065."
+    },
+    {
+      "name": "transition_pair_en_migrated_from_to_exempt",
+      "category": "transition_pair",
+      "text": "Migrated from 119644535 to 120529065."
+    },
+    {
+      "name": "transition_pair_does_not_exempt_unrelated_third_id",
+      "category": "transition_pair",
+      "text": "旧单 119644535 已废弃，新单 120529065 生效，另外集群 501410382 仍在告警",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "clean_calendar_dates_and_leap_day",
+      "category": "date_timestamp_qty",
+      "text": "排期从 20240229 调整到 20261214，快照时间 20261214153045"
+    },
+    {
+      "name": "invalid_calendar_date_flagged_as_numeric_id",
+      "category": "date_timestamp_qty",
+      "text": "请确认编号 20260229 是否有效",
+      "expect": [
+        { "code": "BARE_NUMERIC_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "clean_unix_timestamps",
+      "category": "date_timestamp_qty",
+      "text": "告警触发时间 1734153600，毫秒戳 1734153600123，历史 timestamp 1690000000"
+    },
+    {
+      "name": "clean_quantities_zh_and_en",
+      "category": "date_timestamp_qty",
+      "text": "共扫描 1234567 条数据、5000000 行日志，耗时 2000000ms，处理 1500000 requests 和 3000000 bytes，成本 $1200000"
+    },
+    {
+      "name": "cjk_entity_label_not_fooled_by_non_unit_compound",
+      "category": "date_timestamp_qty",
+      "text": "需求 7387108219 核心逻辑已改，任务 305132802 个人已复核",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 2 }
+      ]
+    },
+    {
+      "name": "clean_ipv4_addresses_doc_and_loopback",
+      "category": "ipv4_vs_version",
+      "text": "节点 203.0.113.42 和 198.51.100.10:8080 已摘流，本地 127.0.0.1 正常"
+    },
+    {
+      "name": "build_version_4part_with_build_context",
+      "category": "ipv4_vs_version",
+      "text": "已发布 build 1.0.0.369 和 v1.2.3.45 到灰度环境",
+      "expect": [
+        { "code": "BUILD_VERSION_4PART", "count": 2 }
+      ]
+    },
+    {
+      "name": "build_version_4part_zh_version_context",
+      "category": "ipv4_vs_version",
+      "text": "客户端版本 1.0.0.120 和构建 2.4.0.512 已打包",
+      "expect": [
+        { "code": "BUILD_VERSION_4PART", "count": 2 }
+      ]
+    },
+    {
+      "name": "build_version_4part_octet_above_255_no_context",
+      "category": "ipv4_vs_version",
+      "text": "灰度已切到 2.14.0.1024",
+      "expect": [
+        { "code": "BUILD_VERSION_4PART", "count": 1 }
+      ]
+    },
+    {
+      "name": "pure_decimal_12digits_never_flagged_as_handle",
+      "category": "hex_and_handles",
+      "text": "请确认 587726088708 是否已归档",
+      "expect": [
+        { "code": "BARE_NUMERIC_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "clean_git_commit_sha_and_digest",
+      "category": "hex_and_handles",
+      "text": "已合入 commit dfa47a5611a1779d25872ecd894a9ae48510cbea，镜像摘要 4bf92f3577b34da6a3ce929d0e0e4736"
+    },
+    {
+      "name": "uuid_flagged_as_raw_internal_handle",
+      "category": "hex_and_handles",
+      "text": "请检查对象 550e8400-e29b-41d4-a716-446655440000 的状态",
+      "expect": [
+        { "code": "RAW_INTERNAL_HANDLE", "count": 1 }
+      ]
+    },
+    {
+      "name": "registered_handle_prefixes_detected",
+      "category": "hex_and_handles",
+      "text": "把 ch_9f8e7d6c5b 里的 usr_1a2b3c4d 加上权限",
+      "handle_prefixes": ["ch_", "usr_"],
+      "expect": [
+        { "code": "RAW_INTERNAL_HANDLE", "count": 2 }
+      ]
+    },
+    {
+      "name": "unregistered_handle_prefix_not_hardcoded_in_core",
+      "category": "hex_and_handles",
+      "text": "把 ch_9f8e7d6c5b 里的 usr_1a2b3c4d 加上权限"
+    },
+    {
+      "name": "cjk_adjacent_labeled_entity_ids",
+      "category": "labeled_ids",
+      "text": "需求7387108219、集群501410382和服务106371均已就绪",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 3 }
+      ]
+    },
+    {
+      "name": "english_word_boundary_docker_and_happy_not_labeled_6digit",
+      "category": "labeled_ids",
+      "text": "docker 123456 and happy 654321 finished cleanly"
+    },
+    {
+      "name": "english_word_boundary_docker_and_happy_7digit_falls_to_bare_numeric",
+      "category": "labeled_ids",
+      "text": "docker 1234567 and happy 7654321",
+      "expect": [
+        { "code": "BARE_NUMERIC_ID", "count": 2 }
+      ]
+    },
+    {
+      "name": "english_labeled_entity_ids_exact_words",
+      "category": "labeled_ids",
+      "text": "Please review doc 123456, app 654321, and cluster 501410382.",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 3 }
+      ]
+    },
+    {
+      "name": "bare_mr_ref_detected_in_im",
+      "category": "mr_ref",
+      "audience": "im",
+      "text": "已经合入 !258 和 !319，马上发灰度",
+      "expect": [
+        { "code": "BARE_MR_REF", "count": 2 }
+      ]
+    },
+    {
+      "name": "bare_mr_ref_exempt_when_autolinked",
+      "category": "mr_ref",
+      "audience": "code_review",
+      "autolinks": ["!", "#"],
+      "text": "Follow-up to !258 and issue #120853343 looks good."
+    },
+    {
+      "name": "markdown_image_and_attached_bang_not_mr_ref",
+      "category": "mr_ref",
+      "text": "![architecture](https://ops.example.com/img.png) foo!123 !123abc 太好了！"
+    },
+    {
+      "name": "mixed_multi_code_deterministic_sorted_output",
+      "category": "multi_code",
+      "handle_prefixes": ["ch_"],
+      "text": "见 https://ops.example.com/deploy/15528421，单号 15528421、任务 305132802、!258、build 1.0.0.369、587726088708、ch_9f8e7d6c5b",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 1 },
+        { "code": "BARE_MR_REF", "count": 1 },
+        { "code": "BARE_NUMERIC_ID", "count": 1 },
+        { "code": "BUILD_VERSION_4PART", "count": 1 },
+        { "code": "RAW_INTERNAL_HANDLE", "count": 1 },
+        { "code": "REDUNDANT_URL_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "at_tag_utf8_expanding_turkish_dotted_i_exact_offset",
+      "category": "at_tag_utf8",
+      "text": "<at user_id=\"1\">İİİİİİİİİİ</at> 任务 305132802",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "at_tag_utf8_shrinking_kelvin_sign_exact_offset",
+      "category": "at_tag_utf8",
+      "text": "<at user_id=\"1\">KKKKKK 305132802</at>"
+    },
+    {
+      "name": "at_tag_unclosed_does_not_swallow_following_id",
+      "category": "at_tag_utf8",
+      "text": "<at user_id=\"1\"> 任务 305132802",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "redundant_url_id_beats_trailing_singular_noun",
+      "category": "quantity_priority",
+      "text": "See https://ops.example.com/deploy/15528421 — deploy 15528421 job failed",
+      "expect": [
+        { "code": "REDUNDANT_URL_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "labeled_id_not_swallowed_by_trailing_node_or_nodes",
+      "category": "quantity_priority",
+      "text": "Cluster 501410382 node is unhealthy and cluster 501410383 nodes are draining",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 2 }
+      ]
+    },
+    {
+      "name": "labeled_id_not_swallowed_by_cjk_taizhang",
+      "category": "quantity_priority",
+      "text": "需求 7387108219 台账已更新",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "labeled_id_not_swallowed_by_cjk_ciri",
+      "category": "quantity_priority",
+      "text": "任务 305132802 次日生效",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "labeled_id_not_swallowed_by_cjk_yuanshuju",
+      "category": "quantity_priority",
+      "text": "单号 15528421 元数据损坏",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "labeled_id_not_swallowed_by_cjk_kuaicunchu",
+      "category": "quantity_priority",
+      "text": "工单 1234567 块存储故障",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "transition_pair_does_not_leak_via_gengxin_to_third_id",
+      "category": "transition_pair",
+      "text": "旧单 119644535 已废弃，新单 120529065 已更新，集群 501410382 仍在告警",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "non_transition_yijiu_and_chongxin_both_flagged",
+      "category": "transition_pair",
+      "text": "依旧卡在任务 305132802，重新看下集群 501410382",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 2 }
+      ]
+    },
+    {
+      "name": "transition_pair_ignores_date_as_second_token",
+      "category": "transition_pair",
+      "text": "任务 305132802 改为 20261214 上线",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "transition_pair_rejects_cross_clause_comma",
+      "category": "transition_pair",
+      "text": "集群 501410382 告警，已改为看任务 305132802",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 2 }
+      ]
+    },
+    {
+      "name": "single_line_triple_backtick_does_not_hide_following_prose",
+      "category": "code_exempt",
+      "text": "```cmd``` 任务 305132802",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "single_line_triple_backtick_laundering_caught",
+      "category": "backtick_laundering",
+      "text": "```501410382```",
+      "expect": [
+        { "code": "BARE_NUMERIC_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "email_trailing_period_numeric_local_clean",
+      "category": "exempt_tags",
+      "text": "Please email 12345678@example.com."
+    },
+    {
+      "name": "email_trailing_period_handle_local_clean",
+      "category": "exempt_tags",
+      "handle_prefixes": ["ch_"],
+      "text": "Contact ch_9f8e7d6c5b@example.com."
+    },
+    {
+      "name": "email_trailing_period_uuid_local_clean",
+      "category": "exempt_tags",
+      "text": "Send to 550e8400-e29b-41d4-a716-446655440000@example.com."
+    },
+    {
+      "name": "github_cross_repo_hash_autolink_clean",
+      "category": "mr_ref",
+      "audience": "code_review",
+      "autolinks": ["#"],
+      "text": "See org-name/repo.name#120853343 for the linked PR."
+    },
+    {
+      "name": "github_autolink_hash_only_still_flags_gitlab_bang_ref",
+      "category": "mr_ref",
+      "audience": "code_review",
+      "autolinks": ["#"],
+      "text": "See org/repo#120853343 and !258.",
+      "expect": [
+        { "code": "BARE_MR_REF", "count": 1 }
+      ]
+    },
+    {
+      "name": "client_before_ipv4_not_flagged_as_build_version",
+      "category": "ipv4_vs_version",
+      "text": "Blocked client 198.51.100.10 from gateway; client 203.0.113.36 timed out."
+    },
+    {
+      "name": "client_version_and_non_ipv4_4part_flagged",
+      "category": "ipv4_vs_version",
+      "text": "Client version 1.0.0.120 and client 1.0.0.369 rolled out.",
+      "expect": [
+        { "code": "BUILD_VERSION_4PART", "count": 2 }
+      ]
+    },
+    {
+      "name": "human_refs_support_v_version_and_hash_id",
+      "category": "human_ref",
+      "text": "Upgraded to v1.0.0.369 and tracking #305132802",
+      "human_refs": ["v1.0.0.369", "#305132802"]
+    },
+    {
+      "name": "backtick_laundering_mr_ref_and_4part_versions_keep_ipv4_clean",
+      "category": "backtick_laundering",
+      "text": "Merged `!258`, shipped `1.0.0.369` and `v1.2.3.45`, host `203.0.113.42` ok",
+      "expect": [
+        { "code": "BARE_MR_REF", "count": 1 },
+        { "code": "BUILD_VERSION_4PART", "count": 2 }
+      ]
+    },
+    {
+      "name": "handle_trailing_hyphen_trimmed_for_arrow_transition",
+      "category": "hex_and_handles",
+      "handle_prefixes": ["ch_"],
+      "text": "Migrated ch_9f8e7d6c5b->ch_1a2b3c4d5e cleanly."
+    },
+    {
+      "name": "handle_trailing_hyphen_trimmed_for_human_ref",
+      "category": "hex_and_handles",
+      "handle_prefixes": ["ch_"],
+      "human_refs": ["ch_9f8e7d6c5b"],
+      "text": "Notified ch_9f8e7d6c5b->done."
+    },
+    {
+      "name": "build_version_10digit_fourth_part_and_currency_and_double_backtick_logid",
+      "category": "boundary_polish",
+      "text": "Shipped build 1.2.3.20261214 with budget $ 1200000 and USD 3500000; LogID: ``2026121400012345``",
+      "expect": [
+        { "code": "BUILD_VERSION_4PART", "count": 1 }
+      ]
+    },
+    {
+      "name": "word_bare_mr_pr_refs_all_variants_detected",
+      "category": "mr_ref",
+      "audience": "im",
+      "text": "Please check MR 123, PR 45, mr#678, pr#90, MR #12, and pr #34 before release.",
+      "expect": [
+        { "code": "BARE_MR_REF", "count": 6 }
+      ]
+    },
+    {
+      "name": "word_bare_mr_ref_cjk_adjacent_detected",
+      "category": "mr_ref",
+      "audience": "im",
+      "text": "刚才已经合并MR 256了，顺便看下PR#42的状态",
+      "expect": [
+        { "code": "BARE_MR_REF", "count": 2 }
+      ]
+    },
+    {
+      "name": "word_bare_mr_ref_backtick_laundering_caught",
+      "category": "backtick_laundering",
+      "text": "帮忙 review 下 `MR 256` 和 `PR#42` 还有 `PR #88`，命令 `gh pr view 256` 不受影响",
+      "expect": [
+        { "code": "BARE_MR_REF", "count": 3 }
+      ]
+    },
+    {
+      "name": "word_bare_mr_ref_redundant_with_url_not_double_counted",
+      "category": "mr_ref",
+      "text": "详情见 https://git.example.com/org/repo/pull/256 和 https://git.example.com/org/repo/merge_requests/319，已合入 PR 256 和 MR#319，以及 [PR #256](https://git.example.com/org/repo/pull/256)",
+      "expect": [
+        { "code": "REDUNDANT_URL_ID", "count": 3 }
+      ]
+    },
+    {
+      "name": "bang_mr_ref_redundant_with_url_not_double_counted",
+      "category": "mr_ref",
+      "text": "见 https://git.example.com/org/repo/merge_requests/258，!258 已合入",
+      "expect": [
+        { "code": "REDUNDANT_URL_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "word_bare_mr_ref_human_refs_exempt",
+      "category": "human_ref",
+      "text": "确认 MR 256、PR#42 和 PR #88 均已合入",
+      "human_refs": ["MR 256", "PR#42", "88"]
+    },
+    {
+      "name": "word_bare_mr_ref_hash_autolink_exempts_hash_forms_only",
+      "category": "mr_ref",
+      "audience": "code_review",
+      "autolinks": ["#"],
+      "text": "On GitHub PR#42 and PR #88 autolink, while plain PR 42 and MR 256 do not.",
+      "expect": [
+        { "code": "BARE_MR_REF", "count": 2 }
+      ]
+    },
+    {
+      "name": "word_bare_mr_ref_explicit_word_autolinks_exempt",
+      "category": "mr_ref",
+      "audience": "code_review",
+      "autolinks": ["MR", "PR"],
+      "text": "Custom autolinks exempt MR 256, PR 42, mr#67, and pr #89."
+    },
+    {
+      "name": "word_bare_mr_ref_false_positive_boundaries_clean",
+      "category": "mr_ref",
+      "text": "IMPR 123, PR123, my_pr 42, MR 0, MR 012, PR 20261214, MR 256px, PR 12.34, PR 50%, MR 100 ms, and https://git.example.com/org/repo/pull/256"
+    },
+    {
+      "name": "word_bare_mr_ref_9digit_falls_through_to_labeled_entity_id",
+      "category": "mr_ref",
+      "text": "Check MR 123456789 in the tracker.",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "word_bare_mr_ref_date_time_thousands_clean",
+      "category": "mr_ref",
+      "text": "Scheduled PR 2026-12-14, MR 2026/12/14, PR 12:30, and PR 1,200 visitors."
+    },
+    {
+      "name": "word_bare_mr_ref_comma_space_still_detected",
+      "category": "mr_ref",
+      "text": "Merged MR 123, 456 pending.",
+      "expect": [
+        { "code": "BARE_MR_REF", "count": 1 }
+      ]
+    },
+    {
+      "name": "nbsp_and_zero_width_bypass_detected",
+      "category": "boundary_polish",
+      "text": "Merged MR\u00a0256 and ticket\u00a0123456 plus 501\u200b410\u200c382",
+      "expect": [
+        { "code": "BARE_LABELED_ENTITY_ID", "count": 1 },
+        { "code": "BARE_MR_REF", "count": 1 },
+        { "code": "BARE_NUMERIC_ID", "count": 1 }
+      ]
+    },
+    {
+      "name": "nbsp_exemptions_diagnostic_quantity_currency_clean",
+      "category": "boundary_polish",
+      "text": "LogID:\u00a02026121400012345 processed 1200000\u00a0rows at $\u00a01200000."
+    }
+  ]
+}

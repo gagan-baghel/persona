@@ -39,7 +39,7 @@
   "access_0": "アクセス不可",
   "words_short": "所有者：{owner}・その他：{others}",
   "words_long": "所有者：{owner}・グループ：{group}・その他：{others}",
-  "update_hub": "hub を更新すると、作成日や開ける人などの詳しい情報が見られます。",
+  "update_hub": "Persona サーバーを更新すると、作成日や開ける人などの詳しい情報が見られます。",
   "update_node": "「{name}」の Persona を更新すると、作成日や開ける人などの詳しい情報が見られます。",
   "missing": "もう存在しないか、ここからは読み取れません。",
   "kind_link_folder": "フォルダへのリンク",

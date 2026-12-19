@@ -8,7 +8,7 @@
 
 ## App wiring
 
-Since #13934 these pages are the `knowledge-ui` module (`:module:knowledge-ui`, `KnowledgeModule`), registered in the app's `Modules.kt` and switched by the hub's `module.knowledge-ui` flag (docs/android/android.md "Modules"). Their routes live in `:core:navigation` so the shell can link to them; `KnowledgeModule.navEntries` registers the pages, and `ModuleNavContext.shell` hands them the core's knowledge base connection, assistant, sender and sessions. In demo mode the pages say the demo has no knowledge base data. Without the module (`-Ppersona.modules=`) the assistant menu and sidebar show no Knowledge item.
+Since #13934 these pages are the `knowledge-ui` module (`:module:knowledge-ui`, `KnowledgeModule`), registered in the app's `Modules.kt` and switched by the hub's `module.knowledge-ui` flag (docs/android/android.md "Modules"). Since #16266 that flag is a client-only module's: a full build's manager announces it whether or not the history import (`module.knowledge-history`) is on, so these pages do not follow the import (docs/architecture/core-and-modules.md "Knowledge history import"). Their routes live in `:core:navigation` so the shell can link to them; `KnowledgeModule.navEntries` registers the pages, and `ModuleNavContext.shell` hands them the core's knowledge base connection, assistant, sender and sessions. In demo mode the pages say the demo has no knowledge base data. Without the module (`-Ppersona.modules=`) the assistant menu and sidebar show no Knowledge item.
 
 ## 范围与验证
 

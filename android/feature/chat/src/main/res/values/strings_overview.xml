@@ -68,4 +68,7 @@
     <string name="chat_topics_todo_unknown">To-do status unknown</string>
     <string name="chat_topics_action_failed">Could not update topic</string>
     <string name="chat_topics_conflict_reloaded">This review changed elsewhere. Showing the latest version.</string>
+    <string name="chat_layout_new_chat">New chat</string>
+    <string name="chat_layout_knowledge">Knowledge</string>
+    <string name="chat_saved_prompt_fill_draft">Fill draft with %1$s</string>
 </resources>

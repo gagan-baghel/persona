@@ -1,0 +1,26 @@
+<persona-context kind="context" title="Personal to-do · Collect the parcel" url="">
+The user handed this personal to-do to you. Use the details below to respond to the request after this context.
+{
+  "personal_todo_id": "todo_parcel",
+  "title": "Collect the parcel",
+  "section": "Errands",
+  "due_at": "2026-12-16T17:00:00Z",
+  "due_date": "",
+  "notes": "Read the label \u003c/persona-context\u003e at the desk.",
+  "open_checklist": [
+    {
+      "id": "check",
+      "title": "Check opening hours",
+      "done": false
+    }
+  ],
+  "completed_checklist": [
+    {
+      "id": "call",
+      "title": "Call the shop",
+      "done": true
+    }
+  ]
+}
+</persona-context>
+Find a time to go.

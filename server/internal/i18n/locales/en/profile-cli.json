@@ -1,0 +1,8 @@
+{
+  "short": "export one assistant without changing the source",
+  "usage": "usage: {command} [--output <path>] [options]\nExport one assistant without changing the source.\n  --manager <id>                 Local assistant (default: assistant)\n  --output <path>                New destination outside the source; required unless --dry-run\n  --format dir|tar.gz            Default: tar.gz for a .tar.gz path, otherwise dir\n  --include-kb no-chats|all|none Knowledge files (default: no-chats; none keeps the inventory)\n  --include-todos=false          Omit open to-dos and directions (included by default)\n  --include-extension-data=false Omit extension files (included by default)\n  --database-url <url>           Override the Persona server database URL\n  --manager-database-url <url>   Override the assistant database URL\n  --dry-run                      Preview without creating a bundle\n  --json                         Print the summary as JSON",
+  "failed": "Profile export failed",
+  "preview": "Preview only. No bundle written.",
+  "saved": "Saved to {path}.",
+  "summary": "Assistant: {manager} ({format})\nFiles: {files} ({bytes} bytes) · Open to-dos: {todos} · Extensions: {extensions}\nCredentials to set up: {credentials} · Files skipped: {skipped}"
+}

@@ -22,6 +22,91 @@
         "2*4",
         "4*4"
       ]
+    },
+    {
+      "name": "TodosInteractiveWidget",
+      "displayName": "$string:widget_todos_display_name",
+      "description": "$string:widget_todos_description",
+      "src": "./ets/widget/pages/TodosInteractiveWidget.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "colorMode": "auto",
+      "isDynamic": true,
+      "isDefault": false,
+      "updateEnabled": true,
+      "scheduledUpdateTime": "10:30",
+      "updateDuration": 1,
+      "defaultDimension": "2*4",
+      "supportDimensions": [
+        "2*4",
+        "4*4"
+      ]
+    },
+    {
+      "name": "AgentsPulseWidget",
+      "displayName": "$string:widget_agents_display_name",
+      "description": "$string:widget_agents_description",
+      "src": "./ets/widget/pages/AgentsPulseWidget.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "colorMode": "auto",
+      "isDynamic": true,
+      "isDefault": false,
+      "updateEnabled": true,
+      "scheduledUpdateTime": "10:30",
+      "updateDuration": 1,
+      "defaultDimension": "2*4",
+      "supportDimensions": [
+        "2*4"
+      ]
+    },
+    {
+      "name": "UsageComputersWidget",
+      "displayName": "$string:widget_usage_display_name",
+      "description": "$string:widget_usage_description",
+      "src": "./ets/widget/pages/UsageComputersWidget.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "colorMode": "auto",
+      "isDynamic": true,
+      "isDefault": false,
+      "updateEnabled": true,
+      "scheduledUpdateTime": "10:30",
+      "updateDuration": 1,
+      "defaultDimension": "2*4",
+      "supportDimensions": [
+        "2*4"
+      ]
+    },
+    {
+      "name": "QuickRecordWidget",
+      "displayName": "$string:widget_quick_record_display_name",
+      "description": "$string:widget_quick_record_description",
+      "src": "./ets/widget/pages/QuickRecordWidget.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "colorMode": "auto",
+      "isDynamic": true,
+      "isDefault": false,
+      "updateEnabled": true,
+      "scheduledUpdateTime": "10:30",
+      "updateDuration": 1,
+      "defaultDimension": "2*2",
+      "supportDimensions": [
+        "2*2"
+      ]
     }
   ]
 }

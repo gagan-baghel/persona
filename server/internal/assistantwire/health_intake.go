@@ -35,6 +35,14 @@ const CapabilityHealthIntake = "health_intake"
 // CapabilityHealthItems: the manager keeps the owner's ordered health items and revision.
 const CapabilityHealthItems = "health_items"
 
+const (
+	// HealthCatalogHeader is supplied by a hub that can serve the Health media route, only for the default manager.
+	HealthCatalogHeader      = "X-Persona-Health-Catalog"
+	HealthCatalogMediaPrefix = "/api/v1/extensions/-health-intake/-/image/"
+	RouteHealthCatalogMedia  = "GET " + HealthCatalogMediaPrefix + "{token}"
+	RouteHealthIntakeUI      = "POST /api/v1/assistant/health/intake/ui"
+)
+
 func init() {
 	Routes = append(Routes,
 		"GET /api/v1/assistant/health/items",
@@ -43,7 +51,8 @@ func init() {
 		"POST /api/v1/assistant/health/intake",
 		"DELETE /api/v1/assistant/health/intake/{id}",
 		"GET /api/v1/assistant/health/intake/changes",
-		"POST /api/v1/assistant/health/intake/ui",
+		RouteHealthIntakeUI,
+		RouteHealthCatalogMedia,
 		"POST /api/v1/assistant/health/intake/import",
 		"POST /api/v1/assistant/health/water/reminder",
 		// The Health archive (health_archive.go, docs/assistant/health-archive.md).

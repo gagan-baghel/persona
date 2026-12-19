@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { t } from "../i18n";
 import { ApiError } from "./api";
 import {
-  asSyncView, bindingTierOf, bindingTitle, botTierOf, forgetReturn, healthOf, isAbsent, LARK_SETTINGS_PATH,
+  asSyncView, bindingTierOf, bindingTitle, botTierOf, forgetReturn, healthOf, isAbsent,
   missingScopesOf, needsAddScopes, needsAuthorize, oauthRedirectURI, oauthReturn, orderedBots, readReturn,
   reauthSoon, rememberReturn, tierText, TIER_DOCS, TIER_FULL, type LarkSyncBinding, type LarkSyncView,
 } from "./lark-sync";
@@ -120,14 +120,14 @@ describe("authorization trip", () => {
   });
 
   it("goes back where the owner started, never to another origin", () => {
-    expect(readReturn()).toEqual({ back: LARK_SETTINGS_PATH });
+    expect(readReturn()).toEqual({});
     rememberReturn("/settings?tab=integrations&integration=builtin:feishu-bot", "assistant-2");
     expect(readReturn()).toEqual({ back: "/settings?tab=integrations&integration=builtin:feishu-bot", manager: "assistant-2" });
     // reading leaves it for a page that draws twice
     expect(readReturn().manager).toBe("assistant-2");
     forgetReturn();
-    expect(readReturn()).toEqual({ back: LARK_SETTINGS_PATH });
+    expect(readReturn()).toEqual({});
     rememberReturn("//evil.example.com/x", "");
-    expect(readReturn()).toEqual({ back: LARK_SETTINGS_PATH });
+    expect(readReturn()).toEqual({});
   });
 });

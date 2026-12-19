@@ -116,6 +116,7 @@ func TestThreadModeAndIdleHoursValidation(t *testing.T) {
 		{ThreadModeChannelDefault, true},
 		{ThreadModePerGroupAndTopic, true},
 		{ThreadModePerTopic, true},
+		{ThreadModePerChatAndTopic, true},
 		{"", false},
 		{"per_group", false},
 	} {
@@ -178,6 +179,44 @@ func TestPluginFeatures(t *testing.T) {
 }
 
 var t0 = time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)
+
+func TestWorking(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		session proto.Session
+		want    bool
+	}{
+		{name: "working", session: proto.Session{Status: proto.StatusWorking}, want: true},
+		{name: "starting", session: proto.Session{Starting: true}, want: true},
+		{name: "compaction running while done", session: proto.Session{Status: proto.StatusDone,
+			Compaction: &proto.Compaction{State: proto.CompactionRunning}}, want: true},
+		{name: "compaction running while idle", session: proto.Session{Status: proto.StatusIdle,
+			Compaction: &proto.Compaction{State: proto.CompactionRunning}}, want: true},
+		{name: "done", session: proto.Session{Status: proto.StatusDone}, want: false},
+		{name: "idle", session: proto.Session{Status: proto.StatusIdle}, want: false},
+		{name: "compaction done", session: proto.Session{Status: proto.StatusDone,
+			Compaction: &proto.Compaction{State: proto.CompactionDone}}, want: false},
+		{name: "compaction failed", session: proto.Session{Status: proto.StatusIdle,
+			Compaction: &proto.Compaction{State: proto.CompactionFailed}}, want: false},
+		{name: "offline compaction still finishes offline", session: proto.Session{Status: proto.StatusOffline,
+			Compaction: &proto.Compaction{State: proto.CompactionRunning}}, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Working(tc.session); got != tc.want {
+				t.Fatalf("Working(%+v) = %v, want %v", tc.session, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRunCheckOfflineCompactionUsesOfflineGrace(t *testing.T) {
+	r := &Run{Started: t0, Seen: true}
+	sess := proto.Session{Status: proto.StatusOffline, Compaction: &proto.Compaction{State: proto.CompactionRunning}}
+	look := Look{Now: t0.Add(OfflineGrace + time.Second), Exists: true, Offline: true, Working: Working(sess)}
+	if step := r.Check(look); step.Do != Read {
+		t.Fatalf("offline compaction after grace = %+v, want Read", step)
+	}
+}
 
 // Check: a working conversation marks the run seen; a quiet one waits a little; a gone one is given up on.
 func TestRunCheck(t *testing.T) {
@@ -272,6 +311,9 @@ func TestRunDecide(t *testing.T) {
 	if res := (&Run{Started: t0, Seen: true}).Decide(Reading{Answer: "写了一半", Found: true}, Look{Now: t0.Add(time.Minute), Offline: true}); res.End != EndOffline {
 		t.Fatalf("offline with words: %+v", res)
 	}
+	if res := (&Run{Started: t0, Seen: true}).Decide(Reading{Answer: "已经写完", Found: true, Words: true, Completed: true}, Look{Now: t0.Add(time.Minute), Offline: true}); res.End != EndDone {
+		t.Fatalf("offline after completed turn: %+v", res)
+	}
 	if res := r.Decide(Reading{Found: true, Last: 21}, Look{Now: t0.Add(2 * time.Minute)}); res != nil {
 		t.Fatalf("held, quiet, soon: %+v", res)
 	}
@@ -344,6 +386,60 @@ func TestFindAndFold(t *testing.T) {
 	}
 }
 
+func TestPluginRunReplyDestinations(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		threads bool
+		first   Message
+		second  Message
+		shared  bool
+	}{
+		{"plain IM", false, Message{Chat: "Chat", Topic: "Topic"}, Message{Chat: "Chat", Topic: "Topic"}, true},
+		{"different chats", false, Message{Chat: "First", Topic: "Topic"}, Message{Chat: "Second", Topic: "Topic"}, false},
+		{"different topics", false, Message{Chat: "Chat", Topic: "First"}, Message{Chat: "Chat", Topic: "Second"}, false},
+		{"same chat name", false, Message{Chat: "Chat", ChatID: "first"}, Message{Chat: "Chat", ChatID: "second"}, false},
+		{"top-level requests", true, Message{Chat: "Chat"}, Message{Chat: "Chat"}, false},
+		{"bare larkx direct messages", true, Message{}, Message{}, false},
+		{"shared thread", true, Message{Thread: "root"}, Message{Thread: "root"}, true},
+		{"different threads", true, Message{Thread: "first"}, Message{Thread: "second"}, false},
+		{"shared structured topic", true, Message{ChatID: "chat", TopicID: "topic"}, Message{ChatID: "chat", TopicID: "topic"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := View{Kind: KindIM, Capabilities: Capabilities{Threads: tc.threads}}
+			tc.first.ID, tc.second.ID = "message-1", "message-2"
+			first := Run{Ext: tc.first.PluginRunExt(v)}
+			second := Run{Ext: tc.second.PluginRunExt(v)}
+			if first.Ext["chat"] != tc.first.Chat || first.Ext["thread"] != tc.first.Topic {
+				t.Fatalf("run lost incoming chat or topic: %v", first.Ext)
+			}
+			if first.SharesReplyDestination(&second) != tc.shared {
+				t.Fatalf("reply destinations %v and %v, want shared = %v", first.Ext, second.Ext, tc.shared)
+			}
+		})
+	}
+}
+
+func TestNoAnswerExplanationIsNotSuccess(t *testing.T) {
+	for _, answer := range []string{"", "No response requested."} {
+		res := Result{Answer: answer}
+		res.MarkNoAnswer(i18n.ZhHans)
+		if res.End != EndError || res.Answer == answer || !strings.Contains(res.Answer, answer) {
+			t.Fatalf("no answer %q: %+v", answer, res)
+		}
+	}
+}
+
+func TestPlaceholder(t *testing.T) {
+	for _, s := range []string{"No response requested.", " no response requested ", "(no content)"} {
+		if !Placeholder(s) {
+			t.Fatalf("%q", s)
+		}
+	}
+	if Placeholder("No response requested, but here is the answer") {
+		t.Fatal("an answer counted as a placeholder")
+	}
+}
+
 func TestAnswerIsTheLastWords(t *testing.T) {
 	items := []proto.Item{
 		{Role: "assistant", Kind: proto.KindText, Text: "先看看"},
@@ -358,6 +454,79 @@ func TestAnswerIsTheLastWords(t *testing.T) {
 	}
 	if got := Answer(items[:3]); len(got) != 1 || got[0].Text != "先看看" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// The node projects a whole-reply sentinel ("No response requested.") as folded thinking for both background and
+// work-bearing foreground rounds. Answer must still take that sentinel as the terminal answer so channel recovery
+// recognizes the placeholder and explains it instead of dropping the turn as wordless. Ordinary thoughts stay out.
+func TestAnswerTakesANodeFoldedPlaceholder(t *testing.T) {
+	items := []proto.Item{
+		{Role: "user", Kind: proto.KindText, Text: "Do the check.", ClientMsgID: "feishu-1"},
+		{Role: "assistant", Kind: proto.KindToolUse, ToolName: "mcp__persona__ask_user"},
+		{Role: "user", Kind: proto.KindToolResult, ToolUseID: "t1", Text: "closed"},
+		{Role: "assistant", Kind: proto.KindThinking, Text: "No response requested."},
+	}
+	got := Answer(items)
+	if len(got) != 1 || got[0].Kind != proto.KindThinking || got[0].Text != "No response requested." {
+		t.Fatalf("folded placeholder answer = %+v", got)
+	}
+	if !Placeholder(got[0].Text) {
+		t.Fatal("the folded answer must still classify as a placeholder")
+	}
+
+	ordinary := []proto.Item{
+		{Role: "assistant", Kind: proto.KindToolUse, ToolName: "Bash"},
+		{Role: "user", Kind: proto.KindToolResult},
+		{Role: "assistant", Kind: proto.KindThinking, Text: "Checking the logs."},
+	}
+	if got := Answer(ordinary); len(got) != 0 {
+		t.Fatalf("ordinary thinking must not be an answer: %+v", got)
+	}
+}
+
+// A retained substantive report before a tool call plus a terminal folded sentinel must answer with the
+// report only: the sentinel stays classification-only and must not be appended as runtime words (which would
+// join onto the report, fail Placeholder on the whole string and leak "No response requested.").
+func TestAnswerDoesNotAppendFoldedSentinelToRetainedReport(t *testing.T) {
+	report := "进展报告：\n\n" + strings.Repeat("第一项已经完成并验证，第二项还在等工具返回。", 4)
+	items := []proto.Item{
+		{Role: "user", Kind: proto.KindText, ClientMsgID: "feishu-2", Text: "继续"},
+		{Role: "assistant", Kind: proto.KindText, Text: report},
+		{Role: "assistant", Kind: proto.KindToolUse, ToolName: "Bash", ToolUseID: "tu1"},
+		{Role: "user", Kind: proto.KindToolResult, ToolUseID: "tu1", Text: "ok"},
+		{Role: "assistant", Kind: proto.KindThinking, FullSize: 0, Text: "No response requested."},
+	}
+	got := Answer(items)
+	if len(got) != 1 || got[0].Kind != proto.KindText || got[0].Text != report {
+		t.Fatalf("Answer = %+v, want only the retained report", got)
+	}
+	joined := strings.Join(func() []string {
+		out := make([]string, 0, len(got))
+		for _, it := range got {
+			out = append(out, TrimAnswer(it.Text))
+		}
+		return out
+	}(), "\n\n")
+	if Placeholder(joined) {
+		t.Fatalf("the report answer must not classify as a placeholder: %q", joined)
+	}
+	if strings.Contains(joined, "No response requested") {
+		t.Fatalf("sentinel leaked into the substantive answer: %q", joined)
+	}
+
+	// A short passing line before the call is filtered by AnswerParts, leaving only the sentinel: that bare
+	// placeholder must still be returned so recovery and the placeholder explanation keep working.
+	passing := []proto.Item{
+		{Role: "user", Kind: proto.KindText, ClientMsgID: "feishu-3", Text: "继续"},
+		{Role: "assistant", Kind: proto.KindText, Text: "我先看一下。"},
+		{Role: "assistant", Kind: proto.KindToolUse, ToolName: "Bash", ToolUseID: "tu2"},
+		{Role: "user", Kind: proto.KindToolResult, ToolUseID: "tu2", Text: "ok"},
+		{Role: "assistant", Kind: proto.KindThinking, FullSize: 0, Text: "No response requested."},
+	}
+	gotPassing := Answer(passing)
+	if len(gotPassing) != 1 || gotPassing[0].Kind != proto.KindThinking || !Placeholder(gotPassing[0].Text) {
+		t.Fatalf("short passing line + sentinel must leave the sentinel answer: %+v", gotPassing)
 	}
 }
 
@@ -489,6 +658,25 @@ func TestSplitKeepsCodeBlocksWhole(t *testing.T) {
 	}
 	if got := Split("短", 0); len(got) != 1 {
 		t.Fatal(got)
+	}
+}
+
+func TestCanSubmitPermissionFields(t *testing.T) {
+	ix := proto.Interaction{Kind: proto.IxPermission, Fields: []proto.Field{{Key: "project", Label: "Project"}}}
+	if !CanSubmitPermissionFields(Feishu, ix) || CanSubmitPermissionFields("other", ix) {
+		t.Fatal("ordinary fields should be available only on the supported channel")
+	}
+	ix.Private = true
+	if CanSubmitPermissionFields(Feishu, ix) {
+		t.Fatal("private interaction allowed")
+	}
+	ix.Private = false
+	for _, field := range []proto.Field{{Key: "value", Secret: true}, {Key: "password"}, {Key: "value", Label: "API key"}} {
+		mixed := ix
+		mixed.Fields = append(ix.Fields, field)
+		if CanSubmitPermissionFields(Feishu, mixed) {
+			t.Errorf("credential field allowed: %+v", field)
+		}
 	}
 }
 
@@ -758,5 +946,46 @@ func TestRunUnfold(t *testing.T) {
 	}
 	if _, ok := (&Run{ReplyTo: "a", Folded: []Folded{{ReplyTo: "b"}}}).Unfold("z", "x-z"); ok {
 		t.Fatal("a message it does not answer")
+	}
+}
+
+// A reply is private only in a direct chat, or for a message that names no chat kind, chat, topic or thread (a personal
+// WeChat bot's); a group, a topic, a mention and an unclassified message from a named chat are not (#14462).
+func TestPrivateReply(t *testing.T) {
+	im, mention, threads := View{Kind: KindIM}, View{Kind: KindMention}, View{Kind: KindIM, Capabilities: Capabilities{Threads: true}}
+	for _, c := range []struct {
+		name string
+		v    View
+		m    Message
+		want bool
+	}{
+		{"wechat", im, Message{ID: "1", Text: "hi"}, true},
+		{"wechat with threads", threads, Message{ID: "1"}, true},
+		{"telegram direct", im, Message{ID: "1", ChatID: "42", ChatKind: ChatKindDirect}, true},
+		{"group", im, Message{ID: "1", ChatID: "oc_g", ChatKind: ChatKindGroup}, false},
+		{"topic", threads, Message{ID: "1", ChatID: "oc_g", ChatKind: ChatKindTopic, TopicID: "omt_1"}, false},
+		{"unclassified chat id", im, Message{ID: "1", ChatID: "oc_g"}, false},
+		{"unclassified named chat", im, Message{ID: "1", Chat: "Team"}, false},
+		{"unclassified thread", threads, Message{ID: "1", Thread: "t1"}, false},
+		{"mention", mention, Message{ID: "1", ChatKind: ChatKindDirect}, false},
+	} {
+		if got := PrivateReply(c.m.PluginRunExt(c.v)); got != c.want {
+			t.Errorf("%s: PrivateReply = %v", c.name, got)
+		}
+	}
+}
+
+// TrimAnswer trims as strings.TrimSpace does, except that indented code on the first line keeps its indent.
+func TestTrimAnswer(t *testing.T) {
+	for in, want := range map[string]string{
+		"  hello  \n":                      "hello",
+		"\n\n  ![a](/x.png)\n":             "![a](/x.png)",
+		"\n \n    ![a](/x.png)\n    b\n\n": "    ![a](/x.png)\n    b",
+		"\t![a](/x.png)":                   "\t![a](/x.png)",
+		" \n\t\n":                          "",
+	} {
+		if got := TrimAnswer(in); got != want {
+			t.Errorf("TrimAnswer(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

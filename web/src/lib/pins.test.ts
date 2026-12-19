@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { agentHandoffText } from "./agent-handoff";
 import { buildSpaces } from "./agent-groups";
-import { isPinned, isSpacePinned, pinnedSessions, pinsOf, togglePin, toggleSpacePin } from "./pins";
+import { isPinned, isSpacePinned, movedPin, pinnedSessions, pinsOf, togglePin, toggleSpacePin } from "./pins";
 import type { Session } from "./types";
 
 const session = (id: string, patch: Partial<Session> = {}): Session => ({
@@ -32,6 +32,23 @@ describe("置顶（/pins，iOS PinsStore）", () => {
     const list = [session("a"), session("b"), session("c")];
     expect(pinnedSessions(list, { spaces: [], sessions: ["m/c", "m/x", "m/a"] }).map((s) => s.session_id)).toEqual(["c", "a"]);
     expect(pinnedSessions(list, { spaces: [], sessions: [] })).toEqual([]);
+  });
+});
+
+// #22669: a pinned row dragged in the Pinned group lands before or after the row it is dropped on; the hub keeps that order
+describe("dragging a pin to another place (movedPin)", () => {
+  const p = { spaces: ["mac/web"], sessions: ["m/a", "m/b", "m/c", "m/d"] };
+  it("puts it before or after the row it lands on, the others in their order", () => {
+    expect(movedPin(p, "m/a", "m/c", false).sessions).toEqual(["m/b", "m/a", "m/c", "m/d"]);
+    expect(movedPin(p, "m/a", "m/c", true).sessions).toEqual(["m/b", "m/c", "m/a", "m/d"]);
+    expect(movedPin(p, "m/d", "m/a", false).sessions).toEqual(["m/d", "m/a", "m/b", "m/c"]);
+    expect(movedPin(p, "m/b", "m/d", true).sessions).toEqual(["m/a", "m/c", "m/d", "m/b"]);
+    expect(movedPin(p, "m/a", "m/c", true).spaces).toBe(p.spaces);
+  });
+  it("leaves the pins as they are for a drop on itself or on a row that is not pinned", () => {
+    expect(movedPin(p, "m/b", "m/b", true)).toBe(p);
+    expect(movedPin(p, "m/b", "m/x", true)).toBe(p);
+    expect(movedPin(p, "m/x", "m/b", false)).toBe(p);
   });
 });
 

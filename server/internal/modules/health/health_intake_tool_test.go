@@ -37,7 +37,7 @@ func TestHealthIntakeToolLogListDelete(t *testing.T) {
 	call(`{"action":"log","kind":"protein","amount":24.5,"note":"Eggs, two"}`)
 	// A second log is a new record, even with identical arguments.
 	call(`{"action":"log","kind":"protein","amount":24.5,"note":"Eggs, two"}`)
-	loc := s.h.Location(ctx)
+	loc := s.healthIntakeLocation(ctx)
 	now := time.Now().In(loc)
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
 	yesterday := today.AddDate(0, 0, -1).Add(12 * time.Hour)

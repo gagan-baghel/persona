@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { assistantSwitchNeeded, prepareConversationSwitch, submitConversationSwitch } from "./conversation-switch";
+import { assistantEngineId, assistantSpecSwitchNeeded, assistantSwitchNeeded, prepareConversationSwitch, submitConversationSwitch } from "./conversation-switch";
 import type { Session } from "./types";
 
 const session = { machine_id: "computer", session_id: "chat", launcher: "claude", agent: "claude", permission_mode: "acceptEdits" } as Session;
@@ -60,4 +60,58 @@ it("posts only the contract's keys, whatever else the pick carries", async () =>
   // A bare launcher pick sends only the required keys and the session's mode; no empty optional fields.
   await submitConversationSwitch(session, await prepareConversationSwitch(session, { launcher: "agy" }));
   expect(Object.keys(bodies[1]).sort()).toEqual(["expected_epoch", "launcher", "machine_id", "operation_id", "permission_mode", "source_machine_id"]);
+});
+
+it("normalizes runtime aliases and detects cross-engine spec picks even when launcher is empty", () => {
+  expect(assistantEngineId("antigravity")).toBe("agy");
+  expect(assistantEngineId("Antigravity CLI")).toBe("agy");
+  expect(assistantEngineId("google-antigravity")).toBe("agy");
+  expect(assistantEngineId("claude-code")).toBe("claude");
+  expect(assistantEngineId("codex-cli")).toBe("codex");
+  expect(assistantEngineId("deepseek-harness")).toBe("dsh");
+  expect(assistantEngineId("trae-cli")).toBe(assistantEngineId("traex"));
+
+  const agy = {
+    ...session,
+    launcher: "agy",
+    agent: "agy",
+    source_kind: "runtime",
+    source_instance_id: "agy",
+  } as Session;
+  const agyNameless = { ...agy, launcher: undefined } as Session;
+  expect(assistantSwitchNeeded(agyNameless, { name: "agy", source: "agy", agent: "antigravity" }, "antigravity")).toBe(false);
+  expect(assistantSwitchNeeded(agy, { name: "claude", source: "builtin", agent: "claude" }, "claude")).toBe(true);
+
+  // The local companion verifies the session before committing the pick.
+  const agyWrapper = { ...agy, launcher: "agy-acct-a" } as Session;
+  expect(assistantSwitchNeeded(agyWrapper, { name: "agy-acct-a", source: "path", agent: "agy" }, "agy")).toBe(false);
+  expect(assistantSwitchNeeded(agyWrapper, { name: "agy-acct-b", source: "path", agent: "agy" }, "agy")).toBe(false);
+  expect(assistantSwitchNeeded(agyWrapper, { name: "agy", source: "agy", agent: "agy" }, "agy")).toBe(false);
+  expect(assistantSwitchNeeded(agy, { name: "agy-acct-a", source: "path", agent: "agy" }, "agy")).toBe(false);
+
+  expect(assistantSwitchNeeded(agyWrapper, { name: "managed", source: "persona" }, "agy")).toBe(false);
+  expect(assistantSwitchNeeded(agyWrapper, { name: "agy@work", source: "agy" }, "agy")).toBe(true);
+  expect(assistantSwitchNeeded(agyWrapper, { name: "other", source: "remote" }, "agy")).toBe(true);
+  expect(assistantSpecSwitchNeeded(agy, { launcher: "", runtime: "agy", channel: "shell:work" })).toBe(false);
+
+  // Model-First recommended row (`pickOfSpec` leaves launcher "") and synthetic passthrough spec both require POST /switch on agy.
+  expect(assistantSpecSwitchNeeded(agy, { launcher: "", runtime: "claude", channel: "native:claude" }, { name: "claude", source: "builtin", agent: "claude" }, "claude")).toBe(true);
+  expect(assistantSpecSwitchNeeded(agy, { launcher: "", runtime: "claude", channel: "gw" }, undefined, "claude")).toBe(true);
+  expect(assistantSpecSwitchNeeded(agy, { launcher: "", runtime: "codex", channel: "native:codex" })).toBe(true);
+
+  // Same-engine native session keeps in-place PUT /model for managed/native specs, while a runtime session must stage a switch.
+  expect(assistantSpecSwitchNeeded(session, { launcher: "", runtime: "claude", channel: "gw" }, undefined, "claude")).toBe(false);
+  const runtimeClaude = { ...session, launcher: "hosted-claude", source_kind: "runtime", source_instance_id: "runtime-one" } as Session;
+  expect(assistantSpecSwitchNeeded(runtimeClaude, { launcher: "", runtime: "claude", channel: "gw" }, undefined, "claude")).toBe(true);
+});
+
+it("supports an explicit targetMachineId while defaulting to session.machine_id", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ enabled: true, epoch: 6 }), { headers: { "Content-Type": "application/json" } })));
+  const same = await prepareConversationSwitch(session, { launcher: "claude" });
+  expect(same.source_machine_id).toBe("computer");
+  expect(same.machine_id).toBe("computer");
+
+  const moved = await prepareConversationSwitch(session, { launcher: "claude" }, "second-computer");
+  expect(moved.source_machine_id).toBe("computer");
+  expect(moved.machine_id).toBe("second-computer");
 });

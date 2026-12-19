@@ -197,6 +197,7 @@ import PersonaWire
         let model = AppModel(stateFolder: FileManager.default.temporaryDirectory.appending(path: "side-fold-" + UUID().uuidString))
         model.linkHooksForTests = (transport: try #require(FakeHub().client.transport), socket: { SyncSocket() })
         model.connectOnly(.demo)
+        model.countsHello(HubHello(), group: "")
         return model
     }
 

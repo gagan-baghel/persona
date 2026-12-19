@@ -188,6 +188,21 @@ class ExtensionSchemaTests(unittest.TestCase):
             with self.subTest(invalid=value):
                 self.assertNotEqual(self.v.validate("NetworkEntry", value), [])
 
+    def test_manifest_client_declarations(self):
+        manifest = {"manifest_version": 1, "id": "example", "name": "Example", "version": "1.0.0"}
+        page = {"id": "primary", "title": "Primary", "placement": "nav_page"}
+        for definition, entry in (("Manifest", manifest), ("UIItem", page)):
+            self.assertEqual(self.v.validate(definition, entry), [])
+            self.assertEqual(self.v.validate(definition, dict(entry, clients=["web", "ios"])), [])
+            for bad in ([], None, ["web", "web"], ["desktop"], "web"):
+                with self.subTest(definition=definition, clients=bad):
+                    self.assertTrue(self.v.validate(definition, dict(entry, clients=bad)))
+        self.assertEqual(self.v.validate("UIItem", dict(page, fallback_ui="another-page")), [])
+        for bad in ("", "Other page", None):
+            with self.subTest(fallback_ui=bad):
+                self.assertTrue(self.v.validate("UIItem", dict(page, fallback_ui=bad)))
+        self.assertTrue(self.v.validate("UIItem", dict(page, placement="overview_card", fallback_ui="another-page")))
+
     def test_generated_files_are_current(self):
         r = subprocess.run([sys.executable, str(GENERATOR), "--check"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)

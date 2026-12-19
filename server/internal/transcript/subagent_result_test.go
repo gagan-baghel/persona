@@ -160,7 +160,7 @@ func TestSubagentSeedsSkipLargeRequestBlobs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	_, seeds, _, _, _, _, _, err := scanLines(f, int64(len(data)))
+	_, seeds, _, _, _, _, _, _, err := scanLines(f, int64(len(data)))
 	if err != nil || len(seeds) != 0 {
 		t.Fatalf("request blob should not become expensive agent state seed: %+v %v", seeds, err)
 	}
@@ -291,5 +291,30 @@ func TestSubagentStatusFromMessagesBeforeWindowSurvivesLiveMessage(t *testing.T)
 				t.Fatalf("window/live and whole read differ:\nwindow %+v\nwhole %+v", got, want)
 			}
 		})
+	}
+}
+
+func TestSubagentStopConfirmation(t *testing.T) {
+	var m Meta
+	for i, line := range subagentLaunch() {
+		ParseLine(i, []byte(line), &m)
+		ParseLine(i+3, []byte(strings.ReplaceAll(line, "review", "other")), &m)
+	}
+	stop := func(call string, failed bool) {
+		t.Helper()
+		ParseLine(6, []byte(fmt.Sprintf(`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"%s","name":"TaskStop","input":{"task_id":"agent-review"}}]}}`, call)), &m)
+		if len(m.Background) != 2 || m.SubagentEnded("agent-review", "toolu_review") {
+			t.Fatalf("unconfirmed stop: %+v", m.Background)
+		}
+		ParseLine(7, []byte(fmt.Sprintf(`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"%s","is_error":%t,"content":"Result"}]},"toolUseResult":{"task_id":"agent-review"}}`, call, failed)), &m)
+	}
+	stop("denied", true)
+	stop("confirmed", false)
+	if len(m.Background) != 1 || m.Background[0].ID != "agent-other" || !m.SubagentEnded("agent-review", "toolu_review") || m.SubagentEnded("agent-other", "toolu_other") || m.SubagentEnded("agent-review", "different") {
+		t.Fatalf("wrong child stopped: %+v", m.Background)
+	}
+	ParseLine(8, []byte(`{"type":"queue-operation","operation":"enqueue","content":"<task-notification><task-id>agent-other</task-id><status>killed</status><summary>Agent stopped</summary></task-notification>"}`), &m)
+	if len(m.Background) != 0 || !m.SubagentEnded("agent-other", "toolu_other") {
+		t.Fatalf("killed notification: %+v", m.Background)
 	}
 }

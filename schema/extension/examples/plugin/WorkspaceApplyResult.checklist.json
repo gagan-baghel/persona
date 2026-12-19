@@ -1,0 +1,8 @@
+{
+  "scope": "checklist",
+  "object_ref": "obj_7f2a",
+  "request_id": "req_38ca",
+  "revision": 19,
+  "changed": ["entry_03", "entry_04"],
+  "summary": "Updated one item and added water to the packing list."
+}

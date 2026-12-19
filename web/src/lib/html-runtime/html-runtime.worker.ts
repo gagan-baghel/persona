@@ -8,7 +8,8 @@ import { QuickJSFFI } from "@jitl/quickjs-wasmfile-release-sync/ffi";
 import moduleLoader from "@jitl/quickjs-wasmfile-release-sync/emscripten-module";
 import { newQuickJSWASMModuleFromVariant, newVariant, type QuickJSContext, type QuickJSHandle, type QuickJSRuntime, type QuickJSSyncVariant } from "quickjs-emscripten-core";
 import GUEST from "./guest.js?raw";
-import { BATCH_BYTES_MOST, BUDGET_MS, BUDGET_WINDOW_MS, FRAME_MS, HEAP_BYTES, STACK_BYTES, TIMERS_MOST, TIMER_MIN_MS, TURN_MS } from "./limits";
+import { resolveBundlePath } from "./bundle-assets";
+import { ACTION_BYTES_MOST, LIMITS_CARD, runtimeLimits, type RuntimeLimits } from "./limits";
 import { canvasFits } from "./sanitize";
 import type { CardInfo, FromWorker, StopReason, ToWorker } from "./protocol";
 
@@ -22,8 +23,10 @@ let rt: QuickJSRuntime | undefined;
 let vm: QuickJSContext | undefined;
 let api: Record<string, QuickJSHandle> = {};
 let info: CardInfo;
+let limits: Readonly<RuntimeLimits> = LIMITS_CARD;
 let deadline = Infinity;
 let stopped = false;
+let actionGesture: number | undefined;
 const spent: { at: number; ms: number }[] = [];
 const timers = new Map<number, ReturnType<typeof setTimeout>>();
 let errors = 0;
@@ -49,14 +52,20 @@ function failure(e: unknown): StopReason | null {
   return null;
 }
 
+type BundleModule = { name: string; source: string };
+
 /** One turn of the card's code: a call into the guest, its pending jobs, then what it drew goes to the page. */
-function turn(method: string, args: QuickJSHandle[] = [], budget = TURN_MS): unknown {
+function turn(method: string | BundleModule, args: QuickJSHandle[] = [], budget = limits.turnMs, gesture?: number): unknown {
   if (stopped || !vm || !rt) return undefined;
   const start = performance.now();
   deadline = start + budget;
   let value: unknown;
   try {
-    const res = vm.callFunction(api[method], vm.undefined, ...args);
+    actionGesture = gesture;
+    const res = typeof method === "string" ? vm.callFunction(api[method], vm.undefined, ...args)
+      : vm.evalCode(method.source, method.name, { type: "module" });
+    // Queued promise jobs can predate the click. Only its synchronous handler can use the permit.
+    actionGesture = undefined;
     if (res.error) {
       const e = vm.dump(res.error);
       res.error.dispose();
@@ -64,7 +73,7 @@ function turn(method: string, args: QuickJSHandle[] = [], budget = TURN_MS): unk
       if (why) return stop(why);
       report(typeof e === "object" && e && "message" in e ? String((e as { message: unknown }).message) : String(e));
     } else {
-      value = vm.dump(res.value);
+      if (typeof method === "string") value = vm.dump(res.value);
       res.value.dispose();
     }
     const jobs = rt.executePendingJobs(-1);
@@ -80,6 +89,7 @@ function turn(method: string, args: QuickJSHandle[] = [], budget = TURN_MS): unk
     // QuickJS itself gave out (its memory, a trap): the runtime is done
     return stop(failure(e) ?? "crash", String(e).slice(0, 200));
   } finally {
+    actionGesture = undefined;
     for (const a of args) if (a !== vm?.true && a !== vm?.false && a !== vm?.undefined && a.alive) a.dispose();
     deadline = Infinity;
     account(performance.now() - start);
@@ -90,8 +100,8 @@ function turn(method: string, args: QuickJSHandle[] = [], budget = TURN_MS): unk
 function account(ms: number) {
   const now = performance.now();
   spent.push({ at: now, ms });
-  while (spent.length && spent[0].at < now - BUDGET_WINDOW_MS) spent.shift();
-  if (spent.reduce((a, s) => a + s.ms, 0) > BUDGET_MS) stop("time");
+  while (spent.length && spent[0].at < now - limits.budgetWindowMs) spent.shift();
+  if (spent.reduce((a, s) => a + s.ms, 0) > limits.budgetMs) stop("time");
 }
 
 function flush() {
@@ -104,7 +114,7 @@ function flush() {
   }
   const ops = vm.typeof(res.value) === "string" ? vm.getString(res.value) : "";
   res.value.dispose();
-  if (ops.length > BATCH_BYTES_MOST) return stop("size");
+  if (ops.length > limits.batchBytesMost) return stop("size");
   if (ops) post({ type: "ops", ops });
   for (const id of dirty) void showCanvas(id);
   dirty.clear();
@@ -265,12 +275,21 @@ function harden() {
 
 async function start(m: Extract<ToWorker, { type: "start" }>) {
   info = m.info;
+  limits = runtimeLimits(m.profile ?? m.info.profile ?? "card");
   const QuickJS = await newQuickJSWASMModuleFromVariant(newVariant(releaseVariant, { wasmModule: m.module }));
   harden();
   rt = QuickJS.newRuntime();
-  rt.setMemoryLimit(HEAP_BYTES);
-  rt.setMaxStackSize(STACK_BYTES);
+  rt.setMemoryLimit(limits.heapBytes);
+  rt.setMaxStackSize(limits.stackBytes);
   rt.setInterruptHandler(() => performance.now() > deadline);
+  if (info.profile === "extension_web" && m.resources) {
+    const { scripts = {}, json = {} } = m.resources;
+    rt.setModuleLoader(name => {
+      if (Object.hasOwn(scripts, name)) return scripts[name];
+      if (Object.hasOwn(json, name)) return `export default JSON.parse(${JSON.stringify(json[name])});`;
+      return { error: new Error("Missing sealed module") };
+    }, (base, requested) => resolveBundlePath(base, requested) ?? { error: new Error("Invalid sealed module path") });
+  }
   vm = rt.newContext();
   const c = vm;
   const str = (h: QuickJSHandle) => (c.typeof(h) === "string" ? c.getString(h) : "");
@@ -287,21 +306,33 @@ async function start(m: Extract<ToWorker, { type: "start" }>) {
   fn("clearTimer", (id) => cancel(num(id)));
   fn("bridge", (id, kind, value) => {
     const k = str(kind);
-    if (k === "reply" || k === "open") post({ type: "bridge", id: num(id), kind: k, value: str(value) });
+    if ((info.bridge === undefined || info.bridge === "card") && (k === "reply" || k === "open")) {
+      post({ type: "bridge", id: num(id), kind: k, value: str(value) });
+    }
+  });
+  if (info.bridge === "extension_action") fn("action", (id, name, json) => {
+    if (actionGesture === undefined) return c.false;
+    const action = str(name);
+    const payload = str(json);
+    if (!action || action.length > 128 || !payload || payload.length > ACTION_BYTES_MOST ||
+        new TextEncoder().encode(payload).length > ACTION_BYTES_MOST) return c.false;
+    post({ type: "action", id: num(id), gesture: actionGesture, action, payload });
+    actionGesture = undefined;
+    return c.true;
   });
   fn("error", (msg) => report(str(msg)));
   fn("log", () => {});
   fn("canvas", (json) => drawCanvases(str(json)));
   fn("measure", (_id, font, text) => c.newString(measure(str(font), str(text))));
   fn("intl", (kind, locale, opts, v) => c.newString(intl(str(kind), str(locale), str(opts), str(v))));
-  const limits = c.newObject();
-  for (const [k, v] of [["timers", TIMERS_MOST], ["timerMin", TIMER_MIN_MS], ["frame", FRAME_MS]] as const) {
+  const guestLimits = c.newObject();
+  for (const [k, v] of [["timers", limits.timersMost], ["timerMin", limits.timerMinMs], ["frame", limits.frameMs]] as const) {
     const h = c.newNumber(v);
-    c.setProp(limits, k, h);
+    c.setProp(guestLimits, k, h);
     h.dispose();
   }
-  c.setProp(host, "limits", limits);
-  limits.dispose();
+  c.setProp(host, "limits", guestLimits);
+  guestLimits.dispose();
 
   // the guest's world, built once (ours: a longer budget than a turn of the card's)
   deadline = performance.now() + 5000;
@@ -323,19 +354,25 @@ async function start(m: Extract<ToWorker, { type: "start" }>) {
   for (const k of ["load", "run", "loaded", "event", "fire", "settle", "resize", "flush"]) api[k] = c.getProp(made.value, k);
   made.value.dispose();
 
-  const scripts = Number(turn("load", [c.newString(m.html)], 1000)) || 0;
-  for (let i = 0; i < scripts && !stopped; i++) turn("run", [c.newNumber(i)]);
+  const args = [c.newString(m.html)];
+  if (m.resources) args.push(c.newString(JSON.stringify({ scripts: m.resources.scripts, styles: m.resources.styles, imports: m.resources.imports })));
+  const scripts = turn("load", args, 1000) as (BundleModule | null)[] | undefined;
+  for (const [index, script] of (scripts ?? []).entries()) {
+    if (stopped) break;
+    if (script) turn(script);
+    else turn("run", [c.newNumber(index)]);
+  }
   turn("loaded");
   if (!stopped) post({ type: "ready" });
 }
 
 function schedule(id: number, ms: number) {
   cancel(id);
-  if (stopped || timers.size >= TIMERS_MOST * 2) return;
+  if (stopped || timers.size >= limits.timersMost * 2) return;
   timers.set(id, setTimeout(() => {
     timers.delete(id);
     if (vm) turn("fire", [vm.newNumber(id)]);
-  }, Math.max(TIMER_MIN_MS, ms)));
+  }, Math.max(limits.timerMinMs, ms)));
 }
 
 function cancel(id: number) {
@@ -354,10 +391,10 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       post({ type: "pong", n: m.n });
       return;
     case "event":
-      if (vm) turn("event", [vm.newString(JSON.stringify(m.event))]);
+      if (vm) turn("event", [vm.newString(JSON.stringify(m.event))], limits.turnMs, m.gesture);
       return;
     case "settle":
-      if (vm) turn("settle", [vm.newNumber(m.id), m.ok ? vm.true : vm.false]);
+      if (vm) turn("settle", [vm.newNumber(m.id), m.ok ? vm.true : vm.false, m.result ? vm.newString(m.result) : vm.undefined]);
       return;
     case "resize":
       if (vm) {

@@ -272,11 +272,11 @@ final class ExtensionManagementUITests: XCTestCase {
         let app = try launch(["-tab", "assistant", "-openAssistant", "server/b2e4d6f8-0000-4000-8000-000000000001"])
         let attach = app.buttons["shell-composer-add"]
         XCTAssertTrue(attach.waitForExistence(timeout: 15), app.debugDescription)
-        attach.tap()
-        // The iPhone's + is a panel (AttachSheet): extension prompts are in its More tab.
-        let more = app.buttons["attach-tab-more"].firstMatch
-        XCTAssertTrue(more.waitForExistence(timeout: 5), app.debugDescription)
-        more.tap()
+        if UIDevice.current.userInterfaceIdiom == .pad { attach.tap() } else { attach.press(forDuration: 1) }
+        let prompts = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", "attach-menu-prompts", "扩展提示")).firstMatch
+        XCTAssertTrue(prompts.waitForExistence(timeout: 5), app.debugDescription)
+        prompts.tap()
         let prompt = app.buttons["整理示例周报"].firstMatch
         XCTAssertTrue(prompt.waitForExistence(timeout: 5), app.debugDescription)
         try shot(app, "prompt-menu")
@@ -297,9 +297,7 @@ final class ExtensionManagementUITests: XCTestCase {
         theme.tap()
         value("已选择", of: theme)
         app.navigationBars.buttons.firstMatch.tap()
-        let extensions = app.buttons["settings-plugins"]
-        show(extensions, app: app)
-        extensions.tap()
+        try app.settingsLegacyIntegrationRow("extensions").tap()
         let kit = app.buttons["plugin-sample-kit"]
         XCTAssertTrue(kit.waitForExistence(timeout: 10), app.debugDescription)
         show(kit, app: app)

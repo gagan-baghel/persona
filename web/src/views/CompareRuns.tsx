@@ -2,7 +2,7 @@
 // in a worktree of its own. A card per run says how far it got (its worktree, its start), then, as a session, the sidebar's
 // state mark and title, its branch and what it has changed since its branch left the main one; Open and Review changes
 // go to it. Nothing here merges or deletes: keeping one result is the Git and worktree tools' job.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { errorText } from "../lib/api";
 import { awaitsReply, justFinished, type AgentMutes } from "../lib/agent-groups";
 import { getGroup, runStatus, subscribeGroups, type CompareGroup, type CompareRun, type RunStatus } from "../lib/compare-runs";
@@ -17,11 +17,18 @@ import { sameValue } from "../lib/stable-lines";
 import { STATE_LABEL, stateName } from "../lib/state-labels";
 import { hubHas, useStore } from "../lib/store";
 import type { Machine, Session } from "../lib/types";
+import { usePublicUIPlacements } from "../lib/ui-placements-client";
+import { PHONE, useMedia } from "../lib/viewport";
 import { Button, cx, IconButton, Spinner, useNow } from "../ui/atoms";
 import { Icon } from "../ui/icons";
 import { StatusMark } from "../ui/StatusMark";
 import { Empty } from "./assistant/parts";
 import { t } from "../i18n";
+import {
+  AGENTS_HISTORY_COMPARE_RUNS,
+  AGENTS_HISTORY_REFRESH,
+  projectAgentsHistory,
+} from "./agents/agents-history-placements";
 
 export interface CompareRunsStoreState {
   machines: readonly Machine[];
@@ -111,6 +118,8 @@ export interface CompareRunsViewProps {
   runs?: readonly CompareRunViewModel[];
   onToggleSidebar: () => void;
   onRefresh?: () => void;
+  showRefresh?: boolean;
+  showCompareReview?: boolean;
   onGoAgents: () => void;
   onOpenSession?: (session: Session) => void;
   onReviewSession?: (session: Session) => void;
@@ -237,6 +246,8 @@ export function CompareRunsView({
   runs = [],
   onToggleSidebar,
   onRefresh,
+  showRefresh = true,
+  showCompareReview = true,
   onGoAgents,
   onOpenSession,
   onReviewSession,
@@ -247,9 +258,15 @@ export function CompareRunsView({
   return (
     <div className="flex h-full flex-col">
       <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-4">
+        {/* host-protected sidebar toggle */}
         <IconButton icon="sidebar" label={t("assistant-history.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
         <h1 className="min-w-0 flex-1 truncate text-sm font-semibold text-ink">{t("compare-runs.title")}</h1>
-        {group && onRefresh && <IconButton icon="retry" label={t("compare-runs.refresh")} onClick={onRefresh} />}
+        {group && onRefresh && showRefresh && (
+          <span data-ui-placement={AGENTS_HISTORY_REFRESH} className="inline-flex shrink-0 items-center">
+            {/* projected core/agents.history-refresh button */}
+            <IconButton icon="retry" label={t("compare-runs.refresh")} onClick={onRefresh} />
+          </span>
+        )}
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-[760px] px-4 py-5 sm:px-8 sm:py-6">
@@ -273,7 +290,7 @@ export function CompareRunsView({
                       key={item.run.n}
                       run={item.run}
                       status={item.status}
-                      reviews={reviews}
+                      reviews={reviews && showCompareReview}
                       awaiting={item.awaiting}
                       finished={item.finished}
                       changes={item.changes}
@@ -293,7 +310,10 @@ export function CompareRunsView({
             <Empty
               icon="branch"
               title={t("compare-runs.not_found_title")}
-              action={<Button tone="secondary" onClick={onGoAgents}>{t("compare-runs.go_agents")}</Button>}
+              action={
+                /* host-protected return link to Agents directory */
+                <Button tone="secondary" onClick={onGoAgents}>{t("compare-runs.go_agents")}</Button>
+              }
             >
               {t("compare-runs.not_found_body")}
             </Empty>
@@ -601,6 +621,10 @@ function RunsBody({
     }
   };
 
+  const publicPlacements = usePublicUIPlacements();
+  const formFactor = useMedia(PHONE) ? "compact" : "regular";
+  const historyPlacements = useMemo(() => projectAgentsHistory(publicPlacements, formFactor), [publicPlacements, formFactor]);
+
   return (
     <CompareRunsView
       group={group}
@@ -610,6 +634,8 @@ function RunsBody({
       runs={runModels}
       onToggleSidebar={onToggleSidebar}
       onRefresh={onRefresh}
+      showRefresh={historyPlacements.showRefresh}
+      showCompareReview={historyPlacements.showCompareRuns}
       onGoAgents={onGoAgents}
       onOpenSession={handleOpenSession}
       onReviewSession={handleReviewSession}
@@ -706,9 +732,11 @@ function Actions({
     const s = status.session;
     return (
       <div className="mt-auto flex flex-wrap gap-1.5 pt-1">
+        {/* host-protected open action for started run */}
         <Button tone="secondary" icon="chat" onClick={() => onOpenSession?.(s)}>{t("compare-runs.open")}</Button>
         {reviews && (
-          <Button tone="quiet" icon="fileDiff" onClick={() => onReviewSession?.(s)}>
+          /* projected core/agents.history-compare-runs review action */
+          <Button tone="quiet" icon="fileDiff" data-ui-placement={AGENTS_HISTORY_COMPARE_RUNS} onClick={() => onReviewSession?.(s)}>
             {t("compare-runs.review")}
           </Button>
         )}
@@ -721,8 +749,14 @@ function Actions({
   if (!retry && !launchPage) return null;
   return (
     <div className="mt-auto flex flex-wrap gap-1.5 pt-1">
-      {retry && <Button tone="secondary" icon="retry" busy={retrying} onClick={() => onRetryRun?.(run)}>{t("compare-runs.retry")}</Button>}
-      {launchPage && <Button tone="secondary" icon="chat" onClick={() => onOpenLaunch?.(run)}>{t("compare-runs.open")}</Button>}
+      {retry && (
+        /* host-protected retry for failed or stopped run */
+        <Button tone="secondary" icon="retry" busy={retrying} onClick={() => onRetryRun?.(run)}>{t("compare-runs.retry")}</Button>
+      )}
+      {launchPage && (
+        /* host-protected open launch page for uncertain run */
+        <Button tone="secondary" icon="chat" onClick={() => onOpenLaunch?.(run)}>{t("compare-runs.open")}</Button>
+      )}
     </div>
   );
 }

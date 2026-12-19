@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -310,4 +312,88 @@ func TestRuntimeCheckResponseBodyLimit(t *testing.T) {
 		}
 	}()
 	_ = runtimeCheckCall(p, t.Context(), cred, "http://b.test/", nil)
+}
+
+func TestRuntimeCheckRejectsMalformedAndDuplicateProxyAuthorization(t *testing.T) {
+	p, dialed := runtimeCheckProxy(t, "a.test", map[string]http.Handler{
+		"a.test": http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "saved A") }),
+		"b.test": http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "candidate B") }),
+	})
+	cred, revoke, ok := p.Check("source", runtimeCheckTarget("b.test"), time.Minute)
+	if !ok {
+		t.Fatal("Check(source) failed")
+	}
+	defer revoke()
+
+	callHeaders := func(target string, authHeaders []string) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(map[string]any{
+			"url": target, "method": http.MethodGet, "headers": map[string]string{}, "body": "",
+		})
+		r := httptest.NewRequest(http.MethodPost, RuntimeFetchPath, bytes.NewReader(raw)).WithContext(t.Context())
+		for _, h := range authHeaders {
+			r.Header.Add("Proxy-Authorization", h)
+		}
+		w := httptest.NewRecorder()
+		p.handler("source").ServeHTTP(w, r)
+		return w
+	}
+
+	valid := basicProxyAuth(User, cred)
+	// Control: no header reaches saved A; single valid check header reaches candidate B.
+	if got := callHeaders("http://a.test/", nil); got.Code != http.StatusOK {
+		t.Fatalf("ordinary saved A: %d, want 200", got.Code)
+	}
+	if got := callHeaders("http://b.test/", []string{valid}); got.Code != http.StatusOK {
+		t.Fatalf("single valid candidate B: %d, want 200", got.Code)
+	}
+
+	before := dialed.Load()
+	cases := []struct {
+		name string
+		auth []string
+	}{
+		{"empty header", []string{""}},
+		{"wrong scheme", []string{"Bearer " + cred}},
+		{"invalid base64", []string{"Basic !!!"}},
+		{"wrong user", []string{basicProxyAuth("other", cred)}},
+		{"missing colon", []string{"Basic " + base64.StdEncoding.EncodeToString([]byte(User))}},
+		{"empty password", []string{basicProxyAuth(User, "")}},
+		{"duplicate valid", []string{valid, valid}},
+		{"valid then bogus", []string{valid, basicProxyAuth(User, "bogus")}},
+		{"bogus then valid", []string{basicProxyAuth(User, "bogus"), valid}},
+	}
+	for _, tc := range cases {
+		for _, target := range []string{"http://a.test/", "http://b.test/"} {
+			got := callHeaders(target, tc.auth)
+			if got.Code != http.StatusForbidden {
+				t.Errorf("%s for %s: status = %d, want 403", tc.name, target, got.Code)
+			}
+		}
+	}
+	if after := dialed.Load(); after != before {
+		t.Fatalf("invalid Proxy-Authorization dialed upstream (%d -> %d)", before, after)
+	}
+
+	// Over ListenRuntimeUnix, rejecting invalid Proxy-Authorization must close the connection
+	// without draining an incomplete body.
+	sock := filepath.Join(shortTempDir(t), "runtime.sock")
+	if err := p.ListenRuntimeUnix("source", sock); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(time.Second))
+	_, _ = io.WriteString(c, "POST "+RuntimeFetchPath+" HTTP/1.1\r\nHost: broker\r\nProxy-Authorization: Bearer bad\r\nContent-Length: 1000\r\n\r\nx")
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatalf("invalid Proxy-Authorization drained incomplete body: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || !resp.Close {
+		t.Fatalf("runtime unix invalid auth: status=%d close=%v, want 403 close=true", resp.StatusCode, resp.Close)
+	}
 }

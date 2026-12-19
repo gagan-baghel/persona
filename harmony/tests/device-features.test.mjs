@@ -268,7 +268,11 @@ test('voice interrupt flushes queued PCM and end releases audio and clears later
   assert.equal(stream.sent.some((frame) => frame.type === 'interrupt'), true);
   assert.equal(audioHarness.renderers[0].flushCalls, 1);
 
+  // In-flight PCM from the cut reply is dropped until `clear` (or `reply{start}` / timeout) (#33206).
   stream.emitBinary(pcm(32, 0x66));
+  assert.equal(device.voiceAudio.playbackBytes, 0);
+  stream.emitText({type: 'clear'});
+  stream.emitBinary(pcm(32, 0x77));
   assert.equal(device.voiceAudio.playbackBytes, 32);
   await device.endVoice();
   assert.equal(device.voiceAudio.playbackBytes, 0);
@@ -435,8 +439,7 @@ test('native alarms separate Persona clock items from meetings and require the c
  const {device,fixture,confirmations}=await bindDevice();
  device.abilityContext={abilityInfo:{bundleName:'synthetic.test',name:'EntryAbility'}};
  const registered=registerFrame(fixture.state.transport).tools.map(t=>t.name);
- for(const name of ['phone_alarm_create','phone_timer_start','phone_alarms_list','phone_alarm_cancel'])assert.ok(registered.includes(name));
- assert.ok(!registered.includes('phone_alarm_pause'));
+ for(const name of ['phone_alarm_create','phone_timer_start','phone_alarms_list','phone_alarm_cancel','phone_alarm_pause','phone_alarm_resume'])assert.ok(registered.includes(name));
  const call=(id,name,args)=>fixture.state.deviceEvent(JSON.stringify({type:'tool_call',call_id:id,name,args}));
  const result=async(id)=>{await waitFor(()=>toolResults(fixture.state.transport,id).length);return toolResults(fixture.state.transport,id).at(-1);};
  const decode=async(id)=>JSON.parse((await result(id)).content[0].text);
@@ -464,4 +467,49 @@ test('native alarms separate Persona clock items from meetings and require the c
  await device.sync();assert.equal(native.alarmRows.length,2);
  native.alarmAllowed=false;await device.sync();
  assert.ok(!next.state.transport.sent.filter(m=>m.type==='register_phone').at(-1).tools.some(t=>t.name==='phone_alarms_list'));
+});
+
+test('Wave 28B: established voice call persists across chat navigation and supports sayVoiceText + resendVoiceRun', async () => {
+  native.reset();
+  const { device, fixture } = await bindDevice();
+  const stream = await startVoice(device, fixture.state.transport);
+  const start = stream.sent.find((frame) => frame.type === 'start');
+  assert.equal(start.speech_gate, true, 'protocol-2 voice start must opt into speech_gate for Send Anyway');
+  stream.emitText(readyFrame(start.target, ['resume', 'speech_gate']));
+  await waitFor(() => audioHarness.capturers.length === 1);
+
+  assert.equal(device.voiceActive, true);
+  assert.equal(device.isVoiceBoundTo('machine-1', 'session-1'), true);
+
+  // Non-fatal error frame records voiceNoticeCode separately without overwriting live voiceStatus
+  stream.emitText({ type: 'error', code: 'machine_offline', message: 'Mac is offline', fatal: false });
+  assert.equal(device.voiceNoticeCode, 'machine_offline');
+  assert.equal(device.voiceNotice, 'Mac is offline');
+  assert.equal(device.voiceStatus, 'voice_listening');
+
+  // Navigate to another chat -> established voice call stays active for CallReturnPill!
+  fixture.state.setTarget('machine-2', 'session-2');
+  device.contextChanged();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(device.voiceActive, true);
+  assert.equal(device.isVoiceBoundTo('machine-1', 'session-1'), true);
+  assert.equal(device.isVoiceBoundTo('machine-2', 'session-2'), false);
+
+  // Type a line (`say()`) sends `{ type: 'text', text }`
+  assert.equal(device.sayVoiceText('Check staging logs'), true);
+  assert.deepEqual(stream.sent.at(-1), { type: 'text', text: 'Check staging logs' });
+
+  // Refused runs support Resend, Clear and Send (`clear_draft`), and Send Anyway (`unprompted` + `resendable`)
+  stream.emitText({ type: 'run', id: 'run-draft', task: 'Run build', state: 'refused', code: 'input_draft', clearable: 'old draft', resendable: true });
+  assert.equal(device.canResendVoiceRun('run-draft'), true);
+  assert.equal(device.resendVoiceRun('run-draft', true), true);
+  assert.deepEqual(stream.sent.at(-1), { type: 'resend', id: 'run-draft', clear_draft: 'old draft' });
+
+  stream.emitText({ type: 'run', id: 'run-gate', task: 'Deploy now', state: 'refused', code: 'unprompted', resendable: true });
+  assert.equal(device.canResendVoiceRun('run-gate'), true);
+  assert.equal(device.resendVoiceRun('run-gate', false), true);
+  assert.deepEqual(stream.sent.at(-1), { type: 'resend', id: 'run-gate' });
+
+  await device.endVoice();
+  assert.equal(device.voiceActive, false);
 });

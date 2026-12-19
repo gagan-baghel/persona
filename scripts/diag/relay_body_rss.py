@@ -300,10 +300,17 @@ def free_port():
         return s.getsockname()[1]
 
 
+CLIENT_HEADERS = {"X-Persona-Client": "relay-probe/1", "X-Persona-Client-Protocol": "2",
+                  "X-Persona-Min-Hub-Protocol": "1"}
+
+
 def get(port, path, token, timeout=10):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
-        conn.request("GET", path, headers={"Authorization": "Bearer " + token})
+        headers = {"Authorization": "Bearer " + token}
+        if path != "/api/v1/health":
+            headers.update(CLIENT_HEADERS)
+        conn.request("GET", path, headers=headers)
         res = conn.getresponse()
         return res.status, res.read()
     finally:
@@ -326,7 +333,7 @@ def wait_for(what, seconds, ready, proc):
 
 def post(port, token, body, chunked):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=300)
-    headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+    headers = {**CLIENT_HEADERS, "Authorization": "Bearer " + token, "Content-Type": "application/json"}
     try:
         if chunked:  # no Content-Length: the hub cannot know the size before it has read the body
             step = 1 << 16

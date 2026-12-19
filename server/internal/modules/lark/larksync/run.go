@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/botcard"
+	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/larksyncwire"
 )
 
@@ -66,6 +67,8 @@ type run struct {
 	docOrder           []string
 	chats              map[string]chatInfo
 	readChats          map[string]bool         // chat ids whose history readChat already attempted this run
+	p2pHits            map[string]bool         // p2p search hits whose chat was already looked at this run
+	completed          map[string]bool         // resources read to their end (complete)
 	p2pChats           map[string]string       // known p2p chat_id -> peer display name (persisted in im:p2p_chats)
 	chatMetaTried      map[string]bool         // p2p chat ids already queried via GET /open-apis/im/v1/chats/:chat_id this run
 	wikiNodes          map[string]wikiNodeInfo // wiki node_token -> resolved object info learned during this run
@@ -111,6 +114,7 @@ type sighting struct {
 	resource string
 	ref      larksyncwire.SourceRef
 	revision int64
+	signals  []string
 }
 
 type msgState struct {
@@ -144,6 +148,8 @@ type docLead struct {
 // wikiNodeInfo caches a resolved wiki node (node_token -> underlying cloud object).
 type wikiNodeInfo struct {
 	objToken, objType, title string
+	owner, creator           string
+	personal                 bool // discovered inside a personal wiki space walk
 	edited                   int64
 }
 
@@ -176,6 +182,8 @@ func newRun(s *Syncer, b larksyncwire.Binding, token func(context.Context) (stri
 		senderTypes:   map[string]string{},
 		chats:         map[string]chatInfo{},
 		readChats:     map[string]bool{},
+		p2pHits:       map[string]bool{},
+		completed:     map[string]bool{},
 		p2pChats:      map[string]string{},
 		chatMetaTried: map[string]bool{},
 		wikiNodes:     map[string]wikiNodeInfo{},
@@ -221,7 +229,11 @@ func (r *run) fail(resource string, err error) {
 	if e := asSyncError(err); e != nil {
 		kind = e.Kind
 	}
-	r.errs = append(r.errs, larksyncwire.ResourceError{Resource: resource, Kind: kind, Detail: detail})
+	re := larksyncwire.ResourceError{Resource: resource, Kind: kind, Detail: detail}
+	if id, ok := strings.CutPrefix(resource, chatResourceStem); ok {
+		re.Name = r.chats[id].name
+	}
+	r.errs = append(r.errs, re)
 }
 
 // noteScopeGap reports a missing scope for one kind of document (kind: a document type, or "meta"), once per
@@ -248,6 +260,10 @@ func (r *run) moveCursor(resource, cursor string) {
 	}
 	st.move, st.cursor = true, cursor
 }
+
+// complete records that resource, the name its failures go by, was read to its end in this run: nothing failed and
+// nothing was left for the next run. An earlier failure of it is over then (finishRun).
+func (r *run) complete(resource string) { r.completed[resource] = true }
 
 // fatal: an error that ends the whole run (a refused token, a cancelled context) rather than one resource.
 func fatal(err error) bool {
@@ -280,6 +296,12 @@ func (r *run) settle(ctx context.Context, resource string, err error) error {
 
 func (r *run) ref(entry string) larksyncwire.SourceRef {
 	return larksyncwire.SourceRef{Channel: larksyncwire.ConnectorID, Binding: r.b.Key, Account: r.b.AccountID, Entry: entry, SeenAt: r.start}
+}
+
+// isOwner reports whether id matches the binding owner's open_id.
+func (r *run) isOwner(id string) bool {
+	id = strings.TrimSpace(id)
+	return r.owner != "" && id == r.owner
 }
 
 // addMessage records a sighting of m in resource, through entry.
@@ -386,9 +408,17 @@ func (r *run) finish(ctx context.Context) (larksyncwire.Result, error) {
 			hash = st.doc.BodyHash
 		}
 		dec := larksyncwire.Decide(known.rec, known.ok, rev, hash)
-		if (dec == larksyncwire.DecideNew || dec == larksyncwire.DecideNewer) && st.fetched && st.doc.Revision == rev {
+		promoted := st.kind == recDoc && known.ok && sightingsPromoted(known.rec.Sources, valid)
+		if (dec == larksyncwire.DecideNew || dec == larksyncwire.DecideNewer || promoted) && st.fetched && st.doc.Revision == rev {
 			d := st.doc
 			d.Sources = refs
+			if st.kind == recDoc {
+				sigs := signalsOf(valid)
+				if known.ok {
+					sigs = kbwire.CanonicalSignals(append(sigs, strongSignalsFromSources(known.rec.Sources)...))
+				}
+				d.Signals = sigs
+			}
 			res.Docs = append(res.Docs, d)
 			recs = append(recs, larksyncwire.IndexRecord{Key: k, Kind: st.kind, Revision: d.Revision, BodyHash: d.BodyHash, Sources: larksyncwire.MergeSources(known.rec.Sources, refs), Updated: now})
 			continue
@@ -407,6 +437,11 @@ func (r *run) finish(ctx context.Context) (larksyncwire.Result, error) {
 				res.Cursors = map[string]string{}
 			}
 			res.Cursors[name] = st.cursor
+		}
+	}
+	for _, name := range sortedKeys(r.completed) {
+		if r.valid(name) {
+			res.Completed = append(res.Completed, name)
 		}
 	}
 	res.Errors = r.errs
@@ -453,6 +488,90 @@ func refsOf(ss []sighting) []larksyncwire.SourceRef {
 		refs = larksyncwire.MergeSources(refs, []larksyncwire.SourceRef{s.ref})
 	}
 	return refs
+}
+
+// signalsOf returns the canonical union of document signals across sightings.
+func signalsOf(ss []sighting) []string {
+	var all []string
+	for _, s := range ss {
+		all = append(all, s.signals...)
+	}
+	return kbwire.CanonicalSignals(all)
+}
+
+// strongSignalsFromSources recovers stronger document signals (mentions, authored) implied by previously persisted
+// larksync index SourceRefs so a later incremental sighting (such as open_time doc_search) never downgrades them.
+func strongSignalsFromSources(refs []larksyncwire.SourceRef) []string {
+	var all []string
+	for _, ref := range refs {
+		switch ref.Entry {
+		case larksyncwire.EntryMessage:
+			all = append(all, kbwire.SignalMentions)
+		case larksyncwire.EntryDrive, larksyncwire.EntryWiki:
+			all = append(all, kbwire.SignalAuthored)
+		}
+	}
+	return kbwire.CanonicalSignals(all)
+}
+
+func entrySignalRank(entry string) int {
+	switch entry {
+	case larksyncwire.EntryMessage:
+		return 3
+	case larksyncwire.EntryDrive, larksyncwire.EntryWiki:
+		return 2
+	case larksyncwire.EntryDocSearch:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func docSignalRank(signals []string) int {
+	best := 0
+	for _, s := range signals {
+		switch s {
+		case kbwire.SignalMentions, kbwire.SignalCommentMentions:
+			best = max(best, 3)
+		case kbwire.SignalAuthored:
+			best = max(best, 2)
+		case kbwire.SignalViewed:
+			best = max(best, 1)
+		}
+	}
+	return best
+}
+
+func maxSourceRank(refs []larksyncwire.SourceRef) int {
+	best := 0
+	for _, ref := range refs {
+		best = max(best, entrySignalRank(ref.Entry))
+	}
+	return best
+}
+
+// signalPromoted reports whether an incoming sighting carries a strictly stronger source entry and document signal
+// than what knownSources already record (for example, a doc_search-only document later sighted via message_link or
+// personal Drive/Wiki at the same revision). Legacy records with empty sources return false so catch-up walks never
+// re-fetch already-indexed documents.
+func signalPromoted(knownSources []larksyncwire.SourceRef, entry string, incoming []string) bool {
+	if len(knownSources) == 0 {
+		return false
+	}
+	knownRank := maxSourceRank(knownSources)
+	if knownRank == 0 {
+		return false
+	}
+	return min(entrySignalRank(entry), docSignalRank(incoming)) > knownRank
+}
+
+func sightingsPromoted(knownSources []larksyncwire.SourceRef, ss []sighting) bool {
+	for _, s := range ss {
+		if signalPromoted(knownSources, s.ref.Entry, s.signals) {
+			return true
+		}
+	}
+	return false
 }
 
 // mergedRecord is old with refs' new sources; changed is false when there was none (nothing to write).

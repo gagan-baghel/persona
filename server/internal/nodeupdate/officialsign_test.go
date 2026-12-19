@@ -212,3 +212,23 @@ func TestMacLaunchdNewAndCommitBehavior(t *testing.T) {
 		}
 	})
 }
+
+func TestSignInstalledPreservesOfficialSignature(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("official signature preservation runs on macOS")
+	}
+	oldReq, oldVerify := officialRequirement, officialVerify
+	t.Cleanup(func() { officialRequirement, officialVerify = oldReq, oldVerify })
+	officialRequirement = func(context.Context, string) ([]byte, error) {
+		return []byte(`designated => identifier "com.nwverse.personad" and certificate leaf = H"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`), nil
+	}
+	officialVerify = func(context.Context, string) error { return nil }
+	m, _, _ := signingManager(t, &fakeSigner{})
+	before := hash(t, m.exe)
+	if m.SignInstalled(t.Context()) {
+		t.Fatal("SignInstalled overwrote a verified certificate-backed signature")
+	}
+	if hash(t, m.exe) != before {
+		t.Fatal("executable bytes changed despite verified certificate-backed signature")
+	}
+}

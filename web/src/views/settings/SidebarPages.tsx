@@ -1,18 +1,19 @@
 // Settings › General › Sidebar pages (docs/web/web.md "The sidebar's pages"): every page of the sidebar in its order, dragged (or moved with ↑ / ↓)
-// into another, and switched between the list and More. Reset forgets every choice.
+// into another, and switched between the list and More. Reset forgets every choice, with Undo.
 // Groups (#9071): the pages under each group's heading, in the groups' order; a group the user makes, renames, moves or
 // removes (with Undo), and a page moved to another group with its menu (or dragged onto a page of that group). The
 // extensions' groups come in by themselves; removing one gives its pages back to Pages.
 import { useState } from "react";
 import { t } from "../../i18n";
 import {
-  addPageGroup, arrangeSections, EXTENSION_CAP, getSidebarPrefs, inList, movePageGroup, ordered, pageGroups, removePageGroup, renamePageGroup,
-  resetSidebarPrefs, restoreSidebarPrefs, setPageGroup, setPageOrder, setPageShown, useSidebarPrefs, chosen,
+  addPageGroup, arrangeSections, EXTENSION_CAP, getSidebarPrefs, inList, movePageGroup, ordered, pageGroups, placePage, removePageGroup, renamePageGroup,
+  restoreSidebarPrefs, setPageGroup, setPageOrder, setPageShown, useSidebarPrefs, chosen,
 } from "../../lib/sidebar-pages";
 import { useStartPageSynced } from "../../lib/start-page";
 import { Button, cx, IconButton, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { useNavPages } from "../Sidebar";
+import { useNavPages } from "../SidebarParts";
+import { resetPagesWithUndo } from "../SidebarPageList";
 import { NavPageIcon } from "../extensions/NavPageIcon";
 import { Group, Switch } from "./SettingsParts";
 
@@ -56,12 +57,9 @@ export function SidebarPagesGroup() {
 
   const drop = (target: string) => {
     if (!dragging || dragging === target) return;
-    const next = keys.filter((k) => k !== dragging);
-    next.splice(next.indexOf(target), 0, dragging);
-    setPageOrder(next);
-    // dropped on a page of another group: it goes there too
+    // dropped on a page of another group: it goes there too, in the same change
     const to = groupOf.get(target) ?? "";
-    if (to !== (groupOf.get(dragging) ?? "")) setPageGroup(dragging, to);
+    placePage(keys, dragging, { near: target, ...(to !== (groupOf.get(dragging) ?? "") ? { group: to } : {}) });
   };
   // ↑ / ↓ swap a page with the one beside it in its group, in the whole list's order
   const move = (k: string, inGroup: string[], by: -1 | 1) => {
@@ -84,7 +82,7 @@ export function SidebarPagesGroup() {
       anchor="sidebar-pages"
       title={t("settings.sidebar_pages")}
       footer={`${t("settings.sidebar_pages_footer", { cap: EXTENSION_CAP })} ${synced ? t("settings.start_page_footer_synced") : t("settings.start_page_footer_local")}`}
-      right={chosen(prefs) ? <Button tone="quiet" onClick={resetSidebarPrefs} className="-mb-1 h-6 px-2 text-submeta">{t("settings.sidebar_pages_reset")}</Button> : undefined}
+      right={chosen(prefs) ? <Button tone="quiet" onClick={resetPagesWithUndo} className="-mb-1 h-6 px-2 text-submeta">{t("settings.sidebar_pages_reset")}</Button> : undefined}
     >
       {sections.map((s, gi) => {
         const inGroup = s.pages.map((p) => p.k);

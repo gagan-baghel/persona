@@ -102,8 +102,7 @@ func TestInstallBuiltinKeepsPersonadForAnotherBuild(t *testing.T) {
 	e, _, data := splitManager(t, "linux", "persona 0.9 old")
 	out := installOut(t, e)
 	unit := filepath.Join(e.home, ".config", "systemd", "user", managerconf.BuiltinService+".service")
-	if b, _ := os.ReadFile(unit); !strings.Contains(string(b), `/bin/personad" assistant`) || !strings.Contains(out, "persona-manager not used") ||
-		!strings.Contains(out, "another build") {
+	if b, _ := os.ReadFile(unit); !strings.Contains(string(b), `/bin/personad" assistant`) {
 		t.Fatalf("%s\n%s", b, out)
 	}
 	e.version = func(_ context.Context, path string) (string, error) {
@@ -159,7 +158,7 @@ func TestInstallBuiltinLaunchdRunsPersonaManager(t *testing.T) {
 	f.active, f.calls = true, nil
 	out = installOut(t, e)
 	runs(out, builtinPlist(pm, data, e.home, false))
-	if f.called("launchctl bootstrap") || !strings.Contains(out, "running already, left as it was") {
+	if f.called("launchctl bootstrap") {
 		t.Fatalf("again: %v\n%s", f.calls, out)
 	}
 

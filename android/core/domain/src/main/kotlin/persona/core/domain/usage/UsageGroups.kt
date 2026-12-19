@@ -41,7 +41,7 @@ fun orderedByWeeklyReset(accounts: List<UsageAccount>): List<UsageAccount> {
 
 /** One card per account type, ordered by the type's key; the accounts in each as [orderedByWeeklyReset]; no account is left out. */
 fun groupByProvider(accounts: List<UsageAccount>): List<UsageProviderGroup> =
-    accounts.groupBy { it.provider.trim().lowercase().ifEmpty { USAGE_OTHER_PROVIDER } }
+    accounts.groupBy { canonicalUsageProvider(it.provider) }
         .toSortedMap()
         .map { (provider, list) ->
             UsageProviderGroup(provider, orderedByWeeklyReset(list), list.mapNotNull { parseTime(it.sampledAt) }.maxOrNull())

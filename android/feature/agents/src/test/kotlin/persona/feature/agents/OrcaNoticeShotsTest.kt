@@ -57,8 +57,7 @@ class OrcaNoticeShotsTest {
         for (s in AppStyle.entries) for (d in listOf(false, true)) {
             rule.runOnIdle { style = s; dark = d }
             rule.waitForIdle()
-            rule.onNodeWithText("Studio").assertExists()
-            rule.onNodeWithText(rule.activity.getString(R.string.agents_orca_stopped)).assertExists()
+            rule.onNodeWithText(rule.activity.getString(R.string.agents_orca_stopped, "Studio")).assertExists()
             val bitmap = rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap()
             var other = 0
             val background = bitmap.getPixel(1, 1)

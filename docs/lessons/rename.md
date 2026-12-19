@@ -90,3 +90,13 @@ The cutover transaction ran against the hub's database. The built-in manager had
 - Before writing a table, find out which process reads it and from where: a table with the expected name and schema can be a frozen copy.
 - Verify in the place the service reads. A zero count in a copy proves nothing.
 - Data that moves is marked where it left (`manager_moved`); a tool that writes there checks the mark and says where the live data is.
+
+## New code that also matches the previous name (2026-12-09, #26862, #26918, #26967)
+
+Two changes on one day had to recognise the previous product name as well as Persona: the Antigravity runtime strips
+both file tags from its navigation index, and the web's main-chat fold reads Antigravity's single-underscore names for
+both MCP servers. Each wrote the former name into a regular expression as an alternative, and
+`scripts/test/test_compatibility_identifiers.py` failed on `main`: the former name may appear only in the registered
+compatibility carriers. Build the pattern from what the compatibility layer exports: the web's `PERSONA_SERVERS`
+(`web/src/lib/compatibility.ts`, as `turns.ts` already does), the Antigravity runtime's `fileTagPattern`
+(`integrations/antigravity/lib/compat.js`, its exact token registered in `scripts/compatibility-identifiers.json`).

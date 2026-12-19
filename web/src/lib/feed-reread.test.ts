@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { getFeedState, loadFeed, type FeedItem } from "./feed";
+import { getFeedState, loadFeed, setFeedClearFloor, type FeedItem } from "./feed";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -45,4 +45,36 @@ it("a read that fails drops the one asked for meanwhile (an older hub has no fee
   expect(urls).toHaveLength(1);
   await loadFeed("c-old-hub");
   expect(urls).toHaveLength(2);
+});
+
+it("restarts at the new boundary when an in-flight cursor becomes invalid", async () => {
+  const conversation = "c-clear-race";
+  const at = "2026-01-05T00:00:00Z";
+  const older = { id: "old", conversation, at: "2026-01-04T00:00:00Z", kind: "routed" };
+  const newer = { ...older, id: "new", at: "2026-01-06T00:00:00Z" };
+  let cursorAsked!: () => void;
+  let release!: () => void;
+  const asked = new Promise<void>((resolve) => { cursorAsked = resolve; });
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  const reads: URLSearchParams[] = [];
+  vi.stubGlobal("localStorage", { getItem: () => "jd_test" });
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    const query = new URL(path, "http://localhost").searchParams;
+    reads.push(query);
+    if (reads.length === 1) return Response.json({ items: [older], next_cursor: "old-cursor" });
+    if (query.has("cursor")) {
+      cursorAsked();
+      await released;
+      return Response.json({ code: "bad_request" }, { status: 400 });
+    }
+    return Response.json({ items: [newer], clear_floor_at: at, next_cursor: "" });
+  }));
+  const reading = loadFeed(conversation);
+  await asked;
+  setFeedClearFloor(conversation, at);
+  await loadFeed(conversation);
+  release();
+  await reading;
+  expect(reads.map((query) => query.get("cursor"))).toEqual([null, "old-cursor", null]);
+  expect(getFeedState().feeds[conversation]).toEqual([newer]);
 });

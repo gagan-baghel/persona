@@ -384,7 +384,7 @@ func (u *indexUpdate) read(ctx context.Context, ents []*dirEnt, todo []int, stat
 				other[i] = !gone
 				return // changing, another file, or gone: the search reads it, and the next update looks again
 			}
-			docs[i] = &builtDoc{segDoc: segDoc{name: d.rel, mod: st.mod, size: st.size}, keys: fileGrams(fold(string(raw)))}
+			docs[i] = &builtDoc{segDoc: segDoc{name: d.rel, mod: st.mod, size: st.size}, keys: fileGrams(fold(string(searchableReplayText(d.path, raw))))}
 		})
 		for i, d := range docs[:len(part)] {
 			if d == nil {

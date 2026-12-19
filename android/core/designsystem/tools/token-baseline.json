@@ -1,6 +1,10 @@
 {
   "files": {
+    "android/app/src/debug/java/persona/android/debug/ProactiveDebugActivity.kt": {
+      "dark_theme": 1
+    },
     "android/app/src/main/java/persona/android/MainActivity.kt": {
+      "dark_theme": 1,
       "dp": 1,
       "material3": 1
     },
@@ -233,10 +237,14 @@
     },
     "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsScreen.kt": {
       "dp": 1,
-      "icon": 45
+      "icon": 45,
+      "style": 7
     },
     "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsTree.kt": {
       "icon": 3
+    },
+    "android/feature/agents/src/main/kotlin/persona/feature/agents/GlassNeedsYouCard.kt": {
+      "alpha": 1
     },
     "android/feature/agents/src/main/kotlin/persona/feature/agents/HerdrNotice.kt": {
       "icon": 1
@@ -248,7 +256,11 @@
       "dp": 5,
       "icon": 1
     },
+    "android/feature/agents/src/main/kotlin/persona/feature/agents/MachineSpacesScreen.kt": {
+      "style": 1
+    },
     "android/feature/agents/src/main/kotlin/persona/feature/agents/NewAgentDialog.kt": {
+      "alpha": 2,
       "dp": 5,
       "icon": 5
     },
@@ -262,41 +274,39 @@
       "dp": 1,
       "icon": 3
     },
-    "android/feature/agents/src/main/kotlin/persona/feature/agents/TodoCalendar.kt": {
-      "icon": 6
-    },
-    "android/feature/agents/src/main/kotlin/persona/feature/agents/TodoDecisions.kt": {
-      "icon": 1
-    },
-    "android/feature/agents/src/main/kotlin/persona/feature/agents/TodoDetailScreen.kt": {
-      "icon": 10
-    },
-    "android/feature/agents/src/main/kotlin/persona/feature/agents/TodoHandOffSheet.kt": {
-      "icon": 5,
-      "material3": 6
-    },
-    "android/feature/agents/src/main/kotlin/persona/feature/agents/TodoListControls.kt": {
-      "icon": 2
-    },
     "android/feature/agents/src/main/kotlin/persona/feature/agents/TodoPickerSheet.kt": {
       "icon": 3
     },
-    "android/feature/agents/src/main/kotlin/persona/feature/agents/TodosScreen.kt": {
-      "icon": 12
+    "android/feature/agents/src/main/kotlin/persona/feature/agents/TodoStageBar.kt": {
+      "alpha": 1
+    },
+    "android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantMenu.kt": {
+      "style": 1
     },
     "android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantPendingConversation.kt": {
       "dp": 4,
-      "icon": 1
+      "icon": 1,
+      "style": 1
     },
     "android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt": {
       "dp": 19,
-      "icon": 44
+      "icon": 44,
+      "style": 8
     },
     "android/feature/assistant/src/main/kotlin/persona/feature/assistant/CompactionStatusLine.kt": {
       "icon": 1
     },
+    "android/feature/assistant/src/main/kotlin/persona/feature/assistant/ConversationHistory.kt": {
+      "style": 1
+    },
+    "android/feature/assistant/src/main/kotlin/persona/feature/assistant/FirstMessage.kt": {
+      "style": 1
+    },
     "android/feature/assistant/src/main/kotlin/persona/feature/assistant/NeedsYou.kt": {
       "icon": 11
+    },
+    "android/feature/assistant/src/main/kotlin/persona/feature/assistant/SidebarDrawerHeader.kt": {
+      "style": 1
     },
     "android/feature/assistant/src/main/kotlin/persona/feature/assistant/StarterLauncher.kt": {
       "icon": 1
@@ -333,10 +343,12 @@
     },
     "android/feature/chat/src/main/kotlin/persona/feature/chat/AssistantTasks.kt": {
       "icon": 42,
-      "material3": 1
+      "material3": 1,
+      "style": 3
     },
     "android/feature/chat/src/main/kotlin/persona/feature/chat/AssistantTrays.kt": {
-      "icon": 6
+      "icon": 6,
+      "style": 2
     },
     "android/feature/chat/src/main/kotlin/persona/feature/chat/AttachedPhotos.kt": {
       "icon": 5
@@ -346,14 +358,20 @@
     },
     "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatChrome.kt": {
       "dp": 4,
-      "icon": 8
+      "icon": 8,
+      "style": 2
     },
     "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatComposer.kt": {
-      "icon": 4
+      "icon": 4,
+      "style": 2
     },
     "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatContent.kt": {
       "dp": 7,
-      "icon": 5
+      "icon": 5,
+      "style": 4
+    },
+    "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatDirectVideoPlayer.kt": {
+      "alpha": 1
     },
     "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatGoal.kt": {
       "icon": 2
@@ -368,12 +386,20 @@
     "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatModes.kt": {
       "icon": 7
     },
+    "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatPageState.kt": {
+      "style": 5
+    },
     "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatPortChips.kt": {
+      "alpha": 1,
       "icon": 2
+    },
+    "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatQueueStrip.kt": {
+      "style": 1
     },
     "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatScreen.kt": {
       "dp": 4,
-      "icon": 1
+      "icon": 1,
+      "style": 1
     },
     "android/feature/chat/src/main/kotlin/persona/feature/chat/ChatSearchScreen.kt": {
       "dp": 1,
@@ -401,6 +427,9 @@
     "android/feature/chat/src/main/kotlin/persona/feature/chat/ComposerRefusalActions.kt": {
       "dp": 1
     },
+    "android/feature/chat/src/main/kotlin/persona/feature/chat/EarlierEngineHistory.kt": {
+      "style": 1
+    },
     "android/feature/chat/src/main/kotlin/persona/feature/chat/FileCards.kt": {
       "icon": 2
     },
@@ -418,7 +447,8 @@
       "icon": 5
     },
     "android/feature/chat/src/main/kotlin/persona/feature/chat/MessageMenu.kt": {
-      "icon": 11
+      "icon": 11,
+      "style": 2
     },
     "android/feature/chat/src/main/kotlin/persona/feature/chat/ModelFallback.kt": {
       "dp": 17
@@ -435,10 +465,14 @@
     "android/feature/chat/src/main/kotlin/persona/feature/chat/ReplyBlocks.kt": {
       "icon": 4
     },
+    "android/feature/chat/src/main/kotlin/persona/feature/chat/ReplyPictures.kt": {
+      "alpha": 1
+    },
     "android/feature/chat/src/main/kotlin/persona/feature/chat/ReviewViews.kt": {
       "icon": 6
     },
     "android/feature/chat/src/main/kotlin/persona/feature/chat/StructuredContent.kt": {
+      "alpha": 1,
       "dp": 7,
       "icon": 18
     },
@@ -446,7 +480,11 @@
       "icon": 4
     },
     "android/feature/chat/src/main/kotlin/persona/feature/chat/ToolDetails.kt": {
-      "icon": 5
+      "icon": 5,
+      "style": 2
+    },
+    "android/feature/chat/src/main/kotlin/persona/feature/chat/UltracodeLostNote.kt": {
+      "style": 1
     },
     "android/feature/chat/src/main/kotlin/persona/feature/chat/media/ChatImageViewer.kt": {
       "icon": 4
@@ -477,6 +515,9 @@
     },
     "android/feature/inbox/src/main/kotlin/persona/feature/inbox/ConnectorThread.kt": {
       "icon": 10
+    },
+    "android/feature/inbox/src/main/kotlin/persona/feature/inbox/GlassInboxChrome.kt": {
+      "alpha": 1
     },
     "android/feature/inbox/src/main/kotlin/persona/feature/inbox/InboxAiActions.kt": {
       "icon": 4
@@ -512,7 +553,8 @@
       "icon": 4
     },
     "android/feature/inbox/src/main/kotlin/persona/feature/inbox/InboxScreen.kt": {
-      "icon": 16
+      "icon": 16,
+      "style": 1
     },
     "android/feature/inbox/src/main/kotlin/persona/feature/inbox/InboxTopBar.kt": {
       "icon": 1
@@ -531,6 +573,7 @@
       "icon": 10
     },
     "android/feature/inbox/src/main/kotlin/persona/feature/inbox/LarkMediaComponents.kt": {
+      "dialog": 1,
       "icon": 4
     },
     "android/feature/inbox/src/main/kotlin/persona/feature/inbox/LarkMoments.kt": {
@@ -559,12 +602,6 @@
     "android/feature/inbox/src/main/kotlin/persona/feature/inbox/TranslationViews.kt": {
       "icon": 3
     },
-    "android/module/knowledge-ui/src/main/kotlin/persona/module/knowledge/KnowledgeMinutes.kt": {
-      "icon": 8
-    },
-    "android/module/knowledge-ui/src/main/kotlin/persona/module/knowledge/KnowledgeScreen.kt": {
-      "icon": 14
-    },
     "android/feature/machines/src/main/kotlin/persona/feature/machines/AddComputerPage.kt": {
       "icon": 13
     },
@@ -576,7 +613,8 @@
     },
     "android/feature/machines/src/main/kotlin/persona/feature/machines/MachinesScreen.kt": {
       "dp": 16,
-      "icon": 6
+      "icon": 6,
+      "style": 1
     },
     "android/feature/machines/src/main/kotlin/persona/feature/machines/MetricCharts.kt": {
       "dp": 13
@@ -586,7 +624,8 @@
     },
     "android/feature/settings/src/main/kotlin/persona/feature/settings/AppearanceSettings.kt": {
       "dp": 16,
-      "icon": 4
+      "icon": 4,
+      "style": 1
     },
     "android/feature/settings/src/main/kotlin/persona/feature/settings/AssistantHtml.kt": {
       "icon": 3
@@ -627,6 +666,9 @@
     "android/feature/settings/src/main/kotlin/persona/feature/settings/EndpointsSection.kt": {
       "icon": 11
     },
+    "android/feature/settings/src/main/kotlin/persona/feature/settings/EngineScreen.kt": {
+      "style": 1
+    },
     "android/feature/settings/src/main/kotlin/persona/feature/settings/ExtensionCodeReviewUi.kt": {
       "icon": 12
     },
@@ -652,7 +694,8 @@
       "icon": 3
     },
     "android/feature/settings/src/main/kotlin/persona/feature/settings/ExtensionViewContent.kt": {
-      "icon": 5
+      "icon": 5,
+      "style": 1
     },
     "android/feature/settings/src/main/kotlin/persona/feature/settings/ExtensionViewParts.kt": {
       "icon": 75
@@ -700,7 +743,8 @@
       "icon": 1
     },
     "android/feature/settings/src/main/kotlin/persona/feature/settings/PairingScreen.kt": {
-      "icon": 6
+      "icon": 6,
+      "style": 1
     },
     "android/feature/settings/src/main/kotlin/persona/feature/settings/ProviderEditScreens.kt": {
       "icon": 9
@@ -742,10 +786,17 @@
     "android/feature/terminal/src/main/kotlin/persona/feature/terminal/TerminalSelectText.kt": {
       "icon": 1
     },
+    "android/module/knowledge-ui/src/main/kotlin/persona/module/knowledge/KnowledgeMinutes.kt": {
+      "icon": 8
+    },
+    "android/module/knowledge-ui/src/main/kotlin/persona/module/knowledge/KnowledgeScreen.kt": {
+      "icon": 14
+    },
     "android/module/voice/src/main/kotlin/persona/module/voice/VoiceComponents.kt": {
       "color": 4,
       "dp": 22,
-      "font": 2
+      "font": 2,
+      "style": 5
     },
     "android/module/voice/src/main/kotlin/persona/module/voice/VoiceScreen.kt": {
       "icon": 14

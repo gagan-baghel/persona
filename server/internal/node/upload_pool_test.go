@@ -15,7 +15,7 @@ type testUploadEntry struct {
 func (e *testUploadEntry) discard() { e.discarded.Add(1) }
 
 func TestUploadPoolLifecycleAndConcurrency(t *testing.T) {
-	var pool uploadPool[*testUploadEntry]
+	var pool uploadPool[string, *testUploadEntry]
 	entry := &testUploadEntry{}
 	pool.insert("u1", entry, time.Hour)
 
@@ -54,7 +54,7 @@ func TestUploadPoolLifecycleAndConcurrency(t *testing.T) {
 }
 
 func TestUploadPoolAbortAllDiscardsIdleEntries(t *testing.T) {
-	var pool uploadPool[*testUploadEntry]
+	var pool uploadPool[string, *testUploadEntry]
 	a := &testUploadEntry{}
 	b := &testUploadEntry{}
 	pool.insert("a", a, time.Hour)

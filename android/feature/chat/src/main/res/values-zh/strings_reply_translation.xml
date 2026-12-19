@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_menu_translate">翻译</string>
+    <string name="chat_menu_translating">翻译中…</string>
+    <string name="chat_menu_stop_translating">停止翻译</string>
+    <string name="chat_menu_show_original">查看原文</string>
+    <string name="chat_translation_failed">翻译失败，请重试。</string>
+    <string name="chat_translation_display">译文显示方式</string>
+    <string name="chat_translation_bilingual">原文和译文</string>
+    <string name="chat_translation_only">只看译文</string>
+    <string name="chat_translation_same">这条回复已经是当前语言，不用翻译。</string>
+</resources>

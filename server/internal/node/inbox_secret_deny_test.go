@@ -1,6 +1,7 @@
 package node
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -165,5 +166,69 @@ func TestInboxSecretDenyRulesResolveMissingTargets(t *testing.T) {
 				t.Errorf("missing resolved-path rule %q", rule)
 			}
 		}
+	}
+}
+
+// Managed Antigravity profiles keep their OAuth raw files in private HOMEs under ~/.persona/agy-profiles. Both Inbox
+// deny layers close the whole folder by its fixed path, including profiles disabled or deregistered without a purge
+// whose credential files remain on disk; no registry lookup is involved.
+func TestInboxDenyManagedAgyProfileSecrets(t *testing.T) {
+	n, home := testNode(t)
+	n.dir = filepath.Join(home, ".persona")
+
+	profileToken := func(id string) string {
+		return filepath.Join(agyProfileData(agyProfileHome(home, id)), agyProfileToken)
+	}
+	// "work" stands in for a registered profile; "left" has no registry entry, as after a non-purge deregistration.
+	for _, id := range []string{"work", "left"} {
+		writeAgyProfileFixture(t, profileToken(id), `{"access_token":"fixture-`+id+`"}`)
+	}
+	registry := filepath.Join(home, ".persona", agyProfileDir, agyProfileRegistry)
+	writeAgyProfileFixture(t, registry, "[]")
+	profilesRoot := filepath.Join(home, ".persona", agyProfileDir)
+	workToken := profileToken("work")
+	leftToken := profileToken("left")
+
+	wantPattern := filepath.ToSlash(profilesRoot) + "/**"
+	if patterns := n.inboxAgySecretDenyPaths(); !slices.Contains(patterns, wantPattern) {
+		t.Fatalf("inboxAgySecretDenyPaths missing %q: %q", wantPattern, patterns)
+	}
+	wantRule := "Read(/" + wantPattern + ")"
+	if rules := n.inboxSecretDenyRules(); !slices.Contains(rules, wantRule) {
+		t.Fatalf("inboxSecretDenyRules missing %q: %q", wantRule, rules)
+	}
+
+	for _, p := range []string{workToken, leftToken, registry} {
+		if !n.inboxSecretPathDenied(p) {
+			t.Errorf("inboxSecretPathDenied(%s) = false, want true", p)
+		}
+	}
+
+	// Tool-level enforcement refuses a model-driven read of the managed OAuth raw file.
+	cwd := filepath.Join(n.dir, "assistant")
+	if err := os.MkdirAll(cwd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]any{"path": workToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !n.inboxRuntimePermissionSecretDenied("read_file", raw, cwd) {
+		t.Fatal("inboxRuntimePermissionSecretDenied allowed a managed OAuth token read")
+	}
+
+	// A symlink outside the folder is denied through its resolved target.
+	link := filepath.Join(cwd, "token-link")
+	if err := os.Symlink(workToken, link); err != nil {
+		t.Skip("symlinks:", err)
+	} else if !n.inboxSecretPathDenied(link) {
+		t.Fatal("inboxSecretPathDenied allowed a symlink into the managed profiles folder")
+	}
+
+	// A lookalike sibling folder is not matched by the managed-profile rule.
+	sibling := filepath.Join(home, ".persona", "agy-profiles-backup", "notes.txt")
+	writeAgyProfileFixture(t, sibling, "ordinary")
+	if n.inboxSecretPathDenied(sibling) {
+		t.Errorf("inboxSecretPathDenied(%s) = true, want false", sibling)
 	}
 }

@@ -1,0 +1,309 @@
+[
+  {
+    "name": "missing flag ignores high ignore rate without reading stats",
+    "config": {},
+    "notice": {
+      "source_key": "assistant",
+      "kind": "notify_user",
+      "level": "P1",
+      "system": false,
+      "urgent": false
+    },
+    "stats": [
+      {
+        "source_key": "assistant",
+        "kind": "notify_user",
+        "presented": 10,
+        "acted": 0,
+        "dismissed": 6,
+        "timeout": 4,
+        "ignore_rate": 1.0
+      }
+    ],
+    "want_action": "none",
+    "want_suggestion": false,
+    "want_reads": 0
+  },
+  {
+    "name": "explicit false ignores high ignore rate without reading stats",
+    "config": {
+      "assistant.attention_decay_apply": false
+    },
+    "notice": {
+      "source_key": "assistant",
+      "kind": "notify_user",
+      "level": "P1",
+      "system": false,
+      "urgent": false
+    },
+    "stats": [
+      {
+        "source_key": "assistant",
+        "kind": "notify_user",
+        "presented": 10,
+        "acted": 0,
+        "dismissed": 6,
+        "timeout": 4,
+        "ignore_rate": 1.0
+      }
+    ],
+    "want_action": "none",
+    "want_suggestion": false,
+    "want_reads": 0
+  },
+  {
+    "name": "high ignore rate suggests by default",
+    "config": {
+      "assistant.attention_decay_apply": true
+    },
+    "notice": {
+      "source_key": "assistant",
+      "kind": "notify_user",
+      "level": "P1",
+      "system": false,
+      "urgent": false
+    },
+    "stats": [
+      {
+        "source_key": "assistant",
+        "kind": "notify_user",
+        "presented": 5,
+        "acted": 1,
+        "dismissed": 2,
+        "timeout": 2,
+        "ignore_rate": 0.8
+      }
+    ],
+    "want_action": "suggest",
+    "want_suggestion": true,
+    "want_reads": 1
+  },
+  {
+    "name": "apply mode holds high ignore rate by default",
+    "config": {
+      "assistant.attention_decay_apply": true,
+      "assistant.attention_decay_mode": "apply"
+    },
+    "notice": {
+      "source_key": "assistant",
+      "kind": "notify_user",
+      "level": "P1",
+      "system": false,
+      "urgent": false
+    },
+    "stats": [
+      {
+        "source_key": "assistant",
+        "kind": "notify_user",
+        "presented": 10,
+        "acted": 1,
+        "dismissed": 5,
+        "timeout": 4,
+        "ignore_rate": 0.9
+      }
+    ],
+    "want_action": "held",
+    "want_suggestion": false,
+    "want_reads": 1
+  },
+  {
+    "name": "apply mode can silence high ignore rate",
+    "config": {
+      "assistant.attention_decay_apply": true,
+      "assistant.attention_decay_mode": "apply",
+      "assistant.attention_decay_delivery": "silent"
+    },
+    "notice": {
+      "source_key": "assistant",
+      "kind": "notify_user",
+      "level": "P1",
+      "system": false,
+      "urgent": false
+    },
+    "stats": [
+      {
+        "source_key": "assistant",
+        "kind": "notify_user",
+        "presented": 10,
+        "acted": 0,
+        "dismissed": 6,
+        "timeout": 4,
+        "ignore_rate": 1.0
+      }
+    ],
+    "want_action": "silent",
+    "want_suggestion": false,
+    "want_reads": 1
+  },
+  {
+    "name": "low ignore rate leaves delivery unchanged",
+    "config": {
+      "assistant.attention_decay_apply": true,
+      "assistant.attention_decay_mode": "apply",
+      "assistant.attention_decay_delivery": "held"
+    },
+    "notice": {
+      "source_key": "assistant",
+      "kind": "notify_user",
+      "level": "P1",
+      "system": false,
+      "urgent": false
+    },
+    "stats": [
+      {
+        "source_key": "assistant",
+        "kind": "notify_user",
+        "presented": 10,
+        "acted": 8,
+        "dismissed": 1,
+        "timeout": 1,
+        "ignore_rate": 0.2
+      }
+    ],
+    "want_action": "none",
+    "want_suggestion": false,
+    "want_reads": 1
+  },
+  {
+    "name": "fewer than four terminal outcomes does not trigger",
+    "config": {
+      "assistant.attention_decay_apply": true,
+      "assistant.attention_decay_mode": "suggest"
+    },
+    "notice": {
+      "source_key": "assistant",
+      "kind": "notify_user",
+      "level": "P1",
+      "system": false,
+      "urgent": false
+    },
+    "stats": [
+      {
+        "source_key": "assistant",
+        "kind": "notify_user",
+        "presented": 3,
+        "acted": 0,
+        "dismissed": 2,
+        "timeout": 1,
+        "ignore_rate": 1.0
+      }
+    ],
+    "want_action": "none",
+    "want_suggestion": false,
+    "want_reads": 1
+  },
+  {
+    "name": "null ignore rate does not trigger",
+    "config": {
+      "assistant.attention_decay_apply": true
+    },
+    "notice": {
+      "source_key": "assistant",
+      "kind": "notify_user",
+      "level": "P1",
+      "system": false,
+      "urgent": false
+    },
+    "stats": [
+      {
+        "source_key": "assistant",
+        "kind": "notify_user",
+        "presented": 2,
+        "acted": 0,
+        "dismissed": 0,
+        "timeout": 0,
+        "ignore_rate": null
+      }
+    ],
+    "want_action": "none",
+    "want_suggestion": false,
+    "want_reads": 1
+  },
+  {
+    "name": "P0 is permanently exempt despite full ignore rate",
+    "config": {
+      "assistant.attention_decay_apply": true,
+      "assistant.attention_decay_mode": "apply",
+      "assistant.attention_decay_delivery": "silent"
+    },
+    "notice": {
+      "source_key": "assistant",
+      "kind": "notify_user",
+      "level": "P0",
+      "system": false,
+      "urgent": false
+    },
+    "stats": [
+      {
+        "source_key": "assistant",
+        "kind": "notify_user",
+        "presented": 10,
+        "acted": 0,
+        "dismissed": 6,
+        "timeout": 4,
+        "ignore_rate": 1.0
+      }
+    ],
+    "want_action": "none",
+    "want_suggestion": false,
+    "want_reads": 0
+  },
+  {
+    "name": "system notice is permanently exempt despite full ignore rate",
+    "config": {
+      "assistant.attention_decay_apply": true,
+      "assistant.attention_decay_mode": "apply",
+      "assistant.attention_decay_delivery": "silent"
+    },
+    "notice": {
+      "source_key": "assistant",
+      "kind": "notify_user",
+      "level": "P1",
+      "system": true,
+      "urgent": false
+    },
+    "stats": [
+      {
+        "source_key": "assistant",
+        "kind": "notify_user",
+        "presented": 10,
+        "acted": 0,
+        "dismissed": 6,
+        "timeout": 4,
+        "ignore_rate": 1.0
+      }
+    ],
+    "want_action": "none",
+    "want_suggestion": false,
+    "want_reads": 0
+  },
+  {
+    "name": "urgent notice is permanently exempt despite full ignore rate",
+    "config": {
+      "assistant.attention_decay_apply": true,
+      "assistant.attention_decay_mode": "apply",
+      "assistant.attention_decay_delivery": "silent"
+    },
+    "notice": {
+      "source_key": "assistant",
+      "kind": "notify_user",
+      "level": "P1",
+      "system": false,
+      "urgent": true
+    },
+    "stats": [
+      {
+        "source_key": "assistant",
+        "kind": "notify_user",
+        "presented": 10,
+        "acted": 0,
+        "dismissed": 6,
+        "timeout": 4,
+        "ignore_rate": 1.0
+      }
+    ],
+    "want_action": "none",
+    "want_suggestion": false,
+    "want_reads": 0
+  }
+]

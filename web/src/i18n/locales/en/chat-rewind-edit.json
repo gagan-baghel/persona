@@ -27,6 +27,7 @@
   "version_prev": "Previous version",
   "version_next": "Next version",
   "history_banner": "Viewing version {current}/{total} · Read-only",
+  "history_banner_uncounted": "Viewing an earlier version · Read-only",
   "history_loading": "Loading previous version…",
   "history_load_failed": "Couldn't load previous version: {error}",
   "history_retry": "Retry",

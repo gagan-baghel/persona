@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentId, agentLetter, agentName, isMarked, markId, providerAgent, sessionAgent, sessionAgentName } from "./agent-kind";
+import { agentId, agentLetter, agentName, collaborationAgentName, isMarked, markId, providerAgent, sessionAgent, sessionAgentName } from "./agent-kind";
 
 describe("agentId", () => {
   it("reads nothing as Claude Code and folds the other names of a program into one", () => {
@@ -30,6 +30,12 @@ describe("agentName", () => {
   it("calls an agent the app does not know by its runtime's label, else as reported", () => {
     expect(agentName("dsh", "DSH")).toBe("DSH");
     expect(agentName("amp")).toBe("amp");
+  });
+
+  it("uses the Antigravity product name for collaboration when a launcher has no display label", () => {
+    expect(collaborationAgentName("agy")).toBe("Antigravity CLI");
+    expect(collaborationAgentName("antigravity", "Antigravity")).toBe("Antigravity");
+    expect(agentName("agy")).toBe("agy");
   });
 });
 

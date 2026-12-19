@@ -26,6 +26,15 @@ class LarkFeaturesTest {
         assertEquals(LarkFeatures.All, LarkFeatures.of(setOf("lark_attachments", "lark_native_encryption")))
     }
 
+    @Test fun aHubReadingDocumentsThroughLarkCliOpensOnlyTheReader() {
+        // lark_docs (#22873): the native reader, and nothing else of Feishu (no chats, feed or comments).
+        assertEquals(LarkFeatures(chats = false, moments = false, docs = true), LarkFeatures.of(setOf("client_ops", "lark_docs")))
+        assertTrue(LarkFeatures.of(setOf("lark")).docs)
+        assertTrue(LarkFeatures.All.docs)
+        assertFalse(LarkFeatures.None.docs)
+        assertFalse(LarkFeatures.of(setOf("client_ops", "module.lark")).docs)
+    }
+
     @Test fun onlyAnExtensionThatSaysSoWritesDocumentComments() {
         assertTrue(LarkFeatures.of(setOf("lark", "lark_doc_comments")).docComments)
         assertFalse(LarkFeatures.of(setOf("lark")).docComments)

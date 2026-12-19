@@ -10,6 +10,7 @@ import (
 	"sort"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
@@ -21,7 +22,8 @@ const ManifestMost = 256 << 10
 const SecretsMost = 32
 
 var (
-	idPattern = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+	idPattern           = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+	categorySlugPattern = lazyre.New(`^[a-z][a-z0-9_-]{1,31}$`)
 	// textLookupID is an extension-point item id that may be longer than a manifest id (up to 64).
 	textLookupID  = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 	secretPattern = lazyre.New(`^[a-z][a-z0-9_]{0,31}$`)
@@ -45,12 +47,17 @@ type Manifest struct {
 	Icon string `json:"icon,omitempty"`
 	// Tags are what the market shows and searches (docs/extensions/extensions.md "Extension market"). Packages and indexes carry the
 	// manifest without them (PackagedManifest): hubs before tags read manifests strictly and would refuse it.
-	Tags             []string                   `json:"tags,omitempty"`
-	Engines          Engines                    `json:"engines,omitzero"`
-	Runtime          *Runtime                   `json:"runtime,omitempty"`
-	Node             *NodeRuntime               `json:"node,omitempty"`
-	ActivationEvents []string                   `json:"activation_events,omitempty"`
-	Contributes      map[string]json.RawMessage `json:"contributes,omitempty"`
+	Tags []string `json:"tags,omitempty"`
+	// Categories are explicit capability catalog slugs, with the primary category first.
+	Categories []assistantwire.IntegrationCategoryID `json:"categories,omitempty"`
+	// Clients describes where the extension's UI can be drawn. Omitted means all client platforms.
+	Clients            clientPlatforms            `json:"clients,omitempty"`
+	Engines            Engines                    `json:"engines,omitzero"`
+	Runtime            *Runtime                   `json:"runtime,omitempty"`
+	Node               *NodeRuntime               `json:"node,omitempty"`
+	ActivationEvents   []string                   `json:"activation_events,omitempty"`
+	Contributes        map[string]json.RawMessage `json:"contributes,omitempty"`
+	ConversationScopes conversationScopes         `json:"conversation_scopes,omitempty"`
 	// OffByDefault are contributions ("<point>/<id>") that start switched off: at install, and at an upgrade for the
 	// ones the version before did not have (docs/extensions/extensions.md "Turning contributions on and off"). A connector's or a bound channel's
 	// switch is not the extension's, so they cannot be listed.
@@ -77,6 +84,14 @@ type Manifest struct {
 	// prepare call to the old program, a health check of the new one (docs/extensions/extensions.md "Backup before an
 	// upgrade"). Hubs before it refuse the manifest (strict).
 	Upgrade *upgradeSpec `json:"upgrade,omitempty"`
+}
+
+func (m *Manifest) ZeroConfig() bool {
+	if m.Auth != nil || slices.ContainsFunc(m.Secrets, func(secret SecretSpec) bool { return secret.Required }) {
+		return false
+	}
+	schema, err := ParseSchema(m.Configuration)
+	return err == nil && schema.Check(nil) == nil
 }
 
 // upgradeSpec is a manifest's upgrade object; it is read through BackupRequired, UpgradePrepare and
@@ -210,8 +225,17 @@ var builtinCommands = []string{"personad", compat.DaemonBinary}
 // IsBuiltinCommand says whether a runtime command names the hub's own binary.
 func IsBuiltinCommand(c string) bool { return slices.Contains(builtinCommands, c) }
 
+const (
+	admitPackage   = false
+	restorePackage = true
+)
+
 // Parse reads a manifest strictly (no unknown fields anywhere) and checks it (Validate).
 func Parse(data []byte) (*Manifest, error) {
+	return parseManifest(data, admitPackage)
+}
+
+func parseManifest(data []byte, installed bool) (*Manifest, error) {
 	if len(data) > ManifestMost {
 		return nil, fmt.Errorf("%s: %d bytes, more than %d", ManifestFile, len(data), ManifestMost)
 	}
@@ -219,7 +243,7 @@ func Parse(data []byte) (*Manifest, error) {
 	if err := strict(data, &m); err != nil {
 		return nil, fmt.Errorf("%s: %w", ManifestFile, err)
 	}
-	if err := m.Validate(); err != nil {
+	if err := m.validate(installed); err != nil {
 		return nil, err
 	}
 	if m.Permissions.Browser != nil {
@@ -257,20 +281,24 @@ func checkTags(tags []string) error {
 	return nil
 }
 
-// PackagedManifest removes source-only tags and icon metadata for strict older hubs.
-// Catalog entries carry these fields instead; both package manifest names use the same bytes.
-func PackagedManifest(data []byte) ([]byte, error) {
+// PackagedManifest removes source-only tags and icon metadata. Legacy mode omits categories too, for hubs
+// that predate category support. Both package manifest names and the corresponding catalog manifest use these fields.
+func PackagedManifest(data []byte, legacy bool) ([]byte, error) {
 	var fields map[string]json.RawMessage
 	if err := strict(data, &fields); err != nil {
 		return nil, fmt.Errorf("%s: %w", ManifestFile, err)
 	}
 	_, tags := fields["tags"]
 	_, icon := fields["icon"]
-	if !tags && !icon {
+	_, categories := fields["categories"]
+	if !tags && !icon && !(legacy && categories) {
 		return data, nil
 	}
 	delete(fields, "tags")
 	delete(fields, "icon")
+	if legacy {
+		delete(fields, "categories")
+	}
 	out, err := json.MarshalIndent(fields, "", "  ")
 	if err != nil {
 		return nil, err

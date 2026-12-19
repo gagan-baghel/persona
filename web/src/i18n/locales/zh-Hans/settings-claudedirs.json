@@ -13,5 +13,5 @@
   "delete": "删除",
   "input_placeholder": "~/.automation/* 或具体路径",
   "input_label": "屏蔽目录路径或通配符",
-  "offline_note": "这台电脑当前离线或 node 版本较旧，下方仅显示 hub 此前记录的目录，待其重新连接后会显示完整列表。"
+  "offline_note": "这台电脑当前离线或上面的 Persona 版本较旧，下方仅显示 Persona 服务器此前记录的目录，待其重新连接后会显示完整列表。"
 }

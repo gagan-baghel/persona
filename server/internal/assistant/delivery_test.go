@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -28,15 +30,6 @@ func TestJudgedDeliveryUsesStructuredFields(t *testing.T) {
 		if got := judgedDelivery(tc.state, tc.gate, tc.unblock); got != tc.want {
 			t.Errorf("judge state %q: got %+v, want %+v", tc.state, got, tc.want)
 		}
-	}
-}
-
-// deliveryOn turns assistant.done_needs_delivery on (it is off by default).
-func deliveryOn(t *testing.T, s *Service) {
-	t.Helper()
-	on := true
-	if _, err := s.updateSettings(context.Background(), func(v *Settings) error { v.DoneNeedsDelivery = &on; return nil }); err != nil {
-		t.Fatal(err)
 	}
 }
 

@@ -10,7 +10,7 @@ describe("BackgroundStallHint (#13744)", () => {
     const html = renderToStaticMarkup(<BackgroundStallHint session={{ ...working, background_stalled_since: new Date(Date.now() - 3 * 3600_000 - 60_000).toISOString() }} />);
     expect(html).toContain("data-bg-stalled");
     expect(html).toContain("后台命令已 3 小时无活动");
-    expect(html).toContain("当前状态仍计为「工作中」");
+    expect(html).toContain("当前状态仍计为「进行中」");
   });
   it("renders nothing without a stall or when the commands only wait", () => {
     expect(renderToStaticMarkup(<BackgroundStallHint session={working} />)).toBe("");

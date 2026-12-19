@@ -16,6 +16,15 @@ describe("voice frames from the extension", () => {
   it("falls back to protocol 1 and the default rates on odd fields", () => {
     const f = parseFrame(JSON.stringify({ type: "ready", protocol: "2", input_rate: -1, output_rate: 1e9 }));
     expect(f).toMatchObject({ type: "ready", ready: { protocol: 1, inputRate: 16000, outputRate: 24000, target: undefined } });
+    const subHz = parseFrame(JSON.stringify({ type: "ready", input_rate: 0.5, output_rate: 0.25, target: { machine_id: "   ", session_id: "s" } }));
+    expect(subHz).toMatchObject({ type: "ready", ready: { inputRate: 16000, outputRate: 24000, target: undefined } });
+  });
+
+  it("falls back to default rates when ready rates are below the 20 ms frame floor", () => {
+    const low = parseFrame(JSON.stringify({ type: "ready", input_rate: 24, output_rate: 10 }));
+    expect(low).toMatchObject({ type: "ready", ready: { inputRate: 16000, outputRate: 24000 } });
+    const floor = parseFrame(JSON.stringify({ type: "ready", input_rate: 49, output_rate: 50 }));
+    expect(floor).toMatchObject({ type: "ready", ready: { inputRate: 16000, outputRate: 50 } });
   });
 
   it("reads transcripts, an empty before as none", () => {
@@ -29,11 +38,15 @@ describe("voice frames from the extension", () => {
     expect(f).toEqual({ type: "run", run: { id: "voice-1", task: "fix lint", state: "refused", msgIDs: ["voice-1"], baseSeq: 812, startedAt: 1793872800123,
       code: "input_draft", message: "…", draft: "[⧉ Selected 3 lines from foo.go] fix it", clearable: "fix it" } });
     expect(parseFrame('{"type":"run","state":"done"}')).toEqual({ type: "other", name: "run" });
-    expect(parseFrame('{"type":"run","id":"r","started_at":"2026-11-06T10:00:00Z","clearable":""}')).toMatchObject({ run: { startedAt: "2026-11-06T10:00:00Z", clearable: undefined } });
+    expect(parseFrame('{"type":"run","id":"   ","state":"done"}')).toEqual({ type: "other", name: "run" });
+    expect(parseFrame('{"type":"run","id":"r","base_seq":-3,"started_at":"2026-11-06T10:00:00Z","clearable":""}')).toMatchObject({
+      run: { baseSeq: 0, startedAt: "2026-11-06T10:00:00Z", clearable: undefined },
+    });
   });
 
   it("reads ask, link, tool, clear and error frames", () => {
     expect(parseFrame('{"type":"ask","interaction_id":"ix1","state":"asking"}')).toEqual({ type: "ask", ask: { interactionID: "ix1", state: "asking", by: undefined } });
+    expect(parseFrame('{"type":"ask","interaction_id":"   ","state":"asking"}')).toEqual({ type: "other", name: "ask" });
     expect(parseFrame('{"type":"link","state":"paused"}')).toEqual({ type: "link", state: "paused" });
     expect(parseFrame('{"type":"tool","id":"t1","label":"Searching","done":false}')).toEqual({ type: "tool", id: "t1", label: "Searching", done: false });
     expect(parseFrame('{"type":"clear"}')).toEqual({ type: "clear" });
@@ -111,6 +124,9 @@ describe("recent turns", () => {
     expect(Array.from(line.text)).toHaveLength(300);
     expect(line.text.endsWith("…")).toBe(true);
     expect(cutLine("short", 300)).toBe("short");
+    expect(cutLine("short", 1)).toBe("…");
+    expect(cutLine("short", 0)).toBe("");
+    expect(cutLine("short", -2)).toBe("");
   });
 });
 
@@ -125,13 +141,20 @@ describe("runs and stamps", () => {
     expect(stampDate(1793872800123)).toBe(1793872800123);
     expect(stampDate("2026-11-06T10:00:00Z")).toBe(Date.parse("2026-11-06T10:00:00Z"));
     expect(stampDate("nope")).toBeUndefined();
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -5]) {
+      expect(stampDate(bad), String(bad)).toBeUndefined();
+    }
   });
 });
 
 describe("the socket's address", () => {
-  it("is ws or wss on the page's own origin and sub-path, with the token in the query", () => {
-    expect(voiceSocketURL({ protocol: "http:", host: "127.0.0.1:18660" }, "", "/extensions", "voice", "jd_a b")).toBe("ws://127.0.0.1:18660/api/v1/extensions/voice/ws?token=jd_a%20b");
-    expect(voiceSocketURL({ protocol: "https:", host: "hub.example.com" }, "/persona", "/plugins", "voice", "t")).toBe("wss://hub.example.com/persona/api/v1/plugins/voice/ws?token=t");
+  it("is ws or wss on the page's own origin and sub-path without embedding a token", () => {
+    expect(voiceSocketURL({ protocol: "http:", host: "127.0.0.1:18660" }, "", "/extensions", "voice")).toBe("ws://127.0.0.1:18660/api/v1/extensions/voice/ws");
+    expect(voiceSocketURL({ protocol: "https:", host: "hub.example.com" }, "/persona", "/plugins", "voice")).toBe("wss://hub.example.com/persona/api/v1/plugins/voice/ws");
+    expect(voiceSocketURL({ protocol: "https:", host: "hub.example.com" }, "/", "/extensions/", "voice")).toBe("wss://hub.example.com/api/v1/extensions/voice/ws");
+    expect(voiceSocketURL({ protocol: "https:", host: "hub.example.com" }, "persona/", "plugins/", "voice")).toBe("wss://hub.example.com/persona/api/v1/plugins/voice/ws");
+    expect(voiceSocketURL({ protocol: "https:", host: "hub.example.com" }, "", "/extensions", "voice", "assistant")).toBe("wss://hub.example.com/api/v1/extensions/voice/ws");
+    expect(voiceSocketURL({ protocol: "https:", host: "hub.example.com" }, "", "/extensions", "voice", "m-work")).toBe("wss://hub.example.com/api/v1/extensions/voice/ws?manager=m-work");
   });
 
   it("takes only path-safe extension ids", () => {

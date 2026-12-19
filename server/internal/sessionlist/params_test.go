@@ -165,3 +165,19 @@ func TestParseTodo(t *testing.T) {
 		}
 	}
 }
+
+func TestEnabledWithCountsAndIncludeArchived(t *testing.T) {
+	for _, key := range []string{"with_counts", "include_archived"} {
+		for _, val := range []string{"1", "0", "true", "false", "", "invalid"} {
+			v := url.Values{key: {val}}
+			if !Enabled(v) {
+				t.Errorf("Enabled(%v) = false, want true", v)
+			}
+		}
+		if _, err := Parse(url.Values{key: {"invalid"}}); err == nil {
+			t.Errorf("Parse(%s=invalid) succeeded, want invalid_query", key)
+		} else {
+			requireCode(t, err, "invalid_query")
+		}
+	}
+}

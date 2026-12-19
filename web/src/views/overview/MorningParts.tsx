@@ -6,14 +6,14 @@ import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 
 /** A section's head: its title, a count in the section's colour, a rule to the right, a link at the end. */
-export function Rule({ title, count, tone, link }: { title: string; count?: number | string; tone?: string; link?: { to: Route; label: string } }) {
+export function Rule({ title, count, tone, link }: { title: string; count?: number | string; tone?: string; link?: { to: Route; label: string; placementId?: string } }) {
   return (
     <div className="mb-3 flex items-center gap-2.5 text-tree-row">
       <h2 className="shrink-0 font-semibold text-ink-2">{title}</h2>
-      {count !== undefined && <span className={cx("font-semibold tabular-nums", tone ?? "text-ink-3")}>{count}</span>}
+      {count !== undefined && <span title={`${title}: ${count}`} className={cx("font-semibold tabular-nums", tone ?? "text-ink-3")}><span aria-hidden>{count}</span><span className="sr-only">{title}: {count}</span></span>}
       <span aria-hidden className="h-px min-w-4 flex-1 bg-line" />
       {link && (
-        <a href={href(link.to)} onClick={(e) => onLinkClick(e, link.to)} className="flex shrink-0 items-center gap-1 whitespace-nowrap text-ink-3 hover:text-ink-2">
+        <a data-ui-placement={link.placementId} href={href(link.to)} onClick={(e) => onLinkClick(e, link.to)} className="flex shrink-0 items-center gap-1 whitespace-nowrap text-ink-3 hover:text-ink-2">
           {link.label}
           <Icon name="arrowRight" size={11} stroke={2.2} />
         </a>

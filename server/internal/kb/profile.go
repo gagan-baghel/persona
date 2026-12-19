@@ -1,6 +1,7 @@
 package kb
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -120,33 +121,71 @@ func checkProfileRules(p *PersonProfile) error {
 
 // profiles are a person's profiles by writer (none: an empty map).
 func (s *Store) profiles(pid string) map[string]storedProfile {
-	out := map[string]storedProfile{}
-	_, _ = readJSON(s.path(KindPerson, pid, profilesFile), &out)
+	out, _ := s.readProfiles(pid)
 	return out
+}
+
+func (s *Store) readProfiles(pid string) (map[string]storedProfile, error) {
+	out := map[string]storedProfile{}
+	var fields map[string]json.RawMessage
+	if _, err := readRegularJSONStrict(s.path(KindPerson, pid, profilesFile), &fields); err != nil {
+		return nil, err
+	}
+	for writer, field := range fields {
+		if writer == replayMetadataKey {
+			continue
+		}
+		var profile storedProfile
+		if json.Unmarshal(field, &profile) == nil {
+			out[writer] = profile
+		}
+	}
+	return out, nil
 }
 
 // putProfile replaces writer's profile of person pid with p (removing it when p has no items) and answers the one it
 // replaced (nil for none). Under personMu, as the person's other files.
-func (s *Store) putProfile(pid, writer string, p *PersonProfile, now time.Time) (*PersonProfile, error) {
-	if writer == "" {
+func (s *Store) putProfile(pid, writer string, p *PersonProfile, now time.Time, replay ...replayMetadataEdit) (*PersonProfile, error) {
+	if writer == "" || writer == replayMetadataKey {
 		return nil, errors.New("a profile needs its writer")
 	}
 	s.personMu.Lock()
 	defer s.personMu.Unlock()
-	all := s.profiles(pid)
+	path := s.path(KindPerson, pid, profilesFile)
+	all := make(map[string]json.RawMessage)
+	if _, err := readRegularJSONStrict(path, &all); err != nil {
+		return nil, err
+	}
+	if all == nil {
+		return nil, ErrReplayCorruptReceipt
+	}
+	var replayEdit replayMetadataEdit
+	if len(replay) != 0 {
+		replayEdit = replay[0]
+	}
+	if applied, err := replayEdit.applied(all); err != nil || applied {
+		return nil, err
+	}
 	var before *PersonProfile
-	if old, ok := all[writer]; ok {
+	if raw, ok := all[writer]; ok {
+		var old storedProfile
+		if err := json.Unmarshal(raw, &old); err != nil {
+			return nil, err
+		}
 		before = &old.Profile
 	}
 	if p.Empty() {
-		if before == nil {
+		if before == nil && replayEdit.opID == "" {
 			return nil, nil
 		}
 		delete(all, writer)
 	} else {
-		all[writer] = storedProfile{Profile: cleanProfile(*p), At: now.UTC()}
+		all[writer], _ = json.Marshal(storedProfile{Profile: cleanProfile(*p), At: now.UTC()})
 	}
-	if err := writeJSON(s.path(KindPerson, pid, profilesFile), all); err != nil {
+	if err := replayEdit.mark(all); err != nil {
+		return before, err
+	}
+	if err := writeJSON(path, all); err != nil {
 		return before, err
 	}
 	s.notify(KindPerson, pid, "metadata")
@@ -260,8 +299,7 @@ func renderProfile(writer string, sp storedProfile) string {
 
 // profilesMarkdown is a person's profiles as summary.md shows them: the user's first, then the extensions' by name,
 // at most profilesShownMost bytes in all (a profile that would go past it is named, not shown).
-func (s *Store) profilesMarkdown(pid string) string {
-	all := s.profiles(pid)
+func profilesMarkdown(all map[string]storedProfile) string {
 	writers := make([]string, 0, len(all))
 	for w := range all {
 		writers = append(writers, w)

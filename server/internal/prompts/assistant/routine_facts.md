@@ -12,7 +12,9 @@ Persona 算好的事实（这次开跑时的快照，数字以此为准，别改
   - {{.Line}}{{if .Changed}}（改了：{{.Changed}}）{{end}}{{end}}
 {{if .LaterTotal}}- 可以晚点答的问题 {{.LaterTotal}} 件：Agent 留下的、不急的问题，列在早晚报的「可以晚点答」一节里。只说有几件，不要逐条再列，也不要替用户回答。
 {{end}}- 正在做的 {{.ProgressTotal}} 件{{range .Progress}}
-  - {{.Title}}{{if .Stage}}（阶段：{{.Stage}}）{{end}}{{end}}{{with .InboxWaiting}}
+  - {{.Title}}{{if .Stage}}（阶段：{{.Stage}}）{{end}}{{end}}{{with .TopicProgress}}
+{{if or (eq $.Language "en") (eq $.Language "English")}}- Conversation topic progress (fresh evidence-grounded deltas; changed/why are the organizer's words, while linked next actions and blockers are canonical facts; do not invent missing details):{{else if or (eq $.Language "ja") (eq $.Language "日本語") (eq $.Language "Japanese")}}- 会話トピックの進捗（新しい証拠に基づく差分。changed/why は整理結果の文、リンク済みの次の操作とブロッカーは正規の事実。不足している詳細を作らないこと）：{{else}}- 会话主题的新进展（changed/why 是整理出的原话；已关联待办的下一步和阻塞是系统算好的事实；缺的内容不要编）：{{end}}{{range .}}
+  - {{indent "  " . | chomp}}{{end}}{{end}}{{with .InboxWaiting}}
 - 收件箱里等对方超过一天的（只给你看，卡片、简报条目和推送里没有；即使上面有卡片，也要在回答里逐条提）：{{range .}}
   - {{.Title}}{{with .Who}}；在等：{{.}}{{end}}{{with .Next}}；下一步：{{.}}{{end}}{{end}}{{end}}{{with .InboxDue}}
 - 收件箱里今天到点的（含已经到点但还没回看的，以及看过 3 次没动静或到了再看时间的；同样只给你看，要在回答里逐条提）：{{range .}}

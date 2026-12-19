@@ -14,7 +14,7 @@ func TestSpaceRecordingIn(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	name := "2026-11-22-0b6f1c9e-3a52-4d1e-9a8f-2c4b5d6e7f80.md"
+	name := "2026-11-22-0e000000-0000-4000-8000-0000000000f8.md"
 	p := spaceRecordingParams{Dir: "unused", Slug: "qa-plain", Name: name, Content: "# Example\n\n[0:00] hello\n"}
 	if _, err := spaceRecordingIn(dir, p); err != nil {
 		t.Fatal(err)

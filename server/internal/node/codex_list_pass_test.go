@@ -85,11 +85,15 @@ func TestCodexListPassMatchesPerThreadLookups(t *testing.T) {
 	if rolloutPath(home, archive) == "" {
 		t.Fatal("the archived rollout must stay readable by id")
 	}
-	// Six rollouts in two directories: each directory resolved once, each rollout stat'ed once, and nothing else
-	// stat'ed: no App-history transcript for a chat whose rollout is its transcript (#5970). The App's paginated
-	// threads are looked up once for the home, not once a row.
-	if len(pass.real) != 2 || len(pass.stats) != 6 {
-		t.Fatalf("the pass resolved %d directories and stat'ed %d files, want 2 and 6 (the rollouts)", len(pass.real), len(pass.stats))
+	// Six rollouts in two directories: codexPathArchived compares directory identity via os.SameFile on
+	// pass.stat (zero EvalSymlinks on day or archived directories), codexSharedRemoteIn resolves the home once
+	// via pass.real, and nothing else is stat'ed (no App-history transcript for a chat whose rollout is its
+	// transcript, #5970). The App's paginated threads are looked up once for the home, not once a row.
+	if len(pass.real) != 1 || len(pass.stats) != 8 {
+		t.Fatalf("the pass resolved %d paths and stat'ed %d paths, want 1 (the home) and 8 (6 rollouts + 2 dirs)", len(pass.real), len(pass.stats))
+	}
+	if _, ok := pass.real[canonicalCodexHome(home, n.home)]; !ok {
+		t.Fatalf("expected pass.real to contain only the canonical Codex home, got %v", pass.real)
 	}
 	if len(pass.paginated) != 1 {
 		t.Fatalf("the pass looked up paginated threads for %d homes, want 1", len(pass.paginated))

@@ -8,12 +8,14 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import signal
 from pathlib import Path
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -35,6 +37,7 @@ class DevelopmentFixtures(unittest.TestCase):
                                           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
         self.env.start()
         self.addCleanup(self.env.stop)
+        self.nice = self.enterContext(patch.object(os, "nice", create=True))
 
     def tool(self, name, source):
         path = self.bin / name
@@ -42,16 +45,27 @@ class DevelopmentFixtures(unittest.TestCase):
         path.chmod(0o755)
         return str(path)
 
-    def git(self, *args):
-        return subprocess.check_output(["git", "-C", str(self.repo), *args], text=True, stderr=subprocess.DEVNULL).strip()
+    def git(self, *args, cwd=None):
+        return subprocess.check_output(["git", "-C", str(cwd or self.repo), *args], text=True, stderr=subprocess.DEVNULL).strip()
 
-    def test_project_main_and_fixed_compile_candidate(self):
+    def build_fixture(self):
         self.repo = self.root / "remote"
         self.repo.mkdir()
         self.git("init", "-b", "main")
         self.git("config", "user.name", "Fixture")
         self.git("config", "user.email", "fixture@example.com")
-        for relative, content in {"server/build-tags.txt":"public", "web/package.json":"{}"}.items():
+        self.inputs = {
+            "server/build-tags.txt": "public", "web/package.json": "{}", "config.example.json": "{}",
+            "server/internal/upgrade/hub-preflight.json": "not a compiled declaration",
+            "scripts/privacy_check.py": (ROOT / "scripts/privacy_check.py").read_text(),
+            "sdk/go/go.mod": "module example.com/fixture", "browser-extension/runtime-files.json": "[]",
+            "spec/desktop-bridge.d.ts": "export {}", "spec/fixtures/example.json": "{}",
+            "schema/configuration/example.json": "{}", "schema/extension/view.schema.json": "{}",
+            "integrations/runtime-sdk/index.js": "export {}", "integrations/claude-code-plugin/plugin.json": "{}",
+        }
+        self.omitted = {f"{name}/unused": name for name in ("apple", "android", "harmony", "native", "docs")}
+        self.omitted["sdk/examples/sample/go.mod"] = "module example.com/sample"
+        for relative, content in (self.inputs | self.omitted).items():
             file = self.repo / relative
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text(content)
@@ -63,6 +77,38 @@ class DevelopmentFixtures(unittest.TestCase):
         repository = patch.object(webdev, "REPOSITORY", self.repo.as_uri())
         repository.start()
         self.addCleanup(repository.stop)
+        self.trace = self.root / "compile.jsonl"
+        os.environ["FIXTURE_TRACE"] = str(self.trace)
+        self.addCleanup(os.environ.pop, "FIXTURE_TRACE", None)
+        fixture = '''import json, os, pathlib, subprocess, sys
+args = sys.argv[1:]
+with open(os.environ['FIXTURE_TRACE'], 'a') as log: log.write(json.dumps([pathlib.Path(sys.argv[0]).name, args])+'\\n')
+if pathlib.Path(sys.argv[0]).name == 'npm' and args == ['run', 'build:development'] and pathlib.Path.cwd().name == 'web':
+    subprocess.check_call([sys.executable, '../scripts/privacy_check.py'])
+    pathlib.Path('dist').mkdir(); pathlib.Path('dist/index.html').write_text('fixture web')
+if pathlib.Path(sys.argv[0]).name == 'go' and args[0] == 'build':
+    output = pathlib.Path(args[args.index('-o')+1])
+    if output.name == 'personad-linux-amd64':
+        declaration = {"protocol": 3, "min_client_protocol": 2, "min_app_build": 9,
+                       "hub_preflight": {"format": 1, "client": {"min_client_protocol": 2, "min_app_build": 9}}}
+        output.write_text('#!/bin/sh\\n[ "$*" = "hub preflight --export" ] || exit 2\\necho ' + repr(json.dumps(declaration)) + '\\n')
+        output.chmod(0o700)
+    else:
+        output.write_text(subprocess.check_output(['git','rev-parse','HEAD'], text=True))
+if args == ['tool', 'dist', 'list']:
+    print('linux/amd64', 'linux/riscv64', 'darwin/arm64', 'windows/amd64', sep=chr(10))
+'''
+        self.tool("go", fixture)
+        self.tool("npm", fixture)
+
+    def assert_fast_gzip(self, path, expected_hash):
+        data = path.read_bytes()
+        self.assertEqual(hashlib.sha256(data).hexdigest(), expected_hash)
+        self.assertEqual(data[8], 4, f"{path.name} should use the fastest gzip level (XFL)")
+        return gzip.decompress(data)
+
+    def test_project_main_and_fixed_compile_candidate(self):
+        self.build_fixture()
         resolve_work = self.root/"resolve"
         resolve_work.mkdir()
         selected = webdev.resolve({"work": str(resolve_work)})
@@ -71,59 +117,144 @@ class DevelopmentFixtures(unittest.TestCase):
         (self.repo / "newer").write_text("remote advanced after checking")
         self.git("add", ".")
         self.git("commit", "-m", "Second fixture")
-        trace = self.root / "compile.jsonl"
-        os.environ["FIXTURE_TRACE"] = str(trace)
-        self.addCleanup(os.environ.pop, "FIXTURE_TRACE", None)
-        fixture = '''import json, os, pathlib, subprocess, sys
-args = sys.argv[1:]
-with open(os.environ['FIXTURE_TRACE'], 'a') as log: log.write(json.dumps([pathlib.Path(sys.argv[0]).name, args])+'\\n')
-if pathlib.Path(sys.argv[0]).name == 'npm' and args == ['run', 'build:development'] and pathlib.Path.cwd().name == 'web':
-    pathlib.Path('dist').mkdir(); pathlib.Path('dist/index.html').write_text('fixture web')
-if pathlib.Path(sys.argv[0]).name == 'go' and args[0] == 'build':
-    pathlib.Path(args[args.index('-o')+1]).write_text(subprocess.check_output(['git','rev-parse','HEAD'], text=True))
-if args == ['tool', 'dist', 'list']:
-    print('linux/amd64', 'linux/riscv64', 'darwin/arm64', 'windows/amd64', sep=chr(10))
-'''
-        self.tool("go", fixture)
-        self.tool("npm", fixture)
         work = self.root / "build"
         work.mkdir()
         events = []
-        with patch.object(webdev, "HISTORY_LIMIT", 1):
-            built = webdev.build({"platforms":["linux-amd64", "linux-riscv64", "darwin-arm64", "windows-amd64"], "work":str(work), "candidate":selected,
+        with patch.object(webdev, "HISTORY_LIMIT", 1), patch.object(sys, "platform", "linux"):
+            built = webdev.build({"platforms":["linux-amd64", "linux-riscv64", "darwin-arm64"],
+                                  "manager_platforms":["windows-amd64"], "work":str(work), "candidate":selected,
                                   "version":"web-dev-fixture", "build":202611130001, "platform":"linux-amd64"},
                                  webdev.Progress("building", events.append))
         self.assertEqual(list(dict.fromkeys(event["step"] for event in events)),
                          ["fetch", "npm_install", "web_build", "runtime_packages", "go_build", "manifest"])
         targets = [event for event in events if event.get("item_label")]
         self.assertEqual(targets[0]["item_label"], "personad (darwin-arm64)")
-        self.assertEqual((targets[0]["item_done"], targets[0]["item_total"]), (0, 13))
+        self.assertEqual((targets[0]["item_done"], targets[0]["item_total"]), (0, 11))
         self.assertNotIn(str(self.root), json.dumps(events))
         self.assertEqual(built["ancestors"], [selected["commit"]])
         self.assertEqual(subprocess.check_output(["git", "-C", str(work/"source"), "rev-list", "--count", "HEAD"], text=True).strip(), "1")
-        self.assertEqual((work / "personad-linux-amd64").read_text().strip(), selected["commit"])
+        self.assertEqual((work / "persona-hub-linux-amd64").read_text().strip(), selected["commit"])
         self.assertNotEqual(selected["commit"], self.git("rev-parse", "HEAD"))
         self.assertEqual({p.name for p in Path(built["artifacts"]).glob("*.gz")}, {
             "personad-linux-amd64.gz", "personad-darwin-arm64.gz", "personad-windows-amd64.exe.gz",
             "persona-node-linux-amd64.gz", "persona-node-darwin-arm64.gz", "persona-node-windows-amd64.exe.gz",
-            "persona-manager-linux-amd64.gz", "persona-manager-darwin-arm64.gz", "persona-manager-windows-amd64.exe.gz",
-            "personad-linux-riscv64.gz", "persona-node-linux-riscv64.gz", "persona-manager-linux-riscv64.gz",
+            "persona-manager-linux-amd64.gz", "persona-manager-windows-amd64.exe.gz",
+            "personad-linux-riscv64.gz", "persona-node-linux-riscv64.gz",
             "persona-hub-linux-amd64.gz"})
         artifacts = Path(built["artifacts"])
         manifest = json.loads((artifacts / "manifest.json").read_text())
+        self.assertEqual(set(manifest["programs"]["persona-manager"]), {"linux-amd64", "windows-amd64"})
+        self.assertEqual(set(manifest["programs"]["persona-hub"]), {"linux-amd64"})
+        self.assertEqual(set(manifest["files"]), set(manifest["nodes"]["persona-node"]))
+        self.assertEqual((manifest["protocol"], manifest["min_client_protocol"], manifest["min_app_build"]), (3, 2, 9))
+        self.assertEqual(manifest["hub_preflight"], {"format": 1, "client": {"min_client_protocol": 2, "min_app_build": 9}})
         self.assertEqual((manifest["commit"], manifest["version"], manifest["build"]),
                          (selected["commit"], "web-dev-fixture", 202611130001))
         for files in (manifest["files"], *manifest["nodes"].values(), *manifest["programs"].values()):
             for entry in files.values():
-                archive = (artifacts / entry["name"]).read_bytes()
-                self.assertEqual(entry["size"], len(archive))
-                self.assertEqual(entry["sha256"], hashlib.sha256(archive).hexdigest())
-                self.assertEqual(entry["binary_sha256"], hashlib.sha256(gzip.decompress(archive)).hexdigest())
-        commands = [json.loads(line) for line in trace.read_text().splitlines()]
+                archive = artifacts / entry["name"]
+                self.assertEqual(entry["size"], archive.stat().st_size)
+                unpacked = self.assert_fast_gzip(archive, entry["sha256"])
+                self.assertEqual(unpacked, (work / archive.stem).read_bytes())
+                self.assertEqual(entry["binary_sha256"], hashlib.sha256(unpacked).hexdigest())
+        commands = [json.loads(line) for line in self.trace.read_text().splitlines()]
         self.assertFalse(any("test" in args or "vet" in args for _, args in commands))
         self.git("branch", "-m", "other")
         with self.assertRaisesRegex(ValueError, "project main branch"):
             webdev.resolve({"work": str(resolve_work)})
+
+    def build_head(self, name):
+        work = self.root / name
+        work.mkdir()
+        commit = self.git("rev-parse", "HEAD")
+        built = webdev.build({"platforms": [], "work": str(work), "candidate": {"commit": commit},
+                              "version": "web-dev-fixture", "build": 202611130001, "platform": "linux-amd64"})
+        expected = self.git("rev-list", f"--max-count={webdev.HISTORY_LIMIT}", commit).splitlines()
+        self.assertEqual(built["ancestors"], expected)
+        self.assertEqual((work / "persona-hub-linux-amd64").read_text().strip(), commit)
+        return work / "source"
+
+    @patch.object(webdev, "HISTORY_LIMIT", 2)
+    def test_build_reuses_sparse_cache_and_advances_history(self):
+        self.build_fixture()
+        self.git("config", "uploadpack.allowFilter", "true")
+        self.git("config", "uploadpack.allowAnySHA1InWant", "true")
+        first = self.build_head("build-first")
+        cache = self.root / "repo-cache.git"
+        self.assertEqual(self.git("rev-parse", "--is-bare-repository", cwd=cache), "true")
+        self.assertEqual(self.git("rev-parse", "--is-inside-work-tree", cwd=first), "true")
+        self.assertEqual(self.git("config", "core.sparseCheckout", cwd=first), "true")
+        self.assertEqual(self.git("config", "core.sparseCheckoutCone", cwd=first), "true")
+        for path, content in self.inputs.items():
+            self.assertEqual((first / path).read_text(), content)
+        objects = self.git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)", cwd=cache).splitlines()
+        for path in self.omitted:
+            self.assertFalse((first / path).exists())
+            self.assertNotIn(self.git("rev-parse", "HEAD:" + path), objects)
+        (first / "web/node_modules").mkdir()
+        (first / "server/build-tags.txt").write_text("dirty")
+        (self.repo / "web/package.json").write_text('{"version":"2"}')
+        self.git("commit", "-am", "Advance main")
+        packets = self.root / "fetch.trace"
+        with patch.dict(os.environ, GIT_TRACE_PACKET=str(packets)):
+            second = self.build_head("build-second")
+        self.assertEqual((second / "web/package.json").read_text(), '{"version":"2"}')
+        self.assertEqual((second / "server/build-tags.txt").read_text(), "public")
+        self.assertFalse((second / "web/node_modules").exists())
+        trace = packets.read_text()
+        self.assertIn("have " + self.git("rev-parse", "HEAD^"), trace)
+        self.assertNotIn("want " + self.git("rev-parse", "HEAD:server/build-tags.txt"), trace)
+
+    def test_sparse_build_checks_privacy_of_materialized_inputs(self):
+        self.build_fixture()
+        config = self.root / "config"
+        (config / "persona").mkdir(parents=True)
+        (config / "persona/private-words.txt").write_text("fixtureprivateword\n")
+        (self.repo / "web/package.json").write_text('{"name":"fixtureprivateword"}')
+        self.git("commit", "-am", "Add a private build input")
+        with patch.dict(os.environ, XDG_CONFIG_HOME=str(config)), self.assertRaises(subprocess.CalledProcessError) as failed:
+            self.build_head("build-private")
+        self.assertEqual(failed.exception.cmd, ["npm", "run", "build:development"])
+
+    @patch.object(webdev, "HISTORY_LIMIT", 1)
+    def test_fetch_failure_preserves_warm_cache(self):
+        self.build_fixture()
+        self.git("config", "uploadpack.allowFilter", "true")
+        self.git("config", "uploadpack.allowAnySHA1InWant", "true")
+        commit = self.git("rev-parse", "HEAD")
+        work = self.root / "first"
+        work.mkdir()
+        webdev.prepare_source(work, commit)
+        shutil.rmtree(work)
+        self.repo.rename(self.root / "offline")
+        work = self.root / "second"
+        work.mkdir()
+        with self.assertRaises(subprocess.CalledProcessError) as failed:
+            webdev.prepare_source(work, commit)
+        self.assertIn("fetch", failed.exception.cmd)
+        cache = self.root / "repo-cache.git"
+        self.assertEqual(self.git("rev-parse", "--verify", "refs/heads/candidate", cwd=cache), commit)
+
+    def test_build_replaces_invalid_and_broken_cache(self):
+        self.build_fixture()
+        cache = self.root / "repo-cache.git"
+        self.git("init", str(cache))
+        source = self.build_head("build-invalid")
+        self.assertEqual(self.git("rev-parse", "--is-bare-repository", cwd=cache), "true")
+        shutil.rmtree(source.parent)
+        (cache / "shallow").write_text("corrupt\n")
+        self.build_head("build-recovered")
+        self.assertEqual(self.git("rev-parse", "--is-bare-repository", cwd=cache), "true")
+        self.assertEqual(self.git("rev-parse", "--verify", "refs/heads/candidate", cwd=cache),
+                         self.git("rev-parse", "HEAD"))
+
+    def test_build_priority_is_best_effort(self):
+        self.build_fixture()
+        self.nice.side_effect = PermissionError("priority change denied")
+        self.build_head("denied")
+        self.nice.assert_called_once_with(10)
+        with patch.object(os, "nice", None):
+            self.build_head("unsupported")
 
     def history_fixture(self):
         runtime = self.root / "runtime"
@@ -217,6 +348,67 @@ if args == ['tool', 'dist', 'list']:
             time.sleep(.01)
         self.fail("timed out waiting for " + path.name)
 
+    def wait_pid_file(self, path, process):
+        """Wait until a helper has actually written its pid.
+
+        The synthetic blocker creates the file and only then writes the pid; under a loaded runner the file can be
+        observed between creation and the write, so a bare exists() wait followed by read_text() can see an empty
+        file (CI failure: int('')).
+        """
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                pid = int(path.read_text().strip())
+                if pid > 0:
+                    return pid
+            except (FileNotFoundError, ValueError):
+                pass
+            if process.poll() is not None:
+                self.fail("helper exited before " + path.name)
+            time.sleep(.01)
+        self.fail("timed out waiting for a pid in " + path.name)
+
+    def test_cancellation_is_not_swallowed_while_waiting_for_a_child(self):
+        # interrupt() unwinds by raising from the signal handler and ignores any
+        # later signal, so code that catches OSError must not see the exception:
+        # selectors drop an InterruptedError while run() reads a child's output
+        # on every Python, and so does Python 3.15's kqueue wait on macOS (#30000).
+        handlers = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+        self.addCleanup(lambda: [signal.signal(s, h) for s, h in handlers.items()])
+        main = threading.main_thread().ident
+        for output in (True, False):
+            with self.subTest(output=output):
+                ready = self.root / f"ready-{output}"
+                child = self.tool(f"linger-{output}", f'''import os, pathlib, signal, time
+signal.signal(signal.SIGINT, lambda *_: os._exit(0))
+pathlib.Path({str(ready)!r} + ".tmp").write_text(str(os.getpid()))
+os.replace({str(ready)!r} + ".tmp", {str(ready)!r})
+time.sleep(5)
+''')
+
+                def cancel():
+                    deadline = time.monotonic() + 5
+                    while not ready.exists() and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    time.sleep(.2)  # Past Popen's deferred cancellation and into the wait.
+                    signal.pthread_kill(main, signal.SIGINT)
+
+                for s in handlers:
+                    signal.signal(s, webdev.interrupt)
+                sender = threading.Thread(target=cancel)
+                started = time.monotonic()
+                sender.start()
+                try:
+                    with self.assertRaises(Exception) as caught:
+                        webdev.run([child], output=output)
+                finally:
+                    sender.join()
+                self.assertLess(time.monotonic() - started, 4, "cancellation waited for the child to exit")
+                self.assertNotIsInstance(caught.exception, OSError, "code that catches OSError would swallow it")
+                self.assertEqual(webdev.backup_failure_reason(caught.exception), "interrupted")
+                with self.assertRaises(ProcessLookupError):
+                    os.killpg(int(ready.read_text()), 0)
+
     def test_cancellation_resumes_writers_and_reaps_child_group(self):
         for phase, cancel_signal in (("quiesce", signal.SIGINT), ("dump", signal.SIGTERM),
                                      ("resume", signal.SIGINT), ("failed-resume", signal.SIGINT),
@@ -260,10 +452,13 @@ pathlib.Path({str(resumed)!r}).touch()
                         try:
                             process.stdin.write(json.dumps(request))
                             process.stdin.close()
-                            self.wait_file(entered, process)
+                            if phase == "resume":
+                                # The resume hook only touches the file as a signal; it never writes a pid.
+                                self.wait_file(entered, process)
+                            else:
+                                child_group = self.wait_pid_file(entered, process)
                             if phase != "resume":
-                                child_group = int(entered.read_text())
-                            process.send_signal(cancel_signal)
+                                process.send_signal(cancel_signal)
                             if phase == "resume":
                                 time.sleep(.05)
                                 process.send_signal(signal.SIGTERM)
@@ -313,8 +508,12 @@ pathlib.Path({str(resumed)!r}).touch()
         manifest = webdev.verify(snapshots[-1])
         self.assertEqual(manifest["databases"], 1)
         self.assertEqual(json.loads((snapshots[-1]/"effective-databases.json").read_text()),["effective-fixture-database"])
-        self.assertIn("personad",manifest["programs"])
-        with tarfile.open(snapshots[-1]/"files.tar.gz") as archive:
+        program = manifest["programs"]["personad"]
+        unpacked = self.assert_fast_gzip(snapshots[-1] / program["file"], manifest["files"][program["file"]])
+        self.assertEqual(unpacked, Path(request["executables"]["personad"]).read_bytes())
+        self.assertEqual(hashlib.sha256(unpacked).hexdigest(), program["sha256"])
+        history = self.assert_fast_gzip(snapshots[-1] / "files.tar.gz", manifest["files"]["files.tar.gz"])
+        with tarfile.open(fileobj=io.BytesIO(history), mode="r:") as archive:
             self.assertEqual(archive.extractfile("root-0/data/history.txt").read(), b"synthetic history")
             self.assertEqual(archive.extractfile("root-0/secret.key").read(), b"fixture-key")
             self.assertEqual(archive.extractfile("root-0/web/index.html").read(), b"saved web override")
@@ -387,19 +586,74 @@ pathlib.Path({str(resumed)!r}).touch()
                     self.assertEqual((restored / name).read_bytes(), (runtime / name).read_bytes())
                 self.assertEqual((snapshot / "database-0.dump").read_bytes()[5:], (self.root / "database.json").read_bytes())
 
+    def test_absolute_symlink_containment_through_symlinked_parent(self):
+        # macOS resolves the default TMPDIR through /var -> /private/var; a Linux CI
+        # TMPDIR usually has no such link, so build the same parent-link layout explicitly.
+        request = self.history_fixture()
+        real_area = self.root / "real-area"
+        real_area.mkdir()
+        (self.root / "runtime").rename(real_area / "runtime")
+        link_area = self.root / "link-area"
+        link_area.symlink_to(real_area)
+        runtime = link_area / "runtime"
+        request["runtime"] = str(runtime)
+
+        previous = runtime / "web.prev"
+        active = previous / "active"
+        active.mkdir(parents=True)
+        (active / "index.html").write_text("active web override")
+        (previous / "current").symlink_to(active.name)
+        (runtime / "web").rename(runtime / "unused-web")
+        (runtime / "web").symlink_to(previous / "current")
+
+        receipt = webdev.snapshot(request)
+        snapshot = runtime / "update" / "development-backups" / receipt["id"]
+        destination = self.root / "symlinked-parent"
+        webdev.extract_history(snapshot, destination)
+        restored_web = destination / "root-0" / "web"
+        self.assertEqual(os.readlink(restored_web), "web.prev/active")
+        self.assertEqual((restored_web / "index.html").read_text(), "active web override")
+
+        # An absolute link whose resolved target leaves the resolved history root is still
+        # rejected, even when its text spells the symlinked parent prefix. The link must
+        # live under a declared subtree (runtime/data) to be traversed by history_entries.
+        outside = self.root / "outside-target"
+        outside.mkdir()
+        (outside / "secret").write_text("outside")
+        evil_link = runtime / "data" / "evil-link"
+        evil_link.parent.mkdir(parents=True, exist_ok=True)
+        evil_link.symlink_to(outside)
+        with self.assertRaises(webdev.BackupValidationError) as caught:
+            webdev.snapshot(request)
+        self.assertIn("outside its history root", str(caught.exception))
+
+        # A cancelled ".." spelling is rejected on canonical-spelling grounds even though
+        # resolving it would land inside the root.
+        dotdot_link = runtime / "data" / "dotdot-link"
+        dotdot_link.symlink_to(str(runtime) + "/data/../data/history.txt")
+        with self.assertRaises(webdev.BackupValidationError) as caught_dotdot:
+            webdev.snapshot(request)
+        self.assertIn("non-canonical", str(caught_dotdot.exception))
+
     def test_runtime_allowlist_prunes_excluded_and_undeclared_subtrees(self):
         request = self.history_fixture()
         runtime = Path(request["runtime"])
         excluded = (
             "task-workspaces/task/git/repo.git/objects/pack/tmp_pack_fixture", "repos/mirror/data",
+            "task-workspaces/stores/repo.git/objects/pack/pack-fixture.pack",
             "runtime-packages/bridge/assets", "cache/thumb", "logs/old", "run/pid", "hub.log.1",
-            "node-attach.sock", "shell.lock", "resident.run", "backups/old.tar", "releases/dist",
-            "update/development/old", "future-feature/large-file", "unknown.json", "docker/unrelated/state",
+            "finished-terminal-tails/example.txt",
+            "node-attach.sock", "runtime.pipe", "runtime.pipe.tmp-fixture", "shell.lock", "resident.run", "backups/old.tar", "releases/dist",
+            "update/development/repo-cache.git/objects/pack/fixture.pack", "update/development/repo-cache.lock",
+            "future-feature/large-file", "unknown.json", "docker/unrelated/state",
+            "controlled-upgrade/attempt.json", "managers/assistant/controlled-upgrade/attempt.json",
             "assistant-m-added-feature/unrelated", "tracks-m-abcdex/unrelated",
             "extensions/cache/packages/cached", "extensions/run/worker/state", "data/.search/index",
             "managers/assistant/cache/remote-images/image", "managers/assistant/manager.log",
             "managers/assistant/.manager-update.lock", "data/.lock",
+            "managers/assistant/update/development-manager/retry.json",
             "uploads/terminal/expired", "uploads/snapshots/earlier-backup", "net-expose.json",
+            "kiro-runtime/identities/native.json",
         )
         for name in excluded:
             path = runtime / name
@@ -426,7 +680,10 @@ pathlib.Path({str(resumed)!r}).touch()
         self.assertEqual(manifest["backup_policy_version"], webdev.BACKUP_POLICY_VERSION)
         self.assertIn("web/", manifest["backup_scope"]["runtime_paths"])
         self.assertIn("task-workspaces/", manifest["backup_scope"]["runtime_exclusions"])
+        self.assertIn("finished-terminal-tails/", manifest["backup_scope"]["runtime_exclusions"])
         self.assertIn(".search/", manifest["backup_scope"]["knowledge_exclusions"])
+        self.assertIn("outbound_compose.jsonl*", manifest["backup_scope"]["knowledge_exclusions"])
+        self.assertIn("outbound_doc_writes.jsonl*", manifest["backup_scope"]["knowledge_exclusions"])
         with tarfile.open(snapshot / "files.tar.gz") as archive:
             names = set(archive.getnames())
             self.assertEqual(archive.extractfile("root-0/uploads/image").read(), b"stored upload")
@@ -440,6 +697,8 @@ pathlib.Path({str(resumed)!r}).touch()
         files = ("extensions/installed/example.json", "extensions/cache/package",
                  "task-workspaces/task/pack", "new-workspace/note", "docker/db-password",
                  "docker/unrelated/state", "data/.search/index", "uploads/terminal/paste",
+                 "data/outbound_compose.jsonl", "data/outbound_compose.jsonl.1",
+                 "data/outbound_doc_writes.jsonl", "data/outbound_doc_writes.jsonl.1",
                  "data/recordings/meeting/attachments/audio/segment", "tls/hub.key")
         for name in files:
             file = runtime / name
@@ -491,7 +750,16 @@ pathlib.Path({str(resumed)!r}).touch()
             self.assertEqual(extensions["cache"]["purpose_key"], "extension_cache")
             self.assertTrue(extensions["installed"]["included"])
             self.assertEqual(extensions["installed"]["purpose_key"], "extensions")
-            self.assertFalse(browse("data")[1][".search"]["included"])
+            data_entries = browse("data")[1]
+            self.assertFalse(data_entries[".search"]["included"])
+            self.assertFalse(data_entries["outbound_compose.jsonl"]["included"])
+            self.assertEqual(data_entries["outbound_compose.jsonl"]["purpose_key"], "outbound_compose_telemetry")
+            self.assertFalse(data_entries["outbound_compose.jsonl.1"]["included"])
+            self.assertEqual(data_entries["outbound_compose.jsonl.1"]["purpose_key"], "outbound_compose_telemetry")
+            self.assertFalse(data_entries["outbound_doc_writes.jsonl"]["included"])
+            self.assertEqual(data_entries["outbound_doc_writes.jsonl"]["purpose_key"], "outbound_doc_write_ledger")
+            self.assertFalse(data_entries["outbound_doc_writes.jsonl.1"]["included"])
+            self.assertEqual(data_entries["outbound_doc_writes.jsonl.1"]["purpose_key"], "outbound_doc_write_ledger")
             tree, meeting = browse("data/recordings/meeting/attachments")
             self.assertEqual(tree["parent"], "data/recordings/meeting")
             self.assertEqual(tree["breadcrumbs"][-1], {"name": "attachments", "path": tree["path"]})
@@ -649,8 +917,10 @@ pathlib.Path({str(resumed)!r}).touch()
             steps.append(step)
             if step in ("database_dump", "archive_files", "resume_writers"):
                 self.assertEqual(events.read_text().splitlines(), ["pause"])
+                self.nice.assert_not_called()
             if step in ("archive_programs", "verify_snapshot"):
                 self.assertEqual(events.read_text().splitlines(), ["pause", "resume"])
+                self.nice.assert_called_once_with(10)
         webdev.snapshot(request, webdev.Progress("backing_up", observe))
         self.assertEqual(steps, ["preflight", "quiesce", "database_dump", "archive_files", "resume_writers",
                                  "archive_programs", "verify_snapshot"])
@@ -662,8 +932,8 @@ pathlib.Path({str(resumed)!r}).touch()
         def interrupt(*args):
             self.assertEqual((self.root / "events").read_text().splitlines(), ["pause", "resume"] * 2)
             self.assertFalse((store / "coordination-pending.json").exists())
-            raise InterruptedError()
-        with patch.object(webdev, "archive_programs", interrupt), self.assertRaises(InterruptedError):
+            raise webdev.Cancelled()
+        with patch.object(webdev, "archive_programs", interrupt), self.assertRaises(webdev.Cancelled):
             webdev.snapshot(request)
         self.assertEqual(list(store.glob("snapshot-*")), [store / first["id"]])
         self.assertFalse(list(store.glob(".incomplete-*")))
@@ -1106,6 +1376,68 @@ else: raise SystemExit(3)
                         self.assertEqual((restored_kb / rel).read_bytes(), body)
                     self.assertFalse((restored_kb / f"recordings/{rec_id}/attachments/audio").exists())
                     self.assertFalse((restored_kb / "recordings/sample-meeting/attachments/audio").exists())
+                finally:
+                    self.root = previous_root
+
+    def test_snapshot_excludes_outbound_compose_telemetry_from_knowledge_bases(self):
+        for layout in ("default", "external-kb", "extra-manager"):
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory(dir=self.root) as directory:
+                previous_root = self.root
+                self.root = Path(directory)
+                try:
+                    request = self.history_fixture()
+                    runtime = Path(request["runtime"])
+                    if layout == "default":
+                        kb = runtime / "data"
+                        root_prefix = "root-0/data"
+                    elif layout == "external-kb":
+                        kb = self.root / "external-kb"
+                        kb.mkdir()
+                        manager_dir = runtime / "managers/assistant"
+                        manager_dir.mkdir(parents=True)
+                        (manager_dir / "manager.json").write_text(json.dumps({"kb_dir": str(kb)}))
+                        root_prefix = None
+                    else:
+                        extra_mgr = runtime / "managers/m-extra"
+                        extra_mgr.mkdir(parents=True)
+                        (extra_mgr / "manager.json").write_text(json.dumps({"database_url": "extra-db"}))
+                        kb = extra_mgr / "data"
+                        root_prefix = "root-0/managers/m-extra/data"
+
+                    kb.mkdir(parents=True, exist_ok=True)
+                    for name in ("outbound_compose.jsonl", "outbound_compose.jsonl.1", "outbound_doc_writes.jsonl", "outbound_doc_writes.jsonl.1"):
+                        (kb / name).write_text('{"mode":"shadow","outcome":"composed"}\n')
+                    nested = kb / "notes/outbound_compose.jsonl"
+                    nested.parent.mkdir(parents=True, exist_ok=True)
+                    nested.write_bytes(b"user note with matching basename")
+                    nested_doc = kb / "notes/outbound_doc_writes.jsonl"
+                    nested_doc.write_bytes(b"user doc ledger note kept")
+
+                    receipt = webdev.snapshot(request)
+                    snapshot = runtime / "update/development-backups" / receipt["id"]
+                    manifest = webdev.verify(snapshot)
+                    self.assertIn("outbound_compose.jsonl*", manifest["backup_scope"]["knowledge_exclusions"])
+                    self.assertIn("outbound_doc_writes.jsonl*", manifest["backup_scope"]["knowledge_exclusions"])
+                    with tarfile.open(snapshot / "files.tar.gz") as archive:
+                        names = set(archive.getnames())
+                    if root_prefix is None:
+                        root_prefix = f"root-{manifest['roots'].index(str(kb.resolve()))}"
+                    self.assertNotIn(f"{root_prefix}/outbound_compose.jsonl", names)
+                    self.assertNotIn(f"{root_prefix}/outbound_compose.jsonl.1", names)
+                    self.assertNotIn(f"{root_prefix}/outbound_doc_writes.jsonl", names)
+                    self.assertNotIn(f"{root_prefix}/outbound_doc_writes.jsonl.1", names)
+                    self.assertIn(f"{root_prefix}/notes/outbound_compose.jsonl", names)
+                    self.assertIn(f"{root_prefix}/notes/outbound_doc_writes.jsonl", names)
+
+                    destination = self.root / "extracted"
+                    webdev.extract_history(snapshot, destination)
+                    restored_kb = destination / root_prefix
+                    self.assertFalse((restored_kb / "outbound_compose.jsonl").exists())
+                    self.assertFalse((restored_kb / "outbound_compose.jsonl.1").exists())
+                    self.assertFalse((restored_kb / "outbound_doc_writes.jsonl").exists())
+                    self.assertFalse((restored_kb / "outbound_doc_writes.jsonl.1").exists())
+                    self.assertEqual((restored_kb / "notes/outbound_compose.jsonl").read_bytes(), b"user note with matching basename")
+                    self.assertEqual((restored_kb / "notes/outbound_doc_writes.jsonl").read_bytes(), b"user doc ledger note kept")
                 finally:
                     self.root = previous_root
 

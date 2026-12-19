@@ -12,7 +12,7 @@ const importsReview = /^import\s+(?!type\b)[^;]*from\s+["'][./]*lib\/session-rev
 
 describe("the git/review feature's name", () => {
   it("keeps session-review.ts out of the chat's runtime imports", () => {
-    expect(read("../views/chat/ChatView.tsx")).not.toMatch(importsReview);
+    expect(read("../views/shell/chat/ChatView.tsx")).not.toMatch(importsReview);
     expect(read("../views/chat/TurnChanges.tsx")).not.toMatch(importsReview);
   });
 

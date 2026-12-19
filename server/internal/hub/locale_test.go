@@ -308,12 +308,13 @@ func TestInjectedLineLanguage(t *testing.T) {
 	if got := injectedLine(i18n.En, in); got != "Task “写周报” is done" {
 		t.Fatalf("en: %q", got)
 	}
-	lost := &proto.Injected{Kind: proto.InjectedSystem, State: "lost_tasks", Line: "node 重启过，3 个后台任务停了"}
-	if got := injectedLine(i18n.Ja, lost); got != "ノードが再起動し、3件のバックグラウンドタスクが停止しました" {
+	lost := &proto.Injected{Kind: proto.InjectedSystem, State: "lost_tasks", Line: "助手所在电脑上的 Persona 重启过，3 个后台任务停了"}
+	if got := injectedLine(i18n.Ja, lost); got != "アシスタントのコンピューターの Persona が再起動し、3件のバックグラウンドタスクが停止しました" {
 		t.Fatalf("ja: %q", got)
 	}
+	// A line stored before the rewording still reads in the user's language: only its count is read.
 	one := &proto.Injected{Kind: proto.InjectedSystem, State: "lost_tasks", Line: "node 重启过，1 个后台任务停了"}
-	if got := injectedLine(i18n.En, one); got != "The node restarted and 1 background task stopped" {
+	if got := injectedLine(i18n.En, one); got != "Persona restarted on the assistant's computer and 1 background task stopped" {
 		t.Fatalf("en one: %q", got)
 	}
 	// A usage limit's continuation on a backup launcher (assistant/limit_fallback.go, #14435).

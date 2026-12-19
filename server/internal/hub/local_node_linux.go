@@ -19,10 +19,20 @@ import (
 )
 
 func syncLocalNode(ctx context.Context, root string, services serviceFinder, want *update.Manifest) error {
+	_, err := syncLocalNodeMode(ctx, root, services, want, false)
+	return err
+}
+
+func retryLocalNode(ctx context.Context, root string, services serviceFinder, want *update.Manifest) (residentHandover, error) {
+	return syncLocalNodeMode(ctx, root, services, want, true)
+}
+
+func syncLocalNodeMode(ctx context.Context, root string, services serviceFinder, want *update.Manifest, repeat bool) (residentHandover, error) {
 	if want.Version == "" || want.Build <= 0 {
-		return nil
+		return residentHandover{}, nil
 	}
 	binDir := resolvedPath(filepath.Join(root, "bin"))
+	var got residentHandover
 	var first error
 	for _, scope := range services.scopes {
 		units := scope.units()
@@ -47,14 +57,15 @@ func syncLocalNode(ctx context.Context, root string, services serviceFinder, wan
 			if err != nil {
 				continue
 			}
-			err = reloadResidentPID(ctx, root, target, program, pid, proc, want)
+			st, err := reloadResidentPID(ctx, root, target, program, pid, proc, want, repeat)
 			_ = proc.Release()
 			if err != nil {
 				first = errors.Join(first, fmt.Errorf("%s: %w", name, err))
 			}
+			got = preferResidentHandover(got, st)
 		}
 	}
-	return first
+	return got, first
 }
 
 func activeMainPID(ctx context.Context, user bool, name string) int {
@@ -85,37 +96,37 @@ func activeMainPID(ctx context.Context, user bool, name string) int {
 	return pid
 }
 
-func reloadResidentPID(ctx context.Context, root, target, program string, pid int, proc *os.Process, want *update.Manifest) error {
+func reloadResidentPID(ctx context.Context, root, target, program string, pid int, proc *os.Process, want *update.Manifest, repeat bool) (residentHandover, error) {
 	start := procinfo.StartMark(pid)
 	if start == "" {
-		return nil
+		return residentHandover{}, nil
 	}
 	base := filepath.Join("/proc", strconv.Itoa(pid))
 	running := filepath.Join(base, "exe")
 	exe, err := os.Readlink(running)
 	if err != nil {
-		return nil
+		return residentHandover{}, nil
 	}
 	exe = strings.TrimSuffix(exe, " (deleted)")
 	if exe != target && !(program == "personad" && exe == filepath.Join(filepath.Dir(target), compat.DaemonBinary)) {
-		return nil // The unit file could have changed since this process started.
+		return residentHandover{}, nil // The unit file could have changed since this process started.
 	}
 	if !runningResident(base, root) {
-		return nil
+		return residentHandover{}, nil
 	}
 	if update.ProgramOf(running) != program {
-		return nil // preserve the program the resident process is using
+		return residentHandover{}, nil // preserve the program the resident process is using
 	}
 	before, err := os.Stat(running)
 	if err != nil {
-		return nil
+		return residentHandover{}, nil
 	}
 	if !update.IsDeviceFile(target) {
 		if current, err := os.Stat(target); err == nil && os.SameFile(before, current) {
-			return nil
+			return residentHandover{}, nil
 		}
 	}
-	return reconcileResident(root, target, proc, func() (string, error) {
+	return signalResident(root, target, proc, func() (string, error) {
 		if err := prepareResidentTarget(ctx, target, program, want); err != nil {
 			return "", err
 		}
@@ -133,7 +144,7 @@ func reloadResidentPID(ctx context.Context, root, target, program string, pid in
 			return "", errors.New("cannot identify resident executable inodes")
 		}
 		return fmt.Sprintf("%d %s %d:%d %d:%d %d\n", pid, start, old.Dev, old.Ino, new.Dev, new.Ino, current.ModTime().UnixNano()), nil
-	})
+	}, repeat)
 }
 
 func catchesHUP(proc string) bool {

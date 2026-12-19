@@ -49,18 +49,32 @@ class GroupStack internal constructor(
     internal val mergedTerminal: TerminalTransport by lazy { terminal.inGroup(names) }
     internal val files: SessionFiles by lazy { HubSessionFiles(connection).inGroup(names) }
     internal val actions: ChatActions by lazy { HttpChatActions(connection).inGroup(names) }
+    internal val skillCatalog: SkillCatalogApi by lazy { HttpSkillCatalogApi(connection) { current }.inGroup(names) }
     /** Successful manager snapshots follow this pairing across refreshed HTTP routes. */
     internal val metricSnapshots = HttpMachineMetricsApi.Cache()
     /** The single TasksStore shared by shell badges, the To-dos page and chat bindings for this hub group. */
     val tasks: persona.core.domain.tasks.TasksStore? get() = plainBindings.tasks
+    /** Scoped Tasks Kernel HTTP clients, strictly decoupled from legacy [tasks]. */
+    val coreTasksApi: CoreTasksApi by lazy { HttpCoreTasksApi(connection) }
+    val personalTodosApi: PersonalTodosApi by lazy { HttpPersonalTodosApi(connection) }
+    val assistantModulesApi: AssistantModulesApi by lazy { HttpAssistantModulesApi(connection) }
+    val capabilitiesCatalogApi: CapabilitiesCatalogApi by lazy { HttpCapabilitiesCatalogApi(connection) }
+    val integrationsProjectionApi: IntegrationsProjectionApi by lazy { HttpIntegrationsProjectionApi(connection) }
+    val artifactsApi: ArtifactsApi by lazy { HttpArtifactsApi(connection) { current }.inGroup(names) }
     val current: Boolean get() = group.data === data && group.active
 }
 
 /** Builds and closes a [GroupStack] for every open group (ConnectionRuntime.groups). */
 @Singleton
 @OptIn(ExperimentalCoroutinesApi::class)
-class GroupStacks @Inject constructor(application: Application, private val runtime: ConnectionRuntime) {
+class GroupStacks @Inject constructor(
+    application: Application,
+    private val runtime: ConnectionRuntime,
+    private val translationSettings: TranslationSettings,
+) {
     private val app = application as PersonaApp
+    internal fun machines(stack: GroupStack) = app.quota.machines(stack.data, stack.connection)
+
     private val mutableStacks = MutableStateFlow<List<GroupStack>>(emptyList())
     /** Every open group's services, in the registry's order. */
     val stacks = mutableStacks.asStateFlow()
@@ -118,6 +132,7 @@ class GroupStacks @Inject constructor(application: Application, private val runt
         }
         val view = object : HubConnection {
             override val state = group.state
+            override val compatibility get() = group.compatibility
             override val resumed get() = connection.resumed
             override val lastHello get() = connection.lastHello
             override val currentHello get() = connection.currentHello
@@ -127,10 +142,12 @@ class GroupStacks @Inject constructor(application: Application, private val runt
             override fun send(message: JsonObject) = connection.send(message)
         }
         val plain = createChatWiring(data, repositories, connection, view, ::current,
+            usage = app.quota.machines(data, connection)::usageWindows,
             // The conversation's Undo of the assistant's calendar write (iOS `CalendarTool.remove`): this phone's own
             // delete, so it is not a tool call that would ask the user to confirm again. The current group's phone is the
             // only phone these cards can undo on: a card made on another phone has no event here and says so.
-            quickResults = persona.core.contracts.api.PhoneQuickResults { id -> AndroidPhoneTools(app) { true }.removeCalendarEvent(id) })
+            quickResults = persona.core.contracts.api.PhoneQuickResults { id -> AndroidPhoneTools(app) { true }.removeCalendarEvent(id) },
+            translationSettings = translationSettings)
         val sidebarNavigation = SidebarNavigationRepository(
             api = HttpNavigationApi(connection) { current() },
             connection = view,

@@ -1,0 +1,47 @@
+# The knowledge component's mappings (internal/assistant/knowledge, #22547). This file describes the whole move: the
+# "stay" lines below are the root's integration tests that did not go with it, so the command needs no -stay of its
+# own. Replay it from server/, on a branch with this directory and internal/assistant/platform copied in from main:
+#   go run ./scripts/assistant_extract -tests -set kb.go,kb_,kbhistory_service.go,kbrecovery_service.go \
+#     -state kb,kbDisk -trim kb -to internal/assistant/knowledge \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/knowledge.map rewrite
+# Then the hand edits, which the PR lists: the Host methods for the root's settings, to-dos, hub and extension grants
+# (Full, BodyError, Connected, EventPublisher, ExtensionGrant, OpenTodoProjects, SavedOwnerAliases, SavedZone),
+# module.go, hooks.go, the split of kb_doc_gate.go and kb_owner_test.go, and withKnowledge in the root's tests
+# (docs/assistant/knowledge.md "Replaying the move out of the root package (#22547)").
+stay kb_archive_recovery_test.go
+stay kb_day_test.go
+stay kb_doc_and_recent_test.go
+stay kb_get_fit_test.go
+stay kb_history_tools_test.go
+stay kb_imessage_disable_test.go
+stay kb_inbox_test.go
+stay kb_lark_real_test.go
+stay kb_lark_test.go
+stay kb_minutes_language_test.go
+stay kb_minutes_test.go
+stay kb_project_busy_bench_test.go
+stay kb_project_busy_test.go
+stay kb_project_source_test.go
+stay kb_provider_checkpoint_test.go
+stay kb_readonly_test.go
+stay kb_recording_title_test.go
+stay kb_recordings_test.go
+stay kb_selection_sources_test.go
+stay kb_selection_test.go
+stay kb_sent_test.go
+stay kb_test.go
+stay kb_tree_test.go
+host kbDaySent DaySent
+host kbOwnerLanguage OwnerLanguage
+host kbTopicsNow TopicsNow
+host ui UI
+host moduleSwitch ModuleSwitch
+host purposeModel PurposeModel
+ident fullRole c.full
+ident writeBodyErr c.bodyError
+ident handleAssistantRequest answerRequest
+ident randomHex randomHex
+ident knownReadError knownReadError
+ident roleExtension roleExtension
+ident codeRecordingDeleted CodeRecordingDeleted
+ident extensionGrant DocGrant

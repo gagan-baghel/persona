@@ -24,7 +24,7 @@ if (!dshCheckout || !personad) {
   process.exit(2)
 }
 const keep = process.env.KEEP === '1'
-const root = mkdtempSync(join('/tmp', 'jdsh-files-'))
+const root = mkdtempSync(join('/tmp', 'persona-dsh-files-'))
 const dshHome = join(root, 'dsh')
 const work = join(root, 'work')
 for (const d of [dshHome, work]) mkdirSync(d, { recursive: true })

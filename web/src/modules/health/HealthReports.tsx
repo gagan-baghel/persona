@@ -1,14 +1,15 @@
-// Health reports (docs/assistant/health.md"Health reports", #4998): what was uploaded to the health space's reports/, on the home page. Opens
+// Health reports (docs/assistant/health.md"Checkup reports"): what was uploaded to the health space's reports/, on the home page. Opens
 // the record the health conversation wrote and the original, and deletes both.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, enc, errorText, fileDownloadURL } from "../../lib/api";
+import { fileOpenRoutePath } from "../../lib/url-sign";
 import { bytes } from "../../lib/format";
 import { onHubEvent } from "../../lib/store";
 import { Button, Dialog, Loading, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { Markdown } from "../../ui/Markdown";
 import { SectionTitle } from "../../views/assistant/parts";
-import { t } from "../../i18n";
+import { formatDate, t } from "../../i18n";
 import { reportsPath, type HealthReport } from "./reports";
 
 /** `mid`: the health space's machine as the space's own list names it, where uploads go; never the machine of the
@@ -19,15 +20,25 @@ export function HealthReports({ mid, unavailable = "", version }: { mid?: string
   const [failure, setFailure] = useState("");
   const error = failure || (mid ? "" : unavailable);
   const [open, setOpen] = useState<HealthReport | null>(null);
+  const seq = useRef(0);
   const load = useCallback(async () => {
+    const n = ++seq.current;
     if (!mid) return;
     try {
       const r = await api<{ reports: HealthReport[] }>(reportsPath(mid));
+      if (n !== seq.current) return;
       setList(r.reports ?? []);
       setFailure("");
     } catch (e) {
+      if (n !== seq.current) return;
       setFailure(errorText(e));
     }
+  }, [mid]);
+  useEffect(() => {
+    setList(null);
+    setFailure("");
+    setOpen(null);
+    return () => { seq.current++; };
   }, [mid]);
   useEffect(() => {
     void load();
@@ -53,7 +64,7 @@ export function HealthReports({ mid, unavailable = "", version }: { mid?: string
                   <span className="block truncate text-[13.5px] font-medium text-ink">{r.title}</span>
                   <span className="block truncate text-[12px] text-ink-3">{r.record_path ? t("health.report_recorded") : t("health.report_unrecorded")} · {bytes(r.size)}</span>
                 </span>
-                <span className="shrink-0 text-[11.5px] text-ink-3 tabular-nums">{new Date(r.modified_at).toLocaleDateString(undefined, { year: "numeric", month: "numeric", day: "numeric" })}</span>
+                <span className="shrink-0 text-[11.5px] text-ink-3 tabular-nums">{formatDate(r.modified_at, { year: "numeric", month: "numeric", day: "numeric" })}</span>
               </button>
             ))}
           </div>
@@ -106,7 +117,7 @@ function ReportDialog({ mid, report, onClose, onDeleted }: { mid: string; report
           <Button tone="danger" icon="trash" onClick={() => setConfirming(true)}>{t("health.report_delete")}</Button>
           <span className="flex-1" />
           <Button tone="quiet" onClick={onClose}>{t("health.close")}</Button>
-          {report.path && <Button tone="primary" href={fileDownloadURL(mid, report.path, undefined, { inline: true })}>{t("health.report_open")}</Button>}
+          {report.path && <Button tone="primary" href={fileOpenRoutePath(fileDownloadURL(mid, report.path, undefined, { inline: true }))}>{t("health.report_open")}</Button>}
         </>
       )}
     >

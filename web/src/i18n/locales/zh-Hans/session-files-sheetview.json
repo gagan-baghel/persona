@@ -1,5 +1,5 @@
 {
-  "truncated": "表格过大，仅显示前 {count} 行。",
+  "truncated": "仅预览部分表格，当前显示 {count} 行。打开原文件可查看全部单元格和格式。",
   "sheets": "工作表",
   "sheet_n": "工作表 {n}",
   "empty": "空工作表",

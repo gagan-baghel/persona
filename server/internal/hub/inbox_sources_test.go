@@ -4,10 +4,25 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
+
+func TestInboxSourceOptionsMergeKeepsDistinctConnectorLabels(t *testing.T) {
+	w := httptest.NewRecorder()
+	writeInboxSourceOptions(w, []listAnswer{
+		{status: http.StatusNotFound, body: []byte(`{"error":"older manager"}`)},
+		{status: http.StatusOK, body: []byte(`{"source_options":[{"source":"assistant","source_label":"Reports"}]}`)},
+		{status: http.StatusOK, body: []byte(`{"source_options":[{"source":"github","source_label":"Reports"},{"source":"assistant","source_label":"Reports"}]}`)},
+	})
+	var result assistantwire.InboxSourceOptions
+	want := []assistantwire.InboxSourceChoice{{Source: "assistant", SourceLabel: "Reports"}, {Source: "github", SourceLabel: "Reports"}}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || !slices.Equal(result.SourceOptions, want) {
+		t.Fatalf("merged source options: %d %s", w.Code, w.Body)
+	}
+}
 
 func TestWriteMergedCombinesStoredSourcesConservatively(t *testing.T) {
 	answer := func(id, stored string) listAnswer {

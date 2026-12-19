@@ -186,10 +186,10 @@ describe("requests", () => {
   });
 
   it("a refusal says the hub's words once and keeps nothing: the switch is usable again, and asking again asks the hub", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => response({ code: "node_outdated", error: "这台机器上的 personad 太旧，还不支持 ultracode，需要更新 node" }, 409)));
+    vi.stubGlobal("fetch", vi.fn(async () => response({ code: "node_outdated", error: "这台电脑上的 Persona 太旧，还不支持 ultracode，需要更新" }, 409)));
     const s = claude();
     upsertSession(s);
-    expect(await setUltracode(s, true)).toEqual({ ok: false, error: "这台机器上的 personad 太旧，还不支持 ultracode，需要更新 node" });
+    expect(await setUltracode(s, true)).toEqual({ ok: false, error: "这台电脑上的 Persona 太旧，还不支持 ultracode，需要更新" });
     // nothing held for the session: once the computer's node is updated the switch works without reloading the page
     const seen: (UltracodeAsk | undefined)[] = [];
     function Probe() {

@@ -42,6 +42,7 @@
 .share-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--share-space-m); min-width: 0; }
 .share-label { font-size: var(--share-caption); color: var(--ink-2); }
 .share-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: var(--share-leading); }
+.share-markdown { min-width: 0; overflow-wrap: anywhere; }
 .share-box { padding: var(--share-space-l); border-radius: var(--share-radius); background: var(--inset); box-shadow: var(--shadow-hairline); }
 .share-buttons { display: flex; flex-wrap: wrap; gap: var(--share-space-s); }
 .share-buttons > button { min-height: var(--share-tap); }
@@ -55,6 +56,12 @@
 .share-warning { color: var(--orange); }
 .share-error { color: var(--red); }
 .share-link { user-select: all; overflow-wrap: anywhere; font-family: var(--share-mono); }
+.share-card { display: flex; flex-direction: column; gap: var(--share-space-m); min-width: 0; }
+.share-link-section { display: flex; flex-direction: column; gap: var(--share-space-xs); min-width: 0; }
+.share-link-bar { display: flex; flex-wrap: wrap; align-items: stretch; gap: var(--share-space-s); min-width: 0; }
+.share-link-box { flex: 1 1 16rem; min-width: 0; padding: var(--share-space-s) var(--share-space-m); border-radius: var(--share-control-radius); background: var(--field); border: 1px solid var(--line); font-size: var(--share-code); line-height: 1.45; display: flex; align-items: center; }
+.share-link-bar > button { min-height: var(--share-tap); }
+.share-legacy { display: flex; flex-direction: column; gap: var(--share-space-s); min-width: 0; padding-top: var(--share-space-s); border-top: 1px solid var(--line); }
 .share-toggle { min-height: var(--share-tap); display: flex; justify-content: space-between; gap: var(--share-space-l); align-items: center; }
 .share-toggle > div { min-width: 0; }
 .share-messages { display: flex; flex-direction: column; gap: var(--share-space-xl); }
@@ -63,3 +70,94 @@
 .share-choice input { accent-color: var(--accent-ink); }
 .share-stack h3 { font-size: var(--share-heading); font-weight: var(--share-emphasis); }
 .share-work > .share-box + .share-box { margin-top: var(--share-space-s); }
+.share-summary-card { display: flex; flex-direction: column; gap: var(--share-space-s); padding: var(--share-space-m); border-radius: var(--share-radius); background: var(--inset); box-shadow: var(--shadow-hairline); min-width: 0; }
+/* The link's title as its page's heading will read (SharingDialog `title`): the card's first line, two at most. */
+.share-summary-title { margin: 0; font-size: 0.875rem; font-weight: var(--share-emphasis); line-height: 1.35; color: var(--ink); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.share-summary-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--share-space-xs) var(--share-space-s); font-size: var(--share-caption); color: var(--ink-2); }
+.share-summary-count { font-weight: var(--share-emphasis); color: var(--ink); }
+.share-recent-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); padding-top: var(--share-space-s); gap: var(--share-space-xs); min-width: 0; }
+.share-recent-item { min-width: 0; }
+.share-recent-item + .share-recent-item { padding-top: var(--share-space-xs); border-top: 1px solid var(--line); }
+.share-recent-role { font-weight: var(--share-emphasis); color: var(--ink-2); }
+.share-recent-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; font-size: var(--share-caption); line-height: 1.4; color: var(--ink); }
+.share-picker-list { max-height: 14rem; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--share-radius); background: var(--surface); min-width: 0; }
+.share-picker-row { display: flex; align-items: center; gap: var(--share-space-s); padding: var(--share-space-s) var(--share-space-m); min-height: 2.25rem; border-bottom: 1px solid var(--line); cursor: pointer; min-width: 0; }
+.share-picker-row:last-child { border-bottom: 0; }
+.share-picker-row input { accent-color: var(--accent-ink); flex-shrink: 0; }
+.share-picker-role { flex-shrink: 0; font-size: var(--share-caption); color: var(--ink-2); }
+.share-picker-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--share-caption); color: var(--ink); }
+.share-picker-more { display: flex; justify-content: center; padding: var(--share-space-s); }
+.share-preview-scroll { height: min(52vh, 30rem); overflow-y: auto; padding: var(--share-space-m); border-radius: var(--share-radius); background: var(--inset); box-shadow: var(--shadow-hairline); display: flex; flex-direction: column; gap: var(--share-space-l); min-width: 0; }
+.share-preview-top { display: flex; justify-content: center; }
+/* The Share dialog (#26515): prerequisites with their fixes, one row per link, a short form with folded settings. */
+.share-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--share-space-s) var(--share-space-m); width: 100%; min-width: 0; }
+.share-footer-note { flex: 1 1 12rem; min-width: 0; margin: 0; }
+.share-footer .share-buttons > button { min-height: 0; }
+.share-checking { display: flex; align-items: center; gap: var(--share-space-s); }
+.share-alert { display: flex; align-items: flex-start; gap: var(--share-space-s); padding: var(--share-space-m); border-radius: var(--share-radius); background: var(--red-tint); color: var(--ink); }
+.share-alert > p { flex: 1; min-width: 0; margin: 0; font-size: var(--share-caption); }
+.share-alert > svg { color: var(--red); flex-shrink: 0; margin-top: 2px; }
+.share-needs { display: flex; flex-direction: column; gap: var(--share-space-s); padding: var(--share-space-m) var(--share-space-l); border-radius: var(--share-radius); background: var(--inset); box-shadow: var(--shadow-hairline); }
+.share-needs h3 { font-size: var(--share-caption); font-weight: var(--share-emphasis); color: var(--ink-2); }
+.share-need-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.share-need { display: flex; gap: var(--share-space-m); padding-block: var(--share-space-m); min-width: 0; }
+.share-need + .share-need { border-top: 1px solid var(--line); }
+.share-need-mark { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 1.375rem; height: 1.375rem; border-radius: 999px; background: var(--orange-tint); color: var(--orange); font-size: var(--share-caption); font-weight: var(--share-emphasis); margin-top: 1px; }
+.share-need-body { display: flex; flex-direction: column; gap: var(--share-space-xs); min-width: 0; flex: 1; font-size: var(--share-caption); line-height: 1.5; color: var(--ink-2); }
+.share-need-body strong { color: var(--ink); font-size: 0.875rem; font-weight: var(--share-emphasis); }
+.share-need-body p { margin: 0; }
+.share-need-body .share-buttons { margin-top: var(--share-space-xs); }
+.share-site { gap: var(--share-space-s); }
+.share-site-suggested { font-family: var(--share-mono); font-size: var(--share-code); padding: var(--share-space-xs) var(--share-space-s); border-radius: var(--share-control-radius); background: var(--field); border: 1px solid var(--line); color: var(--ink); overflow-wrap: anywhere; user-select: all; }
+.share-site-row { display: flex; flex-wrap: wrap; gap: var(--share-space-s); min-width: 0; }
+.share-site-field { flex: 1 1 14rem; min-width: 0; min-height: 2rem; padding-block: 0; font-size: 0.8125rem; }
+.share-site-row > button, .share-site .share-buttons > button { min-height: 2rem; }
+.share-links { gap: var(--share-space-m); }
+.share-link-card { display: flex; flex-direction: column; min-width: 0; border-radius: var(--share-radius); background: var(--surface); box-shadow: var(--shadow-card); overflow: hidden; }
+.share-link-row { display: flex; flex-direction: column; gap: var(--share-space-s); padding: var(--share-space-m); min-width: 0; }
+.share-link-row[data-sharing-created] { box-shadow: inset 0 0 0 1.5px var(--green); border-radius: var(--share-radius); }
+.share-created { display: flex; align-items: center; gap: var(--share-space-xs); margin: 0; font-size: var(--share-caption); font-weight: var(--share-emphasis); color: var(--green); }
+.share-link-bar .share-link-box { gap: var(--share-space-s); white-space: nowrap; overflow: hidden; }
+.share-link-icon { flex-shrink: 0; color: var(--ink-3); }
+.share-link-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; user-select: all; }
+.share-link-actions { display: flex; gap: var(--share-space-xs); flex-shrink: 0; }
+.share-link-actions > button, .share-legacy .share-buttons > button { min-height: 2rem; }
+.share-stop { color: var(--red); }
+.share-stop:enabled:hover { color: var(--red); background: var(--red-tint); }
+.share-link-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--share-space-xs) var(--share-space-s); min-width: 0; }
+.share-edit { padding: var(--share-space-m); border-top: 1px solid var(--line); background: var(--inset); }
+.share-section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--share-space-s); }
+.share-section-head h4, .share-setting > strong { font-size: 0.875rem; font-weight: var(--share-emphasis); }
+.share-options { gap: var(--share-space-s); }
+.share-options .share-toggle strong { font-size: 0.875rem; font-weight: var(--share-emphasis); }
+.share-options .share-toggle p { margin: 0; }
+.share-settings { border-top: 1px solid var(--line); padding-top: var(--share-space-s); }
+.share-fold-header { display: flex; width: 100%; min-width: 0; align-items: center; gap: var(--share-space-s); min-height: var(--share-tap); text-align: left; color: var(--ink-2); border-radius: var(--share-control-radius); }
+.share-fold-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--share-space-xs) var(--share-space-s); min-width: 0; }
+.share-fold-title strong { font-size: 0.875rem; font-weight: var(--share-emphasis); color: var(--ink); }
+.share-settings-body { padding: var(--share-space-s) 0 var(--share-space-xs); }
+.share-setting { gap: var(--share-space-s); }
+.share-choice-track { background: var(--seg-track); }
+.share-past { color: var(--ink-2); }
+.share-past-body { gap: var(--share-space-xs); padding: var(--share-space-xs) 0 0 var(--share-space-xl); }
+.share-past-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--share-space-s); }
+.share-status-tag { font-size: var(--share-caption); font-weight: var(--share-emphasis); color: var(--ink-2); }
+.share-snippet { display: flex; gap: var(--share-space-s); min-width: 0; flex: 1; align-items: baseline; }
+.share-snippet-role { flex-shrink: 0; min-width: 3.25rem; font-size: var(--share-caption); font-weight: var(--share-emphasis); color: var(--ink-2); }
+.share-snippet-text { flex: 1; min-width: 0; max-height: 4.5em; overflow: hidden; font-size: var(--share-caption); line-height: 1.5;
+  -webkit-mask-image: linear-gradient(to bottom, #000 3em, transparent 4.5em); mask-image: linear-gradient(to bottom, #000 3em, transparent 4.5em); }
+.share-snippet-text > * > :first-child { margin-top: 0; }
+/* The owner's own words (SharingDialog MessageWords): plain text as typed, at the size of the replies' Markdown beside them. */
+.share-plain { margin: 0; font-size: var(--share-caption); line-height: 1.65; color: var(--ink); }
+.share-snippet-text .share-plain { line-height: 1.55; }
+.share-recent-list .share-snippet + .share-snippet { padding-top: var(--share-space-xs); border-top: 1px solid var(--line); }
+.share-picker-row { align-items: flex-start; }
+.share-picker-row input { margin-top: 0.2rem; }
+/* A clamped snippet is a glimpse, not the page: headings at the text's size, no block margins, no table chrome. */
+.share-snippet-text .prose-j :is(h1, h2, h3, h4, h5, h6) { font-size: inherit; line-height: inherit; margin: 0; font-weight: var(--share-emphasis); }
+.share-snippet-text .prose-j > * { margin-top: 0; margin-bottom: 0.25em; }
+.share-snippet-text .prose-j table { font-size: inherit; margin: 0; box-shadow: none; border-radius: 0; }
+.share-snippet-text .prose-j :is(th, td) { padding: 0 0.75em 0 0; border: 0; background: none; }
+.share-snippet-text [data-table-copy] { display: none; }
+.share-stack > h3, .share-links > h3 { font-size: 0.9375rem; }
+.share-setting > strong, .share-options .share-toggle strong { font-size: 0.875rem; }

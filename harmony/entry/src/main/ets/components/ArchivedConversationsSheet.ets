@@ -1,7 +1,13 @@
+import { secondaryAction, secondaryPlacementLayout } from '../core/SecondaryPlacements';
+import type { SecondaryAction } from '../core/SecondaryPlacements';
+import type { NativePlacementActions, UIPlacementFormFactor } from '../core/UIPlacementProjection';
+import { SecondaryMore } from './SecondaryPlacementActions';
 import { SymbolGlyphModifier } from '@kit.ArkUI';
 import { sidebarConversationTitle } from '../models/AssistantRecentChats';
+import { isDeletedConversation } from '../core/RemovalRules';
 import { Colors } from '../design/Colors';
 import { ButtonStyles } from '../design/Controls';
+import { canDeleteConversationRecord, confirmAndDeleteAssistantConversation } from './RemovalActions';
 import { IconActions } from '../design/IconActions';
 import { PersonaSheetHeader } from '../design/NormalizedPrimitives';
 import { PhoneStyle } from '../design/PhoneStyle';
@@ -13,6 +19,7 @@ import { segment } from '../models/HubRepository';
 import { toastCenter } from '../models/ToastCenter';
 import { ResourceRow, Wire } from '../models/Wire';
 import { Haptics } from '../platform/Haptics';
+import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 
 type ArchivedTab = 'chats' | 'agents';
 
@@ -23,9 +30,12 @@ type ArchivedTab = 'chats' | 'agents';
 @ComponentV2
 export struct ArchivedConversationsSheet {
   @Require @Param model: ClientModel;
+  @Param placementFormFactor: UIPlacementFormFactor = 'compact';
+  @Local private historySearchRevealed: boolean = false;
   @Param initialTab: ArchivedTab = 'chats';
   @Event onOpen: (row: ResourceRow) => void = () => {};
   @Event onClose: () => void = () => {};
+  @Event onConversationDeleted: (conversationId: string) => void = (_conversationId: string) => {};
 
   @Local private tab: ArchivedTab = 'chats';
   @Local private query: string = '';
@@ -34,7 +44,11 @@ export struct ArchivedConversationsSheet {
   @Local private loadingAgents: boolean = false;
   @Local private agentsError: string = '';
   @Local private agentsLoaded: boolean = false;
+  @Local private env: NativeEnvironment = nativeEnvironment;
+  @Local private paneWidth: number = 0;
   private agentsRevision: number = 0;
+
+  @Computed get isCompact(): boolean { return this.env.isCompactSlab || Tokens.isCompactWidth(this.paneWidth); }
 
   aboutToAppear(): void {
     this.tab = this.initialTab;
@@ -101,7 +115,9 @@ export struct ArchivedConversationsSheet {
 
   @Computed get archivedRows(): ResourceRow[] {
     const cleanQuery = this.query.trim().toLowerCase();
-    const list = this.model.conversations.filter((row: ResourceRow) => Wire.bool(row.data(), 'archived'));
+    const list = this.model.conversations.filter((row: ResourceRow) =>
+      Wire.bool(row.data(), 'archived') && !isDeletedConversation(row.data())
+    );
     const sorted = list.slice().sort((a: ResourceRow, b: ResourceRow) => {
       const ta = Date.parse(Wire.text(a.data(), 'updated_at', Wire.text(a.data(), 'created_at'))) || 0;
       const tb = Date.parse(Wire.text(b.data(), 'updated_at', Wire.text(b.data(), 'created_at'))) || 0;
@@ -114,9 +130,20 @@ export struct ArchivedConversationsSheet {
     });
   }
 
+  @Computed get historyPlacement(): NativePlacementActions {
+    return secondaryPlacementLayout(this.model.publicPlacementRead, this.placementFormFactor, 'agentHistory');
+  }
+
+  @Computed get agentQuery(): string {
+    return this.historyPlacement.visibility.get('core/agents.history-filter') === 'hidden' ? '' : this.query.trim().toLowerCase();
+  }
+
   @Computed get filteredAgents(): ResourceRow[] {
-    const cleanQuery = this.query.trim().toLowerCase();
-    const sorted = this.archivedAgents.slice().sort((a: ResourceRow, b: ResourceRow) => {
+    const cleanQuery = this.agentQuery;
+    const sorted = this.archivedAgents
+      .filter((row: ResourceRow) => !isDeletedConversation(row.data()))
+      .slice()
+      .sort((a: ResourceRow, b: ResourceRow) => {
       const ta = Date.parse(Wire.text(a.data(), 'updated_at', Wire.text(a.data(), 'created_at'))) || 0;
       const tb = Date.parse(Wire.text(b.data(), 'updated_at', Wire.text(b.data(), 'created_at'))) || 0;
       return tb - ta;
@@ -175,6 +202,7 @@ export struct ArchivedConversationsSheet {
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
     this.busyKeys = this.busyKeys.concat([busyKey]);
+    owner.setConversationArchived?.(row.machine, id, false);
     let ok = false;
     try {
       await owner.repo().call(path, 'POST', {}, '', () => owner === this.model && owner.owns(generation, scope));
@@ -197,6 +225,7 @@ export struct ArchivedConversationsSheet {
       }
     } catch (error) {
       if (owner === this.model && owner.owns(generation, scope)) {
+        owner.setConversationArchived?.(row.machine, id, true);
         owner.reportError(error as Error);
         Haptics.error();
         toastCenter.error(trError(owner.error || 'failed'));
@@ -224,6 +253,7 @@ export struct ArchivedConversationsSheet {
     const generation = owner.connectionGeneration();
     const scope = owner.scope();
     this.busyKeys = this.busyKeys.concat([busyKey]);
+    owner.setConversationArchived?.(machine, sid, false);
     let ok = false;
     try {
       await owner.repo().call(path, 'POST', {}, '', () => owner === this.model && owner.owns(generation, scope));
@@ -237,6 +267,7 @@ export struct ArchivedConversationsSheet {
       }
     } catch (error) {
       if (owner === this.model && owner.owns(generation, scope)) {
+        owner.setConversationArchived?.(machine, sid, true);
         owner.reportError(error as Error);
         Haptics.error();
         toastCenter.error(trError(owner.error || 'failed'));
@@ -249,18 +280,37 @@ export struct ArchivedConversationsSheet {
     }
   }
 
+  private canDeleteConversationRow(row: ResourceRow): boolean {
+    return canDeleteConversationRecord(this.model, row, this.isBusy(row));
+  }
+
   @Builder rowContextMenu(row: ResourceRow, isAgent: boolean = false) {
-    Menu() {
+    if (!isAgent || this.historyPlacement.visibility.get('core/agents.history-restore') !== 'hidden') Menu() {
       MenuItem({
         content: tr('unarchive'),
         symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.archivebox'))
       })
         .enabled(!this.isBusy(row))
         .onClick(() => {
-          if (isAgent) void this.unarchiveAgent(row);
-          else void this.unarchive(row);
+          if (!isAgent) void this.unarchive(row);
+          else if (this.historyPlacement.visibility.get('core/agents.history-restore') !== 'hidden') void this.unarchiveAgent(row);
         })
         .id('archived.menu.unarchive.' + this.rowSessionId(row))
+      if (!isAgent && this.canDeleteConversationRow(row)) {
+        MenuItem({
+          content: tr('removal_delete_conversation_action'),
+          symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.trash'))
+        })
+          .enabled(!this.isBusy(row))
+          .onClick(() => {
+            confirmAndDeleteAssistantConversation(this.getUIContext(), this.model, row, {
+              onDeleted: (deletedId: string) => {
+                this.onConversationDeleted(deletedId);
+              }
+            });
+          })
+          .id('archived.menu.delete.' + this.rowSessionId(row))
+      }
     }
   }
 
@@ -271,8 +321,10 @@ export struct ArchivedConversationsSheet {
         .fontColor([Colors.secondary])
       TextInput({ text: this.query, placeholder: tr('archived_search_placeholder') })
         .layoutWeight(1)
-        .height(Tokens.controlCompact)
-        .fontSize(Tokens.typeSecondary)
+        .constraintSize({ minHeight: Tokens.controlCompact })
+        .fontSize(Tokens.typeSize('secondary', this.isCompact))
+        .minFontScale(Tokens.typeMinScale('secondary'))
+        .maxFontScale(Tokens.typeMaxScale('secondary'))
         .fontColor(Colors.ink)
         .placeholderColor(Colors.secondary)
         .backgroundColor(Color.Transparent)
@@ -318,16 +370,18 @@ export struct ArchivedConversationsSheet {
       .backgroundColor(Colors.control)
 
       Text(title)
-        .fontSize(Tokens.typeHeading)
-        .maxFontScale(Tokens.interfaceFontMaxScale)
+        .fontSize(Tokens.typeSize('cardTitle', this.isCompact))
+        .minFontScale(Tokens.typeMinScale('cardTitle'))
+        .maxFontScale(Tokens.typeMaxScale('cardTitle'))
         .fontWeight(600)
         .fontColor(Colors.ink)
         .textAlign(TextAlign.Center)
 
       if (subtitle) {
         Text(subtitle)
-          .fontSize(Tokens.typeSecondary)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+          .fontSize(Tokens.typeSize('secondary', this.isCompact))
+          .minFontScale(Tokens.typeMinScale('secondary'))
+          .maxFontScale(Tokens.typeMaxScale('secondary'))
           .fontColor(Colors.secondary)
           .textAlign(TextAlign.Center)
           .constraintSize({ maxWidth: 320 })
@@ -344,9 +398,10 @@ export struct ArchivedConversationsSheet {
     Row({ space: Tokens.spaceXs }) {
       Button(tr('assistant_search_scope_chats'), { type: ButtonType.Capsule })
         .layoutWeight(1)
-        .height(Tokens.controlBar)
-        .fontSize(Tokens.typeSecondary)
-        .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+        .constraintSize({ minHeight: Tokens.controlBar })
+        .fontSize(Tokens.typeSize('buttonSecondary', this.isCompact))
+        .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+        .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
         .fontWeight(this.tab === 'chats' ? FontWeight.Bold : FontWeight.Medium)
         .fontColor(this.tab === 'chats' ? Colors.ink : Colors.secondary)
         .backgroundColor(this.tab === 'chats' ? Colors.sheetCard : Color.Transparent)
@@ -356,9 +411,10 @@ export struct ArchivedConversationsSheet {
 
       Button(tr('agents'), { type: ButtonType.Capsule })
         .layoutWeight(1)
-        .height(Tokens.controlBar)
-        .fontSize(Tokens.typeSecondary)
-        .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+        .constraintSize({ minHeight: Tokens.controlBar })
+        .fontSize(Tokens.typeSize('buttonSecondary', this.isCompact))
+        .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+        .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
         .fontWeight(this.tab === 'agents' ? FontWeight.Bold : FontWeight.Medium)
         .fontColor(this.tab === 'agents' ? Colors.ink : Colors.secondary)
         .backgroundColor(this.tab === 'agents' ? Colors.sheetCard : Color.Transparent)
@@ -395,7 +451,7 @@ export struct ArchivedConversationsSheet {
         this.scopeSwitch()
 
         if (this.tab === 'chats') {
-          if (this.model.conversations.some((row: ResourceRow) => Wire.bool(row.data(), 'archived'))) {
+          if (this.model.conversations.some((row: ResourceRow) => Wire.bool(row.data(), 'archived') && !isDeletedConversation(row.data()))) {
             this.searchBar()
           }
 
@@ -411,16 +467,19 @@ export struct ArchivedConversationsSheet {
                   Row({ space: Tokens.spaceM }) {
                     Column({ space: Tokens.spaceXxs }) {
                       Text(sidebarConversationTitle(row, tr))
-                        .fontSize(Tokens.typeBody)
-                        .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeBody))
+                        .fontSize(Tokens.typeSize('bodyUi', this.isCompact))
+                        .minFontScale(Tokens.typeMinScale('bodyUi'))
+                        .maxFontScale(Tokens.typeMaxScale('bodyUi'))
                         .fontWeight(FontWeight.Medium)
                         .fontColor(Colors.ink)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                       if (this.formattedUpdatedAt(row)) {
                         Text(this.formattedUpdatedAt(row))
-                          .fontSize(Tokens.typeCaption)
-                          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+                          .fontSize(Tokens.typeSize('caption', this.isCompact))
+                          .minFontScale(Tokens.typeMinScale('caption'))
+                          .maxFontScale(Tokens.typeMaxScale('caption'))
+                          .fontFeature(Tokens.tabularNumerals)
                           .fontColor(Colors.secondary)
                           .maxLines(1)
                       }
@@ -442,19 +501,40 @@ export struct ArchivedConversationsSheet {
                             .fontColor([Colors.link])
                         }
                         Text(tr('unarchive'))
-                          .fontSize(Tokens.typeCaption)
+                          .fontSize(Tokens.typeSize('caption', this.isCompact))
+                          .minFontScale(Tokens.typeMinScale('caption'))
+                          .maxFontScale(Tokens.typeMaxScale('caption'))
                           .fontWeight(FontWeight.Medium)
                           .fontColor(Colors.link)
                           .maxLines(1)
                       }
                     }
-                    .height(Tokens.controlBar)
+                    .constraintSize({ minHeight: Tokens.controlBar })
                     .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
                     .responseRegion(ButtonStyles.touchRegion(Tokens.controlBar))
                     .backgroundColor(Colors.needsWash)
                     .enabled(!this.isBusy(row))
                     .onClick(() => { void this.unarchive(row); })
                     .id('archived.unarchive.' + this.rowSessionId(row))
+
+                    if (this.canDeleteConversationRow(row)) {
+                      Button({ type: ButtonType.Circle }) {
+                        SymbolGlyph($r('sys.symbol.trash')).fontSize('15vp').fontColor([Colors.danger]).accessibilityLevel('no')
+                      }
+                      .attributeModifier(ButtonStyles.icon)
+                      .width(Tokens.touch)
+                      .height(Tokens.touch)
+                      .accessibilityText(tr('removal_delete_conversation_action'))
+                      .enabled(!this.isBusy(row))
+                      .onClick(() => {
+                        confirmAndDeleteAssistantConversation(this.getUIContext(), this.model, row, {
+                          onDeleted: (deletedId: string) => {
+                            this.onConversationDeleted(deletedId);
+                          }
+                        });
+                      })
+                      .id('archived.delete.' + this.rowSessionId(row))
+                    }
                   }
                   .width('100%')
                   .constraintSize({ minHeight: Tokens.controlBar })
@@ -477,8 +557,22 @@ export struct ArchivedConversationsSheet {
             .scrollBar(BarState.Auto)
           }
         } else {
-          if (this.archivedAgents.length > 0 || this.query.trim()) {
-            this.searchBar()
+          if (this.archivedAgents.length > 0 || this.agentQuery) {
+            if (this.historyPlacement.visibility.get('core/agents.history-filter') === 'more') {
+              SecondaryMore({
+                items: [secondaryAction('core/agents.history-filter', tr('search'), true, '', this.historySearchRevealed)],
+                run: () => {
+                  if (this.historyPlacement.visibility.get('core/agents.history-filter') === 'more') {
+                    this.historySearchRevealed = !this.historySearchRevealed;
+                    if (!this.historySearchRevealed) this.query = '';
+                  }
+                }
+              })
+            }
+            if (this.historyPlacement.visibility.get('core/agents.history-filter') === 'pinned' ||
+              this.historyPlacement.visibility.get('core/agents.history-filter') === 'more' && (this.historySearchRevealed || !!this.agentQuery)) {
+              this.searchBar()
+            }
           }
 
           if (this.loadingAgents && !this.agentsLoaded) {
@@ -492,12 +586,16 @@ export struct ArchivedConversationsSheet {
           } else if (this.agentsError && !this.agentsLoaded) {
             Column({ space: Tokens.spaceS }) {
               Text(this.agentsError)
-                .fontSize(Tokens.typeSecondary)
+                .fontSize(Tokens.typeSize('secondary', this.isCompact))
+                .minFontScale(Tokens.typeMinScale('secondary'))
+                .maxFontScale(Tokens.typeMaxScale('secondary'))
                 .fontColor(Colors.danger)
                 .textAlign(TextAlign.Center)
               Button(tr('retry'), { type: ButtonType.Capsule })
                 .constraintSize({ minWidth: 96, minHeight: Tokens.controlBar })
-                .fontSize(Tokens.typeSecondary)
+                .fontSize(Tokens.typeSize('buttonSecondary', this.isCompact))
+                .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+                .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
                 .fontColor(Colors.link)
                 .backgroundColor(Colors.needsWash)
                 .onClick(() => { void this.loadArchivedAgents(); })
@@ -509,8 +607,8 @@ export struct ArchivedConversationsSheet {
             .alignItems(HorizontalAlign.Center)
           } else if (this.filteredAgents.length === 0) {
             this.emptyState(
-              this.query.trim() ? tr('archived_search_empty') : tr('archived_agents_empty_title'),
-              this.query.trim() ? '' : tr('archived_agents_empty_message')
+              this.agentQuery ? tr('archived_search_empty') : tr('archived_agents_empty_title'),
+              this.agentQuery ? '' : tr('archived_agents_empty_message')
             )
           } else {
             List({ space: Tokens.spaceS }) {
@@ -519,16 +617,19 @@ export struct ArchivedConversationsSheet {
                   Row({ space: Tokens.spaceM }) {
                     Column({ space: Tokens.spaceXxs }) {
                       Text(row.title || tr('agent_untitled'))
-                        .fontSize(Tokens.typeBody)
-                        .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeBody))
+                        .fontSize(Tokens.typeSize('bodyUi', this.isCompact))
+                        .minFontScale(Tokens.typeMinScale('bodyUi'))
+                        .maxFontScale(Tokens.typeMaxScale('bodyUi'))
                         .fontWeight(FontWeight.Medium)
                         .fontColor(Colors.ink)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                       if (this.agentSubtitle(row)) {
                         Text(this.agentSubtitle(row))
-                          .fontSize(Tokens.typeCaption)
-                          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+                          .fontSize(Tokens.typeSize('caption', this.isCompact))
+                          .minFontScale(Tokens.typeMinScale('caption'))
+                          .maxFontScale(Tokens.typeMaxScale('caption'))
+                          .fontFeature(Tokens.tabularNumerals)
                           .fontColor(Colors.secondary)
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -541,7 +642,7 @@ export struct ArchivedConversationsSheet {
                       this.onOpen(row);
                     })
 
-                    Button({ type: ButtonType.Capsule }) {
+                    if (this.historyPlacement.visibility.get('core/agents.history-restore') === 'pinned') Button({ type: ButtonType.Capsule }) {
                       Row({ space: Tokens.spaceXs }) {
                         if (this.isBusy(row)) {
                           LoadingProgress().width(13).height(13).color(Colors.link)
@@ -551,19 +652,30 @@ export struct ArchivedConversationsSheet {
                             .fontColor([Colors.link])
                         }
                         Text(tr('unarchive'))
-                          .fontSize(Tokens.typeCaption)
+                          .fontSize(Tokens.typeSize('caption', this.isCompact))
+                          .minFontScale(Tokens.typeMinScale('caption'))
+                          .maxFontScale(Tokens.typeMaxScale('caption'))
                           .fontWeight(FontWeight.Medium)
                           .fontColor(Colors.link)
                           .maxLines(1)
                       }
                     }
-                    .height(Tokens.controlBar)
+                    .constraintSize({ minHeight: Tokens.controlBar })
                     .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
                     .responseRegion(ButtonStyles.touchRegion(Tokens.controlBar))
                     .backgroundColor(Colors.needsWash)
                     .enabled(!this.isBusy(row))
                     .onClick(() => { void this.unarchiveAgent(row); })
                     .id('archived.agent.unarchive.' + this.rowSessionId(row))
+                    if (this.historyPlacement.visibility.get('core/agents.history-restore') === 'more') {
+                      SecondaryMore({
+                        items: [secondaryAction('core/agents.history-restore', tr('unarchive'), !this.isBusy(row), row.key())],
+                        run: (item: SecondaryAction) => {
+                          const target = this.archivedAgents.find((agent: ResourceRow) => agent.key() === item.identity);
+                          if (target && this.historyPlacement.visibility.get(item.id) === 'more') void this.unarchiveAgent(target);
+                        }
+                      })
+                    }
                   }
                   .width('100%')
                   .constraintSize({ minHeight: Tokens.controlBar })
@@ -594,6 +706,10 @@ export struct ArchivedConversationsSheet {
     .width('100%')
     .height('100%')
     .backgroundColor(Colors.sheetBackground)
+    .onAreaChange((_old: Area, area: Area) => {
+      const w = Number(area.width);
+      if (Number.isFinite(w) && w > 0 && Math.abs(w - this.paneWidth) > 0.5) this.paneWidth = w;
+    })
     .id('archived.sheet')
   }
 }

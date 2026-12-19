@@ -2,25 +2,18 @@
 // categories are in the left sidebar and /settings is "General"; phone width, /settings is the list (as on iOS), a category is
 // /settings?tab=… pushed over it, and Back goes back to the list. An item's page (an extension, a channel, a connector) is
 // pushed over its category's page the same way at any width, so Back steps out of it one level (#2800).
-import { enabledModelsPageAnchors, registeredModules } from "../../core/module-host";
-import { enabledSettingsTabs } from "../../core/module-settings";
+import { enabledModelsPageAnchors, enabledSettingsTabs } from "../../core/module-settings";
+import { registeredModules } from "../../core/module-host";
 import { t } from "../../i18n";
 import { settingsTab } from "../../lib/channels";
 import type { IconName } from "../../ui/icons";
-import { AGENT_KINDS, SUB } from "../../lib/settings-href";
+import { AGENT_KINDS, SUB, type IntegrationsRoute } from "../../lib/settings-href";
+import { parseSettingsPath } from "../../lib/deep-links";
 import type { AgentTab, CoreTab, SettingsSection, Tab } from "../../lib/settings-href";
-import { INTEGRATIONS_SETTINGS_REGISTRATION } from "./integrations-registration";
-import {
-  integrationManager,
-  isLegacyIntegrationTab,
-  parseSettingsPath,
-  readIntegrationsAddress,
-  type IntegrationsRoute,
-} from "./integrations-route";
+import { readIntegrationsAddress, redirectIntegrationAddress } from "./integrations/compat/legacy-routes";
 
 export { AGENT_KINDS, settingsHref } from "../../lib/settings-href";
 export type { AgentTab, CoreTab, ModuleTab, SettingsSection, Tab } from "../../lib/settings-href";
-export { INTEGRATIONS_SETTINGS_REGISTRATION } from "./integrations-registration";
 
 /** The core's categories (core/module-host.ts CORE_SETTINGS_TABS names the same; nav.test.ts keeps them in step). */
 export const TABS: CoreTab[] = ["general", "appearance", "messaging", "persona", "prompts", "notifications", "models", "agents", "integrations", "channels", "connectors", "sources", "extensions", "shortcuts", "advanced", "devices", "hub", "managers", "knowledge", "avatar", "labs"];
@@ -45,6 +38,8 @@ const LEGACY_APPEARANCE_ANCHORS = new Set([
   "appearance",
   "theme",
   "text-size",
+  "chat-width",
+  "chat-composer-width",
   "surface-style",
   "glass-translucency",
   "theme-color",
@@ -60,6 +55,14 @@ const LEGACY_APPEARANCE_ANCHORS = new Set([
   "turn-loading-icon",
   "turn-loading-surface",
   "conversation-topics-bar",
+  "nav-rail-side",
+]);
+
+// The Hub's update notes link to Settings v2. These controls live under Persona in the legacy layout.
+const PERSONA_CHAPTER_LINKS = new Set([
+  "/settings/automation#orchestration-policy",
+  "/settings/safety#outbound-messages",
+  "/settings/safety#standing-authorizations",
 ]);
 
 // `hint`: one short line under the category on the phone's list (#3636), so what it holds is clear without opening it.
@@ -86,7 +89,7 @@ export const TAB_INFO: Record<CoreTab, { label: string; icon: IconName; hint: st
   // #13398: the opt-in looks (theme color, extension theme, fonts, colored sidebar icons) live here, not in General.
   advanced: { label: t("settings-nav.tab_advanced"), icon: "sliders", hint: t("settings-nav.hint_advanced") },
   // Temporary trials with a stable default, lossless rollback and a tracked exit (docs/web/web.md "Labs").
-  // General owns permanent module switches. Put lasting advanced preferences in their owning category and
+  // Put lasting advanced preferences in their owning category and
   // keep debug controls, demos and irreversible changes out of Labs.
   labs: { label: t("settings-nav.tab_labs"), icon: "sparkles", hint: t("settings-nav.hint_labs") },
   devices: { label: t("settings-nav.tab_devices"), icon: "key", hint: t("settings-nav.hint_devices") },
@@ -100,9 +103,9 @@ export const TAB_INFO: Record<CoreTab, { label: string; icon: IconName; hint: st
  *  on its own, untitled: its modules each say whose setting they hold (Labs.tsx). */
 export type NavGroup = "assistant" | "device" | "hub" | "labs";
 export const NAV_GROUPS: { key: NavGroup; tabs: CoreTab[] }[] = [
-  { key: "assistant", tabs: ["models", "persona", "prompts", "integrations", "channels", "connectors", "sources", "extensions", "knowledge", "agents"] },
-  { key: "device", tabs: ["general", "appearance", "messaging", "notifications", "shortcuts", "advanced"] },
-  { key: "hub", tabs: ["hub", "avatar"] },
+  { key: "assistant", tabs: ["models", "persona", "prompts", "integrations", "knowledge", "agents"] },
+  { key: "device", tabs: ["general", "appearance", "messaging", "notifications", "shortcuts"] },
+  { key: "hub", tabs: ["hub", "avatar", "advanced"] },
   { key: "labs", tabs: ["labs"] },
 ];
 
@@ -115,6 +118,10 @@ export const isCoreTab = (k: string): k is CoreTab => (TABS as string[]).include
 /** Whether a key is an enabled module's category. */
 export const isModuleTab = (k: string): boolean => !isCoreTab(k) && enabledSettingsTabs().some((m) => m.key === k);
 
+/** Whether a key is an enabled module's assistant-scoped Settings category. */
+export const isAssistantModuleTab = (k: string): boolean =>
+  !isCoreTab(k) && enabledSettingsTabs().some((m) => m.key === k && m.group === "assistant");
+
 /** A category's words and icon: the core's own, or what its module's descriptor says (read even while the module is
  *  off, for a page left open as it goes). */
 export function tabInfo(k: Tab): { label: string; icon: IconName; hint: string } {
@@ -123,24 +130,21 @@ export function tabInfo(k: Tab): { label: string; icon: IconName; hint: string }
   return m ? { label: m.label(), icon: m.icon, hint: m.hint() } : { label: k, icon: "gear", hint: "" };
 }
 
-/** NAV_GROUPS with the enabled modules' categories, each after its group's own.
- *  When `integrationsV2` is false (default), hides `integrations` so legacy tabs stay unchanged.
- *  When `integrationsV2` is true, collapses `channels`, `connectors`, `extensions`, and `sources` into `integrations`. */
-export function navGroups(integrationsV2 = false): { key: NavGroup; tabs: Tab[] }[] {
+/** NAV_GROUPS with the enabled modules' categories, each after its group's own. */
+export function navGroups(): { key: NavGroup; tabs: Tab[] }[] {
   const extra = enabledSettingsTabs();
-  const unifiedVisible = INTEGRATIONS_SETTINGS_REGISTRATION.isVisible({ integrationsV2 });
   return NAV_GROUPS.map((g) => {
-    const coreTabs = g.tabs.filter((k) =>
-      unifiedVisible ? !isLegacyIntegrationTab(k) : k !== INTEGRATIONS_SETTINGS_REGISTRATION.id,
-    );
     const modTabs = extra.filter((m) => m.group === g.key).map((m) => m.key);
-    return { key: g.key, tabs: modTabs.length ? [...coreTabs, ...modTabs] : coreTabs };
+    return { key: g.key, tabs: modTabs.length ? [...g.tabs, ...modTabs] : g.tabs };
   });
 }
 
 /** The current assistant's group: its pages follow the pick, and an item opened in one goes back to its list when the
  *  pick changes (an item is one assistant's). */
 export const ASSISTANT_TABS: ReadonlySet<Tab> = new Set<Tab>(NAV_GROUPS[0].tabs);
+
+/** Core assistant-group tabs plus any enabled module tab registered under group `"assistant"`. */
+export const isAssistantGroupTab = (k: Tab): boolean => ASSISTANT_TABS.has(k) || isAssistantModuleTab(k);
 
 /** The category and item a URL's query names; `tab` is null when it names none (the phone's list). */
 export function settingsAt(search: string, hash = ""): { tab: Tab | null; sub: string | null; section: SettingsSection | null } {
@@ -159,20 +163,14 @@ export function settingsAt(search: string, hash = ""): { tab: Tab | null; sub: s
   return { tab: t, sub, section };
 }
 
-/** Replace a legacy category URL (or path-based settings route) in place, retaining provider and manager parameters.
- *  Also performs bidirectional redirection between `integrations` and legacy `connectors`/`channels`/`extensions`/`sources`
- *  according to `integrationsV2`. Pass `"loading"` while assistant state is still loading to avoid
- *  prematurely redirecting away from `/settings?tab=integrations`. */
+/** Replace an old Settings URL in place, retaining provider and manager parameters. */
 export function redirectLegacySettings(
   search: string,
   hash: string,
   path = "/settings",
-  integrationsV2: boolean | "loading" = false,
-  integration = readIntegrationsAddress(search, path),
+  integration = readIntegrationsAddress(search, path, hash),
 ): string | null {
-  if (integration?.route.view.kind === "unavailable") return null;
-  const redirected = INTEGRATIONS_SETTINGS_REGISTRATION.redirectAddress(search, hash, path, integrationsV2, integration);
-  if (redirected) return redirected;
+  if (integration) return redirectIntegrationAddress(search, hash, path, integration);
   const q = new URLSearchParams(search);
   const pathRoute = parseSettingsPath(path);
   let changed = false;
@@ -186,6 +184,9 @@ export function redirectLegacySettings(
     if (pathRoute.manager && !q.get("manager")) {
       q.set("manager", pathRoute.manager);
     }
+  } else if (path === "/settings/persona" || path === "/settings/persona/" || PERSONA_CHAPTER_LINKS.has(path + hash)) {
+    changed = true;
+    q.set("tab", "persona");
   }
 
   const old = settingsTab(q.get("tab"));
@@ -196,7 +197,6 @@ export function redirectLegacySettings(
     const at = settingsAt(q.toString(), hash);
     if (!at.tab) return null;
     q.set("tab", at.tab);
-    if (old === "sent") q.set("connector", SENT_SUB);
     if (at.tab !== "models") q.delete("purpose");
     section = at.section;
   }
@@ -206,26 +206,12 @@ export function redirectLegacySettings(
   if ((currentTab === "advanced" || currentTab === "general") && LEGACY_APPEARANCE_ANCHORS.has(hashAnchor)) {
     changed = true;
     q.set("tab", "appearance");
-  } else if (currentTab === "extensions") {
-    const extSub = q.get("extension") ?? q.get("plugin");
-    if (extSub === "-channels") {
-      changed = true;
-      q.set("tab", "channels");
-      q.delete("extension");
-      q.delete("plugin");
-    } else if (extSub?.startsWith("-channels/")) {
-      changed = true;
-      q.set("tab", "channels");
-      q.set("channel", extSub.slice("-channels/".length));
-      q.delete("extension");
-      q.delete("plugin");
-    }
-  }
-
-  const owner = integration && integrationManager(integration.route.scope);
-  if (owner && !q.get("manager")) {
+  } else if (currentTab === "advanced" && hashAnchor === "outward-confirmation") {
     changed = true;
-    q.set("manager", owner);
+    q.set("tab", "general");
+  } else if (currentTab === "task-workspace" && (hashAnchor === "workspace-naming" || hashAnchor === "workspace-preference")) {
+    changed = true;
+    q.set("tab", "persona");
   }
 
   if (!changed) return null;

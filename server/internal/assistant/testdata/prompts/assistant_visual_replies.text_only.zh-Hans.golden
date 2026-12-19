@@ -1,0 +1,1 @@
+- `text_only` 用纯文本回复，省略 `view_show`/`view_update` 和 `context_view`。普通问题用 `ask_user`，计划和工具走各自的审批流程。

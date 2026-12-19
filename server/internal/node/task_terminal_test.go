@@ -150,6 +150,15 @@ func TestTaskTerminalClosePreservesTranscriptAndWorkspace(t *testing.T) {
 	}
 }
 
+func TestTaskTerminalCloseRespectsReclaimOff(t *testing.T) {
+	t.Setenv(agentTerminalGraceEnv, "off")
+	n, f, target, _, _ := taskTerminalFixture(t)
+	if got := askTaskTerminalClose(t, n, target); got != devicewire.TaskTerminalSkipped {
+		t.Fatalf("disabled cleanup = %s", got)
+	}
+	closesNothing(t, f)
+}
+
 func TestTaskTerminalCloseRefusesUnsafeState(t *testing.T) {
 	for _, scenario := range []string{
 		"replacement", "different session", "split", "last tab", "focused", "unknown focus", "working", "blocked",
@@ -200,7 +209,7 @@ func TestTaskTerminalCloseRefusesUnsafeState(t *testing.T) {
 
 func TestTaskTerminalCloseKeepsInFlightOwnerInput(t *testing.T) {
 	n, f, target, _, _ := taskTerminalFixture(t)
-	unlock := n.typing.lock(target.SessionID)
+	unlock := n.execution().Writes().Take(target.SessionID)
 	defer unlock()
 	if result := askTaskTerminalClose(t, n, target); result != devicewire.TaskTerminalSkipped {
 		t.Fatalf("cleanup with input in flight = %s", result)

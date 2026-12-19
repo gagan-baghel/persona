@@ -1,6 +1,6 @@
 # Lock Screen / Dynamic Island Live Activity (Fleet)
 
-The whole phone has a single Live Activity, "Fleet": it rolls up every Agent that needs you, is working, or finished unseen onto the Lock Screen and the Dynamic Island. The manager that talks to computers computes the content (`server/internal/assistant/fleet_live.go`, which agents and cards need you decided in `server/internal/assistant/fleetcount`; delivered to the hub over the bus as `fleet.live`); the hub fills in each device's fields and pushes over APNs at a set pace.
+The whole phone has a single Live Activity, "Fleet": it rolls up every Agent that needs you, is working, or finished unseen onto the Lock Screen and the Dynamic Island. The manager that talks to computers computes the content (`server/internal/assistant/fleetlive/fleet_live.go`, which agents and cards need you decided in `server/internal/assistant/fleetcount`; delivered to the hub over the bus as `fleet.live`); the hub fills in each device's fields and pushes over APNs at a set pace.
 The App starts the activity and reports tokens; the Widget extension (source `apple/PersonaWidgets`, module still `PersonaWidgets`) draws it. The design rationale is in the lane notes (an analysis of the ChatGPT Codex / Sand activities);
 this page covers only implementation and conventions.
 
@@ -118,8 +118,8 @@ Minimal / limited  ⚙3                   when sharing with other apps there's o
 
 | Fleet | Avatar state | Look |
 | --- | --- | --- |
-| Something needs you | Waiting for you | needs-you 状态环，颜色取自共享的 StatusPalette |
-| Working | Working | 团子：眼睛侧看，橙色弧线停在圆周；奶蛙：使用形象包的工作中静帧 |
+| Something needs you | Waiting for you | needs-you state ring, colored from the shared StatusPalette |
+| Working | Working | Mochi: eyes looking to the side, the orange arc stops at the rim; Milk Frog: uses the pack's working still frame |
 | Only finished-unseen, or nothing | Idle | Eyes open; with nothing to count (the minute before the end), the Lock Screen and the expanded island say "All Caught Up" (`FleetText.headline`) where the counts were |
 | No Agent busy, only the assistant replying (`assistant`) | Thinking | Eyes up, thought bubble |
 | Content stale (no push from the hub for 15 minutes, `isStale`) | Offline | Gray, eyes closed |
@@ -127,8 +127,8 @@ Minimal / limited  ⚙3                   when sharing with other apps there's o
 - "Error": Fleet has no separate error state; the closest is content going stale because the hub disconnected, so stale uses offline (gray).
 - "Thinking": Fleet can't tell whether an Agent is thinking or writing, so it's only used while the assistant replies; `assistant` is only pushed to devices whose Dynamic Island shows the assistant, others see idle.
 - **No motion, only a crossfade on state change**: TimelineView and repeating symbol animations don't run in Live Activities (see "Pitfalls"), so what's drawn is each state's still frame (the same as in the App under Reduce Motion, `PersonaFace(moving: false)`), with `.transition(.opacity)` on state change. No bitmap frame sequences, no pushes for animation.
-- **共享绘制**：`apple/Shared/Design/PersonaFace.swift` 只绘制团子（`mochi`）。App 的 `AssistantAvatar` 用 TimelineView 驱动动画，扩展直接绘制静帧；奶蛙（`nwverse`）使用 App Group 中的形象包图片。
-- **旧内容回落**：`FleetLook.supported` 在读取旧 hub 推送和缓存活动内容时归一已删除的 design；其他形象包回落团子，不能从旧图片缓存重新出现。`FleetFace` 只使用当前奶蛙包对应的图片，没有图片时绘制团子。
+- **Shared drawing**: `apple/Shared/Design/PersonaFace.swift` draws only Mochi (`mochi`). The App's `AssistantAvatar` drives the animation with TimelineView, while the extension draws the still frame directly; Milk Frog (`nwverse`) uses the avatar-pack images stored in the App Group.
+- **Fallback for old content**: when reading old hub pushes and cached activity content, `FleetLook.supported` normalizes deleted designs; other avatar packs fall back to Mochi and cannot reappear from the old image cache. `FleetFace` uses only the images corresponding to the current Milk Frog pack, and draws Mochi when there are none.
 - **Which one, and what color**: the extension can't read the App's settings. `FleetLook` is the avatar's drawing + the accent color's light / dark values, plus `<id>/<rev>` for avatar packs.
   It lives in the Live Activity content (`FleetState.look`, after build 99):
   - the App includes it when it updates the activity itself;
@@ -140,14 +140,14 @@ Minimal / limited  ⚙3                   when sharing with other apps there's o
   No keychain: the Live Activity extension can't read or write the keychain on a phone (measured on build 103, see "Why the avatar pack was still wrong in build 103" below).
   After writing, it updates the activity once right away instead of waiting for the next push: the content is unchanged, so the stale date is pushed 1 second later, so the system doesn't treat an identical update as no change (measured in the simulator: switches within 3 seconds, no need to restart the activity).
   Every time the App returns to the foreground it compares again and writes whatever didn't get written before.
-  未写入或读取失败时，优先按活动内容里的形象绘制；奶蛙包的图片不可读时回落团子，保持团子的 App 图标配色。缺少 App Group 签名也走这个兜底。
+  When the write did not happen or the read fails, the avatar in the activity content takes priority; when the Milk Frog pack's images are unreadable, fall back to Mochi, keeping Mochi's App icon colors. A missing App Group entitlement takes the same fallback.
 - **Avatar packs (the hub's `~/.persona/personas`, bitmaps)**: after the App downloads an avatar pack from the hub, it takes one image per state: the first frame of the dot animation (how the top bar dot looks frozen under Reduce Motion; 144px in the pack),
   and renders one @3x image per face size used by the activity: compact 22pt (66px), minimal / limited 24pt (72px), expanded and Lock Screen 26pt (78px), scaled straight from the pack's original with high-quality interpolation, lossless PNG.
   Pixels are no longer cut to save bytes (#349: the 4 KB cap dated from the keychain era, when 6 images were crammed into one item; on build 106 images of 36–42px drawn at 26pt were "still a bit blurry"). The portrait is only stored when a state has no frame, scaled from the portrait file that is at least 78px.
   One file per image: `Fleet/faces/<id>_<rev>_3xw/<state>_<pt>.png`, `avatar_<pt>.png`, also at the Home Screen widgets' 40 and 46 pt (`docs/apple/home-widgets.md`); the suffix in the directory name means the images older versions stored (4 KB ones, or none at the widgets' sizes) get redone. Only the current pack is kept; on a pack change the whole directory is swapped (written alongside, then moved in, so the extension never reads half of two packs).
   The extension reads only the one image for the current presentation's size (`FleetLookStore.face`), decodes it at that size and 3x (`FleetFaces.image`), and crops it to a circle. For why, see "Why build 98 was still wrong" below.
   When the pack has no frame for some state, it uses the portrait with a hint in the style of the built-in avatars: a red ring for needs you, gray for offline. The images exist only on the phone (in the pack the App downloaded and in the App Group container), never in the repository or the installer package; tests use solid-color placeholders.
-  图片不可读（尚未写入、写入失败）时绘制团子，不再用面罩换成包的配色；也不读取其他包的图片。目录名仍是形象包的 `<id>/<rev>`。
+  When the images are unreadable (not written yet, or the write failed), draw Mochi; it no longer recolors the Visor with the pack's colors; images from other packs are not read either. The directory name is still the avatar pack's `<id>/<rev>`.
 - **Put into ContentState** (it wasn't before build 98: we thought the keychain was enough, but hub pushes replace the whole content-state, and the hub didn't know which avatar the phone had chosen):
   hence the App tells the hub about the avatar. Content without `look` (old hub) still decodes, and the extension falls back to the `look.json` the App stored; a `look` it can't understand (a future format) drops only that field.
 - The preview in **Settings › Notifications › Dynamic Island** (`IslandPreview`) also shows the avatar on the left, reading the same data the extension reads, consistent with the compact view.
@@ -350,7 +350,7 @@ Each received push redraws both the Dynamic Island and the Lock Screen, so the h
 - Both are stored on the hub per device (`PUT /api/v1/devices/{id}/prefs`), with a copy in the App's UserDefaults (`LiveActivityController.settings`),
   synced from the hub on every return to the foreground. If Persona's Live Activities are disabled in system settings, this section says so and offers Open Settings.
 - Disconnecting the hub (forgetting the server) ends the activity: its buttons point to the old hub. Before that the App revokes its credential there, and the hub drops its activity and push-to-start tokens with it, so no new activity is started remotely (`docs/protocol/multi-hub.md` "Push and notifications"). A hub the App couldn't reach keeps them until this device is revoked in Settings › Devices on another device.
-- No separate "watch one Agent" activity: Fleet already includes every running Agent, and a second activity would stack two on the Lock Screen; add `kind: agent` if needed later. The only other activity is a recording's ("Recording" below), which exists only while the phone records.
+- No separate "watch one Agent" activity: Fleet already includes every running Agent, and a second activity would stack two on the Lock Screen; add `kind: agent` if needed later. Apart from Fleet, the only ActivityKit activity the app requests in normal use is a recording's ("Recording" below), which exists only while the phone records; alarms and timers are AlarmKit's own activities ("Alarms and timers" below), started and ended by AlarmKit rather than by the app.
 
 ## Recording (`RecordingActivityAttributes`)
 

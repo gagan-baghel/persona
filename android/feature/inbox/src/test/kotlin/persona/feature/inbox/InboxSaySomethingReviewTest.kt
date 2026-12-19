@@ -59,14 +59,14 @@ class InboxSaySomethingReviewTest {
         rule.onNodeWithText("先确认时间", substring = true).assertExists()
         // With a suggestion back, the line's instruction entry is gone; the card's own buttons are the way in.
         rule.onNodeWithText("再试一次").assertDoesNotExist()
-        rule.onNodeWithText("说一句").assertDoesNotExist()
+        rule.onNodeWithText("补充说明").assertDoesNotExist()
         assertEquals(FeedbackStyle.Info, feedback.notices.single().style)
     }
 
     @Test fun theSheetOpensFromThePageAndCancellingSendsNothing() {
         val repository = FakeRepository(record("current", "Current"))
         show(repository)
-        rule.onNodeWithText("说一句").performClick()
+        rule.onNodeWithText("补充说明").performClick()
         rule.onNode(hasSetTextAction() and !hasTestTag("inbox-handoff-field")).assertExists()
         rule.onNodeWithText("告诉 AI").assertExists()
         rule.onNodeWithText("取消").performClick()

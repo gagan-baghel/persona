@@ -1,0 +1,4 @@
+/* Keep the shared RowConfirm controls touch-sized here without changing existing Devices rows or the eager stylesheet. */
+[data-settings-group="browser-extension"] button {
+  min-block-size: calc(var(--spacing) * 11);
+}

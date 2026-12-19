@@ -4,6 +4,7 @@ import persona.core.contracts.ProtocolCompatibility
 
 import persona.core.contracts.HeldAgentMessage
 import persona.core.contracts.HubScope
+import persona.core.contracts.ImagePayload
 import persona.core.contracts.SessionKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +29,10 @@ data class MessageRequest(
     val applySwitch: Boolean = false,
     /** External provenance ([MessageVia]); null for the user's typed words. Restored and retried per message. */
     val via: String? = null,
+    /** Inline image payloads sent alongside [text] (e.g. recovered compact-and-resend messages). */
+    val images: List<ImagePayload> = emptyList(),
+    /** Explicit follow-up delivery intent (`true` = steer, `false` = queue, `null` = omit). */
+    val steer: Boolean? = null,
 ) {
     val headers: Map<String, String> get() = ProtocolCompatibility.operationHeaders(opId) + ("X-Persona-Features" to AgentMessageHoldFeature)
 }

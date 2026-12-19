@@ -39,3 +39,27 @@ func TestPaneProcessesPutsClaudeCodeFirst(t *testing.T) {
 		}
 	}
 }
+
+// A wrapper may mention the Agent in a directory or an argument. Only the executable identifies it.
+func TestPaneProcessesRanksWrappedAgents(t *testing.T) {
+	front := map[string]string{
+		"agy":    `{"pid":12,"name":"agy"}`,
+		"codex":  `{"pid":12,"name":"runner","argv":["/bin/codex"]}`,
+		"traex":  `{"pid":12,"argv0":"/bin/trae-cli"}`,
+		"omp":    `{"pid":12,"name":"omp.exe"}`,
+		"claude": `{"pid":12,"name":"claude"}`,
+	}
+	sock := fakeServer(t, func(method string, params map[string]any) string {
+		pane := params["pane_id"].(string)
+		return `"result":{"type":"pane_process_info","process_info":{"foreground_processes":[` +
+			`{"pid":10,"name":"bwrap","argv":["/opt/agy/bwrap","--","agy"]},` +
+			`{"pid":11,"name":"compiler"},` + front[pane] + `]}}`
+	})
+	c := &Client{Bin: "/nonexistent/herdr", Socket: sock}
+	for pane := range front {
+		got, err := c.PaneProcesses(context.Background(), pane)
+		if err != nil || !slices.Equal(got, []int{12, 10, 11}) {
+			t.Errorf("%s: PaneProcesses = %v, %v", pane, got, err)
+		}
+	}
+}

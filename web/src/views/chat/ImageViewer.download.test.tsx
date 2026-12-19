@@ -4,12 +4,16 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { t } from "../../i18n";
+import { setToken } from "../../lib/api";
+import { resetSignedURLCache } from "../../lib/url-sign";
+import { mockUrlSignFetch } from "../../test/url-sign-fixture";
 import { Toasts } from "../../ui/atoms";
 import { ChatImageViewer, ImageViewer } from "./ImageViewer";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const source = "/api/v1/machines/computer/file/download?path=%2Fsynthetic%2Fsample.png&inline=1&token=synthetic-token";
+const source = "/api/v1/machines/computer/file/download?path=%2Fsynthetic%2Fsample.png&inline=1";
+const signedSource = `${source}&sig=v1.test`;
 const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB0cAAAAASUVORK5CYII="), (c) => c.charCodeAt(0));
 const createURL = vi.fn<(blob: Blob | MediaSource) => string>(() => "blob:synthetic-download");
 const revokeURL = vi.fn();
@@ -50,8 +54,10 @@ beforeEach(() => {
   URL.createObjectURL = createURL;
   URL.revokeObjectURL = revokeURL;
   saves = [];
+  resetSignedURLCache();
+  setToken("synthetic-token");
   fetchMock = vi.fn<typeof fetch>();
-  vi.stubGlobal("fetch", fetchMock);
+  vi.stubGlobal("fetch", mockUrlSignFetch(fetchMock));
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
     saves.push({ name: this.download, href: this.getAttribute("href") ?? "" });
   });
@@ -68,13 +74,16 @@ afterEach(async () => {
   host.remove();
   URL.createObjectURL = originalCreateURL;
   URL.revokeObjectURL = originalRevokeURL;
+  resetSignedURLCache();
   vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.clearAllTimers(); vi.useRealTimers();
 });
 
 async function openLoaded(name?: string, src = source) {
   await act(async () => root.render(<><Toasts /><ImageViewer images={[{ id: "synthetic-image", src, name, mime: "image/png" }]} start={0} onClose={() => {}} /></>));
+  await flush();
   const image = document.querySelector<HTMLImageElement>('[role="dialog"] img')!;
-  expect(image?.getAttribute("src")).toBe(src);
+  const expectedSrc = src.startsWith("/api/v1/") ? `${src}${src.includes("?") ? "&" : "?"}sig=v1.test` : src;
+  expect(image?.getAttribute("src")).toBe(expectedSrc);
   Object.defineProperties(image, { naturalWidth: { configurable: true, value: 1 }, naturalHeight: { configurable: true, value: 1 } });
   await act(async () => image.dispatchEvent(new Event("load")));
   expect(downloadButton().disabled).toBe(false);
@@ -87,6 +96,28 @@ async function clickDownload() {
   await flush();
 }
 
+it.each(["success", "draw error", "encode error"])("releases the bitmap when copying a non-PNG image: %s", async outcome => {
+  const bitmap = { width: 1, height: 1, close: vi.fn() };
+  const drawImage = vi.fn(() => { if (outcome === "draw error") throw new Error("draw failed"); });
+  const encoded = new Blob(["png"], { type: "image/png" });
+  const write = vi.fn();
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("ClipboardItem", class { constructor(readonly data: Record<string, Blob>) {} });
+  vi.stubGlobal("navigator", { clipboard: { write } });
+  vi.stubGlobal("createImageBitmap", vi.fn(async () => bitmap));
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+  vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(callback => callback(outcome === "encode error" ? null : encoded));
+  await openLoaded();
+  fetchMock.mockResolvedValue(new Response("jpeg", { headers: { "Content-Type": "image/jpeg" } }));
+  const copy = [...document.querySelectorAll("button")].find(button => button.textContent?.trim() === t("chat-imageviewer.copy"))!;
+  await act(async () => copy.click());
+  await flush();
+  expect(drawImage).toHaveBeenCalledExactlyOnceWith(bitmap, 0, 0);
+  if (outcome === "success") expect(write).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ data: { "image/png": encoded } })]);
+  else expect(write).not.toHaveBeenCalled();
+  expect(bitmap.close).toHaveBeenCalledTimes(1);
+});
+
 it.each([
   { status: 403, mime: "application/json", body: '{"error":"Synthetic image source unavailable"}' },
   { status: 503, mime: "text/html", body: "<p>Synthetic image source unavailable</p>" },
@@ -97,7 +128,8 @@ it.each([
   const read = vi.spyOn(response, "blob");
   fetchMock.mockResolvedValueOnce(response);
   await clickDownload();
-  expect(fetchMock).toHaveBeenCalledWith(source);
+  expect(fetchMock).toHaveBeenCalledWith(source, expect.objectContaining({ headers: expect.any(Headers) }));
+  expect((fetchMock.mock.calls[0][1]?.headers as Headers).get("Authorization")).toBe("Bearer synthetic-token");
   expect(read, "an unsuccessful response must be rejected before reading its body").not.toHaveBeenCalled();
   expect(createURL, "an HTTP refusal must not become a downloadable Blob URL").not.toHaveBeenCalled();
   expect(anchorsMade(), "an HTTP refusal must not create a save link").toBe(baselineAnchors);
@@ -174,7 +206,9 @@ it("keeps an in-flight download bound to the image that was requested when navig
   expect(document.querySelector('[role="dialog"] img')?.getAttribute("src")).toBe("/synthetic/second.png");
   await act(async () => finish(new Response(png, { headers: { "Content-Type": "image/png" } })));
   await flush();
-  expect(fetchMock).toHaveBeenCalledExactlyOnceWith(source);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(fetchMock.mock.calls[0][0]).toBe(source);
+  expect((fetchMock.mock.calls[0][1]?.headers as Headers).get("Authorization")).toBe("Bearer synthetic-token");
   expect(saves).toEqual([{ name: "first.png", href: "blob:synthetic-download" }]);
   expect(await blobBytes(createURL.mock.calls[0][0] as Blob)).toEqual(png);
 });
@@ -231,9 +265,11 @@ it("opens safe raster data:, hub /api/, and https:// images in a new tab with no
 
   openSpy.mockClear();
   await act(async () => root.render(<><Toasts /><ImageViewer images={[{ id: "hub", src: source }]} start={0} onClose={() => {}} /></>));
+  await flush();
+  expect(document.querySelector('[role="dialog"] img')?.getAttribute("src")).toBe(signedSource);
   await act(async () => openTabButton().click());
   await flush();
-  expect(openSpy).toHaveBeenCalledExactlyOnceWith(source, "_blank", "noopener,noreferrer");
+  expect(openSpy).toHaveBeenCalledExactlyOnceWith("/file?machine=computer&path=%2Fsynthetic%2Fsample.png&inline=1", "_blank", "noopener,noreferrer");
 
   openSpy.mockClear();
   await act(async () => root.render(<><Toasts /><ImageViewer images={[{ id: "web", src: "https://example.com/pic.png" }]} start={0} onClose={() => {}} /></>));
@@ -288,7 +324,8 @@ it("falls back from malformed item.image.mime to hub imageURL in ChatImageViewer
       />,
     ),
   );
-  expect(document.querySelector('[role="dialog"] img')?.getAttribute("src")).toMatch(/^\/api\/v1\/sessions\/m1\/s1\/items\/img-bad-mime\/image/);
+  await flush();
+  expect(document.querySelector('[role="dialog"] img')?.getAttribute("src")).toMatch(/^\/api\/v1\/sessions\/m1\/s1\/items\/img-bad-mime\/image\?sig=v1\.test$/);
 
   await act(async () =>
     root.render(

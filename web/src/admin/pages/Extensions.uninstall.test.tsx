@@ -78,7 +78,7 @@ describe("admin uninstall warnings", () => {
     await click("关闭");
     await act(async () => { vi.advanceTimersByTime(500); });
     expect(dialog()).toBeNull();
-    expect(requests).toEqual([{ path: "/api/v1/admin/extensions/example", body: { keep_data: false } }]);
+    expect(requests).toEqual([{ path: "/api/v1/admin/extensions/example", body: { keep_data: true } }]);
   });
 
   it.each([{ value: undefined }, { value: null }, { value: [] }])("keeps the old success flow for warnings=$value", async ({ value }) => {
@@ -97,6 +97,6 @@ describe("admin uninstall warnings", () => {
     await click("卸载");
     expect(dialog()?.textContent).toContain("cleanup could not start");
     await click("卸载");
-    expect(requests).toEqual(Array(2).fill({ path: "/api/v1/admin/extensions/example", body: { keep_data: true } }));
+    expect(requests).toEqual(Array(2).fill({ path: "/api/v1/admin/extensions/example", body: { keep_data: false } }));
   });
 });

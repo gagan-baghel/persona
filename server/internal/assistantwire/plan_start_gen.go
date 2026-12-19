@@ -5,6 +5,8 @@ package assistantwire
 
 import (
 	"encoding/json"
+
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // PlanStartWireUnknownEnum is called with a closed enum's name and the raw value each time one with x-unknown "count"
@@ -52,19 +54,126 @@ func (v *PlanStartReason) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// PlanOverlapCertainty: how certain the hub is that a planned task overlaps an existing task: confirmed
+// (deterministic match safe to collapse automatically) or suspected (heuristic, LLM, or repository link match
+// requiring owner review). Closed: an unknown value is treated conservatively as suspected and counted.
+// A value this side does not know keeps its raw string and is not Valid.
+type PlanOverlapCertainty string
+
+const (
+	PlanOverlapCertaintyConfirmed PlanOverlapCertainty = "confirmed"
+	PlanOverlapCertaintySuspected PlanOverlapCertainty = "suspected"
+)
+
+// PlanOverlapCertainties are the values of PlanOverlapCertainty, in order.
+var PlanOverlapCertainties = []PlanOverlapCertainty{PlanOverlapCertaintyConfirmed, PlanOverlapCertaintySuspected}
+
+// Valid reports whether v is one of PlanOverlapCertainties.
+func (v PlanOverlapCertainty) Valid() bool {
+	switch v {
+	case PlanOverlapCertaintyConfirmed, PlanOverlapCertaintySuspected:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to PlanStartWireUnknownEnum.
+func (v *PlanOverlapCertainty) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = PlanOverlapCertainty(raw)
+	if !v.Valid() && PlanStartWireUnknownEnum != nil {
+		PlanStartWireUnknownEnum("PlanOverlapCertainty", raw)
+	}
+	return nil
+}
+
+// PlanOverlapTodoState: plain semantic state of an existing to-do referenced by an overlap: working, waiting,
+// needs_you, or done. Closed: a newer value decodes as unknown and is counted.
+// A value this side does not know keeps its raw string and is not Valid.
+type PlanOverlapTodoState string
+
+const (
+	PlanOverlapTodoStateWorking  PlanOverlapTodoState = "working"
+	PlanOverlapTodoStateWaiting  PlanOverlapTodoState = "waiting"
+	PlanOverlapTodoStateNeedsYou PlanOverlapTodoState = "needs_you"
+	PlanOverlapTodoStateDone     PlanOverlapTodoState = "done"
+)
+
+// PlanOverlapTodoStates are the values of PlanOverlapTodoState, in order.
+var PlanOverlapTodoStates = []PlanOverlapTodoState{PlanOverlapTodoStateWorking, PlanOverlapTodoStateWaiting, PlanOverlapTodoStateNeedsYou, PlanOverlapTodoStateDone}
+
+// Valid reports whether v is one of PlanOverlapTodoStates.
+func (v PlanOverlapTodoState) Valid() bool {
+	switch v {
+	case PlanOverlapTodoStateWorking, PlanOverlapTodoStateWaiting, PlanOverlapTodoStateNeedsYou, PlanOverlapTodoStateDone:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to PlanStartWireUnknownEnum.
+func (v *PlanOverlapTodoState) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = PlanOverlapTodoState(raw)
+	if !v.Valid() && PlanStartWireUnknownEnum != nil {
+		PlanStartWireUnknownEnum("PlanOverlapTodoState", raw)
+	}
+	return nil
+}
+
+// PlanTaskOverlap: one per-task overlap finding computed for an open TaskPlan.
+type PlanTaskOverlap struct {
+	// Zero-based index of the task in the plan.
+	TaskIndex int `json:"task_index"`
+	// Overlap certainty level.
+	Certainty PlanOverlapCertainty `json:"certainty"`
+	// Existing to-do that covers or overlaps this planned task.
+	TodoID wireids.TodoID `json:"todo_id,omitempty"`
+	// User-facing title of the existing to-do.
+	TodoTitle string `json:"todo_title,omitempty"`
+	// Navigable relative or external URL to open the existing to-do.
+	TodoURL string `json:"todo_url,omitempty"`
+	// Current semantic state of the existing to-do.
+	TodoState PlanOverlapTodoState `json:"todo_state,omitempty"`
+}
+
+// PlanTaskCoveredBy: recorded coverage attribution stored on a settled PlanTask when skipped or auto-reconciled
+// because an existing to-do already covers the work.
+type PlanTaskCoveredBy struct {
+	// Existing to-do covering this task.
+	TodoID wireids.TodoID `json:"todo_id"`
+	// Title of the covering to-do at settlement time.
+	TodoTitle string `json:"todo_title,omitempty"`
+	// Navigable URL of the covering to-do.
+	TodoURL string `json:"todo_url,omitempty"`
+	// True when reconciled automatically from confirmed coverage rather than skipped manually.
+	Auto bool `json:"auto,omitempty"`
+}
+
 // PlanStartView: server-computed presentation of an open TaskPlan, carried as its optional start field. remember
 // contains zero-based indexes of writable tasks not covered by tasks.trust, and is present only when reason is
-// start_authorization. An empty or omitted remember offers no checkbox. Absence of the whole start field is the
-// legacy-hub compatibility path.
+// start_authorization. An empty or omitted remember offers no checkbox. overlaps carries per-task overlap findings
+// when any task matches or may duplicate existing work. Absence of the whole start field is the legacy-hub
+// compatibility path.
 type PlanStartView struct {
 	// Why this open plan waits for the owner.
 	Reason PlanStartReason `json:"reason"`
 	// Zero-based task indexes for which Start These Directly can usefully remember a tasks.trust kind; omitted or empty
 	// when there are none.
 	Remember []int `json:"remember,omitempty"`
+	// Per-task overlap findings for this open plan; omitted or empty when none exist.
+	Overlaps []PlanTaskOverlap `json:"overlaps,omitempty"`
 }
 
 // planStartDefs makes a value of each definition, for tests that read examples by definition name.
 var planStartDefs = map[string]func() any{
-	"PlanStartView": func() any { return new(PlanStartView) },
+	"PlanTaskOverlap":   func() any { return new(PlanTaskOverlap) },
+	"PlanTaskCoveredBy": func() any { return new(PlanTaskCoveredBy) },
+	"PlanStartView":     func() any { return new(PlanStartView) },
 }

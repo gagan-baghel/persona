@@ -4,6 +4,11 @@
   "translating": "翻译中…",
   "show_original": "查看原文",
   "translation_failed": "翻译失败，请重试。",
+  "stop_translating": "停止翻译",
+  "translation_display": "译文显示方式",
+  "translation_bilingual": "原文和译文",
+  "translation_only": "只看译文",
+  "translation_same": "这条回复已经是当前语言，不用翻译。",
   "select_text": "选择文本",
   "quote": "引用",
   "me": "我",
@@ -21,5 +26,6 @@
   "cut_short": "此回复未完成，内容仅供参考。",
   "save_as_prompt": "保存为常用提示词…",
   "pick": "多选",
+  "share_image": "分享为图片",
   "scroll_to_top": "滚动至消息顶部"
 }

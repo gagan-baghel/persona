@@ -8,14 +8,14 @@ These are the cross-module traps that Agents hit most often. The topic index and
 
 - **Several Agents share this repository**: work in your own worktree from `origin/main`, stage only your files, and check that
   `git diff origin/main...HEAD --stat` lists only them before pushing. Use your own simulator and mock hub port (check with `lsof`; stop a
-  mock by its port, never `pkill -f mock_hub.py`). Name a new database migration by its UTC second, `$(date -u +%Y%m%d%H%M%S)_<name>.sql`,
+  mock by its port; `scripts/test/test_banned_commands.py`). Name a new database migration by its UTC second, `$(date -u +%Y%m%d%H%M%S)_<name>.sql`,
   never a hand-picked number (`docs/lessons/workflow.md`).
 - Scripts that wait for background jobs or logs always have a timeout and end with a one-line verdict on success, failure and timeout.
-- **Simulators only through `scripts/app/sim-boot.sh`** (`--profile default|watch|live-activity|stock`, slimmed by default); never
-  `simctl create/boot` or `-destination name=…`, and never reboot someone else's. At most 3 simulators are booted per Mac (a fourth
+- **Simulators only through `scripts/app/sim-boot.sh`** (`--profile default|watch|live-activity|stock`, slimmed by default;
+  `scripts/test/test_banned_commands.py` holds scripts to it), and never reboot someone else's. At most 3 simulators are booted per Mac (a fourth
   boot waits, then exits 75): reuse one that exists (a new name adopts a shut-down `Persona …` simulator), `xcrun simctl shutdown <udid>`
   the moment you are done, and `xcrun simctl delete <udid>` when the task ends. A failure only on a slim simulator gets rerun on
-  `--profile stock` first; a "no system prompt appeared" test proves something only on stock. UI tests launch with `app.launchPinned()` (`docs/operations/testing.md`).
+  `--profile stock` first; a "no system prompt appeared" test proves something only on stock. UI tests launch with `app.launchPinned()` (`scripts/test/test_apple_design_rules.py`).
 - A DEBUG launch argument's name must not equal any Swift identifier, or `release.sh`'s strings check blocks TestFlight: name switches
   `open…` / `show…` and add each on its own line, in order, to `scripts/release/debug_switches.txt`.
 - Release builds need `SWIFT_REFLECTION_METADATA_LEVEL = all`, or every App Intents / Shortcuts parameter is empty and the app crashes;
@@ -27,7 +27,7 @@ These are the cross-module traps that Agents hit most often. The topic index and
   `@StoredValue` for heavy Mac views (`docs/lessons/macos.md`).
 - App targets default to MainActor: closures the system calls on another queue are `{ @Sendable … in`, or they crash; plain data types in
   `apple/Shared` are `nonisolated`. Polling and read receipts use `.tabActiveTask` / `.onTabVisibility`, since hidden pages never get `onDisappear`.
-- On the Mac, a constantly running `TimelineView(.animation)` relayouts the window every frame; hand persistent animations to Core Animation (`MacBreathingRing`).
+- On the Mac, a constantly running `TimelineView(.animation)` relayouts the window every frame; hand persistent animations to Core Animation.
 - **Minimum compiler is Xcode 26.0 (Swift 6.2)**: wrap newer-SDK APIs in `#if compiler(>=6.4)` with the old behavior in `#else`
   (`#available` covers only runtime). Build with 26.0 when you have it; otherwise note the Xcode you used and "26.0 not verified" in the
   PR. Raising the minimum is the user's decision (`docs/lessons/ios.md`, "Minimum compatible compiler").

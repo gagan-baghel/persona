@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/lookupload"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -223,7 +224,7 @@ func (h *Hub) looks() []lookView {
 		}
 		_ = json.Unmarshal(info.Manifest, &m)
 		v := lookView{ID: p.id, Source: "hub", Name: m.Name, Names: m.Names, Subtitle: m.Subtitle, Subtitles: m.Subtitles,
-			AppIcon: extension.DefaultLook, Rev: info.Rev, Bytes: info.Bytes, Manifest: info.Manifest, Uploaded: isUploadedManifest(p.raw)}
+			AppIcon: extension.DefaultLook, Rev: info.Rev, Bytes: info.Bytes, Manifest: info.Manifest, Uploaded: lookupload.IsUploadedManifest(p.raw)}
 		if s := p.source; s != nil {
 			v.Source, v.Extension, v.ExtensionName, v.AppIcon = "extension", s.extension, s.name, s.appIcon
 		}
@@ -269,6 +270,8 @@ func (h *Hub) chooseLook(ctx context.Context, id string, looks []lookView) (look
 	}
 	cur := lookCurrentOf(c, looks)
 	h.broadcast(map[string]any{"type": "look", "id": id, "effective": cur.Effective})
+	h.meshTouch()
+	h.managerUpdated(h.defaultOwner(ctx)) // the look may name the assistant (Hello.AssistantName)
 	return cur, nil
 }
 
@@ -284,6 +287,7 @@ func (h *Hub) looksReported(old, now []extwire.LookPackage) {
 	}
 	if !slices.Equal(key(old), key(now)) {
 		h.broadcast(map[string]any{"type": "personas"})
+		h.meshTouch()
 	}
 }
 
@@ -342,6 +346,9 @@ func (h *Hub) lookRoutes(api *http.ServeMux) {
 	api.HandleFunc("GET /api/v1/looks", func(w http.ResponseWriter, r *http.Request) {
 		chosen, err := h.lookChoice(r.Context())
 		if err != nil {
+			if writeClientClosedRequest(w, r) {
+				return
+			}
 			h.logf("look: read choice: %v", err)
 			writeErr(w, http.StatusInternalServerError, i18n.Err("http-status.internal"))
 			return

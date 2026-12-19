@@ -1,4 +1,5 @@
 #if os(iOS)
+import PersonaWire
 import SwiftUI
 
 // The Meetings home (#8731 v2, docs/design/DESIGN_SYSTEM.md "The Meetings home"): today's meetings from this phone's
@@ -189,6 +190,9 @@ struct MeetingTranscriptionLine: View {
     var service: String?
     /// The hub can transcribe now: the line is a menu.
     var offersHub: Bool
+    /// The speech service the hub recommends while it can't transcribe (#23457): the line ends in a link to its steps.
+    var setup: SpeechSetupOffer? = nil
+    var openSetup: () -> Void = {}
     var pick: (MeetingTranscriptionMode) -> Void
 
     var body: some View {
@@ -201,6 +205,21 @@ struct MeetingTranscriptionLine: View {
                 }
             } label: { line }
             .accessibilityIdentifier("meeting-transcription-line")
+        } else if let setup {
+            HStack(spacing: Theme.Space.s) {
+                line.accessibilityIdentifier("meeting-transcription-line")
+                Button(action: openSetup) {
+                    HStack(spacing: Theme.Space.xxs) {
+                        Text("Use \(setup.name) [Meeting Speech Setup]").lineLimit(1).minimumScaleFactor(0.8)
+                        ThemedIcon(Theme.Icon.forward).font(Theme.Font.captionStrong)
+                    }
+                    .font(Theme.Font.secondaryStrong)
+                    .foregroundStyle(Theme.accent)
+                }
+                .buttonStyle(.borderless)
+                .fixedSize()
+                .accessibilityIdentifier("meeting-speech-setup-open")
+            }
         } else {
             line.accessibilityIdentifier("meeting-transcription-line")
         }
@@ -210,11 +229,12 @@ struct MeetingTranscriptionLine: View {
         let device = (mode ?? .device) == .device
         return HStack(spacing: Theme.Space.s) {
             ThemedIcon(device ? Theme.Icon.phone : Theme.Icon.meetingTranscription)
-                .foregroundStyle(hubDown ? Theme.cautionText : Color.secondary)
+                .foregroundStyle(hubDown && setup == nil ? Theme.cautionText : Color.secondary)
             Text("Transcription [Meeting Transcription]").foregroundStyle(.secondary)
-            Text(hubDown ? String(localized: "This iPhone · the hub can't transcribe now") : Self.name(mode ?? .device, service: service))
+            // With an offer the link at the end says what to do, so the line names this iPhone plainly.
+            Text(hubDown && setup == nil ? String(localized: "This iPhone · the hub can't transcribe now") : Self.name(mode ?? .device, service: service))
                 .font(Theme.Font.secondaryStrong)
-                .foregroundStyle(hubDown ? Theme.cautionText : Color.primary)
+                .foregroundStyle(hubDown && setup == nil ? Theme.cautionText : Color.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
             Spacer(minLength: 0)

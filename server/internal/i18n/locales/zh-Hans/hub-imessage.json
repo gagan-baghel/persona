@@ -1,5 +1,14 @@
 {
   "not_configured": "没有设置「信息」",
   "ai_on": "先关掉「交给 Persona」再删除",
-  "archive_pending": "已关闭「交给 Persona」，但无法确认归档已停止。请重试。"
+  "archive_pending": "已关闭「交给 Persona」，但无法确认归档已停止。请重试。",
+  "reader_not_official": "只有官方的「信息」扩展能读 Mac 上的「信息」",
+  "checking": "正在问 {name}…",
+  "offline": "{name} 不在线",
+  "node_too_old": "{name} 上的 Persona 太旧，更新后才能读「信息」",
+  "no_permission": "macOS 不让 Persona 读 {name} 上的「信息」：要给它「完全磁盘访问权限」",
+  "no_chat": "没有这个会话",
+  "not_a_mac": "{name} 不是 Mac，或者上面没有「信息」的数据",
+  "read_failed": "读不了 {name} 上的「信息」：{error}",
+  "reader_starting": "{name} 上读「信息」的程序还没运行"
 }

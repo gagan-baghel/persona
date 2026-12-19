@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inbox_sender_label">Send as</string>
+    <string name="inbox_sender_loading">Loading sender options…</string>
+    <string name="inbox_sender_unavailable">Unavailable</string>
+    <string name="inbox_sender_option_unavailable_reason">%1$s: %2$s</string>
+    <string name="inbox_sender_unavailable_choose">This sender isn\'t available right now. Choose another sender below.</string>
+    <string name="inbox_sender_unavailable_reason">%1$s — Choose another sender below.</string>
+    <string name="inbox_sender_none_available">No available sender right now.</string>
+    <string name="inbox_sender_pick_prompt">Choose a sender before sending.</string>
+    <string name="inbox_sender_personal_hint">This will send a message or reply as you.</string>
+    <string name="inbox_sender_refreshed_notice">Sender options changed. Choose an available sender and try again.</string>
+    <string name="inbox_sender_scope_owner_dm">1:1 DM as you</string>
+    <string name="inbox_sender_scope_bot_dm">Bot DM</string>
+    <string name="inbox_sender_scope_group">Group chat</string>
+</resources>

@@ -9,8 +9,7 @@ import (
 	"testing"
 )
 
-// Frozen wire fixtures use documentation addresses and anonymous interface
-// indices. They are intentionally literal bytes, independent of our decoder.
+// Frozen fixtures exercise both byte orders independently of the host kernel.
 const ipv6Wire = `
  48000000 1400 0200 01000000 00000000
  0a40 0100 02000000
@@ -28,10 +27,21 @@ const doneWire = `14000000 0300 0200 01000000 00000000 00000000`
 func wire(t *testing.T, s string) []byte {
 	t.Helper()
 	b, err := hex.DecodeString(strings.Join(strings.Fields(s), ""))
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	return b
+}
+
+func parseMessages(data []byte, order binary.ByteOrder) ([]nlMessage, error) {
+	var out []nlMessage
+	for len(data) != 0 {
+		m, rest, err := nextMessage(data, order)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+		data = rest
+	}
+	return out, nil
 }
 
 func TestParseRecordedMessages(t *testing.T) {
@@ -54,25 +64,17 @@ func TestParseRecordedMessages(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			msgs, err := parseMessages(wire(t, tt.hex), tt.order)
-			if err != nil || len(msgs) != 1 {
-				t.Fatalf("messages: count=%d error=%v", len(msgs), err)
-			}
-			if msgs[0].kind != rtmNewAddr || msgs[0].seq != 1 {
-				t.Fatal("wrong header")
-			}
+			requiref(t, err == nil && len(msgs) == 1, "messages: count=%d error=%v", len(msgs), err)
+			requiref(t, msgs[0].kind == rtmNewAddr && msgs[0].seq == 1, "wrong header")
 			a, err := parseAddr(msgs[0].data, tt.order)
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			if a.IP != netip.MustParseAddr(tt.ip) || a.PrefixLen != tt.prefix || a.InterfaceIndex != tt.index || a.Flags != tt.flags || !a.FlagsKnown || !a.ScopeKnown || a.Scope != 0 || a.Class != Documentation || a.LifetimesKnown != tt.known || a.PreferredLifetime != tt.preferred || a.ValidLifetime != tt.valid {
 				t.Fatal("decoded address differs from fixture expectations")
 			}
 		})
 	}
 	msgs, err := parseMessages(wire(t, ipv6Wire+ipv4Wire+doneWire), binary.LittleEndian)
-	if err != nil || len(msgs) != 3 || msgs[2].kind != nlDone {
-		t.Fatalf("multipart: count=%d error=%v", len(msgs), err)
-	}
+	requiref(t, err == nil && len(msgs) == 3 && msgs[2].kind == nlDone, "multipart: count=%d error=%v", len(msgs), err)
 }
 
 func TestMalformedNetlink(t *testing.T) {
@@ -101,9 +103,7 @@ func TestMalformedNetlink(t *testing.T) {
 		})
 	}
 	a, err := parseAddr(wire(t, "1100000002000000"), binary.LittleEndian)
-	if err != nil || a.IP.IsValid() {
-		t.Fatal("unsupported address family should be skipped")
-	}
+	requiref(t, err == nil && !a.IP.IsValid(), "unsupported address family should be skipped")
 }
 
 func TestNetlinkStatus(t *testing.T) {
@@ -123,14 +123,18 @@ func TestNetlinkStatus(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			msgs, err := parseMessages(wire(t, tt.hex), binary.LittleEndian)
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			err = netlinkStatus(msgs[0], binary.LittleEndian)
-			if (err != nil) != tt.wantErr || errors.Is(err, errDumpInterrupted) != tt.interrupted {
-				t.Fatalf("unexpected status: %v", err)
-			}
+			requiref(t, (err != nil) == tt.wantErr && errors.Is(err, errDumpInterrupted) == tt.interrupted, "unexpected status: %v", err)
 		})
+	}
+}
+
+func TestMalformedTailTakesPrecedenceOverInterruptedDump(t *testing.T) {
+	data := wire(t, "10000000 0400 0000 01000000 00000000 ff")
+	_, err := readSnapshot(func() ([]byte, error) { return data, nil }, binary.LittleEndian, nil)
+	if err == nil || err.Error() != "netaddr: truncated netlink header" {
+		t.Fatalf("malformed datagram: %v", err)
 	}
 }
 

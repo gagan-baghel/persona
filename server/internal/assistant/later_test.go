@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -9,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -36,39 +39,12 @@ func askSupervisor(s *Service, args string) proto.ToolResult {
 	return s.agentTool(context.Background(), "box", "s1abcdef", "report_to_supervisor", json.RawMessage(args))
 }
 
-// reportItems are the report items in conv1's feed, with their bodies decoded.
-func reportItems(t *testing.T, s *Service) []reportBody {
-	t.Helper()
-	items, _, err := s.feed(context.Background(), "conv1", time.Time{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out []reportBody
-	for _, it := range items {
-		if it.Kind != feedReport {
-			continue
-		}
-		var b reportBody
-		if err := json.Unmarshal(it.Body, &b); err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, b)
-	}
-	return out
-}
-
-func pendingSignals(s *Service) int {
-	s.supervise.mu.Lock()
-	defer s.supervise.mu.Unlock()
-	return len(s.supervise.pending)
-}
-
 // A question with urgent false wakes nobody: no supervision signal, so no message into the main conversation, and the task
 // is not marked as asking.
 func TestLaterQuestionWakesNobody(t *testing.T) {
 	s, f, todo := laterTask(t)
-	res := askSupervisor(s, `{"kind":"question","text":"新接口用 snake_case 还是 camelCase？","urgent":false}`)
-	if res.IsError || !strings.Contains(res.Content[0].Text, "Queued") {
+	if res := askSupervisor(s, `{"kind":"question","text":"新接口用 snake_case 还是 camelCase？","urgent":false}`); res.IsError ||
+		len(s.laterOpen(context.Background(), time.Now())) != 1 {
 		t.Fatalf("report: %+v", res)
 	}
 	if n := pendingSignals(s); n != 0 {
@@ -122,11 +98,12 @@ func TestLaterQueueSurvivesARestart(t *testing.T) {
 }
 
 // urgent missing or true is the report as ever: a supervision signal, nothing in the queue, and the report is not marked.
+// urgent is for questions: on another kind urgent false changes nothing either.
 func TestUrgentOrMissingChangesNothing(t *testing.T) {
-	for _, args := range []string{`{"kind":"question","text":"要不要先停写？"}`, `{"kind":"question","text":"要不要先停写？","urgent":true}`} {
+	for _, args := range []string{`{"kind":"question","text":"要不要先停写？"}`, `{"kind":"question","text":"要不要先停写？","urgent":true}`,
+		`{"kind":"blocked","text":"CI 挂了，等不到","urgent":false}`} {
 		s, f, _ := laterTask(t)
-		res := askSupervisor(s, args)
-		if res.IsError || !strings.Contains(res.Content[0].Text, "Sent to your supervisor") {
+		if res := askSupervisor(s, args); res.IsError {
 			t.Fatalf("%s: %+v", args, res)
 		}
 		waitFor(t, "the message", func() bool { return len(f.notices()) == 1 })
@@ -142,55 +119,39 @@ func TestUrgentOrMissingChangesNothing(t *testing.T) {
 // Nothing shows the queue unless a morning or evening routine would run with facts on: then urgent false is ignored, the
 // report goes as an urgent one, and the answer says so first.
 func TestLaterNeedsABriefingThatListsIt(t *testing.T) {
-	routine := func(id string, enabled, facts bool, repeat string) Task {
-		return Task{ID: id, Title: id, Prompt: "p", Repeat: repeat, Time: "09:00", Enabled: enabled, Facts: facts}
+	routine := func(id string, enabled, facts bool, repeat string) schedule.Task {
+		return schedule.Task{ID: id, Title: id, Prompt: "p", Repeat: repeat, Time: "09:00", Enabled: enabled, Facts: facts}
 	}
 	for _, c := range []struct {
 		name   string
-		tasks  []Task
+		tasks  []schedule.Task
 		queued bool
 	}{
-		{"the morning briefing", []Task{routine("morning", true, true, repeatDaily)}, true},
-		{"only the evening review", []Task{routine("morning", false, true, repeatDaily), routine("evening", true, true, repeatDaily)}, true},
-		{"both switched off", []Task{routine("morning", false, true, repeatDaily), routine("evening", false, true, repeatDaily)}, false},
-		{"a routine without facts", []Task{routine("morning", true, false, repeatDaily)}, false},
+		{"the morning briefing", []schedule.Task{routine("morning", true, true, schedule.RepeatDaily)}, true},
+		{"only the evening review", []schedule.Task{routine("morning", false, true, schedule.RepeatDaily), routine("evening", true, true, schedule.RepeatDaily)}, true},
+		{"both switched off", []schedule.Task{routine("morning", false, true, schedule.RepeatDaily), routine("evening", false, true, schedule.RepeatDaily)}, false},
+		{"a routine without facts", []schedule.Task{routine("morning", true, false, schedule.RepeatDaily)}, false},
 		{"no routine at all", nil, false},
-		{"a task every half hour", []Task{{ID: "morning", Title: "m", Prompt: "p", Repeat: repeatInterval, EveryMinutes: 30, Enabled: true, Facts: true}}, false},
-		{"a daily routine with no time of day", []Task{{ID: "morning", Title: "m", Prompt: "p", Repeat: repeatDaily, Enabled: true, Facts: true}}, false},
+		{"a task every half hour", []schedule.Task{{ID: "morning", Title: "m", Prompt: "p", Repeat: schedule.RepeatInterval, EveryMinutes: 30, Enabled: true, Facts: true}}, false},
+		{"a daily routine with no time of day", []schedule.Task{{ID: "morning", Title: "m", Prompt: "p", Repeat: schedule.RepeatDaily, Enabled: true, Facts: true}}, false},
 	} {
 		s, f, _ := laterTask(t)
 		setTasks(s, c.tasks...)
-		res := askSupervisor(s, `{"kind":"question","text":"要不要先停写？","urgent":false}`)
-		if res.IsError {
+		if res := askSupervisor(s, `{"kind":"question","text":"要不要先停写？","urgent":false}`); res.IsError {
 			t.Fatalf("%s: %+v", c.name, res)
 		}
-		text, queued := res.Content[0].Text, len(s.laterOpen(context.Background(), time.Now())) == 1
-		if queued != c.queued {
-			t.Errorf("%s: queued %v, want %v (%s)", c.name, queued, c.queued, text)
+		queued := len(s.laterOpen(context.Background(), time.Now())) == 1
+		wantQueue := c.queued && briefingCompiled()
+		if queued != wantQueue {
+			t.Errorf("%s: queued %v, want %v", c.name, queued, wantQueue)
 		}
-		if c.queued {
+		if wantQueue {
 			continue
-		}
-		if !strings.HasPrefix(text, "urgent:false was ignored") || !strings.Contains(text, "Sent to your supervisor") {
-			t.Errorf("%s: the answer: %s", c.name, text)
 		}
 		waitFor(t, c.name+": the message", func() bool { return len(f.notices()) == 1 })
 		if items := reportItems(t, s); len(items) != 1 || items[0].Later {
 			t.Errorf("%s: report items %+v", c.name, items)
 		}
-	}
-}
-
-// urgent is for questions: on another kind it changes nothing, and the answer says it was not used.
-func TestLaterIsForQuestionsOnly(t *testing.T) {
-	s, f, _ := laterTask(t)
-	res := askSupervisor(s, `{"kind":"blocked","text":"CI 挂了，等不到","urgent":false}`)
-	if res.IsError || !strings.Contains(res.Content[0].Text, "urgent only applies to a question") || !strings.Contains(res.Content[0].Text, "Sent to your supervisor") {
-		t.Fatalf("answer: %+v", res)
-	}
-	waitFor(t, "the message", func() bool { return len(f.notices()) == 1 })
-	if n := len(s.laterOpen(context.Background(), time.Now())); n != 0 {
-		t.Fatalf("%d in the queue", n)
 	}
 }
 
@@ -203,8 +164,7 @@ func TestLaterQueueIsBounded(t *testing.T) {
 			t.Fatalf("question %d was refused", i)
 		}
 	}
-	res := askSupervisor(s, `{"kind":"question","text":"多出来的一个","urgent":false}`)
-	if res.IsError || !strings.Contains(res.Content[0].Text, "could not take it") || !strings.Contains(res.Content[0].Text, "Sent to your supervisor") {
+	if res := askSupervisor(s, `{"kind":"question","text":"多出来的一个","urgent":false}`); res.IsError {
 		t.Fatalf("answer: %+v", res)
 	}
 	waitFor(t, "the message", func() bool { return len(f.notices()) == 1 })
@@ -284,11 +244,11 @@ func TestLaterHandledStoreFailureIsNotHandled(t *testing.T) {
 	ctx := context.Background()
 	a, _, _ := e.s.laterQueue(ctx, "todo_a", "box", "ag1", "要不要先停写？", e.clk.Now())
 
-	e.st.setFailPut(errors.New("database unavailable"))
+	e.st.FailPuts(errors.New("database unavailable"))
 	if ok, err := e.s.laterHandled(ctx, a.ID, e.clk.Now()); ok || err == nil {
 		t.Fatalf("not written: %v %v, want an error", ok, err)
 	}
-	e.st.setFailPut(nil)
+	e.st.FailPuts(nil)
 	if open := e.s.laterOpen(ctx, e.clk.Now()); len(open) != 1 || open[0].ID != a.ID {
 		t.Fatalf("queue: %+v", open)
 	}
@@ -298,7 +258,7 @@ func TestLaterHandledStoreFailureIsNotHandled(t *testing.T) {
 	}
 
 	fresh := newBoardEnvOn(t, e.st)
-	e.st.setFailSetting(errors.New("database unavailable"))
+	e.st.FailSettings(errors.New("database unavailable"))
 	if ok, err := fresh.s.laterHandled(ctx, a.ID, e.clk.Now()); ok || err == nil {
 		t.Fatalf("not read: %v %v, want an error", ok, err)
 	}
@@ -311,7 +271,7 @@ func TestLaterSameQuestionIsQueuedOnce(t *testing.T) {
 	ctx := context.Background()
 	first := askSupervisor(s, `{"kind":"question","text":"要不要先停写？","urgent":false}`)
 	again := askSupervisor(s, `{"kind":"question","text":"要不要先停写？","urgent":false}`)
-	if !strings.Contains(first.Content[0].Text, "Queued") || again.IsError || !strings.Contains(again.Content[0].Text, "Already queued") {
+	if first.IsError || again.IsError {
 		t.Fatalf("answers: %+v / %+v", first, again)
 	}
 	if n := len(s.laterOpen(ctx, time.Now())); n != 1 {

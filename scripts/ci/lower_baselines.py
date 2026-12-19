@@ -14,15 +14,20 @@ Each ratchet is lowered by its own update command, so its counting stays in one 
 command only lowered: every number in each of its baseline files at or under what it was, no new entry and no new
 file (a removed entry or file is a count gone to zero). A result that raises or adds anything is put back and the
 ratchet reported as left alone, as is one whose update fails: a count above its baseline, a file the web font ratchet
-would let take sizes that moved to it, or a prompt-size move between pieces is a change's business, not tidying. A
-ratchet whose tools are missing here (go, or web/node_modules) is skipped and says so.
+would let take sizes that moved to it, or a prompt-size move between pieces is a change's business, not tidying. The
+root package ratchets are the exception to the second: each update lowers each count on its own before it fails on one
+above its baseline, so a failed update that only lowered is kept and reported as partly lowered, with the failure, and
+the run still exits 1; one key over its line no longer keeps the room under the others. A ratchet whose tools are
+missing here (go, or web/node_modules) is skipped and says so.
 
 Apple's ratchets (TokenRatchetTests and the other PersonaTests baselines, the isolation and performance baselines under
 scripts/test) are not here yet: they are lowered and verified on a Mac.
 
-Exit codes: 0 every ratchet was lowered, already at its counts or skipped; 1 one was left alone; 2 bad arguments.
+Exit codes: 0 every ratchet was lowered, already at its counts or skipped; 1 one was left alone or only partly lowered;
+2 bad arguments.
 """
 import argparse
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -40,7 +45,8 @@ class Ratchet:
     """One count ratchet: its baseline files (glob patterns under the root), the command that lowers them, and how a
     baseline file reads as counts (JSON unless it says otherwise)."""
 
-    def __init__(self, name, what, files, command, cwd=".", env=None, needs=(), timeout=600, parse=json.loads):
+    def __init__(self, name, what, files, command, cwd=".", env=None, needs=(), timeout=600, parse=json.loads,
+                 partial=False):
         self.name = name
         self.what = what
         self.files = files
@@ -50,6 +56,13 @@ class Ratchet:
         self.needs = needs  # commands that must be on PATH, or paths (with a "/") that must exist under the root
         self.timeout = timeout
         self.parse = parse  # bytes of a baseline file -> its counts, for only_lowers
+        # Whether an update that fails keeps what it lowered (partly lowered, still exit 1): one that writes its
+        # lowerings before it judges and fails only on the counts above their baselines.
+        self.partial = partial
+
+
+def _is_ascii_digits(text):
+    return text.isascii() and text.isdigit()
 
 
 def domain_counts(data):
@@ -58,20 +71,58 @@ def domain_counts(data):
     {"<key> <rule>": limit}, and each allowance as {"<key> <rule> <Type>": 1}. An allowance the count takes in (its
     type landed) keeps the limit and removes its own entry; nothing may add one. Comments and blank lines are left out."""
     counts = {}
+    seen_counts = set()
     for line in data.decode("utf-8").splitlines():
         fields = line.split()
         if not fields or fields[0].startswith("#"):
             continue
-        if len(fields) == 3 and fields[2].isdigit():
+        if len(fields) == 3 and _is_ascii_digits(fields[2]):
             key = " ".join(fields[:2])
+            if key in seen_counts:
+                raise ValueError("duplicate count line: " + line)
+            seen_counts.add(key)
             counts[key] = counts.get(key, 0) + int(fields[2])
-        elif len(fields) > 3 and not fields[2].isdigit() and all(f.startswith("#") and f[1:].isdigit() for f in fields[3:]):
+        elif len(fields) > 3 and not _is_ascii_digits(fields[2]) and all(
+                f.startswith("#") and _is_ascii_digits(f[1:]) for f in fields[3:]):
             key = " ".join(fields[:2])
+            allowance = " ".join(fields[:3])
+            if allowance in counts:
+                raise ValueError("duplicate allowance line: " + line)
             counts[key] = counts.get(key, 0) + 1
-            counts[" ".join(fields[:3])] = 1
+            counts[allowance] = 1
         else:
             raise ValueError("neither <key> <rule> <count> nor <key> <rule> <Type> #PR ...: " + line)
     return counts
+
+
+def key_counts(data):
+    """A baseline of "<key> <count>" lines as counts, {"<key>": count}: one line per key, each key once, comments and
+    blank lines left out. The archguard root and Host width ratchets read their baselines this way."""
+    counts = {}
+    for line in data.decode("utf-8").splitlines():
+        fields = line.split("#", 1)[0].split()
+        if not fields:
+            continue
+        if len(fields) != 2 or not _is_ascii_digits(fields[1]) or fields[0] in counts:
+            raise ValueError("not a <key> <count> line of its own: " + line)
+        counts[fields[0]] = int(fields[1])
+    return counts
+
+
+def assistant_root_counts(data):
+    """The assistant root ratchet's baseline (server/internal/archguard/testdata/assistant_root.txt) as counts:
+    {"<key>": count} of its "<key> <count>" lines. Its allowances are a file of their own that the update leaves alone,
+    and scripts/test/assistant_root_pending.py fold, not this, takes a landed one into a count."""
+    return key_counts(data)
+
+
+def assistant_host_width_counts(data):
+    """The Host width ratchet's baseline (server/internal/archguard/testdata/assistant_host_width.txt) as counts:
+    {"<key>": count} of its "<key> <methods>" lines, the key a component's package path under
+    server/internal/assistant or platform.<Name>. The interfaces a line names beside its number are part of its
+    comment, which the update leaves alone, and the update adds no line: a component the baseline does not know is
+    held to the cap until a reviewed change gives it one (docs/server/architecture.md "The assistant root package")."""
+    return key_counts(data)
 
 
 RATCHETS = (
@@ -79,17 +130,32 @@ RATCHETS = (
             [PYTHON, "scripts/ci/sleep_ratchet.py", "--update"], timeout=300),
     Ratchet("web-font", "hard-coded px font sizes in web/src", ["scripts/ci/web_font_baseline.json"],
             [PYTHON, "scripts/ci/web_font_ratchet.py", "--update"], timeout=300),
+    Ratchet("web-tokens", "hex colors, arbitrary radii, shadows and motion past the web tokens",
+            ["scripts/ci/web_token_baseline.json"],
+            [PYTHON, "scripts/ci/web_token_ratchet.py", "--update"], timeout=300),
+    Ratchet("web-e2e-waits", "networkidle waits in the browser end-to-end scripts",
+            ["scripts/ci/web_e2e_wait_baseline.json"],
+            [PYTHON, "scripts/ci/web_e2e_wait_ratchet.py", "--update"], timeout=300),
     Ratchet("web-module-boundary", "disables of web/src's feature-module boundary rules",
             ["scripts/ci/web_module_boundary_baseline.json"],
             [PYTHON, "scripts/ci/web_module_boundary_ratchet.py", "--update"], timeout=300),
     Ratchet("everyday-copy", "engineering jargon and UI anti-patterns in everyday web copy",
             ["scripts/ci/everyday_copy_baseline.json"],
             [PYTHON, "scripts/ci/everyday_copy_ratchet.py", "--update"], timeout=300),
+    Ratchet("docs-english", "lines of Chinese, Japanese or Korean text in docs/", ["scripts/ci/docs_english_baseline.json"],
+            [PYTHON, "scripts/ci/docs_english_ratchet.py", "--update"], timeout=300),
+    Ratchet("claude-md-size", "CLAUDE.md lines and the cross-module pitfall bullets", ["scripts/ci/claude_md_size_baseline.json"],
+            [PYTHON, "scripts/ci/claude_md_size_ratchet.py", "--update"], timeout=300),
     Ratchet("migration-enum", "enum-like text columns without a CHECK and JSON columns without a shape in the migrations",
             ["scripts/ci/migration_enum_baseline.json"],
             [PYTHON, "scripts/ci/migration_enum_check.py", "--update"], timeout=300),
     Ratchet("prompt-language", "prompt templates without language handling", ["scripts/ci/prompt_language_baseline.json"],
             [PYTHON, "scripts/ci/prompt_language_ratchet.py", "--update"], timeout=300),
+    Ratchet("prompt-english", "CJK-bearing model prompts and built-in skills", ["scripts/ci/prompt_english_baseline.json"],
+            [PYTHON, "scripts/ci/prompt_english_ratchet.py", "--update"], timeout=300),
+    Ratchet("apple-design-rules", "SecureField, AppStyle reads outside the design layer and launchPersona() in Apple sources",
+            ["scripts/test/apple_design_rules_baseline.json"],
+            [PYTHON, "scripts/test/test_apple_design_rules.py", "--update"], timeout=300),
     Ratchet("android-i18n", "hard-coded Chinese, Japanese and English text in Android code",
             ["android/**/i18n-baseline.json", "android/**/i18n-english-baseline.json"],
             [PYTHON, "scripts/app/android_i18n_check.py", "--update"], timeout=300),
@@ -125,6 +191,20 @@ RATCHETS = (
             ["server/internal/archguard/testdata/domain_layers/baseline.txt"],
             ["go", "test", "-count=1", "-run", "^TestDomainLayers$", "./internal/archguard/"], cwd="server",
             env={"DOMAIN_LAYERS_UPDATE": "1"}, needs=("go",), parse=domain_counts),
+    Ratchet("assistant-root", "files, test files, Service fields and methods, and lines of the assistant root package",
+            ["server/internal/archguard/testdata/assistant_root.txt"],
+            ["go", "test", "-count=1", "-run", "^TestAssistantRootOnlyShrinks$", "./internal/archguard/"], cwd="server",
+            env={"ASSISTANT_ROOT_UPDATE": "1"}, needs=("go",), parse=assistant_root_counts, partial=True),
+    *(Ratchet(f"{pkg}-root", f"source and test files and lines of the {pkg} root package",
+              [f"server/internal/archguard/testdata/{pkg}_root.txt"],
+              ["go", "test", "-count=1", "-run", f"^TestRootPackageSizeOnlyShrinks$/^{pkg}$", "./internal/archguard/"],
+              cwd="server", env={"ROOT_SIZE_UPDATE": "1"}, needs=("go",), parse=key_counts, partial=True)
+      for pkg in ("hub", "node")),
+    Ratchet("assistant-host-width", "methods each assistant component's Host interface declares, and the platform's "
+            "own interfaces", ["server/internal/archguard/testdata/assistant_host_width.txt"],
+            ["go", "test", "-count=1", "-run", "^TestAssistantHostWidthOnlyShrinks$", "./internal/archguard/"],
+            cwd="server", env={"ASSISTANT_HOST_WIDTH_UPDATE": "1"}, needs=("go",),
+            parse=assistant_host_width_counts),
 )
 
 
@@ -139,12 +219,19 @@ def only_lowers(old, new, where=""):
                 problems.extend(only_lowers(old[key], new[key], "{0}{1}/".format(where, key)))
         return problems
     if isinstance(old, list) and isinstance(new, list):
-        return ["{0}: adds {1}".format(where.rstrip("/"), json.dumps(item, ensure_ascii=False))
-                for item in new if item not in old]
+        remaining = Counter(json.dumps(item, sort_keys=True, ensure_ascii=False) for item in old)
+        problems = []
+        for item in new:
+            encoded = json.dumps(item, sort_keys=True, ensure_ascii=False)
+            if remaining[encoded] > 0:
+                remaining[encoded] -= 1
+            else:
+                problems.append("{0}: adds {1}".format(where.rstrip("/"), json.dumps(item, ensure_ascii=False)))
+        return problems
     numbers = all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in (old, new))
     if numbers and new <= old:
         return []
-    if new == old:
+    if type(old) is type(new) and new == old:
         return []
     return ["{0}: {1} -> {2}".format(where.rstrip("/"), json.dumps(old, ensure_ascii=False),
                                      json.dumps(new, ensure_ascii=False))]
@@ -216,7 +303,7 @@ def tail(text):
 
 
 def lower(root, ratchet, dry_run=False):
-    """(outcome, detail): outcome is lowered, unchanged, left alone or skipped."""
+    """(outcome, detail): outcome is lowered, unchanged, partly lowered, left alone or skipped."""
     reason = missing_needs(root, ratchet)
     if reason:
         return "skipped", reason
@@ -226,10 +313,12 @@ def lower(root, ratchet, dry_run=False):
     code, output = run_command(root, ratchet)
     after = snapshot(root, set(before) | baseline_files(root, ratchet))
     before = {path: before.get(path) for path in after}  # a file the update created is restored by removing it
+    failed = None
     if code is None or code != 0:
+        failed = "timed out after {0} s".format(ratchet.timeout) if code is None else "failed (exit {0})".format(code)
+    if failed and (code is None or not ratchet.partial or after == before):
         restore(root, before)
-        what = "timed out after {0} s".format(ratchet.timeout) if code is None else "failed (exit {0})".format(code)
-        return "left alone", "its update {0}; nothing written:\n{1}".format(what, tail(output))
+        return "left alone", "its update {0}; nothing written:\n{1}".format(failed, tail(output))
     problems = []
     for path in sorted(after):
         old, new = before.get(path), after[path]
@@ -247,6 +336,12 @@ def lower(root, ratchet, dry_run=False):
     changed = sorted(path for path in after if after[path] != before.get(path))
     if dry_run:
         restore(root, before)
+    if failed:
+        # A partial ratchet's update lowered what it could and failed on the rest: the lowering stays, the failure is
+        # reported, and the run fails, so a count above its baseline is still seen (main-watch reads the exit code).
+        return "partly lowered", ("{0} {1}; its update {2}, so the counts above their baselines stay a change's "
+                                  "business:\n{3}".format("would lower" if dry_run else "lowered", ", ".join(changed),
+                                                          failed, tail(output)))
     if not changed:
         return "unchanged", "already at the counts"
     return "lowered", ("would lower " if dry_run else "lowered ") + ", ".join(changed)
@@ -274,15 +369,16 @@ def main(argv=None):
                                                                          ", ".join(names)))
         chosen = [names[name] for name in wanted]
     root = Path(args.root).resolve()
-    tally = {"lowered": 0, "unchanged": 0, "left alone": 0, "skipped": 0}
+    tally = {"lowered": 0, "unchanged": 0, "partly lowered": 0, "left alone": 0, "skipped": 0}
     for ratchet in chosen:
         outcome, detail = lower(root, ratchet, args.dry_run)
         tally[outcome] += 1
         print("lower_baselines: {0}: {1}: {2}".format(ratchet.name, outcome, detail), flush=True)
     verb = "would lower" if args.dry_run else "lowered"
-    print("lower_baselines: {0} {1}, {2} already at the counts, {3} left alone, {4} skipped".format(
-        verb, tally["lowered"], tally["unchanged"], tally["left alone"], tally["skipped"]))
-    return 1 if tally["left alone"] else 0
+    partly = ", {0} partly lowered and still failing".format(tally["partly lowered"]) if tally["partly lowered"] else ""
+    print("lower_baselines: {0} {1}, {2} already at the counts, {3} left alone, {4} skipped{5}".format(
+        verb, tally["lowered"], tally["unchanged"], tally["left alone"], tally["skipped"], partly))
+    return 1 if tally["left alone"] or tally["partly lowered"] else 0
 
 
 if __name__ == "__main__":

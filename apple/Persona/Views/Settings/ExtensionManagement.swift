@@ -179,6 +179,86 @@ nonisolated struct ExtensionRemovalNotice: Identifiable, Equatable, Sendable {
     var warnings: [String]
 }
 
+/// An install blocked by incompatible retained data from an earlier installation (#30916).
+/// Never auto-discarded: requires explicit owner confirmation to either install fresh
+/// (`discard_retained: true`) or purge the retained data (`DELETE …/-/?keep_data=0`).
+nonisolated struct ExtensionRetainedDataConflict: Identifiable, Equatable, Sendable {
+    var id = UUID()
+    var extensionID: String
+    var name: String
+    var message: String
+    var preview: ExtensionPreview?
+
+    /// Known server error codes and localized `extension-identity.invalid` messages returned when
+    /// `POST /api/v1/extensions/-/install` fails closed on incompatible retained data (#30916).
+    static func matches(code: String?, message: String?) -> Bool {
+        let normalizedCode = (code ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if ["identity_conflict", "retained_conflict", "retained_data_conflict", "invalid_identity"].contains(normalizedCode) {
+            return true
+        }
+        let text = (message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return false }
+        let markers = [
+            "Invalid extension identity transition",
+            "扩展身份变更无效", // i18n-ignore: matches server extension-identity.invalid
+            "拡張機能の識別子の変更が無効です", // i18n-ignore: matches server extension-identity.invalid
+        ]
+        return markers.contains { text.localizedCaseInsensitiveContains($0) }
+    }
+
+    static func matches(operation: ExtensionOperation) -> Bool {
+        guard operation.kind == .install, operation.state == .failed else { return false }
+        return matches(code: operation.errorCode, message: operation.error)
+    }
+
+    static func matches(error: Error) -> Bool {
+        guard let apiError = error as? APIError else { return false }
+        return matches(code: apiError.code, message: apiError.message)
+    }
+}
+
+/// Accurate copy for uninstall choices across Market detail and Extension settings (#30447).
+enum ExtensionUninstallText {
+    static var baseSummary: String {
+        String(localized: "Uninstalling stops the extension, removes its connectors, revokes its permissions, and deletes its secrets.")
+    }
+
+    static func dataOutcome(keepData: Bool) -> String {
+        keepData
+            ? String(localized: "Your data and safe preferences stay on the hub for a compatible reinstall.")
+            : String(localized: "All extension data and backups will be permanently deleted and cannot be recovered.")
+    }
+
+    static func confirmationMessage(isPack: Bool, memberNames: [String], keepData: Bool) -> String {
+        guard isPack else {
+            return keepData
+                ? String(localized: "Uninstalling stops the extension, revokes its permissions, and deletes its secrets. Your data and safe preferences stay on the hub for a compatible reinstall.")
+                : String(localized: "Uninstalling stops the extension, revokes its permissions, and deletes its secrets. All extension data and backups will be permanently deleted and cannot be recovered.")
+        }
+        if memberNames.isEmpty {
+            return keepData
+                ? String(localized: "Pack Only keeps its members. Everything also uninstalls them while keeping data and safe preferences for a compatible reinstall.")
+                : String(localized: "Pack Only keeps its members. Everything also uninstalls them and permanently deletes their data and backups.")
+        }
+        let names = ExtensionText.list(memberNames)
+        return keepData
+            ? String(localized: "Members: \(names). Pack Only keeps them. Everything also uninstalls them while keeping data and safe preferences for a compatible reinstall.")
+            : String(localized: "Members: \(names). Pack Only keeps them. Everything also uninstalls them and permanently deletes their data and backups.")
+    }
+
+    static func removalToast(keepData: Bool, members: Bool, removedCount: Int?) -> String {
+        if members {
+            if keepData {
+                return removedCount.map { String(localized: "Pack uninstalled, along with \($0) members") }
+                    ?? String(localized: "Pack uninstalled; no result came back for its members")
+            }
+            return removedCount.map { String(localized: "Pack and \($0) members uninstalled; data deleted") }
+                ?? String(localized: "Pack uninstalled and data deleted; no result came back for its members")
+        }
+        return keepData ? String(localized: "Uninstalled") : String(localized: "Uninstalled and deleted data")
+    }
+}
+
 /// One confirmation covers each preview's own permission summary; for an older hub that needs no bundle, the new field is not sent.
 nonisolated struct ExtensionInstallRequest: Encodable {
     struct BundleReference: Encodable {
@@ -190,12 +270,16 @@ nonisolated struct ExtensionInstallRequest: Encodable {
     }
     var previewID: String
     var permissionsDigest: String
+    /// Explicit owner confirmation to discard incompatible retained data during a fresh install (#30916).
+    /// Omitted unless explicitly confirmed; never sent alongside a query flag.
+    var discardRetained: Bool?
     var bundle: [BundleReference]?
     /// `async`: a hub with `extension_operations` answers at once with the operation and pushes its steps (#3307).
     var background: Bool?
 
-    init(preview: ExtensionPreview, background: Bool = false) {
+    init(preview: ExtensionPreview, background: Bool = false, discardRetained: Bool = false) {
         self.background = background ? true : nil
+        self.discardRetained = discardRetained ? true : nil
         previewID = preview.previewID
         permissionsDigest = preview.permissionsDigest
         let refs = (preview.bundle ?? []).map { BundleReference(previewID: $0.previewID, permissionsDigest: $0.permissionsDigest) }
@@ -203,7 +287,7 @@ nonisolated struct ExtensionInstallRequest: Encodable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case previewID = "preview_id", permissionsDigest = "permissions_digest", bundle, background = "async"
+        case previewID = "preview_id", permissionsDigest = "permissions_digest", discardRetained = "discard_retained", bundle, background = "async"
     }
 }
 
@@ -223,7 +307,7 @@ nonisolated struct ExtensionInstallRequest: Encodable {
 
 extension APIClient {
     func setExtensionContribution(_ ext: String, point: String, id: String, enabled: Bool) async throws -> HubExtensionDetail {
-        try JSON.decoder.decode(HubExtensionDetail.self, from: try await request("PUT",
-            extensionPath("/\(ext)/-/contributions/\(point)/\(id)"), query: Self.entryListsQuery, body: ["enabled": enabled]))
+        try await extensionDetail("PUT",
+            extensionPath("/\(ext)/-/contributions/\(point)/\(id)"), body: ["enabled": enabled])
     }
 }

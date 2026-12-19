@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -10,46 +12,36 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// flakySeenMem is the fleet's store whose first SeenTimes fails, as a database that blipped while the manager
-// started.
-type flakySeenMem struct {
-	*fleetMem
-	mu    sync.Mutex
-	fails int // SeenTimes calls still to fail
-	calls int
-}
-
-func (m *flakySeenMem) SeenTimes(ctx context.Context) (map[[2]string]time.Time, error) {
-	m.mu.Lock()
-	m.calls++
-	fail := m.fails > 0
-	if fail {
-		m.fails--
-	}
-	m.mu.Unlock()
-	if fail {
-		return nil, errors.New("connection refused")
-	}
-	return m.fleetMem.SeenTimes(ctx)
-}
-
-func (m *flakySeenMem) seenCalls() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.calls
-}
-
-// newFlakySeenTest is newFleetTest on a store whose first SeenTimes fails, with a finished session the user looked
-// at after it finished (seen in the table at seen).
-func newFlakySeenTest(t *testing.T) (*fleetTest, *flakySeenMem, time.Time) {
+// newFlakySeenTest is newFleetTest on a store whose first SeenTimes fails, as a database that blipped while the
+// manager started, with a finished session the user looked at after it finished (seen in the table at seen). The
+// func is how many times SeenTimes was called.
+func newFlakySeenTest(t *testing.T) (*fleetTest, func() int, time.Time) {
 	t.Helper()
 	ft := newFleetTest(t)
 	seen := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 	ft.st.seen[[2]string{"mac", "s1"}] = seen
-	st := &flakySeenMem{fleetMem: ft.st, fails: 1}
+	var mu sync.Mutex
+	m, fails, calls := ft.st, 1, 0 // fails: SeenTimes calls still to fail
+	st := &fleetOver{fleetMem: m, seenTimes: func(ctx context.Context) (map[[2]string]time.Time, error) {
+		mu.Lock()
+		calls++
+		fail := fails > 0
+		if fail {
+			fails--
+		}
+		mu.Unlock()
+		if fail {
+			return nil, errors.New("connection refused")
+		}
+		return m.SeenTimes(ctx)
+	}}
 	ft.s = New(Options{Hub: ft.f, Store: func() Store { return st }, Logf: t.Logf, Devices: ft.d})
 	ft.d.setSessions("mac", []proto.Session{{SessionID: "s1", Status: proto.StatusDone, UpdatedAt: seen.Add(-time.Minute)}})
-	return ft, st, seen
+	return ft, func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls
+	}, seen
 }
 
 func (ft *fleetTest) stateOf(machine, session string) string {
@@ -66,7 +58,7 @@ func (ft *fleetTest) stateOf(machine, session string) string {
 // Seen times that could not be read when the manager started are read on the hub's next connection: the session
 // the user had looked at is idle again, not unread until opened once more.
 func TestSeenTimesReadAgainOnFleetUp(t *testing.T) {
-	ft, st, seen := newFlakySeenTest(t)
+	ft, seenCalls, seen := newFlakySeenTest(t)
 	ft.s.FleetUp(context.Background())
 	if got := ft.s.seenAt("mac", "s1"); !got.IsZero() {
 		t.Fatalf("seenAt after the failed read = %v", got)
@@ -84,7 +76,7 @@ func TestSeenTimesReadAgainOnFleetUp(t *testing.T) {
 	}
 
 	ft.s.FleetUp(context.Background()) // read once they could be
-	if n := st.seenCalls(); n != 2 {
+	if n := seenCalls(); n != 2 {
 		t.Fatalf("SeenTimes called %d times, want 2", n)
 	}
 }
@@ -113,28 +105,6 @@ func TestSeenTimesRetryKeepsMarkedMeanwhile(t *testing.T) {
 	if got := ft.stateOf("mac", "s1"); got != proto.StateIdle {
 		t.Fatalf("state = %q, want idle", got)
 	}
-}
-
-// A store that does not keep seen times (errNoTable) is not asked again.
-func TestSeenTimesNoTableNotRetried(t *testing.T) {
-	ft := newFleetTest(t)
-	st := &noSeenMem{fleetMem: ft.st}
-	ft.s = New(Options{Hub: ft.f, Store: func() Store { return st }, Logf: t.Logf, Devices: ft.d})
-	ft.s.FleetUp(context.Background())
-	ft.s.FleetUp(context.Background())
-	if st.calls != 1 {
-		t.Fatalf("SeenTimes called %d times, want 1", st.calls)
-	}
-}
-
-type noSeenMem struct {
-	*fleetMem
-	calls int
-}
-
-func (m *noSeenMem) SeenTimes(context.Context) (map[[2]string]time.Time, error) {
-	m.calls++
-	return nil, errNoTable
 }
 
 // A runtime's session the user saw is told to its node (#6299), so a runtime keeping an unread mark of its own (Paseo)

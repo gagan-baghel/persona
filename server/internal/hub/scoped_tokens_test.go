@@ -123,7 +123,7 @@ func TestScopedDeviceToken(t *testing.T) {
 	defer cancel()
 	dial := func(token string) (*websocket.Conn, *http.Response, error) {
 		return websocket.Dial(ctx, "wss"+strings.TrimPrefix(srv.URL, "https")+"/api/v1/ws?features=sessions_delta,session_live",
-			&websocket.DialOptions{HTTPClient: srv.Client(), HTTPHeader: http.Header{"Authorization": {"Bearer " + token}}})
+			&websocket.DialOptions{HTTPClient: srv.Client(), HTTPHeader: http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}})
 	}
 	if conn, res, err := dial(writeToken); err == nil || res == nil || res.StatusCode != http.StatusForbidden {
 		if conn != nil {

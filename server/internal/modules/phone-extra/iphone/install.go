@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -136,9 +135,12 @@ func (m *Manager) install(ctx context.Context, src InstallSource, dir string, st
 		return &Error{Code: CodeInstallFailed, Message: err.Error()}
 	}
 	vctx, vcancel := context.WithTimeout(ctx, 10*time.Second)
-	out, err := exec.CommandContext(vctx, staged, "version").Output()
+	out, err := (Bridge{Path: staged}).Version(vctx)
 	vcancel()
-	if err != nil || !strings.HasPrefix(strings.TrimSpace(string(out)), BridgeName+" ") {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil || !strings.HasPrefix(out, BridgeName+" ") {
 		return &Error{Code: CodeBadHelper, Message: fmt.Sprintf("the downloaded bridge doesn't run here (%v)", err)}
 	}
 

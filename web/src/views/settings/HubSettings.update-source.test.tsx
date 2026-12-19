@@ -73,11 +73,11 @@ describe("Settings › Hub update source", () => {
     await mount(offer);
     expect(host.textContent).toContain("bbbbbbbbbbbb");
     expect(button("Checking…")).toBeDefined();
-    expect(updateApi).toHaveBeenCalledWith("/hub/update/check", { method: "POST", json: { preview: true } });
+    expect(updateApi).toHaveBeenCalledWith("/hub/update/check", expect.objectContaining({ method: "POST", json: { preview: true }, query: { async: "1" } }));
     await act(async () => finish({ ...offer, latest: { ...offer.latest!, commit: "c".repeat(40) } }));
     expect(host.textContent).toContain("cccccccccccc");
     current = { ...offer, state: "resolving" };
-    await act(async () => button("Update hub")!.click());
+    await act(async () => button("Update Persona server")!.click());
     expect(updateApi).toHaveBeenCalledWith("/hub/update", { method: "POST", json: { target: "latest" } });
     expect(host.textContent).toContain("Checking the latest version before updating");
     expect(host.querySelector('[aria-label="Update pipeline"]')).toBeNull();
@@ -98,7 +98,7 @@ describe("Settings › Hub update source", () => {
     checked = status({ source, latest: { ...latest, version } });
     await act(async () => button("Check for updates")!.click());
 
-    expect(updateApi).toHaveBeenCalledWith("/hub/update/check", { method: "POST" });
+    expect(updateApi).toHaveBeenCalledWith("/hub/update/check", expect.objectContaining({ method: "POST", query: { async: "1" } }));
     expect(host.querySelector('[data-settings-row="hub-channel"]')?.textContent).toContain("Web development");
     expect(updateCard().textContent).toContain(version);
     expect(updateCard().querySelector("time")?.getAttribute("datetime")).toBe(released);
@@ -107,7 +107,7 @@ describe("Settings › Hub update source", () => {
     expect(updateCard().textContent).toContain("Downgrades aren't supported to protect database and state compatibility.");
     expect(updateCard().textContent).toContain("Keep this source selected to update automatically or manually once a newer official release is published.");
     expect(updateCard().textContent).not.toContain("Up to date");
-    expect(button("Update hub")).toBeUndefined();
+    expect(button("Update Persona server")).toBeUndefined();
     expect(button("Check for updates")?.disabled).toBe(false);
   });
 
@@ -120,7 +120,7 @@ describe("Settings › Hub update source", () => {
     await act(async () => { picker.value = "beta"; picker.dispatchEvent(new Event("change", { bubbles: true })); });
 
     expect(updateApi).toHaveBeenCalledWith("/hub/update/settings", { method: "PUT", json: { source: "beta" } });
-    expect(updateApi).toHaveBeenCalledWith("/hub/update/check", { method: "POST", json: { preview: true } });
+    expect(updateApi).toHaveBeenCalledWith("/hub/update/check", expect.objectContaining({ method: "POST", json: { preview: true }, query: { async: "1" } }));
     expect(button("Checking…")).toBeDefined();
     expect(updateCard().textContent).toContain("Checking…");
     expect(updateCard().textContent).not.toContain("Up to date");
@@ -192,7 +192,7 @@ describe("Settings › Hub update source", () => {
     expect(card.textContent).toContain(`New version ${latest.version}`);
     expect(card.querySelector("time")?.getAttribute("datetime")).toBe(released);
     expect(card.textContent).toContain("Release notes");
-    expect(button("Update hub")?.disabled).toBe(false);
+    expect(button("Update Persona server")?.disabled).toBe(false);
   });
 
   it("shows the stopped source callout in place of Up to date", async () => {
@@ -213,7 +213,7 @@ describe("Settings › Hub update source", () => {
       label: "private_no_source",
       override: {
         can_update: false,
-        why_not: "Private network mode is on. Set update.url in hub.json to an internal release URL and restart the hub.",
+        why_not: "Private network mode is on. Set update.url in hub.json to an internal release URL and restart the Persona server.",
         latest: undefined,
         last_check: undefined,
       },
@@ -224,11 +224,11 @@ describe("Settings › Hub update source", () => {
       override: {
         can_update: false,
         development: undefined,
-        why_not: "No release update source is configured. Set update.url in hub.json and restart the hub.",
+        why_not: "No release update source is configured. Set update.url in hub.json and restart the Persona server.",
         latest: undefined,
         last_check: undefined,
       },
-      expectedNextStep: "restart the hub to enable update checks",
+      expectedNextStep: "restart the Persona server to enable update checks",
     },
     {
       label: "bad_source",
@@ -251,7 +251,7 @@ describe("Settings › Hub update source", () => {
         latest: undefined,
         last_check: undefined,
       },
-      expectedNextStep: "Install an official release build on the hub machine",
+      expectedNextStep: "Install an official release build on the computer running the Persona server",
     },
   ])("shows structured cannot-update guidance and disables Check for $label", async ({ override, expectedNextStep }) => {
     await mount(status(override));
@@ -272,7 +272,7 @@ describe("Settings › Hub update source", () => {
     onSettings = () => status({
       source: "release",
       can_update: false,
-      why_not: "Private network mode is on. Set update.url in hub.json to an internal release URL and restart the hub.",
+      why_not: "Private network mode is on. Set update.url in hub.json to an internal release URL and restart the Persona server.",
       latest: undefined,
       last_check: undefined,
     });

@@ -1,5 +1,8 @@
 package persona.feature.chat
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.regex.Pattern
@@ -32,18 +35,38 @@ class ReaderSnapshotTest {
         assertEquals(1, ReaderSnapshot("x".repeat(8192)).pages.size)
     }
 
-    @Test fun searchesAcrossPagesAndNavigatesContiguousDiffChanges() {
+    @Test fun searchesAcrossPagesAndNavigatesContiguousDiffChanges() = runBlocking {
         val snapshot = ReaderSnapshot("abcNEEDLE xyz needle", pageSize = 6)
-        assertEquals(listOf(ReaderRange(3, 9), ReaderRange(14, 20)), snapshot.search("needle"))
-        assertTrue(snapshot.search("needle", page = 0).isEmpty())
-        assertEquals(listOf(ReaderRange(0, 3)), snapshot.search("ABC", page = 0))
-        assertTrue(snapshot.search("").isEmpty())
-        assertTrue(snapshot.search("missing").isEmpty())
+        assertEquals(listOf(ReaderRange(3, 9), ReaderRange(14, 20)), snapshot.search("needle").matches)
+        assertTrue(snapshot.search("needle", page = 0).matches.isEmpty())
+        assertEquals(listOf(ReaderRange(0, 3)), snapshot.search("ABC", page = 0).matches)
+        assertTrue(snapshot.search("").matches.isEmpty())
+        assertTrue(snapshot.search("missing").matches.isEmpty())
         val diff = ToolDiff(listOf(' ', '-', '+', '+', ' ', '-', '+', ' ').map {
             DiffLine("content", it, null, null)
         })
         assertEquals(listOf(1, 5), diffChangeStarts(diff))
         assertTrue(diffChangeStarts(ToolDiff(emptyList())).isEmpty())
         assertTrue(diffChangeStarts(ToolDiff(listOf(DiffLine("same", ' ', null, null)))).isEmpty())
+    }
+
+    @Test fun searchCapsRetainedRangesAndReportsWhetherMoreExist() = runBlocking {
+        val snapshot = ReaderSnapshot("a ".repeat(20))
+        val capped = snapshot.search("a", limit = 3)
+        assertEquals(3, capped.matches.size)
+        assertTrue(capped.truncated)
+
+        val exact = ReaderSnapshot("a a a").search("a", limit = 3)
+        assertEquals(3, exact.matches.size)
+        assertFalse(exact.truncated)
+    }
+
+    @Test fun searchChecksCancellationBeforeScanning() {
+        assertThrows(CancellationException::class.java) {
+            runBlocking {
+                cancel()
+                ReaderSnapshot("needle".repeat(1_000)).search("e")
+            }
+        }
     }
 }

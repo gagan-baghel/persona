@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { execFile, execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { decide, inspectImage, installMediaGuard } from '../lib/media-guard.js'
+import { clearMediaBudget, decide, inspectImage, installMediaGuard, MEDIA_BUDGET_DEFAULTS, stableNodePath } from '../lib/media-guard.js'
 
 const SCRIPT = fileURLToPath(new URL('../media-guard.mjs', import.meta.url))
 // A baseline JPEG: SOI, a quantization table, a frame header, SOS, two bytes of image data, EOI.
@@ -217,4 +217,423 @@ test('cmd.exe runs the Windows hook and answers "ask" once its script or Node.js
   for (const answer of cmd(missingScript, payload)) assert.deepEqual(answer, { decision: 'ask' })
   // Node.js moved (an upgrade, a reinstall): cmd would say "is not recognized" and print no JSON.
   for (const answer of cmd(hook(SCRIPT, join(home, 'old node (x86)', 'node.exe')), payload)) assert.deepEqual(answer, { decision: 'ask' })
+})
+
+test('Cellar Node.js is replaced by an executable stable Homebrew or PATH binary', { skip: process.platform === 'win32' && 'Homebrew paths' }, (t) => {
+  const cellar = '/opt/homebrew/Cellar/node/26.1.0/bin/node'
+  assert.equal(stableNodePath(cellar, '', (p) => p === '/opt/homebrew/bin/node'), '/opt/homebrew/bin/node')
+  assert.equal(stableNodePath(cellar, '', (p) => p === '/usr/local/bin/node'), '/usr/local/bin/node')
+  assert.equal(stableNodePath(cellar, '/opt/homebrew/Cellar/node/old/bin:/usr/bin', (p) => p.includes('/Cellar/') || p === '/usr/bin/node'), '/usr/bin/node')
+  assert.equal(stableNodePath(cellar, '/usr/bin', (p) => p === '/usr/bin/node'), '/usr/bin/node')
+  assert.throws(() => stableNodePath(cellar, '', () => false), /no stable Node.js/)
+  const home = mkdtempSync(join(tmpdir(), 'agy-media-guard-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const dir = installMediaGuard({ agyDir: join(home, 'antigravity-cli'), script: SCRIPT, node: cellar })
+  const command = JSON.parse(readFileSync(join(dir, 'hooks.json'), 'utf8'))['persona-media-guard'].PreToolUse[0].hooks[0].command
+  assert.ok(command.includes(stableNodePath(cellar)) && !command.includes('/Cellar/'))
+})
+
+test('readSmall loops across short readSync calls so valid images are not falsely denied (#28767)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-media-guard-short-read-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const jpgFile = join(dir, 'intact.jpg')
+  const pngFile = join(dir, 'intact.png')
+  const cutFile = join(dir, 'cut.jpg')
+  writeFileSync(jpgFile, jpeg)
+  writeFileSync(pngFile, png)
+  writeFileSync(cutFile, jpeg.subarray(0, jpeg.length - 3))
+  const state = join(dir, 'state')
+
+  const makeChunkedRead = (maxChunk) => {
+    let calls = 0
+    const fn = (fd, buf, off, len, pos) => {
+      calls++
+      return readSync(fd, buf, off, Math.min(len, maxChunk), pos)
+    }
+    return { fn, count: () => calls }
+  }
+
+  const jpgRead = makeChunkedRead(16)
+  assert.deepEqual(decide({ toolCall: { name: 'read_file', args: { Path: jpgFile } } }, state, jpgRead.fn), { decision: 'ask' })
+  assert.ok(jpgRead.count() > 1, 'intact JPEG must be read across multiple short reads')
+
+  const pngRead = makeChunkedRead(16)
+  assert.deepEqual(decide({ toolCall: { name: 'read_file', args: { Path: pngFile } } }, state, pngRead.fn), { decision: 'ask' })
+  assert.ok(pngRead.count() > 1, 'intact PNG must be read across multiple short reads')
+
+  const cutRead = makeChunkedRead(16)
+  const denied = decide({ toolCall: { name: 'read_file', args: { Path: cutFile } } }, state, cutRead.fn)
+  assert.equal(denied.decision, 'deny')
+  assert.ok(cutRead.count() > 1, 'truncated JPEG must still read to EOF before denying')
+
+  let eofCalls = 0
+  const earlyEof = (fd, buf, off, len, pos) => (++eofCalls === 1 ? readSync(fd, buf, off, Math.min(len, 16), pos) : 0)
+  const shrunk = decide({ toolCall: { name: 'read_file', args: { Path: jpgFile } } }, state, earlyEof)
+  assert.equal(shrunk.decision, 'deny')
+  assert.equal(eofCalls, 2, 'early EOF must stop looping and deny incomplete bytes')
+})
+
+test('readSmall reads only the 12-byte magic header for non-image files without full-file reads', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-media-guard-non-image-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const state = join(dir, 'state')
+
+  const trackRead = (maxChunk = Infinity) => {
+    let calls = 0
+    let totalBytes = 0
+    let maxLen = 0
+    const reads = []
+    const fn = (fd, buf, off, len, pos) => {
+      calls++
+      maxLen = Math.max(maxLen, len)
+      reads.push({ off, len, pos })
+      const n = readSync(fd, buf, off, Math.min(len, maxChunk), pos)
+      totalBytes += n
+      return n
+    }
+    return { fn, stats: () => ({ calls, totalBytes, maxLen, reads }) }
+  }
+
+  // Simulated 16 MiB log file: only the 12-byte header is read, never the full 16 MiB body.
+  const bigLog = join(dir, 'big.log')
+  writeFileSync(bigLog, '2026-12-13 log header line\n')
+  truncateSync(bigLog, 16 << 20)
+  const bigSpy = trackRead()
+  assert.deepEqual(decide({ toolCall: { name: 'read_file', args: { Path: bigLog } } }, state, bigSpy.fn), { decision: 'ask' })
+  assert.deepEqual(bigSpy.stats(), {
+    calls: 1,
+    totalBytes: 12,
+    maxLen: 12,
+    reads: [{ off: 0, len: 12, pos: 0 }],
+  })
+
+  // Non-WebP RIFF file (WAV) shares the first 4 bytes but differs at bytes 8..11: still stops at 12 bytes.
+  const wavFile = join(dir, 'clip.wav')
+  const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0xf4, 0xff, 0, 0]), Buffer.from('WAVEfmt '), Buffer.alloc(65520)])
+  writeFileSync(wavFile, wav)
+  const wavSpy = trackRead()
+  assert.deepEqual(decide({ toolCall: { name: 'view_file', args: { file_path: wavFile } } }, state, wavSpy.fn), { decision: 'ask' })
+  assert.equal(wavSpy.stats().calls, 1)
+  assert.equal(wavSpy.stats().totalBytes, 12)
+  assert.equal(wavSpy.stats().maxLen, 12)
+
+  // Non-image file smaller than 12 bytes reads only its exact byte length.
+  const tinyFile = join(dir, 'tiny.txt')
+  writeFileSync(tinyFile, 'plain')
+  const tinySpy = trackRead()
+  assert.deepEqual(decide({ toolCall: { name: 'read_file', args: { Path: tinyFile } } }, state, tinySpy.fn), { decision: 'ask' })
+  assert.deepEqual(tinySpy.stats(), {
+    calls: 1,
+    totalBytes: 5,
+    maxLen: 5,
+    reads: [{ off: 0, len: 5, pos: 0 }],
+  })
+
+  // Short-read loop on a 4 KiB text file stops as soon as the 12-byte magic header is read.
+  const textFile = join(dir, 'notes.md')
+  writeFileSync(textFile, '# Heading\n' + 'a'.repeat(4096))
+  const shortSpy = trackRead(4)
+  assert.deepEqual(decide({ toolCall: { name: 'read_file', args: { Path: textFile } } }, state, shortSpy.fn), { decision: 'ask' })
+  assert.equal(shortSpy.stats().calls, 3)
+  assert.equal(shortSpy.stats().totalBytes, 12)
+  assert.equal(shortSpy.stats().maxLen, 12)
+})
+
+test('header-first reading preserves short-read loops, tiny image denial, partial JPEG copy, and header EOF handling', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-media-guard-img-head-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const state = join(dir, 'state')
+
+  const makeChunked = (maxChunk = Infinity) => {
+    let calls = 0
+    let totalBytes = 0
+    const fn = (fd, buf, off, len, pos) => {
+      calls++
+      const n = readSync(fd, buf, off, Math.min(len, maxChunk), pos)
+      totalBytes += n
+      return n
+    }
+    return { fn, stats: () => ({ calls, totalBytes }) }
+  }
+
+  const webp = Buffer.concat([Buffer.from('RIFF'), Buffer.from([12, 0, 0, 0]), Buffer.from('WEBPVP8 '), Buffer.alloc(4)])
+  const gif = Buffer.from('GIF89a......;')
+  for (const [name, data] of [['ok.jpg', jpeg], ['ok.png', png], ['ok.gif', gif], ['ok.webp', webp]]) {
+    const file = join(dir, name)
+    writeFileSync(file, data)
+    const spy = makeChunked(4)
+    assert.deepEqual(decide({ toolCall: { name: 'read_file', args: { Path: file } } }, state, spy.fn), { decision: 'ask' })
+    assert.equal(spy.stats().totalBytes, data.length, `${name} must read every byte across short header+body reads`)
+    assert.ok(spy.stats().calls > 3, `${name} must loop across 4-byte short reads`)
+  }
+
+  // Truncated JPEG with 4-byte short reads still produces the identical .partial.jpg copy.
+  const cutJpg = jpeg.subarray(0, jpeg.length - 3)
+  const cutJpgFile = join(dir, 'cut.jpg')
+  writeFileSync(cutJpgFile, cutJpg)
+  const cutJpgSpy = makeChunked(4)
+  const cutJpgRes = decide({ toolCall: { name: 'read_file', args: { Path: cutJpgFile } } }, state, cutJpgSpy.fn)
+  assert.equal(cutJpgRes.decision, 'deny')
+  assert.equal(cutJpgSpy.stats().totalBytes, cutJpg.length)
+  const copy = /readable as a separate copy: (\S+)$/.exec(cutJpgRes.reason)?.[1]
+  assert.ok(copy)
+  assert.deepEqual(readFileSync(copy), Buffer.concat([cutJpg, Buffer.from([0xff, 0xd9])]))
+
+  // Truncated WebP across 4-byte short reads is still denied.
+  const cutWebp = webp.subarray(0, 14)
+  const cutWebpFile = join(dir, 'cut.webp')
+  writeFileSync(cutWebpFile, cutWebp)
+  const cutWebpSpy = makeChunked(4)
+  assert.equal(decide({ toolCall: { name: 'read_file', args: { Path: cutWebpFile } } }, state, cutWebpSpy.fn).decision, 'deny')
+  assert.equal(cutWebpSpy.stats().totalBytes, cutWebp.length)
+
+  // Tiny truncated images <= 12 bytes are still denied without a second read.
+  for (const [name, data] of [
+    ['tiny.jpg', Buffer.from([0xff, 0xd8, 0xff])],
+    ['tiny.png', png.subarray(0, 8)],
+    ['tiny.gif', Buffer.from('GIF89a')],
+    ['tiny.webp', webp.subarray(0, 12)],
+  ]) {
+    const file = join(dir, name)
+    writeFileSync(file, data)
+    const spy = makeChunked()
+    const res = decide({ toolCall: { name: 'read_file', args: { Path: file } } }, state, spy.fn)
+    assert.equal(res.decision, 'deny', `${name} must still be denied`)
+    assert.equal(spy.stats().calls, 1)
+    assert.equal(spy.stats().totalBytes, data.length)
+  }
+
+  // Early EOF during the 12-byte header read stops looping and denies incomplete image bytes.
+  const jpgFile = join(dir, 'eof-in-head.jpg')
+  writeFileSync(jpgFile, jpeg)
+  let eofCalls = 0
+  const headerEof = (fd, buf, off, len, pos) => (++eofCalls === 1 ? readSync(fd, buf, off, Math.min(len, 5), pos) : 0)
+  const denied = decide({ toolCall: { name: 'read_file', args: { Path: jpgFile } } }, state, headerEof)
+  assert.equal(denied.decision, 'deny')
+  assert.equal(eofCalls, 2)
+})
+
+test('cumulative per-conversation image budget enforces count and byte caps, isolates sessions, and resets via clearMediaBudget (#31201)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-media-guard-budget-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const state = join(dir, 'state')
+  const convA = '11111111-2222-4333-8444-555555555555'
+  const convB = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+  const imgFile = join(dir, 'photo.jpg')
+  writeFileSync(imgFile, jpeg)
+  const cutFile = join(dir, 'cut.jpg')
+  writeFileSync(cutFile, jpeg.subarray(0, jpeg.length - 3))
+
+  // Corrupt/truncated images deny without consuming the conversation budget.
+  const cutRes = decide({ conversationId: convA, toolCall: { name: 'read_file', args: { Path: cutFile } } }, state, undefined, { maxImages: 2, maxBytes: 1024 })
+  assert.equal(cutRes.decision, 'deny')
+  assert.match(cutRes.reason, /truncated/)
+
+  // Valid reads count against maxImages; the (maxImages + 1)-th read is denied with actionable guidance.
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(
+      decide({ conversationId: convA, toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, { maxImages: 2, maxBytes: 1024 }),
+      { decision: 'ask' },
+    )
+  }
+  const overCount = decide({ conversationId: convA, toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, { maxImages: 2, maxBytes: 1024 })
+  assert.equal(overCount.decision, 'deny')
+  assert.match(overCount.reason, /image payload budget \(2\/2 images/)
+  assert.match(overCount.reason, /subagent|contact sheet|fresh context/)
+
+  // A different conversation keeps its own fresh budget.
+  assert.deepEqual(
+    decide({ conversationId: convB, toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, { maxImages: 2, maxBytes: 1024 }),
+    { decision: 'ask' },
+  )
+
+  // Clearing the budget (e.g. after compaction or rewind) allows reads again.
+  clearMediaBudget(state, convA)
+  assert.deepEqual(
+    decide({ conversationId: convA, toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, { maxImages: 2, maxBytes: 1024 }),
+    { decision: 'ask' },
+  )
+
+  // Cumulative byte budget blocks images that push total bytes over maxBytes without mutating recorded total.
+  const bigJpg = Buffer.concat([jpeg.subarray(0, jpeg.length - 2), Buffer.alloc(600, 0x11), Buffer.from([0xff, 0xd9])])
+  const bigFile = join(dir, 'big.jpg')
+  writeFileSync(bigFile, bigJpg)
+  let inspected = 0
+  const overBytes = decide({ conversationId: convA, toolCall: { name: 'read_file', args: { Path: bigFile } } }, state,
+    (...args) => { const n = readSync(...args); inspected += n; return n }, { maxImages: 8, maxBytes: 500 })
+  assert.equal(inspected, 12, 'an image larger than the entire budget needs only a header check')
+  assert.equal(overBytes.decision, 'deny')
+  assert.match(overBytes.reason, /image payload budget/)
+
+  // Transcript path UUID and env ANTIGRAVITY_CONVERSATION_ID fallbacks both scope the budget.
+  const convC = '22222222-3333-4444-8555-666666666666'
+  const tPath = join(dir, 'brain', convC, '.system_generated', 'logs', 'transcript.jsonl')
+  assert.deepEqual(
+    decide({ transcriptPath: tPath, toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, { maxImages: 1, maxBytes: 1024 }),
+    { decision: 'ask' },
+  )
+  assert.equal(
+    decide({ toolCall: { name: 'read_file', args: { Path: imgFile } } }, state, undefined, {
+      maxImages: 1, maxBytes: 1024, env: { ANTIGRAVITY_CONVERSATION_ID: convC },
+    }).decision,
+    'deny',
+  )
+
+  // Giant > 64 MiB image file is denied via budget without reading the entire file.
+  const hugeImg = join(dir, 'huge.jpg')
+  writeFileSync(hugeImg, jpeg)
+  truncateSync(hugeImg, (65 << 20))
+  const hugeRes = decide({ conversationId: convB, toolCall: { name: 'read_file', args: { Path: hugeImg } } }, state)
+  assert.equal(hugeRes.decision, 'deny')
+  assert.match(hugeRes.reason, /image payload budget/)
+  assert.equal(MEDIA_BUDGET_DEFAULTS.maxImages, 8)
+  assert.equal(MEDIA_BUDGET_DEFAULTS.maxBytes, 6 << 20)
+})
+
+test('three batches of valid JPEGs share the byte limit across read_file and view_file (#31201)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-image-batches-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'photo.jpg')
+  const conversationId = '11111111-2222-4333-8444-555555555555'
+  const read = name => decide({ conversationId, toolCall: { name, args: { Path: file } } }, dir, undefined, { env: {} })
+  const photo = size => writeFileSync(file, Buffer.concat([jpeg.subarray(0, -2), Buffer.alloc(size - jpeg.length), jpeg.subarray(-2)]))
+  photo(900 * 1024)
+  const batch = (n, name) => Array.from({ length: n }, () => read(name).decision)
+  assert.deepEqual(batch(3, 'read_file'), ['ask', 'ask', 'ask'])
+  assert.deepEqual(batch(5, 'view_file'), ['ask', 'ask', 'ask', 'deny', 'deny'])
+  assert.deepEqual(batch(6, 'read_file'), Array(6).fill('deny'))
+  // Six full-size images fit. Rejected reads leave exactly enough room for the smaller seventh.
+  photo(MEDIA_BUDGET_DEFAULTS.maxBytes - 6 * 900 * 1024)
+  assert.equal(read('read_file').decision, 'ask')
+  photo(jpeg.length)
+  assert.equal(read('read_file').decision, 'deny')
+})
+
+test('a busy budget never admits an uncounted image or loses the current reservation (#31201)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-image-lock-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'photo.jpg')
+  writeFileSync(file, jpeg)
+  const conversationId = '11111111-2222-4333-8444-555555555555'
+  const lock = join(dir, conversationId + '.budget.lock')
+  writeFileSync(lock, '')
+  const read = () => decide({ conversationId, toolCall: { name: 'read_file', args: { Path: file } } }, dir, undefined, { maxImages: 1 })
+  assert.equal(read().decision, 'deny')
+  assert.ok(existsSync(lock))
+  rmSync(lock)
+  assert.equal(read().decision, 'ask')
+  assert.equal(read().decision, 'deny')
+})
+
+test('an unreadable reservation cannot reset the image budget (#31201)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-image-budget-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'photo.jpg')
+  const conversationId = '11111111-2222-4333-8444-555555555555'
+  const budget = join(dir, conversationId + '.budget')
+  writeFileSync(file, jpeg)
+  writeFileSync(budget, '2 ')
+  const read = () => decide({ conversationId, toolCall: { name: 'read_file', args: { Path: file } } }, dir)
+  assert.equal(read().decision, 'deny')
+  assert.equal(readFileSync(budget, 'utf8'), '2 ')
+  clearMediaBudget(dir, conversationId)
+  assert.equal(read().decision, 'ask')
+})
+
+test('parallel media-guard hooks serialize per-conversation image budget enforcement without races (#31201)', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-media-guard-parallel-budget-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const state = join(dir, 'state')
+  const conv = '33333333-4444-4555-8666-777777777777'
+  const file = join(dir, 'shot.jpg')
+  writeFileSync(file, jpeg)
+  const payload = JSON.stringify({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: file } } })
+  const runAsync = () => new Promise((resolve, reject) => {
+    const child = execFile(process.execPath, [SCRIPT, '--state', state], {
+      env: { ...process.env, PERSONA_AGY_MEDIA_MAX_IMAGES: '3', PERSONA_AGY_MEDIA_MAX_BYTES: String(1 << 20) },
+    }, (err, stdout) => {
+      if (err) reject(err)
+      else resolve(JSON.parse(stdout.toString()))
+    })
+    child.stdin.end(payload)
+  })
+  const answers = await Promise.all(Array.from({ length: 6 }, runAsync))
+  assert.equal(answers.filter((a) => a.decision === 'ask').length, 3)
+  assert.equal(answers.filter((a) => a.decision === 'deny').length, 3)
+  const leftovers = readdirSync(state).filter((name) => name.endsWith('.tmp') || name.endsWith('.lock'))
+  assert.deepEqual(leftovers, [])
+})
+
+test('mixed video, audio, PDF, and image reads share one cumulative inline media budget below 24 MiB (#32515)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-media-guard-mixed-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const state = join(dir, 'state')
+  const conv = '44444444-5555-4666-8777-888888888888'
+
+  // Synthetic QuickTime .mov (ftypqt), legacy .mov (wide atom), MP4 (ftypisom), WebM, PDF, WAV, and a .ts code file.
+  const movFtyp = join(dir, 'clip1.mov')
+  writeFileSync(movFtyp, Buffer.concat([Buffer.from([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x71, 0x74, 0x20, 0x20]), Buffer.alloc(3_000_000)]))
+  const movLegacy = join(dir, 'clip2.mov')
+  writeFileSync(movLegacy, Buffer.concat([Buffer.from([0x00, 0x00, 0x00, 0x08, 0x77, 0x69, 0x64, 0x65, 0x00, 0x00, 0x00, 0x08]), Buffer.alloc(3_500_000)]))
+  const mp4 = join(dir, 'demo.mp4')
+  writeFileSync(mp4, Buffer.concat([Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]), Buffer.alloc(1_000_000)]))
+  const webm = join(dir, 'screen.webm')
+  writeFileSync(webm, Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81]), Buffer.alloc(1_000_000)]))
+  const pdf = join(dir, 'spec.pdf')
+  writeFileSync(pdf, Buffer.concat([Buffer.from('%PDF-1.7\n%\xe2\xe3\xcf\xd3'), Buffer.alloc(1_000_000)]))
+  const preview = join(dir, 'preview.jpg')
+  writeFileSync(preview, Buffer.concat([jpeg.subarray(0, jpeg.length - 2), Buffer.alloc(400_000, 0x22), Buffer.from([0xff, 0xd9])]))
+  const tsCode = join(dir, 'index.ts')
+  writeFileSync(tsCode, 'export const answer = 42\n')
+
+  // TypeScript .ts files are never mistaken for MPEG-TS video.
+  assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: tsCode } } }, state), { decision: 'ask' })
+
+  // Non-image inline media reads only the 12-byte header, never the whole multi-megabyte video.
+  for (const [label, target] of [['mov', movFtyp], ['mp4', mp4], ['pdf', pdf]]) {
+    let calls = 0
+    let totalBytes = 0
+    let maxLen = 0
+    const spyRead = (fd, buf, off, len, pos) => {
+      calls++
+      maxLen = Math.max(maxLen, len)
+      const n = readSync(fd, buf, off, len, pos)
+      totalBytes += n
+      return n
+    }
+    const res = decide({ conversationId: `55555555-6666-4777-8888-${label.padEnd(12, '0')}`, toolCall: { name: 'read_file', args: { Path: target } } }, state, spyRead)
+    assert.deepEqual(res, { decision: 'ask' }, label)
+    assert.deepEqual({ calls, totalBytes, maxLen }, { calls: 1, totalBytes: 12, maxLen: 12 }, label)
+  }
+
+  // Default cumulative budget (6 MiB, well below Antigravity's 24 MiB limit):
+  // Reading a ~3 MiB QuickTime .mov + ~1 MiB MP4 + ~0.4 MiB JPEG succeeds (~4.4 MiB),
+  // then a ~3.5 MiB legacy .mov pushes total past 6 MiB and is denied BEFORE crossing 24 MiB.
+  assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: movFtyp } } }, state), { decision: 'ask' })
+  assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'view_file', args: { AbsolutePath: mp4 } } }, state), { decision: 'ask' })
+  assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: preview } } }, state), { decision: 'ask' })
+  const blockedVideo = decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: movLegacy } } }, state)
+  assert.equal(blockedVideo.decision, 'deny')
+  assert.match(blockedVideo.reason, /inline media payload budget/)
+  assert.match(blockedVideo.reason, /24 MiB|ffprobe|ffmpeg|subagent/)
+
+  // A subsequent image that fits the remaining budget (~1.6 MiB left) is still allowed, proving the denied video did not charge the budget.
+  assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: preview } } }, state), { decision: 'ask' })
+
+  // A WebM + PDF reading past the remaining budget is also denied.
+  const blockedPdf = decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: pdf } } }, state, undefined, { maxBytes: 5 << 20 })
+  assert.equal(blockedPdf.decision, 'deny')
+  assert.match(blockedPdf.reason, /inline media payload budget/)
+
+  // Single oversized video (> default 6 MiB budget, e.g. 9 MiB QuickTime .mov) is denied even when conversationId is absent.
+  const giantMov = join(dir, 'giant.mov')
+  writeFileSync(giantMov, Buffer.from([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70, 0x71, 0x74, 0x20, 0x20]))
+  truncateSync(giantMov, 9 << 20)
+  const deniedWithoutConv = decide({ toolCall: { name: 'read_file', args: { Path: giantMov } } }, state)
+  assert.equal(deniedWithoutConv.decision, 'deny')
+  assert.match(deniedWithoutConv.reason, /inline media payload budget/)
+
+  // Clearing the budget allows reading WebM in the same conversation again.
+  clearMediaBudget(state, conv)
+  assert.deepEqual(decide({ conversationId: conv, toolCall: { name: 'read_file', args: { Path: webm } } }, state), { decision: 'ask' })
 })

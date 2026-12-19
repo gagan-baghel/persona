@@ -2,12 +2,15 @@
 import Foundation
 import Observation
 import SwiftUI
+#if canImport(PersonaNavigationSchedules)
+import PersonaNavigationSchedules
+#endif
 
 nonisolated enum HubNavigationPage: String, Sendable {
     case inbox, todos, routines
 }
 
-/// The hub's sidebar arrangement. The phone only reads the visibility of its Inbox, To-dos and Scheduled Tasks pages.
+/// Only legacy pages.hidden affects routes, dismissal and unread counts. Sidebar omissions belong to the entry lists.
 @MainActor @Observable final class HubPageVisibility {
     nonisolated private struct Arrangement: Decodable {
         struct Pages: Decodable { var hidden: Set<String>? }
@@ -62,6 +65,11 @@ nonisolated enum HubNavigationPage: String, Sendable {
         self.reading = reading
         return reading
     }
+
+    func adopt(hidden pages: Set<HubNavigationPage>, group: String, link: ObjectIdentifier?) {
+        guard self.group == group, self.link == link else { return }
+        if hidden != pages { hidden = pages }
+    }
 }
 
 extension AppModel {
@@ -77,6 +85,35 @@ extension AppModel {
         }
         return pageVisibility.refresh(hub.api.showing(nil), link: ObjectIdentifier(hub))
     }
+
+    #if canImport(PersonaNavigationSchedules)
+    func syncNavigationBinding(refresh: Bool = false) {
+        let controller = SidebarNavigationController.shared
+        controller.onConfirmedChange = { [weak self] arrangement, group, linkID in
+            self?.pageVisibility.adopt(hidden: SidebarNavigationCatalog.hiddenHubPages(in: arrangement), group: group, link: linkID)
+        }
+        controller.loadOwnTabs()
+        controller.bind(hub: hub, hasFullAccess: !(hub?.isDemo ?? true))
+        if refresh {
+            _ = controller.refresh()
+            // The pins (#24479) a turn later: on a new link this runs before the hello's features are taken in, and it
+            // is those that say whether the hub keeps pins at all.
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                controller.refreshTabs(hubKeepsTabs: self.hubKeepsTabs)
+            }
+        }
+    }
+
+    /// The hub keeps the pages pinned to the tab bar (`navigation_tabs`, #24479); without it they stay on the device.
+    var hubKeepsTabs: Bool { hubFeatures.contains("navigation_tabs") }
+
+    func receiveNavigationEvent(_ data: Data, group: String) {
+        guard let hub, hub.group == group, !hub.isDemo else { return }
+        syncNavigationBinding(refresh: false)
+        _ = SidebarNavigationController.shared.receiveWebSocketFrame(data, group: group, linkID: ObjectIdentifier(hub))
+    }
+    #endif
 
     /// A widget or shortcut can arrive before protected pairing data is available. Keep only the latest tap for the
     /// selected group until the registry becomes readable. A known unpaired device stays on the pairing screen.
@@ -127,7 +164,7 @@ extension HubPage {
     var navigationPage: HubNavigationPage? {
         switch self {
         case .inbox, .inboxItem: .inbox
-        case .todos, .todo: .todos
+        case .todos, .todosCalendar, .todo: .todos
         default: nil
         }
     }

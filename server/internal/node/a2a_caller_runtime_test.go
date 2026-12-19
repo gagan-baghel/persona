@@ -122,7 +122,7 @@ func TestA2AAgentCallerRuntimeAgyAndSecurityBoundaries(t *testing.T) {
 		sessCustom  = "agy-b-" + rawCustom
 		codexVictim = "55555555-5555-4555-8555-555555555555"
 	)
-	agyRt, err := helloAt(t, n.runtimeSock, withInstance(agyTestHello(agyRuntimeID), "agy-main"))
+	agyRt, err := helloAt(t, n.runtimeHost.path, withInstance(agyTestHello(agyRuntimeID), "agy-main"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestA2AAgentCallerRuntimeAgyAndSecurityBoundaries(t *testing.T) {
 	setRuntimeConnPID(t, n, agyRuntimeID, 1000)
 
 	// External Antigravity runtime using a custom session prefix ("agy-b-").
-	customRt, err := helloAt(t, n.runtimeSock, withInstance(agyTestHello("agy-b"), "agy-custom"))
+	customRt, err := helloAt(t, n.runtimeHost.path, withInstance(agyTestHello("agy-b"), "agy-custom"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +448,7 @@ func TestServeSockAgyAndCodexOnePasswordAndSecretStore(t *testing.T) {
 		sessA    = "agy-" + rawA
 		sessAsst = "agy-" + rawAsst
 	)
-	agyRt, err := helloAt(t, n.runtimeSock, withInstance(agyTestHello(agyRuntimeID), "agy-sock"))
+	agyRt, err := helloAt(t, n.runtimeHost.path, withInstance(agyTestHello(agyRuntimeID), "agy-sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -684,7 +684,7 @@ func TestA2AAgentCallerEmptyEnvPanePIDFallbackAndBoundaries(t *testing.T) {
 	n.codexPanePIDs = map[string]codexPanePID{
 		"w2:p2": {pid: 3200, start: "mark-3200", checked: time.Now()},
 	}
-	n.procs[asstID] = &assistantProc{}
+	n.processes.Register(asstID, "", &assistantProc{})
 	n.mu.Unlock()
 
 	origLineage := nodeLineage

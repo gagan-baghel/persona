@@ -66,7 +66,7 @@ func UpdateFields(u Update) []string {
 		"name": u.Name != "", "project_kind": u.Kind != "", "status": u.Status != "", "goal": u.Goal != "", "my_role": u.MyRole != "", "note": u.Note != "", "summary": u.Summary != "",
 		"importance": u.Importance != "", "relevance": u.Relevance != nil, "tags": u.Tags != nil, "dirs": len(u.Dirs) > 0,
 		"aliases": len(u.Aliases)+len(u.RemoveAliases) > 0, "chats": len(u.Chats)+len(u.RemoveChats) > 0, "people": len(u.People)+len(u.RemovePeople) > 0, "projects": len(u.Projects)+len(u.RemoveProjects) > 0,
-		"pinned": u.Pinned != nil,
+		"pinned": u.Pinned != nil, "communication_style": u.CommunicationStyle != nil,
 	} {
 		if set {
 			fields = append(fields, key)
@@ -77,7 +77,7 @@ func UpdateFields(u Update) []string {
 }
 
 // lockableFields are the fields an extension may name in unlock.
-var lockableFields = []string{"aliases", "chats", "dirs", "goal", "importance", "items", "my_role", "name", "note", "people",
+var lockableFields = []string{"aliases", "chats", "communication_style", "dirs", "goal", "importance", "items", "my_role", "name", "note", "people",
 	"pinned", "project_kind", "projects", "relevance", "status", "summary", "tags"}
 
 // LockableField reports whether field can be held (and so handed back).
@@ -142,7 +142,7 @@ func (e *Engine) resolve(kind, id string) string {
 }
 
 // writes lists the fields an update writes on target and on the reverse side of its links.
-func (e *Engine) writes(kind, id string, u Update) []fieldRef {
+func (e *Engine) writes(kind, id string, u Update, keyed ...bool) []fieldRef {
 	var out []fieldRef
 	for _, f := range UpdateFields(u) {
 		out = append(out, fieldRef{kind, id, f})
@@ -150,18 +150,23 @@ func (e *Engine) writes(kind, id string, u Update) []fieldRef {
 	add := func(k, field string, ids ...[]string) {
 		for _, list := range ids {
 			for _, other := range list {
-				switch k {
-				case KindProject:
+				switch {
+				case len(keyed) > 0 && keyed[0]:
+					other = SafeID(other)
+					if other == "" {
+						continue
+					}
+				case k == KindProject:
 					if p, ok := e.Store.Project(other); ok {
 						other = p.Slug
 					} else {
 						continue
 					}
-				case KindChat:
+				case k == KindChat:
 					if _, ok := e.Store.Chat(other); !ok {
 						continue
 					}
-				case KindPerson:
+				case k == KindPerson:
 					if _, ok := e.Store.Person(other); !ok {
 						continue
 					}
@@ -182,7 +187,7 @@ func (e *Engine) writes(kind, id string, u Update) []fieldRef {
 		add(KindPerson, "chats", u.RemovePeople)
 	case KindPerson:
 		add(KindProject, "people", u.Projects, u.RemoveProjects)
-		add(KindChat, "people", u.RemoveChats)
+		add(KindChat, "people", u.Chats, u.RemoveChats)
 	case KindDoc, KindMeeting, KindEvent, KindRecording:
 		add(KindProject, "items", u.Projects, u.RemoveProjects)
 	}
@@ -287,7 +292,7 @@ func (e *Engine) ApplyExtension(kind, id string, u Update, w ExtensionWrite) (Ex
 		if err := e.projectSourceUpdate(id, &UserUpdate{Update: u}); err != nil {
 			return ExtensionResult{}, err
 		}
-		u = e.projectUpdate(u)
+		u = e.projectUpdate(u, false)
 	}
 	target := fieldRef{kind: kind, id: e.resolve(kind, id)}
 	if target.id != "" {
@@ -340,6 +345,10 @@ func (e *Engine) ApplyExtension(kind, id string, u Update, w ExtensionWrite) (Ex
 		if err != nil {
 			return ExtensionResult{ID: out, Before: before, Ignored: ignored}, err
 		}
+	} else if kind == KindPerson {
+		if err := e.writePersonSummary(out); err != nil {
+			return ExtensionResult{ID: out, Before: before, Ignored: ignored}, err
+		}
 	}
 	return ExtensionResult{ID: out, Before: before, Ignored: ignored}, nil
 }
@@ -348,8 +357,16 @@ func (e *Engine) ApplyExtension(kind, id string, u Update, w ExtensionWrite) (Ex
 // an extension's name puts its provenance on them and hands back unlock. keepLegacy (extensions only) is the
 // target's "locked" before the write.
 func (e *Engine) claim(kind, id string, u Update, by string, evidence []Evidence, unlock []string, keepLegacy ...bool) error {
+	return e.claimFields(kind, id, e.writes(kind, id, u), by, evidence, unlock, replayMetadataEdit{}, keepLegacy)
+}
+
+func (e *Engine) claimUserReplay(kind, id string, u Update, opID string) error {
+	return e.claimFields(kind, id, e.writes(kind, id, u, true), "", nil, nil,
+		replayMetadataEdit{opID: opID, step: replayClaim}, nil)
+}
+
+func (e *Engine) claimFields(kind, id string, refs []fieldRef, by string, evidence []Evidence, unlock []string, replay replayMetadataEdit, keepLegacy []bool) error {
 	now := time.Now().UTC()
-	refs := e.writes(kind, id, u)
 	byEntity := map[fieldRef][]string{}
 	var order []fieldRef
 	for _, r := range refs {
@@ -368,6 +385,9 @@ func (e *Engine) claim(kind, id string, u Update, by string, evidence []Evidence
 	}
 	for _, k := range order {
 		isTarget := k.kind == kind && k.id == id
+		if isTarget && replay.opID != "" {
+			continue
+		}
 		err := e.Store.editTagging(k.kind, k.id, func(t *Tagging) bool {
 			if by == "" { // the user's write: only entities an extension holds something on change at all
 				dropped := false
@@ -411,7 +431,7 @@ func (e *Engine) claim(kind, id string, u Update, by string, evidence []Evidence
 				t.Provenance = nil
 			}
 			return true
-		})
+		}, replay)
 		if err != nil {
 			return err
 		}
@@ -421,7 +441,7 @@ func (e *Engine) claim(kind, id string, u Update, by string, evidence []Evidence
 
 // editTagging changes the tagging fields of an entity's metadata in place (other fields as they are on disk); it
 // writes and notifies only when edit says it changed something and the file differs.
-func (s *Store) editTagging(kind, id string, edit func(*Tagging) bool) (err error) {
+func (s *Store) editTagging(kind, id string, edit func(*Tagging) bool, replay ...replayMetadataEdit) (err error) {
 	if kind == KindRecording {
 		s.recFilesMu.Lock()
 		if err := s.recoverRecordingLocked(id); err != nil {
@@ -453,19 +473,33 @@ func (s *Store) editTagging(kind, id string, edit func(*Tagging) bool) (err erro
 	}
 	path := s.entityPath(kind, id)
 	current := map[string]json.RawMessage{}
-	exists, err := readJSON(path, &current)
+	read := readJSON
+	var replayEdit replayMetadataEdit
+	if len(replay) != 0 {
+		replayEdit = replay[0]
+	}
+	if replayEdit.opID != "" {
+		read = readRegularJSONStrict
+	}
+	exists, err := read(path, &current)
 	if err != nil || !exists {
+		return err
+	}
+	if applied, err := replayEdit.applied(current); err != nil || applied {
 		return err
 	}
 	var t Tagging
 	raw, _ := json.Marshal(current)
 	_ = json.Unmarshal(raw, &t)
-	if !edit(&t) {
+	if !edit(&t) && replayEdit.opID == "" {
 		return nil
 	}
 	next := map[string]json.RawMessage{}
 	for k, v := range current {
 		next[k] = v
+	}
+	if err := replayEdit.mark(next); err != nil {
+		return err
 	}
 	set := func(key string, v any, empty bool) {
 		if empty {

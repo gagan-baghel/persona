@@ -71,4 +71,24 @@ import Testing
         let null = try JSON.decoder.decode(InboxListing.self, from: Data(#"{"items":[],"stored_sources":null}"#.utf8))
         #expect(null.storedSources == nil)
     }
+
+    @Test func scheduledLabelFiltersWithoutChangingTheConnector() throws {
+        let listing = try JSON.decoder.decode(InboxListing.self, from: Data(
+            #"""
+            {"items":[
+                {"id":"a","source":"assistant","source_label":"定时任务","source_label_name":"Scheduled Tasks",
+                 "account":"assistant","account_name":"Assistant","kind":"assistant","title":"Briefing","preview":"","count":1},
+                {"id":"b","source":"assistant","account":"assistant","account_name":"Assistant","kind":"assistant",
+                 "title":"Manual result","preview":"","count":1}
+            ]}
+            """#.utf8))
+        let choices = try JSON.decoder.decode(InboxSourceOptions.self, from: Data(
+            #"{"source_options":[{"source":"assistant","source_label":"定时任务","name":"Scheduled Tasks"}]}"#.utf8))
+        let label = try #require(choices.sourceOptions?.first?.sourceLabel)
+        let filter = InboxProjection.Filter(source: InboxProjection.Filter.sourceLabelPrefix + label)
+        #expect(listing.items.filter(filter.matches).map(\.id) == ["a"])
+        #expect(listing.items.first?.displaySourceLabel == "Scheduled Tasks")
+        #expect(listing.items.last?.displaySourceLabel == nil)
+        #expect(listing.items.allSatisfy(InboxProjection.Filter(source: "assistant").matches))
+    }
 }

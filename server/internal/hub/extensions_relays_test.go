@@ -112,7 +112,7 @@ func relayGet(t *testing.T, srv *httptest.Server, token, path string) (int, int6
 // tryRelayGet is relayGet for a goroutine of the test's own: the error instead of failing the test.
 func tryRelayGet(srv *httptest.Server, token, path string) (int, int64, map[string]string, error) {
 	req, _ := http.NewRequest("GET", srv.URL+path, nil)
-	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return 0, 0, nil, err
@@ -189,7 +189,7 @@ func TestRevokingEndsARequestOnAPooledRelayStream(t *testing.T) {
 		ended := make(chan error, 1)
 		go func() {
 			req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+path, nil)
-			req.Header.Set("Authorization", "Bearer "+phone)
+			req.Header = http.Header{"Authorization": {"Bearer " + phone}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 			res, err := http.DefaultClient.Do(req)
 			if err == nil {
 				_, err = io.Copy(io.Discard, res.Body)
@@ -333,7 +333,11 @@ func TestRelayedSocketsAndStreamsKeepTheirOwnStream(t *testing.T) {
 	}
 	warm := get()
 	c, _, err := websocket.Dial(ctx, wsURL(srv, "/api/v1/extensions/callee/ws"),
-		&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + master}}})
+		&websocket.DialOptions{HTTPHeader: http.Header{
+			"Authorization":              {"Bearer " + master},
+			"X-Persona-Client-Protocol":  {"2"},
+			"X-Persona-Min-Hub-Protocol": {"1"},
+		}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +375,7 @@ func TestRelayedSocketsAndStreamsKeepTheirOwnStream(t *testing.T) {
 	}
 
 	req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/api/v1/extensions/callee/events", nil)
-	req.Header.Set("Authorization", "Bearer "+master)
+	req.Header = http.Header{"Authorization": {"Bearer " + master}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -689,8 +693,7 @@ func TestRelayedPostRetriesWhenReusedIdleStreamClosed(t *testing.T) {
 	go func() {
 		// Use a chunked/unknown-length body (io.NopCloser) to also exercise ContentLength == -1.
 		req, _ := http.NewRequest("POST", srv.URL+"/api/v1/extensions/callee/-/ui/card", io.NopCloser(strings.NewReader(payload)))
-		req.Header.Set("Authorization", "Bearer "+master)
-		req.Header.Set("Content-Type", "application/json")
+		req.Header = http.Header{"Authorization": {"Bearer " + master}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
 			done <- postRes{err: err}
@@ -751,7 +754,7 @@ func TestRelayedPostDoesNotRetryWhenHandlerDropsBeforeHeaders(t *testing.T) {
 	}
 
 	req, _ := http.NewRequest("POST", srv.URL+"/api/v1/extensions/callee/-/ui/card", bytes.NewBufferString(`{"action":"save"}`))
-	req.Header.Set("Authorization", "Bearer "+master)
+	req.Header = http.Header{"Authorization": {"Bearer " + master}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -815,7 +818,7 @@ func TestRelayedPostDoesNotRetryAfterFirstResponseByte(t *testing.T) {
 	}
 
 	req, _ := http.NewRequest("POST", srv.URL+"/api/v1/extensions/callee/-/ui/card", bytes.NewBufferString(`{"action":"save"}`))
-	req.Header.Set("Authorization", "Bearer "+master)
+	req.Header = http.Header{"Authorization": {"Bearer " + master}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	res, err := http.DefaultClient.Do(req)
 	if err == nil {
 		_, _ = io.ReadAll(res.Body)
@@ -843,7 +846,7 @@ func TestRelayedPostDoesNotRetryOnFreshStreamFailure(t *testing.T) {
 	master := h.cfg.Token
 
 	req, _ := http.NewRequest("POST", srv.URL+"/api/v1/extensions/callee/-/ui/card", bytes.NewBufferString(`{"action":"save"}`))
-	req.Header.Set("Authorization", "Bearer "+master)
+	req.Header = http.Header{"Authorization": {"Bearer " + master}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -857,5 +860,76 @@ func TestRelayedPostDoesNotRetryOnFreshStreamFailure(t *testing.T) {
 	}
 	if got := x.accepted.Load(); got != 1 {
 		t.Fatalf("accepted %d streams, want 1", got)
+	}
+}
+
+// Client-cancelled extension relay requests map to 499, whereas hub-side credential revocation (cancelling
+// trackRelayed's child context while the caller's original request context is still live) stays 502 (#22224).
+func TestExtensionRelayClientCancelIs499AndRevocationStays502(t *testing.T) {
+	inHandler := make(chan struct{}, 2)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/extensions/callee/wait", func(w http.ResponseWriter, r *http.Request) {
+		inHandler <- struct{}{}
+		<-r.Context().Done()
+	})
+
+	h, _, _ := relayTestHubVia(t, mux, nil)
+	const phoneTok = "relay-phone-cancel-tok"
+	h.store = &tokenStore{memStore: *newMemStore(), rows: map[string]db.DeviceToken{
+		hashToken(phoneTok): {ID: "dev-relay-1", Name: "Phone", Role: roleFull},
+	}, rev: map[string]bool{}}
+	routes := h.routes()
+
+	// 1. Client cancels its own request context -> 499.
+	clientCtx, cancelClient := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/extensions/callee/wait", nil).WithContext(clientCtx)
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header = http.Header{"Authorization": {"Bearer " + phoneTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		routes.ServeHTTP(rec, req)
+	}()
+	select {
+	case <-inHandler:
+	case <-time.After(5 * time.Second):
+		t.Fatal("client-cancel request did not reach extension handler")
+	}
+	cancelClient()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("relayed request did not finish after client cancel")
+	}
+	if rec.Code != statusClientClosedRequest || rec.Body.Len() != 0 {
+		t.Fatalf("client-cancelled extension relay: code=%d body=%q, want bare 499", rec.Code, rec.Body.String())
+	}
+
+	// 2. Hub revokes the device credential while the caller's request context is still live -> 502, not 499.
+	liveReq := httptest.NewRequest(http.MethodGet, "/api/v1/extensions/callee/wait", nil)
+	liveReq.RemoteAddr = "127.0.0.1:12345"
+	liveReq.Header = http.Header{"Authorization": {"Bearer " + phoneTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
+	liveRec := httptest.NewRecorder()
+	revDone := make(chan struct{})
+	go func() {
+		defer close(revDone)
+		routes.ServeHTTP(liveRec, liveReq)
+	}()
+	select {
+	case <-inHandler:
+	case <-time.After(5 * time.Second):
+		t.Fatal("revocation request did not reach extension handler")
+	}
+	if code, out := call(t, routes, "DELETE", "/api/v1/auth/tokens/dev-relay-1", h.cfg.Token, ""); code != http.StatusOK {
+		t.Fatalf("revoke token: %d %v", code, out)
+	}
+	select {
+	case <-revDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("relayed request did not finish after credential revocation")
+	}
+	if liveRec.Code != http.StatusBadGateway {
+		t.Fatalf("revoked extension relay: code=%d body=%q, want 502", liveRec.Code, liveRec.Body.String())
 	}
 }

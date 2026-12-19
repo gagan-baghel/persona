@@ -7,6 +7,10 @@ struct AssistantHTMLRenderingContext {
     var answered: Bool
     var enabled: Bool
     var bridgeAvailable: Bool
+    var displayMode: String? = nil
+    var density: VisualAnswersDensity = .auto
+    var intelligentUIV1: Bool = false
+    var isStreaming: Bool = false
     var onRequest: (HTMLCardRequest, String, Int64) async -> Bool
 }
 

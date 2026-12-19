@@ -7,15 +7,19 @@ import SwiftUI
 /// name as written.
 struct ThemedIcon: View {
     var name: String
+    private let fitted: Bool
 
-    init(_ name: String) {
+    init(_ name: String, fitted: Bool = false) {
         self.name = name
+        self.fitted = fitted
     }
 
     var body: some View {
         let spec = StyleSpec.current.icons
         let image = Image(systemName: Theme.Icon.styled(name, in: spec))
-        if let weight = spec.weight {
+        if fitted {
+            image.resizable().scaledToFit().fontWeight(spec.weight ?? .medium)
+        } else if let weight = spec.weight {
             image.fontWeight(weight)
         } else {
             image

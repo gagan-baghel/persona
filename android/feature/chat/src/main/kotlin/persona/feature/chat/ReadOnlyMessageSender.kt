@@ -1,5 +1,6 @@
 package persona.feature.chat
 
+import persona.core.contracts.ImagePayload
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.MessageSender
 
@@ -17,6 +18,18 @@ internal class ReadOnlyMessageSender(source: MessageSender, private val refusal:
     }
     override suspend fun send(
         session: SessionKey, text: String, clientMessageId: String, clearDraft: String?, launcher: String?, model: String?, via: String?,
+    ) {
+        throw IllegalStateException(refusal)
+    }
+    override suspend fun send(
+        session: SessionKey, text: String, clientMessageId: String, clearDraft: String?, launcher: String?, model: String?,
+        via: String?, images: List<ImagePayload>,
+    ) {
+        throw IllegalStateException(refusal)
+    }
+    override suspend fun send(
+        session: SessionKey, text: String, clientMessageId: String, clearDraft: String?, launcher: String?, model: String?,
+        via: String?, images: List<ImagePayload>, steer: Boolean?,
     ) {
         throw IllegalStateException(refusal)
     }

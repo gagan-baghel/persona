@@ -8,6 +8,7 @@ import androidx.navigation3.runtime.NavKey
 import kotlinx.coroutines.flow.Flow
 import persona.core.contracts.GroupKeys
 import persona.core.contracts.Session
+import persona.core.contracts.api.AgentSearchResult
 import persona.core.contracts.api.CurrentAssistant
 import persona.core.domain.sort.NeedsYouRow
 import persona.core.domain.sort.isBotmux
@@ -35,6 +36,7 @@ internal fun mergedSidebar(
     terminalsAvailable: Flow<Boolean>,
     listOwner: ViewModelStoreOwner,
     usage: @Composable () -> Unit,
+    homeTerminalAvailable: Flow<Boolean> = kotlinx.coroutines.flow.flowOf(false),
 ): MergedSidebarContent {
     var searchPick by remember { mutableStateOf<Session?>(null) }
     val knownAgents = remember(sessions, assistant, preferences.hiddenBotmuxHubs) {
@@ -45,6 +47,13 @@ internal fun mergedSidebar(
     }
     val machines by session.sessions.machines.collectAsStateWithLifecycle()
     val machineNames = remember(machines) { machines.associate { it.id to it.displayName } }
+    val searchAgentSessions: suspend (String, Int) -> AgentSearchResult? =
+        remember(session.sessions, assistant, preferences.hiddenBotmuxHubs) {
+            { query, limit ->
+                session.sessions.searchAgentSessions(query, limit, includeArchived = true)
+                    ?.let { filterMergedAgentSearchResult(it, assistant, preferences.hiddenBotmuxHubs) }
+            }
+        }
     return MergedSidebarContent(
         list = { listState, prefix, footer, search ->
             CompositionLocalProvider(LocalDetailKey provides agentRoot) {
@@ -52,6 +61,7 @@ internal fun mergedSidebar(
                     navigator, agents, machine, onMachineSelected, terminalsAvailable, listOwner,
                     sidebar = AgentsSidebarLayout(prefix, footer, waiting, search, searchPick) { searchPick = null },
                     providedListState = listState,
+                    homeTerminal = homeTerminalAvailable,
                 )
             }
         },
@@ -65,5 +75,25 @@ internal fun mergedSidebar(
         showKnowledge = session.knowledge != null &&
             persona.core.moduleapi.LocalModulePlaces.current.serves(persona.core.navigation.KnowledgeRoute::class),
         herdrTabNameHubs = preferences.herdrTabNameHubs,
+        searchAgentSessions = searchAgentSessions,
+        onSearchAgentSession = { picked ->
+            val known = knownAgents.firstOrNull { it.key == picked.key }
+            if (picked.isArchivedAgent || known == null) {
+                navigator.navigate(persona.core.navigation.ChatRoute(picked.machineId, picked.sessionId))
+            } else {
+                searchPick = known
+            }
+        },
     )
 }
+
+internal fun filterMergedAgentSearchResult(
+    result: AgentSearchResult,
+    assistant: CurrentAssistant,
+    hiddenBotmuxHubs: Set<String?>,
+): AgentSearchResult = result.copy(
+    sessions = result.sessions.filter {
+        !it.assistant && assistant.ownsOn(it.machineId, it.manager) &&
+            (!it.isBotmux || GroupKeys.namespaceOf(it.machineId) !in hiddenBotmuxHubs)
+    },
+)

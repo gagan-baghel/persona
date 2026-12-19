@@ -2,11 +2,18 @@ package persona.feature.chat
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.withContext
 import persona.core.contracts.api.ReplyImageSource
 import persona.core.designsystem.ViewerImage
 import persona.core.domain.PathRefs
@@ -111,6 +118,8 @@ internal fun rememberPreparedReplyImages(
     model: MessageModel,
     ownReply: Boolean,
     actions: ChatRowActions?,
+    messageId: String,
+    background: Boolean,
 ): PreparedReplyImages {
     val source = actions?.replyImages
     val localImages = actions?.localImages
@@ -124,9 +133,21 @@ internal fun rememberPreparedReplyImages(
     val through = source != null && ReplyImageSource.FEATURE in features
     val allowed = remember(through, ownReply) { mutableStateMapOf<String, Boolean>() }
 
-    val computed = remember(model.parts, model.files, model.images, model.attached, allowLocal, cwd, ownReply) {
+    val computed = if (background) {
+        // Parsing the cross-part gallery must not rebuild a long reply's tree on the UI thread while it scrolls.
+        key(messageId, allowLocal, cwd, ownReply) {
+            val latest by rememberUpdatedState(model)
+            val plan by produceState<MessageImagePlan?>(null) {
+                snapshotFlow { latest }.conflate().collect {
+                    value = withContext(Dispatchers.Default) { buildMessageImagePlan(it, allowLocal, cwd, ownReply) }
+                }
+            }
+            plan
+        }
+    } else remember(model.parts, model.files, model.images, model.attached, allowLocal, cwd, ownReply) {
         buildMessageImagePlan(model, allowLocal, cwd, ownReply)
     }
+    if (computed == null) return PreparedReplyImages(null, model.files)
     if (computed.entries.isEmpty()) {
         return PreparedReplyImages(null, computed.bottomFiles)
     }
@@ -198,15 +219,15 @@ internal fun buildMessageImagePlan(
             model.attached.forEach { add(it.path) }
         }
         val kept = model.files.filterTo(ArrayList()) { canonLocal(it) !in inlineLocalCanons }
-        if (kept.size < 6 && model.files.size >= 6) {
-            for (ref in PathRefs.find(plain, limit = 40)) {
-                if (kept.size >= 6) break
+        if (kept.size < REPLY_FILE_CANDIDATE_LIMIT && model.files.size >= REPLY_FILE_CANDIDATE_LIMIT) {
+            for (ref in PathRefs.find(plain, limit = 80)) {
+                if (kept.size >= REPLY_FILE_CANDIDATE_LIMIT) break
                 val p = ref.path
                 if (p in excluded || p in kept || canonLocal(p) in inlineLocalCanons) continue
                 kept += p
             }
         }
-        kept.take(6)
+        kept.take(REPLY_FILE_CANDIDATE_LIMIT)
     }
 
     // Include bare (un-backticked) local image paths from bottom file chips in the same ordered gallery.

@@ -65,6 +65,10 @@ export class FrameOrder {
     return this.awaitingSince !== null;
   }
 
+  hasRetiredEpoch(epoch: string): boolean {
+    return this.retired.has(epoch);
+  }
+
   /** A subscription without an epoch went out: its replay starts with a whole frame. */
   restart(now: number) {
     this.awaitingSince = now;
@@ -463,16 +467,21 @@ export function typedWithModifiers(m: Modifiers, ch: string): { key?: string; te
 
 export const DEFAULT_SHORTCUTS = ["git status", "git diff --stat", "ls -la", "/compact", "/status"];
 
-/** The saved commands from storage: the defaults until there is a list (an empty list stays empty). */
-export function decodeShortcuts(json: string | null): string[] {
-  if (!json) return [...DEFAULT_SHORTCUTS];
+/** The Terminal page's defaults (`/shell`, a shell of the user's own, no Agent in it): Claude Code's `/compact` and
+ *  `/status` mean nothing to a shell, so a list nobody edited shows a few a shell runs instead. */
+export const SHELL_SHORTCUTS: readonly string[] = ["ls -la", "cd ~", "git status", "git pull", "df -h"];
+
+/** The saved commands from storage: `defaults` until there is a list (an empty list stays empty; one edited anywhere is
+ *  shown as it is, wherever it is opened). */
+export function decodeShortcuts(json: string | null, defaults: readonly string[] = DEFAULT_SHORTCUTS): string[] {
+  if (!json) return [...defaults];
   try {
     const v: unknown = JSON.parse(json);
     if (Array.isArray(v) && v.every((x) => typeof x === "string")) return v;
   } catch {
     // fall through
   }
-  return [...DEFAULT_SHORTCUTS];
+  return [...defaults];
 }
 
 /** A command moved up (-1) or down (+1); out of range leaves the list as it is. */
@@ -482,6 +491,15 @@ export function moveShortcut(list: string[], at: number, by: number): string[] {
   const out = [...list];
   [out[at], out[to]] = [out[to], out[at]];
   return out;
+}
+
+/** How far past its button's right edge (`buttonRight`, px from the window's left) the saved commands' list moves when it
+ *  opens under a header's button: none while its `width` fits left of it, else as far as keeps it `edge` px inside the
+ *  window (`screenW` wide), as a narrow window or a phone without the key bar has it. */
+export function headerShift(buttonRight: number, width: number, screenW: number, edge = 12): number {
+  const left = buttonRight - width;
+  if (left >= edge) return 0;
+  return Math.max(0, Math.min(edge - left, screenW - edge - buttonRight));
 }
 
 // ── history (iOS TerminalFeed.loadOlder) ────────────────

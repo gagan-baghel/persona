@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -7,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -27,9 +30,9 @@ func credChannel(keyFields string) string {
 }
 
 // storedChannelNamed is the channel called name as it is stored.
-func storedChannelNamed(t *testing.T, s *Service, name string) storedChannel {
+func storedChannelNamed(t *testing.T, s *Service, name string) models.StoredChannel {
 	t.Helper()
-	list, err := s.readChannelCatalog(context.Background())
+	list, err := s.models().ReadChannelCatalog(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,12 +42,12 @@ func storedChannelNamed(t *testing.T, s *Service, name string) storedChannel {
 		}
 	}
 	t.Fatalf("no channel %s in %+v", name, list)
-	return storedChannel{}
+	return models.StoredChannel{}
 }
 
 func openedKey(t *testing.T, s *Service, sealed string) string {
 	t.Helper()
-	v, err := s.openKey(sealed)
+	v, err := s.models().OpenKey(sealed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,10 +76,10 @@ func TestChannelReferenceRejectedInApiKey(t *testing.T) {
 			t.Fatalf("%s: want 400 with %q, got %d %s", body, want, code, raw)
 		}
 	}
-	if list, _ := s.readChannelCatalog(context.Background()); len(list) != 0 {
+	if list, _ := s.models().ReadChannelCatalog(context.Background()); len(list) != 0 {
 		t.Fatalf("a refused save stored %+v", list)
 	}
-	if len(s.storedLaunchers(context.Background())) != 0 {
+	if len(s.models().StoredLaunchers(context.Background())) != 0 {
 		t.Fatal("a refused save made aliases")
 	}
 	if vault.channelAsks != 0 || len(vault.resolved) != 0 {
@@ -122,8 +125,8 @@ func TestChannelKeyReferenceReadOnceOnSave(t *testing.T) {
 	if got := openedKey(t, s, c.KeyReferenceSealed); got != extension.SealedReference(vaultChannelRef) {
 		t.Fatalf("key_reference_sealed holds %q", got)
 	}
-	if c.Credential == nil || c.Credential.Source != channelKeyReference || c.Credential.Provider != "example-vault" ||
-		!shortFingerprint.MatchString(c.Credential.Fingerprint) || c.Credential.Fingerprint != s.channelKeyFingerprint(vaultChannelValue) ||
+	if c.Credential == nil || c.Credential.Source != models.ChannelKeyReference || c.Credential.Provider != "example-vault" ||
+		!shortFingerprint.MatchString(c.Credential.Fingerprint) || c.Credential.Fingerprint != s.models().ChannelKeyFingerprint(vaultChannelValue) ||
 		c.Credential.RotatedAt.IsZero() {
 		t.Fatalf("credential = %+v", c.Credential)
 	}
@@ -160,8 +163,8 @@ func TestChannelKeyReferenceReadOnceOnSave(t *testing.T) {
 	}
 	manual := storedChannelNamed(t, s, "gw")
 	if openedKey(t, s, manual.KeySealed) != fakeKey || manual.KeyReferenceSealed != "" || manual.Credential == nil ||
-		manual.Credential.Source != channelKeyManual || manual.Credential.Provider != "" ||
-		manual.Credential.Fingerprint != s.channelKeyFingerprint(fakeKey) || manual.Credential.Fingerprint == c.Credential.Fingerprint {
+		manual.Credential.Source != models.ChannelKeyManual || manual.Credential.Provider != "" ||
+		manual.Credential.Fingerprint != s.models().ChannelKeyFingerprint(fakeKey) || manual.Credential.Fingerprint == c.Credential.Fingerprint {
 		t.Fatalf("typed in: %+v %+v", manual, manual.Credential)
 	}
 	if l, err := pull(t, s, "m1", "gw-claude", nil); err != nil || l.APIKey != fakeKey {
@@ -177,15 +180,15 @@ func TestFoldKeepsHubHeldKey(t *testing.T) {
 	if code, raw := launcherCall(t, mux, "POST", "/api/v1/launchers", `{"name":"gw-claude","base_url":"https://old.example.com","model":"m1","api_key":"`+fakeKey+`"}`); code != 200 {
 		t.Fatal(code, raw)
 	}
-	before, _ := s.managedNamed(ctx, "gw-claude")
+	before, _ := s.models().ManagedNamed(ctx, "gw-claude")
 	folded := strings.Replace(credChannel(""), `"bindings"`, `"replace_launchers":["gw-claude"],"bindings"`, 1)
 	code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/gw", folded)
 	if code != 200 {
 		t.Fatal(code, raw)
 	}
 	c := storedChannelNamed(t, s, "gw")
-	if c.KeySealed != before.KeySealed || c.Credential == nil || c.Credential.Source != channelKeyManual ||
-		c.Credential.Fingerprint != s.channelKeyFingerprint(fakeKey) {
+	if c.KeySealed != before.KeySealed || c.Credential == nil || c.Credential.Source != models.ChannelKeyManual ||
+		c.Credential.Fingerprint != s.models().ChannelKeyFingerprint(fakeKey) {
 		t.Fatalf("folded = %+v %+v", c, c.Credential)
 	}
 	for _, alias := range []string{"gw-claude", "gw-codex"} {
@@ -196,13 +199,13 @@ func TestFoldKeepsHubHeldKey(t *testing.T) {
 
 	// As a channel saved before keys were recorded: no credential.
 	c.Credential = nil
-	if err := s.store().PutSetting(ctx, execChannelsKey, []storedChannel{c}); err != nil {
+	if err := s.store().PutSetting(ctx, models.ExecChannelsKey, []models.StoredChannel{c}); err != nil {
 		t.Fatal(err)
 	}
-	s.execChannels.set([]storedChannel{c})
-	v, err := s.channelCatalogView(ctx)
-	if err != nil || len(v.Channels) != 1 || v.Channels[0].KeySource != channelKeyManual ||
-		v.Channels[0].KeyFingerprintShort != s.channelKeyFingerprint(fakeKey) {
+	s.models().ExecChannelState().Set([]models.StoredChannel{c})
+	v, err := s.models().ChannelCatalogView(ctx)
+	if err != nil || len(v.Channels) != 1 || v.Channels[0].KeySource != models.ChannelKeyManual ||
+		v.Channels[0].KeyFingerprintShort != s.models().ChannelKeyFingerprint(fakeKey) {
 		t.Fatalf("an old channel's view = %+v %v", v.Channels, err)
 	}
 	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/gw", credChannel("")); code != 200 {

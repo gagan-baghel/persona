@@ -111,7 +111,7 @@ func TestFinalPassReplayThatStopsAnswering(t *testing.T) {
 	h := newHubFixture(t)
 	h.meetingAudio(meetingRec)
 	h.tr.set(func(f *fakeTranscriber) { f.replay = jobScript{noAck: true} })
-	recTimings(t, h.s, map[string]time.Duration{"finalGapWait": 0, "replayAhead": time.Second, "jobDoneWait": 300 * time.Millisecond}, nil)
+	recTimings(t, h.s, map[string]time.Duration{"finalGapWait": 0, "replayAhead": time.Second, "jobDoneWait": 100 * time.Millisecond}, nil)
 	h.finalState(meetingRec, "final")
 	jobs := h.tr.jobsOf(extwire.TranscriptionReplay)
 	if len(jobs) != 3 {

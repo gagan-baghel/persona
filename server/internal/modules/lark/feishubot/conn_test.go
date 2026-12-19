@@ -1,8 +1,10 @@
 package feishubot
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +29,31 @@ func partsLen(c *Conn) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.parts)
+}
+
+func assertPartialBytes(t *testing.T, c *Conn, want int) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	actual := 0
+	for id, p := range c.parts {
+		payload := 0
+		for _, b := range p.bufs {
+			if b != nil {
+				payload += len(b)
+			}
+		}
+		if p.bytes != payload {
+			t.Fatalf("partial %q counts %d bytes, buffers hold %d", id, p.bytes, payload)
+		}
+		actual += len(id) + payload
+	}
+	if c.partialBytes != want || c.partialBytes != actual {
+		t.Fatalf("partialBytes=%d, want %d and actual %d", c.partialBytes, want, actual)
+	}
+	if c.partialBytes < 0 || c.partialBytes > maxPartialTotalBytes || len(c.parts) > maxPartialMessages {
+		t.Fatalf("partial budget broken: %d bytes in %d messages", c.partialBytes, len(c.parts))
+	}
 }
 
 func TestCombineAssemblesPartsInTime(t *testing.T) {
@@ -56,6 +83,180 @@ func TestCombineAssemblesPartsAfterSlowLinkGap(t *testing.T) {
 	}
 }
 
+func TestCombineAssemblesOutOfOrderParts(t *testing.T) {
+	c, _ := newTestConn()
+	if got := c.combine(t.Context(), "m", 2, 1, []byte("b")); got != nil {
+		t.Fatalf("second part = %q, want nil", got)
+	}
+	assertPartialBytes(t, c, len("m")+1)
+	if got := c.combine(t.Context(), "m", 2, 0, []byte("a")); !bytes.Equal(got, []byte("ab")) {
+		t.Fatalf("assembled %q, want ab", got)
+	}
+	assertPartialBytes(t, c, 0)
+}
+
+func TestCombineReplacementAccounting(t *testing.T) {
+	c, now := newTestConn()
+	c.combine(t.Context(), "m", 3, 0, []byte("old"))
+	c.combine(t.Context(), "m", 3, 2, []byte("!"))
+	assertPartialBytes(t, c, len("m")+4)
+	c.mu.Lock()
+	created := c.parts["m"].createdAt
+	c.mu.Unlock()
+
+	*now = now.Add(time.Second)
+	c.combine(t.Context(), "m", 2, 0, []byte("xy"))
+	assertPartialBytes(t, c, len("m")+2)
+	c.mu.Lock()
+	createdUnchanged := c.parts["m"].createdAt.Equal(created)
+	c.mu.Unlock()
+	if !createdUnchanged {
+		t.Fatal("a changed sum reset the absolute-age clock")
+	}
+	c.combine(t.Context(), "m", 2, 0, []byte("z"))
+	assertPartialBytes(t, c, len("m")+1)
+	if got := c.combine(t.Context(), "m", 2, 1, []byte("tail")); string(got) != "ztail" {
+		t.Fatalf("assembled %q, want ztail", got)
+	}
+	assertPartialBytes(t, c, 0)
+}
+
+func TestCombineDropsMessageOverCombinedLimit(t *testing.T) {
+	c, _ := newTestConn()
+	c.combine(t.Context(), "m", 2, 0, bytes.Repeat([]byte{'x'}, maxCombinedBytes))
+	assertPartialBytes(t, c, len("m")+maxCombinedBytes)
+	if got := c.combine(t.Context(), "m", 2, 1, []byte{'x'}); got != nil {
+		t.Fatalf("over-limit message returned %d bytes", len(got))
+	}
+	if partsLen(c) != 0 {
+		t.Fatal("an over-limit message retained a partial")
+	}
+	assertPartialBytes(t, c, 0)
+}
+
+func TestCombineAggregateByteBudget(t *testing.T) {
+	c, now := newTestConn()
+	c.combine(t.Context(), "a", 2, 0, bytes.Repeat([]byte{'a'}, maxCombinedBytes))
+	secondLen := maxPartialTotalBytes - maxCombinedBytes - len("a") - len("b")
+	c.combine(t.Context(), "b", 2, 0, bytes.Repeat([]byte{'b'}, secondLen))
+	assertPartialBytes(t, c, maxPartialTotalBytes)
+	if got := c.combine(t.Context(), "c", 2, 0, []byte("c")); got != nil {
+		t.Fatalf("over-budget new message returned %q", got)
+	}
+	if partsLen(c) != 2 {
+		t.Fatalf("over-budget admission changed message count to %d", partsLen(c))
+	}
+	assertPartialBytes(t, c, maxPartialTotalBytes)
+
+	c.mu.Lock()
+	lastAccepted := c.parts["b"].at
+	c.mu.Unlock()
+	*now = now.Add(time.Second)
+	if got := c.combine(t.Context(), "b", 2, 0, bytes.Repeat([]byte{'z'}, secondLen+1)); got != nil {
+		t.Fatalf("over-budget replacement returned %d bytes", len(got))
+	}
+	assertPartialBytes(t, c, maxPartialTotalBytes)
+	c.mu.Lock()
+	unchanged := c.parts["b"].at.Equal(lastAccepted) && len(c.parts["b"].bufs[0]) == secondLen
+	c.mu.Unlock()
+	if !unchanged {
+		t.Fatal("a rejected replacement changed the cached part or refreshed its idle clock")
+	}
+
+	*now = lastAccepted.Add(partsLifetime + time.Nanosecond)
+	c.sweepParts()
+	assertPartialBytes(t, c, 0)
+	c.combine(t.Context(), "c", 2, 0, []byte("c"))
+	assertPartialBytes(t, c, len("c")+1)
+}
+
+func TestCombineConcurrentMessageBudget(t *testing.T) {
+	c, _ := newTestConn()
+	want := 0
+	for i := range maxPartialMessages {
+		id := fmt.Sprintf("m%d", i)
+		c.combine(t.Context(), id, 2, 0, []byte{1})
+		want += len(id) + 1
+	}
+	assertPartialBytes(t, c, want)
+	if got := c.combine(t.Context(), "overflow", 2, 0, nil); got != nil {
+		t.Fatalf("message past the key limit returned %q", got)
+	}
+	assertPartialBytes(t, c, want)
+	c.combine(t.Context(), "m0", 2, 0, []byte{1, 2})
+	assertPartialBytes(t, c, want+1)
+}
+
+func TestCombineAbsoluteAgeCannotBeRenewed(t *testing.T) {
+	for _, useSweep := range []bool{false, true} {
+		t.Run(fmt.Sprintf("sweep=%t", useSweep), func(t *testing.T) {
+			c, now := newTestConn()
+			created := *now
+			c.combine(t.Context(), "m", 2, 0, []byte("a"))
+			for elapsed := partsLifetime + time.Second; elapsed < maxPartialAge; elapsed += partsLifetime + time.Second {
+				*now = created.Add(elapsed)
+				if got := c.combine(t.Context(), "m", 2, 0, []byte("a")); got != nil {
+					t.Fatalf("duplicate returned %q", got)
+				}
+				assertPartialBytes(t, c, len("m")+1)
+			}
+			*now = created.Add(maxPartialAge + time.Nanosecond)
+			if useSweep {
+				c.sweepParts()
+			} else if got := c.combine(t.Context(), "m", 2, 1, []byte("b")); got != nil {
+				t.Fatalf("message past its absolute age assembled %q", got)
+			}
+			if partsLen(c) != 0 {
+				t.Fatal("an absolute-age partial remains cached")
+			}
+			assertPartialBytes(t, c, 0)
+		})
+	}
+}
+
+func TestCombineSlowLinkWithinAbsoluteAge(t *testing.T) {
+	c, now := newTestConn()
+	c.combine(t.Context(), "m", 2, 0, []byte("a"))
+	*now = now.Add(maxPartialAge - time.Nanosecond)
+	if got := c.combine(t.Context(), "m", 2, 1, []byte("b")); string(got) != "ab" {
+		t.Fatalf("slow but valid message assembled %q, want ab", got)
+	}
+	assertPartialBytes(t, c, 0)
+}
+
+func TestCombineConcurrentAccounting(t *testing.T) {
+	c, _ := newTestConn()
+	const count = 16
+	start := make(chan struct{})
+	results := make(chan error, count)
+	var wg sync.WaitGroup
+	for i := range count {
+		id := fmt.Sprintf("concurrent-%d", i)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if got := c.combine(t.Context(), id, 2, 0, []byte("a")); got != nil {
+				results <- fmt.Errorf("%s first part = %q", id, got)
+				return
+			}
+			if got := c.combine(t.Context(), id, 2, 1, []byte("b")); string(got) != "ab" {
+				results <- fmt.Errorf("%s assembled %q", id, got)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	for err := range results {
+		t.Error(err)
+	}
+	if partsLen(c) != 0 {
+		t.Fatalf("%d partials remain after every message completed", partsLen(c))
+	}
+	assertPartialBytes(t, c, 0)
+}
+
 // Parts of one message keep arriving just under the lifetime apart; an unrelated split frame must
 // not sweep the message, because a part of it arrived recently.
 func TestCombineKeepsPartialAliveWhilePartsKeepArriving(t *testing.T) {
@@ -82,6 +283,121 @@ func TestCombineRejectsBadSeq(t *testing.T) {
 	if partsLen(c) != 0 {
 		t.Fatalf("a bad seq left %d partial(s) behind", partsLen(c))
 	}
+	assertPartialBytes(t, c, 0)
+}
+
+func TestCombineRejectsInvalidSum(t *testing.T) {
+	c, _ := newTestConn()
+	for _, sum := range []int{-1, 0, 1, maxParts + 1} {
+		if got := c.combine(t.Context(), "m", sum, 0, []byte("a")); got != nil {
+			t.Fatalf("sum %d returned %q", sum, got)
+		}
+	}
+	if partsLen(c) != 0 {
+		t.Fatalf("invalid sums left %d partial(s)", partsLen(c))
+	}
+	assertPartialBytes(t, c, 0)
+}
+
+func TestCombineAndDataSplitFrameValidation(t *testing.T) {
+	t.Run("empty message_id rejected", func(t *testing.T) {
+		c, _ := newTestConn()
+		if got := c.combine(t.Context(), "", 2, 0, []byte("a")); got != nil {
+			t.Fatalf("empty id returned %q", got)
+		}
+		if partsLen(c) != 0 {
+			t.Fatalf("empty id left %d partial(s)", partsLen(c))
+		}
+	})
+
+	t.Run("excessive sum rejected", func(t *testing.T) {
+		c, _ := newTestConn()
+		if got := c.combine(t.Context(), "huge", 10000, 0, []byte("a")); got != nil {
+			t.Fatalf("excessive sum returned %q", got)
+		}
+		if partsLen(c) != 0 {
+			t.Fatalf("excessive sum left %d partial(s)", partsLen(c))
+		}
+	})
+
+	t.Run("nil payload part still completes", func(t *testing.T) {
+		c, _ := newTestConn()
+		if got := c.combine(t.Context(), "m1", 2, 0, []byte("hello")); got != nil {
+			t.Fatalf("first part returned %q", got)
+		}
+		if got := c.combine(t.Context(), "m1", 2, 1, nil); got == nil || string(got) != "hello" {
+			t.Fatalf("got %#v, want []byte(\"hello\")", got)
+		}
+		if partsLen(c) != 0 {
+			t.Fatalf("completed partial remained: %d", partsLen(c))
+		}
+	})
+
+	t.Run("all-nil payload parts return non-nil empty slice", func(t *testing.T) {
+		c, _ := newTestConn()
+		if got := c.combine(t.Context(), "m2", 2, 0, nil); got != nil {
+			t.Fatalf("first part returned %#v", got)
+		}
+		got := c.combine(t.Context(), "m2", 2, 1, nil)
+		if got == nil || len(got) != 0 {
+			t.Fatalf("got %#v, want non-nil empty slice", got)
+		}
+		if partsLen(c) != 0 {
+			t.Fatalf("completed partial remained: %d", partsLen(c))
+		}
+	})
+
+	t.Run("data rejects missing or invalid seq without corrupting part 0", func(t *testing.T) {
+		var delivered []string
+		c, _ := newTestConn()
+		c.logf = t.Logf
+		c.handler = func(_ context.Context, payload []byte) (any, error) {
+			delivered = append(delivered, string(payload))
+			return nil, nil
+		}
+		noopWrite := func(*Frame) error { return nil }
+
+		// Valid part 0 arrives.
+		c.data(t.Context(), &Frame{Method: frameData, Payload: []byte("good"),
+			Headers: []Header{{Key: "type", Value: "event"}, {Key: "message_id", Value: "e1"}, {Key: "sum", Value: "2"}, {Key: "seq", Value: "0"}}}, noopWrite)
+		// Malformed split frames with missing or non-numeric seq must be ignored, not overwrite seq 0.
+		c.data(t.Context(), &Frame{Method: frameData, Payload: []byte("BAD1"),
+			Headers: []Header{{Key: "type", Value: "event"}, {Key: "message_id", Value: "e1"}, {Key: "sum", Value: "2"}}}, noopWrite)
+		c.data(t.Context(), &Frame{Method: frameData, Payload: []byte("BAD2"),
+			Headers: []Header{{Key: "type", Value: "event"}, {Key: "message_id", Value: "e1"}, {Key: "sum", Value: "2"}, {Key: "seq", Value: "abc"}}}, noopWrite)
+		// Valid part 1 arrives and assembles with the original part 0.
+		c.data(t.Context(), &Frame{Method: frameData, Payload: []byte("-tail"),
+			Headers: []Header{{Key: "type", Value: "event"}, {Key: "message_id", Value: "e1"}, {Key: "sum", Value: "2"}, {Key: "seq", Value: "1"}}}, noopWrite)
+
+		if len(delivered) != 1 || delivered[0] != "good-tail" {
+			t.Fatalf("delivered = %v, want [good-tail]", delivered)
+		}
+	})
+
+	t.Run("data rejects malformed sum and unknown frame types", func(t *testing.T) {
+		var delivered []string
+		c, _ := newTestConn()
+		c.logf = t.Logf
+		c.handler = func(_ context.Context, payload []byte) (any, error) {
+			delivered = append(delivered, string(payload))
+			return nil, nil
+		}
+		noopWrite := func(*Frame) error { return nil }
+
+		for _, sum := range []string{"abc", "0", "-1"} {
+			c.data(t.Context(), &Frame{Method: frameData, Payload: []byte("bad"),
+				Headers: []Header{{Key: "type", Value: "event"}, {Key: "message_id", Value: "m"}, {Key: "sum", Value: sum}, {Key: "seq", Value: "0"}}}, noopWrite)
+		}
+		c.data(t.Context(), &Frame{Method: frameData, Payload: []byte("ignored"),
+			Headers: []Header{{Key: "type", Value: "other"}, {Key: "message_id", Value: "u1"}, {Key: "sum", Value: "2"}, {Key: "seq", Value: "0"}}}, noopWrite)
+
+		if len(delivered) != 0 {
+			t.Fatalf("unexpected deliveries: %v", delivered)
+		}
+		if partsLen(c) != 0 {
+			t.Fatalf("malformed or unknown frames left %d partial(s)", partsLen(c))
+		}
+	})
 }
 
 // The rest of a split message never arrives: once it is older than partsLifetime the periodic
@@ -114,6 +430,21 @@ func TestSweepPartsKeepsFreshPartials(t *testing.T) {
 	c.mu.Unlock()
 	if old || !recent {
 		t.Fatalf("sweep kept old=%v recent=%v, want old=false recent=true", old, recent)
+	}
+}
+
+func TestEndpointRejectsOversizedResponse(t *testing.T) {
+	body := &countingBody{r: strings.NewReader(`{"code":0,"data":{"URL":"wss://socket.example.com/ws"}}` + strings.Repeat(" ", controlResponseLimit))}
+	client := New("cli_x", "secret", "https://feishu.example.com").WithHTTP(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: body, Request: req}, nil
+	})})
+	conn := NewConn(client, nil, nil)
+	raw, cfg, official, err := conn.endpoint(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "endpoint") || raw != "" || cfg != nil || official {
+		t.Fatalf("URL=%q config=%v official=%t err=%v, want a closed empty result", raw, cfg, official, err)
+	}
+	if body.n > controlResponseLimit+1 {
+		t.Fatalf("read %d bytes, want at most %d", body.n, controlResponseLimit+1)
 	}
 }
 
@@ -151,7 +482,7 @@ func TestCardCallbackTransportProof(t *testing.T) {
 					return
 				}
 				defer ws.CloseNow()
-				frame := Frame{Service: 9, Method: frameData, Headers: []Header{{"type", "card"}}, Payload: []byte("{}")}
+				frame := Frame{Service: 9, Method: frameData, Headers: []Header{{Key: "type", Value: "card"}}, Payload: []byte("{}")}
 				if err := ws.Write(ctx, websocket.MessageBinary, frame.Marshal()); err != nil {
 					t.Error(err)
 					return
@@ -211,6 +542,7 @@ func TestCardCallbackTransportProof(t *testing.T) {
 				if partsLen(conn) != 0 || conn.combine(old, "card", 2, 0, []byte("late part")) != nil || partsLen(conn) != 0 {
 					t.Fatal("a partial from the old connection reached the current one")
 				}
+				assertPartialBytes(t, conn, 0)
 			case <-ctx.Done():
 				t.Fatal("no callback reached the event handler")
 			}
@@ -238,7 +570,7 @@ func TestConnPingTickSweepsAbandonedParts(t *testing.T) {
 
 	// One half of a split event; the other half is never sent.
 	f.send(ws, &Frame{SeqID: 1, Service: 9, Method: frameData, Payload: []byte("first"),
-		Headers: []Header{{"type", "event"}, {"message_id", "z"}, {"sum", "2"}, {"seq", "0"}}})
+		Headers: []Header{{Key: "type", Value: "event"}, {Key: "message_id", Value: "z"}, {Key: "sum", Value: "2"}, {Key: "seq", Value: "0"}}})
 	waitFor(t, func() bool { return partsLen(conn) == 1 }, "the first part to be stored")
 
 	// A ping tick that happens strictly AFTER the partial was stored spares it while the clock is

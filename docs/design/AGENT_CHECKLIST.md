@@ -28,13 +28,17 @@ Read this before changing a UI, interaction, setting or default. The product pri
 
 ## Design spec for UI changes
 
+- **[Core UI governance](../architecture/core-ui-governance.md)** (#28869): classify each new independent entry
+  and identify its owner, even in `pending` regions. Exclude plugin- and extension-maintained pages. New optional entries
+  start `hidden`, never in More. Ordinary settings must not change behavior or advertise themselves by default;
+  Labs graduation must not switch existing users on upgrade or rollout. Run `python3 scripts/ci/ui_placement_ratchet.py`.
 - **Design principles**: `docs/design/PRINCIPLES.md` holds the seven product principles (defaults first, progressive disclosure,
   user control, consistency first, model and product separate, checkable rules, fast/local-first/stateful), each with how to check it. They apply to UI,
   settings and defaults, and how numbers are counted; acceptance criteria and the PR template's self-check are written against them.
-- **Web Labs admission**: temporary trials or stable/new implementation choices only. Keep the stable default and lossless
-  rollback, and link an issue with a plan to graduate or remove the entry. Put shipped module switches in General and lasting
-  preferences in their owning category. Keep irreversible changes, internal debug controls and placeholder demos out of Labs
-  (`docs/web/web.md`, "Labs").
+- **Reversible UI interaction rollouts & Labs**: follow `docs/design/PRINCIPLES.md` ("Reversible rollout for existing UI
+  interaction changes") for when an existing UI interaction change requires a reversible switch or qualifies for an
+  exemption, and [Labs](../web/web.md#labs) for the Labs lifecycle (dev, beta, stable:
+  `docs/architecture/feature-channels.md`) and permanent preference placement.
 - **Read the spec first**: before adding or changing any UI or interaction (any client, watch and web included), read
   `docs/design/PRINCIPLES.md` and the sections of `docs/design/DESIGN_SYSTEM.md` your change touches. Follow them; they win over
   habits copied from other screens. Known gaps against Apple's guidelines are in `docs/design/HIG_AUDIT.md`; don't add new ones.
@@ -45,6 +49,7 @@ Read this before changing a UI, interaction, setting or default. The product pri
 - **Say what you followed**: a PR that changes UI or interactions lists the principles and rules it followed, and for every
   deviation the reason. Run the "UI change self-check" in `docs/design/DESIGN_SYSTEM.md` and put the result in the PR.
 - **Spec and code change together**: a new component, token or interaction pattern updates `docs/design/DESIGN_SYSTEM.md` in the same PR.
+- **Zero-blackout send and queue continuity**: follow `docs/design/PRINCIPLES.md` ("7. Fast, local-first and stateful") and `docs/design/DESIGN_SYSTEM.md` ("4.3 Feedback and haptics") so every send has one owner surface at a time, survives queue-to-turn handoff before echo without blackout or duplication, and separates explicit withdrawal from server dequeue.
 
 ## Performance (Apple clients)
 
@@ -78,10 +83,9 @@ The complete design-system contract is in `docs/design/DESIGN_SYSTEM.md`.
 | Style × theme color | `StyleSpec.current` (`ComponentSpec` × `ColorSpec`), one file per style in `apple/Shared/Design/Styles/` |
 
 - **Components** live in `apple/Persona/DesignSystem`: `.surface(…)`, `.themedButton(…)`, `.themedPage()` / `.themedGroupedPage()`,
-  `.themedRow()`, `Chip`, `CountBadge`, `EmptyStateView`, `Monogram`, `Loadable`, `SecretField` (never `SecureField`). Never write
-  `glassEffect` / `.glass` directly or assemble a lookalike component in a page.
+  `.themedRow()`, `Chip`, `CountBadge`, `EmptyStateView`, `Monogram`, `Loadable`, `SecretField`. Never assemble a lookalike component in a page.
 - **A new style** is a `ComponentSpec` + an `AppStyle` case, **a new theme color** a `ColorSpec` + a `ThemeColor` case; everything else reads
-  `StyleSpec.current`, never `switch AppStyle`. BeautifulUI components appear only under that style, chosen inside design-system components.
+  `StyleSpec.current`. Direct glass, `SecureField`, branching on `AppStyle` and unpinned UI-test launches: `scripts/test/test_apple_design_rules.py`.
 - **Checks** in PersonaTests: `TypeScaleTests`, `IconVocabularyTests`, `TokenRatchetTests` (hard-coded values per file can only go down;
   after reducing them, delete `apple/PersonaTests/TokenBaseline.json` and rerun) and `StyleSpecTests` (contrast). Never add exemptions or raise a baseline.
 - **Logic layer**: load → show → edit → save pages use an `@Observable` `XxxModel` with dependencies from `Deps` and tests with `FakeHub`;

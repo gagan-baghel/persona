@@ -59,9 +59,11 @@ object ExtensionThemeColors {
     fun palette(theme: ExtensionTheme, style: AppStyle, dark: Boolean): PersonaPalette {
         val p = Palettes.of(style, dark)
         val values = (if (dark) theme.dark else theme.light).mapNotNull { (role, raw) -> parse(raw)?.let { role to it } }.toMap()
-        val accent = values["accent"] ?: p.accent
+        val customAccent = values["accent"]
+        val accent = customAccent ?: p.accent
+        val link = customAccent ?: p.link
         fun status(role: String): StatusColors? = values[role]?.let { StatusColors(it, it, it.copy(alpha = SoftAlpha), on(it)) }
-        return p.copy(accent = accent, accentSoft = accent.copy(alpha = SoftAlpha),
+        return p.copy(accent = accent, link = link, accentSoft = accent.copy(alpha = SoftAlpha),
             positive = values["positive"] ?: p.positive,
             caution = values["caution"] ?: p.caution, cautionText = values["caution"] ?: p.cautionText,
             codeNumberOverride = values["caution"] ?: p.codeNumberOverride,

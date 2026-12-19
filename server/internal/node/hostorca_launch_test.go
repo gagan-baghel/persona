@@ -2,7 +2,6 @@ package node
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -43,7 +42,6 @@ func TestOrcaCreateTerminalInRegisteredWorktree(t *testing.T) {
 		t.Errorf("expected session ID 0e000000-0000-4000-8000-000000000001, got %v", session["session_id"])
 	}
 
-	// Verify terminal.create was called in fake Orca
 	deadline := time.Now().Add(5 * time.Second)
 	for len(o.Trace("terminal.create")) == 0 {
 		if time.Now().After(deadline) {
@@ -98,7 +96,6 @@ func TestOrcaCreateTerminalInSubdirectory(t *testing.T) {
 		t.Errorf("expected terminal.create for wt-mono, got %s", createCalls[0])
 	}
 
-	// Verify the launched shell command executed cd -- subDir
 	for len(o.Writes()) == 0 {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for terminal write; writes: %v", o.Writes())
@@ -111,58 +108,9 @@ func TestOrcaCreateTerminalInSubdirectory(t *testing.T) {
 	}
 }
 
-func TestOrcaFallbackToAvailableWorktree(t *testing.T) {
-	n, _, o, _, home := orcaNode(t)
-	otherDir := filepath.Join(home, "unregistered")
-	mkdir(t, otherDir)
-
-	// Orca has a worktree open for another project
-	wtDir := filepath.Join(home, "open-project")
-	mkdir(t, wtDir)
-	o.SetWorktrees(orcarttest.Worktree("wt-open", wtDir, "refs/heads/main"))
-
-	launch, err := hostCap[host.Launcher](n)
-	if err != nil {
-		t.Fatalf("expected host.Launcher, got error: %v", err)
-	}
-
-	created, err := launch.CreateSpace(context.Background(), otherDir, "test")
-	if err != nil {
-		t.Fatalf("expected fallback to wt-open, got err: %v", err)
-	}
-	if created.SpaceID != "wt-open" {
-		t.Errorf("expected container SpaceID wt-open, got %s", created.SpaceID)
-	}
-}
-
-func TestOrcaRefusesWhenNoWorktrees(t *testing.T) {
-	n, _, o, _, home := orcaNode(t)
-	unregDir := filepath.Join(home, "unregistered")
-	mkdir(t, unregDir)
-
-	// No worktrees in Orca at all
-	o.SetWorktrees()
-
-	launch, err := hostCap[host.Launcher](n)
-	if err != nil {
-		t.Fatalf("expected host.Launcher, got error: %v", err)
-	}
-
-	_, err = launch.CreateSpace(context.Background(), unregDir, "test")
-	if err == nil {
-		t.Fatalf("expected refusal when no worktrees in Orca, got nil")
-	}
-	if !strings.Contains(err.Error(), "orca_not_registered") && !strings.Contains(err.Error(), "没有任何打开的项目") {
-		t.Errorf("expected orca_not_registered refusal, got %v", err)
-	}
-}
-
-// A Claude session that is not running resumes in Orca as on herdr (#5548): a terminal opened in the Orca worktree
-// holding its directory, cd there, its launcher with --resume. One still open elsewhere (a live claude writes it) is
-// refused, nothing started: two writers would corrupt the transcript.
 func TestOrcaResumesAnOfflineSession(t *testing.T) {
 	n, _, o, _, home := orcaNode(t)
-	n.claudeStart, n.claudeReady = 200*time.Millisecond, 200*time.Millisecond // the fake terminal never runs claude
+	n.claudeStart, n.claudeReady = 200*time.Millisecond, 200*time.Millisecond
 	projDir := filepath.Join(home, "my-project")
 	mkdir(t, projDir)
 	o.SetWorktrees(orcarttest.Worktree("repo1::"+projDir, projDir, "refs/heads/main"))
@@ -170,7 +118,6 @@ func TestOrcaResumesAnOfflineSession(t *testing.T) {
 	writeTranscript(t, home, projDir, id, time.Now().Add(-time.Hour), `{"type":"custom-title","customTitle":"x"}`)
 	starts := orcaTypedStarts(o)
 
-	// The start then waits for claude, which the fake never runs: a timeout, not a refusal.
 	_, err := request(t, n, "session.start", map[string]any{"session_id": id, "resume_session_id": id, "cwd": projDir})
 	if isRefusal(err, "orca_resume") || isRefusal(err, openElsewhere) {
 		t.Fatalf("resume refused: %v", err)
@@ -190,7 +137,7 @@ func TestOrcaResumesAnOfflineSession(t *testing.T) {
 	}
 
 	const open = "0e000000-0000-4000-8000-000000000004"
-	writeClaudeSession(t, home, os.Getpid(), open, "cli") // this test's own pid: a live claude has it open
+	writeClaudeSession(t, home, os.Getpid(), open, "cli")
 	o.Reset()
 	_, err = request(t, n, "session.start", map[string]any{"session_id": open, "resume_session_id": open, "cwd": projDir})
 	if !isRefusal(err, openElsewhere) {
@@ -200,8 +147,6 @@ func TestOrcaResumesAnOfflineSession(t *testing.T) {
 		t.Errorf("Orca was asked %v", c)
 	}
 
-	// One an Orca native chat owns (its runtime's) is refused. (Other agents' sessions resume in Orca too since
-	// #17044: orca_resume_test.go.)
 	if n.runtimes == nil {
 		n.runtimes = newRuntimeRegistry()
 	}
@@ -217,65 +162,6 @@ func TestOrcaResumesAnOfflineSession(t *testing.T) {
 	}
 }
 
-// A directory whose name holds a control character is refused before Orca opens a terminal: Run types `cd -- <cwd>`
-// into the shell's line editor, which acts on a tab (completion) or a line break even inside the quotes (#2867).
-func TestOrcaRefusesADirectoryItCannotType(t *testing.T) {
-	fake := orcarttest.New(t)
-	root := t.TempDir()
-	fake.SetWorktrees(orcarttest.Worktree("wt-1", root, "refs/heads/main"))
-	h := newOrcaHost(&orcart.Client{MetaPath: fake.MetaPath})
-	for _, name := range []string{"a\tb", "a\nb", "a\x1bb", "a\x7fb"} {
-		dir := mkdir(t, filepath.Join(root, name))
-		if created, err := h.CreateSpace(context.Background(), dir, "tab1"); created != nil || !errors.Is(err, host.ErrNotDelivered) || refusalCode(err) != proto.CodeDirectoryUntypable {
-			t.Errorf("CreateSpace(%q) = %v, %v", name, created, err)
-		}
-		if created, err := h.CreateSlot(context.Background(), "wt-1", dir, "tab1"); created != nil || !errors.Is(err, host.ErrNotDelivered) || refusalCode(err) != proto.CodeDirectoryUntypable {
-			t.Errorf("CreateSlot(%q) = %v, %v", name, created, err)
-		}
-	}
-	if c := fake.Trace("terminal.create", "terminal.send"); len(c) != 0 {
-		t.Errorf("Orca was asked %v", c)
-	}
-	// A name that only looks unusual still opens a terminal and is typed quoted.
-	dir := mkdir(t, filepath.Join(root, `it's a \dir`))
-	created, err := h.CreateSpace(context.Background(), dir, "tab1")
-	if err != nil {
-		t.Fatalf("CreateSpace: %v", err)
-	}
-	if err := h.Run(context.Background(), created.Pane, "echo hello"); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if w := fake.Writes(); len(w) != 1 || !strings.HasPrefix(w[0].Text, "cd -- "+shellQuote(dir)+" && echo hello") {
-		t.Errorf("typed %v", w)
-	}
-}
-
-func TestOrcaRunSingleUseGrant(t *testing.T) {
-	fake := orcarttest.New(t)
-	fake.SetWorktrees(orcarttest.Worktree("wt-1", "/tmp/repo", "refs/heads/main"))
-	c := &orcart.Client{MetaPath: fake.MetaPath}
-	h := newOrcaHost(c)
-
-	created, err := h.CreateSpace(context.Background(), "/tmp/repo", "tab1")
-	if err != nil {
-		t.Fatalf("CreateSpace failed: %v", err)
-	}
-
-	// First Run should succeed
-	if err := h.Run(context.Background(), created.Pane, "echo hello"); err != nil {
-		t.Fatalf("first Run failed: %v", err)
-	}
-
-	// Second Run should be rejected (token already consumed)
-	if err := h.Run(context.Background(), created.Pane, "echo twice"); err == nil {
-		t.Fatalf("second Run expected error, got nil")
-	}
-}
-
-// A new Orca tab has no screen for its first moments (terminal.read answers screen-unavailable): the start waits for
-// the shell's prompt instead of typing into a tty whose shell is not there yet, and then types the short line that
-// sources its start file, so a shell slow to take the terminal cannot cut the command at macOS's 1024-byte canonical
-// line limit and leave it unrun at the prompt (#5450).
 func TestOrcaStartWaitsForTheScreenAndTypesAShortLine(t *testing.T) {
 	withPaneShell(t, "/bin/bash")
 	n, _, o, _, home := orcaNode(t)
@@ -301,7 +187,7 @@ func TestOrcaStartWaitsForTheScreenAndTypesAShortLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the new tab", func() bool { return len(o.Trace("terminal.create")) > 0 })
-	for reads.Load() < 3 { // no screen across more than one settle poll
+	for reads.Load() < 3 {
 		if w := o.Writes(); len(w) != 0 {
 			t.Fatalf("typed before the tab had a screen: %q", w[0].Text)
 		}
@@ -320,52 +206,40 @@ func TestOrcaStartWaitsForTheScreenAndTypesAShortLine(t *testing.T) {
 	}
 }
 
-// On Windows Orca's terminals run Windows PowerShell by default, which reads neither Run's `cd -- <dir> &&` nor a POSIX
-// start: the node opens the start's terminal in Git Bash when Orca can be told the shell, and types the start file's
-// line there as on macOS. An older Orca, which would ignore the shell, and other platforms get Orca's default (#9810).
 func TestOrcaStartOpensGitBashOnWindows(t *testing.T) {
-	selection := []string{"terminal.prompt-delivery.v1", orcart.CapShellSelection}
-	for _, tc := range []struct {
-		name      string
-		windows   bool
-		paneShell string // herdrPaneShell(): "" on Windows, the login shell elsewhere
-		caps      []string
-		shell     any // terminal.create's shell; nil when not sent
-		sourced   bool
-	}{
-		{"windows", true, "", selection, "git-bash", true},
-		{"windows, older Orca", true, "", []string{"terminal.prompt-delivery.v1"}, nil, false},
-		{"macOS", false, "/bin/zsh", selection, nil, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			withPaneShell(t, tc.paneShell)
-			old := orcaOnWindows
-			orcaOnWindows = func() bool { return tc.windows }
-			t.Cleanup(func() { orcaOnWindows = old })
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows shell selection")
+	}
+	for _, supported := range []bool{false, true} {
+		t.Run(fmt.Sprint(supported), func(t *testing.T) {
 			n, _, o, _, home := orcaNode(t)
-			o.SetStatus(map[string]any{"capabilities": tc.caps})
-			repoDir := mkdir(t, filepath.Join(home, "proj"))
-			o.SetWorktrees(orcarttest.Worktree("wt-proj", repoDir, "refs/heads/main"))
-			o.Handle("terminal.read", func(p map[string]any) any {
-				return map[string]any{"terminal": map[string]any{"handle": p["terminal"], "tail": []string{"bash-5.2$ "}, "source": "screen"}}
-			})
-			if _, err := request(t, n, "session.start", map[string]any{"session_id": startID, "cwd": repoDir, "async": true}); err != nil {
+			caps := []string{"terminal.prompt-delivery.v1"}
+			if supported {
+				caps = append(caps, orcart.CapShellSelection)
+			}
+			o.SetStatus(map[string]any{"capabilities": caps})
+			repo := mkdir(t, filepath.Join(home, "proj"))
+			o.SetWorktrees(orcarttest.Worktree("wt-proj", repo, "refs/heads/main"))
+			created, err := n.hosts.Get(host.Orca).(*orcaHost).CreateSpace(t.Context(), repo, "test")
+			if !supported {
+				if err == nil || created != nil || len(o.Params("terminal.create")) != 0 {
+					t.Fatalf("unsupported Orca created a terminal: %v", err)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
-			waitFor(t, "the start line", func() bool { return len(o.Writes()) > 0 })
-			if got := o.Params("terminal.create")[0]["shell"]; got != tc.shell {
-				t.Errorf("terminal.create shell = %v, want %v", got, tc.shell)
+			if got := o.Params("terminal.create")[0]["shell"]; got != orcart.PowerShell7 {
+				t.Fatalf("shell=%v, want %q", got, orcart.PowerShell7)
 			}
-			typed := o.Writes()[0].Text
-			if sourced := strings.HasPrefix(typed, "cd -- "+shellQuote(repoDir)+" && . "); sourced != tc.sourced {
-				t.Errorf("typed %q: sources the start file = %v, want %v", typed, sourced, tc.sourced)
+			if created.Shell != "pwsh" {
+				t.Fatal(created.Shell)
 			}
 		})
 	}
 }
 
-// orcaTypedStarts has o's terminal.send read the start file an Orca start's typed line (`cd -- <dir> && . <file>…`)
-// sources, while it is still there (typedstart.go), and returns the commands read so far.
 func orcaTypedStarts(o *orcarttest.Fake) func() []string {
 	var mu sync.Mutex
 	var cmds []string
@@ -386,34 +260,6 @@ func orcaTypedStarts(o *orcarttest.Fake) func() []string {
 	}
 }
 
-// A start whose directory is in no Orca worktree opens its terminal in the worktree Orca is showing (isActive), not
-// the first one listed: Orca's UI does not adopt a terminal made in a worktree it is not showing (#5547).
-func TestOrcaFallbackPrefersTheActiveWorktree(t *testing.T) {
-	fake := orcarttest.New(t)
-	root := t.TempDir()
-	first, active := mkdir(t, filepath.Join(root, "first")), mkdir(t, filepath.Join(root, "active"))
-	outside := mkdir(t, filepath.Join(root, "outside"))
-	wtActive := orcarttest.Worktree("wt-active", active, "refs/heads/main")
-	wtActive["isActive"] = true
-	fake.SetWorktrees(orcarttest.Worktree("wt-first", first, "refs/heads/main"), wtActive)
-	h := newOrcaHost(&orcart.Client{MetaPath: fake.MetaPath})
-	created, err := h.CreateSpace(context.Background(), outside, "tab1")
-	if err != nil {
-		t.Fatalf("CreateSpace: %v", err)
-	}
-	if created.SpaceID != "wt-active" {
-		t.Errorf("terminal opened in %s, want the active worktree", created.SpaceID)
-	}
-	// Without an active one, the first local worktree still holds it.
-	fake.SetWorktrees(orcarttest.Worktree("wt-first", first, "refs/heads/main"), orcarttest.Worktree("wt-2", active, "refs/heads/main"))
-	if created, err = h.CreateSpace(context.Background(), outside, "tab2"); err != nil || created.SpaceID != "wt-first" {
-		t.Errorf("CreateSpace = %+v, %v; want wt-first", created, err)
-	}
-}
-
-// Orca re-keys a terminal its UI did not adopt: orphaned, its tabId and leafId rewritten, the same handle and
-// incarnation (#5547). The start still types into it, sees claude come up in it and closes it when the start fails:
-// the node keeps the pane key creation gave it, and the host finds the terminal by its handle.
 func TestOrcaFindsANewTerminalOrcaReKeyed(t *testing.T) {
 	n, _, o, procs, home := orcaNode(t)
 	n.claudeStart, n.claudeReady = 5*time.Second, 5*time.Second
@@ -440,14 +286,13 @@ func TestOrcaFindsANewTerminalOrcaReKeyed(t *testing.T) {
 		t.Fatalf("typed %+v", w)
 	}
 
-	// claude runs in it (its ORCA_PANE_KEY is the key the shell was started with) and shows its input box.
 	procs.set(created.Pane.ID, orcaProc{pid: 4242, agent: "claude", cwd: outside})
 	o.SetScreen(handle, "? for shortcuts\n")
 	a, err := n.waitReady(context.Background(), created.Pane.String(), nil)
 	if err != nil || a.Agent != "claude" {
 		t.Fatalf("waitReady = %+v, %v", a, err)
 	}
-	// Under the key Orca gave it now, claude is found as well.
+
 	procs.set(created.Pane.ID)
 	procs.set(newKey, orcaProc{pid: 4242, agent: "claude", cwd: outside})
 	h.mu.Lock()
@@ -457,7 +302,6 @@ func TestOrcaFindsANewTerminalOrcaReKeyed(t *testing.T) {
 		t.Fatalf("Agent under the new key = %+v, %v", a, err)
 	}
 
-	// Its tab is still renamed under the slot the start was given.
 	if err := h.RenameSlot(context.Background(), created.SlotID, "renamed"); err != nil {
 		t.Errorf("RenameSlot of the re-keyed terminal: %v", err)
 	}
@@ -468,7 +312,6 @@ func TestOrcaFindsANewTerminalOrcaReKeyed(t *testing.T) {
 	}
 }
 
-// A start whose new pane is gone says so, rather than blaming a busy machine (#5547).
 func TestOrcaStartSaysWhenItsPaneIsGone(t *testing.T) {
 	n, _, o, _, home := orcaNode(t)
 	n.claudeStart, n.claudeReady = time.Minute, time.Second
@@ -481,7 +324,7 @@ func TestOrcaStartSaysWhenItsPaneIsGone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	o.SetTerminals() // closed, or Orca restarted
+	o.SetTerminals()
 	began := time.Now()
 	_, err = n.waitReady(context.Background(), created.Pane.String(), nil)
 	if err == nil || strings.Contains(err.Error(), "busy") || !strings.Contains(err.Error(), "could not be found") {
@@ -492,66 +335,6 @@ func TestOrcaStartSaysWhenItsPaneIsGone(t *testing.T) {
 	}
 }
 
-// A started terminal the user moves to another tab is still in Orca's UI: it is listed where it is now, and that tab
-// is renamed, not the one it was made in (#5547 keeps only an orphaned one under its first key).
-func TestOrcaListsAMovedTerminalWhereItIs(t *testing.T) {
-	fake := orcarttest.New(t)
-	root := t.TempDir()
-	fake.SetWorktrees(orcarttest.Worktree("wt-1", root, "refs/heads/main"))
-	h := newOrcaHost(&orcart.Client{MetaPath: fake.MetaPath})
-	h.scan = (&fakeProcs{}).scan
-	created, err := h.CreateSpace(context.Background(), root, "tab1")
-	if err != nil {
-		t.Fatalf("CreateSpace: %v", err)
-	}
-	fake.Move("term_fake_1", "tab_moved", "leaf_moved")
-	l, err := h.Snapshot(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(l.Panes) != 1 || l.Panes[0].PaneID != (host.PaneRef{Kind: host.Orca, ID: "tab_moved:leaf_moved"}).String() || l.Panes[0].TabID != "tab_moved" {
-		t.Errorf("panes %+v, want the moved one under tab_moved:leaf_moved (made as %s)", l.Panes, created.Pane.ID)
-	}
-	if err := h.RenameSlot(context.Background(), "tab_moved", "renamed"); err != nil {
-		t.Errorf("RenameSlot(tab_moved): %v", err)
-	}
-	if tr := fake.Trace("terminal.rename"); len(tr) != 1 || !strings.Contains(tr[0], `"terminal":"term_fake_1"`) {
-		t.Errorf("renames %v", tr)
-	}
-}
-
-// Run types only into the terminal this host made: one Orca orphaned without re-keying it is refused, and so is a
-// new handle under the same pane key (#972: Persona trusts the handle terminal.create returned).
-func TestOrcaRunRefusesAnotherTerminalUnderItsKey(t *testing.T) {
-	fake := orcarttest.New(t)
-	root := t.TempDir()
-	fake.SetWorktrees(orcarttest.Worktree("wt-1", root, "refs/heads/main"))
-	h := newOrcaHost(&orcart.Client{MetaPath: fake.MetaPath})
-	created, err := h.CreateSpace(context.Background(), root, "tab1")
-	if err != nil {
-		t.Fatalf("CreateSpace: %v", err)
-	}
-	fake.Update("term_fake_1", map[string]any{"orphaned": true})
-	if err := h.Run(context.Background(), created.Pane, "echo hi"); err == nil || !errors.Is(err, host.ErrNotDelivered) {
-		t.Errorf("Run in an orphaned terminal Orca did not re-key: %v", err)
-	}
-
-	created, err = h.CreateSpace(context.Background(), root, "tab2")
-	if err != nil {
-		t.Fatalf("CreateSpace: %v", err)
-	}
-	tab, leaf, _ := strings.Cut(created.Pane.ID, ":")
-	fake.SetTerminals(orcarttest.Terminal("term_other", tab, leaf, "wt-1", root, "refs/heads/main", "tab2", ""))
-	if err := h.Run(context.Background(), created.Pane, "echo hi"); err == nil || !errors.Is(err, host.ErrNotDelivered) {
-		t.Errorf("Run under the same pane key with another handle: %v", err)
-	}
-	if w := fake.Writes(); len(w) != 0 {
-		t.Errorf("typed %+v", w)
-	}
-}
-
-// keptOrcaStart is n with an Orca tab kept by a failed start in the worktree wt-proj at root; used: the start typed its
-// line there, so the tab's one launch is gone (agent_start_stalled). Its terminal is term_fake_1.
 func keptOrcaStart(t *testing.T, used bool) (*Node, *orcaHost, *orcarttest.Fake, *host.Created, string) {
 	t.Helper()
 	withPaneShell(t, "/bin/bash")
@@ -575,7 +358,6 @@ func keptOrcaStart(t *testing.T, used bool) (*Node, *orcaHost, *orcarttest.Fake,
 
 const keptOrcaHandle = "term_fake_1"
 
-// isKept: the tab on pane is kept and no start holds it; until is its expiry.
 func isKept(n *Node, pane string) (until time.Time, kept bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -583,7 +365,6 @@ func isKept(n *Node, pane string) (until time.Time, kept bool) {
 	return k.until, ok && !k.taken
 }
 
-// startLineIn is the terminal a start's line for startID went to, "" when none did.
 func startLineIn(o *orcarttest.Fake) string {
 	for _, w := range o.Writes() {
 		if !w.Close && strings.Contains(w.Text, " && true "+shellQuote(startID)) {
@@ -593,7 +374,6 @@ func startLineIn(o *orcarttest.Fake) string {
 	return ""
 }
 
-// closedBeforeCreate: the kept terminal was closed once, before the new one was made.
 func closedBeforeCreate(t *testing.T, o *orcarttest.Fake) {
 	t.Helper()
 	closeAt, createAt, closes := -1, -1, 0
@@ -610,7 +390,6 @@ func closedBeforeCreate(t *testing.T, o *orcarttest.Fake) {
 	}
 }
 
-// waitAsyncStart waits for the background start of startID (async) and returns how it ended.
 func waitAsyncStart(t *testing.T, n *Node) error {
 	t.Helper()
 	rec := n.starts.get(startID)
@@ -627,9 +406,6 @@ func waitAsyncStart(t *testing.T, n *Node) error {
 	return rec.err
 }
 
-// An Orca terminal takes one launch (orcaHost.Run). A retry named to the kept tab of a start whose claude stalled
-// (agent_start_stalled: its line was typed there) closes that tab and starts in a new one, instead of failing with
-// "shell launch is only allowed once" (#9534); the sync and the async start alike.
 func TestOrcaRetryAfterAStalledStartOpensANewTab(t *testing.T) {
 	for _, async := range []bool{false, true} {
 		t.Run(fmt.Sprintf("async=%v", async), func(t *testing.T) {
@@ -638,7 +414,7 @@ func TestOrcaRetryAfterAStalledStartOpensANewTab(t *testing.T) {
 			if async && err == nil {
 				err = waitAsyncStart(t, n)
 			}
-			if err != nil && strings.Contains(err.Error(), "only allowed once") { // no claude comes up here: what matters is where the line went
+			if err != nil && strings.Contains(err.Error(), "only allowed once") {
 				t.Fatalf("the retry failed in the stalled tab: %v", err)
 			}
 			closedBeforeCreate(t, o)
@@ -652,11 +428,9 @@ func TestOrcaRetryAfterAStalledStartOpensANewTab(t *testing.T) {
 	}
 }
 
-// A kept Orca tab where nothing was typed (shell_waiting, the question answered since) still takes the retry: same
-// terminal, no new one.
 func TestOrcaRetryInAnAnsweredTab(t *testing.T) {
 	n, h, o, c, root := keptOrcaStart(t, false)
-	if err := h.SendKeys(context.Background(), c.Pane, "enter"); err != nil { // the question answered
+	if err := h.SendKeys(context.Background(), c.Pane, "enter"); err != nil {
 		t.Fatal(err)
 	}
 	o.SetScreen(keptOrcaHandle, "Would you like to update? [Y/n] n\nbash-5.2$ ")
@@ -669,7 +443,6 @@ func TestOrcaRetryInAnAnsweredTab(t *testing.T) {
 	}
 }
 
-// The same from a real shell_waiting start: its kept tab, answered, takes the retry.
 func TestOrcaShellWaitingStartRetriesInItsTab(t *testing.T) {
 	withPaneShell(t, "/bin/bash")
 	n, _, o, _, home := orcaNode(t)
@@ -704,7 +477,6 @@ func TestOrcaShellWaitingStartRetriesInItsTab(t *testing.T) {
 	}
 }
 
-// Orca re-keys a terminal its UI did not adopt (#5547): the kept tab is still found by the launch it has or has used.
 func TestOrcaRekeyedKeptTab(t *testing.T) {
 	for _, used := range []bool{false, true} {
 		t.Run(fmt.Sprintf("used=%v", used), func(t *testing.T) {
@@ -730,8 +502,6 @@ func TestOrcaRekeyedKeptTab(t *testing.T) {
 	}
 }
 
-// A retry the node refuses before it gets a tab (a bad effort, a directory that is gone) leaves the stalled start's
-// kept tab as it was, sync or async.
 func TestOrcaRefusedRetryKeepsTheStalledTab(t *testing.T) {
 	for name, params := range map[string]map[string]any{
 		"bad effort":         {"effort": "not-an-effort"},
@@ -761,8 +531,6 @@ func TestOrcaRefusedRetryKeepsTheStalledTab(t *testing.T) {
 	}
 }
 
-// When Orca will not close the stalled start's tab, the retry fails with why and opens no second tab beside a claude
-// that may still run there, sync or async; the tab stays kept with its expiry, and a later retry closes it then.
 func TestOrcaRetryStopsWhenTheStalledTabWillNotClose(t *testing.T) {
 	for _, async := range []bool{false, true} {
 		t.Run(fmt.Sprintf("async=%v", async), func(t *testing.T) {
@@ -791,8 +559,6 @@ func TestOrcaRetryStopsWhenTheStalledTabWillNotClose(t *testing.T) {
 	}
 }
 
-// Retries named to the same kept tab at once: one holds it and closes it once; the others are refused rather than
-// opening tabs beside it, also while that close is still going and then fails.
 func TestOrcaConcurrentRetriesOfTheStalledTab(t *testing.T) {
 	t.Run("all at once", func(t *testing.T) {
 		n, _, o, c, root := keptOrcaStart(t, true)
@@ -850,9 +616,6 @@ func TestOrcaConcurrentRetriesOfTheStalledTab(t *testing.T) {
 	})
 }
 
-// The stalled agent comes up in its kept tab while the retry is still being checked (its SessionStart hook binds the
-// pane, here during the workspace lookup): the retry leaves that tab open and opens a new one rather than close the
-// agent it now holds.
 func TestOrcaRetryLeavesATabWhoseAgentCameUp(t *testing.T) {
 	n, _, o, c, root := keptOrcaStart(t, true)
 	var bound atomic.Bool
@@ -878,43 +641,5 @@ func TestOrcaRetryLeavesATabWhoseAgentCameUp(t *testing.T) {
 	n.mu.Unlock()
 	if !ok || k.taken {
 		t.Errorf("the tab is not left kept (its expiry leaves a bound tab open): %v %+v", ok, k)
-	}
-}
-
-// A start never adds a repository in the temporary folder or the home folder to Orca, whichever of a link or its target
-// spells the folder: callers pass paths with links resolved, and on macOS $TMPDIR (/var/folders/…) is a link's
-// spelling of /private/var/folders/… (#18539). A sibling whose name only starts like the temporary folder's may be.
-func TestOrcaRegisterableSeesThroughLinks(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix folders and links")
-	}
-	base := t.TempDir()
-	tempReal := mkdir(t, filepath.Join(base, "temp"))
-	homeReal := mkdir(t, filepath.Join(base, "home"))
-	tempLink, homeLink := filepath.Join(base, "temp-link"), filepath.Join(base, "home-link")
-	for target, link := range map[string]string{tempReal: tempLink, homeReal: homeLink} {
-		if err := os.Symlink(target, link); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, p := range []string{
-		filepath.Join(realPath(tempReal), "repo"), // what orcaLaunchPath hands over
-		filepath.Join(tempLink, "repo"),
-		mkdir(t, filepath.Join(tempReal, "..cache", "repo")), // a folder whose name starts with two dots is still inside
-		realPath(homeReal),
-		homeLink,
-		"/",
-	} {
-		if orcaRegisterable(p, homeLink, tempLink) {
-			t.Errorf("%s may be added to Orca", p)
-		}
-	}
-	for _, p := range []string{
-		mkdir(t, filepath.Join(base, "temp-project")),
-		mkdir(t, filepath.Join(homeReal, "proj")),
-	} {
-		if !orcaRegisterable(realPath(p), homeLink, tempLink) {
-			t.Errorf("%s may not be added to Orca", p)
-		}
 	}
 }

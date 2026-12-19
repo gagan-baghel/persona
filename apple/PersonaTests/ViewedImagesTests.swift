@@ -88,6 +88,19 @@ struct ViewedImagesTests {
         #expect(images.map { $0.payload?.ref } == ["m1/s1/5#0", "m1/s1/8#0", nil, "m1/s1/20#0"])
     }
 
+    @Test(arguments: ["view_image", "functions.view_image"])
+    func codexImageToolKeepsItsPathWithOrWithoutAPayload(tool: String) {
+        let read = item(2, .toolUse, tool: tool, id: "codex", input: ["path": .string("sample.png")])
+        let result = item(3, .toolResult, role: "user", text: "", id: "codex")
+        let photo = item(4, .image, role: "user", id: "codex", image: png(4, 3, size: 100, item: "4#0"))
+        for output in [[result], [result, photo]] {
+            let items = [item(1, .text, role: "user", text: "Open the sample"), read] + output + [item(5, .text, text: "Opened")]
+            let images = viewed(ChatLines(openWork: []).build(blocks(items), live: nil))
+            #expect(images.map(\.path) == ["sample.png"])
+            #expect(images.map(\.source) == [.read])
+        }
+    }
+
     /// A page that folded the work (fold_work) still has its images: the fold says what its run looked at, and the
     /// strip is the same one the work itself gives once the line is opened.
     @Test func aFoldGivesTheSameStripAsItsWork() {

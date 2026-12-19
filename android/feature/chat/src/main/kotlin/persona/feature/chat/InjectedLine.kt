@@ -74,7 +74,7 @@ internal fun SourceMessage(item: Item, source: MessageSource, showLabel: Boolean
     val pickTarget = if (picking && !prompt) MessageTarget(item.id, body, user = false, raw = text,
         from = title, time = item.ts, cut = item.id.takeIf { item.fullSize != null && whole == null && update == null }) else null
     PickableMessageColumn(pickTarget, Modifier.fillMaxWidth().testTag("source-${item.id}"), Arrangement.spacedBy(Tokens.Space.xs)) {
-        if (showLabel) Text(if (source.kind == "scheduled_task") title else stringResource(R.string.chat_source_label, title), Modifier.testTag("source-label-${item.id}"),
+        if (showLabel) Text(if (source.kind == "supervision" && !title.startsWith("@")) stringResource(R.string.chat_source_label, title) else title, Modifier.testTag("source-label-${item.id}"),
             style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
         MessageForwardContexts(contexts, "source/${item.id}/contexts", uri::openUri, alignEnd = false)
         images?.invoke()
@@ -96,12 +96,14 @@ internal fun SourceMessage(item: Item, source: MessageSource, showLabel: Boolean
 
 /** The name a source mention shows: its title, else the words for its kind. */
 @Composable
-internal fun sourceTitle(source: MessageSource): String = source.title?.takeIf(String::isNotBlank) ?: stringResource(when (source.kind) {
+internal fun sourceTitle(source: MessageSource): String = source.title?.takeIf { it.isNotBlank() && it != "Persona" }
+    ?: stringResource(when (source.kind) {
     "conversation" -> R.string.chat_source_conversation
     "patrol" -> R.string.chat_source_patrol
     "followup" -> R.string.chat_source_followup
     "scheduled_task" -> R.string.chat_source_scheduled_task
     "supervision" -> R.string.chat_source_supervision
+    "notice" -> R.string.chat_source_notice
     "extension" -> R.string.chat_source_extension
     "peer" -> R.string.chat_content_other_session
     else -> R.string.chat_source_unknown

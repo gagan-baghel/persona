@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/convtags"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/db"
@@ -47,11 +50,24 @@ func (s *Service) deliverChannelAdmission(ctx context.Context, d *channelDeliver
 	read, cancel := context.WithTimeout(ctx, 10*time.Second)
 	row, err := d.store.ChannelAdmission(read, d.sequence)
 	cancel()
-	if err != nil || row.State != assistantwire.ChannelAccepted {
+	if err != nil {
 		return err
 	}
-	d.row = row
-	if d.result == nil {
+	if row.State != assistantwire.ChannelAccepted {
+		// A lost COMMIT and failed receipt read can leave the books fenced. A terminal
+		// receipt needs no dispatch, but must still restore its durable reply owner.
+		c := &s.chans
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		s.loadChannelsLocked(ctx)
+		if !c.loaded || c.settlement != nil {
+			return errChannelsUnread
+		}
+		return nil
+	}
+	// Keep an already executed run on retry, but not the old checkpoint's default tags:
+	// a group rename can advance the receipt while its node call or COMMIT is in flight.
+	if d.result == nil || row.Revision != d.row.Revision {
 		d.checkpoint = channelDeliveryCheckpoint{}
 		if len(row.Checkpoint) > 0 {
 			if err := json.Unmarshal(row.Checkpoint, &d.checkpoint); err != nil {
@@ -59,6 +75,7 @@ func (s *Service) deliverChannelAdmission(ctx context.Context, d *channelDeliver
 			}
 		}
 	}
+	d.row = row
 	c := &s.chans
 	c.mu.Lock()
 	s.loadChannelsLocked(ctx)
@@ -149,16 +166,22 @@ func (s *Service) writeChannelCheckpointLocked(ctx context.Context, d *channelDe
 	}
 	next := d.row
 	next.Generation, next.Checkpoint = generation, raw
-	if err := writeChannelAdmission(ctx, d, next, settings); err != nil {
+	if _, err := writeChannelAdmission(ctx, d, next, settings, nil); err != nil {
 		return err
 	}
 	d.checkpoint = checkpoint
 	return nil
 }
 
-func writeChannelAdmission(ctx context.Context, d *channelDelivery, next db.ChannelAdmission, settings map[string]any) error {
-	saved, err := d.store.UpdateChannelAdmission(ctx, next, settings)
+// The bool says the store acknowledged the outcome (including a refused CAS or a known rollback).
+// After a lost reply, nil error means the receipt confirms delivery, not that a tag proposal is still current.
+func writeChannelAdmission(ctx context.Context, d *channelDelivery, next db.ChannelAdmission, settings map[string]any, expected map[string]int64) (bool, error) {
+	saved, err := d.store.UpdateChannelAdmission(ctx, next, settings, expected)
+	acknowledged := err == nil
 	if err != nil {
+		if _, rollback := errors.AsType[*db.SettingsRollbackError](err); rollback {
+			return true, channelDeliveryRetry{err}
+		}
 		// Check a lost COMMIT response before applying another transition or
 		// letting the in-memory projection fall behind its committed generation.
 		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
@@ -166,16 +189,16 @@ func writeChannelAdmission(ctx context.Context, d *channelDelivery, next db.Chan
 		cancel()
 		if readErr != nil || row.Revision != next.Revision+1 || row.State != next.State ||
 			row.Generation != next.Generation || !bytes.Equal(row.Checkpoint, next.Checkpoint) {
-			return channelDeliveryRetry{err}
+			return false, channelDeliveryRetry{err}
 		}
 		saved = true
 	}
 	if !saved {
-		return errChannelAdmissionChanged
+		return true, errChannelAdmissionChanged
 	}
 	next.Revision++
 	d.row = next
-	return nil
+	return acknowledged, nil
 }
 
 // applyChannelRouteCommand commits the preference and the consumed command
@@ -191,6 +214,10 @@ func (s *Service) applyChannelRouteCommand(ctx context.Context, r *threadBinding
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	s.loadChannelsLocked(ctx)
+	if !c.loaded {
+		return channelDeliveryRetry{errChannelsUnread}
+	}
 	if !c.bindingCurrent(*r) {
 		return errChannelAdmissionChanged
 	}
@@ -220,10 +247,18 @@ func (s *Service) applyChannelRouteCommand(ctx context.Context, r *threadBinding
 func (s *Service) finishChannelAdmission(ctx context.Context, binding threadBindingRef, d *channelDelivery) error {
 	run, folded, gone, err := s.commitChannelAdmission(ctx, binding, d)
 	if err != nil {
+		// The old watchers were detached under the book lock. Stop them outside it:
+		// a progress write can hold its own lock while calling back into the book.
+		for _, p := range gone {
+			p.stop()
+		}
 		return err
 	}
 	if run != nil {
 		s.followChannelRun(run, folded, gone)
+		if turn := d.checkpoint.Turn; turn != nil && turn.Start != nil && len(turn.Start.DefaultTags) > 0 {
+			s.publish(ctx)
+		}
 	}
 	if d.result.notice != "" {
 		// A failed outbound notice remains retriable with the same provider ref.
@@ -237,10 +272,17 @@ func (s *Service) finishChannelAdmission(ctx context.Context, binding threadBind
 func (s *Service) commitChannelAdmission(ctx context.Context, binding threadBindingRef, d *channelDelivery) (*channel.Run, []*channel.Run, map[string]*chanLive, error) {
 	c := &s.chans
 	turn := d.checkpoint.Turn
+	delivered := d.result.state == assistantwire.ChannelDelivered && d.result.run != nil
 	saveTarget := !binding.isThread() && turn != nil && turn.Start != nil && !turn.Start.Main
-	if saveTarget && d.result.state == assistantwire.ChannelDelivered && d.result.run != nil {
+	if saveTarget && delivered {
 		c.routingMu.Lock()
 		defer c.routingMu.Unlock()
+	}
+	var tagDefaults []string
+	if delivered && turn != nil && turn.Start != nil && !turn.Start.Main && len(turn.Start.DefaultTags) > 0 {
+		tagDefaults = turn.Start.DefaultTags
+		s.prefs.change.Lock()
+		defer s.prefs.change.Unlock()
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -256,9 +298,10 @@ func (s *Service) commitChannelAdmission(ctx context.Context, binding threadBind
 			next.Notice = ""
 		}
 	}
-	var settings map[string]any
+	var values map[string]any
 	var prefs map[string]*channelPrefs
 	var folded []*channel.Run
+	var gone map[string]*chanLive
 	var run *channel.Run
 	var state channelsState
 	if next.State == assistantwire.ChannelDelivered && d.result.run != nil {
@@ -267,7 +310,13 @@ func (s *Service) commitChannelAdmission(ctx context.Context, binding threadBind
 		run = &stagedRun
 		state = c.st
 		state.Runs, folded = c.foldChannelRun(run)
-		settings = map[string]any{channelsStateKey: state}
+		if turn != nil {
+			state.ChannelAnchor = state.ChannelAnchor.With(s.canonical(run.MachineID), run.SessionID, assistantwire.ChannelAnchor{
+				Contribution: run.Channel, ReplyTo: turn.Run.ReplyTo, ChatID: assistantwire.ChannelChatID(turn.Run.Ext["chat_id"]),
+				TopicID: assistantwire.ChannelTopicID(turn.Run.Ext["topic_id"]), Sequence: next.Seq,
+			})
+		}
+		values = map[string]any{channelsStateKey: state}
 		if binding.isThread() {
 			p, _ := c.refreshedThreadPrefs(binding, run.MachineID, run.SessionID)
 			prefs = c.prefsWith(binding.channel, p)
@@ -277,18 +326,63 @@ func (s *Service) commitChannelAdmission(ctx context.Context, binding threadBind
 			prefs = c.prefsWith(binding.channel, p)
 		}
 		if prefs != nil {
-			settings[channelsKey] = prefs
+			values[channelsKey] = prefs
 		}
 	}
 	write, cancel := context.WithTimeout(ctx, 10*time.Second)
-	err := writeChannelAdmission(write, d, next, settings)
-	cancel()
-	if err != nil {
-		return nil, nil, nil, err
+	defer cancel()
+	save := func(expected map[string]int64, records convtags.Records) (bool, error) {
+		if records != nil {
+			values[convtags.BookKey] = records
+		}
+		// Keep the pre-write revision so a recovery read can wait even for a COMMIT
+		// still in flight. Every delivered run writes this row, with or without tags.
+		before := int64(-1)
+		if rs, ok := d.store.(settings.RevisionStore); ok && run != nil {
+			var err error
+			before, _, err = rs.SettingWithRevision(write, channelsStateKey, new(struct{}))
+			if err != nil {
+				return true, err // no write attempted
+			}
+		}
+		ack, err := writeChannelAdmission(write, d, next, values, expected)
+		if !ack && err != nil && run != nil {
+			// Neither the old owners nor the staged replacement can answer before storage
+			// decides. Keep unrelated live pointers; never union folded owners back in.
+			owners := map[string]struct{}{run.ID: {}}
+			for _, old := range folded {
+				owners[old.ID] = struct{}{}
+			}
+			c.settlement = &channelSettlementFence{before: before, owners: owners}
+			c.loaded, c.stLoaded = false, false
+			c.st.Runs = state.Runs[:len(state.Runs)-1] // unchanged owners, without the proposed run
+			gone = c.detachFoldedChannelRuns(folded)
+		}
+		return ack, err
 	}
-	var gone map[string]*chanLive
+	var err error
+	if run != nil && len(tagDefaults) > 0 {
+		err = s.stageConversationDefaultTagsLocked(write, d.store, run, tagDefaults, save)
+		if refusal, ok := errors.AsType[*rpc.Error](err); ok && refusal.Code == "conversation_deleted" {
+			// A tombstone is permanent. Retire only the receipt; none of the proposed
+			// tags, channel binding or reply ownership may escape this path, even on retry.
+			d.result = &channelDeliveryResult{state: assistantwire.ChannelFailed, notice: refusal.Message}
+			next.State, next.Notice = d.result.state, d.result.notice
+			_, err = writeChannelAdmission(write, d, next, nil, nil)
+			return nil, nil, nil, err
+		}
+	} else {
+		_, err = save(nil, nil)
+	}
+	if err != nil {
+		return nil, nil, gone, err
+	}
 	if run != nil {
+		newConversation := len(state.ChannelAnchor) > len(c.st.ChannelAnchor)
 		c.st = state
+		if newConversation {
+			s.mcpChanges.Notify()
+		}
 		gone = c.detachFoldedChannelRuns(folded)
 	}
 	if prefs != nil {
@@ -304,10 +398,13 @@ type preparedChannelTurn struct {
 }
 
 type channelFirstTurn struct {
-	Text   string        `json:"text"`
-	Images []proto.Image `json:"images,omitempty"`
-	Main   bool          `json:"main,omitempty"`
-	Public bool          `json:"public,omitempty"`
+	Text        string                `json:"text"`
+	Images      []proto.Image         `json:"images,omitempty"`
+	Main        bool                  `json:"main,omitempty"`
+	Public      bool                  `json:"public,omitempty"`
+	Purpose     string                `json:"purpose,omitempty"`
+	DefaultTags []string              `json:"default_tags,omitempty"`
+	Pick        *models.TierCandidate `json:"pick,omitempty"`
 	// Epoch is the connected node's receipt lifetime. An older node can be
 	// called once, but its lost reply cannot authorize another start.
 	Epoch string                       `json:"epoch,omitempty"`
@@ -319,6 +416,48 @@ type channelStartKey struct{}
 type channelStartAttempt struct {
 	machine, epoch string
 	id             assistantwire.ChannelStartID
+	issued         bool
+}
+
+func (s *Service) channelStartModel(ctx context.Context, channelID, machine, tier string) *models.TierCandidate {
+	if tier == "" {
+		return nil
+	}
+	pick, err := s.models().PickTierCandidate(ctx, tier, models.TierFacts{Machine: machine})
+	if err == nil && !pick.Bypass && !pick.QuotaBlocked {
+		candidate := pick.Tier.First()
+		if candidate.Launcher != "" && candidate.Orchestrator.Empty() && !proto.IsOrchestratorModelID(candidate.Model) {
+			if _, found := s.models().TargetMachineLauncher(ctx, machine, candidate.Launcher); found || candidate.Launcher == "claude" {
+				return &candidate
+			}
+		}
+	}
+	s.logf("channels: %s: requested tier is unavailable for a channel conversation; using the default model", channelID)
+	return nil
+}
+
+func (s *Service) startChannelConversation(ctx context.Context, channelID, machine string, start *channelFirstTurn) (proto.Session, error) {
+	attempt := &channelStartAttempt{machine: machine, epoch: start.Epoch, id: start.ID}
+	ctx = context.WithValue(ctx, channelStartKey{}, attempt)
+	params := StartParams{Text: start.Text, Images: start.Images, Main: start.Main, MachineID: machine,
+		Purpose: start.Purpose, Origin: OriginChannel, OriginRef: channelID, Public: start.Public}
+	if pick := start.Pick; pick != nil && !start.Main {
+		selected := params
+		selected.Launcher, selected.Model, selected.Effort = pick.Launcher, pick.Model, pick.Effort
+		selected.Runtime, selected.Channel = pick.Runtime, pick.Channel
+		selected.RequireLauncher = true
+		sess, err := s.Start(ctx, selected)
+		if err == nil && sess.SessionID != "" {
+			if _, saved, readErr := s.models().ReadModelPick(ctx, sess.MachineID, sess.SessionID); !saved && readErr == nil {
+				s.models().KeepStartPick(ctx, &sess, pick.Launcher, pick.Model, pick.Effort, "", "", false)
+			}
+		}
+		if err == nil || attempt.issued || ctx.Err() != nil {
+			return sess, err
+		}
+		s.logf("channels: %s: requested tier failed start validation; using the default model", channelID)
+	}
+	return s.Start(ctx, params)
 }
 
 func (s *Service) prepareChannelFirstTurn(ctx context.Context, machine string, turn *channelFirstTurn) error {
@@ -349,11 +488,7 @@ func (s *Service) dispatchChannelTurn(ctx context.Context, binding threadBinding
 		if replay && start.Epoch == "" {
 			return nil, errChannelExecutionUnconfirmed
 		}
-		if start.ID != "" {
-			ctx = context.WithValue(ctx, channelStartKey{}, channelStartAttempt{machine: run.MachineID, epoch: start.Epoch, id: start.ID})
-		}
-		sess, err := s.Start(ctx, StartParams{Text: start.Text, Images: start.Images, Main: start.Main, MachineID: run.MachineID,
-			Origin: OriginChannel, OriginRef: binding.channel, Public: start.Public})
+		sess, err := s.startChannelConversation(ctx, binding.channel, run.MachineID, start)
 		if err != nil {
 			if start.Epoch != "" && startResultUnknown(err) && time.Since(run.Started) < channel.QueuedMost {
 				return nil, channelDeliveryRetry{err}
@@ -366,7 +501,7 @@ func (s *Service) dispatchChannelTurn(ctx context.Context, binding threadBinding
 		if sess.SessionID == "" {
 			return nil, errChannelExecutionUnconfirmed
 		}
-		run.MachineID, run.SessionID, run.Probe = sess.MachineID, sess.SessionID, ""
+		run.MachineID, run.SessionID, run.Probe, run.Head = s.turnResumeComponent().AdoptChannelStart(sess.MachineID, sess.SessionID, run.Channel, run.ReplyTo, start.Text)
 	} else {
 		err := s.sendOnce(ctx, run.MachineID, turn.Send)
 		if err != nil {

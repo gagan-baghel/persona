@@ -23,6 +23,7 @@
   "tile_on": "开启",
   "control_range": "{title}（{min}–{max}{unit}）",
   "closing_price": "收盘价",
+  "chart_no_data": "暂无可画的数据",
   "field_detail": "{label}（{detail}）",
   "comma_separated": "{label}（多个用逗号分隔）",
   "image_newer": "图片：{alt}（请在新版 App 中查看）",

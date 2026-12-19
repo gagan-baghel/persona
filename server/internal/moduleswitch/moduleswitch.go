@@ -3,7 +3,7 @@
 // one predicate every seam asks, Set.On.
 //
 // A module that reaches the core through a provider seam (a port the composition root fills in its init, such as
-// extmgr/githubport or builtinext) is switched off by that port: the port keeps its provider under the module's id and
+// botport or builtinext) is switched off by that port: the port keeps its provider under the module's id and
 // hands it out only to a caller whose Set has the module on. A switched-off module is then absent exactly as one left
 // out of the build. The Set is a value, never process state, because one process can run several managers
 // (internal/manager); each passes its own.

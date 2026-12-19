@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
-import { tabInfo, openedFromList, type Tab } from "./nav";
+import { loadPages } from "../../lib/lazy-page";
 
 type Pending = { path: string; method: string; json?: unknown; resolve: (value: unknown) => void; reject: (error: unknown) => void };
 const pending: Pending[] = [];
@@ -18,8 +18,8 @@ const viewport = vi.hoisted(() => ({ phone: false }));
 vi.hoisted(() => {
   window.matchMedia = ((query: string) => ({ get matches() { return viewport.phone && query === "(max-width: 639px)"; }, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
-const { Settings } = await import("../Settings");
-const { HubSettings } = await import("./HubSettings");
+const { SettingsV2Shell: Settings } = await import("../settings-v2/SettingsV2Shell");
+const { ExtensionDownloadMirrors } = await import("./ExtensionDownloadMirrors");
 const { ApiError } = await import("../../lib/api");
 let root: Root;
 let host: HTMLDivElement;
@@ -34,12 +34,6 @@ const edit = async (index: number, value: string) => act(async () => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
 });
-const changeManager = async (manager = "m-two") => act(async () => {
-  const select = host.querySelector("select")!;
-  select.value = manager;
-  select.dispatchEvent(new Event("change", { bubbles: true }));
-});
-
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   viewport.phone = false;
@@ -59,18 +53,9 @@ afterEach(async () => {
   });
   host.remove();
 });
-const render = () => act(async () => root.render(<HubSettings />));
+const render = (manager = "assistant") => act(async () => root.render(<ExtensionDownloadMirrors manager={manager} />));
 
 describe("independent extension download mirror settings", () => {
-  it.each([404, 503, null])("keeps mirrors visible when the updater returns %s or remains loading", async (status) => {
-    await render();
-    if (status) await fail(pending.find((p) => p.path === "/hub/update")!, status);
-    expect(host.textContent).toContain(t("settings-hubsettings.mirrors"));
-    await answer(mirrors()[0], empty);
-    expect(host.querySelectorAll("input")).toHaveLength(2);
-    expect(host.textContent).toContain(t("settings-hubsettings.mirror_security"));
-  });
-
   it("does not show editable blank defaults after a failed read; retry only reads", async () => {
     await render();
     await fail(mirrors()[0], 503);
@@ -126,7 +111,7 @@ describe("independent extension download mirror settings", () => {
       await act(async () => button("mirror_save").click());
       retired = mirrors()[1];
     }
-    await changeManager();
+    await render("m-two");
     const active = mirrors().at(-1)!;
     expect(active.path).toBe("/extensions/-/market-settings?manager=m-two");
     await answer(active, empty);
@@ -148,9 +133,9 @@ describe("independent extension download mirror settings", () => {
     const retired = mirrors()[1];
     const committed = { ...empty, registry_mirror: configured.registry_mirror };
     expect(retired).toMatchObject({ method: "PUT", json: committed });
-    await changeManager();
+    await render("m-two");
     await answer(mirrors()[2], empty);
-    await changeManager("assistant");
+    await render("assistant");
     // A GET here would return empty while the original PUT has not committed.
     expect(mirrors()).toHaveLength(3);
     expect(host.querySelectorAll("input")).toHaveLength(0);
@@ -168,60 +153,26 @@ describe("independent extension download mirror settings", () => {
     await answer(mirrors()[4], mirrors()[4].json);
   });
 
-  it("keeps the Hub editor's owner across real Settings category navigation", async () => {
+  it.each([false, true])("moves a saved, assistant-specific mirror link into market management at phone=%s", async (phone) => {
+    viewport.phone = phone;
+    history.replaceState(null, "", "/settings?tab=hub&manager=m-two#mirrors");
+    await loadPages();
     await act(async () => root.render(<Settings onToggleSidebar={() => {}} />));
-    await answer(mirrors()[0], empty);
-    await changeManager();
-    await answer(mirrors()[1], empty);
-    const pick = (tab: Tab) => act(async () => {
-      [...host.querySelectorAll<HTMLButtonElement>("nav button")].find((b) => b.textContent?.trim() === tabInfo(tab).label)!.click();
-    });
-    await pick("advanced");
-    await pick("hub");
-    expect(location.search).toContain("manager=m-two");
-    expect(host.querySelector("select")?.value).toBe("m-two");
-    expect(mirrors().at(-1)?.path).toBe("/extensions/-/market-settings?manager=m-two");
-    await answer(mirrors().at(-1)!, empty);
-    await edit(0, configured.registry_mirror);
-    await act(async () => button("mirror_save").click());
-    expect(mirrors().at(-1)?.path).toBe("/extensions/-/market-settings?manager=m-two");
-    await answer(mirrors().at(-1)!, configured);
+    expect(Object.fromEntries(new URLSearchParams(location.search))).toMatchObject({ tab: "integrations", integration: "-markets", manager: "m-two" });
+    expect(location.hash).toBe("#mirrors");
+    expect(mirrors()).toHaveLength(1);
+    expect(mirrors()[0].path).toBe("/extensions/-/market-settings?manager=m-two");
+    await answer(mirrors()[0], configured);
+    const group = host.querySelector('[data-settings-group="mirrors"]');
+    expect(group?.textContent).toContain(t("settings-meta.assistant"));
+    expect(group?.querySelector("input")?.value).toBe(configured.registry_mirror);
   });
 
-  it("keeps the mirror owner when phone navigation goes through the category list", async () => {
+  it("keeps mirror reads and controls out of the server page", async () => {
     viewport.phone = true;
     await act(async () => root.render(<Settings onToggleSidebar={() => {}} />));
-    await answer(mirrors()[0], empty);
-    await changeManager();
-    await answer(mirrors()[1], empty);
-    const back = () => act(async () => {
-      const pop = openedFromList(history.state) ? new Promise<void>((done, reject) => {
-        const timeout = setTimeout(() => reject(new Error("Settings list navigation timed out")), 1_000);
-        addEventListener("popstate", () => { clearTimeout(timeout); done(); }, { once: true });
-      }) : null;
-      host.querySelector<HTMLButtonElement>(`button[aria-label="${t("settings.back")}"]`)!.click();
-      await pop;
-    });
-    const pick = (tab: Tab) => act(async () => {
-      [...host.querySelectorAll<HTMLButtonElement>("nav button")].find((b) => b.textContent?.startsWith(tabInfo(tab).label))!.click();
-    });
-    await back();
-    await pick("advanced");
-    await back();
-    await pick("hub");
-    expect(location.search).toContain("manager=m-two");
-    expect(host.querySelector("select")?.value).toBe("m-two");
-    expect(mirrors().at(-1)?.path).toBe("/extensions/-/market-settings?manager=m-two");
-    await answer(mirrors().at(-1)!, empty);
-  });
-
-  it("does not add an owner to unselected Settings screens", async () => {
-    history.replaceState(null, "", "/settings?tab=devices");
-    await act(async () => root.render(<Settings onToggleSidebar={() => {}} />));
-    const hub = [...host.querySelectorAll<HTMLButtonElement>("nav button")].find((b) => b.textContent?.trim() === tabInfo("hub").label)!;
-    await act(async () => hub.click());
-    expect(location.search).toBe("?tab=hub");
-    await answer(mirrors()[0], empty);
+    expect(host.querySelector('[data-settings-group="mirrors"]')).toBeNull();
+    expect(mirrors()).toHaveLength(0);
   });
 
   it("shows invalid response details instead of a network error and prevents overwriting unknown settings", async () => {

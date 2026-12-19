@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"image"
 	"net/http"
 	"net/http/httptest"
@@ -282,6 +283,40 @@ func TestThreadWithoutConversation(t *testing.T) {
 		if code, _ := call(t, mux, c.method, c.path, h.cfg.Token, c.body); code != c.code {
 			t.Errorf("%s %s: %d, want %d", c.method, c.path, code, c.code)
 		}
+	}
+}
+
+// The built-in GitHub connector is gone with module.github off, but the Inbox items it delivered stay (the module
+// switch never hides data the user has): their thread reads as the no-conversation page, not "no connector". With the
+// module on and no such connector registered (a build without it), the id is still no connector.
+func TestThreadOfSwitchedOffModule(t *testing.T) {
+	const path = "/api/v1/connectors/github/thread?thread=example-org/example-repo%2312"
+	for _, c := range []struct {
+		name string
+		off  []string
+		code int
+	}{
+		{"module on, no connector", nil, 404},
+		{"module off", []string{"github"}, 200},
+		{"another module off", []string{"lark"}, 404},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newTestManager(t)
+			h.store = newMemStore()
+			h.connectors = connector.NewRegistry(nil)
+			h.SyncModules(moduleswitch.Off(c.off...))
+			code, out := call(t, h.routes(), "GET", path, h.cfg.Token, "")
+			if code != c.code {
+				t.Fatalf("%d, want %d: %v", code, c.code, out)
+			}
+			if c.code != 200 {
+				return
+			}
+			chat, _ := out["chat"].(map[string]any)
+			if msgs, ok := out["messages"].([]any); !ok || len(msgs) != 0 || chat["kind"] != connector.ThreadKindNone {
+				t.Fatalf("not a no-conversation page: %v", out)
+			}
+		})
 	}
 }
 

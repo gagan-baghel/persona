@@ -4,7 +4,9 @@
 // first screen.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import early from "../i18n/early-namespaces.json";
 import startup from "../i18n/startup-namespaces.json";
+import { startupMatcher } from "../i18n/startup-keys";
 import * as profiles from "./connector-profiles";
 import * as connectors from "./connectors";
 
@@ -18,10 +20,13 @@ describe("connector profiles", () => {
     expect(startup).not.toContain("lib-connectors");
   });
 
-  it("have every string the table reads at load on the first screen", () => {
+  it("have every string the table reads at load loaded before the page that reads them", () => {
     const keys = [...read("./connector-profiles.ts").matchAll(/\bt\("(lib-connectors\.[a-z_]+)"/g)].map((m) => m[1]);
     expect(keys.length).toBeGreaterThan(0);
-    expect(startup).toEqual(expect.arrayContaining(keys));
+    // the table's readers are lazy, so its words ride the early catalog, not the cold first screen (#23535); an entry
+    // there covers every key that begins with it, so ask the matcher, not the list
+    const eager = startupMatcher([...startup, ...early]);
+    for (const k of keys) expect(eager(k), k).toBe(true);
   });
 
   it("are the same functions lib/connectors.ts offers", () => {

@@ -32,7 +32,7 @@ struct MessageSourceTests {
         #expect(MessageSource.of(decoded)?.name == "Review")
         #expect(MessageSource.of(decoded)?.conversationID == "source-1")
         #expect(try JSON.decoder.decode(Item.self, from: JSON.encoder.encode(decoded)).source == decoded.source)
-        #expect(ChatCache.folder == "chats-v25")
+        #expect(ChatCache.folder == "chats-v27")
     }
 
     @Test func missingMalformedAndFutureFieldsDoNotDropTheItem() throws {
@@ -98,6 +98,19 @@ struct MessageSourceTests {
         #expect(EdgeScrubState.marks(lines).map(\.id) == ["own"])
         let separated = ChatLines.sourceRuns([.row(.user(a)), .row(.assistant(own)), .row(.user(b))])
         #expect(separated.last?.showsSource == true)
+    }
+
+    @Test(arguments: ["notice", "patrol", "followup", "extension", "conversation"])
+    func promotedBackgroundSourcesUseCompactHeadersInTheMainTimeline(kind: String) {
+        let message = item("Model-facing details.", source: metadata(kind))
+        let row = ChatLine.row(.user(message))
+        let shown = ChatLines.sourceRuns([row], compactBackgroundSources: true)
+        #expect(shown.first?.compactSourceLabel == (kind == "conversation" ? nil : "Release review"))
+        #expect(ChatLines.sourceRuns([row]).first?.compactSourceLabel == nil)
+
+        var child = row
+        child.inFoldedRound = true
+        #expect(ChatLines.sourceRuns([child], compactBackgroundSources: true).first?.compactSourceLabel == nil)
     }
 
     @Test func watchPreservesProvenanceAndStripsTheModelEnvelope() {

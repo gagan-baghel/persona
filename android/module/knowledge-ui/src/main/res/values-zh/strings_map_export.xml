@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Knowledge map topic tree Markdown export strings (Simplified Chinese, aligned with web #30754). -->
+<resources>
+    <string name="knowledge_ui_map_export_download">下载 Markdown</string>
+    <string name="knowledge_ui_map_export_copy">复制 Markdown</string>
+    <string name="knowledge_ui_map_export_saving">正在保存…</string>
+    <string name="knowledge_ui_map_export_copied">已复制主题树（Markdown）</string>
+    <string name="knowledge_ui_map_export_saved">已保存 %1$s</string>
+    <string name="knowledge_ui_map_export_save_failed">无法保存 Markdown，请重试。</string>
+    <string name="knowledge_ui_map_export_no_picker">此设备没有可用的文件选择器。</string>
+    <string name="knowledge_ui_map_export_md_reason">原因：%1$s</string>
+    <string name="knowledge_ui_map_export_md_cause">起因：%1$s</string>
+    <string name="knowledge_ui_map_export_md_sources">来自 %1$s</string>
+    <string name="knowledge_ui_map_export_md_confirmed">确认于 %1$s</string>
+</resources>

@@ -2,7 +2,7 @@
 // Local-path Markdown images and file links in chat (#12288, aligned with iOS PR #12102):
 // - Absolute (/..., ~/..., Windows drive) and cwd-relative paths load via authenticated fileDownloadURL.
 // - Click opens full-screen ImageViewer; error surfaces a clear reason + manual Retry without auto-looping.
-// - Local Markdown file links open in the file panel; http(s), //, file:, data:, blob:, mailto:, custom schemes,
+// - Local Markdown file links open in the file panel; http(s), //, unsupported file:, data:, blob:, mailto:, custom schemes,
 //   and hub /api/v1/... routes stay strictly excluded from machine-file resolution.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -12,6 +12,8 @@ import { isMachineRef, resolveRef } from "../lib/files";
 import { closePanel, getPanel } from "../lib/panel";
 import { resetPathPresence } from "../lib/path-presence";
 import { getState } from "../lib/store";
+import { resetSignedURLCache } from "../lib/url-sign";
+import { mockUrlSignResponse } from "../test/url-sign-fixture";
 import { Markdown } from "./Markdown";
 import { forgetMarkdown } from "./markdown-cache";
 import { clearLocalImageFailures } from "./ReplyImages";
@@ -20,7 +22,7 @@ import { loadReplyImages } from "./reply-images-lazy";
 // Path-presence lookups use a mocked API so they do not share the local-image probe's global fetch spy.
 vi.mock("../lib/api", async (orig) => ({
   ...(await orig<typeof import("../lib/api")>()),
-  api: async () => ({ stats: [] }),
+  api: async (path: string, opts?: { json?: unknown }) => (path === "/auth/url-sign" ? mockUrlSignResponse(opts) : { stats: [] }),
 }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -33,7 +35,7 @@ vi.mock("../lib/api", async (orig) => ({
 let host: HTMLDivElement;
 let root: Root;
 let srcSets: string[];
-let srcDesc: PropertyDescriptor | undefined;
+let setAttrSpy: ReturnType<typeof vi.spyOn> | undefined;
 
 const flush = async () => {
   for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
@@ -43,6 +45,7 @@ const until = async (ready: () => boolean) => {
 };
 
 beforeEach(async () => {
+  resetSignedURLCache();
   resetPathPresence();
   forgetMarkdown();
   clearLocalImageFailures();
@@ -55,15 +58,10 @@ beforeEach(async () => {
   document.body.append(host);
   root = createRoot(host);
   srcSets = [];
-  srcDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
-  Object.defineProperty(HTMLImageElement.prototype, "src", {
-    configurable: true,
-    enumerable: srcDesc?.enumerable,
-    get: srcDesc?.get,
-    set(v: string) {
-      srcSets.push(v);
-      srcDesc?.set?.call(this, v);
-    },
+  const origSetAttr = HTMLImageElement.prototype.setAttribute;
+  setAttrSpy = vi.spyOn(HTMLImageElement.prototype, "setAttribute").mockImplementation(function (this: HTMLImageElement, name: string, value: string) {
+    if (name.toLowerCase() === "src") srcSets.push(value);
+    return origSetAttr.call(this, name, value);
   });
 });
 
@@ -71,7 +69,7 @@ afterEach(() => {
   closePanel();
   act(() => root.unmount());
   host.remove();
-  if (srcDesc) Object.defineProperty(HTMLImageElement.prototype, "src", srcDesc);
+  setAttrSpy?.mockRestore();
   Object.assign(getState(), { features: [] });
   resetPathPresence();
   vi.restoreAllMocks();
@@ -129,7 +127,8 @@ describe("local Markdown images in chat", () => {
     ].join("\n");
     await act(async () => root.render(<Markdown text={md} mid="mac-1" cwd="/work/repo" lineBreaks />));
     await flush();
-    await until(() => host.querySelectorAll("[data-local-image]").length === 3);
+    await until(() => host.querySelectorAll("[data-local-image] img[src]").length === 3);
+    await flush();
 
     expect(host.textContent).toContain("Look at");
     expect(host.textContent).toContain("right here.");
@@ -137,7 +136,8 @@ describe("local Markdown images in chat", () => {
     expect(urls).toHaveLength(3);
     expect(urls[0]).toContain("path=%2Ftmp%2Freport.png");
     expect(urls[0]).toContain("inline=1");
-    expect(urls[0]).toContain("token=tok-test");
+    expect(urls[0]).toContain("sig=v1.test");
+    expect(urls[0]).not.toContain("token=");
     expect(urls[1]).toContain("path=%2Fwork%2Frepo%2Fcharts%2Faa.png");
     expect(urls[2]).toContain("path=C%3A%5CUsers%5Cme%5Cwin.png");
 
@@ -161,9 +161,9 @@ describe("local Markdown images in chat", () => {
 
     // Third-party remote image stays gated
     expect(srcSets.some((s) => s.includes("third-party.example.com"))).toBe(false);
-    // Hub attachment image renders directly, never wrapped in file/download
+    // Hub attachment image renders directly with a short-lived signed URL, never wrapped in file/download
     const attImg = host.querySelector<HTMLImageElement>('img[alt="att"]');
-    expect(attImg?.getAttribute("src")).toBe("/api/v1/machines/mac-1/sessions/s1/items/i1/image");
+    expect(attImg?.getAttribute("src")).toBe("/api/v1/machines/mac-1/sessions/s1/items/i1/image?sig=v1.test");
     expect(srcSets.some((s) => s.includes("/file/download?"))).toBe(false);
   });
 
@@ -178,7 +178,7 @@ describe("local Markdown images in chat", () => {
     const md = "![Missing](/tmp/missing.png)";
     await act(async () => root.render(<Markdown text={md} mid="mac-1" cwd="/work/repo" lineBreaks />));
     await flush();
-    await until(() => host.querySelector("[data-local-image] img") !== null);
+    await until(() => host.querySelector("[data-local-image] img[src]") !== null);
 
     const img = host.querySelector<HTMLImageElement>("[data-local-image] img")!;
     await act(async () => { img.dispatchEvent(new Event("error")); });
@@ -207,6 +207,90 @@ describe("local Markdown images in chat", () => {
 });
 
 describe("local Markdown file links in chat", () => {
+  it.each([
+    ["file:///Users/example/Movies/Demo%20clip.mp4", "/Users/example/Movies/Demo clip.mp4"],
+    ["file://localhost/tmp/preview%23one%25.zip", "/tmp/preview#one%.zip"],
+    ["file:///tmp/%E6%A0%B7%E7%89%87%2520.mov", "/tmp/\u6837\u7247%20.mov"],
+  ])("opens an authored %s link on the session computer", async (ref, path) => {
+    await act(async () => root.render(<Markdown text={`[Open sample](${ref})`} mid="mac-1" cwd="/project" />));
+    const link = host.querySelector<HTMLAnchorElement>("a")!;
+    expect(link.textContent).toBe("Open sample");
+    const target = new URL(link.href);
+    expect(target.pathname).toBe("/file");
+    expect(target.searchParams.get("path")).toBe(path);
+    const event = new MouseEvent("click", { metaKey: true, bubbles: true, cancelable: true });
+    await act(async () => { link.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(false);
+    expect(getPanel()).toBeNull();
+    await act(async () => link.click());
+    expect(getPanel()).toMatchObject({ mid: "mac-1", kind: "file", path });
+  });
+
+  it.each([
+    "file://other/tmp/movie.mp4", "file:////other/share/file.zip", "file:///tmp/bad%00.mp4",
+    "file:///tmp/bad%ZZ.mp4", "file:///api/v1/sessions", "file:///tmp/%2Fsecret",
+  ])(
+    "rejects unsafe or ambiguous file links in chat: %s", async (ref) => {
+      await act(async () => root.render(<Markdown text={`[Sample](${ref})`} mid="mac-1" />));
+      expect(host.querySelector("a[href]")).toBeNull();
+    },
+  );
+
+  it("keeps POSIX file links out of other contexts and automatic image loads", async () => {
+    const text = "[Play](file:///tmp/sample.mp4) ![Poster](file:///tmp/poster.png)";
+    for (const props of [{}, { mid: "mac-1", outward: true }, { mid: "mac-1", sharePreview: true }]) {
+      await act(async () => root.render(<Markdown text={text} {...props} />));
+      expect(host.querySelector('a[href]:not([href=""]), [src^="file:"], [data-local-image]')).toBeNull();
+    }
+    const poster = "[View](file:///tmp/poster.png) ![Poster](file:///tmp/poster.png)";
+    await act(async () => root.render(<Markdown text={poster} mid="mac-1" />));
+    const link = host.querySelector<HTMLAnchorElement>("a")!;
+    expect(new URL(link.href).searchParams.get("path")).toBe("/tmp/poster.png");
+    expect(host.querySelector('img[src], [data-local-image]')).toBeNull();
+  });
+
+  it.each([
+    String.raw`C:\workspace\src\example.cs:28`,
+    "C:/workspace/src/example.cs:28:5",
+    "file:///C:/workspace/src/example.cs:28:5",
+    String.raw`file:///C:\workspace\src\example.cs#L28`,
+  ])("opens %s at its line with a clean Windows path", async (ref) => {
+    await act(async () => root.render(<Markdown text={`[Source](${ref})`} mid="remote-node" cwd="C:/workspace/other" />));
+    await flush();
+    const link = host.querySelector<HTMLAnchorElement>("a")!;
+    expect(link.getAttribute("href")).toContain("path=C%3A%5Cworkspace%5Csrc%5Cexample.cs");
+    expect(link.getAttribute("href")).not.toContain("%3A28");
+    for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+      const event = new MouseEvent("click", { ...modifier, bubbles: true, cancelable: true });
+      await act(async () => { link.dispatchEvent(event); });
+      expect(event.defaultPrevented).toBe(false);
+      expect(getPanel()).toBeNull();
+    }
+    await act(async () => link.click());
+    expect(getPanel()).toMatchObject({ mid: "remote-node", path: String.raw`C:\workspace\src\example.cs`, line: 28 });
+  });
+
+  it.each(["![Image](file:///C:/workspace/images/example%20image.png)", "Before ![Image](file:///C:/workspace/images/example%20image.png) after."])(
+    "decodes Windows file URI images through the node download route: %s", async (text) => {
+      await act(async () => root.render(<Markdown text={text} mid="remote-node" cwd="C:/workspace/other" />));
+      await until(() => host.querySelector("[data-local-image] img[src]") !== null);
+      const img = host.querySelector<HTMLImageElement>("[data-local-image] img")!;
+      expect(img).not.toBeNull();
+      expect(img.src).toContain("/machines/remote-node/file/download?path=C%3A%5Cworkspace%5Cimages%5Cexample%20image.png");
+      expect(img.src).toContain("sig=v1.test");
+      expect(srcSets.some((src) => src.startsWith("file:"))).toBe(false);
+    },
+  );
+
+  it("does not expose file URIs in unscoped, outward or share-preview Markdown", async () => {
+    const text = "[Source](file:///C:/workspace/src/example.cs:28) ![Image](file:///C:/workspace/images/example.png)";
+    for (const props of [{}, { mid: "remote-node", outward: true }, { mid: "remote-node", sharePreview: true }]) {
+      await act(async () => root.render(<Markdown text={text} {...props} />));
+      await flush();
+      expect(host.querySelector('[href^="file:"], [src^="file:"], [data-local-image]')).toBeNull();
+    }
+  });
+
   it("opens absolute, relative, and Windows local file links in the file panel while keeping web links unchanged", async () => {
     const md = [
       "[Abs](/tmp/report.md)",

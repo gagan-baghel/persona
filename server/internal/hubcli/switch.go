@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,6 +29,9 @@ func runHubSwitchWith(args []string, syncNode func(context.Context, string, int6
 	fs := flag.NewFlagSet("hub switch", flag.ContinueOnError)
 	binary := fs.String("binary", "", "the binary to switch to (default: the program the hub runs now; with nothing serving, personad)")
 	prev := fs.String("prev", "", "the binary to go back to if the new one fails while taking over")
+	to := fs.String("to", "", "activate a registered external standby slot by name (Docker blue-green)")
+	hold := fs.Bool("hold", false, "hold new connections on the edge before stopping the active external slot")
+	unhold := fs.Bool("unhold", false, "resume routing to the active slot if an external switch aborts before stop")
 	status := fs.Bool("status", false, "only say what serves now")
 	hubOnly := fs.Bool("hub-only", false, "skip the local resident node's idle reload")
 	within := fs.Duration("timeout", 8*time.Minute, "give up waiting after this long (the edge finishes the switch by itself)")
@@ -48,18 +52,74 @@ func runHubSwitchWith(args []string, syncNode func(context.Context, string, int6
 			return err
 		}
 	}
+	if *hold || *unhold {
+		mode := "hold"
+		if *unhold {
+			mode = "unhold"
+		}
+		var err error
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name != mode && err == nil {
+				err = fmt.Errorf("hub switch --%s cannot be combined with --%s", mode, f.Name)
+			}
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if *to != "" && (*binary != "" || *prev != "") {
+		return errors.New("hub switch --to cannot be combined with --binary or --prev")
+	}
 	st, err := hubedge.Status(hub.ControlPath())
 	if err != nil {
 		fmt.Printf("hub switch: no edge here (%v)\n", err)
 		os.Exit(exitNoEdge)
 	}
 	if *status {
-		fmt.Printf("edge %s (protocol %d); slot %s serving %s, build %d, pid %d (%s)\n", st.Edge, st.Proto, st.Slot, st.Version, st.Build, st.PID, st.Binary)
+		if st.Slot == "" && st.ExternalSlots {
+			fmt.Printf("edge %s (protocol %d); no active slot\n", st.Edge, st.Proto)
+		} else {
+			fmt.Printf("edge %s (protocol %d); slot %s serving %s, build %d, pid %d (%s)\n", st.Edge, st.Proto, st.Slot, st.Version, st.Build, st.PID, st.Binary)
+		}
+		if st.ExternalSlots {
+			fmt.Printf("external_slots=true held=%t standby=%s\n", st.Held, formatStandbySlots(st.StandbySlots))
+		}
 		return nil
 	}
 	if st.Proto < hubedge.Proto {
 		fmt.Printf("hub switch: the edge speaks protocol %d, this binary %d: restart the hub's service instead\n", st.Proto, hubedge.Proto)
 		os.Exit(exitNoEdge)
+	}
+	if *hold {
+		done, err := hubedge.Hold(hub.ControlPath())
+		if err != nil {
+			return fmt.Errorf("hub switch --hold: %w", err)
+		}
+		fmt.Printf("hub switch: holding connections (slot %s, %s build %d)\n", done.Slot, done.Version, done.Build)
+		return nil
+	}
+	if *unhold {
+		done, err := hubedge.Unhold(hub.ControlPath())
+		if err != nil {
+			return fmt.Errorf("hub switch --unhold: %w", err)
+		}
+		fmt.Printf("hub switch: resumed routing to slot %s (%s build %d)\n", done.Slot, done.Version, done.Build)
+		return nil
+	}
+	if *to != "" {
+		done, err := hubedge.SwitchSlot(hub.ControlPath(), *to, *within, func(phase string) { fmt.Printf("hub switch: %s\n", phase) })
+		if err != nil {
+			return fmt.Errorf("hub switch: %w (serving: %s, build %d)", err, done.Version, done.Build)
+		}
+		fmt.Printf("hub switch: done, slot %s serving %s (build %d)\n", done.Slot, done.Version, done.Build)
+		if !*hubOnly {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			if err := syncNode(ctx, done.Version, done.Build); err != nil {
+				fmt.Fprintf(os.Stderr, "hub switch: local node reload: %v\n", err)
+			}
+		}
+		return nil
 	}
 	if *binary == "" {
 		p, err := slotProgram(st.Binary)
@@ -76,6 +136,9 @@ func runHubSwitchWith(args []string, syncNode func(context.Context, string, int6
 			}
 			*p = abs
 		}
+	}
+	if err := hub.AdmitDirectSwitch(context.Background(), *binary); err != nil {
+		return fmt.Errorf("hub switch: %w", err)
 	}
 	done, err := hubedge.Switch(hub.ControlPath(), *binary, *prev, *within, func(phase string) { fmt.Printf("hub switch: %s\n", phase) })
 	if err != nil {
@@ -108,4 +171,20 @@ func slotProgram(slot string) (string, error) {
 		}
 	}
 	return slot, nil
+}
+
+func formatStandbySlots(standbys map[string]string) string {
+	if len(standbys) == 0 {
+		return "none"
+	}
+	names := make([]string, 0, len(standbys))
+	for name := range standbys {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	parts := make([]string, 0, len(names))
+	for _, name := range names {
+		parts = append(parts, name+"="+standbys[name])
+	}
+	return strings.Join(parts, ",")
 }

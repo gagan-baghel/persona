@@ -2,42 +2,14 @@ package assistant
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/mcpdiscovery"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// A cursor is process-local: rebuilding it after a manager restart invalidates old
-// watches. Take it before listing tools so a concurrent link cannot be missed.
-type mcpToolChanges struct {
-	mu      sync.Mutex
-	cursor  string
-	changed chan struct{}
-}
-
-func (c *mcpToolChanges) snapshot() (string, <-chan struct{}) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.changed == nil {
-		c.cursor, c.changed = randomHex(16), make(chan struct{})
-	}
-	return c.cursor, c.changed
-}
-
-func (c *mcpToolChanges) notify() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.changed != nil {
-		close(c.changed)
-	}
-	c.cursor, c.changed = randomHex(16), make(chan struct{})
-}
 
 // mcpToolsHeartbeat is a discovery heartbeat, not a legacy startup wait. Revision-aware calls never use leaderListWait.
 var mcpToolsHeartbeat = 30 * time.Second
@@ -51,88 +23,25 @@ func noteMCPWatchEvent(event string) {
 	}
 }
 
-type revisionDiscoveryKey struct{}
+// revisionDiscoveryKey marks a discovery that carries a revision (task_leader.go reads it).
+type revisionDiscoveryKey = mcpdiscovery.RevisionKey
 
+// sessionMCPToolsSince answers a node's mcp.tools discovery (fleet_events.go). The discovery
+// (internal/assistant/mcpdiscovery, #7891) holds no state, so each use makes one on the Service; what decides the list,
+// and the change cursor that wakes a watch, stay here, behind its Host.
 func (s *Service) sessionMCPToolsSince(ctx context.Context, machine, session string, assistant, guest bool, since string) map[string]any {
-	if since != "" {
-		ctx = context.WithValue(ctx, revisionDiscoveryKey{}, true)
-	}
-	ctx = s.mcpDiscoveryContext(ctx, machine, session, assistant)
-	base, changed := s.mcpChanges.snapshot()
-	decision := s.toolVisibilityDecision(ctx, machine, session, true)
-	if decision.Mode == assistantwire.ToolVisibilityFailClosed {
-		return s.mcpVisibilityDiscoveryFailure(ctx, decision)
-	}
-	cursor := s.mcpVisibilityCursor(ctx, machine, session, assistant, base, decision)
-	if since == cursor {
-		noteMCPWatchEvent("wait")
-		timer := time.NewTimer(mcpToolsHeartbeat)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return mcpDiscoveryUnchanged(cursor, decision, session)
-		case <-timer.C:
-			noteMCPWatchEvent("heartbeat")
-			// A heartbeat also rechecks filter state: expiry and read recovery do not call notify themselves.
-			base, _ = s.mcpChanges.snapshot()
-			ctx = s.mcpDiscoveryContext(ctx, machine, session, assistant)
-			decision = s.toolVisibilityDecision(ctx, machine, session, true)
-			if decision.Mode == assistantwire.ToolVisibilityFailClosed {
-				return s.mcpVisibilityDiscoveryFailure(ctx, decision)
-			}
-			next := s.mcpVisibilityCursor(ctx, machine, session, assistant, base, decision)
-			if next == cursor {
-				return mcpDiscoveryUnchanged(cursor, decision, session)
-			}
-		case <-changed:
-			base, _ = s.mcpChanges.snapshot()
-		}
-	}
-	// Filter with a fresh capture and return its decision as the revision too. An admission read and a list read may
-	// disagree transiently, but the list and revision a client caches always come from the same effective decision.
-	ctx = s.mcpDiscoveryContext(ctx, machine, session, assistant)
-	decision = s.toolVisibilityDecision(ctx, machine, session, true)
-	if decision.Mode == assistantwire.ToolVisibilityFailClosed {
-		return s.mcpVisibilityDiscoveryFailure(ctx, decision)
-	}
-	tools, err := s.sessionMCPToolsVisible(ctx, machine, session, assistant, guest, decision)
-	if err != nil {
-		return map[string]any{"error": err.Error()}
-	}
-	if tools == nil {
-		tools = []proto.Tool{}
-	}
-	out := map[string]any{"tools": tools, "revision": s.mcpVisibilityCursor(ctx, machine, session, assistant, base, decision)}
-	if session != "" || decision.Mode != assistantwire.ToolVisibilityOpen {
-		out["tool_visibility"] = decision
-	}
-	return out
+	return mcpdiscovery.New(&mcpDiscoveryHost{s}).Discover(ctx, machine, session, assistant, guest, since)
 }
 
+// mcpVisibilityDiscoveryFailure answers a leader-only discovery whose visibility fails closed (fleet_events.go).
 func (s *Service) mcpVisibilityDiscoveryFailure(ctx context.Context, decision assistantwire.ToolVisibilityDecision) map[string]any {
-	return map[string]any{
-		"error":           i18n.T(s.lang(ctx), "assistant-tool_visibility.unavailable"),
-		"tool_visibility": decision,
-	}
+	return mcpdiscovery.New(&mcpDiscoveryHost{s}).VisibilityFailure(ctx, decision)
 }
 
-func mcpDiscoveryUnchanged(cursor string, decision assistantwire.ToolVisibilityDecision, session string) map[string]any {
-	out := map[string]any{"revision": cursor, "unchanged": true}
-	if session != "" || decision.Mode != assistantwire.ToolVisibilityOpen {
-		out["tool_visibility"] = decision
-	}
-	return out
-}
-
-func (s *Service) mcpVisibilityCursor(ctx context.Context, machine, session string, assistant bool, base string, decision assistantwire.ToolVisibilityDecision) string {
-	base = s.guardDiscoveryCursor(ctx, machine, session, assistant, base)
-	if decision.Mode == assistantwire.ToolVisibilityOpen {
-		return base
-	}
-	encoded, _ := json.Marshal(decision)
-	digest := sha256.Sum256(encoded)
-	return base + ":visibility=" + hex.EncodeToString(digest[:16])
-}
+// extensionToolsChanged is the extmgr Manager's Options.MCPToolsChanged callback (wired in main.go beside
+// TracksChanged): an extension install, upgrade, switch or market change altered the offered mcp_tools set, so
+// running personad mcp discovery watches must rotate their cursor and relist.
+func (s *Service) extensionToolsChanged() { s.mcpChanges.Notify() }
 
 func (s *Service) mcpDiscoveryContext(ctx context.Context, machine, session string, assistant bool) context.Context {
 	if assistant && machine != "" && session != "" {
@@ -141,3 +50,94 @@ func (s *Service) mcpDiscoveryContext(ctx context.Context, machine, session stri
 	}
 	return context.WithValue(ctx, guardDecisionKey{}, &guardDecisionCapture{})
 }
+
+// mcpDiscoveryHost is the discovery's Host: the Service it forwards to, held in a field so that the compiler writes
+// the adapter no wrapper for each of the Service's methods.
+type mcpDiscoveryHost struct{ s *Service }
+
+func (h *mcpDiscoveryHost) DiscoveryContext(ctx context.Context, machine, session string, assistant bool) context.Context {
+	return h.s.mcpDiscoveryContext(ctx, machine, session, assistant)
+}
+func (h *mcpDiscoveryHost) ToolVisibilityDecision(ctx context.Context, machine, session string, discovery bool) assistantwire.ToolVisibilityDecision {
+	return h.s.toolVisibilityDecision(ctx, machine, session, discovery)
+}
+func (h *mcpDiscoveryHost) GuardDeniedForDiscovery(ctx context.Context, machine, session string) map[string]bool {
+	return h.s.guardDeniedForDiscovery(ctx, machine, session)
+}
+
+// verifiedTrack only handles an authenticated, user-started assistant on its own
+// registered track. Earlier clients and switched segments keep their existing
+// discovery heartbeat. CallerCwd, a slug in the request and a session prefix
+// are never evidence of membership.
+func (h *mcpDiscoveryHost) verifiedTrack(ctx context.Context, machine, session string) string {
+	s := h.s
+	caller, ok := ctx.Value(logicalAuthenticatedKey{}).(logicalAuthenticated)
+	if !ok || !caller.current() || machine == "" || session == "" ||
+		caller.Machine != machine || caller.Session != session ||
+		caller.PhysicalMachine != machine || caller.PhysicalSession != session {
+		return ""
+	}
+	p, _ := ctx.Value(callerSpaceSnapshotKey{}).(callerSpaceSnapshot)
+	st, _ := s.store().(spaceCatalogStore)
+	if st == nil || !p.known || p.machine != machine || p.session != session ||
+		!identity.ValidTrackSlug(identity.SpaceOf(p.row.Cwd)) ||
+		!s.sameMachine(machine, s.settings(ctx).MachineID) || !s.assistantDiscovery(ctx, machine, session) ||
+		!s.startedAssistantOn(ctx, machine, session) || !s.userOpened(ctx, session) {
+		return ""
+	}
+	if _, aside, err := s.asideAuthority(ctx, machine, session, ""); err != nil || aside {
+		return ""
+	}
+	if _, guest, err := s.guestOf(ctx, machine, session); err != nil || guest {
+		return ""
+	}
+	return mcpdiscovery.RegisteredTrack(ctx, st, s.id, machine, session, p.row, s.agentCallerSpace(ctx, machine, session))
+}
+
+func (h *mcpDiscoveryHost) watchTrack(ctx context.Context, machine, session string) mcpdiscovery.TrackWatch {
+	s := h.s
+	slug := h.verifiedTrack(ctx, machine, session)
+	e, ok := s.spaceTrack(ctx, slug)
+	if !ok || e.DirName != s.defaultTrackDir(slug) {
+		return mcpdiscovery.TrackWatch{}
+	}
+	return mcpdiscovery.WatchTrack(s.trackReg.watchCommit(e), func() bool {
+		// A commit can race a change of user, guest status or active segment.
+		caller := ctx.Value(logicalAuthenticatedKey{}).(logicalAuthenticated)
+		st, ok := s.store().(logicalConversationStore)
+		if !ok || !caller.current() {
+			return false
+		}
+		c, err := checkLogicalEpoch(ctx, st, machine, session, caller.Epoch)
+		if err != nil || c == nil || c.Deleted || s.logicalSegmentCurrent(ctx, c, machine, session, true) != nil {
+			return false
+		}
+		view := s.mcpDiscoveryContext(ctx, machine, session, true)
+		// An archive is itself a reason to retract the old tools.
+		now, ok := s.trackEntryOf(view, slug)
+		return ok && now.DirName == e.DirName && !now.policy().HideFromExtensions && h.verifiedTrack(view, machine, session) == slug
+	})
+}
+
+func (h *mcpDiscoveryHost) ToolsSnapshot() (string, <-chan struct{}) {
+	return h.s.mcpChanges.Snapshot()
+}
+func (h *mcpDiscoveryHost) CaptureModules(ctx context.Context) context.Context {
+	return h.s.moduleRuntime.Capture(ctx)
+}
+func (h *mcpDiscoveryHost) ToolLanguage(ctx context.Context) string { return h.s.toolLanguage(ctx) }
+func (h *mcpDiscoveryHost) VisibleTools(ctx context.Context, machine, session string, assistant, guest bool, visibility assistantwire.ToolVisibilityDecision, language string, watch bool) ([]proto.Tool, mcpdiscovery.TrackWatch, error) {
+	var changed mcpdiscovery.TrackWatch
+	if watch {
+		changed = h.watchTrack(ctx, machine, session)
+	}
+	tools, err := h.s.sessionMCPToolsVisible(ctx, machine, session, assistant, guest, visibility, language)
+	return tools, changed, err
+}
+func (h *mcpDiscoveryHost) GuardDiscoveryCursor(ctx context.Context, machine, session string, assistant bool, base string) (string, error) {
+	// Open adds no visibility suffix here: discovery appends its catalog digest before the actual decision's suffix.
+	return h.s.guardDiscoveryCursorChecked(ctx, machine, session, assistant, base, assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityOpen})
+}
+func (h *mcpDiscoveryHost) Heartbeat() time.Duration           { return mcpToolsHeartbeat }
+func (h *mcpDiscoveryHost) WatchEvent(event string)            { noteMCPWatchEvent(event) }
+func (h *mcpDiscoveryHost) Lang(ctx context.Context) i18n.Lang { return h.s.lang(ctx) }

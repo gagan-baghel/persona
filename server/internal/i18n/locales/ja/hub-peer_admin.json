@@ -3,7 +3,7 @@
   "needs_port": "アドレスにはポートが必要です：ホスト:ポート",
   "bad_port": "ポートが正しくありません",
   "status": "相手から {status} が返されました",
-  "not_a_hub": "そこは Persona のハブではありません",
+  "not_a_hub": "そこは Persona サーバーではありません",
   "unreachable": "接続できません：{err}",
-  "not_in_group": "このハブはグループに入っていません"
+  "not_in_group": "このサーバーはグループに入っていません"
 }

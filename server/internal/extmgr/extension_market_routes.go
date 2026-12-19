@@ -1,12 +1,18 @@
 package extmgr
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 	"sync"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -62,6 +68,52 @@ func (h *Manager) selfMarketRefresh(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
+func parseOfferQuery(values url.Values) (offerQuery, bool) {
+	client := cmp.Or(values.Get("client"), values.Get("platform"))
+	query := offerQuery{keyword: values.Get("q"), kind: cmp.Or(values.Get("kind"), values.Get("contribution")),
+		category: values.Get("category"), state: extwire.TaskOfferState(values.Get("state")), client: extwire.UIPlatform(strings.ToLower(client))}
+	if client != "" && query.client == "" {
+		return query, false
+	}
+	if !query.state.ValidFilter() {
+		return query, false
+	}
+	if raw := values.Get("zero_config"); raw != "" {
+		zero, err := strconv.ParseBool(raw)
+		if err != nil {
+			return query, false
+		}
+		query.zeroConfig = &zero
+	}
+	if raw := values.Get("limit"); raw != "" {
+		limit, err := strconv.Atoi(raw)
+		if err != nil || limit < 1 {
+			return query, false
+		}
+		query.limit = limit
+	}
+	return query, true
+}
+
+func (manager *Manager) discoverExtensions(writer http.ResponseWriter, request *http.Request) {
+	query, valid := parseOfferQuery(request.URL.Query())
+	if !valid {
+		writeExtensionResponseError(writer, request, http.StatusBadRequest, "bad_request", i18n.Err("hub-extension_market.invalid_filters"))
+		return
+	}
+	if manager.extensions.loadFailed.Load() {
+		writeErrCode(writer, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
+		return
+	}
+	ctx := i18n.With(request.Context(), manager.requestLang(request))
+	caller := principalOf(ctx)
+	query.caps = caller.UICapabilities
+	if query.caps != "" && query.client == "" {
+		query.client = extwire.UIPlatform(caller.Client)
+	}
+	writeJSON(writer, extwire.TaskOffers{Offers: manager.discover(ctx, query)})
+}
+
 // marketRoutesAt registers the markets' routes under base (the apps' API, or the admin UI's behind its session).
 func (h *Manager) marketRoutesAt(api *http.ServeMux, base string, allow func(w http.ResponseWriter, r *http.Request) bool) {
 	h.marketSettingsRoutes(api, base, allow)
@@ -85,6 +137,7 @@ func (h *Manager) marketRoutesAt(api *http.ServeMux, base string, allow func(w h
 		writeErrCode(w, http.StatusBadRequest, code, err)
 	}
 	h.marketKeyRoutes(api, base, gate, fail)
+	api.HandleFunc("GET "+base+"/discover", gate(h.discoverExtensions))
 	api.HandleFunc("GET "+base+"/markets", gate(func(w http.ResponseWriter, r *http.Request) {
 		h.awaitFirstReads(r.Context())
 		writeJSON(w, map[string]any{"markets": marketsOut(r, h.marketViews())})
@@ -124,6 +177,7 @@ func (h *Manager) marketRoutesAt(api *http.ServeMux, base string, allow func(w h
 			fail(w, err, "market_failed")
 			return
 		}
+		h.syncAgentSkillsEverywhere(context.WithoutCancel(r.Context())) // the market of an installed package may be back (agent_skills.go)
 		writeJSON(w, marketOut(r, v))
 	}))
 	api.HandleFunc("DELETE "+base+"/markets/{mid}", gate(func(w http.ResponseWriter, r *http.Request) {
@@ -146,6 +200,8 @@ func (h *Manager) marketRoutesAt(api *http.ServeMux, base string, allow func(w h
 		ms.mu.Lock()
 		delete(ms.byID, id)
 		ms.mu.Unlock()
+		// Its packages are no longer the official market's: their skills leave the Agents (agent_skills.go).
+		h.syncAgentSkillsEverywhere(context.WithoutCancel(r.Context()))
 		writeJSON(w, map[string]any{"ok": true})
 	}))
 	api.HandleFunc("PUT "+base+"/markets/{mid}", gate(func(w http.ResponseWriter, r *http.Request) {
@@ -160,6 +216,7 @@ func (h *Manager) marketRoutesAt(api *http.ServeMux, base string, allow func(w h
 			fail(w, err, "market_failed")
 			return
 		}
+		h.syncAgentSkillsEverywhere(context.WithoutCancel(r.Context())) // whether its packages are official may change (agent_skills.go)
 		writeJSON(w, marketOut(r, v))
 	}))
 	api.HandleFunc("POST "+base+"/markets/{mid}/refresh", gate(func(w http.ResponseWriter, r *http.Request) {

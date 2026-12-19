@@ -6,7 +6,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // machO is the start of a 64-bit Mach-O program, enough for nativeExecutable.
@@ -25,8 +28,16 @@ bin_dir=$(CDPATH= cd -P -- "$(dirname -- "$entry")" && pwd)
 exec "$bin_dir/../CodexCLI.app/Contents/MacOS/codex" "$@"
 `
 
+// writeExecutable writes an executable at path and returns the path that starts it: a fake tool (a body starting with
+// #!) through fakeexe, <path>.exe on Windows (#32726).
 func writeExecutable(t *testing.T, path, body string) string {
 	t.Helper()
+	if strings.HasPrefix(body, "#!") {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return fakeexe.Write(t, path, body)
+	}
 	writeFile(t, path, body)
 	if err := os.Chmod(path, 0o755); err != nil {
 		t.Fatal(err)

@@ -1,0 +1,13 @@
+{
+  "width": 760,
+  "height": 600,
+  "libraries": {
+    "hub.get": {"value": {"stars": [{"id": "st1", "title": "Gate code", "text": "Remember the gate code 4321", "machine_id": "hub", "session_id": "main-1"}], "can_write": true}, "delayMs": 2},
+    "app.copy": null,
+    "app.open": null
+  },
+  "scenarios": {
+    "loaded": {"actions": [{"handle": "appear"}, {"advance": 20}]},
+    "dark": {"theme": "dark", "actions": [{"handle": "appear"}, {"advance": 20}]}
+  }
+}

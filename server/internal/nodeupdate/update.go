@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,7 +31,8 @@ import (
 )
 
 const (
-	MaxSize        = 256 << 20
+	// MaxSize bounds staged node executables; 512 MiB gives headroom above personad-linux-amd64 (~260 MiB).
+	MaxSize        = 512 << 20
 	MaxChunk       = proto.UploadChunkBytes
 	UploadTTL      = 10 * time.Minute
 	ConfirmTimeout = 3 * time.Minute
@@ -50,8 +52,34 @@ type Check struct {
 	// SocketHandover says this image also adopts node.sock's and runtime.sock's listeners from such an exec
 	// (PERSONA_NODE_HANDOVER_SOCKETS, node/sockkeep.go). An image without it is never handed them: it binds both anew.
 	SocketHandover bool `json:"socket_handover,omitempty"`
+	// SocketHandoverIdentity says the optional ticket can carry each socket's binding-time device and inode.
+	SocketHandoverIdentity bool `json:"socket_handover_identity,omitempty"`
+	// PTYHandover says this image lists herdr panes in its handover snapshots and takes them over from one
+	// (node/sessionhost_herdr.go). A hot exit to an image without it writes no pane: that image has no host for one.
+	PTYHandover bool `json:"pty_handover,omitempty"`
 	// AdoptionMarker says startup understands a confirmation record for an executable installed externally.
 	AdoptionMarker bool `json:"adoption_marker,omitempty"`
+	// RuntimePackages names the embedded runtime packages carried by this build (sorted, from internal/runtimepkg).
+	RuntimePackages []string `json:"runtime_packages,omitempty"`
+	// RuntimePackagesReported says this build checked its embedded runtime packages when emitting Check, so an
+	// empty RuntimePackages means none are embedded (built without go generate ./internal/runtimepkg) rather than
+	// an older build from before this field.
+	RuntimePackagesReported bool `json:"runtime_packages_reported,omitempty"`
+}
+
+// Equal reports whether c and other describe the same node-update-check response.
+func (c Check) Equal(other Check) bool {
+	return c.Version == other.Version &&
+		c.OS == other.OS &&
+		c.Arch == other.Arch &&
+		c.Program == other.Program &&
+		c.ResidentHandover == other.ResidentHandover &&
+		c.SocketHandover == other.SocketHandover &&
+		c.SocketHandoverIdentity == other.SocketHandoverIdentity &&
+		c.PTYHandover == other.PTYHandover &&
+		c.AdoptionMarker == other.AdoptionMarker &&
+		c.RuntimePackagesReported == other.RuntimePackagesReported &&
+		slices.Equal(c.RuntimePackages, other.RuntimePackages)
 }
 
 type upload struct {
@@ -77,7 +105,10 @@ type Options struct {
 	Supervised bool
 	// RequireResidentHandover rejects uploaded legacy images before installation, not after arming their watchdog.
 	RequireResidentHandover bool
-	// Signer signs each build before it runs here (nodesign: a Mac whose node has a code signing certificate set up,
+	// RequireRuntimePackages rejects replacement executables that carry no embedded runtime packages when this
+	// running build carries them (#24106).
+	RequireRuntimePackages bool
+	// Signer signs each build before it runs here (update.MacSigner: a Mac whose node has a code signing certificate set up,
 	// docs/operations/mac-node-signing.md); nil installs builds as they come.
 	Signer Signer
 	// Logf is where signing says what it did, and why a build went on ad hoc; nil is the standard logger (the node's
@@ -85,7 +116,7 @@ type Options struct {
 	Logf func(format string, args ...any)
 }
 
-// Signer signs builds with this computer's certificate (nodesign.Signer).
+// Signer signs builds with this computer's certificate (update.MacSigner).
 type Signer interface {
 	// Meets says whether path is signed as configured.
 	Meets(ctx context.Context, path string) bool
@@ -103,7 +134,7 @@ const psNoStart = "ps 读不出进程的启动时间，无法核对回滚进程�
 // windowsUnsupervised is the reason a Windows node gives when nothing declared it restarts the node: a persona-link
 // whose supervisor predates hub updates there, or a node run by hand. The hub translates it by this original text
 // (devices-deploy.node_windows_unsupervised).
-const windowsUnsupervised = "这台电脑的 Persona Link 后台服务不会替 node 接收更新：在这台电脑上重跑一次 persona-link install"
+const windowsUnsupervised = "这台电脑的 Persona Link 后台服务不会替 Persona 接收更新：在这台电脑上重跑一次 persona-link install"
 
 // Manager must be shared by all of a resident's connection-scoped Nodes.
 type Manager struct {
@@ -122,6 +153,7 @@ type Manager struct {
 	sweep                   *time.Timer
 	closed                  atomic.Bool
 	requireResidentHandover bool
+	requireRuntimePackages  bool
 	signer                  Signer
 	logf                    func(format string, args ...any)
 	// Tests can shorten deadlines without modifying the production environment.
@@ -178,23 +210,46 @@ func NewForTest(version, exe string, restart func(string), opts Options) *Manage
 	return newManager(version, exe, restart, opts)
 }
 
+func resolveExecutable(exe string) (string, error) {
+	var err error
+	if exe == "" {
+		exe, err = currentExecutable()
+	}
+	if err == nil {
+		exe, err = filepath.EvalSymlinks(exe)
+	}
+	if err == nil {
+		exe, err = filepath.Abs(exe)
+	}
+	if err != nil {
+		return "", err
+	}
+	return exe, nil
+}
+
 func newManager(version, exe string, restart func(string), opts Options) *Manager {
 	xpc := os.Getenv("XPC_SERVICE_NAME")
 	systemd := runtime.GOOS == "linux" && os.Getenv("INVOCATION_ID") != ""
 	launchd := runtime.GOOS == "darwin" && xpc != "" && xpc != "0"
-	m := &Manager{version: version, launchd: launchd, restart: restart, timeout: ConfirmTimeout, startWatch: startWatchdog, requireResidentHandover: opts.RequireResidentHandover, signer: opts.Signer, logf: opts.Logf}
+	m := &Manager{version: version, launchd: launchd, restart: restart, timeout: ConfirmTimeout, startWatch: startWatchdog, requireResidentHandover: opts.RequireResidentHandover, requireRuntimePackages: opts.RequireRuntimePackages, signer: opts.Signer, logf: opts.Logf}
+	// Resolve the running executable upfront (best-effort) so manual SIGHUP reloads can still
+	// locate and exec the replacement even when no service manager enables remote updates.
+	exe, exeErr := resolveExecutable(exe)
+	if exeErr == nil {
+		m.exe = exe
+	}
 	// A declared supervisor counts only where the detached watchdog works and the node can restart onto the new file:
 	// in place (exec) on Linux and macOS, through the supervisor's restart on Windows (Restart).
 	declared := opts.Supervised && (runtime.GOOS == "linux" || runtime.GOOS == "darwin" || runtime.GOOS == "windows")
 	if !systemd && !launchd && !declared {
-		m.reason = "常驻 node 未由 launchd/systemd 管理，无法保证失败后恢复"
+		m.reason = "Persona 后台服务未由 launchd/systemd 管理，无法保证失败后恢复"
 		if runtime.GOOS == "windows" {
 			m.reason = windowsUnsupervised
 		}
 		return m
 	}
-	// Windows has no ps: processStart reads the creation time through a process handle there.
-	if _, err := exec.LookPath("ps"); err != nil && runtime.GOOS != "windows" {
+	// Windows and macOS read process start times directly without shelling out to ps.
+	if _, err := exec.LookPath("ps"); err != nil && runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
 		m.reason = "缺少 ps，无法核对回滚进程身份"
 		return m
 	}
@@ -212,28 +267,18 @@ func newManager(version, exe string, restart func(string), opts Options) *Manage
 			return m
 		}
 	}
-	var err error
-	if exe == "" {
-		exe, err = currentExecutable()
-	}
-	if err == nil {
-		exe, err = filepath.EvalSymlinks(exe)
-	}
-	if err == nil {
-		exe, err = filepath.Abs(exe)
-	}
-	if err != nil {
-		m.reason = "无法定位常驻 node 的实际执行文件"
+	if exeErr != nil {
+		m.reason = "无法定位 Persona 后台服务的实际执行文件"
 		return m
 	}
-	m.exe = exe
+	var err error
 	m.identity, err = executableInfo(exe)
 	if err != nil {
-		m.reason = "常驻 node 的执行文件不可用"
+		m.reason = "Persona 后台服务的执行文件不可用"
 		return m
 	}
 	if restart == nil {
-		m.reason = "常驻 node 未提供进程重启入口"
+		m.reason = "Persona 后台服务未提供进程重启入口"
 		return m
 	}
 	if launchd && inAppBundle(exe) {
@@ -246,7 +291,7 @@ func newManager(version, exe string, restart func(string), opts Options) *Manage
 	}
 	f, err := os.CreateTemp(filepath.Dir(exe), ".node-update-probe-*")
 	if err != nil {
-		m.reason = "常驻 node 的执行文件目录不可写"
+		m.reason = "Persona 后台服务的执行文件目录不可写"
 		return m
 	}
 	name := f.Name()
@@ -258,7 +303,7 @@ func newManager(version, exe string, restart func(string), opts Options) *Manage
 
 func (m *Manager) Capability() (bool, string) {
 	if m == nil {
-		return false, "当前连接使用临时 node，请先安装常驻 node 服务"
+		return false, "当前连接使用临时启动的 Persona，请先安装 Persona 后台服务"
 	}
 	return m.reason == "", m.reason
 }
@@ -390,7 +435,7 @@ func (m *Manager) Commit(ctx context.Context, id string, idle func() error) (pro
 	if err := update.CheckReplace(m.exe, u.Path); err != nil {
 		return proto.NodeUpdateCommitResult{}, err
 	}
-	check, err := validateReplacement(ctx, u.Path, u.Spec, m.requireResidentHandover)
+	check, err := validateReplacement(ctx, u.Path, u.Spec, m.requireResidentHandover, m.requireRuntimePackages)
 	if err != nil {
 		return proto.NodeUpdateCommitResult{}, err
 	}
@@ -950,7 +995,7 @@ func (m *Manager) armSweepLocked() {
 	})
 }
 
-func validateReplacement(ctx context.Context, path string, spec proto.NodeUpdateBeginParams, requireHandover bool) (Check, error) {
+func validateReplacement(ctx context.Context, path string, spec proto.NodeUpdateBeginParams, requireHandover, requireRuntimePackages bool) (Check, error) {
 	if err := ctx.Err(); err != nil {
 		return Check{}, err
 	}
@@ -982,12 +1027,32 @@ func validateReplacement(ctx context.Context, path string, spec proto.NodeUpdate
 	if err := os.Chmod(path, 0o755); err != nil {
 		return Check{}, err
 	}
-	return selfCheck(ctx, path, spec, requireHandover)
+	return selfCheck(ctx, path, spec, requireHandover, requireRuntimePackages)
+}
+
+// CheckReplacementRuntimePackages refuses a replacement executable that carries no embedded runtime packages when
+// required is true (the currently running build carries embedded runtime packages). Newer replacements declare
+// RuntimePackagesReported in node-update-check; older builds that omit the field are checked via update.CheckRuntimePackages
+// so valid older releases still pass while empty-dist builds are rejected (#24106).
+func CheckReplacementRuntimePackages(path string, check Check, required bool) error {
+	if !required {
+		return nil
+	}
+	if check.RuntimePackagesReported {
+		if len(check.RuntimePackages) == 0 {
+			return errors.New("node executable carries no embedded runtime packages (built without go generate ./internal/runtimepkg)")
+		}
+		return nil
+	}
+	if len(check.RuntimePackages) > 0 {
+		return nil
+	}
+	return update.CheckRuntimePackages(path, "node executable")
 }
 
 // selfCheck runs path's node-update-check: it must start here and say the target version, this platform and, when
-// required, the listener handover.
-func selfCheck(ctx context.Context, path string, spec proto.NodeUpdateBeginParams, requireHandover bool) (Check, error) {
+// required, the listener handover and embedded runtime packages.
+func selfCheck(ctx context.Context, path string, spec proto.NodeUpdateBeginParams, requireHandover, requireRuntimePackages bool) (Check, error) {
 	check, err := runCheck(ctx, path)
 	if err != nil {
 		return Check{}, err
@@ -997,6 +1062,9 @@ func selfCheck(ctx context.Context, path string, spec proto.NodeUpdateBeginParam
 	}
 	if requireHandover && !check.ResidentHandover {
 		return Check{}, errors.New("node executable does not support resident listener handover")
+	}
+	if err := CheckReplacementRuntimePackages(path, check, requireRuntimePackages); err != nil {
+		return Check{}, err
 	}
 	return check, syncFile(path)
 }
@@ -1107,6 +1175,16 @@ func renameStill(src, dst, want string) error {
 	}
 	return replaceFile(src, dst)
 }
+
+// ReplaceProgram puts src at dst, a program file that may be running, for an install outside this package's update
+// protocol: a tailcat upload (internal/tunnel). Linux and macOS replace a running program's file in one rename.
+// Windows refuses that (#32712), so there dst moves aside to a retired name first, as an update does; the retired
+// files earlier replacements left in dst's folder are deleted first, and the node's next start deletes this one.
+func ReplaceProgram(src, dst string) error {
+	removeRetired(filepath.Dir(dst))
+	return replaceFile(src, dst)
+}
+
 func copyFile(src, dst string) (err error) {
 	in, err := os.Open(src)
 	if err != nil {

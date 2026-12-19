@@ -2,7 +2,6 @@ package rpc
 
 import (
 	"context"
-	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -24,9 +23,7 @@ func TestBulkGetsATurnDuringSustainedTraffic(t *testing.T) {
 				}
 				batch, _ := lw.fillLocked(nil, nil, now)
 				frames, _ := heads(t, batch)
-				if count == 8 && (len(frames) == 0 || frames[0].lane != LaneControl) {
-					t.Fatal("control no longer has first choice")
-				}
+				require(t, count != 8 || len(frames) != 0 && frames[0].lane == LaneControl, "control no longer has first choice")
 				for _, frame := range frames {
 					if frame.lane == LaneBulk {
 						return
@@ -58,9 +55,7 @@ func TestFramedPingCountsOnlyProgressThroughEarlierTraffic(t *testing.T) {
 				lw.start()
 				defer p.Close(ErrClosed)
 				// Four uncredited frames reach the transport, which may buffer them ahead of the ping.
-				if err := p.Notify("session.changed", strings.Repeat("x", 3*framePayloadMax)); err != nil {
-					t.Fatal(err)
-				}
+				requireOK(t, p.Notify("session.changed", strings.Repeat("x", 3*framePayloadMax)))
 				ack := func(seq uint64) {
 					if err := lw.acked(seq, clockMS(time.Now())); err != nil {
 						t.Error(err)
@@ -72,16 +67,11 @@ func TestFramedPingCountsOnlyProgressThroughEarlierTraffic(t *testing.T) {
 				if tc.during != 0 {
 					time.AfterFunc(4*time.Second, func() { ack(tc.during) })
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
+				ctx := testTimeout(t, 5*time.Second)
 				err := p.Call(ctx, "ping", nil, nil)
-				if !errors.Is(err, context.DeadlineExceeded) {
-					t.Fatalf("ping = %v", err)
-				}
+				requireErrorIs(t, err, context.DeadlineExceeded)
 				remaining, delayed := WriteDelayRemaining(err)
-				if delayed != tc.wantDelayed || delayed && remaining != time.Second {
-					t.Fatalf("remaining = %s, delayed = %v, want delayed = %v", remaining, delayed, tc.wantDelayed)
-				}
+				require(t, !(delayed != tc.wantDelayed || delayed && remaining != time.Second), "remaining = %s, delayed = %v, want delayed = %v", remaining, delayed, tc.wantDelayed)
 			})
 		})
 	}

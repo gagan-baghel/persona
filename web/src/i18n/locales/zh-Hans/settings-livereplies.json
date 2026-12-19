@@ -3,7 +3,7 @@
   "label": "在 Claude 输出时实时发送回复",
   "detail_on": "网页端及 iPhone、Mac 上的 App 将逐行接收回复，更快看到输出内容",
   "detail_off": "待 Claude 保存回复后再完整显示",
-  "footer": "开启后，Persona 在这台电脑上启动的 Claude Code 会话会在生成回复时实时发送，网页端以及 iPhone 和 Mac 上的 Persona App 都能更快看到内容；代价是本机终端中的回复会按块（一次数行）而非逐字显示。此开关保存在 hub 上，不会修改 ~/.claude/settings.json；若开启了上方的「同时修改所有在线机器」，其他在线电脑也会同步更改。更改仅对之后启动的新会话生效，运行中的会话需待 Claude 重启后才会生效。",
+  "footer": "开启后，Persona 在这台电脑上启动的 Claude Code 会话会在生成回复时实时发送，网页端以及 iPhone 和 Mac 上的 Persona App 都能更快看到内容；代价是本机终端中的回复会按块（一次数行）而非逐字显示。此开关保存在 Persona 服务器上，不会修改 ~/.claude/settings.json；若开启了上方的「同时修改所有在线机器」，其他在线电脑也会同步更改。更改仅对之后启动的新会话生效，运行中的会话需待 Claude 重启后才会生效。",
   "load_failed": "无法读取这台电脑的设置：{error}",
   "retry": "重试",
   "toast_value": "{title}：{value} · {summary}",

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -107,15 +108,13 @@ func sameTodoCompletion(current Todo, completed todoCompletion) bool {
 		sameTime(current.ReopenedAt, completed.reopenedAt)
 }
 
-// autoSeeAcceptedTodo settles an accepted autonomous to-do when todos_v2 is enabled (#14639, #16098):
+// autoSeeAcceptedTodo settles an accepted autonomous to-do (#14639, #16098):
 // it sets seen_at on the to-do and marks its finished linked worker sessions as read according to
-// todos_v2_auto_seen ("off", "subtasks", or "all_autonomous").
-// Never applies when todos_v2 is off, mode is "off", mode is "subtasks" on a top-level to-do,
-// audience != autonomous, user_check is true, outcome != done,
-// or the owner called Undo in this completion round (DELETE /api/v1/todos/{id}/seen -> AutoSeenUndone == true).
+// todos_v2_auto_seen ("off", "subtasks", or "all_autonomous"). The to-do must be done in the current
+// completion round, with no user check or Undo for that round.
 func (s *Service) autoSeeAcceptedTodo(ctx context.Context, completed todoCompletion, outcome string, userCheck bool) {
 	cfg := s.settings(ctx)
-	if userCheck || outcome != outcomeDone || !cfg.todosV2On() {
+	if userCheck || outcome != outcomeDone {
 		return
 	}
 	mode := cfg.todosV2AutoSeenMode()
@@ -177,38 +176,41 @@ func workerSessionFinishedForAutoSeen(c proto.Session) bool {
 	if c.State == proto.StateWorking || c.State == proto.StateNeedsYou {
 		return false
 	}
-	if c.BackgroundWorking {
-		return false
-	}
-	return true
+	return !c.BackgroundWorking
 }
 
 func (s *Service) todoSeenRoutes() {
-	register := func(method string, seen bool) {
+	register := func(method, task string, seen bool) {
 		// PUT /api/v1/todos/{id}/seen: the owner saw it (Got it, or its detail opened); DELETE: Undo.
-		s.handle(method+" /api/v1/todos/{id}/seen", func(w http.ResponseWriter, r *http.Request) {
+		s.handleTodoAndTask(method+" /api/v1/todos/{id}/seen", task, func(w http.ResponseWriter, r *http.Request) {
 			if !fullRole(r) {
 				apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot modify todos"))
 				return
 			}
-			if err := s.ensureTodosLoaded(r.Context()); err != nil {
-				apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+			if !s.todosReadable(r.Context(), w) {
 				return
 			}
 			ctx, id := r.Context(), r.PathValue("id")
-			observation := s.observeTodoWrite(ctx, id, "", false)
+			var observation *todoWriteObservation
+			if !taskItemRequest(r) {
+				observation = s.observeTodoWrite(ctx, id, "", false)
+			}
 			t, err := s.seeTodo(ctx, id, seen)
 			if errors.Is(err, db.ErrTodoNotFound) {
-				apierr.Write(w, http.StatusNotFound, errors.New("todo not found"))
+				writeTaskItemNotFound(w, r)
 				return
 			}
 			if err != nil {
 				apierr.Write(w, http.StatusInternalServerError, err)
 				return
 			}
+			if taskItemRequest(r) {
+				s.writeTaskReply(w, t)
+				return
+			}
 			apierr.WriteJSON(w, s.todoWriteReply(ctx, id, observation, &t))
 		})
 	}
-	register("PUT", true)
-	register("DELETE", false)
+	register("PUT", assistantwire.RouteTaskSeen, true)
+	register("DELETE", assistantwire.RouteTaskUnsee, false)
 }

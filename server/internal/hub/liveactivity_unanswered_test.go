@@ -167,7 +167,8 @@ func TestLiveActivityRefusalLogResumesAfterRecovery(t *testing.T) {
 			if got := fleetStarts(sink); got != i+1 {
 				t.Fatalf("episode %d after cooldown: %d starts, want %d", i+1, got, i+1)
 			}
-			if got := strings.Count(logs.String(), "live activity start refused:"); got != wantLogs {
+			// The refusal lines name the phone by its traffic identity.
+			if got := strings.Count(logs.String(), trafficIdentity("phone")); got != wantLogs {
 				t.Errorf("episode %d: %d refusal logs, want %d", i+1, got, wantLogs)
 			}
 			if i == 2 {

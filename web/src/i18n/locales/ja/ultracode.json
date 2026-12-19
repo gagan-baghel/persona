@@ -9,7 +9,7 @@
   "reopen": "再びオン",
   "dismiss": "閉じる",
   "version_low": "このコンピュータの Claude Code は {version} です。ultracode には {min} 以降が必要です",
-  "node_outdated": "このマシンの personad が古いため、ultracode に対応していません。node を更新してください",
+  "node_outdated": "このコンピューターの Persona が古いため、ultracode に対応していません。先に更新してください",
   "unsupported": "このセッションでは ultracode を使えません",
   "failed": "ultracode を切り替えられませんでした：{error}",
   "dismiss_failed": "通知を閉じられませんでした：{error}",

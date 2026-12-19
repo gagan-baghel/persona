@@ -303,7 +303,7 @@ func TestCodexSkillCatalogToTypedTurnAndSteer(t *testing.T) {
 	}
 	p, c, f := newFakeCodex(t, n, cwd)
 	p.id, c.threadID = testThread, testThread
-	n.procs[testThread] = p
+	n.processes.Register(testThread, "", p)
 	file := filepath.Join(cwd, ".agents", "skills", "review", "SKILL.md")
 	writeFile(t, file, "---\nname: review\ndescription: Review\n---\nInstructions\n")
 	f.results["skills/list"] = map[string]any{"data": []any{map[string]any{"cwd": cwd, "skills": []any{

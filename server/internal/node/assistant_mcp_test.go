@@ -9,17 +9,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 func writeFakeMCPBin(t *testing.T, dir, name, helpOut string) string {
 	t.Helper()
-	bin := filepath.Join(dir, name)
-	script := "#!/bin/sh\necho " + shellQuote(helpOut) + "\n"
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return bin
+	return fakeexe.Write(t, filepath.Join(dir, name), "#!/bin/sh\necho "+shellQuote(helpOut)+"\n") // <name>.exe on Windows (#32726)
 }
 
 // exampleMCP is an extension's MCP server as the hub hands it over (mcp_servers).
@@ -33,6 +30,72 @@ func TestAssistantMCPServersNone(t *testing.T) {
 	servers, allow, deny := assistantMCPServers(nil)
 	if len(servers) != 0 || allow != nil || deny != nil {
 		t.Fatalf("got %v / %v / %v", servers, allow, deny)
+	}
+}
+
+func TestPreparedCustomMCPUsesPrivateLaunchConfig(t *testing.T) {
+	n, _ := testNode(t)
+	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
+	assistantMCPTestCache(t)
+	bin := writeFakeMCPBin(t, t.TempDir(), "example-agent", "Usage: example-agent mcp-server --control")
+	t.Setenv("PERSONA_EXAMPLE_AGENT", bin)
+	n.setPolicy(proto.AssistantLark{MCPServers: []proto.AssistantMCPServer{exampleMCP()}}, time.Now().Add(time.Hour))
+	const dir = ".persona/assistant"
+	mounts := assistantwire.AssistantMCPMounts{Revision: "fixture", Servers: []assistantwire.MCPServerMount{
+		{Name: "custom-stdio", Command: "example-mcp", Env: map[string]string{"API_TOKEN": "fixture-value"}},
+		{Name: "custom-http", URL: "https://example.com/mcp?key=fixture-value"},
+		{Name: "custom-plain", Command: "example-mcp"},
+		{Name: "example", Command: "must-not-use-extension-name"},
+	}, ExtensionPins: []assistantwire.ExtensionMCPPin{{ExtensionID: "example", Name: "example", Mode: assistantwire.CapabilityFolded}}}
+	out, err := n.handle(t.Context(), "assistant.prepare", mustJSON(map[string]any{"dir": dir, "mcp_mounts": mounts}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cwd := out.(map[string]any)["cwd"].(string)
+	installed := n.preparedMCPMounts(cwd)
+	flags, private := n.claudeAssistantMCPFlags("fixture", cwd, false, "", false, installed, false)
+	if !private {
+		t.Fatal("credential-bearing MCP flags must use a private config")
+	}
+	flags, cleanup, err := privateAssistantMCPFlags(flags)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	if strings.Contains(strings.Join(flags, " "), "fixture-value") {
+		t.Fatal("a credential reached the command line")
+	}
+	file := mcpFlag(t, flags, "--mcp-config")
+	content, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Servers map[string]struct {
+			Env map[string]string
+			URL string
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(content, &cfg); err != nil || len(cfg.Servers) != 4 || cfg.Servers["custom-stdio"].Env["API_TOKEN"] != "fixture-value" ||
+		cfg.Servers["custom-http"].URL != mounts.Servers[1].URL || strings.Contains(string(content), `"env":null`) {
+		t.Fatal("the prepared launch did not combine the built-in and custom registrations or withheld the wrong servers")
+	}
+	cleanup()
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatal("the launch config was not cleaned up")
+	}
+	for _, restrictions := range []struct {
+		toolSet string
+		inbox   bool
+	}{{toolSet: "supervise"}, {inbox: true}} {
+		flags, private := n.claudeAssistantMCPFlags("fixture", cwd, false, restrictions.toolSet, restrictions.inbox, installed, false)
+		if private || strings.Contains(strings.Join(flags, " "), "custom-stdio") {
+			t.Fatal("a restricted conversation received custom mounts")
+		}
+	}
+	prepareAssistantForTest(t, n, dir, nil, nil)
+	if n.preparedMCPMounts(cwd).Revision != "" {
+		t.Fatal("a later prepare without mounts retained old credentials")
 	}
 }
 
@@ -147,7 +210,7 @@ func TestClaudeAssistantMCPAndToolsWiring(t *testing.T) {
 	n, _ := testNode(t)
 	bin := writeFakeMCPBin(t, t.TempDir(), "example-agent", "Usage: example-agent mcp-server --control")
 	t.Setenv("PERSONA_EXAMPLE_AGENT", bin)
-	n.larkCfg, n.larkCfgAt = proto.AssistantLark{MCPServers: []proto.AssistantMCPServer{exampleMCP()}}, time.Now().Add(time.Hour)
+	n.setPolicy(proto.AssistantLark{MCPServers: []proto.AssistantMCPServer{exampleMCP()}}, time.Now().Add(time.Hour))
 
 	servers := func(mcpJSON string) map[string]map[string]any {
 		var cfg struct {

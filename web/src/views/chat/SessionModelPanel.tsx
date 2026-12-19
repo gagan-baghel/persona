@@ -68,7 +68,12 @@ export function SessionModelPanel({ session, displayModel, anchor, onClose }: { 
     },
     [],
   );
-  const quotas = usePanelQuotas(mid, providers, launchers);
+  const [inspected, setInspected] = useState<PanelConfig | null>(null);
+  const handleInspect = useCallback((config: PanelConfig | null, _view: "models" | "routes", display?: PanelConfig | null) => {
+    const next = display === undefined ? (config?.model ? config : null) : display;
+    setInspected((prev) => (prev?.provider === next?.provider && prev?.model === next?.model ? prev : next));
+  }, []);
+  const quotas = usePanelQuotas(mid, providers, launchers, [inspected, state.current]);
 
   const listOf = (name: string) => listEntry(name).list;
   // the engine a launcher step moves the conversation to, when it is the other one (drawn on the pending switch at once)
@@ -127,10 +132,12 @@ export function SessionModelPanel({ session, displayModel, anchor, onClose }: { 
         providers={providers}
         state={state}
         scope="agent"
+        machineId={mid}
         onPick={onPick}
         onApplyCurrent={onApplyCurrent}
         onReload={onReload}
         onForget={onForget}
+        onInspect={handleInspect}
         quotas={quotas}
         currentExtra={ultracode ? <UltracodeSwitchRow session={session} /> : undefined}
         held={asking}

@@ -25,7 +25,8 @@ import java.time.Instant
 class AssistantEntriesFixtureTest(private val name: String, private val fixture: FixtureReader.Case) {
     @Test fun splits() {
         val input = fixture.value.getValue("input").jsonObject
-        val expected = fixture.value.getValue("expected").jsonObject
+        val shared = fixture.value.getValue("expected").jsonObject
+        val expected = JsonObject(shared + (shared["android"] as? JsonObject).orEmpty())
         val todos = input.list<Todo>("todos")
         val got = assistantEntries(
             conversation = input.getValue("conversation").jsonPrimitive.content,
@@ -37,8 +38,10 @@ class AssistantEntriesFixtureTest(private val name: String, private val fixture:
             feed = input.list<FeedItem>("feed"),
             now = Instant.parse(input.getValue("now").jsonPrimitive.content).toEpochMilli(),
         )
+        val expectedParked = expected.optionalKeys("web_parked")
         assertEquals(name, expected.keys("needs_you"), got.needsYou.map { it.key })
-        assertEquals(name, expected.keys("running"), got.running.map { it.key })
+        assertEquals(name, expected.keys("running").filterNot { it in expectedParked }, got.running.map { it.key })
+        assertEquals(name, expectedParked, got.parked.map { it.key })
         assertEquals(name, expected.keys("shelved"), got.shelved.map { it.key })
         // Finished (#10922): what the conversation handed out that finished in the last 24 hours, newest first, and which
         // of them nobody has opened since (drawn as new)
@@ -62,7 +65,7 @@ class AssistantEntriesFixtureTest(private val name: String, private val fixture:
             if (name == "external_wait_without_background_keeps_clock") assertTrue(name, (row as RunningEntry.Task).waiting)
         }
         // one entry each, and no agent of a listed task on its own
-        val keys = got.needsYou.map { it.key } + got.running.map { it.key } + got.shelved.map { it.key } + got.finished.map { it.key }
+        val keys = got.needsYou.map { it.key } + got.running.map { it.key } + got.parked.map { it.key } + got.shelved.map { it.key } + got.finished.map { it.key }
         assertEquals(name, keys.size, keys.toSet().size)
         val taskAgents = todos.filter { !it.isDone && "task:${it.id}" in keys }
             .flatMap { t -> t.activeAgents.map { "agent:${it.machineId}/${it.sessionId}" } }.toSet()

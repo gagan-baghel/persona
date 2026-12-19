@@ -86,8 +86,10 @@ private struct StarredMessageRow: View {
                 .markdownTheme(.persona)
                 .accessibilityIdentifier("starred-snapshot-text")
             if hasLongText {
-                Button(expanded ? String(localized: "Show Less") : String(localized: "Show More")) { expanded.toggle() }
-                    .buttonStyle(.borderless)
+                // The shared Full Text fold (3.10.1 `.full`, #23900).
+                DisclosureButton(kind: .full, open: expanded, identifier: "starred-snapshot-fold") {
+                    withAnimation(Theme.Motion.standard) { expanded.toggle() }
+                }
             }
             if let omitted = star.omitted_chars, omitted > 0 {
                 Text("\(omitted) additional characters")
@@ -127,7 +129,7 @@ private struct StarredMessageRow: View {
             .accessibilityIdentifier("starred-open-original")
         }
         Button {
-            UIPasteboard.general.string = star.text
+            RichClipboard.copyMarkdown(star.text)
             model.toast = Toast(String(localized: "Copied [Selected Messages]"), style: .success)
         } label: { Text("Copy").lineLimit(1) }
         .accessibilityIdentifier("starred-copy")

@@ -23,7 +23,7 @@ func TestHubPersonaSettingsStampsDecisionClass(t *testing.T) {
 	args, _ := json.Marshal(map[string]any{
 		"action": "set",
 		"key":    pushGradingSelfSettingKey,
-		"value":  true,
+		"value":  false,
 	})
 	if _, err := h.toolPersonaSettings(ctx, "assistant", m, "conv1", args, nil); err != nil {
 		t.Fatalf("notifications.low_distraction: %v", err)

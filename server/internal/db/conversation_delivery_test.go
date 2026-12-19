@@ -1,11 +1,16 @@
 package db
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Simulate the already-persisted epoch-3 lost-reply / epoch-4 recovery state.
@@ -334,5 +339,117 @@ func TestActivationRefusesLegacyUnresolvedSourceAndUnknownIdentityStaysBlocked(t
 	c, _ := d.LogicalConversation(ctx, "root-machine", "root-chat")
 	if c.Epoch != 1 || c.Switch.Phase != "prepared" {
 		t.Fatalf("blocked activation changed root: %+v", c)
+	}
+}
+
+// A read path that records a segment's source history (ObserveConversationSource) holds a conversation's row for a
+// moment, and the conversation-origins backfill does that while a drain delivers. The drain's claim and its receipt
+// wait that moment out instead of giving up: the receipt runs after the message reached the node, and a refused
+// receipt left a delivered message unconfirmed and the conversation busy until a sweep reconciled it. A holder that
+// keeps the row past the wait still gets the row-lock refusal, which is busy to every caller; every other path keeps
+// NOWAIT.
+func TestConversationDeliveryWaitsOutAShortRowLock(t *testing.T) {
+	d, url := historyDB(t)
+	ctx := t.Context()
+	if err := d.AdoptConversation(ctx, "root", "chat", "s1", "claude", "h1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.EnqueueConversationInput(ctx, "root", "chat", "one", 1, json.RawMessage(`{"text":"one"}`)); err != nil {
+		t.Fatal(err)
+	}
+	observer, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close(context.Background())
+	// hold takes the conversation's row as ObserveConversationSource does.
+	hold := func() pgx.Tx {
+		t.Helper()
+		tx, err := observer.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var epoch int64
+		if err := tx.QueryRow(ctx, `SELECT epoch FROM logical_conversations WHERE machine_id='root' AND session_id='chat' FOR UPDATE NOWAIT`).Scan(&epoch); err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	}
+	// releaseOnceWaiting commits tx as soon as another session waits for a lock; done reports an early end.
+	releaseOnceWaiting := func(tx pgx.Tx, done <-chan error) {
+		t.Helper()
+		tick := time.NewTicker(5 * time.Millisecond)
+		defer tick.Stop()
+		limit := time.NewTimer(deliveryLockWait / 2)
+		defer limit.Stop()
+		for {
+			select {
+			case err := <-done:
+				t.Fatalf("delivery ended before waiting for the row: %v", err)
+			case <-tick.C:
+				var waiting int
+				if err := tx.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock'`).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				if waiting > 0 {
+					if err := tx.Commit(ctx); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+			case <-limit.C:
+				t.Fatal("delivery never waited for the held row")
+			}
+		}
+	}
+
+	tx := hold()
+	if err := d.ObserveConversationSource(ctx, "root", "chat", "h2"); !errors.Is(err, ErrConversationRowLocked) || !errors.Is(err, ErrConversationSwitchBusy) || !strings.Contains(err.Error(), "locked") {
+		t.Fatalf("a read path's NOWAIT on a held row = %v, want the row-lock refusal at once", err)
+	}
+	claimed := make(chan *ConversationInput, 1)
+	claimErr := make(chan error, 1)
+	go func() {
+		row, err := d.ClaimConversationInput(ctx, "root", "chat", 1)
+		if err != nil {
+			claimErr <- err
+			return
+		}
+		claimed <- row
+	}()
+	releaseOnceWaiting(tx, claimErr)
+	var row *ConversationInput
+	select {
+	case row = <-claimed:
+	case err := <-claimErr:
+		t.Fatalf("claim gave up behind a short row lock: %v", err)
+	}
+	if row == nil || row.ClientMsgID != "one" || row.State != "sending" {
+		t.Fatalf("claim behind a short row lock = %+v", row)
+	}
+
+	tx = hold()
+	resolved := make(chan error, 1)
+	go func() { resolved <- d.ResolveClaimedConversationDelivery(ctx, "root", "chat", 1, *row, "", "accepted") }()
+	waiting := make(chan error)
+	releaseOnceWaiting(tx, waiting)
+	if err := <-resolved; err != nil {
+		t.Fatalf("receipt gave up behind a short row lock: %v", err)
+	}
+	if pending, err := d.ConversationInputPending(ctx, "root", "chat"); err != nil || pending {
+		t.Fatalf("delivered input still pending after its receipt: %v %v", pending, err)
+	}
+
+	// A holder that outlasts the wait: the claim is refused as a row-lock conflict, which callers treat as busy.
+	if err := d.EnqueueConversationInput(ctx, "root", "chat", "two", 1, json.RawMessage(`{"text":"two"}`)); err != nil {
+		t.Fatal(err)
+	}
+	tx = hold()
+	_, err = d.ClaimConversationInput(ctx, "root", "chat", 1)
+	if !errors.Is(err, ErrConversationRowLocked) || !errors.Is(err, ErrConversationSwitchBusy) {
+		t.Fatalf("claim behind a long row lock = %v, want the row-lock refusal", err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
 	}
 }

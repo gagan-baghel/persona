@@ -167,16 +167,16 @@ var (
 // tomlTopLevel reads the top-level `key = value` lines (before the first table) whose value is a string or a bool.
 func tomlTopLevel(text string) map[string]any {
 	out := map[string]any{}
-	for _, line := range strings.Split(text, "\n") {
-		if tomlTable.MatchString(line) {
+	lines := strings.Split(text, "\n")
+	for _, l := range tomlScan(lines) {
+		if l.header {
 			break
 		}
-		m := tomlKV.FindStringSubmatch(line)
-		if m == nil {
+		if l.inner || l.key == "" || strings.Contains(l.key, ".") {
 			continue
 		}
-		if v, ok := tomlScalar(m[2]); ok {
-			out[m[1]] = v
+		if v, ok := tomlScalar(l.value); ok {
+			out[l.key] = v
 		}
 	}
 	return out
@@ -187,6 +187,9 @@ func tomlScalar(raw string) (any, bool) {
 	raw = strings.TrimSpace(raw)
 	switch {
 	case strings.HasPrefix(raw, `"`):
+		if strings.HasPrefix(raw, `"""`) {
+			return nil, false
+		}
 		var b strings.Builder
 		for i := 1; i < len(raw); i++ {
 			c := raw[i]
@@ -209,6 +212,9 @@ func tomlScalar(raw string) (any, bool) {
 		}
 		return nil, false
 	case strings.HasPrefix(raw, `'`):
+		if strings.HasPrefix(raw, `'''`) {
+			return nil, false
+		}
 		if j := strings.Index(raw[1:], `'`); j >= 0 {
 			return raw[1 : 1+j], true
 		}
@@ -236,28 +242,34 @@ func tomlValue(v any) string {
 // after the last top-level line, before the first table.
 func tomlSet(text, key string, value any) string {
 	lines := strings.Split(text, "\n")
+	scan := tomlScan(lines)
 	end := len(lines) // first table header
-	for i, l := range lines {
-		if tomlTable.MatchString(l) {
+	for i, l := range scan {
+		if l.header {
 			end = i
 			break
 		}
 	}
 	remove := value == nil || value == ""
 	for i := 0; i < end; i++ {
-		if m := tomlKV.FindStringSubmatch(lines[i]); m != nil && m[1] == key {
-			if remove {
-				return strings.Join(append(lines[:i:i], lines[i+1:]...), "\n")
-			}
-			lines[i] = key + " = " + tomlValue(value)
-			return strings.Join(lines, "\n")
+		if scan[i].inner || scan[i].key != key {
+			continue
 		}
+		valEnd := i + 1
+		for valEnd < len(lines) && scan[valEnd].inner {
+			valEnd++
+		}
+		if remove {
+			return strings.Join(append(lines[:i:i], lines[valEnd:]...), "\n")
+		}
+		out := append(append(append([]string{}, lines[:i]...), key+" = "+tomlValue(value)), lines[valEnd:]...)
+		return strings.Join(out, "\n")
 	}
 	if remove {
 		return text
 	}
 	at := end // after the last non-blank top-level line, so a blank line before the first table stays
-	for at > 0 && strings.TrimSpace(lines[at-1]) == "" {
+	for at > 0 && strings.TrimSpace(lines[at-1]) == "" && !scan[at-1].inner {
 		at--
 	}
 	line := key + " = " + tomlValue(value)

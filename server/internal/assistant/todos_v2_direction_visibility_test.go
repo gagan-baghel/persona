@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -5,223 +7,43 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestTodosV2DirectionVisibilityPrecedenceAndInheritance(t *testing.T) {
 	base := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
-	directions := map[string]string{
-		"dir_a": "Alpha",
-		"dir_b": "Beta",
-		"dir_c": "Gamma",
-	}
-
+	directions := map[string]string{"dir_a": "Alpha", "dir_b": "Beta", "dir_c": "Gamma"}
 	items := []listedTodo{
-		// 1. Explicit direction_id wins over supervisor, origin, and parent.
-		{
-			Todo: Todo{
-				ID:          "explicit_wins",
-				DirectionID: " dir_c ",
-				Supervision: &Supervision{Supervisor: "dir_a"},
-				Origin:      "dir_b",
-				PartOf:      "sup_parent",
-				CreatedAt:   base,
-			},
-		},
-		// 2. supervision.supervisor (in directions) wins over origin (in directions) and parent.
-		{
-			Todo: Todo{
-				ID:          "sup_wins",
-				Supervision: &Supervision{Supervisor: "dir_a"},
-				Origin:      "dir_b",
-				PartOf:      "origin_parent",
-				CreatedAt:   base,
-			},
-		},
-		// 3. origin (in directions) wins over parent when supervisor is unset or unknown.
-		{
-			Todo: Todo{
-				ID:          "origin_wins",
-				Supervision: &Supervision{Supervisor: "conv_main"},
-				Origin:      "dir_b",
-				PartOf:      "sup_parent",
-				CreatedAt:   base,
-			},
-		},
-		// Ancestors for step 4.
-		{
-			Todo: Todo{
-				ID:          "sup_parent",
-				Supervision: &Supervision{Supervisor: "dir_a"},
-				CreatedAt:   base,
-			},
-		},
-		{
-			Todo: Todo{
-				ID:        "origin_parent",
-				Origin:    "dir_b",
-				CreatedAt: base,
-			},
-		},
-		// 4. Multi-level part_of ancestor chain inheritance.
-		{
-			Todo: Todo{
-				ID:        "mid_undirected",
-				PartOf:    "sup_parent",
-				CreatedAt: base,
-			},
-		},
-		{
-			Todo: Todo{
-				ID:        "leaf_inherited",
-				PartOf:    "mid_undirected",
-				CreatedAt: base,
-			},
-		},
-		// 4b. Cycle safety: undirected cycle stays empty.
-		{
-			Todo: Todo{
-				ID:        "cyc_empty_a",
-				PartOf:    "cyc_empty_b",
-				CreatedAt: base,
-			},
-		},
-		{
-			Todo: Todo{
-				ID:        "cyc_empty_b",
-				PartOf:    "cyc_empty_a",
-				CreatedAt: base,
-			},
-		},
-		// 4c. Cycle safety: directed cycle propagates without looping.
-		{
-			Todo: Todo{
-				ID:          "cyc_dir_a",
-				DirectionID: "dir_a",
-				PartOf:      "cyc_dir_b",
-				CreatedAt:   base,
-			},
-		},
-		{
-			Todo: Todo{
-				ID:        "cyc_dir_b",
-				PartOf:    "cyc_dir_a",
-				CreatedAt: base,
-			},
-		},
-		// 5a. Unanimous subtree child fallback for umbrella parent + propagation to undirected sibling.
-		{
-			Todo: Todo{
-				ID:        "umbrella_unanimous",
-				CreatedAt: base,
-			},
-		},
-		{
-			Todo: Todo{
-				ID:          "umbrella_child_1",
-				PartOf:      "umbrella_unanimous",
-				Supervision: &Supervision{Supervisor: "dir_b"},
-				CreatedAt:   base,
-			},
-		},
-		{
-			Todo: Todo{
-				ID:        "umbrella_child_2",
-				PartOf:    "umbrella_unanimous",
-				Origin:    "dir_b",
-				CreatedAt: base,
-			},
-		},
-		{
-			Todo: Todo{
-				ID:        "umbrella_sibling_undirected",
-				PartOf:    "umbrella_unanimous",
-				CreatedAt: base,
-			},
-		},
-		{
-			Todo: Todo{
-				ID:        "umbrella_grandchild_undirected",
-				PartOf:    "umbrella_sibling_undirected",
-				CreatedAt: base,
-			},
-		},
-		// 5b. Multi-direction children leave umbrella parent and undirected siblings empty.
-		{
-			Todo: Todo{
-				ID:        "umbrella_mixed",
-				CreatedAt: base,
-			},
-		},
-		{
-			Todo: Todo{
-				ID:          "mixed_child_a",
-				PartOf:      "umbrella_mixed",
-				DirectionID: "dir_a",
-				CreatedAt:   base,
-			},
-		},
-		{
-			Todo: Todo{
-				ID:          "mixed_child_b",
-				PartOf:      "umbrella_mixed",
-				DirectionID: "dir_b",
-				CreatedAt:   base,
-			},
-		},
-		{
-			Todo: Todo{
-				ID:        "mixed_sibling_undirected",
-				PartOf:    "umbrella_mixed",
-				CreatedAt: base,
-			},
-		},
-		// 5c. Child with explicit direction NOT in directions map must not trigger umbrella fallback.
-		{
-			Todo: Todo{
-				ID:        "umbrella_unknown_dir",
-				CreatedAt: base,
-			},
-		},
-		{
-			Todo: Todo{
-				ID:          "unknown_dir_child",
-				PartOf:      "umbrella_unknown_dir",
-				DirectionID: "dir_unlisted",
-				CreatedAt:   base,
-			},
-		},
+		{Todo: Todo{ID: "explicit_wins", DirectionID: " dir_c ", Supervision: &Supervision{Supervisor: "dir_a"}, Origin: "dir_b", PartOf: "sup_parent", CreatedAt: base}},
+		{Todo: Todo{ID: "sup_wins", Supervision: &Supervision{Supervisor: "dir_a"}, Origin: "dir_b", PartOf: "origin_parent", CreatedAt: base}},
+		{Todo: Todo{ID: "origin_wins", Supervision: &Supervision{Supervisor: "conv_main"}, Origin: "dir_b", PartOf: "sup_parent", CreatedAt: base}},
+		{Todo: Todo{ID: "sup_parent", Supervision: &Supervision{Supervisor: "dir_a"}, CreatedAt: base}}, {Todo: Todo{ID: "origin_parent", Origin: "dir_b", CreatedAt: base}},
+		{Todo: Todo{ID: "mid_undirected", PartOf: "sup_parent", CreatedAt: base}}, {Todo: Todo{ID: "leaf_inherited", PartOf: "mid_undirected", CreatedAt: base}},
+		{Todo: Todo{ID: "cyc_empty_a", PartOf: "cyc_empty_b", CreatedAt: base}}, {Todo: Todo{ID: "cyc_empty_b", PartOf: "cyc_empty_a", CreatedAt: base}},
+		{Todo: Todo{ID: "cyc_dir_a", DirectionID: "dir_a", PartOf: "cyc_dir_b", CreatedAt: base}}, {Todo: Todo{ID: "cyc_dir_b", PartOf: "cyc_dir_a", CreatedAt: base}},
+		{Todo: Todo{ID: "umbrella_unanimous", CreatedAt: base}}, {Todo: Todo{ID: "umbrella_child_1", PartOf: "umbrella_unanimous", Supervision: &Supervision{Supervisor: "dir_b"}, CreatedAt: base}},
+		{Todo: Todo{ID: "umbrella_child_2", PartOf: "umbrella_unanimous", Origin: "dir_b", CreatedAt: base}}, {Todo: Todo{ID: "umbrella_sibling_undirected", PartOf: "umbrella_unanimous", CreatedAt: base}},
+		{Todo: Todo{ID: "umbrella_grandchild_undirected", PartOf: "umbrella_sibling_undirected", CreatedAt: base}}, {Todo: Todo{ID: "umbrella_mixed", CreatedAt: base}},
+		{Todo: Todo{ID: "mixed_child_a", PartOf: "umbrella_mixed", DirectionID: "dir_a", CreatedAt: base}}, {Todo: Todo{ID: "mixed_child_b", PartOf: "umbrella_mixed", DirectionID: "dir_b", CreatedAt: base}},
+		{Todo: Todo{ID: "mixed_sibling_undirected", PartOf: "umbrella_mixed", CreatedAt: base}}, {Todo: Todo{ID: "umbrella_unknown_dir", CreatedAt: base}},
+		{Todo: Todo{ID: "unknown_dir_child", PartOf: "umbrella_unknown_dir", DirectionID: "dir_unlisted", CreatedAt: base}},
 	}
-
 	want := map[string]string{
-		"explicit_wins":                  "dir_c",
-		"sup_wins":                       "dir_a",
-		"origin_wins":                    "dir_b",
-		"sup_parent":                     "dir_a",
-		"origin_parent":                  "dir_b",
-		"mid_undirected":                 "dir_a",
-		"leaf_inherited":                 "dir_a",
-		"cyc_empty_a":                    "",
-		"cyc_empty_b":                    "",
-		"cyc_dir_a":                      "dir_a",
-		"cyc_dir_b":                      "dir_a",
-		"umbrella_unanimous":             "dir_b",
-		"umbrella_child_1":               "dir_b",
-		"umbrella_child_2":               "dir_b",
-		"umbrella_sibling_undirected":    "dir_b",
-		"umbrella_grandchild_undirected": "dir_b",
-		"umbrella_mixed":                 "",
-		"mixed_child_a":                  "dir_a",
-		"mixed_child_b":                  "dir_b",
-		"mixed_sibling_undirected":       "",
-		"umbrella_unknown_dir":           "",
-		"unknown_dir_child":              "dir_unlisted",
+		"explicit_wins": "dir_c", "sup_wins": "dir_a", "origin_wins": "dir_b",
+		"sup_parent": "dir_a", "origin_parent": "dir_b", "mid_undirected": "dir_a", "leaf_inherited": "dir_a",
+		"cyc_empty_a": "", "cyc_empty_b": "", "cyc_dir_a": "dir_a", "cyc_dir_b": "dir_a",
+		"umbrella_unanimous": "dir_b", "umbrella_child_1": "dir_b", "umbrella_child_2": "dir_b",
+		"umbrella_sibling_undirected": "dir_b", "umbrella_grandchild_undirected": "dir_b",
+		"umbrella_mixed": "", "mixed_child_a": "dir_a", "mixed_child_b": "dir_b", "mixed_sibling_undirected": "",
+		"umbrella_unknown_dir": "", "unknown_dir_child": "dir_unlisted",
 	}
-
 	assertResolved := func(label string, got map[string]string) {
 		t.Helper()
 		for id, w := range want {
@@ -235,11 +57,8 @@ func TestTodosV2DirectionVisibilityPrecedenceAndInheritance(t *testing.T) {
 			}
 		}
 	}
-
-	s := &Service{}
+	s := withKnowledge(&Service{})
 	assertResolved("resolveEffectiveDirections", s.directionOwners(items).resolveEffectiveDirections(items, directions))
-
-	// Verify order-independence by reversing the input slice.
 	rev := slices.Clone(items)
 	slices.Reverse(rev)
 	assertResolved("resolveEffectiveDirections(reversed)", s.directionOwners(rev).resolveEffectiveDirections(rev, directions))
@@ -249,14 +68,11 @@ func TestTodosV2DetailInheritsDirectionOnlyFromVisibleAncestors(t *testing.T) {
 	e := treeEnv(t)
 	parent := e.task("Parent from a private space", func(todo *Todo) {
 		todo.DirectionID = "conv_lead_a"
-		todo.Agents = append(todo.Agents, TodoAgent{
-			MachineID: "server", SessionID: "private", Cwd: identity.HealthDir("/home/owner"),
-		})
+		todo.Agents = append(todo.Agents, TodoAgent{MachineID: "server", SessionID: "private", Cwd: identity.HealthDir("/home/owner")})
 	})
 	child := e.task("Child outside the private space", func(todo *Todo) { todo.PartOf, todo.directionStored = parent, false })
 	public := e.task("Visible parent", func(todo *Todo) { todo.DirectionID = "conv_lead_b" })
 	publicChild := e.task("Visible child", func(todo *Todo) { todo.PartOf, todo.directionStored = public, false })
-
 	read := func(role, id string) (int, listedTodo) {
 		t.Helper()
 		w := doTopologyHTTP(e.s, role, http.MethodGet, "/api/v1/todos/"+id, "")
@@ -284,192 +100,85 @@ func TestTodosV2DirectionVisibilityHTTPListPaginatedAndSingle(t *testing.T) {
 	e := treeEnv(t)
 	s := e.s
 	setTodosV2Enabled(t, s, false)
-
-	// Seed parent/child topologies across two known directions (conv_lead_a="Android parity", conv_lead_b="Push relay").
-	explicitParentID := e.task("Explicit parent", func(todo *Todo) {
-		todo.DirectionID = "conv_lead_a"
-	})
-	inheritedChildID := e.task("Inherited child", func(todo *Todo) {
-		todo.PartOf, todo.directionStored = explicitParentID, false
-	})
-
+	explicitParentID := e.task("Explicit parent", func(todo *Todo) { todo.DirectionID = "conv_lead_a" })
+	inheritedChildID := e.task("Inherited child", func(todo *Todo) { todo.PartOf, todo.directionStored = explicitParentID, false })
 	umbrellaID := e.task("Umbrella goal", func(todo *Todo) { todo.directionStored = false })
 	umbrellaChildID := e.task("Umbrella directed child", func(todo *Todo) {
-		todo.PartOf, todo.directionStored = umbrellaID, false
-		todo.Supervision = &Supervision{Supervisor: "conv_lead_b"}
+		todo.PartOf, todo.directionStored, todo.Supervision = umbrellaID, false, &Supervision{Supervisor: "conv_lead_b"}
 	})
-	umbrellaSiblingID := e.task("Umbrella undirected sibling", func(todo *Todo) {
-		todo.PartOf, todo.directionStored = umbrellaID, false
-	})
-
+	umbrellaSiblingID := e.task("Umbrella undirected sibling", func(todo *Todo) { todo.PartOf, todo.directionStored = umbrellaID, false })
 	mixedParentID := e.task("Mixed umbrella", func(todo *Todo) {})
-	mixedChildAID := e.task("Mixed child A", func(todo *Todo) {
-		todo.PartOf = mixedParentID
-		todo.DirectionID = "conv_lead_a"
-	})
-	mixedChildBID := e.task("Mixed child B", func(todo *Todo) {
-		todo.PartOf = mixedParentID
-		todo.DirectionID = "conv_lead_b"
-	})
-
+	mixedChildAID := e.task("Mixed child A", func(todo *Todo) { todo.PartOf, todo.DirectionID = mixedParentID, "conv_lead_a" })
+	mixedChildBID := e.task("Mixed child B", func(todo *Todo) { todo.PartOf, todo.DirectionID = mixedParentID, "conv_lead_b" })
 	standaloneID := e.task("Standalone undirected", func(todo *Todo) {})
-
-	// Helper to assert that raw JSON objects have no effective_direction_* keys when todos_v2=false.
-	assertNoEffectiveDirectionKeys := func(label string, rawItems []json.RawMessage) {
+	getJSON := func(path string, dst any) {
 		t.Helper()
-		for _, raw := range rawItems {
-			var obj map[string]json.RawMessage
-			if err := json.Unmarshal(raw, &obj); err != nil {
-				t.Fatalf("%s: decode item: %v", label, err)
-			}
-			if _, has := obj["effective_direction_id"]; has {
-				t.Fatalf("%s: unexpected effective_direction_id in %s", label, string(raw))
-			}
-			if _, has := obj["effective_direction_name"]; has {
-				t.Fatalf("%s: unexpected effective_direction_name in %s", label, string(raw))
-			}
+		resp := doTodoHTTP(s, http.MethodGet, path, "")
+		if resp.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, resp.Code, resp.Body.String())
+		}
+		if err := json.Unmarshal(resp.Body.Bytes(), dst); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
 		}
 	}
-
-	// 1. todos_v2=false: full list, paginated list, and single todo must omit effective_direction_*.
-	offList := doTodoHTTP(s, http.MethodGet, "/api/v1/todos", "")
-	if offList.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/todos (off): %d %s", offList.Code, offList.Body.String())
-	}
-	var offListPayload struct {
-		Todos []json.RawMessage `json:"todos"`
-	}
-	if err := json.Unmarshal(offList.Body.Bytes(), &offListPayload); err != nil {
-		t.Fatalf("decode off list: %v", err)
-	}
-	assertNoEffectiveDirectionKeys("todos_v2=false full list", offListPayload.Todos)
-
-	offPaged := doTodoHTTP(s, http.MethodGet, "/api/v1/todos?limit=3", "")
-	if offPaged.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/todos?limit=3 (off): %d %s", offPaged.Code, offPaged.Body.String())
-	}
-	var offPagedPayload struct {
-		Todos []json.RawMessage `json:"todos"`
-	}
-	if err := json.Unmarshal(offPaged.Body.Bytes(), &offPagedPayload); err != nil {
-		t.Fatalf("decode off paged: %v", err)
-	}
-	assertNoEffectiveDirectionKeys("todos_v2=false paged", offPagedPayload.Todos)
-
-	offSingle := doTodoHTTP(s, http.MethodGet, "/api/v1/todos/"+inheritedChildID, "")
-	if offSingle.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/todos/%s (off): %d %s", inheritedChildID, offSingle.Code, offSingle.Body.String())
-	}
-	var offSinglePayload struct {
-		Todo json.RawMessage `json:"todo"`
-	}
-	if err := json.Unmarshal(offSingle.Body.Bytes(), &offSinglePayload); err != nil {
-		t.Fatalf("decode off single: %v", err)
-	}
-	assertNoEffectiveDirectionKeys("todos_v2=false single", []json.RawMessage{offSinglePayload.Todo})
-
-	// 2. Enable todos_v2=true.
-	on := true
-	setSettings(t, s, func(v *Settings) { v.TodosV2 = &on })
-
-	type wantDir struct {
-		id   string
-		name string
-	}
+	type wantDir struct{ id, name string }
 	wantByID := map[string]wantDir{
-		explicitParentID:  {id: "conv_lead_a", name: "Android parity"},
-		inheritedChildID:  {id: "conv_lead_a", name: "Android parity"},
-		umbrellaID:        {id: "conv_lead_b", name: "Push relay"},
-		umbrellaChildID:   {id: "conv_lead_b", name: "Push relay"},
-		umbrellaSiblingID: {id: "conv_lead_b", name: "Push relay"},
-		mixedParentID:     {id: "", name: ""},
-		mixedChildAID:     {id: "conv_lead_a", name: "Android parity"},
-		mixedChildBID:     {id: "conv_lead_b", name: "Push relay"},
-		standaloneID:      {id: "", name: ""},
+		explicitParentID: {"conv_lead_a", "Android parity"}, inheritedChildID: {"conv_lead_a", "Android parity"},
+		umbrellaID: {"conv_lead_b", "Push relay"}, umbrellaChildID: {"conv_lead_b", "Push relay"},
+		umbrellaSiblingID: {"conv_lead_b", "Push relay"}, mixedParentID: {"", ""},
+		mixedChildAID: {"conv_lead_a", "Android parity"}, mixedChildBID: {"conv_lead_b", "Push relay"}, standaloneID: {"", ""},
 	}
-
-	// 2a. Full list + board.direction_groups agreement.
-	onList := doTodoHTTP(s, http.MethodGet, "/api/v1/todos", "")
-	if onList.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/todos (on): %d %s", onList.Code, onList.Body.String())
+	checkDir := func(label, id string, row listedTodo) {
+		if want, ok := wantByID[id]; ok && (row.EffectiveDirectionID != want.id || row.EffectiveDirectionName != want.name) {
+			t.Errorf("%s[%s]: got (%q, %q), want (%q, %q)", label, id, row.EffectiveDirectionID, row.EffectiveDirectionName, want.id, want.name)
+		}
 	}
-	var onListPayload struct {
+	var onList struct {
 		Todos []listedTodo                       `json:"todos"`
 		Board *assistantwire.TodoBoardProjection `json:"board"`
 	}
-	if err := json.Unmarshal(onList.Body.Bytes(), &onListPayload); err != nil {
-		t.Fatalf("decode on list: %v", err)
-	}
-	if onListPayload.Board == nil {
+	getJSON("/api/v1/todos", &onList)
+	if onList.Board == nil {
 		t.Fatal("todos_v2=true expected board in GET /api/v1/todos")
 	}
-	byID := make(map[string]listedTodo, len(onListPayload.Todos))
-	for _, row := range onListPayload.Todos {
+	byID, boardDirOf := make(map[string]listedTodo, len(onList.Todos)), map[string]string{}
+	for _, row := range onList.Todos {
 		byID[row.ID] = row
+	}
+	for _, g := range onList.Board.DirectionGroups {
+		for _, tid := range g.TodoIds {
+			boardDirOf[string(tid)] = string(g.DirectionID)
+		}
 	}
 	for id, want := range wantByID {
 		row, ok := byID[id]
 		if !ok {
 			t.Fatalf("missing todo %s in GET /api/v1/todos", id)
 		}
-		if row.EffectiveDirectionID != want.id || row.EffectiveDirectionName != want.name {
-			t.Errorf("GET /api/v1/todos[%s]: got (%q, %q), want (%q, %q)",
-				id, row.EffectiveDirectionID, row.EffectiveDirectionName, want.id, want.name)
-		}
-	}
-	// Verify board.direction_groups agrees with listedTodo.EffectiveDirectionID for every todo.
-	boardDirOf := make(map[string]string)
-	for _, g := range onListPayload.Board.DirectionGroups {
-		for _, tid := range g.TodoIds {
-			boardDirOf[string(tid)] = string(g.DirectionID)
-		}
-	}
-	for id, want := range wantByID {
+		checkDir("GET /api/v1/todos", id, row)
 		if boardDirOf[id] != want.id {
 			t.Errorf("board.direction_groups[%s] = %q, want %q", id, boardDirOf[id], want.id)
 		}
 	}
-
-	// 2b. Bounded closed list (?closed_limit=1) preserves effective_direction_* on returned items.
-	onBounded := doTodoHTTP(s, http.MethodGet, "/api/v1/todos?closed_limit=1", "")
-	if onBounded.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/todos?closed_limit=1: %d %s", onBounded.Code, onBounded.Body.String())
-	}
-	var onBoundedPayload struct {
+	var onBounded struct {
 		Todos []listedTodo `json:"todos"`
 	}
-	if err := json.Unmarshal(onBounded.Body.Bytes(), &onBoundedPayload); err != nil {
-		t.Fatalf("decode bounded: %v", err)
+	getJSON("/api/v1/todos?closed_limit=1", &onBounded)
+	for _, row := range onBounded.Todos {
+		checkDir("bounded", row.ID, row)
 	}
-	for _, row := range onBoundedPayload.Todos {
-		if want, ok := wantByID[row.ID]; ok {
-			if row.EffectiveDirectionID != want.id || row.EffectiveDirectionName != want.name {
-				t.Errorf("bounded[%s]: got (%q, %q), want (%q, %q)",
-					row.ID, row.EffectiveDirectionID, row.EffectiveDirectionName, want.id, want.name)
-			}
-		}
-	}
-
-	// 2c. Paginated list (?limit=2 + cursor walk) preserves effective_direction_* across pages.
-	seenPaged := make(map[string]listedTodo)
-	cursor := ""
-	for page := 0; page < 10; page++ {
+	seenPaged := map[string]listedTodo{}
+	for cursor, page := "", 0; page < 10; page++ {
 		path := "/api/v1/todos?limit=2"
 		if cursor != "" {
 			path += "&cursor=" + cursor
-		}
-		resp := doTodoHTTP(s, http.MethodGet, path, "")
-		if resp.Code != http.StatusOK {
-			t.Fatalf("GET %s: %d %s", path, resp.Code, resp.Body.String())
 		}
 		var pagePayload struct {
 			Todos      []listedTodo `json:"todos"`
 			NextCursor string       `json:"next_cursor"`
 			HasMore    bool         `json:"has_more"`
 		}
-		if err := json.Unmarshal(resp.Body.Bytes(), &pagePayload); err != nil {
-			t.Fatalf("decode page %d: %v", page, err)
-		}
+		getJSON(path, &pagePayload)
 		for _, row := range pagePayload.Todos {
 			seenPaged[row.ID] = row
 		}
@@ -478,120 +187,585 @@ func TestTodosV2DirectionVisibilityHTTPListPaginatedAndSingle(t *testing.T) {
 		}
 		cursor = pagePayload.NextCursor
 	}
-	for id, want := range wantByID {
-		row, ok := seenPaged[id]
-		if !ok {
+	for id := range wantByID {
+		if row, ok := seenPaged[id]; !ok {
 			t.Fatalf("paginated walk missing todo %s", id)
-		}
-		if row.EffectiveDirectionID != want.id || row.EffectiveDirectionName != want.name {
-			t.Errorf("paginated[%s]: got (%q, %q), want (%q, %q)",
-				id, row.EffectiveDirectionID, row.EffectiveDirectionName, want.id, want.name)
+		} else {
+			checkDir("paginated", id, row)
 		}
 	}
-
-	// 2d. Single-item GET /api/v1/todos/{id} resolves against the full snapshot (inheritance + umbrella fallback).
 	for _, id := range []string{inheritedChildID, umbrellaID, umbrellaSiblingID, mixedParentID, standaloneID} {
-		resp := doTodoHTTP(s, http.MethodGet, "/api/v1/todos/"+id, "")
-		if resp.Code != http.StatusOK {
-			t.Fatalf("GET /api/v1/todos/%s: %d %s", id, resp.Code, resp.Body.String())
-		}
-		var singlePayload struct {
+		var single struct {
 			Todo listedTodo `json:"todo"`
 		}
-		if err := json.Unmarshal(resp.Body.Bytes(), &singlePayload); err != nil {
-			t.Fatalf("decode single %s: %v", id, err)
-		}
-		want := wantByID[id]
-		if singlePayload.Todo.EffectiveDirectionID != want.id || singlePayload.Todo.EffectiveDirectionName != want.name {
-			t.Errorf("GET /api/v1/todos/%s: got (%q, %q), want (%q, %q)",
-				id, singlePayload.Todo.EffectiveDirectionID, singlePayload.Todo.EffectiveDirectionName, want.id, want.name)
-		}
+		getJSON("/api/v1/todos/"+id, &single)
+		checkDir("GET /api/v1/todos", id, single.Todo)
 	}
-
-	// 3. Rollback todos_v2=false: single and list omit effective_direction_* again.
-	off := false
-	setSettings(t, s, func(v *Settings) { v.TodosV2 = &off })
-	rbSingle := doTodoHTTP(s, http.MethodGet, "/api/v1/todos/"+inheritedChildID, "")
-	if rbSingle.Code != http.StatusOK {
-		t.Fatalf("rollback GET /api/v1/todos/%s: %d %s", inheritedChildID, rbSingle.Code, rbSingle.Body.String())
-	}
-	var rbSinglePayload struct {
-		Todo json.RawMessage `json:"todo"`
-	}
-	if err := json.Unmarshal(rbSingle.Body.Bytes(), &rbSinglePayload); err != nil {
-		t.Fatalf("decode rollback single: %v", err)
-	}
-	assertNoEffectiveDirectionKeys("todos_v2 rollback single", []json.RawMessage{rbSinglePayload.Todo})
 }
 
 func TestTodosV2DirectionVisibilityTodoCreateAutoPopulate(t *testing.T) {
-	ctx := context.Background()
-	e := treeEnv(t)
+	ctx, e := context.Background(), treeEnv(t)
 	s := e.s
-
-	parentWithDirID := e.task("Parent with direction", func(todo *Todo) {
-		todo.DirectionID = "conv_lead_b"
-	})
-
-	callCreate := func(caller string, payload map[string]any) Todo {
+	parentWithDirID := e.task("Parent with direction", func(todo *Todo) { todo.DirectionID = "conv_lead_b" })
+	checkCreate := func(label, caller, want string, payload map[string]any) {
 		t.Helper()
-		raw, err := json.Marshal(payload)
-		if err != nil {
-			t.Fatalf("marshal args: %v", err)
+		if out, err := s.toolTodo(ctx, "mac", caller, "todo_create", todoUpdateArgs(t, payload)); err != nil {
+			t.Fatalf("%s todo_create: %q %v", label, out, err)
 		}
-		out, err := s.toolTodo(ctx, "mac", caller, "todo_create", raw)
-		if err != nil {
-			t.Fatalf("todo_create(caller=%s, payload=%s): %v", caller, string(raw), err)
+		created, ok := todoByTitle(s, payload["title"].(string))
+		if !ok || created.DirectionID != want {
+			t.Fatalf("%s: found=%v direction_id=%q, want %q", label, ok, created.DirectionID, want)
 		}
-		title, _ := payload["title"].(string)
-		created, ok := todoByTitle(s, title)
+	}
+	checkCreate("legacy_leader", "conv_lead_a", "conv_lead_a", map[string]any{"title": "Legacy leader create"})
+	checkCreate("legacy_piece", "conv_main", "conv_lead_b", map[string]any{"title": "Legacy piece create", "part_of": parentWithDirID})
+	setTodosV2Enabled(t, s, true)
+	checkCreate("v2_leader_default", "conv_lead_a", "conv_lead_a", map[string]any{"title": "V2 leader default"})
+	checkCreate("v2_leader_explicit", "conv_lead_a", "conv_lead_b", map[string]any{"title": "V2 leader explicit", "direction_id": "conv_lead_b"})
+	checkCreate("v2_piece_inherit", "conv_main", "conv_lead_b", map[string]any{"title": "V2 piece inherit", "part_of": parentWithDirID})
+	checkCreate("v2_piece_explicit", "conv_main", "conv_lead_a", map[string]any{"title": "V2 piece explicit", "part_of": parentWithDirID, "direction_id": "conv_lead_a"})
+	checkCreate("v2_main_plain", "conv_main", "", map[string]any{"title": "V2 main plain"})
+}
+
+func todoUpdateArgs(t *testing.T, fields map[string]any) json.RawMessage {
+	t.Helper()
+	return mustMarshalJSON(t, fields)
+}
+
+func backlogIDs(s *Service, self string) []string {
+	list, _, _ := s.collectSupervisorBacklog(context.Background(), self, "")
+	ids := make([]string, 0, len(list))
+	for _, t := range list {
+		ids = append(ids, t.ID)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func mustContainsAll(t *testing.T, got string, wants ...string) {
+	t.Helper()
+	for _, want := range wants {
+		if !strings.Contains(got, want) {
+			t.Fatalf("%q missing %q", got, want)
+		}
+	}
+}
+
+func mustEditDir(t *testing.T, s *Service, id, dir string) {
+	t.Helper()
+	if _, err := s.editTodo(t.Context(), id, db.TodoEdit{DirectionID: &dir}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertReviewAuth(t *testing.T, s *Service, id, allowed string, rejected ...string) {
+	t.Helper()
+	args := todoUpdateArgs(t, map[string]any{
+		"todo_id": id, "verdict": reviewAccepted, "note": "Verified.",
+		"checks": []map[string]any{{"criterion": "Checks pass", "met": true, "evidence": "go test passed"}},
+	})
+	for _, caller := range rejected {
+		if out, err := s.toolTaskReview(t.Context(), caller, args); err == nil || !strings.Contains(err.Error(), "was not handed out from this conversation") {
+			t.Fatalf("caller %s review on %s: out=%q err=%v, want rejection", caller, id, out, err)
+		}
+	}
+	if allowed != "" {
+		if out, err := s.toolTaskReview(t.Context(), allowed, args); err != nil || todoNow(s, id).DoneAt == nil {
+			t.Fatalf("%s task_review on %s: %q %v (done=%v)", allowed, id, out, err, todoNow(s, id).DoneAt)
+		}
+	}
+}
+
+func TestTodoDirectionLabelAloneBelongsToItsLead(t *testing.T) {
+	ctx, base := context.Background(), time.Date(2026, 12, 4, 14, 0, 0, 0, time.UTC)
+	s, f, _, _ := newAutopullFixture(t, base, "lead1", "lead2")
+	putTestTodo(s, &Todo{ID: "t_label", Title: "Add parser tests", DirectionID: "lead1", Origin: "lead2", CreatedAt: base})
+	if got := backlogIDs(s, "lead1"); !slices.Equal(got, []string{"t_label"}) {
+		t.Fatalf("lead1's backlog = %v, want [t_label]", got)
+	}
+	if got := backlogIDs(s, "lead2"); len(got) != 0 {
+		t.Fatalf("opener's backlog still holds labelled to-do: %v", got)
+	}
+	if got := s.autopullIdleDirectionsTick(ctx); got != 1 || f.sentTo("lead1") != 1 || f.sentTo("lead2") != 0 {
+		t.Fatalf("autopull woke %d (lead1 %d, lead2 %d), want lead1 only", got, f.sentTo("lead1"), f.sentTo("lead2"))
+	}
+	if text, _ := f.lastSend(t)["text"].(string); !strings.Contains(text, "[t_label]") {
+		t.Fatalf("wake does not offer labelled to-do:\n%s", text)
+	}
+	mine := json.RawMessage(`{"conversation_id":"self"}`)
+	if out, err := s.toolTodoListFor(ctx, "lead1", mine); err != nil || !strings.Contains(out, "t_label") {
+		t.Fatalf("lead1 list: %q %v", out, err)
+	}
+	putTestTodo(s, &Todo{ID: "t_other", Title: "Add lexer tests", DirectionID: "lead1", Origin: "main1", CreatedAt: base})
+	if out, err := s.toolTodoListFor(ctx, "lead2", mine); err != nil || strings.Contains(out, "t_other") {
+		t.Fatalf("lead2 list shows another direction's to-do: %q %v", out, err)
+	}
+	if _, err := s.reusableTodo(ctx, "lead1", "t_other", false); err != nil {
+		t.Fatalf("lead cannot take labelled to-do: %v", err)
+	}
+	_, err := s.reusableTodo(ctx, "lead2", "t_other", false)
+	if err == nil || strings.Contains(err.Error(), "leave todo_id out") {
+		t.Fatalf("unexpected refusal: %v", err)
+	}
+	mustContainsAll(t, err.Error(), "The direction lead lead1 holds it", "transfer_supervision", "do not open another to-do")
+	putTestTodo(s, &Todo{ID: "t_led", Title: "Add scanner tests", DirectionID: "lead1", Origin: "main1", Supervision: &Supervision{Supervisor: "lead2"}, CreatedAt: base})
+	if _, err := s.reusableTodo(ctx, "lead1", "t_led", false); err == nil || !strings.Contains(err.Error(), "The direction lead lead2 holds it") {
+		t.Fatalf("label overrode supervisor: %v", err)
+	}
+	if got := backlogIDs(s, "lead2"); !slices.Equal(got, []string{"t_led"}) {
+		t.Fatalf("supervisor backlog = %v, want [t_led]", got)
+	}
+}
+
+func mustTodoFrom(t *testing.T, s *Service, title, origin string) Todo {
+	t.Helper()
+	todo, err := s.createTodo(t.Context(), title, "", origin, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return todo
+}
+
+func mustUpdateTodo(t *testing.T, s *Service, machine, self string, fields map[string]any) string {
+	t.Helper()
+	out, err := s.toolTodoUpdate(t.Context(), machine, self, todoUpdateArgs(t, fields))
+	if err != nil {
+		t.Fatalf("todo_update(%s, %v): %q %v", self, fields, out, err)
+	}
+	return out
+}
+
+func TestTaskPlanOnLabelledTodoMakesTheLeadItsSupervisor(t *testing.T) {
+	s, _ := transferEnv(t)
+	todo := mustTodoFrom(t, s, "Fix the login crash", "conv1")
+	mustEditDir(t, s, todo.ID, "lead0001")
+	raw := todoUpdateArgs(t, map[string]any{"tasks": []map[string]any{{
+		"todo_id": todo.ID, "title": "Fix the login crash", "prompt": "Fix the login crash and add a test", "machine": "box",
+		"cwd": "/code/app", "readonly": true, "why": "the repository is on box", "done_when": []string{"PR merged to main"}, "expect_minutes": 30,
+	}}})
+	if out, err := s.toolTaskPlan(t.Context(), "lead0001", raw); err != nil {
+		t.Fatalf("lead plan on labelled to-do: %s %v", out, err)
+	}
+	waitFor(t, "the task's Agent", func() bool { return len(todoNow(s, todo.ID).Agents) == 1 })
+	if got := todoNow(s, todo.ID); got.Supervision == nil || got.Supervision.Supervisor != "lead0001" || todoCount(s) != 1 {
+		t.Fatalf("after lead took it: supervision %+v, %d to-dos", got.Supervision, todoCount(s))
+	}
+}
+
+func TestTaskPlanAndTransferSupervisionTaskReviewAuth(t *testing.T) {
+	t.Run("todo_create then task_plan(todo_id) backfills origin and lets lead review", func(t *testing.T) {
+		s, f := transferEnv(t)
+		ctx := t.Context()
+		if out, err := s.toolTodoCreate(ctx, "server", "conv1", todoUpdateArgs(t, map[string]any{"title": "Fix queue stall", "direction_id": "lead0001"})); err != nil {
+			t.Fatalf("todo_create: %q %v", out, err)
+		}
+		todo, _ := todoByTitle(s, "Fix queue stall")
+		if todo.Origin != "" || todo.DirectionID != "lead0001" {
+			t.Fatalf("created todo: origin=%q dir=%q", todo.Origin, todo.DirectionID)
+		}
+		plan := todoUpdateArgs(t, map[string]any{"tasks": []map[string]any{{
+			"todo_id": todo.ID, "title": "Fix queue stall", "prompt": "Fix the stall and run tests", "machine": "box",
+			"cwd": "/code/app", "readonly": true, "why": "the repository is on box", "done_when": []string{"Checks pass"}, "expect_minutes": 30,
+		}}})
+		if out, err := s.toolTaskPlan(ctx, "lead0001", plan); err != nil {
+			t.Fatalf("task_plan(todo_id): %q %v", out, err)
+		}
+		waitFor(t, "dispatched agent", func() bool { return len(todoNow(s, todo.ID).Agents) == 1 })
+		got := todoNow(s, todo.ID)
+		if got.Origin != "lead0001" || got.Supervision == nil || got.Supervision.Supervisor != "lead0001" {
+			t.Fatalf("after task_plan(todo_id): origin=%q sup=%+v", got.Origin, got.Supervision)
+		}
+		f.setSessions("box", proto.Session{MachineID: "box", SessionID: got.Agents[0].SessionID, Status: proto.StatusIdle})
+		if _, err := s.reportToSupervisor(ctx, "box", got.Agents[0].SessionID, json.RawMessage(`{"kind":"done","text":"Checks passed","findings":[]}`), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		assertReviewAuth(t, s, todo.ID, "lead0001", "conv1", "lead0002", "side0001")
+	})
+	t.Run("transfer_supervision unblocks legacy empty-origin and new supervisor review", func(t *testing.T) {
+		s, f := transferEnv(t)
+		ctx := t.Context()
+		makeLegacy := func(sid string) Todo {
+			td := onBoxTask(t, s, sid, "", false)
+			mustEditDir(t, s, td.ID, "lead0001")
+			if err := s.superviseTodo(ctx, td.ID, "lead0001", []string{"Checks pass"}, 30, "plan"); err != nil {
+				t.Fatal(err)
+			}
+			f.setSessions("box", proto.Session{MachineID: "box", SessionID: sid, Status: proto.StatusIdle})
+			return todoNow(s, td.ID)
+		}
+		selfRepair := makeLegacy("leg0001")
+		mustUpdateTodo(t, s, "server", "lead0001", map[string]any{"id": selfRepair.ID, "conversation_id": "self", "transfer_supervision": true})
+		if got := todoNow(s, selfRepair.ID); got.Origin != "lead0001" || got.Supervision.Supervisor != "lead0001" {
+			t.Fatalf("after self-repair: origin=%q sup=%+v", got.Origin, got.Supervision)
+		}
+		assertReviewAuth(t, s, selfRepair.ID, "lead0001", "conv1", "lead0002", "side0001")
+		handoff := makeLegacy("leg0002")
+		if _, err := s.toolTodoUpdate(ctx, "server", "lead0002", todoUpdateArgs(t, map[string]any{"id": handoff.ID, "direction_id": "lead0002", "transfer_supervision": true})); err == nil {
+			t.Fatal("unrelated lead0002 transferred lead0001's legacy task")
+		}
+		mustUpdateTodo(t, s, "server", "lead0001", map[string]any{"id": handoff.ID, "direction_id": "lead0002", "transfer_supervision": true})
+		if got := todoNow(s, handoff.ID); got.Origin != "lead0002" || got.Supervision.Supervisor != "lead0002" {
+			t.Fatalf("after legacy handoff: origin=%q sup=%+v", got.Origin, got.Supervision)
+		}
+		assertReviewAuth(t, s, handoff.ID, "lead0002", "lead0001", "conv1", "side0001")
+		ownerOwn := onBoxTask(t, s, "ownr0002", "", false, "Checks pass")
+		assertReviewAuth(t, s, ownerOwn.ID, "", "conv1", "lead0001", "side0001")
+	})
+}
+
+func TestTodoLabelledForOutsideDirectionIsNobodysBacklog(t *testing.T) {
+	ctx, base := context.Background(), time.Date(2026, 12, 4, 14, 0, 0, 0, time.UTC)
+	s, f, _, _ := newAutopullFixture(t, base, "lead1")
+	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead1", "dir_outside"} })
+	s.directions.mu.Lock()
+	s.directions.loaded = true
+	s.directions.m = map[string]*direction{
+		"lead1":       {By: directionByUser, Name: "Parser", At: base},
+		"dir_outside": {By: directionByUser, Name: "Outside", At: base, Outside: &directionOutside{MachineID: "server", SessionID: "agent-1"}},
+	}
+	s.directions.mu.Unlock()
+	putTestTodo(s, &Todo{ID: "t_out", Title: "Add parser tests", DirectionID: "dir_outside", Origin: "lead1", CreatedAt: base})
+	if got := backlogIDs(s, "lead1"); len(got) != 0 {
+		t.Fatalf("opener backlog holds outside-direction to-do: %v", got)
+	}
+	if got := s.autopullIdleDirectionsTick(ctx); got != 0 || f.sent() != 0 {
+		t.Fatalf("autopull woke %d (%d sends) for outside-direction to-do", got, f.sent())
+	}
+}
+
+func TestTodoUpdateTransferSupervision(t *testing.T) {
+	label := func(id, dir string, transfer bool) map[string]any {
+		return map[string]any{"id": id, "direction_id": dir, "transfer_supervision": transfer}
+	}
+	t.Run("the label alone leaves the supervisor and says so", func(t *testing.T) {
+		s, _ := transferEnv(t)
+		task := onBoxTask(t, s, "work0001", "conv1", false, "Checks pass")
+		out := mustUpdateTodo(t, s, "server", "conv1", map[string]any{"id": task.ID, "direction_id": "lead0001"})
+		if got := todoNow(s, task.ID); got.DirectionID != "lead0001" || got.Supervision.Supervisor != "conv1" || taskCardWake(s, "lead0001", task.ID) != "" {
+			t.Fatalf("label-only update moved supervision: %+v", got.Supervision)
+		}
+		mustContainsAll(t, out, "Still supervised by the main conversation (conv1).", "Direction lead0001 will not pull it and cannot take it.", "To hand it to lead0001 call again with transfer_supervision=true.")
+		out = mustUpdateTodo(t, s, "server", "conv1", map[string]any{"id": task.ID, "transfer_supervision": true})
+		if strings.Contains(out, "Still supervised") || strings.Contains(out, "not transferred") {
+			t.Fatalf("transfer to current label: %q", out)
+		}
+		if got := todoNow(s, task.ID); got.Supervision.Supervisor != "lead0001" || got.DirectionID != "lead0001" || taskCardWake(s, "lead0001", task.ID) != wakeActive {
+			t.Fatalf("lead did not get task: %+v", got.Supervision)
+		}
+	})
+	t.Run("the main conversation hands a task over and takes it back", func(t *testing.T) {
+		s, f := transferEnv(t)
+		ctx := t.Context()
+		task := onBoxTask(t, s, "work0001", "conv1", false, "Checks pass")
+		f.mu.Lock()
+		callsBefore := len(f.calls)
+		f.mu.Unlock()
+		out := mustUpdateTodo(t, s, "server", "conv1", label(task.ID, "lead0001", true))
+		if !strings.HasPrefix(out, "Updated: ") || strings.Contains(out, "Still supervised") {
+			t.Fatalf("hand-over: %q", out)
+		}
+		if got := todoNow(s, task.ID); got.Supervision.Supervisor != "lead0001" || got.Supervision.SupervisorSource != "explicit" || got.DirectionID != "lead0001" ||
+			got.Origin != "conv1" || len(got.Agents) != 1 || taskCardWake(s, "lead0001", task.ID) != wakeActive {
+			t.Fatalf("after hand-over: %+v", got)
+		}
+		if to := s.digestTo(ctx, s.settings(ctx), superviseSignal{Todo: task.ID, Kind: sigStalled}); to != "lead0001" {
+			t.Fatalf("supervision goes to %s, want lead0001", to)
+		}
+		mustUpdateTodo(t, s, "server", "conv1", label(task.ID, "", true))
+		if got := todoNow(s, task.ID); got.Supervision.Supervisor != "conv1" || got.DirectionID != "" {
+			t.Fatalf("after hand-back: label %q, %+v", got.DirectionID, got.Supervision)
+		}
+		assertNoAgentControlCalls(t, f, callsBefore)
+	})
+	t.Run("a lead hands over its own task", func(t *testing.T) {
+		s, f := transferEnv(t)
+		task := onBoxTask(t, s, "leadw001", "lead0001", false, "Checks pass")
+		mustUpdateTodo(t, s, "server", "lead0001", label(task.ID, "lead0002", true))
+		if got := todoNow(s, task.ID); got.Supervision.Supervisor != "lead0002" || got.DirectionID != "lead0002" {
+			t.Fatalf("after lead hand-over: label %q, %+v", got.DirectionID, got.Supervision)
+		}
+		f.setSessions("box", proto.Session{MachineID: "box", SessionID: "leadw001", Status: proto.StatusIdle})
+		assertReviewAuth(t, s, task.ID, "lead0002", "lead0001", "conv1", "side0001")
+	})
+	t.Run("refusals write nothing", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, self, session, origin string
+			fields                      map[string]any
+			wants                       []string
+		}{
+			{"a lead on main's task", "lead0001", "work0001", "conv1", map[string]any{"direction_id": "lead0001", "notes": "mine now", "transfer_supervision": true}, []string{"supervised by the main conversation (conv1)", "only the main conversation or the owner can move it"}},
+			{"a lead on another lead's task", "lead0001", "lead2001", "lead0002", map[string]any{"direction_id": "lead0001", "transfer_supervision": true}, []string{"supervised by the direction lead lead0002", "only that supervisor, the main conversation, or the owner can move it"}},
+			{"neither main nor lead", "side0001", "sidew001", "side0001", map[string]any{"direction_id": "lead0001", "notes": "take it", "transfer_supervision": true}, []string{"only the main conversation or a supervisor transfers supervision", "nothing changed"}},
+			{"owner's own to-do", "conv1", "ownr0001", "", map[string]any{"direction_id": "lead0001", "transfer_supervision": true}, []string{"is the owner's own: it stays theirs"}},
+			{"no label to go by", "conv1", "work0001", "conv1", map[string]any{"transfer_supervision": true}, []string{"is filed under no direction", "direction_id"}},
+			{"non-current direction", "conv1", "work0001", "conv1", map[string]any{"direction_id": "side0001", "transfer_supervision": true}, []string{`direction_id "side0001" is not a current direction`}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				s, f := transferEnv(t)
+				task := onBoxTask(t, s, tc.session, tc.origin, false, "Checks pass")
+				before, sends := taskLedger(t, s, "conv1", "lead0001", "lead0002", "side0001"), f.sent()
+				tc.fields["id"] = task.ID
+				out, err := s.toolTodoUpdate(t.Context(), "server", tc.self, todoUpdateArgs(t, tc.fields))
+				if err == nil {
+					t.Fatalf("accepted: %q, want refusal %v", out, tc.wants)
+				}
+				mustContainsAll(t, err.Error(), tc.wants...)
+				if taskLedger(t, s, "conv1", "lead0001", "lead0002", "side0001") != before || f.sent() != sends {
+					t.Fatal("refused transfer mutated ledger or woke a conversation")
+				}
+			})
+		}
+	})
+	t.Run("a to-do with no ledger gets none", func(t *testing.T) {
+		s, _ := transferEnv(t)
+		todo := mustTodoFrom(t, s, "Sketch the release notes", "lead0002")
+		out := mustUpdateTodo(t, s, "server", "conv1", label(todo.ID, "lead0001", true))
+		if got := todoNow(s, todo.ID); got.Supervision != nil || got.DirectionID != "lead0001" || taskCardWake(s, "lead0001", todo.ID) != "" {
+			t.Fatalf("transfer made ledger for unassigned to-do: %+v", got)
+		}
+		mustContainsAll(t, out, "This to-do has no supervision ledger, so there was none to transfer.", "It belongs to direction lead0001 by its label: lead0001 pulls it and can take it.")
+		out = mustUpdateTodo(t, s, "server", "conv1", map[string]any{"id": todo.ID, "direction_id": ""})
+		mustContainsAll(t, out, "This to-do has no supervision ledger. It now belongs to the direction lead lead0002 by the conversation that opened it.")
+		if got := todoNow(s, todo.ID); got.DirectionID != "" || got.Supervision != nil {
+			t.Fatalf("after clearing label: %+v", got)
+		}
+	})
+	t.Run("notes-only update adds no ownership lines", func(t *testing.T) {
+		s, _ := transferEnv(t)
+		task := onBoxTask(t, s, "work0001", "conv1", false, "Checks pass")
+		mustEditDir(t, s, task.ID, "lead0001")
+		if out := mustUpdateTodo(t, s, "server", "conv1", map[string]any{"id": task.ID, "notes": "checked"}); strings.Count(out, "\n") != 1 || !strings.Contains(out, "\nStatus the owner sees: ") {
+			t.Fatalf("notes update: %q", out)
+		}
+	})
+}
+
+func TestTodoUpdateTransferClearsTheRoomBeforeTheLeadIsWoken(t *testing.T) {
+	s, f := transferEnv(t)
+	ctx := t.Context()
+	task := onBoxTask(t, s, "work0001", "conv1", false, "Checks pass")
+	room := "conv1"
+	if _, err := s.editTodo(ctx, task.ID, db.TodoEdit{ConversationID: &room}); err != nil {
+		t.Fatal(err)
+	}
+	mustContainsAll(t, mustUpdateTodo(t, s, "server", "conv1", map[string]any{"id": task.ID, "direction_id": "lead0001"}),
+		`Still tied to conversation conv1's room. lead0001 cannot list it with conversation_id="self". To untie, pass conversation_id="".`)
+	type seen struct{ room, label string }
+	woken := make(chan seen, 1)
+	f.mu.Lock()
+	f.onTell = func() {
+		if taskCardWake(s, "lead0001", task.ID) == "" {
+			return
+		}
+		cur := todoNow(s, task.ID)
+		select {
+		case woken <- seen{cur.ConversationID, cur.DirectionID}:
+		default:
+		}
+	}
+	f.mu.Unlock()
+	out := mustUpdateTodo(t, s, "server", "conv1", map[string]any{"id": task.ID, "conversation_id": "", "transfer_supervision": true})
+	f.mu.Lock()
+	f.onTell = nil
+	f.mu.Unlock()
+	if strings.Contains(out, "Still tied") {
+		t.Fatalf("transfer with room cleared: %q", out)
+	}
+	if got := todoNow(s, task.ID); got.ConversationID != "" || got.Supervision.Supervisor != "lead0001" || taskCardWake(s, "lead0001", task.ID) != wakeActive {
+		t.Fatalf("after call: room %q, %+v", got.ConversationID, got.Supervision)
+	}
+	select {
+	case at := <-woken:
+		if at.room != "" || at.label != "lead0001" {
+			t.Fatalf("lead woken while tied to room %q (label %q)", at.room, at.label)
+		}
+	default:
+	}
+	if list, err := s.toolTodoListFor(ctx, "lead0001", json.RawMessage(`{"conversation_id":"self"}`)); err != nil || !strings.Contains(list, task.ID) {
+		t.Fatalf("new lead's list: %q %v", list, err)
+	}
+}
+
+func healthLeadEnv(t *testing.T) (*Service, *fakeHub, Todo) {
+	t.Helper()
+	ctx := t.Context()
+	s, f, _ := infoUseService(t)
+	f.setHello(func(h *Hello) { h.Assistant.MachineID, h.Assistant.Machines = "qa-machine", []string{"qa-machine"} })
+	setSettings(t, s, func(v *Settings) {
+		v.Main, v.Leaders, v.MachineID = "qa-main-chat", []string{"qa-health-1", "qa-lead-2"}, "qa-machine"
+	})
+	f.setSessions("qa-machine", proto.Session{SessionID: "qa-health-1", MachineID: "qa-machine", Assistant: true, Space: SpaceHealth},
+		proto.Session{SessionID: "qa-lead-2", MachineID: "qa-machine", Assistant: true},
+		proto.Session{SessionID: "qa-main-chat", MachineID: "qa-machine", Assistant: true})
+	if !s.selfPolicy(ctx, "qa-health-1").ConfirmOutbound {
+		t.Fatal("fixture did not install isolated track policy")
+	}
+	todo := mustTodoFrom(t, s, "Sample follow-up", "qa-health-1")
+	if err := s.superviseTodo(ctx, todo.ID, "qa-health-1", []string{"Checks pass"}, 30); err != nil {
+		t.Fatal(err)
+	}
+	return s, f, todoNow(s, todo.ID)
+}
+
+func storedTodos(t *testing.T, s *Service) string {
+	t.Helper()
+	s.todos.mu.RLock()
+	todos := make([]Todo, 0, len(s.todos.todos))
+	for _, td := range s.todos.todos {
+		todos = append(todos, copyTodoLocked(td))
+	}
+	s.todos.mu.RUnlock()
+	slices.SortFunc(todos, func(a, b Todo) int { return strings.Compare(a.ID, b.ID) })
+	b, err := json.Marshal(todos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestTodoUpdateTransferDeclinedOnTheCardChangesNothing(t *testing.T) {
+	s, f, todo := healthLeadEnv(t)
+	ctx := context.Background()
+	before, sends := storedTodos(t, s), f.sent()
+	answerOutboundIn(t, s, "qa-health-1", "todo_update", todo.Title, "", false)
+	out, err := s.toolTodoUpdate(ctx, "qa-machine", "qa-health-1", todoUpdateArgs(t, map[string]any{
+		"id": todo.ID, "direction_id": "qa-lead-2", "notes": "over to you", "transfer_supervision": true}))
+	if err == nil && (strings.HasPrefix(out, "Updated: ") || out == "") {
+		t.Fatalf("declined update reported success: %q", out)
+	}
+	if storedTodos(t, s) != before || f.sent() != sends || taskCardWake(s, "qa-lead-2", todo.ID) != "" {
+		t.Fatalf("declined transfer mutated state or woke target: %q %v", out, err)
+	}
+}
+
+func TestTodoUpdateTransferStepFailingKeepsFieldsAndSaysSo(t *testing.T) {
+	s, _, todo := healthLeadEnv(t)
+	ctx := context.Background()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		card, ok := awaitCard(s)
 		if !ok {
-			t.Fatalf("created todo %q not found (output=%s)", title, out)
+			t.Error("no card on the phone")
+			return
 		}
-		return created
+		if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool {
+			v.Supervisor, v.SupervisorSource = "qa-main-chat", "explicit"
+			return true
+		}); err != nil {
+			t.Error(err)
+		}
+		allow := true
+		raw, _ := json.Marshal(proto.Resolution{Allow: &allow})
+		if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: raw}); err != nil {
+			t.Error(err)
+		}
+	}()
+	out := mustUpdateTodo(t, s, "qa-machine", "qa-health-1", map[string]any{
+		"id": todo.ID, "direction_id": "qa-lead-2", "notes": "over to you", "transfer_supervision": true})
+	<-done
+	got := todoNow(s, todo.ID)
+	if got.Notes != "over to you" || got.DirectionID != "qa-lead-2" || got.Supervision == nil ||
+		got.Supervision.Supervisor != "qa-main-chat" || taskCardWake(s, "qa-lead-2", todo.ID) != "" {
+		t.Fatalf("unexpected state after blocked move: %+v", got)
 	}
-
-	// 1. Creation stores ownership even with the legacy view selected.
-	legacyLeader := callCreate("conv_lead_a", map[string]any{"title": "Legacy leader create"})
-	if legacyLeader.DirectionID != "conv_lead_a" {
-		t.Fatalf("todos_v2=false leader todo_create: direction_id = %q, want conv_lead_a", legacyLeader.DirectionID)
+	mustContainsAll(t, out, "Updated: ", "Fields saved. Supervision was not transferred: the main conversation (qa-main-chat) took it over in the meantime.", "The main conversation (qa-main-chat) still supervises it.")
+	if strings.Contains(out, "transfer_supervision=true") {
+		t.Fatalf("receipt repeats hand-over advice after transfer failure: %q", out)
 	}
-	legacyPiece := callCreate("conv_main", map[string]any{"title": "Legacy piece create", "part_of": parentWithDirID})
-	if legacyPiece.DirectionID != "conv_lead_b" {
-		t.Fatalf("todos_v2=false part_of todo_create: direction_id = %q, want conv_lead_b", legacyPiece.DirectionID)
+}
+
+func TestTodoDirectionLabelMustBeACurrentDirection(t *testing.T) {
+	const want = `is not a current direction`
+	for _, ghost := range []string{"ghost001", "side0001"} {
+		t.Run(ghost, func(t *testing.T) {
+			s, _ := transferEnv(t)
+			ctx := t.Context()
+			todo := mustTodoFrom(t, s, "Keep me", "conv1")
+			before := taskLedger(t, s, "conv1", "lead0001")
+			if out, err := s.toolTodoCreate(ctx, "server", "conv1", todoUpdateArgs(t, map[string]any{"title": "Filed nowhere", "direction_id": ghost})); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("todo_create: %q %v", out, err)
+			}
+			if out, err := s.toolTodoUpdate(ctx, "server", "conv1", todoUpdateArgs(t, map[string]any{"id": todo.ID, "direction_id": ghost, "notes": "x"})); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("todo_update: %q %v", out, err)
+			}
+			plan := todoUpdateArgs(t, map[string]any{"tasks": []map[string]any{
+				{"title": "First piece", "prompt": "Do the first piece and add a test", "machine": "box", "cwd": "/code/app", "readonly": true, "why": "the repository is on box", "done_when": []string{"PR merged to main"}, "expect_minutes": 30},
+				{"title": "Second piece", "prompt": "Do the second piece and add a test", "machine": "box", "cwd": "/code/lib", "readonly": true, "why": "the repository is on box", "done_when": []string{"PR merged to main"}, "expect_minutes": 30, "direction_id": ghost},
+			}})
+			if out, err := s.toolTaskPlan(ctx, "conv1", plan); err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "task 2") {
+				t.Fatalf("task_plan: %q %v", out, err)
+			}
+			if rr := reorganizeRequest(s, "full", `{"ids":["`+todo.ID+`"],"direction_id":"`+ghost+`"}`); rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), want) {
+				t.Fatalf("reorganize: %d %s", rr.Code, rr.Body.String())
+			}
+			if taskLedger(t, s, "conv1", "lead0001") != before || todoCount(s) != 1 {
+				t.Fatalf("refused label wrote something: %d to-dos", todoCount(s))
+			}
+			if items, _, _ := s.feed(ctx, "conv1", time.Time{}); len(items) != 0 {
+				t.Fatalf("refused plan left a card: %+v", items)
+			}
+		})
 	}
-
-	// 2. Enable todos_v2=true.
-	on := true
-	setSettings(t, s, func(v *Settings) { v.TodosV2 = &on })
-
-	// 2a. Leader without direction_id defaults to caller conversation ID.
-	v2Leader := callCreate("conv_lead_a", map[string]any{"title": "V2 leader default"})
-	if v2Leader.DirectionID != "conv_lead_a" {
-		t.Fatalf("todos_v2=true leader todo_create: direction_id = %q, want %q", v2Leader.DirectionID, "conv_lead_a")
+	s, _ := transferEnv(t)
+	if out, err := s.toolTodoCreate(t.Context(), "server", "conv1", todoUpdateArgs(t, map[string]any{"title": "Filed under a direction", "direction_id": "lead0001"})); err != nil {
+		t.Fatalf("todo_create current direction: %q %v", out, err)
 	}
+	todo, _ := todoByTitle(s, "Filed under a direction")
+	mustUpdateTodo(t, s, "server", "conv1", map[string]any{"id": todo.ID, "direction_id": ""})
+}
 
-	// 2b. Leader with explicit direction_id keeps the explicit value.
-	v2LeaderExplicit := callCreate("conv_lead_a", map[string]any{"title": "V2 leader explicit", "direction_id": "conv_lead_b"})
-	if v2LeaderExplicit.DirectionID != "conv_lead_b" {
-		t.Fatalf("todos_v2=true leader explicit direction_id = %q, want %q", v2LeaderExplicit.DirectionID, "conv_lead_b")
+func TestEndedDirectionClearsLabelOnlyOpenTodos(t *testing.T) {
+	s, _ := transferEnv(t)
+	ctx := t.Context()
+	file := func(title, origin, dir string) Todo {
+		t.Helper()
+		todo := mustTodoFrom(t, s, title, origin)
+		mustEditDir(t, s, todo.ID, dir)
+		return todo
 	}
-
-	// 2c. Non-leader with part_of inherits parent's direction_id.
-	v2PieceInherit := callCreate("conv_main", map[string]any{"title": "V2 piece inherit", "part_of": parentWithDirID})
-	if v2PieceInherit.DirectionID != "conv_lead_b" {
-		t.Fatalf("todos_v2=true part_of todo_create: direction_id = %q, want %q", v2PieceInherit.DirectionID, "conv_lead_b")
+	open, closed, elsewhere := file("Filed and open", "conv1", "lead0001"), file("Filed and done", "conv1", "lead0001"), file("Filed elsewhere", "conv1", "lead0002")
+	if _, err := s.editTodo(ctx, closed.ID, todoDoneEdit(true)); err != nil {
+		t.Fatal(err)
 	}
-
-	// 2d. Non-leader with part_of AND explicit direction_id keeps explicit value.
-	v2PieceExplicit := callCreate("conv_main", map[string]any{"title": "V2 piece explicit", "part_of": parentWithDirID, "direction_id": "conv_lead_a"})
-	if v2PieceExplicit.DirectionID != "conv_lead_a" {
-		t.Fatalf("todos_v2=true part_of explicit direction_id = %q, want %q", v2PieceExplicit.DirectionID, "conv_lead_a")
+	led := onBoxTask(t, s, "leadw001", "lead0001", false, "Checks pass")
+	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead0002"} })
+	if moved := s.handBackDirectionTasks(ctx, "lead0001"); moved != 1 {
+		t.Fatalf("handed back %d supervised tasks, want 1", moved)
 	}
+	if got := todoNow(s, open.ID); got.DirectionID != "" || got.Supervision != nil {
+		t.Fatalf("open to-do kept ended label: %+v", got)
+	}
+	if got := todoNow(s, closed.ID); got.DirectionID != "lead0001" {
+		t.Fatalf("closed to-do lost direction: %q", got.DirectionID)
+	}
+	if got := todoNow(s, elsewhere.ID); got.DirectionID != "lead0002" {
+		t.Fatalf("other direction to-do touched: %q", got.DirectionID)
+	}
+	if got := todoNow(s, led.ID); got.Supervision == nil || got.Supervision.Supervisor != "conv1" || got.DirectionID != "" {
+		t.Fatalf("supervised task not handed back: label %q, %+v", got.DirectionID, got.Supervision)
+	}
+}
 
-	// 2e. Non-leader without part_of or direction_id leaves direction_id empty.
-	v2Plain := callCreate("conv_main", map[string]any{"title": "V2 main plain"})
-	if v2Plain.DirectionID != "" {
-		t.Fatalf("todos_v2=true main plain todo_create: direction_id = %q, want empty", v2Plain.DirectionID)
+func TestDirectionUnassignedTodosSkipsWaitingAndPersonal(t *testing.T) {
+	s, _ := transferEnv(t)
+	ctx, base := t.Context(), time.Now().Add(-time.Hour)
+	s.directions.mu.Lock()
+	s.directions.loaded, s.directions.m = true, map[string]*direction{"lead0001": {By: directionByUser, Name: "Parser", At: base}}
+	s.directions.mu.Unlock()
+	for _, td := range []*Todo{
+		{ID: "t_ready", Title: "Add parser tests", DirectionID: "lead0001", Origin: "conv1", CreatedAt: base},
+		{ID: "t_wait_kind", Title: "Choose the grammar", DirectionID: "lead0001", Origin: "conv1", WaitingKind: db.WaitingKindOwnerDecision, CreatedAt: base},
+		{ID: "t_wait_on", Title: "Vendor reply", DirectionID: "lead0001", Origin: "conv1", WaitingOn: "The vendor's answer", CreatedAt: base},
+		{ID: "t_personal", Title: "Renew passport", DirectionID: "lead0001", Origin: "conv1", ItemType: db.ItemTypePersonal, CreatedAt: base},
+	} {
+		putTestTodo(s, td)
+	}
+	got := s.directionUnassignedTodos(ctx, "lead0001")
+	mustContainsAll(t, got, "(t_ready)")
+	for _, id := range []string{"t_wait_kind", "t_wait_on", "t_personal"} {
+		if strings.Contains(got, id) {
+			t.Fatalf("%s offered to scheduled turn:\n%s", id, got)
+		}
 	}
 }

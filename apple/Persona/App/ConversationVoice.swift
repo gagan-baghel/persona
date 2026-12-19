@@ -32,6 +32,26 @@ import SwiftUI
     /// This device lists Voice Chat in the composer's 「+」 menu and prompt bar.
     var listsVoiceChat: Bool { get }
 
+    /// The new-conversation page can start a call (docs/assistant/voice.md 6.14): there is no conversation yet, and the
+    /// page opens one for the call, so only the hub's side counts (its voice extension runs, speaks protocol 2 and is
+    /// set up). The composer then shows its phone icon.
+    func offersStarterCall(group: String) -> Bool
+    /// What that phone icon says to VoiceOver: what its tap does on this device.
+    func starterIconLabel(group: String) -> String
+    /// The icon's tap: "Calling…" at once, then the page opens the conversation (`call.open`), moves to it
+    /// (`call.show`) and the call starts there. Why it could not shows over that page (`starterSupport`).
+    func startFromStarter(_ call: StarterCall)
+    /// "Calling…" in the composer's place on the page `page` (`StarterCall.page`) while the conversation opens for a
+    /// voice chat in the app (the iPad; the iPhone's call screen says it), with a hang-up; nil when nothing is being
+    /// called from that page.
+    func starterDialing(page: UUID) -> AnyView?
+    /// The page `page` stopped showing its new conversation (another conversation, a pushed page): a voice chat on its
+    /// way from it is given up, so none starts where nobody looks.
+    func leaveStarter(page: UUID)
+    /// The new-conversation page's side: asks the hub about voice while the app is `active`, and says why a call from
+    /// this page (`call.page`) could not start. Draws nothing.
+    func starterSupport(_ call: StarterCall, active: Bool) -> AnyView
+
     /// The call's bar in the composer's place while a call bound to `key` is on. `label` names who answers (nil: the
     /// conversation's agent, or the assistant in its own conversations).
     func bar(key: SessionKey, label: String?) -> AnyView
@@ -39,6 +59,9 @@ import SwiftUI
     func endedLine(key: SessionKey) -> AnyView
     /// The call's captions as the thread's last rows; `held`: the chat holds back what arrives.
     func threadTail(key: SessionKey, held: Bool) -> AnyView
+    /// An iPad's voice chat with a talking-head avatar (#30533): its box in a column beside `key`'s conversation while it
+    /// has one to show, from under the page's top bar (`top`, its height); nothing otherwise (no room taken).
+    func avatarColumn(key: SessionKey, top: CGFloat) -> AnyView
     /// Calls `follow` as the captions grow, as streamed words keep a following chat at its newest end. Draws nothing.
     func tailFollower(key: SessionKey, follow: @escaping () -> Void) -> AnyView
     /// The composer's side: asks the hub about voice while the app is `active`, says why a call could not start, and the
@@ -51,9 +74,10 @@ import SwiftUI
     /// DEBUG: the cards `-showVoiceSample` puts on `key`'s page.
     func sampleCards(_ key: SessionKey) -> [Interaction]
 
-    /// The voice settings on a voice extension's page (the voice this device's calls speak with).
-    func showsExtensionSettings(_ plugin: HubExtension, manager: String?) -> Bool
-    func extensionSettings(extensionID: String, group: String) -> AnyView
+    /// The voice settings on a voice extension's page: the voice this device's calls to that copy speak with, kept for
+    /// the manager it runs on (`manager`, as `VoiceAvailability.manager(named:defaultID:)` has it; nil: the default's).
+    func showsExtensionSettings(_ plugin: HubExtension) -> Bool
+    func extensionSettings(extensionID: String, group: String, manager: String?) -> AnyView
 }
 
 extension AppModel {
@@ -61,7 +85,7 @@ extension AppModel {
     var voice: (any ConversationVoice)? { Modules.registry.capability((any ConversationVoice).self) }
 }
 
-/// What steps aside while a call is on in `key`'s page (docs/assistant/voice.md 6.2「通话期间」): the main conversation's task
+/// What steps aside while a call is on in `key`'s page (docs/assistant/voice.md 6.2「During call」): the main conversation's task
 /// dock and route chip. A view of its own, so only it reads the call.
 struct HiddenDuringCall<Content: View>: View {
     let key: SessionKey

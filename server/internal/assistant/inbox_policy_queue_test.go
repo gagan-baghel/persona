@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -16,8 +18,8 @@ func queuePolicyItem(t *testing.T, h *inboxHub, id string) *InboxItem {
 	it := &InboxItem{ID: id, Source: "example", Kind: KindDM, Tier: TierAction, Title: "Example request",
 		Last: "1", TriagedAt: "1", Context: "Please review this request", UpdatedAt: now,
 		Connector: &InboxConnector{Tags: []connector.Tag{{Key: connector.TagChat, Value: "chat"}}}}
-	h.inbox.items[id] = it
-	if ws := h.inbox.escalate(now.Add(-time.Hour), now); len(ws) != 1 || it.Agent == nil || it.Agent.State != AgentQueued {
+	h.Service.inbox.items[id] = it
+	if ws := h.Service.inbox.escalate(now.Add(-time.Hour), now); len(ws) != 1 || it.Agent == nil || it.Agent.State != AgentQueued {
 		t.Fatalf("item did not enter the twin queue: %+v", it.Agent)
 	}
 	return it
@@ -51,6 +53,7 @@ func TestInboxPolicyNeverReleasesQueue(t *testing.T) {
 		} {
 			t.Run(string(lang)+"/"+tc.tag, func(t *testing.T) {
 				h := agentHub(t)
+				h.enableTwin()
 				h.f.hello.Locale = string(lang)
 				it := queuePolicyItem(t, h, "queued")
 				it.Tier = tc.tier
@@ -68,7 +71,7 @@ func TestInboxPolicyNeverReleasesQueue(t *testing.T) {
 					it.Connector.Tags = []connector.Tag{{Key: connector.TagRepo, Value: p.Value}}
 				}
 				setPolicyFor(t, h, p)
-				h.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
+				h.Service.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
 				checkPolicyReleased(t, it, lang)
 				if it.Agent.Attempts != 0 || !h.st.saved(it.ID) || !changedTo(h, it.ID) {
 					t.Fatalf("release started work or was not persisted and announced: %+v", it.Agent)
@@ -77,7 +80,7 @@ func TestInboxPolicyNeverReleasesQueue(t *testing.T) {
 
 				before := stateOf(h, it)
 				pushes := h.in.pushes()
-				h.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
+				h.Service.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
 				if stateOf(h, it) != before || h.in.pushes() != pushes {
 					t.Fatal("a repeated queue pass changed the released item again")
 				}
@@ -87,7 +90,7 @@ func TestInboxPolicyNeverReleasesQueue(t *testing.T) {
 				}
 				checkPolicyReleased(t, reloaded.inbox.items[it.ID], lang)
 				it.Last, it.TriagedAt = "2", "2"
-				if ws := h.inbox.escalate(time.Now().Add(-time.Hour), time.Now()); len(ws) != 0 {
+				if ws := h.Service.inbox.escalate(time.Now().Add(-time.Hour), time.Now()); len(ws) != 0 {
 					t.Fatal("a new message requeued the released item")
 				}
 				checkNoTwinWork(t, h)
@@ -101,6 +104,7 @@ func TestInboxPolicyNeverBeforeQueueAdmission(t *testing.T) {
 	for _, scenario := range []string{"backoff", "full", "adoption", "legacy"} {
 		t.Run(scenario, func(t *testing.T) {
 			h := agentHub(t)
+			h.enableTwin()
 			it := queuePolicyItem(t, h, "queued")
 			now := time.Now().UTC()
 			it.Agent.Back = HandlingWaiting
@@ -111,15 +115,15 @@ func TestInboxPolicyNeverBeforeQueueAdmission(t *testing.T) {
 			case "full":
 				busy := &InboxItem{ID: "busy", Tier: TierAction, Agent: &InboxAgent{State: AgentRunning, SessionID: "busy-session"},
 					Handling: &InboxHandling{State: HandlingLooking}}
-				h.inbox.items[busy.ID] = busy
+				h.Service.inbox.items[busy.ID] = busy
 			case "adoption":
-				h.originSet(context.Background(), "server", "found-session", OriginInbox, it.ID, "")
+				h.Service.originSet(context.Background(), "server", "found-session", OriginInbox, it.ID, "")
 				h.f.setSessions("server", proto.Session{SessionID: "found-session", Status: proto.StatusIdle})
 			case "legacy":
 				it.Handling = nil
 			}
 			setPolicyFor(t, h, InboxPolicy{Source: "example", Tag: connector.TagChat, Value: "chat", Twin: TwinNever})
-			h.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true, Concurrency: 1})
+			h.Service.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true, Concurrency: 1})
 			checkPolicyReleased(t, it, i18n.Default)
 			checkNoTwinWork(t, h)
 		})
@@ -128,6 +132,7 @@ func TestInboxPolicyNeverBeforeQueueAdmission(t *testing.T) {
 
 func TestInboxPolicyNeverKeepsStartedAndSettledItems(t *testing.T) {
 	h := agentHub(t)
+	h.enableTwin()
 	before := map[string]string{}
 	for _, tc := range []struct{ id, agent, handling, session string }{
 		{"running", AgentRunning, HandlingLooking, "running-session"},
@@ -151,9 +156,9 @@ func TestInboxPolicyNeverKeepsStartedAndSettledItems(t *testing.T) {
 		before[it.ID] = stateOf(h, it)
 	}
 	setPolicyFor(t, h, InboxPolicy{Source: "example", Tag: connector.TagChat, Value: "chat", Twin: TwinNever})
-	h.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
+	h.Service.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
 	for id, want := range before {
-		if got := stateOf(h, h.inbox.items[id]); got != want {
+		if got := stateOf(h, h.Service.inbox.items[id]); got != want {
 			t.Fatalf("policy changed %s after its start or completion", id)
 		}
 	}
@@ -183,11 +188,12 @@ func TestInboxPolicyNeverUsesEffectivePolicy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := agentHub(t)
+			h.enableTwin()
 			it := queuePolicyItem(t, h, "queued")
 			it.Connector.Tags = []connector.Tag{{Key: connector.TagRepo, Value: "repo"}, {Key: connector.TagChat, Value: "chat"},
 				{Key: connector.TagSender, Value: "sender"}}
-			h.inbox.policies = tc.policies
-			h.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
+			h.Service.inbox.policies = tc.policies
+			h.Service.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
 			if tc.release {
 				checkPolicyReleased(t, it, i18n.Default)
 				checkNoTwinWork(t, h)
@@ -201,17 +207,18 @@ func TestInboxPolicyNeverUsesEffectivePolicy(t *testing.T) {
 // A failed item write leaves the stored queue recoverable, but cannot admit the item in this or the next pass.
 func TestInboxPolicyNeverReleaseRollback(t *testing.T) {
 	h, st := newBulkFailHub(t)
+	h.enableTwin()
 	it := queuePolicyItem(t, h, "queued")
 	setPolicyFor(t, h, InboxPolicy{Source: "example", Tag: connector.TagChat, Value: "chat", Twin: TwinNever})
 	before := stateOf(h, it)
 	st.failAll = true
-	h.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
+	h.Service.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
 	if stateOf(h, it) != before || st.hasRow(it.ID) || changedTo(h, it.ID) {
 		t.Fatal("a failed release was kept or announced")
 	}
 	checkNoTwinWork(t, h)
 	st.failAll = false
-	h.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
+	h.Service.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
 	checkPolicyReleased(t, it, i18n.Default)
 	if !st.hasRow(it.ID) || !changedTo(h, it.ID) {
 		t.Fatal("release was not retried after the store recovered")
@@ -222,9 +229,10 @@ func TestInboxPolicyNeverReleaseRollback(t *testing.T) {
 // A queue persisted before a new rule is reconciled on restart without relying on the policy-saving request.
 func TestInboxPolicyNeverQueueReload(t *testing.T) {
 	h := agentHub(t)
+	h.enableTwin()
 	it := queuePolicyItem(t, h, "queued")
 	ctx := context.Background()
-	h.saveInbox(ctx, []*InboxItem{it})
+	h.Service.saveInbox(ctx, []*InboxItem{it})
 	setPolicyFor(t, h, InboxPolicy{Source: "example", Tag: connector.TagChat, Value: "chat", Twin: TwinNever})
 	reloaded := New(Options{Hub: h.f, Store: func() Store { return h.st }, Logf: testLogf(t)})
 	if err := reloaded.inboxReady(ctx); err != nil {

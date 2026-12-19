@@ -17,7 +17,7 @@ import {
 import { MAX_EVERY, MIN_EVERY, WORKDAYS, type Task } from "../../lib/routines";
 import { t } from "../../i18n";
 import { Button, Dialog } from "../../ui/atoms";
-import { Icon } from "../../ui/icons";
+import { Disclosure } from "../../ui/Disclosure";
 import { Field, inputClass, SectionTitle } from "./parts";
 
 const HINT = "mt-1.5 px-1 text-submeta leading-relaxed text-ink-3";
@@ -161,13 +161,9 @@ export function ScenarioTemplateDialog({ template, readOptions, onClose, onRevie
         <p className={HINT}>{t("assistant-scenario-templates.schedule_hint")}</p>
       </section>
 
-      <details className="group rounded-card bg-inset p-3 shadow-hairline">
-        <summary className="flex cursor-pointer list-none items-center gap-2 text-meta font-medium text-ink [&::-webkit-details-marker]:hidden">
-          <Icon name="chevron" size={13} className="shrink-0 -rotate-90 transition-transform group-open:rotate-0" />
-          {t("assistant-scenario-templates.advanced")}
-        </summary>
-        <p className="mt-2 text-label leading-relaxed text-ink-3">{t("assistant-scenario-templates.advanced_note")}</p>
-      </details>
+      <Disclosure className="rounded-card bg-inset p-3 shadow-hairline">
+        <p className="text-label leading-relaxed text-ink-3">{t("assistant-scenario-templates.advanced_note")}</p>
+      </Disclosure>
     </div>
   </Dialog>;
 }

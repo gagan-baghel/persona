@@ -1,13 +1,13 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"sync"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -19,27 +19,23 @@ func TestLogicalHistoryPageForwardCatchUpAndFromSeqContract(t *testing.T) {
 	seg1.SourceHistory = "h1"
 	seg1.Offset = 0
 	seg1.FrozenEnd = &frozenEnd
-
 	seg2 := reloadSegment("seg-2", 2, "target-chat", "codex", "codex", "active")
 	seg2.SourceHistory = "h2"
 	seg2.Offset = 6
-
 	conv := &db.LogicalConversation{
 		MachineID: "server",
 		SessionID: "main-chat",
 		History:   "logical-h1",
-		Segments:  []conversationlog.Segment{seg1, seg2},
+		Segments:  []logwire.Segment{seg1, seg2},
 	}
-
 	singleSeg := reloadSegment("seg-1", 1, "single-chat", "claude", "claude", "active")
 	singleSeg.SourceHistory = "h1"
 	singleConv := &db.LogicalConversation{
 		MachineID: "server",
 		SessionID: "single-chat",
 		History:   "logical-single",
-		Segments:  []conversationlog.Segment{singleSeg},
+		Segments:  []logwire.Segment{singleSeg},
 	}
-
 	st := &memLogicalStore{
 		Store: newMemHistoryStore(),
 		convs: map[[2]string]*db.LogicalConversation{
@@ -90,7 +86,7 @@ func TestLogicalHistoryPageForwardCatchUpAndFromSeqContract(t *testing.T) {
 
 	t.Run("forward catch-up ignores Turns and keeps from_seq across non-item gap", func(t *testing.T) {
 		after := 1
-		page, err := s.logicalHistoryPage(t.Context(), st, conv, historyParams{
+		page, err := s.logicalHistory().Page(t.Context(), st, conv, historyParams{
 			SessionID: "main-chat",
 			After:     &after,
 			Turns:     2,
@@ -124,7 +120,7 @@ func TestLogicalHistoryPageForwardCatchUpAndFromSeqContract(t *testing.T) {
 				},
 			}, nil
 		})
-		page, err := s.logicalHistoryPage(t.Context(), st, singleConv, historyParams{
+		page, err := s.logicalHistory().Page(t.Context(), st, singleConv, historyParams{
 			SessionID: "single-chat",
 			Turns:     2,
 		})
@@ -153,7 +149,7 @@ func TestLogicalHistoryPageForwardCatchUpAndFromSeqContract(t *testing.T) {
 				},
 			}, nil
 		})
-		page, err := s.logicalHistoryPage(t.Context(), st, singleConv, historyParams{
+		page, err := s.logicalHistory().Page(t.Context(), st, singleConv, historyParams{
 			SessionID: "single-chat",
 			Turns:     2,
 		})
@@ -184,7 +180,7 @@ func TestLogicalHistoryPageForwardCatchUpAndFromSeqContract(t *testing.T) {
 				},
 			}, nil
 		})
-		page, err := s.logicalHistoryPage(t.Context(), st, singleConv, historyParams{
+		page, err := s.logicalHistory().Page(t.Context(), st, singleConv, historyParams{
 			SessionID: "single-chat",
 			Turns:     2,
 			Strict:    true,
@@ -219,7 +215,7 @@ func TestLogicalHistoryPageForwardCatchUpAndFromSeqContract(t *testing.T) {
 			}
 			return nil, errors.New("unexpected session read")
 		})
-		page, err := s.logicalHistoryPage(t.Context(), st, conv, historyParams{
+		page, err := s.logicalHistory().Page(t.Context(), st, conv, historyParams{
 			SessionID: "main-chat",
 			Turns:     2,
 		})
@@ -244,19 +240,6 @@ func TestLogicalHistoryPageForwardCatchUpAndFromSeqContract(t *testing.T) {
 	})
 }
 
-type trackingLogicalStore struct {
-	*memLogicalStore
-	mu       sync.Mutex
-	observed []string
-}
-
-func (m *trackingLogicalStore) ObserveConversationSource(_ context.Context, _, _, history string) error {
-	m.mu.Lock()
-	m.observed = append(m.observed, history)
-	m.mu.Unlock()
-	return nil
-}
-
 func TestLogicalHistoryPagePartialFallbackGuardsSourceGeneration(t *testing.T) {
 	f := newFakeHub().withMachine()
 	seg := reloadSegment("seg-1", 1, "single-chat", "claude", "claude", "active")
@@ -265,7 +248,7 @@ func TestLogicalHistoryPagePartialFallbackGuardsSourceGeneration(t *testing.T) {
 		MachineID: "server",
 		SessionID: "single-chat",
 		History:   "logical-h2",
-		Segments:  []conversationlog.Segment{seg},
+		Segments:  []logwire.Segment{seg},
 	}
 
 	newStore := func() *trackingLogicalStore {
@@ -295,7 +278,7 @@ func TestLogicalHistoryPagePartialFallbackGuardsSourceGeneration(t *testing.T) {
 			}, nil
 		})
 
-		_, err := s.logicalHistoryPage(t.Context(), st, conv, historyParams{SessionID: "single-chat", Turns: 2})
+		_, err := s.logicalHistory().Page(t.Context(), st, conv, historyParams{SessionID: "single-chat", Turns: 2})
 		if err == nil {
 			t.Fatal("expected mismatched-generation partial fallback to be refused")
 		}
@@ -324,7 +307,7 @@ func TestLogicalHistoryPagePartialFallbackGuardsSourceGeneration(t *testing.T) {
 			}, nil
 		})
 
-		page, err := s.logicalHistoryPage(t.Context(), st, conv, historyParams{SessionID: "single-chat", Turns: 2})
+		page, err := s.logicalHistory().Page(t.Context(), st, conv, historyParams{SessionID: "single-chat", Turns: 2})
 		if err != nil {
 			t.Fatalf("matching-generation partial fallback failed: %v", err)
 		}
@@ -338,4 +321,99 @@ func TestLogicalHistoryPagePartialFallbackGuardsSourceGeneration(t *testing.T) {
 			t.Fatalf("partial fallback must not call ObserveConversationSource, got %v", observed)
 		}
 	})
+}
+
+func TestLogicalHistoryProjectsCommittedToSeqAcrossGraduationAndRewind(t *testing.T) {
+	f := newFakeHub().withMachine()
+	frozenEnd := 6
+	seg1 := reloadSegment("seg-1", 1, "main-chat", "claude", "claude", "retired")
+	seg1.SourceHistory = "h1"
+	seg1.Offset = 0
+	seg1.FrozenEnd = &frozenEnd
+
+	seg2 := reloadSegment("seg-2", 2, "target-chat", "agy", "agy", "active")
+	seg2.SourceHistory = "agy:h1"
+	seg2.Offset = 6
+
+	conv := &db.LogicalConversation{
+		MachineID: "server",
+		SessionID: "main-chat",
+		History:   "logical-h1",
+		Segments:  []logwire.Segment{seg1, seg2},
+	}
+	st := &memLogicalStore{
+		Store: newMemHistoryStore(),
+		convs: map[[2]string]*db.LogicalConversation{
+			{"server", "main-chat"}: conv,
+		},
+	}
+	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)}))
+
+	var sourcePage map[string]any
+	f.answerNode(DeviceSessionItems, func(_ string, _ json.RawMessage) (any, error) {
+		return sourcePage, nil
+	})
+
+	sourcePage = map[string]any{
+		"history":          "agy:h1",
+		"to_seq":           10,
+		"committed_to_seq": 5,
+		"has_more":         true,
+		"items": []proto.Item{
+			{ID: "u4", Seq: 4, Role: "user", Kind: proto.KindText, Text: "committed q"},
+			{ID: "a4", Seq: 5, Role: "assistant", Kind: proto.KindText, Text: "committed a"},
+			{ID: "u5", Seq: 6, Role: "user", Kind: proto.KindText, Text: "live q"},
+			{ID: "syn", Seq: 10, Role: "assistant", Kind: proto.KindText, Text: "live reply"},
+		},
+	}
+	livePage, err := s.logicalHistory().Page(t.Context(), st, conv, historyParams{SessionID: "main-chat", Turns: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if livePage.CommittedToSeq == nil || *livePage.CommittedToSeq != 11 || livePage.ToSeq == nil || *livePage.ToSeq != 16 {
+		t.Fatalf("expected projected committed_to_seq=11 below to_seq=16, got committed=%v to=%v", livePage.CommittedToSeq, livePage.ToSeq)
+	}
+	prevCommitted := *livePage.CommittedToSeq
+	// A forward catch-up that reaches the active tail carries the same watermark (the frozen segment before it is skipped).
+	after := 10
+	forwardPage, err := s.logicalHistory().Page(t.Context(), st, conv, historyParams{SessionID: "main-chat", After: &after})
+	if err != nil || forwardPage.CommittedToSeq == nil || *forwardPage.CommittedToSeq != 11 || len(forwardPage.Items) != 3 {
+		t.Fatalf("expected forward committed_to_seq=11 with 3 items after seq 10, got %+v (%v)", forwardPage, err)
+	}
+
+	sourcePage = map[string]any{
+		"history":  "agy:h2",
+		"to_seq":   8,
+		"has_more": true,
+		"items": []proto.Item{
+			{ID: "u4", Seq: 4, Role: "user", Kind: proto.KindText, Text: "committed q"},
+			{ID: "a4", Seq: 5, Role: "assistant", Kind: proto.KindText, Text: "committed a"},
+			{ID: "u5", Seq: 7, Role: "user", Kind: proto.KindText, Text: "live q"},
+			{ID: "a5", Seq: 8, Role: "assistant", Kind: proto.KindText, Text: "exported reply"},
+		},
+	}
+	graduatedPage, err := s.logicalHistory().Page(t.Context(), st, conv, historyParams{SessionID: "main-chat", Turns: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if graduatedPage.CommittedToSeq != nil || graduatedPage.ToSeq == nil || *graduatedPage.ToSeq != 14 || *graduatedPage.ToSeq < prevCommitted {
+		t.Fatalf("expected no committed_to_seq and to_seq=14 >= %d after graduation, got %v, %v", prevCommitted, graduatedPage.CommittedToSeq, graduatedPage.ToSeq)
+	}
+
+	sourcePage = map[string]any{
+		"history":  "agy:h3",
+		"to_seq":   3,
+		"has_more": true,
+		"items": []proto.Item{
+			{ID: "u3", Seq: 2, Role: "user", Kind: proto.KindText, Text: "earlier q"},
+			{ID: "a3", Seq: 3, Role: "assistant", Kind: proto.KindText, Text: "earlier a"},
+		},
+	}
+	rewoundPage, err := s.logicalHistory().Page(t.Context(), st, conv, historyParams{SessionID: "main-chat", Turns: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rewoundPage.CommittedToSeq != nil || rewoundPage.ToSeq == nil || *rewoundPage.ToSeq != 9 || *rewoundPage.ToSeq >= prevCommitted {
+		t.Fatalf("expected no committed_to_seq and to_seq=9 < %d on rewind, got %v, %v", prevCommitted, rewoundPage.CommittedToSeq, rewoundPage.ToSeq)
+	}
 }

@@ -14,6 +14,8 @@ func init() {
 		"DELETE "+PersonalTodosPath+"/items/{id}/someday",
 		"PUT "+PersonalTodosPath+"/items/{id}/restored",
 		"POST "+PersonalTodosPath+"/items/{id}/delegate",
+		"GET "+PersonalTodosPath+"/items/{id}/handoff",
+		"POST "+PersonalTodosPath+"/items/{id}/handoff",
 		"GET "+PersonalTodosPath+"/calendar",
 		"POST "+PersonalTodosPath+"/import/reminders",
 	)

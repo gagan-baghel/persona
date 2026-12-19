@@ -440,3 +440,17 @@ it("retires cold recovery after a discovered default switches away and back", as
   expect(rows().map((row) => row.word)).toEqual(["/newer"]);
   expect(hub.calls).toHaveLength(calls);
 });
+
+it("ignores malformed saveSavedPrompt payloads without corrupting cached prompts and reconciles via reload", async () => {
+  hub.prompts.set("assistant", [prompt("sp1", "existing")]);
+  startSavedPrompts(); await settle();
+  expect(rows().map((row) => row.word)).toEqual(["/existing"]);
+  vi.mocked(api).mockImplementationOnce(async () => {
+    hub.prompts.set("assistant", [prompt("sp1", "existing"), prompt("sp2", "clean")]);
+    return {};
+  });
+  const saved = await saveSavedPrompt(null, { name: "clean", text: "Clean body" });
+  expect(saved).toMatchObject({ name: "clean", text: "Clean body" });
+  await settle();
+  expect(rows().map((row) => row.word)).toEqual(["/existing", "/clean"]);
+});

@@ -80,6 +80,26 @@ struct ExtensionPicture: View {
         }
     }
 
+    /// Loads and caches a hub-signed extension picture off the main thread for compact surfaces (such as header thumbnails).
+    @MainActor static func loadHubImage(path: String, model: any ExtensionViewControlling, pixels: Int) async -> Image? {
+        let clamped = max(1, pixels)
+        let key = "|\(path)|\(clamped)" as NSString
+        if let kept = Self.kept.object(forKey: key) {
+            return Image(uiImage: kept.image)
+        }
+        do {
+            let data = try await model.picture(path, pixels: clamped)
+            let decoded = await Task.detached(priority: .userInitiated) { Self.decode(data, maxPixel: CGFloat(clamped * 2)) }.value
+            guard !Task.isCancelled, let decoded else { return nil }
+            Self.kept.setObject(decoded, forKey: key, cost: decoded.cost)
+            return Image(uiImage: decoded.image)
+        } catch {
+            guard !Task.isCancelled else { return nil }
+            model.pictureFailed()
+            return nil
+        }
+    }
+
     /// A decoded picture with the bytes it came from (the full-screen viewer shows those).
     nonisolated final class Decoded: Sendable {
         let image: UIImage

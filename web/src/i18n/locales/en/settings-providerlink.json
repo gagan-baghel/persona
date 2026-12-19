@@ -5,7 +5,7 @@
   "intro": "Whoever opens this link gets Add provider filled in with {name}'s address and models, and saves it themselves.",
   "fit_ids": "The model list is too long for a link, so it brings only the model IDs.",
   "fit_none": "The model list is too long for a link, so whoever opens it fetches the models.",
-  "paste": "Someone with their own hub can paste the link into Add provider › Paste a configuration.",
+  "paste": "Someone with their own Persona server can paste the link into Add provider › Paste a configuration.",
   "key_switch": "Put a key in the link",
   "key_switch_hint": "Otherwise whoever opens it types their own key.",
   "key_invalid": "A key has no spaces or line breaks.",

@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
+	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
@@ -77,25 +77,9 @@ func applySavedBackendPlan(t *PlanTask, plan *workspacenaming.Plan, op string) {
 }
 
 func (s *Service) resolveSavedBackendPlan(ctx context.Context, t *PlanTask, id, op string, requireContainer bool) error {
-	if id == "" || !workspacenaming.ValidOperationID(op) {
-		return taskworkspace.Failure("invalid_input", "plan", op, "", "")
-	}
-	st, ok := s.store().(workspaceNamingStore)
-	if !ok {
-		return taskworkspace.Failure("store_unavailable", "plan", op, "", "")
-	}
-	plan, err := st.WorkspaceNamingPlan(ctx, id, op)
+	plan, err := s.managedWorkspace().ResolveSavedPlan(ctx, id, op, t.Machine, requireContainer)
 	if err != nil {
 		return err
-	}
-	if plan == nil {
-		return taskworkspace.Failure("not_found", "plan", op, "", "")
-	}
-	if requireContainer && plan.Source.Layout != repository.LayoutContainer {
-		return fmt.Errorf("workspace.container requires a container layout plan (got %q): %w", plan.Source.Layout, taskworkspace.Failure("invalid_input", "plan", op, "", ""))
-	}
-	if plan.Source.MachineID != t.Machine || plan.Source.Manager != s.managerIdentity() || plan.Source.TodoID != id {
-		return taskworkspace.Failure("identity_mismatch", "plan", op, "", "")
 	}
 	applySavedBackendPlan(t, plan, op)
 	return nil
@@ -113,29 +97,6 @@ func (s *Service) resolveBackendTask(ctx context.Context, t *PlanTask) error {
 	return s.resolveSavedBackendPlan(ctx, t, id, selection.OperationID, false)
 }
 
-func containerMergeInputs(existing []repository.TaskRepository, selected []string) ([]repository.TaskInput, bool) {
-	present := make(map[string]bool, len(existing))
-	inputs := make([]repository.TaskInput, 0, len(existing)+len(selected))
-	for _, row := range existing {
-		present[row.RepoID] = true
-		inputs = append(inputs, repository.TaskInput{
-			RepoID:         row.RepoID,
-			DirectoryAlias: row.DirectoryAlias,
-			RequestedRef:   row.RequestedRef,
-		})
-	}
-	added := false
-	for _, id := range selected {
-		if present[id] {
-			continue
-		}
-		present[id] = true
-		added = true
-		inputs = append(inputs, repository.TaskInput{RepoID: id})
-	}
-	return inputs, added
-}
-
 func (s *Service) resolveContainerTask(ctx context.Context, t *PlanTask) error {
 	sel := t.Workspace.Container
 	if sel == nil {
@@ -148,141 +109,14 @@ func (s *Service) resolveContainerTask(ctx context.Context, t *PlanTask) error {
 		}
 		return s.resolveSavedBackendPlan(ctx, t, existingID, sel.OperationID, true)
 	}
-	namingStore, ok := s.store().(workspaceNamingStore)
-	if !ok {
-		return taskworkspace.Failure("store_unavailable", "plan", sel.OperationID, "", "")
-	}
-	if _, ok := s.store().(taskWorkspaceStore); !ok {
-		return taskworkspace.Failure("store_unavailable", "plan", sel.OperationID, "", "")
-	}
 	if _, ok := s.store().(todoRepositoryStore); !ok {
 		return taskworkspace.Failure("store_unavailable", "plan", sel.OperationID, "", "")
 	}
-	previewTodoID := firstNonEmpty(existingID, t.ReservedTodoID)
-	if previewTodoID == "" {
-		return taskworkspace.Failure("invalid_input", "plan", sel.OperationID, "", "")
-	}
-	if sel.OperationID != "" {
-		prior, err := namingStore.WorkspaceNamingPlanForSave(ctx, previewTodoID, sel.OperationID)
-		if err != nil {
-			return err
-		}
-		if prior != nil {
-			if existingID == "" {
-				return taskworkspace.Failure("operation_conflict", "plan", sel.OperationID, "", "")
-			}
-			ids := make([]string, 0, len(prior.Source.Repositories.Repositories))
-			for _, repo := range prior.Source.Repositories.Repositories {
-				ids = append(ids, repo.RepoID)
-			}
-			if prior.Source.MachineID != t.Machine || prior.Source.Layout != repository.LayoutContainer ||
-				prior.Source.Manager != s.managerIdentity() || prior.Source.TodoID != existingID ||
-				taskworkspace.Hash(backendSortedIDs(ids)) != taskworkspace.Hash(backendSortedIDs(sel.SelectedRepoIDs)) {
-				return taskworkspace.Failure("operation_conflict", "plan", sel.OperationID, "", "")
-			}
-			applySavedBackendPlan(t, prior, sel.OperationID)
-			return nil
-		}
-	}
-	if _, ok := s.device(ctx, t.Machine); !ok {
-		return taskworkspace.Failure("node_unavailable", "plan", sel.OperationID, "", "")
-	}
-	settings, ok := s.savedSettings(ctx)
-	if !ok {
-		return taskworkspace.Failure("store_unavailable", "plan", sel.OperationID, "", "")
-	}
-	var (
-		rows  []repository.TaskRepository
-		rev   int64
-		rules workspacenaming.Rules
-		title string
-	)
-	if existingID != "" {
-		if err := s.ensureTodosLoaded(ctx); err != nil {
-			return err
-		}
-		todo, ok := s.todoNow(existingID)
-		if !ok {
-			return db.ErrTodoNotFound
-		}
-		title = firstNonEmpty(todo.Title, t.Title, "Task")
-		rec, err := namingStore.TodoWorkspaceRules(ctx, existingID)
-		if err != nil {
-			return err
-		}
-		rules = rec.Rules
-		set, err := s.readTodoRepositories(ctx, existingID)
-		if err != nil {
-			return err
-		}
-		rev = set.Revision
-		inputs, added := containerMergeInputs(set.Repositories, sel.SelectedRepoIDs)
-		if !added {
-			rows = set.Repositories
-		} else {
-			doc, err := s.repositoryDocument(ctx)
-			if err != nil {
-				return err
-			}
-			rows, err = repository.Bind(set.Repositories, inputs, doc.taskCatalog())
-			if err != nil {
-				return err
-			}
-		}
-	} else {
-		title = firstNonEmpty(t.Title, "Task")
-		doc, err := s.repositoryDocument(ctx)
-		if err != nil {
-			return err
-		}
-		inputs, _ := containerMergeInputs(nil, sel.SelectedRepoIDs)
-		rows, err = repository.Bind(nil, inputs, doc.taskCatalog())
-		if err != nil {
-			return err
-		}
-	}
-	snapshot, err := repository.Snapshot(s.managerIdentity(), previewTodoID, rev, rows, sel.SelectedRepoIDs)
+	plan, err := s.managedWorkspace().PreviewContainer(ctx, existingID, firstNonEmpty(existingID, t.ReservedTodoID), t.Title, managedworkspace.NewNamingRequest(sel.OperationID, t.Machine, repository.LayoutContainer, sel.SelectedRepoIDs, nil))
 	if err != nil {
 		return err
 	}
-	source := workspacenaming.Source{
-		Manager:      s.managerIdentity(),
-		TodoID:       previewTodoID,
-		Title:        title,
-		MachineID:    t.Machine,
-		Timezone:     settings.Timezone,
-		PlannedAt:    time.Now().UTC(),
-		Layout:       repository.LayoutContainer,
-		Repositories: snapshot,
-	}
-	source.Rules, source.RuleSources = workspacenaming.Effective(settings.WorkspaceRules, rules)
-	var preview workspacenaming.Preview
-	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	if err := s.call(callCtx, t.Machine, "workspace.naming.resolve", source, &preview); err != nil {
-		return fmt.Errorf("resolve container workspace on %s: %w", t.Machine, taskworkspace.Failure("node_unavailable", "plan", sel.OperationID, "", ""))
-	}
-	if preview.Plan == nil {
-		repoID := ""
-		codes := make([]string, 0, len(preview.Diagnostics))
-		for _, d := range preview.Diagnostics {
-			if d.Severity == "error" {
-				if repoID == "" {
-					repoID = d.RepoID
-				}
-				codes = append(codes, d.Code)
-			}
-		}
-		problem := taskworkspace.Failure("naming_incomplete", "plan", sel.OperationID, repoID, "")
-		if len(codes) > 0 {
-			return fmt.Errorf("container workspace naming failed (%s): %w", strings.Join(codes, ", "), problem)
-		}
-		return problem
-	}
-	if err := validateWorkspaceNamingPlan(*preview.Plan, source); err != nil {
-		return err
-	}
-	applySavedBackendPlan(t, preview.Plan, sel.OperationID)
+	applySavedBackendPlan(t, plan, sel.OperationID)
 	return nil
 }
 
@@ -292,7 +126,7 @@ func (s *Service) createTaskTodoWithRepositories(ctx context.Context, id, title,
 }
 
 func (s *Service) insertTaskTodoWithRepositories(ctx context.Context, row db.TodoRow, repoIDs []string, blockers todoBlockerBindings) (Todo, error) {
-	inputs, _ := containerMergeInputs(nil, repoIDs)
+	inputs, _ := managedworkspace.MergeContainerInputs(nil, repoIDs)
 	var lastErr error
 	for range 3 {
 		doc, err := s.repositoryDocument(ctx)
@@ -320,7 +154,7 @@ func (s *Service) ensureContainerTodoRepositories(ctx context.Context, todoID st
 		if err != nil {
 			return err
 		}
-		inputs, added := containerMergeInputs(set.Repositories, selected)
+		inputs, added := managedworkspace.MergeContainerInputs(set.Repositories, selected)
 		if !added {
 			return nil
 		}
@@ -346,7 +180,7 @@ func (s *Service) ensureContainerTodoRepositories(ctx context.Context, todoID st
 }
 
 func (s *Service) probeBackendWorkspaceStart(ctx context.Context, machine, op, cwd string) error {
-	capabilities, err := s.backendWorkspaceCapabilities(ctx, machine, op, cwd)
+	capabilities, err := s.managedWorkspace().Capabilities(ctx, machine, op, cwd)
 	if err != nil {
 		return err
 	}
@@ -371,12 +205,7 @@ func (s *Service) admitBackendTask(ctx context.Context, t *PlanTask) error {
 		if err := s.ensureContainerTodoRepositories(ctx, t.TodoID, t.Workspace.Container.SelectedRepoIDs); err != nil {
 			return err
 		}
-		if err := s.ensureBackendWorkspacePlan(ctx, t.TodoID, namingRequest{
-			MachineID:       t.Machine,
-			Layout:          repository.LayoutContainer,
-			SelectedRepoIDs: t.Workspace.Container.SelectedRepoIDs,
-			OperationID:     op,
-		}); err != nil {
+		if err := s.managedWorkspace().EnsurePlan(ctx, t.TodoID, managedworkspace.NewNamingRequest(op, t.Machine, repository.LayoutContainer, t.Workspace.Container.SelectedRepoIDs, nil)); err != nil {
 			return err
 		}
 		if err := s.resolveSavedBackendPlan(ctx, t, t.TodoID, op, true); err != nil {
@@ -394,30 +223,9 @@ func (s *Service) admitBackendTask(ctx context.Context, t *PlanTask) error {
 }
 
 func (s *Service) admitPreparedTaskWorkspace(ctx context.Context, t *PlanTask, op string) error {
-	st, err := s.backendWorkspaceStore()
+	workspace := s.managedWorkspace()
+	r, err := workspace.PrepareForAdmission(ctx, t.TodoID, op, t.Machine, t.Cwd, t.containerWorkspace())
 	if err != nil {
-		return err
-	}
-	r, err := st.TaskWorkspace(ctx, t.TodoID, op)
-	if err != nil {
-		return err
-	}
-	if r == nil || r.State != "ready" {
-		r, err = s.PrepareBackendWorkspace(ctx, t.TodoID, op)
-		if err != nil {
-			return err
-		}
-	}
-	if r.Error != nil {
-		return r.Error
-	}
-	if r.State != "ready" || r.Plan.RootPath != t.Cwd || r.Plan.Source.MachineID != t.Machine {
-		return taskworkspace.Failure("not_ready", "admission", op, "", t.Cwd)
-	}
-	if t.containerWorkspace() && r.Plan.Source.Layout != repository.LayoutContainer {
-		return taskworkspace.Failure("invalid_input", "admission", op, "", t.Cwd)
-	}
-	if err := taskworkspace.ValidateReady(*r); err != nil {
 		return err
 	}
 	for i := range t.WorkspaceResolved.Repositories {
@@ -432,13 +240,14 @@ func (s *Service) admitPreparedTaskWorkspace(ctx context.Context, t *PlanTask, o
 	// Every retry of this plan slot presents the same use. A different plan must first retire the old session.
 	use := "launch_" + taskworkspace.Hash([]string{t.planID, strconv.Itoa(t.planIndex), r.OperationID})[:32]
 	if t.nodeDispatchedWorkspace() {
-		if !s.preclaimWorkspace(ctx, t.Machine, t.Cwd, t.TodoID) {
-			return taskworkspace.Failure("worktree_in_use", "admission", op, "", t.Cwd)
+		if owner, ownerPath := s.preclaimWorkspaceWithOwner(ctx, t.Machine, t.Cwd, t.TodoID, true); owner != nil {
+			reason := managedworkspace.WorktreeInUseReason(s.lang(ctx), owner.ID, owner.Title, s.machineName(t.Machine), t.Cwd, ownerPath)
+			return taskworkspace.FailureReason("worktree_in_use", "admission", op, "", t.Cwd, errors.New(reason))
 		}
 		t.WorkspaceResolved.Created = true
 		s.resolveTaskRepo(ctx, t)
 	}
-	if err = s.releaseStoppedBackendUses(ctx, r, use); err != nil {
+	if err = workspace.ReleaseStoppedUses(ctx, r, use, true); err != nil {
 		return err
 	}
 	req := r.Request()
@@ -451,7 +260,7 @@ func (s *Service) admitPreparedTaskWorkspace(ctx context.Context, t *PlanTask, o
 		return err
 	}
 	t.backendRequest = &req
-	acquired, err := s.AcquireBackendWorkspace(ctx, t.TodoID, r.OperationID, use)
+	acquired, err := workspace.Acquire(ctx, t.TodoID, r.OperationID, use)
 	if err != nil {
 		var p *taskworkspace.Problem
 		if acquired != nil && slices.Contains(acquired.Uses, use) && errors.As(err, &p) && p.Code != "operation_unknown" && p.Code != "operation_busy" {
@@ -468,8 +277,16 @@ func (s *Service) startBackendTask(ctx context.Context, t *PlanTask, params map[
 	if req == nil {
 		return errors.New("backend workspace admission required")
 	}
-	if _, err := s.CheckBackendWorkspaceUse(ctx, t.TodoID, req.OperationID, req.UseID); err != nil {
+	if _, err := s.managedWorkspace().CheckUse(ctx, t.TodoID, req.OperationID, req.UseID); err != nil {
 		return err
+	}
+	if t.Resolved == nil {
+		if _, _, _, _, rerr := s.resolvePlanTask(ctx, t, launchadapt.DraftFromBackendWorkspace, nil); rerr != nil {
+			return rerr
+		}
+	}
+	if t.Resolved != nil {
+		s.models().ApplyResolvedToParams(ctx, *t.Resolved, params)
 	}
 	envelope := *req
 	envelope.TaskDispatch = t.nodeDispatchedWorkspace()
@@ -478,21 +295,42 @@ func (s *Service) startBackendTask(ctx context.Context, t *PlanTask, params map[
 		params["host"] = host
 	}
 	var result json.RawMessage
+	if t.launchAttempted != nil {
+		t.launchAttempted.Store(true)
+	}
 	err := s.call(ctx, t.Machine, DeviceSessionStart, params, &result)
 	if err != nil {
 		// A lost reply may hide a committed Node receipt. Reconcile the exact use.
 		if startResultUnknown(err) {
+			dirKey := s.taskDirKey(ctx, t.Machine)
 			recoverCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentStartListTimeout)
 			defer cancel()
-			view, inspectErr := s.InspectBackendWorkspace(recoverCtx, t.TodoID, req.OperationID)
-			if inspectErr == nil && view.Observation != nil && view.Observation.OperationID == req.OperationID && view.Observation.WorkspaceID == req.WorkspaceID && view.Observation.NodeOperationID == req.OperationID && view.Observation.Launch != nil && view.Observation.Launch.UseID == req.UseID && view.Observation.Launch.SessionID != "" {
-				session, ok := s.adoptStartedSession(recoverCtx, Device{ID: t.Machine}, "", t.Cwd, view.Observation.Launch.SessionID, nil)
-				if ok && session.Cwd == t.Cwd && !session.Archived && !session.Starting && session.StartError == "" && session.Status != proto.StatusOffline && session.Status != proto.StatusInterrupted {
+			view, inspectErr := s.managedWorkspace().Inspect(recoverCtx, t.TodoID, req.OperationID)
+			observed := view.Observation()
+			if inspectErr == nil && observed != nil && observed.OperationID == req.OperationID && observed.WorkspaceID == req.WorkspaceID && observed.NodeOperationID == req.OperationID && observed.Launch != nil && observed.Launch.UseID == req.UseID && observed.Launch.SessionID != "" {
+				session, ok := s.adoptStartedSession(recoverCtx, Device{ID: t.Machine}, "", t.Cwd, observed.Launch.SessionID, nil)
+				if ok && dirKey(session.Cwd) == dirKey(t.Cwd) && !session.Archived && !session.Starting && session.StartError == "" && session.Status != proto.StatusOffline && session.Status != proto.StatusInterrupted {
 					result, _ = json.Marshal(map[string]any{"session": session})
 					return json.Unmarshal(result, out)
 				}
 			}
-			return taskworkspace.Failure("operation_unknown", "start", req.OperationID, "", t.Cwd)
+			// Fallback when the engine assigns its own session ID (for example, Antigravity ACP):
+			// reconcile via start.status(op_id) or a newly-appeared unlinked session in this workspace (#21106).
+			if rm, rsid, found, _, _ := s.startedMeanwhile(recoverCtx, *t); found && rm == t.Machine && rsid != "" {
+				session, ok := s.adoptStartedSession(recoverCtx, Device{ID: t.Machine}, "", t.Cwd, rsid, nil)
+				if !ok {
+					session = proto.Session{SessionID: rsid, MachineID: t.Machine, Cwd: t.Cwd, Status: proto.StatusWorking}
+				}
+				if dirKey(session.Cwd) == dirKey(t.Cwd) && !session.Archived && !session.Starting && session.StartError == "" && session.Status != proto.StatusOffline && session.Status != proto.StatusInterrupted {
+					result, _ = json.Marshal(map[string]any{"session": session})
+					return json.Unmarshal(result, out)
+				}
+			}
+			unknown := taskworkspace.FailureReason("operation_unknown", "start", req.OperationID, "", t.Cwd, err)
+			if inspectErr != nil {
+				unknown.Reason = err.Error() + "; reconcile inspect failed: " + inspectErr.Error()
+			}
+			return unknown
 		}
 		return err
 	}
@@ -531,43 +369,8 @@ func (s *Service) releaseUnusedBackendStart(ctx context.Context, t *PlanTask) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	// Node holds its launch lock through dispatch. A live or ambiguous receipt refuses release.
-	_, err := s.ReleaseBackendWorkspace(ctx, t.TodoID, req.OperationID, req.UseID)
+	_, err := s.managedWorkspace().Release(ctx, t.TodoID, req.OperationID, req.UseID)
 	if err != nil {
 		s.logf("task %s: workspace use retained: %v", t.TodoID, err)
 	}
-}
-
-func (s *Service) releaseStoppedBackendUses(ctx context.Context, r *taskworkspace.Record, keep string) error {
-	for _, use := range r.Uses {
-		if use == keep || !strings.HasPrefix(use, "launch_") {
-			continue
-		}
-		// Only release a positively identified stopped session. A preparing start can still dispatch.
-		view, err := s.InspectBackendWorkspace(ctx, r.Plan.Source.TodoID, r.OperationID)
-		if err != nil {
-			return err
-		}
-		obs := view.Observation
-		// A checkout's Git drift says nothing about its launch. Release still
-		// requires the Node to prove that the exact launch is stopped.
-		if obs == nil || obs.Error != nil && obs.Error.Code != "workspace_drift" || obs.OperationID != r.OperationID ||
-			obs.NodeOperationID != r.OperationID || obs.WorkspaceID != r.WorkspaceID || obs.InputDigest != r.InputDigest {
-			return taskworkspace.Failure("operation_unknown", "release", r.OperationID, "", r.Plan.RootPath)
-		}
-		// A confirmed cancellation also rules out a late start that had not dispatched.
-		unstarted := r.State == "cancelled" && obs.State == "cancelled" && obs.Launch == nil
-		if !unstarted && (obs.Launch == nil || obs.Launch.UseID != use || obs.Launch.SessionID == "") {
-			return taskworkspace.Failure("worktree_in_use", "release", r.OperationID, "", r.Plan.RootPath)
-		}
-		if _, err = s.ReleaseBackendWorkspace(ctx, r.Plan.Source.TodoID, r.OperationID, use); err != nil {
-			session := use
-			if obs.Launch != nil && obs.Launch.SessionID != "" {
-				session = obs.Launch.SessionID
-			}
-			return fmt.Errorf("%w: %s", err, i18n.T(s.lang(ctx), "assistant-tasks_workspace.launch_owner", i18n.Args{
-				"owner": r.Plan.Source.MachineID + "/" + session, "operation": r.OperationID, "path": r.Plan.RootPath,
-			}))
-		}
-	}
-	return nil
 }

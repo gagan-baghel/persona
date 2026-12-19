@@ -12,16 +12,16 @@ import (
 	"github.com/nwverse/persona/server/internal/osproc/osproctest"
 )
 
-// TestMain lets the test binary be the node of TestNodeSealsInherited (nodeEntryEnv) and the commands of
+// runNodeCmdTestChild lets the test binary be the node of TestNodeSealsInherited (nodeEntryEnv) and the commands of
 // TestNodeCapsProcs (procsEntryEnv).
-func TestMain(m *testing.M) {
+func runNodeCmdTestChild() (int, bool) {
 	if arg := os.Getenv(nodeEntryEnv); arg != "" {
-		os.Exit(nodeEntry(arg))
+		return nodeEntry(arg), true
 	}
 	if args := os.Getenv(procsEntryEnv); args != "" {
-		os.Exit(procsEntry(args))
+		return procsEntry(args), true
 	}
-	os.Exit(m.Run())
+	return 0, false
 }
 
 // nodeEntryEnv runs the test binary as `node <value>` (--stdio, --attach), or, with "hold", as a process that only

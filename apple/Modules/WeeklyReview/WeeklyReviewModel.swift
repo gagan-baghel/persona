@@ -17,24 +17,25 @@ final class WeeklyReviewModel {
 
     init(api: @escaping () -> APIClient? = { AppModel.shared.api }) { self.api = api }
 
-    func load() async {
+    func load(active: Bool) async {
         #if DEBUG
         if let sample = WeeklyReviewSample.current {
-            settings = sample.settings
+            settings = active ? sample.settings : nil
             reviews = sample.list
             return
         }
         #endif
         guard let api = api() else { return }
         do {
-            async let s = api.weeklyReviewSettings()
             async let l = api.weeklyReviews()
-            let (settings, list) = try await (s, l)
+            let settings = active ? try await api.weeklyReviewSettings() : nil
+            let list = try await l
+            guard !Task.isCancelled else { return }
             self.settings = settings
             reviews = list.reviews
             loadError = nil
         } catch {
-            loadError = error.localizedDescription
+            if !Task.isCancelled { loadError = error.localizedDescription }
         }
     }
 
@@ -94,7 +95,7 @@ final class WeeklyReviewViewer {
 
     init(api: @escaping () -> APIClient? = { AppModel.shared.api }) { self.api = api }
 
-    func follow(_ id: WeeklyReviewID) async {
+    func follow(_ id: WeeklyReviewID, pollPreparing: Bool) async {
         #if DEBUG
         if let sample = WeeklyReviewSample.current {
             review = sample.review
@@ -105,9 +106,11 @@ final class WeeklyReviewViewer {
             guard let api = api() else { return }
             do {
                 let r = try await api.weeklyReview(id)
+                guard !Task.isCancelled else { return }
                 review = r
                 error = nil
-                if r.state != .preparing { return }
+                Self.takeCalls(for: r.meeting)
+                if !pollPreparing || r.state != .preparing { return }
             } catch is CancellationError {
                 return
             } catch {
@@ -133,12 +136,27 @@ final class WeeklyReviewViewer {
         #endif
         guard let api = api() else { return }
         do {
-            review = try await api.pickWeeklyReviewMeeting(id, pick)
+            let r = try await api.pickWeeklyReviewMeeting(id, pick)
+            review = r
+            Self.takeCalls(for: r.meeting, picked: pick.choice)
         } catch is CancellationError {
             return
         } catch {
             pickError = error.localizedDescription
             if let r = try? await api.weeklyReview(id) { review = r }
         }
+    }
+
+    /// The phone takes VoIP calls while a meeting is booked (#19127: Persona calls at its time), and lets go once the
+    /// owner chose the document alone or to skip the week. Any other answer leaves it as it is (an older review has no
+    /// meeting, and says nothing about this week's).
+    static func takeCalls(for meeting: WeeklyReviewMeeting?, picked: WeeklyReviewMeetingChoice? = nil) {
+        #if os(iOS)
+        if meeting?.state == .booked {
+            UrgentCallPush.shared.set(reviewMeeting: true)
+        } else if picked == .document || picked == .skip {
+            UrgentCallPush.shared.set(reviewMeeting: false)
+        }
+        #endif
     }
 }

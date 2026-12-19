@@ -99,6 +99,10 @@
     {
       "name": "phone_todo_review_ongoing",
       "value": "Supervised"
+    },
+    {
+      "name": "phone_todo_review_recheck_waiting",
+      "value": "Returned to supervisor"
     }
   ]
 }

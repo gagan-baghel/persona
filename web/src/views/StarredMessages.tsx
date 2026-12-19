@@ -1,12 +1,16 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../i18n";
-import { conversationPage } from "../lib/conversation-page";
+import { conversationPage, spacePage } from "../lib/conversation-page";
 import { shortTime } from "../lib/format";
+import { healthModuleOff, healthReadOnly } from "../lib/health-archive";
 import { href, navigate, onLinkClick, type Route } from "../lib/router";
 import { restoredStarKey } from "../lib/starred-backup";
 import { positionalStar, type Star, useStarMark } from "../lib/starred-rows";
 import { checkStarSource, reloadStarred, removeStar, useStarredList } from "../lib/starred";
-import { Button, copyText, IconButton, Loading } from "../ui/atoms";
+import { useStore, type State } from "../lib/store";
+import type { Session } from "../lib/types";
+import { Button, IconButton, Loading } from "../ui/atoms";
+import { copyMarkdown } from "../ui/copyMarkdown";
 import { Icon } from "../ui/icons";
 import { Markdown } from "../ui/Markdown";
 import { SearchField } from "../ui/SearchField";
@@ -19,10 +23,25 @@ const PAGE_SIZE = 24;
 const PREVIEW_CHARS = 420;
 const PREVIEW_LINES = 6;
 
-export function starRoute(star: Star): Route {
+export function starRoute(star: Star, row?: Session): Route {
   const { machine_id: mid, session_id: sid, item_id: item } = star;
   const at = positionalStar(item) ? (star.source_fingerprint && `star:${star.source_fingerprint}:${item}`) || undefined : item;
+  // A stored Health conversation whose module is off opens in the read-only archive, at the starred message; the
+  // writer chat its conversation address would open is not there while the module is off.
+  if (star.conversation === "assistant" && row?.assistant && row.space && healthReadOnly(row.space)) {
+    return spacePage(row.space, sid, at);
+  }
   return star.conversation === "assistant" ? conversationPage(sid, mid, star.source_manager, at) : { name: "session", mid, sid, at, view: "chat" };
+}
+
+/** The session row a star points at: the machine's complete rows, then the paged hub's summary rows (the only row
+ *  such a conversation has). Consulted only while the Health module is off, where starRoute needs the row to choose
+ *  the read-only archive; with the module on no list is scanned. */
+export function starSessionRow(s: Pick<State, "sessions" | "sessionSummaries">, star: Star): Session | undefined {
+  if (!healthModuleOff()) return undefined;
+  const complete = (s.sessions[star.machine_id] ?? []).find((x) => x.session_id === star.session_id);
+  if (complete) return complete;
+  return s.sessionSummaries.find((x) => x.machine_id === star.machine_id && x.session_id === star.session_id);
 }
 
 function starSpeaker(star: Star): string {
@@ -125,7 +144,10 @@ const StarCard = memo(function StarCard({ star, canWrite, afterRemove }: { star:
   const preview = useMemo(() => snapshotPreview(star.text), [star.text]);
   const title = star.title || t("starred.conversation");
   const speaker = starSpeaker(star);
-  const source = starRoute(star);
+  // With the module on no scan is needed. Off, a paged hub's summary row (the only row such a conversation has) is
+  // enough to point "Open original" at the read-only archive.
+  const sessionRow = useStore((s) => starSessionRow(s, star));
+  const source = starRoute(star, sessionRow);
   const positional = positionalStar(star.item_id);
   const unavailable = sourceStatus === "unavailable" || positional && !star.source_fingerprint;
   const openOriginal = (event: React.MouseEvent<HTMLAnchorElement>) => {
@@ -173,7 +195,7 @@ const StarCard = memo(function StarCard({ star, canWrite, afterRemove }: { star:
             className="inline-flex min-h-11 pointer-fine:min-h-8 items-center gap-1.5 whitespace-nowrap rounded-control px-2.5 text-sm font-medium text-accent-ink hover:bg-hover">
             <Icon name="external" />{t(sourceStatus === "checking" ? "common.loading" : "starred.open")}
           </a>}
-          <Button icon="copy" className="min-h-11 pointer-fine:min-h-8" onClick={() => void copyText(star.text)}>{t("starred.copy")}</Button>
+          <Button icon="copy" className="min-h-11 pointer-fine:min-h-8" onClick={() => void copyMarkdown(star.text)}>{t("starred.copy")}</Button>
           {canWrite && <Button icon="star" className="min-h-11 pointer-fine:min-h-8" busy={mark.pending === "remove"} onClick={() => void removeStar(star).then((removed) => { if (removed) afterRemove(); })}>{t("starred.unstar")}</Button>}
         </div>
         {!restored && (unavailable || sourceStatus === "failed") && <p role="status" className="text-xs text-ink-2">

@@ -1,4 +1,5 @@
 import MarkdownUI
+import PersonaKit
 import SwiftUI
 
 // MARK: - A pending card's long words, folded (#6605)
@@ -87,7 +88,8 @@ struct CardBodyStack: Layout {
 
 /// Long words in a pending card, folded: at most `lines` lines of them, fewer when the card is short (`CardBodyStack`
 /// offers less; never fewer than two), cut between lines, the last one fading as a long message's does (`LineFold`), and
-/// under them `title` (`FoldToggle`), which opens the whole text (`open`): a full-screen sheet where it scrolls. Words
+/// under them the shared fold's words for `kind` (`FoldToggle`), which open the whole text (`open`): a full-screen sheet
+/// where it scrolls. Words
 /// that fit are drawn whole, with nothing under them.
 struct CardFold<Words: View>: View {
     var lines: Int
@@ -100,7 +102,8 @@ struct CardFold<Words: View>: View {
     /// Reading content (a plan): the words, and the lines they are cut at, grow past the interface's cap
     /// (`readingContent()`); its toggle stays capped as the interface is.
     var reading = false
-    var title: String
+    /// The fold's words (`DisclosureKind`): Show All N Lines for a command, Show Full Text for a plan.
+    var kind: DisclosureKind
     /// The toggle's accessibility identifiers, "<id>.expand".
     var id: String
     var open: () -> Void
@@ -120,7 +123,7 @@ struct CardFold<Words: View>: View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
             boxed(clip)
             if folds {
-                FoldToggle(open: false, prefix: id, title: title) {
+                FoldToggle(open: false, prefix: id, kind: kind) {
                     Haptics.tap()
                     open()
                 }
@@ -225,9 +228,9 @@ struct CardCode: View {
         // Only its start is laid out: a command can be thousands of lines, and the card shows a few of them. Past
         // `lines` and `leastHidden` more it folds whatever their width; up to that the words measured decide.
         let start = all.count > lines + CardFoldCut.leastHidden ? all.prefix(lines + CardFoldCut.leastHidden).joined(separator: "\n") : text
-        // A count of lines only where there are more lines than it shows; one long line wrapped says Show All Lines.
-        let toggle = all.count > lines ? String(localized: "Show All \(all.count) Lines [Tool Views 3aed77]") : String(localized: "Show All Lines")
-        CardFold(lines: lines, box: box, more: start.count < text.count, title: toggle, id: id, open: { showsAll = true }) {
+        // A count of lines only where there are more lines than it shows; one long line wrapped is a long text.
+        let kind: DisclosureKind = all.count > lines ? .all(all.count, unit: .lines) : .full
+        CardFold(lines: lines, box: box, more: start.count < text.count, kind: kind, id: id, open: { showsAll = true }) {
             Text(start)
                 .font(Theme.Font.code)
                 .foregroundStyle(secondary ? .secondary : .primary)
@@ -254,12 +257,102 @@ struct CardPlan: View {
         let all = ToolTextMemo.codeLines(plan)
         let start = all.count > Self.startLines ? all.prefix(Self.startLines).joined(separator: "\n") : plan
         CardFold(lines: lines, font: Theme.Font.body, level: .body, box: .none, more: start.count < plan.count, reading: true,
-                 title: String(localized: "Show Full Text"), id: "card-plan", open: open) {
+                 kind: .full, id: "card-plan", open: open) {
             Markdown(MarkdownMemo.content(start))
                 .markdownTheme(.persona)
                 .markdownTextStyle { ForegroundColor(Theme.primaryText) }
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .givesCardRoom()
+    }
+}
+
+/// An approval card's text when the card says it is Markdown (`format: "markdown"`): its first lines (`CardFold`, as a
+/// plan's), and Show Full Text opening it whole in a sheet (#24269, #6605). It was drawn whole, so a long one made the
+/// card scroll. Drawn strictly (`OutwardMarkdown`): what an approval sends or runs hides nothing, so a picture is a
+/// link naming its host and never loads, a link shows its host, and raw HTML stays literal.
+struct CardMarkdown: View {
+    var text: String
+    /// The sheet's title: the tool, as the command card's is.
+    var title: String
+    var lines = CardMarkdown.lines
+    @State private var showsAll = false
+
+    static let lines = 8
+    /// The text's first lines laid out in the card, as a plan's (`CardPlan`).
+    private static let startLines = 30
+
+    /// The words of the picture's link: "Picture: <host>".
+    static func picture(_ host: String) -> String { String(localized: "Picture: \(host)") }
+
+    var body: some View {
+        let strict = OutwardMarkdown.apply(text, picture: Self.picture)
+        let all = ToolTextMemo.codeLines(strict)
+        let start = all.count > Self.startLines ? all.prefix(Self.startLines).joined(separator: "\n") : strict
+        CardFold(lines: lines, font: Theme.Font.body, level: .body, box: .none, more: start.count < strict.count, reading: true,
+                 kind: .full, id: "permission-markdown", open: { showsAll = true }) {
+            InteractionMarkdown(text: start)
+        }
+        .sheet(isPresented: $showsAll) { PlanTextSheet(plan: strict, title: title) { showsAll = false } }
+        .givesCardRoom()
+    }
+}
+
+/// A terminal's screen in a card when no dialog was read off it: its end, where the prompt is, at most `rows` rows tall
+/// however its lines wrap, the first row shown fading when there is more above, in the terminal's colors; and Show All
+/// N Lines opening the whole screen in the full-text sheet (#24269, #6605). It was a box 220 pt tall that scrolled both
+/// ways inside the card, cutting every line at its right edge.
+struct CardTerminal: View {
+    var screen: String
+    var title: String
+    var rows = CardTerminal.rows
+    @State private var showsAll = false
+    @State private var cap: CGFloat = 0
+    @State private var full: CGFloat = 0
+
+    static let rows = 6
+    /// The screen's last lines laid out: more than its rows take even where every line wraps once.
+    private static let tailLines = 24
+
+    private var font: Font { Theme.Font.label.monospaced() }
+    private var clipped: Bool { cap > 0 && full > cap + 1 }
+
+    var body: some View {
+        let all = screen.components(separatedBy: "\n")
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            Text(all.suffix(Self.tailLines).joined(separator: "\n"))
+                .font(font)
+                .foregroundStyle(Theme.terminalText)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { full = $0 }
+                .frame(maxWidth: .infinity, maxHeight: cap > 0 ? cap : nil, alignment: .bottomLeading)
+                .clipped()
+                .mask { if clipped { TopFadeMask(line: cap / CGFloat(max(rows, 1))) } else { Rectangle() } }
+                .background(alignment: .top) { FoldLinesProbe(lines: rows, font: font, level: nil) { cap = $0 } }
+                .padding(Theme.Space.m)
+                .background(Theme.terminalBackground, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
+                .accessibilityIdentifier("screen-card-terminal-text")
+            if clipped || all.count > Self.tailLines {
+                FoldToggle(open: false, prefix: "screen-terminal", kind: .all(all.count, unit: .lines)) {
+                    Haptics.tap()
+                    showsAll = true
+                }
+            }
+        }
+        .sheet(isPresented: $showsAll) { FullOutputSheet(text: screen, title: title) }
+        .givesCardRoom()
+    }
+}
+
+/// A fold shown by its end: its first row fades in, as more lies above it (`CardTerminal`).
+private struct TopFadeMask: View {
+    var line: CGFloat
+
+    var body: some View {
+        VStack(spacing: 0) {
+            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: line)
+            Rectangle()
+        }
     }
 }

@@ -10,11 +10,13 @@ struct AssistantDeps {
     var open: (SessionKey) -> Void
     /// A successful local intake change; tests keep this side effect isolated.
     var intakeChanged: () -> Void = {}
+    var conversationIsDeleted: (SessionKey) -> Bool = { _ in false }
 
     static var live: AssistantDeps {
         let model = AppModel.shared
         var deps = AssistantDeps(api: { model.api }, report: { model.show($0) }, toast: { model.toast = $0 },
                              open: { model.openAssistantConversation($0) })
+        deps.conversationIsDeleted = { model.isDeletedConversation($0) }
         #if os(iOS)
         deps.intakeChanged = { Task { await HealthIntakeSync.shared.refresh(model: model) } }
         #endif
@@ -31,6 +33,7 @@ struct AssistantDeps {
 
     private(set) var tasks: [Item] = []
     private(set) var lastRuns: [APIClient.ScheduleRun] = []
+    private(set) var latestRunsByTask: [String: APIClient.ScheduleRun] = [:]
     private(set) var loaded = false
     /// Why the list could not be read; the page shows it only when it has none to show.
     private(set) var error: String?
@@ -43,6 +46,8 @@ struct AssistantDeps {
     /// The latest read: an older one that answers after it doesn't land.
     @ObservationIgnored private var reads = 0
     private var api: APIClient? { client ?? deps.api() }
+    /// The scoped assistant client backing this list, shared with the task editor for Cron previews.
+    var scopedAPI: APIClient? { api }
 
     init(deps: Deps = .live) { self.deps = deps }
 
@@ -52,6 +57,18 @@ struct AssistantDeps {
     var oneOff: [Item] { tasks.filter { $0.repeats == .once }.sorted { ($0.at ?? .distantFuture) < ($1.at ?? .distantFuture) } }
 
     var upcoming: [AssistantUpcoming] { Array(AssistantUpcoming.merge(tasks).prefix(4)) }
+
+    /// Newest recorded run for `taskID` from `/api/v1/assistant/runs` (`run_states` / `runs`), pre-indexed on load.
+    func latestRun(for taskID: String) -> APIClient.ScheduleRun? { latestRunsByTask[taskID] }
+
+    private static func indexLatestRuns(_ runs: [APIClient.ScheduleRun]) -> [String: APIClient.ScheduleRun] {
+        var out: [String: APIClient.ScheduleRun] = [:]
+        for run in runs where !run.refID.isEmpty {
+            if let existing = out[run.refID], existing.at >= run.at { continue }
+            out[run.refID] = run
+        }
+        return out
+    }
 
     func load() async {
         guard let api else { return }
@@ -71,6 +88,7 @@ struct AssistantDeps {
         let runs = await h ?? []
         guard read == reads else { return }
         lastRuns = runs
+        latestRunsByTask = Self.indexLatestRuns(runs)
         loaded = true
     }
 
@@ -81,6 +99,7 @@ struct AssistantDeps {
         reads += 1
         tasks = []
         lastRuns = []
+        latestRunsByTask = [:]
         loaded = false
         error = nil
         centralModels = nil
@@ -91,8 +110,12 @@ struct AssistantDeps {
     /// a failure reports and reloads what the hub has.
     func save(_ t: Item) async -> Item? {
         guard let api else { return nil }
-        if let i = tasks.firstIndex(where: { $0.id == t.id && !t.id.isEmpty }) {
-            withAnimation(Theme.Motion.standard) { tasks[i] = t }
+        let existingIndex = tasks.firstIndex { $0.id == t.id && !t.id.isEmpty }
+        let previous = existingIndex.map { tasks[$0] }
+        if let i = existingIndex {
+            var optimistic = t
+            optimistic.includesPush = true
+            withAnimation(Theme.Motion.standard) { tasks[i] = optimistic }
         }
         do {
             if centralModels == nil {
@@ -103,7 +126,11 @@ struct AssistantDeps {
                     centralModels = false
                 }
             }
-            let saved = try await api.saveTask(t, includesModelSettings: centralModels != true)
+            var outbound = t
+            if let previous {
+                outbound.includesPush = (t.push ?? "") != (previous.push ?? "")
+            }
+            let saved = try await api.saveTask(outbound, includesModelSettings: centralModels != true)
             if let i = tasks.firstIndex(where: { $0.id == saved.id }) { tasks[i] = saved } else { tasks.append(saved) }
             return saved
         } catch {

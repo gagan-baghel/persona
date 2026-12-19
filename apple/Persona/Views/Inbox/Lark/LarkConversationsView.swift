@@ -311,10 +311,11 @@ final class MessagingMultiSourceModel {
 /// One extra entry, not a second messaging implementation: destinations are the inbox's native chat.
 struct LarkConversationsView: View {
     @Environment(AppModel.self) private var model
+    var close: (() -> Void)? = nil
 
     var body: some View {
         if let config = model.config {
-            LarkAccountsPage(config: config).id(config)
+            LarkAccountsPage(config: config, close: close).id(config)
         }
     }
 }
@@ -324,12 +325,15 @@ struct LarkConversationsView: View {
 private struct LarkAccountsPage: View {
     @State private var choice: LarkAccountChoice
 
-    init(config: ServerConfig) {
+    let close: (() -> Void)?
+
+    init(config: ServerConfig, close: (() -> Void)?) {
+        self.close = close
         _choice = State(initialValue: LarkAccountChoice(deps: .live(config)))
     }
 
     var body: some View {
-        LarkConversationsPage(config: choice.config, choice: choice).id(choice.requestAccount)
+        LarkConversationsPage(config: choice.config, choice: choice, close: close).id(choice.requestAccount)
     }
 }
 
@@ -367,6 +371,7 @@ private struct LarkConversationsPage: View {
     /// Pages a search has asked for since the query last changed (`searchPageLimit`).
     @State private var searchPages = 0
     var choice: LarkAccountChoice
+    let close: (() -> Void)?
 
     /// A search reads on through this many pages by itself, then asks before going further back (#2823).
     private static let searchPageLimit = 8
@@ -376,8 +381,9 @@ private struct LarkConversationsPage: View {
     /// The next page is asked for when the row this far from the end comes on screen.
     private static let prefetchRows = 10
 
-    init(config: ServerConfig, choice: LarkAccountChoice) {
+    init(config: ServerConfig, choice: LarkAccountChoice, close: (() -> Void)?) {
         self.config = config
+        self.close = close
         self.choice = choice
         _store = State(initialValue: LarkConversationsModel(deps: .live(config, account: choice.requestAccount,
                                                                           accountName: choice.selectedName)))
@@ -642,6 +648,7 @@ private struct LarkConversationsPage: View {
                 if let shell, let railEdge { sideRail(shell, edge: railEdge) }
             }
             .pageToolbar {
+                if let close { SheetClose(action: close) }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { openConnectionSettings() } label: {
                         Label(String(localized: "messages.settings.button", defaultValue: "Messages Settings", comment: "Button opening Settings › Messages"), systemImage: Theme.Icon.settings)
@@ -945,6 +952,7 @@ private struct LarkConversationsPage: View {
 
     /// Opens the vendor-neutral Settings › Messages page.
     private func openConnectionSettings() {
+        close?()
         model.settingsPath = NavigationPath([SettingsPage.messages])
         if shell != nil { model.shellSettings = true }
         else { model.selectedTab = .settings }

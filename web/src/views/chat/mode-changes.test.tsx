@@ -56,9 +56,15 @@ describe("modeChangesOf", () => {
 describe("ModeChangeDivider", () => {
   it("says who changed what in quotes, and how a restart went and why (tests run in zh-Hans)", () => {
     expect(modeChangeLabel(change(1, { to: "bypassPermissions", applied: "restart" }))).toBe("Phone 选择了「完全访问」，本轮结束后将重启会话并切换至该模式");
+    expect(modeChangeLabel(change(1, { to: "bypassPermissions", applied: "resume" }))).toBe("Phone 已将权限模式保存为「完全访问」，下次启动时生效");
     expect(modeChangeLabel(change(1))).toBe("Phone 将权限模式从「默认权限」更改为「允许编辑」");
     expect(modeChangeLabel(change(1, { from: "" }))).toBe("Phone 将权限模式更改为「允许编辑」");
-    expect(modeChangeLabel(change(1, { actor_kind: "hub", device_name: "" }))).toBe("hub 将权限模式从「默认权限」更改为「允许编辑」");
+    // A name ending in a Latin letter or a digit keeps a space before the Chinese; a Chinese one runs straight on.
+    expect(modeChangeLabel(change(1, { actor_kind: "hub", device_name: "" }))).toBe("Persona 服务器将权限模式从「默认权限」更改为「允许编辑」");
+    expect(modeChangeLabel(change(1, { actor_kind: "device", device_name: "" }))).toBe("某台设备将权限模式从「默认权限」更改为「允许编辑」");
+    expect(modeChangeLabel(change(1, { actor_kind: "device", device_name: "MacBook" }))).toBe("MacBook 将权限模式从「默认权限」更改为「允许编辑」");
+    expect(modeChangeLabel(change(1, { actor_kind: "device", device_name: "iPhone 15" }))).toBe("iPhone 15 将权限模式从「默认权限」更改为「允许编辑」");
+    expect(modeChangeLabel(change(1, { actor_kind: "device", device_name: "我的手机", applied: "restart", to: "bypassPermissions" }))).toBe("我的手机选择了「完全访问」，本轮结束后将重启会话并切换至该模式");
     expect(modeChangeLabel(change(1, { actor_kind: "assistant", device_name: "Persona", from: "default", to: "plan" }))).toBe("Persona 将权限模式从「默认权限」更改为「计划模式」");
     expect(modeChangeLabel(change(1, { actor_kind: "device", device_name: "Phone", from: "plan", to: "acceptEdits", applied: "" }))).toBe("Phone 将权限模式从「计划模式」更改为「允许编辑」");
     const outcome = (kind: ModeChange["kind"], reason?: string) => modeChangeLabel({ kind, to: "bypassPermissions", reason, at: at(1) });

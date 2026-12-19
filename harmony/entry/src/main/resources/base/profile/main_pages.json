@@ -1,6 +1,11 @@
 {
   "src": [
     "pages/Index",
-    "pages/AgentCardPage"
+    "pages/AgentCardPage",
+    "pages/LiveViewCardPage",
+    "pages/LiveViewLockScreenPage",
+    "pages/LiveFormCardPage",
+    "pages/DetachedWindowPage",
+    "pages/ShareSheetPage"
   ]
 }

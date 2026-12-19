@@ -23,6 +23,15 @@
         <item quantity="other">%d days</item>
     </plurals>
     <string name="chat_mention">Mention a file or session</string>
+    <string name="chat_mention_all">Mention a role, file, or session</string>
+    <string name="chat_mention_roles">Collaboration roles</string>
+    <string name="chat_mention_skills">Skills</string>
+    <string name="chat_skills_loading">Loading skills for this environment…</string>
+    <string name="chat_skills_partial">Verified local skills only. This runtime may have additional skills.</string>
+    <string name="chat_skills_error">Skills unavailable here. Ordinary chat and other references still work.</string>
+    <string name="chat_skill_remove">Remove skill %1$s</string>
+    <string name="chat_mention_reading_roles">Loading roles…</string>
+    <string name="chat_mention_no_match_any">No matches</string>
     <string name="chat_mention_used_file">File this session used</string>
     <string name="chat_mention_folder">Folder</string>
     <string name="chat_mention_session_folder">Session folder</string>
@@ -37,6 +46,7 @@
     <string name="chat_quote_from">Quoting %1$s</string>
     <string name="chat_quote_selection">Quoting selected text · %1$s</string>
     <string name="chat_quote_session">Quoting session %1$s</string>
+    <string name="chat_sent_quote_task">Task “%1$s”</string>
     <string name="chat_failure_retry">Retry</string>
     <string name="chat_host_open_feishu">Open in Lark</string>
     <string name="chat_suggestion_send">Send now</string>
@@ -45,4 +55,14 @@
     <string name="chat_modes_bypass_restart">Restarts the session to apply it once this turn ends; the conversation carries on</string>
     <string name="chat_modes_bypass_pending">The session restarts in Full access once this turn ends</string>
     <string name="chat_modes_bypass_next_message">Takes effect from the next message</string>
+    <string name="chat_modes_next_start">Takes effect on next start</string>
+    <string name="chat_layout_attach_local">Attach from this device</string>
+    <string name="chat_layout_reference_file">Mention a file</string>
+    <string name="chat_layout_reference_session">Mention a conversation</string>
+    <string name="chat_layout_other_references">Mention a role or task</string>
+    <string name="chat_layout_no_file">No matching files</string>
+    <string name="chat_layout_no_session">No matching conversations</string>
+    <string name="chat_layout_no_other_reference">No matching roles or tasks</string>
+    <string name="chat_layout_model">Model</string>
+    <string name="chat_layout_more_tools">More composer tools</string>
 </resources>

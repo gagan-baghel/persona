@@ -1,11 +1,12 @@
 import { fullItem, imageURL } from "./api";
+import { fetchWithAuth } from "./url-sign";
 import { imagePayload, MAX_IMAGE } from "./attachments";
 import { cleanRawUserText, userImageItems, userTextItems, type FailedTurnCandidate, type ResolvePayloadDeps, type ResolvedPayload } from "./compact-resend";
 import type { Item } from "./types";
 
 async function defaultFetchImage(mid: string, sid: string, item: Item, signal?: AbortSignal): Promise<{ mime: string; data: string } | null> {
   try {
-    const r = await fetch(imageURL(mid, sid, item.id), { signal });
+    const r = await fetchWithAuth(imageURL(mid, sid, item.id), { signal });
     const blob = r.ok ? await r.blob() : null;
     if (!blob || !blob.type.startsWith("image/") || blob.size > MAX_IMAGE) return null;
     return await imagePayload(blob);

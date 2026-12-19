@@ -1,15 +1,11 @@
 package tokenuse
 
-import (
-	"bytes"
-	"encoding/json"
-	"math"
-	"time"
-)
+import "math"
 
 // Claude Code: each reply line (type "assistant") carries its request's usage in message.usage, and a reply is a
 // line per content block, each repeating the usage (up to 2.1.306 with the output generated so far, more on each later
-// line). A request counts once, at the most its lines said; message.id names it.
+// line). A request counts once, at the most its lines said; message.id names it. The wire parsing lives in
+// tokenuse/usageparse.
 
 // ClaudeUsage is a reply line's message.usage as Claude Code writes it.
 type ClaudeUsage struct {
@@ -23,6 +19,9 @@ type ClaudeUsage struct {
 	Speed string `json:"speed"` // "fast": Claude Code's fast mode
 }
 
+// NewClaudeUsage returns an empty usage shape for an adapter to scan into.
+func NewClaudeUsage() ClaudeUsage { return ClaudeUsage{} }
+
 // ClaudeTokens is a reply line's request usage: ok is false for one that counts none: no usage, all zeros (a
 // gateway's on a turn's other replies), or a reply Claude Code wrote itself for a failed request (model "<synthetic>",
 // isApiErrorMessage).
@@ -35,26 +34,6 @@ func ClaudeTokens(model string, u *ClaudeUsage, apiError bool) (t Tokens, fast, 
 		t.CacheWrite1h = u.CacheCreation.Ephemeral1h
 	}
 	return t, u.Speed == "fast", t.Input > 0 || t.Output > 0 || t.CacheRead > 0 || t.CacheWrite > 0
-}
-
-// ClaudeReply reads a Claude Code transcript line as a reply's: its time, request id, model and usage. ok is false for
-// any other line and for a reply that counts none (ClaudeTokens). Sidechain lines read like any other.
-func ClaudeReply(line []byte) (ts time.Time, id, model string, t Tokens, fast, ok bool) {
-	var e struct {
-		Type      string    `json:"type"`
-		Timestamp time.Time `json:"timestamp"`
-		APIError  bool      `json:"isApiErrorMessage"`
-		Message   *struct {
-			ID    string       `json:"id"`
-			Model string       `json:"model"`
-			Usage *ClaudeUsage `json:"usage"`
-		} `json:"message"`
-	}
-	if json.Unmarshal(line, &e) != nil || e.Type != "assistant" || e.Message == nil {
-		return time.Time{}, "", "", Tokens{}, false, false
-	}
-	t, fast, ok = ClaudeTokens(e.Message.Model, e.Message.Usage, e.APIError)
-	return e.Timestamp, e.Message.ID, e.Message.Model, t, fast, ok
 }
 
 // Request follows the request a run of Claude Code reply lines belongs to, so that each request counts once: a later
@@ -96,41 +75,4 @@ func Saturated(id string) Request {
 func (g *Tokens) raise(u Tokens) {
 	g.Input, g.Output, g.CacheRead = max(g.Input, u.Input), max(g.Output, u.Output), max(g.CacheRead, u.CacheRead)
 	g.CacheWrite, g.CacheWrite1h = max(g.CacheWrite, u.CacheWrite), max(g.CacheWrite1h, u.CacheWrite1h)
-}
-
-var (
-	usageMark     = []byte(`"usage"`)
-	assistantMark = []byte(`"assistant"`)
-)
-
-// ClaudeParser reads a Claude Code transcript (a session's, a subagent's, a workflow agent's): a record for each reply
-// line that adds to its request, the first of a request's with More false.
-func ClaudeParser() Parser { return &claudeParser{} }
-
-type claudeParser struct {
-	req     Request
-	counted bool // a record of req's was given: its later ones are More
-}
-
-func (p *claudeParser) Line(line []byte) (Record, bool) {
-	if !bytes.Contains(line, usageMark) || !bytes.Contains(line, assistantMark) {
-		return Record{}, false
-	}
-	ts, id, model, t, fast, ok := ClaudeReply(line)
-	if !ok {
-		return Record{}, false
-	}
-	if id == "" || id != p.req.ID() {
-		p.counted = false
-	}
-	add, ok := p.req.Add(id, t)
-	if !ok {
-		return Record{}, false
-	}
-	r := Record{Time: ts, Agent: Claude, Model: model, More: p.counted, Fast: fast, Tokens: add}
-	if id != "" {
-		r.Key = "claude:" + id
-	}
-	p.counted = true
-	return r, true
 }

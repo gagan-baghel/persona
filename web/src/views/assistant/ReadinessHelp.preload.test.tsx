@@ -79,7 +79,9 @@ it("fetches the help's chunk once a card that opens it is on screen, so its tap 
   // a missing step: its card is up, and the help's chunk is on its way before any tap
   current = signedOut;
   await act(async () => resetReadiness(signedOut));
-  expect(host.querySelector('[data-testid="readiness-card"]')).not.toBeNull();
+  // the card is its own chunk (ReadinessCards.tsx, #20767): on screen once it is in
+  await act(async () => { await vi.dynamicImportSettled(); });
+  await vi.waitFor(() => expect(host.querySelector('[data-testid="readiness-card"]')).not.toBeNull());
   await vi.waitFor(() => expect(loaded).toHaveBeenCalledTimes(1));
   await act(() => HelpDialog.preload()); // the load the card started (lazyPage loads once), now in
 

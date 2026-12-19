@@ -56,9 +56,10 @@ final class MinutesCardsUITests: XCTestCase {
         time.tap()
         let lit = element(app, "recording-sentence-lit")
         XCTAssertTrue(lit.waitForExistence(timeout: 3), app.debugDescription)
-        // Lit as the transcript appears; the scroll to it follows on the next turn.
-        XCTAssertTrue(hittable(lit, within: 2), "the line is not in view")
-        XCTAssertTrue(app.staticTexts["决定：默认用中文转写，中英混说也要能用。"].firstMatch.isHittable, "the decision's line is not in view")
+        // Lit as the transcript appears; the scroll to it follows on the next turn. The light goes after 2 s (`jump`), about
+        // as long as one look at this page takes, so the line is then found by its words: lit or not, it must be in view.
+        let line = app.staticTexts["决定：默认用中文转写，中英混说也要能用。"].firstMatch
+        XCTAssertTrue(hittable(line, within: 5), "the line is not in view")
         XCTAssertFalse(element(app, cards[0]).exists, "the cards stay over the transcript")
         try shot(app, "transcript")
 

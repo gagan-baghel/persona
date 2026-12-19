@@ -1,0 +1,10 @@
+# Legacy modapi *Port interfaces: name, direct method count, sorted method names. No embeds.
+OwnerUtterancePort 10 CorrectOwnerUtterance LatestOwnerUtteranceWindow OwnerUtterances OwnerWordsProgress RunOwnerUtteranceTriage SeeOwnerWordsTask SortOwnerUtterance TaskOwnerUtterances TriageOwnerUtteranceWindow TriageOwnerUtterances
+OwnerWordsProgressPort 10 Apply Finish Presence Read Run SortApply SortDone SortItems Start Write
+PersonalTodoPort 13 ClearSomeday Create Delegate Delete Edit Get Handoff HandoffOffers ImportReminders List Location Restore Someday
+PromptPort 2 ToolPrompt Translate
+TaskPort 1 FleetReady
+TodoPort 8 InventoryLoaded Personal TodoTitle WorkspaceBoard WorkspaceConfig WorkspaceGovernance WorkspaceHistory WorkspaceOrchestration
+WorkspaceConfigPort 16 AttentionPrefs CheckTarget CreateDirection Direction Directions EditDirectionNotes EditProfile EndDirection Manager Profile ProposeAttentionPrefs ProposeDirectionNotes ProposeProfile RenameDirection SaveAttentionPrefs WriteError
+WorkspaceGovernancePort 7 AnswerDecision ConfirmWrite DecisionGroups Reorganize Retitle TaskTimeline WriteError
+WorkspaceOrchestrationPort 7 Hierarchy MergeTasks MergeTrain SetParent SplitTask WriteConflicts WriteError

@@ -2,6 +2,10 @@
   "account_unknown": "邮箱账号“{account}”已不在这个助手上了。",
   "search_incomplete": "未能读取所有邮箱账号的邮件。请检查账号后重试。",
   "unreachable": "连不上这个邮箱，已经重连过一次还是不行，请稍后再试。",
+  "send_approval_required": "发送这封邮件需要你确认。",
+  "send_attachments": "要将 {files} 附在发给 {recipients} 的邮件中吗？",
+  "attachments_declined": "附件未获确认，邮件没有发出。",
+  "send_unknown": "无法确认邮件是否发出。请先检查已发送邮件，避免重复发送。邮件 ID 为 {id}",
   "move_invalid": "请选择一封邮件，提供其邮箱和 UID 有效期，并指定一个目标邮箱。",
   "move_same_mailbox": "请为这封邮件选择另一个邮箱。",
   "move_mailbox_missing": "找不到本次移动涉及的邮箱。",
@@ -15,5 +19,11 @@
   "move_unknown": "邮件服务器未确认移动是否完成。请刷新两个邮箱，确认邮件所在位置后再试。",
   "move_approval_required": "移动邮件需要你批准。",
   "move_no_subject": "无主题",
-  "move_summary": "将 {account} 中的一封邮件从 {source} 移到 {target}\n主题：{subject}"
+  "move_summary": "将 {account} 中的一封邮件从 {source} 移到 {target}\n主题：{subject}",
+  "move_unknown_sender": "未知发件人",
+  "move_batch_summary_one": "将 {account} 中的 1 封邮件从 {source} 移到 {target}",
+  "move_batch_summary": "将 {account} 中的 {count} 封邮件从 {source} 移到 {target}",
+  "move_batch_summary_one_skipped": "将 {account} 中的 1 封邮件从 {source} 移到 {target}（跳过 {missing} 封已不存在的邮件）",
+  "move_batch_summary_skipped": "将 {account} 中的 {count} 封邮件从 {source} 移到 {target}（跳过 {missing} 封已不存在的邮件）",
+  "move_batch_more": "……其余 {count} 封已省略"
 }

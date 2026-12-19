@@ -213,3 +213,25 @@ describe("Active within", () => {
     expect(shown()).toEqual(["a", "b", "c", "d", "e"]);
   });
 });
+
+describe("held under an order that follows activity (priority, smart; the user, 2026-12-11)", () => {
+  const draw = (compare: (a: Row, b: Row) => number, hold: boolean) => act(async () => root.render(
+    <PagedSessionList root={list} path="/sessions" identity={identity} compare={compare} event="sessions_list" activeAt={activeAt} needsYou={needsYou}
+      grouping={{ dimension: "machine", query: "all", bar: null, label: "Machine", rowOrder: { compare: rowCompare }, hold }} renderRow={(r) => <span>{r.id}</span>} />));
+  // the hub's ranks as they change: first by id, then the other way round (a row that came to need the user goes up)
+  let rowCompare = (a: Row, b: Row) => a.id.localeCompare(b.id);
+
+  it("keeps the rows where they are while the sidebar is in use, without the latest-update sort, and moves them once let go", async () => {
+    localStorage.setItem("persona.agentActiveWindow", "all");
+    await list.load();
+    rowCompare = (a, b) => a.id.localeCompare(b.id);
+    await draw(compare, false);
+    const before = shown();
+    await draw(compare, true);
+    rowCompare = (a, b) => b.id.localeCompare(a.id);
+    await draw(compare, true);
+    expect(shown()).toEqual(before);
+    await draw(compare, false);
+    expect(shown()).toEqual([...before].reverse());
+  });
+});

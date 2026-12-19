@@ -1,6 +1,12 @@
 {
   "ready_title": "議事録ができました",
   "ready_body": "{name} · 決定 {decisions} 件 · 提案された ToDo {actions} 件",
+  "failed_title": "議事録を作成できませんでした",
+  "failed_body": "{name} · {reason}。録音の詳細ページから再生成できます。",
+  "failed_reason_truncated": "モデルの出力が長さの上限に達しました",
+  "failed_reason_timeout": "モデルの応答が繰り返しタイムアウトしました",
+  "failed_reason_refused": "モデルが作成を拒否しました",
+  "failed_reason_unusable": "モデルの出力を議事録にまとめられませんでした",
   "no_recording": "その録音はありません。",
   "incomplete": "文字起こしがまだ終わっていません。終わってから議事録を作ります。",
   "todo_forbidden": "このデバイスでは ToDo を作成できません。",

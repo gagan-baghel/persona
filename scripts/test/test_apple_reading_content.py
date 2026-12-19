@@ -23,6 +23,7 @@ READING_FILES = {
     "Views/Chat/SourceMessage.swift": "a message's source text",
     "Views/Chat/FileViewer.swift": "a Markdown file's body",
     "Views/Chat/NotebookFileView.swift": "a notebook's Markdown cells",
+    "Views/Chat/SupervisionActivityCard.swift": "an expanded supervision report's Markdown body (#28475)",
     "Views/Inbox/ConnectorThread/GitHubThreadView.swift": "a thread comment's body",
     "Views/Session/GitPRViews.swift": "a pull request review comment's body (#7014)",
     "Views/Inbox/Lark/LarkMessageContent.swift": "a Lark message's text",
@@ -35,7 +36,9 @@ READING_FILES = {
     "Views/Knowledge/KBCorrections.swift": "an entry's confirmed facts, written by the user and read like its profile",
     "Views/Knowledge/KBTopicViews.swift": "a topic's knowledge points, read like an entry's profile",
     "Views/Knowledge/KnowledgeMapView.swift": "a node's text in the knowledge map's detail column",
+    "Views/Knowledge/KBRecordingDetailSections.swift": "a recording's transcript sentences on its knowledge page",
     "Views/Todos/TodoDetailView.swift": "a to-do's notes, read and edited",
+    "Recording/MeetingArtifactsView.swift": "a shared meeting material's text, opened from its excerpt",
     "Recording/MeetingThreadView.swift": "a transcript's words in the meeting's thread",
     "Recording/RecordingDayView.swift": "a day's transcript lines",
     "Recording/RecordingMinutesSummary.swift": "minutes' points and transcript lines",
@@ -52,7 +55,7 @@ class ReadingContentTest(unittest.TestCase):
         found = {}
         for path in APP.rglob("*.swift"):
             if USE.search(path.read_text(encoding="utf-8")):
-                found[str(path.relative_to(APP))] = True
+                found[path.relative_to(APP).as_posix()] = True
         extra = sorted(set(found) - set(READING_FILES))
         self.assertEqual(extra, [], "`.readingContent()` outside the reading-content list: add the file to "
                                     "READING_FILES with its reason, or keep the view capped at the interface's size")

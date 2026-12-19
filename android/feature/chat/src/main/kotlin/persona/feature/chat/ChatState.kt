@@ -44,6 +44,7 @@ internal fun ChatLine.lastItem(): Item? = when (this) {
     is ChatLine.UserImages -> images.lastOrNull()?.item
     is ChatLine.Work -> steps.mapNotNull { it.lastItem() }.maxWithOrNull(chatItemOrder)
     is ChatLine.Step -> step.lastItem()
+    is ChatLine.Collaboration -> WorkItem.Tool(call).lastItem()
     is ChatLine.Wakes -> turn.wakes.lastOrNull()?.item
     is ChatLine.ApiError -> item.item
     is ChatLine.Recaps -> items.lastOrNull()?.item
@@ -90,6 +91,7 @@ internal class ChatTimeline(
         val liveTurnId: String?,
         val open: Set<String>,
         val emptyGuards: EmptyResponseGuards,
+        val collaborationRoles: Boolean,
         val expanded: Map<String, ExpandedFold>,
         val snapshot: persona.core.domain.lines.ChatSnapshot,
     )
@@ -161,6 +163,22 @@ internal class ChatTimeline(
 
     fun isFrozen(): Boolean = control.frozen
 
+    fun hasWithheld(items: List<Item>): Boolean = window.hasWithheld(items)
+
+    /** Admits newly arrived items into the frozen window while staying frozen so later arrivals stay withheld. */
+    internal fun advanceChanged(items: List<Item>): Boolean {
+        if (!control.frozen) return false
+        synchronized(stateLock) {
+            if (!control.frozen) return false
+            if (!window.advance(items)) return false
+            control = control.copy(
+                freezeToken = ++nextFreezeToken,
+                frozenItemsRef = items,
+            )
+            return true
+        }
+    }
+
     fun newMessageCount(items: List<Item>, below: Item?, lastRead: Item?, defer: Boolean = false): Int =
         window.newMessageCount(items, below, lastRead, defer)
 
@@ -183,10 +201,12 @@ internal class ChatTimeline(
         live: Boolean,
         open: Set<String>,
         emptyGuards: EmptyResponseGuards = EmptyResponseGuards(),
+        collaborationRoles: Boolean = false,
     ): Boolean {
         val cached = lastLines ?: return false
         val state = control
-        if (cached.expanded !== state.expanded || cached.open != open || cached.emptyGuards != emptyGuards) return false
+        if (cached.expanded !== state.expanded || cached.open != open || cached.emptyGuards != emptyGuards ||
+            cached.collaborationRoles != collaborationRoles) return false
         if (state.frozen) {
             if (state.frozenLivePending) return false
             if (state.frozenItemsRef !== items || cached.sourceItems !== items) return false
@@ -283,6 +303,7 @@ internal class ChatTimeline(
         live: Boolean,
         open: Set<String>,
         emptyGuards: EmptyResponseGuards = EmptyResponseGuards(),
+        collaborationRoles: Boolean = false,
     ): persona.core.domain.lines.ChatSnapshot {
         var passSeq = 0L
         val stateBefore = synchronized(stateLock) {
@@ -328,6 +349,7 @@ internal class ChatTimeline(
                     (if (stateBefore.frozen) cached.liveTurnId == effectiveLiveId else cached.live == live) &&
                     cached.open == open &&
                     cached.emptyGuards == emptyGuards &&
+                    cached.collaborationRoles == collaborationRoles &&
                     cached.expanded === stateBefore.expanded
                 ) {
                     if (!stateBefore.frozen) {
@@ -336,8 +358,8 @@ internal class ChatTimeline(
                     return@withLock cached.snapshot
                 }
                 beforeMemo?.invoke()
-                val baseOptions = if (stateBefore.frozen) LineOptions(liveTurnId = effectiveLiveId, openWork = open)
-                    else LineOptions(openWork = open, live = live)
+                val baseOptions = LineOptions(liveTurnId = effectiveLiveId, openWork = open,
+                    live = !stateBefore.frozen && live, collaborationRoles = collaborationRoles)
                 val options = baseOptions.withEmptyResponseGuards(emptyGuards)
                 val foldAnchors = if (stateBefore.expanded.isEmpty()) emptyMap() else buildMap(stateBefore.expanded.size) {
                     for ((foldId, entry) in stateBefore.expanded) {
@@ -372,6 +394,7 @@ internal class ChatTimeline(
                         liveTurnId = built.liveTurnId,
                         open = open.toSet(),
                         emptyGuards = emptyGuards,
+                        collaborationRoles = collaborationRoles,
                         expanded = stateBefore.expanded,
                         snapshot = built,
                     )
@@ -429,9 +452,11 @@ internal fun mayBeCatchingUp(status: String?, startFailed: Boolean) =
     !startFailed && (status == null || status == "idle" || status == "done" || status == "unknown")
 
 /** Your message, when it is the newest thing in the transcript (nothing has answered it yet); one pass, no copy. */
-internal fun awaitedMessage(items: List<Item>): Item? =
-    items.asSequence().filter { it.kind != "turn_duration" }.maxWithOrNull(chatItemOrder)
-        ?.takeIf { it.role == "user" && it.kind == "text" }
+internal fun awaitedMessage(items: List<Item>): Item? {
+    if (persona.core.domain.WithdrawnMessages.isWithdrawnTail(items)) return null
+    return items.asSequence().filter { it.kind != "turn_duration" }.maxWithOrNull(chatItemOrder)
+        ?.takeIf { !it.withdrawn && it.role == "user" && it.kind == "text" }
+}
 
 /**
  * [message] ([awaitedMessage]) is unanswered while the session's status still says it is not at work (#3909, web #3654):
@@ -481,6 +506,7 @@ internal fun chatStatusState(
     awaiting: Boolean = false,
     submittingId: String? = null,
     receipts: List<MessageSendReceipt> = emptyList(),
+    withdrawnTail: Boolean = false,
 ): StatusLineState = StatusLineState(
     ended = snapshot.ended,
     replaced = snapshot.replaced,
@@ -498,7 +524,7 @@ internal fun chatStatusState(
     blocked = session.needsYou(),
     requestSummary = requests.singleOrNull()?.headline?.shown,
     stopping = snapshot.stopping,
-    working = session?.status == "working" || awaiting,
+    working = !withdrawnTail && (session?.status == "working" || awaiting),
     waiting = session?.loop != null || !session?.background.isNullOrEmpty() || session?.runningWorkflows?.isNotEmpty() == true,
     waitingDetail = when {
         session?.loop != null -> res.getString(R.string.chat_state_looping)
@@ -529,6 +555,7 @@ internal fun ChatLine.contentType(): String = when (this) {
     is ChatLine.Extra -> "extra"
     is ChatLine.ModelChange -> "model_change"
     is ChatLine.EngineChanged -> "engine_change"
+    is ChatLine.Collaboration -> "collaboration"
     is ChatLine.ModeChange -> "mode_change"
     is ChatLine.EmptyResponse -> "empty_response"
 }

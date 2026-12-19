@@ -1,21 +1,26 @@
 # Reviewing results
 
-For a status question, use the task in the Persona snapshot or find it with `todo_list` and `todo_get`. Report its recorded review state, the linked Agent’s status and any pending criteria. If the Agent or its evidence is unavailable, say what you could verify and stop. Leave the decision with the owner.
+Read the brief, current criteria and evidence. Verify each claimed deliverable, test or link that matters. Distinguish the Agent's claims from your checks. When the owner requested review for themselves, show the evidence and leave the decision open.
 
-Read the original brief, its current criteria and the returned evidence. Verify each claimed deliverable, test or link that matters to the owner's request. Distinguish the Agent's report from evidence you checked. If the person asked for the result back for their review, show it to them and leave their decision open.
+Choose the handoff primitive by what should happen after the result:
 
-Within your assigned supervision role use `task_review` to record the outcome. Give criterion-by-criterion evidence for acceptance, actionable gaps for rework, or the decision and alternatives when the owner must choose. Record the owner's actual answer with `task_decided`. When new external information arrives while a `needs_user` ask is still open, stay silent (`supervision_finish(visibility="silent")`) if the owner still must decide, or call `task_review` with a clear natural-language reason to supersede and clear the stale card (never fabricate an owner selection with `task_decided`). For personal items without an Agent, use `todo_complete` when the work is done.
+- **Stage-gated review** (`agent_send.handoff`): the origin parks at one verifiable gate and the receiver reports on the same `head` or `artifact_ref`; the result returns the origin to review. Use it when a separate reviewer or acceptance step must confirm that exact evidence.
+- **Rework or follow-up**: send the focused gap to the same Agent with `agent_send`, or continue the delivery with `task_plan(continues=...)` when the session is decaying or the role changes. Neither is a one-way transfer.
+- **One-way transfer** (`agent_transfer`, or a downstream task with `after`): ownership or the stage moves permanently, with no return gate. Do not use it when a review result must come back.
 
-Tell the owner the outcome, the evidence and anything still pending. Use the conclusion card when the tool sends one. Put project conclusions in the existing project timeline.
+Record the outcome within your supervision role using [task_review fields](task-review.md). Include evidence per criterion for acceptance or actionable gaps for rework. Put project conclusions in the existing timeline.
+
+- `task_decided(todo_id, option, said, quote?, told_agent?)` — use the exact option and owner's words; `option: ""` with a verified `quote` when their words fit no option. Set `told_agent: true` if already relayed. Owner-only cancellation needs a verified `quote`.
+- When external information arrives on a pending `needs_user`, use `supervision_finish(visibility="silent")` if the owner still must decide. If the information settles it, use `task_review` with the reason to supersede the stale card.
 
 ## Active-work closure
 
-When the active-work guard refuses closure, use `task_scope` to adjust the completion criteria and ask the Agent to finish or stop the follow-up. A conversation supervisor whose work is otherwise done may use `task_review(verdict="accepted", user_check=true)`; the owner's App Pass then explicitly confirms closing despite the activity. A `needs_user` answer or its `task_decided` record never releases the guard or authorizes a later bare `accepted`.
+When active work prevents closure, use `task_scope` to adjust the criteria and ask the Agent to finish or stop. A conversation supervisor may use `task_review(verdict="accepted", user_check=true)` when only the owner's confirmation remains. App Pass confirms closure despite activity. A `needs_user` answer leaves the active-work guard in force.
 
-For `cancelled` and `todo_complete`, ask the Agent to finish or stop the follow-up, or leave direct completion to the owner in the app; do not suggest `user_check`. A coding task leader's schema has no `user_check`: use `task_scope`, worker wrap-up, or `needs_user` to escalate the decision to its supervising conversation.
+For cancellation or `todo_complete`, get the Agent to finish or stop, or leave direct completion to the owner. Coding task leaders can escalate via `needs_user`.
 
 ## Event-driven closeout routing
 
-- **PR conflict, CI failure, or review feedback** (`pr_conflict`, `pr_event`, or changes-requested wake): keep the task open; if direct Agent routing did not handle it, verify the blocker and send focused follow-up to the bound Agent (`agent_send`) or plan a continuation rather than accepting early.
-- **PR merged closeout** (`pr_merged`, or `review` after a merge park wakes): never treat a merged PR alone as automatic acceptance. Verify `done_when` independently—call `task_review(accepted)` with evidence if only merge remained, or keep working if post-merge steps (deploy, verification, release checks) still remain.
-- **All `part_of` children completed** (`parent_closeout`): for a pure aggregation container grouping completed subtasks, close the parent with `todo_complete` and summarize the deliverables and merged PRs for the owner. For a plain personal to-do (no owning conversation, or awaiting the owner's review), keep it open for the owner instead of silently auto-completing it.
+- **PR conflict, CI failure or review feedback** (`pr_conflict`, `pr_event`, changes-requested wake) keeps the task open. Verify unhandled blockers and send the Agent a focused follow-up or plan a continuation.
+- **PR merged** (`pr_merged`, `review` after a merge wait) calls for checking every `done_when` criterion. Record acceptance with evidence once post-merge work is complete.
+- **All pieces completed** (`parent_closeout`) closes a pure aggregation parent with `todo_complete` and a deliverable summary. Leave a plain personal item or an item awaiting owner review open.

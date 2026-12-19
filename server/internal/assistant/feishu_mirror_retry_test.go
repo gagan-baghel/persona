@@ -1,71 +1,15 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-const (
-	feishuMirrorRetry   = 30 * time.Second // expected production bounds
-	feishuMirrorRetries = 3
-	quickMirrorRetry    = 10 * time.Millisecond
-)
-
-type mirrorWorld struct {
-	f        *fakeHub
-	s        *Service
-	mu       sync.Mutex
-	keys     []string // the uuid of each post tried
-	features FeishuFeatures
-}
-
-func (w *mirrorWorld) tried() []string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return append([]string{}, w.keys...)
-}
-
-func (w *mirrorWorld) setFeatures(f FeishuFeatures) { w.mu.Lock(); w.features = f; w.mu.Unlock() }
-
-// mirrorRetryHub: the main conversation's turn is synced to Feishu; fail decides each post (n from 1).
-func mirrorRetryHub(t *testing.T, fail func(n int) error) *mirrorWorld {
-	t.Helper()
-	w := &mirrorWorld{features: FeishuFeatures{Main: true, Sync: true}}
-	f, _ := feishuHub("ou_a", time.Unix(100, 0))
-	f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_a", PairedAt: time.Unix(100, 0), Features: w.features}, nil
-	})
-	f.settings = &Settings{MachineID: "server", Main: "m1"}
-	f.setSessions("server", proto.Session{SessionID: "m1", Assistant: true})
-	f.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "早报"}, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "今天三件事"})
-	f.answerApp(AppFeishu, FeishuPost, func(p json.RawMessage) (any, error) {
-		var m map[string]any
-		_ = json.Unmarshal(p, &m)
-		w.mu.Lock()
-		k, _ := m["uuid"].(string)
-		w.keys = append(w.keys, k)
-		n := len(w.keys)
-		w.mu.Unlock()
-		if err := fail(n); err != nil {
-			return nil, err
-		}
-		return map[string]any{"message_id": "om_card"}, nil
-	})
-	w.f, w.s = f, newTestService(t, f)
-	w.s.setLarkTiming("mirror_retry", quickMirrorRetry)
-	return w
-}
-
-var errLost = errors.New("context deadline exceeded") // sent, the reply lost on the way back
 
 // A morning brief whose first card's reply was lost goes again with the same key: Feishu lands a key once, so the owner does
 // not see it twice.

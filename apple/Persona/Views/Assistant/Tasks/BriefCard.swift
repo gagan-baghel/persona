@@ -1,9 +1,11 @@
+import PersonaWire
 import SwiftUI
 
 // A morning or evening routine's facts in its conversation (the `brief` item, #2320; docs/extensions/bots.md "Morning and
 // evening briefings"): what waits for the user, the last hours, what is to be verified, the questions that can wait and
-// what is in progress. The same sections, rows and totals as the web's card and the Lark card; in compact width the done
-// and failed rows fold into their totals behind a tap.
+// what is in progress. The same sections, rows and totals as the web's card and the Lark card, in the digest look it
+// shares with the Today card (the card audit's S16, `Digest.swift`); in compact width the done and failed rows fold into
+// their totals behind a tap.
 
 /// A routine's facts card.
 struct BriefCard: View {
@@ -18,28 +20,36 @@ struct BriefCard: View {
     @Environment(\.chatPin) private var pin
     /// What the chat's pin knows the "Last N hours" line by (this view's, kept while it is drawn).
     @State private var pastKey = "brief-past-" + UUID().uuidString
+    @Environment(\.pushInboxChat) private var pushChat
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s) {
-            Label(brief.title.isEmpty ? String(localized: "Briefing") : brief.title, systemImage: Theme.Icon.today)
-                .font(Theme.Font.captionStrong)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+        VStack(alignment: .leading, spacing: 0) {
+            DigestHead(title: brief.title.isEmpty ? String(localized: "Briefing") : brief.title, at: brief.at)
+                .padding(.bottom, Theme.Space.xs)
             waiting
-            Divider()
             past
-            Divider()
-            accept
+            DigestSection(title: String(localized: "To Verify"), count: "\(brief.accept.count)", empty: brief.accept.isEmpty,
+                          identifier: "brief.accept") {
+                ForEach(brief.accept, id: \.self) { row in
+                    BriefAcceptRow(row: row, group: group).padding(.horizontal, Theme.Space.m)
+                }
+            }
             if !brief.later.isEmpty {
-                Divider()
-                later
+                DigestSection(title: String(localized: "Can Wait [Brief Card]"), count: "\(brief.laterTotal)", identifier: "brief.later") {
+                    ForEach(brief.later, id: \.id) { row in
+                        BriefLaterRow(row: row, group: group, conversation: conversation,
+                                      chat: BriefBody.chat(for: row, waiting: false, group: group, pending: []))
+                    }
+                    DigestMore(n: brief.laterMore)
+                }
             }
             if brief.progressTotal > 0 {
-                Divider()
-                progress
+                DigestSection(title: String(localized: "In Progress [Brief Card]"), count: "\(brief.progressTotal)", identifier: "brief.progress") {
+                    ForEach(brief.progress, id: \.id) { p in progressRow(p) }
+                    DigestMore(n: brief.progressMore)
+                }
             }
             if !brief.setup.isEmpty {
-                Divider()
                 BriefSetupSection(lines: brief.setup)
             }
         }
@@ -50,39 +60,40 @@ struct BriefCard: View {
 
     // MARK: Sections
 
-    private var waiting: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            if brief.waitingUnknown {
-                BriefHead(symbol: Theme.Icon.waitsForYou, tint: AgentState.needsYou.tone.text, title: String(localized: "Waiting for you (?)"))
+    @ViewBuilder private var waiting: some View {
+        if brief.waitingUnknown {
+            DigestSection(title: StateName.needsYou.text, count: "?", identifier: "brief.waiting") {
                 BriefNote(String(localized: "Cards waiting for you weren't read yet (Persona had just started). Look in Agents."))
-            } else {
-                BriefHead(symbol: Theme.Icon.waitsForYou, tint: AgentState.needsYou.tone.text, title: String(localized: "Waiting for you (\(brief.waiting.count))"))
-                if brief.waiting.isEmpty { BriefNote(String(localized: "Nothing.")) }
+                    .padding(.horizontal, Theme.Space.m)
+            }
+        } else {
+            DigestSection(title: StateName.needsYou.text, count: "\(brief.waiting.count)", empty: brief.waiting.isEmpty,
+                          identifier: "brief.waiting") {
                 // Only a hub from before the rows' chat needs the pending cards looked through.
                 let pending = brief.waiting.contains { $0.sessionID == nil } ? AppModel.shared.aggregatePendingInteractions : []
                 ForEach(brief.waiting, id: \.id) { row in
-                    BriefChatRow(row: row, chat: BriefBody.chat(for: row, waiting: true, group: group, pending: pending))
+                    let chat = BriefBody.chat(for: row, waiting: true, group: group, pending: pending)
+                    DigestRow(mark: .dot(AgentState.needsYou.color), title: row.title, detail: briefMeta(row),
+                              open: chat.map { key in { AppModel.shared.openInPage(key, push: conversationAgentPush(pushChat)) } },
+                              identifier: "brief.waiting.\(row.id)")
                 }
             }
         }
     }
 
-    private var past: some View {
+    @ViewBuilder private var past: some View {
         let shown = brief.done.count + brief.failed.count
         let folds = widthClass == .compact && shown > 0
         let title = String(localized: "Last \(brief.hours) hours: \(brief.doneTotal) done · \(brief.failedTotal) not through")
-        return VStack(alignment: .leading, spacing: Theme.Space.xs) {
+        VStack(alignment: .leading, spacing: 0) {
             if folds {
                 Button {
                     // In the chat the line stays where it is and the rows open under it (#3757).
                     toggleInPlace(pin, pastKey, animation: Theme.Motion.state, closing: pastOpen) { pastOpen.toggle() }
                 } label: {
                     HStack(spacing: Theme.Space.s) {
-                        BriefHead(symbol: Theme.Icon.time, tint: Theme.accent, title: title)
-                        Spacer(minLength: Theme.Space.s)
-                        ThemedIcon(pastOpen ? Theme.Icon.collapse : Theme.Icon.expand)
-                            .font(Theme.Font.labelStrong)
-                            .foregroundStyle(.tertiary)
+                        DigestSectionLine(title: title)
+                        DisclosureChevron(open: pastOpen).font(Theme.Font.labelStrong).foregroundStyle(.tertiary)
                     }
                     .contentShape(.rect)
                 }
@@ -91,69 +102,34 @@ struct BriefCard: View {
                 .accessibilityIdentifier("brief.past")
                 .chatPinned(pastKey)
             } else {
-                BriefHead(symbol: Theme.Icon.time, tint: Theme.accent, title: title)
+                DigestSectionLine(title: title, empty: shown == 0)
             }
-            if shown == 0 { BriefNote(String(localized: "Nothing.")) }
-            if !folds || pastOpen {
-                ForEach(Array(brief.failed.enumerated()), id: \.offset) { _, f in
-                    BriefMarkLine(symbol: Theme.Icon.errorFilled, tint: Theme.danger, title: f.title, detail: TodayFailedRow.line(f))
-                }
-                ForEach(brief.done, id: \.id) { d in
-                    Button { TasksStore.shared.detailTask = d.id } label: {
-                        BriefMarkLine(symbol: Theme.Icon.successFilled, tint: Theme.positive, title: d.title, detail: d.at.map(Self.clock), opens: true)
+            if shown > 0, !folds || pastOpen {
+                DigestRows {
+                    ForEach(Array(brief.failed.enumerated()), id: \.offset) { n, f in
+                        DigestRow(mark: .icon(Theme.Icon.errorFilled, Theme.danger), title: f.title, detail: DigestFailed.line(f),
+                                  at: f.at, identifier: "brief.failed.\(n)")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("brief.done.\(d.id)")
-                }
-                BriefMore(n: brief.pastMore)
-            }
-        }
-    }
-
-    private var accept: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            BriefHead(symbol: Theme.Icon.success, tint: Theme.positive, title: String(localized: "To verify (\(brief.accept.count))"))
-            if brief.accept.isEmpty { BriefNote(String(localized: "Nothing.")) }
-            ForEach(brief.accept, id: \.self) { row in
-                BriefAcceptRow(row: row, group: group)
-            }
-        }
-    }
-
-    private var later: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            BriefHead(symbol: Theme.Icon.question, tint: .secondary, title: String(localized: "Can wait (\(brief.laterTotal))"))
-            ForEach(brief.later, id: \.id) { row in
-                BriefLaterRow(row: row, group: group, conversation: conversation,
-                              chat: BriefBody.chat(for: row, waiting: false, group: group, pending: []))
-            }
-            BriefMore(n: brief.laterMore)
-        }
-    }
-
-    private var progress: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            BriefHead(symbol: Theme.Icon.working, tint: AgentState.working.tone.text, title: String(localized: "In progress (\(brief.progressTotal))"))
-            ForEach(brief.progress, id: \.id) { p in
-                VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                    HStack(spacing: Theme.Space.m) {
-                        Text(p.title).font(Theme.Font.secondaryMedium).frame(maxWidth: .infinity, alignment: .leading)
-                        BriefOpenButton(title: p.title) { TasksStore.shared.detailTask = p.id }
+                    ForEach(brief.done, id: \.id) { d in
+                        DigestRow(mark: .icon(Theme.Icon.successFilled, Theme.positive), title: d.title, at: d.at,
+                                  open: { TasksStore.shared.detailTask = d.id }, identifier: "brief.done.\(d.id)")
                     }
-                    if let stage = TodoStage(hub: p.shownStage) {
-                        TodoStageBar(stage: stage)
-                    } else if let stage = p.shownStage?.trimmingCharacters(in: .whitespacesAndNewlines), !stage.isEmpty {
-                        BriefNote(stage) // a stage this build doesn't know: the hub's word for it
-                    }
+                    DigestMore(n: brief.pastMore)
                 }
-                .padding(.vertical, Theme.Space.xs)
             }
-            BriefMore(n: brief.progressMore)
         }
+        .padding(.top, Theme.Space.xs)
     }
 
-    private static func clock(_ date: Date) -> String {
-        date.formatted(.dateTime.hour(.defaultDigits(amPM: .omitted)).minute())
+    private func progressRow(_ p: BriefBody.Progress) -> some View {
+        DigestRow(mark: .dot(AgentState.working.color), title: p.title, open: { TasksStore.shared.detailTask = p.id },
+                  identifier: "brief.progress.\(p.id)", below: {
+            if let stage = TodoStage(hub: p.shownStage) {
+                TodoStageBar(stage: stage).padding(.top, Theme.Space.xxs)
+            } else if let stage = p.shownStage?.trimmingCharacters(in: .whitespacesAndNewlines), !stage.isEmpty {
+                BriefNote(stage) // a stage this build doesn't know: the hub's word for it
+            }
+        }, action: { EmptyView() })
     }
 }
 
@@ -167,12 +143,13 @@ private struct BriefSetupSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            BriefHead(symbol: Theme.Icon.settings, tint: .secondary, title: String(localized: "Recommended setup"))
+            DigestSectionLine(title: String(localized: "Recommended setup"))
             BriefNote(String(localized: "From Persona's own records of the last 7 days, unless a line names its own period. Nothing was changed: each of these stays as it is until you change it yourself."))
             ForEach(lines) { line in
                 BriefSetupRow(line: line, open: action(line))
             }
         }
+        .padding(.top, Theme.Space.xs)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("brief.setup")
     }
@@ -213,67 +190,13 @@ private struct BriefSetupRow: View {
 
 // MARK: - Parts
 
-/// A section's heading: its mark in a tinted well, what it is and how many.
-private struct BriefHead: View {
-    var symbol: String
-    var tint: Color
-    var title: String
-
-    var body: some View {
-        HStack(spacing: Theme.Space.s) {
-            ThemedIcon(symbol)
-                .font(Theme.Font.labelStrong)
-                .foregroundStyle(tint)
-                .scaledFrame(width: Theme.Size.icon, height: Theme.Size.icon)
-                .background(tint.opacity(0.14), in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
-            Text(title).font(Theme.Font.captionStrong).foregroundStyle(.secondary)
-        }
-        .padding(.top, Theme.Space.xs)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-    }
-}
-
-/// A line of small gray text: Nothing, a note, a stage.
+/// A line of small gray text: a note, a stage.
 private struct BriefNote: View {
     var text: String
     init(_ text: String) { self.text = text }
 
     var body: some View {
         Text(text).font(Theme.Font.caption).foregroundStyle(.secondary)
-    }
-}
-
-/// "and 3 more": the rows past what the hub listed.
-private struct BriefMore: View {
-    var n: Int
-
-    var body: some View {
-        if n > 0 { BriefNote(String(localized: "and \(n) more")) }
-    }
-}
-
-/// A done or failed to-do: its mark, its title, and when (and why).
-private struct BriefMarkLine: View {
-    var symbol: String
-    var tint: Color
-    var title: String
-    var detail: String?
-    /// A tap opens it: a chevron says so.
-    var opens = false
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-            ThemedIcon(symbol).font(Theme.Font.label).foregroundStyle(tint)
-            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                Text(title).font(Theme.Font.secondaryMedium)
-                if let detail { Text(detail).font(Theme.Font.caption).foregroundStyle(.secondary) }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if opens { ThemedIcon(Theme.Icon.disclosure).font(Theme.Font.labelStrong).foregroundStyle(.tertiary) }
-        }
-        .padding(.vertical, Theme.Space.xxs)
-        .contentShape(.rect)
     }
 }
 
@@ -301,52 +224,66 @@ private struct BriefOpenButton: View {
     }
 }
 
-/// A card waiting for an answer: what it asks, how long it waited, and Open when the app knows its chat.
-private struct BriefChatRow: View {
-    var row: BriefBody.Row
-    var chat: SessionKey?
-    /// The conversation's stack: Open pushes the chat on it, with Back to the card (#12006).
-    @Environment(\.pushInboxChat) private var pushChat
-
-    var body: some View {
-        HStack(spacing: Theme.Space.m) {
-            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                Text(row.title).font(Theme.Font.secondaryMedium)
-                Text(briefMeta(row)).font(Theme.Font.caption).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if let chat { BriefOpenButton(title: row.title) { AppModel.shared.openInPage(chat, push: conversationAgentPush(pushChat)) } }
-        }
-        .padding(.vertical, Theme.Space.xs)
-    }
-}
-
 /// A to-do to verify: its title, verdict, what changed and the recommendation, then Open and its button (Accept, Got It or
-/// Take Recommendation), which turns into what happened. A decision the owner can put off also has Later and Don't
-/// handle. Where the buttons do not fit in one row, the secondary ones wrap in their own row and the main one has the
-/// line below them to itself (docs/design/task-cards.md §3.4); there is no menu to hide them in.
+/// Take Recommendation), which turns into what happened. In the Needs You tray it also has Later and Don't handle, as the
+/// hub declares them (`CardActions`; else for a decision, or a review that needs the owner). Where the buttons do not
+/// fit in one row, the secondary ones wrap in their own row and the main one has the line below them to itself
+/// (docs/design/task-cards.md §3.4); there is no menu to hide them in.
 struct BriefAcceptRow: View {
     var row: BriefBody.Row
     var group: String
     var open: (() -> Void)? = nil
-    /// The to-do the row is about, where Later and Don't handle belong on it (the tray and the board); nil in a brief card,
-    /// which has no such buttons.
+    /// The to-do the row is about, where Later and Don't handle belong on it (the Needs You tray); nil in a brief card and
+    /// on the board, which have no such buttons.
     var decision: TodoItem? = nil
+    /// The live to-do associated with this row (when known), used to project `acceptance_recheck`.
+    var verification: TodoItem? = nil
+    /// The ask's card as the hub declares it (`TodoAsk.card`).
+    var card: PendingCard? = nil
     /// False where a line right above already says the title (a Needs You row opened in place).
     var showsTitle = true
     private var actions: BriefActions { .shared }
 
+    private var liveTodo: TodoItem? {
+        verification ?? decision ?? TasksStore.shared.todos[row.id]
+    }
+
+    private var acceptanceRecheck: TaskSupervision.AcceptanceRecheck? {
+        liveTodo?.supervision?.acceptanceRecheck
+    }
+
+    private var isRecheckWaiting: Bool {
+        acceptanceRecheck != nil ||
+            actions.isAwaitingRecheck(accepting: row.id, askedAt: row.askedAt, group: group,
+                                      supervisionUpdatedAt: liveTodo?.supervision?.updatedAt)
+    }
+
+    private var passInlineError: String? {
+        actions.inlineError(accepting: row.id, askedAt: row.askedAt, group: group)
+    }
+
     var body: some View {
         if actions.outcome(accepting: row, group: group) != .completed {
+            let lines = ToVerifyPresentation.displayLines(verdict: row.verdict, detail: row.detail)
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                 if showsTitle { Text(row.title).font(Theme.Font.secondaryMedium) }
-                if let verdict = row.verdict, !verdict.isEmpty { Text(verdict).font(Theme.Font.caption) }
-                if let detail = row.detail, !detail.isEmpty { Text(detail).font(Theme.Font.caption).foregroundStyle(.secondary) }
+                if let verdict = lines.verdict { Text(verdict).font(Theme.Font.caption) }
+                if let detail = lines.detail { Text(detail).font(Theme.Font.caption).foregroundStyle(.secondary) }
+                TodoCardLinks(links: row.links, legacy: row.evidenceLink)
                 if let option = row.recommend, !option.isEmpty {
                     Text("Recommended: \(option)").font(Theme.Font.caption).foregroundStyle(.secondary)
                 }
                 Text(briefMeta(row)).font(Theme.Font.caption).foregroundStyle(.secondary)
                 if row.forBriefing { BriefHeldMark(id: row.id) }
+                if isRecheckWaiting {
+                    AcceptanceRecheckBanner(recheck: acceptanceRecheck, todoID: row.id)
+                        .padding(.top, Theme.Space.xs)
+                } else if let errorMessage = passInlineError {
+                    InlineAcceptanceErrorBanner(message: errorMessage, todoID: row.id) {
+                        actions.clearInlineError(accepting: row.id, askedAt: row.askedAt, group: group)
+                    }
+                    .padding(.top, Theme.Space.xs)
+                }
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: Theme.Space.s) {
                         secondaryActions
@@ -367,11 +304,14 @@ struct BriefAcceptRow: View {
         }
     }
 
-    /// Later and Don't handle are for a decision still waiting on the owner (the web's `TaskDecision`, not a plain verify row).
-    private var deferrable: TodoItem? {
-        guard let decision, row.isDecision || decision.supervision?.state == "needs_user" else { return nil }
+    /// Later and Don't handle, while the ask still waits on the owner: as the hub declares them, else for a decision or a
+    /// review that needs the owner (the web's `TaskDecision`, not a plain verify row).
+    private var deferrable: (todo: TodoItem, actions: CardActions.Decision)? {
+        guard let decision else { return nil }
         let outcome = actions.outcome(accepting: row, group: group)
-        return outcome == nil || outcome == .busy ? decision : nil
+        guard outcome == nil || outcome == .busy else { return nil }
+        let offered = row.isDecision || decision.supervision?.state == "needs_user"
+        return (decision, CardActions.decision(card, todo: decision, tray: true, offeredBefore: offered, options: false))
     }
 
     @ViewBuilder private var secondaryActions: some View {
@@ -391,28 +331,34 @@ struct BriefAcceptRow: View {
             .accessibilityLabel(String(localized: "Complete directly: \(row.title)"))
             .accessibilityIdentifier("brief.complete.\(row.id)")
         }
-        if let todo = deferrable {
+        if let deferrable {
+            let todo = deferrable.todo, aside = deferrable.actions
             let busy = TasksStore.shared.busyDecisions.contains(todo.id)
-            Button {
-                withAnimation(Theme.Motion.state) { TasksStore.shared.laterDecision(todo) }
-            } label: {
-                Text("Later [Task Views 9d2ca2]").lineLimit(1).buttonLabelHeight()
+            // Later only puts the row aside on this device: usable whenever nothing else is under way.
+            if aside.later != nil {
+                Button {
+                    withAnimation(Theme.Motion.state) { TasksStore.shared.laterDecision(todo) }
+                } label: {
+                    Text("Later [Task Views 9d2ca2]").lineLimit(1).buttonLabelHeight()
+                }
+                .font(Theme.Font.captionStrong)
+                .themedButton()
+                .disabled(busy)
+                .accessibilityLabel(String(localized: "Later: \(row.title)"))
+                .accessibilityIdentifier("decision.later.\(row.id)")
             }
-            .font(Theme.Font.captionStrong)
-            .themedButton()
-            .disabled(busy || TasksStore.decisionKey(todo) == nil)
-            .accessibilityLabel(String(localized: "Later: \(row.title)"))
-            .accessibilityIdentifier("decision.later.\(row.id)")
-            Button {
-                Task { await TasksStore.shared.dismissDecision(todo) }
-            } label: {
-                Text("Do not handle [Task Draft]").lineLimit(1).buttonLabelHeight()
+            if let dismiss = aside.dismiss {
+                Button {
+                    Task { await TasksStore.shared.dismissDecision(todo) }
+                } label: {
+                    Text("Do not handle [Task Draft]").lineLimit(1).buttonLabelHeight()
+                }
+                .font(Theme.Font.captionStrong)
+                .themedButton()
+                .disabled(busy || dismiss.disabled)
+                .accessibilityLabel(String(localized: "Don't handle: \(row.title)"))
+                .accessibilityIdentifier("decision.dismiss.\(row.id)")
             }
-            .font(Theme.Font.captionStrong)
-            .themedButton()
-            .disabled(busy || todo.decisionReview == nil)
-            .accessibilityLabel(String(localized: "Don't handle: \(row.title)"))
-            .accessibilityIdentifier("decision.dismiss.\(row.id)")
         }
     }
 
@@ -429,14 +375,14 @@ struct BriefAcceptRow: View {
         case .marked?, .busy?, nil:
             let busy = actions.outcome(accepting: row, group: group) == .busy
             Button {
-                Task { await actions.accept(row, group: group) }
+                Task { await actions.accept(row, group: group, inlineError: true, supervisionUpdatedAt: liveTodo?.supervision?.updatedAt) }
             } label: {
                 Text(Self.label(take)).lineLimit(1).opacity(busy ? 0 : 1).buttonLabelHeight().frame(maxWidth: .infinity)
                     .overlay { if busy { ProgressView().controlSize(.small) } }
             }
             .font(Theme.Font.captionStrong)
             .themedButton(prominent: true)
-            .disabled(row.askedAt?.isEmpty != false || busy)
+            .disabled(row.askedAt?.isEmpty != false || busy || isRecheckWaiting)
             .accessibilityLabel(take == .recommendation ? String(localized: "Take the recommendation for \(row.title)") : String(localized: "Accept: \(row.title)"))
             .accessibilityIdentifier("brief.accept.\(row.id)")
         }
@@ -476,8 +422,9 @@ struct BriefHeldMark: View {
     }
 }
 
-/// A question an Agent left for the briefing: what it asks, how long it waited, Open when the app knows its chat, and
-/// Handled, which turns into what happened.
+/// A question an Agent left for the briefing: what it asks and how long it waited. A row whose chat the app knows opens
+/// it, and Handled is the row's end control (×, as the trays' and the web's); without one, Handled is its button. What
+/// Handled came to takes the time column's place.
 private struct BriefLaterRow: View {
     var row: BriefBody.Row
     var group: String
@@ -487,36 +434,46 @@ private struct BriefLaterRow: View {
     private var actions: BriefActions { .shared }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-            Text(row.title).font(Theme.Font.secondaryMedium)
-            Text(briefMeta(row)).font(Theme.Font.caption).foregroundStyle(.secondary)
-            HStack(spacing: Theme.Space.s) {
-                Spacer(minLength: 0)
-                if let chat { BriefOpenButton(title: row.title) { AppModel.shared.openInPage(chat, push: conversationAgentPush(pushChat)) } }
-                handled
+        let outcome = actions.outcome(marking: row, group: group)
+        let said = Self.said(outcome)
+        let label = String(localized: "Mark as handled: \(row.title)")
+        if let chat {
+            DigestRow(mark: .icon(Theme.Icon.question, .secondary), title: row.title, detail: briefMeta(row), state: said,
+                      open: { AppModel.shared.openInPage(chat, push: conversationAgentPush(pushChat)) },
+                      remove: said == nil ? DigestRemove(label: label, busy: outcome == .busy, identifier: "brief.later.\(row.id)", run: mark) : nil,
+                      identifier: "brief.later.row.\(row.id)")
+        } else {
+            DigestRow(mark: .icon(Theme.Icon.question, .secondary), title: row.title, detail: briefMeta(row),
+                      identifier: "brief.later.row.\(row.id)") {
+                if let said {
+                    BriefOutcomeText(text: said, id: row.id)
+                } else {
+                    let busy = outcome == .busy
+                    Button(action: mark) {
+                        Text("Handled").lineLimit(1).opacity(busy ? 0 : 1)
+                            .overlay { if busy { ProgressView().controlSize(.small) } }
+                    }
+                    .font(Theme.Font.captionStrong)
+                    .themedButton()
+                    .disabled(busy)
+                    .accessibilityLabel(label)
+                    .accessibilityIdentifier("brief.later.\(row.id)")
+                }
             }
-            .padding(.top, Theme.Space.xs)
         }
-        .padding(.vertical, Theme.Space.xs)
     }
 
-    @ViewBuilder private var handled: some View {
-        switch actions.outcome(marking: row, group: group) {
-        case .marked?: BriefOutcomeText(text: String(localized: "Marked as handled"), id: row.id)
-        case .alreadyHandled?: BriefOutcomeText(text: String(localized: "Already handled"), id: row.id)
-        case .hubTooOld?: BriefOutcomeText(text: String(localized: "The hub is too old for this button"), id: row.id)
-        case .completed?, .taken?, .busy?, nil:
-            let busy = actions.outcome(marking: row, group: group) == .busy
-            Button {
-                Task { await actions.markHandled(row, group: group, conversation: conversation) }
-            } label: {
-                Text("Handled").lineLimit(1).opacity(busy ? 0 : 1)
-                    .overlay { if busy { ProgressView().controlSize(.small) } }
-            }
-            .font(Theme.Font.captionStrong)
-            .themedButton()
-            .accessibilityLabel(String(localized: "Mark as handled: \(row.title)"))
-            .accessibilityIdentifier("brief.later.\(row.id)")
+    private func mark() {
+        Task { await actions.markHandled(row, group: group, conversation: conversation) }
+    }
+
+    /// What Handled came to; nil while it can still be pressed.
+    private static func said(_ outcome: BriefActions.Outcome?) -> String? {
+        switch outcome {
+        case .marked?: String(localized: "Marked as handled")
+        case .alreadyHandled?: String(localized: "Already handled")
+        case .hubTooOld?: String(localized: "The hub is too old for this button")
+        case .completed?, .taken?, .busy?, nil: nil
         }
     }
 }

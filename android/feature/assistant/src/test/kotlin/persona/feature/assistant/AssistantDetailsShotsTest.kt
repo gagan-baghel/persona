@@ -132,6 +132,7 @@ class AssistantDetailsShotsTest {
             capture("$name-1-menu", dialog = true)
             // iOS's heading names the conversation and what it runs on, in every style
             rule.onNodeWithText("Trip plan · claude · Opus 4.5").assertExists()
+            rule.onNodeWithText("Developer").performClick(); rule.waitForIdle()
             rule.onNodeWithText("Copy info").assertExists()
             rule.onNodeWithText("Copy directory").performClick(); rule.waitForIdle()
 

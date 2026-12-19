@@ -56,6 +56,8 @@ try {
     const context = await browser.newContext({ viewport: { width, height: phone ? 844 : 900 }, isMobile: phone, hasTouch: phone,
       colorScheme: theme, reducedMotion: "reduce", serviceWorkers: "block" });
     await context.addInitScript(({ theme, large }) => {
+      // This check reads xterm's DOM rows.
+      localStorage.setItem("persona.terminal.webgl", "0");
       localStorage.setItem("persona.token", "synthetic-orca-terminal-token");
       localStorage.setItem("persona.language", "en");
       localStorage.setItem("persona.theme", theme);

@@ -1,0 +1,164 @@
+{
+  "string": [
+    {
+      "name": "penkit_tool_eraser",
+      "value": "消しゴム"
+    },
+    {
+      "name": "penkit_smart_shapes",
+      "value": "スマート図形"
+    },
+    {
+      "name": "penkit_palm_rejection",
+      "value": "スタイラスのみ"
+    },
+    {
+      "name": "penkit_stylus_active",
+      "value": "スタイラス"
+    },
+    {
+      "name": "penkit_shape_snapped_line",
+      "value": "直線にスナップ"
+    },
+    {
+      "name": "penkit_shape_snapped_rect",
+      "value": "四角形にスナップ"
+    },
+    {
+      "name": "penkit_shape_snapped_ellipse",
+      "value": "円にスナップ"
+    },
+    {
+      "name": "penkit_shape_snapped_arrow",
+      "value": "矢印にスナップ"
+    },
+    {
+      "name": "penkit_switched_eraser",
+      "value": "消しゴムに切替"
+    },
+    {
+      "name": "penkit_switched_pen",
+      "value": "ペンに切替"
+    },
+    {
+      "name": "penkit_palm_ignored",
+      "value": "パーム誤接触を無視"
+    },
+    {
+      "name": "widget_todos_display_name",
+      "value": "Persona ToDo"
+    },
+    {
+      "name": "widget_todos_description",
+      "value": "ホーム画面から緊急・今日のToDoを直接完了できます。"
+    },
+    {
+      "name": "widget_todos_title",
+      "value": "ToDo"
+    },
+    {
+      "name": "widget_todos_empty",
+      "value": "未完了のToDoはありません"
+    },
+    {
+      "name": "widget_todos_pending_sync",
+      "value": "同期中"
+    },
+    {
+      "name": "widget_todos_toggle_a11y",
+      "value": "ToDoの完了状態を切り替え"
+    },
+    {
+      "name": "widget_todos_urgent_badge",
+      "value": "緊急"
+    },
+    {
+      "name": "widget_todos_today_badge",
+      "value": "今日"
+    },
+    {
+      "name": "widget_agents_display_name",
+      "value": "エージェント状況"
+    },
+    {
+      "name": "widget_agents_description",
+      "value": "要対応・稼働中・待機中のエージェントを確認しワンタップで開けます。"
+    },
+    {
+      "name": "widget_agents_title",
+      "value": "エージェント状況"
+    },
+    {
+      "name": "widget_agents_idle",
+      "value": "待機中"
+    },
+    {
+      "name": "widget_agents_no_active",
+      "value": "稼働中のエージェントなし"
+    },
+    {
+      "name": "widget_usage_display_name",
+      "value": "使用量とPC"
+    },
+    {
+      "name": "widget_usage_description",
+      "value": "今日のトークン使用量とオンラインPCを一目で確認。"
+    },
+    {
+      "name": "widget_usage_title",
+      "value": "使用量とPC"
+    },
+    {
+      "name": "widget_usage_computers",
+      "value": "オンラインPC"
+    },
+    {
+      "name": "widget_usage_no_computers",
+      "value": "オンラインPCなし"
+    },
+    {
+      "name": "widget_quick_record_display_name",
+      "value": "クイック記録"
+    },
+    {
+      "name": "widget_quick_record_description",
+      "value": "会議録音、音声入力、Personaチャットをワンタップで起動。"
+    },
+    {
+      "name": "widget_quick_record_title",
+      "value": "クイック操作"
+    },
+    {
+      "name": "widget_quick_record_meeting",
+      "value": "録音"
+    },
+    {
+      "name": "widget_quick_record_dictate",
+      "value": "音声入力"
+    },
+    {
+      "name": "widget_quick_record_chat",
+      "value": "チャット"
+    },
+    {
+      "name": "work_scheduler_ability_desc",
+      "value": "バックグラウンドでウィジェットを更新し保留中の書き込みを再確認します。"
+    },
+    {
+      "name": "shortcut_home_new_chat",
+      "value": "新しいチャット"
+    },
+    {
+      "name": "shortcut_home_open_todos",
+      "value": "ToDo"
+    },
+    {
+      "name": "shortcut_home_recent_1",
+      "value": "最近のチャット"
+    },
+    {
+      "name": "shortcut_home_recent_2",
+      "value": "前回のチャット"
+    }
+  ]
+}

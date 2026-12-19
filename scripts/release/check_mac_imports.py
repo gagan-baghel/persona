@@ -155,21 +155,41 @@ def preferred_tbd(install_name, tbd_texts):
 
 def find_missing_imports(imports_text, linked_dylibs, tbd_texts):
     """Ordered (install name, symbol) strong imports absent from their selected Mac TBD exports."""
+    parsed = {}
     cache = {}
 
+    def tbd_info(path):
+        info = parsed.get(path)
+        if info is None:
+            symbols, reexports = parse_tbd(tbd_texts[path], target=tbd_target(path))
+            reexport_paths = []
+            for reexport in sorted(reexports):
+                reexport_path = preferred_tbd(reexport, tbd_texts)
+                if reexport_path is not None:
+                    reexport_paths.append(reexport_path)
+            info = (symbols, tuple(reexport_paths))
+            parsed[path] = info
+        return info
+
     def exports(install_name):
-        path = preferred_tbd(install_name, tbd_texts)
-        if path is None:
+        start = preferred_tbd(install_name, tbd_texts)
+        if start is None:
             return None  # No Mac/iOS-support stub: this symbol comparison is not applicable.
-        if path in cache:
-            return cache[path]
-        cache[path] = set()  # A reexport cycle contributes no symbols until its own exports are added.
-        symbols, reexports = parse_tbd(tbd_texts[path], target=tbd_target(path))
-        for reexport in sorted(reexports):
-            inherited = exports(reexport)
-            if inherited:
-                symbols.update(inherited)
-        cache[path] = symbols
+        if start in cache:
+            return cache[start]
+        # Traverse the full reexport graph from `start` so mutual reexport cycles do not poison cached subsets.
+        symbols = set()
+        visited = {start}
+        stack = [start]
+        while stack:
+            path = stack.pop()
+            own_symbols, reexport_paths = tbd_info(path)
+            symbols.update(own_symbols)
+            for reexport_path in reexport_paths:
+                if reexport_path not in visited:
+                    visited.add(reexport_path)
+                    stack.append(reexport_path)
+        cache[start] = symbols
         return symbols
 
     missing = []

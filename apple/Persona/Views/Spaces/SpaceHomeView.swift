@@ -46,6 +46,7 @@ struct SpaceHomeView: View {
     @State private var page: SpaceHomeModel
     @State private var editing = false
     @State private var askArchive = false
+    @State private var deleting = ConversationDeleteController()
     @State private var aboutOpen = false
     /// The written part is taller than the folded height, so it folds and Show more appears (as the web's FoldedMarkdown).
     @State private var aboutTall = false
@@ -88,6 +89,9 @@ struct SpaceHomeView: View {
         }
         .sheet(isPresented: $editing) {
             SpaceMdEditorSheet(slug: slug) { page.saved($0) }
+        }
+        .confirmPermanentDelete(deleting) { _ in
+            Task { await page.loadConversations() }
         }
         .sheet(item: $link) { t in
             if let key = model.assistantMain ?? model.assistantCurrent { LinkSheet(target: t, key: key) }
@@ -239,15 +243,10 @@ struct SpaceHomeView: View {
                         .accessibilityIdentifier("space-md")
                 }
                 if !written.isEmpty && aboutTall {
-                    Button {
+                    // The shared Full Text fold (3.10.1 `.full`, #23900).
+                    DisclosureButton(kind: .full, open: aboutOpen, identifier: "space-md-more") {
                         withAnimation(Theme.Motion.standard) { aboutOpen.toggle() }
-                    } label: {
-                        Text(aboutOpen ? String(localized: "Show less [Spaces]") : String(localized: "Show more [Spaces]"))
-                            .font(Theme.Font.labelStrong).lineLimit(1)
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Theme.accent)
-                    .accessibilityIdentifier("space-md-more")
                 }
                 let state = md.state.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !state.isEmpty {
@@ -280,7 +279,7 @@ struct SpaceHomeView: View {
                 }
                 Spacer(minLength: Theme.Space.s)
                 if let at = s.updatedAt {
-                    Text(Fmt.relative(at)).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
+                    Text(WhenText.text(of: at)).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             .contentShape(.rect)
@@ -290,6 +289,20 @@ struct SpaceHomeView: View {
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             Button { Task { await model.archiveConversation(s.key, true); await page.loadConversations() } } label: {
                 Label(String(localized: "Archive [Spaces]"), systemImage: Theme.Icon.archive)
+            }
+        }
+        .contextMenu {
+            Button { Task { await model.archiveConversation(s.key, true); await page.loadConversations() } } label: {
+                Label(String(localized: "Archive [Spaces]"), systemImage: Theme.Icon.archive)
+            }
+            if model.canDeleteAssistantConversation(s) {
+                Divider()
+                Button(role: .destructive) {
+                    deleting.requestConfirmation(for: s, canDelete: true)
+                } label: {
+                    Label(ConversationDeleteText.menuTitle, systemImage: Theme.Icon.delete)
+                }
+                .accessibilityIdentifier("space-conversation-delete")
             }
         }
     }

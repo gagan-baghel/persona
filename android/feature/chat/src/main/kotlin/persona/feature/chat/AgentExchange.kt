@@ -113,7 +113,7 @@ internal fun agentWords(md: String): AnnotatedString {
     val type = PersonaTheme.type
     return remember(md, palette, type) {
         val styled = ReceiptMarkdown.parse(md)
-        val link = TextLinkStyles(SpanStyle(color = palette.accent, textDecoration = TextDecoration.Underline))
+        val link = TextLinkStyles(SpanStyle(color = palette.link, fontWeight = type.bodyStrong.fontWeight, textDecoration = TextDecoration.Underline))
         buildAnnotatedString {
             append(styled.text)
             for (span in styled.spans) when (span.mark) {

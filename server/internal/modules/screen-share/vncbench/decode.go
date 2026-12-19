@@ -73,7 +73,12 @@ func (z *zstream) read(p []byte) error {
 	return err
 }
 
+const maxCompressedRectBytes = 64 << 20
+
 func (c *client) compressed(z *zstream, n int) error {
+	if n < 0 || n > maxCompressedRectBytes {
+		return fmt.Errorf("compressed rect length %d exceeds %d", n, maxCompressedRectBytes)
+	}
 	b := make([]byte, n)
 	if _, err := io.ReadFull(c.r, b); err != nil {
 		return err
@@ -86,6 +91,9 @@ func (c *client) zrleRect(x, y, w, h int) error {
 	n, err := c.u32()
 	if err != nil {
 		return err
+	}
+	if n > maxCompressedRectBytes {
+		return fmt.Errorf("compressed rect length %d exceeds %d", n, maxCompressedRectBytes)
 	}
 	c.firstSize(int(n))
 	if err := c.compressed(&c.zrle, int(n)); err != nil {
@@ -184,7 +192,10 @@ func (c *client) zrleRect(x, y, w, h int) error {
 					if err != nil {
 						return err
 					}
-					for k := i; k < min(i+n, tw*th); k++ {
+					if i+n > tw*th {
+						return fmt.Errorf("zrle run overflow")
+					}
+					for k := i; k < i+n; k++ {
 						o := c.fb.PixOffset(tx+k%tw, ty+k/tw)
 						c.fb.Pix[o], c.fb.Pix[o+1], c.fb.Pix[o+2], c.fb.Pix[o+3] = r, g, b, 255
 					}
@@ -213,7 +224,10 @@ func (c *client) zrleRect(x, y, w, h int) error {
 					if idx >= np {
 						return fmt.Errorf("zrle palette index")
 					}
-					for k := i; k < min(i+n, tw*th); k++ {
+					if i+n > tw*th {
+						return fmt.Errorf("zrle run overflow")
+					}
+					for k := i; k < i+n; k++ {
 						o := c.fb.PixOffset(tx+k%tw, ty+k/tw)
 						c.fb.Pix[o], c.fb.Pix[o+1], c.fb.Pix[o+2], c.fb.Pix[o+3] = pal[idx][0], pal[idx][1], pal[idx][2], 255
 					}
@@ -231,6 +245,9 @@ func (c *client) zlibRect(x, y, w, h int) error {
 	n, err := c.u32()
 	if err != nil {
 		return err
+	}
+	if n > maxCompressedRectBytes {
+		return fmt.Errorf("compressed rect length %d exceeds %d", n, maxCompressedRectBytes)
 	}
 	if err := c.compressed(&c.zlib, int(n)); err != nil {
 		return err

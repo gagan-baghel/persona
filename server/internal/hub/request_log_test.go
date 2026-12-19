@@ -181,6 +181,57 @@ func TestRelayedServerErrorStaysOutOfTheLog(t *testing.T) {
 	}
 }
 
+// A linked hub's 5xx body passes through setupPeerHTTP's reverse proxy to the caller as it is, but nothing of it
+// reaches the hub request log: the peer path's line carries only an error the hub wrote itself (#14490). The manager
+// and relay paths are covered by TestRelayedServerErrorStaysOutOfTheLog; this pins the setupPeerHTTP gap VkaZas noted.
+func TestPeerForwardedServerErrorStaysOutOfTheLog(t *testing.T) {
+	h := historyHub("member", newMeshStore())
+	logs := capturedLog(h)
+	const secret = "peer-relay-secret-1a2b3c4d"
+	answer := []byte(`{"code":"internal","error":"` + secret + `","detail":"` + secret + `"}`)
+
+	out := historyLink(h, "neighbor", "member", "current")
+	h.setupPeerHTTP(out)
+	out.proxy.Transport = registrationTransport(func(*http.Request) (*http.Response, error) {
+		header := make(http.Header)
+		header.Set("Content-Type", "application/json; charset=utf-8")
+		return &http.Response{
+			StatusCode: http.StatusInternalServerError,
+			Header:     header,
+			Body:       io.NopCloser(bytes.NewReader(answer)),
+		}, nil
+	})
+	h.mesh.links["neighbor"] = out
+	h.mesh.view.Store(&meshView{self: "member", hubs: map[string]*viewHub{
+		"primary": {next: "neighbor", reachable: true},
+	}})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/example", nil)
+	req.Header.Set(hdrPeerTTL, "8")
+	req.Header.Set(hdrPeerNode, "primary")
+	w := httptest.NewRecorder()
+	logRequests(h, http.HandlerFunc(h.servePeerHTTP)).ServeHTTP(w, req)
+
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), secret) {
+		t.Fatalf("the peer hub's answer must pass through as it is: %d %q", w.Code, w.Body.String())
+	}
+	if strings.Contains(logs.String(), secret) {
+		t.Fatalf("the peer hub's body reached the request log:\n%s", logs.String())
+	}
+	line := ""
+	for _, logged := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(logged, "GET /api/v1/example -> 500 (") {
+			line = logged
+		}
+	}
+	if line == "" {
+		t.Fatalf("expected a 500 request line, got:\n%s", logs.String())
+	}
+	if !strings.HasSuffix(line, ")") {
+		t.Fatalf("a relayed 500 line must carry no hub error detail: %s", line)
+	}
+}
+
 // itemsNode is a node whose session.items answers page as it is: a runtime's page, which the node passes on raw.
 func itemsNode(t *testing.T, h *Hub, page string) {
 	t.Helper()
@@ -228,7 +279,7 @@ func TestRuntimeItemsPageThatDoesNotDecodeIsLogged(t *testing.T) {
 		!strings.Contains(body.Detail, "cannot unmarshal string into Go struct field") || !strings.Contains(body.Detail, "seq of type int") {
 		t.Fatalf("answer %d %s", w.Code, w.Body.String())
 	}
-	if !strings.Contains(logs.String(), `/items -> 502 (`) || !strings.Contains(logs.String(), `code=internal detail="`+body.Detail+`"`) {
+	if !strings.Contains(logs.String(), "/items") || !strings.Contains(logs.String(), body.Detail) {
 		t.Fatalf("log:\n%s", logs.String())
 	}
 

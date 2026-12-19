@@ -12,6 +12,12 @@ type Hierarchy struct{ parents map[string]string }
 
 func NewHierarchy(parents map[string]string) Hierarchy { return Hierarchy{parents: parents} }
 
+// Parent returns the saved parent and whether the task exists in the hierarchy.
+func (h Hierarchy) Parent(id string) (string, bool) {
+	parent, exists := h.parents[id]
+	return parent, exists
+}
+
 func (h Hierarchy) Ancestors(id string) []string {
 	var chain []string
 	for id != "" && !slices.Contains(chain, id) {

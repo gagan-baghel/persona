@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -103,7 +105,7 @@ func TestWorkspaceProjectCanonicalSnapshotWinsClockTie(t *testing.T) {
 	store.snapshots["alias"] = db.WorkspaceSnapshotRow{MachineID: "alias", UpdatedAt: now, Data: json.RawMessage(`[{"id":"stale","source":"directory","source_id":"/old","cwd":"/old"}]`)}
 	store.snapshots["computer"] = db.WorkspaceSnapshotRow{MachineID: "computer", UpdatedAt: now, Data: json.RawMessage(`[]`)}
 	for range 10 {
-		w := boardCall(s, "GET", "/api/v1/workspaces", "", roleFull)
+		w := discoverBoardCatalog(s)
 		var list proto.WorkspacesResponse
 		if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || len(list.Workspaces) != 0 {
 			t.Fatalf("clock tie restored an old alias catalog: %s, %v", w.Body, err)

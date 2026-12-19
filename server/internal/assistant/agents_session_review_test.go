@@ -1,130 +1,28 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/sessionreview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
-)
-
-// An explicit review belongs to an existing source Agent. The fake node already
-// knows how to provide its real diff, a disposable snapshot and reviewer replies.
-const (
-	sessionReviewMachine  = "mac"
-	sessionReviewSource   = "source"
-	sessionReviewSourceWD = "/code/app"
 )
 
 const sessionReviewDisplayReport = "1. P0 login/view.swift:11 Landscape still crashes → call layout()\n" +
 	"2. P2 login/view.swift:12 The name is unclear → rename it"
 
 const sessionReviewRawReport = sessionReviewDisplayReport + "\n<review-findings count=\"2\" blocking=\"1\"/>"
-
-type sessionReviewFixture struct {
-	ft      *fleetTest
-	node    *reviewNode
-	handler http.Handler
-}
-
-func sessionReviewSourceSession(agent string) proto.Session {
-	return proto.Session{SessionID: sessionReviewSource, MachineID: sessionReviewMachine, Cwd: sessionReviewSourceWD,
-		Agent: agent, Launcher: agent, Status: proto.StatusIdle, Title: "Fix login"}
-}
-
-func newSessionReviewFixture(t *testing.T) *sessionReviewFixture {
-	t.Helper()
-	return newSessionReviewFixtureOn(t, newFleetMem())
-}
-
-func newSessionReviewFixtureOn(t *testing.T, st Store) *sessionReviewFixture {
-	t.Helper()
-	ft := newFleetTestOn(t, st)
-	switch mem := st.(type) {
-	case *fleetMem:
-		ft.st = mem
-	case *restoreMem:
-		ft.st = mem.fleetMem
-	}
-	ft.f.mu.Lock()
-	ft.f.hello.Locale = "en"
-	ft.f.mu.Unlock()
-	n := &reviewNode{change: reviewChangeOf()}
-	withReviewNode(ft.f, n)
-	ft.f.nodes[DeviceSessionSendOnce] = func(_ string, raw json.RawMessage) (any, error) {
-		if ft.f.failSend != nil {
-			return nil, ft.f.failSend
-		}
-		var params map[string]any
-		_ = json.Unmarshal(raw, &params)
-		ft.f.agentSent = append(ft.f.agentSent, params)
-		return map[string]any{}, nil
-	}
-	fx := &sessionReviewFixture{ft: ft, node: n, handler: ft.s.fleetHandler(ft.s)}
-	fx.setSource(sessionReviewSourceSession("claude"))
-	ft.f.setItems(
-		proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, ClientMsgID: "ask-1",
-			Text: "Fix the login crash without changing the session API."},
-		proto.Item{Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "SOURCE_AGENT_REASONING: I anchored on the layout cache."},
-		proto.Item{Seq: 3, Role: "user", Kind: proto.KindText, ClientMsgID: "ask-2",
-			Text: "Also add a regression test for landscape."},
-		proto.Item{Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "SOURCE_AGENT_FINAL: everything is fixed and all tests pass."},
-		proto.Item{Seq: 5, Role: "user", Kind: proto.KindText, Text: "INJECTED_NOT_A_USER_ASK",
-			Injected: &proto.Injected{Kind: proto.InjectedFollowup}},
-		proto.Item{Seq: 6, Role: "user", Kind: proto.KindText, From: "other-agent", Text: "OTHER_AGENT_MESSAGE"},
-	)
-	return fx
-}
-
-func (fx *sessionReviewFixture) setSource(sess proto.Session) {
-	fx.ft.d.setSessions(sessionReviewMachine, []proto.Session{sess})
-	fx.ft.f.setSessions(sessionReviewMachine, sess)
-}
-
-func (fx *sessionReviewFixture) post(t *testing.T, path string, body any) *httptest.ResponseRecorder {
-	t.Helper()
-	var encoded bytes.Buffer
-	if body != nil {
-		if err := json.NewEncoder(&encoded).Encode(body); err != nil {
-			t.Fatal(err)
-		}
-	}
-	req := httptest.NewRequest(http.MethodPost, path, &encoded)
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-	fx.handler.ServeHTTP(w, req)
-	return w
-}
-
-func (fx *sessionReviewFixture) requestReview(t *testing.T) *httptest.ResponseRecorder {
-	t.Helper()
-	return fx.post(t, "/api/v1/sessions/"+sessionReviewMachine+"/"+sessionReviewSource+"/review", nil)
-}
-
-// start chooses the review explicitly and waits for its fresh reviewer. The
-// source session was already present; every session.start here is a reviewer.
-func (fx *sessionReviewFixture) start(t *testing.T) (map[string]any, string) {
-	t.Helper()
-	before := len(startsOf(fx.ft.f))
-	w := fx.requestReview(t)
-	if w.Code < 200 || w.Code >= 300 {
-		t.Fatalf("start review: status %d: %s", w.Code, w.Body)
-	}
-	waitFor(t, "the explicit session reviewer", func() bool { return len(startsOf(fx.ft.f)) == before+1 })
-	starts := startsOf(fx.ft.f)
-	reviewer := fmt.Sprintf("s%d", fx.ft.f.agentCount())
-	return starts[len(starts)-1], reviewer
-}
 
 func sessionReviewIDs(list []proto.Session) []string {
 	out := make([]string, len(list))
@@ -134,94 +32,26 @@ func sessionReviewIDs(list []proto.Session) []string {
 	return out
 }
 
-func sessionReviewCards(s *Service) []proto.Interaction {
-	var out []proto.Interaction
-	for _, ix := range s.pendingInteractions() {
-		if ix.MachineID == sessionReviewMachine && ix.SessionID == sessionReviewSource {
-			out = append(out, ix)
-		}
-	}
-	return out
-}
-
 func sessionReviewJSON(ix proto.Interaction) string {
 	b, _ := json.Marshal(ix)
 	return string(b)
 }
 
-func sessionReviewOneCard(t *testing.T, s *Service) proto.Interaction {
-	t.Helper()
-	cards := sessionReviewCards(s)
-	if len(cards) != 1 {
-		t.Fatalf("source review cards = %+v, want exactly one", cards)
-	}
-	return cards[0]
-}
-
-// finish delivers the reviewer turn end through the same manager entry point as
-// a node turn end, then waits for this result (not an older pending result).
-func (fx *sessionReviewFixture) finish(t *testing.T, reviewer, raw, displayed string) proto.Interaction {
-	t.Helper()
-	fx.node.answer(fx.ft.f, reviewer, raw)
-	fx.ft.s.TurnEnded(context.Background(), assistantwire.SessionRef{MachineID: sessionReviewMachine, SessionID: reviewer})
-	waitFor(t, "the finished session-review card", func() bool {
-		for _, ix := range sessionReviewCards(fx.ft.s) {
-			if strings.Contains(ix.ReviewReport, displayed) {
-				return true
-			}
-		}
-		return false
-	})
-	return sessionReviewOneCard(t, fx.ft.s)
-}
-
-func sessionReviewNestedCount(v any) (int, bool) {
-	switch v := v.(type) {
-	case map[string]any:
-		if n, ok := v["review_count"].(float64); ok {
-			return int(n), true
-		}
-		if n, ok := v["count"].(float64); ok {
-			return int(n), true
-		}
-		for _, child := range v {
-			if n, ok := sessionReviewNestedCount(child); ok {
-				return n, true
-			}
-		}
-	case []any:
-		for _, child := range v {
-			if n, ok := sessionReviewNestedCount(child); ok {
-				return n, true
-			}
-		}
-	}
-	return 0, false
-}
-
 func sessionReviewAssertCard(t *testing.T, ix proto.Interaction, displayed string, count int) {
 	t.Helper()
 	raw := sessionReviewJSON(ix)
-	if !strings.Contains(ix.ReviewReport, displayed) {
-		t.Fatalf("the card does not carry the displayed report %q: %s", displayed, raw)
+	if !strings.Contains(ix.ReviewReport, displayed) || strings.Contains(raw, "review-findings") {
+		t.Fatalf("card report mismatch or marker leak (%q): %s", displayed, raw)
 	}
-	if strings.Contains(raw, "review-findings") {
-		t.Fatalf("the machine-readable marker leaked into the card: %s", raw)
-	}
-	var decoded any
-	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
-		t.Fatal(err)
-	}
-	got, ok := sessionReviewNestedCount(decoded)
-	if !ok || got != count {
-		t.Fatalf("card findings count = %d, %v; want %d: %s", got, ok, count, raw)
+	if ix.ReviewCount == nil || *ix.ReviewCount != count {
+		t.Fatalf("card findings count = %v, want %d: %s", ix.ReviewCount, count, raw)
 	}
 }
 
 func sessionReviewSendResolution(t *testing.T, ix proto.Interaction) proto.Resolution {
 	t.Helper()
-	if len(ix.Questions) != 1 {
-		t.Fatalf("review card questions = %+v, want one Send / Dismiss question", ix.Questions)
+	if len(ix.Questions) != 1 || !ix.NoHandBack {
+		t.Fatalf("review card questions = %+v, no_hand_back %v: want one Send / Dismiss question and no hand-back", ix.Questions, ix.NoHandBack)
 	}
 	q := ix.Questions[0]
 	for _, option := range q.Options {
@@ -233,11 +63,6 @@ func sessionReviewSendResolution(t *testing.T, ix proto.Interaction) proto.Resol
 	}
 	t.Fatalf("review card has no Send to agent choice: %+v", q.Options)
 	return proto.Resolution{}
-}
-
-func (fx *sessionReviewFixture) resolve(t *testing.T, ix proto.Interaction, resolution proto.Resolution) *httptest.ResponseRecorder {
-	t.Helper()
-	return fx.post(t, "/api/v1/interactions/"+url.PathEscape(ix.ID)+"/resolve", resolution)
 }
 
 func sessionReviewSuccessfulSends(f *fakeHub) []map[string]any {
@@ -298,7 +123,7 @@ func TestSessionReviewStartIsPlanModeInDisposableSnapshot(t *testing.T) {
 }
 
 func TestSessionReviewRefusesLaunchersWithoutReadOnlyStart(t *testing.T) {
-	for _, launcher := range []string{"codex", "other"} {
+	for _, launcher := range []string{"pi", "omp", "other"} {
 		t.Run(launcher, func(t *testing.T) {
 			fx := newSessionReviewFixture(t)
 			fx.setSource(sessionReviewSourceSession(launcher))
@@ -306,17 +131,44 @@ func TestSessionReviewRefusesLaunchersWithoutReadOnlyStart(t *testing.T) {
 			if w.Code != http.StatusBadRequest && w.Code != http.StatusConflict && w.Code != http.StatusUnprocessableEntity {
 				t.Fatalf("unsupported launcher refusal status = %d: %s", w.Code, w.Body)
 			}
-			reason := strings.ToLower(w.Body.String())
-			if !strings.Contains(reason, "read-only") && !strings.Contains(reason, "read only") && !strings.Contains(reason, "plan mode") {
-				t.Fatalf("refusal does not explain the enforced read-only requirement: %s", w.Body)
+			if reason := strings.ToLower(w.Body.String()); !strings.Contains(reason, "read-only") && !strings.Contains(reason, "read only") {
+				t.Fatalf("refusal does not explain read-only requirement: %s", w.Body)
 			}
-			if len(startsOf(fx.ft.f)) != 0 {
-				t.Fatalf("a reviewer started for unsupported launcher %q: %v", launcher, startsOf(fx.ft.f))
-			}
-			if len(fx.node.snapshots) != 0 {
-				t.Fatalf("the unsupported launcher got as far as making a snapshot: %v", fx.node.snapshots)
+			if len(startsOf(fx.ft.f)) != 0 || len(fx.node.snapshots) != 0 {
+				t.Fatalf("unsupported %q started or snapshotted: starts=%v snaps=%v", launcher, startsOf(fx.ft.f), fx.node.snapshots)
 			}
 		})
+	}
+}
+
+func TestSessionReviewCrossModelAndOneShotOverride(t *testing.T) {
+	fx := newSessionReviewFixture(t)
+	fx.setSource(sessionReviewSourceSession("codex")) // non-Claude source is unlocked
+	if err := fx.ft.s.models().SaveModelRecord(t.Context(), models.PurposeReviewCode, 0, assistantwire.ModelBinding{Provider: "launcher.claude", Model: "claude-opus-5-5"}); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	fx.handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/sessions/"+sessionReviewMachine+"/"+sessionReviewSource+"/review", nil))
+	var state assistantwire.SessionReviewStateResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &state) != nil || state.DefaultLauncher != "claude" || state.DefaultModel != "claude-opus-5-5" {
+		t.Fatalf("GET /review = %d %s", w.Code, w.Body)
+	}
+	// One-shot override picks codex/gpt-5 over review.code's claude binding.
+	w = fx.post(t, "/api/v1/sessions/"+sessionReviewMachine+"/"+sessionReviewSource+"/review", map[string]any{"launcher": "codex", "model": "gpt-5"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("one-shot start = %d %s", w.Code, w.Body)
+	}
+	var startResp assistantwire.SessionReviewStartResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &startResp); err != nil || !startResp.Running || startResp.ReviewerSessionID == "" {
+		t.Fatalf("start response = %s", w.Body)
+	}
+	starts := startsOf(fx.ft.f)
+	if got := starts[len(starts)-1]; got["launcher"] != "codex" || got["model"] != "gpt-5" {
+		t.Fatalf("one-shot start params = %v", got)
+	}
+	card := fx.finish(t, string(startResp.ReviewerSessionID), sessionReviewRawReport, sessionReviewDisplayReport)
+	if card.Format != "markdown" || card.ReviewBlockingCount == nil || *card.ReviewBlockingCount != 1 || card.ReviewerLauncher != "codex" || card.ReviewerModel != "gpt-5" {
+		t.Fatalf("card metadata = %+v", card)
 	}
 }
 
@@ -341,24 +193,6 @@ func TestSessionReviewSeedContainsOnlyUserAsksAndRealDiff(t *testing.T) {
 	}
 }
 
-func TestSessionReviewFindingsCountParsing(t *testing.T) {
-	for _, tc := range []struct {
-		name, raw, displayed string
-		count                int
-	}{
-		{"quoted", "Finding\n<review-findings count=\"2\" blocking=\"1\"/>", "Finding", 2},
-		{"unquoted and whitespace", "Finding\n<review-findings count=3 blocking = 0 />", "Finding", 3},
-		{"last marker wins and all are hidden", "A <review-findings count=\"3\" blocking=\"1\"/>\nB\n<review-findings count=\"1\" blocking=\"0\"/>", "A \nB", 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			displayed, count, _, ok := parseReviewFindings(tc.raw)
-			if !ok || displayed != tc.displayed || count != tc.count {
-				t.Fatalf("parseReviewFindings(%q) = %q, %d, %v; want %q, %d, true", tc.raw, displayed, count, ok, tc.displayed, tc.count)
-			}
-		})
-	}
-}
-
 func TestSessionReviewRunningIsUniqueAndReviewerHidden(t *testing.T) {
 	fx := newSessionReviewFixture(t)
 	_, reviewer := fx.start(t)
@@ -376,7 +210,8 @@ func TestSessionReviewRunningIsUniqueAndReviewerHidden(t *testing.T) {
 	if got := sessionReviewIDs(fx.ft.s.publishList(sessionReviewMachine)); !slices.Equal(got, []string{sessionReviewSource}) {
 		t.Fatalf("Agent list includes the independent reviewer: %v", got)
 	}
-	if got := sessionReviewIDs(fx.ft.s.decoratedUnarchived(sessionReviewMachine)); !slices.Equal(slices.Sorted(slices.Values(got)), []string{reviewer, sessionReviewSource}) {
+	rows, _ := fx.ft.s.decoratedUnarchived(sessionReviewMachine, true)
+	if got := sessionReviewIDs(rows); !slices.Equal(slices.Sorted(slices.Values(got)), []string{reviewer, sessionReviewSource}) {
 		t.Fatalf("the manager lost the reviewer from its own node inventory: %v", got)
 	}
 }
@@ -529,12 +364,12 @@ func TestSessionReviewLateFinishDoesNotReplacePending(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	running, ok := sessionReviewRunningOn(reviews, sessionReviewMachine, sessionReviewSource)
+	running, ok := sessionreview.RunningOnForTest(reviews, sessionReviewMachine, sessionReviewSource)
 	if !ok || running.ReviewerID != secondReviewer {
 		t.Fatalf("second review is not running: %+v", running)
 	}
-	fx.ft.s.failSessionReview(context.Background(), running, "timeout")
-	fx.ft.s.finishSessionReview(context.Background(), running, "LATE_EXPIRED_RESULT\n<review-findings count=\"1\" blocking=\"0\"/>")
+	fx.ft.s.sessionReviewComp().FailForTest(context.Background(), running, "timeout")
+	fx.ft.s.sessionReviewComp().FinishForTest(context.Background(), running, "LATE_EXPIRED_RESULT\n<review-findings count=\"1\" blocking=\"0\"/>")
 	still := sessionReviewOneCard(t, fx.ft.s)
 	if still.ID != first.ID || still.ReviewReport != firstDisplayed {
 		t.Fatalf("a late expired result replaced the valid pending card: %+v", still)
@@ -546,16 +381,16 @@ func TestSessionReviewPersistenceFailureCleansReviewerAndSnapshot(t *testing.T) 
 		t.Run(stage, func(t *testing.T) {
 			fx := newSessionReviewFixture(t)
 			if stage == "worktree" {
-				fx.node.onSnapshot = func() { fx.ft.st.setFailPut(errors.New("snapshot state write failed")) }
+				fx.node.onSnapshot = func() { fx.ft.st.FailPuts(errors.New("snapshot state write failed")) }
 			} else {
 				fx.ft.f.onStart = func(_ *fakeHub, _ map[string]any) {
-					fx.ft.st.setFailPut(errors.New("reviewer state write failed"))
+					fx.ft.st.FailPuts(errors.New("reviewer state write failed"))
 				}
 			}
 			if w := fx.requestReview(t); w.Code != http.StatusServiceUnavailable {
 				t.Fatalf("persistence failure status = %d: %s", w.Code, w.Body)
 			}
-			fx.ft.st.setFailPut(nil)
+			fx.ft.st.FailPuts(nil)
 			fx.ft.s.sessionReviewTick(context.Background(), time.Now())
 			_, removed := fx.node.cleaned(fx.ft.f)
 			if !slices.ContainsFunc(removed, func(call map[string]any) bool { return call["path"] == reviewCopy && call["force"] == true }) {
@@ -576,6 +411,7 @@ func TestSessionReviewStopFailureIsRetried(t *testing.T) {
 	}
 	fx.node.stopErr = nil
 	fx.ft.s.sessionReviewTick(context.Background(), time.Now())
+	sessionReviewAssertCard(t, sessionReviewOneCard(t, fx.ft.s), sessionReviewDisplayReport, 2)
 	if got := fx.node.stoppedOf(fx.ft.f); len(got) != 2 {
 		t.Fatalf("stop was not retried after the transient failure: %v", got)
 	}
@@ -622,18 +458,129 @@ func TestSessionReviewResumeStartsWithoutPromptThenSendsOnce(t *testing.T) {
 }
 
 func TestSessionReviewReadFailureKeepsPendingCard(t *testing.T) {
-	store := &settingFailing{fleetMem: newFleetMem()}
+	store, setFail := settingFailing()
 	fx := newSessionReviewFixtureOn(t, store)
 	fx.ft.s.fleet.started.Do(func() {})
 	_, reviewer := fx.start(t)
 	finished := fx.finish(t, reviewer, sessionReviewRawReport, sessionReviewDisplayReport)
-	store.setFail(sessionReviewSetting)
-	fx.ft.s.sessionReviews.mu.Lock()
-	fx.ft.s.sessionReviews.loaded = false
-	fx.ft.s.sessionReviews.mu.Unlock()
+	setFail(sessionreview.BookSettingKey)
+	fx.ft.s.sessionReviewComp().ForgetLoadedForTest()
 	fx.ft.s.FleetUp(t.Context())
 	still := sessionReviewOneCard(t, fx.ft.s)
 	if still.ID != finished.ID || still.ReviewReport != sessionReviewDisplayReport {
 		t.Fatalf("a store read failure withdrew the pending card: %+v", still)
+	}
+}
+
+func TestSessionReviewAnswerFromRecoveredInventory(t *testing.T) {
+	for _, usePostgres := range []bool{false, true} {
+		for _, send := range []bool{true, false} {
+			storeName := "memory"
+			if usePostgres {
+				storeName = "postgres"
+			}
+			action := "dismiss"
+			if send {
+				action = "send"
+			}
+			t.Run(storeName+"/"+action, func(t *testing.T) {
+				var st Store = newFleetMem()
+				if usePostgres {
+					st = todoTestDB(t)
+				}
+				first := newSessionReviewFixtureOn(t, st)
+				_, reviewer := first.start(t)
+				finished := first.finish(t, reviewer, sessionReviewRawReport, sessionReviewDisplayReport)
+				waitFor(t, "completed review cleanup", func() bool {
+					list, err := first.ft.s.sessionReviewRecords(t.Context())
+					e, ok := sessionreview.ByIDForTest(list, finished.ID)
+					return err == nil && ok && e.CleanedAt != nil
+				})
+				first.ft.cancel()
+
+				// A reconnect can announce the durable inventory before its snapshot
+				// waiter has run. Answer the card as soon as the new manager lists it.
+				back := newSessionReviewFixtureOn(t, st)
+				card := sessionReviewOneCard(t, back.ft.s)
+				if card.ID != finished.ID || card.ReviewReport != sessionReviewDisplayReport {
+					t.Fatalf("recovered a different review: %+v", card)
+				}
+				answer := proto.Resolution{Dismiss: true}
+				wantOutcome, wantAttempts := "dismissed", 0
+				if send {
+					answer = sessionReviewSendResolution(t, card)
+					wantOutcome, wantAttempts = "resolved", 1
+				}
+				if w := back.resolve(t, card, answer); w.Code < 200 || w.Code >= 300 {
+					t.Fatalf("first %s of a listed review: HTTP %d, node sends %d: %s",
+						action, w.Code, len(sessionReviewSendAttempts(back.ft.f)), w.Body)
+				}
+				if cards := sessionReviewCards(back.ft.s); len(cards) != 0 {
+					t.Fatalf("answered review still listed: %+v", cards)
+				}
+				if got, _, err := back.ft.s.fleetStore().InteractionOutcome(t.Context(), card.ID); err != nil || got != wantOutcome {
+					t.Fatalf("durable outcome = %q, %v; want %q", got, err, wantOutcome)
+				}
+				if w := back.resolve(t, card, answer); w.Code >= http.StatusInternalServerError {
+					t.Fatalf("repeated %s: HTTP %d: %s", action, w.Code, w.Body)
+				}
+				calls := sessionReviewSendAttempts(back.ft.f)
+				if len(calls) != wantAttempts {
+					t.Fatalf("guarded node calls = %+v, want %d", calls, wantAttempts)
+				}
+				if send && (calls[0]["method"] != DeviceSessionSendOnce || calls[0]["client_msg_id"] != card.ID ||
+					calls[0]["session_id"] != sessionReviewSource || calls[0]["text"] != sessionReviewDisplayReport) {
+					t.Fatalf("wrong guarded delivery: %+v", calls)
+				}
+			})
+		}
+	}
+}
+
+func TestSessionReviewTerminalAnswerRequiresMatchingDurableOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name, requested, winning, delivery string
+		accepted                           bool
+	}{
+		{"same dismiss", "dismiss", "dismiss", "", true},
+		{"same sent report", sessionreview.ReviewAnswerSend, sessionreview.ReviewAnswerSend, sessionreview.ReviewDeliverySent, true},
+		{"opposite decision", "dismiss", sessionreview.ReviewAnswerSend, sessionreview.ReviewDeliverySent, false},
+		{"send without delivery receipt", sessionreview.ReviewAnswerSend, sessionreview.ReviewAnswerSend, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, st := t.Context(), todoTestDB(t)
+			first, replay := newSessionReviewFixtureOn(t, st), newSessionReviewFixtureOn(t, st)
+			e := sessionReview{ID: sessionReviewPrefix + "competing", MachineID: sessionReviewMachine, SessionID: sessionReviewSource,
+				State: sessionreview.Pending, StartedAt: time.Now().UTC(), Delivery: tc.delivery}
+			if err := first.ft.s.sessionReviewComp().AddForTest(ctx, e); err != nil {
+				t.Fatal(err)
+			}
+			// The request and the other manager's replay saw the same pending revision.
+			if seen, _, err := replay.ft.s.sessionReviewComp().ForAnswer(ctx, e.ID); err != nil || seen.State != sessionreview.Pending {
+				t.Fatalf("original inventory = %+v, %v", seen, err)
+			}
+			if err := first.ft.s.sessionReviewComp().FinishAnswerForTest(ctx, e, tc.winning); err != nil {
+				t.Fatal(err)
+			}
+			err := replay.ft.s.sessionReviewComp().FinishAnswerForTest(ctx, e, tc.requested)
+			if tc.accepted && err != nil || !tc.accepted && !errors.Is(err, sessionreview.ErrBookConflict) {
+				t.Fatalf("concurrent outcome = %v, want accepted=%t", err, tc.accepted)
+			}
+			var doc sessionreview.BookDocument
+			if _, err := st.Setting(ctx, sessionreview.BookSettingKey, &doc); err != nil {
+				t.Fatal(err)
+			}
+			winner, ok := sessionreview.ByIDForTest(doc.Reviews, e.ID)
+			want := sessionreview.ReviewStateDismissed
+			if tc.winning == sessionreview.ReviewAnswerSend {
+				want = sessionreview.ReviewStateSent
+			}
+			if !ok || doc.Revision != 2 || winner.State != want || winner.ResolvedAt == nil || winner.Delivery != tc.delivery {
+				t.Fatalf("winning revision was overwritten: %+v", doc)
+			}
+			if calls := sessionReviewSendAttempts(replay.ft.f); len(calls) != 0 {
+				t.Fatalf("acknowledging the winning revision sent to the node again: %+v", calls)
+			}
+		})
 	}
 }

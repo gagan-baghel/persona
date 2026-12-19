@@ -1,0 +1,15 @@
+{
+  "page_limit": "网页 {path} 过大或包含的文件过多。",
+  "cross_bundle": "网页文件 {path} 引用了页面文件夹之外的路径。",
+  "external_url": "网页文件 {path} 引用了外部资源。请改用本页面中的文件。",
+  "unsupported_asset": "网页文件 {path} 的内容不受支持或不安全。",
+  "file_integrity": "网页文件 {path} 的大小或 SHA-256 与清单不符。",
+  "invalid_path": "网页路径 {path} 必须位于自己的文件夹内，且只能使用不含链接的普通文件。",
+  "missing_file": "扩展包缺少清单中声明的网页路径 {path}。",
+  "overlapping_backend": "网页文件夹 {path} 还包含该扩展的后端程序。",
+  "overlapping_shell": "网页文件夹 {path} 与现有的 Web Shell 文件夹重叠。",
+  "package_required": "自定义网页需要本地扩展包，以便 Persona 校验文件。",
+  "static_bridge": "静态网页文件 {path} 包含特权操作桥接标记。",
+  "undeclared_asset": "扩展包中的 {path} 是可执行的网页文件，但没有相应的页面声明。",
+  "unlisted_file": "扩展包包含网页路径 {path}，但页面清单中没有列出它。"
+}

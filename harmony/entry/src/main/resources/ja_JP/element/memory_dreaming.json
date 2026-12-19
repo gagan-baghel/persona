@@ -1,0 +1,31 @@
+{
+  "string": [
+    { "name": "memory_dreaming_title", "value": "メモリを自動で整理" },
+    { "name": "memory_dreaming_hint", "value": "Persona はメインチャットから長期的な好みを整理し、承認して送信する前に編集したメッセージから文体を学びます。" },
+    { "name": "memory_dreaming_footer", "value": "デフォルトではオフです。下の履歴で変更を確認し、元に戻せます。" },
+    { "name": "memory_dreaming_status_on", "value": "オン" },
+    { "name": "memory_dreaming_status_off", "value": "オフ" },
+    { "name": "memory_dreaming_status_saving", "value": "保存中…" },
+    { "name": "memory_dreaming_unconfirmed", "value": "ハブがメモリ整理設定を確認できませんでした。再読み込みしてからやり直してください。" },
+    { "name": "memory_dreaming_badge", "value": "自動整理" },
+    { "name": "memory_cards_title", "value": "メモリカード" },
+    { "name": "memory_cards_search", "value": "メモリを検索" },
+    { "name": "memory_cards_empty", "value": "一致するメモリがありません。" },
+    { "name": "memory_cat_all", "value": "すべて" },
+    { "name": "memory_cat_user", "value": "ユーザー" },
+    { "name": "memory_cat_feedback", "value": "フィードバック" },
+    { "name": "memory_cat_project", "value": "プロジェクト" },
+    { "name": "memory_cat_reference", "value": "リファレンス" },
+    { "name": "memory_cat_uncategorized", "value": "未分類" },
+    { "name": "memory_cat_other", "value": "その他" },
+    { "name": "memory_card_title_label", "value": "タイトル" },
+    { "name": "memory_card_category_label", "value": "カテゴリ" },
+    { "name": "memory_card_body_label", "value": "内容" },
+    { "name": "memory_card_read_only", "value": "このハブではこのメモリカードの編集に対応していません。" },
+    { "name": "memory_card_saved", "value": "メモリを保存しました" },
+    { "name": "memory_card_edit", "value": "メモリを編集" },
+    { "name": "memory_open_button", "value": "メモリ" },
+    { "name": "memory_raw_editor_title", "value": "Markdown エディタ" },
+    { "name": "phone_search_alias_memory", "value": "メモリ 整理 好み ノート カード memory dreaming" }
+  ]
+}

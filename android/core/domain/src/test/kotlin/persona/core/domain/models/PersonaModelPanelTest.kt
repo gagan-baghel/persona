@@ -99,6 +99,10 @@ class PersonaModelPanelTest {
         assertEquals(PanelReason.OtherEngine("claude", "codex"), panel.providers[2].unavailable)
         assertEquals(PanelReason.Hub("Speaks Responses"), panel.providers[3].unavailable)
         assertEquals("Responses API", panel.providers[3].name)
+        assertEquals(AgentModelPanel.DIRECT_API_ENGINE, panel.providers[3].engine)
+        assertTrue(panel.providers[3].direct)
+        assertTrue(panel.providers[3].isDirectApi)
+        assertFalse(panel.providers[0].isDirectApi)
         assertEquals(PanelConfig("claude", "opus", "high"), panel.state.current)
         assertEquals(listOf("claude"), panel.state.recommended)
         assertTrue(panel.providers[0].typable)
@@ -152,8 +156,8 @@ class PersonaModelPanelTest {
         val picked = chat.copy(modelPick = ModelPick("team"))
         val setup = PersonaModelPanel.setup(of(picked), info)
         val pill = PersonaModelPanel.pill(of(picked), setup, info, read("team"))
-        // no list names it: the model it is set up with, said briefly
-        assertEquals(PillSetup("claude", "Team API", "sonnet", "high"), pill.setup)
+        // no list names it: the model it is set up with, formatted friendly
+        assertEquals(PillSetup("claude", "Team API", "Sonnet", "high"), pill.setup)
         val main = PersonaModelPanel.pill(of(chat, main = true), PersonaModelPanel.setup(of(chat, main = true), info), info, read("claude"))
         assertEquals(PillSetup("claude", "Claude Code", "Opus 5.5", "high"), main.setup)
     }
@@ -225,6 +229,19 @@ class PersonaModelPanelTest {
         // Engine aliases ("claude-code", "codex-cli") normalize identically to their canonical engine IDs.
         val aliasedClaude = chat.copy(launcher = "claude", agent = "claude-code")
         assertFalse(PersonaModelPanel.switchNeeded(aliasedClaude, AgentLauncher("team", agentType = "claude", source = "zshrc"), "claude"))
+
+        // Cross-account AGY wrappers / managed launchers require explicit staging in both directions.
+        val agyBuiltin = chat.copy(launcher = "agy", agent = "agy", sourceKind = "runtime", sourceInstanceId = "agy")
+        val agyNameless = agyBuiltin.copy(launcher = null)
+        val agyWrapper = agyBuiltin.copy(launcher = "agy-acct-a")
+        val agyTarget = AgentLauncher("agy", agentType = "agy", source = "agy", assistant = true)
+        val wrapperA = AgentLauncher("agy-acct-a", agentType = "agy", source = "path", assistant = true)
+        val wrapperB = AgentLauncher("agy-acct-b", agentType = "agy", source = "path", assistant = true)
+        assertFalse(PersonaModelPanel.switchNeeded(agyNameless, agyTarget, "agy"))
+        assertFalse(PersonaModelPanel.switchNeeded(agyWrapper, wrapperA, "agy"))
+        assertTrue(PersonaModelPanel.switchNeeded(agyWrapper, wrapperB, "agy"))
+        assertTrue(PersonaModelPanel.switchNeeded(agyWrapper, agyTarget, "agy"))
+        assertTrue(PersonaModelPanel.switchNeeded(agyBuiltin, wrapperA, "agy"))
     }
 
     @Test fun switchingCapabilityEnablesOtherEnginesAndSupervisionFiltersIneligibleConnections() {
@@ -343,5 +360,109 @@ class PersonaModelPanelTest {
         val pending = PersonaModelPanel.pendingPill(of(onAgy, main = true), target, runtimes, ModelList())
         assertEquals("Claude Code", pending.provider)
         assertEquals("claude", pending.engine)
+    }
+
+    @Test fun unavailableDirectApiKeepsApiEngineAndDistinguishesSameNamedRuntime() {
+        val mixed = AssistantLaunchers(
+            launchers = listOf(
+                AgentLauncher("claude", source = "builtin"),
+                AgentLauncher("opencode-rt", displayName = "OpenCode", agentType = "opencode", source = "opencode", assistant = true),
+            ),
+            default = LauncherDefault("claude"),
+            unavailable = listOf(
+                UnavailableLauncher(
+                    name = "opencode",
+                    displayName = "opencode",
+                    kind = "api",
+                    agent = "",
+                    api = "chat",
+                    code = "api_protocol",
+                    reason = "Chat Completions direct API cannot run main chat",
+                ),
+            ),
+        )
+        val setup = PersonaModelPanel.setup(of(chat, main = true), mixed)
+        val panel = PersonaModelPanel.panel(setup, mixed, ::read, typed = false)
+
+        val runtime = panel.providers.first { it.id == "opencode-rt" }
+        assertEquals("OpenCode", runtime.name)
+        assertEquals("opencode", runtime.engine)
+        assertFalse(runtime.direct)
+        assertFalse(runtime.isDirectApi)
+
+        val direct = panel.providers.first { it.id == "opencode" }
+        assertEquals("opencode", direct.name)
+        assertEquals(AgentModelPanel.DIRECT_API_ENGINE, direct.engine)
+        assertTrue(direct.direct)
+        assertTrue(direct.isDirectApi)
+        assertNull(direct.models)
+        assertEquals(PanelReason.Hub("Chat Completions direct API cannot run main chat"), direct.unavailable)
+    }
+
+    @Test fun directApiWithExplicitGatewayEnginePreservesEngineWhileStayingDirect() {
+        val mixed = AssistantLaunchers(
+            launchers = listOf(
+                AgentLauncher("claude", source = "builtin"),
+                AgentLauncher("direct-live", displayName = "Direct Live", agentType = "api", source = "persona"),
+            ),
+            default = LauncherDefault("claude"),
+            unavailable = listOf(
+                UnavailableLauncher(
+                    name = "gw-direct",
+                    displayName = "Gateway Direct",
+                    kind = "api",
+                    agent = "claude",
+                    api = "messages",
+                    code = "launcher_out_of_scope",
+                    reason = "Not enabled for this computer",
+                ),
+                UnavailableLauncher(
+                    name = "paseo-grok",
+                    displayName = "Grok",
+                    kind = "launcher",
+                    agent = "paseo",
+                    code = "not_main_chat",
+                    reason = "Cannot run main chat",
+                ),
+            ),
+        )
+        val setup = PersonaModelPanel.setup(of(chat, main = true), mixed)
+        val panel = PersonaModelPanel.panel(setup, mixed, ::read, typed = false)
+
+        val live = panel.providers.first { it.id == "direct-live" }
+        assertEquals(AgentModelPanel.DIRECT_API_ENGINE, live.engine)
+        assertTrue(live.direct)
+        assertTrue(live.isDirectApi)
+
+        val explicitGateway = panel.providers.first { it.id == "gw-direct" }
+        assertEquals("claude", explicitGateway.engine)
+        assertTrue(explicitGateway.direct)
+        assertTrue(explicitGateway.isDirectApi)
+
+        val paseo = panel.providers.first { it.id == "paseo-grok" }
+        assertEquals("paseo-grok", paseo.engine)
+        assertFalse(paseo.direct)
+        assertFalse(paseo.isDirectApi)
+    }
+
+    @Test fun pillUsesApiEngineForUnavailableDirectApiDefault() {
+        val unavailableOnly = AssistantLaunchers(
+            default = LauncherDefault("opencode", "gpt-5", null),
+            unavailable = listOf(
+                UnavailableLauncher(
+                    name = "opencode",
+                    displayName = "opencode",
+                    kind = "api",
+                    agent = "",
+                    api = "responses",
+                    code = "api_protocol",
+                    reason = "Responses API cannot run main chat",
+                ),
+            ),
+        )
+        val setup = PersonaModelPanel.setup(of(chat, main = true), unavailableOnly)
+        val pill = PersonaModelPanel.pill(of(chat, main = true), setup, unavailableOnly, ModelList())
+        assertEquals(AgentModelPanel.DIRECT_API_ENGINE, pill.setup.engine)
+        assertEquals("opencode", pill.setup.provider)
     }
 }

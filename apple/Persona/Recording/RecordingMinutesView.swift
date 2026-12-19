@@ -26,8 +26,12 @@ import UIKit
     /// `minutes_state` behind what is shown: `pending` over shown minutes while newer ones are written (Updating), `failed`
     /// when those didn't come (the shown ones stay).
     private(set) var status: String?
+    /// Localized status text for a failed generation or rewrite, resolved when the hub detail arrives.
+    private(set) var failureText = ""
     /// Why the hub holds the recording's in-flight state back (`detail.paused`, #15214); nil when it doesn't.
     private(set) var pause: RecordingPause?
+    /// The recording's device as the hub reports it (`detail.meta.device`: `"phone"`, `"watch"`, `"computer"`, `"lark"`).
+    private(set) var device: String?
     /// The transcript expired on the hub (`trimmed_at`): its minutes stay, and none can be written again.
     private(set) var trimmed = false
     /// How the hub transcribed it (#3862 phase 5, `detail.meta.transcription`): the mode, and in hub mode how far the hub
@@ -51,10 +55,20 @@ import UIKit
         self.recording = recording
     }
 
-    /// `detail.minutes`, and `detail.meta.minutes_state`: pending, ready, failed, or absent for a note.
+    nonisolated enum MinutesFailReason: String, Decodable, Sendable {
+        case truncated, timeout, refused, unusable, unknown
+
+        init(from decoder: Decoder) throws {
+            self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+        }
+    }
+
+    /// `detail.minutes` and the hub's minutes status and failure reason in `detail.meta`.
     nonisolated struct Answer: Decodable, Sendable {
         struct Meta: Decodable {
             var state: String?
+            var failureReason: MinutesFailReason?
+            var device: String?
             var trimmedAt: String?
             var transcription: MeetingTranscriptionView?
             /// What the hub calls it and why (#8873).
@@ -66,13 +80,16 @@ import UIKit
             var handoff: MeetingHandoff?
             struct Ref: Decodable { var id: String }
             enum CodingKeys: String, CodingKey {
-                case state = "minutes_state", trimmedAt = "trimmed_at", transcription, name, nameSource = "name_source"
+                case state = "minutes_state", device, trimmedAt = "trimmed_at", transcription, name, nameSource = "name_source"
+                case failureReason = "minutes_fail_reason"
                 case importedMeeting = "imported_meeting", handoffs
             }
 
             init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 state = try? c.decodeIfPresent(String.self, forKey: .state)
+                failureReason = try? c.decodeIfPresent(MinutesFailReason.self, forKey: .failureReason)
+                device = try? c.decodeIfPresent(String.self, forKey: .device)
                 trimmedAt = try? c.decodeIfPresent(String.self, forKey: .trimmedAt)
                 name = try? c.decodeIfPresent(String.self, forKey: .name)
                 nameSource = try? c.decodeIfPresent(String.self, forKey: .nameSource)
@@ -128,6 +145,14 @@ import UIKit
 
     private func read(_ entry: RecordingEntry, synced: Bool) async {
         let meeting = entry.isMeeting
+        #if DEBUG && os(iOS)
+        if let sample = RecordingSamples.artifactSampleMinutes(for: entry.id) {
+            state = .ready(sample.minutes)
+            status = "ready"
+            if device != sample.device { device = sample.device }
+            return
+        }
+        #endif
         // A replayed meeting (`ReplayedMeeting`, #9417, #10589): its tape's minutes once it ended, none before; never the
         // hub's.
         if ReplayedMeeting.holds(entry.id) {
@@ -152,6 +177,11 @@ import UIKit
             state = Self.state(minutes: answer.detail.minutes, status: answer.detail.meta?.state, meeting: meeting, synced: synced,
                                pause: answer.detail.paused)
             status = answer.detail.meta?.state
+            let failure = status == "failed"
+                ? Self.failureMessage(for: answer.detail.meta?.failureReason, showingEarlierMinutes: ready != nil)
+                : ""
+            if failureText != failure { failureText = failure }
+            if device != answer.detail.meta?.device { device = answer.detail.meta?.device }
             if pause != answer.detail.paused { pause = answer.detail.paused }
             trimmed = answer.detail.meta?.trimmedAt?.isEmpty == false
             if transcription != answer.detail.meta?.transcription { transcription = answer.detail.meta?.transcription }
@@ -189,6 +219,25 @@ import UIKit
         case "pending": return pause?.isModuleOff == true ? .paused : .writing
         default: return meeting ? (synced ? .unsupported : .waitingForSync) : .none
         }
+    }
+
+    nonisolated static func failureMessage(for reason: MinutesFailReason?, showingEarlierMinutes: Bool = false) -> String {
+        let message: String
+        switch reason {
+        case .truncated:
+            message = String(localized: "The minutes couldn't be written because the reply exceeded its length limit. Try regenerating them.")
+        case .timeout:
+            message = String(localized: "The minutes couldn't be written because the model took too long repeatedly. Try regenerating them.")
+        case .refused:
+            message = String(localized: "The minutes couldn't be written because the model declined the request. Try regenerating them.")
+        case .unusable:
+            message = String(localized: "The minutes couldn't be written because the model's reply couldn't be used. Try regenerating them.")
+        case .unknown, nil:
+            return showingEarlierMinutes
+                ? String(localized: "The new minutes couldn't be written. These are the earlier ones.")
+                : String(localized: "The minutes couldn't be written.")
+        }
+        return showingEarlierMinutes ? String(localized: "These are the earlier minutes. \(message)") : message
     }
 
     /// Writes them again (`POST /api/v1/recordings/{id}/minutes`): after a failure, or when they missed something. Minutes
@@ -290,6 +339,8 @@ struct RecordingMinutesSections: View {
     /// The hub has this revision of its text (Regenerate needs the whole transcript there).
     var synced: Bool
     var jump: (Double) -> Void
+    var onJumpArtifact: ((Int) -> Void)? = nil
+    var onOpenArtifactURL: ((URL) -> Void)? = nil
     /// The size its words read at: the row's layout follows them, not the interface's cap.
     @Environment(\.readingTypeSize) private var reading
 
@@ -317,7 +368,7 @@ struct RecordingMinutesSections: View {
             Section("Minutes") { RecordingPausedNote() }
         case .failed:
             Section("Minutes") {
-                Label("The minutes couldn't be written.", systemImage: Theme.Icon.error).foregroundStyle(Theme.danger)
+                Label(model.failureText, systemImage: Theme.Icon.error).foregroundStyle(Theme.danger)
                     .accessibilityIdentifier("minutes-failed")
                 if model.offersWrites {
                     Button { Task { await model.regenerate(entry.id) } } label: {
@@ -368,29 +419,56 @@ struct RecordingMinutesSections: View {
         if minutes.isEmpty {
             Section { Text("Nothing to note: no points, decisions or action items came up.").font(Theme.Font.secondary).foregroundStyle(.secondary) }
         }
-        items(String(localized: "Key Points"), Theme.Icon.keyPoint, minutes.points)
-        items(String(localized: "Decisions"), Theme.Icon.decision, minutes.decisions)
-        actions(minutes)
-        items(String(localized: "Open Questions"), Theme.Icon.openQuestion, minutes.openQuestions)
+        let refsByNumber = Dictionary((minutes.references ?? []).map { ($0.n, $0) }, uniquingKeysWith: { first, _ in first })
+        items(String(localized: "Key Points"), Theme.Icon.keyPoint, minutes.points, references: refsByNumber)
+        items(String(localized: "Decisions"), Theme.Icon.decision, minutes.decisions, references: refsByNumber)
+        actions(minutes, references: refsByNumber)
+        items(String(localized: "Open Questions"), Theme.Icon.openQuestion, minutes.openQuestions, references: refsByNumber)
+        if let references = minutes.references, !references.isEmpty {
+            #if os(iOS)
+            Section {
+                MinutesReferencesCard(recording: entry.id, references: references,
+                                      onJump: onJumpArtifact, onOpenURL: onOpenArtifactURL)
+            }
+            #else
+            Section(String(localized: "Referenced material [Recording Minutes]")) {
+                ForEach(references) { ref in
+                    VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                        Text(verbatim: "[M\(ref.n)] \(ref.displayTitle)").font(Theme.Font.body)
+                        if let sharer = ref.sharer {
+                            Text(sharer).font(Theme.Font.caption).foregroundStyle(.secondary)
+                        }
+                        if let reason = ref.unreadableReason {
+                            Text(String(localized: "Content unavailable: \(reason) [Recording Artifact]"))
+                                .font(Theme.Font.caption).foregroundStyle(Theme.cautionText)
+                        }
+                    }
+                }
+            }
+            #endif
+        }
     }
 
-    @ViewBuilder private func items(_ heading: String, _ symbol: String, _ list: [RecordingMinutes.Item]) -> some View {
+    @ViewBuilder private func items(_ heading: String, _ symbol: String, _ list: [RecordingMinutes.Item],
+                                    references: [Int: RecordingMinutes.Reference]) -> some View {
         if !list.isEmpty {
             Section(heading) {
-                ForEach(Array(list.enumerated()), id: \.offset) { _, item in row(item, symbol) { EmptyView() } }
+                ForEach(Array(list.enumerated()), id: \.offset) { _, item in
+                    row(item, symbol, reference: item.artifact.flatMap { references[$0] }) { EmptyView() }
+                }
             }
         }
     }
 
     /// The action items, each offered as a to-do the user confirms (docs/assistant/meeting-minutes.md, #4062): Add to To-Dos,
     /// or Added once it is one; Add All when more than one is left. A hub that doesn't name its actions offers neither.
-    @ViewBuilder private func actions(_ minutes: RecordingMinutes) -> some View {
+    @ViewBuilder private func actions(_ minutes: RecordingMinutes, references: [Int: RecordingMinutes.Reference]) -> some View {
         if !minutes.actions.isEmpty {
             let offered = minutes.version != nil && model.offersWrites
             let left = minutes.actions.filter { !$0.added }.compactMap(\.id)
             Section(String(localized: "Action Items")) {
                 ForEach(Array(minutes.actions.enumerated()), id: \.offset) { _, item in
-                    row(item, Theme.Icon.todo) {
+                    row(item, Theme.Icon.todo, reference: item.artifact.flatMap { references[$0] }) {
                         if item.added {
                             Chip(text: String(localized: "Added [Recording Minutes a4062d]"), look: .tint(Theme.positive), compact: true)
                                 .accessibilityIdentifier("minutes-added")
@@ -419,7 +497,8 @@ struct RecordingMinutesSections: View {
     /// A point, decision, action item or open question: its words, who and by when, its time; `below` under the words (an
     /// action item's Add to To-Dos). At the accessibility reading sizes the time goes under the words, which then have the row's
     /// width: beside it they broke every three characters and Add to To-Dos read "+ …" (#4062).
-    private func row<Below: View>(_ item: RecordingMinutes.Item, _ symbol: String, @ViewBuilder below: () -> Below) -> some View {
+    private func row<Below: View>(_ item: RecordingMinutes.Item, _ symbol: String,
+                                  reference: RecordingMinutes.Reference? = nil, @ViewBuilder below: () -> Below) -> some View {
         let large = reading?.isAccessibilitySize == true
         return HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
             ThemedIcon(symbol).font(Theme.Font.secondary).foregroundStyle(Theme.accent)
@@ -431,6 +510,10 @@ struct RecordingMinutesSections: View {
                 }
                 #if os(iOS)
                 if let photo = item.photo { MinutesPhoto(recording: entry.id, n: photo) }
+                if let artifact = item.artifact {
+                    MinutesArtifactBadge(recording: entry.id, n: artifact, reference: reference,
+                                         onJump: onJumpArtifact, onOpenURL: onOpenArtifactURL)
+                }
                 #endif
                 if large { time(item) }
                 below()
@@ -503,7 +586,7 @@ struct RecordingMinutesActions: View {
     }
 
     private func copy() {
-        UIPasteboard.general.string = text
+        RichClipboard.copyMarkdown(text)
         Haptics.success()
         AppModel.shared.toast = Toast(String(localized: "Minutes copied"), style: .success)
     }
@@ -528,7 +611,7 @@ struct RecordingMinutesUpdates: View {
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("minutes-updating")
         } else if model.status == "failed" {
-            Text("The new minutes couldn't be written. These are the earlier ones.")
+            Text(model.failureText)
                 .font(Theme.Font.caption).foregroundStyle(Theme.danger)
         }
         if model.trimmed {
@@ -564,6 +647,7 @@ struct MinutesPhoto: View {
     /// The photo's number at the hub (`n`).
     var n: Int
 
+    @Environment(\.recordingMediaAPI) private var envAPI
     @State private var viewing: MeetingPhotoItem?
 
     private var album: MeetingPhotos.Album { MeetingPhotos.shared.album(recording) }
@@ -573,7 +657,7 @@ struct MinutesPhoto: View {
         Group {
             if let item = photos.numbers[n].flatMap({ photos.items[$0] }) {
                 Button { viewing = item } label: {
-                    MeetingPhotoThumb(recording: recording, photoID: item.photoID, n: item.n, ready: item.hasImage)
+                    MeetingPhotoThumb(recording: recording, photoID: item.photoID, n: item.n, ready: item.hasImage, api: envAPI)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text([String(localized: "Photo"), item.at.map { RecordingFormat.clock($0) }].compactMap { $0 }
@@ -585,14 +669,14 @@ struct MinutesPhoto: View {
                     .accessibilityIdentifier("minutes-photo-removed")
             } else {
                 // The list not read yet: the photo's place, until it is.
-                MeetingPhotoThumb(recording: recording, photoID: "", n: nil, ready: false)
+                MeetingPhotoThumb(recording: recording, photoID: "", n: nil, ready: false, api: envAPI)
                     .accessibilityLabel(Text("Photo"))
             }
         }
         .task(id: recording) {
-            if !photos.loaded { await MeetingPhotos.shared.refresh(recording) }
+            if !photos.loaded { await MeetingPhotos.shared.refresh(recording, api: envAPI) }
         }
-        .fullScreenCover(item: $viewing) { item in MeetingPhotoViewer(recording: recording, item: item) }
+        .fullScreenCover(item: $viewing) { item in MeetingPhotoViewer(recording: recording, item: item, api: envAPI) }
     }
 }
 #endif

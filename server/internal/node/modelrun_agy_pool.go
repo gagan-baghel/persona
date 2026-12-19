@@ -21,7 +21,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/aiwire"
+	"github.com/nwverse/persona/server/internal/node/agygeminidir"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -86,19 +88,21 @@ type agyProcKey struct {
 // agyWarmKey is everything a warm worker was started with. A worker is reused only for an equal key; a request whose
 // process key matches but whose sign-in, settings, or data root changed replaces that worker.
 type agyWarmKey struct {
-	proc          agyProcKey
-	provider      string // "gemini" or "" (agy's own sign-in); also hashed into proc.channel
-	settingsHash  [32]byte
-	oauthStat     agyFileStamp
-	keychainStamp string // macOS login-keychain sign-in (modelrun_agy_account.go)
-	realDataRoot  string
+	proc         agyProcKey
+	provider     string // "gemini" or "" (agy's own sign-in); also hashed into proc.channel
+	settingsHash [32]byte
+	signInStamp  string // canonical sign-in identity across token file and macOS keychain (agyEffectiveSignInStamp in launchercheck.go)
+	realDataRoot string
 }
 
-// agyWarmLaunch is how a worker for a key is started: its isolated settings.json and, for a managed launcher, the
-// channel environment its process gets (nil for a native launcher).
+// agyWarmLaunch is how a worker for a key is started: its isolated settings.json, source home (for macOS keychains),
+// and, for a managed launcher, the channel environment its process gets (nil for a native launcher).
 type agyWarmLaunch struct {
 	settingsJSON []byte
 	managedEnv   []string
+	sourceHome   string
+	profileID    string
+	profileBin   string
 }
 
 // agyWarmSlot is one process key's place in the pool: its worker (nil while one is starting), whether a request holds
@@ -446,7 +450,25 @@ func (n *Node) agyWarmKeyFor(ctx context.Context, p proto.ModelRunParams, builti
 	req = p
 	var proc agyProcKey
 	provider := ""
-	if l, env, prov, managed := n.agyManagedChannel(ctx, p.Launcher); managed {
+	realDataRoot, sourceHome := n.agyDataRoot(), n.home
+	profileStamp := ""
+	if id, profile := strings.CutPrefix(p.Launcher, agyProfilePrefix); profile {
+		env, err := enabledAgyProfileEnv(n.home, id)
+		if err != nil {
+			return agyWarmKey{}, agyWarmLaunch{}, p, false, err
+		}
+		bin := n.builtinAgyExecutable()
+		if bin == "" {
+			return agyWarmKey{}, agyWarmLaunch{}, p, false, nil
+		}
+		profileStamp, _, err = readAgyProfileSignIn(n.home, id)
+		if err != nil {
+			return agyWarmKey{}, agyWarmLaunch{}, p, false, err
+		}
+		proc = agyProcKey{launcherKey: agyProfileScope(id), channel: sha256.Sum256([]byte(bin))}
+		launch.profileID, launch.profileBin = id, bin
+		realDataRoot, sourceHome = env["ANTIGRAVITY_CLI_CONFIG_DIR"], ""
+	} else if l, env, prov, managed := n.agyManagedChannel(ctx, p.Launcher); managed {
 		// A launcher's extra arguments go before agy's subcommand in `personad launch`; with them its process is not
 		// the plain `agy acp` a worker runs, so it stays cold.
 		if len(l.Args) > 0 {
@@ -475,21 +497,26 @@ func (n *Node) agyWarmKeyFor(ctx context.Context, p proto.ModelRunParams, builti
 		proc = agyProcKey{launcherKey: "shell:" + n.launcherForScript(p.Launcher)}
 	}
 
-	launch.settingsJSON, err = n.agyModelRunSettings(provider, nil, nil)
+	if launch.managedEnv != nil {
+		realDataRoot, sourceHome = n.agyDataRootForEnv(launch.managedEnv)
+	}
+	launch.sourceHome = sourceHome
+	launch.settingsJSON, err = n.agyModelRunSettingsFrom(realDataRoot, provider, nil, nil)
 	if err != nil {
 		return agyWarmKey{}, agyWarmLaunch{}, p, false, err
 	}
-	realDataRoot := n.agyDataRoot()
 	key = agyWarmKey{
 		proc:         proc,
 		provider:     provider,
 		settingsHash: sha256.Sum256(launch.settingsJSON),
 		realDataRoot: realDataRoot,
 	}
-	if provider == "" {
-		// agy's own sign-in: a new token or keychain sign-in replaces the worker.
-		key.oauthStat = statAgyFileStamp(filepath.Join(realDataRoot, "antigravity-oauth-token"))
-		key.keychainStamp = agyKeychainStampFn()
+	if launch.profileID != "" {
+		key.signInStamp = profileStamp
+	} else if provider == "" {
+		// agy's own sign-in: another account replaces the worker; agy's hourly refresh of the same account's token or
+		// moving the same account between token file and keychain does not (#20670).
+		key.signInStamp = agyEffectiveSignInStamp(filepath.Join(realDataRoot, "antigravity-oauth-token"), launch.managedEnv)
 	}
 	return key, launch, req, true, nil
 }
@@ -624,9 +651,19 @@ func (c *agyTurnCollector) setSessionID(sid string) {
 	c.mu.Unlock()
 }
 
-func (c *agyTurnCollector) appendText(s string) {
+func (c *agyTurnCollector) matchesSessionLocked(sid string) bool {
+	if c.sessionID == "" {
+		return false
+	}
+	sid = strings.TrimSpace(sid)
+	return sid == "" || sid == c.sessionID
+}
+
+func (c *agyTurnCollector) appendTextFor(sid, s string) {
 	c.mu.Lock()
-	c.text.WriteString(s)
+	if c.matchesSessionLocked(sid) {
+		c.text.WriteString(s)
+	}
 	c.mu.Unlock()
 }
 
@@ -648,6 +685,19 @@ func (c *agyTurnCollector) beginModelSwitch(targetModel string) {
 
 func (c *agyTurnCollector) updateConfig(fallbackModel string, info agyConfigOptionsInfo) {
 	c.mu.Lock()
+	c.updateConfigLocked(fallbackModel, info)
+	c.mu.Unlock()
+}
+
+func (c *agyTurnCollector) updateConfigFor(sid, fallbackModel string, info agyConfigOptionsInfo) {
+	c.mu.Lock()
+	if c.matchesSessionLocked(sid) {
+		c.updateConfigLocked(fallbackModel, info)
+	}
+	c.mu.Unlock()
+}
+
+func (c *agyTurnCollector) updateConfigLocked(fallbackModel string, info agyConfigOptionsInfo) {
 	if info.model != "" {
 		c.activeModel = info.model
 	} else if fallbackModel != "" {
@@ -663,7 +713,6 @@ func (c *agyTurnCollector) updateConfig(fallbackModel string, info agyConfigOpti
 			c.thoughtLevel = ""
 		}
 	}
-	c.mu.Unlock()
 }
 
 func (c *agyTurnCollector) getModel() (model, effort string) {
@@ -697,7 +746,7 @@ type agyWarmWorker struct {
 	key       agyWarmKey
 	workerDir string
 	wsDir     string
-	isoHome   string
+	isoHome   string // the replaced HOME, "" when agy got its folder by flag
 	isoData   string
 	stopGrace time.Duration
 
@@ -1157,7 +1206,7 @@ func (w *agyWarmWorker) handleSessionUpdate(raw json.RawMessage) {
 			turn := w.turn
 			w.mu.Unlock()
 			if turn != nil {
-				turn.appendText(env.Update.Content.Text)
+				turn.appendTextFor(env.SessionID, env.Update.Content.Text)
 			}
 		}
 
@@ -1168,7 +1217,7 @@ func (w *agyWarmWorker) handleSessionUpdate(raw json.RawMessage) {
 			turn := w.turn
 			w.mu.Unlock()
 			if turn != nil {
-				turn.updateConfig("", info)
+				turn.updateConfigFor(env.SessionID, "", info)
 			}
 		}
 
@@ -1284,16 +1333,21 @@ func (n *Node) startAgyWarmWorker(
 		return nil, agyWarmStartError, err
 	}
 
-	isoHome, err := n.prepareAgyIsolatedHome(workerDir)
+	target, err := n.agyWarmTarget(p, builtinAgyBacked, launch)
+	if err != nil {
+		return nil, agyWarmStartFallbackNoCache, nil
+	}
+	iso, err := agygeminidir.Prepare(workerDir, key.realDataRoot, launch.sourceHome, agy.SignInFiles, agygeminidir.Takes(ctx, target, runAgyGeminiDirProbe))
 	if err != nil {
 		return nil, agyWarmStartError, err
 	}
-	isoData := filepath.Join(isoHome, ".gemini", "antigravity-cli")
+	isoData := iso.DataDir()
+	// `agy acp` ignores the top-level --settings, so the worker's settings live in its own data directory.
 	if err := os.WriteFile(filepath.Join(isoData, "settings.json"), launch.settingsJSON, 0o600); err != nil {
 		return nil, agyWarmStartError, err
 	}
 
-	cmd, err := n.buildAgyWarmCmd(p, builtinAgyBacked, launch, wsDir, isoHome)
+	cmd, err := n.buildAgyWarmCmd(p, builtinAgyBacked, launch, wsDir, iso)
 	if err != nil {
 		return nil, agyWarmStartFallbackNoCache, nil
 	}
@@ -1343,7 +1397,7 @@ func (n *Node) startAgyWarmWorker(
 		key:           key,
 		workerDir:     workerDir,
 		wsDir:         wsDir,
-		isoHome:       isoHome,
+		isoHome:       iso.Home(),
 		isoData:       isoData,
 		stopGrace:     stopGrace,
 		cmd:           cmd,
@@ -1385,10 +1439,15 @@ func (n *Node) startAgyWarmWorker(
 		if isAgyTimeoutErr(ctx, initErr) {
 			return nil, agyWarmStartTimeout, nil
 		}
+		if iso.ByFlag() && agygeminidir.Refused(stderr) {
+			// An agy older than the cached probe answer: ask it again; this request runs cold.
+			agygeminidir.Forget(target)
+			return nil, agyWarmStartFallbackNoCache, nil
+		}
 		if isAgyACPPermanentUnsupported(initRPCErr, stderr) {
 			return nil, agyWarmStartUnsupported, nil
 		}
-		if (initRPCErr == nil || initRPCErr.Code == agyACPCodeStdoutClosed) && isAgyBinaryNotFound(w.waitErr, stderr, w.isoHome) {
+		if w.isoHome != "" && (initRPCErr == nil || initRPCErr.Code == agyACPCodeStdoutClosed) && isAgyBinaryNotFound(w.waitErr, stderr, w.isoHome) {
 			return nil, agyWarmStartError, agyIsolatedHomeNotFoundError(p.Launcher, w.waitErr, stderr)
 		}
 		// Transient I/O, crash, or non-capability RPC failures fall back without permanently disabling warm reuse.
@@ -1446,12 +1505,34 @@ func (n *Node) startAgyWarmWorker(
 	return w, agyWarmStartOK, nil
 }
 
-func (n *Node) buildAgyWarmCmd(p proto.ModelRunParams, builtinAgyBacked bool, launch agyWarmLaunch, wsDir, isoHome string) (*exec.Cmd, error) {
-	acpArgs := []string{
-		"acp",
+// agyWarmTarget is the agy buildAgyWarmCmd starts, for the folder-flag probe.
+func (n *Node) agyWarmTarget(p proto.ModelRunParams, builtinAgyBacked bool, launch agyWarmLaunch) (agygeminidir.Target, error) {
+	switch {
+	case launch.profileID != "":
+		return agygeminidir.Binary(launch.profileBin), nil
+	case launch.managedEnv != nil:
+		bin, err := agentExecutable(agyAgent)
+		return agygeminidir.Binary(bin), err
+	case builtinAgyBacked:
+		if bin := n.builtinAgyExecutable(); bin != "" {
+			return agygeminidir.Binary(bin), nil
+		}
+		return agygeminidir.Target{}, fmt.Errorf("model.run: %s CLI executable not found", p.Launcher)
+	}
+	return agygeminidir.Shell(n.launcherForScript(p.Launcher)), nil
+}
+
+func (n *Node) buildAgyWarmCmd(p proto.ModelRunParams, builtinAgyBacked bool, launch agyWarmLaunch, wsDir string, iso agygeminidir.Isolation) (*exec.Cmd, error) {
+	acpArgs := append(append([]string{"acp"}, iso.ACPArgs()...),
 		"--agent", agyModelRunAgentName,
 		"--include-default-customizations=false",
 		"--disable-telemetry",
+	)
+	if launch.profileID != "" {
+		cmd := exec.Command(launch.profileBin, acpArgs...)
+		cmd.Dir = wsDir
+		cmd.Env = agyProfileIsolatedEnv(cmd.Environ(), iso, launch.profileID)
+		return cmd, nil
 	}
 	if launch.managedEnv != nil {
 		// A managed launcher: the agy `personad launch` would exec, with the launcher's channel environment in this
@@ -1464,7 +1545,7 @@ func (n *Node) buildAgyWarmCmd(p proto.ModelRunParams, builtinAgyBacked bool, la
 		cmd := exec.Command(bin, acpArgs...)
 		cmd.Dir = wsDir
 		base := append(withoutEnv(os.Environ(), envNames(launch.managedEnv)), launch.managedEnv...)
-		cmd.Env = agyWarmProcessEnv(base, isoHome)
+		cmd.Env = agyWarmProcessEnv(base, iso)
 		return cmd, nil
 	}
 	if builtinAgyBacked {
@@ -1474,32 +1555,44 @@ func (n *Node) buildAgyWarmCmd(p proto.ModelRunParams, builtinAgyBacked bool, la
 		}
 		cmd := exec.Command(bin, acpArgs...)
 		cmd.Dir = wsDir
-		cmd.Env = agyWarmProcessEnv(os.Environ(), isoHome)
+		cmd.Env = agyWarmProcessEnv(os.Environ(), iso)
 		return cmd, nil
 	}
 
 	// Shell/PATH launcher: start via loginShell so ~/.zshrc / ~/.bashrc PATH, aliases, and functions resolve under
-	// the user's real HOME, then unset ANTIGRAVITY_CLI_CONFIG_DIR and switch HOME (and USERPROFILE on Windows) to
-	// isoHome right before invoking `agy acp`.
-	var envExports strings.Builder
-	envExports.WriteString("export HOME=" + scriptPath(isoHome) + " AGY_CLI_DISABLE_AUTO_UPDATE=true")
+	// the user's real HOME, then unset ANTIGRAVITY_CLI_CONFIG_DIR and hand `agy acp` its folder: by flag on its
+	// command line (a wrapper passes it on with the rest), or, for an agy without the flag, by switching HOME (and
+	// USERPROFILE on Windows) right before invoking it.
+	launcher := n.launcherForScript(p.Launcher)
 	if runtime.GOOS == "windows" {
-		envExports.WriteString(" USERPROFILE=" + scriptPath(isoHome))
+		script := launcher + localShellArgs(acpArgs)
+		if !iso.ByFlag() {
+			script = localEnvironment("HOME", iso.Home(), localEnvironment("USERPROFILE", iso.Home(), script))
+		}
+		script = localEnvironment("AGY_CLI_DISABLE_AUTO_UPDATE", "true", localUnset("ANTIGRAVITY_CLI_CONFIG_DIR", script))
+		script = powerShellAgyFileSignIn(iso.DataDir(), script)
+		return loginShell(context.Background(), localDirectoryCommand(wsDir, script)), nil
 	}
-	if a := agyFileSignInAssignment(filepath.Join(isoHome, ".gemini", "antigravity-cli")); a != "" {
+	var envExports strings.Builder
+	envExports.WriteString("export AGY_CLI_DISABLE_AUTO_UPDATE=true")
+	if !iso.ByFlag() {
+		envExports.WriteString(" HOME=" + scriptPath(iso.Home()))
+	}
+	if a := agy.FileSignInAssignment(iso.DataDir()); a != "" {
 		envExports.WriteString(" " + a)
 	}
 	script := "cd " + scriptPath(wsDir) +
 		" && unset ANTIGRAVITY_CLI_CONFIG_DIR && " +
 		envExports.String() + " && " +
-		n.launcherForScript(p.Launcher) +
-		" acp --agent " + shellQuote(agyModelRunAgentName) +
-		" --include-default-customizations=false --disable-telemetry"
-	cmd := loginShell(context.Background(), script)
-	return cmd, nil
+		launcher + localShellArgs(acpArgs)
+	return loginShell(context.Background(), script), nil
 }
 
-func agyWarmProcessEnv(base []string, isoHome string) []string {
+// agyWarmProcessEnv is a warm worker's environment: no ANTIGRAVITY_CLI_CONFIG_DIR, the auto-updater off, the file
+// sign-in kept when iso's data directory has the file, and HOME (USERPROFILE on Windows) replaced only for an agy that
+// does not take the folder flag.
+func agyWarmProcessEnv(base []string, iso agygeminidir.Isolation) []string {
+	replaceHome := !iso.ByFlag()
 	out := make([]string, 0, len(base)+4)
 	for _, kv := range base {
 		k, _, ok := strings.Cut(kv, "=")
@@ -1508,17 +1601,19 @@ func agyWarmProcessEnv(base []string, isoHome string) []string {
 		}
 		if strings.EqualFold(k, "ANTIGRAVITY_CLI_CONFIG_DIR") ||
 			strings.EqualFold(k, "AGY_CLI_DISABLE_AUTO_UPDATE") ||
-			k == "HOME" ||
-			(runtime.GOOS == "windows" && strings.EqualFold(k, "USERPROFILE")) {
+			replaceHome && (k == "HOME" || (runtime.GOOS == "windows" && (strings.EqualFold(k, "HOME") || strings.EqualFold(k, "USERPROFILE")))) {
 			continue
 		}
 		out = append(out, kv)
 	}
-	out = append(out, "HOME="+isoHome, "AGY_CLI_DISABLE_AUTO_UPDATE=true")
-	if runtime.GOOS == "windows" {
-		out = append(out, "USERPROFILE="+isoHome)
+	out = append(out, "AGY_CLI_DISABLE_AUTO_UPDATE=true")
+	if replaceHome {
+		out = append(out, "HOME="+iso.Home())
+		if runtime.GOOS == "windows" {
+			out = append(out, "USERPROFILE="+iso.Home())
+		}
 	}
-	return withAgyFileSignIn(out, filepath.Join(isoHome, ".gemini", "antigravity-cli"))
+	return agy.WithFileSignIn(out, iso.DataDir())
 }
 
 type agyACPConfigChoice struct {
@@ -1863,9 +1958,11 @@ func (w *agyWarmWorker) runTurn(
 		finalModel = p.Model
 	}
 	ans = proto.ModelRunAnswer{
-		Text:  strings.TrimSuffix(turn.getText(), "\n"),
-		Model: cmp.Or(p.Model, finalModel),
-		Usage: mapAgyACPUsage(promptRes.Usage),
+		Text:      strings.TrimSuffix(turn.getText(), "\n"),
+		Model:     cmp.Or(p.Model, finalModel),
+		Usage:     mapAgyACPUsage(promptRes.Usage),
+		Truncated: promptRes.StopReason == "max_tokens",
+		Refused:   promptRes.StopReason == "refusal",
 	}
 	if p.Model == "" && finalModel != "" {
 		ans.Model = finalModel
@@ -1875,8 +1972,34 @@ func (w *agyWarmWorker) runTurn(
 			ans.Model = finalModel
 		}
 	}
-	// An answer that is agy's quota or sign-in error line is returned as before, but its worker is not reused (#17860).
-	return ans, false, closeOK && !agyAccountTrouble(ans.Text), true, nil
+	// A refusal is returned as a structured Refused answer so callers map it to ai.ErrRefused, and its worker is
+	// evicted immediately rather than reused (#22224).
+	if ans.Refused {
+		return ans, false, false, true, nil
+	}
+	zeroUsage := promptRes.Usage == nil || ans.Usage == (aiwire.Usage{})
+	if strings.TrimSpace(ans.Text) == "" {
+		if zeroUsage {
+			// A poisoned warm worker commonly ends a turn with empty text and nil/zero usage: evict it immediately
+			// and fall back to a clean cold run (unless the caller's deadline has already expired).
+			if ctx.Err() != nil {
+				return proto.ModelRunAnswer{}, false, false, false, timedOut
+			}
+			return proto.ModelRunAnswer{}, true, false, false, nil
+		}
+		if ans.Truncated {
+			// The model exhausted max_tokens (e.g. during reasoning) before emitting visible text; propagate
+			// Truncated so ai.Client.JSONRequest can retry with more room.
+			return ans, false, closeOK, true, nil
+		}
+		// Non-zero usage with empty text on a non-truncated turn: never report result=ok with empty text, and evict
+		// the worker in case its session/stream state is degraded.
+		return proto.ModelRunAnswer{}, false, false, true, errors.New("model.run: agy returned empty response")
+	}
+	// An answer that is a CLI error line/sentinel is returned so the manager classifies it uniformly, but its worker
+	// is never reused (#17860, #22224).
+	cliErrKind, _ := proto.CLIErrorKind(ans.Text)
+	return ans, false, closeOK && cliErrKind == "", true, nil
 }
 
 func (w *agyWarmWorker) closeAndCleanSession(sid string) bool {
@@ -1915,9 +2038,9 @@ func isAgyTimeoutErr(ctx context.Context, err error) bool {
 }
 
 // isAgyNormalStopReason reports whether an ACP session/prompt stopReason is a normal terminal stop.
-// Matching cold CLI semantics (which returns any SUCCESS result), empty/omitted, end_turn,
-// max_tokens, max_turn_requests, and refusal preserve the aggregated text and warm worker;
-// cancelled or unknown stop reasons fail closed and destroy the worker.
+// Empty/omitted, end_turn, max_tokens, max_turn_requests, and refusal return structured answers (with
+// max_tokens setting Truncated and refusal setting Refused and evicting the warm worker); cancelled or
+// unknown stop reasons fail closed and destroy the worker.
 func isAgyNormalStopReason(stopReason string) bool {
 	switch stopReason {
 	case "", "end_turn", "max_tokens", "max_turn_requests", "refusal":
@@ -1963,11 +2086,57 @@ func isAgyACPAuthError(e *agyRPCError) bool {
 	return isAgyLoggedOut(e.Message) || isAgyLoggedOut(string(e.Data))
 }
 
+func agyRPCErrorDetail(raw json.RawMessage) string {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return ""
+	}
+	var str string
+	if json.Unmarshal(raw, &str) == nil {
+		return strings.TrimSpace(str)
+	}
+	var obj struct {
+		Details string          `json:"details"`
+		Message string          `json:"message"`
+		Error   json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(raw, &obj) != nil {
+		return ""
+	}
+	if s := strings.TrimSpace(cmp.Or(obj.Details, obj.Message)); s != "" {
+		return s
+	}
+	if len(obj.Error) > 0 {
+		var errStr string
+		if json.Unmarshal(obj.Error, &errStr) == nil {
+			return strings.TrimSpace(errStr)
+		}
+		var nested struct {
+			Message string `json:"message"`
+			Details string `json:"details"`
+		}
+		if json.Unmarshal(obj.Error, &nested) == nil {
+			return strings.TrimSpace(cmp.Or(nested.Message, nested.Details))
+		}
+	}
+	return ""
+}
+
 func agyACPRPCError(launcher string, e *agyRPCError) error {
 	if isAgyACPAuthError(e) {
 		return &rpc.Error{Code: proto.CodeModelRunLoggedOut, Message: "model.run: " + launcher + " is not logged in here"}
 	}
-	msg := checkOutput(textfmt.StripTerminalEscapes(e.Error()))
+	rawMsg := e.Error()
+	if e != nil {
+		if detail := agyRPCErrorDetail(e.Data); detail != "" && !strings.Contains(strings.ToLower(rawMsg), strings.ToLower(detail)) {
+			if rawMsg == "" || strings.EqualFold(strings.TrimSpace(rawMsg), "internal error") {
+				rawMsg = detail
+			} else {
+				rawMsg = rawMsg + ": " + detail
+			}
+		}
+	}
+	msg := checkOutput(textfmt.StripTerminalEscapes(rawMsg))
 	if msg == "" {
 		msg = fmt.Sprintf("ACP error %d", e.Code)
 	}

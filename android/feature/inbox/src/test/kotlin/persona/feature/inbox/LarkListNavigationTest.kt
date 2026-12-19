@@ -41,6 +41,32 @@ class LarkListNavigationTest {
         assertEquals(0, timeline.newMessageCount(live))
     }
 
+    @Test fun frozenLarkWindowHasWithheldAndAdvancesWithoutUnfreezing() {
+        val timeline = larkListWindow()
+        val first = message(10)
+        val last = message(20)
+        timeline.freeze(listOf(first, last))
+        assertFalse(timeline.hasWithheld(listOf(first, last)))
+
+        val new1 = message(21)
+        val new2 = message(22)
+        val live = listOf(first, last, new1, new2)
+        assertTrue(timeline.hasWithheld(live))
+        assertEquals(listOf(10L, 20L), timeline.items(live).map { it.position })
+        assertEquals(2, timeline.newMessageCount(live, below = last))
+
+        assertTrue(timeline.advance(live))
+        assertFalse(timeline.hasWithheld(live))
+        assertEquals(listOf(10L, 20L, 21L, 22L), timeline.items(live).map { it.position })
+        assertEquals(2, timeline.newMessageCount(live, below = last))
+        assertEquals(1, timeline.newMessageCount(live, below = new1))
+        assertEquals(0, timeline.newMessageCount(live, below = new2))
+
+        val new3 = message(23)
+        assertTrue(timeline.hasWithheld(live + new3))
+        assertEquals(listOf(10L, 20L, 21L, 22L), timeline.items(live + new3).map { it.position })
+    }
+
     private fun message(position: Long) = LarkMessage("m$position", "sender", "发送者", position,
         parts = listOf(LarkPart.Text("消息")))
 }

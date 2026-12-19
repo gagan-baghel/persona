@@ -6,15 +6,33 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 /** The sidebar's root; a block drawn outside one (a test) holds still for its own element. */
 const ROOT = "[data-sidebar-root]";
 
-/** Whether the pointer is over the sidebar `inside` belongs to, or focus the keyboard put there is in it. A touch is not a
- *  pointer over it (it lifts), and a row focused by a click is not keyboard focus (`:focus-visible`). */
+// A walk through the rows by keyboard (the previous / next row's shortcut, lib/sidebar-api.ts stepSidebarRow) holds the
+// order as the pointer does, for a moment after each step, so the next step opens the row below the one it just opened.
+export const WALK_HOLD_MS = 2000;
+let walkUntil = 0;
+const walkers = new Set<() => void>();
+/** A step of a keyboard walk through the sidebar's rows has just been taken. */
+export function noteSidebarWalk(now = Date.now()) {
+  walkUntil = now + WALK_HOLD_MS;
+  walkers.forEach((wake) => wake());
+}
+
+/** Whether the pointer is over the sidebar `inside` belongs to, or focus the keyboard put there is in it, or a keyboard
+ *  walk through its rows is under way. A touch is not a pointer over it (it lifts), and a row focused by a click is not
+ *  keyboard focus (`:focus-visible`). */
 export function useSidebarEngaged(inside: RefObject<HTMLElement | null>): boolean {
   const [engaged, setEngaged] = useState(false);
   useEffect(() => {
     const root = inside.current?.closest<HTMLElement>(ROOT) ?? inside.current;
     if (!root) return;
-    let over = false, focused = false;
-    const sync = () => setEngaged(over || focused);
+    let over = false, focused = false, walking = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const sync = () => setEngaged(over || focused || walking);
+    const walked = () => {
+      clearTimeout(timer);
+      walking = true; sync();
+      timer = setTimeout(() => { walking = false; sync(); }, Math.max(0, walkUntil - Date.now()));
+    };
     const enter = (e: PointerEvent) => { if (e.pointerType !== "touch") { over = true; sync(); } };
     const leave = () => { over = false; sync(); };
     const focusIn = (e: FocusEvent) => {
@@ -27,7 +45,10 @@ export function useSidebarEngaged(inside: RefObject<HTMLElement | null>): boolea
     root.addEventListener("pointerleave", leave);
     root.addEventListener("focusin", focusIn);
     root.addEventListener("focusout", focusOut);
+    walkers.add(walked);
     return () => {
+      walkers.delete(walked);
+      clearTimeout(timer);
       root.removeEventListener("pointerenter", enter);
       root.removeEventListener("pointerleave", leave);
       root.removeEventListener("focusin", focusIn);

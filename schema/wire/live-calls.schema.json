@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "live-calls.schema.json",
+  "title": "Calls going on now",
+  "description": "The calls going on now on the owner's devices, as the assistant manager keeps them (#21320): what the apps read to show a call on another device and to end it from here, what the voice extension reports of its calls, and the hub's description of a device by its credential.",
+  "x-out": {
+    "go": "server/internal/assistantwire/live_calls_gen.go",
+    "ts": "web/src/lib/live-calls-wire.ts"
+  },
+  "$defs": {
+    "LiveCallID": {
+      "type": "string",
+      "x-id": "LiveCallID",
+      "description": "A call going on now, as whoever reports it names it (the voice extension; a review meeting call's own id). Opaque: never parsed."
+    },
+    "LiveCallKind": {
+      "description": "What carries the call: voice, a voice call through the voice extension (an urgent call answered on a phone is one); review, the weekly review meeting the device presents itself.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["voice", "review"]
+    },
+    "OwnerDeviceKind": {
+      "description": "What a device credential was made for, as the hub keeps it: phone, web (a browser or the desktop app), watch, other.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["phone", "web", "watch", "other"]
+    },
+    "OwnerDevice": {
+      "description": "One of the owner's devices, as the hub knows it: its credential's id, the name it was given and what it is.",
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string", "x-id": "DeviceID" },
+        "name": { "type": "string" },
+        "kind": { "$ref": "#/$defs/OwnerDeviceKind" }
+      }
+    },
+    "LiveCall": {
+      "description": "One call going on now: the device it is on, the conversation it talks in and since when. ending: another device asked to end it; the device it is on hangs up. here: the call is on the device that asked for the list (the same credential), so a client shows only the others as elsewhere.",
+      "type": "object",
+      "required": ["id", "kind", "device", "machine_id", "session_id", "started_at"],
+      "properties": {
+        "id": { "$ref": "#/$defs/LiveCallID" },
+        "kind": { "$ref": "#/$defs/LiveCallKind" },
+        "device": { "$ref": "#/$defs/OwnerDevice" },
+        "machine_id": { "type": "string", "x-id": "MachineID" },
+        "session_id": { "type": "string", "x-id": "SessionID" },
+        "started_at": { "type": "string", "format": "date-time" },
+        "ending": { "type": "boolean" },
+        "here": { "type": "boolean" }
+      }
+    },
+    "LiveCalls": {
+      "description": "GET /api/v1/assistant/live-calls: the calls going on now, the oldest first.",
+      "type": "object",
+      "required": ["calls"],
+      "properties": {
+        "calls": { "type": "array", "items": { "$ref": "#/$defs/LiveCall" } }
+      }
+    },
+    "LiveCallsMessageType": {
+      "description": "The live_calls message's type.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["live_calls"]
+    },
+    "LiveCallsChanged": {
+      "description": "The live_calls message: the list changed (a call started, ended or is being ended); read it again. end: the calls another device asked to end, so the device on one hangs up without reading the list.",
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "$ref": "#/$defs/LiveCallsMessageType" },
+        "end": { "type": "array", "items": { "$ref": "#/$defs/LiveCallID" } }
+      }
+    },
+    "LiveCallReport": {
+      "description": "PUT /api/v1/assistant/live-calls/{id}: the voice extension's report of one of its calls, when it starts and every 20 seconds while it lasts. device_id is the credential the call came in on.",
+      "type": "object",
+      "required": ["device_id", "machine_id", "session_id", "started_at"],
+      "properties": {
+        "device_id": { "type": "string", "x-id": "DeviceID" },
+        "machine_id": { "type": "string", "x-id": "MachineID" },
+        "session_id": { "type": "string", "x-id": "SessionID" },
+        "started_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "LiveCallReported": {
+      "description": "The answer to a LiveCallReport. ending: another device asked to end the call (the live_calls message says so at once; this is for a reporter that missed it).",
+      "type": "object",
+      "properties": {
+        "ending": { "type": "boolean" }
+      }
+    },
+    "DevicesDescribe": {
+      "description": "The hub's devices.describe app call: the devices by these credential ids (at most 16).",
+      "type": "object",
+      "required": ["ids"],
+      "properties": {
+        "ids": { "type": "array", "maxItems": 16, "items": { "type": "string", "x-id": "DeviceID" } }
+      }
+    },
+    "DevicesDescribed": {
+      "description": "devices.describe's answer: those of the ids that are the owner's signed-in devices now (no revoked or expired credential, no computer's Persona Link, no extension).",
+      "type": "object",
+      "required": ["devices"],
+      "properties": {
+        "devices": { "type": "array", "items": { "$ref": "#/$defs/OwnerDevice" } }
+      }
+    }
+  }
+}

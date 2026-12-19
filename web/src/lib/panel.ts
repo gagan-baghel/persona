@@ -1,11 +1,13 @@
 // The page's right-hand panel (docs/web/web.md "Side panel"): a session's files / Git, a link opened in the page, or an
-// Agent or task opened from a conversation (lib/agent-open.ts). A session's terminal is the page's own view now
-// (lib/session-view.ts), not a panel.
+// Agent or task opened from a conversation (lib/agent-open.ts), or the terminal opened from one of those panels.
 // One panel at a time: opening from outside replaces it and clears the back stack; drilling in from inside the active
 // side panel pushes the previous panel onto a bounded back stack. Session panels close when the page moves to another
-// conversation; a link, a task and an Agent stay until closed (they are not tied to the conversation they came from).
-import { createContext, useContext, useSyncExternalStore } from "react";
-import type { DiffScope } from "./comments";
+// conversation; a link, a task, an Agent and an extension's side panel stay until closed (they are not tied to the
+// conversation they came from).
+import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from "react";
+import type { DiffScope, MarkdownAnchor } from "./comments";
+import type { MessagePinRole } from "./message-pins";
+import type { ExtensionConversation } from "./extension-conversation";
 import { followSubagentLink } from "./subagent-link";
 
 /** Maximum number of previous panels kept in the side-panel back stack. */
@@ -15,17 +17,36 @@ const PANEL_SEL = "[data-side-panel]";
 const TRIGGER_EVENTS = ["click", "keydown", "submit"] as const;
 
 export interface OpenPanelOptions {
+  /** A file link click can start a video once. This never belongs to saved panel state. */
+  playVideo?: boolean;
   /** Push the current panel onto the back stack (`true`), clear it (`false`), or auto-detect from the trigger (default). */
   push?: boolean;
   /** Replace the current panel in place without pushing or clearing the existing back stack. */
   replace?: boolean;
 }
 
-/** Provides `popPanel` to headers rendered inside `<SidePanel />` when the back stack is non-empty. */
-export const SidePanelBackContext = createContext<(() => void) | undefined>(undefined);
+/** Controls supplied by SidePanel, including the buttons drawn by an embedded chat's header. */
+interface SidePanelHeaderControls {
+  back?: () => void;
+  backButton?: ReactNode;
+  expandButton?: ReactNode;
+  closeButton?: ReactNode;
+  openTerminal?: (mid: string, sid: string) => void;
+  /** In the workspace's tabs (#30419): the tab row holds ⤢ and ×, so a panel's header is a slim bar under it. */
+  compact?: boolean;
+  /** Beside a Persona chat (#30419, D12): the picker of the Agent the tabs show, drawn as the slim bar's title of the
+   *  panels that are that Agent's. */
+  picker?: ReactNode;
+}
+
+export const SidePanelHeaderContext = createContext<SidePanelHeaderControls>({});
+
+export function useSidePanelHeader() {
+  return useContext(SidePanelHeaderContext);
+}
 
 export function useSidePanelBack(): (() => void) | undefined {
-  return useContext(SidePanelBackContext);
+  return useSidePanelHeader().back;
 }
 
 /** Forces machine-file links and cards inside a read-only archive view to open read-only file panels. */
@@ -58,28 +79,39 @@ export interface ReviewSpot {
   file?: boolean;
 }
 
+/** A task panel's selected Agent. Clear Context can return its replacement before the task lists the new link. */
+export type TaskPanelAgent = { mid: string; sid: string; awaitingLink?: boolean };
+
 export type Panel =
+  | { kind: "extension-conversation"; conversation: ExtensionConversation }
   /** `path`: the folder to open at; `file`: a file open in it (a panel brought back, lib/panel-memory.ts); `highlight`: a name
-   *  in the folder to mark (the viewer's Show in Files, #5827). */
-  | { kind: "files"; mid: string; sid: string; cwd: string; path?: string; file?: string; highlight?: string }
+   *  in the folder to mark (the viewer's Show in Files, #5827); `kept`: brought back by lib/panel-memory.ts, so a folder or
+   *  file gone since falls back quietly (#25359). */
+  | { kind: "files"; mid: string; sid: string; cwd: string; path?: string; file?: string; highlight?: string; kept?: boolean }
   | { kind: "git"; mid: string; sid: string; cwd: string; at?: GitSpot }
   /** Reviewing the session's changes (#151): `scope` to open at, `at` a comment's file and line to go to, or a changed
    *  file to scroll to (`path` from the repository's root, or a full path inside it; no `line`). */
-  | { kind: "review"; mid: string; sid: string; cwd: string; scope?: "uncommitted" | "branch" | "commit" | "turn"; base?: string; target?: string; live?: boolean; at?: ReviewSpot }
-  /** The transcript's own edits, by exchange or session: `turn` scopes the exchange and `at` selects a file / call. */
-  | { kind: "changes"; mid: string; sid: string; turn?: string; at?: { path: string; call?: string } }
+  | { kind: "review"; mid: string; sid: string; cwd: string; scope?: "uncommitted" | "branch" | "commit" | "turn" | "session"; base?: string; target?: string; live?: boolean; at?: ReviewSpot }
+  /** The transcript's own edits, by exchange or session: `turn` scopes the exchange, `scope` "session" shows the whole
+   *  session's instead (kept with the panel, #25359), and `at` selects a file / call. */
+  | { kind: "changes"; mid: string; sid: string; turn?: string; scope?: "session"; at?: { path: string; call?: string } }
   /** `sid`: the session whose message box takes the comments made in it (else the one last used). `readOnly`: suppress
    *  edit and Show-in-Files write entries (for read-only archive views such as disabled Health data). */
-  | { kind: "file"; mid: string; path: string; cwd?: string; line?: number; to?: number; sid?: string; readOnly?: boolean; navigationId?: string }
+  | { kind: "file"; mid: string; path: string; cwd?: string; line?: number; to?: number; sid?: string; readOnly?: boolean; navigationId?: string; markdown?: MarkdownAnchor }
   /** `manager`: the chat's it was opened from, which reads it (none: the default's). */
   | { kind: "link"; url: string; title?: string; manager?: string }
   /** A task of a conversation, opened from it while Agents open in the side panel (lib/agent-open.ts, #5424): its
-   *  Agent's chat (docs/assistant/unified-entry.md "Task details"). */
-  | { kind: "task"; todo: string }
-  | { kind: "conversation-tasks"; mid: string; sid: string; manager: string }
+   *  Agent's chat (docs/assistant/unified-entry.md "Task details"). `manager` scopes ids shared by assistants. */
+  | { kind: "task"; todo: string; manager?: string; agent?: TaskPanelAgent }
+  /** The Workspace button uses Tasks as its fallback. A direct request for Tasks always opens the list. */
+  | { kind: "conversation-tasks"; mid: string; sid: string; manager: string; workspaceDefault?: boolean }
   /** An Agent opened from a conversation while Agents open in the side panel (#5424), one no task stands for (#1113)
    *  included: its chat. */
   | { kind: "agent"; mid: string; sid: string }
+  | { kind: "terminal"; mid: string; sid: string }
+  /** An Agent chat's session overview as the first tab of the right-hand workspace (#30419, the owner's D3, Settings › Labs):
+   *  the chat draws its overview into the panel (views/shell/overlays/SidePanel.tsx OverviewSlot), not beside itself. */
+  | { kind: "overview"; mid: string; sid: string }
   /** A lead's Team (#5180, lib/team.ts): its workers' strip and the conversation of `worker` (else the one lib/team.ts
    *  shownWorker picks). `sid` is the lead's: the panel stays while the page shows the lead. */
   | { kind: "team"; mid: string; sid: string; worker?: string; at?: string }
@@ -99,11 +131,27 @@ export type Panel =
   /** The session's dev server in a headless browser on its computer (docs/web/preview.md); `port` / `path`: the one to
    *  show (a localhost link of a reply), else the one shown last or the first running one. */
   | { kind: "preview"; mid: string; sid: string; cwd: string; port?: number; path?: string }
+  /** An extension's side panel page (placement side_panel, docs/extensions/extensions.md "Side panel pages"): drawn
+   *  beside whatever page is open and, like a link, it stays open across navigation, so the page keeps its state while
+   *  the user moves between pages. `manager`: whose extension (none: the default's). */
+  | { kind: "extension"; extension: string; ui: string; manager?: string }
   /** Subscription quota limits and unconnected providers (#19348): stays open across navigation like a link panel. */
   | { kind: "usage" }
+  /** A computer's live screen beside a chat (the owner, 2026-12-04: as the phone opens it from a chat, without leaving
+   *  it): the screen-share module's page in a frame (views/machines/ScreenPanel.tsx). It is the computer's, not the
+   *  conversation's, so it stays open across navigation like a link panel. */
+  | { kind: "screen"; mid: string }
   /** An Inbox chat item's conversation (views/inbox/chat-panel.ts): the item page hands the chat over by its item key
    *  (lib/inbox.ts itemKey) and the panel draws it, beside the item instead of under it (the owner, 2026-12-01). */
-  | { kind: "inbox-chat"; key: string };
+  | { kind: "inbox-chat"; key: string }
+  /** A waiting card's Details (views/chat/card-details.ts, #24195): what its fold holds, drawn beside the chat so the
+   *  card and its answers stay in view (DESIGN_SYSTEM 3.10.1: a fold in the bottom decision area opens a panel). The
+   *  card hands it over by key and draws it there itself; the panel closes when the card goes. */
+  | { kind: "card-details"; key: string }
+  /** A conversation message opened beside the chat for side-by-side reading (#25420): reads live text from
+   *  `useMessagePins(mid, sid)` when pinned, or falls back to the carried snapshot so opening from the message menu
+   *  works smoothly without pinning first or extra network calls. Session-scoped: closes on conversation switch. */
+  | { kind: "message"; mid: string; sid: string; id: string; lineId?: string; role?: MessagePinRole; text?: string; excerpt?: string; ts?: string; speaker?: string };
 
 /** Files and Git state belongs to a directory even when that workspace has no Agent/session ID. */
 export function directoryPanelKey(panel: { mid: string; sid: string; cwd: string }): string {
@@ -111,6 +159,15 @@ export function directoryPanelKey(panel: { mid: string; sid: string; cwd: string
 }
 
 let current: Panel | null = null;
+let pendingVideo: Extract<Panel, { kind: "file" }> | null = null;
+
+/** Only the requested file in the active panel can consume the click, after its signed source is ready. */
+export function takeVideoPlayback(panel: Panel | null, mid: string, path: string): boolean {
+  if (!pendingVideo || pendingVideo !== current || panel !== pendingVideo || pendingVideo.mid !== mid || pendingVideo.path !== path) return false;
+  pendingVideo = null;
+  return true;
+}
+
 let history: Panel[] = [];
 let opener: Element | null = null;
 const listeners = new Set<() => void>();
@@ -152,6 +209,8 @@ function setTracking(on: boolean) {
 
 function panelTargetKey(p: Panel): string {
   switch (p.kind) {
+    case "extension-conversation":
+      return `extension-conversation:${p.conversation.key}`;
     case "files":
     case "git":
     case "review":
@@ -159,23 +218,32 @@ function panelTargetKey(p: Panel): string {
       return `${p.kind}:${directoryPanelKey(p)}`;
     case "changes":
     case "agent":
+    case "terminal":
+    case "overview":
     case "team":
     case "sides":
     case "background":
     case "subagent":
+    case "message":
       return `${p.kind}:${p.mid}/${p.sid}`;
     case "file":
       return `file:${p.mid}:${p.path}${p.readOnly ? ":ro" : ""}`;
     case "link":
       return `link:${p.manager ?? ""}:${p.url}`;
     case "task":
-      return `task:${p.todo}`;
+      return `task:${p.manager ?? ""}:${p.todo}`;
     case "conversation-tasks":
       return `conversation-tasks:${p.manager}:${p.mid}/${p.sid}`;
     case "usage":
       return "usage";
     case "inbox-chat":
       return `inbox-chat:${p.key}`;
+    case "card-details":
+      return `card-details:${p.key}`;
+    case "screen":
+      return `screen:${p.mid}`;
+    case "extension":
+      return `extension:${p.manager ?? ""}:${p.extension}/${p.ui}`;
   }
 }
 
@@ -185,13 +253,49 @@ const sub = (l: () => void) => {
 };
 const emit = () => listeners.forEach((l) => l());
 
+/** Calls `l` whenever the open panel or the back stack changes; returns the unsubscribe. */
+export const subscribePanel = sub;
+
+let sidePanelPreloader: (() => void) | null = null;
+
+/** Register the SidePanel chunk preloader from the host without pulling SidePanel into the startup bundle. */
+export function registerSidePanelPreloader(fn: () => void) {
+  sidePanelPreloader = fn;
+  return () => {
+    if (sidePanelPreloader === fn) sidePanelPreloader = null;
+  };
+}
+
+/** Warm the SidePanel chunk on user intent (hover, focus, or panel open). */
+export function preloadSidePanel() {
+  sidePanelPreloader?.();
+}
+
+// The side-question action warms both the side panel and the side-question panel together. The chunk owner registers
+// the pair so chat content can request the warm-up without importing the protected chunk module.
+let sideQuestionPreloader: (() => unknown) | null = null;
+
+export function registerSideQuestionPreloader(fn: () => unknown) {
+  sideQuestionPreloader = fn;
+  return () => {
+    if (sideQuestionPreloader === fn) sideQuestionPreloader = null;
+  };
+}
+
+/** Warm the side panel plus the side-question panel chunks on user intent. */
+export function preloadSideQuestionPanels(): unknown {
+  return sideQuestionPreloader?.();
+}
+
 export function openPanel(p: Panel | null, options?: OpenPanelOptions) {
+  if (p) preloadSidePanel();
+  pendingVideo = p?.kind === "file" && options?.playVideo ? p : null;
   // a subagent's conversation is not opened (#5030): its parent's chat, at the subagent's card
   if (p?.kind === "agent") p = { ...p, sid: followSubagentLink(p.mid, p.sid) };
   // what had the focus when the panel opened (its header button): closing gives the focus back to it (#5155). Called
   // from the click, before the panel renders, so it is never something inside the panel; a panel replacing another keeps
   // the first one's, except an overview detail, which returns to the overview row that opened it.
-  if (p && (!current || ((p.kind === "background" || p.kind === "subagent") && p.from === "overview")))
+  if (p && (!current || (!options?.replace && (p.kind === "background" || p.kind === "subagent") && p.from === "overview")))
     opener = typeof document === "undefined" ? null : document.activeElement;
   if (!p) {
     history = [];
@@ -226,12 +330,21 @@ export function clearPanelHistory() {
   emit();
 }
 
+export function releaseExtensionConversation(conversation: ExtensionConversation) {
+  if (current?.kind === "extension-conversation" && current.conversation === conversation) return closePanel();
+  const remaining = history.filter((panel) => panel.kind !== "extension-conversation" || panel.conversation !== conversation);
+  if (remaining.length === history.length) return;
+  history = remaining;
+  emit();
+}
+
 /** Pops the top panel from the back stack into `current`; if the stack is empty, closes the panel. */
 export function popPanel(): boolean {
   if (!history.length) {
     if (current) closePanel();
     return false;
   }
+  pendingVideo = null;
   current = history[history.length - 1];
   history = history.slice(0, -1);
   setTracking(true);
@@ -265,9 +378,25 @@ export function togglePanel(p: Panel) {
   const c = current;
   const sameKind = c && c.kind === p.kind && (
     c.kind === "usage"
-    || ("mid" in c && "mid" in p && c.mid === p.mid && ("sid" in c && "sid" in p ? c.sid === p.sid : true))
+    || (c.kind === "extension" && panelTargetKey(c) === panelTargetKey(p))
+    || (
+      "mid" in c && "mid" in p && c.mid === p.mid
+      && ("sid" in c && "sid" in p ? c.sid === p.sid : true)
+      && (c.kind === "message" && p.kind === "message" ? c.id === p.id : true)
+    )
   );
   openPanel(sameKind ? null : p, { push: false });
+}
+
+/** Opens (or, when it is the one open, closes) an extension's side panel page beside the current page
+ *  (docs/extensions/extensions.md "Side panel pages"). */
+export function toggleExtensionPanel(extension: string, ui: string, manager?: string) {
+  togglePanel({ kind: "extension", extension, ui, ...(manager ? { manager } : {}) });
+}
+
+/** Whether the panel open now is extension `extension`'s side panel page `ui`. */
+export function isExtensionPanel(p: Panel | null, extension: string, ui: string): boolean {
+  return p?.kind === "extension" && p.extension === extension && p.ui === ui;
 }
 
 export function usePanel(): Panel | null {
@@ -276,4 +405,24 @@ export function usePanel(): Panel | null {
 
 export function usePanelCanGoBack(): boolean {
   return useSyncExternalStore(sub, canGoBack, canGoBack);
+}
+
+let hosts = 0;
+const hosted = () => hosts > 0;
+
+/** The page draws the side panel (App's SidePanelHost), so a card can hand its Details to it (views/chat/CardDetails.tsx);
+ *  where nothing does (a card drawn on its own), a card shows them in a sheet instead. */
+export function useSidePanelHost() {
+  useEffect(() => {
+    hosts += 1;
+    emit();
+    return () => {
+      hosts -= 1;
+      emit();
+    };
+  }, []);
+}
+
+export function useSidePanelHosted(): boolean {
+  return useSyncExternalStore(sub, hosted, hosted);
 }

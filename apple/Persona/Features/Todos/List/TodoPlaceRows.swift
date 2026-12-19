@@ -152,8 +152,9 @@ struct TodoPlacesFold: View {
         .accessibilityIdentifier("sidebar-todos-fold")
     }
 
+    /// The To-dos row opens its page: its fold is the in-place ⌄ / ⌃ (3.10.1).
     private var glyph: some View {
-        ThemedIcon(folded ? Theme.Icon.expand : Theme.Icon.collapse)
+        DisclosureChevron(open: !folded, style: .besideNavigation)
             .font(Theme.Font.labelStrong).foregroundStyle(.tertiary)
     }
 }

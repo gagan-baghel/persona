@@ -38,7 +38,8 @@ final class InboxSourceCollapsedTests: XCTestCase {
         openDetail(Self.chatItem)
         let toggle = sourceToggle()
         requireHittable(toggle, "View original on the collapsed chat detail")
-        assertLabel("看原文", on: toggle, "the collapsed chat source toggle")
+        assertLabel("原文", on: toggle, "the collapsed chat source toggle")
+        assertValue("已折叠", on: toggle, "the collapsed chat source toggle")
         XCTAssertFalse(app.textFields["lark.box"].exists, "the chat reader was built before View original")
 
         sleep(2)
@@ -50,7 +51,8 @@ final class InboxSourceCollapsedTests: XCTestCase {
                       "View original did not build the chat reader:\n\(app.debugDescription)")
         let reports = try waitForReports(after: baseline, fetch: chatReadReports)
         XCTAssertGreaterThan(reports.count, baseline, "View original did not report the \(Self.chatFeed) chat as read")
-        assertLabel("收起", on: toggle, "the expanded chat source toggle")
+        assertLabel("原文", on: toggle, "the expanded chat source toggle")
+        assertValue("已展开", on: toggle, "the expanded chat source toggle")
     }
 
     @MainActor func testMailDetailReportsSeenOnlyAfterViewOriginal() throws {
@@ -66,7 +68,8 @@ final class InboxSourceCollapsedTests: XCTestCase {
         openDetail(Self.mailItem)
         let toggle = sourceToggle()
         requireHittable(toggle, "View original on the collapsed mail detail")
-        assertLabel("看原文", on: toggle, "the collapsed mail source toggle")
+        assertLabel("原文", on: toggle, "the collapsed mail source toggle")
+        assertValue("已折叠", on: toggle, "the collapsed mail source toggle")
         let body = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "议程见附件，有问题随时说")).firstMatch
         XCTAssertFalse(body.exists, "the mail reader was built before View original")
 
@@ -79,7 +82,8 @@ final class InboxSourceCollapsedTests: XCTestCase {
         let reports = try waitForReports(after: baseline, fetch: mailSeenReports)
         XCTAssertGreaterThan(reports.count, baseline,
                              "View original did not report mail UID \(Self.mailUID) as seen")
-        assertLabel("收起", on: toggle, "the expanded mail source toggle")
+        assertLabel("原文", on: toggle, "the expanded mail source toggle")
+        assertValue("已展开", on: toggle, "the expanded mail source toggle")
     }
 
     @MainActor private func openDetail(_ item: String) {
@@ -109,6 +113,14 @@ final class InboxSourceCollapsedTests: XCTestCase {
         let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
         let met = XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
         XCTAssertTrue(met, "\(what) is not on screen:\n\(app.debugDescription)")
+    }
+
+    /// The fold says Original either way (3.10.1, #23900); whether it is open is its value.
+    @MainActor private func assertValue(_ value: String, on element: XCUIElement, _ what: String,
+                                        timeout: TimeInterval = 5) {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: element)
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation], timeout: timeout), .completed,
+                       "\(what) is not \(value): \(String(describing: element.value))")
     }
 
     @MainActor private func assertLabel(_ label: String, on element: XCUIElement, _ what: String,

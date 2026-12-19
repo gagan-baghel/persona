@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -5,30 +7,17 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The `brief` item of a routine's conversation (modules/briefing/feed.go): the apps' copy of the card, written whether or not the
+// The `brief` item of a routine's conversation (briefingadapt/feed.go): the apps' copy of the card, written whether or not the
 // Lark bot is on.
-
-func (e *briefRunEnv) briefItems() []FeedItem {
-	e.t.Helper()
-	items, _, err := e.s.feed(context.Background(), e.sess.SessionID, time.Time{})
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	var out []FeedItem
-	for _, it := range items {
-		if it.Kind == feedBrief {
-			out = append(out, it)
-		}
-	}
-	return out
-}
 
 // With the Lark bot's switches off the routine still writes its facts into its conversation: the same rows as the card has,
 // no Lark card sent. (The task to verify is planted with a card; a card-less ask is in acceptance_cardless_test.go.)
@@ -161,13 +150,13 @@ func TestBriefAcceptRoute(t *testing.T) {
 func TestBriefRetryAddsNoSecondItem(t *testing.T) {
 	e := newBriefRunEnv(t, true)
 	task, _ := taskByID(e.s, "morning")
-	if _, err := e.s.runTask(task, time.Now(), time.Now(), false, true); err != nil {
+	if _, err := e.s.schedule().RunTask(task, time.Now(), time.Now(), false, true); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(e.briefItems()); n != 1 {
 		t.Fatalf("%d items after the retry, want 1", n)
 	}
-	if _, err := e.s.runTask(task, time.Now(), time.Now(), false, false); err != nil {
+	if _, err := e.s.schedule().RunTask(task, time.Now(), time.Now(), false, false); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(e.briefItems()); n != 2 {
@@ -186,5 +175,103 @@ func TestBriefAcceptAfterARestart(t *testing.T) {
 	e.s.accept.loaded, e.s.accept.asks = false, nil
 	if ok, _ := e.s.acceptReviewRound(context.Background(), "todo_v1", asked.Format(timeKeyLayout)); !ok.taken {
 		t.Fatal("the button of the round that waits was refused before the asks were read")
+	}
+}
+
+func TestBriefFeedReadsCurrentAcceptanceRounds(t *testing.T) {
+	s, _ := newTaskService(t)
+	ctx := t.Context()
+	old := time.Now().UTC().Add(-7 * 24 * time.Hour)
+	closed := old.Add(24 * time.Hour)
+	fresh := closed.Add(time.Nanosecond)
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.todos.mu.Lock()
+	s.todos.todos = map[string]*Todo{
+		"closed":    {ID: "closed", DoneAt: &closed},
+		"again":     {ID: "again", ReopenedAt: &closed},
+		"reopened":  {ID: "reopened", ReopenedAt: &closed},
+		"accepted":  {ID: "accepted"},
+		"automatic": {ID: "automatic", DoneAt: &closed, DoneBy: db.DoneByAuto},
+		"retry":     {ID: "retry", Supervision: &Supervision{State: reviewUserCheck, Reviews: []TaskReview{{At: old, Verdict: reviewAccepted, UserCheck: true}}}},
+	}
+	// An old closed task, including one that still has a verification ask, can fall
+	// outside the actual list the web reads when the page opens.
+	for i := range 50 {
+		id := "recent-" + strconv.Itoa(i)
+		s.todos.todos[id] = &Todo{ID: id, CreatedAt: fresh, DoneAt: &fresh}
+	}
+	s.todos.mu.Unlock()
+	s.accept.mu.Lock()
+	s.accept.loaded = true
+	s.accept.asks = map[string]*acceptAsk{
+		"closed": {AskedAt: old}, "again": {AskedAt: fresh}, "reopened": {AskedAt: old},
+		"accepted": {AskedAt: old, AcceptedAt: closed}, "automatic": {AskedAt: old},
+		"retry": {AskedAt: old, AcceptedAt: closed},
+	}
+	s.accept.mu.Unlock()
+	page, _ := todoPageGet(t, s, "?closed_limit=50")
+	if len(page.Todos) < 50 {
+		t.Fatalf("bounded list has only %d rows", len(page.Todos))
+	}
+	for _, todo := range page.Todos {
+		if todo.ID == "closed" || todo.ID == "automatic" {
+			t.Fatalf("unexpected historical row %s in bounded list", todo.ID)
+		}
+	}
+	type round struct {
+		ID    string    `json:"id"`
+		At    time.Time `json:"asked_at"`
+		Extra string    `json:"extra"`
+	}
+	rows := []round{{"closed", old, "kept"}, {"again", old, "kept"}, {"again", fresh, "kept"},
+		{"reopened", old, "kept"}, {"accepted", old, "kept"}, {"automatic", old, "kept"},
+		{"retry", old, "kept"}, {"deleted", old, "kept"}}
+	saved, err := s.appendFeedAt(ctx, "brief-chat", feedBrief, "routine", map[string]any{"accept": rows, "future": true}, closed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"", "?paginate=1"} {
+		code, response := inboxCall(t, s, "GET", "/api/v1/assistant/conversations/brief-chat/feed"+query, "")
+		items := pageItems(t, response)
+		if code != http.StatusOK || len(items) != 1 {
+			t.Fatalf("feed%s: %d, %v", query, code, items)
+		}
+		var got struct {
+			Accept []struct {
+				round
+				Handled bool `json:"handled"`
+			}
+			Future bool
+		}
+		if err := json.Unmarshal(items[0].Body, &got); err != nil {
+			t.Fatal(err)
+		}
+		if !got.Future || len(got.Accept) != len(rows) {
+			t.Fatalf("incomplete brief: %s", items[0].Body)
+		}
+		for i, handled := range []bool{true, true, false, true, true, false, false, true} {
+			if got.Accept[i].Handled != handled || got.Accept[i].round != rows[i] {
+				t.Errorf("feed%s row %d: %+v, want %+v handled=%t", query, i, got.Accept[i], rows[i], handled)
+			}
+		}
+	}
+	raw, err := s.rawFeed(ctx, "brief-chat", time.Time{})
+	if err != nil || len(raw) != 1 || string(raw[0].Body) != string(saved.Body) || strings.Contains(string(raw[0].Body), `"handled"`) {
+		t.Fatalf("stored brief changed: %+v, %v", raw, err)
+	}
+}
+
+func TestBriefFeedUnreadableAcceptanceIsRetryable(t *testing.T) {
+	s, _, st := modelService(t)
+	st.failing(true)
+	item := FeedItem{Kind: feedBrief, Body: json.RawMessage(`{"accept":[{"id":"example","asked_at":"2026-01-01T08:00:00Z"}]}`)}
+	if got := s.presentFeedItem(t.Context(), item, nil); string(got.Body) != string(item.Body) {
+		t.Fatalf("unreadable book settled a row: %s", got.Body)
+	}
+	st.failing(false)
+	if got := s.presentFeedItem(t.Context(), item, nil); !strings.Contains(string(got.Body), `"handled":true`) {
+		t.Fatalf("readable book without this round: %s", got.Body)
 	}
 }

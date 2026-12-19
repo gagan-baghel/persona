@@ -200,12 +200,17 @@ enum ExtensionSignIn {
     static func isQR(_ p: ConnectorPrompt) -> Bool { p.kind == "qr" && !(p.qr?.rows.isEmpty ?? true) }
     /// A page to open (and maybe a code to enter there).
     static func isDeviceCode(_ p: ConnectorPrompt) -> Bool { p.kind == "device_code" && link(p) != nil }
+    static func isOAuth(_ p: ConnectorPrompt) -> Bool {
+        if p.isOAuth2 { return true }
+        guard p.kind == "loopback_oauth", let state = p.state, !state.isEmpty, let url = link(p) else { return false }
+        return url.scheme?.lowercased() == "https" && url.user == nil && url.host != nil
+    }
     /// Fields to fill.
     static func isForm(_ p: ConnectorPrompt) -> Bool { (p.kind ?? "").isEmpty && !(p.fields ?? []).isEmpty }
     /// The step is asked again on its own until the user has acted somewhere else.
-    static func polls(_ p: ConnectorPrompt) -> Bool { isQR(p) || isDeviceCode(p) }
+    static func polls(_ p: ConnectorPrompt) -> Bool { isQR(p) || isDeviceCode(p) || isOAuth(p) }
     /// A kind this app does not know, or one that came without what it needs.
-    static func cannotDraw(_ p: ConnectorPrompt) -> Bool { !isQR(p) && !isDeviceCode(p) && !isForm(p) }
+    static func cannotDraw(_ p: ConnectorPrompt) -> Bool { !isQR(p) && !isDeviceCode(p) && !isForm(p) && !isOAuth(p) }
     /// The step's link: opened on this device (a Feishu link opens Feishu on the iPhone).
     static func link(_ p: ConnectorPrompt) -> URL? {
         guard let s = p.url, let url = URL(string: s), let scheme = url.scheme?.lowercased(), !scheme.isEmpty,

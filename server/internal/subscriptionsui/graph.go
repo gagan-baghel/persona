@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/subscriptions"
 )
@@ -50,8 +51,9 @@ type GraphSource struct {
 	Icon  string `json:"icon"`
 	Color string `json:"color"`
 	// Line and Badge are its row's subtitle and badge in the list.
-	Line  string      `json:"line"`
-	Badge *wire.Badge `json:"badge,omitempty"`
+	Line       string                     `json:"line"`
+	Badge      *wire.Badge                `json:"badge,omitempty"`
+	SyncHealth []connectorwire.SyncHealth `json:"sync_health,omitempty"`
 	// Reading: it reads now without a problem. Not signed in, failing, waiting for a new recipe or not connected is
 	// not reading; being slowed down by its service is.
 	Reading bool `json:"reading"`
@@ -116,6 +118,9 @@ func DrawGraph(ctx context.Context, svc Service, env Env) (Graph, error) {
 		src := GraphSource{ID: "s." + s.ID, Kind: "subscription", Name: s.Label, Icon: p.icon(s.Icon), Color: colorFor(s.Connector + "/" + s.Source),
 			Line: p.stateLine(s), Badge: p.stateBadge(s.State), To: to, State: state{P: pageSource, ID: s.ID}.String(),
 			Reading: s.State == subscriptions.StateOK || s.State == subscriptions.StateRateLimited}
+		if health := s.SyncHealth(); health != nil {
+			src.SyncHealth = []connectorwire.SyncHealth{*health}
+		}
 		if b, where := p.native(s.Service); where != "" {
 			if src.Badge == nil {
 				src.Badge = badge(p.t("badge.maybe_duplicate"), "caution")
@@ -152,7 +157,7 @@ func DrawGraph(ctx context.Context, svc Service, env Env) (Graph, error) {
 		}
 		src := GraphSource{ID: r.Key, Kind: "builtin", Name: b.Name, Icon: r.Icon, Color: r.IconColor, Line: r.Subtitle, Badge: r.Badge,
 			Reading: p.builtinTrouble(b) == "" && b.Status != "starting", To: to, State: state{P: pageBuiltin, C: b.ID}.String(),
-			Read: read(how)}
+			Read: read(how), SyncHealth: b.SyncHealth}
 		for _, d := range p.duplicates(b.ID, subs) {
 			src.Duplicates = append(src.Duplicates, "s."+d.ID)
 		}

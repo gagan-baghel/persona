@@ -150,4 +150,48 @@ describe("DiscoveredToolsCard", () => {
     await flush();
     expect(host.textContent).toContain(t("execution.discovered_empty"));
   });
+
+  it("hides core auto-enabled cursor entries while keeping external tools toggleable", async () => {
+    const state: DiscoveredToolsResponse = {
+      version: 1,
+      entries: [],
+      tools: [],
+      machines: [
+        {
+          machine: "box-1",
+          name: "Office Mac",
+          online: true,
+          tools: [
+            {
+              key: "shell:zshrc:cursor",
+              machine: "box-1",
+              machine_name: "Office Mac",
+              online: true,
+              launcher: "cursor",
+              display_name: "Cursor",
+              agent: "cursor",
+              source: "zshrc",
+              source_kind: "shell_path",
+              enabled: false,
+            },
+            {
+              key: "shell:zshrc:pi",
+              machine: "box-1",
+              machine_name: "Office Mac",
+              online: true,
+              launcher: "pi",
+              source: "zshrc",
+              source_kind: "shell_path",
+              enabled: false,
+            },
+          ],
+        },
+      ],
+    };
+    vi.stubGlobal("fetch", vi.fn(async () => json(state)));
+    await act(async () => root.render(<DiscoveredToolsCard />));
+    await flush();
+    expect(host.querySelector('[data-discovered-tool="box-1:cursor"]')).toBeNull();
+    expect(host.querySelector('[data-discovered-tool="box-1:pi"]')).not.toBeNull();
+  });
 });

@@ -1,7 +1,7 @@
 {
   "space_linked": "Added to the to-do \"{title}\"",
   "session_linked": "Linked to the to-do \"{title}\"",
-  "space_unsupported": "This hub can't add a whole project to a to-do",
+  "space_unsupported": "This Persona server can't add a whole project to a to-do",
   "space_link_failed": "Couldn't add to the to-do: {error}",
   "session_link_failed": "Couldn't link: {error}",
   "space_unlinked": "Removed from the to-do",
@@ -10,7 +10,7 @@
   "session_unlink_failed": "Couldn't unlink: {error}",
   "space_created_linked": "Created the to-do \"{title}\" and added this",
   "session_created_linked": "Created the to-do \"{title}\" and linked this",
-  "created_space_unsupported": "To-do created, but this hub can't add a whole project: {error}",
+  "created_space_unsupported": "To-do created, but this Persona server can't add a whole project: {error}",
   "created_space_link_failed": "To-do created, but couldn't add to it: {error}",
   "created_session_link_failed": "To-do created, but couldn't link: {error}",
   "create_failed": "Couldn't create: {error}",

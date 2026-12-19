@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -11,20 +12,20 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/pushrefuse"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// The manager while the hub is away (docs/operations/hub-restart.md "The manager while the hub is away"): it goes on with its
-// own work, and the pushes and the apps' live updates it decides on are kept in its database (manager_outbox) instead
-// of lost, and handed to the hub in order once it is back (manager.outbox), after it reported its state on the new
-// connection. What the hub shows of the manager (the snapshot, the lists, the cards) is reported whole on every
-// connection anyway and is not kept here.
+// The manager outbox keeps pushes and live app updates while the hub is away (docs/operations/hub-restart.md).
+// On reconnect the manager reports its snapshot, lists and cards afresh, then hands over queued items in order.
 
 // OutboxStore keeps the outbox (db.DB); nil: nothing is kept while the hub is away (tests, a manager without one).
 type OutboxStore interface {
 	OutboxAdd(ctx context.Context, it db.OutboxItem, keep int, staleBefore time.Time) error
-	OutboxItems(ctx context.Context, limit int) ([]db.OutboxItem, error)
+	OutboxItemsAfter(ctx context.Context, after int64, limit int) ([]db.OutboxItem, error)
 	OutboxCount(ctx context.Context) (int, error)
 	OutboxDone(ctx context.Context, ids []string) error
 }
@@ -47,10 +48,8 @@ var (
 	// start a new stream and load everything again (docs/operations/hub-restart.md "Event resume": the hand-over is taken for 10
 	// minutes), and an old update arriving after that would only take them back.
 	broadcastKeep = 10 * time.Minute
-	// outboxRetry is how long the outbox waits after a hand-over that failed with the hub connected.
-	outboxRetry = 5 * time.Second
-	// outboxWrite bounds keeping one item: a database that does not answer does not hold the caller.
-	outboxWrite = 5 * time.Second
+	outboxRetry   = 5 * time.Second
+	outboxWrite   = 5 * time.Second
 )
 
 // outbox is BusHub's part of it.
@@ -108,17 +107,9 @@ func (b *BusHub) reportedNow() <-chan struct{} {
 	return r.done
 }
 
-// answered: err is the hub's own answer about it (a coded refusal): sending it again would get the same. Anything
-// else (the bus down or going down, a call that timed out, a write that failed, a connection the hub no longer takes
-// calls on) may not have reached the hub, or not been looked at.
-func answered(err error) bool {
-	var re *rpc.Error
-	if errors.As(err, &re) {
-		return re.Code != bus.CodeStaleConnection
-	}
-	var ce *codedError
-	return errors.As(err, &ce)
-}
+// answered recognizes a final hub refusal. Connection failures and timeouts leave delivery uncertain. The
+// classification lives in the neutral pushrefuse leaf so the recording module calls it directly.
+func answered(err error) bool { return pushrefuse.Answered(err) }
 
 // keep puts it in the outbox; false when it could not (the caller then reports the error it had). A body that is
 // not JSON is not kept: it could never be handed over, and would hold everything behind it.
@@ -140,18 +131,32 @@ func (b *BusHub) keep(ctx context.Context, id, kind string, body []byte) bool {
 		return false
 	}
 	o.waiting.Add(1)
+	b.wakeOutbox()
+	return true
+}
+
+func (b *BusHub) wakeOutbox() {
+	o := b.out
 	select {
 	case o.kick <- struct{}{}:
 	default:
 	}
-	return true
+}
+
+// refreshOutboxCount includes pushes committed with their source settings.
+// Ordinary concurrent enqueues increment waiting separately.
+func (b *BusHub) refreshOutboxCount(ctx context.Context) {
+	o := b.out
+	seen := o.waiting.Load()
+	if n, err := o.store.OutboxCount(ctx); err == nil {
+		o.waiting.CompareAndSwap(seen, int64(n))
+	}
 }
 
 // queued: new items go behind kept ones (or the hub is away).
 func (b *BusHub) queued() bool { return b.out.waiting.Load() > 0 || !b.Connected() }
 
-// sendPush is notify.request, kept in the outbox while the hub is away (or while older ones wait there), and when the
-// call may not have reached it: the hub takes each notification id once. A kept push answers Queued.
+// sendPush queues notify.request behind older items, while disconnected, or after an unconfirmed delivery.
 func (b *BusHub) sendPush(ctx context.Context, p NotifyRequest) (NotifyResult, error) {
 	o, id := b.out, p.Notification.ID
 	var raw []byte
@@ -161,7 +166,15 @@ func (b *BusHub) sendPush(ctx context.Context, p NotifyRequest) (NotifyResult, e
 	if raw != nil && b.queued() && b.keep(ctx, id, outboxPush, raw) {
 		return NotifyResult{OK: true, Queued: true}, nil
 	}
-	res, err := buswire.Call(ctx, b.client, assistantwire.NotifyMethod, p)
+	var res NotifyResult
+	err := bus.ErrOffline
+	if peer := b.client.Peer(); peer != nil {
+		var send bool // p is this call's copy: a refused notice is dropped with it
+		if p.Notification, send = p.Notification.ForQuestionPreviewHub(b.helloNow(), time.Now(), b.service().pendingIx, i18n.PrivateCardReminder); !send {
+			return NotifyResult{}, errNotPending
+		}
+		res, err = buswire.Call(ctx, peer, assistantwire.NotifyMethod, p)
+	}
 	err = busError(err)
 	if err != nil && !answered(err) && raw != nil && b.keep(ctx, id, outboxPush, raw) {
 		return NotifyResult{OK: true, Queued: true}, nil
@@ -195,9 +208,7 @@ func (b *BusHub) runOutbox(ctx context.Context) {
 	if o == nil {
 		return
 	}
-	if n, err := o.store.OutboxCount(ctx); err == nil { // left by an earlier run of this manager
-		o.waiting.Add(int64(n))
-	}
+	b.refreshOutboxCount(ctx) // include items left by an earlier manager
 	for {
 		if b.client.Wait(ctx) != nil {
 			return
@@ -238,32 +249,69 @@ func (b *BusHub) down() <-chan struct{} {
 	return c
 }
 
-// handOver sends what the outbox has, oldest first, until it is empty or the hub cannot take it now.
+// handOver sends oldest first and keeps the delivery on the connection whose handshake it reads.
 func (b *BusHub) handOver(ctx context.Context) error {
-	o := b.out
+	o, peer := b.out, b.client.Peer()
+	if peer == nil {
+		return bus.ErrOffline
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	var after int64
+	var syncErr error
 	for {
 		seen := o.waiting.Load() // before the read: one kept after it counts, and is not lost by the reset below
-		items, err := o.store.OutboxItems(ctx, outboxBatch)
+		items, err := o.store.OutboxItemsAfter(ctx, after, outboxBatch)
 		if err != nil {
 			return err
 		}
 		if len(items) == 0 {
+			if syncErr != nil {
+				return syncErr
+			}
 			o.waiting.CompareAndSwap(seen, 0)
 			return nil
 		}
 		now := time.Now()
 		var send []assistantwire.OutboxItem
 		var stale []string
+		var validSync map[string]bool
 		size := 0
 		for _, it := range items {
-			w := assistantwire.OutboxItem{ID: it.ID, At: it.CreatedAt}
+			if size+len(it.Body) > outboxBatchBytes && len(send) > 0 {
+				break // this item starts the next page
+			}
+			after = it.Seq
 			keepFor := pushKeep
+			if it.Kind == outboxBroadcast {
+				keepFor = broadcastKeep
+			}
+			if now.Sub(it.CreatedAt) > keepFor {
+				stale = append(stale, it.ID)
+				continue
+			}
+			w := assistantwire.OutboxItem{ID: it.ID, At: it.CreatedAt}
 			switch it.Kind {
 			case outboxPush:
 				var n Notification
 				if json.Unmarshal(it.Body, &n) != nil {
+					stale = append(stale, it.ID)
+					continue
+				}
+				if strings.HasPrefix(it.ID, connectorwire.SyncNoticePrefix) {
+					if validSync == nil && syncErr == nil {
+						validSync, syncErr = b.activeSourceSyncNotices(ctx, now)
+					}
+					if syncErr != nil {
+						continue
+					}
+					if !validSync[it.ID] {
+						stale = append(stale, it.ID)
+						continue
+					}
+				}
+				n, deliver := n.ForQuestionPreviewHub(b.helloNow(), now, b.service().pendingIx, i18n.PrivateCardReminder)
+				if !deliver {
 					stale = append(stale, it.ID)
 					continue
 				}
@@ -275,22 +323,17 @@ func (b *BusHub) handOver(ctx context.Context) error {
 					stale = append(stale, it.ID)
 					continue
 				}
-				w.Message, keepFor = json.RawMessage(it.Body), broadcastKeep
+				w.Message = json.RawMessage(it.Body)
 			}
-			if now.Sub(it.CreatedAt) > keepFor {
-				stale = append(stale, it.ID)
-				continue
-			}
-			if size += len(it.Body); size > outboxBatchBytes && len(send) > 0 {
-				break // the rest in the next batch
-			}
+			size += len(it.Body)
 			send = append(send, w)
 		}
-		done, err := b.deliverOutbox(ctx, send)
+		done, err := b.deliverOutbox(ctx, peer, send)
 		if err := o.store.OutboxDone(ctx, append(stale, done...)); err != nil {
 			return err
 		}
-		o.waiting.Add(-int64(len(stale) + len(done)))
+		for current := o.waiting.Load(); !o.waiting.CompareAndSwap(current, max(0, current-int64(len(stale)+len(done)))); current = o.waiting.Load() {
+		}
 		if err != nil {
 			return err
 		}
@@ -324,14 +367,11 @@ func (b *BusHub) deletedBroadcast(ctx context.Context, raw []byte) (bool, error)
 
 // deliverOutbox hands items to the hub: in one manager.outbox, or one by one to a hub from before it. It returns the
 // ids the hub took.
-func (b *BusHub) deliverOutbox(ctx context.Context, items []assistantwire.OutboxItem) ([]string, error) {
+func (b *BusHub) deliverOutbox(ctx context.Context, peer *rpc.Peer, items []assistantwire.OutboxItem) ([]string, error) {
 	if len(items) == 0 {
 		return nil, nil
 	}
-	o, peer := b.out, b.client.Peer()
-	if peer == nil {
-		return nil, bus.ErrOffline
-	}
+	o := b.out
 	if o.legacy.Load() != peer {
 		res, err := buswire.Call(ctx, peer, assistantwire.OutboxMethod, assistantwire.Outbox{Items: items})
 		var re *rpc.Error
@@ -358,4 +398,28 @@ func (b *BusHub) deliverOutbox(ctx context.Context, items []assistantwire.Outbox
 		done = append(done, it.ID)
 	}
 	return done, nil
+}
+
+// activeSourceSyncNotices validates the receipt against the active incident. A
+// read error keeps the batch for retry. Missing or recovered incidents cancel it.
+func (b *BusHub) activeSourceSyncNotices(ctx context.Context, now time.Time) (map[string]bool, error) {
+	valid := make(map[string]bool)
+	s := b.service()
+	if s == nil {
+		return nil, errors.New("assistant not yet ready to recheck source sync")
+	}
+	reader, ok := s.ext.(sourceSyncReader)
+	if !ok {
+		return valid, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, outboxWrite)
+	defer cancel()
+	incidents, err := reader.SourceSyncIncidents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range connectorwire.SyncNotices(incidents, now, false) {
+		valid[n.ID()] = true
+	}
+	return valid, nil
 }

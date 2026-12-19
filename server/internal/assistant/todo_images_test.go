@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -15,56 +17,6 @@ import (
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// A to-do's pictures (#11084) use the existing image input ({id,mime,data}) and private media-read contract. The
-// response carries metadata and a manager-relative URL, never the bytes or a machine-local path in every list row.
-type todoImageView struct {
-	ID     string `json:"id"`
-	Mime   string `json:"mime"`
-	Width  int    `json:"width"`
-	Height int    `json:"height"`
-	URL    string `json:"url"`
-	Data   string `json:"data"`
-	Path   string `json:"path"`
-}
-
-type todoWithImages struct {
-	ID     string          `json:"id"`
-	Title  string          `json:"title"`
-	Notes  string          `json:"notes"`
-	Images []todoImageView `json:"images"`
-}
-
-func todoImageInput(id, mime, data string) map[string]any {
-	return map[string]any{"id": id, "mime": mime, "data": data}
-}
-
-func postTodoImages(t *testing.T, e *todoEnv, role, op string, body any) *httptest.ResponseRecorder {
-	t.Helper()
-	raw, err := json.Marshal(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/todos", bytes.NewReader(raw))
-	if role != "" {
-		r.Header.Set(RoleHeader, role)
-	}
-	if op != "" {
-		r.Header.Set("X-Persona-Op-Id", op)
-	}
-	w := httptest.NewRecorder()
-	e.s.ServeHTTP(w, r)
-	return w
-}
-
-func decodeTodoWithImages(t *testing.T, raw []byte) todoWithImages {
-	t.Helper()
-	var out struct{ Todo todoWithImages }
-	if err := json.Unmarshal(raw, &out); err != nil {
-		t.Fatalf("decode to-do: %v: %s", err, raw)
-	}
-	return out.Todo
-}
 
 func getTodoWithImages(t *testing.T, e *todoEnv, id string) todoWithImages {
 	t.Helper()
@@ -246,11 +198,7 @@ func TestTodoImageCreateReadOnlyCreatesNothing(t *testing.T) {
 // Repository-enabled creation uses the same image contract and the same atomic write as ordinary creation. A bad
 // association cannot leave a to-do whose pictures need later reconciliation; a good one survives a manager restart.
 func TestTodoRepositoryImagesCreateAtomically(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	s, _ := repositoryService(t, database)
 	w := placeDo(s, "", http.MethodPost, repoBase, `{"url":"https://github.com/example/web"}`)
 	var saved struct{ Repository RepositoryBinding }

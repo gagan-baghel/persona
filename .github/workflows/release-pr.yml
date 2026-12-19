@@ -94,10 +94,12 @@ jobs:
           if [[ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["title"])' "$PR_JSON")" == *-beta.* ]]; then channel=beta; fi
           printf 'channel=%s\n' "$channel" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
+        if: steps.source.outputs.number != '0'
         with:
           # A PR's proposed merge result, not its possibly stale head or an arbitrary branch.
           ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
           fetch-depth: 0
+          filter: blob:none # resolve-target checks ancestry in the merge result.
           persist-credentials: false
       - name: Verify PR authorization and create the immutable-source plan
         id: plan
@@ -184,11 +186,13 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.commit }}
           fetch-depth: 0
+          filter: blob:none # Release versioning and manifests use tags and commit history.
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: server/go.mod
           cache: true
+          cache-dependency-path: server/go.sum
       - uses: actions/setup-node@v4
         with:
           node-version-file: web/.nvmrc
@@ -210,7 +214,8 @@ jobs:
           RUSTUP_TOOLCHAIN: '1.98.0'
           PERSONA_RELEASE_BUILD: ${{ needs.plan.outputs.build }}
           # The hosted TypeScript project needs more than Node's default 2 GB; keep the first-screen budget unchanged.
-          NODE_OPTIONS: '--max-old-space-size=4096'
+          # 8192 MB after the December typed-web wave outgrew 4096 (beta.2 run 47659820187, #24594).
+          NODE_OPTIONS: '--max-old-space-size=8192'
         run: scripts/release/publish.sh
       - name: Bind the verified downloads to the release plan
         run: |
@@ -256,11 +261,18 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.commit }}
           fetch-depth: 0
+          filter: blob:none # Android versionCode uses the full first-parent count.
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle.kts
+            android/gradle.properties
+            android/gradle/libs.versions.toml
+            android/gradle/wrapper/gradle-wrapper.properties
       - uses: android-actions/setup-android@v3
         with:
           # The default also installs the legacy `tools` package, which the SDK repository no longer has.
@@ -268,7 +280,13 @@ jobs:
       - name: Install the reviewed Android SDK, NDK and Rust targets
         run: |
           set -euo pipefail
-          sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0' 'platform-tools' 'ndk;29.0.14206865'
+          sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;29.0.14206865'
+          # Pin ANDROID_NDK_HOME/ROOT: the runner image exports its preinstalled
+          # NDK 27.x, which the Terminal VT build prefers over the pinned 29 (#27749).
+          NDK_ROOT="$ANDROID_HOME/ndk/29.0.14206865"
+          test -f "$NDK_ROOT/source.properties"
+          printf 'ANDROID_NDK_HOME=%s\n' "$NDK_ROOT" >> "$GITHUB_ENV"
+          printf 'ANDROID_NDK_ROOT=%s\n' "$NDK_ROOT" >> "$GITHUB_ENV"
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.98.0
           "$HOME/.cargo/bin/rustup" target add --toolchain 1.98.0 aarch64-linux-android x86_64-linux-android
           printf '%s\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
@@ -355,13 +373,14 @@ jobs:
     name: Archive and verify iPhone and Watch TestFlight
     needs: [plan, cli-web, android]
     if: needs.plan.outputs.pr != '0' && needs.plan.outputs.version != ''
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 180
     environment: persona-release
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.plan.outputs.commit }}
+          # Apple stages a separate local clone with --shared for release verification.
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@v4
@@ -372,6 +391,26 @@ jobs:
         with:
           name: release-pr-android-${{ needs.plan.outputs.pr }}-${{ needs.plan.outputs.commit }}
           path: release/downloads
+      - name: Select and verify Xcode 27 for native iPhone Duo SDK
+        run: |
+          set -euo pipefail
+          if [ -d /Applications/Xcode_27.2.app/Contents/Developer ]; then
+            DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+          else
+            DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+          fi
+          sudo xcode-select --switch "$DEVELOPER_DIR"
+          printf 'DEVELOPER_DIR=%s\n' "$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          version_output="$(DEVELOPER_DIR="$DEVELOPER_DIR" xcodebuild -version)"
+          printf '%s\n' "$version_output"
+          version="${version_output%%$'\n'*}"
+          case "$version" in
+            "Xcode 27."*) ;;
+            *)
+              echo "Expected Xcode 27.x for native iPhone Duo SDK support, got: $version" >&2
+              exit 1
+              ;;
+          esac
       - name: Install the locked Apple build tools
         run: |
           set -euo pipefail
@@ -390,6 +429,9 @@ jobs:
           PERSONA_WATCH_APP_GROUP: ${{ secrets.PERSONA_WATCH_APP_GROUP }}
           PERSONA_TESTFLIGHT_FEEDBACK_EMAIL: ${{ secrets.PERSONA_TESTFLIGHT_FEEDBACK_EMAIL }}
           PERSONA_TESTFLIGHT_EXTERNAL_JSON: ${{ secrets.PERSONA_TESTFLIGHT_EXTERNAL_JSON }}
+          # The push relay the App registers with (app.push_relay): without it the build ships an empty
+          # PersonaPushRelay and hubs without their own APNs key cannot push to it (#25892).
+          PERSONA_PUSH_RELAY: ${{ secrets.PERSONA_PUSH_RELAY }}
         run: |
           set -euo pipefail
           python3 scripts/operations/ci_release_config.py apple --directory "$RUNNER_TEMP/persona-apple"
@@ -521,7 +563,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.plan.outputs.commit }}
-          fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -604,7 +645,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.plan.outputs.merge_commit }}
-          fetch-depth: 0
           persist-credentials: false
       - name: Require every platform job to succeed before verification
         env:
@@ -709,7 +749,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.plan.outputs.commit }}
-          fetch-depth: 0
           persist-credentials: false
       - name: Squash the exact verified PR head, then require the main merge to be verified again
         env:

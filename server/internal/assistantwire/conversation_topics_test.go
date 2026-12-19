@@ -79,3 +79,24 @@ func TestConversationTopicPatchDeletionKeepsBooleanWireShape(t *testing.T) {
 		})
 	}
 }
+
+func TestConversationTopicFailureCodesValid(t *testing.T) {
+	for _, code := range []ConversationTopicFailure{
+		ConversationTopicOrganizationFailed,
+		ConversationTopicReadHistoryFailed,
+		ConversationTopicModelTruncated,
+		ConversationTopicModelError,
+		ConversationTopicInvalidSource,
+		ConversationTopicReconcileFailed,
+		ConversationTopicBoardInvalid,
+	} {
+		if !code.Valid() {
+			t.Errorf("failure code %q reported invalid", code)
+		}
+	}
+	for _, bad := range []ConversationTopicFailure{"", "unknown_failure"} {
+		if bad.Valid() {
+			t.Errorf("unexpected failure code %q reported valid", bad)
+		}
+	}
+}

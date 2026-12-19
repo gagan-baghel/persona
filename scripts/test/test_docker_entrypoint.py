@@ -4,10 +4,14 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 from compose_cli import skip_without_compose
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,7 +20,7 @@ ENTRYPOINT = DOCKER / "entrypoint.sh"
 WRAPPER = DOCKER / "personad.sh"
 COMPOSE = DOCKER / "compose.yaml"
 # Real tools the scripts use besides the stubs (the image's busybox has them all).
-TOOLS = ("mkdir", "mv", "grep", "cat")
+TOOLS = ("mkdir", "mktemp", "ln", "mv", "rm", "grep", "cat")
 
 
 def link_tools(root):
@@ -187,6 +191,81 @@ class DockerEntrypointTests(unittest.TestCase):
                 logs, text, _ = self.run_entrypoint(False, "lan", hub_json=existing)
                 self.assertEqual(text, existing)
                 self.assertNotIn("first start", logs)
+
+    def test_concurrent_first_start_seeds_hub_json_without_error(self):
+        # Cold-starting edge and hub-blue together shares ./data; every concurrent entrypoint must succeed,
+        # keep mode 0600, leave no temporary staging files, and announce creation at most once.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            home = root / "home"
+            home.mkdir()
+            write_stubs(bin_dir, {
+                "id": '#!/bin/sh\ncase "$1" in -u) echo 1000 ;; -un) echo persona ;; *) exit 1 ;; esac\n',
+                "getent": '#!/bin/sh\nexit 1\n',
+                "personad": '#!/bin/sh\nprintf "%s\\n" "$@"\n',
+            })
+            link_tools(bin_dir)
+            env = {"PATH": str(bin_dir), "HOME": str(home), "PERSONA_ADMIN_ACCESS": "lan"}
+            procs = [
+                subprocess.Popen(
+                    ["/bin/sh", str(ENTRYPOINT), "hub", "slot", "--register", "--slot", f"s{i}"],
+                    env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                for i in range(8)
+            ]
+            created_logs = 0
+            for proc in procs:
+                out, err = proc.communicate(timeout=10)
+                self.assertEqual(proc.returncode, 0, err)
+                if "first start: wrote hub.json" in err:
+                    created_logs += 1
+            self.assertEqual(created_logs, 1)
+            files = sorted(str(p.relative_to(home)) for p in home.rglob("*") if p.is_file())
+            self.assertEqual(files, [".persona/hub.json"])
+            written = home / ".persona/hub.json"
+            self.assertEqual(written.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(written.read_text())["assistant"]["mode"], "service")
+
+    def test_seed_config_race_does_not_overwrite_existing_hub_json(self):
+        # Deterministic TOCTOU test: another container creates hub.json after the initial existence check
+        # and before link creation; the racing process must preserve the winner's file and clean up its temp file.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            home = root / "home"
+            home.mkdir()
+            real_mktemp = shutil.which("mktemp")
+            sentinel = '{"token": "winner-token", "public_url": "https://hub.example.com"}\n'
+            write_stubs(bin_dir, {
+                "id": '#!/bin/sh\ncase "$1" in -u) echo 1000 ;; -un) echo persona ;; *) exit 1 ;; esac\n',
+                "getent": '#!/bin/sh\nexit 1\n',
+                "personad": '#!/bin/sh\nprintf "%s\\n" "$@"\n',
+                "mktemp": (
+                    '#!/bin/sh\n'
+                    f'printf \'%s\' \'{sentinel}\' > "$HOME/.persona/hub.json"\n'
+                    'chmod 600 "$HOME/.persona/hub.json"\n'
+                    f'exec "{real_mktemp}" "$@"\n'
+                ),
+            })
+            for name in TOOLS:
+                if name != "mktemp":
+                    os.symlink(shutil.which(name), bin_dir / name)
+            os.symlink(shutil.which("chmod"), bin_dir / "chmod")
+            result = subprocess.run(
+                ["/bin/sh", str(ENTRYPOINT), "hub", "edge", "--external-slots"],
+                env={"PATH": str(bin_dir), "HOME": str(home), "PERSONA_ADMIN_ACCESS": "lan"},
+                capture_output=True, text=True, timeout=5,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("first start: wrote hub.json", result.stderr)
+            files = sorted(str(p.relative_to(home)) for p in home.rglob("*") if p.is_file())
+            self.assertEqual(files, [".persona/hub.json"])
+            written = home / ".persona/hub.json"
+            self.assertEqual(written.read_text(), sentinel)
+            self.assertEqual(written.stat().st_mode & 0o777, 0o600)
 
     def test_root_path_defaults_puid_from_the_data_folder(self):
         text = ENTRYPOINT.read_text()
@@ -429,13 +508,19 @@ class ComposeTests(unittest.TestCase):
                     "-c", "wal_writer_delay=" + values["PERSONA_POSTGRES_WAL_WRITER_DELAY"],
                 ])
                 self.assertEqual(postgres["healthcheck"]["retries"], int(values["PERSONA_POSTGRES_HEALTHCHECK_RETRIES"]))
-                self.assertEqual(services["hub"]["healthcheck"]["retries"], 3)
-                self.assertNotIn("test", services["hub"]["healthcheck"])
-                for service in ("hub", "postgres"):
+                self.assertEqual(services["edge"]["healthcheck"]["retries"], 3)
+                self.assertNotIn("test", services["edge"]["healthcheck"])
+                self.assertTrue(services["hub-blue"]["healthcheck"].get("disable"))
+                for service in ("edge", "hub-blue", "manager", "postgres"):
                     self.assertEqual(services[service]["logging"], {
                         "driver": values["PERSONA_LOG_DRIVER"],
                         "options": {"max-size": "10m", "max-file": "3"},
                     })
+                # No container ever mounts docker.sock; switch.sh orchestrates blue-green cutovers from the host.
+                for name, svc in services.items():
+                    for vol in svc.get("volumes", ()):
+                        source = vol.get("source", "") if isinstance(vol, dict) else str(vol)
+                        self.assertNotIn("docker.sock", source, f"service {name} mounts docker.sock")
 
     def test_tls_port_is_published_and_exposed(self):
         self.assertIn('- "${PERSONA_TLS_PORT-${JARVIS_TLS_PORT:-18662}}:18662"', COMPOSE.read_text())
@@ -460,6 +545,160 @@ class ComposeTests(unittest.TestCase):
         self.assertIn("!spec/fixtures/", context)
         self.assertIn("COPY spec/fixtures/ /src/spec/fixtures/", dockerfile)
         self.assertFalse([line for line in context if line.startswith("!spec/fixtures/") and line != "!spec/fixtures/"])
+
+
+class BlueGreenSwitchScriptTests(unittest.TestCase):
+    SWITCH = DOCKER / "switch.sh"
+
+    def _run_switch(self, scenario, extra_args=()):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            log_file = root / "docker.log"
+            state_file = root / "state.txt"
+            state_file.write_text("initial\n")
+            compose_file = root / "compose.yaml"
+            compose_file.write_text("# fixture\n")
+
+            stub = f'''#!/usr/bin/env bash
+set -euo pipefail
+LOG="{log_file}"
+STATE="{state_file}"
+SCENARIO="{scenario}"
+printf '%s\\n' "$*" >> "$LOG"
+# Strip leading: compose -f <file> [--profile green]
+args=("$@")
+i=0
+[ "${{args[$i]:-}}" = "compose" ] && i=$((i+1))
+while [ "$i" -lt "${{#args[@]}}" ]; do
+  case "${{args[$i]}}" in
+    -f|--profile) i=$((i+2)) ;;
+    *) break ;;
+  esac
+done
+cmd="${{args[$i]:-}}"
+rest=("${{args[@]:$((i+1))}}")
+cur="$(cat "$STATE")"
+case "$cmd" in
+  exec)
+    joined="${{rest[*]}}"
+    case "$joined" in
+      *"--status"*)
+        case "$cur" in
+          initial)
+            printf 'edge v1 (protocol 1); slot blue serving v1, build 1, pid 10 ()\\n'
+            printf 'external_slots=true held=false standby=none\\n'
+            ;;
+          green_started)
+            if [ "$SCENARIO" = "standby_fail" ]; then
+              printf 'edge v1 (protocol 1); slot blue serving v1, build 1, pid 10 ()\\n'
+              printf 'external_slots=true held=false standby=green=failed:contract DDL violation\\n'
+            else
+              printf 'edge v1 (protocol 1); slot blue serving v1, build 1, pid 10 ()\\n'
+              printf 'external_slots=true held=false standby=green=standby\\n'
+            fi
+            ;;
+          green_active)
+            printf 'edge v1 (protocol 1); slot green serving v2, build 2, pid 20 ()\\n'
+            printf 'external_slots=true held=false standby=none\\n'
+            ;;
+          blue_restored)
+            printf 'edge v1 (protocol 1); slot blue serving v1, build 1, pid 30 ()\\n'
+            printf 'external_slots=true held=false standby=none\\n'
+            ;;
+        esac
+        ;;
+      *"--hold"*)
+        printf 'hub switch: holding connections (slot blue, v1 build 1)\\n'
+        ;;
+      *"--unhold"*)
+        printf 'hub switch: resumed routing to slot blue (v1 build 1)\\n'
+        ;;
+      *"--to green"*)
+        if [ "$SCENARIO" = "activate_fail" ]; then
+          echo "activation failed" >&2
+          exit 1
+        fi
+        printf 'green_active\\n' > "$STATE"
+        printf 'hub switch: done, slot green serving v2 (build 2)\\n'
+        ;;
+    esac
+    ;;
+  up)
+    joined="${{rest[*]}}"
+    case "$joined" in
+      *hub-green*)
+        printf 'green_started\\n' > "$STATE"
+        ;;
+    esac
+    ;;
+  start)
+    joined="${{rest[*]}}"
+    case "$joined" in
+      *hub-blue*)
+        printf 'blue_restored\\n' > "$STATE"
+        ;;
+    esac
+    ;;
+  stop)
+    joined="${{rest[*]}}"
+    if [ "$SCENARIO" = "stop_fail" ] && [[ "$joined" == *hub-blue* ]]; then
+      echo "stop failed" >&2
+      exit 1
+    fi
+    ;;
+  ps)
+    echo "cid-green"
+    ;;
+esac
+'''
+            write_stubs(bin_dir, {"docker": stub})
+            env = {
+                "PATH": str(bin_dir) + ":" + os.environ["PATH"],
+                "HOME": directory,
+            }
+            res = subprocess.run(
+                [host_bash.bash(), str(self.SWITCH), "--compose-file", str(compose_file), "--standby-timeout", "5",
+                 "--stop-timeout", "15", *extra_args, "example.invalid/persona:v2"],
+                env=env, capture_output=True, text=True, timeout=15,
+            )
+            calls = log_file.read_text().splitlines() if log_file.exists() else []
+            return res, calls
+
+    def test_happy_path_follows_strict_handover_sequence(self):
+        res, calls = self._run_switch("ok")
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        # Verify strict sequence: up hub-green -> standby status -> --hold -> stop hub-blue (SIGTERM) -> --to green
+        idx_up = next(i for i, c in enumerate(calls) if "up -d --no-deps --force-recreate hub-green" in c)
+        idx_hold = next(i for i, c in enumerate(calls) if "hub switch --hold" in c)
+        idx_stop = next(i for i, c in enumerate(calls) if "stop -t 15 hub-blue" in c)
+        idx_activate = next(i for i, c in enumerate(calls) if "hub switch --to green --hub-only" in c)
+        self.assertLess(idx_up, idx_hold)
+        self.assertLess(idx_hold, idx_stop)
+        self.assertLess(idx_stop, idx_activate)
+
+    def test_standby_failure_leaves_active_slot_untouched(self):
+        res, calls = self._run_switch("standby_fail")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertFalse(any("--hold" in c for c in calls), calls)
+        self.assertFalse(any("stop" in c and "hub-blue" in c for c in calls), calls)
+        self.assertTrue(any("stop" in c and "hub-green" in c for c in calls), calls)
+
+    def test_stop_failure_unholds_active_slot(self):
+        res, calls = self._run_switch("stop_fail")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertTrue(any("hub switch --unhold" in c for c in calls), calls)
+        self.assertFalse(any("--to green" in c for c in calls), calls)
+
+    def test_activate_failure_rolls_back_to_previous_slot(self):
+        res, calls = self._run_switch("activate_fail")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertTrue(any("stop" in c and "hub-green" in c for c in calls), calls)
+        self.assertTrue(any("start hub-blue" in c for c in calls), calls)
+        self.assertFalse(any("up" in c and "hub-blue" in c for c in calls), calls)
+        self.assertIn("rolled back cleanly to hub-blue", res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

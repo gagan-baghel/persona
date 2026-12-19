@@ -49,6 +49,16 @@ class PromptLanguageRatchetTests(unittest.TestCase):
         })
         self.assertEqual(got, {"agents": ["agents/comment.md", "agents/data.md", "agents/else_other.md", "agents/old.md", "agents/quoted.md"]})
 
+    def test_braces_in_strings_and_parenthesized_if_are_recognized(self):
+        got = self.scan({
+            "agents/quoted_braces.md": '{{if and (ne .Delim "}}") .Language}}Write{{else}}中文{{end}}',
+            "agents/raw_braces.md": '{{if and (ne .Delim `}}`) .Language}}Write{{else}}中文{{end}}',
+            "agents/paren_if.md": '{{if(.Language)}}Write{{else}}中文{{end}}',
+            "agents/paren_else_if.md": '{{if .Handled}}Done{{else if(eq .Language "en")}}Hello{{else}}中文{{end}}',
+            "agents/fake_string_lang.md": '{{if eq .Delim "}} .Language"}}中文{{end}}',
+        })
+        self.assertEqual(got, {"agents": ["agents/fake_string_lang.md"]})
+
     def test_same_count_cannot_hide_new_file(self):
         old = {"agents": ["agents/old.md"]}
         new = {"agents": ["agents/new.md"]}
@@ -219,6 +229,13 @@ class IncreaseOnlyTests(unittest.TestCase):
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("the merge base already localizes lost it again: agents/fixed.md", result.stdout)
+
+    def test_empty_ci_base_sha_falls_back_to_origin_main(self):
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        empty_base = dict(self.env, CI_BASE_SHA="")
+        result = subprocess.run([sys.executable, str(self.script)], cwd=self.root, env=empty_base,
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

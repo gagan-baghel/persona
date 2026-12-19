@@ -106,23 +106,68 @@ public nonisolated struct UsageAgentShare: Decodable, Hashable, Sendable, Identi
     public var id: String { agent }
 }
 
+/// Today's token pace against a usual day (#21788, docs/server/machines.md "Token usage history"):
+/// the average of the days before today in the user's zone, up to this time of day and whole, and by hour on the clock.
+public nonisolated struct UsagePace: Decodable, Hashable, Sendable {
+    public var today: Int64
+    public var usualByNow: Int64
+    public var usualDay: Int64
+    public var projected: Int64
+    public var days: Int
+    public var usualHours: [Int64]
+
+    public enum CodingKeys: String, CodingKey {
+        case today, projected, days
+        case usualByNow = "usual_by_now"
+        case usualDay = "usual_day"
+        case usualHours = "usual_hours"
+    }
+
+    public init(today: Int64, usualByNow: Int64, usualDay: Int64, projected: Int64, days: Int, usualHours: [Int64]) {
+        self.today = today
+        self.usualByNow = usualByNow
+        self.usualDay = usualDay
+        self.projected = projected
+        self.days = days
+        self.usualHours = usualHours
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        today = try c.decodeIfPresent(Int64.self, forKey: .today) ?? 0
+        usualByNow = try c.decodeIfPresent(Int64.self, forKey: .usualByNow) ?? 0
+        usualDay = try c.decodeIfPresent(Int64.self, forKey: .usualDay) ?? 0
+        projected = try c.decodeIfPresent(Int64.self, forKey: .projected) ?? 0
+        days = try c.decodeIfPresent(Int.self, forKey: .days) ?? 0
+        usualHours = try c.decodeIfPresent([Int64].self, forKey: .usualHours) ?? []
+    }
+
+    /// Rounded percentage ahead of (+) or behind (-) a usual day at this time of day; nil when usualByNow is not positive.
+    public var aheadPercent: Int? {
+        guard usualByNow > 0 else { return nil }
+        return Int(((Double(today) / Double(usualByNow) - 1) * 100).rounded())
+    }
+}
+
 /// GET /api/v1/usage/hours: the last days by the hour, oldest first, each computer's and each agent's share (largest
-/// first) and the total. An older hub sends no agents (empty).
+/// first), the total, and today's pace when the hub has history. An older hub sends no agents (empty) and no pace (nil).
 public nonisolated struct UsageHours: Decodable, Hashable, Sendable {
     public var zone: String
     public var hours: [UsageHour]
     public var machines: [UsageMachineShare]
     public var agents: [UsageAgentShare]
     public var total: UsageTokens
+    public var pace: UsagePace?
 
-    public enum CodingKeys: String, CodingKey { case zone, hours, machines, agents, total }
+    public enum CodingKeys: String, CodingKey { case zone, hours, machines, agents, total, pace }
 
-    public init(zone: String, hours: [UsageHour], machines: [UsageMachineShare], agents: [UsageAgentShare] = [], total: UsageTokens) {
+    public init(zone: String, hours: [UsageHour], machines: [UsageMachineShare], agents: [UsageAgentShare] = [], total: UsageTokens, pace: UsagePace? = nil) {
         self.zone = zone
         self.hours = hours
         self.machines = machines
         self.agents = agents
         self.total = total
+        self.pace = pace
     }
 
     public init(from decoder: Decoder) throws {
@@ -132,6 +177,7 @@ public nonisolated struct UsageHours: Decodable, Hashable, Sendable {
         machines = try c.decode([UsageMachineShare].self, forKey: .machines)
         agents = try c.decodeIfPresent([UsageAgentShare].self, forKey: .agents) ?? []
         total = try c.decode(UsageTokens.self, forKey: .total)
+        pace = try c.decodeIfPresent(UsagePace.self, forKey: .pace)
     }
 }
 

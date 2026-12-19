@@ -2,7 +2,7 @@ import { baseName, byAttention, stateOf } from "./format";
 import { summaryState, type ChildStates } from "./herdr-tree";
 import type { Machine, Session } from "./types";
 import { byWorkspacePin, workspaceKey, workspacePin, workspaceTarget, type HostWorkspace } from "./workspace-catalog";
-import { sessionHost } from "./agent-groups";
+import { isAtsTaskSession, sessionHost } from "./agent-groups";
 import { directoryKey } from "./workspace-directory";
 import {
   APART_SEGMENTS, pathKey, repoOf, showsWorktreeLevel, trimmed, withinPath, WORKTREE_SEGMENTS,
@@ -361,9 +361,14 @@ function projectRootNames(catalog: readonly HostWorkspace[], keyOf: (w: HostWork
   return names;
 }
 
+const isAtsCatalogWorkspace = (w: HostWorkspace) =>
+  /^task_\d+(?:-\d+)?$/.test((w.title ?? w.branch ?? "").trim()) || (w.cwd || "").includes("/worktrees/task_");
+
 function catalogRepos(sessions: Session[], machineId: string, options: RepoCatalogOptions, machineOnline: boolean): RepoTree[] {
   // session-directory rows are the server's compatibility fallback, not host-owned workspaces or action targets.
-  const inventory = options.workspaces.filter((w) => w.machine_id === machineId && w.source !== "session-directory");
+  const inventory = options.workspaces.filter(
+    (w) => w.machine_id === machineId && w.source !== "session-directory" && (!options.atsGroup || !isAtsCatalogWorkspace(w)),
+  );
   const catalog = inventory.filter((w) => !options.hiddenSources?.includes(w.source));
   if (!catalog.length) return legacyNavigationRepos(sessions, machineId, options);
   const keyOf = (w: HostWorkspace) => workspaceKey(w, options.owner, options.manager);
@@ -540,13 +545,16 @@ function joinApart(repos: RepoTree[], sessions: readonly Session[], home?: strin
 
 export function buildRepoMachineTree(all: Session[], machines: Machine[], options?: RepoCatalogOptions): RepoMachine[] {
   const online = new Set(machines.filter((m) => m.online).map((m) => m.id));
+  const atsGroup = Boolean(options?.atsGroup);
   const byMachine = new Map<string, Session[]>();
+  const atsByMachine = new Map<string, Session[]>();
   for (const s of all) {
     if (s.assistant || (!online.has(s.machine_id) && !(options && hasWorkspacePin(s, options.workspaces, options.manager)))) continue;
-    let list = byMachine.get(s.machine_id);
+    const target = atsGroup && isAtsTaskSession(s) ? atsByMachine : byMachine;
+    let list = target.get(s.machine_id);
     if (!list) {
       list = [];
-      byMachine.set(s.machine_id, list);
+      target.set(s.machine_id, list);
     }
     list.push(s);
   }
@@ -554,19 +562,24 @@ export function buildRepoMachineTree(all: Session[], machines: Machine[], option
   const out: RepoMachine[] = [];
   for (const m of machines) {
     const sessions = byMachine.get(m.id);
-    const workspaces = options?.workspaces.some((w) => w.machine_id === m.id && w.source !== "session-directory" && (m.online || workspacePin(w) !== undefined));
-    const navigation = m.online && options?.navigationSessions?.some((s) => !s.assistant && s.machine_id === m.id);
-    if ((!sessions || sessions.length === 0) && !workspaces && !navigation) continue;
-    const known = [...(sessions ?? []), ...(options?.navigationSessions ?? []).filter((s) => s.machine_id === m.id)];
-    const repos = joinApart(options ? catalogRepos(sessions ?? [], m.id, options, m.online) : buildRepos(sessions!, m.id), known, m.home);
-    if (!repos.length) continue;
+    const ats = atsByMachine.get(m.id) ?? [];
+    const workspaces = options?.workspaces.some((w) => w.machine_id === m.id && w.source !== "session-directory" && (!atsGroup || !isAtsCatalogWorkspace(w)) && (m.online || workspacePin(w) !== undefined));
+    const navigation = m.online && options?.navigationSessions?.some((s) => !s.assistant && (!atsGroup || !isAtsTaskSession(s)) && s.machine_id === m.id);
+    if ((!sessions || sessions.length === 0) && !ats.length && !workspaces && !navigation) continue;
+    const regularNav = atsGroup ? options?.navigationSessions?.filter((s) => !isAtsTaskSession(s)) : options?.navigationSessions;
+    const filteredOptions = options && regularNav !== options.navigationSessions ? { ...options, navigationSessions: regularNav } : options;
+    const known = [...(sessions ?? []), ...(regularNav ?? []).filter((s) => s.machine_id === m.id)];
+    const repos = joinApart(filteredOptions ? catalogRepos(sessions ?? [], m.id, filteredOptions, m.online) : buildRepos(sessions ?? [], m.id), known, m.home);
+    if (!repos.length && !ats.length) continue;
+    const combined = [...(sessions ?? []), ...ats];
     out.push({
       key: `repo-machine:${m.id}`,
       machine: m,
       foldKey: `repo-machine:${m.id}`,
       repos,
-      sessions: sessions ?? [],
-      needs: (sessions ?? []).filter((s) => s.view ? s.view.counted : stateOf(s) === "needs_you").length,
+      ...(ats.length > 0 ? { ats } : {}),
+      sessions: combined,
+      needs: combined.filter((s) => s.view ? s.view.counted : stateOf(s) === "needs_you").length,
     });
   }
   return out;

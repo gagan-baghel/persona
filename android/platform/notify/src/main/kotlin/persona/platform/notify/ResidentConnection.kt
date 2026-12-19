@@ -13,7 +13,8 @@ internal object ResidentConnection {
     fun resume(connection: HubConnection) {
         connection.groupLinks.forEach { group ->
             when (group.state.value) {
-                ConnectionState.Online, ConnectionState.Updating -> Unit
+                ConnectionState.Online, ConnectionState.Updating,
+                ConnectionState.AppTooOld, ConnectionState.HubTooOld -> Unit
                 else -> group.reconnect()
             }
         }

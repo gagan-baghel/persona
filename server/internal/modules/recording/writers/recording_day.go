@@ -1,7 +1,6 @@
 package writers
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -9,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/recording/materialalgo"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
@@ -28,10 +28,11 @@ const (
 	MaxAppendSegments = recordingwire.MaxAppendSegments
 )
 
-// Limits of a day recording's coverage.
+// Limits of a day recording's coverage. The single source is materialalgo; these aliases keep the writer tests on
+// their names.
 const (
-	maxCoverageGaps = 500
-	maxGapReason    = 32 // bytes
+	maxCoverageGaps = materialalgo.MaxCoverageGaps
+	maxGapReason    = materialalgo.MaxGapReasonBytes // bytes
 )
 
 // Re-exported from recordingwire.
@@ -75,35 +76,44 @@ type (
 )
 
 // cleanUploadDay checks a day upload's own fields: day a real YYYY-MM-DD, tz an IANA zone (the owner's when empty), part
-// 1–99 (1 when absent), the coverage mended. The calendar hint is dropped: a day recording is never a meeting.
+// 1–99 (1 when absent), the coverage mended. The calendar hint is dropped: a day recording is never a meeting. The rule
+// is materialalgo.CleanUploadDay; this is its wire conversion layer.
 func cleanUploadDay(u *RecordingUpload) error {
-	u.Day, u.TZ = strings.TrimSpace(u.Day), strings.TrimSpace(u.TZ)
-	if !validDay(u.Day) {
-		return badRecording("day must be a date, YYYY-MM-DD")
+	in := toMaterialUpload(u)
+	if err := materialalgo.CleanUploadDay(in); err != nil {
+		return bridgeAlgoError(err, ErrBadRecording, materialalgo.ErrBadUpload)
 	}
-	if u.TZ != "" {
-		if _, err := dayLocation(u.TZ); err != nil {
-			return badRecording("tz must be an IANA time zone")
-		}
-	}
-	switch {
-	case u.Part == 0:
-		u.Part = 1
-	case u.Part < 1 || u.Part > 99:
-		return badRecording("part must be 1 to 99")
-	}
-	c, err := mendCoverage(u.Coverage)
-	if err != nil {
-		return err
-	}
-	u.Coverage, u.Calendar = c, nil
+	u.Day, u.TZ, u.Part = in.Day, in.TZ, in.Part
+	u.Coverage = fromMaterialCoverage(in.Coverage)
+	u.Calendar = fromMaterialCalendar(in.Calendar)
 	return nil
 }
 
-// validDay: s is a calendar date written YYYY-MM-DD.
-func validDay(s string) bool {
-	d, err := time.Parse(time.DateOnly, s)
-	return err == nil && d.Format(time.DateOnly) == s
+// validDay: s is a calendar date written YYYY-MM-DD. The rule is materialalgo.ValidDay.
+func validDay(s string) bool { return materialalgo.ValidDay(s) }
+
+// toMaterialCoverage maps the wire coverage to materialalgo's neutral shape.
+func toMaterialCoverage(c *RecordingCoverage) *materialalgo.Coverage {
+	if c == nil {
+		return nil
+	}
+	out := &materialalgo.Coverage{To: c.To, Gaps: make([]materialalgo.Gap, len(c.Gaps))}
+	for i, g := range c.Gaps {
+		out.Gaps[i] = materialalgo.Gap{From: g.From, To: g.To, Reason: g.Reason}
+	}
+	return out
+}
+
+// fromMaterialCoverage maps the mended coverage back to the wire shape.
+func fromMaterialCoverage(c *materialalgo.Coverage) *RecordingCoverage {
+	if c == nil {
+		return nil
+	}
+	out := &RecordingCoverage{To: c.To, Gaps: make([]CoverageGap, len(c.Gaps))}
+	for i, g := range c.Gaps {
+		out.Gaps[i] = CoverageGap{From: g.From, To: g.To, Reason: g.Reason}
+	}
+	return out
 }
 
 // dropUploadRoom ignores a day upload's room, private mark and timeline, as attending is: a role asked for is off with
@@ -123,89 +133,15 @@ func dropUploadRoom(u *RecordingUpload, problem string) string {
 // mendCoverage is c as the hub keeps it, mended rather than refused: to and the gaps clamped to 0 and above, a gap's
 // ends put in order, empty gaps dropped, the rest sorted; overlapping gaps (and touching ones) of the same reason are
 // made one, and where reasons differ the gap that starts first keeps the overlap. Past maxCoverageGaps the closest
-// gaps of the same reason are joined (joinGaps); erased gaps, what the recap's withdrawal reads, are never joined.
-// Reasons are trimmed to maxGapReason bytes, unknown ones kept. Only a number that is not finite is refused (JSON has
-// none: Go callers).
+// gaps of the same reason are joined; erased gaps, what the recap's withdrawal reads, are never joined. Reasons are
+// trimmed to maxGapReason bytes, unknown ones kept. The rule lives in materialalgo.MendCoverage; this is its wire
+// conversion layer, bridging the algorithm sentinel to badRecording.
 func mendCoverage(c *RecordingCoverage) (*RecordingCoverage, error) {
-	if c == nil {
-		return nil, nil
+	out, err := materialalgo.MendCoverage(toMaterialCoverage(c))
+	if err != nil {
+		return nil, bridgeAlgoError(err, ErrBadRecording, materialalgo.ErrBadUpload)
 	}
-	if !finite(c.To) {
-		return nil, badRecording("coverage.to must be a number")
-	}
-	out := &RecordingCoverage{To: max(0, c.To)}
-	gaps := make([]CoverageGap, 0, len(c.Gaps))
-	for _, g := range c.Gaps {
-		if !finite(g.From) || !finite(g.To) {
-			return nil, badRecording("coverage gaps must be numbers")
-		}
-		g.From, g.To = max(0, g.From), max(0, g.To)
-		if g.To < g.From {
-			g.From, g.To = g.To, g.From
-		}
-		if g.To == g.From {
-			continue
-		}
-		g.Reason = cutBytes(strings.TrimSpace(strings.ToValidUTF8(g.Reason, "")), maxGapReason)
-		gaps = append(gaps, g)
-	}
-	sort.SliceStable(gaps, func(i, j int) bool {
-		if gaps[i].From != gaps[j].From {
-			return gaps[i].From < gaps[j].From
-		}
-		return gaps[i].To < gaps[j].To
-	})
-	for _, g := range gaps {
-		if n := len(out.Gaps); n > 0 {
-			last := &out.Gaps[n-1]
-			switch {
-			case g.Reason == last.Reason && g.From <= last.To:
-				last.To = max(last.To, g.To)
-				continue
-			case g.From < last.To:
-				if g.From = last.To; g.To <= g.From {
-					continue // all of it inside the one before
-				}
-			}
-		}
-		out.Gaps = append(out.Gaps, g)
-	}
-	out.Gaps = joinGaps(out.Gaps, func(a, b CoverageGap) bool { return a.Reason == b.Reason && a.Reason != GapErased })
-	// Only a phone gone wrong alternates reasons this often: the closest of any reason then, erased still kept exactly,
-	// so what the hub keeps stays bounded.
-	out.Gaps = joinGaps(out.Gaps, func(a, b CoverageGap) bool { return a.Reason != GapErased && b.Reason != GapErased })
-	return out, nil
-}
-
-// joinGaps joins the closest neighbours among gaps (sorted, apart) that may be joined, the first one's reason kept,
-// until at most maxCoverageGaps are left or no pair may be.
-func joinGaps(gaps []CoverageGap, may func(a, b CoverageGap) bool) []CoverageGap {
-	extra := len(gaps) - maxCoverageGaps
-	if extra <= 0 {
-		return gaps
-	}
-	var pairs []int // i: gaps[i] and gaps[i+1]
-	for i := range len(gaps) - 1 {
-		if may(gaps[i], gaps[i+1]) {
-			pairs = append(pairs, i)
-		}
-	}
-	// Whether a pair may be joined is the same once its neighbours are: the closest extra pairs, in one pass.
-	dist := func(i int) float64 { return gaps[i+1].From - gaps[i].To }
-	slices.SortStableFunc(pairs, func(a, b int) int { return cmp.Compare(dist(a), dist(b)) })
-	join := make([]bool, len(gaps))
-	for _, i := range pairs[:min(extra, len(pairs))] {
-		join[i] = true
-	}
-	out := gaps[:1]
-	for i, g := range gaps[1:] {
-		if join[i] {
-			out[len(out)-1].To = g.To
-			continue
-		}
-		out = append(out, g)
-	}
-	return out
+	return fromMaterialCoverage(out), nil
 }
 
 // putDay sets a day recording's own fields from upload u (cleaned, a new base): its count, and the revisions an
@@ -229,35 +165,44 @@ func dayGuard(r *Recording) {
 }
 
 // checkAppend refuses what is wrong with an append whatever the recording (400): no base, a revision not above it, a
-// missing or negative from, too many segments, a time that is not a number. The coverage is mended.
+// missing or negative from, too many segments, a time that is not a number. The coverage is mended. The rule lives in
+// materialalgo.CheckAppend; this is its wire conversion layer, bridging the algorithm sentinel to badRecording while
+// keeping the exact message and errors.Is(ErrBadRecording).
 func checkAppend(a *RecordingAppend) error {
-	switch {
-	case a.Base <= 0:
-		return badRecording("base is required")
-	case a.Revision <= a.Base:
-		return badRecording("revision must be above base")
-	case a.From == nil || *a.From < 0:
-		return badRecording("from must be 0 or more")
-	case len(a.Segments) > MaxAppendSegments:
-		return badRecording("at most %d segments a request", MaxAppendSegments)
-	case a.Duration != nil && !finite(*a.Duration):
-		return badRecording("duration must be a number")
+	in := toMaterialAppend(a)
+	if err := materialalgo.CheckAppend(in); err != nil {
+		return bridgeAlgoError(err, ErrBadRecording, materialalgo.ErrBadUpload)
 	}
-	for _, sg := range a.Segments {
-		if !finite(sg.Start) || !finite(sg.End) {
-			return badRecording("segment times must be numbers")
+	a.Coverage = fromMaterialCoverage(in.Coverage)
+	return nil
+}
+
+// toMaterialAppend maps the wire append to materialalgo's neutral validation
+// shape. Only the fields CheckAppend reads are carried; From/Duration are
+// read-only pointers and shared, and the segment times are the only segment
+// fields validation inspects.
+func toMaterialAppend(a *RecordingAppend) *materialalgo.Append {
+	in := &materialalgo.Append{
+		Base:     a.Base,
+		Revision: a.Revision,
+		From:     a.From,
+		Duration: a.Duration,
+		Coverage: toMaterialCoverage(a.Coverage),
+	}
+	if a.Segments != nil {
+		in.Segments = make([]materialalgo.Segment, len(a.Segments))
+		for i, sg := range a.Segments {
+			in.Segments[i] = materialalgo.Segment{Start: sg.Start, End: sg.End}
 		}
 	}
 	if a.Bookmarks != nil {
-		for _, b := range *a.Bookmarks {
-			if !finite(b.At) {
-				return badRecording("bookmark times must be numbers")
-			}
+		bms := make([]materialalgo.TranscriptBookmark, len(*a.Bookmarks))
+		for i, b := range *a.Bookmarks {
+			bms[i] = materialalgo.TranscriptBookmark{At: b.At, Label: b.Label}
 		}
+		in.Bookmarks = &bms
 	}
-	c, err := mendCoverage(a.Coverage)
-	a.Coverage = c
-	return err
+	return in
 }
 
 // AppendRecording appends segments to day recording id by position, a.Segments[0] at position *a.From: positions the
@@ -388,11 +333,11 @@ func (e *engine) AppendRecording(rawID string, a RecordingAppend) (RecordingAppe
 	return out, nil
 }
 
-// daySegments are day recording r's stored segments (segments.json, read through a pending undo journal like every
-// read), refused when they cannot be read, do not parse, or are not as many as r says it holds: an append must never
-// commit its own batch as the whole day.
+// daySegments are day recording r's stored segments (segments.json, read through the domain-neutral selective
+// ReadPart so a pending undo journal is honored), refused when they cannot be read, do not parse, or are not as many
+// as r says it holds: an append must never commit its own batch as the whole day.
 func (s *store) daySegments(r *Recording) ([]RecordingSegment, error) {
-	raw, err := s.recordingRead(string(r.ID), "segments.json")
+	raw, err := s.readSegments(string(r.ID))
 	if err != nil {
 		return nil, fmt.Errorf("recording %s: segments: %w", r.ID, err)
 	}

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -14,164 +13,181 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 )
 
-// loadPathUIDs reads which computer each path reached last time, and the ids given to members' computers.
 func (d *Devices) loadPathUIDs(ctx context.Context) {
-	f := &d.fleet
-	f.mu.Lock()
-	f.init()
-	f.mu.Unlock()
+	d.fleet.mu.Lock()
+	d.fleet.init()
+	d.fleet.mu.Unlock()
 	if d.opts.Store == nil {
 		return
 	}
 	var uids, ids map[string]string
-	if _, err := d.opts.Store.Setting(ctx, "mesh.path_uids", &uids); err != nil {
-		d.logf("mesh: load path uids: %v", err)
+	_, uidsErr := d.opts.Store.Setting(ctx, "mesh.path_uids", &uids)
+	if uidsErr != nil {
+		d.logf("mesh: load path uids: %v", uidsErr)
 	}
-	if _, err := d.opts.Store.Setting(ctx, "mesh.machine_ids", &ids); err != nil {
-		d.logf("mesh: load machine ids: %v", err)
+	_, idsErr := d.opts.Store.Setting(ctx, "mesh.machine_ids", &ids)
+	if idsErr != nil {
+		d.logf("mesh: load machine ids: %v", idsErr)
 	}
-	f.mu.Lock()
+	d.fleet.mu.Lock()
+	d.fleet.uidsLoadFailed = uidsErr != nil
+	d.fleet.idsLoadFailed = idsErr != nil
 	for k, v := range uids {
-		f.uids[k] = v
+		if _, exists := d.fleet.uids[k]; !exists {
+			d.fleet.uids[k] = v
+		}
 	}
 	for k, v := range ids {
-		f.ids[k] = v
+		if _, exists := d.fleet.ids[k]; !exists {
+			d.fleet.ids[k] = v
+		}
 	}
-	f.mu.Unlock()
+	if len(uids) > 0 {
+		d.fleet.uidGen++
+		d.fleet.savedUIDGen = max(d.fleet.savedUIDGen, d.fleet.uidGen)
+	}
+	if len(ids) > 0 {
+		d.fleet.idGen++
+		d.fleet.savedIDGen = max(d.fleet.savedIDGen, d.fleet.idGen)
+	}
+	d.fleet.mu.Unlock()
 }
-
-// learnUID keeps the computer a path reached; when it is news, the machines are grouped again.
 func (d *Devices) learnUID(p *nodePath, uid string) {
 	if uid == "" || p == nil {
 		return
 	}
+	d.fleet.mu.Lock()
+	d.fleet.init()
+	same := d.fleet.uids[p.key] == uid
+	if !same {
+		d.fleet.uids[p.key], d.fleet.uidGen = uid, d.fleet.uidGen+1
+	}
+	d.fleet.mu.Unlock()
+	if !same {
+		if d.opts.Store != nil {
+			go d.saveFleetMap(true)
+		}
+		d.fleetRegroup()
+		d.spreadAttention()
+		d.netRecheckConfig()
+	}
+}
+func (d *Devices) saveFleetMap(uids bool) {
 	f := &d.fleet
+	saveMu, src, genP, savedP, key := &f.saveIDs, &f.ids, &f.idGen, &f.savedIDGen, "mesh.machine_ids"
+	if uids {
+		saveMu, src, genP, savedP, key = &f.saveUIDs, &f.uids, &f.uidGen, &f.savedUIDGen, "mesh.path_uids"
+	}
+	saveMu.Lock()
+	defer saveMu.Unlock()
 	f.mu.Lock()
-	f.init()
-	if f.uids[p.key] == uid {
-		f.mu.Unlock()
+	loadFailed := f.idsLoadFailed
+	if uids {
+		loadFailed = f.uidsLoadFailed
+	}
+	data, gen, saved := maps.Clone(*src), *genP, *savedP
+	f.mu.Unlock()
+	if loadFailed {
 		return
 	}
-	f.uids[p.key] = uid
-	f.mu.Unlock()
-	if d.opts.Store != nil {
-		go d.savePathUIDs()
-	}
-	d.fleetRegroup()
-	// A path joined to a computer may change which pending status applies; refresh attention and recheck tunnels.
-	d.spreadAttention()
-	d.netRecheckConfig()
-}
-
-// savePathUIDs writes which computer each path reached as it is now. The copy is taken after the previous write,
-// under the lock: a write started earlier never lands after a newer one, so a restart does not read a map that
-// misses a path learnt last (and list that path's computer twice).
-func (d *Devices) savePathUIDs() {
-	f := &d.fleet
-	f.saveUIDs.Lock()
-	defer f.saveUIDs.Unlock()
-	f.mu.Lock()
-	uids := maps.Clone(f.uids)
-	f.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := d.opts.Store.PutSetting(ctx, "mesh.path_uids", uids); err != nil {
-		d.logf("mesh: save path uids: %v", err)
+	if gen >= saved {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := d.opts.Store.PutSetting(ctx, key, data); err != nil {
+			if uids {
+				d.logf("mesh: save path uids: %v", err)
+			} else {
+				d.logf("mesh: save machine ids: %v", err)
+			}
+			return
+		}
+		f.mu.Lock()
+		*savedP = max(*savedP, gen)
+		f.mu.Unlock()
 	}
 }
 
-// memberRecords are the members' computers the center reaches through them (the hub's mesh, devicewire.Mesh).
-func (d *Devices) memberRecords() []devicewire.MemberRecord {
-	mesh := d.config().Mesh
-	if mesh == nil || mesh.Member {
-		return nil
-	}
-	out := slices.Clone(mesh.Members)
-	sort.Slice(out, func(i, j int) bool { return out[i].HubID < out[j].HubID })
-	return out
-}
+// waits: the hub.json entry id waits for its owner to confirm it (the hub's handover; hub machine_trust.go). The uid
+// its node reports is the node's own word, so until then it is remembered and stands for nothing. The entry is not
+// grouped on it (fleetRegroup): its connection would carry a confirmed computer's calls. Nor is it on the entry's
+// card (decorate): the hub lists one card a uid, and the apps confirm or reject the entry on its own. It counts once
+// the handover no longer lists the entry. While the hub cannot say which wait (PendingUnknown) uids count as before:
+// it and the assistant keep every computer out until it can.
+func waits(cfg devicewire.Config, id string) bool { return slices.Contains(cfg.Pending, id) }
 
-// fleetRegroup works out the machines and their paths again: hub.json's entries, and (on the center) the members'
-// computers, grouped by the computer each path reached.
 func (d *Devices) fleetRegroup() {
-	members := d.memberRecords()
-	cfgs := d.cfgMachines()
 	f := &d.fleet
 	f.mu.Lock()
 	f.init()
-
+	cfgs, cfgSnapshot := d.cfgMachines(), d.config()
 	var all []*nodePath
 	for _, m := range cfgs {
 		all = append(all, cfgPath(m))
 	}
-	for _, r := range members {
-		for _, rm := range r.Machines {
-			all = append(all, &nodePath{key: "hub:" + r.HubID + "/" + rm.ID, via: viaHub, hub: r.HubID, mid: rm.ID, rec: rm})
+	if cfgSnapshot.Mesh != nil && !cfgSnapshot.Mesh.Member {
+		members := slices.Clone(cfgSnapshot.Mesh.Members)
+		slices.SortFunc(members, func(a, b devicewire.MemberRecord) int { return cmp.Compare(a.HubID, b.HubID) })
+		for _, r := range members {
+			for _, rm := range r.Machines {
+				all = append(all, &nodePath{key: "hub:" + r.HubID + "/" + rm.ID, via: viaHub, hub: r.HubID, mid: rm.ID, rec: rm})
+			}
 		}
 	}
-	// Group by computer: one group per uid, a path whose computer is not known yet alone.
 	type group struct {
 		key   string
 		paths []*nodePath
 	}
-	var groups []*group
-	byKey := map[string]*group{}
+	var groups, pending []*group
+	byKey := make(map[string]*group, len(all))
 	for _, p := range all {
 		k := "p:" + p.key
-		if uid := f.uids[p.key]; uid != "" {
+		if uid := f.uids[p.key]; uid != "" && (p.src == nil || !waits(cfgSnapshot, p.src.cfg.ID)) {
 			k = "u:" + uid
 		}
-		g := byKey[k]
-		if g == nil {
-			g = &group{key: k}
-			byKey[k] = g
-			groups = append(groups, g)
+		if byKey[k] == nil {
+			byKey[k] = &group{key: k}
+			groups = append(groups, byKey[k])
 		}
-		g.paths = append(g.paths, p)
+		byKey[k].paths = append(byKey[k].paths, p)
 	}
-
-	newPaths := map[*Machine][]*nodePath{}
-	newAbsorbed := map[*Machine]*Machine{}
-	newDerived := map[string]*Machine{}
-	taken := map[string]bool{}
+	newPaths, newPathOwner, newAbsorbed := make(map[*Machine][]*nodePath, len(groups)), make(map[string]*Machine, len(all)), map[*Machine]*Machine{}
+	newDerived, newDerivedByID := map[string]*Machine{}, map[string]*Machine{}
+	taken := make(map[string]bool, len(cfgs)+len(f.derived))
 	for _, m := range cfgs {
 		taken[m.cfg.ID] = true
 	}
-	var listed []*Machine
-	var pendingDerived []*group
+	setOwner := func(m *Machine, ps []*nodePath) {
+		newPaths[m] = ps
+		for _, p := range ps {
+			newPathOwner[p.key] = m
+		}
+	}
+	var listed, derivedList []*Machine
 	for _, g := range groups {
 		var owner *Machine
 		for _, p := range g.paths {
-			if p.src == nil {
-				continue
-			}
-			if owner == nil {
+			if p.src != nil && owner == nil {
 				owner = p.src
-			} else {
+			} else if p.src != nil {
 				newAbsorbed[p.src] = owner
 			}
 		}
 		if owner == nil {
-			pendingDerived = append(pendingDerived, g)
-			continue
+			pending = append(pending, g)
+		} else {
+			setOwner(owner, orderPaths(g.paths))
+			listed = append(listed, owner)
 		}
-		newPaths[owner] = orderPaths(g.paths)
-		listed = append(listed, owner)
 	}
-	// The members' computers: the machine made earlier for any of the group's paths is kept (its id with it).
-	prevOf := map[string]*Machine{}
+	prevOf, prevIDs, used := map[string]*Machine{}, make(map[string]bool, len(f.derived)), map[*Machine]bool{}
 	for _, m := range f.derived {
+		taken[m.cfg.ID], prevIDs[m.cfg.ID] = true, true
 		for _, p := range f.paths[m] {
 			prevOf[p.key] = m
 		}
 	}
-	for _, m := range f.derived {
-		taken[m.cfg.ID] = true // ids in use stay with their machines
-	}
-	used := map[*Machine]bool{}
-	var derivedList []*Machine
 	renamed := false
-	for _, g := range pendingDerived {
+	for _, g := range pending {
 		var m *Machine
 		for _, p := range g.paths {
 			if prev := prevOf[p.key]; prev != nil && !used[prev] {
@@ -181,265 +197,155 @@ func (d *Devices) fleetRegroup() {
 		}
 		ps := orderPaths(g.paths)
 		if m == nil {
-			id := f.ids[g.key]
-			if id == "" || taken[id] && !derivedHas(f.derived, id) {
-				id = derivedID(ps[0], taken, d.hubNameOf(ps[0].hub))
-			}
-			taken[id] = true
 			var cfg MachineConfig
 			_ = json.Unmarshal(ps[0].rec.Cfg, &cfg)
-			cfg.ID, cfg.Kind = id, kindHub
-			if cfg.Name == "" {
-				cfg.Name = ps[0].mid
+			id := f.ids[g.key]
+			if id == "" || taken[id] && !prevIDs[id] {
+				id = derivedID(ps[0], taken, hubNameCfg(cfgSnapshot, ps[0].hub))
 			}
+			taken[id], cfg.ID, cfg.Kind, cfg.Name = true, id, kindHub, cmp.Or(cfg.Name, ps[0].mid)
 			m = newMachine(d, cfg)
-			m.raw = ps[0].rec.Cfg
-			m.derived = true
-		} else if m.setName(derivedName(ps[0])) {
-			renamed = true // the member renamed it: the same machine, connected as it is
+			m.raw, m.derived = ps[0].rec.Cfg, true
+		} else {
+			var cfg struct{ Name string }
+			_ = json.Unmarshal(ps[0].rec.Cfg, &cfg)
+			renamed = m.setName(cmp.Or(cfg.Name, ps[0].mid)) || renamed
 		}
-		used[m] = true
-		if f.ids[g.key] != m.cfg.ID {
-			f.ids[g.key] = m.cfg.ID
-		}
-		newDerived[g.key] = m
-		newPaths[m] = ps
+		setOwner(m, ps)
+		used[m], f.ids[g.key], newDerived[g.key], newDerivedByID[m.cfg.ID] = true, m.cfg.ID, m, m
 		derivedList = append(derivedList, m)
 	}
-	sort.Slice(derivedList, func(i, j int) bool { return derivedList[i].cfg.ID < derivedList[j].cfg.ID })
-
-	// What changed: machines gone, machines new, paths moved.
-	var gone, started []*Machine
+	slices.SortFunc(derivedList, func(a, b *Machine) int { return cmp.Compare(a.cfg.ID, b.cfg.ID) })
+	var gone []*Machine
+	cancels := map[*Machine]context.CancelFunc{}
 	for _, m := range f.derived {
 		if !used[m] {
-			gone = append(gone, m)
+			gone, cancels[m] = append(gone, m), f.cancel[m]
+			delete(f.cancel, m)
 		}
 	}
-	for _, m := range newDerived {
-		if f.cancel[m] == nil {
-			started = append(started, m)
-		}
-	}
-	changed := len(gone) > 0 || len(started) > 0 || len(newAbsorbed) != len(f.absorbed) || !samePaths(f.paths, newPaths)
-	for m, to := range newAbsorbed {
-		if f.absorbed[m] != to {
-			changed = true
-		}
-	}
-	f.derived, f.absorbed, f.paths = newDerived, newAbsorbed, newPaths
-	f.order = append(listed, derivedList...)
 	d.mu.Lock()
 	ctx := d.ctx
 	d.mu.Unlock()
-	cancels := map[*Machine]context.CancelFunc{}
-	for _, m := range gone {
-		cancels[m] = f.cancel[m]
-		delete(f.cancel, m)
-	}
-	for _, m := range started {
-		if ctx == nil {
-			continue
-		}
-		mctx, cancel := context.WithCancel(ctx)
-		f.cancel[m] = cancel
-		m.ctx = mctx // set before its run loop starts: onEvent reads it
-		d.workers.Add(1)
-		go func() {
-			defer d.workers.Done()
-			m.run(mctx)
-		}()
-	}
-	ids := make(map[string]string, len(f.ids))
-	for k, v := range f.ids {
-		if newDerived[k] != nil {
-			ids[k] = v
+	var started [][2]string
+	for _, m := range newDerived {
+		if f.cancel[m] == nil {
+			var hubID string
+			if ps := newPaths[m]; len(ps) > 0 {
+				hubID = ps[0].hub
+			}
+			started = append(started, [2]string{m.cfg.ID, hubID})
+			if ctx != nil {
+				mctx, cancel := context.WithCancel(ctx)
+				f.cancel[m], m.ctx = cancel, mctx
+				d.workers.Add(1)
+				go func(m *Machine, mctx context.Context) { defer d.workers.Done(); m.run(mctx) }(m, mctx)
+			}
 		}
 	}
-	f.ids = ids
+	changed := len(gone) > 0 || len(started) > 0 || !maps.Equal(newAbsorbed, f.absorbed) || !samePaths(f.paths, newPaths)
+	f.derived, f.derivedByID, f.absorbed, f.paths, f.pathOwner = newDerived, newDerivedByID, newAbsorbed, newPaths, newPathOwner
+	f.order = append(listed, derivedList...)
+	nIDs := len(f.ids)
+	maps.DeleteFunc(f.ids, func(k, _ string) bool { return newDerived[k] == nil })
+	if len(f.ids) != nIDs || changed {
+		f.idGen++
+	}
 	var wake []*Machine
 	if changed {
 		close(f.changed)
 		f.changed = make(chan struct{})
-		for m := range newPaths {
-			wake = append(wake, m)
-		}
-		wake = append(wake, cfgs...)
+		wake = slices.AppendSeq(slices.Clone(cfgs), maps.Keys(newPaths))
 	}
 	f.mu.Unlock()
-
 	d.netCutBeforeStop(gone, nil)
 	for m, cancel := range cancels {
 		if cancel != nil {
 			cancel()
 		}
 		d.logf("[%s] no longer reachable through any hub of the group: removed", m.cfg.ID)
-		d.forgetMachine(m.cfg.ID)
-	}
-	for _, m := range started {
-		d.logf("[%s] a member's computer: reached through %s", m.cfg.ID, d.hubNameOf(d.pathsOf(m)[0].hub))
-	}
-	if !changed {
-		if renamed {
-			d.changed()
+		if d.machineByID(m.cfg.ID) == nil {
+			d.forgetMachine(m.cfg.ID)
 		}
-		return
+	}
+	for _, sd := range started {
+		d.logf("[%s] a member's computer: reached through %s", sd[0], hubNameCfg(cfgSnapshot, sd[1]))
 	}
 	for _, m := range wake {
 		m.wake()
 	}
-	if d.opts.Store != nil {
-		go d.saveMachineIDs()
+	if changed && d.opts.Store != nil {
+		go d.saveFleetMap(false)
 	}
-	d.changed()
-}
-
-// saveMachineIDs writes the ids given to members' computers as they are now. The copy is taken after the previous
-// write, under the lock: a write started earlier never lands after a newer one, and the map encoded is not the one
-// the next regroup writes to.
-func (d *Devices) saveMachineIDs() {
-	f := &d.fleet
-	f.saveIDs.Lock()
-	defer f.saveIDs.Unlock()
-	f.mu.Lock()
-	ids := maps.Clone(f.ids)
-	f.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = d.opts.Store.PutSetting(ctx, "mesh.machine_ids", ids)
-}
-
-func derivedHas(d map[string]*Machine, id string) bool {
-	for _, m := range d {
-		if m.cfg.ID == id {
-			return true
-		}
+	if changed || renamed {
+		d.changed()
 	}
-	return false
 }
-
-// derivedName is what the member calls the computer of p: its hub.json name, else its id there (as a new derived
-// machine is named).
-func derivedName(p *nodePath) string {
-	var cfg struct {
-		Name string `json:"name"`
-	}
-	_ = json.Unmarshal(p.rec.Cfg, &cfg)
-	return cmp.Or(cfg.Name, p.mid)
-}
-
-// derivedID is the id a member's computer gets: its id in that member's hub.json, unless the center (or another
-// member) has it already; then @<the member's name>, then the member's hub_id too, then a number.
 func derivedID(p *nodePath, taken map[string]bool, hubName string) string {
-	base := p.mid
-	if !taken[base] {
-		return base
+	if !taken[p.mid] {
+		return p.mid
 	}
-	suffix := hubSlug(hubName, p.hub)
-	id := base + "@" + suffix
+	suf := hubSlug(hubName, p.hub)
+	id := p.mid + "@" + suf
 	if taken[id] {
-		id = base + "@" + suffix + "-" + shortID(p.hub)
+		id += "-" + shortID(p.hub)
 	}
 	for n := 2; taken[id]; n++ {
-		id = base + "@" + suffix + "-" + shortID(p.hub) + "-" + itoa(n)
+		id = p.mid + "@" + suf + "-" + shortID(p.hub) + "-" + strconv.Itoa(n)
 	}
 	return id
 }
-
-// orderPaths: hub.json entries in their order, then members' by hub_id and id.
 func orderPaths(ps []*nodePath) []*nodePath {
-	out := append([]*nodePath(nil), ps...)
-	sort.SliceStable(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		if (a.src != nil) != (b.src != nil) {
-			return a.src != nil
+	slices.SortStableFunc(ps, func(a, b *nodePath) int {
+		if a.src != nil && b.src != nil {
+			return 0
 		}
 		if a.src != nil {
-			return false // hub.json order
+			return -1
 		}
-		if a.hub != b.hub {
-			return a.hub < b.hub
+		if b.src != nil {
+			return 1
 		}
-		return a.mid < b.mid
+		return cmp.Or(cmp.Compare(a.hub, b.hub), cmp.Compare(a.mid, b.mid))
 	})
-	return out
+	return ps
 }
-
 func samePaths(a, b map[*Machine][]*nodePath) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for m, pa := range a {
-		pb, ok := b[m]
-		if !ok || len(pa) != len(pb) {
-			return false
-		}
-		for i := range pa {
-			if pa[i].key != pb[i].key || pa[i].rec.Avail != pb[i].rec.Avail {
-				return false
-			}
-		}
-	}
-	return true
+	return maps.EqualFunc(a, b, func(pa, pb []*nodePath) bool {
+		return slices.EqualFunc(pa, pb, func(x, y *nodePath) bool { return x.key == y.key && x.src == y.src && x.rec.Avail == y.rec.Avail })
+	})
 }
-
-// wakeOwnerOf wakes the machine a hub.json entry's path belongs to (the entry itself, or the one that has its computer).
 func (d *Devices) wakeOwnerOf(m *Machine) {
-	f := &d.fleet
-	f.mu.Lock()
-	to := f.absorbed[m]
-	f.mu.Unlock()
+	d.fleet.mu.Lock()
+	to := d.fleet.absorbed[m]
+	d.fleet.mu.Unlock()
 	if to != nil {
 		to.wake()
 	}
 }
-
-// parkReason says why a machine's run loop does not connect now ("" when it should): a member leaves its computers to
-// the center; an entry whose computer another entry has is reached through that one.
 func (d *Devices) parkReason(m *Machine) string {
 	if mesh := d.config().Mesh; mesh != nil && mesh.Member {
-		return "由中心 hub「" + mesh.CenterName + "」连着"
+		return "由中心 Persona 服务器「" + mesh.CenterName + "」连着"
 	}
-	f := &d.fleet
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if to := f.absorbed[m]; to != nil {
+	d.fleet.mu.Lock()
+	defer d.fleet.mu.Unlock()
+	if to := d.fleet.absorbed[m]; to != nil {
 		return "和「" + to.name() + "」是同一台电脑"
 	}
-	if m.derived {
-		if _, ok := f.paths[m]; !ok {
-			return "removed"
-		}
+	if _, ok := d.fleet.paths[m]; m.derived && !ok {
+		return "removed"
 	}
 	return ""
 }
-
-// hubSlug is a hub's name made fit for a machine id suffix: lowercase letters, digits and dashes; a name with none
-// of those (say, a Chinese one) gives the start of the hub_id.
 func hubSlug(name, hubID string) string {
 	var b strings.Builder
-	dash := false
 	for _, r := range strings.ToLower(name) {
-		switch {
-		case r >= 'a' && r <= 'z' || r >= '0' && r <= '9':
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
 			b.WriteRune(r)
-			dash = false
-		case b.Len() > 0 && !dash:
+		} else if s := b.String(); len(s) > 0 && s[len(s)-1] != '-' {
 			b.WriteByte('-')
-			dash = true
 		}
 	}
-	s := strings.Trim(b.String(), "-")
-	if s == "" {
-		return shortID(hubID)
-	}
-	return s
+	return cmp.Or(strings.Trim(b.String(), "-"), shortID(hubID))
 }
-
-func shortID(hubID string) string {
-	if len(hubID) > 6 {
-		return hubID[:6]
-	}
-	return hubID
-}
-
-func itoa(n int) string { return strconv.Itoa(n) }
+func shortID(hubID string) string { return hubID[:min(len(hubID), 6)] }

@@ -5,10 +5,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
-import { api } from "../../lib/api";
+import { api, setToken } from "../../lib/api";
 import type { AgentSourceStatus } from "../../lib/agents";
 import { loadPages } from "../../lib/lazy-page";
 import { SessionList, type ListCounts } from "../../lib/session-list";
+import { resetSignedURLCache } from "../../lib/url-sign";
+import { mockUrlSignResponse } from "../../test/url-sign-fixture";
 import { PagedSessionList } from "./PagedSessionList";
 import { useAccountGroups } from "./account-groups";
 
@@ -17,6 +19,12 @@ vi.mock("../../lib/store", () => ({
   onHubEvent: () => () => {},
   // the grouped list reads the computers' online state (GroupedSessions, #13522): none here
   useStore: (select: (state: { machines: [] }) => unknown) => select({ machines: [] }),
+  // since #29317 the list's imports load ui-placements-client, which subscribes to these when it loads; no test sends one
+  onUIPlacementMessage: () => () => {},
+  onAppSocket: () => () => {},
+  // lib/outbox.ts empties every outbox when the credential changes (#32670)
+  getState: () => ({ outbox: {} }),
+  setOutbox: () => {},
 }));
 const agents = vi.hoisted(() => ({
   sources: null as AgentSourceStatus[] | null,
@@ -58,9 +66,12 @@ let list: SessionList<Row>;
 beforeAll(() => loadPages(), 60_000);
 beforeEach(() => {
   localStorage.clear();
+  resetSignedURLCache();
+  setToken("tok-test");
   agents.sources = SOURCES;
   agents.sessions = ROWS;
-  vi.mocked(api).mockReset().mockImplementation((path) => {
+  vi.mocked(api).mockReset().mockImplementation((path, init) => {
+    if (path === "/auth/url-sign") return Promise.resolve(mockUrlSignResponse(init)) as ReturnType<typeof api>;
     const q = params(path as string);
     const rows = ROWS.filter((r) => !q.get("group") || q.get("group") === r.accountId);
     const counts: ListCounts = { total: rows.length, revision: "r", group: tally((r) => r.accountId), state: {}, machine: {}, project: {} };
@@ -74,6 +85,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  resetSignedURLCache();
 });
 
 function Personal() {

@@ -34,20 +34,35 @@ final class OutsideDirectionsUITests: XCTestCase {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let allow = springboard.alerts.buttons["允许"].firstMatch // i18n-ignore: system notification prompt
         if allow.waitForExistence(timeout: 2) { allow.tap() }
+        let drawer = app.descendants(matching: .any)["assistant-drawer-close"].firstMatch
         let end = Date().addingTimeInterval(30)
-        while !bound.exists && Date() < end {
+        while !drawer.exists && Date() < end {
             if let menu = app.buttons.matching(identifier: "assistant-sidebar-button").allElementsBoundByIndex.first(where: \.isHittable) {
                 menu.tapCenter()
-                _ = bound.waitForExistence(timeout: 5)
+                _ = drawer.waitForExistence(timeout: 5)
             } else {
                 usleep(500_000)
             }
+        }
+        XCTAssertTrue(drawer.exists, "the drawer did not open:\n\(app.debugDescription)")
+        // At the largest text the places above Pinned fill the screen, and the drawer's lazy list makes the bound row only
+        // once it is scrolled into view (#23635's Overview row pushed it below the fold).
+        let scroller = app.collectionViews.matching(identifier: "assistant-sidebar").firstMatch
+        var swipes = 0
+        _ = bound.waitForExistence(timeout: 5)
+        while !bound.exists && swipes < 8 {
+            scroller.swipeUp(velocity: .slow)
+            swipes += 1
+            _ = bound.waitForExistence(timeout: 1)
         }
         XCTAssertTrue(bound.exists, "the bound outside direction is missing:\n\(app.debugDescription)")
         let treeDeadline = Date().addingTimeInterval(15)
         while !bound.label.contains("等你 2") && Date() < treeDeadline { usleep(200_000) } // i18n-ignore
         if !bound.label.contains("等你 2") { shot("outside-tree-timeout") } // i18n-ignore
         XCTAssertTrue(bound.label.contains("等你 2"), "the direction tree did not land: \(bound.label)\n\(app.debugDescription)") // i18n-ignore
+        // Back to the drawer's top, where the captures and the checks after launch start.
+        let top = app.buttons["sidebar-main"].firstMatch
+        for _ in 0..<(swipes > 0 ? 8 : 0) where !top.isHittable { scroller.swipeDown(velocity: .slow) }
     }
 
     @MainActor private func outside(_ name: String) -> XCUIElement {
@@ -104,7 +119,7 @@ final class OutsideDirectionsUITests: XCTestCase {
     @MainActor private func assertNoConversationMenu(_ what: String) {
         let rename = app.buttons["重命名…"].firstMatch // i18n-ignore: existing localized menu item
         XCTAssertFalse(rename.waitForExistence(timeout: 1), "\(what) opened Rename:\n\(app.debugDescription)")
-        for label in ["归档", "拷贝会话 ID", "拷贝诊断", "取消常驻", "设为常驻", "结束…"] { // i18n-ignore
+        for label in ["归档", "拷贝会话 ID", "拷贝诊断", "结束方向…", "设为方向…", "转为普通置顶…", "置顶", "取消置顶", "结束…"] { // i18n-ignore
             XCTAssertFalse(app.buttons[label].exists, "\(what) exposed \(label)")
         }
     }
@@ -130,7 +145,7 @@ final class OutsideDirectionsUITests: XCTestCase {
         conversation.press(forDuration: 1.2)
         XCTAssertTrue(app.buttons["重命名…"].firstMatch.waitForExistence(timeout: 3), // i18n-ignore
                       "the conversation-menu control did not open:\n\(app.debugDescription)")
-        XCTAssertTrue(app.buttons["取消常驻"].exists, "the control did not expose Unpin") // i18n-ignore
+        XCTAssertTrue(app.buttons["结束方向…"].exists, "the control did not expose End Direction") // i18n-ignore
         XCTAssertTrue(app.buttons["拷贝会话 ID"].exists, "the control did not expose Copy Session ID") // i18n-ignore
         dismissConversationMenu()
 

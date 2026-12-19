@@ -1,36 +1,30 @@
 package mdns
 
 import (
+	"errors"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
 	"golang.org/x/net/ipv4"
 )
 
-// countingRunner is an advertising runner with one IPv4 link that counts its address reads. The link's interface
-// index does not exist, so send fails at SetMulticastInterface; the socket's multicast TTL is 0 and loopback is off,
-// so nothing would leave the host or reach another socket even if it did not.
+// countingRunner counts address reads on a nonexistent interface with IPv4 multicast propagation disabled.
 func countingRunner(t *testing.T) (r *runner, l *link, reads *int) {
 	t.Helper()
 	svc := testService()
 	r, err := newRunner(Options{Advertise: &svc, Logf: t.Logf})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	c, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
 		t.Skipf("no UDP socket here: %v", err)
 	}
 	t.Cleanup(func() { c.Close() })
 	r.p4 = ipv4.NewPacketConn(c)
-	if err := r.p4.SetMulticastTTL(0); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.p4.SetMulticastLoopback(false); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, r.p4.SetMulticastTTL(0))
+	requireNoError(t, r.p4.SetMulticastLoopback(false))
 	ifi := net.Interface{Index: 1 << 30, Name: "none0", Flags: net.FlagUp | net.FlagRunning | net.FlagMulticast}
 	if _, err := net.InterfaceByIndex(ifi.Index); err == nil {
 		t.Skipf("interface index %d exists here", ifi.Index)
@@ -45,17 +39,31 @@ func countingRunner(t *testing.T) (r *runner, l *link, reads *int) {
 	return r, l, reads
 }
 
+func TestPackingDiagnosticsByMode(t *testing.T) {
+	r, l, _ := legacyRunner(t)
+	r.svc.meta.target = name{strings.Repeat("x", maxLabel+1)}
+	p := queryPacket(t, l, metaName, typePTR)
+	r.handle(p, time.Now())
+	p.src = net.UDPAddrFromAddrPort(netip.AddrPortFrom(netip.MustParseAddr("fe80::1"), 40000))
+	r.handle(p, time.Now())
+	if r.logged["pack reply"] == "" || r.logged["pack answer"] == "" {
+		t.Fatalf("packing diagnostics: %v", r.logged)
+	}
+	r.note("pack query", errors.New("previous failure"))
+	r.query(nil, p.data)
+	if _, ok := r.logged["pack query"]; ok {
+		t.Fatal("cached query left the previous packing error suppressed")
+	}
+}
+
 func queryPacket(t testing.TB, l *link, n name, typ uint16) packet {
 	t.Helper()
 	b, err := packMessage(&message{questions: []question{{name: n, typ: typ, class: classIN}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	return packet{data: b, ifindex: l.ifi.Index, src: &net.UDPAddr{IP: net.IPv4(192, 0, 2, 7), Port: mdnsPort}}
 }
 
-// TestAnswerReadsAddressesOnlyWhenAnswering: a query for another service and a repeat of an answer multicast less
-// than a second ago read no addresses; an answer without address records reads none either.
+// An irrelevant or throttled question must not trigger an interface address lookup.
 func TestAnswerReadsAddressesOnlyWhenAnswering(t *testing.T) {
 	r, l, reads := countingRunner(t)
 	now := time.Now()
@@ -84,6 +92,31 @@ func TestAnswerReadsAddressesOnlyWhenAnswering(t *testing.T) {
 
 	r.handle(queryPacket(t, l, metaName, typePTR), now)
 	check("service enumeration query", 0, true)
+}
+
+func TestLegacyQueriesLeaveMulticastAnswerAvailable(t *testing.T) {
+	r, l, reads := countingRunner(t)
+	base := netip.AddrFrom4([4]byte{192, 0, 2, 0})
+	r.prefixes = func(*net.Interface) []netip.Prefix { return []netip.Prefix{netip.PrefixFrom(base, 24)} }
+	unicasts := 0
+	r.unicast = func([]byte, bool, *net.UDPAddr) error { unicasts++; return nil }
+	now := time.Unix(100, 0)
+	p := queryPacket(t, l, r.svc.typ, typePTR)
+	ip := base.Next()
+	for range 65 {
+		p.src = net.UDPAddrFromAddrPort(netip.AddrPortFrom(ip, 40000))
+		r.handle(p, now)
+		ip = ip.Next()
+	}
+	if unicasts != 65 || *reads != 65 {
+		t.Fatalf("legacy burst: %d replies, %d address reads", unicasts, *reads)
+	}
+	p.src.Port = mdnsPort
+	r.handle(p, now)
+	r.handle(p, now)
+	if *reads != 66 || r.lastSend.IsZero() {
+		t.Fatalf("wanted one multicast answer: %d address reads, last send %v", *reads, r.lastSend)
+	}
 }
 
 // BenchmarkHandleForeignQuery is the cost of a query for another service on a served interface, which every

@@ -175,6 +175,7 @@ func TestManagerPushCollapsesOnItsID(t *testing.T) {
 
 // A meeting's minutes push names the recording (#3862 phase 6): the push and the notify carry `recording_id`, so an
 // app that knows it opens the meeting's thread; one that is not a recording id is left out, and other pushes have none.
+// A reminder while the meeting records (#22603) is the iPhone's MEETING_GUARD push, whose End ends it (#22604).
 func TestManagerPushCarriesItsRecording(t *testing.T) {
 	h, f, attempts := localizedHub(t)
 	if err := h.push.setPrefs("phone", NotifyPrefs{Input: true}); err != nil {
@@ -187,9 +188,11 @@ func TestManagerPushCarriesItsRecording(t *testing.T) {
 	h.onClientMessage(context.Background(), app, []byte(`{"type":"client_hello","features":["ws_notify"]}`))
 	<-app.out // client_hello_ack
 	const rid = "22222222-2222-4222-8222-222222222222"
-	for i, c := range []struct{ sent, want string }{{strings.ToUpper(rid), rid}, {"../not-a-recording", ""}, {"", ""}} {
+	for i, c := range []struct{ sent, want, key, category string }{{strings.ToUpper(rid), rid, "", "SESSION_DONE"},
+		{"../not-a-recording", "", "", "SESSION_DONE"}, {"", "", "", "SESSION_DONE"},
+		{rid, rid, assistantwire.MeetingReminderKeyPrefix + rid + ":quiet", assistantwire.MeetingReminderCategory}} {
 		if _, err := h.deliverPushFrom(assistantwire.AssistantID, assistantwire.Notification{ID: "ntf_minutes_" + strconv.Itoa(i),
-			Kind: assistantwire.NotifyPush, Title: "Minutes ready", RecordingID: c.sent}); err != nil {
+			Kind: assistantwire.NotifyPush, Title: "Minutes ready", RecordingID: c.sent, RelatedKey: c.key}); err != nil {
 			t.Fatal(err)
 		}
 		var push, notify map[string]any
@@ -203,6 +206,9 @@ func TestManagerPushCarriesItsRecording(t *testing.T) {
 			if got, ok := p["recording_id"]; c.want == "" && ok || c.want != "" && got != c.want {
 				t.Fatalf("%q: the %s carries recording_id %v, want %q", c.sent, what, got, c.want)
 			}
+		}
+		if aps, _ := push["aps"].(map[string]any); aps["category"] != c.category {
+			t.Fatalf("%q %q: the push's category is %v, want %s", c.sent, c.key, aps["category"], c.category)
 		}
 	}
 }
@@ -230,7 +236,7 @@ func TestManagerPushCarriesItsLink(t *testing.T) {
 		{"", ""},
 	} {
 		if _, err := h.deliverPushFrom(assistantwire.AssistantID, assistantwire.Notification{ID: "ntf_link_" + strconv.Itoa(i),
-			Kind: assistantwire.NotifyPush, Title: "Your weekly review is ready", Link: c.sent}); err != nil {
+			Kind: assistantwire.NotifyPush, Level: assistantwire.LevelP0, Title: "Your weekly review is ready", Link: c.sent}); err != nil {
 			t.Fatal(err)
 		}
 		var push, notify map[string]any

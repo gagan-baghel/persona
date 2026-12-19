@@ -23,6 +23,47 @@ struct SessionLiveRetryTests {
         SessionLiveRetryPresentation.of(live, working: working, subscribed: subscribed, lang: lang)
     }
 
+    @Test func retriesWithoutAPositiveMaximumCountRetriesAfterTheFirstRequest() throws {
+        for maximum in ["", ",\"retry_max\":0", ",\"retry_max\":-1"] {
+            for (attempt, count) in [(1, 1), (2, 1), (3, 2), (7, 6)] {
+                let event = try live(#"{"retry_error":"stream reading error: unexpected EOF","retry_attempt":\#(attempt)\#(maximum)}"#)
+                let shown = try #require(presentation(event))
+                #expect(shown.attemptText == "Retrying (#\(count)) · The connection to the model service dropped…")
+                #expect(presentation(event, lang: "zh-Hans")?.attemptText == "正在重试（第 \(count) 次）· 和模型服务的连接断了…")
+                #expect(presentation(event, lang: "ja")?.attemptText == "再試行中（\(count) 回目）・モデルサービスとの接続が切れました…")
+            }
+        }
+    }
+
+    @Test func onlyLiveStatuslessDisconnectsUseTheDroppedConnectionReason() throws {
+        for raw in ["unexpected EOF", "Connection reset by peer", "write: broken pipe"] {
+            let retry = try #require(APIErrorInfo.parseRetry(raw))
+            #expect(retry.reason == "和模型服务的连接断了")
+            #expect(retry.raw == raw)
+            #expect(APIErrorInfo.parse(raw) == nil)
+            #expect(APIErrorInfo.parse("API Error: \(raw)")?.reason != retry.reason)
+        }
+        for raw in ["timeout: EOF", "timed out: broken pipe", "503 connection reset"] {
+            #expect(APIErrorInfo.parseRetry(raw)?.reason == APIErrorInfo.parse("API Error: \(raw)")?.reason)
+        }
+    }
+
+    @Test func assistantRetryHasOneHomeEvenWhenWorkStepsAreHidden() throws {
+        let retry = try #require(presentation(live(#"{"retry_error":"unexpected EOF","retry_attempt":2}"#)))
+        let label = retry.attemptText
+        #expect(!label.contains(retry.error.raw))
+        let finished = ChatLine.work(id: "old", items: [], live: false, start: nil, end: nil)
+        let current = ChatLine.work(id: "now", items: [], live: true, start: nil, end: nil)
+        for lines in [[], [finished]] {
+            guard case .retry(let text) = ChatStackRow.standaloneRetry(label, lines: lines) else {
+                Issue.record("Missing retry without a live work row")
+                return
+            }
+            #expect(text == label)
+        }
+        #expect(ChatStackRow.standaloneRetry(label, lines: [finished, current]) == nil)
+    }
+
     @Test func watchedChatsRequestTheSessionLiveFeature() throws {
         let query = LiveConnection.queryItems(EventCursor(), sessionLive: true)
         let value = try #require(query.first { $0.name == "features" }?.value)

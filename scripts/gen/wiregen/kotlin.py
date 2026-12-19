@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import re
 
-from .model import DEFAULT_HEADER, Def, SchemaError, TypeRef, reserved_keys, unknown_doc
+from .model import DEFAULT_HEADER, Def, Field, SchemaError, TypeRef, legacy_type_ref, reserved_keys, unknown_doc
 from .names import camel, comment, lower_camel, plural, sentence, upper_snake
 
 
@@ -18,6 +18,11 @@ KOTLIN_PACKAGE = "persona.core.contracts.generated"
 
 def kt_ident(s: str) -> str:
     return f"`{s}`" if s in KOTLIN_KEYWORDS else s
+
+
+def kt_str(s: str) -> str:
+    """A Kotlin double-quoted string literal, escaping `$` so Kotlin does not treat it as interpolation."""
+    return json.dumps(s).replace("$", r"\$")
 
 
 def kt_case(value: str) -> str:
@@ -122,13 +127,13 @@ def gen_kotlin(defs: dict[str, Def], *, header: list[str] | None = None, prefix:
         lines = kdoc((d.doc or f"{d.name}: a closed set of values.") + " A value this app does not know decodes to "
                      "Unknown with the raw value, and encodes back as it came.")
         lines += [f"@Serializable(with = {name}Serializer::class)", f"sealed interface {name} {{", "    val raw: String", ""]
-        lines += [f'    data object {c} : {name} {{ override val raw: String = {json.dumps(v)} }}' for v, c in cases]
+        lines += [f'    data object {c} : {name} {{ override val raw: String = {kt_str(v)} }}' for v, c in cases]
         lines += ["", "    /** A value this app does not know, kept as it came. */",
                   f"    data class Unknown(override val raw: String) : {name}", "",
                   "    companion object {",
                   f"        val ALL: List<{name}> = listOf({', '.join(name + '.' + c for _, c in cases)})", "",
                   f"        fun of(raw: String): {name} = when (raw) {{"]
-        lines += [f"            {json.dumps(v)} -> {name}.{c}" for v, c in cases]
+        lines += [f"            {kt_str(v)} -> {name}.{c}" for v, c in cases]
         lines += [f"            else -> {name}.Unknown(raw)", "        }", "    }", "}", "",
                   f"object {name}Serializer : KSerializer<{name}> {{",
                   f"    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor(\"{package}.{name}\", "
@@ -136,7 +141,7 @@ def gen_kotlin(defs: dict[str, Def], *, header: list[str] | None = None, prefix:
                   f"    override fun deserialize(decoder: Decoder): {name} {{", "        val raw = decoder.decodeString()",
                   f"        val value = {name}.of(raw)"]
         if d.count_unknown:
-            lines += [f"        if (value is {name}.Unknown) {hook}.unknownEnum?.invoke({json.dumps(d.name)}, raw)"]
+            lines += [f"        if (value is {name}.Unknown) {hook}.unknownEnum?.invoke({kt_str(d.name)}, raw)"]
         lines += ["        return value", "    }", "",
                   f"    override fun serialize(encoder: Encoder, value: {name}) {{", "        encoder.encodeString(value.raw)",
                   "    }", "}", ""]
@@ -160,8 +165,8 @@ def gen_kotlin(defs: dict[str, Def], *, header: list[str] | None = None, prefix:
             out.append(f"object {kname(d.name)} {{")
             for v in d.values:
                 # A value named like the list of values ("all") takes a suffix, as in Swift.
-                out.append(f'    const val {upper_snake(v) + ("_VALUE" if upper_snake(v) == "ALL" else "")} = "{v}"')
-            out.append(f"    val ALL = listOf({', '.join(json.dumps(v) for v in d.values)})")
+                out.append(f'    const val {upper_snake(v) + ("_VALUE" if upper_snake(v) == "ALL" else "")} = {kt_str(v)}')
+            out.append(f"    val ALL = listOf({', '.join(kt_str(v) for v in d.values)})")
             out += ["}", ""]
         elif d.kind == "any":
             out += kdoc(d.doc) + [f"typealias {kname(d.name)} = JsonElement", ""]
@@ -173,17 +178,20 @@ def gen_kotlin(defs: dict[str, Def], *, header: list[str] | None = None, prefix:
             params = []
             if d.union:
                 disc = defs[d.union].discriminator
-                params.append(f"    override val {kt_ident(lower_camel(disc))}: String = {json.dumps(d.tag)},")
+                params.append(f"    override val {kt_ident(lower_camel(disc))}: String = {kt_str(d.tag)},")
             for f in d.fields:
+                ft = legacy_type_ref(f.legacy_type) if f.legacy_type else f.type
                 n = lower_camel(f.name)
-                ser = f'@SerialName("{f.name}") ' if n != f.name else ""
-                typ = ktype(f.type)
+                ser = f"@SerialName({kt_str(f.name)}) " if n != f.name else ""
+                typ = ktype(ft)
                 params += kdoc(f.doc, "    ")
-                if f.required and d.strict:
+                if f.required and f.nullable:
+                    params.append(f"    {ser}val {kt_ident(n)}: {typ}?,")
+                elif f.required and d.strict:
                     # x-decode "strict": a missing required field fails to decode instead of taking its zero value.
                     params.append(f"    {ser}val {kt_ident(n)}: {typ},")
                 elif f.required:
-                    params.append(f"    {ser}val {kt_ident(n)}: {typ} = {zero(f.type)},")
+                    params.append(f"    {ser}val {kt_ident(n)}: {typ} = {zero(ft)},")
                 else:
                     params.append(f"    {ser}val {kt_ident(n)}: {typ}? = null,")
             suffix = f" : {kname(d.union)}" if d.union else ""
@@ -210,7 +218,7 @@ def gen_kotlin(defs: dict[str, Def], *, header: list[str] | None = None, prefix:
                 # A separate, generated class avoids recursive serialization. Stream encoding preserves required
                 # defaults throughout its native payload without changing legacy objects or the caller's codec.
                 known_name = name + "Known"
-                keys = ", ".join(json.dumps(k) for k in reserved_keys(defs, d))
+                keys = ", ".join(kt_str(k) for k in reserved_keys(defs, d))
                 out += ["@Serializable"]
                 if params:
                     out += [f"private data class {known_name}("]
@@ -263,10 +271,10 @@ def gen_kotlin(defs: dict[str, Def], *, header: list[str] | None = None, prefix:
                     f"    data class Unknown(override val {dk}: String, val raw: JsonObject = JsonObject(emptyMap()))"
                     f" : {name}", "", "    companion object {",
                     f"        val {upper_snake(plural(disc))} = listOf("
-                    + ", ".join(json.dumps(defs[v].tag) for v in d.variants) + ")"]
+                    + ", ".join(kt_str(defs[v].tag) for v in d.variants) + ")"]
             if any(defs[v].since for v in d.variants):
                 out.append("        val SINCE = mapOf("
-                           + ", ".join(f"{json.dumps(defs[v].tag)} to {defs[v].since}" for v in d.variants) + ")")
+                           + ", ".join(f"{kt_str(defs[v].tag)} to {defs[v].since}" for v in d.variants) + ")")
             out += ["    }", "}", "",
                     f"object {name}Serializer : KSerializer<{name}> {{",
                     "    override val descriptor: SerialDescriptor = JsonElement.serializer().descriptor", "",
@@ -274,10 +282,10 @@ def gen_kotlin(defs: dict[str, Def], *, header: list[str] | None = None, prefix:
                     f"        val input = decoder as? JsonDecoder ?: throw SerializationException(\"{name} needs JSON\")",
                     "        val obj = input.decodeJsonElement() as? JsonObject",
                     f"            ?: return {name}.Unknown(\"\")",
-                    f"        val tag = (obj[\"{disc}\"] as? JsonPrimitive)?.contentOrNull ?: \"\"",
+                    f"        val tag = (obj[{kt_str(disc)}] as? JsonPrimitive)?.contentOrNull ?: \"\"",
                     "        return try {", "            when (tag) {"]
             for v in d.variants:
-                out.append(f"                {json.dumps(defs[v].tag)} -> input.json.decodeFromJsonElement("
+                out.append(f"                {kt_str(defs[v].tag)} -> input.json.decodeFromJsonElement("
                            f"{kname(v)}.serializer(), obj)")
             out += [f"                else -> {name}.Unknown(tag, obj)", "            }",
                     "        } catch (_: SerializationException) {",
@@ -291,7 +299,7 @@ def gen_kotlin(defs: dict[str, Def], *, header: list[str] | None = None, prefix:
                 out.append(f"            is {kname(v)} -> output.json.encodeToJsonElement("
                            f"{kname(v)}.serializer(), value) as JsonObject")
             out += [f"            is {name}.Unknown -> value.raw", "        }",
-                    f"        output.encodeJsonElement(JsonObject(obj + (\"{disc}\" to JsonPrimitive(value.{dk}))))",
+                    f"        output.encodeJsonElement(JsonObject(obj + ({kt_str(disc)} to JsonPrimitive(value.{dk}))))",
                     "    }", "}", ""]
     # Imports only some definitions use: kept when the code names them.
     code = "\n".join(line for line in out if not line.startswith("import "))

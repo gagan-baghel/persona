@@ -4,8 +4,9 @@
 // #19151); an older hub sends none of it, and the page keeps this client's own asks and Agents.
 import { useSyncExternalStore } from "react";
 import { t } from "../i18n";
-import { resolveHandOff, type ResolvedHandOff } from "./handoff-memory";
-import type { InboxHandoffOffers } from "./inbox-offers-wire";
+import { agentTarget, conversationTarget, resolveHandOff, storedConversationPath, type ResolvedHandOff } from "./handoff-memory";
+import type { InboxHandoffConversation, InboxHandoffOffers } from "./inbox-offers-wire";
+import type { OutboxImage } from "./outbox";
 
 /** One one-tap ask: the chip's words and what goes after the item. */
 export interface HandOffPreset {
@@ -39,10 +40,20 @@ export interface AgentChoice {
   machine: string;
 }
 
-/** Where a hand-off goes: the item's manager's main conversation, a new conversation of it, or an Agent. */
-export type HandOffTarget = { kind: "main" } | { kind: "new" } | ({ kind: "agent" } & AgentChoice);
+export type ConversationChoice = Pick<InboxHandoffConversation, "machine_id" | "session_id" | "title">;
 
-export const agentPath = (a: Pick<AgentChoice, "machine_id" | "session_id">) => `${a.machine_id}/${a.session_id}`;
+/** Where a hand-off goes. Existing destinations carry both parts of the session reference. */
+export type HandOffTarget = { kind: "main" } | { kind: "new" } | ({ kind: "agent" } & AgentChoice) | ({ kind: "conversation" } & ConversationChoice);
+
+export const sessionTargetPath = (a: Pick<AgentChoice, "machine_id" | "session_id">) => `${a.machine_id}/${a.session_id}`;
+
+export function storedHandOffTarget(target: HandOffTarget): string {
+  switch (target.kind) {
+    case "agent": return agentTarget(target.machine_id, target.session_id);
+    case "conversation": return conversationTarget(target.machine_id, target.session_id);
+    default: return target.kind;
+  }
+}
 
 /** How many Agents the menu shows before More…, and at most in all (the iPhone's). */
 export const AGENTS_IN_MENU = 3;
@@ -56,21 +67,35 @@ export const AGENTS_LISTED = 12;
 export function agentChoices(offers: Pick<InboxHandoffOffers, "targets" | "more"> | null | undefined, own: AgentChoice[]): { first: AgentChoice[]; more: AgentChoice[] } {
   if (!offers || !Array.isArray(offers.targets)) return { first: own.slice(0, AGENTS_IN_MENU), more: own.slice(AGENTS_IN_MENU, AGENTS_LISTED) };
   const first = offers.targets.map((a) => ({ machine_id: a.machine_id, session_id: a.session_id, title: a.title, machine: a.machine }));
-  const taken = new Set(first.map(agentPath));
-  const more = Number(offers.more) > 0 ? own.filter((a) => !taken.has(agentPath(a))).slice(0, AGENTS_LISTED - first.length) : [];
+  const taken = new Set(first.map(sessionTargetPath));
+  const more = Number(offers.more) > 0 ? own.filter((a) => !taken.has(sessionTargetPath(a))).slice(0, AGENTS_LISTED - first.length) : [];
   return { first, more };
 }
 
-/** Where the bar starts: where this item's source went last time while that is still offered (marked Last time), the
- *  main chat with a word when that Agent is gone, else the main chat (#2121). `stored`: the source's memory. */
-export function startTarget(stored: string | null | undefined, agents: AgentChoice[]): { target: HandOffTarget; resolved: ResolvedHandOff | null } {
-  const resolved = resolveHandOff(stored, (path) => agents.some((a) => agentPath(a) === path));
-  if (!resolved) return { target: { kind: "main" }, resolved };
-  if (resolved.target === "new") return { target: { kind: "new" }, resolved };
-  if (resolved.target.startsWith("agent:")) {
-    const a = agents.find((x) => agentPath(x) === resolved.target.slice("agent:".length));
-    if (a) return { target: { kind: "agent", ...a }, resolved };
+/** Conversation offers always come from this item's manager, including when the manager offers none. */
+export function conversationChoices(offers?: InboxHandoffOffers): ConversationChoice[] {
+  return (offers?.conversations ?? []).map(({ machine_id, session_id, title }) => ({ machine_id, session_id, title }));
+}
+
+/** Keep the current destination visible and leave room for the other target types. */
+export function conversationChoicesInMenu(choices: ConversationChoice[], current: HandOffTarget): ConversationChoice[] {
+  const first = choices.slice(0, 2);
+  if (current.kind === "conversation" && !first.some((c) => sessionTargetPath(c) === sessionTargetPath(current))) {
+    return [current, ...first.slice(0, 1)];
   }
+  return first;
+}
+
+/** Where the bar starts: where this item's source went last time while that is still offered (marked Last time), the
+ *  main chat with a word when that session is gone, else the main chat (#2121). */
+export function startTarget(stored: string | null | undefined, agents: AgentChoice[], conversations: ConversationChoice[] = []): { target: HandOffTarget; resolved: ResolvedHandOff | null } {
+  const agent = stored?.startsWith("agent:") ? agents.find((a) => agentTarget(a.machine_id, a.session_id) === stored) : undefined;
+  const path = storedConversationPath(stored);
+  const conversation = path ? conversations.find((c) => sessionTargetPath(c) === path) : undefined;
+  const resolved = resolveHandOff(stored, () => Boolean(agent), () => Boolean(conversation));
+  if (resolved?.target === "new") return { target: { kind: "new" }, resolved };
+  if (agent) return { target: { ...agent, kind: "agent" }, resolved };
+  if (conversation) return { target: { ...conversation, kind: "conversation" }, resolved };
   return { target: { kind: "main" }, resolved };
 }
 
@@ -85,6 +110,7 @@ export interface HandOffJob<I = unknown> {
   /** The item's key (itemKey): one waiting hand-off per item, as the iPhone's bar. */
   key: string;
   item: I;
+  page?: I;
   target: HandOffTarget;
   /** What the toast names: the ask's chip, or the words typed. */
   label: string;
@@ -93,6 +119,10 @@ export interface HandOffJob<I = unknown> {
   preset?: string;
   /** Typed into the bar's field: Undo puts the words back there. */
   typed: boolean;
+  /** Attached images sent with a typed hand-off. */
+  images?: OutboxImage[];
+  /** The dialog's explicit choice to file the item after delivery. */
+  markDone?: boolean;
   phase: HandOffPhase;
   error?: string;
 }
@@ -124,12 +154,12 @@ export class HandOffQueue<I = unknown> {
   private jobs: HandOffJob<I>[] = [];
   private timers = new Map<number, Timer>();
   private held = new Set<number>();
-  private opensWhenSent = new Set<number>();
+  private opensWhenSent = new Map<number, () => boolean>();
   private listeners = new Set<() => void>();
   private next = 0;
   private deps: HandOffQueueDeps<I>;
-  /** Undo of a typed ask: where its words go back to (the bar's field of that item). */
-  restore: (key: string, text: string) => void = () => {};
+  /** Undo of a typed ask: where its words (and any staged images) go back to (the bar's field of that item). */
+  restore: (key: string, text: string, id: number) => void = () => {};
 
   constructor(deps: HandOffQueueDeps<I>) {
     this.deps = deps;
@@ -153,25 +183,29 @@ export class HandOffQueue<I = unknown> {
   }
 
   /** Holds `ask` for the Undo window, then sends it. Another one still waiting for the same item is replaced (not sent). */
-  queue(job: Omit<HandOffJob<I>, "id" | "phase" | "error">): number {
+  queue(job: Omit<HandOffJob<I>, "id" | "phase" | "error">, sendNow = false): number {
     for (const j of this.jobs) if (j.key === job.key && j.phase === "queued") this.drop(j.id);
     const id = ++this.next;
     this.put([...this.jobs, { ...job, id, phase: "queued" }]);
-    this.start(id, this.deps.windowMs ?? HANDOFF_UNDO_MS, () => void this.fire(id));
+    if (sendNow) void this.fire(id);
+    else this.start(id, this.deps.windowMs ?? HANDOFF_UNDO_MS, () => void this.fire(id));
     return id;
   }
 
-  /** Takes a waiting hand-off back: nothing went. A typed ask's words go back to its field. */
+  /** Takes a waiting hand-off back: nothing went. A typed ask's words go back to its field before subscribers drop it. */
   undo(id: number): HandOffJob<I> | undefined {
     const job = this.jobs.find((j) => j.id === id);
     if (!job || job.phase !== "queued") return undefined;
-    this.drop(id);
-    if (job.typed) this.restore(job.key, job.ask);
+    try {
+      if (job.typed) this.restore(job.key, job.ask, id);
+    } finally {
+      this.drop(id);
+    }
     return job;
   }
 
   /** View: a waiting one goes now and opens once it went; one sending opens when it went; a sent one opens. */
-  view(id: number) {
+  view(id: number, stillHere = () => true) {
     const job = this.jobs.find((j) => j.id === id);
     if (!job) return;
     if (job.phase === "sent") {
@@ -179,8 +213,18 @@ export class HandOffQueue<I = unknown> {
       this.drop(id);
       return;
     }
-    this.opensWhenSent.add(id);
+    this.opensWhenSent.set(id, stillHere);
     if (job.phase === "queued") void this.fire(id);
+  }
+
+  /** A known destination can open on admission while the turn is still queued. */
+  openAccepted(id: number): boolean {
+    const job = this.jobs.find((j) => j.id === id);
+    const allowed = this.opensWhenSent.get(id);
+    if (!job || !allowed?.()) return false;
+    this.opensWhenSent.delete(id);
+    this.deps.open(job);
+    return true;
   }
 
   /** Retry of a failed one: it goes again, the same hand-off (`deliver` keeps what made it one). */
@@ -266,11 +310,11 @@ export class HandOffQueue<I = unknown> {
     }
     const sent = this.patch(id, { phase: "sent" });
     if (!sent) return;
-    if (this.opensWhenSent.delete(id)) {
-      this.deps.open(sent);
+    if (this.openAccepted(id)) {
       this.drop(id);
       return;
     }
+    this.opensWhenSent.delete(id);
     this.start(id, this.deps.sentMs ?? HANDOFF_UNDO_MS, () => this.drop(id));
   }
 

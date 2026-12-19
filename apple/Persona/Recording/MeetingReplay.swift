@@ -121,12 +121,6 @@ import OSLog
         syncAudio()
     }
 
-    func setSound(_ on: Bool) {
-        guard on != sound else { return }
-        sound = on
-        syncAudio()
-    }
-
     /// After the replayed meeting's page after it closed (the live sheet went away), and at launch: the replayed
     /// meeting leaves this phone's recordings. Not while a replay runs.
     func clearEnded() {

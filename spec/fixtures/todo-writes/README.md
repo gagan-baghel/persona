@@ -15,7 +15,7 @@ never import each other (the hub's architecture guard), so this file is the seam
 
 ## Format
 
-`{"version": 1, "cases": [...]}`. A case is `{name, description, source, input, expected}`; `source` lists the code
+`{"version": 1, "cases": [...], "settlements": [...]}`. A case is `{name, description, source, input, expected}`; `source` lists the code
 that decides it (`<repository path> <function>`), the descriptions are English, and all data is made up (the
 prototype's trip to Kyoto, `docs/design/prototypes/todos/data/todos.js`).
 
@@ -25,9 +25,17 @@ prototype's trip to Kyoto, `docs/design/prototypes/todos/data/todos.js`).
 - `input.what`: what happens, one of the scenes below.
 - `expected.status`: the manager's HTTP status.
 - `expected.code` (optional): its error body's `code`.
-- `expected.delivered` (optional): its body's `delivered`; absent when the body has none.
+- `expected.delivered` (optional): its body's `delivered`; absent when the body has none. With `pending` the body also
+  carries `delivery_ref`, the reference the hub settles the write's receipt by.
+- `expected.recorded` (optional): the body says `recorded: true`, the answer kept though nothing reached the Agent.
 - `expected.state`: the final `todo_send_state` the hub sends for it (`delivered`, `failed` or `unknown`).
 - `expected.receipt`: the state the hub records for the op id (`done`, `failed` or `unknown`).
+
+A settlement (#25289) is `{name, description, source, input, expected}` too: an answer the manager answered `200` with
+`delivered: "pending"` and a `delivery_ref`, which the hub keeps `unknown`, then the manager's `todo.answer_delivery
+{ref, delivered, handed?}` for it. `input.delivered` and `input.handed` are what the manager tells: `yes`; `none` with
+`handed` (the supervisor has it); `none` alone (refused, nothing typed). `expected.state` and `expected.receipt` are the
+final `todo_send_state` the hub sends for that op id and the state it records then.
 
 ## Scenes
 
@@ -45,7 +53,7 @@ prototype's trip to Kyoto, `docs/design/prototypes/todos/data/todos.js`).
 | `start_then_not_kept` | Every Agent of the to-do has stopped, a new one starts with the words as its first, then the conversation's routed item cannot be written |
 | `typed_then_not_kept` | The Agent takes the words, then the conversation's routed item cannot be written |
 | `typed_then_deleted` | The node takes the words, then the Agent's conversation is marked deleted before the manager answers |
-| `typed_then_gone` | The Agent takes the words, then the to-do is gone before the decision they answer is recorded |
+| `typed_then_gone` | Recording the decision before delivery finds the to-do gone (`ErrTodoNotFound`), so nothing is sent to the Agent (#24952) |
 | `round_over` | The answer names a round of the decision that no longer waits |
 | `no_such_todo` | The answer names a to-do that is not there |
 
@@ -60,7 +68,24 @@ prototype's trip to Kyoto, `docs/design/prototypes/todos/data/todos.js`).
   and a phone checks the op id instead of sending again (and shows `yes` as delivered, with no run named). The
   conversation route answers them 409, as its other refusals; the asks route 502, since apps read its 409s as
   "answered elsewhere".
-- **Never a 2xx in doubt.** A 200 is delivered on the hub, `delivered: "none"` included: the words were recorded and
-  handed to the supervisor, and answering again would only be stale.
+- **Recorded is not delivered** (#25289). An answer the manager records before its Agent has it (#24952) is never told
+  as delivered while that is not settled: its `200` (`202` on the accept route) says `delivered: "pending"` with a
+  `delivery_ref`, `unknown` on the hub, and the app shows it as on its way, not as failed and not as delivered. One the
+  Agent's computer refused before anything was typed is `failed` like any refusal that typed nothing, with
+  `recorded: true`: the answer stays recorded and answering the same round again sends it. That round stays among the
+  owner's asks (`todo.ask` and the view's `asks`, `delivery: "blocked"` with the recorded answer as `chosen`, counted
+  in Needs you) until it is answered again or the owner lets it go (#25490); no reminder, board, briefing or deadline
+  default takes it up again, and nothing resends it unasked. It takes only its recorded answer, sent again: any other
+  option, words or response is 409 `answer_recorded` (`delivered: "none"`), whose message names the recorded answer;
+  Don't handle (`outcome: "decline"`) hands that answer to the supervisor to pass on, a `200` that says
+  `delivered: "none"`, and the round leaves the asks (#25534). A `200` that says
+  `delivered: "none"` (recorded and handed to the supervisor) stays delivered: the owner's answer has gone where it
+  goes.
+- **Settled later, once, by the same rules.** When a pending answer's delivery settles, the manager tells the hub
+  (`todo.answer_delivery`, if the hub's hello says `todo_answer_delivery`) the way the answer to the write would have
+  said it, and the hub sends the op id's final `todo_send_state` and records it (the settlements below): the echo
+  shows it arrived or a later send goes through (`yes`), or no Agent can take it and the supervisor has it (`none`,
+  `handed`, as the `200` above), is delivered; refused before anything was typed (`none` alone) is failed. Telling it
+  again changes nothing; only a receipt still `unknown` settles.
 - **An older manager** answers 409 `conflict` or 502 `accept_not_taken` with no `delivered`; the hub reads those as
   `unknown` (`server/internal/hub/todo_receipts.go`, `todoSendOutcome`), the cautious reading these cases replace.

@@ -103,6 +103,9 @@ func (u *updater) browseDevelopmentBackup(ctx context.Context, operation, path, 
 // Explicit program rollback uses the same installer, idle wait and confirmation.
 // Database dumps and history archives are never inputs to installation.
 func (u *updater) beginDevelopmentRestore(ctx context.Context, id string) error {
+	if err := u.admitUpdate(); err != nil {
+		return err
+	}
 	u.mu.Lock()
 	if !u.developmentLocked() {
 		u.mu.Unlock()
@@ -150,11 +153,14 @@ func (u *updater) beginDevelopmentRestore(ctx context.Context, id string) error 
 		Manifest:    &update.Manifest{Version: chosen.Version, Build: chosen.Build, Commit: chosen.Commit, Edition: u.h.build.Edition.Marker()},
 		Development: &update.DevelopmentCandidate{Branch: "main", Commit: chosen.Commit, BackupID: chosen.ID, UpdatedAt: chosen.UpdatedAt},
 	}
+	u.discardDevelopmentStageLocked(r)
+	u.carryPreflightLocked(r)
 	u.release = r
 	u.running, u.now = true, false
+	u.nowBy = upgradeRequester{}
 	u.opGen++
 	u.reserveDevelopmentLocked(ctx)
 	u.setLocked("applying_backup", "", "")
-	go u.installCandidate(ctx, false, r)
+	go u.installCandidate(ctx, false, r, nil)
 	return nil
 }

@@ -27,6 +27,15 @@ var (
 	_ *bool                                   = assistantwire.OutsideDecisionRequest{}.AllowDefault
 )
 
+func TestOutsideDecisionRequestRequiresObject(t *testing.T) {
+	for _, raw := range []string{"null", " \nnull\t", "false", "1", `"string"`, "[]"} {
+		request := assistantwire.OutsideDecisionRequest{Ref: "original"}
+		if json.Unmarshal([]byte(raw), &request) == nil || request.Ref != "original" {
+			t.Errorf("accepted or mutated request for %q", raw)
+		}
+	}
+}
+
 func TestOutsideDecisionJSONFieldTags(t *testing.T) {
 	decision := reflect.TypeOf(assistantwire.OutsideDecision{})
 	request := reflect.TypeOf(assistantwire.OutsideDecisionRequest{})

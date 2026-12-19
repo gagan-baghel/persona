@@ -187,6 +187,7 @@ type trSession struct {
 	started  bool
 	lost     bool
 	last     int // live: the last window it writes for after a rollover (-1: no end)
+	drops    int // live: windows in a row this session was not trusted in
 	retireAt time.Time
 	cur      *trReply
 	replies  []*trReply

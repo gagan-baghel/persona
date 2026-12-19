@@ -33,6 +33,8 @@ type fakeHC struct {
 	screen    map[string]string
 	on        map[string]func(p map[string]any) any
 	listDelay time.Duration
+	framed    func(net.Conn, *bufio.Reader)
+	stop      func() error
 	subs      []net.Conn
 	subbed    chan struct{}
 }
@@ -49,10 +51,12 @@ func newFakeHC(t *testing.T) *fakeHC {
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	f := &fakeHC{sock: filepath.Join(dir, "c.sock"), screen: map[string]string{}, on: map[string]func(map[string]any) any{},
 		subbed: make(chan struct{}, 8), docVer: 1}
-	ln, err := net.Listen("unix", f.sock)
+	ln, sock, err := listenHCTest(f.sock)
+	f.sock = sock
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.stop = ln.Close
 	t.Cleanup(func() {
 		ln.Close()
 		f.mu.Lock()
@@ -75,10 +79,16 @@ func newFakeHC(t *testing.T) *fakeHC {
 
 func (f *fakeHC) serveConn(c net.Conn) {
 	r := bufio.NewReader(c)
+	for f.serveRequest(c, r) {
+	}
+}
+
+// A plain hello may be followed by events.subscribe on the same connection.
+func (f *fakeHC) serveRequest(c net.Conn, r *bufio.Reader) bool {
 	line, err := r.ReadBytes('\n')
 	if err != nil && len(line) == 0 {
 		c.Close()
-		return
+		return false
 	}
 	var req struct {
 		ID     json.RawMessage `json:"id"`
@@ -89,15 +99,20 @@ func (f *fakeHC) serveConn(c net.Conn) {
 	if req.Params == nil {
 		req.Params = map[string]any{}
 	}
+	if req.Method == "hello" && req.Params["framed"] == true && f.framed != nil {
+		defer c.Close()
+		f.write(c, map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"features": []string{"framed", "attach", "resize_notifications"}}})
+		f.framed(c, r)
+		return false
+	}
 	if req.Method == "events.subscribe" {
 		f.write(c, map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"seq": 0, "terminals": []any{}}})
 		f.mu.Lock()
 		f.subs = append(f.subs, c)
 		f.mu.Unlock()
 		f.subbed <- struct{}{}
-		return // kept open for push
+		return false // kept open for push
 	}
-	defer c.Close()
 	f.mu.Lock()
 	f.log = append(f.log, herdrCall{Method: req.Method, Params: req.Params})
 	h, delay := f.on[req.Method], f.listDelay
@@ -173,6 +188,11 @@ func (f *fakeHC) serveConn(c net.Conn) {
 		resp["result"] = result
 	}
 	f.write(c, resp)
+	if req.Method == "hello" {
+		return true
+	}
+	c.Close()
+	return false
 }
 
 func (f *fakeHC) write(c net.Conn, msg any) {
@@ -216,7 +236,7 @@ func (f *fakeHC) trace(methods ...string) []string {
 	var out []string
 	for _, c := range f.log {
 		if len(methods) > 0 && !slices.Contains(methods, c.Method) ||
-			len(methods) == 0 && (c.Method == "terminal.list" || c.Method == "doc.get") {
+			len(methods) == 0 && (c.Method == "terminal.list" || c.Method == "doc.get" || c.Method == "hello") {
 			continue
 		}
 		out = append(out, c.String())
@@ -255,7 +275,7 @@ func hcNode(t *testing.T) (*Node, *fakeHerdr, *fakeHC, string) {
 	t.Helper()
 	n, f, home := herdrNode(t)
 	hc := newFakeHC(t)
-	n.hosts = host.NewRegistry(&herdrCoreHost{c: &herdrcore.Client{Socket: hc.sock}})
+	n.hosts = host.NewRegistry(newHerdrCoreHost(&herdrcore.Client{Socket: hc.sock}))
 	n.eng.name = proto.EngineHerdrCore
 	return n, f, hc, home
 }

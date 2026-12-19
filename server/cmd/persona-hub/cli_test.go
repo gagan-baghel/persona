@@ -128,3 +128,37 @@ func TestPersonaHubVersionArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestPersonaHubTopLevelHelpArgs(t *testing.T) {
+	home := t.TempDir()
+	for _, args := range [][]string{
+		{"-h"},
+		{"--help"},
+		{"-help"},
+		{"help"},
+		{"hub", "-h"},
+		{"hub", "--help"},
+		{"hub", "-help"},
+		{"hub", "help"},
+	} {
+		out, errOut, code := runHub(t, home, args...)
+		if code != 0 || out != usage+"\n" || errOut != "" {
+			t.Errorf("%q: exit %d, stdout=%.120q, stderr=%.120q; want exit 0 with usage on stdout", args, code, out, errOut)
+		}
+	}
+	for _, bad := range [][]string{
+		{"-h", "extra"},
+		{"--help", "extra"},
+		{"-help", "extra"},
+		{"help", "bogus"},
+		{"hub", "-h", "extra"},
+		{"hub", "--help", "extra"},
+		{"hub", "-help", "extra"},
+		{"hub", "help", "bogus"},
+	} {
+		out, errOut, code := runHub(t, home, bad...)
+		if code != 2 || errOut != usage+"\n" || out != "" {
+			t.Errorf("%q: exit %d, stdout=%.120q, stderr=%.120q; want exit 2 with usage on stderr", bad, code, out, errOut)
+		}
+	}
+}

@@ -90,7 +90,7 @@ describe("a command's permission prompt", () => {
     expect(host.querySelector("[data-screen-command]")?.textContent).toBe("cd ./dist && ls");
     expect(host.querySelector("[data-screen-risk]")?.textContent).toBe(t("chat-commandask.risk_delete"));
     expect(host.textContent).not.toContain("Dangerous rm operation");
-    act(() => button(t("chat-commandask.show_original")).click());
+    act(() => button(t("ui-disclosure.raw")).click());
     expect(host.textContent).toContain("Dangerous rm operation not ruled out");
     expect(host.textContent).toContain("will automatically block this request in 1:44");
     // No numbered Yes / No rows: Deny and Allow.
@@ -150,13 +150,29 @@ describe("a command's permission prompt", () => {
     const old = card(104);
     const command = Array.from({ length: 52 }, (_, i) => `echo step ${i + 1}`).join("\n");
     old.dialog = { question: "Do you want to proceed?", rev: "r2", detail: `Check every step\n${command}`, options: old.dialog!.options };
-    act(() => root.render(<InteractionCard ix={old} />));
+    // laid out, the words run past their three lines (jsdom lays nothing out)
+    const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.className.includes("line-clamp") ? 400 : 0;
+    });
+    const room = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.className.includes("line-clamp") ? 60 : 0;
+    });
+    try {
+      act(() => root.render(<InteractionCard ix={old} />));
+    } finally {
+      height.mockRestore();
+      room.mockRestore();
+    }
     const fold = host.querySelector("[data-screen-detail]") as HTMLElement;
-    // the web's fold (ScrollFold): six lines tall, scrolling inside, the whole text still there to scroll to and select
-    expect(fold.className).toContain("max-h-[6lh]");
-    expect(fold.className).toContain("overflow-y-auto");
-    expect(fold.hasAttribute("data-fold-scroll")).toBe(true);
-    expect(fold.textContent).toContain("echo step 52");
+    // folded to its first lines, the last fading, and nothing scrolls inside the card (#24195, the card audit's D4)
+    expect(fold.className).toContain("line-clamp-3");
+    expect(fold.className).not.toMatch(/overflow-(y-)?auto|max-h-/);
+    expect(fold.hasAttribute("data-fold-scroll")).toBe(false);
+    expect(fold.dataset.cardTextFolded).toBe("true");
+    // Details shows the whole of it beside the chat (a sheet here, with no side panel on the page)
+    const details = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("ui-disclosure.details"))!;
+    act(() => details.click());
+    expect(document.querySelector("[data-card-whole-text]")?.textContent).toContain("echo step 52");
     // the choices come after the fold, not inside it
     const yes = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Yes")) as HTMLButtonElement;
     expect(fold.contains(yes)).toBe(false);

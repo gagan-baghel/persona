@@ -8,5 +8,5 @@
   "too_large": "The file is too large: 2 GB at most",
   "not_found": "It's no longer there: it may have been moved or deleted",
   "unreachable": "Can't reach this computer: it may be offline",
-  "hub_outdated": "The hub is too old to change files. Update it and try again"
+  "hub_outdated": "The Persona server is too old to change files. Update it and try again"
 }

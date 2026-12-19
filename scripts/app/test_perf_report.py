@@ -456,23 +456,40 @@ class CollectionTests(unittest.TestCase):
     def test_invalid_comparison_does_not_publish_report(self):
         baseline = self.root / "baseline"
         baseline.mkdir()
-        for payload in ([], {"tests": []}, {"tests": {TEST: {"probe": None}}}):
+        for payload in ([], {}, {"tests": []}, {"tests": {TEST: {"probe": None}}}, {OTHER: {"probe": {"fps": 60}}}):
             with self.subTest(payload=payload):
                 (baseline / "report.json").write_text(json.dumps(payload))
                 code, out = self.run_main(arguments=("--compare", str(baseline)))
                 self.assertEqual(code, 2)
                 self.assertFalse((out / "report.json").exists())
 
+    def test_missing_or_empty_comparison_directory_does_not_publish_report(self):
+        empty = self.root / "empty"
+        empty.mkdir()
+        for baseline in (self.root / "missing", empty):
+            with self.subTest(baseline=baseline.name):
+                code, out = self.run_main(arguments=("--compare", str(baseline), "--final-acceptance"))
+                self.assertEqual(code, 2)
+                self.assertFalse(out.exists())
+
     def test_comparison_accepts_legacy_and_wrapped_test_maps(self):
         baseline = self.root / "baseline"
         baseline.mkdir()
-        tests = {TEST: {"probe": {"fps": 60}}}
+        tests = {TEST: {"probe": {"fps": 60}}, OTHER: {"probe": {"fps": 50}}}
         for payload in (tests, {"tests": tests}):
             with self.subTest(payload=payload):
                 (baseline / "report.json").write_text(json.dumps(payload))
                 code, out = self.run_main(arguments=("--compare", str(baseline)))
                 self.assertEqual(code, 0)
                 self.assertTrue((out / "report.json").is_file())
+
+    def test_comparison_accepts_a_raw_result_directory(self):
+        baseline = self.root / "baseline"
+        baseline.mkdir()
+        (baseline / "before.xcresult").mkdir()
+        code, out = self.run_main(arguments=("--compare", str(baseline)))
+        self.assertEqual(code, 0)
+        self.assertTrue((out / "report.json").is_file())
 
 
 class LaunchReportTests(unittest.TestCase):

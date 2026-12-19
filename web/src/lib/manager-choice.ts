@@ -6,13 +6,14 @@
 // `manager`; none means the hub's own, `assistant`) are left out. No imports from api.ts: it reads this.
 import { createContext, useContext, useSyncExternalStore } from "react";
 import { BASE } from "./base";
+import { MANAGER_CHOICE_KEY, MANAGER_HEADER } from "./early-contract";
 
-export const MANAGER_HEADER = "X-Persona-Manager";
+export { MANAGER_HEADER } from "./early-contract";
 /** The id of the assistant the hub runs itself: what a message without `manager` comes from. */
 export const BUILTIN_MANAGER = "assistant";
 
 /** Where this browser keeps the pick: one hub per origin, and per proxy prefix where several share an origin. */
-export const CHOICE_KEY = `persona.currentManager${BASE ? `:${BASE}` : ""}`;
+export const CHOICE_KEY = `${MANAGER_CHOICE_KEY}${BASE ? `:${BASE}` : ""}`;
 
 function storedChoice(): string | null {
   try {
@@ -225,6 +226,9 @@ const subscribeDefault = (l: () => void) => onDefaultManager(() => l());
 
 /** The roster's default once known, "" before; re-renders when it becomes known or moves. A view about one manager's
  *  thing waits for it, so nothing it asks goes by the placeholder. */
+/** The default manager as known now (useKnownDefault's value, read outside a render). */
+export const knownDefaultManager = (): string => defaultSnapshot();
+
 export function useKnownDefault(): string {
   return useSyncExternalStore(subscribeDefault, defaultSnapshot, defaultSnapshot);
 }
@@ -418,6 +422,11 @@ export function parseOwnedSub(sub: string): { id: string; manager?: string } {
 /** Whether a and b (two things' `manager`; none: the default's) are the same manager's. */
 export function sameManager(a: string | undefined, b: string | undefined): boolean {
   return (a || rosterDefault) === (b || rosterDefault);
+}
+
+/** Whether a computer belongs to the selected manager; an omitted owner means only the default manager. */
+export function machineBelongsToManager(machine: { manager?: string }, manager: string | undefined): boolean {
+  return sameManager(machine.manager, manager);
 }
 
 export function onManagerChoice(l: () => void): () => void {

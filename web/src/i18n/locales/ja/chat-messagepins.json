@@ -1,0 +1,20 @@
+{
+  "pin": "メッセージを固定",
+  "unpin": "固定を解除",
+  "pinned_badge": "固定中のメッセージ",
+  "limit_reached": "1つのチャットで固定できるメッセージは最大 {max} 件です。先に1件解除してください。",
+  "bar_region": "固定メッセージアンカー",
+  "jump_here": "ここへ移動",
+  "jump_to_excerpt": "固定メッセージへ移動：{excerpt}",
+  "return_position": "元の位置へ戻る",
+  "switch_pin": "固定メッセージを切り替え（{current} / {total}）",
+  "panel_title": "並べて読む",
+  "open_side_panel": "サイドパネルで読む",
+  "close_side_panel": "サイドパネルを閉じる",
+  "locate_original": "元の発言へ移動",
+  "share_image": "画像として共有",
+  "selection_actions": "選択テキストの操作",
+  "pinned_list": "固定中のメッセージ（{count}件）",
+  "role_assistant": "返信",
+  "panel_empty": "表示できるメッセージ本文がありません。"
+}

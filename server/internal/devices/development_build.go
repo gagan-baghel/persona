@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 )
 
 func developmentTools(goos, arch string) error {
@@ -65,6 +66,10 @@ func buildDevelopmentPackage(ctx context.Context, stage string, p nodePackage) (
 	if err != nil {
 		return "", err
 	}
+	buildTags := strings.TrimSpace(string(tags))
+	if p.edition == nodeproto.EditionCore {
+		buildTags = strings.TrimPrefix(buildTags+","+nodeproto.CoreOnlyTag, ",")
+	}
 	if _, err := run(server, nil, "go", "generate", "./internal/runtimepkg"); err != nil {
 		return "", err
 	}
@@ -72,7 +77,7 @@ func buildDevelopmentPackage(ctx context.Context, stage string, p nodePackage) (
 	flags := fmt.Sprintf("-s -w -buildid=%s -X main.version=%s -X main.channel=release -X main.build=%d -X main.commit=%s", buildID, t.Version, t.Build, t.Commit)
 	out := filepath.Join(stage, nodeBinaryName(p.Program, p.goos+"-"+p.arch))
 	if _, err := run(server, []string{"GOOS=" + p.goos, "GOARCH=" + p.arch}, "go", "build", "-buildvcs=true", "-trimpath",
-		"-tags", strings.TrimSpace(string(tags)), "-ldflags", flags, "-o", out, "./cmd/"+p.Program); err != nil {
+		"-tags", buildTags, "-ldflags", flags, "-o", out, "./cmd/"+p.Program); err != nil {
 		return "", err
 	}
 	info, err := buildinfo.ReadFile(out)

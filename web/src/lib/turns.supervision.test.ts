@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { injectedOf, parseInjected } from "./injected";
 import { lineOfItem } from "./chat-search";
 import { displayLines } from "./feed";
-import { chatLines, mergeItems, segments, stripToolResultTimestampHeaders, supervisionTool } from "./turns";
+import { chatLines, mergeItems, segments, stripToolResultTimestampHeaders } from "./turns";
 import type { Item } from "./types";
 
 // i18n-ignore: the fixed supervision header and marker are protocol data.
@@ -116,6 +116,37 @@ describe("supervision rounds", () => {
     expect(quiet.kind === "supervision" && lineOfItem(quiet.lines, [], later.id)).toBeUndefined();
   });
 
+  it("answers the owner when queued supervision lands in the owner's still-unanswered turn", () => {
+    const owner = user(1, "Summarize the fictional report", { client_msg_id: "fictional-owner" });
+    const read = call(2, "Read");
+    const digest = user(4, raw, { queued: true, source: { kind: "supervision" } });
+    const work = call(6, "Read");
+    const reply = answer(8, "The fictional report has three sections.");
+    const items = [owner, read, result(3, read), digest, narration(5), work, result(7, work), reply];
+    const finish = call(6, "mcp__persona__supervision_finish", { visibility: "silent" });
+    const silent = [owner, read, result(3, read), digest, finish, result(7, finish, receipt("silent")), reply];
+    const relay = user(4, "Check the fictional release notes.", { queued: true, source: { kind: "conversation", conversation_id: "side-1", title: "Release desk" } });
+    const relayed = [owner, read, result(3, read), relay, reply];
+    const cases: [Item[], Parameters<typeof chatLines>[1]][] = [[items, {}], [items, { background: true, main: true }], [silent, { background: true, main: true }],
+      [relayed, { background: true, main: true, foldRoutineRelayReplies: true }]];
+    for (const [feed, opts] of cases) {
+      const lines = chatLines(feed, opts);
+      expect(lines.map((l) => l.kind)).toEqual(["segment", "segment"]);
+      expect(lines[0].kind === "segment" && lines[0].seg.emptyResponse).toBeFalsy();
+      expect(lines[1].kind === "segment" && lines[1].seg.answer).toEqual(reply);
+    }
+    // While it runs, and when it ends without a reply, the owner's message is not "No response returned"; the trace stays quiet.
+    for (const [feed, live] of [[items.slice(0, 7), true], [items.slice(0, 5), false]] as const) {
+      const lines = chatLines(feed, { background: true, main: true, live });
+      expect(lines.map((l) => l.kind)).toEqual(["segment", "supervision"]);
+      expect(lines[0].kind === "segment" && lines[0].seg.emptyResponse).toBeFalsy();
+      expect(lines[1]).toMatchObject({ activity: true, live });
+    }
+    // After the owner already had an answer, the queued round keeps the usual rules.
+    const answered = chatLines([owner, answer(2, "The summary is below."), digest, reply], { background: true, main: true });
+    expect(answered[1]).toMatchObject({ kind: "supervision", activity: true });
+  });
+
   it("keeps recap-split continuation segments in one round and promotes all of them together", () => {
     const recap: Item = { id: "recap#0", seq: 3, role: "system", kind: "recap", text: "Fictional continuation recap" };
     const use = call(4, "supervision_finish");
@@ -154,6 +185,39 @@ describe("supervision rounds", () => {
     }
   });
 
+  it.each(["persona_tool_call", "mcp_persona_0c671287_persona_call"])(
+    "keeps supervision visibility for calls dispatched by %s",
+    (wrapper) => {
+      const wrapped = (name: string, args: Record<string, unknown> = {}) => call(2, wrapper, { name, arguments: args });
+      const ask = wrapped("ask_user");
+      expect(chatLines([user(1), ask], { live: true })[0].kind).toBe("segment");
+
+      const escalate = wrapped("ask_escalate");
+      expect(chatLines([user(1), escalate, result(3, escalate, '{"background":true}')])[0].kind).toBe("supervision");
+      expect(chatLines([user(1), escalate, result(3, escalate, '{}')])[0].kind).toBe("segment");
+
+      const review = wrapped("mcp__persona__task_review", { verdict: "accepted", user_check: true });
+      expect(chatLines([user(1), review, result(3, review, '{"background":true}')])[0].kind).toBe("segment");
+
+      const finish = wrapped("supervision_finish", { visibility: "silent" });
+      expect(chatLines([user(1), finish, result(3, finish, receipt("silent")), answer(4)], { main: true })[0])
+        .toMatchObject({ kind: "supervision", activity: true });
+      expect(chatLines([user(1), finish, result(3, finish, receipt("user"))])[0].kind).toBe("segment");
+      const [waiting] = chatLines([user(1, "Check the release."), finish]);
+      expect(waiting.kind === "segment" && waiting.seg.emptyResponse).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ["persona_call", { name: "ask_user", arguments: ["invalid"] }],
+    ["persona_tool_call", { name: "ask_user", arguments: "invalid" }],
+    ["persona_tool_call", { name: 42 }],
+    ["persona_tool_call", { name: "mcp__example__ask_user" }],
+    ["mcp__example__persona_call", { name: "ask_user" }],
+  ] as const)("leaves an invalid or unrelated %s call in the supervision trace", (wrapper, input) => {
+    expect(chatLines([user(1), call(2, wrapper, input)], { live: true })[0].kind).toBe("supervision");
+  });
+
   it("uses the successful finish receipt, not its requested visibility or an error", () => {
     const use = call(2, "mcp__persona__supervision_finish", { visibility: "user", summary: "Requested user visibility" });
     for (const text of [receipt("silent"), "not JSON", "null", '{"level":"user"}', '[{"visibility":"user"}]']) {
@@ -161,7 +225,8 @@ describe("supervision rounds", () => {
     }
     expect(chatLines([user(1), use, result(3, use, receipt("user"))])[0].kind).toBe("segment");
     expect(chatLines([user(1), use, result(3, use, receipt("user"), true)])[0].kind).toBe("supervision");
-    expect(supervisionTool("mcp__fictional__notify_user")).toBeUndefined();
+    const unrelated = call(2, "mcp__fictional__notify_user");
+    expect(chatLines([user(1), unrelated, result(3, unrelated, receipt("user"))])[0].kind).toBe("supervision");
   });
 
   it("handles Antigravity RFC3339 Created At / Completed At wrapped supervision_finish receipts without stripping plain Created At text", () => {
@@ -175,14 +240,15 @@ describe("supervision rounds", () => {
 
     const finish = call(2, "mcp_persona_supervision_finish", { visibility: "silent" });
     const silentLines = chatLines([user(1), finish, result(3, finish, headers + receipt("silent")), answer(4, "OK")], { main: true });
-    expect(silentLines[0]).toMatchObject({ kind: "supervision", completedSilent: true });
+    expect(silentLines[0]).toMatchObject({ kind: "supervision", activity: true });
 
     const userLines = chatLines([user(1), finish, result(3, finish, headers + receipt("user")), answer(4, "Needs decision.")], { main: true });
     expect(userLines[0].kind).toBe("segment");
 
-    // Plain text Created At: is never stripped, so a malformed receipt fails open for the reply.
-    const malformedLines = chatLines([user(1), finish, result(3, finish, "Created At: yesterday\n" + receipt("silent")), answer(4, "Real reply")], { main: true });
-    expect(malformedLines[0].kind).toBe("segment");
+    const malformed = "Created At: yesterday\n" + receipt("user");
+    expect(stripToolResultTimestampHeaders(malformed)).toBe(malformed);
+    const malformedLines = chatLines([user(1), finish, result(3, finish, malformed), answer(4)], { main: true });
+    expect(malformedLines[0]).toMatchObject({ kind: "supervision", activity: true });
   });
 
   it.each(["accepted", "needs_user", "rework", "cancelled"])("keeps successful task_review %s consistent with fold promotion", (verdict) => {

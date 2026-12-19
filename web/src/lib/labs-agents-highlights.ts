@@ -2,7 +2,7 @@
 import { t } from "../i18n";
 import { api, ApiError } from "./api";
 import { MANAGER_HEADER, sameManager, shownManager } from "./manager-choice";
-import { patchAssistant } from "./store";
+import { onHubEvent, patchAssistant } from "./store";
 import { checkUpdate, CONFIGURATION_VERSION, ConfigurationError, type ConfigurationDocument, type ConfigurationSource } from "./configuration/contract";
 
 const field = "agents_highlights";
@@ -42,6 +42,9 @@ export function agentsHighlightsLabsSource(manager: string): ConfigurationSource
   const headers = { [MANAGER_HEADER]: manager };
   return {
     key: `labs:assistant-agents-highlights:${manager}`,
+    subscribe: (changed) => onHubEvent("assistant_settings", (event) => {
+      if (event.manager === manager) changed();
+    }),
     read: async (signal) => document(manager, await api<Settings>("/assistant", { headers, signal })),
     update: async (update, signal) => {
       const expected = update.revision === "true";

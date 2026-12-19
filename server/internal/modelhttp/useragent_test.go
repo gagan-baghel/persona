@@ -37,3 +37,55 @@ func TestUserAgent(t *testing.T) {
 		t.Errorf("default User-Agent = %q", got)
 	}
 }
+
+func TestUserAgentSafetyAndDeterminism(t *testing.T) {
+	t.Cleanup(func() { SetVersion("dev") })
+
+	// Nil header must be a safe no-op rather than panicking.
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("SetDefaultUserAgent(nil) panicked: %v", r)
+			}
+		}()
+		SetDefaultUserAgent(nil)
+	}()
+
+	// Control characters in version strings must be ignored so User-Agent stays single-line.
+	SetVersion("2.0.0")
+	SetVersion("bad\r\nX-Injected: 1")
+	if got := UserAgent(); got != "Persona/2.0.0" {
+		t.Fatalf("UserAgent() accepted control chars: %q", got)
+	}
+
+	// Multiple non-canonical User-Agent keys must pick the lexicographically first key ("USER-AGENT" before "user-agent")
+	// deterministically across repeated map allocations.
+	for i := range 32 {
+		mixed := http.Header{
+			"user-agent": {"lower"},
+			"USER-AGENT": {"upper"},
+		}
+		SetDefaultUserAgent(mixed)
+		if got := mixed.Get("User-Agent"); got != "upper" || len(mixed) != 1 {
+			t.Fatalf("iter %d: non-deterministic canonicalization = %v, want upper", i, mixed)
+		}
+	}
+
+	// Concurrent SetVersion and UserAgent/SetDefaultUserAgent must be race-free under -race.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			SetVersion("2.0.1")
+			SetVersion("2.0.2")
+		}
+	}()
+	for range 100 {
+		hdr := http.Header{}
+		SetDefaultUserAgent(hdr)
+		if hdr.Get("User-Agent") == "" {
+			t.Fatal("empty default User-Agent")
+		}
+	}
+	<-done
+}

@@ -243,7 +243,21 @@ describe("CloseAgentDialog with controlled data and callbacks", () => {
     expect(onArchiveClose).not.toHaveBeenCalled();
     expect(onCloseSession).not.toHaveBeenCalled();
     expect(onClosed).not.toHaveBeenCalled();
+    // it says why nothing was sent (2026-12-02: a "Close…" that did nothing)
+    expect(onNotice).toHaveBeenCalledWith(t("close-agent.already_closed"), "info");
     expectNoDefaultSingletons();
+  });
+
+  it("offers no button for an agent with nothing to close, and says why", async () => {
+    const onArchiveClose = vi.fn().mockResolvedValue({ ok: true });
+    const onCloseSession = vi.fn().mockResolvedValue(undefined);
+    await mount({ liveSession: { ...idleSession, status: "offline", state: "offline" }, features: archiveFeatures, worktree: null, onClosed, onArchiveClose, onCloseSession, onNotice: vi.fn() });
+    expect(dialog().querySelector("[data-close-offer]")?.getAttribute("data-close-offer")).toBe("no");
+    expect(dialog().textContent).toContain(t("close-agent.nothing_to_close"));
+    expect(dialogButton(t("close-agent.archive_close"))).toBeUndefined();
+    expect(dialogButton(t("close-agent.close_agent"))).toBeUndefined();
+    expect(onArchiveClose).not.toHaveBeenCalled();
+    expect(onCloseSession).not.toHaveBeenCalled();
   });
 
   it("reports controlled close failures and post-close worktree cleanup failures through onNotice", async () => {
@@ -277,6 +291,45 @@ describe("CloseAgentDialog with controlled data and callbacks", () => {
     expect(onNotice).toHaveBeenNthCalledWith(1, t("close-agent.closed"), "ok");
     expect(onNotice).toHaveBeenNthCalledWith(2, t("chat-sessiondialogs.wt_remove_failed", { error: "worktree busy" }), "error");
     expectNoDefaultSingletons();
+  });
+
+  it("says what a stopped Agent's terminal holds now and closes it only with the computer's token (#22965)", async () => {
+    const { ApiError } = await import("../../lib/api");
+    const words = "This Agent’s terminal now runs a different Claude Code conversation, “Crash analysis”, so it wasn’t closed.";
+    const refusal = new ApiError(409, words, { error: words, code: "agent_busy", reason: "terminal_changed", occupant: "agent", close_token: "token-1" });
+    const onCloseSession = vi.fn().mockRejectedValueOnce(refusal).mockResolvedValueOnce(undefined);
+    const onNotice = vi.fn();
+    await mount({ liveSession: idleSession, features: [], worktree: null, onClosed, onCloseSession, onNotice });
+
+    await act(async () => dialogButton(t("close-agent.close_agent"))!.click());
+    await flush();
+    expect(onCloseSession).toHaveBeenLastCalledWith(idleSession);
+    expect(dialog().querySelector("[data-close-terminal]")?.textContent).toBe(words);
+    expect(dialog().querySelector("[data-close-terminal-note]")?.textContent).toBe(t("close-agent.terminal_anyway_agent"));
+    expect(dialog().querySelector("[data-close-offer]")).toBeNull(); // what closing this Agent does no longer applies
+    expect(onNotice).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => dialogButton(t("close-agent.terminal_anyway"))!.click());
+    await flush();
+    expect(onCloseSession).toHaveBeenLastCalledWith(idleSession, "token-1");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onClosed).toHaveBeenCalledTimes(1);
+    expect(onNotice).toHaveBeenCalledWith(t("close-agent.closed"), "ok");
+    expectNoDefaultSingletons();
+  });
+
+  it("keeps a refusal without a token an ordinary failure", async () => {
+    const { ApiError } = await import("../../lib/api");
+    const refusal = new ApiError(409, "changed", { error: "changed", code: "agent_busy", reason: "terminal_changed" });
+    const onCloseSession = vi.fn().mockRejectedValueOnce(refusal);
+    const onNotice = vi.fn();
+    await mount({ liveSession: idleSession, features: [], worktree: null, onClosed, onCloseSession, onNotice });
+    await act(async () => dialogButton(t("close-agent.close_agent"))!.click());
+    await flush();
+    expect(onNotice).toHaveBeenCalledWith(t("close-agent.close_failed", { error: "changed" }), "error");
+    expect(dialog().querySelector("[data-close-terminal]")).toBeNull();
+    expect(dialogButton(t("close-agent.terminal_anyway"))).toBeUndefined();
   });
 
   it("resets worktree cleanup and loss confirmation to KEEP when switching sessions while open", async () => {

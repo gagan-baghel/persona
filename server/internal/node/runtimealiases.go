@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"sync"
 )
 
@@ -15,7 +16,9 @@ import (
 // #6709 such a conversation was listed under its transcript, and Persona's archive (the user's, or closed sessions
 // archiving themselves) kept a record under each id it was listed under: the Archived list repeated the conversation
 // listed under its own id now (#8131). The row names those ids (aliases), the manager shows no archive record under
-// one (agent_archives.go), and the node lists none of them beside it.
+// one (agent_archives.go), and the node lists none of them beside it. So does a row naming the Claude sessions its
+// conversation ran in before its transcript (earlier_transcripts, runtimetranscript.go: a T3 Code thread whose provider
+// thread was replaced, #26214): they follow the transcript's line.
 
 // forkLineMost bounds how far back a transcript's line is followed; forkHeadMost how much of a transcript's first
 // record is read for the session it was forked from (a first prompt may carry an image, and forkedFrom is its last key).
@@ -32,14 +35,19 @@ var forkLineCache = struct {
 
 // aliasesOf is what the conversation of a runtime's row under id, transcript t here, is known by besides id: t, then
 // the sessions t was forked from, newest first, back to id or to a session another row lists (listed), where its line
-// is another conversation's.
-func (n *Node) aliasesOf(id, t string, listed func(string) bool) []string {
+// is another conversation's; then the sessions the row says it ran in before t (earlier), but one another row lists.
+func (n *Node) aliasesOf(id, t string, earlier []string, listed func(string) bool) []string {
 	out := []string{t}
 	for _, s := range n.forkLine(t) {
 		if s == id || listed(s) {
 			break
 		}
 		out = append(out, s)
+	}
+	for _, s := range earlier {
+		if s != id && !listed(s) && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
 	}
 	return out
 }

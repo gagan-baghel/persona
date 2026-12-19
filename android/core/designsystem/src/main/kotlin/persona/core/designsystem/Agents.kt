@@ -325,6 +325,7 @@ fun AgentTreeHeader(
  * level for TalkBack (space, repository, main worktree, worktree): the caret says "Expand" / "Collapse" it, the icon
  * (when present) says what it is, the heading whether it is open.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AgentSpaceHeader(
     title: String,
@@ -339,6 +340,8 @@ fun AgentSpaceHeader(
     /** The agents that only wait in the background, drawn apart from [counts] with a clock ([StateCounts]). */
     waiting: Int = 0,
     flags: List<RowFlag> = emptyList(),
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
     menu: (@Composable () -> Unit)? = null,
     icon: PhIcon? = null,
     kind: String = stringResource(R.string.designsystem_space),
@@ -347,9 +350,15 @@ fun AgentSpaceHeader(
     val palette = PersonaTheme.palette
     val foldState = stringResource(if (folded) R.string.designsystem_folded else R.string.designsystem_expanded)
     val type = PersonaTheme.type
+    val press = if (onLongClick != null) {
+        Modifier.onSecondaryClick(onLongClick)
+            .combinedClickable(role = Role.Button, onClick = onToggle, onLongClick = onLongClick, onLongClickLabel = onLongClickLabel)
+    } else {
+        Modifier.clickable(role = Role.Button, onClick = onToggle)
+    }
     Row(
         modifier.fillMaxWidth().padding(top = if (first) Tokens.Space.xxs else Tokens.Space.s).heightIn(min = Action)
-            .clickable(role = Role.Button, onClick = onToggle)
+            .then(press)
             .semantics { heading(); stateDescription = foldState }.padding(start = Step * depth),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -378,10 +387,10 @@ fun AgentSpaceHeader(
 
 /**
  * "N more idle": opens the finished sessions an active space keeps tucked away. [depth] is the space's. Once they are
- * [open] (Glass's By project, iOS `collapseRow`, #4338 A8) the row follows them as "Hide N Idle" in the accent and folds them
- * again. Closed, on Glass, it names the first of them: [tabs] (their tab names, at most six) as chips in a row of their own
- * that does not take touches and fades out toward the end of the line (iOS `IdleFoldRow`), in [compact] lists as one line of
- * words after the count (iOS `CompactFoldRow`). Brief and Board keep the count alone.
+ * [open] (By project / By Machine, iOS `collapseRow`, #4338 A8) the row follows them as "Hide N Idle" in the accent
+ * and folds them again. Closed, it names the first of them across every style: [tabs] (their tab names, at most six)
+ * as chips in a row of their own that does not take touches and fades out toward the end of the line (iOS
+ * `IdleFoldRow`), in [compact] lists as one line of words after the count (iOS `CompactFoldRow`).
  */
 @Composable
 fun AgentIdleRow(
@@ -392,7 +401,7 @@ fun AgentIdleRow(
         AgentFoldRow(persona.core.designsystem.icons.PersonaIcons.collapse, pluralStringResource(R.plurals.designsystem_idle_hide, hidden, hidden), onClick, modifier, depth)
         return
     }
-    val names = if (PersonaTheme.style == AppStyle.Glass) tabs.take(IdleTabNames) else emptyList()
+    val names = tabs.take(IdleTabNames)
     val start = Step * depth + (Caret - markSize) / 2
     Row(
         modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick)
@@ -487,6 +496,15 @@ private fun AgentFoldRow(icon: PhIcon, words: String, onClick: () -> Unit, modif
  * styles ([style], iOS `AgentRowStyle`) as their parts say (`rowParts` in core/domain): Two Lines ([TwoLineRow]) and
  * State Cards ([StateCardRow]); Brief and Board ignore it.
  */
+/**
+ * Whether [AgentRow] renders the dedicated third-line [RowPlace] strip for the current theme style and layout:
+ * Glass uses it across all layouts, while Brief and Board use it when the user picks Two-line or State Card layout
+ * (leaving Brief/Board's default Avatar/Compact rows with their existing inline facts layout).
+ */
+@Composable
+fun agentRowUsesPlaceLine(style: AgentRowStyle, compact: Boolean): Boolean =
+    PersonaTheme.style == AppStyle.Glass || (!compact && style != AgentRowStyle.Avatar)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AgentRow(
@@ -518,7 +536,7 @@ fun AgentRow(
     place: RowPlace? = null,
     /** It only waits in the background (#6045): Glass's well shows the clock on its corner instead of the dot. */
     waiting: Boolean = false,
-    /** Glass's row style while not [compact] (iOS `AgentRowStyle`); Brief and Board keep their row. */
+    /** Chosen row style while not [compact] (iOS `AgentRowStyle`); honored across every theme style. */
     style: AgentRowStyle = AgentRowStyle.Avatar,
     /** A folded child's request must stay visible even when Board's metadata normally takes the preview's line. */
     showPreviewWithMetadata: Boolean = false,
@@ -535,9 +553,9 @@ fun AgentRow(
     val tone = palette.status(shown, waiting)
     val strong = !muted && (status == Status.NeedsYou || status == Status.Unread)
     val glass = PersonaTheme.style == AppStyle.Glass
-    val parts = AgentListDisplay.of(if (glass) style else AgentRowStyle.Avatar, compact).rowParts
+    val parts = AgentListDisplay.of(style, compact).rowParts
     val avatar = glass && parts.leading == AgentRowLeading.Well && agentMark != null
-    val placeLine = glass && parts.placeLine && place != null
+    val placeLine = agentRowUsesPlaceLine(style, compact) && parts.placeLine && place != null
     val mark = if (avatar) AvatarWell else markSize
     // Avatar's words take two lines, as iOS's; every other row keeps one.
     val wordLines = if (avatar) parts.wordLines else 1
@@ -556,12 +574,12 @@ fun AgentRow(
             if (boardMetadata && !showPreviewWithMetadata && !preview.isNullOrBlank()) text = AnnotatedString(preview.replace('\n', ' '))
         } else if (statusText == null) Modifier.semantics { stateDescription = statusLabel } else Modifier)
     val click = Modifier.selectedRow(selected).then(press)
-    if (glass && parts.leading == AgentRowLeading.Dot) {
+    if (parts.leading == AgentRowLeading.Dot) {
         TwoLineRow(title, shown, strong, muted, waiting, depth, position, preview, time, statusText, label, launcher, flags, note, facts,
             source, agentMark, place, branch, sideUnread, subagent, onLongClick, modifier.then(click), end)
         return
     }
-    if (glass && parts.card) {
+    if (parts.card) {
         StateCardRow(title, shown, strong, muted, waiting, depth, preview, time, statusText, label, launcher, flags, note, facts, source,
             agentMark, place, selected, sideUnread, subagent, onLongClick, modifier, press, end)
         return
@@ -1066,9 +1084,10 @@ private fun HolderGlyph(status: Status) {
 }
 
 /**
- * Glass's leading mark on an Agents row (iOS `AgentAvatar`, #4338 A9): bare colored Agent mark (no circular well),
- * its bottom-end hosting engine badge inside [JAgentMark], and its live state (`JStatusDot` or background-waiting
- * clock) at the top-end corner cut out via `BlendMode.Clear` so neither badge overlaps.
+ * Glass's leading mark on an Agents row (iOS `AgentAvatar`, #4338 A9): bare colored Agent mark (or optional circular
+ * backdrop), its bottom-end hosting engine (or CLI `</>`) badge drawn outside the offscreen layer so overhanging corners
+ * never clip, and its live state (`JStatusDot` or background-waiting clock) at the top-end corner, both punched out of
+ * the mark layer cleanly.
  */
 @Composable
 private fun AgentAvatar(mark: AgentMarkSpec, status: Status, waiting: Boolean, modifier: Modifier = Modifier) {
@@ -1078,33 +1097,59 @@ private fun AgentAvatar(mark: AgentMarkSpec, status: Status, waiting: Boolean, m
     val showEngineBadge by styleStore?.agentEngineBadge?.collectAsState() ?: androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val corner = Tokens.Size.dotXL + AvatarRim * 2
+    val engine = if (showEngineBadge) mark.hostingEngine else null
+    val enginePainter = rememberHostingEnginePainter(engine)
+    val engineBadge = engineBadgeSize(AvatarMark)
+    val spoken = agentMarkSpoken(mark, showEngineBadge)
     Box(modifier.size(AvatarWell), contentAlignment = Alignment.Center) {
         Box(
-            Modifier.matchParentSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            Modifier.matchParentSize()
+                .clearAndSetSemantics { contentDescription = spoken }
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .drawWithContent {
                     drawContent()
                     val radius = corner.toPx() / 2
-                    val cx = if (rtl) radius - AvatarRim.toPx() else size.width - radius + AvatarRim.toPx()
-                    val center = Offset(cx, radius - AvatarRim.toPx())
+                    val rimPx = AvatarRim.toPx()
+                    val cx = if (rtl) radius - rimPx else size.width - radius + rimPx
+                    val center = Offset(cx, radius - rimPx)
                     drawCircle(palette.ink, radius, center, blendMode = BlendMode.Clear)
+                    if (engine != null) {
+                        val badgePx = engineBadge.toPx()
+                        val badgeLeft = if (rtl) -rimPx else size.width - badgePx + rimPx
+                        val badgeTop = size.height - badgePx + rimPx
+                        val haloPx = maxOf(Tokens.Size.lineMedium.toPx(), badgePx * EngineCutoutHaloShare)
+                        drawHostingEngineCutout(enginePainter, badgePx, badgeLeft, badgeTop, haloPx, palette.ink)
+                    }
                 },
             contentAlignment = Alignment.Center,
         ) {
             if (backdrop == AgentIconBackdrop.Circle) {
                 Box(
-                    Modifier.matchParentSize().clip(androidx.compose.foundation.shape.CircleShape)
+                    Modifier.matchParentSize().clip(CircleShape)
                         .background(palette.surfaceStrong)
-                        .border(Hairline, palette.line, androidx.compose.foundation.shape.CircleShape),
+                        .border(Hairline, palette.line, CircleShape),
                     contentAlignment = Alignment.Center,
-                ) { JAgentMark(mark, size = Tokens.Size.iconXS, showEngineBadge = showEngineBadge) }
+                ) { JAgentMarkGlyph(mark, size = Tokens.Size.iconXS) }
             } else {
-                JAgentMark(mark, size = AvatarMark, showEngineBadge = showEngineBadge)
+                JAgentMarkGlyph(mark, size = AvatarMark)
             }
         }
         Box(Modifier.align(Alignment.TopEnd).offset(AvatarRim, -AvatarRim).size(corner), contentAlignment = Alignment.Center) {
             if (waiting) JIcon(persona.core.designsystem.icons.PersonaIcons.backgroundWaiting, null, size = corner,
                 tint = palette.backgroundWaiting.dot, decorative = true)
             else JStatusDot(status, size = Tokens.Size.dotXL)
+        }
+        if (engine != null) {
+            JHostingEngineBadge(
+                engine,
+                size = engineBadge,
+                modifier = Modifier.align(Alignment.BottomEnd).offset(AvatarRim, AvatarRim),
+            )
+        } else if (mark.surface == AgentSurface.Cli) {
+            JAgentCliBadge(
+                if (backdrop == AgentIconBackdrop.Circle) Tokens.Size.iconXS else AvatarMark,
+                modifier = Modifier.align(Alignment.BottomEnd).offset(AvatarRim, AvatarRim),
+            )
         }
     }
 }

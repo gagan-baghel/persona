@@ -24,7 +24,7 @@ func (s *Service) followLinkedDeliveryPRs(ctx context.Context, now time.Time) {
 	s.todos.mu.RLock()
 	var tasks []Todo
 	for _, t := range s.todos.todos {
-		if t.DoneAt == nil && (t.Supervision != nil || t.isConcern()) && !isAskTodo(t.ID) {
+		if prsStillFollowed(*t, now) && (t.Supervision != nil || t.isConcern()) && !isAskTodo(t.ID) {
 			tasks = append(tasks, copyTodoLocked(t))
 		}
 	}
@@ -46,7 +46,7 @@ func (s *Service) followLinkedDeliveryPRs(ctx context.Context, now time.Time) {
 		}
 		var add []string
 		for _, u := range delivery {
-			if k := normalizePRKey(u); k != "" && !followed[k] && (ciPRURL.MatchString(u) || otherReviewLink(u)) {
+			if k := normalizePRKey(u); k != "" && !followed[k] {
 				followed[k] = true
 				add = append(add, u)
 			}

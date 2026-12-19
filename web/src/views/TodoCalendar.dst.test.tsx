@@ -11,7 +11,6 @@ import { TodoCalendar } from "./TodoCalendar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const HOUR = 48; // px an hour on the axis
 const todo = (id: string, extra: Partial<Todo>): Todo => ({ id, title: id, agents: [], ...extra }) as Todo;
 
 const savedTZ = process.env.TZ;
@@ -65,11 +64,14 @@ function pointer(target: EventTarget, type: string, clientY: number) {
 
 describe("the calendar on a day the clocks change (#9851)", () => {
   for (const [name, month, date] of [["clocks forward", 2, 8], ["clocks back", 10, 1]] as const) {
-    it(`${name}: a 10:00 to-do and the moment sit on their hour's line`, () => {
+    it(`${name}: a 10:00 to-do and the moment sit in their clock hours`, () => {
       vi.setSystemTime(new Date(2026, month, date, 9, 30));
       draw([todo("a", { due_at: new Date(2026, month, date, 10).toISOString() })], new Date(2026, month, date).getTime());
-      expect(blockTop("a")).toBe(10 * HOUR + 1);
-      expect(nowTop()).toBe(9.5 * HOUR);
+      // #27121's axis: 0:00–9:00 a 20 px band, 9:00 the moment's hour (40 + 10 px, the moment half way down), 10:00 the
+      // to-do's (its line 3 px under the hour's top), then a band
+      expect([...host.querySelectorAll<HTMLElement>('[data-testid="todo-calendar-band"]')].map((b) => [b.dataset.from, b.dataset.to])).toEqual([["0", "9"], ["11", "24"]]);
+      expect(blockTop("a")).toBe(20 + 50 + 3);
+      expect(nowTop()).toBe(20 + 25);
     });
 
     it(`${name}: picked up and let go where it is drawn, it keeps its time`, async () => {

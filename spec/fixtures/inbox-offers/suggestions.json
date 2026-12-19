@@ -4,42 +4,42 @@
     {
       "name": "reply",
       "input": {"kind": "reply", "handback": false},
-      "expected": {"offers": {"actions": ["confirm", "edit", "reject", "instruct"]}}
+      "expected": {"offers": {"actions": ["confirm", "edit", "reject", "instruct", "later"]}}
     },
     {
       "name": "agent",
       "input": {"kind": "agent", "handback": false},
-      "expected": {"offers": {"actions": ["confirm", "edit", "reject", "instruct"]}}
+      "expected": {"offers": {"actions": ["confirm", "edit", "reject", "instruct", "later"]}}
     },
     {
       "name": "handoff",
       "input": {"kind": "handoff", "handback": false},
-      "expected": {"offers": {"actions": ["confirm", "edit", "reject", "instruct"]}}
+      "expected": {"offers": {"actions": ["confirm", "edit", "reject", "instruct", "later"]}}
     },
     {
       "name": "conclusion_is_only_read",
       "input": {"kind": "conclusion", "handback": false},
-      "expected": {"offers": {"actions": ["confirm", "reject", "instruct"]}}
+      "expected": {"offers": {"actions": ["confirm", "reject", "instruct", "later"]}}
     },
     {
       "name": "todo_edits_on_its_card",
       "input": {"kind": "todo", "handback": false},
-      "expected": {"offers": {"actions": ["confirm", "reject", "instruct"]}}
+      "expected": {"offers": {"actions": ["confirm", "reject", "instruct", "later"]}}
     },
     {
       "name": "unknown_kind_is_not_edited_blind",
       "input": {"kind": "plan", "handback": false},
-      "expected": {"offers": {"actions": ["confirm", "reject", "instruct"]}}
+      "expected": {"offers": {"actions": ["confirm", "reject", "instruct", "later"]}}
     },
     {
       "name": "handback_reply",
       "input": {"kind": "reply", "handback": true},
-      "expected": {"offers": {"actions": ["confirm", "edit", "reject", "instruct"]}}
+      "expected": {"offers": {"actions": ["confirm", "edit", "reject", "instruct", "later"]}}
     },
     {
       "name": "handback_conclusion",
       "input": {"kind": "conclusion", "handback": true},
-      "expected": {"offers": {"actions": ["confirm", "edit", "reject", "instruct"]}}
+      "expected": {"offers": {"actions": ["confirm", "edit", "reject", "instruct", "later"]}}
     }
   ]
 }

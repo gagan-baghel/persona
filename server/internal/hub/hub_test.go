@@ -277,6 +277,7 @@ func newTestHubWithDeployCtx(t *testing.T, deployCtx context.Context) *Hub {
 	h.push.web.quiesce = &h.quiesce
 	h.push.web.revoked = h.isDeviceRevoked
 	h.push.hubID = h.hubID
+	h.push.onZeroAccepted = h.pushZeroAccepted
 	h.upd = newUpdater(h)
 	h.upd.dir = filepath.Join(cfg.dir, "update")
 	h.upd.exec = func(string) error { return errors.New("exec is not run in tests") }

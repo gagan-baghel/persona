@@ -19,7 +19,7 @@ type Cite = (item: OverviewCite) => React.ReactNode;
 /** The summary card. `cite` draws a line's source as the page's items do (the photo it cites, else its transcript
  *  time); `time` draws a transcript timestamp for disagreement positions and outcomes; `actions` and `open` are the
  *  page's own action items and open-question list. */
-export function MinutesOverviewCard({ minutes, overview, debates = [], speakers, cite, time, actions, open, highlighted, onJump }: {
+export function MinutesOverviewCard({ minutes, overview, debates = [], speakers, cite, time, actions, open, references, highlighted, onJump }: {
   minutes: RecordingMinutes;
   overview: MinutesOverview;
   debates?: readonly MinutesDebate[];
@@ -28,6 +28,7 @@ export function MinutesOverviewCard({ minutes, overview, debates = [], speakers,
   time: (at: number) => React.ReactNode;
   actions: React.ReactNode;
   open: React.ReactNode;
+  references?: React.ReactNode;
   highlighted?: string;
   onJump?: (id: string) => void;
 }) {
@@ -93,6 +94,7 @@ export function MinutesOverviewCard({ minutes, overview, debates = [], speakers,
           {facts.flatMap((fact, i) => i ? [` · `, fact] : [fact])}
         </p>}
         {minutes.partial && <p className="mt-2 text-label leading-relaxed text-ink-3">{t("recording.minutes_partial")}</p>}
+        {minutes.materials_truncated && <p className="mt-2 text-label leading-relaxed text-ink-3">{t("recording.minutes_materials_truncated")}</p>}
         {overview.conclusions.length > 0 && <div data-minutes-conclusions className="mt-3 rounded-card bg-ai-tint px-3.5 py-3">
           <h4 id={`${base}-conclusions`} className="flex items-center gap-1.5 text-meta font-semibold leading-snug text-ink">
             <Icon name="light" size={15} stroke={2} className="minutes-glyph shrink-0 text-ai" />{t("recording.minutes_conclusions")}
@@ -151,6 +153,7 @@ export function MinutesOverviewCard({ minutes, overview, debates = [], speakers,
         <h4 className="mb-2 text-meta font-semibold text-ink">{t("recording.minutes_open")}</h4>
         {open}
       </div>}
+      {references}
       <div data-minutes-ai-note className="flex gap-1.5 px-4 py-3 text-label leading-relaxed text-ink-3">
         <span aria-hidden className="flex h-[1lh] shrink-0 items-center"><Icon name="sparkles" size={13} className="minutes-glyph text-ai" /></span>
         <p className="min-w-0 break-words">{t("recording.minutes_ai_note")}</p>

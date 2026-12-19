@@ -11,9 +11,11 @@ const TranscriptionProtocol = wire.TranscriptionProtocol
 
 // Features of a contribution (/info) and of one job (ready).
 const (
-	TranscriptionLive    = wire.TranscriptionLive
-	TranscriptionReplay  = wire.TranscriptionReplay
-	TranscriptionInterim = wire.TranscriptionInterim
+	TranscriptionLive       = wire.TranscriptionLive
+	TranscriptionReplay     = wire.TranscriptionReplay
+	TranscriptionInterim    = wire.TranscriptionInterim
+	TranscriptionExactTimes = wire.TranscriptionExactTimes
+	TranscriptionSpeakers   = wire.TranscriptionSpeakers
 )
 
 // Frame types (wire.TFStart …).

@@ -19,9 +19,9 @@ import (
 // and renaming the tabs nobody named.
 
 func (s *Service) agentRoutes() {
-	s.agentsDisplayRoutes()
+	s.agentPrefs().Routes()
 	s.agentsHighlightsRoutes()
-	s.botmuxOwnerRoutes()
+	s.botmuxOwner().Routes()
 	s.handle("GET /api/v1/agents/triage", func(w http.ResponseWriter, r *http.Request) {
 		sw, err := s.readTriageSwitches(r.Context())
 		if err != nil {
@@ -115,7 +115,8 @@ type workStats struct {
 	Hours   int            `json:"hours"`
 	Triaged map[string]int `json:"triaged"` // "done", "blocked/user", … "unsure", "failed"
 	By      map[string]int `json:"by"`      // rule, model
-	// Actions: continued, limit_continued, woke, asked, answered, withdrawn, auto_approved; closeout_asked (a stop
+	// Actions: continued, limit_continued, woke, asked, answered, withdrawn, auto_approved; ask_timed_out (an Agent's
+	// question nobody answered in time, ask_timeout.go); closeout_asked (a stop
 	// held for a closeout); closeout_ask_sent (a status question) and, for the turn after one, closeout_ask_answered
 	// (it carried a closeout) or closeout_ask_ignored (it did not).
 	Actions  map[string]int `json:"actions"`
@@ -169,7 +170,7 @@ func summarizeWork(hours int, events []db.WorkEvent) workStats {
 			s.By[str("by")]++
 		case "failed":
 			s.Triaged["failed"]++
-		case "continued", "limit_continued", "woke", "asked", "answered", "withdrawn", "auto_approved",
+		case "continued", "limit_continued", "woke", "asked", "answered", "withdrawn", "auto_approved", "ask_timed_out",
 			"closeout_asked", closeoutAskSentEvent, closeoutAskAnsweredEvent, closeoutAskIgnoredEvent:
 			s.Actions[e.Kind]++
 		case "resumed", "seen":

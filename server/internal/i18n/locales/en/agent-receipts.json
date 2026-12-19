@@ -1,0 +1,22 @@
+{
+  "plan_prefix_owner": "The owner rejected this plan from the Persona app.",
+  "plan_prefix_dispatcher": "The conversation that dispatched you — your supervising conversation — rejected this plan.",
+  "plan_prefix_chain": "A supervising conversation above your dispatching conversation on the custody chain rejected this plan.",
+  "plan_prefix_policy": "Your read-only capability level automatically rejected this plan before any card was created; this is a capability-policy decision, not an action by the owner.",
+  "plan_prefix_default": "This plan was not answered in time and the configured default was applied.",
+  "perm_prefix_owner": "The owner rejected this tool call from the Persona app.",
+  "perm_prefix_dispatcher": "The conversation that dispatched you — your supervising conversation — rejected this tool call.",
+  "perm_prefix_chain": "A supervising conversation above your dispatching conversation on the custody chain rejected this tool call.",
+  "perm_prefix_policy": "Your resolved capability level automatically denied this tool call before any card was created; this is a capability-policy decision, not an action by the owner.",
+  "perm_prefix_default": "This permission request was not answered in time and the configured default was applied.",
+  "actor_dispatcher": "The conversation that dispatched you — your supervising conversation",
+  "actor_chain": "A supervising conversation above your dispatching conversation",
+  "actor_assistant": "An assistant conversation",
+  "perm_allow_attribution": "{actor} allowed this tool call; this was not the user's own decision.",
+  "plan_approve_attribution": "{actor} approved this plan; this was not the user's own decision.",
+  "plan_permission_scope": "Even if the tool says the user approved, this approval covers the plan only. Writes may still require separate permission.",
+  "question_answer_attribution": "{actor} answered these questions; this was not the user's own answer.",
+  "readonly_plan_exit_feedback": "This task is read-only. Stay in plan mode; do not submit a plan for implementation or ask to leave plan mode.",
+  "readonly_write_feedback": "This task is read-only. Persona blocked an operation that could change data. Use Read or Grep to inspect files. If changes are necessary, request a writable task via report_to_supervisor.",
+  "feedback_label": " Feedback: "
+}

@@ -1,9 +1,11 @@
 // How to fix a launcher "New agent" grays out (#1643): why it can't start on this computer, what to do about it, the
-// hub's own words under Details, and the ways on: add it to Persona as a model provider (for one the terminal can't
+// hub's own words under Original, and the ways on: add it to Persona as a model provider (for one the terminal can't
 // run), or "Try anyway" once it is fixed (a start with it that works clears the record).
 import type { LauncherBlock } from "../lib/launcher-health";
 import { providerIdNote, providerTitle, type Named } from "../lib/provider-names";
 import { Button, cx, IconButton } from "../ui/atoms";
+import { Disclosure } from "../ui/Disclosure";
+import { ErrorDetailsText } from "../ui/ErrorNotice";
 import { Icon } from "../ui/icons";
 import { ProviderName } from "../ui/ProviderName";
 import { t } from "../i18n";
@@ -46,11 +48,11 @@ export function LauncherBlockedHelp({ launcher, block, onTryAnyway, onAddProvide
               <li>{t("newagent.blocked_other_fix")}</li>
             )}
           </ul>
+          {/* the hub's own words are this notice's one fold, Original (3.10.1) */}
           {block.detail && (
-            <details data-testid="launcher-blocked-detail" className="rounded-control bg-inset px-2.5 py-1 text-[12px] text-ink-2 shadow-hairline">
-              <summary className="cursor-pointer select-none">{t("newagent.details")}</summary>
-              <pre className="mt-1 max-h-32 overflow-auto font-mono text-[11.5px] whitespace-pre-wrap text-ink-3 [overflow-wrap:anywhere]">{block.detail}</pre>
-            </details>
+            <Disclosure kind="raw" testId="launcher-blocked-detail">
+              <ErrorDetailsText text={block.detail} />
+            </Disclosure>
           )}
           <p className="text-[11.5px] leading-snug text-ink-3">{block.notInTerminal ? t("newagent.blocked_terminal_clears") : t("newagent.blocked_other_clears")}</p>
           <div className="mt-1 flex flex-wrap gap-2">

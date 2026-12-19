@@ -191,6 +191,101 @@ describe("ScreenVideoLink", () => {
     l.setBudget({ maxKbps: 4_000, fps: 60 }, { maxKbps: 1_500, fps: 60, maxScale: 1 });
     expect([l.tier, transports[0].sent.slice(1)]).toEqual([null, [{ type: "update", fps: 60, max_kbps: 4_000 }]]);
   });
+
+  it("does not resurrect streams or schedule retries after close()", async () => {
+    const { l, transports, said } = link();
+    l.want({ display: null, rect: null });
+    l.rfb({ pair: "a" });
+    transports[0].feed(prefix(3));
+    await flush();
+    expect(l.showing).toBe(true);
+
+    l.close();
+    expect(transports[0].closedHere()).toBe(true);
+    expect(l.showing).toBe(false);
+
+    // Late lifecycle calls or late transport close after close() must never open new streams or arm retries.
+    l.hold("background", true);
+    l.hold("background", false);
+    l.rfb({ pair: "b" });
+    l.want({ display: 2, rect: [0, 0, 800, 600] });
+    transports[0].end();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(transports).toHaveLength(1);
+    expect(l.retryAt).toBeNull();
+    expect(l.showing).toBe(false);
+    expect(said).toEqual([]);
+  });
+
+  it("does not overwrite or leak a replacement stream when transport closes synchronously during construction", () => {
+    const transports: ReturnType<typeof scripted>[] = [];
+    let failFirst = true;
+    const l = new ScreenVideoLink({
+      open: () => {
+        const t = scripted();
+        if (failFirst) {
+          failFirst = false;
+          const origSend = t.send;
+          t.send = (b) => {
+            origSend(b);
+            t.onClosed();
+          };
+        }
+        transports.push(t);
+        return t;
+      },
+      codecs: ["hevc", "h264"],
+      maxSize: 2880,
+      maxKbps: 12_000,
+      fps: 60,
+      makeDecoder: fakeDecoders().make,
+      now: () => now,
+    });
+    l.onFallback = (f) => {
+      if (f === "lost" && transports.length === 1) l.rfb({ pair: "b" });
+    };
+
+    l.want({ display: null, rect: null });
+    l.rfb({ pair: "a" });
+    expect(transports).toHaveLength(2);
+    expect(transports[1].closedHere()).toBe(false);
+
+    // Closing the link must close the active replacement stream (not the overwritten dead first stream).
+    l.close();
+    expect(transports[1].closedHere()).toBe(true);
+  });
+
+  it("closes the picture instead of forwarding it if onShowing closes or switches the link", async () => {
+    const decoders = fakeDecoders();
+    const transports: ReturnType<typeof scripted>[] = [];
+    const l = new ScreenVideoLink({
+      open: () => {
+        const t = scripted();
+        transports.push(t);
+        return t;
+      },
+      codecs: ["hevc", "h264"],
+      maxSize: 2880,
+      maxKbps: 12_000,
+      fps: 60,
+      makeDecoder: decoders.make,
+      now: () => now,
+    });
+    const forwarded: number[] = [];
+    l.onShowing = (on) => {
+      if (on) l.close();
+    };
+    l.onPicture = (p) => forwarded.push(p.timestamp);
+
+    l.want({ display: null, rect: null });
+    l.rfb({ pair: "a" });
+    transports[0].feed(prefix(3));
+    await flush();
+
+    expect(forwarded).toEqual([]);
+    expect((decoders.made[0].pictures[0] as { closed?: boolean }).closed).toBe(true);
+  });
 });
 
 /** The fixture's hello from a helper with tiers on a 960×600-point display, then its format and first frame (the

@@ -29,8 +29,17 @@ const field = (label: string) => {
   const el = [...document.querySelectorAll("label")].find((l) => l.textContent === label)!;
   return document.getElementById(el.htmlFor) as HTMLInputElement;
 };
-const click = async (label: string) => { await act(async () => button(label).click()); await flush(); };
+/** The composer's GitHub, Advanced and New sparse preset folds mount their fields when they open: this opens each
+ *  one that is folded (New sparse preset is inside Advanced, so after it). */
+async function unfold() {
+  for (const key of ["github", "advanced", "new_preset"]) {
+    const header = [...document.querySelectorAll<HTMLButtonElement>("button[aria-expanded='false']")].find((b) => b.textContent?.trim() === t(`worktree-composer.${key}`));
+    if (header) await act(async () => header.click());
+  }
+}
+const click = async (label: string) => { if (!button(label)) await unfold(); await act(async () => button(label).click()); await flush(); };
 async function input(label: string, value: string) {
+  await unfold();
   await act(async () => {
     const el = field(label); const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : el.tagName === "SELECT" ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
@@ -51,7 +60,7 @@ beforeEach(() => {
     parent: { machineId: "computer", workspaceId: "folder-parent", host: "orca", cwd: "/collections", label: "Collection folder", owner: credentialOwner(), manager: "assistant" }, changed: vi.fn(), onCreated: vi.fn() };
   fetcher = vi.fn(async (url, init) => {
     calls.push({ url: String(url), body: init?.body ? JSON.parse(init.body) : undefined, headers: new Headers(init?.headers) });
-    if (String(url).endsWith("/workspaces")) return response({ workspaces: rows });
+    if (new URL(String(url), "http://fixture").pathname.endsWith("/workspaces")) return response({ workspaces: rows });
     if (String(url).endsWith("/worktree/prepare")) return response(info);
     if (String(url).endsWith("/worktree/create")) return response(created);
     return response({});
@@ -81,7 +90,7 @@ it("a Paseo workspace: the basic form in Paseo's folder, the source as its own p
   Object.assign(getState(), { machines: [{ id: "computer", name: "Development computer", online: true, engine_hosts: ["paseo"], engine_default: "paseo" }] });
   const original = fetcher.getMockImplementation()!;
   fetcher.mockImplementation((url, init) => {
-    if (String(url).endsWith("/workspaces")) return Promise.resolve(response({ workspaces: [paseoRow] }));
+    if (new URL(String(url), "http://fixture").pathname.endsWith("/workspaces")) return Promise.resolve(response({ workspaces: [paseoRow] }));
     if (String(url).endsWith("/worktree/prepare")) {
       calls.push({ url: String(url), body: JSON.parse(init.body), headers: new Headers(init.headers) });
       return Promise.resolve(response({ root: "/projects/demo", repoName: "Demo", branch: "main", path: "/paseo/worktrees/abcd1234", automatic_name: true }));
@@ -142,6 +151,7 @@ it("rejects stale prepare and provider responses without wiping name/branch or a
   await input(t("worktree-composer.git_source"), JSON.stringify(["assistant", "computer", "orca", "source-a"])); await flush();
   await input(t("worktree-composer.git_source"), JSON.stringify(["assistant", "computer", "orca", "source-b"])); await flush();
   await act(async () => { oldPrepare(response({ ...info, composer: { ...info.composer, base_ref: "stale-base" } })); oldSearch(response({ items: [{ type: "issue", number: 1, title: "Stale source", url: "https://github.com/example/demo/issues/1" }] })); }); await flush();
+  await unfold();
   expect(field(t("worktree-composer.name")).value).toBe("My name"); expect(field(t("worktree-composer.branch")).value).toBe("feature/intended");
   expect(field(t("worktree-composer.base")).value).toBe("origin/main"); expect(document.body.textContent).not.toContain("Stale source");
   await click(t("worktree-composer.create")); expect(creates()[0].body?.workspace_id).toBe("source-b");

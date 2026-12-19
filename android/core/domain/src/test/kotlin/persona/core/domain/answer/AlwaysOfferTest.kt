@@ -1,5 +1,6 @@
 package persona.core.domain.answer
 
+import persona.core.domain.ja
 import persona.core.domain.zhAny
 
 import persona.core.contracts.Interaction
@@ -19,8 +20,11 @@ class AlwaysOfferTest {
     }
 
     @Test fun scopeComesFromTheRememberedRuleRatherThanTheDisplayedCommand() {
-        assertEquals("这段对话里的所有命令", card.copy(alwaysKeys = listOf("tool:Bash")).alwaysScopeDetail.zhAny())
-        assertEquals("这段对话里的所有命令", card.alwaysScopeDetail.zhAny())
+        val bashZh = "选择「总是允许」后，本对话中的所有命令都属于授权范围，而不只是当前这一条，包括之后会修改或删除文件的命令。"
+        val bashJa = "常に許可すると、この会話のすべてのシェルコマンドが許可の対象になります。表示されているこのコマンドだけでなく、後でファイルを変更・削除するコマンドも含まれます。"
+        assertEquals(bashZh, card.copy(alwaysKeys = listOf("tool:Bash")).alwaysScopeDetail.zhAny())
+        assertEquals(bashZh, card.alwaysScopeDetail.zhAny())
+        assertEquals(bashJa, card.alwaysScopeDetail?.ja())
         val read = card.copy(toolName = "Read", alwaysKeys = listOf("tool:Read(//workspace/docs/**)"))
         assertEquals("这段对话中，这个目录里的所有读取操作", read.alwaysScopeDetail.zhAny())
         for (tool in listOf("Edit", "Write", "MultiEdit", "NotebookEdit")) {
@@ -100,7 +104,10 @@ class AlwaysOfferTest {
         val agyRead = agyWrite.copy(toolName = "Read", alwaysKeys = listOf("tool:Read(//workspace/docs/**)"))
         assertEquals("这段对话中，这个目录里的所有读取操作", agyRead.alwaysScopeDetail.zhAny())
         val agyBash = agyWrite.copy(toolName = "Bash", alwaysKeys = listOf("tool:Bash"))
-        assertEquals("这段对话里的所有命令", agyBash.alwaysScopeDetail.zhAny())
+        assertEquals(
+            "选择「总是允许」后，本对话中的所有命令都属于授权范围，而不只是当前这一条，包括之后会修改或删除文件的命令。",
+            agyBash.alwaysScopeDetail.zhAny(),
+        )
         // Without always_keys or always_label, non-Claude cards do not invent a whole-tool scope.
         assertEquals(null, card.copy(agent = "antigravity", alwaysHonored = true).alwaysScopeDetail)
     }

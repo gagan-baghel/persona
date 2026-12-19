@@ -1,9 +1,13 @@
 package node
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/testkit"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +18,7 @@ import (
 
 // Exercise the actual launch boundary, including guest restrictions. The fake runtimes never call a model or read a real home.
 func TestAssistantMCPRegistrationAtStart(t *testing.T) {
+	testkit.Slow(t, "starts real assistant processes for each case (about 11 s)")
 	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
 	t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", t.TempDir())
 	for _, runtime := range []string{"cli", "guest", "windows-cli", "windows-guest"} {
@@ -43,7 +48,12 @@ func TestAssistantMCPRegistrationAtStart(t *testing.T) {
 					t.Fatal(err)
 				}
 				if engine == "guest" {
-					n.state.put(id, sessionState{Guest: []string{"lark_agent_reply"}})
+					// A guest runs in a guest's directory, never the owner's assistant workspace (checkGuestCwd, #24466).
+					cwd = filepath.Join(n.home, ".persona", "guest", "lark")
+					if err := os.MkdirAll(cwd, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					n.state.put(id, sessionState{Guest: []string{"lark_agent_reply"}, Cwd: cwd})
 				}
 				p, err := n.spawnClaude(id, cwd, "claude", tc.resume, false)
 				if err != nil {
@@ -117,8 +127,9 @@ func TestAssistantMCPRegistrationAtStart(t *testing.T) {
 	}
 }
 
-func TestCodexAssistantMCPRegistrationAtStart(t *testing.T) {
-	n, _ := testNode(t)
+func TestAssistantCodexThreadConfig(t *testing.T) {
+	n := codexTestNode(t)
+	n.bin = "/example/path with spaces/personad"
 	for _, tc := range []struct {
 		name    string
 		persona bool
@@ -126,17 +137,42 @@ func TestCodexAssistantMCPRegistrationAtStart(t *testing.T) {
 		{name: "unknown-or-old-hub"},
 		{name: "negotiated", persona: true},
 	} {
-		for _, start := range []string{"new", "resume"} {
-			t.Run(tc.name+"/"+start, func(t *testing.T) {
+		for _, method := range []string{"thread/start", "thread/resume"} {
+			t.Run(tc.name+"/"+method, func(t *testing.T) {
 				n.hubPersonaContracts.Store(tc.persona)
-				args, started := n.codexAssistantArgs("proc-test", n.dir, "")
-				// A hub switch after this start's one decision must not split the args from the spare's recorded policy.
+				proc, conn, fake := newFakeCodex(t, n, t.TempDir())
+				proc.personaMCPOnly = n.hubSupportsPersonaContracts()
 				n.hubPersonaContracts.Store(!tc.persona)
-				joined := strings.Join(args, " ")
-				persona := strings.Contains(joined, "mcp_servers.persona.command")
-				legacy := strings.Contains(joined, "mcp_servers."+compat.MCPServer+".command")
-				if started != tc.persona || !persona || legacy != !tc.persona {
-					t.Fatalf("started=%v persona=%v legacy=%v, negotiated=%v: %s", started, persona, legacy, tc.persona, joined)
+				fake.results[method] = map[string]any{"thread": map[string]any{"id": testThread}}
+				var opts codexThreadOptions
+				if tc.persona {
+					opts = codexThreadOptions{compactLimit: 400000, compactPrompt: "Retain \"details\".\nNext steps."}
+				}
+				if err := conn.start(t.Context(), testThread, proc.cwd, method == "thread/resume", opts); err != nil {
+					t.Fatal(err)
+				}
+				var got struct{ Config map[string]any }
+				if err := json.Unmarshal(fake.sent(method)[0].Params, &got); err != nil {
+					t.Fatal(err)
+				}
+				want := map[string]any{"shell_environment_policy.inherit": "all", "shell_environment_policy.ignore_default_excludes": true}
+				servers := []string{"persona"}
+				if !tc.persona {
+					servers = append(servers, compat.MCPServer)
+				} else {
+					want["model_auto_compact_token_limit"] = float64(opts.compactLimit)
+					want["compact_prompt"] = opts.compactPrompt
+				}
+				for _, server := range servers {
+					prefix := "mcp_servers." + server + "."
+					want[prefix+"command"] = n.bin
+					want[prefix+"args"] = []any{"mcp"}
+					want[prefix+"env"] = map[string]any{"PERSONA_ASSISTANT": "1", "PERSONA_HOME": n.dir, "PERSONA_SESSION_ID": conn.key}
+					want[prefix+"tool_timeout_sec"] = float64(86400)
+					want[prefix+"startup_timeout_sec"] = float64(30)
+				}
+				if !reflect.DeepEqual(got.Config, want) {
+					t.Fatalf("%s config = %#v, want %#v", method, got.Config, want)
 				}
 			})
 		}
@@ -152,28 +188,62 @@ func mcpFlag(t *testing.T, flags []string, key string) string {
 	return flags[i+1]
 }
 
-func TestDoctorMCPRetainsAliasesForAutomaticResume(t *testing.T) {
-	e := newDoctorEnv(t)
-	e.n.hubPersonaContracts.Store(true)
-	if err := e.n.writeClaudeConfig(); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(filepath.Join(e.opts.Dir, "mcp.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var config struct {
-		Servers map[string]any `json:"mcpServers"`
-	}
-	if err := json.Unmarshal(raw, &config); err != nil {
-		t.Fatal(err)
-	}
-	if len(config.Servers) != 2 || config.Servers["persona"] == nil || config.Servers[compat.MCPServer] == nil {
-		t.Fatalf("shared resume config lost aliases: %s", raw)
-	}
-	for _, check := range checkGenerated(e.opts) {
-		if check.Name == "mcp.json" && (check.Status != DoctorOK || check.State != "current") {
-			t.Fatalf("doctor disagrees with generated config: %+v", check)
+// The shared Agent mcp.json follows the same hub-capability snapshot as the Agent --allowedTools list and the
+// in-node doctor check: a hub that announced persona_contracts_v1 yields the single persona namespace, while an
+// old or unknown hub keeps both persona and compat.MCPServer. The doctor's expected file uses the same policy
+// (DoctorOptions.MCPContracts, wired from the live snapshot in Node.doctorOptions) for both checking and fixing.
+func TestDoctorMCPRegistrationFollowsContractsSnapshot(t *testing.T) {
+	for _, contracts := range []bool{false, true} {
+		name := "legacy-dual"
+		if contracts {
+			name = "negotiated-single"
 		}
+		t.Run(name, func(t *testing.T) {
+			e := newDoctorEnv(t)
+			e.n.hubPersonaContracts.Store(contracts)
+			e.healthy(t)
+			e.opts.MCPContracts = e.n.doctorOptions().MCPContracts
+			mcp := filepath.Join(e.opts.Dir, "mcp.json")
+			raw := mustRead(t, mcp)
+			var config struct {
+				Servers map[string]any `json:"mcpServers"`
+			}
+			if err := json.Unmarshal(raw, &config); err != nil {
+				t.Fatal(err)
+			}
+			if config.Servers["persona"] == nil {
+				t.Fatalf("mcp.json lost the canonical persona server: %s", raw)
+			}
+			if gotLegacy := config.Servers[compat.MCPServer] != nil; gotLegacy == contracts {
+				t.Fatalf("legacy alias presence = %v, contracts = %v; servers: %s", gotLegacy, contracts, raw)
+			}
+			wantCount := 1
+			if !contracts {
+				wantCount = 2
+			}
+			if len(config.Servers) != wantCount {
+				t.Fatalf("server count = %d, want %d: %s", len(config.Servers), wantCount, raw)
+			}
+			ctx := context.Background()
+			wantStatus(t, RunDoctor(ctx, e.opts), "mcp.json", DoctorOK, "current")
+
+			other, err := agentMCPGeneratedFile(e.opts.Bin, e.opts.Dir, contracts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(mcp, other.Content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			wantStatus(t, RunDoctor(ctx, e.opts), "mcp.json", DoctorWarn, "stale")
+			e.opts.Fix = true
+			rep := RunDoctor(ctx, e.opts)
+			wantStatus(t, rep, "mcp.json", DoctorOK, "current")
+			if !slices.Equal(rep.Fixed, []string{"mcp.json"}) {
+				t.Errorf("fixed %v, want [mcp.json]", rep.Fixed)
+			}
+			if got := mustRead(t, mcp); !bytes.Equal(got, raw) {
+				t.Errorf("mcp.json after fix = %s, want %s", got, raw)
+			}
+		})
 	}
 }

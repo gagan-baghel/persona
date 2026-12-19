@@ -68,6 +68,10 @@ class ExtensionWireTest {
         "UIStreamClientEnvelope" to ExtensionUIStreamClientEnvelope.serializer(),
         "UIStreamServerEnvelope" to ExtensionUIStreamServerEnvelope.serializer(),
         "UIPageSnapshot" to ExtensionUIPageSnapshot.serializer(),
+        "SurfaceStreamFrame" to ExtensionSurfaceStreamFrame.serializer(),
+        "SurfaceStreamEnvelope" to ExtensionSurfaceStreamEnvelope.serializer(),
+        "NotificationCategoryItem" to ExtensionNotificationCategoryItem.serializer(),
+        "ScheduleItem" to ExtensionScheduleItem.serializer(),
         "OffloadRunResult" to ExtensionOffloadRunResult.serializer(),
         "OffloadInventory" to ExtensionOffloadInventory.serializer(),
         "OffloadJob" to ExtensionOffloadJob.serializer(),
@@ -87,6 +91,15 @@ class ExtensionWireTest {
         "CloudProviders" to ExtensionCloudProviders.serializer(),
         "CloudSnapshotList" to ExtensionCloudSnapshotList.serializer(),
         "CloudSnapshots" to ExtensionCloudSnapshots.serializer(),
+        "CodeIntelError" to ExtensionCodeIntelError.serializer(),
+        "CodeIntelHoverResult" to ExtensionCodeIntelHoverResult.serializer(),
+        "CodeIntelLocationsResult" to ExtensionCodeIntelLocationsResult.serializer(),
+        "CodeIntelPositionParams" to ExtensionCodeIntelPositionParams.serializer(),
+        "CodeIntelQuery" to ExtensionCodeIntelQuery.serializer(),
+        "CodeIntelState" to ExtensionCodeIntelState.serializer(),
+        "CodeIntelStatusResult" to ExtensionCodeIntelStatusResult.serializer(),
+        "CodeIntelSymbolsResult" to ExtensionCodeIntelSymbolsResult.serializer(),
+        "CodeIntelligenceItem" to ExtensionCodeIntelligenceItem.serializer(),
     )
 
     @Suppress("UNCHECKED_CAST")

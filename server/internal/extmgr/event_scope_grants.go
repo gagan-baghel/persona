@@ -469,6 +469,11 @@ func (h *Manager) eventGrantRoutes(api *http.ServeMux, full func(f func(w http.R
 			writeExtensionResponseError(w, r, status, code, err)
 			return
 		}
-		writeExtensionJSON(w, r, detailOut(r, ps.detail(r.Context(), ps.reg.Snapshot(p.Record.ID))))
+		d, ok := ps.detailSnapshot(r.Context(), p.Record.ID)
+		if !ok {
+			writeExtensionResponseError(w, r, http.StatusNotFound, "not_found", errNoExtension)
+			return
+		}
+		writeExtensionJSON(w, r, detailOut(r, d))
 	}))
 }

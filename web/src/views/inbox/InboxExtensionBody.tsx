@@ -46,7 +46,7 @@ export function InboxExtensionBody({ item, place, own, onOwn }: { item: InboxIte
       <div className="flex min-h-0 flex-1 flex-col">
         <div role="status" className="flex shrink-0 items-center gap-2 border-b border-line bg-inset px-4 py-1.5 sm:px-6">
           <Icon name="extension" size={12} className="shrink-0 text-ink-3" />
-          <p className="min-w-0 flex-1 truncate text-[12px] text-ink-3" title={fallback.error}>
+          <p className="min-w-0 flex-1 truncate text-label text-ink-3" title={fallback.error}>
             {t("inbox-inboxextensionbody.draw_failed", { name: place.extension_name || place.title, error: fallback.error })}
           </p>
           <Button

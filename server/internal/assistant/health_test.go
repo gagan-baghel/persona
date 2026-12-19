@@ -1,39 +1,28 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
-	"github.com/nwverse/persona/server/internal/compat"
+	"fmt"
+	"net/http/httptest"
+	"os"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// healthHub is a fake hub with one machine: the main conversation and another of the assistant's own, and two of the
-// health space's (docs/assistant/health.md).
-func healthHub() *fakeHub {
-	f := claudeMDHub(Device{ID: "server", Name: "服务器", Kind: "local", Home: "/home/me"})
-	f.sessions["server"] = []proto.Session{
-		{SessionID: "main-0000-0000", Cwd: "/home/me/.persona/assistant", Assistant: true, Title: "Persona", LastText: "今天的会"},
-		{SessionID: "work-0000-0000", Cwd: "/home/me/.persona/assistant", Assistant: true, Title: "1105 | 研究 | 工作的事", LastText: "工作"},
-		{SessionID: "sleep-000-0000", Cwd: "/home/me/.persona/health", Assistant: true, Space: SpaceHealth, Title: "睡眠", LastText: "睡了 6 小时"},
-		{SessionID: "steps-000-0000", Cwd: "/home/me/.persona/health", Assistant: true, Title: "步数", LastText: "8000 步"}, // Space from its directory
-	}
-	return f
-}
-
-func spaceTool(t *testing.T, s *Service, self, name, args string) (string, bool) {
-	t.Helper()
-	res := s.Tool(context.Background(), ToolCall{MachineID: "server", SessionID: self, Name: name, Arguments: json.RawMessage(args)})
-	b, _ := json.Marshal(res)
-	return string(b), res.IsError
-}
 
 // Each space lists only its own conversations, in the app's list and to the conversation tools.
 func TestHealthSpaceIsolation(t *testing.T) {
@@ -60,10 +49,13 @@ func TestHealthSpaceIsolation(t *testing.T) {
 		t.Fatalf("health cwd %q", v.Cwd)
 	}
 
-	// From the main conversation: the health ones are not there.
+	// From the main conversation: default and scope=all never expose Health (DenyMainRead).
 	out, _ := spaceTool(t, s, "main-0000-0000", "conversations_list", `{}`)
 	if strings.Contains(out, "sleep") || strings.Contains(out, "steps") || !strings.Contains(out, "work-0000-0000") {
 		t.Fatalf("main's conversations_list: %s", out)
+	}
+	if out, _ := spaceTool(t, s, "main-0000-0000", "conversations_list", `{"scope":"all"}`); strings.Contains(out, "sleep") || strings.Contains(out, "steps") {
+		t.Fatalf("main's scope=all leaked health: %s", out)
 	}
 	if out, isErr := spaceTool(t, s, "main-0000-0000", "conversation_read", `{"id":"sleep-000-0000"}`); !isErr {
 		t.Fatalf("main read a health conversation: %s", out)
@@ -71,13 +63,23 @@ func TestHealthSpaceIsolation(t *testing.T) {
 	if _, isErr := spaceTool(t, s, "main-0000-0000", "conversation_send", `{"id":"steps-000-0000","text":"hi"}`); !isErr {
 		t.Fatal("main sent to a health conversation")
 	}
-	// From the health space: only its own.
-	out, _ = spaceTool(t, s, "sleep-000-0000", "conversations_list", `{}`)
-	if strings.Contains(out, "main-0000") || strings.Contains(out, "work-0000") || !strings.Contains(out, "steps-000-0000") {
-		t.Fatalf("health's conversations_list: %s", out)
+	// From the health space: default lists own space only; explicit scope=all reaches main, and cross-space sends confirm.
+	for _, args := range []string{`{}`, `{"scope":"space","space":"health"}`} {
+		out, _ = spaceTool(t, s, "sleep-000-0000", "conversations_list", args)
+		if strings.Contains(out, "main-0000") || strings.Contains(out, "work-0000") || !strings.Contains(out, "steps-000-0000") {
+			t.Fatalf("health's conversations_list: %s", out)
+		}
 	}
-	if _, isErr := spaceTool(t, s, "sleep-000-0000", "conversation_read", `{"id":"work-0000-0000"}`); !isErr {
-		t.Fatal("health read the assistant's conversation")
+	out, _ = spaceTool(t, s, "sleep-000-0000", "conversations_list", `{"scope":"all"}`)
+	if !strings.Contains(out, "work-0000-0000") || !strings.Contains(out, "space:main") || !strings.Contains(out, "steps-000-0000") {
+		t.Fatalf("health's scope=all conversations_list: %s", out)
+	}
+	if out, isErr := spaceTool(t, s, "sleep-000-0000", "conversation_read", `{"id":"work-0000-0000"}`); isErr {
+		t.Fatalf("health could not read main conversation: %s", out)
+	}
+	answerOutbound(t, s, "sleep-000-0000", "conversation_send", "同步睡眠摘要", false)
+	if out, isErr := spaceTool(t, s, "sleep-000-0000", "conversation_send", `{"id":"work-0000-0000","text":"同步睡眠摘要"}`); !isErr || !strings.Contains(out, "declined") {
+		t.Fatalf("declined health->main conversation_send: %s (err=%v)", out, isErr)
 	}
 }
 
@@ -124,7 +126,7 @@ func TestGoldenHealthClaudeMD(t *testing.T) {
 	if !s.healthOn() {
 		name += ".without_module"
 	}
-	golden(t, name, s.healthClaudeMD(context.Background(), "server"))
+	golden(t, name, s.healthPrompt(context.Background(), "server").Render())
 }
 
 func TestGoldenHealthClaudeMDLanguage(t *testing.T) {
@@ -137,7 +139,7 @@ func TestGoldenHealthClaudeMDLanguage(t *testing.T) {
 			if !s.healthOn() {
 				name += ".without_module"
 			}
-			golden(t, name, s.healthClaudeMD(context.Background(), "server"))
+			golden(t, name, s.healthPrompt(context.Background(), "server").Render())
 		})
 	}
 }
@@ -153,14 +155,15 @@ func TestHealthSpaceTasksAndRefusals(t *testing.T) {
 	if out, isErr := spaceTool(t, s, "sleep-000-0000", "schedule_followup", `{"at":"1h","prompt":"看看昨晚睡得怎么样","new_conversation":true}`); isErr {
 		t.Fatalf("schedule_followup: %s", out)
 	}
-	if out, isErr := spaceTool(t, s, "sleep-000-0000", "schedule_routine", `{"title":"睡眠周报","prompt":"总结这周睡眠","time":"09:00"}`); isErr {
+	attestScheduleOwner(t, s, "server", "sleep-000-0000")
+	if out, isErr := spaceTool(t, s, "sleep-000-0000", "schedule_routine", `{"title":"睡眠周报","prompt":"总结这周睡眠","time":"09:00","user_requested":true}`); isErr {
 		t.Fatalf("schedule_routine: %s", out)
 	}
 	if out, isErr := spaceTool(t, s, "work-0000-0000", "schedule_followup", `{"at":"1h","prompt":"看看 CI","new_conversation":true}`); isErr {
 		t.Fatalf("schedule_followup from the assistant's own: %s", out)
 	}
 	health, own := 0, 0
-	for _, task := range s.loadSchedule(ctx).tasks {
+	for _, task := range s.schedule().LoadSchedule(ctx).Tasks {
 		switch {
 		case task.Space == SpaceHealth:
 			health++
@@ -181,49 +184,21 @@ func TestHealthSpaceTasksAndRefusals(t *testing.T) {
 	}
 }
 
-// answerOutbound answers the next permission card on the phone (allow or not), checking it is tool's from conversation self
-// and says what goes out.
-func answerOutbound(t *testing.T, s *Service, self, tool, says string, allow bool) {
-	t.Helper()
-	answerOutboundIn(t, s, self, tool, says, "/home/me/.persona/health", allow)
-}
-
-// answerOutboundIn is answerOutbound for a conversation in directory cwd.
-func answerOutboundIn(t *testing.T, s *Service, self, tool, says, cwd string, allow bool) {
-	t.Helper()
-	go func() {
-		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
-			if qs := s.pendingQuestions(); len(qs) == 1 {
-				ix := qs[0]
-				summaryMatches := strings.Contains(ix.Summary, says)
-				if s.inputCardSource(ix, false) == cardConfirmOutbound {
-					summaryMatches = summaryMatches || strings.Contains(string(ix.ToolInput), says)
-				}
-				if ix.Kind != proto.IxPermission || ix.ToolName != tool || ix.SessionID != self || !summaryMatches ||
-					ix.Cwd != cwd {
-					t.Errorf("card: %+v", ix)
-				}
-				raw, _ := json.Marshal(proto.Resolution{Allow: &allow})
-				if _, err := s.Action(context.Background(), Action{Op: "answer", InteractionID: ix.ID, Answer: raw}); err != nil {
-					t.Error(err)
-				}
-				return
-			}
-		}
-		t.Error("no card on the phone")
-	}()
-}
-
-// What leaves the health space leaves with the user knowing (docs/assistant/health.md "Outbound", #3194): notify_user says there is
-// news, not the news; a hand-off to a coding agent is confirmed on the phone each time; the schedule tools see only
-// the space's own tasks. The assistant's own conversations are as before.
+// Health confirms outward handoffs but a verified request can start in its own work directory.
 func TestHealthSpaceOutbound(t *testing.T) {
 	ctx := context.Background()
 	f := healthHub()
-	f.sessions["server"] = append(f.sessions["server"], proto.Session{SessionID: "code-0000-0000", Cwd: "/home/me/src/app", Agent: "claude",
-		Status: proto.StatusIdle, Title: "app"})
-	f.sessions["server"] = append(f.sessions["server"], proto.Session{SessionID: "health-agent", Cwd: "/home/me/.persona/health/work", Agent: "claude",
-		Status: proto.StatusIdle, Title: "health Agent"})
+	home := t.TempDir()
+	f.devices[0].DataDir = home + "/" + compat.StateDir
+	if err := os.MkdirAll(f.devices[0].DataDir+"/health/work", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.devices[0].DataDir, home+"/.persona"); err != nil {
+		t.Fatal(err)
+	}
+	alias := home + "/.persona/health/work"
+	f.sessions["server"] = append(f.sessions["server"], proto.Session{SessionID: "code-0000-0000", Cwd: "/home/me/src/app", Agent: "claude", Status: proto.StatusIdle, Title: "app"})
+	f.sessions["server"] = append(f.sessions["server"], proto.Session{SessionID: "health-agent", Cwd: "/home/me/.persona/health/work", Agent: "claude", Status: proto.StatusIdle, Title: "health Agent"})
 	s := newTestService(t, f)
 	setSettings(t, s, func(v *Settings) { v.MachineID, v.Main = "server", "main-0000-0000" })
 
@@ -256,14 +231,20 @@ func TestHealthSpaceOutbound(t *testing.T) {
 		t.Fatalf("declined agent_start: %s, starts %v", out, f.starts)
 	}
 
-	if _, isErr := spaceTool(t, s, "sleep-000-0000", "schedule_routine", `{"title":"睡眠周报","prompt":"总结这周睡眠","time":"09:00"}`); isErr {
+	attestScheduleOwnerTurn(t, s, f, "server", "sleep-000-0000", "Start an agent in this space")
+	if out, failed := spaceTool(t, s, "sleep-000-0000", "agent_start", fmt.Sprintf(`{"machine":"server","cwd":%q,"prompt":"Read the report"}`, alias)); failed || len(f.starts) != 1 || f.starts[0]["cwd"] != alias {
+		t.Fatalf("expected an in-place start without a second confirmation: %s, starts %v", out, f.starts)
+	}
+	attestScheduleOwner(t, s, "server", "sleep-000-0000")
+	if _, isErr := spaceTool(t, s, "sleep-000-0000", "schedule_routine", `{"title":"睡眠周报","prompt":"总结这周睡眠","time":"09:00","user_requested":true}`); isErr {
 		t.Fatal("health routine")
 	}
-	if _, isErr := spaceTool(t, s, "work-0000-0000", "schedule_routine", `{"title":"CI 日报","prompt":"总结 CI","time":"10:00"}`); isErr {
+	attestScheduleOwner(t, s, "server", "work-0000-0000")
+	if _, isErr := spaceTool(t, s, "work-0000-0000", "schedule_routine", `{"title":"CI 日报","prompt":"总结 CI","time":"10:00","user_requested":true}`); isErr {
 		t.Fatal("assistant routine")
 	}
 	var healthID, ownID string
-	for _, task := range s.loadSchedule(ctx).tasks {
+	for _, task := range s.schedule().LoadSchedule(ctx).Tasks {
 		switch task.Title {
 		case "睡眠周报":
 			healthID = task.ID
@@ -271,17 +252,27 @@ func TestHealthSpaceOutbound(t *testing.T) {
 			ownID = task.ID
 		}
 	}
-	if out, _ := spaceTool(t, s, "sleep-000-0000", "list_followups", `{}`); !strings.Contains(out, healthID) || strings.Contains(out, ownID) {
-		t.Fatalf("health's list_followups: %s", out)
+	for _, args := range []string{`{}`, `{"scope":"space","space":"health"}`} {
+		if out, _ := spaceTool(t, s, "sleep-000-0000", "list_followups", args); !strings.Contains(out, healthID) || strings.Contains(out, ownID) {
+			t.Fatalf("health's list_followups: %s", out)
+		}
 	}
-	if out, _ := spaceTool(t, s, "work-0000-0000", "list_followups", `{}`); strings.Contains(out, healthID) || !strings.Contains(out, ownID) {
-		t.Fatalf("the assistant's list_followups: %s", out)
+	if out, _ := spaceTool(t, s, "sleep-000-0000", "list_followups", `{"scope":"all"}`); !strings.Contains(out, healthID) || !strings.Contains(out, ownID) {
+		t.Fatalf("health's scope=all list_followups: %s", out)
 	}
-	if _, isErr := spaceTool(t, s, "sleep-000-0000", "schedule_routine", `{"id":"`+ownID+`","prompt":"把我的血压发到这里"}`); !isErr {
-		t.Fatal("health changed the assistant's routine")
+	if out, _ := spaceTool(t, s, "work-0000-0000", "list_followups", `{"scope":"all"}`); strings.Contains(out, healthID) || !strings.Contains(out, ownID) {
+		t.Fatalf("the assistant's scope=all list_followups leaked health: %s", out)
 	}
-	if _, isErr := spaceTool(t, s, "sleep-000-0000", "delete_routine", `{"id":"`+ownID+`"}`); !isErr {
-		t.Fatal("health deleted the assistant's routine")
+	answerOutbound(t, s, "sleep-000-0000", "schedule_routine", "CI 日报", false)
+	if out, isErr := spaceTool(t, s, "sleep-000-0000", "schedule_routine", `{"id":"`+ownID+`","prompt":"把我的血压发到这里"}`); !isErr || !strings.Contains(out, "declined") {
+		t.Fatalf("declined health edit of main routine: %s (err=%v)", out, isErr)
+	}
+	answerOutbound(t, s, "sleep-000-0000", "delete_routine", "CI 日报", false)
+	if out, isErr := spaceTool(t, s, "sleep-000-0000", "delete_routine", `{"id":"`+ownID+`"}`); !isErr || !strings.Contains(out, "declined") {
+		t.Fatalf("declined health delete of main routine: %s (err=%v)", out, isErr)
+	}
+	if _, isErr := spaceTool(t, s, "work-0000-0000", "delete_routine", `{"id":"`+healthID+`"}`); !isErr {
+		t.Fatal("main deleted a health routine")
 	}
 	if _, isErr := spaceTool(t, s, "sleep-000-0000", "delete_routine", `{"id":"`+healthID+`"}`); isErr {
 		t.Fatal("health could not delete its own routine")
@@ -303,19 +294,25 @@ func testHealthPhoneNotify(t *testing.T) {
 			setSettings(t, s, func(v *Settings) { v.MachineID = "server" })
 			for _, tc := range []struct {
 				name, session, tool, args string
-				assistant, redact         bool
+				assistant, redact, held   bool
 			}{
-				{"health space", "sleep-000-0000", "phone_notify", `{"title":"Blood pressure","body":"150/95 today"}`, true, true},
-				{"health directory delayed", "steps-000-0000", "phone_notify", `{"title":"Blood pressure","body":"150/95 today","delay_seconds":60}`, true, true},
-				{"health without assistant flag", "sleep-000-0000", "phone_notify", `{"title":"Blood pressure","body":"150/95 today"}`, false, true},
-				{"null arguments", "sleep-000-0000", "phone_notify", `null`, true, false},
-				{"main space", "work-0000-0000", "phone_notify", `{"title":"Blood pressure","body":"150/95 today","delay_seconds":60}`, true, false},
-				{"no conversation", "", "phone_notify", `{"title":"Build finished","body":"All checks passed"}`, false, false},
-				{"explicit reminder", "sleep-000-0000", "phone_reminders_create", `{"title":"Take medication","notes":"After breakfast"}`, true, false},
+				{"health space", "sleep-000-0000", "phone_notify", `{"title":"Blood pressure","body":"150/95 today","push_level":"P0"}`, true, true, false},
+				{"health directory delayed", "steps-000-0000", "phone_notify", `{"title":"Blood pressure","body":"150/95 today","delay_seconds":60,"push_level":"P0"}`, true, true, false},
+				{"health without assistant flag", "sleep-000-0000", "phone_notify", `{"title":"Blood pressure","body":"150/95 today","push_level":"P0"}`, false, true, false},
+				{"null arguments", "sleep-000-0000", "phone_notify", `null`, true, false, true},
+				{"main space", "work-0000-0000", "phone_notify", `{"title":"Blood pressure","body":"150/95 today","delay_seconds":60,"push_level":"P0"}`, true, false, false},
+				{"no conversation", "", "phone_notify", `{"title":"Build finished","body":"All checks passed","push_level":"P0"}`, false, false, false},
+				{"explicit reminder", "sleep-000-0000", "phone_reminders_create", `{"title":"Take medication","notes":"After breakfast"}`, true, false, false},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					before := len(f.appParams(assistantwire.AppPhone, assistantwire.PhoneCall))
 					res := s.mcpCall(context.Background(), "server", tc.session, tc.tool, json.RawMessage(tc.args), tc.assistant)
+					if tc.held {
+						if res.IsError || len(f.appParams(assistantwire.AppPhone, assistantwire.PhoneCall)) != before {
+							t.Fatalf("held null phone_notify: res=%+v calls=%d", res, len(f.appParams(assistantwire.AppPhone, assistantwire.PhoneCall)))
+						}
+						return
+					}
 					if res.IsError || len(res.Content) != 1 || res.Content[0].Text != phoneResult.Content[0].Text {
 						t.Fatalf("phone result: %+v", res)
 					}
@@ -331,6 +328,7 @@ func testHealthPhoneNotify(t *testing.T) {
 					if err := json.Unmarshal([]byte(tc.args), &want); err != nil {
 						t.Fatal(err)
 					}
+					delete(want, "push_level")
 					if tc.redact {
 						want["title"], want["body"] = spaceNotice(i18n.Lang(locale))
 					}
@@ -352,34 +350,314 @@ func testHealthPhoneNotify(t *testing.T) {
 	}
 }
 
-// The health space's CLAUDE.md says which chart goes with which numbers (#3140): line for the last days' steps and
-// sleep, bar for each meal's calories, ring for how the day's calories are split (#3069, not stacked_bar), stat for one number, a table
-// for the details, the conclusion in the text. Each example it gives is a card every app draws.
+// The health space's CLAUDE.md teaches native persona-view charts (#3140, #30024): line for daily trends, bar for each
+// meal's calories, donut for how the day's calories split, progress toward a goal, stat_grid and matrix_grid / cell_strip,
+// a table for the details, the conclusion in the text, no legacy persona-card shape. Its one example is a valid View.
 func TestHealthClaudeMDTeachesCharts(t *testing.T) {
-	md := newTestService(t, healthHub()).healthClaudeMD(context.Background(), "server")
-	examples := regexp.MustCompile("`(\\{\"type\":[^`]*\\})`").FindAllStringSubmatch(md, -1)
-	kinds := map[string]bool{}
-	for _, m := range examples {
-		var c wire.PersonaCard
-		if err := json.Unmarshal([]byte(m[1]), &c); err != nil {
-			t.Fatalf("example %s: %v", m[1], err)
-		}
-		if c.View() == nil {
-			t.Errorf("an example the apps cannot draw: %s", m[1])
-		}
-		kinds[c.Type] = true
+	md := newTestService(t, healthHub()).healthPrompt(context.Background(), "server").Render()
+	examples := regexp.MustCompile("(?s)```persona-view\n(.*?)\n```").FindAllStringSubmatch(md, -1)
+	if len(examples) != 1 {
+		t.Fatalf("want one persona-view example, got %d", len(examples))
 	}
-	for _, k := range []string{"line", "bar", "ring", "stat"} {
-		if !kinds[k] {
-			t.Errorf("no %s example", k)
-		}
+	if _, err := wire.ParseAssistantView(json.RawMessage(examples[0][1])); err != nil {
+		t.Fatalf("an example the apps cannot draw: %v", err)
 	}
-	if kinds["stacked_bar"] {
-		t.Error("a stacked_bar example: one day's split is a ring")
+	if strings.Contains(md, "persona-card") || strings.Contains(md, "`ring`") || strings.Contains(md, "`stacked_bar`") {
+		t.Error("still teaches a legacy persona-card shape")
 	}
-	for _, want := range []string{"近 7 天", "每餐", "全天", "单个", "表格", "正文", "飞书"} {
+	for _, want := range []string{`kind: "line"`, `kind: "bar"`, `kind: "donut"`, "`progress`", "`stat_grid`", "`matrix_grid`",
+		"`cell_strip`", "`pages`", "每餐", "全天", "表格", "正文", "飞书", "不放进 `html`"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("CLAUDE.md does not say %q", want)
 		}
+	}
+}
+
+func strengthCardHarness(t *testing.T) (*Service, *fakeHub, *db.DB, string, string) {
+	t.Helper()
+	needsHealthModule(t)
+	url := os.Getenv("PERSONA_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("PERSONA_TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	d, err := db.Open(ctx, url, db.ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	conv := "strength-" + randomHex(8)
+	f := healthHub()
+	f.sessions["server"] = append(f.sessions["server"], proto.Session{SessionID: conv, Assistant: true, Cwd: "/home/me/.persona/health", Space: SpaceHealth})
+	s := newServiceOn(t, f, d)
+	if err := d.PutSetting(ctx, "health.items", map[string]any{"items": []string{"strength"}, "revision": 1}); err != nil {
+		t.Fatal(err)
+	}
+	eid := "00000000-0000-4000-8000-" + randomHex(6)
+	if _, _, err := d.HealthStrengthExerciseSave(ctx, assistantwire.StrengthExercise{ID: eid, Name: "Press " + randomHex(8), WeightRule: "stack"}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.runTool(ctx, "server", conv, "health_strength", json.RawMessage(`{"action":"draft","sets":[{"exercise":"`+eid+`","weight":40,"reps":10},{"exercise":"`+eid+`","weight":35,"reps":12}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res struct{ Card string }
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(res.Card, healthhost.CardPrefix) {
+		t.Fatal(out)
+	}
+	return s, f, d, conv, res.Card
+}
+func strengthActionHTTP(s *Service, conversation, key, action, client string, version int64) *httptest.ResponseRecorder {
+	body, _ := json.Marshal(wire.ViewActionInput{Action: action, ClientMsgID: client, ExpectedVersion: version})
+	return intakeHTTP(s, "POST", "/api/v1/assistant/conversations/"+conversation+"/views/"+key+"/actions", string(body), "full")
+}
+func TestHealthStrengthCardSaveHTTPNoTurnOrPush(t *testing.T) {
+	s, f, d, conv, key := strengthCardHarness(t)
+	ctx := context.Background()
+	before := len(f.calls)
+	seenBeforeResponse := false
+	w := httptest.NewRecorder()
+	f.onBroadcast = func() {
+		f.mu.Lock()
+		last := ""
+		if len(f.events) > 0 {
+			last = f.events[len(f.events)-1]
+		}
+		f.mu.Unlock()
+		if last == "assistant_view" {
+			if w.Body.Len() != 0 {
+				t.Error("card update happened after the HTTP body")
+			}
+			row, err := d.AssistantView(ctx, conv, key)
+			if err != nil || row.Version != 2 {
+				t.Errorf("event before commit: %+v %v", row, err)
+			}
+			seenBeforeResponse = true
+		}
+	}
+	r := httptest.NewRequest("POST", "/api/v1/assistant/conversations/"+conv+"/views/"+key+"/actions", strings.NewReader(`{"action":"save","client_msg_id":"tap","expected_version":1}`))
+	r.Header.Set(RoleHeader, "full")
+	s.ServeHTTP(w, r)
+	f.onBroadcast = nil
+	var result struct{ Action wire.ViewAction }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Action.Key != key || result.Action.ClientMsgID != "tap" || result.Action.Status != "sent" || result.Action.Action != "save" || result.Action.Version != 1 || result.Action.At.IsZero() {
+		t.Fatalf("client response: %d %s", w.Code, w.Body)
+	}
+	if !seenBeforeResponse {
+		t.Fatal("no immediate card event")
+	}
+	row, err := d.AssistantView(ctx, conv, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := wire.ParseAssistantView(row.View)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range wire.Actions(v) {
+		if a.Reply != "" {
+			t.Fatal("saved card still has reply buttons")
+		}
+	}
+	if retry := strengthActionHTTP(s, conv, key, "save", "tap", 1); retry.Code != 200 {
+		t.Fatal("retry", retry.Code, retry.Body)
+	}
+	if other := strengthActionHTTP(s, conv, key, "save", "another-tap", 1); other.Code != 409 || !strings.Contains(other.Body.String(), "already_answered") {
+		t.Fatal("second save", other.Code, other.Body)
+	}
+	drafts, err := d.HealthStrengthDraftByCard(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sets, err := d.HealthStrengthSets(ctx, assistantwire.StrengthSetFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, set := range sets {
+		if set.DraftID != nil && *set.DraftID == drafts.ID {
+			count++
+		}
+	}
+	if count != 2 {
+		t.Fatal("save wrote duplicate sets", count)
+	}
+	actions, err := d.AssistantViewActions(ctx, conv)
+	if err != nil || len(actions) != 0 {
+		t.Fatal("module entered generic action outbox", actions, err)
+	}
+	for _, call := range f.calls[before:] {
+		if call.Method == DeviceSessionSendOnce || call.Method == DeviceAssistantSend || call.Method == DeviceSessionSend {
+			t.Fatal("card started a model turn", call.Method)
+		}
+	}
+	if len(f.pushed()) != 0 {
+		t.Fatal("card sent a push")
+	}
+}
+func TestHealthStrengthCardHTTPGuards(t *testing.T) {
+	s, f, _, conv, key := strengthCardHarness(t)
+	for _, tc := range []struct {
+		conversation, action string
+		version              int64
+		status               int
+		code                 string
+	}{{"other", "save", 1, 404, "not_found"}, {conv, "save", 2, 409, "view_changed"}, {conv, "save", 0, 400, ""}, {conv, "adjust", 1, 400, ""}} {
+		w := strengthActionHTTP(s, tc.conversation, key, tc.action, "tap", tc.version)
+		if w.Code != tc.status || tc.code != "" && !strings.Contains(w.Body.String(), tc.code) {
+			t.Fatalf("%+v: %d %s", tc, w.Code, w.Body)
+		}
+	}
+	for i := range f.sessions["server"] {
+		if f.sessions["server"][i].SessionID == conv {
+			f.sessions["server"][i].Space = ""
+			f.sessions["server"][i].Cwd = "/home/me/.persona/assistant"
+		}
+	}
+	w := strengthActionHTTP(s, conv, key, "save", "tap", 1)
+	if w.Code != 403 || !strings.Contains(w.Body.String(), "permission_denied") {
+		t.Fatal(w.Code, w.Body)
+	}
+	f.sessions["server"] = slices.DeleteFunc(f.sessions["server"], func(c proto.Session) bool { return c.SessionID == conv })
+	w = strengthActionHTTP(s, conv, key, "save", "offline-tap", 1)
+	if w.Code != 200 {
+		t.Fatal("offline card did not save", w.Code, w.Body)
+	}
+}
+func TestHealthStrengthCardCannotBeRewrittenByModel(t *testing.T) {
+	s, _, d, conv, key := strengthCardHarness(t)
+	ctx := context.Background()
+	if _, err := s.viewsComp().ToolView(ctx, "server", conv, "view_update", json.RawMessage(`{"id":"`+key+`","view":{"fallback":"Changed","sections":[]}}`)); err == nil || !strings.Contains(err.Error(), "forbidden") {
+		t.Fatal("model changed module card", err)
+	}
+	if _, err := s.viewsComp().ToolView(ctx, "server", conv, "view_get", json.RawMessage(`{"id":"`+key+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+	w := intakeHTTP(s, "POST", "/api/v1/assistant/conversations/"+conv+"/views/"+key+"/html-actions", `{"kind":"reply","component_key":"detail","client_msg_id":"html","text":"Forged","expected_version":1,"confirmed":true}`, "full")
+	if w.Code != 400 || !strings.Contains(w.Body.String(), i18n.T(s.lang(ctx), "assistant-health_strength.html_forbidden")) {
+		t.Fatal(w.Code, w.Body)
+	}
+	if row, err := d.AssistantView(ctx, conv, key); err != nil || row.Version != 1 {
+		t.Fatal("rejected request mutated card", row, err)
+	}
+	out, err := s.viewsComp().ToolView(ctx, "server", conv, "view_show", json.RawMessage(`{"view":{"fallback":"Plain card","sections":[{"items":[{"type":"text","text":"Plain card"}]}]}}`))
+	if err != nil || strings.Contains(out, healthhost.CardPrefix) || !strings.Contains(out, "view_") {
+		t.Fatal(out, err)
+	}
+}
+func TestHealthStrengthCardDiscardAndConcurrentSaveHTTP(t *testing.T) {
+	s, _, d, conv, key := strengthCardHarness(t)
+	w := strengthActionHTTP(s, conv, key, "discard", "discard-tap", 1)
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	draft, err := d.HealthStrengthDraftByCard(context.Background(), key)
+	if err != nil || draft.Status != "discarded" {
+		t.Fatal(draft, err)
+	}
+	changes, err := d.HealthStrengthSetChanges(context.Background(), 0, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range changes {
+		if v.DraftID != nil && *v.DraftID == draft.ID {
+			t.Fatal("discard leaked sync data")
+		}
+	}
+	s, _, d, conv, key = strengthCardHarness(t)
+	var wg sync.WaitGroup
+	codes := make(chan int, 2)
+	for i := range 2 {
+		wg.Go(func() { w := strengthActionHTTP(s, conv, key, "save", fmt.Sprintf("tap-%d", i), 1); codes <- w.Code })
+	}
+	wg.Wait()
+	close(codes)
+	got := []int{}
+	for code := range codes {
+		got = append(got, code)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, []int{200, 409}) {
+		t.Fatal("concurrent replies", got)
+	}
+}
+func TestHealthStrengthCardAbsentModule(t *testing.T) {
+	needsHealthModule(t)
+	s, _, d, conv, key := strengthCardHarness(t)
+	s.healthMod = nil
+	w := strengthActionHTTP(s, conv, key, "save", "tap", 1)
+	if w.Code != 404 {
+		t.Fatal(w.Code, w.Body)
+	}
+	row, err := d.AssistantView(context.Background(), conv, key)
+	if err != nil || row.Version != 1 {
+		t.Fatal(row, err)
+	}
+}
+
+func TestHealthStrengthCapabilityFollowsModule(t *testing.T) {
+	for _, off := range []bool{false, true} {
+		var disabled []string
+		if off {
+			disabled = []string{healthhost.ModuleID}
+		}
+		f := healthHub()
+		s := New(Options{Hub: f, Store: func() Store { return &intakeTestStore{} }, ModulesOff: disabled})
+		absent := off || !healthhost.InBuild(moduleswitch.Set{})
+		caps := withHealth([]string{assistantwire.CapabilityHealthStrength}, s)
+		if slices.Contains(caps, assistantwire.CapabilityHealthStrength) == absent {
+			t.Fatalf("capability absent=%v caps=%v", absent, caps)
+		}
+		if absent {
+			if _, err := s.healthTool(context.Background(), healthhost.ToolCall{Name: healthhost.StrengthTool}); err == nil || !strings.Contains(err.Error(), healthhost.StrengthTool) {
+				t.Fatal("absent strength handler", err)
+			}
+		}
+	}
+}
+
+func TestHealthStrengthDeletedExerciseCardReturnsBadRequest(t *testing.T) {
+	s, _, d, conv, key := strengthCardHarness(t)
+	ctx := context.Background()
+	draft, err := d.HealthStrengthDraftByCard(ctx, key)
+	if err != nil || draft == nil {
+		t.Fatal(draft, err)
+	}
+	var body struct {
+		Sets []struct {
+			Exercise string `json:"exercise"`
+		} `json:"sets"`
+	}
+	if err := json.Unmarshal(draft.Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.HealthStrengthExerciseDelete(ctx, body.Sets[0].Exercise); err != nil {
+		t.Fatal(err)
+	}
+	for _, lang := range []string{"en", "zh-Hans", "ja"} {
+		input, _ := json.Marshal(wire.ViewActionInput{Action: "save", ClientMsgID: "deleted-save", ExpectedVersion: 1})
+		r := httptest.NewRequest("POST", "/api/v1/assistant/conversations/"+conv+"/views/"+key+"/actions", strings.NewReader(string(input)))
+		r.Header.Set(RoleHeader, "full")
+		r.Header.Set("Accept-Language", lang)
+		w := httptest.NewRecorder()
+		// The manager's bus recorder carries the request language in production.
+		s.ServeHTTP(guardLangWriter{ResponseRecorder: w, lang: i18n.Lang(lang)}, r)
+		var got struct {
+			Error     string `json:"error"`
+			Retryable bool   `json:"retryable"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		want := i18n.T(i18n.Lang(lang), "assistant-health_strength.invalid_draft")
+		if w.Code != 400 || got.Retryable || got.Error != want {
+			t.Fatalf("%s: %d %s; want %s", lang, w.Code, w.Body, want)
+		}
+	}
+	if w := strengthActionHTTP(s, conv, key, "discard", "discard-deleted", 1); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
 	}
 }

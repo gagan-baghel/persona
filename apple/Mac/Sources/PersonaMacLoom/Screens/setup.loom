@@ -1,0 +1,48 @@
+title "Connect to your hub"
+meta width = 520
+meta height = 420
+import app
+
+state link = ""
+state status = "idle"
+state error = ""
+state hub = ""
+
+func canPair() = startsWith(trim(link), "persona://pair") && status != "pairing"
+
+on pairLink(text) {
+    link = text
+    emit("pair")
+}
+
+exclusive on pair() {
+    status = "pairing"
+    error = ""
+    try {
+        hub = await app.pair(trim(link))
+        status = "paired"
+    } catch err {
+        error = str(err)
+        status = "failed"
+    }
+}
+
+VStack(spacing: 14, alignment: .leading) {
+    Text(l10n("Setup.Title")).font(.largeTitle).id("title")
+    Text(l10n("Setup.Body")).color(.secondary).id("body")
+    TextField(l10n("Setup.LinkPlaceholder"), text: $link).onTap { if canPair() { emit("pair") } }
+        .padding(h: 4).background(.card).border(.separator, 1).cornerRadius(8).accessibilityLabel(l10n("Setup.LinkPlaceholder")).id("link")
+    HStack(spacing: 10) {
+        Button(status == "pairing" ? l10n("Setup.Pairing") : l10n("Setup.Pair")) { emit("pair") }.disabled(!canPair()).id("pair")
+        if status == "pairing" { Text(l10n("Setup.Pairing")).font(.caption).color(.secondary).id("pairing") }
+        Spacer()
+    }
+    if status == "failed" {
+        Text(l10n("Error.\(error)")).color(.red).id("error")
+    }
+    if status == "paired" {
+        Text(l10n("Setup.Paired", hub)).color(.green).id("paired")
+    }
+    Spacer()
+    Text(l10n("Setup.Hint")).font(.caption).color(.secondary).id("hint")
+}.padding(28).background(.groupedBackground).fillWidth().fillHeight()

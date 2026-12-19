@@ -1,5 +1,14 @@
 package proto
 
+import (
+	"encoding/json"
+	"errors"
+	"io"
+
+	"github.com/nwverse/persona/server/internal/repositorywire"
+	"github.com/nwverse/persona/server/internal/wireids"
+)
+
 // Machine storage monitoring, on-demand bounded hotspot analysis, and confirmation-gated selective cleanup (#12349).
 // Mount stats are read-only statfs reads (no background du). Hotspot scans and cleanups only operate on fixed,
 // node-resolved allowlisted categories and target IDs — callers never supply arbitrary paths or shell commands.
@@ -159,4 +168,69 @@ type StorageCleanupResult struct {
 	AvailableBefore int64                `json:"available_before,omitempty"`
 	AvailableAfter  int64                `json:"available_after,omitempty"`
 	Items           []StorageCleanupItem `json:"items"`
+}
+
+// Git storage uses a separate inventory and confirmation surface. A category
+// in the legacy hotspot report never identifies a resource on this surface.
+const (
+	MethodMachineGitStorage = "machine.storage.git"
+	StorageInventoryLimit   = 96
+	StorageSelectionLimit   = 24
+	StorageReclaimBodyLimit = 48 << 10
+)
+
+type MachineGitStorageReport struct {
+	MachineID        wireids.MachineID                `json:"machine_id,omitempty"`
+	Partial          bool                             `json:"partial"`
+	Unavailable      string                           `json:"unavailable,omitempty"`
+	ManagedWorktrees []repositorywire.StorageResource `json:"managed_worktrees"`
+	ObjectStores     []repositorywire.StorageResource `json:"workspace_object_stores"`
+	RepoMirrors      []repositorywire.StorageResource `json:"repo_mirrors"`
+	CheckoutBytes    int64                            `json:"checkout_bytes"`
+	ObjectStoreBytes int64                            `json:"object_store_bytes"`
+	MirrorBytes      int64                            `json:"mirror_bytes"`
+}
+
+type StorageReclaimRequest struct {
+	DryRun       bool                                    `json:"dry_run,omitempty"`
+	Confirm      bool                                    `json:"confirm,omitempty"`
+	MirrorAction repositorywire.RepoMirrorRemovalOutcome `json:"mirror_action,omitempty"`
+	Selections   []StorageReclaimSelection               `json:"selections,omitempty"`
+}
+
+type StorageReclaimSelection struct {
+	ResourceID   repositorywire.StorageResourceID `json:"resource_id"`
+	PreviewToken string                           `json:"preview_token"`
+}
+
+func DecodeStorageReclaim(body io.Reader) (StorageReclaimRequest, bool) {
+	var request StorageReclaimRequest
+	d := json.NewDecoder(body)
+	d.DisallowUnknownFields()
+	ok := d.Decode(&request) == nil && errors.Is(d.Decode(new(any)), io.EOF) && request.Valid()
+	return request, ok
+}
+
+// Valid enforces the action and selection allowlist at the HTTP boundary.
+func (r StorageReclaimRequest) Valid() bool {
+	if r.DryRun {
+		return !r.Confirm && len(r.Selections) == 0 &&
+			(r.MirrorAction == "" || r.MirrorAction == repositorywire.RepoMirrorCacheDeleted || r.MirrorAction == repositorywire.RepoMirrorDisabled)
+	}
+	if !r.Confirm || r.MirrorAction != "" || len(r.Selections) == 0 || len(r.Selections) > StorageSelectionLimit {
+		return false
+	}
+	seen := make(map[repositorywire.StorageResourceID]bool, len(r.Selections))
+	for _, selected := range r.Selections {
+		if !selected.ResourceID.Valid() || selected.PreviewToken == "" || seen[selected.ResourceID] {
+			return false
+		}
+		seen[selected.ResourceID] = true
+	}
+	return true
+}
+
+type StorageReclaimReport struct {
+	MachineID wireids.MachineID               `json:"machine_id"`
+	Items     []repositorywire.StorageRemoval `json:"items"`
 }

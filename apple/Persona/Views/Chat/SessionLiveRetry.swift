@@ -6,15 +6,21 @@ import PersonaKit
 nonisolated struct SessionLiveRetryPresentation: Hashable, Sendable {
     var error: APIErrorInfo
     var attempt: Int
-    var maxAttempts: Int
+    var maxAttempts: Int?
     var attemptText: String
 
     static func of(_ live: SessionLive?, working: Bool = true, subscribed: Bool = true, lang: String? = nil) -> Self? {
-        guard working, subscribed, let live, let raw = live.retryError?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty, let attempt = live.retryAttempt, attempt > 0, let maxAttempts = live.retryMax, maxAttempts > 0,
-              let error = APIErrorInfo.parseRetry(raw) else { return nil }
-        var resource: LocalizedStringResource = "Retrying model request (\(attempt)/\(maxAttempts))"
-        resource.locale = lang.map(Locale.init) ?? interfaceTextLocale
+        let locale = lang.map(Locale.init) ?? interfaceTextLocale
+        guard working, subscribed, let live, let attempt = live.retryAttempt, attempt > 0,
+              let error = APIErrorInfo.parseRetry(live.retryError, locale: locale) else { return nil }
+        let maxAttempts = live.retryMax.flatMap { $0 > 0 ? $0 : nil }
+        var resource: LocalizedStringResource
+        if let maxAttempts {
+            resource = "Retrying model request (\(attempt)/\(maxAttempts))"
+        } else {
+            resource = "Retrying (#\(max(1, attempt - 1))) · \(error.reason)…"
+        }
+        resource.locale = locale
         let attemptText = String(localized: resource) // perf-ok: resolved once per changed live event, not in a view body
         return Self(error: error, attempt: attempt, maxAttempts: maxAttempts, attemptText: attemptText)
     }
@@ -47,10 +53,17 @@ nonisolated struct SessionLiveCompactionPresentation: Hashable, Sendable {
 nonisolated extension APIErrorInfo {
     /// A live retry has the final answer's error without its "API Error:" prefix. Normalize that new input shape only,
     /// preserve the observed text as the detail, and leave final-answer parsing unchanged.
-    static func parseRetry(_ text: String?) -> APIErrorInfo? {
+    static func parseRetry(_ text: String?, locale: Locale = interfaceTextLocale) -> APIErrorInfo? {
         guard let raw = text?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         let normalized = raw.hasPrefix("API Error:") ? raw : raw == "API Error" ? "API Error:" : "API Error: \(raw)"
         guard var info = parse(normalized) else { return nil }
+        if info.status == nil, raw.contains(/(?i)\beof\b|connection reset|broken pipe/),
+           !raw.contains(/(?i)time(?:d )?out/) {
+            var reason: LocalizedStringResource = "The connection to the model service dropped"
+            reason.locale = locale
+            info.reason = String(localized: reason)
+            info.transient = true
+        }
         info.raw = raw
         return info
     }

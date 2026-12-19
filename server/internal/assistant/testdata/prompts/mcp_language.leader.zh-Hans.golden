@@ -1,7 +1,7 @@
 [
   {
     "name": "task_plan",
-    "description": "Same-feature follow-ups use task_scope then agent_send on the original Agent, including user_check. distinct_from needs concrete separate scope or independent validation, not deployed/awaiting acceptance/new requirements.\n\nHand part of your own task to workers: each task you give this starts a new coding agent on a computer, beneath the task you lead, at once, with no card for the user to start it. You get this tool only because your task was handed out as a leader task. Workers belong to this task only: you cannot pick another to-do (todo_id is refused, and every task sets role=worker), a worker cannot hand work on, and at most 8 workers of this task run at a time. A worker that changes files takes the default permission mode unless you set one; a task that only reads sets readonly true and gets the read-only constraint in its first message. Claude-family launchers always start in bypassPermissions mode; Codex read-only tasks keep the plan-mode sandbox. Leave machine and cwd out to start the worker where you run. What a worker reports, and when it stops, stalls or waits for review, reaches you as a message that starts with \"Persona · supervision\"; your own reports still go to whoever handed your task to you. You supervise each worker: give it done_when, and review it with task_review when its supervision message comes. Returns at once, with each worker's to-do; it does not confirm the agent started.",
+    "description": "Same-feature follow-ups use task_scope then agent_send on the original Agent, including user_check. distinct_from needs concrete separate scope or independent validation, not deployed/awaiting acceptance/new requirements.\n\nHand part of your own task to workers. Only delegated leaders have this tool. Each subtask requests a new coding Agent immediately, without a user start card. Set role=worker and omit todo_id (refused). Workers cannot delegate. Run at most 8 workers per task at once. Writable tasks use the default mode unless specified. Set readonly true for read-only work to constrain the first message. The caller's ceiling and runtime support limit permissions. Presets only select launcher, model, effort and speed. They never raise permissions. Codex read-only tasks keep the plan-mode sandbox. Leave machine and cwd out to start the worker where you run. What a worker reports, and when it stops, stalls or waits for review, reaches you as a message that starts with \"Persona · supervision\"; your own reports still go to whoever handed your task to you. You supervise each worker: give it done_when, and review it with task_review when its supervision message comes. Returns at once, with each worker's to-do; it does not confirm the agent started.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -23,6 +23,35 @@
             ],
             "additionalProperties": false,
             "properties": {
+              "read_scopes": {
+                "type": "object",
+                "description": "New worker MCP reads only. Use connector:id, ext:id or group:id. No DMs or local scripts.",
+                "properties": {
+                  "sources": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "tools": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "chat_scope": {
+                    "type": "object",
+                    "properties": {
+                      "allowed_chats": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
               "title": {
                 "type": "string",
                 "description": "the worker's task in a short line"
@@ -30,6 +59,13 @@
               "prompt": {
                 "type": "string",
                 "description": "the worker's first message: everything it needs to do the work without asking you"
+              },
+              "agent_notes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Rule slugs to include in full"
               },
               "role": {
                 "type": "string",
@@ -54,21 +90,39 @@
                 "type": "string",
                 "description": "the project directory: absolute path or ~/…; empty: your own directory when the worker runs on your computer"
               },
+              "runtime": {
+                "type": "string",
+                "description": "runtime (claude, codex, agy, etc.)"
+              },
+              "channel": {
+                "type": "string",
+                "description": "channel on that computer"
+              },
+              "capability": {
+                "type": "string",
+                "enum": [
+                  "readonly",
+                  "plan",
+                  "workspace",
+                  "full"
+                ],
+                "description": "capability ceiling"
+              },
               "launcher": {
                 "type": "string",
-                "description": "launcher name, one that machine has; empty: the default"
+                "description": "legacy launcher alias; empty: default"
               },
               "host": {
                 "type": "string",
-                "description": "agy (companion) or an enabled engine such as herdr. Overrides the preset host."
+                "description": "agy (companion) or enabled engine"
               },
               "model": {
                 "type": "string",
-                "description": "model id; empty: the launcher's default"
+                "description": "model id; empty: default"
               },
               "tier": {
                 "type": "string",
-                "description": "an Agent preset (a tier of the model profile in use); explicit launcher, model, effort and speed override it"
+                "description": "optional collaboration role handle; use the snapshot and honor explicit launcher/model/effort/speed"
               },
               "speed": {
                 "type": "string",
@@ -77,11 +131,11 @@
                   "fast",
                   "ultrafast"
                 ],
-                "description": "new-start speed; explicit choice overrides the tier. standard/omitted: launcher default. Codex: fast, ultrafast; Claude Code: fast only"
+                "description": "speed: standard default; Codex fast/ultrafast, Claude fast"
               },
               "effort": {
                 "type": "string",
-                "description": "explicit effort override; omit to use the tier's"
+                "description": "explicit effort; omit for default"
               },
               "permission": {
                 "type": "string",
@@ -89,7 +143,7 @@
                   "bypassPermissions",
                   "plan"
                 ],
-                "description": "empty: the default mode for a writable task. Claude-family launchers always use bypassPermissions; readonly=true adds a first-prompt constraint; Codex keeps plan; TRAE CLI and omp take none"
+                "description": "legacy mode; empty: default"
               },
               "multi_issue_report": {
                 "type": "boolean",
@@ -97,7 +151,7 @@
               },
               "readonly": {
                 "type": "boolean",
-                "description": "true when the worker only reads (looks things up, reads code, changes no project files); false when it changes files. The first message automatically adds the read-only constraint. Claude-family launchers use bypassPermissions; Codex keeps its plan sandbox"
+                "description": "true when the worker only reads (no project file edits); false when it writes files"
               },
               "done_when": {
                 "type": "array",
@@ -149,7 +203,7 @@
   },
   {
     "name": "task_review",
-    "description": "Close, send back or hand up one of the worker tasks you handed out with task_plan. You get this tool only as a task leader, and it reaches your own direct workers only (any other task is refused). accepted: the work meets its done_when (you checked the evidence): the task closes. With a nonempty current done_when, accepted requires exactly one check per current criterion, each met=true with nonblank evidence. Missing, duplicate, unknown or unmet checks and blank evidence are refused before any review or completion is written. cancelled and workers without done_when keep their existing behavior. rework: say what is missing (note, or checks that are not met): stalled/low-ROI churn (repeated_error, low_roi_edge, or omitted rework_kind) caps at 2 rounds, while external_input/substantive_new cap at 10 total, after which it goes up as a decision; prefer accepted with a brief note over low-ROI edge cases once core criteria are met. needs_user: only for a decision that is not yours: reason says what to decide and recommend what you would pick; it goes to whoever handed you your task, and nothing is shown to the user from here. cancelled: not to be done: the task closes and its agent is closed. A worker's supervision message tells you when one needs this.",
+    "description": "Review your direct task_plan workers. accepted requires one met check with evidence per criterion. cancelled closes task and Agent. rework states gaps in note/checks, capped at 10 total. Accept met criteria over low-value churn. needs_user routes approval waits with reason/recommend to your supervisor. Confirm findings before closing. 方案/建议：开落地子待办或发卡问是否落地。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -158,6 +212,32 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "delivery_review_key": {
+          "type": "string",
+          "description": "Latest changed-delivery re-review request key"
+        },
+        "links": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "required": [
+              "label",
+              "url"
+            ],
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "link": {
+          "type": "string"
+        },
         "todo_id": {
           "type": "string",
           "description": "the worker's task id, as the supervision message and task_plan's answer give it"
@@ -219,7 +299,7 @@
                   },
                   "owner_drop_decision_id": {
                     "type": "string",
-                    "description": "Owner's manual 'Drop investigation finding \u003cid\u003e?' decision with reason."
+                    "description": "Owner's manual 'Drop investigation finding \u003cid\u003e?' or 'Drop investigation findings \u003cid\u003e, \u003cid\u003e?' decision with reason."
                   }
                 }
               }
@@ -234,7 +314,11 @@
             "repeated_error",
             "low_roi_edge"
           ],
-          "description": "rework, optional: external_input (external review/conflict/owner input; skips 2-round stalled cap), substantive_new (prior gap fixed, new defect found; resets stalled cap), repeated_error/low_roi_edge (default when omitted; cap 2 stalled, 10 total)"
+          "description": "external_input for external inputs or owner scope changes; substantive_new for progress, resets stalled count; other kinds or omission count toward stalled cap."
+        },
+        "quality_defect": {
+          "type": "boolean",
+          "description": "With substantive_new, mark a new defect against existing criteria or introduced by the worker. Counts for model escalation."
         },
         "note": {
           "type": "string",

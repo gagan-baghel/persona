@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_memory_dream_off">自動整理はオフです</string>
+    <string name="assistant_memory_dream_waiting">整理を待っています</string>
+    <string name="assistant_memory_dream_running">メモリを整理しています</string>
+    <string name="assistant_memory_dream_unknown">状態を確認できません</string>
+    <string name="assistant_memory_dream_last">前回の整理</string>
+    <string name="assistant_memory_dream_empty">整理履歴はまだありません</string>
+    <string name="assistant_memory_dream_history">整理履歴</string>
+    <string name="assistant_memory_dream_details">メモリの変更</string>
+    <string name="assistant_memory_dream_unavailable">整理履歴を読み込めませんでした。</string>
+    <string name="assistant_memory_dream_no_change">完了・変更なし</string>
+    <string name="assistant_memory_dream_changed">メモリを更新しました</string>
+    <string name="assistant_memory_dream_failed">メモリを整理できませんでした</string>
+    <string name="assistant_memory_dream_preferences">好みと訂正</string>
+    <string name="assistant_memory_dream_communication_style">やり取りの好み</string>
+    <string name="assistant_memory_dream_before">変更前</string>
+    <string name="assistant_memory_dream_after">変更後</string>
+    <string name="assistant_memory_dream_no_text">内容なし</string>
+    <string name="assistant_memory_dream_sources">出典</string>
+    <string name="assistant_memory_dream_source_deleted">元のチャットは削除されました</string>
+    <string name="assistant_memory_dream_source_message">元のメッセージ %1$d を開く</string>
+    <string name="assistant_memory_dream_source_conversation">元のチャット %1$d を開く</string>
+    <string name="assistant_memory_dream_missing">この整理は最近の履歴にありません。</string>
+    <string name="assistant_memory_dream_undo">変更を取り消す</string>
+    <string name="assistant_memory_dream_undo_confirm">以前のメモリに戻しますか？Persona が先に新しい編集がないか確認します。</string>
+    <string name="assistant_memory_dream_undone">変更を取り消しました。</string>
+    <string name="assistant_memory_dream_undo_conflict">メモリに新しい編集があったため、その内容を保持しました。</string>
+    <string name="assistant_memory_dream_undo_pending">取り消しを要求しました。メモリにアクセスでき次第、続行します。</string>
+    <string name="assistant_memory_dream_undo_expired">この変更はもう取り消せません。</string>
+    <string name="assistant_memory_dream_undo_failed">取り消しを確認できませんでした。もう一度お試しください。</string>
+    <string name="assistant_memory_dream_disabled">オンにすると、Persona が対象のメモリを自動で整理します。</string>
+    <string name="assistant_memory_dream_no_conversation">整理できるメインチャットを待っています。</string>
+    <string name="assistant_memory_dream_conversation_busy">メインチャットが待機状態になるまで待っています。</string>
+    <string name="assistant_memory_dream_computer_offline">メモリが保存されているコンピューターを待っています。</string>
+    <string name="assistant_memory_dream_daily_limit">今日はすでに確認しました。</string>
+    <string name="assistant_memory_dream_no_input">記憶に残す新しいメッセージや訂正を待っています。</string>
+    <string name="assistant_memory_dream_checking">整理できる内容を確認しています。</string>
+    <string name="assistant_memory_dream_model_failure">今回は内容を処理できませんでした。</string>
+    <string name="assistant_memory_dream_memory_failure">今回はメモリを読み込むか更新することができませんでした。</string>
+    <string name="assistant_memory_dream_interrupted">整理が完了する前に中断しました。</string>
+    <string name="assistant_memory_dream_changed_elsewhere">整理中にメモリが変更されました。</string>
+    <string name="assistant_memory_dream_computer_update">続けるには、メモリを保存しているコンピューターの Persona Link を更新してください。</string>
+    <string name="assistant_memory_dream_next">%1$s 次の確認は %2$s 以降です。</string>
+</resources>

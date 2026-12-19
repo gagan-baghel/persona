@@ -70,6 +70,22 @@ class PairingTest {
         assertNull(Pairing.parse("persona://pair#ignored?url=http://192.0.2.1&token=mock"))
     }
 
+    @Test fun repeatedViaAndViaFpAreRetainedInOrder() {
+        val fpA = "A".repeat(43)
+        val fpB = "B".repeat(43)
+        val link = "persona://pair?url=https%3A%2F%2Fcenter.example.com%3A18662&token=jp_mock&hub=center-hub" +
+            "&fp=$fpA&tls=18662" +
+            "&via=https%3A%2F%2Fproxy.example.com%3A443" +
+            "&via=https%3A%2F%2F%5B2001%3Adb8%3A%3A20%5D%3A18662" +
+            "&via_fp=&via_fp=$fpB"
+        val pairing = Pairing.parse(link)!!
+        assertEquals(
+            listOf("https://proxy.example.com:443", "https://[2001:db8::20]:18662"),
+            pairing.via,
+        )
+        assertEquals(listOf("", fpB), pairing.viaFp)
+    }
+
     @Test fun legacyValidationIsPreserved() {
         for (link in listOf(
             "https://pair?url=http://192.0.2.1&token=mock",

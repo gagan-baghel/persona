@@ -104,5 +104,8 @@
   "check_missing": "Not found in the latest messages; it may not have been sent",
   "thread_placeholder": "Reply in thread…",
   "unavailable_title": "This conversation is unavailable",
-  "unavailable_detail": "The group may have been disbanded, or the Lark app no longer has access to it."
+  "unavailable_detail": "The group may have been disbanded, or the Lark app no longer has access to it.",
+  "summary_default_title": "Lark chat",
+  "summary_where": ", in Lark account {account}: pass account={account} to lark_messages",
+  "summary_prompt": "Read the recent messages from my Lark chat \"{title}\" (Lark gateway feedId {feed}{where}), summarize the key points, list anything I need to reply to or handle, and suggest replies."
 }

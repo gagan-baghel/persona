@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -45,6 +47,12 @@ func TestIdleReleasePolicyOnlyOnceSaved(t *testing.T) {
 	if got := s.idleCompactionPolicy(ctx); got.ReleaseMinutes != minutes || got.ReleaseTokens != tokens {
 		t.Fatalf("saved minutes: %+v", got)
 	}
+	// Configuring assistant.main_auto_compact_tokens must not alter idle/pre-release thresholds.
+	mainTurnTokens := 350000
+	setSettings(t, s, func(v *Settings) { v.MainAutoCompactTokens = &mainTurnTokens })
+	if got := s.idleCompactionPolicy(ctx); got.ContextTokens != tokens || got.ReleaseMinutes != minutes || got.ReleaseTokens != tokens {
+		t.Fatalf("main_auto_compact_tokens must not change idle/release policy: %+v", got)
+	}
 
 	badMinutes, badTokens := 60, 5
 	setSettings(t, s, func(v *Settings) { v.IdleReleaseMinutes, v.IdleAutoCompactTokens = &badMinutes, &badTokens })
@@ -56,17 +64,14 @@ func TestIdleReleasePolicyOnlyOnceSaved(t *testing.T) {
 func TestIdleReleaseSettingsToolAndAPI(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t, newFakeHub().withMachine())
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "c1")
 	approve := func(wantCard string) {
 		go func() {
 			q, ok := awaitCard(s)
 			if !ok {
 				return
 			}
-			if wantCard != "" && q.Summary != wantCard {
+			if wantCard != "" && cardChange(q.Summary) != wantCard {
 				t.Errorf("approval card: %q want %q", q.Summary, wantCard)
 			}
 			allowed := true

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -54,7 +55,7 @@ func (s *Service) tasksOverview(ctx context.Context) []overviewCard {
 			if b := s.openLinkButton(ctx, link); b != nil { // nil for an empty or scheme-less web base
 				bs = []botcard.Button{b}
 			}
-			add(head+"\n"+botcard.EscapeMarkdown(interactionQuestion(l, ix)), bs)
+			add(head+"\n"+botcard.EscapeMarkdown(cardanswer.Question(l, ix)), bs)
 		}
 	} else {
 		add(i18n.T(l, "assistant-feishu_cards.tasks_no_decide"), nil)

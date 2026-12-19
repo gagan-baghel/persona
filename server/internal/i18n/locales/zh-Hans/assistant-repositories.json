@@ -1,4 +1,7 @@
 {
+  "node_no_provider": "当前没有在线电脑配置 {provider}。请检查访问此仓库的电脑，再重试。",
+  "node_provider_off": "{provider} 当前不可用。请让已配置此来源的电脑上线后重试。",
+  "node_provider_not_signed_in": "请在提供 {provider} 的电脑上登录此仓库来源，再重试。",
   "store": "无法确认仓库引用的读取或保存结果。修改可能已生效，请先刷新再重试。",
   "remote": "请输入不含凭据的仓库 HTTP(S) 或 git SSH 链接，也可粘贴仓库子页面链接。自托管的 GitHub 或 GitLab 需选择服务类型。",
   "metadata": "无法读取这些详情。名称和最多 10 个别名各不超过 80 个字符，用途不超过 500 个字符。",

@@ -1,0 +1,53 @@
+# The calls going on now's mappings (internal/assistant/livecalls, #7891, #21320): the registry of the calls on the
+# owner's devices, their routes (the list, the voice extension's reports and ends, another device's end), the review
+# meeting's call the urgent calls register, and the sweep that tells the apps of a call no longer reported. Replay it
+# from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set live_calls.go -field zzlivecalls \
+#     -to internal/assistant/livecalls \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/livecalls.map rewrite
+# It runs without -tests: the root's tests are edited by hand (below), so no test-only name is exported.
+# Then the hand edits, which the move's commit lists:
+# - service.go and urgentcall_wire.go come back from the commit before the move (git checkout): the Service's calls
+#   keeps its name and its type through the root's alias liveCalls of livecalls.Calls (the registry liveCalls,
+#   exported as Calls by hand: the codemod exports only what the rest of the package calls), and liveCallRoutes and
+#   reviewCallLive stay as one-line forwarders. So the Service gains no field and neither file is edited.
+# - The component holds no state of its own: New takes the Service's calls beside the Host (the Component's calls,
+#   a *Calls; the codemod's value field goes), and the root makes it on each use (s.liveCallsOf()). The generated
+#   zzlivecalls_wire.go becomes livecalls_wire.go: the alias, s.liveCallsOf(), the two forwarders and the adapter
+#   livecallsHost over platform.Base and platform.Routes.
+# - The Host is narrowed: the codemod's BroadcastLiveCalls(ctx, ev any) takes the ends instead,
+#   BroadcastLiveCalls(ctx, end ...assistantwire.LiveCallID), and liveCallsChanged hands them on. The live_calls
+#   message itself is built and sent in the root adapter, as s := h.s; s.broadcastEvent(...), because hub's
+#   TestBroadcastTypes reads the root's sends by the receiver s (and not this package).
+# - ReviewCallLive's receiver is c, as every other method's, and its urgent call parameter is uc (the codemod kept the
+#   receiver s, since c was the parameter's name).
+# - livecalls/host.go (the package doc, the layer, the Host's docs, Component and New); the docs of Calls and Routes;
+#   shared.go copies handler.go's roleFull (ownSignedInDevice wants exactly "full", which requestrole.Full and
+#   requestrole.OwnFullDevice do not say).
+# - hooks.go, for the root's TestLiveReviewCall: ReviewMost, and the registry's NextOver and StopSweep (the cleanup of
+#   the root's newLiveTest).
+# - The tests: TestLiveCallsOver (the registry), TestLiveVoiceCall and TestLiveCallsCallers (the routes) need no root
+#   code and move into livecalls/live_calls_test.go, the last two on a fake Host whose app calls answer
+#   devices.describe and whose routes a ServeMux serves, as the root's mux does for these paths.
+#
+# What stays in the root, and why: live_calls_test.go's TestLiveReviewCall, which answers the call through the urgent
+# calls' state route on the whole Service, and TestLiveCallsMessageNamesTheEndedCalls, which holds the root adapter's
+# live_calls message; they reach the registry through hooks.go. The debt: the root's alias liveCalls of
+# livecalls.Calls, until service.go names livecalls.Calls itself; the two forwarders, until service.go and
+# urgentcall_wire.go call s.liveCallsOf() themselves; and the comments that still name live_calls.go: service.go's on
+# the field and on the routes' call, and hub/bus_broadcast.go's on the live_calls message (both files have open PRs),
+# and urgentcall/urgent_call.go's on the review call (left so this change does not edit the urgent calls).
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# The Service member the component reaches through its Host: the send stays in the root (hand edit above).
+host broadcastEvent BroadcastLiveCalls
+
+# Root objects: a shared package, and the component's own copy of handler.go's roleFull (shared.go).
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident roleFull roleFull
+
+# The exported names of what the rest of the package uses.
+export liveCallRoutes Routes
+export reviewCallLive ReviewCallLive

@@ -1,7 +1,8 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -10,33 +11,6 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// answerAgentDoneBot pairs the bot (pushes and routine agent_done on or off) with a web address for the open button, and records posts.
-func answerAgentDoneBot(ft *fleetTest, pushes bool) {
-	answerAgentDoneBotFeatures(ft, FeishuFeatures{Main: true, Cards: true, Sync: true, Pushes: pushes, AgentDone: pushes})
-}
-
-func answerAgentDoneBotFeatures(ft *fleetTest, features FeishuFeatures) {
-	ft.f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
-		return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_a", PairedAt: time.Unix(100, 0), PublicURL: "https://hub.example",
-			Features: features}, nil
-	})
-	ft.f.answerApp(AppFeishu, FeishuPost, func(p json.RawMessage) (any, error) {
-		var m map[string]any
-		_ = json.Unmarshal(p, &m)
-		return map[string]any{"message_id": "om_done"}, nil
-	})
-}
-
-// driveAgentDone lists sess working and then done: the working → done transition that ends a turn.
-func driveAgentDone(ft *fleetTest, sess proto.Session) {
-	work := sess
-	work.Status = proto.StatusWorking
-	done := sess
-	done.Status = proto.StatusDone
-	ft.sessions("mac", work)
-	ft.sessions("mac", done)
-}
 
 func waitAgentDonePosts(ft *fleetTest, n int) []map[string]any {
 	deadline := time.Now().Add(2 * time.Second)
@@ -47,11 +21,6 @@ func waitAgentDonePosts(ft *fleetTest, n int) []map[string]any {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-}
-
-func agentSession() proto.Session {
-	return proto.Session{SessionID: "s1", Title: "修登录", Cwd: "/code/app", Agent: "claude", PaneID: "p1",
-		LastText: "改好了", UpdatedAt: time.Now()}
 }
 
 // A background agent's completed, failed and cut-off turn each gets exactly one Feishu card with the same decision as
@@ -70,9 +39,7 @@ func TestFeishuAgentDoneCard(t *testing.T) {
 		{"failed", "改了一半", "exit status 1", "red", "模型服务出错，中断了"},
 		{"cut off", "API Error: 529 overloaded", "", "red", "模型服务出错，中断了"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ft := newFleetTest(t)
-			fastDone(ft)
+		runAgentDoneBubble(t, tc.name, func(t *testing.T, ft *fleetTest) {
 			answerAgentDoneBot(ft, true)
 			sess := agentSession()
 			sess.LastText = tc.lastText
@@ -158,9 +125,7 @@ func TestFeishuAgentDoneGated(t *testing.T) {
 			ft.s.fleetTakeSnapshot(Snapshot{Channels: &ChannelsReport{Turns: []ChannelTurn{{MachineID: "mac", SessionID: "s1"}}}})
 		}, agentSession, 0},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ft := newFleetTest(t)
-			fastDone(ft)
+		runAgentDoneBubble(t, tc.name, func(t *testing.T, ft *fleetTest) {
 			answerAgentDoneBot(ft, tc.pushes)
 			tc.setup(ft)
 			driveAgentDone(ft, tc.sess())
@@ -175,22 +140,33 @@ func TestFeishuAgentDoneGated(t *testing.T) {
 	}
 }
 
-// A result longer than the card's budget still goes out as one card, marked as cut short.
-func TestFeishuAgentDoneLongResult(t *testing.T) {
+// A finished agent's result goes out as one card: a long one shows its beginning with the rest folded and the one
+// button, primary, opening its conversation; one longer than the card's budget is marked as cut short.
+func TestFeishuAgentDoneLooks(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
-	ft := newFleetTest(t)
-	fastDone(ft)
-	answerAgentDoneBot(ft, true)
-	sess := agentSession()
-	sess.LastText = strings.Repeat("很长的结果。", 500)
-	driveAgentDone(ft, sess)
-	posts := waitAgentDonePosts(ft, 1)
-	if len(posts) != 1 {
-		t.Fatalf("posted %d cards, want 1", len(posts))
-	}
-	card, _ := posts[0]["card"].(string)
-	if !strings.Contains(card, "只发了开头") {
-		t.Fatalf("long result is not marked as cut short:\n%s", card)
+	for _, tc := range []struct {
+		name, text string
+		looks      func(card string) bool
+	}{
+		{"folded", strings.Repeat("第一段说明。", 60) + "\n\n" + strings.Repeat("第二段细节。", 60), func(card string) bool {
+			return strings.Contains(card, `"tag":"collapsible_panel"`) && strings.Contains(card, "第二段细节") &&
+				strings.Count(card, `"tag":"button"`) == 1 && strings.Contains(card, `"type":"primary"`)
+		}},
+		{"over the budget", strings.Repeat("很长的结果。", 500), func(card string) bool { return strings.Contains(card, "只发了开头") }},
+	} {
+		runAgentDoneBubble(t, tc.name, func(t *testing.T, ft *fleetTest) {
+			answerAgentDoneBot(ft, true)
+			sess := agentSession()
+			sess.LastText = tc.text
+			driveAgentDone(ft, sess)
+			posts := waitAgentDonePosts(ft, 1)
+			if len(posts) != 1 {
+				t.Fatalf("posted %d cards, want 1", len(posts))
+			}
+			if card, _ := posts[0]["card"].(string); !tc.looks(card) {
+				t.Fatalf("card %s", card)
+			}
+		})
 	}
 }
 
@@ -221,35 +197,13 @@ func TestFeishuAgentDoneHalvedCardMarksClipped(t *testing.T) {
 	}
 }
 
-// A long result shows its beginning, the rest folded; an agent that asks the owner something is orange; the one
-// button opens its conversation, primary.
-func TestFeishuAgentDoneLooks(t *testing.T) {
-	needsLarkLayer(t) // the chat is the lark module's
-	ft := newFleetTest(t)
-	fastDone(ft)
-	answerAgentDoneBot(ft, true)
-	sess := agentSession()
-	sess.LastText = strings.Repeat("第一段说明。", 60) + "\n\n" + strings.Repeat("第二段细节。", 60)
-	driveAgentDone(ft, sess)
-	posts := waitAgentDonePosts(ft, 1)
-	if len(posts) != 1 {
-		t.Fatalf("posted %d cards", len(posts))
-	}
-	card, _ := posts[0]["card"].(string)
-	if !strings.Contains(card, `"tag":"collapsible_panel"`) || !strings.Contains(card, "第二段细节") || strings.Count(card, `"tag":"button"`) != 1 ||
-		!strings.Contains(card, `"type":"primary"`) {
-		t.Fatalf("card %s", card)
-	}
-}
-
 // With pushes on and agent_done off (the default), ordinary background-agent completions stay off
 // the Feishu bot DM (even if the title starts with an alert emoji), while failures (TurnError,
 // FailureReason, TurnErrorKind-only, cut-off), blocked runs (with or without Line), and needs-reply
 // turns still deliver.
 func TestFeishuAgentDoneLayeringDefaultOff(t *testing.T) {
 	needsLarkLayer(t)
-	t.Run("ordinary completion stays off Feishu DM by default", func(t *testing.T) {
-		ft := newFleetTest(t)
+	runAgentDoneBubble(t, "ordinary completion stays off Feishu DM by default", func(t *testing.T, ft *fleetTest) {
 		answerAgentDoneBotFeatures(ft, FeishuFeatures{Main: true, Cards: true, Sync: true, Pushes: true})
 		sess := agentSession()
 		sess.Agent = "agy"
@@ -263,8 +217,7 @@ func TestFeishuAgentDoneLayeringDefaultOff(t *testing.T) {
 		}
 	})
 
-	t.Run("normal completion titled with alert emoji stays green and suppressed by default", func(t *testing.T) {
-		ft := newFleetTest(t)
+	runAgentDoneBubble(t, "normal completion titled with alert emoji stays green and suppressed by default", func(t *testing.T, ft *fleetTest) {
 		answerAgentDoneBotFeatures(ft, FeishuFeatures{Main: true, Cards: true, Sync: true, Pushes: true})
 		sess := agentSession()
 		sess.Title = "⚠️ Fix flaky test"
@@ -307,9 +260,7 @@ func TestFeishuAgentDoneLayeringDefaultOff(t *testing.T) {
 		}, "orange", "需要确认发布窗口"},
 		{"awaits reply", func(s *proto.Session) { s.Agent, s.AwaitsReply, s.LastText = "agy", true, "继续合入吗？" }, "orange", "继续合入吗？"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ft := newFleetTest(t)
-			fastDone(ft)
+		runAgentDoneBubble(t, tc.name, func(t *testing.T, ft *fleetTest) {
 			answerAgentDoneBotFeatures(ft, FeishuFeatures{Main: true, Cards: true, Sync: true, Pushes: true})
 			sess := agentSession()
 			tc.edit(&sess)

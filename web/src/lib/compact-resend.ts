@@ -1,20 +1,22 @@
 // Safe "Compact and send again" recovery for image-limit turn failures (#13045):
 // - Persona assistant conversations trigger `assistant_compact` (POST .../compact), wait for session.compaction to
 //   settle, and resend the failed message only if compaction succeeded.
-// - Terminal Claude Code sessions send `/compact`, wait for a post-command compaction boundary after the session
-//   transitions through working back to idle (with no post-command error), and resend only if compaction succeeded.
+// - Terminal Claude Code and Antigravity (terminal pane or CLI companion runtime) sessions send `/compact`, wait for a
+//   post-command compaction boundary after the session transitions through working back to idle (with no post-command
+//   error), and resend only if compaction succeeded.
 // - Original user payload (raw text including contexts/files/attachments + full text + image bytes) is captured before
 //   compaction; if original content/image bytes cannot be recovered, automatic resend is withheld rather than silently
 //   dropping attachments or degrading to a generic prompt.
-// - Sessions that do not support compaction (non-Claude terminals, runtimes, botmux, offline, read-only, or hubs
-//   without `assistant_compact`) are not offered a broken action.
-import { IMAGE_LIMIT_CODE, isRetryText } from "./api-errors";
+// - Sessions that do not support compaction (Codex, Antigravity Desktop, other runtimes, external hosts, botmux,
+//   offline, read-only, or hubs without `assistant_compact`) are not offered a broken action.
+import { compactResendKind, CONTEXT_STALLED_CODE, IMAGE_LIMIT_CODE, MEDIA_BUDGET_CODE, isRetryText } from "./api-errors";
 import { replaceContextBlocks } from "./compatibility";
+import { isAgyCompanion } from "./composer-commands";
 import { sessionCan, activityOf } from "./format";
 import { isInterjectContext, tagAttrs, withoutViewErrors, type ChatLine, type UserMessage } from "./turns";
 import type { Item, Session } from "./types";
 
-export type CompactResendMode = "assistant" | "claude-terminal";
+export type CompactResendMode = "assistant" | "assistant-fresh-segment" | "claude-terminal" | "agy";
 
 export interface CompactResendSupport {
   supported: boolean;
@@ -24,6 +26,8 @@ export interface CompactResendSupport {
 export interface CompactResendOptions {
   assistant?: boolean;
   hubSupportsAssistantCompact?: boolean;
+  hubSupportsAssistantSegments?: boolean;
+  errorKind?: string | null;
   blocked?: boolean;
   offline?: boolean;
   composerDisabled?: boolean;
@@ -64,11 +68,19 @@ export function isImageLimitError(lineCode: string | undefined, sessionCode: str
   return lineCode === IMAGE_LIMIT_CODE || sessionCode === IMAGE_LIMIT_CODE;
 }
 
+/** Whether a turn's error line (or session turn_error_code) is a failure "Compact and send again" recovers:
+ *  an image-limit failure (#13045) or a conversation past the model's context limit (#24951). Both run the same
+ *  capture → compact → wait → resend flow, so eligibility is one shared predicate. */
+export function isCompactResendError(lineCode: string | undefined, sessionCode: string | undefined): boolean {
+  return compactResendKind(lineCode, sessionCode) !== null;
+}
+
 /**
  * Determines whether "Compact and send again" can be safely offered for `session`.
  * - Blocked (setup gate), offline/manager-offline, routed to a task, currently working/sending, stopped, or unable to send: never offered.
  * - Persona assistant conversations: requires hub `assistant_compact`.
- * - Agent chats: live terminal Claude Code sessions only (`!source_kind`, Claude agent, not botmux, not offline/needs_you).
+ * - Agent chats: live writable Claude Code terminal sessions (`!source_kind`) and Antigravity sessions (terminal pane
+ *   or CLI companion runtime), never botmux/external hosts/offline/needs_you.
  */
 export function compactResendSupport(session: Session | undefined, opts: CompactResendOptions): CompactResendSupport {
   if (!session || opts.blocked || opts.offline || opts.routed || opts.working || opts.outgoing || opts.stopped) {
@@ -76,17 +88,27 @@ export function compactResendSupport(session: Session | undefined, opts: Compact
   }
   if (!sessionCan(session, "send")) return { supported: false, mode: null };
   const isAssistant = Boolean(opts.assistant || session.assistant);
+  if (opts.errorKind === MEDIA_BUDGET_CODE || opts.errorKind === CONTEXT_STALLED_CODE) {
+    // In-place compaction would ask the same stalled or oversized context for another reply.
+    if (isAssistant && opts.hubSupportsAssistantSegments) {
+      return { supported: true, mode: "assistant-fresh-segment" };
+    }
+    return { supported: false, mode: null };
+  }
   if (isAssistant) {
     if (!opts.hubSupportsAssistantCompact) return { supported: false, mode: null };
     return { supported: true, mode: "assistant" };
   }
   if (opts.composerDisabled) return { supported: false, mode: null };
-  if (session.source_kind) return { supported: false, mode: null };
-  if (session.host === "botmux") return { supported: false, mode: null };
-  if (session.agent && session.agent !== "claude") return { supported: false, mode: null };
   const st = activityOf(session);
   if (st === "offline" || st === "needs_you" || st === "working") return { supported: false, mode: null };
-  return { supported: true, mode: "claude-terminal" };
+  if (session.host === "botmux") return { supported: false, mode: null };
+  if (session.source_kind) {
+    return isAgyCompanion(session) ? { supported: true, mode: "agy" } : { supported: false, mode: null };
+  }
+  if (!session.agent || session.agent === "claude") return { supported: true, mode: "claude-terminal" };
+  if (session.agent === "agy") return { supported: true, mode: "agy" };
+  return { supported: false, mode: null };
 }
 
 /**
@@ -146,6 +168,27 @@ export function failedTurnToResend(
     return { user, ...(captured ? { captured } : {}) };
   }
   return null;
+}
+
+/**
+ * Whether the failed turn immediately preceding `tailErrorId` had already completed tool calls or other work.
+ * When true, clean-context recovery must NOT automatically resend the user's message so completed actions are not repeated.
+ */
+export function failedTurnHasCompletedWork(
+  lines: readonly ChatLine[],
+  tailErrorId: string,
+  session?: Pick<Session, "turn_error_after_work">,
+): boolean {
+  if (session?.turn_error_after_work) return true;
+  const idx = lines.findIndex((l) => l.id === tailErrorId);
+  const start = idx >= 0 ? idx - 1 : lines.length - 1;
+  for (let i = start; i >= 0; i--) {
+    const line = lines[i];
+    if (line.kind === "apiError") continue;
+    if (line.kind !== "segment") return false;
+    return line.seg.steps.length > 0;
+  }
+  return false;
 }
 
 /**

@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "meeting_bot_participant",
+      "value": "参会模式"
+    },
+    {
+      "name": "meeting_bot_participant_hint",
+      "value": "叫到 Persona 或问到相关内容时，可直接语音回答。"
+    },
+    {
+      "name": "meeting_bot_listener",
+      "value": "旁听模式"
+    },
+    {
+      "name": "meeting_bot_listener_hint",
+      "value": "Persona 仅记录会议内容，不会开口发言。"
+    },
+    {
+      "name": "meeting_bot_speak",
+      "value": "允许 Persona 语音发言"
+    },
+    {
+      "name": "meeting_bot_switch_failed",
+      "value": "切换参会/旁听失败：{error}"
+    }
+  ]
+}

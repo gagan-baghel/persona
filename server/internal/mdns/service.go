@@ -3,26 +3,30 @@ package mdns
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
 	"unicode/utf8"
 )
 
-// recordTTL is the TTL of every record this package advertises, in seconds (RFC 6762 §10 suggests 120 s for
-// records that carry a host name and 75 min for the others; one value keeps it simple).
+// recordTTL is the advertised lifetime in seconds.
 const recordTTL = 120
 
 // metaName is the DNS-SD service type enumeration name (RFC 6763 §9).
 var metaName = name{"_services", "_dns-sd", "_udp", "local"}
 
+func trimLocal(s string) string {
+	s = strings.TrimSuffix(s, ".")
+	if i := len(s) - len(".local"); i >= 0 && asciiEqualFold(s[i:], ".local") {
+		return s[:i]
+	}
+	return s
+}
+
 // parseType turns a service type such as "_persona-hub._tcp" (".local." optional) into its full name.
 func parseType(s string) (name, error) {
-	t := strings.TrimSuffix(s, ".")
-	if l := len(t) - len(".local"); l >= 0 && asciiEqualFold(t[l:], ".local") {
-		t = t[:l]
-	}
-	parts := strings.Split(t, ".")
+	parts := strings.Split(trimLocal(s), ".")
 	if len(parts) != 2 {
 		return nil, fmt.Errorf("mdns: service type %q is not <_service>.<_tcp|_udp>", s)
 	}
@@ -53,69 +57,63 @@ func cutLabel(s string, max int) string {
 	return s
 }
 
-// hostFromInstance derives a host label from the instance name: "persona-" plus the instance lowercased, with
-// everything but letters and digits turned into single dashes.
+// hostFromInstance builds one ASCII host label from a discovery instance.
 func hostFromInstance(inst string) string {
 	var b strings.Builder
-	dash := false
-	for i := 0; i < len(inst); i++ {
-		c := inst[i]
-		switch {
-		case 'a' <= c && c <= 'z', '0' <= c && c <= '9':
-			b.WriteByte(c)
-			dash = false
-		case 'A' <= c && c <= 'Z':
-			b.WriteByte(c + 'a' - 'A')
-			dash = false
-		default:
-			if b.Len() > 0 && !dash {
-				b.WriteByte('-')
-				dash = true
-			}
+	separator := false
+	for i := range len(inst) {
+		c := foldByte(inst[i])
+		if !('a' <= c && c <= 'z' || '0' <= c && c <= '9') {
+			separator = b.Len() > 0
+			continue
 		}
+		if separator {
+			b.WriteByte('-')
+			separator = false
+		}
+		b.WriteByte(c)
 	}
-	h := strings.TrimSuffix(b.String(), "-")
+	h := b.String()
 	switch {
 	case h == "":
 		return "persona"
-	case !strings.HasPrefix(h, "persona"):
+	case h != "persona" && !strings.HasPrefix(h, "persona-"):
 		h = "persona-" + h
 	}
 	return strings.TrimSuffix(cutLabel(h, maxLabel), "-")
 }
 
-// encodeTXT turns the map into sorted "key=value" strings.
-func encodeTXT(m map[string]string) ([]string, error) {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
+// encodeTXT turns the map into sorted, length-prefixed "key=value" strings.
+func encodeTXT(m map[string]string) (string, error) {
+	keys := slices.AppendSeq(make([]string, 0, len(m)), maps.Keys(m))
 	slices.Sort(keys)
-	out := make([]string, 0, len(keys))
+	var out strings.Builder
 	for _, k := range keys {
 		if k == "" {
-			return nil, errors.New("mdns: empty TXT key")
+			return "", errors.New("mdns: empty TXT key")
 		}
 		for i := 0; i < len(k); i++ {
 			if k[i] < 0x20 || k[i] > 0x7e || k[i] == '=' {
-				return nil, fmt.Errorf("mdns: TXT key %q must be printable ASCII without '='", k)
+				return "", fmt.Errorf("mdns: TXT key %q must be printable ASCII without '='", k)
 			}
 		}
 		s := k + "=" + m[k]
 		if len(s) > 255 {
-			return nil, fmt.Errorf("mdns: TXT entry %q is longer than 255 bytes", k)
+			return "", fmt.Errorf("mdns: TXT entry %q is longer than 255 bytes", k)
 		}
-		out = append(out, s)
+		out.WriteByte(byte(len(s)))
+		out.WriteString(s)
 	}
-	return out, nil
+	return out.String(), nil
 }
 
-// decodeTXT reads "key=value" strings into a map (RFC 6763 §6.4): keys are case-insensitive (lowercased here),
-// a string without '=' is a key with an empty value, and only the first occurrence of a key counts.
-func decodeTXT(txt []string) map[string]string {
-	m := make(map[string]string, len(txt))
-	for _, s := range txt {
-		k, v, _ := strings.Cut(s, "=")
+// decodeTXT keeps the first value per ASCII-folded key, including bare keys.
+func decodeTXT(txt string) map[string]string {
+	m := make(map[string]string)
+	for len(txt) > 0 {
+		end := 1 + int(txt[0])
+		k, v, _ := strings.Cut(txt[1:end], "=")
+		txt = txt[end:]
 		if k == "" {
 			continue
 		}
@@ -129,12 +127,11 @@ func decodeTXT(txt []string) map[string]string {
 
 // served is a validated Service with its DNS names.
 type served struct {
-	instance string
-	typ      name // _persona-hub._tcp.local.
-	inst     name // <instance>._persona-hub._tcp.local.
-	host     name // <host>.local.
-	port     uint16
-	txt      []string
+	instance            string
+	typ                 name // _persona-hub._tcp.local.
+	inst                name // <instance>._persona-hub._tcp.local.
+	host                name // <host>.local.
+	ptr, meta, srv, txt record
 }
 
 func newServed(svc Service) (*served, error) {
@@ -146,12 +143,12 @@ func newServed(svc Service) (*served, error) {
 	if inst == "" {
 		return nil, errors.New("mdns: empty instance name")
 	}
-	host := strings.TrimSuffix(svc.Host, ".")
-	if l := len(host) - len(".local"); l >= 0 && asciiEqualFold(host[l:], ".local") {
-		host = host[:l]
+	host := trimLocal(svc.Host)
+	if svc.Host == "" {
+		host = hostFromInstance(inst)
 	}
 	if host == "" {
-		host = hostFromInstance(inst)
+		return nil, fmt.Errorf("mdns: empty host %q", svc.Host)
 	}
 	if strings.Contains(host, ".") || len(host) > maxLabel {
 		return nil, fmt.Errorf("mdns: host %q must be a single label", svc.Host)
@@ -163,14 +160,11 @@ func newServed(svc Service) (*served, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &served{
-		instance: inst,
-		typ:      typ,
-		inst:     append(name{inst}, typ...),
-		host:     name{host, "local"},
-		port:     uint16(svc.Port),
-		txt:      txt,
-	}
+	s := &served{instance: inst, typ: typ, inst: append(name{inst}, typ...), host: name{host, "local"}}
+	s.ptr = record{name: typ, typ: typePTR, class: classIN, target: s.inst}
+	s.meta = record{name: metaName, typ: typePTR, class: classIN, target: typ}
+	s.srv = record{name: s.inst, typ: typeSRV, class: classIN | topBit, port: uint16(svc.Port), target: s.host}
+	s.txt = record{name: s.inst, typ: typeTXT, class: classIN | topBit, txt: txt}
 	// Fail now rather than on every send if the records cannot be packed (too many or too long TXT entries).
 	if _, err := s.response(nil, recordTTL); err != nil {
 		return nil, err
@@ -178,26 +172,8 @@ func newServed(svc Service) (*served, error) {
 	return s, nil
 }
 
-func (s *served) ptr(ttl uint32) record {
-	return record{name: s.typ, typ: typePTR, class: classIN, ttl: ttl, target: s.inst}
-}
-
-func (s *served) meta(ttl uint32) record {
-	return record{name: metaName, typ: typePTR, class: classIN, ttl: ttl, target: s.typ}
-}
-
-func (s *served) srv(ttl uint32) record {
-	return record{name: s.inst, typ: typeSRV, class: classIN | topBit, ttl: ttl, port: s.port, target: s.host}
-}
-
-func (s *served) txtRecord(ttl uint32) record {
-	return record{name: s.inst, typ: typeTXT, class: classIN | topBit, ttl: ttl, txt: s.txt}
-}
-
-// addrRecords makes the A (want4) and AAAA (want6) records of the host. Zones are dropped; loopback and
-// unspecified addresses are skipped.
-func (s *served) addrRecords(addrs []netip.Addr, ttl uint32, want4, want6 bool) []record {
-	var out []record
+// appendAddrs appends eligible, unzoned A and AAAA records.
+func (s *served) appendAddrs(out []record, addrs []netip.Addr, ttl uint32, want4, want6 bool) []record {
 	for _, a := range addrs {
 		a = a.Unmap().WithZone("")
 		if !a.IsValid() || a.IsLoopback() || a.IsUnspecified() {
@@ -213,15 +189,10 @@ func (s *served) addrRecords(addrs []netip.Addr, ttl uint32, want4, want6 bool) 
 	return out
 }
 
-// response is the announcement / answer to a PTR query: the PTR as the answer, SRV, TXT and the addresses as
-// additional records. With ttl 0 it is the goodbye.
+// response packs a PTR announcement with its service and address records.
 func (s *served) response(addrs []netip.Addr, ttl uint32) ([]byte, error) {
-	add := append([]record{s.srv(ttl), s.txtRecord(ttl)}, s.addrRecords(addrs, ttl, true, true)...)
-	return packMessage(&message{
-		flags:       flagResponse | flagAA,
-		answers:     []record{s.ptr(ttl)},
-		additionals: add,
-	})
+	ans, add := s.build(asked{ptr: true}, addrs, ttl)
+	return packMessage(&message{flags: flagResponse | flagAA, answers: ans, additionals: add})
 }
 
 // asked is the set of the service's records a query asks for.
@@ -229,12 +200,10 @@ type asked struct {
 	ptr, meta, srv, txt, a4, a6 bool
 }
 
-// needsAddrs reports whether the answer carries the host's addresses: as the answer to an A / AAAA question or as
-// additional records after a PTR or SRV answer.
+// needsAddrs reports whether answers or additional records require interface addresses.
 func (w asked) needsAddrs() bool { return w.ptr || w.srv || w.a4 || w.a6 }
 
-// match tells which of the service's records qs ask for. It needs no addresses, so a query for something else
-// costs no address lookup.
+// match classifies all questions before reading interface addresses.
 func (s *served) match(qs []question) asked {
 	var w asked
 	for _, q := range qs {
@@ -258,36 +227,30 @@ func (s *served) match(qs []question) asked {
 	return w
 }
 
-// build makes the answer to w: the asked-for records as answers, the ones a querier will want next (SRV / TXT /
-// addresses after a PTR, addresses after an SRV, the other address family) as additional records. The result depends
-// on addrs only when w.needsAddrs().
+// build separates explicitly requested records from the additional records needed to resolve them.
 func (s *served) build(w asked, addrs []netip.Addr, ttl uint32) (ans, add []record) {
-	if w.ptr {
-		ans = append(ans, s.ptr(ttl))
+	for _, part := range [...]struct {
+		record        *record
+		answer, extra bool
+	}{
+		{&s.ptr, w.ptr, false}, {&s.meta, w.meta, false}, {&s.srv, w.srv, w.ptr}, {&s.txt, w.txt, w.ptr},
+	} {
+		if part.answer || part.extra {
+			r := *part.record
+			r.ttl = ttl
+			if part.answer {
+				ans = append(ans, r)
+			} else {
+				add = append(add, r)
+			}
+		}
 	}
-	if w.meta {
-		ans = append(ans, s.meta(ttl))
-	}
-	if w.srv {
-		ans = append(ans, s.srv(ttl))
-	}
-	if w.txt {
-		ans = append(ans, s.txtRecord(ttl))
-	}
-	ans = append(ans, s.addrRecords(addrs, ttl, w.a4, w.a6)...)
+	ans = s.appendAddrs(ans, addrs, ttl, w.a4, w.a6)
 	if len(ans) == 0 {
 		return nil, nil
 	}
-	if w.ptr && !w.srv {
-		add = append(add, s.srv(ttl))
-	}
-	if w.ptr && !w.txt {
-		add = append(add, s.txtRecord(ttl))
-	}
-	if w.ptr || w.srv {
-		add = append(add, s.addrRecords(addrs, ttl, !w.a4, !w.a6)...)
-	} else if w.a4 != w.a6 {
-		add = append(add, s.addrRecords(addrs, ttl, !w.a4, !w.a6)...)
+	if w.ptr || w.srv || w.a4 != w.a6 {
+		add = s.appendAddrs(add, addrs, ttl, !w.a4, !w.a6)
 	}
 	return ans, add
 }

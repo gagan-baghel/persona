@@ -71,7 +71,7 @@ type speech struct {
 func (pl *Plugin) serveSpeak(w http.ResponseWriter, r *http.Request) {
 	// Others hear what it says, and it costs a session of the owner's service: a full device's (or, on an old
 	// socket-only deployment that names no caller, the hub's own).
-	if role := r.Header.Get(extwire.HeaderRole); role != "" && role != roleFull {
+	if _, ok := callerRole(r, roleFull); !ok {
 		speakError(w, http.StatusForbidden, codeForbidden, "only a full device can have a text read aloud")
 		return
 	}
@@ -115,7 +115,8 @@ func (pl *Plugin) serveSpeak(w http.ResponseWriter, r *http.Request) {
 	pl.active.Add(1) // a redeploy waits for it as for a call (GET /health)
 	defer pl.active.Add(-1)
 	sp := &speech{pl: pl, id: pl.speaks.Add(1), began: time.Now(), runes: n, voice: req.Voice}
-	instructions := prompts.RenderVoiceReadAloud(prompts.VoiceReadAloud{Lang: string(lang), Owner: pl.cfg.Owner, TextLang: textLang})
+	instructions := prompts.RenderVoiceReadAloud(prompts.VoiceReadAloud{Lang: string(lang), Owner: pl.cfg.Owner,
+		Assistant: pl.assistantName(r.Context(), lang), TextLang: textLang})
 	sp.serve(w, r, req.Model, text, instructions)
 }
 

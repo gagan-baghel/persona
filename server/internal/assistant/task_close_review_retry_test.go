@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -25,8 +27,8 @@ func testReviewActivityRetry(t *testing.T, worker bool) {
 	for _, verdict := range []string{reviewAccepted, reviewCancelled} {
 		for _, activity := range []string{"message", "view"} {
 			for _, boundary := range []string{"guard", "ledger", "closure"} {
-				if !worker && verdict == reviewCancelled && activity == "view" {
-					continue // an open page alone does not hold this cancellation (TestMainConversationCancelIgnoresAnOpenPage)
+				if !worker && activity == "view" {
+					continue // the supervising conversation can close the task with a page open
 				}
 				t.Run(verdict+"/"+activity+"/"+boundary, func(t *testing.T) {
 					shortTurnRetries(t, time.Nanosecond)
@@ -53,11 +55,17 @@ func testReviewActivityRetry(t *testing.T, worker bool) {
 							"machine": "box", "cwd": "/code/app", "readonly": true, "why": "The files are here.",
 							"done_when": []string{"The result is checked"},
 						}}})
-						if _, err := s.toolTaskPlan(ctx, "conv1", raw); err != nil {
+						if _, err := s.toolTaskPlan(outsideDataTurn(ctx), "conv1", raw); err != nil {
 							t.Fatal(err)
 						}
 						waitFor(t, "the task's Agent", func() bool { return len(onlyTodo(s).Agents) == 1 })
 						todo = onlyTodo(s)
+						if verdict == reviewAccepted {
+							if _, err := s.recordInvestigationFindings(ctx, todo, SessionRef{MachineID: todo.Agents[0].MachineID, SessionID: todo.Agents[0].SessionID}, []investigationFinding{}, time.Now()); err != nil {
+								t.Fatal(err)
+							}
+							todo = onlyTodo(s)
+						}
 					}
 					agent := todo.Agents[0]
 					if !worker {

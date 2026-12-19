@@ -75,6 +75,8 @@ actor LarkOutboxStore {
                 o.firstAt = item.firstAt
                 o.mode = item.mode
                 o.prepared = item.prepared
+                o.selectedSender = item.selectedSender
+                o.usesOutboundEndpoint = item.usesOutboundEndpoint ?? false
                 return o
             })
     }
@@ -225,10 +227,14 @@ actor LarkOutboxStore {
         var firstAt: Date?
         var mode: String?
         var prepared: String?
+        var selectedSender: String?
+        var usesOutboundEndpoint: Bool?
 
         init(_ value: LarkOutgoing) {
             mode = value.mode
             prepared = value.prepared
+            selectedSender = value.selectedSender
+            usesOutboundEndpoint = value.usesOutboundEndpoint ? true : nil
             encrypted = value.encrypted
             id = value.id; text = value.text; at = value.at; state = value.state; replyTo = value.replyTo
             thread = value.thread; threadRoot = value.threadRoot

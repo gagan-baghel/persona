@@ -26,6 +26,7 @@ export struct PersonaSheetHeader {
   @Param showDivider: boolean = false;
   @Event onClose: () => void = () => {};
   @Event onTrailing: () => void = () => {};
+  @Local private env: NativeEnvironment = nativeEnvironment;
 
   build() {
     Column({ space: 0 }) {
@@ -40,8 +41,9 @@ export struct PersonaSheetHeader {
 
         Column({ space: Tokens.spaceXxs }) {
           Text(this.title)
-            .fontSize(Tokens.typeHeading)
-            .maxFontScale(Tokens.interfaceFontMaxScale)
+            .fontSize(Tokens.typeSize('navTitle', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('navTitle'))
+            .maxFontScale(Tokens.typeMaxScale('navTitle'))
             .fontWeight(600)
             .fontColor(Colors.ink)
             .textAlign(TextAlign.Center)
@@ -49,8 +51,9 @@ export struct PersonaSheetHeader {
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           if (this.subtitle) {
             Text(this.subtitle)
-              .fontSize(Tokens.typeCaption)
-              .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+              .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
               .fontColor(Colors.secondary)
               .textAlign(TextAlign.Center)
               .maxLines(1)
@@ -65,12 +68,13 @@ export struct PersonaSheetHeader {
             .buttonStyle(ButtonStyleMode.TEXTUAL)
             .constraintSize({ minWidth: Tokens.controlBar, minHeight: Tokens.controlBar })
             .padding({ left: Tokens.spaceS, right: Tokens.spaceS })
-            .fontSize(Tokens.typeSecondary)
-            .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
-            .fontWeight(FontWeight.Medium)
+            .fontSize(Tokens.typeSize('buttonPrimary', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('buttonPrimary'))
+            .maxFontScale(Tokens.typeMaxScale('buttonPrimary'))
+            .fontWeight(600)
             .fontColor(Colors.link)
             .backgroundColor(Color.Transparent)
-            .responseRegion(ButtonStyles.touchRegion(Tokens.controlBar))
+            .responseRegion(ButtonStyles.barTouchRegion(Tokens.controlBar))
             .onClick(() => {
               Haptics.tap();
               this.onTrailing();
@@ -80,8 +84,10 @@ export struct PersonaSheetHeader {
           Row() {
             Text(this.trailingShortcut)
               .fontSize(Tokens.typeLabel)
-              .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+              .minFontScale(Tokens.typeMinScale('label'))
+              .maxFontScale(Tokens.typeMaxScale('label'))
               .fontFamily('monospace')
+              .fontFeature(Tokens.tabularNumerals)
               .fontWeight(FontWeight.Medium)
               .fontColor(Colors.secondary)
               .padding({ left: Tokens.spaceS, right: Tokens.spaceS, top: Tokens.spaceXs, bottom: Tokens.spaceXs })
@@ -145,7 +151,7 @@ export struct PersonaStatusPill {
     Row({ space: Tokens.spaceXs }) {
       if (this.symbol) {
         SymbolGlyph(this.symbol)
-          .fontSize(Tokens.interfaceFontVp(Tokens.typeLabel, this.env.fontScale))
+          .fontSize(Tokens.cappedFontVp('badge', this.env.fontScale, this.env.isCompactSlab))
           .fontColor([this.foreground()])
       } else if (this.showDot) {
         Circle()
@@ -154,8 +160,10 @@ export struct PersonaStatusPill {
           .fill(this.foreground())
       }
       Text(this.label)
-        .fontSize(Tokens.typeLabel)
-        .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+        .fontSize(Tokens.typeSize('badge', this.env.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('badge'))
+        .maxFontScale(Tokens.typeMaxScale('badge'))
+        .fontFeature(Tokens.tabularNumerals)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.foreground())
         .maxLines(1)
@@ -179,10 +187,11 @@ export struct PersonaSectionLabel {
   @Param trailing: string = '';
 
   build() {
-    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, alignContent: FlexAlign.Center }) {
       Text(this.text)
         .fontSize(Tokens.typeSectionHeader)
-        .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSectionHeader))
+        .minFontScale(Tokens.typeMinScale('sectionHeader'))
+        .maxFontScale(Tokens.typeMaxScale('sectionHeader'))
         .fontWeight(600)
         .fontColor(Colors.secondary)
         .flexGrow(1)
@@ -190,7 +199,9 @@ export struct PersonaSectionLabel {
       if (this.trailing) {
         Text(this.trailing)
           .fontSize(Tokens.typeLabel)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+          .minFontScale(Tokens.typeMinScale('label'))
+          .maxFontScale(Tokens.typeMaxScale('label'))
+          .fontFeature(Tokens.tabularNumerals)
           .fontColor(Colors.secondary)
           .maxLines(1)
       }

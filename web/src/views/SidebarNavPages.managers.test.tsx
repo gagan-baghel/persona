@@ -5,7 +5,7 @@
 // nav_icon_url with the owning assistant's X-Persona-Manager header.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UIPlace } from "../lib/extension-ui";
 
 vi.hoisted(() => {
@@ -91,6 +91,11 @@ const waitFor = async (check: () => void) => {
     check();
   });
 };
+
+// Cold-transform the i18n/manager/Sidebar graph outside the per-test 5s budget (docs/lessons/testing.md); each test still resets modules and re-imports.
+beforeAll(async () => {
+  await Promise.all([import("../i18n"), import("../lib/manager-choice"), import("./shell/navigation/Sidebar")]);
+}, 60_000);
 
 beforeEach(async () => {
   vi.resetModules();
@@ -181,7 +186,7 @@ describe("Sidebar nav_page and NavPageIcon per-assistant isolation", () => {
         work: () => new Promise((resolve) => { releaseWork = resolve; }),
       };
 
-      const { Sidebar } = await import("./Sidebar");
+      const { Sidebar } = await import("./shell/navigation/Sidebar");
       await act(async () => {
         root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />);
       });
@@ -218,7 +223,7 @@ describe("Sidebar nav_page and NavPageIcon per-assistant isolation", () => {
       work: [SHARED_BRAND("Work Brand", "5")],
     };
 
-    const { Sidebar, SidebarRail } = await import("./Sidebar");
+    const { Sidebar, SidebarRail } = await import("./shell/navigation/Sidebar");
     await act(async () => {
       root.render(
         <>

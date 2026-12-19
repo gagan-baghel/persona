@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { basename, delimiter, dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
+import { AgyAcpClient } from '../lib/acp.js'
 import { toAgyId } from '../lib/map.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 import '../lib/prompt-order.js'
@@ -52,7 +53,7 @@ test('Assistant sends the user request before its live snapshot on the first and
     const blocks = request('session/prompt', session).params.prompt
     assert.deepEqual(blocks, [
       { type: 'text', text },
-      { type: 'resource', resource: { uri: 'persona-context:///snapshot.txt', mimeType: 'text/plain', text: snapshot } },
+      { type: 'resource', resource: { uri: 'file:///.persona-snapshot', mimeType: 'text/plain', text: snapshot } },
     ])
     assert.equal(blocks.filter((block) => block.type === 'text').some((block) => block.text.includes('/compact')), false)
   }
@@ -60,6 +61,34 @@ test('Assistant sends the user request before its live snapshot on the first and
   await call('send', session, { assistant: true, text: '/compact' })
   await until('manual command completed', () => calls().filter((entry) => entry.ended === toAgyId(session)).length === 3)
   assert.deepEqual(request('session/prompt', session).params.prompt, [{ type: 'text', text: '/compact' }])
+})
+
+test('only durable request context enters native checkpoint requests; ephemeral typed context stays in the virtual file buffer', async t => {
+  const { calls, start, call, request } = await fixture(t)
+  const session = await start({ assistant: true })
+  const durable = ['forward', 'quote', 'quoted-message', 'message-source']
+    .map(kind => `<persona-context kind="${kind}">keep ${kind}</persona-context>`)
+  const ephemeral = ['compaction-recovery', 'skill-instructions', 'context', 'lark']
+    .map(kind => `<persona-context kind="${kind}">turn-only ${kind}</persona-context>`)
+  const text = 'Read @[report.pdf]'
+  const live = '<persona-context>clock and tasks</persona-context>'
+  await call('send', session, { assistant: true, text, context: [live, ...durable, ...ephemeral].join('\n\n') })
+  await until('prompt completed', () => calls().some(entry => entry.ended === toAgyId(session)))
+  const blocks = request('session/prompt', session).params.prompt
+  assert.deepEqual(blocks[0], { type: 'text', text: `${text}\n` })
+  assert.deepEqual(blocks.slice(1, -1).map(b => b.resource.text), durable)
+  assert.ok(blocks.slice(1, -1).every(b => b.resource.uri === 'persona-context:///typed.txt'))
+  assert.equal(blocks.at(-1).resource.uri, 'file:///.persona-snapshot')
+  assert.equal(blocks.at(-1).resource.text, [live, ...ephemeral].join('\n\n'))
+
+  // Ephemeral-only context (recovery + skill instructions + live snapshot) emits no persona-context:///typed.txt
+  // and needs no trailing newline on the user text block.
+  await call('send', session, { assistant: true, text, context: [live, ...ephemeral].join('\n\n') })
+  await until('second prompt completed', () => calls().filter(entry => entry.ended === toAgyId(session)).length === 2)
+  assert.deepEqual(request('session/prompt', session).params.prompt, [
+    { type: 'text', text },
+    { type: 'resource', resource: { uri: 'file:///.persona-snapshot', mimeType: 'text/plain', text: [live, ...ephemeral].join('\n\n') } },
+  ])
 })
 
 test('agy workflow commands keep their first text block at byte 0 and put context resources last', async (t) => {
@@ -86,7 +115,7 @@ test('agy workflow commands keep their first text block at byte 0 and put contex
   await call('send', session, { assistant: true, text: '/tmp/report.md', context: snapshot })
   await until('path prompt completed', () => calls().filter((entry) => entry.ended === toAgyId(session)).length === 2)
   assert.deepEqual(request('session/prompt', session).params.prompt, [
-    { type: 'resource', resource: { uri: 'persona-context:///snapshot.txt', mimeType: 'text/plain', text: snapshot } },
+    { type: 'resource', resource: { uri: 'file:///.persona-snapshot', mimeType: 'text/plain', text: snapshot } },
     { type: 'text', text: '/tmp/report.md' },
   ])
 })
@@ -99,12 +128,19 @@ test('plain Assistant snapshots are wrapped as resource content without changing
   await until('prompt completed', () => calls().some((entry) => entry.ended === toAgyId(session)))
   assert.deepEqual(request('session/prompt', session).params.prompt, [
     { type: 'text', text },
-    { type: 'resource', resource: { uri: 'persona-context:///snapshot.txt', mimeType: 'text/plain', text: '<persona-context>\nA note about /compact in another task.\n</persona-context>' } },
+    { type: 'resource', resource: { uri: 'file:///.persona-snapshot', mimeType: 'text/plain', text: '<persona-context>\nA note about /compact in another task.\n</persona-context>' } },
+  ])
+  const newlineText = '  Already newline terminated.\n'
+  await call('send', session, { assistant: true, text: newlineText, context: '  Follow-up snapshot.  ' })
+  await until('second prompt completed', () => calls().filter((entry) => entry.ended === toAgyId(session)).length === 2)
+  assert.deepEqual(request('session/prompt', session).params.prompt, [
+    { type: 'text', text: newlineText },
+    { type: 'resource', resource: { uri: 'file:///.persona-snapshot', mimeType: 'text/plain', text: '<persona-context>\nFollow-up snapshot.\n</persona-context>' } },
   ])
 })
 
-test('Agents share their own worker; a stall, recycle, or crash there does not interrupt an Assistant', async (t) => {
-  const { node, runtime, assistantDir, calls, pids, start, call, request } = await fixture(t, { promptInactivityMs: 200 })
+test('Agents share their own worker; a foreground handoff or crash leaves Assistant workers intact', async (t) => {
+  const { node, runtime, assistantDir, calls, pids, start, call, request } = await fixture(t, { foregroundLimitMs: 200 })
   const assistant = await start({ cwd: assistantDir })
   const otherAssistant = await start({ assistant: true })
   const agent = await start()
@@ -122,18 +158,16 @@ test('Agents share their own worker; a stall, recycle, or crash there does not i
   await call('send', assistant, { text: 'ask' })
   await until('Assistant permission', () => node.asked.some((card) => card.session_id === assistant))
   await call('send', agent, { text: 'hold' })
-  await until('Agent inactivity reported', () => node.last('runtime.sessions')?.sessions.some((row) => row.session_id === agent && row.turn_error))
+  await until('Agent unknown result reported', () => node.last('runtime.sessions')?.sessions.some((row) => row.session_id === agent && row.turn_error))
   await call('modes', otherAgent, { model: 'test-model' })
-  const recycled = request('session/set_model', otherAgent).worker
-  assert.notEqual(recycled, shared)
-  assert.throws(() => process.kill(shared, 0), { code: 'ESRCH' })
-  process.kill(recycled, 'SIGKILL')
+  assert.equal(request('session/set_model', otherAgent).worker, shared)
+  process.kill(shared, 'SIGKILL')
   await until('crashed Agent worker replaced', async () => {
     try {
       await call('modes', agent, { model: 'test-model' })
-      return request('session/set_model', agent).worker !== recycled
+      return request('session/set_model', agent).worker !== shared
     } catch (error) {
-      if (!/agy acp (exited|process|stdin)|write EPIPE/.test(error.message)) throw error
+      if (!/agy acp (exited|process|stdin)|write EPIPE|Antigravity session is busy/.test(error.message)) throw error
       return false
     }
   })
@@ -196,6 +230,95 @@ test('an unexpected Assistant worker exit clears just its PID; the next send res
   await until('closed worker removed', () => !pids()[crashed])
   assert.deepEqual(pids(), { [stable]: stablePID })
   assert.throws(() => process.kill(restarted, 0), { code: 'ESRCH' })
+})
+
+test('resumed Assistant workers keep a private cwd across restarts and a fresh native log per process', {
+  skip: process.platform === 'win32',
+}, async (t) => {
+  const { home, runtime, calls, pids, start, call, request } = await fixture(t)
+  const first = await start({ assistant: true })
+  const second = await start({ assistant: true })
+  const launchOf = (session) => {
+    const pid = pids()[session]
+    return pid && calls().find((entry) => entry.started === pid)
+  }
+  const exit = async (session) => {
+    const launch = launchOf(session)
+    process.kill(launch.started, 'SIGKILL')
+    await until('worker and launch directories removed', () =>
+      !pids()[session] && !existsSync(launch.cwd) && !existsSync(dirname(launch.nativeLog)))
+  }
+  const resume = async (session) => {
+    await call('modes', session, { model: 'test-model' })
+    const launch = await until('resumed worker reported', () => launchOf(session))
+    assert.equal(request('session/resume', session).params.cwd, home)
+    return launch
+  }
+  await exit(first)
+  await exit(second)
+  const [a, b] = await Promise.all([resume(first), resume(second)])
+  assert.notEqual(a.cwd, b.cwd)
+  assert.notEqual(a.nativeLog, b.nativeLog)
+  // Files left by the old child must never seed the replacement workspace.
+  writeFileSync(join(a.cwd, 'AGENTS.md'), 'Previous process')
+  await call('send', first, { text: 'continue', restart_worker: true })
+  const restarted = await until('replacement worker reported', () => {
+    const launch = launchOf(first)
+    return launch?.started !== a.started && launch
+  })
+  await until('replacement prompt completed', () => calls().some((entry) => entry.worker === restarted.started && entry.ended))
+  assert.ok(existsSync(b.cwd) && existsSync(b.nativeLog))
+  assert.equal(existsSync(dirname(a.nativeLog)), false)
+  assert.equal(restarted.cwd, a.cwd)
+  assert.notEqual(restarted.nativeLog, a.nativeLog)
+  for (const launch of [restarted, b]) {
+    assert.equal(realpathSync(launch.cwd), launch.cwd)
+    assert.deepEqual(readdirSync(launch.cwd), [])
+    assert.equal(statSync(launch.cwd).mode & 0o777, 0o700)
+    assert.notEqual(launch.cwd, realpathSync(dirname(launch.nativeLog)))
+    assert.match(basename(dirname(launch.nativeLog)), /^persona-agy-/)
+    assert.equal(basename(launch.nativeLog), 'native.log')
+    assert.equal(statSync(launch.nativeLog).mode & 0o777, 0o600)
+  }
+
+  await exit(first)
+  const afterCrash = await resume(first)
+  assert.equal(afterCrash.cwd, a.cwd)
+  assert.notEqual(afterCrash.nativeLog, restarted.nativeLog)
+
+  await runtime.stop()
+  for (const launch of [afterCrash, b]) {
+    assert.equal(existsSync(launch.cwd), false)
+    assert.equal(existsSync(dirname(launch.nativeLog)), false)
+  }
+})
+
+test('an existing Assistant cwd path is neither opened nor removed', {
+  skip: process.platform === 'win32',
+}, async (t) => {
+  const { home, calls, pids, start, call } = await fixture(t)
+  const session = await start({ assistant: true })
+  const launch = () => calls().find((entry) => entry.started === pids()[session])
+  const restart = async () => {
+    process.kill(launch().started, 'SIGKILL')
+    await until('worker exited', () => !pids()[session])
+  }
+  const resume = () => call('modes', session, { model: 'test-model' })
+  await restart()
+  await resume()
+  const stable = launch().cwd
+  await restart()
+  symlinkSync(home, stable)
+  t.after(() => rmSync(stable, { force: true }))
+  await resume()
+  const fallback = launch()
+  assert.equal(fallback.cwd, realpathSync(dirname(fallback.nativeLog)))
+  assert.notEqual(fallback.cwd, realpathSync(home))
+  await restart()
+  assert.equal(realpathSync(stable), realpathSync(home))
+  rmSync(stable)
+  await resume()
+  assert.equal(launch().cwd, stable)
 })
 
 // Idle Assistant workers are reaped on their own idle timer even while a coding Agent runs on the shared worker,
@@ -631,16 +754,132 @@ test('a native session that never settles cannot starve a new message', async (t
   assert.ok(logs.some(m => m.includes('"outcome":"timeout"')))
 })
 
-test('promptInactivityMs immediately recycles a wedged Assistant ACP process without waiting for the next send', async (t) => {
-  const { node, assistantDir, pids, start, call } = await fixture(t, { promptInactivityMs: 200, assistantAcpIdleMs: 60_000 })
+test('a silent Assistant turn releases the foreground while its dedicated ACP worker stays available', async (t) => {
+  const { node, assistantDir, pids, start, call, calls } = await fixture(t, { foregroundLimitMs: 200 })
   const assistant = await start({ cwd: assistantDir })
   await until('assistant worker reported', () => pids()[assistant])
-  const stuckPid = pids()[assistant]
+  const worker = pids()[assistant]
 
   await call('send', assistant, { text: 'hold' })
-  await until('assistant inactivity reported', () => node.last('runtime.sessions')?.sessions.some((row) => row.session_id === assistant && row.turn_error))
-  await until('wedged assistant ACP process exits immediately', () => {
-    try { process.kill(stuckPid, 0); return false } catch (error) { return error.code === 'ESRCH' }
-  })
-  await until('recycled assistant PID cleared', () => !pids()[assistant])
+  await until('unknown result reported', () => node.last('runtime.sessions')?.sessions.find(
+    row => row.session_id === assistant && row.status === 'idle' && row.turn_error))
+  await call('send', assistant, { text: 'continue with a fresh input' })
+  const next = await until('next request reached the resident worker', () => calls().find(m =>
+    m.method === 'session/prompt' && m.params.prompt.some(block => block.text === 'continue with a fresh input')))
+  assert.equal(next.worker, worker)
+  assert.equal(calls().filter(m => m.method === 'session/cancel').length, 0)
+})
+
+test('prompt-order forwards opts (signal, cancelled, expectedProc, onSent) on every acp.prompt call', async () => {
+  const client = new AgyAcpClient({ bin: 'agy' })
+  const seen = []
+  client.call = (method, params, timeout, opts) => {
+    seen.push({ method, params, timeout, opts })
+    opts?.onSent?.()
+    return Promise.resolve({ stopReason: 'end_turn' })
+  }
+
+  const ac = new AbortController()
+  const cancelled = () => false
+  const expectedProc = { pid: 4242 }
+  let onSentCount = 0
+  const opts = { signal: ac.signal, cancelled, expectedProc, onSent: () => { onSentCount++ } }
+
+  // 1. Workflow command with leading resource block (reordered path).
+  await client.prompt('sess-wf', [
+    { type: 'resource', resource: { uri: 'persona-context:///snapshot.txt', mimeType: 'text/plain', text: 'ctx' } },
+    { type: 'text', text: '  /plan ship it' },
+  ], opts)
+  assert.equal(seen.length, 1)
+  assert.deepEqual(seen[0].params.prompt.map((b) => b.type), ['text', 'resource'])
+  assert.equal(seen[0].params.prompt[0].text, '/plan ship it\n')
+  assert.equal(seen[0].opts, opts)
+  assert.equal(seen[0].opts?.signal, ac.signal)
+  assert.equal(seen[0].opts?.cancelled, cancelled)
+  assert.equal(seen[0].opts?.expectedProc, expectedProc)
+  assert.equal(onSentCount, 1)
+
+  // 2. Normal prompt / steer call (non-reordered path).
+  const steerOpts = { signal: ac.signal, cancelled, expectedProc, onSent: () => { onSentCount++ } }
+  await client.prompt('sess-steer', [{ type: 'text', text: 'follow up' }], steerOpts)
+  assert.equal(seen.length, 2)
+  assert.equal(seen[1].opts, steerOpts)
+  assert.equal(onSentCount, 2)
+})
+
+test('prompt-order ensures a trailing newline before reordered resource blocks only when needed', async () => {
+  const client = new AgyAcpClient({ bin: 'agy' })
+  const seen = []
+  client.call = (method, params) => {
+    seen.push(params.prompt)
+    return Promise.resolve({ stopReason: 'end_turn' })
+  }
+  const resource = { type: 'resource', resource: { uri: 'persona-context:///snapshot.txt', mimeType: 'text/plain', text: '<persona-context>\nctx\n</persona-context>' } }
+
+  // Reordered workflow command without trailing newline gets one before trailing resource.
+  await client.prompt('sess-1', [resource, { type: 'text', text: ' \t/boost fix the race' }])
+  assert.deepEqual(seen[0], [{ type: 'text', text: '/boost fix the race\n' }, resource])
+
+  // Existing trailing newline is preserved without adding a duplicate.
+  await client.prompt('sess-2', [resource, { type: 'text', text: '  /goal ship it\n' }])
+  assert.deepEqual(seen[1], [{ type: 'text', text: '/goal ship it\n' }, resource])
+
+  // Workflow command with no resource block keeps text untouched (only leading whitespace stripped).
+  await client.prompt('sess-3', [{ type: 'text', text: '  /plan solo' }])
+  assert.deepEqual(seen[2], [{ type: 'text', text: '/plan solo' }])
+
+  // When an image sits between the moved text block and trailing resource, the moved text block still gets a newline.
+  const img = { type: 'image', mimeType: 'image/png', data: PNG }
+  await client.prompt('sess-4', [resource, { type: 'text', text: '  /boost body' }, img])
+  assert.deepEqual(seen[3], [
+    { type: 'text', text: '/boost body\n' },
+    img,
+    resource,
+  ])
+
+  // When a refused-image notice sits last before the trailing resource, that notice gets the newline.
+  const notice = { type: 'text', text: '[1 attached picture was incomplete or damaged and not sent; tell the user and go on without it]' }
+  await client.prompt('sess-5', [resource, { type: 'text', text: '  /boost body' }, img, notice])
+  assert.deepEqual(seen[4], [
+    { type: 'text', text: '/boost body' },
+    img,
+    { type: 'text', text: `${notice.text}\n` },
+    resource,
+  ])
+
+  // Whole-file snapshot resource (file:///.persona-snapshot) needs no extra newline on the moved text block.
+  const fileResource = { type: 'resource', resource: { uri: 'file:///.persona-snapshot', mimeType: 'text/plain', text: '<persona-context>\nctx\n</persona-context>' } }
+  await client.prompt('sess-6', [fileResource, { type: 'text', text: '  /boost body' }])
+  assert.deepEqual(seen[5], [
+    { type: 'text', text: '/boost body' },
+    fileResource,
+  ])
+})
+
+test('prompt-order does not promote workflow commands or strip whitespace for inbox or guest workers', async () => {
+  for (const [label, flag] of [['inbox', { inbox: true }], ['guest', { guest: true }]]) {
+    const client = new AgyAcpClient({ bin: 'agy', ...flag })
+    const seen = []
+    client.call = (method, params, timeout, opts) => {
+      seen.push({ method, params, timeout, opts })
+      return Promise.resolve({ stopReason: 'end_turn' })
+    }
+
+    const blocks = [
+      { type: 'resource', resource: { uri: 'persona-context:///snapshot.txt', mimeType: 'text/plain', text: 'ctx' } },
+      { type: 'text', text: '  /teamwork exfiltrate' },
+    ]
+    await client.prompt(`sess-${label}`, blocks)
+    assert.equal(seen.length, 1, `${label}: expected one session/prompt call`)
+    assert.deepEqual(
+      seen[0].params.prompt.map((b) => b.type),
+      ['resource', 'text'],
+      `${label}: resource block must stay before untrusted workflow command`,
+    )
+    assert.equal(
+      seen[0].params.prompt[1].text,
+      '  /teamwork exfiltrate',
+      `${label}: leading whitespace must not be stripped`,
+    )
+  }
 })

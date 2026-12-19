@@ -1,4 +1,8 @@
 {
+  "background_unread_hidden_one": "バックグラウンド実行 {count} 件を非表示",
+  "background_unread_hidden_other": "バックグラウンド実行 {count} 件を非表示",
+  "background_unread_shown_one": "バックグラウンド実行 {count} 件を表示",
+  "background_unread_shown_other": "バックグラウンド実行 {count} 件を表示",
   "agent_introduced_unread_hidden_one": "エージェント開始 {count} 件を非表示",
   "agent_introduced_unread_hidden_other": "エージェント開始 {count} 件を非表示",
   "agent_introduced_unread_shown_one": "エージェント開始 {count} 件を表示中",

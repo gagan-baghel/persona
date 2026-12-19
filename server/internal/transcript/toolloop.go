@@ -61,6 +61,22 @@ func loopHash(raw json.RawMessage) [32]byte {
 	return sha256.Sum256(raw)
 }
 
+// Only a completed, failed Codex command has this envelope. Keep the exit
+// status and diagnostic together; never discard timing text inside the output.
+var failedCommandHeader = lazyre.New(`^Chunk ID: [[:xdigit:]]+\nWall time: [0-9]+(?:\.[0-9]+)? seconds\nProcess exited with code (-?[1-9][0-9]*)\n(?:Original token count: [0-9]+\n)?Output:\n`)
+
+func loopResultHash(tool string, output json.RawMessage) [32]byte {
+	if tool == "exec_command" || tool == "functions.exec_command" {
+		var text string
+		if json.Unmarshal(output, &text) == nil {
+			if m := failedCommandHeader.FindStringSubmatch(text); m != nil {
+				return sha256.Sum256([]byte("failed:" + m[1] + "\n" + text[len(m[0]):]))
+			}
+		}
+	}
+	return loopHash(output)
+}
+
 // Line reads message and response-item transcripts, avoiding duplicate
 // item_completed representations of the same calls.
 func (d *LoopDetector) Line(line []byte) {
@@ -213,7 +229,7 @@ func pollingTool(name string, input json.RawMessage) bool {
 		}
 		path := strings.ToLower(in.FilePath)
 		return strings.HasSuffix(path, ".log") || strings.Contains(path, ".log.") || strings.HasSuffix(path, "/syslog")
-	case "bash", "functions.bash", "shell", "exec_command":
+	case "bash", "functions.bash", "shell", "exec_command", "functions.exec_command":
 	default:
 		return false
 	}
@@ -324,7 +340,7 @@ func (d *LoopDetector) result(id string, output json.RawMessage, at time.Time) {
 	}
 	for i := range d.pending {
 		if d.pending[i].id == id {
-			d.pending[i].result = loopHash(output)
+			d.pending[i].result = loopResultHash(d.pending[i].tool, output)
 			d.pending[i].resultAt = at
 			d.pending[i].ready = true
 			break

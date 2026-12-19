@@ -51,13 +51,16 @@
       "count": ["agents_needs_you"],
       "scope": "assistant",
       "code": [
-        {"file": "apple/Persona/Views/Chats/AgentsNeedsYouRows.swift", "symbol": "AgentsNeedsYou.badge"},
-        {"file": "apple/Persona/App/AppModel.swift", "symbol": "AppModel.countBadges"}
+        {"file": "apple/Persona/App/NavigationCounts.swift", "symbol": "AppModel.resolvedTabBadges"}
       ],
-      "tests": [{"file": "apple/PersonaTests/AgentsNeedsYouFixtureTests.swift", "symbol": "AgentsNeedsYouFixtureTests"}],
+      "tests": [
+        {"file": "apple/PersonaTests/NavigationCountsTests.swift", "symbol": "tabsIncludeOtherHubsAndTodosFollowTheCurrentAssistant"},
+        {"file": "apple/PersonaTests/AgentsNeedsYouFixtureTests.swift", "symbol": "AgentsNeedsYouFixtureTests"}
+      ],
+      "view": {"fallback": {"file": "apple/Persona/App/NavigationCounts.swift", "symbol": "legacyTabBadges"}},
       "status": "differs",
       "decisions": ["D1", "D11"],
-      "why": "On a hub with bounded lists, a session that waits with no card counts only if its row is loaded, and a card in a muted space counts while its row is not loaded; a session whose only card is held counts (the needs-you fixture's iOS mark, D11)."
+      "why": "The iPhone and iPad badge reads the view. The older-hub fallback still has the bounded-list and held-card differences in the needs-you fixture (D1, D11)."
     },
     {
       "client": "ios",
@@ -190,7 +193,7 @@
       "shown_on": "the notch island's Needs you number",
       "count": ["agents_needs_you"],
       "scope": "unscoped",
-      "code": [{"file": "web/src/lib/desktop-island.ts", "symbol": "islandState"}],
+      "code": [{"file": "web/src/lib/desktop-island-runtime.ts", "symbol": "islandState"}],
       "tests": [{"file": "web/src/lib/desktop-island.test.ts", "symbol": "islandState"}],
       "status": "differs",
       "decisions": ["D1", "D2", "D11"],
@@ -221,7 +224,7 @@
       "shown_on": "Persona Link's Needs you summary",
       "count": ["agents_needs_you"],
       "scope": "manager",
-      "code": [{"file": "server/internal/assistant/fleet_attention.go", "symbol": "linkAttention"}],
+      "code": [{"file": "server/internal/assistant/fleetlive/fleet_attention.go", "symbol": "linkAttention"}],
       "tests": [{"file": "server/internal/assistant/fleet_attention_test.go", "symbol": "TestLinkAttentionFollowsTheSharedFixtures"}],
       "status": "differs",
       "decisions": ["D3", "D1", "D11"],
@@ -234,7 +237,7 @@
       "shown_on": "HarmonyOS's Agents group headers",
       "count": ["agents_needs_you"],
       "scope": "list",
-      "code": [{"file": "native/app-core/crates/persona-core/src/sort/mod.rs", "symbol": "counts"}],
+      "code": [{"file": "native/app-core/crates/persona-core/src/sort/mod.rs", "symbol": "project_impl"}],
       "tests": [{"file": "native/app-core/crates/persona-core/tests/sort_projection.rs", "symbol": "agents_list_projection_replays_every_fixture"}],
       "status": "differs",
       "decisions": ["D6", "D11"],
@@ -245,17 +248,19 @@
       "surface": "switcher",
       "label": "Assistant switcher",
       "shown_on": "the assistant switcher and the avatar's dot, with several assistants",
-      "count": ["agents_needs_you", "inbox_action"],
-      "local": "Persona conversations with a pending card, by today's rule until D9 (the plan's section 3.3, item 7)",
+      "count": ["agents_needs_you", "persona_cards", "inbox_unread"],
       "scope": "each_assistant",
       "code": [
-        {"file": "apple/Persona/App/AssistantScope.swift", "symbol": "AssistantBadges.waiting"},
+        {"file": "apple/Persona/App/AssistantScope.swift", "symbol": "AppModel.assistantBadges"},
         {"file": "apple/Persona/App/AssistantScope.swift", "symbol": "AssistantBadges.counts"}
       ],
-      "tests": [{"file": "apple/PersonaTests/AssistantBadgesTests.swift", "symbol": "AssistantBadgesTests"}],
+      "tests": [
+        {"file": "apple/PersonaTests/NavigationCountsTests.swift", "symbol": "tabsIncludeOtherHubsAndTodosFollowTheCurrentAssistant"},
+        {"file": "apple/PersonaTests/AssistantBadgesTests.swift", "symbol": "AssistantBadgesTests"}
+      ],
       "status": "differs",
-      "decisions": ["D1", "D11"],
-      "why": "It counts each card on the session it names, so a waiting child counts apart from its parent."
+      "decisions": ["D1", "D7", "D9", "D11"],
+      "why": "The iPhone and iPad suppress the total until the view includes Inbox unread. The older-hub fallback adds waiting sessions and Inbox action items, with a waiting child counted apart from its parent."
     },
     {
       "client": "android",
@@ -357,13 +362,13 @@
       "count": ["todos_needs_you"],
       "scope": "assistant",
       "code": [
-        {"file": "apple/Persona/Features/Todos/TodosV1.swift", "symbol": "TodoStore.sidebarCount"},
-        {"file": "apple/Persona/App/TodoStore.swift", "symbol": "TodoStore.badgeCount"}
+        {"file": "apple/Persona/App/NavigationCounts.swift", "symbol": "AppModel.todoNavigationCount"}
       ],
-      "tests": [{"file": "apple/PersonaTests/QuietTasksTests.swift", "symbol": "badgeCount"}],
+      "tests": [{"file": "apple/PersonaTests/NavigationCountsTests.swift", "symbol": "tabsIncludeOtherHubsAndTodosFollowTheCurrentAssistant"}],
+      "view": {"fallback": {"file": "apple/Persona/App/NavigationCounts.swift", "symbol": "legacySidebarCount"}},
       "status": "differs",
       "decisions": ["D8"],
-      "why": "Release builds count every open to-do that is not quiet, in any section; the hub's N only behind the V1 gate (TodoFeatures.released is false)."
+      "why": "The iPhone and iPad row reads the current assistant's view. On older hubs the release fallback counts every open to-do outside quiet tasks (D8)."
     },
     {
       "client": "ios",
@@ -436,11 +441,15 @@
       "shown_on": "the Persona tab's badge (iPad, visionOS, iPhone Duo)",
       "count": ["persona_cards"],
       "scope": "assistant",
-      "code": [{"file": "apple/Persona/App/AppModel.swift", "symbol": "AppModel.countBadges"}],
-      "tests": [{"file": "apple/PersonaTests/AssistantScopeTests.swift", "symbol": "theTabBadgesCountTheCurrentAssistantsCards"}],
+      "code": [{"file": "apple/Persona/App/NavigationCounts.swift", "symbol": "AppModel.resolvedTabBadges"}],
+      "tests": [
+        {"file": "apple/PersonaTests/NavigationCountsTests.swift", "symbol": "tabsIncludeOtherHubsAndTodosFollowTheCurrentAssistant"},
+        {"file": "apple/PersonaTests/AssistantScopeTests.swift", "symbol": "theTabBadgesCountTheCurrentAssistantsCards"}
+      ],
+      "view": {"fallback": {"file": "apple/Persona/App/NavigationCounts.swift", "symbol": "legacyTabBadges"}},
       "status": "differs",
       "decisions": ["D9"],
-      "why": "Cards on Persona conversations and on quiet tasks' agents, one each; which cards the tab counts is D9's."
+      "why": "The iPhone and iPad badge reads the view. Older hubs and visionOS use the previous card count (D9)."
     },
     {
       "client": "android",
@@ -461,12 +470,15 @@
       "label": "App icon",
       "shown_on": "the app icon on the Home Screen",
       "count": ["persona_cards", "agents_needs_you", "inbox_unread"],
-      "scope": "assistant",
-      "code": [{"file": "apple/Persona/App/AppIconBadge.swift", "symbol": "AppIconBadge.count"}],
-      "tests": [{"file": "apple/PersonaTests/AppIconBadgeTests.swift", "symbol": "AppIconBadgeTests"}],
+      "scope": "unscoped",
+      "code": [{"file": "apple/Persona/App/NavigationCounts.swift", "symbol": "AppModel.appIconCount"}],
+      "tests": [
+        {"file": "apple/PersonaTests/NavigationCountsTests.swift", "symbol": "tabsIncludeOtherHubsAndTodosFollowTheCurrentAssistant"},
+        {"file": "apple/PersonaTests/AppIconBadgeTests.swift", "symbol": "AppIconBadgeTests"}
+      ],
       "status": "differs",
       "decisions": ["D9", "D1", "D12", "D11"],
-      "why": "The tabs' badges added up, the Agents badge's difference on hubs with bounded lists included (ios.agents_tab, D1), set by the app only, so it goes stale while the app is not running."
+      "why": "On iPhone and iPad the total needs all three fields across the paired hubs. It is hidden on hubs that offer the view until the Inbox field is published. The older-hub and visionOS fallback adds the tab badges."
     },
     {
       "client": "ios",

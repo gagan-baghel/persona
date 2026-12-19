@@ -600,3 +600,72 @@ func TestARunThatEndsAfterTurningOffKeepsNoPosition(t *testing.T) {
 		t.Fatalf("a manual pull's position was dropped: %+v", off.Continuation)
 	}
 }
+
+func TestToolSchemaChangeValidatesPaginationArgs(t *testing.T) {
+	t.Run("required page_arg survives non-breaking schema update", func(t *testing.T) {
+		e := newEnv(t)
+		src := noticesSource()
+		src.Tools[0].InputSchema = json.RawMessage(`{"type":"object","properties":{"since":{"type":"string"},"limit":{"type":"integer","maximum":50},"page":{"type":"integer","minimum":1}},"required":["since","page"],"additionalProperties":false}`)
+		e.conn.setSources([]connector.CatalogSource{src})
+		e.conn.setAnswer(func(q connector.CatalogQuery) (string, error) {
+			return noticesPage(nil, nil, 1), nil
+		})
+		sub := e.turnOn(e.create(numberedPageRecipe()))
+
+		// Non-breaking schema addition changes the tool fingerprint.
+		src.Tools[0].InputSchema = json.RawMessage(`{"type":"object","properties":{"since":{"type":"string"},"limit":{"type":"integer","maximum":50},"page":{"type":"integer","minimum":1},"filter":{"type":"string"}},"required":["since","page"],"additionalProperties":false}`)
+		e.conn.setSources([]connector.CatalogSource{src})
+		e.clock.advance(catalogFresh + time.Minute)
+		e.svc.RunDue(e.ctx)
+
+		got := e.get(sub.ID)
+		if got.State != StateOK || got.Error != nil {
+			t.Fatalf("non-breaking schema change stopped working page recipe: state=%s err=%+v", got.State, got.Error)
+		}
+		if got.ToolFingerprint != fingerprint(src.Tools[0]) {
+			t.Fatalf("ToolFingerprint not updated after compatible schema change")
+		}
+	})
+
+	t.Run("breaking page_arg schema change marks needs_recipe", func(t *testing.T) {
+		e := pagingEnv(t)
+		e.conn.setAnswer(func(q connector.CatalogQuery) (string, error) {
+			return noticesPage(nil, nil, 1), nil
+		})
+		sub := e.turnOn(e.create(numberedPageRecipe()))
+
+		src := noticesSource()
+		src.Tools[0].InputSchema = json.RawMessage(`{"type":"object","properties":{"since":{"type":"string"},"limit":{"type":"integer","maximum":50},"page":{"type":"string"}},"required":["since"],"additionalProperties":false}`)
+		e.conn.setSources([]connector.CatalogSource{src})
+		e.clock.advance(catalogFresh + time.Minute)
+		e.svc.RunDue(e.ctx)
+
+		got := e.get(sub.ID)
+		if got.State != StateNeedsRecipe || got.Error == nil || got.Error.Code != CodeToolChanged {
+			t.Fatalf("breaking page_arg change: state=%s err=%+v, want needs_recipe/%s", got.State, got.Error, CodeToolChanged)
+		}
+	})
+
+	t.Run("breaking cursor_arg schema change during continuation marks needs_recipe", func(t *testing.T) {
+		e := pagingEnv(t)
+		e.conn.setAnswer(func(q connector.CatalogQuery) (string, error) {
+			return noticesPage("page-2", nil, 2), nil
+		})
+		sub := e.turnOn(e.create(cursorRecipe()))
+		e.svc.RunDue(e.ctx)
+		if got := e.get(sub.ID); got.Continuation == nil || got.Continuation.Cursor != "page-2" {
+			t.Fatalf("expected active continuation, got %+v", got.Continuation)
+		}
+
+		src := noticesSource()
+		src.Tools[0].InputSchema = json.RawMessage(`{"type":"object","properties":{"since":{"type":"string"},"limit":{"type":"integer","maximum":50},"cursor":{"type":"integer"}},"required":["since"],"additionalProperties":false}`)
+		e.conn.setSources([]connector.CatalogSource{src})
+		e.clock.advance(catalogFresh + time.Minute)
+		e.svc.RunDue(e.ctx)
+
+		got := e.get(sub.ID)
+		if got.State != StateNeedsRecipe || got.Error == nil || got.Error.Code != CodeToolChanged {
+			t.Fatalf("breaking cursor_arg change during continuation: state=%s err=%+v, want needs_recipe/%s", got.State, got.Error, CodeToolChanged)
+		}
+	})
+}

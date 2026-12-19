@@ -166,4 +166,26 @@ describe("the node the user is on", () => {
       "node:pane:w1:p1:node-copy-id",
     ]));
   });
+
+  it("names an Agent's space My terminals in the computer's home space, and offers no rename of it there", () => {
+    const state = getState();
+    const base = { machine_id: "m1", cwd: "/home/me", title: "t", status: "idle", space_kind: "herdr", pane_id: "w9:p2" };
+    // the hub marks the home space's sessions; herdr's own "~" workspace (no role) is an ordinary one
+    state.sessions = { m1: [
+      { ...base, session_id: "home", space_id: "w9", space_name: "Persona ~/", space_role: "home" } as never,
+      { ...base, session_id: "tilde", space_id: "w18", space_name: "~", pane_id: "w18:p1" } as never,
+    ] };
+    const at = (sid: string) => {
+      const ctx = { route: { name: "session" as const, mid: "m1", sid }, pane: { mid: "m1", sid } };
+      return { where: nodesFor(ctx), titles: nodeCommands(ctx).map((c) => c.title) };
+    };
+    const home = at("home");
+    expect(home.where.map((w) => w.section)).toEqual(["终端 · t", "空间 · 我的终端"]);
+    expect(home.where[1]!.node.label).toBe("我的终端");
+    expect(home.where[1]!.node.abilities?.rename).toBe(false);
+    expect(nodeActions(home.where[1]!.node, deps()).some((i) => i.key === "node-rename")).toBe(false);
+    const tilde = at("tilde");
+    expect(tilde.where.map((w) => w.section)).toEqual(["终端 · t", "空间 · ~"]);
+    expect(nodeActions(tilde.where[1]!.node, deps()).some((i) => i.key === "node-rename")).toBe(true);
+  });
 });

@@ -193,8 +193,10 @@ public nonisolated struct TodoWait: Codable, Hashable, Sendable {
     public var prBlockers: [TodoWaitPRBlocker]?
     /// Title of the child step whose wait rolled up onto this parent to-do; absent when the to-do itself is waiting.
     public var step: String?
+    /// Current parked watch, absent for other waits or older peers.
+    public var watch: TodoWaitWatch?
 
-    public init(kind: TodoWaitKind = .unknown(""), waitingOn: String? = nil, reason: String? = nil, wakeCondition: String? = nil, wakeAt: String? = nil, until: String? = nil, since: String? = nil, url: String? = nil, handoffTodoId: TodoID? = nil, contact: TodoWaitContact? = nil, prBlockers: [TodoWaitPRBlocker]? = nil, step: String? = nil) {
+    public init(kind: TodoWaitKind = .unknown(""), waitingOn: String? = nil, reason: String? = nil, wakeCondition: String? = nil, wakeAt: String? = nil, until: String? = nil, since: String? = nil, url: String? = nil, handoffTodoId: TodoID? = nil, contact: TodoWaitContact? = nil, prBlockers: [TodoWaitPRBlocker]? = nil, step: String? = nil, watch: TodoWaitWatch? = nil) {
         self.kind = kind
         self.waitingOn = waitingOn
         self.reason = reason
@@ -207,6 +209,7 @@ public nonisolated struct TodoWait: Codable, Hashable, Sendable {
         self.contact = contact
         self.prBlockers = prBlockers
         self.step = step
+        self.watch = watch
     }
 
     enum CodingKeys: String, CodingKey {
@@ -222,6 +225,7 @@ public nonisolated struct TodoWait: Codable, Hashable, Sendable {
         case contact
         case prBlockers = "pr_blockers"
         case step
+        case watch
     }
 
     public init(from decoder: Decoder) throws {
@@ -238,6 +242,7 @@ public nonisolated struct TodoWait: Codable, Hashable, Sendable {
         self.contact = try c.decodeIfPresent(TodoWaitContact.self, forKey: .contact)
         self.prBlockers = try c.decodeIfPresent([TodoWaitPRBlocker].self, forKey: .prBlockers)
         self.step = try c.decodeIfPresent(String.self, forKey: .step)
+        self.watch = try c.decodeIfPresent(TodoWaitWatch.self, forKey: .watch)
     }
 }
 
@@ -364,6 +369,8 @@ public nonisolated struct TodoPrimaryWait: Codable, Hashable, Sendable {
     public var prBlockers: [TodoWaitPRBlocker]?
     /// Title of the child step whose wait rolled up onto this parent to-do; absent when the to-do itself is waiting.
     public var step: String?
+    /// Current parked watch, absent for other waits or older peers.
+    public var watch: TodoWaitWatch?
     public var targetKind: TodoWaitTargetKind
     public var repoId: TodoRepositoryID?
     public var repoKey: String?
@@ -371,7 +378,7 @@ public nonisolated struct TodoPrimaryWait: Codable, Hashable, Sendable {
     public var todoId: TodoID?
     public var blockerId: TodoBlockerID?
 
-    public init(kind: TodoWaitKind = .unknown(""), waitingOn: String? = nil, reason: String? = nil, wakeCondition: String? = nil, wakeAt: String? = nil, until: String? = nil, since: String? = nil, url: String? = nil, handoffTodoId: TodoID? = nil, contact: TodoWaitContact? = nil, prBlockers: [TodoWaitPRBlocker]? = nil, step: String? = nil, targetKind: TodoWaitTargetKind = .unknown(""), repoId: TodoRepositoryID? = nil, repoKey: String? = nil, prNumber: Int? = nil, todoId: TodoID? = nil, blockerId: TodoBlockerID? = nil) {
+    public init(kind: TodoWaitKind = .unknown(""), waitingOn: String? = nil, reason: String? = nil, wakeCondition: String? = nil, wakeAt: String? = nil, until: String? = nil, since: String? = nil, url: String? = nil, handoffTodoId: TodoID? = nil, contact: TodoWaitContact? = nil, prBlockers: [TodoWaitPRBlocker]? = nil, step: String? = nil, watch: TodoWaitWatch? = nil, targetKind: TodoWaitTargetKind = .unknown(""), repoId: TodoRepositoryID? = nil, repoKey: String? = nil, prNumber: Int? = nil, todoId: TodoID? = nil, blockerId: TodoBlockerID? = nil) {
         self.kind = kind
         self.waitingOn = waitingOn
         self.reason = reason
@@ -384,6 +391,7 @@ public nonisolated struct TodoPrimaryWait: Codable, Hashable, Sendable {
         self.contact = contact
         self.prBlockers = prBlockers
         self.step = step
+        self.watch = watch
         self.targetKind = targetKind
         self.repoId = repoId
         self.repoKey = repoKey
@@ -405,6 +413,7 @@ public nonisolated struct TodoPrimaryWait: Codable, Hashable, Sendable {
         case contact
         case prBlockers = "pr_blockers"
         case step
+        case watch
         case targetKind = "target_kind"
         case repoId = "repo_id"
         case repoKey = "repo_key"
@@ -427,11 +436,296 @@ public nonisolated struct TodoPrimaryWait: Codable, Hashable, Sendable {
         self.contact = try? c.decodeIfPresent(TodoWaitContact.self, forKey: .contact)
         self.prBlockers = try? c.decodeIfPresent([TodoWaitPRBlocker].self, forKey: .prBlockers)
         self.step = try? c.decodeIfPresent(String.self, forKey: .step)
+        self.watch = try? c.decodeIfPresent(TodoWaitWatch.self, forKey: .watch)
         self.targetKind = (try? c.decodeIfPresent(TodoWaitTargetKind.self, forKey: .targetKind)) ?? .unknown("")
         self.repoId = try? c.decodeIfPresent(TodoRepositoryID.self, forKey: .repoId)
         self.repoKey = try? c.decodeIfPresent(String.self, forKey: .repoKey)
         self.prNumber = try? c.decodeIfPresent(Int.self, forKey: .prNumber)
         self.todoId = try? c.decodeIfPresent(TodoID.self, forKey: .todoId)
         self.blockerId = try? c.decodeIfPresent(TodoBlockerID.self, forKey: .blockerId)
+    }
+}
+
+public nonisolated struct TodoWaitWatchResult: Codable, Hashable, Sendable {
+    public var exitCode: Int
+    public var outputHash: String?
+    public var summary: String?
+    public var matched: Bool?
+
+    public init(exitCode: Int = 0, outputHash: String? = nil, summary: String? = nil, matched: Bool? = nil) {
+        self.exitCode = exitCode
+        self.outputHash = outputHash
+        self.summary = summary
+        self.matched = matched
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case exitCode = "exit_code"
+        case outputHash = "output_hash"
+        case summary
+        case matched
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.exitCode = try c.decode(Int.self, forKey: .exitCode)
+        self.outputHash = try c.decodeIfPresent(String.self, forKey: .outputHash)
+        self.summary = try c.decodeIfPresent(String.self, forKey: .summary)
+        self.matched = try c.decodeIfPresent(Bool.self, forKey: .matched)
+    }
+}
+
+public nonisolated struct TodoWaitWatchObservation: Codable, Hashable, Sendable {
+    public var checkedAt: String?
+    public var result: TodoWaitWatchResult?
+    public var failures: Int?
+    public var hit: Bool?
+    public var failure: TodoWaitWatchFailure?
+
+    public init(checkedAt: String? = nil, result: TodoWaitWatchResult? = nil, failures: Int? = nil, hit: Bool? = nil, failure: TodoWaitWatchFailure? = nil) {
+        self.checkedAt = checkedAt
+        self.result = result
+        self.failures = failures
+        self.hit = hit
+        self.failure = failure
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case checkedAt = "checked_at"
+        case result
+        case failures
+        case hit
+        case failure
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.checkedAt = try c.decodeIfPresent(String.self, forKey: .checkedAt)
+        self.result = try c.decodeIfPresent(TodoWaitWatchResult.self, forKey: .result)
+        self.failures = try c.decodeIfPresent(Int.self, forKey: .failures)
+        self.hit = try c.decodeIfPresent(Bool.self, forKey: .hit)
+        self.failure = try c.decodeIfPresent(TodoWaitWatchFailure.self, forKey: .failure)
+    }
+}
+
+/// An admitted watch and its current observation. park_at is the latest review time and must be echoed unchanged to
+/// watch/check and watch/stop; never derive it on a client.
+public nonisolated struct TodoWaitWatch: Codable, Hashable, Sendable {
+    public var parkAt: String
+    public var machine: String
+    public var command: String
+    public var intervalS: Int
+    public var timeoutS: Int
+    /// Independent stall bound in seconds, shorter than until; 0 means the hub default, -1 disables the max-wait
+    /// guard for this watch.
+    public var maxWaitS: Int?
+    /// Same output-hash limit in seconds before an unchanged-reading stall; 0 means the hub default, -1 disables the
+    /// no-change guard for this watch.
+    public var stallAfterS: Int?
+    public var trigger: TodoWaitWatchTrigger
+    public var exitCode: Int
+    public var match: String?
+    public var risk: TodoWaitWatchRisk
+    public var observation: TodoWaitWatchObservation?
+    /// The owner stopped checks for this parking round; older hubs omit it.
+    public var stopped: Bool?
+
+    public init(parkAt: String = "", machine: String = "", command: String = "", intervalS: Int = 0, timeoutS: Int = 0, maxWaitS: Int? = nil, stallAfterS: Int? = nil, trigger: TodoWaitWatchTrigger = .unknown(""), exitCode: Int = 0, match: String? = nil, risk: TodoWaitWatchRisk = .unknown(""), observation: TodoWaitWatchObservation? = nil, stopped: Bool? = nil) {
+        self.parkAt = parkAt
+        self.machine = machine
+        self.command = command
+        self.intervalS = intervalS
+        self.timeoutS = timeoutS
+        self.maxWaitS = maxWaitS
+        self.stallAfterS = stallAfterS
+        self.trigger = trigger
+        self.exitCode = exitCode
+        self.match = match
+        self.risk = risk
+        self.observation = observation
+        self.stopped = stopped
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case parkAt = "park_at"
+        case machine
+        case command
+        case intervalS = "interval_s"
+        case timeoutS = "timeout_s"
+        case maxWaitS = "max_wait_s"
+        case stallAfterS = "stall_after_s"
+        case trigger
+        case exitCode = "exit_code"
+        case match
+        case risk
+        case observation
+        case stopped
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.parkAt = try c.decode(String.self, forKey: .parkAt)
+        self.machine = try c.decode(String.self, forKey: .machine)
+        self.command = try c.decode(String.self, forKey: .command)
+        self.intervalS = try c.decode(Int.self, forKey: .intervalS)
+        self.timeoutS = try c.decode(Int.self, forKey: .timeoutS)
+        self.maxWaitS = try c.decodeIfPresent(Int.self, forKey: .maxWaitS)
+        self.stallAfterS = try c.decodeIfPresent(Int.self, forKey: .stallAfterS)
+        self.trigger = try c.decode(TodoWaitWatchTrigger.self, forKey: .trigger)
+        self.exitCode = try c.decode(Int.self, forKey: .exitCode)
+        self.match = try c.decodeIfPresent(String.self, forKey: .match)
+        self.risk = try c.decode(TodoWaitWatchRisk.self, forKey: .risk)
+        self.observation = try c.decodeIfPresent(TodoWaitWatchObservation.self, forKey: .observation)
+        self.stopped = try c.decodeIfPresent(Bool.self, forKey: .stopped)
+    }
+}
+
+/// TodoWaitWatchTrigger: a closed set of values.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum TodoWaitWatchTrigger: Codable, Hashable, Sendable {
+    case exitCode
+    case changed
+    case match
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [TodoWaitWatchTrigger] = [.exitCode, .changed, .match]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "exit_code": self = .exitCode
+        case "changed": self = .changed
+        case "match": self = .match
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .exitCode: "exit_code"
+        case .changed: "changed"
+        case .match: "match"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+        if case .unknown = self { TodoWaitWireDefects.unknownEnum?("TodoWaitWatchTrigger", raw) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// TodoWaitWatchRisk: a closed set of values.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum TodoWaitWatchRisk: Codable, Hashable, Sendable {
+    case low
+    case high
+    case forbidden
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [TodoWaitWatchRisk] = [.low, .high, .forbidden]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "low": self = .low
+        case "high": self = .high
+        case "forbidden": self = .forbidden
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .low: "low"
+        case .high: "high"
+        case .forbidden: "forbidden"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+        if case .unknown = self { TodoWaitWireDefects.unknownEnum?("TodoWaitWatchRisk", raw) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// TodoWaitWatchFailureCode: a closed set of values.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum TodoWaitWatchFailureCode: Codable, Hashable, Sendable {
+    case unavailable
+    case timeout
+    case cancelled
+    case invalidResult
+    case executionFailed
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [TodoWaitWatchFailureCode] = [.unavailable, .timeout, .cancelled, .invalidResult, .executionFailed]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "unavailable": self = .unavailable
+        case "timeout": self = .timeout
+        case "cancelled": self = .cancelled
+        case "invalid_result": self = .invalidResult
+        case "execution_failed": self = .executionFailed
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .unavailable: "unavailable"
+        case .timeout: "timeout"
+        case .cancelled: "cancelled"
+        case .invalidResult: "invalid_result"
+        case .executionFailed: "execution_failed"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+        if case .unknown = self { TodoWaitWireDefects.unknownEnum?("TodoWaitWatchFailureCode", raw) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+public nonisolated struct TodoWaitWatchFailure: Codable, Hashable, Sendable {
+    public var code: TodoWaitWatchFailureCode
+    public var message: String
+
+    public init(code: TodoWaitWatchFailureCode = .unknown(""), message: String = "") {
+        self.code = code
+        self.message = message
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case code
+        case message
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.code = try c.decode(TodoWaitWatchFailureCode.self, forKey: .code)
+        self.message = try c.decode(String.self, forKey: .message)
     }
 }

@@ -114,13 +114,13 @@ func TestMarketRefusalSaysWhy(t *testing.T) {
 		header      map[string]string
 		want, not   string
 	}{
-		{"primary limit", "", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "0"}, "GitHub 在限制这台 hub 的请求（HTTP 403）", "token 不对"},
+		{"primary limit", "", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "0"}, "GitHub 在限制这台 Persona 服务器的请求（HTTP 403）", "token 不对"},
 		{"secondary limit", "secret", http.StatusForbidden, map[string]string{"Retry-After": "120"}, "约 2 分钟后再试。", "token 不对"},
 		{"429", "", http.StatusTooManyRequests, nil, "（HTTP 429）。过一会儿再试。", "token 不对"},
 		{"no token", "", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "59"}, "要登录才能读（HTTP 403）", "token 不对"},
 		{"wrong token", "secret", http.StatusUnauthorized, nil, "token 不对", "限流"},
 		// A token's own hour used up: rate-limited, and no advice to add the token it has.
-		{"token limit", "secret", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "0"}, "GitHub 在限制这台 hub 的请求（HTTP 403）", "填一个 GitHub token"},
+		{"token limit", "secret", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "0"}, "GitHub 在限制这台 Persona 服务器的请求（HTTP 403）", "填一个 GitHub token"},
 		// The secondary limit, at times with no header at all: only the body says it.
 		{"secondary limit body", "secret", http.StatusForbidden, map[string]string{"body": "You have exceeded a secondary rate limit."}, "（HTTP 403）。过一会儿再试。", "token 不对"},
 		{"reset", "", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": fmt.Sprint(time.Now().Add(30 * time.Minute).Unix())}, "约 30 分钟后再试。填一个 GitHub token 额度更高", "token 不对"},

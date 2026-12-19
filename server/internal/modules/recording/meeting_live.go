@@ -1,24 +1,21 @@
 package recording
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/nwverse/persona/server/internal/kbwire"
-	"github.com/nwverse/persona/server/internal/modules/recording/writers"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"io"
-	"math"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/recording/livealgo"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/kbwire"
+	"github.com/nwverse/persona/server/internal/modules/recording/writers"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
 // Attending a recorded meeting (docs/assistant/meeting-minutes.md "Attending a meeting", writers/live.go): the phone's
@@ -101,7 +98,7 @@ func (s *Recordings) meetingRoutes() {
 			return
 		}
 		from, hasFrom, fromOK := liveFrom(r)
-		l, rec, err := s.asksRead(e, r.PathValue("id"))
+		l, rec, err := s.asksRead(writersOf(e), r.PathValue("id"))
 		if err != nil {
 			writeMeetingError(w, err)
 			return
@@ -112,11 +109,17 @@ func (s *Recordings) meetingRoutes() {
 		}
 		asks := make([]askView, 0, len(l.Asks))
 		for _, a := range l.Asks {
+			if a.Captions && a.State != askAnswered {
+				continue // a caption question shows only once answered: one not for Persona is nobody's business
+			}
 			asks = append(asks, viewAsk(a))
 		}
 		view := s.liveView(r.Context(), l, rec, asks)
 		if rev := writersOf(e).PhotosRev(string(rec.ID)); rev > 0 { // photos has a revision and no field: GET …/photos reads them
 			view.Revs[recordingwire.PartPhotos] = rev
+		}
+		if rev := writersOf(e).ArtifactsRev(string(rec.ID)); rev > 0 { // artifacts has a revision and no field: GET …/artifacts reads them
+			view.Revs[recordingwire.PartArtifacts] = rev
 		}
 		if rec.HubTranscribed() { // the latest caption (meeting_transcribe.go), its revision its time in milliseconds
 			view.Interim = s.hubInterim(string(rec.ID))
@@ -134,6 +137,8 @@ func (s *Recordings) meetingRoutes() {
 		}
 		apierr.WriteJSON(w, view)
 	})
+	s.handle("POST /api/v1/recordings/{id}/stop", s.stopRoute) // meeting_stop.go
+	s.handle("POST /api/v1/recordings/{id}/keep", s.keepRoute) // meeting_guard.go
 	s.askRoute()
 	s.meetingConversationRoutes()
 	s.meetingPhotoRoutes()
@@ -152,20 +157,26 @@ func meetingCaller(w http.ResponseWriter, r *http.Request) bool {
 // meetingEngine is the knowledge base for an attending route: 503 kb_disabled or kb_unavailable when it is not there,
 // as the other knowledge-base routes answer. Unlike theirs it lets a read-only one through: the contract refuses
 // changes there only after the body and the recording are checked (meetingWritable).
-func (s *Recordings) meetingEngine(w http.ResponseWriter, r *http.Request) *kb.Engine {
+func (s *Recordings) meetingEngine(w http.ResponseWriter, r *http.Request) recordingwire.MeetingStore {
 	e, err := s.kbGet(r.Context())
-	switch {
-	case s.h.KBOff(err):
-		apierr.WriteCode(w, http.StatusServiceUnavailable, assistantwire.CodeKBDisabled, errKBRouteOff)
-	case err != nil:
-		apierr.WriteCode(w, http.StatusServiceUnavailable, assistantwire.CodeKBUnavailable, errKBRouteNotOpen)
+	if err != nil {
+		s.writeMeetingOpenError(w, err)
+		return nil
 	}
 	return e
 }
 
+func (s *Recordings) writeMeetingOpenError(w http.ResponseWriter, err error) {
+	if errors.Is(err, kbwire.ErrKBOff) {
+		apierr.WriteCode(w, http.StatusServiceUnavailable, assistantwire.CodeKBDisabled, errKBRouteOff)
+	} else {
+		apierr.WriteCode(w, http.StatusServiceUnavailable, assistantwire.CodeKBUnavailable, errKBRouteNotOpen)
+	}
+}
+
 // meetingWritable: the knowledge base takes changes now (not read-only, in the settings or as opened).
-func (s *Recordings) meetingWritable(ctx context.Context, e *kb.Engine) bool {
-	return !s.kbReadOnly(ctx) && !e.Store.ReadOnly()
+func (s *Recordings) meetingWritable(ctx context.Context, e recordingwire.UploadStore) bool {
+	return !s.kbReadOnly(ctx) && !e.RecordingCore().ReadOnly()
 }
 
 // meetingBody is the request's body, at most most bytes; over it has been answered 413 too_large (said as size).
@@ -184,7 +195,7 @@ func meetingBody(w http.ResponseWriter, r *http.Request, most int64, size string
 
 // meetingRecording is recording id with its live log; else 410 recording_deleted or 404 recording_not_found has been
 // answered.
-func meetingRecording(w http.ResponseWriter, e *kb.Engine, id string) (recordingwire.Live, recordingwire.Recording, bool) {
+func meetingRecording(w http.ResponseWriter, e recordingwire.UploadStore, id string) (recordingwire.Live, recordingwire.Recording, bool) {
 	l, rec, err := writersOf(e).LiveRead(id)
 	if err != nil {
 		writeMeetingError(w, err)
@@ -209,6 +220,8 @@ func writeMeetingError(w http.ResponseWriter, err error) {
 		apierr.WriteCode(w, http.StatusConflict, codeHubTranscribes, i18n.Err("assistant-meeting.hub_transcribes"))
 	case errors.Is(err, recordingwire.ErrNotHub):
 		apierr.WriteCode(w, http.StatusConflict, codeNotHub, i18n.Err("assistant-meeting.not_hub"))
+	case errors.Is(err, recordingwire.ErrNoDayAudio):
+		apierr.WriteCode(w, http.StatusNotFound, codeNoDayAudio, err)
 	case errors.Is(err, recordingwire.ErrTranscriptionFinal):
 		apierr.WriteCode(w, http.StatusConflict, codeTranscriptionFinal, i18n.Err("assistant-meeting.transcription_final"))
 	case errors.Is(err, recordingwire.ErrAudioFull):
@@ -273,42 +286,20 @@ func parseLive(raw []byte) (int, []recordingwire.LiveSegment, error) {
 	return int(from), segs, nil
 }
 
-// wholeNumber is raw as a whole JSON number (12 or 12.0); false for anything else, null and absent included.
-func wholeNumber(raw json.RawMessage) (int64, bool) {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || raw[0] == '"' {
-		return 0, false
-	}
-	var n json.Number
-	if json.Unmarshal(raw, &n) != nil || n == "" {
-		return 0, false
-	}
-	if v, err := strconv.ParseInt(string(n), 10, 64); err == nil {
-		return v, true
-	}
-	f, err := n.Float64()
-	if err != nil || f != math.Trunc(f) || math.Abs(f) > 1<<53 {
-		return 0, false
-	}
-	return int64(f), true
-}
+// wholeNumber is raw as a whole JSON number (12 or 12.0); false for anything else, null and absent included. The rule
+// is livealgo.WholeNumber.
+func wholeNumber(raw json.RawMessage) (int64, bool) { return livealgo.WholeNumber(raw) }
 
-// maxLiveLines is how many live lines one GET …/live?from= gives at most (more says there are more).
-const maxLiveLines = 500
+// maxLiveLines is how many live lines one GET …/live?from= gives at most (more says there are more). The limit has
+// one home in livealgo; this name keeps the module's tests reading unchanged.
+const maxLiveLines = livealgo.MaxLiveLines
 
 // liveFrom is GET …/live's from (phase 2's live lines from that position): has says it was given, ok that it is a
-// whole number of 0 or more (400 otherwise).
+// whole number of 0 or more (400 otherwise). The query extraction stays in the route; the parsing rule is
+// livealgo.ParseLiveFrom.
 func liveFrom(r *http.Request) (from int, has, ok bool) {
 	vals, has := r.URL.Query()["from"]
-	if !has {
-		return 0, false, true
-	}
-	v := vals[0]
-	if v == "" || strings.Trim(v, "0123456789") != "" {
-		return 0, true, false
-	}
-	n, err := strconv.Atoi(v)
-	return n, true, err == nil
+	return livealgo.ParseLiveFrom(vals, has)
 }
 
 // liveLine is one position of the live log as GET …/live gives it ("" text included: a placeholder position). In hub
@@ -321,14 +312,15 @@ type liveLine struct {
 	Source string  `json:"source,omitempty"`
 }
 
-// liveLines are l's positions from from, at most maxLiveLines, and whether more follow them.
+// liveLines are l's positions from from, at most maxLiveLines, and whether more follow them. The selection is
+// livealgo.LiveLines; the route's JSON shape is mapped here.
 func liveLines(l recordingwire.Live, from int) ([]liveLine, bool) {
-	out := []liveLine{}
-	for n := from; n < len(l.Segments) && len(out) < maxLiveLines; n++ {
-		sg := l.Segments[n]
-		out = append(out, liveLine{N: n, Start: sg.Start, End: sg.End, Text: sg.Text, Source: sg.Source})
+	got, more := livealgo.LiveLines(toLiveSegments(l.Segments), from)
+	out := make([]liveLine, len(got))
+	for i, ln := range got {
+		out[i] = liveLine{N: ln.N, Start: ln.Start, End: ln.End, Text: ln.Text, Source: ln.Source}
 	}
-	return out, from+len(out) < len(l.Segments)
+	return out, more
 }
 
 // meetingLiveView is what …/live answers: the live log's count, the role in effect and the session being fed. With
@@ -360,6 +352,11 @@ type meetingLiveView struct {
 	// detail.meta), and the latest caption while the hub transcribes it (GET only, never in detail.meta).
 	Transcription *recordingwire.TranscriptionView `json:"transcription,omitempty"`
 	Interim       *liveInterim                     `json:"interim,omitempty"`
+	// CanSpeak is true only while a live server-hosted meeting bot has bidirectional speaking support active.
+	CanSpeak bool `json:"can_speak,omitempty"`
+	// SpeakUnavailable is why it cannot, while it cannot and its source says (#28501): the apps keep the attendance
+	// switch on Listener, disabled, with the reason.
+	SpeakUnavailable recordingwire.SpeakUnavailable `json:"speak_unavailable,omitempty"`
 }
 
 // only is v cut to parts (GET …/live?parts=asks,room): those of them it has, with their revisions.
@@ -377,6 +374,15 @@ func (v meetingLiveView) only(parts []string) map[string]any {
 			if v.Room != nil {
 				out[p] = v.Room
 			}
+			if v.Attendance != "" {
+				out["attendance"] = v.Attendance
+			}
+			if v.CanSpeak {
+				out["can_speak"] = true
+			}
+			if v.SpeakUnavailable != "" {
+				out["speak_unavailable"] = v.SpeakUnavailable
+			}
 		case recordingwire.PartPrivate:
 			if v.Private != nil {
 				out[p] = *v.Private
@@ -387,6 +393,8 @@ func (v meetingLiveView) only(parts []string) map[string]any {
 			}
 		case recordingwire.PartPhotos:
 			// Only its revision: the photos are read with GET …/photos.
+		case recordingwire.PartArtifacts:
+			// Only its revision: shared artifacts are read with GET …/artifacts.
 		case recordingwire.PartLines:
 			if v.Lines != nil { // only with ?from=
 				out[p] = *v.Lines
@@ -439,6 +447,11 @@ type attendeeView struct {
 // liveView is recording rec's live state l as …/live answers it; asks (nil: left out) are its questions.
 func (s *Recordings) liveView(ctx context.Context, l recordingwire.Live, rec recordingwire.Recording, asks []askView) meetingLiveView {
 	out := meetingLiveView{Next: len(l.Segments), Attendance: rec.AttendanceRole(), Fed: min(l.Fed, len(l.Segments))}
+	if asks != nil && !rec.Complete && rec.EndedAt == nil && !rec.Stopped() {
+		if run := s.hubRunOf(string(rec.ID)); run != nil {
+			out.CanSpeak, out.SpeakUnavailable = run.speakState()
+		}
+	}
 	if asks != nil {
 		out.Asks = &asks
 	}
@@ -499,7 +512,7 @@ func (s *Recordings) liveView(ctx context.Context, l recordingwire.Live, rec rec
 // as it is now (false when there is none); main says it is the main chat.
 func (s *Recordings) meetingAttendee(ctx context.Context, rec recordingwire.Recording) (ref recordingwire.SessionRef, main, ok bool) {
 	if a := rec.AttendingSession; a != nil {
-		return *a, s.isMainOn(ctx, a.MachineID, a.SessionID), true
+		return *a, s.h.IsMainOn(ctx, a.MachineID, a.SessionID), true
 	}
 	set := s.settings(ctx)
 	if set.Main == "" || set.MachineID == "" {

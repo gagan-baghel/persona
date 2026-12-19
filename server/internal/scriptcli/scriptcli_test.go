@@ -333,11 +333,13 @@ func TestNotifyUnsentReasons(t *testing.T) {
 
 func TestNotifyUsage(t *testing.T) {
 	for name, args := range map[string][]string{
-		"no title":      {},
-		"empty title":   {" "},
-		"three words":   {"a", "b", "c"},
-		"unknown flag":  {"a", "--loud"},
-		"strict, empty": {"--strict"},
+		"no title":         {},
+		"empty title":      {" "},
+		"three words":      {"a", "b", "c"},
+		"unknown flag":     {"a", "--loud"},
+		"strict, empty":    {"--strict"},
+		"bad push level":   {"a", "--push-level", "P9"},
+		"lower push level": {"a", "--push-level", "p0"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := &fake{reply: `{"sent":true}`}
@@ -348,5 +350,66 @@ func TestNotifyUsage(t *testing.T) {
 	}
 	if r := notify(&fake{}, "--help"); r.code != 0 || !strings.Contains(r.out, "usage: personad notify") {
 		t.Fatalf("help: %+v", r)
+	}
+}
+
+func TestNotifyDeploymentFailureUsesLocalSocketAndPrintsReceipt(t *testing.T) {
+	f := &fake{reply: `{"sent":true,"deployment_wake":"queued"}`}
+	r := notify(f, "Deployment failed", "Checks exited 1", "--strict", "--deployment-failure", `{"todo_id":"todo_deploy","batch":"b1","stage":"verify","log":"/tmp/deploy.log","fingerprint":"verify-1","summary":"Checks exited 1"}`)
+	if r.code != 0 || !strings.Contains(r.out, `"deployment_wake":"queued"`) {
+		t.Fatalf("result=%+v", r)
+	}
+	in := f.reqs[0]["input"].(map[string]any)
+	if in["deployment_failure"].(map[string]any)["todo_id"] != "todo_deploy" {
+		t.Fatalf("request=%v", in)
+	}
+	if r = notify(&fake{}, "failed", "--deployment-failure", "null"); r.code != ExitUsage {
+		t.Fatalf("null accepted: %+v", r)
+	}
+}
+
+func TestNotifyDeploymentFailureOldNodeCannotClaimWake(t *testing.T) {
+	f := &fake{reply: `{"sent":true}`}
+	r := notify(f, "failed", "--strict", "--deployment-failure", `{"todo_id":"todo_deploy"}`)
+	if r.code != ExitDenied || !strings.Contains(r.errOut, "deployment failure reporting is unavailable") {
+		t.Fatalf("old node: %+v", r)
+	}
+}
+
+func TestNotifyDeploymentOnlyConfirmsReportWithoutPhone(t *testing.T) {
+	f := &fake{reply: `{"sent":false,"deployment_wake":"duplicate"}`}
+	r := notify(f, "failed", "--strict", "--deployment-only", "--deployment-failure", `{"todo_id":"todo_deploy"}`)
+	if r.code != ExitOK {
+		t.Fatalf("report only: %+v", r)
+	}
+	if r = notify(&fake{}, "failed", "--deployment-only"); r.code != ExitUsage {
+		t.Fatalf("report only without report: %+v", r)
+	}
+}
+
+func TestNotifyPushLevelFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		args      []string
+		wantLevel string
+		wantError bool
+	}{
+		{"plain omits push_level", []string{"Build done"}, "", false},
+		{"explicit P0", []string{"Alert", "disk full", "--push-level", "P0"}, "P0", false},
+		{"error with explicit P1 override", []string{"Deploy failed", "--error", "--push-level", "P1"}, "P1", true},
+		{"explicit P2", []string{"Digest", "--push-level", "P2"}, "P2", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fake{reply: `{"sent":true}`}
+			if r := notify(f, tc.args...); r.code != ExitOK {
+				t.Fatalf("unexpected result: %+v", r)
+			}
+			in := input(t, f)
+			gotLevel, _ := in["push_level"].(string)
+			gotErr, _ := in["error"].(bool)
+			if gotLevel != tc.wantLevel || gotErr != tc.wantError {
+				t.Fatalf("input = %v, want push_level=%q error=%v", in, tc.wantLevel, tc.wantError)
+			}
+		})
 	}
 }

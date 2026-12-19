@@ -13,7 +13,7 @@ import Testing
             Issue.record("old Hub was accepted")
         } catch let error as APIError {
             #expect(error.code == "lark_hub_upgrade_required")
-            #expect(error.message.contains("升级 Hub"))
+            #expect(error.message.contains("升级 Persona 服务器"))
             #expect(!error.message.contains("not found"))
         }
         hub.on("GET", path, json: #"{"accountId":"123","configured":true,"locked":true,"unifiedPassword":false}"#)

@@ -15,6 +15,16 @@ import { resetReadiness } from "../../lib/readiness";
 import { getState } from "../../lib/store";
 import { ProviderWizard } from "./ProviderWizard";
 
+// #20877 gated the Connect step's automatic check on the Claude API risk
+// preview's readiness (a /launchers/api-risk round trip). These suites cover
+// the auth/tiers/headers state machines, not the risk warning; give the hook
+// its ready/no-warning state synchronously. The dedicated ClaudeAPIWarning
+// test covers the hook itself.
+vi.mock("./ClaudeAPIWarning", () => ({
+  useClaudeAPIWarning: () => ({ warning: "", ready: true, loaded: true }),
+  ClaudeAPIWarning: () => null,
+}));
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const OPUS = "claude-opus-5-5";

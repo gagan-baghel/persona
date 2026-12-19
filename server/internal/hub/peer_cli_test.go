@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -16,75 +17,62 @@ import (
 	"unicode"
 
 	"github.com/nwverse/persona/server/internal/clitext"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 )
 
-// silentHub is a loopback listener that takes connections and never answers (a stuck hub, or another program on
-// hub.json's port), with HOME's hub.json pointing at it. It returns the port.
 func silentHub(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var mu sync.Mutex
-	var conns []net.Conn
+	meshNoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
 		for {
-			c, err := ln.Accept()
+			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			mu.Lock()
-			conns = append(conns, c)
-			mu.Unlock()
+			context.AfterFunc(t.Context(), func() { _ = conn.Close() })
 		}
 	}()
-	t.Cleanup(func() {
-		ln.Close()
-		mu.Lock()
-		defer mu.Unlock()
-		for _, c := range conns {
-			c.Close()
-		}
-	})
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
 	peerCLIHubAt(t, port)
 	return port
 }
 
-// peerCLIHubAt is an empty HOME whose hub.json points the commands at the hub on 127.0.0.1:port.
+func servePeerCLI(t *testing.T, handler http.HandlerFunc) string {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(func() { srv.CloseClientConnections(); srv.Close() })
+	_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
+	meshNoError(t, err)
+	peerCLIHubAt(t, port)
+	return port
+}
+
 func peerCLIHubAt(t *testing.T, port string) {
 	t.Helper()
 	home := peerCLIHome(t)
-	if err := os.MkdirAll(filepath.Join(home, ".persona"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	hubJSON := `{"listen":"127.0.0.1:` + port + `","token":"t"}`
-	if err := os.WriteFile(filepath.Join(home, ".persona", "hub.json"), []byte(hubJSON), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	meshNoError(t, os.MkdirAll(filepath.Join(home, ".persona"), 0o700))
+	meshNoError(t, os.WriteFile(filepath.Join(home, ".persona", "hub.json"), []byte(`{"listen":"127.0.0.1:`+port+`","token":"t"}`), 0o600))
 }
 
-// peerCLIHome is an empty HOME for LoadConfig.
 func peerCLIHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("PERSONA_HOME", "")
 	t.Setenv("PERSONA_LISTEN", "")
 	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
+	t.Setenv("USERPROFILE", home)
 	return home
 }
 
-// within runs f and fails the test when it has not returned after limit.
 func within(t *testing.T, limit time.Duration, name string, f func() error) error {
 	t.Helper()
 	done := make(chan error, 1)
-	start := time.Now()
 	go func() { done <- f() }()
 	select {
 	case err := <-done:
-		t.Logf("%s returned after %s: %v", name, time.Since(start).Round(time.Millisecond), err)
 		return err
 	case <-time.After(limit):
 		t.Fatalf("%s still waits on a hub that never answers after %s", name, limit)
@@ -96,36 +84,29 @@ func within(t *testing.T, limit time.Duration, name string, f func() error) erro
 // context) ends them at once, and without it they end after adminCallLimit instead of waiting forever.
 func TestPeerCommandsOnAHubThatNeverAnswers(t *testing.T) {
 	port := silentHub(t)
-	commands := map[string]func(ctx context.Context) error{
-		"pair --peer": PairPeer,
-		"peer list": func(ctx context.Context) error {
-			return PeerCommand(ctx, []string{"list"}, strings.NewReader(""), io.Discard)
-		},
-		"peer center": func(ctx context.Context) error {
-			return PeerCommand(ctx, []string{"center", "--confirm"}, strings.NewReader(""), io.Discard)
-		},
-		"peer add -": func(ctx context.Context) error {
-			return PeerCommand(ctx, []string{"add", "-"}, strings.NewReader("persona://peer?code=x\n"), io.Discard)
-		},
+	setLimit := func(t *testing.T, d time.Duration) {
+		saved := adminCallLimit
+		adminCallLimit = d
+		t.Cleanup(func() { adminCallLimit = saved })
 	}
-	for name, run := range commands {
+	peer := func(input string, args ...string) func(context.Context) error {
+		return func(ctx context.Context) error { return PeerCommand(ctx, args, strings.NewReader(input), io.Discard) }
+	}
+	for name, run := range map[string]func(context.Context) error{
+		"pair --peer": PairPeer, "peer list": peer("", "list"), "peer center": peer("", "center", "--confirm"),
+		"peer add -": peer("persona://peer?code=x\n", "add", "-"),
+	} {
 		t.Run(name+" stopped", func(t *testing.T) {
-			saved := adminCallLimit
-			adminCallLimit = time.Minute
-			t.Cleanup(func() { adminCallLimit = saved })
+			setLimit(t, time.Minute)
 			ctx, cancel := context.WithCancel(context.Background())
 			time.AfterFunc(200*time.Millisecond, cancel)
-			err := within(t, 2*time.Second, name, func() error { return run(ctx) })
-			if !errors.Is(err, context.Canceled) {
+			if err := within(t, 2*time.Second, name, func() error { return run(ctx) }); !errors.Is(err, context.Canceled) {
 				t.Errorf("%s: %v, want context.Canceled", name, err)
 			}
 		})
 		t.Run(name+" out of time", func(t *testing.T) {
-			saved := adminCallLimit
-			adminCallLimit = 300 * time.Millisecond
-			t.Cleanup(func() { adminCallLimit = saved })
-			err := within(t, 3*time.Second, name, func() error { return run(context.Background()) })
-			if err == nil || !strings.Contains(err.Error(), "did not answer within") || !strings.Contains(err.Error(), port) {
+			setLimit(t, 300*time.Millisecond)
+			if err := within(t, 3*time.Second, name, func() error { return run(context.Background()) }); err == nil || !strings.Contains(err.Error(), "did not answer within") || !strings.Contains(err.Error(), port) {
 				t.Errorf("%s: %v, want the hub on port %s not answering", name, err, port)
 			}
 		})
@@ -139,7 +120,7 @@ func TestPeerListPrintsOtherHubsTextInert(t *testing.T) {
 	const hostile = `Office\u001b]0;pwned\u0007\r\nfake line`
 	var mu sync.Mutex
 	var accept string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	servePeerCLI(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		accept = r.Header.Get("Accept-Language")
 		mu.Unlock()
@@ -152,34 +133,25 @@ func TestPeerListPrintsOtherHubsTextInert(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
-	t.Cleanup(srv.Close)
-	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	peerCLIHubAt(t, port)
+	})
 	const name = "Office<ESC>]0;pwned<U+0007><U+000D><U+000A>fake line"
 	for _, tt := range []struct {
-		lang string // PERSONA_LANG: the terminal's language (#5520)
+		lang string
 		want []string
 	}{
-		{"zh-Hans", []string{"中心是「" + name + "」（h1，",
-			"h1<U+009B>2J  " + name + "  成员  连不上：dial<ESC>[31m<U+000A>failed  1 台电脑\n",
-			"局域网里发现：h2  " + name + "  https://192.0.2.6:18662<U+0007>\n"}},
-		{"en", []string{"The primary hub is “" + name + "” (h1, online, term 3).",
-			"h1<U+009B>2J  " + name + "  member  unreachable: dial<ESC>[31m<U+000A>failed  1 computer\n",
-			"Found on the local network: h2  " + name + "  https://192.0.2.6:18662<U+0007>\n"}},
+		{"zh-Hans", []string{"中心是「" + name + "」（h1，", "h1<U+009B>2J  " + name + "  成员  连不上：dial<ESC>[31m<U+000A>failed  1 台电脑\n", "局域网里发现：h2  " + name + "  https://192.0.2.6:18662<U+0007>\n"}},
+		{"en", []string{"The primary hub is “" + name + "” (h1, online, term 3).", "h1<U+009B>2J  " + name + "  member  unreachable: dial<ESC>[31m<U+000A>failed  1 computer\n", "Found on the local network: h2  " + name + "  https://192.0.2.6:18662<U+0007>\n"}},
 	} {
 		t.Run(tt.lang, func(t *testing.T) {
 			t.Setenv("PERSONA_LANG", tt.lang)
 			var out strings.Builder
-			if err := PeerCommand(context.Background(), []string{"list"}, strings.NewReader(""), &out); err != nil {
-				t.Fatal(err)
-			}
+			meshNoError(t, PeerCommand(context.Background(), []string{"list"}, strings.NewReader(""), &out))
 			got := out.String()
 			if strings.ContainsFunc(got, func(r rune) bool { return r != '\n' && unicode.Is(unicode.Cc, r) }) {
 				t.Errorf("raw control characters in %q", got)
 			}
 			if n := strings.Count(got, "\n"); n != 3 || strings.Contains(got, "\nfake line") {
-				t.Errorf("%d lines, want 3 (center, one peer, one discovered) and no injected line: %q", n, got)
+				t.Errorf("%d lines, want 3 and no injected line: %q", n, got)
 			}
 			for _, want := range tt.want {
 				if !strings.Contains(got, want) {
@@ -187,9 +159,10 @@ func TestPeerListPrintsOtherHubsTextInert(t *testing.T) {
 				}
 			}
 			mu.Lock()
-			defer mu.Unlock()
-			if accept != tt.lang {
-				t.Errorf("asked the hub for %q, want %q", accept, tt.lang)
+			gotAccept := accept
+			mu.Unlock()
+			if gotAccept != tt.lang {
+				t.Errorf("asked the hub for %q, want %q", gotAccept, tt.lang)
 			}
 		})
 	}
@@ -197,44 +170,32 @@ func TestPeerListPrintsOtherHubsTextInert(t *testing.T) {
 
 // `peer center` adds the --confirm hint by the hub's code, not by its text, so it still does in any language (#5520).
 func TestPeerCenterAsksForConfirmByCode(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	servePeerCLI(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusConflict)
+		body := `{"error":"Can’t reach that hub","code":"unreachable"}`
 		if strings.HasSuffix(r.URL.Path, "/h-confirm/center") {
-			io.WriteString(w, `{"error":"The current primary hub can’t be reached","code":"confirm_required"}`)
-		} else {
-			io.WriteString(w, `{"error":"Can’t reach that hub","code":"unreachable"}`)
+			body = `{"error":"The current primary hub can’t be reached","code":"confirm_required"}`
 		}
-	}))
-	t.Cleanup(srv.Close)
-	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	peerCLIHubAt(t, port)
+		io.WriteString(w, body)
+	})
 	t.Setenv("PERSONA_LANG", "en")
 	err := PeerCommand(context.Background(), []string{"center", "h-confirm"}, strings.NewReader(""), io.Discard)
-	if err == nil || err.Error() != "The hub answered 409: The current primary hub can’t be reached (add --confirm to go ahead)" {
-		t.Fatalf("confirm_required: %v", err)
-	}
 	var refused *adminCallError
-	if !errors.As(err, &refused) || refused.status != http.StatusConflict {
-		t.Fatalf("the hub's refusal is not kept: %#v", err)
+	if err == nil || err.Error() != "The hub answered 409: The current primary hub can’t be reached (add --confirm to go ahead)" || !errors.As(err, &refused) || refused.status != http.StatusConflict {
+		t.Fatalf("confirm_required: %v (%#v)", err, refused)
 	}
-	err = PeerCommand(context.Background(), []string{"center", "h-other"}, strings.NewReader(""), io.Discard)
-	if err == nil || strings.Contains(err.Error(), "--confirm") {
+	if err = PeerCommand(context.Background(), []string{"center", "h-other"}, strings.NewReader(""), io.Discard); err == nil || strings.Contains(err.Error(), "--confirm") {
 		t.Fatalf("unreachable: %v", err)
 	}
 }
-
-// `peer add -` waits for the code on stdin; Ctrl-C ends that wait too.
 func TestPeerAddStopsWaitingForStdin(t *testing.T) {
 	silentHub(t)
 	stdin, w := io.Pipe()
 	t.Cleanup(func() { w.Close() })
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(200*time.Millisecond, cancel)
-	err := within(t, 2*time.Second, "peer add -", func() error {
-		return PeerCommand(ctx, []string{"add", "-"}, stdin, io.Discard)
-	})
-	if !errors.Is(err, context.Canceled) {
+	if err := within(t, 2*time.Second, "peer add -", func() error { return PeerCommand(ctx, []string{"add", "-"}, stdin, io.Discard) }); !errors.Is(err, context.Canceled) {
 		t.Errorf("peer add -: %v, want context.Canceled", err)
 	}
 }
@@ -246,29 +207,11 @@ func TestPeerArguments(t *testing.T) {
 		args []string
 		ok   bool
 	}{
-		{args: nil},
-		{args: []string{"bogus"}},
-		{args: []string{"list"}, ok: true},
-		{args: []string{"list", "x"}},
-		{args: []string{"list", "--all"}},
-		{args: []string{"add"}},
-		{args: []string{"add", "persona://peer?code=x"}, ok: true},
-		{args: []string{"add", "-"}, ok: true},
-		{args: []string{"add", "a", "b"}},
-		{args: []string{"add", "--code"}},
-		{args: []string{"remove"}},
-		{args: []string{"remove", "hub-abc123"}, ok: true},
-		{args: []string{"remove", "hub-abc123", "hub-def456"}},
-		{args: []string{"remove", "--force"}},
-		{args: []string{"center"}, ok: true},
-		{args: []string{"center", "--confirm"}, ok: true},
-		{args: []string{"center", "hub-abc123"}, ok: true},
-		{args: []string{"center", "--confirm", "hub-abc123"}, ok: true},
-		{args: []string{"center", "hub-abc123", "--confirm"}, ok: true},
-		{args: []string{"center", "a", "b"}},
-		{args: []string{"center", "--bogus"}},
-		{args: []string{"center", "-confirm"}},
-		{args: []string{"center", "hub-abc123", "--yes"}},
+		{nil, false}, {[]string{"bogus"}, false}, {[]string{"list"}, true}, {[]string{"list", "x"}, false}, {[]string{"list", "--all"}, false},
+		{[]string{"add"}, false}, {[]string{"add", "persona://peer?code=x"}, true}, {[]string{"add", "-"}, true}, {[]string{"add", "a", "b"}, false}, {[]string{"add", "--code"}, false},
+		{[]string{"remove"}, false}, {[]string{"remove", "hub-abc123"}, true}, {[]string{"remove", "hub-abc123", "hub-def456"}, false}, {[]string{"remove", "--force"}, false},
+		{[]string{"center"}, true}, {[]string{"center", "--confirm"}, true}, {[]string{"center", "hub-abc123"}, true}, {[]string{"center", "--confirm", "hub-abc123"}, true},
+		{[]string{"center", "hub-abc123", "--confirm"}, true}, {[]string{"center", "a", "b"}, false}, {[]string{"center", "--bogus"}, false}, {[]string{"center", "-confirm"}, false}, {[]string{"center", "hub-abc123", "--yes"}, false},
 	} {
 		err := checkPeerArgs(tc.args)
 		var ue clitext.UsageError
@@ -279,11 +222,9 @@ func TestPeerArguments(t *testing.T) {
 			t.Errorf("peer %q: %v, want a usage mistake", tc.args, err)
 		}
 	}
-
 	home := peerCLIHome(t)
-	err := PeerCommand(context.Background(), []string{"center", "a", "b"}, strings.NewReader(""), io.Discard)
 	var ue clitext.UsageError
-	if !errors.As(err, &ue) {
+	if err := PeerCommand(context.Background(), []string{"center", "a", "b"}, strings.NewReader(""), io.Discard); !errors.As(err, &ue) {
 		t.Fatalf("peer center a b: %v, want a usage mistake", err)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".persona", "hub.json")); !os.IsNotExist(err) {
@@ -291,20 +232,59 @@ func TestPeerArguments(t *testing.T) {
 	}
 }
 
-// Help asked for anywhere in a peer command (-h, --help, or help as the command) prints the usage on out and is no
-// mistake (exit 0), before reading or creating hub.json; `personad hub pair -h` and `persona-hub hub -h` do the same.
 func TestPeerHelp(t *testing.T) {
 	home := peerCLIHome(t)
 	for _, args := range [][]string{{"-h"}, {"--help"}, {"help"}, {"list", "-h"}, {"add", "--help"}, {"center", "hub-abc123", "-h"}} {
 		var out strings.Builder
-		if err := PeerCommand(context.Background(), args, strings.NewReader(""), &out); err != nil {
-			t.Errorf("peer %q: %v, want the usage and no error", args, err)
-		}
-		if want := clitext.Named(peerUsage) + "\n"; out.String() != want {
-			t.Errorf("peer %q printed %q, want %q", args, out.String(), want)
+		if err := PeerCommand(context.Background(), args, strings.NewReader(""), &out); err != nil || out.String() != clitext.Named(peerUsage)+"\n" {
+			t.Errorf("peer %q: err=%v out=%q", args, err, out.String())
 		}
 	}
 	if _, err := os.Stat(filepath.Join(home, ".persona", "hub.json")); !os.IsNotExist(err) {
 		t.Errorf("peer help touched hub.json: %v", err)
+	}
+}
+
+func TestPeerListAndAdminSplitFoldedAndDerived(t *testing.T) {
+	h := newTestHub(t)
+	h.mesh.peers = map[string]db.Peer{"hub-m": {HubID: "hub-m", Name: "Member"}, "hub-f": {HubID: "hub-f", Name: "Folded"}}
+	h.mesh.records = map[string]*hubRecord{
+		"hub-m": {HubID: "hub-m", Name: "Member", Machines: []recMachine{{ID: "shared"}, {ID: "relayed"}}},
+		"hub-f": {HubID: "hub-f", Name: "Folded", Machines: []recMachine{{ID: "only-direct"}}},
+	}
+	direct := newMachine(h, MachineConfig{ID: "shared", Kind: "link"})
+	direct.paths = []devicewire.PathInfo{{Via: "link", HubID: "center", ID: "shared", OK: true, Active: true}, {Via: viaHub, HubID: "hub-m", ID: "shared", OK: true}, {Via: viaHub, HubID: "hub-f", ID: "only-direct", OK: true}}
+	derived := newMachine(h, MachineConfig{ID: "relayed", Kind: viaHub})
+	derived.derived, derived.paths = true, []devicewire.PathInfo{{Via: viaHub, HubID: "hub-m", ID: "relayed", OK: true, Active: true}}
+	h.machines, h.byID = []*Machine{direct, derived}, map[string]*Machine{"shared": direct, "relayed": derived}
+
+	mux := http.NewServeMux()
+	h.registerPeerAdmin(mux)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/peers", nil))
+	var resp struct {
+		Peers []peerItem `json:"peers"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || len(resp.Peers) != 2 ||
+		resp.Peers[0].Machines != 1 || resp.Peers[0].MachinesDirect != 1 || resp.Peers[0].MachinesRelayed != 0 ||
+		resp.Peers[1].Machines != 2 || resp.Peers[1].MachinesDirect != 1 || resp.Peers[1].MachinesRelayed != 1 {
+		t.Fatalf("GET /api/v1/admin/peers (%d): %s", rec.Code, rec.Body.String())
+	}
+	servePeerCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/admin/cli/peers" {
+			_, _ = w.Write(rec.Body.Bytes())
+		} else if r.URL.Path == "/api/v1/admin/cli/mesh" {
+			io.WriteString(w, `{"role":"center","term":2,"center":{"hub_id":"center","name":"Center","online":true}}`)
+		} else {
+			http.NotFound(w, r)
+		}
+	})
+	t.Setenv("PERSONA_LANG", "en")
+	var out strings.Builder
+	meshNoError(t, PeerCommand(context.Background(), []string{"list"}, strings.NewReader(""), &out))
+	for _, want := range []string{"1 computer, reached directly here\n", "2 computers (1 relayed, 1 reached directly here)\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, out.String())
+		}
 	}
 }

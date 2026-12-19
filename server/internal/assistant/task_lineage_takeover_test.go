@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -157,7 +159,7 @@ func TestAgentSendAfterCloseStartsAnIndependentBrief(t *testing.T) {
 }
 
 type failingTakeoverAgentStore struct {
-	*db.DB
+	DB          *db.DB
 	fail        atomic.Bool
 	failUnlink  atomic.Bool
 	onFail      func()
@@ -196,10 +198,9 @@ func (s *failingTakeoverAgentStore) LinkTaskBriefTodo(ctx context.Context, link 
 
 // failingPendingBriefStore holds a scope's durable write open until the test releases its failure.
 type failingPendingBriefStore struct {
-	*db.DB
-	arm     atomic.Bool
-	entered chan struct{}
-	release chan struct{}
+	DB               *db.DB
+	arm              atomic.Bool
+	entered, release chan struct{}
 }
 
 func (s *failingPendingBriefStore) PutTaskBriefState(ctx context.Context, id string, state json.RawMessage, at time.Time) (bool, error) {
@@ -214,7 +215,7 @@ func (s *failingPendingBriefStore) PutTaskBriefState(ctx context.Context, id str
 // outOfOrderBriefStore holds the first armed durable write while the second one completes, exposing whether changeBrief
 // allows an older writer to overwrite a newer committed state.
 type outOfOrderBriefStore struct {
-	*db.DB
+	DB      *db.DB
 	arm     atomic.Bool
 	calls   atomic.Int32
 	first   chan struct{}
@@ -238,7 +239,7 @@ func (s *outOfOrderBriefStore) PutTaskBriefState(ctx context.Context, id string,
 // A continuation whose Agent cannot be linked is closed, but it must not remain in the closed task's durable lineage.
 func TestFailedTakeoverAgentLinkRollsBackLineage(t *testing.T) {
 	st := &failingTakeoverAgentStore{DB: todoTestDB(t)}
-	s, f, old := newSupervisedServiceOn(t, st)
+	s, f, old := newSupervisedServiceOn(t, overrideDB(st.DB, st))
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	raw, _ := json.Marshal(map[string]any{"todo_id": old.ID, "verdict": "accepted", "note": "Spec 已验收", "checks": completeReviewChecks(todoNow(s, old.ID))})
 	if _, err := s.runTool(context.Background(), "server", "conv1", "task_review", raw); err != nil {
@@ -274,7 +275,7 @@ func TestFailedTakeoverAgentLinkRollsBackLineage(t *testing.T) {
 			t.Fatalf("failed takeover stayed on the previous task's brief: %+v", todo)
 		}
 	}
-	_, links, err := st.ListTaskBriefs(context.Background())
+	_, links, err := st.DB.ListTaskBriefs(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +293,7 @@ func TestFailedTakeoverAgentLinkRollsBackLineage(t *testing.T) {
 // Caller cancellation during the Agent link must not stop the aborted continuation's own cleanup on real Postgres.
 func TestCancelledTakeoverStillClosesItsCard(t *testing.T) {
 	st := &failingTakeoverAgentStore{DB: todoTestDB(t)}
-	s, f, old := newSupervisedServiceOn(t, st)
+	s, f, old := newSupervisedServiceOn(t, overrideDB(st.DB, st))
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	raw, _ := json.Marshal(map[string]any{"todo_id": old.ID, "verdict": "accepted", "note": "Spec 已验收", "checks": completeReviewChecks(todoNow(s, old.ID))})
 	if _, err := s.runTool(context.Background(), "server", "conv1", "task_review", raw); err != nil {
@@ -322,94 +323,62 @@ func TestCancelledTakeoverStillClosesItsCard(t *testing.T) {
 	}
 }
 
-// A failed takeover rolls back every open ledger its scope change touched on the shared brief, not only the brief's log.
+// A failed takeover rolls back every open ledger its scope change touched on the shared brief, not only the brief's
+// log; a legitimate sibling scope committed while the failed takeover is being cleaned up is not the takeover's to roll
+// back.
 func TestFailedTakeoverRestoresSiblingLedger(t *testing.T) {
-	st := &failingTakeoverAgentStore{DB: todoTestDB(t)}
-	s, f, old := newSupervisedServiceOn(t, st)
-	agentTurn(s, f, proto.StatusWorking, "", 0)
-	raw, _ := json.Marshal(map[string]any{"todo_id": old.ID, "verdict": "accepted", "note": "Spec 已验收", "checks": completeReviewChecks(todoNow(s, old.ID))})
-	if _, err := s.runTool(context.Background(), "server", "conv1", "task_review", raw); err != nil {
-		t.Fatal(err)
-	}
-	brief, ok := s.briefOfTodo(old.ID)
-	if !ok {
-		t.Fatal("closed task has no brief")
-	}
-	sibling, err := s.createTodo(context.Background(), "Open sibling on the same brief", "", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.superviseTodo(context.Background(), sibling.ID, "conv1", brief.Criteria, brief.ExpectNow); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.linkTaskBrief(context.Background(), brief.ID, sibling.ID, "", ""); err != nil {
-		t.Fatal(err)
-	}
-	machine, ok := s.device(context.Background(), "box")
-	if !ok {
-		t.Fatal("task machine is missing")
-	}
-	agent, ok := s.session(context.Background(), "box", "s1")
-	if !ok {
-		t.Fatal("task agent is missing")
-	}
-	st.fail.Store(true)
-	if _, made, err := s.adoptAgent(context.Background(), "conv1", machine, agent, "接手实现", "", "换 Agent 接手实现", []string{"criterion from a failed takeover"}, 7, true); err == nil || made {
-		t.Fatalf("adopt with a failed Agent link: made %v, err %v", made, err)
-	}
-	got := todoNow(s, sibling.ID).Supervision
-	if got == nil || !slices.Equal(got.DoneWhen, brief.Criteria) || got.ExpectMinutes != brief.ExpectNow {
-		t.Fatalf("failed takeover left its scope on the sibling ledger: %+v, want criteria %v and %d minutes", got, brief.Criteria, brief.ExpectNow)
-	}
-}
-
-// A legitimate sibling scope committed while the failed takeover is being cleaned up is not the takeover's to roll back.
-func TestFailedTakeoverPreservesConcurrentSiblingScope(t *testing.T) {
-	st := &failingTakeoverAgentStore{DB: todoTestDB(t)}
-	s, f, old := newSupervisedServiceOn(t, st)
-	agentTurn(s, f, proto.StatusWorking, "", 0)
-	raw, _ := json.Marshal(map[string]any{"todo_id": old.ID, "verdict": "accepted", "note": "Spec 已验收", "checks": completeReviewChecks(todoNow(s, old.ID))})
-	if _, err := s.runTool(context.Background(), "server", "conv1", "task_review", raw); err != nil {
-		t.Fatal(err)
-	}
-	brief, ok := s.briefOfTodo(old.ID)
-	if !ok {
-		t.Fatal("closed task has no brief")
-	}
-	sibling, err := s.createTodo(context.Background(), "Open sibling on the same brief", "", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.superviseTodo(context.Background(), sibling.ID, "conv1", brief.Criteria, brief.ExpectNow); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.linkTaskBrief(context.Background(), brief.ID, sibling.ID, "", ""); err != nil {
-		t.Fatal(err)
-	}
-	machine, ok := s.device(context.Background(), "box")
-	if !ok {
-		t.Fatal("task machine is missing")
-	}
-	agent, ok := s.session(context.Background(), "box", "s1")
-	if !ok {
-		t.Fatal("task agent is missing")
-	}
-	concurrent := []string{"legitimate concurrent criterion"}
-	st.onFail = func() {
-		if _, err := s.rescope(context.Background(), sibling, "conv1", "conv1", "concurrent_test_scope", concurrent, 11); err != nil {
-			t.Errorf("concurrent sibling scope: %v", err)
-		}
-	}
-	st.fail.Store(true)
-	if _, made, err := s.adoptAgent(context.Background(), "conv1", machine, agent, "接手实现", "", "换 Agent 接手实现", []string{"criterion from a failed takeover"}, 7, true); err == nil || made {
-		t.Fatalf("adopt with a failed Agent link: made %v, err %v", made, err)
-	}
-	got := todoNow(s, sibling.ID).Supervision
-	if got == nil || !slices.Equal(got.DoneWhen, concurrent) || got.ExpectMinutes != 11 {
-		t.Fatalf("failed takeover rolled back a concurrent legitimate scope: %+v", got)
-	}
-	if after, ok := s.briefOfTodo(sibling.ID); !ok || !slices.Equal(after.Criteria, concurrent) || after.ExpectNow != 11 {
-		t.Fatalf("brief and sibling ledger diverged after concurrent scope: brief %+v, ledger %+v", after, got)
+	for _, concurrent := range [][]string{nil, {"legitimate concurrent criterion"}} {
+		t.Run(map[bool]string{false: "alone", true: "concurrent scope"}[concurrent != nil], func(t *testing.T) {
+			st := &failingTakeoverAgentStore{DB: todoTestDB(t)}
+			s, f, old := newSupervisedServiceOn(t, overrideDB(st.DB, st))
+			agentTurn(s, f, proto.StatusWorking, "", 0)
+			raw, _ := json.Marshal(map[string]any{"todo_id": old.ID, "verdict": "accepted", "note": "Spec 已验收", "checks": completeReviewChecks(todoNow(s, old.ID))})
+			if _, err := s.runTool(context.Background(), "server", "conv1", "task_review", raw); err != nil {
+				t.Fatal(err)
+			}
+			brief, ok := s.briefOfTodo(old.ID)
+			if !ok {
+				t.Fatal("closed task has no brief")
+			}
+			sibling, err := s.createTodo(context.Background(), "Open sibling on the same brief", "", "conv1", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.superviseTodo(context.Background(), sibling.ID, "conv1", brief.Criteria, brief.ExpectNow); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.linkTaskBrief(context.Background(), brief.ID, sibling.ID, "", ""); err != nil {
+				t.Fatal(err)
+			}
+			machine, ok := s.device(context.Background(), "box")
+			if !ok {
+				t.Fatal("task machine is missing")
+			}
+			agent, ok := s.session(context.Background(), "box", "s1")
+			if !ok {
+				t.Fatal("task agent is missing")
+			}
+			wantCriteria, wantMinutes := brief.Criteria, brief.ExpectNow
+			if concurrent != nil {
+				wantCriteria, wantMinutes = concurrent, 11
+				st.onFail = func() {
+					if _, err := s.rescope(context.Background(), sibling, "conv1", "conv1", "concurrent_test_scope", concurrent, 11); err != nil {
+						t.Errorf("concurrent sibling scope: %v", err)
+					}
+				}
+			}
+			st.fail.Store(true)
+			if _, made, err := s.adoptAgent(context.Background(), "conv1", machine, agent, "接手实现", "", "换 Agent 接手实现", []string{"criterion from a failed takeover"}, 7, true); err == nil || made {
+				t.Fatalf("adopt with a failed Agent link: made %v, err %v", made, err)
+			}
+			got := todoNow(s, sibling.ID).Supervision
+			if got == nil || !slices.Equal(got.DoneWhen, wantCriteria) || got.ExpectMinutes != wantMinutes {
+				t.Fatalf("failed takeover left the wrong scope on the sibling ledger: %+v, want criteria %v and %d minutes", got, wantCriteria, wantMinutes)
+			}
+			if after, ok := s.briefOfTodo(sibling.ID); concurrent != nil && (!ok || !slices.Equal(after.Criteria, concurrent) || after.ExpectNow != 11) {
+				t.Fatalf("brief and sibling ledger diverged after concurrent scope: brief %+v, ledger %+v", after, got)
+			}
+		})
 	}
 }
 
@@ -479,7 +448,7 @@ func TestFailedTakeoverDoesNotOwnConcurrentScopeInAfterSnapshot(t *testing.T) {
 // A concurrent review is preserved, but it does not entitle the failed takeover's criteria to stay on the sibling.
 func TestFailedTakeoverRestoresCriteriaAcrossConcurrentReview(t *testing.T) {
 	s, failed, sibling, brief, rollback := continuationRollbackFixture(t)
-	reviewTask(t, s, sibling.ID, map[string]any{"verdict": "needs_user", "reason": "Choose the rollout", "recommend": "Option A"})
+	reviewTask(t, s, sibling.ID, map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "verdict": "needs_user", "reason": "Choose the rollout", "recommend": "Option A"})
 	s.dropContinuation(context.Background(), failed.ID, rollback, errors.New("injected Agent link failure"))
 	got := todoNow(s, sibling.ID).Supervision
 	if got == nil || !slices.Equal(got.DoneWhen, brief.Criteria) || got.ExpectMinutes != brief.ExpectNow {
@@ -584,7 +553,7 @@ func TestFailedTakeoverRemovesOnlyItsOwnScopeEvent(t *testing.T) {
 func TestFailedTakeoverRestoresLedgersWhenUnlinkFails(t *testing.T) {
 	st := &failingTakeoverAgentStore{DB: todoTestDB(t)}
 	st.failUnlink.Store(true)
-	s, failed, sibling, brief, rollback := continuationRollbackFixtureOn(t, st)
+	s, failed, sibling, brief, rollback := continuationRollbackFixtureOn(t, overrideDB(st.DB, st))
 	s.dropContinuation(context.Background(), failed.ID, rollback, errors.New("injected Agent link failure"))
 	if _, ok := s.briefOfTodo(failed.ID); !ok {
 		t.Fatal("the injected unlink failure did not leave the continuation link in place")
@@ -604,25 +573,40 @@ func mustBriefOfTodo(t *testing.T, s *Service, id string) TaskBrief {
 	return brief
 }
 
-// Starting a new supervision round clears acceptance without changing Round or Reviews at round zero. Rollback must not
-// mistake that independent transition for the failed scope's own state reset.
-func TestFailedTakeoverPreservesConcurrentSupervisionRound(t *testing.T) {
-	st := &failingTakeoverAgentStore{DB: todoTestDB(t)}
-	s, old, failed, sibling, _ := continuationRollbackSetup(t, st)
-	if _, _, err := s.updateSupervision(context.Background(), sibling.ID, func(v *Supervision) bool {
-		v.State = reviewAccepted
-		return true
-	}); err != nil {
-		t.Fatal(err)
-	}
-	st.onBriefLink = func() { s.startSupervisionRound(context.Background(), sibling.ID) }
-	_, rollback, err := s.continueBriefFor(context.Background(), "conv1", "conv1", old, failed, "test rollback", []string{"criterion from a failed takeover"}, 7)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.dropContinuation(context.Background(), failed.ID, rollback, errors.New("injected Agent link failure"))
-	if got := todoNow(s, sibling.ID).Supervision; got == nil || got.State == reviewAccepted {
-		t.Fatalf("rollback restored acceptance over a concurrent supervision round: %+v", got)
+// A new supervision round clears acceptance: started during the failed scope change (without changing Round or Reviews
+// at round zero), or after the failed scope already cleared acceptance (its epoch must still advance though
+// startSupervisionRound has no further Supervision field to change). Rollback must not take it for the failed scope's
+// own state reset and restore the acceptance.
+func TestFailedTakeoverPreservesALaterSupervisionRound(t *testing.T) {
+	for _, during := range []bool{true, false} {
+		t.Run(map[bool]string{true: "during the scope change", false: "after the scope reset"}[during], func(t *testing.T) {
+			st := &failingTakeoverAgentStore{DB: todoTestDB(t)}
+			var store Store = st.DB
+			if during {
+				store = overrideDB(st.DB, st)
+			}
+			s, old, failed, sibling, _ := continuationRollbackSetup(t, store)
+			if _, _, err := s.updateSupervision(context.Background(), sibling.ID, func(v *Supervision) bool {
+				v.State = reviewAccepted
+				return true
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if during {
+				st.onBriefLink = func() { s.startSupervisionRound(context.Background(), sibling.ID) }
+			}
+			_, rollback, err := s.continueBriefFor(context.Background(), "conv1", "conv1", old, failed, "test rollback", []string{"criterion from a failed takeover"}, 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !during {
+				s.startSupervisionRound(context.Background(), sibling.ID)
+			}
+			s.dropContinuation(context.Background(), failed.ID, rollback, errors.New("injected Agent link failure"))
+			if got := todoNow(s, sibling.ID).Supervision; got == nil || got.State == reviewAccepted {
+				t.Fatalf("rollback restored acceptance over a later supervision round: %+v", got)
+			}
+		})
 	}
 }
 
@@ -637,7 +621,7 @@ func TestFailedTakeoverWaitsForBriefCommitToSettle(t *testing.T) {
 			close(st.release)
 		}
 	}()
-	s, failed, sibling, brief, rollback := continuationRollbackFixtureOn(t, st)
+	s, failed, sibling, brief, rollback := continuationRollbackFixtureOn(t, overrideDB(st.DB, st))
 	// Establish the post-unlink stage explicitly. The second unlink below is idempotent and does not need the brief
 	// write lock, so the pending scope is the only writer and the test cannot deadlock its own fault injection.
 	if err := s.unlinkTaskBrief(context.Background(), failed.ID, rollback.eventID); err != nil {
@@ -679,27 +663,6 @@ func TestFailedTakeoverWaitsForBriefCommitToSettle(t *testing.T) {
 	}
 }
 
-// A new round started after the failed scope already cleared acceptance is still a new round. Its epoch must advance
-// even though startSupervisionRound has no further Supervision field to change.
-func TestFailedTakeoverPreservesRoundStartedAfterScopeReset(t *testing.T) {
-	s, old, failed, sibling, _ := continuationRollbackSetup(t, todoTestDB(t))
-	if _, _, err := s.updateSupervision(context.Background(), sibling.ID, func(v *Supervision) bool {
-		v.State = reviewAccepted
-		return true
-	}); err != nil {
-		t.Fatal(err)
-	}
-	_, rollback, err := s.continueBriefFor(context.Background(), "conv1", "conv1", old, failed, "test rollback", []string{"criterion from a failed takeover"}, 7)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.startSupervisionRound(context.Background(), sibling.ID)
-	s.dropContinuation(context.Background(), failed.ID, rollback, errors.New("injected Agent link failure"))
-	if got := todoNow(s, sibling.ID).Supervision; got == nil || got.State == reviewAccepted {
-		t.Fatalf("rollback restored acceptance over a round started after the scope reset: %+v", got)
-	}
-}
-
 // The durable write is part of a brief state's ordered transition, not something an older concurrent writer may finish
 // after a newer one. The last committed memory and Postgres state must both be the second scope.
 func TestBriefWritesSerializeDurableCommitOrder(t *testing.T) {
@@ -711,7 +674,7 @@ func TestBriefWritesSerializeDurableCommitOrder(t *testing.T) {
 			close(st.release)
 		}
 	}()
-	s, _, old := newSupervisedServiceOn(t, st)
+	s, _, old := newSupervisedServiceOn(t, overrideDB(st.DB, st))
 	brief := mustBriefOfTodo(t, s, old.ID)
 	st.arm.Store(true)
 	firstDone := make(chan struct{})
@@ -747,7 +710,7 @@ func TestBriefWritesSerializeDurableCommitOrder(t *testing.T) {
 	close(st.release)
 	<-firstDone
 	<-secondDone
-	rows, _, err := st.ListTaskBriefs(context.Background())
+	rows, _, err := st.DB.ListTaskBriefs(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -828,7 +791,10 @@ func TestFailedEstimateOnlyTakeoverRollsBack(t *testing.T) {
 		open func(t *testing.T) Store
 	}{
 		{"memory", func(*testing.T) Store { return nil }},
-		{"store", func(t *testing.T) Store { return &failingTakeoverAgentStore{DB: todoTestDB(t)} }},
+		{"store", func(t *testing.T) Store {
+			st := &failingTakeoverAgentStore{DB: todoTestDB(t)}
+			return overrideDB(st.DB, st)
+		}},
 	} {
 		t.Run(store.name, func(t *testing.T) {
 			s, old, failed, sibling, brief := continuationRollbackSetup(t, store.open(t))

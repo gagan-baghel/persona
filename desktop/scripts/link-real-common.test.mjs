@@ -13,6 +13,7 @@ import {
   redactPaths,
   readProvenance,
   receiptVerdict,
+  renameReplacing,
   runCaptured,
   sanitize,
   sanitizeJSON,
@@ -524,4 +525,88 @@ test("a redaction or provenance failure cannot leave a previous successful verdi
   assert.match(text, /final privacy verification failed for <run>\/result.json/);
   await assertSensitiveTextAbsent([file], [root, PAIR_INPUT]);
   succeed();
+});
+
+test("sanitize redacts fragment tokens, lowercase bearer, compound *_TOKEN assignments, and keeps valid UTF-16 on truncation", async t => {
+  const { root, succeed } = await temporary(t, "concurrent.json", "dir-target");
+  const frag = sanitize("https://hub.example/#token=frag-secret&fp=pin-secret", root);
+  assert.equal(frag.includes("frag-secret"), false);
+  assert.equal(frag.includes("pin-secret"), false);
+  assert.equal(sanitize("Authorization: bearer lower-secret", root), "Authorization: Bearer <redacted>");
+  assert.equal(sanitize("PERSONA_HUB_TOKEN=hub-secret", root), "PERSONA_HUB_TOKEN=<redacted>");
+
+  const markerLen = "\n<evidence truncated after sanitization>".length;
+  const cutAt = 128 * 1024 - markerLen;
+  // Place a 2-unit emoji ("😀") so its high surrogate sits directly before cutAt.
+  const straddling = `${"a".repeat(cutAt - 1)}😀${"b".repeat(64)}`;
+  const truncated = sanitize(straddling, root);
+  assert.equal(truncated.length <= 128 * 1024, true);
+  assert.equal(truncated.isWellFormed(), true);
+
+  const file = join(root, "concurrent.json");
+  await Promise.all(Array.from({ length: 8 }, (_, n) => atomicWriteJSON(file, { n })));
+  const finalValue = JSON.parse(await readFile(file, "utf8"));
+  assert.equal(typeof finalValue.n, "number");
+
+  const dirTarget = join(root, "dir-target");
+  await writeFile(join(root, ".keep"), "");
+  await unlink(join(root, ".keep"));
+  await import("node:fs/promises").then(({ mkdir }) => mkdir(dirTarget));
+  await assert.rejects(atomicWriteJSON(dirTarget, { bad: true }));
+  const entries = await readdir(root);
+  assert.equal(entries.some(name => name.endsWith(".tmp")), false);
+  succeed();
+});
+
+// A rename onto a file another writer is replacing fails on Windows with EPERM / EACCES / EBUSY (#20567).
+function renameFakes({ failures, code = "EPERM", directory = false, system = "win32" }) {
+  const calls = [];
+  const waits = [];
+  let clock = 0;
+  return {
+    calls,
+    waits,
+    options: {
+      system,
+      move: async (from, to) => {
+        calls.push([from, to]);
+        if (calls.length <= failures) throw Object.assign(new Error(`${code}: rename`), { code });
+      },
+      look: async () => ({ isDirectory: () => directory }),
+      wait: async ms => {
+        waits.push(ms);
+        clock += ms;
+      },
+      now: () => clock,
+      limitMs: 300,
+    },
+  };
+}
+
+test("renameReplacing retries a busy target on Windows until the rename goes through", async () => {
+  for (const code of ["EPERM", "EACCES", "EBUSY"]) {
+    const fake = renameFakes({ failures: 3, code });
+    await renameReplacing("a.tmp", "a.json", fake.options);
+    assert.equal(fake.calls.length, 4, code);
+    assert.deepEqual(fake.waits, [5, 10, 20], code);
+  }
+});
+
+test("renameReplacing gives up at its deadline with the rename's own error", async () => {
+  const fake = renameFakes({ failures: Infinity });
+  await assert.rejects(renameReplacing("a.tmp", "a.json", fake.options), { code: "EPERM" });
+  assert.equal(fake.waits.reduce((sum, ms) => sum + ms, 0) >= 300, true);
+  assert.equal(fake.waits.every(ms => ms <= 100), true);
+});
+
+test("renameReplacing fails at once on a directory target, another error, or another system", async () => {
+  for (const [label, fake] of [
+    ["directory", renameFakes({ failures: 1, directory: true })],
+    ["missing source", renameFakes({ failures: 1, code: "ENOENT" })],
+    ["linux", renameFakes({ failures: 1, system: "linux" })],
+  ]) {
+    await assert.rejects(renameReplacing("a.tmp", "a.json", fake.options), label);
+    assert.equal(fake.calls.length, 1, label);
+    assert.deepEqual(fake.waits, [], label);
+  }
 });

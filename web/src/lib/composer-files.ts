@@ -3,12 +3,13 @@
 // it as a `<persona-file kind="file">` tag after what was typed. Nothing goes into the text. Kept per draft key outside
 // the composer, so an upload goes on when the box shows another conversation or closes, and a failed one stays to try
 // again or remove.
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { ApiError, credentialOwner, errorText, onCredentialChange } from "./api";
 import { conversationDeletionScope, conversationKeyDeleted, onConversationDeleted } from "./conversation-deleted";
 import { FILE_RE } from "./compatibility";
 import { getState } from "./store";
 import type { AttachedFile } from "./turns";
+import { MountReferences } from "./mount-references";
 import { t } from "../i18n";
 import { toast } from "../ui/atoms";
 
@@ -18,6 +19,9 @@ export const MAX_FILES = 10;
 export const TOGETHER = 3;
 /** What the hub takes in one chat upload (proto.MaxUploadBytes). */
 export const MAX_FILE_BYTES = 200 * 1024 * 1024;
+/** Failed uploads stay retryable in their draft, but unmounted ones must not retain arbitrary File objects forever. */
+const MAX_FAILED_JOBS = 40;
+const MAX_FAILED_JOB_BYTES = 256 * 1024 * 1024;
 
 export interface ComposerFile {
   id: string;
@@ -27,6 +31,8 @@ export interface ComposerFile {
   state: "waiting" | "uploading" | "ready" | "failed";
   /** Why it did not get there (failed). */
   error?: string;
+  /** The retained error tile has no Blob; the retry action must ask the user to choose the file again. */
+  needsFile?: boolean;
   /** Set once it is on the machine: what the message carries. */
   file?: AttachedFile;
 }
@@ -35,7 +41,7 @@ interface Job {
   key: string;
   owner: string;
   mid: string;
-  blob: File;
+  blob?: File;
   dest?: string;
   ctl?: AbortController;
 }
@@ -43,8 +49,13 @@ interface Job {
 const lists = new Map<string, ComposerFile[]>();
 const jobs = new Map<string, Job>();
 const owners = new Map<string, string>();
-const currentOwner = () => JSON.stringify([typeof localStorage === "undefined" ? "" : credentialOwner(), conversationDeletionScope()]);
+const currentOwner = () => {
+  let owner = "";
+  try { owner = typeof localStorage === "undefined" ? "" : credentialOwner(); } catch { owner = ""; }
+  return JSON.stringify([owner, conversationDeletionScope()]);
+};
 const listeners = new Set<() => void>();
+const mounted = new MountReferences();
 const EMPTY: ComposerFile[] = [];
 let seq = 0;
 
@@ -70,6 +81,10 @@ export function getComposerFiles(key: string): ComposerFile[] {
 }
 
 export function useComposerFiles(key: string): ComposerFile[] {
+  useEffect(() => {
+    mounted.retain(key);
+    return () => { mounted.release(key); };
+  }, [key]);
   return useSyncExternalStore(
     (l) => {
       listeners.add(l);
@@ -123,11 +138,35 @@ export function removeFile(key: string, id: string) {
   pump(key);
 }
 
-/** A failed one goes again. */
-export function retryFile(key: string, id: string) {
-  if (!getComposerFiles(key).some((f) => f.id === id && f.state === "failed") || !jobs.has(id)) return;
-  update(key, id, { state: "waiting", sent: 0, error: undefined });
+/** Releases the oldest failed upload Blobs from unmounted drafts while leaving the error tile and its name in place. */
+export function trimFailedFileJobs(maxJobs = MAX_FAILED_JOBS, maxBytes = MAX_FAILED_JOB_BYTES): string[] {
+  const evicted: string[] = [];
+  for (;;) {
+    const retained = [...jobs.entries()]
+      .filter(([id, job]) => job.blob && lists.get(job.key)?.some((file) => file.id === id && file.state === "failed"))
+      .map(([id, job]) => ({ id, job }));
+    const bytes = retained.reduce((sum, { job }) => sum + (job.blob?.size ?? 0), 0);
+    if (retained.length <= maxJobs && bytes <= maxBytes) break;
+    const victim = retained.find(({ job }) => !mounted.has(job.key));
+    if (!victim) break;
+    victim.job.blob = undefined;
+    update(victim.job.key, victim.id, { needsFile: true, error: undefined });
+    evicted.push(victim.id);
+  }
+  return evicted;
+}
+
+/** A failed one goes again. False means its Blob was released and the caller should open the file picker instead. */
+export function retryFile(key: string, id: string): boolean {
+  const file = getComposerFiles(key).find((f) => f.id === id && f.state === "failed");
+  const job = jobs.get(id);
+  if (!file || !job?.blob || file.needsFile) {
+    if (file && job && !job.blob) update(key, id, { needsFile: true, error: undefined });
+    return false;
+  }
+  update(key, id, { state: "waiting", sent: 0, error: undefined, needsFile: undefined });
   pump(key);
+  return true;
 }
 
 /** The message went with the ready ones; a failed one stays to try again or remove. */
@@ -205,6 +244,11 @@ function pump(key: string) {
 async function run(id: string) {
   const job = jobs.get(id);
   if (!job) return;
+  const blob = job.blob;
+  if (!blob) {
+    update(job.key, id, { state: "failed", needsFile: true, error: undefined });
+    return;
+  }
   const ctl = new AbortController();
   job.ctl = ctl;
   const progress = (sent: number) => {
@@ -215,17 +259,17 @@ async function run(id: string) {
     if (jobs.get(id) !== job || job.owner !== currentOwner() || conversationKeyDeleted(job.key)) return;
     let out;
     try {
-      out = await uploadAttachment(job.mid, job.blob, { dest: job.dest, signal: ctl.signal, onProgress: progress });
+      out = await uploadAttachment(job.mid, blob, { dest: job.dest, signal: ctl.signal, onProgress: progress });
     } catch (e) {
       // an older hub refused the destination: the temp directory, as before
       if (job.dest !== "attachment" || !(e instanceof ApiError) || e.status !== 400 || !/unknown dest/.test(e.message)) throw e;
       job.dest = undefined;
-      out = await uploadAttachment(job.mid, job.blob, { signal: ctl.signal, onProgress: progress });
+      out = await uploadAttachment(job.mid, blob, { signal: ctl.signal, onProgress: progress });
     }
     if (jobs.get(id) !== job || job.owner !== currentOwner() || conversationKeyDeleted(job.key)) return;
-    const size = out.size || job.blob.size;
+    const size = out.size || blob.size;
     jobs.delete(id); // on the machine: the picked file is no longer needed
-    update(job.key, id, { state: "ready", sent: size, size, file: { kind: "file", path: out.path, name: job.blob.name, size } });
+    update(job.key, id, { state: "ready", sent: size, size, file: { kind: "file", path: out.path, name: blob.name, size } });
   } catch (e) {
     if (jobs.get(id) !== job || ctl.signal.aborted) return;
     const error = e instanceof ApiError && e.code === "too_large" ? t("chat-composer.file_too_large") : errorText(e);
@@ -234,6 +278,7 @@ async function run(id: string) {
   } finally {
     job.ctl = undefined;
     pump(job.key);
+    trimFailedFileJobs();
   }
 }
 

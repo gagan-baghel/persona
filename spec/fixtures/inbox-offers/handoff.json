@@ -60,7 +60,7 @@
               {"machine_id": "machine_a", "session_id": "agent_3", "title": "", "cwd": "/work/site/", "state": "needs_you", "status": "blocked", "updated_at": "2026-01-02T03:06:05Z"},
               {"machine_id": "machine_a", "session_id": "agent_4", "title": "Tests", "cwd": "/work/app", "state": "unread", "status": "done", "updated_at": "2026-01-02T03:03:05Z"},
               {"machine_id": "machine_a", "session_id": "agent_5", "title": "Old work", "cwd": "/work/old", "state": "idle", "status": "idle", "updated_at": "2026-01-01T00:00:00Z"},
-              {"machine_id": "machine_a", "session_id": "conversation", "title": "Main chat", "cwd": "/work/assistant", "assistant": true, "state": "idle", "status": "idle", "updated_at": "2026-01-02T03:10:05Z"},
+              {"machine_id": "machine_a", "session_id": "conversation", "title": "Project planning", "cwd": "/work/assistant", "assistant": true, "state": "idle", "status": "idle", "updated_at": "2026-01-02T03:10:05Z"},
               {"machine_id": "machine_a", "session_id": "archived", "title": "Archived", "cwd": "/work/app", "archived": true, "state": "idle", "status": "idle", "updated_at": "2026-01-02T03:09:05Z"},
               {"machine_id": "machine_a", "session_id": "not_running", "title": "Not running", "cwd": "/work/app", "state": "offline", "status": "offline", "updated_at": "2026-01-02T03:08:05Z"},
               {"machine_id": "machine_a", "session_id": "read_only", "title": "Read only", "cwd": "/work/app", "state": "idle", "status": "idle", "capabilities": {"read": true, "send": false, "interrupt": false, "approve": false, "terminal": false, "attach": false}, "updated_at": "2026-01-02T03:07:05Z"},
@@ -88,7 +88,11 @@
             {"machine_id": "machine_a", "session_id": "agent_2", "title": "Docs", "machine": "Studio", "active_at": "2026-01-02T03:05:05Z"},
             {"machine_id": "machine_a", "session_id": "agent_1", "title": "Fix login", "machine": "Studio", "active_at": "2026-01-02T03:04:05Z"}
           ],
-          "more": 2
+          "more": 2,
+          "conversations": [
+            {"machine_id": "machine_a", "session_id": "conversation", "title": "Project planning", "active_at": "2026-01-02T03:10:05Z"}
+          ],
+          "more_conversations": 0
         }
       }
     },
@@ -119,6 +123,59 @@
             {"machine_id": "machine_c", "session_id": "session_2", "title": "", "machine": "machine_c", "active_at": "2026-01-02T03:04:05Z"}
           ],
           "more": 0
+        }
+      }
+    },
+    {
+      "name": "all_eligible_conversations_on_request",
+      "input": {
+        "lang": "en",
+        "all_conversations": true,
+        "computers": [
+          {
+            "name": "Studio",
+            "online": true,
+            "sessions": [
+              {"machine_id": "studio", "session_id": "notes", "title": " Notes ", "assistant": true, "state": "idle", "updated_at": "2026-01-02T03:04:05Z"},
+              {"machine_id": "studio", "session_id": "plans", "title": "Plans", "assistant": true, "state": "working", "updated_at": "2026-01-02T03:07:05Z"},
+              {"machine_id": "studio", "session_id": "read_only", "title": "Read only", "assistant": true, "capabilities": {"send": false}, "updated_at": "2026-01-02T03:09:05Z"},
+              {"machine_id": "studio", "session_id": "closed", "title": "Closed", "assistant": true, "state": "offline", "updated_at": "2026-01-02T03:09:05Z"},
+              {"machine_id": "studio", "session_id": "archived", "title": "Archived", "assistant": true, "archived": true, "updated_at": "2026-01-02T03:09:05Z"}
+            ]
+          },
+          {
+            "name": "Desk",
+            "online": true,
+            "sessions": [
+              {"machine_id": "desk", "session_id": "research", "title": "Research", "assistant": true, "state": "idle", "updated_at": "2026-01-02T03:07:05Z"},
+              {"machine_id": "desk", "session_id": "brief", "title": "", "assistant": true, "state": "idle", "updated_at": "2026-01-02T03:05:05Z"}
+            ]
+          },
+          {
+            "name": "Laptop",
+            "online": false,
+            "sessions": [
+              {"machine_id": "laptop", "session_id": "away", "title": "Away", "assistant": true, "state": "working", "updated_at": "2026-01-02T03:20:05Z"}
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "handoff": {
+          "presets": [
+            {"id": "summarize", "title": "Summarize & suggest reply", "ask": "Summarize it, tell me what to do, and suggest a reply"},
+            {"id": "background", "title": "Look into it", "ask": "Look into the background, then tell me"},
+            {"id": "handle", "title": "Handle it", "ask": "Handle it for me, but ask before replying"}
+          ],
+          "targets": [],
+          "more": 0,
+          "conversations": [
+            {"machine_id": "desk", "session_id": "research", "title": "Research", "active_at": "2026-01-02T03:07:05Z"},
+            {"machine_id": "studio", "session_id": "plans", "title": "Plans", "active_at": "2026-01-02T03:07:05Z"},
+            {"machine_id": "desk", "session_id": "brief", "title": "", "active_at": "2026-01-02T03:05:05Z"},
+            {"machine_id": "studio", "session_id": "notes", "title": "Notes", "active_at": "2026-01-02T03:04:05Z"}
+          ],
+          "more_conversations": 0
         }
       }
     }

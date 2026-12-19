@@ -1,0 +1,27 @@
+{
+  "string": [
+    { "name": "attachment_preparing", "value": "Preparing {name}" },
+    { "name": "attachment_cancel", "value": "Cancel {name}" },
+    { "name": "chat_preparing_images", "value": "Please wait for images to finish preparing before sending." },
+    { "name": "talk_hold_to_transcribe", "value": "Hold to transcribe" },
+    { "name": "talk_hold_to_add_note", "value": "Hold to add note" },
+    { "name": "talk_field_accessibility_hint", "value": "Tap to type, or touch and hold to transcribe." },
+    { "name": "btw_desc", "value": "Ask a side question" },
+    { "name": "side_question_action", "value": "Side question" },
+    { "name": "side_question_new", "value": "New Side Question" },
+    { "name": "side_question_tabs", "value": "Side question tabs" },
+    { "name": "side_question_close_tab", "value": "Close tab" },
+    { "name": "side_question_history", "value": "Side question list" },
+    { "name": "side_question_empty", "value": "Open a saved side question or start a new one." },
+    { "name": "side_question_hint", "value": "Ask a question using this conversation's context. Your main conversation continues." },
+    { "name": "side_question_text_only", "value": "Start the side question with text. You can attach images after it opens." },
+    { "name": "side_question_insert", "value": "Insert into main chat" },
+    { "name": "side_question_promote", "value": "Turn into a regular conversation" },
+    { "name": "side_question_promote_failed", "value": "Could not turn this into a regular conversation: {error}" },
+    { "name": "side_question_promote_confirm", "value": "Continue this side question as a regular conversation? It will appear in the chat list and use regular conversation permissions." },
+    { "name": "side_question_btw", "value": "Ask a side question" },
+    { "name": "side_question_read_only_default", "value": "Read-only by default" },
+    { "name": "side_question_read_only_hint", "value": "Uses the main conversation’s permissions and tools. Reads and answers by default; acts when you explicitly ask. Dispatched tasks stay supervised by the main conversation." },
+    { "name": "assistant_supervision_unavailable", "value": "Supervision policy requires Claude Code or Codex." }
+  ]
+}

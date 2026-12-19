@@ -2,11 +2,17 @@
 // "Domain spaces"): a typed client for the track API, SPACE.md, a conversation's information categories and what each
 // extension may read, and the list the sidebar's Spaces section shows. Every route here is the default manager's
 // (`?space=` and the track routes name no manager, docs/assistant/managers.md "Clients"), as the health space's are.
-import { useSyncExternalStore } from "react";
 import { api, ApiError, enc } from "./api";
-import { onHubEvent } from "./store";
 import type { Session } from "./types";
+import type { SupervisorProjectionTrackSupervisor } from "./supervisor-projection-wire";
+
 import type { IconName } from "../ui/icons";
+import { noteTrack, TracksUnsupported } from "./tracks-store";
+
+export { listTracks, loadTracks, noteTrack, resetTracksForTest, TracksUnsupported, useTrack, useTracks, useTrackTitle } from "./tracks-store";
+
+/** IDs stay plain strings in the existing presentation store. */
+export type TrackSupervisor = Omit<SupervisorProjectionTrackSupervisor, "conversation_id"> & { conversation_id: string };
 
 /** The built-in health space's slug: it keeps its own page and sidebar entry (/health), never a row under Spaces. */
 export const HEALTH_TRACK = "health";
@@ -40,6 +46,21 @@ export interface TrackSidebar {
   icon?: string;
 }
 
+/** assistantwire.TrackDispatchDefaults: space-scoped conversation dispatch defaults. */
+export interface TrackDispatchDefaults {
+  machine?: string;
+  pool?: string;
+  workdir?: string;
+  host?: string;
+  runtime?: string;
+  channel?: string;
+  launcher?: string;
+  model?: string;
+  effort?: string;
+  speed?: string;
+  capability?: string;
+}
+
 /** assistantwire.TrackKindConfig: what a track of a kind does. */
 export interface TrackKindConfig {
   schema: number;
@@ -56,10 +77,12 @@ export interface TrackKindConfig {
   capture_target: boolean;
   channels: string[];
   sidebar: TrackSidebar;
+  dispatch?: TrackDispatchDefaults | null;
 }
 
 /** assistantwire.Track: one track with its effective config. */
 export interface Track {
+  supervisor?: TrackSupervisor;
   slug: string;
   kind: string;
   title: string;
@@ -71,6 +94,8 @@ export interface Track {
   builtin: boolean;
   archived: boolean;
   revision: number;
+  /** Whether the hub allows updating this track's config_override.dispatch. Absent/false on older hubs. */
+  dispatch_editable?: boolean;
 }
 
 /** assistantwire.TrackKind. `disabled`: why its tracks are left out ("schema", "invalid"). */
@@ -103,6 +128,7 @@ export interface TrackChange {
   description?: string;
   default_categories?: string[];
   archived?: boolean;
+  config_override?: Record<string, unknown>;
 }
 
 /** GET / PUT /assistant/tracks/{slug}/space-md: the whole file, its digest, and the managed state block's text. */
@@ -128,19 +154,36 @@ export interface ExtensionTrust {
 
 // ---- the track API ----
 
-/** Every track, built-in and archived ones included. An answer without a list is an assistant without tracks. */
-export async function listTracks(): Promise<Track[]> {
-  const r = await api<{ tracks?: Track[] }>("/assistant/tracks");
-  if (!Array.isArray(r?.tracks)) throw new TracksUnsupported();
-  return r.tracks;
-}
-
 export function createTrack(body: TrackCreate): Promise<Track> {
   return api<Track>("/assistant/tracks", { method: "POST", json: body });
 }
 
 export function changeTrack(slug: string, change: TrackChange): Promise<Track> {
   return api<Track>(`/assistant/tracks/${enc(slug)}`, { method: "PUT", json: change });
+}
+
+/** Assigns explicitly; removal uses DELETE with the established PUT fallback for older hubs. */
+export async function setSpaceSupervisor(slug: string, conversationId: string): Promise<void> {
+  const path = `/assistant/spaces/${enc(slug)}/supervisor`;
+  if (conversationId) {
+    await api(path, { method: "PUT", json: { conversation_id: conversationId } });
+    return;
+  }
+  try {
+    await api(path, { method: "DELETE" });
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 405) throw error;
+    await api(path, { method: "PUT", json: { conversation_id: "" } });
+  }
+}
+
+/** A fresh read after assignment; unlike background refresh, failures stay visible to the caller. */
+export async function refreshSpaceTrack(slug: string): Promise<void> {
+  const response = await api<{ tracks?: Track[] }>("/assistant/tracks", { dedupe: false });
+  if (!Array.isArray(response?.tracks)) throw new TracksUnsupported();
+  const track = response.tracks.find((item) => item.slug === slug);
+  if (!track) throw new TracksUnsupported();
+  noteTrack(track);
 }
 
 /** The kinds a new track may be of: enabled ones (a disabled kind's tracks are left out). */
@@ -193,14 +236,25 @@ export function trustOf(items: readonly ExtensionTrust[], id: string): Extension
   return row ? { trust: row.trust === "owner" ? "owner" : "third_party", categories: [...(row.categories ?? [])] } : { trust: "third_party", categories: [] };
 }
 
-/** The list was answered without tracks: an assistant from before them. */
-export class TracksUnsupported extends Error {
-  constructor() {
-    super("tracks unsupported");
-  }
+// ---- pure helpers ----
+
+/** Mirrors proto.IsExternalLauncher / ExternalLauncherSource: external adapters are disallowed in Health dispatch. */
+export function isExternalLauncher(name?: string, source?: string): boolean {
+  if (source === "external") return true;
+  return Boolean(name && /^persona_ext_[0-9a-f]{32}$/.test(name.trim()));
 }
 
-// ---- pure helpers ----
+/** Whether a track's dispatch defaults carry any conversation execution field. */
+export function hasTrackDispatch(dispatch?: TrackDispatchDefaults | null): boolean {
+  if (!dispatch) return false;
+  return Boolean(
+    dispatch.launcher?.trim() ||
+    dispatch.runtime?.trim() ||
+    dispatch.channel?.trim() ||
+    dispatch.model?.trim() ||
+    dispatch.effort?.trim(),
+  );
+}
 
 /** The tracks the sidebar's Spaces section lists: not archived, in the spaces group, the health space left out (it keeps
  *  its own entry). Ordered by the kind's sidebar order, then by title. */
@@ -264,91 +318,4 @@ export function spaceMdError(e: unknown): SpaceMdError {
   if (e.status === 404) return "missing";
   if (e.status === 503) return "offline";
   return "other";
-}
-
-// ---- the tracks this page knows ----
-
-type TracksState = { tracks: Track[] | null; supported: boolean | null };
-let state: TracksState = { tracks: null, supported: null };
-const listeners = new Set<() => void>();
-let loading: Promise<void> | null = null;
-let helloOff: (() => void) | null = null;
-let visOff: (() => void) | null = null;
-
-function set(next: TracksState) {
-  state = next;
-  listeners.forEach((l) => l());
-}
-
-/** Reads the tracks again. A failed read keeps what was known; an assistant without tracks hides the section. */
-export function loadTracks(): Promise<void> {
-  loading ??= listTracks()
-    .then((tracks) => set({ tracks, supported: true }))
-    .catch((e) => {
-      if (e instanceof TracksUnsupported || (e instanceof ApiError && (e.status === 404 || e.status === 405))) set({ tracks: null, supported: false });
-    })
-    .finally(() => {
-      loading = null;
-    });
-  return loading;
-}
-
-/** A track the page just created or changed, shown at once (the hub's answer), before the next read. */
-export function noteTrack(track: Track) {
-  const list = state.tracks ?? [];
-  const at = list.findIndex((x) => x.slug === track.slug);
-  set({ tracks: at < 0 ? [...list, track] : list.map((x, i) => (i === at ? track : x)), supported: true });
-}
-
-function subscribe(l: () => void) {
-  listeners.add(l);
-  if (listeners.size === 1) {
-    if (state.supported === null) void loadTracks();
-    // read again on every hello or return to foreground: one that failed while the hub was away, or tracks another device changed
-    helloOff ??= onHubEvent("hello", () => void loadTracks());
-    if (!visOff && typeof document !== "undefined") {
-      const onVis = () => { if (document.visibilityState === "visible") void loadTracks(); };
-      document.addEventListener("visibilitychange", onVis);
-      visOff = () => document.removeEventListener("visibilitychange", onVis);
-    }
-  }
-  return () => {
-    listeners.delete(l);
-    if (!listeners.size) {
-      helloOff?.();
-      helloOff = null;
-      visOff?.();
-      visOff = null;
-    }
-  };
-}
-
-/** The tracks (null until read, or on an assistant without them) and whether the assistant has them. */
-export function useTracks(): TracksState {
-  return useSyncExternalStore(subscribe, () => state, () => state);
-}
-
-/** One track by its slug, once the tracks are read. */
-export function useTrack(slug: string): Track | undefined {
-  const { tracks } = useTracks();
-  return slug ? tracks?.find((x) => x.slug === slug) : undefined;
-}
-
-const unsubscribed = () => () => {};
-
-/** A track's title for the page's title; reads (and subscribes to) the tracks only for a slug. */
-export function useTrackTitle(slug: string): string {
-  const read = () => (slug ? state.tracks?.find((x) => x.slug === slug)?.title ?? "" : "");
-  return useSyncExternalStore(slug ? subscribe : unsubscribed, read, read);
-}
-
-/** Forgets what was read (tests). */
-export function resetTracksForTest() {
-  helloOff?.();
-  helloOff = null;
-  visOff?.();
-  visOff = null;
-  loading = null;
-  listeners.clear();
-  state = { tracks: null, supported: null };
 }

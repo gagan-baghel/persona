@@ -1,0 +1,91 @@
+test "a click selects the page and tells the host" {
+    tap("nav-todos")
+    expect(state("current") == "todos")
+    expectEvent("navigate", args: ["todos"])
+}
+
+test "omitting an active entry keeps its page and the Settings route" {
+    tap("nav-inbox")
+    set(sidebarOmitted: ["inbox", "settings", "agents"])
+    expect(!element("nav-agent-list").exists)
+    expect(!element("nav-inbox").exists && element("nav-settings").exists)
+    expect(state("current") == "inbox")
+    set(sidebarOmitted: [])
+    expect(element("nav-inbox").exists)
+}
+
+test "the Needs you badge follows the count" {
+    set(needsYou: 3)
+    expect(element("nav-home").exists)
+}
+
+test "conversation work opens in place and a single agent opens directly" {
+    set(conversations: ["main": ["id": "main", "path": "/persona/main", "running": true, "needsYou": 2,
+        "stuck": 0, "review": 0, "userCheck": 0, "agents": [], "tasks": [["id": "task", "title": "Plan a picnic",
+            "path": "/todos/task", "state": "working", "agents": [["path": "/s/node/agent", "title": "Find a park"]]]]],
+        "directions": [], "pinned": [], "recent": []])
+    expect(!element("nav-persona").exists && element("chat-main").exists)
+    set(sidebarOmitted: ["persona"])
+    expect(!element("nav-persona").exists && !element("chat-main").exists)
+    set(sidebarOmitted: [])
+    expect(!element("task-chat-main-task").exists)
+    tap("fold-chat-main")
+    expect(element("task-chat-main-task").exists)
+    tap("task-chat-main-task")
+    expectEvent("openPath", args: ["/s/node/agent"])
+    tap("todo-chat-main-task")
+    expectEvent("openPath", args: ["/todos/task"])
+    set(conversations: ["main": nil, "directions": [], "pinned": [], "recent": []])
+    expect(element("nav-persona").exists && !element("chat-main").exists)
+}
+
+test "directions and ordinary pinned conversations render in separate sections" {
+    set(conversations: [
+        "main": nil,
+        "directions": [["id": "dir-1", "path": "/persona/dir-1", "title": "Product direction", "running": false,
+            "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []]],
+        "pinned": [["id": "pin-1", "path": "/persona/pin-1", "title": "Trip checklist", "running": false,
+            "needsYou": 0, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []]],
+        "recent": []
+    ])
+    expect(element("chat-dir-1").exists && element("chat-pin-1").exists)
+    tap("chat-pin-1")
+    expectEvent("openPath", args: ["/persona/pin-1"])
+    set(conversations: ["main": nil, "directions": [], "pinned": [], "recent": []])
+    expect(!element("chat-dir-1").exists && !element("chat-pin-1").exists)
+}
+
+test "orthogonal mode renders pinned and recent directions with expandable work trees" {
+    set(conversations: [
+        "main": nil,
+        "directions": [],
+        "pinned": [
+            ["id": "dir-pin", "path": "/persona/dir-pin", "title": "Release roadmap", "isDirection": true, "running": false,
+             "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0,
+             "tasks": [["id": "t1", "title": "Ship build", "path": "/todos/t1", "state": "working", "agents": []]], "agents": []],
+            ["id": "chat-pin", "path": "/persona/chat-pin", "title": "Trip notes", "isDirection": false, "running": false,
+             "needsYou": 0, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []]
+        ],
+        "recent": [
+            ["id": "dir-recent", "path": "/persona/dir-recent", "title": "Quiet direction", "isDirection": true, "running": false,
+             "needsYou": 0, "stuck": 0, "review": 0, "userCheck": 0,
+             "tasks": [["id": "t2", "title": "Audit logs", "path": "/todos/t2", "state": "working", "agents": []]], "agents": []]
+        ]
+    ])
+    expect(element("chat-dir-pin").exists && element("chat-chat-pin").exists && element("chat-dir-recent").exists)
+    tap("fold-chat-dir-pin")
+    expect(element("task-chat-dir-pin-t1").exists)
+    tap("fold-chat-dir-recent")
+    expect(element("task-chat-dir-recent-t2").exists)
+    set(conversations: ["main": nil, "directions": [], "pinned": [], "recent": []])
+}
+
+test "incompatible link status opens the compatibility guide on tap" {
+    set(link: "app_too_old")
+    expect(element("link").exists)
+    tap("link")
+    expectEvent("showCompatibility", args: [])
+    set(link: "hub_too_old")
+    tap("link")
+    expectEvent("showCompatibility", args: [])
+}

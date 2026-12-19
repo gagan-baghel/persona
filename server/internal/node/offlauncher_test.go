@@ -20,9 +20,7 @@ func scannedClaude(t *testing.T, n *Node, home string, pid int, id string, e pro
 	}
 	n.cdirs = newClaudeDirs()
 	n.cdirs.scan = func() map[int]procEnv { return map[int]procEnv{pid: e} }
-	was := processAlive
-	processAlive = func(p int, _ string) bool { return p == pid }
-	t.Cleanup(func() { processAlive = was })
+	t.Cleanup(swapProcessAlive(func(p int, _ string) bool { return p == pid }))
 }
 
 // A herdr restart brought a Persona Agent back with herdr's bare `claude --resume <id>` (#11792): its row says it runs
@@ -120,7 +118,7 @@ func TestOffLauncherNeedsALiveClaudeWithoutPersonasCommand(t *testing.T) {
 	} {
 		scannedClaude(t, n, home, 4242, tc.id, tc.e)
 		if tc.dead {
-			processAlive = func(int, string) bool { return false }
+			t.Cleanup(swapProcessAlive(func(int, string) bool { return false }))
 		}
 		if got := n.offLauncher(tc.id); got != tc.want {
 			t.Errorf("%s: off %v, want %v", tc.name, got, tc.want)

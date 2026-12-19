@@ -1,107 +1,113 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
 	"context"
-	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A node recovering an assistant turn keeps it working, including while its latest upstream attempt has an error. The
-// scheduled watcher must not fail or rerun the whole task between attempts; only the final fallback answer ends the run.
-func TestTaskModelRecoveryFailsOnlyAfterTheFinalTurn(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		f := newFakeHub().withMachine()
-		s := New(Options{Hub: f, Logf: testLogf(t)})
-		s.turnPoll, s.runRetry = time.Second, time.Minute
-		task := Task{ID: "p", Title: "Example check", Prompt: "Check the example", Repeat: repeatInterval, EveryMinutes: 30,
-			At: time.Now(), Enabled: true, MachineID: "server"}
-		setTasks(s, task)
-		f.items = []proto.Item{{ID: "failure", Role: "assistant", Kind: proto.KindText, Text: "API Error: 503 no eligible upstream"}}
-		working := proto.Session{SessionID: "s1", Status: proto.StatusWorking, State: proto.StateWorking, Assistant: true,
-			TurnError: "API Error: 503 no eligible upstream", TurnErrorKind: proto.TurnErrorTransient}
-		f.setSessions("server", working)
-		run := ScheduleRun{RefID: task.ID, Status: runOK, SessionID: "s1"}
-		run.ID = s.recordRun(run)
-		done := make(chan struct{})
-		go func() {
-			s.watchScheduledRun(run, task, Device{ID: "server", Name: "Example computer"})
-			close(done)
-		}()
-		synctest.Wait()
-		<-time.After(4 * s.turnPoll) // several polls with a recoverable failure still in progress
-		synctest.Wait()
-		// A durable backoff publishes a stopped turn rather than holding the
-		// execution process busy. It still must not restart the task prompt.
-		working.Status, working.State = proto.StatusDone, proto.StateUnread
-		f.setSessions("server", working)
-		<-time.After(4 * s.turnPoll)
-		synctest.Wait()
-		sc := s.loadSchedule(context.Background())
-		sc.mu.Lock()
-		failedEarly := slices.ContainsFunc(sc.runs, func(r ScheduleRun) bool { return r.Status == runFailed })
-		sc.mu.Unlock()
-		if failedEarly || f.sent() != 0 || retried(s) {
-			t.Fatal("an in-progress model recovery failed or reran the scheduled task")
-		}
-
-		f.items = []proto.Item{{ID: "answer", Role: "assistant", Kind: proto.KindText, Text: "Recovered answer"}}
-		f.setSessions("server", proto.Session{SessionID: "s1", Status: proto.StatusDone, State: proto.StateIdle, Assistant: true,
-			Model: "fallback-model", LastText: "Recovered answer", UpdatedAt: time.Now()})
-		select {
-		case <-done:
-		case <-time.After(10 * s.turnPoll):
-			t.Fatal("the final fallback answer did not end the watch")
-		}
-		synctest.Wait()
-		again := retried(s)
-		sc = s.loadSchedule(context.Background())
-		sc.mu.Lock()
-		defer sc.mu.Unlock()
-		if len(sc.runs) != 1 || sc.runs[0].Status != runOK || sc.runs[0].Error != "" {
-			t.Fatalf("a recovered run was recorded as failed: %+v", sc.runs)
-		}
-		if f.sent() != 0 || again {
-			t.Fatal("a recovered run was sent again as a scheduled retry")
-		}
-	})
+func TestScheduledRunImmediateErrorPredatesWatcherBaseline(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		source bool
+	}{
+		{name: "new conversation"},
+		{name: "source conversation", source: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := readyHub()
+				s := New(Options{Hub: f, Logf: testLogf(t)})
+				runCtx, cancel := context.WithCancel(context.Background())
+				s.running.Store(&runCtx)
+				s.schedule().SetTurnPoll(time.Second)
+				s.runRetry = time.Minute
+				task := schedule.Task{ID: "immediate", Title: "Immediate check", Prompt: "Check now", Repeat: schedule.RepeatOnce,
+					At: time.Now(), Enabled: true, MachineID: "server"}
+				f.items = []proto.Item{{ID: "old", Role: "assistant", Kind: proto.KindText, Text: "Previous answer"}}
+				if tc.source {
+					task.SessionID = "s1"
+					f.known["s1"] = true
+					f.setSessions("server", proto.Session{SessionID: "s1", MachineID: "server", Status: proto.StatusDone,
+						State: proto.StateIdle, Assistant: true, Cwd: "/home/me/.persona/assistant", UpdatedAt: time.Now().Add(-time.Minute)})
+				}
+				const errText = "API Error: 400 invalid_request_error: immediate failure"
+				f.onAssistantSend = func(f *fakeHub, _ map[string]any) {
+					f.items = []proto.Item{{ID: "immediate-error", Role: "assistant", Kind: proto.KindText, Text: errText}}
+					f.sessions["server"] = []proto.Session{{SessionID: "s1", MachineID: "server", Status: proto.StatusDone,
+						State: proto.StateIdle, Assistant: true, Cwd: "/home/me/.persona/assistant", LastText: errText,
+						TurnError: errText, UpdatedAt: time.Now()}}
+				}
+				setTasks(s, task)
+				if _, err := s.schedule().RunTask(task, time.Now(), time.Now(), false, false); err != nil {
+					t.Fatal(err)
+				}
+				<-time.After(3 * s.schedule().TurnPoll())
+				synctest.Wait()
+				sc := s.schedule().LoadSchedule(context.Background())
+				sc.Mu.Lock()
+				if len(sc.Runs) != 1 || sc.Runs[0].Status != schedule.RunFailed || sc.Runs[0].Error != errText {
+					t.Errorf("immediate terminal turn = %+v, want one failed run with %q", sc.Runs, errText)
+				}
+				sc.Mu.Unlock()
+				if got := f.sent(); got != 1 {
+					t.Errorf("immediate failure dispatched %d prompts, want 1", got)
+				}
+				cancel()
+				synctest.Wait()
+			})
+		})
+	}
 }
 
-func TestTaskWithoutPendingModelRetryDoesNotHoldRun(t *testing.T) {
+func TestScheduledRunWatchTimeoutRecordsFailureWithoutReplay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f := newFakeHub().withMachine()
+		f := readyHub()
 		s := New(Options{Hub: f, Logf: testLogf(t)})
-		s.turnPoll, s.runRetry = time.Second, 5*time.Second
-		task := Task{ID: "p", Title: "Example check", Prompt: "Check the example", Repeat: repeatInterval, EveryMinutes: 30,
-			At: time.Now(), Enabled: true, MachineID: "server"}
+		s.schedule().SetTurnPoll(time.Second)
+		s.runRetry = time.Second
+		task := schedule.Task{ID: "timeout", Title: "Long check", Prompt: "Check", Repeat: schedule.RepeatInterval,
+			EveryMinutes: 60, At: time.Now(), Enabled: true, MachineID: "server"}
 		setTasks(s, task)
-		f.items = []proto.Item{{ID: "failure", Role: "assistant", Kind: proto.KindText, Text: "API Error: 503 no eligible upstream"}}
-		working := proto.Session{SessionID: "s1", Status: proto.StatusWorking, State: proto.StateWorking, Assistant: true,
-			TurnError: "API Error: 503 no eligible upstream", TurnErrorKind: proto.TurnErrorTransient, UpdatedAt: time.Now()}
-		f.setSessions("server", working)
-		turnAt := time.Now().UTC()
-		s.putWork(context.Background(), db.SessionWork{MachineID: "server", SessionID: "s1", TurnAt: turnAt,
-			Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, TurnAt: turnAt, At: turnAt}})
-		run := ScheduleRun{RefID: task.ID, Status: runOK, SessionID: "s1", Retried: true}
-		run.ID = s.recordRun(run)
+		f.setSessions("server", proto.Session{SessionID: "s1", MachineID: "server", Status: proto.StatusWorking,
+			State: proto.StateWorking, Assistant: true})
+		run := schedule.ScheduleRun{RefID: task.ID, Title: task.Title, Status: schedule.RunOK, MachineID: "server", SessionID: "s1", At: time.Now()}
+		run.ID = s.schedule().RecordRun(run)
 		done := make(chan struct{})
 		go func() {
-			s.watchScheduledRun(run, task, Device{ID: "server", Name: "Example computer"})
+			s.schedule().WatchScheduledRun(run, task, Device{ID: "server", Name: "Example computer"}, schedule.ScheduledRunWatch{Timeout: 5 * time.Second})
 			close(done)
 		}()
 		synctest.Wait()
-		<-time.After(2 * s.turnPoll)
-		working.Status, working.State = proto.StatusDone, proto.StateUnread
-		f.setSessions("server", working)
+		<-time.After(6 * time.Second)
 		synctest.Wait()
 		select {
 		case <-done:
-		case <-time.After(10 * s.turnPoll):
-			t.Fatal("a transient work entry with no pending wake held the scheduled run")
+		default:
+			t.Fatal("watch did not finish at its timeout")
+		}
+		sc := s.schedule().LoadSchedule(context.Background())
+		sc.Mu.Lock()
+		if len(sc.Runs) != 1 || sc.Runs[0].Status != schedule.RunFailed || sc.Runs[0].Error == "" {
+			sc.Mu.Unlock()
+			t.Fatalf("timed-out watch left the run falsely successful: %+v", sc.Runs)
+		}
+		failureText := sc.Runs[0].Error
+		sc.Mu.Unlock()
+		pushes := f.pushed()
+		if len(pushes) == 0 || pushes[len(pushes)-1].Body != failureText {
+			t.Fatalf("timed-out watch did not alert the owner: %+v", pushes)
+		}
+		<-time.After(2 * s.runRetry)
+		synctest.Wait()
+		if got := f.sent(); got != 0 {
+			t.Fatalf("unknown watch outcome replayed the task %d times", got)
 		}
 	})
 }

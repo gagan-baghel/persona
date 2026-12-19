@@ -13,6 +13,9 @@ import (
 // ClipMarkdown is md cut to at most about n characters for a client to render: on a line break when one falls in the
 // second half, and never inside a code span, emphasis, link or code block (an unpaired ** or ` would show as it is).
 func ClipMarkdown(md string, n int) string {
+	if n < 0 {
+		n = 0
+	}
 	md = wire.AssistantCardText(md)
 	if utf8.RuneCountInString(md) <= n {
 		return md
@@ -23,7 +26,8 @@ func ClipMarkdown(md string, n int) string {
 		cut, midLine = strings.TrimRight(cut[:i], " \t\n"), false
 	}
 	lines := strings.Split(cut, "\n")
-	if fence := openFence(lines); fence != "" {
+	srcLines := strings.Split(md, "\n")
+	if fence := openFence(lines, srcLines); fence != "" {
 		return cut + "\n" + fence + "\n…"
 	}
 	if midLine {
@@ -124,7 +128,11 @@ func unclosedInline(line string) int {
 			i++
 		case line[i] == '[':
 			if !inLinkURL { // a '[' inside the url of an open link stays part of the url
-				bracket, inLinkURL = i, false
+				at := i
+				if i > 0 && line[i-1] == '!' {
+					at = i - 1
+				}
+				bracket, inLinkURL = at, false
 			}
 			i++
 		default:
@@ -184,22 +192,27 @@ func isWordRune(r rune) bool {
 }
 
 // openFence is the ``` or ~~~ of a code block the lines leave open, if any.
-func openFence(lines []string) string {
+func openFence(lines, srcLines []string) string {
 	open := ""
-	for _, l := range lines {
-		f := leadingFence(strings.TrimSpace(strings.TrimLeft(l, " \t>")))
+	for k, l := range lines {
+		trimmed := strings.TrimSpace(strings.TrimLeft(l, " \t>"))
+		f := leadingFence(trimmed)
 		switch {
 		case f == "":
 		case open == "":
+			if k < len(srcLines) && leadingFence(strings.TrimSpace(strings.TrimLeft(srcLines[k], " \t>"))) == "" {
+				break
+			}
 			open = f
-		case f[0] == open[0] && len(f) >= len(open) && strings.TrimSpace(strings.TrimLeft(l, " \t>")) == f:
+		case f[0] == open[0] && len(f) >= len(open) && trimmed == f:
 			open = ""
 		}
 	}
 	return open
 }
 
-// leadingFence is the ``` or ~~~ run a line starts with, if any.
+// leadingFence is the ``` or ~~~ run a line starts with, if any. A backtick fence's info string cannot hold backticks
+// (CommonMark §4.5): a line with another backtick after its opening run is an inline code span, not a code fence.
 func leadingFence(line string) string {
 	for _, c := range []byte{'`', '~'} {
 		i := 0
@@ -207,6 +220,9 @@ func leadingFence(line string) string {
 			i++
 		}
 		if i >= 3 {
+			if c == '`' && strings.IndexByte(line[i:], '`') >= 0 {
+				return ""
+			}
 			return line[:i]
 		}
 	}

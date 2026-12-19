@@ -54,6 +54,9 @@ vi.mock("../lib/store", () => ({
   refresh: (...args: unknown[]) => mocks.refresh(...args),
   refreshTodos: (...args: unknown[]) => mocks.refreshTodos(...args),
   setSpacesSupported: (...args: unknown[]) => mocks.setSpacesSupported(...args),
+  onAppSocket: () => () => {},
+  onHubEvent: () => () => {},
+  onUIPlacementMessage: () => () => {},
 }));
 vi.mock("../lib/workspace-catalog", async (original) => ({
   ...(await original<typeof import("../lib/workspace-catalog")>()),

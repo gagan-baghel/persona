@@ -55,6 +55,84 @@ func TestAgentDoneCardSanitizesSingleLineHeadingAndQuote(t *testing.T) {
 	}
 }
 
+// leadAndRest folds only outside a fenced code block: a fence closes on a line with the opener's character, a run at
+// least as long and nothing but whitespace after it (CommonMark), so a shorter look-alike inside it does not (#12498).
+func TestLeadAndRestFoldsOutsideFences(t *testing.T) {
+	prose := strings.TrimSpace(strings.Repeat("word ", 20)) // 99 runes, past the limit below on its own
+	for _, tc := range []struct{ name, md, lead string }{
+		{
+			name: "three backticks inside a four-backtick block",
+			md:   "````markdown\n" + prose + "\n```\n\n" + prose + "\n````\n\nAfter the sample.",
+			lead: "````markdown\n" + prose + "\n```\n\n" + prose + "\n````",
+		},
+		{
+			name: "a longer run closes",
+			md:   "```\n" + prose + "\n\n" + prose + "\n`````\n\nAfter the code.",
+			lead: "```\n" + prose + "\n\n" + prose + "\n`````",
+		},
+		{
+			name: "a fence line with text after its run does not close",
+			md:   "```text\n" + prose + "\n```go\n\n" + prose + "\n```  \nA line after the code.\n\nThe next paragraph.",
+			lead: "```text\n" + prose + "\n```go\n\n" + prose + "\n```  \nA line after the code.",
+		},
+		{
+			name: "backticks do not close a tilde block",
+			md:   "~~~~\n" + prose + "\n```\n\n~~~\n\n" + prose + "\n~~~~\n\nAfter the code.",
+			lead: "~~~~\n" + prose + "\n```\n\n~~~\n\n" + prose + "\n~~~~",
+		},
+		{
+			name: "ordinary code block",
+			md:   "```go\n" + prose + "\n\n" + prose + "\n```\n\nAfter the code.",
+			lead: "```go\n" + prose + "\n\n" + prose + "\n```",
+		},
+		{
+			name: "prose folds at the first break past the limit",
+			md:   prose + "\n\n" + prose + "\n\n" + prose,
+			lead: prose,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lead, rest := leadAndRest(tc.md, 50)
+			if lead != tc.lead {
+				t.Fatalf("lead:\n%s\nwant:\n%s", lead, tc.lead)
+			}
+			if got := strings.TrimSpace(lead + "\n\n" + rest); got != strings.TrimSpace(tc.md) {
+				t.Fatalf("lead and rest lost text:\n%s\nwant:\n%s", got, tc.md)
+			}
+		})
+	}
+}
+
+// A finished card's open part and its folded detail split a long answer outside its code: the open part holds the
+// whole four-backtick sample, its short look-alike included, and the detail the rest (#12498).
+func TestAgentDoneCardFoldKeepsCodeBlockWhole(t *testing.T) {
+	prose := strings.TrimSpace(strings.Repeat("Sample line. ", 12))
+	sample := "````markdown\n" + prose + "\n\n" + prose + "\n```\n\n" + prose + "\n````"
+	after := "The sample above shows the nested fence."
+	card, _ := agentDoneCard(i18n.En, assistantwire.LarkAgentDone{Head: "Task", Text: sample + "\n\n" + after, Place: "Mac"}, nil)
+	var open, folded string
+	for _, e := range card.Body.Elements {
+		m, _ := e.(map[string]any)
+		switch m["tag"] {
+		case "markdown":
+			if open == "" {
+				open, _ = m["content"].(string)
+			}
+		case "collapsible_panel":
+			inner, _ := m["elements"].([]any)
+			if len(inner) == 1 {
+				folded, _ = inner[0].(map[string]any)["content"].(string)
+			}
+		}
+	}
+	if !strings.HasPrefix(open, "````markdown\n") || !strings.HasSuffix(open, "\n````") || strings.Contains(open, after) {
+		t.Fatalf("the open part does not hold the whole sample:\n%s", open)
+	}
+	if strings.TrimSpace(folded) != after {
+		t.Fatalf("the folded detail is %q, want only the text after the sample", folded)
+	}
+}
+
 func TestAgentDigestCardSanitizesSingleLineHeading(t *testing.T) {
 	now := time.Unix(10_000, 0)
 	s, _ := digestTestService(t, &now)

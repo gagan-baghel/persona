@@ -1,17 +1,22 @@
 // @vitest-environment jsdom
 // The live work lines' clocks count themselves in (an older hub's guess at a background workflow yields to them), and
-// the running bar shows its own time beside them, as cindy's does (#5312; #3534 left it to the work line).
+// the running bar yields its foreground clock while a work line ticks and shows its time again while lingering (#22156).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 
 import { LiveClockContext } from "./chat-context";
-import { RunningStatusView } from "./RunningStatusBar";
+import { RunningStatusView } from "../shell/chat/RunningStatusBar";
+import { turnCapsule } from "./TurnStatusCapsule";
 import { WorkGroup, type WorkProps } from "./WorkGroup";
+
+beforeAll(async () => {
+  await turnCapsule.load();
+});
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -72,10 +77,10 @@ describe("live clock (#3534)", () => {
     expect(n).toBe(0);
   });
 
-  it("the bar keeps its time while a work line ticks, and while it lingers after the turn", () => {
+  it("the bar yields its foreground clock while a work line ticks, and keeps its time while lingering after the turn", () => {
     const live = { verb: "Frosting", elapsed_s: 12 };
     act(() => root.render(<RunningStatusView live={live} working clock={false} />));
-    expect(box.querySelector("[data-running-elapsed]")?.textContent).toBe("12 秒");
+    expect(box.querySelector("[data-running-elapsed]")).toBeNull();
     act(() => root.render(<RunningStatusView live={live} working={false} clock />));
     expect(box.querySelector('[data-running-status="linger"]')).not.toBeNull();
     expect(box.querySelector("[data-running-elapsed]")?.textContent).toBe("12 秒");

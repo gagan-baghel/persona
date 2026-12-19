@@ -72,8 +72,11 @@ describe("glideStyle", () => {
     expect(String(s.transition)).toBe("opacity 150ms ease");
   });
 
-  it("fades out where it last was", () => {
-    expect(glideStyle({ top: 40, height: 46 }, false, "ease")).toMatchObject({ transform: "translateY(40px)", height: 46, opacity: 0 });
+  it("fades out where it last was, then goes back to the top, where it cannot keep a shorter list tall", () => {
+    const s = glideStyle({ top: 40, height: 46 }, false, "ease");
+    expect(s).toMatchObject({ transform: "translateY(0px)", height: 46, opacity: 0 });
+    // the move waits for the fade: it is not seen leaving its row
+    expect(String(s.transition)).toBe("opacity 150ms ease, transform 0s linear 150ms");
     expect(glideStyle(null, false, "ease")).toMatchObject({ transform: "translateY(0px)", height: 0, opacity: 0 });
   });
 });

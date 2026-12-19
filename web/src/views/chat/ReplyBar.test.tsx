@@ -12,17 +12,22 @@ import type { Segment } from "../../lib/turns";
 import type { Item } from "../../lib/types";
 import { usageKey } from "../../lib/turn-usage";
 import type { ModelTokens } from "../../lib/turn-cost";
+import type { ReplyModel } from "../../lib/model-change";
 import { REPLY_BAR_LINGER_MS } from "../../ui/motion";
+import { Icon } from "../../ui/icons";
 import { ChatActionsContext, type ChatActions } from "./chat-actions";
-import { MessageActions } from "./MessageActions";
+import { MessageActions } from "../shell/chat/MessageActions";
 import { LatestReplyId } from "./latest-message-time";
 import { forgetPrices } from "../../lib/turn-cost";
 import { Answer, SegmentView } from "./SegmentView";
 import { StepView, type WorkProps } from "./WorkGroup";
 
+/** The check the copy button shows once copied (the icon library's `check`). */
+const CHECK_PATH = renderToStaticMarkup(<Icon name="check" />).match(/ d="([^"]+)"/)![1];
+
 const copied = vi.hoisted(() => vi.fn(async (..._: unknown[]) => true));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), copyText: copied }));
-// the hub's catalog: Opus and Sonnet have prices, Haiku none (server/internal/assistant/models_catalog.json)
+// the hub's catalog: Opus and Sonnet have prices, Haiku none (server/internal/assistant/models/models_catalog.json)
 const PRICES: Record<string, object> = {
   "claude-opus-5-5": { input: 4, output: 20, cache_read: 0.2, cache_write: 5, cache_write_1h: 8 },
   "claude-sonnet-5-5": { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 },
@@ -151,7 +156,7 @@ describe("the reply bar", () => {
       await act(async () => button("复制消息").click());
       expect(writeText).toHaveBeenCalledExactlyOnceWith("All done.");
       expect(copied).not.toHaveBeenCalled(); // copyText, which says "Copied"
-      const check = () => button("复制消息").innerHTML.includes("M20 6L9 17l-5-5");
+      const check = () => button("复制消息").innerHTML.includes(CHECK_PATH);
       expect(check()).toBe(true);
       leave();
       wait(REPLY_BAR_LINGER_MS * 2);
@@ -163,12 +168,25 @@ describe("the reply bar", () => {
     }
   });
 
-  it("copies the old way, which says so, without the async clipboard (plain http)", async () => {
+  it("copies both formats without the async clipboard", async () => {
     await draw();
     enter();
-    await act(async () => button("复制消息").click());
-    expect(copied).toHaveBeenCalledExactlyOnceWith("All done.");
-    expect(button("复制消息").innerHTML).toContain("M20 6L9 17l-5-5");
+    const previous = document.execCommand;
+    const setData = vi.fn();
+    document.execCommand = (command) => {
+      expect(command).toBe("copy");
+      const event = new Event("copy", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", { value: { setData } });
+      document.dispatchEvent(event);
+      return true;
+    };
+    try {
+      await act(async () => button("复制消息").click());
+      expect(setData.mock.calls).toEqual([["text/plain", "All done."], ["text/html", "<p>All done.</p>"]]);
+      expect(button("复制消息").innerHTML).toContain(CHECK_PATH);
+    } finally {
+      document.execCommand = previous;
+    }
   });
 
   it("says when, the exact time as its tooltip, and keeps no timer while the pointer is elsewhere", async () => {
@@ -201,6 +219,8 @@ const pointer = (type: string, el: Element, pointerType = "mouse") => act(() => 
 const usageText = () => host.querySelector<HTMLButtonElement>("[data-reply-bar] [data-turn-usage]");
 const card = () => document.querySelector<HTMLElement>("[data-usage-card]");
 const cardLines = () => card()?.textContent?.split("\n");
+// a priced Agent exchange's card is structured (TurnUsageDetails, 2026-12-02): its parts by their data attributes
+const part = (name: string) => card()?.querySelector(`[data-usage-${name}]`)?.textContent ?? "";
 
 describe("what the exchange cost, after the time", () => {
   it("says what it is worth, after the time, and opens cindy's card 250 ms into a hover", async () => {
@@ -217,7 +237,12 @@ describe("what the exchange cost, after the time", () => {
     wait(10);
     expect(card()?.dataset.usageCard).toBe("hover");
     expect(card()?.getAttribute("role")).toBe("dialog");
-    expect(cardLines()).toEqual(["本轮明细", "本轮 token 价值：$0.35", "Tokens：共 1.21M · 输入 2 · 输出 3.4K", "缓存拆分：读取 1.2M · 写入 9K · 命中率 99.3%", "耗时 1 分 5 秒", "模型：Opus 5.5"]);
+    expect(card()?.textContent).toContain("本轮明细");
+    expect(part("value")).toBe("$0.35");
+    expect(part("tokens")).toContain("Tokens · 共 1.21M");
+    expect(part("hit")).toBe("缓存命中 99.3%");
+    for (const [label, value] of [["缓存读取", "1.2M"], ["缓存写入", "9K"], ["输入", "2"], ["输出", "3.4K"]]) expect(part("tokens")).toContain(`${label}${value}`);
+    expect(part("facts")).toBe("耗时 1 分 5 秒Opus 5.5");
     // the pointer crosses to the card and stays: open; it leaves the card: gone 220 ms later
     pointer("pointerout", usageText()!);
     pointer("pointerover", card()!);
@@ -273,8 +298,9 @@ describe("what the exchange cost, after the time", () => {
     await draw({ usage: usageKey({ entries: [tokens({ out: 5000 }), tokens({ model: "claude-sonnet-5-5", out: 2000 })] }) });
     expect(usageText()?.textContent).toBe("价值 $0.12");
     act(() => usageText()!.click());
-    expect(cardLines()?.slice(0, 5)).toEqual(["本轮明细", "本轮 token 价值：$0.12", "按模型拆分：", "· Opus 5.5 $0.10", "· Sonnet 5.5 $0.02"]);
-    expect(cardLines()?.some((l) => l.startsWith("模型："))).toBe(false);
+    expect(part("value")).toBe("$0.12");
+    expect([...card()!.querySelectorAll("[data-usage-models] li")].map((li) => li.textContent)).toEqual(["Opus 5.5$0.10", "Sonnet 5.5$0.02"]);
+    expect(part("facts")).toContain("2 个模型");
   });
 
   it("without a price for every model, says the tokens, their lines in a tooltip that cannot be pinned", async () => {
@@ -306,25 +332,34 @@ describe("what the exchange cost, after the time", () => {
     expect(usageText()).toBeNull();
   });
 
-  it("in a Persona conversation: only the cost in plain words, nothing about tokens, and nothing without a cost", async () => {
-    await draw({ actions: { ...chat, assistant: true }, usage: OPUS_TURN, usageMs: 65_000 });
+  // #22903: one card in both chats (the owner, 2026-12-05): a Persona reply's is an Agent's, its value marked as an
+  // estimate at list prices; its chip stays "约 $x", and says nothing without a cost
+  it("in a Persona conversation: the Agent's card, the value marked as estimated, and nothing without a cost", async () => {
+    await draw({ actions: { ...chat, assistant: true }, usage: OPUS_TURN, usageMs: 65_000, ttftMs: 420 });
     expect(usageText()?.textContent).toBe("约 $0.35");
     act(() => usageText()!.click());
-    expect(card()?.getAttribute("aria-label")).toBe("本条回复的估算费用");
-    expect(cardLines()).toEqual(["本条回复费用约 $0.35（按公开价格估算）"]);
-    await draw({ actions: { ...chat, assistant: true }, usage: usageKey({ entries: [tokens({ model: "claude-haiku-5-5", out: 10 })] }) });
-    expect(usageText()).toBeNull();
-  });
-
-  it("includes TTFT in the Agent turn usage card when observed, while keeping Persona cards plain", async () => {
-    await draw({ usage: OPUS_TURN, usageMs: 65_000, ttftMs: 420 });
-    act(() => usageText()!.click());
-    expect(cardLines()).toContain("首字延迟 420 ms");
+    expect(card()?.getAttribute("aria-label")).toBe("本轮明细");
+    const details = card()!.querySelector("[data-usage-details]")!;
+    expect(details.getAttribute("data-usage-details")).not.toBe("persona");
+    expect(details.querySelector("[data-usage-value]")?.textContent).toBe("$0.35");
+    expect(details.textContent).toContain("按公开价格估算");
+    expect(details.textContent).not.toContain("本轮 token 价值");
+    expect(card()!.querySelector("[data-usage-tokens]")).not.toBeNull();
+    expect(part("facts")).toContain("首字延迟 420 ms");
+    expect(card()!.style.width).toBe("320px");
     act(() => void document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
 
-    await draw({ actions: { ...chat, assistant: true }, usage: OPUS_TURN, usageMs: 65_000, ttftMs: 420 });
+    // the Agent's: the same card, its value the turn's token value
+    await draw({ usage: OPUS_TURN, usageMs: 65_000, ttftMs: 420 });
     act(() => usageText()!.click());
-    expect(cardLines()).toEqual(["本条回复费用约 $0.35（按公开价格估算）"]);
+    expect(card()?.getAttribute("aria-label")).toBe("本轮明细");
+    expect(card()!.querySelector("[data-usage-details]")!.textContent).toContain("本轮 token 价值");
+    expect(card()!.querySelector("[data-usage-details]")!.textContent).not.toContain("按公开价格估算");
+    expect(part("facts")).toContain("首字延迟 420 ms");
+    act(() => void document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+
+    await draw({ actions: { ...chat, assistant: true }, usage: usageKey({ entries: [tokens({ model: "claude-haiku-5-5", out: 10 })] }) });
+    expect(usageText()).toBeNull();
   });
 });
 
@@ -432,5 +467,72 @@ describe("which replies have the bar", () => {
     expect(html.indexOf("此回复未完成")).toBeLessThan(html.indexOf("It is fine."));
     expect(segment(exchange())).not.toContain("此回复未完成");
     expect(segment(exchange({ cut: true }), true)).not.toContain("此回复未完成");
+  });
+});
+
+// The model that wrote a priced reply is named once, in its cost card (#28697): the quiet label under its words gives
+// way to the card's model row, which has the id as reported and a copy button; what the card does not say stays.
+describe("the reply's model, named once", () => {
+  const ANSWERED = "us.anthropic.claude-opus-5-5-v1:0";
+  const reply = text("a4#0", 4, "It is fine.");
+  async function answer(model: ReplyModel, usage?: string, actions = chat) {
+    await act(async () => root.render(
+      <ChatActionsContext.Provider value={actions}>
+        <Answer item={reply} bar usage={usage} replyModel={model} />
+      </ChatActionsContext.Provider>,
+    ));
+    await act(async () => {
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  }
+  const label = () => host.querySelector<HTMLElement>("[data-reply-model]");
+  const openCard = () => {
+    enter();
+    pointer("pointerover", usageText()!);
+    wait(250);
+  };
+
+  it("a priced reply: no label under its words, the card names the model with its id and a copy button", async () => {
+    for (const actions of [chat, { ...chat, assistant: true }]) {
+      await answer({ answered: ANSWERED }, OPUS_TURN, actions);
+      expect(host.textContent).toContain("It is fine.");
+      expect(label()).toBeNull();
+      openCard();
+      expect(part("model")).toContain("Opus 5.5");
+      expect(card()?.querySelector("[data-usage-model] code")?.textContent).toBe(ANSWERED);
+      // the tokens' models are not named a second time
+      expect(part("facts")).toBe("");
+      await act(async () => card()!.querySelector<HTMLButtonElement>('[data-usage-model] button[aria-label]')!.click());
+      expect(copied).toHaveBeenLastCalledWith(ANSWERED);
+      act(() => void document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })));
+    }
+  });
+
+  it("the switch and the warning stay under a priced reply: the card does not say them", async () => {
+    await answer({ answered: ANSWERED, picked: "claude-sonnet-5-5", off: true }, OPUS_TURN);
+    expect(label()?.dataset.replyModel).toBe("off");
+    await answer({ answered: ANSWERED, switched: "claude-opus-5-5" }, OPUS_TURN);
+    expect(label()?.dataset.replyModel).toBe("switched");
+  });
+
+  it("the label waits while the prices are asked, and stays on a reply without a card", async () => {
+    let answerPrices = (_: unknown) => {};
+    catalog.mockImplementation(() => new Promise((resolve) => (answerPrices = resolve)));
+    const haiku = usageKey({ entries: [tokens({ model: "claude-haiku-5-5", out: 1200 })] });
+    await answer({ answered: "claude-haiku-5-5" }, haiku);
+    expect(label()).toBeNull();
+    await act(async () => answerPrices({ models: [{ id: "claude-haiku-5-5" }] }));
+    expect(label()?.dataset.replyModel).toBe("");
+    expect(label()?.textContent).toBe("Haiku 5.5");
+    // a hub that could not answer: no card, so the label
+    forgetPrices();
+    catalog.mockRejectedValue(new Error("offline"));
+    await answer({ answered: ANSWERED }, OPUS_TURN);
+    expect(label()?.textContent).toBe("Opus 5.5");
+    // no usage, or no bar: nothing to wait for
+    await answer({ answered: ANSWERED });
+    expect(label()?.textContent).toBe("Opus 5.5");
+    expect(renderToStaticMarkup(<Answer item={reply} usage={OPUS_TURN} replyModel={{ answered: ANSWERED }} />)).toContain('data-reply-model=""');
   });
 });

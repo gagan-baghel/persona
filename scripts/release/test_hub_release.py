@@ -245,6 +245,113 @@ class FailureBackoffTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.attempt('a' * 40, False)
 
+    def test_go_cache_limit_rejects_non_finite_values(self):
+        config = self.json.loads(self.config.read_text())
+        for value in (float('nan'), float('inf')):
+            with self.subTest(value=value):
+                self.config.write_text(self.json.dumps(dict(config, go_cache_limit_gib=value)))
+                with self.assertRaises(ValueError):
+                    self.attempt('a' * 40, False)
+
+    def test_node_commit_validation_uses_parser_error(self):
+        import io
+        from contextlib import redirect_stderr
+        from unittest.mock import patch
+        import hub_release
+        for bad_commit in ('not-a-sha', 12345):
+            with self.subTest(node_commit=bad_commit):
+                cfg = self.root / 'node-config.json'
+                cfg.write_text(self.json.dumps({'scope': 'node', 'node_id': 'node-a', 'node_commit': bad_commit}))
+                with patch('sys.argv', ['hub_release', '--config', str(cfg)]), redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as ctx:
+                        hub_release.main()
+                self.assertEqual(ctx.exception.code, 2)
+
+    def test_prune_attempts_skips_symlinks_and_rejects_invalid_keep(self):
+        import hub_release
+        state = self.root / 'prune-state'
+        state.mkdir()
+        external = self.root / 'external-attempt'
+        external.mkdir()
+        (external / 'validation.log').write_text('external\n')
+        (state / '202601010000-aaaaaaaaaaaa').symlink_to(external)
+        for idx in range(1, 5):
+            attempt = state / f'20260101000{idx}-bbbbbbbbbbbb'
+            attempt.mkdir()
+            (attempt / 'validation.log').write_text('ok\n')
+        hub_release.prune_attempts(state, keep=2)
+        remaining_dirs = sorted(p.name for p in state.iterdir() if not p.is_symlink() and p.is_dir())
+        self.assertEqual(remaining_dirs, ['202601010003-bbbbbbbbbbbb', '202601010004-bbbbbbbbbbbb'])
+        self.assertTrue((external / 'validation.log').exists())
+        for bad_keep in (0, -1, True):
+            with self.subTest(keep=bad_keep), self.assertRaises(ValueError):
+                hub_release.prune_attempts(state, keep=bad_keep)
+
+    def test_cache_ready_rejects_non_dict_latest_json(self):
+        import hub_release
+        attempt = self.root / 'bad-latest'
+        attempt.mkdir()
+        (attempt / 'latest.json').write_text('[]')
+        with self.assertRaises(ValueError):
+            hub_release.cache_ready(attempt, False)
+
+    def test_non_dict_manager_receipt_records_failure_instead_of_pending(self):
+        from unittest.mock import patch
+        import hub_release
+        sha = 'c' * 40
+        publisher_cfg = self.root / 'manager-pub.json'
+        publisher_cfg.write_text('{}\n')
+        cfg = self.root / 'manager-config.json'
+        cfg.write_text(self.json.dumps({
+            'checkout': str(self.root),
+            'state_dir': str(self.state),
+            'repository': 'example/project',
+            'update_url': 'file:///example',
+            'scope': 'manager',
+            'manager_id': 'mgr-a',
+            'manager_commit': sha,
+            'manager_targets': {
+                'mgr-a': {'publish_command': ['manager-pub', '--config', str(publisher_cfg)]},
+            },
+        }))
+
+        def fake_output(argv, cwd):
+            return sha if argv[1] == 'rev-parse' else (
+                'https://github.com/example/project.git' if argv[1] == 'remote' else '')
+
+        def fake_run(argv, cwd, **kwargs):
+            if argv[0] == 'manager-pub':
+                attempt_dir = self.root / argv[argv.index('--artifact-dir') + 1]
+                (attempt_dir / 'manager-receipt.json').write_text('[]\n')
+
+        with patch('sys.argv', ['hub_release', '--config', str(cfg)]), \
+                patch.object(hub_release, 'output', fake_output), \
+                patch.object(hub_release, 'run', fake_run), \
+                patch.object(hub_release, 'manager_manifest', lambda attempt, source, build: {'commit': sha}):
+            with self.assertRaises(ValueError):
+                hub_release.main()
+        record = self.json.loads((self.state / 'manager' / 'mgr-a' / 'last.json').read_text())
+        self.assertEqual(record['result'], 'failure')
+        self.assertEqual(record['failures'], 1)
+        self.assertGreater(record['retry_after'], 0)
+
+    def test_null_and_integer_previous_build_do_not_crash_strptime(self):
+        for prev_build in (None, 202611070001):
+            with self.subTest(prev_build=prev_build):
+                self.state.mkdir(exist_ok=True)
+                (self.state / 'last.json').write_text(self.json.dumps({
+                    'repository': 'example/project',
+                    'source_branch': 'main',
+                    'update_url': 'file:///example',
+                    'sha': 'a' * 40,
+                    'build': prev_build,
+                    'result': 'success',
+                }))
+                builds = self.attempt('d' * 40, False)
+                self.assertEqual(len(builds), 1)
+                self.assertEqual(self.last()['result'], 'success')
+                self.assertRegex(self.last()['build'], r'^\d{12}$')
+
 
 if __name__ == '__main__':
     unittest.main()

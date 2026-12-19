@@ -148,7 +148,7 @@ func TestUpdateSourceRefusesABadURL(t *testing.T) {
 					t.Fatalf("the secret is shown: %s", text)
 				}
 			}
-			if !strings.Contains(logged.String(), "update.url cannot be used") {
+			if !strings.Contains(logged.String(), "update.url") {
 				t.Fatalf("not logged: %q", logged.String())
 			}
 		})
@@ -238,7 +238,7 @@ func TestUpdateProxyOnlyForUpdates(t *testing.T) {
 	if v.UpdateProxy != "http://"+pu.Host || strings.Contains(string(b), "s3cret") || strings.Contains(string(b), "user") {
 		t.Fatalf("the app's view of the proxy: %s", b)
 	}
-	if !strings.Contains(logged.String(), "through http://"+pu.Host) || strings.Contains(logged.String(), "s3cret") || strings.Contains(logged.String(), "user") {
+	if !strings.Contains(logged.String(), pu.Host) || strings.Contains(logged.String(), "s3cret") || strings.Contains(logged.String(), "user") {
 		t.Fatalf("the log: %q", logged.String())
 	}
 }

@@ -15,7 +15,7 @@ if (process.argv.includes('models')) {
   else {
   if (catalog.error) { console.error(catalog.error); process.exit(1) }
   console.error('Fetching available models...')
-  for (const m of catalog.models) console.log(`${m.modelId}\t${m.name}`)
+  for (const m of catalog.models) console.log([m.modelId, m.name, m.contextColumn].filter((value) => value !== undefined).join('\t'))
   process.exit(0)
   }
 }
@@ -37,6 +37,7 @@ let pendingPrompt
 let pendingPermissions
 let loaded = false
 let settingsAgentMode
+let modeUpdatesSent = 0
 const send = (value) => process.stdout.write(`${JSON.stringify(value)}\n`)
 
 const reportWindow = () => {
@@ -157,7 +158,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     const modes = settings().availableModes ? { currentModeId: mode, availableModes: settings().availableModes } : { currentModeId: mode }
     result = {
       sessionId: id,
-      models: { availableModels: settings().models, currentModelId: model },
+      models: { ...(settings().omitAvailableModels ? {} : { availableModels: settings().models }), currentModelId: model },
       ...(method === 'session/resume' && settings().omitResumeModes ? {} : { modes }),
       ...(method === 'session/resume' && settings().omitResumeConfig ? {} : { configOptions: configuration() }),
     }
@@ -228,6 +229,12 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       mode = 'default'
       result = { modes: { currentModeId: mode }, configOptions: configuration() }
     } else mode = params.modeId
+    const modeUpdate = settings().modeUpdateBeforeResponse
+    if (modeUpdate && modeUpdatesSent < (modeUpdate.times ?? 1)) {
+      modeUpdatesSent++
+      mode = modeUpdate.mode === 'same' ? params.modeId : modeUpdate.mode
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: id, update: { sessionUpdate: 'current_mode_update', currentModeId: mode } } })
+    }
   }
   if (method === 'session/set_config_option') {
     const nextModel = settings().effortFallback?.[params.value] ?? `${model.replace(effortSuffix, '')}-${params.value}`

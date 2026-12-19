@@ -266,6 +266,7 @@ fun JAssistantSwitcherHeader(
     val named = stringResource(R.string.designsystem_manager_spoken, name, status)
     val spoken = if (othersWaiting) stringResource(R.string.designsystem_manager_spoken, named, stringResource(R.string.designsystem_manager_others_waiting))
         else named
+    val compact = LocalCompactSidebarHeader.current
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).heightIn(min = Tokens.MinTouch.android).clip(PersonaTheme.shapes.controlShape)
             .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = label, onClick = onClick)
@@ -273,7 +274,7 @@ fun JAssistantSwitcherHeader(
             .padding(vertical = Tokens.Space.xs),
             verticalAlignment = Alignment.CenterVertically) {
             avatar()
-            Spacer(Modifier.width(Tokens.Space.m))
+            Spacer(Modifier.width(if (compact) Tokens.Space.s else Tokens.Space.m))
             androidx.compose.foundation.layout.Column(Modifier.weight(1f, fill = false)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(name, Modifier.weight(1f, fill = false), style = PersonaTheme.type.headline, color = palette.ink,
@@ -282,10 +283,10 @@ fun JAssistantSwitcherHeader(
                     JIcon(if (expanded) persona.core.designsystem.icons.PhIcons.CaretUp else persona.core.designsystem.icons.PhIcons.CaretDown,
                         null, size = Tokens.Space.m, tint = palette.ink3, decorative = true)
                 }
-                AssistantLine(status)
+                if (!compact) AssistantLine(status)
             }
         }
-        trailing?.let { Spacer(Modifier.width(Tokens.Space.s)); it() }
+        trailing?.let { Spacer(Modifier.width(if (compact) Tokens.Space.xs else Tokens.Space.s)); it() }
     }
 }
 

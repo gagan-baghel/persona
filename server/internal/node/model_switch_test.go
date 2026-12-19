@@ -1,8 +1,11 @@
 package node
 
 import (
+	"context"
+	"errors"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -402,4 +405,202 @@ func TestHerdrSetModelRefusals(t *testing.T) {
 		t.Fatal("accepted a multi-line model")
 	}
 	assertTrace(t, f.trace(), nil)
+}
+
+func TestSetModelHonorsContextCancel(t *testing.T) {
+	t.Run("cancels during poll wait and keeps awaitModel", func(t *testing.T) {
+		old := modelLook
+		modelLook = 25 * time.Millisecond
+		t.Cleanup(func() { modelLook = old })
+
+		n, f, home := herdrNode(t)
+		seedAgents(t, n, f, claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", "/tmp/m", ""))
+		path := writeTranscript(t, home, "/tmp/m", sidA, time.Now().Add(-time.Minute),
+			`{"type":"assistant","uuid":"a1","message":{"role":"assistant","model":"claude-sonnet-4","content":[{"type":"text","text":"hi"}]}}`)
+		empty, emptyANSI := screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi")
+		f.setScreens("w1:p1", empty, emptyANSI)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- n.setModel(ctx, sidA, "opus", nil)
+		}()
+
+		waitFor(t, "prompt typed before poll wait", func() bool {
+			_, ok := n.execution().Input().Recent("w1:p1")
+			return ok
+		})
+		readsBeforeCancel := len(f.trace("pane.read"))
+		cancel()
+
+		err := <-errCh
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if got := len(f.trace("pane.read")); got != readsBeforeCancel {
+			t.Fatalf("expected no post-cancel pane.read calls, before=%d after=%d", readsBeforeCancel, got)
+		}
+		// Because /model was already typed, a late transcript record must still be picked up via awaitModel.
+		file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = file.WriteString(`{"type":"user","uuid":"u1","message":{"role":"user","content":"<command-name>/model</command-name>\n<command-args>opus</command-args>"}}` + "\n" +
+			`{"type":"user","uuid":"u2","message":{"role":"user","content":"<local-command-stdout>Set model to opus</local-command-stdout>"}}` + "\n")
+		_ = file.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := shownModelOf(t, n); got != "opus" {
+			t.Fatalf("shownModel after late transcript record = %q, want opus", got)
+		}
+	})
+
+	t.Run("exits immediately when readPane fails under canceled context", func(t *testing.T) {
+		old := modelLook
+		modelLook = time.Millisecond
+		t.Cleanup(func() { modelLook = old })
+
+		n, f, home := herdrNode(t)
+		seedAgents(t, n, f, claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", "/tmp/m", ""))
+		writeTranscript(t, home, "/tmp/m", sidA, time.Now().Add(-time.Minute),
+			`{"type":"assistant","uuid":"a1","message":{"role":"assistant","model":"claude-sonnet-4","content":[{"type":"text","text":"hi"}]}}`)
+		empty, emptyANSI := screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi")
+		f.setScreens("w1:p1", empty, emptyANSI)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+
+		var prompted atomic.Bool
+		var postPromptReads atomic.Int32
+		f.after(func(c herdrCall) {
+			if c.Method == "agent.prompt" {
+				prompted.Store(true)
+			}
+		})
+		f.handle("pane.read", func(p map[string]any) any {
+			if !prompted.Load() {
+				if str(p["format"]) == "ansi" {
+					return map[string]any{"text": emptyANSI}
+				}
+				return map[string]any{"text": empty}
+			}
+			postPromptReads.Add(1)
+			cancel()
+			return herdrFail{Code: "read_failed", Message: "read interrupted"}
+		})
+
+		err := n.setModel(ctx, sidA, "opus", nil)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if got := postPromptReads.Load(); got != 1 {
+			t.Fatalf("post-prompt pane.read calls = %d, want 1", got)
+		}
+	})
+}
+
+func TestCCPluginSetSettingsHonorsContextCancel(t *testing.T) {
+	n, _, home := herdrNode(t)
+	noPaneEnv(t)
+	oldPick := ccPluginPickupWait
+	ccPluginPickupWait = 200 * time.Millisecond
+	t.Cleanup(func() { ccPluginPickupWait = oldPick })
+
+	writeOutsideClaude(t, home, sidA, "claude-desktop", "idle", nil, nil)
+	n.ccPlugins.mu.Lock()
+	if n.ccPlugins.sessions == nil {
+		n.ccPlugins.sessions = map[string]*ccPluginSession{}
+	}
+	n.ccPlugins.sessions[sidA] = &ccPluginSession{
+		pid:  os.Getpid(),
+		caps: ccPluginCaps{settings: true},
+		seen: time.Now(),
+		acks: map[string]chan ccPluginAck{},
+	}
+	n.ccPlugins.mu.Unlock()
+
+	t.Run("already canceled context does not queue settings", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		handled, err := n.ccPluginSetSettings(ctx, sidA, "opus", "high")
+		if !handled || !errors.Is(err, context.Canceled) {
+			t.Fatalf("ccPluginSetSettings = (%v, %v), want (true, context.Canceled)", handled, err)
+		}
+		n.ccPlugins.mu.Lock()
+		_, queued := n.ccPlugins.queued[sidA]
+		n.ccPlugins.mu.Unlock()
+		if queued {
+			t.Fatal("canceled ccPluginSetSettings queued settings for later delivery")
+		}
+	})
+
+	t.Run("canceled during handOver wait does not queue settings", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+
+		type result struct {
+			handled bool
+			err     error
+		}
+		resCh := make(chan result, 1)
+		go func() {
+			handled, err := n.ccPluginSetSettings(ctx, sidA, "opus", "high")
+			resCh <- result{handled: handled, err: err}
+		}()
+
+		waitFor(t, "ccPluginSetSettings entered handOver", func() bool {
+			n.ccPlugins.mu.Lock()
+			defer n.ccPlugins.mu.Unlock()
+			s := n.ccPlugins.sessions[sidA]
+			return s != nil && len(s.acks) > 0
+		})
+		cancel()
+
+		res := <-resCh
+		if !res.handled || !errors.Is(res.err, context.Canceled) {
+			t.Fatalf("ccPluginSetSettings = (%v, %v), want (true, context.Canceled)", res.handled, res.err)
+		}
+		n.ccPlugins.mu.Lock()
+		_, queued := n.ccPlugins.queued[sidA]
+		n.ccPlugins.mu.Unlock()
+		if queued {
+			t.Fatal("canceled handOver queued settings for later delivery")
+		}
+	})
+}
+
+func TestSetModelAndModesRefusesPluginDuringSwitch(t *testing.T) {
+	n, _, home := herdrNode(t)
+	noPaneEnv(t)
+	shortPluginWaits(t)
+
+	writeOutsideClaude(t, home, sidA, "claude-desktop", "idle", nil, nil)
+	n.ccPlugins.mu.Lock()
+	if n.ccPlugins.sessions == nil {
+		n.ccPlugins.sessions = map[string]*ccPluginSession{}
+	}
+	n.ccPlugins.sessions[sidA] = &ccPluginSession{
+		pid:  os.Getpid(),
+		caps: ccPluginCaps{settings: true},
+		seen: time.Now(),
+		acks: map[string]chan ccPluginAck{},
+	}
+	n.ccPlugins.mu.Unlock()
+
+	done := n.markSwitching(sidA)
+	defer done()
+
+	_, _, _, err := n.setModelAndModes(context.Background(), sidA, "opus", "", "high", false, nil)
+	if code, _ := refusalOf(t, err); code != proto.CodeSwitchUnderWay {
+		t.Fatalf("setModelAndModes during switch err = %v (code %q), want %s", err, code, proto.CodeSwitchUnderWay)
+	}
+	n.ccPlugins.mu.Lock()
+	_, queued := n.ccPlugins.queued[sidA]
+	n.ccPlugins.mu.Unlock()
+	if queued {
+		t.Fatal("plugin settings were queued while session was switching launchers")
+	}
 }

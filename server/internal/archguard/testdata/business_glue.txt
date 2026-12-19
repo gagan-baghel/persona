@@ -1,0 +1,103 @@
+# Legacy business contracts and manager dependencies by repository path. Remove retired entries.
+sdk/go/ext/source_todos.go HubHTTPClient.CreateSourceTodo HubHTTPClient.GetTodoConfirmation HubHTTPClient.RequestTodoConfirmation SourceTodoRequest SourceTodoResult TodoConfirmation
+sdk/go/ext/source_todos.go TodoConfirmationRequest
+sdk/go/mailwire/archive.go ArchiveMessage ArchivePage
+sdk/go/mailwire/identity.go FolderKey StripSubjectPrefix ThreadKey
+sdk/go/mailwire/intake.go Receipt Threads WithoutReplays
+sdk/go/mailwire/runtime.go AccountSnapshot Apply Approval Body Call Changes
+sdk/go/mailwire/runtime.go ClientSetting File HTTPRequest HTTPResponse JSONResult MessageRef
+sdk/go/mailwire/runtime.go Result RuntimeConfig SyncNote
+sdk/go/mailwire/service.go AccountRow Archive Archive.Cursor Archive.GetMessage Archive.ReadFolder ErrAccountExists
+sdk/go/mailwire/service.go ErrLoginRefused ErrMaybeSent ErrNoAccount ErrTimedOut ErrorCode MaxBatchMove
+sdk/go/mailwire/service.go MaxSavedAttachment MicrosoftClientSealedField MicrosoftClientSetting MoveOutcome PreparedMove
+sdk/go/mailwire/service.go Records Records.MailAccounts Records.ReplaceMailAccounts ServiceError ToolAccounts ToolMove
+sdk/go/mailwire/service.go ToolRead ToolSaveAttachment ToolSearch ToolSend
+sdk/go/mailwire/types.go AddAccountRequest Address Attachment AuthPassword BatchMoveFailed BatchMoveItem
+sdk/go/mailwire/types.go BatchMoveMissing BatchMoveMoved BatchMovePartial BatchMoveRequest BatchMoveResult BatchMoveSkipped
+sdk/go/mailwire/types.go BatchMoveStatus BatchMoveStatus.Valid BatchMoveUnknown ListOptions ListResult MailAccount
+sdk/go/mailwire/types.go MailAccountID MailAccountID.String MailAccountStatus MailAccountStatus.Valid MailAccountStatusError MailAccountStatusOK
+sdk/go/mailwire/types.go MailAttachmentID MailAttachmentID.String MailMessage MailMessageID MailMessageID.String MailSummary
+sdk/go/mailwire/types.go Mailbox MailboxRole MailboxRole.Valid MessageIDs MoveRequest
+sdk/go/mailwire/types.go MoveResult OAuthClientID OAuthClientID.String OAuthCreds ProviderFeishu ProviderGmail
+sdk/go/mailwire/types.go ProviderIMAP RoleArchive RoleDrafts RoleInbox RoleJunk RoleSent
+sdk/go/mailwire/types.go RoleTrash SendRequest SetFlagsRequest
+server/internal/assistant/lifecycle/source_todos.go PlannedTodo SourceTodoHandler SourceTodoScope ValidateSourceTodo sourceTodoStore.CreateSourceTodo sourceTodoStore.SettingsReader
+server/internal/assistantwire/source_todos.go RouteSourceTodo SourceTodoReply SourceTodoRequest
+server/internal/extension/lark_token_providers.go LarkTokenProvider LarkTokenProvider.Contribution LarkTokenProvider.Extension LarkTokenProvider.ID LarkTokenProvider.Name LarkTokenProvider.Supplies
+server/internal/extension/lark_token_providers.go Registry.LarkTokenProviderFor Registry.LarkTokenProviders
+server/internal/extmgr/bots.go FeishuBotConfig FeishuBotSettings
+server/internal/extmgr/bots_chat.go import:server/internal/larkcommentwire import:server/internal/larkmeetingwire
+server/internal/extmgr/bots_configure.go import:server/internal/larkmeetingwire
+server/internal/extmgr/bots_document_comment.go import:server/internal/larkcommentwire import:server/internal/larkmeetingwire
+server/internal/extmgr/bots_guest.go import:server/internal/larkcommentwire
+server/internal/extmgr/bots_meeting_join.go import:server/internal/larkmeetingwire
+server/internal/extmgr/bots_register.go import:server/internal/larksyncwire
+server/internal/extmgr/bots_tokens.go import:server/internal/larksyncwire larkTokenCalls.larkEndpoint larkTokenCalls.larkTenantToken larkTokenCalls.larkUserToken
+server/internal/extmgr/builtin_market_upgrade.go import:server/internal/githubwire import:server/internal/imessagewire import:server/internal/mailwire
+server/internal/extmgr/config.go import:server/internal/githubwire import:server/internal/imessagewire import:server/internal/lark
+server/internal/extmgr/connector_settings.go import:server/internal/imessagewire
+server/internal/extmgr/connectors.go import:server/internal/extmgr/mailhost import:server/internal/githubwire import:server/internal/imessagewire import:server/internal/mailwire
+server/internal/extmgr/connectors_list.go import:server/internal/imessagewire
+server/internal/extmgr/connectors_migrate.go import:server/internal/githubwire import:server/internal/imessagewire
+server/internal/extmgr/extension_bundle_plan.go import:server/internal/githubwire
+server/internal/extmgr/extension_inbox.go import:server/internal/imessagewire
+server/internal/extmgr/extensions.go import:sdk/go/mailwire import:server/internal/extmgr/mailhost import:server/internal/githubwire import:server/internal/imessagewire
+server/internal/extmgr/github_auth.go import:server/internal/githubwire
+server/internal/extmgr/github_checks_extension.go Manager.GitHubConnected Manager.GitHubGet githubAuthReader.Auth import:server/internal/githubwire
+server/internal/extmgr/imessage.go import:server/internal/imessagewire
+server/internal/extmgr/imessage_archive_fence.go import:server/internal/imessagewire
+server/internal/extmgr/imessage_extension.go import:server/internal/imessagewire
+server/internal/extmgr/imessage_provider.go import:server/internal/imessagewire
+server/internal/extmgr/inbox.go import:server/internal/imessagewire
+server/internal/extmgr/inbox_calls.go Manager.MailAttachment import:server/internal/mailwire
+server/internal/extmgr/inbox_github_mutes.go import:server/internal/githubwire
+server/internal/extmgr/inbox_lark_default.go import:server/internal/lark
+server/internal/extmgr/inbox_read.go import:server/internal/mailwire
+server/internal/extmgr/inbox_reply.go import:server/internal/mailwire
+server/internal/extmgr/inbox_send_reason.go import:server/internal/mailwire
+server/internal/extmgr/inbox_visibility.go import:server/internal/imessagewire
+server/internal/extmgr/integration_reads.go import:server/internal/githubwire
+server/internal/extmgr/iphone.go iphoneFollowupTimer.Stop
+server/internal/extmgr/kb_sources.go import:server/internal/imessagewire
+server/internal/extmgr/lark_avatars.go import:server/internal/lark
+server/internal/extmgr/lark_events.go import:server/internal/larksyncwire
+server/internal/extmgr/lark_image.go import:server/internal/lark
+server/internal/extmgr/larkmeeting_host.go import:server/internal/recordingwire larkMeetingHost.DialVoice larkMeetingHost.VoiceFeatures
+server/internal/extmgr/larksync_host.go import:server/internal/larksyncwire larkSyncHost.EmitLarkMessages
+server/internal/extmgr/mailhost/client.go Client Client.AddAccount Client.CallApprovedSend Client.CallJSON Client.DeleteAccount Client.ExportAccount
+server/internal/extmgr/mailhost/client.go Client.FetchAttachment Client.GetMessage Client.Handler Client.ImportAccount Client.IntakeMailboxes Client.Invoke
+server/internal/extmgr/mailhost/client.go Client.ListAccounts Client.ListMessages Client.PasswordGuide Client.PlainText Client.PrepareMove Client.ReadableText
+server/internal/extmgr/mailhost/client.go Client.SeenFlags Client.Send Client.SendSummary ErrUnavailable NewClient codedError.Code
+server/internal/extmgr/mailhost/client.go codedError.Error codedError.HTTPStatus import:sdk/go/mailwire import:server/internal/mailwire
+server/internal/extmgr/mailhost/store.go StoreCall import:sdk/go/mailwire import:server/internal/mailwire mailstore.load mailstore.microsoft mailstore.microsoft.set
+server/internal/extmgr/mailhost/store.go mailstore.replace
+server/internal/extmgr/manager.go Manager.RecordingCapture import:server/internal/recordinghost
+server/internal/extmgr/messaging_outbound.go import:server/internal/voicelint
+server/internal/extmgr/prepared_durable.go import:server/internal/mailwire
+server/internal/extmgr/self_settings.go import:server/internal/mailwire
+server/internal/extmgr/sent_authored.go import:server/internal/assistant/larkfamily import:server/internal/voicelint
+server/internal/extmgr/sent_ledger.go import:server/internal/assistant/larkfamily import:server/internal/mailwire import:server/internal/voicelint
+server/internal/extmgr/sent_recall.go import:server/internal/githubwire
+server/internal/extmgr/serve.go Manager.AssistantLark
+server/internal/extmgr/source_sync_alerts.go import:server/internal/larksyncwire
+server/internal/extmgr/source_sync_health.go import:sdk/go/mailwire import:server/internal/mailwire
+server/internal/extmgr/sources.go import:server/internal/mailwire
+server/internal/extmgr/standard_builtin.go import:server/internal/githubwire
+server/internal/extmgr/store.go Mail Mail.BindRun Mail.mailwire.Service import:server/internal/mailwire
+server/internal/extmgr/voice_extension.go ErrNoVoice Manager.VoiceDial Manager.VoiceFeatures
+server/internal/mailwire/service.go AccountRow Archive ErrAccountExists ErrLoginRefused ErrMaybeSent ErrNoAccount
+server/internal/mailwire/service.go ErrTimedOut MaxBatchMove MaxSavedAttachment MicrosoftClientSealedField MicrosoftClientSetting MoveOutcome
+server/internal/mailwire/service.go PreparedMove Records Service Service.AddAccount Service.CallApprovedSend Service.CallJSON
+server/internal/mailwire/service.go Service.DeleteAccount Service.ExportAccount Service.FetchAttachment Service.GetMessage Service.Handler Service.ImportAccount
+server/internal/mailwire/service.go Service.IntakeMailboxes Service.ListAccounts Service.ListMessages Service.PasswordGuide Service.PlainText Service.PrepareMove
+server/internal/mailwire/service.go Service.ReadableText Service.SeenFlags Service.Send Service.SendSummary Store Store.PutSetting
+server/internal/mailwire/service.go Store.Records Store.Setting ToolAccounts ToolMove ToolRead ToolSaveAttachment
+server/internal/mailwire/service.go ToolSearch ToolSend
+server/internal/mailwire/types.go AddAccountRequest Address ArchivePage Attachment AuthPassword BatchMoveFailed
+server/internal/mailwire/types.go BatchMoveItem BatchMoveMissing BatchMoveMoved BatchMovePartial BatchMoveRequest BatchMoveResult
+server/internal/mailwire/types.go BatchMoveSkipped BatchMoveStatus BatchMoveUnknown ListOptions ListResult MailAccount
+server/internal/mailwire/types.go MailAccountID MailAccountStatus MailAccountStatusError MailAccountStatusOK MailAttachmentID MailMessage
+server/internal/mailwire/types.go MailMessageID MailSummary Mailbox MailboxRole MessageIDs MoveRequest
+server/internal/mailwire/types.go MoveResult OAuthClientID OAuthCreds ProviderFeishu ProviderGmail ProviderIMAP
+server/internal/mailwire/types.go RoleArchive RoleDrafts RoleInbox RoleJunk RoleSent RoleTrash
+server/internal/mailwire/types.go SendRequest SetFlagsRequest

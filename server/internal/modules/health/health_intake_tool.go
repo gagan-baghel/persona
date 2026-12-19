@@ -138,10 +138,9 @@ func (s *Service) toolHealthIntake(ctx context.Context, args json.RawMessage) (s
 }
 
 func (s *Service) listHealthIntakeTool(ctx context.Context, st healthIntakeStore, settings healthIntakeSettings, days int) (string, error) {
-	loc, now := s.h.Location(ctx), time.Now()
-	local := now.In(loc)
-	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
-	rows, err := st.HealthIntakeRange(ctx, today.AddDate(0, 0, 1-days), today.AddDate(0, 0, 1))
+	loc, now := s.healthIntakeLocation(ctx), time.Now()
+	from, to := intakeDayRange(now, loc, days)
+	rows, err := st.HealthIntakeRange(ctx, from, to)
 	if err != nil {
 		return "", err
 	}

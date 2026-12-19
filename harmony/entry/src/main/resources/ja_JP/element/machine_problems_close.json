@@ -1,0 +1,31 @@
+{
+  "string": [
+    { "name": "machine_problem_processes", "value": "プロセスが多すぎます" },
+    { "name": "machine_problem_open_files", "value": "開いているファイルが多すぎます" },
+    { "name": "machine_alert_with_value", "value": "{title} · {value}" },
+    { "name": "machine_alert_disk_free", "value": "ディスク残量わずか · 空き {size}" },
+    { "name": "machine_of_limit", "value": "{used} / {limit}" },
+    { "name": "machine_limit_open", "value": "原因と対処法を見る" },
+    { "name": "machine_problem_open_storage", "value": "ストレージ使用状況を見る" },
+    { "name": "machine_limit_critical_prefix", "value": "重大：{title}" },
+    { "name": "machine_limit_warning_prefix", "value": "警告：{title}" },
+    { "name": "machine_limit_part_what", "value": "何が起きているか" },
+    { "name": "machine_limit_part_why", "value": "原因" },
+    { "name": "machine_limit_part_do", "value": "できること" },
+    { "name": "machine_limit_processes_figure", "value": "プロセス" },
+    { "name": "machine_limit_open_files_figure", "value": "Persona が開いているファイル" },
+    { "name": "machine_limit_culprit", "value": "{culprit} が、終了したまま回収されていないプロセスを {count} 個抱えています。" },
+    { "name": "machine_limit_processes_why", "value": "このコンピューターのユーザーが実行するすべてのプログラム（Agent とそのツールを含む）は、そのユーザー（または Persona が動くサービス）に設定された上限に数えられます。上限に達すると何も起動できず、Agent の起動もその中のコマンドも失敗します。" },
+    { "name": "machine_limit_open_files_why", "value": "このコンピューターの Persona は、ターミナル・接続・ログごとにファイルを開いており、それには上限があります。上限に達すると新しく開けず、新しい Agent やターミナルが失敗します。" },
+    { "name": "machine_limit_refused", "value": "解決するまで、Persona はここで新しい Agent を起動しません。" },
+    { "name": "machine_limit_processes_do", "value": "不要なプログラムを終了するか、コンピューターを再起動してください。何度も起きる場合は、そのユーザーまたはサービスの上限を引き上げてください。" },
+    { "name": "machine_limit_processes_do_culprit", "value": "{culprit} を終了して（またはコンピューターを再起動して）回収されていないプロセスを解放してください。何度も起きる場合は、{culprit} を更新するか、そのユーザーまたはサービスの上限を引き上げてください。" },
+    { "name": "machine_limit_open_files_do", "value": "このコンピューターで Persona を再起動してください。" },
+    { "name": "occupied_close_anyway", "value": "それでもこのターミナルを閉じる" },
+    { "name": "occupied_close_consequence_agent", "value": "それでも閉じると、その会話を終了してターミナルを閉じます。会話の記録はコンピューターに残ります。" },
+    { "name": "occupied_close_consequence_command", "value": "それでも閉じると、{program} を止めてターミナルを閉じます。保存していない内容は失われます。" },
+    { "name": "occupied_close_consequence_command_unnamed", "value": "それでも閉じると、実行中のプログラムを止めてターミナルを閉じます。保存していない内容は失われます。" },
+    { "name": "occupied_close_consequence_shell", "value": "それでも閉じると、その空いたコマンドラインを閉じます。中で動いているものはありません。" },
+    { "name": "occupied_close_plain_refusal", "value": "そのターミナルは変更されたか使用中です。コンピューターで確認してください。" }
+  ]
+}

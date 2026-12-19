@@ -1,0 +1,4 @@
+{"locations": [
+  {"path": "/home/me/src/app/server.go", "repo": "/home/me/src/app", "rel": "server.go", "line": 40, "col": 6, "preview": "func Serve(addr string) error {"},
+  {"path": "/usr/local/go/src/fmt/print.go", "line": 314, "col": 6, "preview": "func Println(a ...any) (n int, err error) {"}
+], "word": "Serve"}

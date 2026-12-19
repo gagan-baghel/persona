@@ -110,3 +110,16 @@ test('modified hardware Return leaves a private or exposed composition untouched
   assert.equal(c.model.draft,'draft');
   assert.deepEqual(writes,[]);
 });
+
+
+test('IME previews retain Return ownership without rewriting an unchanged draft', () => {
+  const {c}=fixture(), committed=[];
+  c.model.updateDraft=text=>{ c.model.draft=text; committed.push(text); };
+  c.inputChanged('draft',{offset:5,value:'n'});
+  c.inputChanged('draft',{offset:5,value:'ni'});
+  assert.equal(c.composingReturn,true);assert.deepEqual(committed,[]);
+  c.inputChanged('draft你',{offset:-1,value:''});
+  c.inputChanged('draft你',{offset:-1,value:''});
+  assert.equal(c.composingReturn,false);assert.deepEqual(committed,['draft你']);
+  c.draftEditorOpen=true;c.inputChanged('stale');assert.equal(c.model.draft,'draft你');
+});

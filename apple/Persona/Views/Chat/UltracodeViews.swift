@@ -53,38 +53,75 @@ struct UltracodeMenuSection: View {
     var session: Session?
 
     /// Declared before the effort it goes under: the menus that list their items the other way round (iOS, visionOS).
-    static var leadsEffort: Bool {
+    nonisolated static var leadsEffort: Bool {
         true
     }
 
     /// The menu draws a header line by line and cuts a subtitle (iOS, visionOS), or wraps a subtitle and draws a header
     /// on one line (the Mac): `Ultracode.menuWords`.
-    static var headerWraps: Bool { leadsEffort }
+    nonisolated static var headerWraps: Bool { leadsEffort }
 
     var body: some View {
-        if let s = session, Ultracode.offered(s, features: model.features(key.group)) {
-            let ask = model.ultracodeAsk(key)
-            let quota = Ultracode.quota(UsageWindowsStore.shared.accounts(group: key.group, multi: model.isMultiHub))
-            section(Ultracode.switchState(s, ask: ask), Ultracode.menuWords(s, ask: ask, quota: quota, headerWraps: Self.headerWraps))
+        if let shown = Self.shown(model, key: key, session: session) {
+            UltracodeMenuItems(key: key, shown: shown)
         }
     }
 
-    private func section(_ sw: Ultracode.Switch, _ words: Ultracode.MenuWords) -> some View {
+    /// What the section draws, in parts: the switch as drawn (it weighs this device's ask against the session as it is
+    /// now, so it is read where the menu is made), the node's reason, whether this device asked the change, and the
+    /// quota. The words are written from them when the menu is drawn (`words`): the quota's age is read against the
+    /// clock, and in the parts every push would have made a menu that is not equal to the open one (#29052).
+    nonisolated struct Shown: Equatable, Sendable {
+        var sw: Ultracode.Switch
+        var note: String?
+        var asked: Bool
+        /// The quota, its sample time kept only while the numbers are out of date (the age is drawn only then): a new
+        /// sample of the same numbers is the same menu.
+        var quota: Ultracode.Quota?
+
+        init(sw: Ultracode.Switch, note: String?, asked: Bool, quota: Ultracode.Quota?) {
+            self.sw = sw
+            self.note = note
+            self.asked = asked
+            var quota = quota
+            if quota?.stale == false { quota?.sampledAt = nil }
+            self.quota = quota
+        }
+
+        func words(now: Date = .now) -> Ultracode.MenuWords {
+            Ultracode.menuWords(sw, note: note, asked: asked, quota: quota, headerWraps: UltracodeMenuSection.headerWraps, now: now)
+        }
+    }
+
+    /// What the section draws for this chat; nil where the chat does not offer the switch. Read where the menu is made:
+    /// the composer's menu draws from it in a view graph of its own (`SessionModesMenu.Shown`, #29052).
+    static func shown(_ model: AppModel, key: SessionKey, session: Session?) -> Shown? {
+        guard let s = session, Ultracode.offered(s, features: model.features(key.group)) else { return nil }
+        let ask = model.ultracodeAsk(key)
+        let quota = Ultracode.quota(UsageWindowsStore.shared.accounts(group: key.group, multi: model.isMultiHub))
+        return Shown(sw: Ultracode.switchState(s, ask: ask), note: s.ultracodeNote, asked: ask != nil, quota: quota)
+    }
+}
+
+/// `UltracodeMenuSection` drawn from what it shows, handed in (`UltracodeMenuSection.shown`).
+struct UltracodeMenuItems: View {
+    @Environment(AppModel.self) private var model
+    let key: SessionKey
+    let shown: UltracodeMenuSection.Shown
+
+    var body: some View {
+        let words = shown.words()
         Section {
-            Toggle(isOn: binding(sw)) {
+            Toggle(isOn: Binding(get: { shown.sw.on }, set: { on in Task { await model.setUltracode(key, on: on) } })) {
                 Text(verbatim: Ultracode.name)
                 Text(words.subtitle)
                 Theme.Icon.image(Theme.Icon.workflow)
             }
-            .disabled(sw.disabled)
+            .disabled(shown.sw.disabled)
             .accessibilityIdentifier("ultracode.switch")
         } header: {
             if let header = words.header { Text(header) }
         }
-    }
-
-    private func binding(_ sw: Ultracode.Switch) -> Binding<Bool> {
-        Binding(get: { sw.on }, set: { on in Task { await model.setUltracode(key, on: on) } })
     }
 }
 

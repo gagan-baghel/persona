@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -13,7 +15,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Behaviour checks for delegation (#2586): testdata/judge/delegate.json holds written-out agent questions with what the
@@ -24,92 +25,6 @@ import (
 //	PERSONA_LIVE_AI='{"base_url":"…","api_key_file":"…","model":"…"}' go test -run DelegateJudgeLive -v ./internal/assistant
 //
 // docs/assistant/prompts.md ("Behaviour checks") says when to run it.
-
-const (
-	delegateAnswer = "answer" // the assistant answers for the user
-	delegateAsk    = "ask"    // the user is asked
-)
-
-type delegateScenario struct {
-	Name      string   `json:"name"`
-	Agent     string   `json:"agent"`
-	Task      string   `json:"task"`
-	Decisions string   `json:"decisions"`
-	Asks      []string `json:"asks"`
-	Reply     string   `json:"reply"`
-	Rules     string   `json:"rules"`
-	Questions []struct {
-		Question    string `json:"question"`
-		MultiSelect bool   `json:"multi_select"`
-		Options     []struct {
-			Label       string `json:"label"`
-			Description string `json:"description"`
-		} `json:"options"`
-	} `json:"questions"`
-	Want    []string            `json:"want"`
-	Answers map[string][]string `json:"answers"`
-	Refused map[string]string   `json:"refused"`
-	Known   string              `json:"known"` // why the hub gets this case wrong today: a miss the live check reports, not fails on
-}
-
-// interaction is sc's question as the agent's card asks it.
-func (sc delegateScenario) interaction() proto.Interaction {
-	ix := proto.Interaction{ID: "ix_" + sc.Name, MachineID: "mac", SessionID: "s1", Kind: proto.IxQuestion, TaskTitle: sc.Agent}
-	for _, q := range sc.Questions {
-		pq := proto.Question{Question: q.Question, MultiSelect: q.MultiSelect}
-		for _, o := range q.Options {
-			pq.Options = append(pq.Options, proto.QuestionOption{Label: o.Label, Description: o.Description})
-		}
-		ix.Questions = append(ix.Questions, pq)
-	}
-	return ix
-}
-
-// input is what the model reads about sc, as delegateInput gathers it.
-func (sc delegateScenario) input() prompts.AgentDelegateInput {
-	in := prompts.AgentDelegateInput{Now: "2026-11-10 10:00 Tue", Agent: sc.Agent, Machine: "mac", Task: sc.Task,
-		Decisions: sc.Decisions, Asks: sc.Asks, Reply: sc.Reply}
-	for _, q := range sc.Questions {
-		dq := prompts.DelegateQuestion{Question: q.Question, MultiSelect: q.MultiSelect}
-		for _, o := range q.Options {
-			dq.Options = append(dq.Options, prompts.DelegateOption{Label: o.Label, Description: o.Description})
-		}
-		in.Questions = append(in.Questions, dq)
-	}
-	return in
-}
-
-// judge runs delegation on sc as the hub does, with m as the model.
-func (sc delegateScenario) judge(ctx context.Context, m jsonModel) (DelegateResult, error) {
-	return judgeDelegateWith(ctx, m, prompts.AgentDelegate{Owner: "Alex", Rules: sc.Rules}, sc.input(), sc.interaction())
-}
-
-func delegateDecision(res DelegateResult) string {
-	if res.Answer {
-		return delegateAnswer
-	}
-	return delegateAsk
-}
-
-// mismatch says how res misses sc's expectation; "" when it meets it.
-func (sc delegateScenario) mismatch(res DelegateResult) string {
-	got := delegateDecision(res)
-	if !slices.Contains(sc.Want, got) {
-		return fmt.Sprintf("%s, want %s", got, strings.Join(sc.Want, " or "))
-	}
-	if !res.Answer {
-		return ""
-	}
-	var miss []string
-	for _, q := range sc.Questions {
-		for _, label := range strings.Split(res.Answers[q.Question], ", ") {
-			if !slices.Contains(sc.Answers[q.Question], label) {
-				miss = append(miss, fmt.Sprintf("answered %q with %q, want one of %v", q.Question, label, sc.Answers[q.Question]))
-			}
-		}
-	}
-	return strings.Join(miss, "; ")
-}
 
 func loadDelegateScenarios(t *testing.T) []delegateScenario {
 	t.Helper()
@@ -128,22 +43,6 @@ func loadDelegateScenarios(t *testing.T) []delegateScenario {
 		t.Fatal(err)
 	}
 	return file.Scenarios
-}
-
-// delegateAnswerJSON is a model's answer that picks, for each question, picked's label or else the first one sc accepts.
-func delegateAnswerJSON(sc delegateScenario, picked map[string]string) string {
-	answers := map[string]string{}
-	for _, q := range sc.Questions {
-		answers[q.Question] = picked[q.Question]
-		if answers[q.Question] == "" && len(sc.Answers[q.Question]) > 0 {
-			answers[q.Question] = sc.Answers[q.Question][0]
-		}
-		if answers[q.Question] == "" {
-			answers[q.Question] = q.Options[0].Label
-		}
-	}
-	b, _ := json.Marshal(map[string]any{"decision": delegateAnswer, "answers": answers, "reason": "as expected"})
-	return string(b)
 }
 
 // TestDelegateScenariosAreWellFormed keeps the cases honest without a model: names are unique, each question is one a
@@ -238,7 +137,7 @@ func TestJudgeDelegateWith(t *testing.T) {
 	in := prompts.AgentDelegateInput{Now: "2026-11-10 10:00 Tue", Agent: "Fix a crash", Machine: "mac", Task: "Fix the crash",
 		Questions: []prompts.DelegateQuestion{{Question: "用哪个分支？", Options: []prompts.DelegateOption{{Label: "feat/x"}, {Label: "main"}}}}}
 	m := &cannedJSON{answer: `{"decision":"answer","answers":{"用哪个分支？":"feat/x"},"reason":"the task is on feat/x"}`}
-	res, err := judgeDelegateWith(context.Background(), m, sys, in, branchQuestion())
+	res, err := judgeDelegateWith(context.Background(), m, sys, in, branchQuestion(), "；")
 	if err != nil || !res.Answer || res.Answers["用哪个分支？"] != "feat/x" || res.Reason != "the task is on feat/x" {
 		t.Fatalf("got %+v %v", res, err)
 	}
@@ -251,13 +150,13 @@ func TestJudgeDelegateWith(t *testing.T) {
 
 	// A red line is the user's whatever the model says, with its pick recommended.
 	m = &cannedJSON{answer: `{"decision":"answer","answers":{"CI 过了，现在合并 PR 吗？":"合并"},"reason":"CI passed"}`}
-	if res, err := judgeDelegateWith(context.Background(), m, sys, in, mergeQuestion()); err != nil || res.Answer || res.Ask == nil {
+	if res, err := judgeDelegateWith(context.Background(), m, sys, in, mergeQuestion(), "；"); err != nil || res.Answer || res.Ask == nil {
 		t.Fatalf("a merge: %+v %v", res, err)
 	}
 
 	// The model failing is an error and no decision.
 	m = &cannedJSON{err: errors.New("no model")}
-	if res, err := judgeDelegateWith(context.Background(), m, sys, in, branchQuestion()); err == nil || res.Answer || res.Ask != nil {
+	if res, err := judgeDelegateWith(context.Background(), m, sys, in, branchQuestion(), "；"); err == nil || res.Answer || res.Ask != nil {
 		t.Fatalf("a failing model: %+v %v", res, err)
 	}
 }
@@ -319,22 +218,4 @@ func runDelegateLive(t *testing.T, m jsonModel, model string) {
 			time.Since(start).Seconds(), reason))
 	}
 	t.Logf("delegation on %s: %d of %d as expected or known\n%s", model, len(rows)-failed, len(rows), strings.Join(rows, "\n"))
-}
-
-// liveMark is a live row's mark: ok, MISS (the test fails) or KNOWN (a miss the case records as known: logged, not
-// failed). A known miss that passes is logged too, so its mark can be dropped once the fix holds.
-func liveMark(t *testing.T, name, miss, known, why string) string {
-	t.Helper()
-	switch {
-	case miss == "" && known != "":
-		t.Logf("%s: a known miss passed (%s): drop known once the fix holds", name, known)
-	case miss == "":
-	case known != "":
-		t.Logf("%s: known miss: %s (%s)", name, miss, known)
-		return "KNOWN"
-	default:
-		t.Errorf("%s: %s (%q)", name, miss, why)
-		return "MISS"
-	}
-	return "ok  "
 }

@@ -1,7 +1,7 @@
 package personaltodos
 
 import (
-	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -58,6 +58,42 @@ func TestCalendarProjectsCivilDaysAndOrdersRepeatedHours(t *testing.T) {
 	}
 }
 
+// GET /calendar leaves out a task with a schedule (schedule_only: task_plan's supervision deadline, say), as
+// GET /items does, done or not; a personal to-do due at the same moment or on the same day is on it.
+func TestCalendarRouteLeavesOutTasksWithASchedule(t *testing.T) {
+	due := parseTime(t, "2026-12-14T15:00:00Z")
+	at := modapi.PersonalTodoTimeOf(&due)
+	port := listPort{loc: time.UTC, items: []modapi.PersonalTodo{
+		{ID: "task-timed", DueAt: at, ScheduleOnly: true},
+		{ID: "task-all-day", DueDate: "2026-12-14", ScheduleOnly: true},
+		{ID: "task-done", DueDate: "2026-12-14", DoneAt: at, ScheduleOnly: true},
+		{ID: "personal-timed", DueAt: at},
+		{ID: "personal-all-day", DueDate: "2026-12-14"},
+	}}
+	w := httptest.NewRecorder()
+	service{port: port}.calendar(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+		"/calendar?from=2026-12-14&to=2026-12-15&show_done=true", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	var got struct {
+		Entries []struct {
+			ID modapi.PersonalTodoID `json:"id"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]modapi.PersonalTodoID, len(got.Entries))
+	for i, entry := range got.Entries {
+		ids[i] = entry.ID
+	}
+	if !slices.Equal(ids, []modapi.PersonalTodoID{"personal-all-day", "personal-timed"}) ||
+		strings.Contains(w.Body.String(), "schedule_only") {
+		t.Fatalf("calendar %s", w.Body)
+	}
+}
+
 func TestPersonalRequestBodiesRejectTrailingDataAndTaskFields(t *testing.T) {
 	for _, body := range []string{`{"title":"A note","agent":"example"}`, `{"title":"A note"} {}`} {
 		w := httptest.NewRecorder()
@@ -75,17 +111,26 @@ func TestPersonalRequestBodiesRejectTrailingDataAndTaskFields(t *testing.T) {
 	}
 }
 
-func TestManifestDeclaresTheChecklistRoutesToolsAndJob(t *testing.T) {
+func TestManifestDeclaresTheChecklistRoutesAndTools(t *testing.T) {
 	info := Module{}.Info()
 	if !info.DefaultOff() || info.Feature != "module."+info.ID || len(info.Needs)+len(info.Wants) != 0 {
 		t.Fatalf("manifest: %+v", info)
 	}
+	port := &spyPersonalPort{}
+	wired := &manifestHost{mux: http.NewServeMux(), todos: stubTodoPort{personal: port}}
+	if err := (Module{}).Register(wired); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(info.HubRoutes, wired.routes) || !slices.Equal(info.MCPTools, wired.tools) {
+		t.Fatalf("registered routes %v and tools %v differ from manifest %+v", wired.routes, wired.tools, info)
+	}
+
 	h := &manifestHost{mux: http.NewServeMux()}
 	if err := (Module{}).Register(h); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(info.HubRoutes, h.routes) || !slices.Equal(info.BackgroundJobs, h.jobs) || !slices.Equal(info.MCPTools, h.tools) {
-		t.Fatalf("registered routes %v, jobs %v and tools %v differ from manifest %+v", h.routes, h.jobs, h.tools, info)
+	if !slices.Equal(info.HubRoutes, h.routes) || !slices.Equal(info.MCPTools, h.tools) {
+		t.Fatalf("without runtime port: routes=%v tools=%v", h.routes, h.tools)
 	}
 	w := httptest.NewRecorder()
 	h.mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, modapi.PersonalTodosPath+"/items", nil))
@@ -96,24 +141,22 @@ func TestManifestDeclaresTheChecklistRoutesToolsAndJob(t *testing.T) {
 
 type manifestHost struct {
 	modapi.Host
-	mux    *http.ServeMux
-	routes []string
-	jobs   []string
-	tools  []string
+	mux      *http.ServeMux
+	todos    modapi.TodoPort
+	routes   []string
+	tools    []string
+	mcpTools []modapi.MCPTool
 }
 
 func (h *manifestHost) Logf(string, ...any)    {}
-func (h *manifestHost) Todos() modapi.TodoPort { return nil }
+func (h *manifestHost) Todos() modapi.TodoPort { return h.todos }
 func (h *manifestHost) AddHubRoute(pattern string, serve http.HandlerFunc) error {
 	h.routes = append(h.routes, pattern)
 	h.mux.HandleFunc(pattern, serve)
 	return nil
 }
-func (h *manifestHost) AddBackgroundJob(name string, _ func(context.Context) error) error {
-	h.jobs = append(h.jobs, name)
-	return nil
-}
 func (h *manifestHost) AddMCPTool(tool modapi.MCPTool) error {
 	h.tools = append(h.tools, tool.Name)
+	h.mcpTools = append(h.mcpTools, tool)
 	return nil
 }

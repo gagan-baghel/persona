@@ -40,11 +40,13 @@ func sendRawHTTP(t *testing.T, baseURL, method, rawTarget string) int {
 func TestGateProxyRejectsTraversalAndAmbiguousPaths(t *testing.T) {
 	api := newFakeAPI(t)
 	n, _, _ := ledgerNode(t, api.URL)
-	n.larkCfg.Gates[0].PathPrefix = "/agent/v1"
-	n.larkCfg.Gates[0].Rules = []proto.LarkRule{
-		{Method: http.MethodGet, Path: "/secrets/**", Action: "deny"},
-		{Method: http.MethodGet, Path: "**", Action: "allow"},
-	}
+	n.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].PathPrefix = "/agent/v1" })
+	n.editPolicy(func(c *proto.AssistantLark) {
+		c.Gates[0].Rules = []proto.LarkRule{
+			{Method: http.MethodGet, Path: "/secrets/**", Action: "deny"},
+			{Method: http.MethodGet, Path: "**", Action: "allow"},
+		}
+	})
 	p := n.gates()
 	base, release, err := p.open("ex", "session-1")
 	if err != nil {
@@ -121,7 +123,7 @@ func TestParseGateCallRejectsTraversalAndAmbiguousPaths(t *testing.T) {
 		"//secrets/key",
 	}
 	for _, raw := range bad {
-		if _, _, ok := parseGateCall(g, []string{http.MethodGet, raw}, nil, nil, t.TempDir()); ok {
+		if _, _, ok := parseGateCall(g, []string{http.MethodGet, raw}, nil, nil, t.TempDir(), nil); ok {
 			t.Errorf("parseGateCall accepted ambiguous/traversal path %q", raw)
 		}
 	}
@@ -130,7 +132,7 @@ func TestParseGateCallRejectsTraversalAndAmbiguousPaths(t *testing.T) {
 		"/agent/v1/conversations/a%20b/messages?limit=10",
 		"conversations/feed-1/messages/",
 	} {
-		if _, _, ok := parseGateCall(g, []string{http.MethodGet, good}, nil, nil, t.TempDir()); !ok {
+		if _, _, ok := parseGateCall(g, []string{http.MethodGet, good}, nil, nil, t.TempDir(), nil); !ok {
 			t.Errorf("parseGateCall rejected legitimate path %q", good)
 		}
 	}

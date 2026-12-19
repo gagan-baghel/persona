@@ -1,0 +1,168 @@
+test "shows this Mac's settings" {
+    handle("appear")
+    advance(20)
+    expect(state("settings").hub == "https://hub.example.com:18662")
+}
+
+test "a switch asks the app to change the setting" {
+    handle("appear")
+    advance(20)
+    tap("switch-launchAtLogin")
+    advance(20)
+    expectCall("app.setSetting", args: ["launchAtLogin", true])
+}
+
+test "conversation work is off by default and can be enabled on this Mac" {
+    expect(state("settings").conversationTree == false)
+    tap("switch-conversationTree")
+    advance(20)
+    expectCall("app.setSetting", args: ["conversationTree", true])
+}
+
+test "sign out asks first" {
+    tap("sign-out")
+    expect(element("sign-out-dialog").exists)
+    tap("cancel-sign-out")
+    expect(!element("sign-out-dialog").exists)
+    expectCall("app.signOut", count: 0)
+}
+
+test "dictation shows its key, language and permissions" {
+    handle("appear")
+    advance(20)
+    expect(element("dictation-key").exists)
+    expect(element("dictation-language").exists)
+    expect(element("granted-microphone").exists)
+    expect(element("grant-accessibility").exists)
+}
+
+test "choosing a dictation key stores its name" {
+    handle("appear")
+    advance(20)
+    scroll(300)
+    select("dictation-key", 2)
+    advance(20)
+    expectCall("app.setSetting", args: ["dictationKey", "function"])
+}
+
+test "grant asks for that permission" {
+    handle("appear")
+    advance(20)
+    expect(element("grant-accessibility").exists)
+    handle("grant", args: ["accessibility"])
+    advance(20)
+    expectCall("app.requestDictationPermission", args: ["accessibility"])
+    expect(element("granted-accessibility").exists)
+}
+
+test "edits Terminal and restores only a saved override" {
+    handle("appear")
+    advance(20)
+    expect(!element("terminal-placement").disabled && element("restore-placement").disabled)
+    select("terminal-placement", 1)
+    advance(20)
+    expectCall("app.editTerminalPlacement", args: ["more"], count: 1)
+    expect(state("placements").visibility == "pinned")
+    set(placements: ["status": "ready", "visibility": "more", "hasOverride": true, "canRetry": false, "feedback": ""])
+    tap("restore-placement")
+    advance(20)
+    expectCall("app.editTerminalPlacement", args: ["restore"], count: 1)
+}
+
+test "legacy and unavailable layouts explain why their controls are disabled" {
+    set(placements: ["status": "legacyHub", "visibility": "pinned", "hasOverride": false, "canRetry": false, "feedback": ""])
+    expect(element("terminal-placement").disabled && element("placement-status").exists)
+    handle("editPlacement", args: ["hidden"])
+    expectCall("app.editTerminalPlacement", count: 0)
+    set(placements: ["status": "unavailable", "visibility": "more", "hasOverride": true, "canRetry": true, "feedback": ""])
+    expect(element("restore-placement").disabled && element("retry-placement").exists)
+    tap("retry-placement")
+    advance(20)
+    expectCall("app.editTerminalPlacement", args: ["retry"], count: 1)
+}
+
+test "saved prompt edits carry the assistant generation separately from Terminal" {
+    set(savedPromptLayout: ["status": "ready", "assistant": "Planner", "generation": 4, "prompts": [
+        ["id": "p1", "name": "Plan", "status": "ready", "visibility": "more", "hasOverride": false]
+    ]])
+    scroll(300)
+    select("prompt-placement-p1", 0)
+    advance(20)
+    expectCall("app.editSavedPromptPlacement", args: ["p1", "pinned", 4], count: 1)
+    expectCall("app.editTerminalPlacement", count: 0)
+    set(savedPromptLayout: ["status": "unavailable", "assistant": "Planner", "generation": 4, "canRetry": true, "prompts": [
+        ["id": "p1", "name": "Plan", "status": "unavailable", "visibility": "pinned", "hasOverride": true]
+    ]])
+    expect(element("prompt-placement-p1").disabled)
+    expect(element("restore-prompt-p1").disabled)
+    expect(element("saved-prompt-status").exists)
+}
+
+test "restores the current assistant saved prompt layout as a group" {
+    set(savedPromptLayout: ["status": "ready", "assistant": "Planner", "generation": 4, "hasOverride": true, "prompts": [
+        ["id": "p1", "name": "Plan", "status": "ready", "visibility": "pinned", "hasOverride": true]
+    ]])
+    scroll(300)
+    tap("restore-saved-prompt-layout")
+    advance(20)
+    expectCall("app.editSavedPromptPlacement", args: ["", "restoreAll", 4], count: 1)
+    expectCall("app.editTerminalPlacement", count: 0)
+}
+
+test "secondary section writes exact IDs and restores its region" {
+    set(secondaryLayout: [["id": "core/agents.directory-actions", "title": "Nav.Agents", "status": "ready",
+                          "feedback": "", "hasOverride": true,
+                          "actions": [["id": "core/agents.directory-filters", "visibility": "pinned", "status": "ready"]]]])
+    expect(!element("placement-core/agents.directory-filters").exists)
+    tap("layout-region-core/agents.directory-actions")
+    scroll(300)
+    select("placement-core/agents.directory-filters", 1)
+    advance(20)
+    expectCall("app.editSecondaryPlacement", args: ["core/agents.directory-actions", "core/agents.directory-filters", "more"], count: 1)
+    tap("restore-core/agents.directory-actions")
+    advance(20)
+    expectCall("app.editSecondaryPlacement", args: ["core/agents.directory-actions", "", "restore"], count: 1)
+}
+
+test "the Mac message layout shows the protected reply with no placement controls" {
+    expect(element("message-block-answer").exists)
+    expect(!element("placement-core/message.answer-body").exists)
+    expectCall("app.editSecondaryPlacement", count: 0)
+}
+
+test "the direction badge has only Show and Hide in Conversation Rows" {
+    set(secondaryLayout: [["id": "core/navigation.sidebar-conversations", "title": "Layout.ConversationRows",
+         "status": "ready", "feedback": "", "hasOverride": false, "available": true,
+         "actions": [["id": "core/navigation.conversation-row-direction-badge", "visibility": "hidden",
+                      "allowsMore": false, "available": true, "unavailableReason": "", "status": "ready"]]]])
+    tap("layout-region-core/navigation.sidebar-conversations")
+    scroll(300)
+    expect(element("direction-badge-preview").exists)
+    expect(element("direction-badge-preview-hidden").exists)
+    expect(element("direction-badge-preview-shown").exists)
+    expect(!element("placement-unavailable-core/navigation.conversation-row-direction-badge").exists)
+    select("placement-core/navigation.conversation-row-direction-badge", 0)
+    advance(20)
+    expectCall("app.editSecondaryPlacement", args: ["core/navigation.sidebar-conversations", "core/navigation.conversation-row-direction-badge", "pinned"], count: 1)
+    set(secondaryLayout: [["id": "core/navigation.sidebar-conversations", "title": "Layout.ConversationRows",
+         "status": "ready", "feedback": "", "hasOverride": true, "available": true,
+         "actions": [["id": "core/navigation.conversation-row-direction-badge", "visibility": "pinned",
+                      "allowsMore": false, "available": true, "unavailableReason": "", "status": "ready"]]]])
+    select("placement-core/navigation.conversation-row-direction-badge", 1)
+    advance(20)
+    expectCall("app.editSecondaryPlacement", args: ["core/navigation.sidebar-conversations", "core/navigation.conversation-row-direction-badge", "hidden"], count: 1)
+}
+
+test "the direction badge disables controls and explains the prerequisite when orthogonal pins are unavailable" {
+    set(secondaryLayout: [["id": "core/navigation.sidebar-conversations", "title": "Layout.ConversationRows",
+         "status": "ready", "feedback": "", "hasOverride": true, "available": false,
+         "actions": [["id": "core/navigation.conversation-row-direction-badge", "visibility": "hidden",
+                      "allowsMore": false, "available": false,
+                      "unavailableReason": "Layout.DirectionBadgeUnavailable", "status": "ready"]]]])
+    tap("layout-region-core/navigation.sidebar-conversations")
+    scroll(300)
+    expect(element("placement-core/navigation.conversation-row-direction-badge").disabled)
+    expect(element("restore-core/navigation.sidebar-conversations").disabled)
+    expect(element("placement-unavailable-core/navigation.conversation-row-direction-badge").exists)
+    expect(element("direction-badge-preview").exists)
+}

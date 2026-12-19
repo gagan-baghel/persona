@@ -1,22 +1,17 @@
 package hub
 
 import (
-	"maps"
+	"crypto/rand"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The notify events kept for a device with no push route when no ws_notify socket accepts them (#4043, #10394). APNs keeps an
-// iPhone's alert until the phone is back, but an Android phone or a browser hears of a question or a finished turn only
-// on its WebSocket, and notifyWSFrom sends to live sockets alone: a device that was away at that moment (a network
-// change, Doze, a frozen app) never got the notification, only the card in its lists. So the hub keeps, per such device,
-// the events notifyWSFrom selected for it, its settings (manager mutes, Phone Muted, quiet hours, "Finished") decided
-// at that moment exactly as for a live socket, and sends them after the client_hello of its next connection, skipping
-// the cards resolved meanwhile. Clients collapse them with their usual notification tags. In memory only: a hub restart
-// loses them, as it loses the sockets (docs/protocol/protocol.md "Notifications over the persistent connection (ws_notify)").
+// Devices without a push route keep their selected notifications until a legacy socket takes them or a replay-capable
+// device acknowledges them. The ring is in memory and bounded by device count, age and number of subsequent deliveries.
 const (
 	notifyRingMax     = 50               // events kept per device; the oldest goes first
 	notifyRingMaxAge  = 30 * time.Minute // an older one is news no more: its card is in the lists
@@ -24,8 +19,7 @@ const (
 )
 
 // notifyRings are the devices whose last client_hello declared ws_notify, by device credential, with what is kept for
-// each; guarded by Hub.mu, the lock notifyWSFrom walks the sockets under, so an event is either accepted by a socket
-// that declared ws_notify or kept for the hello that takes the ring.
+// each. Hub.mu serializes negotiation, live queue admission, retention, replay and acknowledgment.
 type notifyRings struct {
 	devices map[string]*notifyRing
 	now     func() time.Time // tests; nil is time.Now
@@ -38,9 +32,13 @@ type notifyRing struct {
 	features map[string]bool
 	seen     time.Time // its last client_hello
 	events   []ringedNotify
+	serial   uint64
 }
 
 type ringedNotify struct {
+	serial     uint64
+	deliveryID string
+	required   string
 	at         time.Time
 	card       string // the interaction it is about ("": none), skipped once that card is resolved
 	occurrence string // its exact created_at; empty from an older payload keeps ID-only replay
@@ -84,9 +82,11 @@ func (r *notifyRings) oldest() string {
 
 // add keeps e, dropping what is past notifyRingMaxAge and the oldest beyond notifyRingMax.
 func (d *notifyRing) add(e ringedNotify) {
+	d.serial++
+	e.serial = d.serial
 	d.events = append(dropStale(d.events, e.at), e)
-	if over := len(d.events) - notifyRingMax; over > 0 {
-		d.events = slices.Delete(d.events, 0, over)
+	for len(d.events) > 0 && e.serial-d.events[0].serial >= notifyRingMax {
+		d.events = slices.Delete(d.events, 0, 1)
 	}
 }
 
@@ -105,30 +105,41 @@ func ringable(device string) bool {
 	return device != "" && !strings.HasPrefix(device, "pair_")
 }
 
-// replayNotifyRing runs after c's client_hello: it remembers what c declared and sends it what was kept for its device
-// while it had no ws_notify socket, in order, except the cards resolved since and what is past notifyRingMaxAge. A
-// hello without ws_notify forgets the device. The settings were applied when each event was selected; they are not
-// applied again.
-func (h *Hub) replayNotifyRing(c *client) {
-	if !ringable(c.device) {
-		return
+func (h *Hub) rememberNotify(c *client, features map[string]bool) *notifyRing {
+	if !ringable(c.device) || c.role == roleScoped || c.role == roleReadOnly {
+		return nil
 	}
-	c.mu.Lock()
-	features := maps.Clone(c.meta.features)
-	c.mu.Unlock()
-	lang := c.lang()
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	r := &h.rings
 	if !features["ws_notify"] {
-		delete(r.devices, c.device)
+		if !h.hasNotifySocket(c.device, c) {
+			delete(r.devices, c.device)
+		}
+		return nil
+	}
+	return r.remember(c.device, c.lang(), features, r.clock())
+}
+
+func (h *Hub) replayNotifyRing(c *client, d *notifyRing, features map[string]bool) {
+	if d == nil {
 		return
 	}
-	now := r.clock()
-	d := r.remember(c.device, lang, features, now)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.rings.devices[c.device] != d {
+		return
+	}
+	now := h.rings.clock()
 	kept := dropStale(d.events, now)
 	d.events = nil
+	replay := features[proto.FeatureNotifyReplay]
 	for _, e := range kept {
+		if e.deliveryID != "" && (!replay || (e.required != "" && !features[e.required])) && h.hasNotifyReplaySocket(c.device, e.required) {
+			d.events = append(d.events, e)
+			continue
+		}
+		if e.required != "" && !features[e.required] {
+			continue
+		}
 		if e.card != "" {
 			ix, open := h.pendingInteraction(e.card)
 			if !open {
@@ -141,38 +152,86 @@ func (h *Hub) replayNotifyRing(c *client) {
 				}
 			}
 		}
-		c.queue(e.msg)
+		msg := e.msg
+		if replay {
+			if e.deliveryID == "" {
+				e.deliveryID = rand.Text()
+			}
+			msg = e.frame(msg)
+		}
+		accepted := c.queue(msg)
+		if !accepted || replay {
+			d.events = append(d.events, e)
+		}
 	}
 }
 
-// ringNotify keeps a notify event for remembered devices with no accepting ws_notify socket (live), the required
-// capability and no push route, whose settings take it (wantsOn, the same decision a socket gets). msgIn
-// is the event in a language, encoded the event quiet or not. Called under h.mu by notifyWSFrom. It returns how many
-// devices kept it.
-func (h *Hub) ringNotify(live map[string]bool, required []string, wantsOn func(device string) (ok, quiet bool),
-	msgIn func(i18n.Lang) map[string]any, encoded func(l i18n.Lang, quiet bool) []byte) (kept int) {
+func (h *Hub) hasNotifySocket(device string, exclude *client) bool {
+	for c := range h.clients {
+		if c != exclude && c.device == device && c.takesNotify("") {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Hub) hasNotifyReplaySocket(device, required string) bool {
+	for c := range h.clients {
+		if c.device == device && c.has(proto.FeatureNotifyReplay) && c.takesNotify(required) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e ringedNotify) frame(msg []byte) []byte {
+	if e.deliveryID == "" {
+		return msg
+	}
+	head := `{"delivery_id":"` + e.deliveryID + `",`
+	out := make([]byte, 0, len(head)+len(msg)-1)
+	out = append(out, head...)
+	return append(out, msg[1:]...)
+}
+
+func (h *Hub) ackNotify(c *client, deliveryID string) {
+	if deliveryID == "" || !c.has("ws_notify") || !c.has(proto.FeatureNotifyReplay) {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if d := h.rings.devices[c.device]; d != nil {
+		d.events = slices.DeleteFunc(d.events, func(e ringedNotify) bool { return e.deliveryID == deliveryID })
+	}
+}
+
+func (h *Hub) notifyRingCandidates(capability string, replaySockets map[string]bool) map[string]ringedNotify {
 	r := &h.rings
-	if len(r.devices) == 0 {
-		return 0
-	}
+	pending := make(map[string]ringedNotify, len(r.devices))
 	now := r.clock()
+	var routed map[string]bool
 	for device, d := range r.devices {
-		if live[device] || len(required) > 0 && !d.features[required[0]] || h.push.routed(device) {
+		if capability != "" && !d.features[capability] && !replaySockets[device] {
 			continue
 		}
-		ok, quiet := wantsOn(device)
-		if !ok {
+		if p := h.push; p != nil && routed == nil {
+			routed = make(map[string]bool)
+			p.mu.Lock()
+			for _, route := range p.devices {
+				if p.reachable(route) {
+					routed[route.DeviceID], routed[route.CredentialID] = true, true
+				}
+			}
+			p.mu.Unlock()
+		}
+		if device != "" && routed[device] {
 			continue
 		}
-		msg := encoded(d.lang, quiet)
-		if msg == nil {
-			continue
+		var deliveryID string
+		if d.features[proto.FeatureNotifyReplay] || replaySockets[device] {
+			deliveryID = rand.Text()
 		}
-		payload := msgIn(d.lang)
-		card, _ := payload["interaction_id"].(string)
-		occurrence, _ := payload["interaction_created_at"].(string)
-		d.add(ringedNotify{at: now, card: card, occurrence: occurrence, msg: msg})
-		kept++
+		pending[device] = ringedNotify{at: now, deliveryID: deliveryID, required: capability}
 	}
-	return kept
+	return pending
 }

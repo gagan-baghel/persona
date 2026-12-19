@@ -118,8 +118,8 @@ class NeedsYouAutoOpenTrayTest {
             CompositionLocalProvider(LocalAppStyleStore provides store) {
                 PersonaTheme(reduceMotion = true) {
                     AssistantTrays(
-                        host, tray, listOf(pendingInteraction("main")), emptyList(), emptyList(), { 600.dp },
-                        busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {}, onSchedule = {},
+                        host, tray, listOf(pendingInteraction("main")), emptyList(), { 600.dp },
+                        busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {},
                     )
                 }
             }
@@ -140,8 +140,8 @@ class NeedsYouAutoOpenTrayTest {
             CompositionLocalProvider(LocalAppStyleStore provides store) {
                 PersonaTheme(reduceMotion = true) {
                     AssistantTrays(
-                        host, tray, listOf(pendingInteraction("main")), emptyList(), emptyList(), { 600.dp },
-                        busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {}, onSchedule = {},
+                        host, tray, listOf(pendingInteraction("main")), emptyList(), { 600.dp },
+                        busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {},
                     )
                 }
             }
@@ -169,13 +169,13 @@ class NeedsYouAutoOpenTrayTest {
                 PersonaTheme(reduceMotion = true) {
                     if (!showMain) {
                         AssistantTrays(
-                            otherHost, otherTray, listOf(pendingInteraction("side-chat")), emptyList(), emptyList(), { 600.dp },
-                            busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {}, onSchedule = {},
+                            otherHost, otherTray, listOf(pendingInteraction("side-chat")), emptyList(), { 600.dp },
+                            busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {},
                         )
                     } else {
                         AssistantTrays(
-                            mainHost, mainTray, mainRequests, emptyList(), emptyList(), { 600.dp },
-                            busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {}, onSchedule = {},
+                            mainHost, mainTray, mainRequests, emptyList(), { 600.dp },
+                            busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {},
                         )
                     }
                 }

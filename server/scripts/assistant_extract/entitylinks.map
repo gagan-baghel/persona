@@ -1,0 +1,41 @@
+# The entity graph's mappings (internal/assistant/entitylinks, #7891): the flat peer entity graph (the resources, the
+# links between sessions, resources and extensions' nodes, the parent links' cycle check), its routes under
+# /api/v1/entities/, and the links a session start asks for. Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set entity_links.go \
+#     -field zzentitylinks -to internal/assistant/entitylinks \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/entitylinks.map rewrite
+# It runs without -tests: the root's entity_links_test.go is edited by hand (below), so no test-only name is exported.
+# Then the hand edits, which the move's commit lists:
+# - bus.go (open PRs) and service.go come back from the commit before the move (git checkout) and keep the root's
+#   names, which entitylinks_wire.go forwards: entityLinksRoutes, attachSessionStartLinks and errEntityNotFound.
+# - The generated zzentitylinks_wire.go becomes entitylinks_wire.go: the accessor s.entityLinks(), which makes the
+#   component at each use because it holds no state (the Service gains no field), the adapter entityLinksHost over
+#   platform.Base and platform.Routes (the codemod's Host.Handle), and the three forwarders.
+# - The Host's ExtensionHides and ExtensionHidesConversation, and the root's runSpace (no mapping), become one method,
+#   HidesSession, which the adapter answers with the session lists' rule; so no copy of runSpace (and spaceOf) leaves
+#   the root.
+# - hiddenSessionRef's receiver, which the codemod names s because c is its session row there, is c, and the row is
+#   row.
+# - Docs: ErrNotFound and Routes, and entitylinks/host.go (the package doc, the layer, the Host's docs, Component and
+#   New).
+# - The tests: the five of entity_links_test.go that need only the store and the sessions move into
+#   entitylinks/entity_links_test.go on the platform's fake (entitylinks/host_test.go), calling the component's names.
+#
+# What stays in the root, and why: the two integration tests of entity_links_test.go. One reads the graph through the
+# extension trust's own rule (the track registry, a conversation's categories, an extension's grant) through a whole
+# Service; the other sends the bus's entities.session_links through BusHub.request, and reads the graph after it
+# through the route GET /api/v1/entities/links, so the component has no test hook. A third, added after the move,
+# holds the root's adapter to the session lists' rule. The debt: the three forwarders, until service.go and bus.go
+# call s.entityLinks() themselves; and the comment on service.go's route line, which still names entity_links.go.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host extensionReaderRequest ExtensionReader
+
+# Root objects: the request's role is requestrole's rule, and whether a request may write is the root's (todoWriter).
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident todoWriter c.host.TodoWriter
+
+# What the rest of the package uses of the set, under the component's names.
+export attachSessionStartLinks AttachStartLinks
+export entityLinksRoutes Routes
+export errEntityNotFound ErrNotFound

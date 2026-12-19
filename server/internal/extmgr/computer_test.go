@@ -28,6 +28,8 @@ var (
 	// fakeEnded are the session labels Cua Driver ended on a fake Mac (#7590): every call under one is refused as Cua
 	// Driver refuses it, until start_session.
 	fakeEnded = map[string]map[string]bool{}
+	// fakeStage answers secret.stage on a fake Mac when set (a computer_run fill, computer_secrets_test.go).
+	fakeStage = map[string]func(json.RawMessage) (any, error){}
 )
 
 // computerCall is one computer.call a fake node got.
@@ -39,6 +41,8 @@ type computerCallSeen struct {
 	ClickSound  string         `json:"click_sound"`
 	CallID      string         `json:"call_id"`
 	WaitMachine string         `json:"wait_machine"`
+	// Secrets are a fill's (computer_secrets.go): the ticket and the references, never a value.
+	Secrets *proto.ComputerSecretFill `json:"secrets"`
 }
 
 // computerMac is a Mac whose node answers computer.status and computer.call as a node with Cua Driver set up does, and
@@ -108,6 +112,14 @@ func computerMac(t *testing.T, h *Manager, id string) (*Machine, func() (statuse
 			fakeCursor[id] = append(fakeCursor[id], p.On)
 			fakeNoLockMu.Unlock()
 			return map[string]any{"restarted": false}, nil
+		case proto.MethodSecretStage:
+			fakeNoLockMu.Lock()
+			stage := fakeStage[id]
+			fakeNoLockMu.Unlock()
+			if stage == nil {
+				return nil, &rpc.Error{Message: "unknown method " + method}
+			}
+			return stage(params)
 		case "computer.lock":
 			calls = append(calls, computerCallSeen{Tool: method})
 			return proto.Computer{Installed: true, Daemon: true, Desktop: "locked", Checked: time.Now()}, nil

@@ -11,8 +11,6 @@ import { STATE_LABEL, stateName } from "../../lib/state-labels";
 import { getSession, useStore } from "../../lib/store";
 import { awaitsReply, justFinished } from "../../lib/agent-groups";
 import { shownWorker, showWorker, teamWorkers, workerCount } from "../../lib/team";
-import { sidesAmong } from "../../lib/side-fold";
-import { shownSide, showSide } from "../../lib/side-panel";
 import { useChildSessions } from "../../lib/use-child-sessions";
 import type { Session } from "../../lib/types";
 import { cx, Loading } from "../../ui/atoms";
@@ -21,7 +19,8 @@ import { PanelHeader } from "../../ui/PanelHeader";
 import { StatusMark } from "../../ui/StatusMark";
 import { t } from "../../i18n";
 import { scrollBehavior } from "../../ui/stream/motion";
-import { ChatView } from "./ChatView";
+import { ChatView } from "../shell/chat/ChatView";
+import { useSidewaysRow } from "../../ui/use-sideways-row";
 
 /** The pill an arrow key (or Home / End) moves to from `i` among `n`; undefined for any other key. */
 export function nextTab(i: number, key: string, n: number): number | undefined {
@@ -70,7 +69,7 @@ export function TeamPanel({ mid, sid, worker, at, onClose }: { mid: string; sid:
     >
       {shown ? (
         // the worker's conversation: its own chat, keyed by it, so switching pills starts it at its latest message
-        <ChatView key={`${mid}/${shown.session_id}`} mid={mid} sid={shown.session_id} embedded landAt={shown.session_id === worker ? at : undefined} />
+        <ChatView key={`${mid}/${shown.session_id}`} mid={mid} sid={shown.session_id} embedded embeddedPanel="team" landAt={shown.session_id === worker ? at : undefined} />
       ) : !kids.loaded ? (
         <div className="flex flex-1 items-center justify-center"><Loading /></div>
       ) : (
@@ -85,37 +84,10 @@ export function sideHint(w: Session, awaiting: boolean, finished = false): strin
   return [sessionTitle(w), pillState(w, awaiting, finished)].filter(Boolean).join(" · ");
 }
 
-export function SidesPanel({ mid, sid, side, at, onClose }: { mid: string; sid: string; side?: string; at?: string; onClose: () => void }) {
-  const parent = useStore(() => getSession(mid, sid));
-  // the parent's folded rows (lib/use-child-sessions.ts), its side sessions among them, sides of sides too
-  const kids = useChildSessions(mid, sid, Boolean(parent?.children?.total) || Boolean(side));
-  const sides = useMemo(() => sidesAmong(kids.rows), [kids.rows]);
-  const shown = shownSide(sides, mid, sid, side);
-  const body = useId();
-  return (
-    <StripPanel
-      icon="sideSessions"
-      title={t("chat-teampanel.side_sessions")}
-      subtitle={shown ? sessionTitle(shown) : undefined}
-      onClose={onClose}
-      strip={sides.length > 0 && <SessionStrip members={sides} shown={shown?.session_id} controls={body} onPick={(w) => showSide(mid, sid, w.session_id)} words={SIDE_WORDS} hint={sideHint} named />}
-      body={body}
-      shown={shown}
-    >
-      {shown ? (
-        // the side's own conversation (its composer, its cards, Stop); a link's landing only on the side it asked for
-        <ChatView key={`${mid}/${shown.session_id}`} mid={mid} sid={shown.session_id} embedded landAt={shown.session_id === side ? at : undefined} />
-      ) : !kids.loaded ? (
-        <div className="flex flex-1 items-center justify-center"><Loading /></div>
-      ) : (
-        <div className="flex flex-1 items-center justify-center px-6 text-center text-meta text-ink-3">{t("chat-teampanel.no_sides")}</div>
-      )}
-    </StripPanel>
-  );
-}
+export { SidesPanel } from "./SideQuestionPanel";
 
 /** The two panels' frame: the side panel's header, the strip, and under it the shown session's conversation. */
-function StripPanel({ icon, title, subtitle, onClose, strip, body, shown, children }: { icon: IconName; title: string; subtitle?: string; onClose: () => void; strip: React.ReactNode; body: string; shown?: Session; children: React.ReactNode }) {
+function StripPanel({ icon, title, subtitle, onClose, strip, body, shown, children }: { icon: IconName; title: string; subtitle?: React.ReactNode; onClose: () => void; strip: React.ReactNode; body: string; shown?: Session; children: React.ReactNode }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PanelHeader icon={icon} title={title} subtitle={subtitle} onClose={onClose} />
@@ -134,7 +106,6 @@ interface StripWords {
   right: string;
 }
 const WORKER_WORDS: StripWords = { label: "chat-teampanel.strip_label", left: "chat-teampanel.scroll_left", right: "chat-teampanel.scroll_right" };
-const SIDE_WORDS: StripWords = { label: "chat-teampanel.side_sessions", left: "chat-teampanel.sides_scroll_left", right: "chat-teampanel.sides_scroll_right" };
 
 /** cindy's tab layout of the worker list: one row of pills that scrolls sideways, with ‹ › at its ends while there is more
  *  that way and the edges fading; a mouse wheel scrolls it too. The shown pill is kept in view. Arrow keys, Home and End
@@ -142,6 +113,7 @@ const SIDE_WORDS: StripWords = { label: "chat-teampanel.side_sessions", left: "c
  *  hover text (`named`: title and state), as their state is said nowhere else in words. */
 function SessionStrip({ members: workers, shown, controls, onPick, words, hint, named = false }: { members: Session[]; shown?: string; controls: string; onPick: (w: Session) => void; words: StripWords; hint: (w: Session, awaiting: boolean, finished: boolean) => string; named?: boolean }) {
   const scroller = useRef<HTMLDivElement>(null);
+  const strip = useSidewaysRow({ ref: scroller });
   const pills = useRef<(HTMLButtonElement | null)[]>([]);
   const [more, setMore] = useState({ left: false, right: false });
   const at = Math.max(0, workers.findIndex((w) => w.session_id === shown));
@@ -190,16 +162,10 @@ function SessionStrip({ members: workers, shown, controls, onPick, words, hint, 
     <div className="relative flex h-8 shrink-0 items-center border-b border-line px-1.5">
       {arrow(-1)}
       <div
-        ref={scroller}
+        ref={strip}
         role="tablist"
         aria-label={t(words.label)}
         onScroll={measure}
-        onWheel={(e) => {
-          const el = e.currentTarget;
-          if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || el.scrollWidth <= el.clientWidth) return;
-          el.scrollLeft += e.deltaY;
-          measure();
-        }}
         className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {workers.map((w, i) => {

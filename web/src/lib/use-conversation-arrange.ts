@@ -1,6 +1,6 @@
-// The shared state for Arrange chats (#12017): immediate moves through one serialized hub writer, accessible steps,
-// failure feedback, and Reset with an Undo that never replaces a newer arrangement.
-import { useState } from "react";
+// The shared moves of a conversation order (#12017): immediate moves through one serialized hub writer, accessible
+// steps (a row menu's Move up / Move down; a press and hold drags, views/assistant/hold-arrange.ts), failure feedback,
+// and Reset with an Undo that never replaces a newer arrangement.
 import { errorText } from "./api";
 import { conversationOrderAfterMove, conversationOrderAfterStep } from "./conversation-order-edit";
 import { saveConversationOrder } from "./conversation-order-save";
@@ -11,7 +11,6 @@ import { t } from "../i18n";
 
 export function useConversationArrange(rows: readonly Session[]) {
   const saved = useStore((s) => s.assistant?.conversation_order);
-  const [arranging, setArranging] = useState(false);
   const write = async (order: string[]) => {
     try {
       await saveConversationOrder(order);
@@ -40,5 +39,5 @@ export function useConversationArrange(rows: readonly Session[]) {
       });
     }).catch(() => {});
   };
-  return { saved, arranging, start: () => setArranging(true), done: () => setArranging(false), move, step, reset };
+  return { saved, move, step, reset };
 }

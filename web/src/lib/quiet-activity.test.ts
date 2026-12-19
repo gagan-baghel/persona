@@ -26,11 +26,61 @@ describe("Background activity projection", () => {
   const lines = chatLines([input, finish, receipt, answer, next], { main: true });
   const quiet = lines[0];
 
-  it("marks only the canonical completed round and uses the next input as its exclusive boundary", () => {
-    expect(quiet).toMatchObject({ kind: "supervision", completedSilent: true, start: at(1), until: at(8) });
-    expect(chatLines([input, finish, receipt, answer], { main: true, live: true })[0]).not.toMatchObject({ completedSilent: true });
-    expect(chatLines([input, finish, receipt, answer])[0]).not.toMatchObject({ completedSilent: true });
-    expect(chatLines([input, finish, { ...receipt, is_error: true }, answer], { main: true })[0]).not.toMatchObject({ completedSilent: true });
+  it("marks main triage and uses the next input as its exclusive boundary", () => {
+    expect(quiet).toMatchObject({ kind: "supervision", activity: true, start: at(1), until: at(8) });
+    expect(chatLines([input, finish, receipt, answer])[0]).not.toMatchObject({ activity: true });
+  });
+
+  it("keeps live, silently completed, rejected and tool-only triage in the same drawer", () => {
+    const taskCard = feed("task", "task", 2);
+    const throughFinish = [input, finish, receipt, answer];
+    for (const [items, live] of [
+      [[input, finish], true],
+      [throughFinish, true],
+      [throughFinish, false],
+      [[input, finish, { ...receipt, is_error: true, text: "Silent finish rejected." }, answer], false],
+      [[input, item(2, "assistant", "tool_use", { tool_name: "Read" })], false],
+    ] as const) {
+      const split = splitBackgroundActivity(chatLines([...items], { main: true, live }), [taskCard]);
+      expect(split.timeline).toEqual([]);
+      expect(split.timelineFeed).toEqual([]);
+      expect(split.activity).toHaveLength(1);
+      expect(split.activity[0].line).toMatchObject({ id: "seg:i1#0", live });
+      expect(split.activity[0].feed).toEqual([taskCard]);
+    }
+  });
+
+  it("keeps real queued input, its images and its reply visible after failed triage", () => {
+    const queued = { ...next, queued: true, client_msg_id: "real-request" };
+    const image = item(8, "user", "image", { id: "i8#1", image: { mime: "image/png", lazy: true } });
+    const realReply = item(9, "assistant", "text", { text: "The requested result." });
+    const ownerCard = feed("owner-card", "task", 8);
+    const split = splitBackgroundActivity(chatLines([input, finish, { ...receipt, is_error: true }, answer, queued, image, realReply], { main: true }), [ownerCard]);
+    expect(split.timeline).toMatchObject([{ kind: "segment", seg: { user: { text: queued.text, images: [image] }, answer: realReply } }]);
+    expect(split.timelineFeed).toEqual([ownerCard]);
+    expect(split.activity).toHaveLength(1);
+  });
+
+  it("uses a typed supervision source when an older history page lacks the injected heading", () => {
+    const sourceInput = { ...input, source: { kind: "supervision" }, text: "Check the fictional task." };
+    const split = splitBackgroundActivity(chatLines([sourceInput, answer], { main: true }), []);
+    expect(split.timeline).toEqual([]);
+    expect(split.activity).toHaveLength(1);
+  });
+
+  it("keeps a user-level wake and a pending user question visible", () => {
+    const userWake = { ...input, text: raw.replace('level="triage"', 'level="user"') };
+    const ask = item(2, "assistant", "tool_use", { tool_name: "mcp__persona__ask_user", tool_use_id: "ask" });
+    for (const lines of [
+      chatLines([userWake, answer], { main: true, live: true }),
+      chatLines([{ ...userWake, source: { kind: "supervision" }, client_msg_id: "segment-once:relay-000000000000000000000001" }, answer], { main: true, live: true }),
+      chatLines([input, ask], { main: true, live: true }),
+      chatLines([input, ask], { main: true, needsYou: true }),
+    ]) {
+      const split = splitBackgroundActivity(lines, []);
+      expect(split.timeline).toEqual(lines);
+      expect(split.activity).toEqual([]);
+    }
   });
 
   it("keeps every promoted action visible on either side of a silent finish", () => {
@@ -115,6 +165,29 @@ describe("Background activity projection", () => {
     expect(split.timelineFeed.map((item) => item.id)).toEqual(["bad"]);
   });
 
+  it("never moves owner answer relays (relay=answer) into background activity even inside an open-ended round", () => {
+    const open = chatLines([input, finish, receipt, answer], { main: true });
+    const ownerRelay: FeedItem = {
+      id: "owner-answer",
+      kind: "routed",
+      conversation: "main",
+      at: at(3),
+      ref: "todo-1",
+      body: { relay: "answer", answer: "Approve rollout", text: "The user chose:\nApprove rollout" },
+    };
+    const personaRouted: FeedItem = {
+      id: "persona-routed",
+      kind: "routed",
+      conversation: "main",
+      at: at(4),
+      ref: "todo-1",
+      body: { from: "assistant", text: "Automated rework note" },
+    };
+    const split = splitBackgroundActivity(open, [ownerRelay, personaRouted]);
+    expect(split.activity[0].feed.map((entry) => entry.id)).toEqual(["persona-routed"]);
+    expect(split.timelineFeed.map((entry) => entry.id)).toEqual(["owner-answer"]);
+  });
+
   it("retires Antigravity timestamp-wrapped silent supervision rounds with fallback OK replies into Background activity", () => {
     const headers =
       "Created At: 2026-11-23T16:10:40+08:00\nCompleted At: 2026-11-23T16:10:44+08:00\n" +
@@ -126,6 +199,6 @@ describe("Background activity projection", () => {
     const split = splitBackgroundActivity(projected, []);
     expect(split.timeline).toEqual([projected[1]]);
     expect(split.activity).toHaveLength(1);
-    expect(split.activity[0].line).toMatchObject({ kind: "supervision", completedSilent: true });
+    expect(split.activity[0].line).toMatchObject({ kind: "supervision", activity: true });
   });
 });

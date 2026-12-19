@@ -64,12 +64,13 @@ List saved Inbox source links, optionally for one target or exact source. Inspec
       "type": "string",
       "enum": [
         "direction",
-        "todo"
+        "todo",
+        "watch"
       ]
     },
     "target_id": {
       "type": "string",
-      "description": "Use with target_kind to list one direction or to-do."
+      "description": "Use with target_kind to list one direction, to-do, or watch."
     },
     "binding_id": {
       "type": "string",

@@ -1,9 +1,13 @@
 package link
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"path/filepath"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,14 +21,12 @@ func TestParsePresenceLine(t *testing.T) {
 		`{"presence":{"active":false,"notifies":true}}`: {Notifies: true},
 		`{"presence":{}}`: {},
 	} {
-		if got, ok := ParsePresenceLine([]byte(line)); !ok || got != want {
-			t.Errorf("%s: %+v %v, want %+v", line, got, ok, want)
-		}
+		got, ok := ParsePresenceLine([]byte(line))
+		checkThat(t, ok && got == want, "%s: %+v %v, want %+v", line, got, ok, want)
 	}
 	for _, line := range []string{``, `{}`, `{"presence":null}`, `{"other":{"active":true}}`} {
-		if p, ok := ParsePresenceLine([]byte(line)); ok {
-			t.Errorf("%q read as presence %+v", line, p)
-		}
+		p, ok := ParsePresenceLine([]byte(line))
+		checkThat(t, !ok, "%q read as presence %+v", line, p)
 	}
 }
 
@@ -48,9 +50,8 @@ func TestPresenceBoxLatest(t *testing.T) {
 		PresenceTTL:                      {Notifies: true},
 		PresenceTTL + 10*time.Minute:     {Notifies: true},
 	} {
-		if got, ok := b.Latest(t0.Add(after)); !ok || got != want {
-			t.Errorf("%s after: %+v, want %+v", after, got, want)
-		}
+		got, ok := b.Latest(t0.Add(after))
+		checkThat(t, ok && got == want, "%s after: %+v, want %+v", after, got, want)
 	}
 	b.Set(Presence{Notifies: true}, t0)
 	if got, _ := b.Latest(t0.Add(time.Second)); got != (PresenceInfo{Notifies: true}) {
@@ -68,27 +69,8 @@ func TestLinkSendsPresence(t *testing.T) {
 	box := NewPresenceBox()
 	box.Set(Presence{Active: true, Notifies: true}, time.Now().Add(-time.Minute))
 	got := make(chan sent, 64)
-	var links atomic.Int32
 	drop := make(chan struct{})
-	srv, _ := fakeHubHello(t, func(c *websocket.Conn, _ Message) {
-		n := links.Add(1)
-		if n == 1 {
-			go func() {
-				<-drop
-				c.CloseNow()
-			}()
-		}
-		for {
-			_, b, err := c.Read(context.Background())
-			if err != nil {
-				return
-			}
-			var m Message
-			if json.Unmarshal(b, &m) == nil && m.Type == "presence" {
-				got <- sent{n, m}
-			}
-		}
-	})
+	srv := messageHub(t, drop, "presence", func(n int32, m Message) { got <- sent{n, m} })
 	runAgainst(t, srv, "jd_x", Options{Presence: box})
 	wait := func(what string, link int32, ok func(Message) bool) {
 		t.Helper()
@@ -124,9 +106,8 @@ func TestParseRangLine(t *testing.T) {
 	}
 	for _, line := range []string{``, `{}`, `{"rang":null}`, `{"rang":{}}`, `{"rang":{"interaction_id":"","conn":1}}`,
 		`{"rang":{"interaction_id":"ix-1"}}`, `{"rang":{"interaction_id":"ix-1","conn":0}}`, `{"presence":{"active":true}}`} {
-		if c, ok := ParseRangLine([]byte(line)); ok {
-			t.Errorf("%q read as a confirmation %+v", line, c)
-		}
+		c, ok := ParseRangLine([]byte(line))
+		checkThat(t, !ok, "%q read as a confirmation %+v", line, c)
 	}
 }
 
@@ -140,27 +121,8 @@ func TestLinkSendsConfirmations(t *testing.T) {
 	}
 	confirms := NewConfirms()
 	got := make(chan sent, 16)
-	var links atomic.Int32
 	drop := make(chan struct{})
-	srv, _ := fakeHubHello(t, func(c *websocket.Conn, _ Message) {
-		n := links.Add(1)
-		if n == 1 {
-			go func() {
-				<-drop
-				c.CloseNow()
-			}()
-		}
-		for {
-			_, b, err := c.Read(context.Background())
-			if err != nil {
-				return
-			}
-			var m Message
-			if json.Unmarshal(b, &m) == nil && m.Type == "rang" {
-				got <- sent{n, m.InteractionID}
-			}
-		}
-	})
+	srv := messageHub(t, drop, "rang", func(n int32, m Message) { got <- sent{n, m.InteractionID} })
 	status := runAgainst(t, srv, "jd_x", Options{Confirms: confirms})
 	// pushUntil pushes c every 50 ms (the link's sender may not run yet) until a rang comes, and checks it.
 	pushUntil := func(what string, c Confirm, link int32) {
@@ -171,9 +133,7 @@ func TestLinkSendsConfirmations(t *testing.T) {
 			select {
 			case s := <-got:
 				tick.Stop()
-				if s != (sent{link, c.Card}) {
-					t.Fatalf("%s: got %+v, want %s on link %d", what, s, c.Card, link)
-				}
+				requireEqual(t, s, (sent{link, c.Card}))
 				return
 			case <-tick.C:
 			case <-timeout:
@@ -181,10 +141,8 @@ func TestLinkSendsConfirmations(t *testing.T) {
 			}
 		}
 	}
-	first := waitFor(t, status, func(s Status) bool { return s.State == "connected" })
-	if first.Conn == 0 {
-		t.Fatal("a connected status names no link")
-	}
+	first := waitFor(t, status, inState("connected"))
+	requireThat(t, first.Conn != 0, "a connected status names no link")
 	pushUntil("a card rung for on this link", Confirm{"ix-1", first.Conn}, 1)
 	close(drop)
 	second := waitFor(t, status, func(s Status) bool { return s.State == "connected" && s.Conn != first.Conn })
@@ -205,14 +163,8 @@ func TestLinkSendsConfirmations(t *testing.T) {
 // A restarted persona-link numbers its links above the earlier run's: a confirmation the app wrote for the earlier
 // run's link matches none of the new one's.
 func TestLinkNumbersOutliveARestart(t *testing.T) {
-	srv, _ := fakeHubHello(t, func(c *websocket.Conn, _ Message) {
-		for {
-			if _, _, err := c.Read(context.Background()); err != nil {
-				return
-			}
-		}
-	})
-	connected := func(s Status) bool { return s.State == "connected" }
+	srv, _ := fakeHubHello(t, func(c *websocket.Conn, _ Message) { drainTestLink(context.Background(), c) })
+	connected := inState("connected")
 	first := waitFor(t, runAgainst(t, srv, "jd_x", Options{}), connected)
 	// Each run seeds its counter from Unix milliseconds, then increments it for the first link.
 	// Start the next run only once its seed is past the earlier link's number.
@@ -236,25 +188,182 @@ func TestLinkNumbersOutliveARestart(t *testing.T) {
 // A run never numbers two links the same, also across a switch to passive mode and back: a confirmation still queued
 // for the earlier active mode's link does not pass for the new one's.
 func TestLinkNumbersOutliveAModeSwitch(t *testing.T) {
-	srv, _ := fakeHubHello(t, func(c *websocket.Conn, _ Message) {
-		for {
-			if _, _, err := c.Read(context.Background()); err != nil {
-				return
-			}
-		}
-	})
-	path := filepath.Join(t.TempDir(), "link.json")
+	srv, _ := fakeHubHello(t, func(c *websocket.Conn, _ Message) { drainTestLink(context.Background(), c) })
+	path := newConfigPath(t)
 	status := runAgainst(t, srv, "jd_x", Options{Path: path})
-	first := waitFor(t, status, func(s Status) bool { return s.State == "connected" })
-	if _, err := SetMode(path, ModePassive, "127.0.0.1:0"); err != nil {
-		t.Fatal(err)
-	}
+	first := waitFor(t, status, inState("connected"))
+	setTestMode(t, path, ModePassive, "127.0.0.1:0")
 	waitFor(t, status, func(s Status) bool { return s.Mode == ModePassive })
-	if _, err := SetMode(path, ModeActive, ""); err != nil {
-		t.Fatal(err)
-	}
+	setTestMode(t, path, ModeActive, "")
 	again := waitFor(t, status, func(s Status) bool { return s.Mode == ModeActive && s.State == "connected" })
 	if again.Conn <= first.Conn {
 		t.Fatalf("the link after the switch back is %d, the one before it %d", again.Conn, first.Conn)
 	}
+}
+
+func messageHub(t *testing.T, drop <-chan struct{}, kind string, accept func(int32, Message)) *httptest.Server {
+	t.Helper()
+	var links atomic.Int32
+	srv, _ := fakeHubHello(t, func(c *websocket.Conn, _ Message) {
+		n := links.Add(1)
+		if n == 1 {
+			go func() {
+				<-drop
+				c.CloseNow()
+			}()
+		}
+		for {
+			_, b, err := c.Read(context.Background())
+			if err != nil {
+				return
+			}
+			var m Message
+			if json.Unmarshal(b, &m) == nil && m.Type == kind {
+				accept(n, m)
+			}
+		}
+	})
+	return srv
+}
+
+func sampleAttention(rev string) Attention {
+	return Attention{Rev: rev, NeedsYou: 1, WebURL: "https://hub.example.com/persona", Items: []AttentionItem{{
+		MachineID: "laptop", SessionID: "s-1", Title: "Fix the login redirect", Place: "Laptop · web › 2", Kind: "permission",
+		Detail: "Bash: npm test", Notify: true, InteractionID: "ix-1", Since: "2026-11-09T07:00:00Z", Route: "/s/laptop/s-1"}}}
+}
+
+// Active mode: persona-link asks for the summary in its hello, puts each one the hub sends into its status (a message
+// type it does not know changes nothing), and forgets it when the link goes: a list of the last link never shows on
+// the next.
+func TestLinkPutsTheSummaryInItsStatus(t *testing.T) {
+	drop := make(chan struct{})
+	hellos := make(chan Message, 4)
+	var links atomic.Int32
+	srv, _ := fakeHubHello(t, func(c *websocket.Conn, hello Message) {
+		hellos <- hello
+		if links.Add(1) == 1 { // the first link only
+			sendJSON(t, c, `{"type":"queue_depth","depth":3}`)
+			a := sampleAttention("r1")
+			b, _ := json.Marshal(Message{Type: "attention", Attention: &a})
+			sendJSON(t, c, string(b))
+			<-drop
+			return
+		}
+		drainTestLink(context.Background(), c)
+	})
+	ch := runAgainst(t, srv, "jd_x", Options{})
+	s := waitFor(t, ch, func(s Status) bool { return s.Attention != nil })
+	if s.State != "connected" || s.Attention.Rev != "r1" || s.Attention.NeedsYou != 1 || len(s.Attention.Items) != 1 ||
+		s.Attention.Items[0] != sampleAttention("r1").Items[0] || s.Attention.WebURL != "https://hub.example.com/persona" {
+		t.Fatalf("status %+v", s)
+	}
+	if hello := <-hellos; !slices.Contains(hello.Features, FeatureAttention) {
+		t.Fatalf("hello %+v does not ask for the summary", hello)
+	}
+	close(drop)
+	s = waitFor(t, ch, inState("waiting"))
+	if s.Attention != nil {
+		t.Fatalf("the summary outlived its link: %+v", s.Attention)
+	}
+	s = waitFor(t, ch, inState("connected")) // the next link
+	if s.Attention != nil {
+		t.Fatalf("a new link starts with the last one's summary: %+v", s.Attention)
+	}
+}
+
+// postRaw posts body to the attention endpoint with token, as it is, and returns the status.
+func (h *hubSide) postRaw(token string, body []byte) int {
+	h.t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, h.base+ConnectorAttentionPath, bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := h.client.Do(req)
+	requireNoError(h.t, err)
+	defer resp.Body.Close()
+	return resp.StatusCode
+}
+
+// infoOf is the connector's info as the hub reads it with token.
+func (h *hubSide) infoOf(token string) ConnectorInfo {
+	h.t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, h.base+ConnectorInfoPath, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := h.client.Do(req)
+	requireNoError(h.t, err)
+	defer resp.Body.Close()
+	var info ConnectorInfo
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&info) != nil {
+		h.t.Fatalf("info: HTTP %d", resp.StatusCode)
+	}
+	return info
+}
+
+// pairedConnector is a connector paired with tokenA, and the hub's side of it.
+func pairedConnector(t *testing.T) (*connector, *hubSide) {
+	t.Helper()
+	c := startConnector(t, newFakeNode(t).path, Options{})
+	fp, code := c.invite(t)
+	h := hubFor(t, c.addr, fp)
+	r := h.pair(code, tokenA)
+	requireThat(t, r.status == http.StatusOK, "pair: %+v", r)
+	return c, h
+}
+
+// Passive mode: the connector says in its info that it takes the summary and which one it holds; only the paired hub
+// may post one, within the cap; it goes with the credential when another hub pairs.
+func TestPassiveTakesTheSummary(t *testing.T) {
+	c, h := pairedConnector(t)
+	if info := h.infoOf(tokenA); !slices.Contains(info.Features, FeatureAttention) || info.AttentionRev != "" {
+		t.Fatalf("info before a summary %+v", info)
+	}
+
+	a := sampleAttention("r1")
+	if r := h.do(http.MethodPost, ConnectorAttentionPath, "", a); r.status != http.StatusUnauthorized {
+		t.Fatalf("without the credential: %+v", r)
+	}
+	requireEqual(t, h.do(http.MethodPost, ConnectorAttentionPath, tokenA, Attention{NeedsYou: 1}).status, http.StatusBadRequest)
+	big := sampleAttention("r-big")
+	big.Items[0].Detail = strings.Repeat("x", AttentionBodyMax)
+	requireEqual(t, h.do(http.MethodPost, ConnectorAttentionPath, tokenA, big).status, http.StatusBadRequest)
+	// The whole body counts: white space past the cap, a second value or anything after the object is refused.
+	short, _ := json.Marshal(Attention{Rev: "r-short", Items: []AttentionItem{}})
+	padded := func(n int) []byte { return append(slices.Clone(short), bytes.Repeat([]byte(" "), n-len(short))...) }
+	for name, body := range map[string][]byte{"white space past the cap": padded(AttentionBodyMax + 1),
+		"two objects": append(slices.Clone(short), short...), "something after it": append(slices.Clone(short), []byte(" x")...)} {
+		status := h.postRaw(tokenA, body)
+		requireThat(t, status == http.StatusBadRequest, "%s: HTTP %d", name, status)
+	}
+	requireEqual(t, h.postRaw(tokenA, padded(AttentionBodyMax)), http.StatusNoContent)
+	requireEqual(t, h.do(http.MethodGet, ConnectorAttentionPath, tokenA, nil).status, http.StatusNotFound)
+	requireEqual(t, h.do(http.MethodPost, ConnectorAttentionPath, tokenA, a).status, http.StatusNoContent)
+	c.waitLast(t, func(s Status) bool { return s.Attention != nil })
+	if s := *c.last.Load(); s.State != "listening" || s.Attention.Rev != "r1" || s.Attention.Items[0] != a.Items[0] {
+		t.Fatalf("status %+v", s)
+	}
+	requireEqual(t, h.infoOf(tokenA).AttentionRev, "r1")
+
+	// Another hub pairs: the first one's summary goes with its credential.
+	_, code := c.invite(t)
+	requireEqual(t, h.pair(code, tokenB).status, http.StatusOK)
+	c.waitLast(t, func(s Status) bool { return s.Attention == nil && s.State == "listening" })
+}
+
+// waitLast waits until the latest status is ok (waitFor takes the first one that is, which may be older).
+func (c *connector) waitLast(t *testing.T, ok func(Status) bool) {
+	t.Helper()
+	eventually(t, func() bool { s := c.last.Load(); return s != nil && ok(*s) })
+}
+
+// A summary is dropped once the paired hub stopped coming in (it may have answered the cards meanwhile); the info says
+// the connector holds none, so the hub posts it again when it is back.
+func TestPassiveSummaryGoesStale(t *testing.T) {
+	was := attentionStale
+	attentionStale = 300 * time.Millisecond
+	t.Cleanup(func() { attentionStale = was }) // after the connector's cleanup has stopped it
+	c, h := pairedConnector(t)
+	r := h.do(http.MethodPost, ConnectorAttentionPath, tokenA, sampleAttention("r1"))
+	requireThat(t, r.status == http.StatusNoContent, "post: %+v", r)
+	c.waitLast(t, func(s Status) bool { return s.Attention != nil })
+	c.waitLast(t, func(s Status) bool { return s.Attention == nil && s.State == "listening" })
+	info := h.infoOf(tokenA)
+	requireThat(t, info.AttentionRev == "", "info after the summary went stale %+v", info)
 }

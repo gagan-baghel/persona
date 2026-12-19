@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 )
 
 type atomicRunner struct {
@@ -113,10 +114,10 @@ func TestStartOneDoesNotStartRemovedConnector(t *testing.T) {
 	default:
 	}
 	r.mu.RLock()
-	leakedStop := r.stop["example"] != nil
+	leakedRun := r.running["example"] != nil
 	r.mu.RUnlock()
-	if leakedStop {
-		t.Fatal("startOne leaked r.stop entry for a removed connector")
+	if leakedRun {
+		t.Fatal("startOne tracked workers for a removed connector")
 	}
 
 	// Re-adding a replacement connector with the same ID must start cleanly.
@@ -129,6 +130,46 @@ func TestStartOneDoesNotStartRemovedConnector(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitOn(t, c2.started, "c2 start after c1 removed")
+}
+
+func TestRemoveAndWaitJoinsWatchAfterPreferenceSwitch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := NewRegistry(nil)
+		started, stopping, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		c := &fake{id: "example", watch: func(ctx context.Context, _ func(Scope)) error {
+			close(started)
+			<-ctx.Done()
+			close(stopping)
+			<-release
+			return nil
+		}}
+		if err := r.Add(c); err != nil {
+			t.Fatal(err)
+		}
+		r.Start(t.Context(), func(string, Scope) {}, t.Logf)
+		defer r.Stop()
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		<-started
+		if err := r.SetEnabled(c.ID(), false); err != nil {
+			t.Fatal(err)
+		}
+		<-stopping
+
+		removed := make(chan struct{})
+		go func() { r.RemoveAndWait(c.ID()); close(removed) }()
+		synctest.Wait()
+		if r.Get(c.ID()) != nil || r.Enabled(c.ID()) {
+			t.Fatal("removal should withdraw the connector and keep the disabled preference")
+		}
+		select {
+		case <-removed:
+			t.Fatal("removal returned while the watcher was still exiting")
+		default:
+		}
+		unblock()
+		<-removed
+	})
 }
 
 func TestStartOffAndReAddKeepsStatusDisabled(t *testing.T) {
@@ -193,10 +234,10 @@ func TestStartOffStopsRunningConnector(t *testing.T) {
 		t.Fatalf("StatusOf after StartOff = %+v, want %q", st, StateDisabled)
 	}
 	r.mu.RLock()
-	leakedStop := r.stop["example"] != nil
+	stillRunning := r.running["example"].cancel != nil
 	r.mu.RUnlock()
-	if leakedStop {
-		t.Fatal("StartOff left r.stop entry behind")
+	if stillRunning {
+		t.Fatal("StartOff left the run active")
 	}
 }
 
@@ -354,4 +395,42 @@ func TestConcurrentSetEnabledAddRemoveNoOrphanedRunners(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitOn(t, finalStarted, "final connector start")
+}
+
+func TestStartOffAndWaitKeepsSlotUntilReaderExits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := NewRegistry(nil)
+		stopping, release := make(chan struct{}), make(chan struct{})
+		old := &fake{id: "example", watch: func(ctx context.Context, _ func(Scope)) error {
+			<-ctx.Done()
+			close(stopping)
+			<-release
+			return nil
+		}}
+		if err := r.Add(old); err != nil {
+			t.Fatal(err)
+		}
+		r.Start(t.Context(), func(string, Scope) {}, t.Logf)
+		defer r.Stop()
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		synctest.Wait()
+		drained := make(chan struct{})
+		go func() { r.StartOffAndWait(old.ID()); close(drained) }()
+		<-stopping
+		synctest.Wait()
+		if r.Get(old.ID()) != old || r.Enabled(old.ID()) {
+			t.Fatal("the stopped reader must still occupy its slot")
+		}
+		select {
+		case <-drained:
+			t.Fatal("replacement admitted before Watch exited")
+		default:
+		}
+		unblock()
+		<-drained
+		if previous, err := r.Replace(&fake{id: old.ID()}); err != nil || previous != old || r.Enabled(old.ID()) {
+			t.Fatalf("replacement lost the disabled slot: %v", err)
+		}
+	})
 }

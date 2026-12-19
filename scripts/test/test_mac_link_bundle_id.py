@@ -5,7 +5,8 @@ without mac.link_bundle_id or PERSONA_LINK_BUNDLE_ID it takes the app's register
 identity at all it stops and says what to set. Both helpers' grants are tied to their code while signed ad hoc, so each
 build is kept by a hash of its own sources and its narrow kit (PersonaScreenCore, PersonaInputKit) and reused until they
 change; a change elsewhere (PersonaScreenKit's tiers) builds nothing. With mac.link_signing_identity the helpers are
-signed with that certificate. The script runs for real in a temporary copy of the files it reads, with xcrun, go, lipo,
+signed with that certificate; when the session cannot reach the keychain, the failure says where to sign (#29818).
+The script runs for real in a temporary copy of the files it reads, with xcrun, go, lipo,
 codesign and git replaced by stubs, so nothing is built, signed or installed.
 """
 import json
@@ -15,8 +16,12 @@ import plistlib
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 COPIED = ('scripts/app/mac-link.sh', 'scripts/persona_config.py', 'scripts/persona_identity.py',
@@ -33,7 +38,11 @@ COPIED_TREES = ('apple/PersonaLink/Sources/PersonaScreen', 'apple/Packages/Perso
 STUBS = {
     'go': 'while [ $# -gt 0 ]; do [ "$1" = -o ] && : > "$2"; shift; done',
     'lipo': 'while [ $# -gt 0 ]; do [ "$1" = -output ] && : > "$2"; shift; done',
+    # MOCK_CODESIGN_FAIL: signing with a certificate fails with that message, as codesign prints it.
     'codesign': 'echo "$*" >> "$CODESIGN_LOG"\n'
+                'if [ -n "${MOCK_CODESIGN_FAIL:-}" ] && [ "${1:-}" = --force ] && [ "${3:-}" != - ]; then\n'
+                '  echo "${!#}: $MOCK_CODESIGN_FAIL" >&2; exit 1\n'
+                'fi\n'
                 'if [ "${1:-}" = -d ]; then\n'
                 '  target="${!#}"\n'
                 '  case "$target" in\n'
@@ -119,7 +128,7 @@ class MacLinkBundleIdTests(unittest.TestCase):
     def build(self, config=None, **env):
         if config is not None:
             self.config.write_text(json.dumps(config))
-        return subprocess.run(['bash', str(self.root / 'scripts/app/mac-link.sh'), 'build'],
+        return subprocess.run([host_bash.bash(), str(self.root / 'scripts/app/mac-link.sh'), 'build'],
                               env={**self.env, **env}, capture_output=True, text=True, timeout=60)
 
     def built_ids(self, result):
@@ -199,9 +208,27 @@ class MacLinkBundleIdTests(unittest.TestCase):
         self.built_ids(self.build(config))
         self.assertEqual(self.signed_with('Persona Screen.app'), ['Apple'], 'the certificate, as configured')
         self.assertEqual(self.signed_with('Persona Input.app'), ['Apple'])
-        self.assertTrue(all('--sign - ' in line for line in self.log.read_text().splitlines() if '--identifier ' in line),
-                        'persona-link and persona-node stay ad hoc')
+        self.assertTrue(all('--sign Apple Development: Sample (TEAM123456) ' in line for line in self.log.read_text().splitlines() if '--identifier ' in line),
+                        'the app, connector and node keep the same certificate as the screen and input helpers')
         self.assertEqual(self.swift_builds('PersonaScreen'), 1, 'a signature is not a build: the kept helpers are signed')
+
+    def test_a_keychain_the_session_cannot_reach_says_where_to_sign(self):
+        """From SSH, or a terminal outside the graphical login session, codesign can't reach the login keychain even
+        when it is unlocked: codesign's own message, then where to run the same command; still a failure (#29818)."""
+        config = {'app': {'bundle_id': 'org.sample.assistant'},
+                  'mac': {'link_signing_identity': 'Apple Development: Sample (TEAM123456)'}}
+        result = self.build(config, MOCK_CODESIGN_FAIL='errSecInternalComponent')
+        self.assertEqual(result.returncode, 1, "codesign's own exit status")
+        self.assertRegex(result.stderr, r'Persona Screen\.app: errSecInternalComponent\n')
+        self.assertEqual(result.stderr.count('cannot reach the login keychain'), 1, result.stderr)
+        self.assertIn('Unlocking the keychain does not help', result.stderr)
+        self.assertIn('Terminal.app', result.stderr)
+        self.assertIn(f'  cd {self.root} && ./scripts/app/mac-link.sh build\n', result.stderr)
+
+        other = self.build(config, MOCK_CODESIGN_FAIL='The specified item could not be found in the keychain.')
+        self.assertEqual(other.returncode, 1)
+        self.assertIn('Persona Screen.app: The specified item could not be found in the keychain.', other.stderr)
+        self.assertNotIn('login keychain', other.stderr, 'another failure: only what codesign said')
 
     def test_the_exported_app_identity_names_it_without_a_config(self):
         screen, signed = self.built_ids(self.build(PERSONA_BUNDLE_ID='org.sample.exported'))
@@ -370,6 +397,87 @@ class MacLinkBundleIdTests(unittest.TestCase):
         )
         self.assertNotEqual(dropped.returncode, 0)
         self.assertIn('com.apple.security.network.client', dropped.stderr)
+
+    def test_release_failure_removes_temp_dir_and_private_key_file(self):
+        isolated_tmp = self.tmp / 'release-tmp'
+        isolated_tmp.mkdir()
+        out_dir = self.tmp / 'release-out'
+        key_seen = self.tmp / 'notary-key-seen.txt'
+        ditto_stub = self.tmp / 'bin/ditto'
+        ditto_stub.write_text(
+            '#!/bin/bash\n'
+            'if [ "${1:-}" = -c ]; then : > "${!#}"; else cp -R "$1" "$2"; fi\n'
+        )
+        ditto_stub.chmod(ditto_stub.stat().st_mode | stat.S_IXUSR)
+        xcrun_stub = self.tmp / 'bin/xcrun'
+        xcrun_stub.write_text(
+            '#!/bin/bash\n'
+            'if [ "${1:-}" = --sdk ]; then echo 27.2; exit 0; fi\n'
+            'if [ "${1:-}" = notarytool ]; then\n'
+            '  while [ $# -gt 0 ]; do\n'
+            '    if [ "$1" = --key ]; then [ -f "$2" ] && echo "$2" > "$NOTARY_KEY_SEEN"; shift 2; else shift; fi\n'
+            '  done\n'
+            '  echo "notarytool failed" >&2\n'
+            '  exit 1\n'
+            'fi\n'
+            'while [ $# -gt 0 ]; do case $1 in --scratch-path) s=$2;; --product) p=$2;; --show-bin-path) show=1;; esac; shift; done\n'
+            'if [ -n "${show:-}" ]; then echo "$s/release"; else mkdir -p "$s/release" && : > "$s/release/$p" && chmod +x "$s/release/$p" && echo "$p" >> "$SWIFT_LOG"; fi\n'
+        )
+        xcrun_stub.chmod(xcrun_stub.stat().st_mode | stat.S_IXUSR)
+        result = subprocess.run(
+            [host_bash.bash(), str(self.root / 'scripts/app/mac-link.sh'), 'release', str(out_dir)],
+            env={
+                **self.env,
+                'TMPDIR': str(isolated_tmp),
+                'NOTARY_KEY_SEEN': str(key_seen),
+                'PERSONA_LINK_BUNDLE_ID': 'org.sample.assistant.link',
+                'PERSONA_LINK_SIGNING_IDENTITY': 'Developer ID Application: Sample (TEAM123)',
+                'PERSONA_LINK_VERSION': '1.2.3',
+                'PERSONA_LINK_BUILD': '202611301200',
+                'APPLE_API_KEY_ID': 'KEY123',
+                'APPLE_API_ISSUER': 'ISSUER123',
+                'APPLE_API_KEY': 'TEST-PRIVATE-KEY-MATERIAL',
+            },
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(key_seen.is_file(), 'notarytool did not see the generated AuthKey.p8')
+        seen_path = Path(key_seen.read_text().strip())
+        self.assertFalse(seen_path.exists(), f'private key file leaked after release failure: {seen_path}')
+        self.assertEqual(list(isolated_tmp.iterdir()), [], 'release temp directory leaked after failure')
+
+    def test_cached_helper_replaces_stale_incomplete_cache_directory(self):
+        config = {'app': {'bundle_id': 'org.sample.assistant'}}
+        self.built_ids(self.build(config))
+        cache_entries = list((self.tmp / 'screen-cache').iterdir())
+        self.assertEqual(len(cache_entries), 1)
+        stale_dir = cache_entries[0]
+        (stale_dir / 'PersonaScreen').unlink()
+        self.assertTrue(stale_dir.is_dir())
+
+        result = self.build(config)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((stale_dir / 'PersonaScreen').is_file())
+        self.assertFalse(any(p.name.endswith('.part') for p in stale_dir.iterdir()))
+
+    def test_cached_helper_cleans_scratch_dir_on_swift_build_failure(self):
+        isolated_tmp = self.tmp / 'scratch-tmp'
+        isolated_tmp.mkdir()
+        xcrun_stub = self.tmp / 'bin/xcrun'
+        xcrun_stub.write_text(
+            '#!/bin/bash\n'
+            'if [ "${1:-}" = --sdk ]; then echo 27.2; exit 0; fi\n'
+            'echo "swift build failed" >&2\n'
+            'exit 1\n'
+        )
+        xcrun_stub.chmod(xcrun_stub.stat().st_mode | stat.S_IXUSR)
+        result = self.build({'app': {'bundle_id': 'org.sample.assistant'}}, TMPDIR=str(isolated_tmp))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list(isolated_tmp.iterdir()), [], 'swift build scratch directory leaked on failure')
+        screen_cache = self.tmp / 'screen-cache'
+        self.assertEqual(list(screen_cache.iterdir()) if screen_cache.exists() else [], [],
+                         'failed swift build poisoned helper cache directory')
+        self.assertNotIn('/PersonaScreen', result.stderr)
 
 
 if __name__ == '__main__':

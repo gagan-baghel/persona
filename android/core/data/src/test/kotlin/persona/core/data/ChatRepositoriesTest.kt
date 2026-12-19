@@ -539,6 +539,7 @@ class ChatRepositoriesTest {
         event(DeltaEvent(key.machineId, key.sessionId))
         assertEquals(draftId, snapshot.items.last().id)
         assertTrue(snapshot.streamingItemIds.isEmpty())
+        assertEquals(emptyMap<String, String>(), snapshot.canonicalItemIds)
 
         val args = buildJsonObject { put("query", "示例参数") }
         event(ToolCallEvent("call", "phone_example", args))
@@ -548,6 +549,7 @@ class ChatRepositoriesTest {
         transcript = listOf(user, tool, reply)
         event(ItemsEvent(key.machineId, key.sessionId, listOf(tool, reply), "h", 1, 3))
         assertEquals(listOf(user.id, tool.id, draftId), snapshot.items.map { it.id })
+        assertEquals(mapOf(draftId to reply.id), snapshot.canonicalItemIds)
         assertEquals(reply.text, snapshot.items.last().text)
         assertEquals("phone_example", snapshot.items[1].toolName)
         assertEquals(args, snapshot.items[1].toolInput)
@@ -557,15 +559,35 @@ class ChatRepositoriesTest {
         assertEquals(draftId, repository.observe(key).first().lastSeenMessageId)
         repository.fullText(key, draftId)
         assertEquals(reply.id, transport.fullItemId)
+        repository.loadImage(key, draftId)
+        assertEquals(reply.id, transport.imageItemId)
         // #5305: forking the shown reply sends the node its transcript id.
         var forkedAt: String? = null
-        repository.trackActions(object : ChatActions {
+        var readsLoadedFor: SessionKey? = null
+        var readsMarked: Pair<SessionKey, List<String>>? = null
+        val trackedActions = repository.trackActions(object : ChatActions {
             override suspend fun isMuted(session: Session) = false
             override suspend fun execute(session: Session, action: ChatAction) = ChatActionResult.Done
             override suspend fun verify(session: Session, action: ChatAction) = ChatActionResult.Done
             override suspend fun fork(session: Session, atItemId: String) = "forked".also { forkedAt = atItemId }
-        }).fork(Session(key.machineId, key.sessionId), draftId)
+            override suspend fun questionReads(session: SessionKey): QuestionReadsResult<QuestionReadsSnapshot> {
+                readsLoadedFor = session
+                return QuestionReadsResult.Ok(QuestionReadsSnapshot("2026-11-01T09:00:00Z", listOf("q1")))
+            }
+            override suspend fun markQuestionsRead(session: SessionKey, ids: List<String>): QuestionReadsResult<Unit> {
+                readsMarked = session to ids
+                return QuestionReadsResult.Ok(Unit)
+            }
+        })
+        trackedActions.fork(Session(key.machineId, key.sessionId), draftId)
         assertEquals(reply.id, forkedAt)
+        assertEquals(
+            QuestionReadsResult.Ok(QuestionReadsSnapshot("2026-11-01T09:00:00Z", listOf("q1"))),
+            trackedActions.questionReads(key),
+        )
+        assertEquals(QuestionReadsResult.Ok(Unit), trackedActions.markQuestionsRead(key, listOf("q2")))
+        assertEquals(key, readsLoadedFor)
+        assertEquals(key to listOf("q2"), readsMarked)
 
         event(ScreenEvent(key.machineId, key.sessionId, "屏幕内容", "working"))
         val screenId = snapshot.items.last().id
@@ -595,11 +617,13 @@ class ChatRepositoriesTest {
         assertEquals(nextReply.text, snapshot.items.last().text)
         event(DeltaEvent(key.machineId, key.sessionId))
         assertEquals(nextDraftId, snapshot.items.last().id)
+        assertEquals(mapOf(draftId to reply.id, nextDraftId to nextReply.id), snapshot.canonicalItemIds)
         assertEquals(2, snapshot.items.count { it.role == "assistant" && it.kind == "text" })
 
         event(DeltaEvent(key.machineId, key.sessionId, "尚未落盘"))
         event(ItemsEvent(key.machineId, key.sessionId, listOf(user), "new-history", 0, 1))
         assertEquals(listOf(user), snapshot.items)
+        assertEquals(emptyMap<String, String>(), snapshot.canonicalItemIds)
         assertFalse(snapshot.ended)
     }
 
@@ -807,11 +831,17 @@ class ChatRepositoriesTest {
         backgroundScope.launch { repository.observe(key).collect { snapshot = it } }
         runCurrent()
         suspend fun event(event: ServerEvent) { connection.events.emit(event); runCurrent() }
+        val stopped = mutableListOf<Pair<String, String>>()
         val actions = repository.trackActions(object : ChatActions {
             override suspend fun isMuted(session: Session) = false
             override suspend fun execute(session: Session, action: ChatAction) = ChatActionResult.Done
             override suspend fun verify(session: Session, action: ChatAction) = ChatActionResult.Done
+            override suspend fun stopBackgroundAndSendUndelivered(session: Session, messageId: String) {
+                stopped += session.key.path to messageId
+            }
         })
+        actions.stopBackgroundAndSendUndelivered(working, "msg-bg")
+        assertEquals(listOf("${key.path}" to "msg-bg"), stopped)
         event(SessionsEvent(key.machineId, emptyList()))
         assertTrue(snapshot.ended)
         // Resume (#4986) lists the same id again.

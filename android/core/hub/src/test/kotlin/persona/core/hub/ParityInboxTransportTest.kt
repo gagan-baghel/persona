@@ -85,6 +85,30 @@ class ParityInboxTransportTest {
         }
     }
 
+    @Test fun suggestionRefusalsAcrossStatusesPreserveHubFailureBodyAndCode() = runBlocking {
+        MockWebServer().use { server ->
+            val t = HttpInboxAssistantTransport("scope", server.url("/").toString(), "token", OkHttpClient())
+            val cases = listOf(
+                Triple(409, "busy", """{"code":"busy","error":"目标对话正忙，请稍后重试。","delivered":"none","retryable":true,"item":{"id":"lark:c:1","status":"action","suggestion":{"version":2,"kind":"handoff","text":"转交处理"}}}"""),
+                Triple(409, "handoff_target_unavailable", """{"code":"handoff_target_unavailable","error":"目标会话已不可用，未转交。","delivered":"none","retryable":false,"item":{"id":"lark:c:1","status":"action"}}"""),
+                Triple(503, "node_reconnecting", """{"code":"node_reconnecting","error":"reconnecting","delivered":"none","retryable":true,"item":{"id":"lark:c:1","status":"action","suggestion":{"version":2,"kind":"handoff","text":"转交处理"}}}"""),
+                Triple(502, "assistant_in_doubt", """{"code":"assistant_in_doubt","error":"in doubt","delivered":"unknown","retryable":false,"item":{"id":"lark:c:1","status":"working"}}"""),
+                Triple(404, "not_found", """{"code":"not_found","error":"Session not found","delivered":"none","retryable":false,"item":{"id":"lark:c:1","status":"action"}}"""),
+                Triple(410, "conversation_deleted", """{"code":"conversation_deleted","error":"Conversation was deleted","delivered":"none","retryable":false,"item":{"id":"lark:c:1","status":"action"}}"""),
+            )
+            cases.forEach { (status, _, body) -> server.enqueue(MockResponse().setResponseCode(status).setBody(body)) }
+            for ((index, spec) in cases.withIndex()) {
+                val (status, code, body) = spec
+                val thrown = runCatching { t.suggestion("lark:c:1", 2, "confirm", null, "c-$index") }.exceptionOrNull()
+                assertTrue("Expected HubFailure for $status $code, got $thrown", thrown is HubFailure)
+                val failure = thrown as HubFailure
+                assertEquals(status, failure.status)
+                assertEquals(code, failure.code)
+                assertEquals(body, failure.body)
+            }
+        }
+    }
+
     @Test fun connectorCallsUseTheHubsRoutes() = runBlocking {
         MockWebServer().use { server ->
             val http = OkHttpClient()

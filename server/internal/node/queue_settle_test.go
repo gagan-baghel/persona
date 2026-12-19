@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 type queuePushRecorder struct {
@@ -155,7 +156,7 @@ func TestSendQueuedNowClaudeInvalidatesMetaAndWatchesSettle(t *testing.T) {
 	defer func(d, s time.Duration) { sendNowWait, sendNowScrollWait = d, s }(sendNowWait, sendNowScrollWait)
 	sendNowWait, sendNowScrollWait = 600*time.Millisecond, 300*time.Millisecond
 
-	h := &queueHost{bareHost: bareHost{kind: host.Orca}, queued: queuedScreen}
+	h := &queueHost{bareHost: bareHost{kind: host.Orca}, queued: testkit.ClaudeQueuedScreen}
 	n, _ := testNode(t)
 	n.hosts = host.NewRegistry(h)
 	n.metas, n.bgScans = map[string]quickMeta{}, map[string]*bgScan{}

@@ -20,13 +20,17 @@ vi.mock("../../lib/store", async (load) => ({
 }));
 
 import { applyCompleteSessions, reset } from "../../lib/store";
+import { resetInboxForTests } from "../../lib/inbox";
 import type { Session } from "../../lib/types";
-import { ChatView } from "./ChatView";
+import { ChatView } from "../shell/chat/ChatView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 // Negative assertions must not pass merely because the lazy strip has not loaded yet. This also loads BackStrip's module.
-beforeAll(async () => { await import("./InboxBack"); });
+beforeAll(async () => {
+  await import("./InboxBack");
+  await import("../assistant/HandoffCard");
+});
 
 const row = () => ({ machine_id: "m1", session_id: "s1", title: "Checks", cwd: "", status: "idle", state: "idle", origin: "inbox", origin_ref: "i1" }) as Session;
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
@@ -34,6 +38,7 @@ const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)
 let host: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
+  resetInboxForTests();
   localStorage.clear();
   history.replaceState(null, "", "/s/m1/s1");
   origin.current = { id: "i1", title: "Release review" };
@@ -67,9 +72,11 @@ describe("the Inbox strip's place in ChatView", () => {
     await vi.waitFor(() => expect(host.querySelector("[data-inbox-back]")).not.toBeNull(), { timeout: 2_000 });
   });
 
-  it("does not appear on the main conversation", async () => {
+  it("does not appear or start a list read without an active Inbox tray on the main conversation", async () => {
     await open(<ChatView mid="m1" sid="s1" assistant mainCache={{ scope: "test" }} />);
     expect(host.querySelector("[data-inbox-back]")).toBeNull();
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url)).filter((url) => url.startsWith("/api/v1/inbox?")))
+      .toEqual([]);
   });
 
   it("does not appear in a side panel or a Team panel", async () => {

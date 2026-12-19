@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError, attachSession } from "./api";
-import { isStoppedAgent, resumeCommand, sessionCan, sessionCanRename, shellPath, sessionDeletable, sessionMenuActions, sourceSubtitle } from "./format";
+import { copyableSessionId, isStoppedAgent, resumeCommand, sessionCan, sessionCanRename, shellPath, sessionDeletable, sessionMenuActions, sourceSubtitle } from "./format";
 import type { Session, SessionCapabilities } from "./types";
 
 const legacy: Session = { machine_id: "m", session_id: "raw-thread", title: "", cwd: "/tmp/project", status: "working" };
@@ -80,6 +80,31 @@ describe("session capability contract", () => {
     // an explicit refusal holds on a native row too
     expect(sessionCanRename({ ...legacy, capabilities: { read: true, send: true, terminal: true, rename: false } })).toBe(false);
     expect(sessionCanRename(undefined)).toBe(false);
+  });
+
+  it("offers rename for other terminal agents only when there is a tab", () => {
+    const terminal: Session = { ...legacy, agent: "gemini" };
+    expect(sessionCanRename({ ...terminal, slot_id: undefined, tab_id: undefined })).toBe(false);
+    expect(sessionCanRename({ ...terminal, slot_id: "tab" })).toBe(true);
+  });
+
+  it("copies AGY conversation UUIDs and resumes only bound terminal sessions", () => {
+    const uuid = "aaaaaaaa-0000-4000-8000-000000000001";
+    const pane = { ...legacy, agent: "agy", session_id: "agy-w6g-p6", pane_id: "w6g:p6" };
+    const bound = { ...pane, aliases: [`agy-${uuid}`, "agy-w1-p1"] };
+    expect(copyableSessionId(bound)).toBe(uuid);
+    expect(resumeCommand(bound)).toBe(`cd /tmp/project && agy --conversation ${uuid}`);
+    expect(sessionMenuActions(bound)).toContain("resume");
+    const companion = { ...legacy, agent: "agy", source_kind: "runtime", session_id: `agy-${uuid}`, aliases: [pane.session_id] };
+    expect(copyableSessionId(companion)).toBe(uuid);
+    expect(resumeCommand(companion)).toBe("");
+    for (const row of [pane, { ...pane, aliases: ["agy-w1-p1"] }]) {
+      expect(copyableSessionId(row)).toBe(pane.session_id);
+      expect(resumeCommand(row)).toBe("");
+      expect(sessionMenuActions(row)).not.toContain("resume");
+    }
+    expect(copyableSessionId(live)).toBe(live.session_id);
+    expect(copyableSessionId({ ...bound, agent: "claude" })).toBe(pane.session_id);
   });
 
   it("quotes the folder in the resume command, and gives only the command without one", () => {

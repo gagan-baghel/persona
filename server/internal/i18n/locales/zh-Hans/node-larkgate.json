@@ -9,5 +9,18 @@
   "original": "原消息：{text}",
   "mentions": "@提及：{mentions}",
   "outgoing": "正文：\n{text}",
-  "refresh_unavailable": "暂时无法加载最新的扩展权限，已阻止这次操作；请稍后重试。"
+  "download_local": "将飞书消息附件下载到这台电脑。",
+  "script_write": "此脚本包含写操作。",
+  "script_unknown": "此脚本涉及需要审批的工具，Persona 无法从脚本确认是否有写操作。",
+  "command_unknown": "Persona 无法确认此命令是否有写操作。",
+  "refresh_unavailable": "暂时无法加载最新的扩展权限，已阻止这次操作；请稍后重试。",
+  "readonly_required": "Persona 无法确认此命令只读取数据。",
+  "readonly_unavailable": "请检查节点上的飞书命令行工具配置。",
+  "readonly_offline": "命令未执行。请检查 personad 是否正在运行且已更新，或在独立终端运行原生 lark-cli。",
+  "readonly_hint": "只读命令可直接运行。写入或下载需在 Persona 受管会话中审批，也可向主管申请可写任务，或在独立终端运行原生 lark-cli。",
+  "runtime_denied": "此飞书操作已被拒绝。",
+  "shell_env_unavailable": "助手无法设置可用命令，会话已停止。",
+  "custom_rule_denied": "此命令被已配置的命令门禁规则阻止。",
+  "custom_rule_confirm": "此命令命中已配置的命令门禁规则，需要你的批准后才能执行。",
+  "custom_rule_allowed": "已按配置的命令门禁规则放行。"
 }

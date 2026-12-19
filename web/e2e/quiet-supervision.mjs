@@ -33,6 +33,10 @@ const conversationSendResult = item(10, "user", "tool_result", { tool_use_id: "d
 const interactionAnswer = item(11, "assistant", "tool_use", { tool_name: "interaction_answer", tool_use_id: "demo-interaction-answer", tool_input: { interaction_id: "demo-old-question", answer: "Synthetic answer" } });
 const interactionAnswerResult = item(12, "user", "tool_result", { tool_use_id: "demo-interaction-answer", text: "Recorded the synthetic answer." });
 const answer = item(13, "assistant", "text", { text: "The fictional release evidence is complete. No user action is needed." });
+const earlierInput = item(1, "user", "text", { text: "How did the previous example go?" });
+const earlierReply = item(2, "assistant", "text", { text: "The previous example is complete." });
+const liveText = "Checking the fictional task quietly.";
+const rejectedFinish = { ...finishResult, is_error: true, text: "Silent finish rejected." };
 const next = item(14, "user", "text", { text: "Now check the next example task.", queued: true, client_msg_id: "demo-next" });
 const nextAnswer = item(15, "assistant", "text", { text: "I will check the next example task separately." });
 const folded = (promoted) => item(2, "assistant", "fold", { id: "fold:demo-2#0", fold: { items: 3, tools: 1, thoughts: 1, through_seq: 4, until: at(4), supervision_user: promoted } });
@@ -44,8 +48,8 @@ async function run(browser, size, theme, scenario) {
   const live = scenario === "running" || scenario === "ask";
   const session = { machine_id: "demo", session_id: sid, title: "Example supervision", cwd: "/tmp/fictional-project", assistant: true, started_by_persona: true, state: live ? "working" : "idle", status: live ? "working" : "idle", updated_at: AT, state_since: AT, capabilities: { send: true, read: true } };
   const items = scenario === "waiting" ? [] : scenario === "ask" ? [input, thought, pending]
-    : scenario === "running" ? [input, thought, read]
-    : [input, folded(scenario === "promoted"), finish, scenario === "user" ? { ...finishResult, text: '{"visibility":"user","summary":"A fictional user decision is needed.","level":"user"}' } : finishResult, agentSend, agentSendResult, conversationSend, conversationSendResult, interactionAnswer, interactionAnswerResult, answer, next, nextAnswer];
+    : scenario === "running" ? [earlierInput, earlierReply, ...[input, thought, read].map((i) => ({ ...i, id: `running-${i.id}`, seq: i.seq + 2, ts: at(i.seq + 2) }))]
+    : [input, folded(scenario === "promoted"), finish, scenario === "user" ? { ...finishResult, text: '{"visibility":"user","summary":"A fictional user decision is needed.","level":"user"}' } : scenario === "rejected" ? rejectedFinish : finishResult, agentSend, agentSendResult, conversationSend, conversationSendResult, interactionAnswer, interactionAnswerResult, answer, next, nextAnswer];
   const context = await browser.newContext({ viewport: size === "wide" ? { width: 1280, height: 1000 } : { width: 390, height: 844 }, colorScheme: theme, reducedMotion: "reduce" });
   await context.addInitScript(({ theme, now }) => {
     const NativeDate = Date;
@@ -112,7 +116,7 @@ async function run(browser, size, theme, scenario) {
         ws.send(JSON.stringify({ type: "sessions", machine_id: "demo", sessions: [{ ...session, state: "idle", status: "idle", seen_at: at(20) }] }));
       }
       if (message.type === "app_ping") ws.send(JSON.stringify({ type: "pong" }));
-      if (message.type === "subscribe" && scenario === "running") ws.send(JSON.stringify({ type: "delta", machine_id: "demo", session_id: sid, text: "Checking the fictional task quietly." }));
+      if (message.type === "subscribe" && scenario === "running") ws.send(JSON.stringify({ type: "delta", machine_id: "demo", session_id: sid, text: liveText }));
     });
   });
   const page = await context.newPage();
@@ -130,15 +134,39 @@ async function run(browser, size, theme, scenario) {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false, "no sideways page overflow");
     await page.screenshot({ path: join(shots, `${tag}-${name}.png`) });
   };
-  if (scenario === "running") {
-    await quiet.waitFor();
-    assert.equal(await quiet.locator(":scope > button").getAttribute("aria-expanded"), "false");
-    assert(!(await chat.textContent()).includes(answer.text), "running answer is not written yet");
-    await shot("folded");
-    await quiet.locator(":scope > button").click();
-    await quiet.locator("[data-supervision-input]").waitFor();
-    assert.equal(await quiet.locator("[data-supervision-input] pre").textContent(), raw);
-    await shot("expanded");
+  const openActivity = async () => {
+    const mainHeader = page.locator("header").filter({ has: page.locator("[data-chat-title]") }).first();
+    // i18n-ignore: the browser runs in zh-Hans.
+    await mainHeader.getByRole("button", { name: "更多操作", exact: true }).last().click();
+    // i18n-ignore: the browser runs in zh-Hans.
+    const activityItem = page.getByRole("menuitem", { name: "后台活动", exact: true });
+    await activityItem.waitFor();
+    await page.getByRole("menu").evaluate((menu) => Promise.all(menu.getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => {}))));
+    const seenBeforeActivity = seenWrites;
+    await activityItem.click();
+    const activity = page.locator("[data-background-activity]");
+    const backgroundQuiet = activity.locator("[data-supervision]");
+    await backgroundQuiet.waitFor();
+    assert.equal(seenWrites, seenBeforeActivity, `opening Background activity marks nothing seen (${seenKinds.join(",")})`);
+    assert.equal(await backgroundQuiet.locator(":scope > button").getAttribute("aria-expanded"), "false");
+    return { activity, backgroundQuiet };
+  };
+  if (scenario === "running" || scenario === "rejected") {
+    await chat.getByText(scenario === "running" ? earlierReply.text : nextAnswer.text, { exact: true }).waitFor();
+    assert.equal(await quiet.count(), 0, "unpromoted supervision adds no main-timeline row");
+    assert(!(await chat.textContent()).includes(liveText), "background streaming stays off the main timeline");
+    assert(!(await chat.textContent()).includes(answer.text), "background prose stays off the main timeline");
+    await shot("main");
+    const { backgroundQuiet } = await openActivity();
+    await backgroundQuiet.locator(":scope > button").click();
+    await backgroundQuiet.locator("[data-supervision-input]").waitFor();
+    assert.equal(await backgroundQuiet.locator("[data-supervision-input] pre").textContent(), raw);
+    if (scenario === "rejected") {
+      await backgroundQuiet.locator("[data-work-group] > button").first().click();
+      await backgroundQuiet.locator('[data-action-row="supervision_finish"] > button').click();
+      assert((await backgroundQuiet.textContent()).includes(rejectedFinish.text), "the failed receipt is inspectable");
+    }
+    await shot("background-expanded");
   } else if (scenario === "silent") {
     await page.getByText(next.text, { exact: true }).waitFor();
     assert.equal(await quiet.count(), 0, "a completed silent round adds no main-timeline row");
@@ -151,24 +179,7 @@ async function run(browser, size, theme, scenario) {
     await page.getByText("This ordinary notice stays in the main timeline.", { exact: true }).waitFor();
     await shot("main-without-silent-round");
 
-    const mainHeader = page.locator("header").filter({ has: page.locator("[data-chat-title]") }).first();
-    // i18n-ignore: wide uses the title menu; a phone uses its visible More actions button in that same header.
-    if (size === "wide") await mainHeader.locator("[data-assistant-name-menu]").click();
-    else await mainHeader.getByRole("button", { name: "更多操作", exact: true }).last().click();
-    // i18n-ignore: the browser runs in zh-Hans and finds the localized menu item.
-    const activityItem = page.getByRole("menuitem", { name: "后台活动", exact: true });
-    await activityItem.waitFor();
-    await page.getByRole("menu").evaluate((menu) => Promise.all(menu.getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => {}))));
-    // Opening the menu can reveal the existing chat layout and repeat its own seen registration. Measure the read-only
-    // activity action itself, after that unrelated transition has settled.
-    const seenBeforeActivity = seenWrites;
-    await activityItem.click();
-    const activity = page.locator("[data-background-activity]");
-    await activity.waitFor();
-    const backgroundQuiet = activity.locator("[data-supervision]");
-    await backgroundQuiet.waitFor();
-    assert.equal(seenWrites, seenBeforeActivity, `opening Background activity marks nothing seen (${seenKinds.join(",")})`);
-    assert.equal(await backgroundQuiet.locator(":scope > button").getAttribute("aria-expanded"), "false");
+    const { activity, backgroundQuiet } = await openActivity();
     assert.equal(await activity.locator('[data-activity-feed="task"]').count(), 1);
     assert.equal(await activity.locator('[data-activity-feed="routed"]').count(), 1);
     assert.equal(await activity.locator('[data-activity-feed="answered"]').count(), 1);
@@ -268,7 +279,7 @@ let browser;
 try {
   browser = await chromium.launch({ executablePath: flag("--chromium") ?? process.env.PERSONA_E2E_CHROMIUM ?? "/usr/bin/google-chrome", args: ["--no-sandbox"] });
   const only = flag("--only");
-  for (const size of ["wide", "narrow"]) for (const theme of ["light", "dark"]) for (const scenario of ["silent", "running", "promoted", "user", "ask", "receipt", "waiting"]) {
+  for (const size of ["wide", "narrow"]) for (const theme of ["light", "dark"]) for (const scenario of ["silent", "running", "rejected", "promoted", "user", "ask", "receipt", "waiting"]) {
     if (!only || only === `${size}-${theme}-${scenario}`) await run(browser, size, theme, scenario);
   }
   console.log("PASS quiet-supervision browser verification");

@@ -79,7 +79,8 @@
       "ts": "2026-01-01T00:00:18.478Z",
       "role": "user",
       "kind": "text",
-      "text": "壬甲戊丙乙 dXH lyd 壬丁，庚癸丙癸甲 jvczsneihj 丁，乙癸己丁戊乙戊己丙辛甲丁？"
+      "text": "壬甲戊丙乙 dXH lyd 壬丁，庚癸丙癸甲 jvczsneihj 丁，乙癸己丁戊乙戊己丙辛甲丁？",
+      "queued": true
     },
     {
       "id": "exec-auBjN2wF-9ju0-z80w-0728-s720u41v6725#0",

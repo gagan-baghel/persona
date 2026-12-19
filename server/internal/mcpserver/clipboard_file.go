@@ -8,12 +8,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/toolschema"
 )
 
 // phone_clipboard_set's file argument (#3947, docs/apple/phone-tools.md "Copying a file to the clipboard"): this
@@ -37,10 +36,10 @@ const (
 	clipboardSetTool = "phone_clipboard_set"
 	// clipboardFileMax is the largest file: ample for keys, tokens and certificates, and it refuses a log or an
 	// image picked by mistake.
-	clipboardFileMax = 64 << 10
+	clipboardFileMax = toolschema.ClipboardFileMax
 	// clipboardTailMin is the shortest text whose last 4 characters the result shows: in a shorter one they would
 	// give away too much of it.
-	clipboardTailMin = 16
+	clipboardTailMin = toolschema.ClipboardTailMin
 	clipboardTailLen = 4
 )
 
@@ -262,34 +261,5 @@ func (c *clipboardCopy) summary() string {
 // withClipboardFile is phone_clipboard_set's schema with file and trim, text no longer required, and its
 // description saying when to use file. A schema that is not an object is left as it is.
 func withClipboardFile(schema json.RawMessage, description string) (json.RawMessage, string) {
-	var s map[string]json.RawMessage
-	if json.Unmarshal(schema, &s) != nil || s == nil {
-		return schema, description
-	}
-	var properties map[string]json.RawMessage
-	if raw, ok := s["properties"]; ok && json.Unmarshal(raw, &properties) != nil {
-		return schema, description
-	}
-	if properties == nil {
-		properties = map[string]json.RawMessage{}
-	}
-	properties["file"], _ = json.Marshal(map[string]any{"type": "string", "description": prompts.RenderPhoneClipboardFileOption()})
-	properties["trim"], _ = json.Marshal(map[string]any{"type": "boolean", "default": true,
-		"description": prompts.RenderPhoneClipboardTrimOption()})
-	s["properties"], _ = json.Marshal(properties)
-	var required []string
-	if raw, ok := s["required"]; ok && json.Unmarshal(raw, &required) == nil {
-		required = slices.DeleteFunc(required, func(name string) bool { return name == "text" })
-		if len(required) == 0 {
-			delete(s, "required")
-		} else {
-			s["required"], _ = json.Marshal(required)
-		}
-	}
-	out, err := json.Marshal(s)
-	if err != nil {
-		return schema, description
-	}
-	return out, prompts.RenderPhoneClipboardFile(prompts.PhoneClipboardFile{Description: description,
-		MaxKiB: clipboardFileMax >> 10, TailMin: clipboardTailMin})
+	return toolschema.ClipboardFileDefinition(schema, description)
 }

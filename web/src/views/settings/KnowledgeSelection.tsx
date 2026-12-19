@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { hubServes, moduleFeature } from "../../core/module-host";
 import { t } from "../../i18n";
 import { api, credentialOwner, enc, errorText, getToken, subscribeCredentialOwner } from "../../lib/api";
 import type { HubConnector } from "../../lib/connectors";
 import type { KBDetailResponse, KBList } from "../../lib/kb";
-import { groupSelectionRule, moveSelectionLevel, selectionItemKey, validSelection, type KBSelection, type SelectionCandidates, type SelectionItem, type SelectionRules } from "../../lib/kb-selection";
+import { groupSelectionRule, moveSelectionLevel, selectionItemKey, selectChatSources, isSelectionSources, validSelection, type KBSelection, type SelectionCandidates, type SelectionSources, type SelectionItem, type SelectionRules } from "../../lib/kb-selection";
 import { defaultManager, MANAGER_HEADER, messageManager } from "../../lib/manager-choice";
-import { onHubEvent } from "../../lib/store";
+import { onHubEvent, useStore } from "../../lib/store";
 import { Button, Loading } from "../../ui/atoms";
 import { ConfigurationManager } from "./ConfigurationManager";
+import { SourceRuleOverrides } from "./KnowledgeSourceOverrides";
 import { KnowledgeTopicsSwitch } from "./KnowledgeTopics";
 import { Group, Row, RowFailed, settingsInputClass, Switch } from "./SettingsParts";
 
@@ -24,6 +26,9 @@ export function KnowledgeSelection({ manager }: { manager?: string } = {}) {
 /** Exported for public-adapter tests; Settings uses the roster and credential keyed wrapper above. */
 export function KnowledgeSelectionEditor({ manager, owner }: { manager: string; owner: string }) {
   const [token] = useState(getToken);
+  // Chat history is the knowledge-ui module's: with it switched off the hub answers 404 for a source, so the
+  // picker is not offered (documents and items already chosen stay). An older hub without the marker shows it.
+  const historyModule = useStore((s) => hubServes(moduleFeature("knowledge-ui"), s));
   const [selection, setSelection] = useState<KBSelection | null>(null);
   const [saved, setSaved] = useState("");
   const [error, setError] = useState("");
@@ -138,12 +143,13 @@ export function KnowledgeSelectionEditor({ manager, owner }: { manager: string; 
             <p className="mt-2 text-[11.5px] leading-relaxed text-ink-3">{text(!item.read ? "not_read" : item.store ? item.kind === "doc" ? "store_all_doc" : "store_all" : item.kind === "chat" ? "chat_personal" : "doc_rules")}</p>
           </div>)}
           <div className="flex flex-wrap gap-2 px-4 py-3">
-            <Button onClick={() => setPicker(picker === "chat" ? null : "chat")}>{text("add_chat")}</Button>
+            {historyModule && <Button onClick={() => setPicker(picker === "chat" ? null : "chat")}>{text("add_chat")}</Button>}
             <Button onClick={() => setPicker(picker === "doc" ? null : "doc")}>{text("add_doc")}</Button>
           </div>
           {picker && <ItemPicker key={picker} kind={picker} request={request} current={current} items={selection.items ?? []} onAdd={add} manager={manager} />}
         </Group>
         {(["messages", "docs"] as const).map((kind) => <RuleEditor key={kind} kind={kind} value={selection[kind]} onChange={(value) => edit((s) => { s[kind] = value; })} />)}
+        <SourceRuleOverrides selection={selection} edit={edit} request={request} current={current} manager={manager} />
       </fieldset>
       {!validSelection(selection) && <p role="alert" className="mb-3 text-[12.5px] text-red">{text("invalid_fields")}</p>}
       <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -197,6 +203,9 @@ function ItemPicker({ kind, request, current, items, onAdd, manager }: {
   items: SelectionItem[]; onAdd: (item: SelectionItem) => void; manager: string;
 }) {
   const [sources, setSources] = useState<HubConnector[]>([]);
+  // The manager's importable-sources advertisement (K2b #16266); null means no advertisement yet or an
+  // older hub that answers 404, in which case the legacy capabilities check stays in force.
+  const [advertised, setAdvertised] = useState<SelectionSources | null>(null);
   const [source, setSource] = useState("");
   const [choices, setChoices] = useState<SelectionItem[]>([]);
   const [docs, setDocs] = useState<KBList["items"]>([]);
@@ -208,16 +217,29 @@ function ItemPicker({ kind, request, current, items, onAdd, manager }: {
   useEffect(() => {
     let live = true;
     setBusy(true);
-    const read = kind === "chat" ? request<{ connectors: HubConnector[] }>("/connectors") : request<KBList>("/kb/docs");
-    void read.then((data) => {
-      if (!live || !current()) return;
-      if ("connectors" in data) setSources((data.connectors ?? []).filter((c) => (c.manager ?? defaultManager()) === manager && c.capabilities?.includes("history")));
-      else setDocs(data.items ?? []);
-    }).catch((e) => { if (live && current()) setError(errorText(e)); }).finally(() => { if (live && current()) setBusy(false); });
+    if (kind === "chat") {
+      // The roster still supplies names/accounts; the manager's advertisement decides which ids are
+      // importable. Its failure (an older hub's 404, or a transient error) keeps the capability filter.
+      const connectorsRead = request<{ connectors: HubConnector[] }>("/connectors");
+      const sourcesRead = request<unknown>("/kb/selection/sources").catch(() => null);
+      void Promise.all([connectorsRead, sourcesRead]).then(([data, sourcesData]) => {
+        if (!live || !current()) return;
+        setSources(data.connectors ?? []);
+        setAdvertised(isSelectionSources(sourcesData) ? sourcesData : null);
+      }).catch((e) => { if (live && current()) setError(errorText(e)); })
+        .finally(() => { if (live && current()) setBusy(false); });
+    } else {
+      void request<KBList>("/kb/docs").then((data) => {
+        if (!live || !current()) return;
+        setDocs(data.items ?? []);
+      }).catch((e) => { if (live && current()) setError(errorText(e)); })
+        .finally(() => { if (live && current()) setBusy(false); });
+    }
     return () => { live = false; epoch.current++; };
     // Request ownership is immutable for the lifetime of this picker.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  const sourceList = selectChatSources(sources, manager, defaultManager(), advertised);
   async function chats(id: string) {
     setSource(id); setChoices([]); setError(""); setCached(false);
     const seq = ++epoch.current;
@@ -248,14 +270,14 @@ function ItemPicker({ kind, request, current, items, onAdd, manager }: {
     {kind === "chat" && <label className="mb-3 block text-[12px] text-ink-2">{text("source")}
       <select aria-label={text("source")} value={source} onChange={(e) => void chats(e.target.value)} className={settingsInputClass}>
         <option value="">{text("choose_source")}</option>
-        {sources.map((s) => <option key={s.id} value={s.id}>{s.name} · {s.id}</option>)}
+        {sourceList.map((s) => <option key={s.id} value={s.id}>{s.name} · {s.id}</option>)}
       </select>
     </label>}
     <input aria-label={text("search")} placeholder={text("search")} className={settingsInputClass} value={query} onChange={(e) => setQuery(e.target.value)} />
     {busy && <Loading />}
     {error && <p role="alert" className="mt-2 text-[12px] text-red">{error}</p>}
     {cached && <p className="mt-2 text-[12px] text-ink-3">{text("cached")}</p>}
-    {!busy && !error && kind === "chat" && sources.length === 0 && <p className="mt-2 text-[12px] text-ink-3">{text("no_sources")}</p>}
+    {!busy && !error && kind === "chat" && sourceList.length === 0 && <p className="mt-2 text-[12px] text-ink-3">{text("no_sources")}</p>}
     {!busy && <div className="mt-2 max-h-64 overflow-y-auto">
       {kind === "chat" ? choices.filter((it) => `${it.name} ${it.id}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map((it) => <Row key={selectionItemKey(it)} label={it.name || it.id} hint={`${it.source} · ${it.id}`} wrapHint><Button disabled={exists(it)} onClick={() => onAdd(it)}>{text(exists(it) ? "added" : "add")}</Button></Row>) : docs?.filter((it) => `${it.name} ${it.id}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map((it) => <Row key={it.id} label={it.name} hint={it.id} wrapHint><Button onClick={() => void document(it.id, it.name)}>{text("add")}</Button></Row>)}
       {((kind === "doc" && !docs?.length) || (kind === "chat" && source && choices.length === 0)) && <p className="text-[12px] text-ink-3">{text("no_candidates")}</p>}

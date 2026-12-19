@@ -78,6 +78,9 @@ test('a tool call whose policy asks, and the question and plan tools, are pendin
   assert.deepEqual(pendingAsks(answered, TOOLS).map((a) => a.event.id), ['p1'])
   // An interrupt after the pause drops what it named.
   assert.deepEqual(pendingAsks([...log, { type: 'user.interrupt' }], TOOLS), [])
+  // A terminated session clears both paused asks and unpaused asks emitted before termination.
+  assert.deepEqual(pendingAsks([...log, { type: 'session.status_terminated' }], TOOLS), [])
+  assert.deepEqual(pendingAsks([log[0], { type: 'session.status_terminated' }], TOOLS), [])
   // A finished turn names nothing.
   assert.deepEqual(pendingAsks([...log, { type: 'session.status_idle', stop_reason: { type: 'end_turn' } }], TOOLS), [])
 })
@@ -123,3 +126,41 @@ test('self-hosted user.tool_result maps to a tool_result item and clears pending
   ]
   assert.deepEqual(pendingAsks(log, TOOLS), [])
 })
+
+test('cardOf skips malformed question and option entries and answerOf rejects array answers', () => {
+  const card = cardOf({
+    kind: 'question',
+    event: {
+      id: 'q-bad',
+      input: {
+        questions: [
+          null,
+          'not-an-object',
+          ['nested'],
+          {
+            question: 'Which region?',
+            options: [null, 42, ['arr'], 'cn-beijing', { label: 'cn-shanghai', description: 'secondary' }],
+          },
+        ],
+      },
+    },
+  })
+  assert.deepEqual(card, {
+    kind: 'question',
+    tool_name: 'AskUserQuestion',
+    tool_use_id: 'q-bad',
+    questions: [
+      {
+        question: 'Which region?',
+        header: undefined,
+        multi_select: false,
+        options: [
+          { label: 'cn-beijing' },
+          { label: 'cn-shanghai', description: 'secondary' },
+        ],
+      },
+    ],
+  })
+  assert.equal(answerOf({ kind: 'question', event: { id: 'q-bad' } }, { answers: ['cn-beijing'] }), undefined)
+})
+

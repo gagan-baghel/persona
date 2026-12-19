@@ -2,6 +2,7 @@ package persona.feature.agents
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -29,6 +30,7 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.*
@@ -61,7 +63,7 @@ abstract class FilterCapsuleScenes(private val words: FilterCapsuleWords) {
         Session("computer", "s1", title = words.unread.first, state = "unread", lastText = words.unread.second, updatedAt = "2026-11-13T12:00:00Z"),
         Session("computer", "s2", title = words.working.first, state = "working", lastText = words.working.second, updatedAt = "2026-11-13T12:00:00Z"),
         Session("computer", "s3", title = words.waiting.first, state = "working", lastText = words.waiting.second, backgroundWaiting = true,
-            updatedAt = "2026-11-13T12:00:00Z"),
+            backgroundWorking = true, updatedAt = "2026-11-13T12:00:00Z"),
         Session("computer", "s4", title = words.needsYou.first, state = "needs_you", lastText = words.needsYou.second, updatedAt = "2026-11-13T12:00:00Z"),
         Session("computer", "s5", title = words.larkGroup.first, state = "unread", lastText = words.larkGroup.second, paneId = "botmux:abc",
             updatedAt = "2026-11-13T12:00:00Z"),
@@ -146,6 +148,20 @@ abstract class FilterCapsuleScenes(private val words: FilterCapsuleWords) {
             settle()
         }
     }
+    private fun selectFilter(model: AgentsViewModel, filter: AgentQuickFilter, labelRes: Int, count: Int) {
+        val label = rule.activity.getString(labelRes)
+        val strip = "agents-status-scroll"
+        rule.onNodeWithTag(strip).performScrollToKey(label)
+        settle()
+        val chip = rule.onNode(hasAnyAncestor(hasTestTag(strip)) and hasContentDescription("$label $count"))
+        chip.performClick()
+        rule.waitUntil(5_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            model.page.value.settings.quick == filter
+        }
+        settle()
+        chip.assertIsSelected()
+    }
     /** The Agents page over [rows], at a text size, with the search field pulled down above the strip; the strip is on screen. */
     private fun mount(style: AppStyle, dark: Boolean, fontScale: Float, rows: List<Session>): AgentsViewModel {
         val model = AgentsViewModel(Repository(rows, words.computer), Requests(), Connection(), Sender(), preferences())
@@ -190,20 +206,10 @@ abstract class FilterCapsuleScenes(private val words: FilterCapsuleWords) {
         save("end", style, dark)
         // Back to the start, then a filter in the middle: the strip carries it to the middle of the choices.
         swipeStrip(left = false)
-        rule.onNodeWithTag("agents-status-scroll").performScrollToIndex(2)
-        settle()
-        rule.onNodeWithTag("agents-status-2").performClick()
-        rule.waitUntil(5_000) { model.page.value.settings.quick == AgentQuickFilter.Unread }
-        settle()
-        rule.onNodeWithTag("agents-status-2").assertIsSelected()
+        selectFilter(model, AgentQuickFilter.Unread, R.string.agents_filter_unread, count = 2)
         save("chosen", style, dark)
         // The longest label, chosen: shown whole where the strip has room for it, from its first word where it does not (200% text).
-        rule.onNodeWithTag("agents-status-scroll").performScrollToIndex(4)
-        settle()
-        rule.onNodeWithTag("agents-status-4").performClick()
-        rule.waitUntil(5_000) { model.page.value.settings.quick == AgentQuickFilter.BackgroundWaiting }
-        settle()
-        rule.onNodeWithTag("agents-status-4").assertIsSelected()
+        selectFilter(model, AgentQuickFilter.BackgroundWaiting, R.string.agents_filter_background_waiting, count = 1)
         save("long", style, dark)
         grouping.performClick()
         rule.waitForIdle()
@@ -215,10 +221,15 @@ abstract class FilterCapsuleScenes(private val words: FilterCapsuleWords) {
             rule.onNode(hasText(it) and hasAnyAncestor(isPopup())).assertExists()
         }
         // The menu is the grouping alone: none of the filters is in it.
-        listOf(words.working.first, words.unread.first).forEach { rule.onNode(hasText(it) and hasAnyAncestor(isPopup())).assertDoesNotExist() }
+        listOf(R.string.agents_filter_working, R.string.agents_filter_unread).forEach {
+            rule.onNode(hasText(rule.activity.getString(it)) and hasAnyAncestor(isPopup())).assertDoesNotExist()
+        }
         save("menu", style, dark, popup = true)
         rule.onNode(hasText(byProject) and hasAnyAncestor(isPopup())).performClick()
-        rule.waitUntil(5_000) { model.page.value.preferences.grouping == AgentGrouping.MachineSpace }
+        rule.waitUntil(5_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            model.page.value.preferences.grouping == AgentGrouping.MachineSpace
+        }
         rule.onNode(isPopup()).assertDoesNotExist()
         assertEquals(AgentQuickFilter.BackgroundWaiting, model.page.value.settings.quick)
     }

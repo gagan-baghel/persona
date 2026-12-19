@@ -8,28 +8,30 @@ import (
 	"time"
 )
 
-// EnvSessionTimeouts disables all per-pool Postgres session timeouts when set to "0", "false", or "off" (#18578 PR-3).
+// EnvSessionTimeouts disables all per-pool Postgres session timeouts when set to "0", "false", or "off" (#18578).
 const EnvSessionTimeouts = "PERSONA_DB_SESSION_TIMEOUTS"
 
-// PoolSessionTimeouts configures Postgres session-level idle_in_transaction_session_timeout and lock_timeout.
+// PoolSessionTimeouts configures Postgres session-level statement_timeout,
+// idle_in_transaction_session_timeout and lock_timeout.
 type PoolSessionTimeouts struct {
+	Statement   time.Duration
 	IdleInTx    time.Duration
 	LockTimeout time.Duration
 }
 
-// defaultPoolSessionTimeouts returns conservative per-role PG timeouts that terminate leaked
-// transactions and runaway lock waits without false-killing normal manager/hub traffic (#18578).
+// defaultPoolSessionTimeouts returns conservative per-role PG timeouts that cancel runaway
+// statements, terminate leaked transactions, and bound lock waits without false-killing normal traffic (#18578).
 func defaultPoolSessionTimeouts(role PoolRole) PoolSessionTimeouts {
 	switch role {
 	case PoolForeground:
-		return PoolSessionTimeouts{IdleInTx: 30 * time.Second, LockTimeout: 15 * time.Second}
+		return PoolSessionTimeouts{Statement: 30 * time.Second, IdleInTx: 30 * time.Second, LockTimeout: 15 * time.Second}
 	case PoolBackground:
-		return PoolSessionTimeouts{IdleInTx: 60 * time.Second, LockTimeout: 30 * time.Second}
+		return PoolSessionTimeouts{Statement: 5 * time.Minute, IdleInTx: 60 * time.Second, LockTimeout: 30 * time.Second}
 	case PoolControl:
-		return PoolSessionTimeouts{IdleInTx: 10 * time.Second, LockTimeout: 5 * time.Second}
+		return PoolSessionTimeouts{Statement: 10 * time.Second, IdleInTx: 10 * time.Second, LockTimeout: 5 * time.Second}
 	default:
 		// PoolPrimary (hub or single-pool callers).
-		return PoolSessionTimeouts{IdleInTx: 60 * time.Second, LockTimeout: 30 * time.Second}
+		return PoolSessionTimeouts{Statement: 2 * time.Minute, IdleInTx: 60 * time.Second, LockTimeout: 30 * time.Second}
 	}
 }
 
@@ -66,10 +68,10 @@ func resolvePoolSessionTimeouts(role PoolRole, cfg *openConfig) PoolSessionTimeo
 	if sessionTimeoutsEnvDisabled() {
 		return PoolSessionTimeouts{}
 	}
-	if cfg != nil && cfg.sessionTimeoutsSet {
-		return cfg.sessionTimeouts
-	}
 	out := defaultPoolSessionTimeouts(role)
+	if d, ok := parsePGTimeoutEnv("PERSONA_DB_STATEMENT_TIMEOUT"); ok {
+		out.Statement = d
+	}
 	if d, ok := parsePGTimeoutEnv("PERSONA_DB_IDLE_IN_TX_TIMEOUT"); ok {
 		out.IdleInTx = d
 	}
@@ -78,11 +80,23 @@ func resolvePoolSessionTimeouts(role PoolRole, cfg *openConfig) PoolSessionTimeo
 	}
 	if role.name != "" {
 		suffix := "_" + strings.ToUpper(role.name)
+		if d, ok := parsePGTimeoutEnv("PERSONA_DB_STATEMENT_TIMEOUT" + suffix); ok {
+			out.Statement = d
+		}
 		if d, ok := parsePGTimeoutEnv("PERSONA_DB_IDLE_IN_TX_TIMEOUT" + suffix); ok {
 			out.IdleInTx = d
 		}
 		if d, ok := parsePGTimeoutEnv("PERSONA_DB_LOCK_TIMEOUT" + suffix); ok {
 			out.LockTimeout = d
+		}
+	}
+	if cfg != nil {
+		if cfg.sessionTimeoutsSet {
+			out.IdleInTx = cfg.sessionTimeouts.IdleInTx
+			out.LockTimeout = cfg.sessionTimeouts.LockTimeout
+		}
+		if cfg.statementTimeoutSet {
+			out.Statement = cfg.sessionTimeouts.Statement
 		}
 	}
 	return out
@@ -93,30 +107,51 @@ func applySessionTimeouts(params map[string]string, role PoolRole, cfg *openConf
 		return
 	}
 	t := resolvePoolSessionTimeouts(role, cfg)
-	explicit := cfg != nil && (cfg.sessionTimeoutsSet || cfg.sessionTimeoutsOff)
+	allOff := cfg != nil && cfg.sessionTimeoutsOff
+	statementExplicit := allOff || cfg != nil && cfg.statementTimeoutSet
+	transactionExplicit := allOff || cfg != nil && cfg.sessionTimeoutsSet
+	if t.Statement > 0 {
+		if _, exists := params["statement_timeout"]; !exists || statementExplicit {
+			params["statement_timeout"] = fmt.Sprintf("%d", max(int64(1), t.Statement.Milliseconds()))
+		}
+	} else if statementExplicit {
+		delete(params, "statement_timeout")
+	}
 	if t.IdleInTx > 0 {
-		if _, exists := params["idle_in_transaction_session_timeout"]; !exists || explicit {
+		if _, exists := params["idle_in_transaction_session_timeout"]; !exists || transactionExplicit {
 			params["idle_in_transaction_session_timeout"] = fmt.Sprintf("%d", max(int64(1), t.IdleInTx.Milliseconds()))
 		}
-	} else if explicit {
+	} else if transactionExplicit {
 		delete(params, "idle_in_transaction_session_timeout")
 	}
 	if t.LockTimeout > 0 {
-		if _, exists := params["lock_timeout"]; !exists || explicit {
+		if _, exists := params["lock_timeout"]; !exists || transactionExplicit {
 			params["lock_timeout"] = fmt.Sprintf("%d", max(int64(1), t.LockTimeout.Milliseconds()))
 		}
-	} else if explicit {
+	} else if transactionExplicit {
 		delete(params, "lock_timeout")
 	}
 }
 
 // WithSessionTimeouts overrides Postgres idle_in_transaction_session_timeout and lock_timeout for
-// all pools opened by this DB (0 disables the respective timeout).
+// all pools opened by this DB (0 disables the respective timeout). It leaves statement_timeout
+// overrides and its role defaults unchanged.
 func WithSessionTimeouts(idleInTx, lockTimeout time.Duration) OpenOption {
 	return func(c *openConfig) {
 		c.sessionTimeoutsSet = true
 		c.sessionTimeoutsOff = false
-		c.sessionTimeouts = PoolSessionTimeouts{IdleInTx: idleInTx, LockTimeout: lockTimeout}
+		c.sessionTimeouts.IdleInTx = idleInTx
+		c.sessionTimeouts.LockTimeout = lockTimeout
+	}
+}
+
+// WithStatementTimeout overrides Postgres statement_timeout for all pools opened by this DB
+// (0 disables it). It leaves the other timeout overrides and their role defaults unchanged.
+func WithStatementTimeout(statement time.Duration) OpenOption {
+	return func(c *openConfig) {
+		c.statementTimeoutSet = true
+		c.sessionTimeoutsOff = false
+		c.sessionTimeouts.Statement = statement
 	}
 }
 

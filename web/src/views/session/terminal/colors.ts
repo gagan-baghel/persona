@@ -8,12 +8,28 @@ import { hex6 } from "../../../lib/terminal-details";
 
 export const pageDark = () => document.documentElement.classList.contains("dark");
 
+export function observePageColors(recolor: () => void) {
+  const observer = new MutationObserver(recolor);
+  observer.observe(document.documentElement, {
+    attributeFilter: ["class", "data-light-theme", "data-dark-theme", "data-surface-style"],
+  });
+  return observer;
+}
+
 /** Calls `read` with the terminal's tokens (`token("--page")` → its value) and whether its scheme is dark. */
 export function withTerminalTokens<T>(read: (token: (name: string) => string, dark: boolean) => T, appearance: TerminalAppearance = terminalAppearance()): T {
   const dark = terminalDark(appearance, pageDark());
   const scope = schemeScope(appearance);
   if (!scope) {
     const css = getComputedStyle(document.documentElement);
+    // Glass mixes the page with transparency. xterm needs the opaque tone underneath it,
+    // or the scheme's base page when no tone is selected.
+    const page = css.getPropertyValue("--page").trim();
+    if (page.startsWith("color-mix(")) {
+      const opaque = css.getPropertyValue("--tone-page").trim()
+        || withTerminalTokens((token) => token("--page"), dark ? "dark" : "light");
+      return read((n) => n === "--page" ? opaque : css.getPropertyValue(n), dark);
+    }
     return read((n) => css.getPropertyValue(n), dark);
   }
   const probe = document.createElement("div");

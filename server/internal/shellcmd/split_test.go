@@ -325,6 +325,21 @@ func TestSplitRedirectQuotingAndShellHardening(t *testing.T) {
 		{"echo $({case x in a)#\"\n;; esac}); cua-driver call click '{}' # \"", nil, false},
 		{"echo $({# ) \"\necho hi\n}); cua-driver call click '{}' # \"", nil, false},
 		{"echo $(f(){case x in a)#\"\n;; esac}); cua-driver call click '{}' # \"", nil, false},
+		// Plain backticks with non-special backslashes keep parsing; POSIX-rewritten backtick escapes fail closed.
+		{
+			"echo `grep '\\.go' f`",
+			[]Segment{
+				{Words: []string{"echo", "`grep '\\.go' f`"}, Text: "echo `grep '\\.go' f`", Subst: true, ArgSubst: true, Nested: []string{`grep '\.go' f`}},
+			},
+			true,
+		},
+		{"echo \"`echo \\\"'\\\" && id #\\\"'`\"", nil, false},
+		{"echo `echo \\`id\\``", nil, false},
+		{"echo `echo \"\\$(id)\"`", nil, false},
+		{"echo `echo \\\\' && id # '`", nil, false},
+		{"echo `echo 'a\\\nb'`", nil, false},
+		{"echo > \"`echo \\\"'\\\" && id #\\\"'`\"", nil, false},
+		{"echo > `echo \\`id\\``", nil, false},
 	} {
 		got, ok := Split(c.cmd)
 		if ok != c.ok || !reflect.DeepEqual(got, c.want) {

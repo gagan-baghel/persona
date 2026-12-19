@@ -16,6 +16,7 @@ import persona.core.contracts.ModelPick
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.ChannelBinding
 import persona.core.contracts.api.ChannelConfig
+import persona.core.contracts.api.DiscoveredOptInUpdate
 import persona.core.contracts.api.ExecutionChannelDelete
 import persona.core.contracts.api.ExecutionChannelMutation
 import persona.core.contracts.api.ExecutionChannelRollback
@@ -147,6 +148,48 @@ class HttpExecutionConfigTest {
             server.enqueue(MockResponse().setResponseCode(409).setBody("""{"error":"conflict"}"""))
             assertEquals(ModelProfileSave.Conflict, models.clearProfiles(revision = 1L))
             assertEquals("/api/v1/model-profiles?revision=1", server.takeRequest().path)
+        }
+    }
+
+    @Test
+    fun discoveredToolsAndCursorDefaultPermissionModeWireContract() = runBlocking {
+        MockWebServer().use { server ->
+            val http = OkHttpClient.Builder().retryOnConnectionFailure(false).build()
+            val exec = HttpExecutionConfig { path, method, body, _ ->
+                http.newCall(Request.Builder().url(server.url(path)).method(method, body).build()).execute()
+            }
+            server.enqueue(MockResponse().setBody("""{"version":1,"tools":[],"machines":[{"machine":"mac-1","name":"Mac","online":true,"tools":[{"key":"shell:zshrc:pi","machine":"mac-1","online":true,"launcher":"pi","display_name":"pi","agent":"pi","source":"zshrc","source_kind":"shell_path","enabled":false}]}],"entries":[]}"""))
+            val view = exec.discovered()
+            assertEquals(1, view?.machines?.size)
+            assertEquals("pi", view?.machines?.first()?.tools?.first()?.launcher)
+            assertEquals("/api/v1/execution/discovered", server.takeRequest().path)
+
+            server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"not found"}"""))
+            assertNull(exec.discovered("mac-1"))
+            assertEquals("/api/v1/execution/discovered?machine=mac-1", server.takeRequest().path)
+
+            server.enqueue(MockResponse().setBody("""{"ok":true,"version":1,"tools":[],"machines":[{"machine":"mac-1","name":"Mac","online":true,"tools":[{"key":"shell:zshrc:pi","machine":"mac-1","online":true,"launcher":"pi","display_name":"pi","agent":"pi","source":"zshrc","source_kind":"shell_path","enabled":true}]}],"entries":[]}"""))
+            val saved = exec.saveDiscovered(DiscoveredOptInUpdate(machine = "mac-1", source = "zshrc", launcher = "pi", enabled = true))
+            assertTrue(saved.machines.first().tools.first().enabled)
+            val putReq = server.takeRequest()
+            assertEquals("PUT", putReq.method)
+            assertEquals("/api/v1/execution/discovered", putReq.path)
+            val putBody = JsonCodec.parseToJsonElement(putReq.body.readUtf8()).jsonObject
+            assertEquals("mac-1", putBody["machine"]?.jsonPrimitive?.content)
+            assertEquals("pi", putBody["launcher"]?.jsonPrimitive?.content)
+            assertEquals("true", putBody["enabled"]?.jsonPrimitive?.content)
+
+            val providers = HttpProviderSetup { path, method, body, _ ->
+                http.newCall(Request.Builder().url(server.url(path)).method(method, body).build()).execute()
+            }
+            server.enqueue(MockResponse().setBody("""{"launcher":{"name":"cursor","display_name":"Cursor","source":"zshrc","agent":"cursor","default_permission_mode":"acceptEdits"}}"""))
+            val updated = providers.setDefaultPermissionMode("cursor", "acceptEdits")
+            assertEquals("acceptEdits", updated.defaultPermissionMode)
+            val permReq = server.takeRequest()
+            assertEquals("PUT", permReq.method)
+            assertEquals("/api/v1/launchers/cursor", permReq.path)
+            val permBody = JsonCodec.parseToJsonElement(permReq.body.readUtf8()).jsonObject
+            assertEquals("acceptEdits", permBody["default_permission_mode"]?.jsonPrimitive?.content)
         }
     }
 }

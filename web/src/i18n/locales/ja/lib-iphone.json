@@ -32,7 +32,7 @@
   "prepare_failed": "このiPhoneを準備できませんでした：{error}",
   "locked": "ロック中：ロックを解除するとアシスタントが操作できます",
   "waiting_consent": "このiPhoneの許可を待っています",
-  "consent_hint": "iPhoneは、そのiPhone自身が許可したときだけ操作されます。そのiPhoneのPersonaで「設定 › コネクタ › このiPhone」を開いてください。",
+  "consent_hint": "iPhoneは、そのiPhone自身が許可したときだけ操作されます。そのiPhoneのPersonaで「設定 › デバイスと Persona サーバー › このiPhone」を開いてください。",
   "ready": "アシスタントが操作できます",
   "ready_wifi": "アシスタントが操作できます · Wi‑Fiで接続中",
   "ready_cable": "アシスタントが操作できます · ケーブルで接続中",

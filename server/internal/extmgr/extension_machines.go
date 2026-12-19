@@ -81,7 +81,7 @@ func (h *Manager) fixMachineFields(fields []extension.Field, cfg map[string]any)
 			if sub, ok := cfg[f.Name].(map[string]any); ok && h.fixMachineFields(f.Fields, sub) {
 				changed = true
 			}
-		case f.Format == "machine":
+		case f.Format == "machine" && f.Name != usageMachineField:
 			if v, ok := cfg[f.Name].(string); ok {
 				cfg[f.Name] = fix(v)
 			}

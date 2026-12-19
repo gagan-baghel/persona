@@ -56,10 +56,11 @@ struct SplitNavigation<Sidebar: View, Empty: View, Destinations: ViewModifier>: 
     /// The system's bars down the side (the open iPhone Duo on its side) beside the Sidebar layout's column: nothing is
     /// above the columns there (`topPad`, #4853).
     @Environment(\.splitSideBars) private var sideBars
-    /// Each column's own top safe area, outside the margin it is given (the page's has the system's bar room under side
-    /// bars, the list's does not). Read under side bars only, where `topPad` uses them (`readsSafeTop`).
-    @State private var listSafeTop: CGFloat = 0
-    @State private var pageSafeTop: CGFloat = 0
+    /// Each column's settled top safe-area padding under side bars, computed from `SplitColumnState.topPad` (quantized,
+    /// echo-guarded, and latched across interactive navigation transitions so `_UINavigationParallaxTransition` never
+    /// triggers a safe-area feedback loop, #12777).
+    @State private var listPad: CGFloat = Theme.Space.l
+    @State private var pagePad: CGFloat = Theme.Space.l
     #else
     /// No system bars down the side off iOS (#9310): visionOS's split passes `SplitDetail` none, as the Mac's does.
     private var sideBars: Bool { false }
@@ -121,8 +122,8 @@ struct SplitNavigation<Sidebar: View, Empty: View, Destinations: ViewModifier>: 
                     // Duo on its side) too (#11636): there it was missing after a pop as well, and on an Agent's chat,
                     // which removes the bar's title row the toggle is drawn in, always.
                     .toolbar(removing: rootsSwap ? .sidebarToggle : nil)
-                    .safeAreaPadding(.top, topPad(listSafeTop))
-                    .background { readsSafeTop { listSafeTop = $0 } }
+                    .safeAreaPadding(.top, sideBars ? listPad : 0)
+                    .background { readsSafeTop { recordListSafeTop($0) } }
                     #endif
                     // Last, on the column's root: under the top margin's padding the column's width no longer reached
                     // the split (on the Duo on its side).
@@ -132,8 +133,8 @@ struct SplitNavigation<Sidebar: View, Empty: View, Destinations: ViewModifier>: 
                     empty.modifier(destinations)
                 }
                 #if os(iOS)
-                .safeAreaPadding(.top, topPad(pageSafeTop))
-                .background { readsSafeTop { pageSafeTop = $0 } }
+                .safeAreaPadding(.top, sideBars ? pagePad : 0)
+                .background { readsSafeTop { recordPageSafeTop($0) } }
                 .background { columnControl }
                 .modifier(SplitPageMin())
                 #endif
@@ -170,6 +171,13 @@ struct SplitNavigation<Sidebar: View, Empty: View, Destinations: ViewModifier>: 
             // A new root the sidebar picked, with no path to change (#8359): the content is already replaced, the list's
             // sliding away is the only motion.
             .onChange(of: selection) { hideOverlay() }
+            .onChange(of: sideBars) { _, on in
+                if !on {
+                    columnState.topPad.reset()
+                    if listPad != Theme.Space.l { listPad = Theme.Space.l }
+                    if pagePad != Theme.Space.l { pagePad = Theme.Space.l }
+                }
+            }
             #endif
         } else {
             #if os(iOS)
@@ -199,15 +207,42 @@ struct SplitNavigation<Sidebar: View, Empty: View, Destinations: ViewModifier>: 
     }
 
     #if os(iOS)
-    /// Under side bars both columns start lower (#4853): at least `Theme.Space.l`, as ChatGPT's open Duo, so the column's
-    /// head and the conversation's top bar stay on one line. Never from the page's own top (#8359): that is the root's
-    /// navigation bar, 0 on the conversation (its bar floats over it), 82 pt on a place, 24 on an Agent's chat, and the
-    /// column's head followed it down on every page but the conversation. The column's head stays where the conversation
-    /// has it; a page with a bar of its own takes no more. Set inside each column: the split's columns do not take a safe
-    /// area given around it.
-    private func topPad(_ own: CGFloat) -> CGFloat {
-        guard sideBars else { return 0 }
-        return max(0, max(Theme.Space.l, listSafeTop) - own)
+    /// Records the sidebar column's measured top safe area through the quantized, echo-guarded, transition-latched
+    /// `SplitTopPadState` (#4853, #12777), publishing to `@State` only when the resulting padding changes.
+    private func recordListSafeTop(_ raw: CGFloat) {
+        let transitioning = columnState.detailTransitioning
+        let now = ProcessInfo.processInfo.systemUptime
+        if columnState.topPad.updateList(raw, transitioning: transitioning, now: now) {
+            publishTopPads()
+        } else if transitioning {
+            columnState.whenDetailSettled { flushPendingTopPads() }
+        }
+    }
+
+    /// Records the detail column's measured top safe area through `SplitTopPadState`, latching during interactive
+    /// navigation transitions so `.safeAreaPadding(.top, ...)` never mutates mid-swipe (#12777).
+    private func recordPageSafeTop(_ raw: CGFloat) {
+        let transitioning = columnState.detailTransitioning
+        let now = ProcessInfo.processInfo.systemUptime
+        if columnState.topPad.updatePage(raw, transitioning: transitioning, now: now) {
+            publishTopPads()
+        } else if transitioning {
+            columnState.whenDetailSettled { flushPendingTopPads() }
+        }
+    }
+
+    private func flushPendingTopPads() {
+        guard sideBars, !columnState.detailTransitioning else { return }
+        if columnState.topPad.flushPending(now: ProcessInfo.processInfo.systemUptime) {
+            publishTopPads()
+        }
+    }
+
+    private func publishTopPads() {
+        let nextList = columnState.topPad.listPad(sideBars: sideBars, minimum: Theme.Space.l)
+        let nextPage = columnState.topPad.pagePad(sideBars: sideBars, minimum: Theme.Space.l)
+        if abs(listPad - nextList) >= LayoutEchoGuard.tolerance { listPad = nextList }
+        if abs(pagePad - nextPage) >= LayoutEchoGuard.tolerance { pagePad = nextPage }
     }
 
     /// A column's own top safe area, for `topPad`: read under side bars only, by a clear view behind the column, which comes
@@ -216,7 +251,7 @@ struct SplitNavigation<Sidebar: View, Empty: View, Destinations: ViewModifier>: 
     /// each fold's end and show's start on the iPad (#4206).
     @ViewBuilder private func readsSafeTop(_ read: @escaping (CGFloat) -> Void) -> some View {
         if sideBars {
-            Color.clear.onGeometryChange(for: CGFloat.self, of: { $0.safeAreaInsets.top }, action: read)
+            Color.clear.onGeometryChange(for: CGFloat.self, of: { $0.safeAreaInsets.top.rounded() }, action: read)
         }
     }
 
@@ -244,6 +279,107 @@ struct SplitNavigation<Sidebar: View, Empty: View, Destinations: ViewModifier>: 
             .environment(\.splitShowList, showList.set(show: { drawer.open() }))
     }
     #endif
+}
+
+/// Keeps `SplitNavigation`'s under-side-bars top safe-area padding from oscillating during layout passes or
+/// interactive back-swipe transitions (#12777, performance.md P7).
+///
+/// Three defenses work together:
+/// 1. Sub-pixel quantization: raw `safeAreaInsets.top` values are clamped to `>= 0`, rounded to whole points, and
+///    ignored when within `LayoutEchoGuard.tolerance` (0.5 pt) of the settled value.
+/// 2. Transition latching: while the detail `UINavigationController` has an active `transitionCoordinator` (e.g. an
+///    interactive pop under `_UINavigationParallaxTransition`), incoming measurements are buffered as pending and never
+///    written back into `.safeAreaPadding(.top, ...)` until the transition completes.
+/// 3. Echo guard: any rapid `A -> B -> A` bounce within `LayoutEchoGuard.window` (0.5 s) is refused so layout cannot
+///    loop even outside a tracked UIKit transition.
+nonisolated struct SplitTopPadState: Sendable {
+    private(set) var listSafeTop: CGFloat = 0
+    private(set) var pageSafeTop: CGFloat = 0
+    private var listGuard: LayoutEchoGuard
+    private var pageGuard: LayoutEchoGuard
+    private(set) var pendingList: CGFloat?
+    private(set) var pendingPage: CGFloat?
+
+    init() {
+        var list = LayoutEchoGuard()
+        var page = LayoutEchoGuard()
+        _ = list.accepts(0, now: -.infinity)
+        _ = page.accepts(0, now: -.infinity)
+        self.listGuard = list
+        self.pageGuard = page
+    }
+
+    /// Top padding for a column whose own safe area top is `own`, keeping both columns aligned at `max(minimum, listSafeTop)`.
+    static func pad(sideBars: Bool, listSafeTop: CGFloat, own: CGFloat, minimum: CGFloat) -> CGFloat {
+        guard sideBars else { return 0 }
+        return max(0, max(minimum, listSafeTop) - own)
+    }
+
+    func listPad(sideBars: Bool, minimum: CGFloat) -> CGFloat {
+        Self.pad(sideBars: sideBars, listSafeTop: listSafeTop, own: listSafeTop, minimum: minimum)
+    }
+
+    func pagePad(sideBars: Bool, minimum: CGFloat) -> CGFloat {
+        Self.pad(sideBars: sideBars, listSafeTop: listSafeTop, own: pageSafeTop, minimum: minimum)
+    }
+
+    private static func quantize(_ raw: CGFloat) -> CGFloat? {
+        guard raw.isFinite else { return nil }
+        return max(0, raw).rounded()
+    }
+
+    /// Records a sidebar column top safe-area measurement. Returns `true` only when `listSafeTop` changes.
+    mutating func updateList(_ raw: CGFloat, transitioning: Bool, now: TimeInterval) -> Bool {
+        guard let value = Self.quantize(raw) else { return false }
+        if transitioning {
+            pendingList = value
+            return false
+        }
+        pendingList = nil
+        guard abs(value - listSafeTop) >= LayoutEchoGuard.tolerance else { return false }
+        guard listGuard.accepts(value, now: now) else { return false }
+        listSafeTop = value
+        return true
+    }
+
+    /// Records a detail column top safe-area measurement. Returns `true` only when `pageSafeTop` changes.
+    mutating func updatePage(_ raw: CGFloat, transitioning: Bool, now: TimeInterval) -> Bool {
+        guard let value = Self.quantize(raw) else { return false }
+        if transitioning {
+            pendingPage = value
+            return false
+        }
+        pendingPage = nil
+        guard abs(value - pageSafeTop) >= LayoutEchoGuard.tolerance else { return false }
+        guard pageGuard.accepts(value, now: now) else { return false }
+        pageSafeTop = value
+        return true
+    }
+
+    /// Applies any buffered measurement captured during a transition once settled. Returns `true` if either value changed.
+    mutating func flushPending(now: TimeInterval) -> Bool {
+        var changed = false
+        if let pending = pendingList {
+            pendingList = nil
+            if abs(pending - listSafeTop) >= LayoutEchoGuard.tolerance, listGuard.accepts(pending, now: now) {
+                listSafeTop = pending
+                changed = true
+            }
+        }
+        if let pending = pendingPage {
+            pendingPage = nil
+            if abs(pending - pageSafeTop) >= LayoutEchoGuard.tolerance, pageGuard.accepts(pending, now: now) {
+                pageSafeTop = pending
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    /// Clears settled values and echo history (e.g. when leaving side bars).
+    mutating func reset() {
+        self = SplitTopPadState()
+    }
 }
 
 /// What a split shows when its list is out: the list beside the page. On the Mac the list is the content column of a

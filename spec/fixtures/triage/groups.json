@@ -669,12 +669,13 @@
       "from_test": "web/src/lib/todo-triage.test.ts > triageTodos > counts shelved and finished apart from open, and leaves quiet tasks out"
     },
     {
-      "name": "unfinished_before_just_finished_and_seen_in_done",
-      "description": "未完成的工作仍优先于已完成；显式关闭和看过的普通完成轮次都直接进「已完成」，不算未完成。",
+      "name": "unfinished_before_just_finished_and_seen_to_check",
+      "description": "Unfinished work still comes first; an explicit close is Done, while an ordinary finished turn the owner has seen waits in Check and close and counts as open (#19378).",
       "source": [
         "docs/assistant/todo-status-sop.md \"Sections\"",
         "docs/assistant/todo-status-sop.md \"Seen\"",
-        "web/src/lib/todo-triage.ts triageTodos"
+        "web/src/lib/todo-triage.ts triageTodos",
+        "docs/assistant/todo-status-sop.md \"Decision table\""
       ],
       "input": {
         "now": "2026-11-10T12:00:00Z",
@@ -778,10 +779,12 @@
               "fix"
             ]
           ],
-          "done": [
+          "check": [
             [
               "speed"
-            ],
+            ]
+          ],
+          "done": [
             [
               "logs"
             ],
@@ -790,11 +793,11 @@
             ]
           ]
         },
-        "open": 2,
+        "open": 3,
         "shelved": 0,
-        "finished": 3
+        "finished": 2
       },
-      "from_test": "web/src/lib/todo-triage.test.ts > unfinished to-dos lead a row and come before Just finished; seen ones are Done"
+      "from_test": "web/src/lib/todo-triage.test.ts > unfinished to-dos lead a row and come before Just finished; seen ones wait in Check and close"
     },
     {
       "name": "cancelled_does_not_supersede_failed_start",

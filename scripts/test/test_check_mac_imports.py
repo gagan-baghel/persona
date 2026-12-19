@@ -221,6 +221,44 @@ class MacImportTests(unittest.TestCase):
         })
         self.assertEqual(found, [(overlay, missing)])
 
+    def test_mutual_reexport_cycle_resolves_full_exports_for_every_member(self):
+        sym_a = "_ExampleCycleSymbolA"
+        sym_b = "_ExampleCycleSymbolB"
+        sym_c = "_ExampleCycleSymbolC"
+        absent = "_ExampleCycleSymbolMissing"
+
+        # 2-node cycle: KIT <-> SUPPORT_KIT. Querying KIT first must not poison SUPPORT_KIT's cache.
+        found_pair = findings([
+            (STRONG, sym_b, "ExampleConversationKit"),
+            (STRONG, sym_a, "ExampleConversationSupportKit"),
+            (STRONG, absent, "ExampleConversationSupportKit"),
+        ], {
+            "ExampleConversationKit": KIT,
+            "ExampleConversationSupportKit": SUPPORT_KIT,
+        }, {
+            tbd_path(KIT): tbd_text(KIT, symbols=[sym_a], reexports=[SUPPORT_KIT]),
+            tbd_path(SUPPORT_KIT): tbd_text(SUPPORT_KIT, symbols=[sym_b], reexports=[KIT]),
+        })
+        self.assertEqual(found_pair, [(SUPPORT_KIT, absent)])
+
+        # 3-node cycle: KIT -> OTHER_KIT -> SUPPORT_KIT -> KIT.
+        found_triple = findings([
+            (STRONG, sym_c, "ExampleConversationKit"),
+            (STRONG, sym_a, "ExampleMediaKit"),
+            (STRONG, sym_b, "ExampleConversationSupportKit"),
+            (STRONG, sym_a, "ExampleConversationSupportKit"),
+            (STRONG, absent, "ExampleMediaKit"),
+        ], {
+            "ExampleConversationKit": KIT,
+            "ExampleMediaKit": OTHER_KIT,
+            "ExampleConversationSupportKit": SUPPORT_KIT,
+        }, {
+            tbd_path(KIT): tbd_text(KIT, symbols=[sym_a], reexports=[OTHER_KIT]),
+            tbd_path(OTHER_KIT): tbd_text(OTHER_KIT, symbols=[sym_b], reexports=[SUPPORT_KIT]),
+            tbd_path(SUPPORT_KIT): tbd_text(SUPPORT_KIT, symbols=[sym_c], reexports=[KIT]),
+        })
+        self.assertEqual(found_triple, [(OTHER_KIT, absent)])
+
 
 if __name__ == "__main__":
     unittest.main()

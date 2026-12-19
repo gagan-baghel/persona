@@ -7,7 +7,6 @@ package extmgr
 
 import (
 	"context"
-	"maps"
 	"slices"
 	"time"
 
@@ -59,22 +58,26 @@ func (ps *extensions) ownerHosts(key string) []AllowedHost {
 
 // ownerTargets are those hosts as the egress proxy's rule (egress.Rule.Owner).
 func (ps *extensions) ownerTargets(key string) []egress.Target {
+	return ownerTargetsOf(ps.ownerHosts(key))
+}
+
+func ownerTargetsOf(hs []AllowedHost) []egress.Target {
 	var out []egress.Target
-	for _, h := range ps.ownerHosts(key) {
+	for _, h := range hs {
 		out = append(out, h.Target())
 	}
 	return out
 }
 
-// saveEgressAllow writes the allowed hosts as they are now (one write at a time, of the newest).
-func (ps *extensions) saveEgressAllow(ctx context.Context) error {
-	sb := &ps.sandboxes
-	sb.save.Lock()
-	defer sb.save.Unlock()
-	sb.mu.Lock()
-	out := egressAllowSettings{Hosts: maps.Clone(sb.allow)}
-	sb.mu.Unlock()
-	return ps.h.store.PutSetting(ctx, extensionEgressAllowKey, out)
+func cloneAllowedHosts(in map[string][]AllowedHost) map[string][]AllowedHost {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string][]AllowedHost, len(in))
+	for k, v := range in {
+		out[k] = slices.Clone(v)
+	}
+	return out
 }
 
 // allowHost lets p reach raw (ParseOwnerHost) through the egress proxy from now on. Allowing a host already allowed
@@ -117,28 +120,37 @@ func (ps *extensions) changeOwnerHosts(ctx context.Context, p *extension.Extensi
 	}
 	key := p.Record.StorageKey()
 	sb := &ps.sandboxes
+	sb.save.Lock()
 	sb.mu.Lock()
-	next, changed, err := change(sb.allow[key])
+	next, changed, err := change(slices.Clone(sb.allow[key]))
 	if err != nil || !changed {
 		sb.mu.Unlock()
+		sb.save.Unlock()
 		return err
 	}
-	if sb.allow == nil {
-		sb.allow = map[string][]AllowedHost{}
+	candidate := cloneAllowedHosts(sb.allow)
+	if candidate == nil {
+		candidate = map[string][]AllowedHost{}
 	}
 	if len(next) == 0 {
-		delete(sb.allow, key)
+		delete(candidate, key)
 	} else {
-		sb.allow[key] = next
+		candidate[key] = next
 	}
-	px := sb.proxy
+	out := egressAllowSettings{Hosts: cloneAllowedHosts(candidate)}
 	sb.mu.Unlock()
-	if err := ps.saveEgressAllow(ctx); err != nil {
+	if err := ps.h.store.PutSetting(ctx, extensionEgressAllowKey, out); err != nil {
+		sb.save.Unlock()
 		return err
 	}
+	sb.mu.Lock()
+	sb.allow = candidate
+	px := sb.proxy
+	sb.mu.Unlock()
 	if px != nil {
-		px.SetOwner(p.Record.ID, ps.ownerTargets(key))
+		px.SetOwner(p.Record.ID, ownerTargetsOf(next))
 	}
+	sb.save.Unlock()
 	ps.reg.Audit(ctx, p.Record.ID, action, who, map[string]any{"host": o.String()})
 	ps.logf("extension %s: %s %s (by %s)", p.Record.ID, action, o.String(), who)
 	return nil
@@ -147,13 +159,25 @@ func (ps *extensions) changeOwnerHosts(ctx context.Context, p *extension.Extensi
 // forgetOwnerHosts drops the hosts allowed an extension no longer installed: installed again, it starts with none.
 func (ps *extensions) forgetOwnerHosts(ctx context.Context, key string) {
 	sb := &ps.sandboxes
+	sb.save.Lock()
 	sb.mu.Lock()
 	_, ok := sb.allow[key]
+	if !ok {
+		sb.mu.Unlock()
+		sb.save.Unlock()
+		return
+	}
 	delete(sb.allow, key)
+	var out egressAllowSettings
+	hasStore := ps.h != nil && ps.h.store != nil
+	if hasStore {
+		out = egressAllowSettings{Hosts: cloneAllowedHosts(sb.allow)}
+	}
 	sb.mu.Unlock()
-	if ok && ps.h != nil && ps.h.store != nil {
-		if err := ps.saveEgressAllow(ctx); err != nil {
+	if hasStore {
+		if err := ps.h.store.PutSetting(ctx, extensionEgressAllowKey, out); err != nil {
 			ps.logf("extensions: allowed hosts: %v", err)
 		}
 	}
+	sb.save.Unlock()
 }

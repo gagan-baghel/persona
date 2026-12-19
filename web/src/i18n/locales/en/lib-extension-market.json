@@ -1,9 +1,9 @@
 {
   "spec_placeholder": "https://…, github:owner/repo or git:…",
-  "spec_hint": "Three ways to write it: an https address (for a directory on a site, its persona-extensions.json is read; or the index file itself); github:owner/repo[@branch] (read through the GitHub API; add a token for a private repository); git:<address>[#branch] (git@host:path.git, ssh://…, https://…; the git: prefix is optional for git@ addresses; uses the hub machine's own SSH credentials, no token). The address goes to the hub as is, and the hub says why if it can't be read.",
+  "spec_hint": "Three ways to write it: an https address (for a directory on a site, its persona-extensions.json is read; or the index file itself); github:owner/repo[@branch] (read through the GitHub API; add a token for a private repository); git:<address>[#branch] (git@host:path.git, ssh://…, https://…; the git: prefix is optional for git@ addresses; uses the SSH credentials of the computer running the Persona server, no token). The address goes to the Persona server as is; if it can't read the address, it says why.",
   "installed_version": "Installed {version}",
   "upgrade_to": "Upgrade to {version}",
-  "builtin": "Built into the hub",
+  "builtin": "Built into the Persona server",
   "in_hub_json": "Set in manager.json",
   "cant_install": "Can't install",
   "not_installed": "Not installed",

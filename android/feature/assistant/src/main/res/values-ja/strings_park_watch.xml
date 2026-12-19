@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_park_watch_title">コマンド監視</string>
+    <string name="assistant_park_watch_auto_approve">禁止されていないコマンド監視を確認なしで許可</string>
+    <string name="assistant_park_watch_auto_approve_caption">既定はオフです。許可された監視コマンドは確認カードなしで実行されます。禁止された認証情報の読み取り、破壊的・特権操作、リダイレクト、シェルパイプは引き続き拒否されます。新規および復元された監視に適用されます。</string>
+</resources>

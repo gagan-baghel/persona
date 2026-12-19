@@ -38,7 +38,7 @@ export function InfoTip({ name, text, className }: { name: string; text: string;
         ref={button}
         type="button"
         aria-label={t("ui-atoms.about", { name })}
-        // no aria-expanded: the sidebar reads that on a group heading's buttons as the group's fold (GroupFoldButton)
+        // no aria-expanded: the sidebar reads that on a group heading's buttons as the group's fold (useGroupFoldItem)
         data-pinned={pinned || undefined}
         aria-describedby={open ? id : undefined}
         onPointerEnter={(e) => e.pointerType === "mouse" && rest(true)}

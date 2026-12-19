@@ -18,7 +18,7 @@
   "expires": "最晚 {date} 过期",
   "session_only": "关闭浏览器后失效",
   "clear": "清除",
-  "privacy": "仅列出网站名称和数量，不显示 cookie 内容。导入的文件会在本页面解析，只有你勾选的网站才会经 hub 直接发送至这台 Mac；hub 不会保存，助手也无法查看或导出。",
+  "privacy": "仅列出网站名称和数量，不显示 cookie 内容。导入的文件会在本页面解析，只有你勾选的网站才会经 Persona 服务器直接发送至这台 Mac；Persona 服务器不会保存，助手也无法查看或导出。",
   "pick_title": "选择要导入的网站",
   "import_count_one": "导入 {count} 条",
   "import_count_other": "导入 {count} 条",

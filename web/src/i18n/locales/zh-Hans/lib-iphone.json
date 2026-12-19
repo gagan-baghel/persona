@@ -32,7 +32,7 @@
   "prepare_failed": "配置此 iPhone 失败：{error}",
   "locked": "设备已锁屏，解锁后助手方可操控",
   "waiting_consent": "等待此 iPhone 授权",
-  "consent_hint": "仅在获得授权后才会操控 iPhone：请在该 iPhone 的 Persona 中打开「设置 › 连接器 › 这台 iPhone」进行允许。",
+  "consent_hint": "仅在获得授权后才会操控 iPhone：请在该 iPhone 的 Persona 中打开「设置 › 设备与 Persona 服务器 › 这台 iPhone」进行允许。",
   "ready": "助手可以操控",
   "ready_wifi": "助手可以操控 · 已通过 Wi‑Fi 连接",
   "ready_cable": "助手可以操控 · 已通过数据线连接",

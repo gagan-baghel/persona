@@ -3,14 +3,18 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apns"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/relayproto"
 )
 
 const refusedRelayURL = "https://relay.example/relay"
@@ -81,17 +85,47 @@ func TestDeviceRegistrationSaysWhichWay(t *testing.T) {
 	}
 }
 
-// With the hub's own APNs key every phone with a token goes direct, whatever its relay said.
+// A legacy registration without a topic or a relay still uses the hub's own APNs key.
 func TestDirectHubRoutesDirect(t *testing.T) {
 	h := newTestHub(t)
 	h.push.direct = &apns.Client{}
-	h.push.register(Device{DeviceID: "phone", APNSToken: "aa", RelayError: "403 topic not served"})
-	if r, _ := h.push.routeOfID("phone"); r.Route != "direct" || r.Reason != "" {
-		t.Fatalf("route %+v", r)
-	}
 	h.push.register(Device{DeviceID: "mac"})
-	if r, _ := h.push.routeOfID("mac"); r.Route != "none" || r.Reason != "no_token" {
-		t.Fatalf("no token %+v", r)
+	if r, _ := h.push.routeOfID("mac"); r.Route != "none" || r.Reason != "no_token" || h.pushReady() {
+		t.Fatalf("no token %+v ready=%v", r, h.pushReady())
+	}
+	h.push.register(Device{DeviceID: "phone", APNSToken: "aa", RelayError: "403 topic not served"})
+	if r, _ := h.push.routeOfID("phone"); r.Route != "direct" || r.Reason != "" || !h.pushReady() {
+		t.Fatalf("route %+v ready=%v", r, h.pushReady())
+	}
+}
+
+func TestPushRoutesByTopic(t *testing.T) {
+	direct := &apns.Client{Cfg: apns.Config{Topic: "custom.example"}}
+	for _, tc := range []struct {
+		name          string
+		key           *apns.Client
+		private, host bool
+		topic, want   string
+	}{
+		{name: "direct only", key: direct, topic: "custom.example", want: pushDirect},
+		{name: "relay only", host: true, topic: "official.example", want: pushRelay},
+		{name: "direct preferred", key: direct, host: true, topic: "custom.example", want: pushDirect},
+		{name: "mixed topics", key: direct, host: true, topic: "official.example", want: pushRelay},
+		{name: "legacy direct", key: direct, want: pushDirect},
+		{name: "topicless relay", key: direct, host: true, want: pushRelay},
+		{name: "unmatched direct key", key: direct, topic: "official.example", want: pushNone},
+		{name: "private rejects relay", key: direct, private: true, host: true, topic: "official.example", want: pushNone},
+		{name: "private direct", key: direct, private: true, host: true, topic: "custom.example", want: pushDirect},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &Pusher{direct: tc.key, privateOnly: tc.private}
+			d := Device{APNSToken: "aa", Topic: tc.topic}
+			if tc.host {
+				d.RelayURL, d.RelayGrant, d.PushKey = refusedRelayURL, "grant", "key"
+			}
+			requireEqual(t, p.routeOf(d).Route, tc.want, "device push route")
+			requireEqual(t, p.reachable(d), tc.want != pushNone, "push reachability")
+		})
 	}
 }
 
@@ -114,8 +148,11 @@ func TestRelayFailureIsShownUntilAPushGoes(t *testing.T) {
 	f.wait(t, 2)
 	waitRoute(t, h.push, func(r pushRoute) bool { return r.Route == "relay" && r.Reason == "" })
 
-	h.push.pushed(Device{DeviceID: "phone"}, errString("503 relay down"))
 	d, _ := h.push.device("phone")
+	h.push.pushed(d, errString("503 relay down"))
+	if r, _ := h.push.routeOfID("phone"); r.Reason != pushFailed {
+		t.Fatalf("expected recorded failure before re-register: %+v", r)
+	}
 	d.APNSToken = "b2c3d4e5f60718a9b2c3d4e5f60718a9"
 	h.push.register(d)
 	if r, _ := h.push.routeOfID("phone"); r.Reason != "" {
@@ -211,7 +248,7 @@ func TestDoctorListsPushRoutes(t *testing.T) {
 	defer srv.Close()
 	get := func(ctx context.Context, path string) (*http.Response, error) {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+path, nil)
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		return http.DefaultClient.Do(req)
 	}
 	d := &doctorReport{l: i18n.ZhHans} // the wording the report had before it spoke other languages
@@ -227,7 +264,7 @@ func TestDoctorListsPushRoutes(t *testing.T) {
 	}
 	en := &doctorReport{l: i18n.En}
 	en.pushRoutes(context.Background(), get)
-	if text := reportText(en); !strings.Contains(text, "Problem | Push: The hub has no apns.json") || !strings.Contains(text, "; 1 device can’t get pushes") ||
+	if text := reportText(en); !strings.Contains(text, "Problem | Push: The Persona server has no apns.json") || !strings.Contains(text, "; 1 device can’t get pushes") ||
 		!strings.Contains(text, "  我的 iPhone (iphone): Can’t get background pushes: registering with the push relay failed (403 topic not served)") {
 		t.Fatalf("en:\n%s", text)
 	}
@@ -283,13 +320,65 @@ func TestDoctorListsPushRoutes(t *testing.T) {
 		route pushRoute
 		want  string
 	}{
-		{pushRoute{Route: pushNone, Reason: pushNoRelay}, "Can’t get background pushes: the hub has no apns.json and the device reported no relay (the build has no relay configured, or the app is too old)"},
+		{pushRoute{Route: pushNone, Reason: pushNoRelay}, "Can’t get background pushes: the Persona server has no apns.json and the device reported no relay (the build has no relay configured, or the app is too old)"},
 		{pushRoute{Route: pushDirect}, "Straight to APNs"},
 		{pushRoute{Route: pushRelay}, "Through the push relay"},
 	} {
 		if got := pushRouteLine(i18n.En, tc.route); got != tc.want {
 			t.Errorf("existing route wording %q, want %q", got, tc.want)
 		}
+	}
+}
+
+// The hub-wide direct flag no longer decides the doctor summary once #28466 routes per device: with an apns.json
+// topic, a device on another topic goes through its relay. The summary must follow the devices' routes (#28602).
+func TestDoctorPushSummaryFollowsDeviceRoutes(t *testing.T) {
+	body := func(direct bool, routes ...string) string {
+		devs := ""
+		for _, r := range routes {
+			if devs != "" {
+				devs += ","
+			}
+			devs += `{"device_id":"` + r + `","name":"` + r + `","push":{"route":"` + r + `"}}`
+		}
+		return `{"direct":` + strconv.FormatBool(direct) + `,"devices":[` + devs + `],"web":[]}`
+	}
+	get := func(payload string) func(context.Context, string) (*http.Response, error) {
+		return func(ctx context.Context, _ string) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(payload)),
+			}, nil
+		}
+	}
+	cases := []struct {
+		name    string
+		lang    i18n.Lang
+		direct  bool
+		routes  []string
+		want    string
+		notWant string
+	}{
+		{name: "mixed en", lang: i18n.En, direct: true, routes: []string{pushDirect, pushRelay}, want: "Some devices go straight to APNs and others"},
+		{name: "all relay despite key en", lang: i18n.En, direct: true, routes: []string{pushRelay, pushRelay}, want: "every device goes through the relay", notWant: "pushes straight to APNs"},
+		{name: "all direct en", lang: i18n.En, direct: true, routes: []string{pushDirect}, want: "pushes straight to APNs"},
+		{name: "no routable falls back to hub flag en", lang: i18n.En, direct: false, routes: []string{pushNone}, want: "has no apns.json"},
+		{name: "mixed zh", lang: i18n.ZhHans, direct: true, routes: []string{pushDirect, pushRelay}, want: "部分设备直连 APNs，其余"},
+		{name: "mixed ja", lang: i18n.Ja, direct: true, routes: []string{pushDirect, pushRelay}, want: "一部の端末は APNs に直接"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &doctorReport{l: tc.lang}
+			d.pushRoutes(context.Background(), get(body(tc.direct, tc.routes...)))
+			text := reportText(d)
+			if !strings.Contains(text, tc.want) {
+				t.Fatalf("summary missing %q:\n%s", tc.want, text)
+			}
+			if tc.notWant != "" && strings.Contains(text, tc.notWant) {
+				t.Fatalf("summary still says %q:\n%s", tc.notWant, text)
+			}
+		})
 	}
 }
 
@@ -304,4 +393,175 @@ func TestDoctorPushOnAnOlderHub(t *testing.T) {
 	if out := reportText(d); !strings.Contains(out, "版本太旧") {
 		t.Fatalf("doctor: %s", out)
 	}
+}
+
+func TestPushedIgnoresStaleAndRemovedDeviceFailures(t *testing.T) {
+	t.Run("stale failure after target change does not poison new registration", func(t *testing.T) {
+		p := newPusher(t.TempDir(), nil, t.Logf)
+		orig := Device{
+			DeviceID:   "phone",
+			Name:       "iPhone",
+			APNSToken:  "tok-1",
+			APNSEnv:    "production",
+			Topic:      "app.example",
+			PushKey:    "key-1",
+			RelayURL:   refusedRelayURL,
+			RelayGrant: "grant-1",
+		}
+		if err := p.register(orig); err != nil {
+			t.Fatal(err)
+		}
+		cases := []struct {
+			name   string
+			mutate func(*Device)
+		}{
+			{"token", func(d *Device) { d.APNSToken = "tok-2" }},
+			{"relay_url", func(d *Device) { d.RelayURL = "https://relay-2.example/relay" }},
+			{"push_key", func(d *Device) { d.PushKey = "key-2" }},
+			{"topic", func(d *Device) { d.Topic = "app.example.v2" }},
+			{"apns_env", func(d *Device) { d.APNSEnv = "sandbox" }},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if err := p.register(orig); err != nil {
+					t.Fatal(err)
+				}
+				p.pushed(orig, errString("stale failure"))
+				if r, _ := p.routeOfID(orig.DeviceID); r.Reason != pushFailed {
+					t.Fatalf("expected failure on original target: %+v", r)
+				}
+				updated := orig
+				tc.mutate(&updated)
+				if err := p.register(updated); err != nil {
+					t.Fatal(err)
+				}
+				if r, _ := p.routeOfID(orig.DeviceID); r.Reason != "" {
+					t.Fatalf("changing %s kept prior failure: %+v", tc.name, r)
+				}
+				// A late in-flight failure for orig must not poison updated.
+				p.pushed(orig, errString("late error for old target"))
+				if r, _ := p.routeOfID(orig.DeviceID); r.Reason != "" {
+					t.Fatalf("late failure after %s change poisoned route: %+v", tc.name, r)
+				}
+				p.mu.Lock()
+				_, leaked := p.failed[orig.DeviceID]
+				p.mu.Unlock()
+				if leaked {
+					t.Fatalf("late failure after %s change recorded p.failed entry", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("late failure after sign-out does not leak p.failed entry", func(t *testing.T) {
+		p := newPusher(t.TempDir(), nil, t.Logf)
+		d := Device{
+			DeviceID:   "phone",
+			Name:       "iPhone",
+			APNSToken:  "tok-1",
+			Credential: "cred-a",
+			RelayURL:   refusedRelayURL,
+			RelayGrant: "grant-1",
+			PushKey:    "key-1",
+		}
+		if err := p.register(d); err != nil {
+			t.Fatal(err)
+		}
+		p.signedOut("cred-a")
+		p.pushed(d, errString("late 503 after signout"))
+		if left := bookkeepingOf(p, d.DeviceID); len(left) > 0 {
+			t.Fatalf("late failure after sign-out left bookkeeping %v", left)
+		}
+	})
+
+	t.Run("relay retry abort on registration change does not mark new route failed", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"temporary outage"}`))
+		}))
+		defer srv.Close()
+
+		p := newPusher(t.TempDir(), nil, t.Logf)
+		orig := Device{
+			DeviceID:   "phone",
+			Name:       "iPhone",
+			APNSToken:  "tok-1",
+			APNSEnv:    "production",
+			Topic:      "app.example",
+			PushKey:    "key-1",
+			RelayURL:   srv.URL,
+			RelayGrant: "grant-1",
+		}
+		if err := p.register(orig); err != nil {
+			t.Fatal(err)
+		}
+		updated := orig
+		updated.APNSToken = "tok-2"
+		p.sleep = func(time.Duration) {
+			if err := p.register(updated); err != nil {
+				t.Errorf("re-register during retry sleep: %v", err)
+			}
+		}
+		_, err := p.postRelayWithRetry(orig, relayproto.PushRequest{Type: "alert", Priority: "10"}, []time.Duration{time.Millisecond}, 0)
+		if !errors.Is(err, errRegistrationChanged) {
+			t.Fatalf("got err=%v, want errRegistrationChanged", err)
+		}
+		if r, _ := p.routeOfID(orig.DeviceID); r.Route != pushRelay || r.Reason != "" {
+			t.Fatalf("relay retry abort poisoned new route: %+v", r)
+		}
+		p.mu.Lock()
+		_, hasFailed := p.failed[orig.DeviceID]
+		p.mu.Unlock()
+		if hasFailed {
+			t.Fatal("relay retry abort left p.failed entry for re-registered device")
+		}
+	})
+
+	t.Run("grant renewal rejects topic change without poisoning new route", func(t *testing.T) {
+		var p *Pusher
+		orig := Device{
+			DeviceID:   "phone",
+			Name:       "iPhone",
+			APNSToken:  "tok-1",
+			APNSEnv:    "production",
+			Topic:      "app.example",
+			PushKey:    "key-1",
+			RelayGrant: "grant-old",
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/push":
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":"expired grant"}`))
+			case "/v1/register":
+				updated := orig
+				updated.Topic = "app.example.v2"
+				updated.RelayGrant = "grant-v2"
+				if err := p.register(updated); err != nil {
+					t.Errorf("re-register during grant renewal: %v", err)
+				}
+				_, _ = w.Write([]byte(`{"grant":"grant-renewed-for-old-topic"}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		p = newPusher(t.TempDir(), nil, t.Logf)
+		orig.RelayURL = srv.URL
+		if err := p.register(orig); err != nil {
+			t.Fatal(err)
+		}
+		_, err := p.postRelayWithRetry(orig, relayproto.PushRequest{Type: "alert", Priority: "10"}, nil, 0)
+		if err == nil || !strings.Contains(err.Error(), "push registration changed during grant renewal") {
+			t.Fatalf("got err=%v, want grant renewal registration-changed error", err)
+		}
+		cur, ok := p.device(orig.DeviceID)
+		if !ok || cur.Topic != "app.example.v2" || cur.RelayGrant != "grant-v2" {
+			t.Fatalf("grant renewal clobbered updated registration: %+v", cur)
+		}
+		if r, _ := p.routeOfID(orig.DeviceID); r.Route != pushRelay || r.Reason != "" {
+			t.Fatalf("stale grant renewal error poisoned new route: %+v", r)
+		}
+	})
 }

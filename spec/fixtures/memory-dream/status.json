@@ -1,0 +1,227 @@
+{
+  "cases": [
+    {
+      "name": "off",
+      "expected": {
+        "current": {
+          "state": "off",
+          "reason": "disabled"
+        },
+        "history": []
+      }
+    },
+    {
+      "name": "waiting for the computer",
+      "expected": {
+        "current": {
+          "state": "waiting",
+          "reason": "computer_offline"
+        },
+        "history": []
+      }
+    },
+    {
+      "name": "running with last unchanged",
+      "expected": {
+        "current": {
+          "state": "running",
+          "reason": "checking"
+        },
+        "history": [
+          {
+            "id": "1767355200000-0123456789abcdef",
+            "kind": "preferences",
+            "started_at": "2026-01-02T12:00:00Z",
+            "finished_at": "2026-01-02T12:00:00Z",
+            "state": "no_change"
+          }
+        ],
+        "last": {
+          "id": "1767355200000-0123456789abcdef",
+          "kind": "preferences",
+          "started_at": "2026-01-02T12:00:00Z",
+          "finished_at": "2026-01-02T12:00:00Z",
+          "state": "no_change"
+        }
+      }
+    },
+    {
+      "name": "changed with source and prior undo",
+      "expected": {
+        "current": {
+          "state": "waiting",
+          "reason": "daily_limit",
+          "next_at": "2026-01-03T12:00:00Z"
+        },
+        "history": [
+          {
+            "id": "1767355200000-0123456789abcdef",
+            "kind": "preferences",
+            "started_at": "2026-01-02T12:00:00Z",
+            "finished_at": "2026-01-02T12:00:00Z",
+            "state": "changed",
+            "change": {
+              "before": "Prefers hot drinks at breakfast.",
+              "after": "Prefers unsweetened tea at breakfast.",
+              "summary": "Prefers unsweetened tea at breakfast.",
+              "undo": "available",
+              "sources": [
+                {
+                  "href": "/persona/sample?at=owner-message",
+                  "kind": "message"
+                }
+              ]
+            }
+          },
+          {
+            "id": "1767355200000-0123456789abcde0",
+            "kind": "communication_style",
+            "started_at": "2026-01-02T12:00:00Z",
+            "finished_at": "2026-01-02T12:00:00Z",
+            "state": "changed",
+            "change": {
+              "after": "Uses a short greeting.",
+              "undo": "undone",
+              "sources": [
+                {
+                  "href": "/persona/sample",
+                  "kind": "conversation"
+                }
+              ]
+            }
+          }
+        ],
+        "last": {
+          "id": "1767355200000-0123456789abcdef",
+          "kind": "preferences",
+          "started_at": "2026-01-02T12:00:00Z",
+          "finished_at": "2026-01-02T12:00:00Z",
+          "state": "changed",
+          "change": {
+            "before": "Prefers hot drinks at breakfast.",
+            "after": "Prefers unsweetened tea at breakfast.",
+            "summary": "Prefers unsweetened tea at breakfast.",
+            "undo": "available",
+            "sources": [
+              {
+                "href": "/persona/sample?at=owner-message",
+                "kind": "message"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "deleted source with another source still visible",
+      "expected": {
+        "current": {
+          "state": "off",
+          "reason": "disabled"
+        },
+        "history": [
+          {
+            "id": "1767355200000-0123456789abcdef",
+            "kind": "communication_style",
+            "started_at": "2026-01-02T12:00:00Z",
+            "finished_at": "2026-01-02T12:00:00Z",
+            "state": "changed",
+            "change": {
+              "source_deleted": true,
+              "undo": "available",
+              "sources": [{"href": "/persona/sample", "kind": "conversation"}]
+            }
+          }
+        ],
+        "last": {
+          "id": "1767355200000-0123456789abcdef",
+          "kind": "communication_style",
+          "started_at": "2026-01-02T12:00:00Z",
+          "finished_at": "2026-01-02T12:00:00Z",
+          "state": "changed",
+          "change": {
+            "source_deleted": true,
+            "undo": "available",
+            "sources": [{"href": "/persona/sample", "kind": "conversation"}]
+          }
+        }
+      }
+    },
+    {
+      "name": "failed",
+      "expected": {
+        "current": {
+          "state": "waiting",
+          "reason": "daily_limit"
+        },
+        "history": [
+          {
+            "id": "1767355200000-0123456789abcdef",
+            "kind": "preferences",
+            "started_at": "2026-01-02T12:00:00Z",
+            "finished_at": "2026-01-02T12:00:00Z",
+            "state": "failed",
+            "reason": "model"
+          }
+        ],
+        "last": {
+          "id": "1767355200000-0123456789abcdef",
+          "kind": "preferences",
+          "started_at": "2026-01-02T12:00:00Z",
+          "finished_at": "2026-01-02T12:00:00Z",
+          "state": "failed",
+          "reason": "model"
+        }
+      }
+    },
+    {
+      "name": "undo conflicts with a newer edit",
+      "expected": {
+        "current": {
+          "state": "off",
+          "reason": "disabled"
+        },
+        "history": [
+          {
+            "id": "1767355200000-0123456789abcdef",
+            "kind": "preferences",
+            "started_at": "2026-01-02T12:00:00Z",
+            "finished_at": "2026-01-02T12:00:00Z",
+            "state": "changed",
+            "change": {
+              "before": "Prefers hot drinks at breakfast.",
+              "after": "Prefers unsweetened tea at breakfast.",
+              "summary": "Prefers unsweetened tea at breakfast.",
+              "undo": "conflict",
+              "sources": [
+                {
+                  "href": "/persona/sample?at=owner-message",
+                  "kind": "message"
+                }
+              ]
+            }
+          }
+        ],
+        "last": {
+          "id": "1767355200000-0123456789abcdef",
+          "kind": "preferences",
+          "started_at": "2026-01-02T12:00:00Z",
+          "finished_at": "2026-01-02T12:00:00Z",
+          "state": "changed",
+          "change": {
+            "before": "Prefers hot drinks at breakfast.",
+            "after": "Prefers unsweetened tea at breakfast.",
+            "summary": "Prefers unsweetened tea at breakfast.",
+            "undo": "conflict",
+            "sources": [
+              {
+                "href": "/persona/sample?at=owner-message",
+                "kind": "message"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

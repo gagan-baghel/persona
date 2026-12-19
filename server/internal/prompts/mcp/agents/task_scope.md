@@ -1,4 +1,4 @@
-The supervisor can change criteria, modes or the estimate. This log preserves the original brief and records changes and reasons for the owner's next digest, including criteria edits via agent_supervise or agent_send. Give the full done_when list. Removed criteria appear at completion. For an owner-only step, ask via ask_user or task_review needs_user and retry in the owner's reply turn. Notify the Agent via agent_send. Scope resets overdue. A new estimate also resets estimate_due. A finished task past the settle window without an owner card needs task_review first. Use needs_user or accepted with user_check when the owner must act.{{template "shared/mcp_language" .}}
+Revise title, criteria, modes or estimate. The owner digest keeps the original brief, edits (including agent_supervise and agent_send), and reasons. Give all done_when criteria; removed criteria appear at completion. For owner-only steps, use ask_user or task_review needs_user; retry in the owner's reply turn. Tell the Agent via agent_send. Scope resets overdue; estimates reset estimate_due. After the settle window, use task_review first if done without an owner card. Use needs_user or accepted with user_check if the owner must act.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -7,11 +7,15 @@ The supervisor can change criteria, modes or the estimate. This log preserves th
   "properties": {
     "todo_id": {
       "type": "string",
-      "description": "the task's todo id (todo_…)"
+      "description": "Task todo ID."
     },
     "inbox_item": {
       "type": "string",
-      "description": "Inbox ID to link to the existing task and its Agents. Omit to skip linking."
+      "description": "Inbox ID to link to task and Agents."
+    },
+    "title": {
+      "type": "string",
+      "description": "New title; omit to keep."
     },
     "change": {
       "type": "string",
@@ -24,24 +28,28 @@ The supervisor can change criteria, modes or the estimate. This log preserves th
     "work_mode": {
       "type": "string",
       "enum": ["execute", "research", "coordinate"],
-      "description": "New work mode. Omit to keep the current mode."
+      "description": "New work mode; omit to keep. Set \"research\" for writable acceptance, review, investigation or research work that checks or references another PR; such tasks must not claim a delivery_pr. The server does not infer the role from the prompt, so leaving it undeclared keeps the legacy execute behaviour."
+    },
+    "decision_id": {
+      "type": "string",
+      "description": "Bind the owner's grants_execute choice for default-mode execute."
     },
     "completion_mode": {
       "type": "string",
       "enum": ["inherit", "draft", "ready", "landed", "verified"],
-      "description": "Omit to keep it. Inherit uses the assistant's delivery gate."
+      "description": "Omit to keep; never lower, even via inherit."
     },
     "done_when": {
       "type": "array",
       "minItems": 1,
       "maxItems": 6,
       "items": { "type": "string" },
-      "description": "the criteria after the change, the whole list; leave it out to keep them as they are"
+      "description": "Full revised criteria; omit to keep."
     },
     "expect_minutes": {
       "type": "integer",
       "minimum": 0,
-      "description": "how long the task should take from now; leave it out (or 0) to keep it"
+      "description": "Minutes from now; omit or 0 to keep."
     }
   }
 }

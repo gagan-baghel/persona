@@ -102,10 +102,11 @@ function topicsBasePath(sid: string): string {
   return `/assistant/conversations/${enc(sid)}/topics`;
 }
 
-export function fetchConversationTopics(sid: string, opts: TopicRequestOptions = {}): Promise<ConversationTopicsRead> {
+export function fetchConversationTopics(sid: string, opts: TopicRequestOptions & { lane?: "background" } = {}): Promise<ConversationTopicsRead> {
   return api<ConversationTopicsRead>(topicsBasePath(sid), {
     headers: ownerHeaders(opts.manager),
     signal: opts.signal,
+    lane: opts.lane,
     dedupe: false,
   });
 }
@@ -136,13 +137,15 @@ export function patchConversationTopic(sid: string, itemId: string, input: Conve
   });
 }
 
-/** Whether a board has substantive content or an actionable error/incomplete state worth showing.
- *  Empty greetings and untouched conversations stay completely absent (zero presence). */
+/** Whether a board has substantive content or an explicit error/incomplete state worth showing.
+ *  This mirrors the iOS/Android hasSubstantivePresence predicate: live topics, a non-empty goal, or an
+ *  error/incomplete freshness. A stale board with no topics and no goal stays absent even when a historical
+ *  last_error is still set, so a corrupted empty failure row renders zero board (#22454). */
 export function hasSubstantiveBoard(board: ConversationTopicBoard | null | undefined): board is ConversationTopicBoard {
   if (!board) return false;
   if (board.topics.length > 0) return true;
   if (board.goal.trim().length > 0) return true;
-  if (board.freshness === "incomplete" || board.freshness === "error" || Boolean(board.last_error)) return true;
+  if (board.freshness === "incomplete" || board.freshness === "error") return true;
   return false;
 }
 

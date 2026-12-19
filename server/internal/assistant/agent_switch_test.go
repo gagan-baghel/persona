@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -8,59 +10,13 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// agent_switch (agent_switch.go, #5973): the assistant moves a running Claude Code agent to another launcher and goes
-// on with it, now or not at all.
-
-// switchDevs are the manager's computers, whose nodes announced launcher_switch_now unless old says otherwise.
-type switchDevs struct {
-	*fleetDevs
-	old bool
-}
-
-func (d *switchDevs) NodeAnnounced(id, capability string) bool {
-	return !d.old && (capability == nodeproto.LauncherSwitchNow || capability == nodeproto.LauncherSwitchIdle) && d.Has(id)
-}
-
-// switchRig is a manager with the computer "mac" whose agents s1… a test lists; the node's session.modes and
-// session.send go to the fake hub (f.calls), answered by f.nodes.
-func switchRig(t *testing.T) (*fleetTest, *switchDevs) {
-	t.Helper()
-	return switchRigOn(t, nil)
-}
-
-// switchRigOn is switchRig with st as its database (nil: none).
-func switchRigOn(t *testing.T, st Store) (*fleetTest, *switchDevs) {
-	t.Helper()
-	f := newFakeHub()
-	f.sessions["mac"] = nil
-	d := &switchDevs{fleetDevs: newFleetDevs()}
-	d.add("mac", "Mac")
-	opts := Options{Hub: f, Logf: testLogf(t), Devices: d}
-	if st != nil {
-		opts.Store = func() Store { return st }
-	}
-	s := New(opts)
-	return &fleetTest{t: t, s: s, d: d.fleetDevs, f: f}, d
-}
-
-// nodeCalls are the session.modes and session.send calls the node got, in order.
-func nodeCalls(f *fakeHub) []DeviceCall {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []DeviceCall
-	for _, c := range f.calls {
-		if c.Method == DeviceSessionModes || c.Method == DeviceSessionSend || c.Method == DeviceSessionSwitch {
-			out = append(out, c)
-		}
-	}
-	return out
-}
+// agent_switch (agentswitch/agent_switch.go, #5973): the assistant moves a running Claude Code agent to another
+// launcher and goes on with it, now or not at all.
 
 func callParams(t *testing.T, c DeviceCall) map[string]any {
 	t.Helper()
@@ -69,11 +25,6 @@ func callParams(t *testing.T, c DeviceCall) map[string]any {
 		t.Fatal(err)
 	}
 	return p
-}
-
-func switchTool(ft *fleetTest, args map[string]any) (string, error) {
-	raw, _ := json.Marshal(args)
-	return ft.s.runTool(context.Background(), "server", "conv1", "agent_switch", raw)
 }
 
 // An agent its usage limit stopped is moved and goes on with what it was doing: the pick (from: the launcher it runs

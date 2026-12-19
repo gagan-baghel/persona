@@ -1,0 +1,13 @@
+{
+  "manifest_version": 1,
+  "id": "knowledge-history",
+  "name": "Chat history import",
+  "description": "Import earlier conversations you choose into your knowledge base.",
+  "version": "1.0.0",
+  "categories": ["skills_tools"],
+  "engines": {"extension_protocol": 1},
+  "runtime": {"command": "knowledge-history", "rpc": "stdio", "http": true},
+  "activation_events": ["on_startup"],
+  "permissions": {},
+  "contributes": {"api": [{"id": "knowledge-history", "prefix": "knowledge-history"}]}
+}

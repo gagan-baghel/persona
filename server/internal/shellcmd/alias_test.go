@@ -63,10 +63,57 @@ func TestClaudeCommand(t *testing.T) {
 		{"cd /tmp && A=1 claude", Alias{Env: map[string]string{"A": "1"}, Args: []string{}}, true},
 		{"A=1 codex", Alias{}, false},
 		{"echo 'open", Alias{}, false},
+		{"export A=1 B=2; unset A; claude", Alias{Env: map[string]string{"B": "2"}, Args: []string{}}, true},
+		{"export A=1 B=2; unset -v B; claude", Alias{Env: map[string]string{"A": "1"}, Args: []string{}}, true},
+		{"export A=1; unset -f A; claude", Alias{Env: map[string]string{"A": "1"}, Args: []string{}}, true},
+		{"A=1 B=2; export A; claude -p", Alias{Env: map[string]string{"A": "1"}, Args: []string{"-p"}}, true},
 	} {
 		got, ok := ClaudeCommand(c.value)
 		if ok != c.ok || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%q: got %+v %v, want %+v %v", c.value, got, ok, c.want, c.ok)
 		}
+	}
+}
+
+func TestClaudeAliasesMultilineAndRedefinitions(t *testing.T) {
+	src := `
+echo "not an alias:
+alias fake='ANTHROPIC_MODEL=wrong claude'
+"
+alias multi="ANTHROPIC_BASE_URL=https://gw.example.com \
+  ANTHROPIC_MODEL=m1 \
+  claude --continue"
+	alias	tabbed='ANTHROPIC_MODEL=m2 claude'
+alias keep='ANTHROPIC_MODEL=m3 claude'; alias drop='ANTHROPIC_MODEL=m4 claude'
+alias keep='codex --yolo'
+unalias drop
+alias after='ANTHROPIC_MODEL=m5 claude'
+`
+	got := ClaudeAliases(src)
+	want := []Alias{
+		{
+			Name: "multi",
+			Env:  map[string]string{"ANTHROPIC_BASE_URL": "https://gw.example.com", "ANTHROPIC_MODEL": "m1"},
+			Args: []string{"--continue"},
+		},
+		{
+			Name: "tabbed",
+			Env:  map[string]string{"ANTHROPIC_MODEL": "m2"},
+			Args: []string{},
+		},
+		{
+			Name: "after",
+			Env:  map[string]string{"ANTHROPIC_MODEL": "m5"},
+			Args: []string{},
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		gj, _ := json.MarshalIndent(got, "", " ")
+		t.Fatalf("got %s, want %+v", gj, want)
+	}
+
+	cleared := ClaudeAliases("alias a='claude'\nunalias -a\n")
+	if !reflect.DeepEqual(cleared, []Alias{}) {
+		t.Fatalf("unalias -a: got %+v, want empty non-nil slice", cleared)
 	}
 }

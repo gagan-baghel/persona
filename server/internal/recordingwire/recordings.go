@@ -106,6 +106,22 @@ func (s MinutesState) Valid() bool {
 	return s == MinutesPending || s == MinutesReady || s == MinutesFailed
 }
 
+// MinutesFailReason explains why minutes generation reached MinutesFailed.
+// JSON decoding keeps unknown values for forward compatibility.
+type MinutesFailReason string
+
+const (
+	MinutesFailTruncated MinutesFailReason = "truncated"
+	MinutesFailTimeout   MinutesFailReason = "timeout"
+	MinutesFailRefused   MinutesFailReason = "refused"
+	MinutesFailUnusable  MinutesFailReason = "unusable"
+)
+
+// Valid reports whether r is one of the non-empty failure reasons above.
+func (r MinutesFailReason) Valid() bool {
+	return r == MinutesFailTruncated || r == MinutesFailTimeout || r == MinutesFailRefused || r == MinutesFailUnusable
+}
+
 // RecordingPutStatus is what PutRecording did.
 type RecordingPutStatus string
 
@@ -179,6 +195,9 @@ type RecordingUpload struct {
 	Transcription        string    `json:"-"`
 	Timeline             *Timeline `json:"-"`
 	TranscriptionProblem string    `json:"-"`
+	// Capture is server-internal capture metadata persisted in meeting.json (capture.go): set only by in-process
+	// capture callers via Capture.Put, never decoded from HTTP JSON.
+	Capture *MeetingCapture `json:"-"`
 }
 
 // Recording is a recording's meta.json.
@@ -238,12 +257,13 @@ type Recording struct {
 	// MinutesRev is the revision minutes.json was made from (0: none, or asked to be made again); MinutesVersion counts
 	// the minutes written; MinutesFails the unusable answers for MinutesFailRev (failed after minutesTries), and
 	// MinutesTimeouts its tries that ran out of time, the next not before MinutesRetryAt (minutes_timeout.go).
-	MinutesRev      int64     `json:"minutes_rev,omitempty"`
-	MinutesVersion  int       `json:"minutes_version,omitempty"`
-	MinutesFails    int       `json:"minutes_fails,omitempty"`
-	MinutesFailRev  int64     `json:"minutes_fail_rev,omitempty"`
-	MinutesTimeouts int       `json:"minutes_timeouts,omitempty"`
-	MinutesRetryAt  time.Time `json:"minutes_retry_at,omitzero"`
+	MinutesRev        int64             `json:"minutes_rev,omitempty"`
+	MinutesVersion    int               `json:"minutes_version,omitempty"`
+	MinutesFails      int               `json:"minutes_fails,omitempty"`
+	MinutesFailRev    int64             `json:"minutes_fail_rev,omitempty"`
+	MinutesFailReason MinutesFailReason `json:"minutes_fail_reason,omitempty"`
+	MinutesTimeouts   int               `json:"minutes_timeouts,omitempty"`
+	MinutesRetryAt    time.Time         `json:"minutes_retry_at,omitzero"`
 	// MinutesAsks counts the requests to make them again (the user's, and a photo added or deleted): minutes made from
 	// before the latest one don't settle it. MinutesQuiet is the MinutesAsks of minutes made again only for a photo,
 	// which are not pushed (photosRemake); 0 once they are written.
@@ -252,6 +272,10 @@ type Recording struct {
 	// TrimmedAt is the hub's: when its transcript went with recording_days and only meta.json and the minutes stayed
 	// (recording_trim.go); nil while it is whole.
 	TrimmedAt *time.Time `json:"trimmed_at,omitempty"`
+	// StoppedAt is the hub's: when it ended the meeting itself, its recorder away or not ending when the owner asked
+	// (#22551, POST /api/v1/recordings/{id}/stop). From then on it is complete whatever an upload says, and takes no
+	// more live audio. Zero while the recorder ends it, as before.
+	StoppedAt time.Time `json:"stopped_at,omitzero"`
 	// An all-day recording (recording_day.go). Day, TZ, Part and Coverage are the phone's; Base is the revision of the
 	// last PUT, which appends must name, and Next how many positions the hub holds on it (empty segments included).
 	Day      string             `json:"day,omitempty"`
@@ -322,6 +346,9 @@ type RecordingWriter struct {
 // Trimmed: the transcript went with recording_days; only the metadata and the minutes are left.
 func (r *Recording) Trimmed() bool { return r.TrimmedAt != nil }
 
+// Stopped: the hub ended the meeting itself (StoppedAt).
+func (r *Recording) Stopped() bool { return !r.StoppedAt.IsZero() }
+
 // RecordingPut is PutRecording's result: Status is RecordingStored, RecordingStale or RecordingExpired; Attendance the
 // role in effect after it (AttendanceOff, AttendanceListener or AttendanceParticipant: the stored recording's, so the
 // one already there for a stale upload and off for an expired one), and AttendanceProblem what was wrong with this
@@ -352,6 +379,9 @@ type RecordingPut struct {
 	// Segments are the upload's segments as stored: trimmed, empty ones dropped, in order (the upload itself is never
 	// changed). Nil when the upload was refused before they were read.
 	Segments []kbwire.RecordingSegment
+	// Stopped: the hub ended this meeting (Recording.StoppedAt), so the upload counted as complete; its 200 says stop
+	// and the recorder ends.
+	Stopped bool
 }
 
 // NameSource is where r's name comes from: the owner's name from the web, the upload's title (the phone's calendar when

@@ -71,7 +71,7 @@ import PersonaWire
 
         let model = try appModel(FakeHub())
         var reads = 0
-        model.reloadExtensionPlaces = { reads += 1 }
+        model.reloadExtensionPlaces = { _ in reads += 1 }
         let event = try #require(ServerEvent.decode(Data(#"{"type":"assistant_pages"}"#.utf8)))
         model.handle(event, group: "another-hub")
         await settle({ reads }, at: 1)
@@ -85,7 +85,7 @@ import PersonaWire
         let model = try appModel(FakeHub())
         var reads = 0
         var release: CheckedContinuation<Void, Never>?
-        model.reloadExtensionPlaces = {
+        model.reloadExtensionPlaces = { _ in
             reads += 1
             if reads == 1 { await withCheckedContinuation { release = $0 } }
         }
@@ -117,7 +117,7 @@ import PersonaWire
                 "the drawer and the sidebar list them in the hub's order")
         #expect(slots.pages.allSatisfy { $0.badge == nil })
         #expect(slots.extensionPages.map(\.scopedID) == ["example-gateway/usage"], "Settings › Extensions lists extensions only")
-        #expect(ExtensionNavRoute(slots.pages[2]).title == "Morning run")
+        #expect(slots.route(for: slots.pages[2])?.title == "Morning run")
     }
 
     // MARK: 3. The header
@@ -199,7 +199,7 @@ import PersonaWire
         }
         let model = try appModel(hub)
         var reads = 0
-        model.reloadExtensionPlaces = { reads += 1 }
+        model.reloadExtensionPlaces = { _ in reads += 1 }
         model.assistantSettingsSaved(try JSON.decoder.decode(APIClient.AssistantState.self, from: Data((base + "}").utf8)))
         #expect(model.assistantConfig?.dashboards == nil, "absent: off")
         await model.setDashboards(true)

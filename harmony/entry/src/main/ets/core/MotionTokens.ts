@@ -28,6 +28,7 @@ export class MotionTokens {
   static readonly breathRingOpacity: number = 0.6;
   /** Working status arc rotation (Theme.Motion.workingArcTurn). */
   static readonly workingArcTurnMs: number = 1000;
+  static readonly sessionWorkingHalfBreathMs: number = 2200;
   /** Streaming tail caret pulse. */
   static readonly caretPulseMs: number = 650;
 }
@@ -47,4 +48,50 @@ export function clampDrawerVelocity(velocityPxPerSec: number, spanPx: number): n
   if (!Number.isFinite(velocityPxPerSec) || !Number.isFinite(spanPx) || spanPx <= 0) return 0;
   const normalized = velocityPxPerSec / spanPx;
   return Math.max(-12, Math.min(12, normalized));
+}
+
+export type KeyboardCurveKind = 'linear' | 'interpolating_spring' | 'cubic_bezier' | 'default';
+
+export interface KeyboardMotionSpec {
+  readonly durationMs: number;
+  readonly curveKind: KeyboardCurveKind;
+  readonly params: number[];
+}
+
+export function normalizeKeyboardCurveKind(curveKind: KeyboardCurveKind | number): KeyboardCurveKind {
+  if (curveKind === 0 || curveKind === 'linear') return 'linear';
+  if (curveKind === 1 || curveKind === 'interpolating_spring') return 'interpolating_spring';
+  if (curveKind === 2 || curveKind === 'cubic_bezier') return 'cubic_bezier';
+  return 'default';
+}
+
+/**
+ * Resolves system keyboard animation config (`durationMs`, curve kind, params) into
+ * a safe `[120, 420]ms` coupled animation spec (or `0` when Reduce Motion is enabled).
+ */
+export function resolveKeyboardMotion(
+  durationMs: number,
+  curveKind: KeyboardCurveKind | number,
+  params: readonly number[] | undefined,
+  reduceMotion: boolean
+): KeyboardMotionSpec {
+  if (reduceMotion) {
+    return { durationMs: 0, curveKind: 'default', params: [] };
+  }
+  const baseDuration = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : MotionTokens.stateMs;
+  const clamped = Math.round(Math.max(120, Math.min(420, baseDuration)));
+  const cleanParams: number[] = [];
+  if (Array.isArray(params)) {
+    for (let i = 0; i < params.length; i++) {
+      const value = params[i];
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        cleanParams.push(value);
+      }
+    }
+  }
+  return {
+    durationMs: clamped,
+    curveKind: normalizeKeyboardCurveKind(curveKind),
+    params: cleanParams
+  };
 }

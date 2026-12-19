@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -59,6 +61,7 @@ func TestSideConversationTaskIsSupervisedByMain(t *testing.T) {
 	if _, err := runJSON(t, s, "conv1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted"}); err == nil {
 		t.Fatal("the main conversation accepted a side-supervised task")
 	}
+	reportCleanFindings(t, s, todo)
 	if _, err := runJSON(t, s, "side1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "PR 已合并",
 		"checks": []map[string]any{{"criterion": "PR 合并到 main", "met": true, "evidence": "pull/7"}}}); err != nil {
 		t.Fatal(err)
@@ -307,6 +310,7 @@ func TestBackfilledLeadPlanReplaysQueuedReviewToLead(t *testing.T) {
 	if got := strings.Join(f.noticesTo("side1"), "\n"); strings.Contains(got, "legacy-review-marker-5732") {
 		t.Fatalf("the former supervisor received the backfilled review:\n%s", got)
 	}
+	reportCleanFindings(t, s, todo)
 	if _, err := runJSON(t, s, "lead1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "验收通过", "checks": completeReviewChecks(todoNow(s, todo.ID))}); err != nil {
 		t.Fatalf("the lead could not accept its backfilled task: %v", err)
 	}
@@ -470,27 +474,6 @@ func TestDropMixedDigestKeepsNewerDurableSignal(t *testing.T) {
 	}
 }
 
-// relayWriteWatch records each durable relay state so a test can stop at any write and check that the review survives.
-type relayWriteWatch struct {
-	Store
-	writes []relayState
-}
-
-func (s *relayWriteWatch) PutSetting(ctx context.Context, key string, v any) error {
-	if key == relayKey {
-		raw, err := json.Marshal(v)
-		if err != nil {
-			return err
-		}
-		var state relayState
-		if err := json.Unmarshal(raw, &state); err != nil {
-			return err
-		}
-		s.writes = append(s.writes, state)
-	}
-	return s.Store.PutSetting(ctx, key, v)
-}
-
 func relayHasSignal(state relayState, g superviseSignal) bool {
 	for _, queue := range state.Queue {
 		for _, msg := range queue {
@@ -598,21 +581,6 @@ func (h *blockedAssistantDrain) count(session string) int {
 	return len(h.texts[session])
 }
 
-// setSuperviseTimingsForTest waits out an in-flight digest and stops its timer before changing timings. Every
-// production read is under at least one of these locks; the tests must not write the configuration concurrently.
-func setSuperviseTimingsForTest(s *Service, timings superviseTimings) {
-	b := &s.supervise
-	b.dedupMu.Lock()
-	defer b.dedupMu.Unlock()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.timer != nil {
-		b.timer.Stop()
-	}
-	b.timer, b.timerAt = nil, time.Time{}
-	s.superviseTimes = timings
-}
-
 // A restart drops supervise.queued while the persisted relay queue survives. Even when the old side has already started
 // draining its head, the backfill must replay that head's structured review for the lead rather than waiting for another
 // restart.
@@ -644,11 +612,7 @@ func TestLegacySideDrainingReviewRehomesAfterRestart(t *testing.T) {
 	side := proto.Session{SessionID: "side1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
 	f.setSessions("server", main, lead, side)
 	s.drainRelays("server", []proto.Session{side})
-	select {
-	case <-h.started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the old side did not start draining its queued review")
-	}
+	recvWithin(t, h.started, 5*time.Second, "the old side did not start draining its queued review")
 
 	s.backfillPlanSupervisors(ctx)
 	// A second restart before main's send must not let the old draining head acknowledge the replayed outbox signal.
@@ -676,6 +640,7 @@ func TestLegacySideDrainingReviewRehomesAfterRestart(t *testing.T) {
 	if got := h.count("lead1"); got != before {
 		t.Fatalf("the detached head generated another lead turn after restart: before %d, after %d", before, got)
 	}
+	reportCleanFindings(t, s, todo)
 	if _, err := runJSON(t, s, "lead1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "验收通过", "checks": completeReviewChecks(todoNow(s, todo.ID))}); err != nil {
 		t.Fatalf("the lead could not accept the review replayed during the old side's drain: %v", err)
 	}
@@ -709,11 +674,7 @@ func TestLegacySideDrainingTextNoticeRehomesAfterRestart(t *testing.T) {
 	side := proto.Session{SessionID: "side1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
 	f.setSessions("server", main, lead, side)
 	s.drainRelays("server", []proto.Session{side})
-	select {
-	case <-h.started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the old side did not start draining its pre-structured notice")
-	}
+	recvWithin(t, h.started, 5*time.Second, "the old side did not start draining its pre-structured notice")
 
 	s.backfillPlanSupervisors(ctx)
 	setSuperviseTimingsForTest(s, superviseTimings{gather: 1, every: 1, urgent: time.Hour})
@@ -730,6 +691,7 @@ func TestLegacySideDrainingTextNoticeRehomesAfterRestart(t *testing.T) {
 	if got := h.count("lead1"); got != before {
 		t.Fatalf("the text fallback repeated after its head was detached: before %d, after %d", before, got)
 	}
+	reportCleanFindings(t, s, todo)
 	if _, err := runJSON(t, s, "lead1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "验收通过", "checks": completeReviewChecks(todoNow(s, todo.ID))}); err != nil {
 		t.Fatalf("the lead could not accept the pre-structured notice's task: %v", err)
 	}
@@ -771,15 +733,4 @@ func TestManualLeaderCanAcceptAssignedAgentTask(t *testing.T) {
 	if todoNow(s, todo.ID).DoneAt == nil {
 		t.Fatal("the manual leader's acceptance did not close its task")
 	}
-}
-
-// endNotices are the task-end notices sent into conversation id.
-func endNotices(f *fakeHub, id string) []string {
-	var out []string
-	for _, n := range f.noticesTo(id) {
-		if strings.Contains(n, "这段对话派出去的任务") {
-			out = append(out, n)
-		}
-	}
-	return out
 }

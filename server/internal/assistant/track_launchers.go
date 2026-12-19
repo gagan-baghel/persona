@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -26,14 +27,14 @@ func (s *Service) trackLaunchers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !d.ExternalInventory {
-		ctx = context.WithValue(ctx, pickerDiscoveryDeadline{}, time.Now().Add(launcherSyncTimeout+time.Second))
+		ctx = context.WithValue(ctx, models.PickerDiscoveryDeadline{}, time.Now().Add(models.LauncherSyncTimeout+time.Second))
 	}
-	all, list, _, err := s.assistantPickerLaunchers(ctx, d, false, s.requestLang(r))
+	all, list, _, err := s.models().AssistantPickerLaunchers(ctx, d, false, s.requestLang(r))
 	if err != nil {
 		apierr.WriteJSON(w, out)
 		return
 	}
-	def := s.pickerDefault(ctx, r, all)
+	def := s.models().PickerDefault(ctx, r, all)
 	defLauncher, _ := def["provider"].(string)
 	defModel, _ := def["model"].(string)
 	defEffort, _ := def["effort"].(string)
@@ -42,25 +43,37 @@ func (s *Service) trackLaunchers(w http.ResponseWriter, r *http.Request) {
 		Model:    strings.TrimSpace(defModel),
 		Effort:   strings.TrimSpace(defEffort),
 	}
-	shown, _ := s.withHealth(ctx, mid, list, defLauncher)
-	stored := s.storedLaunchers(ctx)
+	shown, _ := s.models().WithHealth(ctx, mid, list, defLauncher)
+	stored := s.models().StoredLaunchers(ctx)
+	space := strings.TrimSpace(r.URL.Query().Get("space"))
 	for _, l := range shown {
-		if proto.IsExternalLauncher(l.Name) || l.Source == proto.ExternalLauncherSource {
+		isExt := proto.IsExternalLauncher(l.Name) || l.Source == proto.ExternalLauncherSource
+		if isExt && space != "" && !s.externalSpaceAllowed(ctx, space) {
 			continue
 		}
 		display := l.DisplayName
-		if j := slices.IndexFunc(stored, func(m storedLauncher) bool { return m.Name == l.Name }); j >= 0 && proto.CanonicalLauncherSource(l.Source) == "persona" && stored[j].DisplayName != "" {
+		if j := slices.IndexFunc(stored, func(m models.StoredLauncher) bool { return m.Name == l.Name }); j >= 0 && proto.CanonicalLauncherSource(l.Source) == "persona" && stored[j].DisplayName != "" {
 			display = stored[j].DisplayName
 		}
 		var models []string
-		if m := strings.TrimSpace(l.Model); m != "" {
-			models = append(models, m)
+		defModel := strings.TrimSpace(l.Model)
+		if isExt && l.External != nil {
+			for _, m := range l.External.Models {
+				if proto.ValidModelID(m.ID) {
+					models = append(models, m.ID)
+					if m.Default && defModel == "" {
+						defModel = m.ID
+					}
+				}
+			}
+		} else if defModel != "" {
+			models = append(models, defModel)
 		}
 		out.Launchers = append(out.Launchers, assistantwire.TrackLauncher{
 			Name:         l.Name,
 			DisplayName:  display,
 			Agent:        l.AgentType,
-			DefaultModel: strings.TrimSpace(l.Model),
+			DefaultModel: defModel,
 			Models:       models,
 		})
 	}

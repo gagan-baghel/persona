@@ -66,10 +66,10 @@ func TestMergeUsageAccountsGroupsByCollectorEmail(t *testing.T) {
 			}
 			continue
 		}
-		if a.Details.Email != "" && (a.Name != a.Details.Email || a.Plan != a.Details.Plan) {
+		if a.Details.Email != "" && (a.AccountLabel != a.Details.Email || a.Plan != a.Details.Plan) {
 			t.Errorf("details projection: %+v", a)
 		}
-		if got[i].Name == a.Name && a.Details.Email != "" {
+		if got[i].AccountLabel == a.AccountLabel && a.Details.Email != "" {
 			t.Errorf("the projection changed the merged list: %+v", got[i])
 		}
 	}
@@ -172,7 +172,7 @@ func TestUsageDetailsAndRefreshRoutes(t *testing.T) {
 	if code != http.StatusOK || w.Header().Get("Cache-Control") != "private, no-store" {
 		t.Fatalf("details: %d %q", code, w.Header().Get("Cache-Control"))
 	}
-	if a := accountOf(t, usageAnswerAccounts(t, body, "accounts"), "claude"); a["name"] != "seat@example.com" || a["plan"] != "max" {
+	if a := accountOf(t, usageAnswerAccounts(t, body, "accounts"), "claude"); a["account_label"] != "seat@example.com" || a["name"] != "Claude Max" || a["plan"] != "max" {
 		t.Fatalf("details claude account: %v", a)
 	}
 
@@ -187,7 +187,7 @@ func TestUsageDetailsAndRefreshRoutes(t *testing.T) {
 	if a := accountOf(t, shared, "codex"); firstUsed(a) != 30 {
 		t.Fatalf("the older node's kept answer: %v", a)
 	}
-	if a := accountOf(t, usageAnswerAccounts(t, body, "details"), "claude"); a["name"] != "seat@example.com" || firstUsed(a) != 60 {
+	if a := accountOf(t, usageAnswerAccounts(t, body, "details"), "claude"); a["account_label"] != "seat@example.com" || a["name"] != "Claude Max" || firstUsed(a) != 60 {
 		t.Fatalf("refreshed details: %v", a)
 	}
 	if got := askedNew(); !slices.Equal(got, []string{"usage.windows", "usage.windows.refresh"}) {
@@ -361,6 +361,107 @@ func TestUsageRefreshNowJoinsAPressInFlight(t *testing.T) {
 			t.Fatalf("the computer was asked %d times", asked.Load())
 		}
 	})
+}
+
+func TestMergeUsageAccountsDoesNotLeakUnnamedPlanOntoNamedSeat(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0).UTC()
+	five, week := now.Add(2*time.Hour), now.Add(3*24*time.Hour)
+
+	namedSeat := func(email, plan string, at time.Time, used float64) proto.UsageAccount {
+		a := proto.UsageAccount{
+			Provider: "claude", Name: "Claude", Local: true, Origin: "m1/0", Machines: []string{"m1"}, SampledAt: at,
+			Windows: []proto.UsageWindow{uw("5h", 300, used, five), uw("7d", 10080, used, week)},
+			Details: &proto.UsageAccountDetails{Email: email, Plan: plan},
+		}
+		return a
+	}
+	unnamedCLI := func(at time.Time, used float64) proto.UsageAccount {
+		return proto.UsageAccount{
+			Provider: "claude", Name: "Claude Max 20x", Plan: "max 20x", Local: true, Origin: "m2/0", Machines: []string{"m2"}, SampledAt: at,
+			Windows: []proto.UsageWindow{uw("5h", 300, used, five), uw("7d", 10080, used, week)},
+		}
+	}
+
+	// 1. Newer unnamed CLI merged with older named drop (Details.Plan == ""): never leak "max 20x".
+	gotNewerCLI := mergeUsageAccounts([]proto.UsageAccount{
+		namedSeat("other@example.com", "", now.Add(-10*time.Minute), 12),
+		unnamedCLI(now.Add(-time.Minute), 26),
+	}, now)
+	if len(gotNewerCLI) != 1 || gotNewerCLI[0].Plan != "" || gotNewerCLI[0].Name != "Claude" {
+		t.Fatalf("newer unnamed CLI leaked plan onto named seat: %+v", gotNewerCLI)
+	}
+	if det := usageAccountDetails(gotNewerCLI); det[0].AccountLabel != "other@example.com" || det[0].Plan != "" {
+		t.Fatalf("details view leaked plan with newer unnamed CLI: %+v", det)
+	}
+
+	// 2. Older unnamed CLI merged with newer named drop (Details.Plan == ""): never fill "max 20x".
+	gotOlderCLI := mergeUsageAccounts([]proto.UsageAccount{
+		namedSeat("other@example.com", "", now.Add(-time.Minute), 12),
+		unnamedCLI(now.Add(-10*time.Minute), 26),
+	}, now)
+	if len(gotOlderCLI) != 1 || gotOlderCLI[0].Plan != "" || gotOlderCLI[0].Name != "Claude" {
+		t.Fatalf("older unnamed CLI leaked plan onto named seat: %+v", gotOlderCLI)
+	}
+	if det := usageAccountDetails(gotOlderCLI); det[0].AccountLabel != "other@example.com" || det[0].Plan != "" {
+		t.Fatalf("details view leaked plan with older unnamed CLI: %+v", det)
+	}
+
+	// 3. Named drop with explicit Details.Plan == "pro" + newer unnamed CLI ("max 20x"): Details.Plan wins in details.
+	gotExplicitPlan := mergeUsageAccounts([]proto.UsageAccount{
+		namedSeat("other@example.com", "pro", now.Add(-10*time.Minute), 12),
+		unnamedCLI(now.Add(-time.Minute), 26),
+	}, now)
+	if len(gotExplicitPlan) != 1 || gotExplicitPlan[0].Plan != "" || gotExplicitPlan[0].Name != "Claude" {
+		t.Fatalf("shared view leaked unnamed plan over named seat: %+v", gotExplicitPlan)
+	}
+	if det := usageAccountDetails(gotExplicitPlan); det[0].AccountLabel != "other@example.com" || det[0].Plan != "pro" {
+		t.Fatalf("details view lost explicit Details.Plan: %+v", det)
+	}
+
+	// 4. Unnamed status drop + unnamed CLI still adopts "max 20x" normally.
+	unnamedDrop := proto.UsageAccount{
+		Provider: "claude", Name: "Claude", Local: true, Origin: "m1/0", Machines: []string{"m1"}, SampledAt: now.Add(-time.Minute),
+		Windows: []proto.UsageWindow{uw("5h", 300, 12, five), uw("7d", 10080, 12, week)},
+	}
+	gotUnnamed := mergeUsageAccounts([]proto.UsageAccount{unnamedDrop, unnamedCLI(now.Add(-5*time.Minute), 26)}, now)
+	if len(gotUnnamed) != 1 || gotUnnamed[0].Plan != "max 20x" || gotUnnamed[0].Name != "Claude Max 20x" {
+		t.Fatalf("unnamed group failed to adopt unnamed CLI plan: %+v", gotUnnamed)
+	}
+
+	// 5. Legacy/contaminated named sample (older node or restored windows.json with top-level Plan="max 20x"
+	//    and Details.Plan==""): hub must ignore heuristic top-level Plan both standalone and merged, and
+	//    usageAccountDetails must never fall back to it.
+	contaminated := namedSeat("other@example.com", "", now.Add(-5*time.Minute), 18)
+	contaminated.Name, contaminated.Plan = "Claude Max 20x", "max 20x"
+	for name, samples := range map[string][]proto.UsageAccount{
+		"standalone":     {contaminated},
+		"with newer CLI": {contaminated, unnamedCLI(now.Add(-time.Minute), 26)},
+		"with older CLI": {contaminated, unnamedCLI(now.Add(-10*time.Minute), 26)},
+	} {
+		merged := mergeUsageAccounts(samples, now)
+		if len(merged) != 1 || merged[0].Plan != "" || merged[0].Name != "Claude" {
+			t.Fatalf("%s: contaminated named seat kept heuristic plan: %+v", name, merged)
+		}
+		if det := usageAccountDetails(merged); det[0].AccountLabel != "other@example.com" || det[0].Plan != "" {
+			t.Fatalf("%s: details view leaked contaminated plan: %+v", name, det)
+		}
+	}
+	if direct := usageAccountDetails([]proto.UsageAccount{contaminated}); direct[0].AccountLabel != "other@example.com" || direct[0].Plan != "" {
+		t.Fatalf("direct usageAccountDetails leaked contaminated top-level plan: %+v", direct)
+	}
+
+	// 6. Gateway/extension row with a folded named seat keeps the gateway's own Plan when Details.Plan == "".
+	gw := proto.UsageAccount{
+		Provider: "claude", Name: "Pool seat", Plan: "max", Sources: []string{"Extension"}, Origin: "ext#0",
+		SampledAt: now.Add(-2 * time.Minute), Windows: []proto.UsageWindow{uw("5h", 300, 25, five), uw("7d", 10080, 40, week)},
+	}
+	mergedGW := mergeUsageAccounts([]proto.UsageAccount{gw, namedSeat("a@example.com", "", now.Add(-time.Minute), 28)}, now)
+	if len(mergedGW) != 1 || mergedGW[0].Plan != "max" {
+		t.Fatalf("gateway row lost its own plan: %+v", mergedGW)
+	}
+	if det := usageAccountDetails(mergedGW); det[0].AccountLabel != "a@example.com" || det[0].Plan != "max" {
+		t.Fatalf("gateway details projection lost gateway plan: %+v", det)
+	}
 }
 
 func ptrTime(t time.Time) *time.Time { return &t }

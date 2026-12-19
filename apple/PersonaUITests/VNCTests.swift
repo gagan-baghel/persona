@@ -1278,7 +1278,7 @@ final class VNCTests: XCTestCase {
         toggle.tap()
         let stats = app.descendants(matching: .any)["screen-stats"].firstMatch
         XCTAssertTrue(stats.waitForExistence(timeout: 5), "the overlay:\n\(app.debugDescription)")
-        let words = ["视频", "经 hub 中转", "fps", "HEVC", "采集", "编码", "网络", "解码"]
+        let words = ["视频", "经 Persona 服务器中转", "fps", "HEVC", "采集", "编码", "网络", "解码"]
         let deadline = Date.now.addingTimeInterval(8)
         while Date.now < deadline, !words.allSatisfy(stats.label.contains) { usleep(250_000) }
         XCTAssertTrue(words.allSatisfy(stats.label.contains), "every segment: \(stats.label)")
@@ -1318,7 +1318,7 @@ final class VNCTests: XCTestCase {
         toggle.tap()
         let stats = app.descendants(matching: .any)["screen-stats"].firstMatch
         XCTAssertTrue(stats.waitForExistence(timeout: 5), "the overlay:\n\(app.debugDescription)")
-        let words = ["VNC", "经 hub 中转", "到 hub 往返"]
+        let words = ["VNC", "经 Persona 服务器中转", "到 Persona 服务器往返"]
         let deadline = Date.now.addingTimeInterval(10)
         while Date.now < deadline, !words.allSatisfy(stats.label.contains) { usleep(250_000) }
         XCTAssertTrue(words.allSatisfy(stats.label.contains), "the round trip to the hub: \(stats.label)")

@@ -1,5 +1,10 @@
 package prompts
 
+import (
+	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/lazyre"
+)
+
 // The answers Persona gives during a meeting it attends (meeting/, docs/assistant/meeting-minutes.md "What the hub
 // gives the answering model"): one model call with no tools. The system prompt follows the material policy; the input holds only the
 // meeting material the caller built (kb.MeetingMaterial), every text of it other people's words.
@@ -9,7 +14,11 @@ package prompts
 // assistant's notes, memory or snapshot.
 type MeetingAnswer struct {
 	Owner, Today, Language string
+	Assistant              string // what the owner calls the assistant; "" is Persona
 	EarlierAvailable       bool
+	// Captions: the question is a caption that named the assistant (a meeting bot without the meeting's audio), answered
+	// only when it speaks to the assistant; otherwise question and answer stay empty.
+	Captions bool
 }
 
 func RenderMeetingAnswer(d MeetingAnswer) string { return render("meeting/answer", d) }
@@ -79,7 +88,10 @@ func RenderMeetingAnswerInput(in MeetingAnswerInput) string {
 // and show the lists only now and then, and to read the newest lines before answering about what was just said.
 type MeetingRoomClaudeMD struct {
 	Owner, Language string
+	Assistant       string // what the owner calls the assistant; "" is Persona
 	Lean            bool
+	WebSearch       bool
+	WebRead         bool
 }
 
 func RenderMeetingRoomClaudeMD(d MeetingRoomClaudeMD) string { return render("meeting/room_claude", d) }
@@ -93,13 +105,58 @@ type MeetingRoomHeader struct {
 
 func RenderMeetingRoomHeader(d MeetingRoomHeader) string { return render("meeting/room_header", d) }
 
+// MeetingRoomRole tells a meeting's room its role (meeting/room_role): the meeting's title and the role now, worded as
+// the header words it; Why, for a participant the meeting bot cannot let speak now, the reason (a
+// recordingwire.SpeakUnavailable value); Changed when it was told another role before.
+type MeetingRoomRole struct {
+	Title, Role, Why string
+	Changed          bool
+}
+
+func RenderMeetingRoomRole(d MeetingRoomRole) string { return render("meeting/room_role", d) }
+
 // MeetingRoomHeard is a heard question for the room (meeting/room_heard): the lines before the tap at At.
 type MeetingRoomHeard struct {
 	Owner, At string
 	Lines     []MeetingLine
+	// Captions: the last line is a caption that named Persona, answered only when it speaks to Persona; the room
+	// replies MeetingNoAnswer alone otherwise.
+	Captions bool
 }
 
-func RenderMeetingRoomHeard(d MeetingRoomHeard) string { return render("meeting/room_heard", d) }
+// MeetingRoomSpeech is a question a continuous (online) meeting call hands the room (meeting/room_speech): said aloud
+// by anyone in the meeting, so never the owner's own. Question goes in word for word.
+type MeetingRoomSpeech struct {
+	Question string
+}
+
+func RenderMeetingRoomSpeech(d MeetingRoomSpeech) string { return render("meeting/room_speech", d) }
+
+// meetingSpeechKindRe is the attribute of meeting/room_speech's block.
+var meetingSpeechKindRe = lazyre.New(`\bkind="meeting-speech"`)
+
+// IsMeetingRoomSpeech: text is a question RenderMeetingRoomSpeech wrapped, one of its leading context blocks is
+// meeting/room_speech's. The block only takes trust away (the message reads as a heard question, not the owner's), so
+// the owner typing one themselves costs them nothing but their own message's standing.
+func IsMeetingRoomSpeech(text string) bool {
+	blocks, _ := compat.FindLeadingContextBlocks(text)
+	for _, b := range blocks {
+		if meetingSpeechKindRe.MatchString(b.Attrs()) {
+			return true
+		}
+	}
+	return false
+}
+
+// MeetingNoAnswer is a room's whole reply to a caption question that was not for Persona.
+const MeetingNoAnswer = "NO_ANSWER"
+
+func RenderMeetingRoomHeard(d MeetingRoomHeard) string {
+	return render("meeting/room_heard", struct {
+		MeetingRoomHeard
+		NoAnswer string
+	}{d, MeetingNoAnswer})
+}
 
 // MeetingRoomPhoto is the text that goes into the room with a photo, the image beside it (meeting/room_photo): its
 // number, its time in the meeting, the owner's caption and the text the phone recognized in it.
@@ -115,6 +172,80 @@ type MeetingRoomPhotoWithdrawn struct{ N int }
 
 func RenderMeetingRoomPhotoWithdrawn(d MeetingRoomPhotoWithdrawn) string {
 	return render("meeting/room_photo_withdrawn", d)
+}
+
+// MeetingRoomArtifact is the text that goes into the room when a shared meeting material arrives or is
+// updated (meeting/room_artifact): its number, kind, source, time, sharer, title, URL, extracted text
+// (bounded inline), caption, note, and unreadable reason. Lang is "en", "zh-Hans", or "ja".
+type MeetingRoomArtifact struct {
+	Lang             string
+	N                int
+	Kind, Source, At string
+	Sharer, Title    string
+	URL, Content     string
+	Caption, Note    string
+	UnreadableReason string
+	Updated          bool
+	Truncated        bool
+}
+
+func RenderMeetingRoomArtifact(d MeetingRoomArtifact) string {
+	return render("meeting/room_artifact", d)
+}
+
+// MeetingRoomArtifactListItem is one entry in the meeting_artifacts list view (meeting/room_artifact_list).
+type MeetingRoomArtifactListItem struct {
+	N                int
+	Kind, Source, At string
+	Status           string
+	Sharer           string
+	Title, URL       string
+	Caption, Note    string
+	UnreadableReason string
+	Preview          string
+	FullRunes        int // > 0 when Preview is clipped from a longer stored body
+}
+
+// MeetingRoomArtifactList is the list view returned by meeting_artifacts without n (meeting/room_artifact_list):
+// each entry renders inside its own <persona-context> block with attr on attributes and ctx on bodies.
+type MeetingRoomArtifactList struct {
+	Lang  string
+	Items []MeetingRoomArtifactListItem
+}
+
+func RenderMeetingRoomArtifactList(d MeetingRoomArtifactList) string {
+	return render("meeting/room_artifact_list", d)
+}
+
+// MeetingRoomArtifactFull is the full stored view of one shared artifact returned by meeting_artifacts(n=...)
+// (meeting/room_artifact_full): every attribute passes through attr and every body field through ctx.
+type MeetingRoomArtifactFull struct {
+	Lang             string
+	N                int
+	Kind, Source, At string
+	Status           string
+	Sharer           string
+	Title, URL       string
+	Caption, Note    string
+	UnreadableReason string
+	Content          string
+}
+
+func RenderMeetingRoomArtifactFull(d MeetingRoomArtifactFull) string {
+	return render("meeting/room_artifact_full", d)
+}
+
+// MeetingRoomReadDoc is the read-only document returned by meeting_read_doc (meeting/room_read_doc):
+// every attribute passes through attr and every body field through ctx.
+type MeetingRoomReadDoc struct {
+	Lang             string
+	Title, URL       string
+	UnreadableReason string
+	Content          string
+}
+
+func RenderMeetingRoomReadDoc(d MeetingRoomReadDoc) string {
+	return render("meeting/room_read_doc", d)
 }
 
 // MeetingJustMe is a Just me message to the main chat (meeting/just_me): the meeting's title and calendar title (its

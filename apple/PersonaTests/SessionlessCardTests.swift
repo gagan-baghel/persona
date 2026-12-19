@@ -64,8 +64,11 @@ struct SessionlessCardTests {
     }
 
     /// The badge counts the section's rows (#3580): a session's two cards are one row, a sessionless card one of its own.
-    @Test func theBadgeCountsWhatNeedsYouLists() {
-        let model = AppModel()
+    @Test func theBadgeCountsWhatNeedsYouListsOnAnOlderHub() throws {
+        let model = AppModel(readHubRegistry: { .registry(HubRegistry()) })
+        model.linkHooksForTests = (transport: try #require(FakeHub().client.transport), socket: { SyncSocket() })
+        model.connectOnly(.demo)
+        model.countsHello(HubHello(), group: "")
         model.applySessions([MachineRef(group: "", id: "m"): [session("s")]])
         let cards = [card("on-session", kind: .permission, session: "s"), card("also-on-session", kind: .question, session: "s"),
                      card("script", kind: .question, cwd: "/srv/deploy")]
@@ -73,12 +76,8 @@ struct SessionlessCardTests {
         let listed = AgentsNeedsYou.cards(model.pendingInteractions, session: model.session)
         #expect(listed.map(\.id).sorted() == ["also-on-session", "on-session", "script"])
         let rows = AgentsNeedsYou.rows(cards: listed, waiting: AgentsNeedsYou.waiting(model.allSessions))
-        // The device's saved agents (another run's) may wait too: machine m's rows are this test's.
-        #expect(rows.filter { $0.key.machineID == "m" }.map(\.id).sorted() == ["agent:m/s", "card:script"])
-        // The badge counts the rows the page lists: the current assistant's, where the device's saved hub has several.
-        let shown = AgentsNeedsYou.rows(cards: AgentsNeedsYou.cards(model.scopedInteractions, session: model.session),
-                                        waiting: AgentsNeedsYou.waiting(model.scoped(model.allSessions)))
-        #expect(model.badges.agents == shown.count)
+        #expect(rows.map(\.id).sorted() == ["agent:m/s", "card:script"])
+        #expect(model.badges.agents == rows.count)
     }
 
     @Test func aSessionlessRowSaysWhereItComesFrom() {

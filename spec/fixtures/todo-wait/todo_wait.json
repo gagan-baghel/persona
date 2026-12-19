@@ -568,6 +568,94 @@
       "expected": {
         "wait": null
       }
+    },
+    {
+      "name": "parked_watch_current_observation",
+      "input": {
+        "now": "2026-12-02T10:00:00Z",
+        "todo": {
+          "id": "todo_watch",
+          "title": "Wait for build",
+          "created_at": "2026-12-02T10:00:00Z",
+          "updated_at": "2026-12-02T10:00:00Z",
+          "supervision": {
+            "state": "parked",
+            "reviews": [
+              {
+                "at": "2026-12-02T10:00:00Z",
+                "verdict": "parked"
+              }
+            ],
+            "parked": {
+              "reason": "Build is running",
+              "until": "2026-12-03T10:00:00Z",
+              "waiting_on": "external_event",
+              "evidence": {
+                "kind": "watch",
+                "target": "Build",
+                "wake": "Build completes",
+                "watch": {
+                  "machine": "computer",
+                  "command": "check-build",
+                  "interval_s": 300,
+                  "timeout_s": 30,
+                  "trigger": "exit_code",
+                  "exit_code": 0,
+                  "risk": "low"
+                }
+              },
+              "watch_observation": {
+                "checked_at": "2026-12-02T10:00:00Z",
+                "result": {
+                  "exit_code": 1,
+                  "summary": "Still building",
+                  "output_hash": "abc",
+                  "matched": true
+                },
+                "failures": 2,
+                "failure": {
+                  "code": "unavailable",
+                  "message": "Connection unavailable"
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "wait": {
+          "kind": "external_event",
+          "waiting_on": "Build",
+          "reason": "Build is running",
+          "wake_condition": "Build completes",
+          "until": "2026-12-03T10:00:00Z",
+          "since": "2026-12-02T10:00:00Z",
+          "watch": {
+            "machine": "computer",
+            "command": "check-build",
+            "interval_s": 300,
+            "timeout_s": 30,
+            "trigger": "exit_code",
+            "exit_code": 0,
+            "risk": "low",
+            "park_at": "2026-12-02T10:00:00Z",
+            "observation": {
+              "checked_at": "2026-12-02T10:00:00Z",
+              "result": {
+                "exit_code": 1,
+                "summary": "Still building",
+                "output_hash": "abc",
+                "matched": true
+              },
+              "failures": 2,
+              "failure": {
+                "code": "unavailable",
+                "message": "Connection unavailable"
+              }
+            }
+          }
+        }
+      }
     }
   ]
 }

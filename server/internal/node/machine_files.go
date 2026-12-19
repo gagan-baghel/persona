@@ -15,9 +15,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/machineops/local/machinefile"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -132,21 +132,17 @@ func (n *Node) handleMachineFiles(ctx context.Context, method string, params jso
 }
 
 func machineBoundaryError(msg string) error {
-	return &rpc.Error{Code: proto.CodeMachineFileBoundary, Message: msg}
+	return machinefile.BoundaryError(msg)
 }
 
-// validateRawMachinePath rejects empty or control-character-injected paths before any filesystem touch.
+// validateRawMachinePath rejects empty, control-character-injected, or unsafe Windows device/ADS/trailing-dot paths
+// before any filesystem touch.
 func validateRawMachinePath(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", fmt.Errorf("path is required")
-	}
-	for _, r := range trimmed {
-		if r == 0 || r < 0x20 || r == 0x7f {
-			return "", machineBoundaryError("path contains invalid control characters")
-		}
-	}
-	return trimmed, nil
+	return machinefile.ValidateRawPath(raw)
+}
+
+func validateRawMachinePathForOS(raw string, isWin bool) (string, error) {
+	return machinefile.ValidateRawPathForOS(raw, isWin)
 }
 
 // expandMachinePath expands ~ / ~/ against n.home and optionally anchors a relative path to boundaryRoot.
@@ -178,25 +174,7 @@ func (n *Node) expandMachinePath(raw, boundaryRoot string) (string, error) {
 // isWithinCanonicalRoot reports whether target lies at or strictly beneath canonical root.
 // Both paths must be absolute and cleaned; prefix collisions like /home/alice2 vs /home/alice return false.
 func isWithinCanonicalRoot(target, root string) bool {
-	t := filepath.Clean(target)
-	r := filepath.Clean(root)
-	if !filepath.IsAbs(t) || !filepath.IsAbs(r) {
-		return false
-	}
-	if !strings.EqualFold(filepath.VolumeName(t), filepath.VolumeName(r)) {
-		return false
-	}
-	rel, err := filepath.Rel(r, t)
-	if err != nil {
-		return false
-	}
-	if rel == "." {
-		return true
-	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return false
-	}
-	return true
+	return machinefile.WithinCanonicalRoot(target, root)
 }
 
 // resolveCanonicalBoundary validates an optional root boundary directory and returns its canonical path.
@@ -380,116 +358,22 @@ func (n *Node) openSafeMachineRegularFile(res *machinePathResolution) (*os.File,
 
 // classifyMachineSensitivePath flags sensitive config/secret files so the UI warns operators clearly.
 func classifyMachineSensitivePath(paths ...string) (bool, string) {
-	for _, p := range paths {
-		if p == "" {
-			continue
-		}
-		slashed := fold(filepath.Clean(p))
-		base := filepath.Base(slashed)
-
-		// Hub / Persona configuration and keys.
-		if base == "hub.json" || strings.HasPrefix(base, "hub.json.") ||
-			base == "manager.json" || base == "link.json" ||
-			base == "secret.key" || base == "hub.key" || base == "handles.key" {
-			return true, "hub_config"
-		}
-
-		// Environment files (.env, .env.local, .env.production, etc.), excluding sample templates.
-		if base == ".env" || (strings.HasPrefix(base, ".env.") &&
-			!strings.HasSuffix(base, ".example") &&
-			!strings.HasSuffix(base, ".sample") &&
-			!strings.HasSuffix(base, ".template") &&
-			!strings.HasSuffix(base, ".dist")) {
-			return true, "env"
-		}
-
-		// Private keys and keystores.
-		if keyNames[base] ||
-			strings.HasSuffix(base, ".pem") || strings.HasSuffix(base, ".key") ||
-			strings.HasSuffix(base, ".p8") || strings.HasSuffix(base, ".p12") ||
-			strings.HasSuffix(base, ".pfx") || strings.HasSuffix(base, ".jks") ||
-			strings.HasSuffix(base, ".kdbx") ||
-			strings.Contains(slashed, "/.ssh/") || strings.HasSuffix(slashed, "/.ssh") ||
-			strings.Contains(slashed, "/.gnupg/") || strings.HasSuffix(slashed, "/.gnupg") {
-			return true, "private_key"
-		}
-
-		// Common credential files and secret directories.
-		if base == ".netrc" || base == ".git-credentials" || base == ".npmrc" ||
-			base == ".pypirc" || base == ".pgpass" ||
-			base == ".credentials.json" || base == "credentials.json" ||
-			base == "auth.json" || base == "secrets.json" ||
-			base == "secrets.yaml" || base == "secrets.yml" ||
-			strings.HasSuffix(base, ".secret") ||
-			strings.Contains(slashed, "/.aws/") || strings.HasSuffix(slashed, "/.aws") ||
-			strings.Contains(slashed, "/.kube/") || strings.HasSuffix(slashed, "/.kube") ||
-			strings.Contains(slashed, "/.docker/") || strings.HasSuffix(slashed, "/.docker") {
-			return true, "credentials"
-		}
-	}
-	return false, ""
+	return machinefile.ClassifySensitivePath(paths...)
 }
 
-// binaryExtensionHint is a lightweight listing-time hint (exact binary refusal uses byte sniffing).
-var binaryExtensionHint = map[string]bool{
-	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".bmp": true, ".ico": true, ".heic": true, ".avif": true,
-	".pdf": true, ".zip": true, ".gz": true, ".tgz": true, ".tar": true, ".bz2": true, ".xz": true, ".zst": true, ".7z": true, ".rar": true,
-	".mp3": true, ".wav": true, ".flac": true, ".m4a": true, ".ogg": true, ".mp4": true, ".mov": true, ".mkv": true, ".webm": true, ".avi": true,
-	".exe": true, ".dll": true, ".so": true, ".dylib": true, ".wasm": true, ".bin": true, ".o": true, ".a": true, ".class": true, ".jar": true,
-	".dmg": true, ".pkg": true, ".iso": true, ".deb": true, ".rpm": true, ".apk": true, ".ipa": true,
-	".sqlite": true, ".db": true, ".woff": true, ".woff2": true, ".ttf": true, ".otf": true,
-	".docx": true, ".xlsx": true, ".pptx": true, ".doc": true, ".xls": true, ".ppt": true,
-}
-
+// isBinaryExtension is a lightweight listing-time hint (exact binary refusal uses byte sniffing).
 func isBinaryExtension(name string) bool {
-	return binaryExtensionHint[strings.ToLower(filepath.Ext(name))]
+	return machinefile.IsBinaryExtension(name)
 }
 
 // isBinaryPreviewContent detects binary payloads so raw text rendering is refused.
 func isBinaryPreviewContent(path string, data []byte, trimLeadingUTF8, trimTrailingUTF8 bool) (bool, string) {
-	sniff := data[:min(len(data), sniffBytes)]
-	mime := fileMime(path, sniff)
-	if len(data) == 0 {
-		return false, mime
-	}
-	if bytes.IndexByte(data, 0) >= 0 {
-		return true, mime
-	}
-	if streamedMime(mime) {
-		return true, mime
-	}
-	check := data
-	if trimLeadingUTF8 {
-		check = trimLeadingPartialRune(check)
-	}
-	if trimTrailingUTF8 {
-		check = trimPartialRune(check)
-	}
-	if !utf8.Valid(check) {
-		return true, mime
-	}
-	// Reject payloads with a high density of non-text C0 control bytes (allow \t, \n, \v, \f, \r, ESC).
-	badCtrl := 0
-	for _, b := range check {
-		if b < 0x20 && b != '\t' && b != '\n' && b != '\v' && b != '\f' && b != '\r' && b != 0x1b {
-			badCtrl++
-		}
-	}
-	if badCtrl > 0 && (badCtrl*50 > len(check) || badCtrl > 16) {
-		return true, mime
-	}
-	return false, mime
+	return machinefile.IsBinaryPreviewContent(path, data, trimLeadingUTF8, trimTrailingUTF8)
 }
 
 // trimLeadingPartialRune skips up to 3 leading UTF-8 continuation bytes when a slice begins mid-rune.
 func trimLeadingPartialRune(b []byte) []byte {
-	for i := 0; i < 3 && len(b) > 0; i++ {
-		if (b[0] & 0xc0) != 0x80 {
-			break
-		}
-		b = b[1:]
-	}
-	return b
+	return machinefile.TrimLeadingPartialRune(b)
 }
 
 // machineFileRoots returns quick root shortcuts: $HOME, workspaces, and common config directories.
@@ -500,7 +384,7 @@ func (n *Node) machineFileRoots(ctx context.Context) proto.MachineFileRootsRespo
 		Roots: []proto.MachineFileRoot{},
 	}
 	seen := map[string]bool{}
-	add := func(id, label, path, kind string) {
+	add := func(id proto.MachineFileRootID, label, path string, kind proto.MachineFileRootKind) {
 		if strings.TrimSpace(path) == "" {
 			return
 		}
@@ -527,11 +411,11 @@ func (n *Node) machineFileRoots(ctx context.Context) proto.MachineFileRootsRespo
 	}
 
 	if n.home != "" {
-		add("home", "$HOME", n.home, "home")
+		add(proto.MachineFileRootID("home"), "$HOME", n.home, proto.MachineFileRootKindHome)
 	}
 	for _, drive := range logicalDriveRoots() {
 		label := strings.TrimSuffix(drive, `\`)
-		add("drive:"+strings.ToLower(label), label, drive, "drive")
+		add(proto.MachineFileRootID("drive:"+strings.ToLower(label)), label, drive, proto.MachineFileRootKindDrive)
 	}
 
 	// Active workspaces from terminal/runtime hosts (if available).
@@ -546,7 +430,7 @@ func (n *Node) machineFileRoots(ctx context.Context) proto.MachineFileRootsRespo
 				if label == "" {
 					label = filepath.Base(w.Cwd)
 				}
-				add("ws:"+w.ID, label, w.Cwd, "workspace")
+				add(proto.MachineFileRootID("ws:"+w.ID), label, w.Cwd, proto.MachineFileRootKindWorkspace)
 				wsCount++
 				if wsCount >= 8 {
 					break
@@ -560,21 +444,21 @@ func (n *Node) machineFileRoots(ctx context.Context) proto.MachineFileRootsRespo
 		if i >= 6 {
 			break
 		}
-		add(fmt.Sprintf("recent:%d", i), d.Name, d.Path, "workspace")
+		add(proto.MachineFileRootID(fmt.Sprintf("recent:%d", i)), d.Name, d.Path, proto.MachineFileRootKindWorkspace)
 	}
 
 	// Config directories (existing only).
 	if n.home != "" {
 		dataDir := identity.DataDir(n.home)
 		if dataDir != "" {
-			add("cfg:persona", filepath.Base(dataDir), dataDir, "config")
+			add(proto.MachineFileRootID("cfg:persona"), filepath.Base(dataDir), dataDir, proto.MachineFileRootKindConfig)
 		}
-		add("cfg:config", ".config", filepath.Join(n.home, ".config"), "config")
-		add("cfg:claude", ".claude", filepath.Join(n.home, ".claude"), "config")
-		add("cfg:codex", ".codex", filepath.Join(n.home, ".codex"), "config")
+		add(proto.MachineFileRootID("cfg:config"), ".config", filepath.Join(n.home, ".config"), proto.MachineFileRootKindConfig)
+		add(proto.MachineFileRootID("cfg:claude"), ".claude", filepath.Join(n.home, ".claude"), proto.MachineFileRootKindConfig)
+		add(proto.MachineFileRootID("cfg:codex"), ".codex", filepath.Join(n.home, ".codex"), proto.MachineFileRootKindConfig)
 	}
 	if runtime.GOOS != "windows" {
-		add("cfg:etc", "/etc", "/etc", "config")
+		add(proto.MachineFileRootID("cfg:etc"), "/etc", "/etc", proto.MachineFileRootKindConfig)
 	}
 
 	return resp
@@ -582,7 +466,7 @@ func (n *Node) machineFileRoots(ctx context.Context) proto.MachineFileRootsRespo
 
 // machineFileList performs a strictly single-level os.ReadDir listing (never recursive).
 func (n *Node) machineFileList(req proto.MachineFileListRequest) (*proto.MachineFileListResponse, error) {
-	path := strings.TrimSpace(req.Path)
+	path := req.Path
 	if path == "" {
 		if strings.TrimSpace(req.Root) != "" {
 			path = req.Root
@@ -638,7 +522,7 @@ func (n *Node) machineFileList(req proto.MachineFileListRequest) (*proto.Machine
 		isDir := e.IsDir()
 		switch {
 		case isSymlink:
-			item.Kind = "symlink"
+			item.Kind = proto.MachineFileEntryKindSymlink
 			if target, rerr := os.Readlink(entryReal); rerr == nil {
 				item.LinkTarget = target
 			}
@@ -647,25 +531,25 @@ func (n *Node) machineFileList(req proto.MachineFileListRequest) (*proto.Machine
 			case serr == nil:
 				if res.RootPath != "" && !isWithinCanonicalRoot(resolvedTarget, res.RootPath) {
 					// Symlink points outside boundary root: keep metadata minimal and do not advertise traversal.
-					item.TargetKind = "other"
+					item.TargetKind = proto.MachineFileTargetKindOther
 				} else if tst.IsDir() {
-					item.TargetKind = "dir"
+					item.TargetKind = proto.MachineFileTargetKindDir
 					isDir = true
 				} else if tst.Mode().IsRegular() {
-					item.TargetKind = "file"
+					item.TargetKind = proto.MachineFileTargetKindFile
 					item.Size = tst.Size()
 				} else {
-					item.TargetKind = "other"
+					item.TargetKind = proto.MachineFileTargetKindOther
 				}
 			case errors.Is(serr, fs.ErrNotExist), errors.Is(serr, errTooManyLinks):
 				item.LinkBroken = true
 			}
 		case isDir:
-			item.Kind = "dir"
+			item.Kind = proto.MachineFileEntryKindDir
 		case e.Type().IsRegular():
-			item.Kind = "file"
+			item.Kind = proto.MachineFileEntryKindFile
 		default:
-			item.Kind = "other"
+			item.Kind = proto.MachineFileEntryKindOther
 		}
 
 		sensitive, reason := classifyMachineSensitivePath(entryDisplay, entryReal)
@@ -675,7 +559,7 @@ func (n *Node) machineFileList(req proto.MachineFileListRequest) (*proto.Machine
 		}
 		item.Sensitive = sensitive
 		item.SensitiveReason = reason
-		if item.Kind == "file" || (item.Symlink && item.TargetKind == "file") {
+		if item.Kind == proto.MachineFileEntryKindFile || (item.Symlink && item.TargetKind == proto.MachineFileTargetKindFile) {
 			item.Binary = isBinaryExtension(name)
 		}
 
@@ -904,71 +788,11 @@ func (n *Node) machineFileTail(req proto.MachineFileTailRequest) (*proto.Machine
 		}
 	}
 
-	// Walk backwards from EOF in bounded chunks until we have lines+1 newlines or hit maxBytes.
-	const blockSize int64 = 32 << 10
-	readStart := max(int64(0), size-int64(maxBytes))
-	pos := size
-	var chunks [][]byte
-	totalRead := int64(0)
-	newlineCount := 0
-	// If the file ends with '\n', that trailing newline terminates the last line, so we need lines+1 newlines to find
-	// the start of the N-th line from the end.
-	targetNewlines := lines
-
-	for pos > readStart {
-		step := min(blockSize, pos-readStart)
-		pos -= step
-		chunk := make([]byte, step)
-		nr, rerr := f.ReadAt(chunk, pos)
-		if rerr != nil && !errors.Is(rerr, io.EOF) {
-			return nil, rerr
-		}
-		chunk = chunk[:nr]
-		if len(chunks) == 0 && len(chunk) > 0 && chunk[len(chunk)-1] == '\n' {
-			targetNewlines = lines + 1
-		}
-		chunks = append(chunks, chunk)
-		totalRead += int64(len(chunk))
-		newlineCount += bytes.Count(chunk, []byte{'\n'})
-		if newlineCount >= targetNewlines {
-			break
-		}
-	}
-
-	// Assemble collected chunks in forward order.
-	buf := make([]byte, 0, totalRead)
-	for i := len(chunks) - 1; i >= 0; i-- {
-		buf = append(buf, chunks[i]...)
-	}
-	offset := pos
-
-	// Trim to exact last N lines when we found enough newlines.
-	trimmedByLines := false
-	if newlineCount >= targetNewlines {
-		seen := 0
-		for i := len(buf) - 1; i >= 0; i-- {
-			if buf[i] == '\n' {
-				seen++
-				if seen == targetNewlines {
-					offset += int64(i + 1)
-					buf = buf[i+1:]
-					trimmedByLines = true
-					break
-				}
-			}
-		}
-	}
-
-	// If we stopped mid-file due to maxBytes (not on an exact line boundary), advance to the next full line.
-	if offset > 0 && !trimmedByLines {
-		if nl := bytes.IndexByte(buf, '\n'); nl >= 0 && nl+1 < len(buf) {
-			offset += int64(nl + 1)
-			buf = buf[nl+1:]
-		} else {
-			trimmed := trimLeadingPartialRune(buf)
-			offset += int64(len(buf) - len(trimmed))
-			buf = trimmed
-		}
+	// Walk backwards from EOF in bounded chunks to select the last lines within maxBytes. The
+	// windowing/line-trimming core lives in machinefile; this keeps the response assembly here.
+	buf, offset, _, terr := machinefile.TailWindow(f, size, lines, maxBytes)
+	if terr != nil {
+		return nil, terr
 	}
 
 	binary, mime := isBinaryPreviewContent(res.DisplayPath, buf, offset > 0, false)

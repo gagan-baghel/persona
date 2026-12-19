@@ -1,0 +1,7 @@
+<persona-context kind="message-source" title="">
+{"kind":"notice","title":"Persona","relay_id":"pushfail:ntf_golden_1"}
+</persona-context>
+🔔 你通过 notify_user 发送的推送通知「Deploy alert」（ntf_golden_1）没有任何设备接收（refused：APNs 410 Unregistered）。
+通知摘要：Canary rollout stalled.
+（这是 Persona 的系统补发说明，不是用户发来的消息；这条通知只提醒这一次，本轮里再次发送的通知如果仍未送达，只会记录而不会再次叫醒对话。）
+如果这件事仍然需要告诉用户，请改用其他方式联系或在对话中留好说明；如无需处理则不必回复。

@@ -10,14 +10,17 @@ INITIALISMS = {"id": "ID", "url": "URL", "api": "API", "http": "HTTP", "rpc": "R
 
 
 def camel(s: str) -> str:
+    s = s.lstrip("$")
     return "".join(INITIALISMS.get(p, p[:1].upper() + p[1:]) for p in re.split(r"[_.\-]", s) if p)
 
 
 def go_field(s: str) -> str:
+    s = s.lstrip("$")
     return "".join(INITIALISMS.get(p, p[:1].upper() + p[1:]) for p in s.split("_"))
 
 
 def lower_camel(s: str) -> str:
+    s = s.lstrip("$")
     parts = re.split(r"[_.\-]", s)
     return parts[0] + "".join(p[:1].upper() + p[1:] for p in parts[1:])
 
@@ -32,7 +35,7 @@ def plural(s: str) -> str:
 
 def upper_snake(s: str) -> str:
     s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s)
-    return re.sub(r"[^A-Za-z0-9]+", "_", s).upper()
+    return re.sub(r"[^A-Za-z0-9]+", "_", s).strip("_").upper()
 
 
 def named(name: str, doc: str) -> str:

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -886,6 +887,57 @@ func TestMessagingOutboundMentionSmugglingProseOnlyAndCrossChannelThreadGuard(t 
 		}
 	})
 
+	t.Run("unified leading boundary rejects cc@Name and non-CJK prefixes while preserving CJK and numeric user_id parity", func(t *testing.T) {
+		cliBefore := len(larkCLI.sentCopy())
+		plugBefore := len(larkPlug.sentCopy())
+
+		boundaryMsg := "cc@Alice café@Alice cafe\u0301@Alice [见 [1] @Alice](https://example.com) [ping @Alice](https://en.wikipedia.org/wiki/Foo_(bar))\n~~~\n@Alice\n~~~\n```@Alice```\n（@Bob） ①@Carol 文档看 https://example.com/doc，@Carol看下 https://example.com/doc,@Carol"
+		mentions := []map[string]string{
+			{"ref": "ou_synthetic_1", "name": "Alice"},
+			{"ref": "7000000000000000001", "name": "Bob"},
+			{"ref": "ou_synthetic_3", "name": "Carol"},
+		}
+		// larkcli: Alice rejected (cc@/café@/NFD/links/fences/inline), Bob numeric degrades to plain text (NO <at>), Carol emits <at>.
+		cliBody, _ := json.Marshal(map[string]any{
+			"selected_sender": "larkcli:user",
+			"text":            boundaryMsg,
+			"client_id":       "c-boundary-cli",
+			"mentions":        mentions,
+		})
+		if code, out := call(t, mux, "POST", "/api/v1/messaging/lark/conversations/700123456/outbound", phone, string(cliBody)); code != http.StatusOK {
+			t.Fatalf("boundary larkcli send = %d %v", code, out)
+		}
+		gotCLI := larkCLI.sentCopy()[cliBefore]
+		wantCLI := strings.ReplaceAll(boundaryMsg, "@Carol", `<at user_id="ou_synthetic_3">Carol</at>`)
+		if gotCLI.Text != wantCLI {
+			t.Fatalf("larkcli boundary text = %q, want %q", gotCLI.Text, wantCLI)
+		}
+		if strings.Contains(gotCLI.Text, `7000000000000000001`) {
+			t.Fatalf("larkcli must NEVER emit numeric user_id in <at> tag: %q", gotCLI.Text)
+		}
+		if len(gotCLI.Mentions) != 2 || gotCLI.Mentions[0].Ref != "7000000000000000001" || gotCLI.Mentions[1].Ref != "ou_synthetic_3" {
+			t.Fatalf("larkcli surviving mentions = %+v, want numeric Bob (for target-group lookup/guard) + ou Carol", gotCLI.Mentions)
+		}
+
+		// lark connector: Alice rejected (cc@/café@), Bob numeric AND Carol open_id both pass through with XML-free text.
+		plugBody, _ := json.Marshal(map[string]any{
+			"selected_sender": "lark:acct:2:user",
+			"text":            boundaryMsg,
+			"client_id":       "c-boundary-plug",
+			"mentions":        mentions,
+		})
+		if code, out := call(t, mux, "POST", "/api/v1/messaging/lark/conversations/700123456/outbound", phone, string(plugBody)); code != http.StatusOK {
+			t.Fatalf("boundary plugin send = %d %v", code, out)
+		}
+		gotPlug := larkPlug.sentCopy()[plugBefore]
+		if gotPlug.Text != boundaryMsg {
+			t.Fatalf("plugin boundary text = %q, want %q", gotPlug.Text, boundaryMsg)
+		}
+		if len(gotPlug.Mentions) != 2 || gotPlug.Mentions[0].Ref != "7000000000000000001" || gotPlug.Mentions[1].Ref != "ou_synthetic_3" {
+			t.Fatalf("plugin surviving mentions = %+v, want numeric Bob + ou Carol", gotPlug.Mentions)
+		}
+	})
+
 	t.Run("cross-connector thread=true is disabled on GET /senders and rejected 400 before SentAsUser insert", func(t *testing.T) {
 		beforeRows := len(st.all())
 		// Source is larkcli with thread=1: lark plugin did NOT self-disable, but guard must disable it.
@@ -955,13 +1007,22 @@ func TestMessagingOutboundSentAsUserAndRecallParity(t *testing.T) {
 				}
 				return connector.OutboundPrepareResult{
 					Supported: true,
-					Options: []connector.OutboundOption{{
-						OptionKey:      "user",
-						Label:          "Me (lark-cli)",
-						Identity:       connector.OutboundIdentityUser,
-						ChatScope:      connector.OutboundChatScopeGroup,
-						ResolvedTarget: req.Target,
-					}},
+					Options: []connector.OutboundOption{
+						{
+							OptionKey:      "user",
+							Label:          "Me (lark-cli)",
+							Identity:       connector.OutboundIdentityUser,
+							ChatScope:      connector.OutboundChatScopeGroup,
+							ResolvedTarget: req.Target,
+						},
+						{
+							OptionKey:      "bot",
+							Label:          "Bot (lark-cli)",
+							Identity:       connector.OutboundIdentityBot,
+							ChatScope:      connector.OutboundChatScopeGroup,
+							ResolvedTarget: req.Target,
+						},
+					},
 				}, nil
 			},
 			sendFn: func(_ context.Context, req connector.OutboundSend) (connector.OutboundSendResult, error) {
@@ -981,7 +1042,7 @@ func TestMessagingOutboundSentAsUserAndRecallParity(t *testing.T) {
 
 	// 1) Send via larkcli:user
 	code, out1 := call(t, mux, "POST", "/api/v1/messaging/lark/conversations/700123456/outbound", phone,
-		`{"selected_sender":"larkcli:user","text":"Sent via CLI","client_id":"cid-rec-1"}`)
+		`{"selected_sender":"larkcli:user","text":"Sent via CLI from desktop composer","client_id":"cid-rec-1"}`)
 	if code != http.StatusOK {
 		t.Fatalf("larkcli composer send = %d %v", code, out1)
 	}
@@ -989,7 +1050,7 @@ func TestMessagingOutboundSentAsUserAndRecallParity(t *testing.T) {
 
 	// 2) Send via lark:acct:2:user
 	code, out2 := call(t, mux, "POST", "/api/v1/messaging/lark/conversations/700123456/outbound", phone,
-		`{"selected_sender":"lark:acct:2:user","text":"Sent via plugin","client_id":"cid-rec-2","account":"2"}`)
+		`{"selected_sender":"lark:acct:2:user","text":"Sent via plugin from desktop composer","client_id":"cid-rec-2","account":"2"}`)
 	if code != http.StatusOK {
 		t.Fatalf("plugin composer send = %d %v", code, out2)
 	}
@@ -1014,14 +1075,37 @@ func TestMessagingOutboundSentAsUserAndRecallParity(t *testing.T) {
 		}
 	}
 
-	// Verify plugin target merge kept hub identity="user" (ignored tampered value) and added conversation/account.
+	// Verify plugin target merge kept hub identity="user" (ignored tampered value) and added conversation/account,
+	// and populated desktop origin_kind, language, and user voice pipeline_version.
+	row1, ok, _ := st.SentAsUserByID(context.Background(), row1ID)
+	if !ok || row1.OriginKind != connectorwire.SentOriginDesktop || row1.Lang != proto.VoiceLintLangEn ||
+		row1.PipelineVersion != connectorwire.SentVoicePipelineVersion || row1.Authored != proto.SentAuthoredOwner {
+		t.Fatalf("row1 voice-gate observability = %+v ok=%v", row1, ok)
+	}
 	row2, ok, _ := st.SentAsUserByID(context.Background(), row2ID)
 	if !ok {
 		t.Fatalf("row %d missing from ledger", row2ID)
 	}
+	if row2.OriginKind != connectorwire.SentOriginDesktop || row2.Lang != proto.VoiceLintLangEn ||
+		row2.PipelineVersion != connectorwire.SentVoicePipelineVersion {
+		t.Fatalf("row2 voice-gate observability = %+v", row2)
+	}
 	t2 := objectOf(t, row2.Target)
 	if t2["identity"] != "user" || t2["conversation"] != "700123456" || t2["account"] != "2" || t2["open_chat_id"] != "oc_example_chat" {
 		t.Fatalf("row2 merged target = %v", t2)
+	}
+
+	// Verify bot composer sends keep OriginKind + Lang but remain isolated from user voice pipeline_version.
+	code, outBot := call(t, mux, "POST", "/api/v1/messaging/larkcli/conversations/oc_example_chat/outbound", phone,
+		`{"selected_sender":"larkcli:bot","text":"收到，已处理","client_id":"cid-rec-bot"}`) // i18n-ignore: Chinese test text
+	if code != http.StatusOK {
+		t.Fatalf("bot composer send = %d %v", code, outBot)
+	}
+	rowBotID := int64(outBot["ledger_row"].(float64))
+	rowBot, ok, _ := st.SentAsUserByID(context.Background(), rowBotID)
+	if !ok || rowBot.OriginKind != connectorwire.SentOriginDesktop || rowBot.Lang != proto.VoiceLintLangZh ||
+		rowBot.PipelineVersion != "" || rowBot.VoiceTier != "" || rowBot.LintHits != nil || rowBot.EditReason != "" {
+		t.Fatalf("bot composer row leaked voice pipeline fields: %+v ok=%v", rowBot, ok)
 	}
 
 	// 4) POST /api/v1/connectors/sent/{id}/recall recalls both rows cleanly.
@@ -1048,5 +1132,63 @@ func TestMessagingOutboundSentAsUserAndRecallParity(t *testing.T) {
 	}
 	if len(plugRec) != 1 || plugRec[0].Action != "outbound_send" || plugRec[0].Ref != "700999111" {
 		t.Fatalf("plugin recalled = %+v", plugRec)
+	}
+}
+
+func TestMessagingOutboundIsolatesBotScopeAndBotOptionKeyFromPipelineVersion(t *testing.T) {
+	conn := &testOutboundConnector{
+		id: "extim", name: "External IM",
+		caps: []connector.Capability{connector.CapOutboundSend},
+		prepareFn: func(_ context.Context, req connector.OutboundPrepare) (connector.OutboundPrepareResult, error) {
+			return connector.OutboundPrepareResult{
+				Supported: true,
+				Options: []connector.OutboundOption{
+					{
+						OptionKey:      "user",
+						Label:          "Bot DM scope",
+						Identity:       connector.OutboundIdentityUser,
+						ChatScope:      connector.OutboundChatScopeBotDM,
+						ResolvedTarget: req.Target,
+					},
+					{
+						OptionKey:      "bot:acct1",
+						Label:          "Bot prefixed option key",
+						Identity:       connector.OutboundIdentityUser,
+						ChatScope:      connector.OutboundChatScopeGroup,
+						ResolvedTarget: req.Target,
+					},
+				},
+			}, nil
+		},
+		sendFn: func(_ context.Context, req connector.OutboundSend) (connector.OutboundSendResult, error) {
+			return connector.OutboundSendResult{
+				Outcome:    connector.OutboundOutcomeSent,
+				MessageRef: "m_" + req.OptionKey,
+			}, nil
+		},
+	}
+	_, st, mux := newMessagingOutboundEnv(t, conn)
+	phone := deviceToken("dev_phone", roleFull)
+
+	for _, tc := range []struct {
+		name   string
+		sender string
+		cid    string
+	}{
+		{"bot_dm chat scope", "extim:user", "cid-botdm"},
+		{"bot-prefixed option key", "extim:bot:acct1", "cid-botkey"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out := call(t, mux, "POST", "/api/v1/messaging/extim/conversations/c_1/outbound", phone,
+				`{"selected_sender":"`+tc.sender+`","text":"Status update from composer","client_id":"`+tc.cid+`"}`)
+			if code != http.StatusOK {
+				t.Fatalf("composer send = %d %v", code, out)
+			}
+			rowID := int64(out["ledger_row"].(float64))
+			row, ok, _ := st.SentAsUserByID(context.Background(), rowID)
+			if !ok || row.OriginKind != connectorwire.SentOriginDesktop || row.Lang != proto.VoiceLintLangEn || row.PipelineVersion != "" {
+				t.Fatalf("row leaked pipeline_version: %+v ok=%v", row, ok)
+			}
+		})
 	}
 }

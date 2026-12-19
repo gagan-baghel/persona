@@ -51,9 +51,9 @@ const { ResourceRow } = await import('../entry/src/main/ets/models/Wire.ets');
 const { sessionRevisionPrompts, sessionRevisionTarget } = await import('../entry/src/main/ets/core/SessionRevision.ts');
 const { HttpFailure } = await import('persona-revision:transport');
 
-function row(fields = {}) {
+function row(fields = {}, kind = 'session') {
   return ResourceRow.from({ id: 's1', session_id: 's1', machine_id: 'm1', manager: 'worker', title: 'Agent', cwd: '/repo',
-    state: 'idle', status: 'idle', agent: 'claude', ...fields }, 'session');
+    state: 'idle', status: 'idle', agent: 'claude', ...fields }, kind);
 }
 
 function item(id, seq, role, kind, text = '', fields = {}) {
@@ -64,8 +64,12 @@ function fixture(options = {}) {
   const state = {
     scope: 'hub:worker', generation: 4, attempts: [], journal: [], dispatched: [], blocked: new Set(),
     beforeAdmission: undefined, handle: options.handle, full: options.full || { text: '' }, result: options.result,
-    connected: true, selected: options.selected || row(options.session), draft: options.draft || '',
-    draftRevision: options.draftRevision || 'draft-1', decision: options.decision
+    connected: true, selected: options.selected || row(options.session, options.rowKind), draft: options.draft || '',
+    draftRevision: options.draftRevision || 'draft-1', decision: options.decision,
+    sessionRow: options.sessionRow,
+    conversationRow: options.conversation ? ResourceRow.from(options.conversation, 'conversation') : undefined,
+    localSending: options.localSending === true,
+    compacting: options.compacting === true
   };
   const repository = {
     async call(path, method = 'GET', body = {}, op = '', admit) {
@@ -112,7 +116,11 @@ function fixture(options = {}) {
     connectionGeneration: () => state.generation,
     owns(generation, scope) { return generation === state.generation && scope === state.scope; },
     repo: () => repository,
-    operationBlocked(path) { return state.blocked.has(path); }
+    operationBlocked(path) { return state.blocked.has(path); },
+    hasLocalSendInFlight: () => state.localSending,
+    hasCompactionInFlight: () => state.compacting,
+    revisionSessionRow: (targetRow = model.selected) => state.sessionRow || targetRow,
+    revisionConversationRow: () => state.conversationRow
   };
   const revision = new SessionRevision();
   const items = options.items || [item('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa#0', 1, 'user', 'text', 'hello')];
@@ -343,4 +351,219 @@ test('a transcript snapshot is immutable until updateItems supplies a new raw ta
   assert.equal(revision.fingerprint(targetId), fingerprint);
   revision.updateItems([item(targetId, 1, 'user', 'text', 'updated raw text')]);
   assert.notEqual(revision.fingerprint(targetId), fingerprint);
+});
+
+test('idle/offline Assistant conversations allow edit and conversation-only rewind while busy/queued/starting states block with exact precedence (#22490)', async () => {
+  const userId = '88888888-8888-4888-8888-888888888888#0';
+  const items = [item(userId, 1, 'user', 'text', 'Draft a status update')];
+  const baseCaps = { read: true, send: true, rewind: true, rewind_code: false, edit_in_place: true };
+
+  // 1. Offline idle Assistant (main, leader, codex ordinary) allows in-place edit and conversation-only rewind.
+  for (const kind of ['main', 'leader', 'ordinary']) {
+    const sessData = {
+      id: `asst-${kind}`,
+      session_id: `asst-${kind}`,
+      machine_id: 'm1',
+      manager: 'personal',
+      assistant: true,
+      assistant_kind: kind,
+      agent: kind === 'ordinary' ? 'codex' : 'claude',
+      state: 'offline',
+      status: 'offline',
+      starting: false,
+      capabilities: baseCaps
+    };
+    const { revision, state } = fixture({
+      rowKind: 'conversation',
+      selected: ResourceRow.from(sessData, 'conversation'),
+      sessionRow: ResourceRow.from(sessData, 'session'),
+      conversation: sessData,
+      items
+    });
+    assert.equal(revision.editActionLabel(userId), 'edit');
+    assert.equal(revision.canEditInPlace(userId), true);
+    assert.equal(revision.canRewind(userId), true);
+    assert.equal(revision.canRewindCode(userId), false);
+    assert.equal(revision.rewindBlock(userId), '');
+    assert.equal(revision.confirmNotice(userId), 'assistant_baseline');
+    const outcome = await revision.rewind(userId, 'conversation', revision.fingerprint(userId));
+    assert.equal(outcome.state, 'done');
+    assert.equal(state.dispatched.length, 1);
+    assert.equal(state.dispatched[0].path, `/api/v1/sessions/m1/asst-${kind}/rewind`);
+  }
+
+  // 2. Starting Assistant while state=offline blocks as working.
+  const startingSess = {
+    id: 'asst-start', session_id: 'asst-start', machine_id: 'm1', assistant: true,
+    state: 'offline', status: 'offline', starting: true, capabilities: baseCaps
+  };
+  const startingHarness = fixture({
+    rowKind: 'conversation',
+    selected: ResourceRow.from(startingSess, 'conversation'),
+    sessionRow: ResourceRow.from(startingSess, 'session'),
+    conversation: { id: 'asst-start', session_id: 'asst-start', machine_id: 'm1', assistant: true, state: 'offline' },
+    items
+  });
+  assert.equal(startingHarness.revision.canRewind(userId), false);
+  assert.equal(startingHarness.revision.rewindBlock(userId), 'session_revision_working');
+
+  // 3. Combined session (offline) + conversation (needs_you / blocked / working) prioritizes active states over offline.
+  for (const [convState, expectedBlock] of [
+    ['needs_you', 'session_revision_needs_you'],
+    ['blocked', 'session_revision_needs_you'],
+    ['working', 'session_revision_working']
+  ]) {
+    const offSess = {
+      id: 'asst-comb', session_id: 'asst-comb', machine_id: 'm1', assistant: true,
+      state: 'offline', status: 'offline', capabilities: baseCaps
+    };
+    const convObj = {
+      id: 'asst-comb', session_id: 'asst-comb', machine_id: 'm1', assistant: true,
+      state: convState, status: convState
+    };
+    const combined = fixture({
+      rowKind: 'conversation',
+      selected: ResourceRow.from(convObj, 'conversation'),
+      sessionRow: ResourceRow.from(offSess, 'session'),
+      conversation: convObj,
+      items
+    });
+    assert.equal(combined.revision.canRewind(userId), false);
+    assert.equal(combined.revision.rewindBlock(userId), expectedBlock);
+  }
+
+  // 4. Active compaction (compaction.state === 'running' or liveCompacting) overrides offline as working.
+  const compactSess = {
+    id: 'asst-compact', session_id: 'asst-compact', machine_id: 'm1', assistant: true,
+    state: 'offline', status: 'offline', compaction: { state: 'running' }, capabilities: baseCaps
+  };
+  const compactWire = fixture({
+    rowKind: 'conversation',
+    selected: ResourceRow.from(compactSess, 'conversation'),
+    sessionRow: ResourceRow.from(compactSess, 'session'),
+    conversation: { id: 'asst-compact', session_id: 'asst-compact', machine_id: 'm1', assistant: true, state: 'offline' },
+    items
+  });
+  assert.equal(compactWire.revision.rewindBlock(userId), 'session_revision_working');
+
+  const compactLiveSess = {
+    id: 'asst-compact-live', session_id: 'asst-compact-live', machine_id: 'm1', assistant: true,
+    state: 'offline', status: 'offline', capabilities: baseCaps
+  };
+  const compactLive = fixture({
+    rowKind: 'conversation',
+    selected: ResourceRow.from(compactLiveSess, 'conversation'),
+    sessionRow: ResourceRow.from(compactLiveSess, 'session'),
+    compacting: true,
+    items
+  });
+  assert.equal(compactLive.revision.rewindBlock(userId), 'session_revision_working');
+
+  // 5. Queued / waiting undelivered / pending_input override offline as queued; relayed-only & failed undelivered stay enabled.
+  for (const extra of [
+    { queued: ['queued follow-up'] },
+    { queued: [{ id: 'q1', text: 'queued obj' }] },
+    { pending_input: true },
+    { undelivered: [{ id: 'h1', state: 'waiting' }] }
+  ]) {
+    const qSess = {
+      id: 'asst-queued', session_id: 'asst-queued', machine_id: 'm1', assistant: true,
+      state: 'offline', status: 'offline', capabilities: baseCaps, ...extra
+    };
+    const qHarness = fixture({
+      rowKind: 'conversation',
+      selected: ResourceRow.from(qSess, 'conversation'),
+      sessionRow: ResourceRow.from(qSess, 'session'),
+      items
+    });
+    assert.equal(qHarness.revision.rewindBlock(userId), 'session_revision_queued');
+  }
+  for (const extra of [
+    { queued: ['already relayed'], queued_relayed: 1 },
+    { undelivered: [{ id: 'h2', state: 'failed' }] }
+  ]) {
+    const okSess = {
+      id: 'asst-ok', session_id: 'asst-ok', machine_id: 'm1', assistant: true,
+      state: 'offline', status: 'offline', capabilities: baseCaps, ...extra
+    };
+    const okHarness = fixture({
+      rowKind: 'conversation',
+      selected: ResourceRow.from(okSess, 'conversation'),
+      sessionRow: ResourceRow.from(okSess, 'session'),
+      items
+    });
+    assert.equal(okHarness.revision.canRewind(userId), true);
+    assert.equal(okHarness.revision.rewindBlock(userId), '');
+  }
+
+  // 6. Regular Agent sessions stay blocked as offline when offline or starting, and structural blocks remain enforced.
+  const agentOffline = fixture({
+    rowKind: 'session',
+    session: {
+      id: 'agent-off', session_id: 'agent-off', machine_id: 'm1', assistant: false,
+      state: 'offline', status: 'offline', capabilities: { read: true, send: true, rewind: true, rewind_code: true, edit_in_place: true }
+    },
+    items
+  });
+  assert.equal(agentOffline.revision.canRewind(userId), false);
+  assert.equal(agentOffline.revision.rewindBlock(userId), 'session_revision_not_running');
+
+  const offlineMissingCapSess = {
+    id: 'asst-nocap', session_id: 'asst-nocap', machine_id: 'm1', assistant: true,
+    state: 'offline', capabilities: { read: true, send: true }
+  };
+  const offlineMissingCap = fixture({
+    rowKind: 'conversation',
+    selected: ResourceRow.from(offlineMissingCapSess, 'conversation'),
+    sessionRow: ResourceRow.from(offlineMissingCapSess, 'session'),
+    items
+  });
+  assert.equal(offlineMissingCap.revision.editActionLabel(userId), 'edit_as_new');
+  assert.equal(offlineMissingCap.revision.canRewind(userId), false);
+});
+
+test('buildEligibilitySession carries the driver descriptor so descriptor rewind behavior reaches production eligibility', () => {
+  const userId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa#0';
+  const items = [item(userId, 1, 'user', 'text', 'please rewind this')];
+
+  // Custom driver advertises rewind via behaviors; capabilities carry no rewind flag,
+  // so the RewindEdit descriptor branch must be reached through the session snapshot.
+  const driverOn = fixture({
+    session: {
+      id: 'driver-rewind-on', session_id: 'driver-rewind-on', machine_id: 'm1',
+      assistant: false, agent: 'acme/bot', state: 'idle', status: 'idle',
+      capabilities: { read: true, send: true },
+      driver: { family: 'acme/bot', display_name: 'Acme Bot', behaviors: { rewind: true } }
+    },
+    items
+  });
+  const snapOn = driverOn.revision.buildEligibilitySession(driverOn.model, driverOn.state.selected);
+  assert.equal(snapOn.driver?.behaviors?.rewind, true);
+  assert.equal(driverOn.revision.eligibility(userId).canRewind, true);
+  assert.equal(driverOn.revision.canRewind(userId), true);
+
+  // Descriptor explicitly disables rewind: the production path must honor false.
+  const driverOff = fixture({
+    session: {
+      id: 'driver-rewind-off', session_id: 'driver-rewind-off', machine_id: 'm1',
+      assistant: false, agent: 'acme/bot', state: 'idle', status: 'idle',
+      capabilities: { read: true, send: true },
+      driver: { family: 'acme/bot', behaviors: { rewind: false } }
+    },
+    items
+  });
+  assert.equal(driverOff.revision.eligibility(userId).canRewind, false);
+  assert.equal(driverOff.revision.canRewind(userId), false);
+
+  // No driver at all keeps the legacy terminal-Claude fallback for a non-Claude agent.
+  const noDriver = fixture({
+    session: {
+      id: 'no-driver', session_id: 'no-driver', machine_id: 'm1',
+      assistant: false, agent: 'acme/bot', state: 'idle', status: 'idle',
+      capabilities: { read: true, send: true }
+    },
+    items
+  });
+  assert.equal(noDriver.revision.buildEligibilitySession(noDriver.model, noDriver.state.selected).driver, undefined);
+  assert.equal(noDriver.revision.eligibility(userId).canRewind, false);
 });

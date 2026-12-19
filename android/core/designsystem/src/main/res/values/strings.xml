@@ -220,6 +220,7 @@
     <string name="designsystem_attachment_edit">Edit</string>
     <string name="designsystem_brand_persona">Persona</string>
     <string name="designsystem_brand_lark">Lark</string>
+    <string name="designsystem_brand_github">GitHub</string>
     <!-- An agent's mark (#6390): the agent, and the client it runs in. -->
     <string name="designsystem_agent_mark_cli">%1$s, command line</string>
     <string name="designsystem_agent_mark_desktop">%1$s, desktop app</string>
@@ -305,6 +306,7 @@
     <string name="designsystem_model_search">Search names or IDs</string>
     <string name="designsystem_model_refresh_failed">Didn\'t refresh: %1$s</string>
     <string name="designsystem_model_default">Default</string>
+    <string name="designsystem_model_current_default">Current default</string>
     <string name="designsystem_model_unlisted">Current setting, not in the list</string>
     <string name="designsystem_model_all">All models</string>
     <string name="designsystem_model_results">Results</string>
@@ -347,6 +349,8 @@
     <string name="designsystem_connection_local_network">Needs local network access</string>
     <string name="designsystem_connection_certificate">The hub\'s certificate changed</string>
     <string name="designsystem_connection_revoked">Pairing is no longer valid</string>
+    <string name="designsystem_connection_app_too_old">App update required</string>
+    <string name="designsystem_connection_hub_too_old">Hub update required</string>
     <string name="designsystem_connection_online_text">Messages and status are up to date.</string>
     <string name="designsystem_connection_connecting_text">There is a network, but the hub can\'t be reached (its computer may be off, asleep or offline). It keeps retrying by itself.</string>
     <string name="designsystem_connection_updating_text">Connected again. Catching up on the messages and requests from while it was away.</string>
@@ -354,6 +358,8 @@
     <string name="designsystem_connection_local_network_text">To reach a hub on this network, Persona needs local network access. Allow it in connection settings.</string>
     <string name="designsystem_connection_certificate_text">The hub\'s certificate no longer matches the one from pairing, so Persona won\'t connect. Check it in connection settings.</string>
     <string name="designsystem_connection_revoked_text">This phone\'s pairing was revoked. Pair again in connection settings.</string>
+    <string name="designsystem_connection_app_too_old_text">This app is too old for the hub, so Persona stopped reconnecting. Update the Android app to reconnect.</string>
+    <string name="designsystem_connection_hub_too_old_text">The hub is too old for this app, so Persona stopped reconnecting. Update the hub to reconnect.</string>
     <string name="designsystem_connection_retry">Retry now</string>
     <string name="designsystem_connection_settings">Connection settings</string>
     <string name="designsystem_connection_last_failure">Last failure: %1$s</string>

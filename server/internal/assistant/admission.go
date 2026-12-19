@@ -6,12 +6,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/apierr"
+	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/admissionapi"
+	"github.com/nwverse/persona/server/internal/assistant/admissionline"
+	"github.com/nwverse/persona/server/internal/assistant/loadadmit"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -20,136 +29,60 @@ import (
 // them. Other pinned starts record the same readings without claiming a slot.
 // A retained machine needs fresh metrics. An absent optional reading skips its line.
 
-// admissionMessage builds an *i18n.Message; i18n.Err always returns one, so the gate can keep its typed reasons and
-// render them in the request's language without re-looking the key up.
-func admissionMessage(key string, args ...i18n.Args) *i18n.Message {
-	return i18n.Err(key, args...).(*i18n.Message)
-}
-
 const admissionSettingsKey = "assistant.admission"
 
 // Default thresholds. The hub's own computer (the one the assistant's settings route the main conversation to) gets
 // the tighter memory line and its own process cap; every other computer gets the generic line. All are overridable in
 // the setting, per machine, without naming any machine in code.
 const (
-	admissionLoadPerCore = 4.0
-	// admissionMaxSwapPercent is the swap line (#16757): a computer whose swap is at least this full while less than
-	// admissionSwapFreeShare of its memory is available takes no new Agent. Past physical memory a machine does not slow
-	// down evenly, it falls off a cliff (every build an Agent starts swaps), and the load line only sees that once load1
-	// is far past it. The memory condition keeps a computer whose swap holds stale pages but whose memory is free (a
-	// long-running Linux box) admitting.
-	admissionMaxSwapPercent = 80.0
-	admissionSwapFreeShare  = 4 // the swap line applies while available memory is under total / 4
-	// admissionDarwinSwapBudgetNum / admissionDarwinSwapBudgetDen is the fraction of physical memory used as the swap
-	// reference ceiling on macOS (2/5 = 40% of RAM, #18742). Unlike Linux's fixed swap partition, macOS creates and
-	// reclaims /System/Volumes/VM/swapfile* dynamically in 1 GiB blocks right above swap_used, so swap_used / swap_total
-	// stays above 80% during ordinary use and can even rise when swap drops. Scaling max_swap_percent against 2/5 of
-	// physical RAM keeps the default 80% line at 32% of RAM (e.g. 5.1 GiB on 16 GiB, 11.5 GiB on 36 GiB), preserving
-	// #16757's protection against heavy swapping while staying monotonic in swap_used.
-	admissionDarwinSwapBudgetNum = 2
-	admissionDarwinSwapBudgetDen = 5
-	// admissionDirectionCap is the code default every direction falls back to when neither direction_cap_by_direction
-	// nor direction_cap_by_project names it. The counts are taken per supervising conversation, so the default must fit
-	// the busiest charter direction (the main product line's charter is 8); narrower lines are configured per direction.
-	admissionDirectionCap   = 8
-	admissionMinMemoryBytes = int64(2) * 1024 * 1024 * 1024        // 2 GiB
-	admissionHubMinMemory   = int64(2.5 * float64(1024*1024*1024)) // 2.5 GiB
-	// recommendMinMemoryBytes is the healthy-candidate available memory floor (4 GiB) for automatic selection
-	// when the effective admission floor is lower.
-	recommendMinMemoryBytes = int64(4) * 1024 * 1024 * 1024 // 4 GiB
-	// placementSlotMemoryBytes is the memory budget per target concurrent Agent slot (2.5 GiB).
-	placementSlotMemoryBytes = int64(2.5 * float64(1024*1024*1024))
-	// placementRatioBucketScale quantizes working/(available/2.5GiB) to 0.01 steps so near-equal ratios break
-	// ties toward higher available memory while preserving a strict weak ordering for sorting.
-	placementRatioBucketScale  = 100.0
-	admissionMaxClaudeProcs    = 20
-	admissionHubMaxClaudeProcs = 20
-	admissionSettingsFresh     = 5 * time.Second
+	admissionMaxSwapPercent      = admissionline.DefaultMaxSwapPercent
+	admissionDarwinSwapBudgetNum = admissionline.DarwinSwapBudgetNum
+	admissionDarwinSwapBudgetDen = admissionline.DarwinSwapBudgetDen
+	recommendMinMemoryBytes      = placementrank.RecommendMinMemoryBytes
+	placementSlotMemoryBytes     = placementrank.SlotMemoryBytes
+	admissionHubMaxClaudeProcs   = admissionline.DefaultHubMaxClaudeProcs
+	admissionSettingsFresh       = 5 * time.Second
 	// admissionSampleFresh matches devices.metricsFresh (3 samples): an older sample means the node stopped reporting.
 	admissionSampleFresh = 30 * time.Second
 )
 
-// AdmissionSettings is the assistant.admission setting. Pointer fields leave the code default in place when nil or
-// out of bounds, so a half-filled setting can never zero a limit by accident.
-type AdmissionSettings struct {
-	// Enabled nil means on. Set it false to switch the whole gate off without redeploying.
-	Enabled *bool `json:"enabled,omitempty"`
-	// LoadPerCore refuses when load1 exceeds cores times this (4 by default).
-	LoadPerCore *float64 `json:"load_per_core,omitempty"`
-	// MaxSwapPercent refuses when swap usage reaches this percent (80 by default) while less than a quarter of memory
-	// is available. Fixed-swap systems compare swap_used against swap_total; macOS compares swap_used against 40% of
-	// physical memory (32% of RAM at the default 80) because its swapfiles grow and shrink dynamically (#18742). Values
-	// outside (0, 100] keep the default; a computer reporting no swap skips the line.
-	MaxSwapPercent *float64 `json:"max_swap_percent,omitempty"`
-	// DirectionCap is the most running execution Agents one direction may have (8 by default). DirectionCapByDirection
-	// overrides it for one supervising conversation id or the direction's displayed name, and DirectionCapByProject for
-	// a knowledge-base project slug; the direction map wins over the project map.
-	DirectionCap            *int           `json:"direction_cap,omitempty"`
-	DirectionCapByDirection map[string]int `json:"direction_cap_by_direction,omitempty"`
-	DirectionCapByProject   map[string]int `json:"direction_cap_by_project,omitempty"`
-	// Generic machine lines. MaxClaudeProcs bounds sessions working a turn at once on one computer (the fleet's working
-	// count); only a computer without a fleet snapshot falls back to its OS claude process count.
-	MinMemoryBytes *int64 `json:"min_memory_bytes,omitempty"`
-	MaxClaudeProcs *int   `json:"max_claude_procs,omitempty"`
-	// HubMachine* override the generic lines for the hub's own computer.
-	HubMinMemoryBytes *int64 `json:"hub_min_memory_bytes,omitempty"`
-	HubMaxClaudeProcs *int   `json:"hub_max_claude_procs,omitempty"`
-	// Machines overrides any machine's lines by its id.
-	Machines map[string]MachineAdmission `json:"machines,omitempty"`
-	// LauncherGroups caps tasks across launchers that draw on one shared resource (one subscription account pool behind
-	// several launchers, say). Empty, the default: no launcher line at all.
-	LauncherGroups []LauncherGroup `json:"launcher_groups,omitempty"`
+// AdmissionSettings, MachineAdmission and AdmissionWindow are the setting's wire shapes, kept in the wire contract so
+// the settings API, the approval card and the gate read one document.
+type AdmissionSettings = assistantwire.AdmissionSettings
+
+type MachineAdmission = assistantwire.MachineAdmission
+
+// AdmissionWindow is one optional local-time override.
+type AdmissionWindow = assistantwire.AdmissionWindow
+
+// admissionLauncherGroups are the admission setting's launcher groups, and whether the admission gate is on: the
+// models read the gateways' quota pools from them.
+func (s *Service) admissionLauncherGroups(ctx context.Context) ([]models.LauncherGroup, bool) {
+	cfg := s.admissionSettings(ctx)
+	return cfg.LauncherGroups, cfg.Enabled == nil || *cfg.Enabled
 }
 
-// LauncherGroup is a set of launchers, by name, that share one budget, and the most tasks that may run on them at once
-// across every computer. Names are matched exactly, because a launcher's agent kind cannot tell a launcher that draws on
-// the pool from a compatible one that does not. A launcher belongs to at most one group.
-type LauncherGroup struct {
-	Name      string            `json:"name"`
-	Launchers []string          `json:"launchers"`
-	Cap       int               `json:"cap"`
-	QuotaPool *GatewayQuotaPool `json:"quota_pool,omitempty"`
-}
-
-// launcherGroup is the group launcher belongs to; false when no group names it.
-func (cfg AdmissionSettings) launcherGroup(launcher string) (LauncherGroup, bool) {
-	launcher = strings.TrimSpace(launcher)
-	if launcher == "" {
-		return LauncherGroup{}, false
-	}
-	for _, g := range cfg.LauncherGroups {
-		for _, name := range g.Launchers {
-			if strings.TrimSpace(name) == launcher {
-				return g, true
-			}
-		}
-	}
-	return LauncherGroup{}, false
-}
-
-// MachineAdmission is one machine's line overrides.
-type MachineAdmission struct {
-	MinMemoryBytes *int64   `json:"min_memory_bytes,omitempty"`
-	MaxClaudeProcs *int     `json:"max_claude_procs,omitempty"`
-	LoadPerCore    *float64 `json:"load_per_core,omitempty"`
-	MaxSwapPercent *float64 `json:"max_swap_percent,omitempty"`
-}
-
-// admissionLimits is the resolved line for one start decision.
+// admissionLimits joins the pure memory/process lines with the start's direction, pool and workload policy.
 type admissionLimits struct {
-	minMemory    int64
-	maxProcs     int
-	loadPerCore  float64
-	maxSwap      float64 // percent
-	directionCap int
-	// group is the launcher group of the start's launcher; grouped is false when none names it (no launcher line).
-	group   LauncherGroup
-	grouped bool
+	admissionline.Limits
+	DirectionCap int
+	// MinMemoryExplicit names an explicit memory floor so recommendations do not raise it.
+	MinMemoryExplicit bool
+	// Groups contains global launcher-group and execution-pool caps governing this start.
+	Groups []admissionline.GroupCap
+	// Launcher selects the runtime-pool line; it is empty outside a concrete start decision.
+	Launcher string
+	// Dynamic is the resolved slot mode; Workload is the declared session class ("" means standard).
+	Dynamic, Workload string
 }
 
-// withLauncher adds the launcher line of the start's launcher (already resolved by startLauncher) to lim.
+// withLauncher resets lim.Groups to launcher's global launcher group (if any); call before withPoolLimit.
 func (lim admissionLimits) withLauncher(cfg AdmissionSettings, launcher string) admissionLimits {
-	lim.group, lim.grouped = cfg.launcherGroup(launcher)
+	lim.Groups = nil
+	if g, ok := models.LauncherGroupOf(cfg.LauncherGroups, launcher); ok && g.Cap > 0 {
+		lim.Groups = []admissionline.GroupCap{admissionline.GroupCapOf(g)}
+	}
+	lim.Launcher = strings.TrimSpace(launcher)
 	return lim
 }
 
@@ -160,9 +93,12 @@ type admissionBook struct {
 	mu              sync.Mutex
 	cached          *AdmissionSettings
 	at              time.Time
+	gen             uint64
 	machineClaims   map[string]int
 	directionClaims map[string]int
 	groupClaims     map[string]int // by launcher group name
+	reservations    loadadmit.Reservations
+	loads           loadadmit.LoadHistory
 }
 
 func (s *Service) groupClaims(groupName string) int {
@@ -199,28 +135,51 @@ func (s *Service) tryClaimGroup(group string, active, capVal int) (func(), int, 
 	return release, inFlight, true
 }
 
-// admissionSettings reads the setting with the same short cache as the assistant's own settings; a storeless hub uses
-// the code defaults.
-func (s *Service) admissionSettings(ctx context.Context) AdmissionSettings {
+// readAdmissionSettings reads the setting with the same short cache and write-generation fencing as the assistant's
+// own settings (profile.go savedSettings). Store read errors are returned without overwriting or poisoning the cache;
+// a storeless hub uses the code defaults.
+func (s *Service) readAdmissionSettings(ctx context.Context) (AdmissionSettings, error) {
 	b := &s.admission
+	st := s.store()
 	b.mu.Lock()
-	if b.cached != nil && time.Since(b.at) < admissionSettingsFresh {
+	if b.cached != nil && (st == nil || time.Since(b.at) < admissionSettingsFresh) {
 		v := *b.cached
 		b.mu.Unlock()
-		return v
+		return v, nil
 	}
+	gen := b.gen
 	b.mu.Unlock()
 	var v AdmissionSettings
-	if st := s.store(); st != nil {
+	if st != nil {
 		if _, err := st.Setting(ctx, admissionSettingsKey, &v); err != nil {
 			s.logf("admission: settings: %v", err)
+			return AdmissionSettings{}, err
 		}
 	}
 	b.mu.Lock()
-	cp := v
-	b.cached, b.at = &cp, time.Now()
+	if b.gen == gen {
+		cp := v
+		b.cached, b.at = &cp, time.Now()
+	} else if b.cached != nil {
+		v = *b.cached
+	}
 	b.mu.Unlock()
-	return v
+	return v, nil
+}
+
+// admissionSettings reads the setting with last-good fallback on transient store errors (matching settingsLastGood):
+// a failed read never caches the zero value over previously loaded settings or poisons the cache for healthy callers.
+func (s *Service) admissionSettings(ctx context.Context) AdmissionSettings {
+	if v, err := s.readAdmissionSettings(ctx); err == nil {
+		return v
+	}
+	b := &s.admission
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.cached != nil {
+		return *b.cached
+	}
+	return AdmissionSettings{}
 }
 
 func (s *Service) admissionEnabled(ctx context.Context) bool {
@@ -228,78 +187,45 @@ func (s *Service) admissionEnabled(ctx context.Context) bool {
 	return v.Enabled == nil || *v.Enabled
 }
 
-func positiveOr64(v *int64, def int64) int64 {
-	if v != nil && *v > 0 {
-		return *v
-	}
-	return def
+// limitsForAt resolves the lines for machineID and the starting task's direction and project at one instant: the
+// computer's matched time window, then its static lines, the global matched window, the global (or hub) static lines
+// and the OS defaults, each line falling back in that order. now is the scheduler's clock, so a queue sweep and a
+// start at the same instant read the same window.
+func (s *Service) limitsForAt(ctx context.Context, now time.Time, machineID, direction, project string, cfg AdmissionSettings) admissionLimits {
+	osName, nodeTimezone, isHub := s.admissionMachineFacts(ctx, machineID)
+	eff := admissionline.EffectiveLimits(cfg, machineID, osName, isHub, nodeTimezone, now, s.location(ctx))
+	lim := eff.Limits()
+	return admissionLimits{Limits: lim, DirectionCap: s.directionCap(ctx, direction, project, cfg),
+		MinMemoryExplicit: eff.MinMemoryExplicit(), Dynamic: admissionline.DynamicSlotsMode(cfg)}
 }
 
-func positiveOrInt(v *int, def int) int {
-	if v != nil && *v > 0 {
-		return *v
+// admissionMachineFacts is what effective-limit resolution needs about one computer: its OS, whether it is the hub's
+// own computer, and the time zone its node reported.
+func (s *Service) admissionMachineFacts(ctx context.Context, machineID string) (osName, nodeTimezone string, isHub bool) {
+	isHub = s.settings(ctx).MachineID == machineID
+	if s.devs != nil {
+		if m, _, _ := s.devs.MachineResources(machineID); m != nil {
+			osName = machinePlatformOS(m)
+			if m.System != nil {
+				nodeTimezone = m.System.Timezone
+			}
+		}
 	}
-	return def
+	return osName, nodeTimezone, isHub
 }
 
-func positiveOrFloat(v *float64, def float64) float64 {
-	if v != nil && *v > 0 {
-		return *v
-	}
-	return def
-}
-
-// percentOr is v when it is a percentage in (0, 100], def otherwise.
-func percentOr(v *float64, def float64) float64 {
-	if v != nil && *v > 0 && *v <= 100 {
-		return *v
-	}
-	return def
-}
-
-// limitsFor resolves the lines for machineID and the starting task's direction and project.
+// limitsFor resolves the lines as of the scheduler's clock.
 func (s *Service) limitsFor(ctx context.Context, machineID, direction, project string, cfg AdmissionSettings) admissionLimits {
-	hubMachine := s.settings(ctx).MachineID
-	minMemory := positiveOr64(cfg.MinMemoryBytes, admissionMinMemoryBytes)
-	maxProcs := positiveOrInt(cfg.MaxClaudeProcs, admissionMaxClaudeProcs)
-	if machineID == hubMachine {
-		minMemory = positiveOr64(cfg.HubMinMemoryBytes, admissionHubMinMemory)
-		maxProcs = positiveOrInt(cfg.HubMaxClaudeProcs, admissionHubMaxClaudeProcs)
-	}
-	if over, ok := cfg.Machines[machineID]; ok {
-		minMemory = positiveOr64(over.MinMemoryBytes, minMemory)
-		maxProcs = positiveOrInt(over.MaxClaudeProcs, maxProcs)
-	}
-	directionCap := s.directionCap(ctx, direction, project, cfg)
-	loadPerCore := positiveOrFloat(cfg.LoadPerCore, admissionLoadPerCore)
-	maxSwap := percentOr(cfg.MaxSwapPercent, admissionMaxSwapPercent)
-	if over, ok := cfg.Machines[machineID]; ok {
-		loadPerCore = positiveOrFloat(over.LoadPerCore, loadPerCore)
-		maxSwap = percentOr(over.MaxSwapPercent, maxSwap)
-	}
-	return admissionLimits{minMemory: minMemory, maxProcs: maxProcs, loadPerCore: loadPerCore, maxSwap: maxSwap,
-		directionCap: directionCap}
+	return s.limitsForAt(ctx, s.placementNow(), machineID, direction, project, cfg)
 }
 
 // directionCap resolves one start's direction line. The count is taken per supervising conversation, so the first and
 // exact match is DirectionCapByDirection keyed by that conversation id; the same map also accepts the direction's
 // displayed name for a hand-written setting. A task's knowledge-base project stays as the fallback the original gate
-// shipped with, then the global DirectionCap, then the code default.
+// shipped with, then the global DirectionCap. Nil and zero mean unlimited; only a positive value imposes a limit.
 func (s *Service) directionCap(ctx context.Context, direction, project string, cfg AdmissionSettings) int {
-	if direction != "" {
-		if cap, ok := cfg.DirectionCapByDirection[direction]; ok && cap > 0 {
-			return cap
-		}
-		if name, ok := s.directionDisplayName(ctx, direction); ok {
-			if cap, ok := cfg.DirectionCapByDirection[name]; ok && cap > 0 {
-				return cap
-			}
-		}
-	}
-	if cap, ok := cfg.DirectionCapByProject[project]; ok && cap > 0 {
-		return cap
-	}
-	return positiveOrInt(cfg.DirectionCap, admissionDirectionCap)
+	name, _ := s.directionDisplayName(ctx, direction)
+	return admissionline.DirectionCap(cfg, direction, name, project)
 }
 
 // directionDisplayName is the displayed name of a current leader conversation (the directions tree's name), so a
@@ -311,60 +237,48 @@ func (s *Service) directionDisplayName(ctx context.Context, id string) (string, 
 	return name, ok && strings.TrimSpace(name) != ""
 }
 
-// admissionMachineFacts is the resource view the gate uses for one machine.
-type admissionMachineFacts struct {
-	os        string // lowercase OS from machinePlatformOS ("darwin", "linux", "windows", or "")
-	cores     int
-	load1     *float64 // nil: the node did not report a load average (e.g. Windows), so the load condition is skipped
-	available int64
-	memTotal  int64
-	// swapUsed and swapTotal are the swap reading; swapTotal 0 means none to judge (no swap configured, a platform
-	// that cannot read it, or a reading out of range), so the swap condition is skipped
-	swapUsed, swapTotal int64
-	// claudeProcs nil: the node did not report a count, so the process condition is skipped; replaced by the fleet's
-	// working-session count when a snapshot exists
-	claudeProcs *int
-}
-
 // machineFacts is what the gate reads for one machine. managed=false means the resource layer does not retain this
 // computer at all (no fleet bus, or a machine outside it): the caller skips machine-level checks rather than inventing
 // a reason. A managed computer whose metrics are missing or stale returns a message: it denies. A fresh sample that
 // simply lacks a load average (Windows has none) is not a reason to deny: the load condition is skipped for it, the
 // same way a missing claude process count skips the process condition.
-func (s *Service) machineFacts(machineID string) (facts admissionMachineFacts, managed bool, why *i18n.Message) {
+func (s *Service) machineFacts(machineID string) (facts loadadmit.ResourceFacts, managed bool, why *i18n.Message) {
 	if s.devs == nil {
-		return admissionMachineFacts{}, false, nil // no fleet manager: the caller treats this as inert
+		return loadadmit.ResourceFacts{}, false, nil // no fleet manager: the caller treats this as inert
 	}
 	m, sample, _ := s.devs.MachineResources(machineID)
 	if m == nil {
-		return admissionMachineFacts{}, false, nil // not retained by the resource layer: nothing to decide on
+		return loadadmit.ResourceFacts{}, false, nil // not retained by the resource layer: nothing to decide on
 	}
 	if sample == nil {
-		return admissionMachineFacts{}, true, admissionMessage("assistant-tasks.admission_no_metrics")
+		return loadadmit.ResourceFacts{}, true, admissionline.Message("assistant-tasks.admission_no_metrics")
 	}
 	if time.Since(time.Unix(sample.T, 0)) > admissionSampleFresh {
-		return admissionMachineFacts{}, true, admissionMessage("assistant-tasks.admission_stale")
+		return loadadmit.ResourceFacts{}, true, admissionline.Message("assistant-tasks.admission_stale")
 	}
-	if m.System == nil || m.System.Cores <= 0 {
-		return admissionMachineFacts{}, true, admissionMessage("assistant-tasks.admission_no_cores")
+	cores := 0
+	if m.System != nil {
+		cores = m.System.Cores
 	}
-	if sample.MemTotal <= 0 || sample.MemUsed < 0 || sample.MemUsed > sample.MemTotal {
-		return admissionMachineFacts{}, true, admissionMessage("assistant-tasks.admission_memory_ambiguous")
-	}
-	facts = admissionMachineFacts{
-		os:          machinePlatformOS(m),
-		cores:       m.System.Cores,
-		load1:       sample.Load, // nil on nodes without a load average, such as Windows: the load check skips it
-		available:   sample.MemTotal - sample.MemUsed,
-		memTotal:    sample.MemTotal,
-		claudeProcs: sample.ClaudeProcs,
-	}
-	// Unlike memory, swap is optional: a computer without swap, or a reading that makes no sense, skips the swap line
-	// rather than failing admission.
-	if sample.SwapTotal > 0 && sample.SwapUsed >= 0 && sample.SwapUsed <= sample.SwapTotal {
-		facts.swapUsed, facts.swapTotal = sample.SwapUsed, sample.SwapTotal
+	diskFree, diskTotal, diskMount := placementrank.EffectiveDiskFree(sample.Disks, sample.DiskUsed, sample.DiskTotal)
+	facts, reason := loadadmit.AssembleResourceFacts(machinePlatformOS(m), cores, sample, diskFree, diskTotal, diskMount)
+	if reason != "" {
+		return loadadmit.ResourceFacts{}, true, admissionline.Message("assistant-tasks.admission_" + reason)
 	}
 	return facts, true, nil
+}
+
+// dynamicSlots evaluates headroom from the current facts plus recent-start and claim reservations.
+func (s *Service) dynamicSlots(machineID string, facts loadadmit.ResourceFacts, lim admissionLimits, claims int) loadadmit.Result {
+	budget := loadadmit.SessionBudget(lim.Workload, lim.SessionMemoryBytes())
+	reserved := loadadmit.ReservedMemory(s.admission.reservations.Memory(machineID, time.Now()), claims, budget)
+	var samples []float64
+	if facts.Load1() != nil {
+		samples = s.admission.loads.Observe(machineID, facts.SampleT(), *facts.Load1())
+	}
+	in := loadadmit.SlotInput(facts, lim.Workload, lim.MinMemory(), reserved, lim.MaxSwap(), samples).
+		WithSessionMemory(lim.SessionMemoryBytes())
+	return loadadmit.Evaluate(in)
 }
 
 // workingSessions counts a machine's sessions the fleet last saw working a turn. ok is false only when the fleet has no
@@ -418,95 +332,66 @@ func (s *Service) machineViolationWith(p *placement, machineID string, lim admis
 			first = msg
 		}
 	}
-	if facts.available < lim.minMemory {
-		// Memory is the measured available bytes, not a reservation counter: several in-flight starts read the same
-		// sample, so claims deliberately do not decrement it the way they do the process and direction caps.
-		hit(admissionMessage("assistant-tasks.admission_memory", i18n.Args{
-			"available": humanBytes(facts.available), "limit": humanBytes(lim.minMemory)}))
+	// Memory uses the measured available sample plus warm-up reservations for starts it cannot see yet. The process
+	// line counts working sessions from the fleet snapshot when one exists, not idle runtime processes.
+	working, hasWorking := s.workingSessions(machineID)
+	memory := loadadmit.NewMemoryPolicy(lim.MinMemory(), lim.Workload, lim.SessionMemoryBytes(),
+		s.admission.reservations.Memory(machineID, time.Now()), claims)
+	for _, v := range loadadmit.CoreViolations(facts, lim.MinMemory(), lim.MaxProcs(), lim.LoadPerCore(), lim.MaxSwap(),
+		claims, working, hasWorking, memory) {
+		hit(admissionline.Message(v.Key(), v.Args()))
 	}
-	if msg := swapViolation(facts, lim.maxSwap); msg != nil {
-		hit(msg)
+	// The health line (#20496): a problem the node would refuse every start for (a full disk holding Persona's data or
+	// the home directory, processes or open files at their limit) waits or moves the task here instead.
+	for _, pr := range facts.Problems() {
+		if key := admissionline.ProblemKeys[pr.Kind]; key != "" && pr.RefusesStarts() { // a newer node's kind: its own refusal
+			hit(admissionline.Message(key, apierr.MachineProblemArgs(pr)))
+		}
 	}
-	// The line bounds agents actually working a turn, not OS processes: a session that finished, parks or stays idle
-	// keeps its claude process alive for hours, and counting those fills the machine while nothing runs. The fleet's
-	// last session snapshot says how many sessions are working; only when it has no snapshot for this machine (the
-	// fleet bus is off or the machine never reported a list) does the node's process count stand in.
-	if working, has := s.workingSessions(machineID); has {
-		facts.claudeProcs = &working
+	for _, v := range loadadmit.DiskViolations(facts, lim.MinFreeDisk()) {
+		hit(admissionline.Message(v.Key(), v.Args()))
 	}
-	if facts.claudeProcs != nil && *facts.claudeProcs+claims >= lim.maxProcs {
-		hit(admissionMessage("assistant-tasks.admission_procs", i18n.Args{
-			"count": *facts.claudeProcs + claims, "limit": lim.maxProcs}))
+	// A full runtime pool makes the start wait at the gateway instead of queueing behind a busy runtime; a flexible
+	// task may move to another eligible machine.
+	for _, v := range loadadmit.PoolViolations(facts.Pools(), lim.Launcher) {
+		hit(admissionline.Message(v.Key(), v.Args()))
 	}
-	if facts.load1 != nil && *facts.load1 > float64(facts.cores)*lim.loadPerCore {
-		hit(admissionMessage("assistant-tasks.admission_load", i18n.Args{
-			"load": fmt.Sprintf("%.1f", *facts.load1), "cores": facts.cores, "multiplier": lim.loadPerCore}))
+	if lim.Dynamic == admissionline.DynamicSlotsOn {
+		slots := s.dynamicSlots(machineID, facts, lim, claims).Total()
+		if slots < 1 {
+			hit(admissionline.Message("assistant-tasks.admission_slots", i18n.Args{
+				"workload": firstNonEmpty(lim.Workload, loadadmit.WorkloadStandard)}))
+		}
 	}
 	return first
 }
 
-// swapViolation evaluates the swap admission line (#16757, #18742). Fixed-swap systems (Linux, Windows) compare
-// swap_used against swap_total. On macOS, vm.swapusage reports dynamically allocated 1 GiB swapfiles whose total stays
-// just above used, so swap_used is compared against maxSwap% of the RAM-based swap budget (2/5 of physical RAM, giving
-// 32% of RAM at the default 80%). Both paths require available memory under a quarter of RAM and skip missing or
-// out-of-range swap readings (swapTotal == 0).
-func swapViolation(facts admissionMachineFacts, maxSwap float64) *i18n.Message {
-	if facts.swapTotal <= 0 || facts.available >= facts.memTotal/admissionSwapFreeShare {
-		return nil
-	}
-	if facts.os == "darwin" {
-		if float64(facts.swapUsed)*100*admissionDarwinSwapBudgetDen <
-			maxSwap*admissionDarwinSwapBudgetNum*float64(facts.memTotal) {
-			return nil
-		}
-		limit := int64(math.Round(float64(facts.memTotal) * admissionDarwinSwapBudgetNum * maxSwap / (100 * admissionDarwinSwapBudgetDen)))
-		return admissionMessage("assistant-tasks.admission_swap_memory", i18n.Args{
-			"used":      humanBytes(facts.swapUsed),
-			"percent":   int(facts.swapUsed * 100 / facts.memTotal),
-			"memory":    humanBytes(facts.memTotal),
-			"limit":     humanBytes(limit),
-			"available": humanBytes(facts.available),
-		})
-	}
-	if float64(facts.swapUsed)*100 < maxSwap*float64(facts.swapTotal) {
-		return nil
-	}
-	return admissionMessage("assistant-tasks.admission_swap", i18n.Args{
-		"percent":   int(facts.swapUsed * 100 / facts.swapTotal),
-		"used":      humanBytes(facts.swapUsed),
-		"total":     humanBytes(facts.swapTotal),
-		"available": humanBytes(facts.available),
-	})
-}
-
-// hasExplicitRecommendMinMemory reports whether machineID has a hub or per-machine minimum memory line that
-// automatic selection must respect instead of raising to the generic 4 GiB recommendation floor.
-func (s *Service) hasExplicitRecommendMinMemory(ctx context.Context, machineID string, cfg AdmissionSettings) bool {
-	if hubMachine := s.settings(ctx).MachineID; hubMachine != "" && machineID == hubMachine {
-		return true
-	}
-	if over, ok := cfg.Machines[machineID]; ok && over.MinMemoryBytes != nil && *over.MinMemoryBytes > 0 {
-		return true
-	}
-	return false
-}
+// admissionRuntimePoolFullKey is the refusal of a start whose launcher's runtime pool on the computer is full.
+const admissionRuntimePoolFullKey = "assistant-tasks.admission_runtime_pool_full"
 
 // recommendMachine names the reachable computer best able to take work now: fresh metrics, every machine line
-// passing (including at least 4 GiB available memory unless the hub or per-machine floor applies), lowest working-to-slot ratio
-// ((working_agents + claims) / (available_memory / 2.5 GiB)), breaking ties toward more available memory and then
-// lower load1-per-core. except and the optional suitable filter narrow the field.
-func (s *Service) recommendMachine(ctx context.Context, except string, suitable func(Device) bool) (Device, bool) {
-	if s.devs == nil {
+// passing (including the memory floor), lowest working-to-slot ratio, then more available memory and lower
+// load1-per-core. except and the optional suitable filter narrow the field; shadow ordering keeps the legacy
+// ratio while dynamic slots are enforced only when enabled.
+func (s *Service) recommendMachine(ctx context.Context, except string, suitable func(Device) bool, workload ...string) (Device, bool) {
+	candidates := s.rankedAdmissionCandidates(ctx, except, suitable, workload...)
+	if len(candidates) == 0 {
 		return Device{}, false
 	}
-	cfg := s.admissionSettings(ctx)
-	type candidate struct {
-		d           Device
-		ratioBucket int64
-		free        int64
-		loadRate    float64
+	return candidates[0].d, true
+}
+
+type rankedAdmissionCandidate struct {
+	d     Device
+	score placementrank.CandidateScore
+}
+
+func (s *Service) rankedAdmissionCandidates(ctx context.Context, except string, suitable func(Device) bool, workload ...string) []rankedAdmissionCandidate {
+	if s.devs == nil {
+		return nil
 	}
-	var candidates []candidate
+	cfg := s.admissionSettings(ctx)
+	var candidates []rankedAdmissionCandidate
 	for _, d := range s.devices(ctx) {
 		if d.ID == except {
 			continue
@@ -531,9 +416,12 @@ func (s *Service) recommendMachine(ctx context.Context, except string, suitable 
 			p.violation(d.ID, why)
 			continue
 		}
-		lim := s.limitsFor(ctx, d.ID, "", "", cfg)
-		if !s.hasExplicitRecommendMinMemory(ctx, d.ID, cfg) && lim.minMemory < recommendMinMemoryBytes {
-			lim.minMemory = recommendMinMemoryBytes
+		lim := s.limitsForAt(ctx, s.placementNow(), d.ID, "", "", cfg)
+		if len(workload) > 0 {
+			lim.Workload = workload[0]
+		}
+		if !lim.MinMemoryExplicit {
+			lim.RaiseMinMemory(recommendMinMemoryBytes)
 		}
 		s.admission.mu.Lock()
 		claims := s.admission.machineClaims[d.ID]
@@ -541,46 +429,28 @@ func (s *Service) recommendMachine(ctx context.Context, except string, suitable 
 		if s.machineViolationWith(p, d.ID, lim, claims) != nil {
 			continue
 		}
-		active := claims
-		if working, has := s.workingSessions(d.ID); has {
-			active += working
-		} else if facts.claudeProcs != nil && *facts.claudeProcs > 0 {
-			active += *facts.claudeProcs
+		working := 0
+		if w, has := s.workingSessions(d.ID); has {
+			working = w
+		} else if facts.ClaudeProcs() != nil && *facts.ClaudeProcs() > 0 {
+			working = *facts.ClaudeProcs()
 		}
-		targetSlots := float64(facts.available) / float64(placementSlotMemoryBytes)
-		if targetSlots <= 0 {
+		score, ok := placementrank.ScoreCandidateWithClaims(d.ID, facts.Available(), facts.DiskFree(), working, claims, facts.Load1(), facts.Cores())
+		if !ok {
 			continue
 		}
-		slotRatio := float64(active) / targetSlots
-		ratioBucket := int64(math.Round(slotRatio * placementRatioBucketScale))
-		// A machine without a load average cannot show measured pressure: rank it at a zero rate so it stays eligible
-		// for a reroute, and let the slot-ratio and free-memory keys order it against machines that do report a load.
-		loadRate := 0.0
-		if facts.load1 != nil {
-			loadRate = *facts.load1 / float64(facts.cores)
-		}
+		score = score.WithFreeSlots(s.dynamicSlots(d.ID, facts, lim, claims).Total())
 		if p != nil {
 			c := p.candidate(d.ID)
-			c.LoadPerCore, c.FreeBytes, c.SlotRatio = &loadRate, &facts.available, &slotRatio
+			loadRate, avail, ratio, act := score.LoadPerCore(), facts.Available(), score.SlotRatio(), working
+			c.LoadPerCore, c.FreeBytes, c.DiskFreeBytes, c.WorkingAgents, c.SlotRatio = &loadRate, &avail, facts.DiskFree(), &act, &ratio
 		}
-		candidates = append(candidates, candidate{d: d, ratioBucket: ratioBucket, free: facts.available, loadRate: loadRate})
+		candidates = append(candidates, rankedAdmissionCandidate{d: d, score: score})
 	}
-	sort.Slice(candidates, func(i, j int) bool {
-		if candidates[i].ratioBucket != candidates[j].ratioBucket {
-			return candidates[i].ratioBucket < candidates[j].ratioBucket
-		}
-		if candidates[i].free != candidates[j].free {
-			return candidates[i].free > candidates[j].free
-		}
-		if candidates[i].loadRate != candidates[j].loadRate {
-			return candidates[i].loadRate < candidates[j].loadRate
-		}
-		return candidates[i].d.ID < candidates[j].d.ID
+	slices.SortFunc(candidates, func(a, b rankedAdmissionCandidate) int {
+		return placementrank.CompareScoresForMode(admissionline.DynamicSlotsMode(cfg), a.score, b.score)
 	})
-	if len(candidates) == 0 {
-		return Device{}, false
-	}
-	return candidates[0].d, true
+	return candidates
 }
 
 // admitTaskStart is the gate for startTaskAgent. A fixed task that fails is refused. A flexible task is moved to the
@@ -592,35 +462,11 @@ func (s *Service) admitTaskStart(ctx context.Context, t *PlanTask) (func(), erro
 	return s.placeStart(ctx, t, placementPlan)
 }
 
-// rerouteTarget finds a reachable machine that passes the gate and actually has the task's directory (a leader never
-// lands on a work-trust computer), mirroring healthyPlace's constraints.
-func (s *Service) rerouteTarget(ctx context.Context, t *PlanTask) (Device, bool) {
-	from, ok := s.machineByName(ctx, t.Machine)
-	if !ok {
-		return Device{}, false
-	}
-	return s.recommendMachine(ctx, t.Machine, func(alt Device) bool {
-		// A reroute must land where the task's launcher can actually run, or fitTaskLauncher later turns a detour into a
-		// hard failure on a machine the plan never named.
-		if !s.launcherOn(ctx, alt.ID, s.startLauncher(ctx, t.Launcher)) {
-			placementOf(ctx).hit(alt.ID, "launcher_missing", nil)
-			return false
-		}
-		if t.scratchWorkspace() {
-			if !alt.ScratchWorkspace {
-				placementOf(ctx).hit(alt.ID, "scratch_unsupported", nil)
-				return false
-			}
-			return true
-		}
-		return s.taskDirectoryExists(ctx, alt.ID, rehome(t.Cwd, from, alt))
-	})
-}
-
 // reroutePlanTask moves t to alt and records the trail, the same fields healthyPlace writes.
 func (s *Service) reroutePlanTask(ctx context.Context, t *PlanTask, from, alt Device, reason string) {
 	if p := placementOf(ctx); p != nil {
 		p.ReasonKey = "lowest_load"
+		p.Headroom = s.machineHeadroom(alt.ID)
 	}
 	note := i18n.T(s.lang(ctx), "assistant-tasks.admission_reroute", i18n.Args{
 		"from": firstNonEmpty(from.Name, from.ID), "to": firstNonEmpty(alt.Name, alt.ID), "reason": reason})
@@ -634,7 +480,7 @@ func (s *Service) reroutePlanTask(ctx context.Context, t *PlanTask, from, alt De
 	if t.scratchWorkspace() {
 		t.Machine, t.Cwd, t.WorkspaceResolved = alt.ID, "", nil
 	} else {
-		t.Machine, t.Cwd = alt.ID, rehome(t.Cwd, from, alt)
+		t.Machine, t.Cwd = alt.ID, s.rerouteCwd(ctx, *t, from, alt)
 	}
 	t.noteWhy(note)
 }
@@ -647,6 +493,8 @@ type admissionDeniedError struct {
 	msg *i18n.Message
 	// reason is the specific gate line (load, memory, process or direction cap) the task is waiting on.
 	reason *i18n.Message
+	// recommended is the ID of the healthy computer named in msg, if one was found.
+	recommended string
 }
 
 func (e *admissionDeniedError) Error() string { return e.msg.Error() }
@@ -658,30 +506,46 @@ func isAdmissionDenied(err error) bool {
 	return errors.As(err, &denied)
 }
 
-// admissionRefused words a fixed-policy denial, naming the least-loaded alternative when one exists, and records one
-// structured log line so a blocked dispatch is visible in the hub log without reading the todo ledger. The line carries
-// only the machine id, the direction id (empty for an agent_start check), the reason's stable i18n key and its numeric
-// args; the user-facing sentence stays in the returned error.
-func (s *Service) admissionRefused(ctx context.Context, machineID, direction string, reason *i18n.Message) error {
+// admissionRefused words a fixed-policy denial, naming the least-loaded compatible alternative when one exists, and
+// records one structured log line so a blocked dispatch is visible in the hub log without reading the todo ledger. The
+// line carries only the machine id, the direction id (empty for an agent_start check), the reason's stable i18n key and
+// its numeric args; the user-facing sentence stays in the returned error.
+func (s *Service) admissionRefused(ctx context.Context, task *PlanTask, direction, launcher string, reason *i18n.Message) error {
+	machineID := ""
+	if task != nil {
+		machineID = task.Machine
+	}
 	if p := placementOf(ctx); p != nil && reason != nil {
 		p.ReasonKey = reason.Key
 		p.violation(machineID, reason)
 	}
 	if reason != nil {
-		if direction != "" {
-			s.logf("admission: refused: machine=%s direction=%s reason=%s args=%v", machineID, direction, reason.Key, reason.Args)
-		} else {
-			s.logf("admission: refused: machine=%s reason=%s args=%v", machineID, reason.Key, reason.Args)
-		}
+		s.logf("admission: refused: machine=%s direction=%s reason=%s args=%v", machineID, direction, reason.Key, reason.Args)
 	}
 	machine := machineID
 	if d, ok := s.device(ctx, machineID); ok {
 		machine = firstNonEmpty(d.Name, machineID)
 	}
-	recommend := ""
-	// Another computer frees no slot in a launcher group, so a group refusal names none.
-	if reason == nil || reason.Key != admissionGroupFullKey {
-		if alt, ok := s.recommendMachine(ctx, machineID, nil); ok {
+	recommend, recommended := "", ""
+	// Another computer frees no slot in a shared limit (launcher group or direction cap), so name none.
+	if reason == nil || !admissionline.SharedLimit(reason) && (task == nil || !task.noRecommendation) {
+		var suitable func(Device) bool
+		if task != nil {
+			from, _ := s.machineByName(ctx, machineID)
+			suitable = func(alt Device) bool {
+				if verdict, ok := s.currentPlacementMachineVerdict(alt.ID, s.placementNow()); ok && verdict.Level == placementMachineVerdictBlocked && task.placementForceReason() == "" {
+					return false
+				}
+				return s.admissionRerouteCompatible(ctx, *task, from, alt, launcher)
+			}
+		} else {
+			admCfg := s.admissionSettings(ctx)
+			suitable = func(alt Device) bool {
+				return len(admissionline.DedicatedCapabilitiesFor(admCfg, alt.ID, s.canonical)) == 0
+			}
+		}
+		if alt, ok := s.recommendMachine(ctx, machineID, suitable); ok {
+			recommended = alt.ID
 			if p := placementOf(ctx); p != nil {
 				p.Recommendation = alt.ID
 			}
@@ -690,9 +554,9 @@ func (s *Service) admissionRefused(ctx context.Context, machineID, direction str
 		}
 	}
 	return &admissionDeniedError{
-		msg: admissionMessage("assistant-tasks.admission_refused", i18n.Args{
+		msg: admissionline.Message("assistant-tasks.admission_refused", i18n.Args{
 			"machine": machine, "reason": reason.Text(s.lang(ctx)), "recommend": recommend}),
-		reason: reason,
+		reason: reason, recommended: recommended,
 	}
 }
 
@@ -740,12 +604,14 @@ func (s *Service) claimIfAllowed(ctx context.Context, machineID, direction strin
 		s.admission.groupClaims = map[string]int{}
 	}
 	s.admission.machineClaims[machineID]++
+	if lim.Dynamic == admissionline.DynamicSlotsOn || lim.SessionMemoryBytes() != nil {
+		s.admission.reservations.NoteBytes(machineID, loadadmit.SessionBudget(lim.Workload, lim.SessionMemoryBytes()), time.Now())
+	}
 	if direction != "" {
 		s.admission.directionClaims[direction]++
 	}
-	group := ""
-	if lim.grouped {
-		group = lim.group.Name
+	claimedGroups := admissionline.ClaimNames(lim.Groups)
+	for _, group := range claimedGroups {
 		s.admission.groupClaims[group]++
 	}
 	var done bool
@@ -762,10 +628,18 @@ func (s *Service) claimIfAllowed(ctx context.Context, machineID, direction strin
 		if direction != "" && s.admission.directionClaims[direction] > 0 {
 			s.admission.directionClaims[direction]--
 		}
-		if group != "" && s.admission.groupClaims[group] > 0 {
-			s.admission.groupClaims[group]--
+		for _, group := range claimedGroups {
+			if s.admission.groupClaims[group] > 0 {
+				s.admission.groupClaims[group]--
+			}
 		}
 	}, nil
+}
+
+func (s *Service) placementViolation(ctx context.Context, machine, direction string, lim admissionLimits) *i18n.Message {
+	s.admission.mu.Lock()
+	defer s.admission.mu.Unlock()
+	return s.placementViolationLocked(placementOf(ctx), machine, direction, lim)
 }
 
 // placementViolationLocked runs the same lines for a reservation and a report. The
@@ -776,10 +650,10 @@ func (s *Service) placementViolationLocked(p *placement, machine, direction stri
 	if why := s.machineViolationWith(p, machine, lim, s.admission.machineClaims[machine]); first == nil {
 		first = why
 	}
-	if direction != "" {
+	if direction != "" && lim.DirectionCap > 0 {
 		running := s.directionCountLocked(direction) + s.admission.directionClaims[direction]
-		if running >= lim.directionCap {
-			why := admissionMessage("assistant-tasks.admission_direction_full", i18n.Args{"running": running, "limit": lim.directionCap})
+		if running >= lim.DirectionCap {
+			why := admissionline.Message("assistant-tasks.admission_direction_full", i18n.Args{"running": running, "limit": lim.DirectionCap})
 			p.violation(machine, why)
 			if first == nil {
 				first = why
@@ -795,7 +669,7 @@ const admissionGroupFullKey = "assistant-tasks.admission_launcher_group_full"
 
 // groupViolation is the launcher-group line against the claims held right now, WITHOUT taking a claim.
 func (s *Service) groupViolation(lim admissionLimits) *i18n.Message {
-	if !lim.grouped {
+	if len(lim.Groups) == 0 {
 		return nil
 	}
 	s.admission.mu.Lock()
@@ -805,12 +679,13 @@ func (s *Service) groupViolation(lim admissionLimits) *i18n.Message {
 
 // groupViolationLocked is groupViolation for a caller holding admission.mu.
 func (s *Service) groupViolationLocked(lim admissionLimits) *i18n.Message {
-	if !lim.grouped {
-		return nil
-	}
-	if running := s.groupCountLocked(lim.group) + s.admission.groupClaims[lim.group.Name]; running >= lim.group.Cap {
-		return admissionMessage(admissionGroupFullKey, i18n.Args{
-			"group": lim.group.Name, "running": running, "limit": lim.group.Cap})
+	for _, g := range lim.Groups {
+		if g.Cap() <= 0 {
+			continue
+		}
+		if running := s.groupCountLocked(g) + s.admission.groupClaims[g.Name()]; running >= g.Cap() {
+			return admissionline.Message(admissionGroupFullKey, i18n.Args{"group": g.Name(), "running": running, "limit": g.Cap()})
+		}
 	}
 	return nil
 }
@@ -861,17 +736,13 @@ func (s *Service) directionCountLocked(direction string) int {
 	return n
 }
 
-// groupCountLocked is the ledger part of a launcher group's in-flight count, on every computer: open tasks, of any
-// direction, whose linked execution Agent is working a turn on one of the group's launchers in the fleet's latest
-// session snapshot. A task counts once however many agents it links, and the tasks directionIdle leaves out of a
-// direction leave the group too, so "a running task" means the same in both lines. Like directionCountLocked it takes
-// only the todo read lock, then reads the fleet snapshot after releasing it.
-func (s *Service) groupCountLocked(g LauncherGroup) int {
-	members := make(map[string]bool, len(g.Launchers))
-	for _, name := range g.Launchers {
-		if name = strings.TrimSpace(name); name != "" {
-			members[name] = true
-		}
+// groupCountLocked counts open non-idle tasks with a working linked Agent matching g's scope (every computer when
+// unscoped, or member computers when machine-scoped). Each task counts once; the fleet snapshot is read after
+// releasing the todo read lock.
+func (s *Service) groupCountLocked(g admissionline.GroupCap) int {
+	m := g.Matcher(s.canonical)
+	if m.Empty() {
+		return 0
 	}
 	type linkedAgent struct{ machine, session string }
 	var tasks [][]linkedAgent
@@ -894,13 +765,11 @@ func (s *Service) groupCountLocked(g LauncherGroup) int {
 	n := 0
 	for _, agents := range tasks {
 		for _, a := range agents {
-			machine := a.machine
-			if s.devs != nil {
-				machine = s.devs.Canonical(machine)
-			}
-			if row := s.fleetPrevious(machine)[a.session]; row.Status == proto.StatusWorking && members[row.Launcher] {
-				n++
-				break // one slot per task
+			if canon := s.canonical(a.machine); m.AllowsMachine(canon) {
+				if row := s.fleetPrevious(canon)[a.session]; row.Status == proto.StatusWorking && m.AllowsLauncher(row.Launcher) {
+					n++
+					break // one slot per task
+				}
 			}
 		}
 	}
@@ -908,10 +777,10 @@ func (s *Service) groupCountLocked(g LauncherGroup) int {
 }
 
 // groupInFlight counts a launcher group's running tasks plus starts admitted but not linked yet (tests, diagnostics).
-func (s *Service) groupInFlight(g LauncherGroup) int {
+func (s *Service) groupInFlight(g models.LauncherGroup) int {
 	s.admission.mu.Lock()
 	defer s.admission.mu.Unlock()
-	return s.groupCountLocked(g) + s.admission.groupClaims[g.Name]
+	return s.groupCountLocked(admissionline.GroupCapOf(g)) + s.admission.groupClaims[g.Name]
 }
 
 // directionIdle says an open task's linked agent is not consuming a direction slot: parked tasks, tasks waiting for
@@ -935,29 +804,19 @@ func (s *Service) directionInFlight(ctx context.Context, direction string) int {
 	return s.directionCountLocked(direction) + claims
 }
 
-// humanBytes renders a byte size with binary units for the denial sentences; units are language-neutral.
-func humanBytes(n int64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	value, symbol := float64(n), ""
-	for _, s := range []string{"KiB", "MiB", "GiB", "TiB"} {
-		value /= unit
-		symbol = s
-		if value < unit {
-			break
-		}
-	}
-	return fmt.Sprintf("%.1f %s", value, symbol)
-}
+// humanBytes renders a byte size with binary units for the denial sentences (admissionline.HumanBytes).
+var humanBytes = admissionline.HumanBytes
 
 // ---- persona_settings: read and change assistant.admission with the phone approval card ----
 
 // getAdmission renders the whole admission setting for persona_settings (the code defaults fill every nil field, so
 // the reader always sees the effective lines).
 func (s *Service) getAdmission(ctx context.Context) (string, error) {
-	raw, err := json.Marshal(s.admissionSettings(ctx))
+	v, err := s.readAdmissionSettings(ctx)
+	if err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(v)
 	if err != nil {
 		return "", err
 	}
@@ -965,115 +824,139 @@ func (s *Service) getAdmission(ctx context.Context) (string, error) {
 }
 
 // setAdmission replaces the admission setting after the user approves the change card. A half-filled document is
-// valid: every pointer field nil means "keep the code default", but an explicitly non-positive line is refused.
+// valid: every pointer field nil means "keep the code default", direction_cap zero means unlimited, and other explicit
+// non-positive lines are refused.
 func (s *Service) setAdmission(ctx context.Context, v json.RawMessage) (*ownChange, error) {
 	var in AdmissionSettings
 	if err := json.Unmarshal(v, &in); err != nil {
 		return nil, fmt.Errorf("value must be an AdmissionSettings JSON object: %v", err)
 	}
-	if err := in.validate(); err != nil {
+	if err := admissionline.ValidateSettings(in); err != nil {
 		return nil, err
 	}
 	if s.store() == nil {
 		return nil, errors.New("no database on this hub")
 	}
-	was := s.admissionSettings(ctx)
+	was, err := s.readAdmissionSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	in.Revision = was.Revision // compare the lines, not the document revision
 	before, _ := json.Marshal(was)
 	after, _ := json.Marshal(in)
 	if bytes.Equal(before, after) {
 		return &ownChange{summary: "assistant.admission did not change"}, nil
 	}
-	hubMachine := s.settings(ctx).MachineID
+	cfg := s.settings(ctx)
+	machines := s.machineApprovalNames(ctx, append(slices.Collect(maps.Keys(was.Machines)), slices.Collect(maps.Keys(in.Machines))...))
+	directions := s.directionApprovalNames(ctx, cfg, slices.Collect(maps.Keys(was.DirectionCapByDirection)), slices.Collect(maps.Keys(in.DirectionCapByDirection)))
+	projects, _ := s.projectNames(ctx, append(slices.Collect(maps.Keys(was.DirectionCapByProject)), slices.Collect(maps.Keys(in.DirectionCapByProject))...)...)
+	cardText := func(l i18n.Lang) string {
+		return admissionline.NamedChangeCard(l, was, in, cfg.MachineID, machines, directions, projects)
+	}
+	applyFn := func(ctx context.Context) (string, error) {
+		saved, err := s.compareAdmissionSetting(ctx, was.Revision, in)
+		if err != nil {
+			return "", err
+		}
+		if !saved {
+			return "", fmt.Errorf("%w: assistant.admission changed while the card was open; read it again", approvalops.ErrStale)
+		}
+		return "assistant.admission updated; the next execution-agent start uses the new lines.", nil
+	}
 	return &ownChange{
 		preview: &settingChangePreview{
-			before: redactJSONForPreview(before),
-			after:  redactJSONForPreview(after),
+			before: settings.RedactJSONForPreview(before),
+			after:  settings.RedactJSONForPreview(after),
 		},
 		proposalDigest: settingProposalDigest(admissionSettingsKey, "set", string(before), string(after)),
-		cardText:       func(l i18n.Lang) string { return admissionChangeCard(l, was, in, hubMachine) },
-		apply: func(ctx context.Context) (string, error) {
-			if err := s.putSetting(ctx, admissionSettingsKey, &in); err != nil {
-				return "", err
-			}
-			// Drop the cache so the next gate decision reads the new lines (the 5-second freshness window cannot hold
-			// an old setting past an approved change).
-			s.admission.mu.Lock()
-			s.admission.cached, s.admission.at = nil, time.Time{}
-			s.admission.mu.Unlock()
-			s.wakePendingPlacement()
-			return "assistant.admission updated; the next execution-agent start uses the new lines.", nil
-		}}, nil
+		cardText:       cardText,
+		cardDiff: func(l i18n.Lang) *settings.CardDiff {
+			title, note, _ := strings.Cut(cardText(l), "\n")
+			return settings.NewCardDiff(l, []settings.CardDiffGroup{{Title: title, Note: note}})
+		},
+		apply:      applyFn,
+		reversible: &reversibleSetting{before: before, after: after, customSave: applyFn},
+	}, nil
 }
 
-// validate refuses an explicitly non-positive line rather than letting positiveOr* silently ignore it, and keeps every
-// map key non-empty so a setting cannot carry dead entries.
-func (cfg AdmissionSettings) validate() error {
-	bad := func(field string) error { return fmt.Errorf("%s must be a positive number when set", field) }
-	if cfg.LoadPerCore != nil && *cfg.LoadPerCore <= 0 {
-		return bad("load_per_core")
+// compareAdmissionSetting writes in with the revision expected+1 and refreshes the cache when the write won, so
+// concurrent stale reads cannot overwrite the approved lines and the next start sees them at once.
+func (s *Service) compareAdmissionSetting(ctx context.Context, expected int64, in AdmissionSettings) (bool, error) {
+	cas, ok := s.store().(interface {
+		CompareSetting(context.Context, string, int64, any) (bool, error)
+	})
+	if !ok {
+		return false, errors.New("the store cannot compare settings")
 	}
-	if cfg.DirectionCap != nil && *cfg.DirectionCap <= 0 {
-		return bad("direction_cap")
+	in.Revision = expected + 1
+	saved, err := cas.CompareSetting(ctx, admissionSettingsKey, expected, in)
+	if err != nil {
+		return false, err
 	}
-	if cfg.MinMemoryBytes != nil && *cfg.MinMemoryBytes <= 0 {
-		return bad("min_memory_bytes")
+	if !saved {
+		return false, nil
 	}
-	if cfg.MaxClaudeProcs != nil && *cfg.MaxClaudeProcs <= 0 {
-		return bad("max_claude_procs")
+	cp := in
+	s.admission.mu.Lock()
+	s.admission.gen++
+	s.admission.cached, s.admission.at = &cp, time.Now()
+	s.admission.mu.Unlock()
+	s.wakePendingPlacement()
+	return true, nil
+}
+
+// ---- the admission settings API (admissionapi) ----
+
+// admissionAPIHost is admissionapi.Host over the running manager: the cached setting with each computer's effective
+// lines, and the compare-and-set write.
+type admissionAPIHost struct{ s *Service }
+
+func (h admissionAPIHost) AdmissionView(ctx context.Context) (assistantwire.AdmissionView, error) {
+	cfg, err := h.s.readAdmissionSettings(ctx)
+	if err != nil {
+		return assistantwire.AdmissionView{}, err
 	}
-	if cfg.HubMinMemoryBytes != nil && *cfg.HubMinMemoryBytes <= 0 {
-		return bad("hub_min_memory_bytes")
+	return h.s.admissionView(ctx, cfg), nil
+}
+
+func (h admissionAPIHost) SaveAdmission(ctx context.Context, expected int64, raw json.RawMessage) (assistantwire.AdmissionView, error) {
+	var in AdmissionSettings
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return assistantwire.AdmissionView{}, fmt.Errorf("%w: %v", admissionapi.ErrValidation, err)
 	}
-	if cfg.HubMaxClaudeProcs != nil && *cfg.HubMaxClaudeProcs <= 0 {
-		return bad("hub_max_claude_procs")
+	if err := admissionline.ValidateSettings(in); err != nil {
+		return assistantwire.AdmissionView{}, fmt.Errorf("%w: %v", admissionapi.ErrValidation, err)
 	}
-	for k, cap := range cfg.DirectionCapByDirection {
-		if strings.TrimSpace(k) == "" || cap <= 0 {
-			return fmt.Errorf("direction_cap_by_direction entries need a non-empty direction id or name and a positive cap")
-		}
+	saved, err := h.s.compareAdmissionSetting(ctx, expected, in)
+	if err != nil {
+		return assistantwire.AdmissionView{}, err
 	}
-	for k, cap := range cfg.DirectionCapByProject {
-		if strings.TrimSpace(k) == "" || cap <= 0 {
-			return fmt.Errorf("direction_cap_by_project entries need a non-empty project slug and a positive cap")
-		}
+	if !saved {
+		return assistantwire.AdmissionView{}, admissionapi.ErrConflict
 	}
-	names, members := map[string]bool{}, map[string]string{}
-	for _, g := range cfg.LauncherGroups {
-		name := strings.TrimSpace(g.Name)
-		if name == "" || g.Cap <= 0 || len(g.Launchers) == 0 {
-			return fmt.Errorf("launcher_groups entries need a name, at least one launcher and a positive cap")
-		}
-		if names[name] {
-			return fmt.Errorf("launcher_groups: the name %q is used twice", name)
-		}
-		names[name] = true
-		if g.QuotaPool != nil && !g.QuotaPool.valid() {
-			return fmt.Errorf("launcher_groups: quota_pool needs a usage source ID and provider claude or codex")
-		}
-		for _, l := range g.Launchers {
-			l = strings.TrimSpace(l)
-			if l == "" {
-				return fmt.Errorf("launcher_groups: %q lists an empty launcher name", name)
-			}
-			if other, ok := members[l]; ok {
-				return fmt.Errorf("launcher_groups: launcher %q is in both %q and %q; a launcher belongs to one group", l, other, name)
-			}
-			members[l] = name
-		}
+	cfg, err := h.s.readAdmissionSettings(ctx)
+	if err != nil {
+		return assistantwire.AdmissionView{}, err
 	}
-	for id, m := range cfg.Machines {
-		if strings.TrimSpace(id) == "" {
-			return fmt.Errorf("machines entries need a machine id")
-		}
-		if m.MinMemoryBytes != nil && *m.MinMemoryBytes <= 0 {
-			return bad("machines.min_memory_bytes")
-		}
-		if m.MaxClaudeProcs != nil && *m.MaxClaudeProcs <= 0 {
-			return bad("machines.max_claude_procs")
-		}
-		if m.LoadPerCore != nil && *m.LoadPerCore <= 0 {
-			return bad("machines.load_per_core")
-		}
+	return h.s.admissionView(ctx, cfg), nil
+}
+
+// admissionView is GET's answer: the stored document with its revision, the built-in defaults and each computer's
+// effective lines at the scheduler's clock.
+func (s *Service) admissionView(ctx context.Context, cfg AdmissionSettings) assistantwire.AdmissionView {
+	out := assistantwire.AdmissionView{
+		Revision: cfg.Revision,
+		Settings: cfg,
+		Defaults: admissionline.DefaultAdmissionDefaults(),
+		Machines: []assistantwire.AdmissionMachineView{},
 	}
-	return nil
+	now, loc := s.placementNow(), s.location(ctx)
+	for _, d := range s.devices(ctx) {
+		osName, nodeTimezone, isHub := s.admissionMachineFacts(ctx, d.ID)
+		eff := admissionline.EffectiveLimits(cfg, d.ID, osName, isHub, nodeTimezone, now, loc)
+		out.Machines = append(out.Machines, admissionline.MachineView(d.ID, d.Name, osName, isHub, eff,
+			admissionline.DedicatedCapabilitiesFor(cfg, d.ID, s.canonical)))
+	}
+	return out
 }

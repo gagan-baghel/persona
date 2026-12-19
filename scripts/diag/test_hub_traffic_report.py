@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -10,6 +11,8 @@ import unittest
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "test"))
+import fake_exe  # noqa: E402
 spec = importlib.util.spec_from_file_location("traffic_report", HERE / "hub_traffic_report.py")
 report = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(report)
@@ -31,6 +34,23 @@ class TrafficReportTests(unittest.TestCase):
         self.assertEqual(data["unknown_platform_requests"], 0)
         self.assertEqual(list(report.rows(events, end, report.timestamp("2026-01-03T00:00:00Z"))), [])
 
+    def test_harmony_requests_stay_separate_from_unknown_platforms(self):
+        start, end = report.timestamp("2026-01-01T00:00:00Z"), report.timestamp("2026-01-02T00:00:00Z")
+        identity, other = "0123456789abcdef", "fedcba9876543210"
+        events = [
+            json.dumps({"MESSAGE": f"traffic minute=2026-01-01T01:00:00Z identity={device} platform={platform} "
+                        "source=app platform_basis=client-header source_basis=source-header route=unmatched "
+                        f"event=http action=started count={count} body_bytes=0 max_body_bytes=0 elapsed_ms=0"})
+            for device, platform, count in ((identity, "harmony", 7), (other, "android", 3), (other, "private", 2))
+        ]
+        totals, target = report.aggregate(report.rows(events, start, end), identity)
+        for scope, expected in ((totals, {"android": 3, "harmony": 7, "unknown": 2}), (target, {"harmony": 7})):
+            data = scope.report()
+            self.assertEqual({row["platform"]: row["count"] for row in data["hourly"]}, expected)
+            self.assertEqual(data["unknown_platform_requests"], expected.get("unknown", 0))
+            for value in (identity, other, "private"):
+                self.assertNotIn(value, json.dumps(data))
+
     def test_journal_skips_valid_json_that_is_not_a_record(self):
         start = report.timestamp("2026-01-01T00:00:00Z")
         end = report.timestamp("2026-01-02T00:00:00Z")
@@ -41,6 +61,13 @@ class TrafficReportTests(unittest.TestCase):
         totals, _ = report.aggregate(report.rows(lines, start, end))
         data = totals.report()
         self.assertEqual([(row["count"], row["body_bytes"]) for row in data["hourly"]], [(8, 16)])
+
+    def test_live_journal_deadline_interrupts_an_unfinished_line(self):
+        start = report.timestamp("2026-01-01T00:00:00Z")
+        end = report.timestamp("2026-01-02T00:00:00Z")
+        command = [sys.executable, "-c", "import threading; print('{', end='', flush=True); threading.Event().wait(5)"]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            report.aggregate_journal(command, start, end, None, timeout=0.3)
 
     def test_connection_overlap_and_redaction(self):
         start, end = report.timestamp("2026-01-01T00:00:00Z"), report.timestamp("2026-01-02T00:00:00Z")
@@ -143,7 +170,9 @@ class TrafficReportTests(unittest.TestCase):
                             f"count={count} body_bytes={size} max_body_bytes={size} elapsed_ms={count}"})
                 for device, count, size in ((identity, 2, 8), ("fedcba9876543210", 3, 12), (identity, 4, 9))
             ))
-            (root / "journal.jsonl").write_text("\n".join(events) + "\n")
+            broken = events[1].encode().replace(b"count=2", b"count=100 note=\xff")
+            lines = [events[0].encode(), events[1].encode(), broken, *(event.encode() for event in events[2:])]
+            (root / "journal.jsonl").write_bytes(b"\n".join(lines) + b"\n")
             command = [sys.executable, "-I", str(HERE / "hub_traffic_report.py"),
                        "--since", "2026-01-01T00:00:00Z", "--until", "2026-01-02T00:00:00Z",
                        "--journal-file", str(root / "journal.jsonl"), "--connections-file", str(root / "connections.json"),
@@ -161,6 +190,25 @@ class TrafficReportTests(unittest.TestCase):
                 self.assertEqual((row["count"], row["body_bytes"], row["max_body_bytes"], totals["untagged_bucket_rows"]),
                                  expected)
                 self.assertEqual(totals["unknown_platform_requests"], expected[0])
+
+            # Exercise the same bytes through the live command, including the broken line.
+            fake_exe.write(root / "journalctl", '#!/bin/sh\ncat "$JOURNAL"\nexit "$STATUS"\n', mode=0o700)
+            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"], JOURNAL=str(root / "journal.jsonl"))
+            index = command.index("--journal-file")
+            command[index:index + 2] = ["--unit", "test.service"]
+            for status in ("0", "7"):
+                with self.subTest(status=status):
+                    destination = root / f"live-{status}.json"
+                    command[-1] = str(destination)
+                    run = subprocess.run(command, env=dict(env, STATUS=status), text=True, capture_output=True, timeout=10)
+                    self.assertNotIn(identity, run.stdout + run.stderr)
+                    if status == "0":
+                        self.assertEqual(run.returncode, 0, run.stderr)
+                        self.assertEqual(destination.read_text(), output)
+                    else:
+                        self.assertNotEqual(run.returncode, 0)
+                        self.assertIn("VERDICT: FAILED", run.stderr)
+                        self.assertFalse(destination.exists())
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ import PersonaWire
 /// 3d, 5d, 7d; the first day takes 45% of the width), a row per account in the quota list's order, each with a teal 5h bar
 /// over a blue 7d bar running from the now line to its reset, a hollow dot at the end and the time left. The geometry is
 /// `UsageWindows.timelineRows` (unit-tested); the look is these views only.
+/// Large pools lay out their account rows lazily on the shared grid (#32560, P6).
 struct UsageResetTimelineChart: View {
     var rows: [UsageTimelineRow]
     var now: Date
@@ -17,7 +18,7 @@ struct UsageResetTimelineChart: View {
                 Color.clear.frame(width: Theme.Size.timelineName, height: 0)
                 axis
             }
-            VStack(spacing: 0) {
+            LazyVStack(spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
                     UsageTimelineRowView(row: row, now: now, banded: i % 2 == 0)
                 }
@@ -88,6 +89,9 @@ private struct UsageTimelineRowView: View {
     var banded: Bool
 
     var body: some View {
+        #if DEBUG || PERF_SIGNPOST
+        let _ = PerfTrace.body("UsageTimelineRow")
+        #endif
         HStack(spacing: Theme.Space.s) {
             nameColumn
             plot

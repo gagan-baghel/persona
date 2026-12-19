@@ -128,6 +128,25 @@ class AtomicPublicationTests(unittest.TestCase):
                 self.assertIn("stale version_code", result.stderr)
         self.assertEqual(self.current()["version_code"], 16)
 
+    def test_republish_detects_missing_or_corrupted_gzip_and_malformed_manifest_json(self):
+        stage, published = self.stage(42)
+        atomic.publish(self.directory, stage)
+        gz_path = self.directory / (published["sha256"] + ".apk.gz")
+        gz_path.unlink()
+        retry_stage, _ = self.stage(42)
+        with self.assertRaisesRegex(ValueError, "corrupt"):
+            atomic.publish(self.directory, retry_stage)
+
+        gz_path.write_bytes(gzip.compress(b"wrong payload"))
+        retry_stage2, _ = self.stage(42)
+        with self.assertRaisesRegex(ValueError, "corrupt"):
+            atomic.publish(self.directory, retry_stage2)
+
+        for malformed in ([], None, {"version_code": 42, "sha256": None, "size": 10},
+                          {"version_code": 42, "sha256": 123, "size": 10}):
+            with self.subTest(malformed=malformed), self.assertRaises(ValueError):
+                atomic.validate_release(malformed)
+
 
 class ApkValidationTests(unittest.TestCase):
     def setUp(self):
@@ -208,6 +227,36 @@ class ApkValidationTests(unittest.TestCase):
         self.args.remote_dir = "/root/.persona/bin"
         with self.assertRaisesRegex(ValueError, "ending in /apps/android"):
             publisher.destination(self.args)
+
+    def test_empty_or_malformed_expected_package_and_cert_are_rejected(self):
+        colon_cert = ":".join(CERT[i:i + 2] for i in range(0, 64, 2))
+        self.args.expected_cert_sha256 = colon_cert
+        self.assertEqual(self.inspect()["certificate_sha256"], CERT)
+
+        for bad_cert in ("", "   ", "not-hex", "::" + CERT):
+            self.args.expected_cert_sha256 = bad_cert
+            with self.subTest(cert=bad_cert), self.assertRaises(ValueError):
+                self.inspect()
+
+        self.args.expected_cert_sha256 = CERT
+        for bad_pkg in ("", "   "):
+            self.args.expected_package = bad_pkg
+            with self.subTest(package=bad_pkg), self.assertRaises(ValueError):
+                self.inspect()
+
+    def test_destination_rejects_traversal_remote_dir_and_whitespace_ssh_targets(self):
+        self.args.hub_ssh = "hub"
+        for bad_dir in ("/srv/persona/../../../tmp/apps/android", "/srv/./apps/android",
+                        "/srv/apps/android\nextra"):
+            self.args.remote_dir = bad_dir
+            with self.subTest(remote_dir=bad_dir), self.assertRaises(ValueError):
+                publisher.destination(self.args)
+
+        self.args.remote_dir = "/srv/persona/apps/android"
+        for bad_target in (" -oProxyCommand=bad", "hub host", "hub\nnext"):
+            self.args.hub_ssh = bad_target
+            with self.subTest(hub_ssh=bad_target), self.assertRaises(ValueError):
+                publisher.destination(self.args)
 
 
 if __name__ == "__main__":

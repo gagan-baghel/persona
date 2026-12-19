@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_models
+
 package assistant
 
 import (
@@ -11,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -33,11 +37,11 @@ func TestModelProfilesEmptyCatalogAndFirstSave(t *testing.T) {
 	if s.modelProfileContext(ctx) != nil {
 		t.Fatal("snapshot advertised a profile on an unconfigured hub")
 	}
-	if _, err := s.agentStartTier(ctx, Device{}, "", ""); err != nil {
+	if _, _, err := s.testResolve(ctx, assistantwire.LaunchDraftInput{Machine: "box"}, false); err != nil {
 		t.Fatalf("start without a tier: %v", err)
 	}
-	if _, err := s.agentStartTier(ctx, Device{}, "dev", ""); err == nil {
-		t.Fatal("a tier was resolved without an active profile")
+	if _, pick, err := s.testResolve(ctx, assistantwire.LaunchDraftInput{Machine: "box", Preset: "dev"}, false); err == nil {
+		t.Fatalf("standalone role resolved with Labs off: %+v", pick)
 	}
 	if r := request(s, http.MethodGet, path+"/performance/candidates", ""); r.Code != http.StatusNotFound {
 		t.Fatalf("candidate lookup on a fresh hub: %d %s", r.Code, r.Body.String())
@@ -49,7 +53,7 @@ func TestModelProfilesEmptyCatalogAndFirstSave(t *testing.T) {
 
 	// The action route and an existing valid ID can coexist.
 	save := request(s, http.MethodPut, path+"/deactivate", `{"revision":0,"name":"Custom"}`)
-	var visible ModelProfilesView
+	var visible models.ModelProfilesView
 	if save.Code != http.StatusOK || json.Unmarshal(save.Body.Bytes(), &visible) != nil ||
 		visible.Revision != 1 || visible.Active != "" || len(visible.Profiles) != 1 ||
 		visible.Profiles[0].ID != "deactivate" || visible.Profiles[0].Active || visible.Rollback != nil {
@@ -65,8 +69,8 @@ func TestModelProfilesEmptyCatalogAndFirstSave(t *testing.T) {
 
 func liveModelProfileSettings(st *memStore) map[string][]byte {
 	values, _ := profileStoreSnapshot(st)
-	delete(values, modelProfilesKey)
-	delete(values, modelProfileStateKey)
+	delete(values, models.ModelProfilesKey)
+	delete(values, models.ModelProfileStateKey)
 	return values
 }
 
@@ -84,19 +88,19 @@ func TestModelProfileRemovalRoutesKeepLiveSettings(t *testing.T) {
 		t.Run(tc.action, func(t *testing.T) {
 			s, f, st := modelService(t)
 			ctx := context.Background()
-			putLaunchers(t, s, storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "gw", Model: "original-model",
+			putLaunchers(t, s, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "gw", Model: "original-model",
 				SmallModel: "small-model", BaseURL: "https://example.invalid", Args: []string{"test-argument"}}})
 			storeProfiles(t, st,
-				ModelProfile{ID: "other", Name: "Other"},
-				ModelProfile{ID: "daily", Name: "Daily",
+				models.ModelProfile{ID: "other", Name: "Other"},
+				models.ModelProfile{ID: "daily", Name: "Daily",
 					Purposes:  map[string]ModelBinding{"assistant": {Provider: "launcher.gw", Model: "chat-model"}},
-					Launchers: map[string]LauncherModels{"gw": {Model: profileValue("daily-model")}},
-					Tiers:     map[string]ModelTier{"dev": {Launcher: "gw", Model: "dev-model"}}},
+					Launchers: map[string]models.LauncherModels{"gw": {Model: models.ProfileValue("daily-model")}},
+					Tiers:     map[string]models.ModelTier{"dev": {Launcher: "gw", Model: "dev-model"}}},
 			)
-			if _, err := s.applyModelProfile(ctx, "other", ProfileActor{Kind: "hub"}); err != nil {
+			if _, err := s.models().ApplyModelProfile(ctx, "other", models.ProfileActor{Kind: "hub"}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.applyModelProfile(ctx, "daily", ProfileActor{Kind: "hub"}); err != nil {
+			if _, err := s.models().ApplyModelProfile(ctx, "daily", models.ProfileActor{Kind: "hub"}); err != nil {
 				t.Fatal(err)
 			}
 			initial := profilesOf(t, s)
@@ -119,7 +123,7 @@ func TestModelProfileRemovalRoutesKeepLiveSettings(t *testing.T) {
 			}
 
 			r := request(s, tc.method, path+tc.suffix, "")
-			var view ModelProfilesView
+			var view models.ModelProfilesView
 			if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &view) != nil ||
 				view.Active != "" || view.At != nil || view.By != nil || view.Revision != tc.revision ||
 				view.Profiles == nil || len(view.Profiles) != tc.profiles {
@@ -134,8 +138,8 @@ func TestModelProfileRemovalRoutesKeepLiveSettings(t *testing.T) {
 			if got := liveModelProfileSettings(st.memStore); !reflect.DeepEqual(got, before) {
 				t.Fatal("removing the active profile changed live settings")
 			}
-			state, err := s.readModelProfileState(ctx)
-			if err != nil || state.Active != "" || !state.At.IsZero() || state.By != (ProfileActor{}) {
+			state, err := s.models().ReadModelProfileState(ctx)
+			if err != nil || state.Active != "" || !state.At.IsZero() || state.By != (models.ProfileActor{}) {
 				t.Fatalf("persisted active profile metadata: %+v, %v", state, err)
 			}
 			if tc.action == "clear" {

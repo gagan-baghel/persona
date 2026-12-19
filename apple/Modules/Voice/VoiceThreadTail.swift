@@ -77,7 +77,7 @@ struct VoiceTailFollow: ViewModifier {
     }
 }
 
-/// What steps aside while a call is on (docs/assistant/voice.md 6.2「通话期间」): the main conversation's task dock and route chip.
+/// What steps aside while a call is on (docs/assistant/voice.md 6.2「During call」): the main conversation's task dock and route chip.
 struct VoiceCallHides<Content: View>: View {
     let key: SessionKey
     @ViewBuilder var content: Content

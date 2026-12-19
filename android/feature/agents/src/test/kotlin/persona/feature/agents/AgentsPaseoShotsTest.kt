@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -43,10 +44,9 @@ import java.io.File
 import java.time.Instant
 
 /**
- * A computer whose engine is Paseo in the Agents list (#8143): each provider's agent by its own name and mark (Grok's
- * letter, TRAE's mark, a row the bridge left unlabelled by its launcher, Claude Code's), never "Paseo"; its card says
- * the provider asks, and one naming only the engine (an older node's) says only what it wants. Every style, light and
- * dark. PNGs in `build/agents-paseo-shots/` (or `-Dpersona.shots=<dir>`).
+ * A computer whose engine is Paseo in the Agents list (#8143): each provider's agent by its own name and mark.
+ * Glass avatars also announce the hosting engine. A card names the provider when known, and one naming only the engine
+ * (an older node's) says only what it wants. Every style, light and dark. PNGs in `build/agents-paseo-shots/`.
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -147,13 +147,15 @@ class AgentsPaseoShotsTest {
             for (title in listOf("Grok is waiting for your approval", "Has a question")) {
                 assertTrue("$title in $look", rule.onAllNodesWithText(title, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
             }
-            // The rows' marks, by their providers' names: Grok's letter, TRAE's mark, the unlabelled one's launcher, Claude Code.
-            for (said in listOf("Grok", "TRAE CLI", "kimi", "Claude Code")) {
-                assertTrue("$said's mark in $look", rule.onAllNodesWithContentDescription(said, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+            // The unlabelled row still uses its launcher. Only Glass avatars add the hosting engine to the mark.
+            for (provider in listOf("Grok", "TRAE CLI", "kimi", "Claude Code")) {
+                val said = if (s == AppStyle.Glass) "$provider · Paseo" else provider
+                assertEquals("$said's mark in $look", 1,
+                    rule.onAllNodesWithContentDescription(said, useUnmergedTree = true).fetchSemanticsNodes().size)
             }
-            // The engine's name is nowhere on the page.
+            // The engine never stands in for a provider in the visible text or as a mark's name.
             rule.onAllNodesWithText("paseo", substring = true, ignoreCase = true, useUnmergedTree = true).assertCountEquals(0)
-            rule.onAllNodesWithContentDescription("paseo", substring = true, ignoreCase = true, useUnmergedTree = true).assertCountEquals(0)
+            rule.onAllNodesWithContentDescription("paseo", ignoreCase = true, useUnmergedTree = true).assertCountEquals(0)
         }
     }
 }

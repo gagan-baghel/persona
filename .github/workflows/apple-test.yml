@@ -12,19 +12,24 @@ on:
       lane:
         description: Apple platform lane
         type: choice
-        options: [ios, ios18, ios-build, ios-core-only, packages, ios-focused, ios-regressions, ios-model-picker, ios-ipad-diagnostic, vision]
+        options: [ios, ios18, ios-terminal, ios-build, ios-core-only, packages, ios-focused, ios-regressions, ios-model-picker, ios-ipad-diagnostic, vision]
         default: ios
         required: true
+      vision_journey:
+        description: UI test to run after the vision lane's demo smoke
+        type: choice
+        options: [pairing, navigation]
+        default: pairing
 permissions:
   contents: read
 concurrency:
   # A file-specific prefix cannot collide with the CI caller's group.
-  group: apple-${{ github.repository }}-${{ github.ref_name }}-${{ inputs.lane || 'ios' }}
+  group: apple-${{ github.repository }}-${{ github.ref_name }}-${{ inputs.lane || 'ios' }}${{ inputs.lane == 'vision' && format('-{0}', inputs.vision_journey || 'pairing') || '' }}
   cancel-in-progress: true
 jobs:
   apple:
-    if: inputs.lane != 'ios18' && inputs.lane != 'ios-core-only' && inputs.lane != 'vision'
-    name: ${{ inputs.lane == 'packages' && 'Native package tests (Xcode 26.0)' || inputs.lane == 'ios-build' && 'Unsigned iOS and Watch build (Xcode 26.0)' || inputs.lane == 'ios-focused' && 'Focused iOS and About tests (Xcode 26.0)' || inputs.lane == 'ios-regressions' && 'iOS stack and Live Activity regressions (Xcode 26.0)' || inputs.lane == 'ios-model-picker' && 'iOS Assistant model picker regressions (Xcode 26.0)' || inputs.lane == 'ios-ipad-diagnostic' && 'Regular iPad app-host launch diagnostics (Xcode 26.0)' || 'iOS, Watch and HTML tests (Xcode 26.0)' }}
+    if: inputs.lane != 'ios18' && inputs.lane != 'ios-terminal' && inputs.lane != 'ios-build' && inputs.lane != 'ios-core-only' && inputs.lane != 'vision'
+    name: ${{ inputs.lane == 'packages' && 'Native package tests (Xcode 26.0)' || inputs.lane == 'ios-focused' && 'Focused iOS and About tests (Xcode 26.0)' || inputs.lane == 'ios-regressions' && 'iOS stack and Live Activity regressions (Xcode 26.0)' || inputs.lane == 'ios-model-picker' && 'iOS Assistant model picker regressions (Xcode 26.0)' || inputs.lane == 'ios-ipad-diagnostic' && 'Regular iPad app-host launch diagnostics (Xcode 26.0)' || 'iOS, Watch and HTML tests (Xcode 26.0)' }}
     runs-on: macos-26
     timeout-minutes: 120
     env:
@@ -78,6 +83,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 120
     env:
+      PERSONA_VISION_JOURNEY: ${{ inputs.vision_journey || 'pairing' }}
       DEVELOPER_DIR: /Applications/Xcode_26.0.1.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
@@ -93,15 +99,23 @@ jobs:
           ci_run 'Initialize visionOS platform services' 900 sudo env DEVELOPER_DIR="$DEVELOPER_DIR" xcodebuild -runFirstLaunch
       - name: Install XcodeGen
         run: brew install xcodegen
-      - name: Run Vision Pro smoke
+      - name: Run Vision Pro smoke and selected UI tests
         env:
           CI_APPLE_DIAGNOSTICS: ${{ runner.temp }}/persona-vision-diagnostics
+          PERSONA_TEST_VISION_PAIRING: '1'
         run: scripts/ci/apple.sh vision
       - name: Upload Vision Pro smoke screenshot
         uses: actions/upload-artifact@v4
         with:
           name: persona-vision-smoke-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/persona-vision-diagnostics/vision-demo.png
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload Vision Pro journey screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: persona-vision-${{ env.PERSONA_VISION_JOURNEY }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/persona-vision-diagnostics/${{ env.PERSONA_VISION_JOURNEY }}/
           if-no-files-found: error
           retention-days: 7
       - name: Upload Vision Pro failure diagnostics
@@ -155,9 +169,52 @@ jobs:
           path: ${{ runner.temp }}/persona-apple-diagnostics-ios-core-only-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: warn
           retention-days: 7
+  ios-build:
+    if: inputs.lane == 'ios' || inputs.lane == 'ios-build'
+    name: Unsigned iOS and Watch build (Xcode 26.0)
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.0.1.app/Contents/Developer
+      CI_SPM_CACHE: ${{ github.workspace }}/.ci-cache/spm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Initialize pinned Xcode
+        run: |
+          source scripts/ci/common.sh
+          # Background platform services use the system selection, not just this shell's environment.
+          ci_run 'Select system Xcode 26.0' 60 sudo xcode-select --switch "$DEVELOPER_DIR"
+          ci_run 'Initialize Xcode 26.0 platform services' 900 sudo env DEVELOPER_DIR="$DEVELOPER_DIR" xcodebuild -runFirstLaunch
+          ci_run 'Verify system Xcode selection' 60 xcode-select --print-path
+      - name: Install project generation tools
+        run: brew install xcodegen
+      - name: Restore SwiftPM cache
+        # Read-only restore so the device-build job never writes a partial .ci-cache/spm under the full lane's key.
+        uses: actions/cache/restore@v4
+        with:
+          path: .ci-cache/spm
+          key: spm-${{ runner.os }}-${{ runner.arch }}-xcode-26.0-${{ hashFiles('apple/**/Package.resolved', 'apple/**/Package.swift', 'apple/project.yml', 'scripts/test/isolation-lint/Package.resolved', 'scripts/test/isolation-lint/Package.swift') }}
+          restore-keys: spm-${{ runner.os }}-${{ runner.arch }}-xcode-26.0-
+      - name: Unsigned iOS device build and checks
+        env:
+          CI_APPLE_DIAGNOSTICS: ${{ runner.temp }}/persona-apple-diagnostics-ios-build-${{ github.run_id }}-${{ github.run_attempt }}
+        run: scripts/ci/apple.sh ios-build
+      - name: Upload Apple failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-ios-build-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/persona-apple-diagnostics-ios-build-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: warn
+          retention-days: 7
   ios18:
-    if: github.event_name == 'workflow_dispatch' && inputs.lane == 'ios18'
-    name: iOS 18.6 compatibility (Xcode 26.3)
+    if: github.event_name == 'workflow_dispatch' && (inputs.lane == 'ios18' || inputs.lane == 'ios-terminal')
+    name: ${{ inputs.lane == 'ios-terminal' && 'TerminalFeedTests on iOS 18.6 (Xcode 26.3)' || 'iOS 18.6 compatibility (Xcode 26.3)' }}
     runs-on: macos-15
     timeout-minutes: 150
     env:
@@ -178,14 +235,30 @@ jobs:
       - name: Install project generation tools
         run: brew install xcodegen
       - name: Run iOS 18.6 simulator suite
+        if: inputs.lane == 'ios18'
         env:
           CI_APPLE_DIAGNOSTICS: ${{ runner.temp }}/persona-ios18-diagnostics
         run: scripts/ci/apple.sh ios18
+      - name: Run TerminalFeedTests on iOS 18.6
+        if: inputs.lane == 'ios-terminal'
+        env:
+          CI_APPLE_DIAGNOSTICS: ${{ runner.temp }}/persona-ios18-diagnostics
+        run: scripts/ci/apple.sh ios-terminal
+      - name: Upload terminal test results
+        if: success() && inputs.lane == 'ios-terminal'
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-ios-terminal-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/persona-ios18-diagnostics/ios-unit.xcresult
+            ${{ runner.temp }}/persona-ios18-diagnostics/ios-unit.log
+          if-no-files-found: error
+          retention-days: 7
       - name: Upload compatibility failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: apple-ios18-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          name: apple-${{ inputs.lane }}-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/persona-ios18-diagnostics
           if-no-files-found: warn
           retention-days: 7

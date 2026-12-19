@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GitStatus } from "../../lib/files";
-import { StashesView, useGitWrite } from "./GitWrite";
+import { BranchesView, StashesView, useGitWrite, type GitWriter } from "./GitWrite";
 import { t } from "../../i18n";
 import { toast, Toasts } from "../../ui/atoms";
 
@@ -280,3 +280,182 @@ it.each(["apply", "pop"] as const)(
     expect(toast).not.toHaveBeenCalled();
   },
 );
+
+it("synchronously deduplicates concurrent useGitWrite calls before React re-renders", async () => {
+  let writer!: GitWriter;
+  let resolveWrite!: (r: Response) => void;
+  let writeCount = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => {
+      writeCount++;
+      return new Promise<Response>((resolve) => {
+        resolveWrite = resolve;
+      });
+    }),
+  );
+  function Probe() {
+    writer = useGitWrite("/machines/m/git", "/projects/demo", onStatus, onRefused);
+    return null;
+  }
+  await act(async () => root.render(<Probe />));
+
+  let p1!: Promise<unknown>;
+  let p2!: Promise<unknown>;
+  await act(async () => {
+    p1 = writer.run("commit", "commit", { message: "once" }, "Committed");
+    p2 = writer.run("commit", "commit", { message: "once" }, "Committed");
+  });
+  expect(writeCount).toBe(1);
+  expect(await p2).toBeNull();
+  await act(async () => {
+    resolveWrite(json({ status }));
+    await p1;
+  });
+  expect(onStatus).toHaveBeenCalledTimes(1);
+});
+
+it("scopes useGitWrite busy/refusal/callbacks to (base, cwd) and ignores late results after switch or unmount", async () => {
+  let writer!: GitWriter;
+  const pending: { url: string; resolve: (r: Response) => void; reject: (e: unknown) => void }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      (url: string) =>
+        new Promise<Response>((resolve, reject) => {
+          pending.push({ url, resolve, reject });
+        }),
+    ),
+  );
+  function Probe({ base, cwd }: { base: string; cwd: string }) {
+    writer = useGitWrite(base, cwd, onStatus, onRefused);
+    return <>{writer.dialog}</>;
+  }
+  await act(async () => root.render(<Probe base="/machines/m1/git" cwd="/projects/a" />));
+
+  let first!: Promise<unknown>;
+  await act(async () => {
+    first = writer.run("push", "push", {}, "Pushed A");
+  });
+  expect(writer.busy).toBe("push");
+
+  // Switching repo scope clears busy for the new repo and ignores late settlement from repo A.
+  await act(async () => root.render(<Probe base="/machines/m1/git" cwd="/projects/b" />));
+  expect(writer.busy).toBeNull();
+
+  // Repo B can start its own write immediately without waiting on repo A.
+  let second!: Promise<unknown>;
+  await act(async () => {
+    second = writer.run("pull", "pull", {});
+  });
+  expect(pending).toHaveLength(2);
+  expect(writer.busy).toBe("pull");
+
+  // Repo A settles late: must not update repo B status or fire toast.
+  await act(async () => {
+    pending[0]!.resolve(json({ status }));
+    expect(await first).toBeNull();
+  });
+  expect(onStatus).not.toHaveBeenCalled();
+  expect(toast).not.toHaveBeenCalled();
+  expect(writer.busy).toBe("pull");
+
+  // Unmounting before repo B rejects must not invoke onRefused.
+  await act(async () => root.unmount());
+  pending[1]!.reject(new Error("network down"));
+  expect(await second).toBeNull();
+  expect(onRefused).not.toHaveBeenCalled();
+  // Recreate root for afterEach cleanup.
+  root = createRoot(host);
+});
+
+it("exits loading in StashesView when the initial stash list fails and recovers on Refresh", async () => {
+  let failList = true;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_url: string, init: RequestInit = {}) => {
+      const body = JSON.parse(String(init.body));
+      if (body.op === "list" && failList) {
+        return json({ code: "git_busy", error: "index.lock" }, 409);
+      }
+      return json({ status: null, stashes: [{ ...A }] });
+    }),
+  );
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await act(async () => root.render(<Harness />));
+  await flush();
+
+  // Dismiss refusal dialog and verify StashesView is no longer stuck on a loading spinner.
+  await click(t("session-gitwrite.ok"), document);
+  expect(host.querySelector("[role=status]")).toBeNull();
+  expect(host.textContent).toContain(t("session-gitwrite.stashes_failed"));
+
+  // Clicking Refresh recovers and renders the stash list.
+  failList = false;
+  await click(t("session-gitwrite.stash_refresh"));
+  expect(host.textContent).toContain(A.message);
+});
+
+it("shows the spinner on a remote branch row in BranchesView, resets on repo switch, and guards onBack after unmount", async () => {
+  const onBack = vi.fn();
+  let resolveSwitch!: (r: Response) => void;
+  let branchFail = false;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input);
+      if (url.includes("/branches")) {
+        if (branchFail) {
+          return Promise.resolve(json({ code: "git_not_repo", error: "not a repo" }, 409));
+        }
+        return Promise.resolve(
+          json({
+            branches: [
+              { name: "main", current: true, remote: false, subject: "Init", date: "2026-01-01T00:00:00Z" },
+              { name: "origin/feat/demo", current: false, remote: true, subject: "Demo", date: "2026-01-02T00:00:00Z" },
+            ],
+          }),
+        );
+      }
+      if (url.includes("/switch")) {
+        expect(JSON.parse(String(init.body))).toMatchObject({ branch: "feat/demo", create: false });
+        return new Promise<Response>((resolve) => {
+          resolveSwitch = resolve;
+        });
+      }
+      return Promise.resolve(json({ status }));
+    }),
+  );
+
+  function BranchHarness({ base = "/machines/m/git", cwd = "/projects/a" }: { base?: string; cwd?: string }) {
+    const writer = useGitWrite(base, cwd, onStatus, onRefused);
+    return <BranchesView base={base} cwd={cwd} s={status} writer={writer} onBack={onBack} onClose={() => {}} />;
+  }
+
+  // First load fails on repo A, then switching to repo B clears the stale error and loads repo B's branches.
+  branchFail = true;
+  await act(async () => root.render(<BranchHarness cwd="/projects/a" />));
+  await flush();
+  expect(host.textContent).toContain(t("session-gitwrite.branches_failed"));
+
+  branchFail = false;
+  await act(async () => root.render(<BranchHarness cwd="/projects/b" />));
+  await flush();
+  expect(host.textContent).not.toContain(t("session-gitwrite.branches_failed"));
+  const remoteBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+    b.textContent?.includes("origin/feat/demo"),
+  )!;
+  expect(remoteBtn).toBeTruthy();
+
+  // Clicking the remote branch starts the switch and renders a Spinner inside that row.
+  await act(async () => remoteBtn.click());
+  expect(remoteBtn.querySelector("span[aria-hidden]")).not.toBeNull();
+
+  // Unmounting before switch resolves must not invoke onBack.
+  await act(async () => root.unmount());
+  resolveSwitch(json({ status: { ...status, branch: "feat/demo" } }));
+  await Promise.resolve();
+  expect(onBack).not.toHaveBeenCalled();
+  root = createRoot(host);
+});

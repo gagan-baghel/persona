@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // ModuleID is the lark module's id (its module.json).
@@ -46,6 +47,17 @@ const (
 	ThreadTodoDone      = assistantwire.ThreadTodoDone
 	ThreadTodoFailed    = assistantwire.ThreadTodoFailed
 )
+
+// ThreadClosing formats the existing done/failed topic event, with the same bounded one-line reason as before.
+func ThreadClosing(becameDone bool, startError, doneReason string) *ThreadEvent {
+	if !becameDone {
+		return nil
+	}
+	if startError != "" {
+		return &ThreadEvent{Kind: ThreadTodoFailed, Text: textfmt.Clip(textfmt.OneLine(startError), 80)}
+	}
+	return &ThreadEvent{Kind: ThreadTodoDone, Text: textfmt.Clip(textfmt.OneLine(doneReason), 80)}
+}
 
 // Outbound is the outbound channel port: how core code reaches the owner's chat. Status and Features say what the
 // channel supports now; Post, Note, Reply and UpdateCard send; ThreadPost queues a line for a to-do's chat thread (nothing
@@ -120,6 +132,10 @@ type Push interface {
 	AgentDone(to assistantwire.SessionRef, view func(context.Context) (assistantwire.LarkAgentDone, bool))
 	Mirror(ctx context.Context, to assistantwire.LarkMirror, lang i18n.Lang, turn assistantwire.LarkMirrorTurn)
 	MirrorPost(ctx context.Context, to assistantwire.LarkMirror, lang i18n.Lang, cards []*botcard.Card, fallbacks []string, key string, sent func())
+	// TaskDigestMirror coalesces a routine scheduled-task result turn (the feishutier Digest route,
+	// kill switch already honored by Core) into the per-conversation 30-minute digest window. The
+	// immediate routes and the kill-switch-off path keep calling Mirror.
+	TaskDigestMirror(ctx context.Context, to assistantwire.LarkMirror, turn assistantwire.LarkMirrorTurn)
 }
 
 // Asks is the interaction port: what the core tells the chat of what Persona and the agents ask (a question, a
@@ -224,6 +240,8 @@ type Chat interface {
 	// (feishu.card_action, or a companion's), action being the owner's action for it; Owner is feishu.owner,
 	// Recalled feishu.recalled and View feishu.view.
 	Message(ctx context.Context, p assistantwire.FeishuMessage) error
+	// Menu takes the owner's press on the bot's menu (feishu.menu), in line with the messages.
+	Menu(ctx context.Context, p assistantwire.FeishuMenu) error
 	Action(ctx context.Context, a *botcard.CardAction, action string) *botcard.CardResponse
 	Owner(ctx context.Context, p assistantwire.FeishuOwner)
 	Recalled(p assistantwire.FeishuRecalled)
@@ -324,7 +342,9 @@ type Host interface {
 	Location(ctx context.Context) *time.Location
 	ClipFallback(text string) string
 	WorkbenchAgents(ctx context.Context, now time.Time) (assistantwire.WorkbenchCounts, []assistantwire.WorkbenchAgent)
-	WorkbenchInbox() []assistantwire.WorkbenchItem
+	// WorkbenchInbox returns the open non-noise Inbox in workbench order; projectLimit controls read-time
+	// task status projection (0 skips projection, >0 projects the first projectLimit items, <0 projects all).
+	WorkbenchInbox(ctx context.Context, l i18n.Lang, projectLimit int) []assistantwire.WorkbenchItem
 	WorkbenchItem(id string) (assistantwire.WorkbenchItem, bool)
 	WorkbenchBoard(ctx context.Context, l i18n.Lang, web string, now time.Time) []assistantwire.WorkbenchBoardRow
 	NextMeeting(ctx context.Context, now time.Time) *assistantwire.WorkbenchMeeting
@@ -334,6 +354,11 @@ type Host interface {
 	// BoardCard is the waiting list as a card (the core's board_rows.go), drawn as of now; said is the card without its
 	// "updated at" note. FleetReady: the pending cards are read (before it a board would say nothing is waiting).
 	BoardCard(ctx context.Context, now time.Time) (card *botcard.Card, fallback, said string)
+	// OverviewDigest exposes the server-owned read-only projection; no module imports its builder.
+	OverviewDigest(ctx context.Context, axis string, limit int) (assistantwire.OverviewDigest, error)
+	FeishuCardChartsEnabled(ctx context.Context) bool
+	// SecondOpinion returns the card client for the installed review extension.
+	SecondOpinion() assistantwire.CardReview
 	FleetReady() bool
 	// InboxDone files an item (dismissed: muted along with it); InboxMute mutes what is tagged tag = value in source.
 	InboxDone(ctx context.Context, id string, dismissed bool) error
@@ -360,12 +385,16 @@ type Host interface {
 	SessionExists(ctx context.Context, machine, session string) bool
 	TargetLabel(ctx context.Context, t assistantwire.ChatTarget) string
 	Allowed(l i18n.Lang, f assistantwire.FeishuFeatures, t assistantwire.ChatTarget) error
-	StartRun(ctx context.Context, rt assistantwire.ChatResolved, t assistantwire.ChatTarget, messageID, text string, images []proto.Image, probe, reaction string, ext map[string]string) error
+	StartRun(ctx context.Context, rt assistantwire.ChatResolved, t assistantwire.ChatTarget, messageID, text string, images []proto.Image, probe, reaction string, ext map[string]string, start *proto.ExecutionSpec) error
+	// PVactKey is the derived HMAC key signing pvact reply envelopes (see modules/lark.Host).
+	PVactKey(ctx context.Context) []byte
 	Hello(ctx context.Context) assistantwire.Hello
 	// AnswerLanguage is the language a prompt asks the answer in, for the owner's locale ("" for the default).
 	AnswerLanguage(locale string) string
 	// ReminderTodo is the to-do a reply to its reminder carries (nil: gone, unreadable or kept private).
 	ReminderTodo(ctx context.Context, todoID string) *prompts.BotTodo
+	// ReportTodoRecipientInvalid records a permanent recipient failure attributed to this bound todo; it never closes it.
+	ReportTodoRecipientInvalid(ctx context.Context, todoID string, code int)
 
 	// What the owner's message may be besides a message to its target (message.go): "don't report back" for a
 	// to-do taken in the chat, an answer to a conclusion's question or a "Please verify" card, the exact approval of
@@ -401,12 +430,10 @@ type Host interface {
 	FeishuRuns() int
 	VisiblePending() []proto.Interaction
 	PendingQuestion(ix proto.Interaction) string
-	// MainChat is the main conversation and the machine it runs on ("" without one); MainModel what it runs on now.
+	// MainChat is the main conversation and the machine it runs on ("" without one).
 	MainChat(ctx context.Context) (main, machine string)
-	MainModel(ctx context.Context, machine, main string, l i18n.Lang) (launcher, model, effort string, err error)
-	LauncherModels(ctx context.Context, machine, launcher string) (proto.LauncherModels, error)
-	ListsModel(res proto.LauncherModels, model string) bool
-	PickModel(ctx context.Context, main, machine string, pick proto.ModelPick, l i18n.Lang) error
+	SessionModelCatalog(context.Context, assistantwire.ChatModelQuery) (assistantwire.ChatModelCatalog, error)
+	SwitchSessionModel(context.Context, assistantwire.ChatModelSwitchReq) (assistantwire.ChatModelSwitchResult, error)
 
 	// The cards' presses and typed answers (card_actions.go, text_answer.go): an interaction answered, closed or
 	// asked about, a card's words, a decision or acceptance pressed (kind is the toast's), a later question handled,
@@ -414,7 +441,7 @@ type Host interface {
 	EndedText(l i18n.Lang, status, fallback string) string
 	ResolutionText(l i18n.Lang, ix proto.Interaction, r proto.Resolution) string
 	ResolveInteraction(ctx context.Context, id string, r proto.Resolution, action string) (bool, error)
-	ResolveInteractionAt(ctx context.Context, id string, r proto.Resolution, action string, expected *time.Time) (bool, error)
+	ResolveInteractionAt(ctx context.Context, id string, r proto.Resolution, action string, expected *time.Time) (assistantwire.InteractionResolveReceipt, error)
 	ValidateClarifyQuestion(text string) error
 	ClarifyInteraction(ctx context.Context, id, question, clientMsgID, action, chatID, messageID string) (bool, error)
 	ClarifyInteractionAt(ctx context.Context, id, question, clientMsgID, action, chatID, messageID string, expected *time.Time) (bool, error)
@@ -463,7 +490,7 @@ type Host interface {
 	TopicWake(ctx context.Context, todoID, label, text, key string)
 	AskTodoTopicAnswer(ctx context.Context, todoID, text string) (answer string, ok bool)
 	SettleAskClaim(ctx context.Context, todoID string, ok bool)
-	CloseAskTodo(ctx context.Context, todoID string)
+	CloseAskTodo(ctx context.Context, todoID string) error
 	// TodoTitle is an opened to-do's title from the words (linkLabel: they are a link's label, kept as they are);
 	// retitle: it is named again later.
 	TodoTitle(ctx context.Context, words string, l i18n.Lang, linkLabel bool) (title string, retitle bool)
@@ -514,6 +541,8 @@ func (None) Mirror(context.Context, assistantwire.LarkMirror, i18n.Lang, assista
 }
 func (None) MirrorPost(context.Context, assistantwire.LarkMirror, i18n.Lang, []*botcard.Card, []string, string, func()) {
 }
+func (None) TaskDigestMirror(context.Context, assistantwire.LarkMirror, assistantwire.LarkMirrorTurn) {
+}
 
 // No board without a channel: nothing is edited, no card carries the workbench button, no companion takes a notice.
 func (None) BoardChanged()                                                   {}
@@ -539,6 +568,7 @@ func (None) Message(context.Context, assistantwire.FeishuMessage) error { return
 func (None) DecideTopicTodo(context.Context, channel.Run, string, string) (string, error) {
 	return "", ErrNoChannel
 }
+func (None) Menu(context.Context, assistantwire.FeishuMenu) error { return nil }
 func (None) Action(context.Context, *botcard.CardAction, string) *botcard.CardResponse {
 	return nil
 }

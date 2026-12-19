@@ -98,4 +98,29 @@ describe("the video parser", () => {
   it("frames an empty body as a type alone", () => {
     expect(hex(frame(18))).toBe("0000000112");
   });
+
+  it("floors fractional or negative u64 timestamps and rejects non-finite u64s or oversized frames", () => {
+    const encoded = encode({
+      type: "report",
+      last_frame: 7,
+      capture_micros: 123456.789,
+      arrival_micros: -5,
+      bytes_since_last: 1024,
+      flags: 0,
+    });
+    const [raw] = new VideoParser().push(encoded);
+    expect(decode(raw.type, raw.body)).toEqual({
+      type: "report",
+      last_frame: 7,
+      capture_micros: 123456,
+      arrival_micros: 0,
+      bytes_since_last: 1024,
+      flags: 0,
+    });
+    expect(() =>
+      encode({ type: "report", last_frame: 1, capture_micros: Number.NaN, arrival_micros: 0, bytes_since_last: 0, flags: 0 }),
+    ).toThrow(VideoWireError);
+    expect(() => frame(3, new Uint8Array(MAX_MESSAGE_BYTES))).toThrow(VideoWireError);
+    expect(() => frame(256)).toThrow(VideoWireError);
+  });
 });

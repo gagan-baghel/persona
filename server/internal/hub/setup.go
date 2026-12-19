@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/update"
 )
 
 // `personad hub setup` (docs/assistant/onboarding.md 4.1, 5.5): one command that leaves a working hub on this machine. It writes
@@ -110,17 +111,18 @@ type setupEnv struct {
 	// l is the language setup prints in (setupLang); --json's detail and next are worded in it too.
 	l i18n.Lang
 
-	run      func(ctx context.Context, env []string, name string, args ...string) ([]byte, error)
-	runTTY   func(ctx context.Context, name string, args ...string) error // sudo: the password prompt needs the terminal
-	lookPath func(string) (string, error)
-	ask      func(question string) (yes, asked bool)
-	lanIPv4  func() string
-	portFree func(port int) bool
-	exe      func() (string, error)
-	pingDB   func(ctx context.Context, url string) error
-	doctor   func(ctx context.Context, dir string, outside bool, l i18n.Lang) []string
-	getenv   func(string) string
-	sleep    func(time.Duration)
+	run        func(ctx context.Context, env []string, name string, args ...string) ([]byte, error)
+	runTTY     func(ctx context.Context, name string, args ...string) error // sudo: the password prompt needs the terminal
+	lookPath   func(string) (string, error)
+	ask        func(question string) (yes, asked bool)
+	lanIPv4    func() string
+	portFree   func(port int) bool
+	exe        func() (string, error)
+	pingDB     func(ctx context.Context, url string) error
+	doctor     func(ctx context.Context, dir string, outside bool, l i18n.Lang) []string
+	getenv     func(string) string
+	sleep      func(time.Duration)
+	inspectPID func(pid int) (exe string, deleted bool, info os.FileInfo, ok bool)
 
 	isContainer func() bool
 	// restartHub: config changed what a running hub reads only at start, so service restarts it; restartWhy says what.
@@ -174,6 +176,7 @@ func newSetupEnv(out io.Writer, o setupOptions) (*setupEnv, error) {
 		doctor:      setupDoctor,
 		getenv:      identity.Getenv,
 		sleep:       time.Sleep,
+		inspectPID:  update.InspectLinuxProcessExe,
 		isContainer: inContainer,
 		builtinCode: func(ctx context.Context, cfg *Config) (string, error) {
 			code, _, err := builtinCode(ctx, cfg)

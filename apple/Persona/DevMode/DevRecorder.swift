@@ -310,6 +310,25 @@ nonisolated final class DevRecorder: DevProbe.Sink, @unchecked Sendable {
         if report.kind == "crash" { writer.sync { store.appendError(clean) } } else { writer.async { store.appendError(clean) } }
     }
 
+    /// A main-thread hang's sample or its end (`DevHangRecorder`, #28858), on the screen in front: handed to the writer at
+    /// once with what is buffered, not batched, since the system may kill the app before the hang ends. The writer's queue
+    /// never waits for the main thread.
+    func hang(_ kind: String, _ fields: [String: Any]) {
+        let now = clock()
+        guard let page: String = state.withLock({ $0.on ? $0.page : nil }) else { return }
+        var f = fields
+        f["page"] = page
+        let line = Self.line(now, kind, f)
+        let batch: [String] = state.withLock { s in
+            guard s.on else { return [] }
+            defer { s.buffer = [] }
+            return s.buffer + [line]
+        }
+        guard !batch.isEmpty else { return }
+        let store = store
+        writer.async { store.appendEvents(batch, at: now) }
+    }
+
     // MARK: Writing
 
     /// Writes what is buffered (the app is leaving).

@@ -1,7 +1,6 @@
 package shellcmd
 
 import (
-	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -42,25 +41,60 @@ func AliasDefs(words []string) []Def {
 // (Split); one it does not follow is skipped.
 func ClaudeAliases(src string) []Alias {
 	out := []Alias{}
-	for line := range strings.Lines(src) {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "alias ") {
+	for _, l := range Lines(src) {
+		t := strings.TrimSpace(l.Text)
+		if t == "" || strings.HasPrefix(t, "#") || (!strings.Contains(t, "alias") && !strings.Contains(t, "unalias")) {
 			continue
 		}
-		segs, ok := Split(line)
-		if !ok || len(segs) == 0 {
+		segs, ok := Split(l.Text)
+		if !ok {
 			continue
 		}
-		for _, d := range AliasDefs(segs[0].Words) { // `alias a=b; …`: the rest is another command
-			a, ok := ClaudeCommand(d.Value)
-			if !ok {
+		for _, seg := range segs {
+			words := seg.Words
+			if len(words) == 0 {
 				continue
 			}
-			a.Name = d.Name
-			out = append(slices.DeleteFunc(out, func(o Alias) bool { return o.Name == d.Name }), a)
+			if words[0] == "unalias" {
+				out = applyUnalias(out, words[1:])
+				continue
+			}
+			for _, d := range AliasDefs(words) {
+				out = slices.DeleteFunc(out, func(o Alias) bool { return o.Name == d.Name })
+				a, ok := ClaudeCommand(d.Value)
+				if !ok {
+					continue
+				}
+				a.Name = d.Name
+				out = append(out, a)
+			}
 		}
 	}
 	return out
+}
+
+func applyUnalias(out []Alias, args []string) []Alias {
+	flags := true
+	clearAll := false
+	var names []string
+	for _, a := range args {
+		if flags && a == "--" {
+			flags = false
+			continue
+		}
+		if flags && strings.HasPrefix(a, "-") && a != "-" {
+			if a == "-a" {
+				clearAll = true
+				continue
+			}
+			return out
+		}
+		names = append(names, a)
+	}
+	if clearAll {
+		return out[:0]
+	}
+	return slices.DeleteFunc(out, func(o Alias) bool { return slices.Contains(names, o.Name) })
 }
 
 // ClaudeCommand is an alias's value when one of its commands is claude (by path or not): the variables set in front
@@ -70,18 +104,43 @@ func ClaudeCommand(value string) (Alias, bool) {
 	if !ok {
 		return Alias{}, false
 	}
-	exported := map[string]string{}
+	vars := map[string]string{}
+	exported := map[string]bool{}
 	for _, seg := range segs {
 		cmd := seg.Words
-		if len(cmd) > 0 && cmd[0] == "export" {
+		switch {
+		case len(cmd) == 0:
+			continue
+		case cmd[0] == "export":
 			for _, w := range cmd[1:] {
 				if k, v, ok := strings.Cut(w, "="); ok && AssignRe.MatchString(w) {
-					exported[k] = v
+					vars[k], exported[k] = v, true
+				} else if !strings.Contains(w, "=") && AssignRe.MatchString(w+"=") {
+					exported[w] = true
 				}
 			}
 			continue
+		case cmd[0] == "unset":
+			if names, ok := unsetVarNames(cmd[1:]); ok {
+				for _, k := range names {
+					delete(vars, k)
+					delete(exported, k)
+				}
+			}
+			continue
+		case !slices.ContainsFunc(cmd, func(w string) bool { return !AssignRe.MatchString(w) }):
+			for _, w := range cmd {
+				k, v, _ := strings.Cut(w, "=")
+				vars[k] = v
+			}
+			continue
 		}
-		env := maps.Clone(exported)
+		env := map[string]string{}
+		for k := range exported {
+			if v, ok := vars[k]; ok {
+				env[k] = v
+			}
+		}
 		i, reset := CommandEnvironment(cmd, env)
 		if i < 0 || filepath.Base(cmd[i]) != "claude" {
 			continue
@@ -89,4 +148,23 @@ func ClaudeCommand(value string) (Alias, bool) {
 		return Alias{Env: env, ResetEnv: reset, Args: slices.Clone(cmd[i+1:])}, true
 	}
 	return Alias{}, false
+}
+
+func unsetVarNames(args []string) ([]string, bool) {
+	flags := true
+	var names []string
+	for _, a := range args {
+		if flags && a == "--" {
+			flags = false
+			continue
+		}
+		if flags && strings.HasPrefix(a, "-") && a != "-" {
+			if a == "-v" {
+				continue
+			}
+			return nil, false
+		}
+		names = append(names, a)
+	}
+	return names, true
 }

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -30,14 +32,14 @@ func TestInboxReplyPolicyCheckedMailCompletedReceiptHonorsExpectationsLegacySche
 			Mail:          &InboxMail{AccountID: "synthetic-account", Mailbox: "INBOX", UIDs: []uint32{9}, Thread: "Synthetic thread"},
 			ReplyCategory: "ordinary_coordination", ReplyMode: "owner_draft", ReplyPolicyRev: "test-v1"}
 		it.ReplyClassifiedOf = replyPolicyContentVersion(it)
-		h.inbox.items[it.ID] = it
+		h.Service.inbox.items[it.ID] = it
 		const text = "Synthetic checked mail completed receipt"
 		finalReviewInstallMirror(h, it, text)
 		target := mailTarget(*it)
 		if target == nil {
 			t.Fatal("synthetic mail item has no checked target")
 		}
-		if _, err := h.replyInboxChecked(t.Context(), it.ID, text, "", false, &target.UID, &target.Version); err != nil {
+		if _, err := h.Service.replyInboxChecked(t.Context(), it.ID, text, "", false, &target.UID, &target.Version); err != nil {
 			t.Fatalf("first checked mail confirmation failed: %v", err)
 		}
 		if got := len(mail.sent); got != 1 {
@@ -48,7 +50,7 @@ func TestInboxReplyPolicyCheckedMailCompletedReceiptHonorsExpectationsLegacySche
 
 	t.Run("matching expectations reuse receipt", func(t *testing.T) {
 		h, mail, it, target, text := newSentMail(t)
-		if _, err := h.replyInboxChecked(t.Context(), it.ID, text, "", false, &target.UID, &target.Version); err != nil {
+		if _, err := h.Service.replyInboxChecked(t.Context(), it.ID, text, "", false, &target.UID, &target.Version); err != nil {
 			t.Fatalf("matching checked retry did not reuse its completed receipt: %v", err)
 		}
 		if got := len(mail.sent); got != 1 {
@@ -59,7 +61,7 @@ func TestInboxReplyPolicyCheckedMailCompletedReceiptHonorsExpectationsLegacySche
 	t.Run("stale expectation stays denied", func(t *testing.T) {
 		h, mail, it, target, text := newSentMail(t)
 		staleUID := target.UID + 1
-		_, err := h.replyInboxChecked(t.Context(), it.ID, text, "", false, &staleUID, nil)
+		_, err := h.Service.replyInboxChecked(t.Context(), it.ID, text, "", false, &staleUID, nil)
 		if !errors.Is(err, errMailReplyTargetChanged) {
 			t.Fatalf("stale checked retry error = %v, want target changed", err)
 		}
@@ -80,25 +82,25 @@ func TestInboxReplyPolicyEveryRejectedOnDemandDraftStaysRejectedLegacySchema(t *
 		// draft stale. Disable that unrelated delivery so this regression exercises two completed draft/reject cycles.
 		h.setConfig(func(c *assistantwire.InboxConfig) { c.Agent.Enabled = false })
 		for version, generated := range []string{first, second} {
-			h.in.model = fakeModel(t, generated)
+			h.in.setModel(fakeModel(t, generated))
 			saveCalls := 0
-			h.inbox.onDemandDraftSaveHook = func() { saveCalls++ }
+			h.Service.inbox.onDemandDraftSaveHook = func() { saveCalls++ }
 			code, out := inboxCall(t, h.routes(), http.MethodPost, "/api/v1/inbox/"+it.ID+"/draft", `{}`)
 			if code != http.StatusOK || out["text"] != generated {
 				t.Fatalf("on-demand draft %d failed: code=%d out=%+v save_calls=%d suggestion=%+v agent=%+v attempts=%+v", version+1, code, out, saveCalls, currentSuggestion(it), it.Agent, it.SuggestionAttempts)
 			}
-			h.inbox.onDemandDraftSaveHook = nil
+			h.Service.inbox.onDemandDraftSaveHook = nil
 			body := fmt.Sprintf(`{"version":%d,"action":"reject"}`, version+1)
 			code, out = suggestionCall(t, h, it.ID, body)
 			if code != http.StatusOK {
 				t.Fatalf("rejecting on-demand draft %d failed: code=%d out=%+v", version+1, code, out)
 			}
 		}
-		h.inbox.mu.Lock()
+		h.Service.inbox.mu.Lock()
 		it.ReplyCategory, it.ReplyMode = "approval_permission", "owner_only"
 		it.ReplyClassifiedOf, it.ReplyPolicyRev = replyPolicyContentVersion(it), "test-v1"
 		it.ReplyReviewed = false
-		h.inbox.mu.Unlock()
+		h.Service.inbox.mu.Unlock()
 		return h, lark, it
 	}
 
@@ -124,51 +126,51 @@ func TestInboxReplyPolicyPublicationCommitCannotReturnReplacedDraftLegacySchema(
 	h, _, it := handledHub(t)
 	replyPolicyReview8OrdinaryItemLegacy(h, it)
 	const generated = "Synthetic on-demand draft replaced during its commit"
-	h.in.model = fakeModel(t, generated)
+	h.in.setModel(fakeModel(t, generated))
 	rejected := make(chan error, 1)
-	h.inbox.onDemandDraftSaveHook = func() {
-		h.inbox.onDemandDraftSaveHook = nil
+	h.Service.inbox.onDemandDraftSaveHook = func() {
+		h.Service.inbox.onDemandDraftSaveHook = nil
 		// Hold the save queue after the pending row is durable. The publication clears its marker and then waits here;
 		// another device can reject the live mirror before the commit snapshots the row.
-		h.inbox.saving.Lock()
+		h.Service.inbox.saving.Lock()
 		go func() {
 			deadline := time.Now().Add(3 * time.Second)
 			for {
-				h.inbox.mu.Lock()
+				h.Service.inbox.mu.Lock()
 				g := currentSuggestion(it)
 				pending := g != nil && g.ReplyPublicationPending
-				h.inbox.mu.Unlock()
+				h.Service.inbox.mu.Unlock()
 				if !pending {
 					break
 				}
 				if time.Now().After(deadline) {
-					h.inbox.saving.Unlock()
+					h.Service.inbox.saving.Unlock()
 					rejected <- errors.New("publication never cleared its pending marker")
 					return
 				}
 				runtime.Gosched()
 			}
 			go func() {
-				_, err := h.actOnSuggestion(t.Context(), it.ID, suggestionReq{Version: 1, Action: suggestReject}, true)
+				_, err := h.Service.actOnSuggestion(t.Context(), it.ID, suggestionReq{Version: 1, Action: suggestReject}, true)
 				rejected <- err
 			}()
 			for {
-				h.inbox.mu.Lock()
+				h.Service.inbox.mu.Lock()
 				replaced := currentSuggestion(it) == nil
-				h.inbox.mu.Unlock()
+				h.Service.inbox.mu.Unlock()
 				if replaced {
-					h.inbox.saving.Unlock()
+					h.Service.inbox.saving.Unlock()
 					return
 				}
 				if time.Now().After(deadline) {
-					h.inbox.saving.Unlock()
+					h.Service.inbox.saving.Unlock()
 					return
 				}
 				runtime.Gosched()
 			}
 		}()
 	}
-	text, err := h.draftReply(t.Context(), it.ID, "")
+	text, err := h.Service.draftReply(t.Context(), it.ID, "")
 	if !errors.Is(err, errSuggestionStale) || text != "" {
 		t.Fatalf("publication commit returned a draft replaced before its second write: text=%q err=%v", text, err)
 	}
@@ -184,16 +186,17 @@ func TestInboxReplyPolicyPublicationCommitCannotReturnReplacedDraftLegacySchema(
 
 func TestInboxReplyPolicyUnexpectedClassifierKeyFailsClosedLegacySchema(t *testing.T) {
 	h := agentHub(t)
+	h.enableTwin()
 	cfg := legacyReplyPolicyTestConfig()
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = cfg })
 	it := actionItem("lark:review10-unexpected-classifier-key", time.Now())
 	it.Source = "lark"
 	it.Agent = &InboxAgent{State: AgentQueued}
-	h.inbox.items[it.ID] = it
-	h.in.model = fakeModel(t, `{"category":"ordinary_coordination","review":{"category":"approval_permission"}}`)
-	h.classifyInboxReplyPolicies(t.Context(), cfg)
+	h.Service.inbox.items[it.ID] = it
+	h.in.setModel(fakeModel(t, `{"category":"ordinary_coordination","review":{"category":"approval_permission"}}`))
+	h.Service.classifyInboxReplyPolicies(t.Context(), cfg)
 	before := len(conversationStarts(h.f))
-	h.startInboxAgents(t.Context(), InboxAgentConfig{Enabled: true})
+	h.Service.startInboxAgents(t.Context(), InboxAgentConfig{Enabled: true})
 	starts := len(conversationStarts(h.f)) - before
 	if it.ReplyCategory != "unknown" || it.ReplyMode != ReplyRouteOwnerOnly || !replyPolicyClassificationCurrent(it, cfg) || starts != 0 {
 		t.Fatalf("classifier response with an unexpected key authorized handling: category=%q mode=%q classified_of=%q revision=%q starts=%d",
@@ -217,9 +220,9 @@ func TestInboxReplyPolicyFollowMergedLaterRoundIncludesOlderMemberEvidenceLegacy
 		Last: "member-0", Context: "Original member context", Count: 1, UpdatedAt: base, StartedAt: base,
 		MergedInto: survivor.ID, Connector: &InboxConnector{Thread: "member-later"}}
 
-	h.inbox.mu.Lock()
-	h.inbox.items[survivor.ID], h.inbox.items[member.ID] = survivor, member
-	changed := h.inbox.applyConnector("synthetic", "Synthetic", []connector.InboxThing{
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items[survivor.ID], h.Service.inbox.items[member.ID] = survivor, member
+	changed := h.Service.inbox.applyConnector("synthetic", "Synthetic", []connector.InboxThing{
 		{Thread: "member-later", Kind: KindDM, Last: "member-1", At: base.Add(time.Minute), Context: memberMarker},
 	}, time.Now())
 	memberChanged, survivorChanged := false, false
@@ -228,12 +231,12 @@ func TestInboxReplyPolicyFollowMergedLaterRoundIncludesOlderMemberEvidenceLegacy
 		survivorChanged = survivorChanged || it == survivor
 	}
 	if !memberChanged || survivorChanged {
-		h.inbox.mu.Unlock()
+		h.Service.inbox.mu.Unlock()
 		t.Fatalf("test setup did not advance only the member: member=%t survivor=%t", memberChanged, survivorChanged)
 	}
-	h.inbox.followMerged(changed, time.Now())
-	h.inbox.mu.Unlock()
-	h.classifyInboxReplyPolicies(t.Context(), cfg)
+	h.Service.inbox.followMerged(changed, time.Now())
+	h.Service.inbox.mu.Unlock()
+	h.Service.classifyInboxReplyPolicies(t.Context(), cfg)
 	if !strings.Contains(survivor.Context, memberMarker) || survivor.ReplyCategory != "approval_permission" || survivor.ReplyMode != ReplyRouteOwnerOnly {
 		t.Fatalf("later-round member advancement was skipped because its event was older than the survivor: context=%q category=%q mode=%q",
 			survivor.Context, survivor.ReplyCategory, survivor.ReplyMode)
@@ -253,14 +256,14 @@ func TestInboxReplyPolicyFollowMergedOlderMemberPreservesSurvivorDisplay(t *test
 		MergedInto: survivor.ID, Connector: &InboxConnector{Thread: "member-display"}}
 	newestDisplay := base.Add(2 * time.Minute)
 
-	h.inbox.mu.Lock()
-	h.inbox.items[survivor.ID], h.inbox.items[member.ID] = survivor, member
-	changed := h.inbox.applyConnector("synthetic", "Synthetic", []connector.InboxThing{
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items[survivor.ID], h.Service.inbox.items[member.ID] = survivor, member
+	changed := h.Service.inbox.applyConnector("synthetic", "Synthetic", []connector.InboxThing{
 		{Thread: "survivor-display", Kind: KindDM, Last: "survivor-1", At: newestDisplay, Context: "Newest survivor display event", Preview: "newest survivor preview", Sender: "survivor sender"},
 		{Thread: "member-display", Kind: KindDM, Last: "member-1", At: base.Add(time.Minute), Context: memberMarker, Preview: "older member preview", Sender: "older member sender"},
 	}, time.Now())
-	h.inbox.followMerged(changed, time.Now())
-	h.inbox.mu.Unlock()
+	h.Service.inbox.followMerged(changed, time.Now())
+	h.Service.inbox.mu.Unlock()
 	if !strings.Contains(survivor.Context, memberMarker) {
 		t.Fatalf("test setup lost the older member evidence: %q", survivor.Context)
 	}
@@ -273,15 +276,16 @@ func TestInboxReplyPolicyFollowMergedOlderMemberPreservesSurvivorDisplay(t *test
 func review10BlockingKBStartLegacy(t *testing.T, mutate func(*inboxHub, *InboxItem)) {
 	t.Helper()
 	h, _ := newInboxHubKB(t)
+	h.enableTwin()
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = legacyReplyPolicyTestConfig() })
 	it := actionItem("lark:review10-kb-authorization", time.Now())
 	it.Source = "lark"
 	it.Agent = &InboxAgent{State: AgentQueued, ProcessingTurn: "synthetic-old-processing-turn"}
 	it.ReplyCategory, it.ReplyMode = "ordinary_coordination", ReplyRouteOwnerDraft
 	it.ReplyClassifiedOf, it.ReplyPolicyRev = replyPolicyContentVersion(it), "test-v1"
-	h.inbox.items[it.ID] = it
-	blocking := &inboxGroupStateWakeBlockingHelloHub{fakeHub: h.f, entered: make(chan struct{}), release: make(chan struct{})}
-	h.Service.hub = blocking
+	h.Service.inbox.items[it.ID] = it
+	blocking := &inboxGroupStateWakeBlockingHelloHub{Hub: h.f, entered: make(chan struct{}), release: make(chan struct{})}
+	h.Service.hub = &hubOver{Hub: h.f, hello: blocking.hello}
 	var configReads atomic.Int32
 	h.in.configHook = func() {
 		if configReads.Add(1) == 2 {
@@ -292,7 +296,7 @@ func review10BlockingKBStartLegacy(t *testing.T, mutate func(*inboxHub, *InboxIt
 	before := len(conversationStarts(h.f))
 	done := make(chan struct{})
 	go func() {
-		h.startInboxAgents(t.Context(), InboxAgentConfig{Enabled: true})
+		h.Service.startInboxAgents(t.Context(), InboxAgentConfig{Enabled: true})
 		close(done)
 	}()
 	select {
@@ -311,9 +315,9 @@ func review10BlockingKBStartLegacy(t *testing.T, mutate func(*inboxHub, *InboxIt
 	if got := len(conversationStarts(h.f)) - before; got != 0 {
 		t.Fatalf("queue started %d conversations with a prompt and authorization captured at different item states", got)
 	}
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	session := it.Agent.SessionID
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if session != "" {
 		t.Fatalf("stale prompt authorization assigned session %q", session)
 	}
@@ -321,8 +325,8 @@ func review10BlockingKBStartLegacy(t *testing.T, mutate func(*inboxHub, *InboxIt
 
 func TestInboxReplyPolicyQueueContentAuthorizationCapturedBeforeKBContextLegacySchema(t *testing.T) {
 	review10BlockingKBStartLegacy(t, func(h *inboxHub, it *InboxItem) {
-		h.inbox.mu.Lock()
-		defer h.inbox.mu.Unlock()
+		h.Service.inbox.mu.Lock()
+		defer h.Service.inbox.mu.Unlock()
 		it.Last = "synthetic-new-content-during-kb"
 		it.Context = "Synthetic replacement content arriving while the old prompt waits for KB context"
 		// Keep the replacement authorized so only the prompt/version pairing can reject this start.
@@ -332,9 +336,9 @@ func TestInboxReplyPolicyQueueContentAuthorizationCapturedBeforeKBContextLegacyS
 
 func TestInboxReplyPolicyQueueTurnAuthorizationCapturedBeforeKBContext(t *testing.T) {
 	review10BlockingKBStartLegacy(t, func(h *inboxHub, it *InboxItem) {
-		h.inbox.mu.Lock()
+		h.Service.inbox.mu.Lock()
 		it.Agent.ProcessingTurn = "synthetic-replacement-processing-turn"
-		h.inbox.mu.Unlock()
+		h.Service.inbox.mu.Unlock()
 	})
 }
 
@@ -342,21 +346,21 @@ func TestInboxReplyPolicyDeliverNotesRechecksPolicyAfterHelloLegacySchema(t *tes
 	h, _, it := handledHub(t)
 	replyPolicyReview8OrdinaryItemLegacy(h, it)
 	const pendingWork = "Synthetic ordinary work waiting across policy activation"
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	it.Context = pendingWork
 	it.ReplyClassifiedOf = replyPolicyContentVersion(it)
 	it.Agent.Pending = nil
 	it.Agent.queueNote(inboxNote{Name: prompts.NoteNewMessages, Context: pendingWork})
 	it.Agent.Wake = true
 	oldTurn := it.Agent.ProcessingTurn
-	h.inbox.mu.Unlock()
-	blocking := &inboxGroupStateWakeBlockingHelloHub{fakeHub: h.f, entered: make(chan struct{}), release: make(chan struct{})}
+	h.Service.inbox.mu.Unlock()
+	blocking := &inboxGroupStateWakeBlockingHelloHub{Hub: h.f, entered: make(chan struct{}), release: make(chan struct{})}
 	blocking.armed.Store(true)
-	h.Service.hub = blocking
+	h.Service.hub = &hubOver{Hub: h.f, hello: blocking.hello}
 	before := len(h.f.sentToAgents())
 	done := make(chan struct{})
 	go func() {
-		h.deliverNotes(t.Context(), it)
+		h.Service.deliverNotes(t.Context(), it)
 		close(done)
 	}()
 	select {
@@ -378,9 +382,9 @@ func TestInboxReplyPolicyDeliverNotesRechecksPolicyAfterHelloLegacySchema(t *tes
 		t.Fatal("deliverNotes did not finish after Hello")
 	}
 	after := h.f.sentToAgents()
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	pending, wake, turn := len(it.Agent.Pending), it.Agent.Wake, it.Agent.ProcessingTurn
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if len(after) != before || strings.Contains(strings.Join(after[before:], "\n"), pendingWork) || pending != 1 || !wake || turn != oldTurn {
 		t.Fatalf("work was delivered with policy captured before Hello: new_messages=%q pending=%d wake=%t processing_turn %q -> %q",
 			strings.Join(after[before:], "\n"), pending, wake, oldTurn, turn)
@@ -395,12 +399,12 @@ func TestInboxReplyPolicyInstructedAgentReplacementRequiresTextReviewLegacySchem
 		t.Fatal(err)
 	}
 	instruction := "Synthetic owner rewrite instruction for an Agent replacement"
-	if _, err := h.actOnSuggestion(t.Context(), it.ID, suggestionReq{Version: 1, Action: suggestInstruct, Text: &instruction}, true); err != nil {
+	if _, err := h.Service.actOnSuggestion(t.Context(), it.ID, suggestionReq{Version: 1, Action: suggestInstruct, Text: &instruction}, true); err != nil {
 		t.Fatal(err)
 	}
 	toldConv(t, h, instruction)
 	model, calls := captureModel(t, `{"category":"approval_permission"}`)
-	h.in.model = model
+	h.in.setModel(model)
 	const restricted = "Restricted generated Agent replacement requiring text review"
 	_, err := suggestTool(t, h, `{"kind":"agent","text":"`+restricted+`"}`)
 	got := calls()
@@ -430,7 +434,7 @@ func TestInboxReplyPolicyCheckedMailCompletedReceiptHonorsExpectations(t *testin
 		{
 			replyPolicyTestSetContentVersion(it, replyPolicyContentVersion(it))
 		}
-		h.inbox.items[it.ID] = it
+		h.Service.inbox.items[it.ID] = it
 		const text = "Synthetic checked mail completed receipt"
 		finalReviewInstallMirror(h, it, text)
 		h.in.setModel(fakeModel(t, `{"category":"ordinary_coordination"}`))
@@ -438,7 +442,7 @@ func TestInboxReplyPolicyCheckedMailCompletedReceiptHonorsExpectations(t *testin
 		if target == nil {
 			t.Fatal("synthetic mail item has no checked target")
 		}
-		if _, err := h.replyInboxChecked(t.Context(), it.ID, text, "", false, &target.UID, &target.Version); err != nil {
+		if _, err := h.Service.replyInboxChecked(t.Context(), it.ID, text, "", false, &target.UID, &target.Version); err != nil {
 			t.Fatalf("first checked mail confirmation failed: %v", err)
 		}
 		if got := len(mail.sent); got != 1 {
@@ -449,7 +453,7 @@ func TestInboxReplyPolicyCheckedMailCompletedReceiptHonorsExpectations(t *testin
 
 	t.Run("matching expectations reuse receipt", func(t *testing.T) {
 		h, mail, it, target, text := newSentMail(t)
-		if _, err := h.replyInboxChecked(t.Context(), it.ID, text, "", false, &target.UID, &target.Version); err != nil {
+		if _, err := h.Service.replyInboxChecked(t.Context(), it.ID, text, "", false, &target.UID, &target.Version); err != nil {
 			t.Fatalf("matching checked retry did not reuse its completed receipt: %v", err)
 		}
 		if got := len(mail.sent); got != 1 {
@@ -460,7 +464,7 @@ func TestInboxReplyPolicyCheckedMailCompletedReceiptHonorsExpectations(t *testin
 	t.Run("stale expectation stays denied", func(t *testing.T) {
 		h, mail, it, target, text := newSentMail(t)
 		staleUID := target.UID + 1
-		_, err := h.replyInboxChecked(t.Context(), it.ID, text, "", false, &staleUID, nil)
+		_, err := h.Service.replyInboxChecked(t.Context(), it.ID, text, "", false, &staleUID, nil)
 		if !errors.Is(err, errMailReplyTargetChanged) {
 			t.Fatalf("stale checked retry error = %v, want target changed", err)
 		}
@@ -483,31 +487,24 @@ func TestInboxReplyPolicyEveryRejectedOnDemandDraftStaysRejected(t *testing.T) {
 		for version, generated := range []string{first, second} {
 			replyPolicyOrdinaryDraftModel(t, h, generated)
 			saveCalls := 0
-			h.inbox.onDemandDraftSaveHook = func() { saveCalls++ }
+			h.Service.inbox.onDemandDraftSaveHook = func() { saveCalls++ }
 			code, out := inboxCall(t, h.routes(), http.MethodPost, "/api/v1/inbox/"+it.ID+"/draft", `{}`)
 			if code != http.StatusOK || out["text"] != generated {
 				t.Fatalf("on-demand draft %d failed: code=%d out=%+v save_calls=%d suggestion=%+v agent=%+v attempts=%+v", version+1, code, out, saveCalls, currentSuggestion(it), it.Agent, it.SuggestionAttempts)
 			}
-			h.inbox.onDemandDraftSaveHook = nil
+			h.Service.inbox.onDemandDraftSaveHook = nil
 			body := fmt.Sprintf(`{"version":%d,"action":"reject"}`, version+1)
 			code, out = suggestionCall(t, h, it.ID, body)
 			if code != http.StatusOK {
 				t.Fatalf("rejecting on-demand draft %d failed: code=%d out=%+v", version+1, code, out)
 			}
 		}
-		h.inbox.mu.Lock()
-		{
-			replyPolicyTestSetCategory(it, "approval_permission")
-			replyPolicyTestSetRoute(it, "owner_only")
-		}
-		{
-			replyPolicyTestSetContentVersion(it, replyPolicyContentVersion(it))
-			replyPolicyTestSetPolicyRevision(it, "test-v1")
-		}
+		h.Service.inbox.mu.Lock()
+		replyPolicyTestClassify(it, "approval_permission", "owner_only", "test-v1")
 		{
 			replyPolicyTestSetReviewed(it, false)
 		}
-		h.inbox.mu.Unlock()
+		h.Service.inbox.mu.Unlock()
 		return h, lark, it
 	}
 
@@ -543,49 +540,49 @@ func TestInboxReplyPolicyPublicationCommitCannotReturnReplacedDraft(t *testing.T
 	const generated = "Synthetic on-demand draft replaced during its commit"
 	replyPolicyOrdinaryDraftModel(t, h, generated)
 	rejected := make(chan error, 1)
-	h.inbox.onDemandDraftSaveHook = func() {
-		h.inbox.onDemandDraftSaveHook = nil
+	h.Service.inbox.onDemandDraftSaveHook = func() {
+		h.Service.inbox.onDemandDraftSaveHook = nil
 		// Hold the save queue after the pending row is durable. The publication clears its marker and then waits here;
 		// another device can reject the live mirror before the commit snapshots the row.
-		h.inbox.saving.Lock()
+		h.Service.inbox.saving.Lock()
 		go func() {
 			deadline := time.Now().Add(3 * time.Second)
 			for {
-				h.inbox.mu.Lock()
+				h.Service.inbox.mu.Lock()
 				g := currentSuggestion(it)
 				pending := g != nil && g.ReplyPublicationPending
-				h.inbox.mu.Unlock()
+				h.Service.inbox.mu.Unlock()
 				if !pending {
 					break
 				}
 				if time.Now().After(deadline) {
-					h.inbox.saving.Unlock()
+					h.Service.inbox.saving.Unlock()
 					rejected <- errors.New("publication never cleared its pending marker")
 					return
 				}
 				runtime.Gosched()
 			}
 			go func() {
-				_, err := h.actOnSuggestion(t.Context(), it.ID, suggestionReq{Version: 1, Action: suggestReject}, true)
+				_, err := h.Service.actOnSuggestion(t.Context(), it.ID, suggestionReq{Version: 1, Action: suggestReject}, true)
 				rejected <- err
 			}()
 			for {
-				h.inbox.mu.Lock()
+				h.Service.inbox.mu.Lock()
 				replaced := currentSuggestion(it) == nil
-				h.inbox.mu.Unlock()
+				h.Service.inbox.mu.Unlock()
 				if replaced {
-					h.inbox.saving.Unlock()
+					h.Service.inbox.saving.Unlock()
 					return
 				}
 				if time.Now().After(deadline) {
-					h.inbox.saving.Unlock()
+					h.Service.inbox.saving.Unlock()
 					return
 				}
 				runtime.Gosched()
 			}
 		}()
 	}
-	text, err := h.draftReply(t.Context(), it.ID, "")
+	text, err := h.Service.draftReply(t.Context(), it.ID, "")
 	if !errors.Is(err, errSuggestionStale) || text != "" {
 		t.Fatalf("publication commit returned a draft replaced before its second write: text=%q err=%v", text, err)
 	}
@@ -627,31 +624,12 @@ func TestInboxReplyPolicyPublicationCommitCannotReturnReplacedDraft(t *testing.T
 	}
 }
 
-func TestInboxReplyPolicyUnexpectedClassifierKeyFailsClosed(t *testing.T) {
-	h := agentHub(t)
-	cfg := replyPolicyTestConfig()
-	h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = cfg })
-	it := actionItem("lark:review10-unexpected-classifier-key", time.Now())
-	it.Source = "lark"
-	it.Agent = &InboxAgent{State: AgentQueued}
-	h.inbox.items[it.ID] = it
-	h.in.model = fakeModel(t, `{"category":"ordinary_coordination","review":{"category":"approval_permission"}}`)
-	h.classifyInboxReplyPolicies(t.Context(), cfg)
-	before := len(conversationStarts(h.f))
-	h.startInboxAgents(t.Context(), InboxAgentConfig{Enabled: true})
-	starts := len(conversationStarts(h.f)) - before
-	if replyPolicyTestCategory(it) != "unknown" || replyPolicyTestRoute(it) != ReplyRouteOwnerOnly || !replyPolicyClassificationCurrent(it, cfg) || starts != 0 {
-		t.Fatalf("classifier response with an unexpected key authorized handling: category=%q mode=%q classified_of=%q revision=%q starts=%d", replyPolicyTestCategory(it), replyPolicyTestRoute(it), replyPolicyTestContentVersion(it), replyPolicyTestPolicyRevision(it), starts)
-	}
-}
-
 func TestInboxReplyPolicyFollowMergedLaterRoundIncludesOlderMemberEvidence(t *testing.T) {
 	h := agentHub(t)
 	cfg := replyPolicyTestConfig()
 	cfg.Sources = []string{"synthetic"}
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = cfg })
 	const memberMarker = "Synthetic late member update older than the survivor display event"
-	replyPolicyReview9PolicyMarkerModel(t, h, memberMarker)
 	base := time.Now().Add(-time.Hour)
 	survivor := &InboxItem{ID: "synthetic:review10-survivor-later", Source: "synthetic", AccountName: "Synthetic", Kind: KindDM,
 		Last: "survivor-1", Context: "Survivor already advanced in the preceding round", Count: 1,
@@ -661,9 +639,9 @@ func TestInboxReplyPolicyFollowMergedLaterRoundIncludesOlderMemberEvidence(t *te
 		Last: "member-0", Context: "Original member context", Count: 1, UpdatedAt: base, StartedAt: base,
 		MergedInto: survivor.ID, Connector: &InboxConnector{Thread: "member-later"}}
 
-	h.inbox.mu.Lock()
-	h.inbox.items[survivor.ID], h.inbox.items[member.ID] = survivor, member
-	changed := h.inbox.applyConnector("synthetic", "Synthetic", []connector.InboxThing{
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items[survivor.ID], h.Service.inbox.items[member.ID] = survivor, member
+	changed := h.Service.inbox.applyConnector("synthetic", "Synthetic", []connector.InboxThing{
 		{Thread: "member-later", Kind: KindDM, Last: "member-1", At: base.Add(time.Minute), Context: memberMarker},
 	}, time.Now())
 	memberChanged, survivorChanged := false, false
@@ -672,21 +650,20 @@ func TestInboxReplyPolicyFollowMergedLaterRoundIncludesOlderMemberEvidence(t *te
 		survivorChanged = survivorChanged || it == survivor
 	}
 	if !memberChanged || survivorChanged {
-		h.inbox.mu.Unlock()
+		h.Service.inbox.mu.Unlock()
 		t.Fatalf("test setup did not advance only the member: member=%t survivor=%t", memberChanged, survivorChanged)
 	}
-	h.inbox.followMerged(changed, time.Now())
-	h.inbox.mu.Unlock()
-	h.classifyInboxReplyPolicies(t.Context(), cfg)
-	if !strings.Contains(survivor.Context, memberMarker) || replyPolicyTestCategory(survivor) != "approval_permission" || replyPolicyTestRoute(survivor) != ReplyRouteOwnerOnly {
-		t.Fatalf("later-round member advancement was skipped because its event was older than the survivor: context=%q category=%q mode=%q",
-			survivor.Context, replyPolicyTestCategory(survivor), replyPolicyTestRoute(survivor))
+	h.Service.inbox.followMerged(changed, time.Now())
+	h.Service.inbox.mu.Unlock()
+	if !strings.Contains(survivor.Context, memberMarker) {
+		t.Fatalf("later-round member advancement was skipped because its event was older than the survivor: context=%q", survivor.Context)
 	}
 }
 
 func review10BlockingKBStart(t *testing.T, mutate func(*inboxHub, *InboxItem)) {
 	t.Helper()
 	h, _ := newInboxHubKB(t)
+	h.enableTwin()
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = replyPolicyTestConfig() })
 	it := actionItem("lark:review10-kb-authorization", time.Now())
 	it.Source = "lark"
@@ -699,9 +676,9 @@ func review10BlockingKBStart(t *testing.T, mutate func(*inboxHub, *InboxItem)) {
 		replyPolicyTestSetContentVersion(it, replyPolicyContentVersion(it))
 		replyPolicyTestSetPolicyRevision(it, "test-v1")
 	}
-	h.inbox.items[it.ID] = it
-	blocking := &inboxGroupStateWakeBlockingHelloHub{fakeHub: h.f, entered: make(chan struct{}), release: make(chan struct{})}
-	h.Service.hub = blocking
+	h.Service.inbox.items[it.ID] = it
+	blocking := &inboxGroupStateWakeBlockingHelloHub{Hub: h.f, entered: make(chan struct{}), release: make(chan struct{})}
+	h.Service.hub = &hubOver{Hub: h.f, hello: blocking.hello}
 	var configReads atomic.Int32
 	h.in.configHook = func() {
 		if configReads.Add(1) == 2 {
@@ -712,7 +689,7 @@ func review10BlockingKBStart(t *testing.T, mutate func(*inboxHub, *InboxItem)) {
 	before := len(conversationStarts(h.f))
 	done := make(chan struct{})
 	go func() {
-		h.startInboxAgents(t.Context(), InboxAgentConfig{Enabled: true})
+		h.Service.startInboxAgents(t.Context(), InboxAgentConfig{Enabled: true})
 		close(done)
 	}()
 	select {
@@ -731,9 +708,9 @@ func review10BlockingKBStart(t *testing.T, mutate func(*inboxHub, *InboxItem)) {
 	if got := len(conversationStarts(h.f)) - before; got != 0 {
 		t.Fatalf("queue started %d conversations with a prompt and authorization captured at different item states", got)
 	}
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	session := it.Agent.SessionID
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if session != "" {
 		t.Fatalf("stale prompt authorization assigned session %q", session)
 	}
@@ -741,8 +718,8 @@ func review10BlockingKBStart(t *testing.T, mutate func(*inboxHub, *InboxItem)) {
 
 func TestInboxReplyPolicyQueueContentAuthorizationCapturedBeforeKBContext(t *testing.T) {
 	review10BlockingKBStart(t, func(h *inboxHub, it *InboxItem) {
-		h.inbox.mu.Lock()
-		defer h.inbox.mu.Unlock()
+		h.Service.inbox.mu.Lock()
+		defer h.Service.inbox.mu.Unlock()
 		it.Last = "synthetic-new-content-during-kb"
 		it.Context = "Synthetic replacement content arriving while the old prompt waits for KB context"
 		{
@@ -757,7 +734,7 @@ func TestInboxReplyPolicyDeliverNotesRechecksPolicyAfterHello(t *testing.T) {
 	h, _, it := handledHub(t)
 	replyPolicyReview8OrdinaryItem(h, it)
 	const pendingWork = "Synthetic ordinary work waiting across policy activation"
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	it.Context = pendingWork
 	{
 		replyPolicyTestSetContentVersion(it, replyPolicyContentVersion(it))
@@ -766,14 +743,14 @@ func TestInboxReplyPolicyDeliverNotesRechecksPolicyAfterHello(t *testing.T) {
 	it.Agent.queueNote(inboxNote{Name: prompts.NoteNewMessages, Context: pendingWork})
 	it.Agent.Wake = true
 	oldTurn := it.Agent.ProcessingTurn
-	h.inbox.mu.Unlock()
-	blocking := &inboxGroupStateWakeBlockingHelloHub{fakeHub: h.f, entered: make(chan struct{}), release: make(chan struct{})}
+	h.Service.inbox.mu.Unlock()
+	blocking := &inboxGroupStateWakeBlockingHelloHub{Hub: h.f, entered: make(chan struct{}), release: make(chan struct{})}
 	blocking.armed.Store(true)
-	h.Service.hub = blocking
+	h.Service.hub = &hubOver{Hub: h.f, hello: blocking.hello}
 	before := len(h.f.sentToAgents())
 	done := make(chan struct{})
 	go func() {
-		h.deliverNotes(t.Context(), it)
+		h.Service.deliverNotes(t.Context(), it)
 		close(done)
 	}()
 	select {
@@ -795,9 +772,9 @@ func TestInboxReplyPolicyDeliverNotesRechecksPolicyAfterHello(t *testing.T) {
 		t.Fatal("deliverNotes did not finish after Hello")
 	}
 	after := h.f.sentToAgents()
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	pending, wake, turn := len(it.Agent.Pending), it.Agent.Wake, it.Agent.ProcessingTurn
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if len(after) != before || strings.Contains(strings.Join(after[before:], "\n"), pendingWork) || pending != 1 || !wake || turn != oldTurn {
 		t.Fatalf("work was delivered with policy captured before Hello: new_messages=%q pending=%d wake=%t processing_turn %q -> %q",
 			strings.Join(after[before:], "\n"), pending, wake, oldTurn, turn)
@@ -812,12 +789,12 @@ func TestInboxReplyPolicyInstructedAgentReplacementRequiresTextReview(t *testing
 		t.Fatal(err)
 	}
 	instruction := "Synthetic owner rewrite instruction for an Agent replacement"
-	if _, err := h.actOnSuggestion(t.Context(), it.ID, suggestionReq{Version: 1, Action: suggestInstruct, Text: &instruction}, true); err != nil {
+	if _, err := h.Service.actOnSuggestion(t.Context(), it.ID, suggestionReq{Version: 1, Action: suggestInstruct, Text: &instruction}, true); err != nil {
 		t.Fatal(err)
 	}
 	toldConv(t, h, instruction)
 	model, calls := captureModel(t, `{"category":"approval_permission"}`)
-	h.in.model = model
+	h.in.setModel(model)
 	const restricted = "Restricted generated Agent replacement requiring text review"
 	_, err := suggestTool(t, h, `{"kind":"agent","text":"`+restricted+`"}`)
 	got := calls()

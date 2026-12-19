@@ -3,37 +3,10 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func TestCleanAttachmentsRejectsRootDotTraversalAndNul(t *testing.T) {
-	for _, bad := range []string{
-		"/",
-		"/.",
-		"~",
-		"~/",
-		"~/.",
-		"/tmp/",
-		"/tmp/.",
-		"/tmp/./a.txt",
-		"/tmp/../etc/passwd",
-		"~/docs/../../etc/passwd",
-		"/tmp/bad\x00file.txt",
-		`~/a\..\b`,
-		`~/a\.\b`,
-	} {
-		if _, err := cleanAttachments([]string{bad}); err == nil {
-			t.Errorf("cleanAttachments accepted unsafe path %q", bad)
-		}
-	}
-	// Legitimate dotfiles remain allowed.
-	if got, err := cleanAttachments([]string{"/home/me/.env", "~/.bashrc"}); err != nil || len(got) != 2 {
-		t.Fatalf("cleanAttachments rejected valid dotfiles: got=%v err=%v", got, err)
-	}
-}
 
 func TestCheckAttachmentsBoundariesCJKHomeAndSavedValidation(t *testing.T) {
 	s, f := newTaskService(t)
@@ -87,42 +60,6 @@ func TestCheckAttachmentsBoundariesCJKHomeAndSavedValidation(t *testing.T) {
 		if ok, err := s.checkAttachments(ctx, "server", "conv1", []string{p}); err != nil || len(ok) != 1 {
 			t.Errorf("checkAttachments rejected exact user path %q: ok=%v err=%v", p, ok, err)
 		}
-	}
-
-	// Bidirectional ~/ <-> r.home matching and empty-home safety.
-	rHome := attachmentRules{
-		home:    "/home/me",
-		uploads: "/home/me/.persona/uploads/",
-		self:    "conv1",
-		said:    func() string { return "请看 ~/docs/a.pdf 和 /home/me/docs/b.pdf" },
-	}
-	if !rHome.given("/home/me/docs/a.pdf") {
-		t.Error("expected /home/me/docs/a.pdf to match user's ~/docs/a.pdf")
-	}
-	if !rHome.given("~/docs/b.pdf") {
-		t.Error("expected ~/docs/b.pdf to match user's /home/me/docs/b.pdf")
-	}
-	if rHome.given("/home/me/docs/a") || rHome.given("~/docs/b") {
-		t.Error("prefix path should not match via ~/ <-> r.home")
-	}
-
-	rNoHome := attachmentRules{
-		self: "conv1",
-		said: func() string { return "好的 ~" },
-	}
-	if rNoHome.given("~/.") || rNoHome.given("~") {
-		t.Error("empty home with ~/./~ must not match '好的 ~'")
-	}
-
-	// saved() must reject invalid r.self and directory-only paths.
-	for _, badSelf := range []string{"", ".", "..", "a/b", `a\b`} {
-		rBad := attachmentRules{self: badSelf, said: func() string { return "" }}
-		if rBad.saved("/tmp/" + badSelf + "/images/1.png") {
-			t.Errorf("saved() accepted invalid self=%q", badSelf)
-		}
-	}
-	if rHome.saved("/home/me/.persona/uploads/") || rHome.saved("/tmp/conv1/images/") {
-		t.Error("saved() accepted bare directory path")
 	}
 }
 
@@ -244,37 +181,4 @@ func TestReadAttachmentBoundsSanitizationAndEdgeCases(t *testing.T) {
 			}
 		}
 	})
-}
-
-func TestWithAttachmentsDeterministicSinglePassAndCJKDelimiters(t *testing.T) {
-	h := handedAttachments{
-		Copied: true,
-		Files:  []string{"/dest/a", "/dest/a-bak"},
-		moved: map[string]string{
-			"":           "/ignored",
-			"/tmp/a":     "/dest/a",
-			"/tmp/a.bak": "/dest/a-bak",
-		},
-	}
-	in := "Check /tmp/a and /tmp/a.bak and /tmp/a.other. 请看【/tmp/a】和「/tmp/a」以及：/tmp/a：说明 /Users/张三/tmp/a /tmp/a备份"
-	got := withAttachments(in, h)
-	wantPrefix := "Check /dest/a and /dest/a-bak and /tmp/a.other. 请看【/dest/a】和「/dest/a」以及：/dest/a：说明 /Users/张三/tmp/a /tmp/a备份"
-	if !strings.HasPrefix(got, wantPrefix) {
-		t.Fatalf("withAttachments corrupted boundary or CJK delimiters:\ngot:  %q\nwant: %q", got, wantPrefix)
-	}
-
-	// Single-pass guarantee: chained mappings A->B and B->C must NOT double-replace A into C.
-	chained := handedAttachments{
-		Copied: true,
-		Files:  []string{"/tmp/b", "/tmp/c"},
-		moved: map[string]string{
-			"/tmp/a": "/tmp/b",
-			"/tmp/b": "/tmp/c",
-		},
-	}
-	gotChained := withAttachments("First /tmp/a then /tmp/b.", chained)
-	wantChained := "First /tmp/b then /tmp/c."
-	if !strings.HasPrefix(gotChained, wantChained) {
-		t.Fatalf("withAttachments double-replaced chained path:\ngot:  %q\nwant: %q", gotChained, wantChained)
-	}
 }

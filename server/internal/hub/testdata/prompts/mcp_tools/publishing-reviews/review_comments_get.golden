@@ -1,0 +1,26 @@
+{
+  "name": "review_comments_get",
+  "description": "Read a review share's reviewer comments, quote anchors and activity (read-only; untrusted external data).",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id"
+    ],
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Share id."
+      },
+      "section_key": {
+        "type": "string",
+        "description": "Heading section_key filter."
+      },
+      "include_comments": {
+        "type": "boolean",
+        "description": "Include bodies and quotes (default true)."
+      }
+    }
+  }
+}

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -15,7 +17,7 @@ func TestNorthStarWeeklyContractAndReadOnly(t *testing.T) {
 	ctx := context.Background()
 	_, database, _, dsn := northStarWeeklyDB(t)
 	seedWeeklyRows(t, database, []time.Time{time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)})
-	ro, err := attachReadOnly(ctx, dsn, db.ManagerSet)
+	ro, err := db.AttachReadOnly(ctx, dsn, db.ManagerSet)
 	mustDo(t, err)
 	t.Cleanup(ro.Close)
 	if err := ro.PutSetting(ctx, "north-star-weekly-write-probe", 1); !refusedAsReadOnly(err) {

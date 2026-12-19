@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_park_watch_title">命令监控</string>
+    <string name="assistant_park_watch_auto_approve">所有未禁止的监控命令免审批</string>
+    <string name="assistant_park_watch_auto_approve_caption">默认关闭。未禁止的监控命令无需审核卡；读取凭据、破坏性或提权操作、重定向和 shell 管道仍会被拒绝。对新建和恢复的监控都生效。</string>
+</resources>

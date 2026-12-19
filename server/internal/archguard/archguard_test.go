@@ -15,6 +15,32 @@ const (
 	guardDoc   = `see docs/server/architecture.md "Contract packages"`
 )
 
+// Keep RULE and its counts on one line for merge_assistant_root.py. The domain
+// and Assistant rules already carry a specific fix and a working example.
+func guardDiagnostic(test, finding, fix string) string {
+	if rule, advice, ok := strings.Cut(finding, ". FIX "); ok {
+		finding, _, _ = strings.Cut(rule, ". WHY ")
+		fix = advice
+	}
+	name, _, _ := strings.Cut(test, "/")
+	return "Violated: " + finding + "\nFix: " + fix + ". Never raise baselines." +
+		"\nVerify: cd server && CI_BASE_SHA=origin/main go test -count=1 ./internal/archguard -run '^" + name + "$'"
+}
+
+func TestGuardDiagnostic(t *testing.T) {
+	rule := assistantRootMessage(assistantRootKeys[0], "internal/assistant gained example.go")
+	got := guardDiagnostic("TestAssistantRootOnlyShrinks", rule, "")
+	if !strings.HasPrefix(got, "Violated: RULE assistant-root-files internal/assistant gained example.go\nFix: ") ||
+		!strings.Contains(got, "internal/assistant/<component>") ||
+		!strings.HasSuffix(got, "Never raise baselines.\nVerify: cd server && CI_BASE_SHA=origin/main go test -count=1 ./internal/archguard -run '^TestAssistantRootOnlyShrinks$'") {
+		t.Error(got)
+	}
+	got = guardDiagnostic("TestRootPackageSizeOnlyShrinks/hub", "internal/hub grew", "Move the handler")
+	if !strings.Contains(got, "Fix: Move the handler.") || !strings.HasSuffix(got, "'^TestRootPackageSizeOnlyShrinks$'") {
+		t.Error(got)
+	}
+}
+
 // readList reads a testdata list: one entry per line, `#` starts a comment, blank lines skipped.
 func readList(t *testing.T, name string) []string {
 	t.Helper()
@@ -26,11 +52,7 @@ func readList(t *testing.T, name string) []string {
 	var out []string
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
-		line := sc.Text()
-		if i := strings.Index(line, "#"); i >= 0 {
-			line = line[:i]
-		}
-		if line = strings.Join(strings.Fields(line), " "); line != "" {
+		if line := listLine(sc.Text()); line != "" {
 			out = append(out, line)
 		}
 	}
@@ -38,6 +60,35 @@ func readList(t *testing.T, name string) []string {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// listLines reads a list's text as readList reads its file.
+func listLines(text string) []string {
+	var out []string
+	for _, raw := range strings.Split(text, "\n") {
+		if line := listLine(raw); line != "" {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func testdataAtBase(t *testing.T, base, name string) (string, bool) {
+	t.Helper()
+	if base == "" {
+		return "", false
+	}
+	path := "server/internal/archguard/testdata/" + name
+	text, found := gitBlobs(t, base, []string{path})[path]
+	return text, found
+}
+
+// listLine is a list's line without its comment, its fields joined by one space; "" when nothing is left.
+func listLine(line string) string {
+	if i := strings.Index(line, "#"); i >= 0 {
+		line = line[:i]
+	}
+	return strings.Join(strings.Fields(line), " ")
 }
 
 // goList runs go list with a template over packages (paths under the module) and returns its lines.
@@ -108,9 +159,11 @@ func TestContractsArePure(t *testing.T) {
 
 // The parts and the packages they are made of (their roots; everything those import counts too).
 var (
-	hubPart     = []string{"internal/hub", "internal/hubedge"}
-	managerPart = []string{"internal/assistant", "internal/devices", "internal/extmgr", "internal/manager"}
-	nodePart    = []string{"internal/node"}
+	hubPart          = []string{"internal/hub", "internal/hubedge"}
+	managerPart      = []string{"internal/assistant", "internal/devices", "internal/extmgr", "internal/manager"}
+	executionDomains = []string{"internal/agentexec", "internal/sessionexec", "internal/hooks", "internal/execpolicy"}
+	localExecutors   = []string{"internal/taskworkspace/local", "internal/preview/local", "internal/machineops/local"}
+	nodePart         = slices.Concat([]string{"internal/node"}, executionDomains, localExecutors)
 )
 
 // The parts import each other only through the contract packages: the hub imports no manager or node package, a
@@ -124,8 +177,10 @@ func TestPartsStayApart(t *testing.T) {
 	}{
 		{"hub", hubPart, append(slices.Clone(managerPart), nodePart...),
 			"the hub only relays: move the code into the manager and reach it over the bus (assistantwire, devicewire, extwire)"},
-		{"manager", managerPart, hubPart,
-			"a manager reaches the hub only over the bus: use the contract packages (assistantwire, devicewire, extwire) instead"},
+		{"manager", managerPart, slices.Concat(hubPart, localExecutors),
+			"use the shared contracts and send local operations to the node through the hub"},
+		{"contracts", []string{"internal/taskworkspace", "internal/preview"}, nodePart,
+			"keep shared workspace and frame contracts independent of local execution"},
 		{"node", nodePart, append(slices.Clone(hubPart), managerPart...),
 			"the node talks to its manager only through the node protocol (proto, nodeproto, devicewire): use those types instead"},
 	}
@@ -133,9 +188,14 @@ func TestPartsStayApart(t *testing.T) {
 	used := map[string]bool{}
 	for _, r := range rules {
 		for _, root := range r.roots {
-			for _, dep := range goList(t, "{{.ImportPath}}", true, root) {
+			// Include adapters even before the composition root wires them in.
+			pattern := root
+			if slices.Contains(executionDomains, root) {
+				pattern += "/..."
+			}
+			for _, dep := range goList(t, "{{.ImportPath}}", true, pattern) {
 				rel, ok := strings.CutPrefix(dep, modulePath)
-				if !ok || slices.ContainsFunc(r.roots, func(own string) bool { return under(rel, own) }) {
+				if !ok {
 					continue
 				}
 				for _, f := range r.forbidden {

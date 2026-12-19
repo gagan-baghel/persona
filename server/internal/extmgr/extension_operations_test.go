@@ -182,12 +182,12 @@ func TestExtensionOperations(t *testing.T) {
 	var refuse atomic.Bool
 	refuse.Store(true)
 	was := h.extensions.reg.CanEnable
-	h.extensions.reg.CanEnable = func(ctx context.Context, source string, m *extension.Manifest) error {
+	h.extensions.reg.CanEnable = func(ctx context.Context, rec extension.Record, m *extension.Manifest) error {
 		if refuse.Load() {
 			return errors.New("not now")
 		}
 		if was != nil {
-			return was(ctx, source, m)
+			return was(ctx, rec, m)
 		}
 		return nil
 	}

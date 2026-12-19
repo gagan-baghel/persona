@@ -48,33 +48,44 @@ func (n *Node) resumeModelOf(launcher, cwd, settings, configDir string) (string,
 	if indexOf(p.Args, "-m", "--model") >= 0 || slices.ContainsFunc(p.Args, func(a string) bool { return strings.HasPrefix(a, "--model=") }) {
 		return "", true
 	}
-	env := make(map[string]any, len(p.Shell)+len(p.Env))
-	for _, vars := range []map[string]string{p.Shell, p.Env} {
-		for k, v := range vars {
-			env[k] = v
-		}
-	}
 	configDir = proto.ExpandHome(configDir, n.home)
 	if settings == "" {
 		settings = settingsArg(p.Args)
 	}
-	// Highest first: what the administrator sets, then --settings, then the project's, then the user's.
+	// Highest first: administrator drop-ins (last alphabetical file wins) then managed settings,
+	// then --settings, then the project's local and shared settings, then the user's.
 	var files []string
-	files = append(files, claudeManagedSettings...)
 	for _, d := range claudeManagedSettingsDirs {
 		if ents, err := os.ReadDir(d); err == nil {
+			var dropIns []string
 			for _, e := range ents {
-				if strings.HasSuffix(e.Name(), ".json") {
-					files = append(files, filepath.Join(d, e.Name()))
+				if name := e.Name(); !e.IsDir() && strings.HasSuffix(name, ".json") && !strings.HasPrefix(name, ".") {
+					dropIns = append(dropIns, filepath.Join(d, name))
 				}
 			}
+			slices.Sort(dropIns)
+			slices.Reverse(dropIns)
+			files = append(files, dropIns...)
 		}
 	}
+	files = append(files, claudeManagedSettings...)
 	if settings != "" {
 		files = append(files, settings)
 	}
-	files = append(files, filepath.Join(cwd, ".claude", "settings.local.json"), filepath.Join(cwd, ".claude", "settings.json"),
-		filepath.Join(configDir, "settings.json"))
+	if cwd != "" {
+		files = append(files, filepath.Join(cwd, ".claude", "settings.local.json"), filepath.Join(cwd, ".claude", "settings.json"))
+	}
+	if configDir != "" {
+		files = append(files, filepath.Join(configDir, "settings.json"))
+	}
+	// Resolve env highest-precedence first so settings env (and explicit empty overrides) beat
+	// lower settings layers, launcher exports (p.Env), and inherited shell vars (excluding p.Unset).
+	env := make(map[string]string, len(p.Shell)+len(p.Env))
+	setEnv := func(k, v string) {
+		if _, set := env[k]; !set {
+			env[k] = v
+		}
+	}
 	model := ""
 	for _, f := range files {
 		s, err := readLauncherSettings(f, cwd, n.home)
@@ -82,16 +93,26 @@ func (n *Node) resumeModelOf(launcher, cwd, settings, configDir string) (string,
 			continue
 		}
 		if senv, ok := s["env"].(map[string]any); ok {
-			for k, v := range senv {
-				env[k] = v
+			for k, raw := range senv {
+				if v, ok := raw.(string); ok {
+					setEnv(k, v)
+				}
 			}
 		}
 		if m, ok := s["model"].(string); ok && model == "" {
 			model = strings.TrimSpace(m)
 		}
 	}
+	for k, v := range p.Env {
+		setEnv(k, v)
+	}
+	for k, v := range p.Shell {
+		if !slices.Contains(p.Unset, k) {
+			setEnv(k, v)
+		}
+	}
 	for _, k := range claudeModelVars {
-		if v, _ := env[k].(string); v != "" {
+		if env[k] != "" {
 			return "", true
 		}
 	}

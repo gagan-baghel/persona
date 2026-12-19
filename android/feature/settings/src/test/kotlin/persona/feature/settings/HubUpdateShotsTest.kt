@@ -18,7 +18,9 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -34,6 +36,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.Machine
 import persona.core.contracts.api.*
+import persona.core.contracts.generated.HubUpgradeClient
+import persona.core.contracts.generated.HubUpgradeEpoch
+import persona.core.contracts.generated.HubUpgradeRisk
+import persona.core.contracts.generated.HubUpgradeStatus
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PhIcons
 import java.io.File
@@ -75,7 +81,9 @@ class HubUpdateShotsTest {
 
     private fun capture(name: String) {
         rule.waitForIdle()
-        val bitmap = rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap()
+        val dialogOpen = rule.onAllNodes(isDialog()).fetchSemanticsNodes().isNotEmpty()
+        val target = if (dialogOpen) rule.onAllNodes(isDialog()).onLast() else rule.onNodeWithTag("shot")
+        val bitmap = target.captureToImage().asAndroidBitmap()
         val background = bitmap.getPixel(1, 1)
         var other = 0
         for (y in 0 until bitmap.height step 7) for (x in 0 until bitmap.width step 7) if (bitmap.getPixel(x, y) != background) other++
@@ -154,5 +162,106 @@ class HubUpdateShotsTest {
         rule.onNode(hasText("自动更新 Hub") and hasClickAction()).performClick()
         rule.waitForIdle()
         assertEquals("settings auto=false", calls.last())
+    }
+
+    @Test fun rendersTwoTierCompatConfirmationDialogAndHardBlockInLightAndDark() {
+        val clients = listOf(
+            HubUpgradeClient(name = "备用平板", platform = "ios", version = "0.15.0", online = false, lastSeen = ago(60 * 24 * 40), collapsed = true),
+            HubUpgradeClient(name = "家里的 Mac", platform = "macos", version = "0.16.0", online = false, lastSeen = ago(60 * 24), collapsed = false),
+            HubUpgradeClient(name = "我的手机", platform = "android", version = "0.16.0", online = true, collapsed = false),
+        )
+        val pausedCompat = release.copy(
+            auto = true,
+            confirmClientCompat = "confirm-token-xyz",
+            latest = release.latest!!.copy(held = null),
+            upgrade = HubUpgradeStatus(
+                epoch = HubUpgradeEpoch("11111111111111111111111111111111"),
+                revision = 2,
+                risk = HubUpgradeRisk.ClientCompatWarning,
+                newlyIncompatibleCount = 2,
+                previouslyIncompatibleCount = 1,
+                affectedClients = clients,
+            ),
+        )
+        val hardBlocked = release.copy(
+            canUpdate = false,
+            error = "数据库代际校验未通过，无法安装。",
+            upgrade = HubUpgradeStatus(
+                epoch = HubUpgradeEpoch("11111111111111111111111111111111"),
+                revision = 3,
+                risk = HubUpgradeRisk.HardBlock,
+            ),
+        )
+        val calls = mutableListOf<String>()
+        var failWith409 = true
+        val api = object : HubUpdates {
+            override suspend fun status() = pausedCompat
+            override suspend fun check() = pausedCompat
+            override suspend fun start(now: Boolean): HubUpdateStatus {
+                calls += "start now=$now"
+                if (failWith409) throw HubUpdateConflictException(pausedCompat)
+                return waiting
+            }
+            override suspend fun start(now: Boolean, confirmClientCompat: String?): HubUpdateStatus {
+                calls += "start now=$now confirm=$confirmClientCompat"
+                return waiting
+            }
+            override suspend fun settings(auto: Boolean?, noticeSeen: Boolean?) = pausedCompat
+            override suspend fun history() = emptyList<HubUpdateRecord>()
+        }
+
+        var dark by mutableStateOf(false)
+        var showHardBlock by mutableStateOf(false)
+        rule.setContent {
+            PersonaTheme(darkTheme = dark, reduceMotion = true, style = AppStyle.Glass) {
+                Box(Modifier.testTag("shot").width(400.dp).height(1500.dp).background(PersonaTheme.palette.background)) {
+                    if (showHardBlock) {
+                        HubUpdateContent(HubUpdateState(hardBlocked), machines, {}, {}, null)
+                    } else {
+                        HubUpdatePage(api, machines, onBack = {})
+                    }
+                }
+            }
+        }
+        rule.waitForIdle()
+        // Auto-update paused banner and primary affected devices show; long-offline device is folded by default.
+        rule.onNodeWithText("我的手机 · Android").assertIsDisplayed()
+        rule.onNodeWithText("家里的 Mac · macOS").assertIsDisplayed()
+        rule.onNodeWithText("备用平板 · iOS").assertDoesNotExist()
+        capture("hub-update-compat-paused-light")
+        dark = true
+        capture("hub-update-compat-paused-dark")
+
+        // Expanding long-offline reveals it.
+        dark = false
+        rule.onNodeWithTag("hub-update-long-offline-toggle").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("备用平板 · iOS").assertIsDisplayed()
+
+        // Tapping "Update hub" hits 409 and opens the two-action confirmation dialog.
+        rule.onNode(hasText("更新 Hub") and hasClickAction()).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("升级后，以下设备需要更新 App").assertIsDisplayed()
+        rule.onNode(hasText("先更新 App") and hasClickAction()).assertIsDisplayed()
+        rule.onNode(hasText("仍要升级 Hub") and hasClickAction()).assertIsDisplayed()
+        capture("hub-update-compat-dialog-light")
+        dark = true
+        capture("hub-update-compat-dialog-dark")
+
+        // Confirming "仍要升级 Hub" sends confirm_client_compat and transitions into waiting_idle.
+        dark = false
+        rule.onNode(hasText("仍要升级 Hub") and hasClickAction()).performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("start now=false", "start now=false confirm=confirm-token-xyz"), calls)
+        rule.onNodeWithText("等 2 个在忙的结束").assertIsDisplayed()
+
+        // Hard block displays error and provides NO update button.
+        showHardBlock = true
+        rule.waitForIdle()
+        rule.onNodeWithText("数据库代际校验未通过，无法安装。").assertIsDisplayed()
+        rule.onNode(hasText("更新 Hub") and hasClickAction()).assertDoesNotExist()
+        capture("hub-update-hard-block-light")
+        dark = true
+        capture("hub-update-hard-block-dark")
     }
 }

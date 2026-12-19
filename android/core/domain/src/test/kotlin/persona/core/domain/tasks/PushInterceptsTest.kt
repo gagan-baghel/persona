@@ -88,4 +88,28 @@ class PushInterceptsTest {
         assertEquals(2, groups.p1.map { it.id }.toSet().size)
         assertTrue(groups.p1[1].id.endsWith("#1"))
     }
+
+    @Test fun parsesOffsetTimestampsAndMapsAllServerReasonKinds() {
+        val groups = heldPushGroups(
+            listOf(
+                record("2026-11-14T11:30:00+08:00", reason = "attn_fragment_batch", title = "Offset +08"),
+                record("2026-11-14T03:45:00.123456789+00:00", level = "P2", reason = "attn_quiet_held", title = "Nanos"),
+            ),
+            shanghai,
+        )
+        assertEquals(listOf("Offset +08"), groups.p1.map { it.summaries.single() })
+        assertEquals(listOf("Nanos"), groups.p2.map { it.summaries.single() })
+
+        assertEquals(HeldPushReasonKind.Briefing, heldPushReasonKind("ln_p1_held"))
+        assertEquals(HeldPushReasonKind.Silent, heldPushReasonKind("ln_p2_silent"))
+        assertEquals(HeldPushReasonKind.Dedup12h, heldPushReasonKind("ln_dedup_12h"))
+        assertEquals(HeldPushReasonKind.FragmentBatch, heldPushReasonKind("attn_fragment_batch"))
+        assertEquals(HeldPushReasonKind.ImmersiveHeld, heldPushReasonKind("attn_immersive_held"))
+        assertEquals(HeldPushReasonKind.QuietHeld, heldPushReasonKind("attn_quiet_held"))
+        assertEquals(HeldPushReasonKind.DeepDeferred, heldPushReasonKind("attn_deep_deferred"))
+        assertEquals(HeldPushReasonKind.DecisionGateNotOwnerAction, heldPushReasonKind("decision_gate_not_owner_action"))
+        assertEquals(HeldPushReasonKind.DecisionGateQuoteUnverified, heldPushReasonKind("decision_gate_quote_unverified"))
+        assertEquals(HeldPushReasonKind.DecisionGateQuoteUsed, heldPushReasonKind("decision_gate_quote_used"))
+        assertEquals(HeldPushReasonKind.Briefing, heldPushReasonKind("unknown_future_reason"))
+    }
 }

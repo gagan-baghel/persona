@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -6,7 +8,11 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
 
 // poolRoutingFleet is two online computers that both run Claude Code and Codex, and the shared channel gw.
@@ -15,10 +21,12 @@ func poolRoutingFleet(t *testing.T) (*Service, http.Handler) {
 	s, f, _ := modelService(t)
 	ctx := context.Background()
 	f.devices = []Device{
-		{ID: "m1", Name: "box-1", Online: true, Home: "/home/u1"},
-		{ID: "m2", Name: "box-2", Online: true, Home: "/home/u2"},
+		{ID: "m1", Name: "box-1", Online: true, Reachable: true, Home: "/home/u1"},
+		{ID: "m2", Name: "box-2", Online: true, Reachable: true, Home: "/home/u2"},
 	}
-	if err := s.store().PutSetting(ctx, launchersZshrcKey, map[string][]proto.Launcher{
+	f.sessions["m1"] = nil
+	f.sessions["m2"] = nil
+	if err := s.store().PutSetting(ctx, models.LaunchersZshrcKey, map[string][]proto.Launcher{
 		"m1": {{Name: "claude", Agent: "claude"}, {Name: "codex", Agent: "codex"}},
 		"m2": {{Name: "claude", Agent: "claude"}, {Name: "codex", Agent: "codex"}},
 	}); err != nil {
@@ -135,6 +143,106 @@ func TestApplyTaskPoolStaysInsideThePool(t *testing.T) {
 	}
 	if readonly.Permission != "" || *readonly.CallerPermission != "" {
 		t.Errorf("a read-only task took the pool's mode: %q / %q", readonly.Permission, *readonly.CallerPermission)
+	}
+}
+
+type cloneRepoTestStore struct {
+	Store
+	sets map[string]repository.TaskSet
+}
+
+func (c cloneRepoTestStore) TodoRepositories(_ context.Context, id string) (repository.TaskSet, error) {
+	return c.sets[id], nil
+}
+func (c cloneRepoTestStore) CreateTodoWithRepositories(context.Context, db.TodoRow, repository.CreateBindings) error {
+	return nil
+}
+func (c cloneRepoTestStore) SetTodoRepositories(context.Context, string, repository.SetInput) (repository.TaskSet, error) {
+	return repository.TaskSet{}, nil
+}
+func (c cloneRepoTestStore) SetTodoRepositoryLinks(context.Context, string, string, repository.LinksInput) (repository.TaskSet, error) {
+	return repository.TaskSet{}, nil
+}
+
+func TestApplyTaskPoolClonesOnPlacementConflictOrFails(t *testing.T) {
+	needsPoolsModule(t)
+	s, f, _ := modelService(t)
+	ctx := context.Background()
+	f.devices = []Device{
+		{ID: "m1", Name: "box-1", Online: true, Reachable: true, Home: "/home/u1"},
+		{ID: "m2", Name: "box-2", Online: true, Reachable: true, Home: "/home/u2"},
+	}
+	f.sessions["m1"] = nil
+	f.sessions["m2"] = nil
+	if err := s.store().PutSetting(ctx, models.LaunchersZshrcKey, map[string][]proto.Launcher{
+		"m1": {{Name: "claude", Agent: "claude"}, {Name: "codex", Agent: "codex"}},
+		"m2": {{Name: "claude", Agent: "claude"}, {Name: "codex", Agent: "codex"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, raw := launcherCall(t, s, "PUT", "/api/v1/execution/channels/gw", testChannel); code != 200 {
+		t.Fatalf("seed channel: %d %s", code, raw)
+	}
+	if code, raw := launcherCall(t, s, "PUT", "/api/v1/execution/pools/only-m1", `{
+		"member_mode":"explicit","machines":["m1"],
+		"spec":{"runtime":"codex","channel":"gw","model":"m1"}}`); code != 200 {
+		t.Fatalf("save pool: %d %s", code, raw)
+	}
+
+	repoID := repository.Identity{Provider: "github", Path: "example/app", CanonicalURL: "https://github.com/example/app"}
+	if err := s.store().PutSetting(ctx, repositoriesKey, repositoryDocument{
+		Revision: 1,
+		Repositories: []RepositoryBinding{{
+			ID:       "repo_app",
+			Identity: repoID,
+			CloneURL: "https://github.com/example/app.git",
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wrappedStore := cloneRepoTestStore{
+		Store: s.store(),
+		sets: map[string]repository.TaskSet{
+			"todo_clone": {
+				TodoID: "todo_clone",
+				Repositories: []repository.TaskRepository{{
+					RepoID:        "repo_app",
+					BindingOrigin: "explicit",
+					SourceSnapshot: repository.SourceSnapshot{
+						Identity: repoID,
+						CloneURL: "https://github.com/example/app.git",
+					},
+				}},
+			},
+		},
+	}
+	s.setStore(func() Store { return wrappedStore })
+
+	if f.nodes == nil {
+		f.nodes = map[string]nodeAnswer{}
+	}
+	// 1. Without node-prepared workspace support on m1, a placement conflict fails closed.
+	f.nodes["task.workspace.capabilities"] = func(string, json.RawMessage) (any, error) {
+		return taskworkspace.Capabilities{}, nil
+	}
+	cannotClone := PlanTask{Pool: "only-m1", Machine: "m2", TodoID: "todo_clone", Cwd: "/home/u2/app"}
+	if err := s.applyTaskPool(ctx, &cannotClone); err == nil {
+		t.Fatal("expected pool placement conflict without node workspace support to fail closed")
+	}
+
+	// 2. When m1 supports node-prepared workspaces, the conflict resolves onto m1 with workspace.mode = "new".
+	f.nodes["task.workspace.capabilities"] = func(machine string, _ json.RawMessage) (any, error) {
+		if machine == "m1" {
+			return taskworkspace.Capabilities{Capability: taskworkspace.Capability, LocalGit: true, Start: true}, nil
+		}
+		return taskworkspace.Capabilities{}, nil
+	}
+	canClone := PlanTask{Pool: "only-m1", Machine: "m2", TodoID: "todo_clone", Cwd: "/home/u2/app"}
+	if err := s.applyTaskPool(ctx, &canClone); err != nil {
+		t.Fatalf("applyTaskPool with cloneable repo: %v", err)
+	}
+	if canClone.Machine != "m1" || canClone.Workspace == nil || canClone.Workspace.Mode != workspaceNew {
+		t.Fatalf("expected resolution onto m1 with workspace.mode=new, got machine=%q workspace=%+v", canClone.Machine, canClone.Workspace)
 	}
 }
 

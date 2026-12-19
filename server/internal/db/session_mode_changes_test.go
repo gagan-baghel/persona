@@ -44,3 +44,20 @@ func TestSessionModeChanges(t *testing.T) {
 		t.Fatalf("latest two = %+v, %v", latest, err)
 	}
 }
+
+func TestRuntimeObservedModeChange(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	c := SessionModeChange{MachineID: "mac", SessionID: "s1", Kind: ModeChangeRuntimeObserved,
+		From: "bypassPermissions", To: "acceptEdits", Reason: "mode_drift"}
+	if err := d.AddSessionModeChange(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.SessionModeChanges(ctx, "mac", "s1", 1)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("observed change = %+v, %v", got, err)
+	}
+	if got[0].Kind != ModeChangeRuntimeObserved || got[0].From != c.From || got[0].To != c.To ||
+		got[0].Reason != c.Reason || got[0].ActorKind != "" {
+		t.Fatalf("observed change = %+v", got[0])
+	}
+}

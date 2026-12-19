@@ -12,6 +12,7 @@ import PersonaWire
 /// bar where its own would be; the Mac keeps the bar's.
 /// The callers keep their own state: the chat's drafts, SendSafety and uploads stay in `Composer`.
 struct PromptComposer: View {
+    @Environment(AppModel.self) private var model
     var placeholder: String
     @Binding var text: String
     @Binding var selection: TextSelection?
@@ -22,6 +23,7 @@ struct PromptComposer: View {
     /// Set while the agent works.
     var stop: (() -> Void)?
     var attach: [PromptSource]
+    var offersRoles = false
     /// Built when the @ menu opens (it reads the chat), not on every keystroke.
     var mentions: () -> [PromptSource] = { [] }
     var commands: [PromptCommand] = []
@@ -42,10 +44,13 @@ struct PromptComposer: View {
     /// The new assistant's one-shot control request; other prompt composers leave both of these nil.
     var dictationRequest: DictationRequest? = nil
     var takeDictation: ((DictationRequest) -> Bool)? = nil
+    /// Attaches an image pasted from the inline clipboard placeholder prompt.
+    var pasteImage: ((UIImage) -> Void)? = nil
     var send: () -> Void
 
     @State private var bar = PromptBarModel(selectedModelID: "")
     @State private var mentionRows: [PromptSource] = []
+    @State private var roleRows: [PromptSource] = []
     @State private var dictation = Dictation()
 
     /// `PromptBar`'s control side, and how far its controls sit in from its edges (its composer's padding): where it
@@ -56,6 +61,15 @@ struct PromptComposer: View {
     /// The bar would show its stop: the agent works and there is nothing to send. Ours stands in send's place.
     private var stopping: Bool {
         stop != nil && !hasAttachments && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var mentionQuery: String? {
+        guard bar.token?.kind == .mention else { return nil }
+        return bar.token?.query
+    }
+
+    private var roles: [String: ModelRole] {
+        offersRoles && mentionQuery != nil ? model.modelRoles.catalog?.roles ?? [:] : [:]
     }
 
     var body: some View {
@@ -87,17 +101,32 @@ struct PromptComposer: View {
                     .padding(.horizontal, Theme.Space.m)
                     .padding(.top, Theme.Space.m)
             }
-            PromptBar(model: bar, sources: mentionRows, commands: commands, models: models, placeholder: placeholder,
-                      options: o, onSend: { _ in if !disabled { stopDictation(); commitTyped(); send() } })
-                #if os(iOS)
-                // Return Key Sends (#8178): as the bar's send, which empties the draft after; not while its @ or / list is up.
-                .returnSends(text: $text, canSend: !disabled && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasAttachments),
-                             paused: bar.token != nil || bar.isSourceMenuOpen || bar.isModelMenuOpen) {
-                    stopDictation(); commitTyped(); send(); text = ""
-                }
-                #endif
-                .mask { SendCutout(cut: stopping, control: Self.control, inset: Self.barInset).fill(style: FillStyle(eoFill: true)) }
-                .overlay(alignment: .bottomTrailing) { sharedButtons }
+            PromptComposerPasteHost(
+                placeholder: placeholder,
+                focused: focused.wrappedValue && text.isEmpty && !bar.isListening,
+                pasteText: { pasted in
+                    text = text.isEmpty ? pasted : text + pasted
+                    selection = TextSelection(insertionPoint: text.endIndex)
+                    focused.wrappedValue = true
+                },
+                pasteImage: pasteImage
+            ) { effectivePlaceholder in
+                PromptBar(model: bar, sources: (offersRoles ? roleRows : []) + mentionRows, commands: commands, models: models, placeholder: effectivePlaceholder,
+                          options: o, onSend: { _ in if !disabled { stopDictation(); commitTyped(); send() } })
+                    #if os(iOS)
+                    // Return Key Sends (#8178): as the bar's send, which empties the draft after; not while its @ or / list is up.
+                    .returnSends(text: $text, canSend: !disabled && (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasAttachments),
+                                 paused: bar.token != nil || bar.isSourceMenuOpen || bar.isModelMenuOpen) {
+                        stopDictation()
+                        commitTyped()
+                        send()
+                        selection = nil
+                        text = ""
+                    }
+                    #endif
+                    .mask { SendCutout(cut: stopping, control: Self.control, inset: Self.barInset).fill(style: FillStyle(eoFill: true)) }
+                    .overlay(alignment: .bottomTrailing) { sharedButtons }
+            }
         }
             // The glass goes behind the bar, not around it: on iOS 27 a view with a glass effect takes no taps outside
             // its shape, and the bar's menus hang above it (#1005).
@@ -111,6 +140,12 @@ struct PromptComposer: View {
                 pickModel(id)
             }
             .onChange(of: bar.token?.kind == .mention) { _, open in if open { mentionRows = mentions() } }
+            .onChange(of: mentionQuery) { _, _ in rebuildRoles() }
+            .onChange(of: roles) { _, _ in rebuildRoles() }
+            .task(id: offersRoles && mentionQuery != nil ? AssistantSettingsRequestScope(model) : nil) {
+                guard offersRoles, mentionQuery != nil else { return }
+                await model.modelRoles.load()
+            }
             .onChange(of: dictation.isListening) { _, on in bar.isListening = on }
             .onDisappear { stopDictation() }
             #if os(iOS)
@@ -123,6 +158,15 @@ struct PromptComposer: View {
             #if DEBUG
             .task { await debugMenu() }
             #endif
+    }
+
+    private func rebuildRoles() {
+        guard let mentionQuery else { roleRows = []; return }
+        roleRows = MentionRows.roles(roles, query: mentionQuery).compactMap { row in
+            guard case .role(let handle) = row.kind else { return nil }
+            return PromptSource(id: row.id, name: row.name, detail: row.detail, icon: .symbol(Theme.Icon.mention),
+                                insert: "@\(handle) ")
+        }
     }
 
     /// The shell composer's mic and stop, where the bar draws its send: the stop's circle in send's corner (the same gap
@@ -199,8 +243,9 @@ enum PromptItems {
 
     /// Persona' quick messages under short "/" words (picking one types its message, sent with send), then Claude
     /// Code's own commands.
-    static func commands(clear: Bool, loop: Bool = false, permissions: Bool = false) -> [PromptCommand] {
-        var out = SlashCommand.commands(loop: loop).map { PromptCommand($0.word, detail: $0.detail, insert: $0.text) }
+    static func commands(clear: Bool, loop: Bool = false, permissions: Bool = false, includeMaintenance: Bool = true) -> [PromptCommand] {
+        var out = SlashCommand.commands(loop: loop, includeMaintenance: includeMaintenance)
+            .map { PromptCommand($0.word, detail: $0.detail, insert: $0.text) }
         // Persona's own (#6513): the composer opens the mode list for it (`onCommand`), nothing is typed or sent.
         if permissions { out.append(PromptCommand(SessionModes.permissionsCommand, detail: String(localized: "Switch permission mode"))) }
         if clear { out.append(PromptCommand("/clear", detail: String(localized: "Clear context and start a new session"))) }
@@ -348,6 +393,13 @@ enum PromptItems {
 }
 
 /// Voice to text for the composer's mic: what is heard goes into the draft as it comes; a second tap ends it.
+///
+/// When the hub can transcribe dictation (`HubDictationWire.available`: a speech service such as an OpenAI-compatible
+/// Whisper server or Volcengine is set up and ready), the same microphone also streams to it (`HubDictationSession`),
+/// which hears Chinese and English mixed in one sentence where the device's recognizer hears only one language
+/// (`DictationLanguage`). The device's recognizer always runs too: its words are shown until the hub has some, and kept
+/// whenever the hub is not set up, cannot be reached, fails or takes too long (`HubDictationChoice`), so dictation never
+/// waits on the hub for longer than `HubDictationSession.finalWait`.
 @Observable
 final class Dictation {
     private(set) var isListening = false
@@ -381,6 +433,26 @@ final class Dictation {
     @ObservationIgnored private var finishing = false
     @ObservationIgnored private var gotFinal = false
     @ObservationIgnored private var audioLease: AudioSessionBroker.Lease?
+    /// The hub's socket for a new dictation, nil while dictation stays on the device (`liveHubSocket`); tests hand in
+    /// their own.
+    @ObservationIgnored var hubSocket: () -> VoiceSocket? = { Dictation.liveHubSocket() }
+    /// This run's dictation on the hub, if any.
+    @ObservationIgnored private var hub: HubDictationSession?
+    /// What the device's recognizer heard in this run, and whether it has ended (its time limit, an error).
+    @ObservationIgnored private var deviceHeard = ""
+    @ObservationIgnored private var deviceEnded = false
+
+    /// This run's words are on their way from the hub: `finish` waits for them (at most `HubDictationSession.finalWait`).
+    var finishesOnHub: Bool { hub?.isWorking == true }
+
+    /// The hub's dictation socket on the hub-level group's client, when the hub says dictation goes to it now.
+    static func liveHubSocket() -> VoiceSocket? {
+        let model = AppModel.shared
+        guard let config = model.assistantConfig,
+              HubDictationWire.available(mode: config.dictationTranscriptionMode, ready: config.dictationTranscriptionReady),
+              let api = model.api else { return nil }
+        return HubVoiceSocket(request: HubDictationEndpoint.request(api), session: api.session)
+    }
 
     /// A recognizer for the language the owner speaks (`DictationLanguage`): their choice, else the language of `hints`
     /// (the draft and their recent messages in this chat), else the last sure choice, else the interface language.
@@ -473,9 +545,12 @@ final class Dictation {
         let engine = AVAudioEngine()
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        Self.tap(engine.inputNode, into: request, meter: meter)
+        let hub = makeHub()
+        let pump = hub.flatMap { HubDictationPump(input: engine.inputNode.outputFormat(forBus: 0), uplink: $0.uplink) }
+        Self.tap(engine.inputNode, into: request, meter: meter, pump: pump)
         engine.prepare()
         do { try engine.start() } catch {
+            self.hub = nil
             engine.inputNode.removeTap(onBus: 0)
             if callGate() == nil { try? AudioSessionBroker.shared.setActive(false, options: .notifyOthersOnDeactivation) }
             RecordingMicrophone.shared.release(microphoneOwner)
@@ -487,19 +562,49 @@ final class Dictation {
         audioLease = AudioSessionBroker.shared.acquire(id: "core.dictation", kind: .meetingRecording)
         isListening = true
         listeningRun = UUID(); let run = listeningRun
+        if pump != nil { hub?.open() } else { self.hub = nil } // no audio for the hub: the device's words alone
         task = Self.recognize(recognizer, request) { [weak self] heard, done in
             Task { @MainActor in
                 guard let self, self.listeningRun == run else { return }
                 if let heard {
-                    self.heard = heard
-                    self.update?(heard)
+                    self.deviceHeard = heard
+                    self.publish()
                 }
                 if done {
-                    if self.finishing { self.gotFinal = true } else { self.stop() }
+                    self.deviceEnded = true
+                    if self.finishing { self.gotFinal = true } else if !self.finishesOnHub { self.stop() }
                 }
             }
         }
         return nil
+    }
+
+    /// A new run's state, and its dictation on the hub when the hub takes it now (not yet opened).
+    private func makeHub() -> HubDictationSession? {
+        deviceHeard = ""
+        deviceEnded = false
+        hub = nil
+        guard let socket = hubSocket() else { return nil }
+        let session = HubDictationSession(socket: socket)
+        session.changed = { [weak self, weak session] in
+            guard let self, let session, self.hub === session else { return }
+            if !session.isWorking, let why = session.failure {
+                Self.log.info("hub dictation ended (\(why, privacy: .public)): the device's words stay")
+            }
+            self.publish()
+            // The device's recognizer already ended and the hub can no longer listen: nothing hears the person now.
+            if !session.isWorking, self.deviceEnded, !self.finishing, self.isListening { self.stop() }
+        }
+        hub = session
+        return session
+    }
+
+    /// What is heard now (`HubDictationChoice.shown`), to `update` when it changed.
+    private func publish() {
+        let words = HubDictationChoice.shown(hub: hub?.text ?? "", hubWorking: hub?.isWorking == true, device: deviceHeard)
+        guard words != heard else { return }
+        heard = words
+        update?(words)
     }
 
     /// How dictation's session opening went on the audio session's queue: opened, failed, or not tried because a system
@@ -513,13 +618,15 @@ final class Dictation {
         meter.reset(synthetic: true)
         isListening = true
         listeningRun = UUID(); let run = listeningRun
+        // The sample stands in for the device's recognizer; a hub (a test's socket) still answers as it would.
+        makeHub()?.open()
         let words = sample.split(separator: " ").map(String.init)
         Task { @MainActor [weak self] in
             for count in 1...max(1, words.count) {
                 try? await Task.sleep(for: .milliseconds(350))
                 guard let self, self.listeningRun == run else { return }
-                self.heard = words.prefix(count).joined(separator: " ")
-                self.update?(self.heard)
+                self.deviceHeard = words.prefix(count).joined(separator: " ")
+                self.publish()
             }
         }
         return nil
@@ -528,23 +635,41 @@ final class Dictation {
 
     /// Stops listening and returns everything heard: the microphone closes at once, then the recognizer gets up to
     /// `Theme.DictationBar.finalWait` for its last words (the dictation bar's stop and send, which show "Transcribing").
+    /// With the hub listening too, its last words are waited for at the same time, for at most
+    /// `HubDictationSession.finalWait`, and the words kept are `HubDictationChoice.kept`.
     func finish(settling: Bool = false) async -> String {
         startTurn = UUID()
         guard isListening else { return heard }
+        let run = listeningRun
+        // This run's words as they stand, should a newer start take the microphone over while this waits.
+        let shownAtStop = heard
+        finishing = true
         if engine != nil, task != nil {
-            finishing = true
-            gotFinal = false
+            gotFinal = deviceEnded
             engine?.stop()
             engine?.inputNode.removeTap(onBus: 0)
             request?.endAudio()
             meter.reset()
+        }
+        // The microphone is closed: the hub gets the rest of the audio and `stop`, while the device's recognizer
+        // settles below.
+        let hub = self.hub
+        let hubWait = hub.map { session in Task { await session.stop() } }
+        if engine != nil, task != nil {
             let deadline = ContinuousClock.now + Theme.DictationBar.finalWait
-            while !gotFinal, isListening, ContinuousClock.now < deadline {
+            while !gotFinal, isListening, listeningRun == run, ContinuousClock.now < deadline {
                 try? await Task.sleep(for: .milliseconds(30))
             }
-            finishing = false
         }
-        let words = heard
+        let hubFinished = await hubWait?.value ?? false
+        finishing = false
+        // A newer start took the microphone over while this waited: it is that start's now, and this run keeps what the
+        // hub finished with, else what was shown.
+        guard listeningRun == run else {
+            return hub.map { HubDictationChoice.kept(hub: $0.text, hubFinished: hubFinished, device: shownAtStop) } ?? shownAtStop
+        }
+        let words = hub.map { HubDictationChoice.kept(hub: $0.text, hubFinished: hubFinished, device: deviceHeard) } ?? heard
+        heard = words
         stopListening(settling: settling)
         return words
     }
@@ -561,6 +686,8 @@ final class Dictation {
     private func stopListening(settling: Bool = false) {
         finishing = false
         meter.reset()
+        hub?.cancel()
+        hub = nil
         audioLease?.release()
         audioLease = nil
         guard RecordingMicrophone.shared.release(microphoneOwner) else { return }
@@ -606,9 +733,10 @@ final class Dictation {
     // The audio tap and the recognizer call back off the main thread: their closures are made here, outside the
     // main actor, so they are not taken for main-actor code.
     nonisolated private static func tap(_ input: AVAudioInputNode, into request: SFSpeechAudioBufferRecognitionRequest,
-                                        meter: DictationMeter) {
+                                        meter: DictationMeter, pump: HubDictationPump?) {
         input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
             request.append(buffer)
+            pump?.feed(buffer)
             meter.take(buffer)
         }
     }
@@ -618,6 +746,39 @@ final class Dictation {
         recognizer.recognitionTask(with: request) { result, error in
             report(result?.bestTranscription.formattedString, error != nil || result?.isFinal == true)
         }
+    }
+}
+
+/// Isolates `PasteboardImages` observation from `PromptComposer.body` (P5): hides `PromptBar`'s placeholder and draws
+/// `ComposerPastePlaceholder` across its input row (placeholder leading, compact paste capsule trailing) only while
+/// focused, empty, and holding unconsumed clipboard content.
+private struct PromptComposerPasteHost<Content: View>: View {
+    var placeholder: String
+    var focused: Bool
+    var pasteText: (String) -> Void
+    var pasteImage: ((UIImage) -> Void)?
+    @ViewBuilder var content: (String) -> Content
+    @State private var board = PasteboardImages.shared
+
+    private var offersPaste: Bool {
+        ComposerPastePlaceholder.activeOffer(focused: focused, offer: board.offer, supportsImage: pasteImage != nil) != nil
+    }
+
+    var body: some View {
+        content(offersPaste ? "" : placeholder)
+            .overlay(alignment: .top) {
+                if offersPaste {
+                    ComposerPastePlaceholder(
+                        placeholder: placeholder,
+                        focused: true,
+                        pasteText: pasteText,
+                        pasteImage: pasteImage
+                    )
+                    .scaledFrame(minHeight: Theme.Size.wellM)
+                    .padding(.horizontal, Theme.Space.m)
+                    .padding(.top, Theme.Space.sm)
+                }
+            }
     }
 }
 

@@ -50,7 +50,8 @@ func TestComponentTypes(t *testing.T) {
 	want := map[string]int{"text": 1, "metric": 1, "progress": 1, "row": 1, "button": 1, "link": 1, "field": 1,
 		"divider": 1, "chart": 2, "stat_grid": 2, "segmented": 2, "markdown": 3, "table": 3, "empty": 3, "loading": 3, "html": 4,
 		"header": 4, "breadcrumb": 4, "file_tree": 4, "code": 4, "diff": 4, "comment_thread": 4, "composer": 4,
-		"image": 6, "grid": 6, "carousel": 6, "graph": 10, "scene": 11, "map": 12}
+		"image": 6, "grid": 6, "carousel": 6, "graph": 10, "scene": 11, "map": 12,
+		"cell_strip": 14, "matrix_grid": 14, "diagram": 14, "formula": 14, "control_bar": 14}
 	if !reflect.DeepEqual(ComponentSince, want) {
 		t.Errorf("ComponentSince = %v", ComponentSince)
 	}
@@ -79,6 +80,27 @@ func TestValidateExamples(t *testing.T) {
 				t.Errorf("%s: holds, but should not", filepath.Base(f))
 			}
 		}
+	}
+}
+
+func TestSpeechProviderWire(t *testing.T) {
+	for definition, value := range map[string]any{
+		"SpeechProvider":    SpeechProvider{Credential: "token", MeetingTranscription: "listen"},
+		"SpeechInfo":        SpeechInfo{Protocol: 1, Rate: 24000},
+		"SpeechSpeakParams": SpeechSpeakParams{Text: "hello", Voice: "default", Lang: "en"},
+	} {
+		raw, err := json.Marshal(value)
+		if err != nil || ValidateJSON(definition, raw) != nil {
+			t.Errorf("%s: %s: %v", definition, raw, err)
+		}
+	}
+	for _, raw := range []string{`{}`, `{"text":" "}`, `{"text":"ok","token":"value"}`, `{"text":"` + strings.Repeat("a", 1001) + `"}`} {
+		if ValidateJSON("SpeechSpeakParams", []byte(raw)) == nil {
+			t.Fatalf("invalid speech request accepted: %.48s", raw)
+		}
+	}
+	if ValidateJSON("SpeechProvider", []byte(`{"credential":"token","value":"literal"}`)) == nil {
+		t.Fatal("a credential reference carried a value")
 	}
 }
 

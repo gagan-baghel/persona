@@ -15,7 +15,7 @@
   "made_standing": "已新增长期授权。",
   "made_delegate": "未保存任何规则，也未开启任何设置。",
   "where": "可在「设置 › {tab} › {list}」中查看或移除。",
-  "where_delegate": "目前各端暂未提供此开关，需在 hub 所在电脑的助手配置文件中开启（{setting}）。",
+  "where_delegate": "目前各端暂未提供此开关，需在运行 Persona 服务器的电脑上的助手配置文件中开启（{setting}）。",
   "open_settings": "打开设置",
   "hidden": "30 天内不再建议。",
   "failed": "无法保存你的选择。{error}"

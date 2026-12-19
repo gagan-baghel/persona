@@ -59,6 +59,5 @@
   "running": "运行中",
   "queued": "排队中",
   "granted": "已放行",
-  "joined": "另有 {count} 个等待同一结果",
-  "raw": "门禁原始输出"
+  "joined": "另有 {count} 个等待同一结果"
 }

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -9,8 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 func roleContractGeneralTask(role string) map[string]any {
@@ -45,22 +50,18 @@ func roleContractGeneralCall(t *testing.T, s *Service, self string, task map[str
 	return s.mcpCall(context.Background(), "server", self, "task_plan", raw, true)
 }
 
-func roleContractStoredService(t *testing.T) (*Service, *fakeHub, *profileTaskStore) {
-	t.Helper()
-	st := &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}
-	s, f := newQuietServiceOn(t, st)
-	return s, f, st
-}
-
 func roleContractStoredPlanCount(st *profileTaskStore) int {
 	st.planMu.Lock()
 	defer st.planMu.Unlock()
 	return len(st.plans)
 }
 
-func roleContractStartGeneral(t *testing.T, s *Service, self, role, model string) (*TaskPlan, Todo) {
+func roleContractStartGeneral(t *testing.T, s *Service, self, role, model string, reads ...string) (*TaskPlan, Todo) {
 	t.Helper()
 	task := roleContractGeneralTask(role)
+	if len(reads) > 0 {
+		task["read_scopes"] = map[string]any{"tools": reads}
+	}
 	if model != "" {
 		task["model"] = model
 	}
@@ -275,23 +276,69 @@ func TestTaskPlanRoleContractTierDefaultsUnchanged(t *testing.T) {
 	ctx := context.Background()
 	s, _, st := newProfileTaskService(t)
 	const model = "synthetic-tier-default-6bf2"
-	profiles := modelProfiles{Revision: 2, Profiles: []ModelProfile{{
+	profiles := models.ModelProfiles{Revision: 2, Profiles: []models.ModelProfile{{
 		ID: "economy", Name: "Economy",
-		Tiers: map[string]ModelTier{"standard": {Launcher: "claude", Model: model, Effort: "low"}},
+		Tiers: map[string]models.ModelTier{"standard": {Launcher: "claude", Model: model, Effort: "low"}},
 	}}}
-	if err := st.PutSetting(ctx, modelProfilesKey, profiles); err != nil {
+	if err := st.PutSetting(ctx, models.ModelProfilesKey, profiles); err != nil {
 		t.Fatal(err)
 	}
 	for _, role := range []string{"worker", "leader", ""} {
 		t.Run("role_"+role, func(t *testing.T) {
-			task := PlanTask{Role: role, Tier: "standard"}
-			if err := s.applyTaskTier(ctx, &task); err != nil {
+			task := PlanTask{Machine: "box", Role: role, Tier: "standard"}
+			r, _, _, _, err := s.resolvePlanTask(ctx, &task, launchadapt.DraftFromTaskPlan, nil)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if task.Launcher != "claude" || task.Model != model || task.Effort != "low" || task.Tier != "standard" {
-				t.Fatalf("role %q changed tier defaults: %+v", role, task)
+			if r.LegacyLauncher != "claude" || r.Model != model || r.Effort != "low" || r.Preset != "dev" || task.Tier != "standard" {
+				t.Fatalf("role %q changed tier defaults: %+v", role, r)
 			}
 		})
+	}
+}
+
+// A read-only collaboration role refuses an explicit write dispatch while the plan is made, and a dispatch that asks
+// for nothing is locked to the read-only capability. The start resolves the same contract again.
+func TestTaskPlanReadonlyRoleEnforcement(t *testing.T) {
+	ctx := context.Background()
+	s, _, st := newProfileTaskService(t)
+	var profiles models.ModelProfiles
+	if _, err := st.Setting(ctx, models.ModelProfilesKey, &profiles); err != nil {
+		t.Fatal(err)
+	}
+	profiles.Profiles = slices.Clone(profiles.Profiles)
+	for i := range profiles.Profiles {
+		if profiles.Profiles[i].ID != "economy" {
+			continue
+		}
+		tiers := profiles.Profiles[i].Tiers
+		guarded := tiers["standard"]
+		guarded.Readonly = true
+		tiers["guarded"] = guarded
+		profiles.Profiles[i].Tiers = tiers
+	}
+	if err := st.PutSetting(ctx, models.ModelProfilesKey, profiles); err != nil {
+		t.Fatal(err)
+	}
+
+	cache := map[string]rolePolicyLookup{}
+	write := PlanTask{Tier: "guarded", Permission: "bypassPermissions", Machine: "box", Cwd: "/code/app"}
+	if err := s.enforceReadonlyRole(ctx, &write, cache); err == nil {
+		t.Fatal("an explicit write dispatch on a read-only role was accepted")
+	}
+	locked := PlanTask{Tier: "guarded", Machine: "box", Cwd: "/code/app"}
+	if err := s.enforceReadonlyRole(ctx, &locked, cache); err != nil {
+		t.Fatal(err)
+	}
+	if !locked.Readonly || locked.Permission != "plan" || locked.Capability != "readonly" {
+		t.Fatalf("read-only role was not locked at plan time: %+v", locked)
+	}
+	resolved, pick, _, _, err := s.resolvePlanTask(ctx, &locked, launchadapt.DraftFromTaskPlan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.Capability != "readonly" || resolved.LegacyMode != "plan" || pick == nil || !pick.Tier.Readonly {
+		t.Fatalf("read-only role start = %+v, pick %+v", resolved, pick)
 	}
 }
 
@@ -306,37 +353,60 @@ func TestTaskPlanRoleContractMCPSchemas(t *testing.T) {
 		{name: "leader", tool: leaderPlanTool(), enum: []string{"worker"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			var schema struct {
-				Properties struct {
-					Tasks struct {
-						Items struct {
-							Required   []string `json:"required"`
-							Properties map[string]struct {
-								Enum []string `json:"enum"`
-							} `json:"properties"`
-						} `json:"items"`
-					} `json:"tasks"`
-				} `json:"properties"`
-			}
-			if err := json.Unmarshal(tt.tool.InputSchema, &schema); err != nil {
-				t.Fatalf("invalid %s task_plan schema: %v", tt.name, err)
-			}
-			item := schema.Properties.Tasks.Items
+			item := testkit.SchemaItems(t, tt.tool.InputSchema, "tasks")
 			if !slices.Contains(item.Required, "role") {
 				t.Errorf("%s task_plan task schema does not require role: required=%v", tt.name, item.Required)
 			}
-			role, ok := item.Properties["role"]
-			if !ok {
-				t.Fatalf("%s task_plan task schema has no role property: %s", tt.name, tt.tool.InputSchema)
-			}
-			if len(role.Enum) != len(tt.enum) {
-				t.Fatalf("%s task_plan role enum = %v, want %v", tt.name, role.Enum, tt.enum)
-			}
-			for _, value := range tt.enum {
-				if !slices.Contains(role.Enum, value) {
-					t.Errorf("%s task_plan role enum %v does not contain %q", tt.name, role.Enum, value)
+			item.Properties["role"].CheckEnum(t, "role", tt.enum, nil)
+		})
+	}
+}
+
+func TestDelegatedTaskPlanReads(t *testing.T) {
+	for _, role := range []string{"leader", "worker"} {
+		t.Run(role, func(t *testing.T) {
+			st := todoTestDB(t)
+			s, f := newQuietServiceOn(t, st)
+			s.SetExtensions(readExtension{&extToolsBoundaryExt{guestExt: &guestExt{}}})
+			s.hub = &hubOver{Hub: f, deviceCall: (&taskHandoffTestHub{Hub: f, info: map[string]proto.NodeInfo{"box": {Executable: "/test/persona-node"}}}).deviceCall}
+			_, parent := roleContractStartGeneral(t, s, "conv1", role, "", "extx_find")
+			a := parent.Agents[0]
+			ctx := t.Context()
+			checkWorkerRead(t, s, a.MachineID, a.SessionID, true)
+			scope := map[string]any{"tools": []string{"extx_find"}}
+			id := parent.ID
+			var child TodoAgent
+			if role == "leader" {
+				res := s.mcpCall(ctx, a.MachineID, a.SessionID, "task_plan", mustJSON(map[string]any{"tasks": []any{roleContractLeaderTask("worker")}, "read_scopes": scope}), false)
+				if res.IsError {
+					t.Fatal(res.Content)
 				}
+				waitFor(t, "linked worker", func() bool {
+					children := todosOpenedBy(s, leaderRef(a.MachineID, a.SessionID))
+					if len(children) != 1 || len(children[0].Agents) != 1 {
+						return false
+					}
+					id, child = children[0].ID, children[0].Agents[0]
+					return true
+				})
+			} else {
+				f.setSessions("box", proto.Session{MachineID: a.MachineID, SessionID: a.SessionID, Agent: "codex", Launcher: "codex", Cwd: "/code/app", PermissionMode: "plan", Status: proto.StatusWorking})
+				args := mustJSON(map[string]any{"title": "Review", "prompt": "Check the report.", "read_scopes": scope})
+				if res := s.mcpCall(ctx, a.MachineID, a.SessionID, "task_spawn", args, false); res.IsError {
+					t.Fatal(res.Content)
+				}
+				child = todoNow(s, id).Agents[1]
 			}
+			row, err := st.Custody(ctx, child.MachineID, child.SessionID)
+			if err != nil || row == nil || row.ParentKind != db.CustodyParentAgent || row.ParentMachine != a.MachineID || row.ParentSession != a.SessionID || row.TodoID != id {
+				t.Fatalf("child custody: %+v, %v", row, err)
+			}
+			checkWorkerRead(t, s, child.MachineID, child.SessionID, true)
+			if w := request(s, http.MethodPatch, "/api/v1/todos/"+id, `{"done":true}`); w.Code != http.StatusOK {
+				t.Fatal(w.Body.String())
+			}
+			checkWorkerRead(t, s, child.MachineID, child.SessionID, false)
+			checkWorkerRead(t, s, a.MachineID, a.SessionID, id != parent.ID)
 		})
 	}
 }

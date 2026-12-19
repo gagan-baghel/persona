@@ -64,7 +64,7 @@ type NotifyPrefs struct {
 	LockDetails bool `json:"lock_details"`
 	// Island: what the compact Dynamic Island shows on each side.
 	Island IslandPrefs `json:"island"`
-	// Translate: the app's Settings › Translation, so the hub can translate new mail before it is opened (assistant/inbox_translate.go).
+	// Translate: the app's Settings › Translation, so the hub can translate new mail before it is opened (assistant/inboxtranslate_wire.go).
 	Translate TranslatePrefs `json:"translate"`
 	// MuteWhileDesktop: "Phone Muted" (WeChat's) — no alert pushes to this device while a desktop app (the Mac app) is
 	// connected; it shows them there (desktops.go).

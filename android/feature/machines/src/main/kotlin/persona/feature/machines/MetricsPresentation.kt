@@ -33,19 +33,94 @@ internal fun MachineMetrics.live(machine: Machine?): MachineMetrics =
 internal fun MachineMetrics.current(now: Long): MetricSample? =
     latest?.takeIf { online && now - it.t in 0..30 }
 
-internal data class MetricAlert(@StringRes val label: Int, val critical: Boolean)
+/** Which value is high; processes and open files open their limit sheet (#20496). */
+internal enum class MetricAlertKind { Processes, OpenFiles, Cpu, Memory, Disk, Load }
+
+/**
+ * Something the card calls out: a value over its threshold, or a machine problem the node reported (#20496), whose
+ * [problem] carries its count or bytes against the limit and whose severity is the node's.
+ */
+internal data class MetricAlert(
+    @StringRes val label: Int,
+    val critical: Boolean,
+    val kind: MetricAlertKind = kindOf(label),
+    val problem: MachineProblem? = null,
+) {
+    /** The chips that open the limit sheet: the node's processes and open files near their limit. */
+    val opensLimitSheet: Boolean get() = problem != null && (kind == MetricAlertKind.Processes || kind == MetricAlertKind.OpenFiles)
+
+    private companion object {
+        fun kindOf(@StringRes label: Int): MetricAlertKind = when (label) {
+            R.string.machines_alert_processes -> MetricAlertKind.Processes
+            R.string.machines_alert_open_files -> MetricAlertKind.OpenFiles
+            R.string.machines_alert_memory -> MetricAlertKind.Memory
+            R.string.machines_alert_disk -> MetricAlertKind.Disk
+            R.string.machines_alert_load -> MetricAlertKind.Load
+            else -> MetricAlertKind.Cpu
+        }
+    }
+}
+
+/** The alert for a machine problem the node reported; null for a kind or severity this app does not know, or no limit. */
+internal fun problemAlert(problem: MachineProblem): MetricAlert? {
+    val critical = when (problem.severity) {
+        MachineProblemSeverity.Critical -> true
+        MachineProblemSeverity.Warning -> false
+        MachineProblemSeverity.Unknown -> return null
+    }
+    if (problem.limit <= 0) return null
+    return when (problem.kind) {
+        MachineProblemKind.Processes -> MetricAlert(R.string.machines_alert_processes, critical, MetricAlertKind.Processes, problem)
+        MachineProblemKind.OpenFiles -> MetricAlert(R.string.machines_alert_open_files, critical, MetricAlertKind.OpenFiles, problem)
+        MachineProblemKind.Disk -> MetricAlert(R.string.machines_alert_disk, critical, MetricAlertKind.Disk, problem)
+        MachineProblemKind.Unknown -> null
+    }
+}
+
+/** The worse of two alerts of one kind: critical first, then the one with less room left. */
+private fun worse(a: MetricAlert, b: MetricAlert): MetricAlert = when {
+    a.critical != b.critical -> if (a.critical) a else b
+    (b.problem?.let { it.limit - it.used } ?: Long.MAX_VALUE) < (a.problem?.let { it.limit - it.used } ?: Long.MAX_VALUE) -> b
+    else -> a
+}
+
+/**
+ * What the card calls out, critical first: the node's processes and open files near their limit, CPU, memory, disk and
+ * load per core (docs/server/machines.md "Alerts"). A disk the node reports nearly full (its own floor, per disk) takes
+ * the place of the percentage of every disk added together, which hides one full disk among large empty ones.
+ */
 internal fun alerts(sample: MetricSample?, cores: Int?): List<MetricAlert> {
     if (sample == null) return emptyList()
-    val result = mutableListOf<MetricAlert>()
+    val problems = mutableMapOf<MetricAlertKind, MetricAlert>()
+    sample.problems.orEmpty().mapNotNull(::problemAlert).forEach { alert ->
+        problems[alert.kind] = problems[alert.kind]?.let { worse(it, alert) } ?: alert
+    }
+    val result = listOfNotNull(problems[MetricAlertKind.Processes], problems[MetricAlertKind.OpenFiles]).toMutableList()
     fun add(@StringRes label: Int, value: Double?, warning: Double, critical: Double) {
         if (value != null && value.isFinite() && value >= warning) result += MetricAlert(label, value >= critical)
     }
     add(R.string.machines_alert_cpu, sample.cpu, 75.0, 90.0)
     add(R.string.machines_alert_memory, percent(sample.memUsed, sample.memTotal), 80.0, 90.0)
-    add(R.string.machines_alert_disk, percent(sample.diskUsed, sample.diskTotal), 80.0, 90.0)
+    val disk = problems[MetricAlertKind.Disk]
+    if (disk != null) result += disk else add(R.string.machines_alert_disk, percent(sample.diskUsed, sample.diskTotal), 80.0, 90.0)
     add(R.string.machines_alert_load, loadPerCore(sample.load, cores), 1.0, 2.0)
     return result.sortedByDescending { it.critical }
 }
+
+/** The alert as the card says it: its name, and for a machine problem how much ("Too many processes · 2,666 of 2,666"). */
+@Composable
+internal fun alertText(alert: MetricAlert, locale: Locale): String {
+    val p = alert.problem ?: return stringResource(alert.label)
+    return when (alert.kind) {
+        MetricAlertKind.Disk -> stringResource(R.string.machines_alert_disk_free, MetricFormat.bytes(p.free, locale))
+        else -> stringResource(R.string.machines_alert_with_value, stringResource(alert.label), ofLimitText(p, locale))
+    }
+}
+
+/** A count against its limit: "2,666 of 2,666". */
+@Composable
+internal fun ofLimitText(problem: MachineProblem, locale: Locale): String =
+    stringResource(R.string.machines_of_limit, LocalizedFormats.number(problem.used, locale), LocalizedFormats.number(problem.limit, locale))
 
 /**
  * A computer's running sessions, as the Agents list counts them on its computer chip and header: a subtask another

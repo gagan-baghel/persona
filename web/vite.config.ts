@@ -1,18 +1,23 @@
 /// <reference types="vitest/config" />
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defineConfig, normalizePath, transformWithEsbuild, type Logger, type Plugin } from "vite";
+import { defineConfig, minify, normalizePath, type Logger, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import { brotliCopies, firstScreenBytes, firstScreenOverBudget, firstScreenRoom, fontStartupScript, gzipBytes, IDLE_TIER_BUDGET, idleImports, localeDirs, preloadScript, standalonePages, startupGaps } from "./src/startup-preload";
+import { brotliCopies, earlyCatalogBytes, EARLY_CATALOG_BUDGET, firstScreenBytes, firstScreenOverBudget, firstScreenRoom, fontStartupScript, gzipBytes, IDLE_TIER_BUDGET, idleImports, localeDirs, preloadAfterBase, preloadScript, standalonePages, startupGaps, startupSurplus } from "./src/startup-preload";
+import { codeSplitting } from "./src/chunk-groups";
 import { textScale } from "./src/lib/text-scale";
 import { classicWorkerProblem } from "./src/sw-entry-check";
-import { clientKeys, i18nCatalogs, moduleIds, namespaceModule, startupEntries } from "./i18n-catalogs";
+import { clientKeys, earlyEntries, i18nCatalogs, i18nTestCatalogs, moduleIds, namespaceModule, startupEntries } from "./i18n-catalogs";
+import { earlyEntryIds, holdLazyImports } from "./hold-lazy-imports";
 import { pageTokensPlugin } from "./page-tokens";
 import { thirdPartyLicenses } from "./third-party-licenses";
 import { compatBootstrap } from "./compat-bootstrap";
-import { testWorkerLimit } from "./test-scheduling";
+import { testCompileCacheEnv, testWorkerLimit } from "./test-scheduling";
 import { CORE_ONLY, coreOnly } from "./core-only";
 import { configDefaults } from "vitest/config";
+import { browserExtensionAsset } from "./scripts/browser-extension-zip";
 
 // `npm run dev` talks to a hub through Vite's proxy: PERSONA_HUB_URL (eval "$(python3 ../scripts/persona_config.py env)").
 const environment = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
@@ -24,6 +29,8 @@ const hub = environment.PERSONA_HUB_URL || "http://127.0.0.1:18660";
 const adminStrings = /\/src\/i18n\/locales\/[^/]+\/(?:admin-[\w-]+\.json|_meta\.json\?catalog=admin)$/;
 const adminOnly = (ids: string[]) =>
   ids.length > 0 && ids.every((id) => id.includes("/src/admin/") || id.endsWith("/admin/index.html") || (adminStrings.test(id) || id.startsWith("\0i18n-catalog:admin:")));
+
+const markdownParser = /\/node_modules\/(?:react-markdown|unified|remark-[^/]+|micromark[^/]*|mdast-[^/]+|hast-[^/]+)\/|\/src\/(?:ui\/(?:Markdown|stream\/Chunk|markdown-compile)\.tsx?|ui\/markdown\.worker\.ts|views\/extensions\/ViewMarkdown\.tsx)$/;
 
 // Dev only: /admin and its client-side routes get admin/index.html (Vite's own fallback is the root index.html).
 const adminFallback: Plugin = {
@@ -73,29 +80,32 @@ const showcaseImages: Plugin = {
 // script is src/startup-preload.ts, tested against it); a module's page of its own (core/module-host.ts
 // `standalonePages`, the live screen's /screen/<machine>) never loads App, so it gets the catalog and its standalone.tsx.
 //
-// The catalog is the first screen's part of it (client-startup, web/i18n-catalogs.ts): the rest loads once the page
-// has started (i18n/index.ts startI18n), and holdLazyImports makes every other module wait for it. So the first
-// screen's chunks, all that can run before it, must read only that part: the build fails, naming the keys (or the
-// namespaces) to add to src/i18n/startup-namespaces.json, if they name another.
+// The preloaded catalog is client-startup (web/i18n-catalogs.ts). Check key literals in the startup chunks and in
+// the static closure of the lazy entries allowed to run with client-early.
 //
-// The same files, with main and everything it imports statically and the rest of the catalog, are what a cold first
-// screen fetches: once they are written, each of 1 KB or more gets a brotli copy beside it (name.br,
-// src/startup-preload.ts brotliCopies), which the hub sends as stored to a browser that takes br (docs/web/web.md
-// "Precompressed assets"). The build then fails if any language's first screen sends more than FIRST_SCREEN_BUDGET,
-// counted with the hashes of the files it names and the minified names its files import from each other as fixed
-// strings (src/startup-preload.ts firstScreenBytes). Under it, the build prints each language's count and the room
-// left (firstScreenRoom), a warning when that is under FIRST_SCREEN_LOW_ROOM.
+// The preload files, main and its static imports, the early entry chunks, and the later catalog tiers get brotli
+// copies (name.br, src/startup-preload.ts brotliCopies), which the hub sends as stored to a browser that takes br
+// (docs/web/web.md "Precompressed assets"). The build then fails if any language's first screen sends more than
+// FIRST_SCREEN_BUDGET, counted with the hashes of the files it names and the minified names its files import from
+// each other as fixed strings (src/startup-preload.ts firstScreenBytes). Under it, the build prints each language's
+// count and the room left (firstScreenRoom), a warning when that is under FIRST_SCREEN_LOW_ROOM.
 //
 // After start the page also fetches, once the browser is idle, the chunks of each lazyPage(…, { idle: true }) and
 // what they import beyond those files (src/lib/lazy-page.ts): the build fails if they send more than IDLE_TIER_BUDGET.
-function startupPreload(): Plugin {
+function startupPreload(idle: Set<string>): Plugin {
   let enforceBudgets = true;
   let building = false;
   const appHTML = normalizePath(fileURLToPath(new URL("./index.html", import.meta.url)));
-  const compact = async (script: string) => (await transformWithEsbuild(script, "startup-inline.js", { minify: true, target: "es2022" })).code.trim();
+  // The inline scripts are classic scripts, so their top-level names stay as written (Oxc mangles only within them).
+  const compact = async (script: string) => {
+    const out = await minify("startup-inline.js", script, { compress: { target: "es2022" } });
+    if (out.errors.length) throw new Error(`startup-preload: minifying an inline script: ${out.errors.map((e) => e.message).join("; ")}`);
+    return out.code.trim();
+  };
   let startup: string[] | undefined; // the first screen's files, set by transformIndexHtml for the client page
   let screens: [string, string[]][] = []; // each language's first screen of the App (not the live screen)
-  const idle = new Set<string>(); // the modules lazyPage loads at idle, found by transform
+  let earlyFiles: string[] = []; // the main conversation's early entry chunks and their static dependencies, set by transformIndexHtml
+  let earlyCatalogs: [string, string][] = [];
   let idleFiles: string[] = []; // their files beyond the first screen's, set by transformIndexHtml
   let logger: Logger | undefined;
   return {
@@ -119,22 +129,37 @@ function startupPreload(): Plugin {
         idle.add(target.id);
       }
     },
+    buildEnd(error) {
+      if (!building || error) return;
+      for (const id of earlyEntryIds) {
+        if (!this.getModuleInfo(id)?.dynamicImporters.length) {
+          this.error(`startup-preload: ${id} is no longer a lazy entry; remove it from src/i18n/early-entries.json`);
+        }
+      }
+    },
     async writeBundle({ dir }, bundle) {
       if (!startup) this.error("startup-preload: index.html was not transformed, so the first screen's files are unknown");
-      await brotliCopies(dir!, startup);
-      // The Web development updater gates on compilation. Release builds retain
-      // their performance budgets; all modes still validate modules and resources.
+      // Vite copies public/ verbatim. Keep the local build cache out of the deployed client.
+      await rm(join(dir!, "pake/.pake-build-stamp.json"), { force: true });
+      // Development updates still validate modules and resources, but skip release compression and budgets.
       if (!enforceBudgets) return;
+      await brotliCopies(dir!, [...new Set([...startup, ...earlyFiles])]);
       const bytes = await firstScreenBytes(dir!, screens, Object.keys(bundle));
       const overBudget = firstScreenOverBudget(bytes);
       if (overBudget) this.error(overBudget);
       const room = firstScreenRoom(bytes);
       if (room.low) logger?.warn(room.line);
       else logger?.info(room.line);
+      const earlyBytes = await earlyCatalogBytes(dir!, earlyCatalogs);
+      const sizes = earlyBytes.map(([lang, size]) => `${lang} ${size.toLocaleString("en-US")} B`).join(", ");
+      const earlyLine = `startup-preload: client-early ${sizes}; EARLY_CATALOG_BUDGET ${EARLY_CATALOG_BUDGET.toLocaleString("en-US")} B per language`;
+      if (earlyBytes.some(([, size]) => size > EARLY_CATALOG_BUDGET)) this.error(`${earlyLine} exceeded`);
+      logger?.info(earlyLine);
       const idleBytes = await gzipBytes(dir!, idleFiles);
       if (idleBytes > IDLE_TIER_BUDGET) {
         this.error(`startup-preload: the pages loaded at idle send ${idleBytes} B, over their budget of ${IDLE_TIER_BUDGET} B (src/startup-preload.ts IDLE_TIER_BUDGET): load one on intent (lazyPage routes) instead`);
       }
+      logger?.info(`startup-preload: idle tier ${idleBytes.toLocaleString("en-US")} B; ${(IDLE_TIER_BUDGET - idleBytes).toLocaleString("en-US")} B left under IDLE_TIER_BUDGET`);
     },
     transformIndexHtml: {
       order: "post",
@@ -180,8 +205,8 @@ function startupPreload(): Plugin {
           catalogs: catalogs("client-startup"),
           matches: Object.fromEntries(Object.entries(langs).flatMap(([lang, ms]) => ms.map((m) => [m.toLowerCase(), lang]))),
         };
-        const script = preloadScript(files);
-        // What runs before the rest of the catalog is in: the groups, and main.tsx's other imports (not preloaded).
+        const script = preloadScript(files, { earlyAssistant: true });
+        // What runs with only the startup catalog: the groups and main.tsx's other imports (not preloaded).
         const own = Object.values(files.standalone).flatMap((p) => p.files);
         const first = new Set([...entry, ...shared, ...files.app, ...own, ...group(["/src/lib/back-close.ts", "/src/lib/error-reports-start.ts"].map(find), new Set())]);
         const fonts = find("/src/ui/font-startup.ts");
@@ -189,23 +214,44 @@ function startupPreload(): Plugin {
         // a module's own strings load with its code (core/module-host.ts loadModule), before a page of its own draws
         const modules = moduleIds(meta("en"));
         const keys = clientKeys(meta("en")).filter((key) => !namespaceModule(key.slice(0, key.indexOf(".")), modules));
-        const gaps = startupGaps(chunks.filter((c) => first.has(c.fileName)).map((c) => c.code), keys, startupEntries(meta("en")));
+        const startupKeys = startupEntries(meta("en"));
+        const firstCode = chunks.filter((c) => first.has(c.fileName)).map((c) => c.code);
+        const gaps = startupGaps(firstCode, keys, startupKeys);
+        // the other way (#23435): entries whose words the first screen carries though none of its code can read them
+        const surplus = startupSurplus(firstCode, keys, startupKeys);
+        if (surplus.length) {
+          logger?.warn(`startup-preload: src/i18n/startup-namespaces.json lists ${surplus.length} entries the first screen's code cannot read (their words could load after startup): ${surplus.join(", ")}`);
+        }
         if (gaps.length) {
           throw new Error(`startup-preload: the first screen's code names ${gaps.join(", ")}, which the page reads before the rest of the catalog is in: add them to src/i18n/startup-namespaces.json (a key there takes every key that begins with it, a namespace all of it; list a namespace whole only when the first screen reads most of it)`);
         }
-        startup = [...new Set([...entry, ...shared, ...files.app, ...own, ...Object.values(files.catalogs), ...Object.values(catalogs("client-rest"))])];
+        const early = new Set(group([...earlyEntryIds].map(find), new Set(first)));
+        earlyFiles = [...early];
+        const earlyGaps = startupGaps(chunks.filter((c) => early.has(c.fileName)).map((c) => c.code), keys, [...startupKeys, ...earlyEntries(meta("en"))]);
+        if (earlyGaps.length) {
+          throw new Error(`startup-preload: the main conversation's early entries read ${earlyGaps.join(", ")} before the rest of the catalog is in: add them to src/i18n/early-namespaces.json (a key there takes every key that begins with it, a namespace all of it)`);
+        }
+        const earlyCatalogFiles = catalogs("client-early");
+        earlyCatalogs = Object.entries(earlyCatalogFiles);
+        startup = [...new Set([...entry, ...shared, ...files.app, ...own, ...Object.values(files.catalogs), ...Object.values(earlyCatalogFiles), ...Object.values(catalogs("client-rest"))])];
         if (!idle.size) throw new Error("startup-preload: no lazyPage(…, { idle: true }) was found, so the idle tier's budget would check nothing");
         idleFiles = group([...idle].map(find), new Set([...first, ...startup]));
+        const idleSet = new Set(idleFiles);
+        for (const chunk of chunks) {
+          const tier = first.has(chunk.fileName) ? "first screen" : idleSet.has(chunk.fileName) ? "idle tier" : undefined;
+          const parser = tier && chunk.moduleIds.find((id) => markdownParser.test(id));
+          if (parser) this.error(`startup-preload: Markdown parser ${parser} is in the ${tier} (${chunk.fileName}); load it on demand`);
+        }
         screens = Object.entries(files.catalogs).map(([lang, catalog]) => [lang, [...new Set([...entry, ...shared, ...files.app, catalog])]]);
         // Keep the shell small as the deferred startup adds an inline loader. Compile the adjacent before-paint
         // scripts too, since the HTML entry's classic scripts do not go through the normal JS minifier.
         for (const [tag, source] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) {
           html = html.replace(tag, `<script>${await compact(source)}</script>`);
         }
-        return { html, tags: [
-          { tag: "script", children: await compact(script), injectTo: "head" },
-          fontTag(await compact(fontStartupScript(fonts.fileName))),
-        ] };
+        return {
+          html: preloadAfterBase(html, await compact(script)),
+          tags: [fontTag(await compact(fontStartupScript(fonts.fileName)))],
+        };
       },
     },
   };
@@ -249,31 +295,19 @@ const katexFonts: Plugin = {
   },
 };
 
-// Build only: the page waits for just the first screen's part of the client catalog (src/i18n/index.ts startI18n), so
-// every lazy import of the client's code waits for the rest before it runs: `import(x)` becomes one that starts once
-// i18nRest() resolves. The download itself does not wait: Vite preloads a lazy chunk (and what it imports) before
-// calling the import. Left alone: main.tsx's own imports, which are the first screen (startupPreload checks they read
-// only its part); the catalogs' loads; and the admin UI, which waits for the whole catalog.
-const holdLazyImports: Plugin = {
-  name: "hold-lazy-imports",
-  apply: "build",
-  renderDynamicImport({ moduleId, targetModuleId }) {
-    // a module's page of its own (src/modules/<id>/standalone.tsx) loads as main.tsx's imports do: core/module-host.ts
-    // `standalonePages`
-    if (moduleId.endsWith("/src/main.tsx") || moduleId.includes("/src/admin/") || targetModuleId?.startsWith("\0i18n-catalog:") || /\/src\/modules\/[^/]+\/standalone\.tsx$/.test(targetModuleId ?? "")) return null;
-    return { left: "Promise.resolve(globalThis.__personaI18nRest?.()).then(()=>import(", right: "))" };
-  },
-};
-
-const src = (path: string) => fileURLToPath(new URL(`./src/${path}`, import.meta.url));
-/** The files of the "modules-standalone" chunk (manualChunks below); none in the core-only lane, which builds no module. */
+// A module id as the bundler writes it: fileURLToPath gives backslashes on Windows, module ids forward slashes (#25293).
+const src = (path: string) => normalizePath(fileURLToPath(new URL(`./src/${path}`, import.meta.url)));
+/** The files of the "modules-standalone" chunk (codeSplitting below); none in the core-only lane, which builds no module. */
 const STANDALONE_CHUNK: ReadonlySet<string> = new Set(CORE_ONLY ? [] : [
   src("modules/standalone.ts"), src("core/module-switch.ts"), src("core/module-flags.ts"),
   ...[...new Set(standalonePages().map((p) => p.module))].map((id) => src(`modules/${id}/module.ts`)),
 ]);
+/** The pages lazyPage loads at idle: startup-preload finds them while it transforms, before Rolldown cuts the chunks. */
+const IDLE_PAGES = new Set<string>();
 
 export default defineConfig({
-  plugins: [coreOnly(), testWorkerLimit(), katexFonts, i18nCatalogs, pageTokensPlugin, react(), tailwindcss(), adminFallback, showcaseImages, startupPreload(), holdLazyImports, classicWorker, buildStamp, thirdPartyLicenses,
+  // Under Vitest the catalogs reach the tests' module runner as files it reads (web/i18n-catalogs.ts, the file form).
+  plugins: [coreOnly(), testWorkerLimit(), katexFonts, environment.VITEST ? i18nTestCatalogs : i18nCatalogs, pageTokensPlugin, react(), tailwindcss(), adminFallback, showcaseImages, startupPreload(IDLE_PAGES), holdLazyImports, classicWorker, buildStamp, thirdPartyLicenses, browserExtensionAsset(),
     compatBootstrap(fileURLToPath(new URL("./public/compatibility-bootstrap.js", import.meta.url)))],
   // Text size (src/lib/text-scale.ts): font sizes become calc(size * var(--text-scale, 1)), after Tailwind wrote them.
   css: { postcss: { plugins: [textScale()] } },
@@ -297,27 +331,54 @@ export default defineConfig({
   // Node 25+ has its own localStorage, undefined without --localstorage-file, and it hides jsdom's: turn it off.
   // A node_modules that isn't what package-lock.json pins stops the run before any test (scripts/installed-deps.mjs, #4776).
   // The core-only lane (web/core-only.ts, #13932) leaves the modules' own tests out: their code is not in that build.
+  // Each test file's worker reuses the code V8 compiled for jsdom, React and Vitest in earlier ones (src/test-compile-cache.ts).
   test: {
     globalSetup: ["scripts/installed-deps.mjs"],
-    setupFiles: ["src/i18n/test-setup.ts"],
+    setupFiles: ["src/i18n/test-setup.ts", "src/test-compile-cache.ts", "src/ui/icon-library/test-setup.ts", "src/views/inbox/draft-cache.test-setup.ts"],
+    env: testCompileCacheEnv(),
     execArgv: ["--no-experimental-webstorage"],
+    // A late console line (a React act warning from a lazy chunk that settles as the file ends) is forwarded to the
+    // runner over the worker's RPC; if the worker is already closing, Vitest fails the whole run with
+    // EnvironmentTeardownError even though every test passed. Writing straight to the worker's stdio has no RPC to race.
+    disableConsoleIntercept: true,
     exclude: [...configDefaults.exclude, "e2e/ui/**", ...(CORE_ONLY ? ["src/modules/**"] : [])],
   },
   build: {
     target: "es2022",
     sourcemap: false,
     chunkSizeWarningLimit: 900,
-    rollupOptions: {
+    rolldownOptions: {
       // The service worker (src/sw.ts) is its own entry at a fixed /sw.js: its scope is the folder it's served from.
-      input: { main: "index.html", admin: "admin/index.html", sw: "src/sw.ts", fonts: "src/ui/font-startup.ts" },
+      input: { main: "index.html", admin: "admin/index.html", sw: "src/sw.ts", fonts: "src/ui/font-startup.ts", "mermaid-frame": "src/lib/mermaid-render-frame.ts" },
       output: {
-        entryFileNames: (chunk) => (chunk.name === "sw" ? "sw.js" : chunk.name === "admin" ? "admin/assets/[name]-[hash].js" : "assets/[name]-[hash].js"),
-        chunkFileNames: (chunk) => (adminOnly(chunk.moduleIds) ? "admin/assets/[name]-[hash].js" : "assets/[name]-[hash].js"),
-        // What main.tsx reads before App of the modules with a page of their own (src/modules/standalone.ts, the
-        // descriptors it lists, this browser's switch, the flag names) goes in one chunk: App shares all of it, and
-        // main.tsx's top-level await keeps shared code out of main's own chunk, so it would be four chunks under 1 KB,
-        // which the first screen counts uncompressed (src/startup-preload.ts firstScreenBytes).
-        manualChunks: (id) => (STANDALONE_CHUNK.has(id) ? "modules-standalone" : undefined),
+        entryFileNames: (chunk) => {
+          if (chunk.name === "sw" || chunk.name === "mermaid-frame") return "[name].js";
+          return chunk.name === "admin" ? "admin/assets/[name]-[hash].js" : "assets/[name]-[hash].js";
+        },
+        chunkFileNames: (chunk) => {
+          const tier = /^\0i18n-catalog:(client-early|client-rest):/.exec(chunk.facadeModuleId ?? "")?.[1];
+          if (tier) return `assets/${tier}-[hash].js`;
+          return adminOnly(chunk.moduleIds) ? "admin/assets/[name]-[hash].js" : "assets/[name]-[hash].js";
+        },
+        // src/chunk-groups.ts: main.tsx's static dependencies in two chunks (entry-shared, which the admin page also
+        // loads, and entry-first), what App loads at start in one chunk, one per page loaded at idle, and what main.tsx
+        // reads before App of the modules with a page of their own (src/modules/standalone.ts, the descriptors it
+        // lists, this browser's switch, the flag names) in one: App shares all of it, and main.tsx's top-level await
+        // keeps shared code out of main's own chunk, so it would be four chunks under 1 KB, which the first screen
+        // counts uncompressed (src/startup-preload.ts firstScreenBytes).
+        codeSplitting: codeSplitting({
+          entries: {
+            main: src("main.tsx"),
+            admin: src("admin/main.tsx"),
+            sw: src("sw.ts"),
+            fonts: src("ui/font-startup.ts"),
+          },
+          app: [src("ui/extension-theme-provider.tsx"), src("App.tsx")],
+          idle: IDLE_PAGES,
+          standalone: STANDALONE_CHUNK,
+          mermaid: normalizePath(fileURLToPath(import.meta.resolve("mermaid"))),
+          named: { "agent-embed": [src("ui/ReplyBlocks.tsx"), src("lib/agent-embed.ts")] },
+        }),
         assetFileNames: (asset) => ((asset.names ?? []).some((n) => n.startsWith("admin")) ? "admin/assets/[name]-[hash][extname]" : "assets/[name]-[hash][extname]"),
       },
     },

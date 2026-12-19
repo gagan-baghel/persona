@@ -38,13 +38,7 @@ func TestNotifyUserFeishuCopyFollowsPushGradingOverTheBus(t *testing.T) {
 	}
 	resetGrading()
 	t.Cleanup(resetGrading)
-	keys := []string{"assistant", "assistant.tasks", "assistant.routines", "assistant.followups", "assistant.runs",
-		"assistant.titles", "assistant.archived", "assistant.relay"}
-	clear := func() {
-		for _, k := range keys {
-			_ = store.PutSetting(context.Background(), k, nil)
-		}
-	}
+	clear := func() { clearAssistantSettings(store) }
 	clear()
 	t.Cleanup(clear)
 	n := newAssistantNode(t, h)
@@ -92,8 +86,7 @@ func TestNotifyUserFeishuCopyFollowsPushGradingOverTheBus(t *testing.T) {
 			body = `{"enabled":true}`
 		}
 		req, _ := http.NewRequest(http.MethodPut, srv.URL+"/api/v1/push/ln-mode", strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-		req.Header.Set("Content-Type", "application/json")
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -103,6 +96,15 @@ func TestNotifyUserFeishuCopyFollowsPushGradingOverTheBus(t *testing.T) {
 		if res.StatusCode != http.StatusOK {
 			t.Fatalf("PUT push grading switch %s: %d %s", body, res.StatusCode, b)
 		}
+		// The hub tells the manager of the switch a moment later (managerUpdated), and the manager re-reads its MCP
+		// tool visibility on that update, refusing tool calls until it is done: wait until it has the switch, then
+		// for that update, or a notify_user below lands in the re-read.
+		v, _ := testAssistants.Load(h)
+		bh := v.(*testAssistant).bh
+		eventually(t, 10*time.Second, "the manager to hear the push grading switch", func() bool {
+			hello, _ := bh.Hello(context.Background())
+			return hello.QuietPush == on
+		})
 		settleAssistant(h)
 	}
 	held := func(title string) string {
@@ -143,12 +145,12 @@ func TestNotifyUserFeishuCopyFollowsPushGradingOverTheBus(t *testing.T) {
 	}{
 		{true, "side-2", "side ordinary", "", "", false, "ln_p1_held"},
 		{true, "side-2", "side P0", "P0", "pr-1", true, ""},
-		{true, "main-1", "main ordinary", "", "", true, ""},
+		{true, "main-1", "main ordinary", "", "", false, "ln_p1_held"}, // held like any unrequested notice since #22529
 		{true, "side-2", "side repeat of pr-1", "", "pr-1", false, "ln_dedup_12h"},
 		{true, "main-1", "main P1 repeat of pr-1", "P1", "pr-1", false, "ln_dedup_12h"},
-		{false, "side-2", "side ordinary, switch off", "", "", true, ""},
-		{false, "side-2", "side pr-2, switch off", "", "pr-2", true, ""},
-		{false, "side-2", "side pr-2 again, switch off", "", "pr-2", true, ""},
+		{false, "side-2", "side ordinary, switch off", "", "", false, ""},
+		{false, "side-2", "side pr-2, switch off", "P0", "pr-2", true, ""},
+		{false, "side-2", "side pr-2 again, switch off", "P0", "pr-2", true, ""},
 	}
 	gradingOn := false
 	// A core-only build has no Lark provider. Its absent copies are correct; the hub's grading, hold and

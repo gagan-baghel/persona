@@ -153,17 +153,19 @@ pub struct LatestPage {
     pub has_more: bool,
     pub history: Option<String>,
     pub to_seq: Option<i64>,
+    pub committed_to_seq: Option<i64>,
 }
 
 impl LatestPage {
-    /// The page as `Session::received` takes the first one: a backlog counted back from the end, which continues
-    /// nothing. `Session::reload` and `Session::older` take the fields as they are.
+    /// The page as `Session::latest` takes the first one: a backlog counted back from the end, which continues
+    /// nothing. `Session::reload_with_committed` and `Session::older` take the fields as they are.
     pub fn into_batch(self) -> Batch {
         Batch {
             items: self.items,
             history: self.history,
             from_seq: None,
             to_seq: self.to_seq,
+            committed_to_seq: self.committed_to_seq,
             backlog: true,
             has_more: Some(self.has_more),
             more_after: false,
@@ -179,6 +181,7 @@ pub struct NewerPage {
     pub history: Option<String>,
     pub from_seq: Option<i64>,
     pub to_seq: Option<i64>,
+    pub committed_to_seq: Option<i64>,
 }
 
 impl NewerPage {
@@ -189,6 +192,7 @@ impl NewerPage {
             history: self.history,
             from_seq: self.from_seq,
             to_seq: self.to_seq,
+            committed_to_seq: self.committed_to_seq,
             backlog: false,
             has_more: None,
             more_after: self.more_after == Some(true),
@@ -221,6 +225,7 @@ pub struct ItemsFrame {
     pub history: Option<String>,
     pub from_seq: Option<i64>,
     pub to_seq: Option<i64>,
+    pub committed_to_seq: Option<i64>,
     pub more_after: bool,
 }
 
@@ -232,6 +237,7 @@ impl ItemsFrame {
             history: self.history,
             from_seq: self.from_seq,
             to_seq: self.to_seq,
+            committed_to_seq: self.committed_to_seq,
             backlog: self.backlog,
             has_more: self.has_more,
             more_after: self.more_after,
@@ -306,6 +312,7 @@ keyed! {
         has_more = "has_more": Seen<bool>,
         history = "history": Seen<Cow<'a, str>>,
         to_seq = "to_seq": Seen<i64>,
+        committed_to_seq = "committed_to_seq": Seen<i64>,
     }
 }
 
@@ -316,11 +323,13 @@ pub fn decode_latest(bytes: &[u8]) -> Result<LatestPage, DecodeError> {
     let has_more = body.has_more.required("has_more")?;
     let history = body.history.optional("history")?.map(Cow::into_owned);
     let to_seq = body.to_seq.optional("to_seq")?;
+    let committed_to_seq = body.committed_to_seq.optional("committed_to_seq")?;
     Ok(LatestPage {
         items: read_items(Some(items))?,
         has_more,
         history,
         to_seq,
+        committed_to_seq,
     })
 }
 
@@ -331,6 +340,7 @@ keyed! {
         history = "history": Seen<Cow<'a, str>>,
         from_seq = "from_seq": Seen<i64>,
         to_seq = "to_seq": Seen<i64>,
+        committed_to_seq = "committed_to_seq": Seen<i64>,
     }
 }
 
@@ -342,12 +352,14 @@ pub fn decode_newer(bytes: &[u8]) -> Result<NewerPage, DecodeError> {
     let history = body.history.optional("history")?.map(Cow::into_owned);
     let from_seq = body.from_seq.optional("from_seq")?;
     let to_seq = body.to_seq.optional("to_seq")?;
+    let committed_to_seq = body.committed_to_seq.optional("committed_to_seq")?;
     Ok(NewerPage {
         items: read_items(Some(items))?,
         more_after,
         history,
         from_seq,
         to_seq,
+        committed_to_seq,
     })
 }
 
@@ -382,6 +394,7 @@ keyed! {
         history = "history": Seen<Cow<'a, str>>,
         from_seq = "from_seq": Seen<i64>,
         to_seq = "to_seq": Seen<i64>,
+        committed_to_seq = "committed_to_seq": Seen<i64>,
     }
 }
 
@@ -403,6 +416,7 @@ pub fn decode_frame(bytes: &[u8]) -> Result<Frame, DecodeError> {
     let history = e.history.optional("history")?;
     let from_seq = e.from_seq.optional("from_seq")?;
     let to_seq = e.to_seq.optional("to_seq")?;
+    let committed_to_seq = e.committed_to_seq.optional("committed_to_seq")?;
     let machine_id = e.machine_id.optional("machine_id")?;
     let session_id = e.session_id.optional("session_id")?;
     // The envelope decoded; the frame still needs both halves of its session key.
@@ -417,6 +431,7 @@ pub fn decode_frame(bytes: &[u8]) -> Result<Frame, DecodeError> {
         history: history.map(Cow::into_owned),
         from_seq,
         to_seq,
+        committed_to_seq,
         more_after: more_after == Some(true),
     }))
 }

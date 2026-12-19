@@ -66,6 +66,20 @@ final class PairLinkTests: XCTestCase {
         XCTAssertNotNil(PairLink.notice(for: .incomplete))
     }
 
+    func testOnlyPairingAndRecoveryAskToPresentTheWindow() throws {
+        let model = LinkModel()
+        XCTAssertFalse(model.openLink(try XCTUnwrap(URL(string: "https://example.com/link"))))
+        XCTAssertFalse(model.openLink(try XCTUnwrap(URL(string: "persona://check-updates?channel=beta"))))
+        XCTAssertNil(model.incoming)
+        XCTAssertNil(model.incomingNotice)
+        XCTAssertTrue(model.openLink(try XCTUnwrap(URL(string: "persona://link"))))
+        XCTAssertNotNil(model.incomingNotice)
+        XCTAssertTrue(model.openLink(try XCTUnwrap(URL(string: full))))
+        XCTAssertNil(model.incomingNotice)
+        XCTAssertEqual(model.incoming?.raw, full)
+        XCTAssertEqual(model.pairRuns, 0)
+    }
+
     func testNotOurs() throws {
         for other in ["other-product", "personas", "personad"] {
             XCTAssertEqual(PairLink.parse("\(other)://link?token=fixture"), .notOurs)

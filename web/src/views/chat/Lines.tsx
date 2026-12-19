@@ -1,23 +1,26 @@
+import { useRpgRoleIcons } from "../../ui/RpgRoleIcon";
 // Transcript notices, recaps and model errors. Background continuation belongs to the normal execution summary.
-import { lazy, memo, Suspense, useMemo, useState } from "react";
+import { lazy, memo, Suspense, useId, useMemo, useState } from "react";
 import { lineItemIds } from "../../lib/chat-search";
 import { useChatContext } from "./chat-context";
 import { useExpanded } from "./expanded";
 import { useReveal } from "./search-reveal";
 import { ago, clock } from "../../lib/format";
-import { retryable, type APIErrorInfo } from "../../lib/api-errors";
-import { isImageLimitError } from "../../lib/compact-resend";
+import { retryable, compactResendKind, CONTEXT_STALLED_CODE, CONTEXT_TOO_LONG_CODE, MEDIA_BUDGET_CODE, type APIErrorInfo } from "../../lib/api-errors";
 import type { RecoveryExhaustedView } from "../../lib/model-fallback";
 import { runAction, turnErrorFix, type TurnFix } from "../../lib/readiness";
 import { wakeSummary } from "../../lib/tasks";
 import { isInterruptNotice, type ChatLine, type OpenRecap, type UserMessage } from "../../lib/turns";
+import { quotaLimitLabel } from "../../lib/usage-limit";
 import { sourceLabel } from "../../lib/message-source";
 import type { Item } from "../../lib/types";
+import type { LatestPlan } from "./latest-plan";
+import { useCollaborationRole } from "../../lib/use-collaboration-role";
 import { Button, cx, Dialog } from "../../ui/atoms";
 import { ErrorDetailsText, ErrorNotice } from "../../ui/ErrorNotice";
 import { Icon } from "../../ui/icons";
-import { Markdown } from "../../ui/Markdown";
-import { SegmentView } from "./SegmentView";
+import { MarkdownOnDemand } from "../../ui/MarkdownOnDemand";
+import { SegmentView, type RenderTraceInput } from "./SegmentView";
 import { LatestReplyId } from "./latest-message-time";
 import { CompactDivider } from "./Steps";
 import { t } from "../../i18n";
@@ -25,10 +28,13 @@ import { ScrollFold } from "./fold-scroll";
 import { lazyPage } from "../../lib/lazy-page";
 
 import { OverlayBoundary } from "../LazyOverlay";
+import { CollaborationHeader, ROLE_ACTIVITY_SURFACE, roleActivityBinding } from "./CollaborationHeader";
+import { summarizeBackgroundRound } from "./background-round-summary";
 
 export const APIErrorDetails = lazyPage(() => import("./APIErrorDetails").then((m) => m.APIErrorDetails));
 export const RefusalNotice = lazyPage(() => import("./RefusalNotice").then((m) => m.RefusalNotice));
 const EmptyResponse = lazy(() => import("./EmptyResponse"));
+const SupervisionTrace = lazy(() => import("./SupervisionTrace"));
 
 export interface LineProps {
   line: ChatLine;
@@ -43,7 +49,7 @@ export interface LineProps {
   /** The hub's word on what to fix for the turn's model error (the session's turn_error_code): the chat's last line only,
    *  so its record reads as its banner did. */
   fix?: TurnFix | null;
-  /** The hub's session turn_error_code for the latest failed turn (e.g. images_too_large). */
+  /** The hub's session turn_error_code for the latest failed turn (e.g. images_too_large, context_too_long). */
   turnErrorCode?: string;
   /** The session is waiting out a subscription usage limit: the last error card says that, not that the turn was interrupted. */
   limit?: string;
@@ -52,8 +58,10 @@ export interface LineProps {
   exhausted?: RecoveryExhaustedView | null;
   /** Inside an opened supervision trace, show complete injected inputs. */
   trace?: boolean;
-  /** A finished exchange before the last two may skip drawing off screen (SegmentView `offscreen`). */
-  offscreen?: (section: HTMLElement) => () => void;
+  renderTraceInput?: RenderTraceInput;
+  /** Rendered inside the transcript's virtual row wrapper (which already carries data-line and the box): do not add
+   *  the box-less `[data-line]` wrapper again. */
+  bare?: boolean;
   /** The latest finished reply, when this line contains it. */
   latestReplyId?: string;
   /** The chat's last exchange while the chat is still at work (SegmentView `busy`). */
@@ -64,53 +72,59 @@ export interface LineProps {
   dockTurnClock?: boolean;
   /** Semantic stage label for a live foreground turn summary. */
   liveLabel?: string;
+  /** Only the chat's last exchange: the chat's newest plan, the pill's (SegmentView `plan`). */
+  plan?: LatestPlan;
 }
 
 export const ChatLineView = memo(function ChatLineView(props: LineProps) {
   // a box-less wrapper: the line's own element stays the chat's flex item; search finds the line by it (ChatSearch)
-  return (
-    <div className="contents" data-line={props.line.id}>
-      <LatestReplyId.Provider value={props.latestReplyId}>
-        <LineBody {...props} />
-      </LatestReplyId.Provider>
-    </div>
+  const body = (
+    <LatestReplyId.Provider value={props.latestReplyId}>
+      <LineBody {...props} />
+    </LatestReplyId.Provider>
   );
+  return props.bare ? body : <div className="contents" data-line={props.line.id}>{body}</div>;
 });
 
-function LineBody({ line, mid, sid, streaming, expandFold, assistant, launcher, fix, turnErrorCode, limit, exhausted, trace, offscreen, busy, retryEmpty, dockTurnClock, liveLabel }: LineProps) {
+function LineBody({ line, mid, sid, streaming, expandFold, assistant, launcher, fix, turnErrorCode, limit, exhausted, trace, renderTraceInput, busy, retryEmpty, dockTurnClock, liveLabel, plan }: LineProps) {
   switch (line.kind) {
     case "supervision":
-      return <SupervisionLine line={line} mid={mid} sid={sid} streaming={streaming} expandFold={expandFold} assistant={assistant} dockTurnClock={dockTurnClock} liveLabel={liveLabel} />;
+      return <SupervisionLine line={line} mid={mid} sid={sid} launcher={launcher} streaming={streaming} expandFold={expandFold} assistant={assistant} trace={trace} dockTurnClock={dockTurnClock} liveLabel={liveLabel} />;
     case "segment":
       return (
         <SegmentView
           seg={line.seg}
+          launcher={launcher}
+          lineId={line.id}
           trace={trace}
+          renderTraceInput={renderTraceInput}
           live={line.live}
           mid={mid}
           sid={sid}
           streaming={streaming}
           batchedWords={!assistant}
           expandFold={expandFold}
-          offscreen={offscreen}
           busy={busy}
           beforeWords={line.seg.emptyResponse && !busy && !streaming?.trim() && line.seg.user && (
             <Suspense fallback={null}><EmptyResponse user={line.seg.user} onRetry={retryEmpty} /></Suspense>
           )}
           dockTurnClock={dockTurnClock}
           liveLabel={line.live ? liveLabel : undefined}
+          plan={plan}
         />
       );
     case "notice":
-      return <LineNotice item={line.item} assistant={assistant} />;
+      return <LineNotice item={line.item} onDivider={line.onDivider} />;
     case "compact":
       return <CompactDivider item={line.item} />;
     case "recaps":
       return <RecapChip items={line.items} />;
-    case "apiError":
+    case "apiError": {
       // a record in the chat, as cindy's ErrorMessageCard: Retry and Edit last message belong to the banner over the
-      // composer (ErrorBanner), while this error is the one the chat stopped on
-      if (limit) return <UsageLimitLine text={limit} />;
+      // composer (ErrorBanner), while this error is the one the chat stopped on. An Antigravity quota refusal reads as
+      // the limit wherever it is in the chat, not only on the latest turn (#26984).
+      const limitText = limit || quotaLimitLabel(line.info.raw, line.item.ts);
+      if (limitText) return <UsageLimitLine text={limitText} />;
       // the fix points at Persona's model settings: only for Persona's own conversations
       return (
         <APIErrorCard
@@ -122,37 +136,62 @@ function LineBody({ line, mid, sid, streaming, expandFold, assistant, launcher, 
           exhausted={assistant && (fix ?? turnErrorFix(line.info.code, launcher)) ? null : exhausted}
         />
       );
+    }
   }
 }
 
-/** One gray line for a whole triage round; expansion uses the actual transcript renderer, not a lossy summary. */
+/** One readable outcome for a background round. Opening it shows the full transcript. */
 function SupervisionLine({ line, ...props }: LineProps & { line: Extract<ChatLine, { kind: "supervision" }> }) {
-  const { scope } = useChatContext();
+  const { scope, collaborationRoles, manager } = useChatContext();
+  const detail = useId();
   const [open, setOpen] = useExpanded(`${scope}supervision:${line.id}`);
   const ids = useMemo(() => lineItemIds(line), [line]);
+  const summary = useMemo(() => summarizeBackgroundRound(line), [line]);
+  const source = line.source ?? { kind: line.foldCategory ?? "supervision" };
+  const role = source.kind === "supervision";
+  const rpgIcons = useRpgRoleIcons();
+  const hasProgress = line.live && line.lines.some((child) => child.kind === "segment" && child.seg.answer?.text?.trim());
+  const status = summary?.kind === "review" ? t(`chat-lines.bg_review_${summary.verdict}`, { title: summary.title })
+    : summary?.text ?? (hasProgress ? t("chat-lines.background_progress")
+      : role ? t(line.live ? "chat-lines.supervision_running" : "chat-lines.supervision_done") : undefined);
+  const activity = role && collaborationRoles === true && !props.trace;
+  const last = activity ? line.lines.findLast((child) => child.kind === "segment")?.seg : undefined;
+  const failed = activity && !line.live && (last?.cut === true || line.lines.at(-1)?.kind === "apiError");
+  const resolvedRole = useCollaborationRole(activity, {
+    handle: "supervise", builtInName: t("chat-messages.source_supervision"), engine: last?.engineSwitch?.to ?? props.launcher,
+  }, manager);
+  const name = activity ? resolvedRole.name : sourceLabel(source);
+  const binding = activity ? roleActivityBinding(resolvedRole.engine, last?.replyModel?.answered) : undefined;
+  const title = activity ? (summary?.kind === "review" ? t("chat-supervision.activity_review", { title: summary.title }) : t("chat-supervision.activity_title")) : undefined;
+  const meta = activity ? (summary || hasProgress ? status : clock(last?.answer?.ts ?? last?.user?.ts ?? line.start)) : undefined;
   useReveal(scope, ids, () => {
     if (open) return;
     setOpen(true);
     return () => setOpen(false);
   });
   return (
-    <section className="flex min-w-0 flex-col gap-3" data-supervision={line.live ? "running" : "done"} data-background-round={line.source?.kind}>
-      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="touch-hit flex w-full min-w-0 items-center gap-1.5 rounded-control py-1 text-left text-[length:var(--chat-secondary)] whitespace-nowrap text-ink-3 hover:text-ink-2">
-        <span className={cx("text-accent-ink", line.source ? "max-w-[60%] min-w-0 shrink-0 truncate" : "shrink-0")}>@{line.source ? sourceLabel(line.source) : t("chat-messages.source_supervision")} · </span>
-        <span className="min-w-0 truncate">{t(line.source ? (line.live ? "chat-lines.background_running" : "chat-lines.background_done") : line.live ? "chat-lines.supervision_running" : "chat-lines.supervision_done")}</span>
-        <Icon name="chevronRight" size={14} className="shrink-0" style={{ transform: open ? "rotate(90deg)" : undefined }} />
-      </button>
-      {open && <div className="flex min-w-0 flex-col gap-3 border-l-2 border-tool-rail pl-3" data-supervision-trace>
-        {line.lines.map((child) => <LineBody key={child.id} {...props} line={child} dockTurnClock={("live" in child && child.live && props.dockTurnClock) || undefined} liveLabel={("live" in child && child.live && props.liveLabel) || undefined} streaming={child === line.lines.at(-1) || (child.kind === "segment" && child.live) ? props.streaming : undefined} trace />)}
+    <section className={cx("min-w-0", activity ? "overflow-hidden" : "flex flex-col gap-3", activity && ROLE_ACTIVITY_SURFACE)}
+      data-supervision={line.live ? "running" : "done"} data-background-round={line.source?.kind} data-role-activity-card={activity || undefined}>
+      <CollaborationHeader leading={rpgIcons && role && <rpgIcons.RpgRoleIcon role="watcher-eye" size={26} decorative />} name={!activity && name === status ? sourceLabel({ kind: source.kind }) : name} kind={role ? "role" : "source"} quiet running={line.live}
+        status={activity ? undefined : status} roleActivity={activity} failed={failed} binding={binding} title={title} meta={meta}
+        open={open} controls={open ? detail : undefined} onToggle={() => setOpen((o) => !o)} />
+      {open && <div id={detail} className={activity ? "min-w-0 border-t border-line px-3.5 py-2.5" : undefined}>
+        <Suspense fallback={null}><SupervisionTrace line={line} {...props} renderLine={LineBody} /></Suspense>
       </div>}
     </section>
   );
 }
 
 /** A notice on a line of its own: a wake opening new work (a hairline divider), "Interrupted", or a long local command's output. */
-function LineNotice({ item, assistant }: { item: Item; assistant?: boolean }) {
+function LineNotice({ item, onDivider }: { item: Item; onDivider?: boolean }) {
   const [open, setOpen] = useState(false);
-  if (item.model_refusal) return <Suspense fallback={null}><RefusalNotice item={item} plain={assistant} /></Suspense>;
+  // a switch of the model is said by the next reply's model label, never as a line of its own (#26534)
+  if (onDivider && typeof item.model_switch === "string") return null;
+  if (item.model_refusal) {
+    // a refusal whose switch the exchange's model divider already says, with its reason (#23233, #24276)
+    if (onDivider) return null;
+    return <Suspense fallback={null}><RefusalNotice item={item} /></Suspense>;
+  }
   if (item.wake) {
     const w = wakeSummary(item);
     return (
@@ -225,7 +264,7 @@ function RecapDrawer({ items, open, onClose }: { items: Item[]; open: boolean; o
                 {t(n === 0 && items.length > 1 ? "chat-lines.recap_newest_written" : "chat-lines.recap_written", { ago: ago(it.ts) })}
               </span>
             )}
-            <Markdown text={it.text ?? ""} lineBreaks />
+            <MarkdownOnDemand text={it.text ?? ""} lineBreaks />
           </section>
         ))}
       </div>
@@ -256,7 +295,7 @@ function RecapStrip({ item, onClose }: { item: Item; onClose: () => void }) {
           {item.ts && <span className="font-normal text-ink-3">· {ago(item.ts)}</span>}
         </span>
         <ScrollFold className="max-h-[6lh] text-[13px] leading-relaxed text-ink-2">
-          <Markdown text={item.text ?? ""} small lineBreaks />
+          <MarkdownOnDemand text={item.text ?? ""} small lineBreaks />
         </ScrollFold>
       </div>
       <button type="button" onClick={onClose} aria-label={t("chat-lines.recap_close")} title={t("chat-lines.close")} className="flex size-6 shrink-0 items-center justify-center rounded-[6px] text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink">
@@ -270,7 +309,7 @@ const CLOSED_RECAPS = "persona.closedRecaps";
 const DISMISSED_ERRORS = "persona.dismissedErrors";
 
 /** What was closed in one conversation (`key`), by id, kept in this browser: the newest 200 or so conversations. */
-function closedIn(store: string, key: string): string | undefined {
+export function closedIn(store: string, key: string): string | undefined {
   try {
     return (JSON.parse(localStorage.getItem(store) ?? "{}") as Record<string, string>)[key];
   } catch {
@@ -278,7 +317,7 @@ function closedIn(store: string, key: string): string | undefined {
   }
 }
 
-function closeIn(store: string, key: string, id: string) {
+export function closeIn(store: string, key: string, id: string) {
   let all: Record<string, string> = {};
   try {
     all = JSON.parse(localStorage.getItem(store) ?? "{}");
@@ -334,12 +373,15 @@ export function ErrorBanner({ line, assistant, launcher, limit, fix, turnErrorCo
   compactingToResend?: boolean;
   onDismiss: () => void;
 }) {
-  if (limit) return <UsageLimitLine text={limit} onDismiss={onDismiss} />;
-  const imageLimit = isImageLimitError(line.info.code, turnErrorCode);
+  const limitText = limit || quotaLimitLabel(line.info.raw, line.item.ts);
+  if (limitText) return <UsageLimitLine text={limitText} onDismiss={onDismiss} />;
+  // Image-limit (#13045) and context-too-long (#24951) failures share the Compact-and-send-again recovery: no Fix-it
+  // or ordinary Retry, and the card's own localized title/body keyed by the kind.
+  const compactKind = compactResendKind(line.info.code, turnErrorCode);
   // the text-derived fix points at Persona's model settings: only for Persona's own conversations
-  const f = !imageLimit && assistant ? (fix ?? turnErrorFix(line.info.code, launcher)) : null;
+  const f = !compactKind && assistant ? (fix ?? turnErrorFix(line.info.code, launcher)) : null;
   // A fix-type error (sign-in, model route) keeps its own fix card: an exhausted marker never overrides it (#7824).
-  const shownExhausted = f || imageLimit ? null : exhausted;
+  const shownExhausted = f || compactKind ? null : exhausted;
   return (
     <APIErrorCard
       info={line.info}
@@ -348,9 +390,9 @@ export function ErrorBanner({ line, assistant, launcher, limit, fix, turnErrorCo
       fix={f}
       turnErrorCode={turnErrorCode}
       exhausted={shownExhausted}
-      onRetry={!imageLimit && onRetry && (f ? f.action === "retry" : shownExhausted || retryable(line.info)) ? onRetry : undefined}
+      onRetry={!compactKind && onRetry && (f ? f.action === "retry" || f.retry : shownExhausted || retryable(line.info)) ? onRetry : undefined}
       onEditLastMessage={!assistant && line.info.code === "safeguards" ? onEditLastMessage : undefined}
-      onCompactAndResend={imageLimit ? onCompactAndResend : undefined}
+      onCompactAndResend={compactKind ? onCompactAndResend : undefined}
       compactingToResend={compactingToResend}
       onDismiss={onDismiss}
     />
@@ -367,9 +409,23 @@ function UsageLimitLine({ text, onDismiss }: { text: string; onDismiss?: () => v
  *  ids, the status code, how many times in a row and the original are under "Error details". One the user must fix (not
  *  signed in, a wrong key, a model that is not there) says so instead, with "Fix it" (docs/assistant/onboarding.md 4.4). */
 function APIErrorCard({ info, count, at, onRetry, onEditLastMessage, onCompactAndResend, compactingToResend, fix, turnErrorCode, onDismiss, exhausted }: { info: APIErrorInfo; count: number; at?: string; onRetry?: () => void; onEditLastMessage?: () => void; onCompactAndResend?: () => void; compactingToResend?: boolean; fix?: TurnFix | null; turnErrorCode?: string; onDismiss?: () => void; exhausted?: RecoveryExhaustedView | null }) {
-  const imageLimit = isImageLimitError(info.code, turnErrorCode);
-  const sub = imageLimit ? "" : fix ? fix.detail : info.transient === true ? t("chat-lines.api_transient") : info.transient === false ? t("chat-lines.api_permanent") : "";
-  const reason = (imageLimit ? t("lib-api-errors.images_too_large") : fix ? fix.title : info.reason) || t("chat-lines.reply_failed");
+  const compactKind = compactResendKind(info.code, turnErrorCode);
+  const freshContext = compactKind === MEDIA_BUDGET_CODE || compactKind === CONTEXT_STALLED_CODE;
+  let reason = fix ? fix.title : info.reason || t("chat-lines.reply_failed");
+  let sub = fix ? fix.detail : info.transient === true ? t("chat-lines.api_transient") : info.transient === false ? t("chat-lines.api_permanent") : "";
+  if (compactKind === CONTEXT_STALLED_CODE) {
+    reason = t("lib-api-errors.context_stalled");
+    sub = t(onCompactAndResend ? "lib-api-errors.context_stalled_hint" : "lib-api-errors.context_stalled_new_chat_hint");
+  } else if (compactKind === MEDIA_BUDGET_CODE) {
+    reason = t("lib-api-errors.media_budget_exceeded");
+    sub = t(onCompactAndResend ? "lib-api-errors.media_budget_exceeded_hint" : "lib-api-errors.media_budget_exceeded_new_chat_hint");
+  } else if (compactKind === CONTEXT_TOO_LONG_CODE) {
+    reason = t("lib-api-errors.context_too_long");
+    sub = t("lib-api-errors.context_too_long_hint");
+  } else if (compactKind) {
+    reason = t("lib-api-errors.images_too_large");
+    sub = "";
+  }
   // An exhausted recovery chain says why every model failed and when the configured one recovers (#7824). The cause
   // and the reset time stay on the card's face; the tried-model list goes under "Error details" only.
   const exhaustedLines = exhausted
@@ -397,12 +453,16 @@ function APIErrorCard({ info, count, at, onRetry, onEditLastMessage, onCompactAn
         <>
           {onCompactAndResend && (
             <Button tone="primary" icon="layers" size="sm" className="touch-hit" busy={compactingToResend} testId="compact-and-resend" onClick={onCompactAndResend}>
-              {t(compactingToResend ? "chat-lines.compacting_to_resend" : "chat-lines.compact_and_resend")}
+              {t(
+                freshContext
+                  ? (compactingToResend ? "chat-lines.continuing_clean_context" : "chat-lines.continue_clean_context")
+                  : (compactingToResend ? "chat-lines.compacting_to_resend" : "chat-lines.compact_and_resend"),
+              )}
             </Button>
           )}
           {fix && fix.action !== "retry" && (
             <Button tone="primary" size="sm" className="touch-hit" onClick={() => runAction(fix.action, { launcher: fix.launcher, onHelp: () => {}, onPickModel: fix.onPickModel })}>
-              {t("chat-lines.fix_it")}
+              {fix.label || t("chat-lines.fix_it")}
             </Button>
           )}
           {fix?.back && (

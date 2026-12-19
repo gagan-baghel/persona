@@ -42,6 +42,9 @@ beforeEach(() => {
     egress: { allowed: 12, denied: 3, last_denied: "rss.example.org", recent_denied: [{ target: "rss.example.org", count: 2, at }, { target: "img.example.net", count: 1, at }] } };
   setTransport(async (path, init) => {
     const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+    if (path === "/api/v1/admin/managers") {
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    }
     const assistant = new Headers(init.headers).get("X-Persona-Manager");
     routing.push({ path, assistant, method: init.method ?? "GET" });
     if (routingSupported && assistant === "!") {

@@ -51,11 +51,11 @@ type lessonSource struct {
 // the fresh ones in lessonsInOrder, then the stale ones in the same order.
 func (s *Service) lessonsView(r *http.Request, e *kb.Engine, slug string) map[string]any {
 	now := time.Now()
-	ordered := lessonsInOrder(e.ProjectLessons(slug).Live)
+	ordered := kb.LessonsInOrder(e.ProjectLessons(slug).Live)
 	var fresh, stale []lessonView
 	for _, l := range ordered {
 		v := lessonView{ID: l.ID, Kind: l.Kind, Text: l.Conclusion, Seen: max(l.Seen, 1), FirstSeenAt: l.FirstSeenAt,
-			LastSeenAt: l.LastSeenAt, Stale: lessonStale(l, now), Edited: l.Verification == kb.ProjectMemoryOwner,
+			LastSeenAt: l.LastSeenAt, Stale: kb.LessonStale(l, now), Edited: l.Verification == kb.ProjectMemoryOwner,
 			Sources: []lessonSource{}}
 		for i := len(l.Sources) - 1; i >= 0; i-- {
 			src := lessonSource{TodoID: l.Sources[i]}
@@ -157,7 +157,7 @@ func (s *Service) taskLessonRoutes(engine func(http.ResponseWriter, *http.Reques
 			}
 			rec := old
 			rec.ID, rec.SupersedesID, rec.Conclusion = "lesson-edit-"+randomHex(8), old.ID, text
-			rec.Verification, rec.RecordedAt, rec.LastSeenAt = kb.ProjectMemoryOwner, now, now
+			rec.Verification, rec.Origin, rec.RecordedAt, rec.LastSeenAt = kb.ProjectMemoryOwner, kb.OriginHuman, now, now
 			return rec, true
 		})
 	})
@@ -165,7 +165,7 @@ func (s *Service) taskLessonRoutes(engine func(http.ResponseWriter, *http.Reques
 		change(w, r, func(old kb.ProjectMemoryRecord, now string) (kb.ProjectMemoryRecord, bool) {
 			return kb.ProjectMemoryRecord{ID: "lesson-retired-" + randomHex(8), Type: kb.ProjectMemoryLessonRetired,
 				SupersedesID: old.ID, Kind: old.Kind, Conclusion: old.Conclusion, TodoID: old.TodoID,
-				Verification: kb.ProjectMemoryOwner, RecordedAt: now}, true
+				Verification: kb.ProjectMemoryOwner, Origin: kb.OriginHuman, RecordedAt: now}, true
 		})
 	})
 }

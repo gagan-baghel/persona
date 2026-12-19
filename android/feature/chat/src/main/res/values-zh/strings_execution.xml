@@ -14,15 +14,15 @@
     <string name="chat_execution_panel_title">模型</string>
     <string name="chat_execution_more_models">全部模型与供应商</string>
     <string name="chat_execution_apply">使用</string>
-    <string name="chat_execution_advanced_show">高级：引擎与渠道</string>
-    <string name="chat_execution_advanced_hide">收起引擎与渠道</string>
+    <string name="chat_execution_advanced_show">高级</string>
+    <string name="chat_execution_advanced_hide">收起高级</string>
     <string name="chat_execution_advanced_hint">Persona 会自动为你匹配引擎和渠道。只有想走指定线路时才需要在这里选。</string>
     <string name="chat_execution_last_good">上次可用：%1$s</string>
     <string name="chat_execution_restore">恢复</string>
     <string name="chat_execution_restore_none">这个对话还没有可以恢复的可用配置</string>
     <string name="chat_execution_restored">已恢复上次可用的配置</string>
     <string name="chat_execution_restore_failed">恢复上次可用的配置失败：%1$s</string>
-    <string name="chat_execution_route_show">引擎与渠道</string>
-    <string name="chat_execution_route_hide">收起引擎与渠道</string>
+    <string name="chat_execution_route_show">高级</string>
+    <string name="chat_execution_route_hide">收起高级</string>
     <string name="chat_execution_route_use">使用这条线路</string>
 </resources>

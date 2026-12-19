@@ -1,5 +1,6 @@
 {
   "syntax_error_line": "图表存在语法错误（第 {line} 行）",
   "syntax_error": "图表存在语法错误",
-  "render_failed": "无法渲染此图表"
+  "render_failed": "无法渲染此图表",
+  "render_timed_out": "绘制图表超时"
 }

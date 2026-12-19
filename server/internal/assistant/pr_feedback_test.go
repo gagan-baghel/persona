@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_repo_pr
+
 package assistant
 
 import (
@@ -6,36 +8,9 @@ import (
 	"time"
 )
 
-func TestCommentedReviewFailureReportsAreActionable(t *testing.T) {
-	for _, body := range []string{
-		"CI failed",
-		"All CI checks are failing.",
-		"Tests: ❌ failed",
-		"Build is red!",
-		"Lint: failure",
-		"Coverage failed",
-		"Coverage report: failure",
-		"Verification completed.\nCI failed",
-		"Automated independent semantic review found no blocking defects.\nLocal checks completed:\n- `CI failed`",
-	} {
-		if commentedReviewLooksInformational(body) {
-			t.Errorf("failure report was treated as informational: %q", body)
-		}
-	}
-	for _, body := range []string{"CI passed", "All tests are green", "Coverage: 98.5%", "LGTM"} {
-		if !commentedReviewLooksInformational(body) {
-			t.Errorf("routine status was treated as actionable: %q", body)
-		}
-	}
-}
-
 func TestPRFeedbackFailureReportsAndExplicitOptOut(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	s, hub, task := newBoundPRTask(t, &memStore{}, feedbackTestAgent(now, false))
-	turnPREventsRouteOn(t, s)
-	feedbackTestSendReceipt(hub, agentSendReply{OK: true})
-	source, forge := newFeedbackTestForge(t)
-	s.deploy.forge = forge
+	s, hub, task, source := feedbackTestTask(t, now)
 	s.sweepPRStatuses(t.Context(), now)
 
 	const optedOut = "Please rerun this check. <!-- \n\t PeRsOnA : NO-WAKE \t-->"
@@ -94,11 +69,8 @@ func feedbackTestQueue(t *testing.T, s *Service, task Todo) prFeedbackQueue {
 
 func TestPRFeedbackBatchesBurstAndDeduplicatesAcrossHeads(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	s, hub, task := newBoundPRTask(t, &memStore{}, feedbackTestAgent(now, false))
-	turnPREventsRouteOn(t, s)
-	feedbackTestSendReceipt(hub, agentSendReply{OK: true})
-	source, forge := newFeedbackTestForge(t)
-	s.deploy.forge = forge
+	s, hub, task, source := feedbackTestTask(t, now)
+	forge := s.forge().(githubForge)
 	s.sweepPRStatuses(t.Context(), now)
 	before := len(sentToAgent(hub))
 
@@ -277,6 +249,7 @@ func TestPRFeedbackQueuedDiscussionFollowsPRWhileQueuedReviewsFollowHead(t *test
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Second)
 			s, _, _ := newBoundPRTask(t, &memStore{}, feedbackTestAgent(now, true))
+			s.stopSuperviseTimers()
 			turnPREventsRouteOn(t, s)
 			source, forge := newFeedbackTestForge(t)
 			s.deploy.forge = forge
@@ -326,11 +299,8 @@ func TestPRFeedbackDiscardsSuppressedFeedbackOnTerminalStateOrNewHead(t *testing
 		t.Run(state, func(t *testing.T) {
 			ctx := t.Context()
 			now := time.Now().UTC().Truncate(time.Second)
-			s, hub, task := newBoundPRTask(t, &memStore{}, feedbackTestAgent(now, false))
-			turnPREventsRouteOn(t, s)
-			feedbackTestSendReceipt(hub, agentSendReply{OK: true})
-			source, forge := newFeedbackTestForge(t)
-			s.deploy.forge = forge
+			s, hub, task, source := feedbackTestTask(t, now)
+			forge := s.forge().(githubForge)
 			s.sweepPRStatuses(ctx, now)
 			source.mu.Lock()
 			source.comments = []map[string]any{feedbackTestComment(31, now, "Thanks")}

@@ -500,3 +500,257 @@ export function buildSaveSpaceMdPayload(content: string, baseDigest: string): Re
   payload['base_digest'] = baseDigest;
   return payload;
 }
+
+// ---------------------------------------------------------------------------
+// Conversation Information Categories & ExtensionTrust (#13500, Wave 27D)
+// ---------------------------------------------------------------------------
+
+export interface ConversationCategories {
+  readonly categories: string[];
+  readonly floor: string[];
+  readonly removed: string[];
+}
+
+export type ExtensionTrustLevel = 'owner' | 'third_party';
+export type ExtensionGrantAction = 'grant' | 'revoke';
+
+export interface ExtensionTrust {
+  readonly extension: string;
+  readonly trust: ExtensionTrustLevel;
+  readonly categories: string[];
+  readonly revision: string;
+}
+
+export interface ExtensionTrustListResponse {
+  readonly items: ExtensionTrust[];
+  readonly default_revision: string;
+  readonly supports_grant_patch: boolean;
+}
+
+export function conversationCategoriesPath(sessionId: string): string {
+  return '/api/v1/assistant/conversations/' + encodeURIComponent((sessionId || '').trim()) + '/categories';
+}
+
+export function parseConversationCategories(raw: Record<string, Object> | undefined | null): ConversationCategories {
+  const rec = asRecord(raw);
+  return {
+    categories: strArray(rec, 'categories'),
+    floor: strArray(rec, 'floor'),
+    removed: strArray(rec, 'removed')
+  };
+}
+
+export function isCategoryRemovable(cats: ConversationCategories | null | undefined, category: string): boolean {
+  if (!cats) return false;
+  return !cats.floor.includes(category);
+}
+
+export function buildConversationCategoriesPayload(
+  add: readonly string[] = [],
+  remove: readonly string[] = []
+): Record<string, Object> {
+  const payload: Record<string, Object> = {};
+  if (add.length > 0) payload['add'] = add.slice() as Object;
+  if (remove.length > 0) payload['remove'] = remove.slice() as Object;
+  return payload;
+}
+
+export function extensionTrustListPath(): string {
+  return '/api/v1/assistant/extension-trust';
+}
+
+export function extensionTrustPath(extensionId: string): string {
+  return '/api/v1/assistant/extension-trust/' + encodeURIComponent((extensionId || '').trim());
+}
+
+export function parseExtensionTrust(raw: Object | undefined | null): ExtensionTrust {
+  const rec = asRecord(raw);
+  const rawTrust = str(rec, 'trust');
+  return {
+    extension: str(rec, 'extension'),
+    trust: rawTrust === 'owner' ? 'owner' : 'third_party',
+    categories: strArray(rec, 'categories'),
+    revision: str(rec, 'revision')
+  };
+}
+
+export function parseExtensionTrustList(raw: Record<string, Object> | undefined | null): ExtensionTrustListResponse {
+  const rec = asRecord(raw);
+  const listRaw = Array.isArray(rec['items']) ? (rec['items'] as Object[]) : [];
+  const items: ExtensionTrust[] = [];
+  for (const item of listRaw) {
+    items.push(parseExtensionTrust(item));
+  }
+  return {
+    items,
+    default_revision: str(rec, 'default_revision'),
+    supports_grant_patch: bool(rec, 'supports_grant_patch', false)
+  };
+}
+
+export function trustForExtension(
+  items: readonly ExtensionTrust[],
+  extensionId: string,
+  defaultRevision: string = ''
+): ExtensionTrust {
+  const found = items.find((item: ExtensionTrust): boolean => item.extension === extensionId);
+  if (found) return found;
+  return {
+    extension: extensionId,
+    trust: 'third_party',
+    categories: [],
+    revision: defaultRevision
+  };
+}
+
+export function isExtensionTrustEditable(readOnly: boolean, pluginSource: string): boolean {
+  if (readOnly) return false;
+  return !['dev', 'hub.json', 'manager.json'].includes((pluginSource || '').trim());
+}
+
+export function buildExtensionTrustPutPayload(
+  trust: ExtensionTrustLevel,
+  categories: readonly string[],
+  expectedRevision?: string
+): Record<string, Object> {
+  const cats = INFO_CATEGORIES.filter((c: string): boolean => categories.includes(c));
+  const payload: Record<string, Object> = {
+    trust,
+    categories: cats as Object
+  };
+  if (expectedRevision !== undefined && expectedRevision !== '') {
+    payload['expected_revision'] = expectedRevision;
+  }
+  return payload;
+}
+
+export function buildExtensionTrustPatchPayload(
+  category: string,
+  action: ExtensionGrantAction
+): Record<string, Object> {
+  return {
+    category,
+    action
+  };
+}
+
+export function isExtensionTrustMovedConflict(status: number, code: string = ''): boolean {
+  return status === 409 && (!code || code === 'extension_trust_moved');
+}
+
+// ---------------------------------------------------------------------------
+// Space Home Starter Composer & Auto-Resume (#13500 / #19500, Wave 29D)
+// ---------------------------------------------------------------------------
+
+export const SPACE_AUTO_RESUME_VIEW_KEY: string = 'space-home-auto-resume';
+
+export interface SpaceFailedStart {
+  readonly slug: string;
+  readonly prompt: string;
+  readonly error: string;
+  readonly at: number;
+}
+
+export interface SpaceEntryDecision {
+  readonly kind: 'home' | 'resume';
+  readonly sessionId: string;
+  readonly machineId: string;
+  readonly conversation: Record<string, Object> | null;
+}
+
+export function startSpaceConversationPath(): string {
+  return '/api/v1/assistant/conversations';
+}
+
+export function buildStartSpaceConversationPayload(
+  slug: string,
+  prompt: string,
+  permissionMode: string = ''
+): Record<string, Object> {
+  const payload: Record<string, Object> = {};
+  payload['main'] = false;
+  payload['space'] = (slug || '').trim();
+  payload['prompt'] = (prompt || '').trim();
+  const cleanMode = (permissionMode || '').trim();
+  if (cleanMode) payload['permission_mode'] = cleanMode;
+  return payload;
+}
+
+/**
+ * Merges hub-fetched space conversations with live session updates, removing archived
+ * entries and sorting newest first (aligned with `SpaceHomeModel.merge`).
+ */
+export function mergeSpaceConversations(
+  fetched: readonly Record<string, Object>[],
+  live: readonly Record<string, Object>[],
+  slug: string
+): Record<string, Object>[] {
+  const cleanSlug = (slug || '').trim();
+  const byId = new Map<string, Record<string, Object>>();
+  const put = (item: Record<string, Object>, requireMatchingSlug: boolean): void => {
+    const id = str(item, 'session_id') || str(item, 'id');
+    if (!id) return;
+    const itemSpace = str(item, 'space');
+    if (requireMatchingSlug && itemSpace !== cleanSlug) return;
+    byId.set(id, item);
+  };
+  for (const item of fetched) put(item, false);
+  for (const item of live) put(item, true);
+
+  const open: Record<string, Object>[] = [];
+  byId.forEach((item: Record<string, Object>) => {
+    if (!bool(item, 'archived', false)) open.push(item);
+  });
+  open.sort((a: Record<string, Object>, b: Record<string, Object>) => {
+    const ta = Date.parse(str(a, 'updated_at'));
+    const tb = Date.parse(str(b, 'updated_at'));
+    const na = Number.isFinite(ta) ? ta : 0;
+    const nb = Number.isFinite(tb) ? tb : 0;
+    return nb - na;
+  });
+  return open;
+}
+
+/**
+ * Resolves where entering a space lands (`SpaceHomeModel.entry`):
+ * when `autoResume` is true and an open conversation exists, resume the latest;
+ * otherwise open Space Home cleanly.
+ */
+export function resolveSpaceEntry(
+  fetched: readonly Record<string, Object>[],
+  live: readonly Record<string, Object>[],
+  slug: string,
+  autoResume: boolean
+): SpaceEntryDecision {
+  if (!autoResume) {
+    return { kind: 'home', sessionId: '', machineId: '', conversation: null };
+  }
+  const merged = mergeSpaceConversations(fetched, live, slug);
+  if (merged.length === 0) {
+    return { kind: 'home', sessionId: '', machineId: '', conversation: null };
+  }
+  const latest = merged[0];
+  const sessionId = str(latest, 'session_id') || str(latest, 'id');
+  const machineId = str(latest, 'machine_id');
+  if (!sessionId) {
+    return { kind: 'home', sessionId: '', machineId: '', conversation: null };
+  }
+  return { kind: 'resume', sessionId, machineId, conversation: latest };
+}
+
+export function parseSpaceAutoResumePref(raw: string): boolean {
+  const clean = (raw || '').trim();
+  if (!clean) return false;
+  try {
+    const obj = JSON.parse(clean) as Record<string, Object>;
+    return obj && obj['auto_resume'] === true;
+  } catch (_) {
+    return clean === 'true' || clean === '1';
+  }
+}
+
+export function serializeSpaceAutoResumePref(enabled: boolean): string {
+  return JSON.stringify({ auto_resume: enabled === true });
+}
+
+

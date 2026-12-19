@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -7,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/livesnapshot"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -43,11 +47,11 @@ func oversizedSnapshot(now time.Time, lookup string) prompts.Snapshot {
 		s.Chats.Other = append(s.Chats.Other, prompts.SnapshotChat{Name: fmt.Sprintf("普通闲聊群 %03d", i), Unread: 9})
 	}
 	s.ModelProfile = &prompts.SnapshotProfile{ID: "performance", Name: "Performance", Lookup: lookup}
-	for i := range maxModelTiers {
+	for i := range models.MaxModelTiers {
 		tier := prompts.SnapshotTier{Name: fmt.Sprintf("tier-%02d", i), Launcher: "launcher-gateway", Model: fmt.Sprintf("provider/model-name-%02d", i),
-			Effort: "high", Speed: "fast", PermissionMode: "acceptEdits", More: maxTierCandidates - 1,
-			Description: strings.Repeat("适合这一类活的用途说明", modelTierAbout/11+1)[:modelTierAbout*3]}
-		for j := range maxTierAliases {
+			Effort: "high", Speed: "fast", PermissionMode: "acceptEdits", More: models.MaxTierCandidates - 1,
+			Description: strings.Repeat("适合这一类活的用途说明", 10)}
+		for j := range models.MaxTierAliases {
 			tier.Aliases = append(tier.Aliases, fmt.Sprintf("old-name-%02d-%d", i, j))
 		}
 		s.ModelProfile.Tiers = append(s.ModelProfile.Tiers, tier)
@@ -58,7 +62,7 @@ func oversizedSnapshot(now time.Time, lookup string) prompts.Snapshot {
 // ambientDetail is what an oversized snapshot must not carry: a finished agent's row, an ordinary unread chat's name,
 // and what a tier runs on and is for where the conversation can look that up.
 var ambientDetail = []string{"做完没看的任务", "一天内做完的任务", "session_id=f0", "回归跑完了全部通过", "普通闲聊群",
-	"适合这一类活的用途说明", "launcher-gateway", "provider/model-name", "old-name-"}
+	"适合这一类活的用途说明", "launcher-gateway", "old-name-"}
 
 // Hundreds of finished agents, hundreds of unread chats and a profile of long tier descriptions (#16606): the snapshot
 // of a conversation that can look those up carries their counts and where to look, within the budget and uncut, and
@@ -87,8 +91,8 @@ func TestSnapshotBoundsAmbientDetail(t *testing.T) {
 		"  - 完成未看：300 个，agents_list state=unread 查；其中停在等用户决定的：停在你决定上的重构 0（build-2，session_id=a0000000）：等你定：先拆表还是先迁数据；停在你决定上的重构 1",
 		"等你定：要不要回滚昨晚的发布",
 		"  - 做完的（24 小时内）：300 个，agents_list state=done 查",
-		"- 模型档位：Performance (performance)；Agent 预设（agent_start / task_plan 的 tier）：tier-00、tier-01、",
-		"tier-11（各预设的用途和配置没列在这里，挑预设前先用 model_profiles_list 查）",
+		"- 模型档位：Performance (performance)；预设是快捷方式；每台电脑能跑什么用 a2a_sessions 或 machines_list 查：tier-00 (provider/model-name-00 · high)、tier-01 (provider/model-name-01 · high)、",
+		"tier-11 (provider/model-name-11 · high)（各预设的用途和配置没列在这里，挑预设前先用 model_profiles_list 查）",
 		"- 飞书未读会话 203 个",
 		"  - @我：发布群 0（3 条）：@你：第 0 版今天能发吗；发布群 1（3 条）：@你：第 1 版今天能发吗；发布群 2（3 条）",
 		"  - 其他：200 个会话，lark_chats 查",
@@ -105,9 +109,9 @@ func TestSnapshotBoundsAmbientDetail(t *testing.T) {
 
 // The same oversized input for a conversation with no tier lookup in its tool list (a background supervisor's round):
 // what each tier runs on and is for stays, since the round picks a tier by it; the block still ends within the budget,
-// and the agents that need the user come before anything is cut.
+// and the global agent counts stay out of background rounds.
 func TestSnapshotKeepsTierPurposesWithoutALookup(t *testing.T) {
-	s := backgroundSnapshot(scopeSnapshot(oversizedSnapshot(fitNow, ""), ""))
+	s := scopeSnapshot(livesnapshot.Background(oversizedSnapshot(fitNow, "")), "")
 	raw := runes(prompts.RenderSnapshot(s))
 	got := fitSnapshot(s)
 	t.Logf("oversized input, a round without a tier lookup: %d characters rendered, %d fitted (budget %d)", raw, runes(got), snapshotBudget)
@@ -118,16 +122,15 @@ func TestSnapshotKeepsTierPurposesWithoutALookup(t *testing.T) {
 		"tier-00 = launcher-gateway · provider/model-name-00 · high · fast · acceptEdits，另有 5 个候选，旧名 old-name-00-0、",
 		"tier-11 = launcher-gateway · provider/model-name-11",
 		"（" + strings.Repeat("适合这一类活的用途说明", 3),
-		"  - 需要你：",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q:\n%s", want, got)
 		}
 	}
-	if n := strings.Count(got, "适合这一类活的用途说明"); n < maxModelTiers*(modelTierAbout/11) {
+	if n := strings.Count(got, "适合这一类活的用途说明"); n < models.MaxModelTiers*10 {
 		t.Errorf("%d tier descriptions' worth of text stayed, want every tier's:\n%s", n, got)
 	}
-	for _, unwanted := range []string{"做完没看的任务", "一天内做完的任务", "session_id=f0", "普通闲聊群", "model_profiles_list 查", "model_profile_get 查"} {
+	for _, unwanted := range []string{"- Agents", "  - 需要你：", "做完没看的任务", "一天内做完的任务", "session_id=f0", "普通闲聊群", "model_profiles_list 查", "model_profile_get 查"} {
 		if strings.Contains(got, unwanted) {
 			t.Errorf("%q is in a round's snapshot:\n%s", unwanted, got)
 		}
@@ -185,13 +188,13 @@ func boundedService(t *testing.T) (*Service, *downStore) {
 	st := &downStore{memStore: &memStore{}}
 	s := newServiceOn(t, f, st)
 	ctx := context.Background()
-	profiles := modelProfiles{Revision: 1, Profiles: []ModelProfile{{ID: "performance", Name: "Performance", Tiers: map[string]ModelTier{
+	profiles := models.ModelProfiles{Revision: 1, Profiles: []models.ModelProfile{{ID: "performance", Name: "Performance", Tiers: map[string]models.ModelTier{
 		"review": {Launcher: "gw", Model: "gw/model-x", Effort: "high", Description: "Code review and design"},
 		"dev":    {Launcher: "claude", Description: "Development and debugging"}}}}}
-	if err := st.PutSetting(ctx, modelProfilesKey, profiles); err != nil {
+	if err := st.PutSetting(ctx, models.ModelProfilesKey, profiles); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutSetting(ctx, modelProfileStateKey, modelProfileState{Active: "performance"}); err != nil {
+	if err := st.PutSetting(ctx, models.ModelProfileStateKey, models.ModelProfileState{Active: "performance"}); err != nil {
 		t.Fatal(err)
 	}
 	s.live.mu.Lock()
@@ -207,7 +210,7 @@ func TestTierLookupFollowsTheToolList(t *testing.T) {
 	s, st := boundedService(t)
 	ctx := context.Background()
 	for _, name := range tierLookupTools {
-		if !containsTool(s.ToolsFor(ctx, "server", "main"), name) {
+		if !toolListed(s.ToolsFor(ctx, "server", "main"), name) {
 			t.Fatalf("the assistant's tool list has no %s: tierLookupTools names a tool that is gone", name)
 		}
 	}
@@ -219,7 +222,7 @@ func TestTierLookupFollowsTheToolList(t *testing.T) {
 	}
 	// A round lists roundToolNames only, no lookup among them: its snapshot keeps the purposes.
 	for _, name := range tierLookupTools {
-		if containsTool(roundTools(s.ToolsFor(ctx, "server", "back")), name) {
+		if toolListed(roundTools(s.ToolsFor(ctx, "server", "back")), name) {
 			t.Fatalf("a round now lists %s, so its snapshot goes short by itself: update the round halves of this test and of TestContextTiersByToolList", name)
 		}
 	}
@@ -256,45 +259,37 @@ func TestTierLookupFollowsTheToolList(t *testing.T) {
 	}
 }
 
-func containsTool(tools []proto.Tool, name string) bool {
-	for _, tool := range tools {
-		if tool.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
-// Context, as the node asks it before each message: the main conversation's profile line names the tiers and the
-// lookup, the background supervisor's (whose round has no lookup) says what each runs on and is for.
-func TestContextTiersByToolList(t *testing.T) {
+func TestContextOnlyIncludesLiveRolesWhenEnabled(t *testing.T) {
 	s, st := boundedService(t)
 	ctx := context.Background()
-	main := s.Context(ctx, ContextParams{MachineID: "server", SessionID: "main"}).Text
-	short := "- 模型档位：Performance (performance)；Agent 预设（agent_start / task_plan 的 tier）：dev、review（各预设的用途和配置没列在这里，挑预设前先用 model_profiles_list 查）\n"
-	if !strings.Contains(main, short) {
-		t.Errorf("the main conversation's profile line, want %q:\n%s", short, main)
+	req := ContextParams{MachineID: "server", SessionID: "main"}
+	if text := s.Context(ctx, req).Text; strings.Contains(text, "@supervise") || !strings.Contains(text, "model_profiles_list") {
+		t.Fatalf("default context must keep the older profile lookup: %s", text)
 	}
-	for _, unwanted := range []string{"Code review and design", "Development and debugging", "gw/model-x"} {
-		if strings.Contains(main, unwanted) {
-			t.Errorf("the main conversation's snapshot spells a tier out (%q):\n%s", unwanted, main)
+	setCollaborationRoles(t, s, true)
+	for _, session := range []string{"main", "back"} {
+		text := s.Context(ctx, ContextParams{MachineID: "server", SessionID: session}).Text
+		for _, want := range []string{"@dev", "@review", "Code review and design", "Development and debugging", "gw/model-x"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s snapshot is missing %q:\n%s", session, want, text)
+			}
 		}
 	}
-	round := s.Context(ctx, ContextParams{MachineID: "server", SessionID: "back"}).Text
-	whole := "- 模型档位：Performance (performance)；Agent 预设（agent_start / task_plan 的 tier）：dev = claude · 默认模型（Development and debugging）；review = gw · gw/model-x · high（Code review and design）\n"
-	if !strings.Contains(round, whole) {
-		t.Errorf("the background supervisor's profile line, want %q:\n%s", whole, round)
-	}
-	// No profile in use, so no tiers to look up: the conversation's tool list is not read for the message.
-	if err := st.PutSetting(ctx, modelProfileStateKey, modelProfileState{}); err != nil {
+	if err := st.PutSetting(ctx, models.ModelProfileStateKey, models.ModelProfileState{}); err != nil {
 		t.Fatal(err)
 	}
-	none := s.contextSnapshot(ctx, "", false, func() string {
-		t.Error("the tool list was read with no tier to look up")
+	text := s.contextSnapshot(ctx, "", false, func() string {
+		t.Error("the snapshot read the tool list for standalone roles")
 		return ""
 	})
-	if !strings.Contains(none, "- 模型档位：未设置（model_profiles_list 查看，model_profile_switch 切换）\n") {
-		t.Errorf("the profile line with no profile in use:\n%s", none)
+	for _, role := range []string{"@fast", "@daily", "@dev", "@review", "@writing"} {
+		if !strings.Contains(text, role) {
+			t.Errorf("snapshot without a profile is missing %q:\n%s", role, text)
+		}
+	}
+	setCollaborationRoles(t, s, false)
+	if text := s.Context(ctx, req).Text; strings.Contains(text, "@supervise") || strings.Contains(text, "@daily") {
+		t.Fatalf("disabled roles leaked into the cached snapshot: %s", text)
 	}
 }
 

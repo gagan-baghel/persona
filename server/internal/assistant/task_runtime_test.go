@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -7,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -82,12 +85,8 @@ func TestStageTaskRuntimeLandedDoesNotWaitForDeploy(t *testing.T) {
 		t.Fatalf("report runtime: %+v", result)
 	}
 	at := time.Now().UTC()
-	if err := s.applyPRStatus(ctx, todoNow(s, task.ID), TodoPRStatus{URL: pr, State: "merged", CheckedAt: at}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.applyRuntimeDeploy(ctx, todoNow(s, task.ID), pr, deployResult{State: deployOut, Hub: oldHub}, at.Add(time.Second)); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, s.applyPRStatus(ctx, todoNow(s, task.ID), TodoPRStatus{URL: pr, State: "merged", CheckedAt: at}))
+	mustDo(t, s.applyRuntimeDeploy(ctx, todoNow(s, task.ID), pr, deployResult{State: deployOut, Hub: oldHub}, at.Add(time.Second)))
 	got := todoNow(s, task.ID)
 	if got.Phase != assistantwire.TaskPhaseReviewing || got.WaitState != nil || got.DoneAt != nil ||
 		got.Delivery == nil || got.Delivery.State != deliveryMerged || got.Delivery.Gate != "" {
@@ -95,53 +94,43 @@ func TestStageTaskRuntimeLandedDoesNotWaitForDeploy(t *testing.T) {
 			got.Phase, got.WaitState, got.Delivery, got.DoneAt)
 	}
 	_, p, err := s.todosViewed(ctx, false)
-	if err != nil {
-		t.Fatal(err)
+	mustDo(t, err)
+	if fact := p.facts[0]; fact.WorkModeNow != assistantwire.WorkModeCoordinate || fact.RequiresDeployment {
+		t.Fatalf("projection work=%q requires deployment=%t", fact.WorkModeNow, fact.RequiresDeployment)
 	}
-	if fact := p.facts[0]; fact.WorkModeNow != assistantwire.WorkModeCoordinate ||
-		fact.CompletionModeNow != assistantwire.CompletionModeLanded {
-		t.Fatalf("projection did not read the current brief modes: work=%q completion=%q", fact.WorkModeNow, fact.CompletionModeNow)
+	setDeliveryGate(t, s, deliveryGateLive)
+	if got := todoNow(s, task.ID); !got.observedDeploymentWait() {
+		t.Fatalf("landed bypassed the live floor: %+v", got.Delivery)
 	}
 }
 
-func TestReportTaskRuntimeSurvivesToggleAndReload(t *testing.T) {
-	st := repositorystore.New(todoTestDB(t))
-	s, f, todo := newSupervisedServiceOn(t, st)
-	a := todo.Agents[0]
-	setSettings(t, s, func(v *Settings) { v.TodosV2 = boolPtr(true) })
-	if got := s.agentTool(t.Context(), a.MachineID, a.SessionID, "report_to_supervisor", json.RawMessage(runtimeReportWait)); got.IsError {
-		t.Fatalf("structured report: %+v", got)
-	}
-	read := func(s *Service) map[string]any {
-		t.Helper()
-		got := (&todoEnv{t: t, s: s, f: f}).get(todo.ID)
-		if got == nil {
-			t.Fatal("task is missing from the to-do list")
-		}
-		return runtimeTodoJSON(t, *got)
-	}
-	want := read(s)
-	deadline, _ := time.Parse(time.RFC3339, "2027-02-08T10:00:00Z")
-	wait, ok := want["wait_state"].(map[string]any)
-	if !ok || want["phase"] != "waiting" || wait["until"] != deadline.Format(time.RFC3339) ||
-		wait["waiting_on"] != "dependency" || wait["reason"] != "The translation is still in progress" {
-		t.Fatalf("runtime state was not kept: %v", want)
-	}
-	for _, on := range []bool{false, true} {
-		setSettings(t, s, func(v *Settings) { v.TodosV2 = boolPtr(on) })
-		// Start without applying the fake hub's default settings over the stored toggle.
-		s = New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)})
-		if err := s.ensureTodosLoaded(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		if got := s.settings(t.Context()).todosV2On(); got != on {
-			t.Fatalf("reloaded todos_v2 = %v, want %v", got, on)
-		}
-		after := read(s)
-		for _, key := range []string{"phase", "wait_state", "stage", "delivery"} {
-			if !reflect.DeepEqual(after[key], want[key]) {
-				t.Fatalf("todos_v2=%v after reload: %s=%v, want %v", on, key, after[key], want[key])
+func TestRuntimeDeliveryEventOrder(t *testing.T) {
+	const first, second = "https://github.com/example/app/pull/12", "https://github.com/example/app/pull/13"
+	for _, order := range []string{"mergeA mergeB inA outB report", "inA outB report mergeB mergeA", "inA mergeA report mergeB outB", "mergeB outB inA mergeA report"} {
+		store := repositorystore.New(todoTestDB(t))
+		service, _, task := newSupervisedServiceOn(t, store)
+		ctx, agent := t.Context(), task.Agents[0]
+		setDeliveryGate(t, service, deliveryGateLive)
+		_, _, err := store.ImportTodoRepositoryLinkDetails(ctx, task.ID, []repository.LinkInput{{URL: first, Role: repository.LinkRoleDelivery}, {URL: second, Role: repository.LinkRoleDelivery}}, "explicit")
+		mustDo(t, err)
+		service.setTaskStage(ctx, task.ID, "review", first)
+		mustDo(t, service.recordTaskRuntimeReport(ctx, todoNow(service, task.ID), agent.MachineID, agent.SessionID, upReportProgress, assistantwire.TaskPhaseReviewing, nil, second, nil, time.Now()))
+		at := time.Now().UTC()
+		for _, event := range strings.Fields(order) {
+			current := todoNow(service, task.ID)
+			switch event {
+			case "report":
+				mustDo(t, service.recordTaskRuntimeReport(ctx, current, agent.MachineID, agent.SessionID, upReportProgress, assistantwire.TaskPhaseReviewing, nil, first, nil, at.Add(time.Second)))
+			case "mergeA", "mergeB":
+				mustDo(t, service.applyPRStatus(ctx, current, TodoPRStatus{URL: map[string]string{"mergeA": first, "mergeB": second}[event], State: "merged", CheckedAt: at}))
+			case "inA":
+				mustDo(t, service.applyRuntimeDeploy(ctx, current, first, deployResult{State: deployIn, Hub: oldHub}, at))
+			case "outB":
+				mustDo(t, service.applyRuntimeDeploy(ctx, current, second, deployResult{State: deployNotIn, Hub: oldHub}, at))
 			}
+		}
+		if got := todoNow(service, task.ID); !got.observedDeploymentWait() || got.WaitState.Target.Ref != second || got.Delivery.Gate == "" || got.DoneAt != nil {
+			t.Fatalf("%s: phase=%s wait=%+v delivery=%+v", order, got.Phase, got.WaitState, got.Delivery)
 		}
 	}
 }
@@ -176,6 +165,7 @@ func TestDoneStructuredDeliveryIgnoresProseAndModelHints(t *testing.T) {
 
 func TestStageTaskRuntimeFromPRAndDeployment(t *testing.T) {
 	s, _, task := newSupervisedService(t)
+	setDeliveryGate(t, s, deliveryGateLive)
 	ctx := t.Context()
 	const pr = "https://github.com/example/app/pull/12"
 	s.setTaskStage(ctx, task.ID, "develop", pr)
@@ -239,9 +229,7 @@ func TestStageTaskRuntimeFromPRAndDeployment(t *testing.T) {
 	want(assistantwire.TaskPhaseWaiting, "deploy", deliveryMerged, pr)
 
 	// A delayed successful comparison cannot replace the newer observation.
-	if err := s.applyRuntimeDeploy(ctx, task, pr, deployResult{State: deployIn, Hub: newHub}, at.Add(-time.Minute)); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, s.applyRuntimeDeploy(ctx, task, pr, deployResult{State: deployIn, Hub: newHub}, at.Add(-time.Minute)))
 	want(assistantwire.TaskPhaseWaiting, "deploy", deliveryMerged, pr)
 }
 

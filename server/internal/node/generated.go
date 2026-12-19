@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
 
@@ -37,59 +38,15 @@ func hookSettings(bin, dir string, assistant bool) map[string]any {
 }
 
 func hookSettingsForOS(goos, bin, dir string, assistant bool) map[string]any {
-	cmd := shellQuote(bin) + " hook"
-	if dir != "" {
-		cmd = rootAssign(dir, shellQuote) + cmd
-	}
-	hook := func(timeout int) map[string]any {
-		h := map[string]any{"type": "command", "command": cmd, "timeout": timeout}
-		if goos == "windows" {
-			// Native hook argv avoids Git Bash consuming the quotes around Windows paths.
-			// Keep the same node and gates, with its data directory passed explicitly.
-			args := []string{"hook"}
-			if dir != "" {
-				args = append(args, nodeclient.HomeFlag, dir)
-			}
-			h["command"], h["args"] = bin, args
-		}
-		return h
-	}
-	blocking := func(matcher string) map[string]any {
-		return map[string]any{"matcher": matcher, "hooks": []any{hook(86400)}}
-	}
-	notify := map[string]any{"hooks": []any{hook(10)}}
-	postQuestion := map[string]any{"matcher": "AskUserQuestion", "hooks": notify["hooks"]}
-	pre := []any{blocking("AskUserQuestion")}
-	if assistant {
-		pre = append(pre, blocking("Bash"))
-	}
-	if goos == "darwin" {
-		// An Agent's own Cua Driver never operates System Settings or a permission prompt (cua_gate.go, #4349), and its
-		// own `op` calls never ask 1Password for a per-process approval nobody may be able to answer (op_gate.go,
-		// #17679): its MCP tools, and Bash commands running cua-driver or op. Decided at once, so a short timeout. The
-		// assistant's Bash hook above takes its commands to the gates too; an Agent's goes to the node only when the
-		// command mentions one of the gate's words (nodeclient.GateWordsFlag), so other Bash commands cost a process
-		// start and nothing else.
-		quick := func(matcher, command string) map[string]any {
-			h := hook(60)
-			h["command"] = command
-			return map[string]any{"matcher": matcher, "hooks": []any{h}}
-		}
-		pre = append(pre, quick(cuaMCPMatcher, cmd))
-		if !assistant {
-			pre = append(pre, quick("Bash", cmd+" "+nodeclient.GateWordsFlag+" cua-driver,op"))
-		}
-	}
-	return map[string]any{"hooks": map[string]any{
-		"PreToolUse":        pre,
-		"PostToolUse":       []any{postQuestion},
-		"PermissionRequest": []any{blocking("*")},
-		"Elicitation":       []any{blocking("*")},
-		"Notification":      []any{notify},
-		"Stop":              []any{notify},
-		"UserPromptSubmit":  []any{notify},
-		"SessionStart":      []any{notify},
-	}}
+	return secgate.HookSettingsForOS(goos, bin, dir, secgate.HookCmd(bin, dir, "hook", shellQuote, rootAssign), nodeclient.HomeFlag, nodeclient.ResultContextFlag, cuaMCPMatcher, claudePowerShellToolEnv)
+}
+
+func claudeNodeHook(goos, bin, dir, command string, timeout int) map[string]any {
+	return secgate.ClaudeNodeHook(goos, bin, dir, command, nodeclient.HomeFlag, timeout)
+}
+
+func readonlyPreToolEntry(goos, bin, dir string) map[string]any {
+	return secgate.ReadonlyPreToolEntry(goos, bin, dir, secgate.HookCmd(bin, dir, "hook "+nodeclient.DispatchReadonlyFlag, shellQuote, rootAssign), nodeclient.HomeFlag, nodeclient.DispatchReadonlyFlag)
 }
 
 // displayHooks is the MessageDisplay hook of the Agents Persona starts, the live replies plugin's (hooksplugin.go,
@@ -115,7 +72,13 @@ func displayHooks(bin, dir string) []any {
 // settings file for one that does not (hooksplugin.go). The hooks and the MCP server are told dir, as PERSONA_HOME.
 // The Agents' live replies plugin is part of their hooks (claude-hooks), written whatever the setting says: a start
 // loads it or not (liveRepliesPlugin).
-func generatedFiles(bin, dir string) ([]generatedFile, error) {
+//
+// legacy selects the namespace policy of the shared mcp.json: true keeps both the canonical "persona" namespace and
+// the historical compat.MCPServer alias (an old hub, an unknown hub, or a connection whose hub capabilities have not arrived
+// yet); false registers only "persona" after the hub announced persona_contracts_v1. Callers pass the same
+// connection snapshot Node.hubSupportsPersonaContracts uses for the Agent --allowedTools list, so the registered
+// namespaces and the permission list never diverge (MCP tool folding; issue #23568).
+func generatedFiles(bin, dir string, legacy bool) ([]generatedFile, error) {
 	var out []generatedFile
 	for _, kind := range []string{"claude", "assistant"} {
 		settings := hookSettings(bin, dir, kind == "assistant")
@@ -142,27 +105,65 @@ func generatedFiles(bin, dir string) ([]generatedFile, error) {
 			out = append(out, generatedFile{Group: kind + "-hooks", Rel: filepath.Join(liveRepliesDir, rel), Content: live[rel]})
 		}
 	}
+	mcpFile, err := agentMCPGeneratedFile(bin, dir, legacy)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, mcpFile), nil
+}
+
+// agentMCPGeneratedFile builds the shared mcp.json the Claude Agent start and herdr resume commands pass with
+// --mcp-config (Node.agentMCPConfig), and the same file the Paseo bridge reads beside the runtime socket. The
+// namespace set follows the negotiated snapshot: a capable hub gets the single canonical persona registration;
+// the legacy policy keeps the same built-in handler under both persona and compat.MCPServer so old hubs and automatic
+// resumes stay compatible, and the alias entry's env carries PERSONA_MCP_ALIAS=1 so that process advertises only the
+// two fold meta-tools instead of duplicating the catalog (#23568). The file path is unchanged by the policy.
+func agentMCPGeneratedFile(bin, dir string, legacy bool) (generatedFile, error) {
 	server := map[string]any{"command": bin, "args": []string{"mcp"}}
 	if dir != "" {
 		server["env"] = map[string]string{"PERSONA_HOME": dir}
 	}
-	// This shared file also serves automatic Agent resumes, before any hub handshake.
-	// Keep both namespaces here so historical tool calls remain available. Assistant
-	// starts choose their own per-process registration after capability negotiation.
-	mcp, err := marshalJSON(map[string]any{"mcpServers": compat.MCPRegistrationServers(map[string]any{"persona": server}, true)})
+	mcp, err := marshalJSON(map[string]any{"mcpServers": compat.MCPRegistrationServers(map[string]any{"persona": server}, legacy)})
 	if err != nil {
-		return nil, err
+		return generatedFile{}, err
 	}
-	return append(out, generatedFile{Group: "mcp.json", Rel: "mcp.json", Content: mcp}), nil
+	return generatedFile{Group: "mcp.json", Rel: "mcp.json", Content: mcp}, nil
 }
 
-// writeGeneratedConfig writes the hooks, MCP config and skills plugin that sessions Persona starts load into dir,
-// for a claude whose hook program is bin: what the node does at each start, and what `node doctor --fix` does.
-func writeGeneratedConfig(dir, bin string) error {
-	files, err := generatedFiles(bin, dir)
+// writeAgentMCPConfig rewrites only the shared mcp.json from the node's current hub-capability snapshot. Every
+// Claude Agent start and resume command builds call it at the command boundary, so the file Claude Code loads and
+// the permission list in the same command line then agree on one namespace policy; the hub-feature configuration
+// handler also calls it when the snapshot arrives. It deliberately does not rewrite the reusable settings, hooks
+// or the skills plugin, which node startup (writeClaudeConfig) and doctor own. A Node without an absolute
+// directory is a test-only command-line fixture and has no shared file to write.
+func (n *Node) writeAgentMCPConfig() error {
+	if n.dir == "" || !filepath.IsAbs(n.dir) {
+		return nil
+	}
+	f, err := agentMCPGeneratedFile(n.bin, n.dir, !n.hubSupportsPersonaContracts())
 	if err != nil {
 		return err
 	}
+	path := filepath.Join(n.dir, f.Rel)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return writeFileAtomic(path, f.Content)
+}
+
+// writeGeneratedConfig writes the hooks, MCP config and skills plugin that sessions Persona starts load into dir,
+// for a claude whose hook program is bin, at node startup.
+// legacy is the MCP namespace policy passed to generatedFiles (see its doc).
+func writeGeneratedConfig(dir, bin string, legacy bool) error {
+	files, err := generatedFiles(bin, dir, legacy)
+	if err != nil {
+		return err
+	}
+	return writeGeneratedFiles(dir, files)
+}
+
+// writeGeneratedFiles writes the supplied config files, the op guard and the skills plugin.
+func writeGeneratedFiles(dir string, files []generatedFile) error {
 	for _, f := range files {
 		path := filepath.Join(dir, f.Rel)
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -178,4 +179,12 @@ func writeGeneratedConfig(dir, bin string) error {
 	// The skills the agents Persona starts load, by version (agentplugin.go): the current one is written beside the
 	// previous, which sessions started before keep using.
 	return assistantskills.WritePlugin(filepath.Join(dir, agentPluginGroup))
+}
+
+// writeClaudeConfig writes the files the sessions Persona starts load (hooks, MCP, skills; generatedFiles).
+// The shared mcp.json follows the connection's current hub-capability snapshot: until the authenticated hub's
+// features arrive (and for an old hub that does not announce persona_contracts_v1) it keeps the dual legacy
+// registration, exactly as agentAllowedToolsWith reads the same snapshot for the Agent --allowedTools list.
+func (n *Node) writeClaudeConfig() error {
+	return writeGeneratedConfig(n.dir, n.bin, !n.hubSupportsPersonaContracts())
 }

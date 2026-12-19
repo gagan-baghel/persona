@@ -23,19 +23,25 @@ describe("ContextMeter", () => {
   it("shows labelled usage even while the sidebar details setting is off", () => {
     setAgentDetails(false);
     const html = renderToStaticMarkup(<ContextMeter session={{ ...s, context_tokens: 20000 }} />);
-    expect(html).toContain(">上下文 10%<");
+    // one format whatever the model (#26534): the context's size, then its share where the window is known
+    expect(html).toContain(">上下文 20K · 10%<");
     expect(html).toContain('aria-valuenow="10"');
     expect(html).toContain('style="width:10%;');
   });
   it.each([170000, 180000])("shows amber caution when using %s of a 200k window", (tokens) => {
     const html = renderToStaticMarkup(<ContextMeter session={{ ...s, context_tokens: tokens }} />);
     const percent = tokens / 2000;
-    expect(html).toContain(`>上下文 ${percent}%<`);
+    expect(html).toContain(`>上下文 ${tokens / 1000}K · ${percent}%<`);
     expect(html).toContain(`aria-valuenow="${percent}"`);
     expect(html).toContain(`style="width:${percent}%;`);
     expect(html).toContain("bg-orange");
     expect(html).toContain("text-orange");
     expect(html).toContain("/compact");
+  });
+  it("says the context's size alone, in the same words, where the model's window is unknown (#26534)", () => {
+    const html = renderToStaticMarkup(<ContextMeter session={{ ...s, context_tokens: 31800, context_window: undefined }} />);
+    expect(html).toContain(">上下文 31.8K<");
+    expect(html).not.toContain("progressbar");
   });
   it("shows nothing for a model without any observed usage", () => {
     setAgentDetails(true);
@@ -43,7 +49,7 @@ describe("ContextMeter", () => {
   });
   it("names both shares for assistive technology and in the tooltip", () => {
     const html = renderToStaticMarkup(<ContextMeter session={s} />);
-    expect(html).toMatch(/^<button type="button" aria-haspopup="dialog" aria-expanded="false"/);
+    expect(html).toMatch(/^<button type="button" data-ui-placement="core\/composer\.context-meter" aria-haspopup="dialog" aria-expanded="false"/);
     expect(html).toContain('aria-label="上下文已用 39%，剩余 61%"');
     expect(html).toContain('role="progressbar" aria-label="上下文已用 39%，剩余 61%" aria-valuenow="39"');
     expect(html).toMatch(/title="上下文已用 39%，剩余 61%\n上下文表示 Agent/);
@@ -52,8 +58,8 @@ describe("ContextMeter", () => {
   });
   it("keeps the labelled share and popover button in compact mode", () => {
     const html = renderToStaticMarkup(<ContextMeter session={s} compact />);
-    expect(html).toMatch(/^<button type="button" aria-haspopup="dialog"/);
-    expect(html).toContain(">上下文 39%<");
+    expect(html).toMatch(/^<button type="button" data-ui-placement="core\/composer\.context-meter" aria-haspopup="dialog"/);
+    expect(html).toContain(">上下文 78K · 39%<");
     expect(html).toContain('aria-label="上下文已用 39%，剩余 61%"');
     expect(html).not.toContain("progressbar");
     expect(html).not.toContain("opus");

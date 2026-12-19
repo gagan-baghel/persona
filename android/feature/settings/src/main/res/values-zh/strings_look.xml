@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_tone">色调</string>
+    <string name="settings_tone_hint">浅色和深色各自保留一套；选择「跟随系统」时，由系统决定当前使用哪一套。仅在这台手机上生效。</string>
+    <string name="settings_tone_segment_in_use">%1$s · 使用中</string>
+    <string name="settings_tone_light_label">浅色色调</string>
+    <string name="settings_tone_dark_label">深色色调</string>
+    <string name="settings_text_size">字号</string>
+    <string name="settings_text_size_hint">统一放大或缩小应用中的所有文字，系统字号设置仍在其下叠加生效。仅在这台手机上生效。</string>
+    <string name="settings_turn_loading">处理与工作状态</string>
+    <string name="settings_turn_loading_icon">左侧加载图标</string>
+    <string name="settings_turn_loading_icon_hint">自定义「处理中」与「进行中」左侧显示的动态图标。「自动」保留各处原本的指示样式。仅在这台手机上生效。</string>
+    <string name="settings_turn_loading_surface">胶囊背景样式</string>
+    <string name="settings_turn_loading_surface_hint">选择极简无胶囊行内排版、扁平中性微胶囊，或在工作阶段带柔和暖色底纹的暖光胶囊。仅在这台手机上生效。</string>
+    <string name="settings_turn_loading_preview">实时效果预览</string>
+    <string name="settings_turn_loading_preview_assistant">Persona 对话</string>
+    <string name="settings_turn_loading_preview_agents">Agent 会话</string>
+    <string name="settings_turn_loading_preview_assistant_action">正在协调「Web 外观改造」Agent</string>
+    <string name="settings_turn_loading_preview_agent_action">正在编辑 WorkGroup.tsx</string>
+</resources>

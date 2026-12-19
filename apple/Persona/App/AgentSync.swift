@@ -373,7 +373,8 @@ final class AgentSync {
         try checkDiskPull(key, api)
         if let cached, let covered = cached.covered ?? cached.items.last?.seq {
             let r = try await api.items(key, afterSeq: covered)
-            let sameFile = r.history == nil || cached.history == nil || r.history == cached.history
+            let sameFile = r.clearFloorSeq == cached.clearFloorSeq &&
+                (r.history == nil || cached.history == nil || r.history == cached.history)
             if sameFile && r.moreAfter != true && (r.fromSeq ?? covered) <= covered {
                 if r.items.isEmpty && r.toSeq == nil { return }
                 let snapshot = await Task.detached(priority: .utility) {
@@ -390,7 +391,7 @@ final class AgentSync {
                 try checkDiskPull(key, api)
                 guard let snapshot else { return }
                 ChatCache.queueSave(key, items: snapshot.items, hasMore: snapshot.hasMore, history: snapshot.history,
-                                    covered: snapshot.covered, in: cacheFolder, trimsTail: false)
+                                    covered: snapshot.covered, clearFloorSeq: cached.clearFloorSeq, in: cacheFolder, trimsTail: false)
                 await CacheWrites.drain()
                 return
             }
@@ -398,14 +399,14 @@ final class AgentSync {
         let page = try await api.items(key, beforeSeq: nil)
         let items = await Task.detached(priority: .utility) { () -> [Item]? in
             let items = ChatStore.withImageRefs(page.items, key)
-            guard !items.isEmpty else { return nil }
-            if let cached, Self.unchanged(cached, items: items, hasMore: page.hasMore, history: page.history) { return nil }
+            guard !items.isEmpty || page.clearFloorSeq != nil else { return nil }
+            if let cached, cached.clearFloorSeq == page.clearFloorSeq, Self.unchanged(cached, items: items, hasMore: page.hasMore, history: page.history) { return nil }
             return items
         }.value
         try checkDiskPull(key, api)
         guard let items else { return }
         ChatCache.queueSave(key, items: items, hasMore: page.hasMore, history: page.history, covered: page.toSeq,
-                            in: cacheFolder, trimsTail: false)
+                            clearFloorSeq: page.clearFloorSeq, in: cacheFolder, trimsTail: false)
         await CacheWrites.drain()
     }
 
@@ -416,7 +417,7 @@ final class AgentSync {
 
     /// What the chat would show from the cache is what it shows already (#10582): a pull whose lines were all there, or
     /// none of whose lines show, rewrote the whole file (a working agent's last two turns, 120–175 KB) for nothing.
-    private nonisolated static func unchanged(_ cached: (items: [Item], hasMore: Bool, history: String?, covered: Int?),
+    private nonisolated static func unchanged(_ cached: (items: [Item], hasMore: Bool, history: String?, covered: Int?, clearFloorSeq: Int?),
                                               items: [Item], hasMore: Bool, history: String?) -> Bool {
         cached.hasMore == hasMore && cached.history == history && cached.items == items
     }

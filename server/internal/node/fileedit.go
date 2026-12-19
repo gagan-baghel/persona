@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,6 +14,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/localpath"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/workspace"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -35,9 +39,9 @@ func errNotFound(path string) error {
 }
 
 func (n *Node) entry(path, cwd string) (editEntry, error) {
-	shown := strings.TrimSpace(path)
-	if s := strings.TrimRight(shown, "/"); s != "" {
-		shown = s
+	shown, ok := nodekit.ExactPathTrimSlash(path)
+	if !ok {
+		return editEntry{}, errors.New("empty path")
 	}
 	abs := n.expandPath(shown, cwd)
 	if abs == "" {
@@ -62,38 +66,21 @@ func (n *Node) entry(path, cwd string) (editEntry, error) {
 	if err != nil {
 		return editEntry{}, explainDenied(shown, n.home, err)
 	}
+	if info.IsDir() {
+		if err := n.writableTree(real); err != nil {
+			return editEntry{}, err
+		}
+	}
 	return editEntry{shown: shown, real: real, info: info}, nil
 }
 
-// checkName refuses what cannot be one file's name in a folder.
-func checkName(name string) error {
-	if strings.TrimSpace(name) == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {
-		return fmt.Errorf("%q can't be a file's name", name)
-	}
-	return nil
-}
+// checkName forwards to the workspace path-name guard (W8-1a, #33387).
+func checkName(name string) error { return workspace.CheckName(name) }
 
-// inFolder is the path of name beside shown, as the app writes paths ("~/a/b" + "c" = "~/a/c").
-func inFolder(dir, name string) string {
-	switch {
-	case dir == "":
-		return name
-	case strings.HasSuffix(dir, "/"):
-		return dir + name
-	}
-	return dir + "/" + name
-}
+// inFolder forwards to workspace.InFolder.
+func inFolder(dir, name string) string { return workspace.InFolder(dir, name) }
 
-func folderOf(shown string) string {
-	i := strings.LastIndex(shown, "/")
-	switch {
-	case i < 0:
-		return ""
-	case i == 0:
-		return "/"
-	}
-	return shown[:i]
-}
+func folderOf(shown string) string { return workspace.FolderOf(shown) }
 
 // explainRename words the errors a rename across folders gives.
 func explainRename(shown string, err error) error {
@@ -116,15 +103,17 @@ func (n *Node) renameFile(path, cwd, name string) (map[string]any, error) {
 	if to == e.real {
 		return map[string]any{"path": shown}, nil
 	}
-	if err := n.writable(to); err != nil {
+	if err := n.writableTree(to); err != nil {
 		return nil, err
 	}
-	if st, err := os.Lstat(to); err == nil && os.SameFile(st, e.info) {
-		// Only the case changes, on a disk that ignores case: the same file under the other name.
-		if err := os.Rename(e.real, to); err != nil {
-			return nil, err
+	if strings.EqualFold(filepath.Base(e.real), name) {
+		if st, err := os.Lstat(to); err == nil && os.SameFile(st, e.info) {
+			// Only the case changes, on a disk that ignores case: the same file under the other name.
+			if err := os.Rename(e.real, to); err != nil {
+				return nil, err
+			}
+			return map[string]any{"path": shown}, nil
 		}
-		return map[string]any{"path": shown}, nil
 	}
 	if err := renameExcl(e.real, to); err != nil {
 		if errors.Is(err, os.ErrExist) {
@@ -134,6 +123,19 @@ func (n *Node) renameFile(path, cwd, name string) (map[string]any, error) {
 	}
 	n.logger.Printf("renamed from the phone: %s", to)
 	return map[string]any{"path": shown}, nil
+}
+
+// isSameOrSubdir reports whether dir is parent or a descendant of parent under separator sep.
+func isSameOrSubdir(dir, parent string, sep byte) bool {
+	return workspace.IsSameOrSubdir(dir, parent, sep)
+}
+
+// sameRealDir forwards to workspace.SameRealDir.
+func sameRealDir(a, b string) bool { return workspace.SameRealDir(a, b) }
+
+// dirIsSameOrSubdir forwards to workspace.DirIsSameOrSubdir.
+func dirIsSameOrSubdir(dir, parent string, parentInfo os.FileInfo) bool {
+	return workspace.DirIsSameOrSubdir(dir, parent, parentInfo)
 }
 
 // moveFiles moves paths into dir. Without a conflict policy a taken name refuses the whole move before anything
@@ -152,10 +154,7 @@ func (n *Node) moveFiles(paths []string, cwd, dir, conflict string) (map[string]
 	if err != nil {
 		return nil, err
 	}
-	shownDir := strings.TrimSpace(dir)
-	if s := strings.TrimRight(shownDir, "/"); s != "" {
-		shownDir = s
-	}
+	shownDir := nodekit.TrimTrailingSlashKeepSpace(dir)
 	entries := make([]editEntry, 0, len(paths))
 	names := map[string]bool{}
 	for _, p := range paths {
@@ -163,11 +162,14 @@ func (n *Node) moveFiles(paths []string, cwd, dir, conflict string) (map[string]
 		if err != nil {
 			return nil, err
 		}
-		if e.info.IsDir() && (realDir == e.real || strings.HasPrefix(realDir, e.real+"/")) {
+		if e.info.IsDir() && dirIsSameOrSubdir(realDir, e.real, e.info) {
 			return nil, fmt.Errorf("%s can't be moved into itself", e.shown)
 		}
 		name := filepath.Base(e.real)
-		if filepath.Dir(e.real) != realDir {
+		if !sameRealDir(filepath.Dir(e.real), realDir) {
+			if err := n.writableTree(filepath.Join(realDir, name)); err != nil {
+				return nil, err
+			}
 			if names[fold(name)] && conflict != proto.UploadConflictKeep {
 				return nil, errExists(name)
 			}
@@ -181,7 +183,7 @@ func (n *Node) moveFiles(paths []string, cwd, dir, conflict string) (map[string]
 	moved := make([]map[string]string, 0, len(entries))
 	for _, e := range entries {
 		name := filepath.Base(e.real)
-		if filepath.Dir(e.real) == realDir { // already there
+		if sameRealDir(filepath.Dir(e.real), realDir) { // already there
 			moved = append(moved, map[string]string{"from": e.shown, "to": inFolder(shownDir, name)})
 			continue
 		}
@@ -198,13 +200,13 @@ func (n *Node) moveFiles(paths []string, cwd, dir, conflict string) (map[string]
 // moveOne moves e into realDir as name, or what the conflict policy makes of a taken name; it returns the name used.
 func (n *Node) moveOne(e editEntry, realDir, name, conflict string) (string, error) {
 	to := filepath.Join(realDir, name)
-	if err := n.writable(to); err != nil {
+	if err := n.writableTree(to); err != nil {
 		return "", err
 	}
 	var replaced string // the trash id of the destination a replace moved aside
 	if conflict == proto.UploadConflictReplace {
 		if st, err := os.Lstat(to); err == nil {
-			if st.IsDir() || e.info.IsDir() {
+			if st.IsDir() || e.info.IsDir() || (sameRealDir(filepath.Dir(e.real), realDir) && os.SameFile(st, e.info)) {
 				return "", errExists(name)
 			}
 			if replaced, err = n.toTrash(to, to); err != nil {
@@ -231,7 +233,11 @@ func (n *Node) moveOne(e editEntry, realDir, name, conflict string) (string, err
 	}
 	for i := 2; i < 1000; i++ {
 		candidate := fmt.Sprintf("%s %d%s", stem, i, ext)
-		if err := renameExcl(e.real, filepath.Join(realDir, candidate)); !errors.Is(err, os.ErrExist) {
+		dst := filepath.Join(realDir, candidate)
+		if n.writableTree(dst) != nil {
+			continue
+		}
+		if err := renameExcl(e.real, dst); !errors.Is(err, os.ErrExist) {
 			return candidate, err
 		}
 	}
@@ -258,10 +264,102 @@ func decodeTrashID(s string) (trashID, error) {
 	if err == nil {
 		err = json.Unmarshal(b, &t)
 	}
-	if err != nil || checkName(t.Name) != nil || !filepath.IsAbs(t.Real) || filepath.Clean(t.Real) != t.Real {
+	if err != nil || checkName(t.Name) != nil || !filepath.IsAbs(t.Real) || filepath.Clean(t.Real) != t.Real ||
+		filepath.Dir(t.Real) == t.Real || checkName(filepath.Base(t.Real)) != nil {
 		return trashID{}, fmt.Errorf("bad trash_id")
 	}
 	return t, nil
+}
+
+// verifyTrashDirs refuses symlinked or non-directory trash components below the trash base so a remote
+// client cannot redirect file.trash, file.restore, or machine.storage.purge into a protected directory
+// by symlinking ~/.Trash, ~/.local/share/Trash/files, or an XDG_DATA_HOME path.
+func (n *Node) verifyTrashDirs() error {
+	if n.home == "" || runtime.GOOS == "windows" {
+		return nil
+	}
+	var chains [][]string
+	switch runtime.GOOS {
+	case "darwin":
+		chains = [][]string{{n.home, ".Trash"}}
+	case "linux":
+		if rawBase := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(rawBase) {
+			base := filepath.Clean(rawBase)
+			// If XDG_DATA_HOME lies inside n.home (or its symlink-resolved path), verify every component
+			// from home down to base so setting XDG_DATA_HOME="$HOME/.local/share" or "$HOME/xdg/data"
+			// cannot skip intermediate symlink checks.
+			if prefix, relComps, ok := homeSubChain(base, n.home); ok {
+				chains = [][]string{
+					append(append([]string{prefix}, relComps...), "Trash", "files"),
+					append(append([]string{prefix}, relComps...), "Trash", "info"),
+				}
+			} else {
+				// External XDG_DATA_HOME: verify base itself is not a symlink/non-dir and not off-limits.
+				if st, err := os.Lstat(base); err == nil {
+					if st.Mode()&fs.ModeSymlink != 0 || !st.IsDir() {
+						return errReadOnly(base)
+					}
+				} else if !errors.Is(err, fs.ErrNotExist) {
+					return err
+				}
+				if resolvedBase, err := n.realPath(absPath(base)); err == nil {
+					if err := n.offLimitsResolved(resolvedBase); err != nil {
+						return errReadOnly(base)
+					}
+				} else if !errors.Is(err, fs.ErrNotExist) {
+					return errReadOnly(base)
+				}
+				chains = [][]string{
+					{base, "Trash", "files"},
+					{base, "Trash", "info"},
+				}
+			}
+		} else {
+			chains = [][]string{
+				{n.home, ".local", "share", "Trash", "files"},
+				{n.home, ".local", "share", "Trash", "info"},
+			}
+		}
+	default:
+		return nil
+	}
+	for _, chain := range chains {
+		cur := chain[0]
+		for _, comp := range chain[1:] {
+			cur = filepath.Join(cur, comp)
+			st, err := os.Lstat(cur)
+			if errors.Is(err, fs.ErrNotExist) {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			if st.Mode()&fs.ModeSymlink != 0 || !st.IsDir() {
+				return errReadOnly(cur)
+			}
+		}
+	}
+	return nil
+}
+
+// homeSubChain checks whether clean absolute path target is strictly inside home (as written or
+// after following home's own symlinks) and returns the matching home prefix and relative components.
+func homeSubChain(target, home string) (string, []string, bool) {
+	if home == "" {
+		return "", nil, false
+	}
+	candidates := []string{filepath.Clean(home)}
+	if rh := realHome(home); rh != "" {
+		candidates = append(candidates, rh)
+	}
+	for _, h := range candidates {
+		rel, err := filepath.Rel(h, target)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		return h, localpath.SplitPath(rel), true
+	}
+	return "", nil, false
 }
 
 // trashDirs is where this system's trash keeps files, and (freedesktop) the .trashinfo of each: macOS ~/.Trash,
@@ -357,6 +455,9 @@ func (n *Node) toTrash(real, shown string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := n.verifyTrashDirs(); err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(files, 0o700); err != nil {
 		return "", err
 	}
@@ -437,28 +538,64 @@ func (n *Node) restoreFiles(ids []string) (map[string]any, error) {
 // restoreOne puts t back from the trash folder files (and drops its .trashinfo from info), checking the place again.
 // On Windows t is in the Recycle Bin of its drive, with its $I file beside it.
 func (n *Node) restoreOne(files, info string, t trashID) error {
+	leaf := filepath.Base(t.Real)
+	if filepath.Dir(t.Real) == t.Real || checkName(leaf) != nil {
+		return fmt.Errorf("bad trash_id")
+	}
+	if runtime.GOOS == "windows" && isWindowsReservedName(leaf) {
+		return fmt.Errorf("bad trash_id")
+	}
+	// Resolve the parent directory directly without expandPath/TrimSpace so legitimate directories
+	// ending in whitespace (e.g. "~/proj ") are restored to their exact original parent.
+	parent := filepath.Dir(t.Real)
+	realDir, err := n.realPath(absPath(parent))
+	if err != nil {
+		return explainDenied(parent, n.home, err)
+	}
+	realDir = longPath(realDir)
+	if err := n.writable(realDir); err != nil {
+		return err
+	}
+	if st, err := os.Stat(realDir); err != nil {
+		return explainDenied(realDir, n.home, err)
+	} else if !st.IsDir() {
+		return fmt.Errorf("%s is not a folder", filepath.Dir(t.Shown))
+	}
+	target := longPath(filepath.Join(realDir, leaf))
+	if target == realDir || isHome(fold(target), n.home) {
+		return errReadOnly(t.Shown)
+	}
+	if err := n.writableTree(target); err != nil {
+		return err
+	}
+	if runtime.GOOS == "windows" {
+		if trimmed := strings.TrimRight(leaf, ". "); trimmed != leaf {
+			if trimmed == "" || trimmed == "." || trimmed == ".." || isWindowsReservedName(trimmed) {
+				return fmt.Errorf("bad trash_id")
+			}
+			if err := n.writableTree(longPath(filepath.Join(realDir, trimmed))); err != nil {
+				return err
+			}
+		}
+	}
+	if err := n.verifyTrashDirs(); err != nil {
+		return err
+	}
 	from, infoFile := filepath.Join(files, t.Name), ""
 	if info != "" {
 		infoFile = filepath.Join(info, t.Name+".trashinfo")
 	}
 	if runtime.GOOS == "windows" {
-		var err error
-		if from, infoFile, err = recycledAt(t.Real, t.Name); err != nil {
+		if from, infoFile, err = recycledAt(target, t.Name); err != nil {
 			return errNotFound(t.Shown)
 		}
 	}
 	if _, err := os.Lstat(from); err != nil {
 		return errNotFound(t.Shown)
 	}
-	if _, _, err := n.writableDir(filepath.Dir(t.Real), ""); err != nil {
-		return err
-	}
-	if err := n.writable(t.Real); err != nil {
-		return err
-	}
-	if err := renameExcl(from, t.Real); err != nil {
+	if err := renameExcl(from, target); err != nil {
 		if errors.Is(err, os.ErrExist) {
-			return errExists(filepath.Base(t.Real))
+			return errExists(leaf)
 		}
 		return explainRename(t.Shown, err)
 	}

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_directions_show_more">さらに%1$d件表示</string>
+    <string name="assistant_directions_show_less">折りたたむ</string>
+    <string name="assistant_directions_folded_chats">折りたたんだチャット：%1$s</string>
+    <string name="assistant_directions_list_separator">、</string>
+</resources>

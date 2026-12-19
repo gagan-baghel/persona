@@ -428,7 +428,7 @@ private struct RecordingDayRecapSections: View {
     }
 
     private func copy(_ content: RecordingDayRecapContent) {
-        UIPasteboard.general.string = content.shareText
+        RichClipboard.copyMarkdown(content.shareText)
         Haptics.success()
         AppModel.shared.toast = Toast(String(localized: "Recap copied"), style: .success)
     }

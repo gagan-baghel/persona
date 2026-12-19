@@ -5,8 +5,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.navigation3.runtime.NavKey
 import persona.core.navigation.AssistantRoute
+import persona.core.navigation.InboxRoute
 import persona.core.navigation.LarkMessagesRoute
 import persona.feature.inbox.LarkRoute
+import persona.feature.inbox.collab.CollabGroupsRoute
+import persona.feature.inbox.collab.CollabThreadRoute
 
 /**
  * When a place route may become the root (#9667).
@@ -60,6 +63,19 @@ internal class SidebarPlaceWindow {
         // A chat opened from Messages belongs to that root. The generic LarkRoute -> Inbox mapping is for Inbox links;
         // inspecting the real host also covers a compact [Assistant, Messages] prefix.
         if (key is LarkRoute && hosts.current.firstOrNull { it != AssistantRoute } == LarkMessagesRoute) return false
+        // A wide phone can open other Inbox details above a group. Reveal this owner's list on the same Inbox stack.
+        if (key is CollabGroupsRoute) {
+            val stack = hosts.current
+            val inbox = stack.lastIndexOf(InboxRoute)
+            val list = stack.lastIndexOf(key)
+            if (inbox >= 0 && list > inbox) {
+                while (stack.lastIndex > list) stack.removeAt(stack.lastIndex)
+                selectPersona()
+                return true
+            }
+        }
+        // Keep the list under its thread when a tablet's retained Inbox host becomes a compact stack.
+        if (key is CollabThreadRoute && hosts.current.lastOrNull() == CollabGroupsRoute(key.owner)) return false
         val place = placeRootFor(key) ?: return false
         pageRoots.markOpenedAsRoot(place)
         if (!measured) {

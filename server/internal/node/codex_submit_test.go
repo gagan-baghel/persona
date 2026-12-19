@@ -117,7 +117,7 @@ func TestCodexSendPreservesMatchingDraft(t *testing.T) {
 	const text = "An earlier synthetic assistant message."
 	n, f, _ := codexNode(t, proto.StatusIdle)
 	f.setScreen(cxPane, cxBox(text))
-	n.typing.typed(cxPane, text)
+	n.execution().Input().Typed(cxPane, text)
 	_, err := request(t, n, "session.send", map[string]any{"session_id": cxID, "text": text})
 	if refusalCode(err) != screen.InputDraft {
 		t.Fatalf("matching prior text is not permission to submit a draft: %v", err)
@@ -125,4 +125,60 @@ func TestCodexSendPreservesMatchingDraft(t *testing.T) {
 	if calls := f.trace("agent.prompt", "pane.send_text", "pane.send_keys"); len(calls) != 0 {
 		t.Fatalf("pre-existing draft was touched: %v", calls)
 	}
+}
+
+func TestCodexGoalPromptSubmission(t *testing.T) {
+	const (
+		text      = "Proceed with the agreed option."
+		goalEmpty = "• Working (12s • esc to interrupt)\n" +
+			"» Ask Codex to do anything\n" +
+			"  GPT-6.2-Sol ultra · /private/tmp/project · Full Access ·\n" +
+			"  Context 56% left · Main [default]\n" +
+			"  ← for agents · ? for shortcuts                                           Pursuing goal (18m)\n"
+		goalDraftPrefix = "• Working (12s • esc to interrupt)\n» "
+		goalDraftSuffix = "\n  GPT-6.2-Sol ultra · /private/tmp/project\n" +
+			"  ← for agents · ? for shortcuts                                           Goal achieved (30m)\n"
+	)
+
+	for _, route := range []string{"host prompt", "blocked fallback"} {
+		t.Run(route, func(t *testing.T) {
+			n, f, _ := codexNode(t, proto.StatusBlocked)
+			codexConfirm = 5 * time.Second
+			f.setScreen(cxPane, goalEmpty)
+			fallback := route == "blocked fallback"
+			if fallback {
+				f.reply("agent.prompt", herdrFail{Code: "agent_blocked", Message: "interactive input required"})
+			}
+			submitted := false
+			f.after(func(c herdrCall) {
+				if fallback && c.Method == "pane.send_text" {
+					f.setScreen(cxPane, goalDraftPrefix+unpaste(str(c.Params["text"]))+goalDraftSuffix)
+				}
+				if (!fallback && c.Method == "agent.prompt") || (fallback && isKeys("enter")(c)) {
+					submitted = true
+					f.setScreen(cxPane, goalEmpty)
+				}
+			})
+			_, err := request(t, n, "session.send", map[string]any{
+				"session_id": cxID, "text": text, "client_msg_id": "synthetic-goal-prompt-send",
+			})
+			if err != nil || !submitted {
+				t.Fatalf("goal prompt send failed: err=%v submitted=%v", err, submitted)
+			}
+		})
+	}
+
+	t.Run("preserves_goal_draft", func(t *testing.T) {
+		n, f, _ := codexNode(t, proto.StatusIdle)
+		f.setScreen(cxPane, goalDraftPrefix+"unfinished local note"+goalDraftSuffix)
+		_, err := request(t, n, "session.send", map[string]any{
+			"session_id": cxID, "text": text, "client_msg_id": "synthetic-goal-draft-refusal",
+		})
+		if refusalCode(err) != screen.InputDraft {
+			t.Fatalf("expected input_draft refusal for » composer draft, got %v", err)
+		}
+		if calls := f.trace("agent.prompt", "pane.send_text", "pane.send_keys"); len(calls) != 0 {
+			t.Fatalf("pre-existing » draft was touched: %v", calls)
+		}
+	})
 }

@@ -3,7 +3,7 @@
 // as items, sends messages and interrupts, starts new sessions on a configured agent, streams live text while a
 // session is watched, and asks the phone what the agent waits on a person for.
 
-import { readFile, writeFile, mkdir, rename, stat } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, rename, stat, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createRuntime, interactionId, light, page, RpcError } from '../../runtime-sdk/index.js'
 import { ApiError, createClient } from './client.js'
@@ -15,6 +15,9 @@ const LIST_EVERY_MS = 30_000
 const CONFIG_EVERY_MS = 10_000
 const KEEP_STARTED = 200
 const SYNC_CONCURRENCY = 4
+// A history page is paged through the SDK cursor by the node's Collect loop, which re-invokes listHistory for each
+// cursor page; the remote catalog is expensive to re-walk, so one short-lived catalog snapshot serves those pages.
+const HISTORY_CATALOG_TTL_MS = 15_000
 
 /**
  * @param {object} o
@@ -51,10 +54,13 @@ export function createManagedAgentsRuntime(o = {}) {
   const timers = new Set()
   const pollTimers = new Map() // pid -> { ms, timer }
   let stopped = false
+  let stopCtl = new AbortController()
   let loopsRunning = false
   let rtStarted = false
   let startupReconcile = false
   let rt
+  // pid -> { at, metas: session meta[], complete }: the full-catalog snapshot listHistory pages over.
+  const historyCatalogs = new Map()
 
   const warnOnce = (key, msg) => {
     if (warned.has(key)) return
@@ -111,18 +117,34 @@ export function createManagedAgentsRuntime(o = {}) {
     for (const id of profiles.keys()) {
       if (!want.has(id)) {
         profiles.delete(id)
+        historyCatalogs.delete(id)
         for (const [k, s] of sessions) if (s.pid === id) dropSession(k)
       }
-    }
-    for (const p of config.profiles) {
-      const had = profiles.get(p.id)
-      if (had && JSON.stringify(had.profile) === JSON.stringify(p)) continue
-      profiles.set(p.id, { profile: p, client: createClient(p, secrets, { fetch: o.fetch }), listUnsupported: false, rows: had?.rows ?? new Map(), polling: false })
-      for (const s of sessions.values()) if (s.pid === p.id) s.client = profiles.get(p.id).client
     }
     const nextRuntime = o.runtimeOptions?.runtime ?? config.runtime
     const nextName = o.runtimeOptions?.name ?? config.name
     const identityChanged = nextRuntime !== prevRuntime || nextName !== prevName
+    for (const p of config.profiles) {
+      const had = profiles.get(p.id)
+      if (had && JSON.stringify(had.profile) === JSON.stringify(p)) continue
+      historyCatalogs.delete(p.id)
+      const nextClient = createClient(p, secrets, { fetch: o.fetch })
+      const sameEndpoint = Boolean(had && had.profile.base === p.base && had.profile.prefix === p.prefix)
+      profiles.set(p.id, { profile: p, client: nextClient, listUnsupported: false, rows: sameEndpoint ? had.rows : new Map(), polling: false })
+      if (!sameEndpoint) {
+        for (const [k, s] of [...sessions]) if (s.pid === p.id) dropSession(k)
+      } else {
+        for (const s of sessions.values()) {
+          if (s.pid !== p.id) continue
+          s.client = nextClient
+          if (s.stream) {
+            s.stream.abort()
+            s.stream = undefined
+          }
+          if (s.watched && p.stream && !stopped && !(rtStarted && identityChanged)) openStream(s)
+        }
+      }
+    }
     sdkOptions.runtime = nextRuntime
     sdkOptions.name = nextName
     sdkOptions.launchers = launchers()
@@ -171,15 +193,23 @@ export function createManagedAgentsRuntime(o = {}) {
     } catch {}
   }
 
-  async function saveState() {
-    try {
-      await mkdir(dirname(statePath), { recursive: true, mode: 0o700 })
-      const tmp = `${statePath}.${process.pid}.tmp`
-      await writeFile(tmp, JSON.stringify({ started }), { mode: 0o600 })
-      await rename(tmp, statePath)
-    } catch (err) {
-      say(`state: ${err.message}`)
-    }
+  let stateSeq = 0
+  let stateChain = Promise.resolve()
+  function saveState() {
+    const snapshot = [...started]
+    const run = stateChain.then(async () => {
+      const tmp = `${statePath}.${process.pid}.${++stateSeq}.tmp`
+      try {
+        await mkdir(dirname(statePath), { recursive: true, mode: 0o700 })
+        await writeFile(tmp, JSON.stringify({ started: snapshot }), { mode: 0o600 })
+        await rename(tmp, statePath)
+      } catch (err) {
+        await unlink(tmp).catch(() => {})
+        say(`state: ${err.message}`)
+      }
+    })
+    stateChain = run.catch(() => {})
+    return run
   }
 
   // --- sessions ------------------------------------------------------------------------------------------------
@@ -200,16 +230,22 @@ export function createManagedAgentsRuntime(o = {}) {
   function dropSession(key) {
     const s = sessions.get(key)
     if (!s) return
+    s.watched = false
     s.stream?.abort()
+    s.stream = undefined
     for (const a of s.asking.values()) a.abort()
+    s.asking.clear()
     sessions.delete(key)
   }
 
   function sessionByKey(key) {
+    if (typeof key !== 'string') throw new RpcError('no Managed Agents session', 'not_found')
     const s = sessions.get(key)
     if (s) return s
     const dot = key.indexOf('.')
-    if (dot > 0 && profiles.has(key.slice(0, dot))) return sessionFor(key.slice(0, dot), key.slice(dot + 1))
+    const pid = dot > 0 ? key.slice(0, dot) : ''
+    const maId = dot > 0 ? key.slice(dot + 1) : ''
+    if (pid && maId && !/[\s/?#]/.test(maId) && profiles.has(pid)) return sessionFor(pid, maId)
     throw new RpcError(`no Managed Agents session ${key}`, 'not_found')
   }
 
@@ -229,11 +265,12 @@ export function createManagedAgentsRuntime(o = {}) {
     } catch (err) {
       s.failed = err.message
       if (err instanceof ApiError && err.status === 404) {
-        if (!s.loaded) sessions.delete(s.key) // asked about a session that is not ours (the node asks every runtime)
+        if (!s.loaded) dropSession(s.key) // asked about a session that is not ours (the node asks every runtime)
         throw new RpcError(err.message, 'not_found')
       }
       throw err
     }
+    if (stopped || sessions.get(s.key) !== s) return
     s.failed = ''
     const fresh = res.events.filter((e) => e && typeof e.id === 'string' && !s.ids.has(e.id) && typeof e.type === 'string')
     const from = s.events.length
@@ -338,13 +375,15 @@ export function createManagedAgentsRuntime(o = {}) {
   }
 
   async function refreshList() {
-    for (const pr of profiles.values()) {
+    for (const pr of [...profiles.values()]) {
+      if (stopped || profiles.get(pr.profile.id) !== pr) continue
       const p = pr.profile
       const rows = new Map()
       if (p.listEnabled && !pr.listUnsupported) {
         try {
           for (const meta of await pr.client.listSessions()) rows.set(meta.id, meta)
         } catch (err) {
+          if (stopped || profiles.get(p.id) !== pr) continue
           if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
             pr.listUnsupported = true
             warnOnce(`list:${p.id}`, `${p.id}: the server has no session list at ${p.prefix}${p.listPath}; listing only the sessions in "sessions" and those started from Persona`)
@@ -354,23 +393,27 @@ export function createManagedAgentsRuntime(o = {}) {
           }
         }
       }
+      if (stopped || profiles.get(p.id) !== pr) continue
       const extra = [...p.sessions, ...started.filter((x) => x.profile === p.id).map((x) => x.id)].filter((id) => !rows.has(id))
       for (const id of extra) {
+        if (stopped || profiles.get(p.id) !== pr) break
         try {
           const meta = await pr.client.getSession(id)
           if (meta) rows.set(meta.id, meta)
         } catch (err) {
+          if (stopped || profiles.get(p.id) !== pr) break
           warnOnce(`get:${p.id}:${id}:${err.code}`, `${p.id}: session ${id}: ${err.message}`)
           const had = pr.rows.get(id)
           if (had) rows.set(id, had)
         }
       }
+      if (stopped || profiles.get(p.id) !== pr) continue
       for (const [id, meta] of rows) {
         if (meta.archived || (p.agents.length > 0 && meta.agentId && !p.agents.includes(meta.agentId))) rows.delete(id)
       }
       pr.rows = rows
     }
-    sessionsChanged(0)
+    if (!stopped) sessionsChanged(0)
   }
 
   /** Sessions of one profile whose log is followed now: watched, running, waiting on someone, or busy in the last minutes. */
@@ -471,6 +514,20 @@ export function createManagedAgentsRuntime(o = {}) {
 
   // --- live text -------------------------------------------------------------------------------------------------
 
+  function sleepAbortable(ms, signal) {
+    if (signal?.aborted) return Promise.resolve()
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', done)
+        resolve()
+      }
+      const timer = setTimeout(done, ms)
+      timer.unref?.()
+      signal?.addEventListener('abort', done, { once: true })
+    })
+  }
+
   function openStream(s) {
     const p = profiles.get(s.pid)?.profile
     if (!p?.stream || s.stream || stopped) return
@@ -490,7 +547,8 @@ export function createManagedAgentsRuntime(o = {}) {
           warnOnce(`streamerr:${s.key}`, `${s.key}: ${err.message}`)
           backoff = Math.min(backoff * 2, 30_000)
         }
-        await new Promise((r) => setTimeout(r, backoff))
+        if (!s.watched || ctl.signal.aborted || stopped) break
+        await sleepAbortable(backoff, ctl.signal)
       }
       if (s.stream === ctl) s.stream = undefined
     }
@@ -513,6 +571,82 @@ export function createManagedAgentsRuntime(o = {}) {
     }
   }
 
+  // --- history catalog (sessions.history, #24036) -----------------------------------------------------------
+
+  /**
+   * One profile's full session catalog for listHistory: the list route walked through its pages (no 7-day / 80-row
+   * recent window), plus the configured and Persona-started ids the list omits. Archived sessions are kept here and
+   * flagged on the row; the live list's archived/agent filters are not applied. complete is false when the upstream
+   * list cannot be fully enumerated (route absent/disabled/failed or its page walk hit the bound): the caller reports
+   * that honestly instead of pretending the cached subset is the whole history.
+   */
+  async function historyProfileCatalog(pr) {
+    const cached = historyCatalogs.get(pr.profile.id)
+    if (cached && Date.now() - cached.at < HISTORY_CATALOG_TTL_MS) return cached
+    const p = pr.profile
+    let metas = []
+    let complete = true
+    let listed = false
+    if (p.listEnabled && !pr.listUnsupported) {
+      try {
+        const res = await pr.client.listAllSessions()
+        metas = res.sessions
+        complete = res.complete
+        listed = true
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+          pr.listUnsupported = true
+          warnOnce(`list:${p.id}`, `${p.id}: the server has no session list at ${p.prefix}${p.listPath}; history lists only the sessions in "sessions" and those started from Persona`)
+        } else {
+          warnOnce(`histlist:${p.id}:${err.code}`, `${p.id}: listing history sessions: ${err.message}`)
+        }
+        complete = false
+      }
+    }
+    if (!listed) {
+      // The maintained catalog holds the last successful list (refreshList) plus configured/started extras.
+      metas = [...pr.rows.values()]
+      complete = false
+    }
+    const known = new Set(metas.map((m) => m.id))
+    const extraIds = [...new Set([...p.sessions, ...started.filter((x) => x.profile === p.id).map((x) => x.id)])]
+      .filter((id) => !known.has(id))
+    await Promise.all(extraIds.map(async (id) => {
+      try {
+        const meta = await pr.client.getSession(id)
+        if (meta && !known.has(meta.id)) {
+          known.add(meta.id)
+          metas.push(meta)
+        }
+      } catch (err) {
+        warnOnce(`histget:${p.id}:${id}:${err.code}`, `${p.id}: history session ${id}: ${err.message}`)
+        if (err instanceof ApiError && err.status === 404) return
+        complete = false
+        const had = pr.rows.get(id)
+        if (had && !known.has(had.id)) {
+          known.add(had.id)
+          metas.push(had)
+        }
+      }
+    }))
+    const entry = { at: Date.now(), metas, complete }
+    if (profiles.get(p.id) === pr) historyCatalogs.set(p.id, entry)
+    return entry
+  }
+
+  /** A history row: the live row's mapping with the persisted last-activity time and the archived flag preserved. */
+  function historyRowOf(pr, meta) {
+    const row = rowOf(pr, meta)
+    const metaMs = Date.parse(meta.updatedAt ?? '')
+    const s = sessions.get(keyOf(pr.profile.id, meta.id))
+    const lastEvent = s?.events.at(-1)
+    const eventMs = Date.parse(lastEvent?.processed_at ?? lastEvent?.created_at ?? '')
+    const activeMs = Number.isFinite(eventMs) && (!Number.isFinite(metaMs) || eventMs > metaMs) ? eventMs : metaMs
+    if (Number.isFinite(activeMs)) row.active_at = new Date(activeMs).toISOString()
+    if (meta.archived) row.archived = true
+    return row
+  }
+
   // --- the driver ------------------------------------------------------------------------------------------------
 
   const driver = {
@@ -523,6 +657,23 @@ export function createManagedAgentsRuntime(o = {}) {
         updatedAt: (r) => Date.parse(r.updated_at) || 0,
         pinned: (r) => r.status === 'working' || r.status === 'blocked',
       })
+    },
+    async listHistory(params) {
+      const rows = []
+      let complete = true
+      for (const pr of profiles.values()) {
+        const catalog = await historyProfileCatalog(pr)
+        const agents = pr.profile.agents
+        for (const meta of catalog.metas) {
+          // The configured agent allowlist is a scope choice (one endpoint may host many agents); archived rows stay.
+          if (agents.length > 0 && meta.agentId && !agents.includes(meta.agentId)) continue
+          rows.push(historyRowOf(pr, meta))
+        }
+        complete = complete && catalog.complete
+      }
+      // rt.history applies the since/until window, newest-first order and the opaque cursor over the full catalog;
+      // its complete flag is the AND of every profile's enumeration completeness.
+      return rt.history(rows, params, { complete })
     },
     async items(params) {
       const s = sessionByKey(params.session_id)
@@ -564,6 +715,7 @@ export function createManagedAgentsRuntime(o = {}) {
       try {
         await s.client.sendEvents(s.maId, [{ type: 'user.message', content }])
       } catch (err) {
+        if (err.status === 404 && !s.loaded) dropSession(s.key)
         throw new RpcError(err.message, err.status === 404 ? 'not_found' : 'send_failed', { delivered: err.status >= 400 && err.status < 500 ? 'none' : 'unknown' })
       }
       s.active = Date.now()
@@ -572,7 +724,15 @@ export function createManagedAgentsRuntime(o = {}) {
     },
     async interrupt(params) {
       const s = sessionByKey(params.session_id)
-      await s.client.sendEvents(s.maId, [{ type: 'user.interrupt' }])
+      try {
+        await s.client.sendEvents(s.maId, [{ type: 'user.interrupt' }])
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          if (!s.loaded) dropSession(s.key)
+          throw new RpcError(err.message, 'not_found')
+        }
+        throw err
+      }
       s.active = Date.now()
       const until = Date.now() + 10_000 * pollScale
       while (Date.now() < until && !stopped) {
@@ -582,7 +742,7 @@ export function createManagedAgentsRuntime(o = {}) {
           rt.streamEnd(s.key)
           return { settled: true }
         }
-        await new Promise((r) => setTimeout(r, 500 * pollScale))
+        await sleepAbortable(500 * pollScale, stopCtl.signal)
       }
       return {}
     },
@@ -595,16 +755,21 @@ export function createManagedAgentsRuntime(o = {}) {
       const title = params.prompt ? params.prompt.split('\n')[0].slice(0, 60) : undefined
       const meta = await pr.client.createSession({ agent: st.agent, environmentId: st.environmentId, title, body: st.body })
       if (!meta) throw new RpcError('the server did not answer with a session', 'start_failed')
-      started = [...started.filter((x) => !(x.profile === pr.profile.id && x.id === meta.id)), { profile: pr.profile.id, id: meta.id }].slice(-KEEP_STARTED)
+      const cur = profiles.get(pr.profile.id)
+      const sameEndpoint = Boolean(cur && cur.profile.base === pr.profile.base && cur.profile.prefix === pr.profile.prefix)
+      if (stopped || !sameEndpoint) throw new RpcError(`Managed Agents profile ${pr.profile.id} changed while starting session`, 'start_failed')
+      started = [...started.filter((x) => !(x.profile === cur.profile.id && x.id === meta.id)), { profile: cur.profile.id, id: meta.id }].slice(-KEEP_STARTED)
       void saveState()
-      pr.rows.set(meta.id, meta)
-      const s = sessionFor(pr.profile.id, meta.id)
+      cur.rows.set(meta.id, meta)
+      historyCatalogs.delete(cur.profile.id)
+      const s = sessionFor(cur.profile.id, meta.id)
+      if (!s) throw new RpcError(`Managed Agents profile ${cur.profile.id} is no longer active`, 'start_failed')
       s.active = Date.now()
       if (params.prompt || params.images?.length) {
         await driver.send({ session_id: s.key, text: params.prompt, images: params.images, client_msg_id: params.client_msg_id })
       }
       rt.sessionsChanged(0)
-      return { session: rowOf(pr, meta) }
+      return { session: rowOf(cur, meta) }
     },
     watchChanged(id, watching) {
       let s
@@ -637,6 +802,7 @@ export function createManagedAgentsRuntime(o = {}) {
     /** Reads the config and state, reconciles followed sessions, starts the loops, and connects (or listens, as a daemon). */
     async start() {
       stopped = false
+      stopCtl = new AbortController()
       loopsRunning = false
       rtStarted = false
       await loadState()
@@ -659,6 +825,7 @@ export function createManagedAgentsRuntime(o = {}) {
     },
     async stop() {
       stopped = true
+      stopCtl.abort()
       loopsRunning = false
       rtStarted = false
       for (const t of timers) clearInterval(t)

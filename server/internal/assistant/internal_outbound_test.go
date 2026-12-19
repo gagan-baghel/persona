@@ -30,7 +30,7 @@ func sensitiveDelegationEnv(t *testing.T) *routeEnv {
 	return e
 }
 
-func TestSensitiveOwnedAgentDelegationWaitsForSupervisor(t *testing.T) {
+func TestSensitiveOwnedAgentDelegationAsksOwnerOutsideCustody(t *testing.T) {
 	e := sensitiveDelegationEnv(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -41,7 +41,7 @@ func TestSensitiveOwnedAgentDelegationWaitsForSupervisor(t *testing.T) {
 		done <- ok && err == nil
 	}()
 	var ix proto.Interaction
-	waitFor(t, "sensitive internal gate", func() bool {
+	waitFor(t, "sensitive outbound owner gate", func() bool {
 		for _, q := range e.s.pendingQuestions() {
 			if q.ToolName == "agent_send" {
 				ix = q
@@ -51,26 +51,20 @@ func TestSensitiveOwnedAgentDelegationWaitsForSupervisor(t *testing.T) {
 		}
 		return false
 	})
-	e.noticeWith("conv1", "interaction_id="+ix.ID)
+	if !ix.OwnerProposal {
+		t.Fatalf("sensitive text crossing outside custody boundary must require OwnerProposal: %+v", ix)
+	}
 	select {
 	case <-done:
-		t.Fatal("sensitive delegation passed without approval")
+		t.Fatal("sensitive delegation passed without owner approval")
 	default:
 	}
-	if len(e.f.agentSent) != 0 || e.pushesOf(ix.ID) != 0 {
-		t.Fatal("unapproved content was sent or owner was pushed")
-	}
-	for _, notice := range e.f.noticesTo("conv1") {
-		if strings.Contains(notice, "synthetic sensitive identity text") {
-			t.Fatal("reviewer wake-up leaked the content instead of the purpose")
-		}
-	}
-	if _, err := runJSON(t, e.s, "conv1", "interaction_answer", map[string]any{"machine": "server", "session_id": "side-chat",
-		"interaction_id": ix.ID, "allow": true, "reason": "Existing task authorizes this owned Agent delegation"}); err != nil {
+	allow := true
+	if err := e.s.resolve(ix.ID, proto.Resolution{Allow: &allow}); err != nil {
 		t.Fatal(err)
 	}
 	if !<-done {
-		t.Fatal("explicit supervisor approval did not release the gate")
+		t.Fatal("explicit owner approval did not release the gate")
 	}
 }
 
@@ -215,6 +209,7 @@ func TestGoldenRoutedCardRelay(t *testing.T) {
 			routedCardRelay(outbound, cardConfirmOutbound, time.Time{}, outboundData).Text,
 			routedCardRelay(permission, cardExtensionApproval, time.Time{}, data).Text,
 			routedCardRelay(question, cardAskUser, time.Time{}, data).Text,
+			routedCardRelay(permission, cardAgentPermission, time.Time{}, prompts.RoutedCard{Language: language, A2A: true}).Text,
 		}, "\n\n---\n\n"))
 	}
 }
@@ -301,14 +296,14 @@ func TestInternalOutboundApprovalIsScopedToCurrentBoundary(t *testing.T) {
 			}
 			done := start(callCtx, "owned-agent-one")
 			ix := card()
-			e.noticeWith("conv1", "interaction_id="+ix.ID)
+			if !ix.OwnerProposal {
+				t.Fatalf("expected OwnerProposal card: %+v", ix)
+			}
 			if mode == "track_waiting" || mode == "source_lost" {
 				changeSource(SpaceHealth, mode != "source_lost")
 			}
-			if _, err := runJSON(t, e.s, "conv1", "interaction_answer", map[string]any{
-				"machine": "server", "session_id": "side-chat", "interaction_id": ix.ID,
-				"allow": true, "reason": "Existing task authorizes this delegation",
-			}); err != nil {
+			allow := true
+			if err := e.s.resolve(ix.ID, proto.Resolution{Allow: &allow}); err != nil {
 				t.Fatal(err)
 			}
 			first := <-done
@@ -328,29 +323,12 @@ func TestInternalOutboundApprovalIsScopedToCurrentBoundary(t *testing.T) {
 			if next.ID == ix.ID {
 				t.Fatal("old approval occurrence was reused")
 			}
-			if mode == "target" {
-				e.noticeWith("conv1", "interaction_id="+next.ID)
-				if e.pushesOf(next.ID) != 0 {
-					t.Fatal("new internal target pushed to owner")
-				}
-			} else {
-				waitFor(t, "changed boundary asks the owner", func() bool { return e.pushesOf(next.ID) == 1 })
-				if !next.OwnerProposal || e.s.internalCard(next) || e.s.inputCardSource(next, false) != cardSecretForm {
-					t.Fatal("old internal approval replaced owner privacy consent")
-				}
+			if !next.OwnerProposal || e.s.internalCard(next) || e.s.inputCardSource(next, false) != cardSecretForm {
+				t.Fatal("outbound privacy approval must stay an owner secret-form proposal")
 			}
-			if mode == "target" {
-				if _, err := runJSON(t, e.s, "conv1", "interaction_answer", map[string]any{
-					"machine": "server", "session_id": "side-chat", "interaction_id": next.ID,
-					"allow": false, "reason": "The second target is not authorized",
-				}); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				deny := false
-				if err := e.s.resolve(next.ID, proto.Resolution{Allow: &deny}); err != nil {
-					t.Fatal(err)
-				}
+			deny := false
+			if err := e.s.resolve(next.ID, proto.Resolution{Allow: &deny}); err != nil {
+				t.Fatal(err)
 			}
 			if second := <-done; second.Allowed || second.Failure != nil {
 				t.Fatalf("refused second proposal was authorized: %+v", second)
@@ -372,7 +350,7 @@ func TestSensitiveAgentTargetBoundaryIsRecheckedAfterApproval(t *testing.T) {
 		done <- err
 	}()
 	var ix proto.Interaction
-	waitFor(t, "internal send waits on approval", func() bool {
+	waitFor(t, "outbound send waits on owner approval", func() bool {
 		for _, q := range e.s.pendingQuestions() {
 			if _, up := e.s.pendingIx(q.ID); up && q.ToolName == "agent_send" {
 				ix = q
@@ -381,23 +359,23 @@ func TestSensitiveAgentTargetBoundaryIsRecheckedAfterApproval(t *testing.T) {
 		}
 		return false
 	})
-	e.noticeWith("conv1", "interaction_id="+ix.ID)
+	if !ix.OwnerProposal {
+		t.Fatalf("expected OwnerProposal card: %+v", ix)
+	}
 	if !strings.Contains(string(ix.ToolInput), `"machine":"mac"`) || !strings.Contains(string(ix.ToolInput), `"session_id":"worker-1"`) {
 		t.Fatal("approval did not bind the resolved target address")
 	}
 	rows[0].Space = SpaceHealth
 	e.sessions("mac", rows...)
 	e.f.setSessions("mac", rows...)
-	if _, err := runJSON(t, e.s, "conv1", "interaction_answer", map[string]any{
-		"machine": "server", "session_id": "side-chat", "interaction_id": ix.ID,
-		"allow": true, "reason": "Original task authorized the original target boundary",
-	}); err != nil {
+	allow := true
+	if err := e.s.resolve(ix.ID, proto.Resolution{Allow: &allow}); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-done; err == nil {
 		t.Fatal("target moved across a privacy boundary while approval waited, but send succeeded")
 	}
-	if len(e.f.agentSent) != 0 || e.pushesOf(ix.ID) != 0 {
-		t.Fatal("changed target received sensitive content or original internal gate pushed to owner")
+	if len(e.f.agentSent) != 0 {
+		t.Fatal("changed target received sensitive content")
 	}
 }

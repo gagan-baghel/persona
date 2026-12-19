@@ -24,6 +24,9 @@ func TestVersionReportsReleaseBuild(t *testing.T) {
 		t.Skip("builds the release connector")
 	}
 	bin := filepath.Join(t.TempDir(), "persona-link")
+	if runtime.GOOS == "windows" {
+		bin += ".exe" // go build -o writes exactly this name, and Windows runs only a file with an executable extension
+	}
 	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w -X main.version=v1 -X main.channel=release -X main.build=202611141527", "-o", bin, ".")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
@@ -258,6 +261,103 @@ func TestInstallSaysWhenTheLinkDoesNotComeUp(t *testing.T) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
+}
+
+func TestInstallOnLinuxRollsBackUnitOnSystemctlFailure(t *testing.T) {
+	t.Run("fresh_install_restart_failure_disables_removes_and_reloads", func(t *testing.T) {
+		f := newFakeEnv(t)
+		f.pairHere(t)
+		f.onCommand = func(call string) (string, error) {
+			if call == "systemctl --user restart persona-link.service" {
+				return "Job for persona-link.service failed", errors.New("exit status 1")
+			}
+			return "", nil
+		}
+		if err := install(f.env, []string{"--no-node"}); err == nil {
+			t.Fatal("expected install to fail when systemctl restart fails")
+		}
+		if fileExists(f.unitPath()) {
+			t.Fatalf("failed fresh install left unit file on disk: %s", f.unitPath())
+		}
+		want := []string{
+			"systemctl --user show-environment",
+			"systemctl --user daemon-reload",
+			"systemctl --user enable persona-link.service",
+			"systemctl --user restart persona-link.service",
+			"systemctl --user disable persona-link.service",
+			"systemctl --user daemon-reload",
+		}
+		if strings.Join(f.calls, "\n") != strings.Join(want, "\n") {
+			t.Fatalf("systemctl calls =\n%s\nwant:\n%s", strings.Join(f.calls, "\n"), strings.Join(want, "\n"))
+		}
+		if svc := gather(f.env).Service; svc == nil || svc.Installed {
+			t.Fatalf("service after failed fresh install = %+v, want Installed=false", svc)
+		}
+	})
+
+	t.Run("fresh_install_enable_failure_removes_without_disable", func(t *testing.T) {
+		f := newFakeEnv(t)
+		f.pairHere(t)
+		f.onCommand = func(call string) (string, error) {
+			if call == "systemctl --user enable persona-link.service" {
+				return "Failed to enable unit", errors.New("exit status 1")
+			}
+			return "", nil
+		}
+		if err := install(f.env, []string{"--no-node"}); err == nil {
+			t.Fatal("expected install to fail when systemctl enable fails")
+		}
+		if fileExists(f.unitPath()) {
+			t.Fatalf("failed fresh install left unit file on disk: %s", f.unitPath())
+		}
+		want := []string{
+			"systemctl --user show-environment",
+			"systemctl --user daemon-reload",
+			"systemctl --user enable persona-link.service",
+			"systemctl --user daemon-reload",
+		}
+		if strings.Join(f.calls, "\n") != strings.Join(want, "\n") {
+			t.Fatalf("systemctl calls =\n%s\nwant:\n%s", strings.Join(f.calls, "\n"), strings.Join(want, "\n"))
+		}
+	})
+
+	t.Run("reinstall_restores_previous_unit_and_reloads", func(t *testing.T) {
+		f := newFakeEnv(t)
+		f.pairHere(t)
+		const oldUnit = "# previous persona-link unit\n"
+		if err := os.MkdirAll(filepath.Dir(f.unitPath()), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f.unitPath(), []byte(oldUnit), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f.onCommand = func(call string) (string, error) {
+			if call == "systemctl --user restart persona-link.service" {
+				return "Job for persona-link.service failed", errors.New("exit status 1")
+			}
+			return "", nil
+		}
+		if err := install(f.env, []string{"--no-node"}); err == nil {
+			t.Fatal("expected reinstall to fail when systemctl restart fails")
+		}
+		got, err := os.ReadFile(f.unitPath())
+		if err != nil {
+			t.Fatalf("previous unit missing after failed reinstall: %v", err)
+		}
+		if string(got) != oldUnit {
+			t.Fatalf("unit after failed reinstall = %q, want %q", string(got), oldUnit)
+		}
+		want := []string{
+			"systemctl --user show-environment",
+			"systemctl --user daemon-reload",
+			"systemctl --user enable persona-link.service",
+			"systemctl --user restart persona-link.service",
+			"systemctl --user daemon-reload",
+		}
+		if strings.Join(f.calls, "\n") != strings.Join(want, "\n") {
+			t.Fatalf("systemctl calls =\n%s\nwant:\n%s", strings.Join(f.calls, "\n"), strings.Join(want, "\n"))
+		}
+	})
 }
 
 func TestInstallBeforePairing(t *testing.T) {

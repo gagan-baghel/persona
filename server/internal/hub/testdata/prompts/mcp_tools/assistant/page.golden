@@ -1,6 +1,6 @@
 {
   "name": "page",
-  "description": "Draft a reusable dashboard with view, from_view (own live card at the displayed version), or watch alone. The owner chooses Keep. Bind recurring refresh via schedule_routine.page_id this turn. Update replaces view/watch. On conflict, get first. Kept display is fixed. Changing alert disables alerts. Patch readings/items on kept pages. Ask before resuming paused/restored pages. Get includes readings/taps. Main lists all kept pages. Remove requires reason.",
+  "description": "Draft via view, from_view (own card, shown version) or watch. Owner keeps. Bind schedule_routine.page_id now. Update replaces view/watch (kept: get first, keep item keys). Kept display fixed. Alert edits disable alerts. Patch kept pages only. Get on conflict. Reuse key for retries. Ask before resuming paused/restored. Remove needs reason.",
   "input_schema": {
     "type": "object",
     "required": [
@@ -25,11 +25,10 @@
       "title": {
         "type": "string",
         "maxLength": 40,
-        "description": "sidebar name, not built-in"
+        "description": "sidebar name"
       },
       "icon": {
-        "type": "string",
-        "description": "chart, list, calendar, heart…"
+        "type": "string"
       },
       "why": {
         "type": "string",
@@ -37,7 +36,7 @@
       },
       "view": {
         "type": "object",
-        "description": "reply/open(https)/push.page/pop. No html/image."
+        "description": "reply/open/push.page/pop. No html/image."
       },
       "from_view": {
         "type": "object",
@@ -73,7 +72,7 @@
         "items": {
           "type": "object"
         },
-        "description": "\u003c=50 components replacing existing key+type"
+        "description": "\u003c=50 items, same key+type"
       },
       "alert_text": {
         "type": "string",
@@ -82,10 +81,21 @@
       "version": {
         "type": "integer"
       },
+      "expected_version": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 9007199254740990
+      },
+      "idempotency_key": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "\\S"
+      },
       "note": {
         "type": "string",
         "maxLength": 120,
-        "description": "history line"
+        "description": "history"
       },
       "reason": {
         "type": "string",

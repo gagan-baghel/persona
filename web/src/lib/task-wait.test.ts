@@ -94,6 +94,60 @@ describe("recorded external wait information", () => {
     expect(taskWait(todo, now)).toMatchObject({ kind: "external_event", since: Date.parse(iso(30)), sinceRequest: false, contact: undefined, canRemind: false });
   });
 
+  it("uses the latest parked review time for a projected list row", () => {
+    const todo = make("z-projected");
+    todo.supervision!.parked!.evidence = { kind: "external_event", target: "Published version", wake: "Version 7 is published" };
+    todo.supervision!.reviews = [{ at: iso(30), verdict: "parked" }];
+    const since = Date.parse(iso(30));
+    expect(waitStart(todo, now)).toEqual({ at: since, request: false });
+    expect(taskWait(todo, now)?.since).toBe(since);
+    expect(compareWaitAge(todo, make("a-unknown"), now)).toBeLessThan(0);
+  });
+
+  it("leaves the start unknown when the latest review records different evidence", () => {
+    const todo = make("different-event");
+    const current: ParkEvidence = { kind: "external_event", target: "Version 7", wake: "Version 7 is published" };
+    todo.supervision!.parked!.evidence = current;
+    todo.supervision!.reviews = [review({ ...current, target: "Version 6" }, 30, 1)];
+    expect(waitStart(todo, now).at).toBeUndefined();
+  });
+
+  it("stops at an older legacy review after matching the latest park", () => {
+    const todo = make("older-legacy-review");
+    const e: ParkEvidence = { kind: "person_reply", target: "Schedule owner", wake: "The owner replies" };
+    todo.supervision!.parked!.count = 2;
+    todo.supervision!.parked!.evidence = e;
+    todo.supervision!.reviews = [{ at: iso(50), verdict: "parked" }, review(e, 30, 2)];
+    expect(waitStart(todo, now).at).toBe(Date.parse(iso(30)));
+  });
+
+  it("keeps the sent request time when the latest review is projected", () => {
+    const todo = make("projected-with-contact", 48);
+    todo.supervision!.reviews = [{ at: iso(30), verdict: "parked" }];
+    expect(waitStart(todo, now)).toEqual({ at: Date.parse(iso(48)), request: true });
+  });
+
+  it("leaves the start unknown when the latest review carries only different evidence", () => {
+    const todo = make("different-review-evidence");
+    const e: ParkEvidence = { kind: "external_event", target: "Version 7", wake: "Version 7 is published" };
+    todo.supervision!.parked!.evidence = e;
+    todo.supervision!.reviews = [{ at: iso(30), verdict: "parked", evidence: { ...e, target: "Version 6" } }];
+    expect(waitStart(todo, now).at).toBeUndefined();
+  });
+
+  it("leaves the start unknown when the latest review carries only a park count", () => {
+    const todo = make("review-park-count");
+    todo.supervision!.parked!.evidence = { kind: "person_reply", target: "Schedule owner", wake: "The owner replies" };
+    todo.supervision!.reviews = [{ at: iso(30), verdict: "parked", parks: 1 }];
+    expect(waitStart(todo, now).at).toBeUndefined();
+  });
+
+  it("leaves the start unknown when the latest review carries only a different waiting-on value", () => {
+    const todo = make("different-waiting-on");
+    todo.supervision!.reviews = [{ at: iso(30), verdict: "parked", waiting_on: "external_event" }];
+    expect(waitStart(todo, now).at).toBeUndefined();
+  });
+
   it("leaves unrecorded legacy and observational merge starts unknown", () => {
     const todo = make("legacy");
     expect(taskWait(todo, now)).toMatchObject({ kind: "legacy", since: undefined, target: undefined, contact: undefined });

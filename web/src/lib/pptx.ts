@@ -4,7 +4,8 @@
 // layout and master, and speaker notes. Charts and SmartArt show as a labeled box (LibreOffice's PDF draws them).
 // Everything it emits is escaped text and values it checked (colors, numbers, data: URLs it made), and the viewer
 // puts it in a script-less sandboxed frame anyway. Pure: the XML parser is passed in (DOMParser in the browser).
-import type JSZip from "jszip";
+import type { DocumentParts } from "./document-archive";
+import { DOCUMENT_BYTES, DocumentPreviewLimit } from "./document-preview-limits";
 import { t } from "../i18n";
 
 export const EMU_PER_PX = 9525;
@@ -222,8 +223,10 @@ class Reader {
   images = new Map<string, string | null>();
   scheme: Scheme = {};
   constructor(
-    private zip: JSZip,
+    private zip: DocumentParts,
     private parse: ParseXML,
+    private includeImages: boolean,
+    private onPartial?: () => void,
   ) {}
 
   private file(name: string) {
@@ -232,7 +235,12 @@ class Reader {
 
   async xml(name: string): Promise<Document | null> {
     const f = this.file(name);
-    return f ? this.parse(await f.async("string")) : null;
+    try { return f ? this.parse(await f.async("string")) : null; }
+    catch (error) {
+      if (!(error instanceof DocumentPreviewLimit) || !this.onPartial) throw error;
+      this.onPartial();
+      return null;
+    }
   }
 
   async part(name: string): Promise<Part | null> {
@@ -253,13 +261,19 @@ class Reader {
 
   /** A picture a relationship points at, as a data: URL; null for what a browser cannot show (EMF / WMF) or links. */
   async image(p: Part, rid: string | null): Promise<string | null> {
+    if (!this.includeImages) return null;
     const rel = rid ? p.rels[rid] : undefined;
     if (!rel || rel.external) return null;
     if (this.images.has(rel.target)) return this.images.get(rel.target)!;
     const ext = rel.target.split(".").pop()!.toLowerCase();
     const mime = MIME[ext];
     const f = this.file(rel.target);
-    const out = mime && f ? `data:${mime};base64,${await f.async("base64")}` : null;
+    let out = null;
+    try { if (mime && f) out = `data:${mime};base64,${await f.async("base64")}`; }
+    catch (error) {
+      if (!(error instanceof DocumentPreviewLimit) || !this.onPartial) throw error;
+      this.onPartial();
+    }
     this.images.set(rel.target, out);
     return out;
   }
@@ -268,8 +282,8 @@ class Reader {
 const relOfType = (p: Part, type: string) => Object.values(p.rels).find((r) => r.type.endsWith("/" + type));
 
 /** Reads a .pptx (already unzipped) into slides. */
-export async function readPptx(zip: JSZip, parse: ParseXML): Promise<Deck> {
-  const rd = new Reader(zip, parse);
+export async function readPptx(zip: DocumentParts, parse: ParseXML, { images = true, signal, onPartial }: { images?: boolean; signal?: AbortSignal; onPartial?: () => void } = {}): Promise<Deck> {
+  const rd = new Reader(zip, parse, images, onPartial);
   const pres = await rd.part("ppt/presentation.xml");
   if (!pres) throw new Error(t("lib-pptx.invalid"));
   const size = kid(pres.doc.documentElement, "sldSz");
@@ -278,7 +292,13 @@ export async function readPptx(zip: JSZip, parse: ParseXML): Promise<Deck> {
   const masters = new Map<string, Part | null>();
   const layouts = new Map<string, Part | null>();
   const slides: Slide[] = [];
-  for (const id of kids(kid(pres.doc.documentElement, "sldIdLst"), "sldId")) {
+  const slideIds = kids(kid(pres.doc.documentElement, "sldIdLst"), "sldId");
+  if (slideIds.length > 300) {
+    if (!onPartial) throw new DocumentPreviewLimit();
+    onPartial();
+  }
+  for (const id of slideIds.slice(0, 300)) {
+    signal?.throwIfAborted();
     const rid = attr(id, "r:id") ?? attr(id, "id");
     const rel = rid ? pres.rels[rid] : undefined;
     if (!rel) continue;
@@ -888,13 +908,27 @@ export function slideHTML(deck: Deck, slide: Slide): string {
 }
 
 /** The deck as the body of the viewer's frame: each slide with its number and its notes. */
-export function deckHTML(deck: Deck): string {
-  return deck.slides
-    .map(
-      (s, i) =>
-        `<div class="page"><div class="num">${i + 1}${s.hidden ? ` · ${t("lib-pptx.hidden")}` : ""}</div>${slideHTML(deck, s)}${s.notes ? `<div class="notes" style="width:${deck.width}px">${escapeHTML(s.notes).replace(/\n/g, "<br>")}</div>` : ""}</div>`,
-    )
-    .join("");
+export function deckHTML(deck: Deck, maxChars = DOCUMENT_BYTES, onPartial?: () => void): string {
+  let remaining = maxChars;
+  const pages: string[] = [];
+  for (const [index, original] of deck.slides.entries()) {
+    let slide = original;
+    let media = slide.bgImage?.length ?? 0;
+    for (const shape of slide.shapes) media += shape.image?.length ?? 0;
+    if (media && media + 4096 > remaining && onPartial) {
+      slide = { ...slide, bgImage: undefined, shapes: slide.shapes.map(shape => shape.image ? { ...shape, image: undefined, placeholder: t("lib-pptx.image") } : shape) };
+      onPartial();
+    } else if (media > remaining) throw new DocumentPreviewLimit();
+    const html = `<div class="page"><div class="num">${index + 1}${slide.hidden ? ` · ${t("lib-pptx.hidden")}` : ""}</div>${slideHTML(deck, slide)}${slide.notes ? `<div class="notes" style="width:${deck.width}px">${escapeHTML(slide.notes).replace(/\n/g, "<br>")}</div>` : ""}</div>`;
+    remaining -= html.length;
+    if (remaining < 0) {
+      if (!onPartial || !pages.length) throw new DocumentPreviewLimit();
+      onPartial();
+      break;
+    }
+    pages.push(html);
+  }
+  return pages.join("");
 }
 
 /** Styles of the slides in the viewer's frame. */

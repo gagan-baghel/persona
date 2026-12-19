@@ -1,5 +1,14 @@
 {
   "not_configured": "「メッセージ」が設定されていません",
   "ai_on": "削除する前に「Personaに任せる」をオフにしてください",
-  "archive_pending": "「Personaに任せる」はオフになりましたが、保存の停止を確認できませんでした。もう一度お試しください。"
+  "archive_pending": "「Personaに任せる」はオフになりましたが、保存の停止を確認できませんでした。もう一度お試しください。",
+  "reader_not_official": "Mac の「メッセージ」を読めるのは公式の「メッセージ」拡張機能だけです",
+  "checking": "{name} に確認しています…",
+  "offline": "{name} はオフラインです",
+  "node_too_old": "{name} の Persona が古いため「メッセージ」を読めません。更新してください",
+  "no_permission": "macOS が {name} 上の「メッセージ」を Persona が読み取ることを許可していません。「フルディスクアクセス」を許可してください",
+  "no_chat": "この会話はありません",
+  "not_a_mac": "{name} は Mac ではないか、「メッセージ」のデータがありません",
+  "read_failed": "{name} の「メッセージ」を読めません：{error}",
+  "reader_starting": "{name} の「メッセージ」読み取りプログラムはまだ動いていません"
 }

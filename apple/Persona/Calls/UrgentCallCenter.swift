@@ -44,8 +44,13 @@ import UserNotifications
     // MARK: Ringing
 
     /// The name the incoming call shows: "Urgent: <title>" while the lock screen may show details, else only that
-    /// it is Persona's urgent call (the notifications' privacy rule).
-    nonisolated static func callName(title: String?, details: Bool) -> String {
+    /// it is Persona's urgent call (the notifications' privacy rule). A weekly review meeting's call (#19127) is no urgent
+    /// matter: the meeting's name, the hub's while details may show, else the app's own (it says nothing of the review).
+    nonisolated static func callName(title: String?, details: Bool, review: Bool = false) -> String {
+        if review {
+            guard details, let title, !title.isEmpty else { return String(localized: "Weekly Review Meeting") }
+            return title
+        }
         guard details, let title, !title.isEmpty else { return String(localized: "Persona Urgent Call") }
         return String(localized: "Urgent: \(title)")
     }
@@ -58,7 +63,7 @@ import UserNotifications
         // "Show Details on Lock Screen" (Settings › Notifications), as the app keeps it for the Live Activity: off (or not
         // read yet), the call and its notification say only that Persona is calling, not what about.
         let details = UserDefaults.standard.bool(forKey: LiveActivityController.detailsKey)
-        let name = Self.callName(title: ring?.title, details: details)
+        let name = Self.callName(title: ring?.title, details: details, review: ring?.isReview == true)
         if let ring {
             let session = UrgentCallSession(ring: ring) { [weak self] ended in self?.sessionEnded(ended) }
             ringing[uuid] = Ringing(ring: ring, session: session)
@@ -107,11 +112,16 @@ import UserNotifications
     }
 
     /// Nobody answered in time: the call ends, the notification says it was missed, and the manager rings again later
-    /// (or pushes the matter).
+    /// (or pushes the matter). A review meeting's call is not rung again, and the hub's own push says it was missed
+    /// (with Call Me Now): the companion only goes.
     private func missed(_ uuid: UUID) {
         guard let r = ringing.removeValue(forKey: uuid) else { return }
         PersonaCalls.shared.settle(uuid, .unanswered)
         report(r.ring, .missed)
+        guard !r.ring.isReview else {
+            removeCompanion(r.ring.id)
+            return
+        }
         let details = UserDefaults.standard.bool(forKey: LiveActivityController.detailsKey)
         Task { await companion(r.ring, missed: true, details: details) }
     }

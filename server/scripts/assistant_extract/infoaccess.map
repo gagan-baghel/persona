@@ -1,0 +1,56 @@
+# The extension trust's routes' mappings (internal/assistant/infoaccess, #7891, #13246; docs/assistant/health.md
+# "Using information by scene", scene 6): the extensions' trust and category grants (GET, PUT and PATCH
+# /api/v1/assistant/extension-trust), the extensions the user marked as their own, kept between writes for the
+# profile, the forget of a removed extension's trust (assistant.extension_trust_forget), and a conversation's
+# information categories (GET and PUT /api/v1/assistant/conversations/{id}/categories). Replay it from server/ on the
+# commit before the move (the preparation commit, which moved these declarations byte for byte from
+# extension_trust.go into extension_trust_routes.go):
+#   go run ./scripts/assistant_extract -export-members -set extension_trust_routes.go -state extOwners \
+#     -field zzinfoaccess -to internal/assistant/infoaccess \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/infoaccess.map rewrite
+# It runs without -tests: the root's trust tests (extension_trust_test.go) run the routes, the forget and the owners
+# through a whole Service and stay as they are.
+# The rewrite moves the file (git mv), turns s.store, s.logf and s.publish into the base's Store, Logf and Publish,
+# the Service members the file calls into Host methods, normalCategories and spacesWriter into Host calls, RoleHeader
+# into assistantwire.RoleHeader, makes the Service's extOwners field the component's state and exports what the rest
+# of the package uses. Then the hand edits, which the move's commit lists:
+# - The generated zzinfoaccess_wire.go goes; the root's side is at the end of extension_trust.go, so the root gains no
+#   file: extensionTrustStore and extensionOwnerCache under their old names, aliases of the component's Store and
+#   OwnerCache (the read gate's extensionGrantOf, testkit_channels_ext_test.go and the Service's extOwners field name
+#   them); infoAccess(), which makes the component on each use over &s.extOwners; the one-line forwarders
+#   infoAccessRoutes, extensionIsOwner and extensionOwners, under the names service.go, bus.go and profile.go call;
+#   and the adapter infoAccessHost, with the Service in a field and pointer receivers. The rewrite's
+#   s.store().(infoaccess.Store) in extensionGrantOf goes back to extensionTrustStore.
+# - service.go, bus.go and profile.go come back from the commit before the move: the Service keeps its extOwners field
+#   as it was (its type is the alias; the Service gains no field), and only the field's comment names the package.
+#   conversations_rpc.go calls s.infoAccess().ForgetExtensionTrust, and its comment names the package.
+# - The component's state is a pointer to the Service's cache, c.owners (New takes it): the rewrite's extOwners field
+#   of type extensionOwnerCache becomes owners *OwnerCache, extensionOwnerCache the exported OwnerCache (its doc says
+#   the Service holds it), and c := &s.extOwners becomes c := s.owners.
+# - extensionTrustView becomes a method, since it normalizes the categories through the Host; its three calls are
+#   c.extensionTrustView. conversationCategoriesSet's receiver is s, as the rewrite named it (its closure names c), so
+#   its three Host calls the rewrite wrote as c.host are s.host.
+# - Routes gets a doc comment.
+# - infoaccess/host.go (the package doc, the layer, a Host that names the base's Store, Logf and Publish and the
+#   routes' Handle rather than embedding platform.Base, Component and New) is by hand, as is infoaccess/shared.go, the
+#   copies of the root's userOnly (over requestrole.Full, as attentionmode's and notifylog's are), validSessionID with
+#   its regexp and roleExtension, each naming the root file it copies.
+# - infoaccess/infoaccess_test.go tests the routes, the owners and the forget on a fake Host.
+#
+# What stays in the root, and why: the read gate (extension_trust.go: the reader's grant in a context, what an
+# extension is shown of a track, a conversation, a document or a ledger entry), which conversations, tracks, the
+# knowledge base and the ledger read throughout the root package; userOnly, which capture_sort.go also calls; the trust
+# tests, which run through the whole Service. The debt: the forwarders infoAccessRoutes, extensionIsOwner and
+# extensionOwners, and the aliases, until service.go, bus.go, profile.go, the gate and the tests use the component's
+# names.
+
+# Root objects: the Host, and the component's own copies of the root's small helpers (shared.go).
+ident normalCategories c.host.NormalCategories
+ident spacesWriter c.host.SpacesWriter
+ident userOnly userOnly
+ident validSessionID validSessionID
+ident roleExtension roleExtension
+
+# The exported names of what the rest of the package uses.
+export extensionTrustStore Store
+export infoAccessRoutes Routes

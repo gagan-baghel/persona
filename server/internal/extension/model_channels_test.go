@@ -103,32 +103,32 @@ func TestModelChannelsManifestValidation(t *testing.T) {
 	}{
 		{
 			name: "dynamic without RPC runtime",
-			raw: `{"manifest_version":1,"id":"x","name":"X","version":"1.0.0","contributes":{"model_channels":[{"id":"gw","name":"GW","dynamic":true,"protocols":["anthropic_messages"]}]}}`,
+			raw:  `{"manifest_version":1,"id":"x","name":"X","version":"1.0.0","contributes":{"model_channels":[{"id":"gw","name":"GW","dynamic":true,"protocols":["anthropic_messages"]}]}}`,
 			want: "speaks the protocol",
 		},
 		{
 			name: "static without base_url",
-			raw: `{"manifest_version":1,"id":"x","name":"X","version":"1.0.0","contributes":{"model_channels":[{"id":"gw","name":"GW","protocols":["anthropic_messages"]}]}}`,
+			raw:  `{"manifest_version":1,"id":"x","name":"X","version":"1.0.0","contributes":{"model_channels":[{"id":"gw","name":"GW","protocols":["anthropic_messages"]}]}}`,
 			want: "requires base_url",
 		},
 		{
 			name: "base_url with userinfo rejected",
-			raw: `{"manifest_version":1,"id":"x","name":"X","version":"1.0.0","contributes":{"model_channels":[{"id":"gw","name":"GW","protocols":["anthropic_messages"],"base_url":"https://user:pass@gw.example.com"}]}}`,
+			raw:  `{"manifest_version":1,"id":"x","name":"X","version":"1.0.0","contributes":{"model_channels":[{"id":"gw","name":"GW","protocols":["anthropic_messages"],"base_url":"https://user:pass@gw.example.com"}]}}`,
 			want: "base_url",
 		},
 		{
 			name: "direct api on gemini_native rejected",
-			raw: `{"manifest_version":1,"id":"x","name":"X","version":"1.0.0","contributes":{"model_channels":[{"id":"gw","name":"GW","protocols":["gemini_native"],"base_url":"https://gw.example.com","endpoints":[{"protocol":"gemini_native","api":true}]}]}}`,
+			raw:  `{"manifest_version":1,"id":"x","name":"X","version":"1.0.0","contributes":{"model_channels":[{"id":"gw","name":"GW","protocols":["gemini_native"],"base_url":"https://gw.example.com","endpoints":[{"protocol":"gemini_native","api":true}]}]}}`,
 			want: "direct api is not supported",
 		},
 		{
 			name: "secret value smuggled into credential slot rejected",
-			raw: `{"manifest_version":1,"id":"x","name":"X","version":"1.0.0","contributes":{"model_channels":[{"id":"gw","name":"GW","protocols":["anthropic_messages"],"base_url":"https://gw.example.com","credential":{"mode":"hub_managed","api_key":"sk-leak"}}]}}`,
+			raw:  `{"manifest_version":1,"id":"x","name":"X","version":"1.0.0","contributes":{"model_channels":[{"id":"gw","name":"GW","protocols":["anthropic_messages"],"base_url":"https://gw.example.com","credential":{"mode":"hub_managed","api_key":"sk-leak"}}]}}`,
 			want: "unknown field",
 		},
 		{
 			name: "credential mode none cannot be required",
-			raw: `{"manifest_version":1,"id":"x","name":"X","version":"1.0.0","contributes":{"model_channels":[{"id":"gw","name":"GW","protocols":["anthropic_messages"],"base_url":"https://gw.example.com","credential":{"mode":"none","required":true}}]}}`,
+			raw:  `{"manifest_version":1,"id":"x","name":"X","version":"1.0.0","contributes":{"model_channels":[{"id":"gw","name":"GW","protocols":["anthropic_messages"],"base_url":"https://gw.example.com","credential":{"mode":"none","required":true}}]}}`,
 			want: "credential.required",
 		},
 	}

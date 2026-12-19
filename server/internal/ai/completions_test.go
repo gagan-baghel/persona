@@ -678,6 +678,40 @@ func TestChatCompletionsJSONRetriesTruncation(t *testing.T) {
 	}
 }
 
+func TestChatCompletionsStreamingWithoutBlankLines(t *testing.T) {
+	var streamed []string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w,
+			"data: {\"model\":\"model-v2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello\"}}]}\n"+
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\" world\"},\"finish_reason\":\"stop\"}]}\n"+
+				"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":4,\"prompt_tokens_details\":{\"cached_tokens\":2}}}\n"+
+				"data: [DONE]\n")
+	}))
+	defer s.Close()
+
+	reply, err := New(Config{API: "chat", BaseURL: s.URL, APIKey: "example-key", Model: "model"}).Chat(
+		context.Background(),
+		Request{
+			Messages: []Message{{RoleUser, "hi"}},
+			OnText:   func(delta string) { streamed = append(streamed, delta) },
+		},
+	)
+	if err != nil {
+		t.Fatalf("Chat failed on SSE stream without blank lines: %v", err)
+	}
+	want := Reply{
+		Text:  "Hello world",
+		Model: "model-v2",
+		Usage: Usage{InputTokens: 8, OutputTokens: 4, CacheReadInputTokens: 2},
+	}
+	if reply != want {
+		t.Fatalf("reply = %+v, want %+v", reply, want)
+	}
+	if !reflect.DeepEqual(streamed, []string{"Hello", " world"}) {
+		t.Fatalf("streamed = %q, want [\"Hello\" \" world\"]", streamed)
+	}
+}
+
 type failingReader struct{}
 
 func (failingReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }

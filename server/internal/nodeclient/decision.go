@@ -3,6 +3,8 @@ package nodeclient
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -14,6 +16,18 @@ import (
 type DecisionRaiseRequest struct {
 	Decision assistantwire.OutsideDecisionRequest `json:"decision"`
 	Cwd      string                               `json:"cwd,omitempty"`
+}
+
+func (request *DecisionRaiseRequest) UnmarshalJSON(raw []byte) error {
+	var envelope struct {
+		Decision *assistantwire.OutsideDecisionRequest `json:"decision"`
+		Cwd      string                                `json:"cwd,omitempty"`
+	}
+	if err := jsonv2.Unmarshal(raw, &envelope, jsonv2.RejectUnknownMembers(true)); err != nil || envelope.Decision == nil {
+		return errors.New("invalid decision envelope")
+	}
+	*request = DecisionRaiseRequest{Decision: *envelope.Decision, Cwd: envelope.Cwd}
+	return nil
 }
 
 // DecisionRaiseNode raises a durable owner decision and returns without waiting

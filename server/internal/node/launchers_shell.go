@@ -2,6 +2,7 @@ package node
 
 import (
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -15,6 +16,9 @@ const bashAliasMark = "\x02"
 // them there, for the group titles in Settings › Model providers: zsh reads ~/.zshrc; bash run interactively (`bash -ic`,
 // also Git Bash on Windows) reads ~/.bashrc, and as a login shell on macOS (`bash -lic`, shellFlag) ~/.bash_profile.
 func launcherShell() (shell, rcFile string) {
+	if runtime.GOOS == "windows" {
+		return "pwsh", "$PROFILE"
+	}
 	if strings.TrimSuffix(filepath.Base(loginShellProgram()), ".exe") == "zsh" {
 		return "zsh", "~/.zshrc"
 	}

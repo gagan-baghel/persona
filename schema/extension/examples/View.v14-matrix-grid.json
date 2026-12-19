@@ -1,0 +1,58 @@
+{
+  "title": "Tiled GEMM Matrix Explorer",
+  "display_mode": "side_panel",
+  "fallback": "2x2 tiled matrix layout showing tile [0,0]..[1,1] with local tile size slider and reset button.",
+  "model": {
+    "tile": 16,
+    "active_row": 0
+  },
+  "sections": [
+    {
+      "key": "controls",
+      "items": [
+        {
+          "type": "control_bar",
+          "key": "tile-slider",
+          "kind": "slider",
+          "label": "Tile Size",
+          "bind": "tile",
+          "min": 8,
+          "max": 64,
+          "step": 8,
+          "unit": "px"
+        },
+        {
+          "type": "button",
+          "key": "reset-tile",
+          "title": "Reset Tile",
+          "action": {
+            "id": "reset_tile",
+            "set": {
+              "tile": 16,
+              "active_row": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "key": "grid",
+      "items": [
+        {
+          "type": "matrix_grid",
+          "key": "gemm-tiles",
+          "title": { "$expr": ["fmt", "Tile {0}×{0}", ["get", "tile"]] },
+          "columns": 2,
+          "row_labels": ["R0", "R1"],
+          "col_labels": ["C0", "C1"],
+          "cells": [
+            { "id": "t00", "label": "T[0,0]", "value": { "$expr": ["fmt", "{0}", ["get", "tile"]] }, "color": "blue", "active": { "$expr": ["eq", ["get", "active_row"], 0] } },
+            { "id": "t01", "label": "T[0,1]", "value": "hot", "tone": "positive", "active": true },
+            { "id": "t10", "label": "T[1,0]", "value": "warm", "tone": "caution", "active": false },
+            { "id": "t11", "label": "T[1,1]", "value": "cold", "color": "gray", "active": false }
+          ]
+        }
+      ]
+    }
+  ]
+}

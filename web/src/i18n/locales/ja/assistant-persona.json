@@ -1,15 +1,16 @@
 {
   "retry": "再試行",
-  "hub_unsupported": "このハブはまだアバターに対応していません。ハブを更新してから確認してください。",
+  "hub_unsupported": "この Persona サーバーはまだアバターに対応していません。Persona サーバーを更新してから確認してください。",
   "load_failed": "アバターの一覧を取得できませんでした：{error}",
   "no_colors": "配色なし",
   "mochi": "だんご",
   "default_avatar": "デフォルトのアバター",
+  "built_in_avatar": "内蔵アバター",
   "avatar": "アバター",
   "mochi_default": "だんご（デフォルトのアバター）",
   "states_label": "{name}の5つの状態：待機、思考中、作業中、要対応、オフライン",
-  "missing": "選択したアバターが今ハブにないため、デフォルトのアバターを表示しています。戻ると自動的に切り替わります。",
-  "none": "ハブにはまだほかのアバターがありません。{extensions}でアバター付きの拡張機能を入れてください。",
+  "missing": "選択中のアバターが利用できないため既定を表示中です。戻り次第自動で切り替わります。",
+  "none": "他のアバターはまだありません。{extensions}から追加できます。",
   "none_extensions": "設定 › 拡張機能",
   "from_extension": "{name} から",
   "uploaded": "アップロードした画像",
@@ -20,6 +21,6 @@
   "delete": "削除",
   "delete_label": "「{name}」を削除",
   "delete_title": "「{name}」を削除しますか？",
-  "delete_body": "このアバターはハブとすべてのデバイスから削除されます。",
-  "delete_body_current": "このアバターはハブとすべてのデバイスから削除されます。使用中のアバターなので、Persona はデフォルトのアバターに戻ります。"
+  "delete_body": "このアバターは Persona サーバーとすべてのデバイスから削除されます。",
+  "delete_body_current": "Persona サーバーと全デバイスから削除し、デフォルトのアバターに戻します。"
 }

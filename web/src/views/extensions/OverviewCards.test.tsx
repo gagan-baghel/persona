@@ -47,13 +47,15 @@ import { chooseManager, resetManagerChoice, setRosterDefault } from "../../lib/m
 import { adoptOverview, getOverviewPrefs, noteOverviewKept, noteSectionsLocal, onOverviewSaved, overviewRevision, SECTIONS, type OverviewEntry, type SectionId } from "../../lib/overview-cards";
 import { Toasts } from "../../ui/atoms";
 import { OverviewBody, type OverviewSections } from "../OverviewBody";
-import { OverviewArrangeButton } from "./ExtensionSlots";
+import { OverviewArrangeButton } from "./ExtensionPlaces";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const place = (extension: string, id: string, title: string): UIPlace => ({ extension, id, title, placement: "overview_card", extension_name: extension, size: "compact" }) as UIPlace;
 // the hub's order: by extension, then the manifest's
 const CARDS = [place("example-gateway", "today", "Usage today"), place("example-quota", "left", "Quota left"), place("example-today", "needs", "Needs me")];
+const savedCards = CARDS.map(({ extension, id }) => ({ extension, id }));
+const quotaHidden = [{ ...savedCards[1], hidden: true }, savedCards[0], savedCards[2]];
 
 let host: HTMLDivElement;
 let root: Root;
@@ -126,15 +128,34 @@ describe("Overview's cards", () => {
     expect(hub.mounts).toEqual(["example-gateway/today", "example-quota/left", "example-today/needs"]);
   });
 
+  it("never mounts an optional Core card before opting in or after reset on an old hub", () => {
+    hub.synced = false;
+    hub.cards = [...CARDS, place("-pages", "future", "Optional"), place("-pages", "g_0123456789abcdef", "My page")];
+    draw();
+    expect(order()).toEqual([...savedCards.map((c) => c.extension + "/" + c.id), "-pages/g_0123456789abcdef"]);
+    draw(true);
+    expect(hub.mounts).not.toContain("-pages/future");
+    const toggle = () => byLabel(t("extensions-overviewarrange.show", { name: "Optional" }));
+    press(toggle());
+    expect(hub.mounts).toContain("-pages/future");
+    press(byText(t("extensions-overviewarrange.reset")));
+    draw();
+    expect(order()).not.toContain("-pages/future");
+    expect(order()).toContain("-pages/g_0123456789abcdef");
+    expect(saved.at(-1)).toEqual([]);
+    press(byText(t("extensions-overviewarrange.undo")));
+    expect(order()).toContain("-pages/future");
+  });
+
   it("a hidden card is not drawn, and its view is never asked for", () => {
-    arrange([{ extension: "example-quota", id: "left", hidden: true }]);
+    arrange(quotaHidden);
     draw();
     expect(order()).toEqual(["example-gateway/today", "example-today/needs"]);
     expect(hub.mounts).not.toContain("example-quota/left");
   });
 
   it("the heading counts the cards shown; arranging opens a folded section, without its Collapse / Expand (#11148)", () => {
-    arrange([{ extension: "example-quota", id: "left", hidden: true }]);
+    arrange(quotaHidden);
     localStorage.setItem("fold:overview-cards", "1");
     const count = () => host.querySelector("[data-overview-cards] h2")!.nextElementSibling?.textContent;
     const fold = () => host.querySelector("[data-overview-cards] button[aria-expanded]");
@@ -152,7 +173,7 @@ describe("Overview's cards", () => {
   });
 
   it("a full-row card spans the row; a lone half card stays half on a wide page (web audit item 76)", () => {
-    arrange([{ extension: "example-today", id: "needs", span: "full" }, { extension: "example-quota", id: "left", hidden: true }]);
+    arrange([{ ...savedCards[2], span: "full" }, { ...savedCards[1], hidden: true }, savedCards[0]]);
     draw();
     expect(order()).toEqual(["example-today/needs", "example-gateway/today"]);
     expect(card("example-today/needs").className).toContain("col-span-full");
@@ -162,10 +183,17 @@ describe("Overview's cards", () => {
     expect(grid().className).toContain("@min-[60rem]:grid-cols-2");
   });
 
-  it("a card installed since comes after the arranged ones; one that is gone is passed over", () => {
+  it("does not load newly installed cards until shown, and passes over removed ones", () => {
     arrange([{ extension: "example-removed", id: "card", span: "full" }, { extension: "example-quota", id: "left" }]);
     draw();
+    expect(order()).toEqual(["example-quota/left"]);
+    draw(true);
     expect(order()).toEqual(["example-quota/left", "example-gateway/today", "example-today/needs"]);
+    expect(hub.mounts).toEqual(["example-quota/left"]);
+    press(byLabel(t("extensions-overviewarrange.show", { name: "Usage today" })));
+    press(byText(t("extensions-overviewarrange.done")));
+    expect(order()).toEqual(["example-quota/left", "example-gateway/today"]);
+    expect(hub.mounts).not.toContain("example-today/needs");
   });
 
   it("all hidden: no row at all, and the button to arrange them stays", () => {
@@ -213,7 +241,7 @@ describe("arranging them", () => {
     expect(from.dataset.drag).toBe("from");
     drag("dragover", onto);
     expect(onto.dataset.drag).toBe("over");
-    expect(onto.className).toContain("data-[drag=over]:shadow-[inset_0_0_0_2px_var(--accent)]");
+    expect(onto.className).toContain("data-[drag=over]:inset-ring-2 data-[drag=over]:inset-ring-accent");
     drag("drop", onto);
     drag("dragend", from);
     expect(host.querySelector("[data-drag]")).toBeNull();
@@ -238,7 +266,7 @@ describe("arranging them", () => {
   });
 
   it("hides a card (drawn as its outline, nothing of it asked for) and shows it again", () => {
-    arrange([{ extension: "example-quota", id: "left", hidden: true }]);
+    arrange(quotaHidden);
     draw(true);
     // drawn in its place while arranging, without its content
     expect(order()).toEqual(["example-quota/left", "example-gateway/today", "example-today/needs"]);
@@ -389,7 +417,7 @@ describe("Overview's own sections (#10905)", () => {
   const cardsThenSections = (o: OverviewEntry[]) => o.map((e) => ("id" in e ? e.id : e.section));
   const OTHER_SECTIONS: OverviewEntry[] = SECTIONS.filter((x) => x !== "knowledge").map((x) => ({ section: x }));
   // Knowledge first, then the other sections and the cards as they were: the user's target arrangement
-  const KNOWLEDGE_FIRST: OverviewEntry[] = [{ section: "knowledge" }, ...OTHER_SECTIONS, ...CARDS.map((c) => ({ extension: c.extension, id: c.id }))];
+  const KNOWLEDGE_FIRST: OverviewEntry[] = [{ section: "knowledge" }, ...OTHER_SECTIONS, ...savedCards];
 
   it("without an arrangement: the sections in their order, then the cards (#11147); Loading where the sections begin, what comes after Knowledge after it", () => {
     act(() => root.render(body(false, { start: <i data-mark="loading" />, after: { knowledge: <i data-mark="quiet" /> } })));
@@ -405,17 +433,16 @@ describe("Overview's own sections (#10905)", () => {
   });
 
   it("the cards moved above every section: Loading still comes where the sections begin, under them", () => {
-    // the cards it does not name come after the one it names, so all of them are above the sections
-    arrange([{ extension: "example-gateway", id: "today" }, ...SECTIONS.map((x) => ({ section: x }))]);
+    arrange([...savedCards, ...SECTIONS.map((x) => ({ section: x }))]);
     act(() => root.render(body(false, { start: <i data-mark="loading" /> })));
     expect(drawnOrder()).toEqual([...CARD_KEYS, "mark:loading", ...SECTIONS]);
   });
 
   it("a hidden section is not drawn, what comes after Knowledge still is; every section can be hidden", () => {
-    arrange(SECTIONS.map((x) => (x === "tokens" ? { section: x } : { section: x, hidden: true })));
+    arrange([...SECTIONS.map((x) => ({ section: x, hidden: x !== "tokens" })), ...savedCards]);
     act(() => root.render(body(false, { after: { knowledge: <i data-mark="quiet" /> } })));
     expect(drawnOrder()).toEqual(["tokens", "mark:quiet", ...CARD_KEYS]);
-    act(() => arrange(SECTIONS.map((x) => ({ section: x, hidden: true }))));
+    act(() => arrange([...SECTIONS.map((x) => ({ section: x, hidden: true })), ...savedCards]));
     act(() => root.render(body(false)));
     expect(drawnOrder()).toEqual(CARD_KEYS);
   });
@@ -515,15 +542,21 @@ describe("Overview's own sections (#10905)", () => {
     expect(cardsThenSections(saved.at(-1)!)).toEqual(["later_section", "knowledge", "computers", "tokens", "persona", "left", "today", "needs"]);
   });
 
-  it("Reset puts the sections back too, and Undo the arrangement", () => {
-    arrange(KNOWLEDGE_FIRST);
+  it("Reset shows all sections and cards, and Undo restores the pre-upgrade arrangement", () => {
+    const savedLayout = [{ section: "knowledge" }, { section: "computers" }, savedCards[1]];
+    arrange(savedLayout);
+    draw();
+    expect(drawnOrder()).toEqual(["knowledge", "computers", "example-quota/left"]);
     draw(true);
+    expect(bar("persona").textContent).toContain(t("extensions-overviewarrange.section_hidden"));
     press(byText(t("extensions-overviewarrange.reset")));
     expect(saved.at(-1)).toEqual([]);
     expect(drawnOrder()).toEqual([...SECTIONS.map((x) => `bar:${x}`), ...CARD_KEYS]);
+    draw();
+    expect(drawnOrder()).toEqual([...SECTIONS, ...CARD_KEYS]);
     press(byText(t("extensions-overviewarrange.undo")));
-    expect(saved.at(-1)).toEqual(KNOWLEDGE_FIRST);
-    expect(drawnOrder()[0]).toBe("bar:knowledge");
+    expect(saved.at(-1)).toEqual(savedLayout);
+    expect(drawnOrder()).toEqual(["knowledge", "computers", "example-quota/left"]);
   });
 });
 
@@ -573,16 +606,16 @@ describe("per-assistant Overview card isolation and non-destructive editing (#18
     expect(order()).toEqual(["ext-home/b", "ext-home/a"]);
     expect(card("ext-home/b").className).toContain("col-span-full");
 
-    // Switch to Assistant B (work) and edit its cards: move Work Y before Work X, widen Work Y, hide Work X
+    // Switch to Assistant B (work), show Work Y, move it before Work X and widen it
     act(() => chooseManager("work"));
     expect(order()).toEqual(["ext-work/x", "ext-work/y"]);
+    press(byLabel(t("extensions-overviewarrange.show", { name: "Work Y" })));
     press(byLabel(t("extensions-overviewarrange.earlier", { name: "Work Y" })));
     const widthY = byLabel(t("extensions-overviewarrange.width", { name: "Work Y" })) as HTMLSelectElement;
     act(() => {
       widthY.value = "full";
       widthY.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    press(byLabel(t("extensions-overviewarrange.show", { name: "Work X" })));
     expect(order()).toEqual(["ext-work/y", "ext-work/x"]);
     expect(card("ext-work/y").className).toContain("col-span-full");
 

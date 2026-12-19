@@ -1,0 +1,135 @@
+{
+  "cases": [
+    {
+      "name": "pr",
+      "expected": {
+        "definition": "CriterionArtifact",
+        "value": {
+          "kind": "pr",
+          "url": "https://github.com/example/demo/pull/12",
+          "head_oid": "abc123"
+        }
+      }
+    },
+    {
+      "name": "file",
+      "expected": {
+        "definition": "CriterionArtifact",
+        "value": {
+          "kind": "file",
+          "machine_id": "demo",
+          "path": "/tmp/export.html"
+        }
+      }
+    },
+    {
+      "name": "image",
+      "expected": {
+        "definition": "CriterionArtifact",
+        "value": {
+          "kind": "image",
+          "machine_id": "demo",
+          "path": "/tmp/preview.png"
+        }
+      }
+    },
+    {
+      "name": "url",
+      "expected": {
+        "definition": "CriterionArtifact",
+        "value": {
+          "kind": "url",
+          "url": "https://example.com/result",
+          "label": "Result"
+        }
+      }
+    },
+    {
+      "name": "deploy",
+      "expected": {
+        "definition": "CriterionArtifact",
+        "value": {
+          "kind": "deploy",
+          "build": "build-1",
+          "current_build": "build-2",
+          "stale": true
+        }
+      }
+    },
+    {
+      "name": "task-products-with-closing-source",
+      "expected": {
+        "definition": "TodoDeliverables",
+        "value": {
+          "artifacts": [
+            {
+              "kind": "file",
+              "machine_id": "box",
+              "path": "/tmp/report.html"
+            }
+          ],
+          "sources": [
+            {
+              "machine_id": "box",
+              "session_id": "worker",
+              "text": "file: /tmp/preview.png",
+              "cwd": "/tmp"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "task-closing-source",
+      "expected": {
+        "definition": "TodoClosingProducts",
+        "value": {
+          "machine_id": "box",
+          "session_id": "worker",
+          "text": "https://example.com/report"
+        }
+      }
+    },
+    {
+      "name": "goal-review-no-criteria",
+      "expected": {
+        "definition": "TodoGoalReview",
+        "value": {
+          "text": "Read the report and confirm the result.",
+          "checked": true,
+          "met": true,
+          "artifacts": [
+            {
+              "kind": "file",
+              "machine_id": "demo",
+              "path": "/tmp/report.html"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "merged-pr-observation",
+      "expected": {
+        "definition": "CriterionArtifact",
+        "value": {
+          "kind": "pr",
+          "url": "https://github.com/example/demo/pull/12",
+          "head_oid": "abc123",
+          "observed_state": "merged"
+        }
+      }
+    },
+    {
+      "name": "included-deployment-observation",
+      "expected": {
+        "definition": "CriterionArtifact",
+        "value": {
+          "kind": "deploy",
+          "head_oid": "abc123",
+          "observed_state": "included"
+        }
+      }
+    }
+  ]
+}

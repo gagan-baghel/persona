@@ -76,6 +76,9 @@ export class PhoneTodoDetailEditor {
   @Trace title: string = '';
   @Trace plan: PhoneTodoPlan = new PhoneTodoPlan();
   @Trace unavailable: string[] = [];
+  @Trace askVerdict: string = '';
+  @Trace askSummary: string = '';
+  @Trace askRecommend: string = '';
   private key: string = '';
   private revision: number = 0;
   private titleBaseline: string = '';
@@ -89,11 +92,15 @@ export class PhoneTodoDetailEditor {
     this.revision++; clearTimeout(this.timer); this.timer=-1; this.running=undefined; this.pending=[];
     this.key=''; this.title=''; this.titleBaseline=''; this.titleTouched=false; this.titleFocused=false;
     this.unavailable=[]; this.plan=new PhoneTodoPlan();
+    this.askVerdict=''; this.askSummary=''; this.askRecommend='';
   }
 
   sync(workspace: TodoWorkspace): void {
     const row=workspace.selected, key=JSON.stringify([row.manager,row.id]);
     if (this.key!==key) { this.reset(); this.key=key; }
+    this.askVerdict = row.askVerdict();
+    this.askSummary = row.askSummary();
+    this.askRecommend = row.askRecommend();
     if (!this.titleFocused && !this.titleTouched && !this.pending.includes('title') && !this.running) {
       this.title=row.title; this.titleBaseline=row.title;
     }

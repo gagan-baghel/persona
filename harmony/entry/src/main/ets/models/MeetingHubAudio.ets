@@ -1,5 +1,7 @@
 import type {ClientModel} from './ClientModel';
 import {Wire} from './Wire';
+import { parseMeetingReminderFrame } from '../core/SupervisionFleet';
+import { uploadGapResponseRequestsStop } from '../core/MeetingGuard';
 
 type Fields=Record<string,Object>;
 const rate=16000;
@@ -89,6 +91,10 @@ export class MeetingHubAudio {
   @Trace problem:string='';
   @Trace ackSeconds:number=0;
   @Trace liveNext:number=0;
+  @Trace reminderReason:string='';
+  @Trace reminderMinutes:number=0;
+  @Trace stopRequestedElsewhere:boolean=false;
+  onRemoteStop?:()=>void;
   private io:MeetingAudioIO|undefined;
   private socket:MeetingAudioPipe|undefined;
   private epoch:number=0;
@@ -123,6 +129,7 @@ export class MeetingHubAudio {
   clear():void {
     this.epoch++;this.io?.stopGap?.();this.dropSocket();clearTimeout(this.retry);this.retry=-1;this.io=undefined;this.phase='device';
     this.caption='';this.latestLine='';this.problem='';this.ackSeconds=0;this.liveNext=0;this.total=0;this.next=0;
+    this.reminderReason='';this.reminderMinutes=0;this.stopRequestedElsewhere=false;
     this.stopped=false;this.ready=false;this.endedOnWire=false;this.ackedMode=false;this.connecting=false;this.draining=false;
     this.wake=false;this.fallback=false;this.role='off';this.speakingAt=-1;this.speakingText='';this.gaps=[];this.reading=false;this.pollDue=0;this.nextAuth=0;this.delay=500;this.restoreOnly=false;this.repairUntil=0;
   }
@@ -153,6 +160,9 @@ export class MeetingHubAudio {
     return this.phase!=='live' || role==='off' || !!this.problem && this.problem!=='no_interim';
   }
   showCaption():boolean {return this.phase==='live' && !this.problem;}
+  clearReminder():void {
+    this.reminderReason='';this.reminderMinutes=0;
+  }
   useDevice(reason:string):void {this.fail(reason);}
   captured(samples:number):void {
     if (!Number.isSafeInteger(samples) || samples<this.total || samples>maxMeetingSamples || this.stopped) return;
@@ -260,10 +270,22 @@ export class MeetingHubAudio {
       this.writeFrame('role',Wire.payload(['at','attendance'],[this.total/rate,this.role]));
       if(next>this.liveNext)this.readLive();this.pump();return;
     }
+    if(type==='stop'){
+      this.stopRequestedElsewhere=true;this.reminderReason='';this.reminderMinutes=0;
+      this.onRemoteStop?.();return;
+    }
+    if(type==='reminder'){
+      const reminder=parseMeetingReminderFrame(data);
+      if(reminder){this.reminderReason=reminder.reason;this.reminderMinutes=reminder.minutes;}
+      return;
+    }
     if(type==='error' && Wire.bool(data,'fatal')){
       const code=Wire.text(data,'code')||'unknown';
       if(code==='transcription_final'){
         this.endedOnWire=true;this.disconnect(io,n,s);this.readLive();
+      }else if(code==='recording_stopped'){
+        this.stopRequestedElsewhere=true;this.reminderReason='';this.reminderMinutes=0;
+        this.fail(code);this.onRemoteStop?.();
       }else this.fail(code);
       return;
     }
@@ -316,7 +338,12 @@ export class MeetingHubAudio {
     const bytes=await io.pcm(gap.first,take);
     if(!admit() || bytes.byteLength!==take*bytesPerSample)return;
     const result=await io.uploadGap(key,gap.first,bytes,admit);
-    if(!admit() || !Array.isArray(result['gaps']))return;
+    if(!admit())return;
+    if(uploadGapResponseRequestsStop(result)){
+      this.stopRequestedElsewhere=true;this.reminderReason='';this.reminderMinutes=0;
+      this.onRemoteStop?.();return;
+    }
+    if(!Array.isArray(result['gaps']))return;
     this.pollDue=0;
     clearTimeout(this.retry);this.retry=-1;this.later(30);
   }

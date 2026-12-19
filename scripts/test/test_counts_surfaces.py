@@ -494,13 +494,13 @@ class RealTableTests(unittest.TestCase):
     def test_every_surface_of_the_plans_inventory_is_a_row(self):
         # The plan's section 2 names each place a count is drawn; these are its rows' symbols, one per surface.
         symbols = {entry["symbol"] for row in json.loads(_read(TABLE))["surfaces"] for entry in row["code"]}
-        for symbol in ("AgentsNeedsYou.badge", "AgentsNeedsYou.rows", "AppModel.countBadges", "InboxStore.unreadCount",
-                       "InboxStore.actionCount", "TodoStore.sidebarCount", "AssistantBadges.waiting",
-                       "AppIconBadge.count", "WatchPet.status", "IntentPicker.waiting", "VisionShell",
+        for symbol in ("AppModel.resolvedTabBadges", "AgentsNeedsYou.rows", "InboxStore.unreadCount",
+                       "InboxStore.actionCount", "AppModel.todoNavigationCount", "AppModel.assistantBadges",
+                       "AppModel.appIconCount", "WatchPet.status", "IntentPicker.waiting", "VisionShell",
                        "ShellCounts.agentRows", "agentNeedsYouRows", "inboxUnreadCount", "ShellCounts.todos",
                        "ShellCounts.waiting", "assistantRequests", "stateCounts", "useScopedCounts", "badgeCount",
                        "ownerBadge", "waitingAgents", "setBadge", "islandState", "AgentsNeedsYou", "linkAttention",
-                       "tellInboxNeedsYou", "Counts", "treeCounts", "counts"):
+                       "tellInboxNeedsYou", "Counts", "treeCounts", "project_impl"):
             self.assertIn(symbol, symbols)
 
 

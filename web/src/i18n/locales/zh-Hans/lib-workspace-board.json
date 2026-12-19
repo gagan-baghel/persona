@@ -2,5 +2,5 @@
   "conflict_reloaded": "看板已在其他位置更新并已重新加载，请重试。",
   "read_only": "当前连接仅支持查看看板。如需编辑，请切换为具有完整权限的连接。",
   "conflict_reloading": "看板已在其他位置更新，正在重新加载…",
-  "unsupported": "当前 hub 暂不支持工作流看板，可能是版本过旧或未开启看板存储。请先更新 hub。"
+  "unsupported": "当前 Persona 服务器暂不支持工作流看板，可能是版本过旧或未开启看板存储。请先更新 Persona 服务器。"
 }

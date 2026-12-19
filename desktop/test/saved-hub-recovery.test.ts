@@ -99,7 +99,7 @@ test("AC3: an old-generation failure cannot destroy the replacement's lifecycle 
   const loadFailure = showMain.slice(showMain.indexOf("} catch (error) {", showMain.indexOf("await current.loadURL")));
   assert.match(loadFailure, /if \(owner === hub && generation === hubWindow\.generation\) throw error;/, "only the current owner may escalate its load failure");
   const connect = section(main, "connect: async", "await setup.loadURL(SETUP_URL)");
-  assert.ok(connect.indexOf("generation !== hubWindow.generation") < connect.indexOf("await store().update({ hub: next.url.href })"), "stale loads must be rejected before persistence");
+  assert.ok(connect.indexOf("generation !== hubWindow.generation") < connect.indexOf("await store().update("), "stale loads must be rejected before persistence");
 });
 
 test("AC4: quitting during pending startup cannot reopen recovery", async () => {
@@ -141,4 +141,12 @@ test("offline recovery keeps a second-instance deep link for the successful retr
   assert.match(navigate, /if \(!hub \|\| !mainWindow \|\| mainWindow\.isDestroyed\(\)\) \{ pendingDeepLink = raw; void showSetup\(\); return; \}/);
   const ready = section(main, 'current.once("ready-to-show"', 'current.webContents.on("render-process-gone"');
   assert.match(ready, /navigateFromDeepLink\(pendingDeepLink\)/, "the existing ready-to-show path must deliver the queued link after Retry");
+});
+
+test("a deep link during startup cannot open Setup with uninitialized shortcut preferences", async () => {
+  const main = await source("main.ts");
+  const setup = section(main, "async function showSetup", "const setup = new BrowserWindow");
+  assert.match(setup, /if \(quitting \|\| !entries\) return;/);
+  const startup = section(main, "app.whenReady().then", "if (!mainWindow) await showSetup()");
+  assert.match(startup, /entries = new EntryPreferences\(process.platform, store\(\), saved\)/);
 });

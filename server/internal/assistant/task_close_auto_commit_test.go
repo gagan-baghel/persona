@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -14,7 +16,7 @@ func TestReporterCloseLateActivityRollsBackAndReusesJudgment(t *testing.T) {
 		t.Run(activity, func(t *testing.T) {
 			ctx := context.Background()
 			st := &reviewActivityStore{DB: todoTestDB(t)}
-			s, f := newTaskServiceOn(t, st)
+			s, f := newTaskServiceOn(t, overrideDB(st.DB, st))
 			clock := &fakeClock{now: time.Now()}
 			s.taskActivity.now = clock.Now
 			s.markReporter(ctx, "server", "conv1")
@@ -42,7 +44,7 @@ func TestReporterCloseLateActivityRollsBackAndReusesJudgment(t *testing.T) {
 				t.Fatal("automatic close did not reach its transaction's final guard")
 			}
 			current := todoNow(s, todo.ID)
-			stored, err := st.GetTodo(ctx, todo.ID)
+			stored, err := st.DB.GetTodo(ctx, todo.ID)
 			if err != nil || stored.DoneAt != nil || current.DoneAt != nil || current.DoneBy != "" {
 				t.Fatalf("late activity did not roll back closure: memory=%+v stored=%+v err=%v", current, stored, err)
 			}
@@ -58,7 +60,7 @@ func TestReporterCloseLateActivityRollsBackAndReusesJudgment(t *testing.T) {
 			if !s.resumeTurn(ctx, current, turn) {
 				t.Fatal("automatic close did not replay the saved verdict")
 			}
-			stored, err = st.GetTodo(ctx, todo.ID)
+			stored, err = st.DB.GetTodo(ctx, todo.ID)
 			if current = todoNow(s, todo.ID); err != nil || stored.DoneAt == nil ||
 				current.DoneAt == nil || current.DoneBy != db.DoneByAuto {
 				t.Fatalf("automatic closure could not retry after inactivity: memory=%+v stored=%+v err=%v", current, stored, err)

@@ -123,7 +123,7 @@ struct OwnerApprovalSettingsModelTests {
     private let path = "/api/v1/assistant"
     private let off = #"{"machine_id":"m","launcher":"","cwd":"/tmp","conversations":[],"manager":"mgr","owner_reply_approval":false,"persistent_owner_action_cards":false,"owner_reply_approval_phrases":["发","同意"]}"#
     private let on = #"{"machine_id":"m","launcher":"","cwd":"/tmp","conversations":[],"manager":"mgr","owner_reply_approval":true,"persistent_owner_action_cards":false,"owner_reply_approval_phrases":["发","同意"]}"#
-    private let custom = #"{"machine_id":"m","launcher":"","cwd":"/tmp","conversations":[],"manager":"mgr","owner_reply_approval":false,"persistent_owner_action_cards":false,"owner_reply_approval_phrases":["发","Agree"]}"#
+    private let custom = #"{"machine_id":"m","launcher":"","cwd":"/tmp","conversations":[],"manager":"mgr","owner_reply_approval":true,"persistent_owner_action_cards":false,"owner_reply_approval_phrases":["发","Agree"]}"#
 
     private final class Saved {
         var states: [APIClient.AssistantState] = []
@@ -183,9 +183,29 @@ struct OwnerApprovalSettingsModelTests {
         #expect(hub.sent("GET", path).count == 1, "a stale PUT never becomes a confirmed local opt-in")
     }
 
-    @Test func phraseSaveTrimsWholeLinesAndChecksTheReadBack() async throws {
+    @Test func replyApprovalOffProtectsSavedPhrasesAndAllowsKeepingProposals() async {
         let hub = FakeHub()
         hub.on("GET", path, json: off)
+        let page = make(hub, Saved())
+        await page.load()
+
+        page.phraseText = "Approve this batch"
+        await page.savePhrases()
+        #expect(hub.sent("PUT", path).isEmpty)
+        #expect(page.config?.ownerReplyApprovalPhrases == ["发", "同意"])
+
+        let retained = #"{"machine_id":"m","launcher":"","cwd":"/tmp","conversations":[],"manager":"mgr","owner_reply_approval":false,"persistent_owner_action_cards":true,"owner_reply_approval_phrases":["发","同意"]}"#
+        hub.on("GET", path, json: retained)
+        hub.on("PUT", path, json: retained)
+        await page.saveSwitch(.persistent, on: true)
+        #expect(hub.sent("PUT", path).count == 1)
+        #expect(page.config?.ownerReplyApproval == false && page.config?.persistentOwnerActionCards == true)
+        #expect(page.phraseText == "发\n同意")
+    }
+
+    @Test func phraseSaveTrimsWholeLinesAndChecksTheReadBack() async throws {
+        let hub = FakeHub()
+        hub.on("GET", path, json: on)
         let saved = Saved()
         let page = make(hub, saved)
         await page.load()

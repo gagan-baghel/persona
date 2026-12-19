@@ -22,14 +22,35 @@ func conversationDeletionKey(machine, session string) string {
 // never an instance's cached whole map. The row lock also orders search commits
 // from overlapping manager processes before deletion and index cleanup.
 func (d *DB) PutConversationDeletion(ctx context.Context, machine, session string, row json.RawMessage) error {
-	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+	_, err := d.PutConversationDeletionPages(ctx, machine, session, row)
+	return err
+}
+
+// PutConversationDeletionPages is PutConversationDeletion with the kept page IDs its transaction actually moved to
+// Recently removed. Callers invalidating Dashboard places use these committed IDs rather than a pre-transaction snapshot.
+func (d *DB) PutConversationDeletionPages(ctx context.Context, machine, session string, row json.RawMessage) ([]string, error) {
+	sanitizedRow, err := sanitizeSettingJSONB(ConversationDeletionsKey, row)
+	if err != nil {
+		return nil, err
+	}
+	row = sanitizedRow
+	var removed []string
+	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		// The pages it kept for the owner go to Recently removed, and its drafts go, in the same transaction
 		// (Dashboards, #15017). First: the pages' lock comes before any setting row's (assistant_pages.go).
 		if machine != "" && session != "" {
-			if _, err := RemoveConversationAssistantPagesTx(ctx, tx, machine, session, time.Now()); err != nil {
+			pages, err := RemoveConversationAssistantPagesTx(ctx, tx, machine, session, time.Now())
+			if err != nil {
 				return err
 			}
+			for _, p := range pages {
+				if p.KeptAt != nil {
+					removed = append(removed, p.ID)
+				}
+			}
 		}
+		// The first INSERT takes the settings write lock even on conflict: an expected-absent move and a first
+		// deletion serialize here. Once the ledger exists, UPDATE waits for a move's FOR SHARE row lock.
 		if _, err := tx.Exec(ctx, `INSERT INTO settings (key,value,updated_at) VALUES ($1,'{}',now()) ON CONFLICT (key) DO NOTHING`, ConversationDeletionsKey); err != nil {
 			return err
 		}
@@ -54,22 +75,43 @@ func (d *DB) PutConversationDeletion(ctx context.Context, machine, session strin
 				if _, err = tx.Exec(ctx, `UPDATE settings SET value=value || jsonb_build_object($2::text,$3::jsonb || jsonb_build_object('machine_id',$4::text,'session_id',$5::text,'hidden_segment',$6::boolean)) WHERE key=$1`, ConversationDeletionsKey, conversationDeletionKey(seg.MachineID, seg.SessionID), row, seg.MachineID, seg.SessionID, seg.Ordinal > 1); err != nil {
 					return err
 				}
-				if err = dropSearchConversationTx(ctx, tx, seg.MachineID, seg.SessionID); err != nil {
+				if err = dropConversationContentTx(ctx, tx, seg.MachineID, seg.SessionID); err != nil {
 					return err
 				}
-				if err = dropConversationHistoryTx(ctx, tx, seg.MachineID, seg.SessionID); err != nil {
+				if _, err = revokeConversationSharesTx(ctx, tx, seg.MachineID, seg.SessionID); err != nil {
 					return err
 				}
+			}
+			if _, err = revokeConversationSharesTx(ctx, tx, c.MachineID, c.SessionID); err != nil {
+				return err
 			}
 			if _, err = tx.Exec(ctx, `DELETE FROM logical_conversations WHERE machine_id=$1 AND session_id=$2`, c.MachineID, c.SessionID); err != nil {
 				return err
 			}
 		}
-		if err := dropSearchConversationTx(ctx, tx, machine, session); err != nil {
+		if _, err := revokeConversationSharesTx(ctx, tx, machine, session); err != nil {
 			return err
 		}
-		return dropConversationHistoryTx(ctx, tx, machine, session)
+		if _, err := tx.Exec(ctx, `DELETE FROM assistant_share_receipts WHERE machine_id=$1 AND session_id=$2`, machine, session); err != nil {
+			return err
+		}
+		return dropConversationContentTx(ctx, tx, machine, session)
 	})
+	return removed, err
+}
+
+// Remove each segment's derived data in the same commit as its deletion marker.
+func dropConversationContentTx(ctx context.Context, tx pgx.Tx, machine, session string) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM conversation_pick_versions WHERE machine_id=$1 AND session_id=$2`, machine, session); err != nil {
+		return err
+	}
+	if err := dropSearchConversationTx(ctx, tx, machine, session); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, dropOwnerUtterancesSQL, machine, session); err != nil {
+		return err
+	}
+	return dropConversationHistoryTx(ctx, tx, machine, session)
 }
 
 // ConversationDeletion is an authoritative read, including when this process
@@ -135,4 +177,29 @@ func conversationAvailableTx(ctx context.Context, tx pgx.Tx, machine, session st
 		return ErrConversationDeleted
 	}
 	return nil
+}
+
+// conversationDeletionStatusTx ensures the deletion ledger row exists, takes its shared row lock once for the whole
+// transaction, and reports which of keys are deleted in a single read. SwapSearchStage used to call
+// conversationAvailableTx once per conversation (one round trip and one FOR SHARE query each); this batches the status
+// while holding the same shared lock, so a deletion cannot commit between the status read and the swap's writes.
+func conversationDeletionStatusTx(ctx context.Context, tx pgx.Tx, keys []SearchConversationKey) (map[SearchConversationKey]bool, error) {
+	if _, err := tx.Exec(ctx, `INSERT INTO settings (key,value,updated_at) VALUES ($1,'{}',now()) ON CONFLICT (key) DO NOTHING`, ConversationDeletionsKey); err != nil {
+		return nil, err
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, `SELECT value FROM settings WHERE key=$1 FOR SHARE`, ConversationDeletionsKey).Scan(&raw); err != nil {
+		return nil, err
+	}
+	var value map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return nil, err
+	}
+	deleted := make(map[SearchConversationKey]bool, len(keys))
+	for _, k := range keys {
+		if _, ok := value[conversationDeletionKey(k.MachineID, k.SessionID)]; ok {
+			deleted[k] = true
+		}
+	}
+	return deleted, nil
 }

@@ -1,6 +1,6 @@
 import native from 'libpersona_core_ohos.so';
-import type { Action, ChatPatch, Effect } from './rustcore/Wire';
-import { decodeChatPatch, decodeEffect, encodeAction } from './rustcore/Wire';
+import type { Action, ChatPatch, Effect } from './rustcore/WireTypes';
+import { decodeChatPatch, decodeEffect, encodeAction } from '../generated/Wire';
 
 export interface CoreHost {
   changed(version: number): void;

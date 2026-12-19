@@ -16,15 +16,17 @@ import (
 	"github.com/nwverse/persona/server/internal/relayproto"
 )
 
+type networkAccessCase struct {
+	name, method, path, remote string
+	tls                        bool
+	status                     int
+	code                       string
+}
+
 // In office network mode no route answers a public source, pairing and health included; the LAN, a trusted range
 // (the VPN) and loopback reach the routes as before.
 func TestPrivateNetworkOnlyRefusesPublicSources(t *testing.T) {
-	for _, tc := range []struct {
-		name, method, path, remote string
-		tls                        bool
-		status                     int
-		code                       string
-	}{
+	for _, tc := range []networkAccessCase{
 		{"public api", "GET", "/api/v1/machines", "198.51.100.1:1", false, 403, codePrivateNetworkOnly},
 		{"public api over TLS", "GET", "/api/v1/machines", "198.51.100.1:1", true, 403, codePrivateNetworkOnly},
 		{"public health", "GET", "/api/v1/health", "198.51.100.1:1", true, 403, codePrivateNetworkOnly},
@@ -92,10 +94,22 @@ func TestPublicAddressIn(t *testing.T) {
 		"https://203.0.113.9:18662": true, "203.0.113.9": true, "[2001:db8::1]:18662": true, "https://[2001:db8::1]": true,
 		"[fd00::3]:18660": false, "fd00::1": false, "100.64.0.9": false,
 		"127.0.0.1": false, "https://hub.corp.example": false, "": false,
+		"https://[2001:db8::1]:443/path": true, "https://[2001:db8::1]:invalid": false,
+		"https://[::ffff:100.64.0.7]:443": false, "https://[2001:db8::1%zz]:443": false,
 	} {
 		if _, got := publicAddressIn(raw); got != public {
 			t.Errorf("publicAddressIn(%q) = %v, want %v", raw, got, public)
 		}
+	}
+}
+
+func BenchmarkPrivateNetworkAddress(b *testing.B) {
+	for _, raw := range []string{"100.64.0.7", "[fd00::1]:8443", "https://[2001:db8::1]:8443"} {
+		b.Run(raw, func(b *testing.B) {
+			for b.Loop() {
+				publicAddressIn(raw)
+			}
+		})
 	}
 }
 
@@ -147,16 +161,12 @@ func TestSealedDirectPush(t *testing.T) {
 	p := newPusher(t.TempDir(), nil, t.Logf)
 	p.privateOnly = true
 	priv, err := ecdh.P256().GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	meshNoError(t, err)
 	d := Device{DeviceID: "phone", Name: "phone", APNSToken: "aa", PushKey: base64.StdEncoding.EncodeToString(priv.PublicKey().Bytes())}
 	payload := map[string]any{"aps": map[string]any{"alert": map[string]any{"title": "Deploy approval", "body": "rm -rf build/"},
 		"category": "INTERACTION_PERMISSION", "thread-id": "session-1"}, "session_id": "session-1"}
 	body, err := p.sealedDirect(d, "alert", payload)
-	if err != nil {
-		t.Fatal(err)
-	}
+	meshNoError(t, err)
 	for _, secret := range []string{"Deploy approval", "rm -rf", "INTERACTION_PERMISSION", "session-1"} {
 		if strings.Contains(string(body), secret) {
 			t.Fatalf("APNs body carries %q: %s", secret, body)
@@ -204,7 +214,5 @@ func TestPrivateNetworkOnlyNoRelay(t *testing.T) {
 	}
 	var got pushResult = -1
 	<-p.sendLiveActivityThen(d, "dd", map[string]any{"aps": map[string]any{}}, "10", func() {}, func(r pushResult) { got = r })
-	if got != pushRefused {
-		t.Fatalf("live activity outcome %v", got)
-	}
+	meshEqual(t, "live activity outcome", got, pushRefused)
 }

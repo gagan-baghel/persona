@@ -9,6 +9,25 @@ import (
 	"time"
 )
 
+func TestItemOmitsAnUnknownTime(t *testing.T) {
+	item := Item{ID: "item", Role: "assistant", Kind: KindText}
+	for name, marshal := range map[string]func(any) ([]byte, error){
+		"legacy": json.Marshal,
+		"v2":     func(v any) ([]byte, error) { return jsonv2.Marshal(v, json.DefaultOptionsV1()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			body, err := marshal(item)
+			if err != nil || bytes.Contains(body, []byte(`"ts":`)) {
+				t.Fatalf("unknown timestamp must be absent: %s %v", body, err)
+			}
+			var received Item
+			if err := json.Unmarshal(body, &received); err != nil || !received.TS.IsZero() {
+				t.Fatalf("missing timestamp must remain unknown: %v %v", received.TS, err)
+			}
+		})
+	}
+}
+
 func TestItemTTFTMSWireRoundTripAndOmission(t *testing.T) {
 	now := time.Date(2026, 11, 21, 14, 0, 0, 0, time.UTC)
 

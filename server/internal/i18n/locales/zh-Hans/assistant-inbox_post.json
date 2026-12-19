@@ -1,4 +1,5 @@
 {
   "label": "助手",
+  "scheduled_source": "定时任务",
   "every_reason": "你的定时任务设为每次都放进收件箱"
 }

@@ -9,6 +9,7 @@ import androidx.compose.material3.adaptive.HingeInfo
 import androidx.compose.material3.adaptive.layout.PaneScaffoldDirective
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -70,6 +71,11 @@ internal fun SettingsSheetPanes(
     val density = LocalDensity.current.density
     val latch = remember { RegularWindowLatch(regular) }
     val pageTransitions = rememberPageTransitions()
+    val suppressPanel = LocalExtensionConversationPanelSuppression.current
+    DisposableEffect(suppressPanel) {
+        suppressPanel?.value = true
+        onDispose { suppressPanel?.value = false }
+    }
     BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { sheetLeft = it.positionInWindow().x }) {
         val sheetHinges = hinges.map { hinge ->
             PaneHinge((hinge.bounds.left - sheetLeft) / density, (hinge.bounds.right - sheetLeft) / density, hinge.isSeparating)

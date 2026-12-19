@@ -7,6 +7,8 @@
     <string name="notify_connection_local_network">ローカルネットワークの許可が必要です</string>
     <string name="notify_connection_certificate">ハブの証明書が変わりました</string>
     <string name="notify_connection_revoked">ペアリングが無効になりました</string>
+    <string name="notify_connection_app_too_old">アプリのアップデートが必要</string>
+    <string name="notify_connection_hub_too_old">サーバーのアップデートが必要</string>
     <string name="notify_result_expired_title">期限切れです。ターミナルで対応してください</string>
     <string name="notify_result_expired_detail">ターミナルを開いて対応してください。</string>
     <string name="notify_result_gone_title">コンピューターで対応済み</string>

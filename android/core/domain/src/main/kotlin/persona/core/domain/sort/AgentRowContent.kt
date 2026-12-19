@@ -172,10 +172,15 @@ private val AgentSession.sectionReasonWord: CoreText? get() =
     if (phase == AgentPhase.NeedsYou && view.reason !is ReasonCards) null else reasonWord
 
 /**
- * The model a row names: the session's model, else its launcher's (as iOS's `Session.modelShortName`), by its short name
- * (`modelShortName`, the web's `modelChipLabel`); null for none.
+ * The model a row names: the session's requested/picked model (or answering model, else launcher),
+ * by its friendly short name (`modelShortName`, pinned by `spec/fixtures/model-names/names.json`); null for none.
  */
-val Session.rowModel: String? get() = modelShortName(model ?: launcher).takeIf(String::isNotEmpty)
+val Session.rowModel: String? get() = modelShortName(
+    modelPick?.model?.takeIf(String::isNotBlank)
+        ?: requestedModel?.takeIf(String::isNotBlank)
+        ?: model
+        ?: launcher,
+).takeIf(String::isNotEmpty)
 
 /**
  * The list holds agents of more than one computer (iOS `AgentListProjection.byHost`), so a row outside the tree names

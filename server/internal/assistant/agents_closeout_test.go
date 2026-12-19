@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -38,7 +40,9 @@ func TestCloseoutDoneNeedsNoModel(t *testing.T) {
 
 func TestTriageUnfinishedCloseoutSkipsModel(t *testing.T) {
 	for _, tc := range []struct {
-		name, report, phase, on, wait string
+		name, report string
+		phase        proto.WorkPhase
+		on, wait     string
 	}{
 		{"legacy blocked wait", "<closeout status=\"blocked\">\nwaiting: Review\n</closeout>", proto.WorkBlocked, proto.WaitExternal, "Review"},
 		{"unfinished", "<closeout status=\"not_done\">\nmissing: Live verification\n</closeout>", "", "", ""},
@@ -56,7 +60,7 @@ func TestTriageUnfinishedCloseoutSkipsModel(t *testing.T) {
 			if !shown || w.Closeout == nil || w.By != "rule" || w.Line == "" || w.Phase != tc.phase || w.On != tc.on || w.Wait != tc.wait {
 				t.Fatalf("report = %+v (shown %v), want phase %q on %q waiting for %q", w, shown, tc.phase, tc.on, tc.wait)
 			}
-			if w.WakeAt != nil || len(s.workCards()) != 0 {
+			if !w.WakeAt.IsZero() || len(s.workCards()) != 0 {
 				t.Fatalf("closeout scheduled an action: %+v", w)
 			}
 		})

@@ -63,7 +63,8 @@ func TestCardCwd(t *testing.T) {
 }
 
 // A track's directory (#13104): one a manager named, of any path, and by default one in a tracks directory
-// (tracks/<slug>, tracks-<id>/<slug>), with any folder inside; a name in the tracks directory that is no slug is not.
+// (tracks/<slug>, tracks-<id>/<slug>, in any letter case for case-insensitive volumes since #29912), with any folder
+// inside; a name in the tracks directory that is no slug in any case is not.
 func TestTrackDirs(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -74,7 +75,8 @@ func TestTrackDirs(t *testing.T) {
 		filepath.Join(root, "tracks", "qa-plain"):                 "qa-plain",
 		filepath.Join(root, "tracks", "qa-plain", "notes"):        "qa-plain",
 		filepath.Join(root, "tracks-m-0a1b", "qa-other", "inbox"): "qa-other",
-		filepath.Join(root, "tracks", "Not-A-Slug"):               "",
+		filepath.Join(root, "tracks", "QA-Plain", "notes"):        "qa-plain",
+		filepath.Join(root, "tracks", "Not_A_Slug"):               "",
 		filepath.Join(root, "kept", "finance"):                    "",
 		filepath.Join(root, "health", "reports"):                  SpaceHealth,
 	} {

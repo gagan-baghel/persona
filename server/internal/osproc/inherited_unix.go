@@ -27,7 +27,7 @@ func SealInherited() {
 		}
 	}
 	if os.Getenv("LISTEN_PID") != strconv.Itoa(os.Getpid()) {
-		for _, k := range []string{"LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"} {
+		for _, k := range []string{"LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES", edgeListenFDs} {
 			_ = os.Unsetenv(k)
 		}
 	}

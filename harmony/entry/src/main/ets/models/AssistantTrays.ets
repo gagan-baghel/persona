@@ -1,5 +1,12 @@
 import { ResourceRow, Wire } from './Wire';
+import { extractDriverDescriptor, resolveDriverDisplayTitle } from '../core/DriverDescriptor';
 import { TodoWorkspaceItem, TodoWorkspaceAgent, relatedTodoMembers } from './TodoWorkspace';
+import type {
+  ConversationTray,
+  ConversationTrayEntries,
+  ConversationTrayEntry,
+  ConversationTrayRow
+} from './ConversationTrayWire';
 
 type Fields = Record<string,Object>;
 const hour = 60*60*1000;
@@ -34,6 +41,10 @@ export class TaskTrayRow {
   groupHeading:string='';
   agentCount:number=0;
   waitingForOwner:boolean=false;
+  wireKey:string='';
+  rootKey:string='';
+  uncounted:boolean=false;
+  fresh:boolean=false;
   constructor(kind:string,id:string,bucket:string,status:string,title:string,note:string,data:Fields,resource?:ResourceRow) {
     this.kind=kind; this.id=id; this.bucket=bucket; this.status=status; this.title=title; this.note=note; this.data=data; this.resource=resource;
   }
@@ -142,13 +153,18 @@ export interface BoardDetails {
 }
 
 function boardAgentName(session: ResourceRow): string {
-  const data=session.data(), agent=Wire.text(data,'agent'), source=Wire.text(data,'source_kind');
-  if (agent==='codex' || source==='codex_history' || source==='codex_app_server') return 'Codex';
-  if (!agent || agent==='claude') return 'Claude';
-  if (['traex','traecli','trae-cli'].includes(agent)) return 'TRAE CLI';
-  const label=Wire.text(data,'agent_label'), launcher=Wire.text(data,'launcher');
-  if (agent.toLowerCase()==='paseo' && launcher && (!label || agent.toLowerCase()===label.toLowerCase())) return launcher;
-  return label || agent;
+  const data = session.data();
+  const agent = Wire.text(data, 'agent').trim();
+  const sourceKind = Wire.text(data, 'source_kind').trim();
+  const driver = extractDriverDescriptor(data);
+  if (!driver && !agent && !sourceKind) return 'Claude';
+  return resolveDriverDisplayTitle({
+    agent,
+    launcher: Wire.text(data, 'launcher').trim(),
+    agentLabel: Wire.text(data, 'agent_label').trim(),
+    sourceKind,
+    driver
+  }, 'compact') || 'Claude';
 }
 
 function boardFolder(path: string): string {
@@ -377,4 +393,395 @@ export function assistantTrayRows(directory:Fields[], sessions:ResourceRow[], it
   }
   return needs.concat(sorted.filter((r:TaskTrayRow) => r.bucket!=='needs'));
 
+}
+
+export interface TraySyncSnapshot {
+  readonly tray: ConversationTray;
+}
+
+export interface TraySyncDecision {
+  readonly accepted: boolean;
+  readonly snapshot?: TraySyncSnapshot;
+}
+
+export interface TrayEntryBucketResult {
+  readonly n: number;
+  readonly rows: TaskTrayRow[];
+  readonly shelved: TaskTrayRow[];
+  readonly more: number;
+  readonly fromServer: boolean;
+}
+
+export interface TraySnapshotProjection {
+  readonly source: 'server' | 'partial' | 'fallback';
+  readonly epoch: string;
+  readonly rev: number;
+  readonly asOf: number;
+  readonly needsRows: TaskTrayRow[];
+  readonly running: TrayEntryBucketResult;
+  readonly verify: TrayEntryBucketResult;
+  readonly parked: TrayEntryBucketResult;
+  readonly review: TrayEntryBucketResult;
+  readonly finished: TrayEntryBucketResult;
+  readonly rows: TaskTrayRow[];
+}
+
+function parseServerRowList(rawRows: Object | undefined): ConversationTrayRow[] | undefined {
+  if (!Array.isArray(rawRows)) return undefined;
+  const out: ConversationTrayRow[] = [];
+  for (const entry of rawRows as Object[]) {
+    const rec = Wire.record(entry);
+    const key = Wire.text(rec, 'key').trim();
+    if (!key) continue;
+    const row: ConversationTrayRow = { key };
+    const root = Wire.text(rec, 'root').trim();
+    if (root) row.root = root;
+    if (rec['uncounted'] === true) row.uncounted = true;
+    if (rec['fresh'] === true) row.fresh = true;
+    out.push(row);
+  }
+  return out;
+}
+
+function parseServerTrayEntry(raw: Object | undefined): ConversationTrayEntry | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Fields;
+  const rawN = rec['n'];
+  if (typeof rawN !== 'number' || !Number.isInteger(rawN) || rawN < 0) return undefined;
+  const out: ConversationTrayEntry = { n: rawN };
+  const rows = parseServerRowList(rec['rows']);
+  if (rows && rows.length > 0) out.rows = rows;
+  const shelved = parseServerRowList(rec['shelved']);
+  if (shelved && shelved.length > 0) out.shelved = shelved;
+  const rawMore = rec['more'];
+  if (rawMore !== undefined) {
+    if (typeof rawMore !== 'number' || !Number.isInteger(rawMore) || rawMore < 0) return undefined;
+    if (rawMore > 0) out.more = rawMore;
+  }
+  return out;
+}
+
+/** Validates and parses a hub-authored `ConversationTray` wire payload (`undefined` when invalid/absent). */
+export function parseConversationTray(raw: Object | undefined | null): ConversationTray | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Fields;
+  const epoch = Wire.text(rec, 'epoch').trim();
+  const revRaw = rec['rev'];
+  const asOfRaw = rec['as_of'];
+  const entriesObj = rec['entries'];
+  if (!epoch ||
+    typeof revRaw !== 'number' || !Number.isInteger(revRaw) || revRaw < 0 ||
+    typeof asOfRaw !== 'number' || !Number.isInteger(asOfRaw) || asOfRaw < 0 ||
+    !entriesObj || typeof entriesObj !== 'object' || Array.isArray(entriesObj)) {
+    return undefined;
+  }
+  const rawEntries = entriesObj as Fields;
+  const entries: ConversationTrayEntries = {};
+  const running = parseServerTrayEntry(rawEntries['running']);
+  if (running) entries.running = running;
+  const verify = parseServerTrayEntry(rawEntries['verify']);
+  if (verify) entries.verify = verify;
+  const parked = parseServerTrayEntry(rawEntries['parked']);
+  if (parked) entries.parked = parked;
+  const review = parseServerTrayEntry(rawEntries['review']);
+  if (review) entries.review = review;
+  const finished = parseServerTrayEntry(rawEntries['finished']);
+  if (finished) entries.finished = finished;
+  return {
+    epoch,
+    rev: revRaw,
+    as_of: asOfRaw,
+    entries
+  };
+}
+
+/**
+ * Monotonic snapshot guard (`#25810`):
+ * A new `epoch` replaces the kept tray regardless of `rev` (manager restart resets `rev` to 0);
+ * within the same `epoch`, a lower or equal `rev` loses to the kept snapshot.
+ */
+export function acceptConversationTray(
+  current: TraySyncSnapshot | undefined,
+  incoming: ConversationTray | undefined | null
+): TraySyncDecision {
+  if (!incoming || !incoming.epoch || !Number.isInteger(incoming.rev) || incoming.rev < 0) {
+    return { accepted: false, snapshot: current };
+  }
+  if (!current || current.tray.epoch !== incoming.epoch) {
+    return { accepted: true, snapshot: { tray: incoming } };
+  }
+  if (incoming.rev <= current.tray.rev) {
+    return { accepted: false, snapshot: current };
+  }
+  return { accepted: true, snapshot: { tray: incoming } };
+}
+
+/** Canonical wire key (`task:<id>`, `agent:<machine>/<session>`, `plan:<id>`, `message:<id>`, `card:<id>`) for a `TaskTrayRow`. */
+export function trayWireKeyForRow(row: TaskTrayRow): string {
+  if (row.wireKey) return row.wireKey;
+  if (row.kind === 'todo') return 'task:' + row.id;
+  if (row.kind === 'agent') {
+    const parsedAgentKey = wireAgentKeyFromLegacy(row.id);
+    return parsedAgentKey || 'agent:' + row.id;
+  }
+  if (row.kind === 'plan') return 'plan:' + row.id;
+  if (row.kind === 'message') return 'message:' + row.id;
+  if (row.kind === 'card') return 'card:' + row.id;
+  return row.key();
+}
+
+interface WireKeyParts {
+  readonly kind: string;
+  readonly rawId: string;
+}
+
+function wireAgentKeyFromLegacy(legacyId: string): string {
+  if (legacyId.startsWith('[')) {
+    try {
+      const raw: Object = JSON.parse(legacyId) as Object;
+      if (Array.isArray(raw)) {
+        const arr: Object[] = raw as Object[];
+        if (arr.length >= 2) {
+          return 'agent:' + String(arr[0]) + '/' + String(arr[1]);
+        }
+      }
+    } catch (_) {}
+  }
+  return '';
+}
+
+function parseWireKeyParts(wireKey: string): WireKeyParts {
+  const colon = wireKey.indexOf(':');
+  if (colon <= 0) return { kind: 'todo', rawId: wireKey };
+  return { kind: wireKey.slice(0, colon), rawId: wireKey.slice(colon + 1) };
+}
+
+function resolveServerBucketTodoStatus(bucket: string, currentStatus: string, todo?: TodoWorkspaceItem): string {
+  const supState = todo ? Wire.text(todo.supervision, 'state') : '';
+  if (todo?.startError) return 'failed';
+  if (bucket === 'verify') return 'checking';
+  if (bucket === 'done' || todo?.isDone()) return 'done';
+  if (bucket === 'review' || supState === 'pending_review') return 'followup';
+  if (bucket === 'parked' || supState === 'parked') return 'waiting';
+  if (currentStatus) return currentStatus;
+  if (todo) return todo.activeAgents().length > 0 ? 'working' : 'not_started';
+  return 'working';
+}
+
+function cloneTrayRowWithMeta(base: TaskTrayRow, wireRow: ConversationTrayRow, bucket: string, todo?: TodoWorkspaceItem): TaskTrayRow {
+  const status = base.kind === 'todo' ? resolveServerBucketTodoStatus(bucket, base.status, todo) : base.status;
+  const copy = new TaskTrayRow(base.kind, base.id, bucket, status, base.title, base.note, base.data, base.resource);
+  copy.at = base.at;
+  copy.rank = base.rank;
+  copy.order = base.order;
+  copy.groupHeading = base.groupHeading;
+  copy.agentCount = base.agentCount;
+  copy.waitingForOwner = base.waitingForOwner;
+  copy.wireKey = wireRow.key;
+  copy.rootKey = wireRow.root || '';
+  copy.uncounted = wireRow.uncounted === true;
+  copy.fresh = wireRow.fresh === true;
+  return copy;
+}
+
+function buildRowFromDirectoryIndex(
+  wireRow: ConversationTrayRow,
+  bucket: string,
+  rowIndex: Map<string, TaskTrayRow>,
+  todosById: Map<string, TodoWorkspaceItem>,
+  sessionsByWireKey: Map<string, ResourceRow>,
+  plans: Fields,
+  itemsByWireKey: Map<string, Fields>,
+  manager: string,
+  group: string
+): TaskTrayRow {
+  const parts = parseWireKeyParts(wireRow.key);
+  const indexed = rowIndex.get(wireRow.key);
+  if (indexed) {
+    return cloneTrayRowWithMeta(indexed, wireRow, bucket, parts.kind === 'task' ? todosById.get(parts.rawId) : undefined);
+  }
+  let row: TaskTrayRow;
+  if (parts.kind === 'task') {
+    const todo = todosById.get(parts.rawId);
+    const data = todo ? todo.data() : Wire.payload(['id', 'manager'], [parts.rawId, manager]);
+    const resource = ResourceRow.from(data, 'todo');
+    resource.manager = manager;
+    resource.group = group;
+    const status = resolveServerBucketTodoStatus(bucket, '', todo);
+    row = new TaskTrayRow('todo', parts.rawId, bucket, status, todo?.title || parts.rawId, todo?.notes || '', data, resource);
+  } else if (parts.kind === 'agent') {
+    const session = sessionsByWireKey.get(wireRow.key);
+    const slash = parts.rawId.indexOf('/');
+    const machine = slash >= 0 ? parts.rawId.slice(0, slash) : '';
+    const sessionId = slash >= 0 ? parts.rawId.slice(slash + 1) : parts.rawId;
+    const legacyId = machine ? pair(machine, sessionId) : parts.rawId;
+    const data = session ? session.data() : Wire.payload(['id', 'machine_id', 'session_id'], [sessionId, machine, sessionId]);
+    row = new TaskTrayRow('agent', legacyId, bucket, session?.state || 'working', session?.title || sessionId, '', data, session);
+  } else if (parts.kind === 'plan') {
+    const plan = Wire.record(plans[parts.rawId]);
+    const first = Wire.rows(plan, 'tasks')[0] || {};
+    row = new TaskTrayRow('plan', parts.rawId, bucket, 'plan', Wire.text(first, 'title') || parts.rawId, Wire.text(first, 'prompt'), plan);
+  } else {
+    const item = itemsByWireKey.get(wireRow.key) || {};
+    const body = Wire.object(item, 'body');
+    const rowKind = parts.kind === 'card' ? 'card' : 'message';
+    row = new TaskTrayRow(rowKind, parts.rawId, bucket, rowKind, Wire.text(body, 'title') || parts.rawId, Wire.text(body, 'text'), item);
+  }
+  row.wireKey = wireRow.key;
+  row.rootKey = wireRow.root || '';
+  row.uncounted = wireRow.uncounted === true;
+  row.fresh = wireRow.fresh === true;
+  return row;
+}
+
+/**
+ * Projects a conversation's tray using the hub's sorted `ConversationTray` when provided,
+ * falling back gracefully per-entry (or wholly when absent / pre-tray hub) to `assistantTrayRows`.
+ */
+export function projectTrayWithServerEntries(
+  serverTray: ConversationTray | undefined,
+  directory: Fields[],
+  sessions: ResourceRow[],
+  items: Fields[],
+  plans: Fields,
+  requests: TrayRequest[],
+  manager: string,
+  group: string,
+  conversation: string,
+  main: string,
+  now: number
+): TraySnapshotProjection {
+  const fallbackAll = assistantTrayRows(directory, sessions, items, plans, requests, manager, group, conversation, main, now);
+  const rawNeedsRows = fallbackAll.filter((r: TaskTrayRow) => r.bucket === 'needs');
+  const fallbackProgress = fallbackAll.filter((r: TaskTrayRow) => r.bucket === 'progress');
+  const fallbackShelved = fallbackAll.filter((r: TaskTrayRow) => r.bucket === 'shelved');
+  const fallbackDone = fallbackAll.filter((r: TaskTrayRow) => r.bucket === 'done');
+
+  const rowIndex = new Map<string, TaskTrayRow>();
+  for (const r of fallbackAll) {
+    const wk = trayWireKeyForRow(r);
+    r.wireKey = wk;
+    if (!rowIndex.has(wk)) rowIndex.set(wk, r);
+  }
+  const todosById = new Map<string, TodoWorkspaceItem>();
+  for (const raw of directory) {
+    const id = Wire.text(raw, 'id').trim();
+    if (id && Wire.text(raw, 'manager', manager) === manager) {
+      todosById.set(id, new TodoWorkspaceItem(raw, manager));
+    }
+  }
+  const sessionsByWireKey = new Map<string, ResourceRow>();
+  for (const s of sessions) {
+    if (s.manager === manager && (!s.group || s.group === group) && s.machine) {
+      sessionsByWireKey.set('agent:' + s.machine + '/' + (s.session || s.id), s);
+    }
+  }
+  const itemsByWireKey = new Map<string, Fields>();
+  for (const item of items) {
+    const id = Wire.text(item, 'id').trim();
+    const kind = Wire.text(item, 'kind').trim();
+    if (id) itemsByWireKey.set((kind === 'card' ? 'card:' : 'message:') + id, item);
+  }
+
+  const claimedServerKeys = new Set<string>();
+  const entries = serverTray?.entries;
+  const projectServerRows = (entry: ConversationTrayEntry, bucket: string): TrayEntryBucketResult => {
+    const rows = (entry.rows || []).map((wr: ConversationTrayRow): TaskTrayRow => {
+      claimedServerKeys.add(wr.key);
+      return buildRowFromDirectoryIndex(wr, bucket, rowIndex, todosById, sessionsByWireKey, plans, itemsByWireKey, manager, group);
+    });
+    const shelved = (entry.shelved || []).map((wr: ConversationTrayRow): TaskTrayRow => {
+      claimedServerKeys.add(wr.key);
+      return buildRowFromDirectoryIndex(wr, 'shelved', rowIndex, todosById, sessionsByWireKey, plans, itemsByWireKey, manager, group);
+    });
+    return {
+      n: entry.n,
+      rows,
+      shelved,
+      more: entry.more && entry.more > 0 ? entry.more : 0,
+      fromServer: true
+    };
+  };
+
+  const fallbackEntryResult = (
+    fallbackRows: TaskTrayRow[],
+    fallbackShelvedRows: TaskTrayRow[] = []
+  ): TrayEntryBucketResult => {
+    const rows = fallbackRows.filter((r: TaskTrayRow) => !claimedServerKeys.has(r.wireKey || trayWireKeyForRow(r)));
+    const shelved = fallbackShelvedRows.filter((r: TaskTrayRow) => !claimedServerKeys.has(r.wireKey || trayWireKeyForRow(r)));
+    return {
+      n: rows.length,
+      rows,
+      shelved,
+      more: 0,
+      fromServer: false
+    };
+  };
+
+  const serverRunning = entries?.running ? projectServerRows(entries.running, 'progress') : undefined;
+  const serverVerify = entries?.verify ? projectServerRows(entries.verify, 'verify') : undefined;
+  const serverParked = entries?.parked ? projectServerRows(entries.parked, 'parked') : undefined;
+  const serverReview = entries?.review ? projectServerRows(entries.review, 'review') : undefined;
+  const serverFinished = entries?.finished ? projectServerRows(entries.finished, 'done') : undefined;
+
+  const running = serverRunning || fallbackEntryResult(fallbackProgress, fallbackShelved);
+  const verify = serverVerify || fallbackEntryResult([]);
+  const parked = serverParked || fallbackEntryResult([]);
+  const review = serverReview || fallbackEntryResult([]);
+  const finished = serverFinished || fallbackEntryResult(fallbackDone);
+
+  // Subtract every key claimed by server-sorted buckets so each task appears in at most one tray entry.
+  const needsRows = rawNeedsRows.filter((r: TaskTrayRow) => !claimedServerKeys.has(r.wireKey || trayWireKeyForRow(r)));
+
+  const serverCount = [running, verify, parked, review, finished].filter((e: TrayEntryBucketResult) => e.fromServer).length;
+  const source: 'server' | 'partial' | 'fallback' = serverCount === 5 ? 'server' : serverCount > 0 ? 'partial' : 'fallback';
+  const combined: TaskTrayRow[] = ([] as TaskTrayRow[])
+    .concat(needsRows)
+    .concat(running.rows)
+    .concat(running.shelved)
+    .concat(verify.rows)
+    .concat(parked.rows)
+    .concat(review.rows)
+    .concat(finished.rows);
+  const seenCombined = new Set<string>();
+  const rows: TaskTrayRow[] = [];
+  for (const r of combined) {
+    const wk = r.wireKey || trayWireKeyForRow(r);
+    if (seenCombined.has(wk)) continue;
+    seenCombined.add(wk);
+    rows.push(r);
+  }
+
+  return {
+    source,
+    epoch: serverTray?.epoch || '',
+    rev: serverTray?.rev ?? -1,
+    asOf: serverTray?.as_of ?? 0,
+    needsRows,
+    running,
+    verify,
+    parked,
+    review,
+    finished,
+    rows
+  };
+}
+
+/** Convenience wrapper returning combined `TaskTrayRow[]` with server sorting applied when present. */
+export function assistantTrayRowsWithServer(
+  serverTray: ConversationTray | undefined,
+  directory: Fields[],
+  sessions: ResourceRow[],
+  items: Fields[],
+  plans: Fields,
+  requests: TrayRequest[],
+  manager: string,
+  group: string,
+  conversation: string,
+  main: string,
+  now: number
+): TaskTrayRow[] {
+  return projectTrayWithServerEntries(
+    serverTray, directory, sessions, items, plans, requests, manager, group, conversation, main, now
+  ).rows;
 }

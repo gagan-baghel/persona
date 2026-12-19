@@ -2,7 +2,6 @@ package db
 
 import (
 	"context"
-	"encoding/json"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -38,7 +37,7 @@ func (d *DB) HealthIntakeFinishWaterImport(ctx context.Context, settings, remind
 	keys := []string{"health.intake", "health.intake.water_reminder", "health.intake.water_import"}
 	raw := make([][]byte, len(values))
 	for i, v := range values {
-		b, err := json.Marshal(v)
+		b, err := marshalSettingJSONB(keys[i], v)
 		if err != nil {
 			return err
 		}

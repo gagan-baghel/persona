@@ -57,14 +57,17 @@ type catalogPlace struct {
 
 // catalogSpace is one computer's space: ID is the rows' group attribute there (space_id, else workspace_id), which
 // with MachineID is what space= selects by. Path is the folder its rows are in (workspace_cwd, else cwd), omitted when
-// none says. A computer's rows in no space come last, with an empty ID, name and path.
+// none says. Role is "home" when a kept row says the space is the computer's home space (its space_role), so clients
+// name it My terminals without reading its label. A computer's rows in no space come last, with an empty ID, name
+// and path.
 type catalogSpace struct {
-	MachineID string `json:"machine_id"`
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Path      string `json:"path,omitempty"`
-	Total     int    `json:"total"`
-	NeedsYou  int    `json:"needs_you,omitempty"`
+	MachineID string              `json:"machine_id"`
+	ID        string              `json:"id"`
+	Name      string              `json:"name"`
+	Path      string              `json:"path,omitempty"`
+	Role      proto.PaneSpaceRole `json:"role,omitempty"`
+	Total     int                 `json:"total"`
+	NeedsYou  int                 `json:"needs_you,omitempty"`
 }
 
 const (
@@ -366,7 +369,7 @@ func (h *Hub) sessionCatalogOf(ctx context.Context, index *sessionlist.Index, op
 		space := catalogSpace{MachineID: p.Machine, ID: p.Key, Total: n.Total, NeedsYou: n.NeedsYou}
 		if p.Key != "" {
 			space.Name = cmp.Or(attrs[p].name, p.Key)
-			space.Path = attrs[p].path
+			space.Path, space.Role = attrs[p].path, attrs[p].role
 		}
 		out.Spaces = append(out.Spaces, space)
 	}
@@ -388,8 +391,11 @@ func lastIfEmpty(a, b string) int {
 	return 0
 }
 
-// spaceAttr is what a space's kept rows say of it: its name and its folder.
-type spaceAttr struct{ name, path string }
+// spaceAttr is what a space's kept rows say of it: its name, its folder and its role.
+type spaceAttr struct {
+	name, path string
+	role       proto.PaneSpaceRole
+}
 
 // folderTally counts a space's rows by folder, keeping the folders in the order the rows came.
 type folderTally struct {
@@ -442,6 +448,10 @@ func (h *Hub) spaceAttrs(machines map[string]bool, counted map[sessionlist.Place
 				}
 				if a := attrs[p]; a.name == "" && s.SpaceName != "" {
 					a.name = s.SpaceName
+					attrs[p] = a
+				}
+				if a := attrs[p]; a.role == "" && s.SpaceRole != proto.SessionSpaceOrdinary {
+					a.role = s.SpaceRole.PaneSpaceRole()
 					attrs[p] = a
 				}
 				if dir := cmp.Or(s.WorkspaceCwd, s.Cwd); dir != "" {

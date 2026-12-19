@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -21,7 +23,7 @@ func TestInboxGroupDMModelPlanIsNotRewritten(t *testing.T) {
 		"events":[{"event":"new:1","title":"示例模型新事件","summary":"示例","tier":"action","reason":"示例"}]}`)
 	h, _ := groupHub(t, g, client)
 	setGroupConversationKind(g, h, KindDM)
-	it := h.inbox.items["lark:F1:1051"]
+	it := h.Service.inbox.items["lark:F1:1051"]
 	it.UpdatedAt = time.Now().Add(-time.Minute)
 	h.collectInbox(context.Background(), roundPoll)
 	h.waitGrouping()
@@ -29,12 +31,12 @@ func TestInboxGroupDMModelPlanIsNotRewritten(t *testing.T) {
 	if len(g.fallbacks) != 0 {
 		t.Fatalf("the model's answer went to the fallback: %+v", g.fallbacks)
 	}
-	fresh := h.inbox.items["lark:F1:1060"]
+	fresh := h.Service.inbox.items["lark:F1:1060"]
 	if fresh == nil || len(g.appends) != 1 || g.appends[0].Event != "" || fresh.Title != "示例模型新事件" || fresh.TriagedBy != "model" {
 		t.Fatalf("new event %+v, appends %+v", fresh, g.appends)
 	}
-	if it.Count != 1 || it.Last != "1051" || len(h.inbox.items) != 3 {
-		t.Fatalf("the model's new event joined the latest one: %+v, items %d", it, len(h.inbox.items))
+	if it.Count != 1 || it.Last != "1051" || len(h.Service.inbox.items) != 3 {
+		t.Fatalf("the model's new event joined the latest one: %+v, items %d", it, len(h.Service.inbox.items))
 	}
 }
 
@@ -62,8 +64,8 @@ func TestInboxGroupDMJoinLeavesHandledEventAlone(t *testing.T) {
 	if slices.Contains(chainKinds(it), ChainTriaged) {
 		t.Fatalf("the join recorded a retriage of a handled event: %v", chainKinds(it))
 	}
-	if len(h.inbox.items) != 2 || h.inbox.items["lark:F1:1060"] != nil {
-		t.Fatalf("the rewrite opened another event: %v", h.inbox.items)
+	if len(h.Service.inbox.items) != 2 || h.Service.inbox.items["lark:F1:1060"] != nil {
+		t.Fatalf("the rewrite opened another event: %v", h.Service.inbox.items)
 	}
 }
 
@@ -72,7 +74,7 @@ func TestInboxGroupFallbackAppendRaisesTheGroupTier(t *testing.T) {
 	g := &groupLark{batch: groupBatch(), placed: map[string]bool{}, ruleTier: TierAction, fallback: connector.GroupFallbackResult{
 		Assign: []connector.GroupAssign{{Message: "m1060", Event: "lark:F1:1051"}, {Message: "m1061", Event: "lark:F1:1051"}}}}
 	h, _ := groupHub(t, g, nil)
-	it := h.inbox.items["lark:F1:1051"]
+	it := h.Service.inbox.items["lark:F1:1051"]
 	it.Tier, it.Reason = TierFYI, "示例原理由"
 	h.collectInbox(context.Background(), roundPoll)
 	h.waitGrouping()
@@ -87,8 +89,8 @@ func TestInboxGroupFallbackAppendRaisesTheGroupTier(t *testing.T) {
 	if kinds := chainKinds(it); !slices.Contains(kinds, ChainTriaged) {
 		t.Fatalf("the rule-tier rise was not recorded: %v", kinds)
 	}
-	if len(h.inbox.items) != 2 || h.inbox.items["lark:F1:1060"] != nil {
-		t.Fatalf("the ordinary append opened another event: %v", h.inbox.items)
+	if len(h.Service.inbox.items) != 2 || h.Service.inbox.items["lark:F1:1060"] != nil {
+		t.Fatalf("the ordinary append opened another event: %v", h.Service.inbox.items)
 	}
 }
 
@@ -99,7 +101,7 @@ func TestInboxGroupFallbackRejectsAnEventItWasNotGiven(t *testing.T) {
 		Assign: []connector.GroupAssign{{Message: "m1060", Event: "lark:F1:777"}, {Message: "m1061", Event: "lark:F1:777"}}}}
 	h, _ := groupHub(t, g, nil)
 	setGroupConversationKind(g, h, KindDM)
-	it := h.inbox.items["lark:F1:1051"]
+	it := h.Service.inbox.items["lark:F1:1051"]
 	h.collectInbox(context.Background(), roundPoll)
 	h.waitGrouping()
 
@@ -109,9 +111,9 @@ func TestInboxGroupFallbackRejectsAnEventItWasNotGiven(t *testing.T) {
 	if len(g.appends) != 0 {
 		t.Fatalf("an event the fallback was not given was written: %+v", g.appends)
 	}
-	if len(h.inbox.items) != 2 || it.Count != 1 || it.Last != "1051" ||
-		h.inbox.items["lark:F1:1060"] != nil || h.inbox.items["lark:F1:777"] != nil {
-		t.Fatalf("items %v", h.inbox.items)
+	if len(h.Service.inbox.items) != 2 || it.Count != 1 || it.Last != "1051" ||
+		h.Service.inbox.items["lark:F1:1060"] != nil || h.Service.inbox.items["lark:F1:777"] != nil {
+		t.Fatalf("items %v", h.Service.inbox.items)
 	}
 	if g.batch == nil {
 		t.Fatal("the refused batch was marked placed")
@@ -178,8 +180,8 @@ func TestInboxGroupDMJoinKeepsAnotherExistingAssignment(t *testing.T) {
 	if k := chainKinds(done); len(k) < 2 || k[0] != ChainReceived || k[1] != ChainReopened {
 		t.Fatalf("done chain %v", k)
 	}
-	if len(h.inbox.items) != 2 {
-		t.Fatalf("items %v", h.inbox.items)
+	if len(h.Service.inbox.items) != 2 {
+		t.Fatalf("items %v", h.Service.inbox.items)
 	}
 }
 
@@ -205,13 +207,13 @@ func TestInboxGroupDMJoinWindowBoundary(t *testing.T) {
 			h.waitGrouping()
 
 			if c.joined {
-				if len(g.appends) != 1 || g.appends[0].Event != it.ID || it.Count != 3 || h.inbox.items["lark:F1:1060"] != nil {
-					t.Fatalf("appends %+v, items %v", g.appends, h.inbox.items)
+				if len(g.appends) != 1 || g.appends[0].Event != it.ID || it.Count != 3 || h.Service.inbox.items["lark:F1:1060"] != nil {
+					t.Fatalf("appends %+v, items %v", g.appends, h.Service.inbox.items)
 				}
 				return
 			}
-			if len(g.appends) != 1 || g.appends[0].Event != "" || it.Count != 1 || h.inbox.items["lark:F1:1060"] == nil {
-				t.Fatalf("appends %+v, items %v", g.appends, h.inbox.items)
+			if len(g.appends) != 1 || g.appends[0].Event != "" || it.Count != 1 || h.Service.inbox.items["lark:F1:1060"] == nil {
+				t.Fatalf("appends %+v, items %v", g.appends, h.Service.inbox.items)
 			}
 		})
 	}
@@ -237,8 +239,8 @@ func TestInboxGroupDMJoinRecordsTheRaise(t *testing.T) {
 	if kinds := chainKinds(it); !slices.Contains(kinds, ChainTriaged) {
 		t.Fatalf("the raised tier was not recorded: %v", kinds)
 	}
-	if it.TriagedAt != it.Last {
-		t.Fatalf("triaged_at %q, last %q", it.TriagedAt, it.Last)
+	if it.TriagedAt != "1051" || !it.tiered() {
+		t.Fatalf("rule tier should be usable while the summary is pending: %+v", it)
 	}
 	if string(it.Meta) != `{"messages":["m1051","m1060","m1061"]}` {
 		t.Fatalf("meta %s", it.Meta)

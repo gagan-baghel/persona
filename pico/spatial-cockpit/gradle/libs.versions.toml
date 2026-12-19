@@ -1,0 +1,31 @@
+# Versions match android/gradle/libs.versions.toml, where :spacepro already builds against PICO Spatial BOM 6.3.4.
+[versions]
+agp = "9.5.0"
+kotlin = "2.4.21"
+jvm = "17"
+compileSdk = "35"
+minSdk = "35"
+targetSdk = "35"
+picoSpatialBom = "6.3.4"
+core = "1.13.1"
+coroutines = "1.11.0"
+junit = "4.13.2"
+
+[libraries]
+pico-spatial-bom = { group = "com.pico.spatial", name = "bom", version.ref = "picoSpatialBom" }
+pico-spatial-foundation = { group = "com.pico.spatial.foundation", name = "foundation" }
+pico-spatial-core = { group = "com.pico.spatial.core", name = "core" }
+pico-spatial-ui-platform = { group = "com.pico.spatial.ui", name = "platform" }
+pico-spatial-ui-foundation = { group = "com.pico.spatial.ui", name = "foundation" }
+pico-spatial-ui-design = { group = "com.pico.spatial.ui", name = "design" }
+pico-spatial-sense = { group = "com.pico.spatial.sense", name = "sense" }
+pico-spatial-tracking = { group = "com.pico.spatial.tracking", name = "tracking" }
+androidx-core = { module = "androidx.core:core-ktx", version.ref = "core" }
+coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
+coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
+junit = { module = "junit:junit", version.ref = "junit" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }

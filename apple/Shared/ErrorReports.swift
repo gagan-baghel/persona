@@ -1,4 +1,5 @@
 import Foundation
+import MachO
 import PersonaWire
 
 /// The app's errors and crashes for the hub's error reports (#5621, docs/protocol/protocol.md "Error reports"): sent only while
@@ -35,12 +36,16 @@ nonisolated enum ErrorReports {
                                     exceptions: exceptions, previousLaunch: previousLaunch ? true : nil)
     }
 
-    /// An uncaught exception: the app dies right after, so it goes at the next launch.
-    static func report(exception: NSException, callStack: [String], at: Date = Date()) -> ExtensionErrorReport {
+    /// An uncaught exception: the app dies right after, so it goes at the next launch. `addresses` are its return
+    /// addresses (innermost first), whose images go with it so a backend can symbolicate the frames.
+    static func report(exception: NSException, callStack: [String], addresses: [UInt] = [], at: Date = Date()) -> ExtensionErrorReport {
         let name = exception.name.rawValue
         let thrown = ExtensionErrorException(type: name, value: exception.reason.map { clip($0, maxText) },
                                              frames: frames(callStackSymbols: callStack))
-        return report(kind: "crash", level: "fatal", message: name, at: at, previousLaunch: true, exceptions: [thrown])
+        var r = report(kind: "crash", level: "fatal", message: name, at: at, previousLaunch: true, exceptions: [thrown])
+        let loaded = images(addresses: Array(addresses.prefix(maxFrames)))
+        r.images = loaded.isEmpty ? nil : loaded
+        return r
     }
 
     /// The images that are Persona's own code: the app's executable (`Persona.debug.dylib` in a debug build too) and
@@ -53,7 +58,7 @@ nonisolated enum ErrorReports {
 
     /// `callStackSymbols` (innermost first: "2   Persona   0x0000000104f1c2a8 symbol + 120") as frames innermost last,
     /// the nearest `maxFrames` to the throw. Not symbolicated on the device: the symbol, or the image's address and
-    /// offset, is the function and the image the module; there is no file.
+    /// offset, is the function, the image the module and the address the instruction's; there is no file.
     static func frames(callStackSymbols: [String], appImages: Set<String> = appImages) -> [ExtensionErrorFrame] {
         callStackSymbols.prefix(maxFrames).compactMap { line -> ExtensionErrorFrame? in
             let parts = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
@@ -64,8 +69,70 @@ nonisolated enum ErrorReports {
                 function = String(function[..<plus.lowerBound])
             }
             let own = appImages.contains { module == $0 || module.hasPrefix($0 + ".") }
-            return ExtensionErrorFrame(function: clip(function, 256), module: module, inApp: own)
+            let address = parts[2].hasPrefix("0x") ? UInt64(parts[2].dropFirst(2), radix: 16).map(hex) : nil
+            return ExtensionErrorFrame(function: clip(function, 256), module: module, inApp: own, address: address)
         }.reversed()
+    }
+
+    // MARK: Symbolication data
+
+    /// An address as the wire writes it: lowercase hexadecimal with 0x, no leading zeros.
+    static func hex(_ value: UInt64) -> String { "0x" + String(value, radix: 16) }
+
+    /// A UUID as the wire writes it (lowercase, 8-4-4-4-12) from MetricKit's (upper case, with or without dashes); nil
+    /// when it is not one.
+    static func uuid(_ raw: String) -> String? {
+        let hex = Array(raw.lowercased().filter { $0 != "-" })
+        guard hex.count == 32, hex.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+        return [0..<8, 8..<12, 12..<16, 16..<20, 20..<32].map { String(hex[$0]) }.joined(separator: "-")
+    }
+
+    /// The images `addresses` fall in, each once, read from the loaded binaries (`dladdr` and the Mach-O header): the
+    /// file name, the UUID, where it was loaded, its `__TEXT` size and its architecture. An image without a UUID is left out.
+    static func images(addresses: [UInt]) -> [ExtensionErrorImage] {
+        var out: [ExtensionErrorImage] = []
+        var seen: Set<UInt> = []
+        for address in addresses {
+            var info = Dl_info()
+            guard let pointer = UnsafeRawPointer(bitPattern: address), dladdr(pointer, &info) != 0,
+                  let base = info.dli_fbase.map({ UnsafeRawPointer($0) }), seen.insert(UInt(bitPattern: base)).inserted else { continue }
+            let header = base.loadUnaligned(as: mach_header_64.self)
+            guard header.magic == UInt32(MH_MAGIC_64) else { continue }
+            var uuid: String?
+            var size: Int?
+            var cursor = base + MemoryLayout<mach_header_64>.size
+            for _ in 0..<header.ncmds {
+                let command = cursor.loadUnaligned(as: load_command.self)
+                if command.cmd == UInt32(LC_UUID) {
+                    uuid = UUID(uuid: cursor.loadUnaligned(as: uuid_command.self).uuid).uuidString.lowercased()
+                } else if command.cmd == UInt32(LC_SEGMENT_64) {
+                    let segment = cursor.loadUnaligned(as: segment_command_64.self)
+                    if cString(segment.segname) == "__TEXT" { size = Int(exactly: segment.vmsize) }
+                }
+                guard command.cmdsize > 0 else { break }
+                cursor += Int(command.cmdsize)
+            }
+            guard let uuid else { continue }
+            let file = info.dli_fname.map { String(cString: $0) }.map { URL(fileURLWithPath: $0).lastPathComponent }
+            out.append(ExtensionErrorImage(name: file.map { clip($0, 256) }, uuid: uuid, address: hex(UInt64(UInt(bitPattern: base))),
+                                           size: size, arch: arch(header)))
+        }
+        return out
+    }
+
+    /// A Mach-O header's CPU as a backend names it.
+    private static func arch(_ header: mach_header_64) -> String? {
+        switch (UInt32(bitPattern: header.cputype), UInt32(bitPattern: header.cpusubtype) & 0x00ff_ffff) {
+        case (0x0100_000c, 2): "arm64e"
+        case (0x0100_000c, _): "arm64"
+        case (0x0100_0007, _): "x86_64"
+        default: nil
+        }
+    }
+
+    /// A fixed-size C string field (a segment's name) as a String.
+    private static func cString<T>(_ field: T) -> String {
+        withUnsafeBytes(of: field) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
     }
 
     static var osVersion: String {
@@ -107,7 +174,12 @@ nonisolated enum ErrorReports {
         crashQueue = queue
         previousHandler = NSGetUncaughtExceptionHandler()
         NSSetUncaughtExceptionHandler { exception in
-            ErrorReports.crashQueue?.write(ErrorReports.report(exception: exception, callStack: exception.callStackSymbols))
+            let addresses = exception.callStackReturnAddresses.map(\.uintValue)
+            if let queue = ErrorReports.crashQueue,
+               queue.write(ErrorReports.report(exception: exception, callStack: exception.callStackSymbols, addresses: addresses)) {
+                // MetricKit reports the same crash at a later launch (MetricKitReporter): it is not sent twice.
+                queue.noteException(pid: getpid(), name: exception.name.rawValue)
+            }
             ErrorReports.previousHandler?(exception)
         }
     }
@@ -182,6 +254,35 @@ nonisolated final class ErrorReportQueue: @unchecked Sendable {
     /// The hub takes no reports: nothing kept is ever sent.
     func clear() {
         lock.withLock { for f in filesLocked() { try? FileManager.default.removeItem(at: f) } }
+    }
+
+    // MARK: Exception notes
+
+    /// Where the uncaught-exception handler notes the exceptions it wrote, a file a process (`<pid>`, holding the name).
+    private var notes: URL { directory.appending(path: "exception-notes", directoryHint: .isDirectory) }
+
+    /// Notes that process `pid`'s uncaught exception `name` was written, so MetricKit's report of the same crash
+    /// (`MetricKitReporter`, at a later launch) is not written again. Called in the crash handler, right before the app dies.
+    func noteException(pid: Int32, name: String) {
+        lock.withLock {
+            try? FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
+            try? Data(name.utf8).write(to: notes.appending(path: "\(pid)"), options: .atomic)
+        }
+    }
+
+    /// Whether process `pid` noted the uncaught exception `name`. Its note goes either way, and so does any older than `maxAge`.
+    func takeExceptionNote(pid: Int32, name: String) -> Bool {
+        lock.withLock {
+            let file = notes.appending(path: "\(pid)")
+            let noted = (try? Data(contentsOf: file)).map { String(decoding: $0, as: UTF8.self) == name } ?? false
+            try? FileManager.default.removeItem(at: file)
+            let cutoff = now().addingTimeInterval(-Self.maxAge)
+            let all = (try? FileManager.default.contentsOfDirectory(at: notes, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+            for f in all where ((try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast) < cutoff {
+                try? FileManager.default.removeItem(at: f)
+            }
+            return noted
+        }
     }
 
     private func pruneLocked() {

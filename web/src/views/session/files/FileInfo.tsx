@@ -155,7 +155,7 @@ export function FileInfoDialog({
 function Group({ title, children }: { title?: string; children: React.ReactNode }) {
   return (
     <section>
-      {title && <h3 className="mb-1 px-1 text-[11.5px] font-medium text-ink-3">{title}</h3>}
+      {title && <h3 className="mb-1 px-1 text-submeta font-medium text-ink-3">{title}</h3>}
       <div className="divide-y divide-line overflow-hidden rounded-card border border-line">{children}</div>
     </section>
   );

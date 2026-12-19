@@ -1,7 +1,7 @@
 {
   "space_linked": "已添加到待办「{title}」",
   "session_linked": "已关联到待办「{title}」",
-  "space_unsupported": "当前 hub 不支持将整个项目添加到待办",
+  "space_unsupported": "当前 Persona 服务器不支持将整个项目添加到待办",
   "space_link_failed": "添加到待办失败：{error}",
   "session_link_failed": "关联失败：{error}",
   "space_unlinked": "已移出待办",
@@ -10,7 +10,7 @@
   "session_unlink_failed": "解除关联失败：{error}",
   "space_created_linked": "已新建待办「{title}」并添加此项",
   "session_created_linked": "已新建待办「{title}」并完成关联",
-  "created_space_unsupported": "待办已创建，但当前 hub 不支持添加整个项目：{error}",
+  "created_space_unsupported": "待办已创建，但当前 Persona 服务器不支持添加整个项目：{error}",
   "created_space_link_failed": "待办已创建，但添加失败：{error}",
   "created_session_link_failed": "待办已创建，但关联失败：{error}",
   "create_failed": "创建失败：{error}",

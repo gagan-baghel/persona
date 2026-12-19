@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "request_from_subagent",
+      "value": "来自子 Agent · {agent}"
+    },
+    {
+      "name": "request_from_worker",
+      "value": "来自子 Agent · {agent}"
+    },
+    {
+      "name": "request_from_side",
+      "value": "来自分支会话 · {agent}"
+    },
+    {
+      "name": "request_from_untitled",
+      "value": "子 Agent 任务"
+    }
+  ]
+}

@@ -53,7 +53,12 @@ export function waitStart(todo: Todo, now: number): { at?: number; request: bool
   const count = Math.max(1, p.count || 1);
   for (let i = reviews.length - 1, n = 0; i >= 0 && n < count; i--, n++) {
     const r: TaskReview = reviews[i];
-    if (r.verdict !== "parked" || identity(r.evidence, r.waiting_on ?? p.waiting_on, r.reason ?? p.reason) !== key) break;
+    if (r.verdict !== "parked") break;
+    if (identity(r.evidence, r.waiting_on ?? p.waiting_on, r.reason ?? p.reason) !== key) {
+      // The list projection drops review park fields, so use the latest parked review time as the manager does.
+      if (n === 0 && !contact && r.evidence === undefined && r.waiting_on === undefined && r.parks === undefined) at = past(r.at, now);
+      break;
+    }
     // An Agent turn resets parks even when no intervening review was appended.
     if (n && r.parks !== undefined && r.parks !== count - n) break;
     const c = sentWaitContact(r.evidence, now);

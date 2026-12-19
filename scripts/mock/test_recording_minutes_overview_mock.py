@@ -10,9 +10,7 @@ from datetime import datetime, timedelta
 import importlib.util
 import json
 import math
-import os
 from pathlib import Path
-import time
 import unittest
 import uuid
 
@@ -409,9 +407,8 @@ class MinutesOverviewRulesTests(unittest.TestCase):
         its malformed one), and the hub's Markdown of each case the hub writes, which minutes_markdown writes the same."""
         cases = json.loads(FIXTURE.read_text(encoding="utf-8"))["cases"]
         self.assertGreaterEqual(len(cases), 10)
-        zone = os.environ.get("TZ")
-        os.environ["TZ"] = "Asia/Shanghai"  # the fixture's clock times are the minutes' +08:00
-        time.tzset()
+        zone = self.hub.MINUTES_ZONE
+        self.hub.MINUTES_ZONE = self.hub.zone_info("Asia/Shanghai")  # the fixture's clock times are the minutes' +08:00
         try:
             for c in cases:
                 with self.subTest(case=c["name"]):
@@ -423,11 +420,7 @@ class MinutesOverviewRulesTests(unittest.TestCase):
                         got = self.hub.minutes_markdown(m, {"started_at": m["start"]}, m.get("language") or "zh-Hans", ov)
                         self.assertEqual(got, want["markdown"])
         finally:
-            if zone is None:
-                os.environ.pop("TZ", None)
-            else:
-                os.environ["TZ"] = zone
-            time.tzset()
+            self.hub.MINUTES_ZONE = zone
 
     def test_photos_cited_reads_the_summary_card(self):
         rid = "r1"

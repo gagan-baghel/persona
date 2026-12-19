@@ -69,7 +69,8 @@ final class BackgroundNoticeTests: XCTestCase {
         app.swipeUp()
         shot(app, "end")
         // A long notice that is not a task (a local command's output) is a few left-aligned lines, not a centered block.
-        let context = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Context Usage")).firstMatch
+        // Its words are text with the shared Full Text fold under them, not one button (#23900).
+        let context = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Context Usage")).firstMatch
         XCTAssertTrue(context.waitForExistence(timeout: 3), "no local command output:\n\(app.debugDescription)")
         XCTAssertLessThan(context.frame.height, 100, "the local command output is \(context.frame.height) pt tall")
         // It is one of the open work's steps, so it starts where they do: 28 pt in on a card, 62 pt on Liquid Glass's

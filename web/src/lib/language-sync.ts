@@ -3,7 +3,7 @@
 // something that would be lost: the reload waits for the calm a new build waits for (lib/new-version.ts mayReload: no
 // draft, no open dialog or menu, and the page in the background or left alone). Until then a toast that stays says so,
 // with a button that reloads at once, and the page looks again when it goes to the background and every few seconds.
-import { currentLanguage, i18nRest, preferredLanguage, t } from "../i18n";
+import { currentLanguage, i18nRest, LANGUAGE_KEY, preferredLanguage, t } from "../i18n";
 import { toast } from "../ui/atoms";
 import { mayReload, pageCalm, quietMs, WAIT_TICK_MS, type Calm } from "./new-version";
 
@@ -60,7 +60,7 @@ export function startLanguageSync() {
     },
   });
   addEventListener("storage", (e) => {
-    if (e.key === null || e.key === "persona.language") follower.changed();
+    if (e.key === null || e.key === LANGUAGE_KEY) follower.changed();
   });
   document.addEventListener("visibilitychange", follower.tick);
   setInterval(follower.tick, WAIT_TICK_MS);

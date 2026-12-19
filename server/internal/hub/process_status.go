@@ -27,8 +27,9 @@ type processView struct {
 
 // errorCount counts errors by the hour, for the last hubErrorHours hours.
 type errorCount struct {
-	mu    sync.Mutex
-	hours [hubErrorHours]errorHour
+	mu      sync.Mutex
+	hours   [hubErrorHours]errorHour
+	buckets map[errorBucketKey]*errorBucketWindow
 }
 
 // errorHour is one hour's count; hour is its start in Unix hours (0: a slot not used yet).
@@ -38,8 +39,8 @@ type errorHour struct {
 }
 
 // add counts one error at now. Never logs: the log's writer calls it.
-func (c *errorCount) add(now time.Time) {
-	h := now.Unix() / 3600
+func (c *errorCount) add(now time.Time, key errorBucketKey) {
+	h := errorHourAt(now)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	slot := &c.hours[h%hubErrorHours]
@@ -47,21 +48,29 @@ func (c *errorCount) add(now time.Time) {
 		*slot = errorHour{hour: h}
 	}
 	slot.n++
+	c.addBucket(now, h, key)
 }
 
 // last is the count of the hour under way at now and the hubErrorHours-1 hours before it.
 func (c *errorCount) last(now time.Time) int {
-	h := now.Unix() / 3600
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.total(errorHourAt(now))
+}
+
+func (c *errorCount) total(h int64) int {
 	n := 0
 	for _, slot := range c.hours {
-		if slot.hour > h-hubErrorHours && slot.hour <= h {
+		if inErrorWindow(slot.hour, h) {
 			n += slot.n
 		}
 	}
 	return n
 }
+
+func errorHourAt(at time.Time) int64 { return at.Unix() / 3600 }
+
+func inErrorWindow(at, now int64) bool { return at > now-hubErrorHours && at <= now }
 
 // process is the hub process as GET /api/v1/hub/update tells it at now.
 func (h *Hub) process(now time.Time) processView {

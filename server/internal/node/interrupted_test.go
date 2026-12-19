@@ -186,3 +186,33 @@ func TestNoteResumeFailed(t *testing.T) {
 		t.Fatalf("fine: %q", got)
 	}
 }
+
+func TestMarkInterruptedSkipsCleanStops(t *testing.T) {
+	n, _ := testNode(t)
+	n.bootAt = time.Date(2026, 11, 5, 10, 0, 0, 0, time.UTC)
+	before := n.bootAt.Add(-time.Hour)
+
+	n.state.Sessions["task-done"] = sessionState{Pane: "pane-1", StartedAt: before, StopCause: proto.StopTaskCompleted}
+	n.state.Sessions["clean-exit"] = sessionState{Pane: "pane-2", StartedAt: before, StopCause: proto.StopExit}
+	n.state.Sessions["restart-cut-off"] = sessionState{Pane: "pane-3", StartedAt: before, StopCause: proto.StopRestart}
+	n.state.Sessions["unknown-cut-off"] = sessionState{Pane: "pane-4", StartedAt: before, StopCause: proto.StopUnknown}
+
+	rows := []proto.Session{
+		{SessionID: "task-done", Status: proto.StatusOffline},
+		{SessionID: "clean-exit", Status: proto.StatusOffline},
+		{SessionID: "restart-cut-off", Status: proto.StatusOffline},
+		{SessionID: "unknown-cut-off", Status: proto.StatusOffline},
+	}
+	n.markInterrupted(rows, nil)
+	want := map[string]string{
+		"task-done":       proto.StatusOffline,
+		"clean-exit":      proto.StatusOffline,
+		"restart-cut-off": proto.StatusInterrupted,
+		"unknown-cut-off": proto.StatusInterrupted,
+	}
+	for _, r := range rows {
+		if r.Status != want[r.SessionID] {
+			t.Errorf("%s: status = %q, want %q", r.SessionID, r.Status, want[r.SessionID])
+		}
+	}
+}

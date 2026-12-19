@@ -29,22 +29,9 @@ def make_run(run_id, sha, *, branch="main", status="completed", conclusion="succ
 
 
 def make_full_green_jobs(*, omit_platform=None, skip_optional_ios=True, fail_job=None):
-    jobs = [
-        {"name": "Manual path selection", "status": "completed", "conclusion": "success"},
-        {"name": "Manual repository guards", "status": "completed", "conclusion": "success"},
-        {"name": "CI required", "status": "completed", "conclusion": "success"},
-        {"name": "server / Server build", "status": "completed", "conclusion": "success"},
-        {"name": "server / Server managers", "status": "completed", "conclusion": "success"},
-        {"name": "web / Web lint, tests and build (1/2)", "status": "completed", "conclusion": "success"},
-        {"name": "android / Android lint-build-test-0", "status": "completed", "conclusion": "success"},
-        {"name": "android / Android test-1", "status": "completed", "conclusion": "success"},
-        {"name": "iOS and Watch / iOS, Watch and HTML tests (Xcode 26.0)", "status": "completed", "conclusion": "success"},
-        {"name": "iOS and Watch / Core-only iOS build (Xcode 26.0)", "status": "completed", "conclusion": "success"},
-        {"name": "core / Shared Rust core", "status": "completed", "conclusion": "success"},
-        {"name": "runtimes / Runtime integrations and TypeScript SDK", "status": "completed", "conclusion": "success"},
-        {"name": "desktop / Linux tests", "status": "completed", "conclusion": "success"},
-        {"name": "scripts / Scripts and guards shard 0", "status": "completed", "conclusion": "success"},
-    ]
+    jobs = [{"name": name, "status": "completed", "conclusion": "success"} for name in selector.REQUIRED_JOBS]
+    # A run with server_tests also lists the routine dispatch's compile-only jobs, skipped.
+    jobs.append({"name": "server / Server ${{ matrix.shard }} (no tests)", "status": "completed", "conclusion": "skipped"})
     if skip_optional_ios:
         jobs.append({
             "name": "iOS and Watch / iOS 18.6 compatibility (Xcode 26.3)",
@@ -84,6 +71,28 @@ class SelectGreenCommitTests(unittest.TestCase):
     def test_rejects_partial_run_even_without_top_level_skipped_stub(self):
         jobs = [job for job in make_full_green_jobs() if not job["name"].startswith("desktop / ")]
         self.assertFalse(selector.is_full_green_run(make_run(200, SHA_NEW_GREEN), jobs))
+
+    def test_rejects_the_routine_compile_only_run(self):
+        # The routine dispatch (server_tests off): the server's compile checks pass, its test shards never run.
+        jobs = [job for job in make_full_green_jobs() if not job["name"].startswith("server / ")]
+        jobs += [
+            {"name": "server / Server ${{ matrix.shard }}", "status": "completed", "conclusion": "skipped"},
+            {"name": "server / Server build (no tests)", "status": "completed", "conclusion": "success"},
+            {"name": "server / Server core-other (no tests)", "status": "completed", "conclusion": "success"},
+        ]
+        self.assertFalse(selector.is_full_green_run(make_run(210, SHA_NEW_GREEN), jobs))
+
+    def test_every_named_job_is_required(self):
+        run = make_run(211, SHA_NEW_GREEN)
+        self.assertTrue(selector.is_full_green_run(run, make_full_green_jobs()))
+        for name in selector.REQUIRED_JOBS:
+            with self.subTest(job=name):
+                missing = [job for job in make_full_green_jobs() if job["name"] != name]
+                self.assertFalse(selector.is_full_green_run(run, missing))
+                self.assertFalse(selector.is_full_green_run(run, make_full_green_jobs(fail_job=name)))
+                skipped = make_full_green_jobs()
+                next(job for job in skipped if job["name"] == name)["conclusion"] = "skipped"
+                self.assertFalse(selector.is_full_green_run(run, skipped))
 
     def test_rejects_failed_or_missing_guards_or_ci_required(self):
         run = make_run(201, SHA_NEW_GREEN)

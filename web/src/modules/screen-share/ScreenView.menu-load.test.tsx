@@ -21,13 +21,18 @@ vi.mock("@novnc/novnc", () => ({
 }));
 vi.mock("../../views/theme", () => ({}));
 vi.mock("./aes", () => ({ ensureSubtleAES: () => {} }));
-vi.mock("../../lib/api", async (actual) => ({
-  ...(await actual<typeof import("../../lib/api")>()),
-  api: async (path: string) =>
-    path === "/machines"
-      ? { machines: [{ id: "macbook", name: "MacBook", online: true }] }
-      : { enabled: true, screen_sharing: true, displays: [{ id: 1, x: 0, y: 0, width: 240, height: 150 }, { id: 2, x: 240, y: 0, width: 240, height: 150 }] },
-}));
+vi.mock("../../lib/api", async (actual) => {
+  const { mockUrlSignResponse } = await import("../../test/url-sign-fixture");
+  return {
+    ...(await actual<typeof import("../../lib/api")>()),
+    api: async (path: string, init?: { json?: unknown }) =>
+      path === "/auth/url-sign"
+        ? mockUrlSignResponse(init)
+        : path === "/machines"
+        ? { machines: [{ id: "macbook", name: "MacBook", online: true }] }
+        : { enabled: true, screen_sharing: true, displays: [{ id: 1, x: 0, y: 0, width: 240, height: 150 }, { id: 2, x: 240, y: 0, width: 240, height: 150 }] },
+  };
+});
 vi.mock("./DisplayMenu", () => {
   throw new Error("Failed to fetch dynamically imported module");
 });

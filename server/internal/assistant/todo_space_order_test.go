@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -34,7 +36,7 @@ type workspaceStore struct {
 
 func newWorkspaceStore() *workspaceStore {
 	now := time.Now().UTC()
-	return &workspaceStore{Store: &memStore{vals: map[string][]byte{}}, rows: []db.TodoRow{
+	return &workspaceStore{Store: &memStore{}, rows: []db.TodoRow{
 		{ID: "task_a", Title: "Task A", CreatedAt: now, UpdatedAt: now},
 		{ID: "task_b", Title: "Task B", CreatedAt: now, UpdatedAt: now}}, spaces: map[string]db.TodoSpaceRow{}}
 }
@@ -256,17 +258,17 @@ func TestTodoWorkspaceCommitPublicationOrder(t *testing.T) {
 // Pause the old request in the actual session-list RPC, after ownership publication.
 // The newer move/unlink must complete and retire that request's remaining fanout.
 type workspaceSessionHub struct {
-	*fakeHub
+	Hub              Hub
 	entered, release chan struct{}
 }
 type workspaceRequestKey struct{}
 
-func (f *workspaceSessionHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+func (f *workspaceSessionHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Method == DeviceSessionsList && ctx.Value(workspaceRequestKey{}) != nil {
 		close(f.entered)
 		<-f.release
 	}
-	return f.fakeHub.DeviceCall(ctx, p)
+	return f.Hub.DeviceCall(ctx, p)
 }
 func TestTodoWorkspaceSupersededFanout(t *testing.T) {
 	for _, stored := range []bool{false, true} {
@@ -282,8 +284,8 @@ func TestTodoWorkspaceSupersededFanout(t *testing.T) {
 				if !stored {
 					a, b = e.create("Task A").ID, e.create("Task B").ID
 				}
-				h := &workspaceSessionHub{fakeHub: e.f, entered: make(chan struct{}), release: make(chan struct{})}
-				setHub(e.s, h)
+				h := &workspaceSessionHub{Hub: e.f, entered: make(chan struct{}), release: make(chan struct{})}
+				setHub(e.s, &hubOver{Hub: e.f, deviceCall: h.deviceCall})
 				e.f.setSessions("machine", proto.Session{SessionID: "existing", SpaceName: "work", Status: proto.StatusWorking})
 				var once sync.Once
 				defer once.Do(func() { close(h.release) })

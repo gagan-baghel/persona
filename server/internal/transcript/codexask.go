@@ -19,15 +19,23 @@ import (
 //   - request_user_input (Plan mode): the turn waits on the TUI's overlay; the questions are the call's arguments
 //     (id, header, question, options with descriptions) and its function_call_output is the answer.
 //
-// Both close when the turn is aborted.
+// Both close when the turn is aborted. A normally completed turn closes only a synchronous question.
 
 // CodexAsk is a question call nobody has answered yet.
 type CodexAsk struct {
 	CallID string
 	// Async: request_user_input_async, answered by a reply message; else request_user_input's overlay.
-	Async     bool
-	Questions []CodexAskQuestion
-	At        time.Time
+	Async           bool
+	Questions       []CodexAskQuestion
+	At              time.Time
+	SyntheticAt     bool // the source omitted its timestamp; At identifies this occurrence only until the node restarts
+	RecordedAppTime bool // the desktop item supplied its own time, rather than inheriting a display time
+}
+
+// HasStableOccurrence reports whether the ask can be identified across node restarts.
+// A desktop projection may inherit a display time from a preceding item.
+func (a CodexAsk) HasStableOccurrence(desktopProjection bool) bool {
+	return !a.At.IsZero() && !a.SyntheticAt && (!desktopProjection || a.RecordedAppTime)
 }
 
 // CodexAskQuestion is one question of a call.
@@ -42,20 +50,61 @@ type CodexAskQuestion struct {
 // CodexAsks follows the open question calls of one rollout, a line at a time.
 type CodexAsks struct {
 	open          []CodexAsk
-	expectedReply string
+	facts         []proto.CodexQuestionFact
+	expectedReply []CodexReply
 	replySeen     bool
 	working       bool
 }
 
-// ExpectReply observes one matching envelope from subsequent rollout lines.
+// ExpectReply watches for every submitted index, including selections split across messages.
 func (a *CodexAsks) ExpectReply(message string) {
-	a.expectedReply, a.replySeen = message, false
+	a.expectedReply, a.replySeen = nil, false
+	if block := CodexReplyRe.FindStringSubmatch(message); len(block) > 1 {
+		a.expectedReply = codexReplies(block[1])
+	}
 }
 
 func (a *CodexAsks) ReplySeen() bool { return a.replySeen }
 
+// StampOpen keeps the node-assigned occurrence for formats that omit native timestamps,
+// so its later receipt refers to the same occurrence that was shown.
+func (a *CodexAsks) StampOpen(callID string, at time.Time) {
+	for i := range a.open {
+		if a.open[i].CallID == callID && a.open[i].At.IsZero() {
+			a.open[i].At = at
+			a.open[i].SyntheticAt = true
+			return
+		}
+	}
+}
+
 // TurnWorking reports a turn start without its corresponding completion.
 func (a *CodexAsks) TurnWorking() bool { return a.working }
+
+// CanAnswerAfterInterrupt checks the original indices again before the node
+// sends the queued selection. A native answer or subsequent user message can
+// arrive while the interrupt RPC is in flight.
+func (a *CodexAsks) CanAnswerAfterInterrupt(original CodexAsk) bool {
+	eligible := make(map[int]bool)
+	for _, open := range a.open {
+		if open.Async && open.CallID == original.CallID && open.At.Equal(original.At) {
+			for _, q := range open.Questions {
+				eligible[q.Index] = true
+			}
+		}
+	}
+	for _, f := range a.facts {
+		if string(f.CallID) == original.CallID && f.CreatedAt.Equal(original.At) {
+			eligible[f.Index] = f.Withdrawn && f.WithdrawalReason == proto.CodexQuestionTurnAborted
+		}
+	}
+	for _, q := range original.Questions {
+		if !eligible[q.Index] {
+			return false
+		}
+	}
+	return len(original.Questions) > 0
+}
 
 // Open lists the calls still waiting on an answer, oldest first.
 func (a *CodexAsks) Open() []CodexAsk {
@@ -109,19 +158,20 @@ func (a *CodexAsks) Feed(line []byte) {
 	p := l.Payload
 	switch {
 	case l.Type == "response_item" && p.Type == "function_call" && p.Name == "request_user_input":
-		a.add(p.CallID, false, []byte(p.Arguments), l.Timestamp)
+		a.add(p.CallID, false, []byte(p.Arguments), l.Timestamp, false)
 	// request_user_input_async's own function_call is not enough: a call Codex rejects (arguments it cannot parse, which
 	// the model then retries) is followed by an error, not by the async item that carries the questions.
 	case l.Type == "response_item" && (p.Type == "function_call_output" || p.Type == "custom_tool_call_output"):
 		accepted := bytes.Contains(line, []byte(`\"accepted\":true`))
-		a.close(func(o CodexAsk) bool { return o.CallID == p.CallID && (!o.Async || !accepted) })
+		a.close(proto.CodexQuestionRejected, func(o CodexAsk) bool { return o.CallID == p.CallID && (!o.Async || !accepted) })
 	case l.Type == "event_msg" && p.Type == "task_started":
 		a.working = true
 	case l.Type == "event_msg" && p.Type == "task_complete":
 		a.working = false
+		a.close(proto.CodexQuestionSuperseded, func(o CodexAsk) bool { return !o.Async })
 	case l.Type == "event_msg" && p.Type == "turn_aborted":
 		a.working = false
-		a.open = nil
+		a.close(proto.CodexQuestionTurnAborted, func(CodexAsk) bool { return true })
 	case l.Type == "event_msg" && p.Type == "item_completed" && p.Item != nil:
 		a.item(p.Item, l.Timestamp)
 	case l.Type == "history_mutation": // a compatible CLI: the items arrive as display completions
@@ -134,11 +184,12 @@ func (a *CodexAsks) Feed(line []byte) {
 }
 
 type askItem struct {
-	Type      string          `json:"type"`
-	ID        string          `json:"id"`
-	Delivery  string          `json:"delivery"`
-	Questions json.RawMessage `json:"questions"`
-	Content   []struct {
+	Type              string          `json:"type"`
+	ID                string          `json:"id"`
+	Delivery          string          `json:"delivery"`
+	Questions         json.RawMessage `json:"questions"`
+	TimestampRecorded bool            `json:"timestamp_recorded"` // the desktop history projection has a time from the item
+	Content           []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"content"`
@@ -148,7 +199,7 @@ func (a *CodexAsks) item(it *askItem, at time.Time) {
 	switch it.Type {
 	case "AgentMessage":
 		if it.Delivery == "async" && len(it.Questions) > 0 {
-			a.add(it.ID, true, []byte(`{"questions":`+string(it.Questions)+`}`), at)
+			a.add(it.ID, true, []byte(`{"questions":`+string(it.Questions)+`}`), at, it.TimestampRecorded)
 		}
 	case "UserMessage":
 		var text strings.Builder
@@ -161,7 +212,7 @@ func (a *CodexAsks) item(it *askItem, at time.Time) {
 
 // add opens a call from its arguments (either schema); a call seen before (the function_call and its async item
 // both carry it) is kept as first read.
-func (a *CodexAsks) add(callID string, async bool, args []byte, at time.Time) {
+func (a *CodexAsks) add(callID string, async bool, args []byte, at time.Time, recordedAppTime bool) {
 	if callID == "" {
 		return
 	}
@@ -182,7 +233,7 @@ func (a *CodexAsks) add(callID string, async bool, args []byte, at time.Time) {
 	if json.Unmarshal(args, &v) != nil || len(v.Questions) == 0 {
 		return
 	}
-	ask := CodexAsk{CallID: callID, Async: async, At: at}
+	ask := CodexAsk{CallID: callID, Async: async, At: at, RecordedAppTime: recordedAppTime}
 	for i, q := range v.Questions {
 		qq := CodexAskQuestion{Index: i, ID: q.ID, Header: q.Header, Question: strings.TrimSpace(q.Question)}
 		if qq.Question == "" {
@@ -214,16 +265,20 @@ func (a *CodexAsks) add(callID string, async bool, args []byte, at time.Time) {
 func (a *CodexAsks) reply(text string) {
 	blocks := CodexReplyRe.FindAllStringSubmatch(text, -1)
 	if len(blocks) == 0 {
-		a.close(func(o CodexAsk) bool { return o.Async })
+		a.close(proto.CodexQuestionSuperseded, func(o CodexAsk) bool { return o.Async })
+		for i := range a.facts {
+			if a.facts[i].WithdrawalReason == proto.CodexQuestionTurnAborted {
+				a.facts[i].WithdrawalReason = proto.CodexQuestionSuperseded
+			}
+		}
 		return
 	}
 	for _, b := range blocks {
 		replies := codexReplies(b[1])
-		if a.expectedReply != "" && CodexReplyMessage(replies) == a.expectedReply {
-			a.replySeen = true
-		}
+
 		for _, r := range replies {
 			call, index := ParseQuestionItemID(r.QuestionItemID)
+			matched := false
 			for i := range a.open {
 				o := &a.open[i]
 				if !o.Async || o.CallID != call {
@@ -231,22 +286,61 @@ func (a *CodexAsks) reply(text string) {
 				}
 				kept := o.Questions[:0:0]
 				for _, q := range o.Questions {
-					if index >= 0 && q.Index != index {
+					matches := index == q.Index || index == -1 && (len(o.Questions) == 1 || r.Question == q.Question)
+					if !matches {
 						kept = append(kept, q)
+						continue
 					}
+					matched = true
+					answer := r.Answer
+					a.noteFact(proto.CodexQuestionFact{CallID: proto.CodexCallID(o.CallID), CreatedAt: o.At, Index: q.Index, Answer: &answer})
+					a.observeAnswer(o.CallID, q.Index, answer)
 				}
 				o.Questions = kept
 			}
+			// An intentional interrupt can close a turn just before Codex appends the
+			// actual answer. Only an index already observed in this transcript can match.
+			if !matched && index >= 0 {
+				for i := len(a.facts) - 1; i >= 0; i-- {
+					f := &a.facts[i]
+					if string(f.CallID) != call || f.Index != index {
+						continue
+					}
+					if f.Withdrawn && f.WithdrawalReason == proto.CodexQuestionTurnAborted {
+						answer := r.Answer
+						f.Answer, f.Withdrawn, f.WithdrawalReason = &answer, false, ""
+						a.observeAnswer(call, index, answer)
+					}
+					break
+				}
+			}
 		}
 	}
-	a.close(func(o CodexAsk) bool { return len(o.Questions) == 0 })
+	a.close("", func(o CodexAsk) bool { return len(o.Questions) == 0 })
 }
 
-func (a *CodexAsks) close(match func(CodexAsk) bool) {
+func (a *CodexAsks) observeAnswer(call string, index int, answer string) {
+	for i := len(a.expectedReply) - 1; i >= 0; i-- {
+		expected := a.expectedReply[i]
+		if expected.QuestionItemID != QuestionItemID(call, index) || expected.Answer != answer {
+			continue
+		}
+		a.expectedReply = append(a.expectedReply[:i], a.expectedReply[i+1:]...)
+		a.replySeen = len(a.expectedReply) == 0
+	}
+}
+
+func (a *CodexAsks) close(reason string, match func(CodexAsk) bool) {
 	kept := a.open[:0]
 	for _, o := range a.open {
 		if !match(o) {
 			kept = append(kept, o)
+			continue
+		}
+		if o.Async {
+			for _, q := range o.Questions {
+				a.noteFact(proto.CodexQuestionFact{CallID: proto.CodexCallID(o.CallID), CreatedAt: o.At, Index: q.Index, Withdrawn: true, WithdrawalReason: reason})
+			}
 		}
 	}
 	a.open = kept
@@ -281,15 +375,17 @@ func QuestionItemID(call string, index int) string {
 // ParseQuestionItemID reads a reply's questionItemId: the call and the question's index, or -1 for a reply that
 // names the whole call (older desktop replies name the item).
 func ParseQuestionItemID(id string) (call string, index int) {
-	var parts []any
-	if json.Unmarshal([]byte(id), &parts) == nil && len(parts) == 3 {
-		c, _ := parts[1].(string)
-		if f, ok := parts[2].(float64); ok {
-			return c, int(f)
-		}
-		return c, -1
+	if !strings.HasPrefix(strings.TrimSpace(id), "[") {
+		return id, -1
 	}
-	return id, -1
+	var parts []json.RawMessage
+	var tool, callID string
+	var idx *int
+	if json.Unmarshal([]byte(id), &parts) != nil || len(parts) != 3 || json.Unmarshal(parts[0], &tool) != nil ||
+		tool != "request_user_input_async" || json.Unmarshal(parts[1], &callID) != nil || json.Unmarshal(parts[2], &idx) != nil || idx == nil || *idx < 0 {
+		return "", -1
+	}
+	return callID, *idx
 }
 
 // CodexReplyMessage is the user message that answers async questions: one envelope on one line (a newline typed into
@@ -300,4 +396,15 @@ func CodexReplyMessage(replies []CodexReply) string {
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(replies)
 	return "<send_user_message_question_reply>" + strings.TrimSpace(b.String()) + "</send_user_message_question_reply>"
+}
+
+// Facts survive a delivery RPC. Replaying the native transcript reconstructs them after restart.
+func (a *CodexAsks) Facts() []proto.CodexQuestionFact {
+	return append([]proto.CodexQuestionFact(nil), a.facts...)
+}
+func (a *CodexAsks) noteFact(f proto.CodexQuestionFact) {
+	if len(a.facts) >= 256 {
+		a.facts = append([]proto.CodexQuestionFact(nil), a.facts[1:]...)
+	}
+	a.facts = append(a.facts, f)
 }

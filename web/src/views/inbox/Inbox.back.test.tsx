@@ -8,18 +8,46 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: query.includes("max-width: 1023px"), media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 
-const calls = vi.hoisted(() => ({ items: [] as unknown[] }));
+const calls = vi.hoisted(() => ({
+  items: [] as unknown[],
+  lists: [] as string[],
+  reads: [] as string[],
+  preview: false,
+  beforeFull: undefined as Promise<void> | undefined,
+  events: new Map<string, (message: Record<string, unknown>) => void>(),
+}));
 vi.mock("../../lib/api", async (orig) => ({
   ...(await orig<typeof import("../../lib/api")>()),
-  api: (path: string) => {
-    if (path.startsWith("/inbox?")) return Promise.resolve({ items: calls.items });
+  api: (path: string, options?: { skipManagerSelection?: boolean }) => {
+    if (path.startsWith("/inbox?")) {
+      calls.lists.push(path);
+      const attention = path.includes("folded=omit");
+      const items = (calls.items as InboxItem[]).filter((item) =>
+        !attention || item.status !== "noise" || item.now !== "folded" || (item.handoffs?.length ?? 0) > 0);
+      if (calls.preview && path.includes("&first=50")) {
+        return Promise.resolve({ items: items.slice(0, 1), cursor: "first", partial: true });
+      }
+      const answer = { items, cursor: attention ? "attention" : "full" };
+      return !attention && calls.beforeFull ? calls.beforeFull.then(() => answer) : Promise.resolve(answer);
+    }
+    if (path === "/inbox/folded") {
+      if (options?.skipManagerSelection) calls.reads.push(path);
+      return Promise.resolve((calls.items as InboxItem[]).find((item) => item.id === "folded"));
+    }
     if (path === "/mail/accounts") return Promise.resolve({ accounts: [] });
     return Promise.resolve({});
   },
 }));
 vi.mock("../../lib/store", async (orig) => {
   const m = await orig<typeof import("../../lib/store")>();
-  return { ...m, useStore: <T,>(sel: (s: ReturnType<typeof m.getState>) => T) => m.useStore((s) => sel({ ...s, loaded: true })) };
+  return {
+    ...m,
+    useStore: <T,>(sel: (s: ReturnType<typeof m.getState>) => T) => m.useStore((s) => sel({ ...s, loaded: true })),
+    onHubEvent: (type: string, listen: (message: Record<string, unknown>) => void) => {
+      if (type === "inbox" || type === "hello") calls.events.set(type, listen);
+      return m.onHubEvent(type, listen);
+    },
+  };
 });
 vi.mock("../../lib/extension-slots", () => ({
   useInboxItemPlace: (source?: string) => source === "docs" ? { extension: "document-extension", extension_name: "Document extension", id: "event", title: "Event", placement: "inbox_item", size: "full", connector: "docs" } : undefined,
@@ -27,10 +55,13 @@ vi.mock("../../lib/extension-slots", () => ({
 vi.mock("../../lib/translate", () => ({ useTranslatePrefs: () => ({ enabled: false }), hubTranslation: () => undefined }));
 vi.mock("./LarkThread", () => ({ LarkThread: () => null, chatOfItem: () => ({}) }));
 
-import { resetInboxForTests, type InboxItem } from "../../lib/inbox";
+import { reloadInbox, resetInboxForTests, useInboxBadge, type InboxItem } from "../../lib/inbox";
 import { onOverlayEntry, overlayDepth } from "../../lib/back-close";
+import { isFirstScreenGateOpen, openFirstScreenGate, openFirstScreenGateForRoute } from "../../lib/first-screen-gate";
 import { stepsToInbox } from "../../lib/inbox-nav";
+import { useInboxOrigin } from "../../lib/inbox-origin";
 import { settleRosterDefault } from "../../lib/manager-choice";
+import type { Session } from "../../lib/types";
 import { t } from "../../i18n";
 import { Inbox } from "./Inbox";
 
@@ -86,6 +117,10 @@ const openOriginalAndMenu = async () => {
 
 beforeEach(async () => {
   calls.items = [item("a1"), item("a2"), documentItem("d1")];
+  calls.lists = [];
+  calls.reads = [];
+  calls.preview = false;
+  calls.beforeFull = undefined;
   resetInboxForTests();
   vi.stubGlobal("CSS", { escape: (v: string) => v });
   Element.prototype.scrollIntoView = vi.fn();
@@ -105,6 +140,112 @@ afterEach(() => {
 });
 
 describe("Back from an Inbox item (#3329)", () => {
+  it("opening the Inbox starts the pending read with folded rows before first messages", async () => {
+    act(() => root.render(null));
+    resetInboxForTests();
+    calls.lists = [];
+    openFirstScreenGateForRoute({ name: "persona" });
+    history.replaceState(null, "", "/");
+    const Badge = () => <span>{useInboxBadge()}</span>;
+    await act(async () => root.render(<Badge />));
+    expect(calls.lists).toEqual([]);
+    const hint = reloadInbox();
+
+    let finishFull!: () => void;
+    calls.beforeFull = new Promise((resolve) => { finishFull = resolve; });
+    history.replaceState(null, "", "/inbox");
+    await act(async () => root.render(<Inbox onToggleSidebar={() => {}} />));
+    expect(isFirstScreenGateOpen()).toBe(false);
+    expect(calls.lists).toEqual(["/inbox?sources=all&since=0&first=50"]);
+    await act(async () => openFirstScreenGate());
+    await act(async () => { finishFull(); await hint; });
+    expect(calls.lists).toEqual(["/inbox?sources=all&since=0&first=50"]);
+    expect(rowLink("a1")).toBeTruthy();
+  });
+
+  it("opens the full list from the Inbox route while the sidebar badge alone uses attention", async () => {
+    expect(calls.lists).toEqual(["/inbox?sources=all&since=0&first=50"]);
+    act(() => root.render(null));
+    resetInboxForTests();
+    calls.lists = [];
+    calls.items.push({ ...item("folded"), tier: "noise", status: "noise", now: "folded" });
+    const Badge = () => <span>{useInboxBadge()}</span>;
+    await act(async () => root.render(<Badge />));
+    expect(calls.lists).toEqual(["/inbox?sources=all&folded=omit&since=0"]);
+    expect(host.textContent).toBe("3");
+    await act(async () => calls.events.get("inbox")?.({}));
+    await act(async () => calls.events.get("hello")?.({}));
+    expect(calls.lists.slice(1)).toEqual(Array(2).fill("/inbox?sources=all&folded=omit&since=attention"));
+    let finishFull!: () => void;
+    calls.beforeFull = new Promise((resolve) => { finishFull = resolve; });
+    await act(async () => root.render(<Inbox onToggleSidebar={() => {}} />));
+    expect(calls.lists.slice(3)).toEqual(["/inbox?sources=all&since=0"]);
+    expect(rowLink("a1")).toBeTruthy();
+    const clean = host.querySelector<HTMLButtonElement>("button[data-clean-all]")!;
+    expect(clean.disabled).toBe(true);
+    await act(async () => finishFull());
+    expect(clean.disabled).toBe(false);
+  });
+
+  it("keeps the first row usable and the count and cleanup unavailable across failed catch-up and retry", async () => {
+    act(() => root.render(null));
+    resetInboxForTests();
+    calls.lists = [];
+    calls.preview = true;
+    let fail!: () => void;
+    calls.beforeFull = new Promise((_, reject) => { fail = () => reject(new Error("Offline")); });
+    await act(async () => root.render(<Inbox onToggleSidebar={() => {}} />));
+    expect(calls.lists).toEqual(["/inbox?sources=all&since=0&first=50", "/inbox?sources=all&since=first"]);
+    const clean = () => host.querySelector<HTMLButtonElement>("[data-clean-all]")!;
+    expect(rowLink("a1")).toBeTruthy();
+    expect(rowLink("a2")).toBeNull();
+    expect(clean().disabled).toBe(true);
+    expect(host.querySelector("[data-section]")).toBeNull();
+    expect(host.querySelector("[data-inbox-section-empty]")).toBeNull();
+    await act(async () => fail());
+    expect(rowLink("a1")).toBeTruthy();
+    expect(clean().disabled).toBe(true);
+    calls.beforeFull = undefined;
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-inbox-read-failed] button")!.click());
+    expect(calls.lists.at(-1)).toBe("/inbox?sources=all&since=first");
+    expect(rowLink("a1")).toBeTruthy();
+    expect(rowLink("a2")).toBeTruthy();
+    expect(clean().disabled).toBe(false);
+  });
+
+  it("offers retry on a narrow deep link when neither the named read nor catch-up has the item", async () => {
+    act(() => root.render(null));
+    resetInboxForTests();
+    calls.preview = true;
+    let fail!: () => void;
+    calls.beforeFull = new Promise((_, reject) => { fail = () => reject(new Error("offline")); });
+    await act(async () => root.render(<Inbox id="folded" onToggleSidebar={() => {}} />));
+    await act(async () => fail());
+    const detail = host.querySelector('section[aria-label="' + t("inbox-inbox.detail") + '"]')!;
+    const button = detail.querySelector<HTMLButtonElement>('[role="status"] button')!;
+    expect(button.textContent).toContain(t("inbox-inboxlist.retry"));
+    calls.items.push(item("folded"));
+    calls.beforeFull = undefined;
+    await act(async () => button.click());
+    expect(calls.reads).toEqual(["/inbox/folded", "/inbox/folded"]);
+    expect(detail.querySelector('[role="status"] button')).toBeNull();
+    expect(detail.textContent).toContain(item("folded").title);
+  });
+
+  it("finds a named folded conversation origin by id without reading a list", async () => {
+    act(() => root.render(null));
+    resetInboxForTests();
+    calls.lists = [];
+    const folded = { ...item("folded"), tier: "noise", status: "noise", now: "folded" } satisfies InboxItem;
+    calls.items.push(folded);
+    const session = { session_id: "session", machine_id: "machine", origin: "inbox", origin_ref: folded.id } as Session;
+    const Origin = () => <span>{useInboxOrigin("machine", "session", session)?.title}</span>;
+    await act(async () => root.render(<Origin />));
+    expect(host.textContent).toBe(folded.title);
+    expect(calls.lists).toEqual([]);
+    expect(calls.reads).toEqual(["/inbox/folded"]);
+  });
+
   it("‹ on an item opened from the list goes back to the list's entry", async () => {
     const start = history.length;
     act(() => rowLink("a2").click());

@@ -1,0 +1,24 @@
+{
+  "sections": [
+    {
+      "items": [
+        {
+          "type": "header",
+          "key": "album",
+          "title": "Field recordings",
+          "subtitle": "Sounds of the coast",
+          "thumbnail": {"ref": "coast-cover", "aspect": "wide"},
+          "badges": [{"text": "New"}, {"text": "Live"}],
+          "facts": [{"label": "Tracks", "value": "8"}, {"label": "Duration", "value": "32 min"}]
+        },
+        {
+          "type": "row",
+          "key": "track",
+          "title": "Waves",
+          "thumbnail": {"url": "https://example.com/waves.jpg", "aspect": "square"},
+          "action": {"id": "play"}
+        }
+      ]
+    }
+  ]
+}

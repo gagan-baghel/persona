@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "mesh_via_badge_member",
+      "value": "メッシュメンバー (via)"
+    },
+    {
+      "name": "mesh_via_qr_included",
+      "value": "{count} 件のメッシュメンバー (via) フォールバック経路を含む"
+    },
+    {
+      "name": "mesh_via_route_note",
+      "value": "メッシュメンバー経路はシステム TLS 信頼を使用してプライマリ Hub へ転送します。"
+    }
+  ]
+}

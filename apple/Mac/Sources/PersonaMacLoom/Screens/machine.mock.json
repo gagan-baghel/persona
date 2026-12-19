@@ -1,0 +1,17 @@
+{
+  "width": 760,
+  "height": 600,
+  "state": {"params": {"mid": "laptop"}},
+  "libraries": {
+    "hub.get": {"sequence": [
+      {"value": {"machines": [{"id": "laptop", "name": "Laptop", "online": true, "os": "mac", "node_version": "0.9.1", "system": {"name": "macOS 27"}}]}, "delayMs": 2},
+      {"value": {"sessions": [{"machine_id": "laptop", "session_id": "s-1", "title": "Fix the build", "cwd": "~/src/app", "state": "working"}]}, "delayMs": 2}
+    ]},
+    "app.open": null,
+    "app.openWeb": null
+  },
+  "scenarios": {
+    "loaded": {"actions": [{"handle": "appear"}, {"advance": 20}]},
+    "dark": {"theme": "dark", "actions": [{"handle": "appear"}, {"advance": 20}]}
+  }
+}

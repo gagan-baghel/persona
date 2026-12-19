@@ -1,10 +1,14 @@
 import type { AgentDecisionCard, AgentDecisionQueue } from './AgentDecisionQueue';
 import { interactionIsDelegated } from './InteractionDecision';
-import { rowView, viewStatusKey } from './AgentViews';
+import type { AgentView } from './AgentViewWire';
+import { AgentViewCard, agentViews, displayView, rowView, viewPhase, viewStatusKey } from './AgentViews';
 import type { ClientModel } from './ClientModel';
+import { SessionRelations, sessionRelations, unavailableSessionSources } from './SessionRelations';
 import { ResourceRow, Wire } from './Wire';
 import type { AgentListAdapter } from '../core/AgentListAdapter';
+import { sessionCapabilities } from '../core/Domain';
 import type { AgentListInput, AgentListRow, AgentListPreferences, CoreAgentListGroup, CoreAgentListProjection } from '../core/AgentListProjection';
+import { WorkingPeerOrder } from '../core/WorkingPeerOrder';
 import { CoreAgentListAdapter } from '../core/AgentListAdapter';
 import { phoneAgentGroups } from './AgentActivityGroups';
 import type {
@@ -22,6 +26,18 @@ import {
   parseSpaceClosePreview,
   parseSpaceCloseUndone
 } from '../core/CloseSpace';
+import type { SideFoldChildrenMeta, SideFoldResult, SideFoldSession, SideRollup, SideUnreadSummary } from '../core/SideFold';
+import { FOLDED_AS_SIDE, SESSIONS_SIDE_FOLD_FEATURE, foldSideSessions } from '../core/SideFold';
+import type { SessionHistoryLookupRow } from '../core/EngineSwitch';
+import { engineSessionKey, engineSwitchHome, historicalEngineSessionKeys, parseEngineHistory } from '../core/EngineSwitch';
+import { canMovePinnedIndex, reorderPinnedKeys } from '../core/SupervisionFleet';
+import type { OccupiedTerminalOffer } from '../core/OccupiedTerminalClose';
+import {
+  buildSessionCloseBody,
+  parseOccupiedTerminalClose,
+  parseOccupiedTerminalOffer
+} from '../core/OccupiedTerminalClose';
+import { shouldShowBotmuxSessionInAgents } from '../core/BotmuxSettings';
 
 const AGENT_GROUPINGS: string[] = ['repo','space','todo','state','machine','app','recent','direction'];
 export const agentGroupingLabels: Record<string,string> = {
@@ -47,6 +63,37 @@ interface AgentOwnerSnapshot {
   rowKey: string;
   rowTarget: string;
   actionEpoch: number;
+}
+
+export class WorkspaceSideFold {
+  readonly listedRows: ResourceRow[];
+  readonly result: SideFoldResult;
+  readonly sideRowsByParent: Map<string, ResourceRow[]>;
+  readonly rollupsByParent: Map<string, SideRollup>;
+  readonly unreadByParent: Map<string, SideUnreadSummary>;
+  readonly homeRowByChildKey: Map<string, ResourceRow>;
+
+  constructor(
+    listedRows: ResourceRow[],
+    result: SideFoldResult,
+    sideRowsByParent: Map<string, ResourceRow[]>,
+    rollupsByParent: Map<string, SideRollup>,
+    unreadByParent: Map<string, SideUnreadSummary>,
+    homeRowByChildKey: Map<string, ResourceRow>
+  ) {
+    this.listedRows = listedRows;
+    this.result = result;
+    this.sideRowsByParent = sideRowsByParent;
+    this.rollupsByParent = rollupsByParent;
+    this.unreadByParent = unreadByParent;
+    this.homeRowByChildKey = homeRowByChildKey;
+  }
+}
+
+interface PreparedAgentRows {
+  listed: ResourceRow[];
+  fold: WorkspaceSideFold | undefined;
+  sideFoldGroups: Set<string>;
 }
 
 @ObservedV2
@@ -85,22 +132,39 @@ export class AgentWorkspaceGroup {
   }
 }
 
+/** The Needs you section above every grouping but By Status, which has its own (DESIGN_SYSTEM 3.4). */
+export const NEEDS_GROUP: string = 'state/needs';
+const STATE_COUNT_KEYS: string[] = ['needs_you', 'error', 'working', 'unread', 'idle'];
+/** Groups Collapse All leaves open (DESIGN_SYSTEM 3.4). */
+const STAYS_OPEN: string[] = [NEEDS_GROUP];
+
+/** A section By To-do or By Direction draws, as Collapse All / Expand All see it. */
+export interface FoldableSection { key: string; folded: boolean; }
+
 function segment(value: string): string { return encodeURIComponent(value); }
-function rowSession(row: ResourceRow): string { return row.session || Wire.text(row.data(), 'session_id') || row.id; }
-function rowMachine(row: ResourceRow): string { return row.machine || Wire.text(row.data(), 'machine_id'); }
+function rowSession(row: ResourceRow): string { return row.session || Wire.text(row.readData(), 'session_id') || row.id; }
+function rowMachine(row: ResourceRow): string { return row.machine || Wire.text(row.readData(), 'machine_id'); }
+interface SeenJob { key: string; path: string; snapshot: AgentOwnerSnapshot; }
+
+/** A copy of a row in a new state; seen also ends Just finished. */
+function seenRow(item: ResourceRow, state: string): ResourceRow {
+  const next = item.copy(), data = next.data();
+  if (state === 'idle') {
+    const work = Wire.object(data, 'work');
+    if (Wire.bool(work, 'just_finished')) { work['just_finished'] = false; data['work'] = work; }
+  }
+  data['state'] = state; next.raw = JSON.stringify(data); next.state = state; return next;
+}
+
 function rowKey(row: ResourceRow): string { return JSON.stringify(row.group ? [row.group, row.kind, row.manager, rowMachine(row), rowSession(row)] : [row.kind, row.manager, rowMachine(row), rowSession(row)]); }
 function rowSpaceKey(row: ResourceRow, space?: string): string {
-  const name = space ?? Wire.text(row.data(), 'space_name');
+  const name = space ?? Wire.text(row.readData(), 'space_name');
   return name ? rowMachine(row) + '/' + name : '';
 }
 export function coreRowId(row: ResourceRow): string {
-  return (row.group ? row.group + '|' : '') + (row.manager ? row.manager + '|' : '') + rowMachine(row) + '|' + rowSession(row);
-}
-function cloneRow(row: ResourceRow): ResourceRow {
-  const copy = new ResourceRow(row.id, row.title, row.kind);
-  copy.group = row.group; copy.detail = row.detail; copy.state = row.state; copy.manager = row.manager; copy.machine = row.machine;
-  copy.session = row.session; copy.path = row.path; copy.raw = row.raw;
-  return copy;
+  const scope = row.group ? row.group + '|' : '';
+  const machine = rowMachine(row), session = rowSession(row);
+  return scope + (row.manager ? row.manager + '|' + machine + '|' + session : machine + '/' + session);
 }
 function stringsFrom(value: Record<string, Object>, key: string, optional: boolean = false): string[] {
   if (!Wire.has(value, key) && optional) return [];
@@ -125,6 +189,8 @@ class AgentPreferences {
 export class AgentWorkspace {
   @Trace groups: AgentWorkspaceGroup[] = [];
   @Trace unpinnedRows: ResourceRow[] = [];
+  /** The quick filters' counts, before the filter narrows the list; Needs you counts the section's rows. */
+  @Trace counts: Record<string, number> = {};
   @Trace unreadShownRows: ResourceRow[] = [];
   @Trace agentIntroducedUnreadCount: number = 0;
   @Trace revealAgentIntroducedUnread: boolean = false;
@@ -132,6 +198,7 @@ export class AgentWorkspace {
   @Trace filterCounts:Record<string,Object> = {};
   @Trace groupingMode: string = 'state';
   @Trace machineFilter: string = '';
+  @Trace machineFilterName: string = '';
   @Trace currentHubOnly: boolean = false;
   @Trace search: string = '';
   @Trace history: boolean = false;
@@ -139,6 +206,8 @@ export class AgentWorkspace {
   @Trace loading: boolean = false;
   @Trace busy: boolean = false;
   @Trace error: string = '';
+  @Trace terminalCloseOffers: Map<string, OccupiedTerminalOffer> = new Map();
+  @Trace lastCloseMessage: string = '';
   @Trace pinsSpaces: string[] = [];
   @Trace pinsSessions: string[] = [];
   @Trace mutesSpaces: string[] = [];
@@ -163,8 +232,216 @@ export class AgentWorkspace {
   private viewScope: string = '';
   private revision: number = 0;
   private actionEpoch: number = 0;
-  revokeRowActions(): void { this.actionEpoch++; this.busy = false; }
+  revokeRowActions(): void {
+    this.actionEpoch++;
+    this.busy = false;
+    this.terminalCloseOffers = new Map();
+    this.lastCloseMessage = '';
+  }
   private supervisorQueue: AgentDecisionQueue | undefined;
+  @Trace relations: SessionRelations = new SessionRelations([]);
+  @Trace sideFold: WorkspaceSideFold | undefined = undefined;
+  @Trace expandedFamilies: Set<string> = new Set<string>();
+  @Trace private searchFamilyHits: Set<string> | undefined = undefined;
+  sideUnreadSummary(row: ResourceRow): SideUnreadSummary | undefined {
+    return this.sideFold?.unreadByParent.get(row.key());
+  }
+  sideRowsFor(row: ResourceRow): ResourceRow[] {
+    return this.sideFold?.sideRowsByParent.get(row.key()) || [];
+  }
+  sideRollupFor(row: ResourceRow): SideRollup {
+    return this.sideFold?.rollupsByParent.get(row.key()) || { sides: 0, working: 0, needsYou: 0, unread: 0 };
+  }
+  sideFoldHome(row: ResourceRow): ResourceRow {
+    return this.sideFold?.homeRowByChildKey.get(row.key()) || row;
+  }
+  resolveEngineHome(row: ResourceRow): ResourceRow {
+    const sid = rowSession(row), m = rowMachine(row);
+    if (!sid || !m) return row;
+    const lookup: SessionHistoryLookupRow[] = this.latestSourceRows.map((item: ResourceRow): SessionHistoryLookupRow => ({
+      group: item.group,
+      manager: item.manager,
+      machine: rowMachine(item),
+      sessionId: rowSession(item),
+      engineHistory: parseEngineHistory(item.readData())
+    }));
+    const home = engineSwitchHome(lookup, m, sid);
+    if (!home) return row;
+    return this.latestSourceRows.find((item: ResourceRow) =>
+      rowMachine(item) === home.machine && rowSession(item) === home.sessionId && item.group === home.group
+    ) || row;
+  }
+  private toSideFoldSession(row: ResourceRow): SideFoldSession {
+    const data = row.readData();
+    const state = row.state || Wire.text(data, 'state') || 'idle';
+    const counted = Wire.text(data, 'counted_state') || state;
+    let children: SideFoldChildrenMeta | undefined = undefined;
+    if (Wire.has(data, 'children')) {
+      const obj = Wire.object(data, 'children');
+      children = {
+        total: Wire.number(obj, 'total'),
+        working: Wire.number(obj, 'working'),
+        needsYou: Wire.number(obj, 'needs_you'),
+        workers: Wire.number(obj, 'workers'),
+        sides: Wire.number(obj, 'sides'),
+        sidesWorking: Wire.number(obj, 'sides_working'),
+        sidesNeedsYou: Wire.number(obj, 'sides_needs_you'),
+        sidesUnread: Wire.number(obj, 'sides_unread')
+      };
+    }
+    const pendingCount = Wire.number(data, 'pending_interactions') || (Array.isArray(data['pending_interactions']) ? (data['pending_interactions'] as Object[]).length : 0);
+    const updatedMs = Date.parse(Wire.text(data, 'updated_at'));
+    const sinceMs = Date.parse(Wire.text(data, 'state_since'));
+    return {
+      key: row.key(),
+      group: row.group,
+      manager: row.manager,
+      machineId: rowMachine(row),
+      sessionId: rowSession(row),
+      title: row.title || Wire.text(data, 'title') || rowSession(row),
+      state,
+      countedState: counted,
+      status: Wire.text(data, 'status'),
+      assistant: row.kind === 'conversation' || Wire.bool(data, 'assistant'),
+      awaitsReply: Wire.bool(data, 'awaits_reply'),
+      waitsInBackground: Wire.bool(data, 'waits_in_background'),
+      pendingInteractions: pendingCount,
+      updatedAtMs: Number.isFinite(updatedMs) ? updatedMs : 0,
+      stateSinceMs: Number.isFinite(sinceMs) ? sinceMs : 0,
+      foldedUnder: Wire.text(data, 'folded_under'),
+      foldedUnderMachineId: Wire.text(data, 'folded_under_machine_id'),
+      foldedAs: Wire.text(data, 'folded_as'),
+      foldedSide: Wire.text(data, 'folded_side'),
+      parentAgentId: Wire.text(data, 'parent_agent_id'),
+      origin: Wire.text(data, 'origin'),
+      originRef: Wire.text(data, 'origin_ref'),
+      children
+    };
+  }
+  private applyFoldedMetadata(original: ResourceRow, folded: SideFoldSession): ResourceRow {
+    const source = original.readData();
+    const origState = original.state || Wire.text(source, 'state') || 'idle';
+    const origChildren = Wire.object(source, 'children');
+    const c = folded.children;
+    const childrenChanged = !!c && (
+      Wire.number(origChildren, 'sides') !== c.sides ||
+      Wire.number(origChildren, 'sides_working') !== c.sidesWorking ||
+      Wire.number(origChildren, 'sides_needs_you') !== c.sidesNeedsYou ||
+      Wire.number(origChildren, 'sides_unread') !== c.sidesUnread
+    );
+    if (origState === folded.state && origState === original.state && !childrenChanged) return original;
+    const copy = original.copy(original.group, folded.state);
+    const data = copy.data();
+    data['state'] = folded.state;
+    if (c) {
+      const childObj = Wire.has(data, 'children') ? Wire.object(data, 'children') : Wire.payload([], []);
+      childObj['total'] = c.total;
+      childObj['working'] = c.working;
+      childObj['needs_you'] = c.needsYou;
+      childObj['workers'] = c.workers;
+      childObj['sides'] = c.sides;
+      childObj['sides_working'] = c.sidesWorking;
+      childObj['sides_needs_you'] = c.sidesNeedsYou;
+      childObj['sides_unread'] = c.sidesUnread;
+      data['children'] = childObj;
+    }
+    copy.raw = JSON.stringify(data);
+    return copy;
+  }
+  private filterAndFoldAgentRows(rows: readonly ResourceRow[]): PreparedAgentRows {
+    const historyLookup: SessionHistoryLookupRow[] = rows.map((row: ResourceRow): SessionHistoryLookupRow => ({
+      group: row.group,
+      manager: row.manager,
+      machine: rowMachine(row),
+      sessionId: rowSession(row),
+      engineHistory: parseEngineHistory(row.readData())
+    }));
+    const hiddenHistory = historicalEngineSessionKeys(historyLookup);
+    const liveRows = hiddenHistory.size > 0
+      ? rows.filter((row: ResourceRow) => {
+          const sid = rowSession(row), m = rowMachine(row);
+          return !hiddenHistory.has(engineSessionKey(m, sid, row.group, row.manager)) &&
+            !hiddenHistory.has(engineSessionKey(m, sid, '', ''));
+        })
+      : rows.slice();
+    const owners = this.client?.directoryOwners() || [];
+    const sideFoldGroups = new Set<string>();
+    for (const owner of owners) {
+      if (owner.features.includes(SESSIONS_SIDE_FOLD_FEATURE)) sideFoldGroups.add(owner.profile.id);
+    }
+    if (sideFoldGroups.size === 0 && this.client?.features.includes(SESSIONS_SIDE_FOLD_FEATURE)) {
+      for (const row of liveRows) sideFoldGroups.add(row.group);
+    }
+    if (this.history || sideFoldGroups.size === 0) {
+      return { listed: liveRows, fold: undefined, sideFoldGroups };
+    }
+    const rowByKey = new Map<string, ResourceRow>();
+    const foldInputs: SideFoldSession[] = [];
+    for (const row of liveRows) {
+      rowByKey.set(row.key(), row);
+      foldInputs.push(this.toSideFoldSession(row));
+    }
+    const foldRes = foldSideSessions(foldInputs, sideFoldGroups);
+    const listed: ResourceRow[] = [];
+    const updatedParents = new Map<string, ResourceRow>();
+    for (const item of foldRes.listed) {
+      const orig = rowByKey.get(item.key);
+      if (!orig) continue;
+      const next = this.applyFoldedMetadata(orig, item);
+      listed.push(next);
+      updatedParents.set(item.key, next);
+    }
+    const sideRowsByParent = new Map<string, ResourceRow[]>();
+    foldRes.sidesByParent.forEach((items: SideFoldSession[], parentKey: string) => {
+      const sideRows: ResourceRow[] = [];
+      for (const s of items) {
+        const orig = rowByKey.get(s.key);
+        if (orig) sideRows.push(orig);
+      }
+      sideRowsByParent.set(parentKey, sideRows);
+    });
+    const homeRowByChildKey = new Map<string, ResourceRow>();
+    foldRes.homeByRow.forEach((parentKey: string, childKey: string) => {
+      const parentRow = updatedParents.get(parentKey) || rowByKey.get(parentKey);
+      if (parentRow) homeRowByChildKey.set(childKey, parentRow);
+    });
+    const fold = new WorkspaceSideFold(
+      listed,
+      foldRes,
+      sideRowsByParent,
+      foldRes.rollupsByParent,
+      foldRes.unreadByParent,
+      homeRowByChildKey
+    );
+    return { listed, fold, sideFoldGroups };
+  }
+  foldedChildren(row: ResourceRow): ResourceRow[] {
+    const hits = this.searchFamilyHits;
+    const matchChildren = !!hits && !hits.has(coreRowId(row));
+    return this.relations.children(row).filter(child => !this.isPinned(child) && (!matchChildren || hits!.has(coreRowId(child))));
+  }
+  familyExpanded(row: ResourceRow): boolean { return this.expandedFamilies.has(row.key()); }
+  hasExpandedFamilies(): boolean { return this.expandedFamilies.size > 0; }
+  expandedChildren(row: ResourceRow): ResourceRow[] {
+    return this.familyExpanded(row) ? this.foldedChildren(row) : [];
+  }
+  toggleFamily(row: ResourceRow): void {
+    if (!this.foldedChildren(row).length) return;
+    const next = new Set(this.expandedFamilies);
+    if (!next.delete(row.key())) next.add(row.key());
+    this.expandedFamilies = next;
+  }
+  /** A group's rows with each opened family under its parent; Needs you lists parents only, so no child shows twice. */
+  displayRows(group: AgentWorkspaceGroup): ResourceRow[] {
+    if ((group.id === NEEDS_GROUP && this.groupingMode !== 'state') || !this.hasExpandedFamilies()) return group.rows;
+    const rows: ResourceRow[] = [];
+    for (const row of group.rows) {
+      rows.push(row);
+      if (this.familyExpanded(row)) rows.push(...this.foldedChildren(row));
+    }
+    return rows;
+  }
+  private displayViews: Map<ResourceRow, AgentView> = new Map<ResourceRow, AgentView>();
   private sourceRows: ResourceRow[] = [];
   private latestSourceRows: ResourceRow[] = [];
   private externalSelection: ResourceRow | undefined;
@@ -207,9 +484,21 @@ export class AgentWorkspace {
   }
   rowOnline(row: ResourceRow): boolean { return this.ownerFor(row)?.connected === true; }
   hasRows(): boolean { return this.groups.some((group: AgentWorkspaceGroup) => group.totalRowCount > 0); }
+  /** No list has arrived yet, from the Hub or a launch snapshot: no rows means "not known yet", not "none". */
+  awaitingSource(): boolean {
+    return !this.history && !!this.client && !this.client.sessionsReady && !this.client.directoryReady;
+  }
+  /** Why an unknown list stays unknown: the owner's connection error, '' while it is still connecting. */
+  sourceProblem(): string {
+    if (!this.awaitingSource() || !this.client || this.client.connected || !this.client.error) return '';
+    return this.client.error === 'offline' ? 'hub_unreachable' : this.client.error;
+  }
+  /** Each row on screen once, though Needs you repeats a row from its group. */
   visibleRows(): ResourceRow[] {
-    const rows: ResourceRow[] = [];
-    this.groups.forEach((group: AgentWorkspaceGroup) => group.rows.forEach((row: ResourceRow) => rows.push(row)));
+    const rows: ResourceRow[] = [], seen = new Set<string>();
+    const add = (row: ResourceRow): void => { const key = rowKey(row); if (!seen.has(key)) { seen.add(key); rows.push(row); } };
+    this.groups.forEach((group: AgentWorkspaceGroup) => { if (group.id !== NEEDS_GROUP) this.displayRows(group).forEach(add); });
+    this.groups.forEach((group: AgentWorkspaceGroup) => { if (group.id === NEEDS_GROUP) this.displayRows(group).forEach(add); });
     return rows;
   }
   isSelected(row: ResourceRow): boolean { return this.selectedKey === rowKey(row); }
@@ -240,6 +529,7 @@ export class AgentWorkspace {
     this.client = client; this.scope = client.scope(); this.owner = client.profile.manager;
     this.viewScope = JSON.stringify([this.scope, this.owner]);
     this.openingView = true; this.loading = true; this.busy = false; this.error = '';
+    this.workingOrder = undefined; this.expandedFamilies = new Set<string>(); this.searchFamilyHits = undefined; this.relations = new SessionRelations([]);
     this.externalSelection = undefined; this.groups = []; this.sourceRows = []; this.latestSourceRows = []; this.projectRows = undefined; this.historyRows = []; this.historyLoaded = false; this.frozenGroups = undefined;
     this.supervisorQueue = undefined;
     this.quickFilter = 'all'; this.filterCounts = {}; this.unpinnedRows = []; this.unreadShownRows = [];
@@ -250,7 +540,7 @@ export class AgentWorkspace {
     this.resetVisitSeen();
     this.preferredGrouping = this.defaultGrouping; this.groupingMode = this.defaultGrouping;
     this.supportsTodos = false; this.supportsDirections = false;
-    this.machineFilter = ''; this.search = ''; this.history = false; this.selectedKey = '';
+    this.machineFilter = ''; this.machineFilterName = ''; this.search = ''; this.history = false; this.selectedKey = '';
     this.readingDetail = false; this.freezeSuppressed = false;
     this.preferences = new Map<string, AgentPreferences>(); this.pinsSpaces = []; this.pinsSessions = []; this.mutesSpaces = []; this.mutesSessions = []; this.mutesAllowed = [];
     try {
@@ -264,7 +554,8 @@ export class AgentWorkspace {
       this.preferredGrouping = AGENT_GROUPINGS.includes(storedGrouping) ? storedGrouping : this.defaultGrouping;
       this.groupingMode = this.resolvedGrouping();
       const savedMachine = Wire.text(saved, 'machine');
-      this.machineFilter = this.machineForShownHub(savedMachine); this.search = Wire.text(saved, 'search');
+      this.machineFilter = this.machineForShownHub(savedMachine);
+      this.machineFilterName = this.machineFilter ? Wire.text(saved, 'machine_name') : ''; this.search = Wire.text(saved, 'search');
       this.history = Wire.bool(saved, 'history');
       if (this.history && client.connected && !this.historySupported()) this.history = false;
       this.selectedKey = Wire.text(saved, 'selected');
@@ -296,11 +587,14 @@ export class AgentWorkspace {
     } else if (this.viewScope) {
       this.retainedKeptByScope.delete(this.viewScope);
     }
-    this.supervisorQueue = undefined;
+    this.workingOrder = undefined; this.expandedFamilies = new Set<string>(); this.searchFamilyHits = undefined; this.relations = new SessionRelations([]);
+    this.supervisorQueue = undefined; this.displayViews.clear();
     this.projectRows = undefined;
     this.filterCounts = {}; this.unpinnedRows = []; this.unreadShownRows = []; this.agentIntroducedUnreadCount = 0; this.filterKept = []; this.keptSeenCount = 0; this.resetVisitSeen();
     this.revision++; this.openingView = false; this.client = undefined; this.groups = []; this.sourceRows = []; this.latestSourceRows = []; this.historyRows = []; this.historyLoaded = false;
     this.frozenGroups = undefined; this.readingDetail = false;
+    this.terminalCloseOffers = new Map();
+    this.lastCloseMessage = '';
     if (this.persistTimer !== -1) clearTimeout(this.persistTimer);
     this.persistTimer = -1;
   }
@@ -351,7 +645,6 @@ export class AgentWorkspace {
   setReadingDetail(value: boolean): void {
     if (value === this.readingDetail) return;
     if (value) {
-      if (this.readingDetail) return;
       this.rebuild();
       this.readingDetail = true;
       this.freezeSuppressed = false;
@@ -475,8 +768,7 @@ export class AgentWorkspace {
       this.expandedQuiet = this.expandedQuiet.includes(id) ? removeKey(this.expandedQuiet, id) : this.expandedQuiet.concat([id]);
     } else if (id === 'state/idle') {
       this.folded = this.folded.includes('!state/idle') ? removeKey(this.folded, '!state/idle') : this.folded.concat(['!state/idle']);
-      this.toggleIdleRows(id);
-      return;
+
     } else {
       this.folded = this.folded.includes(id) ? removeKey(this.folded, id) : this.folded.concat([id]);
     }
@@ -484,14 +776,34 @@ export class AgentWorkspace {
     this.rebuild(); this.refreezeAfterFilter(); this.saveViewLater();
   }
 
+  idleRowsExpanded(id: string): boolean {
+    return this.expandedIdle.includes(this.idleRowsKey(id));
+  }
+
+  private idleRowsKey(id: string): string {
+    return id.startsWith('machine/') ? 'machine-' + id.slice(8) : id;
+  }
+
   toggleIdleRows(id: string): void {
+    id = this.idleRowsKey(id);
     this.releaseFreeze();
     this.expandedIdle = this.expandedIdle.includes(id) ? removeKey(this.expandedIdle, id) : this.expandedIdle.concat([id]);
     this.rebuild(); this.refreezeAfterFilter(); this.saveViewLater();
   }
 
-  async setMachineFilter(value: string): Promise<void> {
-    this.releaseFreeze(); this.filterKept = []; this.resetVisitSeen(); this.machineFilter = this.machineForShownHub(value); this.rebuild(); this.saveViewLater();
+  rememberMachineName(identity: string, name: string): void {
+    if (!identity || identity !== this.machineFilter || !name || name === identity || name === this.machineFilterName) return;
+    this.machineFilterName = name;
+    this.saveViewLater();
+  }
+
+  async setMachineFilter(value: string, name: string = ''): Promise<void> {
+    this.releaseFreeze(); this.filterKept = []; this.resetVisitSeen();
+    const key = this.machineForShownHub(value);
+    if (key !== this.machineFilter) this.machineFilterName = '';
+    this.machineFilter = key;
+    if (key && name) this.machineFilterName = name;
+    this.rebuild(); this.saveViewLater();
     if (this.history) {
       const client = this.client;
       if (client) await this.loadHistory(client, this.revision, true);
@@ -522,6 +834,7 @@ export class AgentWorkspace {
     this.hubModeLoaded = true; this.currentHubOnly = value; this.releaseFreeze(); this.filterKept = []; this.resetVisitSeen();
     this.historyRequest++; this.historyRows = []; this.historyLoaded = false; this.loading = false;
     this.machineFilter = this.machineForShownHub(this.machineFilter);
+    if (!this.machineFilter) this.machineFilterName = '';
     if (this.history && !this.historySupported()) this.history = false;
     this.latestSourceRows = this.history ? [] : this.rowsForClient(client);
     this.rebuild(); this.saveViewLater();
@@ -547,7 +860,7 @@ export class AgentWorkspace {
   forgetHub(group: string): void {
     this.historyRequest++; this.loading = false;
     const keep = (row: ResourceRow): boolean => row.group !== group;
-    this.latestSourceRows = this.sourceRows.filter(keep); this.historyRows = this.historyRows.filter(keep);
+    this.latestSourceRows = this.latestSourceRows.filter(keep); this.historyRows = this.historyRows.filter(keep);
     if (this.externalSelection?.group === group) { this.externalSelection = undefined; this.selectedKey = ''; }
     if (this.frozenGroups) this.frozenGroups = this.frozenGroups.map((source: AgentWorkspaceGroup) => { const copy = this.copyGroup(source); copy.rows = copy.rows.filter(keep); return copy; }).filter((source: AgentWorkspaceGroup) => source.rows.length > 0);
     this.filterKept = []; this.resetVisitSeen();
@@ -556,9 +869,11 @@ export class AgentWorkspace {
   selectExternal(row: ResourceRow): void { this.externalSelection = row; if (this.client) this.syncSelected(this.client); }
 
   selectRow(row: ResourceRow): void {
-    if (row.kind !== 'session' || !this.groups.some((group: AgentWorkspaceGroup) =>
-      group.rows.some((item: ResourceRow) => rowKey(item) === rowKey(row)))) return;
-    this.externalSelection = row; this.selectedKey = rowKey(row);
+    if (row.kind !== 'session') return;
+    const key = rowKey(row);
+    if (!this.groups.some((group: AgentWorkspaceGroup) =>
+      this.displayRows(group).some((item: ResourceRow) => item === row || rowKey(item) === key))) return;
+    this.externalSelection = row; this.selectedKey = key;
     const id = coreRowId(row), place = this.rowUnseenPlace(row);
     this.heldSession = place === 'unread' ? id : '';
     if (place) {
@@ -568,7 +883,11 @@ export class AgentWorkspace {
     this.saveViewLater();
   }
 
-  isPinned(row: ResourceRow): boolean { return this.preferencesFor(row).pinsSessions.includes(this.sessionKey(row)); }
+  private sessionPins(row: ResourceRow, pins: string[]): string[] {
+    const key = this.sessionKey(row);
+    return pins.filter(pin => pin === key || pin === (row.manager || row.group) + '|' + key);
+  }
+  isPinned(row: ResourceRow): boolean { return this.sessionPins(row, this.preferencesFor(row).pinsSessions).length > 0; }
   isSpacePinned(row: ResourceRow): boolean { const key = rowSpaceKey(row); return !!key && this.preferencesFor(row).pinsSpaces.includes(key); }
   isSpaceMuted(row: ResourceRow): boolean { const key = rowSpaceKey(row); return !!key && this.preferencesFor(row).mutesSpaces.includes(key); }
   isMuted(row: ResourceRow, space?: string): boolean {
@@ -596,6 +915,7 @@ export class AgentWorkspace {
 
   canDelete(row: ResourceRow): boolean {
     if (!this.canMutateSession(row) || this.history) return false;
+    if (this.client?.canDeleteSessionRow) return this.client.canDeleteSessionRow(row);
     const data = row.data();
     return !Wire.bool(data, 'assistant') && !Wire.bool(data, 'starting') &&
       ['offline', 'done', 'idle', 'unknown', 'interrupted'].includes(Wire.text(data, 'status'));
@@ -607,12 +927,68 @@ export class AgentWorkspace {
   }
   readOnly(row: ResourceRow): boolean {
     const data = row.data();
-    return !!Wire.text(data, 'read_only_reason') || Wire.bool(data, 'read_only') || Wire.text(data, 'source_kind') === 'codex_history';
+    const sid = row.session || row.id;
+    return !!Wire.text(data, 'read_only_reason') || Wire.bool(data, 'read_only') || Wire.text(data, 'source_kind') === 'codex_history' ||
+      sid.includes('@') || Wire.bool(data, 'is_subagent') || Wire.text(data, 'source_kind') === 'subagent_transcript';
   }
 
   async togglePin(row: ResourceRow, space: boolean = false): Promise<boolean> {
     const key = space ? rowSpaceKey(row) : this.sessionKey(row);
     return key ? this.changePreference('pins', key, space, row) : false;
+  }
+
+  private pinKeyCandidates(row: ResourceRow): string[] {
+    const key = this.sessionKey(row);
+    if (!key) return [];
+    const prefix = row.manager || row.group;
+    return prefix ? [key, prefix + '|' + key] : [key];
+  }
+
+  private ownerPinnedRows(row: ResourceRow): ResourceRow[] {
+    const owner = this.ownerFor(row);
+    const pinnedGroup = this.groups.find((group: AgentWorkspaceGroup) => group.id === 'pinned');
+    if (!pinnedGroup) return [];
+    return pinnedGroup.rows.filter((candidate: ResourceRow) => this.ownerFor(candidate) === owner && this.isPinned(candidate));
+  }
+
+  canMovePin(row: ResourceRow, direction: 'up' | 'down'): boolean {
+    if (!this.isPinned(row) || !this.rowOnline(row) || this.busy) return false;
+    const rows = this.ownerPinnedRows(row);
+    const targetKey = rowKey(row);
+    const idx = rows.findIndex((candidate: ResourceRow) => candidate === row || rowKey(candidate) === targetKey);
+    return canMovePinnedIndex(idx, rows.length, direction);
+  }
+
+  async movePin(row: ResourceRow, direction: 'up' | 'down'): Promise<boolean> {
+    if (!this.client || this.busy || !this.isPinned(row)) return false;
+    const path = '/api/v1/pins';
+    const snapshot = this.captureRow(row, path);
+    if (!snapshot || this.blocked(snapshot, path)) return false;
+    const targetKeys = this.pinKeyCandidates(row);
+    if (!targetKeys.length) return false;
+    const visibleSets = this.ownerPinnedRows(row).map((r: ResourceRow) => this.pinKeyCandidates(r));
+    this.busy = true; this.error = '';
+    try {
+      const current = await snapshot.repo.call(path);
+      if (!this.active(snapshot)) return false;
+      const spaces = stringsFrom(current, 'spaces');
+      const sessions = stringsFrom(current, 'sessions');
+      const nextSessions = reorderPinnedKeys(sessions, targetKeys, visibleSets, direction);
+      if (!nextSessions) return false;
+      const body = Wire.payload(['spaces', 'sessions'], [spaces, nextSessions]);
+      if (!this.active(snapshot) || this.blocked(snapshot, path)) return false;
+      await snapshot.repo.call(path, 'PUT', body, '', (): boolean => this.active(snapshot));
+      if (!this.ownerActive(snapshot)) return false;
+      this.releaseFreeze();
+      this.applyPins(spaces, nextSessions, snapshot.client);
+      this.refreezeAfterFilter();
+      return true;
+    } catch (failure) {
+      if (this.active(snapshot)) this.fail(failure as Error);
+      return false;
+    } finally {
+      if (this.ownerActive(snapshot)) this.busy = false;
+    }
   }
 
   async toggleMute(row: ResourceRow, space: boolean = false): Promise<boolean> {
@@ -662,18 +1038,51 @@ export class AgentWorkspace {
     finally { if (this.ownerActive(snapshot)) this.busy = false; }
   }
 
-  async close(row: ResourceRow): Promise<boolean> {
+  terminalCloseOfferFor(row: ResourceRow): OccupiedTerminalOffer | undefined {
+    return this.terminalCloseOffers.get(rowKey(row));
+  }
+
+  dropTerminalCloseOffer(row: ResourceRow): void {
+    const key = rowKey(row);
+    if (!this.terminalCloseOffers.has(key)) return;
+    const next = new Map(this.terminalCloseOffers);
+    next.delete(key);
+    this.terminalCloseOffers = next;
+  }
+
+  lastCloseErrorMessage(): string {
+    return this.lastCloseMessage;
+  }
+
+  async close(row: ResourceRow, terminalToken: string = ''): Promise<boolean> {
     if (!this.canClose(row)) return false;
+    this.dropTerminalCloseOffer(row);
+    this.lastCloseMessage = '';
     const path = this.sessionPath(row) + '/close', snapshot = this.captureRow(row, path);
     if (!snapshot || this.blocked(snapshot, path) || this.busy) return false;
     this.busy = true; this.error = '';
     try {
-      await snapshot.repo.call(path, 'POST', Wire.payload([], []), '', (): boolean => this.active(snapshot));
+      const body = buildSessionCloseBody(terminalToken);
+      await snapshot.repo.call(path, 'POST', body, '', (): boolean => this.active(snapshot));
       if (!this.ownerActive(snapshot)) return false;
       await this.refreshAfterMutation(snapshot);
       return this.ownerActive(snapshot);
-    } catch (failure) { if (this.active(snapshot)) this.fail(failure as Error); return false; }
-    finally { if (this.ownerActive(snapshot)) this.busy = false; }
+    } catch (failure) {
+      if (this.active(snapshot)) {
+        const refusal = parseOccupiedTerminalClose(failure as Object);
+        const offer = parseOccupiedTerminalOffer(failure as Object);
+        if (offer) {
+          const next = new Map(this.terminalCloseOffers);
+          next.set(rowKey(row), offer);
+          this.terminalCloseOffers = next;
+          this.lastCloseMessage = offer.message;
+        } else {
+          this.lastCloseMessage = refusal ? (refusal.message || 'occupied_close_plain_refusal') : '';
+          this.fail(failure as Error);
+        }
+      }
+      return false;
+    } finally { if (this.ownerActive(snapshot)) this.busy = false; }
   }
 
   closeSpaceTargetForRow(row: ResourceRow): CloseSpaceTarget | null {
@@ -824,40 +1233,140 @@ export class AgentWorkspace {
     finally { if (this.ownerActive(snapshot)) this.busy = false; }
   }
 
-  /** Matches iOS Unread filter "Mark all as seen": marks every visible unread row seen and clears kept rows. */
-  async markAllSeen(): Promise<number> {
-    if (this.busy || !this.unreadShownRows.length) return 0;
-    const targets = this.unreadShownRows.filter((row: ResourceRow) => this.canMarkSeen(row));
-    if (!targets.length) return 0;
-    this.busy = true; this.error = '';
-    let marked = 0;
-    try {
-      const doneRows: ResourceRow[] = [];
-      for (const row of targets) {
-        const path = this.sessionPath(row) + '/seen', snapshot = this.captureRow(row, path);
-        if (!snapshot || this.blocked(snapshot, path)) continue;
-        await snapshot.repo.call(path, 'POST', Wire.payload([], []), '', (): boolean => this.active(snapshot));
-        if (!this.ownerActive(snapshot)) break;
-        doneRows.push(row);
-        marked++;
-      }
-      if (doneRows.length) {
-        doneRows.forEach((row: ResourceRow) => {
-          const id = coreRowId(row);
-          this.seenThisVisit.delete(id);
-          this.shownUnseenThisVisit.delete(id);
-        });
-        this.filterKept = [];
-        this.patchStates(doneRows, 'idle');
-      }
-      return marked;
-    } catch (failure) {
-      this.fail(failure as Error);
-      return marked;
-    } finally {
-      this.busy = false;
-    }
+  /** Interrupt from the list (iOS AgentsMenus): a running or waiting turn whose source lets the owner stop it. */
+  canInterrupt(row: ResourceRow): boolean {
+    if (!this.canMutateSession(row) || !['working', 'needs_you'].includes(row.state)) return false;
+    const data = row.data(), capabilities = Wire.object(data, 'capabilities');
+    if (Wire.bool(data, 'archived') || Wire.bool(data, 'deleted')) return false;
+    return sessionCapabilities({ sourceKind: Wire.text(data, 'source_kind'), readOnly: Wire.bool(data, 'read_only', Wire.bool(data, 'readonly')),
+      readOnlyReason: Wire.text(data, 'read_only_reason'), capabilities: { interrupt: Wire.bool(capabilities, 'interrupt') } }).canInterrupt;
   }
+
+  async interrupt(row: ResourceRow): Promise<boolean> {
+    if (!this.canInterrupt(row) || this.busy) return false;
+    const path = this.sessionPath(row) + '/interrupt', snapshot = this.captureRow(row, path);
+    if (!snapshot || this.blocked(snapshot, path)) return false;
+    this.busy = true; this.error = '';
+    try {
+      await snapshot.repo.call(path, 'POST', Wire.payload([], []), '', (): boolean => this.active(snapshot));
+      if (!this.ownerActive(snapshot)) return false;
+      await this.refreshAfterMutation(snapshot);
+      return this.ownerActive(snapshot);
+    } catch (failure) { if (this.active(snapshot)) this.fail(failure as Error); return false; }
+    finally { if (this.ownerActive(snapshot)) this.busy = false; }
+  }
+
+  /**
+   * What Mark All as Seen marks under the Unread filter (iOS `markSeen(unreadShown)`): the core's unread rows the filter
+   * lists, including unread children even when the owner has its disclosure closed.
+   */
+  unreadToMark(): ResourceRow[] {
+    if (this.quickFilter !== 'unread') return [];
+    return this.unreadShownRows.filter((row: ResourceRow) =>
+      row.state === 'unread' && !this.isMuted(row) && this.canMarkSeen(row));
+  }
+
+  /** Marks every row at once and leaves Unread before the hub answers; a row the hub refuses comes back with the error shown. */
+  async markAllSeen(rows: ResourceRow[] = this.unreadToMark()): Promise<number> {
+    if (this.busy) return 0;
+    const eligible = new Set(this.unreadToMark().map((row: ResourceRow) => rowKey(row)));
+    const jobs: SeenJob[] = [];
+    rows.forEach((row: ResourceRow) => {
+      if (!eligible.delete(rowKey(row))) return;
+      const path = this.sessionPath(row) + '/seen', snapshot = this.captureRow(row, path);
+      if (snapshot && !this.blocked(snapshot, path)) jobs.push({ key: rowKey(row), path: path, snapshot: snapshot });
+    });
+    if (!jobs.length) return 0;
+    this.busy = true; this.error = '';
+    this.filterKept = [];
+    const restore = this.markSeenLocally(new Set<string>(jobs.map((job: SeenJob) => job.key)));
+    const failures: (Error | undefined)[] = [];
+    const batchSize = 4;
+    for (let start = 0; start < jobs.length; start += batchSize) {
+      const batch = jobs.slice(start, start + batchSize);
+      const results = await Promise.all(batch.map(async (job: SeenJob): Promise<Error | undefined> => {
+        if (!this.active(job.snapshot)) return new Error('request_updated');
+        try {
+          await job.snapshot.repo.call(job.path, 'POST', Wire.payload([], []), '', (): boolean => this.active(job.snapshot));
+          return undefined;
+        } catch (error) { return error as Error; }
+      }));
+      failures.push(...results);
+    }
+    const failed = new Set<string>();
+    let current = 0;
+    let first: Error | undefined;
+    jobs.forEach((job: SeenJob, index: number) => {
+      if (!this.ownerActive(job.snapshot)) return;
+      current++;
+      if (failures[index]) {
+        failed.add(job.key);
+        if (!first) first = failures[index];
+      }
+    });
+    if (failed.size) restore(failed);
+    if (first) this.fail(first);
+    if (current) this.busy = false;
+    return current - failed.size;
+  }
+
+  private markSeenLocally(keys: Set<string>): (failed: Set<string>) => void {
+    const before = new Map<ResourceRow, ResourceRow>();
+    const patch = (items: ResourceRow[]): ResourceRow[] => items.map((item: ResourceRow) => {
+      if (!keys.has(rowKey(item))) return item;
+      // A row marked here leaves the visit's seen memory, so Keep Seen doesn't hold it back in Unread.
+      const id = coreRowId(item);
+      this.seenThisVisit.delete(id); this.shownUnseenThisVisit.delete(id);
+      const next = seenRow(item, 'idle'); before.set(next, item); return next;
+    });
+    this.latestSourceRows = patch(this.latestSourceRows); this.historyRows = patch(this.historyRows); this.rebuild();
+    return (failed: Set<string>): void => {
+      // Only a row still as marked here goes back: a newer list from the hub wins.
+      const restore = (items: ResourceRow[]): ResourceRow[] => items.map((item: ResourceRow) =>
+        failed.has(rowKey(item)) && before.has(item) ? before.get(item) as ResourceRow : item);
+      this.latestSourceRows = restore(this.latestSourceRows); this.historyRows = restore(this.historyRows); this.rebuild();
+    };
+  }
+
+  /**
+   * Collapse All / Expand All (iOS AgentsMenus): what each would change, so a button with nothing to do is off. By To-do
+   * and By Direction fold the sections the page draws (iOS passes their keys too); Recently Used has nothing to fold.
+   */
+  canFoldAll(fold: boolean, sections: FoldableSection[] = []): boolean {
+    if (this.search.trim() || this.groupingMode === 'recent') return false;
+    if (this.foldsTaskSections()) {
+      return sections.some((section: FoldableSection) => this.groupingFolded(section.key, section.folded) !== fold);
+    }
+    return this.groups.some((group: AgentWorkspaceGroup) => !STAYS_OPEN.includes(group.id) &&
+      (fold ? !group.folded : group.folded && group.parent !== 'quiet'));
+  }
+
+  /**
+   * Every group by the core's fold rules (Idle folds by default); Collapse All folds quiet spaces too, as iOS. Needs you,
+   * the section and By Status's group, stays open, so a session that needs the owner shows without opening anything.
+   */
+  foldAll(fold: boolean, sections: FoldableSection[] = []): void {
+    if (!this.canFoldAll(fold, sections)) return;
+    if (this.foldsTaskSections()) {
+      const keys = new Set<string>(sections.map((section: FoldableSection) => section.key));
+      this.folded = this.folded.filter((entry: string) => !keys.has(entry.startsWith('!') ? entry.slice(1) : entry))
+        .concat(sections.map((section: FoldableSection) => fold ? section.key : '!' + section.key));
+      this.saveViewLater();
+      return;
+    }
+    if (fold) {
+      const next = this.folded.filter((id: string) => id !== '!state/idle');
+      this.groups.forEach((group: AgentWorkspaceGroup) => {
+        if (!STAYS_OPEN.includes(group.id) && group.parent !== 'quiet' && group.id !== 'state/idle' && !next.includes(group.id)) next.push(group.id);
+      });
+      this.folded = next; this.expandedQuiet = [];
+    } else {
+      this.folded = ['!state/idle'];
+    }
+    this.releaseFreeze(); this.rebuild(); this.refreezeAfterFilter(); this.saveViewLater();
+  }
+
+  private foldsTaskSections(): boolean { return this.groupingMode === 'todo' || this.groupingMode === 'direction'; }
 
   machineIdentity(row: ResourceRow): string { return JSON.stringify([row.group || this.client?.profile.id || '', row.manager, row.kind === 'machine' ? row.id : rowMachine(row)]); }
 
@@ -962,12 +1471,16 @@ export class AgentWorkspace {
       const spaces = stringsFrom(current, 'spaces'), sessions = stringsFrom(current, 'sessions');
       if (kind === 'pins') {
         const nextSpaces = space ? toggleKey(spaces, key) : spaces;
-        const nextSessions = space ? sessions : toggleKey(sessions, key);
+        const existing = this.sessionPins(row, sessions);
+        const nextSessions = space ? sessions : existing.length ? sessions.filter(pin => !existing.includes(pin)) : sessions.concat([key]);
         const body = Wire.payload(['spaces', 'sessions'], [nextSpaces, nextSessions]);
         if (!this.active(snapshot) || this.blocked(snapshot, path)) return false;
         await snapshot.repo.call(path, 'PUT', body, '', (): boolean => this.active(snapshot));
         if (!this.ownerActive(snapshot)) return false;
-        this.applyPins(nextSpaces, nextSessions, snapshot.client); return true;
+        this.releaseFreeze();
+        this.applyPins(nextSpaces, nextSessions, snapshot.client);
+        this.refreezeAfterFilter();
+        return true;
       }
       const allowed = stringsFrom(current, 'allowed', true);
       const nextSpaces = space ? toggleKey(spaces, key) : spaces;
@@ -1005,14 +1518,14 @@ export class AgentWorkspace {
     const keys = new Set<string>(rows.map((row: ResourceRow) => rowKey(row)));
     const patch = (items: ResourceRow[]): ResourceRow[] => items.map((item: ResourceRow) => {
       if (!keys.has(rowKey(item))) return item;
-      const next = cloneRow(item), data = next.data();
+      const next = item.copy(), data = next.data();
       if (state === 'idle') {
         const work = Wire.object(data, 'work');
         if (Wire.bool(work, 'just_finished')) { work['just_finished'] = false; data['work'] = work; }
       }
       data['state'] = state; next.raw = JSON.stringify(data); next.state = state; return next;
     });
-    this.latestSourceRows = patch(this.sourceRows); this.historyRows = patch(this.historyRows); this.rebuild();
+    this.latestSourceRows = patch(this.latestSourceRows); this.historyRows = patch(this.historyRows); this.rebuild();
   }
 
   private async loadHistory(client: ClientModel, revision: number, refreezeAfterLoad: boolean = false): Promise<void> {
@@ -1025,21 +1538,19 @@ export class AgentWorkspace {
         if (!this.loadCurrent(client, revision) || request !== this.historyRequest || machine !== this.machineFilter) return;
         if (!owner.features.includes('agent_session_archives')) continue;
         const snapshot = this.capture(owner); if (!snapshot) continue;
-        const filters = owner.profile.manager ? ['manager=' + segment(owner.profile.manager)] : [];
         const machineId = this.archiveMachineFor(machine, owner, client);
         if (machineId === undefined) continue;
-        if (machineId) filters.unshift('machine_id=' + segment(machineId));
-        const path = '/api/v1/sessions/archived' + (filters.length ? '?' + filters.join('&') : '');
+        const current = (): boolean => this.loadCurrent(client, revision) && this.ownerActive(snapshot) &&
+          request === this.historyRequest && machine === this.machineFilter;
         try {
-          const data = await snapshot.repo.call(path);
-          if (!this.loadCurrent(client, revision) || !this.ownerActive(snapshot) || request !== this.historyRequest || machine !== this.machineFilter) return;
-          for (const item of Wire.rows(data, 'sessions')) {
-            const row = ResourceRow.from(item, 'session'); if (!row.manager) row.manager = owner.profile.manager;
-            row.group = owner.profile.id || ''; if (row.manager === owner.profile.manager && !Wire.bool(row.data(), 'assistant')) rows.push(row);
-          }
-        } catch (failure) {
-          if (this.ownerActive(snapshot) && request === this.historyRequest && machine === this.machineFilter) this.fail(failure as Error);
-        }
+          const archived = await owner.archives.read(path => snapshot.repo.call(path), owner.profile.id || '', owner.profile.manager, machineId, current);
+          if (!current()) return;
+          archived.forEach((row: ResourceRow) => {
+            if (shouldShowBotmuxSessionInAgents(row.readData(), owner.showBotmux, owner.showBotmuxSupported, owner.demo)) {
+              rows.push(row);
+            }
+          });
+        } catch (failure) { if (this.ownerActive(snapshot)) this.fail(failure as Error); }
       }
       if (!this.loadCurrent(client, revision) || request !== this.historyRequest || machine !== this.machineFilter) return;
       if ((refreezeAfterLoad || !this.historyLoaded) && this.readingDetail) { this.freezeSuppressed = false; this.frozenGroups = undefined; }
@@ -1067,14 +1578,20 @@ export class AgentWorkspace {
 
   private rowsForClient(client: ClientModel | undefined): ResourceRow[] {
     if (!client) return [];
-    return (this.projectRows || (client.directoryReady ? client.directorySessions : client.sessions)).filter((row: ResourceRow) => row.kind === 'session' && this.includesHub(row.group) &&
-      !Wire.bool(row.data(), 'archived') && !Wire.bool(row.data(), 'assistant'));
+    return (this.projectRows || (client.directoryReady ? client.directorySessions : client.sessions)).filter((row: ResourceRow) => {
+      if (row.kind !== 'session' || !this.includesHub(row.group)) return false;
+      const data = row.readData();
+      const owner = client.directoryOwnerFor(row) || client;
+      return !Wire.bool(data, 'archived') && !Wire.bool(data, 'assistant') &&
+        shouldShowBotmuxSessionInAgents(data, owner.showBotmux, owner.showBotmuxSupported, owner.demo);
+    });
   }
 
-  private syncSelected(client: ClientModel): void {
+  syncSelected(client: ClientModel): void {
     const selected = this.externalSelection || client.selected;
     if (!selected.kind) { if (this.externalSelection) this.selectedKey = ''; return; }
-    const next = selected.kind === 'session' && this.sourceRows.some((row: ResourceRow) => rowKey(row) === rowKey(selected)) ? rowKey(selected) : '';
+    const key = selected.kind === 'session' ? rowKey(selected) : '';
+    const next = key && this.sourceRows.some((row: ResourceRow) => rowKey(row) === key) ? key : '';
     if (next === this.selectedKey) return;
     this.selectedKey = next; this.saveViewLater();
   }
@@ -1096,10 +1613,10 @@ export class AgentWorkspace {
 
   updateSupervisorCards(client: ClientModel, queue?: AgentDecisionQueue): void {
     if (!this.isBoundTo(client)) return;
-    const had = this.supervisorQueue?.cards.length || 0;
+    const had = this.supervisorQueue?.cards?.length || 0;
     this.supervisorQueue = queue;
     // Only a session from an older manager is decided with these cards; its own view already is.
-    if ((had || queue?.cards.length) && this.latestSourceRows.some((row: ResourceRow): boolean => !rowView(row))) this.rebuild();
+    if ((had || queue?.cards?.length) && this.latestSourceRows.some((row: ResourceRow): boolean => !rowView(row))) this.rebuild();
   }
 
   private effectiveKept(): string[] {
@@ -1117,6 +1634,82 @@ export class AgentWorkspace {
     return merged;
   }
 
+  private workingOrder: WorkingPeerOrder | undefined;
+
+  workingPriority(row: ResourceRow): number | undefined {
+    const view = this.familyView(row);
+    return viewPhase(view) === 'working' ? view.rank : undefined;
+  }
+
+  private stabilizeWorking(groups: CoreAgentListGroup[], unpinned: string[], byId: Map<string, ResourceRow>): string[] {
+    // Archived history keeps its date order. Entering Recent or changing filters starts a fresh projection;
+    // subsequent heartbeats preserve running peers within the chronological slots picked by that view.
+    if (this.history) { this.workingOrder = undefined; return unpinned; }
+    const scope = JSON.stringify([this.viewScope, this.groupingMode, this.quickFilter, this.machineFilter,
+      this.currentHubOnly, this.search]);
+    const next = new WorkingPeerOrder(scope, this.workingOrder);
+    const ranks = new Map<string, number>();
+    byId.forEach((row: ResourceRow, id: string) => {
+      const rank = this.workingPriority(row);
+      if (rank !== undefined) ranks.set(id, rank);
+    });
+    const workingRank = (id: string): number | undefined => ranks.get(id);
+    const idOf = (id: string): string => id;
+    const inventory = next.arrange('inventory', unpinned, idOf, workingRank);
+    const sectionPriority = (group: CoreAgentListGroup): number | undefined => {
+      const first = byId.get(group.rows[0]);
+      if (!first || group.id === 'pinned' || group.id.startsWith('state/') || this.isSpacePinned(first) || this.isSpaceMuted(first)) return undefined;
+      let priority = Number.MAX_SAFE_INTEGER;
+      for (const id of group.rows) {
+        const rank = ranks.get(id);
+        if (rank === undefined) return undefined;
+        priority = Math.min(priority, Math.floor(rank / 10));
+      }
+      return priority;
+    };
+    if (this.groupingMode === 'space') {
+      const ordered = next.arrange('spaces', groups, (group: CoreAgentListGroup): string => group.id,
+        (group: CoreAgentListGroup): number | undefined => group.parent ? undefined : sectionPriority(group));
+      if (ordered !== groups) ordered.forEach((group: CoreAgentListGroup, index: number) => { groups[index] = group; });
+    }
+    if (this.groupingMode === 'app') {
+      // Only the implicit recency tie between projects of the same app is sticky. Codex project
+      // indices and the catch-all bucket retain the explicit position given by the app projection.
+      for (let i = 0; i < groups.length; i++) {
+        if (groups[i].presentation !== 'app-project') continue;
+        const start = i, parent = groups[i].parent;
+        while (i + 1 < groups.length && groups[i + 1].presentation === 'app-project' && groups[i + 1].parent === parent) i++;
+        const siblings = groups.slice(start, i + 1);
+        const ordered = next.arrange('projects/' + parent, siblings, (group: CoreAgentListGroup): string => group.id,
+          (group: CoreAgentListGroup): number | undefined => {
+            if (!group.title || group.fixedProjectOrder) return undefined;
+            return sectionPriority(group);
+          });
+        if (ordered !== siblings) ordered.forEach((group: CoreAgentListGroup, index: number) => {
+          groups[start + index] = group;
+          group.firstProject = index === 0;
+          group.lastProject = index === ordered.length - 1;
+        });
+      }
+    }
+    // Harmony asks for ordinary rows from the core, not synthetic tab headers. Pin sections retain
+    // their chosen order. Filtering/folding/capping still admits the members selected by each layout.
+    for (const group of groups) {
+      if (group.id === 'pinned' || group.presentation === 'app-parent') continue;
+      const ordered = next.arrange(group.id, group.rows, idOf, workingRank);
+      if (ordered === group.rows) continue;
+      group.rows = ordered;
+      if (group.folded || !group.visible_rows.length) continue;
+      if (group.capped) group.visible_rows = ordered.slice(0, group.visible_rows.length);
+      else {
+        const visible = new Set(group.visible_rows);
+        group.visible_rows = ordered.filter((id: string) => visible.has(id));
+      }
+    }
+    this.workingOrder = next;
+    return inventory;
+  }
+
   rebuild(): void {
     const latestById = new Map<string, ResourceRow>();
     this.latestSourceRows.forEach((row: ResourceRow) => latestById.set(coreRowId(row), row));
@@ -1130,25 +1723,52 @@ export class AgentWorkspace {
       if (!latestById.has(id)) this.seenThisVisit.delete(id);
     });
     let groups: CoreAgentListGroup[];
+    let counts: Record<string, Object>;
+    const byId = new Map<string, ResourceRow>();
     let unpinned: string[];
     let unreadIds: string[];
+    let matchedMembers: string[] | undefined;
+    const previousViews = this.displayViews;
     try {
-      const input = this.makeListInput();
+      const prepared = this.filterAndFoldAgentRows(this.latestSourceRows);
+      this.sideFold = prepared.fold;
+      const relations = sessionRelations(
+        prepared.listed,
+        unavailableSessionSources(this.client?.directoryOwners() || []),
+        this.relations,
+        prepared.sideFoldGroups
+      );
+      relations.rows.forEach(row => byId.set(coreRowId(row), row));
+      const input = this.makeListInput(relations);
       const projection = this.adapter.project(input);
       groups = phoneAgentGroups(input,projection);
       unpinned = projection.unpinned || [];
       unreadIds = projection.unread_shown || [];
+      matchedMembers = projection.matchedMembers;
+      this.searchFamilyHits = this.search.trim() && matchedMembers ? new Set<string>(matchedMembers) : undefined;
       this.filterCounts = projection.filter_counts || {};
+      counts = projection.counts || {};
+      // The core matches the query (including machine and quick filters) before it hides
+      // offline rows from its ordinary groups. Offer those readable matches once.
+      if (this.search.trim() && projection.filtered) {
+        const grouped = new Set(groups.flatMap(group => group.rows));
+        const offline = projection.filtered.filter(id => {
+          const row = byId.get(id);
+          if (!row || row.state !== 'offline' || grouped.has(id) || !relations.find(row)) return false;
+          return Wire.bool(Wire.object(row.readData(), 'capabilities'), 'read', true);
+        });
+        if (offline.length) groups = groups.concat([{id:'state/offline', title:'', rows:offline, visible_rows:offline, folded:false}]);
+      }
+      this.relations = relations;
       this.agentIntroducedUnreadCount = Wire.number(projection.counts, 'agentIntroducedUnread');
     } catch (_) {
       // Preserve both rows and action authority from the same successful snapshot.
+      this.displayViews = previousViews;
       this.error = 'failed';
       return;
     }
-    this.sourceRows = this.latestSourceRows;
+    this.sourceRows = this.relations.rows;
     if (this.client) this.syncSelected(this.client);
-    const byId = new Map<string, ResourceRow>();
-    this.sourceRows.forEach((row) => byId.set(coreRowId(row), row));
     const nextShownUnseen = new Map<string, string>();
     this.sourceRows.forEach((row: ResourceRow) => {
       const place = this.rowUnseenPlace(row);
@@ -1167,12 +1787,13 @@ export class AgentWorkspace {
     this.sourceRows.forEach((row: ResourceRow) => {
       const id = coreRowId(row);
       const v = rowView(row);
-      const isUnread = unreadSet.has(id) || (v ? viewStatusKey(v) === 'unread' : Wire.text(row.data(), 'state') === 'unread');
+      const isUnread = unreadSet.has(id) || (v ? viewStatusKey(v) === 'unread' : Wire.text(row.readData(), 'state') === 'unread');
       if (isUnread) activeUnreadSet.add(id);
     });
     if (this.quickFilter !== 'all' && !this.readingDetail) {
       const nextKept = new Set<string>(this.filterKept.filter((id: string) => byId.has(id)));
-      groups.forEach((group) => group.rows.forEach((id: string) => { if (byId.has(id)) nextKept.add(id); }));
+      if (matchedMembers) matchedMembers.forEach((id: string) => nextKept.add(id));
+      else groups.forEach((group) => group.rows.forEach((id: string) => { if (byId.has(id)) nextKept.add(id); }));
       this.filterKept = Array.from(nextKept);
       this.keptSeenCount = this.quickFilter === 'unread'
         ? Math.max(this.filterKept.filter((id: string) => !activeUnreadSet.has(id)).length, this.heldSeenCount)
@@ -1185,6 +1806,12 @@ export class AgentWorkspace {
     } else if (this.quickFilter !== 'unread') {
       this.keptSeenCount = 0;
     }
+    const needs = this.needsGroup(groups, byId);
+    const nextCounts: Record<string, number> = {};
+    ['needsYou', 'unread', 'working', 'backgroundWaiting'].forEach((key: string) => {
+      nextCounts[key] = Wire.number(this.filterCounts, key, Wire.number(counts, key));
+    });
+    if (JSON.stringify(nextCounts) !== JSON.stringify(this.counts)) this.counts = nextCounts;
     if (this.readingDetail && !this.freezeSuppressed && this.frozenGroups) {
       const frozenIds = new Set<string>(this.frozenGroups.flatMap((group) => group.memberIds));
       const rowsById = new Map<string, ResourceRow>();
@@ -1202,16 +1829,19 @@ export class AgentWorkspace {
         copy.rows = [];
         if (group.presentation !== 'app-parent' && !copy.folded) {
           const previous = group.presentation ? group.rows.map((row:ResourceRow)=>coreRowId(row)) : group.memberIds;
-          previous.forEach((id: string) => { const row = rowsById.get(id); if (row) copy.rows.push(row); });
+          previous.forEach((id: string) => { const row = (group.id === NEEDS_GROUP ? byId : rowsById).get(id); if (row) copy.rows.push(row); });
         }
         return copy;
       }).filter((group) => group.rows.length > 0 || group.totalRowCount > 0);
       return;
     }
+    unpinned = this.stabilizeWorking(groups, unpinned, byId);
     this.unpinnedRows = unpinned.flatMap((id:string):ResourceRow[]=>{ const row=byId.get(id); return row ? [row] : []; });
     this.groups = groups.map((group) => {
       const native = new AgentWorkspaceGroup(group.id, '', group.title, '', '', '', '', '');
-      native.folded = group.folded; native.parent = group.parent || ''; native.stateCounts = group.state_counts || {};      native.spoken = group.spoken || ''; native.totalRowCount = group.rows.length;
+      native.folded = group.folded; native.parent = group.parent || '';
+      native.stateCounts = group.state_counts || (group.id.startsWith('machine/') ? this.stateCounts(group.rows, byId) : {});
+      native.spoken = group.spoken || ''; native.totalRowCount = group.rows.length;
       native.memberIds = group.rows.slice();
       native.heldSeenIds = Array.isArray(group.held_seen) ? group.held_seen.slice() : [];
       native.presentation = group.presentation || ''; native.titleKey = group.titleKey || ''; native.capped = !!group.capped; native.subtitle=group.subtitle || '';
@@ -1221,6 +1851,7 @@ export class AgentWorkspace {
       group.visible_rows.forEach((id: string) => { const row = byId.get(id); if (row) native.rows.push(row); });
       return native;
     });
+    if (needs && !this.groups.some((group: AgentWorkspaceGroup) => group.id === NEEDS_GROUP)) this.groups.unshift(needs);
     if (this.readingDetail && this.sourceReady() && !this.freezeSuppressed && !this.frozenGroups) this.frozenGroups = this.copyGroups(this.groups);
   }
 
@@ -1230,7 +1861,9 @@ export class AgentWorkspace {
     decisions:AgentDecisionQueue): void {
     if (this.standaloneView || !this.isBoundTo(root)) return;
     this.projectRows=rows; this.search=query; this.quickFilter=quick; this.supervisorQueue=decisions;
-    this.machineFilter=this.machineForShownHub(machine);
+    const filter = this.machineForShownHub(machine);
+    if (filter !== this.machineFilter) this.machineFilterName = '';
+    this.machineFilter = filter;
     this.preferredGrouping=AGENT_GROUPINGS.includes(grouping) ? grouping : this.defaultGrouping;
     this.groupingMode=this.resolvedGrouping();
     this.latestSourceRows=this.rowsForClient(root);
@@ -1242,9 +1875,13 @@ export class AgentWorkspace {
     const bound = this.isBoundTo(root);
     const machines = root.directoryMachines.map((row:ResourceRow):Record<string,Object> =>
       ({ 'id':row.id, 'name':row.title, 'group':row.group, 'manager':row.manager }));
+    const prepared = this.filterAndFoldAgentRows(sessions);
     return this.adapter.project({
-      rows:this.listRows(sessions), includeSourceFilters:true, grouping:'repo', quick, query, machineFilter:machine,
-      kept:[], history:false, reading:false, machines, coreSettings:{ 'sort':'state', 'include_filter_counts':true, 'agent_view':true },
+      rows:this.listRows(prepared.listed), includeSourceFilters:true, grouping:'repo', quick, query, machineFilter:machine,
+      // `now` lets the core resolve a `since:` window; the projection never reads a clock, so without it
+      // every row would fall outside the window and the search would come back empty.
+      kept:[], history:false, reading:false, machines,
+      coreSettings:{ 'sort':'state', 'include_filter_counts':true, 'agent_view':true, 'now':new Date().toISOString() },
       interactions:this.viewCards(),
       preferencesFor:(row:AgentListRow):AgentListPreferences => bound ? this.preferencesFor(row.source as ResourceRow) : new AgentPreferences(),
       machineIdentity:(row:AgentListRow):string => rowMachine(row.source as ResourceRow),
@@ -1271,8 +1908,105 @@ export class AgentWorkspace {
       'id': card.request.id, 'kind': card.request.kind, 'delegating': interactionIsDelegated(card.request) }));
   }
 
-  private makeListInput(): AgentListInput {
-    const rows = this.listRows(this.latestSourceRows);
+  sessionDisplayView(row: ResourceRow): AgentView {
+    return this.displayViews.get(row) || displayView(row);
+  }
+
+  /** The most urgent phase of the folded family. A parent's own reason survives a tie. */
+  familyView(row: ResourceRow, relations: SessionRelations = this.relations): AgentView {
+    let view = this.sessionDisplayView(row);
+    for (const child of relations.children(row)) {
+      if (this.isPinned(child)) continue;
+      const childView = this.sessionDisplayView(child);
+      if (childView.phase !== view.phase && childView.rank < view.rank) view = childView;
+    }
+    return view;
+  }
+
+  familyState(row: ResourceRow, relations: SessionRelations = this.relations): string {
+    const phase = viewPhase(this.familyView(row, relations));
+    return phase === 'done' ? 'unread' : phase === 'idle' && row.state === 'offline' ? 'offline' : phase;
+  }
+
+  /** Batch legacy fallback per manager with the same pending cards and mutes the core list reads. */
+  private updateDisplayViews(rows: ResourceRow[]): void {
+    const managers = new Map<string, ResourceRow[]>();
+    for (const row of rows) {
+      const key = JSON.stringify([row.group, row.manager]);
+      const group = managers.get(key);
+      if (group) group.push(row);
+      else managers.set(key, [row]);
+    }
+    const views = new Map<ResourceRow, AgentView>();
+    managers.forEach((group: ResourceRow[]) => {
+      const first = group[0];
+      const cards: AgentViewCard[] = (this.supervisorQueue?.cards || [])
+        .filter((card: AgentDecisionCard): boolean => card.manager === first.manager && (card.owner.profile.id || '') === first.group)
+        .map((card: AgentDecisionCard): AgentViewCard => ({
+          machine_id: card.machine, session_id: card.session, id: card.request.id, kind: card.request.kind,
+          delegating: interactionIsDelegated(card.request)
+        }));
+      const resolved = agentViews(group, cards, (row: ResourceRow): boolean => this.isMuted(row), new Set<string>());
+      group.forEach((row: ResourceRow, index: number) => views.set(row, resolved[index]));
+    });
+    this.displayViews = views;
+  }
+
+  /** Every agent that waits for the user, once, above the computers and spaces whose folds could hide it.
+   * A family whose folded side chat or subtask waits is listed by its parent row, as the core sorts it. */
+  private needsGroup(groups: CoreAgentListGroup[], byId: Map<string, ResourceRow>): AgentWorkspaceGroup | undefined {
+    if (groups.some((group: CoreAgentListGroup) => group.id === NEEDS_GROUP) || this.groupingMode === 'state' || this.search.trim() || (this.quickFilter !== 'all' && this.quickFilter !== 'needsYou')) return undefined;
+    const ids: string[] = [], rows: ResourceRow[] = [], seen = new Set<string>();
+    groups.forEach((group: CoreAgentListGroup) => group.rows.forEach((id: string) => {
+      const row = byId.get(id);
+      if (!row || this.familyState(row) !== 'needs_you' || seen.has(id)) return;
+      seen.add(id); ids.push(id); rows.push(row);
+    }));
+    if (!rows.length) return undefined;
+    const group = new AgentWorkspaceGroup(NEEDS_GROUP, '', '', '', '', '', '', '', rows);
+    group.memberIds = ids;
+    return group;
+  }
+
+  /** A computer's header counts what its folded rows hide, as the core does for spaces. */
+  private stateCounts(ids: string[], byId: Map<string, ResourceRow>): Record<string, Object> {
+    const counts: Record<string, Object> = {};
+    let unknown = 0;
+    ids.forEach((id: string) => {
+      const row = byId.get(id), state = row ? this.familyState(row) : '';
+      if (STATE_COUNT_KEYS.includes(state)) counts[state] = Wire.number(counts, state) + 1;
+      else unknown++;
+    });
+    if (unknown) counts['unknown'] = unknown;
+    return counts;
+  }
+
+  private makeListInput(relations: SessionRelations = this.relations): AgentListInput {
+    this.updateDisplayViews(relations.rows);
+    const searching = !!this.search.trim();
+    const rows: AgentListRow[] = relations.rows.map((row: ResourceRow): AgentListRow => {
+      // Projection overrides are top-level. Keep the wire snapshot intact for row rendering and search.
+      const data = row.readData();
+      const raw: Record<string, Object> = {};
+      for (const key of Object.keys(data)) {
+        if (searching || key !== 'last_text') raw[key] = data[key];
+      }
+      raw['machine_id'] = rowMachine(row); raw['session_id'] = rowSession(row); raw['title'] = row.title;
+      raw['cwd'] = row.path; raw['state'] = row.state; raw['manager'] = row.manager; raw['app_hub_group'] = row.group;
+      const root = relations.root(row);
+      const view = this.familyView(row, relations);
+      const own = this.sessionDisplayView(row);
+      raw['view'] = own as Object;
+      return {id: coreRowId(row), raw, source: row, familyRoot: root && !this.isPinned(row) ? coreRowId(root) : undefined,
+        familyView: view === own ? undefined : view as Object as Record<string, Object>};
+    });
+    const coreSettings: Record<string, Object> = { 'inventory': searching, 'sort': 'state', 'folded': this.quickFilter !== 'all' && this.filterKept.length > 0 && !this.folded.includes('state/idle') && !this.folded.includes('!state/idle') ? this.folded.concat(['!state/idle']) : this.folded, 'expanded_idle': this.expandedIdle, 'expanded_quiet': this.expandedQuiet,
+      'compact': this.compactDisplay, 'history': this.history, 'include_filter_counts': true, 'held': this.heldSession,
+      'held_seen': this.heldSeenPayload(),
+      'hide_agent_introduced_unread': this.hidesAgentIntroducedUnread(),
+      'agent_view': true };
+    // Only a search can contain a time window. A clock value on every ordinary refresh invalidates the native sort cache.
+    if (searching) coreSettings['now'] = new Date().toISOString();
     return {rows, includeSourceFilters:true, history: this.history, grouping: this.groupingMode, quick: this.quickFilter,
       machineFilter: this.machineFilter, query: this.search, reading: this.readingDetail,
       kept: this.effectiveKept(),
@@ -1288,11 +2022,7 @@ export class AgentWorkspace {
           });
         return current;
       }),
-      coreSettings: { 'sort': 'state', 'folded': this.quickFilter !== 'all' && this.filterKept.length > 0 && !this.folded.includes('state/idle') && !this.folded.includes('!state/idle') ? this.folded.concat(['!state/idle']) : this.folded, 'expanded_idle': this.expandedIdle, 'expanded_quiet': this.expandedQuiet,
-        'compact': this.compactDisplay, 'history': this.history, 'include_filter_counts': true, 'now': new Date().toISOString(), 'held': this.heldSession,
-        'held_seen': this.heldSeenPayload(),
-        'hide_agent_introduced_unread': this.hidesAgentIntroducedUnread(),
-        'agent_view': true },
+      coreSettings,
       interactions: this.viewCards(),
       preferencesFor: (row: AgentListRow): AgentListPreferences => this.preferencesFor(row.source as ResourceRow),
       machineIdentity: (row: AgentListRow): string => this.machineIdentity(row.source as ResourceRow),
@@ -1329,9 +2059,9 @@ export class AgentWorkspace {
       this.persistTimer = -1;
       if (!client || !this.loadCurrent(client, revision) || this.viewScope !== viewScope) return;
       const values: Object[] = [this.quickFilter, this.preferredGrouping, this.machineFilter, this.search, this.history, this.selectedKey,
-        this.folded, this.expandedIdle, this.expandedQuiet];
+        this.folded, this.expandedIdle, this.expandedQuiet, this.machineFilter ? this.machineFilterName : ''];
       client.saveView('agent-workspace', JSON.stringify(Wire.payload(['quick', 'grouping', 'machine', 'search', 'history', 'selected',
-        'folded', 'expanded_idle', 'expanded_quiet'], values)))
+        'folded', 'expanded_idle', 'expanded_quiet', 'machine_name'], values)))
         .catch(() => undefined);
     }, 180);
   }

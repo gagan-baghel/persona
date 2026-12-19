@@ -3,17 +3,19 @@ package assistant
 import (
 	"context"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
+	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connectorwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
-
-	"github.com/nwverse/persona/server/internal/connectorwire"
-	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // nextActorExternal is the evidence.next_actor of a wait on a third party, a system or a date: no owner action.
@@ -23,13 +25,16 @@ const nextActorExternal = "external"
 // fetched by the hub: the supervisor must inspect the linked source before recording it. nil means a legacy park
 // without recorded evidence, not a verified contact. RecordedBy is set by task_review, never trusted from its input.
 type ParkEvidence struct {
-	Kind   string `json:"kind"`
-	Target string `json:"target"`
-	URL    string `json:"url,omitempty"`
-	Wake   string `json:"wake"`
+	Kind   string     `json:"kind"`
+	Watch  *parkWatch `json:"watch,omitempty"`
+	Target string     `json:"target"`
+	URL    string     `json:"url,omitempty"`
+	Wake   string     `json:"wake"`
 	// NextActor is required on admission. Old reviews can have typed evidence without it.
 	NextActor string `json:"next_actor,omitempty"`
-	// InteractionID is an external_event's existing pending owner request, verified against this task's worker.
+	// WatchFallback records a timed recheck whose command watch required approval.
+	WatchFallback assistantwire.WatchFallbackReason `json:"watch_fallback,omitempty"`
+	// InteractionID names an existing pending owner request.
 	InteractionID string                        `json:"interaction_id,omitempty"`
 	Deploy        *parkDeployment               `json:"deploy_contains,omitempty"`
 	PREvent       string                        `json:"pr_event,omitempty"`
@@ -37,6 +42,13 @@ type ParkEvidence struct {
 	Ready         bool                          `json:"ready,omitempty"`
 	RecordedBy    string                        `json:"recorded_by,omitempty"`
 	Reply         *connectorwire.LarkReplyWatch `json:"reply,omitempty"`
+	WakeOn        *schedule.TaskWakeOn          `json:"wake_on,omitempty"`
+	// SupervisorInitiated marks an explicit supervisor park (#33522); automatic parks keep the strict #15578 rule. Transient.
+	SupervisorInitiated bool `json:"-"`
+}
+
+func (e *ParkEvidence) isScheduledRecheck() bool {
+	return e != nil && e.WatchFallback == assistantwire.WatchFallbackApprovalRequired
 }
 
 // ParkContact names an already sent request, not a draft, a proposed reminder or a send whose outcome is unknown.
@@ -54,6 +66,12 @@ func (e *ParkEvidence) clone() *ParkEvidence {
 		return nil
 	}
 	out := *e
+	if e.Watch != nil {
+		w := *e.Watch
+		w.MatchAny = slices.Clone(w.MatchAny)
+		out.Watch = &w
+	}
+	out.WakeOn = e.WakeOn.Clone()
 	if e.Contact != nil {
 		c := *e.Contact
 		out.Contact = &c
@@ -77,7 +95,15 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 	e := input.clone()
 	e.Kind, e.Target, e.URL, e.Wake = strings.TrimSpace(e.Kind), strings.TrimSpace(e.Target), strings.TrimSpace(e.URL), strings.TrimSpace(e.Wake)
 	e.InteractionID = strings.TrimSpace(e.InteractionID)
-	e.RecordedBy = ""
+	e.NextActor = strings.TrimSpace(e.NextActor)
+	e.RecordedBy, e.WatchFallback = "", ""
+	if e.Kind == "external_event" && e.InteractionID != "" && len(e.InteractionID) <= 200 && e.URL == "" &&
+		(e.NextActor == "" || e.NextActor == "owner") && e.PREvent == "" && e.Deploy == nil &&
+		e.Watch == nil && e.WakeOn == nil && e.Reply == nil && e.Contact == nil && !e.Ready &&
+		waitingOn == parkExternalEvent {
+		e.NextActor = "owner"
+		return e, nil
+	}
 	var missing []string
 	text := func(name, value string, limit int) {
 		if value == "" || utf8.RuneCountInString(value) > limit {
@@ -86,13 +112,21 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 	}
 	text("evidence.target (the named person/reviewer or external object)", e.Target, 200)
 	text("evidence.wake (the observable change that ends this wait)", e.Wake, 600)
-	e.NextActor = strings.TrimSpace(e.NextActor)
 	switch e.NextActor {
 	case nextActorExternal:
+	case nextActorInternal:
+		// Only a date wait can be the supervisor's own postponement. Admission turns it into an explicit owner
+		// consent card (park_delay_consent.go); it is not treated as an external dependency.
+		if e.Kind != "date" {
+			missing = append(missing, "evidence.next_actor: internal applies only to a date wait; use external for a third party, a system or an observable event")
+		}
 	case "owner":
 		missing = append(missing, "evidence.next_actor: only the owner can take the next step: use needs_user with why_owner, reason, recommend, options and cost_of_waiting")
 	default:
 		missing = append(missing, "evidence.next_actor (external for a third party, a system or a date that needs no owner action; use needs_user for owner action)")
+	}
+	if e.Watch != nil && e.Kind != "watch" {
+		missing = append(missing, "evidence.watch applies only to watch")
 	}
 	want := ""
 	switch e.Kind {
@@ -106,8 +140,8 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 			text("evidence.contact.channel", c.Channel, 100)
 			text("evidence.contact.sender", c.Sender, 200)
 			text("evidence.contact.request", c.Request, 600)
-			if !parkSourceURL(c.URL) {
-				missing = append(missing, "evidence.contact.url (an http(s) sent-message/receipt link, not a channel homepage)")
+			if !parkwatch.ContactURL(c.URL) {
+				missing = append(missing, "evidence.contact.url (an http(s) or larkx sent-message/receipt link, not a channel homepage)")
 			}
 			if c.Status != "sent" {
 				missing = append(missing, "evidence.contact.status (must be sent, not draft, failed or unknown)")
@@ -121,7 +155,7 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 			if !e.Ready {
 				missing = append(missing, "evidence.ready (the PR/MR is ready for the named reviewer)")
 			}
-			if !parkReviewURL(e.URL) {
+			if !parkwatch.ReviewURL(e.URL) {
 				missing = append(missing, "evidence.url (the ready PR/MR link)")
 			}
 		} else if e.URL != "" || e.Ready {
@@ -129,8 +163,16 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 		}
 	case "external_event":
 		want = parkExternalEvent
-		if e.Deploy == nil && !parkSourceURL(e.URL) {
+		if e.Deploy == nil && !parkwatch.SourceURL(e.URL) {
 			missing = append(missing, "evidence.url (the observable external object)")
+		}
+	case "watch":
+		want = parkExternalEvent
+		if err := readParkWatch(e.Watch); err != nil {
+			missing = append(missing, err.Error())
+		}
+		if e.URL != "" || e.PREvent != "" || e.Deploy != nil || e.Reply != nil || e.WakeOn != nil || e.InteractionID != "" {
+			missing = append(missing, "watch must be the sole external binding")
 		}
 	case "date":
 		want = parkDate
@@ -152,9 +194,21 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 	if e.Reply != nil && (e.Kind != "person_reply" || !parkReplyBinding(e)) {
 		missing = append(missing, "evidence.reply (person_reply only: larkcli source, brand, app_id, account_open_id, person_open_id, chat_id, thread_id and request_message_id matching the sent topic link)")
 	}
+	if e.WakeOn != nil {
+		if e.Kind != "person_reply" && e.Kind != "merge_review" {
+			missing = append(missing, "evidence.wake_on applies to person_reply or merge_review (waiting_on someone_else) only")
+		} else if e.Reply != nil {
+			missing = append(missing, "evidence.wake_on and evidence.reply are mutually exclusive")
+		} else if w, err := schedule.NormalizeWakeOn(e.WakeOn); err != nil {
+			missing = append(missing, err.Error())
+		} else {
+			e.WakeOn = w
+		}
+	}
 	if e.PREvent != "" && (!(e.Kind == parkExternalEvent && externalPREvent(e.PREvent) ||
-		e.Kind == "merge_review" && e.PREvent == prEventMerged) || githubParkPRURL(e.URL) == "") {
-		missing = append(missing, "evidence.pr_event (GitHub PR URL: merged for an exact merge wait; terminal and terminal_or_review for external_event only)")
+		e.Kind == "merge_review" && (e.PREvent == prEventMerged || e.PREvent == prEventTerminalOrReview && schedule.BareMergeRequestURL(e.URL))) ||
+		githubParkPRURL(e.URL) == "" && !schedule.BareMergeRequestURL(e.URL) && (!repository.OtherReviewLink(e.URL) || e.PREvent == prEventTerminalOrReview)) {
+		missing = append(missing, "evidence.pr_event (PR/MR URL: merged or terminal states; terminal_or_review requires GitHub, otherwise use watch)")
 	}
 	if d := e.Deploy; d != nil {
 		d.Commit = strings.ToLower(strings.TrimSpace(d.Commit))
@@ -167,12 +221,13 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 
 // verifyParkInteraction binds a park only to a live request of its own worker. Releasing the worker does not resolve
 // its request; dismissing the link or a failed start does make it ineligible. Projection checks liveness again on every read.
-func (s *Service) verifyParkInteraction(t Todo, e *ParkEvidence) error {
+func (s *Service) verifyParkInteraction(ctx context.Context, t Todo, self string, e *ParkEvidence) error {
 	if e == nil || e.InteractionID == "" {
 		return nil
 	}
 	ix, ok := s.pendingIx(e.InteractionID)
-	if !ok {
+	if !ok || e.NextActor == "owner" && (ix.Delegating || s.directoryHiddenSession(ix.MachineID, ix.SessionID) ||
+		ix.TodoID != "" && string(ix.TodoID) != t.ID) {
 		return fmt.Errorf("evidence.interaction_id %q is not a pending owner request", e.InteractionID)
 	}
 	for _, a := range t.Agents {
@@ -180,16 +235,10 @@ func (s *Service) verifyParkInteraction(t Todo, e *ParkEvidence) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("evidence.interaction_id %q is not a pending owner request of task %s's worker", e.InteractionID, t.ID)
-}
-
-func parkSourceURL(raw string) bool {
-	if len(raw) > 2000 || strings.IndexFunc(raw, unicode.IsSpace) >= 0 {
-		return false
+	if e.NextActor == "owner" && ix.SessionID == self && (self == supervisorOf(t) || self == s.settings(ctx).Main) {
+		return nil
 	}
-	u, err := url.Parse(raw)
-	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" && u.User == nil &&
-		u.Path != "" && u.Path != "/"
+	return fmt.Errorf("evidence.interaction_id %q is not a pending owner request for task %s", e.InteractionID, t.ID)
 }
 
 type parkTarget struct {
@@ -216,7 +265,7 @@ func (s *Service) resolveParkTarget(ctx context.Context, t Todo, e *ParkEvidence
 		// Browsers treat literal backslashes in HTTP paths as separators and keep escaped ones in their segment.
 		path = strings.ReplaceAll(u.RawPath, `\`, "/")
 	}
-	target := parkTarget{segments: parkPathSegments(path), queryID: u.Query().Get("id")}
+	target := parkTarget{segments: schedule.ParkPathSegments(path), queryID: u.Query().Get("id")}
 	refs := parkSessionRefs(t)
 	for i, segment := range target.segments {
 		if segment != "t" || i+3 >= len(target.segments) {
@@ -236,28 +285,6 @@ func (s *Service) resolveParkTarget(ctx context.Context, t Todo, e *ParkEvidence
 	}
 	return target, nil
 }
-
-func parkPathSegments(path string) []string {
-	// The browser normalizes dot segments before the router drops empty segments and decodes escaped slashes.
-	var segments []string
-	for segment := range strings.SplitSeq(strings.TrimPrefix(path, "/"), "/") {
-		decoded, err := url.PathUnescape(segment)
-		if err != nil || !utf8.ValidString(decoded) {
-			decoded = segment // decodeURIComponentSafe in the web router
-		}
-		switch decoded {
-		case ".":
-		case "..":
-			if len(segments) > 0 {
-				segments = segments[:len(segments)-1]
-			}
-		default:
-			segments = append(segments, decoded)
-		}
-	}
-	return slices.DeleteFunc(segments, func(segment string) bool { return segment == "" })
-}
-
 func parkSessionRefs(t Todo) []SessionRef {
 	refs := make([]SessionRef, 0, len(t.Agents))
 	for _, a := range t.Agents {
@@ -268,7 +295,6 @@ func parkSessionRefs(t Todo) []SessionRef {
 	}
 	return refs
 }
-
 func verifyParkTarget(t Todo, target parkTarget) error {
 	if len(target.segments) == 0 {
 		return nil
@@ -308,7 +334,6 @@ func verifyParkTarget(t Todo, target parkTarget) error {
 	}
 	return nil
 }
-
 func verifyParkTab(todoID string, refs []SessionRef, path []string, lists machineSessions) error {
 	machine, space, slot := path[1], path[2], path[3]
 	if !slices.ContainsFunc(refs, func(ref SessionRef) bool { return ref.MachineID == machine }) {
@@ -338,21 +363,6 @@ func verifyParkTab(todoID string, refs []SessionRef, path []string, lists machin
 	}
 	return nil
 }
-
 func parkAgentTargetError(todoID string) error {
-	return fmt.Errorf("parked is refused: evidence.url points to task %s's own Agent conversation. %s", todoID, parkElse)
-}
-
-func parkReviewURL(raw string) bool {
-	if !parkSourceURL(raw) {
-		return false
-	}
-	u, _ := url.Parse(raw)
-	p := strings.Split(strings.Trim(u.Path, "/"), "/")
-	if len(p) < 4 {
-		return false
-	}
-	n, err := strconv.Atoi(p[len(p)-1])
-	return err == nil && n > 0 && (p[len(p)-2] == "pull" ||
-		len(p) >= 5 && p[len(p)-3] == "-" && p[len(p)-2] == "merge_requests")
+	return parkwatch.TargetSelfError(todoID, parkElse)
 }

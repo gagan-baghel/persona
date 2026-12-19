@@ -1,5 +1,7 @@
 import BeautifulUI
 import MarkdownUI
+import PersonaWire
+import PersonaModuleAPI
 import SwiftUI
 
 // Inbox phase 1 (docs/assistant/inbox.md): what an event adds to the inbox's screens — the row's mark and the detail's
@@ -104,6 +106,21 @@ struct InboxEventBlocks: View {
         item.handling?.sessionKey
     }
 
+    /// Feedback shown below the summary when neither `InboxSuggestionCard` nor the open-item instruction row owns it:
+    /// a filed (`isDone`) item surfaces `model.error` ahead of `model.notice` so an `inbox_item_done` / terminal error
+    /// never disappears silently after closing the card or editor.
+    enum FallbackBanner: Equatable, Sendable {
+        case error(String)
+        case notice(String)
+    }
+
+    static func fallbackBanner(for item: InboxItem, error: String?, notice: String?) -> FallbackBanner? {
+        guard item.isDone || item.currentSuggestion == nil else { return nil }
+        if item.isDone, let error, !error.isEmpty { return .error(error) }
+        if let notice, !notice.isEmpty { return .notice(notice) }
+        return nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
             statusAndInstruction
@@ -115,6 +132,7 @@ struct InboxEventBlocks: View {
                 recap
                 suggestionOrNotice
             }
+            InboxTaskLinksView(item: item, compact: compact)
             InboxChainSection(item: item, sourceShown: sourceShown, openItem: openItem, openSource: openSource)
             InboxRelatedSection(item: item, openItem: openItem)
         }
@@ -167,8 +185,19 @@ struct InboxEventBlocks: View {
         if !item.isDone, let s = item.currentSuggestion {
             InboxSuggestionCard(item: item, suggestion: s, model: model, edit: edit)
                 .id(s.version)
-        } else if let notice = model.notice {
-            Label(notice, systemImage: Theme.Icon.info).font(Theme.Font.captionMedium).foregroundStyle(Theme.caution).lineLimit(1)
+        } else if let banner = Self.fallbackBanner(for: item, error: model.error, notice: model.notice) {
+            switch banner {
+            case .error(let error):
+                Label(error, systemImage: Theme.Icon.error)
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(Theme.danger)
+                    .accessibilityIdentifier("inbox.suggestion.error")
+            case .notice(let notice):
+                Label(notice, systemImage: Theme.Icon.info)
+                    .font(Theme.Font.captionMedium)
+                    .foregroundStyle(Theme.caution)
+                    .lineLimit(1)
+            }
         }
     }
 
@@ -404,6 +433,16 @@ struct InboxSuggestionCard: View {
     @State private var todoDay: Date?
     @State private var todoAllDay: Bool
     @State private var todoTime: Date
+    @State private var senderState = OutboundSenderSelectionState()
+
+    private var eligibleSenders: Bool {
+        suggestion.kind == "reply" && !suggestion.isHandback && (suggestion.changes ?? []).isEmpty
+            && OutboundSenderRules.isEligibleInboxItem(item)
+    }
+
+    private var senderTaskKey: String {
+        "\(item.key)|\(suggestion.version)|\(eligibleSenders)|\(OutboundSendersCache.shared.revision)"
+    }
 
     init(item: InboxItem, suggestion: InboxItem.Suggestion, model: InboxSuggestionModel, edit: @escaping () -> Void) {
         self.item = item
@@ -425,7 +464,7 @@ struct InboxSuggestionCard: View {
                     .font(Theme.Font.labelStrong).foregroundStyle(Theme.ai).lineLimit(1)
                 Spacer(minLength: 0)
                 if let at = s.at {
-                    Text(LarkTime.short(at)).font(Theme.Font.caption).foregroundStyle(.secondary).fixedSize()
+                    Text(WhenText.text(of: at)).font(Theme.Font.caption).foregroundStyle(.secondary).fixedSize()
                 }
             }
             if let notice = model.notice {
@@ -449,6 +488,11 @@ struct InboxSuggestionCard: View {
                 Label(DocChangeText.line(c, in: item.doc), systemImage: Theme.Icon.inProgress)
                     .font(Theme.Font.captionMedium).foregroundStyle(.secondary).lineLimit(1)
             }
+            if eligibleSenders {
+                OutboundSenderPickerView(selection: senderState, style: .card, forApproval: false, busy: model.busy != nil) {
+                    senderState.select($0)
+                }
+            }
             if let error = model.error {
                 Label(error, systemImage: Theme.Icon.error).font(Theme.Font.caption).foregroundStyle(Theme.danger)
             }
@@ -457,6 +501,27 @@ struct InboxSuggestionCard: View {
         .padding(Theme.Space.m)
         .modifier(DraftSurface())
         .accessibilityIdentifier("inbox.suggestion")
+        .task(id: senderTaskKey) {
+            await loadSenders()
+        }
+    }
+
+    private func loadSenders() async {
+        let scope = "\(item.key)#\(suggestion.version)"
+        guard eligibleSenders else {
+            senderState.update(scopeKey: scope, options: [], defaultSender: nil, loading: false)
+            return
+        }
+        let api = AppModel.shared.api?.manager(AppModel.shared.itemManager(item.manager))
+        if let hit = OutboundSenderLoader.cachedInbox(api: api, itemID: item.id, version: suggestion.version) {
+            senderState.update(scopeKey: scope, options: hit.options, defaultSender: hit.defaultSender, loading: false)
+            return
+        }
+        let keep = senderState.scopeKey == scope
+        senderState.update(scopeKey: scope, options: keep ? senderState.options : [], defaultSender: keep ? senderState.defaultSender : nil, loading: true)
+        let response = await OutboundSenderLoader.fetchInbox(api: api, itemID: item.id, version: suggestion.version)
+        guard !Task.isCancelled else { return }
+        senderState.update(scopeKey: scope, options: response.options, defaultSender: response.defaultSender, loading: false)
     }
 
     /// Side by side, the main one last at the trailing edge (as the draft card had them); where that does not fit (the
@@ -491,9 +556,11 @@ struct InboxSuggestionCard: View {
                     let due = InboxDue.string(day: todoDay, allDay: todoAllDay, time: todoTime)
                     Task { await model.confirm(s, text: todoTitle, due: due) }
                 } else {
-                    Task { await model.confirm(s) }
+                    let selected = eligibleSenders ? senderState.effectiveSelected : nil
+                    Task { await model.confirm(s, selectedSender: selected) }
                 }
             }
+            .disabled(eligibleSenders && !senderState.canSend)
             .accessibilityIdentifier("inbox.suggestion.confirm")
         }
     }
@@ -535,7 +602,17 @@ struct InboxSuggestionEditor: View {
     var model: InboxSuggestionModel
     @State private var text: String
     @State private var words = ""
+    @State private var senderState = OutboundSenderSelectionState()
     @FocusState private var editing: Bool
+
+    private var eligibleSenders: Bool {
+        suggestion.kind == "reply" && !suggestion.isHandback && (suggestion.changes ?? []).isEmpty
+            && OutboundSenderRules.isEligibleInboxItem(item)
+    }
+
+    private var senderTaskKey: String {
+        "\(item.key)|\(suggestion.version)|\(eligibleSenders)|\(OutboundSendersCache.shared.revision)"
+    }
 
     init(item: InboxItem, suggestion: InboxItem.Suggestion, model: InboxSuggestionModel) {
         self.item = item
@@ -559,6 +636,13 @@ struct InboxSuggestionEditor: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, Theme.Space.l)
                         .padding(.vertical, Theme.Space.m)
+                }
+                if eligibleSenders {
+                    OutboundSenderPickerView(selection: senderState, style: .card, forApproval: false, busy: model.busy != nil) {
+                        senderState.select($0)
+                    }
+                    .padding(.horizontal, Theme.Space.l)
+                    .padding(.top, Theme.Space.s)
                 }
                 TextEditor(text: $text)
                     .focused($editing)
@@ -600,14 +684,36 @@ struct InboxSuggestionEditor: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
                         let changed = text
-                        Task { if await model.confirm(suggestion, text: changed).map(Self.closes) == true { dismiss() } }
+                        let selected = eligibleSenders ? senderState.effectiveSelected : nil
+                        Task { if await model.confirm(suggestion, text: changed, selectedSender: selected).map(Self.closes) == true { dismiss() } }
                     } label: { Text(confirmTitle).lineLimit(1) }
-                    .disabled(model.busy != nil || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(model.busy != nil || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (eligibleSenders && !senderState.canSend))
                     .accessibilityIdentifier("inbox.suggestion.editConfirm")
                 }
             }
+            .task(id: senderTaskKey) {
+                await loadSenders()
+            }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private func loadSenders() async {
+        let scope = "\(item.key)#\(suggestion.version)"
+        guard eligibleSenders else {
+            senderState.update(scopeKey: scope, options: [], defaultSender: nil, loading: false)
+            return
+        }
+        let api = AppModel.shared.api?.manager(AppModel.shared.itemManager(item.manager))
+        if let hit = OutboundSenderLoader.cachedInbox(api: api, itemID: item.id, version: suggestion.version) {
+            senderState.update(scopeKey: scope, options: hit.options, defaultSender: hit.defaultSender, loading: false)
+            return
+        }
+        let keep = senderState.scopeKey == scope
+        senderState.update(scopeKey: scope, options: keep ? senderState.options : [], defaultSender: keep ? senderState.defaultSender : nil, loading: true)
+        let response = await OutboundSenderLoader.fetchInbox(api: api, itemID: item.id, version: suggestion.version)
+        guard !Task.isCancelled else { return }
+        senderState.update(scopeKey: scope, options: response.options, defaultSender: response.defaultSender, loading: false)
     }
 
     private func instruct() {
@@ -616,10 +722,14 @@ struct InboxSuggestionEditor: View {
     }
 
     /// Done, or the suggestion moved on (the card says 「建议已更新」 and shows the new one): the editor closes. A failure
-    /// keeps it open with the words, to try again.
-    private static func closes(_ o: InboxSuggestionOutcome) -> Bool {
-        if case .failed = o { return false }
-        return true
+    /// keeps it open with the words, to try again, unless the hub's item already cleared the suggestion or filed it.
+    internal static func closes(_ o: InboxSuggestionOutcome) -> Bool {
+        switch o {
+        case .done, .stale: return true
+        case .failed(_, let item):
+            guard let item else { return false }
+            return item.isDone || item.currentSuggestion == nil
+        }
     }
 }
 
@@ -695,13 +805,10 @@ struct InboxChainSection: View {
                     InboxBlockTitle(title: String(localized: "Timeline [Inbox Event Views 49991a]"))
                     Spacer(minLength: 0)
                     if count > 3 {
-                        Button(all ? String(localized: "Collapse") : String(localized: "Show all (\(count))")) {
+                        // Show All N / Show Less, N the timeline's whole length (3.10.1 `.all`, #23900).
+                        DisclosureButton(kind: .all(count), open: all, identifier: "inbox.chain.all") {
                             withAnimation(Theme.Motion.layout) { all.toggle() }
                         }
-                        .font(Theme.Font.captionMedium)
-                        .lineLimit(1)
-                        .buttonStyle(.borderless)
-                        .accessibilityIdentifier("inbox.chain.all")
                     }
                 }
                 ForEach(InboxEventText.chainRows(chain, expanded: all)) { e in
@@ -737,7 +844,8 @@ struct InboxChainSection: View {
                 // An entry that goes somewhere and has messages too: they open here with the chevron.
                 if target.navigates && unfolds(e) {
                     Button { toggle(e) } label: {
-                        ThemedIcon(open ? Theme.Icon.collapse : Theme.Icon.expand)
+                        // The entry's › opens where it goes: its fold is the in-place ⌄ / ⌃ (3.10.1).
+                        DisclosureChevron(open: open, style: .besideNavigation)
                             .font(Theme.Font.labelHeavy).foregroundStyle(.secondary)
                             .scaledFrame(width: Theme.Size.tapTarget, alignment: .trailing)
                             .contentShape(.rect)
@@ -776,7 +884,7 @@ struct InboxChainSection: View {
             }
             switch target {
             case .inline:
-                ThemedIcon(open ? Theme.Icon.collapse : Theme.Icon.expand).font(Theme.Font.labelHeavy).foregroundStyle(.tertiary)
+                DisclosureChevron(open: open).font(Theme.Font.labelHeavy).foregroundStyle(Theme.accent)
             case .nothing:
                 EmptyView()
             default:
@@ -834,7 +942,13 @@ struct InboxChainSection: View {
                 label() // not in the inbox any more
             }
         case .todo(let id):
-            Button { todo = TodoDetailRoute(id: id) } label: { label() }.buttonStyle(.plain)
+            Button {
+                // To-dos split (#24893): on its own side of the To-dos place, else its detail over the Inbox
+                #if os(iOS)
+                if TodosSplit.openTodo(id) { return }
+                #endif
+                todo = TodoDetailRoute(id: id)
+            } label: { label() }.buttonStyle(.plain)
                 .accessibilityIdentifier("inbox.chain.todo")
         case .inline:
             Button { toggle(e) } label: { label() }.buttonStyle(.plain)
@@ -941,7 +1055,7 @@ struct InboxRelatedSection: View {
     static func session(_ key: SessionKey, manager: Bool, owner: String?, model: AppModel, push: ((InboxChatRoute) -> Void)? = nil) {
         if let push {
             push(InboxChatRoute(key: model.inHub(key), manager: owner))
-        } else if manager && model.session(key) == nil {
+        } else if manager {
             model.openAssistantConversation(model.inHub(key), manager: owner)
         } else {
             model.open(key)
@@ -1000,10 +1114,10 @@ struct InboxSourcePage: View {
     @Environment(AppModel.self) private var model
     @State private var slot: InboxItemSlotModel
 
-    init(route: InboxSourceRoute, accounts: [MailAccount]) {
+    init(route: InboxSourceRoute, accounts: [MailAccount], app: AppModel) {
         self.route = route
         self.accounts = accounts
-        _slot = State(initialValue: InboxItemSlotModel(item: route.item))
+        _slot = State(initialValue: InboxItemSlotModel(item: route.item, app: app))
     }
 
     private var item: InboxItem { route.item }
@@ -1014,6 +1128,7 @@ struct InboxSourcePage: View {
             switch selection {
             case .chat(let conversation):
                 LarkChatView(conversation: conversation, manager: model.linkManager(item.manager))
+                    .environment(\.inboxQuotePlacement, SecondaryLayout<InboxDetailPlacement>(model.hub).choice(.replyQuote))
             case .slot(let plain):
                 InboxItemSlotContent(item: item, slot: slot) { content(plain) }
             }
@@ -1060,14 +1175,19 @@ struct InboxEventPage: View {
     var item: InboxItem
     var accounts: [MailAccount]
     var draft: () -> Void
+    var showsSource: Bool
+    var showsHandOff: Bool
     @State private var suggestion: InboxSuggestionModel
     @State private var editing = false
     @State private var line: InboxTree?
 
-    init(item: InboxItem, accounts: [MailAccount], draft: @escaping () -> Void) {
+    init(item: InboxItem, accounts: [MailAccount], draft: @escaping () -> Void,
+         showsSource: Bool = true, showsHandOff: Bool = true) {
         self.item = item
         self.accounts = accounts
         self.draft = draft
+        self.showsSource = showsSource
+        self.showsHandOff = showsHandOff
         _suggestion = State(initialValue: InboxSuggestionModel.live(item.id, manager: item.manager))
     }
 
@@ -1087,7 +1207,8 @@ struct InboxEventPage: View {
         .textLookupSurface("inbox") // its words look up on a tap (#10977)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             InboxHandOffBar(item: item, draft: canDraft ? draft : nil,
-                            draftTitle: item.agentDraft == nil ? nil : String(localized: "View Draft"))
+                            draftTitle: item.agentDraft == nil ? nil : String(localized: "View Draft"),
+                            showsHandOff: showsHandOff)
         }
         .themedPage()
         .inboxLine(item, tree: $line)
@@ -1110,12 +1231,17 @@ struct InboxEventPage: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .accessibilityIdentifier("inbox.detail.meta")
-            Spacer(minLength: 0)
-            NavigationLink(value: InboxSourceRoute(item: item, position: nil, uid: nil)) {
-                Label("View original", systemImage: Theme.Icon.openDocument).font(Theme.Font.captionMedium).lineLimit(1).fixedSize()
+            if let threadChip = InboxTaskProgressPresentation.threadStateChip(for: item.connector?.parsedThreadState) {
+                Chip(text: threadChip.text, look: threadChip.look, compact: true)
             }
-            .buttonStyle(.borderless)
-            .accessibilityIdentifier("inbox.viewSource")
+            Spacer(minLength: 0)
+            if showsSource {
+                NavigationLink(value: InboxSourceRoute(item: item, position: nil, uid: nil)) {
+                    Label("View original", systemImage: Theme.Icon.openDocument).font(Theme.Font.captionMedium).lineLimit(1).fixedSize()
+                }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("inbox.viewSource")
+            }
         }
     }
 

@@ -2,12 +2,16 @@ package extmgr
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botport"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/larksyncwire"
 )
 
@@ -40,6 +44,10 @@ func (a larkSyncHost) OpenSecret(sealed string) (string, error) { return a.h.ope
 
 func (a larkSyncHost) PrimaryApp(ctx context.Context) (appID, secret, domain string) {
 	return a.h.botAppCredentials(ctx)
+}
+
+func (a larkSyncHost) PrimaryTokens(ctx context.Context) larksyncwire.TokenSource {
+	return a.h.botAppTokens(ctx)
 }
 
 func (a larkSyncHost) Registrar() botport.SyncRegistrar {
@@ -123,4 +131,47 @@ func (h *Manager) larkSyncPrimaryTier(ctx context.Context) string {
 		return svc.PrimaryTier(ctx)
 	}
 	return larksyncwire.TierDocs
+}
+
+func (a larkSyncHost) UpdateSettingWithPushes(ctx context.Context, key string, at time.Time, edit func(json.RawMessage) (json.RawMessage, []assistantwire.Notification, error)) error {
+	if store, ok := a.h.store.(sourceSyncNoticeStore); ok {
+		return store.UpdateSettingWithPushes(ctx, key, at, edit)
+	}
+	return nil
+}
+
+// BodylessKBItems reads link-only document and meeting stubs recorded in the knowledge base by other connectors so
+// Lark sync (including docs_standard bindings) can backfill their content through links_queue. Returns nil without
+// failing the sync run when the knowledge base is disabled or offline.
+func (a larkSyncHost) BodylessKBItems(ctx context.Context, excludeSource string, limit int) ([]kbwire.Item, error) {
+	if a.h == nil || a.h.kbOff() {
+		return nil, nil
+	}
+	var res assistantwire.KBBodylessItemsResult
+	err := a.h.kbAsk(ctx, assistantwire.MethodKBBodylessItems, assistantwire.KBBodylessItemsParams{
+		Kinds:         []assistantwire.KBEntityKind{"docs", "meetings"},
+		ExcludeSource: excludeSource,
+		Limit:         limit,
+	}, &res)
+	if err != nil {
+		if kbOffline(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	out := make([]kbwire.Item, 0, len(res.Items))
+	for _, row := range res.Items {
+		var at time.Time
+		if row.At != "" {
+			at, _ = time.Parse(time.RFC3339, row.At)
+		}
+		out = append(out, kbwire.Item{
+			Kind:   row.Kind.String(),
+			ID:     row.ID.String(),
+			Source: row.Source,
+			URL:    row.URL,
+			At:     at,
+		})
+	}
+	return out, nil
 }

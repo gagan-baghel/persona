@@ -1,0 +1,12 @@
+{
+  "opening": "{name} を開いています…",
+  "opening_generic": "ファイルを開いています…",
+  "download_started": "ダウンロードを開始しました",
+  "download_hint": "ダウンロードが自動で始まらない場合は、下のボタンからやり直してください。",
+  "download_again": "もう一度ダウンロード",
+  "open_in_app": "Persona で開く",
+  "invalid_link": "このファイルリンクは無効です。",
+  "open_failed": "ファイルを開けませんでした：{error}",
+  "retry": "再試行",
+  "back_home": "Persona に戻る"
+}

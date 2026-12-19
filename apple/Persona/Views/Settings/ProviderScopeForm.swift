@@ -6,7 +6,7 @@ import Foundation
 /// summaries the rows show. Mirrors the web's `lib/provider-scope.ts`.
 nonisolated struct ProviderScopeForm: Equatable, Sendable {
     nonisolated enum Share: String, CaseIterable, Identifiable, Sendable {
-        /// Every confirmed personal computer; work computers only when added (`work`).
+        /// Every confirmed computer.
         case all
         /// Only the computers in `machines`.
         case selected
@@ -43,8 +43,6 @@ nonisolated struct ProviderScopeForm: Equatable, Sendable {
     var share: Share = .all
     /// With `selected`: the computers it runs on.
     var machines: [String] = []
-    /// With `all`: the work computers added to it.
-    var work: [String] = []
     var delivery: Delivery = .onDemand
     /// nil: not chosen, so a new provider follows the hub's default (`ownService(assign:kind:)`).
     var ownService: OwnService? = nil
@@ -64,7 +62,6 @@ nonisolated struct ProviderScopeForm: Equatable, Sendable {
         self.share = share
         let ids = v.scopeMachines ?? []
         machines = share == .selected ? ids : []
-        work = share == .all ? ids : []
         delivery = Delivery(rawValue: v.delivery ?? "") ?? .onDemand
         ownService = OwnService(rawValue: v.ownService ?? "") ?? .skip
         keyRefs = (v.machineKeyReferences ?? [:]).mapValues { _ in true }
@@ -77,18 +74,9 @@ nonisolated struct ProviderScopeForm: Equatable, Sendable {
     }
 
     /// The ids `scope_machines` carries for the share chosen.
-    var scopeMachines: [String] {
-        switch share {
-        case .selected: machines
-        case .all: work
-        case .none: []
-        }
-    }
+    var scopeMachines: [String] { share == .selected ? machines : [] }
 
     // MARK: Computers
-
-    /// A work computer, when the hub's machine list says so; hubs that only mark pending ones make none.
-    static func isWork(_ m: Machine) -> Bool { m.trust == "work" }
 
     /// The computers Selected Computers offers: confirmed ones, plus whatever is already chosen (kept to untick).
     static func choosable(_ all: [Machine], chosen: [String]) -> [String] {
@@ -97,22 +85,12 @@ nonisolated struct ProviderScopeForm: Equatable, Sendable {
         return out
     }
 
-    /// The work computers All Computers can add: the known ones, plus those already added.
-    static func addableWork(_ all: [Machine], added: [String]) -> [String] {
-        var out = all.filter { isWork($0) && !$0.isPending }.map(\.id)
-        for id in added where !out.contains(id) { out.append(id) }
-        return out
-    }
-
     /// The computers that may get the provider, whose own key can be set: none for Hub Only.
     func keyMachines(_ all: [Machine]) -> [String] {
         switch share {
         case .none: return []
         case .selected: return machines
-        case .all:
-            var out = all.filter { !$0.isPending && !Self.isWork($0) }.map(\.id)
-            for id in work where !out.contains(id) { out.append(id) }
-            return out
+        case .all: return all.filter { !$0.isPending }.map(\.id)
         }
     }
 
@@ -131,13 +109,9 @@ nonisolated struct ProviderScopeForm: Equatable, Sendable {
         share == .selected && machines.isEmpty ? String(localized: "Choose at least one computer.") : nil
     }
 
-    /// Ticks or unticks a computer of Selected Computers (`work`: of the work computers added to All Computers).
-    mutating func toggle(_ id: String, work isWork: Bool = false) {
-        if isWork {
-            if work.contains(id) { work.removeAll { $0 == id } } else { work.append(id) }
-        } else {
-            if machines.contains(id) { machines.removeAll { $0 == id } } else { machines.append(id) }
-        }
+    /// Ticks or unticks a computer of Selected Computers.
+    mutating func toggle(_ id: String) {
+        if machines.contains(id) { machines.removeAll { $0 == id } } else { machines.append(id) }
     }
 
     // MARK: What a save sends
@@ -164,7 +138,7 @@ nonisolated struct ProviderScopeForm: Equatable, Sendable {
             let shareChanged = share.rawValue != oldShare
             let oldIDs = old.scopeMachines ?? []
             if shareChanged { f.share = share.rawValue }
-            if shareChanged || ids.count != oldIDs.count || Set(ids) != Set(oldIDs) { f.scopeMachines = ids }
+            if shareChanged || (share == .selected && (ids.count != oldIDs.count || Set(ids) != Set(oldIDs))) { f.scopeMachines = ids }
             if delivery.rawValue != (old.delivery ?? Delivery.onDemand.rawValue) { f.delivery = delivery.rawValue }
             if own.rawValue != (old.ownService ?? OwnService.skip.rawValue) { f.ownService = own.rawValue }
         } else {
@@ -205,21 +179,20 @@ nonisolated struct ProviderScopeForm: Equatable, Sendable {
         kind != "api" && ["", "claude", "codex"].contains(agent ?? "")
     }
 
-    /// Where it runs, in a few words: 「Only agentbox」, 「All computers + 1 work computer」, 「Hub only」.
-    static func whereText(share: String?, machines ids: [String], legacy: Bool, name: (String) -> String) -> String {
+    /// Where it runs, in a few words: 「Only agentbox」, 「All computers」, 「Hub only」.
+    static func whereText(share: String?, machines ids: [String], name: (String) -> String) -> String {
         if share == Share.none.rawValue { return String(localized: "Hub only") }
-        if legacy { return String(localized: "All computers, work ones included") }
         if share == Share.selected.rawValue {
             guard !ids.isEmpty else { return String(localized: "No computers chosen") }
             return String(localized: "Only \(ListFormatter.localizedString(byJoining: ids.map(name))) [Provider Scope Form]")
         }
-        return ids.isEmpty ? String(localized: "All computers") : String(localized: "All computers + \(ids.count) work computers")
+        return String(localized: "All computers")
     }
 
     /// One line for the detail page: where, how the key travels, and (for Claude Code and Codex) whether it also runs
     /// where the harness is signed in. 「Only agentbox · On demand · Skips signed-in computers」.
     static func summary(_ v: LauncherView, name: (String) -> String) -> String {
-        let place = whereText(share: v.share, machines: v.scopeMachines ?? [], legacy: v.legacyScope == true, name: name)
+        let place = whereText(share: v.share, machines: v.scopeMachines ?? [], name: name)
         guard v.share != Share.none.rawValue else { return place }
         var parts = [place, v.delivery == Delivery.push.rawValue ? String(localized: "Copy on each") : String(localized: "On demand")]
         if ownServiceDetected(kind: v.kind, agent: v.agent) {
@@ -229,8 +202,8 @@ nonisolated struct ProviderScopeForm: Equatable, Sendable {
     }
 
     /// The Computers row's value in the editors: where it runs.
-    func rowSummary(legacy: Bool, name: (String) -> String) -> String {
-        Self.whereText(share: share.rawValue, machines: scopeMachines, legacy: legacy, name: name)
+    func rowSummary(name: (String) -> String) -> String {
+        Self.whereText(share: share.rawValue, machines: scopeMachines, name: name)
     }
 
     // MARK: Harness groups

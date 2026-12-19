@@ -1,0 +1,96 @@
+{
+  "string": [
+    {
+      "name": "web_publish_new_version",
+      "value": "上传新版本"
+    },
+    {
+      "name": "web_publish_same_link",
+      "value": "发布后，原链接将展示新版本。"
+    },
+    {
+      "name": "web_publish_review_version",
+      "value": "检查新版本"
+    },
+    {
+      "name": "web_publish_publish_version",
+      "value": "发布新版本"
+    },
+    {
+      "name": "web_publish_updated",
+      "value": "新版本已发布，链接不变。"
+    },
+    {
+      "name": "web_publish_life_keep",
+      "value": "保留当前有效期"
+    },
+    {
+      "name": "web_publish_keep_detail",
+      "value": "有效期不变（{expiry}）。"
+    },
+    {
+      "name": "web_publish_change_detail",
+      "value": "有效期将从「{expiry}」改为「{duration}」。"
+    },
+    {
+      "name": "web_publish_not_active",
+      "value": "页面已下线或过期，请重新发布后再上传或恢复版本。"
+    },
+    {
+      "name": "web_publish_file",
+      "value": "HTML 或 ZIP 文件"
+    },
+    {
+      "name": "web_publish_paste",
+      "value": "粘贴 HTML"
+    },
+    {
+      "name": "web_publish_html_hint",
+      "value": "在此粘贴页面 HTML"
+    },
+    {
+      "name": "web_publish_review_html",
+      "value": "检查草稿"
+    },
+    {
+      "name": "web_publish_open_preview",
+      "value": "打开完整预览"
+    },
+    {
+      "name": "web_publish_preview_failed",
+      "value": "暂时无法预览，仍可发布这份草稿。"
+    },
+    {
+      "name": "web_publish_version_owner",
+      "value": "所有者发布"
+    },
+    {
+      "name": "web_publish_version_restored",
+      "value": "从历史版本恢复"
+    },
+    {
+      "name": "web_publish_current",
+      "value": "当前版本"
+    },
+    {
+      "name": "web_publish_restore_title",
+      "value": "恢复版本 {version}？"
+    },
+    {
+      "name": "web_publish_restore_detail",
+      "value": "将在原链接为「{name}」创建一个新版本。"
+    },
+    {
+      "name": "web_publish_too_large",
+      "value": "页面过大，请选择更小的文件或减少粘贴的 HTML 内容。"
+    },
+    {
+      "name": "web_publish_unconfirmed",
+      "value": "无法确认更新结果，请先检查已发布网页和草稿再重试。"
+    },
+    {
+      "name": "web_publish_file_meta",
+      "value": "{count} 个文件 · {size}"
+    }
+  ]
+}

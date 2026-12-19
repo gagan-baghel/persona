@@ -2,6 +2,8 @@ package connectorwire
 
 import (
 	"time"
+
+	"github.com/nwverse/persona/server/internal/kbwire"
 )
 
 // Post is one public post of a feed (a company's internal social feed, say) as a connector hands it over.
@@ -69,3 +71,22 @@ const (
 	PostTextMost     = 64 << 10 // bytes of a post's or a comment's text
 	PendingPostsMost = 500
 )
+
+// ItemsPerPut is the most items one connector.items.put call may carry, aligned with PostsPerPut.
+const ItemsPerPut = 200
+
+// ItemsPutParams is connector.items.put's program→hub params as the hub decodes them (the contribution arrives
+// under the plugin protocol envelope and is not part of this struct): the connector's documents, meetings and
+// events in the same shape as kbwire.Item, which connector.items.list returns.
+type ItemsPutParams struct {
+	Items []kbwire.Item `json:"items"`
+}
+
+// ItemsPutResult is connector.items.put's durable acknowledgment: the counts of the shared knowledge-base
+// ingestion core (kb.Engine's item ingestion). A connector advances its own backfill cursor only after the call
+// returns without error; retries are idempotent by (kind, id).
+type ItemsPutResult struct {
+	Written int `json:"written"` // new items stored
+	Updated int `json:"updated"` // existing items changed and rewritten
+	Skipped int `json:"skipped"` // items not written (idempotent unchanged, gates, ownership, stale revision)
+}

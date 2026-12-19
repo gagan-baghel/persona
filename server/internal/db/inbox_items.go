@@ -14,10 +14,16 @@ const putInboxItemSQL = `INSERT INTO inbox_items (id, data, updated_at, done_at)
 	ON CONFLICT (id) DO UPDATE SET data = $2, updated_at = $3, done_at = $4`
 
 // PutInboxItem stores one inbox item (the manager's inbox, assistant/inbox.go, owns the JSON). data is stored as json,
-// the bytes as written (0471: every reader unmarshals them). It must still be valid JSON with no \u0000 in a string, as
-// jsonb required: Postgres computes the source column from it, and that refuses the write.
+// the bytes as written (0471: every reader unmarshals them). NUL bytes and \u0000 / \U0000 escapes in JSON string
+// values are stripped before writing (preserving literal \\u0000 and normal fields) because Postgres computes the
+// source column from data and rejects U+0000 with SQLSTATE 22P05. Invalid JSON and NUL in object keys are still
+// rejected (ErrSettingJSONBNULKey).
 func (d *DB) PutInboxItem(ctx context.Context, id string, data []byte, updatedAt time.Time, doneAt *time.Time) error {
-	_, err := d.pool.Exec(ctx, putInboxItemSQL, id, data, updatedAt, doneAt)
+	data, err := sanitizeSettingJSONB("inbox_items "+id, data)
+	if err != nil {
+		return err
+	}
+	_, err = d.pool.Exec(ctx, putInboxItemSQL, id, data, updatedAt, doneAt)
 	return err
 }
 
@@ -40,10 +46,16 @@ func (d *DB) PutInboxItems(ctx context.Context, rows []InboxRow) error {
 }
 
 // WriteInboxItems lets the Inbox commit source receipts in the same transaction as its rows.
+// Each row's JSON string values are sanitized of NUL bytes and \u0000 / \U0000 escapes before queueing;
+// object keys containing NUL fail closed with ErrSettingJSONBNULKey and abort the transaction.
 func WriteInboxItems(ctx context.Context, tx pgx.Tx, rows []InboxRow) error {
 	var batch pgx.Batch
 	for _, row := range rows {
-		batch.Queue(putInboxItemSQL, row.ID, row.Data, row.UpdatedAt, row.DoneAt)
+		data, err := sanitizeSettingJSONB("inbox_items "+row.ID, row.Data)
+		if err != nil {
+			return err
+		}
+		batch.Queue(putInboxItemSQL, row.ID, data, row.UpdatedAt, row.DoneAt)
 	}
 	return tx.SendBatch(ctx, &batch).Close()
 }
@@ -126,6 +138,21 @@ func (d *DB) StoredInboxSources(ctx context.Context) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+// InboxSourceLabel is a label attached to a retained Inbox source.
+type InboxSourceLabel struct {
+	Source string
+	Label  string
+}
+
+func (d *DB) StoredInboxSourceLabels(ctx context.Context) ([]InboxSourceLabel, error) {
+	rows, err := d.pool.Query(ctx, `SELECT DISTINCT source, data->>'source_label' FROM inbox_items
+		WHERE (data->>'source_label') <> '' AND source IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[InboxSourceLabel])
+}
+
 // DoneInboxItemsByID returns the done items stored under ids (the history, whether the manager holds them or not); an
 // id with no row, or an open one, has none.
 func (d *DB) DoneInboxItemsByID(ctx context.Context, ids []string) ([][]byte, error) {
@@ -145,6 +172,16 @@ type InboxDoneQuery struct {
 	Limit    int
 	// Connectors includes the connectors' items (an item with a connector block, GitHub's…).
 	Connectors bool
+	InboxSourceFilter
+}
+
+type InboxSourceFilter struct {
+	Source      string
+	SourceLabel string
+}
+
+func (f InboxSourceFilter) Matches(source, label string) bool {
+	return (f.Source == "" || f.Source == source) && (f.SourceLabel == "" || f.SourceLabel == label)
 }
 
 // The done items, newest first. The order and the cursor are (done_at, id), not done_at alone: a bulk action files
@@ -154,9 +191,11 @@ type InboxDoneQuery struct {
 const (
 	doneInboxItemsSQL = `SELECT id, data, updated_at, done_at FROM inbox_items
 	WHERE done_at IS NOT NULL AND ($1 OR json_typeof(data->'connector') IS DISTINCT FROM 'object')
+	AND ($3 = '' OR source = $3) AND ($4 = '' OR ((data->>'source_label') <> '' AND data->>'source_label' = $4))
 	ORDER BY done_at DESC, id DESC LIMIT $2`
 	doneInboxItemsBeforeSQL = `SELECT id, data, updated_at, done_at FROM inbox_items
 	WHERE (done_at, id) < ($3, $4) AND ($1 OR json_typeof(data->'connector') IS DISTINCT FROM 'object')
+	AND ($5 = '' OR source = $5) AND ($6 = '' OR ((data->>'source_label') <> '' AND data->>'source_label' = $6))
 	ORDER BY done_at DESC, id DESC LIMIT $2`
 )
 
@@ -192,9 +231,9 @@ func (d *DB) DoneInboxItems(ctx context.Context, q InboxDoneQuery) ([]InboxRow, 
 	var rows pgx.Rows
 	var err error
 	if q.Before.IsZero() {
-		rows, err = d.pool.Query(ctx, doneInboxItemsSQL, q.Connectors, q.Limit)
+		rows, err = d.pool.Query(ctx, doneInboxItemsSQL, q.Connectors, q.Limit, q.Source, q.SourceLabel)
 	} else {
-		rows, err = d.pool.Query(ctx, doneInboxItemsBeforeSQL, q.Connectors, q.Limit, q.Before, q.BeforeID)
+		rows, err = d.pool.Query(ctx, doneInboxItemsBeforeSQL, q.Connectors, q.Limit, q.Before, q.BeforeID, q.Source, q.SourceLabel)
 	}
 	if err != nil {
 		return nil, err

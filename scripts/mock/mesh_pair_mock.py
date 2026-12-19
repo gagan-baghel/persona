@@ -7,8 +7,9 @@
     and GET /api/v1/health stays unchanged (no "center" object). Also bypasses /mock/down for forwarded member requests
     marked with X-Mock-Via-Member: 1 so tests can model direct-client blockage while center-member relay stays up.
 - MOCK_MESH_FORWARD=<http://host:port>
-    When set on a member mock, forwards non-health /api/* HTTP requests and /api/v1/ws upgrades to the center with
-    X-Mock-Via-Member: 1 while leaving /api/v1/health and /mock/* local to the member.
+    When set on a member mock, forwards non-health /api/* HTTP requests (GET, POST, PUT, DELETE and PATCH, as a real
+    member hub forwards every request) and /api/v1/ws upgrades to the center with X-Mock-Via-Member: 1 while leaving
+    /api/v1/health and /mock/* local to the member.
 """
 import http.client
 import os
@@ -19,8 +20,8 @@ from urllib.parse import urlparse
 HELP = (
     "MOCK_MESH_CENTER=<hub_id>  Mesh center hub_id (#19592): members report center.hub_id on /api/v1/health; "
     "center sets center:true in hello.mesh and allows X-Mock-Via-Member forwarded traffic during /mock/down",
-    "MOCK_MESH_FORWARD=<http://host:port>  Member mock forwards non-health /api/* HTTP and /api/v1/ws to the center "
-    "with X-Mock-Via-Member: 1 (#19592)",
+    "MOCK_MESH_FORWARD=<http://host:port>  Member mock forwards non-health /api/* HTTP (every method) and /api/v1/ws "
+    "to the center with X-Mock-Via-Member: 1 (#19592)",
 )
 
 HOP_HEADERS = {
@@ -210,7 +211,6 @@ def register(d):
 
     if target:
         orig_do_get = handler_cls.do_GET
-        orig_do_post = handler_cls.do_POST
 
         def do_get_with_forward(self):
             p = urlparse(self.path).path
@@ -223,13 +223,18 @@ def register(d):
                 return forward_http_to_center(self, hub, target)
             return orig_do_get(self)
 
-        def do_post_with_forward(self):
-            p = urlparse(self.path).path
-            if p.startswith("/api/") and p != "/api/v1/health":
-                if self.bad_network():
-                    return
-                return forward_http_to_center(self, hub, target, self.body())
-            return orig_do_post(self)
+        def with_forward(orig):
+            # Every write method: the pairing engine step saves with PUT (#19592), and a member that answered it from
+            # its own data would hide a write that never reached the center.
+            def do_write_with_forward(self):
+                p = urlparse(self.path).path
+                if p.startswith("/api/") and p != "/api/v1/health":
+                    if self.bad_network():
+                        return
+                    return forward_http_to_center(self, hub, target, self.body())
+                return orig(self)
+            return do_write_with_forward
 
         handler_cls.do_GET = do_get_with_forward
-        handler_cls.do_POST = do_post_with_forward
+        for method in ("do_POST", "do_PUT", "do_DELETE", "do_PATCH"):
+            setattr(handler_cls, method, with_forward(getattr(handler_cls, method)))

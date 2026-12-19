@@ -5,8 +5,17 @@ import SwiftUI
 /// A reply's fenced code block as Telegram draws it (#2984): a title bar on top with the fence's language (none when
 /// it names none) and Copy, which takes the whole block; the code under it scrolls sideways when it is wide, so a
 /// sideways drag on it still goes to the code.
+/// In a chat, the bar of a block taller than the screen stays under the header while the block scrolls under it, and
+/// leaves with the block's bottom edge (#25186, `PinnedCodeBar`): Copy is in reach wherever the block is read. The block
+/// clips to its rounded corners, so the pinned bar is square across it.
 struct ReplyCodeBlock: View {
+    /// The block's own space: where the pinned bar finds the block's bottom edge.
+    nonisolated static let space = "reply-code-block"
+
     var config: CodeBlockConfiguration
+    @Environment(\.codeBarTop) private var top
+    /// A lifted copy (`MessageLift`) shows the message without scrolling it in the chat: its bar stays put.
+    @Environment(\.liftCopy) private var liftCopy
 
     var body: some View {
         #if DEBUG || PERF_SIGNPOST
@@ -36,10 +45,10 @@ struct ReplyCodeBlock: View {
             // The bar is a label's height; Copy's 44 pt reach past its edges (nothing is clipped, it is drawn over the code).
             .padding(.vertical, -Theme.Space.sm)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.codeBar, in: UnevenRoundedRectangle(topLeadingRadius: Theme.Radius.control,
-                                                                  topTrailingRadius: Theme.Radius.control, style: .continuous))
+            .background(Theme.codeBar)
             .oneBlockInLift() // not the message's words: lifted, the text view over them has no lines for it (#3188)
-            .zIndex(1)
+            .modifier(PinnedCodeBar(top: liftCopy ? nil : top))
+            .zIndex(1) // over the code, at rest and pinned
             ScrollView(.horizontal, showsIndicators: false) {
                 config.label
                     .relativeLineSpacing(.em(0.2))
@@ -54,15 +63,90 @@ struct ReplyCodeBlock: View {
             // A scroll view clips to its frame plus the safe area beside it: on the iPhone Duo's displays, whose status
             // bar runs down the side, long lines were drawn past the block and under that bar (#8212).
             .clipped()
-            .background(Theme.codeBackground, in: UnevenRoundedRectangle(bottomLeadingRadius: Theme.Radius.control,
-                                                                         bottomTrailingRadius: Theme.Radius.control, style: .continuous))
+            .background(Theme.codeBackground)
         }
+        .clipShape(.rect(cornerRadius: Theme.Radius.control, style: .continuous))
+        .coordinateSpace(.named(Self.space))
+    }
+}
+
+/// Where a chat's code block's title bar stays while the block scrolls under the header (#25186). The chat sets it on
+/// its list (`ChatView.codeBarTop`); elsewhere there is none and the bar stays at the block's top.
+enum CodeBarTop: Equatable, Sendable {
+    /// Under the Agents header as it is folded now (`ChatChrome.shownHeight`, from the environment).
+    case header
+    /// This far under the top of the list (a header that does not fold: the assistant's bar, the side header).
+    case room(CGFloat)
+
+    /// The chat list's own frame (`ChatView.chatScroll`), which the header's room is measured from. Not the scroll
+    /// view's `.scrollView` space: that one leaves out the list's content margins, which hold the open header's whole
+    /// height, so a bar pinned from it sat that far below a folded header.
+    nonisolated static let list = "code-bar-list"
+}
+
+extension EnvironmentValues {
+    @Entry var codeBarTop: CodeBarTop? = nil
+}
+
+/// Where a reply's code block draws its title bar (the fence's language and Copy) while a block taller than the screen
+/// scrolls under the chat's header (#25186): at the line under the header, until the block's bottom edge comes up to
+/// the bar, from where the bar leaves with the block. The web does the same (#25133).
+///
+/// Every value is in the bar's own coordinates, where the bar's top, at rest, is 0: the bar draws `offset(…)` below
+/// where it is laid out. Nothing here is measured into state; the chat works it out from the bar's geometry on each
+/// frame it moves (`ReplyCodeBlock`), so pinning redraws nothing.
+nonisolated enum CodeBarPin {
+    /// How far below its place the bar is drawn.
+    /// - Parameters:
+    ///   - bar: the bar's height.
+    ///   - blockBottom: the block's bottom edge.
+    ///   - line: where what the chat shows begins: the top of the area that scrolls, under the header over it.
+    static func offset(bar: CGFloat, blockBottom: CGFloat, line: CGFloat) -> CGFloat {
+        let most = blockBottom - bar
+        guard most > 0, line > 0 else { return 0 }
+        return min(line, most)
+    }
+}
+
+/// The bar drawn where `CodeBarPin` puts it: worked out from its geometry on each frame it moves (a visual effect), so
+/// pinning writes no state and draws nothing again (docs/apple/performance.md P7). Converting the list's and the block's
+/// bounds into the bar's own coordinates goes through the chat's flips (the list and its rows are drawn upside down and
+/// back), so the line is the same on the screen either way. Only the Agents header's fold is read here: this
+/// small view follows it as the finger folds the header, the bar's contents do not.
+private struct PinnedCodeBar: ViewModifier {
+    var top: CodeBarTop?
+    @Environment(ChatChrome.self) private var chrome: ChatChrome?
+
+    func body(content: Content) -> some View {
+        if let top {
+            let room = room(under: top)
+            content.visualEffect { effect, geometry in
+                effect.offset(y: Self.offset(geometry, room: room))
+            }
+        } else {
+            content
+        }
+    }
+
+    private func room(under top: CodeBarTop) -> CGFloat {
+        switch top {
+        // drawn from the page's top, the hairline above the list's (`ChatView.chatPane`)
+        case .header: max(0, (chrome?.shownHeight ?? 0) - Theme.Size.line)
+        case .room(let room): room
+        }
+    }
+
+    nonisolated private static func offset(_ geometry: GeometryProxy, room: CGFloat) -> CGFloat {
+        guard let list = geometry.bounds(of: .named(CodeBarTop.list)),
+              let block = geometry.bounds(of: .named(ReplyCodeBlock.space)) else { return 0 }
+        return CodeBarPin.offset(bar: geometry.size.height, blockBottom: block.maxY, line: list.minY + room)
     }
 }
 
 /// A reply's quote as Telegram draws it (#2984): the accent bar on the left of a faint accent card, a quote mark at its
-/// top right. A long one is folded to a few lines, fading out: a tap on it opens it, its chevron folds it again. A
-/// quote still being written is never folded (`replyStreaming`): it would fold and unfold as its words came.
+/// top right. A long one is folded to a few lines, fading out: a tap on it opens it, and Show Full Text / Show Less
+/// under it opens and folds it. A quote still being written is never folded (`replyStreaming`): it would fold and
+/// unfold as its words came.
 /// Whether it is open and how tall its words are live outside the view (`QuoteFold`, by its message and its words), so
 /// the copy a long press lifts shows it as the chat does from its first frame (#3188).
 struct ReplyQuote: View {
@@ -82,7 +166,19 @@ struct ReplyQuote: View {
         let state = replyKey.isEmpty ? own : QuoteFold.of(replyKey, config.content.renderMarkdown())
         // Long enough to fold: more than a line past what a folded one shows.
         let folds = !streaming && (height > 0 ? height : state.height) > fold + Theme.Space.xl
-        quote(state, folds: folds, folded: folds && !state.open)
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            quote(state, folds: folds, folded: folds && !state.open)
+            // A long quote says it folds: the shared Full Text fold under it (3.10.1 `.full`; the owner chose this on
+            // 2026-12-09, #23900), where an icon alone at its corner used to.
+            if folds {
+                DisclosureButton(kind: .full, open: state.open, identifier: "quote-fold") {
+                    withAnimation(Theme.Motion.layout) { state.open.toggle() }
+                }
+                // Its words are a control's, not the reply's: what reads a message's lines (a lift's selection,
+                // `readingShownWords`) must not count them.
+                .transformPreference(Text.LayoutKey.self) { $0 = [] }
+            }
+        }
     }
 
     private func quote(_ state: QuoteFold, folds: Bool, folded: Bool) -> some View {
@@ -123,21 +219,7 @@ struct ReplyQuote: View {
                 if folded { // the folded quote is one button: it opens
                     Button { withAnimation(Theme.Motion.layout) { state.open = true } } label: { Color.clear.contentShape(.rect) }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(String(localized: "Expand"))
-                }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if folds {
-                    Button { withAnimation(Theme.Motion.layout) { state.open.toggle() } } label: {
-                        ThemedIcon(state.open ? Theme.Icon.collapse : Theme.Icon.expand)
-                            .font(Theme.Font.label)
-                            .foregroundStyle(Theme.accent)
-                            .frame(minWidth: Theme.Size.tapTarget, minHeight: Theme.Size.tapTarget)
-                            .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(state.open ? String(localized: "Collapse") : String(localized: "Expand"))
-                    .accessibilityIdentifier("quote-fold")
+                        .accessibilityLabel(DisclosureKind.full.words(open: false))
                 }
             }
             .accessibilityElement(children: .contain)
@@ -147,10 +229,10 @@ struct ReplyQuote: View {
 
 /// Copying code from a reply: a code block's Copy, a tap on inline code (`CodeCopyURL`, the chat's `openURL`).
 enum CodeCopy {
-    @MainActor static func copy(_ code: String, said: String) {
+    @MainActor static func copy(_ code: String, said: String, to pasteboard: UIPasteboard = .general) {
         var code = code
         while code.hasSuffix("\n") { code.removeLast() }
-        UIPasteboard.general.string = code
+        pasteboard.string = code
         Haptics.success()
         AppModel.shared.toast = Toast(said, style: .success)
     }

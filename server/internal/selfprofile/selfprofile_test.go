@@ -76,6 +76,9 @@ func TestWatcherRecordsWhileStartIsThere(t *testing.T) {
 	}
 	c.t = c.t.Add(time.Hour)
 	w.step()
+	if w.cpu == nil {
+		t.Fatal("second start did not record")
+	}
 	c.t = c.t.Add(maxProfile)
 	w.step()
 	if w.cpu != nil {
@@ -95,6 +98,49 @@ func TestWatcherRecordsWhileStartIsThere(t *testing.T) {
 		t.Fatal("a new start did not record")
 	}
 	w.end()
+}
+
+func TestWatcherRecordsAgainWhenRecreatedWithSameModTime(t *testing.T) {
+	dir := t.TempDir()
+	c := &clock{t: time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)}
+	w := &watcher{dir: dir, name: fileName("node", 43), now: c.now}
+	start := filepath.Join(dir, startFile)
+
+	sameTime := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+	if err := os.WriteFile(start, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(start, sameTime, sameTime); err != nil {
+		t.Fatal(err)
+	}
+	w.step()
+	if w.cpu == nil {
+		t.Fatal("first start did not record")
+	}
+	if err := os.Remove(start); err != nil {
+		t.Fatal(err)
+	}
+	w.step()
+	if w.cpu != nil || len(files(t, dir)) != 3 {
+		t.Fatalf("after first stop: recording=%v files=%v", w.cpu != nil, files(t, dir))
+	}
+
+	// Recreate "start" with the exact same mtime (simulating coarse filesystem tick granularity).
+	if err := os.WriteFile(start, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(start, sameTime, sameTime); err != nil {
+		t.Fatal(err)
+	}
+	c.t = c.t.Add(time.Minute)
+	w.step()
+	if w.cpu == nil {
+		t.Fatal("recreated start with identical mtime did not record")
+	}
+	w.end()
+	if len(files(t, dir)) != 6 {
+		t.Fatalf("after second stop: files=%v, want 6", files(t, dir))
+	}
 }
 
 func TestFileName(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -90,6 +91,54 @@ func TestReplaceFileMovesARunningProgramAside(t *testing.T) {
 		_, err := os.Stat(retired[0])
 		return os.IsNotExist(err)
 	})
+}
+
+// ReplaceProgram, a tailcat upload's install (#32712), first deletes what earlier replacements retired, then replaces a
+// running program's file by moving it aside.
+func TestReplaceProgramSweepsRetiredFilesAndReplacesARunningProgram(t *testing.T) {
+	old, next := fixtures(t)
+	dir := t.TempDir()
+	earlier := filepath.Join(dir, retiredPrefix+"0123456789abcdef")
+	if err := os.WriteFile(earlier, []byte("an earlier node's file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(dir, "node.exe")
+	if err := copyFile(old, exe); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "fixture-hold")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stdin.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	if _, err := bufio.NewReader(stdout).ReadString('\n'); err != nil { // "ready": it runs from exe now
+		t.Fatal(err)
+	}
+	upload := filepath.Join(dir, "node.exe.upload-1.exe")
+	if err := copyFile(next, upload); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReplaceProgram(upload, exe); err != nil {
+		t.Fatalf("the running program's file was not replaced: %v", err)
+	}
+	if hash(t, exe) != hash(t, next) {
+		t.Fatal("the new file is not in place")
+	}
+	if _, err := os.Stat(earlier); !os.IsNotExist(err) {
+		t.Fatalf("an earlier retired file was kept: %v", err)
+	}
+	retired, _ := filepath.Glob(filepath.Join(dir, retiredPrefix+"*"))
+	if len(retired) != 1 || hash(t, retired[0]) != hash(t, old) {
+		t.Fatalf("the running program's file was not moved aside: %v", retired)
+	}
 }
 
 // discard moves aside a backup the watchdog still runs from, so a confirmed update does not leave it behind for good.
@@ -295,5 +344,47 @@ func TestWindowsSupervisedUpdateConfirmsOrRollsBack(t *testing.T) {
 func removeEventually(dir string) {
 	for deadline := time.Now().Add(5 * time.Second); os.RemoveAll(dir) != nil && time.Now().Before(deadline); {
 		time.Sleep(100 * time.Millisecond) // sleep-ok: polling for the last process to let go of its file
+	}
+}
+
+func TestSpawnRestartExitsWithRestartExitCode(t *testing.T) {
+	origExit := exitProcess
+	t.Cleanup(func() { exitProcess = origExit })
+
+	var gotCode int
+	var exitCalls int
+	exitProcess = func(code int) {
+		exitCalls++
+		gotCode = code
+	}
+
+	prepared := false
+	if err := SpawnRestart(`C:\persona\personad.exe`, func() error {
+		prepared = true
+		return nil
+	}); err != nil {
+		t.Fatalf("SpawnRestart: %v", err)
+	}
+	if !prepared {
+		t.Fatal("prepare hook did not run before exit")
+	}
+	if exitCalls != 1 || gotCode != nodeproto.RestartExitCode {
+		t.Fatalf("exitProcess called %d times with code %d, want 1 call with %d", exitCalls, gotCode, nodeproto.RestartExitCode)
+	}
+}
+
+func TestSpawnRestartFailsClosedOnPrepareError(t *testing.T) {
+	origExit := exitProcess
+	t.Cleanup(func() { exitProcess = origExit })
+
+	exitCalls := 0
+	exitProcess = func(int) { exitCalls++ }
+
+	wantErr := errors.New("breakaway check failed")
+	if err := SpawnRestart(`C:\persona\personad.exe`, func() error { return wantErr }); !errors.Is(err, wantErr) {
+		t.Fatalf("SpawnRestart = %v, want %v", err, wantErr)
+	}
+	if exitCalls != 0 {
+		t.Fatalf("exitProcess called %d times after prepare failure, want 0", exitCalls)
 	}
 }

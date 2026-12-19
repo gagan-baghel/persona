@@ -1,9 +1,9 @@
 {
-  "url_empty": "请输入 hub 地址",
+  "url_empty": "请输入 Persona 服务器地址",
   "url_invalid": "请输入有效的地址",
   "url_scheme": "地址必须以 http:// 或 https:// 开头",
   "url_credentials": "地址中不能包含用户名和密码",
-  "url_path": "请仅填写 hub 地址（支持反向代理子路径），不要包含 ? 或 # 及其后的内容",
-  "already_added": "该 hub 已在列表中",
-  "too_many_other": "最多可保存 {count} 台 hub"
+  "url_path": "请仅填写 Persona 服务器地址（支持反向代理子路径），不要包含 ? 或 # 及其后的内容",
+  "already_added": "该服务器已在列表中",
+  "too_many_other": "最多可保存 {count} 台服务器"
 }

@@ -1,0 +1,11 @@
+<resources>
+    <string name="designsystem_blocked_round_recorded">Recorded “%1$s”, but it didn\'t reach the Agent</string>
+    <string name="designsystem_blocked_round_recorded_generic">Choice recorded, but it didn\'t reach the Agent</string>
+    <string name="designsystem_blocked_round_dialog_open">A dialog is open in its terminal: %1$s</string>
+    <string name="designsystem_blocked_round_send_again">Send again</string>
+    <string name="designsystem_blocked_round_open_terminal">Open terminal</string>
+    <string name="designsystem_blocked_round_dont_handle">Don\'t handle</string>
+    <string name="designsystem_blocked_round_dont_handle_detail">The supervisor passes on “%1$s” instead; this can\'t be undone</string>
+    <string name="designsystem_blocked_round_handed_to_supervisor">Recorded. It couldn\'t reach the Agent, so the supervisor will pass it on</string>
+    <string name="designsystem_blocked_round_pending_delivery">Choice recorded. Delivering it to the Agent…</string>
+</resources>

@@ -33,6 +33,7 @@ import persona.core.contracts.api.HubConnector
 import persona.core.contracts.api.KnowledgeSelection
 import persona.core.contracts.api.KnowledgeSelectionCandidate
 import persona.core.contracts.api.KnowledgeSelectionCandidates
+import persona.core.contracts.api.KnowledgeSelectionSources
 import persona.core.designsystem.GroupPosition
 import persona.core.designsystem.JButton
 import persona.core.designsystem.JButtonKind
@@ -80,9 +81,12 @@ internal fun KnowledgeSelectionPage(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val assistant = currentAssistant()
-    var sources by remember(connectors, assistant.id) { mutableStateOf<List<HubConnector>?>(null) }
+    // The merged connector roster supplies names/accounts; the manager's sources advertisement decides
+    // which ids are importable (K2b #16266). null roster = still loading; an empty derived list = none.
+    var connectorRoster by remember(connectors, assistant.id) { mutableStateOf<List<HubConnector>?>(null) }
+    var advertisedSources by remember(api, assistant.id) { mutableStateOf<KnowledgeSelectionSources?>(null) }
     var sourcesError by remember(connectors, assistant.id) { mutableStateOf<ResText?>(null) }
-    var sourcesRetry by remember(connectors, assistant.id) { mutableStateOf(0) }
+    var sourcesRetry by remember { mutableStateOf(0) }
     var levelEditor by remember { mutableStateOf<LevelEditor?>(null) }
     var ruleEditor by remember { mutableStateOf<RuleEditor?>(null) }
     var itemEditor by remember { mutableStateOf<ItemEditor?>(null) }
@@ -105,17 +109,35 @@ internal fun KnowledgeSelectionPage(
         }
     }
     LaunchedEffect(connectors, assistant.id, sourcesRetry) {
-        sources = null
+        connectorRoster = null
         sourcesError = null
-        sources = try {
-            connectors?.connectors(all = true).orEmpty().filter {
-                assistant.owns(it.manager) && it.capabilities?.contains("history") == true
-            }
+        connectorRoster = try {
+            connectors?.connectors(all = true).orEmpty()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             sourcesError = ResText.of(R.string.settings_knowledge_selection_picker_failed, failureReasonText(error))
             null
+        }
+    }
+    // The advertisement is best-effort: an older hub answers 404 (the HTTP client maps it to null) and
+    // any other failure keeps the capabilities check, so the picker never loses its source list.
+    LaunchedEffect(api, assistant.id, sourcesRetry) {
+        advertisedSources = try {
+            api.sources()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+    val sources = remember(connectorRoster, advertisedSources, assistant.id) {
+        connectorRoster?.let { roster ->
+            selectKnowledgeChatSources(
+                connectors = roster,
+                ownsManager = { manager -> assistant.owns(manager) },
+                advertised = advertisedSources,
+            )
         }
     }
 

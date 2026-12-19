@@ -1,18 +1,28 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
+
+// sameToday compares Today rows by id, title and time as an instant: JSON gives a time back in another location (#25119).
+func sameToday(got, want []todayTask) bool {
+	return slices.EqualFunc(got, want, func(a, b todayTask) bool { return a.ID == b.ID && a.Title == b.Title && a.At.Equal(b.At) })
+}
 
 func TestTodayCardListsPendingReviewBeforeAgentState(t *testing.T) {
 	for _, tc := range []struct {
@@ -29,9 +39,9 @@ func TestTodayCardListsPendingReviewBeforeAgentState(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f := newTaskService(t)
 			todo := startedTask(t, s, f)
-			ctx := context.Background()
+			ctx, entered := context.Background(), time.Now().Add(-time.Minute).Truncate(time.Second) // when it began to wait for review
 			f.setSessions("box", proto.Session{MachineID: "box", SessionID: "s1", State: tc.state, TurnError: tc.turnError})
-			if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool {
+			if _, _, err := s.updateSupervisionAt(ctx, todo.ID, entered, func(v *Supervision) bool {
 				v.State = reviewPending
 				return true
 			}); err != nil {
@@ -48,7 +58,7 @@ func TestTodayCardListsPendingReviewBeforeAgentState(t *testing.T) {
 			if err := json.Unmarshal(it.Body, &body); err != nil {
 				t.Fatal(err)
 			}
-			if want := []todayTask{{ID: todo.ID, Title: todo.Title}}; !reflect.DeepEqual(body.PendingReview, want) {
+			if want := []todayTask{{ID: wireids.TodoID(todo.ID), Title: todo.Title, At: entered}}; !sameToday(body.PendingReview, want) {
 				t.Fatalf("pending review = %+v, want %+v", body.PendingReview, want)
 			}
 			if len(body.Waiting) != 0 || body.Working != 0 || len(body.Done) != 0 {
@@ -83,12 +93,13 @@ func TestTodayCardPendingReviewScopeAndOrder(t *testing.T) {
 		{"Ordinary work", "conv1", "", proto.StateWorking, false, false, false},
 		{"Awaiting a decision", "conv1", reviewNeedsUser, proto.StateNeedsYou, false, false, true},
 	} {
+		at := now.Add(-48*time.Hour + time.Duration(i)*time.Minute).Truncate(time.Second) // created, began waiting for review or for the owner
 		todo, err := s.createTodo(ctx, tc.title, "", tc.origin, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if tc.review != "" {
-			if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool {
+			if _, _, err := s.updateSupervisionAt(ctx, todo.ID, at, func(v *Supervision) bool {
 				v.Supervisor, v.State = tc.origin, tc.review
 				return true
 			}); err != nil {
@@ -97,7 +108,7 @@ func TestTodayCardPendingReviewScopeAndOrder(t *testing.T) {
 		}
 		// Review waits are not limited to the overnight window used for completed tasks.
 		s.todos.mu.Lock()
-		s.todos.todos[todo.ID].CreatedAt = now.Add(-48*time.Hour + time.Duration(i)*time.Minute)
+		s.todos.todos[todo.ID].CreatedAt = at
 		if tc.closed {
 			s.todos.todos[todo.ID].DoneAt = &now
 		}
@@ -106,13 +117,13 @@ func TestTodayCardPendingReviewScopeAndOrder(t *testing.T) {
 			if err := s.linkTodoAgent(ctx, todo.ID, "box", todo.ID, tc.title, "/code/app", "claude"); err != nil {
 				t.Fatal(err)
 			}
-			sessions = append(sessions, proto.Session{MachineID: "box", SessionID: todo.ID, State: tc.agentState})
+			sessions = append(sessions, proto.Session{MachineID: "box", SessionID: todo.ID, State: tc.agentState, StateSince: at})
 		}
 		if tc.wantReview {
-			wantReview = append(wantReview, todayTask{ID: todo.ID, Title: tc.title})
+			wantReview = append(wantReview, todayTask{ID: wireids.TodoID(todo.ID), Title: tc.title, At: at})
 		}
 		if tc.wantWaiting {
-			wantWaiting = append(wantWaiting, todayTask{ID: todo.ID, Title: tc.title})
+			wantWaiting = append(wantWaiting, todayTask{ID: wireids.TodoID(todo.ID), Title: tc.title, At: at})
 		}
 	}
 	f.setSessions("box", sessions...)
@@ -124,10 +135,10 @@ func TestTodayCardPendingReviewScopeAndOrder(t *testing.T) {
 	if err := json.Unmarshal(it.Body, &body); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(body.PendingReview, wantReview) {
+	if !sameToday(body.PendingReview, wantReview) {
 		t.Fatalf("pending review = %+v, want open tasks of this conversation, oldest first: %+v", body.PendingReview, wantReview)
 	}
-	if !reflect.DeepEqual(body.Waiting, wantWaiting) || body.Working != 1 {
+	if !sameToday(body.Waiting, wantWaiting) || body.Working != 1 {
 		t.Fatalf("ordinary waiting / working tasks changed: %+v", body)
 	}
 }
@@ -147,50 +158,30 @@ func TestTodayCardOmitsEmptyPendingReview(t *testing.T) {
 	}
 }
 
-// dayStart is the first instant of the user's day, also where the clocks jump forward at midnight: there time.Date
-// answers 23:00 the evening before, and the Today card was filed under yesterday's date.
-func TestDayStart(t *testing.T) {
-	for _, tc := range []struct {
-		name, zone, now, start string
-	}{
-		{"santiago spring forward at midnight", "America/Santiago", "2024-09-08 12:00", "2024-09-08T01:00:00-03:00"},
-		{"santiago just after the jump", "America/Santiago", "2024-09-08 01:00", "2024-09-08T01:00:00-03:00"},
-		{"santiago the evening before", "America/Santiago", "2024-09-07 23:59", "2024-09-07T00:00:00-04:00"},
-		{"havana spring forward at midnight", "America/Havana", "2024-03-10 08:30", "2024-03-10T01:00:00-04:00"},
-		{"asuncion spring forward at midnight", "America/Asuncion", "2023-10-01 20:00", "2023-10-01T01:00:00-03:00"},
-		{"santiago normal day", "America/Santiago", "2024-07-01 09:00", "2024-07-01T00:00:00-04:00"},
-		{"santiago fall back, the day before", "America/Santiago", "2024-04-06 22:00", "2024-04-06T00:00:00-03:00"},
-		{"santiago fall back, the day after", "America/Santiago", "2024-04-07 09:00", "2024-04-07T00:00:00-04:00"},
-		{"new york spring forward at 02:00", "America/New_York", "2024-03-10 12:00", "2024-03-10T00:00:00-05:00"},
-		{"utc", "UTC", "2024-09-08 12:00", "2024-09-08T00:00:00Z"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			loc, err := time.LoadLocation(tc.zone)
-			if err != nil {
-				t.Skipf("no zone data for %s: %v", tc.zone, err)
-			}
-			now, err := time.ParseInLocation("2006-01-02 15:04", tc.now, loc)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want, err := time.Parse(time.RFC3339, tc.start)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got := dayStart(now)
-			date := now.Format("2006-01-02")
-			if !got.Equal(want) || got.Location() != loc {
-				t.Fatalf("dayStart(%s) = %s, want %s in %s", now, got, want.In(loc), loc)
-			}
-			if got.Format("2006-01-02") != date || got.Add(-time.Nanosecond).Format("2006-01-02") == date {
-				t.Fatalf("dayStart(%s) = %s is not the first instant of %s", now, got, date)
-			}
-		})
+func TestTodayCardAcrossMainReplacement(t *testing.T) {
+	s, _ := newTaskService(t)
+	ctx := t.Context()
+	today := time.Date(2026, 11, 10, 23, 55, 0, 0, time.FixedZone("local", 8*60*60))
+	setSettings(t, s, func(v *Settings) {
+		v.Main, v.Former = "new", []FormerMain{{SessionID: "middle"}, {SessionID: "old"}}
+	})
+	old, err := s.appendFeedAt(ctx, "old", feedToday, "2026-11-10", todayBody{Date: "2026-11-10"}, dayStart(today))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item, made, err := s.ensureTodayAt(ctx, "new", today); err != nil || made || item.ID != old.ID || item.Conversation != "old" {
+		t.Fatalf("same day: item=%+v made=%v err=%v", item, made, err)
+	}
+	if item, made, err := s.ensureTodayAt(ctx, "side", today); err != nil || !made || item.Conversation != "side" {
+		t.Fatalf("side chat: item=%+v made=%v err=%v", item, made, err)
+	}
+	tomorrow := today.Add(10 * time.Minute)
+	if item, made, err := s.ensureTodayAt(ctx, "new", tomorrow); err != nil || !made || item.Ref != "2026-11-11" || item.Conversation != "new" {
+		t.Fatalf("next day: item=%+v made=%v err=%v", item, made, err)
 	}
 }
 
-// POST .../today reads the conversation's feed twice (is today's card there; what finished since yesterday 18:00) and
-// looks only at the items: it loads none of the plans its plan cards name, and the card is the same as before.
+// POST .../today never loads the plans named by feed items when it assembles the daily overview.
 func TestTodayCardReadsNoPlans(t *testing.T) {
 	st := &countingPlans{DB: todoTestDB(t)}
 	// planReads are the plan reads that reached the database, one plan at a time or in one batch.
@@ -199,7 +190,7 @@ func TestTodayCardReadsNoPlans(t *testing.T) {
 		st.one.Store(0)
 		st.batch.Store(0)
 	}
-	e := newTodoEnv(t, st)
+	e := newTodoEnv(t, overrideDB(st.DB, st))
 	ctx := context.Background()
 	loc := e.s.location(ctx)
 	now := time.Now().In(loc)
@@ -250,8 +241,8 @@ func TestTodayCardReadsNoPlans(t *testing.T) {
 	if err := json.Unmarshal(it.Body, &body); err != nil {
 		t.Fatal(err)
 	}
-	want := todayBody{Date: it.Ref, Done: []todayTask{{ID: "todo_night", Title: "Overnight fix"}}}
-	if !reflect.DeepEqual(body, want) {
+	want := todayBody{Date: it.Ref, Done: body.Done} // the row itself, gone from the list, has its receipt's time (#25119)
+	if !reflect.DeepEqual(body, want) || !sameToday(body.Done, []todayTask{{ID: "todo_night", Title: "Overnight fix", At: day.Add(-2 * time.Hour)}}) {
 		t.Fatalf("body = %+v, want %+v", body, want)
 	}
 
@@ -261,7 +252,8 @@ func TestTodayCardReadsNoPlans(t *testing.T) {
 	if n := planReads(); n != 0 {
 		t.Fatalf("the second POST read %d plans, want none", n)
 	}
-	if made || again.ID != it.ID || !bytes.Equal(again.Body, it.Body) {
+	var againBody, firstBody any
+	if err := json.Unmarshal(again.Body, &againBody); err != nil || json.Unmarshal(it.Body, &firstBody) != nil || made || again.ID != it.ID || !reflect.DeepEqual(againBody, firstBody) {
 		t.Fatalf("second POST: %+v new=%v, want the first card %+v", again, made, it)
 	}
 }
@@ -353,5 +345,60 @@ func TestTodayCardAsksTheConnectorsOnce(t *testing.T) {
 	_ = json.Unmarshal(it.Body, &body)
 	if len(body.Meetings) != 1 || body.Meetings[0].Title != "周会" || len(body.AtMe) != 1 || body.AtMe[0].Name != "发布群" || body.Unread != 1 {
 		t.Fatalf("body = %+v", body)
+	}
+}
+
+func TestMissedRunsAcrossTodayBriefAndSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		runs []schedule.ScheduleRun
+		want int
+	}{
+		{"automatic retry succeeds", []schedule.ScheduleRun{{Status: schedule.RunFailed}, {Status: schedule.RunOK}}, 0},
+		{"manual retry succeeds", []schedule.ScheduleRun{{Status: schedule.RunFailed}, {Status: schedule.RunOK, Manual: true}}, 0},
+		{"scheduled skip recovers", []schedule.ScheduleRun{{Status: schedule.RunSkipped}, {Status: schedule.RunOK}}, 0},
+		{"manual busy skip then success", []schedule.ScheduleRun{{Status: schedule.RunSkipped, Manual: true}, {Status: schedule.RunOK}}, 0},
+		{"manual failure alone", []schedule.ScheduleRun{{Status: schedule.RunFailed, Manual: true}}, 0},
+		{"manual skip alone", []schedule.ScheduleRun{{Status: schedule.RunSkipped, Manual: true}}, 0},
+		{"owner skip alone", []schedule.ScheduleRun{{Status: schedule.RunSkipped, OwnerSkipped: true}}, 0},
+		{"owner skip after failure", []schedule.ScheduleRun{{Status: schedule.RunFailed}, {Status: schedule.RunSkipped, OwnerSkipped: true}}, 1},
+		{"condition skip alone", []schedule.ScheduleRun{{Status: schedule.RunSkipped, ConditionSkipped: true}}, 0},
+		{"condition skip after failure", []schedule.ScheduleRun{{Status: schedule.RunFailed}, {Status: schedule.RunSkipped, ConditionSkipped: true}}, 1},
+		{"retry still fails", []schedule.ScheduleRun{{Status: schedule.RunFailed}, {Status: schedule.RunFailed}}, 2},
+		{"success before new failure", []schedule.ScheduleRun{{Status: schedule.RunOK}, {Status: schedule.RunFailed}}, 1},
+		{"other task succeeds", []schedule.ScheduleRun{{Status: schedule.RunFailed}, {RefID: "other", Status: schedule.RunOK}}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newBriefEnv(t)
+			ctx := context.Background()
+			now := e.clk.Now()
+			loc := e.s.location(ctx)
+			n := now.In(loc)
+			since := time.Date(n.Year(), n.Month(), n.Day()-1, 18, 0, 0, 0, loc)
+			sc := setTasks(e.s, schedule.Task{ID: "synthetic-task"}, schedule.Task{ID: "other"})
+			sc.Mu.Lock()
+			for i, r := range tc.runs {
+				r.SpaceAtRun = new("")
+				if r.RefID == "" {
+					r.RefID = "synthetic-task"
+				}
+				r.At = now.Add(-time.Hour + time.Duration(i)*3*time.Minute)
+				sc.Runs = append(sc.Runs, r)
+			}
+			sc.Mu.Unlock()
+			failed, total := e.s.todayFailures(ctx, "*", since, loc)
+			if len(failed) != tc.want || total != tc.want {
+				t.Fatalf("Today: %v, total %d, want %d", failed, total, tc.want)
+			}
+			snap := prompts.Snapshot{Now: now.In(loc)}
+			e.s.schedule().FillSnapshot(ctx, "", &snap)
+			if len(snap.Missed) != tc.want || snap.MissedTotal != tc.want {
+				t.Fatalf("snapshot: %v, total %d, want %d", snap.Missed, snap.MissedTotal, tc.want)
+			}
+			facts := e.s.briefFactsAt(ctx, now, "")
+			if len(facts.Failed) != tc.want || facts.FailedTotal != tc.want {
+				t.Fatalf("brief: %v, total %d, want %d", facts.Failed, facts.FailedTotal, tc.want)
+			}
+		})
 	}
 }

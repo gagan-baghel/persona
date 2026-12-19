@@ -1,0 +1,32 @@
+# The shared web font choices (#7891, #14476): GET and PUT /api/v1/settings/web-fonts, the default manager's sans and
+# mono choices kept as two settings (web.fonts.sans, web.fonts.mono) so a write of one does not overwrite the other,
+# with the check of a choice (a preset id, or one CSS-quoted family for custom). The set uses no Service member once
+# its preparation commit ran, so it moves as a leaf, internal/assistant/webfonts, shaped like navprefs/navprefshttp:
+# no Host, no component, no wire file and no Service field.
+#
+# The preparation commit makes the routes a function of the route binder and the store (webFontRoutes(bind,
+# store func() webFontStore); readWebFonts(ctx, st)) and reads the role and the body with requestrole.Full,
+# reqbody.Decode and reqbody.WriteErr (the root's fullRole wraps requestrole.Full; its decodeBody and writeBodyErr are
+# aliases of the other two); New hands over s.handle and the store. Replay the move from server/ on the commit before
+# it, after that commit:
+#   go run ./scripts/assistant_extract -export-members -set web_fonts.go -field zzwebfonts \
+#     -to internal/assistant/webfonts -map scripts/assistant_extract/webfonts.map rewrite
+# It runs without -tests: the root's web_fonts_test.go is ported by hand (below), so no test-only name is exported.
+# The rewrite moves the file (a git rename), exports webFontRoutes as Routes and webFontStore as Store, and points
+# service.go's one call at webfonts.Routes, with its import. Then the hand edits, which the move's commit lists:
+# - Delete the webfonts/host.go and zzwebfonts_wire.go it writes (a leaf has neither).
+# - webfonts/web_fonts.go: the package doc with //persona:layer application.
+# - webfonts/web_fonts_test.go (git mv of the root's): the root's shard constraint goes (the shards are the root
+#   package's); TestMain runs the package on a database of its own (dbtest.Main). The root's Service on a fake hub
+#   becomes a ServeMux the package's Routes are bound on (webFontsMux), its settings board store
+#   platformtest.MemStore, boardCall the test's call, and todoTestDB one test database that two muxes share in
+#   TestWebFontSettingsPersistAcrossManagers (it skips without one, as before). The test names and the request
+#   bodies are unchanged. scripts/ci/server.sh's persona_without_briefing step selects both tests by "Setting", so
+#   it runs ./internal/assistant/webfonts/ beside the root.
+#
+# What stays in the root, and why: assistantwire/web_fonts.go (the route list the hub relays) is assistantwire's, not
+# the root's; the root keeps only the registration in New.
+
+# The names the root reads the set by.
+export webFontRoutes Routes
+export webFontStore Store

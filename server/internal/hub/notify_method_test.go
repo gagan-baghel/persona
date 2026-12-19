@@ -22,6 +22,8 @@ func TestNotifyAnswerLegacyJSON(t *testing.T) {
 		{"filtered", &pushOutcome{reachable: 1}, `{"devices":0,"ok":true,"reason":"filtered"}`},
 		{"delivered and kept", &pushOutcome{devices: 2, kept: 1}, `{"devices":2,"kept":1,"ok":true}`},
 		{"held", &pushOutcome{held: interceptReasonP1}, `{"devices":0,"held":true,"ok":true,"reason":"ln_p1_held"}`},
+		{"muted is not held", &pushOutcome{dropped: interceptReasonMuted}, `{"devices":0,"ok":true,"reason":"muted"}`},
+		{"cooldown is not held", &pushOutcome{dropped: interceptReasonNotifyCooldown}, `{"devices":0,"ok":true,"reason":"ln_notify_cooldown_10m"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := json.Marshal(notifyAnswer(tc.out))

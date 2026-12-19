@@ -1,4 +1,6 @@
+import { LengthMetrics } from '@kit.ArkUI';
 import { Colors } from '../design/Colors';
+import { ButtonStyles } from '../design/Controls';
 import { Symbols } from '../design/Symbols';
 import { tr } from '../design/Strings';
 import { Tokens } from '../design/Tokens';
@@ -137,18 +139,20 @@ export struct RuleSuggestionBar {
       Column({ space: Tokens.spaceXs }) {
         Row({ space: Tokens.spaceS }) {
           SymbolGlyph($r('sys.symbol.checkmark_shield'))
-            .fontSize('14vp')
+            .fontSize(Tokens.cappedFontVp('caption', this.env.fontScale, this.env.isCompactSlab))
             .fontColor([Colors.secondary])
             .margin({ top: 2 })
           Column({ space: Tokens.spaceXxs }) {
             Text(this.lineState().suggestion!.text)
-              .fontSize(Tokens.typeCaption)
-              .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+              .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
               .fontColor(Colors.secondary)
             if (this.detailText(this.lineState().suggestion!)) {
               Text(this.detailText(this.lineState().suggestion!))
-                .fontSize(Tokens.typeLabel)
-                .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+                .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('label'))
+                .maxFontScale(Tokens.typeMaxScale('label'))
                 .fontColor(Colors.secondary)
             }
           }
@@ -158,13 +162,21 @@ export struct RuleSuggestionBar {
         .width('100%')
         .alignItems(VerticalAlign.Top)
 
-        Row({ space: Tokens.spaceS }) {
-          Blank().layoutWeight(1)
+        Flex({
+          wrap: FlexWrap.Wrap,
+          justifyContent: FlexAlign.End,
+          alignItems: ItemAlign.Center,
+          alignContent: FlexAlign.Center,
+          space: { main: LengthMetrics.vp(Tokens.spaceS), cross: LengthMetrics.vp(Tokens.spaceXs) }
+        }) {
           Button(tr('rule_suggestion_not_now'), { type: ButtonType.Capsule })
-            .constraintSize({ minHeight: Tokens.controlBar })
+            .constraintSize({ minHeight: 34 })
+            .responseRegion(ButtonStyles.barTouchRegion(34))
             .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
-            .fontSize(Tokens.typeCaption)
-            .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+            .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
             .fontWeight(FontWeight.Medium)
             .backgroundColor(Colors.control)
             .fontColor(Colors.ink)
@@ -175,10 +187,13 @@ export struct RuleSuggestionBar {
             .id('rule.suggestion.not_now')
 
           Button(tr('rule_suggestion_always'), { type: ButtonType.Capsule })
-            .constraintSize({ minHeight: Tokens.controlBar })
+            .constraintSize({ minHeight: 34 })
+            .responseRegion(ButtonStyles.barTouchRegion(34))
             .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
-            .fontSize(Tokens.typeCaption)
-            .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+            .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
             .fontWeight(FontWeight.Medium)
             .backgroundColor(Colors.accentWell)
             .fontColor(Colors.link)
@@ -196,11 +211,12 @@ export struct RuleSuggestionBar {
     } else if (this.lineState().status === 'made') {
       Row({ space: Tokens.spaceS }) {
         SymbolGlyph(Symbols.check)
-          .fontSize('14vp')
+          .fontSize(Tokens.cappedFontVp('caption', this.env.fontScale, this.env.isCompactSlab))
           .fontColor([Colors.positive])
         Text(this.lineState().madeText || '')
-          .fontSize(Tokens.typeCaption)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+          .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
           .fontColor(Colors.secondary)
           .layoutWeight(1)
       }

@@ -1,0 +1,31 @@
+# One RegisterStandard ID per server/extensions/<id>/manifest.json.
+# Additions require a documented reason to bundle, Core review and maintainer
+# approval under docs/extensions/extensions.md "Extension admission".
+#
+# Transitional outbound-hook reference extensions (Tracking #34534, PR-3):
+# outbound-style (message surface) and proposal-brief (document surface) are
+# bundled to run the real two-domain production shadow parity migration before
+# the same-ID hand-off to the official extension repository nwverse/persona-
+# extensions. They are off by default, only answer outbound.prepare/observe,
+# and the host runs them strictly fail-open in shadow mode, so they never alter
+# the authoritative send or document paths.
+briefing
+cache-monitor
+deepseek-speech
+github
+imessage
+knowledge-history
+mail
+openai-speech
+outbound-style
+proposal-brief
+# Recording extraction, Wave B (Tracking #34719, PR-B2-3a): the standalone
+# recording extension skeleton plus the kbport store contract and the Core
+# kbdocadapt adapter ship first. It is registered EnabledByDefault=false and
+# stays inert until PR-B2-3b..B2-5 move the recording writers out of
+# internal/modules/recording; the existing recordinghost seam remains active.
+recording
+second-opinion
+volc
+web-publishing
+weekly-review

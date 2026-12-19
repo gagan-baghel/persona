@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_mention_directions">Directions</string>
+    <string name="chat_mention_direction_as_context">As context</string>
+    <string name="chat_mention_direction_context">Direction: %1$s</string>
+    <string name="chat_mention_direction_last">Last said: %1$s</string>
+    <string name="chat_mention_direction_untitled">New Chat</string>
+    <string name="chat_quote_direction">Quoting direction %1$s</string>
+</resources>

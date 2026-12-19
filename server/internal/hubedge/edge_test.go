@@ -17,20 +17,27 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
-)
 
-// The test binary doubles as the hub: run by the edge under one of these names (a symlink to it), it is a slot.
-//
-//	v1, v2         serve; GET / answers "<name> <slot> <remote> <local>"; /crash exits 1; /switch?to=&expect=&kind= asks
-//	               the edge to switch (the answer says how that went)
-//	bad-standby    exits before it says standby
-//	bad-activate   says standby, then fails when activated
-const envTestPort = "HUBEDGE_TEST_PORT"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"github.com/nwverse/persona/server/internal/proto"
+)
 
 func TestMain(m *testing.M) {
 	if os.Getenv(EnvSlot) != "" {
+		if os.Getenv(edgeHelperEnv) != "" {
+			os.Exit(fakeSlot(helperVersion()))
+		}
 		os.Exit(fakeSlot(filepath.Base(os.Args[0])))
+	}
+	if control := os.Getenv(edgeHelperEnv); control != "" {
+		if err := runEdgeHelper(control); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }
@@ -44,10 +51,20 @@ func fakeSlot(name string) int {
 	build := int64(0)
 	if n, err := strconv.Atoi(strings.TrimPrefix(name, "v")); err == nil {
 		build = int64(n)
+	} else if name == "bad-activate" {
+		build = 2
 	}
 	s.Hello(name, build)
 	if name == "bad-standby" {
 		return 1
+	}
+	if name == "gate-standby" && s.Standby {
+		if addr := os.Getenv("HUBEDGE_TEST_STANDBY_ADDR"); addr != "" {
+			if c, err := net.DialTimeout("tcp", addr, 2*time.Second); err == nil {
+				_, _ = io.ReadAll(c)
+				_ = c.Close()
+			}
+		}
 	}
 	if s.Standby {
 		if err := s.StandbyReady(context.Background()); err != nil {
@@ -67,35 +84,72 @@ func fakeSlot(name string) int {
 		<-s.Released()
 		return 0
 	}
-	ln, err := s.Listen("127.0.0.1:" + os.Getenv(envTestPort))
-	if err != nil {
-		s.Failed(err.Error())
-		return 1
-	}
+	var busy atomic.Bool
+	s.SetIdle(func() bool { return !busy.Load() })
+	var websockets sync.WaitGroup
 	srv := &http.Server{ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 		return context.WithValue(ctx, localKey{}, c.LocalAddr().String())
 	}}
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/restart-events":
+			websockets.Add(1)
+			defer websockets.Done()
+			c, err := websocket.Accept(w, r, nil)
+			if err == nil {
+				defer c.CloseNow()
+				<-s.Released()
+				_ = wsjson.Write(r.Context(), c, proto.NewHubRestartingEvent(3*time.Second))
+				_ = c.Close(websocket.StatusGoingAway, "hub restarting")
+			}
+			return
 		case "/crash":
 			os.Exit(1)
+		case "/pid":
+			fmt.Fprintf(w, "%s %d %d", name, os.Getppid(), os.Getpid())
+			return
+		case "/refresh":
+			if r.URL.Query().Get("confirm") == "1" {
+				s.Confirmed()
+			}
+			fmt.Fprint(w, s.RefreshEdge(r.Context(), filepath.Join(filepath.Dir(os.Args[0]), "control.sock")))
+			return
+		case "/busy":
+			busy.Store(r.URL.Query().Get("on") == "1")
+			fmt.Fprintf(w, "busy=%v", busy.Load())
+			return
 		case "/switch":
 			q := r.URL.Query()
 			expect, _ := strconv.ParseInt(q.Get("expect"), 10, 64)
-			err := s.Switch(context.Background(), q.Get("to"), "", q.Get("kind"), expect)
+			var err error
+			if q.Get("idle") == "1" {
+				err = s.SwitchIfIdle(context.Background(), q.Get("to"), "", q.Get("kind"), expect)
+			} else {
+				err = s.Switch(context.Background(), q.Get("to"), "", q.Get("kind"), expect)
+			}
+			if errors.Is(err, ErrBusy) {
+				fmt.Fprint(w, "switch: busy")
+				return
+			}
 			fmt.Fprintf(w, "switch: %v", err)
 			return
-		case "/confirm":
-			s.Confirmed()
 		}
 		fmt.Fprintf(w, "%s %s %s %s", name, s.Name, r.RemoteAddr, r.Context().Value(localKey{}))
 	})
-	go func() { _ = srv.Serve(ln) }()
+	for port := range s.sockets {
+		listener, err := s.Listen("127.0.0.1:" + port)
+		if err != nil {
+			s.Failed(err.Error())
+			return 1
+		}
+		go srv.Serve(listener)
+	}
 	s.Ready()
 	<-s.Released()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(ctx)
+	websockets.Wait()
 	return 0
 }
 
@@ -107,7 +161,8 @@ type testEdge struct {
 	url     string
 	control string
 	cancel  context.CancelFunc
-	done    chan error
+	done    chan struct{}
+	err     error
 	logs    *strings.Builder
 	mu      sync.Mutex
 }
@@ -117,31 +172,29 @@ func (te *testEdge) binary(name string) string {
 	p := filepath.Join(te.dir, name)
 	if _, err := os.Lstat(p); err != nil {
 		self, err := os.Executable()
-		if err != nil {
-			te.t.Fatal(err)
-		}
-		if err := os.Symlink(self, p); err != nil {
-			te.t.Fatal(err)
-		}
+		requireNoError(te.t, err)
+		requireNoError(te.t, os.Symlink(self, p))
 	}
 	return p
 }
 
-func startEdge(t *testing.T, first string, tweak func(*Options)) *testEdge {
+// Unix socket paths include the run directory and must fit sun_path on macOS.
+func socketDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "edge")
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir, err := os.MkdirTemp("/tmp", "edge-")
+	requireNoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func edgeFixture(t *testing.T, first string) (*testEdge, Options) {
+	t.Helper()
+	dir := socketDir(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	t.Setenv(envTestPort, port)
+	requireNoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
 	te := &testEdge{t: t, dir: dir, url: "http://" + ln.Addr().String(), control: filepath.Join(dir, "control.sock"),
-		done: make(chan error, 1), logs: &strings.Builder{}}
+		done: make(chan struct{}), logs: &strings.Builder{}}
 	o := Options{Listeners: []net.Listener{ln}, Binary: te.binary(first), RunDir: filepath.Join(dir, "run"),
 		Control: te.control, Version: "edge-test",
 		Logf: func(f string, a ...any) {
@@ -150,12 +203,18 @@ func startEdge(t *testing.T, first string, tweak func(*Options)) *testEdge {
 			te.mu.Unlock()
 		},
 		HoldMax: 10 * time.Second, StandbyWait: 10 * time.Second, ReleaseWait: 5 * time.Second, ActivateWait: 10 * time.Second}
+	return te, o
+}
+
+func startEdge(t *testing.T, first string, tweak func(*Options)) *testEdge {
+	t.Helper()
+	te, o := edgeFixture(t, first)
 	if tweak != nil {
 		tweak(&o)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	te.cancel = cancel
-	go func() { te.done <- Run(ctx, o) }()
+	go func() { te.err = Run(ctx, o); close(te.done) }()
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -213,32 +272,31 @@ func TestRelaySaysWhom(t *testing.T) {
 	}
 }
 
+func TestStatusTracksTheResidentEdgeFileAcrossSwitches(t *testing.T) {
+	te := startEdge(t, "v1", nil)
+	first := te.binary("v1")
+	_, err := Switch(te.control, te.binary("v2"), first, time.Minute, nil)
+	requireNoError(t, err)
+	check := func(want bool) {
+		t.Helper()
+		st, err := Status(te.control)
+		requireNoError(t, err)
+		if st.EdgeReplaced != want || st.Build != 2 {
+			t.Fatalf("status after switch = %+v, want edge replaced %t and serving build 2", st, want)
+		}
+	}
+	check(false)
+	next := filepath.Join(te.dir, "replacement")
+	requireNoError(t, os.WriteFile(next, []byte("new image"), 0700))
+	requireNoError(t, os.Rename(next, first))
+	check(true)
+	te.waitFor("v2")
+}
+
 // A switch moves the route to the new binary with no request refused or failed meanwhile.
 func TestSwitchLosesNoRequest(t *testing.T) {
 	te := startEdge(t, "v1", nil)
-	var failed atomic.Int32
-	var served atomic.Int32
-	stop := make(chan struct{})
-	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-				}
-				if body, err := te.get("/"); err != nil || !strings.HasPrefix(body, "v") {
-					failed.Add(1)
-					t.Logf("during the switch: %q %v", body, err)
-				} else {
-					served.Add(1)
-				}
-			}
-		}()
-	}
+	finish := te.traffic(4)
 	time.Sleep(200 * time.Millisecond)
 	var phases []string
 	done, err := Switch(te.control, te.binary("v2"), te.binary("v1"), time.Minute, func(p string) { phases = append(phases, p) })
@@ -249,11 +307,10 @@ func TestSwitchLosesNoRequest(t *testing.T) {
 		t.Fatalf("serving build %d after the switch, want 2", done.Build)
 	}
 	time.Sleep(200 * time.Millisecond)
-	close(stop)
-	wg.Wait()
+	failed, served := finish()
 	te.waitFor("v2")
-	if failed.Load() != 0 {
-		t.Fatalf("%d of %d requests failed during the switch", failed.Load(), failed.Load()+served.Load())
+	if failed != 0 {
+		t.Fatalf("%d of %d requests failed during the switch", failed, failed+served)
 	}
 	if strings.Join(phases, ",") != "starting,handing over,serving" {
 		t.Fatalf("phases %v", phases)
@@ -276,8 +333,7 @@ func TestSwitchToABinaryThatDoesNotStart(t *testing.T) {
 	}
 }
 
-// Failed switches in a row leave the serving slot reachable: a standby never takes its name, so it never takes (or
-// deletes, as it exits) its sockets. A switch after them still hands over.
+// Failed preflights must leave the serving slot and its sockets intact.
 func TestFailedSwitchesInARowKeepTheServingSlot(t *testing.T) {
 	te := startEdge(t, "v1", func(o *Options) { o.HoldMax = 3 * time.Second })
 	slot := strings.Fields(te.waitFor("v1"))[1]
@@ -343,10 +399,24 @@ func TestSlotAsksForTheSwitch(t *testing.T) {
 // An update not confirmed in time goes back to what RestoreUpdate says.
 func TestUnconfirmedUpdateGoesBack(t *testing.T) {
 	restored := make(chan int64, 1)
+	var attempts, restores atomic.Int32
 	var te *testEdge
 	te = startEdge(t, "v1", func(o *Options) {
 		o.ConfirmWait = time.Second
+		// M08 retains the restored target across a failed preflight.
+		o.AdmitSwitch = func(m Msg) error {
+			if m.Kind == KindRollback {
+				if m.Expect != 1 {
+					t.Errorf("rollback expected build %d, want 1", m.Expect)
+				}
+				if attempts.Add(1) == 1 {
+					return errors.New("standby temporarily unavailable")
+				}
+			}
+			return nil
+		}
 		o.RestoreUpdate = func(build int64, cause error) (string, bool, error) {
+			restores.Add(1)
 			restored <- build
 			return te.binary("v1"), true, nil
 		}
@@ -354,40 +424,142 @@ func TestUnconfirmedUpdateGoesBack(t *testing.T) {
 	q := url.Values{"to": {te.binary("v2")}, "expect": {"2"}, "kind": {KindUpdate}}
 	go func() { _, _ = te.get("/switch?" + q.Encode()) }()
 	te.waitFor("v2")
-	select {
-	case b := <-restored:
-		if b != 2 {
-			t.Fatalf("restored build %d, want 2", b)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the unconfirmed update was not undone")
+	if b := receiveWithin(t, restored, 10*time.Second, "the unconfirmed update was not undone"); b != 2 {
+		t.Fatalf("restored build %d, want 2", b)
 	}
 	te.waitFor("v1")
+	if attempts.Load() != 2 || restores.Load() != 1 {
+		t.Fatalf("rollback: %d preflights, %d restores", attempts.Load(), restores.Load())
+	}
 }
 
-// A confirmed update stays.
-func TestConfirmedUpdateStays(t *testing.T) {
-	var calls atomic.Int32
-	var te *testEdge
-	te = startEdge(t, "v1", func(o *Options) {
-		o.ConfirmWait = 2 * time.Second
-		o.RestoreUpdate = func(int64, error) (string, bool, error) { calls.Add(1); return te.binary("v1"), true, nil }
+func TestControlledActivationSharesItsBudgetAcrossColdAndHotStarts(t *testing.T) {
+	te := startEdge(t, "v1", func(o *Options) {
+		o.ActivateWait = time.Nanosecond
+		o.AdmitStart = func(string) (bool, error) { return true, nil }
 	})
-	q := url.Values{"to": {te.binary("v2")}, "expect": {"2"}, "kind": {KindUpdate}}
-	go func() { _, _ = te.get("/switch?" + q.Encode()) }()
-	te.waitFor("v2")
-	if _, err := te.get("/confirm"); err != nil {
-		t.Fatal(err)
+	reply, err := call(te.control, Msg{T: MsgSwitch, Binary: te.binary("v2"), Kind: KindUpdate, Expect: 2, Controlled: true},
+		10*time.Second, nil)
+	if err != nil || !reply.OK || reply.Build != 2 {
+		t.Fatalf("controlled handoff = %+v, %v", reply, err)
 	}
-	time.Sleep(3 * time.Second)
 	te.waitFor("v2")
-	if calls.Load() != 0 {
-		t.Fatal("a confirmed update was undone")
+}
+
+func TestCommittedUpdateKeepsServingWhileItConfirms(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		restored := 0
+		e, active, stop := superviseUpdate(t, time.Second, func(build int64, cause error) (string, bool, error) {
+			restored++
+			if build != 2 || cause != nil {
+				t.Errorf("RestoreUpdate(%d, %v), want (2, nil)", build, cause)
+			}
+			return "", false, ErrUpdateCommitted
+		})
+		defer stop()
+		<-time.After(2 * time.Second)
+		synctest.Wait()
+		if restored != 1 || e.current() != active || active.released.Load() || e.confirmBy != nil {
+			t.Fatal("the Edge stopped serving after the committed candidate missed its confirmation deadline")
+		}
+		active.msgs <- Msg{T: MsgConfirmed}
+		synctest.Wait()
+		if e.current() != active || len(active.msgs) != 0 {
+			t.Fatal("the Edge did not accept the live candidate's late confirmation")
+		}
+	})
+}
+
+func TestActivationTimeoutKeepsCandidateAcrossTheCommitBoundary(t *testing.T) {
+	for _, ready := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			p := &proc{hello: Msg{Build: 2}, msgs: make(chan Msg, 1), exited: make(chan struct{})}
+			checked := make(chan struct{})
+			blocked := errors.New("rollback is prohibited by the install journal")
+			e := &edge{ctx: t.Context(), o: Options{
+				Logf: func(string, ...any) {}, ClaimActivationRollback: func(build int64, controlled bool) error {
+					if build != 2 || !controlled {
+						t.Errorf("wrong candidate: %d, controlled=%t", build, controlled)
+					}
+					close(checked)
+					return blocked
+				},
+			}}
+			done := make(chan error, 1)
+			go func() { done <- e.awaitActivation(p, true, nil) }()
+			<-checked
+			synctest.Wait()
+			select {
+			case err := <-done:
+				t.Fatalf("Edge abandoned a live candidate: %v", err)
+			default:
+			}
+			if ready {
+				p.msgs <- Msg{T: MsgReady}
+			} else {
+				p.msgs <- Msg{T: MsgFailed, Reason: "commit outcome unknown"}
+				close(p.exited)
+			}
+			err := <-done
+			if ready && err != nil || !ready && !(errors.Is(err, errUpdateRecovery) && errors.Is(err, blocked)) {
+				t.Fatalf("late activation result (ready=%t): %v", ready, err)
+			}
+		})
 	}
 }
 
-// A slot that dies is started again. (A connection the dying slot had already taken is not replayed: it may have
-// acted on the request; only those a released slot never answered are.)
+// The slot's confirmation disarms the Edge watchdog past its original deadline.
+func TestConfirmedUpdateStays(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const confirmWait = 2 * time.Second
+		in, out := io.Pipe()
+		defer in.Close()
+		defer out.Close()
+		slot := &Slot{out: &lineWriter{w: out}}
+		restored := false
+		e, active, stop := superviseUpdate(t, confirmWait, func(int64, error) (string, bool, error) {
+			restored = true
+			return "", false, nil
+		})
+		defer stop()
+		go active.readControl(in, active.exited)
+
+		slot.Confirmed()
+		synctest.Wait()
+		if e.confirmBy == nil {
+			t.Fatal("confirmation before readiness disarmed the watchdog")
+		}
+		slot.Ready()
+		slot.Confirmed()
+		synctest.Wait()
+		<-time.After(confirmWait + time.Nanosecond)
+		synctest.Wait()
+		if restored || e.current() != active {
+			t.Fatal("the confirmed slot did not stay active past its watchdog deadline")
+		}
+	})
+}
+
+func superviseUpdate(t *testing.T, wait time.Duration, restore func(int64, error) (string, bool, error)) (*edge, *proc, func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	active := &proc{hello: Msg{Build: 2}, msgs: make(chan Msg, 1), exited: make(chan struct{}), out: &lineWriter{w: io.Discard}}
+	e := &edge{ctx: ctx, active: active, gate: make(chan struct{}), confirmBuild: 2, restoreBuild: 2, confirmBy: time.NewTimer(wait),
+		o: Options{Logf: func(string, ...any) {}, ReleaseWait: defaultReleaseWait, RestoreUpdate: restore}}
+	done := make(chan error, 1)
+	go func() { done <- e.supervise() }()
+	return e, active, func() {
+		cancel()
+		close(active.exited)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// A crashed slot restarts on the other slot name.
 func TestCrashedSlotStartsAgain(t *testing.T) {
 	te := startEdge(t, "v1", nil)
 	before := strings.Fields(te.waitFor("v1"))[1]
@@ -402,34 +574,10 @@ func TestCrashedSlotStartsAgain(t *testing.T) {
 	t.Fatal("no new slot after the crash")
 }
 
-// Connections queued in a slot's socket when the edge releases it go to the next slot: a burst of new connections
-// during many switches all get answers.
+// Queued connections must survive repeated handovers under load.
 func TestSwitchesUnderLoad(t *testing.T) {
 	te := startEdge(t, "v1", nil)
-	var failed, served atomic.Int32
-	stop := make(chan struct{})
-	var wg sync.WaitGroup
-	stopWorkers := sync.OnceFunc(func() { close(stop); wg.Wait() })
-	t.Cleanup(stopWorkers)
-	for i := 0; i < 16; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-				}
-				if body, err := te.get("/"); err != nil || !strings.HasPrefix(body, "v") {
-					failed.Add(1)
-					t.Logf("%q %v", body, err)
-				} else {
-					served.Add(1)
-				}
-			}
-		}()
-	}
+	finish := te.traffic(16)
 	for i := 0; i < 6; i++ {
 		to := "v2"
 		if i%2 == 1 {
@@ -439,11 +587,40 @@ func TestSwitchesUnderLoad(t *testing.T) {
 			t.Fatalf("switch %d: %v", i, err)
 		}
 	}
-	stopWorkers()
-	if failed.Load() != 0 || served.Load() == 0 {
-		t.Fatalf("%d failed, %d served across 6 switches", failed.Load(), served.Load())
+	failed, served := finish()
+	if failed != 0 || served == 0 {
+		t.Fatalf("%d failed, %d served across 6 switches", failed, served)
 	}
-	t.Logf("%d requests across 6 switches, none failed", served.Load())
+	t.Logf("%d requests across 6 switches, none failed", served)
+}
+
+func (te *testEdge) traffic(workers int) func() (int32, int32) {
+	var failed, served atomic.Int32
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	stopWorkers := sync.OnceFunc(func() { close(stop); wg.Wait() })
+	te.t.Cleanup(stopWorkers)
+	for range workers {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if body, err := te.get("/"); err != nil || !strings.HasPrefix(body, "v") {
+					failed.Add(1)
+					te.t.Logf("%q %v", body, err)
+				} else {
+					served.Add(1)
+				}
+			}
+		})
+	}
+	return func() (int32, int32) {
+		stopWorkers()
+		return failed.Load(), served.Load()
+	}
 }
 
 // Only what cannot have done anything on the released slot is replayed on the next one.
@@ -464,8 +641,7 @@ func TestReplayable(t *testing.T) {
 	}
 }
 
-// A slot that answers early and half-closes (net/http after a 413, or a 401 on an upload whose body it did not read)
-// still gets what the client sends after the answer: the edge passes the half-close on and keeps the other way open.
+// An early HTTP response can half-close before the client finishes its upload.
 func TestRelayPassesTheSlotsHalfCloseOn(t *testing.T) {
 	client, edgeClient := tcpPair(t)
 	edgeUp, slot := tcpPair(t)
@@ -488,13 +664,8 @@ func TestRelayPassesTheSlotsHalfCloseOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = client.CloseWrite()
-	select {
-	case got := <-slotRead:
-		if got != "tail" {
-			t.Errorf("after its half-close the slot read %q, want %q", got, "tail")
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the slot never saw the client's half-close")
+	if got := receiveWithin(t, slotRead, 10*time.Second, "the slot never saw the client's half-close"); got != "tail" {
+		t.Errorf("after its half-close the slot read %q, want %q", got, "tail")
 	}
 }
 
@@ -518,29 +689,17 @@ func TestRelayHalfCloseLingerIsBounded(t *testing.T) {
 func tcpPair(t *testing.T) (*net.TCPConn, *net.TCPConn) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	defer ln.Close()
-	accepted := make(chan net.Conn, 1)
-	go func() {
-		c, _ := ln.Accept()
-		accepted <- c
-	}()
 	a, err := net.Dial("tcp", ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := <-accepted
-	if b == nil {
-		t.Fatal("the loopback listener accepted nothing")
-	}
+	requireNoError(t, err)
+	b, err := ln.Accept()
+	requireNoError(t, err)
 	t.Cleanup(func() { _ = a.Close(); _ = b.Close() })
 	return a.(*net.TCPConn), b.(*net.TCPConn)
 }
 
-// A restoration error is not an absent update: neither failed activation nor
-// confirmation timeout may fall back to a binary whose files can be mixed.
+// A failed restoration leaves the install journal in control of recovery.
 func TestUpdateRestoreFailureStopsEdge(t *testing.T) {
 	for _, mode := range []string{"activation-slot", "activation-control", "confirmation"} {
 		t.Run(mode, func(t *testing.T) {
@@ -550,11 +709,7 @@ func TestUpdateRestoreFailureStopsEdge(t *testing.T) {
 				o.ConfirmWait = time.Second
 				o.RestoreUpdate = func(build int64, cause error) (string, bool, error) {
 					calls.Add(1)
-					expected := int64(0)
-					if mode == "confirmation" {
-						expected = 2
-					}
-					if build != expected || (cause == nil) != (mode == "confirmation") {
+					if build != 0 || (cause == nil) != (mode == "confirmation") {
 						t.Errorf("wrong recovery identity/cause: build=%d cause=%v", build, cause)
 					}
 					return "/must-not-restart", true, failure
@@ -572,27 +727,14 @@ func TestUpdateRestoreFailureStopsEdge(t *testing.T) {
 					_, _ = call(te.control, Msg{T: MsgSwitch, Binary: binary, Kind: KindUpdate}, 10*time.Second, nil)
 				} else {
 					q := url.Values{"to": {binary}, "kind": {KindUpdate}, "expect": {}}
-					// bad-activate has no build number, while v2 reports 2.
-					if mode == "confirmation" {
-						q.Set("expect", "2")
-					}
 					_, _ = te.get("/switch?" + q.Encode())
 				}
 			}()
-			select {
-			case err := <-te.done:
-				te.done <- err // retain the terminal receipt for startEdge cleanup
-				if !errors.Is(err, failure) {
-					t.Fatalf("edge continued after failed restore: %v", err)
-				}
-			case <-time.After(8 * time.Second):
-				t.Fatal("edge did not stop after failed restoration")
+			receiveWithin(t, te.done, 8*time.Second, "edge did not stop after failed restoration")
+			if !errors.Is(te.err, failure) {
+				t.Fatalf("edge continued after failed restore: %v", te.err)
 			}
-			select {
-			case <-triggered:
-			case <-time.After(time.Second):
-				t.Fatal("switch caller did not finish")
-			}
+			receiveWithin(t, triggered, time.Second, "switch caller did not finish")
 			if calls.Load() != 1 {
 				t.Fatal("replayed failed restoration", calls.Load())
 			}
@@ -600,15 +742,11 @@ func TestUpdateRestoreFailureStopsEdge(t *testing.T) {
 	}
 }
 
-// Cancelling the edge context (graceful shutdown) while an update handover is waiting for the
-// new slot to become ready, or when an unconfirmed timer fires alongside shutdown, must not
-// invoke RestoreUpdate or spawn a rollback slot.
+// Shutdown during activation or confirmation must never start rollback.
 func TestShutdownDuringUpdateHandoverDoesNotRestoreUpdate(t *testing.T) {
 	t.Run("cancel_during_activation_handover", func(t *testing.T) {
 		sigLn, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 		t.Cleanup(func() { _ = sigLn.Close() })
 		activated := make(chan struct{})
 		go func() {
@@ -634,29 +772,14 @@ func TestShutdownDuringUpdateHandoverDoesNotRestoreUpdate(t *testing.T) {
 			_, _ = call(te.control, Msg{T: MsgSwitch, Binary: binary, Kind: KindUpdate, Expect: 0}, 10*time.Second, nil)
 		}()
 
-		select {
-		case <-activated:
-		case <-time.After(10 * time.Second):
-			t.Fatal("slow-activate slot did not enter activation")
-		}
+		receiveWithin(t, activated, 10*time.Second, "slow-activate slot did not enter activation")
 
 		// Gracefully stop the edge while handover is awaiting MsgReady.
 		te.cancel()
 
-		select {
-		case err := <-te.done:
-			te.done <- err // retain for startEdge cleanup
-			if err != nil {
-				t.Fatalf("edge exited with error on graceful shutdown during handover: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("edge did not exit after cancellation during handover")
-		}
-		select {
-		case <-switchDone:
-		case <-time.After(5 * time.Second):
-			t.Fatal("control switch call did not finish")
-		}
+		receiveWithin(t, te.done, 10*time.Second, "edge did not exit during handover")
+		requireNoError(t, te.err)
+		receiveWithin(t, switchDone, 5*time.Second, "control switch call did not finish")
 		if got := restoreCalls.Load(); got != 0 {
 			t.Fatalf("RestoreUpdate called %d times during graceful edge shutdown, want 0", got)
 		}
@@ -691,4 +814,24 @@ func TestShutdownDuringUpdateHandoverDoesNotRestoreUpdate(t *testing.T) {
 			t.Fatalf("RestoreUpdate called %d times when ctx already canceled, want 0", got)
 		}
 	})
+}
+
+// The HTTP accept loop starts before the control listener; a serving slot alone does not make Switch ready.
+func (te *testEdge) waitControl(version string) {
+	te.t.Helper()
+	deadline := time.NewTimer(20 * time.Second)
+	defer deadline.Stop()
+	poll := time.NewTicker(5 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		status, err := Status(te.control)
+		if err == nil && status.Proto == Proto && status.Version == version {
+			return
+		}
+		select {
+		case <-deadline.C:
+			te.t.Fatalf("control never became ready for %s; last status: %+v, error: %v", version, status, err)
+		case <-poll.C:
+		}
+	}
 }

@@ -16,7 +16,7 @@ import (
 
 // Declarative UI (docs/extensions/extensions.md "Declarative UI"): a plugin never runs code in the apps. It answers ui.render with a View
 // — a few fixed kinds of items — and the apps draw it with their own components (each style's, in light and dark);
-// a button's action goes back to the plugin (ui.action). The same View is drawn by iOS, Android and the web.
+// actions call the plugin (ui.action) unless handled locally. The same View is drawn by iOS, Android and the web.
 
 // UIItem is a contribution to ui: a place in the apps a plugin draws.
 type UIItem struct {
@@ -27,8 +27,12 @@ type UIItem struct {
 	// on the page of a launcher whose gateway is one of Hosts, or of any launcher when there are none: the plugin then
 	// answers unsupported for gateways not its own; it may send requests there with the key, as quota does), nav_page,
 	// overview_card, capsule_card, machine_section, inbox_item.
-	Placement string   `json:"placement"`
-	Hosts     []string `json:"hosts,omitempty"`
+	Placement string `json:"placement"`
+	// Clients narrows the extension's supported clients. Omitted inherits them.
+	Clients clientPlatforms `json:"clients,omitempty"`
+	// FallbackUI names another full page in the same extension.
+	FallbackUI fallbackUIID `json:"fallback_ui,omitzero"`
+	Hosts      []string     `json:"hosts,omitempty"`
 	// Icon is a nav_page's icon, from UIIcons (each app draws its own); the default when empty.
 	Icon string `json:"icon,omitempty"`
 	// IconColor is a nav_page's icon color, one of wire.Colors as a row's icon_color: drawn only while the owner chose
@@ -45,8 +49,26 @@ type UIItem struct {
 	RefreshMinutes int      `json:"refresh_minutes,omitempty"`
 	// Group is the sidebar group a nav_page goes in unless the user put it elsewhere (#9071, docs/extensions/extensions.md
 	// "UI slots"): pages of any extension naming the same id share it. Its title is translated in l10n's groups.
-	Group *UIGroup `json:"group,omitempty"`
+	Group     *UIGroup      `json:"group,omitempty"`
+	WebBundle WebBundleSpec `json:"web_bundle,omitzero"`
+	// Upload is the files a button of this page (action.upload) may take from the user: a full page's or a side
+	// panel's only (docs/extensions/extensions.md "Files from the user").
+	Upload *UIUpload `json:"upload,omitempty"`
 }
+
+// UIUpload is what a page takes from the user: file name extensions (".epub"), the most bytes one file may be, and
+// the most files one press takes (1 when 0).
+type UIUpload = wire.UIUpload
+
+// UploadMost is the most a page may declare one file to be (max_bytes); UploadFilesMost the most files one press may
+// take (max_files).
+const (
+	UploadMost      = 1 << 30
+	UploadFilesMost = 20
+)
+
+// UploadFiles is the most files one press of a page declaring u takes.
+func UploadFiles(u *UIUpload) int { return max(u.MaxFiles, 1) }
 
 // UIGroup is a sidebar group a nav_page names: its id (a-z, 0-9, -) and its title in the manifest's language.
 type UIGroup struct {
@@ -96,6 +118,10 @@ var UISlots = []UISlot{
 	// face complication. The size it is asked for is the family (FitWidget holds the view to it); the apps list
 	// widgets on their own (GET /api/v1/extensions/-/widgets), not with the slots drawn in the app.
 	{Name: "widget", Size: WidgetFamilySmall, Shown: true, Since: 3},
+	// side_panel is a page the web opens in its right-hand panel beside whatever page the user is on, and keeps open
+	// (with its state) while they move between pages (docs/extensions/extensions.md "Side panel pages"). It is drawn
+	// full size, narrow: the extension learns the placement and lays out for a column. Clients without it ignore it.
+	{Name: "side_panel", Size: SizeFull, Shown: true, Since: 15},
 }
 
 // Widgets: the families a widget is drawn at and how often it is drawn again (docs/extensions/extensions.md "System-level placements").
@@ -125,11 +151,8 @@ const (
 	SizeFull    = "full"
 )
 
-var (
-	UIPlatforms = []string{"ios", "mac", "android", "web"}
-	// UIIcons is the fixed icon set (a nav_page's, a row's, an empty state's): the schema's NavIcon.
-	UIIcons = wire.NavIcons
-)
+// UIIcons is the fixed icon set (a nav_page's, a row's, an empty state's): the schema's NavIcon.
+var UIIcons = wire.NavIcons
 
 // UIVersion is the version of the UI this hub knows: 1 the first eight items and two slots; 2 the slots of UISlots,
 // chart and stat_grid, refresh_after and the render context; 3 markdown, table, empty and loading, a row's icon, avatar
@@ -141,10 +164,14 @@ var (
 // charts and sparks, a row's extra actions, grids and carousels, date, time, multiple choice and multi-line fields,
 // title styles, named colors and more icons (#5464); 7 a section's key for the native stream (#5956), which needs no
 // downgrade; 8 the columns layout, a section's span, icon, link and columns (#9158); 9 a tile's gauge (#9337); 10 a
-// graph (#9727); 11 a scene (#12544); 12 a map (#14730); 13 a code's navigate, go to definition. An app says which it
-// draws (context.ui_version, 1 when it says nothing); the hub leaves out of a View what the app does not know, or
-// draws it with what it knows (Fit).
-const UIVersion = 13
+// graph (#9727); 11 a scene (#12544); 12 a map (#14730); 13 a code's navigate, go to definition; 14 reactive
+// DataModel, $expr bindings, Action.set, display_mode, and cell_strip / matrix_grid / diagram / formula / control_bar
+// primitives; 15 conditional visibility, graph edge labels and tones, graph steps, and sortable tables with sparse
+// cell styles; 16 a header's thumbnail; 17 a chart's reference lines and bands, a series' own kind and axis, the right
+// axis's unit and missing points (#30085); 18 local field bindings, copy actions, column spans, collapsible sections
+// and sheet navigation (#31301). An app says which it draws (context.ui_version, 1 when it says nothing);
+// the hub leaves out of a View what the app does not know, or draws it with what it knows (Fit).
+const UIVersion = 18
 
 // PageSlot says whether placement is the extension's own page: extension_page, or plugin_page as it was called.
 func PageSlot(placement string) bool {
@@ -153,6 +180,14 @@ func PageSlot(placement string) bool {
 
 // FullPage says whether placement is a whole page a push may open: an extension_page or a nav_page.
 func FullPage(placement string) bool { return PageSlot(placement) || placement == "nav_page" }
+
+// SidePanel says whether placement is a side panel page (side_panel).
+func SidePanel(placement string) bool { return placement == "side_panel" }
+
+// StackPage says whether placement draws a page that holds its own stack of pages: a full page, or a side panel. A
+// push may name only a full page (a side panel is opened by the user, never by a push), but a side panel may push
+// pages of its own state (a push without ui) and is drawn over the page stream like a full page.
+func StackPage(placement string) bool { return FullPage(placement) || SidePanel(placement) }
 
 // UIMachine is the machine a machine_section is drawn for.
 type UIMachine struct {
@@ -190,23 +225,29 @@ type UILauncher struct {
 
 // UIParams are ui.render's and ui.action's parameters: what to draw and where, for whom.
 type UIParams struct {
-	Contribution string            `json:"contribution"`
-	State        string            `json:"state"`
-	Action       string            `json:"action,omitempty"`
-	Values       map[string]string `json:"values,omitempty"`
+	Contribution string              `json:"contribution"`
+	State        string              `json:"state"`
+	Action       string              `json:"action,omitempty"`
+	Values       map[string]string   `json:"values,omitempty"`
+	Params       wire.WebBundleValue `json:"params,omitempty"`
 	// OwnerUIToken is set on a ui.action to an extension granted assistant.entries.write: one use, 30 seconds, it
 	// lets the managed rulebook write this action makes be stored as the owner's (extmgr/rulebook_tokens.go).
 	OwnerUIToken string `json:"owner_ui_token,omitempty"`
 	Placement    string `json:"placement"`
 	Size         string `json:"size"`
 	// UIVersion is what the app that asks draws (UIVersion at most): a plugin may draw an older app something it knows.
-	UIVersion int          `json:"ui_version"`
-	TZ        string       `json:"tz,omitempty"`     // the user's time zone ("Asia/Shanghai"); "" when unknown
-	Locale    string       `json:"locale,omitempty"` // the app's language ("zh-Hans-CN")
-	Platform  string       `json:"platform,omitempty"`
-	Machine   *UIMachine   `json:"machine,omitempty"`
-	Launcher  *UILauncher  `json:"launcher,omitempty"`
-	Item      *UIInboxItem `json:"item,omitempty"`
+	UIVersion                 int                          `json:"ui_version"`
+	ConversationPresentations []wire.WorkspacePresentation `json:"conversation_presentations,omitempty"`
+	TZ                        string                       `json:"tz,omitempty"`     // the user's time zone ("Asia/Shanghai"); "" when unknown
+	Locale                    string                       `json:"locale,omitempty"` // the app's language ("zh-Hans-CN")
+	Platform                  string                       `json:"platform,omitempty"`
+	ViewerDeviceID            wire.ViewerDeviceID          `json:"viewer_device_id,omitempty"` // authenticated viewing device id (dev_<12hex>), omitted when unknown
+	Machine                   *UIMachine                   `json:"machine,omitempty"`
+	Launcher                  *UILauncher                  `json:"launcher,omitempty"`
+	Item                      *UIInboxItem                 `json:"item,omitempty"`
+	// Files are the files the user uploaded for this action (Upload, action.upload), in the order picked: each in the
+	// extension's own data directory until ui.action returns.
+	Files []wire.UIFile `json:"files,omitempty"`
 }
 
 // BadgeEvent is ui.badge, sent by a plugin: the badge on its nav_page's entry (no text clears it).
@@ -248,6 +289,10 @@ type AuthRelayItem = wire.AuthRelayItem
 // (docs/extensions/secret-providers.md).
 type SecretProviderItem = wire.SecretProviderItem
 
+// LarkTokenProviderItem is a contribution to lark_token_providers: the clouds (feishu, lark) whose apps' access tokens
+// it supplies instead of the app secret (docs/extensions/lark-token-providers.md).
+type LarkTokenProviderItem = wire.LarkTokenProviderItem
+
 // RepositoryProviderItem is a contribution to repository_providers: a code-hosting source on the exact hosts it names
 // (docs/extensions/repository-providers.md).
 type RepositoryProviderItem = wire.RepositoryProviderItem
@@ -255,6 +300,11 @@ type RepositoryProviderItem = wire.RepositoryProviderItem
 // TextLookupItem is a contribution to text_lookup: a dictionary the apps ask for a word the user taps
 // (docs/extensions/extensions.md "Looking up a word").
 type TextLookupItem = wire.TextLookupItem
+
+// CodeIntelligenceItem is a contribution to code_intelligence: a provider the built-in file viewer asks where a name
+// is defined, implemented and used, what it is and what a file holds (docs/extensions/extensions.md "Code
+// intelligence for the file viewer").
+type CodeIntelligenceItem = wire.CodeIntelligenceItem
 
 // RepositoryLinkLabel is what a repository provider calls one kind of its links (wire.RepositoryLinkKinds), "MR" for a
 // pull_request: it only relabels.
@@ -354,6 +404,11 @@ func InboxSourceURL(itemID string) string {
 func SettingsURL(id string) string {
 	return "persona://settings/extensions/" + url.PathEscape(id)
 }
+
+// PhoneSettingsURL is the one link besides an extension's own settings that an action may open in another app page:
+// the phone's own settings (Settings › Connectors › This phone on Android), where the user manages what Persona may do
+// on that phone. It is matched exactly; clients without that page say where to open it instead.
+const PhoneSettingsURL = "persona://settings/connectors/phone"
 
 // Limits of a View.
 const (

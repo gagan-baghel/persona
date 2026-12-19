@@ -8,7 +8,10 @@ const signals = constants.signals;
 
 const execFileAsync = promisify(execFile);
 const entry = fileURLToPath(import.meta.url);
-const defaultTimeout = 600_000;
+// The deadline only reclaims a run that hangs, so it has to outlast a whole normal run. On Windows each test file's
+// fresh worker costs several times what it does on Linux (process start, file access, 15 ms zero-delay timers), and the
+// whole suite took 1,155 s on a 16-thread machine at main 6d3b97926f (docs/operations/testing.md; #32596).
+const defaultTimeout = process.platform === "win32" ? 1_800_000 : 600_000;
 const maxTimeout = 2_147_483_647;
 
 function timeoutValue(value) {
@@ -59,7 +62,7 @@ async function parent() {
   let answering = false;
   process.on("disconnect", () => { if (!answering) process.exit(1); });
   const answer = await result;
-  if (answer.timedOut) console.error(`Web tests exceeded ${answer.timeout ?? timeout} ms; their owned processes were stopped`);
+  if (answer.timedOut) console.error(`Web tests exceeded ${answer.timeout ?? timeout} ms; their owned processes were stopped (PERSONA_WEB_TEST_TIMEOUT_MS sets the deadline)`);
   if (answer.error) console.error(`Web test supervision failed: ${answer.error}`);
   if (answer.cleanup === false) console.error("Web test supervision could not confirm that its owned processes stopped");
   if (watchdog.connected) watchdog.disconnect();

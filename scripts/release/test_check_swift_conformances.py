@@ -379,9 +379,22 @@ class ConformanceDecodingTests(unittest.TestCase):
 
     def test_decode_swift_protocol_descriptor_symbol(self):
         self.assertEqual(csc.decode_swift_protocol_descriptor_symbol("SwiftUI/_$s7SwiftUI4ViewMp"), "SwiftUI.View")
+        self.assertEqual(
+            csc.decode_swift_protocol_descriptor_symbol("SwiftUI.framework/SwiftUI/_$s7SwiftUI4ViewMp"),
+            "SwiftUI.View",
+        )
+        self.assertEqual(
+            csc.decode_swift_protocol_descriptor_symbol("/System/Library/Frameworks/SwiftUI.framework/SwiftUI/_$s7SwiftUI4ViewMp + 0x0"),
+            "SwiftUI.View",
+        )
+        self.assertEqual(
+            csc.decode_swift_protocol_descriptor_symbol("SwiftUI/_$s7SwiftUI4ViewMp (0/0)"),
+            "SwiftUI.View",
+        )
         self.assertEqual(csc.decode_swift_protocol_descriptor_symbol("_$s10MarkdownUI9TextStyleMp"), "MarkdownUI.TextStyle")
         self.assertIsNone(csc.decode_swift_protocol_descriptor_symbol("libswiftCore/_$sSHMp"))
         self.assertIsNone(csc.decode_swift_protocol_descriptor_symbol("_$s7SwiftUI4ViewMn"))
+        self.assertIsNone(csc.decode_swift_protocol_descriptor_symbol("_$s\u00b2AB4ViewMp"))
 
 
 class ContainerAndFailClosedTests(unittest.TestCase):
@@ -405,6 +418,16 @@ class ContainerAndFailClosedTests(unittest.TestCase):
             (debug_app / "Persona").write_bytes(stub_bytes)
             (debug_app / "Persona.debug.dylib").write_bytes(good_bytes)
             checked, failures = csc.check(str(debug_app), run=FakeDyldInfo({"": fixups}))
+            self.assertEqual((checked, failures), (1, []))
+
+            # Debug .app whose stub carries a zero-sized __TEXT,__swift5_proto section must still inspect debug.dylib
+            empty_sec_stub, _ = build_macho64([], include_proto_section=True)
+            empty_sec_app = root / "EmptyProtoDebug.app"
+            empty_sec_app.mkdir()
+            (empty_sec_app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "Persona"}))
+            (empty_sec_app / "Persona").write_bytes(empty_sec_stub)
+            (empty_sec_app / "Persona.debug.dylib").write_bytes(good_bytes)
+            checked, failures = csc.check(str(empty_sec_app), run=FakeDyldInfo({"": fixups}))
             self.assertEqual((checked, failures), (1, []))
 
             # .xcarchive
@@ -459,6 +482,16 @@ class ContainerAndFailClosedTests(unittest.TestCase):
             ):
                 with self.subTest(bad=bad), self.assertRaises(csc.CheckError):
                     csc.check(str(good_path), run=FakeDyldInfo({"": bad}))
+
+            # CFBundleExecutable must stay within the app's executable directory
+            outside = root / "OutsideExec"
+            outside.write_bytes(good_bytes)
+            for bad_exe in ("../OutsideExec", "sub/Persona", ".."):
+                bad_app = root / "BadExe.app"
+                bad_app.mkdir(exist_ok=True)
+                (bad_app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": bad_exe}))
+                with self.subTest(bad_exe=bad_exe), self.assertRaises(csc.CheckError):
+                    csc.check(str(bad_app), run=FakeDyldInfo({"": fixups}))
 
     def test_cli_exits_nonzero_on_failure(self):
         broken, fixups = build_macho64(ALL_REQUIRED[1:])

@@ -8,7 +8,7 @@ describe("the picker with no other looks", () => {
   const html = renderToStaticMarkup(<NoOtherLooks />);
 
   it("links to 设置 › 扩展", () => {
-    expect(html).toContain('href="/settings?tab=extensions"');
+    expect(html).toContain('href="/settings?tab=integrations"');
     expect(html).toMatch(/<a [^>]*>设置 › 扩展<\/a>/);
     expect(html).not.toContain("~/.");
   });

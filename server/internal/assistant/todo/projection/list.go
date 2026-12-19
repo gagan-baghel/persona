@@ -111,16 +111,16 @@ func ViewsAndWaits(list []Facts, now time.Time) ([]assistantwire.TodoSummary, []
 
 // VisitRows projects the list once and supplies each row's canonical section and wait's edge when present.
 func VisitRows(list []Facts, now time.Time, visit func(int, assistantwire.TodoSummary, *assistantwire.TodoWait, string, assistantwire.TodoBlockerID)) {
-	visitRows(list, now, true, visit)
+	VisitReadRows(list, now, true, visit, nil)
 }
 
-// VisitUnrankedRows supplies the same row placements for a flat list with its own ordering.
-func VisitUnrankedRows(list []Facts, now time.Time, visit func(int, assistantwire.TodoSummary, *assistantwire.TodoWait, string, assistantwire.TodoBlockerID)) {
-	visitRows(list, now, false, visit)
-}
+// RowVisitor receives a row's view, wait, board section and blocker when present.
+type RowVisitor func(int, assistantwire.TodoSummary, *assistantwire.TodoWait, string, assistantwire.TodoBlockerID)
 
-func visitRows(list []Facts, now time.Time, ranked bool, visit func(int, assistantwire.TodoSummary, *assistantwire.TodoWait, string, assistantwire.TodoBlockerID)) {
-	related := relate(list)
+// VisitReadRows supplies the to-do placements and, when requested, each row's
+// own placement for Core Tasks. Both use the same related execution evidence.
+func VisitReadRows(list []Facts, now time.Time, ranked bool, visit, visitOwn RowVisitor) {
+	related := relateAt(list, now)
 	routeLinkedInteractions(related)
 	placed := make([]placement, len(related))
 	for i := range related {
@@ -130,19 +130,32 @@ func visitRows(list []Facts, now time.Time, ranked bool, visit func(int, assista
 		rank(related, placed, now)
 	}
 	for i, p := range placed {
-		var blocker assistantwire.TodoBlockerID
-		if p.blocker != nil {
-			blocker = p.blocker.ID
+		visitPlacement(visit, i, p)
+		if visitOwn != nil {
+			if len(related[i].Steps) > 0 {
+				own := related[i]
+				own.Steps = nil
+				p = place(&own, now)
+			}
+			visitPlacement(visitOwn, i, p)
 		}
-		visit(i, p.TodoSummary, cloneWait(p.wait), p.boardSection, blocker)
 	}
+}
+
+func visitPlacement(visit RowVisitor, i int, p placement) {
+	var blocker assistantwire.TodoBlockerID
+	if p.blocker != nil {
+		blocker = p.blocker.ID
+	}
+	visit(i, p.TodoSummary, cloneWait(p.wait), p.boardSection, blocker)
 }
 
 // rank sets each placement's rank: its place among the rows of the same section, 0 first, by its section's rule
 // (proposal 3.4 "Within a section"); placed[i] is list[i]'s, list related (its steps attached). Every to-do of the list
 // is ranked, a step its parent carries too, and ties go by id, so the order never depends on the list's.
 //
-//   - Needs you and Can wait: the soonest deadline first (the earlier of the decisions' deadlines on the row, a carried
+//   - Needs you: active decisions before deferred ones, then most downstream tasks blocked, then by deadline as below.
+//   - Can wait: the soonest deadline first (the earlier of the decisions' deadlines on the row, a carried
 //     step's included, and the to-do's due), then the oldest ask (since).
 //   - Working: the latest activity first, its steps' included.
 //   - Waiting: the soonest wake first (a park's end, a usage limit's reset and its grace, the hub's next wake of a run
@@ -157,16 +170,14 @@ func rank(list []Facts, placed []placement, now time.Time) {
 		bySection[placed[i].Section] = append(bySection[placed[i].Section], i)
 	}
 	var blocked map[string]int
-	if needsYouRows := bySection[assistantwire.TodoListSectionNeedsYou]; len(needsYouRows) > 1 && anyTodosV2(list, needsYouRows) {
+	if len(bySection[assistantwire.TodoListSectionNeedsYou]) > 1 {
 		blocked = downstreamBlockedCounts(list, placed)
 	}
 	for section, rows := range bySection {
-		useCriticalPath := section == assistantwire.TodoListSectionNeedsYou && blocked != nil
 		keys := make(map[int]rankKey, len(rows))
 		for _, i := range rows {
 			k := rankKeyOf(&list[i], &placed[i], now)
-			if useCriticalPath {
-				k.criticalPath = true
+			if section == assistantwire.TodoListSectionNeedsYou && blocked != nil {
 				k.canWait = placed[i].CanWait
 				k.downstreamBlocked = blocked[list[i].ID]
 			}
@@ -179,15 +190,6 @@ func rank(list []Facts, placed []placement, now time.Time) {
 			placed[i].Rank = n
 		}
 	}
-}
-
-func anyTodosV2(list []Facts, rows []int) bool {
-	for _, i := range rows {
-		if list[i].TodosV2 {
-			return true
-		}
-	}
-	return false
 }
 
 // downstreamBlockedCounts computes, for each open to-do in list, how many distinct open downstream
@@ -240,7 +242,7 @@ func downstreamBlockedCounts(list []Facts, placed []placement) map[string]int {
 type rankKey struct {
 	deadline, since, activity, wake, due, back, created time.Time
 	priority                                            int
-	criticalPath                                        bool
+	ownerBoost                                          bool
 	canWait                                             bool
 	downstreamBlocked                                   int
 }
@@ -254,6 +256,7 @@ func rankKeyOf(f *Facts, p *placement, now time.Time) rankKey {
 		k.due = due
 	}
 	k.deadline = earliest(p.deadline, k.due)
+	k.ownerBoost = f.PrioritizeOwnerRequests && f.OwnerRequested && !f.OwnerPriorityOverride
 	switch f.Priority {
 	case priorityHigh:
 		k.priority = -1
@@ -292,15 +295,8 @@ func soonest(a, b time.Time) int {
 func compareRank(section assistantwire.TodoListSection, a, b rankKey) int {
 	switch section {
 	case assistantwire.TodoListSectionNeedsYou:
-		if a.criticalPath && b.criticalPath {
-			if c := compareBool(a.canWait, b.canWait); c != 0 {
-				return c
-			}
-			if c := cmp.Compare(b.downstreamBlocked, a.downstreamBlocked); c != 0 {
-				return c
-			}
-		}
-		return cmp.Or(soonest(a.deadline, b.deadline), soonest(a.since, b.since))
+		return cmp.Or(compareBool(a.canWait, b.canWait), cmp.Compare(b.downstreamBlocked, a.downstreamBlocked),
+			soonest(a.deadline, b.deadline), soonest(a.since, b.since))
 	case assistantwire.TodoListSectionCanWait:
 		return cmp.Or(soonest(a.deadline, b.deadline), soonest(a.since, b.since))
 	case assistantwire.TodoListSectionWorking:
@@ -308,7 +304,7 @@ func compareRank(section assistantwire.TodoListSection, a, b rankKey) int {
 	case assistantwire.TodoListSectionWaiting:
 		return cmp.Or(soonest(a.wake, b.wake), soonest(a.since, b.since))
 	case assistantwire.TodoListSectionTodo:
-		return cmp.Or(soonest(a.due, b.due), cmp.Compare(a.priority, b.priority), b.created.Compare(a.created))
+		return cmp.Or(soonest(a.due, b.due), compareBool(!a.ownerBoost, !b.ownerBoost), cmp.Compare(a.priority, b.priority), b.created.Compare(a.created))
 	case assistantwire.TodoListSectionJustFinished, assistantwire.TodoListSectionDone:
 		return b.since.Compare(a.since)
 	case assistantwire.TodoListSectionSomeday:

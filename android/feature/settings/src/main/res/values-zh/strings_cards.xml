@@ -20,16 +20,22 @@
     <string name="settings_card_failed_reason">发送失败：%1$s</string>
     <string name="settings_card_sending">已选，正在发送</string>
     <string name="settings_card_html_title">助手画的页面</string>
-    <string name="settings_card_html_fallback">这个页面在安卓上还不运行，先看卡片的说明：</string>
+    <string name="settings_card_html_fallback">这个互动页面当前无法在此设备或当前 Hub 上运行，先看卡片说明：</string>
     <string name="settings_card_html_stopped">页面已停止</string>
     <string name="settings_card_html_too_many">同时运行的页面太多，先停下了</string>
     <string name="settings_card_html_stop">停止</string>
     <string name="settings_card_html_retry">重试</string>
     <string name="settings_card_html_reply_title">页面想替你回复</string>
-    <string name="settings_card_html_reply_text">助手画的页面要以你的名义发送下面这段话：\n\n%1$s</string>
+    <string name="settings_card_html_reply_text">助手画的页面要以你的名义发送下面这段话：\n\n%1$s\n\n请勿在卡片中输入或发送密码、密钥等敏感凭证。</string>
     <string name="settings_card_html_send">发送</string>
     <string name="settings_card_html_open_title">页面想打开链接</string>
     <string name="settings_card_html_open_text">助手画的页面要在 App 里打开：\n\n%1$s</string>
     <string name="settings_card_html_open">打开</string>
     <string name="settings_card_search">搜索</string>
+    <string name="settings_card_visual_badge">助手绘制</string>
+    <string name="settings_card_expand">展开</string>
+    <string name="settings_card_collapse">收起</string>
+    <string name="settings_card_fullscreen">全屏查看</string>
+    <string name="settings_card_close_fullscreen">关闭全屏</string>
+    <string name="settings_card_streaming">正在生成…</string>
 </resources>

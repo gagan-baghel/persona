@@ -3,6 +3,7 @@ package devices
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -94,5 +95,86 @@ func TestRuntimeUsageAddSurvivesFull(t *testing.T) {
 				t.Fatalf("fallback lost deltas: %+v", s.saved)
 			}
 		}
+	}
+}
+
+func TestUsageWindowsAnswerAttachesPerMachineAgyLaunchers(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(48 * time.Hour)
+	accounts := []proto.UsageAccount{
+		{
+			ID:        "agy-a",
+			Provider:  "antigravity",
+			Name:      "Account A",
+			Local:     true,
+			Machines:  []string{"DevBox"},
+			SampledAt: now,
+			Windows:   []proto.UsageWindow{{Label: "7d", WindowMinutes: 10080, UsedPercent: 35, ResetsAt: &reset, Model: "Gemini Models"}},
+			LocalReadings: []proto.UsageAccount{
+				{Origin: "box1/source/runtime:agy:acct-a", CodexAccountKey: "acct-a"},
+				{Origin: "box1/source/" + proto.AgyLauncherUsageSource("agy-acct-a"), MachineLaunchers: map[string][]string{"box1": {"agy-acct-a"}}},
+			},
+		},
+		{
+			ID:        "agy-b",
+			Provider:  "antigravity",
+			Name:      "Account B",
+			Local:     true,
+			Machines:  []string{"DevBox"},
+			SampledAt: now,
+			Windows:   []proto.UsageWindow{{Label: "7d", WindowMinutes: 10080, UsedPercent: 99, ResetsAt: &reset, Model: "Gemini Models"}},
+			LocalReadings: []proto.UsageAccount{
+				{Origin: "box1/source/" + proto.AgyLauncherUsageSource("agy-acct-b"), MachineLaunchers: map[string][]string{"box1": {"agy-acct-b"}}},
+			},
+		},
+		{
+			ID:        "agy-legacy-hashed",
+			Provider:  "antigravity",
+			Name:      "Legacy Hashed",
+			Local:     true,
+			Machines:  []string{"DevBox"},
+			SampledAt: now,
+			Windows:   []proto.UsageWindow{{Label: "7d", WindowMinutes: 10080, UsedPercent: 50, ResetsAt: &reset, Model: "Gemini Models"}},
+			LocalReadings: []proto.UsageAccount{
+				// Older node without UsageNodeAccount.Launchers must not expose raw SHA-256 digests as launcher names.
+				{Origin: "box1/source/" + proto.AgyLauncherUsageSource("agy-old")},
+			},
+		},
+		{
+			ID:        "codex-1",
+			Provider:  "codex",
+			Name:      "Codex Pro",
+			Local:     true,
+			Machines:  []string{"DevBox"},
+			SampledAt: now,
+			Windows:   []proto.UsageWindow{{Label: "7d", WindowMinutes: 10080, UsedPercent: 40, ResetsAt: &reset}},
+			LocalReadings: []proto.UsageAccount{
+				{Origin: "box1/source/codex-home-hash"},
+			},
+		},
+	}
+
+	ans := usageWindowsAnswer(accounts, nil, now)
+	got := ans["accounts"].([]proto.UsageAccount)
+	if len(got) != 4 {
+		t.Fatalf("accounts len = %d, want 4", len(got))
+	}
+	wantA := map[string][]string{"box1": {"agy", "agy-acct-a"}}
+	if !reflect.DeepEqual(got[0].MachineLaunchers, wantA) {
+		t.Fatalf("account A machine_launchers = %#v, want %#v", got[0].MachineLaunchers, wantA)
+	}
+	wantB := map[string][]string{"box1": {"agy-acct-b"}}
+	if !reflect.DeepEqual(got[1].MachineLaunchers, wantB) {
+		t.Fatalf("account B machine_launchers = %#v, want %#v", got[1].MachineLaunchers, wantB)
+	}
+	if got[2].MachineLaunchers != nil {
+		t.Fatalf("legacy hashed account machine_launchers = %#v, want nil", got[2].MachineLaunchers)
+	}
+	if got[3].MachineLaunchers != nil {
+		t.Fatalf("codex account machine_launchers = %#v, want nil", got[3].MachineLaunchers)
+	}
+	// Cached input slice must not be mutated in place.
+	if accounts[0].MachineLaunchers != nil {
+		t.Fatalf("input account mutated: %#v", accounts[0].MachineLaunchers)
 	}
 }

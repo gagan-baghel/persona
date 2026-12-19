@@ -45,6 +45,9 @@ func (p *blockingPageProcess) Call(ctx context.Context, method string, _ any, _ 
 
 func (p *blockingPageProcess) Hold() func()       { return func() {} }
 func (p *blockingPageProcess) Generation() uint64 { return p.gen.Load() }
+func (p *blockingPageProcess) Result() (extension.InitializeResult, bool) {
+	return extension.InitializeResult{}, false
+}
 
 func TestPageDisposeDuringConcurrentMountNoDataRace(t *testing.T) {
 	for range 20 {

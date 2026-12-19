@@ -2,8 +2,8 @@
 // title, favicon badge, desktop Dock badge, synchronous user-gesture audio unlock, and early `ws_notify` / baseline
 // continuity immediately, while loading the heavy background notification, desktop presence, Web Push, and Service
 // Worker reply runtime asynchronously (lib/attention-signals-runtime.ts). `<AttentionSignals>` is what App renders.
-import { useEffect, useRef } from "react";
-import { attentionSoundEnabled, badgeText, cardArrivalKey, onAttentionSoundChange, tabTitle } from "./attention";
+import { useEffect, useRef, useSyncExternalStore } from "react";
+import { attentionSoundEnabled, badgeText, cardArrivalKey, onAttentionSoundChange, tabTitle } from "./attention-reads";
 import { homeKey } from "./folded-rows";
 import { activityOf, stateOf } from "./format";
 import { agentKey } from "./pins";
@@ -34,7 +34,7 @@ function load(src: string): Promise<HTMLImageElement> {
   return p;
 }
 
-/** The icon with the "Needs you" badge at its top right: a red disc (the sidebar's --status-needs) with the count. */
+/** The icon with the "Needs you" badge at its top right: a blue disc from --status-needs with the count. */
 async function badged(src: string, text: string): Promise<string> {
   const key = `${src}|${text}`;
   const hit = drawn.get(key);
@@ -80,6 +80,20 @@ export function setFaviconBase(icon: { light: string; dark: string } | null): vo
   setFaviconBadge(faviconNeeds);
 }
 
+function setIconHref(link: HTMLLinkElement, href: string) {
+  let same = link.getAttribute("href") === href;
+  if (!same && typeof document !== "undefined") {
+    try {
+      same = new URL(link.getAttribute("href") ?? "", document.baseURI).href === new URL(href, document.baseURI).href;
+    } catch {
+      same = false;
+    }
+  }
+  if (!same) link.setAttribute("href", href);
+  if (href.startsWith("data:image/png") || /\.png(?:$|\?)/i.test(href)) link.setAttribute("type", "image/png");
+  else if (!same) link.removeAttribute("type");
+}
+
 /** Swaps the page's icon links (index.html has a light and a dark one, chosen by the browser's media query) for the
  *  badged copy of each, or back to the originals at 0. The files themselves come through the service worker like any
  *  other icon (lib/sw-routes.ts "static": the hub's, else the cached one), so this also works offline; the drawn
@@ -93,12 +107,12 @@ export function setFaviconBadge(needs: number): void {
     link.dataset.original ??= link.getAttribute("href") ?? "";
     const original = link.dataset.original;
     if (!text) {
-      link.setAttribute("href", original);
+      setIconHref(link, original);
       continue;
     }
     badged(original, text).then(
-      (url) => seq === faviconSeq && link.setAttribute("href", url),
-      () => seq === faviconSeq && link.setAttribute("href", original), // the icon can't be read: leave it as it is
+      (url) => seq === faviconSeq && setIconHref(link, url),
+      () => seq === faviconSeq && setIconHref(link, original), // the icon can't be read: leave it as it is
     );
   }
 }
@@ -295,6 +309,20 @@ export function clearDesktopBadge(): void {
   }
 }
 
+/** What leads the tab title while something is live, set by the module that keeps it going (a voice call, #20700). */
+let titleLead = "";
+const leadListeners = new Set<() => void>();
+const readLead = () => titleLead;
+function subscribeLead(l: () => void) {
+  leadListeners.add(l);
+  return () => void leadListeners.delete(l);
+}
+export function setTitleLead(text: string): void {
+  if (text === titleLead) return;
+  titleLead = text;
+  leadListeners.forEach((l) => l());
+}
+
 /**
  * The tab title (`label` is the page's label, as App works it out), the favicon badge, the sounds and the system
  * notifications. `pane` is the agent conversation on the page, if any: it is not announced while the window is focused.
@@ -303,9 +331,10 @@ export function clearDesktopBadge(): void {
  */
 export function useAttentionSignals(label: string, pane: { mid: string; sid: string } | undefined): void {
   const needs = useCounts().badge;
+  const lead = useSyncExternalStore(subscribeLead, readLead, readLead);
   useEffect(() => {
-    document.title = tabTitle(label, needs);
-  }, [label, needs]);
+    document.title = tabTitle(label, needs, lead);
+  }, [label, needs, lead]);
   useEffect(() => {
     setFaviconBadge(needs);
     window.personaDesktop?.setBadge(needs);

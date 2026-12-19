@@ -1,18 +1,18 @@
 // Run with MOCK_MANAGERS=1 MOCK_LEADERS=1 MOCK_BACKGROUND_SUPERVISOR=1 on the mock hub.
-// node web/e2e/sidebar-chat-hierarchy.mjs <Vite loopback URL> <screenshot directory>
+// node web/e2e/sidebar-chat-hierarchy.mjs <Vite loopback URL> <screenshot directory> [Chromium executable]
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
 
-const [base, output] = process.argv.slice(2);
+const [base, output, executablePath] = process.argv.slice(2);
 assert(/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(base ?? "") && output);
 mkdirSync(output, { recursive: true });
 const recentTitle = "A long recent chat title about planning a garden through every season of the year";
 const archiveTitle = "Archived garden notes";
 const scheduledTitle = "Scheduled garden report";
 
-const browser = await chromium.launch({ channel: "chrome" });
+const browser = await chromium.launch(executablePath ? { executablePath } : { channel: "chrome" });
 try {
   const cases = [[240, "standard"], [284, "standard"], [480, "standard"], ["phone", "standard"], [284, "large"], ["phone", "large"]];
   for (const [size, textSize] of cases) {
@@ -66,16 +66,20 @@ try {
         if (phone) await showSidebar();
         const persona = sidebar.getByRole("button", { name: "Persona chats", exact: true });
         const recent = sidebar.getByRole("button", { name: "Recent", exact: true });
-        const help = sidebar.getByRole("button", { name: /About.*Recent/ });
-        const history = sidebar.getByRole("link", { name: /^All Persona chats/ });
+        const help = sidebar.getByRole("button", { name: "About “Recent”", exact: true });
+        const recentTip = page.getByRole("tooltip").filter({ hasText: /^Chats you used most recently/ });
+        const history = sidebar.getByRole("link", { name: /^View all chats/ });
         await history.waitFor();
         assert(data);
+        const count = `[title="${data.total} unarchived Persona chats"]`;
         const chat = (id) => sidebar.locator(`a[href*="/persona/${id}"]`);
         const leaf = chat(data.recent);
         const pinned = sidebar.getByRole("heading", { name: "Pinned", exact: true });
         const agents = sidebar.locator("[data-sidebar-agents]").getByText("Agents", { exact: true }).first();
         assert.equal(await history.getAttribute("href"), "/history");
-        await history.locator(`[title="${data.total} unarchived Persona chats"]`).waitFor();
+        await history.locator(count).waitFor();
+        await help.waitFor();
+        assert.equal(await recent.getAttribute("title"), null);
         assert.equal(await chat(data.main).count(), 0);
         assert.equal(await chat(data.background).count(), 0);
         assert.equal(await chat("scheduled-garden").count(), 0);
@@ -83,11 +87,16 @@ try {
         await chat(data.lead).waitFor();
 
         const x = async (locator) => (await locator.boundingBox()).x;
+        const right = async (locator) => {
+          const box = await locator.boundingBox();
+          return box.x + box.width;
+        };
+        const expandedCountRight = await right(history.locator(count));
         const unit = await sidebar.evaluate((el) => parseFloat(getComputedStyle(el).getPropertyValue("--sidebar-indent")));
         assert.equal(await x(agents), await x(persona), "peer headings align");
         assert.equal(await x(recent) - await x(persona), unit, "Recent is one level in");
         assert.equal(await x(pinned), await x(recent), "Pinned and Recent are peers");
-        assert.equal(await x(history) + 8, await x(recent), "history's icon aligns with subgroup headings");
+        assert.equal(await x(history), await x(leaf), "the history footer aligns with conversation rows");
         assert.equal(await x(leaf) + 8 - await x(recent), unit, "Recent leaves are another level in");
         const title = leaf.getByText(recentTitle, { exact: true });
         await title.waitFor();
@@ -99,25 +108,40 @@ try {
         assert(fit.ellipsis && fit.rowFits && (size === 480 || fit.truncated), JSON.stringify(fit));
 
         await recent.scrollIntoViewIfNeeded();
-        const width = Math.round((await sidebar.boundingBox()).width);
-        if (!phone) assert.equal(width + 1, size, "the column includes its 1px divider");
+        const width = Math.round((await page.locator("[data-sidebar-column]").boundingBox()).width);
+        if (!phone) assert.equal(width, size, "the sidebar column uses the selected width");
         await sidebar.screenshot({ path: join(output, `sidebar-${size}-${theme}${suffix}.png`), animations: "disabled" });
 
         if (phone) {
           assert((await recent.boundingBox()).height >= 44);
-          assert((await help.boundingBox()).width >= 44);
+          assert((await history.boundingBox()).height >= 44);
+          const target = await help.boundingBox();
+          assert(target.width >= 44 && target.height >= 44, "Recent help has a 44 px touch target");
           await help.tap();
-          await page.getByText(/^Chats you used most recently/).waitFor();
+          await recentTip.waitFor();
+          assert.equal(await recent.getAttribute("aria-expanded"), "true");
+          await page.screenshot({ path: join(output, `sidebar-${size}-${theme}${suffix}-help.png`), animations: "disabled" });
           await recent.tap();
         } else {
+          await recent.focus();
+          await page.keyboard.press("Tab");
+          assert(await help.evaluate((el) => document.activeElement === el), "the next tab stop is Recent help");
+          await recentTip.waitFor();
+          await page.keyboard.press("Escape");
+          await recentTip.waitFor({ state: "hidden" });
           await recent.focus();
           await page.keyboard.press("Space");
         }
         assert.equal(await recent.getAttribute("aria-expanded"), "false");
-        await history.waitFor();
+        await help.waitFor({ state: "detached" });
+        await recentTip.waitFor({ state: "hidden" });
+        await sidebar.locator('a[href="/history"]').waitFor({ state: "detached" });
+        assert.equal(await right(sidebar.locator(count)), expandedCountRight, "the count stays on the same trailing grid line");
+        await sidebar.screenshot({ path: join(output, `sidebar-${size}-${theme}${suffix}-collapsed.png`), animations: "disabled" });
         assert.equal(await leaf.count() === 0 || await leaf.evaluate((el) => !!el.closest("[inert]")), true);
         await recent.click();
         await leaf.waitFor();
+        await help.waitFor();
         await persona.click();
         assert.equal(await persona.getAttribute("aria-expanded"), "false");
         await history.waitFor({ state: "hidden" });
@@ -127,6 +151,10 @@ try {
         else {
           await history.focus();
           await page.keyboard.press("Enter");
+          const popover = page.getByRole("dialog", { name: "All Persona chats", exact: true });
+          await popover.waitFor();
+          assert.equal(await history.getAttribute("aria-current"), "page");
+          await popover.getByRole("link", { name: "All Persona chats", exact: true }).click();
         }
         await page.waitForURL("**/history");
         const heading = page.getByRole("heading", { name: "All Persona chats", exact: true });

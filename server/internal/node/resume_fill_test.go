@@ -2,6 +2,7 @@ package node
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -42,5 +43,69 @@ func TestFillResumeKeepsWhatTheSessionRanWith(t *testing.T) {
 	listSessions(t, n)
 	if got := n.fillResume(sidA, resumed{}); got != (resumed{}) {
 		t.Errorf("running = %+v", got)
+	}
+}
+
+// withFreshLaunchers has this computer's launcher list hold list, fresh (no rescan of the login shell starts), for
+// one test; managed launchers stay as the node has them.
+func withFreshLaunchers(t *testing.T, list []proto.Launcher) {
+	t.Helper()
+	launcherCache.Lock()
+	oldAt, oldList := launcherCache.at, launcherCache.list
+	launcherCache.at, launcherCache.list = time.Now(), list
+	launcherCache.Unlock()
+	t.Cleanup(func() {
+		launcherCache.Lock()
+		launcherCache.at, launcherCache.list = oldAt, oldList
+		launcherCache.Unlock()
+	})
+}
+
+// A stopped session Persona has no launcher on record for (it did not start it, or its record lost the launcher) and
+// whose process is gone resumes on the launcher whose config directory holds its transcript, not on plain claude,
+// which reads another profile that may not be signed in (#30251). Only a unique Claude launcher counts: with two on
+// that directory, none, or a transcript in Claude Code's default profile (which every launcher without a directory
+// shares) it is still plain claude, marked as a guess for the sign-in gate. A recorded launcher wins over the profile.
+func TestResumeLauncherFromTheTranscriptsProfile(t *testing.T) {
+	n, profile := claudeHome(t)
+	n.cdirs.scan = func() map[int]procEnv { return nil } // nothing runs: the hub remembers the profile directory
+	n.setKnownClaudeDirs([]string{"~/" + mustRel(t, n.home, profile)})
+	const (
+		inProfile = "bbbbbbbb-0000-0000-0000-000000000002"
+		inDefault = "aaaaaaaa-0000-0000-0000-000000000001"
+	)
+	if p := n.claudeTranscript(inProfile, true); claudeTranscriptProfile(p) != profile {
+		t.Fatalf("the profile's transcript is at %q", p)
+	}
+	work := proto.Launcher{Name: "claude-work", BaseURL: "https://gw.example.com", Model: "m", ConfigDir: profile}
+	other := proto.Launcher{Name: "claude-other", ConfigDir: filepath.Join(n.home, "other")}
+	codex := proto.Launcher{Name: "codex-work", Agent: "codex", ConfigDir: profile}
+
+	withFreshLaunchers(t, []proto.Launcher{{Name: "claude"}, work, other, codex})
+	launcher, ran := n.resumeLauncher(sessionState{Model: "opus", ModelFingerprint: "fp"}, inProfile, sendOpts{Launcher: "picked"})
+	if launcher != "claude-work" || ran.launcherGuessed || ran.Model != "opus" || ran.Fingerprint != "fp" {
+		t.Errorf("profile match = %q %+v, want claude-work with the model it ran with, not a guess", launcher, ran)
+	}
+	if launcher, _ := n.resumeLauncher(sessionState{Launcher: "cc"}, inProfile, sendOpts{}); launcher != "cc" {
+		t.Errorf("recorded launcher = %q, want cc", launcher)
+	}
+	if launcher, ran := n.resumeLauncher(sessionState{}, inDefault, sendOpts{}); launcher != "claude" || !ran.launcherGuessed {
+		t.Errorf("default profile = %q guessed=%t, want plain claude marked as a guess", launcher, ran.launcherGuessed)
+	}
+
+	withFreshLaunchers(t, []proto.Launcher{{Name: "claude"}, work, {Name: "claude-work-2", ConfigDir: profile}, other})
+	if launcher, ran := n.resumeLauncher(sessionState{}, inProfile, sendOpts{}); launcher != "claude" || !ran.launcherGuessed {
+		t.Errorf("two launchers on the profile = %q guessed=%t, want plain claude marked as a guess", launcher, ran.launcherGuessed)
+	}
+	if launcher, ran := n.resumeLauncher(sessionState{}, inProfile, sendOpts{Launcher: "picked"}); launcher != "picked" || ran.launcherGuessed {
+		t.Errorf("hub's pick = %q guessed=%t, want picked, not a guess", launcher, ran.launcherGuessed)
+	}
+
+	withFreshLaunchers(t, []proto.Launcher{{Name: "claude"}, other, codex})
+	if launcher, ran := n.resumeLauncher(sessionState{}, inProfile, sendOpts{}); launcher != "claude" || !ran.launcherGuessed {
+		t.Errorf("no Claude launcher on the profile = %q guessed=%t, want plain claude marked as a guess", launcher, ran.launcherGuessed)
+	}
+	if got := n.claudeLauncherNames(); !slices.Equal(got, []string{"claude-other"}) {
+		t.Errorf("Claude launchers here = %q, want only claude-other", got)
 	}
 }

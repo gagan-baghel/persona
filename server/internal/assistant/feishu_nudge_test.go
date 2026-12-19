@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -7,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -18,147 +19,6 @@ import (
 
 // The nudge under a card nobody answered (the lark module's nudge.go, #6084). All ids are placeholders.
 
-// nudgeRig is a manager with the Lark bot paired, one computer "mac" with the agent "s1", and a clock the tests move.
-// service() makes another manager on the same hub, database and computer: a restart.
-type nudgeRig struct {
-	t   *testing.T
-	f   *fakeHub
-	d   *fleetDevs
-	st  *memStore
-	s   *Service
-	now time.Time // the bot's clock
-
-	mu         sync.Mutex
-	after      *int // nudge_after as the hub's status says (nil: it says none)
-	quiet      bool
-	sendErr    error // what feishu.text fails with
-	failures   int   // how many sends fail with sendErr before they go through (0: every one, while sendErr is set)
-	texts      []map[string]any
-	onSessions func() // see hookDevs
-	keys       []any  // the uuid of every send tried, failed or not
-}
-
-func newNudgeRig(t *testing.T) *nudgeRig {
-	t.Helper()
-	r := &nudgeRig{t: t, f: newFakeHub(), d: newFleetDevs(), st: &memStore{}, now: time.Unix(1_800_000_000, 0).UTC()}
-	r.d.add("mac", "Mac")
-	r.d.setSessions("mac", []proto.Session{{SessionID: "s1", Title: "release"}})
-	r.f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_owner", PairedAt: time.Unix(100, 0),
-			Features: FeishuFeatures{Main: true, Cards: true}, NudgeAfter: r.after}, nil
-	})
-	r.f.answerApp(AppFeishu, FeishuText, func(p json.RawMessage) (any, error) {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		var tried map[string]any
-		_ = json.Unmarshal(p, &tried)
-		r.keys = append(r.keys, tried["uuid"])
-		if err := r.sendErr; err != nil {
-			if r.failures > 0 {
-				if r.failures--; r.failures == 0 {
-					r.sendErr = nil // the last failure
-				}
-			}
-			return nil, err
-		}
-		var m map[string]any
-		_ = json.Unmarshal(p, &m)
-		r.texts = append(r.texts, m)
-		return map[string]any{"message_id": "om_nudge"}, nil
-	})
-	r.f.answerApp(AppFeishu, FeishuUpdateCard, func(json.RawMessage) (any, error) { return map[string]any{}, nil })
-	r.f.answerApp(AppNotify, NotifyQuietGet, func(json.RawMessage) (any, error) {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		return map[string]bool{"quiet": r.quiet}, nil
-	})
-	r.s = r.service()
-	return r
-}
-
-// hookDevs is the computers, running r.onSessions (once) when a session list is read: a moment in a sweep the test can
-// put an answer in.
-type hookDevs struct {
-	*fleetDevs
-	r *nudgeRig
-}
-
-func (h hookDevs) Sessions(id string) ([]proto.Session, bool) {
-	if f := h.r.onSessions; f != nil {
-		h.r.onSessions = nil
-		f()
-	}
-	return h.fleetDevs.Sessions(id)
-}
-
-func (h hookDevs) SessionsWhere(id string, keep func(*proto.Session) bool) ([]proto.Session, bool) {
-	list, ok := h.Sessions(id)
-	return keptWhere(list, keep), ok
-}
-
-// service is a manager on r's hub, database and computer.
-func (r *nudgeRig) service() *Service {
-	s := withSettings(r.t, r.f, New(Options{Hub: r.f, Store: func() Store { return r.st }, Logf: testLogf(r.t), Devices: hookDevs{r.d, r}}))
-	s.fleet.interactions = map[string]*pending{}
-	s.setLarkNow(func() time.Time { return r.now })
-	return s
-}
-
-func (r *nudgeRig) setAfter(minutes int) {
-	r.mu.Lock()
-	r.after = &minutes
-	r.mu.Unlock()
-}
-
-func (r *nudgeRig) setQuiet(on bool) {
-	r.mu.Lock()
-	r.quiet = on
-	r.mu.Unlock()
-}
-
-// sent are the nudges that went out.
-func (r *nudgeRig) sent() []map[string]any {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]map[string]any(nil), r.texts...)
-}
-
-// ask has s wait on a question and its Lark card: in the owner's DM, or in the topic of group chat (chat != "").
-func (r *nudgeRig) ask(s *Service, id, chat string) proto.Interaction {
-	r.t.Helper()
-	ix := proto.Interaction{ID: id, MachineID: "mac", SessionID: "s1", Kind: proto.IxQuestion,
-		Questions: []proto.Question{{Question: "Push it to beta?"}}}
-	return r.askWith(s, ix, chat)
-}
-
-func (r *nudgeRig) askWith(s *Service, ix proto.Interaction, chat string) proto.Interaction {
-	r.t.Helper()
-	s.fleet.mu.Lock()
-	s.fleet.interactions[ix.ID] = &pending{ix: ix}
-	s.fleet.mu.Unlock()
-	thread := "om_run"
-	keepChatCard(s, ix.ID, &botCard{MessageID: "om_" + ix.ID, Thread: thread, ChatID: chat, Ix: ix, At: r.now})
-	return ix
-}
-
-func (r *nudgeRig) askExpiring(s *Service, id string, lifetime time.Duration) proto.Interaction {
-	r.t.Helper()
-	return r.askWith(s, proto.Interaction{ID: id, MachineID: "mac", SessionID: "s1", Kind: proto.IxPermission,
-		ToolName: "persona_settings", Summary: "Change the example setting", ExpiresAt: r.now.Add(lifetime)}, "")
-}
-
-// tick moves the clock on by d and runs the sweep of s.
-func (r *nudgeRig) tick(s *Service, d time.Duration) {
-	r.t.Helper()
-	r.now = r.now.Add(d)
-	s.larkModule().ForgetStatus() // the status is kept a few seconds of real time
-	s.larkModule().NudgeTick(context.Background())
-}
-
-func (r *nudgeRig) cardOf(s *Service, id string) (botCard, bool) { return chatCard(s, id) }
-
 // nudgeKey is the key a nudge under the card of interaction id goes out under, as the lark module makes it (its
 // nudge.go): a retry lands once, and the ordinary and the deadline nudge never deduplicate each other.
 func nudgeKey(id string, deadline bool) string {
@@ -168,15 +28,6 @@ func nudgeKey(id string, deadline bool) string {
 	}
 	sum := sha256.Sum256([]byte(what))
 	return "nudge-" + hex.EncodeToString(sum[:12])
-}
-
-func wantNudges(t *testing.T, r *nudgeRig, want int, when string) []map[string]any {
-	t.Helper()
-	got := r.sent()
-	if len(got) != want {
-		t.Fatalf("%s: %d nudges went out, want %d: %v", when, len(got), want, got)
-	}
-	return got
 }
 
 // A card unanswered for nudge_after gets one reply under it (default 60 minutes, the status says none), a card
@@ -411,13 +262,6 @@ func TestNudgeAfterARestartBeforeItIsDue(t *testing.T) {
 	if got[0]["chat_id"] != "oc_group" || got[0]["in_thread"] != true {
 		t.Errorf("the topic is not remembered across a restart: %v", got[0])
 	}
-}
-
-// askWithoutCard puts ix back among the pending ones of s, whose card is only in the database (a restart).
-func (r *nudgeRig) askWithoutCard(s *Service, ix proto.Interaction) {
-	s.fleet.mu.Lock()
-	s.fleet.interactions[ix.ID] = &pending{ix: ix}
-	s.fleet.mu.Unlock()
 }
 
 // A permission card's nudge says which tool, never the command it would run.

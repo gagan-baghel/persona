@@ -89,6 +89,22 @@ export const XIAOYI_INTENT_CATALOG: readonly XiaoYiIntentDescriptor[] = [
     srcEntry: './ets/xiaoyi/intents/SearchPersonaKnowledgeIntent.ets',
     executeModes: ['background'],
     requiresUnlock: false
+  },
+  {
+    intentName: 'QueryPersonaWatches',
+    domain: 'ProductivityDomain',
+    intentVersion: '1.0.0',
+    srcEntry: './ets/xiaoyi/intents/QueryPersonaWatchesIntent.ets',
+    executeModes: ['background'],
+    requiresUnlock: false
+  },
+  {
+    intentName: 'TogglePersonaWatch',
+    domain: 'ProductivityDomain',
+    intentVersion: '1.0.0',
+    srcEntry: './ets/xiaoyi/intents/TogglePersonaWatchIntent.ets',
+    executeModes: ['background'],
+    requiresUnlock: true
   }
 ];
 

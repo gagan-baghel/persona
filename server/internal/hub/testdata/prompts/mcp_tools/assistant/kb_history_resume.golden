@@ -1,6 +1,6 @@
 {
   "name": "kb_history_resume",
-  "description": "Approve a source's history import plan, as the selection reads it now, and start or resume the import (it also clears a stop). Only when the user has seen the plan (kb_history_plan) and explicitly says to start or resume; never on your own. After a stop, check kb_history_status first and tell the user why it stopped; `slow` keeps the slowest pace for the first two hours after the import starts again, the safe choice after a stop.",
+  "description": "Approve the selected plan and start or resume, clearing a stop. Only after the user saw kb_history_plan and explicitly asked; after a stop, check kb_history_status first. `slow` is the slowest pace for two hours. `requeue_deferred` retries deferred chats from saved positions when the source read mode changes or the user asks.",
   "input_schema": {
     "type": "object",
     "required": [
@@ -9,11 +9,15 @@
     "properties": {
       "source": {
         "type": "string",
-        "description": "connector id from kb.history.sources"
+        "description": "connector id"
       },
       "slow": {
         "type": "boolean",
-        "description": "the slowest pace for the first two hours of calls"
+        "description": "slowest pace for two hours"
+      },
+      "requeue_deferred": {
+        "type": "boolean",
+        "description": "retry deferred chats from saved positions"
       }
     }
   }

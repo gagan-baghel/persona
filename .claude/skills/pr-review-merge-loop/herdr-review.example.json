@@ -13,7 +13,6 @@
   "forbidden_flags": ["--model"],
   "startup_warning": "Optional exact startup warning; leave empty to reject every prompt",
   "startup_acceptance": "Optional exact acceptance label; leave empty to reject every prompt",
-  "process_wrapper": "",
   "scope_properties": {
     "CPUQuota": "400%",
     "CPUWeight": 20,

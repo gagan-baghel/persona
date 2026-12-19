@@ -13,17 +13,6 @@ const (
 	spentSecondLen = linePiece + 400<<10
 )
 
-type spentReader struct{ data []byte }
-
-func (r *spentReader) Read(p []byte) (int, error) {
-	if len(r.data) == 0 {
-		return 0, io.EOF
-	}
-	n := copy(p[:min(len(p), 32<<10)], r.data)
-	r.data = r.data[n:]
-	return n, nil
-}
-
 func spentLine(length int, fill byte) []byte {
 	prefix, suffix := []byte(`{"event":"review","params":"`), []byte(`"}`)
 	line := make([]byte, length)
@@ -48,20 +37,21 @@ func drainGrown() int {
 
 // A multi-piece line's tail belongs to the GC. The next two-piece line may pool its own tail, not that spent one.
 func TestMultiPieceTailDoesNotEnterPoolOnNextLine(t *testing.T) {
+	checkSpentTail(t, spentFirstLen, spentSecondLen)
+}
+
+func checkSpentTail(t *testing.T, first, second int) {
+	t.Helper()
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	drainGrown()
-	stream := append(spentLine(spentFirstLen, 'a'), spentLine(spentSecondLen, 'b')...)
+	stream := append(spentLine(first, 'a'), spentLine(second, 'b')...)
 	p := New("h", io.Discard)
 	events := 0
 	p.OnEvent = func(event string, params json.RawMessage) {
 		events++
-		if event != "review" || !json.Valid(params) {
-			t.Errorf("invalid delivered event %q", event)
-		}
+		check(t, event == "review" && json.Valid(params), "invalid delivered event %q", event)
 	}
-	if err := p.Serve(context.Background(), &spentReader{data: stream}); err != io.EOF {
-		t.Fatalf("Serve: %v", err)
-	}
+	requireEqual(t, p.Serve(context.Background(), &socketReads{data: stream}), io.EOF)
 	if got := drainGrown(); events != 2 || got > 1 {
 		t.Fatalf("got events=%d pooled=%d; want both events and at most the second line's own final piece (sync.Pool may drop it at any GC)", events, got)
 	}

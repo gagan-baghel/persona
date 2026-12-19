@@ -61,6 +61,7 @@ func serveImagesExtensionForTest() {
 		map[string]any{"type": "row", "key": "r", "title": "快递", "thumbnail": map[string]any{"ref": "cam"}},
 		map[string]any{"type": "image", "key": "web", "src": map[string]any{"url": "https://example.com/a.png"}, "alt": "网上的"},
 		map[string]any{"type": "grid", "key": "g", "tiles": []any{map[string]any{"key": "t", "title": "院子", "image": map[string]any{"ref": "slow"}}}},
+		map[string]any{"type": "header", "key": "overview", "title": "Overview", "thumbnail": map[string]any{"ref": "cam", "aspect": "wide"}},
 	}}}}
 	_ = pserve.Serve(context.Background(), os.Stdin, os.Stdout, pserve.Program{ID: "example-images", Version: "1.0.0",
 		Namespaces: map[string]pserve.Handler{
@@ -160,13 +161,27 @@ func TestExtensionImages(t *testing.T) {
 	if cam.Ref != "cam" {
 		t.Fatal("the ref stays beside its path")
 	}
+	if its[4].Thumbnail != nil {
+		t.Fatal("v6 received a header thumbnail")
+	}
 	// an action's components in place are signed too
 	_, out = call(t, mux, "POST", "/api/v1/extensions/example-images/-/ui/home", phone, `{"context": {"ui_version": 6}, "action": "x"}`)
 	if !strings.Contains(fmt.Sprint(out["items"]), "/-/image/") {
 		t.Fatalf("items: %v", out["items"])
 	}
 
-	w := get(mux, cam.Path+"?w=700", phone)
+	_, out = call(t, mux, "POST", "/api/v1/extensions/example-images/-/ui/home", phone, `{"context": {"ui_version": 16}}`)
+	raw, _ = json.Marshal(out["view"])
+	var current extension.View
+	if err := json.Unmarshal(raw, &current); err != nil {
+		t.Fatal(err)
+	}
+	currentItems := current.Sections[0].Items
+	cover := currentItems[4].Thumbnail
+	if cover == nil || cover.Ref != "cam" || cover.Path == "" || cover.Path != currentItems[1].Thumbnail.Path {
+		t.Fatalf("header and row did not share a signed path: %+v", cover)
+	}
+	w := get(mux, cover.Path+"?w=700", phone)
 	if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), testPNG()) {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}

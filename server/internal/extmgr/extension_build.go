@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/parser"
+	"go/token"
 	"io"
 	"io/fs"
 	"net"
@@ -42,7 +44,7 @@ writing one:
                                     its files change, its log and the hub's calls to it printed here; Ctrl-C ends
                                     (settings and secrets from extension.dev.json: {"config": {…}, "secrets": {…}})
   test [<directory>]                build it for this machine and hold it to the hub's checks
-  pack [<directory>] [--platforms linux-amd64,…] [--out dist] [--split]
+  pack [<directory>] [--platforms linux-amd64,…] [--out dist] [--split] [--legacy-manifest]
                                     build every platform and pack it; prints the sha256 and the index entry
 publishing a private market:
   keygen --out <file>               a new Ed25519 signing key: the private key to <file> (0600, PKCS #8 PEM), its
@@ -80,7 +82,7 @@ func buildFlags(args []string) (map[string]string, []string) {
 		}
 		if k, v, ok := strings.Cut(name, "="); ok {
 			opts[k] = v
-		} else if name == "split" || i+1 >= len(args) {
+		} else if name == "split" || name == "legacy-manifest" || i+1 >= len(args) {
 			opts[name] = "true"
 		} else {
 			opts[name] = args[i+1]
@@ -268,6 +270,41 @@ func openProject(dir string) (*devProject, error) {
 
 func exists(path string) bool { _, err := os.Stat(path); return err == nil }
 
+// goBuildPackage selects the package pattern `go build` compiles. The default
+// "." builds a root command package. A bundled extension may instead keep its
+// root as an importable library (the composition root and the built-in
+// subcommand share its embedded manifest and Program) and place the executable
+// under cmd/<manifest.id>. Building "." for such a root only writes a static
+// archive, not the runnable program the manifest command points at, so build
+// that command package. The layout must keep one manifest/program for both
+// bundled and independent builds (server/extensions/AGENTS.md).
+func (p *devProject) goBuildPackage() string {
+	cmdDir := filepath.Join(p.dir, "cmd", p.manifest.ID)
+	if st, err := os.Stat(cmdDir); err == nil && st.IsDir() && !p.rootIsMainPackage() {
+		return "./cmd/" + p.manifest.ID
+	}
+	return "."
+}
+
+// rootIsMainPackage reports whether a non-test Go file directly in the
+// extension root declares package main.
+func (p *devProject) rootIsMainPackage() bool {
+	entries, err := os.ReadDir(p.dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(p.dir, e.Name()), nil, parser.PackageClauseOnly)
+		if err == nil && f.Name.Name == "main" {
+			return true
+		}
+	}
+	return false
+}
+
 // goModule: dir is in a Go module, its own or a repository's whose go.mod is further up (the extension repositories
 // keep one go.mod at the root for every extensions/<id>/).
 func goModule(dir string) bool {
@@ -311,7 +348,7 @@ func (p *devProject) build(ctx context.Context, platform string, stderr io.Write
 	goos, goarch, _ := strings.Cut(platform, "-")
 	var cmd *exec.Cmd
 	if p.kind == "go" {
-		cmd = exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-trimpath", "-ldflags", "-s -w", "-o", out, ".")
+		cmd = exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-trimpath", "-ldflags", "-s -w", "-o", out, p.goBuildPackage())
 		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)
 	} else {
 		arch := map[string]string{"amd64": "x64", "arm64": "arm64"}[goarch]
@@ -560,7 +597,11 @@ func waitExtensionHealth(ctx context.Context, socketPath string, exited <-chan e
 			lastErr = fmt.Errorf("HTTP %d", res.StatusCode)
 		} else {
 			reqCancel()
-			lastErr = err
+			// A request cut off by the probe's own deadline says nothing new: keep the answer the extension gave
+			// last (an HTTP 503 stays the reason) instead of reporting the deadline.
+			if lastErr == nil || pctx.Err() == nil {
+				lastErr = err
+			}
 		}
 
 		select {
@@ -666,7 +707,7 @@ func packExtension(ctx context.Context, dir string, opts map[string]string, stdo
 			name += "-" + group[0]
 		}
 		name += ".tar.gz"
-		data, err := p.tarball(group)
+		data, err := p.tarball(group, opts["legacy-manifest"] == "true")
 		if err != nil {
 			return err
 		}
@@ -694,15 +735,14 @@ func packExtension(ctx context.Context, dir string, opts map[string]string, stdo
 }
 
 // tarball packs the manifest, the programs of these platforms and the package's own files (skills, assistant,
-// assets, translations, README, LICENSE) under one top directory; source code and the SDK copy stay out.
-func (p *devProject) tarball(platforms []string) ([]byte, error) {
-	// The manifest goes in under both names, without its tags (extension.PackagedManifest): hubs from before the
-	// rename (#1844) read only persona-plugin.json, and hubs from before tags refuse a manifest with them.
+// assets, Web pages, translations, README, LICENSE) under one top directory; source code and the SDK copy stay out.
+func (p *devProject) tarball(platforms []string, legacyManifest bool) ([]byte, error) {
+	// Hubs from before the rename (#1844) read only persona-plugin.json. Both names get the same manifest.
 	raw, err := os.ReadFile(extension.ManifestPath(p.dir))
 	if err != nil {
 		return nil, err
 	}
-	manifest, err := extension.PackagedManifest(raw)
+	manifest, err := extension.PackagedManifest(raw, legacyManifest)
 	if err != nil {
 		return nil, err
 	}
@@ -762,6 +802,28 @@ func (p *devProject) tarball(platforms []string) ([]byte, error) {
 			return nil, err
 		}
 	}
+	for _, u := range p.manifest.WebBundleItems() {
+		for _, f := range u.WebBundle.Files {
+			paths = append(paths, filepath.FromSlash(u.WebBundleDir()+"/"+f.Path))
+		}
+	}
+	surfaceFiles := map[string][]byte{}
+	var surfaceBytes int
+	for _, item := range p.manifest.WebSurfaces() {
+		files, err := extension.ReadWebSurfaceFiles(item, p.dir)
+		if err != nil {
+			return nil, err
+		}
+		for name, data := range files {
+			rel := filepath.FromSlash(item.Dir + "/" + name)
+			surfaceBytes += len(data) - len(surfaceFiles[rel])
+			if surfaceBytes > extension.PackageMost {
+				return nil, i18n.Err("extension-source.package_too_big")
+			}
+			surfaceFiles[rel] = data
+			paths = append(paths, rel)
+		}
+	}
 	slices.Sort(paths)
 	paths = slices.Compact(paths)
 	var buf bytes.Buffer
@@ -786,8 +848,19 @@ func (p *devProject) tarball(platforms []string) ([]byte, error) {
 		if st.Mode()&0o111 != 0 {
 			mode = 0o755
 		}
-		if err := tw.WriteHeader(&tar.Header{Name: top + filepath.ToSlash(rel), Mode: mode, Size: st.Size(), ModTime: time.Unix(0, 0), Typeflag: tar.TypeReg}); err != nil {
+		size := st.Size()
+		data, surface := surfaceFiles[rel]
+		if surface {
+			size = int64(len(data))
+		}
+		if err := tw.WriteHeader(&tar.Header{Name: top + filepath.ToSlash(rel), Mode: mode, Size: size, ModTime: time.Unix(0, 0), Typeflag: tar.TypeReg}); err != nil {
 			return nil, err
+		}
+		if surface {
+			if _, err := tw.Write(data); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		f, err := os.Open(full)
 		if err != nil {

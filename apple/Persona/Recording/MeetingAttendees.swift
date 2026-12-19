@@ -3,10 +3,9 @@ import Foundation
 
 /// Who can attend a meeting (#2981, docs/assistant/meeting-minutes.md「What the phone does」): the main chat, Persona's
 /// other open chats, and the Agents that take messages now; only those the hub would let attend ("Sessions that never
-/// attend": a work computer's, another manager's, the health space's, a chat whose replies leave the apps, one that
-/// never asks before it acts). The session picked last starts the next meeting again while it can still attend, unless
-/// it was the main chat: the main chat attends only when picked for that meeting (#3862), else Persona stays out until
-/// the owner picks.
+/// attend": another manager's, the health space's, a chat whose replies leave the apps, one that never asks before it
+/// acts). The session picked last starts the next meeting again while it can still attend, unless it was the main chat:
+/// the main chat attends only when picked for that meeting (#3862), else Persona stays out until the owner picks.
 @MainActor enum MeetingAttendees {
     struct Candidate: Identifiable, Hashable {
         var key: SessionKey
@@ -153,7 +152,7 @@ import Foundation
 
     static func mainCandidate(_ model: AppModel) -> Candidate? {
         guard let key = model.assistantMain else { return nil }
-        // The same test as any other chat, once the hub has listed it (its computer may be a work one).
+        // The same test as any other chat, once the hub has listed it.
         if let s = model.session(key), !mayAttend(s, model: model) { return nil }
         return Candidate(key: key, title: model.persona.name, detail: String(localized: "Main Chat"), main: true, persona: true)
     }
@@ -163,9 +162,8 @@ import Foundation
         return Candidate(key: s.key, title: s.displayTitle, detail: "\(machine) · \(s.folderName)", main: false, persona: false)
     }
 
-    /// The contract's "Sessions that never attend", from what every client sees: other people's words never reach a work
-    /// computer, another manager, the health space, a chat whose replies leave the apps, or a session that never asks
-    /// before it acts.
+    /// The contract's "Sessions that never attend", from what every client sees: other people's words never reach another
+    /// manager, the health space, a chat whose replies leave the apps, or a session that never asks before it acts.
     static func mayAttend(_ s: Session, model: AppModel) -> Bool {
         // Every listed session carries its manager; only one other than the default's is out.
         if let roster = model.managerRoster {
@@ -174,7 +172,6 @@ import Foundation
             return false
         }
         if s.permissionMode == "bypassPermissions" { return false }
-        if model.machine(s.machineRef)?.trust == "work" { return false }
         if s.assistant {
             if s.inSpace { return false }
             if let origin = s.origin, ["lark_agent", "channel", "extension", "inbox"].contains(origin) { return false }

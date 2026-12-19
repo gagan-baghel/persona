@@ -1,8 +1,11 @@
 import { useState } from "react";
 import { formatNumber, t } from "../../i18n";
+import { conversationRoute } from "../../lib/conversation-page";
 import { bytes, duration } from "../../lib/format";
-import type { HubDevelopmentProgress, HubUpdateStatus } from "../../lib/hub-update";
+import type { BusyItem, HubDevelopmentProgress, HubUpdateStatus } from "../../lib/hub-update";
 import { updateStateTitle, updateWorking } from "../../lib/hub-update-settings";
+import { href, onLinkClick } from "../../lib/router";
+import { useStore } from "../../lib/store";
 import { Button, cx, Dialog, Spinner } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { Pill } from "./SettingsParts";
@@ -231,8 +234,42 @@ function CancelUpdate({ cancelling, onCancel }: { cancelling: boolean; onCancel:
   </div>;
 }
 
-export function HubUpdatePipeline({ s, run, onNow, onCancel }: {
-  s: HubUpdateStatus; run: PipelineRun; onNow: () => void; onCancel: () => Promise<void>;
+/** One task blocking the restart. A conversation row opens that chat directly; a machine-only row (redeploying)
+ *  has no topic and stays plain text. */
+function BusyItemRow({ item: b }: { item: BusyItem }) {
+  const to = useStore((s) => b.session_id ? conversationRoute(b.machine_id, b.session_id, s.sessions, s.assistant) : undefined);
+  const right = (
+    <>
+      <span className="min-w-0 break-words">{b.machine}</span>
+      {to && <Icon name="arrowUpRight" size={12} className="shrink-0 text-ink-3 opacity-50 transition-opacity group-hover:opacity-100" />}
+    </>
+  );
+  const rowClass = "group flex min-w-0 w-full flex-wrap items-center justify-between gap-x-3 gap-y-0.5 rounded-control px-1 py-1.5 text-label transition-colors";
+  return (
+    <li>
+      {to ? (
+        <a
+          href={href(to)}
+          aria-label={t("settings-hubsettings.busy_open", { title: b.title })}
+          onClick={(e) => onLinkClick(e, to)}
+          data-busy-session={b.session_id}
+          className={cx(rowClass, "hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2")}
+        >
+          <span className="min-w-0 break-words text-ink">{b.title}</span>
+          <span className="flex min-w-0 items-center gap-1.5 text-ink-3">{right}</span>
+        </a>
+      ) : (
+        <div className={rowClass}>
+          <span className="min-w-0 break-words text-ink">{b.title}</span>
+          <span className="min-w-0 break-words text-ink-3">{b.machine}</span>
+        </div>
+      )}
+    </li>
+  );
+}
+
+export function HubUpdatePipeline({ s, run, onNow, nowDisabled, onCancel }: {
+  s: HubUpdateStatus; run: PipelineRun; onNow: () => void; nowDisabled?: boolean; onCancel: () => Promise<void>;
 }) {
   const progress = activeProgress(s);
   const title = s.cancelling ? t(s.state === "backing_up" && !isEarlyPreflight(progress) ? "settings-hubsettings.stop_after_backup" : "settings-hubsettings.cancelling")
@@ -267,15 +304,10 @@ export function HubUpdatePipeline({ s, run, onNow, onCancel }: {
         {s.state === "waiting_idle" && s.busy.length > 0 && (
           <>
             <ul role="list" className="mt-2 divide-y divide-line border-y border-line">
-              {s.busy.map(b => (
-                <li key={`${b.machine_id}/${b.session_id ?? b.title}`} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 py-1.5 text-label">
-                  <span className="min-w-0 break-words text-ink">{b.title}</span>
-                  <span className="min-w-0 break-words text-ink-3">{b.machine}</span>
-                </li>
-              ))}
+              {s.busy.map(b => <BusyItemRow key={`${b.machine_id}/${b.session_id ?? b.title}`} item={b} />)}
             </ul>
             <div className="mt-2 flex justify-end">
-              <Button tone="quiet" disabled={s.cancelling} onClick={onNow} className="text-red enabled:hover:text-red pointer-coarse:min-h-11">{t("settings-hubsettings.update_now_ellipsis")}</Button>
+              <Button tone="quiet" disabled={s.cancelling || nowDisabled} onClick={onNow} className="text-red enabled:hover:text-red pointer-coarse:min-h-11">{t("settings-hubsettings.update_now_ellipsis")}</Button>
             </div>
           </>
         )}

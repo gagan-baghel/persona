@@ -215,8 +215,8 @@ func goldenItems(t *testing.T, language string) {
 	at := time.Date(2026, 10, 30, 10, 0, 0, 0, goldenZone)
 	for _, it := range []*Item{
 		{Kind: KindEvent, ID: "e1", Title: "周会", At: at, Where: "calendar"},
-		{Kind: KindMeeting, ID: "m1", Title: "评审会", Where: "lark-f1"},
-		{Kind: KindDoc, ID: "d/1", Title: "设计文档", At: at, Where: "lark-f1"},
+		{Kind: KindMeeting, Content: "Body", ID: "m1", Title: "评审会", Where: "lark-f1"},
+		{Kind: KindDoc, Content: "Body", ID: "d/1", Title: "设计文档", At: at, Where: "lark-f1"},
 	} {
 		_ = e.Store.PutItem(it)
 	}

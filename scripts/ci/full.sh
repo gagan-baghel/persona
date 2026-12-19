@@ -8,7 +8,7 @@
 #
 # Each lane keeps about eight CPUs busy by itself (the Go partitions, -p, vitest's workers and the Python suites in
 # parallel), so the lanes run side by side only as far as the CPUs this process may use allow: one lane per eight,
-# at least one. All six at once on eight CPUs took each lane two to three times as long and timed out the tests that
+# at least one. Running all lanes at once on a constrained runner slowed each lane and timed out the tests that
 # measure their own deadlines. PERSONA_CI_FULL_JOBS sets how many lanes run at once. For a runner that spreads the lanes
 # over several machines or slots, PERSONA_CI_FULL_INCLUDE runs only the lanes it names and PERSONA_CI_FULL_EXCLUDE
 # leaves out the lanes it names (lane names, separated by spaces or commas; both may be set). Each lane's log is
@@ -75,6 +75,11 @@ done
 for lane in "${paired_core_lanes[@]}"; do
   case " ${LANES[*]} " in *" $lane "*) ;; *) LANES+=("$lane") ;; esac
 done
+# When server-build runs in this run, its 'Server vet' vets every server package with no tag, and its failure fails
+# the run: the plain shard lanes then skip go test's own vet (PERSONA_CI_SERVER_VETTED, scripts/ci/server.sh;
+# docs/operations/testing.md, "Test steps without go test's vet").
+server_vetted=0
+case " ${LANES[*]} " in *" server-build "*) server_vetted=1 ;; esac
 declare -A pid_lane=() started=() status=() took=()
 next=0
 while [ "$next" -lt "${#LANES[@]}" ] || [ "${#pid_lane[@]}" -gt 0 ]; do
@@ -82,9 +87,10 @@ while [ "$next" -lt "${#LANES[@]}" ] || [ "${#pid_lane[@]}" -gt 0 ]; do
     lane=${LANES[$next]}
     next=$((next + 1))
     # Pair the ordinary and core versions in the four portable server jobs.
-    case "$lane" in server-node|server-managers|server-other) pair=1 ;; *) pair=0 ;; esac
+    case "$lane" in server-node|server-managers|server-other) pair=1 vetted=$server_vetted ;; *) pair=0 vetted=0 ;; esac
     # shellcheck disable=SC2046
-    PERSONA_CI_PAIRED_SERVER_SHARDS=$pair TMPDIR="$work" bash $(command_for "$lane") > "$work/$lane.log" 2>&1 &
+    PERSONA_CI_PAIRED_SERVER_SHARDS=$pair PERSONA_CI_SERVER_VETTED=$vetted TMPDIR="$work" bash $(command_for "$lane") \
+      > "$work/$lane.log" 2>&1 &
     pid_lane[$!]=$lane
     started[$lane]=$SECONDS
   done

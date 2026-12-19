@@ -31,6 +31,22 @@ type wire interface {
 	outputRate(input int) int
 }
 
+// quietContextWire is implemented by upstream dialects that accept incremental mid-session context updates
+// without triggering an immediate model response.
+//
+// Per-dialect silent-context rules:
+//   - realtimeWire: implements instructionsUpdater (session.update replacing instructions cleanly, no response.create).
+//   - codexWire: omits both; mid-session commentary injection has not been measured against a live service
+//     (docs/lessons/voice.md). Updated context is carried on reconnect.
+//   - liveWire: omits both; session.thinking.append is not guaranteed silent (docs/lessons/voice.md row 4b) and
+//     session.update rejects instruction changes. Updated context is carried on reconnect.
+//   - volcWire: omits both; conversation.item.create triggers a response (docs/lessons/voice.md "Volcengine").
+//     Updated context is carried on reconnect.
+//   - fakeWire: implements quietContextWire via fake.context (no-op on fakeLink).
+type quietContextWire interface {
+	quietContext(s string) []any
+}
+
 // session is what a conversation starts the service with.
 type session struct {
 	Model, Voice, Instructions string
@@ -79,6 +95,8 @@ type event struct {
 	rate             int
 	captions         bool     // evStarted: the interim-caption extension was granted
 	modalities       []string // evStarted: output_modalities echoed by the service, if any
+	// tag is an evAssistant's expression tag, cut from text by the call (avatarTagged), never by a wire ("" none).
+	tag string
 }
 
 func newWire(dialect string) wire {
@@ -89,6 +107,10 @@ func newWire(dialect string) wire {
 		return realtimeWire{}
 	case DialectFake:
 		return fakeWire{}
+	case DialectVolc:
+		return &volcWire{}
+	case DialectPipeline:
+		return pipelineWire{}
 	}
 	return liveWire{}
 }
@@ -97,7 +119,7 @@ func newWire(dialect string) wire {
 // The codex dialect has no known text-only output field; calls on it drop upstream audio instead.
 func supportsTextOnly(w wire) bool {
 	switch w.(type) {
-	case liveWire, realtimeWire, fakeWire:
+	case liveWire, realtimeWire, fakeWire, pipelineWire:
 		return true
 	}
 	return false
@@ -531,6 +553,12 @@ func (realtimeWire) start(s session) any {
 		sess["tools"] = s.Tools
 	}
 	return map[string]any{"type": "session.update", "session": sess}
+}
+
+// newInstructions is a session.update within a session that changes only its instructions (instructionsUpdater): the
+// GA wire updates only the fields a session.update names.
+func (realtimeWire) newInstructions(s string) any {
+	return map[string]any{"type": "session.update", "session": map[string]any{"type": "realtime", "instructions": s}}
 }
 
 func (realtimeWire) audio(pcm []byte) any {

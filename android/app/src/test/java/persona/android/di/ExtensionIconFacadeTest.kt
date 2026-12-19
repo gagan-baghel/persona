@@ -20,5 +20,9 @@ class ExtensionIconFacadeTest {
             facade.contains("override fun adminNetworkUrl(id: String) = runCatching { api().adminNetworkUrl(id) }.getOrNull()"))
         assertTrue("Immediate fixed-field saves must forward preserve_entries to the current connection",
             facade.contains("override suspend fun setConfigPreservingEntries(id: String, config: JsonObject) = api().setConfigPreservingEntries(id, config)"))
+        assertTrue("Revision-locked config saves must forward expectedRevision to the current connection",
+            facade.contains("override suspend fun setConfig(id: String, config: JsonObject, expectedRevision: String?)"))
+        assertTrue("Revision-locked immediate saves must forward expectedRevision to the current connection",
+            facade.contains("override suspend fun setConfigPreservingEntries(id: String, config: JsonObject, expectedRevision: String?)"))
     }
 }

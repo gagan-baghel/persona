@@ -1,0 +1,20 @@
+{
+  "string": [
+    {"name": "wave44b_past_sessions", "value": "过往会话"},
+    {"name": "wave44b_session_ended", "value": "会话已结束"},
+    {"name": "wave44b_session_controls", "value": "会话设置"},
+    {"name": "wave44b_discovered_title", "value": "发现的本机工具"},
+    {"name": "wave44b_discovered_empty", "value": "没有发现外部工具。"},
+    {"name": "wave44b_discovered_pending", "value": "已提交更改。确认后请查看保存的设置。"},
+    {"name": "wave44b_enable_tool", "value": "启用 {tool}？"},
+    {"name": "wave44b_disable_tool", "value": "停用 {tool}？"},
+    {"name": "wave44b_onepassword_checking", "value": "正在已配置的电脑上检查 1Password。如出现提示，请在电脑上批准。"},
+    {"name": "wave44b_onepassword_update", "value": "请更新服务器和已配置电脑上的 1Password 扩展，然后再次检查。"},
+    {"name": "wave44b_store_title", "value": "确认更新密码管理器"},
+    {"name": "wave44b_store_check_target", "value": "允许写入前，请核对保险库、项目和字段。"},
+    {"name": "wave44b_store_missing_target", "value": "目标信息不完整，请重新请求确认。"},
+    {"name": "wave44b_store_authorize", "value": "请在设置中打开「扩展 › 1Password › 连接」，选择「再次检查」。在电脑上批准后重试写入。"},
+    {"name": "wave44b_session_speed_ultrafast", "value": "极速"},
+    {"name": "wave44b_session_speed_ultrafast_detail", "value": "使用此模型公布的最快档位"}
+  ]
+}

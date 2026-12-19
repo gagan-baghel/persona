@@ -3,6 +3,7 @@ package persona.feature.settings
 import persona.core.contracts.generated.ExtensionGraphComponent
 import persona.core.contracts.generated.ExtensionGraphDirection
 import persona.core.contracts.generated.ExtensionGraphEdge
+import persona.core.contracts.generated.ExtensionGraphNode
 import persona.core.contracts.generated.ExtensionGraphLayout as WireGraphLayout
 
 /** A node's place in slot coordinates; the renderer chooses the pixel pitch on each axis. */
@@ -28,19 +29,27 @@ internal data class ExtensionGraphLayoutResult(
 /**
  * The shared extension graph layout (UI version 10), matching spec/fixtures/graph-layout/cases.json.
  *
- * All input has already passed the hub's graph validation. The algorithm is iterative, including both depth-first
- * walks, so a valid 300-node chain does not consume 300 stack frames.
+ * Topology is checked before traversal because a view can reach the renderer without hub validation. The algorithm
+ * is iterative, including both depth-first walks, so a valid 300-node chain does not consume 300 stack frames.
  */
 internal object ExtensionGraphLayout {
     private const val RootGap = 0.5
     private const val GroupGap = 0.25
+    private const val MaxNodes = 300
+    private const val MaxEdges = 600
+    private val Empty = ExtensionGraphLayoutResult(
+        emptyMap(), ExtensionGraphSize(0.0, 0.0), emptyList(), emptyList(), emptyMap(), emptyMap(), emptyList(),
+    )
+
+    fun hasValidTopology(nodes: List<ExtensionGraphNode>, edges: List<ExtensionGraphEdge>, layout: String?): Boolean =
+        structure(nodes, edges, layout) != null
 
     /**
      * Lay out [graph]. A null [folded] uses the view's initial folds; an explicit set, including an empty one, is the
      * renderer's current fold state.
      */
     fun layout(graph: ExtensionGraphComponent, folded: Set<String>? = null): ExtensionGraphLayoutResult {
-        val structure = Structure(graph)
+        val structure = structure(graph.nodes, graph.edges.orEmpty(), graph.layout) ?: return Empty
         val foldedNodes = (folded ?: graph.folded.orEmpty().toSet())
             .mapNotNullTo(mutableSetOf()) { structure.index[it] }
         val roots = structure.ids.indices.filter { structure.parents[it].isEmpty() }
@@ -100,26 +109,46 @@ internal object ExtensionGraphLayout {
         )
     }
 
-    private class Structure(graph: ExtensionGraphComponent) {
-        val ids = graph.nodes.map { it.id }
-        val index = ids.withIndex().associate { (position, id) -> id to position }
-        val groups = graph.nodes.map { it.group.orEmpty() }
-        val edges = graph.edges.orEmpty()
-        val children: List<List<Int>>
-        val parents: List<List<Int>>
+    private class Structure(
+        val ids: List<String>,
+        val index: Map<String, Int>,
+        val groups: List<String>,
+        val edges: List<ExtensionGraphEdge>,
+        val children: List<List<Int>>,
+        val parents: List<List<Int>>,
+    )
 
-        init {
-            val childLists = List(ids.size) { mutableListOf<Int>() }
-            val parentLists = List(ids.size) { mutableListOf<Int>() }
-            for (edge in edges) {
-                val from = index.getValue(edge.from)
-                val to = index.getValue(edge.to)
-                childLists[from] += to
-                parentLists[to] += from
-            }
-            children = childLists
-            parents = parentLists
+    private fun structure(nodes: List<ExtensionGraphNode>, edges: List<ExtensionGraphEdge>, layout: String?): Structure? {
+        if (nodes.isEmpty() || nodes.size > MaxNodes || edges.size > MaxEdges) return null
+        val tree = layout.isNullOrEmpty() || layout == WireGraphLayout.TREE
+        if (!tree && layout != WireGraphLayout.LAYERED) return null
+        val ids = nodes.map(ExtensionGraphNode::id)
+        val index = ids.withIndex().associate { (position, id) -> id to position }
+        if (index.size != ids.size || ids.any(String::isBlank)) return null
+
+        val children = List(ids.size) { mutableListOf<Int>() }
+        val parents = List(ids.size) { mutableListOf<Int>() }
+        for (edge in edges) {
+            val from = index[edge.from] ?: return null
+            val to = index[edge.to] ?: return null
+            if (from == to || to in children[from] || (tree && parents[to].isNotEmpty())) return null
+            children[from] += to
+            parents[to] += from
         }
+
+        // Count all nodes before applying folds, including any cycle disconnected from the visible roots.
+        val incoming = IntArray(ids.size) { parents[it].size }
+        val pending = ArrayDeque(ids.indices.filter { incoming[it] == 0 })
+        var visited = 0
+        while (pending.isNotEmpty()) {
+            visited++
+            for (child in children[pending.removeFirst()]) {
+                incoming[child]--
+                if (incoming[child] == 0) pending.addLast(child)
+            }
+        }
+        if (visited != ids.size) return null
+        return Structure(ids, index, nodes.map { it.group.orEmpty() }, edges, children, parents)
     }
 
     private class Reading(val order: List<Int>, val depth: Map<Int, Int>)

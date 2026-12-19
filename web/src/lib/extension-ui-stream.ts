@@ -3,6 +3,7 @@
 import streamSchema from "../../../schema/extension/stream.schema.json?raw";
 import viewSchema from "../../../schema/extension/view.schema.json?raw";
 import protocolSchema from "../../../schema/extension/protocol.schema.json?raw";
+import workspaceSchema from "../../../schema/extension/workspace.schema.json?raw";
 import type {
   Action, Component, Section, Tile, UIContext, UIStreamDelta, UIStreamEvent,
   UIStreamEventRequest, UIStreamOperation, UIStreamRequest, UIStreamSnapshot, UIStreamValue, View,
@@ -46,7 +47,7 @@ export function decodeStreamEnvelope(input: unknown) {
 // extension JavaScript. Discriminator dispatch avoids scanning all native variants for every item.
 type Schema = Record<string, unknown>;
 const defs = new Map<string, Schema>();
-for (const source of [streamSchema, viewSchema, protocolSchema]) {
+for (const source of [streamSchema, viewSchema, protocolSchema, workspaceSchema]) {
   const parsed = JSON.parse(source) as { $defs: Record<string, Schema> };
   for (const [name, schema] of Object.entries(parsed.$defs)) defs.set(name, schema);
 }
@@ -220,8 +221,7 @@ function validateTree(s: UIStreamSnapshot) {
     }
   }
 }
-function apply(s: UIStreamSnapshot, op: UIStreamOperation): UIStreamSnapshot {
-  const nodes = indexTree(s);
+function apply(s: UIStreamSnapshot, op: UIStreamOperation, nodes: ReadonlyMap<string, Node>): UIStreamSnapshot {
   const node = (k: string) => nodes.get(k) ?? fail("Missing node");
   let view = s.view;
   const sections = [...view.sections];
@@ -267,11 +267,7 @@ function apply(s: UIStreamSnapshot, op: UIStreamOperation): UIStreamSnapshot {
       });
     }
   }
-  const next = { ...s, view: view !== s.view ? view : { ...view, sections } };
-  // Operation payloads were schema-checked once at the frame boundary. Check staged topology after
-  // each operation, but walk all native payload fields only once for the final atomic materialization.
-  indexTree(next);
-  return next;
+  return { ...s, view: view !== s.view ? view : { ...view, sections } };
 }
 
 export interface StreamReduction { snapshot: UIStreamSnapshot | null; recover: boolean; reason?: string }
@@ -295,7 +291,12 @@ export function reduceUIStream(current: UIStreamSnapshot | null, kind: "snapshot
     if (d.operations.length === 0 ? d.version !== d.base_version && d.version !== d.base_version + 1 : d.version !== d.base_version + 1) fail("Invalid delta version ordering");
     if (d.operations.length === 0) return { snapshot: d.version === current.version ? current : freeze({ ...current, version: d.version }), recover: false };
     let staged = current;
-    for (const op of d.operations) staged = apply(staged, op);
+    let nodes = indexTree(staged);
+    for (const op of d.operations) {
+      staged = apply(staged, op, nodes);
+      // Validate each staged tree before the next operation uses its index.
+      nodes = indexTree(staged);
+    }
     const next = { ...staged, version: d.version };
     validateTree(next);
     if (bytes(JSON.stringify(next)) > STREAM_LIMITS.frame) fail("Materialized frame byte limit");
@@ -310,7 +311,8 @@ type Slot = { key: string; action: Action; event: "press" | "change" | "submit" 
 export function nativeStreamSlots(s: UIStreamSnapshot): Slot[] {
   const out: Slot[] = [];
   // Event slots belong to native surfaces; Action.submit only controls value collection.
-  const add = (k: string, a: Action | undefined, event: Slot["event"] = "press") => { if (a) out.push({ key: k, action: a, event }); };
+  // UI v18 local copy actions never trigger stream RPC callbacks.
+  const add = (k: string, a: Action | undefined, event: Slot["event"] = "press") => { if (a && !a.copy) out.push({ key: k, action: a, event }); };
   for (const top of [s.view.search, s.view.filter, s.view.tabs]) add(s.root_key, top?.action, "change");
   for (const b of s.view.review?.buttons ?? []) add(s.root_key, b.action, "submit");
   add(s.root_key, s.view.review?.discard);
@@ -460,6 +462,12 @@ export class ExtensionUIStreamSession {
     this.publish({ phase: "opening", error: undefined });
     this.control(this.openingRequest);
   }
+  retryOpenWithoutConversation() {
+    const { conversation_presentations, ...context } = this.options.context;
+    this.options.context = Object.freeze(context);
+    this.openingRequest = undefined;
+    this.refresh();
+  }
   private recover(reason: string) {
     if (this.state.phase === "closed") return;
     this.awaitingSnapshot = true;
@@ -538,7 +546,7 @@ export class ExtensionUIStreamSession {
       if (!n || n.kind !== "item" || n.value.type !== "field" && n.value.type !== "composer" && n.value.type !== "segmented"
         || before?.kind !== "item" || before.value.type !== n.value.type || !("name" in before.value) || before.value.name !== n.value.name
         || n.value.type === "field" && (before.value as Component & { kind?: string }).kind !== n.value.kind
-        || !same((before.value as { value?: string }).value, n.value.value)) this.drafts.delete(k);
+        || n.value.type === "segmented" && !same((before.value as { value?: string }).value, n.value.value)) this.drafts.delete(k);
     }
     for (const k of this.local.keys()) {
       const n = nodes.get(k), old = previousNodes?.get(k);
@@ -596,7 +604,19 @@ export class ExtensionUIStreamSession {
     if (displayed !== this.state.snapshot || this.state.pending) throw new Error("Displayed version changed or control busy");
     const request = this.eventRequest(displayed, k, action, event, value);
     if (this.state.phase !== "ready" || !this.visible || !this.connected || this.awaitingSnapshot) throw new Error("Stream not ready");
+    const submit = this.callback(k, action, event)?.submit;
     const accepted = await this.enqueue(request);
+    const current = this.state.snapshot;
+    const sent = request.interaction.value;
+    if (accepted && (submit || event === "submit") && object(sent) && current?.session === displayed.session && current.epoch === displayed.epoch) {
+      for (const section of displayed.view.sections) for (const item of section.items) {
+        if (!submit && item.key !== k) continue;
+        if ((item.type === "field" || item.type === "composer") && this.drafts.has(item.key!) && sent[item.name] === this.drafts.get(item.key!)) {
+          this.drafts.delete(item.key!);
+        }
+      }
+      this.publish({});
+    }
     return accepted === false ? null : request.interaction;
   }
   private eventRequest(s: UIStreamSnapshot, k: string, action: string, event: "press" | "change" | "submit", value: UIStreamValue): UIStreamEventRequest {

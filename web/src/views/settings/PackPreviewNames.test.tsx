@@ -11,14 +11,16 @@ vi.hoisted(() => {
 });
 vi.mock("../../lib/extensions", async (original) => ({
   ...(await original<typeof import("../../lib/extensions")>()),
-  listExtensions: () => Promise.resolve([{ id: "base", name: "基础扩展" }]),
+  listExtensionsInfo: () => Promise.resolve({ extensions: [{ id: "base", name: "基础扩展" }] }),
 }));
 import type { MarketPreview } from "../../lib/extension-market";
+import { bindScopedAssistant, ownedAssistant } from "../../lib/scoped-assistant-api";
 import { PreviewDialog } from "./ExtensionMarket";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement, root: Root;
 const flush = async () => { for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); }); };
+const client = bindScopedAssistant(ownedAssistant("assistant"), { kind: "extension-market", id: "starter" });
 const later = new Date(Date.now() + 600_000).toISOString();
 const member = (id: string, name: string): MarketPreview => ({ preview_id: id, manifest: { id, name, version: "1.0.0" }, permissions: [], permissions_digest: "d-" + id, expires_at: later });
 
@@ -39,7 +41,7 @@ describe("a pack's install preview", () => {
       manifest: { id: "starter", name: "入门合集", version: "1.0.0", extension_pack: [{ id: "notes", market: "m1" }, { id: "base" }, { id: "other" }] },
       bundle: [member("notes", "笔记扩展")],
     };
-    await act(async () => root.render(<PreviewDialog pv={pv} onClose={() => {}} onAgree={async () => {}} />));
+    await act(async () => root.render(<PreviewDialog pv={pv} client={client} onClose={() => {}} onAgree={async () => {}} />));
     await flush();
     const text = document.body.textContent ?? "";
     expect(text).toContain("笔记扩展notes · m1");

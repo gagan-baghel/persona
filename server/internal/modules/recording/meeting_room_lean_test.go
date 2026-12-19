@@ -180,7 +180,7 @@ func TestRoomCompactionWaitsForAnIdleRoom(t *testing.T) {
 		t.Fatalf("a batch would go during it: %q", verdict)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	if lr.s.roomWaitFree(ctx, lr.engine(), meetingRec, "server", lr.sid) {
+	if lr.s.roomWaitFree(ctx, writersOf(lr.engine()), meetingRec, "server", lr.sid) {
 		t.Fatal("an ask did not wait for the compaction")
 	}
 	cancel()
@@ -195,7 +195,7 @@ func TestRoomCompactionWaitsForAnIdleRoom(t *testing.T) {
 		len(b) != before+1 || !hasLists(b[len(b)-1]) || from != 200 || to != 205.5 || runes != utf8.RuneCountInString("Bo: later.") {
 		t.Fatalf("after it: %+v, %d batches, span %v–%v %d", ln, len(b)-before, from, to, runes)
 	}
-	if !lr.s.roomWaitFree(context.Background(), lr.engine(), meetingRec, "server", lr.sid) {
+	if !lr.s.roomWaitFree(context.Background(), writersOf(lr.engine()), meetingRec, "server", lr.sid) {
 		t.Fatal("an ask still waits")
 	}
 
@@ -294,7 +294,7 @@ func TestRoomCompactionInDoubt(t *testing.T) {
 		if _, err := writersOf(lr.engine()).MeetingUpdate(meetingRec, func(m *recordingwire.Meeting, _ recordingwire.Recording) error { m.Room = nil; return nil }); err != nil {
 			t.Fatal(err)
 		}
-		if _, held, _ := lr.s.roomCompaction(context.Background(), lr.engine(), meetingRec, l, r, lr.now(), true, false, lr.s.roomRowRead(context.Background(), r.Conv.Room)); held ||
+		if _, held, _ := lr.s.roomCompaction(context.Background(), writersOf(lr.engine()), meetingRec, l, r, lr.now(), true, false, lr.s.roomRowRead(context.Background(), r.Conv.Room)); held ||
 			len(lr.compactCalls()) != 0 || !lr.s.room.free(meetingRec) {
 			t.Fatalf("asked without the mark: held %v, %d calls", held, len(lr.compactCalls()))
 		}
@@ -311,7 +311,8 @@ func TestRoomAskWaitsForACompaction(t *testing.T) {
 		c.Compaction = &proto.Compaction{State: proto.CompactionRunning, StartedAt: lr.now()}
 	})
 	done := make(chan bool, 1)
-	go func() { done <- lr.s.roomWaitFree(context.Background(), lr.engine(), meetingRec, "server", lr.sid) }()
+	w := writersOf(lr.engine())
+	go func() { done <- lr.s.roomWaitFree(context.Background(), w, meetingRec, "server", lr.sid) }()
 	select {
 	case <-done:
 		t.Fatal("the ask went into a compaction past its wait for a turn")
@@ -329,7 +330,7 @@ func TestRoomAskWaitsForACompaction(t *testing.T) {
 	lr.row(func(c *proto.Session) { c.Status, c.State = proto.StatusWorking, proto.StateWorking })
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if !lr.s.roomWaitFree(ctx, lr.engine(), meetingRec, "server", lr.sid) || ctx.Err() != nil {
+	if !lr.s.roomWaitFree(ctx, w, meetingRec, "server", lr.sid) || ctx.Err() != nil {
 		t.Fatal("a turn held the ask past its wait")
 	}
 }
@@ -359,7 +360,7 @@ func TestRoomCompactionAskedHoldsAsksAndPhotos(t *testing.T) {
 	}
 	// An ask waits for it.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	if lr.s.roomWaitFree(ctx, lr.engine(), meetingRec, "server", lr.sid) {
+	if lr.s.roomWaitFree(ctx, writersOf(lr.engine()), meetingRec, "server", lr.sid) {
 		t.Fatal("an ask went in while the compaction may run")
 	}
 	cancel()
@@ -381,7 +382,7 @@ func TestRoomCompactionAskedHoldsAsksAndPhotos(t *testing.T) {
 	lr.row(func(c *proto.Session) {
 		c.Compaction = &proto.Compaction{State: proto.CompactionDone, StartedAt: asked.Add(time.Second)}
 	})
-	if !lr.s.roomWaitFree(context.Background(), lr.engine(), meetingRec, "server", lr.sid) {
+	if !lr.s.roomWaitFree(context.Background(), writersOf(lr.engine()), meetingRec, "server", lr.sid) {
 		t.Fatal("an ask still waits once it ended")
 	}
 	lr.advance(feedBusyPoll)
@@ -396,7 +397,7 @@ func TestRoomCompactionAskedHoldsAsksAndPhotos(t *testing.T) {
 	lr.advance(roomCompactLost)
 	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if !lr.s.roomWaitFree(ctx, lr.engine(), meetingRec, "server", lr.sid) || ctx.Err() != nil {
+	if !lr.s.roomWaitFree(ctx, writersOf(lr.engine()), meetingRec, "server", lr.sid) || ctx.Err() != nil {
 		t.Fatal("an ask waits past the compaction's limit")
 	}
 }

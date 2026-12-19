@@ -4,7 +4,9 @@
 // folding per internal line (e.g. Claude Opus folds older Opus versions without hiding Claude Sonnet).
 // Series headers activate when at least two series appear in the section or any versioned line has two or more rows;
 // single-series flat lists stay ungrouped. Unrecognized models and custom IDs sit at the end under a localized "Other" header.
+// The user's own rules (lib/model-group-rules.ts) come first: a model one of them matches goes under that rule's group.
 import type { PanelRow } from "./model-panel";
+import { ruleGroup, type ModelGroupRule } from "./model-group-rules";
 
 export type ModelSeries =
   | "claude"
@@ -34,11 +36,13 @@ export const SERIES_LABELS: Record<ModelSeries, string> = {
 export interface ModelFamily {
   /** Internal version-folding line key: "claude:opus", "gpt:sol", "gpt:oss", "gemini:flash", "gemini:orchestrator", ... */
   key: string;
-  /** Visual series group key: "claude", "gpt", "gemini", "deepseek", "glm", "minimax", "seed", "qwen", "kimi", "grok". */
-  series: ModelSeries;
-  /** Visual series header label (brand name, never translated): "Claude", "GPT", "Gemini", etc. */
+  /** Visual series group key: "claude", "gpt", "gemini", "deepseek", "glm", "minimax", "seed", "qwen", "kimi", "grok";
+   *  `group:<name>` for a group of the user's own rules. */
+  series: ModelSeries | `group:${string}`;
+  /** Visual series header label (brand name, never translated): "Claude", "GPT", "Gemini", etc.; a user group's name. */
   label: string;
-  vendor: ModelSeries;
+  /** Absent for a model only a rule of the user's names. */
+  vendor?: ModelSeries;
   /** Claude's tiers by capability (Fable, Opus, Sonnet, Haiku); other lines keep list order within their series. */
   rank?: number;
   /** The version's numbers, major first: Opus 4.8 → [4, 8]; empty for unversioned lines. */
@@ -49,6 +53,8 @@ export interface ModelFamily {
 
 export interface FamilyModelRef {
   id: string;
+  /** Tried by the user's rules, with the ID and what it resolves to (lib/model-group-rules.ts ruleTexts). */
+  name?: string;
   resolved?: string;
   defaultEffort?: string;
   custom?: boolean;
@@ -221,8 +227,9 @@ export function modelFamily(model: Pick<FamilyModelRef, "id" | "resolved" | "var
     return undefined;
   }
 
-  if (base.startsWith("grok-")) {
-    const clean = base.replace(DATE_STAMP, "");
+  if (base.startsWith("grok-") || base.startsWith("cursor-grok-")) {
+    const grokBase = base.startsWith("cursor-") ? base.slice("cursor-".length) : base;
+    const clean = grokBase.replace(DATE_STAMP, "");
     const m = /^grok-(\d+(?:\.\d+)*)(?:-([a-z0-9][a-z0-9.-]*))?$/.exec(clean);
     if (m) {
       const words = (m[2] ? m[2].split("-") : []).filter((w) => !QUALIFIERS.has(w));
@@ -233,6 +240,36 @@ export function modelFamily(model: Pick<FamilyModelRef, "id" | "resolved" | "var
   }
 
   return undefined;
+}
+
+// A user group named as a built-in series (any case) is that series: "deepseek" puts a gateway's own name for a DeepSeek
+// model under DeepSeek, with the models recognized there.
+const SERIES_OF_NAME = new Map(Object.entries(SERIES_LABELS).map(([series, label]) => [label.toLowerCase(), series as ModelSeries]));
+
+/** A model a rule of the user's puts under `name`: that group, keeping the version line it was recognized in (so its
+ *  older versions still fold there), else a line of its own without versions. A rule that names the series the model is
+ *  recognized in changes nothing. */
+function ruledFamily(name: string, builtin: ModelFamily | undefined): ModelFamily {
+  const known = SERIES_OF_NAME.get(name.toLowerCase());
+  if (known && builtin?.series === known) return builtin;
+  const series: ModelFamily["series"] = known ?? `group:${name.toLowerCase()}`;
+  return {
+    // apart from the built-in lines ("deepseek:v"), which never hold a line break
+    key: `${series}\n${builtin?.key ?? ""}`,
+    series,
+    label: known ? SERIES_LABELS[known] : name,
+    ...(builtin?.vendor ? { vendor: builtin.vendor } : {}),
+    version: builtin?.version ?? [],
+    ...(builtin?.rank !== undefined ? { rank: builtin.rank } : {}),
+    ...(!builtin || builtin.unversioned ? { unversioned: true } : {}),
+  };
+}
+
+/** The family a model is drawn under: the group of the user's first rule that matches it, else its built-in series. */
+export function groupedFamily(model: Pick<FamilyModelRef, "id" | "name" | "resolved" | "variants">, rules?: readonly ModelGroupRule[]): ModelFamily | undefined {
+  const builtin = modelFamily(model);
+  const group = ruleGroup(rules, model);
+  return group ? ruledFamily(group, builtin) : builtin;
 }
 
 /** Newer first: [5, 5] before [5] before [4, 8]; a missing minor counts as 0. */
@@ -268,6 +305,8 @@ export interface FamilyOptions {
   open: ReadonlySet<string>;
   /** A prefix for the block keys (the section's key). */
   scope: string;
+  /** The user's own groups (lib/model-group-rules.ts), tried before the built-in series. */
+  rules?: readonly ModelGroupRule[];
   /** A provider's whole list, when `rows` may be a part of it (a search): which version is a line's newest is read
    *  from it, so a search for "opus 4" does not call Opus 4.8 the latest. */
   listed?: (provider: string) => readonly FamilyModelRef[] | null | undefined;
@@ -281,7 +320,7 @@ const listDefault = (row: PanelRow) => row.model.providerDefault || row.model.id
 /** Fold multi-level effort variants in a provider's full catalog so `listed` and single-level search matches classify
  *  under the exact same variant base as folded rows (e.g. `gpt-5.5-codex-low` + `gpt-5.5-codex-max` -> `gpt-5.5-codex`). */
 function catalogVariantInfo(models: readonly FamilyModelRef[] | null | undefined): {
-  listed: Pick<FamilyModelRef, "id" | "resolved" | "variants">[];
+  listed: Pick<FamilyModelRef, "id" | "name" | "resolved" | "variants">[];
   baseOfId: Map<string, string>;
 } {
   const baseOfId = new Map<string, string>();
@@ -304,7 +343,7 @@ function catalogVariantInfo(models: readonly FamilyModelRef[] | null | undefined
       ordered.push({ base, levels });
     }
   }
-  const listed: Pick<FamilyModelRef, "id" | "resolved" | "variants">[] = [];
+  const listed: Pick<FamilyModelRef, "id" | "name" | "resolved" | "variants">[] = [];
   for (const entry of ordered) {
     if ("levels" in entry) {
       if (entry.levels.length > 1) {
@@ -338,17 +377,18 @@ export function familyBlocks(rows: PanelRow[], o: FamilyOptions): PanelBlock[] |
   }
   interface SeriesGroup {
     providerId: string;
-    series: ModelSeries;
+    series: ModelFamily["series"];
     label: string;
     first: number;
     lines: Map<string, LineGroup>;
   }
   const seriesMap = new Map<string, SeriesGroup>();
-  const catalogCache = new Map<string, ReturnType<typeof catalogVariantInfo>>();
+  const catalogCache = new Map<string, ReturnType<typeof catalogVariantInfo> & { families: (ModelFamily | undefined)[] }>();
   const catalogFor = (providerId: string) => {
     let info = catalogCache.get(providerId);
     if (!info) {
-      info = catalogVariantInfo(o.listed?.(providerId));
+      const variants = catalogVariantInfo(o.listed?.(providerId));
+      info = { ...variants, families: variants.listed.map((m) => groupedFamily(m, o.rules)) };
       catalogCache.set(providerId, info);
     }
     return info;
@@ -363,7 +403,7 @@ export function familyBlocks(rows: PanelRow[], o: FamilyOptions): PanelBlock[] |
       continue;
     }
     const catalogBase = row.kind === "model" && !row.model.variants ? catalogFor(row.provider.id).baseOfId.get(row.model.id) : undefined;
-    const family = row.kind === "model" ? modelFamily(catalogBase ? { ...row.model, variants: { base: catalogBase } } : row.model) : undefined;
+    const family = row.kind === "model" ? groupedFamily(catalogBase ? { ...row.model, variants: { base: catalogBase } } : row.model, o.rules) : undefined;
     if (!family) {
       rest.push(row);
       continue;
@@ -389,15 +429,13 @@ export function familyBlocks(rows: PanelRow[], o: FamilyOptions): PanelBlock[] |
   const blocks: PanelBlock[] = [];
   if (lead.length) blocks.push({ key: `${o.scope}\nlead`, rows: lead, older: 0 });
 
+  // Claude's tiers first, by capability, then the unranked lines (a user's group can hold both), each by first mention:
+  // one order for any two lines, so the sort is consistent
+  const lineRank = (line: LineGroup) => line.family.rank ?? CLAUDE_TIERS.length;
   for (const s of orderedSeries) {
     const blockKey = o.mergeProviders ? `${o.scope}\n${s.series}` : `${o.scope}\n${s.providerId}\n${s.series}`;
     const open = o.open.has(blockKey);
-    const orderedLines = [...s.lines.values()].sort((a, b) => {
-      if (a.family.rank !== undefined && b.family.rank !== undefined && a.family.rank !== b.family.rank) {
-        return a.family.rank - b.family.rank;
-      }
-      return a.first - b.first;
-    });
+    const orderedLines = [...s.lines.values()].sort((a, b) => lineRank(a) - lineRank(b) || a.first - b.first);
 
     const blockRows: PanelRow[] = [];
     let totalOlder = 0;
@@ -413,8 +451,7 @@ export function familyBlocks(rows: PanelRow[], o: FamilyOptions): PanelBlock[] |
       const providerIds = o.mergeProviders ? [...new Set(line.rows.map((x) => x.row.provider.id))] : [s.providerId];
       const versions = providerIds.flatMap((pid) =>
         catalogFor(pid)
-          .listed.map((m) => modelFamily(m))
-          .filter((x) => x?.key === line.family.key)
+          .families.filter((x) => x?.key === line.family.key)
           .map((x) => x!.version),
       );
       for (const x of sorted) versions.push(x.family.version);

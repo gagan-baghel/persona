@@ -11,43 +11,22 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The owner's choice of the memory extension's standing budget (assistant.memory_extension_standing_bytes): 4 KB
-// (the default), 8 KB or 16 KB, in bytes (memory_assemble.go "Budgets", docs/assistant/health.md "Budgets").
-
-// standingBudget with each choice: the choice when the extension states none; a stated budget up to the larger of
-// the choice and 8192; an unknown choice is the default.
-func TestMemoryExtensionStandingBudgetChoice(t *testing.T) {
-	for _, c := range []struct {
-		owner, stated, want int
-	}{
-		// The default choice keeps the budgets from before it existed.
-		{4096, 0, 4096}, {4096, -1, 4096}, {4096, 1000, 1000}, {4096, 6144, 6144}, {4096, 8192, 8192}, {4096, 20000, 8192},
-		{8192, 0, 8192}, {8192, 1000, 1000}, {8192, 8192, 8192}, {8192, 8193, 8192}, {8192, 20000, 8192},
-		{16384, 0, 16384}, {16384, 1000, 1000}, {16384, 8192, 8192}, {16384, 12000, 12000}, {16384, 16384, 16384}, {16384, 1 << 30, 16384},
-		// Not a choice there is: the default, never another bound.
-		{0, 0, 4096}, {-1, 0, 4096}, {5000, 0, 4096}, {32768, 0, 4096}, {32768, 20000, 8192},
-	} {
-		if got := (memoryExtensionBatch{StandingBytes: c.stated}).standingBudget(c.owner); got != c.want {
-			t.Errorf("standingBudget(owner %d, stated %d) = %d, want %d", c.owner, c.stated, got, c.want)
-		}
-	}
-}
-
-// The assembler takes as many bytes of standing entries as each choice allows, newest (most important) first, never
-// more than 16384 whatever it is told.
+// Every legacy choice respects the fixed ceiling.
 func TestMemoryExtensionStandingChoiceAssembles(t *testing.T) {
 	ext := budgetEntries(memoryExtensionIDPrefix+"qa-", 40, 500) // 20000 bytes
 	for _, c := range []struct {
 		budget, kept int
 	}{
-		{4096, 8},   // 4000 of 4096
-		{8192, 16},  // 8000 of 8192
-		{16384, 32}, // 16000 of 16384
-		{1 << 20, 32},
+		{4096, 8}, // 4000 of 4096
+		{8192, 8},
+		{16384, 8},
+		{32768, 8},
+		{1 << 20, 8},
 	} {
 		f := standingMain
 		f.ExtensionStanding = c.budget
@@ -58,31 +37,35 @@ func TestMemoryExtensionStandingChoiceAssembles(t *testing.T) {
 	}
 }
 
-// Multi-byte text at the boundary: an entry is carried whole or left out, never cut, so the section stays valid UTF-8
-// and within the budget to the byte; one exactly at the budget fits, one byte over does not.
+// Multi-byte text at the boundary: an entry is carried whole or left out, never cut, so the section stays valid UTF-8 and within the budget to the byte; one exactly at the budget fits, one byte over does not.
 func TestMemoryExtensionStandingChoiceUTF8Boundary(t *testing.T) {
 	for _, budget := range memoryExtensionStandingOptions {
 		f := standingMain
 		f.ExtensionStanding = budget
+		budget = min(budget, 4096)
 		// 3-byte runes: an entry of exactly budget bytes is carried alone.
-		exact := proto.AssistantEntry{ID: memoryExtensionIDPrefix + "qa-exact", Text: strings.Repeat("记", budget/3) + strings.Repeat("a", budget%3)}
+		exact := proto.AssistantEntry{ID: proto.AssistantEntryID(memoryExtensionIDPrefix + "qa-exact"), Text: strings.Repeat("记", budget/3) + strings.Repeat("a", budget%3)}
 		if len(exact.Text) != budget {
 			t.Fatalf("exact entry is %d bytes, want %d", len(exact.Text), budget)
 		}
-		if got := entryIDList(assembleEntries([]proto.AssistantEntry{exact}, f, knownGeneral).Entries); !slices.Equal(got, []string{exact.ID}) {
+		if got := entryIDList(assembleEntries([]proto.AssistantEntry{exact}, f, knownGeneral).Entries); !slices.Equal(got, []string{string(exact.ID)}) {
 			t.Errorf("budget %d: the entry of exactly the budget = %v", budget, got)
 		}
 		// One more 4-byte rune past it: left out whole, the smaller older one still goes.
-		over := proto.AssistantEntry{ID: memoryExtensionIDPrefix + "qa-over", Text: exact.Text[:budget-3] + "😀"}
-		small := proto.AssistantEntry{ID: memoryExtensionIDPrefix + "qa-small", Text: "记忆"}
+		over := proto.AssistantEntry{ID: proto.AssistantEntryID(memoryExtensionIDPrefix + "qa-over"), Text: exact.Text[:budget-3] + "😀"}
+		small := proto.AssistantEntry{ID: proto.AssistantEntryID(memoryExtensionIDPrefix + "qa-small"), Text: "记忆"}
 		a := assembleEntries([]proto.AssistantEntry{small, over}, f, knownGeneral)
-		if got := entryIDList(a.Entries); !slices.Equal(got, []string{small.ID}) {
+		if got := entryIDList(a.Entries); !slices.Equal(got, []string{string(small.ID)}) {
 			t.Errorf("budget %d: one byte over = %v, want only the small one", budget, got)
 		}
 		// Mixed CJK entries: whole, valid, within the budget.
 		var mixed []proto.AssistantEntry
 		for i := range 200 {
-			mixed = append(mixed, proto.AssistantEntry{ID: memoryExtensionIDPrefix + "qa-cjk-" + strconv.Itoa(i), Text: strings.Repeat("原则画像", 10+i%7) + "😀"})
+			mixed = append(mixed, proto.AssistantEntry{ID: proto.AssistantEntryID(memoryExtensionIDPrefix + "qa-cjk-" + strconv.Itoa(i)), Text: strings.Repeat("原则画像", 10+i%7) + "😀"})
+		}
+		mixedBytes := 0
+		for _, e := range mixed {
+			mixedBytes += len(e.Text)
 		}
 		total := 0
 		for _, e := range assembleEntries(mixed, f, knownGeneral).Entries {
@@ -91,25 +74,26 @@ func TestMemoryExtensionStandingChoiceUTF8Boundary(t *testing.T) {
 			}
 			total += len(e.Text)
 		}
-		if total > budget || total < budget-200 {
-			t.Errorf("budget %d: carried %d bytes", budget, total)
+		if total > budget || (mixedBytes > budget && total < budget-200) || (mixedBytes <= budget && total != mixedBytes) {
+			t.Errorf("budget %d: carried %d of %d fixture bytes", budget, total, mixedBytes)
 		}
 	}
 }
 
-// End to end through the main conversation's context (Context → withStandingMemory): with the default choice the
-// standing section carries 4 KB of the extension's standing entries, after a change to 8 KB or 16 KB as much from
-// the next message, with no restart; an extension that states a budget keeps it under the default choice.
+// Account for localized headers and stable row keys in the rendered section.
 func TestMemoryExtensionStandingChoiceEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	s, src := memoryExtensionService(t, true)
-	var ext []memoryExtensionEntry
+	var ext []wire.MemoryEntry
 	for i := range 40 { // 40 × 500 = 20000 bytes, the oldest first
-		ext = append(ext, memoryExtensionEntry{ID: fmt.Sprintf("qa-standing-%02d", i), Text: fmt.Sprintf("qa-%02d: ", i) + strings.Repeat("r", 500-len("qa-00: ")), Standing: true})
+		ext = append(ext, wire.MemoryEntry{ID: fmt.Sprintf("qa-standing-%02d", i), Text: fmt.Sprintf("qa-%02d: ", i) + strings.Repeat("r", 500-len("qa-00: ")), Standing: true})
 	}
 	carried := func(t *testing.T) int {
 		t.Helper()
 		section := s.standingMemorySection(ctx, "qa-machine", "qa-main")
+		if len(section) > 4096 {
+			t.Fatalf("section uses %d bytes", len(section))
+		}
 		ctxText := s.Context(ctx, ContextParams{MachineID: "qa-machine", SessionID: "qa-main"}).Text
 		n := 0
 		for _, e := range ext {
@@ -126,50 +110,64 @@ func TestMemoryExtensionStandingChoiceEndToEnd(t *testing.T) {
 		}
 		return n
 	}
-	src.batch = memoryExtensionBatch{Entries: ext, Tagged: true}
-	if n := carried(t); n != 8 {
-		t.Errorf("default choice carries %d entries, want 8 (4096 bytes)", n)
-	}
-	for _, c := range []struct{ choice, want int }{{8192, 16}, {16384, 32}, {4096, 8}} {
-		choice := c.choice
+	src.batch = memoryExtensionBatch{Entries: qaSourceEntries(ext...), Tagged: true}
+	for _, choice := range memoryExtensionStandingOptions {
 		setSettings(t, s, func(v *Settings) { v.MemoryExtensionStandingBytes = &choice })
-		if n := carried(t); n != c.want {
-			t.Errorf("choice %d carries %d entries, want %d", c.choice, n, c.want)
+		src.batch.StandingBytes = choice
+		s.live.standing.Reset("qa-machine", "qa-main")
+		if n := carried(t); n != 7 {
+			t.Errorf("choice %d: got %d rendered entries", choice, n)
 		}
-	}
-	// Under the default choice an extension that states 8192 keeps it, as before the choice.
-	src.batch = memoryExtensionBatch{Entries: ext, Tagged: true, StandingBytes: 8192}
-	if n := carried(t); n != 16 {
-		t.Errorf("stated 8192 under the default choice carries %d, want 16", n)
-	}
-	// Stated 16384: 8192 under the default choice, 16384 once chosen.
-	src.batch.StandingBytes = 16384
-	if n := carried(t); n != 16 {
-		t.Errorf("stated 16384 under the default choice carries %d, want 16", n)
-	}
-	sixteen := 16384
-	setSettings(t, s, func(v *Settings) { v.MemoryExtensionStandingBytes = &sixteen })
-	if n := carried(t); n != 32 {
-		t.Errorf("stated 16384 with 16 KB chosen carries %d, want 32", n)
-	}
-	// The standing channel's own assembly (standingMemory) follows the choice too.
-	a, err := s.standingMemory(ctx, "qa-main")
-	if err != nil {
-		t.Fatal(err)
-	}
-	n := 0
-	for _, id := range entryIDList(a.Entries) {
-		if strings.HasPrefix(id, memoryExtensionIDPrefix) {
-			n++
+		a, err := s.standingMemory(ctx, "qa-main")
+		if err != nil || len(a.Entries) != 8 {
+			t.Fatalf("raw standing entries %d: %v", len(a.Entries), err)
 		}
-	}
-	if n != 32 {
-		t.Errorf("standingMemory carries %d extension entries, want 32", n)
 	}
 }
 
-// GET/PUT /api/v1/assistant: 4096 by default; 4096, 8192 and 16384 saved and read back; anything else refused with
-// 400 and nothing saved; a change names its manager.
+func TestMemoryStandingPinAndDynamicScope(t *testing.T) {
+	s, src := memoryExtensionService(t, true)
+	no := false
+	rows := []wire.MemoryEntry{
+		{ID: "rule", Text: "initial", Standing: true, Domain: "work"},
+		{ID: "stance", Text: "verify this", Layer: "stance", Topic: "sampletopic", Domain: "work", SpeakerVerified: &no},
+		{ID: "other", Text: "private", Layer: "stance", Topic: "sampletopic", Domain: "life", Standing: true},
+	}
+	src.batch.Entries = qaSourceEntries(rows...)
+	p := ContextParams{MachineID: "qa-machine", SessionID: "qa-plain-1", Query: "sampletopic"}
+	read := func() string { return s.Context(t.Context(), p).Text }
+	if got := read(); !strings.Contains(got, "initial") || !strings.Contains(got, "verify this") || strings.Contains(got, "private") {
+		t.Fatal(got)
+	}
+	rows[0].Text = "replacement"
+	rows[1].Standing = true
+	src.batch.Entries = qaSourceEntries(rows...)
+	d := s.standingTurnDedup(t.Context(), p.MachineID, p.SessionID, src.batch)
+	if !d.Has("", "initial") || d.Has("", "replacement") || d.Has(memoryExtensionIDPrefix+"stance", "") {
+		t.Fatal("standalone recall drifted from the standing version")
+	}
+	if got := read(); !strings.Contains(got, "initial") || strings.Contains(got, "replacement") {
+		t.Fatal(got)
+	}
+	p.RecoveryID = "first"
+	p.RecoveryOnly = true
+	read()
+	p.RecoveryOnly = false
+	if got := read(); !strings.Contains(got, "replacement") {
+		t.Fatal(got)
+	}
+	rows[0].Text = "third version"
+	src.batch.Entries = qaSourceEntries(rows...)
+	if got := read(); strings.Contains(got, "third version") {
+		t.Fatal(got)
+	}
+	p.RecoveryID = "second"
+	if got := read(); !strings.Contains(got, "third version") {
+		t.Fatal(got)
+	}
+}
+
+// GET/PUT /api/v1/assistant: 4096 by default; 4096, 8192, 16384 and 32768 saved and read back; anything else refused with 400 and nothing saved; a change names its manager.
 func TestMemoryExtensionStandingSettingHTTP(t *testing.T) {
 	s := newServiceOn(t, newFakeHub().withMachine(), &memStore{})
 	get := func() assistantView {
@@ -186,7 +184,7 @@ func TestMemoryExtensionStandingSettingHTTP(t *testing.T) {
 		if w.Code != want {
 			t.Fatalf("PUT %s: %d, want %d: %s", body, w.Code, want, w.Body.String())
 		}
-		if want == http.StatusBadRequest && !strings.Contains(w.Body.String(), "4096, 8192 or 16384") {
+		if want == http.StatusBadRequest && !strings.Contains(w.Body.String(), "4096, 8192, 16384 or 32768") {
 			t.Errorf("PUT %s: the refusal does not name the choices: %s", body, w.Body.String())
 		}
 		return v
@@ -198,7 +196,7 @@ func TestMemoryExtensionStandingSettingHTTP(t *testing.T) {
 		`{"memory_extension_standing_bytes":0}`, `{"memory_extension_standing_bytes":-4096}`,
 		`{"memory_extension_standing_bytes":4095}`, `{"memory_extension_standing_bytes":4097}`,
 		`{"memory_extension_standing_bytes":6144}`, `{"memory_extension_standing_bytes":12288}`,
-		`{"memory_extension_standing_bytes":32768}`, `{"memory_extension_standing_bytes":8}`,
+		`{"memory_extension_standing_bytes":24576}`, `{"memory_extension_standing_bytes":32769}`, `{"memory_extension_standing_bytes":8}`,
 	} {
 		put(body, http.StatusBadRequest)
 	}
@@ -216,7 +214,7 @@ func TestMemoryExtensionStandingSettingHTTP(t *testing.T) {
 	if w := putAssistantSettingsReq(s, `{"memory_extension_standing_bytes":8192}`, false); w.Code != http.StatusBadRequest {
 		t.Errorf("PUT without the manager: %d, want 400", w.Code)
 	}
-	for _, b := range []int{8192, 16384, 4096} {
+	for _, b := range []int{8192, 16384, 32768, 4096} {
 		if got := put(fmt.Sprintf(`{"memory_extension_standing_bytes":%d}`, b), http.StatusOK).MemoryExtensionStandingBytes; got != b {
 			t.Errorf("PUT %d answered %d", b, got)
 		}
@@ -228,20 +226,19 @@ func TestMemoryExtensionStandingSettingHTTP(t *testing.T) {
 		}
 	}
 	// Another setting's PUT leaves it alone.
-	put(`{"memory_extension_standing_bytes":16384}`, http.StatusOK)
+	put(`{"memory_extension_standing_bytes":32768}`, http.StatusOK)
 	put(`{"recent_task_chats":true}`, http.StatusOK)
-	if got := get().MemoryExtensionStandingBytes; got != 16384 {
-		t.Errorf("after another PUT = %d, want 16384", got)
+	if got := get().MemoryExtensionStandingBytes; got != 32768 {
+		t.Errorf("after another PUT = %d, want 32768", got)
 	}
 }
 
-// persona_settings: listed with get and set; set takes 4096, 8192 or 16384 as a JSON number and refuses anything
-// else; an unchanged value is a no-op; a change shows its card and applies.
+// persona_settings: listed with get and set; set takes 4096, 8192, 16384 or 32768 as a JSON number and refuses anything else; an unchanged value is a no-op; a change shows its card and applies.
 func TestMemoryExtensionStandingSettingTool(t *testing.T) {
 	ctx := context.Background()
 	s := newServiceOn(t, newFakeHub().withMachine(), &memStore{})
 	var st ownSetting
-	for _, o := range s.ownSettings() {
+	for _, o := range s.ownSettings(t.Context()) {
 		if o.Key == "assistant.memory_extension_standing_bytes" {
 			st = o
 		}
@@ -249,21 +246,22 @@ func TestMemoryExtensionStandingSettingTool(t *testing.T) {
 	if st.Key == "" || !slices.Contains(st.Actions, "get") || !slices.Contains(st.Actions, "set") {
 		t.Fatalf("persona_settings lists %+v", st.Setting)
 	}
-	if !strings.Contains(st.Value, "4096, 8192 or 16384") || !strings.Contains(st.About, "bytes") || !strings.Contains(st.About, "4 KB") {
+	if !strings.Contains(st.Value, "4096, 8192, 16384 or 32768") || !strings.Contains(st.About, "bytes") || !strings.Contains(st.About, "4 KB") ||
+		!strings.Contains(st.About, "32 KB") {
 		t.Errorf("description: about %q, value %q", st.About, st.Value)
 	}
 	if got, err := st.get(ctx); err != nil || got != "4096" {
 		t.Fatalf("get = %q, %v; want 4096", got, err)
 	}
-	for _, raw := range []string{`0`, `4095`, `5000`, `12288`, `32768`, `-1`, `"8192"`, `"8KB"`, `null`, `8192.5`, `true`} {
-		if _, err := st.set(ctx, json.RawMessage(raw)); err == nil || !strings.Contains(err.Error(), "4096, 8192 or 16384") {
+	for _, raw := range []string{`0`, `4095`, `5000`, `12288`, `24576`, `32769`, `-1`, `"8192"`, `"8KB"`, `null`, `8192.5`, `true`} {
+		if _, err := st.set(ctx, json.RawMessage(raw)); err == nil || !strings.Contains(err.Error(), "4096, 8192, 16384 or 32768") {
 			t.Errorf("set %s: %v, want refused", raw, err)
 		}
 	}
 	if ch, err := st.set(ctx, json.RawMessage(`4096`)); err != nil || ch == nil || ch.apply != nil {
 		t.Fatalf("unchanged set: %+v, %v", ch, err)
 	}
-	for _, b := range []int{16384, 8192, 4096} {
+	for _, b := range []int{32768, 16384, 8192, 4096} {
 		ch, err := st.set(ctx, json.RawMessage(strconv.Itoa(b)))
 		if err != nil || ch == nil || ch.apply == nil {
 			t.Fatalf("set %d: %+v, %v", b, ch, err)

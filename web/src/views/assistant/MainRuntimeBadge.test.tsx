@@ -13,12 +13,12 @@ vi.mock("../../lib/api", async (orig) => ({
   api: (path: string) => (path.startsWith("/assistant?view=main-runtime") ? hub.answer() : Promise.resolve({})),
 }));
 
-import { getState, reset } from "../../lib/store";
-import { MainRuntimeBadge } from "./MainRuntimeBadge";
-
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement;
 let root: Root;
+let gate: typeof import("../../lib/first-screen-gate");
+let store: typeof import("../../lib/store");
+let MainRuntimeBadge: typeof import("./MainRuntimeBadge").MainRuntimeBadge;
 const line = () => host.querySelector("[data-main-runtime]");
 async function draw() {
   await act(async () => root.render(<MainRuntimeBadge />));
@@ -27,20 +27,83 @@ async function draw() {
   });
 }
 
-beforeEach(() => {
-  reset();
-  Object.assign(getState(), { assistant: { machine_id: "hub", main: "main-1", conversations: [] } });
+beforeEach(async () => {
+  vi.resetModules();
+  await import("../../i18n/test-setup");
+  gate = await import("../../lib/first-screen-gate");
+  store = await import("../../lib/store");
+  ({ MainRuntimeBadge } = await import("./MainRuntimeBadge"));
+  Object.assign(store.getState(), { assistant: { machine_id: "hub", main: "main-1", conversations: [] } });
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
 });
 afterEach(() => {
   act(() => root.unmount());
+  gate.openFirstScreenGate();
   host.remove();
-  reset();
+  store.reset();
 });
 
 describe("the main chat's runtime line", () => {
+  it.each(["persona", "settings"] as const)("reads the main runtime at the right time on the %s route", async (route) => {
+    const answer = vi.fn(async () => ({ session_id: "main-1", state: "running" }));
+    hub.answer = answer;
+    gate.openFirstScreenGateForRoute({ name: route });
+
+    act(() => root.render(<MainRuntimeBadge />));
+    expect(answer).toHaveBeenCalledTimes(route === "persona" ? 0 : 1);
+
+    await act(async () => gate.openFirstScreenGate());
+    expect(answer).toHaveBeenCalledOnce();
+    expect(line()?.getAttribute("aria-label")).toBe("主对话 · 运行中");
+  });
+
+  it("skips visibility refreshes until the first messages arrive", async () => {
+    const answer = vi.fn(async () => ({ session_id: "main-1", state: "running" }));
+    hub.answer = answer;
+    gate.openFirstScreenGateForRoute({ name: "persona" });
+    await draw();
+
+    const visible = () => act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(document.visibilityState).toBe("visible");
+    await visible();
+    expect(answer).not.toHaveBeenCalled();
+
+    await act(async () => gate.openFirstScreenGate());
+    expect(answer).toHaveBeenCalledOnce();
+    await visible();
+    expect(answer).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels the pending runtime read when the badge unmounts", async () => {
+    const answer = vi.fn(async () => ({ session_id: "main-1", state: "running" }));
+    hub.answer = answer;
+    gate.openFirstScreenGateForRoute({ name: "persona" });
+    await draw();
+
+    act(() => root.render(null));
+    await act(async () => gate.openFirstScreenGate());
+    expect(answer).not.toHaveBeenCalled();
+  });
+
+  it("reads the runtime only once after the main conversation changes twice during startup", async () => {
+    const answer = vi.fn(async () => ({ session_id: "main-3", state: "running" }));
+    hub.answer = answer;
+    gate.openFirstScreenGateForRoute({ name: "persona" });
+    await draw();
+    for (const main of ["main-2", "main-3"]) {
+      const state = store.getState();
+      state.assistant = { ...state.assistant!, main };
+      await draw();
+    }
+    expect(answer).not.toHaveBeenCalled();
+
+    await act(async () => gate.openFirstScreenGate());
+    expect(answer).toHaveBeenCalledOnce();
+    expect(line()?.getAttribute("aria-label")).toBe("主对话 · 运行中");
+  });
+
   it("is not drawn when the hub does not report where the main chat runs", async () => {
     hub.answer = () => Promise.reject(new Error("404"));
     await draw();

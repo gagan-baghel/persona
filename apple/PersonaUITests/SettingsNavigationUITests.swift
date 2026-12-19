@@ -8,11 +8,13 @@ final class SettingsNavigationUITests: XCTestCase {
         super.tearDown()
     }
 
+    /// Each hub's scripts/mock/mock_hub.py flags: the reason a missing hub skips with, and what a run that starts the
+    /// mocks itself (the nightly UI run) reads. Several assistants by default; MOCK_MANAGERS=1 is the hub's own only.
+    private static let hubFlags = ["PERSONA_SETTINGS_HUB": "", "PERSONA_SETTINGS_SINGLE_HUB": "MOCK_MANAGERS=1"]
+
     @MainActor private func launch(_ extra: [String] = [], hubKey: String = "PERSONA_SETTINGS_HUB",
                                    language: (String, String) = ("zh-Hans", "zh_CN")) throws -> XCUIApplication {
-        guard let hub = ProcessInfo.processInfo.environment[hubKey] else {
-            throw XCTSkip("Needs an isolated mock hub in \(hubKey)")
-        }
+        let hub = try UITestHub.url(hubKey, flags: Self.hubFlags[hubKey] ?? "")
         let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
         let app = XCUIApplication()
         app.launchArguments = ["-pairURL", pair, "-tab", "settings", "-dev.openChat", "",
@@ -27,7 +29,7 @@ final class SettingsNavigationUITests: XCTestCase {
 
     @MainActor private func reveal(_ id: String, _ app: XCUIApplication) -> XCUIElement {
         let target = element(id, app)
-        let list = element("settings-list", app)
+        let list = app.settingsHome
         for _ in 0..<12 where !target.isHittable { list.swipeUp() }
         return target
     }
@@ -52,7 +54,8 @@ final class SettingsNavigationUITests: XCTestCase {
         try? app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("settings-\(device)-\(name)\(look).png"))
     }
 
-    /// Each row of Appearance & Display that leads to a page opens it, and Back comes back (#12035). On an iPad the
+    /// Each row of Appearance & Display that leads to a page opens it, and Back comes back (#12035). The page is the
+    /// Settings home's Appearance & Navigation category (#27981). On an iPad the
     /// Settings list is a column beside the page; a page the column opened by its own selection, outside Settings' path,
     /// opened none of its rows. iPad in portrait and landscape; an iPhone in its one stack.
     @MainActor func testAppearancePagesOpenAndComeBack() throws {
@@ -64,10 +67,8 @@ final class SettingsNavigationUITests: XCTestCase {
         for (turn, orientation) in turns {
             XCUIDevice.shared.orientation = orientation
             let app = try launch(Self.textSize)
-            XCTAssertTrue(element("settings-list", app).waitForExistence(timeout: 30), "\(turn): no Settings:\n\(app.debugDescription)")
-            // Appearance & Display is under Settings › Advanced (#13395).
-            XCTAssertTrue(app.openSettingsAdvancedPage(), "\(turn): no Settings › Advanced:\n\(app.debugDescription)")
-            let appearance = app.settingsAdvancedRow("settings-appearance")
+            XCTAssertTrue(app.settingsHome.waitForExistence(timeout: 30), "\(turn): no Settings:\n\(app.debugDescription)")
+            let appearance = app.settingsEntry("settings-appearance")
             XCTAssertTrue(appearance.waitForExistence(timeout: 10), "\(turn): no Appearance & Display:\n\(app.debugDescription)")
             appearance.tap()
             XCTAssertTrue(element("settings-color", app).waitForExistence(timeout: 10), "\(turn): Appearance & Display did not open")
@@ -91,12 +92,12 @@ final class SettingsNavigationUITests: XCTestCase {
     /// A page opened from the search results opens its own pages too (#12035).
     @MainActor func testSearchResultOpensItsPages() throws {
         let app = try launch()
-        XCTAssertTrue(element("settings-list", app).waitForExistence(timeout: 30))
+        XCTAssertTrue(app.settingsHome.waitForExistence(timeout: 30))
         let field = app.searchFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText("外观")
-        let result = element("settings-search-appearance", app)
+        let result = element("settings-v2-search-appearance", app)
         XCTAssertTrue(result.waitForExistence(timeout: 10), "no Appearance & Display result:\n\(app.debugDescription)")
         result.tap()
         let layout = element("settings-layout-page", app)
@@ -106,32 +107,42 @@ final class SettingsNavigationUITests: XCTestCase {
                       "Agents List Layout did not open from the result's page:\n\(app.debugDescription)")
     }
 
-    /// Settings home: the core rows under the three scopes, then Advanced (#13395); Advanced has the rest under the same
-    /// scopes.
+    /// Settings home: the categorized one (#27981), which replaced the core rows under three scopes and Advanced (#13395).
+    /// Its categories are under three groups; there is no Advanced row, and the pages Advanced held open from their
+    /// categories.
     @MainActor func testThreeGroupsAndCommonContainers() throws {
         let app = try launch()
-        XCTAssertTrue(element("settings-list", app).waitForExistence(timeout: 30))
-        XCTAssertTrue(element("settings-models", app).exists)
-        XCTAssertTrue(element("settings-assistant", app).exists)
-        XCTAssertTrue(element("settings-assistant-switch", app).exists)
-        XCTAssertTrue(reveal("settings-notifications", app).exists)
-        XCTAssertTrue(element("settings-group-device", app).exists)
-        XCTAssertTrue(reveal("settings.hubs", app).exists)
-        XCTAssertTrue(element("settings-group-hub", app).exists)
-        XCTAssertTrue(reveal("settings-advanced", app).exists)
-        for moved in ["settings-appearance", "settings-pairing", "settings-persona", "settings-agents"] {
-            XCTAssertFalse(element(moved, app).exists, "\(moved) is under Advanced, not on Settings home")
+        XCTAssertTrue(app.settingsHome.waitForExistence(timeout: 30))
+        XCTAssertTrue(element("settings-v2-assistant-scope", app).exists)
+        let groups: [(String, [String])] = [("capabilities", ["models", "assistant", "automation", "agents", "integrations"]),
+                                            ("preferences", ["appearance", "general", "notifications"]),
+                                            ("system", ["devices", "labs"])]
+        for (group, categories) in groups {
+            XCTAssertTrue(reveal("settings-v2-group-\(group)", app).exists, "no \(group) group:\n\(app.debugDescription)")
+            for category in categories {
+                XCTAssertTrue(reveal("settings-v2-category-\(category)", app).exists, "no \(category) in \(group):\n\(app.debugDescription)")
+            }
         }
-        XCTAssertTrue(app.openSettingsAdvancedPage(), "no Settings › Advanced:\n\(app.debugDescription)")
-        XCTAssertTrue(app.settingsAdvancedRow("settings-appearance").exists)
-        XCTAssertTrue(app.settingsAdvancedRow("settings-pairing").exists)
-        XCTAssertTrue(element("settings-persona", app).exists)
+        for gone in ["settings-advanced", "settings-more"] {
+            XCTAssertFalse(element(gone, app).exists, "\(gone) is not on the categorized home")
+        }
+        for moved in ["settings-appearance", "settings-pairing", "settings-persona", "settings-agents"] {
+            XCTAssertFalse(element(moved, app).exists, "\(moved) is in its category, not on Settings home")
+        }
+        XCTAssertTrue(app.settingsEntry("settings-appearance").exists)
+        XCTAssertTrue(app.openSettingsCategory("devices"), "no Devices & Hub:\n\(app.debugDescription)")
+        let devices = element("settings-v2-category-list-devices", app)
+        XCTAssertTrue(devices.waitForExistence(timeout: 10), "Devices & Hub did not open its list:\n\(app.debugDescription)")
+        XCTAssertTrue(element("settings-pairing", app).exists, "no Pairing under Devices & Hub:\n\(app.debugDescription)")
+        XCTAssertTrue(element("settings.hubs", app).exists, "no Hubs under Devices & Hub:\n\(app.debugDescription)")
         XCTAssertFalse(element("settings-new-chat-check", app).exists)
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(app.settingsEntry("settings-persona").waitForExistence(timeout: 10), "no Avatar on the assistant profile:\n\(app.debugDescription)")
     }
 
-    /// Screenshots for review (#13395): Settings home at its top and its foot, and Settings › Advanced at its top and its
-    /// foot, light and dark, in English and Chinese. Only with TEST_RUNNER_PERSONA_SHOTS:
-    /// `settings-<home|advanced>-<top|foot>-<light|dark>-<language>.png`.
+    /// Screenshots for review (#27981): the Settings home at its top and its foot, and a category's list (Devices & Hub),
+    /// light and dark, in English and Chinese. Only with TEST_RUNNER_PERSONA_SHOTS:
+    /// `settings-<home-top|home-foot|category-devices>-<light|dark>-<language>.png`.
     @MainActor func testAdvancedShots() throws {
         guard let dir = ProcessInfo.processInfo.environment["PERSONA_SHOTS"] else { throw XCTSkip("screenshots only") }
         func shot(_ app: XCUIApplication, _ name: String) {
@@ -142,15 +153,14 @@ final class SettingsNavigationUITests: XCTestCase {
             for scheme in ["light", "dark"] {
                 let app = try launch(["-ui.scheme", scheme], language: language)
                 let tag = "\(scheme)-\(language.0)"
-                XCTAssertTrue(element("settings-list", app).waitForExistence(timeout: 30))
+                XCTAssertTrue(app.settingsHome.waitForExistence(timeout: 30))
                 sleep(2) // the hub's roster and machines arrive
                 shot(app, "settings-home-top-\(tag)")
-                XCTAssertTrue(reveal("settings-advanced", app).exists)
+                XCTAssertTrue(reveal("settings-v2-category-labs", app).exists)
                 shot(app, "settings-home-foot-\(tag)")
-                XCTAssertTrue(app.openSettingsAdvancedPage(), "no Settings › Advanced:\n\(app.debugDescription)")
-                shot(app, "settings-advanced-top-\(tag)")
-                XCTAssertTrue(app.settingsAdvancedRow("settings-pairing").exists)
-                shot(app, "settings-advanced-foot-\(tag)")
+                XCTAssertTrue(app.openSettingsCategory("devices"), "no Devices & Hub:\n\(app.debugDescription)")
+                XCTAssertTrue(element("settings-v2-category-list-devices", app).waitForExistence(timeout: 10))
+                shot(app, "settings-category-devices-\(tag)")
                 app.terminate()
             }
         }
@@ -158,12 +168,12 @@ final class SettingsNavigationUITests: XCTestCase {
 
     @MainActor func testSearchAliasesOpenADevicePage() throws {
         let app = try launch()
-        XCTAssertTrue(element("settings-list", app).waitForExistence(timeout: 30))
+        XCTAssertTrue(app.settingsHome.waitForExistence(timeout: 30))
         let field = app.searchFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText("听写")
-        let result = element("settings-search-language", app)
+        let result = element("settings-v2-search-language", app)
         XCTAssertTrue(result.waitForExistence(timeout: 10))
         result.tap()
         XCTAssertTrue(element("dictation-language", app).waitForExistence(timeout: 10))
@@ -171,8 +181,8 @@ final class SettingsNavigationUITests: XCTestCase {
 
     @MainActor func testSearchDeveloperAliasesAndNoResults() throws {
         let app = try launch(["-openAppearance", "search:commit"])
-        XCTAssertTrue(element("settings-search-about", app).waitForExistence(timeout: 30))
-        element("settings-search-about", app).tap()
+        XCTAssertTrue(element("settings-v2-search-about", app).waitForExistence(timeout: 30))
+        element("settings-v2-search-about", app).tap()
         XCTAssertTrue(element("settings-diagnostics", app).waitForExistence(timeout: 10))
         XCTAssertFalse(app.staticTexts["构建"].exists)
         element("settings-diagnostics", app).tap()
@@ -186,7 +196,7 @@ final class SettingsNavigationUITests: XCTestCase {
 
     @MainActor func testSettingsAssistantSwitchOpensSharedList() throws {
         let app = try launch()
-        let header = element("settings-assistant-switch", app)
+        let header = element("settings-v2-assistant-scope", app)
         XCTAssertTrue(header.waitForExistence(timeout: 30), "no Settings assistant switch:\n\(app.debugDescription)")
         XCTAssertTrue(header.label.contains("的设置, "), "the full Settings title and current state: \(header.label)")
         XCTAssertFalse(header.label.contains("别的助手有事等你处理"), "Settings has no other-assistant waiting dot: \(header.label)")
@@ -197,19 +207,21 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(element("assistant-switcher-manage", app).exists)
     }
 
+    /// One assistant: Settings has no assistant switch (#27981: the categorized home shows it only with several, as the
+    /// sidebar shows a plain header then), and nothing on Settings home calls the one assistant the default or counts
+    /// what waits at it.
     @MainActor func testSingleAssistantSwitchHasNoDefaultOrWaitingBadge() throws {
         let app = try launch(hubKey: "PERSONA_SETTINGS_SINGLE_HUB")
-        let header = element("settings-assistant-switch", app)
-        XCTAssertTrue(header.waitForExistence(timeout: 30), "no single-assistant Settings switch:\n\(app.debugDescription)")
-        header.tap()
-        let list = element("assistant-switcher-list", app)
-        XCTAssertTrue(list.waitForExistence(timeout: 10), "the single-assistant list did not open:\n\(app.debugDescription)")
-        let row = element("assistant-switcher-row-assistant", app)
-        XCTAssertTrue(row.waitForExistence(timeout: 10), "no current assistant row:\n\(app.debugDescription)")
-        let rows = list.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "assistant-switcher-row-"))
-        XCTAssertEqual(rows.count, 1, "one installed assistant means one row:\n\(app.debugDescription)")
-        // AssistantSwitcherText.spoken is the row's accessibility representation of its Default chip and waiting badge.
-        XCTAssertFalse(row.label.contains("默认"), "one assistant has no Default chip: \(row.label)")
-        XCTAssertFalse(row.label.contains("件等你处理"), "the only, current assistant has no waiting count: \(row.label)")
+        let home = app.settingsHome
+        XCTAssertTrue(home.waitForExistence(timeout: 30), "no Settings home:\n\(app.debugDescription)")
+        XCTAssertTrue(element("settings-v2-hub-badge", app).waitForExistence(timeout: 30), "the hub never answered:\n\(app.debugDescription)")
+        // Given the roster's time to arrive: a several-assistant hub shows the switch within it.
+        XCTAssertFalse(element("settings-v2-assistant-scope", app).waitForExistence(timeout: 10),
+                       "one installed assistant has no Settings switch:\n\(app.debugDescription)")
+        XCTAssertFalse(element("settings-assistant-switch", app).exists, "one installed assistant has no Settings switch")
+        for words in ["默认", "件等你处理"] {
+            let said = home.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", words))
+            XCTAssertEqual(said.count, 0, "Settings home says \(words) with one assistant:\n\(app.debugDescription)")
+        }
     }
 }

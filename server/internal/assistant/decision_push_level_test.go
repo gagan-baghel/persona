@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -6,7 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
-// Only choosing what comes first is pushed below P0: the owner's call, but no emergency (a2eb5451, 2026-11-23). Every
+// Only choosing what comes first is pushed below P0: the owner's call, but no emergency. Every
 // other reason a decision is the owner's still interrupts. A reason added to whyOwners must be listed here.
 func TestDecisionPushLevelByWhyOwner(t *testing.T) {
 	want := map[string]string{

@@ -1,0 +1,22 @@
+❯ cursor-agent --trust 'Run the shell command git status in this folder and tell me the result in one sentence.'
+
+
+  Cursor Agent
+  v2026.12.04-3564be9
+  Tip: Use /run-everything to skip all approvals.
+
+
+  Run the shell command git status in this folder and tell me the result in one sentence.
+
+
+  $ git status Waiting for approval...
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $  git status in .
+
+ Run this command?
+ Not in allowlist: git status
+  → Run (once) (y)
+    Add Shell(git status) to allowlist? (tab)
+    Run Everything (shift+tab)
+    Skip & tell the agent what to do instead (esc or n)

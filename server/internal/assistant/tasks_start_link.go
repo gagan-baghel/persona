@@ -5,7 +5,10 @@ import (
 	"errors"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -48,10 +51,10 @@ func (e startLinkLost) Unwrap() error { return e.err }
 // so), or the wait ran out and the machine is not reachable from here now. A wait that ran out while the machine
 // stayed connected is a node that did not answer in time (busy), not this.
 func (s *Service) startLinkDown(ctx context.Context, machine string, err error) bool {
-	if transientStartErr(err) {
+	if taskapp.TransientStartErr(err) {
 		return true
 	}
-	return startWaitEnded(err) && !s.machineUp(context.WithoutCancel(ctx), machine)
+	return models.StartWaitEnded(err) && !s.machineUp(context.WithoutCancel(ctx), machine)
 }
 
 // machineUp: the hub has machine connected now (online and reachable).
@@ -84,13 +87,13 @@ func (s *Service) waitMachineBack(ctx context.Context, machine string) bool {
 
 // nodeStartBudget is how long a node may take over a session start before it gives up on it itself (the node's
 // startWait: claude's start and ready waits and a margin, 4m30s by default), with some slack. A var for tests.
-var nodeStartBudget = 5 * time.Minute
+var nodeStartBudget = nodeproto.SessionStartSeconds * time.Second
 
 // startMayHaveArrived is how long after sentAt a start the link took may still be under way on its node: the node's
 // own budget when the request was written (the link dropped with it out, or the wait ran out); zero for one that
 // provably never left (closed before writing, no connection).
 func startMayHaveArrived(err error, sentAt time.Time) time.Time {
-	if errors.Is(err, rpc.ErrDropped) || startWaitEnded(err) {
+	if errors.Is(err, rpc.ErrDropped) || models.StartWaitEnded(err) {
 		return sentAt.Add(nodeStartBudget)
 	}
 	var re *rpc.Error
@@ -110,7 +113,7 @@ func (s *Service) linkFailureText(ctx context.Context, machine string, err error
 		return i18n.T(lang, "assistant-tasks.start_link_lost", i18n.Args{"machine": lost.machine, "reason": lost.err.Error()})
 	case errors.As(err, &lost):
 		return i18n.T(lang, "assistant-tasks.start_link_down", i18n.Args{"machine": lost.machine, "reason": lost.err.Error()})
-	case startWaitEnded(err):
+	case models.StartWaitEnded(err):
 		return i18n.T(lang, "assistant-tasks.start_machine_busy", i18n.Args{"machine": s.machineName(machine), "reason": err.Error()})
 	}
 	return ""

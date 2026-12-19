@@ -5,6 +5,9 @@ import { fromShownManager, onManagerChoice } from "../../lib/manager-choice";
 import { onHubEvent } from "../../lib/store";
 import { documentPage, visiblePoll } from "../../lib/visible-poll";
 import { Button, Loading } from "../../ui/atoms";
+import { Disclosure } from "../../ui/Disclosure";
+import { DisclosureSection } from "../../ui/DisclosureSection";
+import { ErrorDetailsText } from "../../ui/ErrorNotice";
 import { settingsInputClass } from "../settings/SettingsParts";
 
 export interface ResourceJob {
@@ -261,15 +264,13 @@ function RegistryEditor({ initial, saving, onSave, onCancel }: {
         onRemove={() => replaceForm(form.filter((_, i) => i !== index))} />)}
       <Button icon="plus" onClick={() => replaceForm([...form, { key: nextDraftKey(), source: {}, mirrorSource: {}, id: "", capacity: "1", machine: "", target: "" }])}>{t("resources.add_runner")}</Button>
     </fieldset>
-    <details className="rounded-control bg-inset px-3 py-1" data-testid="resources-advanced">
-      <summary className="min-h-11 cursor-pointer content-center text-label font-medium text-ink">{t("resources.advanced_json")}</summary>
-      <div className="space-y-2 pb-3">
+    <DisclosureSection className="rounded-control bg-inset px-3 py-1" testId="resources-advanced" bodyClassName="space-y-2 pb-3"
+      headerClassName="flex min-h-11 w-full min-w-0 items-center gap-2 text-label font-medium text-ink" header={t("resources.advanced_json")}>
         <label htmlFor="resources-raw-json" className="text-submeta text-ink-3">{t("resources.raw_json_help")}</label>
         <textarea id="resources-raw-json" data-testid="resources-raw-json" className="min-h-44 w-full rounded-control border border-line bg-field p-3 font-mono text-meta text-ink" rows={12}
           value={draft} onChange={(event) => changeRaw(event.target.value)} readOnly={Boolean(syncError)} aria-invalid={Boolean(rawError)} aria-describedby={rawError ? "resources-raw-error" : syncError ? "resources-sync-error" : undefined} spellCheck={false} />
         {syncError && <p id="resources-sync-error" role="alert" className="text-submeta text-red">{syncError}</p>}
-      </div>
-    </details>
+    </DisclosureSection>
     {rawError && <p id="resources-raw-error" role="alert" className="break-words text-label text-red">{rawError}</p>}
     <div className="flex flex-wrap gap-2"><Button tone="primary" busy={saving} disabled={invalid} onClick={() => { if (!invalid) void onSave(definitionsFromDrafts(form)); }}>{t("resources.save")}</Button><Button onClick={onCancel}>{t("resources.cancel")}</Button></div>
   </div>;
@@ -356,6 +357,6 @@ export function ResourceCard({ resource, now }: { resource: ResourceStatus; now:
       {lease.holder.label || lease.holder.machine} · {t(`resources.${lease.state}`)}
       {!!lease.joiners?.length && <> · {t("resources.joined", { count: lease.joiners.length })}</>}
     </p>)}
-    {mirror.raw && <details><summary>{t("resources.raw")}</summary><pre className="overflow-x-auto whitespace-pre-wrap text-ink-2">{mirror.raw}</pre></details>}
+    {mirror.raw && <Disclosure kind="raw"><ErrorDetailsText text={mirror.raw} /></Disclosure>}
   </article>;
 }

@@ -31,7 +31,7 @@ class LarkSyncScopeGuidesTest(unittest.TestCase):
 
     def test_setup_screens_render_the_sync_permission_step(self):
         for file, key in [
-            ("web/src/views/settings/FeishuBot.tsx", 't("settings-feishubot.step_sync_permissions")'),
+            ("web/src/views/settings/integrations/FeishuBotControls.tsx", 't("settings-feishubot.step_sync_permissions")'),
             ("apple/Persona/Views/Settings/FeishuBotView.swift", 'step(3, "Knowledge sync permissions [Lark bot setup]")'),
             ("android/feature/settings/src/main/kotlin/persona/feature/settings/FeishuBotScreen.kt", "R.string.settings_feishu_bot_step_sync_permissions"),
         ]:

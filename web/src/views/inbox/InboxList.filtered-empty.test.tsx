@@ -196,7 +196,7 @@ describe("Clean up all before the list is known (audit item 84)", () => {
       await flush();
       expect(cleanAll().textContent?.trim()).toBe("全部清理");
       const line = host.querySelector("[data-inbox-read-failed]");
-      expect(line?.textContent).toContain("无法连接 hub");
+      expect(line?.textContent).toContain("无法连接 Persona 服务器");
       expect(host.textContent).toContain("改登录页");
 
       hub.mode = "ok";

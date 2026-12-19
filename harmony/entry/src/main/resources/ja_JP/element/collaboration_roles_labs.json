@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "labs_collaboration_roles_title",
+      "value": "協力ロールと引き継ぎ"
+    },
+    {
+      "name": "labs_collaboration_roles_hint",
+      "value": "@ロールで担当を選べます。ロールやエンジンを切り替えるときは、依頼内容、進捗、決定事項、参照元を引き継げます。"
+    },
+    {
+      "name": "labs_collaboration_roles_unsupported",
+      "value": "このバージョンのハブはコラボレーションロールに対応していません。"
+    },
+    {
+      "name": "labs_collaboration_roles_saving",
+      "value": "コラボレーションロールの設定を保存しています…"
+    },
+    {
+      "name": "labs_collaboration_roles_saved",
+      "value": "コラボレーションロールの設定を保存しました"
+    },
+    {
+      "name": "collaboration_role_mentions_loading",
+      "value": "ロールを読み込んでいます…"
+    }
+  ]
+}

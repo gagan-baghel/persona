@@ -164,7 +164,7 @@ internal fun summaryWords(md: String): AnnotatedString {
         val sanitized = sanitizeSummaryMarkdown(md)
         val styled = ReceiptMarkdown.parse(sanitized)
         val (hinted, indexMap) = insertIdentifierBreakHints(styled.text)
-        val link = TextLinkStyles(SpanStyle(color = palette.accent, textDecoration = TextDecoration.Underline))
+        val link = TextLinkStyles(SpanStyle(color = palette.link, fontWeight = type.bodyStrong.fontWeight, textDecoration = TextDecoration.Underline))
         buildAnnotatedString {
             append(hinted)
             for (span in styled.spans) {

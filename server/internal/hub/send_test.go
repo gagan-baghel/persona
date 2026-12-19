@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/clientop/clientoptest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -62,12 +63,14 @@ func pipeNode(t *testing.T, h *Hub, id string, send func(ctx context.Context) er
 
 func pipeNodeRPC(t *testing.T, h *Hub, id string, reply func(context.Context, string, json.RawMessage) (any, error)) *rpc.Peer {
 	t.Helper()
+	h.fleet.mu.Lock()
 	m := h.byID[id]
 	if m == nil {
 		m = newMachine(h, MachineConfig{ID: id, Name: id})
 		h.byID[id] = m
 		h.machines = append(h.machines, m)
 	}
+	h.fleet.mu.Unlock()
 	hubIn, nodeOut := io.Pipe()
 	nodeIn, hubOut := io.Pipe()
 	hubPeer, nodePeer := rpc.New("h", hubOut), rpc.New("n", nodeOut)
@@ -242,9 +245,7 @@ func TestSendMessageDeliveryRefusalReturns409AndFailedClientOp(t *testing.T) {
 			h.machineByID("box").setSessions([]proto.Session{{SessionID: "s1", Agent: "claude", PaneID: "w1:p1", Status: proto.StatusIdle}})
 			req := httptest.NewRequest(http.MethodPost, sendPath, strings.NewReader(`{"text":"hello"}`))
 			req.RemoteAddr = "127.0.0.1:12345"
-			req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("X-Persona-Op-Id", tc.opID)
+			req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}, "X-Persona-Op-Id": {tc.opID}}
 			w := httptest.NewRecorder()
 			h.routes().ServeHTTP(w, req)
 			var out map[string]any
@@ -281,6 +282,9 @@ func (s *sendReceiptStore) ClientOp(ctx context.Context, id string) (*db.ClientO
 }
 func (s *sendReceiptStore) FinishClientOp(ctx context.Context, id, state string, result json.RawMessage) error {
 	return s.ops.FinishClientOp(ctx, id, state, result)
+}
+func (s *sendReceiptStore) SettleClientOps(ctx context.Context, kinds []string, manager, ref, state string) ([]db.SettledOp, error) {
+	return s.ops.SettleClientOps(ctx, kinds, manager, ref, state)
 }
 func (s *sendReceiptStore) ForgetClientOp(_ context.Context, id string) error {
 	s.ops.mu.Lock()
@@ -329,9 +333,7 @@ func TestSendMessageAssistantOfflineReleasesClientOpAndRetriesWithSameID(t *test
 			post := func() *httptest.ResponseRecorder {
 				req := httptest.NewRequest(http.MethodPost, sendPath, strings.NewReader(tc.body))
 				req.RemoteAddr = "127.0.0.1:12345"
-				req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-				req.Header.Set("Content-Type", "application/json")
-				req.Header.Set("X-Persona-Op-Id", tc.opID)
+				req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}, "X-Persona-Op-Id": {tc.opID}}
 				w := httptest.NewRecorder()
 				h.routes().ServeHTTP(w, req)
 				return w
@@ -391,18 +393,35 @@ func TestSendMessageAssistantOfflineReleasesClientOpAndRetriesWithSameID(t *test
 }
 
 func TestSendToAssistantReturnsDialogTerminal(t *testing.T) {
-	h, m, manager := undeliveredHub(t, func(context.Context) error {
-		return &rpc.Error{Code: "dialog_open", Message: "refused", Data: json.RawMessage(`{"delivered":"none","dialog":"Choose a workspace"}`)}
+	clientoptest.CheckSendRefusals(t, sendWithRefusal, "dialog_open")
+}
+
+func TestSteerRefusalLeavesMessageUnsent(t *testing.T) {
+	clientoptest.CheckSendRefusals(t, sendWithRefusal, "steer_interrupt_failed", "steer_timeout")
+}
+
+func sendWithRefusal(t *testing.T, body string, reject func() error) (*httptest.ResponseRecorder, int) {
+	t.Helper()
+	h, m, manager := undeliveredHub(t, func(context.Context) error { return reject() })
+	w := sendAs(h, m, body)
+	return w, len(manager.keeps())
+}
+
+func TestSessionSendSteer(t *testing.T) {
+	clientoptest.CheckSessionSendSteer(t, func(t *testing.T, row proto.Session, sends chan<- json.RawMessage) (http.Handler, string) {
+		h := newTestHub(t)
+		h.store = newSentStore()
+		pipeNodeRPC(t, h, "box", func(_ context.Context, method string, params json.RawMessage) (any, error) {
+			if method == "session.send" {
+				sends <- params
+			}
+			return map[string]bool{"ok": true}, nil
+		})
+		// Model a pending card that only the hub has seen so far.
+		m := h.machineByID("box")
+		m.mu.Lock()
+		m.sessions = []proto.Session{row}
+		m.mu.Unlock()
+		return h.routes(), h.cfg.Token
 	})
-	w := sendAs(h, m, `{"text":"Carry on","client_msg_id":"assistant-dialog"}`)
-	var out map[string]any
-	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
-		t.Fatal(err)
-	}
-	if w.Code != http.StatusConflict || out["code"] != "dialog_open" || out["delivered"] != "none" || out["dialog"] != "Choose a workspace" || out["machine_id"] != "box" || out["session_id"] != "s1" {
-		t.Fatalf("response = %d %v, want 409 dialog_open with the dialog on box/s1", w.Code, out)
-	}
-	if len(manager.keeps()) != 0 {
-		t.Fatal("a definite refusal must not be queued again")
-	}
 }

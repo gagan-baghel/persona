@@ -10,17 +10,18 @@ struct WeeklyReviewPresenter: View {
     @State private var viewer = WeeklyReviewViewer()
 
     var body: some View {
+        let active = WeeklyReviewModule.isActive
         NavigationStack {
             Group {
                 if let review = viewer.review, review.state == .ready {
-                    WeeklyReviewPager(review: review, viewer: viewer)
+                    WeeklyReviewPager(review: review, viewer: viewer, canMeet: active)
                 } else {
-                    WeeklyReviewWaiting(review: viewer.review, error: viewer.error)
+                    WeeklyReviewWaiting(review: viewer.review, error: viewer.error, active: active)
                 }
             }
             .toolbar { SheetClose(id: "weekly-review-close", action: close) }
         }
-        .task(id: id) { await viewer.follow(id) }
+        .task(id: active) { await viewer.follow(id, pollPreparing: active) }
     }
 }
 
@@ -28,8 +29,8 @@ struct WeeklyReviewPresenter: View {
 private struct WeeklyReviewPager: View {
     let review: WeeklyReview
     let viewer: WeeklyReviewViewer
+    let canMeet: Bool
     @State private var index = WeeklyReviewSample.startPage
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var pages: [WeeklyReviewPage] { review.pages ?? [] }
 
@@ -37,26 +38,16 @@ private struct WeeklyReviewPager: View {
         VStack(spacing: 0) {
             TabView(selection: $index) {
                 ForEach(Array(pages.enumerated()), id: \.offset) { i, page in
-                    // Centred in the height there is (a page taller than that scrolls), and on a wide screen drawn
-                    // larger, like a slide.
-                    GeometryReader { proxy in
-                        ScrollView {
-                            WeeklyReviewSlide(page: page)
-                                .frame(maxWidth: WeeklyReviewScale.width(proxy.size.width))
-                                .dynamicTypeSize(WeeklyReviewScale.typeSize(proxy.size.width, owner: typeSize))
-                                .padding(.horizontal, Theme.Space.xl)
-                                .padding(.vertical, Theme.Space.l)
-                                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
-                        }
-                    }
-                    .tag(i)
+                    WeeklyReviewSlideFrame(page: page).tag(i)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            WeeklyReviewMeetingBar(review: review, picking: viewer.picking, failed: viewer.pickError) { pick, key in
-                Task { await viewer.pick(pick, key: key) }
+            if canMeet {
+                WeeklyReviewMeetingBar(review: review, picking: viewer.picking, failed: viewer.pickError) { pick, key in
+                    Task { await viewer.pick(pick, key: key) }
+                }
+                .frame(maxWidth: Theme.Size.presentationRoomy)
             }
-            .frame(maxWidth: Theme.Size.presentationRoomy)
             if pages.count > 1 {
                 WeeklyReviewPageBar(index: $index, count: pages.count)
             }
@@ -78,8 +69,28 @@ private struct WeeklyReviewPager: View {
     }
 }
 
+/// One page as a slide: centred in the height there is (a page taller than that scrolls), and on a wide screen drawn
+/// larger. The presenter's pages and the meeting call's.
+struct WeeklyReviewSlideFrame: View {
+    let page: WeeklyReviewPage
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        GeometryReader { proxy in
+            ScrollView {
+                WeeklyReviewSlide(page: page)
+                    .frame(maxWidth: WeeklyReviewScale.width(proxy.size.width))
+                    .dynamicTypeSize(WeeklyReviewScale.typeSize(proxy.size.width, owner: typeSize))
+                    .padding(.horizontal, Theme.Space.xl)
+                    .padding(.vertical, Theme.Space.l)
+                    .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+            }
+        }
+    }
+}
+
 /// Previous, the page dots, next.
-private struct WeeklyReviewPageBar: View {
+struct WeeklyReviewPageBar: View {
     @Binding var index: Int
     let count: Int
 
@@ -110,6 +121,7 @@ private struct WeeklyReviewPageBar: View {
 private struct WeeklyReviewWaiting: View {
     let review: WeeklyReview?
     let error: String?
+    let active: Bool
 
     var body: some View {
         VStack(spacing: Theme.Space.m) {
@@ -118,11 +130,13 @@ private struct WeeklyReviewWaiting: View {
             } else if let review, review.state == .failed {
                 Text(review.problem ?? String(localized: "This review couldn’t be prepared."))
                     .foregroundStyle(.secondary).multilineTextAlignment(.center)
-            } else {
+            } else if active {
                 ProgressView()
                 Text("Preparing your review…").font(Theme.Font.bodyStrong)
                 Text("Persona is looking back over your last seven days. This page updates by itself.")
                     .font(Theme.Font.secondary).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            } else if review == nil {
+                ProgressView()
             }
         }
         .padding(Theme.Space.xl)

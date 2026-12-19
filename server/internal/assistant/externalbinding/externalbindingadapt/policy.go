@@ -29,7 +29,11 @@ func policyFromWire(in assistantwire.ExternalPolicy) (externalbinding.Policy, er
 	if err != nil {
 		return zero, err
 	}
-	forwarding, err := unpack(externalbinding.NewForwarding(mode, interval))
+	route, err := optionalText(in.DeliveryRoute, externalbinding.ParseDeliveryRoute)
+	if err != nil {
+		return zero, err
+	}
+	forwarding, err := unpack(externalbinding.NewForwarding(mode, interval, route))
 	if err != nil {
 		return zero, err
 	}
@@ -70,6 +74,10 @@ func optional[W, C any](raw *W, parse func(W) outcome.Of[C, externalbinding.Fail
 
 func filterFromWire(in assistantwire.ExternalPreFilter) (externalbinding.PreFilter, error) {
 	var zero externalbinding.PreFilter
+	kinds, err := filterTerms(in.Kinds, false)
+	if err != nil {
+		return zero, err
+	}
 	keywords, err := filterTerms(in.Keywords, true)
 	if err != nil {
 		return zero, err
@@ -82,7 +90,7 @@ func filterFromWire(in assistantwire.ExternalPreFilter) (externalbinding.PreFilt
 	if err != nil {
 		return zero, err
 	}
-	return externalbinding.NewPreFilter(keywords, mentions, senders), nil
+	return externalbinding.NewPreFilter(kinds, keywords, mentions, senders), nil
 }
 
 func filterTerms(raw []string, lower bool) (externalbinding.FilterTerms, error) {
@@ -103,11 +111,14 @@ func filterTerms(raw []string, lower bool) (externalbinding.FilterTerms, error) 
 
 type policyReader struct{ policy assistantwire.ExternalPolicy }
 
-func (r *policyReader) VisitForwarding(mode opt.Option[externalbinding.Mode], interval opt.Option[externalbinding.DigestInterval]) {
+func (r *policyReader) VisitForwarding(mode opt.Option[externalbinding.Mode], interval opt.Option[externalbinding.DigestInterval], route opt.Option[externalbinding.DeliveryRoute]) {
 	r.policy.Mode = wireOption(mode, func(m externalbinding.Mode) assistantwire.ExternalForwardMode {
 		return assistantwire.ExternalForwardMode(m.Wire())
 	})
 	r.policy.DigestIntervalMinutes = wireOption(interval, externalbinding.DigestInterval.Wire)
+	r.policy.DeliveryRoute = wireOption(route, func(v externalbinding.DeliveryRoute) assistantwire.ExternalDeliveryRoute {
+		return assistantwire.ExternalDeliveryRoute(v.Wire())
+	})
 }
 
 func (r *policyReader) VisitHandling(role opt.Option[externalbinding.ActionRole], newItem opt.Option[externalbinding.NewItemPolicy], filter opt.Option[externalbinding.PreFilter]) {
@@ -140,12 +151,13 @@ type filterReader struct {
 	filter assistantwire.ExternalPreFilter
 }
 
-func (r *filterReader) VisitPreFilter(keywords, mentions, senders externalbinding.FilterTerms) {
-	var k, m, s termsReader
+func (r *filterReader) VisitPreFilter(kinds, keywords, mentions, senders externalbinding.FilterTerms) {
+	var kd, k, m, s termsReader
+	kinds.Accept(&kd)
 	keywords.Accept(&k)
 	mentions.Accept(&m)
 	senders.Accept(&s)
-	r.filter = assistantwire.ExternalPreFilter{Keywords: k.terms, Mentions: m.terms, Senders: s.terms}
+	r.filter = assistantwire.ExternalPreFilter{Kinds: kd.terms, Keywords: k.terms, Mentions: m.terms, Senders: s.terms}
 }
 
 func filterWire(f externalbinding.PreFilter) assistantwire.ExternalPreFilter {
@@ -203,8 +215,9 @@ func (r *resolutionReader) VisitResolvedPolicy(policy externalbinding.Policy) {
 	r.result.Policy = policyWire(policy)
 }
 
-func (r *resolutionReader) VisitForwardingSources(mode externalbinding.Scope, interval opt.Option[externalbinding.Scope]) {
+func (r *resolutionReader) VisitForwardingSources(mode externalbinding.Scope, interval opt.Option[externalbinding.Scope], route externalbinding.Scope) {
 	r.result.Provenance.Mode = r.origin(mode)
+	r.result.Provenance.DeliveryRoute = new(r.origin(route))
 	r.result.Provenance.DigestIntervalMinutes = wireOption(interval, r.origin)
 }
 

@@ -1,0 +1,27 @@
+{
+  "string": [
+    { "name": "local_rag_ask_title", "value": "问本地归档" },
+    { "name": "local_rag_ask_button", "value": "智能问答" },
+    { "name": "local_rag_thinking", "value": "正在生成本地回答…" },
+    { "name": "local_rag_empty_answer", "value": "本地归档中未找到与该问题匹配的内容。" },
+    { "name": "local_rag_sources_label", "value": "引用来源" },
+    { "name": "local_rag_engine_local_model", "value": "端侧大模型" },
+    { "name": "local_rag_engine_rag_kit", "value": "端侧 RAG" },
+    { "name": "local_rag_engine_extractive", "value": "本地摘要" },
+    { "name": "local_rag_redacted_badge", "value": "已脱敏 ({count})" },
+    { "name": "local_vision_scope_photos", "value": "图片" },
+    { "name": "local_vision_search_placeholder", "value": "搜索图片与视觉记忆" },
+    { "name": "local_vision_section_title", "value": "语义搜图" },
+    { "name": "local_vision_count", "value": "{count} 张图片" },
+    { "name": "local_vision_source_kit", "value": "视觉语义" },
+    { "name": "local_vision_source_fallback", "value": "本地元数据" },
+    { "name": "local_vision_empty_title", "value": "未找到匹配图片" },
+    { "name": "local_vision_empty_hint", "value": "尝试描述画面内容、文件名或对话标题。" },
+    { "name": "local_vision_empty_prompt_title", "value": "本地语义搜图" },
+    { "name": "local_vision_empty_prompt_hint", "value": "在设备本地搜索会话缓存图片，无需上传数据。" },
+    { "name": "local_ai_diagnostics_title", "value": "本地 AI 与机密空间" },
+    { "name": "local_ai_diagnostics_summary", "value": "RAG：{rag} · 搜图：{vision} · 机密空间：{vault}" },
+    { "name": "local_ai_vault_enclave", "value": "机密空间飞地" },
+    { "name": "local_ai_vault_asset_fallback", "value": "AssetStore 降级" }
+  ]
+}

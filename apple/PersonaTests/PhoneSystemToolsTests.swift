@@ -111,6 +111,17 @@ struct PhoneSystemToolsTests {
         #expect(!card.contains("2027-01-15T15:00:00+08:00"))
     }
 
+    /// A card's times are in the app's language, like its other words (`Locale.interface`, #25678): on a phone in a
+    /// language the app does not have (French), the words fall back to English and the times were French.
+    @Test func cardTimesAreInTheAppLanguage() throws {
+        let date = try #require(try ToolDate.parse("2027-01-15T18:00:00+08:00"))
+        let zone = try #require(TimeZone(secondsFromGMT: 8 * 3600))
+        #expect(CardTime.text(date, timeZone: zone)
+            == date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: .interface, timeZone: zone)))
+        #expect(CardTime.text(date, allDay: true, timeZone: zone)
+            == date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: .interface, timeZone: zone)))
+    }
+
     // MARK: - Reminders (#2277)
 
     @Test func theNewReminderCardShowsEverythingItWillWrite() throws {

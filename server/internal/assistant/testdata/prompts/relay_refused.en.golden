@@ -1,5 +1,5 @@
 <persona-context kind="message-source" title="">
-{"kind":"notice","title":"Persona"}
+{"kind":"notice","title":"Persona","relay_id":"relay-example"}
 </persona-context>
 🔔 The message you sent with conversation_send to the conversation "Research" (side1) was not delivered: that conversation refused it (unheard_of), and it will not be sent again by itself.
 It began: please check the build

@@ -22,16 +22,16 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/kbwire"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/recordingwire"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // Kinds of entities, also the directory names under the data dir.
 const (
 	KindChat    = "chats"
 	KindPerson  = "people"
-	KindProject = "projects"
+	KindProject = recordingwire.KindProject
 	KindDoc     = "docs"
 	KindMeeting = recordingwire.KindMeeting
 	KindEvent   = recordingwire.KindEvent
@@ -77,8 +77,19 @@ type Chat struct {
 	Created      time.Time `json:"created"`
 
 	// Compressions that failed in a row, and when the next try is due (compress.go compressFailed).
-	CompressFailures int       `json:"compress_failures,omitempty"`
-	CompressRetryAt  time.Time `json:"compress_retry_at,omitzero"`
+	CompressFailures   int       `json:"compress_failures,omitempty"`
+	CompressRetryAt    time.Time `json:"compress_retry_at,omitzero"`
+	CompressFailReason string    `json:"compress_fail_reason,omitempty"`
+	CompressBackoffRev int       `json:"compress_backoff_rev,omitempty"`
+
+	// CompressMore: the last compression stopped short of the pending messages (compress_window.go), so the next goes
+	// on at once, with the messages written before CompressUntil: the backlog there was when the first of those
+	// compressions began. What came after waits for the pacing (pacing.go), as any news does. CompressRaced: Pending
+	// when the last one lost a race with messages archived while it ran (0: it did not), so the next waits for the
+	// chat to go quiet or for chat_min_lines more, not for the next round.
+	CompressMore  bool      `json:"compress_more,omitempty"`
+	CompressUntil time.Time `json:"compress_until,omitzero"`
+	CompressRaced int       `json:"compress_raced,omitempty"`
 
 	// State is where the conversation stands at its source (kbwire.ChatOpen, ChatMerged, ChatClosed; "" none
 	// reported) and StateAt since when, as Ingest last recorded them (#9427): the source's fact, never the model's.
@@ -91,6 +102,11 @@ type Chat struct {
 	// it names (heldOffProjects). The user linking a project to it by hand, or allowing one again, lifts it; an
 	// extension's link does not.
 	HeldOffProjects bool `json:"held_off_projects,omitempty"`
+	// CommunicationStyle is an optional, bounded note describing how the owner writes in this conversation
+	// (cold-start fallback when fewer than 3 pure human historical samples exist).
+	CommunicationStyle string `json:"communication_style,omitempty"`
+	// SummaryOrigin records whether summary.md was last written by an automated agent ("agent") or manually by a human ("human").
+	SummaryOrigin string `json:"summary_origin,omitempty"`
 }
 
 // Ended reports whether the conversation has ended at its source (a pull request merged or closed, an issue closed).
@@ -98,16 +114,17 @@ func (c *Chat) Ended() bool { return kbwire.ChatEnded(c.State) }
 
 // Person is someone the owner talks to: lark-<userId> or mail-<address>.
 type Person struct {
-	ID        string    `json:"id"`
-	Source    string    `json:"source"`
-	SourceID  string    `json:"source_id"`
-	Connector string    `json:"connector,omitempty"`
-	Name      string    `json:"name"`
-	Note      string    `json:"note,omitempty"`   // who they are to the owner, one line (AI)
-	Status    string    `json:"status,omitempty"` // empty or active | ignored | self
-	Chats     []string  `json:"chats,omitempty"`
-	Projects  []string  `json:"projects,omitempty"`
-	LastSeen  time.Time `json:"last_seen,omitempty"`
+	ID                 string    `json:"id"`
+	Source             string    `json:"source"`
+	SourceID           string    `json:"source_id"`
+	Connector          string    `json:"connector,omitempty"`
+	Name               string    `json:"name"`
+	Note               string    `json:"note,omitempty"`                // who they are to the owner, one line (AI)
+	CommunicationStyle string    `json:"communication_style,omitempty"` // optional, bounded note on how the owner writes to them
+	Status             string    `json:"status,omitempty"`              // empty or active | ignored | self
+	Chats              []string  `json:"chats,omitempty"`
+	Projects           []string  `json:"projects,omitempty"`
+	LastSeen           time.Time `json:"last_seen,omitempty"`
 	Tagging
 }
 
@@ -142,8 +159,19 @@ type Project struct {
 	Parent string `json:"parent,omitempty"`
 	// Milestones: the user's milestone flags on it (project_tree.go).
 	Milestones []Milestone `json:"milestones,omitempty"`
-	Created    time.Time   `json:"created"`
-	Updated    time.Time   `json:"updated"`
+	// SummaryOrigin records whether summary.md was last written by an automated agent ("agent") or manually by a human ("human").
+	SummaryOrigin string    `json:"summary_origin,omitempty"`
+	Created       time.Time `json:"created"`
+	Updated       time.Time `json:"updated"`
+	// RewrittenAt: when the model last rewrote its summary (commitProject). The rewrite cooldown counts from it
+	// (pacing.go); it is in the file, so a restart does not start the cooldown over.
+	RewrittenAt time.Time `json:"rewritten_at,omitempty"`
+	// RefreshAsked: the owner or the assistant asked for a rewrite (kb_update refresh): the next round rewrites it
+	// whatever the cooldown, and the rewrite clears it.
+	RefreshAsked bool `json:"refresh_asked,omitempty"`
+	// raised: the marks this copy raised itself (markDirty, askRewrite), not the ones it was read with. Only these outlast
+	// a rewrite that cleared the marks after the copy was read (putEntity).
+	raised struct{ dirty, refresh bool }
 	Tagging
 }
 
@@ -217,24 +245,30 @@ type Item struct {
 	Signals  []string  `json:"signals,omitempty"` // kbwire.Signal*: why it concerns the owner, as the source told
 	// The fields below come only from sources that know them (the Lark user sync); kbwire.Item says what each means.
 	// An item without a CanonicalKey is collected exactly as before them (CollectItems).
-	CanonicalKey string             `json:"canonical_key,omitempty"`
-	Aliases      []string           `json:"aliases,omitempty"`
-	Revision     int64              `json:"revision,omitempty"`
-	BodyHash     string             `json:"body_hash,omitempty"`
-	Content      string             `json:"content,omitempty"`
-	Summary      string             `json:"summary,omitempty"`
-	Category     string             `json:"category,omitempty"`
-	Sensitive    bool               `json:"sensitive,omitempty"`
-	ModifiedAt   time.Time          `json:"modified_at,omitzero"`
-	Writer       *kbwire.DocWriter  `json:"writer,omitempty"`
-	Sources      []kbwire.SourceRef `json:"sources,omitempty"`
+	CanonicalKey        string             `json:"canonical_key,omitempty"`
+	Aliases             []string           `json:"aliases,omitempty"`
+	Revision            int64              `json:"revision,omitempty"`
+	BodyHash            string             `json:"body_hash,omitempty"`
+	BodyState           string             `json:"body_state,omitempty"`
+	BodyBytes           int                `json:"body_bytes,omitempty"`
+	BodyFetchedAt       time.Time          `json:"body_fetched_at,omitzero"`
+	BodySourceUpdatedAt time.Time          `json:"body_source_updated_at,omitzero"`
+	Content             string             `json:"content,omitempty"`
+	Summary             string             `json:"summary,omitempty"`
+	Category            string             `json:"category,omitempty"`
+	Sensitive           bool               `json:"sensitive,omitempty"`
+	ModifiedAt          time.Time          `json:"modified_at,omitzero"`
+	Writer              *kbwire.DocWriter  `json:"writer,omitempty"`
+	Sources             []kbwire.SourceRef `json:"sources,omitempty"`
 	Tagging
 }
 
 // Store reads and writes the data dir. Writes of one entity are serialized; files are replaced atomically.
 type Store struct {
+	prompt   atomic.Pointer[promptSnapshot]
 	readOnly bool
 	Dir      string
+	meta     metaCache // decoded chats' and projects' meta.json (meta_cache.go)
 	mu       sync.Mutex
 	metaMu   sync.Mutex // acquire before mu when both are needed (projectInput reads Log under metaMu)
 	applyMu  sync.Mutex
@@ -254,9 +288,21 @@ type Store struct {
 	recordingRemove   func(string) error         // per-store commit fault injection
 
 	dedupeMu sync.Mutex // projects/.dedupe.json's read-modify-write (dedupe.go)
+	// agentPlaced: which projects each placed Agent session works for (agent_projects.go), with its own mutex.
+	agentPlaced agentPlacements
+	// relations: the file-first knowledge graph ledger (relations.go), with its own leaf lock.
+	relations relationCache
 	// topicMu: a topic's points.json read-modify-write (the distill and merge steps, forgetting a source) and the
 	// sources' distill marks (topic_distill.go). Acquire before metaMu.
 	topicMu sync.Mutex
+	// userTopicEdit: when the user last changed a topic by hand, unix nanoseconds, 0 for never since this process
+	// started (topic_user_edit.go).
+	userTopicEdit atomic.Int64
+	// topicMarks, distillHashes and distillLogCounts cache source marks, chat summary hashes and project timeline
+	// line counts (topic_distill_cache.go, #26351). Each cache has its own leaf lock.
+	topicMarks       distillFileCache[topicMark]
+	distillHashes    distillFileCache[string]
+	distillLogCounts distillFileCache[distillLogCount]
 	// docMu serializes controlled document read-compare-write (doc_write.go). Acquire before metaMu.
 	docMu    sync.Mutex
 	ingestMu sync.Mutex // live identity filtering through attachment preparation and commit
@@ -278,9 +324,15 @@ type Store struct {
 	// settled: the zone every file was last moved into without an error (Rezone skips the walk while it holds).
 	settled string
 	// ingestWrite is a per-store failure-injection seam; nil uses fsync and atomic replacement.
-	ingestWrite func(string, []byte) error
+	ingestWrite   func(string, []byte) error
+	ingestAppend  func(string, []byte) error // nil uses the durable log append
+	archiveClosed bool                       // under mu, after the manager starts releasing the data directory
 	// search is the search index over the files (search_index.go): its own locks, leaves.
 	search searchIndex
+	// commStyle caches chat and person IDs that hold a non-empty communication_style (communication_style.go): leaf locks.
+	commStyle commStyleIndex
+	// indexMu serializes atomic updates to INDEX.md (catalog_index.go): leaf lock.
+	indexMu sync.Mutex
 }
 
 func NewStore(dir string) (*Store, error) {
@@ -300,18 +352,8 @@ func NewStore(dir string) (*Store, error) {
 	return s, nil
 }
 
-var unsafeID = lazyre.New(`[^\p{L}\p{N}._@+-]+`)
-
 // SafeID turns a source id into a directory name.
-func SafeID(s string) string {
-	s = unsafeID.ReplaceAllString(s, "_")
-	s = strings.Trim(s, "._")
-	if len(s) > 120 {
-		// Cut back to a whole character: a name that is not valid UTF-8 cannot be created on macOS.
-		s = strings.ToValidUTF8(s[:120], "")
-	}
-	return s
-}
+func SafeID(s string) string { return textfmt.SafeID(s) }
 
 func (s *Store) path(kind, id string, parts ...string) string {
 	return filepath.Join(append([]string{s.Dir, kind, SafeID(id)}, parts...)...)
@@ -330,6 +372,95 @@ func readJSON(p string, out any) (bool, error) {
 		return false, err
 	}
 	return true, json.Unmarshal(raw, out)
+}
+
+// readRegularFileStrict reads p only if neither its parent directory nor p itself is a symlink
+// and p is a regular file. Missing paths return (nil, false, nil); all other errors fail closed.
+func readRegularFileStrict(p string) ([]byte, bool, error) {
+	parentInfo, err := os.Lstat(filepath.Dir(p))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if parentInfo.Mode()&os.ModeSymlink != 0 || !parentInfo.IsDir() {
+		return nil, false, &fs.PathError{Op: "read", Path: filepath.Dir(p), Err: errors.New("not a regular directory")}
+	}
+	info, err := os.Lstat(p)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, &fs.PathError{Op: "read", Path: p, Err: errors.New("not a regular file")}
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	return raw, true, nil
+}
+
+func readRegularJSONStrict(p string, out any) (bool, error) {
+	raw, ok, err := readRegularFileStrict(p)
+	if err != nil || !ok {
+		return false, err
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Store) readMetaStrict(p string, out any) (bool, error) {
+	parentInfo, err := os.Lstat(filepath.Dir(p))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			s.meta.drop(p)
+			return false, nil
+		}
+		return false, err
+	}
+	if parentInfo.Mode()&os.ModeSymlink != 0 || !parentInfo.IsDir() {
+		s.meta.drop(p)
+		return false, &fs.PathError{Op: "read metadata", Path: filepath.Dir(p), Err: errors.New("not a regular directory")}
+	}
+	info, err := os.Lstat(p)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			s.meta.drop(p)
+			return false, nil
+		}
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		s.meta.drop(p)
+		return false, &fs.PathError{Op: "read metadata", Path: p, Err: errors.New("not a regular file")}
+	}
+	st := stampOf(info)
+	if s.meta.get(p, st, out) {
+		return true, nil
+	}
+	s.meta.misses.Add(1)
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			s.meta.drop(p)
+			return false, nil
+		}
+		return false, err
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return false, &fs.PathError{Op: "decode metadata", Path: p, Err: err}
+	}
+	s.meta.put(p, st, out)
+	return true, nil
 }
 
 func writeJSON(p string, v any) error {
@@ -391,12 +522,33 @@ func writeIfMissing(p string, content func() string) error {
 
 func (s *Store) Chat(id string) (*Chat, bool) {
 	var c Chat
-	ok, err := readJSON(s.path(KindChat, id, "meta.json"), &c)
+	ok, err := s.readMeta(s.path(KindChat, id, "meta.json"), &c)
 	if !ok || err != nil {
 		return nil, false
 	}
 	c.Persisted = true
+	if c.CommunicationStyle != "" {
+		c.CommunicationStyle = SanitizeCommunicationStyle(c.CommunicationStyle)
+	}
 	return &c, true
+}
+
+// ChatStrict reads chat id distinguishing missing files (nil, false, nil) from symlink,
+// non-regular file, I/O, or JSON decode errors so security/privacy callers can fail closed.
+func (s *Store) ChatStrict(id string) (*Chat, bool, error) {
+	if s == nil || SafeID(id) == "" {
+		return nil, false, fmt.Errorf("invalid chat id %q", id)
+	}
+	var c Chat
+	ok, err := s.readMetaStrict(s.path(KindChat, id, "meta.json"), &c)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	c.Persisted = true
+	if c.CommunicationStyle != "" {
+		c.CommunicationStyle = SanitizeCommunicationStyle(c.CommunicationStyle)
+	}
+	return &c, true, nil
 }
 
 func (s *Store) PutChat(c *Chat) error { return s.putEntity(KindChat, c.ID, c, &c.Tagging, false) }
@@ -408,7 +560,28 @@ func (s *Store) Person(id string) (*Person, bool) {
 		return nil, false
 	}
 	p.Persisted = true
+	if p.CommunicationStyle != "" {
+		p.CommunicationStyle = SanitizeCommunicationStyle(p.CommunicationStyle)
+	}
 	return &p, true
+}
+
+// PersonStrict reads person id distinguishing missing files (nil, false, nil) from symlink,
+// non-regular file, I/O, or JSON decode errors so security/privacy callers can fail closed.
+func (s *Store) PersonStrict(id string) (*Person, bool, error) {
+	if s == nil || SafeID(id) == "" {
+		return nil, false, fmt.Errorf("invalid person id %q", id)
+	}
+	var p Person
+	ok, err := readRegularJSONStrict(s.path(KindPerson, id, "meta.json"), &p)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	p.Persisted = true
+	if p.CommunicationStyle != "" {
+		p.CommunicationStyle = SanitizeCommunicationStyle(p.CommunicationStyle)
+	}
+	return &p, true, nil
 }
 
 func (s *Store) PutPerson(p *Person) error {
@@ -417,12 +590,27 @@ func (s *Store) PutPerson(p *Person) error {
 
 func (s *Store) Project(slug string) (*Project, bool) {
 	var p Project
-	ok, err := readJSON(s.path(KindProject, slug, "meta.json"), &p)
+	ok, err := s.readMeta(s.path(KindProject, slug, "meta.json"), &p)
 	if !ok || err != nil {
 		return nil, false
 	}
 	p.Persisted = true
 	return &p, true
+}
+
+// ProjectStrict reads project slug distinguishing missing files (nil, false, nil) from symlink,
+// non-regular file, I/O, or JSON decode errors so security/privacy callers can fail closed.
+func (s *Store) ProjectStrict(slug string) (*Project, bool, error) {
+	if s == nil || SafeID(slug) == "" {
+		return nil, false, fmt.Errorf("invalid project slug %q", slug)
+	}
+	var p Project
+	ok, err := s.readMetaStrict(s.path(KindProject, slug, "meta.json"), &p)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	p.Persisted = true
+	return &p, true, nil
 }
 
 func (s *Store) PutProject(p *Project) error {
@@ -436,17 +624,43 @@ func (s *Store) Item(kind, id string) (*Item, bool) {
 	if !ok || err != nil {
 		return nil, false
 	}
+	it.normalizeBody()
 	it.Persisted = true
 	return &it, true
 }
 
+// ItemStrict reads item kind/id distinguishing missing files (nil, false, nil) from invalid kind,
+// symlink, non-regular file, I/O, or JSON decode errors so security/privacy callers can fail closed.
+func (s *Store) ItemStrict(kind, id string) (*Item, bool, error) {
+	if s == nil || kind == "" || kind == "." || kind == ".." || strings.ContainsAny(kind, "/\\") || SafeID(id) == "" {
+		return nil, false, fmt.Errorf("invalid item %q/%q", kind, id)
+	}
+	var it Item
+	ok, err := readRegularJSONStrict(filepath.Join(s.Dir, kind, SafeID(id)+".json"), &it)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	it.normalizeBody()
+	it.Persisted = true
+	return &it, true, nil
+}
+
 func (s *Store) PutItem(it *Item) error {
+	it.normalizeBody()
 	return s.putEntity(it.Kind, it.ID, it, &it.Tagging, false)
 }
 
 // IDs lists the entities of a kind (directory names, or file names without .json for items).
 func (s *Store) IDs(kind string) []string {
-	entries, _ := os.ReadDir(filepath.Join(s.Dir, kind))
+	ids, _ := s.entityIDs(kind)
+	return ids
+}
+
+func (s *Store) entityIDs(kind string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(s.Dir, kind))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
 	var out []string
 	for _, e := range entries {
 		name := e.Name()
@@ -457,7 +671,7 @@ func (s *Store) IDs(kind string) []string {
 		}
 	}
 	sort.Strings(out)
-	return out
+	return out, nil
 }
 
 func (s *Store) Chats() []*Chat {
@@ -513,7 +727,11 @@ func (s *Store) PutSummary(kind, id, text string) error {
 }
 
 // AppendLog adds a line to a project's timeline (its time in the archive's zone).
-func (s *Store) AppendLog(slug string, at time.Time, source, line string) (err error) {
+func (s *Store) AppendLog(slug string, at time.Time, source, line string) error {
+	return s.appendProjectLog(slug, at, source, line, "")
+}
+
+func (s *Store) appendProjectLog(slug string, at time.Time, source, line, opID string) (err error) {
 	if s.readOnly {
 		return ErrReadOnly
 	}
@@ -523,10 +741,11 @@ func (s *Store) AppendLog(slug string, at time.Time, source, line string) (err e
 		return err
 	}
 	s.mu.Lock()
+	changed := false
 	defer func() {
 		s.mu.Unlock()
 		s.metaMu.Unlock()
-		if err == nil {
+		if err == nil && changed {
 			s.notify(KindProject, slug, "log")
 		}
 	}()
@@ -534,13 +753,28 @@ func (s *Store) AppendLog(slug string, at time.Time, source, line string) (err e
 		return err
 	}
 	zone := s.zoneLocked()
-	return appendFile(s.path(KindProject, slug, "log.md"), logHeader(zone),
-		fmt.Sprintf("- %s · %s · %s\n", at.In(zone).Format("2006-01-02 15:04"), source, oneLine(line)))
+	path := s.path(KindProject, slug, "log.md")
+	timestamp := at.In(zone).Format("2006-01-02 15:04")
+	if opID == "" {
+		changed = true
+		return appendFile(path, logHeader(zone), fmt.Sprintf("- %s · %s · %s\n", timestamp, source, oneLine(line)))
+	}
+	record := fmt.Sprintf(" · %s · %s%s%s -->", oneLine(source), oneLine(line), replayLogMarker, opIDReceiptSum(opID))
+	changed, err = appendKeyedProjectLog(path, logHeader(zone), timestamp, record)
+	return err
 }
 
 // Log returns the last n lines of a project's timeline, oldest first: nil when it has none; empty when n <= 0 and it
 // has one.
 func (s *Store) Log(slug string, n int) []string {
+	lines := s.projectLog(slug, n)
+	for index, line := range lines {
+		lines[index] = withoutReplayLogMarker(line)
+	}
+	return lines
+}
+
+func (s *Store) projectLog(slug string, n int) []string {
 	var lines []string
 	s.scanLog(slug, func(l []byte) bool {
 		if n <= 0 {
@@ -561,9 +795,9 @@ const logChunk = 64 << 10
 // newest first, until f returns false. Only as much of the file is read as those lines take; a line f is handed is
 // valid only until f returns. A missing or unreadable timeline has no lines.
 func (s *Store) scanLog(slug string, f func(line []byte) bool) {
-	s.mu.Lock()
+	s.lockArchive()
 	_, _ = s.settleLogLocked(slug)
-	s.mu.Unlock()
+	s.unlockArchive()
 	file, err := os.Open(s.path(KindProject, slug, "log.md"))
 	if err != nil {
 		return
@@ -573,7 +807,12 @@ func (s *Store) scanLog(slug string, f func(line []byte) bool) {
 	if err != nil {
 		return
 	}
-	_ = linesBack(file, info.Size(), logChunk, func(l []byte) bool {
+	_ = scanLogFile(file, info.Size(), f)
+}
+
+// scanLogFile visits the timeline entries in the first size bytes of the open file, newest first.
+func scanLogFile(file *os.File, size int64, f func(line []byte) bool) error {
+	return linesBack(file, size, logChunk, func(l []byte) bool {
 		return !bytes.HasPrefix(l, []byte("- ")) || f(l)
 	})
 }
@@ -677,7 +916,15 @@ func (s *Store) AppendMessages(c *Chat, lines []Line) error {
 
 // Days lists a chat's day files, oldest first ("2006-01-02").
 func (s *Store) Days(chatID string) []string {
-	entries, _ := os.ReadDir(s.path(KindChat, chatID, "messages"))
+	days, _ := s.messageDays(chatID)
+	return days
+}
+
+func (s *Store) messageDays(chatID string) ([]string, error) {
+	entries, err := os.ReadDir(s.path(KindChat, chatID, "messages"))
+	if errors.Is(err, fs.ErrNotExist) {
+		err = nil
+	}
 	var out []string
 	for _, e := range entries {
 		if d, ok := strings.CutSuffix(e.Name(), ".md"); ok {
@@ -685,7 +932,7 @@ func (s *Store) Days(chatID string) []string {
 		}
 	}
 	sort.Strings(out)
-	return out
+	return out, err
 }
 
 // Since returns the message lines written at or after t (minute precision, as stored), at most max bytes after a
@@ -693,23 +940,39 @@ func (s *Store) Days(chatID string) []string {
 // max, so a long backlog costs the days it keeps, not all of them; the cut lands on a message or line start, inside a
 // long line on a whole character (cutTail).
 func (s *Store) Since(chatID string, t time.Time, max int) string {
+	text, _ := s.readSince(chatID, t, max)
+	return text
+}
+
+// readSince returns the readable portion even on error for history previews.
+// Compression requires the entire window and must check the error before use.
+func (s *Store) readSince(chatID string, t time.Time, max int) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, _ = s.settleChatLocked(chatID)
+	_, readErr := s.settleChatLocked(chatID)
 	zone := s.chatReadZoneLocked(chatID)
 	from := t.In(zone).Format("2006-01-02")
-	days := s.Days(chatID)
+	days, err := s.messageDays(chatID)
+	if readErr == nil {
+		readErr = err
+	}
 	var blocks []string // newest first
 	n := 0
 	for i := len(days) - 1; i >= 0 && days[i] >= from && n <= max; i-- {
-		raw, _ := os.ReadFile(s.path(KindChat, chatID, "messages", days[i]+".md"))
+		raw, err := os.ReadFile(s.path(KindChat, chatID, "messages", days[i]+".md"))
+		if err != nil {
+			if readErr == nil {
+				readErr = err
+			}
+			continue
+		}
 		if b := sinceDay(string(raw), days[i], zone, t); b != "" {
 			blocks = append(blocks, b)
 			n += len(b)
 		}
 	}
 	slices.Reverse(blocks)
-	return cutTail(strings.Join(blocks, ""), max)
+	return cutTail(strings.Join(blocks, ""), max), readErr
 }
 
 // sinceDay is the "## day" block of the messages in one day file written at or after t, "" when there are none.
@@ -800,28 +1063,37 @@ func (s *Store) PruneBySource(now time.Time, textDays int, attachmentDays func(s
 	}
 	zone := s.zoneLocked()
 	textCut := now.AddDate(0, 0, -textDays).In(zone).Format("2006-01-02")
+	livePool := map[string]bool{}
 	for _, id := range s.IDs(KindChat) {
-		for _, d := range s.Days(id) {
-			if d < textCut && os.Remove(s.path(KindChat, id, "messages", d+".md")) == nil {
-				removed++
-			}
-		}
-		_ = s.pruneReceipts(id, textCut, zone)
-		entries, _ := os.ReadDir(s.path(KindChat, id, "attachments"))
-		if len(entries) == 0 {
-			continue
-		}
 		source := ""
 		if c, ok := s.Chat(id); ok {
 			source = c.Source
 		}
 		attCut := now.AddDate(0, 0, -attachmentDays(source)).In(zone).Format("2006-01-02")
+		for _, d := range s.Days(id) {
+			p := s.path(KindChat, id, "messages", d+".md")
+			if d < textCut {
+				if os.Remove(p) == nil {
+					removed++
+				}
+				continue
+			}
+			if d >= attCut {
+				if raw, err := os.ReadFile(p); err == nil {
+					collectPoolRefs(string(raw), livePool)
+				}
+			}
+		}
+		_ = s.pruneReceipts(id, textCut, zone)
+		_ = s.compactLedgerDelta(id, true)
+		entries, _ := os.ReadDir(s.path(KindChat, id, "attachments"))
 		for _, e := range entries {
 			if e.IsDir() && e.Name() < attCut && os.RemoveAll(s.path(KindChat, id, "attachments", e.Name())) == nil {
 				removed++
 			}
 		}
 	}
+	removed += s.sweepAttachmentPoolLocked(livePool)
 	return removed
 }
 

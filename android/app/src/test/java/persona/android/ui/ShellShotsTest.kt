@@ -52,15 +52,15 @@ class ShellShotsTest {
     private fun out(): File = File("build/i18n-shots").also { it.mkdirs() }
 
     @Config(sdk = [35], qualifiers = "zh-w400dp-h800dp-xhdpi")
-    @Test fun simplifiedChinese() = shots("zh", "助手", "收件箱", "设置", "体验模式没有终端数据", "侧边栏")
+    @Test fun simplifiedChinese() = shots("zh", "助手", "Agents", "收件箱", "设置", "体验模式没有终端数据", "侧边栏")
 
     @Config(sdk = [35], qualifiers = "en-w400dp-h800dp-xhdpi")
-    @Test fun english() = shots("en", "Assistant", "Inbox", "Settings", "The demo has no terminal data", "Sidebar")
+    @Test fun english() = shots("en", "Assistant", "Agents", "Inbox", "Settings", "The demo has no terminal data", "Sidebar")
 
     @Config(sdk = [35], qualifiers = "ja-w400dp-h800dp-xhdpi")
-    @Test fun japanese() = shots("ja", "アシスタント", "受信トレイ", "設定", "体験モードにはターミナルのデータがありません", "サイドバー")
+    @Test fun japanese() = shots("ja", "アシスタント", "エージェント", "受信トレイ", "設定", "体験モードにはターミナルのデータがありません", "サイドバー")
 
-    private fun shots(language: String, assistant: String, inbox: String, settings: String, unavailable: String, sidebar: String) {
+    private fun shots(language: String, assistant: String, agents: String, inbox: String, settings: String, unavailable: String, sidebar: String) {
         val navigator = object : Navigator {
             override fun navigate(key: NavKey) = Unit
             override fun back() = Unit
@@ -91,10 +91,10 @@ class ShellShotsTest {
                     Snapshot.sendApplyNotifications()
                     rule.waitForIdle()
                     rule.onAllNodesWithText(assistant).assertCountEquals(1)
-                    rule.onAllNodesWithText("Agents").assertCountEquals(1)
+                    rule.onAllNodesWithText(agents).assertCountEquals(1)
                     rule.onAllNodesWithText(inbox).assertCountEquals(0)
                     rule.onAllNodesWithText(settings).assertCountEquals(0)
-                    rule.onNodeWithText("Agents").performClick()
+                    rule.onNodeWithText(agents).performClick()
                     assertEquals(AppTab.Agents, selected)
                     rule.onNodeWithText(assistant).performClick()
                     assertEquals(AppTab.Persona, selected)

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -13,67 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// newQuietService is newTaskService with the main conversation conv1 (idle, on machine server), a short notice
-// delay and supervision messages (supervise_digest.go) that come at once and often.
-func newQuietService(t testing.TB) (*Service, *fakeHub) {
-	t.Helper()
-	return newQuietServiceOn(t, nil)
-}
-
-// newQuietServiceOn is newQuietService with st as its database (nil: none).
-func newQuietServiceOn(t testing.TB, st Store) (*Service, *fakeHub) {
-	t.Helper()
-	return newQuietServiceTimed(t, st, shortSuperviseTimings)
-}
-
-// newQuietServiceTimed is newQuietServiceOn with times as the supervision timings. A database that already holds
-// pending signals has the fixture's own steps set the digest timer, so a test that wants other timings on such a
-// Service gives them here: written after the fixture returns, they race with that timer's read (#16344).
-func newQuietServiceTimed(t testing.TB, st Store, times superviseTimings) (*Service, *fakeHub) {
-	t.Helper()
-	if quietNoticeDelay != 30*time.Millisecond {
-		old := quietNoticeDelay
-		quietNoticeDelay = 30 * time.Millisecond
-		t.Cleanup(func() { quietNoticeDelay = old })
-	}
-	if agentReachAttempts != 2 || agentReachBackoff != time.Millisecond || agentReachMax != 200*time.Millisecond {
-		reachA, reachB, reachM := agentReachAttempts, agentReachBackoff, agentReachMax
-		agentReachAttempts, agentReachBackoff, agentReachMax = 2, time.Millisecond, 200*time.Millisecond
-		t.Cleanup(func() { agentReachAttempts, agentReachBackoff, agentReachMax = reachA, reachB, reachM })
-	}
-	s, f := newTaskServiceOn(t, st)
-	// Cleanups run last registered first: the digest and notice timers below are stopped and drained, then the
-	// answered cards' hooks still running are waited for (they read the reach timings, tasks_follow.go), and only
-	// then are the timings above put back.
-	t.Cleanup(func() { waitAnsweredCardHooks(t, s) })
-	t.Cleanup(s.stopQuietTimers)
-	superviseTimed(t, s, times)
-	f.mu.Lock()
-	f.inbox = newFakeInbox() // under the hub's lock: the service's first publish may already be reading its hello
-	f.hello.Assistant.MachineID = "server"
-	f.known["conv1"] = true
-	f.mu.Unlock()
-	setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
-	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
-	return s, f
-}
-
-// waitAnsweredCardHooks waits for the answered cards' hooks still running on s (interactionResolvedSoon). One that
-// never ends fails the test by name rather than holding its cleanup until the package's timeout.
-func waitAnsweredCardHooks(t testing.TB, s *Service) {
-	t.Helper()
-	done := make(chan struct{})
-	go func() {
-		s.fleet.resolvedRuns.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Errorf("an answered card's hook was still running 10 seconds after the test ended")
-	}
-}
 
 // The fixture puts the package's reach timings back when its test ends. An answered card's hook (InteractionResolved)
 // runs on its own goroutine and reads them (taskNeedsRecheck), so the fixture waits for it first (#16344).
@@ -108,68 +49,9 @@ func TestQuietFixtureWaitsForAnsweredCardHook(t *testing.T) {
 	}
 }
 
-// sessionsListCalls counts the sessions.list calls one machine got.
-func (f *fakeHub) sessionsListCalls(machine string) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	n := 0
-	for _, c := range f.calls {
-		if c.Device == machine && c.Method == DeviceSessionsList {
-			n++
-		}
-	}
-	return n
-}
-
-// notices are the texts sent into the main conversation.
-func (f *fakeHub) notices() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []string
-	for _, a := range f.sends {
-		if a["session_id"] == "conv1" {
-			text, _ := a["text"].(string)
-			out = append(out, text)
-		}
-	}
-	return out
-}
-
-// agentTurn sets the task agent s1 on box and tells the assistant its turn ended (or started).
-func agentTurn(s *Service, f *fakeHub, status, text string, pending int) {
-	ctx := context.Background()
-	st := proto.StateUnread
-	if pending > 0 {
-		st = proto.StateNeedsYou
-	}
-	if status == proto.StatusWorking {
-		st = proto.StateWorking
-	}
-	f.setSessions("box", proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: status, State: st,
-		LastText: text, PendingInteractions: pending, UpdatedAt: time.Now()})
-	if status == proto.StatusWorking {
-		s.taskWorking(ctx, "box", "s1", startRow{})
-	} else {
-		s.taskTurnEnded(ctx, "box", "s1")
-	}
-}
-
-type failingSupervisionStore struct {
-	*db.DB
-	onWrite func()
-}
-
-func (f failingSupervisionStore) PutTodoSupervision(context.Context, db.TodoSupervisionRow) error {
-	if f.onWrite != nil {
-		f.onWrite()
-	}
-	return errors.New("injected supervision write failure")
-}
-
 // A task whose supervision ledger could not be persisted is not tracked and never reaches session.start.
 func TestAgentStartStopsWhenSupervisionCannotBeStored(t *testing.T) {
-	st := failingSupervisionStore{DB: todoTestDB(t)}
-	s, f := newQuietServiceOn(t, st)
+	s, f := newQuietServiceOn(t, overrideDB(todoTestDB(t), failingSupervisionStore{}))
 	res, err := runJSON(t, s, "conv1", "agent_start", map[string]any{
 		"machine": "box", "cwd": "/code/app", "prompt": "check the build",
 	})
@@ -186,8 +68,7 @@ func TestAgentStartStopsWhenSupervisionCannotBeStored(t *testing.T) {
 }
 
 func TestDirectionTodoStopsWhenSupervisionCannotBeStored(t *testing.T) {
-	st := failingSupervisionStore{DB: todoTestDB(t)}
-	s, _ := newQuietServiceOn(t, st)
+	s, _ := newQuietServiceOn(t, overrideDB(todoTestDB(t), failingSupervisionStore{}))
 	if _, err := s.createDirectionTodo(context.Background(), "conv1", "direction piece", "", db.TodoEdit{}); err == nil {
 		t.Fatal("createDirectionTodo succeeded without its supervision ledger")
 	}
@@ -200,8 +81,7 @@ func TestDirectionTodoStopsWhenSupervisionCannotBeStored(t *testing.T) {
 // Postgres; suppressing session.start alone would otherwise leave an open, unexplained card.
 func TestTaskPlanSupervisionFailureSurvivesCallerCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	st := failingSupervisionStore{DB: todoTestDB(t), onWrite: cancel}
-	s, f := newQuietServiceOn(t, st)
+	s, f := newQuietServiceOn(t, overrideDB(todoTestDB(t), failingSupervisionStore{onWrite: cancel}))
 	raw, _ := json.Marshal(briefTask(nil))
 	res, err := s.runTool(ctx, "server", "conv1", "task_plan", raw)
 	if err != nil {
@@ -235,7 +115,7 @@ func TestQuietTaskTellsTheMainConversation(t *testing.T) {
 	agentTurn(s, f, proto.StatusDone, "修好了，提了 https://github.com/o/r/pull/901", 0)
 	waitFor(t, "the notice", func() bool { return len(f.notices()) == 1 })
 	n := f.notices()[0]
-	for _, want := range []string{"📋 督办", "任务「修登录崩溃」（" + todo.ID + "，signal=review）：待逐项复核，不代表完成（修好了）；在 box", "修好了，提了 https://github.com/o/r/pull/901", "不是用户发的"} {
+	for _, want := range []string{"📋 督办", "任务「修登录崩溃」（" + todo.ID + "，signal=review，audience=autonomous）：待逐项复核，不代表完成（修好了）；在 box", "修好了，提了 https://github.com/o/r/pull/901", "不是用户发的"} {
 		if !strings.Contains(n, want) {
 			t.Errorf("notice lacks %q:\n%s", want, n)
 		}
@@ -310,7 +190,9 @@ func TestQuietNoticeWaitsForTheTurn(t *testing.T) {
 	waitFor(t, "the notice to queue", func() bool { return s.queuedFor("conv1") == 1 })
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	agentTurn(s, f, proto.StatusDone, "第二次做完", 0)
-	time.Sleep(4 * shortSuperviseTimings.every) // the next message is due: it takes the queued one's place
+	waitFor(t, "the next message, due, to take the queued one's place", func() bool {
+		return slices.ContainsFunc(queuedRelays(s, "conv1"), func(m relayMsg) bool { return strings.Contains(m.Text, "第二次做完") })
+	}) // the checks below, one queued and nothing sent, are taken at the replacement
 	if n := s.queuedFor("conv1"); n != 1 {
 		t.Fatalf("%d queued", n)
 	}
@@ -850,7 +732,7 @@ func TestReportingConversationTaskReviewStaysWithMain(t *testing.T) {
 // dropped: it goes out once the queue reads again.
 func TestQuietNoticeKeptWhenRelayUnreadable(t *testing.T) {
 	st := &memStore{}
-	st.failKey(relayKey, errors.New("database hiccup"))
+	st.FailKey(relayKey, errors.New("database hiccup"))
 	s, f := newQuietServiceOn(t, st)
 	busy := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusWorking}
 	f.setSessions("server", busy)
@@ -871,12 +753,12 @@ func TestQuietNoticeKeptWhenRelayUnreadable(t *testing.T) {
 		t.Fatalf("sent into a busy conversation: %q", n)
 	}
 
-	st.failKey(relayKey, nil)
+	st.FailKey(relayKey, nil)
 	waitFor(t, "the notice queued once the queue reads", func() bool { return s.queuedFor("conv1") == 1 })
 	idle := busy
 	idle.Status = proto.StatusIdle
 	f.setSessions("server", idle)
-	s.drainRelays("server", []proto.Session{idle})
+	drainRelayTest(t, s, idle)
 	waitFor(t, "the notice", func() bool { return len(f.notices()) == 1 })
 	if n := f.notices()[0]; !strings.Contains(n, "任务「甲」") || !strings.Contains(n, "修好了") {
 		t.Fatalf("notice:\n%s", n)
@@ -895,7 +777,7 @@ func TestQuietNoticeKeptWhenRelayUnreadable(t *testing.T) {
 // says the earlier state.
 func TestQuietNoticeUnqueuedFoldsIntoANewerOne(t *testing.T) {
 	st := &memStore{}
-	st.failKey(relayKey, errors.New("database hiccup"))
+	st.FailKey(relayKey, errors.New("database hiccup"))
 	s, _ := newQuietServiceOn(t, st)
 	todo := Todo{ID: "t1", Title: "甲", Origin: "conv1", Quiet: true}
 	newer := &quietNotice{todo: todo, state: "done"}

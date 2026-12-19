@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
@@ -9,19 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // A waiting ask_user lets go of its turn when a message from elsewhere waits for its conversation (#7392,
 // ask_release.go). All ids are placeholders.
-
-func releaseAfter(t *testing.T, d time.Duration) {
-	t.Helper()
-	old := askReleaseAfter
-	askReleaseAfter = d
-	t.Cleanup(func() { askReleaseAfter = old })
-}
 
 // askHeld has c1x1x1 ask with ask_user (waiting, the default) while its turn runs, and returns the card and where the
 // call's result comes.
@@ -31,7 +25,7 @@ func (e *askTodoEnv) askHeld(ctx context.Context) (proto.Interaction, chan strin
 		proto.Session{SessionID: "c1x1x1", Title: "Release chat", Assistant: true, Status: proto.StatusWorking})
 	done := make(chan string, 1)
 	go func() {
-		text, err := e.s.toolAskUser(ctx, "server", "c1x1x1", json.RawMessage(strings.Replace(askLaterArgs, `"wait":false,`, "", 1)))
+		text, err := e.s.toolAskUser(ctx, "server", "c1x1x1", json.RawMessage(strings.Replace(askLaterWithBody, `"wait":false,`, "", 1)))
 		if err != nil {
 			text = "error: " + err.Error()
 		}
@@ -67,7 +61,8 @@ func (e *askTodoEnv) send(ctx context.Context, text string) string {
 // comes to the conversation as one message, as for a question asked with wait false.
 func TestAWaitingQuestionLetsGoOfItsTurnForAMessageFromAnotherConversation(t *testing.T) {
 	releaseAfter(t, 0)
-	e := newAskTodoEnv(t, nil)
+	st := &memStore{}
+	e := newAskTodoEnv(t, st)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	ix, done := e.askHeld(ctx)
@@ -89,8 +84,16 @@ func TestAWaitingQuestionLetsGoOfItsTurnForAMessageFromAnotherConversation(t *te
 	if len(qs) != 1 || qs[0].ID != ix.ID || !qs[0].Resumable || !qs[0].AskedWithoutWaiting() || !qs[0].ExpiresAt.Equal(ix.ExpiresAt) {
 		t.Fatalf("the card after letting go: %+v, want the same one, resumable", qs)
 	}
-	if !e.s.askLaterSpokeOrKept(ix.ID) {
-		t.Fatal("no record kept for the question: a restart would lose its answer")
+	var saved []askLater
+	if ok, err := st.Setting(ctx, askLaterKey, &saved); err != nil || !ok || len(saved) != 1 {
+		t.Fatalf("saved released questions = %+v, %v", saved, err)
+	}
+	card := saved[0].Interaction
+	if card.ID != ix.ID || !card.Resumable || len(card.Questions) != 1 {
+		t.Fatalf("saved released card = %+v", card)
+	}
+	if q := card.Questions[0]; q.Question != "Merge the release PR now?" || !strings.HasPrefix(q.Body, askLaterBody) || q.BodyFormat != "markdown" {
+		t.Fatalf("saved released question = %+v", q)
 	}
 	if got := e.told("c1x1x1"); len(got) != 0 {
 		t.Fatalf("told while the turn still runs: %q", got)
@@ -121,7 +124,7 @@ func TestAWaitingQuestionLetsGoOfItsTurnForAMessageFromAnotherConversation(t *te
 // A question keeps its turn for askReleaseAfter, so a confirmation the owner answers within a minute or two is not cut
 // short; it lets go once it has waited that long and the message still waits.
 func TestAWaitingQuestionKeepsItsTurnForAWhile(t *testing.T) {
-	releaseAfter(t, 400*time.Millisecond)
+	releaseAfter(t, 2*time.Second)
 	e := newAskTodoEnv(t, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -269,7 +272,7 @@ func TestALetGoQuestionsCardOutlivesItsTurnOnTheQueue(t *testing.T) {
 		t.Fatalf("%d pushes, want the card's one", n)
 	}
 
-	next := withSettings(t, a.f, New(Options{Hub: a.f, Store: func() Store { return a.mem }, Logf: testLogf(t), Devices: hookDevs{a.d, a.nudgeRig}}))
+	next := withSettings(t, a.f, New(Options{Hub: a.f, Store: func() Store { return a.mem }, Logf: testLogf(t), Devices: hookDevs(a.d, a.nudgeRig)}))
 	p := &pending{ix: recs[0].Interaction, done: make(chan proto.Resolution, 1)} // as restoreInteractions takes it back
 	next.fleet.mu.Lock()
 	next.fleet.interactions = map[string]*pending{ix.ID: p}
@@ -330,36 +333,15 @@ func pushesUnderWay() func() int {
 	}
 }
 
-// goroutineStacks is every goroutine's stack (runtime.Stack), the calling goroutine's first.
-func goroutineStacks() []string {
-	buf := make([]byte, 1<<16)
-	for {
-		if n := runtime.Stack(buf, true); n < len(buf) {
-			return strings.Split(string(buf[:n]), "\n\n")
-		}
-		buf = make([]byte, 2*len(buf))
-	}
-}
-
-// goroutineID is the id a goroutine's stack starts with ("goroutine 7 [running]:").
-func goroutineID(stack string) string {
-	id, _, _ := strings.Cut(strings.TrimPrefix(stack, "goroutine "), " ")
-	return id
-}
-
 // askLaterSpokeOrKept: a record of question id is kept among the questions asked without waiting (ask_later.go).
 func (s *Service) askLaterSpokeOrKept(id string) bool {
 	b := &s.askLaters
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for _, a := range b.list {
+	b.Lock()
+	defer b.Unlock()
+	for _, a := range b.List() {
 		if a.Interaction.ID == id {
 			return a.Interaction.Resumable
 		}
 	}
 	return false
-}
-
-func TestGoldenAskRelease(t *testing.T) {
-	golden(t, "ask_release.tool_result", prompts.RenderQuestionReleased(prompts.QuestionAskedLater{ID: "ix_0a1b2c", Until: "11-08 17:04"}))
 }

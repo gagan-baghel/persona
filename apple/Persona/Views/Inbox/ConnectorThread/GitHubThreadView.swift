@@ -1,4 +1,5 @@
 import MarkdownUI
+import PersonaKit
 import SwiftUI
 
 // A GitHub pull request or issue opened from the inbox, as GitHub's own thread page: a header (repository and number,
@@ -124,6 +125,7 @@ struct GitHubThreadView: View {
         let words = GitHubThread.quoting(quoted, reply: text.trimmingCharacters(in: .whitespacesAndNewlines))
         Task {
             if await model.reply(words, to: nil) {
+                selection = nil
                 text = ""
                 quoted = nil
                 Haptics.success()
@@ -352,7 +354,7 @@ struct GitHubCommentCard: View {
         }
         if !words.isEmpty {
             Button {
-                UIPasteboard.general.string = words
+                RichClipboard.copyMarkdown(words)
                 Haptics.success()
             } label: { Label("Copy [Readiness Views d37380]", systemImage: Theme.Icon.copy) }
         }
@@ -445,17 +447,14 @@ struct GitHubChecksCard: View {
                 Text(c.name).font(Theme.Font.secondary).lineLimit(1)
                 Spacer(minLength: Theme.Space.s)
                 if hasLog {
-                    Button {
+                    // A check's last log lines are its Original (3.10.1 `.raw`, #23900).
+                    DisclosureButton(kind: .raw, open: isOpen, identifier: "github.check.log") {
                         withAnimation(Theme.Motion.reveal) {
                             var s = shown ?? []
                             if isOpen { s.remove(id) } else { s.insert(id) }
                             shown = s
                         }
-                    } label: {
-                        Label(isOpen ? String(localized: "Hide Logs") : String(localized: "Logs"), systemImage: isOpen ? Theme.Icon.collapse : Theme.Icon.expand)
-                            .font(Theme.Font.label).lineLimit(1)
                     }
-                    .buttonStyle(.borderless)
                 } else if let u = c.url {
                     Button { open(u) } label: {
                         ThemedIcon(Theme.Icon.disclosure).font(Theme.Font.label).foregroundStyle(.tertiary)
@@ -519,7 +518,7 @@ struct GitHubMarkdown: View {
     var text: String
 
     var body: some View {
-        Markdown(text)
+        Markdown(SingleTildeEscape.apply(text))
             .markdownTheme(.persona)
             .asksBeforePictures() // other people wrote it (#9474)
             .readingContent()

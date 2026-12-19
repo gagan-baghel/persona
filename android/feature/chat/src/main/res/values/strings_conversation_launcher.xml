@@ -12,6 +12,6 @@
     <string name="chat_conversation_model_selected">Model selected</string>
     <string name="chat_conversation_models_loading">Loading models…</string>
     <string name="chat_conversation_models_failed">Couldn\'t load models</string>
-    <string name="chat_conversation_models_unavailable">This hub has no model list</string>
+    <string name="chat_conversation_models_unavailable">This Persona server has no model list</string>
     <string name="chat_conversation_launcher_note">The pick applies from your next message until you change it. Assistant settings stay unchanged.</string>
 </resources>

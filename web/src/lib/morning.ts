@@ -118,7 +118,8 @@ export type AgendaRow = {
   at?: Date;
   end?: Date;
   /** A routine that ran today: how it went. */
-  ran?: "ok" | "failed";
+  ran?: string;
+  phase?: string;
   id?: string;
 };
 
@@ -142,8 +143,8 @@ export function agendaRows(today: TodayBody | undefined, todos: readonly Todo[],
   }
   for (const task of tasks) {
     if (task.repeat === "interval") continue;
-    const last = at(task.last_run);
-    if (last && sameDay(last, now)) rows.push({ key: `ran:${task.id}`, kind: "routine", title: task.title, at: last, ran: task.last_status === "failed" ? "failed" : "ok", id: task.id });
+    const last = at(task.last_phase_at ?? task.last_run);
+    if (last && sameDay(last, now)) rows.push({ key: `ran:${task.id}`, kind: "routine", title: task.title, at: last, ran: task.last_status, phase: task.last_phase, id: task.id });
     const next = task.enabled ? at(task.next_run) : undefined;
     if (next && sameDay(next, now) && next > now) rows.push({ key: `next:${task.id}`, kind: "routine", title: task.title, at: next, id: task.id });
   }

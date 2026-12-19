@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -10,13 +12,6 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func setTodosV2Enabled(t *testing.T, s *Service, on bool) {
-	t.Helper()
-	setSettings(t, s, func(v *Settings) {
-		v.TodosV2 = &on
-	})
-}
 
 func TestTodoAfterReadinessWithLabsOff(t *testing.T) {
 	st := &memStore{}

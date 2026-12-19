@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -38,12 +39,14 @@ func readTaskWorkspace(ctx context.Context, q interface {
 	if err = json.Unmarshal(raw, &r); err != nil {
 		return nil, err
 	}
+	r.InferLegacyOrigins()
 	r.Revision = version
 	return &r, nil
 }
 func (d *Store) TaskWorkspace(ctx context.Context, todo, op string) (*taskworkspace.Record, error) {
 	return readTaskWorkspace(ctx, d, todo, op)
 }
+
 func writeTaskWorkspace(ctx context.Context, tx pgx.Tx, r *taskworkspace.Record) error {
 	raw, err := json.Marshal(r)
 	if err != nil {
@@ -113,7 +116,8 @@ func (d *Store) BeginTaskWorkspace(ctx context.Context, todo, op, manager string
 			prior := replacing[0]
 			if current == nil || current.OperationID != prior.OperationID || current.Revision != prior.Revision ||
 				(current.State != "failed" && current.State != "ready" && current.State != "cancelled") || current.Plan.Source.Manager != manager ||
-				len(current.Uses) != 0 || current.Plan.RootPath == plan.RootPath {
+				current.Cleanup != nil || len(current.Uses) != 0 ||
+				(current.Plan.Source.MachineID == plan.Source.MachineID && current.Plan.RootPath == plan.RootPath) {
 				return workspaceProblem("operation_conflict", op)
 			}
 			// Retire admissions to the old operation in the same transaction that
@@ -137,7 +141,8 @@ func (d *Store) BeginTaskWorkspace(ctx context.Context, todo, op, manager string
 				return workspaceProblem("resource_conflict", op)
 			}
 			if len(current.Uses) > 0 {
-				return workspaceProblem("worktree_in_use", op)
+				return taskworkspace.FailureReason("worktree_in_use", "manager", op, "", current.Plan.RootPath,
+					fmt.Errorf("workspace %s still has active use(s) %s", current.Plan.RootPath, strings.Join(current.Uses, ", ")))
 			}
 			r.WorkspaceID = current.WorkspaceID
 			r.PreviousOperationID = current.OperationID
@@ -174,6 +179,9 @@ func (d *Store) MutateTaskWorkspace(ctx context.Context, todo, op string, versio
 		if version > 0 && r.Revision != version {
 			return workspaceProblem("revision_conflict", op)
 		}
+		if r.ReclaimClaim != nil {
+			return workspaceProblem("operation_busy", op)
+		}
 		switch action {
 		case "cancel":
 			if r.State != "removed" {
@@ -181,7 +189,8 @@ func (d *Store) MutateTaskWorkspace(ctx context.Context, todo, op string, versio
 			}
 		case "cleanup":
 			if len(r.Uses) > 0 {
-				return workspaceProblem("worktree_in_use", op)
+				return taskworkspace.FailureReason("worktree_in_use", "manager", op, "", r.Plan.RootPath,
+					fmt.Errorf("workspace %s still has active use(s) %s", r.Plan.RootPath, strings.Join(r.Uses, ", ")))
 			}
 			if r.State != "removed" {
 				r.State = "cleaning"
@@ -191,7 +200,8 @@ func (d *Store) MutateTaskWorkspace(ctx context.Context, todo, op string, versio
 				return workspaceProblem("not_ready", op)
 			}
 			if strings.HasPrefix(use, "launch_") && slices.ContainsFunc(r.Uses, func(other string) bool { return strings.HasPrefix(other, "launch_") && other != use }) {
-				return workspaceProblem("worktree_in_use", op)
+				return taskworkspace.FailureReason("worktree_in_use", "manager", op, "", r.Plan.RootPath,
+					fmt.Errorf("workspace %s already has active launch use(s) %s", r.Plan.RootPath, strings.Join(r.Uses, ", ")))
 			}
 			if !slices.Contains(r.Uses, use) {
 				r.Uses = append(r.Uses, use)
@@ -231,7 +241,7 @@ func (d *Store) SaveTaskWorkspaceResult(ctx context.Context, todo, op string, ve
 			return workspaceProblem("not_found", op)
 		}
 		// A late response never undoes cancellation, a newer use claim or cleanup.
-		if cur.Revision != version || cur.State == "cancelled" && result.State != "cancelled" || cur.State == "removed" {
+		if cur.Revision != version || cur.ReclaimClaim != nil || cur.State == "cancelled" && result.State != "cancelled" || cur.State == "removed" {
 			out = cur
 			return nil
 		}
@@ -241,10 +251,13 @@ func (d *Store) SaveTaskWorkspaceResult(ctx context.Context, todo, op string, ve
 		if err = taskworkspace.ValidateReady(result); err != nil {
 			return err
 		}
+		result.Repositories = slices.Clone(result.Repositories)
+		result.InferLegacyOrigins()
 		if done && result.State != "removed" {
 			result.State = "cancelled"
 		}
 		result.Uses = slices.Clone(cur.Uses)
+		result.DeliveryMerges, result.MergeProbes, result.ReclaimError = cur.DeliveryMerges, cur.MergeProbes, cur.ReclaimError
 		result.Revision = cur.Revision + 1
 		if err = writeTaskWorkspace(ctx, tx, &result); err != nil {
 			return err

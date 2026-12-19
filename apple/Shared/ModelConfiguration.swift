@@ -197,9 +197,10 @@ nonisolated struct ModelProvider: Codable, Hashable, Identifiable, Sendable {
     /// The runtime behind a launcher provider, and its explicit non-standard permission-mode list when it has one.
     var agent: String? = nil
     var permissionModes: [String]? = nil
+    var source: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, name, kind, api, model, machines, hidden, models, agent
+        case id, name, kind, api, model, machines, hidden, models, agent, source
         case hasKey = "has_key"
         case permissionModes = "permission_modes"
     }
@@ -208,6 +209,16 @@ nonisolated struct ModelProvider: Codable, Hashable, Identifiable, Sendable {
 nonisolated struct ModelConfiguration: Decodable, Sendable {
     var purposes: [ModelPurpose]
     var providers: [ModelProvider]
+    /// Present when requested with `?view=inheritance` from a Manager that supports inheritance/switch-all metadata.
+    var overridesRevision: String? = nil
+    /// Present and true when the Hub and selected Manager support Switch all models (`model-switch-all`).
+    var switchAll: Bool? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case purposes, providers
+        case overridesRevision = "overrides_revision"
+        case switchAll = "switch_all"
+    }
 }
 
 nonisolated struct ModelPurposeDetail: Decodable, Sendable {
@@ -270,7 +281,12 @@ nonisolated enum AssistantRuntime {
 }
 
 extension APIClient {
-    func modelConfiguration() async throws -> ModelConfiguration { try await get("/api/v1/model-config") }
+    func modelConfiguration(view: String? = nil) async throws -> ModelConfiguration {
+        if let view, !view.isEmpty {
+            return try await get("/api/v1/model-config", query: ["view": view])
+        }
+        return try await get("/api/v1/model-config")
+    }
 
     func modelPurpose(_ id: String) async throws -> ModelPurposeDetail {
         try await get(Self.modelPurposePath(id))
@@ -281,8 +297,54 @@ extension APIClient {
         return try JSON.decoder.decode(ModelPurposeDetail.self, from: data)
     }
 
+    func modelSwitchSources() async throws -> ModelSwitchSources {
+        try await get("/api/v1/model-config/switch-sources")
+    }
+
+    func switchAllModels(_ body: ModelSwitchAllRequest) async throws -> ModelSwitchAllResult {
+        try await post("/api/v1/model-config/switch-all", body: body)
+    }
+
+    func restoreModelOverrides(_ receipt: ModelOverrideUndoReceipt) async throws -> ModelOverrideRestoreResult {
+        try await post("/api/v1/model-config/overrides/restore", body: ModelOverrideRestoreRequest(undoReceipt: receipt))
+    }
+
+    func modelDirectionPins() async throws -> ModelDirectionPins {
+        try await get("/api/v1/model-config/direction-pins")
+    }
+
+    func putModelDirectionPin(_ direction: String, body: ModelDirectionPinRequest) async throws -> ModelDirectionPin {
+        let data = try await request("PUT", Self.modelDirectionPinPath(direction), body: body)
+        return try JSON.decoder.decode(ModelDirectionPin.self, from: data)
+    }
+
+    func deleteModelDirectionPin(_ direction: String) async throws {
+        try await delete(Self.modelDirectionPinPath(direction))
+    }
+
+    func modelConversationPicks() async throws -> ModelConversationPicks {
+        try await get("/api/v1/model-config/conversation-picks")
+    }
+
+    /// Reads `/api/v1/assistant/segments` to know whether cross-agent handoffs can take effect.
+    /// An unreadable or older-hub answer defaults to `true` so no false warning is shown.
+    func assistantSegmentsEnabled() async -> Bool {
+        struct Reply: Decodable { var enabled: Bool? }
+        do {
+            let reply: Reply = try await get("/api/v1/assistant/segments")
+            return reply.enabled != false
+        } catch {
+            return true
+        }
+    }
+
     private static func modelPurposePath(_ id: String) -> String {
         let encoded = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_."))) ?? id
         return "/api/v1/model-config/purposes/\(encoded)"
+    }
+
+    private static func modelDirectionPinPath(_ direction: String) -> String {
+        let encoded = direction.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_."))) ?? direction
+        return "/api/v1/model-config/direction-pins/\(encoded)"
     }
 }

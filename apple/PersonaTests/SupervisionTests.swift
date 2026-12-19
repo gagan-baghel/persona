@@ -228,6 +228,114 @@ struct SupervisionTests {
         #expect(ReviewText.verdict("cancelled", round: nil) == "已取消")
         #expect(ReviewText.verdict("", round: nil) == "验收")
     }
+
+    // MARK: Cross-Model Review (#1808, #2173, RFC #24087)
+
+    @Test func autoReviewFieldsDecodeRoundTripAndPreserveClosedSupervisionState() throws {
+        let t = try todo(#"""
+        {"id":"todo_ar","title":"独立评审任务","agents":[],"supervision":{
+          "supervisor":"main","done_when":["测试全绿"],"state":"pending_review","round":1,"reviews":[],
+          "auto_review_running":false,
+          "auto_review":{
+            "id":"rv_a1b2c3","state":"blocking","count":3,"blocking":1,
+            "findings":"## Findings\n- Missing nil check","started_at":"2026-12-06T12:00:00Z",
+            "deadline_at":"2026-12-06T12:15:00Z","ended_at":"2026-12-06T12:03:00Z",
+            "launcher":"codex","model":"gpt-5","effort":"high","outcome":"rework_cap_reached",
+            "rework_round":2,"turns":5,"tool_calls":11,"dedup_joined":true,"error":"rework cap reached"
+          }
+        }}
+        """#)
+        let s = try #require(t.supervision)
+        #expect(s.state == "pending_review" && t.reviewState == .pendingReview)
+        #expect(s.autoReviewRunning == false)
+        let ar = try #require(s.autoReview)
+        #expect(ar.id == "rv_a1b2c3" && ar.state == "blocking" && ar.count == 3 && ar.blocking == 1)
+        #expect(ar.launcher == "codex" && ar.model == "gpt-5" && ar.effort == "high")
+        #expect(ar.outcome == .reworkCapReached && ar.reworkRound == 2 && ar.turns == 5 && ar.toolCalls == 11)
+        #expect(ar.dedupJoined == true && ar.error == "rework cap reached")
+        let back = try JSON.decoder.decode(TodoItem.self, from: JSON.encoder.encode(t))
+        #expect(back.supervision?.autoReview == ar)
+
+        // Malformed auto_review or unknown future outcome never drops supervision.
+        let future = try todo(#"{"id":"todo_ar2","title":"x","agents":[],"supervision":{"supervisor":"main","state":"","auto_review":{"id":"rv_f","state":"failed","outcome":"future_reason"},"auto_review_running":true}}"#)
+        #expect(future.supervision?.autoReview?.outcome == .unknown("future_reason"))
+        #expect(future.supervision?.autoReviewRunning == true)
+        let malformed = try todo(#"{"id":"todo_ar3","title":"x","agents":[],"supervision":{"supervisor":"main","state":"","auto_review":"not_an_object"}}"#)
+        #expect(malformed.supervision != nil && malformed.supervision?.autoReview == nil)
+    }
+
+    @Test func decodesAcceptanceRecheckAndUpdatesReviewBadge() throws {
+        let t = try todo(#"""
+        {"id":"todo_rc","title":"验收任务","agents":[],"supervision":{
+          "supervisor":"main","state":"user_check","round":1,"reviews":[],
+          "acceptance_recheck":{"reason":"links","requested_at":"2026-12-13T08:00:00Z","queued":true}
+        }}
+        """#)
+        let recheck = try #require(t.supervision?.acceptanceRecheck)
+        #expect(recheck.reason == "links" && recheck.queued == true && recheck.requestedAt != nil)
+        #expect(t.reviewBadge?.label == TaskSupervision.AcceptanceRecheck.waitingBadge)
+        #expect(t.reviewBadge?.tone == .caution)
+        let retrying = try todo(#"{"id":"todo_rc2","title":"x","agents":[],"supervision":{"supervisor":"main","state":"user_check","acceptance_recheck":{"reason":"delivery","queued":false}}}"#)
+        #expect(retrying.supervision?.acceptanceRecheck?.reason == "delivery")
+        #expect(retrying.supervision?.acceptanceRecheck?.queued == false)
+        let malformed = try todo(#"{"id":"todo_rc3","title":"x","agents":[],"supervision":{"supervisor":"main","state":"user_check","acceptance_recheck":"bad"}}"#)
+        #expect(malformed.supervision != nil && malformed.supervision?.acceptanceRecheck == nil)
+    }
+
+    @Test func planTaskEffortAndTodoAskHeadlineDetailRoundTripForSecondOpinionHash() throws {
+        let taskJSON = #"{"title":"Deploy <v2> & verify /api/v1","prompt":"Run rollout\nwith checks","machine":"m1","cwd":"/repo/app","launcher":"claude","model":"opus","effort":"high","permission":"default","readonly":false}"#
+        let task = try JSON.decoder.decode(PlanTask.self, from: Data(taskJSON.utf8))
+        #expect(task.effort == "high")
+        let encoded = try JSON.encoder.encode(task)
+        let decoded = try JSON.decoder.decode(PlanTask.self, from: encoded)
+        #expect(decoded.effort == "high")
+        #expect(SecondOpinionHash.planContentHash(planID: "plan-1", tasks: [decoded.secondOpinionDraftTask])
+            == "sha256:c9b6519563c9c6b91e33b5f17034809aa53f7e93568a686e9fdd83ead39d6fd0")
+
+        let askJSON = #"""
+        {"outcome":"decide","asked_at":"2026-12-06T20:00:00.987654321+08:00","question":"Approve swap?",
+         "headline":"DB driver swap","detail":"Moves pool to pgx/v5","recommend":"Approve <now>",
+         "why_owner":"irreversible","cost_of_waiting":"Blocks release",
+         "options":[{"label":"Approve <now>","leads_to":"Swap & deploy /prod"},{"label":"Hold","leads_to":"Wait"}]}
+        """#
+        let ask = try JSON.decoder.decode(TodoAsk.self, from: Data(askJSON.utf8))
+        #expect(ask.headline == "DB driver swap" && ask.detail == "Moves pool to pgx/v5")
+        let askBack = try JSON.decoder.decode(TodoAsk.self, from: JSON.encoder.encode(ask))
+        #expect(askBack.headline == "DB driver swap" && askBack.detail == "Moves pool to pgx/v5")
+        let decHash = SecondOpinionHash.decisionContentHash(askBack.secondOpinionHashInput(todoID: "todo-1", title: "Switch <DB> & migrate /prod"))
+        #expect(decHash == "sha256:bc43e9e3196ee30ba99ac79c474e27584c04dae6d286b52ef59427b189acbb1f")
+    }
+
+    @Test func interactionDecodesAndEncodesEightCrossModelReviewFields() throws {
+        let json = #"""
+        {"id":"ix_rev_1","machine_id":"m1","session_id":"s1","kind":"question","tool_name":"persona_session_review",
+         "summary":"2 findings · codex (gpt-5)",
+         "review_report":"### Findings\n1. Check lock ordering",
+         "review_count":2,"blocking_count":1,"reviewer_session_id":"rev_s9",
+         "reviewer_launcher":"codex","reviewer_model":"gpt-5",
+         "review_kind":"plan","review_content_hash":"sha256:deadbeef",
+         "questions":[{"question":"Send review findings to agent?","header":"Review","multi_select":false,
+                       "options":[{"label":"Send to agent"},{"label":"Dismiss","action":"defer"}]}]}
+        """#
+        let ix = try JSON.decoder.decode(Interaction.self, from: Data(json.utf8))
+        #expect(ix.isSessionReview)
+        #expect(ix.reviewReport == "### Findings\n1. Check lock ordering")
+        #expect(ix.reviewCount == 2 && ix.reviewBlockingCount == 1)
+        #expect(ix.reviewerSessionID == "rev_s9" && ix.reviewerLauncher == "codex" && ix.reviewerModel == "gpt-5")
+        #expect(ix.reviewKind == .plan && ix.reviewContentHash == "sha256:deadbeef")
+
+        let roundTrip = try JSON.decoder.decode(Interaction.self, from: JSON.encoder.encode(ix))
+        #expect(roundTrip.isSessionReview)
+        #expect(roundTrip.reviewReport == ix.reviewReport)
+        #expect(roundTrip.reviewCount == 2 && roundTrip.reviewBlockingCount == 1)
+        #expect(roundTrip.reviewerSessionID == "rev_s9" && roundTrip.reviewerLauncher == "codex" && roundTrip.reviewerModel == "gpt-5")
+        #expect(roundTrip.reviewKind == .plan && roundTrip.reviewContentHash == "sha256:deadbeef")
+
+        // Unknown future review_kind never drops the interaction.
+        let unknownKindJSON = #"{"id":"ix_rev_2","machine_id":"m1","session_id":"s1","kind":"question","tool_name":"persona_session_review","review_kind":"design_doc"}"#
+        let unknownIx = try JSON.decoder.decode(Interaction.self, from: Data(unknownKindJSON.utf8))
+        #expect(unknownIx.reviewKind == .unknown("design_doc"))
+    }
 }
 
 /// Synthetic transcript contract for #2092, matching web/src/lib/turns.supervision.test.ts. No real chat or UI needed.
@@ -298,7 +406,7 @@ struct ChatSupervisionTests {
     }
 
     @Test func canonicalToolNamespacesMatchTheWebExactly() {
-        for bare in ["notify_user", "ask_user", "supervision_finish", "task_review"] {
+        for bare in ["notify_user", "ask_user", "supervision_finish", "task_review", "ask_escalate"] {
             for prefix in ["", "mcp__persona__", "mcp__plugin_persona__", "mcp__\(LegacyNames.product)__", "mcp__plugin_\(LegacyNames.product)__",
                            "mcp_persona_", "mcp_persona_0c671287_", "mcp_\(LegacyNames.product)_", "mcp_\(LegacyNames.product)_55a1c59d_"] {
                 #expect(Supervision.tool(prefix + bare) == bare)
@@ -320,6 +428,63 @@ struct ChatSupervisionTests {
         }
         let unrelated = call(2, "mcp__fictional__notify_user")
         #expect(!visible([input(1), unrelated, result(3, unrelated)]))
+    }
+
+    @Test(arguments: ["persona_tool_call", "mcp_persona_0c671287_persona_call", "mcp__plugin_persona__persona_call", "persona.persona_call"])
+    func foldedCallsUseTheInnerToolAndItsArguments(wrapper: String) {
+        func folded(_ name: String, _ arguments: [String: JSONValue]) -> Item {
+            call(2, wrapper, input: .object(["name": .string(name), "arguments": .object(arguments)]))
+        }
+        #expect(visible([input(1), folded("ask_user", [:])], live: true))
+        let review = folded("task_review", ["verdict": .string("accepted")])
+        #expect(visible([input(1), review, result(3, review)]))
+        let finish = folded("supervision_finish", ["visibility": .string("silent")])
+        let receipt = result(3, finish, text: #"{"visibility":"silent"}"#)
+        #expect(Supervision.completedSilent([input(1), finish, receipt], results: ["call2": receipt], live: false))
+    }
+
+    @Test func malformedAndThirdPartyDispatchesDoNotPromote() {
+        let names = ["mcp__fictional__persona_tool_call", "mcp__persona__persona_tool_call"]
+        let valid = JSONValue.object(["name": .string("ask_user"), "arguments": .object([:])])
+        #expect(!visible([input(1), call(2, names[0], input: valid)], live: true))
+        for malformed: JSONValue in [
+            .array([valid]), .object(["name": .bool(true)]), .object(["name": .string(" ")]),
+            .object(["name": .string("ask_user"), "arguments": .string("{}")]),
+            .object(["name": .string("ask_user"), "arguments": .array([])]),
+            .object(["name": .string("ask_user"), "verdict": .string("accepted")]),
+            .object(["name": .string("mcp__fictional__ask_user"), "arguments": .object([:])]),
+            .object(["name": .string("persona_call"), "arguments": valid]),
+        ] {
+            #expect(!visible([input(1), call(2, names[1], input: malformed)], live: true))
+        }
+    }
+
+    @Test func foldedRemindersOpenAsTheRealToolWithTheirArguments() {
+        let inner = JSONValue.object(["prompt": .string("Check the release.")])
+        let use = call(2, "mcp__persona__persona_tool_call",
+                       input: .object(["name": .string("schedule_followup"), "arguments": inner]))
+        let wrapped = ToolCall(use: use, result: nil)
+        #expect(ToolNaming.tableName(wrapped.name) == "schedule_followup")
+        #expect(wrapped.input == inner)
+        #expect(wrapped.use == use)
+
+        for input: JSONValue in [.object(["name": .string("ask_user")]),
+                                 .object(["name": .string("ask_user"), "arguments": .null])] {
+            #expect(visible([self.input(1), call(2, "persona_tool_call", input: input)], live: true))
+        }
+    }
+
+    @Test func escalationPromotesOnlyWhenItReachesTheOwner() {
+        let direct = call(2, "mcp__persona__ask_escalate")
+        let wrapped = call(2, "persona_tool_call", input: .object([
+            "name": .string("ask_escalate"), "arguments": .object([:]),
+        ]))
+        for use in [direct, wrapped] {
+            #expect(visible([input(1), use], live: true))
+            #expect(visible([input(1), use, result(3, use, text: #"{"background":false}"#)]))
+            #expect(!visible([input(1), use, result(3, use, text: #"{"background":true}"#)]))
+            #expect(!visible([input(1), use, result(3, use, error: true)], live: true))
+        }
     }
 
     @Test func onlyLivePendingQuestionsPromoteBeforeTheirResult() {
@@ -397,7 +562,7 @@ struct ChatSupervisionTests {
         folded.fold?.supervisionUser = nil
         folded.supervisionUser = nil
         #expect(!visible([input(1), folded]))
-        #expect(ChatCache.folder == "chats-v25")
+        #expect(ChatCache.folder == "chats-v27")
     }
 
     @Test func queuedSupervisionAndTheNextGenuineQueuedInputAreSeparateTurns() {

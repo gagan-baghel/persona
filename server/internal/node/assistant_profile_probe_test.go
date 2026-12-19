@@ -113,7 +113,7 @@ func TestAssistantMessageSeesAnEditedLauncherAtOnce(t *testing.T) {
 }
 
 // What the stamp cannot see (a file the startup files source) is seen once the probe is profileProbeFresh old, and a
-// failed probe is tried again after profileProbeRetry.
+// failed probe is retried by the next caller.
 func TestAssistantLauncherProfileProbeAgesOut(t *testing.T) {
 	f := cliTest(t)
 	n := f.n
@@ -133,23 +133,19 @@ func TestAssistantLauncherProfileProbeAgesOut(t *testing.T) {
 		profileProbes.got[n.home+"\x00work"] = c
 	}
 	ctx := context.Background()
-	if got := n.assistantLauncherProfile(ctx, "work"); got != "" {
-		t.Fatalf("a launcher that is not defined yet has profile %q", got)
+	if got, err := n.assistantLauncherProfile(ctx, "work"); err == nil || got != "" {
+		t.Fatalf("undefined launcher: profile %q, error %v", got, err)
 	}
 	define(first)
-	if got := n.assistantLauncherProfile(ctx, "work"); got != "" {
-		t.Fatalf("a failed probe was tried again before profileProbeRetry: %q", got)
-	}
-	age(profileProbeRetry)
-	if got := n.assistantLauncherProfile(ctx, "work"); got != first {
-		t.Fatalf("a failed probe was not tried again after profileProbeRetry: %q, want %q", got, first)
+	if got, err := n.assistantLauncherProfile(ctx, "work"); err != nil || got != first {
+		t.Fatalf("failed probe was cached: profile %q, want %q, error %v", got, first, err)
 	}
 	define(second)
-	if got := n.assistantLauncherProfile(ctx, "work"); got != first {
+	if got, err := n.assistantLauncherProfile(ctx, "work"); err != nil || got != first {
 		t.Fatalf("a probe younger than profileProbeFresh was taken again for an unwatched file: %q", got)
 	}
 	age(profileProbeFresh)
-	if got := n.assistantLauncherProfile(ctx, "work"); got != second {
+	if got, err := n.assistantLauncherProfile(ctx, "work"); err != nil || got != second {
 		t.Fatalf("a probe older than profileProbeFresh was reused: %q, want %q", got, second)
 	}
 }

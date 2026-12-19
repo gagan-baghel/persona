@@ -110,11 +110,21 @@ func (h *Hub) busProofKey(manager string) string {
 	return ""
 }
 
-// proofOfAManagerAway says whether proof (a request's extwire.HeaderManagerProof, as it came) names a manager of the
-// roster that has no live bus connection now. Only its shape is read: without that connection there is no key to check
-// it with. A proof naming no manager of the roster, or one that is connected, is not this (it is checked, and counted
-// when it fails, as before).
+// proofOfAManagerAway says whether proof names a roster manager that has no live bus connection now and was recently
+// lost, the case the hub answers 503 before authorization without counting the request. Only its shape is read:
+// without that connection there is no key to check it with.
 func (h *Hub) proofOfAManagerAway(ctx context.Context, proof string) bool {
+	return h.proofNamesAnAwayManagerWithin(ctx, proof, true)
+}
+
+// proofNamesAnAwayManager is the same roster distinction without the recent-loss window. After a counted auth
+// failure it lets the relay tell a manager that is still enrolled but unreachable (retryable) from one that was
+// revoked or never belonged to this hub (terminal). A connected manager is never "away".
+func (h *Hub) proofNamesAnAwayManager(ctx context.Context, proof string) bool {
+	return h.proofNamesAnAwayManagerWithin(ctx, proof, false)
+}
+
+func (h *Hub) proofNamesAnAwayManagerWithin(ctx context.Context, proof string, recentOnly bool) bool {
 	if proof == "" {
 		return false
 	}
@@ -122,16 +132,14 @@ func (h *Hub) proofOfAManagerAway(ctx context.Context, proof string) bool {
 	if err != nil || h.busProofKey(p.Manager) != "" {
 		return false
 	}
-	// Only while the hub may have lost it unawares: an answer that is not counted tells whoever asks that the manager
-	// is in the roster and off the bus, so outside that window it is counted as ever.
 	now := time.Now()
-	if !h.extLost.recently(p.Manager, now) {
+	if recentOnly && !h.extLost.recently(p.Manager, now) {
 		return false
 	}
 	if p.Manager == assistantwire.AssistantID || h.busConnOf(p.Manager) != nil {
 		return true // the roster's own shortcut (rosterHas)
 	}
-	// Such a proof is not counted, so the roster is asked once in a while for it, not on each request.
+	// The roster answer is cached for a few seconds; revocation forgets it at once (revokeBusToken).
 	if has, ok := h.extRoster.get(p.Manager, now); ok {
 		return has
 	}

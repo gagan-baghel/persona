@@ -7,6 +7,7 @@
   "license": "",
   "dependencies": {
     "libpersona_ssh.so": "file:./src/main/cpp/types/libpersona_ssh",
-    "libpersona_core_ohos.so": "file:./src/main/cpp/types/libpersona_core"
+    "libpersona_core_ohos.so": "file:./src/main/cpp/types/libpersona_core",
+    "libpersona_screen_video.so": "file:./src/main/cpp/types/libpersona_screen_video"
   }
 }

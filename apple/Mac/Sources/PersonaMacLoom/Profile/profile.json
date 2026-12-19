@@ -1,0 +1,6 @@
+{
+  "name": "Persona",
+  "prelude": "prelude.loom",
+  "preludeDocs": "prelude.md",
+  "libraries": ["libraries/hub.json", "libraries/app.json"]
+}

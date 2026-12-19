@@ -1,123 +1,222 @@
-// Persona's profile (/assistant, the app's AssistantProfileView), opened from the Persona page and a conversation's menu:
-// who it is and where it runs, what it will do on its own next, its persona, then what shapes it (Settings › Assistant's
-// groups: "On its own", "About you", "Runs on") and what it can reach.
-import { useEffect, useMemo, useState } from "react";
-import { api } from "../../lib/api";
+// Persona's profile (/assistant), opened from the main conversation and conversation menus.
+import { lazy, Suspense, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { api, credentialOwner, subscribeCredentialOwner } from "../../lib/api";
 import { conversationPage } from "../../lib/conversation-page";
-import { shownManager } from "../../lib/manager-choice";
+import { stampedHeaders, useChosenManager, useShownManager } from "../../lib/manager-choice";
 import { managerOf, useRoster, type Manager } from "../../lib/managers";
-import { navigate } from "../../lib/router";
-import { dayLabel, hm, untilLabel, upcoming, type Task } from "../../lib/routines";
-import { useStore } from "../../lib/store";
-import { EASE, IconButton, useNow } from "../../ui/atoms";
+import { href, navigate, type Route } from "../../lib/router";
+import { dayLabel, hm, nextRun, untilLabel, upcoming, type Task, type Upcoming } from "../../lib/routines";
+import { onHubEvent, useStore } from "../../lib/store";
+import { IconButton, Loading, Pill, useNow, type PillTone } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
 import { AssistantSettings } from "../settings/AssistantSettings";
-import { Group, Pill } from "../settings/SettingsParts";
+import { Group } from "../settings/SettingsParts";
 import { lazyDialog } from "../LazyOverlay";
 import { PersonaAvatar, usePersona } from "./Persona";
 import { PersonaPicker } from "./PersonaPicker";
 import { t } from "../../i18n";
 import { stateName } from "../../lib/state-labels";
 import { useScopedMachines } from "../../lib/current-assistant";
+import { useReviewsUnread } from "../../sharing/review-unread";
+import { BASE } from "../../lib/base";
+import type { ProfileLinkProps } from "./ProfileAccess";
 
-// Loaded only on its first open, so the rename dialog stays out of the first-screen bundle.
 const RenameAssistantDialog = lazyDialog(() => import("./RenameAssistantDialog").then((m) => m.RenameAssistantDialog));
+const ProfilePanels = lazy(() => import("./ProfilePanels").then((m) => ({ default: m.ProfilePanels })));
+const ROUTINES = { name: "routines" } as const;
+const COMPUTERS = { name: "machines" } as const;
+const SETTINGS = { name: "settings" } as const;
+const ROW = "flex min-h-11 items-center gap-3 px-4 py-2.5 text-left focus-visible:-outline-offset-2 hover:bg-hover";
 
-const REACH: { text: string; icon: IconName }[] = [
-  { text: t("assistant-profile.reach_agents"), icon: "layers" },
-  { text: t("assistant-profile.reach_lark"), icon: "chat" },
-  { text: t("assistant-profile.reach_iphone"), icon: "monitor" },
-  { text: t("assistant-profile.reach_mail"), icon: "mail" },
-  { text: t("assistant-profile.reach_phone"), icon: "bell" },
-];
-
-export function Profile({ onToggleSidebar }: { onToggleSidebar: () => void }) {
-  const persona = usePersona();
-  const roster = useRoster();
-  // The default manager is the Persona of the main conversation; its name is the assistant's editable identity (#6401).
-  // A hub without a roster keeps the look's own name, read-only.
-  const defaultManager = roster ? managerOf(roster, roster.default) : null;
-  const displayName = defaultManager?.name || persona.name;
-  const assistant = useStore((s) => s.assistant);
-  const machines = useStore((s) => s.machines);
-  // what it can work on: the current assistant's computers (docs/assistant/managers.md "The current assistant")
-  const own = useScopedMachines();
-  const working = useStore((s) => (s.assistant?.conversations ?? []).some((c) => c.state === "working"));
-  const [tasks, setTasks] = useState<Task[] | null>(null);
-  const nowMs = useNow(30_000);
-  const now = useMemo(() => new Date(nowMs), [nowMs]);
+function useProfileRoutines(online: boolean) {
+  const manager = useChosenManager();
+  const [tasks, setTasks] = useState<Task[] | null>();
 
   useEffect(() => {
-    api<{ tasks: Task[] }>("/assistant/tasks").then((r) => setTasks(r.tasks ?? []), () => setTasks([]));
-  }, []);
+    let request: AbortController | undefined;
+    const read = () => {
+      request?.abort();
+      request = new AbortController();
+      const { signal } = request;
+      void api<{ tasks: Task[] }>("/assistant/tasks", { headers: stampedHeaders(manager ?? undefined), signal }).then(
+        (reply) => { if (!signal.aborted) setTasks(reply.tasks ?? []); },
+        () => { if (!signal.aborted) setTasks(null); },
+      );
+    };
+    read();
+    const off = onHubEvent("assistant_schedule", read);
+    return () => { off(); request?.abort(); };
+  }, [manager, online]);
 
-  const machine = machines.find((m) => m.id === assistant?.machine_id);
-  // "" (no computer yet) is not a name: "Runs on" then says there is none rather than leaving a gap
-  const machineName = machine?.name || assistant?.machine_id || (assistant ? "" : t("assistant-profile.hub_machine"));
-  const next = tasks ? upcoming(tasks, 3) : [];
-  const reach = [{ text: own.length ? t("assistant-profile.reach_machines", { machines: own.map((m) => m.name).join(t("assistant-profile.list_separator")) }) : t("assistant-profile.reach_hub_computers"), icon: "machine" as IconName }, ...REACH];
+  return tasks;
+}
+
+export function Profile({ onToggleSidebar }: { onToggleSidebar: () => void }) {
+  const managerId = useShownManager();
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const hub = useStore((s) => s.mesh.find((item) => item.self)?.hub_id);
+  return <ProfilePage key={JSON.stringify([owner, hub, managerId])} managerId={managerId} onToggleSidebar={onToggleSidebar} />;
+}
+
+function ProfilePage({ managerId, onToggleSidebar }: { managerId: string; onToggleSidebar: () => void }) {
+  const persona = usePersona();
+  const roster = useRoster();
+  const manager = roster ? managerOf(roster, managerId) : null;
+  const displayName = manager?.name || persona.name;
+  const assistant = useStore((s) => s.assistant);
+  const machine = useScopedMachines().find((m) => m.id === assistant?.machine_id);
+  const online = useStore((s) => s.conn === "online");
+  const managerOnline = online && manager?.online !== false;
+  const working = managerOnline && (assistant?.conversations ?? []).some((c) => c.state === "working");
+  const tasks = useProfileRoutines(managerOnline);
+  const nowMs = useNow(30_000);
+  const now = useMemo(() => new Date(nowMs), [nowMs]);
+  const next = useMemo(() => upcoming((tasks ?? []).filter((task) => {
+    const at = nextRun(task);
+    return at !== null && at.getTime() > nowMs;
+  }), 3), [tasks, nowMs]);
+  const reviewsUnread = useReviewsUnread();
+  const machineLabel = machine?.name
+    ? t("assistant-profile.subtitle", { machine: machine.name })
+    : assistant && !assistant.machine_id ? t("assistant-profile.subtitle_no_machine") : t("assistant-profile.reach_machines");
+  const connection = managerOnline && machine ? t(machine.online ? "assistant-profile.online" : "assistant-profile.offline") : null;
 
   return (
     <div className="flex h-full flex-col">
       <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3 sm:px-4">
         <IconButton icon="sidebar" label={t("assistant-profile.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
-        <h1 className="min-w-0 flex-1 truncate text-[14px] font-semibold text-ink">{displayName}</h1>
-        {assistant?.main && <IconButton icon="chat" label={t("assistant-profile.main_chat")} onClick={() => navigate(conversationPage(assistant.main!, assistant.machine_id, shownManager()))} />}
+        <h1 className="min-w-0 flex-1 truncate text-card-title font-semibold text-ink">{displayName}</h1>
+        {assistant?.main && <IconButton icon="chat" label={t("assistant-profile.main_chat")} onClick={() => navigate(conversationPage(assistant.main!, assistant.machine_id, managerId))} />}
+        <IconButton icon="gear" label={t("assistant-profile.open_settings")} onClick={() => navigate(SETTINGS)} />
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-[760px] px-5 py-8 sm:px-8" style={{ animation: `fade-up 320ms ${EASE} both` }}>
-          <div className="mb-8 flex flex-col items-center gap-2 text-center">
-            <PersonaAvatar size={88} className="shadow-raised" />
-            <EditableAssistantName name={displayName} manager={defaultManager} />
-            <p className="max-w-full truncate text-[13px] text-ink-2">{machineName ? t("assistant-profile.subtitle", { machine: machineName }) : t("assistant-profile.subtitle_no_machine")}</p>
-            <div className="mt-1 flex flex-wrap justify-center gap-1.5">
-              {machine && <Pill tone={machine.online ? "green" : undefined}>{machine.online ? t("assistant-profile.online") : t("assistant-profile.offline")}</Pill>}
-              {working && <Pill tone="accent">{stateName("working")}</Pill>}
-              {next[0] && <Pill>{t("assistant-profile.next_up", { day: dayLabel(next[0].at, now), time: hm(next[0].at) })}</Pill>}
+        <div className="mx-auto max-w-[760px] px-5 py-6 sm:px-8">
+          <div className="mb-3 flex flex-col items-center gap-1 text-center">
+            <PersonaAvatar size={72} className="shadow-raised" />
+            <EditableAssistantName name={displayName} manager={manager} />
+            <div className="flex flex-wrap justify-center gap-x-2">
+              <StatusLink to={COMPUTERS} icon="machine" tone={connection && machine?.online ? "green" : undefined}>
+                {machineLabel}{connection && <> · {connection}</>}
+              </StatusLink>
+              {working && <StatusLink to={{ name: "tasks" }} icon="loop" tone="accent">{stateName("working")}</StatusLink>}
+              {next[0] && (
+                <StatusLink to={ROUTINES} icon="calendar">
+                  {t("assistant-profile.next_up", { day: dayLabel(next[0].at, now), time: hm(next[0].at) })}
+                </StatusLink>
+              )}
             </div>
           </div>
 
-          {next.length > 0 && (
-            <Group title={t("assistant-profile.upcoming")}>
-              {next.map((u) => (
-                <button key={u.id} type="button" onClick={() => navigate({ name: "routines" })} className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover">
-                  <span className="w-12 shrink-0">
-                    <span className="block text-[14px] font-semibold text-ink tabular-nums">{hm(u.at)}</span>
-                    <span className="block text-[11px] whitespace-nowrap text-ink-3">{dayLabel(u.at, now)}</span>
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-1.5">
-                      <Icon name={u.repeating ? "loop" : "bell"} size={12} className="shrink-0 text-accent-ink" />
-                      <span className="truncate text-[13px] font-medium text-ink">{u.title}</span>
-                    </span>
-                    <span className="block truncate text-[11.5px] text-ink-3">{u.detail} · {untilLabel(u.at, now)}</span>
-                  </span>
-                </button>
-              ))}
-            </Group>
-          )}
-
-          <Group title={t("assistant-profile.avatar")} footer={t("assistant-profile.avatar_footer")}>
-            <PersonaPicker />
-          </Group>
-
-          <AssistantSettings bare />
-
-          <Group title={t("assistant-profile.access")} footer={t("assistant-profile.access_footer")}>
-            {reach.map((r) => (
-              <div key={r.text} className="flex items-center gap-3 px-4 py-2.5">
-                <span className="flex size-7 shrink-0 items-center justify-center rounded-[8px] bg-field text-ink-3">
-                  <Icon name={r.icon} size={14} />
-                </span>
-                <span className="min-w-0 flex-1 text-[13px] leading-snug text-ink">{r.text}</span>
-              </div>
-            ))}
-          </Group>
+          <Suspense fallback={<Loading />}>
+            <ProfilePanels
+              online={online}
+              managerOnline={managerOnline}
+              Link={ProfileLink}
+              overview={
+                <>
+                  <UpcomingRoutines items={next} now={now} status={tasks === undefined ? "loading" : tasks === null ? "unavailable" : "empty"} />
+                  <Group>
+                    <ProfileLink to={{ name: "review-center" }} className={ROW}>
+                      <span className="flex size-7 shrink-0 items-center justify-center rounded-control bg-field text-ink-3">
+                        <Icon name="read" size={14} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-meta font-medium text-ink">{t("review-sharing.nav_title")}</span>
+                        <span className="block text-submeta text-ink-3">{t("review-sharing.assistant_entry_desc")}</span>
+                      </span>
+                      {reviewsUnread > 0 && <Pill tone="accent" wrap>{t("review-sharing.unread_comments", { count: reviewsUnread })}</Pill>}
+                      <Icon name="chevronRight" size={14} className="shrink-0 text-ink-3" />
+                    </ProfileLink>
+                  </Group>
+                </>
+              }
+              appearance={
+                <Group footer={t("assistant-profile.avatar_footer")}>
+                  <PersonaPicker compact />
+                </Group>
+              }
+              settings={
+                <>
+                  <Group>
+                    <ProfileLink to={SETTINGS} className={ROW}>
+                      <span className="flex size-7 shrink-0 items-center justify-center rounded-control bg-field text-ink-3">
+                        <Icon name="gear" size={14} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-meta font-medium text-ink">{t("assistant-profile.global_settings")}</span>
+                        <span className="block text-submeta text-ink-3">{t("assistant-profile.global_settings_hint")}</span>
+                      </span>
+                      <Icon name="chevronRight" size={14} className="shrink-0 text-ink-3" />
+                    </ProfileLink>
+                  </Group>
+                  <AssistantSettings bare />
+                </>
+              }
+            />
+          </Suspense>
         </div>
       </div>
     </div>
   );
 }
+
+function ProfileLink({ to, ...props }: ProfileLinkProps) {
+  return (
+    <a
+      {...props}
+      href={typeof to === "string" ? BASE + to : href(to)}
+      onClick={(event) => {
+        if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+        event.preventDefault();
+        navigate(to);
+      }}
+    />
+  );
+}
+
+function StatusLink({ to, icon, tone, children }: { to: Route; icon: IconName; tone?: PillTone; children: ReactNode }) {
+  return (
+    <ProfileLink to={to} className="flex min-h-11 min-w-0 max-w-full items-center rounded-full hover:underline">
+      <Pill tone={tone} wrap className="gap-1">
+        <Icon name={icon} size={12} className="shrink-0" />
+        {children}
+      </Pill>
+    </ProfileLink>
+  );
+}
+
+function UpcomingRoutines({ items, now, status }: { items: Upcoming[]; now: Date; status: "loading" | "unavailable" | "empty" }) {
+  const none = status === "loading" ? t("common.loading") : status === "unavailable"
+    ? t("assistant-profile.routines_unavailable") : t("assistant-profile.routines_empty");
+  const all = (
+    <ProfileLink to={ROUTINES} className="touch-hit inline-flex items-center gap-1 text-label text-accent-ink hover:underline">
+      {t("assistant-profile.view_all_routines")}
+      <Icon name="chevronRight" size={12} />
+    </ProfileLink>
+  );
+  return (
+    <Group title={t("assistant-profile.upcoming")} right={all}>
+      {items.map((item) => (
+        <ProfileLink key={item.id} to={ROUTINES} className={ROW}>
+          <span className="w-12 shrink-0">
+            <span className="block text-meta font-semibold text-ink tabular-nums">{hm(item.at)}</span>
+            <span className="block text-submeta text-ink-3">{dayLabel(item.at, now)}</span>
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-1.5">
+              <Icon name={item.repeating ? "loop" : "bell"} size={12} className="shrink-0 text-accent-ink" />
+              <span className="truncate text-meta font-medium text-ink">{item.title}</span>
+            </span>
+            <span className="block truncate text-submeta text-ink-3">{item.detail} · {untilLabel(item.at, now)}</span>
+          </span>
+          <Icon name="chevronRight" size={14} className="shrink-0 text-ink-3" />
+        </ProfileLink>
+      ))}
+      {!items.length && <p className="px-4 py-3 text-meta text-ink-2">{none}</p>}
+    </Group>
+  );
+}
+
 // The assistant's name with an edit affordance; the dialog itself is lazy-loaded. A hub without a roster (manager is
 // null) shows the look's own name, read-only.
 function EditableAssistantName({ name, manager }: { name: string; manager: Manager | null }) {

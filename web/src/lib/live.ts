@@ -89,6 +89,21 @@ export function useSessionLive(mid: string, sid: string): SessionLive | null {
   return shownLive(entry, working, Date.now(), online);
 }
 
+/** The session's line while it says a model request is being retried, or null. Unlike useSessionLive it redraws only
+ *  when a push starts, changes or ends a retry, not on every token count, so a heading can show it (#30411). Off
+ *  (`enabled` false) it is always null. */
+export function useSessionLiveRetry(mid: string, sid: string, enabled = true): SessionLive | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => {
+      if (!enabled) return null;
+      const live = liveEntry(mid, sid)?.live;
+      return live?.retry_error && (live.retry_attempt ?? 0) > 0 ? live : null;
+    },
+    () => null,
+  );
+}
+
 /** Tests: forget every line. */
 export function resetLive(): void {
   entries.clear();

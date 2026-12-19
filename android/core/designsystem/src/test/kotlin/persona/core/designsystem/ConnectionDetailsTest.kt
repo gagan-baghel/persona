@@ -73,6 +73,8 @@ class ConnectionDetailsTest {
         assertFalse(ConnectionState.Revoked.retryable)
         assertFalse(ConnectionState.CertificateMismatch.retryable)
         assertFalse(ConnectionState.NeedsLocalNetworkPermission.retryable)
+        assertFalse(ConnectionState.AppTooOld.retryable)
+        assertFalse(ConnectionState.HubTooOld.retryable)
     }
 
     @Test fun failuresBuzzAsErrorsOrWhileOfflineAsANudge() {

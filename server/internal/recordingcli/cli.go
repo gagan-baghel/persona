@@ -57,7 +57,7 @@ func Run(ctx context.Context, args []string, stdout io.Writer) error {
 	case "export":
 		flags.StringVar(&format, "format", "markdown", "")
 		flags.Func("output", "", func(value string) error {
-			if value == "" {
+			if strings.TrimSpace(value) == "" {
 				return errors.New("empty output path")
 			}
 			path = value
@@ -81,7 +81,8 @@ func Run(ctx context.Context, args []string, stdout io.Writer) error {
 		if id, valid = recordingwire.ParseID(flags.Arg(0)); !valid {
 			return clitext.UsageError(i18n.T(lang, "recordingcli.invalid_id"))
 		}
-		if format != "markdown" && format != "vtt" {
+		format = strings.ToLower(strings.TrimSpace(format))
+		if format != "markdown" && format != "vtt" && format != "webvtt" {
 			return clitext.UsageError(i18n.T(lang, "recordingcli.invalid_format"))
 		}
 	} else if flags.NArg() != 0 {

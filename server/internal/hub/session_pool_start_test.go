@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -446,7 +446,7 @@ func TestExecutionPoolFeaturesFollowDefaultManager(t *testing.T) {
 }
 
 func TestStartSessionPoolAdmission(t *testing.T) {
-	const pool = proto.FeatureExecutionPools
+	const pool, plan = proto.FeatureExecutionPools, assistantwire.CapabilityAgentStartPlan
 	for _, tc := range []struct {
 		name, body             string
 		caps                   []string
@@ -458,6 +458,9 @@ func TestStartSessionPoolAdmission(t *testing.T) {
 		{"missing pool launcher", `{"pool":"coding"}`, []string{pool}, false, 400, "", 1, 1, 0},
 		{"manager returned a replacement", `{"pool":"coding","machine_id":"machine"}`, []string{pool}, false, 409, proto.CodeLauncherMissing, 1, 1, 0},
 		{"ordinary start swaps", `{"machine_id":"machine","launcher":"codex"}`, nil, false, 200, "", 0, 1, 1},
+		{"negotiated start swaps", `{"machine_id":"machine","launcher":"codex"}`, []string{plan}, false, 200, "", 0, 1, 1},
+		{"scoped mode escalation", `{"machine_id":"machine"}`, []string{plan}, false, 403, "", 0, 1, 0},
+		{"pool outside allowlist", `{"pool":"coding","allowed_machines":["other"]}`, []string{pool}, false, 400, "", 1, 0, 0},
 		{"caller launcher overrides pool", `{"pool":"coding","launcher":"codex"}`, []string{pool}, false, 200, "", 1, 1, 1},
 		{"saturated", `{"pool":"coding"}`, []string{pool}, true, 409, "pool_saturated", 1, 0, 0},
 		{"older pool manager", `{"pool":"coding"}`, []string{proto.FeatureEntityLinks}, false, 409, "manager_outdated", 0, 0, 0},
@@ -475,10 +478,7 @@ func TestStartSessionPoolAdmission(t *testing.T) {
 				}
 				return map[string]any{"session": proto.Session{SessionID: "created"}}, nil
 			})
-			left, right := net.Pipe()
-			t.Cleanup(func() { left.Close(); right.Close() })
-			hub, manager := rpc.New("h", left), rpc.New("m", right)
-			manager.OnRequest = func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+			hub, _ := testRPCPair(t, nil, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
 				switch method {
 				case assistantwire.MethodExecutionPoolResolve:
 					resolves.Add(1)
@@ -490,20 +490,31 @@ func TestStartSessionPoolAdmission(t *testing.T) {
 					if err := json.Unmarshal(raw, &p); err != nil {
 						return nil, err
 					}
+					if slices.Contains(tc.caps, plan) {
+						if p.Plan == nil || p.Params != nil {
+							return nil, errors.New("missing typed intent")
+						}
+						out := assistantwire.AgentStartPlan{MachineID: "machine", AgentStartSelection: p.Plan.AgentStartSelection}
+						out.Launcher, out.PermissionMode = "codex-cpa", proto.ModeBypass
+						return out, nil
+					}
 					if p.Params["require_launcher"] == true && tc.code != proto.CodeLauncherMissing {
 						return nil, &rpc.Error{Code: assistantwire.CodeBadRequest, Message: "Launcher codex is unavailable"}
 					}
 					p.Params["launcher"] = "codex-cpa"
 					return map[string]any{"params": p.Params}, nil
 				}
+				t.Errorf("extra synchronous call: %s", method)
 				return nil, nil
-			}
-			go hub.Serve(t.Context(), left)
-			go manager.Serve(t.Context(), right)
+			}, nil)
 			h.bus.current = map[string]*busConn{assistantwire.AssistantID: {peer: hub,
 				presence: busPresence{ID: assistantwire.AssistantID, Capabilities: tc.caps}}}
 			r := httptest.NewRequest(http.MethodPost, "/api/v1/sessions", strings.NewReader(tc.body))
-			r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{Role: roleFull}))
+			caller := principal{Role: roleFull}
+			if tc.status == http.StatusForbidden {
+				caller.Role = roleScoped
+			}
+			r = r.WithContext(context.WithValue(r.Context(), principalKey{}, caller))
 			w := httptest.NewRecorder()
 			h.startSession(inboxLocaleWriter{w, i18n.En}, r)
 			var body struct{ Code, Error string }
@@ -517,6 +528,22 @@ func TestStartSessionPoolAdmission(t *testing.T) {
 				t.Errorf("saturation message = %q", body.Error)
 			}
 		})
+	}
+}
+
+func poolTestManager(t *testing.T, h *Hub, id string, answer rpc.Handler, capabilities ...string) {
+	t.Helper()
+	peer, _ := testRPCPair(t, nil, answer, nil)
+	if h.bus.current == nil {
+		h.bus.current = make(map[string]*busConn)
+	}
+	h.bus.current[id] = &busConn{peer: peer, presence: busPresence{ID: id, Capabilities: append(capabilities, assistantwire.CapabilityExecutionPools)}}
+}
+
+func poolTarget() proto.ExecutionPoolResolveResult {
+	return proto.ExecutionPoolResolveResult{
+		PoolID: "coding", PoolName: "Coding", Kind: proto.ExecutionPoolNode, Machine: "machine",
+		Launcher: "claude", MaxConcurrentTasks: 1, Verdict: proto.CombinationVerdict{Level: proto.CombinationAllowed},
 	}
 }
 
@@ -535,17 +562,13 @@ func TestStartSessionPoolAtomicReserveConcurrencyAndRelease(t *testing.T) {
 			return map[string]any{"session": proto.Session{SessionID: "sess-1", State: proto.StateWorking}}, nil
 		})
 
-		left, right := net.Pipe()
-		t.Cleanup(func() { left.Close(); right.Close() })
-		hubRPC, managerRPC := rpc.New("h", left), rpc.New("m", right)
-
 		var mu sync.Mutex
 		activeSlots := 0
 		nextID := 0
 		var released []assistantwire.ExecutionPoolReservationID
 		var reserveCalls, resolveCalls atomic.Int32
 
-		managerRPC.OnRequest = func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		poolTestManager(t, h, assistantwire.AssistantID, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
 			switch method {
 			case assistantwire.MethodExecutionPoolResolve:
 				resolveCalls.Add(1)
@@ -554,36 +577,15 @@ func TestStartSessionPoolAtomicReserveConcurrencyAndRelease(t *testing.T) {
 				reserveCalls.Add(1)
 				mu.Lock()
 				defer mu.Unlock()
+				out := assistantwire.ExecutionPoolReserveResult{Result: poolTarget()}
 				if activeSlots >= 1 {
-					return assistantwire.ExecutionPoolReserveResult{
-						Result: proto.ExecutionPoolResolveResult{
-							PoolID:             "coding",
-							PoolName:           "Coding",
-							Kind:               proto.ExecutionPoolNode,
-							Machine:            "machine",
-							Launcher:           "claude",
-							ActiveTasks:        activeSlots,
-							MaxConcurrentTasks: 1,
-							Saturated:          true,
-							Verdict:            proto.CombinationVerdict{Level: proto.CombinationAllowed},
-						},
-					}, nil
+					out.Result.ActiveTasks, out.Result.Saturated = activeSlots, true
+					return out, nil
 				}
 				activeSlots++
 				nextID++
-				id := assistantwire.ExecutionPoolReservationID(fmt.Sprintf("res-%d", nextID))
-				return assistantwire.ExecutionPoolReserveResult{
-					Result: proto.ExecutionPoolResolveResult{
-						PoolID:             "coding",
-						PoolName:           "Coding",
-						Kind:               proto.ExecutionPoolNode,
-						Machine:            "machine",
-						Launcher:           "claude",
-						MaxConcurrentTasks: 1,
-						Verdict:            proto.CombinationVerdict{Level: proto.CombinationAllowed},
-					},
-					ReservationID: id,
-				}, nil
+				out.ReservationID = assistantwire.ExecutionPoolReservationID(fmt.Sprintf("res-%d", nextID))
+				return out, nil
 			case assistantwire.MethodExecutionPoolRelease:
 				var p assistantwire.ExecutionPoolReleaseParams
 				if err := json.Unmarshal(raw, &p); err != nil {
@@ -602,16 +604,7 @@ func TestStartSessionPoolAtomicReserveConcurrencyAndRelease(t *testing.T) {
 				return map[string]any{"params": p.Params}, nil
 			}
 			return nil, nil
-		}
-		go hubRPC.Serve(t.Context(), left)
-		go managerRPC.Serve(t.Context(), right)
-		h.bus.current = map[string]*busConn{assistantwire.AssistantID: {
-			peer: hubRPC,
-			presence: busPresence{
-				ID:           assistantwire.AssistantID,
-				Capabilities: []string{assistantwire.CapabilityExecutionPools, assistantwire.CapabilityExecutionPoolReserve},
-			},
-		}}
+		}, assistantwire.CapabilityExecutionPoolReserve)
 
 		doStart := func() *httptest.ResponseRecorder {
 			r := httptest.NewRequest(http.MethodPost, "/api/v1/sessions", strings.NewReader(`{"pool":"coding","prompt":"hi"}`))
@@ -653,76 +646,84 @@ func TestStartSessionPoolAtomicReserveConcurrencyAndRelease(t *testing.T) {
 		}
 	})
 
-	t.Run("releases reservation on node error and early validation failure", func(t *testing.T) {
-		for _, failAt := range []string{"node_error", "agent_start_params"} {
-			t.Run(failAt, func(t *testing.T) {
+	for _, failAt := range []string{"success", "node_error", "agent_start_params", "timeout", "cancel", "wrong_machine", "owner_changed", "wrong_launcher", "permission", "legacy_reply"} {
+		t.Run("release on issuer/"+failAt, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
 				h := newTestHub(t)
+				var reserves, releases, fits, starts atomic.Int32
 				startReceiptNode(t, h, func(_ context.Context, _ json.RawMessage) (any, error) {
-					return nil, errors.New("node start boom")
+					starts.Add(1)
+					if failAt == "node_error" {
+						return nil, errors.New("node start boom")
+					}
+					return map[string]any{"session": proto.Session{SessionID: "created"}}, nil
 				})
-				left, right := net.Pipe()
-				t.Cleanup(func() { left.Close(); right.Close() })
-				hubRPC, managerRPC := rpc.New("h", left), rpc.New("m", right)
-
-				var released []assistantwire.ExecutionPoolReservationID
-				var mu sync.Mutex
-				managerRPC.OnRequest = func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+				const owner = "m-0b0b0b"
+				h.cfg.Machines = []MachineConfig{h.byID["machine"].cfg}
+				h.devices.assign, h.devices.assignRead = map[string]string{"machine": owner}, true
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				poolTestManager(t, h, assistantwire.AssistantID, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
 					switch method {
 					case assistantwire.MethodExecutionPoolReserve:
-						return assistantwire.ExecutionPoolReserveResult{
-							Result: proto.ExecutionPoolResolveResult{
-								PoolID:             "coding",
-								Kind:               proto.ExecutionPoolNode,
-								Machine:            "machine",
-								Launcher:           "claude",
-								MaxConcurrentTasks: 1,
-								Verdict:            proto.CombinationVerdict{Level: proto.CombinationAllowed},
-							},
-							ReservationID: "res-fail",
-						}, nil
+						reserves.Add(1)
+						return assistantwire.ExecutionPoolReserveResult{ReservationID: "res-fail", Result: poolTarget()}, nil
 					case assistantwire.MethodExecutionPoolRelease:
 						var p assistantwire.ExecutionPoolReleaseParams
-						_ = json.Unmarshal(raw, &p)
-						mu.Lock()
-						released = append(released, p.ReservationID)
-						mu.Unlock()
-						return assistantwire.ExecutionPoolReleaseResult{Released: true}, nil
-					case assistantwire.MethodAgentStartParams:
-						if failAt == "agent_start_params" {
-							return nil, &rpc.Error{Code: assistantwire.CodeBadRequest, Message: "bad launcher"}
+						if json.Unmarshal(raw, &p) != nil || p.ReservationID != "res-fail" {
+							t.Errorf("wrong reservation: %s", raw)
 						}
-						var p assistantwire.AgentStartParams
-						_ = json.Unmarshal(raw, &p)
-						return map[string]any{"params": p.Params}, nil
+						releases.Add(1)
+						return assistantwire.ExecutionPoolReleaseResult{Released: true}, nil
 					}
+					t.Errorf("unexpected request to issuer: %s", method)
 					return nil, nil
-				}
-				go hubRPC.Serve(t.Context(), left)
-				go managerRPC.Serve(t.Context(), right)
-				h.bus.current = map[string]*busConn{assistantwire.AssistantID: {
-					peer: hubRPC,
-					presence: busPresence{
-						ID:           assistantwire.AssistantID,
-						Capabilities: []string{assistantwire.CapabilityExecutionPools, assistantwire.CapabilityExecutionPoolReserve},
-					},
-				}}
-
-				r := httptest.NewRequest(http.MethodPost, "/api/v1/sessions", strings.NewReader(`{"pool":"coding","prompt":"hi"}`))
-				r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{Role: roleFull}))
+				}, assistantwire.CapabilityExecutionPoolReserve)
+				poolTestManager(t, h, owner, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+					fits.Add(1)
+					var p assistantwire.AgentStartParams
+					if method != assistantwire.MethodAgentStartParams || json.Unmarshal(raw, &p) != nil || p.Plan == nil || !p.Plan.RequireLauncher || p.Params != nil {
+						t.Errorf("unexpected request to machine owner: %s %s", method, raw)
+						return nil, errors.New("unexpected call")
+					}
+					plan := assistantwire.AgentStartPlan{MachineID: "machine", AgentStartSelection: p.Plan.AgentStartSelection}
+					switch failAt {
+					case "agent_start_params":
+						return nil, &rpc.Error{Code: assistantwire.CodeBadRequest, Message: "bad launcher"}
+					case "cancel":
+						cancel()
+						fallthrough
+					case "timeout":
+						<-ctx.Done()
+						<-t.Context().Done()
+					case "owner_changed":
+						h.devices.mu.Lock()
+						h.devices.assign["machine"] = assistantwire.AssistantID
+						h.devices.mu.Unlock()
+					case "wrong_machine":
+						plan.MachineID = "another"
+					case "wrong_launcher":
+						plan.Launcher = "replacement"
+					case "permission":
+						plan.PermissionMode = proto.ModeBypass
+					case "legacy_reply":
+						return struct{}{}, nil
+					}
+					return plan, nil
+				}, assistantwire.CapabilityAgentStartPlan)
+				r := httptest.NewRequestWithContext(context.WithValue(ctx, principalKey{}, principal{Role: roleFull}), http.MethodPost, "/api/v1/sessions", strings.NewReader(`{"pool":"coding","permission_mode":"default"}`))
 				w := httptest.NewRecorder()
 				h.startSession(inboxLocaleWriter{w, i18n.En}, r)
-				if w.Code == http.StatusOK {
-					t.Fatalf("expected failure for %s, got 200 %s", failAt, w.Body.String())
+				wantStarts := int32(0)
+				if failAt == "success" || failAt == "node_error" {
+					wantStarts = 1
 				}
-				mu.Lock()
-				got := slices.Clone(released)
-				mu.Unlock()
-				if !slices.Equal(got, []assistantwire.ExecutionPoolReservationID{"res-fail"}) {
-					t.Fatalf("released on %s = %v, want [res-fail]", failAt, got)
+				if (w.Code == http.StatusOK) != (failAt == "success") || reserves.Load() != 1 || releases.Load() != 1 || fits.Load() != 1 || starts.Load() != wantStarts {
+					t.Fatalf("HTTP %d %s; reserve/release/plan/start = %d/%d/%d/%d", w.Code, w.Body, reserves.Load(), releases.Load(), fits.Load(), starts.Load())
 				}
 			})
-		}
-	})
+		})
+	}
 
 	t.Run("async starting session holds reservation until settled", func(t *testing.T) {
 		h := newTestHub(t)
@@ -731,23 +732,12 @@ func TestStartSessionPoolAtomicReserveConcurrencyAndRelease(t *testing.T) {
 			return map[string]any{"session": proto.Session{SessionID: "sess-async", Starting: true}}, nil
 		})
 		m := h.localMachine("machine")
-		left, right := net.Pipe()
-		t.Cleanup(func() { left.Close(); right.Close() })
-		hubRPC, managerRPC := rpc.New("h", left), rpc.New("m", right)
-
 		releaseCh := make(chan assistantwire.ExecutionPoolReservationID, 1)
-		managerRPC.OnRequest = func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		poolTestManager(t, h, assistantwire.AssistantID, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
 			switch method {
 			case assistantwire.MethodExecutionPoolReserve:
 				return assistantwire.ExecutionPoolReserveResult{
-					Result: proto.ExecutionPoolResolveResult{
-						PoolID:             "coding",
-						Kind:               proto.ExecutionPoolNode,
-						Machine:            "machine",
-						Launcher:           "claude",
-						MaxConcurrentTasks: 1,
-						Verdict:            proto.CombinationVerdict{Level: proto.CombinationAllowed},
-					},
+					Result:        poolTarget(),
 					ReservationID: "res-async",
 				}, nil
 			case assistantwire.MethodExecutionPoolRelease:
@@ -761,16 +751,7 @@ func TestStartSessionPoolAtomicReserveConcurrencyAndRelease(t *testing.T) {
 				return map[string]any{"params": p.Params}, nil
 			}
 			return nil, nil
-		}
-		go hubRPC.Serve(t.Context(), left)
-		go managerRPC.Serve(t.Context(), right)
-		h.bus.current = map[string]*busConn{assistantwire.AssistantID: {
-			peer: hubRPC,
-			presence: busPresence{
-				ID:           assistantwire.AssistantID,
-				Capabilities: []string{assistantwire.CapabilityExecutionPools, assistantwire.CapabilityExecutionPoolReserve},
-			},
-		}}
+		}, assistantwire.CapabilityExecutionPoolReserve)
 
 		r := httptest.NewRequest(http.MethodPost, "/api/v1/sessions", strings.NewReader(`{"pool":"coding","async":true,"prompt":"hi"}`))
 		r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{Role: roleFull}))
@@ -807,23 +788,12 @@ func TestStartSessionPoolAtomicReserveConcurrencyAndRelease(t *testing.T) {
 		startReceiptNode(t, h, func(_ context.Context, _ json.RawMessage) (any, error) {
 			return map[string]any{"session": proto.Session{SessionID: "sess-legacy", State: proto.StateWorking}}, nil
 		})
-		left, right := net.Pipe()
-		t.Cleanup(func() { left.Close(); right.Close() })
-		hubRPC, managerRPC := rpc.New("h", left), rpc.New("m", right)
-
 		var resolveCalls, reserveCalls, releaseCalls atomic.Int32
-		managerRPC.OnRequest = func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		poolTestManager(t, h, assistantwire.AssistantID, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
 			switch method {
 			case assistantwire.MethodExecutionPoolResolve:
 				resolveCalls.Add(1)
-				return proto.ExecutionPoolResolveResult{
-					PoolID:             "coding",
-					Kind:               proto.ExecutionPoolNode,
-					Machine:            "machine",
-					Launcher:           "claude",
-					MaxConcurrentTasks: 1,
-					Verdict:            proto.CombinationVerdict{Level: proto.CombinationAllowed},
-				}, nil
+				return poolTarget(), nil
 			case assistantwire.MethodExecutionPoolReserve:
 				reserveCalls.Add(1)
 				return nil, &rpc.Error{Code: "method_not_found", Message: "unknown method"}
@@ -836,16 +806,7 @@ func TestStartSessionPoolAtomicReserveConcurrencyAndRelease(t *testing.T) {
 				return map[string]any{"params": p.Params}, nil
 			}
 			return nil, nil
-		}
-		go hubRPC.Serve(t.Context(), left)
-		go managerRPC.Serve(t.Context(), right)
-		h.bus.current = map[string]*busConn{assistantwire.AssistantID: {
-			peer: hubRPC,
-			presence: busPresence{
-				ID:           assistantwire.AssistantID,
-				Capabilities: []string{assistantwire.CapabilityExecutionPools},
-			},
-		}}
+		})
 
 		r := httptest.NewRequest(http.MethodPost, "/api/v1/sessions", strings.NewReader(`{"pool":"coding","prompt":"hi"}`))
 		r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{Role: roleFull}))
@@ -872,12 +833,8 @@ func TestStartSessionPoolAtomicReserveConcurrencyAndRelease(t *testing.T) {
 				startReceiptNode(t, h, func(_ context.Context, _ json.RawMessage) (any, error) {
 					return map[string]any{"session": proto.Session{SessionID: "sess-pool-override", State: proto.StateWorking}}, nil
 				})
-				left, right := net.Pipe()
-				t.Cleanup(func() { left.Close(); right.Close() })
-				hubRPC, managerRPC := rpc.New("h", left), rpc.New("m", right)
-
 				var gotStartParams map[string]any
-				managerRPC.OnRequest = func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+				poolTestManager(t, h, assistantwire.AssistantID, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
 					switch method {
 					case assistantwire.MethodExecutionPoolReserve:
 						return assistantwire.ExecutionPoolReserveResult{
@@ -901,16 +858,7 @@ func TestStartSessionPoolAtomicReserveConcurrencyAndRelease(t *testing.T) {
 						return map[string]any{"params": p.Params}, nil
 					}
 					return nil, nil
-				}
-				go hubRPC.Serve(t.Context(), left)
-				go managerRPC.Serve(t.Context(), right)
-				h.bus.current = map[string]*busConn{assistantwire.AssistantID: {
-					peer: hubRPC,
-					presence: busPresence{
-						ID:           assistantwire.AssistantID,
-						Capabilities: []string{assistantwire.CapabilityExecutionPools, assistantwire.CapabilityExecutionPoolReserve},
-					},
-				}}
+				}, assistantwire.CapabilityExecutionPoolReserve)
 
 				r := httptest.NewRequest(http.MethodPost, "/api/v1/sessions", strings.NewReader(tc.body))
 				r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{Role: roleFull}))
@@ -925,4 +873,54 @@ func TestStartSessionPoolAtomicReserveConcurrencyAndRelease(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestSessionStartVersionMatrix(t *testing.T) {
+	for _, manager := range []string{"old", "new"} {
+		t.Run(manager+" manager", func(t *testing.T) {
+			h := newTestHub(t)
+			h.store = &newAgentStore{memStore: newMemStore(), b: assistantwire.ModelBinding{Provider: "launcher.claude", Model: "chosen"}}
+			var starts atomic.Int32
+			startReceiptNode(t, h, func(_ context.Context, raw json.RawMessage) (any, error) {
+				starts.Add(1)
+				var p struct{ Launcher, Model, Prompt string }
+				if json.Unmarshal(raw, &p) != nil || p.Launcher != "claude" || p.Model != "chosen" || p.Prompt != "original" {
+					t.Errorf("node input: %s", raw)
+				}
+				return map[string]any{"session": proto.Session{SessionID: "created"}}, nil
+			})
+			if manager == "new" {
+				connectAssistant(t, h)
+				requireThat(t, h.managerCan(assistantwire.AssistantID, assistantwire.CapabilityAgentStartPlan), "missing plan capability")
+			} else {
+				poolTestManager(t, h, assistantwire.AssistantID, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+					var p assistantwire.AgentStartParams
+					if method != assistantwire.MethodAgentStartParams || json.Unmarshal(raw, &p) != nil || p.Plan != nil || p.Params == nil {
+						t.Errorf("unexpected legacy request: %s %s", method, raw)
+						return nil, errors.New("unexpected request")
+					}
+					p.Params["launcher"], p.Params["model"] = "claude", "chosen"
+					return map[string]any{"params": p.Params}, nil
+				})
+			}
+			t.Run("old hub", func(t *testing.T) {
+				var out struct {
+					Params assistantwire.AgentStartSelection
+				}
+				in := assistantwire.AgentStartParams{MachineID: "machine", Params: map[string]any{"prompt": "original"}}
+				err := h.asstOf(assistantwire.AssistantID).call(t.Context(), assistantwire.MethodAgentStartParams, in, &out)
+				requireThat(t, err == nil && out.Params.Launcher == "claude" && out.Params.Model == "chosen", "legacy reply: %+v, %v", out, err)
+			})
+			t.Run("new hub", func(t *testing.T) {
+				for _, tc := range []struct{ capability, mode string }{
+					{"", ""}, {"default", ""}, {"acceptEdits", ""}, {"auto", ""}, {"bypassPermissions", ""}, {"dontask", ""}, {"readonly", ""}, {"readonly", proto.ModeBypass},
+				} {
+					body := fmt.Sprintf(`{"machine_id":"machine","prompt":"original","tab_name":"existing","capability":%q,"permission_mode":%q}`, tc.capability, tc.mode)
+					w := modelsRequest(h, http.MethodPost, "/api/v1/sessions", body)
+					checkThat(t, w.Code == http.StatusOK, "%+v: HTTP %d %s", tc, w.Code, w.Body)
+					checkEqual(t, starts.Swap(0), 1, "node starts")
+				}
+			})
+		})
+	}
 }

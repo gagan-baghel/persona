@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
 import { navigate } from "../../lib/router";
-import { readIntegrationsAddress } from "../settings/integrations-route";
+import { readIntegrationsAddress } from "../settings/integrations/compat/legacy-routes";
 import { redirectLegacySettings } from "../settings/nav";
 import { InboxSourceBanner } from "./InboxSourceBanner";
 
@@ -30,7 +30,8 @@ vi.mock("../../lib/store", async (load) => ({
     return () => hub.events.delete(event);
   },
 }));
-vi.mock("../settings/integrations/useScopedAssistant", () => ({
+vi.mock("../../lib/useScopedAssistant", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../lib/useScopedAssistant")>(),
   useScopedAssistant: () => ({
     client: scoped,
     roster: { managers: [{ id: "assistant", integrations_projection_v1: hub.projected }] },
@@ -93,6 +94,190 @@ afterEach(() => {
 });
 
 describe("Inbox source recovery", () => {
+  it("stays silent only for the precise never-configured state (needs_setup/not_configured)", async () => {
+    hub.graph = {
+      sources: [source("github", "GitHub", false, ["inbox"])],
+      reads: [{ id: "d.persona", extension: "persona" }],
+      extensions: [],
+    };
+    hub.items = [{
+      ref: { kind: "connector", id: "github", manager: "assistant" },
+      origin: "builtin_service", name: "GitHub", capabilities: ["data"],
+      availability: { state: "needs_setup", reason: "not_configured" },
+    }];
+    await mount();
+    expect(banner()).toBeNull();
+  });
+
+  it.each([
+    ["configured computer offline", { state: "unavailable", reason: "not_connected" }, true],
+    ["authorization revoked after setup", { state: "unavailable", reason: "signed_out" }, true],
+    ["configured machine removed", { state: "unavailable", reason: "not_connected" }, true],
+    ["missing permission", { state: "needs_setup", reason: "no_permission" }, true],
+    ["legacy coarse needs_setup without a reason", { state: "needs_setup" }, true],
+    ["never connected", { state: "needs_setup", reason: "not_configured" }, false],
+  ])("GitHub %s -> banner %s", async (_name, availability, wantBanner) => {
+    hub.graph = {
+      sources: [source("github", "GitHub", false, ["inbox"])],
+      reads: [{ id: "d.persona", extension: "persona" }],
+      extensions: [],
+    };
+    hub.items = [{
+      ref: { kind: "connector", id: "github", manager: "assistant" },
+      origin: "builtin_service", name: "GitHub", capabilities: ["data"],
+      availability,
+    }];
+    await mount();
+    expect(Boolean(banner())).toBe(wantBanner);
+    if (wantBanner) expect(banner()?.querySelector('[role="status"]')?.textContent).toBe("Can't read GitHub");
+  });
+
+  it("does not match a same-id item of another kind", async () => {
+    hub.graph = {
+      sources: [source("github", "GitHub", false, ["inbox"])],
+      reads: [{ id: "d.persona", extension: "persona" }],
+      extensions: [],
+    };
+    // Only an extension row shares the id; the connector itself is absent/unresolved, so fail safe and warn.
+    hub.items = [{
+      ref: { kind: "extension", id: "github", manager: "assistant" },
+      origin: "installed_extension", name: "GitHub extension", capabilities: ["data"],
+      availability: { state: "needs_setup", reason: "not_configured" },
+    }];
+    await mount();
+    expect(banner()?.querySelector('[role="status"]')?.textContent).toBe("Can't read GitHub");
+  });
+
+  it("suppresses an extension-owned source from the parent's data capability never-configured state", async () => {
+    hub.graph = {
+      sources: [source("ghx", "GHX", false, ["inbox"], "d.myext-key")],
+      reads: [{ id: "d.myext-key", extension: "myext-key" }],
+      extensions: [{ id: "myext-key", extension: "myext" }],
+    };
+    hub.items = [{
+      ref: { kind: "extension", id: "myext", manager: "assistant" },
+      origin: "installed_extension", name: "My extension", capabilities: ["data"],
+      availability: { state: "available" },
+      capability_availability: [{ capability: "data", availability: { state: "needs_setup", reason: "not_configured" } }],
+    }];
+    await mount();
+    expect(banner()).toBeNull();
+  });
+
+  it("warns when an extension parent's data capability fails even though the parent is available", async () => {
+    hub.graph = {
+      sources: [source("ghx", "GHX", false, ["inbox"], "d.myext")],
+      reads: [{ id: "d.myext", extension: "myext" }],
+      extensions: [{ id: "myext", extension: "myext" }],
+    };
+    hub.items = [{
+      ref: { kind: "extension", id: "myext", manager: "assistant" },
+      origin: "installed_extension", name: "My extension", capabilities: ["data"],
+      availability: { state: "available" },
+      capability_availability: [{ capability: "data", availability: { state: "unavailable", reason: "runtime_error" } }],
+    }];
+    await mount();
+    expect(banner()?.querySelector('[role="status"]')?.textContent).toBe("Can't read GHX");
+  });
+
+  it("falls back to a same-id service alias for an extension-owned source without a data capability (gateway Lark)", async () => {
+    hub.graph = {
+      sources: [source("lark", "Lark", false, ["inbox"], "d.gateway")],
+      reads: [{ id: "d.gateway", extension: "gateway" }],
+      extensions: [{ id: "gateway", extension: "gateway" }],
+    };
+    hub.items = [
+      {
+        ref: { kind: "extension", id: "gateway", manager: "assistant" },
+        origin: "installed_extension", name: "Lark gateway", capabilities: ["channels"],
+        availability: { state: "available" },
+      },
+      {
+        ref: { kind: "service", id: "lark", manager: "assistant" },
+        origin: "builtin_service", name: "Lark", capabilities: ["data"],
+        availability: { state: "needs_setup", reason: "not_configured" },
+      },
+    ];
+    await mount();
+    expect(banner()).toBeNull();
+  });
+
+  it("keeps the banner for a failing source when the parent data aggregate mixes multiple connectors", async () => {
+    hub.graph = {
+      sources: [
+        source("alpha", "Alpha", false, ["inbox"], "d.myext"),
+        source("beta", "Beta", false, ["inbox"], "d.myext"),
+      ],
+      reads: [{ id: "d.myext", extension: "myext" }],
+      extensions: [{ id: "myext", extension: "myext" }],
+    };
+    // The single aggregate data capability is setup-only because of the never-configured sibling beta; alpha itself
+    // is available but not reading. The web cannot attribute the aggregate, so it must not suppress alpha.
+    hub.items = [{
+      ref: { kind: "extension", id: "myext", manager: "assistant" },
+      origin: "installed_extension", name: "My extension", capabilities: ["data"],
+      availability: { state: "available" },
+      capability_availability: [{ capability: "data", availability: { state: "needs_setup", reason: "not_configured" } }],
+    }];
+    await mount();
+    expect(banner()?.querySelector('[role="status"]')?.textContent).toBe("Can't read Alpha");
+  });
+
+  it.each(["mail", "lark"])("resolves the %s graph source to the service catalog alias", async (id) => {
+    hub.graph = {
+      sources: [source(id, id[0].toUpperCase() + id.slice(1), false, ["inbox"])],
+      reads: [{ id: "d.persona", extension: "persona" }],
+      extensions: [],
+    };
+    hub.items = [{
+      ref: { kind: "service", id, manager: "assistant" },
+      origin: "builtin_service", name: id, capabilities: ["data"],
+      availability: { state: "needs_setup", reason: "not_configured" },
+    }];
+    await mount();
+    expect(banner()).toBeNull();
+  });
+
+  it("issues the graph and catalog requests together before either resolves", async () => {
+    let resolveGraph: (v: unknown) => void = () => {};
+    let resolveCatalog: (v: unknown) => void = () => {};
+    const graphPending = new Promise((res) => { resolveGraph = res; });
+    const catalogPending = new Promise((res) => { resolveCatalog = res; });
+    const paths: string[] = [];
+    hub.request.mockReset().mockImplementation(async (path: string) => {
+      paths.push(path);
+      if (path === "/subscriptions/-/graph") return graphPending;
+      if (path === "/assistant/integrations") return catalogPending;
+      return { items: [], availability: [], counts: {} };
+    });
+    await mount();
+    expect(paths).toContain("/subscriptions/-/graph");
+    expect(paths).toContain("/assistant/integrations");
+    // Both are in flight; the UI has not produced a banner yet.
+    expect(banner()).toBeNull();
+    await act(async () => {
+      resolveGraph({ sources: [], reads: [], extensions: [] });
+      resolveCatalog({ items: [], availability: [], counts: {} });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  });
+
+  it("still warns when a configured built-in fails to read, even though its graph reading flag is false", async () => {
+    hub.graph = {
+      sources: [source("github", "GitHub", false, ["inbox"])],
+      reads: [{ id: "d.persona", extension: "persona" }],
+      extensions: [],
+    };
+    hub.items = [{
+      ref: { kind: "connector", id: "github", manager: "assistant" },
+      origin: "builtin_service", name: "GitHub", capabilities: ["data"],
+      availability: { state: "unavailable", reason: "runtime_error" },
+    }];
+    await mount();
+    expect(banner()?.querySelector('[role="status"]')?.textContent).toBe("Can't read GitHub");
+  });
+
   it("ignores healthy and inactive sources, and opens the affected source's connection details in one click", async () => {
     hub.graph = {
       sources: [source("mail", "Mail", true), source("off", "Unused source", false, []), source("lark", "Feishu", false, ["inbox"], "d.feishu")],
@@ -107,10 +292,7 @@ describe("Inbox source recovery", () => {
     expect(readIntegrationsAddress(query)).toMatchObject({
       tab: "integrations", route: { scope: { kind: "owned", manager: "assistant" }, view: { kind: "extension", id: "feishu-connector" } },
     });
-    const legacy = redirectLegacySettings(query, "", "/settings", false)!;
-    expect(readIntegrationsAddress(new URL(legacy, location.origin).search)).toMatchObject({
-      tab: "extensions", route: { scope: { manager: "assistant" }, view: { kind: "extension", id: "feishu-connector" } },
-    });
+    expect(redirectLegacySettings(query, "")).toBeNull();
   });
 
   it("holds a dismissal while the outage persists and shows the source again after recovery and a new outage", async () => {

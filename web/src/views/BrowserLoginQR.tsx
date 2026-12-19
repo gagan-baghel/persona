@@ -4,6 +4,7 @@ import { errorText, setPairedToken } from "../lib/api";
 import { BASE } from "../lib/base";
 import { storedCredentials } from "../lib/compatibility";
 import { t } from "../i18n";
+import { tRich } from "../i18n/rich";
 import { Button, Spinner } from "../ui/atoms";
 
 const QRCode = lazy(() => import("./settings/LoginSteps").then((m) => ({ default: m.QRCode })));
@@ -79,6 +80,19 @@ export function BrowserLoginQRView({
   const ended = ["expired", "denied", "voided", "failed"].includes(state);
   const endedText = error || t(state === "denied" ? "login.qr_denied" : state === "voided" ? "login.qr_voided" : "login.qr_expired");
   const qrLabel = t("login.qr_title");
+  // The default hint names the phone-side path per platform. Apple's scanner is a one-tap Settings-root row
+  // (login.path_apple_scan_signin, #26595); the Help panel's link-creation steps keep the older Devices path
+  // (login.path_apple_devices), so the two flows deliberately use different keys.
+  const hint = state === "scanned"
+    ? t("login.qr_scanned")
+    : state === "confirm"
+      ? t("login.qr_number_hint")
+      : state === "retrying"
+        ? t("login.qr_retry")
+        : tRich("login.qr_hint", {
+            apple: <strong className="font-medium text-ink">{t("login.path_apple_scan_signin")}</strong>,
+            android: <strong className="font-medium text-ink">{t("login.path_android_devices")}</strong>,
+          });
   return <section className="rounded-card bg-surface p-4 text-center shadow-card" aria-labelledby="login-qr-title">
     <h2 id="login-qr-title" className="text-card-title font-semibold text-ink">{qrLabel}</h2>
     <div className="my-4 flex items-center justify-center" style={{ minHeight: 184 }}>
@@ -97,9 +111,7 @@ export function BrowserLoginQRView({
           ? renderQRCode({ rows: challenge.qr.rows, label: qrLabel })
           : <Suspense fallback={<Spinner />}><QRCode rows={challenge.qr.rows} label={qrLabel} /></Suspense>) : null}
     </div>
-    {!ended && <p id="login-qr-hint" className="text-meta text-ink-2" role="status">
-      {t(state === "scanned" ? "login.qr_scanned" : state === "confirm" ? "login.qr_number_hint" : state === "retrying" ? "login.qr_retry" : "login.qr_hint")}
-    </p>}
+    {!ended && <p id="login-qr-hint" className="text-meta text-ink-2" role="status">{hint}</p>}
     <Button tone="secondary" type="button" className="mt-3" onClick={onRefresh}>{t("login.qr_refresh")}</Button>
   </section>;
 }

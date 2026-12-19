@@ -11,7 +11,9 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 const calls = vi.hoisted(() => [] as { path: string; body: Record<string, unknown> }[]);
-vi.mock("../../lib/ops", () => ({
+// the rest of lib/ops stays real: pages that loadPages() loads read its constants as they load
+vi.mock("../../lib/ops", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../lib/ops")>(),
   apiOp: vi.fn(async (path: string, init: { json: Record<string, unknown> }) => {
     calls.push({ path, body: init.json });
     return {};
@@ -167,6 +169,7 @@ describe("a card answering from the keyboard", () => {
 
   it("Enter allows a permission: the main action, never a deny", async () => {
     act(() => root.render(<InteractionCard ix={permission} />));
+    expect(Array.from(cardRoot().classList)).toEqual(expect.arrayContaining(["dark:border", "dark:border-line"]));
     act(() => cardRoot().focus());
     await press("Enter");
     await flush();
@@ -460,14 +463,37 @@ describe("a card answering from the keyboard", () => {
       expect(host.textContent).toContain("第二题");
       expect(host.textContent).not.toContain("第三题");
 
-      // 3. Clicking a question dot within 380ms cancels the pending slide timer.
+      // 3. Jumping from the question list cancels the pending slide timer and keeps the draft.
       act(() => root.render(null));
       act(() => root.render(<InteractionCard ix={threeQuestions} />));
+      const pager = host.querySelector(`[aria-label="${t("chat-interactions.question_navigation")}"]`)!;
+      const counter = pager.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!;
+      const progress = pager.nextElementSibling!;
+      const previous = pager.querySelector<HTMLButtonElement>(`[aria-label="${t("chat-interactions.previous_question")}"]`)!;
+      const next = pager.querySelector<HTMLButtonElement>(`[aria-label="${t("chat-interactions.next_question")}"]`)!;
+      expect(previous.disabled).toBe(true);
+      expect(next.disabled).toBe(false);
+      expect(counter.textContent).toContain("1 / 3");
+      expect(progress.getAttribute("role")).toBe("status");
+      expect(progress.textContent).toBe(t("chat-interactions.questions_answered", { count: 0 }));
       act(() => option("A").click());
-      act(() => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-interactions.question_n", { n: 2 })}"]`)!.click());
+      expect(progress.textContent).toBe(t("chat-interactions.questions_answered", { count: 1 }));
+      act(() => counter.click());
+      const pages = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+      expect(pages[0]?.getAttribute("aria-current")).toBe("page");
+      expect(pages[0]?.textContent).toContain(t("chat-interactions.question_answered"));
+      expect(pages[1]?.textContent).not.toContain(t("chat-interactions.question_answered"));
+      act(() => pages[1]!.click());
       act(() => vi.advanceTimersByTime(400));
       expect(host.textContent).toContain("第二题");
       expect(host.textContent).not.toContain("第三题");
+      expect(counter.textContent).toContain("2 / 3");
+      act(() => next.click());
+      expect(counter.textContent).toContain("3 / 3");
+      expect(next.disabled).toBe(true);
+      act(() => previous.click());
+      act(() => previous.click());
+      expect(option("A").getAttribute("aria-pressed")).toBe("true");
 
       // 4. Focusing the custom input (even before typing) cancels the slide timer and stays on Q1.
       act(() => root.render(null));

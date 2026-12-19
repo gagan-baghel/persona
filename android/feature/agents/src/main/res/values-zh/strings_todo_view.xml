@@ -7,7 +7,7 @@
     <string name="agents_todos_section_someday">以后再做</string>
 
     <string name="agents_todo_view_inactive">暂无进展</string>
-    <string name="agents_todo_view_needs_start">待开始</string>
+    <string name="agents_todo_view_needs_start">可以开始</string>
     <string name="agents_todo_view_steps">步骤 %1$d/%2$d</string>
     <plurals name="agents_todo_view_asks">
         <item quantity="other">%1$d 个请求</item>
@@ -16,7 +16,7 @@
     <!-- TodoLineKey 本地化文案（spec/fixtures/todo-view/README.md） -->
     <string name="agents_todo_view_line_agent_generic">一个 Agent</string>
     <string name="agents_todo_view_line_persona_name">Persona</string>
-    <string name="agents_todo_view_line_failed_start">没开起来</string>
+    <string name="agents_todo_view_line_failed_start">启动失败</string>
     <string name="agents_todo_view_line_agent_asks_text">%1$s：%2$s</string>
     <string name="agents_todo_view_line_agent_asks_plain">%1$s 需要你</string>
     <string name="agents_todo_view_line_ask_plan">计划等你审批</string>
@@ -32,19 +32,19 @@
     <string name="agents_todo_view_line_cannot">Persona 说按原样做不了</string>
     <string name="agents_todo_view_line_awaits_reply">等你回复</string>
     <string name="agents_todo_view_line_awaits_reply_run">%1$s 在等你回复</string>
-    <string name="agents_todo_view_line_working_run">%1$s 在做</string>
+    <string name="agents_todo_view_line_working_run">%1$s 正在处理中</string>
     <string name="agents_todo_view_line_persona_working">Persona 在做</string>
     <string name="agents_todo_view_line_starting_run">正在启动 %1$s…</string>
     <string name="agents_todo_view_line_starting">正在启动…</string>
     <string name="agents_todo_view_line_background">%1$s 在后台做</string>
     <string name="agents_todo_view_line_parked_default">先放着</string>
     <string name="agents_todo_view_line_finished_run">%1$s 做完了</string>
-    <string name="agents_todo_view_line_finished">已做完</string>
+    <string name="agents_todo_view_line_finished">已完成</string>
     <string name="agents_todo_view_line_check_and_tick">看一下再勾掉</string>
     <string name="agents_todo_view_line_deployed">已上线</string>
     <string name="agents_todo_view_line_pr_open">等合并</string>
     <string name="agents_todo_view_line_usage_limit_run">%1$s 用量到上限了</string>
-    <string name="agents_todo_view_line_usage_limit">用量到上限了</string>
+    <string name="agents_todo_view_line_usage_limit">已达用量上限</string>
     <string name="agents_todo_view_line_run_waits_agent">%1$s 在等另一个 Agent</string>
     <string name="agents_todo_view_line_run_waits_external">%1$s 在等外部的事</string>
     <string name="agents_todo_view_line_finished_at">%1$s做完</string>
@@ -54,8 +54,8 @@
     <string name="agents_todo_view_line_canceled">已取消</string>
     <string name="agents_todo_view_line_reported">已汇报</string>
     <string name="agents_todo_view_line_superseded">在相关待办里做完了</string>
-    <string name="agents_todo_view_line_since">%1$s起</string>
-    <string name="agents_todo_view_line_until">到%1$s为止</string>
+    <string name="agents_todo_view_line_since">自 %1$s 以来</string>
+    <string name="agents_todo_view_line_until">到 %1$s</string>
     <string name="agents_todo_view_line_from">%1$s起</string>
     <string name="agents_todo_view_line_back">%1$s恢复</string>
 </resources>

@@ -23,9 +23,21 @@ func TestExtensionCallsWire(t *testing.T) {
 	checkMethodWire[wire.SecretStoreParams, wire.SecretStoreResult](t, extwire.SecretStoreMethod, "secrets.store",
 		`{"contribution":"provider","phase":"commit","target":{"operation":"create","vault":"vault","title":"Example item","fields":[{"name":"field","type":"STRING"}]},"machine":"example-machine","session":"example-session","key_id":"example-key","sealed":"AAE="}`,
 		`{"target":{"operation":"create","vault":"vault","title":"Example item","fields":[{"name":"field","type":"STRING"}]},"vault_name":"Example vault","references":{"field":"op://vault/item/field"}}`)
+	checkMethodWire[wire.LarkTenantTokenParams, wire.LarkTenantTokenResult](t, extwire.LarkTokensTenantMethod, "lark_tokens.tenant",
+		`{"contribution":"tokens","app_id":"cli_example","domain":"https://open.example.com"}`,
+		`{"access_token":"example-token","expires_in":7200}`)
+	checkMethodWire[wire.LarkUserTokenParams, wire.LarkUserTokenResult](t, extwire.LarkTokensUserMethod, "lark_tokens.user",
+		`{"contribution":"tokens","app_id":"cli_example","domain":"https://open.example.com","grant_type":"authorization_code","code":"example-code","redirect_uri":"https://hub.example.com/callback","code_verifier":"example-verifier"}`,
+		`{"access_token":"example-token","expires_in":7200,"refresh_token":"example-refresh","refresh_token_expires_in":604800,"scope":"offline_access","token_type":"Bearer"}`)
+	checkMethodWire[wire.LarkEndpointParams, wire.LarkEndpointResult](t, extwire.LarkTokensEndpointMethod, "lark_tokens.endpoint",
+		`{"contribution":"tokens","app_id":"cli_example","domain":"https://open.example.com"}`,
+		`{"url":"wss://ws.example.com/ws?service_id=1","client_config":{"reconnect_count":-1,"reconnect_interval":120,"reconnect_nonce":30,"ping_interval":120}}`)
 	checkMethodWire[wire.UIImageParams, wire.UIImage](t, extwire.UIImageMethod, "ui.image",
 		`{"contribution":"camera","ref":"snapshot","width":640,"placement":"nav_page"}`,
 		`{"mime":"image/png","data":"AAE=","max_age":10}`)
+	checkMethodWire[wire.UIQueryParams, wire.UIQueryResult](t, extwire.UIQueryMethod, "ui.query",
+		`{"contribution":"page","query":"list","params":{"ids":[1,2]},"placement":"nav_page","size":"full","ui_version":7,"platform":"ios","viewer_device_id":"dev_001122334455","locale":"en"}`,
+		`{"data":[{"id":1,"selected":false}]}`)
 	checkMethodWire[wire.SettingsCheckParams, wire.SettingsCheckResult](t, extwire.SettingsCheckMethod, "settings.check",
 		`{"config":{"endpoint":"https://example.com"},"secrets":{"example":"EXAMPLE_VALUE"},"proxy":"http://example.com:8080"}`,
 		`{"ok":false,"error":"Please check the endpoint"}`)

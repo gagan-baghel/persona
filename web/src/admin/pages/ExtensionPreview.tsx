@@ -5,11 +5,12 @@ import { t } from "../../i18n";
 import { tRich } from "../../i18n/rich";
 import { dependencyText } from "../../lib/extension-model";
 import { renameConsent } from "../../lib/extension-market";
+import type { TaskOffer } from "../../lib/extension-discover";
 import { cx, useNow } from "../../ui/atoms";
 import { AdminIcon, type AdminIconName } from "../icons";
 import { countdown, pointLabel } from "../logic";
 import type { ExtensionPreview, PermissionLine } from "../types";
-import { Notice } from "../parts";
+import { Notice, Tag } from "../parts";
 
 const PERM_ICON: Record<string, AdminIconName> = {
   runs_code: "terminal", network: "web", hub_api: "key", launcher_keys: "gauge", secrets: "lock",
@@ -38,7 +39,19 @@ export function Permissions({ lines, title, tone }: { lines: PermissionLine[]; t
   );
 }
 
-export function PreviewBody({ pv }: { pv: ExtensionPreview }) {
+const PROVENANCE_TAG = {
+  official_signed: { tone: "accent" as const, key: "admin-pages-extensions.preview_provenance_official" },
+  third_party_signed: { tone: "green" as const, key: "admin-pages-extensions.preview_provenance_third_party" },
+  unsigned: { tone: "orange" as const, key: "admin-pages-extensions.preview_provenance_unsigned" },
+};
+
+const TIER_TAG = {
+  web_bundle: { tone: "accent" as const, key: "admin-pages-extensions.preview_tier_web_bundle" },
+  declarative: { tone: "gray" as const, key: "admin-pages-extensions.preview_tier_declarative" },
+  headless: { tone: "gray" as const, key: "admin-pages-extensions.preview_tier_headless" },
+};
+
+export function PreviewBody({ pv, offer }: { pv: ExtensionPreview; offer?: Pick<TaskOffer, "provenance" | "zero_config" | "client_tier"> | null }) {
   const now = useNow(1000);
   const left = countdown(pv.expires_at, now);
   const m = pv.manifest;
@@ -64,6 +77,21 @@ export function PreviewBody({ pv }: { pv: ExtensionPreview }) {
             <span className="font-mono">{m.id}</span>
             {m.publisher && <> · {m.publisher}</>}
           </div>
+          {offer && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5" data-admin-preview-offer-badges="">
+              {offer.provenance && (
+                <Tag tone={PROVENANCE_TAG[offer.provenance].tone}>
+                  {t(PROVENANCE_TAG[offer.provenance].key)}
+                </Tag>
+              )}
+              {offer.zero_config && (
+                <Tag tone="green">{t("admin-pages-extensions.preview_zero_config")}</Tag>
+              )}
+              <Tag tone={TIER_TAG[offer.client_tier].tone}>
+                {t(TIER_TAG[offer.client_tier].key)}
+              </Tag>
+            </div>
+          )}
           {m.description && <p className="mt-1.5 text-[12.5px] leading-relaxed text-ink-2">{m.description}</p>}
         </div>
       </div>

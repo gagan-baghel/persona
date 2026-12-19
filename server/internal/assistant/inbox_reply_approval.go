@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -174,7 +175,7 @@ func (s *Service) checkInboxReplyApprovals(ctx context.Context, now time.Time) {
 		_, err := s.hub.NotifyRequest(ctx, NotifyRequest{Notification: Notification{
 			ID: fmt.Sprintf("inbox-reply-%s-%d", r.item.ID, r.version), Kind: NotifyPush,
 			Title: s.outboundText(ctx, "approval_title", nil), Body: r.text + "\n" + r.url,
-			SessionID: r.conversation}})
+			SessionID: r.conversation, GateClass: assistantwire.PushGateDecision}})
 		if err != nil {
 			s.logf("overdue Inbox reply notification: %v", err)
 			continue

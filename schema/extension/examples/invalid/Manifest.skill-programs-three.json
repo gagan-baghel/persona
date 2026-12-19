@@ -1,0 +1,1 @@
+{"manifest_version": 1, "id": "example-docs", "name": "Example Docs", "version": "1.0.0", "engines": {"extension_protocol": 1}, "contributes": {"skills": [{"id": "example-docs", "dir": "skills/example-docs", "programs": {"a": {"linux-amd64": "bin/a"}, "b": {"linux-amd64": "bin/b"}, "c": {"linux-amd64": "bin/c"}}}]}}

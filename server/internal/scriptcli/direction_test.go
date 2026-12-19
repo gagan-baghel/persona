@@ -26,6 +26,12 @@ func writeProgressForTest(f *fake, args ...string) result {
 	return result{code: code, out: out.String(), errOut: errOut.String()}
 }
 
+func fileSessionForTest(f *fake, args ...string) result {
+	var out, errOut bytes.Buffer
+	code := f.runner(false).FileSession(context.Background(), args, &out, &errOut)
+	return result{code: code, out: out.String(), errOut: errOut.String()}
+}
+
 func TestCreateDirectionExactRequestAndSuccessOutput(t *testing.T) {
 	setScriptTerminal(t, "en")
 	f := &fake{reply: `{"status":"ok","leader": { "id": "direction_1", "name": "Release" }}`}
@@ -275,5 +281,144 @@ func TestDirectionInterruption(t *testing.T) {
 				t.Fatalf("exit %d, stdout %q, stderr %q, calls %d; want 130, no output and one call", code, out.String(), errOut.String(), calls)
 			}
 		})
+	}
+}
+
+func TestFileSessionExactRequestAndSuccessOutput(t *testing.T) {
+	setScriptTerminal(t, "en")
+	tests := []struct {
+		name      string
+		args      []string
+		reply     string
+		wantInput map[string]any
+		wantOut   string
+	}{
+		{
+			name:      "file with explicit machine",
+			args:      []string{"--machine", "machine-example", "--session", "session-example", "--direction", "conv_lead_a"},
+			reply:     `{"status":"ok","direction":"conv_lead_a","previous":null,"changed":true}`,
+			wantInput: map[string]any{"machine_id": "machine-example", "session_id": "session-example", "direction": "conv_lead_a"},
+			wantOut:   "{\"status\":\"ok\",\"direction\":\"conv_lead_a\",\"previous\":null,\"changed\":true}\n",
+		},
+		{
+			name:      "file omitting machine",
+			args:      []string{"--session", "session-example", "--direction", "conv_lead_a"},
+			reply:     `{"status":"ok","direction":"conv_lead_a","previous":"conv_lead_b","changed":true}`,
+			wantInput: map[string]any{"session_id": "session-example", "direction": "conv_lead_a"},
+			wantOut:   "{\"status\":\"ok\",\"direction\":\"conv_lead_a\",\"previous\":\"conv_lead_b\",\"changed\":true}\n",
+		},
+		{
+			name:      "mark on own",
+			args:      []string{"--session", "session-example", "--own"},
+			reply:     `{"status":"ok","direction":"","previous":"conv_lead_a","changed":true}`,
+			wantInput: map[string]any{"session_id": "session-example", "direction": ""},
+			wantOut:   "{\"status\":\"ok\",\"direction\":\"\",\"previous\":\"conv_lead_a\",\"changed\":true}\n",
+		},
+		{
+			name:      "remove filing",
+			args:      []string{"--session", "session-example", "--remove"},
+			reply:     `{"status":"ok","direction":null,"previous":"conv_lead_a","changed":true}`,
+			wantInput: map[string]any{"session_id": "session-example", "direction": nil},
+			wantOut:   "{\"status\":\"ok\",\"direction\":null,\"previous\":\"conv_lead_a\",\"changed\":true}\n",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fake{reply: tc.reply}
+			got := fileSessionForTest(f, tc.args...)
+			wantReq := map[string]any{"kind": nodeclient.DirectionFileKind, "input": tc.wantInput}
+			if len(f.reqs) != 1 || !reflect.DeepEqual(f.reqs[0], wantReq) {
+				t.Fatalf("requests %#v, want exactly %#v", f.reqs, wantReq)
+			}
+			if got != (result{code: ExitOK, out: tc.wantOut}) {
+				t.Fatalf("result %+v, want exit 0 stdout %q", got, tc.wantOut)
+			}
+		})
+	}
+}
+
+func TestFileSessionUsageErrorsAndHelpNeverDial(t *testing.T) {
+	setScriptTerminal(t, "en")
+	for _, help := range []string{"--help", "-h"} {
+		f := &fake{}
+		got := fileSessionForTest(f, help)
+		if got.code != ExitOK || got.out != i18n.T(i18n.En, fileSessionUsage)+"\n" || got.errOut != "" || len(f.reqs) != 0 {
+			t.Fatalf("%s: result %+v, requests %d", help, got, len(f.reqs))
+		}
+	}
+	tests := []struct {
+		name    string
+		args    []string
+		errText string
+	}{
+		{name: "missing session", args: []string{"--direction", "d1"}, errText: "--session is required"},
+		{name: "empty session", args: []string{"--session", " ", "--direction", "d1"}, errText: "--session is required"},
+		{name: "empty explicit machine", args: []string{"--machine=", "--session", "s1", "--direction", "d1"}, errText: "--machine must be non-empty"},
+		{name: "missing mode", args: []string{"--session", "s1"}, errText: "exactly one of"},
+		{name: "direction and own", args: []string{"--session", "s1", "--direction", "d1", "--own"}, errText: "exactly one of"},
+		{name: "own and remove", args: []string{"--session", "s1", "--own", "--remove"}, errText: "exactly one of"},
+		{name: "direction and remove", args: []string{"--session", "s1", "--direction", "d1", "--remove"}, errText: "exactly one of"},
+		{name: "empty direction", args: []string{"--session", "s1", "--direction", " "}, errText: "--direction must be non-empty"},
+		{name: "unexpected positional", args: []string{"extra", "--session", "s1", "--own"}, errText: "unexpected positional"},
+		{name: "unknown flag", args: []string{"--session", "s1", "--own", "--bogus"}, errText: "bogus"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fake{reply: `{"status":"ok","direction":null,"previous":null,"changed":false}`}
+			got := fileSessionForTest(f, tc.args...)
+			if got.code != ExitUsage || got.out != "" || len(f.reqs) != 0 {
+				t.Fatalf("result %+v, requests %d; want usage error without dialing", got, len(f.reqs))
+			}
+			if !strings.HasPrefix(got.errOut, "personad file-session: ") || !strings.Contains(got.errOut, tc.errText) || !strings.Contains(got.errOut, "usage: personad file-session") {
+				t.Fatalf("stderr %q, want prefix, %q and usage", got.errOut, tc.errText)
+			}
+		})
+	}
+}
+
+func TestFileSessionRepliesBoundedAndOneShot(t *testing.T) {
+	setScriptTerminal(t, "en")
+	tests := []struct {
+		name    string
+		reply   string
+		dialErr error
+		code    int
+		errText string
+	}{
+		{name: "manager invalid", reply: `{"status":"invalid","error":"bad direction"}`, code: ExitUsage, errText: "bad direction"},
+		{name: "manager failed", reply: `{"status":"failed","code":"direction_not_found","error":"No such direction"}`, code: ExitDenied, errText: "No such direction"},
+		{name: "manager unavailable", reply: `{"status":"unavailable","error":"manager offline"}`, code: ExitUnreachable, errText: "manager offline"},
+		{name: "old node", reply: `{"error":"unknown kind"}`, code: ExitUnreachable, errText: "unknown kind"},
+		{name: "malformed reply", reply: `not json`, code: ExitUnreachable, errText: "bad answer from the Persona node"},
+		{name: "ok missing changed", reply: `{"status":"ok"}`, code: ExitUnreachable, errText: "no changed field"},
+		{name: "no node", dialErr: fmt.Errorf("%w: missing socket", nodeclient.ErrNoNode), code: ExitUnreachable, errText: "No Persona node is running"},
+		{name: "transport failure", dialErr: errors.New("socket broke"), code: ExitUnreachable, errText: "socket broke"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fake{reply: tc.reply, err: tc.dialErr}
+			got := fileSessionForTest(f, "--session", "s1", "--direction", "conv_lead_a")
+			if got.code != tc.code || got.out != "" || len(f.reqs) != 1 || !strings.Contains(got.errOut, tc.errText) {
+				t.Fatalf("result %+v, requests %d; want exit %d containing %q after 1 call", got, len(f.reqs), tc.code, tc.errText)
+			}
+		})
+	}
+
+	// Bounded deadline and Ctrl-C interruption.
+	ctx, cancel := context.WithCancel(context.Background())
+	r := (&fake{}).runner(false)
+	calls := 0
+	r.Dial = func(dctx context.Context, _ any) ([]byte, error) {
+		calls++
+		deadline, ok := dctx.Deadline()
+		if !ok || time.Until(deadline) > directionCallTimeout || time.Until(deadline) <= 0 {
+			t.Fatalf("deadline %v (present %v) out of bounds", deadline, ok)
+		}
+		cancel()
+		return nil, dctx.Err()
+	}
+	var out, errOut bytes.Buffer
+	if code := r.FileSession(ctx, []string{"--session", "s1", "--remove"}, &out, &errOut); code != ExitInterrupted || out.Len() != 0 || errOut.Len() != 0 || calls != 1 {
+		t.Fatalf("interrupted: code=%d out=%q err=%q calls=%d", code, out.String(), errOut.String(), calls)
 	}
 }

@@ -1,5 +1,6 @@
 package persona.feature.chat
 
+import persona.core.domain.tasks.TrayDraft
 import android.content.res.Resources
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -25,9 +26,16 @@ import persona.core.contracts.api.OutboxMessage
 import persona.core.contracts.api.ResolveOutcome
 import persona.core.contracts.api.SessionsRepository
 import persona.core.designsystem.AppFeedback
+import persona.core.designsystem.FeedbackStyle
 import persona.core.designsystem.Haptic
 import persona.core.designsystem.operationFeedback
+import persona.core.domain.tasks.isRecordedDeliveryRefusal
 import persona.core.domain.ChatTaps
+import persona.core.domain.answer.OutboundSenderRules
+import persona.core.domain.answer.hasEditableText
+import persona.core.domain.answer.hasSenderOptions
+import persona.core.domain.answer.hasVoiceGateMetadata
+import persona.core.domain.answer.hasVoiceLintHardBlocks
 
 /** The page's own message-delivery and request-answer operations, sharing its existing state objects. */
 @Stable
@@ -110,13 +118,22 @@ internal class ChatInteractionController(
                 val result = submitInteraction(keepUnconfirmedReason = interaction.isCommandInputPermission) { resolve(interaction, resolution,
                     handoffCard = (interaction.isSecretHandoff || interaction.secretRun?.delivery == "env") && resolution.allow == true) }
                 result.submission.haptic?.let(haptics)
+                if (result.submission == InteractionSubmission.CodexGone) {
+                    // The interaction center has closed this occurrence and sent the notice to the shell.
+                    if (feedback == null) interactionFeedback.value = result.notice(resources, interaction)
+                    return@launch
+                }
                 taps.value = taps.value.answered(interaction.id, result.card)
+                if (result.submission.awaitsDelivery) return@launch
                 if (result.withdraw) {
                     interactionFeedback.value = result.notice(resources, interaction, resolution)
                     if (result.offersNext(resolution)) answeredHere.value++
                 }
                 val failure = if (result.withdraw) null else result.notice(resources, interaction, resolution)
-                if (failure != null && interaction.isCommandInputPermission) {
+                val voiceGateFailure = result.submission == InteractionSubmission.Refused &&
+                    OutboundSenderRules.isVoiceGateError(result.status, result.code, result.reason)
+                if (failure != null && (interaction.isCommandInputPermission || interaction.hasSenderOptions ||
+                        interaction.hasEditableText || interaction.hasVoiceLintHardBlocks || interaction.hasVoiceGateMetadata || voiceGateFailure)) {
                     commandInputErrors[interaction.id] = failure
                     notice.value = null
                 } else {
@@ -144,7 +161,7 @@ internal class ChatInteractionController(
     }
 
     fun discard(interaction: Interaction) {
-        if (taps.value.busy) return
+        if (taps.value.busy || interactions.pending.value.firstOrNull { it.id == interaction.id }?.answerLocked == true) return
         taps.value = taps.value.tapped(interaction.id)
         scope.launch {
             try {
@@ -202,15 +219,16 @@ internal class ChatInteractionController(
         paneId: String?,
         conversationLauncher: String?,
         conversationModel: String?,
-        glassAgent: Boolean,
+        agentChat: Boolean,
         onFailed: () -> Unit = {},
         onCleared: (List<ChatLinkContext>) -> Unit,
         routeConflictAllowed: Boolean = false,
+        steer: Boolean? = null,
     ): Boolean {
         if (readOnly.value || !canSend.value) return false
         if (sending.value || submittedDraft.value != null) return false
         if (command == null && ((!hasContent && contexts.isEmpty()) || !ready)) return false
-        val applyingSwitch = command == null && switchesNext(switchSession, glassAgent)
+        val applyingSwitch = command == null && switchesNext(switchSession, agentChat)
         if (applyingSwitch && draft.attachments.isNotEmpty() &&
             switchSession?.let(persona.core.domain.models.AgentModelPanel::pendingEngine) != null) {
             notify(resources.getString(R.string.chat_engine_switch_text_only))
@@ -226,7 +244,7 @@ internal class ChatInteractionController(
                     routeAttachmentPrompt.value = null
                     store.setRoute(key.sessionId, null)
                     send(command, draft, contexts, hasContent, ready, wireText, paneId, conversationLauncher, conversationModel,
-                        glassAgent, onFailed, onCleared, routeConflictAllowed = true)
+                        agentChat, onFailed, onCleared, routeConflictAllowed = true, steer = steer)
                 }
                 return false
             }
@@ -245,17 +263,32 @@ internal class ChatInteractionController(
         scope.launch {
             try {
                 // A task route is consumed by its accepted response; otherwise the draft clears as an ordinary send.
-                val routed = command == null && tasks != null && refs.isEmpty() && draft.attachments.isEmpty() &&
-                    tasks.sendRouted(key.sessionId, draft.text.trim())
+                var recordedRefusal = false
+                val routed = if (command == null && tasks != null && refs.isEmpty() && draft.attachments.isEmpty()) {
+                    try {
+                        tasks.sendRouted(key.sessionId, draft.text.trim())
+                    } catch (error: Exception) {
+                        if (isRecordedDeliveryRefusal(error)) {
+                            recordedRefusal = true
+                            true
+                        } else {
+                            throw error
+                        }
+                    }
+                } else false
                 if (routed) {
                     onUserSendCancelled?.invoke(id)
+                    if (recordedRefusal) {
+                        val notice = resources.getString(persona.core.designsystem.R.string.designsystem_recorded_answer_refused)
+                        if (feedback?.notice(notice, FeedbackStyle.Info) != true) notify(notice)
+                    }
                 } else {
-                    // The user's own message carries a launcher switch waiting on Glass.
+                    // The user's own message carries any waiting launcher or engine switch across every style.
                     if (applyingSwitch) {
                         sender.sendApplyingSwitch(key, wireText, id)
                         drawerSwitch.value = null
                     } else {
-                        sender.send(key, wireText, id, null, conversationLauncher, conversationModel)
+                        sender.send(key, wireText, id, null, conversationLauncher, conversationModel, null, emptyList(), steer)
                     }
                 }
                 if (command == null) {

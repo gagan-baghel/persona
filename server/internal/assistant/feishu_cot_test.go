@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -14,76 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// feishuAPIError is Feishu's error code as the hub puts it on the bus.
-func feishuAPIError(code int) error {
-	data, _ := json.Marshal(map[string]int{"code": code})
-	return &rpc.Error{Code: CodeFeishuAPI, Message: fmt.Sprintf("feishu: code %d", code), Data: data}
-}
-
-// cotHub is the Feishu fake with agent messages: refused when refuse is set.
-func cotHub(t *testing.T, refuse bool) (*Service, *[]map[string]any, *[]string) {
-	f, posts := feishuHub("ou_a", time.Unix(100, 0))
-	var calls []string
-	f.answerApp(AppFeishu, FeishuCotCreate, func(json.RawMessage) (any, error) {
-		calls = append(calls, "create")
-		if refuse {
-			return nil, feishuAPIError(99991672)
-		}
-		return map[string]any{"cot_id": "cot1", "message_id": "om_cot"}, nil
-	})
-	f.answerApp(AppFeishu, FeishuCotAppend, func(p json.RawMessage) (any, error) {
-		var m struct {
-			Events []botcard.CotEvent `json:"events"`
-		}
-		_ = json.Unmarshal(p, &m)
-		for _, e := range m.Events {
-			calls = append(calls, e.Type)
-		}
-		return map[string]any{}, nil
-	})
-	f.answerApp(AppFeishu, FeishuCotComplete, func(json.RawMessage) (any, error) {
-		calls = append(calls, "complete")
-		return map[string]any{}, nil
-	})
-	f.answerApp(AppFeishu, FeishuReact, func(json.RawMessage) (any, error) { return map[string]any{}, nil })
-	f.answerApp(AppFeishu, FeishuUnreact, func(json.RawMessage) (any, error) { return map[string]any{}, nil })
-	s := newTestService(t, f)
-	t.Cleanup(func() {
-		s.chans.mu.Lock()
-		var states []any
-		for _, p := range s.chans.live {
-			states = append(states, p.sink)
-		}
-		s.chans.mu.Unlock()
-		for _, st := range states {
-			if a, ok := st.(interface{ Abort() }); ok {
-				a.Abort()
-			}
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if err := s.larkModule().Wait(ctx); err != nil {
-			t.Error("native worker did not stop during cleanup")
-		}
-	})
-	return s, posts, &calls
-}
-
-func cotRun(s *Service) (*channel.Run, *chanLive) {
-	r := &channel.Run{ID: "fb_m1", Channel: channel.Feishu, MachineID: "server", SessionID: "c1", ReplyTo: "om_m1", Label: "Persona", Started: time.Now()}
-	prog := &chanLive{mu: newChanMutex(), checking: newChanMutex(), done: make(chan struct{}), items: []proto.Item{
-		{ID: "a", Role: "assistant", Kind: proto.KindThinking, Text: "想一想"},
-		{ID: "b", Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "tu1", ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"ls"}`)},
-		{ID: "c", Role: "user", Kind: proto.KindToolResult, ToolUseID: "tu1"},
-	}, steps: []string{"运行 `ls`"}}
-	s.chans.mu.Lock()
-	s.loadChannelStateLocked(context.Background())
-	s.chans.st.Runs = append(s.chans.st.Runs, r)
-	s.chans.live = map[string]*chanLive{r.ID: prog}
-	s.chans.mu.Unlock()
-	return r, prog
-}
 
 // withCot gives r an agent message, as a run made before new turns went to the progress card has.
 func withCot(s *Service, r *channel.Run) {

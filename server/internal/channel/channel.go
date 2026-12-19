@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
@@ -137,6 +138,10 @@ const (
 	ThreadModeChannelDefault   ThreadMode = "channel_default"
 	ThreadModePerGroupAndTopic ThreadMode = "per_group_and_topic"
 	ThreadModePerTopic         ThreadMode = "per_topic"
+	// ThreadModePerChatAndTopic is per_group_and_topic for every chat: each direct chat also keeps one conversation,
+	// and a topic inside a direct chat keeps one of its own. For a channel that acts as its owner in other people's
+	// chats (a personal IM account), where a direct chat is with someone else rather than with the owner.
+	ThreadModePerChatAndTopic ThreadMode = "per_chat_and_topic"
 )
 
 // MaxThreadIdleHours bounds thread_idle_hours so time.Duration conversion never overflows (10 years).
@@ -145,10 +150,10 @@ const MaxThreadIdleHours = 3650 * 24
 // Check validates an explicit thread_mode setting value.
 func (m ThreadMode) Check() error {
 	switch m {
-	case ThreadModeChannelDefault, ThreadModePerGroupAndTopic, ThreadModePerTopic:
+	case ThreadModeChannelDefault, ThreadModePerGroupAndTopic, ThreadModePerTopic, ThreadModePerChatAndTopic:
 		return nil
 	default:
-		return fmt.Errorf("thread_mode %q: channel_default, per_group_and_topic or per_topic", m)
+		return fmt.Errorf("thread_mode %q: channel_default, per_group_and_topic, per_topic or per_chat_and_topic", m)
 	}
 }
 
@@ -281,6 +286,8 @@ const (
 	TargetOverrideGroupsAndTopics = "groups_and_topics"
 	// TargetOverrideThreads: per-thread routing sends each thread to its own conversation.
 	TargetOverrideThreads = "threads"
+	// TargetOverrideChatsAndTopics: each chat, direct chats included, and each topic has its own conversation.
+	TargetOverrideChatsAndTopics = "chats_and_topics"
 )
 
 // TargetOverride explains that threaded or topic messages currently route to dedicated conversations ahead of the
@@ -444,16 +451,24 @@ type Message struct {
 	Topic       string   `json:"topic,omitempty"`
 	ChatID      string   `json:"chat_id,omitempty"`
 	ChatKind    ChatKind `json:"chat_kind,omitempty"`
+	ChatMembers int      `json:"chat_members,omitempty"` // the chat's members, the owner included; 0 unknown
 	TopicID     string   `json:"topic_id,omitempty"`
 	Context     string   `json:"context,omitempty"`
 	Owner       *bool    `json:"owner,omitempty"`
-	Images      []Blob   `json:"images,omitempty"`
-	Files       []Blob   `json:"files,omitempty"`
-	Quote       string   `json:"quote,omitempty"`
-	Forward     string   `json:"forward,omitempty"`
-	ReplyTo     string   `json:"reply_to,omitempty"`
-	Thread      string   `json:"thread,omitempty"` // the chat app's thread, an opaque key (Capabilities.Threads)
-	Unsupported []string `json:"unsupported,omitempty"`
+	// Guest is an opt-in private-DM visitor descriptor. The manager verifies it; it is not owner authority.
+	Guest       *wire.ChannelGuestIdentity `json:"guest,omitempty"`
+	Images      []Blob                     `json:"images,omitempty"`
+	Files       []Blob                     `json:"files,omitempty"`
+	Quote       string                     `json:"quote,omitempty"`
+	Forward     string                     `json:"forward,omitempty"`
+	ReplyTo     string                     `json:"reply_to,omitempty"`
+	Thread      string                     `json:"thread,omitempty"` // the chat app's thread, an opaque key (Capabilities.Threads)
+	DefaultTags []string                   `json:"default_tags,omitempty"`
+	Tier        string                     `json:"tier,omitempty"`
+	Unsupported []string                   `json:"unsupported,omitempty"`
+
+	MachineID         string   `json:"machine_id,omitempty"`
+	CandidateMachines []string `json:"candidate_machines,omitempty"`
 }
 
 // Blob is a picture or a file (Data is base64 on the wire).

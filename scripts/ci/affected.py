@@ -15,10 +15,12 @@ works the change out from the diff against the merge base:
 - Everything else (privacy scan, the scripts suites a path selects, web tests vitest related picks, site, sdk/ts,
   integrations, the ratchets) is check-fast's own plan for the same diff, run by check-fast with --no-server-go.
 - A change to what decides or runs the checks themselves (FULL: the CI scripts, the workflows, go.mod, the test
-  environment helpers) runs the full lanes instead, as does a change check-fast cannot plan.
+  environment helpers) runs the full lanes instead, as does a change check-fast cannot plan. An unmapped code or build
+  file that no CI lane owns, a server path the current Go package graph cannot own, and a Go graph failure also run
+  everything: an impact that cannot be bounded is never narrowed silently. Inert non-code resources may stay INFO.
 
     python3 scripts/ci/affected.py plan [--base REF] [--changed-from FILE|-] [--json]
-    python3 scripts/ci/affected.py packages [--base REF] [--changed-from FILE|-]   # the Go packages, one per line
+    python3 scripts/ci/affected.py packages [--base REF] [--changed-from FILE|-]   # the Go packages, one per line; 2 for a full plan
     python3 scripts/ci/affected.py gates [--base REF] [--changed-from FILE|-]      # the gate groups to submit
 
 `gates` names the existing gate groups (server-build, server-managers, server-node, server-other, web, scripts,
@@ -39,6 +41,9 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 SERVER_MODULE = "github.com/nwverse/persona/server"
 SDK_MODULE = "github.com/nwverse/persona/sdk/go"
@@ -52,6 +57,23 @@ FULL = (
     "scripts/test/check-fast.sh", "scripts/test/go_partitions.py", "scripts/test/go_test_partitioned.py",
     "scripts/test/server_test_env.py", "scripts/test/go_trimpath.sh", "scripts/heavy_slot.py",
 )
+
+# An unmapped path is safe to leave informational only when it is data or a document rather than something a build or
+# test runner can execute. These are suffixes/names, not a list of directories, so a new language or package manager
+# is covered when it uses a recognized source/manifest form. CI-lane ownership is checked separately: a platform
+# path such as a desktop source is known even when the Linux check-fast table has no job for it.
+CODE_SUFFIXES = frozenset("""
+.go .py .sh .bash .zsh .fish .js .mjs .cjs .jsx .ts .tsx .mts .cts .rs .kt .kts .swift .c .h .cc .cpp .cxx .hpp
+.java .m .mm .cs .rb .php .scala .lua .dart .ets .sql .gradle
+""".split())
+BUILD_FILES = frozenset({
+    "go.mod", "go.sum", "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "Cargo.toml",
+    "Cargo.lock", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
+    "gradle.properties", "gradlew", "Package.swift", "Podfile", "Podfile.lock", "pubspec.yaml", "pubspec.lock",
+    "pyproject.toml", "requirements.txt", "Gemfile", "Gemfile.lock", "Dockerfile", "Containerfile", "Makefile",
+    "CMakeLists.txt", "oh-package.json5", "build-profile.json5",
+})
+BUILD_SUFFIXES = (".podspec", ".csproj", ".fsproj", ".vbproj", ".vcxproj", ".pbxproj", ".gradle.kts")
 
 # The Go test groups check-fast plans ("server go test ./internal/hub/...") and its other server lines.
 _GROUP = re.compile(r"^\s*queued: server go test \./(\S+)/\.\.\.$")
@@ -96,12 +118,30 @@ def go_graph(root=ROOT):
 def owning_packages(paths, graph):
     """The import paths the changed files belong to: the package whose directory is the file's nearest ancestor (a
     server package, or an sdk/go package by its directory). A file in no package's directory counts for none."""
-    dirs = {rel: path for path, (rel, _, _) in graph.items()}
+    dirs = package_directories(graph)
+    sdk_pkgs = {
+        imported
+        for _, imports, tests in graph.values()
+        for imported in (imports | tests)
+        if imported == SDK_MODULE or imported.startswith(SDK_MODULE + "/")
+    }
     found = set()
     for changed in paths:
         if changed.startswith("sdk/go/"):
             directory = posixpath.dirname(changed)
-            found.add(SDK_MODULE + directory[len("sdk/go"):] if directory != "sdk/go" else SDK_MODULE)
+            matched = False
+            while directory and directory != ".":
+                pkg = SDK_MODULE + directory[len("sdk/go"):] if directory != "sdk/go" else SDK_MODULE
+                if pkg in sdk_pkgs:
+                    found.add(pkg)
+                    matched = True
+                    break
+                if directory == "sdk/go":
+                    break
+                directory = posixpath.dirname(directory)
+            if not matched:
+                directory = posixpath.dirname(changed)
+                found.add(SDK_MODULE + directory[len("sdk/go"):] if directory != "sdk/go" else SDK_MODULE)
             continue
         if not changed.startswith("server/"):
             continue
@@ -144,8 +184,13 @@ def expand_groups(groups, graph):
 def check_fast_plan(changed, root=ROOT):
     """check-fast's dry-run plan for the paths: (its lines, the Go groups, guards wanted, build wanted, error). A dry
     run runs no check, so it takes no heavy-build slot (affected.sh runs the plan with PERSONA_HEAVY_SLOTS=0)."""
-    result = subprocess.run(["bash", "scripts/test/check-fast.sh", "--dry-run", "--changed-from", "-"],
-                            cwd=root, input="\n".join(changed) + "\n", capture_output=True, text=True, timeout=300)
+    try:
+        result = subprocess.run([host_bash.bash(), "scripts/test/check-fast.sh", "--dry-run", "--changed-from", "-"],
+                                cwd=root, input="\n".join(changed) + "\n", capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        return [], [], False, False, "check-fast could not plan the change (timeout after 300s)"
+    except OSError as error:
+        return [], [], False, False, f"check-fast could not plan the change ({type(error).__name__})"
     lines = (result.stdout + result.stderr).splitlines()
     if result.returncode != 0:
         return lines, [], False, False, f"check-fast could not plan the change (exit {result.returncode})"
@@ -153,9 +198,72 @@ def check_fast_plan(changed, root=ROOT):
     return lines, groups, any(line.strip() == _GUARDS for line in lines), any(line.strip() == _BUILD for line in lines), ""
 
 
+def _error_text(error, root=ROOT):
+    """A bounded reason for the plan log without the checkout's absolute location."""
+    text = str(error).replace(str(root), "<root>").strip()
+    return (text or type(error).__name__)[:300]
+
+
+def package_directories(graph):
+    return {rel: path for path, (rel, _, _) in graph.items()}
+
+
+def unowned_server_paths(paths, graph):
+    """Changed server paths whose nearest ancestor is no package in the current graph. A deleted or wholly unlisted
+    package leaves no owner, so an empty closure cannot prove that the server still builds."""
+    dirs = set(package_directories(graph))
+    missing = []
+    for changed in paths:
+        if not changed.startswith("server/"):
+            continue
+        directory = posixpath.dirname(changed)
+        while directory and directory != ".":
+            if directory in dirs:
+                break
+            directory = posixpath.dirname(directory)
+        else:
+            missing.append(changed)
+    return missing
+
+
+def unmapped_code_paths(paths, root=ROOT):
+    """Paths check-fast labels unmapped and that can be built or executed, unless another CI lane owns them. The
+    caller treats a nonempty result as full-lanes; images, documents and plain data stay informational."""
+    sys.path.insert(0, str(root / "scripts/ci"))
+    import check_fast_map  # noqa: E402  (the same per-path table check-fast.sh uses)
+    import paths as lanes  # noqa: E402  (CI lane ownership)
+    unknown = []
+    for path in paths:
+        if "unmapped" not in check_fast_map.checks(path):
+            continue
+        selected = lanes.select([path])
+        if any(selected.get(lane) for lane in lanes.FILTERS if lane != "scripts"):
+            continue
+        name = posixpath.basename(path)
+        suffix = posixpath.splitext(name)[1].lower()
+        executable = False
+        try:
+            executable = (root / path).is_file() and os.access(root / path, os.X_OK)
+        except OSError:
+            pass
+        if suffix in CODE_SUFFIXES or name in BUILD_FILES or name.endswith(BUILD_SUFFIXES) or executable:
+            unknown.append(path)
+    return unknown
+
+
+def server_shards_module():
+    """Load the shard runner beside this file for the one budget policy shared with the affected test command."""
+    import importlib.util
+    path = Path(__file__).with_name("server-shards.py")
+    spec = importlib.util.spec_from_file_location("affected_server_shards", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def make_plan(changed, root=ROOT, graph=None, fast=None):
     plan = {"changed": changed, "full": False, "reason": "", "go_packages": [], "go_guards": False,
-            "check_fast": [], "lanes": []}
+            "check_fast": [], "lanes": [], "budgets": {}}
     if not changed:
         plan["reason"] = "no change against the base"
         return plan
@@ -171,15 +279,43 @@ def make_plan(changed, root=ROOT, graph=None, fast=None):
     if build:
         plan.update(full=True, reason="a server change no package group covers (check-fast: server go build ./...)")
         return plan
-    graph = graph if graph is not None else go_graph(root)
+    try:
+        unknown = unmapped_code_paths(changed, root)
+    except (ImportError, OSError, ValueError) as error:
+        plan.update(full=True, reason=f"path ownership could not be determined ({_error_text(error, root)})")
+        return plan
+    if unknown:
+        plan.update(full=True,
+                    reason=f"{unknown[0]} is an unmapped code or build path that no CI lane owns; running the full lanes")
+        return plan
+    try:
+        graph = graph if graph is not None else go_graph(root)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        plan.update(full=True, reason=f"Go package graph unavailable ({_error_text(error, root)}); running the full lanes")
+        return plan
+    missing = unowned_server_paths(changed, graph)
+    if missing:
+        plan.update(full=True,
+                    reason=f"{missing[0]} is a server path no current Go package owns (a deleted or unlisted package); "
+                           "running the full lanes")
+        return plan
     owned = owning_packages(changed, graph)
     packages = affected_packages(owned, graph) | expand_groups(groups, graph)
     plan["go_packages"] = sorted(packages)
     plan["go_guards"] = guards
-    sys.path.insert(0, str(root / "scripts/ci"))
-    import paths as lanes  # noqa: E402  (CI's lane selection, for the report)
-    selected = lanes.select(changed)
-    plan["lanes"] = [lane for lane in lanes.LANES if selected[lane]]
+    try:
+        plan["budgets"] = server_shards_module().affected_budgets(packages, guards)
+    except (ImportError, OSError, AttributeError) as error:
+        plan.update(full=True, reason=f"affected budget policy unavailable ({_error_text(error, root)})")
+        return plan
+    try:
+        sys.path.insert(0, str(root / "scripts/ci"))
+        import paths as lanes  # noqa: E402  (CI's lane selection, for the report)
+        selected = lanes.select(changed)
+        plan["lanes"] = [lane for lane in lanes.LANES if selected[lane]]
+    except (ImportError, OSError, ValueError) as error:
+        plan.update(full=True, reason=f"CI lane selection unavailable ({_error_text(error, root)})")
+        return plan
     return plan
 
 
@@ -229,6 +365,10 @@ def main():
     args = parser.parse_args()
     plan = make_plan(read_changed(args))
     if args.command == "packages":
+        if plan["full"]:
+            # An empty package list would look like "no Go work" to a caller reading only this command.
+            print(f"affected: full lanes required: {plan['reason']}", file=sys.stderr)
+            return 2
         print("\n".join(plan["go_packages"]))
         return 0
     if args.command == "gates":
@@ -244,6 +384,10 @@ def main():
     print(f"  CI lanes the paths select: {' '.join(plan['lanes']) or 'none'}")
     print(f"  Go packages to test with Postgres: {len(plan['go_packages'])}"
           + (" (and the repo-wide guard tests)" if plan["go_guards"] else ""))
+    budgets = plan.get("budgets") or {}
+    if budgets and (plan["go_packages"] or plan["go_guards"]):
+        print(f"  outer timeouts: Go tests {budgets['test_seconds']}s, vet {budgets['vet_seconds']}s"
+              + (" (heavy run: partitioned/large/guards)" if budgets["heavy"] else ""))
     for package in plan["go_packages"]:
         print(f"    {package}")
     print("  check-fast (with --no-server-go):")

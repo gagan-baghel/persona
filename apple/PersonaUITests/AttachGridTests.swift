@@ -120,7 +120,7 @@ final class AttachGridTests: XCTestCase {
         sleep(1)
         shot(app, "2-bottom")
         if check {
-            let bar = app.buttons["attach-tab-photos"].firstMatch.frame
+            let bar = app.buttons["attach-tab-media"].firstMatch.frame
             XCTAssertLessThanOrEqual(last.maxY, bar.minY + 1, "the last row stays under the tab bar: \(last), the bar \(bar)")
             XCTAssertLessThanOrEqual(last.maxY, window.maxY, "the last row is cut off: \(last)")
         }

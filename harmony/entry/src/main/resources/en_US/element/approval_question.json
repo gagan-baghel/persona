@@ -1,0 +1,32 @@
+{
+  "string": [
+    {
+      "name": "approval_have_question",
+      "value": "Have a question"
+    },
+    {
+      "name": "approval_question_send",
+      "value": "Ask"
+    },
+    {
+      "name": "approval_question_placeholder",
+      "value": "Ask without approving or denying…"
+    },
+    {
+      "name": "approval_question_pending_note",
+      "value": "The approval stays pending while the assistant answers."
+    },
+    {
+      "name": "approval_question_sent",
+      "value": "Question sent. The original approval is still pending."
+    },
+    {
+      "name": "approval_question_too_long",
+      "value": "Keep the question to 1,000 characters or fewer."
+    },
+    {
+      "name": "approval_question_failed",
+      "value": "Not delivered: {error}"
+    }
+  ]
+}

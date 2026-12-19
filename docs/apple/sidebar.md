@@ -87,15 +87,17 @@ On the web the top-level headings (Pages, Persona chats, Personal Agents, Agents
 fold-all button, its tallest control) and 44 px on a touch screen, and centres the controls beside the title in it, so
 they never set its height and the headings stand evenly apart, folded or not.
 
-## Pinned directions
+## Directions and pinned chats
 
-The directions (`assistant.leaders`) are the group headed **Pinned** (zh-Hans 常驻, ja 常駐; the catalog key
-is still `Directions`, the owner's renaming of 2026-11-11). A direction is usually its leader conversation; since #8236
+**Pinned directions** in older versions are now **Directions** (`assistant.leaders`). The separate **Pinned**
+section holds ordinary chats in the manager's order (#31269). It appears only when there are pins to show;
+they take no slots in Waiting for You or Recent. Pin and Unpin change neither supervision nor filings.
+
+A direction is usually its leader conversation; since #8236
 it can instead be an outside reporting direction with no Persona conversation. Both kinds stay in the hub's order under
 their own stable direction id. With the hub's direction tree (#4352,
 `GET /api/v1/assistant/directions/tree`, `AppModel.directionTree`) each row folds open; without it (an older hub, or
-before the tree is read) the rows are the plain rows they were, and with no leaders the sidebar has no
-Pinned group at all.
+before the tree is read) the rows are plain. No leaders means no Directions heading.
 
 - **Outside directions** keep the same name, "N need you" and running mark from the tree as a conversation-backed row.
   A complete `machine_id` + `session_id` target opens that existing Agent through `openTodoAgentChat`, never a made-up
@@ -159,9 +161,8 @@ Pinned group at all.
   the tree and the page again and offers no Undo (`DirectionFilings`). A switch of hub or assistant drops the moves
   out, their late answers and their toasts' Undo. A manager that answers the routes 404 or 405 without their codes
   hides that hub's entries until its next hello.
-- **Unpin** keeps what was filed: while the hub files sessions the confirmation adds "What you added to it stays." in a
-  string of its own (filings come back if the same chat is pinned again, `docs/assistant/unified-entry.md` "The
-  direction tree").
+- **Ending a direction** keeps its filings, whether or not the owner converts the chat to a pin. They reappear
+  if the chat becomes a direction again (`docs/assistant/unified-entry.md` "The direction tree").
 - **Code**: `AssistantSidebarDirections.swift` (`AssistantSidebarDirection`, the rows `DirectionTaskRow`,
   `DirectionAgentRow`, `DirectionFiledRows`), `DirectionPage.swift` (the page, `MoveToMenu`), `DirectionFilings.swift`;
   `AssistantSidebar.swift` only places them where the direction rows were and resolves conversation-backed versus outside

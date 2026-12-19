@@ -2,7 +2,6 @@ package assistant
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -13,31 +12,24 @@ const reportedBlockRecheck = time.Hour
 
 // taskRuntimeBlock is saved with the task runtime so a restart keeps its deadline.
 type taskRuntimeBlock struct {
-	Agent   SessionRef `json:"agent"`
-	Reason  string     `json:"reason"`
-	Target  string     `json:"target,omitempty"`
-	Since   time.Time  `json:"since"`
-	Due     time.Time  `json:"due,omitzero"`
-	Recheck bool       `json:"recheck,omitempty"` // unsupported target, subject to the default timeout
+	Agent    SessionRef `json:"agent"`
+	Reason   string     `json:"reason"`
+	Target   string     `json:"target,omitempty"`
+	Since    time.Time  `json:"since"`
+	Due      time.Time  `json:"due,omitzero"`
+	Closeout bool       `json:"closeout,omitempty"` // Since identifies the recovered native stop, not a tool report.
+	Recheck  bool       `json:"recheck,omitempty"`  // unsupported target, subject to the default timeout
 }
 
 func sameRuntimeBlock(a, b *taskRuntimeBlock) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return a.sameWait(*b) && a.Reason == b.Reason && a.Since.Equal(b.Since) && a.Due.Equal(b.Due)
+	return a.sameWait(*b) && a.Reason == b.Reason && a.Since.Equal(b.Since) && a.Due.Equal(b.Due) && a.Closeout == b.Closeout
 }
 
 func (b taskRuntimeBlock) sameWait(other taskRuntimeBlock) bool {
 	return b.Agent == other.Agent && b.Target == other.Target && b.Recheck == other.Recheck
-}
-
-func fillReportedWaitTime(w *assistantwire.TaskWaitState) {
-	if w != nil && w.Until.IsZero() && (w.WaitingOn == assistantwire.WaitDate || w.Target.Kind == assistantwire.WaitTargetTime) {
-		if at, err := time.Parse(time.RFC3339, strings.TrimSpace(w.Target.Ref)); err == nil {
-			w.Until = at.UTC()
-		}
-	}
 }
 
 func newTaskRuntimeBlock(t Todo, a SessionRef, w *assistantwire.TaskWaitState, pr, reason string, now time.Time) (*taskRuntimeBlock, bool) {
@@ -54,6 +46,10 @@ func newTaskRuntimeBlock(t Todo, a SessionRef, w *assistantwire.TaskWaitState, p
 		b.Due = time.Time{}
 		return b, true
 	}
+	if runtimeDeploymentWait(w) != nil {
+		b.Due = time.Time{}
+		return b, false // The existing serving-commit observer supplies the event.
+	}
 	ref, checksTab := runtimeWaitPR(w.Target.Ref)
 	if w.WaitingOn == assistantwire.WaitExternal && (runtimeWaitSource(t, w) != "" || sameReplyPR(pr, ref)) {
 		if !checksTab {
@@ -62,11 +58,42 @@ func newTaskRuntimeBlock(t Todo, a SessionRef, w *assistantwire.TaskWaitState, p
 		return b, false
 	}
 	b.Recheck = true
+	if w.WaitingOn == assistantwire.WaitExternal {
+		b.Due = now.Add(unobservedExternalWait).UTC()
+	}
 	return b, true // A named check or lock alone is still not a subscription.
 }
 
 func (t Todo) currentRuntimeBlock() *taskRuntimeBlock {
 	b := t.runtimeBlock
+	// Structured progress waits predate blocked-report receipts. Reconstruct the
+	// same stable deadline signal for their one current Agent, including after
+	// restart, without inventing a provider subscription or rewriting history.
+	if b == nil && t.Phase == assistantwire.TaskPhaseWaiting && t.WaitState != nil &&
+		t.WaitState.WaitingOn == assistantwire.WaitExternal && !t.runtimeAt.IsZero() {
+		var agent SessionRef
+		for _, a := range t.Agents {
+			if a.ReleasedAt != nil || a.DismissedAt != nil {
+				continue
+			}
+			linked := taskRepositoryAgentLinkedAt(t, a.MachineID, a.SessionID)
+			if linked.IsZero() || linked.After(t.runtimeAt) {
+				continue
+			}
+			if agent.SessionID != "" {
+				return nil
+			}
+			agent = SessionRef{MachineID: a.MachineID, SessionID: a.SessionID}
+		}
+		if agent.SessionID != "" {
+			b, _ = newTaskRuntimeBlock(t, agent, t.WaitState, "", t.WaitState.Reason, t.runtimeAt)
+			source := runtimeWaitSource(t, t.WaitState)
+			b.Recheck = !ciPRURL.MatchString(source) && githubIssueURL(source) == ""
+			if t.WaitState.Until.IsZero() && b.Recheck {
+				b.Due = t.runtimeAt.Add(unobservedExternalWait)
+			}
+		}
+	}
 	if b == nil || t.DoneAt != nil || t.runtimeObservedWait || t.ReopenedAt != nil && b.Since.Before(*t.ReopenedAt) {
 		return nil
 	}

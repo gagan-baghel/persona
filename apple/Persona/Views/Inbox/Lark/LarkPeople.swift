@@ -168,11 +168,13 @@ struct LarkProfileView: View {
                 }
                 if all.count > 5 {
                     Divider()
+                    // Show All N / Show Less, N all the fields (3.10.1 `.all`, #23900), in Feishu's blue.
                     Button { withAnimation(Theme.Motion.standard) { showAll.toggle() } } label: {
-                        Text(showAll ? String(localized: "Collapse") : String(localized: "Show More")).font(Theme.Font.secondary).foregroundStyle(LarkColor.blue).lineLimit(1)
+                        DisclosureLabel(kind: .all(all.count), open: showAll, tint: LarkColor.blue)
                             .scaledFrame(maxWidth: .infinity, minHeight: Theme.Size.tapTarget)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityValue(showAll ? String(localized: "Expanded") : String(localized: "Collapsed [Readiness Card ee6046]"))
                 }
             }
             .padding(.horizontal, Theme.Space.l)

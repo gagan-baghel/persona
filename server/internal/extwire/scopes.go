@@ -80,7 +80,7 @@ var RouteScopes = map[string]string{
 	"GET /api/v1/push/grading":                                   ScopeNotify, // read-only alias of the switch state; the PUT stays full credentials only
 	"GET /api/v1/push/stats/daily":                               ScopeNotify, // read-only: delivered/held counts per day, an extension sees its own manager only
 	"GET /api/v1/assistant":                                      ScopeAssistantAsk,
-	"GET /api/v1/assistant/capabilities":                         ScopeAssistantAsk,
+	"GET /api/v1/assistant/capabilities":                         ScopeAssistantAsk, // The legacy guest probe only.
 	"POST /api/v1/assistant/conversations":                       ScopeAssistantAsk,
 	"GET /api/v1/assistant/conversations/{id}/feed":              ScopeAssistantAsk,
 	"POST /api/v1/assistant/conversations/{id}/stop":             ScopeAssistantAsk, // /agent's /stop (#3308)

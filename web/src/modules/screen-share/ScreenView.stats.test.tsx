@@ -51,11 +51,15 @@ vi.mock("./probes", () => ({
 }));
 vi.mock("../../views/theme", () => ({}));
 vi.mock("./aes", () => ({ ensureSubtleAES: () => {} }));
-vi.mock("../../lib/api", async (actual) => ({
-  ...(await actual<typeof import("../../lib/api")>()),
-  api: async (path: string) =>
-    path === "/machines" ? { machines: [{ id: "macbook", name: "MacBook", online: true }] } : { enabled: true, screen_sharing: true, displays: [] },
-}));
+vi.mock("../../lib/api", async (actual) => {
+  const { mockUrlSignResponse } = await import("../../test/url-sign-fixture");
+  return {
+    ...(await actual<typeof import("../../lib/api")>()),
+    api: async (path: string, init?: { json?: unknown }) =>
+      path === "/auth/url-sign" ? mockUrlSignResponse(init)
+      : path === "/machines" ? { machines: [{ id: "macbook", name: "MacBook", online: true }] } : { enabled: true, screen_sharing: true, displays: [] },
+  };
+});
 import { ScreenView } from "./ScreenView";
 import { statsShown } from "./video";
 
@@ -119,7 +123,8 @@ describe("connection stats on the live screen", () => {
     await open();
     const channel = rfbs.at(-1)!.channel as FakeSocket;
     expect(channel).toBeInstanceOf(FakeSocket);
-    expect(channel.url).toMatch(/\/api\/v1\/machines\/macbook\/ports\/5900\/connect\?token=tok$/);
+    expect(channel.url).toMatch(/\/api\/v1\/machines\/macbook\/ports\/5900\/connect\?sig=v1\.test$/);
+    expect(channel.url).not.toContain("token=");
   });
 
   it("offers the toggle once live, off by default; on, the panel shows and the choice is kept per Mac", async () => {

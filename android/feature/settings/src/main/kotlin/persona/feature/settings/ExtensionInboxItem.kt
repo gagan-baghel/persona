@@ -85,7 +85,9 @@ fun rememberInboxItemBody(slots: ExtensionSlots?, route: InboxItemUiRoute, revis
     val res = androidx.compose.ui.platform.LocalResources.current
     val scope = rememberCoroutineScope()
     val source by rememberUpdatedState(onSource)
-    val handle = rememberExtensionView(model, appLink = { url -> ExtensionViewText.inboxSource(url)?.let { source(it); true } ?: false })
+    val handle = rememberExtensionView(model, appLink = { url -> ExtensionViewText.inboxSource(url)?.let { source(it); true } ?: false },
+        onPush = extensionPush(shared as? persona.core.contracts.api.ExtensionManagement,
+            { ExtensionViewText.pushed(route.extensionId, route.uiId, state.view?.title.orEmpty(), 0, it, manager) }, {}))
     // The item changed (a new message): a reply being typed in its page stays. The first draw has nothing typed yet.
     LaunchedEffect(model, revision) { model.load(keepTyped = true) }
     KeepFresh(model)

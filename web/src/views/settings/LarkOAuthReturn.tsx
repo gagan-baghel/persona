@@ -23,8 +23,6 @@ export function handOver(state: string, code: string, manager?: string): Promise
   if (!p) {
     p = finishSyncOAuth(state, code, manager);
     handed.set(state, p);
-    // a failure may be tried again from the start (a new authorization), not by reusing this one
-    p.catch(() => handed.delete(state));
   }
   return p;
 }
@@ -54,8 +52,12 @@ export function LarkOAuthReturn({ onToggleSidebar }: { onToggleSidebar: () => vo
     return () => void (live = false);
   }, [query, back.manager]);
 
+  const goBack = async () => {
+    const { larkSettingsBackHref } = await import("./integrations/compat/legacy-routes");
+    navigate(larkSettingsBackHref(back.back), true);
+  };
   const toSettings = (
-    <Button tone={outcome.state === "done" ? "accent" : "secondary"} icon="gear" onClick={() => navigate(back.back, true)}>
+    <Button tone={outcome.state === "done" ? "accent" : "secondary"} icon="gear" onClick={goBack}>
       {t("settings-larksync.return_back")}
     </Button>
   );

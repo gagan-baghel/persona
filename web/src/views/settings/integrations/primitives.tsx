@@ -5,6 +5,9 @@ import { t } from "../../../i18n";
 import { Button, Collapse, cx, Pill, Spinner } from "../../../ui/atoms";
 import { Icon, type IconName } from "../../../ui/icons";
 import { OwnerMark } from "../OwnerMark";
+import { Group } from "../SettingsParts";
+
+export const INSET_BANNER_CLASS = "flex flex-wrap items-center rounded-card bg-inset px-4 py-2.5 shadow-hairline";
 
 export type DisclosureTone = "default" | "caution" | "danger" | "positive";
 
@@ -60,42 +63,44 @@ export function IntegrationHero({
   actionTone = "neutral",
 }: IntegrationHeroProps) {
   return (
-    <section data-integration-hero className="mb-6 overflow-hidden rounded-card bg-surface shadow-card">
-      <div className="flex items-center gap-3 px-4 py-3.5">
-        {mark}
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-2">
-            {title && <h1 className="truncate text-card-title font-semibold text-ink">{title}</h1>}
-            {badge && <Pill>{badge}</Pill>}
+    <div data-integration-hero>
+      <Group>
+        <div className="flex items-center gap-3 px-4 py-3.5">
+          {mark}
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 items-center gap-2">
+              {title && <h1 className="truncate text-card-title font-semibold text-ink">{title}</h1>}
+              {badge && <Pill>{badge}</Pill>}
+            </div>
+            {status && (
+              <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-label text-ink-3">
+                {status}
+              </div>
+            )}
           </div>
-          {status && (
-            <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-label text-ink-3">
-              {status}
+          {(loading || control || actions) && (
+            <div className="flex shrink-0 items-center gap-1.5">
+              {loading && <Spinner />}
+              {control && <div data-integration-hero-control>{control}</div>}
+              {actions && <div data-integration-hero-header-actions className="flex shrink-0 items-center gap-1">{actions}</div>}
             </div>
           )}
         </div>
-        {(loading || control || actions) && (
-          <div className="flex shrink-0 items-center gap-1.5">
-            {loading && <Spinner />}
-            {control && <div data-integration-hero-control>{control}</div>}
-            {actions && <div data-integration-hero-header-actions className="flex shrink-0 items-center gap-1">{actions}</div>}
+        {body && (
+          <div className="flex flex-col gap-1.5 px-4 py-3">
+            {body}
           </div>
         )}
-      </div>
-      {body && (
-        <div className="flex flex-col gap-1.5 border-t border-line px-4 py-3">
-          {body}
-        </div>
-      )}
-      {actionStrip && (
-        <div
-          data-integration-hero-actions
-          className={cx("flex flex-col gap-2 border-t border-line px-4 py-2.5", HERO_ACTION_TONE[actionTone])}
-        >
-          {actionStrip}
-        </div>
-      )}
-    </section>
+        {actionStrip && (
+          <div
+            data-integration-hero-actions
+            className={cx("flex flex-col gap-2 px-4 py-2.5", HERO_ACTION_TONE[actionTone])}
+          >
+            {actionStrip}
+          </div>
+        )}
+      </Group>
+    </div>
   );
 }
 
@@ -227,14 +232,11 @@ export function DangerZone({
   children: ReactNode;
 }) {
   return (
-    <section data-integration-danger className="mb-6">
+    <section data-integration-danger>
       <div className="mb-1.5 flex items-end gap-2 px-1">
         <h3 className="flex-1 text-label font-medium text-red">{title ?? t("settings-extensions.danger_title")}</h3>
       </div>
-      <div className="divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card">
-        {children}
-      </div>
-      {footer && <p className="mt-1.5 px-1 text-submeta leading-relaxed text-ink-3">{footer}</p>}
+      <Group footer={footer}>{children}</Group>
     </section>
   );
 }
@@ -254,7 +256,7 @@ export function CrossAssistantBanner({
   return (
     <div
       data-integration-cross-assistant={manager}
-      className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-card bg-inset px-4 py-2.5 shadow-hairline"
+      className={cx("mb-3 justify-between gap-2", INSET_BANNER_CLASS)}
     >
       <OwnerMark manager={manager} />
       {onSwitchAssistant && ownerName && (
@@ -283,7 +285,7 @@ export function ReadOnlyBanner({
   return (
     <div
       data-integration-readonly-banner
-      className="mb-6 flex flex-wrap items-center gap-2.5 rounded-card bg-inset px-4 py-2.5 shadow-hairline"
+      className={cx("mb-6 gap-2.5", INSET_BANNER_CLASS)}
     >
       <Icon name="info" size={14} className="shrink-0 text-ink-3" />
       <div className="min-w-0 flex-1 text-label leading-relaxed text-ink-2">{reason}</div>

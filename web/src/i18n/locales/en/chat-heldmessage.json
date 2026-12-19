@@ -1,0 +1,16 @@
+{
+  "kicker": "Waiting for your review",
+  "title": "{from} sent a message, and the Claude on the computer held it",
+  "title_unknown": "The Claude on the computer held a message",
+  "from": "From",
+  "why_no_mode": "This session runs without permission prompts, and {from} didn't say what permissions it has, so you look first.",
+  "why_no_mode_unknown": "This session runs without permission prompts, and the sender didn't say what permissions it has, so you look first.",
+  "why_mismatch": "{from} runs with other permissions than this session, so you look first.",
+  "why_mismatch_unknown": "The sender runs with other permissions than this session, so you look first.",
+  "why_setting": "This session's settings hold messages from other sessions until you look.",
+  "message": "Message",
+  "deliver": "Deliver",
+  "deny": "Don't deliver",
+  "computer": "Handle on the computer",
+  "no_keys": "Persona can't press this dialog's keys from here: deliver or deny it on the computer."
+}

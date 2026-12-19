@@ -1,18 +1,25 @@
 // The live screen of a Mac (docs/extensions/computer-use.md "Live view"): macOS's Screen Sharing on its 127.0.0.1:5900, through the
 // hub's port relay, drawn by noVNC. View only until "Take control"; Screen Sharing asks for the Mac account's name and password
 // (Apple's ARD sign-in), which go to the Mac only and are not kept. The app shows this page in its web view.
+// A Linux computer's own desktop (#18142, "Linux desktops") opens here too: its VNC server on the port its node reported
+// (lib/desktop.ts desktopVNCPort; configurable there, 5900 by default), through the same relay and sign-in. It has no
+// displays menu and no video channel; a server that asks only for a password (VNC Authentication) gets no account field.
 import { BASE } from "../../lib/base";
 import RFB from "@novnc/novnc";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, errorText, pastHub } from "../../lib/api";
+import { signSocketURL } from "../../lib/url-sign";
 import { cx, Spinner } from "../../ui/atoms";
 import { t } from "../../i18n";
 import "../../views/theme"; // follows the system's light / dark while open (index.html picked the first one)
 import { ensureSubtleAES } from "./aes";
 import { guardScreenCursor, releaseNoVNCCapture } from "./cursor";
 import { displayChoice, framing, keepPointerIn, layoutDisplays, machineDisplays, setDisplayChoice, type MachineDisplay, type Rect, type Size } from "./displays";
+import { DEFAULT_VNC_PORT, desktopEntry, desktopVNCPort, type MachineDesktop } from "../../lib/desktop";
 import { accountOf, keepLabel, keysymsOf, screenSocket, toApp, type ScreenTarget } from "./screen";
 import { newPair } from "./pair";
+import { browserClipboard, clipboardSync, pasteCatcher, type ClipboardSync } from "./clipboard";
+import { screenTabTitle } from "./title";
 import { pictureChoice, qualityChoice, setPictureChoice, setQualityChoice, setStatsShown, statsShown, videoOffered, webTiers, type ScreenPicture, type ScreenQuality } from "./video";
 import type { Want } from "./video-link";
 import { budgetOf, chooseMobileData, currentMobileData, markMobileDataAsked, onMobileData, readNetwork, shouldAskMobileData, watchNetwork, type MobileData } from "./data-use";
@@ -30,12 +37,13 @@ type Phase =
   | { kind: "connecting" }
   | { kind: "signin"; failed?: string }
   | { kind: "live" }
-  | { kind: "closed"; why: string };
+  /** `lost`: the connection dropped (not closed on purpose, not refused): the side panel's workspace tries it again. */
+  | { kind: "closed"; why: string; lost?: boolean };
 
 type Computer = { enabled?: boolean; screen_sharing?: boolean; displays?: unknown; screen_video?: { permission?: string; asked?: boolean } | unknown };
 /** A sign-in sent to the Mac: typed (and to keep or not), or the one the app kept (saved). */
 type Credentials = { account: string; password: string; remember: boolean; saved: boolean };
-type MachineRow = { id: string; name: string; home?: string; online: boolean };
+type MachineRow = { id: string; name: string; home?: string; online: boolean; desktop?: MachineDesktop };
 
 export function ScreenView({ target }: { target: ScreenTarget }) {
   const [phase, setPhase] = useState<Phase>({ kind: "checking" });
@@ -57,6 +65,13 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
   // Set once the hub says there is a screen to connect to: the connection lives from then on, whatever the page
   // shows (asking to sign in is part of it), until "Reconnect" or the page goes.
   const [go, setGo] = useState(false);
+  // A Linux desktop (#18142) rather than a Mac: the port its VNC greeted on, and whether its sign-in asks for an account
+  // (noVNC's credentialsrequired says: VNC Authentication wants a password only).
+  const [desktop, setDesktop] = useState(false);
+  const desktopRef = useRef(false);
+  desktopRef.current = desktop;
+  const port = useRef(DEFAULT_VNC_PORT);
+  const [asksAccount, setAsksAccount] = useState(true);
   const screen = useRef<HTMLDivElement>(null);
   const rfb = useRef<RFB | null>(null);
   // One display of a multi-display Mac (#5685): its arrangement as the node read it, the framebuffer's size as noVNC
@@ -87,10 +102,16 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
   // and the RFB WebSocket the page handed it, while it is shown.
   const [statsOn, setStatsOn] = useState(() => statsShown(target.mid));
   const [link, setLink] = useState<{ rfb: RFB; socket: WebSocket } | null>(null);
+  // The clipboard both ways while in control (#34991, ./clipboard).
+  const clipSync = useRef<ClipboardSync | null>(null);
 
   // What the hub says first: why there would be nothing to connect to.
   useEffect(() => {
     let gone = false;
+    // Another computer: nothing of the last one's desktop or port carries over before its own check answers.
+    setGo(false);
+    setDesktop(false);
+    port.current = DEFAULT_VNC_PORT;
     (async () => {
       if (!target.token) return setPhase({ kind: "blocked", why: t("screen-share-screenview.sign_in_first") });
       try {
@@ -101,6 +122,17 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
           setAccount((a) => a || accountOf(m.home));
         }
         if (m && !m.online) throw new Error(t("screen-share-screenview.offline", { name: m.name }));
+        if (m?.desktop) {
+          // The hub reports `desktop` only for a Linux computer while the live screen is on: ask its node again now.
+          const d = await linuxDesktop(target);
+          if (!gone) {
+            port.current = desktopVNCPort(d);
+            setDesktop(true);
+            setPhase({ kind: "connecting" });
+            setGo(true);
+          }
+          return;
+        }
         const on = await sharing(target);
         if (!gone) {
           setDisplays(machineDisplays(on.displays));
@@ -126,115 +158,179 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
   useEffect(() => {
     if (!go || !screen.current) return;
     ensureSubtleAES(); // an http page has no crypto.subtle, and the ARD sign-in needs AES
+    const ac = new AbortController();
+    let gone = false;
+    let teardown: (() => void) | undefined;
     // The page opens the RFB WebSocket and hands it to noVNC (its constructor takes a channel), so the connection stats
     // can count what it carries; it is the socket noVNC would open itself, the same URL with no subprotocols. noVNC
     // closes it when it disconnects.
     // A Mac that offers video gets a pair on its RFB connection: the video channel binds to this one once it signs in.
-    const pair = hasVideoRef.current ? newPair() : undefined;
-    const socket = new WebSocket(screenSocket(window.location, target.mid, target.token) + (pair ? `&pair=${pair}` : ""));
-    let r: RFB;
-    try {
-      r = new RFB(screen.current, socket, { shared: true });
-    } catch (e) {
-      socket.close();
-      throw e;
-    }
-    r.viewOnly = true;
-    r.scaleViewport = true;
-    r.resizeSession = false;
-    r.background = "transparent";
-    r.showDotCursor = true;
-    // noVNC sizes its canvas to the framebuffer (and again when the Mac's displays change); nothing else says the size.
-    const canvas = screen.current.querySelector("canvas");
-    const stopCursor = canvas ? guardScreenCursor(canvas) : () => {};
-    const onWindowBlur = () => releaseNoVNCCapture();
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") releaseNoVNCCapture();
-    };
-    window.addEventListener("blur", onWindowBlur);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    const sized = new MutationObserver(() => {
-      const w = canvas?.width ?? 0, h = canvas?.height ?? 0;
-      if (w > 0 && h > 0) setFb((f) => (f?.w === w && f.h === h ? f : { w, h }));
-    });
-    if (canvas) sized.observe(canvas, { attributes: true, attributeFilter: ["width", "height"] });
-    waiting.current = false;
-    sent.current = null;
-    let askedApp = false;
-    let appSilent: ReturnType<typeof setTimeout> | undefined;
-    const send = (c: Credentials) => {
-      waiting.current = false;
-      sent.current = c;
-      r.sendCredentials({ username: c.account, password: c.password });
-      setPhase({ kind: "connecting" });
-    };
-    const showForm = () => setPhase((p) => (p.kind === "signin" ? p : { kind: "signin" }));
-    answer.current = (c) => {
-      clearTimeout(appSilent);
-      if (waiting.current) send(c);
-    };
-    r.addEventListener("connect", () => {
-      setPhase({ kind: "live" });
-      if (pair) setLivePair(pair);
-      // One-tap unlock (#1507 a-2): in, so the app hands over the kept password for the lock screen (personaScreen.unlock).
-      if (target.unlock && !unlockAsked.current) {
-        unlockAsked.current = true;
-        toApp({ credentials: "unlock" });
+    const pair = hasVideoRef.current && !desktopRef.current ? newPair() : undefined;
+    // A Linux desktop's sign-in goes only to that computer and is never kept (desktop_signin_hint, #18142): no keychain.
+    const keep = canKeep && !desktopRef.current;
+    const rawURL = screenSocket(window.location, target.mid, port.current, pair);
+    void (async () => {
+      let signedURL = "";
+      try {
+        signedURL = await signSocketURL(rawURL, { signal: ac.signal, token: target.token });
+      } catch (e) {
+        if (!gone && !ac.signal.aborted) {
+          setPhase({ kind: "closed", why: errorText(e) });
+        }
+        return;
       }
-      const c = sent.current;
-      sent.current = null;
-      // What worked goes to the app's keychain when "Remember" was on; off, what it kept goes.
-      if (c && canKeep && !c.saved) toApp(c.remember ? { credentials: "worked", account: c.account, password: c.password } : { credentials: "forget" });
-    });
-    r.addEventListener("credentialsrequired", () => {
-      waiting.current = true;
-      const q = queued.current;
-      queued.current = null;
-      if (q) return send(q);
-      if (canKeep && !askedApp) {
-        // The app answers with what it kept (personaScreen.signIn), or null for the form; the form if it says nothing.
-        askedApp = true;
-        appSilent = setTimeout(showForm, 1500);
-        return toApp({ credentials: "wanted" });
+      if (gone || !screen.current) return;
+      if (!signedURL) {
+        setPhase({ kind: "closed", lost: true, why: desktopRef.current ? t("screen-share-screenview.desktop_connection_lost") : t("screen-share-screenview.connection_lost") });
+        return;
       }
-      showForm();
-    });
-    r.addEventListener("securityfailure", (e) => {
-      const reason = (e as CustomEvent<{ reason?: string }>).detail?.reason;
-      const kept = sent.current?.saved ? sent.current : null;
-      sent.current = null;
-      if (kept) setAccount(kept.account);
-      setPhase({
-        kind: "signin",
-        failed: kept ? t("screen-share-screenview.kept_password_wrong") : reason ? t("screen-share-screenview.sign_in_failed", { reason }) : t("screen-share-screenview.wrong_credentials"),
+      const socket = new WebSocket(signedURL);
+      let r: RFB;
+      try {
+        r = new RFB(screen.current, socket, { shared: true });
+      } catch (e) {
+        socket.close();
+        throw e;
+      }
+      r.viewOnly = true;
+      r.scaleViewport = true;
+      r.resizeSession = false;
+      r.background = "transparent";
+      r.showDotCursor = true;
+      // noVNC sizes its canvas to the framebuffer (and again when the Mac's displays change); nothing else says the size.
+      const canvas = screen.current.querySelector("canvas");
+      const stopCursor = canvas ? guardScreenCursor(canvas) : () => {};
+      const onWindowBlur = () => releaseNoVNCCapture();
+      const onVisibilityChange = () => {
+        if (document.visibilityState === "hidden") releaseNoVNCCapture();
+      };
+      window.addEventListener("blur", onWindowBlur);
+      document.addEventListener("visibilitychange", onVisibilityChange);
+      const sync = clipboardSync({
+        rfb: r,
+        local: browserClipboard(),
+        inControl: () => controlRef.current,
+        catchPaste: pasteCatcher(document, () => r.focus()),
       });
-    });
-    r.addEventListener("disconnect", (e) => {
-      releaseNoVNCCapture();
-      const clean = (e as CustomEvent<{ clean: boolean }>).detail?.clean;
-      setPhase((p) => (p.kind === "signin" && p.failed ? p : { kind: "closed", why: clean ? t("screen-share-screenview.disconnected") : t("screen-share-screenview.connection_lost") }));
-    });
-    rfb.current = r;
-    setLink({ rfb: r, socket });
+      clipSync.current = sync;
+      // Ctrl/Cmd+V on the screen: kept from noVNC (which would cancel the browser's paste), so the local clipboard is
+      // on the remote before V is pressed there.
+      const holder = screen.current;
+      const onKey = (e: KeyboardEvent) => {
+        sync.gesture();
+        const how = sync.key(e);
+        if (!how) return;
+        if (how === "taken") e.preventDefault();
+        e.stopPropagation();
+      };
+      holder.addEventListener("keydown", onKey, true);
+      const onPointer = () => sync.gesture();
+      holder.addEventListener("pointerdown", onPointer, true);
+      const onWindowFocus = () => void sync.pull();
+      window.addEventListener("focus", onWindowFocus);
+      const sized = new MutationObserver(() => {
+        const w = canvas?.width ?? 0, h = canvas?.height ?? 0;
+        if (w > 0 && h > 0) setFb((f) => (f?.w === w && f.h === h ? f : { w, h }));
+      });
+      if (canvas) sized.observe(canvas, { attributes: true, attributeFilter: ["width", "height"] });
+      waiting.current = false;
+      sent.current = null;
+      let askedApp = false;
+      let appSilent: ReturnType<typeof setTimeout> | undefined;
+      const send = (c: Credentials) => {
+        waiting.current = false;
+        sent.current = c;
+        r.sendCredentials({ username: c.account, password: c.password });
+        setPhase({ kind: "connecting" });
+      };
+      const showForm = () => setPhase((p) => (p.kind === "signin" ? p : { kind: "signin" }));
+      answer.current = (c) => {
+        clearTimeout(appSilent);
+        if (waiting.current) send(c);
+      };
+      r.addEventListener("connect", () => {
+        setPhase({ kind: "live" });
+        if (pair) setLivePair(pair);
+        // One-tap unlock (#1507 a-2): in, so the app hands over the kept password for the lock screen (personaScreen.unlock).
+        if (target.unlock && !unlockAsked.current) {
+          unlockAsked.current = true;
+          toApp({ credentials: "unlock" });
+        }
+        const c = sent.current;
+        sent.current = null;
+        // What worked goes to the app's keychain when "Remember" was on; off, what it kept goes.
+        if (c && keep && !c.saved) toApp(c.remember ? { credentials: "worked", account: c.account, password: c.password } : { credentials: "forget" });
+      });
+      r.addEventListener("credentialsrequired", (e) => {
+        waiting.current = true;
+        const types = (e as CustomEvent<{ types?: string[] }>).detail?.types;
+        setAsksAccount(!types || types.includes("username"));
+        const q = queued.current;
+        queued.current = null;
+        if (q) return send(q);
+        if (keep && !askedApp) {
+          // The app answers with what it kept (personaScreen.signIn), or null for the form; the form if it says nothing.
+          askedApp = true;
+          appSilent = setTimeout(showForm, 1500);
+          return toApp({ credentials: "wanted" });
+        }
+        showForm();
+      });
+      r.addEventListener("securityfailure", (e) => {
+        const reason = (e as CustomEvent<{ reason?: string }>).detail?.reason;
+        const kept = sent.current?.saved ? sent.current : null;
+        sent.current = null;
+        if (kept) setAccount(kept.account);
+        setPhase({
+          kind: "signin",
+          failed: kept ? t("screen-share-screenview.kept_password_wrong") : reason ? t("screen-share-screenview.sign_in_failed", { reason }) : t("screen-share-screenview.wrong_credentials"),
+        });
+      });
+      r.addEventListener("disconnect", (e) => {
+        releaseNoVNCCapture();
+        const clean = (e as CustomEvent<{ clean: boolean }>).detail?.clean;
+        setPhase((p) => (p.kind === "signin" && p.failed ? p : { kind: "closed", lost: !clean, why: clean ? t("screen-share-screenview.disconnected") : desktopRef.current ? t("screen-share-screenview.desktop_connection_lost") : t("screen-share-screenview.connection_lost") }));
+      });
+      rfb.current = r;
+      setLink({ rfb: r, socket });
+      teardown = () => {
+        window.removeEventListener("blur", onWindowBlur);
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+        window.removeEventListener("focus", onWindowFocus);
+        holder.removeEventListener("keydown", onKey, true);
+        holder.removeEventListener("pointerdown", onPointer, true);
+        sync.stop();
+        clipSync.current = null;
+        stopCursor();
+        releaseNoVNCCapture();
+        sized.disconnect();
+        clearTimeout(appSilent);
+        answer.current = null;
+        rfb.current = null;
+        setLink(null);
+        setLivePair(null);
+        r.disconnect();
+      };
+    })();
     return () => {
-      window.removeEventListener("blur", onWindowBlur);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      stopCursor();
-      releaseNoVNCCapture();
-      sized.disconnect();
-      clearTimeout(appSilent);
-      answer.current = null;
-      rfb.current = null;
-      setLink(null);
-      setLivePair(null);
-      r.disconnect();
+      gone = true;
+      ac.abort();
+      teardown?.();
     };
   }, [go, attempt, target, canKeep]);
 
   useEffect(() => {
     if (rfb.current) rfb.current.viewOnly = !control;
     if (!control) releaseNoVNCCapture();
+    else if (phase.kind === "live") void clipSync.current?.pull(); // taking control brings this clipboard along, where reading needs no prompt
   }, [control, phase.kind]);
+
+  // The local browser's tab says which computer and what this page is (#34991): several screens open at once, or beside
+  // the app's own tabs, are told apart. Not in the app or a chat's side panel, which name the computer themselves.
+  useEffect(() => {
+    if (target.embedded || target.panel) return;
+    document.title = screenTabTitle(name, phase.kind, video?.showing ? "video" : "vnc");
+  }, [target.embedded, target.panel, name, phase.kind, video?.showing]);
 
   // The room for the picture: the page below its bar.
   useLayoutEffect(() => {
@@ -256,6 +352,7 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
   // its list is the Mac's as the choice is made.
   const asked = useRef(0);
   const reask = useCallback(() => {
+    if (desktopRef.current) return; // a Linux desktop has no arrangement to read
     const n = ++asked.current;
     sharing(target).then(
       (on) => n === asked.current && setDisplays(machineDisplays(on.displays)),
@@ -429,6 +526,22 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
           r.viewOnly = !controlRef.current;
         }, 800);
       },
+      // Keys from an app whose own keyboard cannot reach the page (the headset's Type bar and chord buttons, #21529):
+      // keysyms only, and only while the user has taken control. An older page lacks these, which tells the app so.
+      focus: () => rfb.current?.focus(),
+      sendKeys: (keysyms: number[]) => {
+        const r = rfb.current;
+        if (!r || !controlRef.current) return;
+        for (const k of keysyms) r.sendKey(k, null);
+      },
+      // A chord: the modifiers down in order, the key, then the modifiers up in reverse order.
+      pressKey: (keysym: number, modifiers: number[]) => {
+        const r = rfb.current;
+        if (!r || !controlRef.current) return;
+        for (const m of modifiers) r.sendKey(m, null, true);
+        r.sendKey(keysym, null);
+        for (const m of [...modifiers].reverse()) r.sendKey(m, null, false);
+      },
       // The app's answer to { credentials: "wanted" }: the Mac's sign-in it kept, or null (the form).
       signIn: (kept: { account?: string; password?: string } | null) => {
         if (kept?.account && kept.password) {
@@ -445,7 +558,7 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
   const signIn = useCallback(
     (e: React.FormEvent) => {
       e.preventDefault();
-      const c: Credentials = { account: account.trim(), password, remember: canKeep && remember, saved: false };
+      const c: Credentials = { account: asksAccount ? account.trim() : "", password, remember: canKeep && !desktop && remember, saved: false };
       setPassword("");
       setPhase({ kind: "connecting" });
       if (rfb.current && waiting.current) {
@@ -458,7 +571,7 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
       queued.current = c;
       setAttempt((n) => n + 1);
     },
-    [account, password, canKeep, remember],
+    [account, asksAccount, password, canKeep, desktop, remember],
   );
 
   const reconnect = () => {
@@ -466,19 +579,48 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
     setPhase({ kind: "connecting" });
   };
 
+  // Under the side panel's workspace tabs (#30419, target.retry): a dropped connection is tried again by itself after 1,
+  // 2, 4, 8, then every 15 seconds (the terminal's back-off, lib/terminal.ts backoff), counted down where it says so; the
+  // count starts over once the screen is live. Reconnect still tries at once.
+  const [retryIn, setRetryIn] = useState(0);
+  const drops = useRef(0);
+  useEffect(() => {
+    if (phase.kind === "live") drops.current = 0;
+    if (!target.retry || phase.kind !== "closed" || !phase.lost) return;
+    drops.current += 1;
+    let left = Math.min(15, 2 ** (drops.current - 1));
+    setRetryIn(left);
+    const tick = setInterval(() => {
+      left -= 1;
+      if (left > 0) return setRetryIn(left);
+      clearInterval(tick);
+      setRetryIn(0);
+      setAttempt((n) => n + 1);
+      setPhase({ kind: "connecting" });
+    }, 1000);
+    return () => {
+      clearInterval(tick);
+      setRetryIn(0);
+    };
+  }, [phase, target.retry]);
+
   const live = phase.kind === "live";
   return (
-    <div className={cx("flex h-dvh flex-col text-ink", target.embedded ? "bg-transparent" : "bg-canvas")}>
+    // data-screen-phase: what the side panel around a #panel=1 page reads (views/machines/ScreenPanel.tsx shows the last
+    // picture until this says live)
+    <div data-screen-phase={phase.kind} className={cx("flex h-dvh flex-col text-ink", target.embedded ? "bg-transparent" : "bg-canvas")}>
       {!target.embedded && (
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-3">
-        {!target.embedded && (
+        {/* in a chat's side panel the panel's header names the computer and closes it: the state alone here */}
+        {!target.embedded && !target.panel && (
           <a href={`${BASE}/machines/${encodeURIComponent(target.mid)}`} className="whitespace-nowrap rounded-control px-2 py-1 text-[12.5px] text-ink-2 hover:bg-hover hover:text-ink">
             {t("screen-share-screenview.back")}
           </a>
         )}
         <p className="min-w-0 flex-1 truncate text-[13px] font-medium">
-          {t("screen-share-screenview.title", { name })}
-          <span className="ml-2 text-[11.5px] font-normal text-ink-3">{live ? (control ? t("screen-share-screenview.in_control") : t("screen-share-screenview.view_only")) : phaseLabel(phase)}</span>
+          {!target.panel && t("screen-share-screenview.title", { name })}
+          {/* live in a panel, the View only / Take control switch beside says the mode: no word for it twice */}
+          {!(target.panel && live) && <span className={cx("text-[11.5px] font-normal text-ink-3", !target.panel && "ml-2")}>{live ? (control ? t("screen-share-screenview.in_control") : t("screen-share-screenview.view_only")) : phaseLabel(phase)}</span>}
         </p>
         {offering && DisplayMenu && <DisplayMenu offered={offered} shown={shown?.id ?? null} onChoose={choose} onOpen={reask} />}
         {live && !target.embedded && playable && ScreenMenu && (
@@ -559,9 +701,11 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
             {phase.kind === "signin" ? (
               <form onSubmit={signIn} className="flex w-full max-w-[340px] flex-col gap-3 rounded-card bg-surface p-5 shadow-card">
                 <div>
-                  <p className="text-[14px] font-medium">{t("screen-share-screenview.signin_title")}</p>
+                  <p className="text-[14px] font-medium">{desktop ? t("screen-share-screenview.desktop_signin_title") : t("screen-share-screenview.signin_title")}</p>
                   <p className="mt-1 text-[12.5px] text-ink-2">
-                    {canKeep && remember ? t("screen-share-screenview.signin_hint_kept", { name }) : t("screen-share-screenview.signin_hint", { name })}
+                    {desktop
+                      ? t("screen-share-screenview.desktop_signin_hint", { name })
+                      : canKeep && remember ? t("screen-share-screenview.signin_hint_kept", { name }) : t("screen-share-screenview.signin_hint", { name })}
                   </p>
                 </div>
                 {phase.failed && (
@@ -569,15 +713,17 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
                     {phase.failed}
                   </p>
                 )}
-                <input
-                  value={account}
-                  onChange={(e) => setAccount(e.target.value)}
-                  placeholder={t("screen-share-screenview.account")}
-                  aria-label={t("screen-share-screenview.account")}
-                  autoComplete="username"
-                  autoCapitalize="none"
-                  className="h-9 rounded-control bg-field px-3 text-[13px] outline-none focus:ring-2 focus:ring-accent/40"
-                />
+                {asksAccount && (
+                  <input
+                    value={account}
+                    onChange={(e) => setAccount(e.target.value)}
+                    placeholder={t("screen-share-screenview.account")}
+                    aria-label={t("screen-share-screenview.account")}
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    className="h-9 rounded-control bg-field px-3 text-[13px] outline-none focus:ring-2 focus:ring-accent/40"
+                  />
+                )}
                 <input
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -587,7 +733,7 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
                   autoComplete="current-password"
                   className="h-9 rounded-control bg-field px-3 text-[13px] outline-none focus:ring-2 focus:ring-accent/40"
                 />
-                {canKeep && (
+                {canKeep && !desktop && (
                   <label className="flex items-center gap-2 whitespace-nowrap text-[12.5px] text-ink-2">
                     <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} className="size-3.5 shrink-0 accent-[var(--accent)]" />
                     {keepLabel(target.keep)}
@@ -595,7 +741,7 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
                 )}
                 <button
                   type="submit"
-                  disabled={!account.trim() || !password}
+                  disabled={(asksAccount && !account.trim()) || !password}
                   className="h-9 whitespace-nowrap rounded-control bg-accent text-[13px] font-medium text-white disabled:opacity-45"
                 >
                   {t("screen-share-screenview.connect")}
@@ -605,6 +751,7 @@ export function ScreenView({ target }: { target: ScreenTarget }) {
               <div className="flex max-w-[360px] flex-col items-center gap-3 text-center">
                 {(phase.kind === "checking" || phase.kind === "connecting") && <Spinner size={18} />}
                 <p className="text-[13px] text-ink-2">{phaseText(phase, name)}</p>
+                {phase.kind === "closed" && retryIn > 0 && <p className="text-meta text-ink-3" data-screen-retry={retryIn}>{t("lib-connection.retry_in", { count: retryIn })}</p>}
                 {phase.kind === "closed" && (
                   <button type="button" onClick={reconnect} className="h-8 whitespace-nowrap rounded-control bg-surface px-3 text-[12.5px] font-medium shadow-btn hover:bg-hover">
                     {t("screen-share-screenview.reconnect")}
@@ -638,6 +785,27 @@ async function sharing(target: ScreenTarget): Promise<Computer> {
   if (!on) throw new Error(t("screen-share-screenview.extension_off"));
   if (!on.screen_sharing) throw new Error(t("screen-share-screenview.sharing_off"));
   return on;
+}
+
+/** A Linux computer's desktop as its node reads it now (GET …/desktop, #18142): the port to connect to, or why there
+ *  is nothing to connect to, with the machine page's rules (lib/desktop.ts desktopEntry). */
+async function linuxDesktop(target: ScreenTarget): Promise<MachineDesktop> {
+  let d: MachineDesktop;
+  try {
+    // the hub asks the node for up to 30 s (extmgr/desktop.go)
+    d = await api<MachineDesktop>(`/machines/${encodeURIComponent(target.mid)}/desktop`, { token: target.token, timeout: pastHub(30_000) });
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) throw new Error(t("screen-share-screenview.desktop_off"));
+    throw e;
+  }
+  switch (desktopEntry({ online: true, desktop: d }, true)) {
+    case "vnc":
+      return d;
+    case "unsupported":
+      throw new Error(t("screen-share-screenview.desktop_unsupported"));
+    default:
+      throw new Error(t("screen-share-screenview.desktop_no_server"));
+  }
 }
 
 const place = (r: Rect) => ({ left: r.x, top: r.y, width: r.w, height: r.h });

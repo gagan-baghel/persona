@@ -1,12 +1,12 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"reflect"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -16,50 +16,9 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-type todoReadScopeStore struct {
-	*repositorystore.Store
-	mu       sync.Mutex
-	full     int
-	displays [][]string
-	blockers [][]string
-}
-
-func (s *todoReadScopeStore) ListTodos(ctx context.Context) ([]db.TodoRow, error) {
-	s.mu.Lock()
-	s.full++
-	s.mu.Unlock()
-	return s.Store.ListTodos(ctx)
-}
-
-func (s *todoReadScopeStore) ListTodoStates(ctx context.Context, ids []string) (map[string]db.TodoStateRow, error) {
-	s.mu.Lock()
-	s.displays = append(s.displays, slices.Clone(ids))
-	s.mu.Unlock()
-	return s.Store.ListTodoStates(ctx, ids)
-}
-
-func (s *todoReadScopeStore) ListTodoReadinessBlockers(ctx context.Context, ids []string) ([]db.TodoBlockerRow, error) {
-	s.mu.Lock()
-	s.blockers = append(s.blockers, slices.Clone(ids))
-	s.mu.Unlock()
-	return s.Store.ListTodoReadinessBlockers(ctx, ids)
-}
-
-func storeTodoViewState(t *testing.T, st *db.DB, id string, next db.TodoStateRecord) {
-	t.Helper()
-	prior, err := st.ReadTodoState(t.Context(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	next.ReopenEpoch, next.RunEpoch, next.RepoRevision = prior.State.ReopenEpoch, prior.State.RunEpoch, prior.State.RepoRevision
-	if err := st.WriteTodoState(t.Context(), prior, next, db.TodoStateProjection{Todo: prior.Legacy}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestTodoCanonicalDetailReadsOnlyNeighborhoodPostgres(t *testing.T) {
 	st := &todoReadScopeStore{Store: repositorystore.New(todoTestDB(t))}
-	e := newTodoEnv(t, st)
+	e := newTodoEnv(t, overrideRepos(st.Store, st))
 	setTodosV2Enabled(t, e.s, true)
 	parent := e.create("Prepare release")
 	target := createRequestAndPiece(t, e.s, "", "Publish release", "", parent.ID, nil)
@@ -71,10 +30,10 @@ func TestTodoCanonicalDetailReadsOnlyNeighborhoodPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	storeTodoViewState(t, st.DB, target.ID, db.TodoStateRecord{
+	storeTodoViewState(t, st.Store.DB, target.ID, db.TodoStateRecord{
 		Lifecycle: "open", ExecutionState: "waiting_external", WaitSource: "todo_done", WaitReference: sibling.ID, Wake: "on_event",
 	})
-	storeTodoViewState(t, st.DB, unrelated.ID, db.TodoStateRecord{Lifecycle: "open", ExecutionState: "idle"})
+	storeTodoViewState(t, st.Store.DB, unrelated.ID, db.TodoStateRecord{Lifecycle: "open", ExecutionState: "idle"})
 	var list todosList
 	if err := json.Unmarshal(e.must(http.MethodGet, "/api/v1/todos", "").Body.Bytes(), &list); err != nil {
 		t.Fatal(err)

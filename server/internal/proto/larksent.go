@@ -11,10 +11,11 @@ const MethodLarkSent = "lark.sent"
 
 // How the node's gate let a write through (LarkSent.LetThrough.Kind), in the ledger's terms.
 const (
-	LarkThroughRule   = "rule"                // a rule of the gate allowed it
-	LarkThroughAlways = "conversation_always" // "Always allow in this conversation" covered it, no card was shown
-	LarkThroughCard   = "card"                // the user (or the assistant for them) allowed it on a card
-	LarkThroughBypass = "permission_mode"     // the assistant conversation runs in bypassPermissions
+	LarkThroughRule    = "rule"                // a rule of the gate allowed it
+	LarkThroughAlways  = "conversation_always" // "Always allow in this conversation" covered it, no card was shown
+	LarkThroughCard    = "card"                // the user (or the assistant for them) allowed it on a card
+	LarkThroughBypass  = "permission_mode"     // the assistant conversation runs in bypassPermissions
+	LarkThroughObserve = "observe"             // observe-only post-tool document write report (never enters sent-as-user)
 )
 
 // agentAPIWriteGETRoutes are the GET/HEAD routes that mint or hand out
@@ -68,17 +69,25 @@ type LarkSent struct {
 	Text string `json:"text,omitempty"`
 	// SessionID is the conversation the grant belongs to, when the node knew it: the process that made the call was
 	// started for one.
-	SessionID  string         `json:"session_id,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	// Account is the routed connector account selector resolved by the gate proxy (when present).
+	Account    string         `json:"account,omitempty"`
 	LetThrough LarkLetThrough `json:"let_through"`
 	// MessageRef is the id the API's answer gave for the message the write made, as it said it (CleanMessageRef);
 	// empty when the answer had none, could not be read or had one longer than MessageRefMost. It is the answer's word
 	// for whatever the write was, so the manager keeps it only for a route that creates one message.
 	MessageRef string `json:"message_ref,omitempty"`
+	// DocRef is a sanitized document URL (query/fragment stripped) or document token extracted from a 2xx
+	// document-write call (response body, request body, or route path), bounded and free of control characters
+	// or raw document body text.
+	DocRef string `json:"doc_ref,omitempty"`
 }
 
 // LarkLetThrough is how the gate let a write through.
 type LarkLetThrough struct {
-	Kind string `json:"kind"`
+	// BatchItem is the one-based position on the owner's exact approval card.
+	BatchItem int    `json:"batch_item,omitempty"`
+	Kind      string `json:"kind"`
 	// Rule is the rule that allowed it (LarkThroughRule).
 	Rule *LarkRule `json:"rule,omitempty"`
 	// InteractionID is the card the user was asked on and AnsweredBy who answered it (LarkThroughCard): AnsweredBy
@@ -87,6 +96,8 @@ type LarkLetThrough struct {
 	AnsweredBy    string `json:"answered_by,omitempty"`
 	// EditedFrom is the card's original outgoing text when Allow carried edited_text; Text keeps the sent version.
 	EditedFrom string `json:"edited_from,omitempty"`
+	// EditReason optionally records why the owner edited the outgoing draft on the approval card.
+	EditReason VoiceLintEditReason `json:"edit_reason,omitempty"`
 }
 
 // writtenFields are the fields of a write's arguments or body that connectors usually put their text in, in the

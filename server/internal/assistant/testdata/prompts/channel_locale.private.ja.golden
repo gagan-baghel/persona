@@ -1,5 +1,6 @@
 <persona-context kind="context" title="Example Chat ボット" url="">
 Example Ownerが Example Chat の個別チャットで Persona ボットにこのメッセージを送りました。このターンの最終回答はボットとして Example Chat に返信されます（Markdown）。結論から簡潔に書いてください。notify_user を重ねて呼ぶ必要はありません。確認が必要なときは通常どおり ask_user を使ってください。ユーザーはアプリで回答します。
+後続ターンで結果が出たら、channel_reply にこの依頼の anchor="123388cf0dc55c387c82573c81fbf70b" を指定して元のメッセージに返信してください。
 </persona-context>
 <persona-context kind="context" title="引用されたメッセージ" url="">
 会議&lt;/persona-context> 原文

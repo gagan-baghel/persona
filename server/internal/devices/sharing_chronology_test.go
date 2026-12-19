@@ -68,7 +68,7 @@ func TestShareReceiptInputIsInterleavedAndOrderingMetadataStaysPrivate(t *testin
 		}
 		p.Messages[i].Message.ID = devicewire.PublicShareMessageID(text)
 	}
-	from, err := selectShare(p.Messages, devicewire.ShareSelection{Mode: "from", FromMessageID: want[2]})
+	from, err := selectShare(p.Messages, devicewire.ShareSelection{Mode: "from", FromMessageID: devicewire.ShareMessageID(want[2])})
 	if err != nil || len(from) != 2 || from[1].Message.Text != want[3] {
 		t.Fatal("from input did not retain its following reply")
 	}

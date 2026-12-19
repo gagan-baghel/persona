@@ -44,11 +44,14 @@ func (n *Node) recordedRuntimeSessionCwd(session string) string {
 }
 
 func (n *Node) sessionAllowsMemoryTools(session string) (string, bool) {
-	if n == nil || session == "" || n.guestOf(session) != nil {
+	if n == nil || session == "" || n.assistantOrigin(session) == originInbox {
+		return "", false
+	}
+	if isGuest, _, _, _, _ := n.guestSessionInfo(session, ""); isGuest {
 		return "", false
 	}
 	cwd := n.recordedRuntimeSessionCwd(session)
-	if cwd == "" || !identity.IsAssistantDir(filepath.Clean(cwd)) {
+	if cwd == "" || !identity.IsAssistantDir(filepath.Clean(cwd)) || (oneMemory(cwd) && n.assistantLark(context.Background()).AutoMemoryOff) {
 		return "", false
 	}
 	return cwd, true
@@ -73,8 +76,11 @@ func (n *Node) assistantMemoryTool(_ context.Context, tool, session string, raw 
 	if n == nil || session == "" {
 		return proto.TextResult("Memory tools require an assistant session", true)
 	}
-	if n.guestOf(session) != nil {
+	if isGuest, _, _, _, _ := n.guestSessionInfo(session, ""); isGuest {
 		return proto.TextResult("Memory tools are not available in guest sessions", true)
+	}
+	if n.assistantOrigin(session) == originInbox {
+		return proto.TextResult(inboxMemoryWriteRefusal, true)
 	}
 	cwd, ok := n.sessionAllowsMemoryTools(session)
 	if !ok {

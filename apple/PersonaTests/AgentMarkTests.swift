@@ -144,6 +144,8 @@ struct AgentMarkTests {
         #expect(AgentKind.brand(named: "Grok · Official") == Theme.Brand.grok)
         #expect(AgentKind.brand(named: "Grok Build") == Theme.Brand.grok)
         #expect(AgentKind.brand(named: "Google Antigravity") == Theme.Brand.agy)
+        #expect(AgentKind.brand(named: "antigravity-desktop") == Theme.Brand.agy)
+        #expect(AgentKind.brand(named: "Antigravity Desktop") == Theme.Brand.agy)
         #expect(AgentKind.brand(named: "Kimi CLI") == Theme.Brand.kimi)
         #expect(AgentKind.brand(named: "GitHub Copilot CLI") == Theme.Brand.copilot)
         #expect(AgentKind(Self.session(#","agent":"opencode""#)).brand == Theme.Brand.opencode)

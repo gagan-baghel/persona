@@ -12,6 +12,7 @@ import (
 
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 func TestBackendWorkspacePartialCleanupRetryProtectsRemovedBranch(t *testing.T) {
@@ -86,7 +87,7 @@ exec "$PERSONA_WORKSPACE_REAL_GIT" "$@"
 					// An explicitly forced deletion may have completed before its receipt.
 					workspaceGit(t, first.CommonDir, "branch", "-D", "--", first.TaskBranch)
 				}
-				if err = workspaceWrite(path, &journal); err != nil {
+				if err = localws.WriteReceipt(path, &journal); err != nil {
 					t.Fatal(err)
 				}
 			}

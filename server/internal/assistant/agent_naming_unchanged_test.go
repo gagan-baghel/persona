@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -6,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/agentnaming"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -16,22 +19,13 @@ func TestAgentNamePeriodicReturningRawTitleCountsChange(t *testing.T) {
 	f.sessions["server"][0].Title = "Fix export"
 	f.sessions["server"][0].Agent = "claude"
 	c := f.sessions["server"][0]
-	s.agentNames.mu.Lock()
-	if !s.agentNamesLocked(context.Background()) {
-		t.Fatal("ledger load")
-	}
-	rec := agentNameRecord{Machine: "server", Session: "s1", Title: "Fix PDF images", RawTitle: c.Title, Changes: 1, NamedAt: time.Now().Add(-25 * time.Hour), NamedOutput: int(c.OutputTokensValue()) - 1}
-	if err := s.putAgentNameLocked(context.Background(), agentNameKey("server", "s1"), rec); err != nil {
-		t.Fatal(err)
-	}
-	s.agentNames.mu.Unlock()
-	if !s.tryAgentName(context.Background(), "server", c, time.Now()) || s.agentDisplayName("server", c) != "Fix export" {
+	rec := agentnaming.Record{Machine: "server", Session: "s1", Title: "Fix PDF images", RawTitle: c.Title, Changes: 1, NamedAt: time.Now().Add(-25 * time.Hour), NamedOutput: int(c.OutputTokensValue()) - 1}
+	putAgentNameRecord(t, s, rec)
+	if !s.agentNaming().TryName(context.Background(), "server", c, time.Now()) || s.agentNaming().DisplayName("server", c) != "Fix export" {
 		t.Fatal("periodic result returning raw title not applied")
 	}
-	s.agentNames.mu.Lock()
-	got := s.agentNames.records[agentNameKey("server", "s1")]
-	s.agentNames.mu.Unlock()
-	if got.Changes != 2 || calls.Load() != 1 || s.tryAgentName(context.Background(), "server", c, time.Now().Add(25*time.Hour)) {
+	got := s.agentNaming().LedgerRecord(agentnaming.Key("server", "s1"))
+	if got.Changes != 2 || calls.Load() != 1 || s.agentNaming().TryName(context.Background(), "server", c, time.Now().Add(25*time.Hour)) {
 		t.Fatalf("real title change bypassed maximum: %+v", got)
 	}
 }
@@ -48,30 +42,28 @@ func TestAgentNameConcisePromptUnchangedDoesNotRetry(t *testing.T) {
 			f.sessions["server"][0].Agent = "claude"
 			c := f.sessions["server"][0]
 			now := time.Now()
-			if !s.tryAgentName(context.Background(), "server", c, now) {
+			if !s.agentNaming().TryName(context.Background(), "server", c, now) {
 				t.Fatal("initial prompt naming not checked")
 			}
 			restarted := newServiceOn(t, f, s.store())
 			for _, service := range []*Service{s, restarted} {
-				if service.tryAgentName(context.Background(), "server", c, now.Add(time.Minute)) {
+				if service.agentNaming().TryName(context.Background(), "server", c, now.Add(time.Minute)) {
 					t.Fatal("unchanged concise prompt was checked again")
 				}
 				current := c
 				current.Title = "◑ Claude Code"
-				if service.agentDisplayName("server", current) != "Fix export" || service.tryAgentName(context.Background(), "server", current, now.Add(time.Minute)) {
+				if service.agentNaming().DisplayName("server", current) != "Fix export" || service.agentNaming().TryName(context.Background(), "server", current, now.Add(time.Minute)) {
 					t.Fatal("spinner lost the checked concise name or repeated the call")
 				}
 			}
-			s.agentNames.mu.Lock()
-			rec := s.agentNames.records[agentNameKey("server", "s1")]
-			s.agentNames.mu.Unlock()
+			rec := s.agentNaming().LedgerRecord(agentnaming.Key("server", "s1"))
 			if rec.Changes != 0 || calls.Load() != 1 {
 				t.Fatalf("unchanged title counted a change or repeated: changes=%d calls=%d", rec.Changes, calls.Load())
 			}
 			c.SetOutputTokens(int(c.OutputTokensValue()) + 1)
 			c.UpdatedAt = now.Add(25 * time.Hour)
 			c.Status = proto.StatusWorking
-			if agentNameDue(s.settings(context.Background()), rec, c, now.Add(25*time.Hour)) != periodic {
+			if agentnaming.Due(namingPrefs(s.settings(context.Background())), rec, c, now.Add(25*time.Hour)) != periodic {
 				t.Fatal("unchanged title did not respect periodic opt-in")
 			}
 		})

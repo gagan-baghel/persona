@@ -36,10 +36,10 @@ extension Theme {
         static let someday = "moon.stars.fill"
         /// An agent that only waits on background commands (Waiting in the Background, #6045): the mark in place of its dot.
         static let backgroundWaiting = "clock.fill"
-        /// Agents grouped or ordered by their state (the Agents list's By Status / By Status).
+        /// Agents grouped or ordered by their state (the Agents list's By Status grouping and its Priority order).
         static let byState = "circle.grid.2x1"
         /// Agents ordered in stable structural order (the Agents list's Fixed order, #18770).
-        static let fixedOrder = "list.bullet"
+        static let fixedOrder = listView
         /// Agents grouped by the app they run in (the Agents list's By App, #3756).
         static let byApp = "macwindow"
         static let muted = "bell.slash.fill"
@@ -219,11 +219,15 @@ extension Theme {
         /// The dictation bar's stop: the words go into the draft, nothing is sent (`DictationBar`).
         static let stopDictating = interrupt
         static let stopLoop = "stop.circle"
+        /// Stop a reply's translation while it comes in (#20662): Translate's place while it runs.
+        static let stopTranslating = interrupt
         static let run = "play.fill"
         /// Resume a stopped Agent in a terminal on its computer (#5521): the web's Resume shows the same play mark.
         static let resume = run
         static let add = "plus"
         static let send = "arrow.up"
+        /// Jump back from a card reply receipt to the card it answered (`CardReplyNote`).
+        static let goToCard = send
         /// Move up, the up-arrow key: the same arrow as `send`.
         static let up = send
         /// The round send button beside a composer.
@@ -279,6 +283,8 @@ extension Theme {
         static let select = "selection.pin.in.out"
         /// Select Messages… (#3838): pick several messages in a chat to forward together.
         static let pickMessages = success
+        /// Select in a list's menu (#23288): pick several rows to act on together (the To-dos list).
+        static let pickRows = success
         static let insert = "text.cursor"
         static let view = "eye"
         /// Hide from a list (it stays where it is, out of sight).
@@ -322,6 +328,8 @@ extension Theme {
         static let inboxRule = "signpost.right"
         /// Source subscriptions (#2041): what a connector's read-only tools pull into the Inbox or the knowledge base.
         static let subscriptions = "arrow.2.circlepath"
+        /// Watching for You (#21594): what Persona keeps an eye on for the owner (mail, chats, updates); the same eye as `view`.
+        static let watching = view
         static let collapseAll = "rectangle.compress.vertical"
         static let expandAll = "rectangle.expand.vertical"
         static let newConversation = "plus.bubble"
@@ -349,6 +357,10 @@ extension Theme {
         static let voiceResume = "mic.circle.fill"
         /// Cut Persona off while it speaks (the voice screen's Interrupt).
         static let voiceInterruptSpeech = "hand.tap.fill"
+        /// The CarPlay Overview: its tab and the voice screen's button back to it.
+        static let carPlayOverview = "rectangle.stack.fill"
+        /// Token use and subscription windows on the CarPlay Overview (its Usage tab and rows).
+        static let carPlayTokens = "chart.pie.fill"
 
         // MARK: Navigation
 
@@ -357,6 +369,8 @@ extension Theme {
         /// Forward in a page's history (the link panel's web view).
         static let forward = "chevron.forward"
         static let expand = "chevron.down"
+        /// How a reply's translation shows, the menu beside Translate (#20662): the web's chevron there.
+        static let translationDisplay = expand
         static let collapse = "chevron.up"
         /// All of the lines hidden between a diff's hunks shown at once (UI version 5's `context`, #827): arrows out of a line.
         static let unfoldLines = "arrow.up.and.line.horizontal.and.arrow.down"
@@ -381,6 +395,8 @@ extension Theme {
         static let ai = "sparkles"
         /// The composer's glow while a reply is generating (Settings › Appearance › Glow While Replying).
         static let composerGlow = "wand.and.rays"
+        /// A streaming reply shown word by word (Settings › Appearance › Reply Animation, #26224).
+        static let replyMotion = "text.word.spacing"
         /// A chat's screenshot with the assistant's banner at its top (Settings › Appearance › Persona Banner in
         /// Screenshots, #9508).
         static let screenshotBanner = "menubar.rectangle"
@@ -457,6 +473,8 @@ extension Theme {
         static let machines = "macbook.and.iphone"
         /// Every machine, no filter (the Agents list's Machines › All Machines).
         static let allMachines = "square.grid.2x2"
+        /// Morning Overview (#23301): the 2x2 morning summary grid in the sidebar.
+        static let overview = allMachines
         /// Personal Agents: the Lark gateway's personal agents page (the Agents list's toolbar).
         static let personalAgents = "person.crop.circle.badge.checkmark"
         /// A computer whose kind is not known.
@@ -534,6 +552,8 @@ extension Theme {
         static let skills = "puzzlepiece.extension"
         /// A plugin of the hub's (Settings › Extensions, docs/extensions/extensions.md).
         static let plugins = "powerplug"
+        /// Settings › Integrations (#18024, #23381): the unified GA entry for connected services, channels, data sources and extensions.
+        static let integrations = plugins
         /// Extension Market: the markets' catalog of plugins to install.
         static let pluginMarket = "storefront"
         /// A plugin installed from a market / upgraded to its newer version.
@@ -612,6 +632,10 @@ extension Theme {
         static let servedPage = "globe"
         /// The web: a page an agent fetches, a browser it drives (the same globe).
         static let web = servedPage
+        /// What a published page saves in the cloud (its data panel, #26631).
+        static let pageData = "cylinder.split.1x2"
+        /// End a sign-in everywhere it is used (sign out of all published pages, #26631).
+        static let signOutEverywhere = "rectangle.portrait.and.arrow.right"
         /// A dev server's preview (#150): a picture of the page for the message (the link card's bar).
         static let pageScreenshot = "camera.viewfinder"
         /// Picking an element of the page to comment on (the link card's bar), and the element comment's card.
@@ -679,6 +703,9 @@ extension Theme {
         static let callAudioRoute = "airplay.audio"
         /// The call screen's Minimize: down to the bar that returns to the call (the call goes on).
         static let callMinimise = expand
+        /// The call screen's Show Avatar (#29298): the extension's talking-head video in the assistant's place, a toggle
+        /// (its round button fills when on).
+        static let callAvatarVideo = "person.crop.square.badge.video"
         /// The voice bar's way back to a system call's full screen (the call screen).
         static let callExpand = enlarge
         /// Pairing a device or a bot with a one-time code.
@@ -756,6 +783,10 @@ extension Theme {
         static let credentials = "key"
         /// Cannot be changed from here: a session the phone cannot send to, a launcher that fixes its own model.
         static let locked = "lock"
+        /// Password-protected content that can't be read here: an encrypted archive or a file in one (#23801).
+        static let encrypted = "lock.fill"
+        /// Take away something a task waits for: Remove on a task page's Blocked by row (#26928).
+        static let unblock = "lock.open"
         /// Generic protection status supplied by a messaging source.
         static let protection = "shield"
         static let memory = "brain"

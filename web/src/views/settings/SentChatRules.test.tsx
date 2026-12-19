@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
 import { handleUnauthorized, setToken } from "../../lib/api";
-import { chooseManager, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
+import { chooseManager, resetManagerChoice } from "../../lib/manager-choice";
+import { setRoster } from "../../lib/managers";
 import { SentSettings } from "./SentSettings";
 
 const row = (id = 7, state: unknown = { can: true, exists: false }) => ({
@@ -22,6 +23,15 @@ const answer = (call: Call, body: unknown, status = 200) => act(async () => call
 const reads = (path: string) => calls.filter(c => c.path === path && (!c.init.method || c.init.method === "GET"));
 const mutations = () => calls.filter(c => ["POST", "DELETE"].includes(c.init.method ?? ""));
 const ledger = "/connectors/sent", rules = `${ledger}/chat-rules`;
+const roster = {
+  default: "assistant",
+  managers: [
+    { id: "assistant", name: "First Assistant", online: true },
+    { id: "synthetic-manager", name: "Second Assistant", online: true },
+  ],
+};
+let servedRoster = roster;
+const owner = (call: Call) => new Headers(call.init.headers).get("X-Persona-Manager");
 async function loaded(items: unknown[] = [row()], existing: unknown[] = []) {
   await act(async () => root.render(<SentSettings />));
   await answer(reads(ledger).at(-1)!, { items, next: 7 });
@@ -31,11 +41,17 @@ async function loaded(items: unknown[] = [row()], existing: unknown[] = []) {
 async function openRow() { await act(async () => host.querySelector<HTMLButtonElement>("[data-sent] button")!.click()); }
 beforeEach(async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  await initI18n("en"); resetManagerChoice(); setToken("synthetic-a"); calls = [];
+  await initI18n("en"); resetManagerChoice(); setToken("synthetic-a"); servedRoster = roster; setRoster(roster); calls = [];
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
-  vi.stubGlobal("fetch", vi.fn((url: string, init: RequestInit) => new Promise<Response>(resolve => {
-    calls.push({ path: url.split("/api/v1")[1], init, answer: (body, status = 200) => resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })) });
-  })));
+  vi.stubGlobal("fetch", vi.fn((url: string, init: RequestInit) => {
+    const path = url.split("/api/v1")[1];
+    if (path === "/managers") return Promise.resolve(Response.json(servedRoster));
+    if (!path.startsWith(ledger)) return Promise.resolve(Response.json({ conversations: [] }));
+    if (path === `${ledger}/auto-allow-rules`) return Promise.resolve(Response.json({ rules: [] }));
+    return new Promise<Response>(resolve => {
+      calls.push({ path, init, answer: (body, status = 200) => resolve(Response.json(body, { status })) });
+    });
+  }));
 });
 afterEach(async () => { act(() => root.unmount()); host.remove(); document.body.innerHTML = ""; handleUnauthorized(() => {}); vi.unstubAllGlobals(); resetManagerChoice(); await initI18n("zh-Hans"); });
 
@@ -56,7 +72,7 @@ it("retains a failed durable revoke and exact opaque id when GET omits it, then 
   const path = `${rules}/${encodeURIComponent(rule.id)}`;
   expect(mutations()[0].path).toBe(path);
   await answer(mutations()[0], { code: "store_failed", error: "synthetic storage error" }, 500);
-  expect(text()).toContain("may return after the hub restarts");
+  expect(text()).toContain("may return after the Persona server restarts");
   await answer(reads(rules).at(-1)!, { rules: [], most: 500 }); await answer(reads(ledger).at(-1)!, { items: [], next: null });
   expect(text()).toContain(rule.chat); await click("Retry revoke");
   expect(mutations()).toHaveLength(2); expect(mutations()[1].path).toBe(path);
@@ -141,7 +157,7 @@ it.each(["credential", "same-token", "manager", "manager-return", "default-manag
     if (mode === "same-token") { setToken("synthetic-b"); setToken("synthetic-a"); }
     if (mode === "manager") chooseManager("synthetic-manager");
     if (mode === "manager-return") { chooseManager("synthetic-manager"); chooseManager(null); }
-    if (mode === "default-manager") setRosterDefault("synthetic-manager");
+    if (mode === "default-manager") setRoster(servedRoster = { ...roster, default: "synthetic-manager" });
     if (mode === "navigation") root.render(<p>Another page</p>);
   });
   const count = calls.length;
@@ -158,14 +174,44 @@ it("keeps current 401 logout but fences an old generation's 401", async () => {
   await loaded([], [rule]); await click("Revoke…"); await click("Revoke rule"); const old = mutations()[0];
   expect(new Headers(old.init.headers).get("Authorization")).toBe("Bearer synthetic-a");
   await act(async () => setToken("synthetic-b"));
-  await answer(old, {}, 401); expect(unauthorized).not.toHaveBeenCalled();
-  await answer(reads(ledger).at(-1)!, {}, 401); expect(unauthorized).toHaveBeenCalledOnce();
+  await answer(old, { error: "invalid token" }, 401); expect(unauthorized).not.toHaveBeenCalled();
+  await answer(reads(ledger).at(-1)!, { error: "invalid token" }, 401); expect(unauthorized).toHaveBeenCalledOnce();
   expect(new Headers(reads(ledger).at(-1)!.init.headers).get("Authorization")).toBe("Bearer synthetic-b");
 });
 
-it("uses the settings route's default manager contract, not the assistant switcher", async () => {
-  setRosterDefault("synthetic-default"); chooseManager("synthetic-other"); await loaded();
-  for (const c of calls.filter(c => c.path.startsWith(ledger))) expect({ path: c.path, manager: new Headers(c.init.headers).get("X-Persona-Manager") }).toEqual({ path: c.path, manager: null });
+it("keeps a bookmarked ledger and its pending actions with its owner when the picker shows another assistant", async () => {
+  chooseManager("synthetic-manager");
+  await act(async () => root.render(<SentSettings manager="assistant" />));
+  expect(text()).toContain("First Assistant");
+  expect(text()).not.toContain("Second Assistant");
+  expect(calls.map(owner)).toEqual(["assistant", "assistant"]);
+  await answer(reads(ledger)[0], { items: [{ ...row(), text: "First send", can_recall: true }], next: 7 });
+  await answer(reads(rules)[0], { rules: [], most: 500 });
+  await click("Load earlier");
+  const earlier = calls.at(-1)!;
+  expect([earlier.path, owner(earlier)]).toEqual([`${ledger}?before=7`, "assistant"]);
+  await openRow();
+  await click("Recall…");
+  await click("Recall message");
+  const recall = mutations()[0];
+  expect([recall.path, owner(recall)]).toEqual([`${ledger}/7/recall`, "assistant"]);
+
+  await act(async () => root.render(<SentSettings />));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(text()).toContain("Second Assistant");
+  expect(calls.slice(-2).map(owner)).toEqual(["synthetic-manager", "synthetic-manager"]);
+  await answer(reads(ledger).at(-1)!, { items: [{ ...row(), text: "Second send" }], next: null });
+  await answer(reads(rules).at(-1)!, { rules: [], most: 500 });
+  const count = calls.length;
+  await answer(earlier, { items: [{ ...row(6), text: "First earlier send" }], next: null });
+  await answer(recall, { item: { ...row(), text: "First recalled send", recalled_at: row().at } });
+  expect(calls).toHaveLength(count);
+  expect(text()).toContain("Second send");
+  expect(text()).not.toContain("First");
+  await openRow();
+  await click("Don't ask again…");
+  await click("Allow for this chat");
+  expect([mutations().at(-1)?.path, owner(mutations().at(-1)!)]).toEqual([rules, "synthetic-manager"]);
 });
 
 it("reports failed verification without claiming an authoritative result, and recovers with refresh", async () => {

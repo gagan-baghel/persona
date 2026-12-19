@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 )
 
 // LogicalConversations reads every live conversation in one read-only snapshot, not one transaction per
@@ -29,7 +29,7 @@ func TestLogicalConversationsOneSnapshot(t *testing.T) {
 	if err := d.BeginConversationSwitch(ctx, "machine-0", "chat-6", op); err != nil {
 		t.Fatal(err)
 	}
-	var seg conversationlog.Segment
+	var seg logwire.Segment
 	seg.ID = "seg-0b"
 	seg.MachineID = "machine-9"
 	seg.SessionID = "chat-x"
@@ -93,5 +93,49 @@ func TestLogicalConversationsOneSnapshot(t *testing.T) {
 	empty, _ := historyDB(t)
 	if list, err := empty.LogicalConversations(ctx); err != nil || len(list) != 0 {
 		t.Fatalf("empty = %v, %v", list, err)
+	}
+}
+
+// ConversationsWithPendingInput answers in one read what ConversationInputPending answers for each conversation
+// (#22290: logicalSweep asked each logical conversation by itself on every sweep): exactly the conversations with input
+// queued, sending or in doubt, and none whose input was delivered, expired or never came.
+func TestConversationsWithPendingInputAgreesWithEachConversation(t *testing.T) {
+	d, _ := historyDB(t)
+	ctx := t.Context()
+	states := map[string]string{"chat-1": "queued", "chat-2": "sending", "chat-3": "accepted", "chat-4": "in_doubt", "chat-5": "expired", "chat-6": ""}
+	for session, state := range states {
+		if err := d.AdoptConversation(ctx, "machine-0", session, "seg-"+session, "claude", "h-"+session); err != nil {
+			t.Fatal(err)
+		}
+		if state == "" {
+			continue
+		}
+		c, err := d.LogicalConversation(ctx, "machine-0", session)
+		if err != nil || c == nil {
+			t.Fatalf("%s: %+v %v", session, c, err)
+		}
+		if err := d.EnqueueConversationInput(ctx, "machine-0", session, "input-"+session, c.Epoch, json.RawMessage(`{"text":"hello"}`)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.pool.Exec(ctx, `UPDATE conversation_inputs SET state=$3, claimed_at=now() WHERE logical_machine=$1 AND logical_session=$2`, "machine-0", session, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := d.ConversationsWithPendingInput(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[[2]string]bool{{"machine-0", "chat-1"}: true, {"machine-0", "chat-2"}: true, {"machine-0", "chat-4"}: true}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("conversations with pending input: got %v, want %v", got, want)
+	}
+	for session := range states {
+		each, err := d.ConversationInputPending(ctx, "machine-0", session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if each != got[[2]string{"machine-0", session}] {
+			t.Fatalf("%s (%q): one read says %v, the read for it alone %v", session, states[session], got[[2]string{"machine-0", session}], each)
+		}
 	}
 }

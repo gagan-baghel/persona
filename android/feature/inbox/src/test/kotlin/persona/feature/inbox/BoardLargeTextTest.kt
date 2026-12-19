@@ -22,7 +22,6 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.NavKey
-import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -168,22 +167,19 @@ class BoardLargeTextTest {
     @Test fun boardAt100PercentRetainsItsCompactHeaderGeometry() {
         show(AppStyle.Board, dark = false, fontScale = 1f)
         assertTitleAndSummaryHaveTheirOwnSpace("Board light 100%")
-
-        // These are the measured pre-fix positions: natural text stays centered in the 56 dp bar at ordinary text.
-        val density = ApplicationProvider.getApplicationContext<android.content.Context>().resources.displayMetrics.density
-        assertEquals("Board 100% title keeps its original top", 9 * density, bounds("Inbox").top, 1f)
-        assertEquals("Board 100% summary keeps its original bottom", 47.5f * density, bounds(SUMMARY).bottom, 1f)
-        assertEquals("Board 100% statistics keep their original top", 60 * density, statisticsTop(), 1f)
+        val page = rule.onNodeWithTag(PAGE_TAG).fetchSemanticsNode().boundsInRoot
+        val history = bounds("History")
+        assertTrue("Board 100% History segment stays inside page: page=$page history=$history",
+            history.left >= page.left && history.right <= page.right)
     }
 
     @Test fun briefAt200PercentRetainsItsSummaryFirstGeometry() {
         show(AppStyle.Brief, dark = false, fontScale = 2f)
-        // Brief's root page speaks the summary as its large headline; it does not also draw an "Inbox" title.
-        assertTrue("Brief keeps its summary-first title", rule.onAllNodesWithText("Inbox", useUnmergedTree = true)
-            .fetchSemanticsNodes().isEmpty())
         val page = rule.onNodeWithTag(PAGE_TAG).fetchSemanticsNode().boundsInRoot
+        val title = bounds("Inbox")
         val summary = bounds(SUMMARY)
-        assertTrue("Brief light 200%: summary starts inside the page: page=$page summary=$summary", summary.top >= page.top)
+        assertTrue("Brief light 200%: Inbox | History switch starts inside the page: page=$page title=$title", title.top >= page.top)
+        assertTrue("Brief light 200%: summary follows switch: title=$title summary=$summary", summary.top >= title.top)
         assertTrue("Brief light 200%: quick filters remain present", firstTextTop("Needs you") >= summary.top)
     }
 

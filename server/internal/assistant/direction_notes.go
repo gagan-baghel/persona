@@ -1,8 +1,8 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -29,30 +29,17 @@ import (
 //     notes come the filed project's name and goal, which change rarely; the project's one-line status, which a
 //     summary rewrite changes, goes into the per-message context instead (context.go), so it never restarts a leader.
 //     A change reaches the policy only on a send that finds the leader idle (notesInEffect, #11392): the node refuses
-//     to restart a process at work, and the owner's message was lost with that refusal.
+//     to restart a process at work, and the owner's message was lost with that refusal. A switch's preparation is
+//     such a send for its new segment (advanceLogicalSwitch, #31715).
 //   - a new Agent started for the direction (a task the leader supervises, an agent_start from the leader, or an
 //     Agent working in the direction's project): a block beside the project background before its first prompt.
 
-// directionNotesMost is how long a direction's notes may be, in characters: the system prompt of every turn of the
-// leader carries them.
-const directionNotesMost = 4000
+const directionNotesMost = convpins.DirectionNotesMost
 
-// directionNotesClose is a closing tag of the block the notes sit in, which the notes may not write.
-var directionNotesClose = lazyre.New(`(?i)<\s*/\s*direction-notes\s*>`)
+func cleanDirectionNotes(notes string) string { return convpins.CleanDirectionNotes(notes, clip) }
 
-// cleanDirectionNotes trims the notes, keeps their lines (a list stays a list), drops what would close their block,
-// and clips them to directionNotesMost.
-func cleanDirectionNotes(notes string) string {
-	notes = strings.ReplaceAll(notes, "\r\n", "\n")
-	notes = directionNotesClose.ReplaceAllString(notes, "")
-	return strings.TrimSpace(clip(strings.TrimSpace(notes), directionNotesMost-1)) // clip adds "…"
-}
-
-// notesFrom is the notes_at a save started from (At nil: there were no notes).
 type notesFrom struct{ At *time.Time }
 
-// notesChanged refuses a save that started from notes the direction no longer has (#11392): Notes and At are what it
-// has now, for the editor to show beside its own.
 type notesChanged struct {
 	Notes string
 	At    *time.Time
@@ -60,24 +47,8 @@ type notesChanged struct {
 
 func (e *notesChanged) Error() string { return "the direction's notes changed since they were read" }
 
-// sameNotesAt: a and b (nil: no notes) are the same instant to the millisecond, so a value a client parsed and wrote
-// again at millisecond precision matches the one it read.
-func sameNotesAt(a, b *time.Time) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	return a.Truncate(time.Millisecond).Equal(b.Truncate(time.Millisecond))
-}
-
-// nextNotesAt is when notes saved at now are written: now at millisecond precision, and a millisecond after prev (the
-// notes' time before) when that is not later, so two saves never share a value.
-func nextNotesAt(prev *time.Time, now time.Time) time.Time {
-	at := now.UTC().Truncate(time.Millisecond)
-	if prev != nil && !at.After(prev.Truncate(time.Millisecond)) {
-		at = prev.UTC().Truncate(time.Millisecond).Add(time.Millisecond)
-	}
-	return at
-}
+func sameNotesAt(a, b *time.Time) bool                     { return convpins.SameNotesAt(a, b) }
+func nextNotesAt(prev *time.Time, now time.Time) time.Time { return convpins.NextNotesAt(prev, now) }
 
 // setDirectionNotes keeps notes on direction id (a leader now or before); "" clears them, and answers them as kept with
 // their time. from, when the editor said what it started from, must still be the notes' time, else nothing changes and
@@ -116,11 +87,7 @@ func (s *Service) setDirectionNotesMode(ctx context.Context, id, notes string, f
 		return "", nil, errors.New("the directions could not be read")
 	}
 	d := b.m[id]
-	if d == nil {
-		b.mu.Unlock()
-		return "", nil, errNoDirection
-	}
-	if requireCurrent && !slices.Contains(s.settings(ctx).Leaders, id) {
+	if d == nil || (requireCurrent && !slices.Contains(s.settings(ctx).Leaders, id)) {
 		b.mu.Unlock()
 		return "", nil, errNoDirection
 	}
@@ -134,74 +101,102 @@ func (s *Service) setDirectionNotesMode(ctx context.Context, id, notes string, f
 		b.mu.Unlock()
 		return notes, at, nil
 	}
+	previous := *d
 	if d.NotesInEffect == nil && before != nil && before.Notes == d.Notes {
-		// Until this save every send rendered the notes as they were, so that is what the leader runs on.
 		block := prompts.RenderDirectionNotes(*before)
 		d.NotesInEffect = &block
 	}
 	d.Notes = notes
 	if d.NotesLastAt == nil {
-		d.NotesLastAt = d.NotesAt // an older record
+		d.NotesLastAt = d.NotesAt
 	}
 	if notes == "" {
-		d.NotesAt = nil // NotesLastAt stays: the next save comes after it
+		d.NotesAt = nil
 	} else {
 		at := nextNotesAt(d.NotesLastAt, b.clock())
 		d.NotesAt, d.NotesLastAt = &at, &at
 	}
 	at := d.NotesAt
-	s.saveDirectionsLocked(ctx)
+	if err := s.saveDirectionsCheckedLocked(ctx); err != nil {
+		*d = previous
+		b.mu.Unlock()
+		return "", nil, err
+	}
 	b.mu.Unlock()
 	s.directionsSoon()
 	return notes, at, nil
 }
 
-// directionNotesRoutes: the owner writes a direction's notes. GET /api/v1/assistant/leaders reads them.
-func (s *Service) directionNotesRoutes() {
-	s.handle("PUT /api/v1/assistant/directions/{id}/notes", func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
-			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot change directions"))
-			return
-		}
-		var in struct {
-			Notes string `json:"notes"`
-			// NotesAt: the notes_at the editor started from, as GET /api/v1/assistant/leaders gave it (null: there
-			// were none); left out, the save is not checked.
-			NotesAt json.RawMessage `json:"notes_at"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
-			return
-		}
-		var from *notesFrom
-		if len(in.NotesAt) > 0 {
-			from = &notesFrom{}
-			if err := json.Unmarshal(in.NotesAt, &from.At); err != nil {
-				apierr.Write(w, http.StatusBadRequest, errors.New("notes_at must be a time (RFC 3339) or null"))
-				return
-			}
-		}
-		notes, at, err := s.setDirectionNotes(r.Context(), r.PathValue("id"), in.Notes, from)
-		var changed *notesChanged
-		switch {
-		case errors.Is(err, errNoDirection):
-			apierr.Write(w, http.StatusNotFound, err)
-			return
-		case errors.As(err, &changed):
-			body := apierr.LocalizedBody(http.StatusConflict, codeNotesChanged, i18n.Err("assistant-direction_notes.changed"), i18n.OfWriter(w))
-			body["notes"], body["notes_at"] = changed.Notes, changed.At
-			apierr.WriteBody(w, http.StatusConflict, body)
-			return
-		case err != nil:
-			apierr.Write(w, http.StatusServiceUnavailable, err)
-			return
-		}
-		apierr.WriteJSON(w, map[string]any{"notes": notes, "notes_at": at})
-	})
+var errPolicyChanged = errors.New("the direction's auto-review policy changed since it was read")
+
+// setDirectionAutoReviewPolicy updates direction id's auto-review policy (nil expected skips CAS).
+// Lock order mirrors setDirectionNotesMode: s.prefs.change -> s.directions.mu.
+func (s *Service) setDirectionAutoReviewPolicy(ctx context.Context, id string, policy assistantwire.AutoReviewPolicy, expected *assistantwire.AutoReviewPolicy, requireCurrent bool) (assistantwire.AutoReviewPolicy, error) {
+	if !policy.Valid() {
+		return "", fmt.Errorf("invalid auto_review_policy %q", policy)
+	}
+	if requireCurrent {
+		s.prefs.change.Lock()
+		defer s.prefs.change.Unlock()
+	}
+	b := &s.directions
+	b.mu.Lock()
+	if !s.directionsLocked(ctx) {
+		b.mu.Unlock()
+		return "", errors.New("the directions could not be read")
+	}
+	d := b.m[id]
+	if d == nil || (requireCurrent && !slices.Contains(s.settings(ctx).Leaders, id)) {
+		b.mu.Unlock()
+		return "", errNoDirection
+	}
+	if expected != nil && d.AutoReviewPolicy != *expected {
+		b.mu.Unlock()
+		return "", errPolicyChanged
+	}
+	if d.AutoReviewPolicy == policy {
+		b.mu.Unlock()
+		return policy, nil
+	}
+	prev := d.AutoReviewPolicy
+	d.AutoReviewPolicy = policy
+	if err := s.saveDirectionsCheckedLocked(ctx); err != nil {
+		d.AutoReviewPolicy = prev
+		b.mu.Unlock()
+		return "", err
+	}
+	b.mu.Unlock()
+	s.directionsSoon()
+	return policy, nil
 }
 
-// codeNotesChanged is the 409 of a notes save that started from notes the direction no longer has.
-const codeNotesChanged = "notes_changed"
+func notesChangedInfo(err error) (string, *time.Time, bool) {
+	var ch *notesChanged
+	if errors.As(err, &ch) {
+		return ch.Notes, ch.At, true
+	}
+	return "", nil, false
+}
+
+func (s *Service) directionNotesRoutes() {
+	convpins.DirectionNotesRoutes(s.handle,
+		func(ctx context.Context, id string, p assistantwire.AutoReviewPolicy) (assistantwire.AutoReviewPolicy, error) {
+			return s.setDirectionAutoReviewPolicy(ctx, id, p, nil, false)
+		},
+		func(ctx context.Context, id, notes string, hasFrom bool, fromAt *time.Time) (string, *time.Time, error) {
+			if hasFrom {
+				return s.setDirectionNotes(ctx, id, notes, &notesFrom{At: fromAt})
+			}
+			return s.setDirectionNotes(ctx, id, notes, nil)
+		},
+		func(err error) bool { return errors.Is(err, errNoDirection) }, notesChangedInfo)
+}
+
+func writeDirectionNotesError(w http.ResponseWriter, err error) {
+	convpins.WriteDirectionNotesError(w, err, func(e error) bool { return errors.Is(e, errNoDirection) }, notesChangedInfo)
+}
+
+const codeNotesChanged = convpins.CodeNotesChanged
 
 // directionPrompt is what direction id is told of itself: its name, notes and filed project's name and goal (the
 // knowledge base unread: no project line; the notes still go).
@@ -214,12 +209,9 @@ func (s *Service) directionPrompt(ctx context.Context, id string) prompts.Direct
 	out.Notes = d.Notes
 	out.Name = s.leaderNames(ctx, []string{id})[id]
 	if d.Project != "" {
-		if e, err := s.kbGet(ctx); err == nil && e != nil {
-			for _, p := range e.Store.Projects() {
-				if p.Slug == d.Project {
-					out.ProjectName, out.ProjectGoal = oneLine(p.Name), clip(oneLine(p.Goal), 300)
-					break
-				}
+		if e, err := s.knowledge.Get(ctx); err == nil && e != nil {
+			if p, ok := kbProjectBySlug(e, d.Project); ok {
+				out.ProjectName, out.ProjectGoal = oneLine(p.Name), clip(oneLine(p.Goal), 300)
 			}
 		}
 	}
@@ -231,19 +223,12 @@ func (s *Service) directionPrompt(ctx context.Context, id string) prompts.Direct
 	return out
 }
 
-// directionLang is the template's language: "" for Chinese (the prompts' original language), else the code.
-func directionLang(l i18n.Lang) string {
-	switch l {
-	case i18n.En, i18n.Ja:
-		return string(l)
-	}
-	return ""
-}
+func directionLang(l i18n.Lang) string { return convpins.DirectionLang(l) }
 
 // leaderPolicy is the policy in effect for a direction's conversation. Notes and the leader/side role move together on
 // a send that finds it idle. A busy send keeps both the role and notes already running, and the same in-flight outcome
 // handling puts back a move the node refused. That covers ending and re-pinning a direction in either order.
-func (s *Service) leaderPolicy(ctx context.Context, id, policy string, idle bool, role supervisionrole.Role) (string, error) {
+func (s *Service) leaderPolicy(ctx context.Context, id, policy string, idle bool, role supervisionrole.Role, cfg Settings) (string, error) {
 	if policy == "" || id == "" {
 		return policy, nil
 	}
@@ -259,7 +244,7 @@ func (s *Service) leaderPolicy(ctx context.Context, id, policy string, idle bool
 		if !ok {
 			return "", fmt.Errorf("unknown supervision role %q", inEffect)
 		}
-		policy = supervisionPolicyFor(held, s.modelLedOrchestration(ctx))
+		policy = cfg.supervisionPolicyFor(held)
 	}
 	if block != "" {
 		policy += "\n\n" + block
@@ -267,11 +252,27 @@ func (s *Service) leaderPolicy(ctx context.Context, id, policy string, idle bool
 	return policy, nil
 }
 
-// directionRolesChanged moves a proven supplement baseline onto a direction record before leader membership changes.
+// directionRolesChanged moves a proven supplement baseline onto a direction record after leader membership commits.
 // A pre-upgrade process with no recorded baseline stays unknown: assuming its old side/leader role would invent a
 // compact fingerprint it never received, so its working sends correctly retain the complete legacy policy instead.
 func (s *Service) directionRolesChanged(ctx context.Context, before, after []string) {
-	machine := s.settings(ctx).MachineID
+	cfg := s.settings(ctx)
+	transitions := []struct {
+		ids, other []string
+		role       supervisionrole.Role
+		ended      bool
+	}{
+		{ids: before, other: after, role: supervisionrole.RoleLeader(), ended: true},
+		{ids: after, other: before, role: supervisionrole.RoleSide()},
+	}
+	machines := map[string]string{}
+	for _, tr := range transitions {
+		for _, id := range tr.ids {
+			if !slices.Contains(tr.other, id) {
+				machines[id] = s.directionMachine(ctx, cfg, id)
+			}
+		}
+	}
 	b := &s.directions
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -279,18 +280,12 @@ func (s *Service) directionRolesChanged(ctx context.Context, before, after []str
 		return
 	}
 	changed := false
-	for _, transition := range []struct {
-		ids, other []string
-		role       supervisionrole.Role
-		ended      bool
-	}{
-		{ids: before, other: after, role: supervisionrole.RoleLeader(), ended: true},
-		{ids: after, other: before, role: supervisionrole.RoleSide()},
-	} {
+	for _, transition := range transitions {
 		for _, id := range transition.ids {
 			if slices.Contains(transition.other, id) {
 				continue
 			}
+			machine := machines[id]
 			d := b.m[id]
 			if d == nil {
 				now := b.clock()
@@ -298,7 +293,8 @@ func (s *Service) directionRolesChanged(ctx context.Context, before, after []str
 				if transition.ended {
 					d.EndedAt = &now
 				}
-				b.m[id] = d
+			} else if d.Outside == nil && d.MachineID == "" && machine != "" {
+				d.MachineID, changed = machine, true
 			}
 			if d.RoleInEffect == "" {
 				s.supRoles.mu.Lock()
@@ -306,12 +302,12 @@ func (s *Service) directionRolesChanged(ctx context.Context, before, after []str
 					key := supervisionRoleKey(machine, id)
 					if held, ok := validSupervisionRole(s.supRoles.m[key]); ok && held == transition.role {
 						d.RoleInEffect = supervisionRoleWord(held)
+						b.m[id] = d
 						delete(s.supRoles.m, key)
-						if err := s.saveSupervisionRolesLocked(ctx); err != nil {
-							s.supRoles.dirty = true
+						err := s.saveSupervisionRolesLocked(ctx)
+						s.supRoles.dirty = err != nil
+						if err != nil {
 							s.logf("move assistant supervision role onto its direction: %v", err)
-						} else {
-							s.supRoles.dirty = false
 						}
 						changed = true
 					}
@@ -350,13 +346,21 @@ func (s *Service) notesInEffect(ctx context.Context, id, block string, idle bool
 	}
 	d := b.m[id]
 	if d == nil {
+		if carry != nil && !carry.settled && !carry.owner && s.carryHasRole(carry) {
+			carry.id = id
+			if carry.msg != "" {
+				b.trackCallLocked(id, carry)
+			}
+		}
 		return block, role
 	}
 	s.notesOwnerExpireLocked(ctx, id)
-	if carry != nil && carry.id != "" {
-		if f := b.inflight[id]; carry.id == id && carry.move != nil && f != nil && slices.Contains(f.moved, carry.move) {
-			latest := f.moved[len(f.moved)-1]
-			return latest.block, latest.role
+	if carry != nil && (carry.id != "" || carry.settled) {
+		if !carry.settled && carry.id == id && carry.move != nil {
+			if f := b.inflight[id]; f != nil && slices.Contains(f.moved, carry.move) {
+				latest := f.moved[len(f.moved)-1]
+				return latest.block, latest.role
+			}
 		}
 		carry = nil
 	}
@@ -395,6 +399,9 @@ func (s *Service) notesInEffect(ctx context.Context, id, block string, idle bool
 		s.saveDirectionsLocked(ctx)
 	}
 	carry.id, carry.move = id, b.inflight[id].carrying(block, role)
+	if !carry.owner && carry.msg != "" {
+		b.trackCallLocked(id, carry)
+	}
 	return block, role
 }
 
@@ -403,6 +410,7 @@ func (s *Service) notesInEffect(ctx context.Context, id, block string, idle bool
 type notesFlight struct {
 	moved []*notesMove
 	owner []notesOwnerSend
+	calls []*notesCarry
 }
 
 // notesMove is a send's move of the notes block and role in effect. carriers are the sends in flight that carry both.
@@ -420,10 +428,49 @@ type notesMove struct {
 // ran for ("" until it ran for one with a direction record), the move in flight whose block it carries (nil: none,
 // or settled), and whether it is the owner's message waiting for the hub's notice (notesOwnerSent).
 type notesCarry struct {
-	id    string
-	move  *notesMove
-	role  *supervisionRoleMove
-	owner bool
+	id, msg        string
+	move           *notesMove
+	role           *supervisionRoleMove
+	owner, settled bool
+	roleDone       bool
+}
+
+func notesCarryMsg(p map[string]any) string {
+	s1, _ := p["client_msg_id"].(string)
+	s2, _ := p["once_id"].(string)
+	return cmp.Or(s1, s2)
+}
+
+func (b *directionBook) trackCallLocked(id string, carry *notesCarry) {
+	f := b.flight(id)
+	if !slices.Contains(f.calls, carry) {
+		f.calls = append(f.calls, carry)
+	}
+}
+
+func (s *Service) notesInFlightCarry(ctx context.Context, id, msg string) *notesCarry {
+	if id == "" || msg == "" {
+		return nil
+	}
+	b := &s.directions
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s.notesOwnerExpireLocked(ctx, id)
+	f := b.inflight[id]
+	if f == nil {
+		return nil
+	}
+	for i := len(f.calls) - 1; i >= 0; i-- {
+		if f.calls[i].msg == msg {
+			return f.calls[i]
+		}
+	}
+	for i := len(f.owner) - 1; i >= 0; i-- {
+		if f.owner[i].msg == msg {
+			return f.owner[i].carry
+		}
+	}
+	return nil
 }
 
 // notesOwnerSend is the owner's message msg (its client_msg_id; "" none) the hub was given parameters for at at, until
@@ -471,7 +518,7 @@ func (b *directionBook) flight(id string) *notesFlight {
 
 // tidyFlight drops conversation id's flight once nothing is in it; b.mu is held.
 func (b *directionBook) tidyFlight(id string) {
-	if f := b.inflight[id]; f != nil && len(f.moved) == 0 && len(f.owner) == 0 {
+	if f := b.inflight[id]; f != nil && len(f.moved) == 0 && len(f.owner) == 0 && len(f.calls) == 0 {
 		delete(b.inflight, id)
 	}
 }
@@ -507,12 +554,7 @@ func (f *notesFlight) confirmed() (*string, string) {
 	return block, role
 }
 
-// notesSendOutcome settles carry's send once its outcome is known (#11392); a send that never left counts as not
-// taken. Taken by the node, the block it carried is what the process runs: its move, and every move before it, stay.
-// Not taken (the node refused it, as it refuses a new policy for a process it already sees at work while the
-// manager's session row still read idle, or it failed before reaching the conversation), its move counts for nothing
-// once no other send in flight carries the block: when no later move is in flight the block before it is put back, so
-// the next messages of the same turn are not refused too; else the later move counts from that block.
+// notesSendOutcome settles carry's send once its outcome is known (#11392); a send that never left counts as not taken.
 func (s *Service) notesSendOutcome(ctx context.Context, carry *notesCarry, taken bool) {
 	if carry == nil {
 		return
@@ -520,6 +562,13 @@ func (s *Service) notesSendOutcome(ctx context.Context, carry *notesCarry, taken
 	b := &s.directions
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if carry.owner && carry.id != "" {
+		if f := b.inflight[carry.id]; f != nil {
+			if i := slices.IndexFunc(f.owner, func(o notesOwnerSend) bool { return o.carry == carry }); i >= 0 {
+				f.owner = slices.Delete(f.owner, i, i+1)
+			}
+		}
+	}
 	s.notesSettleLocked(ctx, carry, taken)
 }
 
@@ -528,13 +577,22 @@ func (s *Service) notesSettleLocked(ctx context.Context, carry *notesCarry, take
 	if carry == nil {
 		return
 	}
-	if carry.role != nil {
-		s.supervisionRoleSettle(ctx, carry, taken)
+	carry.settled = true
+	s.supervisionRoleSettle(ctx, carry, taken)
+	b := &s.directions
+	if carry.id != "" {
+		if f := b.inflight[carry.id]; f != nil {
+			if i := slices.Index(f.calls, carry); i >= 0 {
+				f.calls = slices.Delete(f.calls, i, i+1)
+			}
+		}
+		if carry.move == nil {
+			b.tidyFlight(carry.id)
+		}
 	}
 	if carry.move == nil {
 		return
 	}
-	b := &s.directions
 	m, id := carry.move, carry.id
 	carry.move = nil
 	f := b.inflight[id]
@@ -613,12 +671,15 @@ func (s *Service) notesOwnerRefused(ctx context.Context, carry *notesCarry) {
 // retry tied to its first attempt waits for that notice from now, as the newest message: the hub waits for the retry
 // as long as for any send.
 func (s *Service) notesOwnerSent(ctx context.Context, carry *notesCarry, msg string) {
-	if carry == nil || carry.id == "" {
+	if carry == nil {
 		return
 	}
 	b := &s.directions
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if carry.id == "" || carry.settled {
+		return
+	}
 	s.notesOwnerExpireLocked(ctx, carry.id)
 	f := b.flight(carry.id)
 	if carry.owner {
@@ -698,16 +759,8 @@ func (s *Service) notesOwnerExpireLocked(ctx context.Context, id string) {
 	b.tidyFlight(id)
 }
 
-// leadIdle: a send now finds leader conversation c idle, as its computer lists it: not starting, working, waiting on
-// the owner, compacting or running background work. One its computer does not list (known false) has no process the
-// manager knows of, and a send starts one on the policy it is given. The node can see work a moment before this does;
-// it still refuses a new role for a process at work (node/assistant.go), the safety net for that moment.
 func leadIdle(c proto.Session, known bool) bool {
-	if !known {
-		return true
-	}
-	return !c.Starting && c.Status != proto.StatusWorking && c.Status != proto.StatusBlocked && c.PendingInteractions == 0 &&
-		(c.Compaction == nil || c.Compaction.State != proto.CompactionRunning) && !backgroundRunning(c)
+	return convpins.LeadIdle(c, known, backgroundRunning(c))
 }
 
 // directionContext is the block a new Agent gets for the directions its work belongs to: the direction of lead (the
@@ -757,14 +810,12 @@ func (s *Service) directionStatus(ctx context.Context, id string) string {
 	if d == nil || d.Notes == "" || d.Project == "" {
 		return ""
 	}
-	e, err := s.kbGet(ctx)
+	e, err := s.knowledge.Get(ctx)
 	if err != nil || e == nil {
 		return ""
 	}
-	for _, p := range e.Store.Projects() {
-		if p.Slug == d.Project {
-			return clip(oneLine(p.OneLine), 300)
-		}
+	if p, ok := kbProjectBySlug(e, d.Project); ok {
+		return clip(oneLine(p.OneLine), 300)
 	}
 	return ""
 }

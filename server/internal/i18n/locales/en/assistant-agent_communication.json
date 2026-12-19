@@ -1,0 +1,4 @@
+{
+  "setting_change": "Allow Agents to communicate within your confirmed grants: {enabled}. Each grant limits the Agent, recipients, topic, identity and deadline. Turning this off stops all delegated reads and sends.",
+  "scope": "Agent: {agent}. Task: {task}. Recipients: {recipients}. Topic: {topic}. Identity: {identity}. Ends at task completion or {deadline}, whichever comes first. Allow groups: {groups}. Allow everyone mentions: {everyone}. Only messaging is authorized; no purchases, deletions or approvals."
+}

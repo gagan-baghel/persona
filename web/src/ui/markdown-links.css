@@ -1,0 +1,41 @@
+/* These rules load with Markdown. File and object links share the inline glyph geometry in styles.css. */
+.prose-j a:not(.path-link, .entity-link) {
+  text-decoration-color: color-mix(in srgb, currentColor 30%, transparent);
+  text-decoration-thickness: 1px;
+}
+.prose-j a:not(.path-link):is(:hover, :focus-visible) { text-decoration-color: currentColor; }
+.prose-j a.entity-link:not(:is(:hover, :focus-visible)) { text-decoration-line: none; }
+
+/* Remove the decoration on the anchor so it cannot paint through an underscore in the code. */
+.prose-j a:has(> code, > [data-wf-key] > code) {
+  color: color-mix(in srgb, var(--accent-ink) 75%, var(--ink));
+  text-decoration-line: none;
+}
+/* Leave room between capsule fragments even in compact tables. Keep the label in the text flow. */
+.prose-j :is(a > code, a > [data-wf-key] > code) {
+  line-height: max(1lh, 1.9em);
+  padding: .08em .25em;
+  border-radius: var(--radius-chip);
+  color: var(--ink);
+  background-color: var(--hover);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.prose-j a:is(:hover, :focus-visible) > code,
+.prose-j a:is(:hover, :focus-visible) > [data-wf-key] > code {
+  background-color: var(--hover-2);
+}
+/* Keep room for roughly a short code chip's worth of text when other columns squeeze a long link. */
+.prose-j td:has(code[data-wrap-code]) { min-width: 24ch; }
+@media (forced-colors: active) {
+  .prose-j :is(a > code, a > [data-wf-key] > code) { outline: 1px solid; }
+}
+
+/* ReplyQuote's copy button uses the same stylesheet as the Markdown that renders it. */
+[data-quote-copy] { position: absolute; opacity: 0; pointer-events: none; transition: opacity 150ms; }
+[data-reply-quote]:hover > [data-quote-copy],
+[data-quote-copy]:is(:focus-visible, [data-copied]) { opacity: 1; pointer-events: auto; }
+@media (hover: none) {
+  [data-quote-copy] { opacity: 1; pointer-events: auto; }
+}
+[data-export-sheet] [data-quote-copy] { display: none; }

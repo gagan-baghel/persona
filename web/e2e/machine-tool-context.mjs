@@ -59,7 +59,7 @@ async function verify(width, theme, textSize) {
 
     const detail = page.getByRole("heading", { level: 1, name: "Computer B", exact: true });
     const nav = page.getByRole("navigation", { name: "View", exact: true });
-    const rail = page.getByRole("navigation", { name: "Machines", exact: true });
+    const rail = page.getByRole("navigation", { name: "Resources", exact: true });
     const capture = async view => {
       await page.evaluate(() => document.fonts.ready);
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));

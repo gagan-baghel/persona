@@ -69,6 +69,7 @@ func TestAssistantLauncherSwitchRefusesAnotherPrivateProfile(t *testing.T) {
 func TestAssistantLauncherProfileSwitchBoundaries(t *testing.T) {
 	f, _ := resumeTest(t)
 	n := f.n
+	writeFile(t, filepath.Join(os.Getenv("HOME"), ".zshrc"), "function gateway { command claude \"$@\"; }\n")
 	const id = "a5500000-0000-4000-8000-000000000454"
 	cwd := filepath.Join(n.dir, "assistant")
 	private := filepath.Join(n.dir, "profiles", "gateway")

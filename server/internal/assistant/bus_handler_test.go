@@ -30,7 +30,7 @@ func TestProjectReviewAndTodoBusInvalidParams(t *testing.T) {
 }
 
 func TestProjectReviewOwnerInputBusAcknowledgesWithEmptyObject(t *testing.T) {
-	b := &BusHub{helloed: make(chan struct{}), svc: &Service{}}
+	b := &BusHub{helloed: make(chan struct{}), svc: withKnowledge(&Service{})}
 	close(b.helloed)
 	params := json.RawMessage(`{"machine_id":"box","session_id":"s1","message_id":"msg-1","future_field":true}`)
 	out, err := b.answer(t.Context(), assistantwire.MethodProjectReviewOwnerInput, params)
@@ -91,3 +91,20 @@ func TestRelayedRequestsShareTheHandler(t *testing.T) {
 		t.Fatalf("the new service is not the one answering: %s", body)
 	}
 }
+
+// assistant.health_deep hands dbpools.HealthDeep the service's store and the manager's extensions, both as any: the
+// store's pools and the extensions' lease age must both reach the report, so a dropped or swapped argument fails here.
+func TestDeepHealthReadsTheServicesStoreAndTheExtensions(t *testing.T) {
+	database, s := viewErrorsDB(t), withKnowledge(&Service{})
+	s.setStore(func() Store { return database })
+	b := &BusHub{svc: s, helloed: make(chan struct{}), opts: BusOptions{Extensions: leaseAgeExtensions{}}}
+	close(b.helloed)
+	out, err := b.answer(t.Context(), assistantwire.MethodHealthDeep, json.RawMessage(`{}`))
+	if rep, _ := out.(assistantwire.HealthDeepReport); err != nil || !rep.DBReachable || len(rep.Pools) == 0 || rep.ExtensionLeaseRenewAgeSeconds != 1.5 {
+		t.Fatalf("assistant.health_deep = %+v, %v", out, err)
+	}
+}
+
+type leaseAgeExtensions struct{ Extensions }
+
+func (leaseAgeExtensions) ExtensionLeaseRenewAge() time.Duration { return 1500 * time.Millisecond }

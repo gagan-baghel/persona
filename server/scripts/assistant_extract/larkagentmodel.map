@@ -1,0 +1,55 @@
+# An existing Lark /agent conversation following its purpose's model (internal/assistant/larkagentmodel, #7891): before
+# each new input it applies the Lark /agent purpose's binding when the conversation's execution stays the same, and
+# otherwise queues one automatic conversation switch onto the purpose's launcher, behind which the input waits.
+# Replay it from server/ on the commit before the move, after the preparation commit (the root's side in
+# larkagentmodel_wire.go: larkAgentConversation and larkAgentChannelOrigin moved there verbatim, and the narrow
+# larkAgentLogicalEngine, larkAgentExecutionNow and larkAgentEngineAgent the set asks instead of logical_switch.go):
+#   go run ./scripts/assistant_extract -export-members -set models_lark_agent_existing.go \
+#     -field zzlarkagentmodel -to internal/assistant/larkagentmodel \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/larkagentmodel.map rewrite
+# It runs without -tests: the root's one test that names a set's name is edited by hand (below), so no test-only name
+# is exported. The set has no state, so the codemod adds no Service field and leaves service.go alone.
+# Then the hand edits, which the move's commit lists:
+# - start.go and logical_calls.go (open PRs) come back from the commit before the move (git checkout) and keep the
+#   root's names: larkAgentFollowsCurrentModel and larkAgentOverrideSaved are one-line forwarders to the component's
+#   FollowsCurrentModel and OverrideSaved, and larkAgentInheritedModelKey is a constant equal to InheritedModelKey, so
+#   logical_mode_epoch2_test.go reads it unchanged too.
+# - The component holds no state, so the root makes it on each use (s.larkAgentModel()) and the Service gains no
+#   field. The generated zzlarkagentmodel_wire.go folds into larkagentmodel_wire.go: the constant, the accessor, the
+#   forwarders and the adapter larkagentmodelHost over platform.Base. The preparation's three narrow Service methods
+#   go: the adapter's LogicalEngine reads logicalTarget itself (the engine, and ok when the launcher is registered and
+#   prepares a segment, so segmentTarget stays in logical_switch.go), and ConversationExecutionNow and
+#   SessionEngineAgent call the root's conversationExecutionNow and sessionEngineAgent (logical_switch.go, which
+#   docs/architecture/core-panel-contract.md names, so they are not copied). The two origin reads stay in the wire
+#   file as they were, and the adapter's LarkAgentConversation and LarkxChannelOrigin forward to them; the origin
+#   book stays in origins.go.
+# - larkagentmodel/host.go (the package doc, the layer, the Host's docs, Component and New); doc comments on
+#   FollowsCurrentModel and InheritedModelKey; larkagentmodel/shared.go copies randomHex (service.go), naming the root
+#   file it copies.
+# - larkagentmodel/hooks.go, for the root's TestLarkAgentExistingBusyConversationQueuesOneSwitch: QueueSwitch (the
+#   component's larkAgentStartSwitch); the test calls it through r.s.larkAgentModel(), on the same line.
+# - The comments that named the moved file: convswitch_wire.go and convswitch/conversations_switch.go (the lists
+#   commit does split_clusters_test.go's). models.map's stay lines and convswitch.map's header describe those moves'
+#   replays at their own commits and stay as they are.
+#
+# What stays in the root, and why: the two origin reads (they read the origin book under its lock, and start.go calls
+# them too); the tests of models_lark_agent_existing_test.go, which send through the whole Service on the root's
+# model and conversation switch rigs (modelService, newConversationSwitchTestRig). The component's own tests
+# (larkagentmodel/host_test.go) hold its decisions to a fake Host on the platform's fake base.
+# The debt: the forwarders, until start.go calls s.larkAgentModel() itself, and the constant, until start.go and
+# logical_calls.go read larkagentmodel.InheritedModelKey.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host larkAgentConversation LarkAgentConversation
+host larkAgentChannelOrigin LarkxChannelOrigin
+host larkAgentLogicalEngine LogicalEngine
+host larkAgentExecutionNow ConversationExecutionNow
+host larkAgentEngineAgent SessionEngineAgent
+
+# Root objects: the component's own copy (shared.go).
+ident randomHex randomHex
+
+# What the rest of the package uses of the set, under the component's names.
+export larkAgentFollowsCurrentModel FollowsCurrentModel
+export larkAgentOverrideSaved OverrideSaved
+export larkAgentInheritedModelKey InheritedModelKey

@@ -25,7 +25,7 @@ const (
 var (
 	jsonRecoveryTimeRe = lazyre.New(`(?i)"(?:resets?_at|resetsAt|resetAt|retry_at|retryAt|available_at|availableAt|available_again_at|availableAgainAt|recover(?:y)?_at|recover(?:y)?At)"\s*:\s*` + jsonRecoveryValue)
 	jsonRetryAfterRe   = lazyre.New(`(?i)"(retry_after|retryAfter|retry_after_seconds|retryAfterSeconds|retry_after_ms|retryAfterMs)"\s*:\s*` + jsonRecoveryValue)
-	keywordRFC3339Re   = lazyre.New(`(?i)\b(?:available again at|available at|resets?(?:\s+at)?|retry\s+after|retry\s+at|try\s+again\s+at|recovers?(?:\s+at)?|resets?_at|retry_at|available_at|recovery_at)\s*[:=]?\s*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))`)
+	keywordRFC3339Re   = lazyre.New(`(?i)\b(?:available again at|available at|resets?(?:\s+at)?|retry[-_\s]+after|retry\s+at|try\s+again\s+at|recovers?(?:\s+at)?|resets?_at|retry_at|available_at|recovery_at)\s*[:=]?\s*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))`)
 	retryAfterDateRe   = lazyre.New(`(?i)\bretry[-_]after\s*[:=]\s*([^\r\n;)\]}"]+)`)
 	retryAfterSecsRe   = lazyre.New(`(?i)\bretry[-_]after\s*[:=]\s*([^\r\n;)\]}",]+)`)
 	tryAgainPhraseRe   = lazyre.New(`(?i)\b(?:try again in|retry (?:again )?in|retry after)\s+(` + recoveryDurationPart +
@@ -66,6 +66,17 @@ func ProviderRecoveryAt(text string, at time.Time) (time.Time, bool) {
 		return t, true
 	}
 	return time.Time{}, false
+}
+
+// ProviderRetryAfter returns the positive wait duration implied by
+// ProviderRecoveryAt(text, at), or 0 when absent, unparseable, or in the past.
+func ProviderRetryAfter(text string, at time.Time) time.Duration {
+	if recoveryAt, ok := ProviderRecoveryAt(text, at); ok {
+		if d := recoveryAt.Sub(at); d > 0 {
+			return d
+		}
+	}
+	return 0
 }
 
 func parseJSONRecoveryTime(text string) (time.Time, bool) {
@@ -128,8 +139,8 @@ func parseJSONRetryAfter(text string, at time.Time) (time.Time, bool) {
 
 func parseKeywordRFC3339(text string) (time.Time, bool) {
 	for _, m := range keywordRFC3339Re.FindAllStringSubmatch(text, -1) {
-		if t, err := time.Parse(time.RFC3339, m[1]); err == nil {
-			return t.UTC(), true
+		if t, ok := parseRFC3339(m[1]); ok {
+			return t, true
 		}
 	}
 	return time.Time{}, false
@@ -195,12 +206,19 @@ func parseTryAgainPhrase(text string, at time.Time) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+func parseRFC3339(s string) (time.Time, bool) {
+	if t, err := time.Parse(time.RFC3339, strings.ToUpper(s)); err == nil {
+		return t.UTC(), true
+	}
+	return time.Time{}, false
+}
+
 func parseAbsoluteDateString(s string) (time.Time, bool) {
 	if s == "" {
 		return time.Time{}, false
 	}
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t.UTC(), true
+	if t, ok := parseRFC3339(s); ok {
+		return t, true
 	}
 	if t, err := http.ParseTime(s); err == nil {
 		return t.UTC(), true

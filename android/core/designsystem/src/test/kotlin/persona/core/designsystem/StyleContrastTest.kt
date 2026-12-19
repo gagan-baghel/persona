@@ -94,9 +94,17 @@ class StyleContrastTest {
     }
 
     @Test fun theAccentAsALink() {
-        val found = below { p -> listOf(Check("accent on background", p.accent, p.background, 4.5, glass = 3.0),
-            Check("accent on surface", p.accent, p.surface, 4.5, glass = 3.0), Check("accent on statusSurface", p.accent, p.statusSurface, 4.5, glass = 3.0)) }
-        assertTrue("the accent under 4.5:1: $found", found.isEmpty())
+        val found = below { p ->
+            listOf(
+                Check("accent on background", p.accent, p.background, 4.5, glass = 3.0),
+                Check("accent on surface", p.accent, p.surface, 4.5, glass = 3.0),
+                Check("accent on statusSurface", p.accent, p.statusSurface, 4.5, glass = 3.0),
+                Check("link on background", p.link, p.background, 4.5, glass = 3.0),
+                Check("link on surface", p.link, p.surface, 4.5, glass = 3.0),
+                Check("link on statusSurface", p.link, p.statusSurface, 4.5, glass = 3.0),
+            )
+        }
+        assertTrue("the accent or link under 4.5:1: $found", found.isEmpty())
     }
 
     @Test fun mediaLabelsAndAccentControlsMeetAA() {
@@ -149,7 +157,7 @@ class StyleContrastTest {
             for ((name, bubble) in listOf("own" to p.statusSurface, "other" to p.surface)) {
                 val r = ratio(p.ink, bubble, p.background)
                 if (r < 4.5) found += "${style.name} ${if (dark) "dark" else "light"} $name: ${"%.2f".format(r)}"
-                val link = ratio(p.accent, bubble, p.background)
+                val link = ratio(p.link, bubble, p.background)
                 if (link < (if (style == AppStyle.Glass) 3.0 else 4.5)) found += "${style.name} ${if (dark) "dark" else "light"} $name link: ${"%.2f".format(link)}"
             }
         }

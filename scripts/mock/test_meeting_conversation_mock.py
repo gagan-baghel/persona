@@ -3,6 +3,7 @@ the hub branch has it: the feature, the upload's room and private, the room conv
 private mark, Just me and the follow-up with their receipts, the fields of GET …/live (parts, revs) and detail.meta, and
 the meeting_live event; and a manager without it (MOCK_NO_MEETING_CONVERSATION=1) behaves as before."""
 import base64
+import datetime
 import json
 import os
 import socket
@@ -404,7 +405,9 @@ class MeetingConversationMockTests(Conversation, unittest.TestCase):
         self.call("PUT", "/api/v1/assistant", {"recording_text_days": 30})
         self.addCleanup(self.call, "PUT", "/api/v1/assistant", {"recording_text_days": 7})
         day = str(uuid.uuid4())
-        status, uploaded = self.upload(day, kind="day", day="2026-11-10", tz="UTC", part=1, started_at="2026-11-10T08:00:00Z", device="watch",
+        # Yesterday, so the upload stays inside the 30-day window whenever the test runs (a fixed date expires).
+        date = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)).date().isoformat()
+        status, uploaded = self.upload(day, kind="day", day=date, tz="UTC", part=1, started_at=date + "T08:00:00Z", device="watch",
                                        duration=0, coverage={"to": 10000, "gaps": []}, segments=LINES, complete=True)
         self.assertEqual((status, uploaded["status"]), (200, "stored"))
         self.assertEqual(self.call("POST", "/mock/recording_trim", {"id": day})[0], 200)

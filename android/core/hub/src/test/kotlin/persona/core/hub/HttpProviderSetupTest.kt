@@ -159,6 +159,25 @@ class HttpProviderSetupTest {
         assertEquals(PresetModel("gw-pro", contextWindow = 1000000, efforts = listOf("high"), defaultEffort = "high"), l.models.single())
         assertEquals(600000, l.timeoutMs)
         assertEquals("http://127.0.0.1:7890", l.proxy)
+        assertTrue(l.catalogModels.isEmpty())
+    }
+
+    @Test fun catalogModelsDecodeSeparatelyFromSelectedModels() = withHub { server, providers ->
+        server.enqueue(MockResponse().setBody("""{"launcher":{"name":"jv_gw","source":"persona","base_url":"https://gw.example.com",
+            "model":"gw-pro",
+            "models":[{"id":"gw-pro","name":"GW Pro","context_window":200000}],
+            "catalog_models":[
+                {"id":"gw-pro","name":"GW Pro","context_window":200000,"efforts":["high"]},
+                {"id":"gw-mini","name":"GW Mini","context_window":128000},
+                {"id":"gw-max","name":"GW Max","context_window":1000000,"efforts":["high","max"],"default_effort":"high"}
+            ]}}"""))
+        val l = providers.launcher("jv_gw")
+        assertEquals(listOf("gw-pro"), l.models.map { it.id })
+        assertEquals(listOf("gw-pro", "gw-mini", "gw-max"), l.catalogModels.map { it.id })
+        assertEquals("GW Max", l.catalogModels.last().name)
+        assertEquals(1000000, l.catalogModels.last().contextWindow)
+        assertEquals(listOf("high", "max"), l.catalogModels.last().efforts)
+        assertEquals("high", l.catalogModels.last().defaultEffort)
     }
 
     @Test fun referencesAreExplicitOnCreateAndUpdateAndNeverInAProbe() = withHub { server, providers ->

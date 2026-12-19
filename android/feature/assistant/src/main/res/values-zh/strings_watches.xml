@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Watching for you (#22694, #21594) -->
+    <string name="assistant_watches_title">正在帮你盯的事</string>
+    <string name="assistant_watches_settings_hint">查看 Persona 正在帮你盯的邮件、消息和动态，随时暂停或关掉</string>
+    <string name="assistant_watches_proactive_note">查看 Persona 正在帮你盯的邮件、消息和动态，随时暂停或关掉。</string>
+    <string name="assistant_watches_footer">Persona 会自动留意新邮件、消息和动态，命中条件时直接通知你，或叫醒助手读了再跟进。</string>
+    <string name="assistant_watches_loading">正在加载正在盯的事…</string>
+    <string name="assistant_watches_empty_title">还没有正在盯的事</string>
+    <string name="assistant_watches_empty_body">在对话中告诉 Persona，例如「有 Alice 的邮件告诉我」或「群里有人提账单时提醒我」，设置好后就会显示在这里。</string>
+    <string name="assistant_watches_forbidden_title">需要完整权限</string>
+    <string name="assistant_watches_forbidden_body">只有具备完整权限的设备才能查看和管理 Persona 正在帮你盯的事。</string>
+    <string name="assistant_watches_unsupported_title">当前 Persona 服务器暂不支持</string>
+    <string name="assistant_watches_unsupported_body">请更新 Persona 服务器所在电脑上的 Persona，即可在这里查看和管理正在帮你盯的事。</string>
+    <string name="assistant_watches_load_failed_title">无法加载正在盯的事</string>
+    <string name="assistant_watches_refresh_failed">刷新失败：%1$s</string>
+    <string name="assistant_watches_retry">重试</string>
+    <string name="assistant_watches_unconnected_title">尚未连接到 Persona 服务器</string>
+    <string name="assistant_watches_unconnected_body">连接到 Persona 服务器后，即可在这里查看和管理 Persona 正在帮你盯的事。</string>
+
+    <plurals name="assistant_watches_active_count">
+        <item quantity="other">%1$d 项进行中</item>
+    </plurals>
+    <plurals name="assistant_watches_paused_count">
+        <item quantity="other">%1$d 项已暂停</item>
+    </plurals>
+    <plurals name="assistant_watches_match_count">
+        <item quantity="other">已命中 %1$d 次</item>
+    </plurals>
+
+    <string name="assistant_watches_status_active">正在盯</string>
+    <string name="assistant_watches_status_paused">已暂停</string>
+    <string name="assistant_watches_status_completed">已触发</string>
+    <string name="assistant_watches_action_notify">直接发通知</string>
+    <string name="assistant_watches_action_wake">让助手读了再跟进</string>
+    <string name="assistant_watches_lifecycle_standing">一直有效，直到关掉</string>
+    <string name="assistant_watches_lifecycle_once">只触发一次</string>
+    <string name="assistant_watches_last_matched">上次命中：%1$s</string>
+    <string name="assistant_watches_never_matched">尚未命中</string>
+
+    <string name="assistant_watches_pause">暂停</string>
+    <string name="assistant_watches_resume">恢复</string>
+    <string name="assistant_watches_watch_again">再次盯住</string>
+    <string name="assistant_watches_pause_label">暂停「%1$s」</string>
+    <string name="assistant_watches_resume_label">恢复「%1$s」</string>
+    <string name="assistant_watches_watch_again_label">再次盯住「%1$s」</string>
+    <string name="assistant_watches_delete_label">删除「%1$s」</string>
+    <string name="assistant_watches_delete_ellipsis">删除…</string>
+    <string name="assistant_watches_delete_title">删除这项盯事？</string>
+    <string name="assistant_watches_delete_body">删除后，Persona 会立刻停止盯「%1$s」。以后需要时可以随时在对话里重新让它帮你盯。</string>
+    <string name="assistant_watches_delete_confirm">删除</string>
+    <string name="assistant_watches_cancel">取消</string>
+
+    <string name="assistant_watches_paused_toast">已暂停「%1$s」</string>
+    <string name="assistant_watches_resumed_toast">已恢复「%1$s」</string>
+    <string name="assistant_watches_deleted_toast">已删除「%1$s」</string>
+    <string name="assistant_watches_delete_failed">无法删除「%1$s」，Persona 仍在继续盯着它。</string>
+    <string name="assistant_watches_already_completed">这条一次性盯事已经触发完成了。</string>
+
+    <string name="assistant_watches_match_from">发件人：%1$s</string>
+    <string name="assistant_watches_match_keywords">关键词：%1$s</string>
+    <string name="assistant_watches_match_mentions">提及 %1$s</string>
+    <string name="assistant_watches_match_any">有新动态时</string>
+    <string name="assistant_watches_list_separator">、</string>
+    <string name="assistant_watches_source_mail">邮件</string>
+    <string name="assistant_watches_source_lark">飞书</string>
+    <string name="assistant_watches_source_github">GitHub</string>
+    <string name="assistant_watches_source_subscription">订阅</string>
+</resources>

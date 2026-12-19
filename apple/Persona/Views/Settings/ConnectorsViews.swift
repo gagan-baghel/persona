@@ -1,3 +1,6 @@
+#if canImport(PersonaIntegrations)
+import PersonaIntegrations
+#endif
 import PersonaKit
 import SwiftUI
 import PersonaWire
@@ -147,6 +150,8 @@ nonisolated struct HubConnector: Codable, Hashable, Sendable, Identifiable {
     var id: String
     var name: String
     var status: String
+    /// The hosting extension, when known to the hub.
+    var extensionID: String?
     var account: String?
     var via: String?
     var error: String?
@@ -169,12 +174,22 @@ nonisolated struct HubConnector: Codable, Hashable, Sendable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, status, account, via, error, guide, capabilities, hosts, options, enabled, archive, inbox, manager
+        case extensionID = "extension_id"
         case lastSync = "last_sync"
         case lastEvent = "last_event"
     }
 
     /// Its identity in a merged list: the id and the manager.
     var listKey: String { manager.map { "\($0)/\(id)" } ?? id }
+
+    var hostingExtensionID: String {
+        #if canImport(PersonaIntegrations)
+        ConnectorOwnership.hostingExtensionID(extensionID, connectorID: id)
+        #else
+        if let extensionID, !extensionID.isEmpty { return extensionID }
+        return id
+        #endif
+    }
 
     /// The user signs in to it here, a step at a time (Telegram), rather than on the hub's side.
     var signsInHere: Bool { capabilities?.contains("login") == true }
@@ -285,10 +300,12 @@ nonisolated enum ConnectorRow: Hashable, Identifiable {
     /// rows, as before. Feishu's row (its page reads `/api/v1/lark/…`) is there only while the hub has Feishu chats
     /// (`LarkFeatures`, the Lark extension).
     /// Mail's row (its page reads `/api/v1/mail/…`) is there only while the hub's mail module is on (`MailAccess`, #15995).
-    static func rows(_ list: [HubConnector], lark: Bool = true, mail: Bool = true) -> [ConnectorRow] {
+    static func rows(_ list: [HubConnector], lark: Bool = true, mail: Bool = true,
+                     installedExtensionIDs: Set<String> = []) -> [ConnectorRow] {
         let listed = list.contains { $0.id == "lark" }
         let legacy: [ConnectorRow] = listed ? (list.contains { $0.id == "mail" } ? [.mail, .lark] : [.lark]) : [.mail, .lark]
-        return legacy.filter { (lark || $0 != .lark) && (mail || $0 != .mail) } + list.filter { $0.id != "mail" && $0.id != "lark" }.map(ConnectorRow.hub)
+        let standalone = list.filter { $0.id != "mail" && $0.id != "lark" && !installedExtensionIDs.contains($0.hostingExtensionID) }
+        return legacy.filter { (lark || $0 != .lark) && (mail || $0 != .mail) } + standalone.map(ConnectorRow.hub)
     }
 }
 
@@ -300,10 +317,11 @@ nonisolated enum ConnectorRow: Hashable, Identifiable {
     struct Deps {
         var api: () -> APIClient?
         var report: (Error) -> Void
+        var roster: (String) -> ManagerRoster? = { _ in nil }
 
         static var live: Deps {
             let model = AppModel.shared
-            return Deps(api: { model.api }, report: { model.show($0) })
+            return Deps(api: { model.api }, report: { model.show($0) }, roster: { model.managerRosters[$0] })
         }
     }
 
@@ -320,18 +338,39 @@ nonisolated enum ConnectorRow: Hashable, Identifiable {
         self.deps = deps
     }
 
-    /// The contributed connectors the hub lists with an inbox switch, in `ids`' order. Messages has its own Hand to
-    /// Persona switch, so its page is linked without the generic inbox switch. A connector the hub does not list draws nothing.
-    nonisolated static func shown(_ all: [HubConnector], ids: [String]) -> [HubConnector] {
-        ids.compactMap { id in all.first { $0.id == id && ($0.inbox != nil || id == "imessage") } }
+    /// Keep the manifest order, including older hubs' declared Inbox connectors, then add other connectors the hub
+    /// reports under this extension. Messages has its own Hand to Persona switch.
+    nonisolated static func shown(_ all: [HubConnector], extensionID: String, ids: [String]) -> [HubConnector] {
+        let declared = ids.compactMap { id in
+            all.first {
+                $0.id == id && ($0.hostingExtensionID == extensionID ||
+                    ($0.extensionID?.isEmpty != false && ($0.inbox != nil || id == "imessage")))
+            }
+        }
+        let hosted = all.filter { $0.hostingExtensionID == extensionID }
+        var seen: Set<String> = []
+        return (declared + hosted).filter { seen.insert($0.id).inserted }
     }
 
     /// Unreadable (a hub without connectors answers 404), the sections stay away: the connector's page says what is
     /// wrong. Not gated on the hub's features: opened at launch, the page is there before they are.
-    func load(ids: [String]) async {
-        guard !ids.isEmpty, let api = deps.api()?.manager(manager) else { connectors = []; return }
-        guard let all = try? await api.connectors() else { connectors = []; return }
-        connectors = Self.shown(all, ids: ids)
+    func load(extensionID: String?, ids: [String]) async {
+        guard let extensionID, let api = deps.api()?.manager(manager) else { connectors = []; return }
+        guard var all = try? await api.connectors() else {
+            if !Task.isCancelled { connectors = [] }
+            return
+        }
+        if manager == nil, all.contains(where: { $0.manager != nil }) {
+            // An unnamed request may include every assistant. Only the default's connectors belong on this page.
+            var roster = deps.roster(api.group)
+            if roster == nil { roster = await ManagerRoster.read(api, keeping: nil) }
+            all = all.filter { connector in
+                if let roster { return roster.owner(connector.manager) == roster.defaultID }
+                return connector.manager == nil
+            }
+        }
+        guard !Task.isCancelled else { return }
+        connectors = Self.shown(all, extensionID: extensionID, ids: ids)
     }
 
     func setInbox(_ id: String, on: Bool) async {
@@ -360,6 +399,7 @@ nonisolated enum ConnectorRow: Hashable, Identifiable {
     private(set) var connectors: [HubConnector] = []
     private(set) var roster: ManagerRoster?
     private(set) var manager: String?
+    private var installedExtensionIDs: Set<String> = []
     @ObservationIgnored private let deps: Deps
     @ObservationIgnored private var context: APIClient?
     @ObservationIgnored private var read = 0
@@ -367,13 +407,16 @@ nonisolated enum ConnectorRow: Hashable, Identifiable {
     init(deps: Deps = .live) { self.deps = deps }
 
     var groups: [ManagerGroup<HubConnector>]? { nil }
-    func rows(lark: Bool, mail: Bool = true) -> [ConnectorRow] { ConnectorRow.rows(connectors, lark: lark, mail: mail) }
+    func rows(lark: Bool, mail: Bool = true) -> [ConnectorRow] {
+        ConnectorRow.rows(connectors, lark: lark, mail: mail, installedExtensionIDs: installedExtensionIDs)
+    }
     func manager(of c: HubConnector) -> String? { manager }
 
     func load(listed: Bool) async {
         guard let api = deps.api()?.currentAssistantSettings() else { return }
         if !api.sameSettingsScope(as: context) {
             connectors = []
+            installedExtensionIDs = []
             roster = nil
         }
         context = api
@@ -382,11 +425,14 @@ nonisolated enum ConnectorRow: Hashable, Identifiable {
         let revision = read
         guard listed else { return }
         async let managers = ManagerRoster.read(api.manager(nil), keeping: roster)
+        async let extensions = try? api.plugins()
         guard let list = try? await api.connectors(all: true) else { return }
-        let roster = await managers
+        let (roster, extensionsList) = await (managers, extensions)
         guard revision == read, !Task.isCancelled, api.sameSettingsScope(as: deps.api()) else { return }
         self.roster = roster
         connectors = ManagerRoster.settingsItems(list, roster: roster, manager: manager, stamped: { $0.manager })
+        let installed = ManagerRoster.settingsItems(extensionsList ?? [], roster: roster, manager: manager, stamped: { $0.manager })
+        installedExtensionIDs = Set(installed.map(\.id))
     }
 }
 
@@ -564,7 +610,7 @@ struct FeishuConnectorView: View {
                 if let at = status?.lastEventAt, at > 0 {
                     LabeledContent("Last Live Message") {
                         TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                            Text(Fmt.relative(Date(timeIntervalSince1970: TimeInterval(at)), now: ctx.date)).lineLimit(1)
+                            Text(WhenText.text(of: Date(timeIntervalSince1970: TimeInterval(at)), now: ctx.date)).lineLimit(1)
                         }
                     }
                 }
@@ -767,7 +813,7 @@ struct HubConnectorView: View {
                 if let at = connector?.lastSync {
                     LabeledContent("Last Sync") {
                         TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                            Text(Fmt.relative(at, now: ctx.date)).lineLimit(1)
+                            Text(WhenText.text(of: at, now: ctx.date)).lineLimit(1)
                         }
                     }
                 }

@@ -1,0 +1,6 @@
+{
+  "exec_allow": "持久允许命令前缀（跨会话）：{prefix}",
+  "network_allow": "持久允许访问主机（跨会话）：{host}",
+  "network_deny": "持久拒绝访问主机（跨会话）：{host}",
+  "rule_scope": "规则保存在此 Codex 实例的 CODEX_HOME（{home}），适用于未来会话。"
+}

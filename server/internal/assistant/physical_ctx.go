@@ -66,6 +66,8 @@ var physicalMethods = map[physicalBasis]map[string]bool{
 	},
 	physicalReadOnly: {
 		DeviceSessionItems: true, "session.item": true, "session.image": true, DeviceAssistantHandoff: true,
+		"assistant.execution":            true,
+		"assistant.segment.turn":         true,
 		proto.MethodSessionInputPreviews: true, proto.MethodSessionItemsWindow: true, "assistant.segment.input": true,
 		"session.watch": true, "session.unwatch": true,
 		assistantwire.DeviceSessionBranches: true, assistantwire.DeviceSessionBranchSubtree: true,

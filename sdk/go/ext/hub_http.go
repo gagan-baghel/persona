@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -144,6 +145,17 @@ func escapePathID(kind, id string) (string, error) {
 	return url.PathEscape(id), nil
 }
 
+// HubHeaders declares this SDK's HTTP and WebSocket protocol. A local extension
+// may receive an ordinary Hub credential instead of a scoped extension token.
+func HubHeaders(token string) http.Header {
+	return http.Header{
+		"Authorization":              {"Bearer " + token},
+		"X-Persona-Client":           {"go-sdk/1"},
+		"X-Persona-Client-Protocol":  {"2"},
+		"X-Persona-Min-Hub-Protocol": {"1"},
+	}
+}
+
 func (c *HubHTTPClient) doJSON(ctx context.Context, method, path string, query url.Values, reqBody, out any) error {
 	if c == nil {
 		return errors.New("ext: nil hub HTTP client")
@@ -170,7 +182,7 @@ func (c *HubHTTPClient) doJSON(ctx context.Context, method, path string, query u
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header = HubHeaders(c.token)
 	req.Header.Set("Accept", "application/json")
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -405,25 +417,27 @@ const (
 
 // NotifyRequest is the body of POST /api/v1/notify (scope: notify).
 type NotifyRequest struct {
-	Title     string              `json:"title,omitempty"`
-	Body      string              `json:"body,omitempty"`
-	MachineID string              `json:"machine_id,omitempty"`
-	SessionID string              `json:"session_id,omitempty"`
-	Level     string              `json:"level,omitempty"`
-	ID        string              `json:"id,omitempty"`
-	Silent    bool                `json:"silent,omitempty"`
-	PushLevel string              `json:"push_level,omitempty"`
-	UI        string              `json:"ui,omitempty"`
-	State     string              `json:"state,omitempty"`
-	Actions   []wire.NotifyAction `json:"actions,omitempty"`
+	OccurrenceKey wire.NotifyOccurrenceKey `json:"occurrence_key,omitempty"`
+	Destination   *wire.NotifyDestination  `json:"destination,omitempty"`
+	Title         string                   `json:"title,omitempty"`
+	Body          string                   `json:"body,omitempty"`
+	MachineID     string                   `json:"machine_id,omitempty"`
+	SessionID     string                   `json:"session_id,omitempty"`
+	Level         string                   `json:"level,omitempty"`
+	ID            string                   `json:"id,omitempty"`
+	Silent        bool                     `json:"silent,omitempty"`
+	PushLevel     string                   `json:"push_level,omitempty"`
+	// Category is one of the manifest's notification_categories ids for this alert (#13402). Check
+	// Init.On("notification_categories", category) first and skip a category the owner switched off; a hub without
+	// the extension_notify_categories feature ignores the field and delivers the alert uncategorized.
+	Category string              `json:"category,omitempty"`
+	UI       string              `json:"ui,omitempty"`
+	State    string              `json:"state,omitempty"`
+	Actions  []wire.NotifyAction `json:"actions,omitempty"`
 }
 
 // NotifyResult is the response of POST /api/v1/notify.
-type NotifyResult struct {
-	Sent   bool   `json:"sent"`
-	Held   bool   `json:"held,omitempty"`
-	Reason string `json:"reason,omitempty"`
-}
+type NotifyResult = wire.NotifyResult
 
 // SendNotify sends an alert notification to the owner's devices via POST /api/v1/notify (scope: notify).
 func (c *HubHTTPClient) SendNotify(ctx context.Context, req NotifyRequest) (NotifyResult, error) {
@@ -434,41 +448,27 @@ func (c *HubHTTPClient) SendNotify(ctx context.Context, req NotifyRequest) (Noti
 	return res, nil
 }
 
-// --- To-dos (scopes: todos.read, todos.write) ---
+func (h *Hub) RuntimeInfo(ctx context.Context) (wire.HubInfo, error) {
+	return callHub[wire.HubInfo](ctx, h, "hub.context", struct{}{})
+}
 
-// TodoExternalRunStatus is the observed status of a generic external run linked to a to-do
-// (schema/wire/todo-external-run.schema.json).
-type TodoExternalRunStatus string
-
-const (
-	TodoExternalRunStatusRunning   TodoExternalRunStatus = "running"
-	TodoExternalRunStatusWaiting   TodoExternalRunStatus = "waiting"
-	TodoExternalRunStatusDone      TodoExternalRunStatus = "done"
-	TodoExternalRunStatusFailed    TodoExternalRunStatus = "failed"
-	TodoExternalRunStatusCancelled TodoExternalRunStatus = "cancelled"
-)
-
-// Valid reports whether s is a known external run status.
-func (s TodoExternalRunStatus) Valid() bool {
-	switch s {
-	case TodoExternalRunStatusRunning, TodoExternalRunStatusWaiting, TodoExternalRunStatusDone,
-		TodoExternalRunStatusFailed, TodoExternalRunStatusCancelled:
-		return true
+func (c *HubHTTPClient) SendOccurrence(ctx context.Context, hub *Hub, req NotifyRequest) error {
+	info, err := hub.RuntimeInfo(ctx)
+	if err != nil {
+		return err
+	}
+	switch {
+	case slices.Contains(info.Capabilities, "notify_occurrences"):
+		_, err := c.SendNotify(ctx, req)
+		return err
+	case slices.Contains(info.Capabilities, "notify_compat"):
+		return hub.Call(ctx, "notify.compat", req, nil)
 	default:
-		return false
+		return errors.New("notification occurrences unavailable")
 	}
 }
 
-// TodoExternalRun is a generic external workflow run bound to a to-do
-// (PUT /api/v1/todos/{id}/external-run, schema/wire/todo-external-run.schema.json).
-type TodoExternalRun struct {
-	Source    string                `json:"source"`
-	RunID     string                `json:"run_id"`
-	Status    TodoExternalRunStatus `json:"status"`
-	Summary   string                `json:"summary,omitempty"`
-	URL       string                `json:"url,omitempty"`
-	UpdatedAt time.Time             `json:"updated_at"`
-}
+// --- To-dos (scopes: todos.read, todos.write) ---
 
 // TodoSpace is a workspace linked to a to-do.
 type TodoSpace struct {
@@ -490,26 +490,6 @@ type TodoAgent struct {
 	Source      string     `json:"source"`
 	Via         string     `json:"via,omitempty"`
 	DismissedAt *time.Time `json:"dismissed_at,omitempty"`
-}
-
-// TodoCountsSections holds per-section counts returned by GET /api/v1/todos.
-type TodoCountsSections struct {
-	NeedsYou     int `json:"needs_you"`
-	CanWait      int `json:"can_wait"`
-	Working      int `json:"working"`
-	Waiting      int `json:"waiting"`
-	Todo         int `json:"todo"`
-	JustFinished int `json:"just_finished"`
-	Someday      int `json:"someday"`
-	Done         int `json:"done"`
-}
-
-// TodoCounts holds aggregate to-do counts returned by GET /api/v1/todos.
-type TodoCounts struct {
-	Open       int                `json:"open"`
-	NeedsYou   int                `json:"needs_you"`
-	InProgress int                `json:"in_progress"`
-	Sections   TodoCountsSections `json:"sections"`
 }
 
 // Todo is a to-do item returned by the hub's /api/v1/todos endpoints.
@@ -556,7 +536,7 @@ type Todo struct {
 	PartOf                 string                     `json:"part_of,omitempty"`
 	After                  []string                   `json:"after,omitempty"`
 	RequireAcceptedAfter   bool                       `json:"require_accepted_after,omitempty"`
-	ExternalRun            *TodoExternalRun           `json:"external_run,omitempty"`
+	ExternalRun            *wire.TodoEventExternalRun `json:"external_run,omitempty"`
 	PrerequisiteBlockers   []string                   `json:"prerequisite_blockers,omitempty"`
 	ParentTitle            string                     `json:"parent_title,omitempty"`
 	EffectiveDirectionID   string                     `json:"effective_direction_id,omitempty"`
@@ -573,14 +553,14 @@ type ListTodosOptions struct {
 
 // TodoListResult is the response of GET /api/v1/todos (complete, closed-bounded, or paged).
 type TodoListResult struct {
-	Todos            []Todo     `json:"todos"`
-	Counts           TodoCounts `json:"counts"`
-	Partial          bool       `json:"partial,omitempty"`
-	NextCursor       string     `json:"next_cursor,omitempty"`
-	HasMore          bool       `json:"has_more,omitempty"`
-	Oversized        bool       `json:"oversized,omitempty"`
-	ClosedNextCursor string     `json:"closed_next_cursor,omitempty"`
-	ClosedHasMore    bool       `json:"closed_has_more,omitempty"`
+	Todos            []Todo              `json:"todos"`
+	Counts           wire.TodoListCounts `json:"counts"`
+	Partial          bool                `json:"partial,omitempty"`
+	NextCursor       string              `json:"next_cursor,omitempty"`
+	HasMore          bool                `json:"has_more,omitempty"`
+	Oversized        bool                `json:"oversized,omitempty"`
+	ClosedNextCursor string              `json:"closed_next_cursor,omitempty"`
+	ClosedHasMore    bool                `json:"closed_has_more,omitempty"`
 }
 
 // TodoDetail is the response of GET /api/v1/todos/{id}.
@@ -813,7 +793,7 @@ func (c *HubHTTPClient) RecordTodoOutcome(ctx context.Context, todoID string, re
 
 // PutTodoExternalRun links or updates an external workflow run on a to-do via PUT /api/v1/todos/{id}/external-run
 // (scope: todos.write).
-func (c *HubHTTPClient) PutTodoExternalRun(ctx context.Context, todoID string, run TodoExternalRun) (TodoExternalRunResult, error) {
+func (c *HubHTTPClient) PutTodoExternalRun(ctx context.Context, todoID string, run wire.TodoEventExternalRun) (TodoExternalRunResult, error) {
 	escaped, err := escapePathID("todo", todoID)
 	if err != nil {
 		return TodoExternalRunResult{}, err

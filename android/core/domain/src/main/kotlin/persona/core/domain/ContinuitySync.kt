@@ -21,6 +21,8 @@ class ContinuitySync(val reducer: ContinuityReducer) {
 
     private var filling = false
     private var fillPages = 0
+    /** Cursor sent on the active catch-up chain so multi-page fills starting at `committedToSeq` advance without looping. */
+    private var fillCursor = 0
     /**
      * Gaps and rev moves heard ([settle] with a fill), and how many of them the newest read covers: a read covers what
      * was heard when it was sent, not when it came back (#3601, the web's RevWatch #3195, iOS #3191). A move heard while
@@ -33,6 +35,8 @@ class ContinuitySync(val reducer: ContinuityReducer) {
     val behind: Boolean get() = heard > asked
     private var loadingOlder = false
     private var opening: Item? = null
+    /** An older page or a fold's range is on its way: its items land below the first item held now. */
+    val reachingBack: Boolean get() = loadingOlder || opening != null
     private var rangePages = 0
     private val work = mutableListOf<Item>()
 
@@ -45,26 +49,45 @@ class ContinuitySync(val reducer: ContinuityReducer) {
         Gap.Reload -> listOf(Action.FetchLatest())
     }
 
-    /** iOS fetches at once. An existing fill is not duplicated and re-reads current coverage on every page. */
+    /** iOS fetches at once. An existing fill is not duplicated and anchors on stable (committed) coverage. */
     fun continueFill(): List<Action> {
         if (filling) return emptyList()
         filling = true
         fillPages = 0
         asked = heard
-        return listOf(Action.FetchAfter(reducer.covered))
+        val cursor = reducer.stableCovered
+        fillCursor = cursor
+        return listOf(Action.FetchAfter(cursor))
     }
 
     /** Catch-up pages never supply older-history pagination information to the reducer. */
-    fun after(items: List<Item>, history: String?, fromSeq: Int?, toSeq: Int?, moreAfter: Boolean = false): Result {
+    fun after(
+        items: List<Item>,
+        history: String?,
+        fromSeq: Int?,
+        toSeq: Int?,
+        moreAfter: Boolean = false,
+        committedToSeq: Int? = null,
+    ): Result {
         val before = reducer.covered
-        val gap = reducer.apply(items, history, fromSeq, toSeq, moreAfter = moreAfter)
+        val cursorBefore = if (filling) fillCursor else reducer.stableCovered
+        val contiguousMore = moreAfter && fromSeq != null && fromSeq <= before
+        val gap = reducer.apply(items, history, fromSeq, toSeq, moreAfter = moreAfter, committedToSeq = committedToSeq)
         fillPages++
-        val progressed = reducer.covered > before || toSeq != null && toSeq > before
+        val progressed = reducer.covered > before || toSeq != null && (toSeq > before || toSeq > cursorBefore)
         // A move heard while this page was on its way may be past it: one more page reads it.
         val again = gap == Gap.None && behind
+        val nextAfter = if (gap == Gap.Fill && contiguousMore) {
+            toSeq?.coerceAtLeast(reducer.stableCovered) ?: reducer.covered
+        } else {
+            reducer.stableCovered
+        }
         val actions = when {
             gap == Gap.Reload || (gap == Gap.Fill || again) && fillPages >= 8 -> listOf(Action.FetchLatest())
-            gap == Gap.Fill && progressed || again -> listOf(Action.FetchAfter(reducer.covered))
+            gap == Gap.Fill && progressed || again -> {
+                fillCursor = nextAfter
+                listOf(Action.FetchAfter(nextAfter))
+            }
             else -> {
                 finishFill()
                 emptyList()
@@ -78,14 +101,15 @@ class ContinuitySync(val reducer: ContinuityReducer) {
     fun finishFill() {
         filling = false
         fillPages = 0
+        fillCursor = 0
     }
 
-    fun reload(items: List<Item>, history: String?, toSeq: Int?, hasMore: Boolean) {
-        reducer.replace(items, history, toSeq, hasMore)
+    fun reload(items: List<Item>, history: String?, toSeq: Int?, hasMore: Boolean, committedToSeq: Int? = null) {
+        reducer.replace(items, history, toSeq, hasMore, committedToSeq)
         finishFill()
     }
 
-    fun reconnect(): List<Action> = listOf(Action.Subscribe(reducer.covered.takeIf { it > 0 }))
+    fun reconnect(): List<Action> = listOf(Action.Subscribe(reducer.stableCovered.takeIf { it > 0 }))
 
     fun loadOlder(): List<Action> {
         if (loadingOlder || reducer.hasMore != true) return emptyList()

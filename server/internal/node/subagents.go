@@ -30,7 +30,10 @@ func splitSubagent(id string) (parent, agent string, ok bool) {
 }
 
 func (n *Node) subagentDir(parent string) string {
-	p := n.transcriptPath(parent)
+	return subagentDirectory(n.transcriptPath(parent))
+}
+
+func subagentDirectory(p string) string {
 	if p == "" {
 		return ""
 	}
@@ -71,13 +74,38 @@ type subagentMeta struct {
 // subagents lists a session's subagents, newest first; finished ones older than a day are left out (each on its own:
 // a nested one stays listed when its parent is left out).
 func (n *Node) subagents(parent string) []proto.Subagent {
-	dir := n.subagentDir(parent)
+	return n.subagentsInPass(parent, nil)
+}
+
+func (n *Node) subagentsInPass(parent string, pass *codexListPass) []proto.Subagent {
+	path := n.transcriptPath(parent)
+	return subagentsInPass(parent, subagentDirectory(path), pass, n.backgroundScan(path))
+}
+
+func subagentMetaPaths(dir string, pass *codexListPass) []string {
+	const pattern = "agent-*.meta.json"
+	// Glob cleans the joined pattern and interprets metacharacters in the parent path too.
+	if filepath.Clean(dir) != dir || strings.ContainsAny(dir, "*?[") ||
+		(filepath.Separator != '\\' && strings.ContainsRune(dir, '\\')) {
+		metas, _ := filepath.Glob(filepath.Join(dir, pattern))
+		return metas
+	}
+	names, _ := pass.dirNames(dir) // Like Glob, use the names read before any directory error.
+	var metas []string
+	for _, name := range names {
+		if match, _ := filepath.Match(pattern, name); match {
+			metas = append(metas, filepath.Join(dir, name))
+		}
+	}
+	return metas
+}
+
+func subagentsInPass(parent, dir string, pass *codexListPass, sc *bgScan) []proto.Subagent {
 	if dir == "" {
 		return nil
 	}
-	metas, _ := filepath.Glob(filepath.Join(dir, "agent-*.meta.json"))
 	var out []proto.Subagent
-	for _, mp := range metas {
+	for _, mp := range subagentMetaPaths(dir, pass) {
 		id := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(mp), "agent-"), ".meta.json")
 		jp := filepath.Join(dir, "agent-"+id+".jsonl")
 		st, err := os.Stat(jp)
@@ -95,6 +123,11 @@ func (n *Node) subagents(parent string) []proto.Subagent {
 		}
 		// A subagent whose file has not moved for 20 minutes is not running any more (its claude went away).
 		running := !m.Finished && time.Since(st.ModTime()) < 20*time.Minute
+		if running && sc != nil {
+			sc.mu.Lock()
+			running = sc.pending || !sc.meta.SubagentEnded(id, m.ToolUseID)
+			sc.mu.Unlock()
+		}
 		edges := subagentEdgesCached(jp, st, false)
 		updated := edges.lastAt
 		if updated.IsZero() {

@@ -100,7 +100,7 @@ class ShellPanesTest {
 
     @Test fun settingsPagesTheListMarksOpenBesideIt() {
         // Settings › Assistant and a provider from Settings › Providers: the list's rows compare with these keys.
-        listOf(AssistantSettingsRoute, SavedPromptsRoute, ModelProviderRoute("example")).forEach { key ->
+        listOf(AssistantSettingsRoute, AssistantRepositoriesRoute, AssistantSkillsRoute, SavedPromptsRoute, ModelProviderRoute("example")).forEach { key ->
             assertEquals(key.toString(), key, detailOf(listOf(SettingsRoute, key)))
         }
     }

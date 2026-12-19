@@ -3,9 +3,9 @@
   "code_link_offline": "这台电脑当前离线：Persona Link 未运行，或电脑已进入休眠状态。",
   "code_never_connected": "这台电脑尚未连接过。请在这台电脑上使用配对链接完成一次配对。",
   "code_node_outdated": "这台电脑上的 Persona 版本过旧，无法从此处更新。请在该电脑上重新安装。",
-  "err_tls_required": "hub 尚未开启安全连接，电脑无法接入。请前往 hub 的「管理界面 › 网络」开启安全连接后重试。",
-  "err_mesh_member": "当前 hub 是成员 hub，请前往中心 hub 添加电脑。",
-  "err_too_many_pending": "已有 3 台尚未完成设置的电脑（部分可能从未连接过）。请前往「机器」页面移除不再使用的电脑，再添加新电脑。",
+  "err_tls_required": "Persona 服务器尚未开启安全连接，电脑无法接入。请前往「服务器管理 › 网络与访问」开启安全连接后重试。",
+  "err_mesh_member": "当前 Persona 服务器是成员服务器，请前往中心服务器添加电脑。",
+  "err_too_many_pending": "已有 3 台尚未完成设置的电脑（部分可能从未连接过）。请前往「资源」页面移除不再使用的电脑，再添加新电脑。",
   "err_forbidden": "当前设备无法添加电脑。请在已登录的 App 或浏览器中重试。",
   "err_invalid_name": "请输入名称，最多 40 个字符。"
 }

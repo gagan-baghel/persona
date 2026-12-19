@@ -1,0 +1,304 @@
+{
+  "string": [
+    {
+      "name": "sharing_links",
+      "value": "Sharing links"
+    },
+    {
+      "name": "sharing_address",
+      "value": "Sharing address"
+    },
+    {
+      "name": "sharing_address_intro",
+      "value": "Choose the address people use to open shared conversations."
+    },
+    {
+      "name": "sharing_address_example",
+      "value": "https://share.example.com"
+    },
+    {
+      "name": "sharing_address_hint",
+      "value": "Enter a web address to save it."
+    },
+    {
+      "name": "sharing_address_current",
+      "value": "This address is in use."
+    },
+    {
+      "name": "sharing_address_save_hint",
+      "value": "This applies to all shared conversations."
+    },
+    {
+      "name": "sharing_address_saved",
+      "value": "Sharing address saved."
+    },
+    {
+      "name": "sharing_address_invalid",
+      "value": "Enter a website address without a path, sign-in details or extra parameters."
+    },
+    {
+      "name": "sharing_address_same",
+      "value": "Use a separate address for sharing on this version of Persona."
+    },
+    {
+      "name": "sharing_address_conflict",
+      "value": "Another page already uses this address. Choose a different one."
+    },
+    {
+      "name": "sharing_address_public",
+      "value": "Enter an address people can reach over the internet."
+    },
+    {
+      "name": "sharing_address_private",
+      "value": "Sharing is off because this Hub only works on a private network."
+    },
+    {
+      "name": "sharing_address_member",
+      "value": "Change this address where Persona was first set up."
+    },
+    {
+      "name": "sharing_address_config",
+      "value": "The person who set up Persona manages this address."
+    },
+    {
+      "name": "sharing_address_admin",
+      "value": "Ask the person who set up Persona to set the address."
+    },
+    {
+      "name": "sharing_address_failed",
+      "value": "Couldn’t confirm the change. Check the address and try again."
+    },
+    {
+      "name": "sharing_before",
+      "value": "Before you can share"
+    },
+    {
+      "name": "sharing_need_device",
+      "value": "Ask the person who set up Persona to approve this device for sharing."
+    },
+    {
+      "name": "sharing_need_site",
+      "value": "Set the address readers will open."
+    },
+    {
+      "name": "sharing_need_site_read",
+      "value": "Couldn’t check the sharing address. Check your connection and try again."
+    },
+    {
+      "name": "sharing_need_viewer",
+      "value": "Ask the person who set up Persona to enable the page for readers."
+    },
+    {
+      "name": "sharing_need_claim",
+      "value": "This session started outside Persona. Confirm that it belongs to you."
+    },
+    {
+      "name": "sharing_need_ownership",
+      "value": "Ask the person who set up Persona to give you sharing access to this chat."
+    },
+    {
+      "name": "sharing_need_update",
+      "value": "Update Persona on the computer, then check again."
+    },
+    {
+      "name": "sharing_need_offline",
+      "value": "Reconnect the computer, then check again."
+    },
+    {
+      "name": "sharing_need_links",
+      "value": "Couldn’t load existing links. Check your connection and try again."
+    },
+    {
+      "name": "sharing_need_catalog",
+      "value": "Couldn’t load these messages. Check your connection and try again."
+    },
+    {
+      "name": "sharing_need_incomplete",
+      "value": "Wait for the full conversation to load, then check again."
+    },
+    {
+      "name": "sharing_need_stale",
+      "value": "These messages have changed. Load them again before sharing."
+    },
+    {
+      "name": "sharing_need_empty",
+      "value": "There are no messages to share yet. Check again after a reply."
+    },
+    {
+      "name": "sharing_need_unsupported",
+      "value": "This chat can’t be shared. Choose another conversation."
+    },
+    {
+      "name": "sharing_need_limit",
+      "value": "This conversation is too large to share. Choose a shorter one."
+    },
+    {
+      "name": "sharing_need_archived",
+      "value": "Restore this chat before sharing it."
+    },
+    {
+      "name": "sharing_mine",
+      "value": "It’s mine"
+    },
+    {
+      "name": "sharing_claim_done",
+      "value": "You can now share this session."
+    },
+    {
+      "name": "sharing_check_again",
+      "value": "Check again"
+    },
+    {
+      "name": "sharing_messages",
+      "value": "Messages"
+    },
+    {
+      "name": "sharing_mode_all",
+      "value": "All"
+    },
+    {
+      "name": "sharing_mode_from",
+      "value": "From a message"
+    },
+    {
+      "name": "sharing_mode_individual",
+      "value": "Choose"
+    },
+    {
+      "name": "sharing_details",
+      "value": "Include work details"
+    },
+    {
+      "name": "sharing_future",
+      "value": "Keep adding new messages"
+    },
+    {
+      "name": "sharing_privacy",
+      "value": "Anyone with the link can read the messages you choose."
+    },
+    {
+      "name": "sharing_options",
+      "value": "Link settings"
+    },
+    {
+      "name": "sharing_keep",
+      "value": "Keep expiry"
+    },
+    {
+      "name": "sharing_until",
+      "value": "Expires {date}"
+    },
+    {
+      "name": "sharing_older",
+      "value": "Stopped and expired ({count})"
+    },
+    {
+      "name": "sharing_stop",
+      "value": "Stop sharing"
+    },
+    {
+      "name": "sharing_stop_title",
+      "value": "Stop sharing this link?"
+    },
+    {
+      "name": "sharing_stop_body",
+      "value": "People with this link will lose access. This can’t be undone."
+    },
+    {
+      "name": "sharing_stopped",
+      "value": "Sharing stopped."
+    },
+    {
+      "name": "sharing_http_notice",
+      "value": "This link uses HTTP. Others on the network may see what you share."
+    },
+    {
+      "name": "sharing_copy_failed",
+      "value": "Couldn’t copy the link. Tap Copy to try again."
+    },
+    {
+      "name": "sharing_pick_start",
+      "value": "Pick the first message to share."
+    },
+    {
+      "name": "sharing_pick_messages",
+      "value": "Choose between 1 and 1,000 messages."
+    },
+    {
+      "name": "sharing_preview_required",
+      "value": "Check the updated preview before trying again."
+    },
+    {
+      "name": "sharing_cannot_expand",
+      "value": "Check the conversation again before sharing more. Save removals separately."
+    },
+    {
+      "name": "sharing_unchanged",
+      "value": "Change a setting or select a message to remove."
+    },
+    {
+      "name": "sharing_developer",
+      "value": "Developer"
+    },
+    {
+      "name": "sharing_compact",
+      "value": "Compact context"
+    },
+    {
+      "name": "sharing_compact_requested",
+      "value": "Compaction requested."
+    },
+    {
+      "name": "sharing_copy_folder",
+      "value": "Copy folder path"
+    },
+    {
+      "name": "sharing_copy_info",
+      "value": "Copy info"
+    },
+    {
+      "name": "sharing_copy_id",
+      "value": "Copy session ID"
+    },
+    {
+      "name": "sharing_copy_resume",
+      "value": "Copy resume command"
+    },
+    {
+      "name": "sharing_address_default",
+      "value": "Using the Hub address by default"
+    },
+    {
+      "name": "sharing_address_custom",
+      "value": "Separate address in use"
+    },
+    {
+      "name": "sharing_address_hub",
+      "value": "Using the saved Hub address"
+    },
+    {
+      "name": "sharing_address_optional",
+      "value": "Use a separate address (optional)"
+    },
+    {
+      "name": "sharing_address_use_hub",
+      "value": "Use Hub address"
+    },
+    {
+      "name": "sharing_address_restore_hint",
+      "value": "You can switch back to the default address."
+    },
+    {
+      "name": "sharing_address_internet",
+      "value": "Sharing needs an address people can reach over the internet."
+    },
+    {
+      "name": "sharing_address_use_current",
+      "value": "Use this address"
+    },
+    {
+      "name": "sharing_address_other",
+      "value": "Enter another address"
+    }
+  ]
+}

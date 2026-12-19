@@ -14,10 +14,10 @@
   "closeout_yes": "Says yes",
   "closeout_no": "Says no",
   "closeout_not_said": "Not said",
-  "closeout_confirmed": "Hub confirmed",
-  "closeout_unchecked": "Not checked by the hub",
-  "closeout_found_merged_yes": "Hub found it merged",
-  "closeout_found_merged_no": "Hub found it isn't merged",
-  "closeout_found_deployed_yes": "Hub found it deployed",
-  "closeout_found_deployed_no": "Hub found it isn't deployed"
+  "closeout_confirmed": "Persona server confirmed",
+  "closeout_unchecked": "Not checked by the Persona server",
+  "closeout_found_merged_yes": "Persona server: merged",
+  "closeout_found_merged_no": "Persona server: not merged",
+  "closeout_found_deployed_yes": "Persona server: deployed",
+  "closeout_found_deployed_no": "Persona server: not deployed"
 }

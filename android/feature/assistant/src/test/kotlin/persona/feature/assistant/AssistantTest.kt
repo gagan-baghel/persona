@@ -224,8 +224,8 @@ class AssistantTest {
 
     // #4331, #6626: a leader's row says in words only what waits on you; what runs under it is its spinner alone.
     @Test fun leaderCountsSayWhatWaitsOnYou() {
-        assertEquals("等你 2", leaderCountsLabel(LeaderCounts(running = true, needsYou = 2), resources))
-        assertEquals("等你 1", leaderCountsLabel(LeaderCounts(needsYou = 1), resources))
+        assertEquals("待处理 2", leaderCountsLabel(LeaderCounts(running = true, needsYou = 2), resources))
+        assertEquals("待处理 1", leaderCountsLabel(LeaderCounts(needsYou = 1), resources))
         assertNull("only running: the spinner says it, no words", leaderCountsLabel(LeaderCounts(running = true), resources))
         assertNull("nothing open: no line", leaderCountsLabel(LeaderCounts(), resources))
         assertNull(leaderCountsLabel(null, resources))
@@ -234,23 +234,33 @@ class AssistantTest {
     @Test fun theHistoryRowMenu() {
         fun labels(leader: Boolean, live: Boolean, act: Boolean, end: Boolean) =
             conversationActions(resources, leader, live, if (act) ({}) else null, {}, if (end) ({}) else null).map { it.label }
-        assertEquals(listOf("设为常驻", "拷贝会话 ID", "结束…"), labels(leader = false, live = true, act = true, end = true))
-        assertEquals(listOf("取消常驻", "拷贝会话 ID"), labels(leader = true, live = false, act = true, end = true))
-        assertEquals("the main conversation is no leader", listOf("拷贝会话 ID", "结束…"), labels(leader = false, live = true, act = false, end = true))
-        assertEquals(listOf("拷贝会话 ID"), labels(leader = false, live = true, act = false, end = false))
-        assertEquals(listOf("排列对话", "拷贝会话 ID"),
+        assertEquals(listOf("设为方向…", "复制会话 ID", "结束…"), labels(leader = false, live = true, act = true, end = true))
+        assertEquals(listOf("结束方向…", "复制会话 ID"), labels(leader = true, live = false, act = true, end = true))
+        assertEquals("the main conversation is no leader", listOf("复制会话 ID", "结束…"), labels(leader = false, live = true, act = false, end = true))
+        assertEquals(listOf("复制会话 ID"), labels(leader = false, live = true, act = false, end = false))
+        assertEquals(listOf("排列对话", "复制会话 ID"),
             conversationActions(resources, false, true, null, {}, null, onArrange = {}).map { it.label })
         assertTrue(conversationActions(resources, false, true, null, {}, {}).last().destructive)
-        // C12 (#4339): iOS's items in iOS's order (`AssistantSidebar.row`), End… last, apart and red.
+        // C12 (#4339, #31269): ordinary pin + direction actions, End… last, apart and red.
         val all = conversationActions(resources, false, true, {}, {}, {}, onArchive = {}, onRename = {}, onDiagnostics = {})
-        assertEquals(listOf("设为常驻", "重命名…", "归档", "拷贝会话 ID", "拷贝诊断", "结束…"), all.map { it.label })
+        assertEquals(listOf("设为方向…", "重命名…", "归档", "复制会话 ID", "复制诊断信息", "结束…"), all.map { it.label })
         assertEquals(listOf(false, false, false, false, false, true), all.map { it.destructive })
         assertTrue(all.last().separatorBefore)
+        val pinnedAndLead = conversationActions(
+            resources, leader = false, live = true, onLeader = {}, onCopy = {}, onEnd = {},
+            pinned = false, onPin = {},
+        )
+        assertEquals(listOf("置顶", "设为方向…", "复制会话 ID", "结束…"), pinnedAndLead.map { it.label })
+        val directionWithConvert = conversationActions(
+            resources, leader = true, live = true, onLeader = {}, onCopy = {}, onEnd = {},
+            onEndDirectionAndPin = {},
+        )
+        assertEquals(listOf("转为普通置顶…", "结束方向…", "复制会话 ID", "结束…"), directionWithConvert.map { it.label })
         // Each action is the one passed for it.
         val ran = mutableListOf<String>()
-        conversationActions(resources, true, true, { ran += "pin" }, { ran += "copy" }, { ran += "end" }, onArchive = { ran += "archive" },
-            onRename = { ran += "rename" }, onDiagnostics = { ran += "diagnostics" }).forEach { it.onClick() }
-        assertEquals(listOf("pin", "rename", "archive", "copy", "diagnostics", "end"), ran)
+        conversationActions(resources, true, true, { ran += "direction" }, { ran += "copy" }, { ran += "end" }, onArchive = { ran += "archive" },
+            onRename = { ran += "rename" }, onDiagnostics = { ran += "diagnostics" }, onEndDirectionAndPin = { ran += "convert" }).forEach { it.onClick() }
+        assertEquals(listOf("convert", "direction", "rename", "archive", "copy", "diagnostics", "end"), ran)
     }
 
     /** Copy diagnostics (C12): the conversation's structure, never its words. */

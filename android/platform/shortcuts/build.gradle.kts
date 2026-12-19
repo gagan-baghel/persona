@@ -18,6 +18,8 @@ dependencies {
     implementation(project(":core:hub"))
     // FleetFeed: the hub's fleet, shared with the ongoing notification.
     implementation(project(":platform:notify"))
+    // SafePauseController and SafePauseStatus for the Banking Safe Pause home-screen widget.
+    implementation(project(":platform:phonetools"))
     implementation(libs.androidx.core)
     implementation(libs.androidx.activity)
     implementation(libs.androidx.lifecycle.compose)

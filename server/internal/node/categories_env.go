@@ -17,8 +17,9 @@ import (
 // read, or the conversation's track cannot be placed). When the node was not told (an older manager, a directory not
 // prepared since the node started, categories_unknown, or an invalid token), PERSONA_CATEGORIES is left out of the
 // environment so a command takes the categories as unknown (sensitive). Long-lived processes (headless Claude,
-// assistant-tui, codex app-server) and warm spares record the (value, known) state they spawned with so stale idle
-// processes restart, active processes refuse stricter/unknown transitions, and stale spares are rejected/replaced.
+// assistant-tui, codex app-server) and warm spares record the (value, known) state they spawned with so idle
+// processes restart when their categories become stricter, active processes refuse those transitions, and stale spares
+// are rejected/replaced.
 
 // categoriesEnv is the variable.
 const categoriesEnv = "PERSONA_CATEGORIES"
@@ -127,21 +128,13 @@ func categoriesStricter(have, want sessionCategoriesState) bool {
 	return false
 }
 
-// categoriesStale reports whether live process p was started with a different PERSONA_CATEGORIES state than
-// processCategories(cwd, p.id) now requires. Guest processes never receive gateEnv or PERSONA_CATEGORIES.
+// categoriesStale reports whether live process p must be replaced for its PERSONA_CATEGORIES: processCategories(cwd,
+// p.id) now requires stricter category protection than the process was started with (categoriesStricter: unknown,
+// or a category it lacks). A relaxing change (unknown -> known, a category the user took away) keeps the process: it
+// already runs on the stricter side, and replacing an idle one for it cost every follow-up after a late tag a second
+// cold start. It takes the current categories at its next start for any other reason. Guest processes never receive
+// gateEnv or PERSONA_CATEGORIES.
 func (n *Node) categoriesStale(p *assistantProc, cwd string) bool {
-	if p == nil || p.guest {
-		return false
-	}
-	n.mu.Lock()
-	want := n.processCategoriesLocked(cmp.Or(cwd, p.cwd), p.id)
-	n.mu.Unlock()
-	return p.categories != want
-}
-
-// categoriesStricterFor reports whether processCategories(cwd, p.id) requires stricter category protection than
-// live process p was started with.
-func (n *Node) categoriesStricterFor(p *assistantProc, cwd string) bool {
 	if p == nil || p.guest {
 		return false
 	}
@@ -158,4 +151,17 @@ func (n *Node) categoriesStaleSpareLocked(p *assistantProc) bool {
 		return false
 	}
 	return p.categories != n.processCategoriesLocked(p.cwd, "")
+}
+
+// categoriesChangeWord says, for a log line, how the categories processCategories(cwd, p.id) now requires differ from
+// the ones live process p was started with: "are not known yet" (a turn waits to be tagged, the store cannot be read,
+// or the track cannot be placed) or "grew".
+func (n *Node) categoriesChangeWord(p *assistantProc, cwd string) string {
+	n.mu.Lock()
+	want := n.processCategoriesLocked(cmp.Or(cwd, p.cwd), p.id)
+	n.mu.Unlock()
+	if !want.known {
+		return "are not known yet"
+	}
+	return "grew"
 }

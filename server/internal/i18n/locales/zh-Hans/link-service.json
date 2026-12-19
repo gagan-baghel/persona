@@ -1,6 +1,6 @@
 {
   "systemd_user_unavailable": "连不上你的 systemd 用户实例",
-  "node_install_failed": "常驻 node 没装好：{error}",
+  "node_install_failed": "Persona 后台服务没装好：{error}",
   "binary_install_failed": "放不进 {path}：{error}",
   "binary_installed": "装好了 {path}。",
   "bootstrap_failed": "launchctl bootstrap 失败：{detail}",

@@ -1,5 +1,6 @@
 // Wires the page's error reporter (lib/error-reports.ts) to the hub: reports go to POST /api/v1/error-reports, and the
-// hello's `features` say whether to send them at all. A frozen page (lib/freeze-watch.ts) uses the same gate.
+// hello's `features` say whether to send them at all. A frozen page (lib/freeze-watch.ts) uses the same gate, and the
+// page's own timings (lib/web-telemetry.ts) the hello's `telemetry`.
 import { api, ApiError } from "./api";
 import { ERROR_REPORTS_FEATURE, reportFreeze, setFreezeDropListener, startErrorReports, type SendResult } from "./error-reports";
 import { startFreezeWatch } from "./freeze-watch";
@@ -17,28 +18,49 @@ export async function sendErrorReports(reports: ErrorReport[]): Promise<SendResu
   }
 }
 
-startErrorReports({
-  send: sendErrorReports,
-  subscribe,
-  features: () => {
-    const s = getState();
-    return { online: s.conn === "online", features: s.features };
-  },
-  uuid,
-});
+export function startDiagnostics() {
+  startErrorReports({
+    send: sendErrorReports,
+    subscribe,
+    features: () => {
+      const s = getState();
+      return { online: s.conn === "online", features: s.features };
+    },
+    uuid,
+  });
 
-// After the reporter, so a hello applies the feature before the watch starts and a buffered freeze can be queued.
-// A warning still in the queue when the feature turns off did not count: watch again if it comes back.
-const watchFreezes = startFreezeWatch({
-  subscribe,
-  enabled: () => getState().features.includes(ERROR_REPORTS_FEATURE),
-  report: reportFreeze,
-});
-setFreezeDropListener(() => watchFreezes.rearm());
+  // After the reporter, so a hello applies the feature before the watch starts and a buffered freeze can be queued.
+  // A warning still in the queue when the feature turns off did not count: watch again if it comes back.
+  const watchFreezes = startFreezeWatch({
+    subscribe,
+    enabled: () => getState().features.includes(ERROR_REPORTS_FEATURE),
+    report: reportFreeze,
+  });
+  setFreezeDropListener(() => watchFreezes.rearm());
 
-// Developing Persona (docs/operations/developing-persona.md): with the switch on, the socket is wrapped before the app
-// opens it, and the recorder's chunk loads. This module is not part of the first screen's budget.
-if (devModeSince()) {
-  watchSockets();
-  void import("./dev-mode").then((m) => m.startDevMode());
+  // The page's own timings, only while the hello says `telemetry` (lib/web-telemetry.ts, loaded then and not before).
+  let telemetry = false;
+  const startTelemetry = () => {
+    if (telemetry || !getState().features.includes("telemetry")) return;
+    telemetry = true;
+    void import("./web-telemetry")
+      .then((m) =>
+        m.startWebTelemetry({
+          send: async (measures) => {
+            const r = await api<{ enabled?: boolean }>("/telemetry/web", { method: "POST", json: { measures } });
+            return r.enabled !== false;
+          },
+          enabled: () => getState().features.includes(m.TELEMETRY_FEATURE),
+        }),
+      )
+      .catch(() => {});
+  };
+  startTelemetry();
+  subscribe(startTelemetry);
+
+  // Developing Persona (docs/operations/developing-persona.md): wrap the socket before the app opens it and load the recorder.
+  if (devModeSince()) {
+    watchSockets();
+    void import("./dev-mode").then((m) => m.startDevMode());
+  }
 }

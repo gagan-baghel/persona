@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -17,16 +18,14 @@ import (
 )
 
 // The Persona plugin for Claude Code (internal/claudeplugin, docs/operations/link.md "Claude Code plugin"): the
-// resident node keeps it installed by itself (on macOS and Windows unless turned off on the computer), says how it
+// resident node keeps it installed by itself (on macOS, Windows and Linux unless turned off on the computer), says how it
 // stands in node.info's claude_plugin and, when that changes, in a "claude.plugin" notification. `personad
 // claude-plugin` (and `persona-link plugin`, which runs it) checks and changes it by hand.
 
 // claudePluginKeeper is the resident node's keeper (nil in a node that is not resident).
 var claudePluginKeeper atomic.Pointer[claudeplugin.Keeper]
 
-// claudePluginAuto: where the plugin is installed without being asked. The desktop app, whose Code sessions need it to
-// take the phone's messages, runs on macOS and Windows.
-var claudePluginAuto = runtime.GOOS == "darwin" || runtime.GOOS == "windows"
+var claudePluginAuto = runtime.GOOS == "darwin" || runtime.GOOS == "windows" || runtime.GOOS == "linux"
 
 // ClaudePluginManager is the plugin's manager for this computer: the user's Claude Code config directories, the CLI
 // found the way the node finds it (or the desktop app's own), the plugin this build carries.
@@ -37,26 +36,87 @@ func ClaudePluginManager(logf func(string, ...any)) *claudeplugin.Manager {
 	if err != nil && logf != nil {
 		logf("claude plugin: the plugin this build carries is unreadable: %v", err)
 	}
-	return &claudeplugin.Manager{
+	m := &claudeplugin.Manager{
 		DataDir:     data,
 		Bundle:      bundle,
 		Dirs:        claudePluginDirs(home, data, os.Getenv("CLAUDE_CONFIG_DIR")),
-		FindClaude:  findClaudeCLI,
 		Logf:        logf,
 		DefaultAuto: claudePluginAuto,
+		InUse:       claudeConfigDirInUse(home, scanClaudeProcesses, answersPluginAsk),
+	}
+	m.FindClaude = func(ctx context.Context) (claudeplugin.Claude, bool) {
+		var extra []string
+		launcherCache.Lock()
+		for _, l := range launcherCache.list {
+			if l.Agent == "" || l.Agent == "claude" {
+				extra = append(extra, l.ConfigDir)
+			}
+		}
+		launcherCache.Unlock()
+		m.Dirs = claudePluginDirs(home, data, os.Getenv("CLAUDE_CONFIG_DIR"), extra...)
+		return findClaudeCLI(ctx)
+	}
+	return m
+}
+
+// claudeConfigDirInUse is the plugin manager's InUse: a Claude Code process of this user runs with the directory as
+// its config directory (CLAUDE_CONFIG_DIR, or ~/.claude when it sets none), and answers (answersPluginAsk) does not
+// say that the resident node would answer the question its session is asked for it (claudeplugin_ask.go, #24553).
+// Only a process seen counts, so a scan that could not read every process holds nothing back.
+func claudeConfigDirInUse(home string, scan func() map[int]procEnv, answers func(pid int) bool) func(dir string) bool {
+	return func(dir string) bool {
+		for pid, pe := range scan() {
+			used := filepath.Join(home, ".claude")
+			if pe.ConfigDir != "" {
+				used = proto.ExpandHome(pe.ConfigDir, home)
+			}
+			if sameDir(used, dir) && (answers == nil || !answers(pid)) {
+				return true
+			}
+		}
+		return false
 	}
 }
 
-// claudePluginDirs are the config directories the plugin goes into: the user's default (~/.claude, which the desktop
-// app's Code sessions use whatever the environment says) and the one this node's environment names. Never a profile
-// of Persona's own under its data directory, nor the directories other claudes were seen with (automation runs claude
-// with throwaway ones, docs/lessons/agents.md).
-func claudePluginDirs(home, data, env string) []string {
-	dirs := []string{filepath.Join(home, ".claude")}
-	if env = strings.TrimSpace(env); env != "" {
-		env = proto.ExpandHome(env, home)
-		if rel, err := filepath.Rel(data, env); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-			dirs = append(dirs, env)
+// isTempClaudeDir excludes disposable profiles, including symlinks into temporary roots.
+func isTempClaudeDir(dir string) bool {
+	for _, path := range []string{dir, realPath(dir)} {
+		path = strings.ToLower(strings.ReplaceAll(filepath.Clean(path), "\\", "/"))
+		for _, root := range []string{os.TempDir(), "/tmp", "/private/tmp", "/var/tmp", "/var/folders", "/private/var/folders"} {
+			root = strings.ToLower(strings.ReplaceAll(filepath.Clean(realPath(root)), "\\", "/"))
+			if path == root || strings.HasPrefix(path, strings.TrimSuffix(root, "/")+"/") {
+				return true
+			}
+		}
+		for _, part := range strings.FieldsFunc(path, func(r rune) bool {
+			return r == '/' || r == '-' || r == '_' || r == '.'
+		}) {
+			if part == "tmp" || part == "temp" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// tempClaudeDir is isTempClaudeDir; tests whose config directory lives under t.TempDir() count it as a user's
+// (claudeDirsNotTemporary).
+var tempClaudeDir = isTempClaudeDir
+
+// claudePluginDirs manages user profiles only, deduplicated by real path.
+func claudePluginDirs(home, data, env string, extra ...string) []string {
+	var dirs []string
+	for _, dir := range append([]string{filepath.Join(home, ".claude"), env}, extra...) {
+		if dir = strings.TrimSpace(dir); dir == "" {
+			continue
+		}
+		dir = proto.ExpandHome(dir, home)
+		rel, err := filepath.Rel(realPath(data), realPath(dir))
+		if (err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)) || tempClaudeDir(dir) {
+			continue
+		}
+		if !slices.ContainsFunc(dirs, func(other string) bool { return claudeplugin.SameDir(other, dir) }) {
+			dirs = append(dirs, filepath.Clean(dir))
 		}
 	}
 	return dirs
@@ -135,6 +195,7 @@ func StartClaudePlugin(ctx context.Context, logger *log.Logger) {
 	k := claudeplugin.NewKeeper(ClaudePluginManager(logger.Printf))
 	claudePluginKeeper.Store(k)
 	go k.Run(ctx)
+	k.Wake()
 }
 
 // claudePluginStatus is node.info's claude_plugin: the keeper's latest, else what the last check left (a node that
@@ -156,6 +217,8 @@ func (n *Node) watchClaudePlugin(ctx context.Context) {
 	if k == nil {
 		return
 	}
+	binding := pluginAskNode.Bind(n.answersPluginAskFor) // the keeper's InUse asks it which sessions it answers (claudeplugin_ask.go)
+	defer binding.Release()
 	stop := k.Subscribe(func(st proto.ClaudePlugin) { _ = n.peer.Notify("claude.plugin", st) })
 	<-ctx.Done()
 	stop()

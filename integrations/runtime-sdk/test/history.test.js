@@ -165,3 +165,14 @@ test('historyPage keeps zero as the missing sentinel for custom time adapters', 
   const page = historyPage(list, { since: iso(-1), until: iso(1) }, { updatedAt: (row) => row.time })
   assert.deepEqual(page.rows.map((row) => row.session_id), ['old'])
 })
+
+test('historyPage rejects null params, non-finite or non-numeric limits, and non-string cursors', () => {
+  const valid = { since: iso(base - day), until: iso(base) }
+  assert.throws(() => historyPage([], null), (err) => err.code === 'invalid')
+  for (const badLimit of [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN, true, '10']) {
+    assert.throws(() => historyPage([], { ...valid, limit: badLimit }), (err) => err.code === 'invalid', `limit=${String(badLimit)}`)
+  }
+  for (const badCursor of [123, {}, true]) {
+    assert.throws(() => historyPage([], { ...valid, cursor: badCursor }), (err) => err.code === 'invalid' && /cursor/.test(err.message), `cursor=${String(badCursor)}`)
+  }
+})

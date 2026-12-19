@@ -102,7 +102,7 @@ indirect public enum ChatEvent: Hashable, Sendable {
     case latest(batch: PersonaCoreWire.WireBatch)
     case pushed(batch: PersonaCoreWire.WireBatch)
     case after(batch: PersonaCoreWire.WireBatch)
-    case reloaded(items_json: String, history: String?, to_seq: Int64?, has_more: Bool)
+    case reloaded(items_json: String, history: String?, to_seq: Int64?, committed_to_seq: Int64?, has_more: Bool)
     case older(items_json: String, has_more: Bool)
     case range(fold_id: String?, items_json: String, more: Bool)
     case reconnected
@@ -124,11 +124,12 @@ indirect public enum ChatEvent: Hashable, Sendable {
         case .after(let batch):
             try serializer.serialize_variant_index(value: 2)
             try batch.serialize(serializer: serializer)
-        case .reloaded(let items_json, let history, let to_seq, let has_more):
+        case .reloaded(let items_json, let history, let to_seq, let committed_to_seq, let has_more):
             try serializer.serialize_variant_index(value: 3)
             try serializer.serialize_str(value: items_json)
             try serialize_option_str(value: history, serializer: serializer)
             try serialize_option_i64(value: to_seq, serializer: serializer)
+            try serialize_option_i64(value: committed_to_seq, serializer: serializer)
             try serializer.serialize_bool(value: has_more)
         case .older(let items_json, let has_more):
             try serializer.serialize_variant_index(value: 4)
@@ -183,9 +184,10 @@ indirect public enum ChatEvent: Hashable, Sendable {
             let items_json = try deserializer.deserialize_str()
             let history = try deserialize_option_str(deserializer: deserializer)
             let to_seq = try deserialize_option_i64(deserializer: deserializer)
+            let committed_to_seq = try deserialize_option_i64(deserializer: deserializer)
             let has_more = try deserializer.deserialize_bool()
             try deserializer.decrease_container_depth()
-            return .reloaded(items_json: items_json, history: history, to_seq: to_seq, has_more: has_more)
+            return .reloaded(items_json: items_json, history: history, to_seq: to_seq, committed_to_seq: committed_to_seq, has_more: has_more)
         case 4:
             let items_json = try deserializer.deserialize_str()
             let has_more = try deserializer.deserialize_bool()
@@ -664,15 +666,17 @@ public struct WireBatch: Hashable, Sendable {
     @Indirect public var history: String?
     @Indirect public var fromSeq: Int64?
     @Indirect public var toSeq: Int64?
+    @Indirect public var committedToSeq: Int64?
     @Indirect public var backlog: Bool
     @Indirect public var hasMore: Bool?
     @Indirect public var moreAfter: Bool
 
-    public init(itemsJson: String, history: String?, fromSeq: Int64?, toSeq: Int64?, backlog: Bool, hasMore: Bool?, moreAfter: Bool) {
+    public init(itemsJson: String, history: String?, fromSeq: Int64?, toSeq: Int64?, committedToSeq: Int64?, backlog: Bool, hasMore: Bool?, moreAfter: Bool) {
         self.itemsJson = itemsJson
         self.history = history
         self.fromSeq = fromSeq
         self.toSeq = toSeq
+        self.committedToSeq = committedToSeq
         self.backlog = backlog
         self.hasMore = hasMore
         self.moreAfter = moreAfter
@@ -684,6 +688,7 @@ public struct WireBatch: Hashable, Sendable {
         try serialize_option_str(value: self.history, serializer: serializer)
         try serialize_option_i64(value: self.fromSeq, serializer: serializer)
         try serialize_option_i64(value: self.toSeq, serializer: serializer)
+        try serialize_option_i64(value: self.committedToSeq, serializer: serializer)
         try serializer.serialize_bool(value: self.backlog)
         try serialize_option_bool(value: self.hasMore, serializer: serializer)
         try serializer.serialize_bool(value: self.moreAfter)
@@ -702,11 +707,12 @@ public struct WireBatch: Hashable, Sendable {
         let history = try deserialize_option_str(deserializer: deserializer)
         let fromSeq = try deserialize_option_i64(deserializer: deserializer)
         let toSeq = try deserialize_option_i64(deserializer: deserializer)
+        let committedToSeq = try deserialize_option_i64(deserializer: deserializer)
         let backlog = try deserializer.deserialize_bool()
         let hasMore = try deserialize_option_bool(deserializer: deserializer)
         let moreAfter = try deserializer.deserialize_bool()
         try deserializer.decrease_container_depth()
-        return WireBatch.init(itemsJson: itemsJson, history: history, fromSeq: fromSeq, toSeq: toSeq, backlog: backlog, hasMore: hasMore, moreAfter: moreAfter)
+        return WireBatch.init(itemsJson: itemsJson, history: history, fromSeq: fromSeq, toSeq: toSeq, committedToSeq: committedToSeq, backlog: backlog, hasMore: hasMore, moreAfter: moreAfter)
     }
 
     public static func bincodeDeserialize(input: [UInt8]) throws -> WireBatch {

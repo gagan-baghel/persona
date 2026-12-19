@@ -47,7 +47,7 @@ func (h *Hub) projectReviewAppSource(r *http.Request, machine, session, id strin
 			row, ok = *started, true
 		}
 		if ok {
-			if row.Space != "" || row.Origin == "meeting" || projectReviewExcludedCwd(row.Cwd) || m.isGuestCwd(row.Cwd) {
+			if row.Space == identity.SpaceHealth || row.Origin == "meeting" || projectReviewExcludedCwd(row.Cwd) || m.isGuestCwd(row.Cwd) {
 				return db.ProjectReviewOwnerRelay{}, false
 			}
 			unscoped = unscoped || row.Assistant || m.isAssistant(row)

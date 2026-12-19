@@ -1,28 +1,17 @@
 package persona.feature.settings
 
-import persona.core.contracts.ProtocolCompatibility
-
 import androidx.annotation.StringRes
 import persona.core.contracts.api.*
 import persona.core.domain.Pairing
 import persona.core.hub.HubError
 import persona.core.hub.HubFailure
-import persona.core.hub.SpkiTrustManager
-import persona.core.hub.LocalAddressPolicy
+import persona.core.hub.HubPairingLink
 import java.net.*
 import java.security.cert.CertificateException
 import javax.net.ssl.SSLPeerUnverifiedException
 
 object PairingInput {
-    fun parse(link: String): PairingRequest {
-        val uri = runCatching { URI(link.trim()) }.getOrNull()
-        if (uri?.scheme !in ProtocolCompatibility.appSchemes || uri?.rawAuthority != "pair") invalid()
-        val parsed = Pairing.parse(link) ?: invalid()
-        val keys = uri.rawQuery.orEmpty().split('&').map { it.substringBefore('=') }
-        if (keys.filter { it != "alt" }.groupingBy { it }.eachCount().any { it.value > 1 }) invalid()
-        if ("tls" in keys && parsed.tls == null) invalid()
-        return validate(PairingRequest(parsed.url, parsed.token, parsed.hub, parsed.fp, parsed.tls, parsed.alt))
-    }
+    fun parse(link: String): PairingRequest = HubPairingLink.parse(link)
 
     /** A full pairing link (`persona://`) is parsed whole instead of being treated as a hub address. */
     fun isLink(value: String): Boolean = Pairing.isLink(value)
@@ -35,14 +24,14 @@ object PairingInput {
     fun manual(address: String, token: String, metadata: PairingRequest? = null): PairingRequest {
         if (isLink(address)) return parse(address)
         val url = withScheme(address.trim())
-        return validate(metadata?.copy(url = url, token = token.trim()) ?: PairingRequest(url, token.trim()))
+        return HubPairingLink.validate(metadata?.copy(url = url, token = token.trim()) ?: PairingRequest(url, token.trim()))
     }
 
     // A string check, not URI's scheme: "persona:18660" is a host and port.
     private fun withScheme(address: String): String {
         if (address.isEmpty() || "://" in address) return address
-        val host = runCatching { URI("http://$address").host }.getOrNull()
-        return (if (host != null && localHost(host)) "http://" else "https://") + address
+        val host = runCatching { URI("http://$address").host?.lowercase()?.removeSurrounding("[", "]") }.getOrNull()
+        return (if (host != null && HubPairingLink.isLocalHost(host)) "http://" else "https://") + address
     }
 
     /**
@@ -51,36 +40,6 @@ object PairingInput {
      */
     fun editedAddress(metadata: PairingRequest?, value: String): PairingRequest? =
         if (isLink(value)) null else metadata?.copy(url = value)
-
-    private fun validate(request: PairingRequest): PairingRequest {
-        if (request.token.isBlank() || request.tls?.let { it !in 1..65535 } == true) invalid()
-        // The same hub id and fingerprint checks as HubPairingClient.addresses, so a malformed link is Invalid pairing code, not Unknown error.
-        if (request.hub?.matches(Regex("[A-Za-z0-9_-]{1,128}")) == false) invalid()
-        if (request.fp != null && runCatching { SpkiTrustManager(request.fp) }.isFailure) invalid()
-        (listOf(request.url) + request.alt).forEach { address ->
-            val uri = runCatching { URI(address) }.getOrNull() ?: invalid()
-            if (uri.scheme !in listOf("http", "https") || uri.host.isNullOrBlank() ||
-                uri.userInfo != null || uri.query != null || uri.fragment != null || uri.port > 65535 || uri.port == 0 || uri.port < -1) invalid()
-        }
-        val primary = URI(request.url)
-        if (primary.scheme == "http" && request.fp == null && !localHost(primary.host)) {
-            throw PairingException(PairingFailure.TlsRequired)
-        }
-        return request
-    }
-    /** Address literals are judged by the policy `HubHttpClient` connects with, so a link it would refuse fails here. */
-    private fun localHost(host: String): Boolean {
-        val value = host.removePrefix("[").removeSuffix("]").lowercase()
-        if (value == "localhost" || value.endsWith(".local")) return true
-        if (':' in value) {
-            val address = runCatching { InetAddress.getByName(value) }.getOrNull() ?: return false
-            return LocalAddressPolicy().allows(address)
-        }
-        val bytes = value.split('.').map { it.toIntOrNull() ?: return false }
-        if (bytes.size != 4 || bytes.any { it !in 0..255 }) return false
-        return LocalAddressPolicy().allows(InetAddress.getByAddress(ByteArray(4) { bytes[it].toByte() }))
-    }
-    private fun invalid(): Nothing = throw PairingException(PairingFailure.InvalidCode)
 }
 
 private fun isCertificateRejection(error: Throwable): Boolean =

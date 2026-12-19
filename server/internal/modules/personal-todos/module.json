@@ -5,6 +5,9 @@
   "origin": "builtin",
   "default": "off",
   "title": "Personal to-dos",
+  "categories": ["apps"],
+  "tier": "featured",
+  "hot_reload": true,
   "feature": "module.personal-todos",
   "hub_routes": [
     "GET /api/v1/modules/personal-todos/items",
@@ -16,6 +19,8 @@
     "DELETE /api/v1/modules/personal-todos/items/{id}/someday",
     "PUT /api/v1/modules/personal-todos/items/{id}/restored",
     "POST /api/v1/modules/personal-todos/items/{id}/delegate",
+    "GET /api/v1/modules/personal-todos/items/{id}/handoff",
+    "POST /api/v1/modules/personal-todos/items/{id}/handoff",
     "GET /api/v1/modules/personal-todos/calendar",
     "POST /api/v1/modules/personal-todos/import/reminders"
   ],
@@ -25,6 +30,5 @@
     "personal_todo_update",
     "personal_todo_complete",
     "personal_todo_delegate"
-  ],
-  "background_jobs": ["todo-reminders"]
+  ]
 }

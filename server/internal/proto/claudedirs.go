@@ -15,12 +15,11 @@ import (
 // duplicates, and keeps the order.
 func CleanClaudeDirPatterns(in []string) []string {
 	var out []string
-	for _, p := range in {
-		p = strings.TrimSpace(p)
-		if blocksEverything(p) {
+	for _, raw := range in {
+		p, ok := CleanDirPattern(raw)
+		if !ok {
 			continue
 		}
-		p = strings.TrimRight(p, "/")
 		if !slices.Contains(out, p) {
 			out = append(out, p)
 		}

@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -9,10 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/kb"
 )
 
-// The private parts of a person's profile (the user's words about them, the guesses) never reach a conversation that
-// writes to other people: the inbox's AI twin, Lark /agent, one an extension opened. kb_get shows them only the facts
-// and commitments, kb_search finds only those lines. The user's own conversations, the main one and a channel's
-// included, read everything as before.
+// Outward conversations may read facts and commitments but never private profile notes or sync warnings.
 func TestOutwardConversationsReadNoPrivateProfile(t *testing.T) {
 	st := &memStore{}
 	f := newFakeHub()
@@ -65,7 +63,8 @@ func TestOutwardConversationsReadNoPrivateProfile(t *testing.T) {
 				t.Errorf("%s lost %q:\n%s\n%s", self, w, get, search)
 			}
 		}
-		if n := strings.Count(search, "\n"); n != 2 {
+		header, hits, _ := strings.Cut(search, "\n")
+		if !json.Valid([]byte(header)) || !strings.Contains(header, `"sync_warnings":[]`) || strings.Count(hits, "\n") != 2 {
 			t.Errorf("%s: the skipped lines took up the limit:\n%s", self, search)
 		}
 	}
@@ -88,15 +87,13 @@ func TestOutwardConversationsReadNoPrivateProfile(t *testing.T) {
 		t.Errorf("the user's conversation lost the view once no start was under way:\n%s", get)
 	}
 
-	// Where conversations come from cannot be read: every conversation reads less.
+	// Where conversations come from cannot be read: none can be told from a side chat, so each is refused (#25702).
 	s.origins.mu.Lock()
 	s.origins.loaded = false
 	s.origins.mu.Unlock()
-	st.mu.Lock()
-	st.failSetting = errors.New("down")
-	st.mu.Unlock()
-	if get, _ := read("mine"); strings.Contains(get, "too slow to answer") || !strings.Contains(get, "leads the sample project") {
-		t.Errorf("origins unreadable:\n%s", get)
+	st.FailSettings(errors.New("down"))
+	if _, err := runTool(s, "mine", "kb_get", map[string]any{"kind": "people", "id": "p1"}); err == nil || strings.Contains(err.Error(), "too slow") {
+		t.Errorf("origins unreadable: %v", err)
 	}
 }
 

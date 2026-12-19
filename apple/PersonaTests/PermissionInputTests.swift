@@ -17,10 +17,38 @@ struct PermissionInputTests {
 
 @MainActor
 struct PermissionAlwaysScopeTests {
+    /// A shell Always is the whole tool for the conversation (`tool:Bash`, no read-only narrowing), so its caption says a
+    /// later command that changes or deletes files is inside it too, as the web's `always_scope_commands` does (#28030).
+    static let wholeShellKey = "Every shell command in this conversation, not only this one — including later commands that change or delete files"
+    static var wholeShell: String { String(localized: "Every shell command in this conversation, not only this one — including later commands that change or delete files") }
+
+    @Test func bashCaptionSaysEveryCommandIncludingOnesThatChangeOrDeleteFilesInEveryLanguage() throws {
+        let words: [String: String] = [
+            "en": Self.wholeShellKey,
+            "zh-Hans": "这段对话里的所有命令，不只是这一条，也包括之后会修改或删除文件的命令", // i18n-ignore: the catalog's words
+            "ja": "この会話内のすべてのシェルコマンド（表示中のこのコマンドだけでなく、後でファイルを変更・削除するコマンドも含む）", // i18n-ignore: the catalog's words
+        ]
+        for (language, expected) in words.sorted(by: { $0.key < $1.key }) {
+            let path = try #require(Bundle.main.path(forResource: language, ofType: "lproj"), "no \(language) strings")
+            let bundle = try #require(Bundle(path: path))
+            #expect(bundle.localizedString(forKey: Self.wholeShellKey, value: nil, table: nil) == expected, "\(language)")
+        }
+        // The old caption named only "commands" and is gone from the catalog.
+        let en = try #require(Bundle.main.path(forResource: "en", ofType: "lproj").flatMap(Bundle.init(path:)))
+        #expect(en.localizedString(forKey: "All commands in this conversation", value: "missing", table: nil) == "missing")
+
+        // Every Claude Code shell card that keeps the whole tool gets it: the remembered key, or no key at all.
+        for keys in [["tool:Bash"], nil] as [[String]?] {
+            let ix = Interaction(id: "ix_shell", machineID: "computer", sessionID: "chat", kind: .permission,
+                                 toolName: "Bash", alwaysKeys: keys)
+            #expect(ix.alwaysScopeDetail == Self.wholeShell, "\(String(describing: keys))")
+            #expect(BUIPermissionForm.choices(ix).first(where: { $0.label == String(localized: "Always Allow in Session") })?.detail == Self.wholeShell)
+        }
+    }
     @Test func bashNamesEveryCommandAndDirectoryRulesNameTheirScope() throws {
         let raw = Data(#"{"id":"ix_scope","machine_id":"computer","session_id":"chat","kind":"permission","tool_name":"Bash","always_keys":["tool:Bash"]}"#.utf8)
         var ix = try JSONDecoder().decode(Interaction.self, from: raw)
-        #expect(ix.alwaysScopeDetail == String(localized: "All commands in this conversation"))
+        #expect(ix.alwaysScopeDetail == Self.wholeShell)
         let decoded = try JSONDecoder().decode(Interaction.self, from: JSONEncoder().encode(ix))
         #expect(decoded.alwaysKeys == ["tool:Bash"])
 
@@ -91,7 +119,7 @@ struct PermissionAlwaysScopeTests {
         #expect(BUIPermissionForm.choices(agyWrite).first(where: { $0.label == String(localized: "Always Approve") })?.detail == agyWrite.alwaysScopeDetail)
         agyWrite.toolName = "Bash"
         agyWrite.alwaysKeys = ["tool:Bash"]
-        #expect(agyWrite.alwaysScopeDetail == String(localized: "All commands in this conversation"))
+        #expect(agyWrite.alwaysScopeDetail == Self.wholeShell)
     }
 
     @Test func noHandBackDecodesAndRoundTripsWithoutChangingOlderCards() throws {

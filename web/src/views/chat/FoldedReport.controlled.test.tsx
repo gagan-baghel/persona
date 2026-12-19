@@ -43,15 +43,16 @@ describe("FoldedReport controlled mode", () => {
     const onOpenChange = vi.fn();
     await mount({ open: false, onOpenChange });
     expect(host.querySelector('[data-report="folded"]')).not.toBeNull();
-    expect(host.querySelector("[data-report-line]")?.textContent).toContain(t("chat-report.expand"));
-    act(() => host.querySelector<HTMLButtonElement>("[data-report-line]")!.click());
+    expect(host.querySelector("[data-report-line]")?.textContent).toBe("Summary");
+    expect(host.querySelector('[data-testid="report-toggle"]')?.textContent).toBe(t("ui-disclosure.full_text"));
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="report-toggle"]')!.click());
     expect(onOpenChange).toHaveBeenCalledWith(true);
     expect(host.querySelector('[data-report="folded"]')).not.toBeNull();
 
     await mount({ id: "r2", open: true, onOpenChange });
     expect(host.querySelector('[data-report="open"]')).not.toBeNull();
     expect(host.querySelector("[data-report-body]")?.textContent).toBe("Full report");
-    act(() => host.querySelector<HTMLButtonElement>("[data-report-collapse]")!.click());
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="report-toggle"]')!.click());
     expect(onOpenChange).toHaveBeenCalledWith(false);
 
     await mount({ id: "r3", text: " \n ", open: true });
@@ -69,14 +70,14 @@ describe("FoldedReport and useReportOpen custom storage", () => {
     };
     const onOpenChange = vi.fn();
     await mount({ id: "a", storage, onOpenChange });
-    act(() => host.querySelector<HTMLButtonElement>("[data-report-line]")!.click());
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="report-toggle"]')!.click());
     expect(storage.write).toHaveBeenCalledWith("a", true);
     expect(onOpenChange).toHaveBeenCalledWith(true);
     expect(host.querySelector('[data-report="open"]')).not.toBeNull();
 
     await mount({ id: "b", storage, onOpenChange });
     expect(host.querySelector('[data-report="open"]')).not.toBeNull();
-    act(() => host.querySelector<HTMLButtonElement>("[data-report-collapse]")!.click());
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="report-toggle"]')!.click());
     expect(storage.write).toHaveBeenCalledWith("b", false);
 
     function Probe() {
@@ -96,7 +97,7 @@ describe("FoldedReport default localStorage compatibility", () => {
     const onOpenChange = vi.fn();
     await mount({ id: "d1", onOpenChange });
     expect(getItem).toHaveBeenCalledWith("report:d1");
-    act(() => host.querySelector<HTMLButtonElement>("[data-report-line]")!.click());
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="report-toggle"]')!.click());
     expect(setItem).toHaveBeenCalledWith("report:d1", "1");
     expect(onOpenChange).toHaveBeenCalledWith(true);
 
@@ -105,7 +106,7 @@ describe("FoldedReport default localStorage compatibility", () => {
 
     await mount({ id: "d1", onOpenChange });
     expect(host.querySelector('[data-report="open"]')).not.toBeNull();
-    act(() => host.querySelector<HTMLButtonElement>("[data-report-collapse]")!.click());
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="report-toggle"]')!.click());
     expect(removeItem).toHaveBeenCalledWith("report:d1");
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });

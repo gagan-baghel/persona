@@ -203,20 +203,23 @@ describe("Surface 4b: MessagingThread outbound sender picker", () => {
     expect(rw.sendMock).not.toHaveBeenCalled();
     expect(calls.some((c) => c.method === "POST" && c.path.includes("/outbound"))).toBe(false);
 
-    // Resolve with native + bot -> staying on native default uses provider.send
-    pendingSenders.resolve({ body: { options: [nativeSender, botSender], default_sender: nativeSender.key } });
+    // Resolve with native + bot (with hint) -> staying on native default uses provider.send
+    const botWithHint = { ...botSender, hint: "Sent as plain text via lark-cli (no real mention): @Alice." };
+    pendingSenders.resolve({ body: { options: [nativeSender, botWithHint], default_sender: nativeSender.key } });
     await flush();
+    expect(host.querySelector("[data-sender-hint]")).toBeNull();
     expect(sendBtn().disabled).toBe(false);
     await act(async () => sendBtn().click());
     await flush();
     expect(rw.sendMock).toHaveBeenCalledTimes(1);
     expect(box().value).toBe("");
 
-    // Switch to alternate bot sender -> dispatches via POST /api/v1/messaging/work_chat/conversations/c2/outbound
+    // Switch to alternate bot sender -> hint renders cleanly and dispatches via POST /api/v1/messaging/work_chat/conversations/c2/outbound
     await act(async () => chip().click());
     await flush();
     await act(async () => radioByKey(botSender.key).click());
     await flush();
+    expect(host.querySelector("[data-sender-hint]")?.textContent).toBe(botWithHint.hint);
     await typeInto(box(), "Bot announcement");
     await act(async () => sendBtn().click());
     await flush();

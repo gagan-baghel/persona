@@ -1,8 +1,10 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
 	"context"
-	"encoding/json"
+
 	"reflect"
 	"strings"
 	"testing"
@@ -11,10 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
-
-// The reviewer's checks of the snapshot's "Following up" section (docs/assistant/inbox.md "Following up",
-// DECISIONS.md B-11): the real snapshot path carries it, reading it writes nothing, and the rendered section keeps the
-// snapshot's one-line-per-section shape.
 
 func followingReviewItem(id string, follow *InboxFollow, handling *InboxHandling, tier string) *InboxItem {
 	return &InboxItem{ID: id, Source: "lark", Kind: KindDM, Title: "标题 " + id, Where: "地点 " + id, Tier: tier,
@@ -31,14 +29,11 @@ func TestSnapshotFollowingThroughTheSnapshot(t *testing.T) {
 	waiting := followingReviewItem("lark:f1:1", &InboxFollow{Who: "张工", Next: "再问一次进度", CheckAt: &checkAt},
 		&InboxHandling{State: HandlingWaiting}, TierAction)
 	needs := followingReviewItem("lark:f1:2", nil, &InboxHandling{State: HandlingDone}, TierAction)
-	h.inbox.mu.Lock()
-	h.inbox.items[waiting.ID], h.inbox.items[needs.ID] = waiting, needs
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items[waiting.ID], h.Service.inbox.items[needs.ID] = waiting, needs
+	h.Service.inbox.mu.Unlock()
 
-	done := make(chan struct{})
-	h.Service.takeSnapshot(done)
-	<-done
-	text := fitSnapshot(*h.Service.live.snap)
+	text := followingGateSnapshot(t, h)
 
 	if !strings.Contains(text, "- 在跟的事（1 件）：") {
 		t.Fatalf("the snapshot has no Following up section:\n%s", text)
@@ -70,56 +65,36 @@ func TestSnapshotFollowingLoadsColdInboxAndWritesNothing(t *testing.T) {
 	checkAt := time.Date(2026, 11, 14, 3, 30, 0, 0, time.UTC)
 	it := followingReviewItem("lark:f1:1", &InboxFollow{Who: "张工", Next: "再问一次", CheckAt: &checkAt},
 		&InboxHandling{State: HandlingWaiting}, TierAction)
-	raw, err := json.Marshal(it)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.inbox.mu.Lock()
-	delete(h.inbox.items, it.ID)
-	h.inbox.mu.Unlock()
-	h.inbox.loaded.Store(false)
+	raw := rawJSON(it)
+	h.Service.inbox.mu.Lock()
+	delete(h.Service.inbox.items, it.ID)
+	h.Service.inbox.mu.Unlock()
+	h.Service.inbox.loaded.Store(false)
 	h.st.imu.Lock()
 	h.st.rows[it.ID] = raw
 	h.st.imu.Unlock()
 
-	done := make(chan struct{})
-	h.Service.takeSnapshot(done)
-	<-done
+	followingGateSnapshot(t, h)
 	if got := h.Service.inbox.items[it.ID]; got == nil {
 		t.Fatal("the snapshot's read did not load the stored item: a cold start reads as an empty inbox")
 	}
-	h.inbox.mu.Lock()
-	before := briefFollowingTestCopy([]InboxItem{*h.inbox.items[it.ID]})[0]
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	before := briefFollowingTestCopy([]InboxItem{*h.Service.inbox.items[it.ID]})[0]
+	h.Service.inbox.mu.Unlock()
 
-	done = make(chan struct{})
-	h.Service.takeSnapshot(done)
-	<-done
+	followingGateSnapshot(t, h)
 	h.st.imu.Lock()
 	writes := h.st.ids[it.ID]
 	h.st.imu.Unlock()
 	if writes != 0 {
 		t.Fatalf("reading the snapshot wrote the item %d times", writes)
 	}
-	h.inbox.mu.Lock()
-	after := h.inbox.items[it.ID]
-	h.inbox.mu.Unlock()
-	if !jsonEqual(t, after, &before) {
+	h.Service.inbox.mu.Lock()
+	after := h.Service.inbox.items[it.ID]
+	h.Service.inbox.mu.Unlock()
+	if got := rawJSON(after); got == nil || !reflect.DeepEqual(got, rawJSON(&before)) {
 		t.Fatalf("reading the snapshot changed the item:\n got %+v\nwant %+v", after, before)
 	}
-}
-
-func jsonEqual(t *testing.T, got *InboxItem, want *InboxItem) bool {
-	t.Helper()
-	g, err := json.Marshal(got)
-	if err != nil {
-		t.Fatal(err)
-	}
-	w, err := json.Marshal(want)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(g) == string(w)
 }
 
 // The rendered section is one top-level line with indented rows: the node splits the snapshot into sections by that
@@ -237,9 +212,6 @@ func TestSnapshotFollowingRowWithoutFollow(t *testing.T) {
 	}
 }
 
-// While Inbox is enabled and available, the section never goes missing: once the last followed matter ends, the
-// snapshot says there are none, so a message carrying only changed sections tells the model the rows are gone instead
-// of leaving the old ones standing.
 func TestSnapshotFollowingSaysNoneWhenTheLastMatterEnds(t *testing.T) {
 	h := newInboxHub(t)
 	setSettings(t, h.Service, func(v *Settings) { v.Timezone = "Asia/Shanghai" })
@@ -247,25 +219,17 @@ func TestSnapshotFollowingSaysNoneWhenTheLastMatterEnds(t *testing.T) {
 	at := time.Date(2026, 11, 14, 3, 30, 0, 0, time.UTC)
 	it := followingReviewItem("lark:f1:1", &InboxFollow{Who: "张工", Next: "再问一次", CheckAt: &at},
 		&InboxHandling{State: HandlingWaiting}, TierAction)
-	h.inbox.mu.Lock()
-	h.inbox.items[it.ID] = it
-	h.inbox.mu.Unlock()
+	h.putItems(it)
 
-	done := make(chan struct{})
-	h.Service.takeSnapshot(done)
-	<-done
-	if text := fitSnapshot(*h.Service.live.snap); !strings.Contains(text, "- 在跟的事（1 件）：") {
+	if text := followingGateSnapshot(t, h); !strings.Contains(text, "- 在跟的事（1 件）：") {
 		t.Fatalf("the followed matter is not in the section:\n%s", text)
 	}
 
 	filedAt := time.Now()
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	it.DoneAt, it.DoneBy = &filedAt, "user"
-	h.inbox.mu.Unlock()
-	done = make(chan struct{})
-	h.Service.takeSnapshot(done)
-	<-done
-	text := fitSnapshot(*h.Service.live.snap)
+	h.Service.inbox.mu.Unlock()
+	text := followingGateSnapshot(t, h)
 	if !strings.Contains(text, "- 在跟的事：没有") {
 		t.Fatalf("an empty section is missing once the matter ended:\n%s", text)
 	}

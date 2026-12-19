@@ -1,7 +1,7 @@
 // Package machineops provides the opt-in, on-demand read-only machine diagnostics
 // CLI and stdio MCP server (#13053).
 //
-// It wraps the five read-only diagnostic domains implemented on the node:
+// It shares five read-only diagnostic domains with the node:
 //   - #12349: per-mount disk/inode monitoring (storage) and bounded hotspot scans (hotspots)
 //   - #12350: local development toolchain and redacted environment profiling (toolchain)
 //   - #12351: network interfaces, redacted proxy configuration, and fixed endpoint probes (network)
@@ -16,10 +16,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node"
+	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/machineops/probe"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -73,7 +75,8 @@ type Provider interface {
 
 // NewLocalProvider returns the real read-only diagnostics provider for this machine.
 func NewLocalProvider() Provider {
-	return node.NewMachineOps()
+	home, _ := os.UserHomeDir()
+	return probe.NewLocal(home, identity.DataDir(home), nil)
 }
 
 func validateHotspotsParams(p proto.StorageHotspotsParams) error {
@@ -97,6 +100,8 @@ func validatePortsParams(p proto.MachinePortsParams) (proto.MachinePortsParams, 
 	}
 }
 
+const maxProcessesLimit = 300
+
 func validateProcessesParams(p proto.MachineProcessesParams) (proto.MachineProcessesParams, error) {
 	sortBy := strings.ToLower(strings.TrimSpace(p.Sort))
 	switch sortBy {
@@ -107,6 +112,9 @@ func validateProcessesParams(p proto.MachineProcessesParams) (proto.MachineProce
 	}
 	if p.Limit < 0 {
 		return p, errors.New("limit must be non-negative")
+	}
+	if p.Limit > maxProcessesLimit {
+		p.Limit = maxProcessesLimit
 	}
 	p.Query = strings.TrimSpace(p.Query)
 	return p, nil
@@ -121,8 +129,6 @@ func validateServiceLogsParams(p proto.MachineServiceLogsParams) (proto.MachineS
 	if p.Lines < 0 {
 		return p, errors.New("lines must be a positive integer")
 	}
-	if p.Lines > 0 {
-		p.Lines = proto.ClampServiceLogLines(p.Lines)
-	}
+	p.Lines = proto.ClampServiceLogLines(p.Lines)
 	return p, nil
 }

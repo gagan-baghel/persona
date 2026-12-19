@@ -37,10 +37,48 @@ describe("starting a conversation (#1382)", () => {
     const fetch = vi.fn().mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce(response({ session: SESSION }));
     vi.stubGlobal("fetch", fetch);
     const started = startConversation({ prompt: "Plan a weekend trip.", main: true }, undefined, OP);
+    await vi.dynamicImportSettled();
     await vi.advanceTimersByTimeAsync(1_000);
     await expect(started).resolves.toEqual({ session: SESSION });
     expect(opsOf(fetch)).toEqual([OP, OP]);
-    expect(fetch.mock.calls.every(([url, init]) => String(url).endsWith("/api/v1/assistant/conversations") && (init as RequestInit).method === "POST")).toBe(true);
+    expect(fetch.mock.calls.every(([url, init]) => String(url).endsWith(`/api/v1/assistant/conversations?defer_start=${OP}`) && (init as RequestInit).method === "POST")).toBe(true);
+  });
+
+  it("reads a queued start under the same operation until the launcher returns its real session", async () => {
+    hub.features = [START_OPS_FEATURE];
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(response({ operation_id: OP, state: "queued" }, 202))
+      .mockResolvedValueOnce(response({ operation_id: OP, state: "running" }))
+      .mockResolvedValueOnce(response({ operation_id: OP, state: "done", session: SESSION }));
+    vi.stubGlobal("fetch", fetch);
+    const started = startConversation({ prompt: "Plan a trip" }, undefined, OP);
+    await vi.dynamicImportSettled();
+    await vi.advanceTimersByTimeAsync(1_500);
+    await expect(started).resolves.toMatchObject({ session: SESSION });
+    expect(opsOf(fetch)).toEqual([OP, "", ""]);
+    expect(fetch.mock.calls.slice(1).map(([url]) => String(url))).toEqual(Array(2).fill(`/api/v1/assistant/turns/${OP}`));
+  });
+
+  it("checks the same queued start if the user retries after an uncertain outcome", async () => {
+    hub.features = [START_OPS_FEATURE];
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(response({ operation_id: OP, state: "queued" }, 202))
+      .mockResolvedValueOnce(response({ operation_id: OP, state: "unknown" }))
+      .mockResolvedValueOnce(response({ operation_id: OP, state: "queued" }, 202))
+      .mockResolvedValueOnce(response({ operation_id: OP, state: "done", session: SESSION }));
+    vi.stubGlobal("fetch", fetch);
+    const retry = { current: null };
+    const input = { prompt: "Plan a trip" };
+    const first = startConversation(input, undefined, OP, retry);
+    const uncertain = expect(first).rejects.toMatchObject({ code: "assistant_in_doubt" });
+    await vi.dynamicImportSettled();
+    await vi.advanceTimersByTimeAsync(700);
+    await uncertain;
+    const replay = startConversation(input, undefined, "81aef1d1-9cb4-4e2a-8a45-8b65b67bd1f6", retry);
+    await vi.dynamicImportSettled();
+    await vi.advanceTimersByTimeAsync(700);
+    await expect(replay).resolves.toMatchObject({ session: SESSION });
+    expect(opsOf(fetch)).toEqual([OP, "", OP, ""]);
   });
 
   it("each start without one given gets an op id of its own", async () => {
@@ -69,6 +107,17 @@ describe("starting a conversation (#1382)", () => {
     await expect(startConversation({ prompt: "x" }, undefined, OP)).rejects.toBeInstanceOf(TypeError);
     expect(opsOf(fetch)).toEqual([""]);
   });
+});
+
+it("does not fall back to another send when a previously attempted Inbox queue is unavailable", async () => {
+  const { enqueueInboxTurn } = await import("./assistant-turn");
+  const fetch = vi.fn().mockImplementation(async () => response({ code: "not_found" }, 404));
+  vi.stubGlobal("fetch", fetch);
+  await expect(enqueueInboxTurn("/inbox/mail:example/handoff/queue", { client_id: OP }, OP, undefined, undefined, true))
+    .rejects.toMatchObject({ code: "assistant_in_doubt" });
+  expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
+    "/api/v1/inbox/mail:example/handoff/queue", `/api/v1/assistant/turns/${OP}`,
+  ]);
 });
 
 describe("the main chat on another launcher (#4659)", () => {

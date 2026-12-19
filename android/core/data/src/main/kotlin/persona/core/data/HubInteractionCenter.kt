@@ -25,6 +25,8 @@ class HubInteractionCenter(
     override val pending = mutablePending.asStateFlow()
     private val mutableArrivals = MutableSharedFlow<Interaction>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val arrivals = mutableArrivals.asSharedFlow()
+    private val mutableLostAnswers = MutableSharedFlow<Unit>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    override val lostAnswers = mutableLostAnswers.asSharedFlow()
     private val mutableAnswered = MutableStateFlow<Map<SessionKey, AnsweredMark>>(emptyMap())
     /** The agents a card was answered for here in the last [ANSWERED_MILLIS] (#4525, [answeredSessions]). */
     val answered = mutableAnswered.asStateFlow()
@@ -35,7 +37,10 @@ class HubInteractionCenter(
     private val lock = Mutex()
     private val refreshing = Mutex()
     private var revision = 0L
-    private val changes = mutableMapOf<String, Pair<Long, Interaction?>>()
+    private val changes = InteractionChangeLog()
+    /** Delivery revisions of open cards. A late HTTP receipt must yield to newer pushes and lists (#18270). */
+    private data class DeliveryRevision(val at: Long, val receipt: Boolean, val previous: String?)
+    private val deliveryRevisions = mutableMapOf<String, DeliveryRevision>()
     /**
      * Requests that ended here (answered, gone, resolved by an event): a snapshot that still lists one, fetched or
      * served before the hub caught up, does not bring its card back (#1688). A live event for the id does. Local
@@ -71,9 +76,9 @@ class HubInteractionCenter(
                         val previous = mutablePending.value.firstOrNull { it.id == incoming.id }
                         val stale = previous != null && laterTime(previous.createdAt, incoming.createdAt)
                         if (!stale && incoming.id !in discarded && !endedOccurrence(incoming, endedHere) && !earlierThanEnded(incoming, ended)) {
-                            // Looking is quiet. A handover or a genuinely newer occurrence is an arrival; an edit or replay is not.
+                            // Looking and supervisor-held cards stay quiet until handed over or escalated (#17453).
                             val replacement = previous != null && laterTime(incoming.createdAt, previous.createdAt)
-                            val announces = !incoming.isDelegating && (previous == null || previous.isDelegating || replacement)
+                            val announces = !incoming.delegating && (previous == null || previous.delegating || replacement)
                             // A live card may be raised again after a hub withdrawal. An older replay is rejected above,
                             // so accepting this event also lets a later snapshot keep the card the hub just raised.
                             ended.remove(incoming.id)
@@ -88,7 +93,9 @@ class HubInteractionCenter(
                         } else {
                             // The assistant's answer to a question whose card this device had: it stays in its chat.
                             if (event.byAssistant) current?.let { keepDelegated(it, event.answers, event.reason.orEmpty()) }
-                            withdrew(event.id); end(event.id, occurrence = event.createdAt)
+                            val lost = event.answerDelivery == AnswerDelivery.GONE_CODE
+                            withdrew(event.id); end(event.id, here = lost, occurrence = event.createdAt)
+                            if (lost && current != null) mutableLostAnswers.tryEmit(Unit)
                         }
                     }
                     is InteractionReansweredEvent -> noteReanswer(event.id, event.answers)
@@ -105,18 +112,38 @@ class HubInteractionCenter(
     override suspend fun refresh() = refreshing.withLock {
         restored.await()
         val before = lock.withLock { revision }
-        val fetched = transport.interactions()
-        lock.withLock {
-            val merged = fetched.filterNot { endedOccurrence(it, ended) || it.id in discarded }.associateBy { it.id }.toMutableMap()
-            mutablePending.value.forEach { current ->
-                val snapshot = merged[current.id]
-                if (snapshot != null && laterTime(current.createdAt, snapshot.createdAt)) merged[current.id] = current
+        try {
+            val fetched = transport.interactions()
+            lock.withLock {
+                val merged = fetched.filterNot { endedOccurrence(it, ended) || it.id in discarded }.associateBy { it.id }.toMutableMap()
+                mutablePending.value.forEach { current ->
+                    val snapshot = merged[current.id]
+                    if (snapshot != null && laterTime(current.createdAt, snapshot.createdAt)) merged[current.id] = current
+                }
+                changes.after(before).forEach { (id, change) ->
+                    if (change.second == null) merged.remove(id) else merged[id] = change.second!!
+                }
+                val previous = mutablePending.value.associateBy { it.id }
+                merged.replaceAll { id, snapshot ->
+                    val current = previous[id]
+                    val update = deliveryRevisions[id]
+                    if (current != null && current.createdAt == snapshot.createdAt &&
+                        update?.receipt == true && update.at > before && snapshot.answerDelivery == update.previous
+                    ) {
+                        // A list already on its way can still carry the pre-answer value. It owns membership and any
+                        // other delivery state it reports; only that older value yields to the receipt.
+                        snapshot.copy(answerDelivery = current.answerDelivery)
+                    } else {
+                        noteDelivery(current, snapshot)
+                        snapshot
+                    }
+                }
+                deliveryRevisions.keys.retainAll(merged.keys)
+                mutablePending.value = merged.values.toList()
+                snapshots.save("interactions", mutablePending.value)
             }
-            changes.filterValues { it.first > before }.forEach { (id, change) ->
-                if (change.second == null) merged.remove(id) else merged[id] = change.second!!
-            }
-            mutablePending.value = merged.values.toList()
-            snapshots.save("interactions", mutablePending.value)
+        } finally {
+            lock.withLock { changes.clear() }
         }
     }
 
@@ -144,23 +171,60 @@ class HubInteractionCenter(
 
     private suspend fun resolveOutcome(id: String, displayed: Interaction?, resolution: Resolution, handoffCard: Boolean): ResolveOutcome {
         restored.await()
-        // A displayed card pins its exact occurrence; a direct ID-only caller keeps the legacy current-card path.
-        val card = displayed ?: pending.value.firstOrNull { it.id == id }
+        val (card, before) = lock.withLock {
+            val current = mutablePending.value.firstOrNull { it.id == id }
+            // A displayed card pins its occurrence. The live copy may have locked it since the user tapped.
+            val target = displayed ?: current
+            val live = current?.takeIf { it.createdAt == target?.createdAt } ?: target
+            when (live?.answerDeliveryState) {
+                AnswerDelivery.Queued -> return ResolveOutcome(status = AnswerDelivery.Queued.wire)
+                AnswerDelivery.Unconfirmed -> throw CodexAnswerUnconfirmedException()
+                else -> Unit
+            }
+            target to revision
+        }
         val asked = card?.sessionKey
         val since = asked?.let { key -> sessions?.value?.firstOrNull { it.key == key }?.stateSince }
         val marked = handoffCard && resolution.allow == true && card?.isSecretHandoff == true
         val envMarked = handoffCard && resolution.allow == true && card?.secretRun?.delivery == "env"
         val outcome = try {
-            // Only an exact-occurrence caller uses the new transport method. In particular, an ID-only caller must keep
-            // its existing dispatch: Kotlin interface delegation forwards a new default method straight to the delegate,
-            // bypassing the legacy resolveOutcome override on the delegating transport. HubChatTransport derives the
-            // env feature from this displayed card; an ordinary ID-only answer selects it explicitly below.
-            if (displayed != null) transport.resolveOccurrence(displayed, resolution, handoffCard = marked || envMarked)
-            else if (marked || envMarked) transport.resolveOutcome(id, resolution, handoffCard = true, secretRunEnv = envMarked)
+            // Queue-capable cards pin the occurrence even for an ID-only caller. Other ID-only calls keep the
+            // legacy dispatch because interface delegation may bypass the transport's resolveOutcome override.
+            if (card != null && (displayed != null || card.canQueueAnswer == true)) {
+                transport.resolveOccurrence(card, resolution, handoffCard = marked || envMarked)
+            } else if (marked || envMarked) transport.resolveOutcome(id, resolution, handoffCard = true, secretRunEnv = envMarked)
             else transport.resolveOutcome(id, resolution)
+        } catch (unconfirmed: CodexAnswerUnconfirmedException) {
+            noteDeliveryReceipt(card, before, AnswerDelivery.Unconfirmed)
+            throw unconfirmed
+        } catch (gone: CodexAnswerGoneException) {
+            lock.withLock {
+                val current = mutablePending.value.firstOrNull { it.id == id }
+                val tell = (current == null || current.createdAt == card?.createdAt) &&
+                    (card == null || !endedOccurrence(card, endedHere))
+                end(id, here = true, occurrence = card?.createdAt)
+                if (tell) mutableLostAnswers.tryEmit(Unit)
+            }
+            throw gone
         } catch (gone: InteractionGoneException) {
             lock.withLock { end(id, here = true, occurrence = card?.createdAt) }
             throw gone
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            // A live delivery state can settle an uncertain HTTP request before its retry window ends.
+            val delivery = lock.withLock {
+                mutablePending.value.firstOrNull { it.id == id && it.createdAt == card?.createdAt }?.answerDeliveryState
+            }
+            when (delivery) {
+                AnswerDelivery.Queued -> return ResolveOutcome(status = AnswerDelivery.Queued.wire)
+                AnswerDelivery.Unconfirmed -> throw CodexAnswerUnconfirmedException()
+                else -> throw failure
+            }
+        }
+        if (outcome.queued) {
+            noteDeliveryReceipt(card, before, AnswerDelivery.Queued)
+            return outcome
         }
         val seen = lock.withLock {
             end(id, here = true, occurrence = card?.createdAt)
@@ -177,6 +241,17 @@ class HubInteractionCenter(
         val handedBack = if (outcome.already) outcome.status == "dismissed" else resolution.dismiss == true
         if (!handedBack) asked?.let { answered(it, AnsweredMark(since, id, pending = !outcome.already && !seen, at = clock())) }
         return outcome
+    }
+
+    private suspend fun noteDeliveryReceipt(card: Interaction?, before: Long, delivery: AnswerDelivery) = lock.withLock {
+        if (card == null) return@withLock
+        val current = mutablePending.value.firstOrNull { it.id == card.id && it.createdAt == card.createdAt } ?: return@withLock
+        if ((deliveryRevisions[card.id]?.at ?: 0) <= before && current.answerDelivery != delivery.wire) {
+            val updated = current.copy(answerDelivery = delivery.wire)
+            noteDelivery(current, updated, receipt = true)
+            mutablePending.update { list -> list.map { if (it.id == card.id) updated else it } }
+            snapshots.save("interactions", mutablePending.value)
+        }
     }
 
     override suspend fun replyOwnerApproval(interaction: Interaction, phrase: String) {
@@ -260,9 +335,37 @@ class HubInteractionCenter(
     }
 
     private suspend fun change(id: String, interaction: Interaction?) {
-        changes[id] = ++revision to interaction
+        if (interaction == null) deliveryRevisions.remove(id)
+        else noteDelivery(mutablePending.value.firstOrNull { it.id == id }, interaction)
+        val changeRevision = ++revision
+        // Only an in-flight snapshot read needs this journal; ordinary pending updates already hold the object.
+        if (refreshing.isLocked) changes.record(id, changeRevision, interaction)
         mutablePending.update { list -> list.filterNot { it.id == id } + listOfNotNull(interaction) }
         snapshots.save("interactions", mutablePending.value)
+    }
+
+    private fun noteDelivery(previous: Interaction?, current: Interaction, receipt: Boolean = false) {
+        if (previous == null || previous.createdAt != current.createdAt || previous.answerDelivery != current.answerDelivery) {
+            deliveryRevisions[current.id] = DeliveryRevision(++revision, receipt, previous?.answerDelivery)
+        }
+    }
+
+    internal class InteractionChangeLog {
+        private val entries = LinkedHashMap<String, Pair<Long, Interaction?>>()
+
+        fun record(id: String, revision: Long, interaction: Interaction?) {
+            entries.remove(id)
+            entries[id] = revision to interaction
+        }
+
+        fun after(revision: Long): Map<String, Pair<Long, Interaction?>> =
+            entries.filterValues { it.first > revision }
+
+        fun clear() {
+            entries.clear()
+        }
+
+        internal val size: Int get() = entries.size
     }
 
     internal companion object {

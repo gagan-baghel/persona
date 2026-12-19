@@ -1,4 +1,4 @@
-Message another conversation; it waits for a running turn or 2 min of user quiet. Replies use conversation_send. Few hops per user message (main: no cap; a wake-up resets; a first reply adds none). Past the rate it queues: the result says when. Ack or FYI only: wake false. Follow policy refusals; don't retry. Owner-verbatim words to main: start with them. Handing on a user request: set quote (free once).{{template "shared/mcp_language" .}}
+{{if .Sota}}Relay to a chat (wakes idle, queues busy; wake=false FYI). Quote users verbatim; never retry refusals.{{else}}Default wake:true wakes idle; queues behind busy turns, no interrupt. wake:false: no reply/action, never wakes idle. Deadline: wake_by. Hop cap: main free; wake resets; 1st reply free. Refused: no retry. quote user words once free; main starts verbatim. Task titles.{{template "shared/mcp_language" .}}{{end}}
 
 ```json
 {
@@ -7,18 +7,29 @@ Message another conversation; it waits for a running turn or 2 min of user quiet
   "properties": {
     "id": {
       "type": "string",
-      "description": "full id or its first 8 characters"
+      "description": "ID/8-char prefix"
     },
     "text": {
       "type": "string"
     },
     "quote": {
       "type": "string",
-      "description": "\"latest\" (this turn), a message id or the user's exact words"
+      "description": "\"latest\", id, or exact user words"
     },
     "wake": {
       "type": "boolean",
-      "description": "false: no turn; read with the next one"
+      "description": "Ack/FYI only"
+    },
+    "wake_by": {
+      "type": "string",
+      "description": "30m/4h/1d or RFC3339 (1m-6d)"
+    },
+    "priority": {
+      "type": "string",
+      "enum": ["normal", "urgent", "p0"]
+    },
+    "interrupt": {
+      "type": "boolean"
     }
   }
 }

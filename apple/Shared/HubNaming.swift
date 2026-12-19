@@ -1,4 +1,5 @@
 import Foundation
+import PersonaWire
 
 /// Wire readers accept both generations. Writers without a hello keep the pre-rename contract;
 /// capability selection belongs to each hub link, never to a process-wide or persisted switch.
@@ -22,6 +23,55 @@ nonisolated enum HubNaming {
         guard let match = agyMCPTool.firstMatch(in: name, range: range),
               let toolRange = Range(match.range(at: 1), in: name) else { return name }
         return "mcp__persona__" + name[toolRange]
+    }
+
+    static let personaMCPServers: Set<String> = ["persona", LegacyNames.product, "plugin_persona", "plugin_" + LegacyNames.product]
+
+    static func mcpToolParts(_ raw: String) -> (server: String, tool: String)? {
+        let name = canonicalMCPTool(raw)
+        guard name.hasPrefix("mcp__") else { return nil }
+        let rest = name.dropFirst(5)
+        guard let separator = rest.range(of: "__", options: .backwards), separator.lowerBound > rest.startIndex else { return nil }
+        return (String(rest[..<separator.lowerBound]), String(rest[separator.upperBound...]))
+    }
+
+    static func barePersonaTool(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        if let (server, tool) = mcpToolParts(raw) {
+            return personaMCPServers.contains(server) && !tool.isEmpty ? tool : nil
+        }
+        if raw.hasPrefix("mcp__") { return nil }
+        if let dot = raw.firstIndex(of: ".") {
+            guard personaMCPServers.contains(String(raw[..<dot])) else { return nil }
+            return String(raw[raw.index(after: dot)...])
+        }
+        return raw
+    }
+
+    /// Transcript pages from older runtimes may still carry the folded dispatcher. Keep malformed calls in their
+    /// original form. In particular, a third-party MCP server cannot opt into Persona-specific display by name alone.
+    static func foldedPersonaTool(_ raw: String?, input: JSONValue?) -> (name: String, input: JSONValue)? {
+        guard let raw, raw.hasSuffix("persona_tool_call") || raw.hasSuffix("persona_call"),
+              let wrapper = barePersonaTool(raw), wrapper == "persona_tool_call" || wrapper == "persona_call",
+              case .object(let fields)? = input,
+              fields.keys.allSatisfy({ $0 == "name" || $0 == "arguments" || (wrapper == "persona_call" && $0 == "query") }),
+              case .string(let inner)? = fields["name"],
+              let name = barePersonaTool(inner.trimmingCharacters(in: .whitespacesAndNewlines)),
+              name.range(of: #"^[a-zA-Z][a-zA-Z0-9_-]*$"#, options: .regularExpression) != nil else { return nil }
+        switch fields["query"] {
+        case nil, .null?, .string(_)?: break
+        default: return nil
+        }
+        switch name {
+        case "persona_tool_call", "persona_call", "persona_tools_search", "work_tools_search": return nil
+        default: break
+        }
+        let qualified = "mcp__persona__" + name
+        switch fields["arguments"] {
+        case nil, .null?: return (qualified, .object([:]))
+        case .object(let arguments)?: return (qualified, .object(arguments))
+        default: return nil
+        }
     }
 
     /// Strips leading Antigravity `Created At:` / `Completed At:` RFC3339 wrapper header pairs (and an immediately

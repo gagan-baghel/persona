@@ -60,7 +60,7 @@ def scan(root):
         if any(path.is_relative_to(p) for p in live):
             continue
         for number in branches(path.read_text(encoding="utf-8")):
-            hits.append(f"{path.relative_to(root.parent)}:{number}")
+            hits.append(f"{path.relative_to(root.parent).as_posix()}:{number}")
     return sorted(hits)
 
 

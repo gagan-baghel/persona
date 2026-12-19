@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { FORWARD_MEMORY_LIMIT, forgetForwards, forwardSessions, forwardTargets, PERSONA_TARGET, rememberForward, sessionTarget } from "./forward-memory";
-import { forwardSections, takesForward, targetDetail, targetTitle } from "./forward-targets";
+import { forgetForwards } from "./forward-memory";
+import { forwardBlocks, takesForward, targetDetail, targetTitle, type TargetBlock } from "./forward-targets";
+import type { SidebarGroupOrder } from "./sidebar-order";
 import type { Session } from "./types";
 
-// Forward to's lists (#3899, iOS ForwardTests' targets): the same sessions give the same lists as on iOS.
+// Forward to's lists (#3899, #28723; iOS ForwardTests' targets): the sidebar's order, what it leaves out and search.
 
 const session = (machine: string, id: string, updated: number, fields: Partial<Session> = {}): Session =>
   ({ machine_id: machine, session_id: id, title: id, cwd: `/w/${id}`, status: "idle", state: "idle", updated_at: new Date(updated * 1000).toISOString(), ...fields }) as Session;
@@ -25,43 +26,75 @@ const machines = [
   { id: "studio", name: "Mac Studio" },
   { id: "nas", name: "NAS" },
 ];
+const at = (id: string) => all.find((s) => s.session_id === id)!;
+const byLatest = (a: Session, b: Session) => (b.updated_at ?? "").localeCompare(a.updated_at ?? "");
 
-const sections = (recents: string[] = [], query = "") =>
-  forwardSections({ all, from: "macbook/here", recents, main: "server/main", machines, query, online: (mid) => mid !== "nas", conversationTitle: (s) => s.title });
-const ids = (s: ReturnType<typeof sections>) => s.flatMap((x) => x.sessions).map((x) => x.session_id);
+const blocks = (o: { agents?: SidebarGroupOrder[] | null; persona?: Parameters<typeof forwardBlocks>[0]["persona"]; query?: string; sessions?: Session[] } = {}) =>
+  forwardBlocks({
+    all: o.sessions ?? all,
+    from: "macbook/here",
+    main: "server/main",
+    persona: o.persona ?? { groups: [], rest: [] },
+    agents: o.agents ?? null,
+    machines,
+    rowOrder: byLatest,
+    query: o.query ?? "",
+    online: (mid) => mid !== "nas",
+    conversationTitle: (s) => s.title,
+  });
+const ids = (b: TargetBlock[], id?: TargetBlock["id"]) => b.filter((x) => !id || x.id === id).flatMap((x) => x.groups.flatMap((g) => g.sessions)).map((x) => x.session_id);
+const titles = (b: TargetBlock[], id: TargetBlock["id"]) => b.find((x) => x.id === id)?.groups.map((g) => g.title);
 
 describe("Forward to's lists", () => {
-  it("are each computer's live Agents, latest first", () => {
-    const s = sections();
-    expect(s.map((x) => x.title)).toEqual(["MacBook Pro", "Mac Studio"]);
-    // not this chat, not an ended Agent, not an offline computer's, no Persona conversation (Persona has its row),
-    // nothing archived or read-only
-    expect(ids(s)).toEqual(["tests", "photos"]);
+  it("are the sidebar's Persona groups and its Agents' as drawn, under the same headings", () => {
+    const b = blocks({
+      persona: { groups: [{ id: "recent", title: "Recent", sessions: [at("notes")] }], rest: [] },
+      agents: [{ title: "Pinned", keys: ["studio/photos"] }, { title: "MacBook Pro", keys: ["macbook/tests"] }],
+    });
+    expect(b.map((x) => x.id)).toEqual(["persona", "agents"]);
+    expect(ids(b)).toEqual(["notes", "photos", "tests"]);
+    expect(titles(b, "agents")).toEqual(["Pinned", "MacBook Pro"]);
   });
 
-  it("start with the recent targets, each listed once", () => {
-    const r = sections(["studio/photos", "server/health", "macbook/here", "gone/x", "server/main", "server/notes"]);
-    expect(r[0]).toMatchObject({ kind: "recent" });
-    expect(r[0].sessions.map((x) => x.session_id)).toEqual(["photos", "notes"]);
-    expect(ids(r.slice(1))).toEqual(["tests"]);
+  it("leave out this chat, the main chat, Health, archived, read-only and an ended or offline computer's Agent, and a group left empty", () => {
+    const b = blocks({
+      persona: { groups: [{ id: "recent", title: "", sessions: [at("main"), at("health"), at("notes")] }], rest: [] },
+      agents: [{ title: "All", keys: ["macbook/here", "studio/ended", "nas/away", "macbook/archived", "macbook/readonly", "studio/photos"] }, { title: "Empty", keys: ["macbook/here"] }],
+    });
+    expect(ids(b)).toEqual(["notes", "photos", "tests"]);
+    expect(titles(b, "agents")).toEqual(["All", "MacBook Pro"]);
   });
 
-  it("show at most five recent targets", () => {
-    const many = Array.from({ length: 8 }, (_, i) => session("macbook", `r${i}`, 1000 + i));
-    const r = forwardSections({ all: many, from: "x/y", recents: many.map((s) => `macbook/${s.session_id}`), machines, query: "", online: () => true, conversationTitle: (s) => s.title });
-    expect(r[0].sessions).toHaveLength(5);
+  it("list a chat once, where the sidebar has it first, and a chat the page holds twice once", () => {
+    const b = blocks({ sessions: [...all, all[1]], agents: [{ title: "Pinned", keys: ["macbook/tests"] }, { title: "MacBook Pro", keys: ["macbook/tests", "studio/photos"] }] });
+    expect(ids(b, "agents")).toEqual(["tests", "photos"]);
+    expect(titles(b, "agents")).toEqual(["Pinned", "MacBook Pro"]);
   });
 
-  it("search also finds ended Agents and Persona's other conversations, never Health, the main chat or an offline computer's", () => {
-    expect(ids(sections([], "mac studio"))).toEqual(["ended", "photos"]);
-    expect(ids(sections([], "notes"))).toEqual(["notes"]);
-    expect(ids(sections([], "codex weather"))).toEqual(["tests"]);
-    for (const q of ["health", "main", "away", "here", "archived"]) expect(sections([], q)).toEqual([]);
+  it("put the Agents the sidebar does not draw after its own, by computer, in its row order; all of them when it drew none", () => {
+    const more = [...all, session("studio", "later", 250, { status: "working", state: "working" })];
+    const drawn = blocks({ sessions: more, agents: [{ title: "Pinned", keys: ["studio/photos"] }] });
+    expect(titles(drawn, "agents")).toEqual(["Pinned", "MacBook Pro", "Mac Studio"]);
+    expect(ids(drawn, "agents")).toEqual(["photos", "tests", "later"]);
+    const none = blocks({ sessions: more });
+    expect(titles(none, "agents")).toEqual(["MacBook Pro", "Mac Studio"]);
+    expect(ids(none, "agents")).toEqual(["tests", "later", "photos"]);
   });
 
-  it("list a chat the page holds twice once", () => {
-    const twice = forwardSections({ all: [...all, all[1]], from: "macbook/here", recents: [], machines, query: "", online: () => true, conversationTitle: (s) => s.title });
-    expect(ids(twice).filter((x) => x === "tests")).toHaveLength(1);
+  it("end with Persona's chats the sidebar does not show, in its order, then any other the page holds, the latest first", () => {
+    const extra = [session("server", "older", 10, { assistant: true }), session("server", "newer", 20, { assistant: true })];
+    const b = blocks({ sessions: [...all, ...extra], persona: { groups: [], rest: [extra[0]] } });
+    expect(b.map((x) => x.id)).toEqual(["agents", "more"]);
+    expect(ids(b, "more")).toEqual(["older", "notes", "newer"]);
+  });
+
+  it("only leave out what does not match when searching, and find ended Agents in their place", () => {
+    const order = [{ title: "Mac Studio", keys: ["studio/ended", "studio/photos"] }];
+    expect(ids(blocks({ agents: order }))).toEqual(["photos", "tests", "notes"]);
+    expect(ids(blocks({ agents: order, query: "mac studio" }))).toEqual(["ended", "photos"]);
+    expect(ids(blocks({ query: "notes" }))).toEqual(["notes"]);
+    expect(ids(blocks({ query: "codex weather" }))).toEqual(["tests"]);
+    for (const q of ["health", "main", "away", "here", "archived"]) expect(blocks({ query: q })).toEqual([]);
   });
 
   it("describe a row by who answers and its project, and its computer where rows mix them", () => {
@@ -86,53 +119,13 @@ class MemoryStorage {
   removeItem(k: string) { this.m.delete(k); }
 }
 
-describe("the recent targets", () => {
-  it("are kept latest first, ids only, at most eight, and forgotten on sign-out", () => {
+describe("the recent targets an older page kept", () => {
+  it("are forgotten on sign-out, even when storage is blocked", () => {
     const store = new MemoryStorage() as unknown as Storage;
-    rememberForward(sessionTarget("m", "a"), store);
-    rememberForward(PERSONA_TARGET, store);
-    rememberForward(sessionTarget("m", "b"), store);
-    rememberForward(sessionTarget("m", "a"), store);
-    expect(forwardTargets(store)).toEqual(["session:m/a", "session:m/b", "persona"]);
-    expect(forwardSessions(store)).toEqual(["m/a", "m/b"]);
-    for (let i = 0; i < 20; i++) rememberForward(sessionTarget("m", `s${i}`), store);
-    expect(forwardTargets(store)).toHaveLength(FORWARD_MEMORY_LIMIT);
+    store.setItem("forward.recentTargets", JSON.stringify(["persona", "session:m/a"]));
     forgetForwards(store);
-    expect(forwardTargets(store)).toEqual([]);
-  });
-
-  it("skip what does not read", () => {
-    const store = new MemoryStorage() as unknown as Storage;
-    store.setItem("forward.recentTargets", JSON.stringify(["persona", 3, "new", "session:", "session:m/a"]));
-    expect(forwardTargets(store)).toEqual(["persona", "session:m/a"]);
-    store.setItem("forward.recentTargets", "{not json");
-    expect(forwardTargets(store)).toEqual([]);
-  });
-
-  it("does not throw when storage operations or localStorage access are blocked", () => {
-    const blocked = {
-      getItem() { throw new DOMException("blocked", "SecurityError"); },
-      setItem() { throw new DOMException("blocked", "SecurityError"); },
-      removeItem() { throw new DOMException("blocked", "SecurityError"); },
-    } as unknown as Storage;
-    expect(forwardTargets(blocked)).toEqual([]);
-    expect(forwardSessions(blocked)).toEqual([]);
-    expect(() => rememberForward(PERSONA_TARGET, blocked)).not.toThrow();
+    expect(store.getItem("forward.recentTargets")).toBeNull();
+    const blocked = { removeItem() { throw new DOMException("blocked", "SecurityError"); } } as unknown as Storage;
     expect(() => forgetForwards(blocked)).not.toThrow();
-
-    const prevDesc = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-    Object.defineProperty(globalThis, "localStorage", {
-      configurable: true,
-      get() { throw new DOMException("Storage disabled", "SecurityError"); },
-    });
-    try {
-      expect(forwardTargets()).toEqual([]);
-      expect(forwardSessions()).toEqual([]);
-      expect(() => rememberForward(PERSONA_TARGET)).not.toThrow();
-      expect(() => forgetForwards()).not.toThrow();
-    } finally {
-      if (prevDesc) Object.defineProperty(globalThis, "localStorage", prevDesc);
-      else delete (globalThis as Record<string, unknown>).localStorage;
-    }
   });
 });

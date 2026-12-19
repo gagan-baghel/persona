@@ -1,4 +1,4 @@
-// The assistant's html component on the web (docs/assistant/assistant-views.md "Free-form HTML" and "Security boundaries every client must verify").
+// The assistant's html component on the web (docs/assistant/assistant-views.md "Free-form HTML" and "Security boundaries each platform must verify").
 //
 // A plain `iframe sandbox="allow-scripts"` with a CSP is not a network-denying sandbox (the frame's own navigation,
 // meta refresh and the like are not all stopped by default-src), and a ready timeout cannot stop an endless loop on

@@ -482,6 +482,8 @@ internal fun activeRoute(resources: Resources, routes: ConnectionEndpointsState,
     return when {
         url != null -> ActiveRoute(url, kind?.let { routeKind(it, resources) })
         connection == ConnectionState.Connecting || connection == ConnectionState.Updating -> ActiveRoute(null, resources.getString(R.string.settings_endpoint_choosing))
+        connection == ConnectionState.AppTooOld -> ActiveRoute(null, resources.getString(R.string.settings_connection_app_too_old))
+        connection == ConnectionState.HubTooOld -> ActiveRoute(null, resources.getString(R.string.settings_connection_hub_too_old))
         else -> ActiveRoute(null, resources.getString(R.string.settings_endpoint_not_connected))
     }
 }

@@ -10,7 +10,7 @@ vi.hoisted(() => {
   g.matchMedia = (q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
 });
 import { getState } from "../lib/store";
-import { AgentsList } from "./Sidebar";
+import { AgentsList } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

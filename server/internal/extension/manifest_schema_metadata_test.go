@@ -62,8 +62,16 @@ func TestManifestSchemaAgreesOnMetadata(t *testing.T) {
 			m["engines"] = map[string]any{"extension_protocol": 1}
 			m["runtime"] = map[string]any{"command": "bin/example-agree"}
 			m["permissions"] = map[string]any{"hub": []any{v}}
-		}, append(slices.Clone(HubScopes), ScopeCallPrefix+"example-other"),
-			[]string{"agents", "agents.everything", " kb.read", "KB.read", ScopeCallPrefix, ScopeCallPrefix + "Example"}},
+			if v == ScopeSpeechProvide {
+				m["runtime"].(map[string]any)["http"] = true
+				m["permissions"].(map[string]any)["network"] = []string{"speech.example.com"}
+				m["contributes"] = map[string]any{"speech": []any{map[string]any{"id": "read"}}}
+				m["secrets"] = []any{map[string]any{"name": "key", "title": "Key"}}
+				m["configuration"] = map[string]any{"type": "object", "properties": map[string]any{}, "x-speech-provider": map[string]any{"credential": "key"}}
+			}
+		}, append(slices.Clone(HubScopes), ScopeCallPrefix+"example-other", ScopeDeviceRelayPrefix+"example-channel", ScopeDeviceRelayPrefix+"example_ch"),
+			[]string{"agents", "agents.everything", " kb.read", "KB.read", ScopeCallPrefix, ScopeCallPrefix + "Example",
+				ScopeDeviceRelayPrefix, ScopeDeviceRelayPrefix + "Example", ScopeDeviceRelayPrefix + "-bad", ScopeDeviceRelayPrefix + "bad.ch"}},
 		{"contributes.skills[].title", func(m map[string]any, v string) {
 			m["contributes"] = map[string]any{"skills": []any{map[string]any{"id": "search", "title": v, "dir": "skills/search"}}}
 		}, []string{"", "Search code", strings.Repeat("好", 40)}, []string{strings.Repeat("好", 41)}},

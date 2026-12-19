@@ -44,7 +44,7 @@ func TestNotifyUserSaysWhetherADeviceGotItOverTheBus(t *testing.T) {
 	do := func(path string) (int, []byte) {
 		t.Helper()
 		req, _ := http.NewRequest(http.MethodGet, srv.URL+path, nil)
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -76,7 +76,7 @@ func TestNotifyUserSaysWhetherADeviceGotItOverTheBus(t *testing.T) {
 	}
 	notify := func(title string) string {
 		t.Helper()
-		raw, _ := json.Marshal(map[string]string{"title": title, "body": "The report is ready."})
+		raw, _ := json.Marshal(map[string]string{"title": title, "body": "The report is ready.", "push_level": "P0"})
 		params, _ := json.Marshal(map[string]any{"name": "notify_user", "args": json.RawMessage(raw), "session_id": "main-1", "assistant": true})
 		res, err := nodeAsks(ctx, n.m, "mcp.call", params)
 		if err != nil {

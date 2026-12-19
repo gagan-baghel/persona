@@ -90,6 +90,8 @@ describe("mentions-repositories", () => {
 
     expect(repositoryProviderLabel({ provider: "ext:corp/code" })).toBe("");
     expect(repositoryProviderLabel({ provider: "ext:corp/code", provider_name: "Corp Code" })).toBe("Corp Code");
+    expect(repositoryProviderLabel({ provider: "node:acme-code" })).toBe("");
+    expect(repositoryProviderLabel({ provider: "node:acme-code", provider_name: "Acme Code" })).toBe("Acme Code");
   });
 
   it("matches and ranks repositories across name, aliases, full path, canonical URL, purpose, and fuzzy subsequences", () => {

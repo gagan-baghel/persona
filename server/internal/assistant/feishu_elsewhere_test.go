@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -11,151 +13,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // Asking from any group (the lark module's elsewhere.go, todo_source.go, #6146): the owner's "@bot /ai …" in a group that is not
 // opted in opens a topic in the home topic group and a to-do bound to it, records where it came from, and when the to-do
 // is done or accepted tells that group once. All ids are placeholders.
-
-const (
-	sourceReportDelay = 10 * time.Minute
-
-	askSrc  = "oc_src"  // the group the request is made in (not opted in)
-	askHome = "oc_home" // the home topic group
-)
-
-// askEnv is a paired bot with a home topic group; the fake hub gives the messages the bot sends there an id and a topic.
-type askEnv struct {
-	*threadEnv
-	database    *db.DB
-	home        string                    // the status's home_chat ("" for none)
-	thread      string                    // the topic the home group gives a new message ("" for none)
-	readable    map[string]map[string]any // messages the bot can read back, by id
-	roots       int
-	reportDelay *int // nil emulates a Hub from before this setting
-	fullReply   bool
-	dmRoots     int // new messages the bot sent into the owner's private chat
-	clock       *fakeClock
-}
-
-func newAskEnv(t *testing.T, database *db.DB) *askEnv {
-	t.Helper()
-	// Built as newThreadEnv does, with the clock in before anything can load the todos (a restart's sweep arms a timer).
-	f := newFakeHub().withMachine()
-	var s *Service
-	var st Store
-	if database != nil {
-		st = database
-		s = newServiceOn(t, f, st)
-	} else {
-		s = newStorelessService(t, f)
-	}
-	clock := newFakeClock()
-	clock.install(s)
-	te := &threadEnv{todoEnv: &todoEnv{t: t, s: s, f: f}, features: FeishuFeatures{Main: true, Agents: true, Cards: true}}
-	setSettings(t, s, func(v *Settings) { v.MachineID, v.Main = "server", "mask" })
-	for _, m := range []string{FeishuUnreact, FeishuUpdateCard, FeishuUserName} {
-		f.answerApp(AppFeishu, m, func(json.RawMessage) (any, error) { return map[string]any{}, nil })
-	}
-	f.answerApp(AppFeishu, FeishuReact, func(json.RawMessage) (any, error) { return map[string]any{"reaction_id": "r1"}, nil })
-	f.answerApp(AppFeishu, FeishuPost, func(json.RawMessage) (any, error) { return map[string]any{"message_id": "om_post"}, nil })
-	te.sessions("server", proto.Session{SessionID: "mask", Assistant: true}, proto.Session{SessionID: "c1x1x1", Assistant: true})
-	te.sessions("box", proto.Session{SessionID: "agent01", Title: "修发版"})
-	e := &askEnv{threadEnv: te, database: database, home: askHome, thread: "omt_home", readable: map[string]map[string]any{}, clock: clock}
-	e.s.setLarkTiming("topic_lookup_wait", time.Nanosecond)
-	e.f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
-		chats := []string{}
-		if e.home != "" {
-			chats = append(chats, e.home)
-		}
-		return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_owner", PairedAt: time.Unix(100, 0), Features: e.features, PublicURL: e.publicURL,
-			Chats: chats, HomeChat: e.home, SourceReportDelayMinutes: e.reportDelay, SourceReportFullReply: e.fullReply}, nil
-	})
-	e.f.answerApp(AppFeishu, FeishuText, func(p json.RawMessage) (any, error) {
-		var m map[string]any
-		_ = json.Unmarshal(p, &m)
-		if m["chat_id"] == askHome && m["reply_to"] == nil { // a new message in the home group: it opens a topic
-			e.roots++
-			return map[string]any{"message_id": fmt.Sprintf("om_root%d", e.roots)}, nil
-		}
-		if m["chat_id"] == nil && m["reply_to"] == nil { // a new message in the owner's private chat
-			e.dmRoots++
-			return map[string]any{"message_id": fmt.Sprintf("om_dm%d", e.dmRoots)}, nil
-		}
-		return map[string]any{}, nil
-	})
-	e.f.answerApp(AppFeishu, FeishuMessages, func(p json.RawMessage) (any, error) {
-		var m struct {
-			MessageID string `json:"message_id"`
-		}
-		_ = json.Unmarshal(p, &m)
-		if n, ok := strings.CutPrefix(m.MessageID, "om_root"); ok && e.thread != "" {
-			thread := e.thread // the first topic is e.thread, the next ones have ids of their own
-			if n != "1" {
-				thread += "_" + n
-			}
-			return map[string]any{"items": []map[string]any{{"message_id": m.MessageID, "chat_id": askHome, "thread_id": thread, "msg_type": "text"}}}, nil
-		}
-		if it, ok := e.readable[m.MessageID]; ok {
-			return map[string]any{"items": []map[string]any{it}}, nil
-		}
-		return map[string]any{"items": []any{}}, nil
-	})
-	return e
-}
-
-// readableText makes message id one the bot reads back as a text message.
-func (e *askEnv) readableText(id, text string) {
-	c, _ := json.Marshal(map[string]string{"text": text})
-	e.readable[id] = map[string]any{"message_id": id, "chat_id": askSrc, "msg_type": "text", "body": map[string]any{"content": string(c)}}
-}
-
-// ownerAsk is the owner's message in the group that is not opted in: "@bot <text>".
-func ownerAsk(id, text string) botcard.MessageEvent {
-	var ev botcard.MessageEvent
-	ev.Message.MessageID, ev.Message.ChatID, ev.Message.ChatType, ev.Message.MessageType = id, askSrc, "group", "text"
-	c, _ := json.Marshal(map[string]string{"text": "@_user_1 " + text})
-	ev.Message.Content = string(c)
-	ev.Message.Mentions = []botcard.Mention{{Key: "@_user_1", Name: "Persona", ID: botcard.UserID{OpenID: "ou_bot"}}}
-	ev.Sender.SenderType, ev.Sender.SenderID.OpenID = "user", "ou_owner"
-	return ev
-}
-
-// ask hands ev to the assistant the way the hub does for such a message (FeishuFromElsewhere).
-func (e *askEnv) ask(ev botcard.MessageEvent) {
-	e.t.Helper()
-	feishuHand(e.t, e.s, e.f, ev, assistantwire.FeishuFromElsewhere)
-	e.s.todos.titling.Wait()
-}
-
-// textsTo are the texts the bot wrote into chat (feishu.text with that chat_id).
-func textsTo(f *fakeHub, chat string) []map[string]any {
-	var out []map[string]any
-	for _, p := range f.appParams(AppFeishu, FeishuText) {
-		if p["chat_id"] == chat {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-// textsToDM are the texts the bot wrote into the owner's private chat (feishu.text with no chat_id).
-func textsToDM(f *fakeHub) []map[string]any {
-	var out []map[string]any
-	for _, p := range f.appParams(AppFeishu, FeishuText) {
-		if p["chat_id"] == nil {
-			out = append(out, p)
-		}
-	}
-	return out
-}
 
 // reactions are the message ids the bot put an emoji on.
 func reactions(f *fakeHub) []string {
@@ -164,15 +31,6 @@ func reactions(f *fakeHub) []string {
 		out = append(out, fmt.Sprint(p["message_id"]))
 	}
 	return out
-}
-
-// forStores runs body in memory and, when there is a test database, on it.
-func forStores(t *testing.T, body func(t *testing.T, e *askEnv, database *db.DB)) {
-	t.Run("memory", func(t *testing.T) { body(t, newAskEnv(t, nil), nil) })
-	t.Run("store", func(t *testing.T) {
-		database := todoTestDB(t)
-		body(t, newAskEnv(t, database), database)
-	})
 }
 
 // 1. "@bot /ai <what>" from the owner opens a topic in the home group and a to-do bound to it, the way a topic the owner
@@ -245,7 +103,7 @@ func TestElsewhereOpensATopicAndATodo(t *testing.T) {
 			t.Fatalf("runs %+v", runs)
 		}
 		// The original message is marked taken; the group it is in is told nothing.
-		if !contains(reactions(e.f), "om_ask1") {
+		if !slices.Contains(reactions(e.f), "om_ask1") {
 			t.Fatalf("no emoji on the original message: %v", reactions(e.f))
 		}
 		if got := textsTo(e.f, askSrc); len(got) != 0 {
@@ -259,15 +117,6 @@ func TestElsewhereOpensATopicAndATodo(t *testing.T) {
 			t.Fatal("the topic's first message is not known as the one to reply under")
 		}
 	})
-}
-
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 // The same, through the hub's call (feishu.message with the marker): handled in order with the others, once per message.
@@ -474,7 +323,7 @@ func TestElsewhereWithNoHomeGroupIsTakenInThePrivateChat(t *testing.T) {
 			t.Fatalf("runs %+v", runs)
 		}
 		// The original message is marked taken, and so is the first message by the run.
-		if got := reactions(e.f); !contains(got, "om_nh1") || !contains(got, "om_dm1") {
+		if got := reactions(e.f); !slices.Contains(got, "om_nh1") || !slices.Contains(got, "om_dm1") {
 			t.Fatalf("reactions %v", got)
 		}
 	})
@@ -595,54 +444,6 @@ func TestElsewhereFailuresAreAnsweredWhereAskedAndLeaveNothing(t *testing.T) {
 }
 
 // ---- reporting back ----
-
-// outcome writes the outcome note the way a finished task's is written (todo_outcome.go).
-func (e *askEnv) outcome(todoID, text string) {
-	e.t.Helper()
-	if e.database == nil {
-		return
-	}
-	row := db.TodoDecisionRow{ID: "dec_o_" + todoID, TodoID: todoID, Question: "结果", Choice: text, Source: db.DecisionOutcome,
-		SourceMessage: "outcome:" + todoID + ":x#o", CreatedAt: decisionNow()}
-	if _, err := e.s.insertDecision(context.Background(), e.database, row); err != nil {
-		e.t.Fatal(err)
-	}
-}
-
-// reportsTo are the texts the bot wrote under message in chat (the reports back).
-func reportsTo(f *fakeHub, chat, message string) []map[string]any {
-	var out []map[string]any
-	for _, p := range textsTo(f, chat) {
-		if p["reply_to"] == message {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-// notice is the line the topic is shown before a report goes out (source_report_notice): the text and the minutes.
-func (e *askEnv) notice(text string) string {
-	return e.said("source_report_notice", i18n.Args{"minutes": int(sourceReportDelay / time.Minute), "text": text})
-}
-
-// notices are the notice lines written into the home group's topic.
-func (e *askEnv) notices() []string {
-	var out []string
-	for _, p := range textsTo(e.f, askHome) {
-		if txt, _ := p["text"].(string); p["in_thread"] == true && strings.HasPrefix(txt, e.notice("")[:len(e.notice(""))-len("（发 /noreply 取消）")-1]) {
-			out = append(out, txt)
-		}
-	}
-	return out
-}
-
-// closeDone marks the todo done the way the user does, and waits for what that sets going (its outcome recording).
-// Nothing else finishes a task meanwhile, as a WaitGroup's Add from zero must not race its Wait.
-func (e *askEnv) closeDone(id string) {
-	e.t.Helper()
-	e.must("PATCH", "/api/v1/todos/"+id, `{"done":true}`)
-	e.s.tasks.outcomeRuns.Wait()
-}
 
 // 4. A to-do that is done shows its topic what will be told and when, as soon as its outcome is recorded, and tells the
 // original message once, as one short line, when the time has come; a second closing says nothing more.
@@ -1040,13 +841,6 @@ func TestNoReplyOnATodoWithNoSource(t *testing.T) {
 			t.Errorf("noReplyCommand(%q) = %v, want %v", c.text, got, c.want)
 		}
 	}
-}
-
-// topicEventIn is a reply in the topic of chat.
-func topicEventIn(id, chat, thread, text string) botcard.MessageEvent {
-	ev := topicEvent(id, text)
-	ev.Message.ChatID, ev.Message.ThreadID = chat, thread
-	return ev
 }
 
 // The plan is kept with the todo: a restart in the window keeps the time (not shortened, not forgotten), shows no second
@@ -1449,7 +1243,7 @@ func TestElsewhereRichTextCommand(t *testing.T) {
 	if todo := onlyTodo(e.s); todo.Title != "修登录崩溃" || todo.Source == nil || todo.Source.MessageID != "om_post1" {
 		t.Fatalf("todo %+v", todo)
 	}
-	if !contains(reactions(e.f), "om_post1") {
+	if !slices.Contains(reactions(e.f), "om_post1") {
 		t.Fatalf("no emoji on the original message: %v", reactions(e.f))
 	}
 }
@@ -1639,18 +1433,6 @@ func TestSourceReportClaimFollowsThePlanInTheStore(t *testing.T) {
 
 // ---- no home topic group: the report back and "don't report back" go through the private chat ----
 
-// dmNotices are the notice lines written into the private chat as plain replies under message (the only line the bot writes
-// there that tells how to stop a report is the notice).
-func (e *askEnv) dmNotices(under string) []string {
-	var out []string
-	for _, p := range textsToDM(e.f) {
-		if txt, _ := p["text"].(string); p["reply_to"] == under && p["in_thread"] == nil && strings.Contains(txt, "/noreply") {
-			out = append(out, txt)
-		}
-	}
-	return out
-}
-
 // 6. The safety valve is not lost without a topic: the closed to-do shows the owner, in the private chat and under the
 // first message, what will be told and when (the text the store keeps), and tells the original message once when the
 // time has come, as it does for a to-do with a topic.
@@ -1699,18 +1481,6 @@ func TestNoHomeReportIsShownInThePrivateChatThenTold(t *testing.T) {
 			t.Fatalf("told %d times", len(got))
 		}
 	})
-}
-
-// dmReply is the owner's message in the private chat, a reply: root is the message the chain started with, parent the one it
-// answers.
-func dmReply(id, text, root, parent string) botcard.MessageEvent {
-	var ev botcard.MessageEvent
-	ev.Message.MessageID, ev.Message.ChatType, ev.Message.MessageType = id, "p2p", "text"
-	ev.Message.RootID, ev.Message.ParentID = root, parent
-	c, _ := json.Marshal(map[string]string{"text": text})
-	ev.Message.Content = string(c)
-	ev.Sender.SenderType, ev.Sender.SenderID.OpenID = "user", "ou_owner"
-	return ev
 }
 
 // 7. "Don't report back" for a to-do with no topic: said in the private chat as a reply to the first message, to the notice

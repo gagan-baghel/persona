@@ -1,11 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { personaMcpServers } from '../lib/mcp.js'
 
 function configFile(t, content) {
-  const dir = mkdtempSync('/tmp/ppaseo-mcp-')
+  const dir = mkdtempSync(join(tmpdir(), 'ppaseo-mcp-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const path = join(dir, 'mcp.json')
   writeFileSync(path, typeof content === 'string' ? content : JSON.stringify(content))
@@ -58,4 +59,22 @@ test('nothing usable gives undefined and a logged reason', (t) => {
   assert.equal(personaMcpServers(configFile(t, {}), 's', log), undefined)
   assert.equal(logs.length, 5)
   assert.ok(logs.every((l) => l.startsWith('paseo: ') && l.includes('no Persona tools')), logs.join('\n'))
+})
+
+test('ignores array mcpServers and non-plain-object env fields', (t) => {
+  const logs = []
+  const arrayPath = configFile(t, { mcpServers: [{ command: 'personad', args: ['mcp'] }] })
+  assert.equal(personaMcpServers(arrayPath, 'paseo-arr', (m) => logs.push(m)), undefined)
+  assert.equal(logs.length, 1)
+
+  const badEnvPath = configFile(t, {
+    mcpServers: {
+      persona: { command: 'personad', env: 'NOT_AN_OBJECT' },
+      other: { command: 'tool', env: ['A', 'B'] },
+    },
+  })
+  assert.deepEqual(personaMcpServers(badEnvPath, 'paseo-env'), {
+    persona: { type: 'stdio', command: 'personad', env: { PERSONA_SESSION_ID: 'paseo-env' } },
+    other: { type: 'stdio', command: 'tool', env: { PERSONA_SESSION_ID: 'paseo-env' } },
+  })
 })

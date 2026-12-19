@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -20,13 +21,12 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// bodyManager is the assistant on a real bus connection, answering the forwarded requests: http.request as it
-// comes, http.request_streamed with the body read from the relay (bus.ReadBody, as the assistant's BusHub does)
-// unless turn says to turn it down with a code.
+// bodyManager records manager RPCs and reads negotiated body streams on a separate socket.
 type bodyManager struct {
 	mu        sync.Mutex
 	got       []assistantwire.HTTPRequest // as the route would see them: Body filled, BodyStream as it came
@@ -41,17 +41,14 @@ func (m *bodyManager) requests() ([]string, []assistantwire.HTTPRequest) {
 	return append([]string{}, m.how...), append([]assistantwire.HTTPRequest{}, m.got...)
 }
 
-// connectBodyManager connects m as the assistant to the hub at srv over client (nil: plain), naming the body
-// stream's capability in its hello when streams is set.
+// connectBodyManager uses the supplied HTTP client for both the bus and relay sockets.
 func connectBodyManager(t *testing.T, h *Hub, srv *httptest.Server, client *http.Client, streams bool, m *bodyManager) {
 	t.Helper()
 	token := busToken(t, h, assistantwire.AssistantID, "assistant")
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	ws, err := bus.Dial(ctx, srv.URL, token, client)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	t.Cleanup(func() { _ = ws.CloseNow() })
 	conn := bus.NewConn(ctx, ws)
 	peer := rpc.New("m", conn)
@@ -91,7 +88,7 @@ func connectBodyManager(t *testing.T, h *Hub, srv *httptest.Server, client *http
 		m.how, m.got = append(m.how, method), append(m.got, p)
 		m.mu.Unlock()
 		return assistantwire.HTTPResponse{Status: http.StatusOK, Header: map[string][]string{"Content-Type": {"application/json"}},
-			Body: []byte(`{"size":` + jsonInt(len(p.Body)) + `}`)}, nil
+			Body: []byte(`{"size":` + strconv.Itoa(len(p.Body)) + `}`)}, nil
 	}
 	go func() { _ = peer.Serve(ctx, conn) }()
 	hello := map[string]any{"id": assistantwire.AssistantID, "capabilities": []string{assistantwire.CapabilityConfigOwn}}
@@ -100,41 +97,25 @@ func connectBodyManager(t *testing.T, h *Hub, srv *httptest.Server, client *http
 	}
 	hctx, hcancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer hcancel()
-	if err := peer.Call(hctx, busHello, hello, nil); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, peer.Call(hctx, busHello, hello, nil))
 }
-
-func jsonInt(n int) string { b, _ := json.Marshal(n); return string(b) }
 
 // bodyHub is a hub without a database, its routes served, identities in memory.
 func bodyHub(t *testing.T) (*Hub, *httptest.Server) {
 	t.Helper()
 	h := newTestHub(t)
 	h.bus.idents = &memIdents{}
-	srv := httptest.NewServer(h.routes())
-	t.Cleanup(srv.Close)
-	t.Cleanup(func() {
-		for _, c := range h.stopBus() {
-			_ = c.ws.CloseNow()
-		}
-	})
-	return h, srv
+	return h, serveTestBusHub(t, h)
 }
 
 // putRecording is an app's upload of body on one of the assistant's routes, with the hub's own token.
 func putRecording(t *testing.T, h *Hub, srv *httptest.Server, id string, body []byte) (int, string) {
 	t.Helper()
 	r, err := http.NewRequest(http.MethodPut, srv.URL+"/api/v1/recordings/"+id+"?x=1", bytes.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-	r.Header.Set("Content-Type", "application/json")
+	requireNoError(t, err)
+	r.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 	res, err := srv.Client().Do(r)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	defer res.Body.Close()
 	out, _ := io.ReadAll(res.Body)
 	return res.StatusCode, string(out)
@@ -143,9 +124,7 @@ func putRecording(t *testing.T, h *Hub, srv *httptest.Server, id string, body []
 func bodyOf(t *testing.T, n int) []byte {
 	t.Helper()
 	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, resultError(rand.Read(b)))
 	return b
 }
 
@@ -156,9 +135,7 @@ func relaysLeft(h *Hub) int {
 	return len(h.relay.pending) + len(h.relay.owner) + len(h.relay.taken)
 }
 
-// A body of bodyStreamMin or more goes to a manager that takes body streams on a relay of its own, the request
-// without it on the bus; a smaller one, or any body to a manager that does not name the capability, goes inline as
-// before. Either way the route gets the same bytes and the app the manager's answer.
+// Exercise the streaming threshold on both generations of manager.
 func TestLargeBodyGoesOnAStreamOfItsOwn(t *testing.T) {
 	for _, streams := range []bool{true, false} {
 		h, srv := bodyHub(t)
@@ -166,7 +143,7 @@ func TestLargeBodyGoesOnAStreamOfItsOwn(t *testing.T) {
 		connectBodyManager(t, h, srv, nil, streams, m)
 		small, large := bodyOf(t, bodyStreamMin-1), bodyOf(t, bodyStreamMin)
 		for _, body := range [][]byte{small, large} {
-			if code, out := putRecording(t, h, srv, "r1", body); code != http.StatusOK || out != `{"size":`+jsonInt(len(body))+`}` {
+			if code, out := putRecording(t, h, srv, "r1", body); code != http.StatusOK || out != `{"size":`+strconv.Itoa(len(body))+`}` {
 				t.Fatalf("streams %v, %d bytes: %d %s", streams, len(body), code, out)
 			}
 		}
@@ -175,12 +152,8 @@ func TestLargeBodyGoesOnAStreamOfItsOwn(t *testing.T) {
 		if streams {
 			want[1] = assistantwire.MethodHTTPStreamed
 		}
-		if !reflect.DeepEqual(how, want) {
-			t.Fatalf("streams %v: the manager got %v, want %v", streams, how, want)
-		}
-		if !bytes.Equal(got[0].Body, small) || !bytes.Equal(got[1].Body, large) {
-			t.Fatalf("streams %v: the bodies differ", streams)
-		}
+		requireThat(t, reflect.DeepEqual(how, want), "streams %v: the manager got %v, want %v", streams, how, want)
+		requireThat(t, bytes.Equal(got[0].Body, small) && bytes.Equal(got[1].Body, large), "streams %v: the bodies differ", streams)
 		if streams && (got[1].BodyStream == nil || got[1].BodyStream.Size != int64(len(large))) {
 			t.Fatalf("the body stream as told: %+v", got[1].BodyStream)
 		}
@@ -188,15 +161,79 @@ func TestLargeBodyGoesOnAStreamOfItsOwn(t *testing.T) {
 	}
 }
 
-// A manager that turns the stream down before anything ran (a method it does not know, a body that did not arrive
-// whole) gets the request again inline, the same request but for the body's place: the app sees one answer.
+// Query authentication is consumed at the hub boundary. The manager receives every nonsecret parameter,
+// in its original encoding, but never the replayable device credential.
+func TestRelayOmitsQueryCredentials(t *testing.T) {
+	const token = "query-device-secret"
+	for _, tc := range []struct {
+		name    string
+		streams bool
+		size    int
+		unknown bool
+		turn    string
+		want    []string
+	}{
+		{name: "buffered", streams: true, size: 128, want: []string{assistantwire.MethodHTTP}},
+		{name: "buffered then streamed", streams: true, size: bodyStreamMin, unknown: true, want: []string{assistantwire.MethodHTTPStreamed}},
+		{name: "direct stream", streams: true, size: bodyStreamMin, want: []string{assistantwire.MethodHTTPStreamed}},
+		{name: "direct stream refused then buffered", streams: true, size: bodyStreamMin, turn: bus.CodeUnknownMethod,
+			want: []string{assistantwire.MethodHTTPStreamed + " turned down", assistantwire.MethodHTTP}},
+		{name: "legacy buffered large body", size: bodyStreamMin, want: []string{assistantwire.MethodHTTP}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, srv := bodyHub(t)
+			h.store = &tokenStore{memStore: *newMemStore(), rows: map[string]db.DeviceToken{
+				hashToken(token): {ID: "credential-id", Name: "Query device", Role: roleFull},
+			}, rev: map[string]bool{}}
+			m := &bodyManager{turn: tc.turn}
+			connectBodyManager(t, h, srv, nil, tc.streams, m)
+			payload := bodyOf(t, tc.size)
+			query := "keep=one&token=" + url.QueryEscape(token) + "&keep=two&%74oken=" + url.QueryEscape(token) +
+				"&empty=&escaped=a%2Fb&tokenized=keep"
+			req, err := http.NewRequest(http.MethodPut, srv.URL+"/api/v1/recordings/query-credential?"+query, bytes.NewReader(payload))
+			requireNoError(t, err)
+			req.Header = http.Header{"X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
+			if tc.unknown {
+				req.Body, req.ContentLength, req.GetBody = io.NopCloser(bytes.NewReader(payload)), -1, nil
+			}
+			res, err := srv.Client().Do(req)
+			if err != nil {
+				t.Fatal("query-authenticated relay request failed")
+			}
+			_, _ = io.Copy(io.Discard, res.Body)
+			_ = res.Body.Close()
+			requireEqual(t, res.StatusCode, http.StatusOK, "relay status")
+			how, got := m.requests()
+			requireThat(t, reflect.DeepEqual(how, tc.want), "relay methods = %v, want %v", how, tc.want)
+			for _, relayed := range got {
+				parsed, parseErr := url.ParseQuery(relayed.Query)
+				requireNoError(t, parseErr)
+				if parsed.Has("token") || strings.Contains(relayed.Query, token) {
+					t.Fatal("manager received the query-authenticated device credential")
+				}
+				const wantQuery = "keep=one&keep=two&empty=&escaped=a%2Fb&tokenized=keep"
+				requireEqual(t, relayed.Query, wantQuery, "nonsecret query")
+				requireThat(t, len(relayed.Body) == len(payload) || relayed.BodyStream != nil && relayed.BodyStream.Size == int64(len(payload)),
+					"relayed body size does not match")
+				for header, want := range map[string]string{
+					assistantwire.RoleHeader: roleFull, assistantwire.DeviceNameHeader: "Query device", assistantwire.DeviceIDHeader: "credential-id",
+				} {
+					values := relayed.Header[header]
+					requireThat(t, len(values) == 1 && values[0] == want, "authenticated caller metadata %s was not preserved", header)
+				}
+			}
+		})
+	}
+}
+
+// Only a refusal before execution may replay the original request inline.
 func TestTurnedDownStreamGoesInline(t *testing.T) {
 	for _, code := range []string{bus.CodeUnknownMethod, assistantwire.CodeBodyIncomplete} {
 		h, srv := bodyHub(t)
 		m := &bodyManager{turn: code}
 		connectBodyManager(t, h, srv, nil, true, m)
 		body := bodyOf(t, bodyStreamMin+5)
-		if status, out := putRecording(t, h, srv, "r%2F2", body); status != http.StatusOK || out != `{"size":`+jsonInt(len(body))+`}` {
+		if status, out := putRecording(t, h, srv, "r%2F2", body); status != http.StatusOK || out != `{"size":`+strconv.Itoa(len(body))+`}` {
 			t.Fatalf("%s: %d %s", code, status, out)
 		}
 		how, got := m.requests()
@@ -209,9 +246,7 @@ func TestTurnedDownStreamGoesInline(t *testing.T) {
 				streamed.BodyStream, len(inline.Body), inline.BodyStream)
 		}
 		streamed.Body, streamed.BodyStream, inline.Body = nil, nil, nil
-		if !reflect.DeepEqual(streamed, inline) {
-			t.Fatalf("%s: the request differs but for its body:\nstreamed %+v\ninline   %+v", code, streamed, inline)
-		}
+		requireThat(t, reflect.DeepEqual(streamed, inline), "%s: the request differs but for its body:\nstreamed %+v\ninline   %+v", code, streamed, inline)
 		if streamed.Path != "/api/v1/recordings/r%2F2" || streamed.Query != "x=1" {
 			t.Fatalf("%s: path %q query %q", code, streamed.Path, streamed.Query)
 		}
@@ -230,9 +265,7 @@ func TestStreamedRequestDoesNotRetryOtherErrors(t *testing.T) {
 	var res assistantwire.HTTPResponse
 	err := h.callHTTP(ctx, assistantwire.AssistantID, req, &res)
 	var coded *rpc.Error
-	if !errors.As(err, &coded) || coded.Code != bus.CodeInvalidParams {
-		t.Fatalf("callHTTP = %v, want the manager's invalid_params error", err)
-	}
+	requireThat(t, errors.As(err, &coded) && coded.Code == bus.CodeInvalidParams, "callHTTP = %v, want the manager's invalid_params error", err)
 	how, _ := m.requests()
 	if want := []string{assistantwire.MethodHTTPStreamed + " turned down"}; !reflect.DeepEqual(how, want) {
 		t.Fatalf("the manager got %v, want %v", how, want)
@@ -288,9 +321,7 @@ func slowClient(rate int) *http.Client {
 	}}}
 }
 
-// The regression of #6574: while a large body goes to a manager behind a slow link, another call to it is not held
-// up behind the body. Inline (a manager without the capability, as before), the small call waits for the whole
-// body's line; on a stream of its own it answers at once.
+// A slow upload must leave the shared control bus responsive (#6574).
 func TestLargeBodyDoesNotHoldUpTheBus(t *testing.T) {
 	const rate = 1 << 20 // bytes a second the manager reads
 	body := bodyOf(t, 2<<20)
@@ -317,7 +348,7 @@ func TestLargeBodyDoesNotHoldUpTheBus(t *testing.T) {
 		done := make(chan string, 1)
 		go func() {
 			code, out := putRecording(t, h, srv, "big", body)
-			done <- jsonInt(code) + " " + out
+			done <- strconv.Itoa(code) + " " + out
 		}()
 		select {
 		case <-started:
@@ -332,15 +363,11 @@ func TestLargeBodyDoesNotHoldUpTheBus(t *testing.T) {
 		t.Logf("streams %v: the small call took %v", streams, took)
 		select {
 		case got := <-done:
-			if got != `200 {"size":`+jsonInt(len(body))+`}` {
-				t.Fatalf("streams %v: the large call: %s", streams, got)
-			}
+			requireThat(t, got == `200 {"size":`+strconv.Itoa(len(body))+`}`, "streams %v: the large call: %s", streams, got)
 		case <-time.After(20 * time.Second):
 			t.Fatalf("streams %v: the large call did not end", streams)
 		}
-		if h.busConnOf(assistantwire.AssistantID) == nil {
-			t.Fatalf("streams %v: the bus dropped", streams)
-		}
+		requireThat(t, h.busConnOf(assistantwire.AssistantID) != nil, "streams %v: the bus dropped", streams)
 		return took
 	}
 	if took := smallWait(true); took > 700*time.Millisecond {
@@ -352,16 +379,13 @@ func TestLargeBodyDoesNotHoldUpTheBus(t *testing.T) {
 	}
 }
 
-// The assistant names the capability, and a large upload to one of its routes reaches the route: it answers it as
-// it answers a small one.
+// Verify the production assistant's capability and streamed HTTP handler together.
 func TestAssistantTakesBodyStreams(t *testing.T) {
 	h, srv := bodyHub(t)
 	logs := &syncBuffer{}
 	h.logger = log.New(logs, "", 0)
 	connectAssistant(t, h)
-	if !h.managerCan(assistantwire.AssistantID, assistantwire.CapabilityHTTPBodyStream) {
-		t.Fatal("the assistant's hello does not name the body stream")
-	}
+	requireThat(t, h.managerCan(assistantwire.AssistantID, assistantwire.CapabilityHTTPBodyStream), "the assistant's hello does not name the body stream")
 	code, small := putRecording(t, h, srv, "r1", []byte(`{}`))
 	large := append([]byte(`{"pad":"`), bytes.Repeat([]byte("a"), bodyStreamMin)...)
 	large = append(large, `"}`...)

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_request_sender_elsewhere">許可する前にこの会話を開いて送信者を選択してください。</string>
+    <string name="agents_request_voice_lint_elsewhere">許可する前にこの会話を開いて注意点を確認してください。</string>
+    <string name="agents_request_error_sender_invalid">選択した送信者は利用できません。会話を開いて別の送信者を選んでください。</string>
+    <string name="agents_request_error_edited_text_invalid">編集した本文は受け付けられませんでした。内容を確認して再度許可してください。</string>
+    <string name="agents_request_error_voice_lint_ack_required">送信する前にこの会話で注意点を確認してチェックするか、本文を編集してください。</string>
+    <string name="agents_request_error_approved_text_mismatch">承認内容が最新の下書きと一致しなかったため送信しませんでした。確認してやり直してください。</string>
+    <string name="agents_request_error_invalid_edit_reason">選択した理由はこの操作では使えません。</string>
+</resources>

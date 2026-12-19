@@ -13,11 +13,15 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/askround"
+	"github.com/nwverse/persona/server/internal/assistant/ownerwait"
+	"github.com/nwverse/persona/server/internal/assistant/todo/visual"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // A todo's decision record (#1618, docs/assistant/todos.md "Decision records"): the calls the user made on it, written by hand in the
@@ -30,7 +34,7 @@ var errNoDecisionStore = errors.New("decisions need the hub's database")
 
 func (s *Service) todoDecisionRoutes() {
 	// GET /api/v1/todos/{id}/decisions[?all=1]: the decisions in effect, oldest first; all=1 adds the superseded ones.
-	s.handle("GET /api/v1/todos/{id}/decisions", func(w http.ResponseWriter, r *http.Request) {
+	s.handleTodoAndTask("GET /api/v1/todos/{id}/decisions", assistantwire.RouteTaskListDecisions, func(w http.ResponseWriter, r *http.Request) {
 		st, id, ok := s.decisionTodo(w, r)
 		if !ok {
 			return
@@ -71,7 +75,7 @@ func (s *Service) todoDecisionRoutes() {
 	// such as a scheduler's acceptance evidence, never the user's decisions and never superseding one. ref (an
 	// extension's, at most decisionRefMax runes, no '#') makes the write idempotent: the same ref and question is
 	// written once, and a replay answers inserted false.
-	s.handle("POST /api/v1/todos/{id}/decisions", func(w http.ResponseWriter, r *http.Request) {
+	s.handleTodoAndTask("POST /api/v1/todos/{id}/decisions", assistantwire.RouteTaskRecordDecision, func(w http.ResponseWriter, r *http.Request) {
 		if !todoWriter(r) {
 			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot modify todos"))
 			return
@@ -103,8 +107,8 @@ func (s *Service) todoDecisionRoutes() {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}
-		if ownerFindingDropRequest(r) && row.Source == db.DecisionManual && row.SourceMachine == "" &&
-			strings.HasPrefix(row.Question, findingDropQuestionPrefix) && row.Choice == "Drop" {
+		if _, findingDrop := findingDropID(row.Question); findingDrop && ownerFindingDropRequest(r) &&
+			row.Source == db.DecisionManual && row.SourceMachine == "" && row.Choice == "Drop" {
 			// A model can relay an answer and write a manual decision, but this
 			// provenance is minted only for a direct owner-app decision.
 			row.SourceMessage = findingOwnerDecisionPrefix + row.ID
@@ -113,19 +117,16 @@ func (s *Service) todoDecisionRoutes() {
 			apierr.Write(w, http.StatusBadRequest, errors.New("question and choice cannot be empty"))
 			return
 		}
-		inserted, err := s.insertDecision(r.Context(), st, row)
+		inserted, err := s.saveTodoDecision(r.Context(), st, row)
 		if err != nil {
 			decisionErr(w, err)
 			return
-		}
-		if inserted {
-			s.decisionsChanged(r.Context(), id, row.CreatedAt)
 		}
 		apierr.WriteJSON(w, map[string]any{"decision": row, "inserted": inserted})
 	})
 
 	// PATCH /api/v1/todos/{id}/decisions/{did}: {supersedes_id}: mark it as replacing an earlier decision ("" undoes it).
-	s.handle("PATCH /api/v1/todos/{id}/decisions/{did}", func(w http.ResponseWriter, r *http.Request) {
+	s.handleTodoAndTask("PATCH /api/v1/todos/{id}/decisions/{did}", assistantwire.RouteTaskEditDecision, func(w http.ResponseWriter, r *http.Request) {
 		if !fullRole(r) {
 			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot modify todos"))
 			return
@@ -154,6 +155,14 @@ func (s *Service) todoDecisionRoutes() {
 		s.decisionsChanged(r.Context(), id, at)
 		apierr.WriteJSON(w, map[string]any{"decision": row})
 	})
+}
+
+func (s *Service) saveTodoDecision(ctx context.Context, st todoStore, row db.TodoDecisionRow) (bool, error) {
+	inserted, err := s.insertDecision(ctx, st, row)
+	if err == nil && inserted {
+		s.decisionsChanged(ctx, row.TodoID, row.CreatedAt)
+	}
+	return inserted, err
 }
 
 // reportConcernRoute is POST …/decisions {source: "reported", choice}: a device writes the report of concern id's
@@ -267,6 +276,19 @@ func decisionNow() time.Time { return time.Now().UTC().Truncate(time.Microsecond
 // decisionText is a decision's text as kept: trimmed, at most decisionTextMax runes.
 func decisionText(s string) string { return clip(strings.TrimSpace(s), decisionTextMax) }
 
+// bindInteractionTodo fixes an interaction to the todo its agent owns at creation, or restores its recorded binding.
+func (s *Service) bindInteractionTodo(ctx context.Context, ix proto.Interaction) proto.Interaction {
+	recorder, _ := s.store().(interactionRecorder)
+	return askround.BindInteraction(ctx, recorder, ix, historyTimeout, func(ctx context.Context) (wireids.TodoID, error) {
+		if err := s.ensureTodosLoaded(ctx); err != nil {
+			return "", err
+		}
+		s.todos.mu.RLock()
+		defer s.todos.mu.RUnlock()
+		return wireids.TodoID(s.todos.activeBySession[[2]string{ix.MachineID, ix.SessionID}]), nil
+	}, s.logf)
+}
+
 // cardDecisions: the user answered a question card (interaction.resolved); when its agent works on a todo, each
 // answered question is a decision of that todo. Only Claude Code's option questions (AskUserQuestion) count: approvals
 // and permissions are not decisions about the work, and a dismissed or failed card answered nothing.
@@ -274,13 +296,26 @@ func (s *Service) cardDecisions(ctx context.Context, ix proto.Interaction, r pro
 	if err := s.ledgerCardDecisions(ctx, ix, r, status); err != nil {
 		s.logf("entries: card answer could not be recorded: %v", err)
 	}
-	st := s.todoDB()
-	if st == nil || status != "resolved" || r.Dismiss || ix.Kind != proto.IxQuestion || len(r.Answers) == 0 {
+	s.recordCardTodoDecisions(ctx, ix, r, status)
+}
+
+// recordCardTodoDecisions writes todo decision rows and ends the task-bound owner wait. status is the card resolution
+// status: only "resolved" records decisions, so failed/expired answers cannot write a grant. The Action path passes
+// "resolved" itself; the ledger there is recorded strictly, so this half stays separate.
+func (s *Service) recordCardTodoDecisions(ctx context.Context, ix proto.Interaction, r proto.Resolution, status string) {
+	// End the bound owner wait and wake the supervisor first: this must not depend on the decision-row eligibility
+	// or on a configured decision store.
+	if todoID := string(ix.TodoID); todoID != "" && s.clearAskUserOwnerWait(ctx, ix, r) {
+		s.signal(superviseSignal{Todo: todoID, Kind: sigOwnerWords, Key: ownerwait.CardAnswerWakeKey(ix.ID),
+			Detail: "The owner answered the task's ask_user card."})
+	}
+	todo, ok := askround.DecisionTodo(ix, r, status)
+	if !ok {
 		return
 	}
-	if r.AnsweredBy != "" || r.Late {
-		// Not one the user made on the card: the assistant's call for them (delegate.go; "Change answer" is theirs), a
-		// recommendation taken at a deadline, the terminal's, or an answer that came after the card expired.
+	todoID := string(todo)
+	st := s.todoDB()
+	if st == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -289,24 +324,25 @@ func (s *Service) cardDecisions(ctx context.Context, ix proto.Interaction, r pro
 		s.logf("decisions: card %s: todos not loaded: %v", ix.ID, err)
 		return
 	}
-	s.todos.mu.RLock()
-	todoID := s.todos.activeBySession[[2]string{ix.MachineID, ix.SessionID}]
-	s.todos.mu.RUnlock()
-	if todoID == "" {
-		return
-	}
 	at := decisionNow()
+	insertCtx := s.cardThreadCtx(ctx, todoID, ix)
 	wrote, last := false, at
 	for i, a := range proto.QuestionAnswers(ix, r) {
 		q, c := decisionText(a.Question), decisionText(a.Answer)
 		if q == "" || c == "" {
 			continue
 		}
-		// A microsecond apart, so they list in the card's order (the list orders by time, then by the random id).
-		at := at.Add(time.Duration(i) * time.Microsecond)
-		ok, err := s.insertDecision(ctx, st, db.TodoDecisionRow{ID: "dec_" + randomHex(8), TodoID: todoID,
+		at := at.Add(time.Duration(i) * time.Microsecond) // microsecond apart, card order
+		row := db.TodoDecisionRow{ID: "dec_" + randomHex(8), TodoID: todoID,
 			Question: q, Choice: c, Source: db.DecisionCard, SourceMachine: ix.MachineID, SourceSession: ix.SessionID,
-			SourceMessage: ix.ID, CreatedAt: at})
+			SourceMessage: ix.ID, CreatedAt: at}
+		// A selected grants_execute option gets the strict-gate round provenance; plain options keep ix.ID. The
+		// component derives the deterministic stamp the two answer paths share; validContinuationDecision still gates.
+		if _, ok := ownerwait.GrantOption(ix, a.Question, a.Answer); ok {
+			row.GrantsExecute = true
+			row.SourceMessage = ownerwait.DecisionSourceMessage(ix.CreatedAt, at)
+		}
+		ok, err := s.insertDecision(insertCtx, st, row)
 		if err != nil {
 			s.logf("decisions: todo %s, card %s: %v", todoID, ix.ID, err)
 			return
@@ -320,9 +356,8 @@ func (s *Service) cardDecisions(ctx context.Context, ix proto.Interaction, r pro
 	}
 }
 
-// agentDecisionTool runs todo_decisions / todo_decision_add for agent machine/session (#5279): the decisions of the
-// open todo it works on, read or noted by it. The todo is the agent's own (activeBySession), never one it names:
-// an agent cannot read or write another todo's decisions.
+// agentDecisionTool runs todo_decisions / todo_decision_add / todo_visual for agent machine/session (#5279, #23675).
+// The todo is the agent's own (activeBySession), never one it names: it cannot read or write another todo.
 func (s *Service) agentDecisionTool(ctx context.Context, machine, session, name string, args json.RawMessage, now time.Time) (string, error) {
 	if session == "" { // an older node names no session for these tools
 		return "", errors.New("Persona could not tell which agent session is calling (the node on this machine may be older than the hub)")
@@ -335,18 +370,39 @@ func (s *Service) agentDecisionTool(ctx context.Context, machine, session, name 
 		return "", errTodosUnavailable
 	}
 	t, ok := s.openTodoOfAgent(machine, session)
+	if name == "todo_visual" {
+		return visual.AgentTool(ctx, st, t, ok, machine, session, args, now)
+	}
 	if !ok {
 		return "You are not working on an open todo: there are no decisions to read or note.", nil
 	}
 	if name == "todo_decisions" {
-		list, err := st.ListTodoDecisions(ctx, t.ID, false)
+		snapshot, err := visual.ReadDecisionSnapshot(ctx, st, t.ID)
 		if err != nil {
 			return "", err
 		}
-		if len(list) == 0 {
-			return fmt.Sprintf("Todo %s (%q) has no decisions yet.", t.ID, t.Title), nil
+		doneAt := t.DoneAt
+		if snapshot.Todo() != nil {
+			t.Title, doneAt = snapshot.Todo().Title, snapshot.Todo().DoneAt
 		}
-		b, _ := json.Marshal(map[string]any{"todo": map[string]string{"id": t.ID, "title": t.Title}, "decisions": agentDecisionViews(t, list)})
+		if snapshot.Title() != "" {
+			t.Title = snapshot.Title()
+		}
+		todoView := any(map[string]string{"id": t.ID, "title": t.Title})
+		if snapshot.Todo() != nil {
+			todoView = db.NewTodoMaterialView(snapshot.Todo())
+		}
+		response := map[string]any{
+			"todo":              todoView,
+			"decisions":         visual.DecisionViews(doneAt, snapshot.Decisions()),
+			"blockers":          visual.BlockerViews(snapshot.Blockers()),
+			"observations":      snapshot.Observations(),
+			"material_revision": snapshot.Revision(),
+		}
+		if len(snapshot.Decisions()) == 0 {
+			response["message"] = fmt.Sprintf("Todo %s (%q) has no decisions yet.", t.ID, t.Title)
+		}
+		b, _ := json.Marshal(response)
 		return string(b), nil
 	}
 	var a struct {
@@ -378,7 +434,7 @@ func (s *Service) agentDecisionTool(ctx context.Context, machine, session, name 
 			return "", errors.New("that decision is the user's: ask them instead of replacing it")
 		}
 	}
-	if !s.noteRate.allow(machine, session, now) {
+	if !s.noteRate.Allow(machine, session, now, reportLimit, reportWindow) {
 		return "", fmt.Errorf("too many decisions: at most %d in %d minutes; note only the calls that change the work",
 			reportLimit, int(reportWindow.Minutes()))
 	}
@@ -394,36 +450,7 @@ func (s *Service) agentDecisionTool(ctx context.Context, machine, session, name 
 }
 
 // agentDecisionView is a decision as todo_decisions gives it to an agent: who made the call, in words.
-type agentDecisionView struct {
-	ID               string     `json:"id"`
-	Question         string     `json:"question"`
-	Choice           string     `json:"choice"`
-	Reason           string     `json:"reason,omitempty"`
-	By               string     `json:"by"` // user / agent
-	Supersedes       string     `json:"supersedes,omitempty"`
-	At               string     `json:"at"`
-	PhaseCompletedAt *time.Time `json:"phase_completed_at,omitempty"`
-	SourceSession    string     `json:"source_session,omitempty"`
-	Historical       bool       `json:"historical,omitempty"`
-}
-
-func agentDecisionViews(todo Todo, list []db.TodoDecisionRow) []agentDecisionView {
-	out := make([]agentDecisionView, 0, len(list))
-	for _, r := range list {
-		by := "user"
-		if r.Source == db.DecisionAgent || r.Source == db.DecisionOutcome {
-			by = "agent"
-		}
-		view := agentDecisionView{ID: r.ID, Question: r.Question, Choice: r.Choice, Reason: r.Reason, By: by,
-			Supersedes: r.SupersedesID, At: r.CreatedAt.UTC().Format(time.RFC3339)}
-		if at, ok := completionOfDecision(r); ok {
-			view.PhaseCompletedAt, view.SourceSession = &at, r.SourceSession
-			_, view.Historical = earlierPhase(todo, r)
-		}
-		out = append(out, view)
-	}
-	return out
-}
+type agentDecisionView = assistantwire.TodoAgentDecisionView
 
 // decisionsChanged: the store bumped the todo's updated_at with its decisions; the kept todo follows, and the apps
 // refetch (they reload a todo's decisions when its updated_at moves).

@@ -7,10 +7,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { COMPOSER_INPUT } from "../../lib/dock-focus";
 import { setComposerImages } from "../../lib/composer-images";
-import { sendDraft } from "../../lib/drafts";
+import { sendDraft, setQuotes } from "../../lib/drafts";
 import { COMPOSITION_TAIL_MS } from "../../lib/ime";
 import { loadPages } from "../../lib/lazy-page";
-import { Composer, type Outgoing } from "./Composer";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
 import { t } from "../../i18n";
 
 vi.mock("../../lib/image-scale", () => ({
@@ -50,6 +50,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   setComposerImages("expand-test", []);
+  setQuotes("expand-test", []);
   host.remove();
   document.body.replaceChildren();
   vi.unstubAllGlobals();
@@ -98,8 +99,9 @@ const flush = async () => {
 };
 
 describe("Composer expanded image stage", () => {
-  it("reuses the exact same live Composer input instance and preserves draft, focus, and caret", async () => {
+  it("keeps the staged comment and reuses the live input with its draft, focus, and caret", async () => {
     mount();
+    act(() => setQuotes("expand-test", [{ id: "note", text: "Page header", comment: { body: "Check the alignment" } }]));
     attachDraft("shot-1.png");
     const before = inputEl();
     act(() => before.focus());
@@ -126,6 +128,7 @@ describe("Composer expanded image stage", () => {
     expect([before.selectionStart, before.selectionEnd]).toEqual([9, 9]);
     expect(previewImg()?.getAttribute("src")).toBe("blob:expand/1");
     expect(tileButton("shot-1.png").getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector("[data-composer-staged-area] [data-comment-chip]")).not.toBeNull();
 
     // Continue typing while expanded
     typeText("Check the top header alignment", 13);

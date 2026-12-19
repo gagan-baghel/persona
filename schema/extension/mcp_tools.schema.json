@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mcp_tools.schema.json",
+  "title": "Assistant MCP tool calls",
+  "description": "The mcp_tools extension point's calls (docs/extensions/extensions.md \"Assistant tools (`mcp_tools`, #13401)\"). The manager asks an extension program to run one of the tools its manifest declares in contributes.mcp_tools: mcp_tools.call runs a read tool, mcp_tools.describe gives the card text for a write tool before the owner approves it, and mcp_tools.do runs the write once with the hub's request_id after approval. The tools are offered in the main assistant track only; there is no track or track_kind field.",
+  "x-side": "plugin",
+  "x-methods": {
+    "review.run": {"from": "program", "params": "ReviewRunParams", "result": "ReviewRunResult"},
+    "mcp_tools.call": {"from": "hub", "params": "MCPToolCallParams", "result": "MCPToolCallResult"},
+    "mcp_tools.describe": {"from": "hub", "params": "MCPToolCallParams", "result": "MCPToolDescribeResult"},
+    "mcp_tools.do": {"from": "hub", "params": "MCPToolDoParams", "result": "MCPToolCallResult"}
+  },
+  "$defs": {
+    "ReviewTicket": {
+      "type": "string", "x-id": "ReviewTicket", "pattern": "^[0-9a-f]{32}$",
+      "description": "Single-use authority for the source of this live read-tool invocation. Never store or forward it."
+    },
+    "ReviewPlanID": {"type": "string", "x-id": "ReviewPlanID", "minLength": 1, "maxLength": 128},
+    "ReviewTodoID": {"type": "string", "x-id": "ReviewTodoID", "minLength": 1, "maxLength": 128},
+    "ReviewSource": {
+      "description": "The host takes exactly one target and optional tracked paths from the original tool arguments, never from review.run. Other tool arguments are private to the program.",
+      "type": "object", "additionalProperties": false,
+      "oneOf": [{"required": ["plan_id"]}, {"required": ["todo_id"]}],
+      "properties": {
+        "plan_id": {"$ref": "#/$defs/ReviewPlanID"},
+        "todo_id": {"$ref": "#/$defs/ReviewTodoID"},
+        "context_files": {"type": "array", "maxItems": 8, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 512}}
+      }
+    },
+    "ReviewRunParams": {
+      "description": "Requires review.run by name. One isolated, tool-free call on a host snapshot. Instructions are at most 8192 UTF-8 bytes. No user messages, model choice, session, paths or quota overrides.",
+      "type": "object", "additionalProperties": false,
+      "required": ["ticket", "instructions", "max_output_tokens"],
+      "properties": {
+        "ticket": {"$ref": "#/$defs/ReviewTicket"},
+        "instructions": {"type": "string", "minLength": 1, "maxLength": 8192},
+        "max_output_tokens": {"type": "integer", "minimum": 512, "maximum": 16384}
+      }
+    },
+    "ReviewSourceKind": {"type": "string", "x-enum": "closed", "enum": ["plan", "decision"]},
+    "ReviewFileReceipt": {
+      "type": "object", "additionalProperties": false,
+      "required": ["path", "sha256", "bytes_read", "truncated"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1, "maxLength": 512},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "bytes_read": {"type": "integer", "minimum": 0, "maximum": 65536},
+        "truncated": {"type": "boolean"}
+      }
+    },
+    "ReviewSnapshot": {
+      "description": "Receipt for the reviewed target and the exact bytes sent. The raw document and file contents stay with the host and its configured reviewer.",
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "content_hash", "files"],
+      "properties": {
+        "kind": {"$ref": "#/$defs/ReviewSourceKind"},
+        "content_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "files": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/ReviewFileReceipt"}}
+      }
+    },
+    "ReviewRunResult": {
+      "description": "Advisory text for this invocation only. Usage is persisted before dispatch and resets at the owner's next local midnight.",
+      "type": "object", "additionalProperties": false,
+      "required": ["snapshot", "text", "truncated", "provider", "model", "used", "limit", "resets_at"],
+      "properties": {
+        "snapshot": {"$ref": "#/$defs/ReviewSnapshot"},
+        "text": {"type": "string", "minLength": 1, "maxLength": 131072},
+        "truncated": {"type": "boolean"},
+        "provider": {"type": "string", "minLength": 1, "maxLength": 256},
+        "model": {"type": "string", "minLength": 1, "maxLength": 256},
+        "used": {"type": "integer", "minimum": 1, "maximum": 100},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+        "resets_at": {"type": "string", "format": "date-time"}
+      }
+    },
+    "MCPToolArguments": {
+      "description": "The model's arguments for one tool call: a JSON object the tool's input_schema describes. The hub forwards the bytes unread; the program decodes them against the schema it declared.",
+      "x-opaque": "The model's arguments, an object the tool's input_schema describes; the hub forwards them unread."
+    },
+    "MCPToolRequestID": {
+      "type": "string",
+      "x-id": "MCPToolRequestID",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "The hub's id for one approved write run. The program runs mcp_tools.do once per request_id; the hub never resends a do and never retries a call."
+    },
+    "MCPToolCallParams": {
+      "description": "mcp_tools.call (a read tool) and mcp_tools.describe (a write tool's card text). contribution is the declared tool's id, the manifest's mcp_tools[].id.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contribution": {"$ref": "manifest.schema.json#/$defs/MCPToolName"},
+        "args": {"$ref": "#/$defs/MCPToolArguments"},
+        "review_ticket": {"$ref": "#/$defs/ReviewTicket"},
+        "categories": {"type": "array", "items": {"type": "string"}, "description": "The calling conversation's information categories (health, finance, relationships, emotion, legal_id); empty is general. Absent means not known (an older hub, a turn not tagged yet): take it for sensitive. Whether the phone confirms a write stays the hub's decision."},
+        "conversation_id": {"$ref": "connector.schema.json#/$defs/ConnectorConversationID"},
+        "origin_device_id": {"$ref": "connector.schema.json#/$defs/ConnectorOriginDeviceID"}
+      },
+      "required": ["contribution"]
+    },
+    "MCPToolDoParams": {
+      "description": "mcp_tools.do: the same fields as MCPToolCallParams plus request_id, the hub's id for this approved write. The very args the card showed are sent; the program runs the write once for the request_id.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contribution": {"$ref": "manifest.schema.json#/$defs/MCPToolName"},
+        "args": {"$ref": "#/$defs/MCPToolArguments"},
+        "request_id": {"$ref": "#/$defs/MCPToolRequestID"},
+        "categories": {"type": "array", "items": {"type": "string"}, "description": "The calling conversation's information categories (health, finance, relationships, emotion, legal_id); empty is general. Absent means not known (an older hub, a turn not tagged yet): take it for sensitive. Whether the phone confirms a write stays the hub's decision."},
+        "conversation_id": {"$ref": "connector.schema.json#/$defs/ConnectorConversationID"},
+        "origin_device_id": {"$ref": "connector.schema.json#/$defs/ConnectorOriginDeviceID"}
+      },
+      "required": ["contribution", "request_id"]
+    },
+    "MCPToolCallResult": {
+      "description": "The answer of mcp_tools.call and mcp_tools.do.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {"type": "string", "description": "The tool's answer for the model, as plain text; it must stand on its own."},
+        "images": {"type": "array", "items": {"$ref": "connector.schema.json#/$defs/ConnectorToolImage"}, "description": "mcp_tools.call only (mcp_tools.do ignores it): pictures for the model after the text, on a hub whose initialize lists the capability tool_images (an older hub ignores them; the text must stand on its own). At most 16, each a whole JPEG, PNG or WebP of at most 1 MiB and 2000 pixels a side, together at most 4 MiB and 8 million pixels; the hub leaves out any over a limit and says so after the text."},
+        "views": {"type": "array", "maxItems": 4, "items": {"$ref": "view.schema.json#/$defs/View"}, "description": "mcp_tools.call only (mcp_tools.do ignores it): declarative Views rendered out-of-band inline on the tool call item in chat (never added to the model's context), on a hub whose initialize lists the capability tool_views. At most 4 views and 128 KiB JSON total; the text must still stand on its own."}
+      },
+      "required": ["text"]
+    },
+    "MCPToolDescribeResult": {
+      "description": "mcp_tools.describe: the card text the owner approves before the write. The call has no network side effect; an error refuses the write before the owner is asked.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "read_only": {"type": "boolean", "description": "Explicit read-only attestation for this exact mixed-tool invocation. Omission requires approval."},
+        "summary": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "The card's text: one or more plain sentences naming what the write will do and what it changes; non-blank, at most 2000 characters."}
+      },
+      "required": ["summary"]
+    }
+  }
+}

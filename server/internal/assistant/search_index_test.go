@@ -15,7 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/chatsearch"
+	"github.com/nwverse/persona/server/internal/assistant/searchindex"
+	"github.com/nwverse/persona/server/internal/chatsearch"
+	"github.com/nwverse/persona/server/internal/chatsearch/searchtext"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -129,16 +131,16 @@ type chatFeed struct {
 	fail    error // the next read's answer, once
 }
 
-func (c *chatFeed) fetch(_ context.Context, _, session string, after int) (searchPage, error) {
+func (c *chatFeed) fetch(_ context.Context, _, session string, after int) (searchindex.IndexPage, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.offline {
-		return searchPage{}, errors.New("computer offline")
+		return searchindex.IndexPage{}, errors.New("computer offline")
 	}
 	c.reads = append(c.reads, fmt.Sprintf("%s %d", session, after))
 	if err := c.fail; err != nil {
 		c.fail = nil
-		return searchPage{}, err
+		return searchindex.IndexPage{}, err
 	}
 	var page []proto.Item
 	for _, it := range c.items[session] {
@@ -150,7 +152,7 @@ func (c *chatFeed) fetch(_ context.Context, _, session string, after int) (searc
 	if more {
 		page = page[:c.page]
 	}
-	return searchPage{Items: page, MoreAfter: more, History: c.history[session]}, nil
+	return searchindex.IndexPage{Items: page, MoreAfter: more, History: c.history[session]}, nil
 }
 
 var searchT0 = time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
@@ -220,16 +222,16 @@ func searchFixture(t *testing.T) (*Service, *chatFeed, *memSearch, *chatList) {
 	}, history: map[string]string{}}
 	store := newMemSearch()
 	s := newTestService(t, f)
-	s.search.fetch, s.search.store = feed.fetch, store
+	s.searchIndex().UseIndexFakes(feed.fetch, store)
 	return s, feed, store, list
 }
 
-func searchFor(t *testing.T, s *Service, q string) searchAnswer {
+func searchFor(t *testing.T, s *Service, q string) searchindex.IndexAnswer {
 	t.Helper()
-	return s.searchChats(context.Background(), q, searchLimit)
+	return s.searchIndex().AnswerQuery(context.Background(), q)
 }
 
-func found(a searchAnswer) []string {
+func found(a searchindex.IndexAnswer) []string {
 	var out []string
 	for _, r := range a.Results {
 		out = append(out, fmt.Sprintf("%s title=%v hits=%d", r.SessionID, r.TitleMatch, len(r.Hits)))
@@ -245,7 +247,7 @@ func TestSearchFindsChatsByWhatWasSaid(t *testing.T) {
 	if !before.Partial || before.Indexed.Done != 0 || before.Indexed.Total != 4 {
 		t.Fatalf("before indexing: partial=%v indexed=%+v", before.Partial, before.Indexed)
 	}
-	s.searchSweep(context.Background())
+	s.searchIndex().SweepIndex(context.Background())
 	for _, r := range feed.reads {
 		if strings.HasPrefix(r, "body ") || strings.HasPrefix(r, "agent ") {
 			t.Fatalf("read %q: not a conversation of All chats", r)
@@ -300,10 +302,9 @@ func TestSearchFindsChatsByWhatWasSaid(t *testing.T) {
 func TestSearchHidesInlineReferenceTrailersInOlderRows(t *testing.T) {
 	s, _, store := searchService(t)
 	body := "Use Review.\n\n<!-- persona-inline-v1 [[7,6,\"opaque-anchor\"]] -->"
-	err := store.PutSearchItems(t.Context(), "server", "trip", "", 1, []db.SearchItemRow{{
-		Seq: 1, ItemID: "inline#0", Role: "user", Body: body, Folded: chatsearch.Fold(body),
-	}}, false)
-	if err != nil {
+	if err := store.PutSearchItems(t.Context(), "server", "trip", "", 1, []db.SearchItemRow{{
+		Seq: 1, ItemID: "inline#0", Role: "user", Body: body, Folded: searchtext.Fold(body),
+	}}, false); err != nil {
 		t.Fatal(err)
 	}
 	result := searchFor(t, s, "Review")
@@ -321,14 +322,14 @@ func TestSearchIndexKeepsUp(t *testing.T) {
 	s, feed, store, list := searchFixture(t)
 	feed.page = 2
 	ctx := context.Background()
-	for s.searchSweep(ctx) == 0 { // the trip chat takes several pages
+	for s.searchIndex().SweepIndex(ctx) == 0 { // the trip chat takes several pages
 	}
 	if c := store.cursors[searchKey{"server", "trip"}]; c.AfterSeq != 6 {
 		t.Fatalf("trip read to %d, want 6", c.AfterSeq)
 	}
 	// nothing changed: nothing read
 	feed.reads = nil
-	s.searchSweep(ctx)
+	s.searchIndex().SweepIndex(ctx)
 	if len(feed.reads) != 0 {
 		t.Fatalf("read %v with nothing changed", feed.reads)
 	}
@@ -336,7 +337,7 @@ func TestSearchIndexKeepsUp(t *testing.T) {
 	// a new message: read after the cursor only
 	feed.items["trip"] = append(feed.items["trip"], msg(7, "user", "再加一站 GlacierPost"))
 	list.edit(t, "trip", func(c *proto.Session) { c.Rev = 2 })
-	s.searchSweep(ctx)
+	s.searchIndex().SweepIndex(ctx)
 	if !slices.Equal(feed.reads, []string{"trip 6"}) {
 		t.Fatalf("reads %v, want only the trip chat after 6", feed.reads)
 	}
@@ -347,13 +348,11 @@ func TestSearchIndexKeepsUp(t *testing.T) {
 	// rewritten: a new history token, read again from 0, and what is gone from the transcript goes from the index
 	feed.history["trip"] = "h1"
 	store.cursors[searchKey{"server", "trip"}] = db.SearchCursorRow{MachineID: "server", SessionID: "trip", History: "h0", AfterSeq: 7}
-	s.search.mu.Lock()
-	s.search.cursors[searchKey{"server", "trip"}] = searchCursor{history: "h0", afterSeq: 7}
-	s.search.mu.Unlock()
+	s.searchIndex().SetIndexCursor("server", "trip", searchindex.IndexCursorAt("h0", 7))
 	feed.items["trip"] = []proto.Item{msg(1, "user", "重新开始的行程")}
 	list.edit(t, "trip", func(c *proto.Session) { c.Rev = 3 })
 	feed.reads = nil
-	s.searchSweep(ctx)
+	s.searchIndex().SweepIndex(ctx)
 	if store.resets != 1 || !slices.Equal(feed.reads, []string{"trip 7", "trip 0"}) {
 		t.Fatalf("resets %d reads %v", store.resets, feed.reads)
 	}
@@ -364,17 +363,15 @@ func TestSearchIndexKeepsUp(t *testing.T) {
 	// offline: waits, then reads
 	feed.offline = true
 	list.edit(t, "trip", func(c *proto.Session) { c.Rev = 4 })
-	s.searchSweep(ctx)
+	s.searchIndex().SweepIndex(ctx)
 	feed.offline = false
 	feed.reads = nil
-	s.searchSweep(ctx)
+	s.searchIndex().SweepIndex(ctx)
 	if len(feed.reads) != 0 {
 		t.Fatalf("read %v right after a failure", feed.reads)
 	}
-	s.search.mu.Lock()
-	s.search.retry[searchKey{"server", "trip"}] = time.Now().Add(-time.Second)
-	s.search.mu.Unlock()
-	s.searchSweep(ctx)
+	s.searchIndex().RetryIndexAt("server", "trip", time.Now().Add(-time.Second))
+	s.searchIndex().SweepIndex(ctx)
 	if !slices.Equal(feed.reads, []string{"trip 1"}) {
 		t.Fatalf("reads %v once the wait is over", feed.reads)
 	}
@@ -382,7 +379,7 @@ func TestSearchIndexKeepsUp(t *testing.T) {
 	// working: at most every searchWorkingEvery
 	list.edit(t, "trip", func(c *proto.Session) { c.Rev, c.Status = 5, proto.StatusWorking })
 	feed.reads = nil
-	s.searchSweep(ctx)
+	s.searchIndex().SweepIndex(ctx)
 	if len(feed.reads) != 0 {
 		t.Fatalf("a working chat read again at once: %v", feed.reads)
 	}
@@ -396,27 +393,24 @@ func TestSearchIndexStartsOverWhenTheHistoryMovedUnderARead(t *testing.T) {
 	s, feed, store, list := searchFixture(t)
 	ctx := context.Background()
 	trip := searchKey{"server", "trip"}
-	cursor := func() searchCursor {
-		s.search.mu.Lock()
-		defer s.search.mu.Unlock()
-		return s.search.cursors[trip]
+	cursor := func() searchindex.IndexCursor {
+		c, _ := s.searchIndex().IndexCursorOf(trip.machine, trip.session)
+		return c
 	}
 	retryNow := func() {
-		s.search.mu.Lock()
-		s.search.retry[trip] = time.Now().Add(-time.Second)
-		s.search.mu.Unlock()
+		s.searchIndex().RetryIndexAt(trip.machine, trip.session, time.Now().Add(-time.Second))
 	}
 	feed.history["trip"] = "h0"
-	for s.searchSweep(ctx) == 0 {
+	for s.searchIndex().SweepIndex(ctx) == 0 {
 	}
-	if c := cursor(); c != (searchCursor{history: "h0", afterSeq: 6}) {
+	if c := cursor(); c != searchindex.IndexCursorAt("h0", 6) {
 		t.Fatalf("trip read to %+v", c)
 	}
 
 	feed.fail = errors.New("the node did not answer")
 	list.edit(t, "trip", func(c *proto.Session) { c.Rev = 2 })
-	s.searchSweep(ctx)
-	if c := cursor(); c != (searchCursor{history: "h0", afterSeq: 6}) {
+	s.searchIndex().SweepIndex(ctx)
+	if c := cursor(); c != searchindex.IndexCursorAt("h0", 6) {
 		t.Fatalf("an ordinary failure moved the cursor to %+v", c)
 	}
 
@@ -425,13 +419,13 @@ func TestSearchIndexStartsOverWhenTheHistoryMovedUnderARead(t *testing.T) {
 	feed.history["trip"] = "h1"
 	feed.items["trip"] = []proto.Item{msg(1, "user", "the rewritten trip FernGate")}
 	list.edit(t, "trip", func(c *proto.Session) { c.Rev = 3 })
-	s.searchSweep(ctx)
-	if c := cursor(); c != (searchCursor{history: "h0"}) {
+	s.searchIndex().SweepIndex(ctx)
+	if c := cursor(); c != searchindex.IndexCursorAt("h0", 0) {
 		t.Fatalf("after the history moved under a read: %+v", c)
 	}
 	retryNow()
 	feed.reads = nil
-	s.searchSweep(ctx)
+	s.searchIndex().SweepIndex(ctx)
 	if store.resets != 1 || !slices.Equal(feed.reads, []string{"trip 0", "trip 0"}) {
 		t.Fatalf("resets %d reads %v", store.resets, feed.reads)
 	}
@@ -450,13 +444,13 @@ func TestSearchIndexReadsAgainAfterAReset(t *testing.T) {
 	var logged []string
 	s.logf = func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
 	ctx := context.Background()
-	for s.searchSweep(ctx) == 0 {
+	for s.searchIndex().SweepIndex(ctx) == 0 {
 	}
 	if store.purges != 0 || len(store.cursors) != 4 {
 		t.Fatalf("indexing purged %d times, %d cursors", store.purges, len(store.cursors))
 	}
 	feed.reads = nil
-	s.searchSweep(ctx)
+	s.searchIndex().SweepIndex(ctx)
 	if len(feed.reads) != 0 || store.purges != 0 {
 		t.Fatalf("no reset: read %v, purged %d times", feed.reads, store.purges)
 	}
@@ -468,7 +462,7 @@ func TestSearchIndexReadsAgainAfterAReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	feed.offline = true
-	s.searchSweep(ctx)
+	s.searchIndex().SweepIndex(ctx)
 	if store.purges != 1 || len(store.cursors) != 0 || len(store.rows) != 0 {
 		t.Fatalf("after the sweep that saw the reset: purged %d times, cursors %v, rows %v", store.purges, store.cursors, store.rows)
 	}
@@ -480,11 +474,9 @@ func TestSearchIndexReadsAgainAfterAReset(t *testing.T) {
 	}
 
 	feed.offline = false
-	s.search.mu.Lock()
-	clear(s.search.retry)
-	s.search.mu.Unlock()
+	s.searchIndex().ClearIndexRetries()
 	feed.reads = nil
-	for s.searchSweep(ctx) == 0 {
+	for s.searchIndex().SweepIndex(ctx) == 0 {
 	}
 	if !slices.Contains(feed.reads, "trip 0") || store.purges != 1 {
 		t.Fatalf("reads %v, purged %d times: want every conversation from 0, purged once", feed.reads, store.purges)
@@ -503,7 +495,7 @@ func TestSearchIndexReadsAgainAfterAReset(t *testing.T) {
 // A search the store fails answers the titles, says it is partial, and logs no query.
 func TestSearchFailingStoreLogsNoQuery(t *testing.T) {
 	s, _, store := searchService(t)
-	s.searchSweep(context.Background())
+	s.searchIndex().SweepIndex(context.Background())
 	var logged []string
 	s.logf = func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
 	store.fail = errors.New("statement timeout")
@@ -572,7 +564,7 @@ func TestSearchSweepDropsDeletedWithoutPerCursorLockDBQueries(t *testing.T) {
 
 	searchMem := &trackingDropSearch{memSearch: newMemSearch()}
 	s := newServiceOn(t, f, st)
-	s.search.fetch, s.search.store = feed.fetch, searchMem
+	s.searchIndex().UseIndexFakes(feed.fetch, searchMem)
 
 	var clockMu sync.Mutex
 	now := time.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC)
@@ -582,13 +574,10 @@ func TestSearchSweepDropsDeletedWithoutPerCursorLockDBQueries(t *testing.T) {
 		return now
 	}
 
-	s.searchSweep(ctx)
-	s.search.mu.Lock()
-	if len(s.search.cursors) != total+1 {
-		s.search.mu.Unlock()
-		t.Fatalf("indexed %d cursors, want %d", len(s.search.cursors), total+1)
+	s.searchIndex().SweepIndex(ctx)
+	if n := s.searchIndex().IndexCursorCount(); n != total+1 {
+		t.Fatalf("indexed %d cursors, want %d", n, total+1)
 	}
-	s.search.mu.Unlock()
 
 	// Seed 3 cross-process deletions directly in the durable store and advance past TTL.
 	deletedIDs := []string{"chat-02", "chat-11", "chat-19"}
@@ -615,11 +604,9 @@ func TestSearchSweepDropsDeletedWithoutPerCursorLockDBQueries(t *testing.T) {
 	var lockHeldDuringDB atomic.Bool
 	st.dmu.Lock()
 	st.onSettingRead = func() {
-		if !s.search.mu.TryLock() {
+		if s.searchIndex().IndexLockHeld() {
 			lockHeldDuringDB.Store(true)
-			return
 		}
-		s.search.mu.Unlock()
 	}
 	st.dmu.Unlock()
 
@@ -631,10 +618,10 @@ func TestSearchSweepDropsDeletedWithoutPerCursorLockDBQueries(t *testing.T) {
 	searchMem.dropped = nil
 	searchMem.mu.Unlock()
 
-	s.searchSweep(ctx)
+	s.searchIndex().SweepIndex(ctx)
 
 	if lockHeldDuringDB.Load() {
-		t.Fatal("s.search.mu was held while querying the deletion ledger during searchSweep")
+		t.Fatal("the index's lock was held while querying the deletion ledger during searchSweep")
 	}
 	if got := st.singleReads.Load(); got != 0 {
 		t.Fatalf("searchSweep issued %d per-cursor ConversationDeletion DB queries, want 0", got)
@@ -651,9 +638,9 @@ func TestSearchSweepDropsDeletedWithoutPerCursorLockDBQueries(t *testing.T) {
 		t.Fatalf("dropped %+v, want %+v", dropped, wantDropped)
 	}
 
-	// Sub-check 2: force the TTL to expire specifically between searchConversations and
+	// Sub-check 2: force the TTL to expire specifically between the index's Conversations and
 	// deletedSearchKeys so the DB read happens while searchSweep's cursor snapshot is unlocked,
-	// and concurrently remove chat-19 from s.search.cursors to prove searchSweep re-checks membership.
+	// and concurrently remove chat-19 from the index's cursors to prove searchSweep re-checks membership.
 	raw19, _ := json.Marshal(deletedConversation{Machine: "server", ID: "chat-19", At: now})
 	if err := st.PutConversationDeletion(ctx, "server", "chat-19", raw19); err != nil {
 		t.Fatal(err)
@@ -677,12 +664,9 @@ func TestSearchSweepDropsDeletedWithoutPerCursorLockDBQueries(t *testing.T) {
 	st.dmu.Lock()
 	st.onSettingRead = func() {
 		reloadInSweep.Add(1)
-		if !s.search.mu.TryLock() {
+		if !s.searchIndex().DropIndexCursorIfFree(concurrentlyRemoved.machine, concurrentlyRemoved.session) {
 			lockHeldDuringDB.Store(true)
-			return
 		}
-		delete(s.search.cursors, concurrentlyRemoved)
-		s.search.mu.Unlock()
 	}
 	st.dmu.Unlock()
 
@@ -692,10 +676,10 @@ func TestSearchSweepDropsDeletedWithoutPerCursorLockDBQueries(t *testing.T) {
 	searchMem.dropped = nil
 	searchMem.mu.Unlock()
 
-	s.searchSweep(ctx)
+	s.searchIndex().SweepIndex(ctx)
 
 	if lockHeldDuringDB.Load() {
-		t.Fatal("s.search.mu was held during deletedSearchKeys reload")
+		t.Fatal("the index's lock was held during deletedSearchKeys reload")
 	}
 	if reloadInSweep.Load() != 1 {
 		t.Fatalf("expected exactly 1 reload inside deletedSearchKeys, got %d", reloadInSweep.Load())
@@ -710,14 +694,12 @@ func TestSearchSweepDropsDeletedWithoutPerCursorLockDBQueries(t *testing.T) {
 		t.Fatalf("dropped %+v, want only chat-20 (concurrently removed chat-19 must be skipped)", dropped2)
 	}
 
-	s.search.mu.Lock()
-	defer s.search.mu.Unlock()
 	for _, id := range []string{"chat-02", "chat-11", "chat-19", "chat-20"} {
-		if _, ok := s.search.cursors[searchKey{"server", id}]; ok {
+		if _, ok := s.searchIndex().IndexCursorOf("server", id); ok {
 			t.Fatalf("deleted cursor %s survived searchSweep", id)
 		}
 	}
-	if _, ok := s.search.cursors[searchKey{"server", "chat-00"}]; !ok {
+	if _, ok := s.searchIndex().IndexCursorOf("server", "chat-00"); !ok {
 		t.Fatal("surviving offline cursor lost during searchSweep")
 	}
 }

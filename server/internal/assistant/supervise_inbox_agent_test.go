@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -13,21 +15,11 @@ import (
 // New messages from other people on a task's GitHub thread go straight to the task's agent, with supervisor fallbacks
 // (#7346 and #9916, supervise_inbox.go inboxToAgent).
 
-const linkedPRURL = "https://github.com/example/repo/pull/12"
-
-// agentTask is a supervised task of conv1 whose agent is the secretary sec00001 on box.
-func agentTask(t *testing.T, s *Service, f *fakeHub) Todo {
-	t.Helper()
-	secretary(f)
-	if _, err := runJSON(t, s, "conv1", "agent_send", map[string]any{"machine": "box", "session_id": "sec00001",
-		"text": "修登录崩溃", "task": map[string]any{"title": "修登录崩溃", "done_when": []string{"PR 合并"}}}); err != nil {
-		t.Fatal(err)
-	}
-	return onlyTodo(s)
-}
-
 // linkedPRItem is a GitHub PR thread linked to task todo, a new comment just received.
 func linkedPRItem(s *Service, todo, last, preview string) *InboxItem {
+	if todo != "" { // its task delivers the PR: only a delivered PR's thread reaches a task
+		s.setTaskStage(context.Background(), todo, "review", linkedPRURL)
+	}
 	b := &s.inbox
 	b.mu.Lock()
 	defer b.mu.Unlock()

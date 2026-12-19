@@ -367,7 +367,7 @@ private fun MailDetail(
             item("item-state") {
                 if (mail.uid != ref.uids.last()) JNotice(stringResource(R.string.inbox_mail_switch_to_newest))
                 record?.let {
-                    JTextButton(stringResource(if (it.item.isDone) R.string.inbox_move_back else R.string.inbox_mail_mark_done), enabled = !busy && !reply.sending, onClick = {
+                    InboxStatusAction(stringResource(if (it.item.isDone) R.string.inbox_move_back else R.string.inbox_mail_mark_done), asText = true, enabled = !busy && !reply.sending, onClick = {
                         busy = true
                         scope.launch {
                             try { repository.setDone(route.itemId, !it.item.isDone); syncInbox(); error = null }

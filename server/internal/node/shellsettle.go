@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/orcahost"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/lazyre"
-	"github.com/nwverse/persona/server/internal/orcart"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -224,7 +224,7 @@ func lastLine(screen string) string {
 // reaches the tty before the shell does (#5450). A startup question on the last line is waited out for
 // shellQuestionWait (keptQuestionWait in a failed start's kept tab); one still there ends the start: shellWaiting.
 func (n *Node) settleShell(ctx context.Context, pane string) error {
-	if n.shellSettled {
+	if n.shellSettled || herdrCoreProgramIn(ctx) != nil {
 		return nil
 	}
 	settle, quiet, ask := n.shellWaits()
@@ -236,7 +236,7 @@ func (n *Node) settleShell(ctx context.Context, pane string) error {
 	var asked time.Time // since when a question has been on screen
 	for {
 		screen, err := n.readPane(ctx, pane, "visible", 60)
-		if err != nil && !errors.Is(err, orcart.ErrNoScreen) {
+		if err != nil && !orcahost.NoScreen(err) {
 			return nil
 		}
 		now := time.Now()

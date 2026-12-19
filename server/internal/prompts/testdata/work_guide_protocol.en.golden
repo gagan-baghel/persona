@@ -1,0 +1,1 @@
+persona-work loaded: use snapshot/read tools directly for status (never agent_send); delegate via task_plan, follow up via agent_send, review via task_review; re-read sub-references only when needed.

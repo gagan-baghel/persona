@@ -1,0 +1,36 @@
+title "Routines"
+meta width = 760
+meta height = 600
+import hub
+import app
+
+state tasks = []
+state error = ""
+
+func cadence(t) = t.repeat == "daily" ? l10n("Routines.Daily", t.time ?? "") : t.repeat == "interval" ? l10n("Routines.Interval") : t.repeat == "once" ? l10n("Routines.Once") : (t.cron ?? t.repeat ?? "")
+
+on appear() {
+    try {
+        let r = await hub.get("/api/v1/assistant/tasks")
+        tasks = r.tasks ?? []
+        error = ""
+    } catch err {
+        error = str(err)
+    }
+}
+
+Page(title: l10n("Nav.Routines")) {
+    slot actions { Button(l10n("Routines.Manage")) { app.openWeb("/routines") }.id("manage") }
+    if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
+    if count(tasks) == 0 && error == "" {
+        EmptyState(text: l10n("Routines.Empty")).id("empty")
+    } else {
+        ScrollView {
+            List(spacing: 0) {
+                for t in tasks key t.id {
+                    Row(title: t.title ?? "", subtitle: t.prompt ?? "", trailing: cadence(t)).id("task-\(t.id)")
+                }
+            }
+        }.grow().id("list")
+    }
+}

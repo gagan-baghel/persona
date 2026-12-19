@@ -1,3 +1,4 @@
+import { LengthMetrics } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { i18n } from '@kit.LocalizationKit';
 import { ClientModel } from '../models/ClientModel';
@@ -105,10 +106,16 @@ export struct PhoneKnowledgeMap {
       ForEach(['topics','projects'],(m:string)=>{
         Button({type:ButtonType.Capsule}) {
           Row({space:5}) {
-            SymbolGlyph(m==='topics' ? $r('sys.symbol.lightbulb') : $r('sys.symbol.folder')).fontSize(this.font(15)).fontColor([this.mode===m ? Color.White : Colors.ink])
-            Text(tr(m==='topics' ? 'map_topics' : 'projects')).fontSize(this.font(15)).fontWeight(FontWeight.Medium).fontColor(this.mode===m ? Color.White : Colors.ink)
+            SymbolGlyph(m==='topics' ? $r('sys.symbol.lightbulb') : $r('sys.symbol.folder'))
+              .fontSize(Tokens.cappedFontVp('secondary', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab))
+              .fontColor([this.mode===m ? Color.White : Colors.ink])
+            Text(tr(m==='topics' ? 'map_topics' : 'projects'))
+              .fontSize(Tokens.typeSize('secondary', nativeEnvironment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('secondary'))
+              .maxFontScale(Tokens.navigationTextMaxScale)
+              .fontWeight(FontWeight.Medium).fontColor(this.mode===m ? Color.White : Colors.ink)
           }.padding({left:12,right:12,top:5,bottom:5})
-        }.padding(0).backgroundColor(this.mode===m ? Colors.link : Colors.surface).accessibilitySelected(this.mode===m)
+        }.padding(0).constraintSize({minHeight:Tokens.controlBar}).backgroundColor(this.mode===m ? Colors.link : Colors.surface).accessibilitySelected(this.mode===m)
           .accessibilityText(tr(m==='topics' ? 'map_topics' : 'projects')).id('settings.knowledge.map.'+m)
           .onClick(()=>{if(this.mode!==m)this.selectMode(m);})
       },(m:string)=>m)
@@ -117,12 +124,25 @@ export struct PhoneKnowledgeMap {
   @Builder numbers() {
     Column() {
       Text(tr(this.mode==='topics' ? 'map_knowledge' : 'projects')+' · '+tr(this.mode==='topics' ? 'map_by_topic' : 'map_by_status'))
-        .fontSize(this.font(15)).fontColor(Colors.secondary).width('100%').padding({left:20,top:17,bottom:10})
+        .fontSize(Tokens.typeSize('sectionHeader', nativeEnvironment.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('sectionHeader'))
+        .maxFontScale(Tokens.typeMaxScale('sectionHeader'))
+        .fontWeight(600)
+        .fontColor(Colors.secondary).width('100%').padding({left:20,top:17,bottom:10})
       Row() {
         ForEach(this.stats,(item:KnowledgeMapStat)=>{
           Column({space:3}) {
-            Text(String(item.count)).fontSize(this.font(22)).fontWeight(FontWeight.Bold).fontColor(Colors.ink)
-            Text(tr(item.key)).fontSize(this.font(12)).fontColor(Colors.secondary).textAlign(TextAlign.Center)
+            Text(String(item.count))
+              .fontSize(Tokens.typeSize('pageTitle', nativeEnvironment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('pageTitle'))
+              .maxFontScale(Tokens.typeMaxScale('pageTitle'))
+              .fontFeature(Tokens.tabularNumerals)
+              .fontWeight(FontWeight.Bold).fontColor(Colors.ink)
+            Text(tr(item.key))
+              .fontSize(Tokens.typeSize('label', nativeEnvironment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('label'))
+              .maxFontScale(Tokens.typeMaxScale('label'))
+              .fontColor(Colors.secondary).textAlign(TextAlign.Start)
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         },(item:KnowledgeMapStat)=>item.key)
       }.width('100%').constraintSize({minHeight:74}).padding({left:20,right:8,top:8,bottom:8}).backgroundColor(Colors.surface).borderRadius(24)
@@ -140,12 +160,24 @@ export struct PhoneKnowledgeMap {
             },(i:number)=>String(i))
             Row({space:8}) {
               if (!line.depth) Circle().width(9).height(9).fill(this.tone(line.node))
-              if (line.node.point) Text(this.pointKind(line.node.point)).fontSize(this.font(11)).fontColor(Colors.secondary)
+              if (line.node.point) Text(this.pointKind(line.node.point))
+                .fontSize(Tokens.typeSize('badge', nativeEnvironment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('badge'))
+                .maxFontScale(Tokens.typeMaxScale('badge'))
+                .fontColor(Colors.secondary)
                 .backgroundColor(Colors.grouped).borderRadius(8).padding({left:5,right:5,top:1,bottom:1})
-              Text(line.node.title).fontSize(this.font(line.depth===0 ? 17 : line.node.point ? 15 : 17))
-                .fontWeight(line.depth===0 ? FontWeight.Bold : FontWeight.Regular).fontColor(Colors.ink).layoutWeight(1)
+              Text(line.node.title)
+                .fontSize(Tokens.typeSize(line.depth===0 ? 'cardTitle' : line.node.point ? 'secondary' : 'cardTitle', nativeEnvironment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale(line.depth===0 ? 'cardTitle' : line.node.point ? 'secondary' : 'cardTitle'))
+                .maxFontScale(Tokens.typeMaxScale(line.depth===0 ? 'cardTitle' : line.node.point ? 'secondary' : 'cardTitle'))
+                .fontWeight(line.depth===0 ? 600 : FontWeight.Regular).fontColor(Colors.ink).layoutWeight(1)
                 .maxLines(line.node.point ? 4 : 2).textOverflow({overflow:TextOverflow.Ellipsis})
-              if (line.node.meta) Text(line.node.meta).fontSize(this.font(13)).fontColor(Colors.secondary).textAlign(TextAlign.End)
+              if (line.node.meta) Text(line.node.meta)
+                .fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontFeature(Tokens.tabularNumerals)
+                .fontColor(Colors.secondary).textAlign(TextAlign.End)
             }.layoutWeight(1).padding({top:8,bottom:8})
           }.width('100%').padding({left:16,right:4})
         }.layoutWeight(1).constraintSize({minHeight:this.rowMin()}).padding(0).backgroundColor(Color.Transparent)
@@ -153,7 +185,7 @@ export struct PhoneKnowledgeMap {
           .onClick(()=>this.choose(line.node)).id('knowledge.map.row.'+line.node.id)
         if (line.node.children.length) Button({type:ButtonType.Normal}) {
           SymbolGlyph(this.expanded(line.node.id) ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right'))
-            .fontSize(this.font(13)).fontColor([Colors.secondary])
+            .fontSize(Tokens.cappedFontVp('caption', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontColor([Colors.secondary])
         }.width(44).constraintSize({minHeight:this.rowMin()}).padding(0).backgroundColor(Color.Transparent)
           .accessibilityText(line.node.title+'，'+tr(this.expanded(line.node.id) ? 'control_expanded' : 'control_collapsed'))
           .onClick(()=>this.toggle(line.node)).id('knowledge.map.fold.'+line.node.id)
@@ -163,14 +195,30 @@ export struct PhoneKnowledgeMap {
   }
   @Builder emptyMap() {
     Column({space:8}) {
-      if (this.problem) Button(tr('retry'),{buttonStyle:ButtonStyleMode.TEXTUAL}).onClick(()=>this.selectMode(this.mode,true))
+      if (this.problem) Button(tr('retry'),{buttonStyle:ButtonStyleMode.TEXTUAL})
+        .fontSize(Tokens.typeSize('buttonSecondary', nativeEnvironment.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+        .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+        .constraintSize({minHeight:Tokens.controlBar})
+        .onClick(()=>this.selectMode(this.mode,true))
       else {
         Text(tr(this.mode==='projects' ? 'map_projects_none' : this.curating===false ? 'map_topics_off' : 'map_topics_none'))
-          .fontSize(this.font(20)).fontWeight(FontWeight.Bold).fontColor(Colors.ink).textAlign(TextAlign.Center)
+          .fontSize(Tokens.typeSize('pageTitle', nativeEnvironment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('pageTitle'))
+          .maxFontScale(Tokens.typeMaxScale('pageTitle'))
+          .fontWeight(600).fontColor(Colors.ink).textAlign(TextAlign.Center)
         Text(tr(this.mode==='projects' ? 'map_projects_none_info' : this.curating===false ? 'map_topics_off_info' : 'map_topics_none_info'))
-          .fontSize(this.font(15)).fontColor(Colors.secondary).textAlign(TextAlign.Center)
+          .fontSize(Tokens.typeSize('secondary', nativeEnvironment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('secondary'))
+          .maxFontScale(Tokens.typeMaxScale('secondary'))
+          .fontColor(Colors.secondary).textAlign(TextAlign.Center)
         if (this.mode==='topics' && this.curating===false)
-          Button(tr('map_open_selection'),{buttonStyle:ButtonStyleMode.TEXTUAL}).onClick(()=>{if(this.live())this.onSelection();})
+          Button(tr('map_open_selection'),{buttonStyle:ButtonStyleMode.TEXTUAL})
+            .fontSize(Tokens.typeSize('buttonSecondary', nativeEnvironment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+            .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+            .constraintSize({minHeight:Tokens.controlBar})
+            .onClick(()=>{if(this.live())this.onSelection();})
       }
     }.width('100%').padding(16)
   }
@@ -189,36 +237,52 @@ export struct PhoneKnowledgeMap {
     catch (error) { if (this.live()) this.model.reportError(error as Error); }
   }
   @Builder pill(text:string) {
-    Text(text).fontSize(this.font(12)).fontColor(Colors.secondary).backgroundColor(Colors.grouped)
+    Text(text).fontSize(Tokens.typeSize('label', nativeEnvironment.isCompactSlab))
+      .minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label'))
+      .fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary).backgroundColor(Colors.grouped)
       .borderRadius(8).padding({left:6,right:6,top:2,bottom:2})
   }
   @Builder sheetLabel(text:string) {
-    Text(text).fontSize(this.font(15)).fontWeight(FontWeight.Medium).fontColor(Colors.secondary)
+    Text(text).fontSize(Tokens.typeSize('sectionHeader', nativeEnvironment.isCompactSlab))
+      .minFontScale(Tokens.typeMinScale('sectionHeader')).maxFontScale(Tokens.typeMaxScale('sectionHeader'))
+      .fontWeight(600).fontColor(Colors.secondary)
       .width('100%').padding({left:16,right:16,top:21,bottom:8})
   }
   @Builder pointSheet() {
     Column() {
       Row() {
         Button({type:ButtonType.Circle}) {
-          SymbolGlyph($r('sys.symbol.xmark')).fontSize(this.font(21)).fontColor([Colors.ink])
+          SymbolGlyph($r('sys.symbol.xmark')).fontSize(Tokens.cappedFontVp('pageTitle', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontColor([Colors.ink])
         }.width(44).height(44).padding(0).backgroundColor(Colors.surface).accessibilityText(tr('close'))
           .onClick(()=>this.pointShown=false).id('knowledge.map.point.close')
-        Text(tr('map_point_title')).layoutWeight(1).fontSize(this.font(17)).fontWeight(FontWeight.Bold)
+        Text(tr('map_point_title')).layoutWeight(1)
+          .fontSize(Tokens.typeSize('navTitle', nativeEnvironment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('navTitle')).maxFontScale(Tokens.navigationTextMaxScale)
+          .fontWeight(600)
           .fontColor(Colors.ink).textAlign(TextAlign.Center)
         Blank().width(44)
       }.width('100%').padding({left:20,right:20})
       if (this.point?.point) Scroll() { Column() {
         Column({space:6}) {
-          Row({space:6}) {
+          Flex({wrap:FlexWrap.Wrap,alignItems:ItemAlign.Center,alignContent:FlexAlign.Center,space:{main:LengthMetrics.vp(6),cross:LengthMetrics.vp(4)}}) {
             this.pill(this.pointKind(this.point.point))
             if (mapText(this.point.point,'when')) this.pill(this.confirmedDay(this.point.point))
-          }
-          Text(this.point.title).fontSize(20).fontWeight(FontWeight.Bold).fontColor(Colors.ink).copyOption(CopyOptions.LocalDevice)
-          if (this.point.crumbs.length) Text(this.point.crumbs.join(' › ')).fontSize(this.font(13)).fontColor(Colors.secondary)
+          }.width('100%')
+          Text(this.point.title)
+            .fontSize(Tokens.typeSize('pageTitle', nativeEnvironment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('pageTitle')).maxFontScale(Tokens.typeMaxScale('pageTitle'))
+            .fontWeight(600).fontColor(Colors.ink).copyOption(CopyOptions.LocalDevice)
+          if (this.point.crumbs.length) Text(this.point.crumbs.join(' › '))
+            .fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontColor(Colors.secondary)
         }.width('100%').alignItems(HorizontalAlign.Start).padding({top:56,left:18,right:18,bottom:23})
         if (mapText(this.point.point,'why')) {
           this.sheetLabel(tr(mapText(this.point.point,'kind')==='pitfall' ? 'map_cause' : 'map_why'))
-          Text(mapText(this.point.point,'why')).width('100%').padding(18).fontSize(17).fontColor(Colors.ink)
+          Text(mapText(this.point.point,'why')).width('100%').padding(18)
+            .fontSize(Tokens.typeSize('bodyReading', nativeEnvironment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('bodyReading')).maxFontScale(Tokens.typeMaxScale('bodyReading'))
+            .fontColor(Colors.ink)
             .backgroundColor(Colors.surface).borderRadius(20).copyOption(CopyOptions.LocalDevice)
         }
         if (pointSources(this.point).length) {
@@ -226,19 +290,27 @@ export struct PhoneKnowledgeMap {
           Column() { ForEach(pointSources(this.point),(link:MapFields)=>{
             Button({type:ButtonType.Normal}) {
               Row({space:10}) {
-                SymbolGlyph($r('sys.symbol.square_stack_3d')).fontSize(this.font(17)).fontColor([Colors.link])
+                SymbolGlyph($r('sys.symbol.square_stack_3d')).fontSize(Tokens.cappedFontVp('cardTitle', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontColor([Colors.link])
                 Column({space:2}) {
-                  Text(mapText(link,'name')).fontSize(this.font(16)).fontColor(Colors.ink)
-                  if (mapText(link,'one_line')) Text(mapText(link,'one_line')).fontSize(this.font(12)).fontColor(Colors.secondary).maxLines(2)
+                  Text(mapText(link,'name')).fontSize(Tokens.typeSize('bodyUi', nativeEnvironment.isCompactSlab))
+                    .minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi')).fontColor(Colors.ink)
+                  if (mapText(link,'one_line')) Text(mapText(link,'one_line'))
+                    .fontSize(Tokens.typeSize('label', nativeEnvironment.isCompactSlab))
+                    .minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label'))
+                    .fontColor(Colors.secondary).maxLines(2)
                 }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-                SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(this.font(13)).fontColor([Colors.secondary])
+                SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(Tokens.cappedFontVp('caption', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab)).fontColor([Colors.secondary])
               }.width('100%').padding(14)
             }.width('100%').padding(0).backgroundColor(Colors.surface).onClick(()=>{
               this.pointShown=false;this.openEntry(mapText(link,'kind'),mapText(link,'id'),mapText(link,'name'));
             }).id('knowledge.map.source.'+mapText(link,'kind')+'.'+mapText(link,'id'))
           },(link:MapFields)=>mapText(link,'kind')+'/'+mapText(link,'id')) }.width('100%').borderRadius(20).clip(true)
         }
-        Button(tr('copy'),{buttonStyle:ButtonStyleMode.TEXTUAL}).width('100%').margin({top:20}).onClick(()=>this.copyPoint()).id('knowledge.map.point.copy')
+        Button(tr('copy'),{buttonStyle:ButtonStyleMode.TEXTUAL}).width('100%').margin({top:20})
+          .fontSize(Tokens.typeSize('buttonSecondary', nativeEnvironment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+          .constraintSize({minHeight:Tokens.controlBar})
+          .onClick(()=>this.copyPoint()).id('knowledge.map.point.copy')
       }.width('100%').padding({left:24,right:24,bottom:24}).alignItems(HorizontalAlign.Start) }
         .width('100%').layoutWeight(1).align(Alignment.TopStart)
     }.width('100%').height('100%').backgroundColor(Colors.grouped).id('knowledge.map.point')
@@ -254,7 +326,10 @@ export struct PhoneKnowledgeMap {
             ListItem() { this.outlineRow(item) }
           },(item:KnowledgeMapLine)=>item.node.id+'|'+this.expanded(item.node.id))
         }.backgroundColor(Colors.surface).borderRadius(24).clip(true)
-        if (this.failed) ListItem() { Text(tr('map_partial').replace('%s',String(this.failed))).fontSize(this.font(13)).fontColor(Colors.secondary) }
+        if (this.failed) ListItem() { Text(tr('map_partial').replace('%s',String(this.failed)))
+          .fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption'))
+          .fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary) }
       } else ListItem() { this.emptyMap() }
     }.height('100%').width('100%').padding({left:16,right:16,bottom:16}).backgroundColor(Colors.grouped).id('knowledge.map.page')
       .bindSheet($$this.pointShown,this.pointSheet(),{height:'55%',detents:['55%',SheetSize.LARGE],

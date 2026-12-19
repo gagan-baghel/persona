@@ -3,7 +3,8 @@ import copy
 from datetime import timedelta
 import os
 
-HELP = "MOCK_TODO_CALENDAR=1  a month of to-dos around today for the calendar's screenshots"
+HELP = ("MOCK_TODO_CALENDAR=1|busy  a month of to-dos around today for the calendar's screenshots; busy: today also has more "
+        "than six in one hour and in its All Day row (#27122)")
 
 # Each row: days from today (None: no due date), "HH:MM" or None (all day), title, who works on it
 # (own: nobody; else the Agent's state), flags (done, high, remind). Plain literals: the simulator's
@@ -42,12 +43,27 @@ _CALENDAR_TODOS = [
     (None, None, "研究一下家用储能", "own", ""),
 ]
 
+# MOCK_TODO_CALENDAR=busy (#27122): today's 14:00 hour has seven (the axis shows five and "2 more", red while one it
+# hides is past due) and its All Day row seven (five and "2 more").
+_BUSY_TODOS = [
+    (0, "14:10", "确认周五的会议室", "own", ""),
+    (0, "14:20", "回复设计稿的评论", "own", ""),
+    (0, "14:45", "交水电费", "own", ""),
+    (0, "14:50", "整理手机里的照片", "own", ""),
+    (0, None, "给阳台的花浇水", "own", ""),
+    (0, None, "取干洗的衣服", "own", ""),
+    (0, None, "还图书馆的书", "own", ""),
+    (0, None, "预约汽车保养", "own", ""),
+    (0, None, "订周末的电影票", "own", ""),
+    (0, None, "买猫砂", "own", ""),
+]
 
-def _todo_calendar_fixture(hub):
+
+def _todo_calendar_fixture(hub, busy=False):
     out = []
     local = hub.NOW.astimezone()
     states = {"working": "working", "needs_you": "blocked", "unread": "done", "idle": "idle"}
-    for n, (days, clock, title, who, flags) in enumerate(_CALENDAR_TODOS):
+    for n, (days, clock, title, who, flags) in enumerate(_CALENDAR_TODOS + (_BUSY_TODOS if busy else [])):
         flags = set(filter(None, flags.split(",")))
         t = {"id": f"tc_{n}", "title": title, "notes": "", "done_at": None, "created_at": hub.ago(days=30),
              "updated_at": hub.ago(hours=2), "origin": "" if who == "own" else "conv_demo", "spaces": [], "agents": [],
@@ -77,8 +93,9 @@ def _todo_calendar_fixture(hub):
 
 def register(d):
     d.help(HELP)
-    if os.environ.get("MOCK_TODO_CALENDAR") != "1":
+    mode = os.environ.get("MOCK_TODO_CALENDAR")
+    if mode not in ("1", "busy"):
         return
-    todos = _todo_calendar_fixture(d.hub)
+    todos = _todo_calendar_fixture(d.hub, busy=mode == "busy")
     d.hub.TODOS_INIT[:] = todos
     d.hub.TODOS[:] = copy.deepcopy(todos)

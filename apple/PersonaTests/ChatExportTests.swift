@@ -97,6 +97,28 @@ struct ChatExportTests {
         #expect(me.hasPrefix("Me") && !me.contains("["), "the catalog has the line's format: \(me)")
     }
 
+    @Test func imageAndCopiedMarkdownKeepPickedContextAndDropRecovery() async throws {
+        let quote = ContextRef(kind: "context", title: "Trip notes", url: "", text: "Confirmed dates")
+        let raw = """
+            <persona-context kind="compaction-recovery">New recovery record</persona-context>
+            <persona-context kind="context" checkpoint="cp-1">Old recovery record</persona-context>
+            \(quote.xml)
+
+            What should I **book**?
+            """
+        let source = ForwardMessage.Source(key: SessionKey(machineID: "computer", sessionID: "session"), item: "u1",
+                                           role: .user, author: "Me", chat: "Trip planning")
+        let piece = ForwardDraft.Piece(source: source, raw: "Truncated message", full: { raw })
+        let messages = try await ChatExportRenderer.messages([piece])
+        let expected = "> \(quote.quoteHeading)\n> Confirmed dates\n\nWhat should I **book**?"
+        let prepared = try ChatExportRenderer.prepare(messages, title: "Trip planning", agent: "Persona",
+                                                      options: .init(questions: false, heading: true, dark: false, redactMode: .off))
+        #expect(prepared.messages.map(\.text) == [expected])
+        let name = String(localized: "Me")
+        let author = String(localized: "\(name): [Copied Messages]")
+        #expect(ExportText.copy(messages) == "\(author)\n\(expected)")
+    }
+
     // MARK: Parts
 
     @Test func picturesOnLinesOfTheirOwnAreOneRunAsTheChatReadsThem() {
@@ -186,5 +208,280 @@ struct ChatExportTests {
                                                ExportMessage(id: "2", role: .agent, author: "Claude", text: "", time: day.addingTimeInterval(3 * 86_400))],
                                               agent: "Claude")
         #expect(two.contains(" – "))
+        let anon = ChatExportRenderer.subtitle([ExportMessage(id: "1", role: .user, author: "Me", text: "", time: day)],
+                                               agent: "MyPrivateAssistant", anonymizeSenders: true)
+        #expect(!anon.contains("MyPrivateAssistant") && !anon.contains(" · "), "anonymize hides the private assistant name in the subtitle")
+    }
+
+    // MARK: Share Redaction (#26837)
+
+    @Test func preferencesPersistInIsolatedUserDefaultsAndResetToDefaults() throws {
+        let suiteName = "ChatExportTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        #expect(ExportPreferences.load(from: defaults) == .default)
+        #expect(ExportPreferences.default.mode == .semantic)
+        #expect(ExportPreferences.default.secrets && ExportPreferences.default.pii && ExportPreferences.default.networkPaths)
+        #expect(!ExportPreferences.default.anonymizeSenders && !ExportPreferences.default.watermark && ExportPreferences.default.heading)
+
+        var prefs = ExportPreferences.default
+        prefs.mode = .mosaicMask
+        prefs.pii = false
+        prefs.anonymizeSenders = true
+        prefs.watermark = true
+        prefs.heading = false
+        let added = prefs.addCustomTerms("ProjectAurora, acme-corp，projectaurora\nSecretClient")
+        #expect(added == 3, "trims, splits ASCII/CJK delimiters, and deduplicates case-insensitively")
+        #expect(prefs.customTerms == ["ProjectAurora", "acme-corp", "SecretClient"])
+        #expect(!prefs.isDefault)
+
+        ExportPreferences.save(prefs, to: defaults)
+        let loaded = ExportPreferences.load(from: defaults)
+        #expect(loaded == prefs)
+
+        var updated = loaded
+        updated.removeCustomTerm("ACME-CORP")
+        #expect(updated.customTerms == ["ProjectAurora", "SecretClient"])
+        ExportPreferences.save(updated, to: defaults)
+        #expect(ExportPreferences.load(from: defaults).customTerms == ["ProjectAurora", "SecretClient"])
+
+        ExportPreferences.reset(in: defaults)
+        #expect(ExportPreferences.load(from: defaults) == .default)
+    }
+
+    @Test func solidAndMosaicMasksIrreversiblyRemovePlaintextBeforeRendering() throws {
+        let secretKey = "sk-proj-TestSecretKey9876543210"
+        let email = "alice@example.com"
+        let homePath = "/Users/alice/workspace/app"
+        let customCode = "OperationFalcon"
+        let rawMessages = [
+            ExportMessage(id: "u1", role: .user, author: "Me", text: "Check \(email) for \(customCode)"),
+            ExportMessage(
+                id: "a1",
+                role: .persona,
+                author: "PrivateBot",
+                text: "Found key \(secretKey) at \(homePath)\n\n```sh\nexport API_KEY=\(secretKey)\n```"
+            ),
+        ]
+
+        for mode in [ShareRedact.Mode.solidMask, ShareRedact.Mode.mosaicMask] {
+            let options = ExportOptions(
+                questions: false,
+                heading: true,
+                dark: false,
+                redactMode: mode,
+                enabledCategories: Set(ShareRedact.Category.allCases),
+                customTerms: [customCode],
+                anonymizeSenders: false,
+                watermark: false
+            )
+            let prepared = try ChatExportRenderer.prepare(
+                rawMessages,
+                title: "Debug \(customCode) on 198.51.100.42",
+                agent: "PrivateBot",
+                options: options
+            )
+
+            let combined = ([prepared.title] + prepared.messages.map(\.text)).joined(separator: "\n")
+            for leaked in [secretKey, email, "/Users/alice/", customCode, "198.51.100.42"] {
+                #expect(!combined.contains(leaked), "\(mode) must strip \(leaked) before any view sees it")
+            }
+            let expectedStyle: ExportMaskToken.Style = mode == .mosaicMask ? .mosaic : .solid
+            let tokens = ExportRedactor.segments(in: combined).compactMap { seg -> ExportMaskToken? in
+                if case .mask(let t) = seg { t } else { nil }
+            }
+            #expect(!tokens.isEmpty)
+            #expect(tokens.allSatisfy { $0.style == expectedStyle })
+        }
+    }
+
+    @Test func semanticModeReplacesWithLocalizedPlaceholdersAndEscapesMarkdownAngles() throws {
+        let token = "ghp_1234567890abcdefghij1234567890"
+        let rawMessages = [
+            ExportMessage(
+                id: "a1",
+                role: .agent,
+                author: "Claude",
+                text: "Use \(token) here.\n\n```sh\necho \(token)\n```"
+            ),
+        ]
+        let options = ExportOptions(
+            questions: false,
+            heading: false,
+            dark: false,
+            redactMode: .semantic,
+            enabledCategories: [.secrets]
+        )
+        let prepared = try ChatExportRenderer.prepare(rawMessages, title: "", agent: "Claude", options: options)
+        let text = try #require(prepared.messages.first?.text)
+        #expect(!text.contains(token))
+        // Outside the code fence, `<...>` is escaped so MarkdownUI never strips it as raw HTML; inside the fence it stays verbatim.
+        let parts = text.components(separatedBy: "```sh")
+        #expect(parts.count == 2)
+        #expect(parts[0].contains("\\<"))
+        #expect(!parts[1].contains("\\<") && parts[1].contains("<"))
+    }
+
+    @Test func categoryCountsStayHonestWhenCategoriesOrModeAreTurnedOff() throws {
+        let rawMessages = [
+            ExportMessage(
+                id: "1",
+                role: .user,
+                author: "Me",
+                text: "Key sk-proj-9999999999999999, mail bob@example.com, host 203.0.113.42, path /Users/bob/src"
+            ),
+        ]
+
+        // Disable PII and Network & Paths: totalByCategory must still report all real detected hits.
+        let partial = try ChatExportRenderer.prepare(
+            rawMessages,
+            title: "",
+            agent: "Claude",
+            options: ExportOptions(
+                questions: false,
+                heading: false,
+                dark: false,
+                redactMode: .semantic,
+                enabledCategories: [.secrets]
+            )
+        )
+        #expect(partial.summary.totalByCategory[.secrets] == 1)
+        #expect(partial.summary.totalByCategory[.pii] == 1)
+        #expect(partial.summary.totalByCategory[.networkPaths] == 2)
+        #expect(partial.summary.activeByCategory[.secrets] == 1)
+        #expect(partial.summary.activeByCategory[.pii] == 0)
+        #expect(partial.summary.activeByCategory[.networkPaths] == 0)
+        #expect(partial.messages[0].text.contains("bob@example.com"), "disabled category stays unredacted")
+        #expect(!partial.messages[0].text.contains("sk-proj-9999999999999999"))
+
+        // Mode off (Original): totalByCategory still reports all hits, active is 0.
+        let original = try ChatExportRenderer.prepare(
+            rawMessages,
+            title: "",
+            agent: "Claude",
+            options: ExportOptions(
+                questions: false,
+                heading: false,
+                dark: false,
+                redactMode: .off,
+                enabledCategories: Set(ShareRedact.Category.allCases)
+            )
+        )
+        #expect(original.summary.total == 4)
+        #expect(original.summary.active == 0)
+        #expect(original.summary.totalByCategory[.secrets] == 1)
+        #expect(original.summary.totalByCategory[.pii] == 1)
+        #expect(original.summary.totalByCategory[.networkPaths] == 2)
+    }
+
+    @Test func anonymizeSendersReplacesNamesAndHidesSubtitleAgent() throws {
+        let day = Date(timeIntervalSince1970: 1_800_000_000)
+        let rawMessages = [
+            ExportMessage(id: "1", role: .user, author: "Alex", text: "Hello", time: day),
+            ExportMessage(id: "2", role: .persona, author: "MySecretHelper", text: "Hi there", time: day),
+        ]
+        let prepared = try ChatExportRenderer.prepare(
+            rawMessages,
+            title: "Notes",
+            agent: "MySecretHelper",
+            options: ExportOptions(questions: false, heading: true, dark: false, anonymizeSenders: true)
+        )
+        #expect(prepared.messages[0].author == ExportRedactor.anonymousUserLabel())
+        #expect(prepared.messages[1].author == PersonaBrandLockup.product)
+        #expect(!prepared.subtitle.contains("MySecretHelper"))
+    }
+
+    @Test func officialFooterNeverShowsCustomPrivateAssistantName() throws {
+        #expect(ExportFooter.brandName == "Persona")
+        #expect(ExportRedactor.officialAssistantLabel == PersonaBrandLockup.product)
+        let cg1 = try #require(ChatExportRenderer.draw(ExportFooter(page: nil), width: 360, scale: 2, dark: false))
+        let cg2 = try #require(ChatExportRenderer.draw(ExportFooter(page: "1/2"), width: 360, scale: 2, dark: true))
+        #expect(cg1.width > 0 && cg1.height > 0)
+        #expect(cg2.width > 0 && cg2.height > 0)
+    }
+
+    @Test func maskRendererDrawsDistinctSolidAndMosaicImages() throws {
+        let solidToken = ExportMaskToken(style: .solid, widthChars: 10, seed: 42)
+        let mosaicToken = ExportMaskToken(style: .mosaic, widthChars: 10, seed: 42)
+        for dark in [false, true] {
+            let solid = ExportMaskRenderer.renderImage(for: solidToken, fontPoints: 15, dark: dark, scale: 3)
+            let mosaic = ExportMaskRenderer.renderImage(for: mosaicToken, fontPoints: 15, dark: dark, scale: 3)
+            #expect(solid.size.width > 30 && solid.size.height >= 14)
+            #expect(mosaic.size.width > 30 && mosaic.size.height >= 14)
+            #expect(solid.pngData() != mosaic.pngData(), "solid and mosaic masks must render visually distinct pixels")
+        }
+    }
+
+    @Test func renderResultExportsRedactedPNGsWithAndWithoutWatermark() async throws {
+        let secret = "sk-proj-RenderLeakCheck987654321"
+        let day = Date(timeIntervalSince1970: 1_800_000_000)
+        let key = SessionKey(machineID: "hub", sessionID: "export-test")
+        let pieces: [ForwardDraft.Piece] = [
+            .init(
+                source: ForwardMessage.Source(key: key, item: "u1", role: .user, author: "Me", chat: "Credential Audit", project: nil, machine: nil, time: day),
+                raw: "Please inspect alice@example.com and \(secret) on 192.0.2.9 for ProjectAurora",
+                full: nil,
+                images: []
+            ),
+            .init(
+                source: ForwardMessage.Source(key: key, item: "a1", role: .persona, author: "PrivateAssistant", chat: "Credential Audit", project: nil, machine: nil, time: day),
+                raw: "Checked `/Users/alice/config.yaml` for ProjectAurora and rotated **\(secret)**.\n\n```sh\nAPI_KEY=\(secret)\n```",
+                full: nil,
+                images: []
+            ),
+        ]
+        let request = ExportRequest(
+            title: "Credential Audit",
+            agent: "PrivateAssistant",
+            pieces: { _ in pieces },
+            loadImage: { _ in nil },
+            width: 393
+        )
+
+        let solidNoWm = try await ChatExportRenderer.renderResult(
+            request,
+            options: ExportOptions(questions: false, heading: true, dark: false, redactMode: .solidMask, customTerms: ["ProjectAurora"], anonymizeSenders: true, watermark: false),
+            scale: 2
+        )
+        #expect(solidNoWm.pages.count == 1)
+        #expect(solidNoWm.summary.totalByCategory[.secrets] == 3)
+        #expect(solidNoWm.summary.totalByCategory[.pii] == 1)
+        #expect(solidNoWm.summary.totalByCategory[.networkPaths] == 2)
+        #expect(solidNoWm.summary.totalByCategory[.custom] == 2)
+        let bytesNoWm = try Data(contentsOf: solidNoWm.pages[0].file)
+        #expect(!bytesNoWm.isEmpty)
+        #expect(bytesNoWm.range(of: Data(secret.utf8)) == nil, "raw secret bytes must never appear in exported PNG")
+
+        let mosaicWm = try await ChatExportRenderer.renderResult(
+            request,
+            options: ExportOptions(questions: false, heading: true, dark: false, redactMode: .mosaicMask, customTerms: ["ProjectAurora"], anonymizeSenders: true, watermark: true),
+            scale: 2
+        )
+        #expect(mosaicWm.pages.count == 1)
+        let bytesWm = try Data(contentsOf: mosaicWm.pages[0].file)
+        #expect(!bytesWm.isEmpty)
+        #expect(bytesWm != bytesNoWm, "mosaic + watermark PNG must differ from solid without watermark")
+        #expect(bytesWm.range(of: Data(secret.utf8)) == nil)
+
+        // Optional sample capture for manual visual verification when PERSONA_EXPORT_SAMPLES is provided.
+        if let dir = ProcessInfo.processInfo.environment["PERSONA_EXPORT_SAMPLES"], !dir.isEmpty {
+            let folder = URL(fileURLWithPath: dir, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let samples: [(String, ExportOptions)] = [
+                ("export-semantic-light.png", ExportOptions(questions: false, heading: true, dark: false, redactMode: .semantic, customTerms: ["ProjectAurora"], anonymizeSenders: true, watermark: false)),
+                ("export-solid-light-watermark.png", ExportOptions(questions: false, heading: true, dark: false, redactMode: .solidMask, customTerms: ["ProjectAurora"], anonymizeSenders: true, watermark: true)),
+                ("export-mosaic-dark-watermark.png", ExportOptions(questions: false, heading: true, dark: true, redactMode: .mosaicMask, customTerms: ["ProjectAurora"], anonymizeSenders: true, watermark: true)),
+                ("export-mosaic-light.png", ExportOptions(questions: false, heading: true, dark: false, redactMode: .mosaicMask, customTerms: ["ProjectAurora"], anonymizeSenders: false, watermark: false)),
+            ]
+            for (name, opts) in samples {
+                let res = try await ChatExportRenderer.renderResult(request, options: opts, scale: 3)
+                if let file = res.pages.first?.file {
+                    let dst = folder.appending(path: name)
+                    try? FileManager.default.removeItem(at: dst)
+                    try FileManager.default.copyItem(at: file, to: dst)
+                }
+            }
+        }
     }
 }

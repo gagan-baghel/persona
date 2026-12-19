@@ -1,0 +1,12 @@
+{
+  "heading": "来源同步",
+  "behind": "{source}同步延迟。请打开{repair}（{entry}）。",
+  "reconnect": "请在{repair}中重新连接{source}（{entry}）。",
+  "mail": "邮件",
+  "lark": "飞书同步",
+  "subscription": "订阅来源",
+  "connector": "已连接的来源",
+  "inbox_settings": "设置中的「收件箱来源」",
+  "lark_settings": "设置中的「连接器 › 飞书机器人」",
+  "mail_settings": "设置中的「连接器 › 邮件」"
+}

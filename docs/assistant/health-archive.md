@@ -50,7 +50,7 @@ Every record a consumer reads (`changes`, `samples`) has this shape. Unknown fie
 | `source_bundle_id` | string | `HKSourceRevision.source.bundleIdentifier`. Tells Apple Watch, iPhone and third-party apps apart; data another app wrote into Health (a band's own app, for example) comes back with that app's bundle id. |
 | `source_name` | string | `HKSourceRevision.source.name`. |
 | `source_version` | string | `HKSourceRevision.version`. |
-| `device` | object | `{name, model, hardware, product_type}`: `HKDevice.name`, `.model`, `.hardwareVersion` and `HKSourceRevision.productType` (`Watch7,1`). Empty strings when HealthKit gave none. |
+| `device` | object | `{name, model, hardware, product_type}`: `HKDevice.name`, `.model`, `.hardwareVersion` and `HKSourceRevision.productType` (`Watch0,0`). Empty strings when HealthKit gave none. |
 | `metadata` | object | The metadata dictionary, raw (`{}` when the sample has none). |
 | `extra` | object | The class's own properties as the phone read them, raw: a workout's activity type, duration, totals, activities, events and statistics; an ECG's classification, average heart rate and voltage measurements; a quantity's `count` and series statistics. Absent when there are none. |
 | `associations` | array | `[{uuid, type}]`: the samples a workout is associated with or a correlation contains, by reference. Each is stored as a sample of its own. |
@@ -71,18 +71,18 @@ per period. Summing raw samples across sources double counts; pick a source per 
 {
   "v": 1,
   "batch_id": "6f0c8f8e-0000-4000-8000-000000000001",
-  "stream": {"install_id": "9a1d…-uuid", "time_zone": "Europe/Berlin", "device_model": "iPhone17,1",
-             "os_version": "26.1", "app_version": "1.0 (100)"},
+  "stream": {"install_id": "9a1d…-uuid", "time_zone": "UTC", "device_model": "iPhone00,0",
+             "os_version": "0.0", "app_version": "1.0 (100)"},
   "trigger": "background_delivery",
   "type": "sleep_analysis", "kind": "category",
   "generation": 0, "phase": "backfill", "complete": false,
   "anchor": "a1.<opaque>",
-  "sources": [{"bundle_id": "com.apple.health.<id>", "name": "Apple Watch", "version": "11.1"}],
-  "devices": [{"name": "Apple Watch", "model": "Watch", "hardware": "Watch7,1", "product_type": "Watch7,1"}],
+  "sources": [{"bundle_id": "com.apple.health.<id>", "name": "Apple Watch", "version": "0.0"}],
+  "devices": [{"name": "Apple Watch", "model": "Watch", "hardware": "Watch0,0", "product_type": "Watch0,0"}],
   "samples": [
     {"uuid": "3c1e…", "start": "2026-11-27T22:41:00.000Z", "end": "2026-11-27T23:12:30.000Z",
-     "tz": "Europe/Berlin", "value": 3, "value_label": "asleepCore", "unit": "",
-     "source": 0, "device": 0, "metadata": {"HKTimeZone": "Europe/Berlin"}}
+     "tz": "UTC", "value": 3, "value_label": "asleepCore", "unit": "",
+     "source": 0, "device": 0, "metadata": {"HKTimeZone": "UTC"}}
   ],
   "deleted": ["0b7d…"]
 }

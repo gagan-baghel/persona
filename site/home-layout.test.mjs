@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import vm from "node:vm";
 
 function stylesheet(html) {
   const styles = [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/g)].map((match) => match[1]).join("\n");
@@ -71,5 +72,109 @@ for (const page of ["index.html", "en/index.html"]) {
       "a height can only be animated to auto with interpolate-size");
     assert.match(declarations(lessMotion, ".faq details::details-content"), /(?:^|;)transition:none(?:;|$)/,
       "* does not match ::details-content, so the answers keep sliding under reduced motion without a rule of their own");
+  });
+}
+
+function runExtensionsPageScript(html, initialHash) {
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  const mainScript = scripts.at(-1);
+  assert.ok(mainScript && mainScript.includes("openFromHash"), "expected inline catalog script");
+
+  const elements = new Map();
+  const windowListeners = new Map();
+  const makeEl = (tag = "div", id = "") => ({
+    tagName: tag.toUpperCase(),
+    id,
+    className: "",
+    value: "",
+    hidden: id === "error" || id === "empty" || id.startsWith("st-"),
+    open: false,
+    scrollTop: 0,
+    innerHTML: "",
+    title: "",
+    dataset: {},
+    style: { setProperty() {} },
+    classList: { toggle() {}, add() {}, remove() {} },
+    children: [],
+    _first: { textContent: "" },
+    _text: "",
+    get firstElementChild() { return this.children[0] || this._first; },
+    get textContent() { return this._text; },
+    set textContent(v) {
+      this._text = String(v);
+      if (v === "") this.children = [];
+    },
+    append(...items) {
+      for (const it of items) {
+        if (typeof it === "string") this._text += it;
+        else if (it?.isFragment) this.children.push(...it.children);
+        else if (it) this.children.push(it);
+      }
+    },
+    setAttribute() {},
+    addEventListener() {},
+    showModal() { this.open = true; },
+    close() { this.open = false; },
+  });
+
+  const location = { pathname: "/extensions/", search: "", hash: initialHash };
+  const document = {
+    activeElement: { tagName: "BODY", focus() {} },
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, makeEl("div", id));
+      return elements.get(id);
+    },
+    createElement(tag) { return makeEl(tag); },
+    createDocumentFragment() {
+      return { isFragment: true, children: [], append(...items) { this.children.push(...items); } };
+    },
+    addEventListener() {},
+  };
+  const sandbox = {
+    document,
+    location,
+    history: { replaceState() {}, back() {} },
+    window: { addEventListener(type, fn) { windowListeners.set(type, fn); } },
+    Image: class { set src(_) {} remove() {} get classList() { return { add() {} }; } },
+    IntersectionObserver: class { observe() {} },
+    URLSearchParams,
+    Intl,
+    setTimeout,
+    clearTimeout,
+    fetch: async () => ({
+      ok: true,
+      async json() {
+        return {
+          extensions: [
+            { id: "github", name: "GitHub", description: "GitHub integration", tags: ["code"], categories: ["Dev"], downloads: 42 },
+          ],
+        };
+      },
+    }),
+  };
+  vm.runInNewContext(mainScript, sandbox);
+  return { elements, location, windowListeners };
+}
+
+for (const page of ["extensions/index.html", "en/extensions/index.html"]) {
+  test(`${page}: malformed URL hash does not trigger error state or throw on hashchange`, async () => {
+    const html = await readFile(new URL(`./public/${page}`, import.meta.url), "utf8");
+    const { elements, location, windowListeners } = runExtensionsPageScript(html, "#100%");
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(elements.get("error").hidden, true, "catalog load must not enter error state on malformed hash");
+    assert.equal(elements.get("grid").children.length, 1, "rendered extension cards must remain in grid");
+    assert.equal(elements.get("detail").open, false);
+
+    const onHashChange = windowListeners.get("hashchange");
+    assert.equal(typeof onHashChange, "function");
+
+    location.hash = "#github";
+    onHashChange();
+    assert.equal(elements.get("detail").open, true);
+
+    location.hash = "#%E0%A4%A";
+    assert.doesNotThrow(() => onHashChange());
+    assert.equal(elements.get("detail").open, false, "malformed hash closes detail dialog like an unknown id");
   });
 }

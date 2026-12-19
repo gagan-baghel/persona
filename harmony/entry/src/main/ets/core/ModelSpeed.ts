@@ -47,29 +47,23 @@ export function parseServiceTiers(data: Record<string, Object> | undefined | nul
   return ids;
 }
 
-/**
- * Returns Speed options (`Standard` / `Fast`) ONLY when `service_tiers` is advertised on the session.
- * Never infers Speed options without `service_tiers`.
- */
+// The node projects the active model's ordered service tiers. Preserve new catalog choices on older clients.
 export function speedOptionsForSession(data: Record<string, Object> | undefined | null): SpeedOption[] {
-  const tiers = parseServiceTiers(data);
-  if (tiers.length === 0) return [];
-  const options: SpeedOption[] = [];
-  if (tiers.includes('default')) {
-    options.push({
-      id: 'default',
-      titleKey: 'session_speed_standard',
-      detailKey: 'session_speed_standard_detail'
-    });
+  const names = new Map<string, string>();
+  const raw = data?.['service_tiers'];
+  if (Array.isArray(raw)) {
+    for (const item of raw as Object[]) {
+      const record = asRecord(item);
+      if (str(record, 'name')) names.set(str(record, 'id').trim(), str(record, 'name'));
+    }
   }
-  if (tiers.includes('priority')) {
-    options.push({
-      id: 'priority',
-      titleKey: 'session_speed_fast',
-      detailKey: 'session_speed_fast_detail'
+  return parseServiceTiers(data).filter((id: string) => /^[a-z0-9_][a-z0-9_-]{0,63}$/.test(id))
+    .map((id: string): SpeedOption => {
+      if (id === 'default') return { id, titleKey: 'session_speed_standard', detailKey: 'session_speed_standard_detail' };
+      if (id === 'priority') return { id, titleKey: 'session_speed_fast', detailKey: 'session_speed_fast_detail' };
+      if (id === 'ultrafast') return { id, titleKey: 'wave44b_session_speed_ultrafast', detailKey: 'wave44b_session_speed_ultrafast_detail' };
+      return { id, titleKey: names.get(id) || id, detailKey: 'session_speed_applies_next_turn' };
     });
-  }
-  return options;
 }
 
 export function currentServiceTier(data: Record<string, Object> | undefined | null): string {

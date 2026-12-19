@@ -1,109 +1,32 @@
+//go:build !assistant_shard || assistant_models
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func managedProfileService(t *testing.T) (*Service, *fakeHub, *downStore) {
-	t.Helper()
-	s, f, st := modelService(t)
-	profileToolsDevices(s)
-	putLaunchers(t, s, storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "gw", Model: "live-main", SmallModel: "live-small", Effort: "low"}})
-	return s, f, st
-}
-
-func managedBusinessSnapshot(t *testing.T, s *Service, st *downStore) map[string]string {
-	t.Helper()
-	values, _ := profileStoreSnapshot(st.memStore)
-	keys := []string{modelProfilesKey, modelProfileStateKey, launchersManagedKey, settingsKey}
-	for _, id := range modelCategoryIDs {
-		keys = append(keys, modelRecordKey(id))
-	}
-	out := map[string]string{}
-	for _, key := range keys {
-		out[key] = string(values[key])
-	}
-	return out
-}
-
-func runManagedProfileTool(t *testing.T, s *Service, name string, args any, allow bool, check func(proto.Interaction), beforeAnswer func()) proto.ToolResult {
-	t.Helper()
-	done := make(chan proto.ToolResult, 1)
-	go func() {
-		done <- s.Tool(context.Background(), ToolCall{Name: name, Arguments: json.RawMessage(managedJSON(t, args)), MachineID: "server", SessionID: "main"})
-	}()
-	card, ok := awaitCard(s)
-	if !ok {
-		t.Fatal("no approval card")
-	}
-	if check != nil {
-		check(card)
-	}
-	if beforeAnswer != nil {
-		beforeAnswer()
-	}
-	raw, _ := json.Marshal(proto.Resolution{Allow: &allow})
-	if _, err := s.Action(context.Background(), Action{Op: "answer", InteractionID: card.ID, Answer: raw}); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case result := <-done:
-		return result
-	case <-time.After(5 * time.Second):
-		t.Fatal("approved model-profile tool did not finish")
-		return proto.ToolResult{}
-	}
-}
-
-func managedJSON(t *testing.T, value any) string {
-	t.Helper()
-	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(raw)
-}
-
-func managedToolText(t *testing.T, result proto.ToolResult) string {
-	t.Helper()
-	if result.IsError || len(result.Content) != 1 {
-		t.Fatalf("tool result: %+v", result)
-	}
-	return result.Content[0].Text
-}
-
-func managedProfile(t *testing.T, s *Service, id string) ModelProfileView {
-	t.Helper()
-	view := profilesOf(t, s)
-	i := slices.IndexFunc(view.Profiles, func(p ModelProfileView) bool { return p.ID == id })
-	if i < 0 {
-		t.Fatalf("profile %s missing from %+v", id, view.Profiles)
-	}
-	return view.Profiles[i]
-}
-
 func TestManagedProfileBindingsSaveReadbackAndExplicitApply(t *testing.T) {
 	s, _, st := managedProfileService(t)
 	ctx := context.Background()
-	live := modelRecord{Revision: 3, Binding: ModelBinding{Provider: "launcher.gw", Model: "live-old"}}
-	if err := st.PutSetting(ctx, modelRecordKey("agent.new"), live); err != nil {
+	live := models.ModelRecord{Revision: 3, Binding: ModelBinding{Provider: "launcher.gw", Model: "live-old"}}
+	if err := st.PutSetting(ctx, models.ModelRecordKey("agent.new"), live); err != nil {
 		t.Fatal(err)
 	}
-	tiers := map[string]ModelTier{"dev": {Launcher: "gw", Model: "tier-old", Aliases: []string{"standard"}}}
-	storeProfiles(t, st, ModelProfile{ID: "performance", Name: "Performance",
+	tiers := map[string]models.ModelTier{"dev": {Launcher: "gw", Model: "tier-old", Aliases: []string{"standard"}}}
+	storeProfiles(t, st, models.ModelProfile{ID: "performance", Name: "Performance",
 		Purposes:  map[string]ModelBinding{"agent.new": {Provider: "launcher.gw", Model: "profile-old"}},
-		Launchers: map[string]LauncherModels{"gw": {SmallModel: profileValue("profile-small"), Effort: profileValue("low")}}, Tiers: tiers})
-	if err := st.PutSetting(ctx, modelProfileStateKey, modelProfileState{Active: "performance"}); err != nil {
+		Launchers: map[string]models.LauncherModels{"gw": {SmallModel: models.ProfileValue("profile-small"), Effort: models.ProfileValue("low")}}, Tiers: tiers})
+	if err := st.PutSetting(ctx, models.ModelProfileStateKey, models.ModelProfileState{Active: "performance"}); err != nil {
 		t.Fatal(err)
 	}
 	tiersBefore := managedJSON(t, tiers)
@@ -123,9 +46,9 @@ func TestManagedProfileBindingsSaveReadbackAndExplicitApply(t *testing.T) {
 			}
 		}, nil)
 	var saved struct {
-		Revision int64            `json:"revision"`
-		Profile  ModelProfileView `json:"profile"`
-		Note     string           `json:"note"`
+		Revision int64                   `json:"revision"`
+		Profile  models.ModelProfileView `json:"profile"`
+		Note     string                  `json:"note"`
 	}
 	if err := json.Unmarshal([]byte(managedToolText(t, result)), &saved); err != nil {
 		t.Fatal(err)
@@ -141,13 +64,13 @@ func TestManagedProfileBindingsSaveReadbackAndExplicitApply(t *testing.T) {
 	if managedJSON(t, readBack.Tiers) != tiersBefore {
 		t.Fatalf("bindings edit changed tiers: %s", managedJSON(t, readBack.Tiers))
 	}
-	if current, err := s.modelRecord(ctx, "agent.new"); err != nil || !reflect.DeepEqual(current, live) {
+	if current, err := s.models().ModelRecord(ctx, "agent.new"); err != nil || !reflect.DeepEqual(current, live) {
 		t.Fatalf("save changed current purpose: %+v %v", current, err)
 	}
-	if current := s.storedLaunchers(ctx)[0]; current.SmallModel != "live-small" || current.Effort != "low" {
+	if current := s.models().StoredLaunchers(ctx)[0]; current.SmallModel != "live-small" || current.Effort != "low" {
 		t.Fatalf("save changed current launcher: %+v", current)
 	}
-	state, err := s.readModelProfileState(ctx)
+	state, err := s.models().ReadModelProfileState(ctx)
 	if err != nil || len(state.Events) != 1 {
 		t.Fatalf("events: %+v %v", state.Events, err)
 	}
@@ -157,13 +80,13 @@ func TestManagedProfileBindingsSaveReadbackAndExplicitApply(t *testing.T) {
 	}
 	// Saving was deliberately not an apply. An explicit switch changes live settings and retains the standard rollback.
 	requireProfileMCP(t, s, "model_profile_switch", map[string]any{"id": "performance"}, nil)
-	if current, err := s.modelRecord(ctx, "agent.new"); err != nil || current.Binding.Model != "profile-new" || current.Binding.Effort != "high" {
+	if current, err := s.models().ModelRecord(ctx, "agent.new"); err != nil || current.Binding.Model != "profile-new" || current.Binding.Effort != "high" {
 		t.Fatalf("explicit apply: %+v %v", current, err)
 	}
-	if current := s.storedLaunchers(ctx)[0]; current.SmallModel != "" || current.Effort != "medium" {
+	if current := s.models().StoredLaunchers(ctx)[0]; current.SmallModel != "" || current.Effort != "medium" {
 		t.Fatalf("applied launcher: %+v", current)
 	}
-	if state, _ := s.readModelProfileState(ctx); len(state.rollbackStack()) == 0 {
+	if state, _ := s.models().ReadModelProfileState(ctx); len(state.RollbackStack()) == 0 {
 		t.Fatal("explicit apply lost the existing switch rollback")
 	}
 }
@@ -172,21 +95,21 @@ func TestManagedProfileRevisionConflictAndDenialWriteNothing(t *testing.T) {
 	for _, when := range []string{"revision conflict", "owner denies"} {
 		t.Run(when, func(t *testing.T) {
 			s, _, st := managedProfileService(t)
-			storeProfiles(t, st, ModelProfile{ID: "performance", Name: "Performance"}, ModelProfile{ID: "economy", Name: "Economy"})
+			storeProfiles(t, st, models.ModelProfile{ID: "performance", Name: "Performance"}, models.ModelProfile{ID: "economy", Name: "Economy"})
 			args := map[string]any{"action": "set", "key": modelProfileBindingsKey, "value": map[string]any{
 				"profile": "performance", "purposes": map[string]any{"assistant": map[string]any{"provider": "launcher.gw", "model": "approved-model"}}}}
 			allow := when != "owner denies"
 			result := runManagedProfileTool(t, s, "persona_settings", args, allow, nil, func() {
 				if when == "revision conflict" {
 					// Change another profile: the catalog revision, not just the target's before-image, must protect the card.
-					if _, err := s.saveModelProfile(context.Background(), nil, "economy", ProfileActor{Kind: "hub"}, func(p *ModelProfile, _ bool) error {
+					if _, err := s.models().SaveModelProfile(context.Background(), nil, "economy", models.ProfileActor{Kind: "hub"}, func(p *models.ModelProfile, _ bool) error {
 						p.Description = "edited while the card waited"
 						return nil
 					}); err != nil {
 						t.Error(err)
 					}
 				}
-			})
+			}, when == "revision conflict")
 			text := managedToolText(t, result)
 			if allow && !strings.Contains(text, "changed after the card") || !allow && !strings.Contains(text, "declined") {
 				t.Fatalf("result: %s", text)
@@ -209,10 +132,10 @@ func TestManagedProfileRevisionConflictAndDenialWriteNothing(t *testing.T) {
 func TestManagedProfileClearPurposeRestoresInheritance(t *testing.T) {
 	s, _, st := managedProfileService(t)
 	ctx := context.Background()
-	if err := st.PutSetting(ctx, modelRecordKey("agent.new"), modelRecord{Revision: 2, Binding: ModelBinding{Provider: "launcher.gw", Model: "explicit-old"}}); err != nil {
+	if err := st.PutSetting(ctx, models.ModelRecordKey("agent.new"), models.ModelRecord{Revision: 2, Binding: ModelBinding{Provider: "launcher.gw", Model: "explicit-old"}}); err != nil {
 		t.Fatal(err)
 	}
-	storeProfiles(t, st, ModelProfile{ID: "performance", Name: "Performance", Purposes: map[string]ModelBinding{
+	storeProfiles(t, st, models.ModelProfile{ID: "performance", Name: "Performance", Purposes: map[string]ModelBinding{
 		"agent.new": {Provider: "launcher.gw", Model: "profile-old"}}})
 	result := runManagedProfileTool(t, s, "persona_settings", map[string]any{"action": "set", "key": modelProfileBindingsKey,
 		"value": map[string]any{"profile": "performance", "purposes": map[string]any{"agent.new": nil}}}, true, nil, nil)
@@ -223,14 +146,14 @@ func TestManagedProfileClearPurposeRestoresInheritance(t *testing.T) {
 		t.Fatalf("null did not make an explicit inherit binding: %+v", p.Purposes)
 	}
 	requireProfileMCP(t, s, "model_profile_switch", map[string]any{"id": "performance"}, nil)
-	if current, err := s.modelRecord(ctx, "agent.new"); err != nil || current.Binding != (ModelBinding{}) {
+	if current, err := s.models().ModelRecord(ctx, "agent.new"); err != nil || current.Binding != (ModelBinding{}) {
 		t.Fatalf("apply did not restore inheritance: %+v %v", current, err)
 	}
 }
 
 func TestManagedProfileRejectsInvalidInputBeforeCard(t *testing.T) {
 	s, _, st := managedProfileService(t)
-	storeProfiles(t, st, ModelProfile{ID: "performance", Name: "Performance"})
+	storeProfiles(t, st, models.ModelProfile{ID: "performance", Name: "Performance"})
 	before := managedBusinessSnapshot(t, s, st)
 	for _, value := range []map[string]any{
 		{"profile": "performance", "purposes": map[string]any{"unknown": map[string]any{}}},
@@ -254,18 +177,18 @@ func TestManagedProfileRejectsInvalidInputBeforeCard(t *testing.T) {
 	}
 }
 
-func TestModelProfileCapturePreservesTiersAndCurrentConfiguration(t *testing.T) {
+func TestModelProfileCaptureCopiesLiveRolesAndPreservesCurrentConfiguration(t *testing.T) {
 	s, _, st := managedProfileService(t)
+	setCollaborationRoles(t, s, true)
 	ctx := context.Background()
-	live := modelRecord{Revision: 4, Binding: ModelBinding{Provider: "launcher.gw", Model: "live-new", Effort: "high"}}
-	if err := st.PutSetting(ctx, modelRecordKey("agent.new"), live); err != nil {
+	live := models.ModelRecord{Revision: 4, Binding: ModelBinding{Provider: "launcher.gw", Model: "live-new", Effort: "high"}}
+	if err := st.PutSetting(ctx, models.ModelRecordKey("agent.new"), live); err != nil {
 		t.Fatal(err)
 	}
-	customTiers := map[string]ModelTier{"dev": {Launcher: "gw", Model: "kept-tier", Description: "Keep this preset",
-		Candidates: []TierCandidate{{Launcher: "gw", Model: "kept-tier"}, {Launcher: "claude", Model: "fallback-model"}}, Aliases: []string{"standard"}}}
-	storeProfiles(t, st, ModelProfile{ID: "performance", Name: "Performance", Purposes: map[string]ModelBinding{
+	customTiers := map[string]models.ModelTier{"dev": {Launcher: "gw", Model: "kept-tier", Description: "Keep this preset",
+		Candidates: []models.TierCandidate{{Launcher: "gw", Model: "kept-tier"}, {Launcher: "claude", Model: "fallback-model"}}, Aliases: []string{"standard"}}}
+	storeProfiles(t, st, models.ModelProfile{ID: "performance", Name: "Performance", Purposes: map[string]ModelBinding{
 		"agent.new": {Provider: "launcher.gw", Model: "stored-old"}}, Tiers: customTiers})
-	tiersBefore := managedJSON(t, customTiers)
 	captureNote := i18n.T(i18n.Default, "assistant-settings_tool.model_profile_capture_note")
 	result := runManagedProfileTool(t, s, "model_profile_capture", map[string]any{"id": "performance"}, true, func(card proto.Interaction) {
 		if card.ToolName != "model_profile_capture" || !strings.Contains(card.Summary, captureNote) {
@@ -274,49 +197,16 @@ func TestModelProfileCapturePreservesTiersAndCurrentConfiguration(t *testing.T) 
 	}, nil)
 	managedToolText(t, result)
 	p := managedProfile(t, s, "performance")
-	if len(p.Purposes) != len(modelCategoryIDs) || p.Purposes["agent.new"] != live.Binding {
+	if len(p.Purposes) != len(models.ModelCategoryIDs) || p.Purposes["agent.new"] != live.Binding {
 		t.Fatalf("capture purposes: %+v", p.Purposes)
 	}
-	if managedJSON(t, p.Tiers) != tiersBefore {
-		t.Fatalf("capture changed tiers:\nbefore %s\nafter  %s", tiersBefore, managedJSON(t, p.Tiers))
+	if got := p.Tiers["dev"]; got.Model != "live-new" || len(got.Candidates) != 0 || len(p.Tiers) != 5 {
+		t.Fatalf("capture did not copy live roles: %s", managedJSON(t, p.Tiers))
 	}
-	if current, err := s.modelRecord(ctx, "agent.new"); err != nil || !reflect.DeepEqual(current, live) {
+	if current, err := s.models().ModelRecord(ctx, "agent.new"); err != nil || !reflect.DeepEqual(current, live) {
 		t.Fatalf("capture changed current purpose: %+v %v", current, err)
 	}
-	if current := s.storedLaunchers(ctx)[0]; current.Model != "live-main" || current.SmallModel != "live-small" || current.Effort != "low" {
+	if current := s.models().StoredLaunchers(ctx)[0]; current.Model != "live-main" || current.SmallModel != "live-small" || current.Effort != "low" {
 		t.Fatalf("capture changed current launcher: %+v", current)
-	}
-}
-
-func TestModelProfileSaveEventRecordsActualWebDiffNotLiveDrift(t *testing.T) {
-	s, _, st := managedProfileService(t)
-	storeProfiles(t, st, ModelProfile{ID: "performance", Name: "Performance",
-		Purposes:  map[string]ModelBinding{"assistant": {Provider: "launcher.gw", Model: "stored-old"}},
-		Launchers: map[string]LauncherModels{"gw": {SmallModel: profileValue("old-small")}},
-		Tiers:     map[string]ModelTier{"dev": {Launcher: "gw", Model: "old-tier"}}})
-	body := `{"revision":1,"name":"Performance","purposes":{"assistant":{"provider":"launcher.gw","model":"stored-new"}},"launchers":{"gw":{"small_model":"new-small"}},"tiers":{"dev":{"launcher":"gw","model":"new-tier"}}}`
-	response := request(s, http.MethodPut, "/api/v1/model-profiles/performance", body)
-	if response.Code != http.StatusOK {
-		t.Fatalf("web save: %d %s", response.Code, response.Body)
-	}
-	state, err := s.readModelProfileState(context.Background())
-	if err != nil || len(state.Events) != 1 {
-		t.Fatalf("events: %+v %v", state.Events, err)
-	}
-	want := []string{"purposes.assistant", "launchers.gw.small_model", "tiers.dev"}
-	if event := state.Events[0]; event.Action != "save" || !slices.Equal(event.Changed, want) || event.By.Kind != "hub" {
-		t.Fatalf("save event: %+v, want changed %v", event, want)
-	}
-	p := managedProfile(t, s, "performance")
-	if p.Purposes["assistant"].Model != "stored-new" || !slices.Contains(p.Changes, "assistant") {
-		t.Fatalf("saved value and independent live drift should coexist: %+v", p)
-	}
-	// Older readers that do not know changed still decode the event normally.
-	var oldReader struct {
-		Action string `json:"action"`
-		To     string `json:"to"`
-	}
-	if raw := managedJSON(t, state.Events[0]); json.Unmarshal([]byte(raw), &oldReader) != nil || oldReader.Action != "save" || oldReader.To != "performance" {
-		t.Fatalf("old reader compatibility: %s", raw)
 	}
 }

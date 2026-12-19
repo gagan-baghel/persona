@@ -8,24 +8,36 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
+	"path/filepath"
 
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/clitext"
+	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/manager"
 	"github.com/nwverse/persona/server/internal/managerconf"
+	"github.com/nwverse/persona/server/internal/memguard"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/procs"
+	"github.com/nwverse/persona/server/internal/telemetry"
 	"github.com/nwverse/persona/server/internal/tunnel"
 	"github.com/nwverse/persona/server/internal/update"
+	"github.com/nwverse/persona/server/internal/upgrade"
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
-// Assistant is `assistant [drop-shared-tables … | north-star … | search-reindex]`: the built-in manager on the hub's
-// bus (the hub starts it, token on stdin), the cleanup of its old tables in the hub's database (docs/server/server.md
-// "The default manager's own database"), its north-star readout, or its chat search index emptied to be read again
-// (docs/assistant/assistant.md "Chat search (#6282)").
+func init() {
+	extmgr.ProvideLocalUsage(usagemeterlocal.PrepareLocalUsage)
+}
+
+// Assistant is `assistant [drop-shared-tables … | north-star … | search-reindex | owner-utterances backfill|triage …]`: the
+// built-in manager on the hub's bus (the hub starts it, token on stdin), the cleanup of its old tables in the hub's
+// database (docs/server/server.md "The default manager's own database"), its north-star readout, its chat search index
+// emptied to be read again (docs/assistant/assistant.md "Chat search (#6282)"), or the backfill of the queue of the
+// owner's own words (docs/assistant/owner-utterances.md).
 func Assistant(ctx context.Context, build update.Build, args []string, stdin io.Reader) error {
 	if len(args) > 0 && args[0] == "drop-shared-tables" {
 		return assistant.DropSharedCommand(ctx, args[1:], os.Stdout, os.Stderr)
@@ -36,8 +48,11 @@ func Assistant(ctx context.Context, build update.Build, args []string, stdin io.
 	if len(args) > 0 && args[0] == "search-reindex" {
 		return assistant.SearchReindexCommand(ctx, args[1:], os.Stdout, os.Stderr)
 	}
+	if len(args) > 0 && args[0] == "owner-utterances" {
+		return ownerUtterances(ctx, args[1:], os.Stdout, os.Stderr)
+	}
 	if len(args) > 0 {
-		return clitext.UsageError("usage: " + clitext.CommandName() + " assistant [drop-shared-tables [--yes] | north-star [--date D] [--split T] [--tz Z] | search-reindex]")
+		return clitext.UsageError("usage: " + clitext.CommandName() + " assistant [drop-shared-tables [--yes] | north-star [--date D] [--split T] [--tz Z] | search-reindex | owner-utterances backfill --since T --until T [--dry-run] [--sample N] | owner-utterances triage --since T --until T (--dry-run --model-file F | [--max-new N] [--rows]) | owner-utterances correct --line ID (--task T | --not-task)]")
 	}
 	// What a parent left inheritable (an older hub's listening socket) stops here, not in every node, extension and
 	// agent the manager starts. Here, not in main: the sandbox's launcher hands its descriptors on by exec.
@@ -46,16 +61,31 @@ func Assistant(ctx context.Context, build update.Build, args []string, stdin io.
 	// image started is this one's child then, and only this reaps it.
 	osproc.ReapInherited()
 	procs.AtStart() // the hub's cap (or its own, as a service of its own), out of what the manager starts
-	if identity.Getenv("PERSONA_ASSISTANT_DEPLOY") == assistant.DeployService {
+	// A soft memory limit from the container's, and snapshots of where the memory went past a threshold
+	// (docs/operations/profiling.md "Memory guard"): a runaway manager no longer takes its extensions down first.
+	memguard.Start(ctx, "assistant", filepath.Join(identity.HomeDir(), "logs", "diagnostics"), log.Printf)
+	// OTLP export when the environment or hub.json's "telemetry" names a Collector (internal/telemetry); the computers'
+	// names are added once the extensions' manager knows them (extmgr.Manager.Run).
+	defer telemetry.Start("persona-manager", build.Version, telemetry.HubBlock(identity.HomeDir()), nil, log.Printf).Stop()
+	deploy := identity.Getenv("PERSONA_ASSISTANT_DEPLOY")
+	if deploy == assistant.DeployService {
 		// A service of its own (its unit says so): on its binding, waiting when the hub refuses it. Not bound is a
 		// configuration mistake: exit 2, which its unit does not restart.
-		err := manager.RunBuiltin(ctx, build, os.Stdout)
+		state := upgrade.InstallStateAt(identity.HomeDir())
+		err := manager.RunBuiltinWithCutover(ctx, build, os.Stdout, func() error {
+			return state.AdmitBuiltin(build.Number)
+		}, state.DrainBuiltin)
 		var ce manager.ConfigError
 		if errors.As(err, &ce) {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
 		return err
+	}
+	if deploy == "child" {
+		if err := upgrade.InstallStateAt(identity.HomeDir()).AdmitBuiltin(build.Number); err != nil {
+			return err
+		}
 	}
 	return assistant.Main(ctx, build, stdin)
 }

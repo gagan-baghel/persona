@@ -1,0 +1,6 @@
+test "shows the visible screen" {
+    set(params: ["mid": "laptop", "id": "s-1"])
+    handle("refresh")
+    advance(20)
+    expect(contains(state("screen"), "PASS"))
+}

@@ -36,13 +36,14 @@ final class FileUploadTests: XCTestCase {
         XCTAssertEqual(hits(items) - before, 1, "the chat's items read once")
     }
 
-    /// The + menu offers Files next to Photos and Take Photo.
+    /// The iPhone's default tab offers Browse Files. The iPad's + menu offers Files.
     @MainActor func testMenuHasFiles() throws {
         let app = try launch([])
         let plus = app.buttons["shell-composer-add"].firstMatch
         XCTAssertTrue(plus.waitForExistence(timeout: 15), "no + button:\n\(app.debugDescription)")
         plus.tap()
-        XCTAssertTrue(app.buttons["文件"].waitForExistence(timeout: 5), "no 文件 item:\n\(app.debugDescription)")
+        let files = app.buttons[UIDevice.current.userInterfaceIdiom == .phone ? "attach-browse-files" : "文件"]
+        XCTAssertTrue(files.waitForExistence(timeout: 5), app.debugDescription)
     }
 
     /// A file picked goes up as a card above the box (#8361): typing meanwhile is never interrupted, the words stay

@@ -1,0 +1,3 @@
+<TextView xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/quota_message" style="@style/QuotaText.Detail"
+            android:gravity="center" android:maxLines="3" android:drawableTop="@drawable/quota_empty"
+            android:drawablePadding="4dp" android:text="@string/app_quota_loading" />

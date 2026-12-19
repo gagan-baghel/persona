@@ -15,12 +15,14 @@ import { directUserWaiting, directWaitingCount } from "../lib/direct-waiting";
 import { resetDirectionNames } from "../lib/direction-names";
 import { getFeedState, type TaskPlan } from "../lib/feed";
 import { resetManagerChoice } from "../lib/manager-choice";
+import { writeSidebarConversationTreeEnabled } from "../lib/sidebar-conversation-tree";
 import { setRecentCount } from "../lib/sidebar-recent";
 import { refresh, refreshTodos, reset, useStore } from "../lib/store";
 import type { Todo } from "../lib/todos";
 import type { OwnerAsk } from "../lib/todo-view-wire";
 import type { Interaction, Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
+import { SidebarRail } from "./shell/navigation/SidebarRail";
 import { AssistantActionBar } from "./assistant/Tasks";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -48,6 +50,7 @@ const flush = async () => {
 
 beforeEach(async () => {
   localStorage.clear();
+  writeSidebarConversationTreeEnabled(true);
   await initI18n("en");
   history.replaceState(null, "", "/overview");
   host = document.createElement("div");
@@ -69,6 +72,104 @@ afterEach(async () => {
 });
 
 describe("sidebar waiting counts and cross-surface agreement", () => {
+  it.each([
+    { derived: false, grouped: false },
+    { derived: true, grouped: false },
+    { derived: false, grouped: true },
+    { derived: true, grouped: true },
+  ])("applies a saved Recent fold only when Recent can fold (derived: $derived, grouped: $grouped)", async ({ derived, grouped }) => {
+    localStorage.setItem("fold:recent-chats", "1");
+    const conversations = [conv("main", "Persona"), conv("trip", "Trip"), conv("work", "Work")];
+    const todo: Todo = {
+      id: "booking", title: "Book tickets", origin: "trip", created_at: AT, updated_at: AT,
+      ask: { outcome: "decide", verdict: "Choose a date", asked_at: AT },
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = new URL(url, "http://hub.example.com").pathname;
+      if (path === "/api/v1/assistant") return Response.json({
+        machine_id: "hub", main: "main", sidebar_derived_nav: derived, leaders: grouped ? ["work"] : [], conversations,
+      });
+      if (path === "/api/v1/assistant/directions/tree") return Response.json({
+        directions: grouped ? [{ id: "work", name: "Work", tasks: [] }] : [],
+        conversations: [{ id: "trip", counts: { needs_you: 1 }, tasks: [{ id: todo.id, title: todo.title, state: "needs_you" }] }],
+      });
+      if (path === "/api/v1/todos") return Response.json({ todos: [todo] });
+      if (path === "/api/v1/machines") return Response.json({ machines: [{ id: "hub", online: true }] });
+      return Response.json({});
+    }));
+    await act(async () => { await refresh(); await refreshTodos(); });
+    const props = { route: { name: "home" } as const, onSearch() {}, onNewAgent() {} };
+    await act(async () => root.render(<><Sidebar {...props} /><SidebarRail {...props} /></>));
+    await flush();
+    expect(Boolean(host.querySelector("[data-sidebar-chats-panel]"))).toBe(derived);
+    if (!grouped) expect(host.querySelector('a[href="/persona/trip"]')?.textContent).toContain(t("sidebar.leader_needs_you", { count: 1 }));
+    expect(host.querySelector("[data-main-waiting]")?.getAttribute("data-main-waiting")).toBe(grouped ? "1" : undefined);
+    expect(host.querySelector('[data-sidebar-rail] a[href="/"]')?.getAttribute("aria-label")).toBe(
+      grouped ? t("sidebar.main_waiting_badge_title", { count: 1 }) : t("sidebar.main_chat"));
+  });
+
+  it.each([false, true])("routes decisions and linked approvals only to visible homes (tree enabled: %s)", async (treeMode) => {
+    writeSidebarConversationTreeEnabled(treeMode);
+    const conversations = [conv("main", "Persona"), conv("product", "Product"), conv("trip", "Trip"), conv("background", "Background")];
+    const worker = { machine_id: "studio", session_id: "designer", title: "Design", status: "blocked", state: "needs_you" };
+    const approval: Interaction = {
+      ...worker, id: "approve", kind: "permission", owner_proposal: true, created_at: AT,
+    };
+    const decision = (id: string, supervisor: string): Todo => ({
+      id, title: id, origin: "main", created_at: AT, updated_at: AT,
+      supervision: { supervisor, state: "needs_user" },
+      ask: { outcome: "decide", verdict: "Choose a date", asked_at: AT },
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+    });
+    const todos: Todo[] = [
+      decision("Launch date", "product"),
+      { id: "Design", title: "Design", origin: "product", created_at: AT, updated_at: AT,
+        agents: [{ ...worker, linked_at: AT }], view: { phase: "needs_you", section: "needs_you", reason: "agent_asks", rank: 0 } },
+    ];
+    const home = (id: string, ...ids: string[]) => ({
+      id, name: id, counts: { working: 0, needs_you: ids.length, stuck: 0, review: 0 },
+      tasks: ids.map((key) => ({ id: key, title: key, state: "needs_you", agents: key === "Design" ? [worker] : [] })),
+    });
+    const tree = {
+      directions: [home("product", "Launch date", "Design"), home("hidden", "Unlisted"), home("background", "Review"),
+        { ...home("main"), secretary: true }],
+      conversations: [home("trip", "Booking")],
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = new URL(url, "http://hub.example.com").pathname;
+      if (path === "/api/v1/assistant") return Response.json({
+        machine_id: "hub", main: "main", background_supervisor: "background", leaders: ["product", "hidden", "background"], conversations,
+      });
+      if (path === "/api/v1/assistant/directions/tree") return Response.json(tree);
+      if (path === "/api/v1/todos") return Response.json({ todos });
+      if (path === "/api/v1/sessions") return Response.json({ sessions: [worker] });
+      if (path === "/api/v1/interactions") return Response.json({ interactions: [approval] });
+      if (path === "/api/v1/machines") return Response.json({ machines: [{ id: "hub", online: true }, { id: "studio", online: true }] });
+      return Response.json({});
+    }));
+    await act(async () => { await refresh(); await refreshTodos(); });
+    const props = { route: { name: "home" } as const, onSearch() {}, onNewAgent() {} };
+    act(() => root.render(<><Sidebar {...props} /><SidebarRail {...props} /><AssistantActionBar conversation="main" /></>));
+    await flush();
+    const rail = () => host.querySelector('[data-sidebar-rail] a[href="/"]')?.getAttribute("aria-label");
+    const badge = () => host.querySelector("[data-main-waiting]")?.getAttribute("data-main-waiting");
+    const trayCount = () => host.querySelector('[data-tray-entry="needs"] [data-tray-entry-count]')?.textContent;
+    expect(trayCount()).toBe("2");
+    expect(host.querySelector('a[href="/persona/product"]')?.textContent).toContain(t("sidebar.leader_needs_you", { count: 2 }));
+    expect(host.querySelector("[data-direction-counts]")?.textContent).toContain(t("sidebar.leader_needs_you", { count: treeMode ? 3 : 2 }));
+    expect(badge()).toBeUndefined();
+    expect(rail()).toBe(t("sidebar.main_chat"));
+
+    todos.push(decision("Unlisted", "hidden"), decision("Review", "background"), decision("Invitation", "main"), decision("Booking", "trip"));
+    await act(() => refreshTodos());
+    await flush();
+    const count = treeMode ? 3 : 4;
+    expect(badge()).toBe(String(count));
+    expect(rail()).toBe(t("sidebar.main_waiting_badge_title", { count }));
+    expect(trayCount()).toBe("6");
+  });
+
   it.each([
     { approvalKind: "tool", ownerProposal: false },
     { approvalKind: "owner-only", ownerProposal: true },
@@ -112,8 +213,8 @@ describe("sidebar waiting counts and cross-surface agreement", () => {
 
     const badge = () => host.querySelector("[data-main-waiting]");
     const needs = host.querySelector<HTMLButtonElement>('[data-assistant-actionbar] [data-tray-entry="needs"]')!;
-    const needsLabel = t("assistant-tasks.tray_needs_you");
-    expect(badge()?.textContent).toBe(`${t("sidebar.main_chat")}1`); // the main chat row: its label, then the count
+    const needsLabel = t("lib-state-labels.needs_you");
+    expect(badge()?.textContent).toBe(t("sidebar.main_chat") + t("sidebar.leader_needs_you", { count: 1 }));
     expect(needs.textContent).toBe(`${needsLabel}1`);
 
     await act(async () => needs.click());
@@ -126,13 +227,13 @@ describe("sidebar waiting counts and cross-surface agreement", () => {
     await flush();
 
     const title = host.querySelector<HTMLButtonElement>(`${row} [data-needs-title]`)!;
-    const open = host.querySelector<HTMLButtonElement>(`${row} [data-needs-open-entry]`)!;
     expect(title.textContent).toBe("后台督办");
-    for (const button of [title, open]) {
-      history.replaceState(null, "", "/persona/main");
-      act(() => button.click());
-      expect(location.pathname).toBe("/persona/bg-sup");
-    }
+    // one way there, not two (#23351): an opened Agent row opens from its title, and has no Open link of its own at
+    // its end the way a task row does
+    expect(host.querySelectorAll(`${row} [data-needs-open-entry]`)).toHaveLength(0);
+    history.replaceState(null, "", "/persona/main");
+    act(() => title.click());
+    expect(location.pathname).toBe("/persona/bg-sup");
 
     const card = host.querySelector<HTMLElement>(`${row} [data-card="${approval.id}"]`)!;
     expect(card.textContent).toContain("ATS");
@@ -145,7 +246,7 @@ describe("sidebar waiting counts and cross-surface agreement", () => {
     expect(host.querySelector(row)).toBeNull();
     expect(needs.textContent).toBe(needsLabel);
     expect(badge()).toBeNull();
-  });
+  }, 60_000); // the first test loads the sidebar's on-demand chunks cold (3–5 s here under load)
 
   it("sums only visible rows in the Persona chats header, excluding hidden directions, main plans, and folded recent rows", async () => {
     setRecentCount(5);
@@ -173,7 +274,7 @@ describe("sidebar waiting counts and cross-surface agreement", () => {
         // Present in tree.directions but omitted from assistant.conversations and not external -> hidden from visible list.
         { id: "dir-hidden", name: "Hidden", counts: { working: 0, needs_you: 5, stuck: 0, review: 0, planned: 0 }, running: true, tasks: [] },
         { id: "bg-sup", name: "Background", counts: { working: 0, needs_you: 3, stuck: 0, review: 0, planned: 0 }, running: false, tasks: [] },
-        { id: "main", name: "", secretary: true, counts: { working: 0, needs_you: 4, stuck: 0, review: 0, planned: 0 }, running: false, tasks: [] },
+        { id: "main", name: "", secretary: true, counts: { working: 0, needs_you: 4, stuck: 0, review: 0, planned: 0 }, running: true, tasks: [] },
       ],
     };
     vi.stubGlobal("fetch", vi.fn((url: string) => {
@@ -218,6 +319,17 @@ describe("sidebar waiting counts and cross-surface agreement", () => {
     act(() => recentToggle.click());
     await flush();
     expect(headerTally()).toBe(t("sidebar.leader_needs_you", { count: 3 }));
+
+    act(() => root.render(<SidebarRail route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    await flush();
+    const railMain = [...host.querySelectorAll("[data-sidebar-rail] a")]
+      .find((link) => link.getAttribute("aria-label") === t("sidebar.main_waiting_badge_title", { count: 4 }));
+    expect(railMain).toBeDefined();
+    expect(railMain?.querySelector('[data-state="working"][data-shape="arc"]')).not.toBeNull();
+
+    act(() => { writeSidebarConversationTreeEnabled(false); });
+    expect(railMain?.querySelector('[data-state="working"][data-shape="arc"]')).toBeNull();
+    expect(railMain?.getAttribute("aria-label")).not.toBe(t("sidebar.main_waiting_badge_title", { count: 4 }));
   });
 
   it("keeps Overview, Main Chat, To-dos, visible directions, and section header aligned at 1 when 4 internal read-only permission cards are supervisor-held", async () => {
@@ -317,7 +429,7 @@ describe("sidebar waiting counts and cross-surface agreement", () => {
     const mainWaitingBadge = host.querySelector<HTMLElement>("[data-main-waiting]")!;
     expect(mainWaitingBadge?.getAttribute("data-main-waiting")).toBe("1");
     // the main chat row: its label, then the count
-    expect(mainWaitingBadge?.textContent).toBe(`${t("sidebar.main_chat")}1`);
+    expect(mainWaitingBadge?.textContent).toBe(t("sidebar.main_chat") + t("sidebar.leader_needs_you", { count: 1 }));
     const entries = assistantEntries({ conversation: "main", main: "main", todos, sessions, interactions, plans: {}, feed: [], now: Date.parse(AT) });
     expect(directWaitingCount(directUserWaiting(entries.needsYou), [])).toBe(1);
 

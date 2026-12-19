@@ -1,10 +1,11 @@
 {
+  "unsupported_client": "この端末では、この拡張機能の画面を開けません。",
   "no_ui": "{id}に {ui} という画面はありません",
-  "no_placement": "このハブに {placement} という配置はありません",
+  "no_placement": "この Persona サーバーに {placement} という配置はありません",
   "needs_launcher": "この画面はランチャーに属しています：context.launcher がありません",
   "no_launcher_keys": "この拡張機能にはランチャーのキーの使用が許可されていません",
   "not_its_gateway": "このランチャーのゲートウェイはこの拡張機能のものではありません",
-  "view_unsupported": "このハブでは拡張機能の画面を描画できません：{err}",
+  "view_unsupported": "この Persona サーバーでは拡張機能の画面を描画できません：{err}",
   "state_too_large": "拡張機能が開くページの state が{max}バイトを超えています",
   "push_not_its_ui": "拡張機能が開くページ {ui} はその拡張機能の画面ではありません",
   "push_not_page": "拡張機能が開く {ui} はページではありません（開けるのは extension_page か nav_page だけです）",
@@ -15,5 +16,6 @@
   "no_machine": "そのマシンはありません",
   "no_item": "この項目は受信トレイにありません",
   "not_its_item": "この項目はこの拡張機能のコネクタから取り込まれたものではありません",
-  "not_served": "この拡張機能は現在このコネクタを扱っていません"
+  "not_served": "この拡張機能は現在このコネクタを扱っていません",
+  "onepassword_update_required": "拡張機能の更新が必要です。設定 › 拡張機能で 1Password を {version} 以降に更新してから、「再確認」をクリックしてください。"
 }

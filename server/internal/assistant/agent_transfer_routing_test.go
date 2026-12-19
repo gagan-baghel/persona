@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -47,13 +49,17 @@ func TestAgentTransferPlanSignalsAndReload(t *testing.T) {
 				for _, pinned := range []string{"", "conv1"} {
 					g := superviseSignal{Todo: task.ID, Kind: kind, To: pinned}
 					cfg := s.settings(t.Context())
-					if got := s.digestTarget(t.Context(), cfg, g); got != "lead1" {
+					want := "lead1"
+					if kind == sigLeaderStuck {
+						want = cfg.Main
+					}
+					if got := s.digestTarget(t.Context(), cfg, g); got != want {
 						t.Errorf("immediate %s/%s pinned=%s: %s", state, kind, pinned, got)
 					}
-					if got := s.routeTo(t.Context(), cfg, g, func(string) bool { return false }); got != "lead1" {
+					if got := s.routeTo(t.Context(), cfg, g, func(string) bool { return false }); got != want {
 						t.Errorf("unavailable explicit supervisor for %s: %s", kind, got)
 					}
-					if got := s.recheckDigestTarget(t.Context(), cfg, g); got != "lead1" {
+					if got := s.recheckDigestTarget(t.Context(), cfg, g); got != want {
 						t.Errorf("queued %s/%s pinned=%s: %s", state, kind, pinned, got)
 					}
 				}

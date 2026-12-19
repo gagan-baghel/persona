@@ -30,12 +30,14 @@ type ActionVisitor interface {
 	VisitReject()
 	// VisitInstruct: say a word back to its conversation for another suggestion.
 	VisitInstruct()
+	// VisitLater: put the card aside for now where a conversation shows it (#24104); nothing is sent.
+	VisitLater()
 }
 
-// Accept tells v the card's buttons. Every card is confirmed, rejected and answered with a word. Its words can be
-// edited first where they are what goes out: a reply's message, an Agent's instruction, a hand-off's message, and
-// anything handed back to its conversation. A conclusion is only read; a to-do's title and due are fields of its card;
-// a kind this manager does not know is not edited blind.
+// Accept tells v the card's buttons. Every card is confirmed, rejected, answered with a word and can be put aside for
+// later. Its words can be edited first where they are what goes out: a reply's message, an Agent's instruction, a
+// hand-off's message, and anything handed back to its conversation. A conclusion is only read; a to-do's title and due
+// are fields of its card; a kind this manager does not know is not edited blind.
 func (s Suggestion) Accept(v ActionVisitor) {
 	if s == (Suggestion{}) {
 		defect.Raise("inboxoffer.Suggestion.Accept", "the zero Suggestion")
@@ -46,6 +48,7 @@ func (s Suggestion) Accept(v ActionVisitor) {
 	}
 	v.VisitReject()
 	v.VisitInstruct()
+	v.VisitLater()
 }
 
 // edits says whether the card's words can be changed before it is confirmed.

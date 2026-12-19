@@ -94,11 +94,13 @@ internal data class ProviderDetailUiState(
     val launcher: HubLauncher? = null,
     val error: ResText? = null,
     val busy: Boolean = false,
+    val savingDefaultPermissionMode: Boolean = false,
     /** "Test availability" by machine id ("" for a direct API, the hub's machine when none was picked): null while it runs. */
     val checks: Map<String, LauncherCheck?> = emptyMap(),
     /** Why a machine's check did not come back, in the page's language (keyed like [checks]). */
     val checkFailures: Map<String, UiText> = emptyMap(),
     val notice: ResText? = null,
+    val savedNotice: ResText? = null,
     /** Deleted (or hidden): the page closes. */
     val gone: Boolean = false,
 )
@@ -141,6 +143,31 @@ internal class ProviderDetailModel(private val api: ProviderSetup, private val n
         api.restore(name)
         mutable.update { s -> s.copy(launcher = s.launcher?.copy(hidden = false)) }
     }
+
+    suspend fun setDefaultPermissionMode(mode: String): Boolean {
+        if (state.value.savingDefaultPermissionMode) return false
+        mutable.update { it.copy(savingDefaultPermissionMode = true, notice = null, savedNotice = null) }
+        return try {
+            val updated = api.setDefaultPermissionMode(name, mode)
+            mutable.update { s ->
+                val merged = updated.copy(defaultPermissionMode = updated.defaultPermissionMode ?: mode)
+                s.copy(
+                    launcher = merged,
+                    savedNotice = ResText.of(R.string.settings_cursor_default_permission_mode_saved),
+                )
+            }
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            mutable.update { it.copy(notice = ResText.of(R.string.settings_providers_change_failed, name, failureReasonText(error))) }
+            false
+        } finally {
+            mutable.update { it.copy(savingDefaultPermissionMode = false) }
+        }
+    }
+
+    fun clearSavedNotice() = mutable.update { it.copy(savedNotice = null) }
 
     private suspend fun perform(block: suspend () -> Unit) {
         if (state.value.busy) return

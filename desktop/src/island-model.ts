@@ -1,3 +1,4 @@
+import { LIVE, type IslandLiveAction } from "./shell-actions.js";
 import { notificationRoute } from "./contract.cjs";
 
 // The island at the MacBook notch (#7669, docs/desktop/desktop.md "Island at the MacBook notch"): what the web sends,
@@ -35,6 +36,79 @@ export interface IslandSide {
 }
 
 export const EMPTY_ISLAND: IslandState = { needsYou: 0, working: 0, unread: 0, rows: [], summary: "" };
+
+/** What is live in the app (#21418): the page's call and meeting recording (live.ts) and a call ringing (ring.ts, the
+ *  latest). */
+export interface IslandLive {
+  readonly call?: { readonly name: string; readonly muted: boolean; readonly since?: number };
+  readonly recording?: { readonly name: string; readonly paused: boolean };
+  readonly ring?: { readonly id: string; readonly title: string; readonly body: string; readonly answer: string; readonly decline: string };
+}
+
+/** The live rows' button words, in the system's language as the tray's (a ring's come with it, in the page's). */
+export interface IslandLiveWords {
+  readonly mute: string;
+  readonly unmute: string;
+  readonly hangUp: string;
+  readonly pause: string;
+  readonly resume: string;
+  readonly stop: string;
+  readonly recording: string;
+  readonly paused: string;
+}
+
+export type { IslandLiveAction } from "./shell-actions.js";
+
+export interface IslandLiveButton {
+  readonly action: Exclude<IslandLiveAction, "open">;
+  readonly label: string;
+  /** green: answers; red: ends (Decline, Hang Up, Stop); plain: the rest. */
+  readonly tone: "green" | "red" | "plain";
+}
+
+/** A live row: a call ringing, the call, or the recording. */
+export interface IslandLiveRow {
+  readonly kind: "ring" | "call" | "recording";
+  readonly title: string;
+  /** Under the title: a ring's matter, the recording's state; a call's is its clock (from `since`, the page's). */
+  readonly line: string;
+  readonly since?: number;
+  readonly buttons: readonly IslandLiveButton[];
+}
+
+function liveButtons(bindings: Omit<IslandLiveButton, "tone">[]): IslandLiveButton[] {
+  return bindings.map(button => ({ ...button, tone: LIVE[button.action].island }));
+}
+
+/** The live rows, a ringing call first, then the call, then the recording. */
+export function islandLiveRows(live: IslandLive, words: IslandLiveWords): IslandLiveRow[] {
+  const rows: IslandLiveRow[] = [];
+  if (live.ring) {
+    rows.push({ kind: "ring", title: live.ring.title, line: live.ring.body, buttons: liveButtons([
+      { action: "decline", label: live.ring.decline }, { action: "answer", label: live.ring.answer },
+    ]) });
+  }
+  if (live.call) {
+    rows.push({ kind: "call", title: live.call.name, line: "", ...(live.call.since ? { since: live.call.since } : {}), buttons: liveButtons([
+      live.call.muted ? { action: "unmute", label: words.unmute } : { action: "mute", label: words.mute },
+      { action: "hang-up", label: words.hangUp },
+    ]) });
+  }
+  if (live.recording) {
+    rows.push({ kind: "recording", title: live.recording.name, line: live.recording.paused ? words.paused : words.recording, buttons: liveButtons([
+      live.recording.paused ? { action: "resume-recording", label: words.resume } : { action: "pause-recording", label: words.pause },
+      { action: "stop-recording", label: words.stop },
+    ]) });
+  }
+  return rows;
+}
+
+/** The pill's live side (left, before the Agents' most urgent count): the first live row's kind and, for a call, when it
+ *  started. */
+export interface IslandLiveSide {
+  readonly kind: IslandLiveRow["kind"];
+  readonly since?: number;
+}
 
 /** The most rows the list shows. */
 export const ISLAND_ROWS = 5;
@@ -147,7 +221,8 @@ export function menuBar(d: IslandDisplay): number {
 }
 
 /** Where the island's window goes: closed, the menu bar's height around the notch (or the same pill without one) at
- *  the top center; open, the list's width (the pill's around the notch) and tall enough for its rows. */
+ *  the top center; open, the list's width (the pill's around the notch) and tall enough for its rows (the live ones
+ *  and the Agents'). */
 export function islandRect(d: IslandDisplay, open: boolean, rows: number): IslandRect {
   const bar = menuBar(d);
   const width = open ? LIST_WIDTH : (hasNotch(d) ? NOTCH_WIDTH : 0) + 2 * ISLAND_SIDE;
@@ -158,6 +233,9 @@ export function islandRect(d: IslandDisplay, open: boolean, rows: number): Islan
 /** What the island's page draws. */
 export interface IslandView {
   readonly sides: readonly [IslandSide | undefined, IslandSide | undefined];
+  /** Drawn in the left side's place while something is live; the Agents' most urgent count then on the right. */
+  readonly liveSide?: IslandLiveSide;
+  readonly live: readonly IslandLiveRow[];
   readonly rows: readonly IslandRow[];
   readonly summary: string;
   readonly notch: boolean;
@@ -166,6 +244,10 @@ export interface IslandView {
   readonly bar: number;
 }
 
-export function islandView(s: IslandState, d: IslandDisplay, open: boolean): IslandView {
-  return { sides: islandSides(s), rows: s.rows, summary: s.summary, notch: hasNotch(d), open, bar: menuBar(d) };
+export function islandView(s: IslandState, d: IslandDisplay, open: boolean, live: readonly IslandLiveRow[] = []): IslandView {
+  const sides = islandSides(s);
+  const first = live[0];
+  if (!first) return { sides, live, rows: s.rows, summary: s.summary, notch: hasNotch(d), open, bar: menuBar(d) };
+  const liveSide: IslandLiveSide = first.since ? { kind: first.kind, since: first.since } : { kind: first.kind };
+  return { sides: [undefined, sides[0]], liveSide, live, rows: s.rows, summary: s.summary, notch: hasNotch(d), open, bar: menuBar(d) };
 }

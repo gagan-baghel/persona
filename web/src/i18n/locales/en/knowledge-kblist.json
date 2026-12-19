@@ -41,6 +41,8 @@
   "delete": "Delete",
   "delete_title": "Delete this project?",
   "delete_confirm": "\"{name}\" leaves the lists, search and the assistant's context. Its chats, people and documents stay; they just stop naming it. You can undo this right after.",
+  "delete_recording_title": "Delete this recording?",
+  "delete_recording_confirm": "\"{name}\" will be deleted along with its minutes, transcript, and text in Knowledge. Once deleted, it cannot be recovered.",
   "deleted": "Deleted \"{name}\"",
   "undo": "Undo",
   "restored": "Restored \"{name}\"",

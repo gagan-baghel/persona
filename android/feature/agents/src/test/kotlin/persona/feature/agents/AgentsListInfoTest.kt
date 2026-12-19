@@ -133,18 +133,18 @@ class AgentsListInfoTest {
     @Test fun anotherAgentsCardSaysWhoAsks() {
         val claude = Interaction("ix", kind = "permission", toolName = "Bash")
         assertEquals("在等你批准", claude.cardTitle(res))
-        assertEquals("Codex 在等你批准", claude.copy(agent = "codex").cardTitle(res))
+        assertEquals("Codex 等待你批准", claude.copy(agent = "codex").cardTitle(res))
         assertEquals("在等你批准", claude.copy(toolName = "mcp__persona__mail_send").cardTitle(res))
-        assertEquals("DSH 在问你", claude.copy(kind = "question", agent = "dsh", agentLabelHint = "DSH").cardTitle(res))
-        assertEquals("Persona 在问你", claude.copy(kind = "question").cardTitle(res))
+        assertEquals("DSH 向你提问", claude.copy(kind = "question", agent = "dsh", agentLabelHint = "DSH").cardTitle(res))
+        assertEquals("Persona 向你提问", claude.copy(kind = "question").cardTitle(res))
         assertEquals("Claude 在问你", claude.copy(kind = "question", agent = "claude").cardTitle(res))
     }
 
     /** #8143: a Paseo provider's card names the provider; one naming only the engine (an older node's) names no one. */
     @Test fun aPaseoCardNamesItsProviderNeverTheEngine() {
         val grok = Interaction("ix", kind = "permission", toolName = "Bash", agent = "paseo", agentLabelHint = "Grok")
-        assertEquals("Grok 在等你批准", grok.cardTitle(res))
-        assertEquals("Grok 在问你", grok.copy(kind = "question").cardTitle(res))
+        assertEquals("Grok 等待你批准", grok.cardTitle(res))
+        assertEquals("Grok 向你提问", grok.copy(kind = "question").cardTitle(res))
         val engine = grok.copy(agentLabelHint = "Paseo")
         assertEquals("在等你批准", engine.cardTitle(res))
         assertEquals("在问你", engine.copy(kind = "question").cardTitle(res))
@@ -153,6 +153,17 @@ class AgentsListInfoTest {
     @Test fun requestCardsPreviewPlansWithoutMarkdownSyntax() {
         assertEquals("支持 HEIC\n1. 用 sips 转成 JPEG\n加粗说明", markdownPreview("## 支持 HEIC\n\n1. 用 `sips` 转成 JPEG\n**加粗**说明\n"))
         assertEquals("普通文字", markdownPreview("普通文字"))
+        val bash = Interaction(
+            "p",
+            kind = "permission",
+            toolName = "Bash",
+            summary = "find . -not -path '*/.*' | sort;\n  du -sh * __init__.py",
+        )
+        assertEquals("find . -not -path '*/.*' | sort; du -sh * __init__.py", bash.oneLineCardSummary(res))
+        val screen = Interaction("s", kind = "screen", dialog = ScreenDialog(question = "Run `ls *.go`?"))
+        assertEquals("Run `ls *.go`?", screen.oneLineCardSummary(res))
+        val plan = Interaction("pl", kind = "plan", plan = "## **Support** HEIC\n1. Use `sips`")
+        assertEquals("Support HEIC", plan.oneLineCardSummary(res))
     }
 
     /** #4338 A1: Needs You is one row per waiting session, as iOS's `AgentsNeedsYou` and the tab's badge count them. */

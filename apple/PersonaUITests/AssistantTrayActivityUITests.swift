@@ -19,7 +19,7 @@ final class AssistantTrayActivityUITests: XCTestCase {
         expectation(for: ready, evaluatedWith: running)
         waitForExpectations(timeout: 30)
         running.tap()
-        let rows = app.buttons.matching(identifier: "action-tray.task")
+        let rows = app.trayTasks
         XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertEqual(rows.count, 4, app.debugDescription)
         let labels = rows.allElementsBoundByIndex.map(\.label)

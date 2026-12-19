@@ -1,7 +1,8 @@
 // The sidebar and Overview need extension slot metadata before a page renders.
-import { api } from "./api";
+import { api, CLIENT_PLATFORM } from "./api";
 import { extRoot } from "./extension-api";
 import { stampedHeaders } from "./manager-choice";
+import type { WebBundleTier } from "./extension-web-bundle";
 
 export type UITone = "neutral" | "positive" | "caution" | "danger";
 
@@ -12,7 +13,7 @@ export interface UIPlace {
   extension_name?: string;
   id: string;
   title: string;
-  placement: "plugin_page" | "launcher_section" | "nav_page" | "overview_card" | "machine_section" | "inbox_item" | string;
+  placement: "plugin_page" | "launcher_section" | "nav_page" | "overview_card" | "machine_section" | "inbox_item" | "side_panel" | string;
   /** compact (a card) or full (a page, a section). */
   size?: "compact" | "full" | string;
   /** A nav_page's icon, from UI_ICONS (the row icons). */
@@ -29,6 +30,10 @@ export interface UIPlace {
   icon_color?: string;
   /** Optional versioned URL of the installed extension's monochrome template nav icon (`assets/nav-icon.png`), when present (#18267). */
   nav_icon_url?: string;
+  web_bundle?: { tier: WebBundleTier; entry: string };
+  fallback_ui?: string;
+  /** The files a button of the page (action.upload) may take from the user (docs/extensions/extensions.md "Files from the user"). */
+  upload?: { accept: string[]; max_bytes: number; max_files?: number };
 }
 
 export interface UIBadge {
@@ -51,9 +56,10 @@ export function uiPlaces(placement: string, launcher?: string, machine?: string,
   if (!placement || placement === "overview_card") q.set("pages_overview", "1");
   if (launcher) q.set("launcher", launcher);
   if (machine) q.set("machine", machine);
+  q.set("platform", CLIENT_PLATFORM);
   // A slot refresh must start a new read even while the previous list is in flight.
-  return api<{ ui?: UIPlace[] }>(`${extRoot()}/-/ui${q.size ? `?${q}` : ""}`, {
-    headers: stampedHeaders(manager), dedupe: !!placement,
+  return api<{ ui?: UIPlace[] }>(`${extRoot()}/-/ui?${q}`, {
+    headers: { ...stampedHeaders(manager), "X-Persona-UI-Capabilities": "web_bundle" }, dedupe: !!placement,
   }).then((r) => (Array.isArray(r.ui) ? r.ui.map(placeOf) : []));
 }
 
@@ -98,8 +104,9 @@ export type UIIcon = (typeof UI_ICONS)[number];
 /** An icon the web knows, else extension. */
 export const uiIcon = (name?: string): UIIcon => ((UI_ICONS as readonly string[]).includes(name ?? "") ? (name as UIIcon) : "extension");
 
-/** The slots the web draws, besides an extension's own pages in its settings. */
-export const SLOTS = ["nav_page", "overview_card", "machine_section", "inbox_item"] as const;
+/** The slots the web draws, besides an extension's own pages in its settings. `side_panel`: a page opened in the
+ *  right-hand panel beside any page (docs/extensions/extensions.md "Side panel pages"), kept open across pages. */
+export const SLOTS = ["nav_page", "overview_card", "machine_section", "inbox_item", "side_panel"] as const;
 export type SlotName = (typeof SLOTS)[number];
 
 /** The places of one placement, in the hub's order; a placement the web does not know is never asked for. */

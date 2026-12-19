@@ -16,6 +16,7 @@ package usagesource
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -58,6 +59,9 @@ const (
 	InventoryMost = 2000
 	// WindowsMost caps the windows of one account.
 	WindowsMost = 32
+	// ModelAvailabilityMost caps the per-model answers of one account. A longer list is ignored as unreported: a
+	// truncated roster must not prove that the requested model is absent.
+	ModelAvailabilityMost = 128
 	// Timeout bounds one request; a whole fetch is bounded by the caller's context.
 	Timeout = 15 * time.Second
 )
@@ -77,13 +81,16 @@ type Result struct {
 	// a length and a number, at most AccountsMost.
 	Accounts []proto.UsageAccount
 	// Inventory is every account the gateway listed (at most InventoryMost), disabled ones and those without such a
-	// window included, as usage.gateway_accounts gives them (Source not set; docs/server/usage-windows.md"Gateway account inventory").
+	// window included, as usage.gateway_accounts gives them (Source not set; docs/server/usage-windows.md"The gateway's account list").
 	// Only the relay type has one; Complete false: the list stopped short.
 	Inventory []proto.GatewayAccount
 	Complete  bool
 	// Seen counts what the gateway reported, for the "test the connection" button: accounts that have windows we can
 	// draw, those windows, and how many accounts each provider has.
 	Seen Seen
+	// Quota is the quota document an extension sent with its accounts (ExtensionAnswer.Quota), unchecked; nil when it
+	// sent none. Only the extension type has one.
+	Quota json.RawMessage
 }
 
 type Seen struct {

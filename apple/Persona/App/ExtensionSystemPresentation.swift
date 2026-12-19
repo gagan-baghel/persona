@@ -59,6 +59,12 @@ extension AppModel {
         return true
     }
 
+    func openPhoneConnectorSettings() {
+        extensionOpen = nil
+        settingsPath = NavigationPath([SettingsPage.phoneData])
+        showSettings()
+    }
+
     /// The subscription pages' Set Up with … (`persona://ask`, #5278; `ExtensionViewModel.opens` lets only them answer
     /// it): Settings' sheet closes and the text goes to the assistant's main conversation, which opens (`askPersona`; a
     /// sheet of the pages closes on its reveal).
@@ -67,6 +73,41 @@ extension AppModel {
         shellSettings = false
         Task { await askPersona(text) }
         return true
+    }
+
+    /// An extension's quick prompt replaces the editable draft in its owner's New chat, never the main conversation.
+    func openIfCompose(_ url: URL, manager: String?, group: String) -> Bool {
+        guard url.host()?.lowercased() == "compose",
+              let text = ExtensionComposeLink.text(url.absoluteString, acceptsScheme: HubNaming.accepts) else { return false }
+        Task { await openExtensionCompose(text, manager: manager, group: group) }
+        return true
+    }
+
+    func openExtensionCompose(_ text: String, manager: String?, group: String) async {
+        guard api(group) != nil else {
+            toast = Toast(String(localized: "Not connected to the hub yet"), style: .error)
+            return
+        }
+        var owner = manager.flatMap { $0.isEmpty || $0 == managerRosters[group]?.defaultID ? nil : $0 }
+        // The starter follows the shown assistant. A system page can open before the roster identifies its owner.
+        if owner != assistantPick(in: group), managerRosters[group] == nil {
+            await refreshManagerRoster(group)
+            if owner == managerRosters[group]?.defaultID { owner = nil }
+        }
+        selectHub(group)
+        selectAssistantManager(owner)
+        guard hub?.group == group, assistantManagerID == owner else {
+            toast = Toast(String(localized: "Couldn't Load This Page"), style: .error)
+            return
+        }
+        extensionOpen = nil
+        shellSettings = false
+        starterDraft("").text = text
+        noteNewAssistantChat()
+        selectedTab = .assistant
+        assistantCurrent = nil
+        tabRouter?.show(.newConversation)
+        assistantReveal += 1
     }
 
     /// The pages' Source Relationships row (#5741): Settings › Inbox Sources › Source Relationships, from Settings or from
@@ -78,6 +119,39 @@ extension AppModel {
         selectedTab = .settings
         return true
     }
+
+    /// Opens a validated `action.open` target from an extension page (`persona://session/<machine>/<session>` or
+    /// `persona://task/<id>`, #14617) through the app's existing session and to-do routes.
+    func openExtensionTarget(_ target: ExtensionOpenTarget, group: String = "") {
+        extensionOpen = nil
+        let resolvedGroup = group.isEmpty ? (hub?.group ?? "") : group
+        switch target {
+        case .session(let machine, let session):
+            pendingLinkSheet = nil
+            openLinkedAgent(linkedSession(resolvedGroup, machine: machine, session: session), item: nil)
+        case .task(let id):
+            if !resolvedGroup.isEmpty, resolvedGroup != hub?.group { selectHub(resolvedGroup) }
+            if shellSettings {
+                pendingLinkSheet = .todo(id)
+                shellSettings = false
+            } else {
+                pendingLinkSheet = nil
+                linkSheet = .todo(id)
+            }
+        }
+    }
+
+    /// Presents any root `HubLinkSheet` queued behind `shellSettings` dismissal.
+    func consumePendingLinkSheet() {
+        guard !shellSettings, let sheet = pendingLinkSheet else { return }
+        pendingLinkSheet = nil
+        linkSheet = sheet
+    }
+}
+
+/// The hub allows this action link exactly as written. Check the wire string before URL parsing can normalize it.
+nonisolated enum PhoneConnectorSettingsLink {
+    static func matches(_ raw: String) -> Bool { raw == "persona://settings/connectors/phone" }
 }
 
 /// Whose extension settings an extension's settings link opens (`AppModel.openIfExtensionSettings`).
@@ -117,7 +191,8 @@ private struct ExtensionSystemPresentation: ViewModifier {
     /// for one not pinned), any other page Extensions.
     private func openedTitle(_ link: ExtensionSystemLink, ui: String) -> String {
         guard DashboardsUI.owns(link.owner) else { return String(localized: "Extensions") }
-        let places = link.group == app.hub?.group ? ExtensionSlots.shared.pages : []
+        let scope = ExtensionSlots.shared.scope
+        let places = scope?.group == link.group && scope?.manager == nil ? ExtensionSlots.shared.pages : []
         return DashboardsUI.title(view: nil, place: DashboardsUI.placeTitle(ui, in: places), ui: ui)
     }
 }

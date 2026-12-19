@@ -156,5 +156,6 @@ func (r runtimeNavigation) ItemsWindow(ctx context.Context, p proto.ItemsWindowR
 	out.Items = proto.WithoutImageData(page.Items)
 	r.node.toolViews.attach(sid, out.Items, false, nil)
 	r.node.ttft.annotate(sid, out.Items, false)
+	markTextLang(out.Items)
 	return out, nil
 }

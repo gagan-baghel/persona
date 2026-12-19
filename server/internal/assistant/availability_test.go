@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -6,28 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/availability"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// availEvents are the details of the availability events of kind the service recorded, oldest first.
-func availEvents(s *Service, kind string) []map[string]any {
-	var out []map[string]any
-	for _, e := range testEvents(s) {
-		if e.Kind == kind {
-			out = append(out, e.Detail)
-		}
-	}
-	return out
-}
-
 // availWaitTimes is the timestamps of the wait for conv on mac.
 func availWaitTimes(s *Service) (at, ended time.Time) {
-	s.avail.mu.Lock()
-	defer s.avail.mu.Unlock()
-	w := s.avail.waits[[2]string{"mac", "conv"}]
-	return w.at, w.ended
+	return s.availability().WaitTimes("mac", "conv")
 }
 
 // availAfter waits until after until, as the old fixed sleep did, without assuming how long scheduling takes.
@@ -56,21 +44,21 @@ func TestAvailabilityReplyWaitAndRounds(t *testing.T) {
 
 	s.UserSpoke(t.Context(), ref)
 	list(proto.StatusWorking, "earlier")
-	if got := availEvents(s, replyWaitEvent); len(got) != 0 {
+	if got := availEvents(s, availability.ReplyWaitEvent); len(got) != 0 {
 		t.Fatalf("a reply before any text: %v", got)
 	}
 	list(proto.StatusWorking, "Looking.")
-	waits := availEvents(s, replyWaitEvent)
-	if len(waits) != 1 || waits[0]["state"] != waitIdle || waits[0]["unanswered"] != nil {
+	waits := availEvents(s, availability.ReplyWaitEvent)
+	if len(waits) != 1 || waits[0]["state"] != availability.WaitIdle || waits[0]["unanswered"] != nil {
 		t.Fatalf("reply waits %v", waits)
 	}
 	list(proto.StatusWorking, "Done.") // more text of the same reply: not another wait
 	list(proto.StatusDone, "Done.")
-	waitUntil(t, func() bool { return len(availEvents(s, roundEvent)) == 1 })
-	if r := availEvents(s, roundEvent)[0]; r["source"] != roundOwner {
+	waitUntil(t, func() bool { return len(availEvents(s, availability.RoundEvent)) == 1 })
+	if r := availEvents(s, availability.RoundEvent)[0]; r["source"] != availability.RoundOwner {
 		t.Fatalf("round %v", r)
 	}
-	if got := availEvents(s, replyWaitEvent); len(got) != 1 {
+	if got := availEvents(s, availability.ReplyWaitEvent); len(got) != 1 {
 		t.Fatalf("the round's end counted the answered message again: %v", got)
 	}
 
@@ -86,17 +74,17 @@ func TestAvailabilityReplyWaitAndRounds(t *testing.T) {
 	})
 	s.UserSpoke(t.Context(), ref)
 	list(proto.StatusWorking, "Checking the PR.", "my question") // the round's own text: the owner's message still waits
-	if got := availEvents(s, replyWaitEvent); len(got) != 1 {
+	if got := availEvents(s, availability.ReplyWaitEvent); len(got) != 1 {
 		t.Fatalf("the background round's text counted as the reply: %v", got)
 	}
 	list(proto.StatusWorking, "Here is the answer.")
-	waits = availEvents(s, replyWaitEvent)
-	if len(waits) != 2 || waits[1]["state"] != waitBackground {
+	waits = availEvents(s, availability.ReplyWaitEvent)
+	if len(waits) != 2 || waits[1]["state"] != availability.WaitBackground {
 		t.Fatalf("reply waits %v", waits)
 	}
 	list(proto.StatusDone, "Here is the answer.")
-	waitUntil(t, func() bool { return len(availEvents(s, roundEvent)) == 2 })
-	if r := availEvents(s, roundEvent)[1]; r["source"] != proto.SourceSupervision {
+	waitUntil(t, func() bool { return len(availEvents(s, availability.RoundEvent)) == 2 })
+	if r := availEvents(s, availability.RoundEvent)[1]; r["source"] != proto.SourceSupervision {
 		t.Fatalf("round %v", r)
 	}
 }
@@ -115,39 +103,39 @@ func TestAvailabilityReplyWaitFallbacks(t *testing.T) {
 	ft.sessions("mac", conv)
 	conv.Status = proto.StatusDone
 	ft.sessions("mac", conv)
-	waitUntil(t, func() bool { return len(availEvents(s, replyWaitEvent)) == 1 })
-	if w := availEvents(s, replyWaitEvent)[0]; w["by"] != "turn_end" || w["state"] != waitIdle {
+	waitUntil(t, func() bool { return len(availEvents(s, availability.ReplyWaitEvent)) == 1 })
+	if w := availEvents(s, availability.ReplyWaitEvent)[0]; w["by"] != "turn_end" || w["state"] != availability.WaitIdle {
 		t.Fatalf("reply wait %v", w)
 	}
 
-	old, oldFor := replyWaitMax, availInputFor
-	replyWaitMax = 0
-	t.Cleanup(func() { replyWaitMax, availInputFor = old, oldFor })
+	old, oldFor := availability.ReplyWaitMax, availability.AvailInputFor
+	availability.ReplyWaitMax = 0
+	t.Cleanup(func() { availability.ReplyWaitMax, availability.AvailInputFor = old, oldFor })
 	s.UserSpoke(t.Context(), ref)
 	conv.Status = proto.StatusWorking
 	ft.sessions("mac", conv) // the turn started
 	at, _ := availWaitTimes(s)
-	availAfter(t, at.Add(replyWaitMax))
+	availAfter(t, at.Add(availability.ReplyWaitMax))
 	ft.sessions("mac", conv) // and wrote nothing
-	waits := availEvents(s, replyWaitEvent)
+	waits := availEvents(s, availability.ReplyWaitEvent)
 	if len(waits) != 2 || waits[1]["unanswered"] != true || waits[1]["wait"] != 0.0 {
 		t.Fatalf("reply waits %v", waits)
 	}
-	if n := s.avail.waiting.Load(); n != 0 {
+	if n := s.availability().WaitsOpen(); n != 0 {
 		t.Fatalf("%d waits left", n)
 	}
 
 	// A message that started no turn (its send was refused) is no wait, not an unanswered one.
-	replyWaitMax, availInputFor = old, 0
+	availability.ReplyWaitMax, availability.AvailInputFor = old, 0
 	conv.Status = proto.StatusInterrupted
 	ft.sessions("mac", conv)
-	waitUntil(t, func() bool { return len(availEvents(s, roundEvent)) == 2 })
+	waitUntil(t, func() bool { return len(availEvents(s, availability.RoundEvent)) == 2 })
 	s.UserSpoke(t.Context(), ref)
 	at, _ = availWaitTimes(s)
-	availAfter(t, at.Add(availInputFor))
+	availAfter(t, at.Add(availability.AvailInputFor))
 	ft.sessions("mac", conv)
-	if got := availEvents(s, replyWaitEvent); len(got) != 2 || s.avail.waiting.Load() != 0 {
-		t.Fatalf("an undelivered message counted as a wait: %v, %d waiting", got, s.avail.waiting.Load())
+	if got := availEvents(s, availability.ReplyWaitEvent); len(got) != 2 || s.availability().WaitsOpen() != 0 {
+		t.Fatalf("an undelivered message counted as a wait: %v, %d waiting", got, s.availability().WaitsOpen())
 	}
 }
 
@@ -188,20 +176,20 @@ func TestAvailabilityStoppedRound(t *testing.T) {
 	s := ft.s
 	superviseRound(t, ft, list, "earlier")
 	list(proto.StatusOffline, "earlier")
-	waitUntil(t, func() bool { return len(availEvents(s, roundEvent)) == 1 })
-	if r := availEvents(s, roundEvent)[0]; r["source"] != proto.SourceSupervision || r["stopped"] != true {
+	waitUntil(t, func() bool { return len(availEvents(s, availability.RoundEvent)) == 1 })
+	if r := availEvents(s, availability.RoundEvent)[0]; r["source"] != proto.SourceSupervision || r["stopped"] != true {
 		t.Fatalf("round %v", r)
 	}
 
 	s.UserSpoke(t.Context(), ref)
 	list(proto.StatusWorking, "Here.") // resumed: offline to working
-	waits := availEvents(s, replyWaitEvent)
-	if len(waits) != 1 || waits[0]["state"] != waitIdle {
+	waits := availEvents(s, availability.ReplyWaitEvent)
+	if len(waits) != 1 || waits[0]["state"] != availability.WaitIdle {
 		t.Fatalf("reply waits %v", waits)
 	}
 	list(proto.StatusDone, "Here.")
-	waitUntil(t, func() bool { return len(availEvents(s, roundEvent)) == 2 })
-	if r := availEvents(s, roundEvent)[1]; r["source"] != roundOwner || r["stopped"] != nil || r["seconds"].(float64) > 60 {
+	waitUntil(t, func() bool { return len(availEvents(s, availability.RoundEvent)) == 2 })
+	if r := availEvents(s, availability.RoundEvent)[1]; r["source"] != availability.RoundOwner || r["stopped"] != nil || r["seconds"].(float64) > 60 {
 		t.Fatalf("round %v", r)
 	}
 
@@ -213,12 +201,12 @@ func TestAvailabilityStoppedRound(t *testing.T) {
 	list(proto.StatusOffline, "Here.")
 	s.UserSpoke(t.Context(), ref)
 	list(proto.StatusWorking, "Again.")
-	if waits = availEvents(s, replyWaitEvent); len(waits) != 2 || waits[1]["state"] != waitIdle {
+	if waits = availEvents(s, availability.ReplyWaitEvent); len(waits) != 2 || waits[1]["state"] != availability.WaitIdle {
 		t.Fatalf("reply waits %v", waits)
 	}
 	list(proto.StatusDone, "Again.")
-	waitUntil(t, func() bool { return len(availEvents(s, roundEvent)) == 3 })
-	if r := availEvents(s, roundEvent)[2]; r["source"] != roundOwner || r["seconds"].(float64) > 60 {
+	waitUntil(t, func() bool { return len(availEvents(s, availability.RoundEvent)) == 3 })
+	if r := availEvents(s, availability.RoundEvent)[2]; r["source"] != availability.RoundOwner || r["seconds"].(float64) > 60 {
 		t.Fatalf("round %v", r)
 	}
 }
@@ -230,51 +218,50 @@ func TestAvailabilityStoppedRound(t *testing.T) {
 func TestAvailabilityReplyWaitWithoutQueue(t *testing.T) {
 	ft, ref, list := availConv(t)
 	s := ft.s
-	oldFor := availInputFor
-	t.Cleanup(func() { availInputFor = oldFor })
+	oldFor := availability.AvailInputFor
+	t.Cleanup(func() { availability.AvailInputFor = oldFor })
 	superviseRound(t, ft, list, "earlier")
-	availInputFor = time.Millisecond // only the owner's input is rushed; expiring supervision's input would misattribute its round
+	availability.AvailInputFor = time.Millisecond // only the owner's input is rushed; expiring supervision's input would misattribute its round
 	s.UserSpoke(t.Context(), ref)
-	availInputFor = oldFor
+	availability.AvailInputFor = oldFor
 	at, _ := availWaitTimes(s)
 	availAfter(t, at.Add(5*time.Millisecond))
 	list(proto.StatusWorking, "Checking the PR.")
 	list(proto.StatusWorking, "Merged it.")
-	if got := availEvents(s, replyWaitEvent); len(got) != 0 {
+	if got := availEvents(s, availability.ReplyWaitEvent); len(got) != 0 {
 		t.Fatalf("the background round's text counted as the reply: %v", got)
 	}
 	list(proto.StatusDone, "Merged it.")
-	waitUntil(t, func() bool { return len(availEvents(s, roundEvent)) == 1 })
+	waitUntil(t, func() bool { return len(availEvents(s, availability.RoundEvent)) == 1 })
 	list(proto.StatusWorking, "Merged it.")
 	list(proto.StatusWorking, "Here is the answer.")
-	waits := availEvents(s, replyWaitEvent)
-	if len(waits) != 1 || waits[0]["state"] != waitBackground || waits[0]["by"] != nil {
+	waits := availEvents(s, availability.ReplyWaitEvent)
+	if len(waits) != 1 || waits[0]["state"] != availability.WaitBackground || waits[0]["by"] != nil {
 		t.Fatalf("reply waits %v", waits)
 	}
 	list(proto.StatusDone, "Here is the answer.")
-	waitUntil(t, func() bool { return len(availEvents(s, roundEvent)) == 2 })
-	if r := availEvents(s, roundEvent)[1]; r["source"] != roundOwner {
+	waitUntil(t, func() bool { return len(availEvents(s, availability.RoundEvent)) == 2 })
+	if r := availEvents(s, availability.RoundEvent)[1]; r["source"] != availability.RoundOwner {
 		t.Fatalf("the owner's queued message started a round of %v", r["source"])
 	}
 
 	// Taken into the running round: no round follows.
-	oldGrace := availQueuedGrace
-	availQueuedGrace = 0
-	t.Cleanup(func() { availQueuedGrace = oldGrace })
+	oldGrace := availability.AvailQueuedGrace
+	availability.AvailQueuedGrace = 0
+	t.Cleanup(func() { availability.AvailQueuedGrace = oldGrace })
 	superviseRound(t, ft, list, "Here is the answer.")
 	s.UserSpoke(t.Context(), ref)
 	list(proto.StatusWorking, "Both done.")
 	list(proto.StatusDone, "Both done.")
 	waitUntil(t, func() bool {
-		s.avail.mu.Lock()
-		defer s.avail.mu.Unlock()
-		return !s.avail.waits[[2]string{"mac", "conv"}].ended.IsZero()
+		_, ended := s.availability().WaitTimes("mac", "conv")
+		return !ended.IsZero()
 	})
 	_, ended := availWaitTimes(s)
-	availAfter(t, ended.Add(availQueuedGrace))
+	availAfter(t, ended.Add(availability.AvailQueuedGrace))
 	list(proto.StatusDone, "Both done.")
-	waits = availEvents(s, replyWaitEvent)
-	if len(waits) != 2 || waits[1]["state"] != waitBackground || waits[1]["by"] != "turn_end" {
+	waits = availEvents(s, availability.ReplyWaitEvent)
+	if len(waits) != 2 || waits[1]["state"] != availability.WaitBackground || waits[1]["by"] != "turn_end" {
 		t.Fatalf("reply waits %v", waits)
 	}
 }
@@ -291,47 +278,47 @@ func TestAvailabilityReplayAndGone(t *testing.T) {
 	send("m1")
 	list(proto.StatusWorking, "Hi.")
 	list(proto.StatusDone, "Hi.")
-	waitUntil(t, func() bool { return len(availEvents(s, roundEvent)) == 1 })
-	if got := availEvents(s, replyWaitEvent); len(got) != 1 {
+	waitUntil(t, func() bool { return len(availEvents(s, availability.RoundEvent)) == 1 })
+	if got := availEvents(s, availability.ReplyWaitEvent); len(got) != 1 {
 		t.Fatalf("reply waits %v", got)
 	}
 	s.UserSpoke(t.Context(), ref) // the replay, after a silent reconnect
 	send("m1")
-	if n := s.avail.waiting.Load(); n != 0 {
+	if n := s.availability().WaitsOpen(); n != 0 {
 		t.Fatalf("a replay opened a wait (%d)", n)
 	}
 	send("m1")
 	s.UserSpoke(t.Context(), ref)
-	if n := s.avail.waiting.Load(); n != 0 {
+	if n := s.availability().WaitsOpen(); n != 0 {
 		t.Fatalf("a replay whose send came first opened a wait (%d)", n)
 	}
 	// A message the hub could not send is taken back; one that failed after an earlier message opened the wait is not.
 	s.UserSpoke(t.Context(), ref)
 	s.ConversationSent(t.Context(), ConversationSent{MachineID: "mac", SessionID: "conv", Outcome: assistantwire.ConversationFailed})
 	s.waitWorkEvents()
-	if n := s.avail.waiting.Load(); n != 0 {
+	if n := s.availability().WaitsOpen(); n != 0 {
 		t.Fatalf("a failed send opened a wait (%d)", n)
 	}
 	superviseRound(t, ft, list, "Hi.") // the replay's input is not the next round's
 	list(proto.StatusDone, "Hi.")
-	waitUntil(t, func() bool { return len(availEvents(s, roundEvent)) == 2 })
+	waitUntil(t, func() bool { return len(availEvents(s, availability.RoundEvent)) == 2 })
 
 	// A new message during a round, and the conversation is gone before a reply.
 	superviseRound(t, ft, list, "Hi.")
 	s.UserSpoke(t.Context(), ref)
 	send("m2")
-	if n := s.avail.waiting.Load(); n != 1 {
+	if n := s.availability().WaitsOpen(); n != 1 {
 		t.Fatalf("%d waits", n)
 	}
-	old := replyWaitMax
-	replyWaitMax = 0
-	t.Cleanup(func() { replyWaitMax = old })
+	old := availability.ReplyWaitMax
+	availability.ReplyWaitMax = 0
+	t.Cleanup(func() { availability.ReplyWaitMax = old })
 	at, _ := availWaitTimes(s)
-	availAfter(t, at.Add(replyWaitMax))
+	availAfter(t, at.Add(availability.ReplyWaitMax))
 	ft.sessions("mac")
-	waits := availEvents(s, replyWaitEvent)
-	if len(waits) != 2 || waits[1]["unanswered"] != true || s.avail.waiting.Load() != 0 {
-		t.Fatalf("reply waits %v, %d waiting", waits, s.avail.waiting.Load())
+	waits := availEvents(s, availability.ReplyWaitEvent)
+	if len(waits) != 2 || waits[1]["unanswered"] != true || s.availability().WaitsOpen() != 0 {
+		t.Fatalf("reply waits %v, %d waiting", waits, s.availability().WaitsOpen())
 	}
 }
 
@@ -365,13 +352,13 @@ func TestAvailabilityQueueWait(t *testing.T) {
 
 	idle := []proto.Session{{SessionID: "receiver", Status: proto.StatusIdle}}
 	s.drainRelays("server", idle)
-	waitUntil(t, func() bool { return len(availEvents(s, queueWaitEvent)) == 1 })
-	if e := availEvents(s, queueWaitEvent)[0]; e["kind"] != proto.SourceConversation || e["depth"] != 1 {
+	waitUntil(t, func() bool { return len(availEvents(s, availability.QueueWaitEvent)) == 1 })
+	if e := availEvents(s, availability.QueueWaitEvent)[0]; e["kind"] != proto.SourceConversation || e["depth"] != 1 {
 		t.Fatalf("queue wait %v", e)
 	}
 	s.drainRelays("server", idle)
-	waitUntil(t, func() bool { return len(availEvents(s, queueWaitEvent)) == 2 })
-	if e := availEvents(s, queueWaitEvent)[1]; e["kind"] != proto.SourceSupervision || e["depth"] != 2 {
+	waitUntil(t, func() bool { return len(availEvents(s, availability.QueueWaitEvent)) == 2 })
+	if e := availEvents(s, availability.QueueWaitEvent)[1]; e["kind"] != proto.SourceSupervision || e["depth"] != 2 {
 		t.Fatalf("queue wait %v", e)
 	}
 }
@@ -385,27 +372,27 @@ func TestAvailabilityAskOutcome(t *testing.T) {
 		return proto.Interaction{ID: id, MachineID: "mac", SessionID: "s1", Kind: kind, ToolName: tool, CreatedAt: asked}
 	}
 	now := time.Now()
-	s.availAskEnded(InteractionResolved{Interaction: ix("q1", proto.IxQuestion, ""), Status: "resolved"}, now)
-	s.availAskEnded(InteractionResolved{Interaction: ix("q1", proto.IxQuestion, ""), Status: "resolved"}, now) // re-answered
+	s.availability().AvailAskEnded(InteractionResolved{Interaction: ix("q1", proto.IxQuestion, ""), Status: "resolved"}, now)
+	s.availability().AvailAskEnded(InteractionResolved{Interaction: ix("q1", proto.IxQuestion, ""), Status: "resolved"}, now) // re-answered
 	by := proto.Resolution{AnsweredBy: proto.AnsweredByAssistant}
-	s.availAskEnded(InteractionResolved{Interaction: ix("q2", proto.IxQuestion, ""), Resolution: by, Status: "resolved"}, now)
-	s.availAskEnded(InteractionResolved{Interaction: ix("q3", proto.IxQuestion, ""), Resolution: by, Status: "resolved"}, now)
-	s.availAskEnded(InteractionResolved{Interaction: ix("p1", proto.IxPermission, ""), Resolution: by, Status: "resolved"}, now)
-	s.availAskEnded(InteractionResolved{Interaction: ix("p2", proto.IxPermission, ""), Resolution: proto.Resolution{Remembered: true}, Status: "resolved"}, now)
-	s.availAskEnded(InteractionResolved{Interaction: ix("a1", proto.IxQuestion, "ask_user"), Status: "dismissed"}, now)
-	s.availAskEnded(InteractionResolved{Interaction: ix("f1", proto.IxQuestion, ""), Status: "failed"}, now) // still open
-	s.availAskEnded(InteractionResolved{Interaction: ix("a2", proto.IxQuestion, "ask_user"),
+	s.availability().AvailAskEnded(InteractionResolved{Interaction: ix("q2", proto.IxQuestion, ""), Resolution: by, Status: "resolved"}, now)
+	s.availability().AvailAskEnded(InteractionResolved{Interaction: ix("q3", proto.IxQuestion, ""), Resolution: by, Status: "resolved"}, now)
+	s.availability().AvailAskEnded(InteractionResolved{Interaction: ix("p1", proto.IxPermission, ""), Resolution: by, Status: "resolved"}, now)
+	s.availability().AvailAskEnded(InteractionResolved{Interaction: ix("p2", proto.IxPermission, ""), Resolution: proto.Resolution{Remembered: true}, Status: "resolved"}, now)
+	s.availability().AvailAskEnded(InteractionResolved{Interaction: ix("a1", proto.IxQuestion, "ask_user"), Status: "dismissed"}, now)
+	s.availability().AvailAskEnded(InteractionResolved{Interaction: ix("f1", proto.IxQuestion, ""), Status: "failed"}, now) // still open
+	s.availability().AvailAskEnded(InteractionResolved{Interaction: ix("a2", proto.IxQuestion, "ask_user"),
 		Resolution: proto.Resolution{Dismiss: true, Reason: proto.DismissedExpired}, Status: "dismissed"}, now)
 	s.delegateMark(ix("q2", proto.IxQuestion, ""), "delegate_start")
 	s.workEvent("mac", "s1", "standing_authorized", map[string]any{"interaction": "p1"})
 
-	asks := []taskAsk{{kind: "decision", who: askWhoDefault, after: 86400}, {kind: "decision", who: askByOwner, after: 60}}
-	got := summarizeAvailability(1, time.Time{}, testEvents(s), time.UTC, asks, nil).AskOutcome
+	asks := []availability.TaskAsk{{Kind: "decision", Who: availability.AskWhoDefault, After: 86400}, {Kind: "decision", Who: availability.AskByOwner, After: 60}}
+	got := availability.SummarizeAvailability(1, time.Time{}, testEvents(s), time.UTC, asks, nil).AskOutcome
 	want := map[string]map[string]int{
-		proto.IxQuestion:   {askByOwner: 1, askWhoDelegate: 1, askWhoSupervisor: 1},
-		proto.IxPermission: {askWhoStanding: 1, askByRemembered: 1},
-		"ask_user":         {askWhoDismissed: 1, askWhoExpired: 1},
-		"decision":         {askWhoDefault: 1, askByOwner: 1},
+		proto.IxQuestion:   {availability.AskByOwner: 1, availability.AskWhoDelegate: 1, availability.AskWhoSupervisor: 1},
+		proto.IxPermission: {availability.AskWhoStanding: 1, availability.AskByRemembered: 1},
+		"ask_user":         {availability.AskWhoDismissed: 1, availability.AskWhoExpired: 1},
+		"decision":         {availability.AskWhoDefault: 1, availability.AskByOwner: 1},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("ask outcome %+v", got)
@@ -420,7 +407,7 @@ func TestAvailabilityAskOutcome(t *testing.T) {
 			}
 		}
 	}
-	if st := got[proto.IxQuestion][askByOwner]; st.Median < 59 || st.Median > 61 {
+	if st := got[proto.IxQuestion][availability.AskByOwner]; st.Median < 59 || st.Median > 61 {
 		t.Fatalf("answered after %+v, want about a minute", st)
 	}
 	// The delegate took the card up before the window the read covers: its answer is still the delegate's, and the
@@ -432,78 +419,9 @@ func TestAvailabilityAskOutcome(t *testing.T) {
 			events[i].At = now.Add(-2 * time.Hour)
 		}
 	}
-	got = summarizeAvailability(1, now.Add(-time.Hour), events, time.UTC, nil, nil).AskOutcome
-	if q := got[proto.IxQuestion]; q[askWhoDelegate].N != 1 || q[askWhoSupervisor].N != 1 || q[askByOwner].N != 0 {
+	got = availability.SummarizeAvailability(1, now.Add(-time.Hour), events, time.UTC, nil, nil).AskOutcome
+	if q := got[proto.IxQuestion]; q[availability.AskWhoDelegate].N != 1 || q[availability.AskWhoSupervisor].N != 1 || q[availability.AskByOwner].N != 0 {
 		t.Fatalf("a shorter window: %+v", q)
-	}
-}
-
-// The read: waits by what the conversation was doing, the main conversation's per day, round time by what started
-// the round with the share the owner did not start, and queue waits by kind.
-func TestSummarizeAvailability(t *testing.T) {
-	day := time.Date(2026, 3, 2, 10, 0, 0, 0, time.UTC)
-	ev := func(at time.Time, session, kind string, detail map[string]any) db.WorkEvent {
-		b, _ := json.Marshal(detail) // as the store returns them
-		var d map[string]any
-		_ = json.Unmarshal(b, &d)
-		return db.WorkEvent{At: at, MachineID: "server", SessionID: session, Kind: kind, Detail: d}
-	}
-	events := []db.WorkEvent{
-		ev(day, "main", replyWaitEvent, map[string]any{"state": waitIdle, "wait": 2.0, "main": true, "open_tasks": 3}),
-		ev(day, "main", replyWaitEvent, map[string]any{"state": waitIdle, "wait": 4.0, "main": true, "open_tasks": 12}),
-		ev(day, "main", replyWaitEvent, map[string]any{"state": waitBackground, "wait": 90.0, "main": true}),
-		ev(day.Add(24*time.Hour), "main", replyWaitEvent, map[string]any{"state": waitIdle, "wait": 1800.0, "main": true, "unanswered": true}),
-		ev(day, "side", replyWaitEvent, map[string]any{"state": waitOwnerRound, "wait": 7.0, "main": false}),
-		ev(day, "main", roundEvent, map[string]any{"source": roundOwner, "seconds": 30.0, "main": true}),
-		ev(day, "main", roundEvent, map[string]any{"source": proto.SourceSupervision, "seconds": 60.0, "main": true}),
-		ev(day, "main", roundEvent, map[string]any{"source": proto.SourceSupervision, "seconds": 30.0, "main": true}),
-		ev(day, "main", roundEvent, map[string]any{"source": roundOther, "seconds": 600.0, "main": true}),
-		ev(day, "side", roundEvent, map[string]any{"source": roundOwner, "seconds": 5.0, "main": false}),
-		ev(day, "main", queueWaitEvent, map[string]any{"kind": proto.SourceSupervision, "wait": 600.0, "depth": 3, "main": true}),
-		ev(day, "side", queueWaitEvent, map[string]any{"kind": proto.SourceSupervision, "wait": 900.0, "depth": 4, "main": false}),
-		ev(day, "main", queueWaitEvent, map[string]any{"kind": roundNotice, "wait": 20.0, "depth": 1, "main": true}),
-	}
-	got := summarizeAvailability(48, day.Add(-time.Hour), events, time.UTC, nil, []queuedNow{{Conversation: "main", Main: true, Depth: 1, OldestSeconds: 5}})
-	if w := got.ReplyWait.Main[waitIdle]; w.N != 3 || w.Median != 4 || w.P90 != 1800 || w.Unanswered != 1 {
-		t.Fatalf("main idle %+v", w)
-	}
-	if w := got.ReplyWait.Main[waitBackground]; w.N != 1 || w.P90 != 90 {
-		t.Fatalf("main background %+v", w)
-	}
-	if _, ok := got.ReplyWait.Main[waitOwnerRound]; ok || got.ReplyWait.All[waitOwnerRound].N != 1 {
-		t.Fatalf("another conversation's wait: %+v", got.ReplyWait)
-	}
-	if d := got.ReplyWait.MainDays; len(d) != 2 || d[0].Day != "2026-03-03" || d[0].Unanswered != 1 || d[1].N != 3 || d[1].P90 != 90 ||
-		d[0].OpenTasks != nil || d[1].OpenTasks == nil || *d[1].OpenTasks != 12 {
-		t.Fatalf("main days %+v", d)
-	}
-	if len(got.BackgroundShare) != 2 {
-		t.Fatalf("background share %+v", got.BackgroundShare)
-	}
-	main, side := got.BackgroundShare[0], got.BackgroundShare[1]
-	if main.Conversation != "main" || !main.Main || main.Seconds[proto.SourceSupervision] != 90 || main.Rounds[proto.SourceSupervision] != 2 ||
-		main.Rounds[roundOwner] != 1 || main.Seconds[roundOther] != 600 || main.BackgroundShare != 0.75 { // "other" is on neither side
-
-		t.Fatalf("main rounds %+v", main)
-	}
-	if side.Conversation != "side" || side.Main || side.BackgroundShare != 0 {
-		t.Fatalf("side rounds %+v", side)
-	}
-	if q := got.QueueWait.ByKind[proto.SourceSupervision]; q.N != 2 || q.MaxSeconds != 900 || q.MaxDepth != 4 {
-		t.Fatalf("queue wait %+v", q)
-	}
-	if q := got.QueueWait.MainByKind[proto.SourceSupervision]; q.N != 1 || q.P90 != 600 || q.MaxSeconds != 600 || q.MaxDepth != 3 {
-		t.Fatalf("the main conversation's queue wait %+v", q)
-	}
-	if len(got.QueueWait.QueuedNow) != 1 || got.QueueWait.ByKind[roundNotice].MaxDepth != 1 {
-		t.Fatalf("queue %+v", got.QueueWait)
-	}
-	empty, err := json.Marshal(summarizeAvailability(24, time.Time{}, nil, time.UTC, nil, nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := `{"hours":24,"reply_wait":{"all":{},"main":{},"main_days":[]},"background_share":[],"queue_wait":{"by_kind":{},"main_by_kind":{},"queued_now":[]},"ask_outcome":{},"supervision":{"by_model":[],"days":[]}}`; string(empty) != want {
-		t.Fatalf("no events:\n%s\nwant\n%s", empty, want)
 	}
 }
 
@@ -512,7 +430,7 @@ func TestAvailabilityRoute(t *testing.T) {
 	f := newFakeHub().withMachine()
 	st := &workMemStore{}
 	s := newServiceOn(t, f, st)
-	s.workEvent("server", "main", roundEvent, map[string]any{"source": roundOwner, "seconds": 12.5, "main": true})
+	s.workEvent("server", "main", availability.RoundEvent, map[string]any{"source": availability.RoundOwner, "seconds": 12.5, "main": true})
 	s.waitWorkEvents()
 	if w := serveAs(s, roleAnswer, "GET", "/api/v1/assistant/availability", ""); w.Code != http.StatusForbidden {
 		t.Fatalf("answer-only device: %d %s", w.Code, w.Body)
@@ -521,11 +439,11 @@ func TestAvailabilityRoute(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
-	var got availabilityStats
+	var got availability.AvailabilityStats
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Hours != 24*7 || len(got.BackgroundShare) != 1 || got.BackgroundShare[0].Seconds[roundOwner] != 12.5 {
+	if got.Hours != 24*7 || len(got.BackgroundShare) != 1 || got.BackgroundShare[0].Seconds[availability.RoundOwner] != 12.5 {
 		t.Fatalf("read %+v", got)
 	}
 	if w := serve(s, "GET", "/api/v1/assistant/availability?hours=24", ""); w.Code != http.StatusOK {

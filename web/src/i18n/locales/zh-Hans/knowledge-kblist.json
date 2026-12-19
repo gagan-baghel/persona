@@ -40,6 +40,8 @@
   "delete": "删除",
   "delete_title": "删除此项目？",
   "delete_confirm": "「{name}」将从列表、搜索结果及助手的上下文中移除。其关联的会话、人物和文档均会保留，仅解除与该项目的关联。删除后可立即撤销。",
+  "delete_recording_title": "删除这条会议录音？",
+  "delete_recording_confirm": "「{name}」的纪要、转写和知识库中的文字将一并删除，删除后无法找回。",
   "deleted": "已删除「{name}」",
   "undo": "撤销",
   "restored": "已恢复「{name}」",

@@ -1,9 +1,21 @@
 {
+  "space_md_stale": "This space has changed. Reload it before saving.",
+  "space_md_managed": "Keep the sections managed by Persona and their markers unchanged.",
+  "space_md_large": "Shorten SPACE.md to 64 KB or less on the original computer.",
+  "space_md_no_state": "SPACE.md needs exactly one progress section. Check the markers on the original computer.",
+  "space_md_missing": "Space not found.",
+  "space_md_invalid": "The edit is incomplete or invalid. Reload this space and try again.",
+  "space_md_unavailable": "The space document is unavailable. Try again later.",
+  "space_md_provisional": "The original computer has not finished syncing. Wait for it to reconnect before editing, or confirm that you want to keep this copy.",
+  "space_md_adopt": "The original computer will stay offline. Keep this copy.",
   "notice_title": "Health",
   "notice_body": "New in your health space. Open Persona to see it.",
   "outbound": "Hand content from your health space to somewhere outside it (once handed over, the copy there is not deleted with the health space):\n\n{what}",
   "sensitive_notice_title": "Persona",
   "sensitive_notice_body": "There is something new. Open Persona to see it.",
   "sensitive_outbound": "Hand content that may be personal (health, money, relationships, feelings or legal matters) to somewhere outside this conversation (once handed over, the copy there stays):\n\n{what}",
-  "node_no_track_spaces": "Update Persona Link on {machine} to use this space there. Nothing was written."
+  "node_no_track_spaces": "Update Persona Link on {machine} to use this space there. Nothing was written.",
+  "borrow_card": "Let the main conversation read {scope} from your {space} space, once and read-only. It is used for this answer only and is not kept in memory, the knowledge base or chat search.",
+  "borrow_scope_recent": "the latest {turns} turns of its most recent conversation",
+  "borrow_scope_chosen": "the latest {turns} turns of the conversation it named"
 }

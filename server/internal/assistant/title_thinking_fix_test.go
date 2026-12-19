@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -36,7 +38,7 @@ func TestShortTitleSitesDropThinkingLeaks(t *testing.T) {
 		t.Fatalf("normal todo title = %q, want 修复登录崩溃", got)
 	}
 
-	// agent.title: tabSlug must never turn monologue into "we-need-answer-title".
+	// agent.title: thinking leakage is dropped; ordinary titles stay readable.
 	f := newFakeHub()
 	f.tabReply = "We need answer title"
 	s := newTestService(t, f)
@@ -44,15 +46,15 @@ func TestShortTitleSitesDropThinkingLeaks(t *testing.T) {
 		t.Fatalf("leaked tab name = %q, want empty", got)
 	}
 	f.tabReply = "Fix Login Crash"
-	if got := s.tabNameWithTimeout(ctx, "fix the login crash", time.Second); got != "fix-login-crash" {
-		t.Fatalf("normal tab name = %q, want fix-login-crash", got)
+	if got := s.tabNameWithTimeout(ctx, "fix the login crash", time.Second); got != "Fix Login Crash" {
+		t.Fatalf("normal tab name = %q, want Fix Login Crash", got)
 	}
 
 	// assistant.title: a leak is never accepted as the topic, even with a known kind prefix; two leaks land on
 	// the deterministic explore fallback instead.
 	started := time.Date(2026, 11, 1, 16, 30, 0, 0, time.UTC)
 	leakSvc, _ := titleService(t, []string{"功能 | We need answer title", "We need answer only"})
-	got, final := leakSvc.makeTitle(ctx, started, searchAsk, searchReply, "")
+	got, final, _ := leakSvc.makeTitle(ctx, started, titleInputForTest(searchAsk, searchReply, ""))
 	if strings.Contains(strings.ToLower(got), "we need") {
 		t.Fatalf("makeTitle accepted thinking leakage: %q", got)
 	}
@@ -62,7 +64,7 @@ func TestShortTitleSitesDropThinkingLeaks(t *testing.T) {
 
 	// One leak spends the single format retry; a clean second answer is accepted.
 	retrySvc, rf := titleService(t, []string{"We need answer title", searchTitle})
-	got, final = retrySvc.makeTitle(ctx, started, searchAsk, searchReply, "")
+	got, final, _ = retrySvc.makeTitle(ctx, started, titleInputForTest(searchAsk, searchReply, ""))
 	if want := "1102 | " + searchTitle; got != want || !final {
 		t.Fatalf("after leak retry got %q final=%v, want %q", got, final, want)
 	}
@@ -92,7 +94,7 @@ func titleCaptureService(t *testing.T) (*Service, *[]map[string]any, *sync.Mutex
 	}
 	f := newFakeHub()
 	f.settings = &Settings{Timezone: "Asia/Shanghai"}
-	f.hello.Models.AI = ai.Config{BaseURL: srv.URL, APIKeyFile: key, Model: "wire-model"}
+	f.hello.Models.AI = ai.Config{BaseURL: srv.URL, APIKeyFile: key, Model: "claude-haiku-5-5"}
 	return newTestService(t, f), &bodies, &mu
 }
 
@@ -134,7 +136,7 @@ func TestShortTitleRequestsDisableThinkingWire(t *testing.T) {
 
 	t.Run("assistant.title", func(t *testing.T) {
 		s, bodies, mu := titleCaptureService(t)
-		if got, _ := s.makeTitle(ctx, started, searchAsk, searchReply, ""); !strings.Contains(got, "登录崩溃") {
+		if got, _, _ := s.makeTitle(ctx, started, titleInputForTest(searchAsk, searchReply, "")); !strings.Contains(got, "登录崩溃") {
 			t.Fatalf("capture title = %q", got)
 		}
 		mu.Lock()

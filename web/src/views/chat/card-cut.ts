@@ -2,7 +2,7 @@
 // list) keeps its answer row in view at that box's bottom edge (Card's sticky footer, #3112), while what the row answers
 // (the title, the command) is out of view above it. Then the row says what it answers, and the stack says how many cards
 // it holds (docs/design/DESIGN_SYSTEM.md 4.8): never an Allow next to nothing.
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 /** The nearest ancestor that scrolls vertically: where a card's sticky answer row sticks. */
 export function scrollBox(el: Element | null): HTMLElement | null {
@@ -57,4 +57,40 @@ export function useCardCut(end: RefObject<HTMLElement | null>, title: RefObject<
     return () => io.disconnect();
   }, [end, title, row]);
   return state;
+}
+
+/** Whether `need` pixels from `top` (a block's top within its scroll box's content) end above the box's answer row:
+ *  `room` is the box's visible height, `row` the sticky answer row's height stuck at its bottom. */
+export function fitsAboveRow(top: number, need: number, room: number, row: number): boolean {
+  return top + need <= room - row + 1;
+}
+
+/**
+ * Whether a block of `need`-measured height fits in view in the box its card scrolls in, above the card's sticky answer
+ * row ([data-card-actions]): a plan card's mode rows (#23693, the owner's option B, 2026-12-06), which the card offers in
+ * its panel instead when they do not. The block's own height is read while it is drawn and kept, so drawing something
+ * shorter in its place never flips the answer back; read again as the box changes size (the keyboard, the window).
+ * Everything fits where there is no scroll box or no ResizeObserver (tests, a card in a page).
+ */
+export function useFitsAboveRow(slot: RefObject<HTMLElement | null>): boolean {
+  const [fits, setFits] = useState(true);
+  const need = useRef(0);
+  useLayoutEffect(() => {
+    const el = slot.current;
+    const box = scrollBox(el);
+    if (!el || !box) return;
+    const measure = () => {
+      if (fits || !need.current) need.current = Math.max(need.current, el.offsetHeight);
+      const row = el.closest("[data-pending-card], [data-card]")?.querySelector<HTMLElement>("[data-card-actions]")?.offsetHeight ?? 0;
+      const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+      const next = fitsAboveRow(top, need.current, box.clientHeight, row);
+      setFits((had) => (had === next ? had : next));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, [slot, fits]);
+  return fits;
 }

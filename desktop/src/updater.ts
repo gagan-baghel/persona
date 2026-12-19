@@ -19,6 +19,9 @@ export function installAutoUpdate(deps: {
   readonly changed: (state: UpdateState) => void;
   /** Lets windows close instead of hiding to the tray, immediately before the app quits to install. */
   readonly prepareQuit: () => void;
+  /** Whether the app may quit now: false while a call or a recording is live and the person chose to keep it (#21379).
+   *  Asked before Restart to update closes anything. */
+  readonly mayQuit: () => boolean;
 }): UpdateController | undefined {
   if (!updatesSupported(app.isPackaged, process.platform, process.env.PERSONA_DESKTOP_DISABLE_UPDATE === "1")) return undefined;
   autoUpdater.autoDownload = true;
@@ -27,6 +30,7 @@ export function installAutoUpdate(deps: {
   const controller = new UpdateController({
     check: () => autoUpdater.checkForUpdates(),
     install: () => {
+      if (!deps.mayQuit()) return; // a call or a recording is live and is kept: no restart
       deps.prepareQuit();
       // Silent, then reopen: the person asked for a restart, not for an installer to click through.
       autoUpdater.quitAndInstall(true, true);
@@ -54,13 +58,17 @@ export function installAutoUpdate(deps: {
     // electron-updater waits for Electron's final `quit` event. AppImage can remain at `will-quit` under its
     // extract-and-run runtime, so its installer never runs. Install synchronously before quitting; BaseUpdater's
     // quitAndInstallCalled guard keeps its own later quit handler from installing a second time.
-    app.once("before-quit", () => {
-      if (controller.state.phase !== "ready") return;
+    // A quit kept on (a call or a recording is live and the person said Cancel, main.ts) installs nothing and leaves this
+    // for the quit that goes.
+    const installOnQuit = (event: Electron.Event) => {
+      if (event.defaultPrevented || controller.state.phase !== "ready") return;
+      app.removeListener("before-quit", installOnQuit);
       // BaseUpdater exposes this synchronous operation on the Linux/Windows runtime subclass, but not on the
       // electron-updater package's broad AppUpdater declaration.
       const installer = autoUpdater as typeof autoUpdater & { install?: (silent: boolean, runAfter: boolean) => boolean };
       if (typeof installer.install === "function") installer.install(true, false);
-    });
+    };
+    app.on("before-quit", installOnQuit);
   }
   controller.start();
   return controller;

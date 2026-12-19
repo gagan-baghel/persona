@@ -132,15 +132,15 @@ final class ReplyBlocksTests: XCTestCase {
         let chevron = app.buttons.matching(identifier: "quote-fold").firstMatch
         let words = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "上线前请确认")).firstMatch
         XCTAssertTrue(chevron.exists && words.exists, "the long quote is not folded")
-        XCTAssertEqual(chevron.label, "展开")
+        XCTAssertEqual(chevron.label, "展开全文")
         func shown() -> CGFloat { chevron.frame.maxY - words.frame.minY }
         let folded = shown()
-        app.buttons["展开"].firstMatch.tap()
+        chevron.tap()
         XCTAssertTrue(app.buttons["收起"].firstMatch.waitForExistence(timeout: 3), "no 收起 on the opened quote")
         sleep(1) // it opens with the layout animation
         XCTAssertGreaterThan(shown(), folded + 20, "opened, the quote did not grow")
         chevron.tap()
-        XCTAssertTrue(app.buttons["展开"].firstMatch.waitForExistence(timeout: 3), "folded again, no 展开")
+        XCTAssertTrue(app.buttons["展开全文"].firstMatch.waitForExistence(timeout: 3), "folded again, no 展开全文")
         sleep(1)
         XCTAssertLessThan(abs(shown() - folded), 2, "folded again, not as before")
     }

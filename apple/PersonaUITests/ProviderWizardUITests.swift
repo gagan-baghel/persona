@@ -212,7 +212,7 @@ final class ProviderWizardUITests: XCTestCase {
         let mini = app.buttons["import.machine.mini"]
         XCTAssertTrue(mini.waitForExistence(timeout: 15))
         mini.tap()
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "personad 太旧")).firstMatch.waitForExistence(timeout: 10),
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Persona 太旧")).firstMatch.waitForExistence(timeout: 10),
                       "no outdated message:\n\(app.debugDescription)")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "重新部署这台电脑")).firstMatch.exists)
         shot("7-import-outdated")

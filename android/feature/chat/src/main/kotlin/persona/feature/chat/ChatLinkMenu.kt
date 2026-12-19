@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -25,6 +26,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -45,13 +48,20 @@ import persona.core.designsystem.JActionSheet
 import persona.core.designsystem.JPointerMenu
 import persona.core.designsystem.LocalSelectionAbove
 import persona.core.designsystem.icons.PersonaIcons
+import persona.core.designsystem.rememberCopy
 import persona.core.domain.ports.PortLinks
 
 internal const val CHAT_LINK_MENU_TAG = "chat_link_menu"
+internal const val CHAT_PATH_MENU_TAG = "chat_path_menu"
+private const val INLINE_CONTENT_ANNOTATION_TAG = "androidx.compose.foundation.text.inlineContent"
 
 /** A link long-pressed or secondary-clicked in a conversation. */
 @Immutable
 internal data class ChatLinkMenuTarget(val url: String, val anchor: Offset?)
+
+/** An inline `persona-path:` file chip long-pressed or secondary-clicked in a conversation. */
+@Immutable
+internal data class ChatPathMenuTarget(val uri: String, val path: String, val line: Int?, val anchor: Offset?)
 
 /** Shared link-menu state provided by [ChatLinkHost] so links coordinate with [MessageMenuState]. */
 @Stable
@@ -104,11 +114,17 @@ internal fun AnnotatedString.hasMenuLinkTargets(): Boolean =
         isMenuLinkUrl(item.url)
     }
 
-/**
- * Returns the eligible URL under [position] in [layout], or null when [position] lies on non-link text
- * or empty whitespace outside the rendered line bounds.
- */
-internal fun findLinkAtPosition(layout: TextLayoutResult, position: Offset): String? {
+internal fun AnnotatedString.hasPathLinkTargets(): Boolean =
+    getLinkAnnotations(0, length).any { range ->
+        val item = range.item as? LinkAnnotation.Url ?: return@any false
+        PathLinks.pathOf(item.url.trim()) != null
+    }
+
+private fun findUrlAnnotationAtPosition(
+    layout: TextLayoutResult,
+    position: Offset,
+    accept: (String) -> Boolean,
+): String? {
     val text = layout.layoutInput.text
     if (text.isEmpty()) return null
     if (position.x < 0f || position.y < 0f || position.x > layout.size.width || position.y > layout.size.height) return null
@@ -123,11 +139,33 @@ internal fun findLinkAtPosition(layout: TextLayoutResult, position: Offset): Str
         val box = layout.getBoundingBox(index)
         if (position.x !in box.left..box.right || position.y !in box.top..box.bottom) continue
         val url = text.getLinkAnnotations(index, index + 1)
-            .firstNotNullOfOrNull { (it.item as? LinkAnnotation.Url)?.url?.trim()?.takeIf(::isMenuLinkUrl) }
+            .firstNotNullOfOrNull { (it.item as? LinkAnnotation.Url)?.url?.trim()?.takeIf(accept) }
+        if (url != null) return url
+    }
+    val lineStart = layout.getLineStart(line)
+    val lineEnd = layout.getLineEnd(line)
+    for (inlineRange in text.getStringAnnotations(INLINE_CONTENT_ANNOTATION_TAG, lineStart, lineEnd)) {
+        if (inlineRange.start !in 0 until text.length) continue
+        val box = layout.getBoundingBox(inlineRange.start)
+        val left = minOf(box.left, box.right)
+        val right = maxOf(box.left, box.right)
+        if (position.x !in left..right || position.y !in box.top..box.bottom) continue
+        val url = text.getLinkAnnotations(inlineRange.start, inlineRange.end)
+            .firstNotNullOfOrNull { (it.item as? LinkAnnotation.Url)?.url?.trim()?.takeIf(accept) }
         if (url != null) return url
     }
     return null
 }
+
+/**
+ * Returns the eligible URL under [position] in [layout], or null when [position] lies on non-link text
+ * or empty whitespace outside the rendered line bounds.
+ */
+internal fun findLinkAtPosition(layout: TextLayoutResult, position: Offset): String? =
+    findUrlAnnotationAtPosition(layout, position, ::isMenuLinkUrl)
+
+internal fun findPathUriAtPosition(layout: TextLayoutResult, position: Offset): String? =
+    findUrlAnnotationAtPosition(layout, position) { PathLinks.pathOf(it) != null }
 
 /** Builds the dropdown actions for [url] matching the link sheet's browser, copy, and share rules. */
 internal fun chatLinkMenuActions(
@@ -229,6 +267,47 @@ internal fun ChatLinkMenuOverlay(
     }
 }
 
+@Composable
+internal fun ChatPathMenuOverlay(
+    target: ChatPathMenuTarget,
+    onDismiss: () -> Unit,
+) {
+    val resources = LocalResources.current
+    val uriHandler = LocalUriHandler.current
+    val copy = rememberCopy()
+    val header = if (target.line != null) "${target.path}:${target.line}" else target.path
+    val actions = remember(target, resources, uriHandler, copy) {
+        listOf(
+            JAction(
+                label = resources.getString(R.string.chat_file_open),
+                icon = PersonaIcons.openDocument,
+                section = header,
+                onClick = { uriHandler.openUri(target.uri) },
+            ),
+            JAction(
+                label = resources.getString(R.string.chat_file_copy_path),
+                icon = PersonaIcons.copy,
+                onClick = { copy(target.path, resources.getString(R.string.chat_file_path_copied)) },
+            ),
+        )
+    }
+    val anchor = target.anchor
+    if (anchor != null) {
+        JPointerMenu(
+            anchor = anchor,
+            onDismiss = onDismiss,
+            actions = actions,
+            modifier = Modifier.testTag(CHAT_PATH_MENU_TAG),
+        )
+    } else {
+        JActionSheet(
+            actions = actions,
+            onDismiss = onDismiss,
+            title = header,
+        )
+    }
+}
+
 /**
  * Intercepts long-press and secondary-click gestures that land on an eligible [LinkAnnotation.Url]
  * inside a text composable, leaving short taps, scrolling, and non-link message long-press untouched.
@@ -236,25 +315,32 @@ internal fun ChatLinkMenuOverlay(
 @Composable
 internal fun Modifier.chatLinkLongPress(
     annotated: AnnotatedString,
+    onPathLongPress: ((uri: String, anchor: Offset?) -> Unit)? = null,
     layout: () -> TextLayoutResult?,
 ): Modifier {
     val linkMenu = LocalChatLinkMenu.current
-    if (linkMenu == null || LocalSelectionAbove.current || LocalInPicture.current || !annotated.hasMenuLinkTargets()) return this
+    val hasMenuLinks = annotated.hasMenuLinkTargets()
+    val hasPathLinks = onPathLongPress != null && annotated.hasPathLinkTargets()
+    if (linkMenu == null || LocalSelectionAbove.current || LocalInPicture.current || (!hasMenuLinks && !hasPathLinks)) return this
     val haptics = LocalHapticFeedback.current
     val currentLayout by rememberUpdatedState(layout)
+    val currentPathHandler by rememberUpdatedState(onPathLongPress)
     val coords = remember { mutableStateOf<LayoutCoordinates?>(null) }
     return this
         .onGloballyPositioned { coords.value = it }
-        .pointerInput(annotated, linkMenu) {
+        .pointerInput(annotated, linkMenu, hasMenuLinks, hasPathLinks) {
             awaitEachGesture {
                 val firstEvent = awaitPointerEvent(PointerEventPass.Initial)
                 val down = firstEvent.changes.firstOrNull { it.pressed && !it.previousPressed } ?: return@awaitEachGesture
-                val hit = currentLayout()?.let { findLinkAtPosition(it, down.position) } ?: return@awaitEachGesture
+                val resolvedLayout = currentLayout() ?: return@awaitEachGesture
+                val hitLink = if (hasMenuLinks) findLinkAtPosition(resolvedLayout, down.position) else null
+                val hitPath = if (hitLink == null && hasPathLinks) findPathUriAtPosition(resolvedLayout, down.position) else null
+                if (hitLink == null && hitPath == null) return@awaitEachGesture
                 if (firstEvent.type == PointerEventType.Press && firstEvent.buttons.isSecondaryPressed) {
                     down.consume()
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     val anchor = coords.value?.takeIf { it.isAttached }?.localToWindow(down.position)
-                    linkMenu.open(hit, anchor)
+                    if (hitLink != null) linkMenu.open(hitLink, anchor) else currentPathHandler?.invoke(hitPath!!, anchor)
                     return@awaitEachGesture
                 }
                 val token = Any()
@@ -273,7 +359,7 @@ internal fun Modifier.chatLinkLongPress(
                     if (ended != null) return@awaitEachGesture
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     val anchor = coords.value?.takeIf { it.isAttached }?.localToWindow(down.position)
-                    linkMenu.open(hit, anchor)
+                    if (hitLink != null) linkMenu.open(hitLink, anchor) else currentPathHandler?.invoke(hitPath!!, anchor)
                     do {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         event.changes.forEach { it.consume() }
@@ -305,11 +391,23 @@ internal fun LinkAwareMarkdownText(
     }
     val extendedSpans = LocalMarkdownExtendedSpans.current.extendedSpans?.invoke()
     val layout = remember { mutableStateOf<TextLayoutResult?>(null) }
+    val linkMenu = LocalChatLinkMenu.current
+    var pathMenuTarget by remember { mutableStateOf<ChatPathMenuTarget?>(null) }
+    DisposableEffect(linkMenu, pathMenuTarget != null) {
+        val openToken = if (pathMenuTarget != null && linkMenu != null) Any().also(linkMenu::beginPress) else null
+        onDispose { if (openToken != null) linkMenu?.endPress(openToken) }
+    }
     val headingModifier = if (isHeading) modifier.semantics { heading() } else modifier
     MarkdownText(
         content = annotated,
         node = targetNode,
-        modifier = headingModifier.chatLinkLongPress(annotated) { layout.value },
+        modifier = headingModifier.chatLinkLongPress(
+            annotated = annotated,
+            onPathLongPress = { uri, anchor ->
+                val path = PathLinks.pathOf(uri) ?: return@chatLinkLongPress
+                pathMenuTarget = ChatPathMenuTarget(uri = uri, path = path, line = PathLinks.lineOf(uri), anchor = anchor)
+            },
+        ) { layout.value },
         style = style,
         onTextLayout = { result, color ->
             layout.value = result
@@ -318,4 +416,8 @@ internal fun LinkAwareMarkdownText(
         sourceContent = content,
         extendedSpans = extendedSpans,
     )
+    val activePathTarget = pathMenuTarget
+    if (activePathTarget != null) {
+        ChatPathMenuOverlay(activePathTarget, onDismiss = { pathMenuTarget = null })
+    }
 }

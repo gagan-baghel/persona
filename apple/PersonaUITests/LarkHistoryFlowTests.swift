@@ -122,7 +122,7 @@ final class LarkHistoryFlowTests: XCTestCase {
         top(app)
         let retry = app.buttons["lark.history.retry"]
         XCTAssertTrue(retry.waitForExistence(timeout: 10))
-        wait(retry, "label == %@", "更新 Hub 后可加载更早的消息")
+        wait(retry, "label == %@", "更新 Persona 服务器后可加载更早的消息")
         shot(app, "history-upgrade")
         _ = try await fixture(["legacy": false, "account": "another-synthetic-account"])
         reveal(app, retry).tapCenter()
@@ -279,7 +279,7 @@ final class LarkHistoryFlowTests: XCTestCase {
         // Rows are tall at this size: a quick flick each time to reach the top.
         for _ in 0..<12 where !retry.isHittable { app.scrollViews.firstMatch.swipeDown(velocity: .fast) }
         XCTAssertTrue(retry.waitForExistence(timeout: 10))
-        wait(retry, "label == %@", "更新 Hub 后可加载更早的消息")
+        wait(retry, "label == %@", "更新 Persona 服务器后可加载更早的消息")
         XCTAssertLessThanOrEqual(retry.frame.maxX, app.frame.maxX)
         shot(app, "history-upgrade-large")
         app.terminate()

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { initI18n } from "../i18n";
+import { initI18n, t } from "../i18n";
 import {
   taskConversations,
   blankTask, clockLabel, dayLabel, everyLabel, fromLocalInput, fromTemplate, lastRunText, momentLabel, nextHour, nextText, normalizeDays,
@@ -11,7 +11,7 @@ import {
 const now = new Date(2026, 10, 2, 10, 0);
 const at = (d: number, h: number, m = 0) => new Date(2026, 10, d, h, m);
 const iso = (d: Date) => d.toISOString();
-const task = (p: Partial<Task>): Task => ({ ...blankTask(), id: "t1", title: "早报", prompt: "给我早报", ...p });
+const task = (p: Partial<Task>): Task => ({ ...blankTask(), id: "t1", title: "早报", prompt: "给我早报", push: undefined, ...p });
 
 describe("words", () => {
   it("says which days", () => {
@@ -169,7 +169,7 @@ describe("the editor", () => {
   it("saves editable fields and task model overrides", () => {
     const saved = task({ repeat: "daily", time: "09:00", weekdays: [1, 2, 3, 4, 5, 6, 7], launcher: "claude", effort: "low", session_id: "s1", at: "0001-01-01T00:00:00Z" });
     const body = taskBody({ ...saved, title: " 早报 ", permission_mode: "auto" });
-    expect(body).toEqual({ title: "早报", prompt: "给我早报", repeat: "daily", enabled: true, time: "09:00", weekdays: [], every_minutes: 0, cron: "", session_id: "s1", permission_mode: "auto", launcher: "claude", effort: "low", model_revision: 0 });
+    expect(body).toEqual({ title: "早报", prompt: "给我早报", repeat: "daily", enabled: true, time: "09:00", weekdays: [], every_minutes: 0, cron: "", session_id: "s1", permission_mode: "auto", push: "", launcher: "claude", effort: "low", model_revision: 0 });
     expect(taskBody({ ...saved, session_id: undefined }).session_id).toBe(""); // runs go to the task's own conversation
     const once = taskBody(task({ repeat: "once", at: iso(at(2, 15)) }));
     expect(once).toMatchObject({ repeat: "once", at: iso(at(2, 15)), time: "", weekdays: [] });
@@ -200,7 +200,11 @@ describe("the editor", () => {
     expect(sameTask(saved, { ...saved, push: "" })).toBe(true); // a hub that does not send it: every run
     expect(sameTask(saved, { ...saved, push: "asked" })).toBe(false);
     expect("push" in taskBody(saved, saved)).toBe(false); // unchanged: a hub keeps it, and one that does not know it never gets it
-    expect("push" in taskBody(task({ repeat: "interval", every_minutes: 5 }))).toBe(false); // a new task that pushes every run
+    expect("push" in taskBody(task({ repeat: "once", at: iso(at(2, 15)) }))).toBe(false); // a new one-off that pushes every run
+    expect(taskBody(task({ repeat: "once", at: iso(at(2, 15)), push: "asked" }))).toMatchObject({ push: "asked" });
+    expect(taskBody(blankTask())).toMatchObject({ push: "asked" }); // new recurring defaults to asked
+    expect(taskBody({ ...blankTask(), push: "" })).toMatchObject({ push: "" }); // explicit every-run overrides the hub's recurring asked default
+    expect(taskBody(task({ repeat: "interval", every_minutes: 5 }))).toMatchObject({ push: "" });
     const asked = withPush(saved, "asked");
     expect(asked.push).toBe("asked");
     expect(asked.session_id).toBeUndefined(); // it runs in its own conversation
@@ -220,6 +224,15 @@ describe("the editor", () => {
     expect(taskBody({ ...saved, inbox: "every" }, saved)).toMatchObject({ inbox: "every" });
     expect("push" in taskBody({ ...saved, inbox: "every" }, saved)).toBe(false); // push is not touched
     expect(taskBody({ ...saved, inbox: "" }, { ...saved, inbox: "worthy" })).toMatchObject({ inbox: "" });
+  });
+
+  it("saves custom Inbox routing and explicitly clears a saved destination", () => {
+    const baseline = task({ inbox: "every" });
+    const edited = { ...baseline, inbox_source: "  Reports ", inbox_folder: "  Work/Briefings " };
+    expect(sameTask(edited, baseline)).toBe(false);
+    expect(taskBody(edited, baseline)).toMatchObject({ inbox_source: "Reports", inbox_folder: "Work/Briefings" });
+    expect(taskBody(baseline, edited)).toMatchObject({ inbox_source: "", inbox_folder: "" });
+    expect(taskBody(edited, edited)).not.toHaveProperty("inbox_source");
   });
 
   it("edits a cron task: says its rule, checks, compares and saves its expression", () => {
@@ -270,9 +283,14 @@ describe("the editor", () => {
 
   it("starts from a template", () => {
     const t = fromTemplate(TEMPLATES.find((x) => x.key === "patrol")!);
-    expect(t).toMatchObject({ id: "", title: "Agent 巡检", repeat: "interval", every_minutes: 30, enabled: true });
+    expect(t).toMatchObject({ id: "", title: "Agent 巡检", repeat: "interval", every_minutes: 30, enabled: true, push: "asked" });
     expect(validateTask(t, now)).toBeNull();
-    for (const tpl of TEMPLATES) expect(validateTask(fromTemplate(tpl), now)).toBeNull();
+    for (const tpl of TEMPLATES) {
+      const made = fromTemplate(tpl);
+      expect(made.push).toBe("asked");
+      expect(validateTask(made, now)).toBeNull();
+    }
+    expect(blankTask().push).toBe("asked");
     expect(validateTask(blankTask(), now)).toBe("请填写标题");
   });
 });
@@ -311,6 +329,10 @@ describe("lists", () => {
     expect(runDetail(r({ manual: true }))).toBe("手动运行");
     expect(runDetail(r({ status: "failed", error: "assistant machine is offline" }))).toBe("assistant machine is offline");
     expect(runDetail(r({ status: "skipped" }))).toBe("已跳过");
+    // a run that ended as nothing to report (#20495): its summary, and no lateness
+    expect(runDetail(r({ quiet: true, summary: "CI 通过了", at: iso(at(2, 9, 3)) }))).toBe("没有要报告的 · CI 通过了");
+    expect(runDetail(r({ quiet: true }))).toBe("没有要报告的");
+    expect(runDetail(r({ quiet: true, status: "failed", error: "boom" }))).toBe("boom");
     const days = runDays([r({ id: "1", at: iso(at(1, 22)) }), r({ id: "2", at: iso(at(2, 9)) }), r({ id: "3", at: iso(at(1, 9)) }), r({ id: "4", at: iso(new Date(2026, 9, 20, 9)) })], now);
     expect(days.map((d) => [d.day, d.runs.map((x) => x.id)])).toEqual([["今天", ["2"]], ["昨天", ["1", "3"]], ["10月20日", ["4"]]]);
   });
@@ -354,4 +376,19 @@ it("writes a selected reference only to the rich prompt field while plain and qu
   // Owner typed identical markup before pickers existed (or a tool authored the plain task).
   expect(taskBody({ ...saved, prompt_selections: false }, saved)).toHaveProperty("prompt", text);
   expect(sameTask(saved, { ...saved, prompt_selections: false })).toBe(false);
+});
+
+describe("scheduled execution evidence", () => {
+  it("reads the same phase in the task summary and its history", () => {
+    const now = new Date("2026-12-01T09:00:00Z");
+    const at = now.toISOString();
+    for (const [phase, key] of [["accepted", "status_accepted"], ["running", "status_running"], ["unconfirmed", "status_unconfirmed"], ["future", "status_unconfirmed"]] as const) {
+      const row: Run = { id: "r", kind: "routine", ref_id: "t", title: "Example", at, due: at, status: "failed", error: "Timeout", phase };
+      const word = t(`lib-routines.${key}`);
+      expect(runDetail(row)).toBe(word);
+      const summary = lastRunText({ ...blankTask(), last_phase_at: at, last_phase: phase }, now);
+      expect(summary?.text).toContain(word);
+      expect(summary?.failed).toBe(false);
+    }
+  });
 });

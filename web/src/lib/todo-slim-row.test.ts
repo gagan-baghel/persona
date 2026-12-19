@@ -1,7 +1,7 @@
-import { primaryWaitMatchesPR } from "../features/todos/primary-wait";
+import { primaryWaitMatchesPR } from "../features/tasks/primary-wait";
 import { todoBlockerID, type TodoPrimaryWait } from "./todo-wait-wire";
 import { beforeAll, describe, expect, it } from "vitest";
-import { initI18n } from "../i18n";
+import { initI18n, t } from "../i18n";
 import { waitName } from "./state-labels";
 import {
   selectSlimLine2Badges,
@@ -235,5 +235,25 @@ describe("slimWaitCue & slimSecondaryCue (#17938)", () => {
     );
     expect(noDupOverdue).toBeNull();
     await initI18n("zh-Hans");
+  });
+});
+
+describe("slimSecondaryCue for owner attention", () => {
+  it.each([
+    ["en", "Completed, unread"],
+    ["zh-Hans", "已完成，待查看"],
+    ["ja", "完了・未読"],
+  ] as const)("uses a neutral completion cue in %s and keeps real decisions prominent", async (locale, message) => {
+    await initI18n(locale);
+    const view = { urgentLead: "", urgentText: "", orphaned: false, owner: "owner_decides" } as const;
+    const options = { effectiveSection: "waiting", failedOpen: false, held: null, overdue: false } as const;
+    const summary = { phase: "needs_you", section: "needs_you", rank: 0 } as const;
+    const finished = baseTodo({ view: { ...summary, reason: "finished_unseen" } });
+    const decision = baseTodo({ view: { ...summary, reason: "owner_decides" } });
+    expect(slimSecondaryCue(finished, view, options)).toMatchObject({ tone: "muted", text: message });
+    expect(slimSecondaryCue(decision, view, options)).toMatchObject({
+      tone: "attention",
+      text: t("todos.owner_why_owner_decides"),
+    });
   });
 });

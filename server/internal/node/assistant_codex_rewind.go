@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -20,22 +19,25 @@ import (
 // TRAE CLI (`traex`) and other unsupported launchers stay refused (`capabilities.rewind = false`).
 
 // codexAssistantRewindSupported reports whether a Codex assistant session row can advertise capabilities.rewind=true.
-func (n *Node) codexAssistantRewindSupported(id string, st sessionState) bool {
-	return n.guestOf(id) == nil && st.Guest == nil && st.GuestKind == "" && !n.roomState(st) && !st.SegmentRetired
+func (n *Node) codexAssistantRewindSupported(id, cwd string, st sessionState, pass *codexListPass) bool {
+	return !n.assistantRewindForbidden(id, cwd, st, pass)
 }
 
 func (n *Node) rewindCodexAssistant(ctx context.Context, id string, o rewindOpts) (map[string]any, error) {
-	defer n.assistantLife.lock(id)()
+	defer n.assistantExec().Life().Take(id)()
 
 	n.mu.Lock()
-	p := n.procs[id]
-	_, recovering := n.recoveries[id]
+	p := n.processes.Session(id)
+	_, recovering := n.recoveryReg().Get(id)
 	n.mu.Unlock()
 	if recovering {
 		return nil, rewindError(rewindBusy, "Wait for the session to become idle before rewinding.")
 	}
 	if p != nil && p.alive() {
-		p.refreshIdleCodexTasks(ctx)
+		if err := n.checkLiveAssistantDir(p); err != nil {
+			return nil, rewindError(rewindFailed, "%v", err)
+		}
+		p.refreshIdleCodexTasks(ctx, false)
 		p.mu.Lock()
 		other := p.agent != "codex"
 		busy := p.workingLocked() || len(p.queuedLocked()) > 0
@@ -84,9 +86,34 @@ func (n *Node) rewindCodexAssistant(ctx context.Context, id string, o rewindOpts
 		if n.state != nil {
 			st, _ = n.state.get(id)
 		}
-		cwd := cmp.Or(st.Cwd, identity.AssistantDir(n.home))
 		launcher := cmp.Or(st.Launcher, "codex")
-		spawned, err := n.spawnCodexWithMode(id, cwd, launcher, true, false, n.codexPermissionMode(id))
+		if err := n.ensureManaged(rctx, launcher); err != nil {
+			return nil, rewindError(rewindFailed, "Could not resume the Codex assistant to rewind: %v", err)
+		}
+		execution := modelExecution{
+			Source:                  st.ModelSource,
+			Model:                   st.Model,
+			Effort:                  st.ModelEffort,
+			UseEffort:               st.ModelFingerprint != "",
+			Fingerprint:             st.ModelFingerprint,
+			IsMain:                  st.IsMain || n.hasWriteLaunchKept(id), // a kept boundary: its main process left it
+			MainCompactWindow:       st.MainCompactWindow,
+			ConfigDir:               st.ConfigDir,
+			SupervisionInstructions: st.SupervisionInstructions,
+			SupervisionRole:         st.SupervisionRole,
+			StyleInstructions:       st.StyleInstructions,
+			Origin:                  st.Origin,
+			OriginKnown:             st.OriginKnown,
+			FollowsSetting:          st.FollowsSetting,
+			PersistedModel:          st.Model != "",
+		}
+		if execution.PersistedModel && execution.Model != "" {
+			n.sanitizePersistedModel(rctx, id, launcher, st, &execution, false, st.IsMain || st.FollowsSetting, "")
+		}
+		if execution.Effort != "" && validModesFor("codex", "", execution.Effort) != nil {
+			execution.Effort = ""
+		}
+		spawned, err := n.spawnCodexWithMode(id, st.Cwd, launcher, true, false, n.codexPermissionMode(id), execution)
 		if err != nil {
 			return nil, rewindError(rewindFailed, "Could not resume the Codex assistant to rewind: %v", err)
 		}
@@ -100,21 +127,27 @@ func (n *Node) rewindCodexAssistant(ctx context.Context, id string, o rewindOpts
 	if cx == nil || busy || cx.turn() != "" {
 		return nil, rewindError(rewindBusy, "Wait for Codex to become idle before rewinding.")
 	}
+	cx.mu.Lock()
+	rawID := cx.threadID
+	cx.mu.Unlock()
+	if rawID == "" {
+		return nil, rewindError(rewindFailed, "%v", errCodexAssistantThreadUnresolved)
+	}
 
 	var state struct {
 		Thread remoteThreadData `json:"thread"`
 	}
-	if err := cx.call(rctx, "thread/read", map[string]any{"threadId": id, "includeTurns": false}, &state); err != nil {
+	if err := cx.call(rctx, "thread/read", map[string]any{"threadId": rawID, "includeTurns": false}, &state); err != nil {
 		return nil, rewindError(rewindFailed, "Could not read Codex thread status: %v", err)
 	}
-	if state.Thread.ID != "" && state.Thread.ID != id {
+	if state.Thread.ID != "" && state.Thread.ID != rawID {
 		return nil, rewindError(rewindMismatch, "The Codex conversation changed.")
 	}
 	if state.Thread.Status.Type == "active" {
 		return nil, rewindError(rewindBusy, "Wait for Codex to become idle before rewinding.")
 	}
 
-	turns, err := readCodexRewindTurns(rctx, cx, id)
+	turns, err := readCodexRewindTurns(rctx, cx, rawID)
 	if err != nil {
 		return nil, rewindError(rewindFailed, "Could not read Codex turns: %v", err)
 	}
@@ -129,18 +162,18 @@ func (n *Node) rewindCodexAssistant(ctx context.Context, id string, o rewindOpts
 	var reverted struct {
 		Thread remoteThreadData `json:"thread"`
 	}
-	err = cx.call(rctx, "thread/revert", map[string]any{"threadId": id, "beforeTurnId": turns[target].ID}, &reverted)
+	err = cx.call(rctx, "thread/revert", map[string]any{"threadId": rawID, "beforeTurnId": turns[target].ID}, &reverted)
 	if codexMethodMissing(err) {
-		err = cx.call(rctx, "thread/rollback", map[string]any{"threadId": id, "numTurns": len(turns) - target}, &reverted)
+		err = cx.call(rctx, "thread/rollback", map[string]any{"threadId": rawID, "numTurns": len(turns) - target}, &reverted)
 	}
 	if err != nil {
 		return nil, rewindError(rewindFailed, "Codex refused to rewind: %v", err)
 	}
 
+	if reverted.Thread.ID != "" && reverted.Thread.ID != rawID {
+		return nil, rewindError(rewindFailed, "Codex rewound the conversation and returned an unexpected history segment.")
+	}
 	if newPath := reverted.Thread.Path; newPath != "" {
-		if reverted.Thread.ID != "" && reverted.Thread.ID != id {
-			return nil, rewindError(rewindFailed, "Codex rewound the conversation and returned an unexpected history segment.")
-		}
 		deadline := time.Now().Add(3 * time.Second)
 		for {
 			if _, whole := readRolloutMeta(newPath); whole {
@@ -170,7 +203,7 @@ func (n *Node) rewindCodexAssistant(ctx context.Context, id string, o rewindOpts
 	}
 
 	// Verify readback before publishing success.
-	remaining, err := readCodexRewindTurns(rctx, cx, id)
+	remaining, err := readCodexRewindTurns(rctx, cx, rawID)
 	if err != nil {
 		return nil, rewindError(rewindFailed, "Codex rewound the conversation. Could not verify its current history: %v", err)
 	}
@@ -184,8 +217,8 @@ func (n *Node) rewindCodexAssistant(ctx context.Context, id string, o rewindOpts
 	}
 
 	if n.codexAppHistoryDir() != "" {
-		if _, ok := n.codexSource(id); ok {
-			invalidateCodexPaginated(n.codexHome())
+		if source, ok := n.codexSource(id); ok {
+			invalidateCodexPaginated(source.home)
 			_ = n.refreshCodexAppHistory(id)
 		}
 	}
@@ -255,11 +288,12 @@ func resolveCodexTargetItem(f *transcript.File, targetItemID string) (prompt str
 		groups = append(groups, lineGroup{prefix: pref, firstID: it.ID, seq: it.Seq, items: []proto.Item{it}})
 	}
 
-	type authoredTurn struct {
-		prefix  string
-		firstID string
-		seq     int
-		raw     string
+	type codexInput struct {
+		prefix    string
+		firstID   string
+		seq       int
+		raw       string
+		matchText bool
 	}
 	authoredText := func(list []proto.Item) (string, bool) {
 		var parts []string
@@ -292,6 +326,43 @@ func resolveCodexTargetItem(f *transcript.File, targetItemID string) (prompt str
 		}
 		return strings.Join(parts, "\n"), true
 	}
+	// codexInputGroup matches every transcript group produced from a Codex UserMessage item (including mid-turn
+	// steers, heartbeats, peer relays, wake notices, supervision rounds, and injected prompts) so occurrence and
+	// promptsAfter stay aligned with Codex app-server's turn items in codexAssistantRewindTarget / codexRewindTarget.
+	codexInputGroup := func(list []proto.Item) (string, bool, bool) {
+		hasUserItem := false
+		for _, it := range list {
+			if it.Role == "user" && (it.Kind == proto.KindText || (it.Kind == proto.KindImage && it.ToolUseID == "")) {
+				hasUserItem = true
+				break
+			}
+		}
+		var parts []string
+		hasContent := false
+		matchText := true
+		for _, it := range list {
+			switch {
+			case it.Role == "user" && it.Kind == proto.KindText:
+				if it.From != "" || it.Source != nil {
+					// Transcript parsing strips peer-relay and heartbeat envelopes that raw Codex turn items retain.
+					matchText = false
+				}
+				parts = append(parts, it.Text)
+				hasContent = true
+			case it.Role == "user" && it.Kind == proto.KindImage && it.ToolUseID == "":
+				hasContent = true
+			case it.Role == "system" && it.Kind == proto.KindNotice && (it.Wake || hasUserItem):
+				matchText = false
+				hasContent = true
+			default:
+				return "", false, false
+			}
+		}
+		if !hasContent {
+			return "", false, false
+		}
+		return strings.Join(parts, "\n"), matchText, true
+	}
 
 	targetIdx, ok := byPrefix[wantPrefix]
 	if !ok {
@@ -304,21 +375,22 @@ func resolveCodexTargetItem(f *transcript.File, targetItemID string) (prompt str
 		return "", 0, 0, "", rewindError(proto.CodeRewindBeforeCompact, "Messages before a context compaction cannot be rewound. You can branch to a new chat from there instead.")
 	}
 
-	var authored []authoredTurn
+	var inputs []codexInput
 	chosenPos := -1
 	for i := range groups {
-		raw, isAuthored := authoredText(groups[i].items)
-		if !isAuthored {
+		raw, matchText, isInput := codexInputGroup(groups[i].items)
+		if !isInput {
 			continue
 		}
 		if i == targetIdx {
-			chosenPos = len(authored)
+			chosenPos = len(inputs)
 		}
-		authored = append(authored, authoredTurn{
-			prefix:  groups[i].prefix,
-			firstID: groups[i].firstID,
-			seq:     groups[i].seq,
-			raw:     raw,
+		inputs = append(inputs, codexInput{
+			prefix:    groups[i].prefix,
+			firstID:   groups[i].firstID,
+			seq:       groups[i].seq,
+			raw:       raw,
+			matchText: matchText,
 		})
 	}
 	if chosenPos < 0 {
@@ -331,15 +403,15 @@ func resolveCodexTargetItem(f *transcript.File, targetItemID string) (prompt str
 		}
 		return strings.TrimSpace(s)
 	}
-	targetPrompt := clean(authored[chosenPos].raw)
+	targetPrompt := clean(inputs[chosenPos].raw)
 	wantSquashed := squash(targetPrompt)
 	occ := 0
-	for i := len(authored) - 1; i >= chosenPos; i-- {
-		if squash(clean(authored[i].raw)) == wantSquashed {
+	for i := len(inputs) - 1; i >= chosenPos; i-- {
+		if inputs[i].matchText && squash(clean(inputs[i].raw)) == wantSquashed {
 			occ++
 		}
 	}
-	return targetPrompt, occ, len(authored) - 1 - chosenPos, authored[chosenPos].firstID, nil
+	return targetPrompt, occ, len(inputs) - 1 - chosenPos, inputs[chosenPos].firstID, nil
 }
 
 // codexAssistantRewindTarget matches a Codex assistant turn while stripping injected Persona context blocks

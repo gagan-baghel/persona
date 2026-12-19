@@ -23,6 +23,8 @@ vi.mock("../../lib/store", () => ({
   },
   // the grouped list reads the computers' online state (GroupedSessions, #13522): none here
   useStore: (select: (state: { machines: [] }) => unknown) => select({ machines: [] }),
+  onUIPlacementMessage: () => () => {},
+  onAppSocket: () => () => {},
 }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

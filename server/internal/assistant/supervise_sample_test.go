@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -30,19 +32,6 @@ func finishTurn(t *testing.T, s *Service, f *fakeHub, judge string) {
 	f.mu.Unlock()
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	agentTurn(s, f, proto.StatusDone, "做完了，证据见 PR\n交付：已上线并实测；卡点：无；谁来解：无", 0)
-}
-
-func reviewSignal(s *Service, id string) (superviseSignal, bool) {
-	b := &s.supervise
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	g, ok := b.pending[id+"|"+sigReview]
-	return g, ok
-}
-
-func sampleAt(t *testing.T, s *Service, pct int) {
-	t.Helper()
-	setSettings(t, s, func(v *Settings) { v.ReviewSamplePercent = &pct })
 }
 
 // A passed judge check is delivery evidence, never acceptance. Even when sampling would skip review, the task stays

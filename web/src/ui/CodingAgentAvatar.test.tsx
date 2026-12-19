@@ -13,7 +13,7 @@ import {
 } from "../lib/coding-agent-avatar";
 import { avatarParts, CodingAgentAvatar } from "./CodingAgentAvatar";
 import { HostingEngineBadge } from "./coding-agent-avatar-parts";
-import { AgentDeviceMark } from "../views/chat/ChatView";
+import { AgentDeviceMark } from "../views/shell/chat/ChatView";
 import type { Session } from "../lib/types";
 
 // the tables an avatar draws its mark and badge with come in a chunk of their own (#18057): in before these render
@@ -59,6 +59,14 @@ describe("coding-agent-avatar resolvers", () => {
     const proxiedCodex = resolveCodingAgentAvatar({ agent: "codex", model: "deepseek-r1" });
     expect(proxiedCodex.mark).toBe("codex");
     expect(proxiedCodex.label).toBe("Codex");
+
+    const antigravityDesktop = resolveCodingAgentAvatar({
+      agent: "antigravity-desktop",
+      agent_label: "Antigravity Desktop",
+      model: "gemini-4-neon-xhigh",
+    });
+    expect(antigravityDesktop.mark).toBe("agy");
+    expect(antigravityDesktop.label).toBe("Antigravity Desktop");
 
     // Unmarked custom harness running a recognized model uses the model vendor's mark.
     const customWithModel = resolveCodingAgentAvatar({ agent: "my-cli", agent_label: "My CLI", model: "kimi-k2" });

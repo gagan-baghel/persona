@@ -1,18 +1,18 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, Suspense } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../i18n";
 import { setToken } from "../lib/api";
 import { readAssistantSnapshot } from "../lib/assistant-snapshot";
-import { LABS_CATALOG } from "../lib/labs-catalog";
+import { TERMINAL_RENDERER_KEY, writeTerminalLocalOutput } from "../lib/labs";
+import { LABS_CATALOG, TERMINAL_LOCAL_OUTPUT_LABS_ID } from "../lib/labs-catalog";
 import { loadPages } from "../lib/lazy-page";
 import { MANAGER_HEADER, setRosterDefault } from "../lib/manager-choice";
 import { connect, getState, refreshAssistant, reset } from "../lib/store";
 import type { AssistantInfo } from "../lib/types";
-import { Settings } from "./Settings";
-import { Sidebar } from "./Sidebar";
-import { TAB_INFO } from "./settings/nav";
+import { SettingsV2Shell as Settings } from "./settings-v2/SettingsV2Shell";
+import { Sidebar } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.hoisted(() => {
@@ -34,7 +34,8 @@ class Socket {
 const manager = "assistant";
 const happyView: AssistantInfo = {
   manager, machine_id: "example", conversations: [],
-  todos_v2: false, integrations_v2: true, timeline_highlights: false, agents_highlights: false, labs_seen: [],
+  tasks_kernel: false, timeline_highlights: false, collaboration_roles: false, agents_highlights: false, focused_directions: null, task_detail_tabs: null, rpg_role_icons: null, main_context_menu: null, hide_leader_view_bar: null, labs_seen: [],
+  todo_detail_layout: null, verify_drawer: null, review_report: null, sidebar_keep_place: null, code_projects: null,
 };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const noop = () => {};
@@ -81,7 +82,7 @@ afterEach(() => {
 
 const render = () => act(async () => {
   await refreshAssistant();
-  root.render(<><Sidebar route={{ name: "home" }} onSearch={noop} onNewAgent={noop} /><Settings onToggleSidebar={noop} /></>);
+  root.render(<><Sidebar route={{ name: "home" }} onSearch={noop} onNewAgent={noop} /><Suspense fallback={null}><Settings onToggleSidebar={noop} /></Suspense></>);
 });
 const head = () => host.querySelector<HTMLElement>("[data-sidebar-root] [data-assistant-switcher]")!;
 /** Settings is a row of the sidebar head's assistant menu (with Scheduled tasks, Knowledge and Machines): neither the
@@ -99,8 +100,8 @@ const expectNoSettingsIndicator = async () => {
   await act(async () => head().click());
   expect(document.body.querySelector('[role="menu"]')).toBeNull();
 };
-const labs = () => host.querySelector<HTMLButtonElement>('[data-settings-nav-group="labs"] button')!;
-const general = () => [...host.querySelectorAll<HTMLButtonElement>('nav button')].find((b) => b.textContent === TAB_INFO.general.label)!;
+const labs = () => host.querySelector<HTMLButtonElement>('[data-settings-v2-tab="labs"]')!;
+const general = () => host.querySelector<HTMLButtonElement>('[data-settings-v2-tab="general"]')!;
 const newCards = () => [...host.querySelectorAll("[data-configuration]")]
   .filter((e) => [...e.querySelectorAll("[data-configuration-field] span")].some((label) => label.textContent === t("settings-labs.new_badge")))
   .map((e) => e.getAttribute("data-configuration"));
@@ -108,14 +109,17 @@ const writes = () => fetchMock.mock.calls.filter(([, init]) => init?.method === 
 
 describe("the Labs read receipt", () => {
   it("keeps the primary sidebar free of Labs dots, clears the Settings indicator before the hub replies, and preserves the new card badges until leaving", async () => {
+    localStorage.setItem(TERMINAL_RENDERER_KEY, "0");
     let commit!: (result: Response) => void;
     put = () => new Promise((resolve) => { commit = resolve; });
     await render();
     await expectNoSettingsIndicator();
-    expect(labs().getAttribute("aria-label")).toBe(`${TAB_INFO.labs.label}, New Labs experiments`);
+    expect(labs().getAttribute("aria-label")).toBe(`${t("settings-v2.cat_labs")}, New Labs experiments`);
 
     await act(async () => labs().click());
-    await vi.waitFor(() => expect(newCards()).toEqual(["assistant-todos-v2", "assistant-timeline-highlights", "assistant-agents-highlights", "terminal"]));
+    const newOnEntry = ["assistant-timeline-highlights", "assistant-agents-highlights", "assistant-collaboration-workspace",
+      "focused_directions", "task_detail_tabs", "rpg_role_icons", "assistant-main-context-menu", "hide-leader-view-bar", "todo-detail-layout", "terminal", TERMINAL_LOCAL_OUTPUT_LABS_ID, "sidebar-keep-place", "code-projects", "verify-drawer", "review-report"];
+    await vi.waitFor(() => expect(newCards().sort()).toEqual([...newOnEntry].sort()));
     await expectNoSettingsIndicator();
     expect(labs().getAttribute("aria-label")).toBeNull();
     expect(writes()).toHaveLength(1);
@@ -130,7 +134,7 @@ describe("the Labs read receipt", () => {
     });
     expect(getState().assistant).toBe(assistant);
     expect(readAssistantSnapshot("")?.assistant.labs_seen).toEqual(LABS_CATALOG);
-    expect(newCards()).toEqual(["assistant-todos-v2", "assistant-timeline-highlights", "assistant-agents-highlights", "terminal"]);
+    expect(newCards().sort()).toEqual([...newOnEntry].sort());
     await act(async () => general().click());
     await act(async () => labs().click());
     await vi.waitFor(() => expect(host.querySelector('[data-configuration="terminal"]')).not.toBeNull());
@@ -150,7 +154,7 @@ describe("the Labs read receipt", () => {
     expect(getState().assistant).toBe(assistant);
     await expectNoSettingsIndicator();
     await act(async () => {
-      Socket.client.push({ type: "assistant_labs_seen", labs_seen: ["todos_v2", "timeline_highlights", "agents_highlights", "terminal"] });
+      Socket.client.push({ type: "assistant_labs_seen", labs_seen: LABS_CATALOG });
       Socket.client.push({ type: "assistant_labs_seen", labs_seen: ["terminal"] });
       await refreshAssistant();
     });
@@ -161,10 +165,11 @@ describe("the Labs read receipt", () => {
 
   it("keeps older-hub receipts in browser storage across reload without making a server write", async () => {
     view = { manager, machine_id: "example", conversations: [] };
+    localStorage.setItem(TERMINAL_RENDERER_KEY, "0");
     await render();
     await expectNoSettingsIndicator();
     await act(async () => labs().click());
-    await vi.waitFor(() => expect(newCards()).toEqual(["terminal"]));
+    await vi.waitFor(() => expect(newCards()).toEqual(["terminal", TERMINAL_LOCAL_OUTPUT_LABS_ID]));
     await expectNoSettingsIndicator();
     expect(writes()).toHaveLength(0);
     await act(async () => root.unmount());
@@ -180,6 +185,7 @@ describe("the Labs read receipt", () => {
   });
 
   it("can retry a failed receipt by revisiting Labs", async () => {
+    localStorage.setItem(TERMINAL_RENDERER_KEY, "0");
     put = async () => json({ error: "Unavailable" }, 503);
     await render();
     await expectNoSettingsIndicator();
@@ -192,5 +198,17 @@ describe("the Labs read receipt", () => {
     await act(async () => labs().click());
     await vi.waitFor(() => expect(writes()).toHaveLength(2));
     await expectNoSettingsIndicator();
+  });
+
+  it("keeps the terminal opt-out available without marking default WebGL as new", async () => {
+    view = { manager, machine_id: "example", conversations: [] };
+    writeTerminalLocalOutput(true);
+    await render();
+    expect(labs().getAttribute("aria-label")).toBeNull();
+    await act(async () => labs().click());
+    await vi.waitFor(() => expect(host.querySelector('[data-configuration="terminal"]')).not.toBeNull());
+    expect(newCards()).toEqual([]);
+    expect(writes()).toHaveLength(0);
+    expect(localStorage.getItem(TERMINAL_RENDERER_KEY)).toBeNull();
   });
 });

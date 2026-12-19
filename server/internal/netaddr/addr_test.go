@@ -133,12 +133,8 @@ func TestCandidatesAndSelect(t *testing.T) {
 	before := append([]Addr(nil), input...)
 	got := Candidates(input)
 	want := []Addr{static, valid, longer, managed, unknown, privacy}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatal("incorrect preference order")
-	}
-	if !reflect.DeepEqual(input, before) {
-		t.Fatal("mutated input")
-	}
+	requiref(t, reflect.DeepEqual(got, want), "incorrect preference order")
+	requiref(t, reflect.DeepEqual(input, before), "mutated input")
 	current := privacy
 	current.PreferredLifetime = 1
 	if chosen, ok := Select(input, current); !ok || chosen != privacy {
@@ -160,22 +156,14 @@ func TestCandidatesAndSelect(t *testing.T) {
 func TestFlagsAndVirtualNames(t *testing.T) {
 	a := stableAddr(1)
 	a.Flags = FlagTemporary
-	if !a.Temporary() || !a.Dynamic() {
-		t.Fatal("missing IPv6 flags")
-	}
+	requiref(t, a.Temporary() && a.Dynamic(), "missing IPv6 flags")
 	a.IP = v4(192, 0, 2, 1)
-	if a.Temporary() {
-		t.Fatal("IPv4 secondary is not temporary")
-	}
+	requiref(t, !a.Temporary(), "IPv4 secondary is not temporary")
 	a.Flags = FlagPermanent
-	if a.Dynamic() {
-		t.Fatal("permanent is not dynamic")
-	}
+	requiref(t, !a.Dynamic(), "permanent is not dynamic")
 	a.FlagsKnown = false
 	a.Flags = 0
-	if a.Dynamic() {
-		t.Fatal("unknown is not dynamic")
-	}
+	requiref(t, !a.Dynamic(), "unknown is not dynamic")
 	for _, name := range []string{"docker0", "veth1", "br-example", "virbr0", "tun0", "utun1", "tailscale0", "wg0", "bridge0", "vxlan0", "dummy0"} {
 		if !virtualName(name) {
 			t.Errorf("missed virtual %s", name)
@@ -185,5 +173,19 @@ func TestFlagsAndVirtualNames(t *testing.T) {
 		if virtualName(name) {
 			t.Errorf("misclassified %s", name)
 		}
+	}
+}
+
+func requireNoError(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requiref(t *testing.T, ok bool, format string, args ...any) {
+	t.Helper()
+	if !ok {
+		t.Fatalf(format, args...)
 	}
 }

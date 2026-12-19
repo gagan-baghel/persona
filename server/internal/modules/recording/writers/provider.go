@@ -29,6 +29,7 @@ type Writers struct {
 	// push goes with: it pushes to the destinations not in r.RecapPushTook and returns those that took it now; an
 	// error leaves the push due (OnWritten sets both).
 	minutesWritten  func(ctx context.Context, r Recording, m Minutes)
+	minutesFailed   func(ctx context.Context, r Recording)
 	dayRecapWritten func(ctx context.Context, r Recording, d DayRecap) (took []string, err error)
 
 	// What tests set on the engine a call makes (engine.jobLeft, minutesCall, minutesPart).
@@ -53,6 +54,11 @@ func (w *Writers) OnWritten(minutes func(ctx context.Context, r Recording, m Min
 	w.minutesWritten, w.dayRecapWritten = minutes, dayRecap
 }
 
+// OnMinutesFailed sets what is told when a recording's minutes transition into MinutesFailed.
+func (w *Writers) OnMinutesFailed(failed func(ctx context.Context, r Recording)) {
+	w.minutesFailed = failed
+}
+
 // OnLive sets what is told of a recording whose live log or stored upload changed, before the knowledge base is used.
 func (w *Writers) OnLive(changed func(id string)) { w.liveChanged = changed }
 
@@ -69,7 +75,7 @@ func Of(p recordingwire.Provider) *Writers {
 // engine is the knowledge base's engine as the writers see it now: its models and evening clock as they stand, the
 // module's callbacks.
 func (w *Writers) engine() *engine {
-	e := &engine{Store: w.store(), MinutesWritten: w.minutesWritten, DayRecapWritten: w.dayRecapWritten,
+	e := &engine{Store: w.store(), MinutesWritten: w.minutesWritten, MinutesFailed: w.minutesFailed, DayRecapWritten: w.dayRecapWritten,
 		jobLeft: w.jobLeft, minutesCall: w.minutesCall, minutesPart: w.minutesPart,
 		LiveChanged: w.liveChanged, SpeakersChanged: w.speakersChanged, TranscriptionReady: w.core.TranscriptionReady, EarlierMeetingsInAnswers: w.core.EarlierMeetings()}
 	if w.core.HasModel() {
@@ -126,6 +132,11 @@ func (w *Writers) AudioClosed(id recordingwire.ID) { w.store().audioFileClosed(s
 // AskMinutes has recording id's minutes (a day recording's recap) made again at the next round.
 func (w *Writers) AskMinutes(id string) error { return w.engine().AskMinutes(id) }
 
+// AskMinutesSilent asks for a recap refresh with the optional no-new-push flag.
+func (w *Writers) AskMinutesSilent(id string, silent bool) error {
+	return w.engine().AskMinutesSilent(id, silent)
+}
+
 // SetMinutesTodos records the to-dos made of the actions of version of recording id's minutes.
 func (w *Writers) SetMinutesTodos(id string, version int, todos, byTask map[string]string) (*Minutes, error) {
 	return w.engine().SetMinutesTodos(id, version, todos, byTask)
@@ -145,6 +156,11 @@ func (w *Writers) PhotoAdd(rawID string, u PhotoUpload, queue bool) (Photo, bool
 }
 func (w *Writers) Photos(rawID string) ([]Photo, int64, error) { return w.engine().Photos(rawID) }
 func (w *Writers) PhotosRev(rawID string) int64                { return w.engine().PhotosRev(rawID) }
+
+// PhotoTexts are the words of recording rawID's listed photos, oldest first.
+// The engine reads the photos book through KBDoc ReadBook; the nil/empty
+// semantics match the historical MeetingStore.PhotoTexts.
+func (w *Writers) PhotoTexts(rawID string) []PhotoText { return w.engine().PhotoTexts(rawID) }
 func (w *Writers) PhotoDelete(rawID string, n int) (bool, error) {
 	return w.engine().PhotoDelete(rawID, n)
 }
@@ -163,6 +179,9 @@ func (w *Writers) PhotoNote(rawID string, n int, text string) error {
 }
 func (w *Writers) RenameRecording(rawID, title string, now time.Time) (*Recording, error) {
 	return w.engine().RenameRecording(rawID, title, now)
+}
+func (w *Writers) StopRecording(rawID string, now time.Time) (*Recording, bool, error) {
+	return w.engine().StopRecording(rawID, now)
 }
 func (w *Writers) AudioOpen(rawID string) (*AudioWriter, error) { return w.engine().AudioOpen(rawID) }
 func (w *Writers) AudioHeld(rawID string) ([][2]float64, error) { return w.engine().AudioHeld(rawID) }
@@ -197,6 +216,7 @@ func (w *Writers) RecordOf(rawID string) ([]RecordingSegment, error) {
 }
 
 var _ recordingwire.Provider = (*Writers)(nil)
+var _ recordingwire.EnhancementProvider = (*Writers)(nil)
 
 // The requests of the module's routes and jobs about the upload, a day's appends, the live log, meeting.json and the
 // material of an answer: each is the writer of the same name (recordings.go, recording_day.go, live.go, meeting.go,
@@ -238,13 +258,49 @@ func (w *Writers) MeetingUpdate(rawID string, fn func(m *Meeting, r Recording) e
 func (w *Writers) SetPrivate(rawID string, private bool) (Meeting, error) {
 	return w.engine().SetPrivate(rawID, private)
 }
+func (w *Writers) SetAttendance(rawID, attendance string) (Meeting, error) {
+	return w.engine().SetAttendance(rawID, attendance)
+}
 func (w *Writers) RoomMeetings() []Recording { return w.engine().RoomMeetings() }
+func (w *Writers) UpdateCapturePageToken(rawID, pageToken string) error {
+	return w.engine().UpdateCapturePageToken(rawID, pageToken)
+}
+func (w *Writers) UpdateCaptureCard(rawID string, messageID recordingwire.CaptureCardID, chatID recordingwire.CaptureChatID) error {
+	return w.engine().UpdateCaptureCard(rawID, messageID, chatID)
+}
+func (w *Writers) UpdateCaptureOwnerAsked(rawID string, at time.Time) error {
+	return w.engine().UpdateCaptureOwnerAsked(rawID, at)
+}
+func (w *Writers) ActiveCaptures(kind recordingwire.CaptureKind) []recordingwire.ActiveCapture {
+	return w.engine().ActiveCaptures(kind)
+}
+func (w *Writers) ArtifactUpsert(rawID string, in ArtifactUpsert) (Artifact, bool, error) {
+	return w.engine().ArtifactUpsert(rawID, in)
+}
+func (w *Writers) Artifacts(rawID string) ([]Artifact, int64, error) {
+	return w.engine().Artifacts(rawID)
+}
+func (w *Writers) ArtifactsRev(rawID string) int64 {
+	return w.engine().ArtifactsRev(rawID)
+}
+func (w *Writers) ArtifactTexts(rawID string) []ArtifactText {
+	return w.engine().ArtifactTexts(rawID)
+}
+func (w *Writers) ArtifactsForRoom(rawID string) []recordingwire.RoomArtifact {
+	return w.engine().ArtifactsForRoom(rawID)
+}
+func (w *Writers) ArtifactForwarded(rawID string, n, version int) error {
+	return w.engine().ArtifactForwarded(rawID, n, version)
+}
 func (w *Writers) MeetingMaterial(rawID, question string) (MeetingMaterial, error) {
 	return w.engine().MeetingMaterial(rawID, question)
 }
 func (w *Writers) EarlierMaterial(rawID, query string) ([]EarlierMeeting, error) {
 	return w.engine().EarlierMaterial(rawID, query)
 }
+
+// ReadOnly reports whether the store behind these writers was opened read-only.
+func (w *Writers) ReadOnly() bool { return w.core.ReadOnly() }
 
 // HasMinutes: recording id has minutes that can be read.
 func (w *Writers) HasMinutes(id string) bool { return w.store().HasMinutes(id) }

@@ -5,7 +5,7 @@ import UIKit
 /// Record, New Chat and Inbox; the system shows four at most, so Agents is not among them (the tab bar has it).
 /// They only open a page; with no hub paired the app stays on its welcome page. Record starts recording a meeting too
 /// (docs/apple/recording.md「Meeting recordings」), with or without a hub: the text syncs once there is one.
-enum QuickAction: String, CaseIterable {
+enum QuickAction: String {
     /// The type is the item's identity: kept from when it was called Record a Meeting.
     case meetingRecording = "persona.meeting-recording"
     case newConversation = "persona.new-conversation"
@@ -40,7 +40,9 @@ enum QuickAction: String, CaseIterable {
     /// menu is published at launch and when the app leaves the front, so one tapped before it caught up is refused in
     /// words (`MeetingRecorder.startRefusal`).
     nonisolated static func offered(recording: RecordingAllowance, hidden: Set<HubNavigationPage> = []) -> [QuickAction] {
-        allCases.filter {
+        // Publishing a new shortcut is a separate decision from accepting its saved identifier.
+        let published: [QuickAction] = [.meetingRecording, .newConversation, .inbox]
+        return published.filter {
             switch $0 {
             case .meetingRecording: recording.offersWrites
             case .inbox: !hidden.contains(.inbox)
@@ -80,6 +82,7 @@ enum QuickAction: String, CaseIterable {
 @MainActor extension AppModel {
     /// The home-screen New Chat action's navigation, shared with the dictate control.
     func openNewAssistant() {
+        starterComposerFocus = nil
         noteNewAssistantChat()
         selectedTab = .assistant
         // As the drawer's New Chat: either router takes Assistant back to its root (a pushed inbox included); without
@@ -92,21 +95,59 @@ enum QuickAction: String, CaseIterable {
         }
     }
 
-    /// Message Persona (#17789): the main conversation with its composer's keyboard up (`composerFocus`), from the
-    /// Action button, the control or Shortcuts. A cold launch waits (at most 8 s) for the hub's main conversation, as
-    /// Call Persona does; with none (a fresh install), the new conversation page, whose first message starts it.
     func openMainAssistantForTyping(waits: Int = 32) async {
+        await openAssistantForTyping(conversationID: nil, waits: waits)
+    }
+
+    /// The widget's URLs and intents go through the same app routes. A later tap supersedes a cold-launch Message.
+    func openHomeQuickAction(_ action: HomeQuickAction) {
+        homeQuickActionTask?.cancel()
+        homeQuickActionTask = nil
+        shellSettings = false
+        linkSheet = nil
+        switch action {
+        case .message(let id):
+            homeQuickActionTask = Task { await openAssistantForTyping(conversationID: id) }
+        case .newConversation:
+            openNewAssistantForTyping()
+        case .inbox:
+            starterComposerFocus = nil
+            composerFocus = nil
+            openNavigationEntry(.inbox)
+        }
+    }
+
+    /// A cold launch gives the normal assistant and session reads time to land. A missing conversation falls back to
+    /// Main, or to the new-chat composer if this assistant has no Main yet.
+    func openAssistantForTyping(conversationID: String?, waits: Int = 32) async {
         shellSettings = false
         selectedTab = .assistant
-        for _ in 0..<waits where assistantMain == nil {
-            try? await Task.sleep(for: .milliseconds(250))
+        let reveal = assistantReveal, newChat = assistantNewChat
+        func selectedConversation() -> SessionKey? {
+            guard let conversationID else { return assistantMain }
+            if conversationID == assistantMain?.sessionID { return assistantMain }
+            return assistantConversations.first { $0.sessionID == conversationID }?.key
         }
-        guard let main = assistantMain else {
-            openNewAssistant()
+        for _ in 0..<waits {
+            if selectedConversation() != nil || (assistantMain != nil && sessionLists.hasCompleteSessions(hubGroup)) { break }
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        }
+        guard !Task.isCancelled, selectedTab == .assistant, assistantReveal == reveal, assistantNewChat == newChat else { return }
+        guard let key = selectedConversation() ?? assistantMain else {
+            openNewAssistantForTyping()
             return
         }
-        openAssistantConversation(main)
-        composerFocus = main
+        starterComposerFocus = nil
+        messageJump = nil
+        openAssistantConversation(key)
+        composerFocus = key
+    }
+
+    private func openNewAssistantForTyping() {
+        composerFocus = nil
+        dictationRequest = nil
+        openNewAssistant()
+        starterComposerFocus = UUID()
     }
 
     /// Clear the old conversation before the first view can run, so a cold launch keeps the control's new conversation.

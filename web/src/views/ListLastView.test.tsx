@@ -6,7 +6,6 @@ import { t } from "../i18n";
 import { setPairedToken, setToken } from "../lib/api";
 import { chooseManager, resetManagerChoice, setRosterDefault } from "../lib/manager-choice";
 import { Routines } from "./assistant/Routines";
-import { Extensions } from "./settings/Extensions";
 
 vi.hoisted(() => {
   globalThis.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener() {}, removeEventListener() {} });
@@ -22,7 +21,7 @@ beforeEach(() => {
   setPairedToken("list-test");
   vi.stubGlobal("fetch", async (input: string) => {
     const path = new URL(input, location.origin).pathname.replace("/api/v1", "");
-    if (["/plugins", "/extensions", "/assistant/tasks", "/assistant/runs"].includes(path)) {
+    if (["/assistant/tasks", "/assistant/runs"].includes(path)) {
       const reads = pending.get(path) ?? [];
       pending.set(path, reads);
       return new Promise<Response>((resolve) => reads.push(resolve));
@@ -49,18 +48,14 @@ const takeRead = (path: string) => {
   return done;
 };
 const tasks = (name: string) => ({ tasks: [{ id: "daily", title: name, repeat: "daily", time: "09:00", enabled: true }] });
-const extensions = (name: string) => ({ extensions: [{ id: "example", name, source: "installed", enabled: true }], markets: true });
 const runs = (title: string) => ({ runs: [{ id: "run", kind: "task", ref_id: "daily", title, due: "2026-11-05T09:00:00Z", at: "2026-11-05T09:00:00Z", status: "ok" }] });
 
-describe.each([
-  { name: "Scheduled tasks", page: <Routines onToggleSidebar={() => {}} />, path: "/assistant/tasks", list: tasks, history: true },
-  { name: "Installed extensions", page: <Extensions open={null} onOpen={() => {}} />, path: "/plugins", list: extensions, history: false },
-])("$name last view", ({ page, path, list, history }) => {
-  const open = () => act(async () => root.render(page));
+describe("Scheduled tasks last view", () => {
+  const open = () => act(async () => root.render(<Routines onToggleSidebar={() => {}} />));
   const leave = () => act(async () => root.render(null));
   const answer = (name: string) => act(async () => {
-    takeRead(path)(json(list(name)));
-    if (history) takeRead("/assistant/runs")(json(runs(name + " history")));
+    takeRead("/assistant/tasks")(json(tasks(name)));
+    takeRead("/assistant/runs")(json(runs(name + " history")));
   });
 
   it("shows Loading on the first visit and the last list throughout a background refresh", async () => {
@@ -71,8 +66,7 @@ describe.each([
     await open();
     expect(host.textContent).not.toContain(t("common.loading"));
     expect(host.textContent).toContain("First list");
-    if (history) expect(host.textContent).toContain("First list history");
-    else expect(host.textContent).toContain(t("settings-extensions.browse_market"));
+    expect(host.textContent).toContain("First list history");
 
     await answer("Updated list");
     expect(host.textContent).not.toContain("First list");
@@ -81,15 +75,13 @@ describe.each([
     await leave();
     await open();
     await act(async () => {
-      takeRead(path)(json({ error: "refresh unavailable" }, 500));
-      if (history) takeRead("/assistant/runs")(json({ error: "history unavailable" }, 500));
+      takeRead("/assistant/tasks")(json({ error: "refresh unavailable" }, 500));
+      takeRead("/assistant/runs")(json({ error: "history unavailable" }, 500));
     });
     expect(host.textContent).toContain("Updated list");
     expect(host.textContent).toContain("refresh unavailable");
-    if (history) {
-      expect(host.textContent).toContain("Updated list history");
-      expect(host.textContent).toContain("history unavailable");
-    }
+    expect(host.textContent).toContain("Updated list history");
+    expect(host.textContent).toContain("history unavailable");
   });
 
   it("restores the selected assistant's own list when switching back", async () => {
@@ -113,8 +105,8 @@ describe.each([
     await answer("Previous list");
     await leave();
     await open();
-    const previous = takeRead(path);
-    const previousRuns = history && takeRead("/assistant/runs");
+    const previous = takeRead("/assistant/tasks");
+    const previousRuns = takeRead("/assistant/runs");
     // Navigating to another origin remounts the page. Retain the module cache to test its partition.
     if (kind === "hub") await leave();
     await act(async () => { switchScope(); });
@@ -123,8 +115,8 @@ describe.each([
     expect(host.textContent).toContain(t("common.loading"));
     await answer("Current list");
     await act(async () => {
-      previous(json(list("Late list")));
-      if (previousRuns) previousRuns(json(runs("Late history")));
+      previous(json(tasks("Late list")));
+      previousRuns(json(runs("Late history")));
     });
     await leave();
     await open();

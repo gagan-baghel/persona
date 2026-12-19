@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -125,7 +127,7 @@ func TestOwnerActionPendingDurableOriginDoesNotGetApprovalReceipt(t *testing.T) 
 	if out[ownerApprovalHandledParam] != nil {
 		t.Fatalf("pending proposal returned an approval receipt: %+v", out)
 	}
-	current, _, readErr := book.batch(context.Background(), batch.ID)
+	current, _, readErr := book.Batch(context.Background(), batch.ID)
 	if readErr != nil {
 		t.Fatal(readErr)
 	}
@@ -144,7 +146,7 @@ func TestOwnerActionResolveRejectsStaleOccurrence(t *testing.T) {
 	if err := s.resolveApprovedAt(context.Background(), ix.ID, proto.Resolution{Allow: &allow}, nil, &stale); err == nil {
 		t.Fatal("a stale occurrence approved the live proposal")
 	}
-	current, _, err := book.batch(context.Background(), batch.ID)
+	current, _, err := book.Batch(context.Background(), batch.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +169,7 @@ func TestOwnerActionReplyEnvelopeRejectsStaleOccurrence(t *testing.T) {
 	if out[ownerApprovalHandledParam] != nil {
 		t.Fatalf("stale exact-reply envelope returned a receipt: %+v", out)
 	}
-	current, _, readErr := book.batch(context.Background(), batch.ID)
+	current, _, readErr := book.Batch(context.Background(), batch.ID)
 	if readErr != nil {
 		t.Fatal(readErr)
 	}
@@ -193,7 +195,7 @@ func TestOwnerActionFeishuRejectsStaleCardOccurrence(t *testing.T) {
 	if calls != 0 {
 		t.Fatalf("stale card consumed %d hub owner-action proofs, want zero", calls)
 	}
-	current, _, err := book.batch(context.Background(), batch.ID)
+	current, _, err := book.Batch(context.Background(), batch.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,6 +339,7 @@ func TestOwnerActionAmbiguousCommitErrorReconcilesGrant(t *testing.T) {
 
 func TestOwnerActionReconciliationContinuesPastInitialRetryBudget(t *testing.T) {
 	s, _, st, book := ownerReplyTestService(t)
+	s.fleet.proposalRetry = 20 * time.Millisecond // a tenth of the wait between tries: they still run past the expiry below
 	batch := createOwnerTestBatch(t, book, `{"body":"recovery after retry budget"}`)
 	ix := ownerReplyBatchIX(batch)
 	ix.NoExpiry = false
@@ -408,7 +411,7 @@ func TestOwnerActionResolutionUsesTheFirstDurableAnswer(t *testing.T) {
 	ix := ownerReplyBatchIX(batch)
 	putOwnerReplyPending(s, ix)
 	denyProof := ownerActionCardProof(ix, "first-denial")
-	if _, err := book.decide(context.Background(), denyProof, false); err != nil {
+	if _, err := book.Decide(context.Background(), denyProof, false); err != nil {
 		t.Fatal(err)
 	}
 	s.fleet.mu.Lock()
@@ -438,7 +441,7 @@ func TestOwnerActionSyncDoesNotResolveReplacement(t *testing.T) {
 	s, _, _, book := ownerReplyTestService(t)
 	batch := createOwnerTestBatch(t, book, `{"body":"projection"}`)
 	allow := true
-	if _, err := book.decide(context.Background(), ownerReplyProof{AuthenticatedOwner: true, DirectParent: true, ExactPhrase: true,
+	if _, err := book.Decide(context.Background(), ownerReplyProof{AuthenticatedOwner: true, DirectParent: true, ExactPhrase: true,
 		EventID: "projection-decision", BatchID: batch.ID}, allow); err != nil {
 		t.Fatal(err)
 	}

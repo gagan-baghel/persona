@@ -53,9 +53,21 @@ export function attachSavedHighlights(doc: Document = document): SavedHighlights
   const byNode = new Map<Text, AbstractRange[]>();
   let pending: Text[] = [];
   let walker: TreeWalker | null = null;
+  let fullWalk = false;
   let timer: ReturnType<typeof scope.setTimeout> | 0 = 0;
   let frame = 0;
   let observing = false;
+
+  const cancelScheduled = () => {
+    if (timer) {
+      scope.clearTimeout(timer);
+      timer = 0;
+    }
+    if (frame) {
+      scope.cancelAnimationFrame(frame);
+      frame = 0;
+    }
+  };
 
   const forget = (node: Text) => {
     const old = byNode.get(node);
@@ -81,7 +93,10 @@ export function attachSavedHighlights(doc: Document = document): SavedHighlights
       paintNode(pending.shift()!);
       left--;
     }
-    if (!walker && doc.body && words.length) walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+    if (fullWalk && !walker && left > 0 && doc.body && words.length) {
+      walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+      fullWalk = false;
+    }
     while (walker && left > 0) {
       const next = walker.nextNode();
       if (!next) {
@@ -92,14 +107,14 @@ export function attachSavedHighlights(doc: Document = document): SavedHighlights
       left--;
     }
     if (mine !== generation) return;
-    if (pending.length || walker) frame = scope.requestAnimationFrame(pump);
+    if (pending.length || walker || fullWalk) frame = scope.requestAnimationFrame(pump);
   };
 
   const kick = () => {
     if (timer) scope.clearTimeout(timer);
     timer = scope.setTimeout(() => {
       timer = 0;
-      if (!frame) frame = scope.requestAnimationFrame(pump);
+      if (!frame && (pending.length || walker || fullWalk)) frame = scope.requestAnimationFrame(pump);
     }, DEBOUNCE_MS);
   };
 
@@ -134,20 +149,32 @@ export function attachSavedHighlights(doc: Document = document): SavedHighlights
   return {
     update(next) {
       generation++;
+      cancelScheduled();
       words = [...next];
-      for (const node of byNode.keys()) forget(node);
+      for (const node of [...byNode.keys()]) forget(node);
       pending = [];
       walker = null;
-      if (!words.length || !doc.body) return;
+      fullWalk = false;
+      if (!words.length || !doc.body) {
+        if (observing) {
+          observer.disconnect();
+          observing = false;
+        }
+        return;
+      }
+      fullWalk = true;
       watch();
       kick();
     },
     stop() {
       generation++;
-      if (timer) scope.clearTimeout(timer);
-      if (frame) scope.cancelAnimationFrame(frame);
+      cancelScheduled();
       observer.disconnect();
       observing = false;
+      pending = [];
+      walker = null;
+      fullWalk = false;
+      words = [];
       for (const node of [...byNode.keys()]) forget(node);
       css.highlights.delete(NAME);
       style.remove();

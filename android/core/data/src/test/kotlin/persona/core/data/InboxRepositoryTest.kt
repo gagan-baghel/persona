@@ -3,6 +3,8 @@ package persona.core.data
 import persona.core.contracts.*
 import persona.core.contracts.api.*
 import persona.core.contracts.generated.InboxStoredSources
+import persona.core.hub.HubError
+import persona.core.hub.HubFailure
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.test.TestScope
@@ -962,9 +964,9 @@ class InboxRepositoryTest {
 
             val targets = repository.snapshot.value.records.map { InboxDoneTarget(it.item.id, "v${it.hubItemId}") }
             val result = repository.bulk(targets, InboxBulkAction.Done)
-            // named on the request itself, by the hub's ids ("" the default's: no manager, whatever a list noted)
-            assertEquals(setOf(listOf("a", "c") to "", listOf("b", "d") to "m-3"), transport.bulkManagers.toSet())
-            assertEquals(2, transport.bulkManagers.size)
+            // Preserve explicit stamps, including the default's, across a delayed confirmation or a manager change.
+            assertEquals(setOf(listOf("a") to "", listOf("c") to "assistant", listOf("b", "d") to "m-3"), transport.bulkManagers.toSet())
+            assertEquals(3, transport.bulkManagers.size)
             assertEquals(targets.map { it.id }.toSet(), result.changed.toSet())
             assertTrue(repository.snapshot.value.records.all { it.item.isDone })
             // they keep their stamps and ids: their groups, and where Undo goes
@@ -1399,6 +1401,322 @@ class InboxRepositoryTest {
             assertEquals(persona.core.inbox.SuggestionOutcome.Stale, repository.actOnSuggestion(stale))
             assertEquals(3L, repository.snapshot.value.records.single().event.suggestion?.version)
         } finally {
+            owner.coroutineContext[Job]!!.cancelAndJoin()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test fun suggestionErrorsBackfillEmbeddedItemAcrossStatusesAndIsolateMismatchedItems() = runBlocking {
+        val directory = Files.createTempDirectory("inbox-suggestion-error-backfill-test").toFile()
+        val owner = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        AssistantManagerChoice.choose("hub", null, "assistant")
+        try {
+            fun itemJson(
+                id: String,
+                status: String = "action",
+                state: String = "done",
+                version: Int? = 2,
+                suggestionKind: String = "handoff",
+                suggestionText: String = "转交给 Agent",
+                doneAt: String? = null,
+                now: String? = null,
+                manager: String? = null,
+            ) = buildJsonObject {
+                put("id", id); put("source", "lark"); put("kind", "dm"); put("title", "Title-$id"); put("tier", "action")
+                put("status", status)
+                if (doneAt != null) put("done_at", doneAt)
+                if (now != null) put("now", now)
+                if (manager != null) put("manager", manager)
+                putJsonObject("lark") { put("feed_id", "c-$id"); put("start_position", "1") }
+                putJsonObject("handling") { put("owner", "manager"); put("state", state) }
+                if (version != null) {
+                    putJsonObject("suggestion") { put("version", version); put("kind", suggestionKind); put("text", suggestionText) }
+                }
+            }
+            fun errorBody(code: String, error: String, embedded: JsonObject? = null) = buildJsonObject {
+                put("code", code); put("error", error)
+                if (embedded != null) put("item", embedded)
+            }.toString()
+
+            val primaryInitial = itemJson("lark:c:1", status = "action", version = 2, now = "confirm_handoff")
+            val otherInitial = itemJson("lark:c:2", status = "action", version = 7, suggestionText = "其他条目", now = "confirm_reply")
+            val mgrItemInitial = itemJson("lark:c:1", status = "action", version = 5, suggestionText = "二号管理者", manager = "m-2")
+            val transport = object : InboxAssistantTransport by FakeTransport() {
+                var answer: suspend (String) -> JsonObject = { error("unset") }
+                override suspend fun inbox() = buildJsonObject {
+                    put("items", JsonArray(listOf(primaryInitial, otherInitial, mgrItemInitial)))
+                }
+                override suspend fun inbox(since: String) = inbox()
+                override suspend fun suggestion(itemId: String, version: Long, action: String, text: String?, clientId: String) =
+                    answer(itemId)
+            }
+            val repository = RealInboxRepository(
+                object : InboxAssistantConnection { override val current = MutableStateFlow<InboxAssistantTransport?>(transport) },
+                InboxReplyJournal(directory, "hub/generation"),
+                object : SessionsRepository {
+                    override val machines = MutableStateFlow<List<Machine>>(emptyList())
+                    override val sessions = MutableStateFlow<List<Session>>(emptyList())
+                    override suspend fun refresh() = Unit
+                },
+                object : InteractionCenter {
+                    override val pending = MutableStateFlow<List<Interaction>>(emptyList())
+                    override suspend fun refresh() = Unit
+                    override suspend fun resolve(id: String, resolution: Resolution) = Unit
+                }, owner, hubConnection = FakeHub(),
+            ) { _, _ -> error("unused") }
+            withTimeout(5_000) { repository.snapshot.first { it.contentSource != null } }
+            repository.refresh()
+            fun rec(appId: String) = repository.snapshot.value.records.single { it.item.id == appId }
+
+            // 1. 409 busy keeping suggestion -> backfills updated item while keeping suggestion for immediate retry, and rethrows.
+            val busyEmbedded = itemJson("lark:c:1", status = "action", version = 2, suggestionText = "转交给 Agent（已更新）", now = "confirm_handoff")
+            transport.answer = {
+                throw HubFailure(
+                    HubError.Server, "目标对话正忙，请稍后重试。", status = 409, code = "busy",
+                    retryable = true, delivered = "none", body = errorBody("busy", "目标对话正忙，请稍后重试。", busyEmbedded),
+                )
+            }
+            val busyErr = runCatching {
+                repository.actOnSuggestion(SuggestionRequest("lark:c:1", 2, SuggestionAction.Confirm))
+            }.exceptionOrNull()
+            assertTrue(busyErr is HubFailure && busyErr.status == 409 && busyErr.code == "busy")
+            assertEquals(2L, rec("lark:c:1").event.suggestion?.version)
+            assertEquals("转交给 Agent（已更新）", rec("lark:c:1").event.suggestion?.text)
+
+            // 2. 409 handoff_target_unavailable -> backfills updated item (cleared suggestion / failed handling) and rethrows.
+            val unavailableEmbedded = itemJson("lark:c:1", status = "action", state = "failed", version = null, now = "failed")
+            transport.answer = {
+                throw HubFailure(
+                    HubError.Server, "目标会话已不可用，未转交。", status = 409, code = "handoff_target_unavailable",
+                    retryable = false, delivered = "none", body = errorBody("handoff_target_unavailable", "目标会话已不可用，未转交。", unavailableEmbedded),
+                )
+            }
+            val unavailableErr = runCatching {
+                repository.actOnSuggestion(SuggestionRequest("lark:c:1", 2, SuggestionAction.Confirm))
+            }.exceptionOrNull()
+            assertTrue(unavailableErr is HubFailure && unavailableErr.code == "handoff_target_unavailable")
+            assertNull(rec("lark:c:1").event.suggestion)
+            assertEquals("failed", rec("lark:c:1").event.now)
+
+            // 3. 503 node_unreachable & 503 node_reconnecting -> backfill across 503 status and rethrow.
+            val unreachableEmbedded = itemJson("lark:c:1", status = "action", version = 2, suggestionText = "离线后仍保留卡片")
+            transport.answer = {
+                throw HubFailure(
+                    HubError.Server, "rpc: closed", status = 503, code = "node_unreachable",
+                    retryable = true, delivered = "none", body = errorBody("node_unreachable", "rpc: closed", unreachableEmbedded),
+                )
+            }
+            val unreachableErr = runCatching {
+                repository.actOnSuggestion(SuggestionRequest("lark:c:1", 2, SuggestionAction.Confirm))
+            }.exceptionOrNull()
+            assertTrue(unreachableErr is HubFailure && unreachableErr.status == 503 && unreachableErr.code == "node_unreachable")
+            assertEquals("离线后仍保留卡片", rec("lark:c:1").event.suggestion?.text)
+
+            val reconnectingEmbedded = itemJson("lark:c:1", status = "action", version = 2, suggestionText = "重连后可重试")
+            transport.answer = {
+                throw HubFailure(
+                    HubError.Server, "reconnecting", status = 503, code = "node_reconnecting",
+                    retryable = true, delivered = "none", body = errorBody("node_reconnecting", "reconnecting", reconnectingEmbedded),
+                )
+            }
+            val reconnectingErr = runCatching {
+                repository.actOnSuggestion(SuggestionRequest("lark:c:1", 2, SuggestionAction.Confirm))
+            }.exceptionOrNull()
+            assertTrue(reconnectingErr is HubFailure && reconnectingErr.status == 503 && reconnectingErr.code == "node_reconnecting")
+            assertEquals("重连后可重试", rec("lark:c:1").event.suggestion?.text)
+
+            // 4. 502 assistant_in_doubt clearing suggestion -> backfills cleared card and rethrows.
+            val inDoubtEmbedded = itemJson("lark:c:1", status = "working", state = "looking", version = null, now = "working")
+            transport.answer = {
+                throw HubFailure(
+                    HubError.Server, "in doubt", status = 502, code = "assistant_in_doubt",
+                    retryable = false, delivered = "unknown", body = errorBody("assistant_in_doubt", "in doubt", inDoubtEmbedded),
+                )
+            }
+            val inDoubtErr = runCatching {
+                repository.actOnSuggestion(SuggestionRequest("lark:c:1", 2, SuggestionAction.Confirm))
+            }.exceptionOrNull()
+            assertTrue(inDoubtErr is HubFailure && inDoubtErr.status == 502 && inDoubtErr.code == "assistant_in_doubt")
+            assertNull(rec("lark:c:1").event.suggestion)
+            assertEquals("working", rec("lark:c:1").item.status)
+
+            // 5. 404 not_found & 410 conversation_deleted -> backfill updated item and rethrow.
+            val notFoundEmbedded = itemJson("lark:c:1", status = "action", state = "failed", version = null, now = "failed")
+            transport.answer = {
+                throw HubFailure(
+                    HubError.Server, "Session not found", status = 404, code = "not_found",
+                    retryable = false, delivered = "none", body = errorBody("not_found", "Session not found", notFoundEmbedded),
+                )
+            }
+            val notFoundErr = runCatching {
+                repository.actOnSuggestion(SuggestionRequest("lark:c:1", 2, SuggestionAction.Confirm))
+            }.exceptionOrNull()
+            assertTrue(notFoundErr is HubFailure && notFoundErr.status == 404 && notFoundErr.code == "not_found")
+            assertEquals("action", rec("lark:c:1").item.status)
+
+            val deletedEmbedded = itemJson("lark:c:1", status = "action", version = null, doneAt = "2026-12-06T04:00:00Z")
+            transport.answer = {
+                throw HubFailure(
+                    HubError.Server, "Conversation deleted", status = 410, code = "conversation_deleted",
+                    retryable = false, delivered = "none", body = errorBody("conversation_deleted", "Conversation deleted", deletedEmbedded),
+                )
+            }
+            val deletedErr = runCatching {
+                repository.actOnSuggestion(SuggestionRequest("lark:c:1", 2, SuggestionAction.Confirm))
+            }.exceptionOrNull()
+            assertTrue(deletedErr is HubFailure && deletedErr.status == 410 && deletedErr.code == "conversation_deleted")
+            assertTrue(rec("lark:c:1").item.isDone)
+
+            // 6. Anti-pollution guards: mismatched item.id, blank item.id, mismatched manager, and malformed item are safely ignored.
+            val primaryBefore = rec("lark:c:1")
+            val otherBefore = rec("lark:c:2")
+            val mgrBefore = rec(InboxItemKey.of("lark:c:1", "m-2"))
+
+            // 6a. Mismatched item.id ("lark:c:2" in error body for "lark:c:1") must touch neither lark:c:1 nor lark:c:2.
+            val wrongIdEmbedded = itemJson("lark:c:2", status = "working", version = 99, suggestionText = "串台污染")
+            transport.answer = {
+                throw HubFailure(
+                    HubError.Server, "busy", status = 409, code = "busy",
+                    retryable = true, delivered = "none", body = errorBody("busy", "busy", wrongIdEmbedded),
+                )
+            }
+            assertTrue(runCatching { repository.actOnSuggestion(SuggestionRequest("lark:c:1", 2, SuggestionAction.Confirm)) }.isFailure)
+            assertEquals(primaryBefore, rec("lark:c:1"))
+            assertEquals(otherBefore, rec("lark:c:2"))
+
+            // 6b. Blank / whitespace-only item.id is ignored.
+            val blankIdEmbedded = itemJson("   ", status = "working", version = 99, suggestionText = "空白ID")
+            transport.answer = {
+                throw HubFailure(
+                    HubError.Server, "busy", status = 409, code = "busy",
+                    retryable = true, delivered = "none", body = errorBody("busy", "busy", blankIdEmbedded),
+                )
+            }
+            assertTrue(runCatching { repository.actOnSuggestion(SuggestionRequest("lark:c:1", 2, SuggestionAction.Confirm)) }.isFailure)
+            assertEquals(primaryBefore, rec("lark:c:1"))
+
+            // 6c. Mismatched manager ("assistant" in error body for "m-2" item with same hub id) is ignored.
+            val wrongManagerEmbedded = itemJson("lark:c:1", status = "working", version = 88, suggestionText = "错管理者", manager = "assistant")
+            transport.answer = {
+                throw HubFailure(
+                    HubError.Server, "busy", status = 409, code = "busy",
+                    retryable = true, delivered = "none", body = errorBody("busy", "busy", wrongManagerEmbedded),
+                )
+            }
+            assertTrue(runCatching {
+                repository.actOnSuggestion(SuggestionRequest(InboxItemKey.of("lark:c:1", "m-2"), 5, SuggestionAction.Confirm))
+            }.isFailure)
+            assertEquals(mgrBefore, rec(InboxItemKey.of("lark:c:1", "m-2")))
+            assertEquals(primaryBefore, rec("lark:c:1"))
+
+            // 6d. Matching manager ("m-2") updates only m-2's record, leaving default manager's lark:c:1 untouched.
+            val matchingManagerEmbedded = itemJson("lark:c:1", status = "action", version = 5, suggestionText = "二号管理者已刷新", manager = "m-2")
+            transport.answer = {
+                throw HubFailure(
+                    HubError.Server, "busy", status = 409, code = "busy",
+                    retryable = true, delivered = "none", body = errorBody("busy", "busy", matchingManagerEmbedded),
+                )
+            }
+            assertTrue(runCatching {
+                repository.actOnSuggestion(SuggestionRequest(InboxItemKey.of("lark:c:1", "m-2"), 5, SuggestionAction.Confirm))
+            }.isFailure)
+            assertEquals("二号管理者已刷新", rec(InboxItemKey.of("lark:c:1", "m-2")).event.suggestion?.text)
+            assertEquals(primaryBefore, rec("lark:c:1"))
+
+            // 6e. Omitted manager on single-item response still updates m-2's record and preserves its manager/appId.
+            val unstampedM2Embedded = itemJson("lark:c:1", status = "action", version = 5, suggestionText = "二号无manager字段")
+            transport.answer = {
+                throw HubFailure(
+                    HubError.Server, "busy", status = 409, code = "busy",
+                    retryable = true, delivered = "none", body = errorBody("busy", "busy", unstampedM2Embedded),
+                )
+            }
+            assertTrue(runCatching {
+                repository.actOnSuggestion(SuggestionRequest(InboxItemKey.of("lark:c:1", "m-2"), 5, SuggestionAction.Confirm))
+            }.isFailure)
+            assertEquals("二号无manager字段", rec(InboxItemKey.of("lark:c:1", "m-2")).event.suggestion?.text)
+            assertEquals("m-2", rec(InboxItemKey.of("lark:c:1", "m-2")).manager)
+            assertEquals(primaryBefore, rec("lark:c:1"))
+
+            // 6f. old == null for another manager ("m-9") with same hub id must NEVER overwrite default manager's "lark:c:1".
+            val missingMgrEmbedded = itemJson("lark:c:1", status = "working", version = 9, suggestionText = "未知管理者污染")
+            transport.answer = {
+                throw HubFailure(
+                    HubError.Server, "busy", status = 409, code = "busy",
+                    retryable = true, delivered = "none", body = errorBody("busy", "busy", missingMgrEmbedded),
+                )
+            }
+            assertTrue(runCatching {
+                repository.actOnSuggestion(SuggestionRequest(InboxItemKey.of("lark:c:1", "m-9"), 9, SuggestionAction.Confirm))
+            }.isFailure)
+            assertEquals(primaryBefore, rec("lark:c:1"))
+            assertEquals("二号无manager字段", rec(InboxItemKey.of("lark:c:1", "m-2")).event.suggestion?.text)
+
+            // 6g. Malformed JSON, non-object "item", non-string manager, and whitespace-only manager are ignored without masking HubFailure.
+            val m2BeforeMalformed = rec(InboxItemKey.of("lark:c:1", "m-2"))
+            val malformedBodies = listOf(
+                "{not-valid-json",
+                """{"code":"busy","error":"busy","item":"not-an-object"}""",
+                """{"code":"busy","error":"busy","item":{"id":"lark:c:1","manager":42,"status":"working"}}""",
+                """{"code":"busy","error":"busy","item":{"id":"lark:c:1","manager":"   ","status":"working"}}""",
+            )
+            for (badBody in malformedBodies) {
+                transport.answer = {
+                    throw HubFailure(HubError.Server, "busy", status = 409, code = "busy", retryable = true, delivered = "none", body = badBody)
+                }
+                val err = runCatching {
+                    repository.actOnSuggestion(SuggestionRequest(InboxItemKey.of("lark:c:1", "m-2"), 5, SuggestionAction.Confirm))
+                }.exceptionOrNull()
+                assertTrue("Original HubFailure must be preserved for malformed body $badBody", err is HubFailure && err.code == "busy")
+                assertEquals(m2BeforeMalformed, rec(InboxItemKey.of("lark:c:1", "m-2")))
+                assertEquals(primaryBefore, rec("lark:c:1"))
+            }
+
+            // 6h. Stale with mismatched item.id still returns Stale without polluting unrelated record.
+            transport.answer = { throw InboxSuggestionStale(wrongIdEmbedded) }
+            assertEquals(SuggestionOutcome.Stale, repository.actOnSuggestion(SuggestionRequest("lark:c:1", 2, SuggestionAction.Confirm)))
+            assertEquals(primaryBefore, rec("lark:c:1"))
+            assertEquals(otherBefore, rec("lark:c:2"))
+
+            // 6i. Transport switch while request is in flight (!owns(transport)) must not backfill old embedded item.
+            val newTransport = object : InboxAssistantTransport by FakeTransport() {
+                override val scope = "hub/generation"
+                override suspend fun inbox() = buildJsonObject { put("items", JsonArray(listOf(primaryInitial))) }
+                override suspend fun inbox(since: String) = inbox()
+            }
+            val switchable = MutableStateFlow<InboxAssistantTransport?>(transport)
+            val switchedRepo = RealInboxRepository(
+                object : InboxAssistantConnection { override val current = switchable },
+                InboxReplyJournal(directory.resolve("switched"), "hub/generation"),
+                object : SessionsRepository {
+                    override val machines = MutableStateFlow<List<Machine>>(emptyList())
+                    override val sessions = MutableStateFlow<List<Session>>(emptyList())
+                    override suspend fun refresh() = Unit
+                },
+                object : InteractionCenter {
+                    override val pending = MutableStateFlow<List<Interaction>>(emptyList())
+                    override suspend fun refresh() = Unit
+                    override suspend fun resolve(id: String, resolution: Resolution) = Unit
+                }, owner, hubConnection = FakeHub(),
+            ) { _, _ -> error("unused") }
+            withTimeout(5_000) { switchedRepo.snapshot.first { it.contentSource != null } }
+            switchedRepo.refresh()
+            assertEquals("转交给 Agent", switchedRepo.snapshot.value.records.single { it.item.id == "lark:c:1" }.event.suggestion?.text)
+            val switchedEmbedded = itemJson("lark:c:1", status = "action", version = 2, suggestionText = "旧配对串台")
+            transport.answer = {
+                switchable.value = newTransport
+                withTimeout(5_000) { switchedRepo.snapshot.first { it.records.isEmpty() } }
+                switchedRepo.refresh()
+                throw HubFailure(
+                    HubError.Server, "busy", status = 409, code = "busy",
+                    retryable = true, delivered = "none", body = errorBody("busy", "busy", switchedEmbedded),
+                )
+            }
+            assertTrue(runCatching { switchedRepo.actOnSuggestion(SuggestionRequest("lark:c:1", 2, SuggestionAction.Confirm)) }.isFailure)
+            assertEquals("转交给 Agent", switchedRepo.snapshot.value.records.single().event.suggestion?.text)
+        } finally {
+            AssistantManagerChoice.reset()
+            AssistantManagerChoice.forgetItems()
             owner.coroutineContext[Job]!!.cancelAndJoin()
             directory.deleteRecursively()
         }

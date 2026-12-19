@@ -41,7 +41,10 @@ vi.mock("../../lib/store", async (original) => ({
 }));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: (text: string, kind: string) => hub.toasts.push([kind, text]) }));
 import { ExtensionUI } from "./ExtensionView";
+import { loadPages } from "../../lib/lazy-page";
 import { setRosterDefault } from "../../lib/manager-choice";
+import { getPanel, useSidePanelHost } from "../../lib/panel";
+import { getState } from "../../lib/store";
 
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;
@@ -87,12 +90,119 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   document.body.innerHTML = "";
+  vi.useRealTimers();
 });
 
 const open = async (view: unknown, manager?: string) => {
   await act(async () => root.render(<ExtensionUI extension="demo" ui="home" history={false} manager={manager} />));
   await answer(hub.asked.find((a) => a.kind === "draw"), view);
 };
+
+it("returns a conversation to the control and scroll position from before the reply", async ({ onTestFinished }) => {
+  const features = getState().features;
+  getState().features = ["extension_ui_conversation_v1"];
+  onTestFinished(() => { getState().features = features; });
+  function Hosted() {
+    useSidePanelHost();
+    return <ExtensionUI extension="demo" ui="home" manager="assistant" history={false} conversationBindingReady />;
+  }
+  await act(async () => root.render(<Hosted />));
+  await answer(hub.asked.at(-1), page(false));
+  const trigger = sw();
+  trigger.focus();
+  host.scrollTop = 64;
+  await flip();
+  const other = document.createElement("button");
+  document.body.append(other);
+  other.focus();
+  host.scrollTop = 0;
+  expect(document.activeElement).toBe(other);
+  await answer(acts()[0], { conversation: { scope: "list", object_ref: "obj_aaaa" } });
+  const panel = getPanel();
+  if (panel?.kind !== "extension-conversation") throw Error("Missing conversation panel");
+  const target = panel.conversation.getReturnTarget();
+  expect(target?.opener).toBe(trigger);
+  expect(target?.scroll?.top).toBe(64);
+});
+
+it("coalesces invalidations and keeps the active tab, local model, anchor and unsent edits while server content advances", async () => {
+  await loadPages();
+  const revision = (text: string) => ({
+    tabs: { name: "area", value: "all", items: [{ value: "all", title: "All" }, { value: "mine", title: "Mine" }], action: { id: "area" } },
+    model: { filter: "all", fresh: text },
+    sections: [{ items: [
+      { type: "control_bar", kind: "pills", bind: "filter", options: [{ label: "Everything", value: "all" }, { label: "Unread", value: "new" }] },
+      { type: "text", text, key: "anchor" },
+      { type: "field", key: "note", kind: "text", name: "note", label: "Note", value: text },
+      { type: "composer", key: "comment", name: "comment", value: text, buttons: [{ title: "Post", action: { id: "post" } }] },
+    ] }, { visible: { $expr: ["eq", ["get", "fresh"], "third"] }, items: [{ type: "text", text: "Updated model" }] }],
+  });
+  await open(revision("first"));
+  hub.asked.length = 0;
+  const click = (label: string) => act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === label)!.click());
+  await click("Mine");
+  await answer(hub.asked.shift(), { toast: "Selected" });
+  await click("Unread");
+  for (const input of [host.querySelector("input")!, host.querySelector("textarea")!]) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")!.set!.call(input, "local draft");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  host.style.overflowY = "auto";
+  host.scrollTop = 120;
+  host.getBoundingClientRect = () => new DOMRect(0, 0, 300, 400);
+  const anchor = host.querySelector<HTMLElement>('[data-extension-anchor="anchor"]')!;
+  anchor.getBoundingClientRect = () => new DOMRect(0, (anchor.textContent === "first" ? 140 : 180) - host.scrollTop, 200, 40);
+  vi.useFakeTimers();
+  const invalidate = () => act(async () => {
+    hub.listeners.get("extension_ui")?.forEach((listener) => listener({ extension: "demo", invalidate: true }));
+    await vi.advanceTimersByTimeAsync(1100);
+  });
+  await invalidate();
+  await invalidate();
+  await invalidate();
+  expect(hub.asked).toHaveLength(1);
+  await answer(hub.asked.shift(), revision("local draft"));
+  await answer(hub.asked.shift(), revision("third"));
+  expect(hub.asked).toHaveLength(0);
+  expect(host.textContent).toContain("Updated model");
+  expect(host.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toBe("Unread");
+  expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Mine");
+  expect(host.querySelector("input")?.value).toBe("local draft");
+  expect(host.querySelector("textarea")?.value).toBe("local draft");
+  expect(host.scrollTop).toBe(160);
+});
+
+it("applies set locally to page controls and visibility, then sends the revealed server action", async () => {
+  await loadPages();
+  await open({
+    model: { tab: "summary", next: "details" },
+    sections: [
+      { items: [
+        { type: "control_bar", kind: "pills", bind: "tab", options: [
+          { label: "Summary", value: "summary" }, { label: "Details", value: "details" },
+        ] },
+        { type: "button", title: "Switch", action: { id: "switch", set: {
+          tab: { $expr: ["get", "next"] }, next: { $expr: ["get", "tab"] },
+        } } },
+      ] },
+      { visible: { $expr: ["eq", ["get", "tab"], "details"] }, items: [
+        { type: "button", title: "Save", visible: { $expr: ["eq", ["get", "next"], "summary"] },
+          action: { id: "save", values: { mode: "full" } } },
+      ] },
+    ],
+  });
+  const button = (label: string) => [...host.querySelectorAll("button")].find((item) => item.textContent === label);
+  expect(button("Details")?.getAttribute("aria-checked")).toBe("false");
+  expect(button("Save")).toBeUndefined();
+  await act(async () => button("Switch")!.click());
+  expect(hub.asked.map((request) => request.kind)).toEqual(["draw"]);
+  expect(button("Details")?.getAttribute("aria-checked")).toBe("true");
+  await act(async () => button("Save")!.click());
+  expect(acts()).toMatchObject([{ action: "save", values: { mode: "full" } }]);
+  await answer(acts()[0], { toast: "Saved" });
+});
 
 describe("UI 6：行内控件", () => {
   it("shows the change at once and sends the new value with the action's own", async () => {
@@ -256,5 +366,28 @@ describe("UI 6：行内控件", () => {
     expect(hub.asked.filter((a) => a.kind === "draw")).toHaveLength(drawsBefore);
     expect(hub.toasts).toEqual([]);
     expect(sw().getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("keeps the view filter select content-width without a conflicting w-full class", async () => {
+    await open({
+      search: { placeholder: "Search items", action: { id: "search" } },
+      filter: {
+        name: "status",
+        title: "Status",
+        value: "all",
+        action: { id: "filter" },
+        choices: [
+          { value: "all", title: "All" },
+          { value: "open", title: "Open" },
+        ],
+      },
+      sections: [{ items: [lamp(false)] }],
+    });
+    const filterSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Status"]');
+    expect(filterSelect).not.toBeNull();
+    const classes = filterSelect!.className.split(/\s+/);
+    expect(classes).not.toContain("w-full");
+    expect(classes).toContain("w-auto");
+    expect(classes).toContain("max-w-[200px]");
   });
 });

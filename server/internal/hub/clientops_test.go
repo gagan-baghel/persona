@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,14 +13,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/clientop/clientoptest"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 type clientOpsStore struct {
 	sharedStore
-	mu   sync.Mutex
-	ops  map[string]db.ClientOp
-	read chan struct{}
+	mu         sync.Mutex
+	ops        map[string]db.ClientOp
+	read       chan struct{}
+	failFinish error
+	failClaim  error
 }
 
 func (s *clientOpsStore) BeginClientOp(_ context.Context, op db.ClientOp) (*db.ClientOp, bool, error) {
@@ -52,99 +59,90 @@ func (s *clientOpsStore) ClientOp(_ context.Context, id string) (*db.ClientOp, e
 func (s *clientOpsStore) FinishClientOp(_ context.Context, id, state string, result json.RawMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.failFinish != nil {
+		return s.failFinish
+	}
 	op := s.ops[id]
 	op.State, op.Result = state, result
 	s.ops[id] = op
 	return nil
 }
 
-func TestClientOps(t *testing.T) {
-	const id = "00000000-0000-4000-8000-000000000001"
-	const body = "{ \"ok\": true }\n"
-	store := &clientOpsStore{ops: map[string]db.ClientOp{}, read: make(chan struct{}, 1)}
-	h := &Hub{store: store}
-	var calls atomic.Int32
-	started, release := make(chan struct{}), make(chan struct{})
-	handler := h.withClientOp("message", func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		var params map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&params); err != nil || params["client_msg_id"] != id {
-			t.Error("message id was not forwarded")
+func (s *clientOpsStore) ClaimSend(ctx context.Context, id, machine, session string) (string, error) {
+	if s.failClaim != nil {
+		return "", s.failClaim
+	}
+	if s.sharedStore != nil {
+		return s.sharedStore.ClaimSend(ctx, id, machine, session)
+	}
+	return "", nil
+}
+
+// SettleClientOps does what db.SettleClientOps does to the receipts kept here: the unknown ones of kinds whose result
+// keeps manager's settle with ref take state.
+func (s *clientOpsStore) SettleClientOps(_ context.Context, kinds []string, manager, ref, state string) ([]db.SettledOp, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var settled []db.SettledOp
+	for id, op := range s.ops {
+		var result struct{ Settle *todoSettle }
+		if op.State != "unknown" || !slices.Contains(kinds, op.Kind) || json.Unmarshal(op.Result, &result) != nil ||
+			result.Settle == nil || result.Settle.Manager != manager || result.Settle.Ref != ref {
+			continue
 		}
-		close(started)
-		<-release
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(body))
+		op.State = state
+		s.ops[id] = op
+		settled = append(settled, db.SettledOp{ID: id, Todo: result.Settle.Todo})
+	}
+	return settled, nil
+}
+
+func TestClientOps(t *testing.T) {
+	store := &clientOpsStore{ops: map[string]db.ClientOp{}, read: make(chan struct{}, 1)}
+	clientoptest.CheckMessage(t, func(next http.HandlerFunc) http.HandlerFunc {
+		return (&Hub{store: store}).withClientOp("message", next)
+	}, store.read)
+	failStore := &clientOpsStore{ops: map[string]db.ClientOp{}, failFinish: errors.New("db timeout")}
+	clientoptest.CheckFinishPersistFailure(t, func(next http.HandlerFunc) http.HandlerFunc {
+		return (&Hub{store: failStore}).withClientOp("message", next)
 	})
-	request := func(ctx context.Context, params string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest("POST", "/api/v1/sessions/m/s/messages", strings.NewReader(params)).WithContext(ctx)
-		r.Header.Set("X-Persona-Op-Id", id)
+	h := newTestHub(t)
+	h.store = &clientOpsStore{sharedStore: newMemStore(), ops: map[string]db.ClientOp{}, failClaim: errors.New("db timeout")}
+	var sends atomic.Int32
+	pipeNode(t, h, "box", func(context.Context) error { sends.Add(1); return nil })
+	postTo := func(h *Hub, mux http.Handler, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, sendPath, strings.NewReader(body))
+		r.RemoteAddr, r.Header = "127.0.0.1:12345", http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		w := httptest.NewRecorder()
-		handler(w, r)
+		mux.ServeHTTP(w, r)
 		return w
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	first := make(chan *httptest.ResponseRecorder, 1)
-	go func() { first <- request(ctx, `{"text":"hello","options":{"b":2,"a":1}}`) }()
-	select {
-	case <-started:
-	case <-ctx.Done():
-		t.Fatal("handler did not start")
-	}
-	duplicate := make(chan *httptest.ResponseRecorder, 1)
-	go func() { duplicate <- request(ctx, ` { "options": {"a":1,"b":2}, "text":"hello" } `) }()
-	select {
-	case <-store.read:
-	case <-ctx.Done():
-		t.Fatal("duplicate did not wait on the persisted operation")
-	}
-	select {
-	case <-duplicate:
-		t.Fatal("pending operation returned before completion")
-	default:
-	}
-	close(release)
-	for _, ch := range []chan *httptest.ResponseRecorder{first, duplicate} {
-		select {
-		case w := <-ch:
-			if w.Code != http.StatusCreated || w.Body.String() != body {
-				t.Fatalf("replay = %d %q", w.Code, w.Body.String())
-			}
-		case <-ctx.Done():
-			t.Fatal("operation did not complete")
+	mux := h.routes()
+	clientoptest.CheckClaimSendFailClosed(t, func(body string) *httptest.ResponseRecorder { return postTo(h, mux, body) }, sends.Load)
+	// Assistant/main conversation must also fail closed on ClaimSend error and never deliver unguarded.
+	hAsst := newTestHub(t)
+	hAsst.store = &clientOpsStore{sharedStore: newMemStore(), ops: map[string]db.ClientOp{}, failClaim: errors.New("db timeout")}
+	var asstSends atomic.Int32
+	pipeNode(t, hAsst, "box", func(context.Context) error { asstSends.Add(1); return nil })
+	editSessions(hAsst.byID["box"], func([]proto.Session) []proto.Session { return []proto.Session{{SessionID: "s1", Assistant: true}} })
+	hAsst.bus.idents = &memIdents{}
+	helloAssistant(t, hAsst, serveTestBusHub(t, hAsst), func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method != assistantwire.MethodSendParams {
+			return map[string]any{}, nil
 		}
-	}
-	// A new hub shares the receipt, without sharing any in-memory execution state.
-	h = &Hub{store: store}
-	replayed := h.withClientOp("message", func(http.ResponseWriter, *http.Request) { calls.Add(1) })
-	r := httptest.NewRequest("POST", "/api/v1/sessions/m/s/messages", strings.NewReader(`{"text":"hello","options":{"a":1,"b":2},"client_msg_id":"`+id+`"}`))
-	r.Header.Set("X-Persona-Op-Id", id) // receipts are only for clients that send the header
-	w := httptest.NewRecorder()
-	replayed(w, r)
-	if w.Code != http.StatusCreated || w.Body.String() != body || calls.Load() != 1 {
-		t.Fatalf("persisted replay = %d %q, executions = %d", w.Code, w.Body.String(), calls.Load())
-	}
-	w = request(ctx, `{"text":"changed"}`)
-	if w.Code != http.StatusConflict || strings.TrimSpace(w.Body.String()) != `{"code":"op_id_reused"}` || calls.Load() != 1 {
-		t.Fatalf("different digest = %d %s, executions = %d", w.Code, w.Body.String(), calls.Load())
-	}
-	for _, tc := range []struct {
-		status int
-		body   string
-		state  string
-	}{
-		{400, `{"error":"invalid"}`, "failed"},
-		{409, `{"code":"input_draft","delivered":"none"}`, "failed"},
-		{502, `{"delivered":"unknown"}`, "unknown"},
-		{409, `{"delivered":"unknown"}`, "unknown"},
-		{503, `{}`, "unknown"},
-	} {
-		if got := clientOpState(tc.status, []byte(tc.body)); got != tc.state {
-			t.Errorf("state(%d, %s) = %s", tc.status, tc.body, got)
-		}
-	}
+		var sp assistantwire.SendParams
+		_ = json.Unmarshal(raw, &sp)
+		return map[string]any{"params": sp.Params}, nil
+	})
+	eventually(t, 5*time.Second, "manager connected", func() bool { return hAsst.busConnOf(assistantwire.AssistantID) != nil })
+	muxAsst := hAsst.routes()
+	clientoptest.CheckClaimSendFailClosed(t, func(body string) *httptest.ResponseRecorder { return postTo(hAsst, muxAsst, body) }, asstSends.Load)
+	// Timeout/unknown error retains in-memory dedupe key and replays unknown without resending.
+	hTimeout := newTestHub(t)
+	var timeoutSends atomic.Int32
+	pipeNode(t, hTimeout, "box", func(context.Context) error { timeoutSends.Add(1); return context.DeadlineExceeded })
+	muxTimeout := hTimeout.routes()
+	clientoptest.CheckTimeoutRetainsDedupe(t, func(body string) *httptest.ResponseRecorder { return postTo(hTimeout, muxTimeout, body) }, timeoutSends.Load)
 }
 
 // The cleanup loop recovers pending operations first and keeps exactly 30 UTC days.
@@ -167,78 +165,105 @@ func (s *clientOpsCleanupStore) CleanupClientOps(_ context.Context, before time.
 func TestClientOpsCleanupRetention(t *testing.T) {
 	store := &clientOpsCleanupStore{cuts: make(chan time.Time, 1)}
 	h := &Hub{store: store}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	before := time.Now().Add(-30 * 24 * time.Hour)
-	if err := h.startClientOps(ctx); err != nil {
-		t.Fatal(err)
+	clientoptest.CheckCleanupRetention(t, h.startClientOps, func() bool { return store.recovered }, store.cuts)
+}
+
+// #13360: which answers release an operation's receipt for retry vs stay recorded.
+func TestClientOpRetryNodeGotNothing(t *testing.T) {
+	clientoptest.CheckRetryRules(t, clientOpRetry, meetingJustMeOp, meetingFollowupOp, todoAnswerOp, todoRouteOp, todoCreateOp)
+}
+
+func newGroupReceiptHub(t *testing.T) (*Hub, *receiptStore) {
+	t.Helper()
+	h := newTestHub(t)
+	store := &receiptStore{memStore: newMemStore(), ops: &clientOpsStore{ops: make(map[string]db.ClientOp)}}
+	h.store = store
+	return h, store
+}
+
+func openGroupHub(t *testing.T, handler func(context.Context, assistantwire.HTTPRequest) (any, error)) clientoptest.Memory {
+	t.Helper()
+	h, store := newGroupReceiptHub(t)
+	store.ops.read = make(chan struct{}, 1)
+	manager, _ := connectInboxManager(t, h)
+	manager.mu.Lock()
+	manager.http = handler
+	manager.mu.Unlock()
+	other := newTestHub(t)
+	other.store = store
+	return clientoptest.Memory{Handler: h.routes(), Cold: other.routes(), Owner: h.cfg.Token, ColdOwner: other.cfg.Token, Read: store.ops.read, States: func() map[string]string { return receiptStates(store) }}
+}
+
+func TestConversationGroupWriteReceipts(t *testing.T) {
+	clientoptest.CheckGroupReceipts(t, openGroupHub)
+}
+
+func TestConversationGroupWriteLostClientResponse(t *testing.T) {
+	clientoptest.CheckLostResponse(t, openGroupHub)
+}
+
+func TestConversationGroupWriteManagerScope(t *testing.T) {
+	const personal, team = assistantwire.AssistantID, "m-44a001"
+	h, store := newGroupReceiptHub(t)
+	devices := newPairStore()
+	store.memStore.sharedStore = devices
+	requireNoError(t, devices.CreateDeviceToken(t.Context(), db.DeviceToken{ID: "device-watch", Role: roleAnswer}, hashToken("example-watch")))
+	h.bus.idents = newMemManagerStore()
+	srv := serveTestBusHub(t, h)
+	mux := srv.Config.Handler
+	var personalCalls, teamCalls atomic.Int32
+	connect := func(id string, calls *atomic.Int32) *guardManager {
+		return connectGuardManager(t, h, srv.URL, id, func(method string, _ json.RawMessage) (any, error) {
+			if method != assistantwire.MethodHTTP {
+				return nil, nil
+			}
+			calls.Add(1)
+			return assistantwire.HTTPResponse{Status: http.StatusOK, Body: []byte(id)}, nil
+		})
 	}
-	if !store.recovered {
-		t.Fatal("pending operations were not recovered")
-	}
-	select {
-	case cut := <-store.cuts:
-		after := time.Now().Add(-30 * 24 * time.Hour)
-		if cut.Location() != time.UTC {
-			t.Errorf("cleanup cut location = %v, want UTC", cut.Location())
-		}
-		if cut.Before(before) || cut.After(after) {
-			t.Errorf("cleanup cut = %v, want between %v and %v", cut, before, after)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("client operations were not cleaned up at startup")
+	a := connect(personal, &personalCalls)
+	connect(team, &teamCalls)
+	requireNoError(t, a.call(t, assistantwire.MethodSnapshot, assistantwire.Snapshot{Epoch: "personal", Seq: 1,
+		Sessions: []assistantwire.SessionView{{SessionID: "chat-1", MachineID: "box"}}}, nil))
+
+	clientoptest.CheckManagerScope(t, clientoptest.Scope{
+		Handler: mux, Owner: h.cfg.Token, Team: team,
+		PersonalCalls: &personalCalls, TeamCalls: &teamCalls,
+		ReceiptCount: func() int { return len(receiptStates(store)) },
+		SwitchDefault: func() {
+			requireNoError(t, h.managerStore().PutSetting(t.Context(), managerDefaultKey, team))
+			h.ownersChanged()
+		},
+	})
+}
+
+func openGroupDelivery(t *testing.T, store *db.DB) clientoptest.DeliveryHub {
+	t.Helper()
+	h := newTestHub(t)
+	h.store = store
+	srv := serveTestBusHub(t, h)
+	return clientoptest.DeliveryHub{
+		Handler: srv.Config.Handler, Owner: h.cfg.Token, Devices: mirrorOf(h),
+		RegisterBox: func() { registerMachine(h, newMachine(h, MachineConfig{ID: "box"})) },
+		Connect: func(manager *db.DB, devices assistant.Devices) {
+			dialAssistantWithStore(t, h, srv.URL, false, manager, func(o *assistant.BusOptions) { o.Devices = devices })
+		},
+		ManagerLink: func() (func() error, func()) {
+			link := h.busConnOf(assistantwire.AssistantID)
+			if link == nil {
+				t.Fatal("manager link missing before rename")
+			}
+			return link.ws.CloseNow, func() {
+				waitFor(t, "manager reconnect", func() bool { c := h.busConnOf(assistantwire.AssistantID); return c != nil && c != link })
+			}
+		},
 	}
 }
 
-// #13360: which answers let an operation's receipt go (the same op id runs again) and which are kept. Besides
-// assistant_offline (no manager had it), a conversation's start, an approval question and an inbox hand-off let go
-// the manager's answer that their node got nothing (apierr.Body of ErrOffline: delivered "none", retryable). A refusal
-// that is not retryable, and anything that may have been delivered, stays; so does every answer of the kinds whose
-// clients take a manager's answer as final for that id.
-func TestClientOpRetryNodeGotNothing(t *testing.T) {
-	const (
-		offline      = `{"code":"assistant_offline","error":"the assistant is offline"}`
-		inDoubt      = `{"code":"assistant_in_doubt","delivered":"unknown","retryable":false}`
-		gotNothing   = `{"code":"node_unreachable","delivered":"none","retryable":true,"error":"machine is offline"}`
-		reconnecting = `{"code":"node_reconnecting","delivered":"none","retryable":true,"error":"reconnecting"}`
-		askNothing   = `{"code":"bad_request","delivered":"none","retryable":true,"error":"machine is offline"}` // a question's ErrOffline (400)
-		itemDone     = `{"code":"inbox_item_done","delivered":"none","retryable":false}`
-		busy         = `{"code":"conversation_busy","delivered":"none","retryable":false}`
-		sourceFailed = `{"code":"inbox_send_failed","delivered":"none","retryable":true}`
-		mayHave      = `{"code":"node_unreachable","delivered":"unknown","retryable":true}`
-		typed        = `{"code":"send_in_doubt","delivered":"yes","retryable":true}`
-		noDelivered  = `{"code":"search_changed","retryable":true}`
-		noRetryable  = `{"code":"forbidden","delivered":"none"}`
-		retryText    = `{"code":"node_unreachable","delivered":"none","retryable":"true"}`
-		started      = `{"session":{"machine_id":"m1","session_id":"s1"}}`
-		notJSON      = `node unreachable`
-	)
-	bodies := []string{offline, inDoubt, gotNothing, reconnecting, askNothing, itemDone, busy, sourceFailed, mayHave, typed, noDelivered,
-		noRetryable, retryText, started, notJSON, ``}
-	released := map[string][]string{
-		"assistant_start":   {offline, gotNothing, reconnecting, askNothing, sourceFailed},
-		"modes":             {offline, gotNothing, reconnecting, askNothing, sourceFailed},
-		"clarify":           {offline, inDoubt, gotNothing, reconnecting, askNothing, sourceFailed},
-		"inbox_handoff":     {offline, inDoubt, gotNothing, reconnecting, askNothing, sourceFailed},
-		"inbox_reply":       {offline, inDoubt}, // a source's refusal is replayed as it is (protocol.md "Lark API")
-		"choose":            {offline},
-		meetingJustMeOp:     {offline},
-		meetingFollowupOp:   {offline},
-		todoAnswerOp:        {offline},
-		todoRouteOp:         {offline},
-		todoCreateOp:        {offline},
-		"resolve":           nil,
-		"message":           {offline},
-		"start":             nil,
-		"worktree_create":   nil,
-		"lark_send":         nil,
-		"lark_thread_reply": nil,
-	}
-	for kind, want := range released {
-		for _, body := range bodies {
-			if got, want := clientOpRetry(kind, []byte(body)), slices.Contains(want, body); got != want {
-				t.Errorf("%s: clientOpRetry(%s) = %v, want %v", kind, body, got, want)
-			}
-		}
-	}
+func TestConversationGroupDefiniteRefusalsOverPostgres(t *testing.T) {
+	clientoptest.CheckDefiniteRefusals(t, openGroupDelivery)
+}
+
+func TestConversationGroupManagerDeliveryOverPostgres(t *testing.T) {
+	clientoptest.CheckManagerDelivery(t, openGroupDelivery)
 }

@@ -1,8 +1,9 @@
+//go:build !assistant_shard || assistant_cards_views
+
 package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -10,45 +11,42 @@ import (
 	"github.com/nwverse/persona/server/internal/screen"
 )
 
-// selfSupervisionEnv is a hub whose main conversation (conv1) has a background reviewer (bg1) and a leader (lead1),
+// selfSupervisionEnv is a hub whose main conversation (conv1) has a live background reviewer (bg1) and a leader (lead1),
 // and whose conversations' latest turn is input.
 func selfSupervisionEnv(t *testing.T, input proto.Item) *routeEnv {
 	t.Helper()
 	e := newRouteEnv(t, nil, true)
-	setSettings(t, e.s, func(v *Settings) { v.BackgroundSupervisor = "bg1" })
+	setSettings(t, e.s, func(v *Settings) { v.BackgroundSupervisor, v.BackgroundSupervisorMachineID = "bg1", "server" })
 	e.f.mu.Lock()
+	e.f.known["bg1"] = true
 	e.f.items = []proto.Item{input}
 	e.f.mu.Unlock()
+	convs := []proto.Session{
+		{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
+		{SessionID: "lead1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
+		{SessionID: "bg1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
+	}
+	e.sessions("server", convs...)
+	e.f.setSessions("server", convs...)
 	return e
 }
 
-func ownerInput() proto.Item {
-	return proto.Item{ID: "owner-input", Role: "user", Kind: proto.KindText, Text: "Which Go does this machine use?", ClientMsgID: "client-1"}
-}
-
-func supervisionInput() proto.Item {
-	return proto.Item{ID: "supervision-input", Role: "user", Kind: proto.KindText, Text: "Supervision round",
-		Source: &proto.MessageSource{Kind: proto.SourceSupervision}}
-}
-
-func selfPermission(id, session string) proto.Interaction {
-	ix := askPermission(id, session)
-	ix.MachineID = "server"
-	ix.ToolInput = json.RawMessage(`{"command":"command -v go && go version"}`)
-	return ix
-}
-
-// #18719: a supervising conversation's own approval, raised in a turn the owner started, is the owner's: shown with
-// Allow/Deny and pushed at once, never held by a reviewer that could only decline it and has no to-do to escalate to.
+// #18719, #20947: a supervising conversation's own ordinary approval, raised in a turn the owner started,
+// is the owner's at once in the app (Allow/Deny, not delegating, never held by a reviewer) with no phone
+// push (the owner is actively in the conversation; pushing ordinary permissions is outside the six classes).
 func TestOwnerStartedSupervisorPermissionGoesToOwner(t *testing.T) {
 	for _, source := range []string{"conv1", "lead1", "bg1"} {
 		t.Run(source, func(t *testing.T) {
 			e := selfSupervisionEnv(t, ownerInput())
 			ix := selfPermission("ix_self_"+source, source)
 			done := e.raise(ix)
-			waitFor(t, "owner push", func() bool { return e.pushesOf(ix.ID) == 1 })
+			waitFor(t, "card shown on apps", func() bool { _, ok := e.shown(ix.ID); return ok })
+			e.settle()
 			if e.lastShown(ix.ID).Delegating {
 				t.Fatal("the owner's own approval is held by a reviewer: the apps show no buttons")
+			}
+			if n := e.pushesOf(ix.ID); n != 0 {
+				t.Fatalf("owner-started ordinary supervisor permission pushed %d times, want 0", n)
 			}
 			for _, reviewer := range []string{"conv1", "bg1"} {
 				if hasRelayFrom(e.s, reviewer, cardAgentPermission, "interaction_id="+ix.ID) {
@@ -80,9 +78,10 @@ func TestSupervisorOwnPermissionReturnsToAppAfterHold(t *testing.T) {
 	ix := selfPermission("ix_self_background", "conv1")
 	done := e.raise(ix)
 	waitFor(t, "reviewer relay", func() bool { return hasRelayFrom(e.s, "bg1", cardAgentPermission, "interaction_id="+ix.ID) })
-	if !e.lastShown(ix.ID).Delegating {
-		t.Fatal("a background round's approval skipped its reviewer")
-	}
+	waitFor(t, "a background round's approval shown as delegating", func() bool {
+		shown, ok := e.shown(ix.ID)
+		return ok && shown.Delegating
+	})
 	// Well before it expires, past the hold (half of the card's time at most, askHoldFor at most).
 	e.s.askTick(ix.ExpiresAt.Add(-time.Minute))
 	shown := e.lastShown(ix.ID)

@@ -15,8 +15,11 @@ import (
 
 // The hub's calls to a node are its hot path (a task's session.start, the apps' reads): until #7509 none of them
 // left a line in the log, and a start that failed with "context deadline exceeded" or "rpc: connection closed" could
-// not be told apart from a busy node afterwards. Every call that fails is logged with its machine, method, time and
-// the kind of failure; a call that worked only when it is slow, a session start, or one in callLogSample.
+// not be told apart from a busy node afterwards. The log records the machine, method, duration and result.
+// Calls canceled before 2 seconds are skipped. All other failures are logged, with offline calls limited to one
+// line per minute per machine and tracked coded refusals to one per minute per machine, method and code. Session
+// starts bypass both limits. The next matching line reports how many calls were skipped. Successful calls are
+// logged if they took at least 2 seconds, started a session, or hit the one-in-200 sample of other successes.
 
 // Result kinds of a call, as the log line's result= field says them.
 const (
@@ -65,9 +68,22 @@ func callResult(err error) string {
 // A session start is always logged.
 const callOfflineEvery = time.Minute
 
-// shouldLogCall: failures always (a quick cancel excepted, offline ones rate-limited); successes when slow, for a
-// session start, or sampled. suppressed is how many offline lines were not logged before this one.
-func (m *Machine) shouldLogCall(method, result string, took time.Duration) (ok bool, suppressed int) {
+// callRepeatEvery is the interval between logs for the same coded refusal on a machine and method.
+const callRepeatEvery = time.Minute
+
+// callRepeatKeys bounds the method and code pairs a machine remembers because the node supplies the codes.
+const callRepeatKeys = 64
+
+type callRefusal struct {
+	at      time.Time
+	skipped int
+}
+
+// shouldLogCall skips cancellations under 2 seconds and logs other failures, limiting offline calls to one line
+// per minute per machine and tracked coded refusals to one per minute per machine, method and code. Session starts
+// bypass both limits. suppressed counts matching failures skipped since their last log line. Successes are logged
+// for session starts, calls taking at least 2 seconds, and one in 200 of the remaining calls.
+func (m *Machine) shouldLogCall(method, result, code string, took time.Duration, now time.Time) (ok bool, suppressed int) {
 	switch result {
 	case callOK:
 		return took >= callSlow || devicewire.IsSessionStart(method) || m.callCount.Add(1)%callLogSample == 0, 0
@@ -79,13 +95,31 @@ func (m *Machine) shouldLogCall(method, result string, took time.Duration) (ok b
 		}
 		m.callLogMu.Lock()
 		defer m.callLogMu.Unlock()
-		if now := time.Now(); now.Sub(m.offlineLogged) >= callOfflineEvery {
+		if now.Sub(m.offlineLogged) >= callOfflineEvery {
 			n := m.offlineSkipped
 			m.offlineLogged, m.offlineSkipped = now, 0
 			return true, n
 		}
 		m.offlineSkipped++
 		return false, 0
+	case callError:
+		if code == "" || devicewire.IsSessionStart(method) {
+			return true, 0
+		}
+		m.callLogMu.Lock()
+		defer m.callLogMu.Unlock()
+		key := method + "\x00" + code
+		last, seen := m.refusalLog[key]
+		if seen && now.Sub(last.at) < callRepeatEvery {
+			last.skipped++
+			m.refusalLog[key] = last
+			return false, 0
+		}
+		if m.refusalLog == nil || !seen && len(m.refusalLog) >= callRepeatKeys {
+			m.refusalLog = map[string]callRefusal{}
+		}
+		m.refusalLog[key] = callRefusal{at: now}
+		return true, last.skipped
 	}
 	return true, 0
 }
@@ -95,7 +129,12 @@ func (m *Machine) shouldLogCall(method, result string, took time.Duration) (ok b
 //	[m1] rpc call method=session.start result=closed took=1m2.3s via=ssh sent=true tries=1 err="rpc: connection closed"
 func (m *Machine) logCall(method string, err error, took time.Duration, tries int) {
 	result := callResult(err)
-	ok, suppressed := m.shouldLogCall(method, result, took)
+	var re *rpc.Error
+	var code string
+	if errors.As(err, &re) {
+		code = re.Code
+	}
+	ok, suppressed := m.shouldLogCall(method, result, code, took, time.Now())
 	if !ok {
 		return
 	}
@@ -112,15 +151,17 @@ func (m *Machine) logCall(method string, err error, took time.Duration, tries in
 	case errors.Is(err, rpc.ErrClosed): // never written
 		b.WriteString(" sent=false")
 	}
-	if suppressed > 0 {
-		fmt.Fprintf(&b, " offline_not_logged=%d", suppressed) // since the last offline line of this machine
+	if result == callOffline && suppressed > 0 {
+		fmt.Fprintf(&b, " offline_not_logged=%d", suppressed)
 	}
 	if tries > 1 {
 		fmt.Fprintf(&b, " tries=%d", tries)
 	}
-	var re *rpc.Error
-	if errors.As(err, &re) && re.Code != "" {
-		fmt.Fprintf(&b, " code=%s", re.Code)
+	if code != "" {
+		fmt.Fprintf(&b, " code=%s", code)
+	}
+	if result == callError && suppressed > 0 {
+		fmt.Fprintf(&b, " repeats_not_logged=%d", suppressed)
 	}
 	if took >= callSlow || result == callDeadline {
 		// What the connection's writer held then: a slow call behind bulk shows its queue (rpc.LaneStats).

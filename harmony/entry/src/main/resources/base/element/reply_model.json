@@ -1,0 +1,96 @@
+{
+  "string": [
+    {
+      "name": "rm_reply_switched",
+      "value": "Switched to {model}"
+    },
+    {
+      "name": "rm_reply_off",
+      "value": "Answered by {answered} (you picked {picked})"
+    },
+    {
+      "name": "rm_reply_model_aria",
+      "value": "{model}. Show model details"
+    },
+    {
+      "name": "rm_reply_model_details",
+      "value": "Details"
+    },
+    {
+      "name": "rm_reply_model_title",
+      "value": "Model"
+    },
+    {
+      "name": "rm_reply_model_answered",
+      "value": "Answered by"
+    },
+    {
+      "name": "rm_reply_model_picked",
+      "value": "You picked"
+    },
+    {
+      "name": "rm_reply_model_copy",
+      "value": "Copy model name"
+    },
+    {
+      "name": "rm_reply_model_off_note",
+      "value": "Your provider answered with a different model than the one you picked. This happens when a gateway re-routes a request or falls back to another model."
+    },
+    {
+      "name": "rm_default_row",
+      "value": "Default model"
+    },
+    {
+      "name": "rm_default_row_runs",
+      "value": "Currently {model}"
+    },
+    {
+      "name": "rm_default_row_setting",
+      "value": "Set in Model settings: {model}"
+    },
+    {
+      "name": "rm_effort_default",
+      "value": "Default"
+    },
+    {
+      "name": "rm_effort_not_kept",
+      "value": "{model} has no {effort} thinking effort, so it uses its own default"
+    },
+    {
+      "name": "rm_desc_efforts",
+      "value": "Thinking effort: {from} to {to}"
+    },
+    {
+      "name": "rm_desc_effort",
+      "value": "Thinking effort: {level}"
+    },
+    {
+      "name": "rm_desc_no_efforts",
+      "value": "No thinking effort setting"
+    },
+    {
+      "name": "rm_context",
+      "value": "{value} context"
+    },
+    {
+      "name": "rm_advanced_routing",
+      "value": "Advanced"
+    },
+    {
+      "name": "rm_meter",
+      "value": "Context {tokens}"
+    },
+    {
+      "name": "rm_meter_share",
+      "value": "Context {tokens} · {percent}%"
+    },
+    {
+      "name": "rm_window",
+      "value": "Context window"
+    },
+    {
+      "name": "rm_channel",
+      "value": "Channel"
+    }
+  ]
+}

@@ -95,27 +95,34 @@ func (c *claudeFiles) parse(path string, st os.FileInfo) (claudeProc, bool) {
 // there), or when it was within claudeFileRacy of the listing: a file added in the same tick of the file system's clock
 // would leave the time as it was. nil when dir cannot be read.
 func (c *claudeFiles) jsonNames(dir string) []string {
+	names, _ := c.jsonNamesSettled(dir)
+	return names
+}
+
+// jsonNamesSettled is jsonNames together with whether dir's listing is settled past claudeFileRacy.
+func (c *claudeFiles) jsonNamesSettled(dir string) ([]string, bool) {
 	st, err := os.Stat(dir)
 	if err != nil || !st.IsDir() {
 		c.mu.Lock()
 		delete(c.lists, dir)
 		c.mu.Unlock()
-		return nil
+		parent, perr := os.Stat(filepath.Dir(dir))
+		return nil, perr == nil && parent.IsDir() && time.Since(parent.ModTime()) > claudeFileRacy
 	}
 	c.mu.Lock()
 	l, hit := c.lists[dir]
 	c.mu.Unlock()
 	if hit && l.mod.Equal(st.ModTime()) {
-		return l.names
+		return l.names, true
 	}
 	f, err := os.Open(dir)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	all, err := f.Readdirnames(-1)
 	f.Close()
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	names := make([]string, 0, len(all))
 	for _, name := range all {
@@ -124,17 +131,18 @@ func (c *claudeFiles) jsonNames(dir string) []string {
 		}
 	}
 	slices.Sort(names)
+	settled := time.Since(st.ModTime()) > claudeFileRacy
 	c.mu.Lock()
 	if c.lists == nil {
 		c.lists = map[string]claudeList{}
 	}
-	if time.Since(st.ModTime()) > claudeFileRacy {
+	if settled {
 		c.lists[dir] = claudeList{mod: st.ModTime(), names: names}
 	} else {
 		delete(c.lists, dir)
 	}
 	c.mu.Unlock()
-	return names
+	return names, settled
 }
 
 // keep drops the kept files in dirs that were not listed this pass (their claude removed them on exit, or no process

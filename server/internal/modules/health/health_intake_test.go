@@ -231,6 +231,105 @@ func TestHealthIntakeCalendarDays(t *testing.T) {
 	}
 }
 
+func TestHealthIntakeMidnightDST(t *testing.T) {
+	// Zones whose DST spring-forward happens at 00:00 local time (00:00 does not exist).
+	for _, tc := range []struct {
+		zone          string
+		year          int
+		month         time.Month
+		day           int
+		prevDate      string
+		dstDate       string
+		spanDate      string
+		lateDSTEntry  time.Time
+		dstDayStart   time.Time
+		afterDSTStart time.Time
+	}{
+		{
+			zone:          "America/Havana",
+			year:          2026,
+			month:         time.March,
+			day:           8,
+			prevDate:      "2026-03-07",
+			dstDate:       "2026-03-08",
+			spanDate:      "2026-03-10",
+			dstDayStart:   time.Date(2026, 3, 8, 5, 0, 0, 0, time.UTC),  // 2026-03-08 01:00 -04:00
+			lateDSTEntry:  time.Date(2026, 3, 9, 3, 30, 0, 0, time.UTC), // 2026-03-08 23:30 -04:00
+			afterDSTStart: time.Date(2026, 3, 9, 4, 0, 0, 0, time.UTC),  // 2026-03-09 00:00 -04:00
+		},
+		{
+			zone:          "America/Santiago",
+			year:          2026,
+			month:         time.September,
+			day:           6,
+			prevDate:      "2026-09-05",
+			dstDate:       "2026-09-06",
+			spanDate:      "2026-09-08",
+			dstDayStart:   time.Date(2026, 9, 6, 4, 0, 0, 0, time.UTC),  // 2026-09-06 01:00 -03:00
+			lateDSTEntry:  time.Date(2026, 9, 7, 2, 30, 0, 0, time.UTC), // 2026-09-06 23:30 -03:00
+			afterDSTStart: time.Date(2026, 9, 7, 3, 0, 0, 0, time.UTC),  // 2026-09-07 00:00 -03:00
+		},
+	} {
+		t.Run(tc.zone, func(t *testing.T) {
+			loc, err := time.LoadLocation(tc.zone)
+			if err != nil {
+				t.Skipf("timezone %s unavailable: %v", tc.zone, err)
+			}
+			nowOnDST := time.Date(tc.year, tc.month, tc.day, 12, 0, 0, 0, loc)
+			rows := []assistantwire.HealthIntakeRow{
+				{ID: "prev", Kind: "water", Amount: 100, At: tc.dstDayStart.Add(-time.Nanosecond)},
+				{ID: "dst-start", Kind: "water", Amount: 250, At: tc.dstDayStart},
+				{ID: "dst-late", Kind: "protein", Amount: 40, At: tc.lateDSTEntry},
+				{ID: "next", Kind: "water", Amount: 900, At: tc.afterDSTStart},
+			}
+			v := sumHealthIntake(rows, defaultHealthIntakeSettings(), nowOnDST, loc, 7)
+			if v.Days[5].Date != tc.prevDate || v.Days[6].Date != tc.dstDate {
+				t.Fatalf("on DST day dates = [%s, %s], want [%s, %s] (all: %+v)", v.Days[5].Date, v.Days[6].Date, tc.prevDate, tc.dstDate, v.Days)
+			}
+			if v.Days[5].Water != 100 || v.Days[6].Water != 250 || v.Water.Today != 250 || v.Protein.Today != 40 || len(v.Water.Entries) != 1 || len(v.Protein.Entries) != 1 {
+				t.Fatalf("on DST day totals/entries = %+v", v)
+			}
+
+			// Window spanning the midnight DST day must not duplicate prevDate or drop dstDate.
+			nowAfter := time.Date(tc.year, tc.month, tc.day+2, 12, 0, 0, 0, loc)
+			span := sumHealthIntake(rows, defaultHealthIntakeSettings(), nowAfter, loc, 7)
+			if span.Days[3].Date != tc.prevDate || span.Days[4].Date != tc.dstDate || span.Days[6].Date != tc.spanDate {
+				t.Fatalf("spanning DST day dates = %+v", span.Days)
+			}
+			if span.Days[3].Water != 100 || span.Days[4].Water != 250 || span.Days[4].Protein != 40 || span.Days[5].Water != 900 {
+				t.Fatalf("spanning DST day totals = %+v", span.Days)
+			}
+
+			// Reminder range query on the DST day must include entries logged after 23:00 local time.
+			f, st := newFakeHub(), &intakeTestStore{}
+			s := newServiceOn(t, f, st)
+			c := defaultHealthIntakeSettings()
+			c.Water.Remind = true
+			c.Water.Start = "08:00"
+			c.Water.End = "23:55"
+			c.Water.Stop = true
+			if err := st.PutSetting(context.Background(), healthIntakeKey, c); err != nil {
+				t.Fatal(err)
+			}
+			setSettings(t, s, func(cfg *Settings) { cfg.Timezone = tc.zone })
+			if _, _, err := st.HealthIntakeAdd(context.Background(), assistantwire.HealthIntakeRow{
+				ID: "dst-goal", Kind: "water", Amount: 2000, At: tc.lateDSTEntry,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			s.intakeMu.Lock()
+			attempt, err := s.prepareWaterReminderLocked(context.Background(), tc.lateDSTEntry.Add(10*time.Minute))
+			s.intakeMu.Unlock()
+			if err != nil {
+				t.Fatalf("prepareWaterReminderLocked: %v", err)
+			}
+			if attempt != nil {
+				t.Fatalf("expected no reminder after reaching daily goal at 23:30 on DST day, got %+v", attempt)
+			}
+		})
+	}
+}
+
 func TestHealthIntakeHTTP(t *testing.T) {
 	f, st := newFakeHub(), &intakeTestStore{}
 	s := newServiceOn(t, f, st)

@@ -1,6 +1,10 @@
 package extension
 
-import "strings"
+import (
+	"net/url"
+	"path"
+	"strings"
+)
 
 // OfficialMarket is the market every hub has without adding it (docs/extensions/extensions.md "Official marketplace", #2351): the public
 // repository nwverse/persona-extensions. Its public key is pinned at compile time, never trusted on first use.
@@ -28,7 +32,7 @@ func (o OfficialMarket) Is(spec string) bool {
 		return false
 	}
 	want, err := ParseMarket(o.Spec)
-	if err != nil {
+	if err != nil || want.Kind != "github" {
 		return false
 	}
 	got, err := ParseMarket(spec)
@@ -39,17 +43,42 @@ func (o OfficialMarket) Is(spec string) bool {
 		return strings.EqualFold(got.Owner, want.Owner) && strings.EqualFold(got.Repo, want.Repo)
 	}
 	if got.Kind == "git" {
-		// host/path of any of its forms: https://host/path, ssh://user@host/path, user@host:path.
-		u := strings.ToLower(got.URL)
-		if _, rest, ok := strings.Cut(u, "://"); ok {
-			u = rest
-		} else {
-			u = strings.Replace(u, ":", "/", 1)
+		host, repoPath, ok := gitHostPath(got.URL)
+		if !ok || (host != "github.com" && host != "ssh.github.com") {
+			return false
 		}
-		if _, rest, ok := strings.Cut(u, "@"); ok {
-			u = rest
-		}
-		return strings.TrimSuffix(strings.TrimSuffix(u, "/"), ".git") == strings.ToLower("github.com/"+want.Owner+"/"+want.Repo)
+		clean := strings.Trim(path.Clean("/"+repoPath), "/")
+		return strings.EqualFold(trimGitSuffix(clean), want.Owner+"/"+want.Repo)
 	}
 	return false
+}
+
+func normalizeDNSName(host string) string {
+	return strings.TrimSuffix(strings.ToLower(host), ".")
+}
+
+func gitHostPath(raw string) (host, repoPath string, ok bool) {
+	if strings.Contains(raw, "://") {
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" {
+			return "", "", false
+		}
+		return normalizeDNSName(u.Hostname()), u.Path, true
+	}
+	before, rest, hasColon := strings.Cut(raw, ":")
+	if !hasColon {
+		return "", "", false
+	}
+	_, h, hasAt := strings.Cut(before, "@")
+	if !hasAt || h == "" {
+		return "", "", false
+	}
+	return normalizeDNSName(h), rest, true
+}
+
+func trimGitSuffix(s string) string {
+	if len(s) >= 4 && strings.EqualFold(s[len(s)-4:], ".git") {
+		return s[:len(s)-4]
+	}
+	return s
 }

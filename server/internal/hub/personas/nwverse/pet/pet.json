@@ -4,49 +4,49 @@
   "clips": {
     "needs_you": {
       "file": "pet/needs_you.png",
-      "sha256": "85ca16191fb13d02334b79e508aa9e7d0ecf7c0f6329904ee560f57035c75a8e",
+      "sha256": "d8c35defb2697b0a5c72761b18cf0555ef4bc8417271360751cadf9349a27f88",
       "fps": 10,
       "frames": 48,
       "still": 0
     },
     "working": {
       "file": "pet/working.png",
-      "sha256": "bf9046cab1fc0d0f84549c706a7839cc1382a73affec74393d99328703fe3e96",
+      "sha256": "896f31aca0c3c5b80dc0017fd343cd23934dcc3dd1752860d5820bec5740ecfe",
       "fps": 10,
       "frames": 48,
       "still": 2
     },
     "done": {
       "file": "pet/done.png",
-      "sha256": "9df8517e40f3bfba458eab11947ca7bc263d4a8e946916220164850e059c9199",
+      "sha256": "1062858ce7364e9baeed4835ba509bc98f39525ad8a6a21830c67550d3c9a81e",
       "fps": 12,
       "frames": 48,
       "still": 20
     },
     "idle": {
       "file": "pet/idle.png",
-      "sha256": "3c9195da798432711989d3429b5b953b9266f8a8b6c84afe855c1296f41771c7",
+      "sha256": "2e91425e85bb7dbda288cb9f802f788ff5769dd8f3e56528c09a1dd52e995907",
       "fps": 10,
       "frames": 60,
       "still": 0
     },
     "sleep": {
       "file": "pet/sleep.png",
-      "sha256": "f8714057acd19a976872279cad1b7f7753fe02297df356b01130c83d21cd2d30",
+      "sha256": "6106473d8766e91f7fb9a8407bdf650d692f2e57b228bd027e8ee617d428c5e3",
       "fps": 10,
       "frames": 60,
       "still": 15
     },
     "offline": {
       "file": "pet/offline.png",
-      "sha256": "d591df25d59ecd9d535f8785605ca686855fe89327e59670ec42eef05771c68e",
+      "sha256": "7fbee3c04966e3e26973993bd1d70bcbbf46ffc52aec4be0d2ca061394e084c2",
       "fps": 10,
       "frames": 51,
       "still": 10
     },
     "tap": {
       "file": "pet/tap.png",
-      "sha256": "66472ab2da1598001a07ba31bbfc91b84118b2cf15d57db024f0529cb708ecaf",
+      "sha256": "836ff2034ae5e606415c7f3ba0350ec6061dbcd830d6918a7ce589a607c75b15",
       "fps": 10,
       "frames": 14,
       "still": 0
@@ -55,27 +55,27 @@
   "faces": {
     "needs_you": {
       "file": "pet/face-needs_you.png",
-      "sha256": "bce3c385bd4c3ad760df9addc4267616406d34df092da918429cbfdc57478d87"
+      "sha256": "643e40bf17507f6cc999840e9ca3d7e41436f0a82946b8831b753d54061ed179"
     },
     "working": {
       "file": "pet/face-working.png",
-      "sha256": "b2b242ad366b42f75830929a1c54e152f2bbdf0cc4a34d8f3cbf4747ed1c63dc"
+      "sha256": "315870ff0550279afbb80514993b17c9465bacbd8bc12169ea62e57e9613e9b6"
     },
     "done": {
       "file": "pet/face-done.png",
-      "sha256": "16d6ac9c44a93b5ef826f0755dab1dc1c5f0afda275518795c85856d028ff030"
+      "sha256": "24d40fb9a92d60414a91f25f4a763dbfb9ba7c836953b22ea2666ee5f92e2a2c"
     },
     "idle": {
       "file": "pet/face-idle.png",
-      "sha256": "031caf05f9df7bcd504f4d6377c6c528136d9e6f86cce11d34f6f244c4255ca3"
+      "sha256": "a14827c01bf9bf8e1bd76273bf4361c450b87bf9fa9574471b3d5556fb895df8"
     },
     "sleep": {
       "file": "pet/face-sleep.png",
-      "sha256": "4c33d8119ad4c7ef5799a0ac8f5dcf2ce6d3b12aa2acc55bad6d990301333a68"
+      "sha256": "771348e3a6573d61d9609fdc19f3047d019d4f2f6553094bf5e1a73fe2a768f3"
     },
     "offline": {
       "file": "pet/face-offline.png",
-      "sha256": "15b790b97786937a727e7463df20a77956e459ea40f247391ab85f449917d2bd"
+      "sha256": "6f9b23a4e3628c4e32cf28cf42e4d75aef430012d19d87a58c8c108e12fcb7d7"
     }
   }
 }

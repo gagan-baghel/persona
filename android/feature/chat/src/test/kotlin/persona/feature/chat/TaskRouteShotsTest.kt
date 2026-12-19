@@ -214,7 +214,7 @@ class TaskRouteShotsTest {
         }
 
         routeHandler = { conversation, _, _ ->
-            FeedItem("routed", conversation, "2026-11-12T09:41:00Z", "routed", "example:1", JsonObject(emptyMap()))
+            FeedItem("routed", conversation, "2026-11-12T09:41:00Z", "routed", "example:1", body = JsonObject(emptyMap()))
         }
         rule.onNodeWithContentDescription("Send").performClick()
         rule.waitUntil(10_000) { routed.size == 2 && composer.value.text.isEmpty() }

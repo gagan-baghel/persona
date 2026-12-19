@@ -6,19 +6,27 @@ import persona.core.contracts.Session
 import persona.core.contracts.api.SpaceOrderRef
 import java.util.Locale
 
-/** Space detail always includes pinned members and preserves the terminal's tab order, and each tab's pane order. */
-data class AgentSpace(val id: String, val name: String, val members: List<AgentSession>) {
+/**
+ * Space detail always includes pinned members and preserves the terminal's tab and pane order.
+ * [looseFolder] is the path of a standalone directory group in By Project.
+ */
+data class AgentSpace(val id: String, val name: String, val members: List<AgentSession>, val looseFolder: String? = null) {
     val machineId: String get() = members.first().session.machineId
+    /** True when any session in this space carries `space_role == "home"` (the computer's My terminals home space). */
+    val isHomeSpace: Boolean
+        get() = members.any { persona.core.contracts.api.PaneSpaceRole.of(it.session.spaceRole) == persona.core.contracts.api.PaneSpaceRole.Home }
     /** The group id the hub's `space_order` names this space by (#19150): `space_id` else `workspace_id`, or `""` for no space. */
     val orderId: String get() = members.firstNotNullOfOrNull { it.session.projectGroupId() }.orEmpty()
+    /** A session that can identify the terminal space, even when a loose row sorts first. */
+    val terminalSession: Session? get() = members.firstOrNull { it.session.terminalSpaceId() != null }?.session
     val preferenceKey: String get() = "$machineId/$name"
     val cwd: String get() = members.first().session.cwd
     val projectFolder: String? get() {
-        if (members.first().session.projectGroupId() == null) return null
-        return members.mapNotNull { row ->
+        looseFolder?.let { return it }
+        if (orderId.isEmpty()) return null
+        return mostCommonFolder(members.mapNotNull { row ->
             row.session.workspaceCwd?.takeIf(String::isNotBlank) ?: row.session.cwd.takeIf(String::isNotBlank)
-        }.groupingBy { it }.eachCount().entries
-            .minWithOrNull(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })?.key
+        })
     }
     val priority: Int get() = members.minOf { it.state.priority }
     val updatedAt get() = members.mapNotNull { it.updatedAt }.maxOrNull()
@@ -33,19 +41,54 @@ data class AgentSpace(val id: String, val name: String, val members: List<AgentS
     }
 }
 
-private fun Session.projectGroupId(): String? = spaceId?.takeIf(String::isNotEmpty) ?: workspaceId?.takeIf(String::isNotEmpty)
+private fun Session.terminalSpaceId(): String? = spaceId?.takeIf { it.isNotEmpty() && it != "-" }
 
-fun agentSpaces(sessions: List<AgentSession>, byProject: Boolean = false): List<AgentSpace> = sessions
-    .filter { it.isLive && !it.session.assistant }
-    .groupBy { row ->
-        val session = row.session
-        val group = if (byProject) session.projectGroupId() else session.spaceId
-        "${session.machineId}/${group ?: "-"}"
+/** The hub's project key, when this session belongs to a space or workspace. */
+fun Session.projectGroupId(): String? = terminalSpaceId() ?: workspaceId?.takeIf(String::isNotEmpty)
+
+private fun mostCommonFolder(paths: List<String>): String? = paths.groupingBy { it }.eachCount().entries
+    .minWithOrNull(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })?.key
+
+/** Match the shared core's `space_groups`: determine owners from named groups before adding loose rows. */
+private fun projectMembers(rows: List<AgentSession>): Map<String, List<AgentSession>> {
+    val groups = mutableMapOf<String, MutableList<AgentSession>>()
+    val loose = mutableListOf<AgentSession>()
+    for (row in rows) {
+        val group = row.session.projectGroupId()
+        if (group == null) loose += row
+        else groups.getOrPut("${row.session.machineId}/$group") { mutableListOf() }.add(row)
     }
-    .map { (id, members) -> AgentSpace(id, members.first().session.let { it.spaceName ?: it.folderName },
-        // the tabs in order, a tab's agents by their place in it (#2320: the initiator first)
-        members.sortedWith(compareBy<AgentSession> { it.session.slotIndex ?: 0 }.thenBy { it.session.slotId.orEmpty() }.thenBy(PaneOrder) { it.session })) }
-    .sortedWith(compareBy<AgentSpace> { it.priority }.thenByDescending { it.updatedAt }.thenBy { it.id })
+    if (loose.isEmpty()) return groups
+
+    val owners = mutableMapOf<Pair<String, String>, String?>()
+    for ((id, members) in groups) {
+        // Match on raw cwd, even when workspaceCwd supplies the New Agent directory.
+        val cwd = mostCommonFolder(members.mapNotNull { it.session.cwd.takeIf(String::isNotEmpty) }) ?: continue
+        val key = members.first().session.machineId to cwd
+        owners[key] = if (key in owners) null else id
+    }
+    for (row in loose) {
+        val machine = row.session.machineId
+        val cwd = row.session.cwd
+        val id = if (cwd.isEmpty()) "$machine/-" else owners[machine to cwd] ?: "$machine/-/$cwd"
+        groups.getOrPut(id) { mutableListOf() }.add(row)
+    }
+    return groups
+}
+
+fun agentSpaces(sessions: List<AgentSession>, byProject: Boolean = false): List<AgentSpace> {
+    val rows = sessions.filter { it.isLive && !it.session.assistant }
+    val groups = if (byProject) projectMembers(rows) else rows.groupBy { "${it.session.machineId}/${it.session.spaceId ?: "-"}" }
+    return groups.map { (id, members) ->
+        val first = members.first().session
+        val name = first.spaceName ?: first.folderName
+        val looseFolder = first.cwd.takeIf { byProject && it.isNotEmpty() && first.projectGroupId() == null }
+        // The tabs in order, a tab's agents by their place in it (#2320: the initiator first).
+        val sorted = members.sortedWith(compareBy<AgentSession> { it.session.slotIndex ?: 0 }
+            .thenBy { it.session.slotId.orEmpty() }.thenBy(PaneOrder) { it.session })
+        AgentSpace(id, name, sorted, looseFolder)
+    }.sortedWith(compareBy<AgentSpace> { it.priority }.thenByDescending { it.updatedAt }.thenBy { it.id })
+}
 
 /** Stable structural order for spaces (`sort: "structural"`): named spaces by host `space_index`, then name and id. */
 internal val StructuralSpaceOrder: Comparator<AgentSpace> = compareBy<AgentSpace>(
@@ -61,7 +104,7 @@ internal val StructuralSpaceOrder: Comparator<AgentSpace> = compareBy<AgentSpace
  * spaces in the app's order. Across multiple hubs each hub keeps its own order while the app's order
  * chooses between their next spaces; a hub with no entries keeps the app's order.
  */
-fun orderSpacesByHub(spaces: List<AgentSpace>, spaceOrder: List<SpaceOrderRef>?): List<AgentSpace> {
+fun orderSpacesByHub(spaces: List<AgentSpace>, spaceOrder: List<SpaceOrderRef>?, byProject: Boolean = false): List<AgentSpace> {
     if (spaceOrder.isNullOrEmpty() || spaces.size <= 1) return spaces
     val placesByHub = mutableMapOf<String?, MutableMap<Pair<String, String>, Int>>()
     for (ref in spaceOrder) {
@@ -75,7 +118,8 @@ fun orderSpacesByHub(spaces: List<AgentSpace>, spaceOrder: List<SpaceOrderRef>?)
         val hub = GroupKeys.namespaceOf(space.machineId)
         if (hub !in queues) hubs += hub
         val place = placesByHub[hub]?.let { places ->
-            space.members.mapNotNull { places[space.machineId to it.session.projectGroupId().orEmpty()] }.minOrNull()
+            if (byProject) places[space.machineId to space.orderId]
+            else space.members.mapNotNull { places[space.machineId to it.session.projectGroupId().orEmpty()] }.minOrNull()
                 ?: places[space.machineId to space.orderId]
         } ?: Int.MAX_VALUE
         queues.getOrPut(hub) { mutableListOf() }.add(index to place)

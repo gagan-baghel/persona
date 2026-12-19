@@ -16,7 +16,9 @@ var inboxReadOnlyTools = map[string]bool{
 	"kb_search": true, "kb_list": true, "kb_get": true, "kb_update": true, "kb_history_status": true,
 	"machines_list": true, "agents_list": true, "agent_read": true,
 	"conversations_list": true, "conversation_read": true, "view_get": true, "task_scope": true,
-	"repositories_list": true, "repository_get": true, "todo_repositories_get": true, "todo_list": true, "todo_get": true,
+	"repositories_list": true, "repository_get": true, "review_shares_list": true, "review_comments_get": true, "todo_repositories_get": true,
+	// The canonical task lookups and their legacy aliases only read; the Inbox draft prompt points at task_list.
+	"task_list": true, "task_get": true, "todo_list": true, "todo_get": true, "personal_todo_list": true,
 	"list_followups": true, "list_places": true, "model_profiles_list": true, "model_profile_get": true,
 }
 
@@ -31,6 +33,27 @@ var inboxReadOnlyPhoneTools = map[string]bool{
 	"phone_photos_recent": true, "phone_photo_get": true, "phone_device_info": true, "phone_clipboard_get": true,
 	"phone_alarms_list": true, "phone_shortcuts_list": true, "phone_music_snapshot": true, "phone_home_list": true,
 	"phone_notifications_list": true, "phone_write_queue_list": true,
+}
+
+// inboxHasAgentSession reports whether session is an Inbox handling agent session.
+// An unreadable Inbox store returns an error so callers fail closed.
+func (s *Service) inboxHasAgentSession(ctx context.Context, session string) (bool, error) {
+	session = strings.TrimSpace(session)
+	if session == "" {
+		return false, nil
+	}
+	if err := s.inboxReady(ctx); err != nil {
+		return false, err
+	}
+	b := &s.inbox
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, it := range b.items {
+		if it != nil && it.Agent != nil && it.Agent.SessionID == session {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // isInboxModelCall uses the node's attested origin first, covering the window before assistant.send returns and the
@@ -78,9 +101,10 @@ func (s *Service) managerOriginDecision(ctx context.Context, machine, session, s
 	}
 	origin, originMachine := o.Origin, o.MachineID
 	b.mu.Unlock()
-	if origin == OriginInbox {
+	if origin == OriginInbox || origin == OriginAside {
+		// Keep the side's source identity across node reloads; Inbox policy remains independently enforced.
 		if originMachine == "" || s.sameMachine(machine, originMachine) {
-			return OriginInbox, true
+			return origin, true
 		}
 		return "", false
 	}
@@ -133,9 +157,14 @@ func (s *Service) inboxModelRefusal(ctx context.Context, machine, session, origi
 		}
 		if agentCfg.ReadProfile == "source_only" {
 			if name == "lark_search" || name == "larkcli_search" || s.ext != nil && s.ext.ConnectorTool(name) && strings.HasSuffix(name, "_search") {
-				// An explicit read-only marker cannot prove that global search results omitted excluded bodies. Keep search
-				// unavailable in this profile even if a configuration accidentally allowlists it.
-				return proto.TextResult("This Inbox read profile does not allow global search; read a named source chat instead.", true), true
+				// Global search becomes allowlistable only for a selected source with an active visibility boundary, where
+				// the provider declaration and the manager's post-result filter apply. Preserve the legacy refusal otherwise.
+				source, kind, _, known := s.inboxVisibility().Tool(name)
+				visibility := fullCfg.Visibility
+				if !known || kind != "search" || visibility == nil || !visibility.DirectChats && len(visibility.Chats) == 0 ||
+					!visibility.AppliesTo(source) {
+					return proto.TextResult("This Inbox read profile does not allow global search; read a named source chat instead.", true), true
+				}
 			}
 			for _, allowed := range agentCfg.ConnectorTools {
 				if name != allowed {

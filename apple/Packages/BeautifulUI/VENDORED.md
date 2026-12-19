@@ -24,3 +24,4 @@ git -C <BeautifulUI 仓库> archive --format=tar <提交> BeautifulUI | tar -x -
   tool's long "Server · Tool" label ends in "…" instead of pushing the row past the screen's edge.
 - `ToolChipGroup.Chip.truncatesTail` (#2986): a chip whose detail is words ("GitHub · Create issue CSV export times out…")
   gives way at its end; without it, the middle truncation cut into the verb. Defaults to `false`, the old middle truncation.
+- `PromptBar` validates its selection against the current draft before SwiftUI reads it (#26842). Persona shares the same helper.

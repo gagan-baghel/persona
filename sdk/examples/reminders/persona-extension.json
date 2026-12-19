@@ -1,0 +1,44 @@
+{
+  "manifest_version": 1,
+  "id": "reminders",
+  "name": "Reminders sample",
+  "version": "0.1.0",
+  "description": "A sample extension for #13402: an hourly stretch reminder job that sends a switchable alert in the stretch category (P2), and a durable weekday check job that records each run.",
+  "engines": {"extension_protocol": 1, "plugin_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/reminders-linux-amd64",
+      "linux-arm64": "bin/reminders-linux-arm64",
+      "darwin-amd64": "bin/reminders-darwin-amd64",
+      "darwin-arm64": "bin/reminders-darwin-arm64"
+    }
+  },
+  "activation_events": ["on_call"],
+  "permissions": {"hub": ["notify"]},
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "slow_seconds": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 25,
+        "default": 0,
+        "title": "Seconds each run waits (for tests)"
+      },
+      "always_send": {
+        "type": "boolean",
+        "default": false,
+        "title": "Send even when the alert is switched off (for tests)"
+      }
+    }
+  },
+  "contributes": {
+    "schedules": [
+      {"id": "stretch", "title": "Stretch reminder", "every_minutes": 60},
+      {"id": "check", "title": "Weekday check", "cron": "0 9 * * 1-5", "durable": true}
+    ],
+    "notification_categories": [
+      {"id": "stretch", "title": "Stretch reminders", "priority": "P2"}
+    ]
+  }
+}

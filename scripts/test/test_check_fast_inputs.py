@@ -31,6 +31,9 @@ except ImportError:  # Windows
 # test_check_fast.py.
 from test_check_fast import GUARD_SUITES, PASSING, copy_check_fast
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -43,9 +46,10 @@ FAKE_GOFMT = ('#!/bin/sh\nprintf "%s|%s\\n" "${PERSONA_HEAVY_SLOT_HELD:-}" "$*" 
               '[ "$1" = -l ] && shift\nfor f in "$@"; do grep -l "' + UNFORMATTED + '" "$f"; done\nexit 0\n')
 # The package lists of check-fast's two repo-wide guard calls: whole packages, and the named guard and contract tests
 # (-run) of packages whose other tests are slow or need Postgres (#12842).
-GUARD_PACKAGES = "./internal/lazyre ./internal/archguard ./internal/tzguard ./plugins ./internal/i18n ./internal/prompts"
-GUARD_RUN_PACKAGES = ("./internal/hub ./internal/assistant ./internal/update ./cmd/persona-hub ./cmd/persona-manager "
-                      "./cmd/persona-node")
+GUARD_PACKAGES = ("./internal/lazyre ./internal/archguard ./internal/tzguard ./plugins ./internal/i18n ./internal/prompts "
+                  "./internal/hub/storeguard")
+GUARD_RUN_PACKAGES = ("./internal/hub ./internal/assistant ./internal/assistant/models ./internal/update "
+                      "./cmd/persona-hub ./cmd/persona-manager ./cmd/persona-node ./internal/upgrade ./internal/hubcli")
 
 
 @unittest.skipUnless(shutil.which("timeout") or shutil.which("gtimeout"), "check-fast.sh needs GNU timeout")
@@ -96,8 +100,10 @@ class CheckFastServerInputsTests(unittest.TestCase):
         (bin_dir / "npm").chmod(0o755)
         self.go_log = bin_dir / "calls.log"
         self.gofmt_log = bin_dir / "gofmt.log"
-        # The fake go records GOOS only as check-fast's Windows vet sets it.
-        self.env = {**{key: value for key, value in os.environ.items() if key not in ("GOOS", "GOARCH")},
+        # The fake go records GOOS only as check-fast's Windows vet sets it; the test binaries' DWARF switch (#26136)
+        # stays at its default.
+        self.env = {**{key: value for key, value in os.environ.items()
+                       if key not in ("GOOS", "GOARCH", "PERSONA_GO_TEST_DWARF")},
                     "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_GO_LOG": str(self.go_log),
                     "FAKE_GOFMT_LOG": str(self.gofmt_log)}
 
@@ -109,9 +115,9 @@ class CheckFastServerInputsTests(unittest.TestCase):
     def git(self, *args):
         subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True)
 
-    def check_fast(self, code=0):
-        run = subprocess.run(["bash", "scripts/test/check-fast.sh", "--base", "base"], cwd=self.repo, env=self.env,
-                             capture_output=True, text=True, timeout=300)
+    def check_fast(self, code=0, env=None, args=()):
+        run = subprocess.run([host_bash.bash(), "scripts/test/check-fast.sh", "--base", "base", *args], cwd=self.repo,
+                             env={**self.env, **(env or {})}, capture_output=True, text=True, timeout=300)
         out = run.stdout + run.stderr
         self.assertEqual(code, run.returncode, out)
         calls = self.go_log.read_text().splitlines() if self.go_log.exists() else []
@@ -213,7 +219,7 @@ class CheckFastServerInputsTests(unittest.TestCase):
         self.git("checkout", "-q", "--", "apple")
         self.write("android/core/contracts/src/Calls.kt", "class Calls(val id: Int)\n")
         # A plan only: the android checks it also queues need the real checkers.
-        run = subprocess.run(["bash", "scripts/test/check-fast.sh", "--dry-run", "--base", "base"], cwd=self.repo,
+        run = subprocess.run([host_bash.bash(), "scripts/test/check-fast.sh", "--dry-run", "--base", "base"], cwd=self.repo,
                              env=self.env, capture_output=True, text=True, timeout=300)
         self.assertEqual(0, run.returncode, run.stdout + run.stderr)
         self.assertIn("queued: server go test ./internal/contract/...", run.stdout)
@@ -221,7 +227,7 @@ class CheckFastServerInputsTests(unittest.TestCase):
 
     def plan(self, listed, env=None):
         """check-fast's plan for the listed paths: (exit code, output)."""
-        run = subprocess.run(["bash", "scripts/test/check-fast.sh", "--dry-run", "--changed-from", "-"], cwd=self.repo,
+        run = subprocess.run([host_bash.bash(), "scripts/test/check-fast.sh", "--dry-run", "--changed-from", "-"], cwd=self.repo,
                              env=env or self.env, input="".join(p + "\n" for p in listed), capture_output=True,
                              text=True, timeout=300)
         return run.returncode, run.stdout + run.stderr
@@ -432,7 +438,7 @@ class CheckFastServerInputsTests(unittest.TestCase):
     def test_all_vets_and_formats_the_whole_trees_as_ci_does(self):
         # --all vets the whole module on both platforms and runs gofmt over server/ and sdk/go/, as scripts/ci/server.sh
         # does. Other checks of --all have nothing to run on in this tree; only these calls matter here.
-        subprocess.run(["bash", "scripts/test/check-fast.sh", "--all"], cwd=self.repo, env=self.env,
+        subprocess.run([host_bash.bash(), "scripts/test/check-fast.sh", "--all"], cwd=self.repo, env=self.env,
                        capture_output=True, text=True, timeout=300)
         self.assertEqual(["server|vet -ldflags= ./...", "server|GOOS=windows vet -ldflags= ./..."], self.vet_calls())
         calls = self.gofmt_calls()
@@ -500,9 +506,191 @@ class CheckFastServerInputsTests(unittest.TestCase):
                     for call in self.go_log.read_text().splitlines() if call.startswith("server|test -count=1 ")}
         self.assertEqual({"290s"}, timeouts)  # inside CHECK_FAST_TIMEOUT_GO_TEST's 300 s, as before
 
-    def test_go_runs_with_trimpath_and_the_callers_flags(self):
-        # Worktrees share compiled packages only under -trimpath (#10614): check-fast adds it with
-        # scripts/test/go_trimpath.sh, which keeps a user-set GOFLAGS.
+    # The assistant component rule (#22548): a change whose server/ and sdk/go/ paths are all in component packages
+    # under server/internal/assistant/ runs those packages' subtrees and the assistant packages whose tests link them,
+    # then builds the root package instead of running its tests; anything in the root package, or another server/ or
+    # sdk/go/ path, keeps the whole subtree.
+    ASSISTANT_BASE = {
+        "server/internal/assistant/assistant.go":
+            'package assistant\n\nimport (\n\t"example.com/server/internal/assistant/launch"\n'
+            '\t"example.com/server/internal/assistant/kernel"\n)\n',
+        "server/internal/assistant/prompts/answer.md": "answer\n",  # embedded by the root package: no .go file here
+        "server/internal/assistant/launch/launch.go": "package launch\n",
+        "server/internal/assistant/launch/launchadapt/adapt.go":
+            'package launchadapt\n\nimport "example.com/server/internal/assistant/launch"\n',
+        # A non-test importer, and one that imports it in turn.
+        "server/internal/assistant/todo/todo.go":
+            'package todo\n\nimport (\n\tl "example.com/server/internal/assistant/launch"\n)\n',
+        "server/internal/assistant/board/board.go":
+            'package board\n\nimport "example.com/server/internal/assistant/todo"\n',
+        # A test-only importer: its tests run, but what imports it is not reached through it.
+        "server/internal/assistant/kbsent/kbsent_test.go":
+            'package kbsent\n\nimport "example.com/server/internal/assistant/launch"\n',
+        "server/internal/assistant/kbsent/kbsent.go": "package kbsent\n",
+        "server/internal/assistant/digest/digest.go":
+            'package digest\n\nimport "example.com/server/internal/assistant/kbsent"\n',
+        # Not importers: a comment, a file go leaves out, and a package outside internal/assistant.
+        "server/internal/assistant/saved/saved.go":
+            'package saved\n\n// Like "example.com/server/internal/assistant/launch".\n',
+        "server/internal/assistant/testdata/planted/planted.go":
+            'package planted\n\nimport "example.com/server/internal/assistant/launch"\n',
+        "server/internal/hub/hub.go": 'package hub\n\nimport "example.com/server/internal/assistant/launch"\n',
+        # Importers through a package outside internal/assistant: kblark's tests and kbmods link kernel through
+        # modules/all, and kbuser through kbmods. kbroot's tests reach kernel only through the root package.
+        "server/internal/assistant/kernel/kernel.go": "package kernel\n",
+        "server/internal/modules/all/all.go": 'package all\n\nimport "example.com/server/internal/assistant/kernel"\n',
+        "server/internal/assistant/kblark/link_test.go":
+            'package kblark\n\nimport "example.com/server/internal/modules/all"\n',
+        "server/internal/assistant/kbmods/mods.go":
+            'package kbmods\n\nimport "example.com/server/internal/modules/all"\n',
+        "server/internal/assistant/kbuser/user.go":
+            'package kbuser\n\nimport "example.com/server/internal/assistant/kbmods"\n',
+        "server/internal/viaroot/viaroot.go": 'package viaroot\n\nimport "example.com/server/internal/assistant"\n',
+        "server/internal/assistant/kbroot/root_test.go":
+            'package kbroot\n\nimport "example.com/server/internal/viaroot"\n',
+        # A root package test that reads a fixture.
+        "server/internal/assistant/answer_test.go": 'package assistant\n\nconst cases = "spec/fixtures/answer"\n',
+        "spec/fixtures/answer/a.json": "{}\n",
+    }
+    ASSISTANT_INFO_COMPONENTS = ("INFO  assistant: every changed server/ and sdk/go/ path is in a component package "
+                                 "under internal/assistant")
+
+    def assistant_repo(self):
+        for path, text in self.ASSISTANT_BASE.items():
+            self.write(path, text)
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "assistant")
+        self.git("tag", "-f", "base")
+
+    def assistant_packages(self, packages):
+        return [package for package in packages if package.startswith("./internal/assistant")]
+
+    def guard_run_call(self):
+        return [call for call in self.go_calls() if call.startswith("server|test -count=1 -run ^(")]
+
+    def test_a_component_change_runs_it_and_its_assistant_importers_and_builds_the_root(self):
+        self.assistant_repo()
+        for changed in ("server/internal/assistant/launch/launch.go",
+                        "server/internal/assistant/launch/testdata/case.json"):  # testdata is its package's
+            with self.subTest(changed=changed):
+                self.git("checkout", "-q", "--", ".")
+                self.git("clean", "-fdq", "--", "server")
+                self.go_log.unlink(missing_ok=True)
+                self.write(changed, "package launch\n\n// changed\n")
+                out, packages = self.check_fast()
+                self.assertEqual(["./internal/assistant/board/...", "./internal/assistant/kbsent/...",
+                                  "./internal/assistant/launch/...", "./internal/assistant/todo/..."],
+                                 self.assistant_packages(packages), out)
+                self.assertIn("PASS     server go build ./internal/assistant", out)
+                self.assertIn("server|build ./internal/assistant", self.go_calls())
+                # The root package's guard tests are root package tests: the guard job leaves the package out (and
+                # keeps the component packages that have guard tests, internal/assistant/models).
+                self.assertEqual(1, len(self.guard_run_call()), out)
+                self.assertTrue(self.guard_run_call()[0].endswith(
+                    " ./internal/hub ./internal/assistant/models ./internal/update ./cmd/persona-hub"
+                    " ./cmd/persona-manager ./cmd/persona-node ./internal/upgrade ./internal/hubcli"), out)
+                self.assertIn(self.ASSISTANT_INFO_COMPONENTS + " (internal/assistant/launch)", out)
+                self.assertIn("left to the PR gate (scripts/ci/affected.sh) and CI on main", out)
+
+    def test_a_failing_root_build_fails_a_component_change(self):
+        self.assistant_repo()
+        (self.go_log.parent / "go").write_text(
+            FAKE_GO + 'case "$*" in "build ./internal/assistant") echo "assistant.go:3:8: undefined: launch.X"; exit 1 ;; esac\n')
+        self.write("server/internal/assistant/launch/launch.go", "package launch\n\n// changed\n")
+        out, _ = self.check_fast(code=1)
+        self.assertIn("FAIL     server go build ./internal/assistant", out)
+        self.assertIn("undefined: launch.X", out)
+
+    def test_a_root_package_change_runs_the_whole_assistant_subtree(self):
+        self.assistant_repo()
+        for changed in ("server/internal/assistant/assistant.go", "server/internal/assistant/testdata/case.json",
+                        "server/internal/assistant/prompts/answer.md"):  # a directory without Go files is the root's
+            with self.subTest(changed=changed):
+                self.git("checkout", "-q", "--", ".")
+                self.git("clean", "-fdq", "--", "server")
+                self.go_log.unlink(missing_ok=True)
+                self.write("server/internal/assistant/launch/launch.go", "package launch\n\n// changed\n")
+                self.write(changed, "package assistant\n\n// changed\n")
+                out, packages = self.check_fast()
+                self.assertEqual(["./internal/assistant/..."], self.assistant_packages(packages), out)
+                self.assertNotIn("server|build ./internal/assistant", self.go_calls())
+                self.assertTrue(self.guard_run_call()[0].endswith(" " + GUARD_RUN_PACKAGES), out)
+                self.assertIn("INFO  assistant: %s is in the root package, so go test ./internal/assistant/... runs whole"
+                              % changed, out)
+
+    def test_a_root_test_reading_a_changed_input_runs_the_whole_assistant_subtree(self):
+        self.assistant_repo()
+        self.write("server/internal/assistant/launch/launch.go", "package launch\n\n// changed\n")
+        self.write("spec/fixtures/answer/a.json", '{"changed": true}\n')
+        out, packages = self.check_fast()
+        self.assertEqual(["./internal/assistant/..."], self.assistant_packages(packages), out)
+        self.assertIn("INFO  assistant: a test of the root package reads a changed file", out)
+
+    def test_the_root_tests_run_on_request(self):
+        self.assistant_repo()
+        self.write("server/internal/assistant/launch/launch.go", "package launch\n\n// changed\n")
+        for env, args in (({"CHECK_FAST_ASSISTANT_ROOT_TESTS": "1"}, ()), ({}, ("--assistant-root-tests",))):
+            with self.subTest(env=env, args=args):
+                self.go_log.unlink(missing_ok=True)
+                out, packages = self.check_fast(env=env, args=args)
+                self.assertEqual(["./internal/assistant/..."], self.assistant_packages(packages), out)
+                self.assertNotIn("server|build ./internal/assistant", self.go_calls())
+                self.assertTrue(self.guard_run_call()[0].endswith(" " + GUARD_RUN_PACKAGES), out)
+                self.assertIn("INFO  assistant: the root package's tests run, on request", out)
+
+    def test_a_component_linked_through_a_package_outside_assistant_runs_its_importers(self):
+        self.assistant_repo()
+        self.write("server/internal/assistant/kernel/kernel.go", "package kernel\n\n// changed\n")
+        out, packages = self.check_fast()
+        # Not kbroot: its tests reach kernel only through the root package.
+        self.assertEqual(["./internal/assistant/kblark/...", "./internal/assistant/kbmods/...",
+                          "./internal/assistant/kbuser/...", "./internal/assistant/kernel/..."],
+                         self.assistant_packages(packages), out)
+        self.assertNotIn("./internal/modules/all/...", packages, out)  # outside internal/assistant: the PR gate's
+        self.assertIn("server|build ./internal/assistant", self.go_calls())
+
+    def test_a_gone_component_is_not_tested_but_its_importers_are(self):
+        self.assistant_repo()
+        self.git("rm", "-rq", "server/internal/assistant/kbsent")  # the root package does not import it
+        self.write("server/internal/assistant/digest/digest.go", "package digest\n")
+        out, packages = self.check_fast()
+        self.assertEqual(["./internal/assistant/digest/..."], self.assistant_packages(packages), out)
+        self.assertIn("server|build ./internal/assistant", self.go_calls())
+        self.assertIn("INFO  assistant: not tested, the directory is gone: ./internal/assistant/kbsent/...", out)
+
+    def test_a_component_and_another_server_path_run_the_whole_assistant_subtree(self):
+        self.assistant_repo()
+        for other in ("server/internal/foo/x.go", "server/go.mod", "sdk/go/x.go"):
+            with self.subTest(other=other):
+                self.git("checkout", "-q", "--", ".")
+                self.git("clean", "-fdq", "--", "server", "sdk")
+                self.go_log.unlink(missing_ok=True)
+                self.write("server/internal/assistant/kbsent/kbsent.go", "package kbsent\n\n// changed\n")
+                self.write(other, "package foo\n" if other.endswith(".go") else "module example.com/server\n\n// x\n")
+                out, packages = self.check_fast()
+                self.assertEqual(["./internal/assistant/..."], self.assistant_packages(packages), out)
+                self.assertNotIn("server|build ./internal/assistant", self.go_calls())
+                # The root package's guard and contract tests check the other change: they stay.
+                self.assertTrue(self.guard_run_call()[0].endswith(" " + GUARD_RUN_PACKAGES), out)
+                self.assertIn("INFO  assistant: %s changes too, outside internal/assistant" % other, out)
+                if other == "server/internal/foo/x.go":
+                    self.assertIn("./internal/foo/...", packages, out)  # its own row applies too
+
+    def test_a_component_and_a_path_outside_server_keep_the_component_rule(self):
+        self.assistant_repo()
+        self.write("server/internal/assistant/kbsent/kbsent.go", "package kbsent\n\n// changed\n")
+        self.write("docs/other.md", "other, changed\n")
+        out, packages = self.check_fast()
+        # digest imports kbsent outside a test: it runs too.
+        self.assertEqual(["./internal/assistant/digest/...", "./internal/assistant/kbsent/..."],
+                         self.assistant_packages(packages), out)
+        self.assertIn("server|build ./internal/assistant", self.go_calls())
+        self.assertIn(self.ASSISTANT_INFO_COMPONENTS + " (internal/assistant/kbsent)", out)
+
+    def go_flags_of_each_call(self):
+        """Run check-fast with the real GOFLAGS helper on a change to one server package, a top-level server/ file and
+        sdk/go; return its go test calls in server/ and its other go calls (vet, build, sdk/go's go test), each as
+        [cwd, GOFLAGS, args]."""
         shutil.copy(ROOT / "scripts/test/go_trimpath.sh", self.repo / "scripts/test/go_trimpath.sh")
         self.git("add", "-A")
         self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "helper")
@@ -513,14 +701,41 @@ class CheckFastServerInputsTests(unittest.TestCase):
             'printf "%s|%s|%s\\n" "${PWD##*/}" "$GOFLAGS" "$*" >> "$FAKE_GO_LOG"\n')
         self.env["GOFLAGS"] = "-mod=readonly"
         self.write("server/internal/foo/x.go", "package foo\n")
+        self.write("server/notes.txt", "notes\n")  # no package group covers it: go build ./...
+        self.write("sdk/go/x.go", "package sdk\n")  # sdk/go's own go test
         self.check_fast()
         calls = [line.split("|", 2) for line in self.go_log.read_text().splitlines()]
         tests = [call for call in calls if call[0] == "server" and call[2].startswith("test ")]
         self.assertEqual(3, len(tests), calls)  # the package and the two guard calls
         vets = [call for call in calls if call[0] == "server" and call[2].startswith("vet ")]
         self.assertEqual(2, len(vets), calls)  # the module and the changed group for Windows
-        for _, goflags, _ in tests + vets:
-            self.assertEqual("-mod=readonly -trimpath", goflags)
+        builds = [call for call in calls if call[0] == "server" and call[2].startswith("build ")]
+        self.assertEqual(1, len(builds), calls)
+        sdk_tests = [call for call in calls if call[0] == "go" and call[2].startswith("test ")]
+        self.assertEqual(1, len(sdk_tests), calls)
+        return tests, vets + builds + sdk_tests
+
+    def test_go_runs_with_trimpath_and_the_callers_flags(self):
+        # Worktrees share compiled packages only under -trimpath (#10614): check-fast adds it with
+        # scripts/test/go_trimpath.sh, which keeps a user-set GOFLAGS. Its go test runs also take the helper's --test
+        # flags, so the test binaries carry no DWARF (#26136); go vet, go build and sdk/go's tests keep the plain value.
+        dwarf_off = "-gcflags=github.com/nwverse/persona/server/internal/assistant=-dwarf=false -ldflags=-w"
+        tests, others = self.go_flags_of_each_call()
+        for _, goflags, args in tests:
+            with self.subTest(call=args):
+                self.assertEqual("-mod=readonly -trimpath " + dwarf_off, goflags)
+        for _, goflags, args in others:
+            with self.subTest(call=args):
+                self.assertEqual("-mod=readonly -trimpath", goflags)
+
+    def test_the_dwarf_switch_keeps_the_plain_value_for_go_test(self):
+        # PERSONA_GO_TEST_DWARF=1 keeps the debug information (#26136): every call sees the plain value. That the
+        # partitioned runner still splits a command under the --test value is test_go_trimpath.py's check.
+        self.env["PERSONA_GO_TEST_DWARF"] = "1"
+        tests, others = self.go_flags_of_each_call()
+        for _, goflags, args in tests + others:
+            with self.subTest(call=args):
+                self.assertEqual("-mod=readonly -trimpath", goflags)
 
     @unittest.skipIf(fcntl is None, "heavy build slots need fcntl (not on Windows)")
     def test_go_and_vitest_run_in_a_heavy_slot_outside_their_timeout(self):
@@ -608,7 +823,7 @@ class CheckFastServerInputsTests(unittest.TestCase):
         env = {key: value for key, value in self.env.items() if not key.startswith("PERSONA_HEAVY_SLOT")}
         env.update(PERSONA_HEAVY_SLOT_DIR=str(slots), PERSONA_HEAVY_SLOTS_GO="1", PERSONA_HEAVY_SLOT_TIMEOUT="0")
         self.write("server/internal/foo/x.go", "package foo\n")
-        run = subprocess.run(["bash", "scripts/test/check-fast.sh", "--base", "base"], cwd=self.repo, env=env,
+        run = subprocess.run([host_bash.bash(), "scripts/test/check-fast.sh", "--base", "base"], cwd=self.repo, env=env,
                              capture_output=True, text=True, timeout=300)
         out = run.stdout + run.stderr
         self.assertEqual(124, run.returncode, out)
@@ -638,7 +853,7 @@ class CheckFastServerInputsTests(unittest.TestCase):
         output = Path(tempfile.mkdtemp(prefix="check-fast-out-"))
         self.addCleanup(shutil.rmtree, output)
         with (output / "out").open("w") as out, (output / "err").open("w") as err:
-            proc = subprocess.Popen(["bash", "scripts/test/check-fast.sh", "--base", "base"], cwd=self.repo, env=env,
+            proc = subprocess.Popen([host_bash.bash(), "scripts/test/check-fast.sh", "--base", "base"], cwd=self.repo, env=env,
                                     stdout=out, stderr=err, start_new_session=True)
         self.addCleanup(self.stop_group, proc)
         waiting = "check-fast: go test ./internal/foo/...: waiting for a go slot (1 busy, up to 2m)"
@@ -801,7 +1016,7 @@ class CheckFastWebInputsTests(unittest.TestCase):
 
     def check_fast(self, *args, code=0):
         self.npm_log.unlink(missing_ok=True)
-        run = subprocess.run(["bash", "scripts/test/check-fast.sh", *(args or ("--base", "base"))], cwd=self.repo,
+        run = subprocess.run([host_bash.bash(), "scripts/test/check-fast.sh", *(args or ("--base", "base"))], cwd=self.repo,
                              env=self.env, capture_output=True, text=True, timeout=300)
         out = run.stdout + run.stderr
         if code is not None:
@@ -862,7 +1077,10 @@ class CheckFastWebInputsTests(unittest.TestCase):
                              ("web/src/i18n/index.ts", "web/src/i18n/index.ts is a shared entry point"),
                              ("web/vite.config.ts", "web/vite.config.ts is outside web/src"),
                              ("web/src/startup.ts", "web/src/startup.ts is part of the Vite config"),
-                             ("web/tsconfig.json", "web/tsconfig.json is outside web/src")):
+                             ("web/tsconfig.json", "web/tsconfig.json is outside web/src"),
+                             # the type check's projects (#24682): any of them can move a file in or out of the check
+                             ("web/tsconfig.src.json", "web/tsconfig.src.json is outside web/src"),
+                             ("web/tsconfig.tests-rest.json", "web/tsconfig.tests-rest.json is outside web/src")):
             with self.subTest(path=path):
                 self.write(path, "// changed\n")
                 try:
@@ -995,7 +1213,7 @@ class CheckFastPlanTests(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True)
 
     def check_fast(self, *args, stdin=None, code=0, cwd=None):
-        run = subprocess.run(["bash", str(self.repo / "scripts/test/check-fast.sh"), *args], cwd=cwd or self.repo,
+        run = subprocess.run([host_bash.bash(), str(self.repo / "scripts/test/check-fast.sh"), *args], cwd=cwd or self.repo,
                              env=self.env, input=stdin, capture_output=True, text=True, timeout=300)
         out = run.stdout + run.stderr
         self.assertEqual(code, run.returncode, out)
@@ -1049,7 +1267,7 @@ class CheckFastPlanTests(unittest.TestCase):
                 grep.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{counter}"\nexec "{real_grep}" "$@"\n')
                 grep.chmod(0o755)
                 env = dict(self.env, PATH=f"{bin_dir}{os.pathsep}{self.env['PATH']}")
-                run = subprocess.run(["bash", str(self.repo / "scripts/test/check-fast.sh"), "--dry-run",
+                run = subprocess.run([host_bash.bash(), str(self.repo / "scripts/test/check-fast.sh"), "--dry-run",
                                       "--changed-from", "listed.txt", "--each"], cwd=self.repo, env=env,
                                      capture_output=True, text=True, timeout=300)
                 self.assertEqual(0, run.returncode, run.stdout + run.stderr)
@@ -1097,6 +1315,47 @@ class CheckFastPlanTests(unittest.TestCase):
                               stdin="schema/extension/examples/Manifest.x.json\n")
         self.assertIn("queued: sdk/ts (bun)", out)
         self.assertNotIn("integrations/clip", out)
+
+    def test_cross_client_tracking_files_route_to_tracking_suite_without_binding_web_files(self):
+        self.write("scripts/ci/test_cross_client_tracking.py", PASSING)
+        self.write("web/package.json", "{}\n")
+        self.write("web/src/App.tsx", "export const App = () => null;\n")
+        self.write("web/src/lib/labs-catalog.ts", "export const LABS = [];\n")
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "tracking routing")
+        listed = (
+            "spec/cross-client-tracking.yaml\n"
+            "docs/cross-client-tracking.md\n"
+            "web/src/App.tsx\n"
+            "web/src/lib/labs-catalog.ts\n"
+        )
+        out = self.check_fast("--dry-run", "--changed-from", "-", "--each", stdin=listed)
+        sections = {}
+        current = None
+        for line in out.splitlines():
+            if line.startswith("== "):
+                current = line[3:]
+                sections[current] = []
+            elif current is not None:
+                sections[current].append(line)
+
+        yaml_part = "\n".join(sections["spec/cross-client-tracking.yaml"])
+        doc_part = "\n".join(sections["docs/cross-client-tracking.md"])
+
+        self.assertIn("queued: scripts/ci/test_cross_client_tracking.py", yaml_part)
+        self.assertNotIn("no fast check maps to", yaml_part)
+        self.assertNotIn("CI lanes this change selects", yaml_part)
+        self.assertNotIn("queued: web", yaml_part)
+
+        self.assertIn("queued: scripts/ci/test_cross_client_tracking.py", doc_part)
+        self.assertNotIn("no fast check maps to", doc_part)
+        self.assertNotIn("queued: web", doc_part)
+
+        for label in ("web/src/App.tsx", "web/src/lib/labs-catalog.ts"):
+            with self.subTest(path=label):
+                web_part = "\n".join(sections[label])
+                self.assertIn("queued: web", web_part)
+                self.assertNotIn("test_cross_client_tracking.py", web_part)
 
 
 class WebFileTests(unittest.TestCase):
@@ -1158,9 +1417,9 @@ class WebPlanTests(unittest.TestCase):
             self.assertNotIn(pattern, ("*", "**"))
 
     def test_a_view_change_runs_its_related_tests_and_the_tests_that_read_files(self):
-        mode, _, files = self.paths.web_plan(["web/src/views/chat/ChatView.tsx"])
+        mode, _, files = self.paths.web_plan(["web/src/views/shell/chat/ChatView.tsx"])
         self.assertEqual("related", mode)
-        self.assertEqual("src/views/chat/ChatView.tsx", files[0])
+        self.assertEqual("src/views/shell/chat/ChatView.tsx", files[0])
         # Tests that read sources and fixtures from disk run on every related run, found by the scan.
         for reader in ("src/lib/inbox-bar.test.ts", "src/views/chat/sync/sync-scenarios.test.tsx",
                        "src/lib/extension-ui-stream.test.ts"):
@@ -1177,10 +1436,11 @@ class WebPlanTests(unittest.TestCase):
     def test_shared_entry_points_run_the_whole_suite(self):
         for path in ("web/src/lib/store.ts", "web/src/lib/api.ts", "web/src/ui/atoms.tsx", "web/src/i18n/index.ts",
                      "web/src/i18n/test-setup.ts", "web/src/admin/catalog.ts", "web/vite.config.ts",
-                     "web/tsconfig.json", "web/package.json", "web/package-lock.json",
+                     "web/tsconfig.json", "web/tsconfig.base.json", "web/tsconfig.src.json", "web/tsconfig.tests-lib.json",
+                     "web/package.json", "web/package-lock.json",
                      "web/scripts/installed-deps.mjs"):
             with self.subTest(path=path):
-                self.assertEqual("full", self.paths.web_plan([path, "web/src/views/chat/ChatView.tsx"])[0])
+                self.assertEqual("full", self.paths.web_plan([path, "web/src/views/shell/chat/ChatView.tsx"])[0])
 
     def test_what_the_vitest_setup_file_imports_runs_the_whole_suite(self):
         # web/src/i18n/test-setup.ts loads the admin catalog before every test, though no test needs to import it.

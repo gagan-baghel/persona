@@ -420,6 +420,58 @@ import PersonaWire
         #expect(RecordingMinutesModel.state(minutes: m, status: nil, meeting: false, synced: true) == .ready(m))
     }
 
+    @Test func minutesFailureReasonsDecodeWithoutLosingMetadata() throws {
+        let cases: [(String?, RecordingMinutesModel.MinutesFailReason?)] = [
+            ("truncated", .truncated), ("timeout", .timeout), ("refused", .refused), ("unusable", .unusable),
+            ("future_reason", .unknown), (nil, nil),
+        ]
+        for (wire, reason) in cases {
+            let field = wire.map { #", "minutes_fail_reason": "\#($0)""# } ?? ""
+            let json = #"{"detail":{"meta":{"minutes_state":"failed","device":"phone"\#(field)}}}"#
+            let answer = try JSON.decoder.decode(RecordingMinutesModel.Answer.self, from: Data(json.utf8))
+            let meta = try #require(answer.detail.meta)
+            #expect(meta.state == "failed")
+            #expect(meta.device == "phone")
+            #expect(meta.failureReason == reason, "Wire reason: \(wire ?? "absent")")
+        }
+    }
+
+    @Test func minutesFailureMessageMatchesTheReason() {
+        let generic = String(localized: "The minutes couldn't be written.")
+        let cases: [(RecordingMinutesModel.MinutesFailReason?, String)] = [
+            (.truncated, String(localized: "The minutes couldn't be written because the reply exceeded its length limit. Try regenerating them.")),
+            (.timeout, String(localized: "The minutes couldn't be written because the model took too long repeatedly. Try regenerating them.")),
+            (.refused, String(localized: "The minutes couldn't be written because the model declined the request. Try regenerating them.")),
+            (.unusable, String(localized: "The minutes couldn't be written because the model's reply couldn't be used. Try regenerating them.")),
+            (.unknown, generic),
+            (nil, generic),
+        ]
+        for (reason, message) in cases {
+            #expect(RecordingMinutesModel.failureMessage(for: reason) == message)
+        }
+    }
+
+    @Test func minutesRewriteFailureKeepsTheEarlierMinutesInView() async {
+        let hub = FakeHub()
+        let entry = doneMeeting()
+        let path = "/api/v1/kb/recordings/\(entry.id.uuidString.lowercased())"
+        hub.on("GET", path, json: """
+        {"detail":{"meta":{"minutes_state":"failed","minutes_fail_reason":"timeout"},
+         "minutes":{"points":[{"text":"Earlier point.","at":1}]}}}
+        """)
+        let model = RecordingMinutesModel(api: { hub.client })
+
+        await model.load(entry, synced: true)
+        #expect(model.status == "failed")
+        #expect(model.ready?.points.first?.text == "Earlier point.")
+        let message = String(localized: "The minutes couldn't be written because the model took too long repeatedly. Try regenerating them.")
+        #expect(model.failureText == String(localized: "These are the earlier minutes. \(message)"))
+
+        hub.on("GET", path, json: detail(version: 1, state: "failed"))
+        await model.load(entry, synced: true)
+        #expect(model.failureText == String(localized: "The new minutes couldn't be written. These are the earlier ones."))
+    }
+
     // MARK: Action items as to-dos, and Regenerate (#4062)
 
     /// A meeting recorded, transcribed and done: what the page loads minutes for.

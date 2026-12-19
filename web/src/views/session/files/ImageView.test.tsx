@@ -92,3 +92,67 @@ describe("viewerImage", () => {
     expect(viewerImage(file("noext", "image/heic"), "/t", true).name).toBe("noext.png");
   });
 });
+
+// A trackpad pinch arrives as ctrl + wheel: it zooms the picture inside the panel instead of the page (#23169).
+describe("a pinch on an image in the file panel", () => {
+  const box = (left: number, top: number, width: number, height: number) => () =>
+    ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON() {} }) as DOMRect;
+
+  async function rendered() {
+    act(() => root.render(<ImageView file={file("shot.png", "image/png")} src="/orig/shot.png" />));
+    const img = document.querySelector("img")!;
+    const canvas = img.closest("button")!.parentElement as HTMLDivElement;
+    canvas.getBoundingClientRect = box(0, 0, 400, 300);
+    img.getBoundingClientRect = function (this: HTMLImageElement) {
+      // the layout box (50, 50, 300 × 200) drawn under the current transform
+      const m = /translate\((-?[\d.]+)px, (-?[\d.]+)px\) scale\(([\d.]+)\)/.exec(this.style.transform);
+      const [x, y, s] = m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 1];
+      return box(50 + x, 50 + y, 300 * s, 200 * s)();
+    };
+    return { img, canvas };
+  }
+  const wheel = (el: Element, init: WheelEventInit) => {
+    const e = new WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: 200, clientY: 150, ...init });
+    act(() => {
+      el.dispatchEvent(e);
+    });
+    return e;
+  };
+
+  it("zooms the picture at the pointer and keeps the page from zooming", async () => {
+    const { img, canvas } = await rendered();
+    const e = wheel(img, { deltaY: -50, ctrlKey: true });
+    expect(e.defaultPrevented).toBe(true);
+    expect(img.style.transform).toMatch(/^translate\(.+\) scale\(1\.6\d*\)$/);
+    expect(canvas.dataset.imageZoomed).toBe("true");
+  });
+
+  it("leaves a plain wheel to scroll the panel", async () => {
+    const { img, canvas } = await rendered();
+    const e = wheel(img, { deltaY: 40 });
+    expect(e.defaultPrevented).toBe(false);
+    expect(img.style.transform).toBe("");
+    expect(canvas.dataset.imageZoomed).toBeUndefined();
+  });
+
+  it("drags a zoomed picture, does not open the viewer on its click, and goes back to fit on a double click", async () => {
+    const { img, canvas } = await rendered();
+    wheel(img, { deltaY: -100, ctrlKey: true });
+    const before = img.style.transform;
+    const pointer = (type: string, x: number, y: number) =>
+      act(() => {
+        canvas.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 }) as PointerEvent);
+      });
+    pointer("pointerdown", 200, 150);
+    pointer("pointermove", 230, 160);
+    pointer("pointerup", 230, 160);
+    expect(img.style.transform).not.toBe(before);
+    await act(async () => byLabel(t("session-files-fileview.view_large"))!.click());
+    expect(document.querySelector('[role="dialog"]'), "no viewer while zoomed").toBeNull();
+    act(() => {
+      canvas.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    });
+    expect(img.style.transform).toBe("");
+    await openLarge();
+  });
+});

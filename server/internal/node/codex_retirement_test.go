@@ -32,7 +32,7 @@ func TestCodexRetirementRechecksOwnerInput(t *testing.T) {
 			codexHome := canonicalCodexHome(filepath.Join(n.home, ".codex"), n.home)
 			now := time.Now().UTC()
 			writeRollout(t, n.home, remoteRaw, cwd, now, now, activeRolloutEvent(now, "task_started"))
-			recordInput := func() { n.typing.input(remoteRaw)() }
+			recordInput := func() { n.execution().Input().Arrive(remoteRaw)() }
 
 			rf, _ := connectRemoteFixture(t, n, codexHome, "discovered-09b03a5e", remoteRaw)
 			rf.mu.Lock()

@@ -462,6 +462,7 @@ func copyTree(from, to string) error {
 	defer root.Close()
 	var b budget
 	var links []string
+	atPackageRoot := hasManifest(from)
 	err = filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -521,11 +522,28 @@ func copyTree(from, to string) error {
 		if err := b.take(info.Size()); err != nil {
 			return err
 		}
-		in, err := os.Open(p)
+		// Copying would otherwise erase the link count before the page can be checked.
+		webPath := relSlash
+		if !atPackageRoot {
+			_, webPath, _ = strings.Cut(relSlash, "/")
+		}
+		var in *os.File
+		isWebPath := webTierPath(webPath)
+		if isWebPath {
+			in, err = openUnlinkedPackageFile(from, relSlash)
+		} else {
+			in, err = os.Open(p)
+		}
 		if err != nil {
 			return err
 		}
 		defer in.Close()
+		if isWebPath {
+			st, err := in.Stat()
+			if err != nil || !st.Mode().IsRegular() || !singlePackageLink(in, st) {
+				return webPackageError("invalid_path", webPath)
+			}
+		}
 		return writeRootFile(root, rel, in, mode(info.Mode()), info.Size())
 	})
 	if err != nil {

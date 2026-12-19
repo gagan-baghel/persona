@@ -125,6 +125,12 @@ func TestPickEnvAndNames(t *testing.T) {
 		{[]string{`C:\Program Files\nodejs\node.exe`, `C:\npm\node_modules\@anthropic-ai\claude-code\cli.js`}, "claude"},
 		{[]string{`C:\Program Files\nodejs\node.exe`, `C:\npm\node_modules\@openai\codex\bin\codex.js`}, "codex"},
 		{[]string{`C:\tools\codex.exe`}, "codex"},
+		// npm's shim left as argv[0] by a launcher that names it (#23170).
+		{[]string{`C:\Users\A B\AppData\Roaming\npm\codex.cmd`, "resume", "t1"}, "codex"},
+		{[]string{`C:/Users/A B/AppData/Roaming/npm/codexcli/codex.cmd`}, "codex"},
+		{[]string{`CODEX.CMD`}, "codex"},
+		{[]string{`C:\tools\codex.bat`}, "codex"},
+		{[]string{`C:\Users\A B\AppData\Roaming\npm\claude.cmd`}, "claude"},
 		{[]string{`C:\Program Files\nodejs\node.exe`, `server.js`}, ""},
 	} {
 		if got := agentOfCmd(c.argv); got != c.want {

@@ -84,4 +84,58 @@ class AssistantManagementScopeTest {
             assertEquals(1, server.requestCount)
         }
     }
+
+    @Test fun conversationPinAndEndAndPinCarryManagerScopeAndNeverFallbackToLegacyEnd() = runBlocking {
+        MockWebServer().use { server ->
+            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient())
+                .forManager("work")
+            val chat = persona.core.contracts.SessionKey("mac", "chat-1")
+
+            server.enqueue(MockResponse().setBody("""{"conversation_id":"chat-1","pinned":true,"changed":true}"""))
+            val pinned = api.pinConversation(chat)
+            assertEquals("chat-1", pinned.conversationId)
+            assertTrue(pinned.pinned)
+            assertTrue(pinned.changed)
+            server.takeRequest().let { wire ->
+                assertEquals("POST", wire.method)
+                assertEquals("/api/v1/assistant/conversations/chat-1/pin", wire.requestUrl?.encodedPath)
+                assertEquals("work", wire.requestUrl?.queryParameter(ManagerQuery))
+                assertEquals("work", wire.getHeader(ManagerHeader))
+            }
+
+            server.enqueue(MockResponse().setBody("""{"conversation_id":"chat-1","pinned":false,"changed":true}"""))
+            val unpinned = api.unpinConversation(chat)
+            assertFalse(unpinned.pinned)
+            server.takeRequest().let { wire ->
+                assertEquals("DELETE", wire.method)
+                assertEquals("/api/v1/assistant/conversations/chat-1/pin", wire.requestUrl?.encodedPath)
+                assertEquals("work", wire.requestUrl?.queryParameter(ManagerQuery))
+                assertEquals("work", wire.getHeader(ManagerHeader))
+            }
+
+            server.enqueue(MockResponse().setBody("""{"conversation_id":"chat-1","pinned":true,"changed":true,"ended":true}"""))
+            val converted = api.endDirectionAndPin(chat)
+            assertTrue(converted.ended)
+            assertTrue(converted.pinned)
+            server.takeRequest().let { wire ->
+                assertEquals("POST", wire.method)
+                assertEquals("/api/v1/assistant/directions/chat-1/end-and-pin", wire.requestUrl?.encodedPath)
+                assertEquals("work", wire.requestUrl?.queryParameter(ManagerQuery))
+                assertEquals("work", wire.getHeader(ManagerHeader))
+            }
+
+            // Scenario H: old server returns 404 on /end-and-pin; client must fail and NEVER call legacy /end.
+            server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"not found"}"""))
+            val failure = runCatching { api.endDirectionAndPin(chat) }.exceptionOrNull()
+            assertTrue(failure is HubFailure)
+            assertEquals(4, server.requestCount)
+            assertEquals("/api/v1/assistant/directions/chat-1/end-and-pin", server.takeRequest().requestUrl?.encodedPath)
+
+            // Conflict codes surface as AssistantRefused with the hub's message.
+            server.enqueue(MockResponse().setResponseCode(409).setBody("""{"code":"conversation_pin_limit","error":"Too many pinned chats"}"""))
+            val refused = runCatching { api.pinConversation(chat) }.exceptionOrNull()
+            assertTrue(refused is persona.core.contracts.api.AssistantRefused)
+            assertEquals("conversation_pin_limit", (refused as persona.core.contracts.api.AssistantRefused).code)
+        }
+    }
 }

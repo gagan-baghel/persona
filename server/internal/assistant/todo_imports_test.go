@@ -1,7 +1,8 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -11,26 +12,6 @@ import (
 
 // Reminders imported as to-dos (todo_imports.go, #4009): made once, changed only where Reminders changed, never
 // brought back once deleted in Persona.
-
-const importPath = "/api/v1/todos/import/reminders"
-
-func importBatch(t *testing.T, e *todoEnv, body string) ImportResult {
-	t.Helper()
-	var res ImportResult
-	if err := json.Unmarshal(e.must("POST", importPath, body).Body.Bytes(), &res); err != nil {
-		t.Fatal(err)
-	}
-	return res
-}
-
-func todoTitled(e *todoEnv, title string) *Todo {
-	for _, t := range e.s.todosOf(e.t.Context(), "") {
-		if t.Title == title {
-			return e.get(t.ID)
-		}
-	}
-	return nil
-}
 
 func TestImportReminders(t *testing.T) {
 	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {

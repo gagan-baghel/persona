@@ -1,5 +1,6 @@
 package persona.feature.chat
 
+import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
@@ -32,6 +33,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.height
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import coil3.ImageLoader
 import kotlinx.coroutines.CoroutineScope
@@ -243,7 +245,7 @@ class TaskSheetAndTrayUiTest {
         }
         settle()
         // No contradictory "stopped, not done yet" card alongside Done/Pending-acceptance.
-        assertTrue(rule.onAllNodesWithText("停下了，还没完成", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(rule.onAllNodesWithText("已停止，尚未完成", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
         // No raw Windows path, no raw file:/// link, no raw Markdown ** markers, no raw ✅ emoji.
         assertTrue(rule.onAllNodesWithText("C:\\Users", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
         assertTrue(rule.onAllNodesWithText("file:///", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
@@ -300,14 +302,12 @@ class TaskSheetAndTrayUiTest {
                             remember { AssistantTrayState().apply { expanded = AssistantTray.NeedsYou } },
                             emptyList(),
                             emptyList(),
-                            emptyList(),
                             { AssistantTrayTokens.maximumHeight },
                             busy = false,
                             enabled = true,
                             onApprove = {},
                             onReview = {},
                             onSend = {},
-                            onSchedule = {},
                             groupByOrigin = true,
                         )
                     }
@@ -361,8 +361,8 @@ class TaskSheetAndTrayUiTest {
             PersonaTheme(darkTheme = true, reduceMotion = true, style = AppStyle.Brief) {
                 val host = AssistantTaskHost(store, "main", listOf(mainSession, devDirSession, agent, devAgentSession, runSession), { "Workstation" }, {}, {}, {}, machines = machines)
                 AssistantTrays(host, remember { AssistantTrayState().apply { expanded = AssistantTray.NeedsYou } },
-                    emptyList(), emptyList(), emptyList(), { AssistantTrayTokens.maximumHeight },
-                    busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {}, onSchedule = {}, groupByOrigin = true)
+                    emptyList(), emptyList(), { AssistantTrayTokens.maximumHeight },
+                    busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {}, groupByOrigin = true)
             }
         }
         settle()
@@ -385,8 +385,8 @@ class TaskSheetAndTrayUiTest {
                     val host = AssistantTaskHost(store, "main", listOf(mainSession, agent, runSession), { "Workstation" }, {}, {}, {}, sheet = sheet, machines = machines)
                     Box(Modifier.fillMaxSize().background(PersonaTheme.palette.background)) {
                         AssistantTrays(host, remember { AssistantTrayState().apply { expanded = AssistantTray.NeedsYou } },
-                            emptyList(), emptyList(), emptyList(), { AssistantTrayTokens.maximumHeight },
-                            busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {}, onSchedule = {}, groupByOrigin = true)
+                            emptyList(), emptyList(), { AssistantTrayTokens.maximumHeight },
+                            busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {}, groupByOrigin = true)
                     }
                     AssistantTaskSheets(host)
                 }
@@ -455,8 +455,12 @@ class TaskSheetAndTrayUiTest {
             }
         }
         rule.waitForIdle()
-        assertTrue(rule.onAllNodesWithText("查了 0 处", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
-        rule.onNodeWithText("查了 2 处").assertIsDisplayed()
-        rule.onNodeWithText("回复 1").assertIsDisplayed()
+        val resources = ApplicationProvider.getApplicationContext<Context>().resources
+        val zeroTools = resources.getString(R.string.chat_work_tools, 0)
+        assertTrue(rule.onAllNodesWithText(zeroTools, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        val twoToolsLabel = resources.getString(R.string.chat_work_tools, 2)
+        val unfinished = resources.getQuantityString(R.plurals.chat_work_unresolved, 2, twoToolsLabel, 2)
+        rule.onNodeWithText(unfinished).assertIsDisplayed()
+        rule.onNodeWithText(resources.getString(R.string.chat_work_replies, 1)).assertIsDisplayed()
     }
 }

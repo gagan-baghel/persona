@@ -7,9 +7,37 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
+
+// deliveryLockWait is how long a drain's claim and its receipt wait for a conversation's row that another transaction
+// holds. The holders are short: a read path recording a segment's source history (ObserveConversationSource, which the
+// conversation-origins backfill runs while a drain delivers) holds it for a few statements. Giving up at once, as
+// NOWAIT does, refused a receipt after the message had reached the node: the delivered message stayed unconfirmed and
+// the conversation busy, holding its follow-ups, until a sweep reconciled it (#26110). Past the wait the refusal is
+// ErrConversationRowLocked, busy to every caller, as before.
+const deliveryLockWait = 500 * time.Millisecond
+
+// lockConversationRootForDelivery takes the conversation's row for a drain's claim or receipt, waiting up to
+// deliveryLockWait for a short holder. It runs first in the transaction, so the transaction's own NOWAIT locks on that
+// row that follow succeed at once; it restores the transaction's lock_timeout, so every other lock keeps its rule. Only
+// ClaimConversationInput and ResolveClaimedConversationDelivery call it: every other path keeps NOWAIT.
+func lockConversationRootForDelivery(ctx context.Context, tx pgx.Tx, machine, session string) error {
+	var was string
+	if err := tx.QueryRow(ctx, `SELECT current_setting('lock_timeout')`).Scan(&was); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `SELECT set_config('lock_timeout', $1, true)`, fmt.Sprintf("%dms", deliveryLockWait.Milliseconds())); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM logical_conversations WHERE machine_id=$1 AND session_id=$2 FOR UPDATE`, machine, session); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `SELECT set_config('lock_timeout', $1, true)`, was)
+	return err
+}
 
 func requireNoUnresolvedConversationInput(ctx context.Context, tx pgx.Tx, machine, session string) error {
 	var id string

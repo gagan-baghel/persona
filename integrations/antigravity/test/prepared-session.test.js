@@ -61,6 +61,33 @@ async function fixture(t, runtimeOptions = {}) {
   return { home, agyDir, cwd, calls, launch, state, statePath, prepare, writeTranscript }
 }
 
+test('managed Assistant mounts Persona MCP only after returning the prepared conversation id', async (t) => {
+  const f = await fixture(t, { verifyPersonaMcp: true })
+  const { node } = await f.launch()
+  const { session_id: id } = (await f.prepare(node, { assistant: true })).session
+  const allocated = f.calls().filter(({ method }) => method === 'session/new' || method === 'session/resume')
+  assert.deepEqual(allocated.map(({ method }) => method), ['session/new'])
+  assert.deepEqual(allocated[0].params.mcpServers, [])
+
+  await assert.rejects(node.peer.call('session.send', { session_id: id, text: 'First input', assistant: true }), {
+    code: 'agy_mcp_unavailable',
+  })
+  const resumes = f.calls().filter(({ method }) => method === 'session/resume')
+  // The first worker spends its bounded reconnect round (triggering resume + two retries), is flagged stale and
+  // replaced inside the same request; the one automatic in-request retry spends the same bounded round on the fresh
+  // worker. The fake agy never starts the Persona proxy, so both rounds stay unconfirmed and the send still refuses.
+  assert.equal(resumes.length, 6)
+  const workers = [...new Set(resumes.map(({ worker }) => worker))]
+  assert.equal(workers.length, 2, 'the in-request retry runs on the replacement process')
+  for (const { params } of resumes) {
+    assert.equal(params.sessionId, id.slice(4))
+    assert.equal(params.cwd, f.cwd)
+    assert.equal(params.additionalDirectories.length, 1)
+    assert.equal(params.mcpServers[0].env.find(({ name }) => name === 'PERSONA_SESSION_ID').value, id)
+  }
+  assert.equal(f.calls().some(({ method }) => method === 'session/prompt'), false)
+})
+
 test('prepared empty generation survives a new runtime and the first handoff is prompted exactly once', { timeout: 15_000 }, async (t) => {
   const f = await fixture(t)
   const first = await f.launch()
@@ -222,6 +249,30 @@ test('closed, malformed, and differently scoped markers do not resurrect empty s
   assert.deepEqual(second.node.last('runtime.sessions').sessions, [])
   await assert.rejects(second.node.peer.call('session.send', { session_id: closed, text: 'Must stay closed.' }), /closed/)
   assert.equal(f.calls().some((call) => call.method === 'session/prompt'), false)
+  // Closed sessions with transcripts on disk remain readable via session.items and explicitly advertise closed:true.
+  const closedPage = await second.node.peer.call('session.items', { session_id: closed, limit: 1 })
+  assert.equal(closedPage.closed, true)
+})
+
+test('session.items marks closed sessions with closed:true while open sessions omit closed', { timeout: 15_000 }, async (t) => {
+  const f = await fixture(t)
+  const first = await f.launch()
+  const open = (await f.prepare(first.node)).session.session_id
+  await first.node.peer.call('session.send', { session_id: open, text: 'First turn.', client_msg_id: 'open-1' })
+  await until('open session finishes turn', () => f.calls().some((call) => call.ended === open.slice(4)))
+
+  const openPage = await first.node.peer.call('session.items', { session_id: open, limit: 1 })
+  assert.notEqual(openPage.closed, true)
+
+  await first.node.peer.call('session.close', { session_id: open })
+  const closedPage = await first.node.peer.call('session.items', { session_id: open, limit: 1 })
+  assert.equal(closedPage.closed, true)
+
+  await first.runtime.stop()
+  const second = await f.launch()
+  assert.equal(second.node.last('runtime.sessions').sessions.some((s) => s.session_id === open), false)
+  const restartedPage = await second.node.peer.call('session.items', { session_id: open, limit: 1 })
+  assert.equal(restartedPage.closed, true)
 })
 
 test('a saved channel routes through fresh node credentials instead of silently resuming on native OAuth', { timeout: 15_000 }, async (t) => {

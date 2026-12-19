@@ -1,4 +1,5 @@
 import Foundation
+import PersonaWire
 import Testing
 @testable import Persona
 
@@ -41,6 +42,22 @@ struct SavedPromptsTests {
         #expect(store.loaded && store.supported && store.error == nil)
         #expect(store.prompts.map(\.name) == ["review", "commit", "规范"])
     }
+
+    #if os(iOS)
+    @Test func aSavedPromptFromTheOldAssistantCannotFillTheNewDraft() async {
+        let hub = hub()
+        let store = make(hub)
+        await store.load()
+        let oldSelection = store.epoch
+        #expect(store.draftText("p1", epoch: oldSelection, pinned: false)?.hasPrefix("Review this diff") == true)
+        #expect(store.draftText("p1", epoch: oldSelection, pinned: true) == nil)
+        store.forget()
+        hub.on("GET", SavedPromptPlacement.libraryPath, json: #"{"prompts":[{"id":"p1","name":"plan","text":"Prepare the outline."}]}"#)
+        await store.load()
+        #expect(store.draftText("p1", epoch: oldSelection, pinned: false) == nil)
+        #expect(store.draftText("p1", epoch: store.epoch, pinned: false) == "Prepare the outline.")
+    }
+    #endif
 
     @Test func anOldAssistantSaysItHasNone() async {
         let hub = FakeHub()

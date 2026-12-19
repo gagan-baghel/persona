@@ -18,7 +18,11 @@ export interface TurnStatusCapsuleProps {
   meta?: ReactNode;
   metaDivider?: boolean;
   metaOpen?: boolean;
+  /** In a narrow chat column the steps done and the time give their place to the label (a model retry and its reason, #30411). */
+  metaYields?: boolean;
   disclosure?: ReactNode;
+  /** Drawn last, after the disclosure (an opened work summary's Collapse while its header is stuck, WorkGroup.tsx). */
+  trailing?: ReactNode;
   opens?: boolean;
   open?: boolean;
   onClick?: () => void;
@@ -38,7 +42,7 @@ export function TurnStatusCapsule(props: TurnStatusCapsuleProps) {
   const mod = turnCapsule.useModule(true);
   if (mod) return <mod.TurnStatusCapsuleBody {...props} />;
 
-  const { phase, label, shimmer = true, meta, metaDivider = false, metaOpen = Boolean(meta), disclosure, opens = false, open = false, onClick, title, className } = props;
+  const { phase, label, shimmer = true, meta, metaDivider = false, metaOpen = Boolean(meta), disclosure, trailing, opens = false, open = false, onClick, title, className } = props;
   const interactive = onClick !== undefined;
   const cls = cx("relative inline-flex min-h-6 w-fit max-w-full items-center gap-1.5 py-[2px] text-left select-none", opens && interactive && "cursor-pointer touch-hit", className);
   const inner = (
@@ -54,6 +58,7 @@ export function TurnStatusCapsule(props: TurnStatusCapsuleProps) {
         </>
       )}
       {opens && disclosure !== undefined && disclosure}
+      {trailing}
     </>
   );
 

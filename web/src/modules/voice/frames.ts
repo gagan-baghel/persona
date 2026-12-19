@@ -2,9 +2,11 @@
 // wire.ts). As iOS's VoiceWire.swift: an unknown frame comes back as `other`, a missing or odd field falls back to its
 // default, so a newer extension never breaks an older page. Only a call uses them, so they load with its code
 // (call-stack.ts, #3461), not with the first screen.
+import { otherManager } from "../../lib/manager-choice";
+import { AVATAR_VIDEO_CALL_PARAM, type AvatarVideoSize } from "./avatar-wire";
 import {
   DEFAULT_INPUT_RATE, DEFAULT_OUTPUT_RATE,
-  type VoiceFrame, type VoiceStart, type VoiceTargetInfo,
+  type VoiceAvatarReady, type VoiceFrame, type VoiceStart, type VoiceTargetInfo,
 } from "./wire";
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -12,15 +14,46 @@ const nonEmpty = (v: unknown): string | undefined => {
   const s = str(v);
   return s ? s : undefined;
 };
+const nonBlank = (v: unknown): string | undefined => {
+  const s = str(v)?.trim();
+  return s ? s : undefined;
+};
 /** A whole number; anything else (a fraction, a string, too large) takes the default. */
 const whole = (v: unknown): number | undefined => (typeof v === "number" && Number.isSafeInteger(v) ? v : undefined);
-/** A rate must be a positive number below a million. */
-const rate = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v > 0 && v < 1_000_000 ? Math.floor(v) : undefined);
+/** A rate must yield at least one sample per 20 ms frame (50 Hz) and stay below a million. */
+const rate = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v >= 50 && v < 1_000_000 ? Math.floor(v) : undefined);
+
+/** An unsigned 32-bit whole number (generation counter). */
+const uint32 = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= 0xffff_ffff ? v : undefined;
+
+function readyAvatar(v: unknown): VoiceAvatarReady | undefined {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const a = v as Record<string, unknown>;
+  const token = nonBlank(a.token);
+  const state = nonBlank(a.state);
+  if (!token || !state) return undefined;
+  return { state, token, reason: nonBlank(a.reason), poster: posterVersion(a.poster), video: videoSize(a.video) };
+}
+
+/** The video's size to expect (`video: {width, height}`, docs/assistant/voice.md 5.13): whole pixels from 1 to 8192;
+ *  anything else is no size said. */
+function videoSize(v: unknown): AvatarVideoSize | undefined {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const { width, height } = v as Record<string, unknown>;
+  const ok = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n > 0 && n <= 8192;
+  return ok(width) && ok(height) ? { width, height } : undefined;
+}
+
+/** The avatar's poster version (docs/assistant/voice.md 5.13 "Poster"); anything else is no poster. */
+function posterVersion(v: unknown): string | undefined {
+  return typeof v === "string" && /^[0-9A-Za-z_-]{1,64}$/.test(v) ? v : undefined;
+}
 
 function target(v: unknown): VoiceTargetInfo | undefined {
-  if (!v || typeof v !== "object") return undefined;
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
   const t = v as Record<string, unknown>;
-  const machineID = str(t.machine_id), sessionID = str(t.session_id);
+  const machineID = nonBlank(t.machine_id), sessionID = nonBlank(t.session_id);
   if (machineID === undefined || sessionID === undefined) return undefined;
   return { machineID, sessionID, kind: str(t.kind), title: str(t.title), agentLabel: str(t.agent_label), machineName: str(t.machine_name) };
 }
@@ -51,19 +84,23 @@ export function parseFrame(text: string): VoiceFrame | null {
           voice: str(o.voice),
           target: target(o.target),
           streamingTTS: typeof o.streaming_tts === "boolean" ? o.streaming_tts : undefined,
+          avatar: readyAvatar(o.avatar),
         },
       };
     }
-    case "clear":
-      return { type };
+    case "clear": {
+      const gen = uint32(o.gen);
+      return gen !== undefined ? { type, gen } : { type };
+    }
     case "transcript":
-      return { type, transcript: { id: str(o.id) ?? "", role: str(o.role) ?? "", text: str(o.text) ?? "", final: o.final === true, before: nonEmpty(o.before) } };
+      return { type, transcript: { id: str(o.id) ?? "", role: str(o.role) ?? "", text: str(o.text) ?? "", final: o.final === true, before: nonBlank(o.before) } };
     case "tool":
       return { type, id: str(o.id) ?? "", label: str(o.label) ?? "", done: o.done === true };
     case "run": {
-      const id = nonEmpty(o.id);
+      const id = nonBlank(o.id);
       if (!id) return { type: "other", name: type };
       const started = o.started_at;
+      const seq = whole(o.base_seq);
       return {
         type,
         run: {
@@ -71,7 +108,7 @@ export function parseFrame(text: string): VoiceFrame | null {
           task: str(o.task) ?? "",
           state: str(o.state) ?? "",
           msgIDs: Array.isArray(o.msg_ids) ? o.msg_ids.filter((m): m is string => typeof m === "string") : [],
-          baseSeq: whole(o.base_seq) ?? 0,
+          baseSeq: seq !== undefined && seq >= 0 ? seq : 0,
           startedAt: (typeof started === "string" && started) || (typeof started === "number" && Number.isFinite(started)) ? started : undefined,
           code: str(o.code),
           message: str(o.message),
@@ -82,7 +119,7 @@ export function parseFrame(text: string): VoiceFrame | null {
       };
     }
     case "ask": {
-      const id = nonEmpty(o.interaction_id);
+      const id = nonBlank(o.interaction_id);
       if (!id) return { type: "other", name: type };
       return { type, ask: { interactionID: id, state: str(o.state) ?? "", by: str(o.by) } };
     }
@@ -92,8 +129,12 @@ export function parseFrame(text: string): VoiceFrame | null {
       const state = str(o.state);
       return state === "start" || state === "end" ? { type, state } : { type: "other", name: type };
     }
+    case "avatar": {
+      const state = nonBlank(o.state);
+      return state ? { type, avatar: { state, reason: nonBlank(o.reason), poster: posterVersion(o.poster), video: videoSize(o.video) } } : { type: "other", name: type };
+    }
     case "error":
-      return { type, failure: { code: nonEmpty(o.code), message: str(o.message) ?? "", fatal: o.fatal === true } };
+      return { type, failure: { code: nonBlank(o.code), message: str(o.message) ?? "", fatal: o.fatal === true } };
     default:
       return { type: "other", name: type };
   }
@@ -119,7 +160,16 @@ export function startFrame(s: VoiceStart): string {
   }
   if (s.echoCancellation !== undefined) frame.echo_cancellation = s.echoCancellation;
   if (s.speechGate !== undefined) frame.speech_gate = s.speechGate;
+  if (s.avatar) frame.avatar = { video: [...s.avatar.video], audio: [...s.avatar.audio] };
+  if (s.mode) frame.mode = s.mode;
+  if (s.callID) frame.call_id = s.callID;
+  if (s.contextPacket) frame.context_packet = s.contextPacket;
   return JSON.stringify(frame);
+}
+
+/** Tells the extension whether the call video UI is currently visible (`avatar_view`, docs/assistant/voice.md 5.13). */
+export function avatarViewFrame(on: boolean): string {
+  return JSON.stringify({ type: "avatar_view", on });
 }
 
 /** Stops what the voice is saying (never the agent). */
@@ -136,10 +186,34 @@ export function resendFrame(id: string, clearDraft?: string): string {
   return JSON.stringify(clearDraft ? { type: "resend", id, clear_draft: clearDraft } : { type: "resend", id });
 }
 
-/** The call's socket: the extension's `/ws` under the hub's extension routes, on this page's own origin and sub-path,
- *  with the browser's token in the query (a browser cannot set a header on a WebSocket; the hub takes `?token=` and
- *  strips it before forwarding, as it does for /api/v1/ws). */
-export function voiceSocketURL(loc: { protocol: string; host: string }, base: string, root: string, extensionID: string, token: string): string {
+function cleanPrefix(raw: string): string {
+  const trimmed = raw.trim().replace(/^\/+|\/+$/g, "");
+  return trimmed ? `/${trimmed}` : "";
+}
+
+/** The call's socket: the extension's `/ws` under the hub's extension routes, on this page's own origin and sub-path
+ *  (tokenless; callers sign via `openSignedSocket` before upgrading). When the extension runs on a non-default manager,
+ *  `?manager=` routes the WebSocket to that manager (docs/protocol/protocol.md "Per-manager routing"). */
+export function voiceSocketURL(loc: { protocol: string; host: string }, base: string, root: string, extensionID: string, manager?: string): string {
   const scheme = loc.protocol === "https:" ? "wss:" : "ws:";
-  return `${scheme}//${loc.host}${base}/api/v1${root}/${encodeURIComponent(extensionID)}/ws?token=${encodeURIComponent(token)}`;
+  const other = otherManager(manager);
+  const query = other ? `?manager=${encodeURIComponent(other)}` : "";
+  return `${scheme}//${loc.host}${cleanPrefix(base)}/api/v1${cleanPrefix(root)}/${encodeURIComponent(extensionID)}/ws${query}`;
+}
+
+/** The call's avatar video socket (`/avatar/ws?call=<ready.avatar.token>`, plus `&manager=` on non-default managers). */
+export function avatarVideoSocketURL(
+  loc: { protocol: string; host: string },
+  base: string,
+  root: string,
+  extensionID: string,
+  callToken: string,
+  manager?: string,
+): string {
+  const scheme = loc.protocol === "https:" ? "wss:" : "ws:";
+  const params = new URLSearchParams();
+  params.set(AVATAR_VIDEO_CALL_PARAM, callToken);
+  const other = otherManager(manager);
+  if (other) params.set("manager", other);
+  return `${scheme}//${loc.host}${cleanPrefix(base)}/api/v1${cleanPrefix(root)}/${encodeURIComponent(extensionID)}/avatar/ws?${params.toString()}`;
 }

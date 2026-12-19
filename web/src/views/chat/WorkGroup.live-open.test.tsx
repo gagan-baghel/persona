@@ -3,8 +3,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { t } from "../../i18n";
+import { initI18n, t } from "../../i18n";
 import { emptyTaskIndex } from "../../lib/tasks";
+import { getState } from "../../lib/store";
 import type { Item } from "../../lib/types";
 import { segments, segmentIdentity, type Segment, type Step } from "../../lib/turns";
 import type { WorkLineStyle } from "../../lib/work-groups";
@@ -44,7 +45,8 @@ function draw(style: WorkLineStyle, s: Segment, live: boolean, expand: (f: Item)
   const ctx: ChatContextValue = { tasks: emptyTaskIndex(), subagents: [], scope: "x:", lineStyle: style };
   act(() => root.render(<ChatContext.Provider value={ctx}><SegmentView key={segmentIdentity(s)} seg={s} live={live} mid="m" sid="s" expandFold={expand} streaming={streaming} /></ChatContext.Provider>));
 }
-const header = () => host.querySelector<HTMLButtonElement>("[data-work-group] > button")!;
+// the header, or the one in the row it shares with the plan's chip (PlanCard.tsx PlanHead)
+const header = () => host.querySelector<HTMLButtonElement>("[data-work-group] > button, [data-work-group] > [data-work-head] > button")!;
 const detail = () => host.querySelector("[data-work-detail]");
 const detailText = () => detail()?.textContent ?? "";
 const slot = () => host.querySelector("[data-latest-text]");
@@ -57,6 +59,88 @@ const openInnerRuns = () => {
 const running = [tool(1), words(2, "First progress."), tool(3), words(4, "Latest progress."), tool(5, false)];
 const finished = [...running.slice(0, -1), tool(5), words(9, "Final result.")];
 
+describe("friendly live working status", () => {
+  const conn = getState().conn;
+  const summary = "Search GitHub for related latency and progress UI across existing issues";
+  const command = "gh issue list --search 'progress UI'";
+  const bash = tool(5, false) as Extract<Step, { kind: "tool" }>;
+  const active = { ...bash, use: { ...bash.use, tool_input: { command, toolSummary: summary, description: summary, cwd: "/example/project", timeout: 120 } } };
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    getState().conn = conn;
+    await initI18n("zh-Hans");
+  });
+
+  it.each([
+    ["en", "Checking GitHub", "2 steps finished", "21s", "22s"],
+    ["zh-Hans", "正在查 GitHub", "已完成 2 步", "21 秒", "22 秒"],
+    ["ja", "GitHub を確認中", "2 ステップ完了", "21秒", "22秒"],
+  ])("in %s shows confirmed progress and exposes the original call on demand", async (lang, label, count, elapsed, nextElapsed) => {
+    await initI18n(lang);
+    vi.useFakeTimers();
+    vi.setSystemTime(T0 + 21_000);
+    getState().conn = "online";
+    const steps = [tool(1), words(2, "First update"), tool(3), words(4, "Latest update"), active];
+    draw("assistant", seg(steps), true);
+    expect(header().getAttribute("aria-expanded")).toBe("false");
+    expect(header().textContent).toContain(label);
+    expect(header().textContent).toContain(count);
+    expect(header().querySelector("[data-work-elapsed]")?.textContent).toBe(elapsed);
+    expect(header().textContent).not.toContain(summary);
+    expect(header().textContent).not.toContain(command);
+    expect(detail()).toBeNull();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(header().querySelector("[data-work-elapsed]")?.textContent).toBe(nextElapsed);
+    tap();
+    openInnerRuns();
+    const row = host.querySelector<HTMLButtonElement>('[data-tool-use="c-5"] > button')!;
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+    expect(row.textContent).toContain(label);
+    expect(row.title).not.toContain(summary);
+    act(() => row.click());
+    const input = row.parentElement!.querySelector("[data-inline-detail]")!;
+    expect(input.textContent).toContain(summary);
+    expect(input.textContent).toContain(command);
+    expect(input.textContent).toContain("/example/project");
+    expect(input.textContent).toContain("timeout: 120");
+  });
+
+  it.each([
+    ["zh-Hans", "正在运行命令"],
+    ["ja", "コマンドを実行中"],
+  ])("keeps legacy English description-only calls inside the %s Agent trace", async (lang, label) => {
+    await initI18n(lang);
+    const legacy = { ...active, use: { ...active.use, tool_input: { description: summary } } };
+    draw("agents", seg([legacy]), true);
+    expect(header().textContent).toContain(label);
+    expect(header().textContent).not.toContain("Search GitHub");
+    tap();
+    const row = host.querySelector<HTMLButtonElement>('[data-tool-use="c-5"] > button')!;
+    expect(row.textContent).toContain(label);
+    expect(row.title).not.toContain("Search GitHub");
+    act(() => row.click());
+    expect(detailText()).toContain(summary);
+  });
+
+  it("opens the recorded summary and line bounds for a file call", () => {
+    const read = {
+      ...active,
+      use: { ...active.use, tool_name: "Read", tool_input: { file_path: "/example/notes.md", StartLine: 2, EndLine: 18, toolSummary: summary } },
+    };
+    draw("assistant", seg([read]), true);
+    expect(header().textContent).toContain("正在读文件 · notes.md");
+    tap();
+    const row = host.querySelector<HTMLButtonElement>('[data-tool-use="c-5"] > button')!;
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+    act(() => row.click());
+    expect(detailText()).toContain(summary);
+    expect(detailText()).toContain('"EndLine": 18');
+    expect(detailText()).toContain('"/example/notes.md"');
+  });
+});
+
 describe.each(["assistant", "agents"] as const)("%s compact execution", (style) => {
   it("starts folded with one latest text, no tool or thinking preview", () => {
     draw(style, seg(running), true);
@@ -65,12 +149,9 @@ describe.each(["assistant", "agents"] as const)("%s compact execution", (style) 
     expect(slot()?.textContent).toContain("Latest progress.");
     expect(host.textContent).not.toContain("First progress.");
     expect(host.textContent).not.toContain("echo 1");
-    if (style === "agents") {
-      expect(header().textContent).toContain("正在运行 echo 5");
-      expect(host.textContent).not.toContain("echo 3");
-    } else {
-      expect(host.textContent).not.toContain("echo 5");
-    }
+    expect(header().textContent).toContain("正在运行命令");
+    expect(host.textContent).not.toContain("echo 5");
+    expect(host.textContent).not.toContain("echo 3");
     expect(host.querySelectorAll("[data-work-group]")).toHaveLength(1);
     expect(host.querySelector("[data-live-preview]")).toBeNull();
   });
@@ -107,13 +188,12 @@ describe.each(["assistant", "agents"] as const)("%s compact execution", (style) 
     draw(style, seg([tool(1), tool(2), tool(3, false)]), true);
     expect(header().getAttribute("aria-expanded")).toBe("false");
   });
-  it("completion collapses a manually opened run and replaces progress with final text in place", () => {
+  it("completion collapses a manually opened run and restores the slot for the final reply", () => {
     draw(style, seg(running), true);
-    const originalSlot = slot();
     tap();
+    expect(slot()).toBeNull();
     draw(style, seg(finished), false);
     expect(header().getAttribute("aria-expanded")).toBe("false");
-    expect(slot()).toBe(originalSlot);
     expect(slot()?.textContent).toContain("Final result.");
     tap();
     for (const n of [1, 3, 5]) expect(detailText()).toContain(`echo ${n}`);
@@ -142,8 +222,10 @@ describe.each(["assistant", "agents"] as const)("%s compact execution", (style) 
     expect(host.textContent).not.toContain("Latest progress.");
     tap();
     expect(detailText()).toContain("Latest progress.");
+    expect(detail()?.contains(slot())).toBe(true);
     draw(style, seg(finished), false);
-    expect(slot()).toBe(originalSlot);
+    expect(detail()?.contains(slot())).not.toBe(true);
+    expect(host.querySelectorAll("[data-latest-text]")).toHaveLength(1);
     expect(slot()?.querySelectorAll("[data-answer]")).toHaveLength(1);
     expect(slot()?.textContent).toContain("Final result.");
   });
@@ -152,6 +234,7 @@ describe.each(["assistant", "agents"] as const)("%s compact execution", (style) 
     draw(style, seg(steps), true);
     tap();
     expect(detailText()).toContain("Earlier text.");
+    expect(detailText()).toContain("Latest text.");
     draw(style, seg([...steps, tool(3, false)]), true);
     expect(header().getAttribute("aria-expanded")).toBe("true");
     expect(detailText()).toContain("echo 3");
@@ -169,6 +252,8 @@ describe.each(["assistant", "agents"] as const)("%s compact execution", (style) 
     act(() => openExpanded([`x:${id}`, "x:work-1.0"]));
     expect(header().getAttribute("aria-expanded")).toBe("true");
     expect(detailText()).toContain("echo 1");
+    expect(detailText()).toContain("Latest progress.");
+    expect(slot()).toBeNull();
     draw(style, seg(finished), false);
     expect(header().getAttribute("aria-expanded")).toBe("false");
   });
@@ -190,12 +275,10 @@ describe.each(["assistant", "agents"] as const)("%s compact execution", (style) 
     await act(async () => { header().click(); await vi.dynamicImportSettled(); });
     expect(detailText()).toContain("Example subagent");
     expect(detailText()).toContain("Example workflow");
-    // one plan card, the latest list (#5156, cindy); the earlier update stays inspectable as a row
-    const cards = detail()!.querySelectorAll("[data-plan-card]");
-    expect(cards).toHaveLength(1);
-    expect(cards[0].textContent).toContain("Revised plan");
-    expect(cards[0].textContent).not.toContain("First plan");
-    expect(detail()!.querySelector('[data-action-row="TodoWrite"]')).not.toBeNull();
+    // the plan is never a card among the steps (its chip is the header's, PlanCard.interact.test.tsx): every update
+    // stays inspectable as a row
+    expect(detail()!.querySelector("[data-plan-card], [data-plan-chip]")).toBeNull();
+    expect(detail()!.querySelectorAll('[data-action-row="TodoWrite"]')).toHaveLength(2);
   });
   it("reloaded completed history starts folded and remains manually inspectable", () => {
     draw(style, seg(finished), false);
@@ -232,10 +315,11 @@ describe.each(["assistant", "agents"] as const)("%s folded history", (style) => 
     expect(before.id).not.toBe(after.id);
     const expand = vi.fn(async () => draw(style, after, true, expand));
     draw(style, before, true, expand);
-    const originalSlot = slot();
     tap();
+    const openSlot = slot();
+    expect(detail()?.contains(openSlot)).toBe(true);
     await settle();
-    expect(slot()).toBe(originalSlot);
+    expect(slot()).toBe(openSlot);
     expect(expand).toHaveBeenCalledTimes(1);
     expect(header().getAttribute("aria-expanded")).toBe("true");
     expect(detailText()).toContain("echo 1");

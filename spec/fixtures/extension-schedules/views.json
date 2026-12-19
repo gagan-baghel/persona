@@ -1,0 +1,225 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "interval_on_before_first_run",
+      "expected": {
+        "view": {
+          "id": "water-reminders",
+          "title": "Water reminders",
+          "rule": {
+            "kind": "interval",
+            "every_minutes": 30
+          },
+          "rule_text": "Every 30 minutes",
+          "state": "on",
+          "next_run": "2026-12-04T08:00:00Z"
+        }
+      }
+    },
+    {
+      "name": "cron_on_last_done",
+      "expected": {
+        "view": {
+          "id": "morning-digest",
+          "title": "Morning digest",
+          "rule": {
+            "kind": "cron",
+            "cron": "0 7 * * 1-5"
+          },
+          "rule_text": "Weekdays at 07:00",
+          "state": "on",
+          "next_run": "2026-12-07T07:00:00Z",
+          "last_run": {
+            "run": "20261204T070000Z-a1b2c3",
+            "due": "2026-12-04T07:00:00Z",
+            "started": "2026-12-04T07:00:02Z",
+            "finished": "2026-12-04T07:00:11Z",
+            "status": "ok",
+            "status_text": "Done",
+            "attempt": 1,
+            "start_delay_ms": 2000,
+            "duration_ms": 9000
+          }
+        }
+      }
+    },
+    {
+      "name": "durable_retry_running",
+      "expected": {
+        "view": {
+          "id": "health-check",
+          "title": "Health check",
+          "rule": {
+            "kind": "interval",
+            "every_minutes": 60
+          },
+          "rule_text": "Every hour",
+          "durable": true,
+          "state": "on",
+          "next_run": "2026-12-04T09:00:00Z",
+          "last_run": {
+            "run": "20261204T080000Z-7f3a91",
+            "due": "2026-12-04T08:00:00Z",
+            "started": "2026-12-04T08:00:01Z",
+            "status": "running",
+            "attempt": 2,
+            "start_delay_ms": 1000
+          }
+        }
+      }
+    },
+    {
+      "name": "off_after_failure",
+      "expected": {
+        "view": {
+          "id": "history-import",
+          "title": "History import",
+          "rule": {
+            "kind": "cron",
+            "cron": "30 2 * * *"
+          },
+          "rule_text": "Daily at 02:30",
+          "state": "off",
+          "last_run": {
+            "run": "20261204T023000Z-2b8c4d",
+            "due": "2026-12-04T02:30:00Z",
+            "started": "2026-12-04T02:30:01Z",
+            "finished": "2026-12-04T02:30:05Z",
+            "status": "failed",
+            "status_text": "Failed",
+            "attempt": 1,
+            "error_code": "timeout",
+            "start_delay_ms": 1000,
+            "duration_ms": 4000
+          }
+        }
+      }
+    },
+    {
+      "name": "held_cron_missed",
+      "expected": {
+        "view": {
+          "id": "weekly-report",
+          "title": "Weekly report",
+          "rule": {
+            "kind": "cron",
+            "cron": "0 9 * * 1"
+          },
+          "rule_text": "Mondays at 09:00",
+          "state": "held",
+          "last_run": {
+            "run": "20261130T090000Z-9d4e2f",
+            "due": "2026-11-30T09:00:00Z",
+            "status": "skipped",
+            "status_text": "Skipped",
+            "attempt": 1,
+            "skip_reason": "missed"
+          }
+        }
+      }
+    },
+    {
+      "name": "interval_unavailable_skip",
+      "expected": {
+        "view": {
+          "id": "backup-sync",
+          "title": "Backup sync",
+          "rule": {
+            "kind": "interval",
+            "every_minutes": 15
+          },
+          "rule_text": "Every 15 minutes",
+          "state": "on",
+          "next_run": "2026-12-04T08:15:00Z",
+          "last_run": {
+            "run": "20261204T080000Z-5c6b8a",
+            "due": "2026-12-04T08:00:00Z",
+            "status": "skipped",
+            "attempt": 1,
+            "skip_reason": "unavailable"
+          }
+        }
+      }
+    },
+    {
+      "name": "interval_zero_timing",
+      "expected": {
+        "view": {
+          "id": "instant-sync",
+          "title": "Instant sync",
+          "rule": {
+            "kind": "interval",
+            "every_minutes": 5
+          },
+          "rule_text": "Every 5 minutes",
+          "state": "on",
+          "next_run": "2026-12-04T09:05:00Z",
+          "last_run": {
+            "run": "20261204T090000Z-0c1d2e",
+            "due": "2026-12-04T09:00:00Z",
+            "started": "2026-12-04T09:00:00Z",
+            "finished": "2026-12-04T09:00:00Z",
+            "status": "ok",
+            "status_text": "Done",
+            "attempt": 1,
+            "start_delay_ms": 0,
+            "duration_ms": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "late_interval_beyond_int32",
+      "expected": {
+        "view": {
+          "id": "catch-up-job",
+          "title": "Catch-up job",
+          "rule": {
+            "kind": "interval",
+            "every_minutes": 60
+          },
+          "rule_text": "Every hour",
+          "state": "on",
+          "next_run": "2026-12-05T08:00:00Z",
+          "last_run": {
+            "run": "20261025T080000Z-3f4a5b",
+            "due": "2026-10-25T08:00:00Z",
+            "started": "2026-12-04T08:00:00Z",
+            "finished": "2026-12-04T08:00:05Z",
+            "status": "ok",
+            "status_text": "Done",
+            "attempt": 1,
+            "start_delay_ms": 3456000000,
+            "duration_ms": 5000
+          }
+        }
+      }
+    },
+    {
+      "name": "crashed_interrupted_unknown_finish",
+      "expected": {
+        "view": {
+          "id": "nightly-backup",
+          "title": "Nightly backup",
+          "rule": {
+            "kind": "interval",
+            "every_minutes": 30
+          },
+          "rule_text": "Every 30 minutes",
+          "state": "on",
+          "next_run": "2026-11-09T10:30:00Z",
+          "last_run": {
+            "run": "20261109T100000Z-7c2e9a",
+            "due": "2026-11-09T10:00:00Z",
+            "started": "2026-11-09T10:00:02Z",
+            "status": "interrupted",
+            "status_text": "Interrupted",
+            "attempt": 1,
+            "start_delay_ms": 2000
+          }
+        }
+      }
+    }
+  ]
+}

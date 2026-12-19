@@ -18,7 +18,7 @@ vi.mock("../../lib/extensions", async (original) => ({
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
 import { removeHandoffRule, setExtensionSecret, setExtensionSecretReference } from "../../lib/extensions";
 import { getState } from "../../lib/store";
-import { Extensions } from "./Extensions";
+import { IntegrationDetail } from "../../test/legacy-integration-detail";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -63,7 +63,7 @@ afterEach(() => {
 });
 
 const open = async (id: string) => {
-  act(() => root.render(<Extensions open={id} onOpen={() => {}} />));
+  act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: id, manager: "assistant" }} />));
   await flush();
 };
 

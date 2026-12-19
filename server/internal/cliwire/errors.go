@@ -16,6 +16,7 @@ const (
 	KindNotInstalled       ErrorKind = "not_installed"
 	KindNotLoggedIn        ErrorKind = "not_logged_in"
 	KindExpired            ErrorKind = "expired"
+	KindStalePageToken     ErrorKind = "stale_page_token"
 	KindMissingPermission  ErrorKind = "missing_permission"
 	KindBotNotInChat       ErrorKind = "bot_not_in_chat"
 	KindRateLimited        ErrorKind = "rate_limited"
@@ -39,6 +40,7 @@ const (
 // Error is a safe lark-cli error. Raw stdout and stderr are deliberately kept out
 // of this value: CLI output can contain message bodies, account data, or tokens.
 type Error struct {
+	Diagnostic    *Diagnostic
 	Kind          ErrorKind
 	MissingScopes []string
 	RetryAfter    time.Duration
@@ -58,6 +60,8 @@ func (e *Error) Error() string {
 		return "lark-cli is not signed in"
 	case KindExpired:
 		return "lark-cli login has expired"
+	case KindStalePageToken:
+		return "lark-cli page token is invalid or expired"
 	case KindMissingPermission:
 		if len(e.MissingScopes) > 0 {
 			scopes := append([]string(nil), e.MissingScopes...)

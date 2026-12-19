@@ -81,12 +81,16 @@ describe("the presenter", () => {
 
   it("shows the window as seven dates, the last inclusive", () => {
     const day = new Intl.DateTimeFormat(formatLocale(), { month: "short", day: "numeric" });
-    const seven = t("weekly-review.window", { from: day.format(new Date("2026-11-28T00:00:00+08:00")), to: day.format(new Date("2026-12-04T12:00:00+08:00")) });
+    const from = new Date(2026, 10, 28, 0, 0, 0);
+    const lastDay = new Date(2026, 11, 4, 12, 0, 0);
+    const fridayAfternoon = new Date(2026, 11, 4, 17, 0, 0);
+    const saturdayMidnight = new Date(2026, 11, 5, 0, 0, 0);
+    const seven = t("weekly-review.window", { from: day.format(from), to: day.format(lastDay) });
     // ends Friday 17:00: Saturday to Friday
-    act(() => root.render(<Presenter review={{ ...ready, from: "2026-11-28T00:00:00+08:00", to: "2026-12-04T17:00:00+08:00" }} />));
+    act(() => root.render(<Presenter review={{ ...ready, from: from.toISOString(), to: fridayAfternoon.toISOString() }} />));
     expect(host.querySelector("header p")?.textContent).toBe(seven);
     // ends at midnight: the day before is the last
-    act(() => root.render(<Presenter review={{ ...ready, from: "2026-11-28T00:00:00+08:00", to: "2026-12-05T00:00:00+08:00" }} />));
+    act(() => root.render(<Presenter review={{ ...ready, from: from.toISOString(), to: saturdayMidnight.toISOString() }} />));
     expect(host.querySelector("header p")?.textContent).toBe(seven);
   });
 

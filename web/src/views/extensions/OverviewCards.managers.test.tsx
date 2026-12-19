@@ -8,7 +8,7 @@
 // - Clicking a card or "See all" opens the target extension page under the currently selected assistant
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UIPlace } from "../../lib/extension-ui";
 
 vi.hoisted(() => {
@@ -115,6 +115,9 @@ async function loadOverview() {
   const router = await import("../../lib/router");
   return { OverviewBody, ExtensionNavPage, managers, router };
 }
+
+// Cold-transform the Overview graph and every lazy page outside the per-test 5s budget (docs/lessons/testing.md); each test still resets and re-imports.
+beforeAll(() => loadOverview(), 60_000);
 
 beforeEach(() => {
   vi.resetModules();

@@ -173,6 +173,8 @@ data class CatalogExtension(
     val description: String? = null,
     val publisher: String? = null,
     val homepage: String? = null,
+    /** Client platforms this extension's UI supports; omitted means all platforms. */
+    val clients: List<String>? = null,
     val tags: List<String>? = null,
     val contributes: Map<String, List<String>>? = null,
     val permissions: List<ExtensionPermission> = emptyList(),
@@ -246,6 +248,8 @@ data class PreviewManifest(
     val version: String? = null,
     val description: String? = null,
     val publisher: String? = null,
+    /** Client platforms this release's UI supports; omitted means all platforms. */
+    val clients: List<String>? = null,
     @SerialName("extension_pack") val extensionPack: List<ExtensionPackMember> = emptyList(),
 )
 

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../../lib/use-fs-live", () => ({ useFsLive: () => {} }));
 import { setToken } from "../../lib/api";
 import { getState } from "../../lib/store";
+import { mockUrlSignResponse } from "../../test/url-sign-fixture";
 import { t } from "../../i18n";
 import { FilesPanel } from "./FilesPanel";
 
@@ -27,6 +28,9 @@ beforeEach(async () => {
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { clicked.push(this.getAttribute("href") ?? ""); });
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const u = new URL(String(input), "http://local.invalid");
+    if (u.pathname === "/api/v1/auth/url-sign") {
+      return Response.json(mockUrlSignResponse(init));
+    }
     if (u.pathname.endsWith("/git/status")) return Response.json({ is_repo: false, files: [], commits: [] });
     if (u.pathname.endsWith("/fs")) return Response.json({ path: "/home/me/app", entries: [{ name: "src", dir: true, size: 0 }, { name: "a.txt", dir: false, size: 1 }], truncated: false });
     if (u.pathname.endsWith("/file")) return Response.json({ path: "/home/me/app/Untitled.txt", name: "Untitled.txt", size: 0, text: "", truncated: false, is_dir: false });
@@ -70,7 +74,9 @@ describe("FilesPanel New and zip (#5828)", () => {
     await act(async () => bar.querySelector<HTMLButtonElement>(`button[aria-label="${t("files-ops.download")}"]`)!.click()); await flush();
     expect(sent[0].path).toBe("/api/v1/machines/m1/files/zip");
     expect(sent[0].body).toEqual({ paths: ["/home/me/app/src", "/home/me/app/a.txt"], cwd: "/home/me/app", name: t("files-ops.archive_name") });
-    expect(clicked.some((h) => h.includes("file/download") && h.includes(encodeURIComponent("/tmp/persona-zips/z-1/")))).toBe(true);
+    await vi.waitFor(() => {
+      expect(clicked.some((h) => h.includes("file/download") && h.includes(encodeURIComponent("/tmp/persona-zips/z-1/")))).toBe(true);
+    });
   });
 
   it("duplicates and compresses from a row's menu, and copies to a folder (#5830)", async () => {

@@ -18,8 +18,11 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/modapi"
+	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/quota"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -33,6 +36,21 @@ import (
 // newTestManager is a Manager on a short temporary data directory with a fake hub.
 func newTestManager(t *testing.T) *Manager {
 	t.Helper()
+	off := modapi.OptInModules()
+	for _, program := range builtinext.StandardExtensions(moduleswitch.Set{}) {
+		if program.EnabledByDefault {
+			off = append(off, program.Module)
+		}
+	}
+	return newTestManagerWithModules(t, moduleswitch.Off(off...))
+}
+
+func newTestManagerWithModules(t *testing.T, modules moduleswitch.Set) *Manager {
+	t.Helper()
+	// The white-box extmgr binary does not link the modules/all composition root, so simulate the canonical full-build
+	// program seam (ownership + provider presence) that production registers. Trim-build wiring is tested separately
+	// under the persona_* tags in internal/modules/all.
+	registerFullComputerUseSeam()
 	dir := shortTempDir(t)
 	cfg := &Config{Listen: ":18660", Token: "test-master-token-" + randomHex(4), PublicURL: "http://hub.example:18660", dir: dir}
 	th := &testHub{}
@@ -51,7 +69,7 @@ func newTestManager(t *testing.T) *Manager {
 		over = true
 		logMu.Unlock()
 	})
-	h := New(Options{Dir: dir, Config: cfg, Hub: th, Logf: logf})
+	h := New(Options{Dir: dir, Config: cfg, Hub: th, Logf: logf, Modules: modules})
 	h.logger = log.New(io.Discard, "", 0)
 	h.version = "test"
 	th.h = h
@@ -68,6 +86,9 @@ func newTestManager(t *testing.T) *Manager {
 	}
 	h.apiMux = http.NewServeMux()
 	close(h.started)
+	// No lark-cli probe in the background (lark_docs.go): the machine's lark-cli is not the test's; a test that wants
+	// one asks (probeLarkDocs).
+	h.larkDocs.at = time.Now()
 	tm := &testModels{launchers: map[string][2]string{}}
 	tm.usable.Store(true)
 	testModelsOf.Store(h, tm)
@@ -376,6 +397,7 @@ func (h *Manager) routes() http.Handler {
 				set(extwire.HeaderPaired, "1")
 			}
 		}
+		set(extwire.HeaderHub, "owner-hub")
 		set(extwire.HeaderLang, string(i18n.FromRequest(r).Or(h.userLang())))
 		set(extwire.HeaderRemote, remoteIP(r).String())
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/-/auth/loopback") && remoteIP(r).IsLoopback() && r.TLS == nil {

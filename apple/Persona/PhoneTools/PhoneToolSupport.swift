@@ -28,7 +28,7 @@ nonisolated enum ToolErrors {
             switch failure.kind {
             case .denied:
                 return "没有权限：\(failure.message)。\(PhoneToolError.grantHint)" // i18n-ignore
-                    + "\nPermission denied: \(failure.message). Turn it on in Persona › Settings › Connectors › This iPhone on the phone; "
+                    + "\nPermission denied: \(failure.message). Turn it on in Persona › Settings › Devices & Persona Server › This iPhone on the phone; "
                     + "if it was refused before, iOS will not ask again, so allow it in the iOS Settings app › Persona."
             case .invalidArgument:
                 return "参数错误 / Invalid argument: \(failure.message)" // i18n-ignore

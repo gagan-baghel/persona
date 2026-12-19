@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { initI18n } from "../../i18n";
+import { initI18n, t } from "../../i18n";
 import { setToken } from "../../lib/api";
 import { MANAGER_HEADER } from "../../lib/manager-choice";
 import { sourceLabel, StandingAuthorizations } from "./StandingAuthorizations";
@@ -130,4 +130,60 @@ it("words a known source in the page's language, whatever language it was writte
   await initI18n("zh-Hans");
   expect(sourceLabel("Main conversation")).toBe("主对话"); // i18n-ignore: expected words
   expect(sourceLabel(suggested)).toBe("推荐规则：14 天内给出 3 次相同回复，并点击「总是」确认。"); // i18n-ignore: expected words
+});
+
+const delegation = { machine_id: "machine-example", session_id: "session-example", todo_id: "todo-example",
+  recipients: ["recipient-one", "recipient-two"], topic: "Coordinate the release", expires_at: "2027-01-02T03:04:00Z",
+  allow_groups: false, allow_everyone: false };
+const delegatedGrant = { ...grant, messages: { channel: "larkcli", target: "agent_communication", scenario: "assistant_message", identity: "user", delegation } };
+
+it("shows delegation scope and includes it in the existing revocation confirmation", async () => {
+  await loaded([delegatedGrant]);
+  for (const value of [delegation.machine_id, delegation.session_id, delegation.todo_id, delegation.topic, ...delegation.recipients,
+    "Expires", "Group messages allowed", "Everyone mentions allowed"]) {
+    expect(text()).toContain(value);
+  }
+  expect(host.querySelector(`time[datetime="${delegation.expires_at}"]`)).not.toBeNull();
+  expect(host.querySelector("h3")?.textContent).toContain(delegation.topic);
+  expect(host.querySelector("h3")?.textContent).not.toContain("agent_communication");
+  await click("Revoke…");
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(delegation.topic);
+  expect(document.querySelector('[role="dialog"]')?.querySelector("p.font-mono")?.textContent).not.toContain("agent_communication");
+  await click("Revoke authorization");
+  expect(writes()).toHaveLength(1);
+  await answer(writes()[0], { ok: true, revision: 2 });
+  expect(host.querySelectorAll("article")).toHaveLength(0);
+});
+
+it("filters reusable task scopes by todo or exact machine/session pair", async () => {
+  await act(async () => root.render(<StandingAuthorizations manager="example-manager" context={{ todoId: "todo-example", machineId: "another-machine", sessionId: "another-session" }} />));
+  await answer(calls[0], { revision: 1, authorizations: [delegatedGrant, { ...delegatedGrant, id: "matched-session", messages: { ...delegatedGrant.messages, delegation: { ...delegation, todo_id: undefined, machine_id: "another-machine", session_id: "another-session" } } }, { ...delegatedGrant, id: "wrong-session", messages: { ...delegatedGrant.messages, delegation: { ...delegation, todo_id: "other", session_id: "other" } } }, grant] });
+  expect(host.querySelectorAll("article")).toHaveLength(2);
+});
+
+it("does not describe delegated recipients as all chats when legacy target/scenario are absent", async () => {
+  await loaded([{ ...delegatedGrant, messages: { channel: "larkcli", identity: "user", delegation: { ...delegation, allow_groups: true, allow_everyone: true } } }]);
+  expect(host.querySelector("h3")?.textContent).toContain(delegation.topic);
+  expect(host.querySelector("h3")?.textContent).not.toContain("All chats");
+  expect(host.textContent).not.toContain("settings-outbound.undefined");
+  expect([...host.querySelectorAll("dd")].filter(el => el.textContent === "Yes")).toHaveLength(2);
+});
+
+it("shows the task hint only for current grants and removes it on revocation", async () => {
+  const scoped = (id: string, expires_at: string) => ({
+    ...grant, id, messages: { channel: "mail", identity: "owner", delegation: {
+      todo_id: "task", topic: "Scheduling", recipients: [], expires_at,
+    } },
+  });
+  await act(async () => root.render(<StandingAuthorizations manager="example-manager" context={{ todoId: "task" }} compact />));
+  expect(host.textContent).toBe("");
+  await answer(calls[0], { revision: 1, authorizations: [grant,
+    scoped("old", "2000-01-01T00:00:00Z"), scoped("active", "2099-01-01T00:00:00Z")] });
+  await click(t("tasks-core.manage_scopes"));
+  expect(buttons(t("settings-standing.revoke"))).toHaveLength(1);
+  await click(t("settings-standing.revoke"));
+  await click(t("settings-standing.confirm_revoke"));
+  expect(writes()[0].path).toBe(path + "/active");
+  await answer(writes()[0], { ok: true, revision: 2 });
+  expect(host.textContent).toBe("");
 });

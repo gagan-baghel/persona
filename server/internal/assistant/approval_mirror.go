@@ -2,35 +2,28 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/askround"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// defaultApprovalMirrorTools limits the two new routes to operations that can
-// change something. Read-only runtime tools are deliberately absent. A node
-// command gate contributes only its explicit WriteOperation classification;
-// extension writes are admitted through ToolAccess below, so installing a
-// connector does not require editing this list. After the read-only exclusion,
-// an explicit approval_mirror_tools replaces the complete write list and both
-// fallbacks.
-var defaultApprovalMirrorTools = []string{
-	"Write", "Edit", "MultiEdit", "NotebookEdit",
-	"agent_archive", "agent_autoname", "agent_interrupt", "agent_modes", "agent_send", "agent_start", "agent_supervise",
-	"cancel_followup", "conversation_new", "conversation_send", "direction_name", "kb_update", "mail_send", "notify_user",
-	"persona_settings", "repository_add", "schedule_followup", "schedule_routine", "skill_import", "supervision_finish",
-	"task_plan", "task_review", "task_scope", "todo_complete", "todo_create", "todo_delete", "todo_reopen", "todo_update",
-}
+var defaultApprovalMirrorTools = settings.DefaultApprovalMirrorTools()
 
 // These reads stay out even if a malformed card claims write metadata or an
 // explicit custom allowlist names one. The allowlist selects among writes; it
 // is not a way to route read-only confirmations.
 var defaultApprovalMirrorReadTools = map[string]bool{
 	"Read": true, "Glob": true, "Grep": true, "WebFetch": true, "WebSearch": true,
-	"inbox_suggest": true, "kb_get": true, "kb_list": true, "kb_search": true,
+	"inbox_suggest": true, "kb_get": true, "kb_graph": true, "kb_list": true, "kb_search": true,
 	"lark_chats": true, "lark_messages": true, "lark_search": true,
 	"larkcli_chats": true, "larkcli_messages": true, "larkcli_search": true,
 }
@@ -38,6 +31,7 @@ var defaultApprovalMirrorReadTools = map[string]bool{
 // Built-in read families that are not connector declarations or Inbox-policy entries.
 var approvalMirrorAssistantReadTools = map[string]bool{
 	"a2a_get": true, "a2a_read": true, "a2a_sessions": true,
+	expandEventTool: true,
 	"mail_accounts": true, "mail_read": true, "mail_search": true,
 	"resource_get": true, "resource_status": true, "todo_decisions": true,
 }
@@ -55,28 +49,10 @@ func approvalMirrorKnownReadTool(name string) bool {
 	return inboxReadOnlyTools[name] || inboxReadOnlyPhoneTools[name]
 }
 
-func approvalMirrorToolName(name string) string {
-	name = compat.CanonicalMCPToolName(strings.TrimSpace(name))
-	rest, ok := strings.CutPrefix(name, "mcp__")
-	i := strings.LastIndex(rest, "__")
-	if !ok || i <= 0 || !compat.IsMCPServer(strings.TrimPrefix(rest[:i], "plugin_")) || rest[i+2:] == "" {
-		return name
-	}
-	return rest[i+2:]
-}
+func approvalMirrorToolName(name string) string { return settings.ApprovalMirrorToolName(name) }
 
 func cleanApprovalMirrorTools(names []string) []string {
-	out := make([]string, 0, len(names))
-	seen := make(map[string]bool, len(names))
-	for _, name := range names {
-		name = approvalMirrorToolName(name)
-		if name == "" || seen[name] {
-			continue
-		}
-		seen[name] = true
-		out = append(out, name)
-	}
-	return out
+	return settings.CleanApprovalMirrorTools(names)
 }
 
 func approvalMirrorToolNames(v Settings) []string {
@@ -197,41 +173,12 @@ func (s *Service) mainApprovalMirror(ctx context.Context, ix proto.Interaction) 
 	return mirror, true
 }
 
-// sameApprovalOccurrence distinguishes a resumed card from a later operation
-// whose runtime happened to reuse its ID. Ordinary cards use their creation
-// timestamp. A detachable original replay may refresh it, so exact call bytes
-// are its occurrence identity instead.
-func sameApprovalOccurrence(a, b proto.Interaction) bool {
-	if a.ID != b.ID || a.MachineID != b.MachineID || a.SessionID != b.SessionID {
-		return false
-	}
-	if a.Detachable || b.Detachable {
-		if !a.Detachable || !b.Detachable {
-			return false
-		}
-		af, aerr := detachedFingerprint(a)
-		bf, berr := detachedFingerprint(b)
-		return aerr == nil && berr == nil && af == bf
-	}
-	return !a.CreatedAt.IsZero() && a.CreatedAt.Equal(b.CreatedAt)
-}
+// sameApprovalOccurrence distinguishes a resumed card from a later operation whose runtime reused its ID.
+func sameApprovalOccurrence(a, b proto.Interaction) bool { return askround.SameOccurrence(a, b) }
 
-// sameDurableApprovalOccurrence is the strict-finalization counterpart. Zero
-// timestamps are equal for legacy tombstones; detachable calls retain exact
-// fingerprint identity even when a replay refreshed its display timestamp.
+// sameDurableApprovalOccurrence is the strict-finalization counterpart.
 func sameDurableApprovalOccurrence(a, b proto.Interaction) bool {
-	if a.ID != b.ID || a.MachineID != b.MachineID || a.SessionID != b.SessionID {
-		return false
-	}
-	if a.Detachable || b.Detachable {
-		if !a.Detachable || !b.Detachable {
-			return false
-		}
-		af, aerr := detachedFingerprint(a)
-		bf, berr := detachedFingerprint(b)
-		return aerr == nil && berr == nil && af == bf
-	}
-	return a.CreatedAt.Equal(b.CreatedAt)
+	return askround.SameDurableOccurrence(a, b)
 }
 
 // recordedApprovalMirrorIntent restores both true and false for the same
@@ -287,4 +234,36 @@ func (s *Service) pendingDisplayInteractions(ctx context.Context) []proto.Intera
 		}
 	}
 	return out
+}
+
+// approvalExplanationInput returns arguments from a currently pending owner card.
+func (s *Service) approvalExplanationInput(ctx context.Context, id string, created time.Time) (string, json.RawMessage) {
+	if !s.approvalPlainExplainOn(ctx) {
+		return "", nil
+	}
+	s.fleet.mu.Lock()
+	defer s.fleet.mu.Unlock()
+	p := s.fleet.interactions[id]
+	if p == nil || p.claimed || !p.told || !p.ix.CreatedAt.Equal(created) {
+		return "", nil
+	}
+	ix := p.ix
+	if ix.Kind != proto.IxPermission || ix.Private || ix.Secret || len(ix.Fields) != 0 || ix.EditableText != "" {
+		return "", nil
+	}
+	return ix.ToolName, ix.ToolInput
+}
+
+func (s *Service) approvalExplanationRoute() {
+	s.handle(assistantwire.RouteApprovalExplanation, cardpolicy.Handler(fullRole, s.approvalExplanationInput,
+		func(ctx context.Context, req ai.Request, out any) error {
+			client, _, err := s.models().ResolveDirectPurposeClientFailFast(ctx, "inbox.triage", "approval_explanation")
+			if err != nil {
+				return err
+			}
+			if client == nil {
+				return errors.New("approval explanation model unavailable")
+			}
+			return client.JSONRequest(ctx, req, out)
+		}))
 }

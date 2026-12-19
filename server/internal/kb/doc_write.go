@@ -103,6 +103,9 @@ func (e *Engine) PutDoc(w DocWrite, writer, source string, now time.Time) (DocWr
 	it.Summary = norm.Summary
 	it.Note = oneLine(norm.Summary)
 	it.Content = norm.Body
+	it.BodyFetchedAt, it.BodySourceUpdatedAt = now, now
+	it.BodyState, it.BodyBytes = "", len(norm.Body)
+	it.normalizeBody()
 	it.BodyHash = bodyHash
 	it.Category = norm.Category
 	it.Sensitive = norm.Sensitive

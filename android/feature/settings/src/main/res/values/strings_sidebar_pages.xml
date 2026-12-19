@@ -2,7 +2,20 @@
 <resources>
     <string name="settings_sidebar_pages_title">Organize sidebar</string>
     <string name="settings_sidebar_pages_detail">Order, groups, and what goes under More</string>
-    <string name="settings_sidebar_pages_search_aliases">sidebar pages more groups order organize navigation</string>
+    <string name="settings_sidebar_pages_search_aliases">sidebar pages more groups order organize navigation hidden restore</string>
+    <string name="settings_sidebar_hidden_title">Hidden sidebar entries</string>
+    <string name="settings_sidebar_hidden_hint">Restoring an entry puts it back in its previous location, including More.</string>
+    <string name="settings_sidebar_hidden_empty">No entries are hidden.</string>
+    <string name="settings_sidebar_hidden_read_only">Use a connected device with permission to restore these entries.</string>
+    <string name="settings_sidebar_visibility_hint">Hide removes an entry from the sidebar and More on all your devices. Links to the page still work.</string>
+    <string name="settings_sidebar_hide">Hide</string>
+    <string name="settings_sidebar_restore">Restore</string>
+    <string name="settings_sidebar_hide_page">Hide %1$s from the sidebar and More</string>
+    <string name="settings_sidebar_restore_page">Restore %1$s to its previous location</string>
+    <string name="settings_sidebar_list_page">Show %1$s in the sidebar instead of More</string>
+    <string name="settings_sidebar_hidden_done">Hid the entry for %1$s</string>
+    <string name="settings_sidebar_restored_done">Restored the entry for %1$s</string>
+    <string name="settings_sidebar_visibility_failed">Could not change the entry for %1$s. Try again.</string>
     <string name="settings_sidebar_pages_default_group">Pages</string>
     <string name="settings_sidebar_pages_reset">Reset</string>
     <string name="settings_sidebar_pages_reset_done">Sidebar reset to defaults</string>

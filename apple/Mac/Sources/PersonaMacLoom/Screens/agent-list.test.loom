@@ -1,0 +1,42 @@
+test "lists Agents but not Persona chats" {
+    handle("appear")
+    advance(20)
+    expect(element("agent-s-1").exists && element("agent-s-2").exists)
+    expect(!element("agent-main-1").exists)
+}
+
+test "the Needs you filter keeps the waiting Agent" {
+    handle("appear")
+    advance(20)
+    select("filter", 1)
+    expect(element("agent-s-1").exists && !element("agent-s-2").exists)
+}
+
+test "search matches the title" {
+    handle("appear")
+    advance(20)
+    type("search", "build")
+    expect(element("agent-s-1").exists && !element("agent-s-2").exists)
+}
+
+test "opening an Agent asks the app for its session" {
+    handle("appear")
+    advance(20)
+    tap("agent-s-2")
+    expectCall("app.open", args: ["/s/desk/s-2"])
+}
+
+test "search and filters follow their own placements" {
+    handle("appear")
+    advance(20)
+    type("search", "build")
+    expect(!element("agent-s-2").exists)
+    set(layout: ["search": "hidden", "filters": "more"])
+    expect(!element("search").exists && !element("filter").exists)
+    expect(element("agent-s-2").exists)
+    tap("agents-more")
+    select("filter", 1)
+    expect(!element("agent-s-2").exists)
+    set(layout: ["search": "hidden", "filters": "hidden"])
+    expect(element("agent-s-2").exists && !element("agents-more").exists)
+}

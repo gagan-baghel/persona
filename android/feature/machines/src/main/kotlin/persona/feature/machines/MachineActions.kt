@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import persona.core.contracts.Machine
 import persona.core.contracts.api.AgentLauncher
 import persona.core.contracts.api.MachineManagement
+import persona.core.contracts.api.MachinePersonaSessionFilter
+import persona.core.contracts.api.PersonaSessionFilterSignal
 import persona.core.contracts.api.SessionsRepository
 import persona.core.contracts.api.hubCodedFailure
 import persona.core.designsystem.UiText
@@ -31,12 +33,24 @@ internal sealed interface MachineNotice {
     data class DeployFailed(val reason: UiText) : MachineNotice
     /** "Also show botmux sessions" was not saved; the switch is back where it was. */
     data class BotmuxFailed(val reason: UiText) : MachineNotice
+    /** Turning off the Persona-only session filter failed; the chip stays on. */
+    data class PersonaSessionFilterFailed(val reason: UiText) : MachineNotice
     /** Move to…: the computer is [name]'s now (docs/assistant/managers.md). */
     data class Moved(val name: String) : MachineNotice
     data class MoveFailed(val reason: UiText) : MachineNotice
     /** Renamed: the hub calls the computer [name] now. */
     data class Renamed(val name: String) : MachineNotice
     data class RenameFailed(val reason: UiText) : MachineNotice
+    /** Removed: the hub revoked Persona Link credentials and dropped the computer (or scheduled it for restart). */
+    data class Removed(val name: String, val restartRequired: Boolean = false) : MachineNotice
+    data class RemoveFailed(val reason: UiText) : MachineNotice
+
+    val feedbackStyle: persona.core.designsystem.FeedbackStyle get() = when (this) {
+        Connected, is Moved, is Renamed, is Removed -> persona.core.designsystem.FeedbackStyle.Success
+        is NotYet -> persona.core.designsystem.FeedbackStyle.Info
+        is ReconnectFailed, is DeployFailed, is BotmuxFailed, is PersonaSessionFilterFailed, is MoveFailed, is RenameFailed, is RemoveFailed ->
+            persona.core.designsystem.FeedbackStyle.Error
+    }
 
     fun text(resources: Resources): String = when (this) {
         Connected -> resources.getString(R.string.machines_notice_connected)
@@ -45,10 +59,16 @@ internal sealed interface MachineNotice {
         is ReconnectFailed -> resources.getString(R.string.machines_notice_reconnect_failed, reason.resolve(resources))
         is DeployFailed -> resources.getString(R.string.machines_notice_deploy_failed, reason.resolve(resources))
         is BotmuxFailed -> resources.getString(R.string.machines_notice_botmux_failed, reason.resolve(resources))
+        is PersonaSessionFilterFailed -> resources.getString(R.string.machines_notice_persona_filter_failed, reason.resolve(resources))
         is Moved -> resources.getString(R.string.machines_notice_moved, name)
         is MoveFailed -> resources.getString(R.string.machines_notice_move_failed, reason.resolve(resources))
         is Renamed -> resources.getString(R.string.machines_notice_renamed, name)
         is RenameFailed -> resources.getString(R.string.machines_notice_rename_failed, reason.resolve(resources))
+        is Removed -> resources.getString(
+            if (restartRequired) R.string.machines_notice_removed_restart else R.string.machines_notice_removed,
+            name,
+        )
+        is RemoveFailed -> resources.getString(R.string.machines_notice_remove_failed, reason.resolve(resources))
     }
 }
 
@@ -74,10 +94,18 @@ internal data class MachineActionsState(
     /** "Also show botmux sessions" (#2575); null until the hub answered, and on an older hub without the route: no switch. */
     val botmux: Boolean? = null,
     val botmuxSaving: Boolean = false,
+    /** Effective Persona-only session filter for [personaSessionFilterMachineId] (G20, #26762); null until read or unsupported. */
+    val personaSessionFilter: MachinePersonaSessionFilter? = null,
+    val personaSessionFilterMachineId: String? = null,
+    val personaSessionFilterSaving: Boolean = false,
     /** Move to… was sent and not answered yet. */
     val moving: Boolean = false,
     /** Rename was sent and not answered yet. */
     val renaming: Boolean = false,
+    /** Remove computer was sent and not answered yet. */
+    val removing: Boolean = false,
+    /** Last inline removal refusal shown inside the confirmation dialog; cleared on dismiss or retry. */
+    val removeError: UiText? = null,
     /** One confirmed SSH-to-Link start per computer, retained until the machine list resolves it. */
     val linkSwitches: Map<String, LinkSwitchAttempt> = emptyMap(),
 )
@@ -91,6 +119,7 @@ internal class MachineActionsViewModel(
     private val sessions: SessionsRepository,
     private val reconnectWaitMillis: Long = 15_000,
     private val linkSwitchClock: () -> Long = { System.currentTimeMillis() },
+    private val personaFilterDebounceMillis: Long = 500L,
 ) : ViewModel() {
     private val mutable = MutableStateFlow(MachineActionsState())
     val state = mutable.asStateFlow()
@@ -98,6 +127,7 @@ internal class MachineActionsViewModel(
     /** One notice per finished action, for the app's feedback. */
     val notices = noticeChannel.receiveAsFlow()
     private var launchersJob: Job? = null
+    private var personaFilterJob: Job? = null
     private val observedLinkSwitches = mutableSetOf<String>()
 
     /** Again when it comes online (after "Reconnect"): an offline machine has no launchers to list. */
@@ -146,6 +176,115 @@ internal class MachineActionsViewModel(
         }
     }
 
+    /**
+     * Reads this computer's effective Persona-only session filter (G20, #26762). Hubs predating both the per-computer
+     * and legacy routes answer null (chip hidden). A read while a dismiss write is in flight is skipped so stale data
+     * never overrides the pending mutation.
+     */
+    fun loadPersonaSessionFilter(machineId: String, manager: String? = null) {
+        val switched = state.value.personaSessionFilterMachineId != machineId
+        if (switched) {
+            personaFilterJob?.cancel()
+            mutable.update {
+                it.copy(
+                    personaSessionFilter = null,
+                    personaSessionFilterMachineId = machineId,
+                    personaSessionFilterSaving = false,
+                )
+            }
+        } else if (state.value.personaSessionFilterSaving) {
+            return
+        }
+        personaFilterJob?.cancel()
+        personaFilterJob = viewModelScope.launch {
+            val read = try {
+                management.personaSessionFilter(machineId, manager)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return@launch
+            }
+            mutable.update { current ->
+                if (current.personaSessionFilterMachineId != machineId || current.personaSessionFilterSaving) current
+                else current.copy(personaSessionFilter = read, personaSessionFilterMachineId = machineId)
+            }
+        }
+    }
+
+    /** Subscribes to pushed filter/session/reconnect invalidations while the computer detail screen is open. */
+    suspend fun observePersonaSessionFilter(machineId: String, manager: String? = null) {
+        coroutineScope {
+            var debounced: Job? = null
+            management.personaSessionFilterChanges(machineId, manager).collect { signal ->
+                when (signal) {
+                    PersonaSessionFilterSignal.FilterChanged -> {
+                        debounced?.cancel()
+                        loadPersonaSessionFilter(machineId, manager)
+                        launch {
+                            try { sessions.refresh() }
+                            catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { }
+                        }
+                    }
+                    PersonaSessionFilterSignal.Reconnected -> {
+                        debounced?.cancel()
+                        loadPersonaSessionFilter(machineId, manager)
+                    }
+                    PersonaSessionFilterSignal.SessionsChanged -> {
+                        debounced?.cancel()
+                        debounced = launch {
+                            delay(personaFilterDebounceMillis)
+                            loadPersonaSessionFilter(machineId, manager)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Turns off the effective Persona-only session filter with one tap (`PUT {"on": false}`), guarded against double
+     * taps, refreshing the session list on success and keeping the chip with an error notice on failure.
+     */
+    fun turnOffPersonaSessionFilter(machineId: String, manager: String? = null) {
+        val before = state.value.personaSessionFilter
+            ?.takeIf { state.value.personaSessionFilterMachineId == machineId && it.on }
+            ?: return
+        if (state.value.personaSessionFilterSaving) return
+        personaFilterJob?.cancel()
+        mutable.update { it.copy(personaSessionFilterSaving = true) }
+        viewModelScope.launch {
+            try {
+                val saved = management.setPersonaSessionFilter(
+                    machineId = machineId,
+                    on = false,
+                    scope = before.scope,
+                    manager = manager,
+                )
+                mutable.update { current ->
+                    if (current.personaSessionFilterMachineId != machineId) current
+                    else current.copy(personaSessionFilter = saved)
+                }
+                try { sessions.refresh() }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                mutable.update { current ->
+                    if (current.personaSessionFilterMachineId != machineId) current
+                    else current.copy(personaSessionFilter = before)
+                }
+                noticeChannel.trySend(MachineNotice.PersonaSessionFilterFailed(failureReasonText(error)))
+            } finally {
+                mutable.update { current ->
+                    if (current.personaSessionFilterMachineId != machineId) current
+                    else current.copy(personaSessionFilterSaving = false)
+                }
+            }
+        }
+    }
+
     /** Renames the computer on its hub ("" is its id again); the hub's `machines` push brings the name to the page, read now too. */
     fun rename(machineId: String, name: String) {
         if (state.value.renaming) return
@@ -158,6 +297,34 @@ internal class MachineActionsViewModel(
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { noticeChannel.trySend(MachineNotice.RenameFailed(failureReasonText(error))) }
             finally { mutable.update { it.copy(renaming = false) } }
+        }
+    }
+
+    /** Clears the inline removal error before opening or dismissing the confirmation dialog. */
+    fun clearRemoveError() {
+        if (state.value.removeError != null) mutable.update { it.copy(removeError = null) }
+    }
+
+    /**
+     * Removes a paired computer from its hub (`DELETE /api/v1/machines/{id}`): prevents re-entry while in flight,
+     * refreshes the machine list immediately on success, and invokes [onRemoved] so callers can exit the detail page
+     * and clear stale machine selections.
+     */
+    fun remove(machineId: String, name: String, onRemoved: () -> Unit = {}) {
+        if (state.value.removing) return
+        mutable.update { it.copy(removing = true, removeError = null) }
+        viewModelScope.launch {
+            try {
+                val result = management.remove(machineId)
+                noticeChannel.trySend(MachineNotice.Removed(name, result.restartRequired))
+                try { sessions.refresh() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
+                onRemoved()
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                val reason = failureReasonText(error)
+                mutable.update { it.copy(removeError = reason) }
+                noticeChannel.trySend(MachineNotice.RemoveFailed(reason))
+            } finally { mutable.update { it.copy(removing = false) } }
         }
     }
 

@@ -6,7 +6,9 @@ import {
   encodeTopicSegment,
   groupConversationTopics,
   hasSubstantiveTopicsPresence,
-  parseConversationTopicsRead
+  normalizeTopicResolutionNote,
+  parseConversationTopicsRead,
+  validTopicResolutionNote
 } from '../core/ConversationTopics';
 import type {
   ConversationTopic,
@@ -261,10 +263,16 @@ export class ConversationTopicsStore {
     resolution: string
   ): Promise<boolean> {
     const trimmedTitle = title.trim();
-    const trimmedResolution = resolution.trim();
-    if (!trimmedTitle || (resolved && !trimmedResolution) || (!model.connected && !model.demo)) return false;
+    const trimmedResolution = normalizeTopicResolutionNote(resolution);
+    if (!trimmedTitle || (!model.connected && !model.demo)) return false;
     const group = model.profile.id || (model.demo ? 'demo' : '');
     const cell = this.cell(group, conversationId);
+    if (resolved && !validTopicResolutionNote(trimmedResolution)) {
+      if (cell.state === 'ready' && cell.board) {
+        cell.setState('ready', cell.board, cell.labels, cell.refreshing, false, 'topics_resolve_note_required');
+      }
+      return false;
+    }
     const version = cell.currentVersion();
     if (version === null) return false;
     const key = this.scopeKey(group, conversationId);
@@ -303,8 +311,17 @@ export class ConversationTopicsStore {
     topic: ConversationTopic,
     resolution: string
   ): Promise<boolean> {
-    const trimmed = resolution.trim();
-    if (!trimmed) return false;
+    const trimmed = normalizeTopicResolutionNote(resolution);
+    const group = model.profile.id || (model.demo ? 'demo' : '');
+    if (!validTopicResolutionNote(trimmed)) {
+      if (conversationId) {
+        const cell = this.cell(group, conversationId);
+        if (cell.state === 'ready' && cell.board) {
+          cell.setState('ready', cell.board, cell.labels, cell.refreshing, false, 'topics_resolve_note_required');
+        }
+      }
+      return false;
+    }
     const patch: TopicPatchPayload = {
       status: 'resolved',
       resolution: trimmed
@@ -416,9 +433,10 @@ export class ConversationTopicsStore {
       return;
     }
     const isConflict = error instanceof HttpFailure && error.message === 'conversation_topics_conflict';
+    const serverMsg = error instanceof HttpFailure ? (error.userMessage || error.message) : error.message;
     const message = isConflict
       ? 'conversation_topics_conflict'
-      : (error.message || 'failed');
+      : (serverMsg || 'failed');
     if (cell.state === 'ready' && cell.board) {
       cell.setState('ready', cell.board, cell.labels, false, false, message);
     }

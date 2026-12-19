@@ -3,9 +3,9 @@
 package node
 
 import (
-	"github.com/nwverse/persona/server/internal/modules/imessage"
+	"github.com/nwverse/persona/server/extensions/imessage"
 	"github.com/nwverse/persona/server/internal/node/imessageport"
 )
 
-// The iMessage module on a Mac's node: it answers the hub's connector.* RPCs from this Mac's Messages.
-func init() { imessageport.Provide(imessage.Module{}.Info().ID, imessage.ServeLocal) }
+// The built-in fallback and the Darwin program share the same read-only handler.
+func init() { imessageport.Provide(imessage.ServeLocal) }

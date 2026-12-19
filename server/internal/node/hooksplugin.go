@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/secgate"
 )
 
 // Persona's hooks (questions, permission requests and turn ends go to the phone; docs/integrations/claude-integration.md) reach
@@ -73,7 +75,7 @@ func (n *Node) setLiveReplies(on bool) {
 		return
 	}
 	h, ok := n.hosts.Get(host.Herdr).(*herdrHost)
-	if !ok || h.c == nil {
+	if !ok || h.Client() == nil {
 		return
 	}
 	type todo struct {
@@ -96,11 +98,26 @@ func (n *Node) setLiveReplies(on bool) {
 	if len(work) == 0 {
 		return
 	}
+	n.resumeWait.Add(1)
 	go func() {
+		defer n.resumeWait.Done()
 		for _, w := range work {
 			n.reportResume(context.Background(), h, w.pane, w.spec)
 		}
 	}()
+}
+
+// setAgyLiveReplies is node.configure live_replies' Antigravity entry (Settings › Live replies, #26900). Antigravity
+// gets no --plugin-dir: the switch covers its ACP stream (session.delta, runtimes_events.go) and the landed-step
+// activity its rows show (applyAgyActivity). One already running is not restarted. A real flip pokes every session-list
+// watcher so existing terminal rows show or clear that activity at once instead of waiting for another step to land.
+func (n *Node) setAgyLiveReplies(on bool) {
+	if n.live.agyOff.Swap(!on) == !on {
+		return
+	}
+	for _, sig := range n.signalSnapshot() {
+		sig.poke(false)
+	}
 }
 
 // pluginFiles is a plugin named name with hooks as files, by path under its directory; its version is the hooks' hash,
@@ -156,4 +173,17 @@ func (n *Node) claudeStartSettings(ctx context.Context, launcher, kind, cwd stri
 		}
 	}
 	return settings, plugin
+}
+
+func (n *Node) readonlyHooksPlugin() string {
+	return secgate.EnsureReadonlyPlugin(filepath.Join(n.dir, "claude-hooks", "readonly"), readonlyPreToolEntry(runtime.GOOS, n.bin, n.dir), func(p string, b []byte) error {
+		_ = os.MkdirAll(filepath.Dir(p), 0o700)
+		return writeFileAtomic(p, b)
+	})
+}
+
+func (n *Node) claudeReadonlyStartSettings(settings string) (string, error) {
+	return secgate.WriteReadonlySettings(settings, readonlyPreToolEntry(runtime.GOOS, n.bin, n.dir), os.ReadFile, func(b []byte) (string, error) {
+		return writeModelSettings(n.dir, "readonly", b)
+	})
 }

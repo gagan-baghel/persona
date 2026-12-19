@@ -21,7 +21,7 @@
   "failed": "{name} はその操作を完了できませんでした",
   "bad_answer": "{name} から Persona が使えない応答が返りました",
   "deadline": "{name} の応答に時間がかかりすぎました。もう一度お試しください",
-  "no_database": "クラウドサーバーのリンクにはハブのデータベースが必要です",
+  "no_database": "クラウドサーバーのリンクには Persona サーバーのデータベースが必要です",
   "store_failed": "クラウドサーバーのリンクを読み込むか保存できませんでした",
   "recovery_gone": "そのサーバーはもう存在しません",
   "recovery_start_timeout": "サーバーが時間内に起動しませんでした",

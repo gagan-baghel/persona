@@ -9,9 +9,9 @@ import { ordered, useSidebarPrefs } from "../../lib/sidebar-pages";
 import { saveStartPage, startPageGone, useExtensionPagesKnown, useStartPage, useStartPageSynced } from "../../lib/start-page";
 import { useStore } from "../../lib/store";
 import { useWorkspaceBoardSetting } from "../../lib/workspace-board-setting";
-import { toast } from "../../ui/atoms";
-import { useNavPages } from "../Sidebar";
-import { Group, Row } from "./SettingsParts";
+import { cx, toast } from "../../ui/atoms";
+import { useNavPages } from "../SidebarParts";
+import { Group, Row, settingsFieldClass, SettingMetaBadge } from "./SettingsParts";
 
 /** Chooses a page and shows a failed save beside the user's other work, without putting those words in the first screen. */
 export async function chooseStartPage(key: string) {
@@ -36,14 +36,14 @@ export function StartPageGroup() {
   const name = (p: (typeof all)[number]) => (p.k.startsWith("p:") && p.title?.startsWith(`${p.label} · `) ? p.title : p.label);
 
   return (
-    <Group anchor="start-page" title={t("settings.start_page")} footer={synced ? t("settings.start_page_footer_synced") : t("settings.start_page_footer_local")}>
+    <Group anchor="start-page" title={t("settings.start_page")} right={<SettingMetaBadge kind={synced ? "synced" : "device"} />} footer={synced ? t("settings.start_page_footer_synced") : t("settings.start_page_footer_local")}>
       <Row label={t("settings.start_page_open_on")} hint={gone ? t("settings.start_page_gone") : t("settings.start_page_hint")} wrapHint stackOnNarrow anchor="open-on">
         {/* on a phone under its sentence, the width of the row (as Language) */}
         <select
           value={key}
           onChange={(e) => void chooseStartPage(e.target.value)}
           aria-label={t("settings.start_page_open_on")}
-          className="h-8 min-w-36 max-w-full rounded-control bg-field px-2.5 text-meta text-ink shadow-inset-field outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)] max-sm:w-full"
+          className={cx(settingsFieldClass, "min-w-36 max-sm:w-full")}
         >
           <option value="">{t("settings.start_page_main")}</option>
           {pages.map((p) => (

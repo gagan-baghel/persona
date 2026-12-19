@@ -10,7 +10,7 @@ describe("quiet surfaces independent of restored status tints", () => {
     const card = interactions.slice(interactions.indexOf("function Card("), interactions.indexOf("function OptionLabel("));
     expect(card).toContain("bg-surface shadow-card");
     expect(card).toContain("border-t border-line bg-inset");
-    expect(card).toContain("text-attention");
+    expect(card).toContain("text-status-needs-ink");
     expect(card).not.toMatch(/bg-(green|orange|ai|red)-tint|text-red/);
   });
 });

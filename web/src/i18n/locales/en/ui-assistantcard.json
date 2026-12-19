@@ -13,12 +13,16 @@
   "elsewhere_short": "Another device",
   "status_pending": "Chosen; sending to the assistant",
   "status_sent": "Sent",
-  "status_failed": "Couldn't reach the assistant; the hub will retry",
+  "status_failed": "Couldn't reach the assistant; the Persona server will retry",
   "sending": "Sending…",
   "retry": "Retry",
-  "waiting": "You can answer once the reply is done and the hub has it",
-  "unsupported": "This hub doesn't take answers from cards yet",
+  "waiting": "You can answer once the reply is done and the Persona server has it",
+  "unsupported": "This Persona server doesn't take answers from cards yet",
+  "unavailable": "Couldn't display this card.",
   "check_number": "Check the numbers",
   "cannot_open": "The web can't open this target",
-  "from_card": "From a card"
+  "from_card": "From a card",
+  "reply_chosen": "Chosen",
+  "reply_receipt": "Answered on a card",
+  "reply_go_to_card": "Go to the card"
 }

@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -20,28 +22,20 @@ import (
 // Every input that has not gone in is on the conversation's row as an undelivered message (proto.Session.Undelivered,
 // the same bubbles #10194 draws), with why: queued, waiting behind an input whose receipt is not in, waiting for an
 // engine switch, awaiting its own receipt until a deadline, or expired. A send that is queued answers with its bubble at
-// once (logicalQueuedReply). A row with any of them is never idle (logicalDeliveryState).
+// once (logicalQueuedReply). Only inputs still in the queue contribute to the conversation's activity.
 //
 // An attempt whose receipt is still unknown at its deadline expires (expireLogicalInput): the payload stays, nothing
 // is sent again by itself, and the queue behind it goes on at once. Its owner then picks Retry (sent once more, last in
 // the queue) or Delete through the undelivered routes (logicalOwnerAction).
 
 // logicalInputDeliveryDeadline is how long an attempt may wait for its receipt before it expires. A var so tests
-// shorten it; PERSONA_INPUT_DELIVERY_DEADLINE overrides it within logicalInputDeadlineMin..Max (main.go).
-var logicalInputDeliveryDeadline = 150 * time.Second
+// shorten it; PERSONA_INPUT_DELIVERY_DEADLINE overrides it within logicalrow.InputDeadlineMin..Max (main.go).
+var logicalInputDeliveryDeadline = logicalrow.InputDeadlineDefault
 
-const (
-	logicalInputDeadlineMin = 30 * time.Second
-	logicalInputDeadlineMax = 30 * time.Minute
-)
-
-// logicalInputDeadlineFrom parses the override; ok=false keeps the default.
+// logicalInputDeadlineFrom parses the override; ok=false keeps the default. The bounds and parser
+// live in logicalrow.ParseInputDeadline (#34788, Lane C); this is the root forwarder.
 func logicalInputDeadlineFrom(v string) (time.Duration, bool) {
-	d, err := time.ParseDuration(v)
-	if err != nil || d < logicalInputDeadlineMin || d > logicalInputDeadlineMax {
-		return 0, false
-	}
-	return d, true
+	return logicalrow.ParseInputDeadline(v)
 }
 
 // logicalUndeliveredLimit bounds the inputs one snapshot reads across all conversations.
@@ -54,18 +48,14 @@ type logicalInputDeadlineStore interface {
 	ResolveExpiredConversationInput(context.Context, string, string, string, string, bool) (bool, error)
 }
 
-func (s *Service) logicalInputNow() time.Time {
-	if s.logicalInputClock != nil {
-		return s.logicalInputClock()
-	}
-	return time.Now()
-}
-
 // expireLogicalInput settles input, still unconfirmed for reason, once its deadline passed, and lets the queue behind
 // it go on now rather than at the next sweep. Before the deadline it does nothing: the reconciler asks again.
 func (s *Service) expireLogicalInput(ctx context.Context, st logicalSwitchStore, c *db.LogicalConversation, input db.ConversationInput, reason string) error {
 	store, ok := st.(logicalInputDeadlineStore)
-	now := s.logicalInputNow()
+	now := time.Now()
+	if s.logicalInputClock != nil {
+		now = s.logicalInputClock()
+	}
 	if !ok || input.ClaimedAt.IsZero() || now.Sub(input.ClaimedAt) < logicalInputDeliveryDeadline {
 		return nil
 	}
@@ -85,7 +75,24 @@ func (s *Service) expireLogicalInput(ctx context.Context, st logicalSwitchStore,
 	if next == nil || next.Deleted {
 		return nil
 	}
+	s.logicalInputFailed(ctx, st, next.MachineID, next.SessionID, input.ClientMsgID)
 	return s.drainLogicalInput(ctx, st, next)
+}
+
+// A failed input may never produce a turn-end event. Release only its own
+// unstarted turn and recheck held relays through the ordinary idle gates.
+func (s *Service) logicalInputFailed(ctx context.Context, st logicalSwitchStore, machine, id, msg string) {
+	b := &s.relays
+	b.mu.Lock()
+	if turn, ok := b.ownerTurns[id]; ok && msg != "" && turn.clientMsgID == msg && !turn.working {
+		delete(b.ownerTurns, id)
+	}
+	b.mu.Unlock()
+	if s.queuedFor(id) > 0 {
+		if pending, err := st.ConversationInputPending(ctx, machine, id); err == nil && !pending {
+			s.drainIfIdle(ctx, machine, id)
+		}
+	}
 }
 
 // logicalUndeliveredViews is every logical conversation's undelivered input, keyed by its public (machine, session).
@@ -100,74 +107,7 @@ func (s *Service) logicalUndeliveredViews(ctx context.Context) (map[[2]string][]
 		s.logf("assistant: undelivered logical input: %v", err)
 		return nil, false
 	}
-	return logicalUndeliveredMessages(s.lang(ctx), rows, logicalInputDeliveryDeadline), true
-}
-
-// logicalUndeliveredMessages turns queue rows (in queue order per conversation) into the row's messages.
-func logicalUndeliveredMessages(lang i18n.Lang, rows []db.ConversationUndeliveredInput, deadline time.Duration) map[[2]string][]proto.UndeliveredMessage {
-	out := map[[2]string][]proto.UndeliveredMessage{}
-	for start := 0; start < len(rows); {
-		key := [2]string{rows[start].LogicalMachine, rows[start].LogicalSession}
-		end := start
-		for end < len(rows) && rows[end].LogicalMachine == key[0] && rows[end].LogicalSession == key[1] {
-			end++
-		}
-		group := rows[start:end]
-		start = end
-		head, queued := "", 0
-		for _, r := range group {
-			switch r.Input.State {
-			case "sending", "in_doubt":
-				if head == "" {
-					head = r.Input.ClientMsgID
-				}
-			case "queued":
-				queued++
-			}
-		}
-		ahead := 0
-		list := make([]proto.UndeliveredMessage, 0, len(group))
-		for _, r := range group {
-			m := proto.UndeliveredMessage{ID: r.Input.ClientMsgID, Text: r.Text, Images: r.Images, At: r.CreatedAt.UTC(), State: proto.UndeliveredWaiting}
-			switch r.Input.State {
-			case db.ConversationInputExpired:
-				m.State, m.Reason, m.Since = proto.UndeliveredFailed, proto.UndeliveredReceiptExpired, r.ExpiredAt.UTC()
-			case "sending", "in_doubt":
-				m.Reason, m.Since, m.Deadline, m.Behind = proto.UndeliveredAwaitingReceipt, r.Input.ClaimedAt.UTC(), r.Input.ClaimedAt.Add(deadline).UTC(), queued
-				ahead++
-			default:
-				m.Since, m.Ahead = r.CreatedAt.UTC(), ahead
-				switch {
-				case head != "":
-					m.Reason, m.BlockedBy = proto.UndeliveredBehindUnconfirmed, wireids.ClientMsgID(head)
-				case r.SwitchPending:
-					m.Reason = proto.UndeliveredSwitchPending
-				default:
-					m.Reason = proto.UndeliveredQueued
-				}
-				ahead++
-			}
-			m.Error = logicalUndeliveredLine(lang, m.Reason)
-			list = append(list, m)
-		}
-		out[key] = list
-	}
-	return out
-}
-
-// logicalUndeliveredLine is the line under the bubble, in the owner's language.
-func logicalUndeliveredLine(lang i18n.Lang, reason proto.UndeliveredReason) string {
-	switch reason {
-	case proto.UndeliveredAwaitingReceipt:
-		return i18n.T(lang, "assistant-undelivered.awaiting_receipt")
-	case proto.UndeliveredBehindUnconfirmed:
-		return i18n.T(lang, "assistant-undelivered.behind_unconfirmed")
-	case proto.UndeliveredSwitchPending:
-		return i18n.T(lang, "assistant-undelivered.switch_pending")
-	case proto.UndeliveredReceiptExpired:
-		return i18n.T(lang, "assistant-undelivered.receipt_expired")
-	}
-	return i18n.T(lang, "assistant-undelivered.queued")
+	return logicalrow.UndeliveredMessages(s.lang(ctx), rows, logicalInputDeliveryDeadline), true
 }
 
 // logicalQueuedMessage is the bubble a send that was just queued shows at once: the same message the row carries
@@ -175,7 +115,7 @@ func logicalUndeliveredLine(lang i18n.Lang, reason proto.UndeliveredReason) stri
 func (s *Service) logicalQueuedMessage(ctx context.Context, machine, session, id string) proto.UndeliveredMessage {
 	lang := s.lang(ctx)
 	fallback := proto.UndeliveredMessage{ID: id, At: time.Now().UTC(), State: proto.UndeliveredWaiting, Reason: proto.UndeliveredQueued}
-	fallback.Since, fallback.Error = fallback.At, logicalUndeliveredLine(lang, fallback.Reason)
+	fallback.Since, fallback.Error = fallback.At, logicalrow.UndeliveredLine(lang, fallback.Reason)
 	views, ok := s.logicalUndeliveredViews(ctx)
 	if !ok {
 		return fallback
@@ -188,26 +128,9 @@ func (s *Service) logicalQueuedMessage(ctx context.Context, machine, session, id
 	return fallback
 }
 
-// logicalDeliveryState is a row's state while its queue holds undelivered input: an expired one waits for the owner
-// (needs_you), one on its way is working. Never idle with a message that has not gone in.
+// A terminal failure remains visible without overriding the live conversation state.
 func logicalDeliveryState(row proto.Session) string {
-	if row.Undelivered == nil {
-		return row.State
-	}
-	on := false
-	for _, m := range *row.Undelivered {
-		if m.Reason == proto.UndeliveredReceiptExpired {
-			return proto.StateNeedsYou
-		}
-		on = on || m.Reason.Valid()
-	}
-	if on {
-		switch row.State {
-		case proto.StateIdle, proto.StateUnread, proto.StateUnknown:
-			return proto.StateWorking
-		}
-	}
-	return row.State
+	return logicalrow.DeliveryState(&row)
 }
 
 // logicalOwnerAction is Retry (retry) or Delete on message msg of conversation session when it is a logical
@@ -229,7 +152,7 @@ func (s *Service) logicalOwnerAction(w http.ResponseWriter, r *http.Request, ses
 	for _, m := range machines {
 		owned = owned || m == machine
 	}
-	if !owned || !s.keepsPickOn(r.Context(), session, machine) {
+	if !owned || !s.models().KeepsPickOn(r.Context(), session, machine) {
 		apierr.Write(w, http.StatusNotFound, errors.New("no such message"))
 		return true
 	}
@@ -237,7 +160,7 @@ func (s *Service) logicalOwnerAction(w http.ResponseWriter, r *http.Request, ses
 	if retry {
 		action = "retry"
 	}
-	actor, _ := json.Marshal(profileActor(r))
+	actor, _ := json.Marshal(models.RequestActor(r))
 	changed, err := store.ResolveExpiredConversationInput(r.Context(), machine, session, msg, string(actor), retry)
 	switch {
 	case errors.Is(err, db.ErrConversationEpoch):
@@ -275,11 +198,12 @@ const logicalDeliveredLater = "later"
 // logicalQueuedReply answers a send the logical queue took (or had already). Delivered and Undelivered are set while
 // it has not gone in: the bubble the sender draws at once.
 type logicalQueuedReply struct {
-	OK          bool                      `json:"ok"`
-	Queued      bool                      `json:"queued"`
-	Duplicate   bool                      `json:"duplicate"`
-	SessionID   wireids.SessionID         `json:"session_id"`
-	ClientMsgID wireids.ClientMsgID       `json:"client_msg_id"`
-	Delivered   string                    `json:"delivered,omitempty"`
-	Undelivered *proto.UndeliveredMessage `json:"undelivered,omitempty"`
+	OK            bool                      `json:"ok"`
+	Queued        bool                      `json:"queued"`
+	QueuedDurable bool                      `json:"queued_durable,omitempty"`
+	Duplicate     bool                      `json:"duplicate"`
+	SessionID     wireids.SessionID         `json:"session_id"`
+	ClientMsgID   wireids.ClientMsgID       `json:"client_msg_id"`
+	Delivered     string                    `json:"delivered,omitempty"`
+	Undelivered   *proto.UndeliveredMessage `json:"undelivered,omitempty"`
 }

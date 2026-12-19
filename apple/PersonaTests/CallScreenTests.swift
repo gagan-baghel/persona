@@ -83,6 +83,7 @@ struct CallScreenTests {
         _ = calls.presented
         _ = calls.ownerCall
         _ = calls.refusal
+        _ = calls.speechSetup
         _ = calls.route.external
         _ = calls.route.speakerOn
         calls.returnedToApp()
@@ -93,13 +94,13 @@ struct CallScreenTests {
     /// The + panel (and the iPad's + menu, the iPhone's touch and hold) has no Voice Chat or Call Persona rows any more
     /// (#9887 one button): the composer's phone icon is the one voice entry. The camera leads its rows.
     @Test func thePlusHasNoVoiceOrCallRows() throws {
-        let rows = AttachMoreSection.common(camera: {}, meeting: {}, mention: {}, context: { _ in })
+        let rows = AttachMenuSection.common(camera: {}, mention: { _ in }, context: { _ in })
         let ids = rows.flatMap(\.rows).map(\.id)
         #expect(!ids.contains("composer-menu-voice") && !ids.contains("composer-menu-call"))
         let capture = try #require(rows.first { $0.id == "capture" })
         #expect(capture.rows.first?.id == "composer-menu-camera")
         let chat = try Self.code("Persona/Views/Chat/ChatView.swift")
-        #expect(!chat.contains("callPersonaEntry") && !chat.contains("AttachMoreSection.common(voice:"))
+        #expect(!chat.contains("callPersonaEntry") && !chat.contains("AttachMenuSection.common(voice:"))
     }
 
     /// Call Persona is one glyph wherever it is offered (#9290): the + panel's (above), the App Shortcut's (a literal

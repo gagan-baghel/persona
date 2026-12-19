@@ -32,5 +32,6 @@
   "codex_effort_high_detail": "More careful",
   "codex_effort_xhigh_detail": "More careful, slower and costlier",
   "codex_effort_max_detail": "Slowest and most careful",
-  "codex_effort_ultra_detail": "Most careful, and splits work across several subagents · uses a lot of quota"
+  "codex_effort_ultra_detail": "Most careful, and splits work across several subagents · uses a lot of quota",
+  "effort_auto": "Default"
 }

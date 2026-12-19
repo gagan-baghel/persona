@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -25,7 +27,7 @@ func TestUrgentRuleWordsFollowTheOwnersLanguage(t *testing.T) {
 				t.Fatalf("Chinese changed: %q", want)
 			}
 			ctx := context.Background()
-			p := ct.s.urgentPrompt(ctx)
+			p := ct.s.urgentcall().Prompt(ctx)
 			found := false
 			for _, r := range p.Rules {
 				found = found || r.ID == "money_loss" && r.Text == want

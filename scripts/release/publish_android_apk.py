@@ -62,6 +62,15 @@ def parse_signer_certificate(verification):
     return match[1].lower()
 
 
+def normalize_cert_sha256(value):
+    cleaned = value.strip() if isinstance(value, str) else ""
+    if re.fullmatch(r"[0-9a-fA-F]{64}", cleaned):
+        return cleaned.lower()
+    if re.fullmatch(r"[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){31}", cleaned):
+        return cleaned.replace(":", "").lower()
+    raise ValueError("expected_cert_sha256 must be a 64-hex SHA-256 fingerprint")
+
+
 def inspect_apk(apk, args):
     badging = run(tool("aapt2"), "dump", "badging", str(apk))
     package = re.search(r"^package: name='([^']+)' versionCode='([^']+)' versionName='([^']*)'", badging, re.M)
@@ -74,12 +83,17 @@ def inspect_apk(apk, args):
         expected = getattr(args, key)
         if expected is not None and expected != release[key]:
             raise ValueError(f"--{key.replace('_', '-')} differs from actual APK")
-    if args.expected_package and args.expected_package != release["package_name"]:
-        raise ValueError("APK package differs from expected package")
+    if args.expected_package is not None:
+        expected_package = args.expected_package.strip()
+        if not expected_package:
+            raise ValueError("expected_package must not be empty")
+        if expected_package != release["package_name"]:
+            raise ValueError("APK package differs from expected package")
     signing = run(tool("apksigner"), "verify", "--verbose", "--print-certs", str(apk))
     certificate = parse_signer_certificate(signing)
-    if args.expected_cert_sha256 and certificate != args.expected_cert_sha256.lower().replace(":", ""):
-        raise ValueError("APK signing certificate differs from expected certificate")
+    if args.expected_cert_sha256 is not None:
+        if certificate != normalize_cert_sha256(args.expected_cert_sha256):
+            raise ValueError("APK signing certificate differs from expected certificate")
     release.update(certificate_sha256=certificate, sha256=digest_file(apk),
                    size=apk.stat().st_size, notes=args.notes)
     if args.source_sha:
@@ -91,16 +105,21 @@ def inspect_apk(apk, args):
 
 
 def destination(args):
-    target = args.hub_ssh or os.environ.get("PERSONA_HUB_SSH")
-    if not target:
+    target = args.hub_ssh if args.hub_ssh is not None else os.environ.get("PERSONA_HUB_SSH")
+    if target is None:
         sys.path.insert(0, str(SCRIPT_DIR.parent))
         import persona_config
         target = persona_config.env(persona_config.load()).get("PERSONA_HUB_SSH")
-    if not target or target.startswith("-"):
+    if (not isinstance(target, str) or not target or target.startswith("-")
+            or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in target)):
         raise ValueError("configure hub.machine SSH address or pass --hub-ssh")
-    if args.remote_dir:
-        path = Path(args.remote_dir)
-        if not path.is_absolute() or tuple(path.parts[-2:]) != ("apps", "android"):
+    if args.remote_dir is not None:
+        raw_dir = args.remote_dir
+        path = Path(raw_dir)
+        segments = [seg for seg in raw_dir.split("/") if seg]
+        if (not raw_dir or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_dir)
+                or not path.is_absolute() or any(seg in (".", "..") for seg in segments)
+                or tuple(path.parts[-2:]) != ("apps", "android")):
             raise ValueError("--remote-dir must be an absolute path ending in /apps/android")
         resolver = "release_dir=" + shlex.quote(str(path))
     else:

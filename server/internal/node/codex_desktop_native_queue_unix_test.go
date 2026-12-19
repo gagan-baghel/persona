@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/codexapptest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -44,6 +46,9 @@ func TestCodexDesktopUserChatWithoutLegacySidebarEntry(t *testing.T) {
 	}
 }
 
+// fakeNativeQueueCLI is a Codex CLI whose app-server serves the thread queue. It has no model catalog: model/list (the
+// first page's id is 2) gets the error an app-server without the method gives, so a launcher model list falls back to
+// the home's models cache at once instead of waiting out launcherModelsTimeout (45 s) for an answer.
 func fakeNativeQueueCLI(t *testing.T, home, pending, reply string, dropAfterAdd bool) string {
 	t.Helper()
 	cli := filepath.Join(home, "codex")
@@ -61,6 +66,7 @@ while IFS= read -r line; do
     *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}';;
     *'"method":"thread/queue/list"'*) printf '%s\n' '{"id":2,"result":{"data":[{"clientUserMessageId":"` + pending + `"}]}}';;
     *'"method":"thread/queue/add"'*) ` + addAction + `;;
+    *'"method":"model/list"'*) printf '%s\n' '{"id":2,"error":{"code":-32601,"message":"Method not found"}}';;
   esac
 done
 `
@@ -68,6 +74,373 @@ done
 		t.Fatal(err)
 	}
 	return cli
+}
+
+func fakeCodexQueueFallbackCLI(t *testing.T, home, list, add, help string, exit int, diagnostic string) string {
+	return codexapptest.FallbackCLI(t, home, list, add, help, exit, diagnostic)
+}
+
+func withBundledCodexQueues(t *testing.T, paths ...string) {
+	t.Helper()
+	previous := bundledCodexCLIs
+	bundledCodexCLIs = func() []string { return paths }
+	t.Cleanup(func() { bundledCodexCLIs = previous })
+}
+
+const codexThreadQueueHelp = "Usage: codex queue --thread <THREAD> --message <TEXT> --client-user-message-id <ID>"
+const codexQueueTestReceipt = `{"queuedSubmission":{"id":"ack","clientUserMessageId":"mobile-send-42"}}`
+
+func withCodexQueueWriter(t *testing.T, home, app string) {
+	t.Helper()
+	previous := codexQueueDesktopWriter
+	codexQueueDesktopWriter = func(_ context.Context, bundle string, src codexSource) bool {
+		return realPath(src.home) == realPath(home) && (bundle == "" || bundle == app)
+	}
+	t.Cleanup(func() { codexQueueDesktopWriter = previous })
+}
+
+func TestCodexNativeQueueUsesSourceHomeAndCLIFallback(t *testing.T) {
+	const thread = "018f0000-0000-4000-8000-000000000005"
+	const clientID = "mobile-send-42"
+	for _, method := range []string{"native", "missing list", "missing add", "thread CLI with resume switch"} {
+		t.Run(method, func(t *testing.T) {
+			n := remoteTestNode(t)
+			home := filepath.Join(filepath.Dir(unavailableCodexBus(t, false)), "other profile")
+			if err := os.MkdirAll(home, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CODEX_HOME", n.codexHome())
+			n.configureCodex(proto.CodexConfig{LegacyHome: n.codexHome(), Homes: []string{home}})
+			id := n.registerCodex(home, thread, "")
+			if !strings.HasPrefix(id, "c0de-") {
+				t.Fatalf("non-default home lost its source identity: %s", id)
+			}
+			src, _ := n.codexSource(id)
+			n.state.put(id, sessionState{Launcher: codexAppLauncher})
+			list := `{"id":2,"result":{"data":[]}}`
+			add := `printf '%s\n' '{"id":3,"result":{"queuedSubmission":{"id":"ack","clientUserMessageId":"` + clientID + `"}}}'`
+			help := codexThreadQueueHelp
+			if method == "missing list" || method == "thread CLI with resume switch" {
+				list = `{"id":2,"error":{"code":-32601,"message":"queue list unavailable"}}`
+			}
+			if method == "missing add" {
+				add = `printf '%s\n' '{"id":3,"error":{"code":-32601,"message":"queue add unavailable"}}'`
+			}
+			if method == "thread CLI with resume switch" {
+				help += "\nOptions:\n --resume"
+			}
+			cli := fakeCodexQueueFallbackCLI(t, home, list, add, help, 0, codexQueueTestReceipt)
+			withCodexQueueWriter(t, home, "")
+			previous := codexDesktopQueueCLI
+			codexDesktopQueueCLI = func(h string) string {
+				if h == src.home {
+					return cli
+				}
+				return ""
+			}
+			t.Cleanup(func() { codexDesktopQueueCLI = previous })
+			if _, err := codexQueueHelp(t.Context(), cli, src.home); err != nil {
+				t.Fatalf("queue capability probe: %v", err)
+			}
+			ctx, queued := withSendQueued(context.WithValue(t.Context(), sendTraceKey{}, clientID))
+			if handled, err := n.sendCreatedCodexApp(ctx, id, "hello\nsecond line", nil, false); !handled || err != nil || !*queued {
+				t.Fatalf("handled=%t queued=%t err=%v", handled, *queued, err)
+			}
+			gotHome, err := os.ReadFile(filepath.Join(home, "help-home"))
+			if err != nil || string(gotHome) != src.home {
+				t.Fatalf("help CODEX_HOME=%q err=%v want=%q", gotHome, err, src.home)
+			}
+			wire, err := os.ReadFile(filepath.Join(home, "requests"))
+			if err != nil || !strings.Contains(string(wire), `"threadId":"`+thread+`"`) {
+				t.Fatalf("native request did not reach target home/thread: %s, %v", wire, err)
+			}
+			gotHome, err = os.ReadFile(filepath.Join(home, "cli-home"))
+			if method == "native" {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("successful native delivery also ran the fallback")
+				}
+				return
+			}
+			if err != nil || string(gotHome) != src.home {
+				t.Fatalf("CLI CODEX_HOME=%q err=%v want=%q", gotHome, err, src.home)
+			}
+			args, _ := os.ReadFile(filepath.Join(home, "cli-args"))
+			if !strings.Contains(string(args), "--thread\n"+thread+"\n") || !strings.Contains(string(args), "hello\nsecond line") {
+				t.Fatalf("changed CLI destination/input: %s", args)
+			}
+			if !strings.Contains(string(args), "--client-user-message-id\n"+clientID+"\n") {
+				t.Fatalf("lost fallback client receipt ID: %s", args)
+			}
+			if strings.Contains(string(args), "--resume\n") {
+				t.Fatalf("queue-only send requested resume: %s", args)
+			}
+		})
+	}
+}
+
+func TestCodexNativeQueueFailuresNeverSucceedOrDoubleSend(t *testing.T) {
+	const missing = `{"id":2,"error":{"code":-32601,"message":"queue list unavailable"}}`
+	const empty = `{"id":2,"result":{"data":[]}}`
+	for _, tc := range []struct {
+		name, list, add, help, diagnostic string
+		exit                              int
+		unknown, cli                      bool
+	}{
+		{name: "explicit refusal", list: empty, add: `printf '%s\n' '{"id":3,"error":{"code":-32602,"message":"thread archived"}}'`},
+		{name: "lost add response", list: empty, add: "exit 0", unknown: true},
+		{name: "missing receipt", list: empty, add: `printf '%s\n' '{"id":3,"result":{}}'`, unknown: true},
+		{name: "unsupported CLI", list: missing, help: "Usage: codex [COMMAND]"},
+		{name: "similar flag is unsupported", list: missing, help: "--resume-policy"},
+		{name: "no desktop owner for legacy resume", list: missing, help: "--resume <THREAD> --client-user-message-id <ID>"},
+		{name: "no desktop owner for thread queue", list: missing, help: codexThreadQueueHelp, diagnostic: codexQueueTestReceipt},
+		{name: "cannot preserve message ID", list: missing, help: "--thread <THREAD> --message <TEXT>"},
+		{name: "CLI parser refused", list: missing, help: codexThreadQueueHelp, diagnostic: "error: unexpected argument '--thread'", exit: 2, cli: true},
+		{name: "CLI failed after start", list: missing, help: codexThreadQueueHelp, diagnostic: "queue storage unavailable", exit: 1, unknown: true, cli: true},
+		{name: "exit code alone is ambiguous", list: missing, help: codexThreadQueueHelp, diagnostic: "receipt lost", exit: 2, unknown: true, cli: true},
+		{name: "help returned instead of delivery", list: missing, help: codexThreadQueueHelp, diagnostic: "Usage: codex queue", unknown: true, cli: true},
+		{name: "zero exit with error", list: missing, help: codexThreadQueueHelp, diagnostic: "Error: queue storage unavailable", unknown: true, cli: true},
+		{name: "empty output", list: missing, help: codexThreadQueueHelp, unknown: true, cli: true},
+		{name: "unrecognized output", list: missing, help: codexThreadQueueHelp, diagnostic: "Connected to Codex", unknown: true, cli: true},
+		{name: "bare queued receipt", list: missing, help: codexThreadQueueHelp, diagnostic: "queued", unknown: true, cli: true},
+		{name: "receipt for another message", list: missing, help: codexThreadQueueHelp, diagnostic: `{"queuedSubmission":{"id":"ack","clientUserMessageId":"another-message"}}`, unknown: true, cli: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			if !strings.HasPrefix(tc.name, "no desktop owner") {
+				withCodexQueueWriter(t, home, "")
+			}
+			cli := fakeCodexQueueFallbackCLI(t, home, tc.list, tc.add, tc.help, tc.exit, tc.diagnostic)
+			ctx, queued := withSendQueued(context.WithValue(t.Context(), sendTraceKey{}, "mobile-send-42"))
+			err := (&Node{}).enqueueCodexDesktop(ctx, cli, codexSource{home: home, thread: "018f0000-0000-4000-8000-000000000006"}, codexDesktopInput([]codexDesktopMessage{{text: "hello"}}))
+			if err == nil || *queued || maybeDelivered(err) != tc.unknown {
+				t.Fatalf("queued=%t err=%v unknown=%t", *queued, err, maybeDelivered(err))
+			}
+			_, statErr := os.Stat(filepath.Join(home, "cli-home"))
+			if (statErr == nil) != tc.cli {
+				t.Fatalf("CLI ran=%t want=%t", statErr == nil, tc.cli)
+			}
+			if tc.unknown {
+				if want := i18n.T(i18n.Default, codexDesktopDeliveryUnknownKey); err.Error() != want || want == codexDesktopDeliveryUnknownKey {
+					t.Fatalf("uncertain delivery = %q, want %q", err, want)
+				}
+			} else if want := i18n.T(i18n.Default, codexDesktopUnavailableKey); err.Error() != want {
+				t.Fatalf("delivery refusal = %q, want %q", err, want)
+			}
+		})
+	}
+}
+
+func TestCodexNativeQueueDiscoveryUsesPATHAndCachesEachHome(t *testing.T) {
+	var homes []string
+	for range 2 {
+		home, listener := listenFakeCodexBus(t)
+		t.Cleanup(func() { listener.Close() })
+		homes = append(homes, home)
+	}
+	cli := fakeCodexQueueFallbackCLI(t, homes[0], "", "", codexThreadQueueHelp, 0, "queued")
+	withBundledCodexQueues(t)
+	t.Setenv("PATH", filepath.Dir(cli))
+	previous := codexDesktopQueueCLI
+	calls := map[string]int{}
+	codexDesktopQueueCLI = func(home string) string {
+		calls[home]++
+		return previous(home)
+	}
+	t.Cleanup(func() { codexDesktopQueueCLI = previous })
+	pass := newCodexListPass()
+	for range 2 {
+		for _, home := range homes {
+			if got := pass.desktopQueueCLI(home); got != cli || calls[home] != 1 {
+				t.Fatalf("PATH queue CLI=%q want=%q, discovery calls=%d", got, cli, calls[home])
+			}
+		}
+	}
+	for _, home := range homes {
+		probes, err := os.ReadFile(filepath.Join(home, "help-probes"))
+		if err != nil || string(probes) != "probe\n" {
+			t.Fatalf("profile probed repeatedly: %q, %v", probes, err)
+		}
+	}
+}
+
+func TestCodexNativeQueueDiscoveryTriesNextBundleAndReusesFailedProbe(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	home := filepath.Join(root, ".codex")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	preferred := filepath.Join(t.TempDir(), "codex")
+	script := `#!/bin/sh
+printf 'preferred probe\n' >> "$CODEX_HOME/help-probes"
+if [ ! -f "$CODEX_HOME/ready" ]; then exit 1; fi
+printf '%s\n' ` + shellQuote(codexThreadQueueHelp) + "\n"
+	if err := os.WriteFile(preferred, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	other := fakeCodexQueueFallbackCLI(t, home, "", "", codexThreadQueueHelp, 0, "queued")
+	withBundledCodexQueues(t, preferred, other)
+	for range 2 {
+		if got := codexDesktopQueueCLI(home); got != other {
+			t.Fatalf("queue CLI = %q, want the second bundle %q", got, other)
+		}
+	}
+	probes, err := os.ReadFile(filepath.Join(home, "help-probes"))
+	if err != nil || string(probes) != "preferred probe\nprobe\n" {
+		t.Fatalf("unexpected probe attempts %q, %v", probes, err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "ready"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	queueBuild.Lock()
+	key := preferred + "\x00" + home
+	last := queueBuild.byHome[key]
+	last.retryAt = time.Now().Add(-time.Second)
+	queueBuild.byHome[key] = last
+	queueBuild.Unlock()
+	if got := codexDesktopQueueCLI(home); got != preferred {
+		t.Fatalf("queue CLI after probe expiry = %q, want %q", got, preferred)
+	}
+
+	app := filepath.Join(t.TempDir(), "ChatGPT.app")
+	if err := os.Symlink(filepath.Dir(other), app); err != nil {
+		t.Fatal(err)
+	}
+	ownerCLI := filepath.Join(app, "codex")
+	withBundledCodexQueues(t, preferred, ownerCLI)
+	withCodexQueueWriter(t, home, app)
+	if got := codexQueueThreadCLI(t.Context(), preferred, codexSource{home: home, thread: newUUID()}); got != ownerCLI {
+		t.Fatalf("queue CLI = %q, want owning bundle %q", got, ownerCLI)
+	}
+}
+
+func TestCodexNativeQueueLegacyResumeRequiresThreadOwner(t *testing.T) {
+	thread := newUUID()
+	home, _ := startFakeCodexBus(t, thread)
+	const clientID = "mobile-send-42"
+	cli := fakeCodexQueueFallbackCLI(t, home, `{"id":2,"error":{"code":-32601}}`, "",
+		"--resume <THREAD> --client-user-message-id <ID>", 0, `{"queuedSubmission":{"id":"ack","clientUserMessageId":"`+clientID+`"}}`)
+	ctx, queued := withSendQueued(context.WithValue(t.Context(), sendTraceKey{}, clientID))
+	input := codexDesktopInput([]codexDesktopMessage{{text: "hello"}})
+	if err := (&Node{}).enqueueCodexDesktop(ctx, cli, codexSource{home: home, thread: thread}, input); err != nil || !*queued {
+		t.Fatalf("legacy delivery to verified owner: queued=%t err=%v", *queued, err)
+	}
+	args, err := os.ReadFile(filepath.Join(home, "cli-args"))
+	if err != nil || !strings.Contains(string(args), "--resume\n"+thread+"\n") {
+		t.Fatalf("legacy CLI args = %q, %v", args, err)
+	}
+	ctx, queued = withSendQueued(context.WithValue(t.Context(), sendTraceKey{}, clientID))
+	if err := (&Node{}).enqueueCodexDesktop(ctx, cli, codexSource{home: home, thread: newUUID()}, input); err == nil || *queued || maybeDelivered(err) {
+		t.Fatalf("a live bus without the thread owner allowed legacy delivery: queued=%t err=%v", *queued, err)
+	}
+}
+
+func TestCodexNativeQueueFallsBackAfterInitializationFailure(t *testing.T) {
+	home := t.TempDir()
+	cli := fakeCodexQueueFallbackCLI(t, home, "", "", codexThreadQueueHelp, 0, codexQueueTestReceipt)
+	script, err := os.ReadFile(cli)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script = []byte(strings.Replace(string(script), "#!/bin/sh\n", "#!/bin/sh\nif [ \"$1\" = app-server ]; then exit 2; fi\n", 1))
+	if err := os.WriteFile(cli, script, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, queued := withSendQueued(context.WithValue(t.Context(), sendTraceKey{}, "mobile-send-42"))
+	src := codexSource{home: home, thread: newUUID()}
+	input := codexDesktopInput([]codexDesktopMessage{{text: "hello"}})
+	if err := (&Node{}).enqueueCodexDesktop(ctx, cli, src, input); err == nil || *queued || maybeDelivered(err) {
+		t.Fatalf("initialization fallback without an owner: queued=%t err=%v", *queued, err)
+	}
+	withCodexQueueWriter(t, home, "")
+	err = (&Node{}).enqueueCodexDesktop(ctx, cli, src, input)
+	if err != nil || !*queued {
+		t.Fatalf("initialization fallback failed: queued=%t err=%v", *queued, err)
+	}
+	got, err := os.ReadFile(filepath.Join(home, "cli-home"))
+	if err != nil || string(got) != home {
+		t.Fatalf("fallback used wrong CODEX_HOME: %q, %v", got, err)
+	}
+}
+
+func TestCodexAppNativeQueueFailurePreservesCreatedSession(t *testing.T) {
+	home := unavailableCodexBus(t, false)
+	n := remoteTestNode(t)
+	n.home = filepath.Dir(home)
+	t.Setenv("HOME", n.home)
+	n.configureCodex(proto.CodexConfig{})
+	list := `{"id":2,"error":{"code":-32601,"message":"queue list unavailable"}}`
+	cli := fakeCodexQueueFallbackCLI(t, home, list, "", codexThreadQueueHelp, 1, "queue storage unavailable")
+	withBundledCodexQueues(t, cli)
+	withCodexQueueWriter(t, home, "")
+	// The chat is created with this fake, never a codex the machine running the test may or may not have: TestMain
+	// blanks bundledCodexCLI, so the bundled list above does not reach codexAppCLI.
+	oldSeed, oldAppCLI := seedCodexAppChat, codexAppCLI
+	t.Cleanup(func() { seedCodexAppChat, codexAppCLI = oldSeed, oldAppCLI })
+	codexAppCLI = func() (string, error) { return cli, nil }
+	seeded := 0
+	seedCodexAppChat = func(context.Context, string, string, string, string) (string, error) {
+		seeded++
+		return newUUID(), nil
+	}
+	s, err := n.newCodexAppChat(t.Context(), runtimeStartParams{Launcher: codexAppLauncher, Cwd: t.TempDir(), Prompt: "hello"}, "")
+	if s == nil || err == nil || seeded != 1 {
+		t.Fatalf("created session or failure lost: session=%+v err=%v seeds=%d", s, err, seeded)
+	}
+	code, data := refusalOf(t, err)
+	if code != "desktop_start_incomplete" || data["session_id"] != s.SessionID || data["first_message_delivered"] != deliveredUnknown || !strings.Contains(err.Error(), i18n.T(i18n.Default, codexDesktopDeliveryUnknownKey)) {
+		t.Fatalf("creation swallowed queue delivery failure: %v, %v", err, data)
+	}
+}
+
+func TestCodexDesktopHeldDeliveryFailureReplacesQueuedSuccess(t *testing.T) {
+	fastCodexDesktopHold(t)
+	for _, timeout := range []bool{false, true} {
+		t.Run(strconv.FormatBool(timeout), func(t *testing.T) {
+			const clientID = "mobile-send-42"
+			const secondID = "mobile-send-43"
+			const nextID = "mobile-send-44"
+			home := unavailableCodexBus(t, false)
+			cli := fakeNativeQueueCLI(t, home, "", "", true)
+			oldCLI, oldOpen := codexDesktopQueueCLI, openCodexQueueThread
+			codexDesktopQueueCLI = func(string) string { return cli }
+			openCodexQueueThread = func(context.Context, string, codexSource) error { return nil }
+			t.Cleanup(func() { codexDesktopQueueCLI, openCodexQueueThread = oldCLI, oldOpen })
+			n := &Node{}
+			src := codexSource{home: home, thread: newUUID()}
+			var write func(...string)
+			if timeout {
+				src.path, write = appRollout(t, turnStarted)
+				max := codexDesktopHoldMax
+				codexDesktopHoldMax = 0
+				t.Cleanup(func() { codexDesktopHoldMax = max })
+			}
+			thread := codexDesktopQueue.thread(src)
+			thread.held = []codexDesktopMessage{{text: "held", clientID: clientID}, {text: "also held", clientID: secondID}}
+			thread.waiting = true
+			if err := n.execution().Deliveries().Once(clientID, func() error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			err := n.deliverHeldCodexDesktop(thread)
+			if err == nil || maybeDelivered(err) == timeout {
+				t.Fatalf("held failure=%v", err)
+			}
+			for _, id := range []string{clientID, secondID} {
+				retryErr := n.execution().Deliveries().Once(id, func() error { t.Fatal("held failure lost from original send receipt"); return nil })
+				if retryErr == nil || maybeDelivered(retryErr) == timeout {
+					t.Fatalf("held receipt for %s: %v", id, retryErr)
+				}
+			}
+			if write != nil {
+				write(turnComplete)
+			}
+			cli = fakeNativeQueueCLI(t, home, "", `{"id":3,"result":{"queuedSubmission":{"id":"ack","clientUserMessageId":"`+nextID+`"}}}`, false)
+			ctx, queued := withSendQueued(context.WithValue(t.Context(), sendTraceKey{}, nextID))
+			if err := n.sendOrHoldCodexDesktop(ctx, src, codexDesktopMessage{text: "next"}); err != nil || !*queued {
+				t.Fatalf("unrelated send after recovery: queued=%t err=%v", *queued, err)
+			}
+		})
+	}
 }
 
 func TestCodexDesktopSendWithMissingFollowerBus(t *testing.T) {
@@ -89,6 +462,7 @@ func TestCodexDesktopSendWithMissingFollowerBus(t *testing.T) {
 		{name: "transport closed after add", dropAfterAdd: true, wantAdd: true, wantUnknown: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			noFakeCodexBus(t)
 			home, listener := listenFakeCodexBus(t)
 			if tc.stale {
 				listener.(*net.UnixListener).SetUnlinkOnClose(false)
@@ -198,6 +572,10 @@ func TestCodexDesktopNativeQueueCapabilitiesAndControls(t *testing.T) {
 	src, _ := n.codexSource(id)
 	withCodexAppModels(t, src.home, map[string]codexModelEfforts{"gpt-x": {levels: []string{"low", "high"}, def: "low"}})
 
+	if row := appChatRow(t, n); row.Capabilities.Send {
+		t.Fatal("PATH queue advertised Send for an unloaded thread")
+	}
+	withCodexQueueWriter(t, home, "")
 	row := appChatRow(t, n)
 	if row.AgentName != "Codex App" || row.SpaceKind != "codex_app" || row.Status != proto.StatusWorking {
 		t.Fatalf("App identity or status lost: %+v", row)
@@ -205,6 +583,29 @@ func TestCodexDesktopNativeQueueCapabilitiesAndControls(t *testing.T) {
 	caps := row.Capabilities
 	if caps == nil || !caps.Read || !caps.Send || caps.Interrupt || caps.Model != nil || caps.Takeover != nil || len(row.Efforts) != 0 || row.ReadOnlyReason != "" {
 		t.Fatalf("queue-only row advertised wrong capabilities: %+v, efforts=%v, reason=%q", caps, row.Efforts, row.ReadOnlyReason)
+	}
+
+	// An interrupted turn pauses Codex's native queue auto-drain (#34268): hide Send and refuse before enqueueing.
+	appendLines(t, path, event("turn_aborted"))
+	wantPaused := i18n.T(i18n.Default, codexDesktopQueuePausedKey)
+	if row = appChatRow(t, n); row.Capabilities.Send || row.ReadOnlyReason != wantPaused {
+		t.Fatalf("interrupted queue-only row = send:%v reason:%q, want false %q", row.Capabilities.Send, row.ReadOnlyReason, wantPaused)
+	}
+	if err := n.sendCodexDesktop(context.Background(), src, "blocked follow-up", nil); refusalCode(err) != "codex_read_only" || err.Error() != wantPaused {
+		t.Fatalf("interrupted send = %v, want paused refusal", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "requests")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("interrupted send should not invoke queue CLI, stat err=%v", err)
+	}
+	prevLastTurn := codexHistoryLastTurn
+	codexHistoryLastTurn = func(_ context.Context, _ codexSource) (string, string, bool) { return "t1", "interrupted", true }
+	if err := n.sendCodexDesktop(context.Background(), codexSource{home: home, thread: appChat}, "rolloutless", nil); refusalCode(err) != "codex_read_only" || err.Error() != wantPaused {
+		t.Fatalf("rolloutless interrupted send = %v, want paused refusal", err)
+	}
+	codexHistoryLastTurn = prevLastTurn
+	appendLines(t, path, event("task_started"))
+	if row = appChatRow(t, n); !row.Capabilities.Send || row.ReadOnlyReason != "" {
+		t.Fatalf("resumed queue-only row = send:%v reason:%q, want true empty", row.Capabilities.Send, row.ReadOnlyReason)
 	}
 
 	// Bus-only controls still refuse cleanly with delivered: none.

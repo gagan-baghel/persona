@@ -8,6 +8,7 @@ import { errorText } from "./api";
 import { AdminIcon, type AdminIconName } from "./icons";
 import { qrPath } from "./logic";
 import { SegmentedTrack } from "../ui/Segmented";
+import { useSidewaysRow } from "../ui/use-sideways-row";
 
 export type Tone = "green" | "red" | "orange" | "accent" | "gray";
 
@@ -342,8 +343,9 @@ export function Segmented<T extends string>({
   label: string;
   className?: string;
 }) {
+  const row = useSidewaysRow({ chosen: value });
   return (
-    <SegmentedTrack role="radiogroup" label={label} className={cx("inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-control p-0.5", className)} thumbClassName="rounded-[6px]">
+    <SegmentedTrack ref={row} role="radiogroup" label={label} className={cx("inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-control p-0.5", className)} thumbClassName="rounded-[6px]">
       {options.map((o) => (
         <button
           key={o.value}

@@ -9,6 +9,7 @@ import {
   ownRecord, parentCategory, permissionModesForProvider, providersFor, purposeDescription, purposeGroups, resetPatch, runtimeChoices, saveModelPurpose, setApartFrom, withPurposeAfter,
   withUsesAfterCategories,
 } from "./model-config-execution";
+import { groupRoleSources } from "./model-provider-labels";
 
 const purpose: ModelPurpose = {
   id: "lark.agent", name: "飞书 /agent", group: "对话", kind: "launcher", revision: 3,
@@ -24,7 +25,30 @@ const providers: ModelProvider[] = [
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("groups launcher sources by Agent even when a hub reports an alias", () => {
+  const sources: ModelProvider[] = [
+    { id: "launcher.agy", name: "Antigravity", kind: "launcher" },
+    { id: "launcher.relay-agy", name: "Relay", kind: "launcher", agent: "antigravity" },
+    { id: "launcher.traex", name: "TRAE CLI", kind: "launcher" },
+    { id: "launcher.relay-traex", name: "Relay", kind: "launcher", agent: "trae-cli" },
+  ];
+  expect([...groupRoleSources(sources)]).toEqual([
+    ["agy", sources.slice(0, 2)],
+    ["traex", sources.slice(2)],
+  ]);
+});
+
 describe("用途配置", () => {
+  it("offers TRAE thread permissions for assistant tasks and preserves the Inbox and terminal scopes", () => {
+    const modes = (id: string, launch: ModelPurpose["launch"]) => permissionModesForProvider(
+      { ...purpose, id, launch, fields: ["permission_mode"] }, undefined, "traex",
+    ).map((mode) => mode.id);
+    expect(modes("task.report", "headless")).toContain("plan");
+    expect(executionForm({ ...purpose, id: "task.report", launch: "headless", effective: { provider: "launcher.traex" } }).backend).toBe("traex app-server");
+    expect(modes("inbox.agent", "headless")).not.toContain("plan");
+    expect(modes("agent.new", "engine")).toEqual([]);
+  });
+
   it("displays the built-in TRAE CLI provider without changing its saved ID or custom names", () => {
     for (const launcher of ["traex", "traecli", "trae-cli"]) {
       const provider = { id: `launcher.${launcher}`, name: launcher, kind: "launcher" as const };
@@ -111,11 +135,11 @@ describe("用途配置", () => {
     expect(modelSummary(purpose, providers)).toBe("常用启动器 · main · 思考 high");
   });
   it("sets apart only the uses of Agents the hub gives fields of their own", () => {
-    for (const id of ["lark.agent", "inbox.agent"]) {
-      expect(agentsOverride({ ...purpose, id, parent: "agent.new" })).toBe(true);
-      expect(agentsOverride({ ...purpose, id, parent: "agent.new", fields: [] })).toBe(false); // an older hub: read-only
-      expect(agentsOverride({ ...purpose, id, parent: "agent.new", fields: undefined })).toBe(false);
-    }
+    expect(agentsOverride({ ...purpose, id: "inbox.agent", parent: "agent.new" })).toBe(true);
+    expect(agentsOverride({ ...purpose, id: "inbox.agent", parent: "agent.new", fields: [] })).toBe(false); // an older hub: read-only
+    expect(agentsOverride({ ...purpose, id: "inbox.agent", parent: "agent.new", fields: undefined })).toBe(false);
+    // Lark follows Conversation defaults since #25834, even when an older hub still says agent.new.
+    expect(agentsOverride({ ...purpose, id: "lark.agent", parent: "agent.new" })).toBe(false);
     expect(agentsOverride({ ...purpose, id: "agent.new" })).toBe(false); // the category itself
     expect(agentsOverride({ ...purpose, id: "inbox.judge", parent: "inbox.triage" })).toBe(false);
   });
@@ -124,7 +148,7 @@ describe("用途配置", () => {
 describe("执行形态", () => {
   it("orders by kind and launch, with extension API purposes kept under Extensions", () => {
     const chat: ModelPurpose = { ...purpose, id: "assistant", launch: "headless" };
-    const lark: ModelPurpose = { ...purpose, parent: "agent.new", launch: "headless" };
+    const lark: ModelPurpose = { ...purpose, id: "lark.agent", parent: "assistant", category_id: "assistant", launch: "headless" };
     const agents: ModelPurpose = { ...purpose, id: "agent.new", launch: "engine" };
     const api: ModelPurpose = { ...purpose, id: "kb", kind: "api" };
     const extension: ModelPurpose = { ...api, id: "extension.example", parent: "kb" };
@@ -295,7 +319,7 @@ describe("the two meeting uses (#7980)", () => {
     ...purpose, id, name: id, kind: parent.kind, launch: parent.launch, parent: parent.id, category_id: parent.id, override: {}, fields, ...extra,
   });
   const twin = use("inbox.agent", agents, { launch: "headless" });
-  const lark = use("lark.agent", agents, { launch: "headless" });
+  const lark = use("lark.agent", main, { launch: "headless", group: "Agents" });
   const supervise = use("assistant.supervise", main, { inherited_from: "主对话" });
   const room = use("meeting.room", main, { inherited_from: "主对话", provider_ids: ["strong", "api"] });
   const minutes = use("meeting.minutes", kb, { inherited_from: "信息处理" });

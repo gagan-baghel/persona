@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -134,7 +136,7 @@ func TestPlanningLeadOnlyEscalatesOwnerDecisionToMain(t *testing.T) {
 	if len(f.noticesTo("conv1")) != 0 {
 		t.Fatal("main received ordinary lead supervision")
 	}
-	if _, err := runJSON(t, s, "lead1", "task_review", map[string]any{
+	if _, err := runJSON(t, s, "lead1", "task_review", map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context",
 		"todo_id": task.ID, "verdict": "needs_user", "reason": "Choose the release priority", "recommend": "Ship the verified fix",
 		"why_owner": "priority", "cost_of_waiting": "The release waits", "options": []map[string]string{
 			{"label": "Ship the verified fix", "leads_to": "The fix ships"}, {"label": "Wait", "leads_to": "Keep the release pending"},

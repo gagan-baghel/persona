@@ -223,14 +223,28 @@ func installTask(e *env, withNode, withTray bool, from string, invite *link.Pair
 		return link.NewTextError("link-cli.binary_install_failed", err, i18n.Args{"path": e.serviceExePath()})
 	}
 	file := e.taskFile()
+	prev, prevErr := os.ReadFile(file)
 	if err := writeUTF16(file, taskXML(e.user, e.serviceExePath(), args, e.now())); err != nil {
 		return err
 	}
 	if out, err := e.schtasks("/Create", "/TN", taskName, "/XML", file, "/F"); err != nil {
+		if errors.Is(prevErr, os.ErrNotExist) {
+			_ = os.Remove(file)
+		} else if prevErr == nil {
+			_ = os.WriteFile(file, prev, 0o600)
+		}
 		return link.NewTextError("link-cli.schtasks_create_failed", nil, i18n.Args{"error": orErr(out, err)})
 	}
 	started := e.now()
 	if out, err := e.schtasks("/Run", "/TN", taskName); err != nil {
+		if errors.Is(prevErr, os.ErrNotExist) {
+			_, _ = e.schtasks("/Delete", "/TN", taskName, "/F")
+			_ = os.Remove(file)
+		} else if prevErr == nil {
+			if os.WriteFile(file, prev, 0o600) == nil {
+				_, _ = e.schtasks("/Create", "/TN", taskName, "/XML", file, "/F")
+			}
+		}
 		return link.NewTextError("link-cli.schtasks_run_failed", nil, i18n.Args{"error": orErr(out, err)})
 	}
 	what := "persona-link"
@@ -287,11 +301,16 @@ func windowsTaskActiveText(active string) string {
 	return active
 }
 
-// taskText is the report's line about the scheduled task.
+// taskText is the report's line about the scheduled task. Installed (this data directory's task file, what status
+// --json says too) decides it: the task's name is the same for every data directory, so a task that answers schtasks
+// without one here was installed from another data directory and is not this persona-link's service (#23171).
 func taskText(s *serviceState, line func(string, ...any)) {
 	switch {
-	case s.Active == "" && !s.Installed:
+	case !s.Installed:
 		line("%s", terminalText("link-cli.service_not_installed"))
+		if s.Active != "" {
+			line("%s", terminalText("link-cli.windows_task_other_home", i18n.Args{"task": s.Unit, "dir": filepath.Dir(s.File)}))
+		}
 	case s.Active == "":
 		line("%s", terminalText("link-cli.windows_service_unregistered", i18n.Args{"task": s.Unit, "path": s.File}))
 	default:

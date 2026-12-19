@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -24,15 +26,15 @@ func TestInboxUndoBeforeOtherSave(t *testing.T) {
 		request func(h *inboxHub) bool // true when the request reports its write as failed
 	}{
 		{"done", func(h *inboxHub) bool {
-			_, err := h.setInboxDone(context.Background(), "b", true, false)
+			_, err := h.Service.setInboxDone(context.Background(), "b", true, false)
 			return err == errInboxNotPersisted
 		}},
 		{"bulk", func(h *inboxHub) bool {
-			res := h.setInboxBulk(context.Background(), bulkDone, []inboxBulkTarget{{ID: "b"}}, nil, time.Time{}, time.Now())
+			res := h.Service.setInboxBulk(context.Background(), bulkDone, []inboxBulkTarget{{ID: "b"}}, nil, time.Time{}, time.Now())
 			return len(res.Failed) == 1 && len(res.Changed) == 0
 		}},
 		{"parent", func(h *inboxHub) bool {
-			_, _, err := h.setInboxParent(context.Background(), "b", &InboxParent{Kind: ParentInbox, ID: "a"})
+			_, _, err := h.Service.setInboxParent(context.Background(), "b", &InboxParent{Kind: ParentInbox, ID: "a"})
 			return err == errInboxNotPersisted
 		}},
 	} {
@@ -57,20 +59,20 @@ func TestInboxUndoBeforeOtherSave(t *testing.T) {
 				st.failHook, st.failAll = nil, false // the store is back for the next write
 				go func() {
 					defer close(other)
-					h.inbox.mu.Lock()
-					it := h.inbox.items[id]
+					h.Service.inbox.mu.Lock()
+					it := h.Service.inbox.items[id]
 					it.Title = "seen by triage"
-					h.inbox.mu.Unlock()
-					h.saveInbox(context.WithValue(context.Background(), otherSave{}, true), []*InboxItem{it})
+					h.Service.inbox.mu.Unlock()
+					h.Service.saveInbox(context.WithValue(context.Background(), otherSave{}, true), []*InboxItem{it})
 				}()
 			}
 			if !tc.request(h) {
 				t.Fatal("the request did not report its write as failed")
 			}
 			<-other
-			h.inbox.mu.Lock()
-			mem, _ := json.Marshal(h.inbox.items["b"])
-			h.inbox.mu.Unlock()
+			h.Service.inbox.mu.Lock()
+			mem, _ := json.Marshal(h.Service.inbox.items["b"])
+			h.Service.inbox.mu.Unlock()
 			st.imu.Lock()
 			row := st.rows["b"]
 			st.imu.Unlock()

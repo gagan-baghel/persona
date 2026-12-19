@@ -169,3 +169,25 @@ func TestLauncherEmbeddingRetainsSiblingFields(t *testing.T) {
 		t.Fatalf("embedding lost sibling fields: %s", raw)
 	}
 }
+
+func TestLauncherReadonlyUnsupportedWire(t *testing.T) {
+	var old LauncherEnvelope
+	if err := json.Unmarshal([]byte(`{"name":"codex","agent":"codex"}`), &old); err != nil || old.ReadonlyUnsupported {
+		t.Fatalf("old launcher = %+v, %v", old, err)
+	}
+	for _, blocked := range []bool{false, true} {
+		original := LauncherEnvelope(Launcher{Name: "fixture", Agent: "codex", Source: "persona", ReadonlyUnsupported: blocked})
+		raw, err := json.Marshal(original)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil || (fields["readonly_unsupported"] != nil) != blocked {
+			t.Fatalf("optional flag in %s: %v", raw, err)
+		}
+		var decoded LauncherEnvelope
+		if err := json.Unmarshal(raw, &decoded); err != nil || decoded != original {
+			t.Fatalf("round trip = %+v, %v", decoded, err)
+		}
+	}
+}

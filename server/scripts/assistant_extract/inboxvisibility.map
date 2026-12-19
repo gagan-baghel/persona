@@ -1,0 +1,37 @@
+# The inbox visibility component's mappings (internal/assistant/inboxvisibility, #7891): the Inbox's chat visibility
+# boundary on the model's tool calls, which source a chat tool reads, the veto before an Inbox conversation's call and
+# the filter on a global search's or chat list's result. Replay it from server/ on the commit before the move, after
+# the two preparation commits (put the tools' classification and the veto in inbox_visibility_tools.go, the filter
+# asking inboxview.VisibilityMatch about a row and the Inbox's read profile asking the config whether it applies to a
+# source; check the unverified-result text in the root's two tests by its words):
+#   go run ./scripts/assistant_extract -tests -export-members \
+#     -set inbox_visibility_tools.go,inbox_visibility_results.go \
+#     -field zzinboxvisibility -to internal/assistant/inboxvisibility \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/inboxvisibility.map rewrite
+# Then the hand edits, which the move's commit lists: s.zzinboxvisibility.X becomes s.inboxVisibility().X (the
+# component holds no state, so the root makes it at each use and the Service gains no field); the generated
+# zzinboxvisibility_wire.go folds into inbox_visibility.go, whose adapter embeds platform.Base and asks the extension
+# manager about a tool itself, so the Host's Ext (ExtensionTools, a root type) becomes ToolSource and ToolPreflight in
+# the moved code; the result filter's comment names the root's inboxVisibilityMatch as the root's;
+# inboxvisibility/host.go (the package doc, the layer, the Host over platform.Base, Component and New); and
+# inboxvisibility/host_test.go, the component's own tests on the platform's fake.
+#
+# What stays in the root, and why: the rest of inbox_visibility.go, which reads and writes the Inbox's book under its
+# lock (an item's exclusion with its merged members, the quarantine, the check before a model reads an item, the reply
+# preview and the owner style's inbox checks, with the owner style's session and to-do checks they call): it names
+# InboxItem, inboxBook and inboxWrite, which wait for the Inbox plan's steps S8 and S9
+# (docs/plans/plan-inbox-vertical-slice.md, decision D3). So do the root's integration tests of the boundary
+# (inbox_visibility*_test.go), which run it through a whole Service and the Inbox.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host isInboxModelCall IsInboxModelCall
+host inboxConfigFresh InboxConfigFresh
+
+# The kinds a result row's chat reads as: the Inbox's item kinds, under the names the wire gives them.
+ident KindDM string(assistantwire.InboxItemKindDM) github.com/nwverse/persona/server/internal/assistantwire
+ident KindGroup string(assistantwire.InboxItemKindGroup) github.com/nwverse/persona/server/internal/assistantwire
+
+# What the rest of the package uses of the set, under the component's names.
+export inboxVisibilityTool Tool
+export inboxVisibilityToolRefusal ToolRefusal
+export inboxVisibilityToolResult ToolResult

@@ -1,10 +1,9 @@
 {
   "subagent": "サブエージェント",
+  "group_title_other": "Agent が出した{count}件の仕事",
   "untitled_task": "サブエージェントのタスク",
   "expand_details": "サブエージェントの詳細を展開",
   "collapse_details": "サブエージェントの詳細を折りたたむ",
-  "show_full_result": "結果をすべて表示",
-  "hide_full_result": "結果を折りたたむ",
   "harness_workflow": "Workflow",
   "status_running": "実行中",
   "status_completed": "完了",

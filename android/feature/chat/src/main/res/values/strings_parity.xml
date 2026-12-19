@@ -17,7 +17,7 @@
     <string name="chat_rewind_block_working">Working</string>
     <string name="chat_rewind_block_needs_you">Needs reply</string>
     <string name="chat_rewind_block_offline">Not running</string>
-    <string name="chat_rewind_hub_unsupported">This hub can\'t rewind yet. Update it first.</string>
+    <string name="chat_rewind_hub_unsupported">This Persona server can\'t rewind yet. Update it first.</string>
     <string name="chat_rewind_needs_full_device">Rewinding needs a device with full access.</string>
     <string name="chat_rewind_done_conversation">Conversation rewound</string>
     <string name="chat_rewind_done_code_and_conversation">Code and conversation rewound</string>

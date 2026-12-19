@@ -98,7 +98,7 @@ func taskRepositoriesError(w http.ResponseWriter, err error) {
 		status, code = 404, "not_found"
 	} else if errors.As(err, &provider) {
 		code = providerCode(provider)
-		apierr.WriteCode(w, http.StatusConflict, "task_repositories_"+code, i18n.Err("task-repositories."+code, providerArgs(provider)))
+		apierr.WriteCode(w, http.StatusConflict, "task_repositories_"+code, i18n.Err("task-repositories."+providerMessageCode(provider, code), providerArgs(provider)))
 		return
 	} else if errors.As(err, &problem) {
 		code = string(problem)
@@ -176,7 +176,7 @@ func (s *Service) describeTodoRepositories(ctx context.Context, set repository.T
 				row.Links[j].Role = repository.LinkRoleDelivery
 			}
 		}
-		s.describeProviderRow(&row)
+		s.describeProviderRow(ctx, &row)
 		set.Repositories[i] = row
 	}
 	return set, nil
@@ -205,6 +205,11 @@ func (s *Service) setTodoRepositories(ctx context.Context, id string, in reposit
 		explicit = append(explicit, prLinkEditInputs(row.RepoID, row.Links)...)
 	}
 	s.reconcilePRLinkEdit(ctx, id, before, set, explicit)
+	if !slices.EqualFunc(before.Repositories, set.Repositories, func(a, b repository.TaskRepository) bool {
+		return a.SourceSnapshot.Identity.CanonicalURL == b.SourceSnapshot.Identity.CanonicalURL
+	}) {
+		s.categoryAfterTodoWrite(ctx, id)
+	}
 	s.todosChanged(ctx)
 	return s.describeTodoRepositories(ctx, set)
 }
@@ -248,7 +253,7 @@ func taskRepositoryBody(w http.ResponseWriter, r *http.Request, out any) bool {
 	return true
 }
 func (s *Service) todoRepositoryRoutes() {
-	s.handle("GET /api/v1/todos/{id}/repositories", func(w http.ResponseWriter, r *http.Request) {
+	taskRoutesOf(s).HandleWorkspaceWave0("GET /api/v1/todos/{id}/repositories", func(w http.ResponseWriter, r *http.Request) {
 		set, err := s.readTodoRepositories(r.Context(), r.PathValue("id"))
 		if err != nil {
 			taskRepositoriesError(w, err)
@@ -256,7 +261,7 @@ func (s *Service) todoRepositoryRoutes() {
 		}
 		apierr.WriteJSON(w, set)
 	})
-	s.handle("PUT /api/v1/todos/{id}/repositories", func(w http.ResponseWriter, r *http.Request) {
+	taskRoutesOf(s).HandleWorkspaceWave0("PUT /api/v1/todos/{id}/repositories", func(w http.ResponseWriter, r *http.Request) {
 		var in repository.SetInput
 		if !taskRepositoryBody(w, r, &in) {
 			return
@@ -268,7 +273,7 @@ func (s *Service) todoRepositoryRoutes() {
 		}
 		apierr.WriteJSON(w, set)
 	})
-	s.handle("PUT /api/v1/todos/{id}/repositories/{repo_id}/links", func(w http.ResponseWriter, r *http.Request) {
+	taskRoutesOf(s).HandleWorkspaceWave0("PUT /api/v1/todos/{id}/repositories/{repo_id}/links", func(w http.ResponseWriter, r *http.Request) {
 		var in repository.LinksInput
 		if !taskRepositoryBody(w, r, &in) {
 			return
@@ -305,7 +310,7 @@ func (s *Service) toolTodoRepositories(ctx context.Context, machine, self, name 
 		Repositories            []repository.TaskInput `json:"repositories,omitempty"`
 		Links                   []repository.LinkInput `json:"links,omitempty"`
 	}
-	if err := checkToolRepositoryRows(args, ""); err != nil {
+	if err := repository.CheckToolRows(args, ""); err != nil {
 		return "", err
 	}
 	if err := decodeTaskRepositoryInput(args, &in); err != nil {
@@ -323,6 +328,9 @@ func (s *Service) toolTodoRepositories(ctx context.Context, machine, self, name 
 	}
 	var set repository.TaskSet
 	var err error
+	if todo.Supervision != nil {
+		ctx = s.supervisedLinkEditContext(ctx, todo.ID)
+	}
 	if name == "todo_repositories_set" {
 		if in.RepoID != "" || in.Links != nil {
 			return "", repository.Problem("invalid")

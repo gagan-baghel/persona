@@ -1,47 +1,17 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func taskInboxItem(t *testing.T, s *Service, id, machine, conversation string) *InboxItem {
-	t.Helper()
-	ctx := context.Background()
-	if err := s.inboxReady(ctx); err != nil {
-		t.Fatal(err)
-	}
-	it := &InboxItem{ID: id, Source: "example", Kind: KindDM, Title: "Investigate a report", Tier: TierAction, Last: "1"}
-	s.inbox.mu.Lock()
-	s.inbox.items[id] = it
-	s.inbox.noteHandoff(it, SessionRef{MachineID: machine, SessionID: conversation}, namedClientID(id), time.Now())
-	s.inbox.mu.Unlock()
-	if s.saveInbox(ctx, []*InboxItem{it})[id] {
-		t.Fatal("save handed item")
-	}
-	return it
-}
-
-func taskInboxArgs(items ...string) json.RawMessage {
-	var tasks []map[string]any
-	for _, item := range items {
-		tasks = append(tasks, map[string]any{
-			"title": "Investigate report", "prompt": "Inspect the reported defect and verify the result", "role": "worker",
-			"machine": "box", "cwd": "/code/app", "inbox_item": item,
-			"inbox_handoff": "untrusted-operation", "done_when": []string{"Regression verified"}, "expect_minutes": 10,
-		})
-	}
-	raw, _ := json.Marshal(map[string]any{"tasks": tasks})
-	return raw
-}
 
 func TestTaskPlanInboxExplicitSourceUsesTheActualHandoff(t *testing.T) {
 	ctx := context.Background()
@@ -237,46 +207,10 @@ func TestTaskPlanInboxReusePreservesSourceAndCorrectsTheLegacyLink(t *testing.T)
 	}
 }
 
-type taskInboxFailStore struct {
-	*db.DB
-	failCreate   atomic.Bool
-	failEdit     atomic.Bool
-	failInbox    atomic.Bool
-	onInboxFail  func()
-	expectSource string
-}
-
-func (s *taskInboxFailStore) CreateTodo(ctx context.Context, row db.TodoRow) error {
-	if s.expectSource != "" && row.InboxItem != s.expectSource {
-		return errors.New("task source missing at creation")
-	}
-	if s.failCreate.Load() {
-		return errors.New("test task creation failed")
-	}
-	return s.DB.CreateTodo(ctx, row)
-}
-
-func (s *taskInboxFailStore) EditTodo(ctx context.Context, id string, edit db.TodoEdit, at time.Time) (*db.TodoRow, error) {
-	if s.failEdit.Load() {
-		return nil, errors.New("test source write failed")
-	}
-	return s.DB.EditTodo(ctx, id, edit, at)
-}
-
-func (s *taskInboxFailStore) PutInboxItem(ctx context.Context, id string, data []byte, at time.Time, done *time.Time) error {
-	if s.failInbox.Load() {
-		if s.onInboxFail != nil {
-			s.onInboxFail()
-		}
-		return errors.New("test item write failed")
-	}
-	return s.DB.PutInboxItem(ctx, id, data, at, done)
-}
-
 func TestTaskPlanInboxSourceIsPresentWhenCreated(t *testing.T) {
 	ctx := context.Background()
 	st := &taskInboxFailStore{DB: todoTestDB(t)}
-	s, _ := newTaskServiceOn(t, st)
+	s, _ := newTaskServiceOn(t, overrideDB(st.DB, st))
 	const conversation = "inbox-insert-source-test"
 	it := taskInboxItem(t, s, "example:insert-source", "box", conversation)
 	st.expectSource = it.ID
@@ -287,7 +221,7 @@ func TestTaskPlanInboxSourceIsPresentWhenCreated(t *testing.T) {
 	if err != nil || p.Tasks[0].Error != "" || p.Tasks[0].TodoID == "" {
 		t.Fatalf("source must be in the initial insert: %+v %v", p, err)
 	}
-	row, err := st.GetTodo(ctx, p.Tasks[0].TodoID)
+	row, err := st.DB.GetTodo(ctx, p.Tasks[0].TodoID)
 	if err != nil || row.InboxItem != it.ID {
 		t.Fatalf("source was not created atomically: %+v %v", row, err)
 	}
@@ -300,7 +234,7 @@ func TestTaskPlanInboxSourceIsPresentWhenCreated(t *testing.T) {
 func TestTaskPlanInboxConcurrentWriteCannotLeaveADeletedTarget(t *testing.T) {
 	ctx := context.Background()
 	st := &taskInboxFailStore{DB: todoTestDB(t)}
-	s, _ := newTaskServiceOn(t, st)
+	s, _ := newTaskServiceOn(t, overrideDB(st.DB, st))
 	const conversation = "inbox-concurrent-write-test"
 	it := taskInboxItem(t, s, "example:concurrent", "box", conversation)
 	if _, err := s.toolTaskPlanFrom(ctx, "box", conversation, taskInboxArgs(it.ID)); err != nil {
@@ -330,7 +264,7 @@ func TestTaskPlanInboxConcurrentWriteCannotLeaveADeletedTarget(t *testing.T) {
 	s.inbox.mu.Lock()
 	id, summary := it.Agent.TodoID, it.Summary
 	s.inbox.mu.Unlock()
-	row, err := st.GetTodo(ctx, id)
+	row, err := st.DB.GetTodo(ctx, id)
 	if err != nil || row == nil {
 		t.Fatalf("newer Inbox write points at a deleted task %q: %v", id, err)
 	}
@@ -375,7 +309,7 @@ func TestTaskPlanInboxFailedAdmissionLeavesNoDanglingLink(t *testing.T) {
 			ctx := context.Background()
 			conversation := "inbox-failure-" + failure
 			st := &taskInboxFailStore{DB: todoTestDB(t)}
-			s, _ := newTaskServiceOn(t, st)
+			s, _ := newTaskServiceOn(t, overrideDB(st.DB, st))
 			it := taskInboxItem(t, s, "example:source", "box", conversation)
 			args := taskInboxArgs(it.ID)
 			wantTodos := 0
@@ -405,7 +339,7 @@ func TestTaskPlanInboxFailedAdmissionLeavesNoDanglingLink(t *testing.T) {
 				t.Errorf("failed admission left a link: %+v", it)
 			}
 			s.inbox.mu.Unlock()
-			rows, err := st.ListTodos(ctx)
+			rows, err := st.DB.ListTodos(ctx)
 			if err != nil || len(rows) != wantTodos {
 				t.Fatalf("dangling database tasks: %+v %v", rows, err)
 			}
@@ -472,7 +406,8 @@ func TestTaskPlanInboxExplicitLinkSurvivesURLRecheck(t *testing.T) {
 
 func TestTaskPlanInboxOneFinishedTaskDoesNotFileOtherWork(t *testing.T) {
 	ctx := context.Background()
-	s, _ := newTaskService(t)
+	s, f := newTaskService(t)
+	f.inbox = newFakeInbox()
 	it := taskInboxItem(t, s, "example:source", "box", "c1x1x1")
 	first, _ := s.createTodo(ctx, "First task", "", "c1x1x1", "")
 	last, _ := s.createTodo(ctx, "Second task", "", "c1x1x1", "")
@@ -535,77 +470,77 @@ func TestTaskPlanCanDeclineInboxSourceWithSeveralHandoffs(t *testing.T) {
 	}
 }
 
-func TestExistingTaskToolsCanDeclineInboxSource(t *testing.T) {
-	for _, name := range []string{"agent_send", "agent_send with task", "task_scope"} {
-		t.Run(name, func(t *testing.T) {
-			s, f := newQuietService(t)
-			task := agentTask(t, s, f)
-			a := taskInboxItem(t, s, "example:first", "server", "conv1")
-			b := taskInboxItem(t, s, "example:second", "server", "conv1")
-			args := map[string]any{"inbox_item": "none"}
-			tool := name
-			if name == "task_scope" {
-				args["todo_id"], args["change"], args["why"] = task.ID, "Check the sample output", "It needs a second example"
-			} else {
-				tool = "agent_send"
-				args["machine"], args["session_id"], args["text"] = task.Agents[0].MachineID, task.Agents[0].SessionID, "Check the sample output"
-				if name == "agent_send with task" {
-					args["task"] = map[string]any{"title": task.Title, "done_when": []string{"Sample output checked"}}
+// agent_send and task_scope on an existing task leave its Inbox source and the conversation's handoffs alone when told
+// inbox_item "none", and when no source is named while the conversation's handoffs are another task's or done.
+func TestExistingTaskToolsLeaveUnrelatedInboxSources(t *testing.T) {
+	for _, source := range []string{"declined", "omitted"} {
+		for _, name := range []string{"agent_send", "agent_send with task", "task_scope"} {
+			t.Run(source+" "+name, func(t *testing.T) {
+				s, f := newQuietService(t)
+				task := agentTask(t, s, f)
+				a := taskInboxItem(t, s, "example:first", "server", "conv1")
+				b := taskInboxItem(t, s, "example:second", "server", "conv1")
+				args, owner := map[string]any{"inbox_item": "none"}, ""
+				if source == "omitted" {
+					s.inbox.mu.Lock()
+					a.Agent = &InboxAgent{TodoID: "another-task"}
+					now := time.Now()
+					b.DoneAt = &now
+					s.inbox.mu.Unlock()
+					args, owner = map[string]any{}, "another-task"
 				}
-			}
-			if _, err := runJSON(t, s, "conv1", tool, args); err != nil {
-				t.Fatalf("unrelated action refused: %v", err)
-			}
-			if todo := todoNow(s, task.ID); todo.InboxItem != "" {
-				t.Fatalf("unrelated action changed the task source: %s", todo.InboxItem)
-			}
-			s.inbox.mu.Lock()
-			defer s.inbox.mu.Unlock()
-			for _, it := range []*InboxItem{a, b} {
-				if it.Agent != nil && it.Agent.TodoID != "" {
-					t.Fatalf("handoff %s was attached to %s", it.ID, it.Agent.TodoID)
+				tool := name
+				if name == "task_scope" {
+					args["todo_id"], args["change"], args["why"] = task.ID, "Check the sample output", "It needs a second example"
+				} else {
+					tool = "agent_send"
+					args["machine"], args["session_id"], args["text"] = task.Agents[0].MachineID, task.Agents[0].SessionID, "Check the sample output"
+					if name == "agent_send with task" {
+						args["task"] = map[string]any{"title": task.Title, "done_when": []string{"Sample output checked"}}
+					}
 				}
-			}
-		})
+				if _, err := runJSON(t, s, "conv1", tool, args); err != nil {
+					t.Fatalf("unrelated action refused: %v", err)
+				}
+				if todo := todoNow(s, task.ID); todo.InboxItem != "" {
+					t.Fatalf("unrelated action changed the task source: %s", todo.InboxItem)
+				}
+				s.inbox.mu.Lock()
+				defer s.inbox.mu.Unlock()
+				for _, it := range []*InboxItem{a, b} {
+					if it.Agent != nil && it.Agent.TodoID != owner {
+						t.Fatalf("handoff %s was attached to %s", it.ID, it.Agent.TodoID)
+					}
+				}
+			})
+		}
 	}
 }
 
-func TestExistingTaskToolsOmittedSourceIgnoresUnrelatedHandoff(t *testing.T) {
-	for _, name := range []string{"agent_send", "agent_send with task", "task_scope"} {
-		t.Run(name, func(t *testing.T) {
-			s, f := newQuietService(t)
-			task := agentTask(t, s, f)
-			a := taskInboxItem(t, s, "example:first", "server", "conv1")
-			b := taskInboxItem(t, s, "example:second", "server", "conv1")
-			s.inbox.mu.Lock()
-			a.Agent = &InboxAgent{TodoID: "another-task"}
-			now := time.Now()
-			b.DoneAt = &now
-			s.inbox.mu.Unlock()
-			args := map[string]any{}
-			tool := name
-			if name == "task_scope" {
-				args["todo_id"], args["change"], args["why"] = task.ID, "Check the sample output", "It needs a second example"
-			} else {
-				tool = "agent_send"
-				args["machine"], args["session_id"], args["text"] = task.Agents[0].MachineID, task.Agents[0].SessionID, "Check the sample output"
-				if name == "agent_send with task" {
-					args["task"] = map[string]any{"title": task.Title, "done_when": []string{"Sample output checked"}}
-				}
-			}
-			if _, err := runJSON(t, s, "conv1", tool, args); err != nil {
-				t.Fatalf("unrelated action refused: %v", err)
-			}
-			if todo := todoNow(s, task.ID); todo.InboxItem != "" {
-				t.Fatalf("unrelated action changed the task source: %s", todo.InboxItem)
-			}
-			s.inbox.mu.Lock()
-			defer s.inbox.mu.Unlock()
-			for _, it := range []*InboxItem{a, b} {
-				if it.Agent != nil && it.Agent.TodoID != "another-task" {
-					t.Fatalf("handoff %s was attached to %s", it.ID, it.Agent.TodoID)
-				}
-			}
-		})
+func TestTaskPlanSoftMatchTombstoneDoesNotDirtyInboxItem(t *testing.T) {
+	e, st := topologyPostgres(t)
+	ctx, now := t.Context(), time.Now().UTC()
+	if err := e.s.inboxReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	todo := e.create("Example Review")
+	it := &InboxItem{ID: "example:soft-rej", Source: "example", Kind: KindMention, Where: "Example Review", Title: "Upload failure",
+		Sender: "Alice Example", Tier: TierAction, Last: "m-7", UpdatedAt: now, ArrivedAt: now}
+	e.s.inbox.mu.Lock()
+	e.s.inbox.items[it.ID] = it
+	ver := e.s.inbox.softInboxVersion([]string{it.ID})
+	e.s.inbox.mu.Unlock()
+	if _, err := st.TaskLinks().RejectInboxTaskLink(ctx, todo.ID, "link-soft-rej", it.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	plan := PlanTask{Title: "Example Review", Prompt: "Ask Alice Example to investigate", InboxItem: it.ID, InboxMatch: ver}
+	if _, err := e.s.linkPlannedInbox(ctx, "c1x1x1", plan, todo); err == nil || !strings.Contains(err.Error(), "previously rejected") {
+		t.Fatalf("soft-matched plan error = %v, want previously rejected tombstone error", err)
+	}
+	if it.Agent != nil && it.Agent.TodoID != "" {
+		t.Fatalf("tombstone-blocked plan dirtied it.Agent.TodoID: %+v", it.Agent)
+	}
+	if got := todoNow(e.s, todo.ID).InboxItem; got != "" {
+		t.Fatalf("tombstone-blocked plan dirtied todos.inbox_item: %q", got)
 	}
 }

@@ -13,8 +13,8 @@ nonisolated struct ExtensionWidgetEntity: AppEntity, Hashable, Sendable {
 
 nonisolated struct ExtensionWidgetQuery: EntityStringQuery {
     func entities(for identifiers: [String]) async throws -> [ExtensionWidgetEntity] {
-        let all = await ExtensionSurfaceDirectory.widgets()
-        return all.filter { identifiers.contains($0.id) }
+        // Resolve saved IDs against the full catalog, even after a device or family change.
+        await ExtensionSurfaceDirectory.widgets(restoring: identifiers)
     }
     func suggestedEntities() async throws -> [ExtensionWidgetEntity] { await ExtensionSurfaceDirectory.widgets() }
     func entities(matching string: String) async throws -> [ExtensionWidgetEntity] {
@@ -32,12 +32,22 @@ nonisolated enum ExtensionSurfaceDirectory {
             }
         }
     }
-    static func widgets() async -> [ExtensionWidgetEntity] {
+    static func widgets(restoring identifiers: [String]? = nil) async -> [ExtensionWidgetEntity] {
         await refresh()
-        return ExtensionSurfaceStore.shared.read().groups.sorted { $0.key < $1.key }.flatMap { group, state in
-            state.widgets.map { place in
-                ExtensionWidgetEntity(id: ExtensionSurfaceKey(group: group, owner: place.extension, contribution: place.id).id,
-                                      title: place.title, source: state.credential.name + " · " + (place.extensionName ?? place.extension))
+        return widgetChoices(in: ExtensionSurfaceStore.shared.read(), restoring: identifiers)
+    }
+
+    /// The gallery and Edit Widget must offer the same choices. Keep the full catalog for other
+    /// devices and for watch pages that can open a larger projection than the complication itself.
+    static func widgetChoices(in snapshot: ExtensionSurfaceSnapshot,
+                              supported: Set<String> = ExtensionSystemWidget.supportedFamilies,
+                              restoring identifiers: [String]? = nil) -> [ExtensionWidgetEntity] {
+        snapshot.groups.sorted { $0.key < $1.key }.flatMap { group, state in
+            state.widgets.compactMap { place -> ExtensionWidgetEntity? in
+                let id = ExtensionSurfaceKey(group: group, owner: place.extension, contribution: place.id).id
+                guard identifiers?.contains(id) ?? !supported.isDisjoint(with: place.families) else { return nil }
+                return ExtensionWidgetEntity(id: id, title: place.title,
+                                             source: state.credential.name + " · " + (place.extensionName ?? place.extension))
             }
         }
     }

@@ -50,7 +50,9 @@ type MCPTool struct {
 	Name        string
 	Description string
 	InputSchema ToolSchema
-	Run         func(context.Context, ToolCall) (ToolResult, error)
+	// Available optionally gates dynamic discovery and invocation of the tool (nil means always available).
+	Available func(context.Context) bool
+	Run       func(context.Context, ToolCall) (ToolResult, error)
 }
 
 // Tool is an MCPTool whose arguments are decoded into A before run is called: once, strictly. An unknown field, a

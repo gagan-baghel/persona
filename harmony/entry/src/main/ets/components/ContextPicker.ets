@@ -5,8 +5,9 @@ import { HubRepository, segment } from '../models/HubRepository';
 import { ResourceRow, Wire } from '../models/Wire';
 import { Tokens } from '../design/Tokens';
 import { Colors } from '../design/Colors';
-import { ButtonStyles } from '../design/Controls';
+import { ButtonStyles, SelectStyles } from '../design/Controls';
 import { tr } from '../design/Strings';
+import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 
 const KNOWLEDGE_KINDS: string[] = ['projects', 'chats', 'people', 'docs', 'meetings', 'events', 'recordings'];
 
@@ -17,6 +18,7 @@ export struct ContextPicker {
   @Param active: boolean = true;
   @Event onSelect: (row: ResourceRow) => void = () => {};
   @Event onRetired: () => void = () => {};
+  @Local private env: NativeEnvironment = nativeEnvironment;
   @Local rows: ResourceRow[] = [];
   @Local query: string = '';
   @Local loading: boolean = true;
@@ -80,18 +82,38 @@ export struct ContextPicker {
   build() {
     Column({ space: Tokens.gap }) {
       Search({ value: this.query, placeholder: tr('search') }).onChange((value: string) => this.queryChanged(value))
+        .textFont({ size: Tokens.typeSize('bodyUi', this.env.isCompactSlab) })
+        .placeholderFont({ size: Tokens.cappedFontVp('bodyUi', this.env.fontScale, this.env.isCompactSlab) })
+        .minFontScale(Tokens.typeMinScale('bodyUi'))
+        .maxFontScale(Tokens.typeMaxScale('bodyUi'))
         .margin({ left: Tokens.page, right: Tokens.page }).id('context.search')
-      if (this.kind === 'knowledge' && !this.query.trim()) Select(this.knowledgeOptions()).selected(KNOWLEDGE_KINDS.indexOf(this.knowledgeKind)).value(tr('knowledge_kind_' + this.knowledgeKind)).font({ size: Tokens.body }).onSelect((index: number) => { this.knowledgeKind = KNOWLEDGE_KINDS[index]; this.load(); }).margin({ left: Tokens.page, right: Tokens.page })
+      if (this.kind === 'knowledge' && !this.query.trim()) Select(this.knowledgeOptions()).attributeModifier(SelectStyles.inline).selected(KNOWLEDGE_KINDS.indexOf(this.knowledgeKind)).value(tr('knowledge_kind_' + this.knowledgeKind)).onSelect((index: number) => { this.knowledgeKind = KNOWLEDGE_KINDS[index]; this.load(); }).margin({ left: Tokens.page, right: Tokens.page })
       if (this.loading) LoadingProgress().width(Tokens.touch).height(Tokens.touch)
       else if (this.failed) {
-        Text(tr(this.errorKey)).fontSize(Tokens.meta).fontColor(Colors.secondary).padding(Tokens.page)
+        Text(tr(this.errorKey))
+          .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('secondary'))
+          .maxFontScale(Tokens.typeMaxScale('secondary'))
+          .fontColor(Colors.secondary).padding(Tokens.page)
         if (this.errorKey !== 'permission_denied') Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('retry')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('retry', false)]) }.attributeModifier(ButtonStyles.icon).accessibilityText(tr('retry')).bindTips(tr('retry')).onClick(() => this.load()).id('context.retry')
       }
       else {
         List() {
-          if (!this.visibleRows().length) ListItem() { Text(tr(this.query ? 'no_results' : 'empty')).fontSize(Tokens.meta).fontColor(Colors.secondary).padding(Tokens.page) }
+          if (!this.visibleRows().length) ListItem() {
+            Text(tr(this.query ? 'no_results' : 'empty'))
+              .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('secondary'))
+              .maxFontScale(Tokens.typeMaxScale('secondary'))
+              .fontColor(Colors.secondary).padding(Tokens.page)
+          }
           ForEach(this.visibleRows(), (row: ResourceRow) => {
-            ListItem() { Text(row.title || row.id).fontSize(Tokens.body).fontColor(Colors.ink).padding(Tokens.page).constraintSize({ minHeight: Tokens.touch }).width('100%') }
+            ListItem() {
+              Text(row.title || row.id)
+                .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('bodyUi'))
+                .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+                .fontColor(Colors.ink).padding(Tokens.page).constraintSize({ minHeight: Tokens.touch }).width('100%')
+            }
               .onClick(() => { if (this.current()) this.onSelect(row); }).id('context.' + row.kind + '.' + row.path + '.' + row.id)
           }, (row: ResourceRow) => row.key() + '|' + row.path)
         }.layoutWeight(1).width('100%')

@@ -1,6 +1,8 @@
 import Foundation
 import ImageIO
+import PDFKit
 import Testing
+import UIKit
 @testable import Persona
 
 @MainActor
@@ -185,23 +187,31 @@ struct QuickLookFileTests {
     }
 
     @Test func streamedImagesAndPDFsAreDownloadedWhole() async throws {
+        let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 32, height: 32)).pdfData { $0.beginPage() }
         for (name, mime, kind) in [("big.pdf", "application/pdf", FileViewerModel.Kind.pdf), ("shot.png", "image/png", .image)] {
             let hub = FakeHub()
+            let bytes = kind == .pdf ? pdf : Data([1, 2, 3])
             hub.on("GET", "/api/v1/machines/box/file") { request in
                 #expect(request.query["stream"] == "1")
                 return Data("""
-                    {"path":"/w/\(name)","name":"\(name)","size":3,"mime":"\(mime)","stream":true,"revision":"r1","truncated":false,"is_dir":false}
+                    {"path":"/w/\(name)","name":"\(name)","size":\(bytes.count),"mime":"\(mime)","stream":true,"revision":"r1","truncated":true,"is_dir":false}
                     """.utf8)
             }
             hub.on("GET", "/api/v1/machines/box/file/download") { request in
                 #expect(request.query["path"] == "/w/\(name)")
-                return Data([1, 2, 3])
+                return bytes
             }
             let model = FileViewerModel(ref: FileRef(machineID: "box", path: name, cwd: "/w"), api: hub.client, stream: true)
             await model.load()
             #expect(model.kind == kind)
-            #expect(model.file?.data == Data([1, 2, 3]).base64EncodedString())
+            #expect(model.file?.data == nil)
             #expect(model.file?.revision == "r1")
+            #expect(model.file?.truncated == false)
+            if kind == .pdf {
+                #expect(model.pdfDocument?.pageCount == 1)
+            } else {
+                #expect(model.imageBytes == bytes)
+            }
         }
     }
 
@@ -213,7 +223,9 @@ struct QuickLookFileTests {
         }
         let model = FileViewerModel(ref: FileRef(machineID: "box", path: "a.png", cwd: "/w"), api: hub.client)
         await model.load()
-        #expect(model.kind == .image && model.file?.data == "AQID")
+        #expect(model.kind == .image)
+        #expect(model.file?.data == nil)
+        #expect(model.imageBytes == Data([1, 2, 3]))
     }
 
     @Test func thumbnailKeyChangesWithTheFile() {

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { currentLanguage, initI18n } from "../i18n";
 import {
   addMarket, agreeLabel, extensionSignatureLabel, parseKeyList, canUninstall, catalogOf, catalogQuery, getCatalog, installPreview, isGitMarket, itemLine, itemState, listMarkets, MARKET_SPEC_HINT, marketView, marketKind, marketLine, marketOf, newerIncompatibleHint,
   extensionsRoute, previewFromMarket, previewVersion, renameConsent, refreshMarket, removeMarket, routeSub, setMarketToken, specLabel, uninstallExtension, upgradePreview, upgradingFrom, wantsGitHubToken,
@@ -42,16 +43,16 @@ describe("市场的规矩", () => {
     expect(itemState(item({ problem: "没有这台 hub 能用的包" }))).toMatchObject({ kind: "problem", label: "无法安装" });
     expect(itemState(item({ installed: "1.0.0", installed_source: "installed", upgradable: true }))).toMatchObject({ kind: "upgrade", label: "可升级到 1.1.0" });
     expect(itemState(item({ installed: "1.1.0", installed_source: "installed" }))).toMatchObject({ kind: "installed", label: "已安装 1.1.0" });
-    expect(itemState(item({ installed: "1.0.0", installed_source: "builtin" }))).toMatchObject({ kind: "elsewhere", label: "hub 内置" });
+    expect(itemState(item({ installed: "1.0.0", installed_source: "builtin" }))).toMatchObject({ kind: "elsewhere", label: "Persona 服务器内置" });
     expect(itemState(item({ installed: "1.0.0", installed_source: "hub.json" }))).toMatchObject({ kind: "elsewhere" });
-    expect(itemState(item({ installed: "1.0.0", installed_source: "installed", upgradable: true, problem: "要更新的 hub" }))).toMatchObject({ kind: "problem" });
+    expect(itemState(item({ installed: "1.0.0", installed_source: "installed", upgradable: true, problem: "要更新版本的 Persona 服务器" }))).toMatchObject({ kind: "problem" });
     expect(newerIncompatibleHint(item())).toBeNull();
-    expect(newerIncompatibleHint(item({ latest_incompatible_version: "3.0.0", latest_incompatible_reason: "需要更新版本的 hub" }))).toEqual({
+    expect(newerIncompatibleHint(item({ latest_incompatible_version: "3.0.0", latest_incompatible_reason: "需要更新版本的 Persona 服务器" }))).toEqual({
       version: "3.0.0",
-      reason: "需要更新版本的 hub",
+      reason: "需要更新版本的 Persona 服务器",
     });
     expect(newerIncompatibleHint(item({ latest_incompatible_version: "3.0.0" }))).toEqual({ version: "3.0.0", reason: "" });
-    expect(newerIncompatibleHint(item({ problem: "需要更新版本的 hub", latest_incompatible_version: "3.0.0", latest_incompatible_reason: "需要更新版本的 hub" }))).toBeNull();
+    expect(newerIncompatibleHint(item({ problem: "需要更新版本的 Persona 服务器", latest_incompatible_version: "3.0.0", latest_incompatible_reason: "需要更新版本的 Persona 服务器" }))).toBeNull();
   });
   it("uninstalls only what this market installed", () => {
     expect(canUninstall(item({ installed: "1.0.0", from_this_market: true }))).toBe(true);
@@ -160,6 +161,7 @@ describe("市场的接口", () => {
     await upgradePreview("x", pv);
     await uninstallExtension("x");
     await uninstallExtension("x", true);
+    await uninstallExtension("x", false);
     expect(calls).toEqual([
       "GET /api/v1/extensions/-/markets",
       'POST /api/v1/extensions/-/markets {"spec":"github:example/x"}',
@@ -172,8 +174,9 @@ describe("市场的接口", () => {
       'POST /api/v1/extensions/-/catalog/preview {"market":"m1","extension":"x","plugin":"x"}',
       'POST /api/v1/extensions/-/install {"preview_id":"pv1","permissions_digest":"d1"}',
       'POST /api/v1/extensions/x/-/upgrade {"preview_id":"pv1","permissions_digest":"d1"}',
-      "DELETE /api/v1/extensions/x/-/",
       "DELETE /api/v1/extensions/x/-/?keep_data=1",
+      "DELETE /api/v1/extensions/x/-/?keep_data=1",
+      "DELETE /api/v1/extensions/x/-/?keep_data=0",
     ]);
     expect(catalogQuery()).toBe("");
   });
@@ -247,5 +250,36 @@ describe("upgradingFrom", () => {
   it("does not guess when the hub does not name the market", () => {
     expect(upgradingFrom("m1", [{ auto_upgrade: true }], "assistant")).toBeNull();
     expect(upgradingFrom("m1", [{}], "assistant")).toBe(0);
+  });
+});
+
+describe("catalog language and localized tags", () => {
+  it("sends Accept-Language for the active UI language and preserves hub-localized tags", async () => {
+    const prev = currentLanguage();
+    const seenHeaders: string[] = [];
+    const byLang: Record<string, string[]> = {
+      en: ["Feishu", "Messaging"],
+      ja: ["Feishu", "メッセージ"],
+      "zh-Hans": ["飞书", "消息"],
+    };
+    vi.stubGlobal("localStorage", { getItem: () => "t", setItem: () => {}, removeItem: () => {} });
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      const lang = new Headers(init.headers).get("Accept-Language") ?? "";
+      seenHeaders.push(lang);
+      return new Response(JSON.stringify({
+        markets: [{ id: "official", spec: "github:example/official", name: "Official", official: true, has_token: false, extensions: 1 }],
+        extensions: [item({ market: "official", id: "larkx", tags: byLang[lang] ?? [] })],
+      }));
+    });
+    try {
+      for (const lang of ["en", "ja", "zh-Hans"] as const) {
+        await initI18n(lang);
+        const c = await getCatalog();
+        expect(c.extensions[0]?.tags).toEqual(byLang[lang]);
+      }
+      expect(seenHeaders).toEqual(["en", "ja", "zh-Hans"]);
+    } finally {
+      await initI18n(prev);
+    }
   });
 });

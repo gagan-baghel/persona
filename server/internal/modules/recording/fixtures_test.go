@@ -1,7 +1,6 @@
 package recording
 
-// The recording module's fixtures the core's integration tests use (the module's own tests have theirs, in
-// internal/modules/recording): a knowledge base, the main chat, the meetings' routes over HTTP. Placeholders only.
+// The recording module's fake host, main chat and meeting routes over HTTP.
 
 import (
 	"bytes"
@@ -9,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -24,8 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -130,7 +128,7 @@ func (m *meetingFixture) idle() {
 	})
 }
 
-func (m *meetingFixture) engine() *kb.Engine { return m.s.engine() }
+func (m *meetingFixture) engine() *memoryKB { return m.s.engine() }
 
 // do sends body (a string as it is, anything else as JSON) with role (none: full) and wants status; the decoded body.
 func (m *meetingFixture) do(method, path, role string, body any, want int) map[string]any {
@@ -389,8 +387,10 @@ func (m *meetingFixture) photosOf(id string) []map[string]any {
 func (m *meetingFixture) minutesFor(id, reply string) {
 	m.t.Helper()
 	e := m.engine()
-	model := minutesModel{reply: reply}
-	e.Model, e.ModelFor = model, func(string) kb.Model { return model }
+	// Live event readers already use this engine. Change the fake's reply under its lock.
+	m.s.mu.Lock()
+	m.s.minutesModel = minutesModel{reply: reply}
+	m.s.mu.Unlock()
 	if n := e.RecordingProvider().WriteMinutes(context.Background(), 5); n < 1 {
 		m.t.Fatalf("no minutes written for %s", id)
 	}

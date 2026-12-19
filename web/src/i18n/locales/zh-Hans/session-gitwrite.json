@@ -45,6 +45,7 @@
   "stash_untracked": "包含新建文件",
   "stash_push": "贮藏改动",
   "stash_list": "已贮藏",
+  "stashes_failed": "无法读取贮藏列表",
   "no_stashes": "暂无贮藏的改动",
   "stash_apply": "应用",
   "stash_pop": "弹出",

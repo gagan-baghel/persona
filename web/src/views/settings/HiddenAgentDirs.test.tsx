@@ -140,4 +140,48 @@ describe("a save still out when the view changes", () => {
   await act(async () => calls[1].resolve(calls[1].json));
   await expectOtherView();
  });
+
+ it("clears draft input on computer switch, preserves concurrent edits during add, fences empty-machines/unmount, and rejects malformed replies", async () => {
+  await show();
+  const getInput = () => host.querySelector<HTMLInputElement>(`input[aria-label="${t("hidden-agent-dirs.pattern")}"]`)!;
+  const setVal = (value: string) => act(async () => {
+   const el = getInput();
+   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
+   el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const addBtn = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("hidden-agent-dirs.add"))!;
+
+  // Draft input typed for one computer is cleared when switching to another.
+  await setVal("/opt/for-computer");
+  const select = host.querySelector<HTMLSelectElement>("select")!;
+  await act(async () => { select.value = "other"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  await act(async () => calls.at(-1)!.resolve({ rules: [] }));
+  expect(getInput().value).toBe("");
+
+  // Typing a new pattern while add() PUT is in flight is not clobbered when PUT resolves.
+  await setVal("/opt/first");
+  await act(async () => addBtn().click());
+  const addCall = calls.at(-1)!;
+  await setVal("/opt/second");
+  await act(async () => addCall.resolve({ rules: [{ pattern: "/opt/first", enabled: true, action: "block" }] }));
+  expect(getInput().value).toBe("/opt/second");
+
+  // Malformed PUT reply (non-array rules) rolls back cleanly instead of crashing render.
+  await act(async () => sw().click());
+  await act(async () => calls.at(-1)!.resolve({ rules: "bad" }));
+  expect(sw().getAttribute("aria-checked")).toBe("true");
+  expect(host.textContent).toContain(t("hidden-agent-dirs.retry"));
+
+  // Leaving all machines while a PUT is in flight invalidates that PUT so it cannot leak back.
+  await act(async () => sw().click());
+  const stalePut = calls.at(-1)!;
+  scope.machines = [];
+  await act(async () => root.render(<HiddenAgentDirs />));
+  await act(async () => stalePut.reject(new Error("stale-empty-err")));
+  scope.machines = [bothMachines[1]];
+  await act(async () => root.render(<HiddenAgentDirs />));
+  expect(host.textContent).not.toContain("stale-empty-err");
+  await act(async () => calls.at(-1)!.resolve({ rules: [{ pattern: "/opt/first", enabled: true, action: "block" }] }));
+  expect(sw().disabled).toBe(false);
+ });
 });

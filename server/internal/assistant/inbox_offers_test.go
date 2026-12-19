@@ -1,12 +1,14 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
 	"encoding/json"
-	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxoffer/inboxoffertest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -63,12 +65,12 @@ func TestListedItemsSayWhatTheyOffer(t *testing.T) {
 			it := lark()
 			it.Suggestion = &InboxSuggestion{Version: 1, Kind: SuggestReply, Text: "On it"}
 			return it
-		}, reply: true, wantSuggestions: []assistantwire.InboxSuggestionAction{"confirm", "edit", "reject", "instruct"}},
+		}, reply: true, wantSuggestions: []assistantwire.InboxSuggestionAction{"confirm", "edit", "reject", "instruct", "later"}},
 		{name: "a conclusion waits", it: func() *InboxItem {
 			it := lark()
 			it.Suggestion = &InboxSuggestion{Version: 1, Kind: SuggestConclusion, Text: "Nothing to do"}
 			return it
-		}, reply: true, draft: true, wantSuggestions: []assistantwire.InboxSuggestionAction{"confirm", "reject", "instruct"}},
+		}, reply: true, draft: true, wantSuggestions: []assistantwire.InboxSuggestionAction{"confirm", "reject", "instruct", "later"}},
 		{name: "quarantined", it: func() *InboxItem {
 			it := lark()
 			it.VisibilityExcluded = true
@@ -148,62 +150,53 @@ func TestInboxItemPageCarriesHandoffOffers(t *testing.T) {
 	})
 	d.add("laptop", "Laptop").away = true
 	d.setSessions("laptop", []proto.Session{{SessionID: "away", Title: "Away", Cwd: "/work/app", Status: proto.StatusWorking, UpdatedAt: now}})
-	h.devs = d
+	h.Service.devs = d
 	it := &InboxItem{ID: "lark:f1:1", Source: "lark", Kind: KindDM, Last: "1", Title: "Alice", UpdatedAt: now,
 		Lark: &InboxLark{FeedID: "f1"}}
-	h.inbox.mu.Lock()
-	h.inbox.items[it.ID] = it
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items[it.ID] = it
+	h.Service.inbox.mu.Unlock()
 
-	get := func(lang, role string) (assistantwire.InboxHandoffOffers, bool) {
-		t.Helper()
-		req := httptest.NewRequest("GET", "/api/v1/inbox/"+it.ID, nil)
-		req.Header.Set("Accept-Language", lang)
-		if role != "" {
-			req.Header.Set(RoleHeader, role)
-		}
-		w := httptest.NewRecorder()
-		h.routes().ServeHTTP(w, req)
-		if w.Code != 200 {
-			t.Fatalf("GET the item: %d %s", w.Code, w.Body)
-		}
-		var out struct {
-			CanReply *bool                             `json:"can_reply"`
-			Handoff  *assistantwire.InboxHandoffOffers `json:"handoff"`
-		}
-		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
-			t.Fatal(err)
-		}
-		if out.CanReply == nil || !*out.CanReply {
-			t.Errorf("the item's page leaves out can_reply: %s", w.Body)
-		}
-		if out.Handoff == nil {
-			return assistantwire.InboxHandoffOffers{}, false
-		}
-		return *out.Handoff, true
+	inboxoffertest.CheckItemPage(t, h.routes(), it.ID, RoleHeader, roleExtension)
+}
+
+func TestInboxConversationOffersBelongToTheItemsManager(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	owner, other := newInboxHub(t), newInboxHub(t)
+	owner.Service.id, other.Service.id = "manager-one", "manager-two"
+	const itemID = "github:shared-item"
+	for _, h := range []*inboxHub{owner, other} {
+		h.Service.inbox.items[itemID] = &InboxItem{ID: itemID, Source: "github", Agent: &InboxAgent{MachineID: "server", SessionID: "processing"}}
+		d := newFleetDevs()
+		d.add("server", "Studio")
+		d.add("laptop", "Laptop").away = true
+		h.Service.devs = d
 	}
-	en, ok := get("en", "")
-	if !ok {
-		t.Fatal("the user's own device got no handoff")
+	conversation := func(h *inboxHub, id string, minutes int) proto.Session {
+		m, _ := h.Service.fleetMachine("server")
+		return proto.Session{SessionID: id, Title: id, Cwd: m.assistantCwd(), Status: proto.StatusIdle, UpdatedAt: now.Add(time.Duration(minutes) * time.Minute)}
 	}
-	var ids []assistantwire.InboxHandoffPresetID
-	for _, p := range en.Presets {
-		ids = append(ids, p.ID)
+	if _, err := owner.Service.updateSettings(t.Context(), func(cfg *Settings) error {
+		cfg.Main, cfg.BackgroundSupervisor = "main", "supervisor"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
-	if !slices.Equal(ids, assistantwire.InboxHandoffPresetIDs) || en.Presets[0].Ask != "Summarize it, tell me what to do, and suggest a reply" {
-		t.Errorf("presets %+v", en.Presets)
+	owner.Service.originSet(t.Context(), "server", "internal", OriginInbox, "github:another-item", "")
+	owner.Service.archived.mu.Lock()
+	owner.Service.archived.loaded = true
+	owner.Service.archived.m = map[string]*convArchived{"archived": {MachineID: "server", At: now}}
+	owner.Service.archived.mu.Unlock()
+	if err := owner.Service.guestSet(t.Context(), "server", "guest", []string{"example"}); err != nil {
+		t.Fatal(err)
 	}
-	var targets []string
-	for _, x := range en.Targets {
-		targets = append(targets, string(x.MachineID)+"/"+string(x.SessionID)+" "+x.Machine)
-	}
-	if want := []string{"studio/agent_2 Studio", "studio/agent_1 Studio"}; !slices.Equal(targets, want) || en.More != 0 {
-		t.Errorf("targets %q more %d, want %q and none more", targets, en.More, want)
-	}
-	if zh, _ := get("zh-Hans", ""); len(zh.Presets) != 3 || zh.Presets[0].Ask != "总结一下，告诉我要做什么，给出建议的回复" { // i18n-ignore
-		t.Errorf("zh-Hans presets %+v", zh.Presets)
-	}
-	if _, ok := get("en", roleExtension); ok {
-		t.Error("an extension reading the item learned the user's Agents")
-	}
+	const legacyStoppedReason = "Agent 已停止：对话和终端可以看"
+	rows := inboxoffertest.ConversationRows(func(id string, minutes int) proto.Session {
+		return conversation(owner, id, minutes)
+	}, conversation(other, "different-manager-directory", 21), legacyStoppedReason)
+	owner.Service.devs.(*fleetDevs).setSessions("server", rows)
+	owner.Service.devs.(*fleetDevs).setSessions("laptop", []proto.Session{conversation(owner, "unreachable", 30)})
+	other.Service.devs.(*fleetDevs).setSessions("server", []proto.Session{conversation(other, "other-conversation", 10)})
+
+	inboxoffertest.CheckConversationOffers(t, owner.routes(), other.routes(), itemID, RoleHeader, roleExtension)
 }

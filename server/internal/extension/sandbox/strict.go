@@ -75,7 +75,7 @@ func ProbeNamespaces() error {
 		return err
 	}
 	args := []string{"--unshare-user", "--unshare-ipc", "--unshare-pid", "--unshare-net", "--unshare-uts", "--cap-drop", "ALL"}
-	for _, d := range systemDirs {
+	for _, d := range sandboxSystemDirs() {
 		args = append(args, "--ro-bind-try", d, d)
 	}
 	args = append(args, "--ro-bind", "/proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--remount-ro", "/", "--", "/bin/sh", "-c",
@@ -123,6 +123,7 @@ func verifyResourceFiles(cgroups, mounts string, memoryMB, cpuPercent int, unit 
 		if filepath.Base(cg) != unit {
 			return "", fmt.Errorf("%s controller is not delegated to this extension scope", controller)
 		}
+		sawOutside := false
 		for _, line := range strings.Split(mounts, "\n") {
 			parts := strings.SplitN(line, " - ", 2)
 			if len(parts) != 2 {
@@ -137,9 +138,13 @@ func verifyResourceFiles(cgroups, mounts string, memoryMB, cpuPercent int, unit 
 			}
 			rel, err := filepath.Rel(left[3], cg)
 			if err != nil || !filepath.IsLocal(rel) {
-				return "", errors.New("resource cgroup is outside its mount")
+				sawOutside = true
+				continue
 			}
 			return filepath.Join(left[4], rel, name), nil
+		}
+		if sawOutside {
+			return "", errors.New("resource cgroup is outside its mount")
 		}
 		return "", fmt.Errorf("%s resource mount unavailable", controller)
 	}
@@ -155,7 +160,19 @@ func verifyResourceFiles(cgroups, mounts string, memoryMB, cpuPercent int, unit 
 		return strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
 	}
 	limit := int64(memoryMB) << 20
-	if paths["v2"] != "" {
+	if paths["memory"] != "" {
+		m, err := number("memory", "memory.limit_in_bytes")
+		if err != nil {
+			return err
+		}
+		if m <= 0 || m > limit {
+			return errors.New("independent memory limit exceeds budget")
+		}
+		memsw, err := number("memory", "memory.memsw.limit_in_bytes")
+		if err != nil || memsw > m || memsw <= 0 {
+			return errors.New("independent swap denial unavailable")
+		}
+	} else if paths["v2"] != "" {
 		m, err := number("v2", "memory.max")
 		if err != nil || m <= 0 || m > limit {
 			return errors.New("independent memory.max unavailable or exceeds budget")
@@ -164,6 +181,24 @@ func verifyResourceFiles(cgroups, mounts string, memoryMB, cpuPercent int, unit 
 		if err != nil || swap != 0 {
 			return errors.New("independent swap denial unavailable")
 		}
+	} else {
+		return errors.New("memory controller is not delegated to this extension scope")
+	}
+	if paths["cpu"] != "" {
+		q, err := number("cpu", "cpu.cfs_quota_us")
+		if err != nil {
+			return err
+		}
+		period, err := number("cpu", "cpu.cfs_period_us")
+		if err != nil {
+			return err
+		}
+		if q <= 0 || period <= 0 || q*100 > period*int64(cpuPercent) {
+			return errors.New("independent CPU quota unavailable or exceeds budget")
+		}
+		return nil
+	}
+	if paths["v2"] != "" {
 		p, err := file("v2", "cpu.max")
 		if err != nil {
 			return err
@@ -183,29 +218,7 @@ func verifyResourceFiles(cgroups, mounts string, memoryMB, cpuPercent int, unit 
 		}
 		return nil
 	}
-	m, err := number("memory", "memory.limit_in_bytes")
-	if err != nil {
-		return err
-	}
-	if m <= 0 || m > limit {
-		return errors.New("independent memory limit exceeds budget")
-	}
-	memsw, err := number("memory", "memory.memsw.limit_in_bytes")
-	if err != nil || memsw > m || memsw <= 0 {
-		return errors.New("independent swap denial unavailable")
-	}
-	q, err := number("cpu", "cpu.cfs_quota_us")
-	if err != nil {
-		return err
-	}
-	period, err := number("cpu", "cpu.cfs_period_us")
-	if err != nil {
-		return err
-	}
-	if q <= 0 || period <= 0 || q*100 > period*int64(cpuPercent) {
-		return errors.New("independent CPU quota unavailable or exceeds budget")
-	}
-	return nil
+	return errors.New("cpu controller is not delegated to this extension scope")
 }
 func containsController(s, c string) bool {
 	for _, v := range strings.Split(s, ",") {

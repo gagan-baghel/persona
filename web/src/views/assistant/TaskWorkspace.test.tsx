@@ -9,8 +9,8 @@ import { getState } from "../../lib/store";
 import { loadPages } from "../../lib/lazy-page";
 
 const startPlan = vi.fn(async (..._args: unknown[]) => {});
-vi.mock("../../lib/feed", async (orig) => ({
-  ...(await orig<typeof import("../../lib/feed")>()),
+vi.mock("../../lib/feed-actions", async (orig) => ({
+  ...(await orig<typeof import("../../lib/feed-actions")>()),
   startPlan: (...args: unknown[]) => startPlan(...args),
 }));
 const { PlanCard } = await import("./Tasks");

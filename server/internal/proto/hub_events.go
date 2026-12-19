@@ -28,6 +28,7 @@ const (
 var HubEventTypes = []HubEventType{
 	MachinesEventType, SessionsEventType, SessionsListEventType, InteractionEventType, InteractionResolvedEventType,
 	RevsEventType, ConversationDeletedEventType, HubRestartingEventType, FleetEventType, HubUpdateEventType,
+	ReadSettingsEventType,
 }
 
 // Valid reports whether t is one of HubEventTypes.

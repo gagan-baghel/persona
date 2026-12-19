@@ -3,7 +3,7 @@ import { useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { stateColor } from "../lib/format";
 import type { AgentState } from "../lib/types";
-import { Button, Collapse, copyText, Dialog, IconButton, Loading, Menu, StatePill, useMenu } from "./atoms";
+import { Button, Collapse, copyText, Dialog, IconButton, Loading, Menu, Pill, StatePill, useMenu, type MenuItem } from "./atoms";
 import { markOf } from "./StatusMark";
 import { STATE_LABEL } from "../lib/state-labels";
 
@@ -40,8 +40,29 @@ describe("state pill semantic fills", () => {
     expect(pending).toContain("bg-field text-green");
     expect(pending).not.toContain("bg-green-tint");
     const needs = renderToStaticMarkup(<StatePill state="needs_you" />);
-    expect(needs).toContain("bg-field text-attention");
+    expect(needs).toContain("bg-field text-status-needs-ink");
     expect(needs).not.toMatch(/bg-(red|orange|green)-tint/);
+  });
+});
+
+describe("menu count badges", () => {
+  const badgeClass = (item: MenuItem) => {
+    vi.stubGlobal("document", { body: {} });
+    const html = renderToStaticMarkup(<Menu anchor={null} onClose={() => {}} items={[item]} />);
+    return html.match(/<span data-menu-badge[^>]*class="([^"]*)"/)?.[1] ?? "";
+  };
+
+  it("draws waiting counts in the Needs-you blue, not the follow-up amber", () => {
+    const cls = badgeClass({ key: "home", label: "Overview", badge: 3, badgeLabel: "3 need you", onSelect: () => {} });
+    expect(cls).toContain("text-status-needs-ink");
+    expect(cls).not.toContain("text-attention");
+  });
+
+  it("keeps a plain count neutral instead of borrowing the Needs-you color", () => {
+    const cls = badgeClass({ key: "starred", label: "Starred", badge: 5, badgeTone: "neutral", badgeLabel: "5 starred", onSelect: () => {} });
+    expect(cls).toContain("text-ink-2");
+    expect(cls).not.toContain("text-status-needs-ink");
+    expect(cls).not.toContain("text-attention");
   });
 });
 
@@ -132,10 +153,18 @@ describe("dialog", () => {
     expect(renderDialog()).toContain("max-sm:pb-[calc(16px+env(safe-area-inset-bottom))]");
   });
 
+  it("sizes its body a step under the title, so words that set no size never read larger than it", () => {
+    const html = renderDialog();
+    // the title is 14 px semibold; the body's own default is text-meta (13 px), not the page's 16 px
+    expect(html).toMatch(/<h2 [^>]*class="text-\[14px\] font-semibold/);
+    expect(html).toMatch(/<div data-dialog-body="true" class="[^"]*\btext-meta\b/);
+  });
+
   it("is a column on a wide screen too, no taller than the room under its 12vh and above the pb-8", () => {
     const html = renderDialog(<button type="button">启动</button>);
     expect(html).toMatch(/role="dialog"[^>]*class="flex max-h-\[calc\(88vh-\(--spacing\(8\)\)\)\] [^"]*flex-col/);
-    expect(html).toContain("pt-[12vh] pb-8");
+    // 12vh, or below the macOS titlebar strip on a window short enough for 12vh to reach it
+    expect(html).toContain("pt-[max(12vh,calc(var(--mac-titlebar-inset)+(--spacing(2))))] pb-8");
   });
 });
 
@@ -149,6 +178,16 @@ describe("busy states for screen readers", () => {
     expect(renderToStaticMarkup(<Button busy>保存</Button>)).toContain('aria-busy="true"');
     expect(renderToStaticMarkup(<Button>保存</Button>)).not.toContain("aria-busy");
   });
+});
+
+it("renders linked buttons as links only while they can be activated", () => {
+  const html = renderToStaticMarkup(<Button href="/example" tone="primary">Open</Button>);
+  expect(html).toMatch(/^<a href="\/example" target="_blank" rel="noopener noreferrer"/);
+  for (const state of [{ disabled: true }, { busy: true }]) {
+    const inactive = renderToStaticMarkup(<Button href="/example" tone="primary" {...state}>Open</Button>);
+    expect(inactive).toMatch(/^<button\b[^>]*\bdisabled=""/);
+    expect(inactive).not.toContain('href=');
+  }
 });
 
 describe("icon button", () => {
@@ -254,9 +293,11 @@ describe("Collapse", () => {
     }
   });
 
-  it("an open unclipped one drops its clip, a closed one keeps it", () => {
-    expect(renderToStaticMarkup(<Collapse open unclipped><div>x</div></Collapse>)).not.toContain("overflow-hidden");
-    expect(renderToStaticMarkup(<Collapse open={false}><div>x</div></Collapse>)).toContain("overflow-hidden");
+  it("an open unclipped one drops its clip, a closed one keeps it (#25169 clip is overflow-clip)", () => {
+    expect(renderToStaticMarkup(<Collapse open unclipped><div>x</div></Collapse>)).not.toContain("overflow-clip");
+    const closed = renderToStaticMarkup(<Collapse open={false}><div>x</div></Collapse>);
+    expect(closed).toContain("overflow-clip [contain:layout_paint]");
+    expect(closed).not.toContain("overflow-hidden");
   });
 });
 
@@ -287,5 +328,29 @@ describe("copyText", () => {
     const ta = insecurePage(false);
     expect(await copyText("ABCD-1234", { failed: "复制失败" })).toBe(false);
     expect(ta.remove).toHaveBeenCalled();
+  });
+});
+
+describe("Button dark-mode disabled tones", () => {
+  it("subdues disabled primary buttons in dark mode using design-system tokens", () => {
+    const html = renderToStaticMarkup(<Button tone="primary" disabled>Sign in</Button>);
+    expect(html).toContain("dark:disabled:bg-hover-2");
+    expect(html).toContain("dark:disabled:text-ink-3");
+    expect(html).toContain("dark:disabled:shadow-hairline");
+  });
+
+  it("lets buttons, pills and state pills grow vertically under large text scales", () => {
+    const btn = renderToStaticMarkup(<Button>Save</Button>);
+    const smBtn = renderToStaticMarkup(<Button size="sm">Retry</Button>);
+    const pill = renderToStaticMarkup(<Pill tone="accent">Draft</Pill>);
+    const state = renderToStaticMarkup(<StatePill state="needs_you" />);
+    expect(btn).toContain("min-h-8");
+    expect(btn).not.toMatch(/(?:^|["\s])h-8(?:["\s]|$)/);
+    expect(smBtn).toContain("min-h-7");
+    expect(smBtn).not.toMatch(/(?:^|["\s])h-7(?:["\s]|$)/);
+    expect(pill).toContain("min-h-5");
+    expect(pill).not.toMatch(/(?:^|["\s])h-5(?:["\s]|$)/);
+    expect(state).toContain("min-h-5");
+    expect(state).not.toMatch(/(?:^|["\s])h-5(?:["\s]|$)/);
   });
 });

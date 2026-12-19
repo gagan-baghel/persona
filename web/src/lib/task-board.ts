@@ -5,7 +5,7 @@ import { awaitsReview, isCancelled, shownStatus, type DockAgent, type Todo, type
 import { byTime } from "./times";
 import { compareWaitAge } from "./task-wait";
 
-export type BoardSectionKey = "waiting" | "review" | "failed" | "working" | "parked" | "unread" | "stopped" | "done" | "cancelled";
+export type BoardSectionKey = "waiting" | "review" | "failed" | "working" | "queued" | "not_started" | "parked" | "unread" | "stopped" | "done" | "cancelled";
 
 export interface BoardRow {
   todo: Todo;
@@ -33,8 +33,11 @@ export function boardSectionOf({ todo, status, parked }: BoardRow): BoardSection
       return "waiting";
     case "working":
     case "waiting":
-    case "not_started":
       return "working";
+    case "queued":
+      return "queued";
+    case "not_started":
+      return "not_started";
     case "unread":
       return "unread";
     case "follow_up":
@@ -46,7 +49,7 @@ export function boardSectionOf({ todo, status, parked }: BoardRow): BoardSection
   }
 }
 
-export const BOARD_ORDER: BoardSectionKey[] = ["waiting", "review", "failed", "working", "parked", "unread", "stopped", "done", "cancelled"];
+export const BOARD_ORDER: BoardSectionKey[] = ["waiting", "review", "failed", "working", "queued", "not_started", "parked", "unread", "stopped", "done", "cancelled"];
 
 /** The board's sections that have something, in order; tasks newest first, agents waiting ones under "Needs you", the rest
  *  under "Working" (as the dock orders them). */

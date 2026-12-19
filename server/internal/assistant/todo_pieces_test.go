@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -15,15 +17,6 @@ import (
 // A request in pieces (todo_pieces.go): part_of and after are written by todo_create, todo_update, task_plan and the
 // apps' PATCH, checked by the manager, kept in the store, and a piece the conversation recorded is the one its task_plan
 // later runs an Agent on. Ids and titles are placeholders.
-
-func pieceTool(t *testing.T, s *Service, self, name string, args map[string]any) string {
-	t.Helper()
-	out, err := runJSON(t, s, self, name, args)
-	if err != nil {
-		t.Fatalf("%s %v: %v", name, args, err)
-	}
-	return out
-}
 
 func pieceRefused(t *testing.T, s *Service, self, name string, args map[string]any, want string) {
 	t.Helper()
@@ -65,8 +58,7 @@ func TestTodoPiecesTools(t *testing.T) {
 		// What the manager refuses.
 		pieceRefused(t, s, "conv1", "todo_create", map[string]any{"title": "x", "part_of": "todo_nope"}, `no to-do "todo_nope"`)
 		pieceRefused(t, s, "conv1", "todo_create", map[string]any{"title": "x", "part_of": api.ID}, "is itself a piece of")
-		pieceRefused(t, s, "conv1", "todo_create", map[string]any{"title": "x", "after": []string{api.ID}}, "give part_of too")
-		pieceRefused(t, s, "conv1", "todo_create", map[string]any{"title": "x", "part_of": root.ID, "after": []string{root.ID}}, "not a piece of the same request")
+		pieceRefused(t, s, "conv1", "todo_create", map[string]any{"title": "x", "part_of": root.ID, "after": []string{root.ID}}, "the request this to-do is part of")
 		pieceRefused(t, s, "conv1", "todo_create", map[string]any{"title": "x", "part_of": root.ID, "after": "todo_a"}, "a list of to-do ids")
 		pieceRefused(t, s, "conv1", "todo_update", map[string]any{"id": api.ID, "part_of": api.ID}, "the to-do itself")
 		pieceRefused(t, s, "conv1", "todo_update", map[string]any{"id": api.ID, "after": []string{api.ID}}, "the to-do itself")
@@ -75,7 +67,15 @@ func TestTodoPiecesTools(t *testing.T) {
 		other := mustTodo(t, s, "Another request")
 		pieceRefused(t, s, "conv1", "todo_update", map[string]any{"id": root.ID, "part_of": other.ID}, "is a request with pieces")
 
-		// Changing the request clears what it waited for; [] and "" clear them.
+		// Any to-do can wait for any other, with no request to hold them (#26743).
+		out = pieceTool(t, s, "conv1", "todo_create", map[string]any{"title": "Release check", "after": []string{api.ID, other.ID}})
+		release := mustTodo(t, s, "Release check")
+		if release.PartOf != "" || !slices.Equal(release.After, []string{api.ID, other.ID}) || !strings.Contains(out, "(starts after "+api.ID+", "+other.ID+")") {
+			t.Fatalf("after with no request: %+v %s", release, out)
+		}
+		pieceRefused(t, s, "conv1", "todo_update", map[string]any{"id": other.ID, "after": []string{release.ID}}, "already waits for this to-do")
+
+		// Moving to another request keeps what it waits for; [] and "" clear them.
 		pieceTool(t, s, "conv1", "todo_update", map[string]any{"id": tests.ID, "after": []string{front.ID, api.ID}})
 		if got := mustTodo(t, s, "Tests"); !slices.Equal(got.After, []string{front.ID, api.ID}) {
 			t.Fatalf("after replaced: %+v", got.After)
@@ -85,10 +85,10 @@ func TestTodoPiecesTools(t *testing.T) {
 			t.Fatalf("after cleared: %+v", got)
 		}
 		pieceTool(t, s, "conv1", "todo_update", map[string]any{"id": front.ID, "part_of": other.ID})
-		if got := mustTodo(t, s, "Front end"); got.PartOf != other.ID || len(got.After) != 0 {
+		if got := mustTodo(t, s, "Front end"); got.PartOf != other.ID || !slices.Equal(got.After, []string{api.ID}) {
 			t.Fatalf("moved to another request: %+v", got)
 		}
-		pieceTool(t, s, "conv1", "todo_update", map[string]any{"id": front.ID, "part_of": ""})
+		pieceTool(t, s, "conv1", "todo_update", map[string]any{"id": front.ID, "part_of": "", "after": []string{}})
 		if got := mustTodo(t, s, "Front end"); got.PartOf != "" || len(got.After) != 0 {
 			t.Fatalf("no longer a piece: %+v", got)
 		}
@@ -136,7 +136,7 @@ func TestTodoPiecesAPI(t *testing.T) {
 				}
 			}
 		}
-		for _, body := range []string{`{"part_of":"todo_nope"}`, `{"after":["` + a.ID + `"]}`, `{"part_of":7}`, `{"part_of":"` + b.ID + `"}`} {
+		for _, body := range []string{`{"part_of":"todo_nope"}`, `{"after":["` + root.ID + `"]}`, `{"part_of":7}`, `{"part_of":"` + b.ID + `"}`} {
 			if w := e.do("PATCH", "/api/v1/todos/"+root.ID, body); w.Code != http.StatusBadRequest {
 				t.Errorf("%s: %d %s", body, w.Code, w.Body)
 			}
@@ -144,8 +144,8 @@ func TestTodoPiecesAPI(t *testing.T) {
 		if w := e.do("PATCH", "/api/v1/todos/"+a.ID, `{"after":["`+b.ID+`"]}`); w.Code != http.StatusBadRequest {
 			t.Errorf("a cycle: %d %s", w.Code, w.Body)
 		}
-		if got := send("PATCH", "/api/v1/todos/"+b.ID, `{"part_of":null}`); got.PartOf != "" || len(got.After) != 0 {
-			t.Fatalf("cleared: %+v", got)
+		if got := send("PATCH", "/api/v1/todos/"+b.ID, `{"part_of":null}`); got.PartOf != "" || !slices.Equal(got.After, []string{a.ID}) {
+			t.Fatalf("no longer a piece, still waiting: %+v", got)
 		}
 	})
 }
@@ -175,7 +175,7 @@ func TestTaskPlanPieces(t *testing.T) {
 		}
 		synctest.Wait()
 		back := mustTodo(t, s, "Back end")
-		if back.PartOf != root.ID || !slices.Equal(back.After, []string{api.ID}) || len(back.Agents) != 1 {
+		if back.PartOf != root.ID || !slices.Equal(back.After, []string{api.ID}) || len(back.Agents) != 0 {
 			t.Fatalf("the new task's to-do: %+v", back)
 		}
 
@@ -200,6 +200,32 @@ func TestTaskPlanPieces(t *testing.T) {
 		s.todos.mu.RUnlock()
 		if n != 3 {
 			t.Fatalf("%d to-dos, want the request, the API fields and the back end (no second to-do for the API fields)", n)
+		}
+	})
+}
+
+// A to-do another one waits for moves to another request or out of one freely, and what waits for it keeps waiting:
+// after names any to-do (#26743). Ids and titles are placeholders.
+func TestTodoPiecesMoveWhileWaitedFor(t *testing.T) {
+	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
+		s := e.s
+		for _, title := range []string{"Move house", "Sell the car", "Book the van", "Pack the kitchen"} {
+			pieceTool(t, s, "conv1", "todo_create", map[string]any{"title": title})
+		}
+		r, r2, x, y := mustTodo(t, s, "Move house"), mustTodo(t, s, "Sell the car"), mustTodo(t, s, "Book the van"), mustTodo(t, s, "Pack the kitchen")
+		pieceTool(t, s, "conv1", "todo_update", map[string]any{"id": x.ID, "part_of": r.ID})
+		pieceTool(t, s, "conv1", "todo_update", map[string]any{"id": y.ID, "part_of": r.ID, "after": []string{x.ID}})
+		pieceTool(t, s, "conv1", "todo_update", map[string]any{"id": x.ID, "part_of": r2.ID})
+		if out, err := s.startPieces(context.Background(), PlanTask{PartOf: r.ID}, x); err != nil || out.PartOf != r.ID {
+			t.Fatalf("a start moving a piece that is waited for: %+v, %v", out, err)
+		}
+		pieceTool(t, s, "conv1", "todo_update", map[string]any{"id": x.ID, "part_of": ""})
+		reloadTodos(t, s)
+		if got, _ := s.todoNow(x.ID); got.PartOf != "" {
+			t.Fatalf("moved out: %+v", got)
+		}
+		if got, _ := s.todoNow(y.ID); got.PartOf != r.ID || !slices.Equal(got.After, []string{x.ID}) {
+			t.Fatalf("what waits for it: %+v", got)
 		}
 	})
 }

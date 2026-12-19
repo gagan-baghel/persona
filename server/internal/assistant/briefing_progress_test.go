@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -11,14 +13,6 @@ import (
 )
 
 // The "in progress" section of a briefing: the tasks whose Agents are working, with their stage bar.
-
-// working is an open task with an Agent that is working on it.
-func (e *briefRunEnv) working(id, title, stage string, age time.Duration, sessions *[]proto.Session) {
-	session := "ag_" + id
-	e.s.todos.todos[id] = &Todo{ID: id, Title: title, Origin: "conv1", Stage: stage, CreatedAt: time.Now().Add(-age),
-		Agents: []TodoAgent{{MachineID: "server", SessionID: session}}}
-	*sessions = append(*sessions, proto.Session{SessionID: session, State: proto.StateWorking, Status: proto.StatusWorking})
-}
 
 // Running tasks are listed last, longest running first, each with its stage bar; a task that waits for a card or is done is
 // not in the list, and past eight the rest are counted.

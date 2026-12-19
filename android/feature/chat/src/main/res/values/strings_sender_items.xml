@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_permission_sender_label">Send as</string>
+    <string name="chat_permission_sender_unavailable">Unavailable</string>
+    <string name="chat_permission_sender_unavailable_choose">This sender isn\'t available right now. Choose another sender below.</string>
+    <string name="chat_permission_sender_unavailable_reason">%1$s — Choose another sender below.</string>
+    <string name="chat_permission_sender_none_available">No available sender right now.</string>
+    <string name="chat_permission_sender_pick_prompt">Choose a sender before allowing.</string>
+    <string name="chat_permission_sender_personal_hint">This will send a message or reply as you.</string>
+    <string name="chat_permission_sender_scope_owner_dm">1:1 DM as you</string>
+    <string name="chat_permission_sender_scope_bot_dm">Bot DM</string>
+    <string name="chat_permission_sender_scope_group">Group chat</string>
+
+    <string name="chat_permission_edit_text">Edit text</string>
+    <string name="chat_permission_edit_text_label">Message text</string>
+    <string name="chat_permission_edit_text_reset">Reset</string>
+    <string name="chat_permission_edit_text_changed">Edited text will be sent on Allow.</string>
+    <string name="chat_permission_edit_text_empty">Message text can\'t be empty.</string>
+
+    <string name="chat_answered_allowed_edited">Allowed (edited)</string>
+    <string name="chat_answered_allowed_with_sender">%1$s · %2$s</string>
+    <string name="chat_answered_denied_reason">Denied: %1$s</string>
+    <string name="chat_receipt_allowed_edited">Allowed (edited): %1$s</string>
+    <string name="chat_receipt_allowed_sender">%1$s · %2$s</string>
+
+    <string name="chat_interaction_error_sender_invalid">The selected sender is no longer available. Choose another sender and try again.</string>
+    <string name="chat_interaction_error_edited_text_invalid">The edited text couldn\'t be accepted. Check the text and allow again.</string>
+    <string name="chat_interaction_error_voice_lint_ack_required">Confirm the warnings above or edit the message before sending.</string>
+    <string name="chat_interaction_error_approved_text_mismatch">The message changed before approval completed. Review the latest draft and try again.</string>
+    <string name="chat_interaction_error_invalid_edit_reason">The selected reason doesn\'t apply to this action.</string>
+
+    <string name="chat_voice_lint_hard_block_title">Check before sending (%1$d)</string>
+    <string name="chat_voice_lint_source_label">Source</string>
+    <string name="chat_voice_lint_draft_label">Draft</string>
+    <string name="chat_voice_lint_ack_checkbox">I reviewed the warnings above and still want to send this</string>
+    <string name="chat_voice_lint_edit_unlocks_note">Your edited message will be checked again before sending.</string>
+    <string name="chat_voice_lint_soft_hints_title">Style notes (%1$d)</string>
+    <string name="chat_voice_lint_auto_fixes_title">Auto-formatted before review</string>
+    <string name="chat_voice_lint_auto_fix_cjk_latin_space">Removed extra spacing between Chinese and Latin text</string>
+    <string name="chat_voice_lint_auto_fix_trailing_period">Trimmed trailing period on a short reply</string>
+    <string name="chat_voice_lint_edit_reason_label">Why did you change or decline this? (optional)</string>
+    <string name="chat_voice_lint_edit_reason_too_long">Too long</string>
+    <string name="chat_voice_lint_edit_reason_tone">Tone</string>
+    <string name="chat_voice_lint_edit_reason_fact_error">Fact error</string>
+    <string name="chat_voice_lint_edit_reason_overstepped">Overstepped</string>
+    <string name="chat_voice_lint_edit_reason_other">Other</string>
+
+    <string name="chat_items_error_timeout">Message history timed out. Your chat isn\'t lost.</string>
+    <string name="chat_items_error_failed">Couldn\'t load message history. Your chat isn\'t lost.</string>
+    <string name="chat_items_error_unavailable">Message history is currently unavailable.</string>
+    <string name="chat_items_error_retrying_auto">Retrying automatically…</string>
+    <string name="chat_items_error_retry">Retry</string>
+</resources>

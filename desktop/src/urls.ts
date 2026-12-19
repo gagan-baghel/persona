@@ -8,7 +8,9 @@ export interface HubAddress {
 export function parseHubAddress(input: string): HubAddress {
   const trimmed = input.trim();
   if (!trimmed || trimmed.length > 2048 || /[\u0000- \u007f]/.test(trimmed)) throw new Error("Enter the hub's web address.");
-  const withScheme = /^[a-z][a-z\d+.-]*:/i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const hasScheme = /^[a-z][a-z\d+.-]*:\/\//i.test(trimmed)
+    || (/^[a-z][a-z\d+.-]*:/i.test(trimmed) && !/^[a-z][a-z\d.-]*:\d{1,5}(?:[/?#]|$)/i.test(trimmed));
+  const withScheme = hasScheme ? trimmed : `https://${trimmed}`;
   const url = new URL(withScheme);
   if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("The hub address must use HTTP or HTTPS.");
   if (!url.hostname || url.username || url.password || url.hash) throw new Error("The hub address cannot contain credentials or a fragment.");
@@ -21,13 +23,16 @@ export function parseHubAddress(input: string): HubAddress {
 export function inHub(hub: HubAddress, candidate: string | URL): boolean {
   let url: URL;
   try { url = typeof candidate === "string" ? new URL(candidate) : candidate; } catch { return false; }
-  return !url.username && !url.password && url.origin === hub.url.origin && url.pathname.startsWith(hub.url.pathname);
+  if (url.username || url.password || url.origin !== hub.url.origin) return false;
+  return url.pathname.startsWith(hub.url.pathname)
+    || (hub.prefix !== "" && url.pathname === hub.prefix.slice(0, -1));
 }
 
-const HUB_MAIN_FRAME_PERMISSIONS = new Set(["media", "local-fonts"]);
+// display-capture: the page's screen share (display-capture.ts, #21411), the hub's top document only
+const HUB_MAIN_FRAME_PERMISSIONS = new Set(["media", "local-fonts", "display-capture", "clipboard-sanitized-write"]);
 
 /** Hub session permissions: notifications resolve for the web preference (OS notifications come from Electron),
- *  while device and local font access belong strictly to the configured hub's main document. */
+ *  while device access, local fonts and async clipboard writes are limited to the configured hub's main document. */
 export function allowHubPermission(
   hub: HubAddress | undefined,
   permission: string,
@@ -65,29 +70,44 @@ function safeRoute(route: string): boolean {
   } catch { return false; }
 }
 
+/** The pages whose message box a link's `text` fills (docs/protocol/deep-links.md, "Prefilled text"): Persona's main
+ *  conversation, a new one and one by id. The web app applies it (bounded, never sent); elsewhere it is dropped. */
+const PREFILL_PAGE = /^\/persona(?:\/[^/]+)?$/;
+
+/** A ceiling on what is handed on at all; the web app's own limit (LINK_TEXT_MAX) is lower and says when it is passed. */
+export const LINK_TEXT_CARRY_MAX = 8192;
+
+function linkText(path: string, value: string): boolean {
+  return PREFILL_PAGE.test(path) && value.length <= LINK_TEXT_CARRY_MAX;
+}
+
 /** The path with only the query keys a page reads, or undefined when it is no route to hand on. */
 function pageRoute(path: string, query: URLSearchParams): string | undefined {
   const kept = new URLSearchParams();
-  for (const [key, value] of query) if (ROUTE_KEYS.has(key) && value) kept.append(key, value);
+  for (const [key, value] of query) {
+    if (!value) continue;
+    if (ROUTE_KEYS.has(key) || (key === "text" && !kept.has("text") && linkText(path, value))) kept.append(key, value);
+  }
   const route = path + (kept.size ? `?${kept}` : "");
   return safeRoute(route) ? route : undefined;
 }
 
 function validSegment(value: string | null): value is string {
-  return !!value && value !== "." && value !== ".." && !/[\u0000-\u001f\u007f\\]/.test(value);
+  return !!value && value.trim() !== "" && value !== "." && value !== ".." && !/[\u0000-\u001f\u007f\\/]/.test(value);
 }
 
 /** Deep links are data, never automatic pairing or navigation to an arbitrary web origin. A page link is
  *  persona://open<path> (the route table's app link: the hub's web path after persona://open) or the first form,
  *  persona://open?route=<path>; the web app in the window opens the path (and refuses what is no page of it). */
 export function parseDeepLink(raw: string): DesktopDeepLink | undefined {
+  if (!raw || /[\u0000-\u001f\u007f\s]/.test(raw)) return undefined;
   let url: URL;
   try { url = new URL(raw); } catch { return undefined; }
   if (url.protocol !== "persona:" && url.protocol !== "jarvis:") return undefined;
-  if (url.username || url.password || url.port) return undefined;
-  if (url.host === "link") return { kind: "pair-link", url: raw };
-  if (url.host === "pair") return { kind: "pair-app", url: raw };
-  if (url.host !== "open" || url.hash) return undefined;
+  if (url.username || url.password || url.port || url.hash) return undefined;
+  if (url.host === "link") return (!url.pathname || url.pathname === "/") && url.search ? { kind: "pair-link", url: raw } : undefined;
+  if (url.host === "pair") return (!url.pathname || url.pathname === "/") && url.search ? { kind: "pair-app", url: raw } : undefined;
+  if (url.host !== "open") return undefined;
   if (url.pathname && url.pathname !== "/") {
     const route = pageRoute(url.pathname, url.searchParams);
     return route ? { kind: "open", url: raw, route } : undefined;

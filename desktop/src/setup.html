@@ -299,17 +299,20 @@
           </div>
 
           <div class="card">
-            <div class="toggle-row">
-              <div class="toggle-copy">
-                <label class="toggle-title" for="launch-at-login" data-i18n="launch_at_login"></label>
-                <p id="launch-at-login-status" class="hint toggle-hint" role="status"></p>
-              </div>
-              <label class="switch">
+            <label class="toggle-row">
+              <span class="toggle-copy">
+                <span class="toggle-title" data-i18n="launch_at_login"></span>
+                <span class="hint toggle-hint"></span>
+                <span class="hint" role="status"></span>
+              </span>
+              <span class="switch">
                 <input id="launch-at-login" type="checkbox">
                 <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-              </label>
-            </div>
+              </span>
+            </label>
           </div>
+
+          <div id="desktop-shortcuts" class="card"></div>
         </section>
       </div>
     </main>

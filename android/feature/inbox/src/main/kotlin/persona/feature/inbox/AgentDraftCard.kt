@@ -56,6 +56,8 @@ private fun DraftCardBody(
     // A page that opened before the item came in made the reply empty: the AI twin's draft fills it now.
     LaunchedEffect(composer, agentDraft) { agentDraft?.let(composer::offerAiDraft) }
     val state by composer.state.collectAsStateWithLifecycle()
+    val senders = rememberInboxSenders(repository, record.item.id, version = null, enabled = repository != null && record.isEligibleForInboxSenders)
+    val senderSelection = senders.selection
     var editing by rememberSaveable(record.item.id) { mutableStateOf(false) }
     var confirming by remember { mutableStateOf(false) }
     LaunchedEffect(state.sent) { if (state.sent) editing = false }
@@ -63,6 +65,7 @@ private fun DraftCardBody(
     SideEffect { editingChanged(editing || confirming) }
     DisposableEffect(Unit) { onDispose { editingChanged(false) } }
     val canEdit = onEdit != null || repository != null
+    val chosenSender = senderSelection.effectiveKey.takeIf { senderSelection.hasOptions }
     if (state.sent || state.draft.ai && state.draft.text.isNotBlank()) DraftPreview(
         text = if (state.sent) stringResource(R.string.inbox_sent) else state.draft.text,
         actions = {
@@ -70,16 +73,21 @@ private fun DraftCardBody(
                 size = JButtonSize.Small, enabled = state.canEdit && !state.sent)
             JButton(state.actionLabel, {
                 when {
-                    state.checksResult -> composer.send()
+                    state.checksResult -> composer.send(selectedSender = chosenSender, onSenderInvalidated = senders::refreshAfterInvalidation)
+                    !senderSelection.canSend && canEdit -> if (onEdit != null) onEdit() else editing = true
                     onSend != null -> onSend()
                     else -> confirming = true
                 }
-            }, size = JButtonSize.Small, enabled = !state.loading && !state.sending && !state.sent && state.draft.text.isNotBlank())
+            }, size = JButtonSize.Small, enabled = !state.loading && !state.sending && !state.sent && state.draft.text.isNotBlank() &&
+                (senderSelection.canSend || canEdit))
         })
     if (state.sent || state.draft.ai) ReplyStatus(state)
     if (editing && repository != null) InboxDraftSheet(repository, record, composer, navigator, onDismiss = { editing = false })
     if (confirming) SendAsYouDialog(sendConfirmation(record, state.draft.text),
-        onSend = { confirming = false; composer.send() }, onDismiss = { confirming = false }, enabled = !state.sending)
+        onSend = {
+            confirming = false
+            composer.send(selectedSender = chosenSender, onSenderInvalidated = senders::refreshAfterInvalidation)
+        }, onDismiss = { confirming = false }, enabled = !state.sending && senderSelection.canSend)
 }
 
 class ReplyComposers(private val repository: InboxRepository, private val scope: CoroutineScope) {

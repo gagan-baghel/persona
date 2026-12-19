@@ -61,7 +61,7 @@ export struct TaskStartFailureSheet {
   }
   @Builder action(key:string, label:string, prominent:boolean) {
     Button({type:ButtonType.Capsule}) {
-      Text(label).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontWeight(FontWeight.Medium)
+      Text(label).fontSize(Tokens.typeCaption).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontWeight(FontWeight.Medium)
         .fontColor(prominent ? Color.White : Colors.link).maxLines(1)
     }.padding({left:12,right:12}).constraintSize({minWidth:ReadinessStyle.metric(50,62),minHeight:ReadinessStyle.metric(30,37)})
       .backgroundColor(prominent ? Colors.action : Colors.readinessControl)
@@ -89,6 +89,7 @@ export struct TaskStartFailureSheet {
         SymbolGlyph($r('sys.symbol.exclamationmark_triangle_fill')).fontSize(ReadinessStyle.font(ReadinessStyle.label))
           .width(ReadinessStyle.metric(16,21)).fontColor([Colors.danger])
         Text(this.displayedHeading).fontSize(ReadinessStyle.font(Tokens.body))
+          .minFontScale(Tokens.typeMinScale('cardTitle')).maxFontScale(Tokens.typeMaxScale('cardTitle'))
           .lineHeight(ReadinessStyle.line(21.2,28.3)).lineBreakStrategy(LineBreakStrategy.GREEDY)
           .wordBreak(this.displayedHeading===this.fullHeading ? WordBreak.BREAK_WORD : WordBreak.BREAK_ALL)
           .fontWeight(600).fontColor(Colors.ink).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
@@ -110,25 +111,25 @@ export struct TaskStartFailureSheet {
             .borderRadius(Tokens.capsule*2).backgroundColor(Colors.readinessControl)
         }.width(ReadinessStyle.metric(56,66)).height(ReadinessStyle.metric(46,56)).padding(0).backgroundColor(Color.Transparent)
           .accessibilityText(tr('more')).bindMenu(this.options()).id('task.failure.more')
-      }.width('100%').height(ReadinessStyle.metric(59,69.7)).padding({left:Tokens.page,right:Tokens.page,bottom:10})
+      }.width('100%').constraintSize({minHeight:ReadinessStyle.metric(59,69.7)}).padding({left:Tokens.page,right:Tokens.page,bottom:10})
       Divider().strokeWidth(0.5).color(Colors.divider)
       Scroll() {
         Column({space:12}) {
           if (this.recovery.state==='starting') {
-            Text(tr('task_recovery_starting')).fontSize(ReadinessStyle.font(Tokens.body)).fontWeight(FontWeight.Medium).fontColor(Colors.ink).id('task.failure.starting')
-            Text(tr('task_recovery_starting_detail')).fontSize(ReadinessStyle.font(ReadinessStyle.body)).fontColor(this.sheetSecondary)
+            Text(tr('task_recovery_starting')).fontSize(ReadinessStyle.font(Tokens.body)).minFontScale(Tokens.typeMinScale('cardTitle')).maxFontScale(Tokens.typeMaxScale('cardTitle')).fontWeight(FontWeight.Medium).fontColor(Colors.ink).id('task.failure.starting')
+            Text(tr('task_recovery_starting_detail')).fontSize(ReadinessStyle.font(ReadinessStyle.body)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor(this.sheetSecondary)
           } else if (this.recovery.state==='gone') {
-            Text(tr('task_recovery_gone')).fontSize(ReadinessStyle.font(Tokens.body)).fontWeight(FontWeight.Medium).fontColor(Colors.ink)
+            Text(tr('task_recovery_gone')).fontSize(ReadinessStyle.font(Tokens.body)).minFontScale(Tokens.typeMinScale('cardTitle')).maxFontScale(Tokens.typeMaxScale('cardTitle')).fontWeight(FontWeight.Medium).fontColor(Colors.ink)
           } else {
             Row({space:8}) {
               SymbolGlyph($r('sys.symbol.exclamationmark_triangle_fill')).fontSize(ReadinessStyle.font(ReadinessStyle.label))
                 .width(ReadinessStyle.metric(15.3,22.3)).fontColor([Colors.danger])
               Column({space:Tokens.fine}) {
-                Text(tr('task_recovery_heading')).fontSize(ReadinessStyle.font(ReadinessStyle.label)).lineHeight(ReadinessStyle.line(14.3,21.7)).fontWeight(600).fontColor(Colors.ink)
-                Text(this.summary()).fontSize(ReadinessStyle.font(ReadinessStyle.body)).lineHeight(ReadinessStyle.line(18,25.7)).fontColor(this.sheetSecondary).id('task.failure.reason')
+                Text(tr('task_recovery_heading')).fontSize(ReadinessStyle.font(ReadinessStyle.label)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).lineHeight(ReadinessStyle.line(14.3,21.7)).fontWeight(600).fontColor(Colors.ink)
+                Text(this.summary()).fontSize(ReadinessStyle.font(ReadinessStyle.body)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).lineHeight(ReadinessStyle.line(18,25.7)).fontColor(this.sheetSecondary).id('task.failure.reason')
                 if (this.summary()!==this.recovery.failure && this.recovery.failure) {
-                  Button(this.details?tr('collapse'):tr('details')).fontSize(ReadinessStyle.font(ReadinessStyle.label)).fontColor(Colors.link).backgroundColor(Color.Transparent).onClick(()=>this.details=!this.details)
-                  if (this.details) Text(this.recovery.failure).fontSize(ReadinessStyle.font(Tokens.meta)).fontColor(this.sheetSecondary)
+                  Button(this.details?tr('collapse'):tr('details')).fontSize(ReadinessStyle.font(ReadinessStyle.label)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).constraintSize({minHeight:Tokens.controlBar}).fontColor(Colors.link).backgroundColor(Color.Transparent).onClick(()=>this.details=!this.details)
+                  if (this.details) Text(this.recovery.failure).fontSize(ReadinessStyle.font(Tokens.meta)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor(this.sheetSecondary)
                 }
               }.layoutWeight(1).alignItems(HorizontalAlign.Start)
             }.width('100%').constraintSize({minHeight:60}).padding(12).alignItems(VerticalAlign.Top)
@@ -142,9 +143,9 @@ export struct TaskStartFailureSheet {
               Row() { this.action('retry',tr('retry'),!this.recovery.alternative) }.layoutWeight(1)
               Row() { this.action('remove',tr('remove'),false) }.layoutWeight(1)
             }.width('100%')
-            if (this.recovery.statusMessage()) Text(tr(this.recovery.statusMessage())).fontSize(13).fontColor(Colors.secondary).id('task.failure.error')
+            if (this.recovery.statusMessage()) Text(tr(this.recovery.statusMessage())).fontSize(Tokens.typeCaption).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontColor(Colors.secondary).id('task.failure.error')
             if (this.recovery.state==='stale' || this.recovery.state==='unknown')
-              Button(tr('refresh')).fontColor(Colors.link).backgroundColor(Color.Transparent).enabled(!this.recovery.busy).onClick(()=>this.recovery.refresh()).id('task.failure.refresh')
+              Button(tr('refresh')).fontSize(Tokens.typeSize('buttonSecondary', false)).minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary')).constraintSize({minHeight:Tokens.controlBar}).fontColor(Colors.link).backgroundColor(Color.Transparent).enabled(!this.recovery.busy).onClick(()=>this.recovery.refresh()).id('task.failure.refresh')
           }
         }.width('100%').alignItems(HorizontalAlign.Start).padding(16)
       }.layoutWeight(1).width('100%').align(Alignment.Top)

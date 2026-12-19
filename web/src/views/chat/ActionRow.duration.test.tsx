@@ -53,23 +53,23 @@ describe("ActionRow per-call duration (#8163)", () => {
     expect(suffix()?.className).toContain("tabular-nums");
     expect(suffix()?.className).toContain("max-lg:hidden");
     // the parameter's title stays as it was; the duration is not duplicated into it on wide layouts
-    expect(row().title).toBe("跑单测");
+    expect(row().title).toBe("npm test");
   });
 
   it("on a compact layout the duration moves into the hover title while the suffix stays CSS-hidden", () => {
     narrow = true;
     render(step("t1", 0, 30));
-    expect(row().title).toBe("跑单测 · 30 秒");
+    expect(row().title).toBe("npm test · 30 秒");
     expect(suffix()?.className).toContain("max-lg:hidden");
   });
 
   it("a sub-second or unfinished call shows no suffix and no duration in the title", () => {
     render(step("t2", 0, 0.4));
     expect(suffix()).toBeNull();
-    expect(row().title).toBe("跑单测");
+    expect(row().title).toBe("npm test");
 
     render(step("t3", 0), true);
     expect(suffix()).toBeNull();
-    expect(row().title).toBe("跑单测");
+    expect(row().title).not.toContain("跑单测");
   });
 });

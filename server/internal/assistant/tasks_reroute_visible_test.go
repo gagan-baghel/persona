@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -8,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -26,16 +29,16 @@ func rerouteHub(t *testing.T) (*Service, *fakeHub) {
 // blockWorkLauncher marks machine's "work" launcher as one the terminal cannot run. That kind skips the on-demand
 // probe (only a real terminal start clears it, #2018), so the detour is taken deterministically.
 func blockWorkLauncher(s *Service, machine string) {
-	s.recordHealth(context.Background(), machine, "work", healthResult{
-		err: "launcher missing in the terminal", source: healthSourceStart, kind: errKindNotInTerminal,
+	s.models().RecordHealth(context.Background(), machine, "work", models.HealthResult{
+		Err: "launcher missing in the terminal", Source: models.HealthSourceStart, Kind: models.ErrKindNotInTerminal,
 	})
 }
 
 // failWorkLauncherCheck seeds a clearable check-sourced failure: unusable while fresh, but a later passing check
 // record clears it (unlike a not_in_terminal block, which only a real start clears).
 func failWorkLauncherCheck(s *Service, machine string) {
-	s.recordHealth(context.Background(), machine, "work", healthResult{
-		err: "90 秒内没有回答", source: healthSourceCheck,
+	s.models().RecordHealth(context.Background(), machine, "work", models.HealthResult{
+		Err: "90 秒内没有回答", Source: models.HealthSourceCheck,
 	})
 }
 
@@ -63,7 +66,10 @@ func TestRerouteRecordedWithDisplayNames(t *testing.T) {
 	failWorkLauncherCheck(s, "server") // leave box as the single healthy alternative.
 
 	task := planFirstTask(t, s, "l4")
-	checkPlacementGolden(t, task.Placement, "v1 enforce l4 -> box (healthy_launcher) | l4 launcher_unhealthy | server launcher_unhealthy | box health=1")
+	checkPlacementGolden(t, task.Placement, "v1 enforce l4 ->  (healthy_launcher) | l4 launcher_unhealthy | server launcher_unhealthy | box health=1")
+	if task.Placement.Status != placementStatusPending || task.Placement.Target != "box" || task.Placement.Choice != "" || task.Placement.SessionID != "" {
+		t.Fatalf("preview placement = %+v, want pending targeting box with empty choice/session", task.Placement)
+	}
 	if task.Machine != "box" {
 		t.Fatalf("task was not rerouted to box: %+v", task)
 	}
@@ -74,7 +80,7 @@ func TestRerouteRecordedWithDisplayNames(t *testing.T) {
 	if r.FromMachine != "Lab Mac L4" || r.ToMachine != "Build Box" {
 		t.Fatalf("reroute must use display names, got %+v", r)
 	}
-	if !strings.Contains(r.Reason, errKindNotInTerminal) {
+	if !strings.Contains(r.Reason, models.ErrKindNotInTerminal) {
 		t.Fatalf("reroute reason lost the health-check note: %q", r.Reason)
 	}
 }
@@ -103,7 +109,7 @@ func TestRerouteKeepsOriginalAndLatestLanding(t *testing.T) {
 
 	blockWorkLauncher(s, "box") // box now fails too.
 	// Repair server so it becomes the only healthy fallback; the second move lands there.
-	if r := s.recordHealth(ctx, "server", "work", healthResult{ok: true, source: healthSourceCheck}); r.State != healthOK {
+	if r := s.models().RecordHealth(ctx, "server", "work", models.HealthResult{Ok: true, Source: models.HealthSourceCheck}); r.State != models.HealthOK {
 		t.Fatalf("server was not restored to healthy: %+v", r)
 	}
 	if moved := s.healthyPlace(ctx, &task); !moved {

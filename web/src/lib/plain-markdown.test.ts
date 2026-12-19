@@ -15,6 +15,26 @@ describe("plainMarkdown (#1508)", () => {
     expect(plainMarkdown("snake_case_name 和 2 * 3")).toBe("snake_case_name 和 2 * 3");
   });
 
+  it("keeps doubled underscores and tildes inside identifiers and paths", () => {
+    expect(plainMarkdown("foo__bar__baz")).toBe("foo__bar__baz");
+    expect(plainMarkdown("foo~~bar~~baz")).toBe("foo~~bar~~baz");
+    expect(plainMarkdown("see ~/my__folder/file")).toBe("see ~/my__folder/file");
+    expect(plainMarkdown("path ~/a~~b/c")).toBe("path ~/a~~b/c");
+    expect(plainMarkdown("path ~/a~~b~~c")).toBe("path ~/a~~b~~c");
+    expect(plainMarkdown("__init__.py")).toBe("__init__.py");
+  });
+
+  it("treats a clipped code span as code to the end of the line", () => {
+    expect(plainMarkdown("run `python src/__init__.py")).toBe("run python src/__init__.py");
+  });
+
+  it("drops dangling __ / ~~ markers left by a clipped preview in prose positions", () => {
+    expect(plainMarkdown("__bold clipped")).toBe("bold clipped");
+    expect(plainMarkdown("~~strike clipped")).toBe("strike clipped");
+    expect(plainMarkdown("剪在 __加粗中间…")).toBe("剪在 加粗中间…");
+    expect(plainMarkdown("剪在 ~~删除中间…")).toBe("剪在 删除中间…");
+  });
+
   it("shows a link as its text", () => {
     expect(plainMarkdown("看 [PR](https://github.com/o/r/pull/1) 和 <https://example.com>")).toBe("看 PR 和 https://example.com");
   });

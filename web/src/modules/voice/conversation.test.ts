@@ -53,9 +53,9 @@ class FakeAudio implements VoiceAudio {
   cues: string[] = [];
   cancelsEcho: boolean | undefined = true;
   failWith: VoiceAudioError | null = null;
-  frame: ((f: Int16Array, rate: number) => void) | null = null;
+  frame: ((f: Int16Array, rate: number, rms?: number) => void) | null = null;
   event: ((e: VoiceAudioEvent) => void) | null = null;
-  async start(o: { inputRate: number; muted: boolean; onFrame: (f: Int16Array, rate: number) => void; onEvent: (e: VoiceAudioEvent) => void }) {
+  async start(o: { inputRate: number; muted: boolean; onFrame: (f: Int16Array, rate: number, rms?: number) => void; onEvent: (e: VoiceAudioEvent) => void }) {
     if (this.failWith) throw this.failWith;
     this.started = true;
     this.rate = o.inputRate;
@@ -91,6 +91,10 @@ class FakeAudio implements VoiceAudio {
   speak(n = 1) {
     for (let i = 0; i < n; i++) this.frame?.(new Int16Array(this.rate / 50), this.rate);
   }
+  /** n frames of 20 ms at level `rms` (0…1 of full scale), as the capture worklet measures it. */
+  talk(n: number, rms: number) {
+    for (let i = 0; i < n; i++) this.frame?.(new Int16Array(this.rate / 50), this.rate, rms);
+  }
 }
 
 /** A clock moved by hand. */
@@ -106,6 +110,9 @@ class Clock {
   clear = (id: unknown) => {
     this.timers = this.timers.filter((t) => t.id !== id);
   };
+  get pending(): number {
+    return this.timers.length;
+  }
   advance(ms: number) {
     const until = this.now + ms;
     for (;;) {
@@ -227,6 +234,69 @@ describe("a voice call", () => {
     call.interruptSpeech();
     expect(last().texts().at(-1)).toEqual({ type: "interrupt" });
     expect(audio.clears).toBe(1);
+  });
+
+  it("cuts the voice off locally once the user talks over it for 300 ms with echo cancelled (#33179)", async () => {
+    const { call, audio, last } = await connected();
+    audio.event?.({ kind: "playing", on: true });
+    audio.talk(14, 0.05); // 280 ms: not yet
+    expect(audio.clears).toBe(0);
+    expect(last().texts().some((t) => t.type === "interrupt")).toBe(false);
+    audio.talk(1, 0.05); // 300 ms
+    expect(audio.clears).toBe(1);
+    expect(last().texts().filter((t) => t.type === "interrupt")).toHaveLength(1);
+    expect(call.getSnapshot().phase).toEqual({ kind: "live", state: "speaking" }); // until audio says it stopped
+  });
+
+  it("does not cut in locally without echo cancellation, while muted, when the voice is quiet, or on short sounds", async () => {
+    const noAEC = await connected();
+    noAEC.audio.cancelsEcho = false;
+    noAEC.audio.event?.({ kind: "playing", on: true });
+    noAEC.audio.talk(30, 0.05);
+    expect(noAEC.audio.clears).toBe(0);
+
+    const idle = await connected();
+    idle.audio.talk(30, 0.05); // nothing plays
+    expect(idle.audio.clears).toBe(0);
+
+    const muted = await connected();
+    muted.call.setMuted(true);
+    muted.audio.event?.({ kind: "playing", on: true });
+    muted.audio.talk(30, 0.05);
+    expect(muted.audio.clears).toBe(0);
+
+    const short = await connected();
+    short.audio.event?.({ kind: "playing", on: true });
+    for (let i = 0; i < 5; i++) {
+      short.audio.talk(10, 0.05); // 200 ms of voice
+      short.audio.talk(8, 0); // a 160 ms pause ends the stretch
+    }
+    short.audio.talk(30, 0.001); // under the voice level
+    expect(short.audio.clears).toBe(0);
+  });
+
+  it("drops the PCM of a reply cut here until the extension's clear or the next reply (#33179)", async () => {
+    const { call, audio, clock, last } = await connected();
+    last().pcm(960);
+    call.interruptSpeech();
+    last().pcm(960); // still on its way when the interrupt went
+    last().pcm(960);
+    expect(audio.played).toEqual([960]);
+    last().frame({ type: "clear" }); // the extension's answer to the interrupt
+    last().pcm(480);
+    expect(audio.played).toEqual([960, 480]);
+
+    call.interruptSpeech();
+    last().pcm(960);
+    last().frame({ type: "reply", state: "start" }); // a new reply without a clear first
+    last().pcm(240);
+    expect(audio.played).toEqual([960, 480, 240]);
+
+    call.interruptSpeech();
+    last().pcm(960);
+    clock.advance(2000); // no clear came: not dropped for ever
+    last().pcm(120);
+    expect(audio.played).toEqual([960, 480, 240, 120]);
   });
 
   it("keeps captions in the order said, and hears the user while their line is open", async () => {
@@ -476,6 +546,114 @@ describe("a voice call", () => {
     expect(audio.stopped).toBe(true);
     sock.frame({ type: "transcript", id: "a9", role: "assistant", text: "late", final: true });
     expect(call.getSnapshot().captions).toEqual([]);
+  });
+
+  it("does not open a premature socket or overwrite voice when changeVoice runs during begin()", async () => {
+    const sockets: FakeSocket[] = [];
+    const audio = new FakeAudio();
+    const clock = new Clock();
+    let finishModel!: (pick: ModelPick) => void;
+    const call = new VoiceConversation({
+      mid: "m",
+      sid: "s",
+      extensionID: "voice",
+      deps: {
+        socketURL: () => "ws://127.0.0.1/api/v1/extensions/voice/ws?token=t",
+        openSocket: (url) => {
+          const s = new FakeSocket(url);
+          sockets.push(s);
+          return s;
+        },
+        audio: () => audio,
+        probe: async () => 503,
+        resolveModel: () => new Promise<ModelPick>((resolve) => { finishModel = resolve; }),
+        voice: () => "soft",
+        session: () => ({ machine_id: "m", session_id: "s" }) as Session,
+        now: () => clock.now,
+        setTimer: clock.set,
+        clearTimer: clock.clear,
+      },
+    });
+
+    const starting = call.begin();
+    await flush();
+    call.changeVoice("calm");
+    expect(sockets).toHaveLength(0);
+
+    finishModel({ ok: true, model: "rt/m1" });
+    await starting;
+    expect(sockets).toHaveLength(1);
+    sockets[0].open();
+    expect(sockets[0].texts()[0]).toMatchObject({ type: "start", model: "rt/m1", voice: "calm" });
+  });
+
+  it("ignores a stale probe from an ended call after restart()", async () => {
+    const sockets: FakeSocket[] = [];
+    const clock = new Clock();
+    let finishProbe!: (status: number | null) => void;
+    let finishSecondAudio!: () => void;
+    let audioCount = 0;
+    const call = new VoiceConversation({
+      mid: "m",
+      sid: "s",
+      extensionID: "voice",
+      deps: {
+        socketURL: () => "ws://127.0.0.1/api/v1/extensions/voice/ws?token=t",
+        openSocket: (url) => {
+          const s = new FakeSocket(url);
+          sockets.push(s);
+          return s;
+        },
+        audio: () => {
+          const a = new FakeAudio();
+          audioCount++;
+          if (audioCount === 2) {
+            const origStart = a.start.bind(a);
+            a.start = async (o) => {
+              await new Promise<void>((resolve) => { finishSecondAudio = resolve; });
+              await origStart(o);
+            };
+          }
+          return a;
+        },
+        probe: () => new Promise<number | null>((resolve) => { finishProbe = resolve; }),
+        resolveModel: async () => ({ ok: true, model: "rt/m1" }),
+        voice: () => "soft",
+        session: () => ({ machine_id: "m", session_id: "s" }) as Session,
+        now: () => clock.now,
+        setTimer: clock.set,
+        clearTimer: clock.clear,
+      },
+    });
+
+    await call.begin();
+    sockets[0].drop();
+    call.end({ kind: "lost" });
+
+    const restarting = call.restart();
+    await flush();
+    expect(call.getSnapshot().phase).toEqual({ kind: "connecting" });
+
+    // Stale 401 probe from the previous ended call must not kill the restarted call.
+    finishProbe(401);
+    await flush();
+    expect(call.getSnapshot().phase).toEqual({ kind: "connecting" });
+
+    finishSecondAudio();
+    await restarting;
+    expect(sockets).toHaveLength(2);
+    sockets[1].open();
+    sockets[1].frame(READY);
+    expect(call.getSnapshot().phase).toEqual({ kind: "live", state: "listening" });
+  });
+
+  it("cancels the hearing timer when a final user caption arrives", async () => {
+    const { clock, last } = await connected();
+    const baseline = clock.pending;
+    last().frame({ type: "transcript", id: "u1", role: "user", text: "hel", final: false });
+    expect(clock.pending).toBe(baseline + 1);
+    last().frame({ type: "transcript", id: "u1", role: "user", text: "hello", final: true });
+    expect(clock.pending).toBe(baseline);
   });
 });
 

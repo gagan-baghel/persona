@@ -10,13 +10,22 @@ export interface UserInputPosition {
   origin?: string;
   changed_files?: number;
 }
-export interface UserInputIndex { total: number; inputs: UserInputPosition[]; history: string }
+export interface UserInputIndex {
+  total: number;
+  inputs: UserInputPosition[];
+  history: string;
+  clear_floor_seq?: number;
+  highlights_pending?: boolean;
+}
 
 export interface UserInputPreviews { inputs: UserInputPosition[]; history: string }
 
 /** Both the compact index and older hubs' index with excerpts use the same positions. */
 export function validUserInputIndex(value: unknown): value is UserInputIndex {
-  return validUserInputPreviews(value) && (value as UserInputIndex).total === value.inputs.length;
+  if (!validUserInputPreviews(value)) return false;
+  const idx = value as UserInputIndex;
+  if (idx.total !== idx.inputs.length) return false;
+  return idx.highlights_pending === undefined || typeof idx.highlights_pending === "boolean";
 }
 
 export function validUserInputPreviews(value: unknown): value is UserInputPreviews {

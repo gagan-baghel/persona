@@ -146,8 +146,17 @@ func HasManagerData(ctx context.Context, url string) (bool, error) {
 		return false, err
 	}
 	defer pool.Close()
+	return hasManagerData(ctx, pool)
+}
+
+// HasManagerData reads the active handle when checking whether a split is fresh or came from a shared database.
+func (d *DB) HasManagerData(ctx context.Context) (bool, error) { return hasManagerData(ctx, d.pool) }
+
+func hasManagerData(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}) (bool, error) {
 	var has bool
-	err = pool.QueryRow(ctx, `SELECT to_regclass('settings') IS NOT NULL OR to_regclass('todos') IS NOT NULL`).Scan(&has)
+	err := q.QueryRow(ctx, `SELECT to_regclass('settings') IS NOT NULL OR to_regclass('todos') IS NOT NULL`).Scan(&has)
 	return has, err
 }
 

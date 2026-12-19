@@ -1,0 +1,14 @@
+{
+  "name": "缓存监控",
+  "description": "查看运行 Persona 服务器的电脑上的提示词缓存命中率和冷唤醒。",
+  "configuration": {
+    "usage_machine": {
+      "title": "本机",
+      "description": "选择运行 Persona 服务器的电脑，查看其缓存用量。"
+    }
+  },
+  "ui": {
+    "cache": "缓存监控",
+    "summary": "提示词缓存 · 24 小时"
+  }
+}

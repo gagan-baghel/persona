@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -6,43 +8,10 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // A handover carries on in the to-do it hands on (#6427): a new agent after the first one stopped works on the same
 // to-do, not a new one; a to-do another open to-do already carries on is not continued a second time.
-
-// continuesArgs is a read-only plan (it starts at once) of one task that continues todo from.
-func continuesArgs(from string) json.RawMessage {
-	raw, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{"title": "接着发版", "prompt": "上一个 Agent 停了，接着把 1.3 版发出去",
-		"machine": "box", "cwd": "/code/app", "readonly": true, "permission": "bypassPermissions", "why": "这个仓库在 box 上",
-		"continues": from, "continues_why": "原 Agent 停了"}}})
-	return raw
-}
-
-// stoppedAgent01 lists box's agent01 as stopped: its agent quit and its terminal stayed (tasks_close.go).
-func (e *threadEnv) stoppedAgent01() {
-	e.sessions("box", proto.Session{SessionID: "agent01", Title: "修发版", Status: proto.StatusOffline})
-}
-
-// newAgentOn waits for an agent other than agent01 to be linked to todo id and answers agent01's link.
-func newAgentOn(t *testing.T, e *threadEnv, id string) TodoAgent {
-	t.Helper()
-	var old TodoAgent
-	waitFor(t, "a new agent on "+id, func() bool {
-		fresh := false
-		for _, a := range todoNow(e.s, id).Agents {
-			if a.SessionID == "agent01" {
-				old = a
-			} else if a.ReleasedAt == nil && a.DismissedAt == nil {
-				fresh = true
-			}
-		}
-		return fresh
-	})
-	return old
-}
 
 // The conversation supervising a to-do another conversation opened may run a new agent on it once its agent stopped:
 // the stopped agent is let go (kept in the to-do's history, not dismissed) and no to-do is made.

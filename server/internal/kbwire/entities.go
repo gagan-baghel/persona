@@ -5,15 +5,24 @@ import (
 	"errors"
 	"slices"
 	"time"
+
+	"github.com/nwverse/persona/sdk/go/history"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// DayMessage is one message of a day page.
+// DayMessage is one message of a day page. The sent fields are set only on a line a model wrote and Persona sent from
+// the owner's account (docs/extensions/extensions.md "Messages sent as the user"): Authored says whether the owner
+// edited the model's text (model or model_edited), ToneCard names the tone card it was written with, if any, and
+// ToneCardVersion that card's version, when the row knows it.
 type DayMessage struct {
-	SentBy       string     `json:"sent_by,omitempty"`
-	SentLedgerID int64      `json:"sent_ledger_id,omitempty"`
-	RecalledAt   *time.Time `json:"recalled_at,omitempty"`
-	N            int        `json:"n"`
-	Text         string     `json:"text"`
+	SentBy          string                `json:"sent_by,omitempty"`
+	SentLedgerID    int64                 `json:"sent_ledger_id,omitempty"`
+	RecalledAt      *time.Time            `json:"recalled_at,omitempty"`
+	Authored        proto.SentAuthored    `json:"authored,omitempty"`
+	ToneCard        proto.ToneCardID      `json:"tone_card,omitempty"`
+	ToneCardVersion proto.ToneCardVersion `json:"tone_card_version,omitempty"`
+	N               int                   `json:"n"`
+	Text            string                `json:"text"`
 }
 
 // Detail is everything about one entity: its metadata, compressed context, a project's timeline, a chat's latest text.
@@ -43,6 +52,12 @@ type Detail struct {
 	Recap json.RawMessage `json:"recap,omitempty"`
 	// Points: a topic's knowledge points (points.json, docs/assistant/knowledge.md "Topics"), grouped by Path.
 	Points []TopicPoint `json:"points,omitempty"`
+	// Fingerprint: a topic's points and the fields organizing reads, as one opaque string, for an organizing
+	// kb.update's expected_fingerprint (docs/assistant/knowledge.md "Organizing topics").
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// Organizing: the pending, applying, stale and rejected organizing batches (merge proposals among them) that name
+	// a topic.
+	Organizing []TopicBatch `json:"organizing,omitempty"`
 	// Profiles: a person's profiles by writer ("user", "ext:<id>"), as written (Summary shows them too); none when no
 	// one wrote one.
 	Profiles map[string]ProfileRecord `json:"profiles,omitempty"`
@@ -122,6 +137,9 @@ type Update struct {
 	// removes it. Each writer (an extension, the user) keeps its own; nobody else's is touched (docs/assistant/knowledge.md
 	// "Person profiles").
 	Profile *PersonProfile `json:"profile,omitempty"`
+	// CommunicationStyle (chats / people): concise, bounded note on how the owner communicates with this
+	// contact or conversation; empty string clears.
+	CommunicationStyle *string `json:"communication_style,omitempty"`
 }
 
 // PersonProfile is one writer's profile of a person, its four parts kept apart: what is known as fact, what the user
@@ -194,23 +212,27 @@ type Hit struct {
 
 // Entry is a row of a ranked list.
 type Entry struct {
-	Kind           string            `json:"kind"`
-	ID             string            `json:"id"`
-	Name           string            `json:"name"`
-	OneLine        string            `json:"one_line,omitempty"`
-	Importance     string            `json:"importance,omitempty"`
-	Relevance      int               `json:"relevance"`
-	Tags           []string          `json:"tags,omitempty"`
-	Updated        time.Time         `json:"updated"`
-	ModifiedAt     time.Time         `json:"modified_at,omitzero"`
-	Revision       int64             `json:"revision,omitempty"`
-	MinutesVersion int               `json:"minutes_version,omitempty"`
-	Category       string            `json:"category,omitempty"`
-	Sensitive      bool              `json:"sensitive,omitempty"`
-	Extra          string            `json:"extra,omitempty"` // projects: short / long · status; chats: dm / group…
-	ProjectMode    string            `json:"project_mode,omitempty"`
-	Freshness      *ProjectFreshness `json:"freshness,omitempty"`
-	Sources        []ProjectSource   `json:"sources,omitempty"`
+	Kind                string            `json:"kind"`
+	ID                  string            `json:"id"`
+	Name                string            `json:"name"`
+	OneLine             string            `json:"one_line,omitempty"`
+	Importance          string            `json:"importance,omitempty"`
+	Relevance           int               `json:"relevance"`
+	Tags                []string          `json:"tags,omitempty"`
+	Updated             time.Time         `json:"updated"`
+	BodyState           string            `json:"body_state,omitempty"`
+	BodyBytes           int               `json:"body_bytes,omitempty"`
+	BodyFetchedAt       time.Time         `json:"body_fetched_at,omitzero"`
+	BodySourceUpdatedAt time.Time         `json:"body_source_updated_at,omitzero"`
+	ModifiedAt          time.Time         `json:"modified_at,omitzero"`
+	Revision            int64             `json:"revision,omitempty"`
+	MinutesVersion      int               `json:"minutes_version,omitempty"`
+	Category            string            `json:"category,omitempty"`
+	Sensitive           bool              `json:"sensitive,omitempty"`
+	Extra               string            `json:"extra,omitempty"` // projects: short / long · status; chats: dm / group…
+	ProjectMode         string            `json:"project_mode,omitempty"`
+	Freshness           *ProjectFreshness `json:"freshness,omitempty"`
+	Sources             []ProjectSource   `json:"sources,omitempty"`
 	// Source is where it came from: a chat's source (lark, mail, wechat, github…); a document's, meeting's or event's
 	// connector, so an app can show which app a meeting was imported from (#8872).
 	Source string `json:"source,omitempty"`
@@ -229,7 +251,7 @@ type Entry struct {
 // return and test them without importing the knowledge base.
 var (
 	ErrNotFound = errors.New("not found")
-	ErrReadOnly = errors.New("the knowledge base is read-only")
+	ErrReadOnly = history.ErrReadOnly
 )
 
 // TaggingFieldLocked: the user set field of t by hand, so no automatic writer changes it.

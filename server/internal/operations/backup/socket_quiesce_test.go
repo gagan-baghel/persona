@@ -193,9 +193,8 @@ func randomSuffix(t *testing.T) string {
 	return hex.EncodeToString(random)
 }
 
-// A subscription's apply worker is attached to the subscriber database but is
-// not a client; only client sessions are writers that must be stopped.
-func TestQuiescedIgnoresReplicationWorkers(t *testing.T) {
+// An apply worker can write to the subscriber without a client session.
+func TestQuiescedBlocksLogicalReplication(t *testing.T) {
 	base := os.Getenv("PERSONA_TEST_DATABASE_URL")
 	if base == "" {
 		skip(t, "set PERSONA_TEST_DATABASE_URL to a disposable superuser connection (wal_level=logical)")
@@ -242,6 +241,7 @@ func TestQuiescedIgnoresReplicationWorkers(t *testing.T) {
 			fatal(t, err)
 		}
 	}
+	readerName := "pb_it_monitor_" + id
 	t.Cleanup(func() {
 		cleanup, stop := context.WithTimeout(context.Background(), time.Minute)
 		defer stop()
@@ -254,6 +254,7 @@ func TestQuiescedIgnoresReplicationWorkers(t *testing.T) {
 		_ = backend.Drop(cleanup, sub, subName)
 		if conn, err := backend.connect(cleanup, pub, "postgres"); err == nil {
 			_, _ = conn.Exec(cleanup, `SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = $1 AND NOT active`, slot)
+			_, _ = conn.Exec(cleanup, `DROP ROLE `+readerName)
 			closeConn(cleanup, conn)
 		}
 		_ = backend.Drop(cleanup, pub, pubName)
@@ -274,6 +275,14 @@ func TestQuiescedIgnoresReplicationWorkers(t *testing.T) {
 	run(pub, `CREATE TABLE t (id int PRIMARY KEY)`, `CREATE PUBLICATION p FOR TABLE t`,
 		`SELECT pg_create_logical_replication_slot('`+slot+`', 'pgoutput')`)
 	run(sub, `CREATE TABLE t (id int PRIMARY KEY)`)
+	run(sub, `CREATE ROLE `+readerName+` LOGIN PASSWORD 'disposable-reader'`)
+	reader := sub
+	readerURL, err := url.Parse(reader.URL)
+	if err != nil {
+		fatal(t, err)
+	}
+	readerURL.User = url.UserPassword(readerName, "disposable-reader")
+	reader.URL = readerURL.String()
 	cfg, err := pgx.ParseConfig(pubURL)
 	if err != nil {
 		fatal(t, err)
@@ -283,7 +292,11 @@ func TestQuiescedIgnoresReplicationWorkers(t *testing.T) {
 		connection += " password=" + strings.ReplaceAll(cfg.Password, " ", "")
 	}
 	run(sub, `CREATE SUBSCRIPTION `+subscription+` CONNECTION '`+connection+`' PUBLICATION p
-		WITH (create_slot = false, slot_name = '`+slot+`', copy_data = false)`)
+		WITH (create_slot = false, slot_name = '`+slot+`', copy_data = false, enabled = false)`)
+	if err := backend.Quiesced(ctx, reader, subName, false); err != nil {
+		fatalf(t, "disabled subscription was refused: %v", err)
+	}
+	run(sub, `ALTER SUBSCRIPTION `+subscription+` ENABLE`)
 
 	monitor, err := backend.connect(ctx, sub, "postgres")
 	if err != nil {
@@ -293,12 +306,13 @@ func TestQuiescedIgnoresReplicationWorkers(t *testing.T) {
 	poll := time.NewTicker(200 * time.Millisecond)
 	defer poll.Stop()
 	timeout := time.After(30 * time.Second)
+	var worker int32
 	for {
-		var workers int
-		if err := monitor.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND backend_type <> 'client backend'`, subName).Scan(&workers); err != nil {
+		if err := monitor.QueryRow(ctx, `SELECT coalesce(min(pid), 0) FROM pg_stat_activity
+			WHERE datname = $1 AND backend_type = 'logical replication worker'`, subName).Scan(&worker); err != nil {
 			fatal(t, err)
 		}
-		if workers > 0 {
+		if worker != 0 {
 			break
 		}
 		select {
@@ -308,8 +322,22 @@ func TestQuiescedIgnoresReplicationWorkers(t *testing.T) {
 		}
 	}
 
-	if err := backend.Quiesced(ctx, sub, subName, false); err != nil {
-		fatalf(t, "a replication worker was counted as a writer: %v", err)
+	if err := backend.Quiesced(ctx, reader, subName, false); err == nil || !strings.Contains(err.Error(), "Pause the subscriptions") {
+		fatalf(t, "an unprivileged role must detect the apply worker, got %v", err)
+	}
+	if err := QuiescedExcept(ctx, reader, subName, worker); err == nil || !strings.Contains(err.Error(), "Pause the subscriptions") {
+		fatalf(t, "ignoring caller PIDs must not hide an apply worker, got %v", err)
+	}
+	if err := backend.Quiesced(ctx, pub, pubName, false); err != nil {
+		fatalf(t, "an outgoing publisher was mistaken for an applying subscriber: %v", err)
+	}
+	run(sub, `ALTER SUBSCRIPTION `+subscription+` DISABLE`)
+	for err = backend.Quiesced(ctx, sub, subName, false); err != nil; err = backend.Quiesced(ctx, sub, subName, false) {
+		select {
+		case <-poll.C:
+		case <-timeout:
+			fatalf(t, "disabled subscription did not quiesce: %v", err)
+		}
 	}
 
 	// A real client session must still block the check.

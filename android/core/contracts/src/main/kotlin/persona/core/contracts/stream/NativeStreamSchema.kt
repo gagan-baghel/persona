@@ -48,15 +48,31 @@ object NativeStreamSchema {
     }
 
     fun validate(definition: String, value: JsonElement) {
-        check(value, schema("stream.schema.json").getValue("\$defs").jsonObject.getValue(definition).jsonObject,
-            "stream.schema.json")
+        checkDefinition(value, "stream.schema.json", definition)
+    }
+
+    /** Preserve field presence, including false pop and empty URLs, before generated defaults apply. */
+    internal fun validateConversation(result: JsonObject) {
+        val intent = result["conversation"] ?: return
+        requireExclusiveNavigation(result)
+        checkDefinition(intent, "workspace.schema.json", "ConversationIntent")
+    }
+
+    private fun requireExclusiveNavigation(result: JsonObject) {
+        require("open_url" !in result && "push" !in result && "pop" !in result)
+    }
+
+    private fun checkDefinition(value: JsonElement, file: String, name: String) {
+        // UIStreamActionResult inherits ActionResult's navigation exclusion through allOf.
+        if (name == "UIStreamActionResult" && value is JsonObject && "conversation" in value) requireExclusiveNavigation(value)
+        check(value, schema(file).getValue("\$defs").jsonObject.getValue(name).jsonObject, file)
     }
 
     private fun check(value: JsonElement, rule: JsonObject, file: String) {
         rule["\$ref"]?.jsonPrimitive?.content?.let { ref ->
             val target = ref.substringBefore('#').ifEmpty { file }
             val name = ref.substringAfter("#/$" + "defs/")
-            check(value, schema(target).getValue("\$defs").jsonObject.getValue(name).jsonObject, target)
+            checkDefinition(value, target, name)
         }
         rule["oneOf"]?.jsonArray?.let { choices ->
             val discriminator = rule["x-discriminator"]?.jsonPrimitive?.content
@@ -93,7 +109,11 @@ object NativeStreamSchema {
             val length = value.content.codePointCount(0, value.content.length)
             rule["minLength"]?.let { require(length >= it.jsonPrimitive.int) }
             rule["maxLength"]?.let { require(length <= it.jsonPrimitive.int) }
-            rule["pattern"]?.let { require(Regex(it.jsonPrimitive.content).containsMatchIn(value.content)) }
+            rule["pattern"]?.let {
+                val pattern = Regex(it.jsonPrimitive.content)
+                // A trailing line break must not satisfy an anchored workspace identifier.
+                require(if (file == "workspace.schema.json") pattern.matches(value.content) else pattern.containsMatchIn(value.content))
+            }
         }
         if (value is JsonArray) {
             rule["minItems"]?.let { require(value.size >= it.jsonPrimitive.int) }

@@ -3,7 +3,7 @@
 // quick filter (including rows that become unread later), Clear seen (N), and visit boundaries.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
@@ -19,7 +19,8 @@ import { resetSeenVisit } from "../lib/seen-rows";
 import { stateName } from "../lib/state-labels";
 import { connect, markSeenLocally, refresh, reset, upsertSession, viewSession } from "../lib/store";
 import type { Machine, Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
+import { listMenuButton, openGroupingMenu } from "./sidebar-grouping.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -403,6 +404,12 @@ describe("Web Agents seen rows (complete list)", () => {
 });
 
 describe("Web Agents seen rows (paged list / BoundedAgentsBlock)", () => {
+  // Each case first loads the lazy pages. The first load of that graph is a cold transform that took the first case
+  // past 5 s (#32595); loading it once here, with its own budget, leaves the cases' own calls quick.
+  beforeAll(async () => {
+    await loadPages();
+  }, 60_000);
+
   it("keeps a read row in By status Done with count 0 and Clear seen (1) even after hub counts drop to 0", async () => {
     await loadPages();
     localStorage.setItem("persona.agentGrouping", "state");
@@ -602,13 +609,9 @@ describe("Web Agents seen rows (paged list / BoundedAgentsBlock)", () => {
     expect(sectionByTitle("Work Mac")?.textContent).toContain("Agent p1");
 
     // 2. Switch grouping to By project (multi-computer catalog byComputer spaces): Work Mac -> Alpha -> Agent p1 renders!
-    const groupingTrigger = [...agentsRoot().querySelectorAll<HTMLButtonElement>('button[aria-haspopup="menu"]')]
-      .find((b) => b.getAttribute("title") === t("sidebar.grouping_header"));
-    expect(groupingTrigger).toBeDefined();
-    await act(async () => { groupingTrigger!.click(); });
-    await flush();
-    const spaceItem = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
-      .find((el) => el.textContent?.trim() === t("lib-agent-groups.by_project"));
+    // the grouping is a section of the title row's ⋯ since #22669
+    expect(listMenuButton(agentsRoot())).not.toBeNull();
+    const spaceItem = (await openGroupingMenu(agentsRoot())).find((el) => el.textContent?.trim() === t("lib-agent-groups.by_project"));
     expect(spaceItem).toBeDefined();
     await act(async () => { spaceItem!.click(); });
     await flush();

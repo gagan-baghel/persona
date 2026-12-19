@@ -24,18 +24,20 @@ nonisolated struct RecordingMinutes: Codable, Hashable, Sendable {
         /// The meeting photo it cites instead of a transcript line (#3862 phase 3): its number at the hub (`n`); `at` is
         /// then the photo's. The page shows that photo with the item, or Photo removed once the hub no longer lists it.
         var photo: Int?
+        /// The shared meeting artifact it cites (`GET /api/v1/recordings/{id}/artifacts`): its number at the hub (`n`).
+        var artifact: Int?
 
         init(text: String, at: Double? = nil, who: String? = nil, by: String? = nil, id: String? = nil, dueDate: String? = nil,
-             todoID: String? = nil, photo: Int? = nil) {
+             todoID: String? = nil, photo: Int? = nil, artifact: Int? = nil) {
             self.text = text; self.at = at; self.who = who; self.by = by; self.id = id; self.dueDate = dueDate; self.todoID = todoID
-            self.photo = photo
+            self.photo = photo; self.artifact = artifact
         }
 
         /// An action item already confirmed as a to-do.
         var added: Bool { todoID?.isEmpty == false }
 
         enum CodingKeys: String, CodingKey {
-            case text, what, at, who, by, id, photo
+            case text, what, at, who, by, id, photo, artifact
             case dueDate = "due_date", todoID = "todo_id"
         }
 
@@ -50,6 +52,7 @@ nonisolated struct RecordingMinutes: Codable, Hashable, Sendable {
             todoID = try c.decodeIfPresent(String.self, forKey: .todoID)
             // A number from 1; anything else reads as no citation rather than losing the minutes.
             photo = (try? c.decodeIfPresent(Int.self, forKey: .photo)).flatMap { $0 }.flatMap { $0 > 0 ? $0 : nil }
+            artifact = (try? c.decodeIfPresent(Int.self, forKey: .artifact)).flatMap { $0 }.flatMap { $0 > 0 ? $0 : nil }
         }
 
         func encode(to encoder: Encoder) throws {
@@ -62,6 +65,7 @@ nonisolated struct RecordingMinutes: Codable, Hashable, Sendable {
             try c.encodeIfPresent(dueDate, forKey: .dueDate)
             try c.encodeIfPresent(todoID, forKey: .todoID)
             try c.encodeIfPresent(photo, forKey: .photo)
+            try c.encodeIfPresent(artifact, forKey: .artifact)
         }
     }
 
@@ -87,19 +91,23 @@ nonisolated struct RecordingMinutes: Codable, Hashable, Sendable {
     /// on its own with `try?` and cleaned as the contract's "Clients" says (`Debate.clean`); nil when none survives, and
     /// then the minutes look exactly as before.
     var debates: [Debate]?
+    /// Referenced shared meeting materials listed at the end of the minutes (`references`). Read defensively via
+    /// `Reference.clean` so a malformed block never costs the rest of the minutes.
+    var references: [Reference]?
     /// The hub's own Markdown of these minutes: what Copy and Share send in the summary card's layout (`shareText`).
     var markdown: String?
 
     init(title: String? = nil, when: String? = nil, start: Date? = nil, end: Date? = nil, place: String? = nil, attendees: [String] = [],
          points: [Item] = [], decisions: [Item] = [], actions: [Item] = [], openQuestions: [Item] = [], overview: Overview? = nil,
-         debates: [Debate]? = nil, markdown: String? = nil) {
+         debates: [Debate]? = nil, references: [Reference]? = nil, markdown: String? = nil) {
         self.title = title; self.when = when; self.start = start; self.end = end; self.place = place; self.attendees = attendees
         self.points = points; self.decisions = decisions; self.actions = actions; self.openQuestions = openQuestions
-        self.overview = overview; self.debates = debates?.isEmpty == true ? nil : debates; self.markdown = markdown
+        self.overview = overview; self.debates = debates?.isEmpty == true ? nil : debates
+        self.references = references?.isEmpty == true ? nil : references; self.markdown = markdown
     }
 
     enum CodingKeys: String, CodingKey {
-        case version, title, when, start, end, attendees, points, decisions, actions, overview, debates, markdown
+        case version, title, when, start, end, attendees, points, decisions, actions, overview, debates, references, markdown
         case place = "where", openQuestions = "open"
     }
 
@@ -117,10 +125,12 @@ nonisolated struct RecordingMinutes: Codable, Hashable, Sendable {
         decisions = try c.decodeIfPresent([Item].self, forKey: .decisions) ?? []
         actions = try c.decodeIfPresent([Item].self, forKey: .actions) ?? []
         openQuestions = try c.decodeIfPresent([Item].self, forKey: .openQuestions) ?? []
-        // Apart from the fields above: an overview or debates block of any shape, however broken, never costs the minutes their lists.
+        // Apart from the fields above: an overview, debates or references block of any shape, however broken, never costs the minutes their lists.
         overview = Overview.clean(try? c.decodeIfPresent(JSONValue.self, forKey: .overview))
         let cleanedDebates = Debate.clean(try? c.decodeIfPresent(JSONValue.self, forKey: .debates), decisionsCount: decisions.count)
         debates = cleanedDebates.isEmpty ? nil : cleanedDebates
+        let cleanedReferences = Reference.clean(try? c.decodeIfPresent(JSONValue.self, forKey: .references))
+        references = cleanedReferences.isEmpty ? nil : cleanedReferences
         markdown = (try? c.decodeIfPresent(String.self, forKey: .markdown)).flatMap { $0 }
     }
 
@@ -139,6 +149,7 @@ nonisolated struct RecordingMinutes: Codable, Hashable, Sendable {
         try c.encode(openQuestions, forKey: .openQuestions)
         try c.encodeIfPresent(overview, forKey: .overview)
         if let debates, !debates.isEmpty { try c.encode(debates, forKey: .debates) }
+        if let references, !references.isEmpty { try c.encode(references, forKey: .references) }
         try c.encodeIfPresent(markdown, forKey: .markdown)
     }
 
@@ -182,6 +193,7 @@ nonisolated struct RecordingMinutes: Codable, Hashable, Sendable {
                 if let byline = Self.byline(item) { row += " (" + byline + ")" }
                 if let at = item.at { row += " [" + RecordingFormat.clock(at) + "]" }
                 if let photo = item.photo { row += " " + Self.photoMention(photo) }
+                if let artifact = item.artifact { row += " [M\(artifact)]" }
                 out.append(row)
             }
         }
@@ -208,6 +220,18 @@ nonisolated struct RecordingMinutes: Codable, Hashable, Sendable {
             }
         }
         section(String(localized: "Open Questions"), openQuestions)
+        if let references, !references.isEmpty {
+            out += ["", "## " + String(localized: "Referenced material [Recording Minutes]")]
+            for ref in references {
+                var row = "- [M\(ref.n)] " + ref.displayTitle
+                if let safe = ref.safeURL { row += " (" + safe.absoluteString + ")" }
+                if let sharer = ref.sharer, !sharer.isEmpty { row += " · " + sharer }
+                if let reason = ref.unreadableReason, !reason.isEmpty {
+                    row += " — " + String(localized: "Content unavailable: \(reason) [Recording Artifact]")
+                }
+                out.append(row)
+            }
+        }
         return out.joined(separator: "\n")
     }
 
@@ -231,20 +255,21 @@ nonisolated extension RecordingMinutes {
     /// `detail.minutes.overview`, cleaned: every group has a topic, every topic a bullet. Its bullets are the minutes'
     /// points and decisions, word for word; actions and open questions are never in it.
     nonisolated struct Overview: Codable, Hashable, Sendable {
-        /// A conclusion or a topic's bullet: its words, the places in them set in bold (`strong`), its time and the photo
-        /// it cites; a bullet also who said it (a point) or that it is a decision.
+        /// A conclusion or a topic's bullet: its words, the places in them set in bold (`strong`), its time, the photo
+        /// and/or shared artifact it cites; a bullet also who said it (a point) or that it is a decision.
         nonisolated struct Line: Codable, Hashable, Sendable {
             var text: String
             var strong: [String] = []
             var at: Double?
             var photo: Int?
+            var artifact: Int?
             var who: String?
             var decision = false
 
-            enum CodingKeys: String, CodingKey { case text, strong, at, photo, who, decision }
+            enum CodingKeys: String, CodingKey { case text, strong, at, photo, artifact, who, decision }
 
-            init(text: String, strong: [String] = [], at: Double? = nil, photo: Int? = nil, who: String? = nil, decision: Bool = false) {
-                self.text = text; self.strong = strong; self.at = at; self.photo = photo; self.who = who; self.decision = decision
+            init(text: String, strong: [String] = [], at: Double? = nil, photo: Int? = nil, artifact: Int? = nil, who: String? = nil, decision: Bool = false) {
+                self.text = text; self.strong = strong; self.at = at; self.photo = photo; self.artifact = artifact; self.who = who; self.decision = decision
             }
 
             init(from decoder: Decoder) throws {
@@ -260,13 +285,14 @@ nonisolated extension RecordingMinutes {
                 if !strong.isEmpty { try c.encode(strong, forKey: .strong) }
                 try c.encodeIfPresent(at, forKey: .at)
                 try c.encodeIfPresent(photo, forKey: .photo)
+                try c.encodeIfPresent(artifact, forKey: .artifact)
                 try c.encodeIfPresent(who, forKey: .who)
                 if decision { try c.encode(true, forKey: .decision) }
             }
 
             /// A bullet (`bullet`) or a conclusion as the contract's "Clients" reads it: dropped without words; a wrong
-            /// `strong`, `who` or `at` counts as absent, `strong`'s wrong entries are dropped, a `photo` that is not a
-            /// positive whole number is none, and only `true` marks a decision (a bullet's; a conclusion has neither).
+            /// `strong`, `who` or `at` counts as absent, `strong`'s wrong entries are dropped, a `photo` or `artifact`
+            /// that is not a positive whole number is none, and only `true` marks a decision (a bullet's; a conclusion has neither).
             static func clean(_ value: JSONValue, bullet: Bool) -> Line? {
                 guard case .object(let o) = value, let text = Overview.words(o["text"]) else { return nil }
                 var line = Line(text: text)
@@ -275,6 +301,7 @@ nonisolated extension RecordingMinutes {
                 }
                 if case .number(let n)? = o["at"], n.isFinite, n >= 0 { line.at = n }
                 if case .number(let n)? = o["photo"], n >= 1, n.rounded() == n, let whole = Int(exactly: n) { line.photo = whole }
+                if case .number(let n)? = o["artifact"], n >= 1, n.rounded() == n, let whole = Int(exactly: n) { line.artifact = whole }
                 if bullet {
                     line.who = Overview.words(o["who"])
                     line.decision = o["decision"] == .bool(true)
@@ -481,6 +508,95 @@ nonisolated extension RecordingMinutes {
     }
 }
 
+// MARK: Referenced shared material
+
+/// Top-level alias matching the hub wire contract's `MinutesReference`.
+typealias MinutesReference = RecordingMinutes.Reference
+
+nonisolated extension RecordingMinutes {
+    /// One entry in a meeting's "Referenced material" list at the end of its minutes (`detail.minutes.references`).
+    nonisolated struct Reference: Codable, Hashable, Identifiable, Sendable {
+        var n: Int
+        var kind: String
+        var title: String?
+        var url: String?
+        var sharer: String?
+        var at: Double
+        var cited: Bool?
+        var hasImage: Bool?
+        var unreadableReason: String?
+
+        var id: Int { n }
+
+        init(n: Int, kind: String = "doc", title: String? = nil, url: String? = nil, sharer: String? = nil,
+             at: Double = 0, cited: Bool? = nil, hasImage: Bool? = nil, unreadableReason: String? = nil) {
+            self.n = n
+            self.kind = kind
+            self.title = title
+            self.url = url
+            self.sharer = sharer
+            self.at = at
+            self.cited = cited
+            self.hasImage = hasImage
+            self.unreadableReason = unreadableReason
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case n, kind, title, url, sharer, at, cited
+            case hasImage = "has_image"
+            case unreadableReason = "unreadable_reason"
+        }
+
+        init(from decoder: Decoder) throws {
+            guard let cleaned = Self.cleanOne(try JSONValue(from: decoder)) else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "invalid reference"))
+            }
+            self = cleaned
+        }
+
+        /// Validated `http` or `https` link, or nil when absent or unsafe.
+        var safeURL: URL? { RecordingArtifactLink.safeURL(url) }
+
+        /// Explicit title, else URL, else localized "Material N".
+        var displayTitle: String { RecordingArtifactPresentation.displayTitle(n: n, title: title, url: url) }
+
+        /// SF Symbol token from `Theme.Icon` for this reference's kind.
+        var iconSymbol: String { RecordingArtifactPresentation.iconSymbol(for: kind) }
+
+        private static func nonBlank(_ value: JSONValue?) -> String? {
+            guard case .string(let s)? = value else { return nil }
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+
+        private static func cleanOne(_ value: JSONValue) -> Reference? {
+            guard case .object(let o) = value,
+                  case .number(let rawN)? = o["n"], rawN.isFinite, rawN >= 1, rawN.rounded() == rawN,
+                  let n = Int(exactly: rawN) else { return nil }
+            let at: Double = if case .number(let seconds)? = o["at"], seconds.isFinite { max(0, seconds) } else { 0 }
+            let cited: Bool? = if case .bool(let b)? = o["cited"] { b } else { nil }
+            let hasImage: Bool? = if case .bool(let b)? = o["has_image"] { b } else { nil }
+            return Reference(
+                n: n,
+                kind: nonBlank(o["kind"]) ?? "doc",
+                title: nonBlank(o["title"]),
+                url: nonBlank(o["url"]),
+                sharer: nonBlank(o["sharer"]),
+                at: at,
+                cited: cited,
+                hasImage: hasImage,
+                unreadableReason: nonBlank(o["unreadable_reason"])
+            )
+        }
+
+        /// Defensive cleaning of `minutes.references`: non-arrays or malformed entries are skipped, sorted by `n`.
+        static func clean(_ value: JSONValue?) -> [Reference] {
+            guard case .array(let entries)? = value else { return [] }
+            return entries.compactMap(cleanOne).sorted { $0.n < $1.n }
+        }
+    }
+}
+
 /// The Summary of a recording's minutes on iPhone (#5026, docs/apple/recording.md「Minutes」): which view the page shows,
 /// which cards the Summary has and in what order, its header's lines, and the transcript lines each item opens to. Worked
 /// out once per change of the minutes or the transcript, so the page's `body` only arranges them
@@ -550,6 +666,8 @@ nonisolated enum RecordingMinutesCards {
         var context: [Line]
         /// The meeting photo it cites (#3862 phase 3): its number at the hub; the card shows its thumbnail, or Photo removed.
         var photo: Int? = nil
+        /// The shared meeting artifact it cites (`GET /api/v1/recordings/{id}/artifacts`): its number at the hub (`n`).
+        var artifact: Int? = nil
         /// An action item's name in this version of the minutes, when the hub gives one: what Add to To-Dos sends (#4062).
         var action: String? = nil
         /// An action item already a to-do (Added).
@@ -584,6 +702,10 @@ nonisolated enum RecordingMinutesCards {
         /// Real disagreements (#16728), precomputed for both the summary-card layout and the legacy cards; empty when
         /// there are none, and then both layouts look identical to before.
         var debates: [Debate] = []
+        /// Referenced shared meeting materials listed at the end of the minutes, sorted by artifact number (`n`).
+        var references: [RecordingMinutes.Reference] = []
+        /// Precomputed lookup of `references` by artifact number `n` so `body` never scans the array (P4).
+        var referencesByNumber: [Int: RecordingMinutes.Reference] = [:]
 
         /// The action items shown that can still become to-dos: what Add All sends.
         var addable: [String] {
@@ -705,7 +827,7 @@ nonisolated enum RecordingMinutesCards {
             let byline = line.decision ? String(localized: "Decision [Minutes Overview]") : line.who
             return Item(id: id, text: line.text, at: line.at, byline: byline,
                         context: lines ? context(at: line.at, in: sentences, before: before, after: after) : [], photo: line.photo,
-                        words: RecordingMinutes.bolded(line.text, strong: line.strong), decision: line.decision)
+                        artifact: line.artifact, words: RecordingMinutes.bolded(line.text, strong: line.strong), decision: line.decision)
         }
         let groups = overview.groups.enumerated().map { g, group in
             let hue = g % tints
@@ -769,16 +891,20 @@ nonisolated enum RecordingMinutesCards {
                 .map { index, item in
                     Item(id: "\(kind.rawValue)-\(index)", text: item.text, at: item.at, byline: RecordingMinutes.byline(item),
                          context: context(at: item.at, in: sentences, before: before, after: after), photo: item.photo,
+                         artifact: item.artifact,
                          action: kind == .actions ? item.id.flatMap { $0.isEmpty ? nil : $0 } : nil, added: kind == .actions && item.added,
                          todo: kind == .actions && item.added ? item.todoID : nil)
                 }
             return items.isEmpty ? nil : Card(kind: kind, items: items)
         }
+        let references = minutes.references ?? []
+        let referencesByNumber = Dictionary(references.map { ($0.n, $0) }, uniquingKeysWith: { first, _ in first })
         return Summary(title: minutes.title?.isEmpty == false ? minutes.title : nil, facts: facts.isEmpty ? nil : facts,
                        attendees: minutes.attendees.isEmpty ? nil : ListFormatter.localizedString(byJoining: minutes.attendees),
                        cards: cards, offered: minutes.version != nil,
                        overview: overview(minutes, sentences: sentences, shown: shown, before: before, after: after),
-                       debates: debates(minutes, sentences: sentences, before: before, after: after))
+                       debates: debates(minutes, sentences: sentences, before: before, after: after),
+                       references: references, referencesByNumber: referencesByNumber)
     }
 
     /// The line said at `seconds` with `before` lines before it and `after` after it, as far as the transcript goes.

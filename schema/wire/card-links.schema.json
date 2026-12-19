@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "card-links.schema.json",
+  "title": "Labeled card links",
+  "description": "Direct links shared by task deliverables, delegated questions and folded visual evidence.",
+  "x-out": {
+    "go": "server/internal/proto/card_links_gen.go",
+    "ts": "web/src/lib/card-links-wire.ts",
+    "swift": "apple/Packages/PersonaWire/Sources/PersonaWire/CardLinksWire.swift",
+    "kotlin": "android/core/contracts/src/main/kotlin/persona/core/contracts/generated/CardLinksWire.kt",
+    "arkts": "harmony/entry/src/main/ets/models/CardLinksWire.ets"
+  },
+  "x-guard": [
+    "rust"
+  ],
+  "$defs": {
+    "TodoCardLinkKind": {
+      "type": "string",
+      "enum": [
+        "preview",
+        "recording",
+        "report",
+        "dashboard",
+        "diff"
+      ],
+      "x-enum": "closed"
+    },
+    "TodoCardLink": {
+      "type": "object",
+      "required": [
+        "label",
+        "url"
+      ],
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/TodoCardLinkKind"
+        }
+      }
+    }
+  }
+}

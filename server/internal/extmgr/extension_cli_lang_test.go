@@ -149,13 +149,13 @@ func TestExtensionCommandErrorsInTheTerminalLanguage(t *testing.T) {
 func TestPrintPreviewInTheTerminalLanguage(t *testing.T) {
 	pv := &extension.Preview{
 		Manifest:        &extension.Manifest{ID: "example-notes", Name: "Notes", Version: "1.0.0", Publisher: "Example"},
-		Permissions:     []extension.PermissionLine{{Title: "Run a program on the hub machine", Detail: "bin/notes"}},
+		Permissions:     []extension.PermissionLine{{Title: "Run a program on the computer running the Persona server", Detail: "bin/notes"}},
 		Warnings:        []string{"unsigned package"},
 		MorePermissions: true,
 	}
 	var b strings.Builder
 	printPreview(i18n.En, &b, pv)
-	want := "Install example-notes 1.0.0 (Notes)\nPublisher: Example\nIt can:\n  · Run a program on the hub machine: bin/notes\n" +
+	want := "Install example-notes 1.0.0 (Notes)\nPublisher: Example\nIt can:\n  · Run a program on the computer running the Persona server: bin/notes\n" +
 		"The new version asks for more permissions than the current one.\nNote: unsigned package\n"
 	if b.String() != want {
 		t.Fatalf("got\n%s\nwant\n%s", b.String(), want)

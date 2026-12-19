@@ -1,8 +1,13 @@
 package proto
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Subscription rate-limit windows (#2432, docs/server/usage-windows.md): how much of an account's 5-hour and weekly allowance
@@ -14,7 +19,13 @@ import (
 // UsageReadingSource describes how a node obtained a usage reading, when known.
 type UsageReadingSource string
 
-const UsageReadingRollout UsageReadingSource = "rollout"
+const (
+	UsageReadingRollout   UsageReadingSource = "rollout"
+	UsageReadingLocalFile UsageReadingSource = "local_file"
+)
+
+// LocalFileUsageSourcePrefix precedes the digest of a registration's filename in its node-scoped SourceKey.
+const LocalFileUsageSourcePrefix = "local-file:"
 
 // UsageWindow is one rate-limit window of one account.
 type UsageWindow struct {
@@ -39,6 +50,10 @@ type UsageWindow struct {
 	// only, 0 to 100; nil when the source did not say. A client draws a marker on the window's bar at that percentage
 	// and ignores the field when it is absent or unknown to it.
 	ProtectPercent *float64 `json:"protect_percent,omitempty"`
+	// Exclusive: the source said that, for Model, this window replaces the account's own window of the same length
+	// instead of counting next to it. Only a window that names a Model carries it, and only when the source declared
+	// it: without the word, use counts against both windows (docs/assistant/model-profiles.md "Quota routing").
+	Exclusive bool `json:"exclusive,omitempty"`
 }
 
 // UsageBalance is a prepaid account's remaining amount as its provider reports it (#11825), for a provider that has
@@ -56,6 +71,8 @@ type UsageAccount struct {
 	Provider string `json:"provider"`       // codex | claude
 	Name     string `json:"name"`           // "Codex Pro", "Claude"
 	Plan     string `json:"plan,omitempty"` // as the source calls it ("pro")
+	// AccountLabel is optional readable metadata, separate from the product title and opaque account key.
+	AccountLabel string `json:"account_label,omitempty"`
 	// Headline and Notice are set by a usage extension: a line of its own under the account's name (what the pool is
 	// doing) and a line of explanation when it has no numbers to draw. Plain text in the language the hub asked in.
 	Headline string `json:"headline,omitempty"`
@@ -66,7 +83,7 @@ type UsageAccount struct {
 	// account's SampledAt, Stale, StaleAt and Problem apply to it as they do to windows. A genuine zero is a Balance
 	// with amount "0.00"; a failed read is Problem with the previous Balance kept, or no Balance at all.
 	Balance *UsageBalance `json:"balance,omitempty"`
-	// ReadingSource is "rollout" when the node read a Codex rollout file. Omitted for other readings and by older nodes.
+	// ReadingSource distinguishes a rollout fallback and a user-registered local file. Older nodes may omit it.
 	ReadingSource UsageReadingSource `json:"reading_source,omitempty"`
 	// HasAccountDetails: a local collector reported this account's email or plan (Details). The ordinary answer says
 	// only that much; a paired device's GET /api/v1/usage/windows/details answers the values themselves.
@@ -89,6 +106,23 @@ type UsageAccount struct {
 	// Machines are the names of the computers whose agents' files reported it (#1907), set with Local; clients name
 	// those instead of a word like "this computer", which reads as the device in hand.
 	Machines []string `json:"machines,omitempty"`
+	// MachineLaunchers maps each reporting machine ID to the sorted local launcher names whose readings backed this
+	// merged account (e.g. {"m1": ["agy", "agy-alt"]}), so clients can match per-launcher quota without guessing when
+	// multiple local accounts exist on the same machine.
+	MachineLaunchers map[string][]string `json:"machine_launchers,omitempty"`
+	// Use says how an Antigravity account the computers sign in to themselves (agy's own sign-in or a managed profile,
+	// agy@<id>) is used right now, so a list of several accounts shows which one works and which waits (set by the
+	// hub; docs/server/usage-windows.md "Antigravity accounts in use"). Nil for every other account; a client that does
+	// not know the field ignores it.
+	Use *UsageAccountUse `json:"use,omitempty"`
+	// MachineIDs are the canonical IDs of the machines whose nodes reported this account. Hub-internal: never sent out.
+	// Unlike Machines (display names) and Origin (which keeps only one origin after merging), MachineIDs preserves every
+	// reporting machine so per-machine quota headroom can scope local subscriptions accurately.
+	MachineIDs []wireids.MachineID `json:"-"`
+	// LocalReadings are the machine's own source readings behind this merged row. The
+	// scheduler needs their original windows and freshness even when two sources
+	// were folded for display. A keyed reading uses <machine>/source/<node source key>.
+	LocalReadings []UsageAccount `json:"-"`
 	// Problem: "error" when the gateway could not read the account's numbers just now (it kept the stored ones). When
 	// the gateway's own last read failed and this is its last answer, why: "rejected" (it turned the key away, 401 /
 	// 403), "unreachable" (it could not be asked: no connection, a timeout) or "failed" (it answered, but not with
@@ -124,12 +158,35 @@ type UsageAccount struct {
 	Origin string `json:"-"`
 }
 
+// UsageAccountUseState is how an account is used now: UsageAccountActive (an agent works on it), UsageAccountCooling
+// (every quota it has is used up until CoolingUntil) or UsageAccountStandby (signed in and waiting). A client shows an
+// unknown state as nothing.
+type UsageAccountUseState string
+
+const (
+	UsageAccountActive  UsageAccountUseState = "active"
+	UsageAccountStandby UsageAccountUseState = "standby"
+	UsageAccountCooling UsageAccountUseState = "cooling"
+)
+
+// UsageAccountUse is UsageAccount.Use. ActiveOn names the computers (by display name, sorted) whose agents work on the
+// account now; CoolingUntil is the earliest time one of its used-up quotas comes back, set while every quota it has is
+// used up, whatever the state.
+type UsageAccountUse struct {
+	State        UsageAccountUseState `json:"state"`
+	ActiveOn     []string             `json:"active_on,omitempty"`
+	CoolingUntil *time.Time           `json:"cooling_until,omitempty"`
+}
+
 // UsageNodeAccount carries internal grouping keys on the node RPC only. Embedding preserves the flat account shape
 // older managers and nodes use. The public usage endpoint returns UsageAccount without these keys.
 type UsageNodeAccount struct {
 	UsageAccount
 	AccountKey string `json:"account_key,omitempty"` // digest of the Codex ID from this usage snapshot
 	SourceKey  string `json:"source_key,omitempty"`  // digest of the Codex home, scoped to the reporting machine
+	// Launchers lists the local launcher names on this node whose readings map to this account (e.g. ["agy", "agy-alt"]).
+	// Carried on node usage.windows RPC only; the hub aggregates it into UsageAccount.MachineLaunchers.
+	Launchers []string `json:"launchers,omitempty"`
 	// Details is the persona_account object an opt-in local collector wrote next to the windows it dropped
 	// (docs/server/usage-windows.md "Account details"): the email and plan of the account those windows belong to.
 	Details *UsageAccountDetails `json:"persona_account,omitempty"`
@@ -160,4 +217,74 @@ func WindowLabel(minutes int) string {
 		return fmt.Sprintf("%dh", minutes/60)
 	}
 	return fmt.Sprintf("%dm", minutes)
+}
+
+// RuntimeQuotaScope identifies one runtime's launcher on its node.
+func RuntimeQuotaScope(runtime, launcher string) string {
+	return fmt.Sprintf("runtime:%x", sha256.Sum256([]byte(runtime+"\x00"+launcher)))
+}
+
+// RuntimeAccountQuotaScope qualifies a runtime launcher scope with an active account stamp while
+// keeping the base RuntimeQuotaScope prefix recognizable for local usage-window attribution.
+func RuntimeAccountQuotaScope(runtime, launcher, stamp string) string {
+	base := RuntimeQuotaScope(runtime, launcher)
+	if stamp == "" {
+		return base
+	}
+	sum := sha256.Sum256([]byte(stamp))
+	return fmt.Sprintf("%s:%x", base, sum[:8])
+}
+
+// MatchesRuntimeQuotaScope reports whether scope is either the bare or account-qualified
+// RuntimeQuotaScope for (runtime, launcher).
+func MatchesRuntimeQuotaScope(scope, runtime, launcher string) bool {
+	base := RuntimeQuotaScope(runtime, launcher)
+	if scope == base {
+		return true
+	}
+	suffix, ok := strings.CutPrefix(scope, base+":")
+	return ok && suffix != ""
+}
+
+// AgyLauncherUsageSource identifies the usage command run through a local wrapper.
+func AgyLauncherUsageSource(launcher string) string {
+	digest := sha256.Sum256([]byte(launcher))
+	return fmt.Sprintf("agy-launcher:%x", digest[:8])
+}
+
+// The companion sends model groups in one account. An external source can send the same groups as separate
+// accounts whose plan windows have no Model field.
+func (a UsageAccount) AntigravityQuotaScope(w UsageWindow) string {
+	if w.Model != "" {
+		return AntigravityModelScope(w.Model)
+	}
+	_, suffix, _ := strings.Cut(a.Name, "·")
+	// The merged list numbers same-name accounts before the display response is assembled.
+	suffix = strings.TrimSpace(suffix)
+	if i := strings.LastIndexByte(suffix, ' '); i >= 0 {
+		if n, err := strconv.Atoi(suffix[i+1:]); err == nil && n > 1 {
+			suffix = suffix[:i]
+		}
+	}
+	for _, name := range []string{w.Group, suffix} {
+		if scope := AntigravityModelScope(name); scope == "gemini" || scope == "claude/gpt" {
+			return scope
+		}
+	}
+	return ""
+}
+
+// AntigravityModelScope normalizes the names used for the same model allowance.
+func AntigravityModelScope(name string) string {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if left, right, ok := strings.Cut(name, "/"); ok && strings.TrimSpace(left) == "claude" && strings.TrimSpace(right) == "gpt" {
+		return "claude/gpt"
+	}
+	switch name {
+	case "gemini models":
+		return "gemini"
+	case "claude and gpt models", "claude gpt", "claude_gpt", "third party", "third-party", "partner", "partner models":
+		return "claude/gpt"
+	}
+	return name
 }

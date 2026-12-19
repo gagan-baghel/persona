@@ -1,0 +1,65 @@
+# The shared resources' mappings (internal/assistant/sharedresources, #7891, #13110): the lease queue of a shared
+# resource (a CI runner pool) on the manager's resource_leases table, one advisory lock per resource and fencing tokens
+# in grant order; the mirror of the external runner's own queue, which the resource's machine answers over the node
+# calls resource.queue and resource.result; the routes POST /api/v1/resources/{action}, GET and PUT
+# /api/v1/resources; the six resource_* tools; and the 15-second refresh that tells the apps ("resources"). Replay it
+# from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set resource_queue.go -field zzsharedresources \
+#     -to internal/assistant/sharedresources \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/sharedresources.map rewrite
+# It runs without -tests: the root's resource_queue_test.go is ported by hand (below), so no test-only name is
+# exported by the tool.
+# The rewrite moves the file (git mv; the root then gets a new resource_queue.go, below), turns s.store(), s.event
+# and s.handle into the Host's platform.Base and platform.Routes, s.canonical into Host.Canonical and the Service's
+# devs into Host.Nodes, reads the role with requestrole.Full, and exports what the rest of the package calls. Then the
+# hand edits, which the move's commit and the review fixes after it list:
+# - service.go, service_run.go, tools.go, fleet_tools.go and orchestration_policy.go (open PRs and #19908's lane) come
+#   back from the commit before the move (git checkout), and so does service.go's Service struct: the component
+#   holds no state (the leases are rows, the definitions and the mirrors settings), so the Service gains no field and
+#   the root makes it on each use (s.sharedResources()).
+# - The generated zzsharedresources_wire.go becomes the root's resource_queue.go, so the root gains no file name: the
+#   accessor, the adapter sharedresourcesHost over platform.Base and platform.Routes with the Service in a field, and
+#   the root's old names as one-line forwarders for the files that keep calling them: resourceToolNames
+#   (fleet_tools.go), resourceTool (tools.go, fleet_tools.go), resourceRoutes (service.go), resourceLoop
+#   (service_run.go), and resourceDefinitions and resourceMirror (orchestration_policy.go).
+# - The component's ToolNames becomes a function that returns a copy of the list, which keeps its old name
+#   resourceToolNames, so no importer can change the agents' resource tools.
+# - resourceDefinitionsKey and resourceMirrorKey, which the component keeps unexported, are named only by
+#   orchestration_policy_test.go (#19908's lane): sharedresources/hooks.go exposes them to it as the test hooks
+#   DefinitionsSettingKey and MirrorSettingKey, and the root's untagged testkit_fleet_test.go forwards the old names
+#   to them, since production code may not name a hook.
+# - Host.Nodes is narrowed from the Service's Devices to Nodes, the one CallNode the queue makes. The adapter returns
+#   the Service's devs as it is at each call: nil (a nil Devices converts to a nil Nodes) when the assistant has no
+#   fleet, as each `s.devs != nil` before it read.
+# - sharedresources/host.go (the package doc, the layer, the Host, Nodes, Component and New); hooks.go (above); the
+#   docs of the exported names in resource_queue.go; shared.go copies service.go's randomHex.
+# - sharedresources/resource_queue_test.go (git mv of the root's): the seven tests on a Host over platformtest's fake
+#   base and a migrated manager database of each test's own (a copy of a template migrated once, as the root's kit
+#   makes them), with the package's own TestMain (dbtest.Main) and its own fake of the node calls in place of the
+#   root's fakeDevices; the shard constraint goes. The test names and their literals are unchanged. Two tests are new:
+#   TestResourceRefreshTellsTheApps (the "resources" event through Host.Event) and TestResourceRoutes (the routes
+#   through Host.Handle, the full role, and an empty list encoded as []). No scripts/ci/server.sh -run regex selects
+#   any of them.
+#
+# What stays in the root, and why: resource_queue.go, the side described above; the root keeps the file's name while
+# the root's src_files is over its limit. Debt: the forwarders, until their callers name s.sharedResources() and the
+# package themselves.
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# The Service members the component reaches through its Host.
+host canonical Canonical
+host devs Nodes
+
+# Root objects: a shared package, and the component's own copy of service.go's randomHex (shared.go).
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident randomHex randomHex
+
+# The exported names of what the rest of the package uses.
+export resourceToolNames ToolNames
+export resourceDefinitions Definitions
+export resourceMirror Mirror
+export resourceRoutes Routes
+export resourceTool Tool
+export resourceLoop Loop

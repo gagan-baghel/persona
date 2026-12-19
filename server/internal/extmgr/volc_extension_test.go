@@ -3,31 +3,172 @@ package extmgr
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/server/extensions/volc/volctest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
+	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/modules/volc/volctest"
+	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 )
 
-// needsVolcModule is the extension its module provides, or skips the test in a build without the module
-// (persona_without_volc, persona_core_only); TestNoVolcWithoutItsModule covers that build.
-func needsVolcModule(t *testing.T) builtinext.Volc {
-	t.Helper()
-	volc, ok := builtinext.VolcSpeech(moduleswitch.Set{})
-	if !ok {
-		t.Skip("the volc module is not in this build")
+const volcHost = "openspeech.bytedance.com"
+
+func TestVolcLegacyConsentAndLifecyclePostgres(t *testing.T) {
+	needsVolcModule(t)
+	if support := sandbox.Probe(); !support.Available() {
+		t.Skip(support.Why)
 	}
-	return volc
+	for _, keep := range []bool{true, false} {
+		t.Run(fmt.Sprintf("keep=%t", keep), func(t *testing.T) {
+			ctx := t.Context()
+			store := isolatedExtensionStore(t)
+			manager := newTestManagerWithModules(t, moduleswitch.Off(modapi.OptInModules()...))
+			manager.store, manager.opts.Store = store, store
+			const id = volcSpeechID
+			const key = "saved-speech-fixture"
+			legacy := extension.NewRegistry(t.TempDir(), store, hubSealer{manager}, 0)
+			manifest := volcLike("1.2.3", &extension.Runtime{Command: extension.Command{Path: "personad"}, Args: []string{id}, HTTP: true})
+			if err := legacy.AddBuiltin(manifest, "", false); err != nil {
+				t.Fatal(err)
+			}
+			if err := legacy.SetEnabled(ctx, id, true, "owner"); err != nil {
+				t.Fatal(err)
+			}
+			if err := legacy.SetConfig(ctx, id, []byte(`{"read_answers":false}`), "owner"); err != nil {
+				t.Fatal(err)
+			}
+			if err := legacy.SetSecret(ctx, id, "key", key, "owner"); err != nil {
+				t.Fatal(err)
+			}
+			installed := legacy.SnapshotExact(id).Record.InstalledAt.UnixMicro()
+			startTestExtensions(t, manager)
+			manager.extensions.sandboxes.noDefault = false
+			registry := manager.extensions.reg
+			pending := registry.SnapshotExact(id)
+			if pending.PendingBuiltin == nil || pending.SpeechAllowed() || trustedVolcSpeech(pending) {
+				t.Fatal("legacy network consent must not authorize speech.provide")
+			}
+			if _, err := registry.Secrets(ctx, id); !errors.Is(err, extension.ErrPendingPermissions) {
+				t.Fatalf("pending upgrade secrets error = %v, want ErrPendingPermissions", err)
+			}
+			if v := viewOf(manager, id); v.Status != extensionNeedsSetup || strings.Contains(v.Error, i18n.T(i18n.Default, "extension-status.settings_moved")) || !strings.Contains(v.Error, i18n.T(i18n.Default, "extension-status.pending_permissions")) {
+				t.Fatalf("pending upgrade status = %q err = %q, want pending permissions guidance", v.Status, v.Error)
+			}
+			if code, body := call(t, manager.routes(), "PUT", "/api/v1/extensions/"+id+"/-/secrets/key", manager.cfg.Token, `{"value":"new-key"}`); code != http.StatusConflict || body["code"] != "pending_permissions" {
+				t.Fatalf("PUT secret while pending = %d %v, want 409 pending_permissions", code, body)
+			}
+			if err := registry.ApproveBuiltinUpgrade(ctx, id, extension.Digest(pending.PendingBuiltin), "owner"); err != nil {
+				t.Fatal(err)
+			}
+			checkActive := func() {
+				t.Helper()
+				provider := registry.SnapshotExact(id)
+				if !provider.SpeechAllowed() || !trustedVolcSpeech(provider) || provider.Record.InstalledAt.UnixMicro() != installed || !sameValue(registry.SavedConfig(provider), []byte(`{"read_answers":false}`)) {
+					t.Fatal("the provider lost its installation, grant or preferences")
+				}
+				waitLong(t, "speech with the original sealed key", func() bool {
+					info, err := manager.TranscriptionInfo(ctx, "volc/volc")
+					return err == nil && info.Setup == "" && info.Protocol == 1
+				})
+				if _, ok := builtinext.VoiceExtension(moduleswitch.Set{}); ok && !strings.Contains(string(manager.extensions.voiceVolcSpec(ctx, true)), key) {
+					t.Fatal("Voice cannot reuse the approved provider")
+				}
+				for _, other := range registry.List() {
+					if other.Record.ID == id || !other.Record.Enabled {
+						continue
+					}
+					secrets, err := registry.Secrets(ctx, other.Record.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, value := range secrets {
+						if value == key {
+							t.Fatal("an unrelated extension received the speech credential")
+						}
+					}
+				}
+			}
+			checkActive()
+			if err := registry.SetEnabled(ctx, id, false, "owner"); err != nil {
+				t.Fatal(err)
+			}
+			phone := deviceToken("dev_phone", roleFull)
+			handoffVolc(t, manager, phone, officialVolcPackage(t, manager, phone), id)
+			restart := func() {
+				registry = restartExtensions(manager)
+				manager.extensions.sandboxes.noDefault = false
+				manager.startExtensions(ctx)
+			}
+			restart()
+			disabled := registry.SnapshotExact(id)
+			sealed, err := store.ExtensionSecrets(ctx, id)
+			if err != nil || sealed["key"] == "" || strings.Contains(sealed["key"], key) || !disabled.Record.VerifiedBuiltinPredecessor() || disabled.Record.Enabled || manager.extensions.voiceVolcSpec(ctx, true) != nil {
+				t.Fatal("disabled official package did not retain an isolated credential")
+			}
+			if err := registry.SetEnabled(ctx, id, true, "owner"); err != nil {
+				t.Fatal(err)
+			}
+			checkActive()
+			marker := filepath.Join(registry.DataDir(id), "fixture")
+			mustWrite(t, marker, "saved")
+			if err := registry.Uninstall(ctx, id, keep, "owner"); err != nil {
+				t.Fatal(err)
+			}
+			restart()
+			shell := registry.SnapshotExact(id)
+			if shell == nil || shell.Record.Source != extension.SourceBuiltin || shell.Record.Enabled || !sameValue(registry.SavedConfig(shell), []byte(`{}`)) || manager.extensions.voiceVolcSpec(ctx, true) != nil {
+				t.Fatal("uninstall resurrected the old installation")
+			}
+			if secrets, err := store.ExtensionSecrets(ctx, id); err != nil || len(secrets) != 0 {
+				t.Fatal("uninstall retained a credential")
+			}
+			if _, err := manager.TranscriptionInfo(ctx, "volc/volc"); err == nil {
+				t.Fatal("transcription survived uninstall")
+			}
+			if _, err := os.Stat(marker); keep && err != nil || !keep && !os.IsNotExist(err) {
+				t.Fatalf("data retention after restart: %v", err)
+			}
+		})
+	}
+}
+
+func needsVolcModule(t *testing.T) builtinext.StandardExtension {
+	t.Helper()
+	for _, program := range builtinext.StandardExtensions(moduleswitch.Set{}) {
+		if program.Module == volcSpeechID {
+			return program
+		}
+	}
+	t.Skip("the volc module is not in this build")
+	return builtinext.StandardExtension{}
+}
+
+func init() {
+	if len(os.Args) < 2 || os.Args[1] != volcSpeechID {
+		return
+	}
+	socket := filepath.Join(filepath.Dir(ext.Env().Socket), "standin.sock")
+	http.DefaultTransport = &http.Transport{DialTLSContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address != volcHost+":443" {
+			return nil, fmt.Errorf("unexpected speech host: %s", address)
+		}
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	}}
 }
 
 // Without its module, or with it switched off in the `modules` setting the manager started with, the extension is not
@@ -35,15 +176,15 @@ func needsVolcModule(t *testing.T) builtinext.Volc {
 // switch of it.
 func TestNoVolcWithoutItsModule(t *testing.T) {
 	h := newTestManager(t)
-	if _, ok := builtinext.VolcSpeech(moduleswitch.Set{}); ok { // built in: switched off at run time
-		h.opts.Modules = moduleswitch.Off("volc")
+	if _, ok := builtinext.LookupProgram(volcSpeechID); ok { // built in: switched off at run time
+		h.SyncModules(moduleswitch.Off("volc"))
 	}
 	h.store = newExtensionStore()
 	startTestExtensions(t, h)
 	if p := h.extensions.reg.Get("volc"); p != nil {
 		t.Fatalf("%+v", p.Record)
 	}
-	if volcRef(h.modules()) != "" || isVolc(h.modules(), nil) || h.IsTranscriptionContribution("volc/volc") {
+	if h.IsTranscriptionContribution("volc/volc") || h.volcMeetingsOffer(t.Context(), assistantwire.MeetingTranscriptionChoice{}, i18n.En) != nil {
 		t.Fatal("the extension is named without its module")
 	}
 }
@@ -51,46 +192,56 @@ func TestNoVolcWithoutItsModule(t *testing.T) {
 // The manifest is one an installed extension could have: it validates, its form is in the subset, the key is a
 // secret shown by its last four characters, it says the one host it reaches, and its text is in every language.
 func TestVolcManifest(t *testing.T) {
-	volc := needsVolcModule(t)
-	h := newTestManager(t)
-	h.version = "1.2.3"
-	raw, _ := json.Marshal(volcManifest(h, volc))
-	m, err := extension.Parse(raw)
+	program := needsVolcModule(t)
+	m, err := extension.Parse(program.Manifest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !m.SettingsCheck || !slices.Equal(m.Activation(), []string{extension.OnStartup}) || !slices.Equal(m.Permissions.Network, []string{volcHost}) ||
-		m.Permissions.FullHub() || m.Runtime.RPC != "" || !m.Runtime.HTTP {
+		!slices.Equal(m.Permissions.Hub, []string{extension.ScopeSpeechProvide}) || m.Permissions.FullHub() || !m.Runtime.SpeaksRPC() || !m.Runtime.HTTP {
 		t.Fatalf("%+v", m)
 	}
-	if !slices.Equal(m.Items(transcriptionPoint), []string{"volc"}) || !slices.Equal(m.Items(speechPoint), []string{"volc"}) ||
-		!slices.Equal(m.Items("ui"), []string{volc.StatusPage}) {
+	if !slices.Equal(m.Items(transcriptionPoint), []string{"volc"}) || !slices.Equal(m.Items("speech"), []string{"volc"}) ||
+		!slices.Equal(m.Items("ui"), []string{"status"}) {
 		t.Fatalf("contributes %v", m.Contributions())
 	}
-	if len(m.Secrets) != 1 || m.Secrets[0].Name != volc.SecretKey || m.Secrets[0].Required || m.Secrets[0].Hint != "last4" {
+	if len(m.Secrets) != 1 || m.Secrets[0].Name != "key" || m.Secrets[0].Required || m.Secrets[0].Hint != "last4" {
 		t.Fatalf("secrets %+v", m.Secrets)
 	}
 	schema, err := extension.ParseSchema(m.Configuration)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, ok := range []string{`{}`, `{"meetings":true,"read_answers":false,"voice":"zh_male_m191_uranus_bigtts"}`,
+	for _, ok := range []string{`{}`, `{"read_answers":false,"voice":"zh_male_m191_uranus_bigtts"}`,
 		`{"advanced":{"asr_model":"volc.bigasr.sauc.concurrent","voice_id":"S_abc.12-x","app_id":"1234567"}}`} {
 		if err := schema.Check(json.RawMessage(ok)); err != nil {
 			t.Errorf("%s: %v", ok, err)
 		}
 	}
 	for _, bad := range []string{`{"voice":"alloy"}`, `{"advanced":{"asr_model":"volc.other"}}`, `{"advanced":{"voice_id":"has space"}}`,
-		`{"meetings":"yes"}`, `{"key":"in the config"}`} {
+		`{"meetings":true}`, `{"key":"in the config"}`} {
 		if err := schema.Check(json.RawMessage(bad)); err == nil {
 			t.Errorf("%s: taken", bad)
 		}
 	}
-	ts := volcTranslations(volc)
-	for _, l := range []i18n.Lang{i18n.ZhHans, i18n.Ja} {
+	registry := extension.NewRegistry(t.TempDir(), nil, nil, 0)
+	if err := newTestManager(t).addStandardBuiltin(registry, program); err != nil {
+		t.Fatal(err)
+	}
+	provider := registry.GetExact(volcSpeechID)
+	if !trustedVolcSpeech(provider) || provider.SpeechProvider().Credential != "key" || provider.SpeechProvider().MeetingTranscription != "volc" {
+		t.Fatal("missing standard speech declaration")
+	}
+	unrelated := registry.SnapshotExact(volcSpeechID)
+	unrelated.Record.Source = extension.SourceInstalled
+	if trustedVolcSpeech(unrelated) {
+		t.Fatal("an unrelated package with the same declaration inherited speech setup")
+	}
+	ts := provider.L10n
+	for _, l := range i18n.Langs {
 		f := ts[l].Configuration
-		if ts[l].Name == "" || f["meetings"].Confirm == "" || f["advanced"].Properties["asr_model"].Choices["volc.seedasr.sauc.duration"] == "" ||
-			f["voice"].Choices[volc.Voices[0]] == "" || ts.UITitle(l, volc.StatusPage, "") == "" {
+		if ts[l].Name == "" || f["meetings"] != nil || f["advanced"].Properties["asr_model"].Choices["volc.seedasr.sauc.duration"] == "" ||
+			f["voice"].Choices["zh_female_vv_uranus_bigtts"] == "" || ts.UITitle(l, "status", "") == "" {
 			t.Errorf("%s: %+v", l, ts[l])
 		}
 	}
@@ -104,8 +255,10 @@ func TestVolcManifest(t *testing.T) {
 func volcHub(t *testing.T) (*Manager, *volctest.Service, *assistantwire.MeetingTranscriptionChoice) {
 	t.Helper()
 	needsVolcModule(t)
-	svc := volctest.New(t)
-	t.Setenv(volctest.EnvService, svc.URL)
+	svc, handler := volctest.NewHandler(t)
+	if support := sandbox.Probe(); !support.Available() {
+		t.Skip(support.Why)
+	}
 	h := newTestManager(t)
 	h.store = newExtensionStore()
 	a := withAssistant(h)
@@ -122,6 +275,18 @@ func volcHub(t *testing.T) (*Manager, *volctest.Service, *assistantwire.MeetingT
 		return *choice, nil
 	})
 	startTestExtensions(t, h)
+	h.extensions.sandboxes.noDefault = false
+	run := filepath.Join(h.extensions.root, "run", volcSpeechID)
+	if err := os.MkdirAll(run, 0700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", filepath.Join(run, "standin.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: handler}
+	t.Cleanup(func() { server.Close() })
+	go server.Serve(listener)
 	return h, svc, choice
 }
 
@@ -130,33 +295,32 @@ func volcHub(t *testing.T) (*Manager, *volctest.Service, *assistantwire.MeetingT
 // the program; its transcription and speech answer through the hub.
 func TestVolcSetup(t *testing.T) {
 	h, svc, _ := volcHub(t)
-	volc := needsVolcModule(t)
 	mux := h.routes()
 	tok := h.cfg.Token
 	base := "/api/v1/extensions/volc/-/"
-	p := h.extensions.reg.Get(volc.ExtensionID)
+	p := h.extensions.reg.Get(volcSpeechID)
 	if p == nil || p.Record.Source != extension.SourceBuiltin || p.Record.Enabled {
 		t.Fatalf("%+v", p)
 	}
-	if v := viewOf(h, volc.ExtensionID); v.Status != extensionDisabled {
+	if v := viewOf(h, volcSpeechID); v.Status != extensionDisabled {
 		t.Fatalf("%+v", v)
 	}
 	if code, out := call(t, mux, "PUT", base+"enabled", tok, `{"enabled": true}`); code != 200 {
 		t.Fatalf("%d %v", code, out)
 	}
-	v := waitVoiceStatus(t, h, volc.ExtensionID, extensionNeedsSetup)
-	if !slices.Contains(v.NeedsSetup, i18n.T(i18n.Default, "hub-volc_extension.setup_key")) {
+	v := waitVoiceStatus(t, h, volcSpeechID, extensionNeedsSetup)
+	if !slices.Contains(v.NeedsSetup, p.L10n.Secret(h.userLang(), p.Full.Secrets[0]).Title) {
 		t.Fatalf("%+v", v)
 	}
 	waitLong(t, "the program to run", func() bool {
-		hp := h.extensions.get(volc.ExtensionID)
+		hp := h.extensions.get(volcSpeechID)
 		return hp != nil && hp.proc != nil && hp.healthy(context.Background())
 	})
-	if !h.IsTranscriptionContribution(volcRef(moduleswitch.Set{})) {
+	if !h.IsTranscriptionContribution("volc/volc") {
 		t.Fatal("volc/volc is not a transcription contribution")
 	}
 	waitLong(t, "the transcription's info without a key", func() bool {
-		info, err := h.TranscriptionInfo(context.Background(), volcRef(moduleswitch.Set{}))
+		info, err := h.TranscriptionInfo(context.Background(), "volc/volc")
 		return err == nil && info.Setup == "key"
 	})
 
@@ -167,28 +331,28 @@ func TestVolcSetup(t *testing.T) {
 	})
 	code, out := call(t, mux, "PUT", base+"secrets/key", tok, `{"value": "wrong-key-0123456789"}`)
 	msg, _ := out["error"].(string)
-	if code != 400 || out["code"] != "check_failed" || !strings.Contains(msg, i18n.T(i18n.Default, "volc-check.why_forbidden")) || strings.Contains(msg, "wrong-key") {
+	if code != 400 || out["code"] != "check_failed" || !strings.Contains(msg, i18n.T(h.userLang(), "hub-extension_settings.check_failed_plain")) || strings.Contains(msg, "wrong-key") {
 		t.Fatalf("%d %v", code, out)
 	}
-	if h.extensions.reg.SecretsSet(context.Background(), h.extensions.reg.Get(volc.ExtensionID))[volc.SecretKey] {
+	if h.extensions.reg.SecretsSet(context.Background(), h.extensions.reg.Get(volcSpeechID))["key"] {
 		t.Fatal("a refused key was saved")
 	}
 
 	svc.Set(func(s *volctest.Script) { s.RefuseASR, s.TTSStatus = 0, 0 })
 	code, out = call(t, mux, "PUT", base+"secrets/key", tok, `{"value": "test-key-0123456789"}`)
 	raw, _ := json.Marshal(out)
-	if code != 200 || !secretSet(out, volc.SecretKey) || strings.Contains(string(raw), "test-key-0123456789") || !strings.Contains(string(raw), `"hint":"6789"`) {
+	if code != 200 || !secretSet(out, "key") || strings.Contains(string(raw), "test-key-0123456789") || !strings.Contains(string(raw), `"hint":"6789"`) {
 		t.Fatalf("%d %s", code, raw)
 	}
 	if s := svc.Session(svc.Count() - 1); s == nil || s.Header.Get("X-Api-Key") != "test-key-0123456789" || len(svc.Syntheses()) == 0 {
 		t.Fatalf("the check did not reach the service: %+v", s)
 	}
-	v = waitVoiceStatus(t, h, volc.ExtensionID, host.StateRunning)
+	v = waitVoiceStatus(t, h, volcSpeechID, host.StateRunning)
 	if len(v.NeedsSetup) != 0 {
 		t.Fatalf("%+v", v)
 	}
 	waitLong(t, "the restarted program's transcription", func() bool {
-		info, err := h.TranscriptionInfo(context.Background(), volcRef(moduleswitch.Set{}))
+		info, err := h.TranscriptionInfo(context.Background(), "volc/volc")
 		return err == nil && info.Setup == "" && slices.Contains(info.Features, "interim")
 	})
 
@@ -217,8 +381,8 @@ func TestVolcSetup(t *testing.T) {
 		UI []UIPlace `json:"ui"`
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &places)
-	i := slices.IndexFunc(places.UI, func(u UIPlace) bool { return u.Extension == volc.ExtensionID })
-	if i < 0 || places.UI[i].Title != i18n.T(i18n.Ja, "hub-volc_extension.manifest_page") || places.UI[i].ExtensionName != i18n.T(i18n.Ja, "hub-volc_extension.manifest_name") {
+	i := slices.IndexFunc(places.UI, func(u UIPlace) bool { return u.Extension == volcSpeechID })
+	if i < 0 || places.UI[i].Title != p.L10n.UITitle(i18n.Ja, "status", "") || places.UI[i].ExtensionName != p.L10n.Name(i18n.Ja, "") {
 		t.Fatalf("%s", w.Body.Bytes())
 	}
 }
@@ -229,7 +393,6 @@ func TestVolcSetup(t *testing.T) {
 // set it.
 func TestVolcMeetingsSwitch(t *testing.T) {
 	h, _, choice := volcHub(t)
-	volc := needsVolcModule(t)
 	mux := h.routes()
 	tok := h.cfg.Token
 	base := "/api/v1/extensions/volc/-/"
@@ -237,7 +400,7 @@ func TestVolcMeetingsSwitch(t *testing.T) {
 		t.Fatalf("%d %v", code, out)
 	}
 	waitLong(t, "the program to run", func() bool {
-		hp := h.extensions.get(volc.ExtensionID)
+		hp := h.extensions.get(volcSpeechID)
 		return hp != nil && hp.proc != nil && hp.healthy(context.Background())
 	})
 	config := func(out map[string]any) map[string]any { c, _ := out["config"].(map[string]any); return c }
@@ -247,7 +410,7 @@ func TestVolcMeetingsSwitch(t *testing.T) {
 	if code != 200 || config(out)["meetings"] != true || choice.Extension != "volc/volc" || choice.Default != "hub" {
 		t.Fatalf("legacy save: %d %v, choice %+v", code, out, choice)
 	}
-	saved := string(h.extensions.reg.SavedConfig(h.extensions.reg.Get(volc.ExtensionID)))
+	saved := string(h.extensions.reg.SavedConfig(h.extensions.reg.Get(volcSpeechID)))
 	if strings.Contains(saved, "meetings") || !strings.Contains(saved, "zh_male_m191_uranus_bigtts") {
 		t.Fatalf("saved %s", saved)
 	}
@@ -258,10 +421,10 @@ func TestVolcMeetingsSwitch(t *testing.T) {
 		t.Fatalf("after another choice: %d %v", code, config(out))
 	}
 	// A save that changes only the switch (back on) restarts nothing.
-	hp := h.extensions.get(volc.ExtensionID)
+	hp := h.extensions.get(volcSpeechID)
 	proc := hp.proc
 	code, out = call(t, mux, "PUT", base+"config", tok, on)
-	if code != 200 || choice.Extension != "volc/volc" || h.extensions.get(volc.ExtensionID).proc != proc {
+	if code != 200 || choice.Extension != "volc/volc" || h.extensions.get(volcSpeechID).proc != proc {
 		t.Fatalf("switch only: %d %v, choice %+v", code, out, choice)
 	}
 	// Off: back to the built-in one and the phone.
@@ -281,25 +444,87 @@ func TestVolcMeetingsSwitch(t *testing.T) {
 	code, out = call(t, mux, "PUT", base+"config", tok, fmt.Sprintf(
 		`{"config":{"meetings":true,"voice":"zh_male_m191_uranus_bigtts"},"expected_revision":%q}`, revision))
 	if code != http.StatusOK || out["revision"] != revision || choice.Extension != "volc/volc" ||
-		h.extensions.get(volc.ExtensionID).proc != proc {
+		h.extensions.get(volcSpeechID).proc != proc {
 		t.Fatalf("versioned choice only: %d %v, choice %+v", code, out, choice)
 	}
 
 	// The assistant's settings tool: the switch is neither listed nor set.
-	text, err := h.extensionSettingsText(volc.ExtensionID)
+	text, err := h.extensionSettingsText(volcSpeechID)
 	if err != nil || strings.Contains(text, "- meetings") || !strings.Contains(text, "read_answers") {
 		t.Fatalf("%v\n%s", err, text)
 	}
-	if _, err := h.setExtensionSettings(volc.ExtensionID, "x", json.RawMessage(`{"meetings": true}`)); err == nil {
+	if _, err := h.setExtensionSettings(volcSpeechID, "x", json.RawMessage(`{"meetings": true}`)); err == nil {
 		t.Fatal("the assistant's tool set the meetings switch")
 	}
 	// The row in the store never holds the switch either (#16263, plan §14-1): a package's schema has no meetings key,
 	// so a row holding one could not be handed off or adopted.
 	stored := h.store.(*extensionStore)
 	stored.mu.Lock()
-	row := stored.rows[volc.ExtensionID]
+	row := stored.rows[volcSpeechID]
 	stored.mu.Unlock()
 	if row.Source != extension.SourceBuiltin || strings.Contains(string(row.Config), "meetings") || !strings.Contains(string(row.Config), "zh_male_m191_uranus_bigtts") {
 		t.Fatalf("stored row %s %s", row.Source, row.Config)
+	}
+}
+
+// With the built-in Volcengine Speech extension on and its key saved, the built-in voice extension gets that key's
+// upstream (PERSONA_VOICE_VOLC_CONFIG, #1229) and needs no setup of its own, so one key covers meetings and calls; the
+// old console's App ID gives none (its token is not a realtime key), nor does the extension switched off.
+func TestVoiceGetsTheVolcengineUpstream(t *testing.T) {
+	needsVoiceModule(t)
+	h, _, _ := volcHub(t)
+	mux, tok := h.routes(), h.cfg.Token
+	ctx := context.Background()
+	base := "/api/v1/extensions/volc/-/"
+	vp := h.extensions.reg.Get(voiceExtensionID)
+	if setup, _ := h.extensions.voiceState(ctx, vp); setup == "" {
+		t.Fatal("the voice extension needs nothing before any key")
+	}
+	if code, out := call(t, mux, "PUT", base+"enabled", tok, `{"enabled": true}`); code != 200 {
+		t.Fatalf("%d %v", code, out)
+	}
+	waitLong(t, "the program to run", func() bool {
+		hp := h.extensions.get(volcSpeechID)
+		return hp != nil && hp.proc != nil && hp.healthy(ctx)
+	})
+	if code, out := call(t, mux, "PUT", base+"secrets/key", tok, `{"value": "test-key-0123456789"}`); code != 200 {
+		t.Fatalf("key: %d %v", code, out)
+	}
+	if setup, warns := h.extensions.voiceState(ctx, vp); setup != "" || len(warns) != 0 {
+		t.Fatalf("with the Volcengine key: setup %q, warnings %v", setup, warns)
+	}
+	var up struct{ ID, URL, Dialect, Key string }
+	env := envOf(t, h, voiceExtensionID)
+	if err := json.Unmarshal([]byte(env["PERSONA_VOICE_VOLC_CONFIG"]), &up); err != nil || up.ID != "volc" || up.Dialect != "volc" ||
+		up.Key != "test-key-0123456789" || !strings.HasPrefix(up.URL, "wss://openspeech.bytedance.com/") {
+		t.Fatalf("PERSONA_VOICE_VOLC_CONFIG = %q (%v)", env["PERSONA_VOICE_VOLC_CONFIG"], err)
+	}
+	if strings.Contains(string(h.extensions.voiceVolcSpec(ctx, false)), "test-key") {
+		t.Fatal("the state shows the key")
+	}
+	// Only the built-in is given that upstream: its official package is not offered over it.
+	if !h.extensions.voiceStaysBuiltin(ctx, vp) {
+		t.Fatal("the voice extension would move to its package and lose the Volcengine upstream")
+	}
+
+	// The old console: no upstream for calls.
+	if code, out := putTestExtensionConfig(t, mux, base+"config", tok, `{"config": {"advanced": {"app_id": "1234567"}}}`); code != 200 {
+		t.Fatalf("app id: %d %v", code, out)
+	}
+	if raw := h.extensions.voiceVolcSpec(ctx, true); raw != nil {
+		t.Fatalf("with an App ID: %s", raw)
+	}
+	if code, out := putTestExtensionConfig(t, mux, base+"config", tok, `{"config": {"advanced": {"app_id": ""}}}`); code != 200 {
+		t.Fatalf("no app id: %d %v", code, out)
+	}
+	// Off: none.
+	if code, out := call(t, mux, "PUT", base+"enabled", tok, `{"enabled": false}`); code != 200 {
+		t.Fatalf("%d %v", code, out)
+	}
+	if raw := h.extensions.voiceVolcSpec(ctx, true); raw != nil {
+		t.Fatalf("switched off: %s", raw)
+	}
+	if h.extensions.voiceStaysBuiltin(ctx, vp) {
+		t.Fatal("kept built-in with nothing only it is given")
 	}
 }

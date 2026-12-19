@@ -8,7 +8,10 @@
   "source_supervision": "進捗チェック",
   "source_extension": "拡張機能",
   "source_scheduled_task": "定期タスクから送信",
-  "show_more": "もっと見る",
   "source_other": "送信元",
-  "open_task": "{line}、タスクを開く"
+  "side_request": "別件",
+  "side_explain": "Persona が別に伝えた依頼です。Agent の今のタスクには含まれません。Agent はこれに先に答えてから、元のタスクに戻ります。",
+  "side_sent_note": "Agent に送った原文",
+  "open_task": "{line}、タスクを開く",
+  "open_source_conversation": "元の会話を開く：{name}"
 }

@@ -22,6 +22,31 @@ func TestBackendWorkspaceCapabilityFieldsAreAdditive(t *testing.T) {
 	}
 }
 
+func TestWorkspaceOriginReadsLegacyAndVersionedReceipts(t *testing.T) {
+	var r Record
+	if err := json.Unmarshal([]byte(`{"repositories":[
+		{"repo_id":"remote","input":{}},
+		{"repo_id":"local","input":{"local":{"common_dir":"/example/repo/.git"}}},
+		{"repo_id":"shared","origin":"shared_store","input":{}},
+		{"repo_id":"future","origin":"future_origin","input":{}}
+	]}`), &r); err != nil {
+		t.Fatal(err)
+	}
+	want := []repositorywire.WorkspaceOrigin{
+		repositorywire.WorkspaceOriginLegacyPrivate, repositorywire.WorkspaceOriginManaged,
+		repositorywire.WorkspaceOriginSharedStore, repositorywire.WorkspaceOriginUnknown,
+	}
+	for i, instance := range r.Repositories {
+		if got := instance.WorkspaceOrigin(); got != want[i] {
+			t.Errorf("%s origin = %s, want %s", instance.RepoID, got, want[i])
+		}
+	}
+	r.InferLegacyOrigins()
+	if r.Repositories[0].Origin != want[0] || r.Repositories[1].Origin != want[1] || r.Repositories[3].Origin != "future_origin" {
+		t.Fatalf("filling legacy origins changed or lost provenance: %+v", r.Repositories)
+	}
+}
+
 func TestReadyLocalRepositoryMustMatchFrozenSource(t *testing.T) {
 	local := &repositorywire.LocalCheckout{CommonDir: "/example/repository/.git", Commit: strings.Repeat("a", 40)}
 	repo := repositorywire.PreparationRepository{RepoID: "local", Local: local}
@@ -111,5 +136,29 @@ func TestValidateReadyHandlesTruncatedAndReorderedSourceRepositories(t *testing.
 	extraSource.Plan.Source.Repositories.Repositories = []repositorywire.PreparationRepository{repoA, repoB, {RepoID: "repo-c"}}
 	if err := ValidateReady(extraSource); err == nil || err.Error() != "task_workspace_result_mismatch" {
 		t.Fatalf("extra source repository: got %v, want task_workspace_result_mismatch", err)
+	}
+}
+
+// current_branch is additive: an older Node omits it and an older Manager
+// ignores it, so a rolling upgrade keeps reading the same instance.
+func TestInstanceCurrentBranchIsAdditive(t *testing.T) {
+	var legacy Instance
+	if err := json.Unmarshal([]byte(`{"repo_id":"web","task_branch":"persona/todo_example","current_head":"abc","dirty":false}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.CurrentBranch != "" || legacy.CurrentHead != "abc" {
+		t.Fatalf("legacy instance: %+v", legacy)
+	}
+	if encoded, err := json.Marshal(legacy); err != nil || strings.Contains(string(encoded), "current_branch") {
+		t.Fatalf("empty current_branch was encoded: %s, %v", encoded, err)
+	}
+	feature := Instance{RepoID: "web", TaskBranch: "persona/todo_example", CurrentBranch: "feat/example"}
+	encoded, err := json.Marshal(feature)
+	if err != nil || !strings.Contains(string(encoded), `"current_branch":"feat/example"`) {
+		t.Fatalf("feature branch encoding: %s, %v", encoded, err)
+	}
+	var decoded Instance
+	if err := json.Unmarshal(encoded, &decoded); err != nil || decoded.CurrentBranch != "feat/example" {
+		t.Fatalf("feature branch round trip: %+v, %v", decoded, err)
 	}
 }

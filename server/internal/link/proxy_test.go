@@ -17,7 +17,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -28,6 +27,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // proxyEnv is every variable proxied reads; TestMain clears them for the package, tests set what they need.
@@ -51,7 +51,7 @@ type connectProxy struct {
 	conns    []net.Conn
 }
 
-func newConnectProxy(t *testing.T, upstream string, cert *tls.Certificate) *connectProxy {
+func newConnectProxy(t testing.TB, upstream string, cert *tls.Certificate) *connectProxy {
 	t.Helper()
 	p := &connectProxy{}
 	p.upstream.Store(upstream)
@@ -132,9 +132,7 @@ func (p *connectProxy) asked() []string {
 func selfSigned(t *testing.T, hosts ...string) (tls.Certificate, *x509.CertPool) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: hosts[0]},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
@@ -147,13 +145,9 @@ func selfSigned(t *testing.T, hosts ...string) (tls.Certificate, *x509.CertPool)
 		}
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	pool := x509.NewCertPool()
 	pool.AddCert(cert)
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: cert}, pool
@@ -162,17 +156,14 @@ func selfSigned(t *testing.T, hosts ...string) (tls.Certificate, *x509.CertPool)
 // unroutable is a hub address the tests never reach directly: only a proxy, which sends every tunnel to its hub.
 const unroutable = "https://192.0.2.1:443"
 
+const proxyableTestHost = "hub.localhost"
+
 // proxyableLocalhost is a host name for this computer that a proxy is used for: Go's NO_PROXY rules never send
 // "localhost" or a loopback address through one, so the tests that also dial directly use a name under .localhost
-// (RFC 6761), which the system resolves to loopback.
+// (RFC 6761). TestMain maps it to 127.0.0.1 via UseDialerForTesting so tests never depend on external DNS.
 func proxyableLocalhost(t *testing.T) string {
 	t.Helper()
-	const host = "hub.localhost"
-	addrs, err := net.DefaultResolver.LookupHost(context.Background(), host)
-	if err != nil || !slices.Contains(addrs, "127.0.0.1") {
-		t.Skipf("%s does not resolve to 127.0.0.1 here (%v %v)", host, addrs, err)
-	}
-	return host
+	return proxyableTestHost
 }
 
 // dialProxy is the proxy route alone: c's candidates through its proxy (proxied).
@@ -190,19 +181,40 @@ func dialProxy(ctx context.Context, c *Config) (*link, error) {
 // runLink runs o until the test ends, or stop; its statuses come on the channel.
 func runLink(t *testing.T, o Options) (chan Status, func()) {
 	t.Helper()
-	ch := make(chan Status, 256)
-	o.Status = func(s Status) {
-		select {
-		case ch <- s:
-		default:
-		}
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { defer close(done); _ = Run(ctx, o) }()
+	ch, cancel, done := startReportingRun(o, 256)
 	stop := sync.OnceFunc(func() { cancel(); <-done })
 	t.Cleanup(stop)
 	return ch, stop
+}
+
+func startReportingRun(o Options, capacity int) (chan Status, context.CancelFunc, <-chan struct{}) {
+	ch, observe := make(chan Status, capacity), o.Status
+	o.Status = func(s Status) {
+		trySend(ch, s)
+		if observe != nil {
+			observe(s)
+		}
+	}
+	cancel, done := startTestRun(o)
+	return ch, cancel, done
+}
+
+func startTestRun(o Options) (context.CancelFunc, <-chan struct{}) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = Run(ctx, o) }()
+	return cancel, done
+}
+
+func checkProxyStream(t *testing.T, hub *sshTestHub, control *websocket.Conn) {
+	t.Helper()
+	sendJSON(t, control, `{"type":"open","id":"s1"}`)
+	stream := receiveWithin(t, hub.streams, 10*time.Second, "the stream did not reach the hub")
+	rctx, rcancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_, b, err := stream.Read(rctx)
+	rcancel()
+	requireThat(t, err == nil && string(b) == nodeHello, "stream: %q %v", b, err)
+	_ = stream.CloseNow()
 }
 
 func portOf(raw string) string {
@@ -220,9 +232,7 @@ func TestParseProxy(t *testing.T) {
 		"http://user%40corp:p%3Aw@p:8080": "http://user%40corp:p%3Aw@p:8080",
 	} {
 		got, err := ParseProxy(raw)
-		if err != nil || got.String() != want {
-			t.Errorf("ParseProxy(%q) = %v, %v; want %s", raw, got, err, want)
-		}
+		checkThat(t, err == nil && got.String() == want, "ParseProxy(%q) = %v, %v; want %s", raw, got, err, want)
 	}
 	for _, raw := range []string{"", "socks5://user:pw-secret@p:1080", "ftp://p", "http://p:8080/path", "http://p:99999",
 		"http://user:pw-secret@", "http://p?x=1", "http://p#x", "https:user:pw-secret@p:443"} {
@@ -232,105 +242,76 @@ func TestParseProxy(t *testing.T) {
 			continue
 		}
 		for _, l := range []i18n.Lang{i18n.Default, i18n.En, i18n.Ja} {
-			if text := ErrorText(l, err); strings.Contains(text, "secret") || strings.Contains(text, "user") || text != i18n.T(l, "link-errors.proxy_invalid") {
-				t.Errorf("ParseProxy(%q): %s", raw, text)
-			}
+			text := ErrorText(l, err)
+			checkThat(t, !strings.Contains(text, "secret") && !strings.Contains(text, "user") && text == i18n.T(l, "link-errors.proxy_invalid"), "ParseProxy(%q): %s", raw, text)
 		}
 	}
-	if got := RedactedProxy("http://user:pw-secret@proxy.example:8080"); got != "http://proxy.example:8080" {
-		t.Fatalf("redacted: %s", got)
-	}
-	if got := RedactedProxy("user:pw-secret@proxy.example:8080"); got != "http://proxy.example:8080" {
-		t.Fatalf("redacted bare: %s", got)
-	}
-	if got := RedactedProxy("socks5://user:pw-secret@p"); got != "" {
-		t.Fatalf("an unusable setting is shown: %s", got)
-	}
+	requireEqual(t, RedactedProxy("http://user:pw-secret@proxy.example:8080"), "http://proxy.example:8080")
+	requireEqual(t, RedactedProxy("user:pw-secret@proxy.example:8080"), "http://proxy.example:8080")
+	requireEqual(t, RedactedProxy("socks5://user:pw-secret@p"), "")
 }
 
 func TestProxiedFollowsTheSettingAndTheEnvironment(t *testing.T) {
-	eps := []Endpoint{{URL: "https://192.0.2.2:18662", Kind: "lan"}, {URL: "https://hub.example.com:18662", Kind: "name", Manual: true},
+	const lan, hub = "https://192.0.2.2:18662", "https://hub.example.com:18662"
+	eps := []Endpoint{{URL: lan, Kind: "lan"}, {URL: hub, Kind: "name", Manual: true},
 		{URL: "https://127.0.0.1:18662", Kind: "lan"}, {URL: "https://localhost:18662", Kind: "name"}}
-	via := func(c *Config) (string, []string) {
-		t.Helper()
-		p, got, err := proxied(c)
-		if err != nil {
-			t.Fatalf("proxied: %v", err)
-		}
-		var urls []string
-		for _, e := range got {
-			if e.Kind != KindProxy {
-				t.Fatalf("candidate kind %q", e.Kind)
+	const all, upper, lower = "http://all.example:1", "upper.example:2", "http://lower.example:3"
+	const explicit, socks = "http://u:pw@set.example:4", "socks5://user:pw-secret@127.0.0.1:1080"
+	routes := []string{hub, lan}
+	for _, tc := range []struct {
+		name, config, all, upper, lower, bypassUpper, bypassLower string
+		wantProxy                                                 string
+		urls                                                      []string
+		invalid                                                   bool
+	}{
+		{name: "unset"},
+		{name: "ALL_PROXY", all: all, wantProxy: all, urls: routes},
+		{name: "HTTPS_PROXY before ALL_PROXY", all: all, upper: upper, wantProxy: "http://" + upper, urls: routes},
+		{name: "lowercase first, LAN last", all: all, upper: upper, lower: lower, wantProxy: lower, urls: routes},
+		{name: "saved URL before environment", config: explicit, all: all, upper: upper, lower: lower, wantProxy: explicit, urls: routes},
+		{name: "all candidates exempt", config: explicit, all: all, upper: upper, lower: lower, bypassUpper: ".example.com,192.0.2.0/24"},
+		{name: "domain exempt", config: explicit, all: all, upper: upper, lower: lower, bypassLower: "hub.example.com", wantProxy: explicit, urls: []string{lan}},
+		{name: "off", config: ProxyOff, all: all, upper: upper, lower: lower, bypassLower: "hub.example.com"},
+		{name: "unsupported environment scheme", all: all, upper: upper, lower: socks},
+		{name: "unsupported saved scheme", config: socks, all: all, upper: upper, lower: socks, invalid: true},
+		{name: "unsupported exempt proxy", config: socks, all: all, upper: upper, lower: socks, bypassUpper: "*"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, key := range proxyEnv {
+				t.Setenv(key, "")
 			}
-			urls = append(urls, e.URL)
-		}
-		if p == nil {
-			return "", urls
-		}
-		return p.String(), urls
-	}
-	c := &Config{Endpoints: eps}
-	if p, got := via(c); p != "" || got != nil {
-		t.Fatalf("no proxy anywhere: %s %v", p, got)
-	}
-	t.Setenv("ALL_PROXY", "http://all.example:1")
-	if p, _ := via(c); p != "http://all.example:1" {
-		t.Fatalf("ALL_PROXY: %s", p)
-	}
-	t.Setenv("HTTPS_PROXY", "upper.example:2")
-	if p, _ := via(c); p != "http://upper.example:2" {
-		t.Fatalf("HTTPS_PROXY before ALL_PROXY: %s", p)
-	}
-	t.Setenv("https_proxy", "http://lower.example:3") // lower case first, as Go's net/http reads them
-	p, got := via(c)
-	// Loopback and localhost never go through a proxy; LAN addresses go last.
-	if p != "http://lower.example:3" || !slices.Equal(got, []string{"https://hub.example.com:18662", "https://192.0.2.2:18662"}) {
-		t.Fatalf("https_proxy: %s %v", p, got)
-	}
-	c.Proxy = "http://u:pw@set.example:4"
-	if p, _ := via(c); p != "http://u:pw@set.example:4" {
-		t.Fatalf("link.json's before the environment: %s", p)
-	}
-	t.Setenv("NO_PROXY", ".example.com,192.0.2.0/24")
-	if p, got := via(c); p != "" || got != nil {
-		t.Fatalf("NO_PROXY exempts every candidate: %s %v", p, got)
-	}
-	t.Setenv("NO_PROXY", "")
-	t.Setenv("no_proxy", "hub.example.com")
-	if _, got := via(c); !slices.Equal(got, []string{"https://192.0.2.2:18662"}) {
-		t.Fatalf("no_proxy: %v", got)
-	}
-	c.Proxy = ProxyOff
-	if p, got := via(c); p != "" || got != nil {
-		t.Fatalf("off, with HTTPS_PROXY set: %s %v", p, got)
-	}
-	// An environment proxy Persona cannot use (SOCKS) is the other programs'; one in link.json is the proxy route's
-	// error, never a quoted URL, unless NO_PROXY leaves it nothing to carry.
-	c.Proxy = ""
-	t.Setenv("no_proxy", "")
-	t.Setenv("https_proxy", "socks5://user:pw-secret@127.0.0.1:1080")
-	if p, got, err := proxied(c); p != nil || got != nil || err != nil {
-		t.Fatalf("socks5 in the environment: %v %v %v", p, got, err)
-	}
-	c.Proxy = "socks5://user:pw-secret@127.0.0.1:1080"
-	if _, _, err := proxied(c); err == nil || strings.Contains(err.Error(), "secret") {
-		t.Fatalf("socks5 in link.json: %v", err)
-	}
-	t.Setenv("NO_PROXY", "*")
-	if p, got, err := proxied(c); p != nil || got != nil || err != nil {
-		t.Fatalf("socks5 in link.json, every candidate exempt: %v %v %v", p, got, err)
+			for _, env := range [][2]string{{"ALL_PROXY", tc.all}, {"HTTPS_PROXY", tc.upper}, {"https_proxy", tc.lower},
+				{"NO_PROXY", tc.bypassUpper}, {"no_proxy", tc.bypassLower}} {
+				if env[1] != "" {
+					t.Setenv(env[0], env[1])
+				}
+			}
+			p, got, err := proxied(&Config{Endpoints: eps, Proxy: tc.config})
+			if tc.invalid {
+				requireThat(t, err != nil && !strings.Contains(err.Error(), "secret"), "invalid proxy: %v", err)
+				return
+			}
+			requireNoError(t, err)
+			var urls []string
+			for _, ep := range got {
+				requireEqual(t, ep.Kind, KindProxy)
+				urls = append(urls, ep.URL)
+			}
+			requireEqual(t, got == nil, tc.urls == nil)
+			requireSlice(t, urls, tc.urls)
+			requireEqual(t, p == nil, tc.wantProxy == "")
+			if p != nil {
+				requireEqual(t, p.String(), tc.wantProxy)
+			}
+		})
 	}
 }
 
 func TestSetProxy(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "link.json")
-	if err := SetProxy(path, "user:pw@proxy.example:3128"); err != nil {
-		t.Fatal(err)
-	}
+	path := newConfigPath(t)
+	requireNoError(t, SetProxy(path, "user:pw@proxy.example:3128"))
 	c, err := Read(path)
-	if err != nil || c.Proxy != "http://user:pw@proxy.example:3128" {
-		t.Fatalf("%+v %v", c, err)
-	}
+	requireThat(t, err == nil && c.Proxy == "http://user:pw@proxy.example:3128", "%+v %v", c, err)
 	if _, err := Load(path); !errors.Is(err, ErrUnpaired) {
 		t.Fatalf("a proxy alone is not a pairing: %v", err)
 	}
@@ -341,9 +322,7 @@ func TestSetProxy(t *testing.T) {
 		t.Fatalf("an invalid URL replaced the setting: %q", c.Proxy)
 	}
 	for _, raw := range []string{ProxyOff, ""} {
-		if err := SetProxy(path, raw); err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, SetProxy(path, raw))
 		if c, _ := Read(path); c.Proxy != raw {
 			t.Fatalf("SetProxy(%q) = %q", raw, c.Proxy)
 		}
@@ -359,29 +338,25 @@ func TestProxyKeepsTheHubsCheck(t *testing.T) {
 	ctx := context.Background()
 	cfg := &Config{Machine: "laptop", FP: pinOf(hub), Token: "jd_x", Proxy: proxy.url, Endpoints: []Endpoint{{URL: unroutable, Kind: "ipv4"}}}
 	l, err := dialProxy(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	if l.ep != (Endpoint{URL: unroutable, Kind: KindProxy}) || l.proxy != RedactedProxy(proxy.url) || strings.Contains(l.proxy, proxySecret) {
 		t.Fatalf("link %+v via %q", l.ep, l.proxy)
 	}
 	l.closeNow()
-	if got := proxy.asked(); !slices.Equal(got, []string{"192.0.2.1:443"}) {
-		t.Fatalf("CONNECT asked for %v", got)
-	}
+	got := proxy.asked()
+	requireThat(t, slices.Equal(got, []string{"192.0.2.1:443"}), "CONNECT asked for %v", got)
 
 	// Another key through the proxy: refused, in the words a direct connection uses.
 	wrong := *cfg
 	wrong.FP = "not-its-pin"
 	_, viaErr := dialProxy(ctx, &wrong)
 	direct := Config{Machine: "laptop", FP: "not-its-pin", Token: "jd_x", Endpoints: []Endpoint{{URL: hub.URL, Kind: "ipv4"}}}
-	_, directErr := dial(ctx, &direct)
+	_, directErr := dialVia(ctx, &direct, direct.Endpoints, nil)
 	if !errors.Is(viaErr, errPin) || !errors.Is(directErr, errPin) || describe(viaErr) != describe(directErr) || describe(viaErr) != defaultText("link-errors.pin_mismatch") {
 		t.Fatalf("pin through the proxy: %v (%s); direct: %v (%s)", viaErr, describe(viaErr), directErr, describe(directErr))
 	}
-	if s := summary(viaErr); !strings.HasPrefix(s, kindText(i18n.Default, KindProxy)+" 192.0.2.1:443") {
-		t.Fatalf("summary does not say it went through the proxy: %s", s)
-	}
+	s := summary(viaErr)
+	requireThat(t, strings.HasPrefix(s, kindText(i18n.Default, KindProxy)+" 192.0.2.1:443"), "summary does not say it went through the proxy: %s", s)
 
 	// A proxy sending the tunnel to an impostor, whose certificate the system even trusts: refused by the pin.
 	impostorCert, impostorPool := selfSigned(t, "127.0.0.1", "hub.example.com")
@@ -444,9 +419,7 @@ func TestProxyFailuresNameNeitherTheProxyNorItsCredentials(t *testing.T) {
 	hub, _ := fakeHub(t, func(c *websocket.Conn) { _, _, _ = c.Read(context.Background()) })
 	proxy := newConnectProxy(t, hub.Listener.Addr().String(), nil)
 	closed, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	closedAddr := closed.Addr().String()
 	closed.Close()
 	badCredentials := strings.Replace(proxy.url, proxySecret, "wrong-secret", 1)
@@ -465,16 +438,12 @@ func TestProxyFailuresNameNeitherTheProxyNorItsCredentials(t *testing.T) {
 		c := &Config{Machine: "laptop", FP: pinOf(hub), Token: "jd_x", Proxy: tc.proxy, Endpoints: []Endpoint{{URL: unroutable, Kind: "ipv4"}}}
 		_, err := dialProxy(context.Background(), c)
 		var pe *proxyError
-		if !errors.As(err, &pe) || pe.key != tc.key || pe.status != tc.status {
-			t.Fatalf("%s: %v", name, err)
-		}
+		requireThat(t, errors.As(err, &pe) && pe.key == tc.key && pe.status == tc.status, "%s: %v", name, err)
 		_, port, _ := net.SplitHostPort(closedAddr)
 		for _, text := range []string{err.Error(), summary(err), ErrorText(i18n.En, err), ErrorText(i18n.Ja, err),
 			StatusErrorText(i18n.En, summary(err)), fmt.Sprintf("%+v", err)} {
 			for _, secret := range []string{proxyUser, proxySecret, "wrong-secret", portOf(proxy.url), port} {
-				if strings.Contains(text, secret) {
-					t.Fatalf("%s: %q in %q", name, secret, text)
-				}
+				requireThat(t, !strings.Contains(text, secret), "%s: %q in %q", name, secret, text)
 			}
 		}
 		if got, want := StatusErrorText(i18n.En, summary(err)), kindText(i18n.En, KindProxy)+" 192.0.2.1:443: "+pe.Text(i18n.En); got != want {
@@ -487,22 +456,16 @@ func TestProxyFailuresNameNeitherTheProxyNorItsCredentials(t *testing.T) {
 	proxy.reset.Store(true)
 	c := &Config{Machine: "laptop", FP: pinOf(hub), Token: "jd_x", Proxy: proxy.url, Endpoints: []Endpoint{{URL: unroutable, Kind: "ipv4"}}}
 	_, err = dialProxy(context.Background(), c)
-	if err == nil {
-		t.Fatal("a reset tunnel connected")
-	}
+	requireThat(t, err != nil, "a reset tunnel connected")
 	for _, text := range []string{err.Error(), summary(err), fmt.Sprintf("%+v", err)} {
-		if strings.Contains(text, portOf(proxy.url)) {
-			t.Fatalf("the proxy's address in %q", text)
-		}
+		requireThat(t, !strings.Contains(text, portOf(proxy.url)), "the proxy's address in %q", text)
 	}
 }
 
 // A proxy that opens the tunnel and then says nothing does not hold the hub's handshake forever: tlsClient gives up
 // after dialTimeout and closes the connection, also once the request itself was given up.
 func TestProxyStallingInsideTheTunnelIsClosed(t *testing.T) {
-	if testing.Short() {
-		t.Skip("waits out dialTimeout")
-	}
+	testkit.Slow(t, "waits out the 8 s dialTimeout")
 	t.Parallel() // waits out dialTimeout alongside the direct route's test
 	hub, closed := silentHub(t)
 	proxy := newConnectProxy(t, hub, nil)
@@ -514,13 +477,11 @@ func TestProxyStallingInsideTheTunnelIsClosed(t *testing.T) {
 // the handshake is tlsClient's own DialTLSContext, which the transport's TLSHandshakeTimeout does not cover, and the
 // transport dials under a context a given-up request does not end.
 func TestDirectStalledHandshakeIsClosed(t *testing.T) {
-	if testing.Short() {
-		t.Skip("waits out dialTimeout")
-	}
+	testkit.Slow(t, "waits out the 8 s dialTimeout")
 	t.Parallel()
 	hub, closed := silentHub(t)
 	c := &Config{Machine: "laptop", FP: "any", Token: "jd_x", Endpoints: []Endpoint{{URL: "https://" + hub, Kind: "lan"}}}
-	requireStalledHandshakeClosed(t, closed, func(ctx context.Context) error { _, err := dial(ctx, c); return err })
+	requireStalledHandshakeClosed(t, closed, func(ctx context.Context) error { _, err := dialVia(ctx, c, c.Endpoints, nil); return err })
 }
 
 // silentHub takes one connection and reads it without ever answering: a hub, or whatever a tunnel reaches, whose TLS
@@ -528,9 +489,7 @@ func TestDirectStalledHandshakeIsClosed(t *testing.T) {
 func silentHub(t *testing.T) (string, <-chan struct{}) {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	t.Cleanup(func() { l.Close() })
 	closed := make(chan struct{})
 	go func() {
@@ -552,14 +511,9 @@ func requireStalledHandshakeClosed(t *testing.T, closed <-chan struct{}, try fun
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := try(ctx); err == nil {
-		t.Fatal("a silent hub connected")
-	}
-	select {
-	case <-closed:
-	case <-time.After(dialTimeout + 5*time.Second):
-		t.Fatal("the stalled handshake's connection is still open")
-	}
+	err := try(ctx)
+	requireThat(t, err != nil, "a silent hub connected")
+	receiveWithin(t, closed, dialTimeout+5*time.Second, "the stalled handshake's connection is still open")
 }
 
 // dialActive's order: direct candidates, then the proxy, then (with one) the SSH tunnel; the route that worked last first.
@@ -573,7 +527,7 @@ func TestDialActiveTriesTheProxyAfterDirect(t *testing.T) {
 	ctx := context.Background()
 	try := func(c *Config, last string) (*link, error) {
 		t.Helper()
-		l, err := dialActive(ctx, c, "", last)
+		l, err := dialActive(ctx, c, "", last, nil)
 		if err == nil {
 			l.closeNow()
 		}
@@ -652,58 +606,34 @@ func TestProxyRouteCarriesTheLinkAndItsStreams(t *testing.T) {
 	proxy := newConnectProxy(t, hub.target, nil)
 	node := newFakeNode(t)
 	ep := Endpoint{URL: "https://" + host + ":" + portOf(direct.url), Kind: "name"}
-	path := filepath.Join(t.TempDir(), "link.json")
-	if err := Update(path, func(c *Config) error {
-		*c = Config{Hub: "h1", Machine: "laptop", FP: hub.pin, Token: "jd_ssh", Proxy: proxy.url, Endpoints: []Endpoint{ep}}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	path := newConfigPath(t)
+	saveTestConfig(t, path, Config{Hub: "h1", Machine: "laptop", FP: hub.pin, Token: "jd_ssh", Proxy: proxy.url, Endpoints: []Endpoint{ep}})
 	var logMu sync.Mutex
 	var logs strings.Builder
 	ch, stop := runLink(t, Options{Path: path, Target: node.path, PairCheck: 30 * time.Millisecond, DirectRetryEvery: time.Hour,
 		Logf: func(f string, a ...any) { logMu.Lock(); fmt.Fprintf(&logs, f+"\n", a...); logMu.Unlock() }})
 
-	st := waitFor(t, ch, func(s Status) bool { return s.State == "connected" })
+	st := waitFor(t, ch, inState("connected"))
 	if st.Kind != KindProxy || st.Address != ep.URL || st.Proxy != RedactedProxy(proxy.url) || direct.attempts.Load() == 0 {
 		t.Fatalf("status %+v (direct attempts %d)", st, direct.attempts.Load())
 	}
 	first := <-hub.links
-	if first.hello.Address != ep.URL {
-		t.Fatalf("hello address %q", first.hello.Address)
-	}
+	requireEqual(t, first.hello.Address, ep.URL)
 	// A stream the hub opens goes through the proxy as well, and carries the node's bytes.
-	sendJSON(t, first.conn, `{"type":"open","id":"s1"}`)
-	var stream *websocket.Conn
-	select {
-	case stream = <-hub.streams:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the stream did not reach the hub")
-	}
-	rctx, rcancel := context.WithTimeout(context.Background(), 5*time.Second)
-	_, b, err := stream.Read(rctx)
-	rcancel()
-	if err != nil || string(b) != nodeHello {
-		t.Fatalf("stream: %q %v", b, err)
-	}
-	_ = stream.CloseNow()
-	if n := proxy.connects.Load(); n != 2 {
-		t.Fatalf("CONNECTs for the link and its stream: %d", n)
-	}
+	checkProxyStream(t, hub, first.conn)
+	n := proxy.connects.Load()
+	requireThat(t, n == 2, "CONNECTs for the link and its stream: %d", n)
 
 	// The hub restarts: the next link goes through the proxy at once, without trying direct candidates first.
 	attempts := direct.attempts.Load()
 	_ = first.conn.Close(websocket.StatusGoingAway, "restart")
 	waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.Kind == KindProxy && s.Conn > st.Conn })
 	<-hub.links
-	if got := direct.attempts.Load(); got != attempts {
-		t.Fatalf("a reconnect after a working proxy tried direct first: %d → %d", attempts, got)
-	}
+	got := direct.attempts.Load()
+	requireThat(t, got == attempts, "a reconnect after a working proxy tried direct first: %d → %d", attempts, got)
 
 	// Turning the proxy off while connected through it moves the link off it: direct only, which fails here.
-	if err := SetProxy(path, ProxyOff); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, SetProxy(path, ProxyOff))
 	off := waitFor(t, ch, func(s Status) bool {
 		return s.State == "waiting" && s.Error != "" && !strings.Contains(s.Error, defaultText("link-errors.repaired"))
 	})
@@ -730,31 +660,18 @@ func TestProxyRouteSwitchesBackToDirect(t *testing.T) {
 	direct := newGatedDirectListener(t, hub.target, false)
 	proxy := newConnectProxy(t, hub.target, nil)
 	ep := Endpoint{URL: "https://" + host + ":" + portOf(direct.url), Kind: "name"}
-	path := filepath.Join(t.TempDir(), "link.json")
-	if err := Update(path, func(c *Config) error {
-		*c = Config{Hub: "h1", Machine: "laptop", FP: hub.pin, Token: "jd_ssh", Endpoints: []Endpoint{ep}}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	path := newConfigPath(t)
+	saveTestConfig(t, path, Config{Hub: "h1", Machine: "laptop", FP: hub.pin, Token: "jd_ssh", Endpoints: []Endpoint{ep}})
 	t.Setenv("HTTPS_PROXY", proxy.url)
 	ch, _ := runLink(t, Options{Path: path, PairCheck: 30 * time.Millisecond, DirectRetryEvery: 200 * time.Millisecond})
-	st := waitFor(t, ch, func(s Status) bool { return s.State == "connected" })
-	if st.Kind != KindProxy || st.Proxy != RedactedProxy(proxy.url) {
-		t.Fatalf("status %+v", st)
-	}
+	st := waitFor(t, ch, inState("connected"))
+	requireThat(t, st.Kind == KindProxy && st.Proxy == RedactedProxy(proxy.url), "status %+v", st)
 	overProxy := <-hub.links
 	direct.allowed.Store(true)
 	back := waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.Kind != KindProxy })
-	if back.Kind != "name" || back.Address != ep.URL || back.Proxy != "" {
-		t.Fatalf("back direct: %+v", back)
-	}
+	requireThat(t, back.Kind == "name" && back.Address == ep.URL && back.Proxy == "", "back direct: %+v", back)
 	<-hub.links
-	select {
-	case <-overProxy.ended:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the link through the proxy stayed open")
-	}
+	receiveWithin(t, overProxy.ended, 5*time.Second, "the link through the proxy stayed open")
 }
 
 // Pairing goes through the proxy set before it, when the hub's addresses do not answer directly, and keeps it.
@@ -763,17 +680,13 @@ func TestPairThroughTheProxy(t *testing.T) {
 	hub := newSSHTestHub(t, "")
 	direct := newGatedDirectListener(t, hub.target, false)
 	proxy := newConnectProxy(t, hub.target, nil)
-	path := filepath.Join(t.TempDir(), "link.json")
-	if err := SetProxy(path, proxy.url); err != nil {
-		t.Fatal(err)
-	}
+	path := newConfigPath(t)
+	requireNoError(t, SetProxy(path, proxy.url))
 	rawLink := "persona://link?" + url.Values{
 		"url": {"http://" + host + ":1"}, "tls": {portOf(direct.url)}, "fp": {hub.pin}, "hub": {"h1"}, "token": {"jp_pair"}, "machine": {"laptop"},
 	}.Encode()
 	c, err := Pair(context.Background(), rawLink, "", "", path)
-	if err != nil {
-		t.Fatalf("pair: %v", err)
-	}
+	requireThat(t, err == nil, "pair: %v", err)
 	if c.Token != "jd_ssh" || direct.attempts.Load() == 0 || proxy.connects.Load() != 1 {
 		t.Fatalf("paired %+v (direct %d, CONNECTs %d)", c, direct.attempts.Load(), proxy.connects.Load())
 	}
@@ -788,18 +701,10 @@ func TestPairThroughTheProxy(t *testing.T) {
 }
 
 func TestRepairedFollowsTheProxyOnAFallbackRoute(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "link.json")
+	path := newConfigPath(t)
 	c := &Config{Hub: "h1", Machine: "laptop", FP: "pin", Token: "jd_x", Endpoints: []Endpoint{{URL: unroutable, Kind: "ipv4"}}}
-	if err := Update(path, func(f *Config) error { *f = *c; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if err := SetProxy(path, "http://proxy.example:8080"); err != nil {
-		t.Fatal(err)
-	}
-	if repaired(path, c, false) {
-		t.Fatal("a direct link reconnects for a new proxy setting")
-	}
-	if !repaired(path, c, true) {
-		t.Fatal("a link on a fallback route keeps the old proxy setting")
-	}
+	saveTestConfig(t, path, *c)
+	requireNoError(t, SetProxy(path, "http://proxy.example:8080"))
+	requireThat(t, !repaired(path, c, false), "a direct link reconnects for a new proxy setting")
+	requireThat(t, repaired(path, c, true), "a link on a fallback route keeps the old proxy setting")
 }

@@ -11,6 +11,7 @@ import time
 import unittest
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
+import mock_process
 
 # The mock is on loopback: a proxy from the environment must not get in the way.
 urlopen = build_opener(ProxyHandler({})).open
@@ -40,12 +41,7 @@ class MockHub:
         raise RuntimeError("mock hub startup timed out")
 
     def stop(self):
-        self.process.terminate()
-        try:
-            self.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait(timeout=5)
+        mock_process.stop(self.process)
         self.log.close()
 
     def request(self, method, path, body=None, headers=None):

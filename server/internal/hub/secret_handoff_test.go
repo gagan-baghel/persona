@@ -259,7 +259,7 @@ func TestOnlyADeviceThatShowsTheHandoffCardApprovesIt(t *testing.T) {
 		t.Helper()
 		req := httptest.NewRequest("POST", "/api/v1/interactions/"+id+"/resolve", strings.NewReader(body))
 		req.RemoteAddr = "127.0.0.1:12345"
-		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header = http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		for i := 0; i+1 < len(header); i += 2 {
 			req.Header.Set(header[i], header[i+1])
 		}
@@ -358,7 +358,7 @@ func TestOnlyADeviceThatShowsTheHandoffCardApprovesIt(t *testing.T) {
 		}
 		relayedOnce(c.name, nil)
 	}
-	me := &assistantwire.HandoffApprover{DeviceID: phoneID, DeviceName: "iPhone"}
+	me := &assistantwire.HandoffApprover{DeviceID: phoneID, DeviceName: "iPhone", Scoped: true, SecretHandoff: true}
 	if code, out := post(phoneTok, "ix_handoff", `{"allow":true}`, shows...); code != http.StatusOK {
 		t.Fatalf("the app that shows the card: %d %v", code, out)
 	}
@@ -530,5 +530,106 @@ func TestHandoffRefusalsRecordedOnce(t *testing.T) {
 	m.forget("last")
 	if !m.first("last", full.Add(3*handoffRecordEvery)) {
 		t.Fatal("a forgotten key was not recorded again")
+	}
+}
+
+func TestPairingTokenAndCrossFeatureUnknownCardsRefused(t *testing.T) {
+	h, m := handoffBusHub(t)
+	h.store = newPairStore()
+	mux := h.routes()
+	master := h.cfg.Token
+	_, phone := call(t, mux, "POST", "/api/v1/auth/tokens", master, `{"name":"iPhone","kind":"phone"}`)
+	phoneTok := phone["token"].(string)
+	pair := newPairCode(t, h)
+
+	reportInteraction(t, h, handoffCard("ix_handoff_pair", proto.IxPermission))
+	reportInteraction(t, h, secretRunWatchCard("ix_env_pair", "env"))
+
+	post := func(tok, id, body, features string) (int, map[string]any) {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/api/v1/interactions/"+id+"/resolve", strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:12345"
+		req.Header = http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
+		if features != "" {
+			req.Header.Set(featuresHeader, features)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		out := map[string]any{}
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out
+	}
+
+	// Unredeemed pairing token must be refused on known hand-off and env cards,
+	// and must never carry HandoffApprover on unknown cards.
+	if code, out := post(pair.Token, "ix_handoff_pair", `{"allow":true}`, featureSecretHandoff); code != http.StatusForbidden || out["code"] != proto.CodeSecretHandoffElsewhere {
+		t.Fatalf("pairing token on secret_handoff = %d %v, want 403 %s", code, out, proto.CodeSecretHandoffElsewhere)
+	}
+	relayedPair, auditsPair, rawsPair := m.took()
+	if len(relayedPair) != 0 {
+		t.Fatalf("pairing token on secret_handoff relayed: %+v", relayedPair)
+	}
+	if len(auditsPair) != 2 {
+		t.Fatalf("pairing token refusal emitted %d audits, want 2: %+v", len(auditsPair), auditsPair)
+	}
+	for i, a := range auditsPair {
+		if a.Actor != "pairing_code" {
+			t.Fatalf("audit %d actor = %q, want pairing_code", i, a.Actor)
+		}
+		if a.Detail["reason"] != handoffRole {
+			t.Fatalf("audit %d reason = %v, want %q", i, a.Detail["reason"], handoffRole)
+		}
+		if _, hasName := a.Detail["device_name"]; hasName {
+			t.Fatalf("audit %d leaked device_name = %v", i, a.Detail["device_name"])
+		}
+		if strings.Contains(rawsPair[i], "pair_") || strings.Contains(rawsPair[i], pair.Token) {
+			t.Fatalf("audit %d leaked pairing identifier/token: %s", i, rawsPair[i])
+		}
+	}
+	if code, out := post(pair.Token, "ix_env_pair", `{"allow":true}`, featureSecretRunEnv); code != http.StatusForbidden || out["code"] != proto.CodeSecretRunEnvElsewhere {
+		t.Fatalf("pairing token on secret_run env = %d %v, want 403 %s", code, out, proto.CodeSecretRunEnvElsewhere)
+	}
+	if relayed, _, _ := m.took(); len(relayed) != 0 {
+		t.Fatalf("pairing token on secret_run env relayed: %+v", relayed)
+	}
+	if code, out := post(pair.Token, "ix_unknown_pair", `{"allow":true}`, featureSecretHandoff+", "+featureSecretRunEnv); code != http.StatusOK {
+		t.Fatalf("pairing token on unknown card = %d %v, want 200 relay without approver", code, out)
+	}
+	if relayed, _, _ := m.took(); len(relayed) != 1 || relayed[0].HandoffApprover != nil {
+		t.Fatalf("pairing token on unknown card relayed approver %+v, want nil", relayed)
+	}
+
+	// Unknown card (!known): requests declaring only secret_handoff vs only secret_run_env
+	// must produce distinct scoped approvers so the manager cannot confuse them.
+	if code, out := post(phoneTok, "ix_unknown_scope", `{"allow":true}`, featureSecretHandoff); code != http.StatusOK {
+		t.Fatalf("phone secret_handoff on unknown card = %d %v", code, out)
+	}
+	relayedHandoff, _, _ := m.took()
+	if len(relayedHandoff) != 1 || relayedHandoff[0].HandoffApprover == nil {
+		t.Fatalf("missing approver for secret_handoff: %+v", relayedHandoff)
+	}
+	if code, out := post(phoneTok, "ix_unknown_scope", `{"allow":true}`, featureSecretRunEnv); code != http.StatusOK {
+		t.Fatalf("phone secret_run_env on unknown card = %d %v", code, out)
+	}
+	relayedEnv, _, _ := m.took()
+	if len(relayedEnv) != 1 || relayedEnv[0].HandoffApprover == nil {
+		t.Fatalf("missing approver for secret_run_env: %+v", relayedEnv)
+	}
+	if *relayedHandoff[0].HandoffApprover == *relayedEnv[0].HandoffApprover {
+		t.Fatalf("unknown card produced identical unscoped approvers for secret_handoff and secret_run_env: %+v", *relayedHandoff[0].HandoffApprover)
+	}
+	if !relayedHandoff[0].HandoffApprover.AllowsHandoff() || relayedHandoff[0].HandoffApprover.AllowsSecretRunEnv() {
+		t.Fatalf("handoff-only approver has wrong scope: %+v", *relayedHandoff[0].HandoffApprover)
+	}
+	if relayedEnv[0].HandoffApprover.AllowsHandoff() || !relayedEnv[0].HandoffApprover.AllowsSecretRunEnv() {
+		t.Fatalf("env-only approver has wrong scope: %+v", *relayedEnv[0].HandoffApprover)
+	}
+	// Unknown card with both features declared allows both.
+	if code, out := post(phoneTok, "ix_unknown_both", `{"allow":true}`, featureSecretHandoff+", "+featureSecretRunEnv); code != http.StatusOK {
+		t.Fatalf("phone both features on unknown card = %d %v", code, out)
+	}
+	relayedBoth, _, _ := m.took()
+	if len(relayedBoth) != 1 || !relayedBoth[0].HandoffApprover.AllowsHandoff() || !relayedBoth[0].HandoffApprover.AllowsSecretRunEnv() {
+		t.Fatalf("both-features approver has wrong scope: %+v", relayedBoth)
 	}
 }

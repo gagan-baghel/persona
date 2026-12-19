@@ -29,8 +29,12 @@ import persona.core.contracts.*
 import persona.core.contracts.api.*
 import persona.core.designsystem.*
 import persona.core.domain.lines.ChatLine
+import persona.core.domain.lines.ChatRow
+import persona.core.domain.lines.Compaction
+import persona.core.domain.lines.LineItem
 import persona.core.domain.tasks.*
 import java.io.File
+import java.time.ZoneOffset
 
 /** Real message/feed renderers, with synthetic data. These are Native JVM captures, not emulator screenshots. */
 @RunWith(AndroidJUnit4::class)
@@ -59,7 +63,7 @@ class AssistantConversationShotsTest {
     private val feed = listOf(
         FeedItem("plan-feed", "main", at(8), "plan", "plan"),
         FeedItem("task-feed", "main", at(10), "task", "task"),
-        FeedItem("receipt-feed", "main", at(11), "receipt", "task", buildJsonObject {
+        FeedItem("receipt-feed", "main", at(11), "receipt", "task", body = buildJsonObject {
             put("title", "Assistant layout"); put("summary", "Verification passed. Evidence remains available.")
         }),
     )
@@ -100,9 +104,8 @@ class AssistantConversationShotsTest {
             rule.setContent {
                 PersonaTheme(darkTheme = dark, reduceMotion = true, style = style) {
                     val context = LocalContext.current
-                    // Glass draws Persona's work line as the Agent chat's, as iOS does (#4339 C13)
-                    checkedLabel = if (style == AppStyle.Glass) context.resources.getString(R.string.chat_work_tools, 2)
-                        else context.resources.getQuantityString(R.plurals.chat_assistant_checked, 2, 2)
+                    // Every style draws Persona's work line as the unified WorkGroup (#4339 C13)
+                    checkedLabel = context.resources.getString(R.string.chat_work_tools, 2)
                     val loader = remember { ImageLoader.Builder(context).build() }
                     DisposableEffect(loader) { onDispose { loader.shutdown() } }
                     val todos by store.todos.collectAsState()
@@ -110,11 +113,10 @@ class AssistantConversationShotsTest {
                         activityAt = "2026-11-15T00:20:00Z")),
                         { it }, { opened = it }, { throw it }, {}, sheet = sheet)
                     val original = ChatTimeline().lines(transcript, false, expanded).lines
-                    // Match rememberChatPageLines with the default background-round switch off: Glass keeps quiet
-                    // supervision narration as one inline fold; Brief and Board move it into the background record.
-                    val inline = style == AppStyle.Glass
+                    // Match rememberChatPageLines with the default background-round switch off: every style keeps quiet
+                    // supervision narration as one inline fold.
                     val presentation = AssistantConversation.project(original, transcript,
-                        BackgroundFolding(expanded, rounds = false), inline = inline)
+                        BackgroundFolding(expanded, rounds = false), inline = true)
                     val lines = if (simplified) AssistantTaskCards.lines(presentation.foreground, feed, mapOf(plan.id to plan), todos)
                         else AssistantLines.lines(original, feed)
                     CompositionLocalProvider(LocalAssistantTaskHost provides host) {
@@ -184,6 +186,61 @@ class AssistantConversationShotsTest {
     }
 
     @Test fun backgroundTaskEventsAreReadOnlyAuditRecords() {
+        val zone = ZoneOffset.UTC
+        val compaction = ChatLine.Row(
+            ChatRow(
+                "notice",
+                LineItem(
+                    Item("compact-day2", seq = 10, role = "system", kind = "notice", ts = "2026-11-10T14:40:00Z"),
+                    compaction = Compaction(trigger = "auto", preTokens = 313_000),
+                ),
+            ),
+        )
+        val auditFeed = listOf(
+            FeedItem("task-feed", "main", "2026-11-08T09:30:00Z", "task", "task", body = buildJsonObject {
+                put("wake", "resumed")
+                put("title", "Sync offline notes")
+            }),
+            FeedItem("message-feed", "main", "2026-11-08T09:10:00Z", "message", "msg-1", body = buildJsonObject {
+                put("sender", "Alex")
+                put("chat", "Design group")
+                put("sent_at", "2026-11-08T09:11:00Z")
+                put("sent", "Confirmed the updated schedule.")
+            }),
+            FeedItem("plan-feed", "main", "2026-11-10T10:05:00Z", "plan", "plan", body = buildJsonObject {
+                put("plan", buildJsonObject {
+                    put("id", "plan")
+                    put("conversation", "main")
+                    put("state", "started")
+                    put("created_at", "2026-11-10T10:05:00Z")
+                    put("tasks", buildJsonArray {
+                        add(buildJsonObject {
+                            put("title", "Tidy the conversation")
+                            put("machine", "Studio Mac")
+                            put("readonly", true)
+                            put("prompt", "INTERNAL_PROMPT_MUST_STAY_HIDDEN")
+                            put("placement", buildJsonObject {
+                                put("mode", "enforce")
+                                put("reason", "INTERNAL_PLACEMENT_MUST_STAY_HIDDEN")
+                            })
+                        })
+                        add(buildJsonObject {
+                            put("title", "Verify layout contrast")
+                            put("machine", "Studio Mac")
+                            put("error", "Host offline")
+                        })
+                    })
+                })
+            }),
+            FeedItem("notice-feed", "main", "2026-11-10T14:15:00Z", "notice", body = buildJsonObject {
+                put("text", "Scheduled background checks resumed.")
+            }),
+            FeedItem("receipt-feed", "main", "2026-11-10T15:00:00Z", "receipt", "task", body = buildJsonObject {
+                put("title", "Assistant layout")
+                put("summary", "Verification passed. Evidence remains available.")
+            }),
+        )
+        val merged = AssistantLines.backgroundLines(listOf(compaction), AssistantTaskCards.backgroundFeed(auditFeed), zone)
         var style by mutableStateOf(AppStyle.Brief)
         var dark by mutableStateOf(false)
         rule.mainClock.autoAdvance = false
@@ -193,8 +250,9 @@ class AssistantConversationShotsTest {
                 val loader = remember { ImageLoader.Builder(context).build() }
                 DisposableEffect(loader) { onDispose { loader.shutdown() } }
                 Box(Modifier.fillMaxSize().background(PersonaTheme.palette.background)) {
-                    AssistantBackgroundRecords(AssistantLines.lines(emptyList(), AssistantTaskCards.backgroundFeed(feed)), session, loader,
-                        onToggle = {}, onFold = {}, folding = emptySet(), foldErrors = emptyMap(), onFullText = {}, onDismiss = {})
+                    AssistantBackgroundRecords(merged, session, loader,
+                        onToggle = {}, onFold = {}, folding = emptySet(), foldErrors = emptyMap(), onFullText = {},
+                        onDismiss = {}, zone = zone)
                 }
             }
         }
@@ -204,10 +262,39 @@ class AssistantConversationShotsTest {
                 style = appearance; dark = night
                 Snapshot.sendApplyNotifications()
                 rule.mainClock.advanceTimeBy(500)
+                // Excluded lifecycle items and actionable task cards must never appear.
                 rule.onNodeWithText("receipt-feed", substring = true).assertDoesNotExist()
                 rule.onNodeWithText("Verification passed. Evidence remains available.", substring = true).assertDoesNotExist()
                 rule.onNodeWithTag("assistant-dispatch-hint").assertDoesNotExist()
                 rule.onNodeWithText("Assistant layout", substring = false).assertDoesNotExist()
+                // Raw JSON and internal fields must never leak to the sheet.
+                rule.onNodeWithText("INTERNAL_PROMPT_MUST_STAY_HIDDEN", substring = true).assertDoesNotExist()
+                rule.onNodeWithText("INTERNAL_PLACEMENT_MUST_STAY_HIDDEN", substring = true).assertDoesNotExist()
+                rule.onNodeWithText("\"placement\"", substring = true).assertDoesNotExist()
+                rule.onNodeWithText("\"kind\"", substring = true).assertDoesNotExist()
+                rule.onNodeWithText("json", substring = false).assertDoesNotExist()
+                // Read-only audit cards never render interactive action buttons.
+                rule.onNodeWithText("开始", substring = false).assertDoesNotExist()
+                rule.onNodeWithText("编辑", substring = false).assertDoesNotExist()
+                rule.onNodeWithText("暂不启动", substring = false).assertDoesNotExist()
+                rule.onNodeWithText("发送", substring = false).assertDoesNotExist()
+                // Structured audit cards render readable content in newest-first order.
+                rule.onNodeWithTag("background-audit-card-notice-feed").assertIsDisplayed()
+                rule.onNodeWithTag("background-audit-card-plan-feed").assertIsDisplayed()
+                rule.onNodeWithTag("background-audit-card-task-feed").assertIsDisplayed()
+                rule.onNodeWithText("Scheduled background checks resumed.").assertIsDisplayed()
+                rule.onNodeWithText("1. Tidy the conversation").assertIsDisplayed()
+                rule.onNodeWithText("2. Verify layout contrast").assertIsDisplayed()
+                rule.onNodeWithText("只读").assertIsDisplayed()
+                rule.onNodeWithText("Host offline", substring = true).assertIsDisplayed()
+                rule.onNodeWithText("Sync offline notes").assertIsDisplayed()
+                val compactionTop = rule.onNodeWithContentDescription("313K", substring = true).getUnclippedBoundsInRoot().top
+                val noticeTop = rule.onNodeWithTag("background-audit-card-notice-feed").getUnclippedBoundsInRoot().top
+                val planTop = rule.onNodeWithTag("background-audit-card-plan-feed").getUnclippedBoundsInRoot().top
+                val taskTop = rule.onNodeWithTag("background-audit-card-task-feed").getUnclippedBoundsInRoot().top
+                assertTrue("Newest compaction must sit above earlier same-day notice", compactionTop < noticeTop)
+                assertTrue("Later same-day notice must sit above earlier same-day plan", noticeTop < planTop)
+                assertTrue("Newer day plan must sit above older day task", planTop < taskTop)
                 val bitmap = rule.runOnIdle { captureWindows() }
                 val directory = File("build/assistant-conversation-shots").also { it.mkdirs() }
                 File(directory, "audit-${appearance.name.lowercase()}-${if (night) "dark" else "light"}-zh.png").outputStream().use {

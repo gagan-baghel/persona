@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/shellcmd"
 )
 
 // workStartOptions describes the exact path session.start.work will take. A runtime
@@ -27,10 +26,16 @@ type workStartOptions struct {
 
 func (n *Node) workSessionOptions(ctx context.Context, name, configuredAgent, host string, configured, readCatalog bool) (workStartOptions, error) {
 	opts := workStartOptions{ModelMode: "default"}
-	if !shellcmd.NameRe.MatchString(name) {
+	if !validNodeLauncherName(name) {
 		return opts, workStartRefused("work_launcher_unavailable", "Choose an available launcher on this computer.")
 	}
 	ctx = withStartHost(ctx, host)
+	if strings.HasPrefix(name, agyProfilePrefix) {
+		if _, err := n.agyChannelFor(ctx, name); err != nil || n.runtimeOf(name) == nil {
+			return opts, workStartRefused("work_launcher_unavailable", "Choose an available Antigravity profile on this computer.")
+		}
+		configuredAgent = agyAgent
+	}
 	// A runtime's launcher as a start in that host runs it: where the host's engine runs only its own launchers, its
 	// provider of the name, whatever launcher of the shell's or of Persona's has it too (#8140).
 	if runtime, model := n.startRuntimeIn(ctx, name); runtime != nil {
@@ -101,7 +106,7 @@ func (n *Node) workSessionOptions(ctx context.Context, name, configuredAgent, ho
 	if isManaged {
 		command = opts.AgentType
 	}
-	if err := loginShell(ctx, "command -v "+shellQuote(command)+" >/dev/null").Run(); err != nil {
+	if err := loginShell(ctx, localCallableCommand(command)).Run(); err != nil {
 		return opts, workStartRefused("work_launcher_unavailable", "The launcher command is missing on this computer.")
 	}
 	// A Codex in a terminal starts with no first message too: it waits in its box for one (codex_waiting.go).

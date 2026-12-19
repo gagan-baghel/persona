@@ -138,7 +138,7 @@ final class ShellSwitchTests: XCTestCase {
     @MainActor func testSwitchAfterKnowledge() { roundTrip("sidebar-知识库", title: "知识库") }
     @MainActor func testSwitchAfterInbox() { roundTrip("sidebar-inbox", title: "收件箱") }
     @MainActor func testSwitchAfterRoutines() { roundTrip("sidebar-定时任务", title: "定时任务") }
-    @MainActor func testSwitchAfterMachines() { roundTrip("sidebar-machines", title: "机器") }
+    @MainActor func testSwitchAfterMachines() { roundTrip("sidebar-machines", title: "资源") }
 
     /// Knowledge searched, and swiped back with the search still open: UIKit left the system navigation bar over Assistant's root
     /// (the top bar ~106 pt down, a tap on the switch where it belongs hitting the empty bar).

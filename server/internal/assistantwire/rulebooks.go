@@ -72,6 +72,9 @@ type RulebooksListParams struct{}
 
 type RulebooksListResult struct {
 	Rulebooks []RulebookConfig `json:"rulebooks"`
+	// Factbooks are the managed factbooks the owner set up (assistant.factbooks); additive for extensions that mirror
+	// fact entries. Empty when none are configured.
+	Factbooks []FactbookConfig `json:"factbooks,omitempty"`
 }
 
 type EntriesWriteParams struct {
@@ -91,14 +94,27 @@ type EntriesWriteResult struct {
 	Deduplicated bool                 `json:"deduplicated,omitempty"`
 }
 
+// EntryWithdrawStatus is what assistant.entries.withdraw makes of an active rule: retired (superseded) or marked wrong.
+type EntryWithdrawStatus string
+
+const (
+	EntryWithdrawSuperseded EntryWithdrawStatus = "superseded"
+	EntryWithdrawWrong      EntryWithdrawStatus = "wrong"
+)
+
+// Valid reports whether st is one of the two.
+func (st EntryWithdrawStatus) Valid() bool {
+	return st == EntryWithdrawSuperseded || st == EntryWithdrawWrong
+}
+
 type EntriesWithdrawParams struct {
-	ID             LedgerEntryID `json:"id"`
-	Status         string        `json:"status"`
-	Reason         string        `json:"reason"`
-	OwnerUIToken   string        `json:"owner_ui_token,omitempty"`
-	CallerSession  string        `json:"caller_session,omitempty"`
-	ExpectedHeadID LedgerEntryID `json:"expected_head_id,omitempty"`
-	IdempotencyKey string        `json:"idempotency_key,omitempty"`
+	ID             LedgerEntryID       `json:"id"`
+	Status         EntryWithdrawStatus `json:"status"`
+	Reason         string              `json:"reason"`
+	OwnerUIToken   string              `json:"owner_ui_token,omitempty"`
+	CallerSession  string              `json:"caller_session,omitempty"`
+	ExpectedHeadID LedgerEntryID       `json:"expected_head_id,omitempty"`
+	IdempotencyKey string              `json:"idempotency_key,omitempty"`
 }
 
 type EntriesWithdrawResult struct {
@@ -133,7 +149,7 @@ func EntriesWriter(ctx context.Context) (id string, owner bool) {
 	return w.id, w.owner
 }
 
-// RulebookRender is a rulebook rendered from its entries (assistant.RenderRulebook): the active rules as Markdown, in
+// RulebookRender is a rulebook rendered from its entries (rulebooks.Render): the active rules as Markdown, in
 // the rulebook's group order, and the rest (superseded, expired, marked wrong) as a history; the active text's size
 // and digest, and which active rules expire within RulebookExpiringSoon or are due for review.
 type RulebookRender struct {

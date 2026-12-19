@@ -1,10 +1,11 @@
 package node
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
-	"os/exec"
+	"net"
 	"reflect"
 	"strings"
 	"testing"
@@ -15,9 +16,10 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
-// nodeRPC's adapter decodes a call's params into the method's own type once: a field the type does not have (a newer
+// Bind decodes a call's params into the method's own type once: a field the type does not have (a newer
 // manager's) is ignored, empty params leave it zero, and params that do not decode are refused in the handlers' words,
 // "bad <method> params", with the decoder's error as the cause.
 func TestNodeRPCDecodesParamsIntoTheMethodsType(t *testing.T) {
@@ -27,12 +29,13 @@ func TestNodeRPCDecodesParamsIntoTheMethodsType(t *testing.T) {
 		Count int    `json:"count"`
 	}
 	var got []params
-	h := rpcHandler("planted.decode", func(_ *Node, _ context.Context, p params) (string, error) {
+	var table Methods
+	Bind(&table, "planted.decode", func(_ context.Context, p params) (string, error) {
 		got = append(got, p)
 		return "ok:" + p.Name, nil
 	})
 	for _, raw := range []string{`{"name":"a","count":2,"added_by_a_newer_manager":{"x":[1]}}`, ``, `null`} {
-		out, err := h(nil, t.Context(), json.RawMessage(raw))
+		out, err, _ := table.Dispatch(t.Context(), "planted.decode", json.RawMessage(raw))
 		if err != nil || out == nil {
 			t.Fatalf("%q: %v, %v", raw, out, err)
 		}
@@ -40,9 +43,11 @@ func TestNodeRPCDecodesParamsIntoTheMethodsType(t *testing.T) {
 	if want := []params{{"a", 2}, {}, {}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("decoded %+v, want %+v", got, want)
 	}
-	out, err := h(nil, t.Context(), json.RawMessage(`{"count":"two"}`))
+	out, err, _ := table.Dispatch(t.Context(), "planted.decode", json.RawMessage(`{"count":"two"}`))
 	var cause *json.UnmarshalTypeError
-	if out != nil || err == nil || err.Error() != "bad planted.decode params" || !errors.As(err, &cause) {
+	var refused paramsError
+	if out != nil || !errors.As(err, &refused) || refused.method != "planted.decode" || !errors.As(err, &cause) ||
+		strings.Contains(err.Error(), cause.Error()) {
 		t.Fatalf("undecodable params: %v, %v (want bad planted.decode params, caused by the decoder's error)", out, err)
 	}
 	if len(got) != 3 {
@@ -55,14 +60,15 @@ func TestNodeRPCDecodesParamsIntoTheMethodsType(t *testing.T) {
 func TestNodeRPCHandsRawParamsOverAsTheyCame(t *testing.T) {
 	t.Parallel()
 	raw := json.RawMessage(` {"password":"aHVudGVyMg=="} `)
-	h := rpcHandler("planted.raw", func(_ *Node, _ context.Context, p json.RawMessage) (any, error) {
+	var table Methods
+	Bind(&table, "planted.raw", func(_ context.Context, p json.RawMessage) (any, error) {
 		if &p[0] != &raw[0] || len(p) != len(raw) {
 			t.Errorf("handed %q, a copy of the params", p)
 		}
 		clear(p)
 		return nil, nil
 	})
-	if _, err := h(nil, t.Context(), raw); err != nil {
+	if _, err, _ := table.Dispatch(t.Context(), "planted.raw", raw); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Trim(string(raw), "\x00") != "" {
@@ -70,45 +76,35 @@ func TestNodeRPCHandsRawParamsOverAsTheyCame(t *testing.T) {
 	}
 }
 
-// Every registration is checked where it is made: a name the table cannot answer, a missing handler and a second
-// registration are refused, each for its own reason.
+// The ordinary table rejects protected and reserved names for distinct reasons.
 func TestMethodTableAdmitsOnlyNamesItCanAnswer(t *testing.T) {
 	t.Parallel()
-	handler := func(*Node, context.Context, json.RawMessage) (any, error) { return nil, nil }
-	var table methodTable
-	table.register("planted.kept", handler)
 	for _, tc := range []struct {
 		name methodName
-		h    methodHandler
 		want error // nil: admitted
 	}{
-		{"machine.planted", handler, nil},
-		{"sessions.planted", handler, nil}, // sessions., not session.
-		{"", handler, errUnnamedMethod},
-		{"machine.planted", nil, errNoHandler},
-		{"planted.kept", handler, errRegisteredTwice},
-		{"assistant.segment.planted", handler, errReservedPrefix},
-		{methodGitBackendPrefix + "status", handler, errReservedPrefix},
-		{"node.update.planted", handler, errReservedPrefix},
-		{"task.workspace.capabilities", handler, errReservedPrefix},
-		{"plugin.node.planted", handler, errReservedPrefix},
-		{nodeproto.SourceSend, handler, errDeliveryAlias},
-		{nodeproto.OwnerInterrupt, handler, errDeliveryAlias},
-		{nodeproto.OwnerCardAnswer, handler, errDeliveryAlias},
-		{"session.planted", handler, errSessionBound},
-		{"terminal.planted", handler, errSessionBound},
-		{"assistant.send", handler, errSessionBound},
-		{assistantwire.DeviceAssistantAnswerAgain, handler, errSessionBound},
-		{"assistant.permissions.reset", handler, errSessionBound},
-		{"codex.answer", handler, errSessionBound},
+		{"machine.planted", nil},
+		{"sessions.planted", nil}, // sessions., not session.
+		{"", errUnnamedMethod},
+		{"assistant.segment.planted", errReservedPrefix},
+		{methodGitBackendPrefix + "status", errReservedPrefix},
+		{"node.update.planted", errReservedPrefix},
+		{"task.workspace.capabilities", errReservedPrefix},
+		{"plugin.node.planted", errReservedPrefix},
+		{nodeproto.SourceSend, errDeliveryAlias},
+		{nodeproto.OwnerInterrupt, errDeliveryAlias},
+		{nodeproto.OwnerCardAnswer, errDeliveryAlias},
+		{"session.planted", errSessionBound},
+		{"terminal.planted", errSessionBound},
+		{"assistant.send", errSessionBound},
+		{assistantwire.DeviceAssistantAnswerAgain, errSessionBound},
+		{"assistant.permissions.reset", errSessionBound},
+		{"codex.answer", errSessionBound},
 	} {
-		err := table.admit(tc.name, tc.h)
+		err := tc.name.tableRefusal(false)
 		if tc.want == nil && err != nil || tc.want != nil && !errors.Is(err, tc.want) {
 			t.Errorf("admit(%q): %v, want %v", tc.name, err, tc.want)
 		}
-	}
-	if _, _, ok := table.answer(nil, t.Context(), "machine.planted", nil); ok {
-		t.Fatal("admit changed the table")
 	}
 }
 
@@ -126,63 +122,27 @@ func TestNodeRPCPanicsOnARefusedName(t *testing.T) {
 		}()
 		nodeRPC(planted, func(*Node, context.Context, json.RawMessage) (any, error) { return nil, nil })
 	}()
-	if _, _, ok := nodeMethods.answer(nil, t.Context(), planted, nil); ok {
+	if _, ok := nodeBindings[planted]; ok {
 		t.Fatalf("the table holds %s", planted)
 	}
 }
 
 // The methods that moved from handleMethod's switch into the table answer through Node.handle as the switch had them
 // answer: the same result and the same error, for params they take and params they refuse. before is the switch's
-// case as it was; for machine.ports and machine.processes, which decoded their params themselves, it includes that
-// decode. Calls with effects (a kill, a service action, a secret, a model request) use params refused before anything
+// case as it was. Calls with effects (a kill, a service action, a secret, a model request) use params refused before anything
 // runs. clipboard.get is only looked up: answering it reads this computer's clipboard.
 func TestMethodsMovedToTheTableAnswerAsBefore(t *testing.T) {
 	moved := []methodName{"sessions.history", "workspace.naming.resolve", "node.doctor", "node.doctor.fix",
-		proto.MethodMachineNetwork, proto.MethodRoutineCheck, proto.MethodSecretRun, proto.MethodSecretStage,
-		proto.MethodModelHTTP, proto.MethodModelRun, methodClipboardGet, methodClipboardSet, proto.MethodMachinePorts,
-		proto.MethodMachineProcesses, proto.MethodMachineProcessKill, proto.MethodMachineServices,
-		proto.MethodMachineServiceLogs, proto.MethodMachineServiceAction}
+		proto.MethodRoutineCheck, proto.MethodSecretRun, proto.MethodSecretStage,
+		proto.MethodModelHTTP, proto.MethodModelRun, methodClipboardGet, methodClipboardSet,
+		proto.MethodMachineProcessKill, proto.MethodMachineServiceAction}
 	for _, m := range moved {
-		if nodeMethods.handlers[m] == nil {
+		if nodeBindings[m] == nil {
 			t.Errorf("%s is not in the method table", m)
 		}
 	}
 
 	type handler = func(*Node, context.Context, json.RawMessage) (any, error)
-	decoded := func(method string, call func(n *Node, ctx context.Context, raw json.RawMessage) (any, error, bool)) handler {
-		return func(n *Node, ctx context.Context, raw json.RawMessage) (any, error) {
-			if out, err, ok := call(n, ctx, raw); ok {
-				return out, err
-			}
-			return nil, errors.New("bad " + method + " params")
-		}
-	}
-	ports := decoded(proto.MethodMachinePorts, func(n *Node, ctx context.Context, raw json.RawMessage) (any, error, bool) {
-		var p proto.MachinePortsParams
-		if len(raw) > 0 && json.Unmarshal(raw, &p) != nil {
-			return nil, nil, false
-		}
-		out, err := n.machinePorts(ctx, p)
-		return out, err, true
-	})
-	processes := decoded(proto.MethodMachineProcesses, func(n *Node, ctx context.Context, raw json.RawMessage) (any, error, bool) {
-		var p proto.MachineProcessesParams
-		if len(raw) > 0 && json.Unmarshal(raw, &p) != nil {
-			return nil, nil, false
-		}
-		out, err := n.machineProcesses(ctx, p)
-		return out, err, true
-	})
-	services := func() *Node {
-		return &Node{serviceRunner: &machineServiceRunner{
-			goos:     "plan9",
-			now:      func() time.Time { return time.Unix(1700000000, 0) },
-			lookPath: func(string) (string, error) { return "", exec.ErrNotFound },
-			run: func(context.Context, int, string, ...string) ([]byte, bool, error) {
-				return nil, false, errors.New("ran a command")
-			},
-		}}
-	}
 	plain := func() *Node { return &Node{} }
 
 	for _, tc := range []struct {
@@ -197,14 +157,13 @@ func TestMethodsMovedToTheTableAnswerAsBefore(t *testing.T) {
 		{"sessions.history", `{"since":`, plain,
 			func(n *Node, ctx context.Context, p json.RawMessage) (any, error) { return n.sessionsHistory(ctx, p) },
 			"sessions.history: malformed params"},
-		{"workspace.naming.resolve", `{`, plain, (*Node).resolveWorkspaceNaming, "unexpected end of JSON input"},
+		{"workspace.naming.resolve", `{`, plain, localRPC((*localws.Service).ResolveWorkspaceNaming), "unexpected end of JSON input"},
 		{"node.doctor", `{"fix":"yes"}`, plain,
 			func(n *Node, ctx context.Context, p json.RawMessage) (any, error) { return n.doctor(ctx, p, false) },
 			"bad node.doctor params"},
 		{"node.doctor.fix", `{"fix":"yes"}`, plain,
 			func(n *Node, ctx context.Context, p json.RawMessage) (any, error) { return n.doctor(ctx, p, true) },
 			"bad node.doctor params"},
-		{proto.MethodMachineNetwork, `{"unknown_field":true}`, plain, (*Node).machineNetwork, ""},
 		{proto.MethodRoutineCheck, `{"command":"","timeout":1}`, plain,
 			func(_ *Node, ctx context.Context, p json.RawMessage) (any, error) { return routineCheck(ctx, p) },
 			"invalid routine check command or timeout"},
@@ -217,16 +176,9 @@ func TestMethodsMovedToTheTableAnswerAsBefore(t *testing.T) {
 		{proto.MethodModelRun, `{"launcher":`, plain, (*Node).modelRun, "model.run: bad params"},
 		{methodClipboardSet, `{"mime":`, plain,
 			func(_ *Node, ctx context.Context, p json.RawMessage) (any, error) { return clipshare.Set(ctx, p) }, ""},
-		{proto.MethodMachinePorts, `[1]`, plain, ports, "bad machine.ports params"},
-		{proto.MethodMachinePorts, `{"protocol":"icmp"}`, plain, ports, `invalid protocol "icmp": expected tcp or udp`},
-		{proto.MethodMachineProcesses, `{"sort":7}`, plain, processes, "bad machine.processes params"},
-		{proto.MethodMachineProcesses, `{"sort":"size"}`, plain, processes,
-			`invalid sort "size": expected cpu, memory, or uptime`},
 		{proto.MethodMachineProcessKill, ``, plain, (*Node).machineProcessKill, "bad machine.process.kill params"},
 		{proto.MethodMachineProcessKill, `{"pid":1,"signal":"SIGTERM"}`, plain, (*Node).machineProcessKill,
 			"refusing to signal system or invalid PID"},
-		{proto.MethodMachineServices, `{}`, services, (*Node).machineServices, ""},
-		{proto.MethodMachineServiceLogs, `{`, plain, (*Node).machineServiceLogs, "invalid machine.service_logs params"},
 		{proto.MethodMachineServiceAction, `{"kind":"systemd"}`, plain, (*Node).machineServiceAction, ""},
 	} {
 		t.Run(string(tc.method)+" "+tc.params, func(t *testing.T) {
@@ -257,4 +209,97 @@ func wireError(err error) string {
 		return string(b)
 	}
 	return err.Error()
+}
+
+func TestBindSessionAdmission(t *testing.T) {
+	n, _, _, _ := setNode(t)
+	n.idAlias = map[string]paneAlias{"old": {id: "current"}}
+	n.execution().Routes().NotePrefix("manager")
+	n.execution().Routes().Advance("current", proto.SessionRouteRef{Kind: proto.SessionRouteTerminal, ID: "pane"}, "manager:5")
+	type input struct {
+		Value int64 `json:"value"`
+	}
+	calls := 0
+	BindSession(n.methods(), "session.planted", func(ctx context.Context, a Admission, p input) (int64, error) {
+		calls++
+		if a.SessionID() != "current" {
+			t.Errorf("admitted %q", a.SessionID())
+		}
+		if route, ok := sessionRouteFrom(ctx); !ok || route.ID != "pane" {
+			t.Errorf("missing route: %+v", route)
+		}
+		return p.Value, nil
+	})
+	raw := json.RawMessage(`{"session_id":"old","route":{"kind":"terminal","id":"pane"},"route_epoch":"manager:5","value":9007199254740993,"future":true}`)
+	if _, _, ok := n.methods().Dispatch(t.Context(), "session.planted", raw); ok {
+		t.Fatal("ordinary dispatch reached a protected handler")
+	}
+	for _, epoch := range []string{"manager:4", "previous:99"} {
+		_, err := n.handle(t.Context(), "session.planted", json.RawMessage(strings.Replace(string(raw), "manager:5", epoch, 1)))
+		assertStaleRouteNone(t, err)
+	}
+	n.codices = newCodexRegistry()
+	n.codices.config.BlockedIDs = []string{"current"}
+	if _, err := n.handle(t.Context(), "session.planted", raw); rpcCode(err) != "identity_conflict" {
+		t.Fatalf("blocked alias: %v", err)
+	}
+	n.codices.config.BlockedIDs = nil
+	got, err := n.handle(t.Context(), "session.planted", raw)
+	if err != nil || got != int64(9007199254740993) || calls != 1 {
+		t.Fatalf("got %v, %v after %d calls", got, err, calls)
+	}
+}
+
+func TestBindRejectsDuplicatesAndAliases(t *testing.T) {
+	var methods Methods
+	plain := func(context.Context, struct{}) (int, error) { return 1, nil }
+	protected := func(context.Context, Admission, struct{}) (int, error) { return 2, nil }
+	Bind(&methods, "planted", plain)
+	BindSession(&methods, "session.planted", protected)
+	reject := func(name string, bind func()) {
+		t.Helper()
+		defer func() {
+			if msg, _ := recover().(string); !strings.Contains(msg, name) {
+				t.Errorf("binding %q: want registration panic, got %q", name, msg)
+			}
+		}()
+		bind()
+	}
+	reject("nil.handler", func() { Bind[struct{}, int](&methods, "nil.handler", nil) })
+	reject("session.nil", func() { BindSession[struct{}, int](&methods, "session.nil", nil) })
+	for _, name := range []string{"planted", "session.planted", nodeproto.SourceSend, nodeproto.OwnerInterrupt, nodeproto.OwnerCardAnswer, "plugin.node.x"} {
+		reject(name, func() { Bind(&methods, name, plain) })
+		reject(name, func() { BindSession(&methods, name, protected) })
+	}
+}
+
+func TestBindDrainsAfterReplyWrite(t *testing.T) {
+	n := &Node{reload: &ResidentReload{}}
+	Bind(n.methods(), "planted.reply", func(context.Context, struct{}) (string, error) { return "finished", nil })
+	if _, err := n.handle(t.Context(), "planted.reply", nil); err != nil || n.reload.admitted() != 0 {
+		t.Fatalf("direct call did not drain: %v", err)
+	}
+	reader, writer := net.Pipe()
+	defer writer.Close()
+	defer reader.Close()
+	peer := rpc.New("n", writer)
+	peer.TrackReplies = true
+	peer.OnRequest = n.handle
+	send, end := servePeer(t, peer, false)
+	defer end()
+	send(`{"id":"h1","method":"planted.reply"}`)
+	// Consume one byte. The synchronous pipe holds the rest of the reply in Write.
+	reader.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var first [1]byte
+	if _, err := reader.Read(first[:]); err != nil {
+		t.Fatal(err)
+	}
+	if got := n.reload.admitted(); got != 1 {
+		t.Fatalf("during reply: admitted %d, want 1", got)
+	}
+	line, err := bufio.NewReader(reader).ReadString('\n')
+	if err != nil || !strings.Contains(line, `"result":"finished"`) {
+		t.Fatalf("reply %q: %v", line, err)
+	}
+	waitFor(t, "reply to release admission", func() bool { return n.reload.admitted() == 0 })
 }

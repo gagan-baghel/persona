@@ -59,30 +59,200 @@ public nonisolated enum PlanStartReason: Codable, Hashable, Sendable {
     }
 }
 
+/// How certain the hub is that a planned task overlaps an existing task: confirmed (deterministic match safe to
+/// collapse automatically) or suspected (heuristic, LLM, or repository link match requiring owner review). Closed: an
+/// unknown value is treated conservatively as suspected and counted.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum PlanOverlapCertainty: Codable, Hashable, Sendable {
+    case confirmed
+    case suspected
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [PlanOverlapCertainty] = [.confirmed, .suspected]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "confirmed": self = .confirmed
+        case "suspected": self = .suspected
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .confirmed: "confirmed"
+        case .suspected: "suspected"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+        if case .unknown = self { PlanStartWireDefects.unknownEnum?("PlanOverlapCertainty", raw) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// Plain semantic state of an existing to-do referenced by an overlap: working, waiting, needs_you, or done. Closed:
+/// a newer value decodes as unknown and is counted.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum PlanOverlapTodoState: Codable, Hashable, Sendable {
+    case working
+    case waiting
+    case needsYou
+    case done
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [PlanOverlapTodoState] = [.working, .waiting, .needsYou, .done]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "working": self = .working
+        case "waiting": self = .waiting
+        case "needs_you": self = .needsYou
+        case "done": self = .done
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .working: "working"
+        case .waiting: "waiting"
+        case .needsYou: "needs_you"
+        case .done: "done"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+        if case .unknown = self { PlanStartWireDefects.unknownEnum?("PlanOverlapTodoState", raw) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// One per-task overlap finding computed for an open TaskPlan.
+public nonisolated struct PlanTaskOverlap: Codable, Hashable, Sendable {
+    /// Zero-based index of the task in the plan.
+    public var taskIndex: Int
+    /// Overlap certainty level.
+    public var certainty: PlanOverlapCertainty
+    /// Existing to-do that covers or overlaps this planned task.
+    public var todoId: TodoID?
+    /// User-facing title of the existing to-do.
+    public var todoTitle: String?
+    /// Navigable relative or external URL to open the existing to-do.
+    public var todoUrl: String?
+    /// Current semantic state of the existing to-do.
+    public var todoState: PlanOverlapTodoState?
+
+    public init(taskIndex: Int = 0, certainty: PlanOverlapCertainty = .unknown(""), todoId: TodoID? = nil, todoTitle: String? = nil, todoUrl: String? = nil, todoState: PlanOverlapTodoState? = nil) {
+        self.taskIndex = taskIndex
+        self.certainty = certainty
+        self.todoId = todoId
+        self.todoTitle = todoTitle
+        self.todoUrl = todoUrl
+        self.todoState = todoState
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case taskIndex = "task_index"
+        case certainty
+        case todoId = "todo_id"
+        case todoTitle = "todo_title"
+        case todoUrl = "todo_url"
+        case todoState = "todo_state"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.taskIndex = (try? c.decodeIfPresent(Int.self, forKey: .taskIndex)) ?? 0
+        self.certainty = (try? c.decodeIfPresent(PlanOverlapCertainty.self, forKey: .certainty)) ?? .unknown("")
+        self.todoId = try? c.decodeIfPresent(TodoID.self, forKey: .todoId)
+        self.todoTitle = try? c.decodeIfPresent(String.self, forKey: .todoTitle)
+        self.todoUrl = try? c.decodeIfPresent(String.self, forKey: .todoUrl)
+        self.todoState = try? c.decodeIfPresent(PlanOverlapTodoState.self, forKey: .todoState)
+    }
+}
+
+/// Recorded coverage attribution stored on a settled PlanTask when skipped or auto-reconciled because an existing
+/// to-do already covers the work.
+public nonisolated struct PlanTaskCoveredBy: Codable, Hashable, Sendable {
+    /// Existing to-do covering this task.
+    public var todoId: TodoID
+    /// Title of the covering to-do at settlement time.
+    public var todoTitle: String?
+    /// Navigable URL of the covering to-do.
+    public var todoUrl: String?
+    /// True when reconciled automatically from confirmed coverage rather than skipped manually.
+    public var auto: Bool?
+
+    public init(todoId: TodoID = TodoID(""), todoTitle: String? = nil, todoUrl: String? = nil, auto: Bool? = nil) {
+        self.todoId = todoId
+        self.todoTitle = todoTitle
+        self.todoUrl = todoUrl
+        self.auto = auto
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case todoId = "todo_id"
+        case todoTitle = "todo_title"
+        case todoUrl = "todo_url"
+        case auto
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.todoId = (try? c.decodeIfPresent(TodoID.self, forKey: .todoId)) ?? TodoID("")
+        self.todoTitle = try? c.decodeIfPresent(String.self, forKey: .todoTitle)
+        self.todoUrl = try? c.decodeIfPresent(String.self, forKey: .todoUrl)
+        self.auto = try? c.decodeIfPresent(Bool.self, forKey: .auto)
+    }
+}
+
 /// Server-computed presentation of an open TaskPlan, carried as its optional start field. remember contains
 /// zero-based indexes of writable tasks not covered by tasks.trust, and is present only when reason is
-/// start_authorization. An empty or omitted remember offers no checkbox. Absence of the whole start field is the
-/// legacy-hub compatibility path.
+/// start_authorization. An empty or omitted remember offers no checkbox. overlaps carries per-task overlap findings
+/// when any task matches or may duplicate existing work. Absence of the whole start field is the legacy-hub
+/// compatibility path.
 public nonisolated struct PlanStartView: Codable, Hashable, Sendable {
     /// Why this open plan waits for the owner.
     public var reason: PlanStartReason
     /// Zero-based task indexes for which Start These Directly can usefully remember a tasks.trust kind; omitted or
     /// empty when there are none.
     public var remember: [Int]?
+    /// Per-task overlap findings for this open plan; omitted or empty when none exist.
+    public var overlaps: [PlanTaskOverlap]?
 
-    public init(reason: PlanStartReason = .unknown(""), remember: [Int]? = nil) {
+    public init(reason: PlanStartReason = .unknown(""), remember: [Int]? = nil, overlaps: [PlanTaskOverlap]? = nil) {
         self.reason = reason
         self.remember = remember
+        self.overlaps = overlaps
     }
 
     enum CodingKeys: String, CodingKey {
         case reason
         case remember
+        case overlaps
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.reason = (try? c.decodeIfPresent(PlanStartReason.self, forKey: .reason)) ?? .unknown("")
         self.remember = try? c.decodeIfPresent([Int].self, forKey: .remember)
+        self.overlaps = try? c.decodeIfPresent([PlanTaskOverlap].self, forKey: .overlaps)
     }
 }

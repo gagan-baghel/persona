@@ -8,6 +8,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // silentListener is a real loopback listener whose accept queue is full: the kernel drops every further SYN, so a
@@ -42,6 +44,7 @@ func silentListener(t *testing.T, ip string, port int) {
 // With real dialers every attempt ends with its own "i/o timeout" when the request's deadline passes, at the same
 // moment as the deadline itself; the dial must still report the deadline (errors.Is), whichever it sees first.
 func TestRaceRealSocketsDeadlineIsContextError(t *testing.T) {
+	testkit.Slow(t, "20 rounds of a 600 ms dial deadline against real sockets")
 	probe, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

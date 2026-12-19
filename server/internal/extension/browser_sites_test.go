@@ -181,3 +181,38 @@ func TestBrowserSitesNeedConsentOnlyWhenWidened(t *testing.T) {
 		t.Fatal("dropping the site list widens back to the legacy grant and must require consent")
 	}
 }
+
+func TestFillSiteMatchesLikeOnePassword(t *testing.T) {
+	for _, c := range []struct {
+		origin   string
+		websites []string
+		want     bool
+	}{
+		{"https://login.example.com", []string{"https://login.example.com/signin"}, true},
+		{"https://login.example.com", []string{"example.com"}, true},             // a subdomain of the item's site
+		{"https://login.example.com", []string{"https://www.example.com"}, true}, // www. left off the website
+		{"https://example.com", []string{"https://www.example.com"}, true},
+		{"https://login.example.com", []string{"http://login.example.com"}, true}, // the page is https, the host the same
+		{"https://example.com", []string{"login.example.com"}, false},             // a parent is not a subdomain
+		{"https://login.example.com.evil.example", []string{"example.com"}, false},
+		{"https://notexample.com", []string{"example.com"}, false},
+		{"http://login.example.com", []string{"login.example.com"}, false}, // never over http
+		{"https://login.example.com:8443", []string{"login.example.com"}, false},
+		{"https://login.example.com:8443", []string{"https://login.example.com:8443"}, true},
+		{"https://login.example.co.uk", []string{"co.uk"}, false}, // a public suffix matches nothing under it
+		{"https://example.com", []string{"com"}, false},
+		{"https://203.0.113.5", []string{"https://203.0.113.5"}, true},
+		{"https://1.203.0.113.5", []string{"203.0.113.5"}, false},
+		{"https://login.example.com", []string{"android://com.example.app", "ssh://login.example.com"}, false},
+		{"https://login.example.com", nil, false},
+		// A frame of the same registrable domain is not on an item that names another host of it.
+		{"https://idmsa.example.com", []string{"https://appstoreconnect.example.com"}, false},
+		{"https://idmsa.example.com", []string{"example.com"}, true},
+		{"https://user-content.github.io", []string{"https://github.io"}, false}, // a private public suffix
+		{"null", []string{"example.com"}, false},                                 // an opaque (sandboxed) frame
+	} {
+		if got := FillSiteMatches(c.origin, c.websites); got != c.want {
+			t.Errorf("FillSiteMatches(%q, %q) = %v", c.origin, c.websites, got)
+		}
+	}
+}

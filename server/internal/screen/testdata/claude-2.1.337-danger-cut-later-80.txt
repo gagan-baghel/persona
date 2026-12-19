@@ -1,0 +1,24 @@
+ │ await page.goto("file://" + html);
+ │ fs.mkdirSync(out, { recursive: true });
+ │ let i = 0;
+ │ for (const s of await page.$$("section")) {
+ │   i += 1;
+ │   await s.screenshot({ path: `${out}/${String(i).padStart(2, "0")}.png` });
+ │ }
+ │ await browser.close();
+ │ console.log("SNAP: " + i + " sections");
+ │ EOF
+ │ mkdir -p ./out && node snap.mjs ./index.html ./out 2>&1 | tail -2
+ │ ls ./out
+ │ echo done
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ This shell -c script runs rm and could not be checked
+ ⚠ Claude Code will automatically block this request in 1:47, to avoid holding
+ up an unattended session
+
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+ ↑ 14 more lines
+ Esc to cancel · Tab to amend

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,7 +24,9 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extension/egress"
 	"github.com/nwverse/persona/server/internal/extwire"
 )
 
@@ -187,7 +190,7 @@ func TestAnotherManagersExtensionReachesTheHubThroughIt(t *testing.T) {
 	if !strings.HasPrefix(tok, extTokenPrefix) || got["init"] != tok || got["url"] != relay {
 		t.Fatalf("one token of its scopes, in the environment and in initialize: %v", got)
 	}
-	if !strings.HasPrefix(relay, "http://127.0.0.1:") || relay == f.srv.URL || relay == hubLocalURL(h.cfg.Listen) {
+	if !strings.HasPrefix(relay, "http://127.0.0.1:") || relay == f.srv.URL || relay == hubDirectURL(h.cfg.Listen) {
 		t.Fatalf("the hub's API is the manager's relay on the loopback, not %q", relay)
 	}
 	if got["manager"] != "work" || got["init_manager"] != "work" {
@@ -427,5 +430,221 @@ func TestAnotherManagersConfiguredExtension(t *testing.T) {
 	if code := relayDo(t, "GET", echo["hub"]+"/api/v1/machines", map[string]string{"Authorization": "Bearer " + echo["token"]}); code != 200 ||
 		f.last().Get("Authorization") != "Bearer "+echo["token"] {
 		t.Fatalf("through the relay: %d %v", code, f.last())
+	}
+}
+
+// separatedTestBusToken stands for the bus token of the built-in manager running as a service of its own.
+const separatedTestBusToken = "separated-assistant-fixture-bus-token"
+
+// separatedHubRequest is what the mock Hub received.
+type separatedHubRequest struct {
+	uri, authorization, proof, host string
+}
+
+// A built-in manager running as a separate service has no Hub listener on its own loopback. Its scoped extension gets
+// the manager relay both in PERSONA_HUB_URL and in initialize, and the sandbox egress forwards the virtual Hub host
+// to that same relay; Options.HubURL is the only way out to the mock Hub.
+func TestSeparatedBuiltinManagerExtensionsAndEgressUseItsRelay(t *testing.T) {
+	var mu sync.Mutex
+	var seen []separatedHubRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, separatedHubRequest{uri: r.URL.RequestURI(), authorization: r.Header.Get("Authorization"),
+			proof: r.Header.Get(extwire.HeaderManagerProof), host: r.Host})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	last := func() separatedHubRequest {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		if len(seen) == 0 {
+			t.Fatal("the mock Hub received no request")
+		}
+		return seen[len(seen)-1]
+	}
+
+	h := newTestManager(t)
+	h.opts.ManagerID = assistantwire.AssistantID
+	h.opts.HubRemote = true
+	h.opts.HubURL = srv.URL
+	h.opts.HubClient = srv.Client()
+	h.opts.HubProofKey = extwire.ProofKey(separatedTestBusToken)
+	h.opts.Connected = func() bool { return true }
+	h.opts.Connection = func() any { return 1 }
+	h.store = newExtensionStore()
+	startTestExtensions(t, h)
+	mux := h.routes()
+	master := h.cfg.Token
+	installDir(t, mux, master, scopedPackage(t, `["kb.read"]`))
+	got := scopedWhoami(t, h, mux, master)
+	tok, _ := got["env"].(string)
+	relay, _ := got["env_url"].(string)
+	if !strings.HasPrefix(tok, extTokenPrefix) || got["init"] != tok || got["url"] != relay {
+		t.Fatalf("one scoped token in the environment and initialize: %v", got)
+	}
+	if !strings.HasPrefix(relay, "http://127.0.0.1:") || relay == srv.URL || relay == hubDirectURL(h.cfg.Listen) {
+		t.Fatalf("the separated built-in manager's Hub entry is its own relay, not %q", relay)
+	}
+	if u, err := h.extensions.hubURL(); err != nil || u != relay {
+		t.Fatalf("hubURL() = %q, %v; want the started relay %q", u, err, relay)
+	}
+	checkProof := func(req separatedHubRequest, uri string) {
+		t.Helper()
+		p, err := extwire.ParseProof(req.proof)
+		if err != nil || p.Manager != assistantwire.AssistantID ||
+			!p.Valid(extwire.ProofKey(separatedTestBusToken), http.MethodGet, uri, tok) {
+			t.Fatalf("the assistant manager's proof for %s: %q (%v)", uri, req.proof, err)
+		}
+	}
+
+	// The non-sandboxed program's call, with the token and proof the Hub authorizes.
+	uri := "/api/v1/kb-search?q=direct"
+	if code := relayDo(t, "GET", relay+uri, map[string]string{"Authorization": "Bearer " + tok}); code != http.StatusOK {
+		t.Fatalf("through the relay: %d", code)
+	}
+	req := last()
+	if req.uri != uri || req.authorization != "Bearer "+tok {
+		t.Fatalf("the Hub got %+v", req)
+	}
+	checkProof(req, uri)
+	a := h.authorize(extwire.Authorize{Hash: hashToken(tok), Pattern: "GET /api/v1/kb-search", Method: http.MethodGet,
+		Path: "/api/v1/kb-search"})
+	if !a.OK || a.Extension != "scoped" {
+		t.Fatalf("the token opens kb.read as the assistant's extension: %+v", a)
+	}
+
+	// The sandbox's egress proxy dials the same relay for hub.persona.internal, and the relay reaches the same mock
+	// Hub. No listener on the manager's own 18660 is involved.
+	px, err := h.extensions.egress()
+	if err != nil {
+		t.Fatalf("egress: %v", err)
+	}
+	defer px.Close()
+	if want := strings.TrimPrefix(relay, "http://"); px.HubAddr != want {
+		t.Fatalf("egress HubAddr = %q, want the relay %q", px.HubAddr, want)
+	}
+	purl := px.Register("scoped", egress.Rule{Hub: true})
+	if purl == "" {
+		t.Fatal("the egress proxy did not register the extension")
+	}
+	pu, err := url.Parse(purl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &http.Transport{Proxy: http.ProxyURL(pu)}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
+	httpReq, err := http.NewRequest(http.MethodGet, "http://"+egress.HubHost+"/api/v1/kb-search?q=sandbox", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+tok)
+	res, err := client.Do(httpReq)
+	if err != nil {
+		t.Fatalf("through sandbox egress: %v", err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("through sandbox egress: %d", res.StatusCode)
+	}
+	uri = "/api/v1/kb-search?q=sandbox"
+	req = last()
+	if req.uri != uri || req.authorization != "Bearer "+tok {
+		t.Fatalf("the Hub got through egress: %+v", req)
+	}
+	checkProof(req, uri)
+}
+
+// Only the co-located Hub child is direct. A non-built-in manager stays relayed even if some caller forgets the new
+// flag; the assistant service/external deployments set it explicitly.
+func TestRelayTopology(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		managerID string
+		remote    bool
+		want      bool
+	}{
+		{"legacy child", "", false, false},
+		{"assistant child", assistantwire.AssistantID, false, false},
+		{"assistant service", assistantwire.AssistantID, true, true},
+		{"assistant elsewhere", assistantwire.AssistantID, true, true},
+		{"external manager", "m-0b0b0b", false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := &Manager{}
+			h.opts.ManagerID, h.opts.HubRemote = c.managerID, c.remote
+			if got := h.relayed(); got != c.want {
+				t.Fatalf("relayed() = %v, want %v", got, c.want)
+			}
+		})
+	}
+	h := &Manager{cfg: &Config{Listen: ":18660"}}
+	h.opts.ManagerID = assistantwire.AssistantID
+	ps := &extensions{h: h}
+	got, err := ps.hubURL()
+	if err != nil || got != "http://127.0.0.1:18660" {
+		t.Fatalf("a child's direct Hub URL = %q, %v", got, err)
+	}
+}
+
+// The relay's target is an origin: alternate ports, HTTPS, IPv6 and a trailing slash are accepted without dialing;
+// a path/query/userinfo or an invalid scheme/port fails at startup instead of silently changing every API request.
+func TestSeparatedBuiltinHubURLBoundaries(t *testing.T) {
+	valid := []string{
+		"http://hub.example:18660",
+		"http://hub.example:9090/",
+		"https://hub.example:8443",
+		"http://[2001:db8::1]:18660",
+	}
+	for i, in := range valid {
+		t.Run(fmt.Sprintf("valid_%d", i), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			h := &Manager{}
+			h.opts.ManagerID = assistantwire.AssistantID
+			h.opts.HubRemote = true
+			h.opts.HubURL = in
+			h.opts.HubProofKey = extwire.ProofKey(separatedTestBusToken)
+			h.opts.Connected = func() bool { return true }
+			ps := &extensions{h: h, ctx: ctx, logf: func(string, ...any) {}}
+			got, err := ps.hubURL()
+			if err != nil {
+				t.Fatalf("%q: %v", in, err)
+			}
+			u, err := url.Parse(got)
+			if err != nil || u.Scheme != "http" || u.Host == "" {
+				t.Fatalf("%q: relay URL %q (%v)", in, got, err)
+			}
+		})
+	}
+	invalid := []string{
+		"",
+		"hub.example:18660",
+		"ftp://hub.example:18660",
+		"http://",
+		"http://hub.example:0",
+		"http://hub.example:65536",
+		"http://user:secret@hub.example:18660",
+		"http://hub.example:18660/base",
+		"http://hub.example:18660?prefix=1",
+	}
+	for i, in := range invalid {
+		t.Run(fmt.Sprintf("invalid_%d", i), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			h := &Manager{}
+			h.opts.ManagerID = assistantwire.AssistantID
+			h.opts.HubRemote = true
+			h.opts.HubURL = in
+			h.opts.HubProofKey = extwire.ProofKey(separatedTestBusToken)
+			h.opts.Connected = func() bool { return true }
+			ps := &extensions{h: h, ctx: ctx, logf: func(string, ...any) {}}
+			if got, err := ps.hubURL(); err == nil {
+				t.Fatalf("%q accepted as %q", in, got)
+			}
+		})
 	}
 }

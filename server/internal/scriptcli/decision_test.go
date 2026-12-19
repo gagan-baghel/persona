@@ -70,6 +70,48 @@ func TestDecisionGetAndWithdraw(t *testing.T) {
 	}
 }
 
+func TestDecisionRaiseRejectsNullBeforeDial(t *testing.T) {
+	for _, document := range []string{"null", " \t\nnull\r\n"} {
+		for _, file := range []string{"-", "decision.json"} {
+			client := &fake{reply: decisionReplyJSON(t, assistantwire.OutsideDecisionPending)}
+			runner := client.runner(false)
+			runner.ReadFile = func(string) ([]byte, error) { return []byte(document), nil }
+			var out, stderr bytes.Buffer
+			code := runner.Decision(t.Context(), []string{"raise", "--file", file}, strings.NewReader(document), &out, &stderr)
+			if code != ExitUsage || len(client.reqs) != 0 || out.Len() != 0 || stderr.Len() == 0 {
+				t.Errorf("%q (%s): exit %d, dialed %d times", document, file, code, len(client.reqs))
+			}
+		}
+	}
+}
+
+func TestDecisionRaiseActionEnvelope(t *testing.T) {
+	const action = `{"target_kind":"todo","target_id":"todo_sample","action":"set_priority","priority":"high","expected_version":9007199254740993,"idempotency_key":"once"}`
+	const field = `"typed_action":` + action
+	for _, document := range []string{
+		"null", " \t\r\nnull ", "[]", `"text"`, "false", "123", " \t\r\n",
+		`{` + field + `,` + field + `}`,
+		`{` + field + `,"typed_\u0061ction":{}}`,
+		`{"ref":"other",` + field + `}`,
+		`{` + field + `,"ref":null}`,
+		`{` + field + `,"unknown":true}`,
+		`{"TYPED_ACTION":` + action + `}`,
+		`{"typed_action":null}`,
+		`{"typed_action":{"priority":"low","priority":"high"}}`,
+	} {
+		client := &fake{reply: decisionReplyJSON(t, assistantwire.OutsideDecisionPending)}
+		got := decisionResult(client, document, "raise", "--file", "-")
+		if got.code != ExitUsage || len(client.reqs) != 0 {
+			t.Errorf("invalid envelope reached node: %s, exit %d", document, got.code)
+		}
+	}
+	client := &fake{reply: decisionReplyJSON(t, assistantwire.OutsideDecisionPending)}
+	got := decisionResult(client, " \t\r\n{"+field+"}", "raise", "--file", "-")
+	if got.code != ExitOK || len(client.reqs) != 1 {
+		t.Fatalf("valid envelope: %+v", got)
+	}
+}
+
 func TestDecisionExitCodesAndUsage(t *testing.T) {
 	for _, tc := range []struct {
 		name, reply string

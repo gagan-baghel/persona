@@ -103,6 +103,7 @@ test('TalkCapsuleStateMachine drives idle -> holding -> canceling / edit_on_rele
 test('ComposerTalkCapsule.ets and Conversation.ets wire Talk Capsule selectors and NativeDictation', () => {
   const capsuleSrc = readFileSync(new URL('../entry/src/main/ets/components/ComposerTalkCapsule.ets', import.meta.url), 'utf8');
   const convSrc = readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets', import.meta.url), 'utf8');
+  const voiceHostSrc = readFileSync(new URL('../entry/src/main/ets/components/ConversationVoiceHost.ets', import.meta.url), 'utf8');
   assert.match(capsuleSrc, /id\('composer\.talk\.toggle'\)/);
   assert.match(capsuleSrc, /id\('composer\.talk\.capsule'\)/);
   assert.match(capsuleSrc, /id\('composer\.talk\.preview'\)/);
@@ -110,9 +111,12 @@ test('ComposerTalkCapsule.ets and Conversation.ets wire Talk Capsule selectors a
   assert.match(capsuleSrc, /this\.dictation\.finish\(\)/);
   assert.match(capsuleSrc, /NativeDictation/);
   assert.match(capsuleSrc, /preview:\s*\(text:\s*string\)/);
-  assert.match(convSrc, /ComposerTalkModeButton\(/);
-  assert.match(convSrc, /ComposerTalkCapsuleButton\(/);
-  assert.match(convSrc, /ComposerTalkFloatingBubble\(/);
-  assert.match(convSrc, /onSendText:[\s\S]{0,200}this\.talkMode = false/);
-  assert.match(convSrc, /onAbandonText:[\s\S]{0,160}this\.admission\(\)/);
+  assert.match(convSrc, /ConversationTalkModeControl\(/);
+  assert.match(convSrc, /ConversationTalkCapsuleStrip\(/);
+  assert.match(convSrc, /canAdmission:\s*\(\):\s*boolean\s*=>\s*this\.admission\(\)/);
+  assert.match(voiceHostSrc, /ComposerTalkModeButton\(/);
+  assert.match(voiceHostSrc, /ComposerTalkCapsuleButton\(/);
+  assert.match(voiceHostSrc, /ComposerTalkFloatingBubble\(/);
+  assert.match(voiceHostSrc, /onSendText:[\s\S]{0,200}this\.coordinator\.talkMode = false/);
+  assert.match(voiceHostSrc, /onAbandonText:[\s\S]{0,200}this\.canAdmission\(\)/);
 });

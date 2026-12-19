@@ -1,0 +1,45 @@
+# The Agent presets Agents read before they start one (#14672) moved into the models component
+# (internal/assistant/models, #7891): agent_presets.go's presetsOn and writePresets (dispatch_read's overview: the
+# presets each computer can start, read through the models' MachinePresets within presetsWait), a2aComputers and its
+# a2aComputer row (a2a_sessions' computers with their presets and the launch catalog's runtimes) and a2aLaunchWhere
+# (where an a2a_send launch's card says it goes). They read only the models (ActiveTiers, MachinePresets,
+# LaunchCatalog, AgentStartHost, ModelTier, FormatLaunchNotices) and the Base's DeviceList and Lang, so the file joins
+# them without widening their Host; models.map is the component's first move (#23574). The commit before the move
+# put dispatchRetry, the a2a store's read that shared the file, in a2a.go. Replay it from server/ on the commit
+# before the move:
+#   go run ./scripts/assistant_extract -export-members -set agent_presets.go -field zzagentpresets \
+#     -to internal/assistant/models \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/agentpresets.map rewrite
+# It runs without -tests: the root's tests of the file reach it through the Service's tools (a2a_sessions,
+# a2a_send, dispatch_read, dispatch_start) and stay. The component exists, so its host.go is left as it is. The set
+# has no Service field of its own, so the codemod adds none and writes a zzagentpresets_wire.go adapter, which the
+# hand edits drop. Then the hand edits, which the move's commit lists:
+# - models/agent_presets.go: the set's models.X lose their qualifier (the package is models now) and the
+#   self-import goes; c.host.Models().X is the component's own c.X (s.X in A2AComputers, whose receiver the codemod
+#   named s beside its row c). The codemod exports only what the rest of the package names, so the export line
+#   below for a2aComputer changes nothing, and its rename is a hand edit: a2aComputer is A2AComputer, the type of
+#   A2AComputers' rows. computerPresets stays unexported: PresetsOn answers and WritePresets takes the new Presets,
+#   a map of them by device id, so the root's forwarders can name it, and its comment names PresetsOn instead of
+#   presetsOn. c.host.A2aMachineAllowed is the parameter allowed, which the root passes as s.a2aMachineAllowed, so
+#   the Host does not widen. LaunchWhere takes the user's language, the folder, the tier and the resolved launch
+#   instead of the root's a2aLaunch, and no component.
+# - The generated zzagentpresets_wire.go goes (models_wire.go's modelsHost already answers every other Host method
+#   the set uses), and the codemod's s.zzagentpresets.X becomes s.models().X in a2a_tools.go, which calls
+#   A2AComputers with s.a2aMachineAllowed and models.LaunchWhere with s.lang(ctx) and the launch's CWD, Tier and
+#   Resolved.
+# - dispatch.go (the task cluster's, #19908) comes back from the commit before the move (git checkout): it keeps
+#   calling s.presetsOn and writePresets, which models_wire.go forwards to PresetsOn and WritePresets, beside the
+#   alias a2aComputer that the root's a2a_space_test.go and launch_catalog_test.go decode a2a_sessions' rows into.
+# - models/start_preset_routes.go: MachinePresets' comment names PresetsOn instead of the root's presetsOn.
+#
+# What stays in the root, and why: dispatchRetry (a2a.go), which reads the a2a store; the forwarders presetsOn and
+# writePresets until dispatch.go calls the component itself; the alias a2aComputer for the root's tests; and the
+# tests of agent_presets_test.go and agent_presets_rows_test.go, which start Agents through the whole Service on the
+# root's a2a test hub.
+
+# What the rest of the package uses of the set, under the component's names.
+export presetsOn PresetsOn
+export writePresets WritePresets
+export a2aComputers A2AComputers
+export a2aLaunchWhere LaunchWhere
+export a2aComputer A2AComputer

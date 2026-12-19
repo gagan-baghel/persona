@@ -4,8 +4,8 @@ import PersonaModuleAPI
 extension SettingsPage {
     @MainActor func belongsToCurrentAssistant(in model: AppModel) -> Bool {
         switch self {
-        case .models, .agents, .labs, .assistant, .claude, .codex, .agy, .modelConfiguration, .triage, .standingAuthorizations, .agentFollowUp,
-             .connectors, .plugins, .channels,
+        case .models, .agents, .labs, .assistantProfile, .defaultPermissions, .claude, .codex, .agy, .modelConfiguration, .triage, .standingAuthorizations, .agentFollowUp,
+             .integrations, .connectors, .plugins, .channels, .extensionSlot,
              .mail, .feishuBot, .sent, .skills,
              .knowledgeSelection, .pluginMarket, .marketExtension, .pluginMarkets, .inboxSources, .sourcesGraph, .computers:
             true
@@ -13,7 +13,10 @@ extension SettingsPage {
              .subscriptions(_, let manager), .feishu(let manager):
             manager == nil || model.settingsRoute(manager) == nil
         #if os(iOS)
-        case .meetings: true
+        case .assistant: false
+        case .meetings, .repositories, .launcherQuota: true
+        #else
+        case .assistant: true
         #endif
         default: false
         }
@@ -50,6 +53,12 @@ struct SettingsEntry: Identifiable {
         case extensionManager
         /// With a hub paired: not in demo mode.
         case pairedHub
+        /// While the hub enables Web Publishing (`GET /api/v1/artifacts/config`).
+        case webPublishing
+        #if os(iOS)
+        case scheduledTasks
+        case phone
+        #endif
     }
     let id: String
     let title: String
@@ -75,6 +84,11 @@ struct SettingsEntry: Identifiable {
             HubModules(hello: model.hubFeatures).allows(ModuleDescriptor(id: ModuleID(rawValue: id), hubGated: true, slots: []))
         case .extensionManager: model.hubFeatures.hasExtensionFeature("manager")
         case .pairedHub: !model.isDemo
+        case .webPublishing: !model.isDemo && WebPublishingAvailability.shared.isEnabled
+        #if os(iOS)
+        case .scheduledTasks: !model.hiddenNavigationPages.contains(.routines)
+        case .phone: UIDevice.current.userInterfaceIdiom == .phone
+        #endif
         }
     }
 
@@ -94,10 +108,13 @@ enum SettingsCatalog {
         var rows: [SettingsEntry] = [
             .init(id: "templates", title: String(localized: "Templates"), symbol: Theme.Icon.style, group: .device, page: .templates,
                   aliases: String(localized: "Agent console")),
-                        .init(id: "models", title: String(localized: "Models"), symbol: Theme.Icon.model, group: .assistant, page: .models,
+            .init(id: "models", title: String(localized: "Models"), symbol: Theme.Icon.model, group: .assistant, page: .models,
                   aliases: String(localized: "settings.search.models")),
             .init(id: "assistant", title: String(localized: "Assistant Profile"), symbol: Theme.Icon.ai, group: .assistant, page: .assistant,
                   aliases: String(localized: "settings.search.assistant")),
+        ]
+        #if !os(iOS)
+        rows += [
             .init(id: "channels", title: String(localized: "Channels"), symbol: Theme.Icon.channels, group: .assistant, page: .channels,
                   aliases: String(localized: "settings.search.channels")),
             .init(id: "connectors", title: String(localized: "Connectors"), symbol: Theme.Icon.connectors, group: .assistant, page: .connectors,
@@ -107,6 +124,9 @@ enum SettingsCatalog {
                   shown: .hubFeature(SubscriptionsUI.sourcesFeature)),
             .init(id: "plugins", title: String(localized: "Extensions"), symbol: Theme.Icon.plugins, group: .assistant, page: .plugins,
                   aliases: String(localized: "settings.search.extensions"), shown: .extensionManager),
+        ]
+        #endif
+        rows += [
             .init(id: "agents", title: String(localized: "Agent"), symbol: Theme.Icon.options, group: .assistant, page: .agents,
                   aliases: String(localized: "settings.search.agents")),
             .init(id: "labs", title: String(localized: "Labs [Settings Entry]"), symbol: Theme.Icon.labs, group: .assistant, page: .labs,
@@ -129,6 +149,12 @@ enum SettingsCatalog {
                   aliases: String(localized: "settings.search.hubs"), shown: .pairedHub, row: "settings.hubs"),
             .init(id: "hub", title: String(localized: "Hub Version"), symbol: Theme.Icon.server, group: .hub, page: .hub,
                   aliases: String(localized: "settings.search.version"), shown: .pairedHub, row: "settings.hub"),
+            .init(id: "sharing-links", title: String(localized: "Sharing links [Sharing Site]"), symbol: Theme.Icon.link, group: .hub,
+                  page: .sharingLinks, aliases: String(localized: "settings.search.sharing_links", defaultValue: "share sharing link public origin address url", comment: "Settings search aliases for Sharing links"),
+                  shown: .pairedHub, row: "settings-sharing-links"),
+            .init(id: "published-pages", title: String(localized: "Published Pages [Web Publishing]"), symbol: Theme.Icon.web, group: .hub,
+                  page: .publishedPages, aliases: String(localized: "settings.search.published_pages", defaultValue: "web publish static site html link"),
+                  shown: .webPublishing, row: "settings-published-pages"),
             .init(id: "managers", title: String(localized: "Assistants"), symbol: Theme.Icon.managers, group: .hub, page: .managers,
                   aliases: String(localized: "settings.search.assistants"), shown: .pairedHub, row: "settings.managers"),
             .init(id: "persona", title: String(localized: "Avatar"), symbol: Theme.Icon.avatar, group: .hub, page: .persona,
@@ -156,12 +182,20 @@ enum SettingsCatalog {
                           aliases: String(localized: "settings.search.scheme")))
         #if os(iOS)
         rows += [
+            .init(id: "integrations", title: String(localized: "Integrations [Settings Entry]"), symbol: Theme.Icon.integrations, group: .assistant,
+                  page: .integrations, aliases: String(localized: "settings.search.integrations"), row: "settings-integrations"),
             .init(id: "knowledgeSelection", title: String(localized: "Knowledge Selection"), symbol: Theme.Icon.knowledge, group: .assistant, page: .knowledgeSelection,
                   aliases: String(localized: "settings.search.knowledge"), row: "settings-knowledge-selection"),
             .init(id: "meetings", title: String(localized: "Meetings"), symbol: Theme.Icon.meeting, group: .assistant, page: .meetings,
                   aliases: String(localized: "settings.search.meetings"), shown: .hubModule("recording")),
             .init(id: "layout", title: String(localized: "Agents List Layout"), symbol: Theme.Icon.listView, group: .device, page: .layout,
                   aliases: String(localized: "settings.search.layout")),
+            .init(id: "conversation-layout", title: String(localized: "Interface Layout"), symbol: Theme.Icon.terminal,
+                  group: .device, page: .conversationLayout,
+                  aliases: String(localized: "Conversation Layout") + " " + String(localized: "Terminal Shortcut")),
+            .init(id: "sidebarPages", title: String(localized: "Sidebar Pages", defaultValue: "Sidebar Pages", comment: "Settings search title for sidebar page arrangement"), symbol: Theme.Icon.sidebar, group: .device, page: .sidebarPages,
+                  aliases: String(localized: "settings.search.sidebar_pages", defaultValue: "sidebar navigation order visibility pages", comment: "Settings search aliases for Sidebar Pages"),
+                  shown: .pairedHub),
             .init(id: "health", title: String(localized: "Health"), symbol: Theme.Icon.health, group: .device, page: .health,
                   aliases: String(localized: "settings.search.health"), shown: .hubModule("health")),
             .init(id: "phoneData", title: ConnectorText.device, symbol: Theme.Icon.thisDevice, group: .device, page: .phoneData,
@@ -172,19 +206,28 @@ enum SettingsCatalog {
                               page: .alarms, aliases: String(localized: "settings.search.alarms")))
         }
         #endif
-        rows.append(.init(id: "computers", title: String(localized: "Machines"), symbol: Theme.Icon.machines, group: .assistant, page: .computers,
+        rows.append(.init(id: "computers", title: String(localized: "Resources"), symbol: Theme.Icon.machines, group: .assistant, page: .computers,
                           aliases: String(localized: "settings.search.computers"), row: "settings-machines"))
         return rows
     }()
 
     /// Settings home (#13395): at most `coreLimit` rows, in this order within each scope (`SettingsEntry.Group`), then
-    /// one Advanced row.
+    /// one Advanced row. On iOS, Integrations is searchable by legacy domain names and links to the domain pages on older hubs.
+    #if os(iOS)
+    static let core = ["models", "assistant", "integrations", "computers",
+                       "notifications", "about", "hubs"]
+    /// Settings › Advanced: every other row Settings home had, in the order it had them.
+    static let advanced = ["knowledgeSelection", "meetings", "agents", "labs",
+                           "messages", "appearance", "language", "live-screen", "weekly-review", "translation", "storage", "health", "alarms", "phoneData",
+                           "hub", "sharing-links", "published-pages", "managers", "persona", "devices"]
+    #else
     static let core = ["models", "assistant", "channels", "connectors", "inbox-sources", "plugins", "computers",
                        "notifications", "about", "hubs"]
     /// Settings › Advanced: every other row Settings home had, in the order it had them.
     static let advanced = ["knowledgeSelection", "meetings", "agents", "labs",
                            "messages", "appearance", "language", "live-screen", "weekly-review", "translation", "storage", "health", "alarms", "phoneData",
-                           "hub", "managers", "persona", "devices"]
+                           "hub", "sharing-links", "published-pages", "managers", "persona", "devices"]
+    #endif
     static let coreLimit = 10
 
 
@@ -210,9 +253,14 @@ enum SettingsCatalog {
 
 struct AppearanceSettingsPage: View {
     var body: some View {
-        SettingsForm { AppearanceSection() }
-            .themedGroupedPage()
-            .detailTitle(String(localized: "Appearance & Display"))
+        SettingsForm {
+            #if os(iOS)
+            SidebarConversationTreeSettingsSection()
+            #endif
+            AppearanceSection()
+        }
+        .themedGroupedPage()
+        .detailTitle(String(localized: "Appearance & Display"))
     }
 }
 
@@ -248,7 +296,7 @@ struct SettingsAboutPage: View {
             Section { LabeledContent("Version", value: version) }
             DevModeSection()
             Section {
-                DisclosureGroup("Diagnostics", isExpanded: $diagnosticsOpen) {
+                DisclosureSection(isExpanded: $diagnosticsOpen) {
                     LabeledContent("Build") { Text(commit).font(Theme.Font.code).textSelection(.enabled) }
                     if let check {
                         VStack(alignment: .leading, spacing: Theme.Space.xs) {
@@ -257,8 +305,9 @@ struct SettingsAboutPage: View {
                         }
                         .accessibilityIdentifier("settings-new-chat-check")
                     }
+                } label: {
+                    Text("Diagnostics").accessibilityIdentifier("settings-diagnostics")
                 }
-                .accessibilityIdentifier("settings-diagnostics")
             }
             #if DEBUG
             DebugInfoSection()

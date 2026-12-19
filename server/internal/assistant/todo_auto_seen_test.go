@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -13,21 +15,10 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func setTodosV2ForTest(t *testing.T, s *Service, want, expected bool) {
-	t.Helper()
-	body, _ := json.Marshal(map[string]any{"todos_v2": want, "expected_todos_v2": expected})
-	w, _ := permissionSettingsRequest(t, s, "PUT", "/api/v1/assistant", s.managerIdentity(), "full", string(body))
-	if w.Code != http.StatusOK {
-		t.Fatalf("PUT todos_v2=%t: code=%d body=%s", want, w.Code, w.Body.String())
-	}
-}
-
 func acceptReviewForTest(t *testing.T, s *Service, todoID string, extra map[string]any) {
 	t.Helper()
 	payload := map[string]any{
-		"todo_id": todoID,
-		"verdict": reviewAccepted,
-		"note":    "Verified and merged",
+		"todo_id": todoID, "verdict": reviewAccepted, "note": "Verified and merged",
 		"checks": []map[string]any{
 			{"criterion": "PR 合并到 master", "met": true, "evidence": "merged"},
 			{"criterion": "浅色 / 深色截图贴进 PR", "met": true, "evidence": "attached"},
@@ -66,87 +57,41 @@ func TestTodosV2AutoSeenOnReviewAccept(t *testing.T) {
 		wantWorkerSeen bool
 	}{
 		{
-			name:           "todos_v2 off never auto-sees autonomous",
-			todosV2:        false,
-			audience:       db.AudienceAutonomous,
-			workerStatus:   proto.StatusDone,
-			workerState:    proto.StateUnread,
-			wantTodoSeen:   false,
+			name: "saved opt-out still auto-sees autonomous", todosV2: false, audience: db.AudienceAutonomous,
+			workerStatus: proto.StatusDone, workerState: proto.StateUnread, wantTodoSeen: true, wantWorkerSeen: true,
+		},
+		{
+			name: "todos_v2 on autonomous done auto-sees todo and finished worker", todosV2: true, audience: db.AudienceAutonomous,
+			workerStatus: proto.StatusDone, workerState: proto.StateUnread, wantTodoSeen: true, wantWorkerSeen: true,
+		},
+		{
+			name: "todos_v2 on autonomous skips working worker without blocking", todosV2: true, audience: db.AudienceAutonomous,
+			workerStatus: proto.StatusWorking, workerState: proto.StateWorking, wantTodoSeen: true, wantWorkerSeen: false,
+		},
+		{
+			name: "todos_v2 on autonomous skips needs_you worker without blocking", todosV2: true, audience: db.AudienceAutonomous,
+			workerStatus: proto.StatusDone, workerState: proto.StateNeedsYou, wantTodoSeen: true, wantWorkerSeen: false,
+		},
+		{
+			name: "todos_v2 on autonomous skips offline worker without blocking", todosV2: true, audience: db.AudienceAutonomous,
+			workerStatus: proto.StatusOffline, workerState: proto.StateIdle, wantTodoSeen: true, wantWorkerSeen: false,
+		},
+		{
+			name: "todos_v2 on autonomous with user_check never auto-sees", todosV2: true, audience: db.AudienceAutonomous, userCheck: true,
+			workerStatus: proto.StatusDone, workerState: proto.StateUnread, wantTodoSeen: false, wantWorkerSeen: false,
+		},
+		{
+			name: "todos_v2 on autonomous with outcome=cannot never auto-sees", todosV2: true, audience: db.AudienceAutonomous,
+			outcome: outcomeCannot, workerStatus: proto.StatusDone, workerState: proto.StateUnread, wantTodoSeen: false,
 			wantWorkerSeen: false,
 		},
 		{
-			name:           "todos_v2 on autonomous done auto-sees todo and finished worker",
-			todosV2:        true,
-			audience:       db.AudienceAutonomous,
-			workerStatus:   proto.StatusDone,
-			workerState:    proto.StateUnread,
-			wantTodoSeen:   true,
-			wantWorkerSeen: true,
+			name: "todos_v2 on human never auto-sees", todosV2: true, audience: db.AudienceHuman, workerStatus: proto.StatusDone,
+			workerState: proto.StateUnread,
 		},
 		{
-			name:           "todos_v2 on autonomous skips working worker without blocking",
-			todosV2:        true,
-			audience:       db.AudienceAutonomous,
-			workerStatus:   proto.StatusWorking,
-			workerState:    proto.StateWorking,
-			wantTodoSeen:   true,
-			wantWorkerSeen: false,
-		},
-		{
-			name:           "todos_v2 on autonomous skips needs_you worker without blocking",
-			todosV2:        true,
-			audience:       db.AudienceAutonomous,
-			workerStatus:   proto.StatusDone,
-			workerState:    proto.StateNeedsYou,
-			wantTodoSeen:   true,
-			wantWorkerSeen: false,
-		},
-		{
-			name:           "todos_v2 on autonomous skips offline worker without blocking",
-			todosV2:        true,
-			audience:       db.AudienceAutonomous,
-			workerStatus:   proto.StatusOffline,
-			workerState:    proto.StateIdle,
-			wantTodoSeen:   true,
-			wantWorkerSeen: false,
-		},
-		{
-			name:           "todos_v2 on autonomous with user_check never auto-sees",
-			todosV2:        true,
-			audience:       db.AudienceAutonomous,
-			userCheck:      true,
-			workerStatus:   proto.StatusDone,
-			workerState:    proto.StateUnread,
-			wantTodoSeen:   false,
-			wantWorkerSeen: false,
-		},
-		{
-			name:           "todos_v2 on autonomous with outcome=cannot never auto-sees",
-			todosV2:        true,
-			audience:       db.AudienceAutonomous,
-			outcome:        outcomeCannot,
-			workerStatus:   proto.StatusDone,
-			workerState:    proto.StateUnread,
-			wantTodoSeen:   false,
-			wantWorkerSeen: false,
-		},
-		{
-			name:           "todos_v2 on human never auto-sees",
-			todosV2:        true,
-			audience:       db.AudienceHuman,
-			workerStatus:   proto.StatusDone,
-			workerState:    proto.StateUnread,
-			wantTodoSeen:   false,
-			wantWorkerSeen: false,
-		},
-		{
-			name:           "todos_v2 on unset audience never auto-sees",
-			todosV2:        true,
-			audience:       "",
-			workerStatus:   proto.StatusDone,
-			workerState:    proto.StateUnread,
-			wantTodoSeen:   false,
-			wantWorkerSeen: false,
+			name: "todos_v2 on unset audience never auto-sees", todosV2: true, workerStatus: proto.StatusDone,
+			workerState: proto.StateUnread,
 		},
 	}
 
@@ -158,14 +103,13 @@ func TestTodosV2AutoSeenOnReviewAccept(t *testing.T) {
 				t.Fatalf("set audience: %v", err)
 			}
 			f.setSessions("box", proto.Session{
-				SessionID: "s1",
-				MachineID: "box",
-				Cwd:       "/code/app",
-				Agent:     "claude",
-				Status:    tc.workerStatus,
-				State:     tc.workerState,
+				SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: tc.workerStatus, State: tc.workerState,
 				UpdatedAt: time.Now().UTC(),
 			})
+			if tc.audience == db.AudienceHuman {
+				input := ownerDeliveryInput(ownerDeliveryAgentTurn(t, s, f, todo.ID).Add(time.Second), false)
+				ownerDeliveryHistory(f, todo.Origin, ownerDeliveryReply(input, input.TS.Add(time.Second))...)
+			}
 
 			extra := map[string]any{}
 			if tc.userCheck {
@@ -199,7 +143,7 @@ func TestTodosV2AutoSeenOnReviewAccept(t *testing.T) {
 	}
 }
 
-func TestTodosV2AutoSeenUndoProtectionAndRollback(t *testing.T) {
+func TestTodosV2AutoSeenUndoProtection(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 
 	aud := db.AudienceAutonomous
@@ -207,12 +151,7 @@ func TestTodosV2AutoSeenUndoProtectionAndRollback(t *testing.T) {
 		t.Fatalf("set audience: %v", err)
 	}
 	f.setSessions("box", proto.Session{
-		SessionID: "s1",
-		MachineID: "box",
-		Cwd:       "/code/app",
-		Agent:     "claude",
-		Status:    proto.StatusDone,
-		State:     proto.StateUnread,
+		SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusDone, State: proto.StateUnread,
 		UpdatedAt: time.Now().UTC(),
 	})
 
@@ -259,22 +198,7 @@ func TestTodosV2AutoSeenUndoProtectionAndRollback(t *testing.T) {
 		t.Fatalf("second DELETE /seen: code=%d body=%s", w.Code, w.Body.String())
 	}
 
-	// 5. Turning todos_v2 off performs lossless rollback; subsequent autonomous acceptances stay legacy.
-	setTodosV2ForTest(t, s, false, true)
-	got, _ = s.todoNow(todo.ID)
-	if got.SeenAt != nil || !got.AutoSeenUndone || got.Audience != db.AudienceAutonomous {
-		t.Fatalf("after todos_v2 rollback: %+v", got)
-	}
-
-	// 6. Turning todos_v2 back on preserves Undo protection.
-	setTodosV2ForTest(t, s, true, false)
-	acceptReviewForTest(t, s, todo.ID, nil)
-	got, _ = s.todoNow(todo.ID)
-	if got.SeenAt != nil || !got.AutoSeenUndone {
-		t.Fatalf("after todos_v2 re-enable, re-accept overwrote Undo: seen_at=%v auto_seen_undone=%t", got.SeenAt, got.AutoSeenUndone)
-	}
-
-	// 7. Reopening ends the Undo-protected round. A late callback for it must leave the open to-do unseen.
+	// 5. Reopening ends the Undo-protected round. A late callback for it must leave the open to-do unseen.
 	prior := got
 	ctx := t.Context()
 	got, err := s.editTodo(ctx, todo.ID, todoDoneEdit(false))
@@ -302,12 +226,7 @@ func TestTodosV2AutoSeenUndoSurvivesRestart(t *testing.T) {
 		t.Fatalf("set audience: %v", err)
 	}
 	f.setSessions("box", proto.Session{
-		SessionID: "s1",
-		MachineID: "box",
-		Cwd:       "/code/app",
-		Agent:     "claude",
-		Status:    proto.StatusDone,
-		State:     proto.StateUnread,
+		SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusDone, State: proto.StateUnread,
 		UpdatedAt: time.Now().UTC(),
 	})
 

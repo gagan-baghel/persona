@@ -75,7 +75,7 @@ final class InboxBackTests: XCTestCase {
     @MainActor private func revealChainRow(_ text: String) -> XCUIElement {
         let row = chainRow(text)
         if !row.exists {
-            let all = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "展开全部")).firstMatch
+            let all = app.buttons["inbox.chain.all"].firstMatch
             for _ in 0..<5 where all.exists && !all.isHittable {
                 app.swipeUp()
                 _ = all.waitForExistence(timeout: 2)

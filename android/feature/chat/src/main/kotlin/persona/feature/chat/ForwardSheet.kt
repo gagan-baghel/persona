@@ -24,6 +24,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
+import persona.core.contracts.generated.UIPlacementVisibility
 import persona.core.contracts.isTraeCliId
 import persona.core.designsystem.AgentMarkSpec
 import persona.core.designsystem.AgentRow
@@ -42,6 +43,7 @@ import persona.core.designsystem.agentMark
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.operationFeedback
 import persona.core.designsystem.resolve
+import persona.core.moduleapi.SecondaryAction
 
 internal const val FORWARD_SHEET_TAG = "forward-sheet"
 
@@ -67,8 +69,19 @@ internal fun ForwardSheet(
     // What the app holds as the sheet opens (iOS reads the list once): rows do not move under the finger while it is open.
     val held = remember(drafts) {
         val persona = forwarding.personaGroupOf(from)
-        ForwardHeld(forwarding.agents.value, forwarding.assistant.value.conversations.filterNot { it.archived }, forwarding.machines.value,
-            forwarding.assistant.value.mainSession?.takeIf { persona }, persona)
+        val assistant = forwarding.assistant.value
+        ForwardHeld(
+            agents = forwarding.agents.value,
+            conversations = if (persona) assistant.conversations.filterNot { it.archived } else emptyList(),
+            machines = forwarding.machines.value,
+            main = assistant.mainSession?.takeIf { persona },
+            persona = persona,
+            leaders = if (persona) assistant.leaders else emptyList(),
+            pinnedConversations = if (persona) assistant.conversationPins else emptyList(),
+            directionNames = if (persona) assistant.directionNames else emptyMap(),
+            backgroundSupervisor = if (persona) assistant.backgroundSupervisor else null,
+            orthogonalPins = persona && assistant.conversationPinsOrthogonal,
+        )
     }
     val memory = remember(drafts) { forwarding.memory(from) }
     var recents by remember(drafts) { mutableStateOf(emptyList<SessionKey>()) }
@@ -82,8 +95,14 @@ internal fun ForwardSheet(
     val previews = remember(drafts, resources) { drafts.map { ForwardMessage.ref(it.raw, it.source, resources, limit = ForwardMessage.limit(drafts.size)) } }
     val online: (String) -> Boolean = { id -> held.machines.firstOrNull { it.id == id }?.online == true }
     val sections = remember(held, recents, query) {
-        ForwardTargets.sections(held.agents, held.conversations, from, recents, held.main, held.machines, query, online,
-            forwarding.conversationTitle)
+        ForwardTargets.sections(
+            held.agents, held.conversations, from, recents, held.main, held.machines, query, online,
+            forwarding.conversationTitle,
+            leaders = held.leaders,
+            pinnedConversations = held.pinnedConversations,
+            backgroundSupervisor = held.backgroundSupervisor,
+            orthogonalPins = held.orthogonalPins,
+        )
     }
     val machineName: (String) -> String = { id -> held.machines.firstOrNull { it.id == id }?.displayName ?: id }
 
@@ -106,10 +125,11 @@ internal fun ForwardSheet(
         }
     }
 
+    val showSelection = messageFooterPlacement().choice(SecondaryAction.SelectMessages) != UIPlacementVisibility.Hidden
     JSheet(onDismiss, Modifier.testTag(FORWARD_SHEET_TAG), title = stringResource(R.string.chat_forward_title), dismissible = busy == null) {
         JSearchField(query, { query = it }, stringResource(R.string.chat_forward_search), Modifier.fillMaxWidth())
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-            if (onSelectMessages != null && query.isBlank()) item("select") {
+            if (showSelection && onSelectMessages != null && query.isBlank()) item("select") {
                 JRow(stringResource(R.string.chat_forward_select_messages), Modifier.testTag("forward-select-messages"),
                     leadingIcon = PersonaIcons.success, enabled = busy == null, onClick = onSelectMessages)
             }
@@ -140,14 +160,19 @@ internal fun ForwardSheet(
             sections.forEach { section ->
                 when (section.kind) {
                     ForwardTargets.Kind.Recent -> item("head:${section.id}") { JSectionHeader(stringResource(R.string.chat_forward_recent)) }
+                    ForwardTargets.Kind.Directions -> item("head:${section.id}") { JSectionHeader(stringResource(R.string.chat_forward_directions)) }
+                    ForwardTargets.Kind.Pinned -> item("head:${section.id}") { JSectionHeader(stringResource(R.string.chat_forward_pinned)) }
                     ForwardTargets.Kind.Machine -> item("head:${section.id}") { JSectionHeader(section.title) }
                     ForwardTargets.Kind.Results -> Unit
                 }
                 itemsIndexed(section.sessions, key = { _, s -> "${section.id}/${s.key.path}" }) { index, s ->
                     val target = ForwardTarget.Chat(s.key)
+                    val assistantTitle = if (s.assistant) {
+                        held.directionNames[s.sessionId]?.takeIf(String::isNotBlank) ?: forwarding.conversationTitle(s)
+                    } else s.displayTitle
                     TargetRow(s, GroupPosition.of(index, section.sessions.size),
                         machine = if (section.kind == ForwardTargets.Kind.Machine || s.assistant) null else machineName(s.machineId),
-                        title = if (s.assistant) forwarding.conversationTitle(s) else s.displayTitle,
+                        title = assistantTitle,
                         busy = busy == target, enabled = busy == null || busy == target) { pick(target) }
                 }
             }
@@ -170,6 +195,11 @@ private data class ForwardHeld(
     val agents: List<Session>, val conversations: List<Session>, val machines: List<persona.core.contracts.Machine>, val main: SessionKey?,
     /** Persona's page shows this chat's hub group. */
     val persona: Boolean,
+    val leaders: List<String> = emptyList(),
+    val pinnedConversations: List<persona.core.contracts.api.ConversationPin> = emptyList(),
+    val directionNames: Map<String, String> = emptyMap(),
+    val backgroundSupervisor: String? = null,
+    val orthogonalPins: Boolean = false,
 )
 
 /**

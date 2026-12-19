@@ -13,9 +13,9 @@ import (
 )
 
 // Extension memory isolation and Linux OOM eviction priority defaults.
-// Typical extensions use 10-130 MiB RSS while batch/rollup extensions need headroom;
-// 512 MiB soft GOMEMLIMIT avoids hurting healthy extensions while keeping runaway Go
-// allocations bounded inside shared container cgroups (such as 2 GiB NAS deployments).
+// Extensions vary in memory use and batch/rollup extensions need headroom;
+// a 512 MiB soft GOMEMLIMIT avoids hurting healthy extensions while keeping runaway Go
+// allocations bounded inside small shared container cgroups.
 const (
 	DefaultExtensionOOMScoreAdj = sandbox.DefaultOOMScoreAdj
 	DefaultExtensionMemoryMB    = 512

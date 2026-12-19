@@ -1,6 +1,10 @@
 package transcript
 
-import "github.com/nwverse/persona/server/internal/proto"
+import (
+	"strings"
+
+	"github.com/nwverse/persona/server/internal/proto"
+)
 
 // The app names a message to rewind to by its words, which of the messages with those words it is counting from the
 // end, and how many of the user's messages came after it (node/rewind.go). It counts every message of the user's it
@@ -15,6 +19,7 @@ import "github.com/nwverse/persona/server/internal/proto"
 // rewindPrompt is one message of the user's as the app counts it: the lines of one transcript entry are one message.
 type rewindPrompt struct {
 	uuid   string
+	raw    string // raw joined text
 	words  string // squashed text
 	listed bool   // Claude Code's /rewind lists it
 }
@@ -39,7 +44,10 @@ func (f *File) rewindPrompts() []rewindPrompt {
 		uuid := uuidOf(it.ID)
 		if n := len(out); n > 0 && out[n-1].uuid == uuid {
 			if it.Kind == proto.KindText && it.Text != "" {
-				raw[n-1] += "\n" + it.Text
+				if raw[n-1] != "" {
+					raw[n-1] += "\n"
+				}
+				raw[n-1] += it.Text
 			}
 			continue
 		}
@@ -47,13 +55,59 @@ func (f *File) rewindPrompts() []rewindPrompt {
 		if it.Kind == proto.KindText {
 			text = it.Text
 		}
-		out = append(out, rewindPrompt{uuid: uuid, listed: !system[uuid] && it.From == "" && !it.Wake})
+		// A message Claude took back (withdrawn.go) is not in its conversation, nor in its /rewind list (2.1.337).
+		out = append(out, rewindPrompt{uuid: uuid, listed: !system[uuid] && it.From == "" && !it.Wake && !it.Withdrawn})
 		raw = append(raw, text)
 	}
 	for i := range out {
+		out[i].raw = raw[i]
 		out[i].words = squash(raw[i])
 	}
 	return out
+}
+
+// ResolveRewindItem resolves a transcript item ID into the raw prompt text, app-style reverse occurrence,
+// prompts_after count, and canonical line UUID for terminal Claude /rewind.
+// When found is true and listed is false, the item exists in the active transcript but is not selectable
+// in Claude Code's /rewind list (assistant reply, local slash command, withdrawn/peer/wake, or image-only).
+func (f *File) ResolveRewindItem(targetItemID string) (prompt string, occurrence, promptsAfter int, targetUUID string, listed, found bool) {
+	wantUUID := uuidOf(strings.TrimSpace(targetItemID))
+	if wantUUID == "" {
+		return "", 0, 0, "", false, false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for f.base > 0 {
+		if f.loadOlder() == 0 {
+			break
+		}
+	}
+	all := f.rewindPrompts()
+	at := -1
+	for i := len(all) - 1; i >= 0; i-- {
+		if all[i].uuid == wantUUID {
+			at = i
+			break
+		}
+	}
+	if at < 0 {
+		for _, it := range f.items {
+			if uuidOf(it.ID) == wantUUID {
+				return "", 0, 0, "", false, true
+			}
+		}
+		return "", 0, 0, "", false, false
+	}
+	if !all[at].listed || all[at].words == "" {
+		return "", 0, 0, all[at].uuid, false, true
+	}
+	occurrence = 1
+	for _, p := range all[at+1:] {
+		if p.words == all[at].words {
+			occurrence++
+		}
+	}
+	return all[at].raw, occurrence, len(all) - 1 - at, all[at].uuid, true, true
 }
 
 // AsListed turns where the app says a message sits (the occurrence-th with these words counting from the end, after
@@ -66,6 +120,11 @@ func (f *File) AsListed(prompt string, occurrence, after int) (listedOccurrence,
 	want := squash(prompt)
 	if want == "" || occurrence < 1 || after < 0 {
 		return 0, 0, false
+	}
+	for f.base > 0 {
+		if f.loadOlder() == 0 {
+			break
+		}
 	}
 	all := f.rewindPrompts()
 	at, seen := -1, 0

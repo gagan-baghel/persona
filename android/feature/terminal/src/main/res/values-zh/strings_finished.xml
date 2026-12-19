@@ -2,14 +2,14 @@
 <resources>
     <string name="terminal_stopped">此会话已结束。可以在原电脑上恢复。</string>
     <string name="terminal_panes_finished">已结束：%1$s</string>
-    <string name="terminal_panes_close_title">关闭「%1$s」？</string>
+    <string name="terminal_panes_close_title">关闭“%1$s”？</string>
     <string name="terminal_panes_close_detail">其中运行的程序会结束，无法撤销。</string>
     <string name="terminal_panes_close_finished">关闭遗留的 Shell</string>
-    <string name="terminal_panes_no_finished">没有可关闭的遗留 Shell</string>
+    <string name="terminal_panes_no_finished">暂无可关闭的遗留 Shell</string>
     <plurals name="terminal_panes_finish_title">
         <item quantity="other">关闭 %1$d 个遗留的 Shell？</item>
     </plurals>
-    <string name="terminal_panes_finish_detail">关闭后这些 Shell 会停止。会话仍会保留，恢复会话会打开新标签页。</string>
+    <string name="terminal_panes_finish_detail">关闭后这些 Shell 将停止运行。原有会话仍会保留，恢复会话时会在新标签页中打开。</string>
     <string name="terminal_panes_confirm_close">关闭 Shell</string>
     <plurals name="terminal_panes_closed">
         <item quantity="other">已关闭 %1$d 个 Shell</item>

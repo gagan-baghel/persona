@@ -317,7 +317,6 @@
       },
       "from_test": "spec fixture: dismissed decisions yield to the open-PR rule"
     },
-
     {
       "name": "owner_decides_ask",
       "description": "ask 是一个决定：等你拍板。",
@@ -3367,7 +3366,7 @@
     },
     {
       "name": "finished_unseen_seen",
-      "description": "Agent 做完一轮，用户点了「知道了」，之后没动静：「已完成」（不算未完成）。",
+      "description": "An Agent finished a turn, the owner saw it (Got it), and nothing moved since: Check and close, still open, not Done (#19378).",
       "source": [
         "docs/assistant/todo-status-sop.md \"Seen\"",
         "web/src/lib/todo-triage.ts triage"
@@ -3429,10 +3428,79 @@
         }
       },
       "expected": {
-        "section": "done",
+        "section": "check",
         "rule": "seen"
       },
-      "from_test": "web/src/lib/todo-triage.test.ts > a finished turn seen since it last moved is Done, unless its PR is open"
+      "from_test": "web/src/lib/todo-triage.test.ts > a finished turn seen since it last moved waits in Check and close, unless its PR is open"
+    },
+    {
+      "name": "finished_unseen_seen_then_inactive",
+      "description": "A finished turn the owner saw, on a task with no move for 48 hours: Shelved (rule 10 comes first), like any task, not Check and close or Done (#19378).",
+      "source": [
+        "docs/assistant/todo-status-sop.md \"Decision table\"",
+        "web/src/lib/todo-triage.ts triage"
+      ],
+      "input": {
+        "now": "2026-11-12T12:00:00Z",
+        "sessions": [
+          {
+            "machine_id": "m",
+            "session_id": "ask",
+            "state": "needs_you",
+            "status": "idle",
+            "updated_at": "2026-11-10T11:00:00.000Z"
+          },
+          {
+            "machine_id": "m",
+            "session_id": "run",
+            "state": "working",
+            "status": "working",
+            "updated_at": "2026-11-10T11:00:00.000Z"
+          },
+          {
+            "machine_id": "m",
+            "session_id": "unseen",
+            "state": "unread",
+            "status": "idle",
+            "updated_at": "2026-11-10T11:00:00.000Z"
+          },
+          {
+            "machine_id": "m",
+            "session_id": "idle",
+            "state": "idle",
+            "status": "idle",
+            "updated_at": "2026-11-10T10:00:00.000Z"
+          },
+          {
+            "machine_id": "m",
+            "session_id": "old",
+            "state": "idle",
+            "status": "idle",
+            "updated_at": "2026-11-06T08:00:00.000Z"
+          }
+        ],
+        "todo": {
+          "id": "t",
+          "title": "t",
+          "created_at": "2026-10-29T00:00:00.000Z",
+          "updated_at": "2026-11-10T11:00:00.000Z",
+          "done_at": null,
+          "agents": [
+            {
+              "machine_id": "m",
+              "session_id": "unseen",
+              "linked_at": "2026-11-02T04:00:00.000Z"
+            }
+          ],
+          "origin": "conv",
+          "seen_at": "2026-11-10T11:30:00.000Z"
+        }
+      },
+      "expected": {
+        "section": "shelved",
+        "rule": "stale"
+      },
+      "from_test": "web/src/lib/todo-triage.test.ts > a finished turn seen since it last moved waits in Check and close, unless its PR is open"
     },
     {
       "name": "supervised_finished_unseen_seen_stays_awaiting_review",

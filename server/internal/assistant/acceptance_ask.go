@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/larkhost"
@@ -53,8 +54,21 @@ func (s *Service) askAcceptanceRound(t Todo, machine, session, reply string, aga
 		t = cur // read any delivery update written just before askAcceptance (advanceTaskReply / deploy_check)
 	}
 	a := s.acceptLines(ctx, t, machine, session, reply)
-	if r := triageLatestReview(t.Supervision); r != nil && again && r.UserCheck && r.DeferredScope != "" {
-		a.How = clip(r.DeferredScope, 120)
+	if r := triageLatestReview(t.Supervision); r != nil && again && r.UserCheck {
+		if r.FollowUpMode == taskapp.FollowUpModeDecide && r.FollowUpTodoID != "" {
+			a.How = i18n.T(s.botLang(ctx), "assistant-reports.accept_how_report_only")
+		} else if r.DeferredScope != "" {
+			a.How = clip(r.DeferredScope, 120)
+		}
+	}
+	if r := triageLatestReview(t.Supervision); r != nil && r.UserCheck {
+		a.Links = append([]visualLink(nil), r.Links...)
+		if r.Link != "" {
+			a.Link = r.Link
+		}
+		if len(a.Links) > 0 {
+			a.Link = a.Links[0].URL
+		}
 	}
 	a.MachineID, a.SessionID, a.AskedAt, a.Earlier = machine, session, time.Now().UTC(), earlier
 	if !s.ownerVerifies(t) {
@@ -122,7 +136,7 @@ func (s *Service) postAsk(ctx context.Context, t Todo, a acceptAsk) bool {
 		b.mu.Lock()
 		if c := b.asks[t.ID]; c != nil && c.AskedAt.IsZero() {
 			a.Earlier = c.Earlier
-			prepared := a
+			prepared := copyAcceptAsk(&a)
 			c.prepared = &prepared
 		}
 		err := s.saveAcceptErrLocked(ctx)
@@ -149,6 +163,8 @@ func (s *Service) postAsk(ctx context.Context, t Todo, a acceptAsk) bool {
 	case stErr != nil:
 		s.logf("task %s: acceptance: %v (its card is tried again later)", t.ID, stErr)
 	case st.Ready && st.Features.Reports:
+		s.prepareDecisionTodoImages(t, &a)
+		s.prepareVisualEvidence(ctx, t, &a)
 		mid, err := s.chat().Post(ctx, larkhost.Target{}, "", s.acceptCard(ctx, t, a, false), askSummary(s.botLang(ctx), &a), acceptCardKey(t.ID, a.AskedAt))
 		if err != nil {
 			s.logf("task %s: acceptance: %v (its card is tried again later)", t.ID, err)
@@ -157,6 +173,10 @@ func (s *Service) postAsk(ctx context.Context, t Todo, a acceptAsk) bool {
 		a.MessageID, a.Messages = mid, []string{mid}
 	default:
 		a.NoCard = true
+	}
+	if a.MessageID == "" && a.VisualEvidence != nil {
+		// Non-card branches skip preparation; classify paths so the view marks rejects unavailable (#28548).
+		s.classifyUnresolvedVisualEvidence(ctx, t, a.VisualEvidence, a.AskedAt)
 	}
 	posted := a.MessageID != "" // read before a is shared: a retry may set its card once the book has it
 	// The ask is kept whether or not the caller still waits: a tool call given up on while the bot's status was read
@@ -213,7 +233,7 @@ func (s *Service) acceptLines(ctx context.Context, t Todo, machine, session, rep
 	}
 	input := prompts.RenderAcceptanceInput(prompts.Acceptance{Title: t.Title, Prompt: clipMiddle(strings.TrimSpace(t.Notes), 800),
 		Reply: clipMiddle(reply, 2000), Links: links})
-	if err := s.purposeModel("inbox.judge").JSON(ctx, prompts.RenderAcceptance(), input, &out); err != nil {
+	if err := s.models().PurposeModel("inbox.judge").JSON(ctx, prompts.RenderAcceptance(), input, &out); err != nil {
 		s.logf("task %s: acceptance lines: %v (plain ones)", t.ID, err)
 		return a
 	}
@@ -257,12 +277,24 @@ func (s *Service) acceptCard(ctx context.Context, t Todo, a acceptAsk, again boo
 	}
 	c.Markdown(i18n.T(l, "assistant-reports.accept_lines", i18n.Args{"changed": botcard.EscapeMarkdown(a.Changed), "link": link,
 		"how": botcard.EscapeMarkdown(how)}))
+	if notice := acceptedDeliveryNotice(l, t); notice != "" {
+		c.Markdown(botcard.EscapeMarkdown(strings.TrimSpace(notice)))
+	}
+	for _, item := range normalizedCardLinks(a.Link, a.Links) {
+		if item.URL != a.Link {
+			c.Markdown("[" + botcard.EscapeMarkdown(item.Label) + "](" + item.URL + ")")
+		}
+	}
 	if !a.AcceptedAt.IsZero() {
 		return c.Note(acceptedNote(l, &a))
 	}
 	bs := []botcard.Button{botcard.Btn(i18n.T(l, "assistant-reports.accept_pass"), botcard.Primary, map[string]any{"a": "accept", "id": t.ID})}
-	if a.Link != "" {
-		bs = append(bs, botcard.LinkBtn(i18n.T(l, "assistant-reports.accept_open"), a.Link))
+	for _, item := range normalizedCardLinks(a.Link, a.Links) {
+		label := item.Label
+		if len(a.Links) == 0 {
+			label = i18n.T(l, "assistant-reports.accept_open")
+		}
+		bs = append(bs, botcard.LinkBtn(label, item.URL))
 	}
 	c.Buttons(bs...)
 	return c.Note(i18n.T(l, "assistant-reports.accept_reply_hint"))

@@ -1,0 +1,72 @@
+title "Inbox"
+meta width = 760
+meta height = 600
+import hub
+import app
+
+// An id as one path segment, or as one query value: reserved characters escaped so it cannot split the path or the
+// query (docs/protocol/deep-links.md: an id holding "/" is one escaped segment). Other characters the host escapes.
+func seg(t) = replace(replace(replace(replace(replace(replace(str(t ?? ""), "%", "%25"), "/", "%2F"), "?", "%3F"), "#", "%23"), "\\", "%5C"), " ", "%20")
+func qv(t) = replace(replace(replace(seg(t), "&", "%26"), "=", "%3D"), "+", "%2B")
+
+state items = []
+state error = ""
+state layout = ["history": "pinned"]
+state showMore = false
+
+func pending() = filter(items, i => i.done_at == nil && i.done != true)
+
+on appear() {
+    try {
+        let r = await hub.get("/api/v1/inbox?sources=all") // connector entries (GitHub…) come only with sources=all
+        items = r.items ?? []
+        error = ""
+    } catch err {
+        error = str(err)
+    }
+}
+
+on hubEvent(type, event) {
+    if type == "inbox" || type == "inbox_changed" { emit("appear") }
+}
+
+exclusive on done(id) {
+    try {
+        let r = await hub.post("/api/v1/inbox/\(seg(id))/done", ["done": true])
+        items = filter(items, i => i.id != id)
+    } catch err {
+        error = str(err)
+    }
+}
+
+Page(title: l10n("Nav.Inbox"), subtitle: l10n("Inbox.Pending", count(pending()))) {
+    slot actions {
+        if layout.history == "pinned" {
+            Button(l10n("Inbox.History")) { app.openWeb("/inbox?view=history") }.id("history")
+        } else if layout.history == "more" {
+            Button(l10n("Settings.More")) { showMore = !showMore }.id("inbox-more")
+        }
+    }
+    if showMore && layout.history == "more" {
+        HStack {
+            Spacer()
+            Button(l10n("Inbox.History")) { app.openWeb("/inbox?view=history") }.id("history")
+        }.padding(h: 16, v: 8)
+    }
+    if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
+    if count(pending()) == 0 && error == "" {
+        EmptyState(text: l10n("Inbox.Empty")).id("empty")
+    } else {
+        ScrollView {
+            List(spacing: 0) {
+                for i in pending() key "\(i.manager ?? "")/\(i.id)" {
+                    HStack(spacing: 8) {
+                        Row(title: i.title ?? "", subtitle: "\(i.sender ?? i.account_name ?? "") · \(i.where ?? i.source ?? "")").grow()
+                            .onTap { app.openWeb("/inbox/\(seg(i.id))") }
+                        Button(l10n("Inbox.Done")) { emit("done", i.id) }.id("done-\(i.id)")
+                    }.padding(trailing: 12).id("item-\(i.id)")
+                }
+            }
+        }.grow().id("list")
+    }
+}

@@ -7,9 +7,6 @@
   "assistant_meetings_recordings": "会议与录音",
   "assistant_memory_repos": "记忆与代码库",
   "hub_updates": "版本与更新",
-  "hub_recovery_mirrors": "恢复与镜像",
-  "general_basics": "基础与导航",
-  "general_features": "功能与翻译",
-  "general_hub_about": "Hub 与关于",
-  "agents_general": "显示与过滤"
+  "hub_recovery_mirrors": "数据恢复",
+  "hub_sharing": "分享链接"
 }

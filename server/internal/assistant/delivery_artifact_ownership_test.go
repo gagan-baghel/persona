@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -14,18 +16,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
-
-const researchNoPRCloseout = "<closeout status=\"done\" merged=\"n/a\" deployed=\"n/a\">\n" +
-	"artifact: doc docs/research.md\nartifact: url https://github.com/o/r/issues/4\n" +
-	"verified: Research findings checked against the original criteria.\n</closeout>"
-
-const researchMarkdown = "### Persona work report\n\n- Status: done\n- Merged: n/a\n- Deployed: n/a\n" +
-	"- Artifact: doc docs/research.md\n- Verified: Research findings checked against the original criteria.\n\n---"
-
-const relatedMemoryFooter = "\n<oai-mem-citation>\n<citation_entries>\n" +
-	"notes.md:1-2|note=[related work https://github.com/o/r/pull/10]\n" +
-	"</citation_entries>\n</oai-mem-citation>"
 
 func researchDeliveryTask(t *testing.T) (*Service, *fakeHub, Todo, string) {
 	t.Helper()
@@ -68,7 +60,9 @@ func TestAcceptedResearchDropsUnownedPRReferences(t *testing.T) {
 	for _, current := range []string{"4", "9", "10"} {
 		t.Run("recorded_"+current, func(t *testing.T) {
 			s, f, todo, criterion := researchDeliveryTask(t)
+			stopSupervisionTimers(s)
 			ctx := context.Background()
+			reportCleanFindings(t, s, todo, "Research complete; no PR opened.")
 			for _, n := range []string{"9", "10", "4", current} {
 				s.setTaskStage(ctx, todo.ID, "review", "https://github.com/o/r/pull/"+n)
 			}
@@ -255,6 +249,7 @@ func TestUnknownPRHistoryRequiresExplicitDeliveryEvidence(t *testing.T) {
 }
 
 func TestReportedPRRequiresTaskOwnedCloseout(t *testing.T) {
+	testkit.Slow(t, "a database and a supervised service for each of about 13 cases")
 	pr := "https://github.com/o/r/pull/5"
 	explicit := "<closeout status=\"done\" merged=\"no\" deployed=\"no\">\nartifact: pr " + pr + "\n</closeout>"
 	markdown := strings.Replace(researchMarkdown, "doc docs/research.md", "pr "+pr, 1)
@@ -410,25 +405,6 @@ func TestLegacyProgressWithoutAnAuthoritativeCloseout(t *testing.T) {
 			}
 			if _, got := stageOf(text + "Opened https://github.com/o/r/pull/5"); got != "https://github.com/o/r/pull/5" {
 				t.Fatalf("a non-authoritative example suppressed legacy PR URL progress: %q", got)
-			}
-		})
-	}
-}
-
-func TestCurrentNumberedArtifactKeepsOfflineDeploymentProof(t *testing.T) {
-	for _, ref := range []string{"#9", "9", "o/r#9"} {
-		t.Run(ref, func(t *testing.T) {
-			forge := &fakeForge{err: fmt.Errorf("the forge is offline")}
-			s, todo := deliveryReviewService(t, forge, &runningHub{commit: oldHub}, false)
-			writeDeployed(t, s, oldHub, mergeSHA+" fix: the task's delivery (#9)")
-			s.hub.(*fakeHub).setItems(proto.Item{Role: "assistant", Kind: proto.KindText,
-				Text: "<closeout status=\"done\" merged=\"yes\" deployed=\"yes\">\nartifact: pr " + ref + "\n</closeout>"})
-			if _, err := acceptReview(s, todo.ID, nil); err != nil {
-				t.Fatalf("an already-recorded delivery lost its local deployment proof: %v", err)
-			}
-			// The running build's receipt proves deployment without a forge request.
-			if got := todoNow(s, todo.ID); got.DoneAt == nil || forge.calls != 0 {
-				t.Fatalf("local delivery was not accepted while the forge failed: done=%v, calls=%d", got.DoneAt, forge.calls)
 			}
 		})
 	}

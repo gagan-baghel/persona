@@ -3,11 +3,14 @@
   "$id": "integrations-projection.schema.json",
   "title": "Assistant integrations projection",
   "description": "The settings catalog and on-demand detail for one assistant.",
+  "x-decode": "strict",
   "x-out": {
     "go": "server/internal/assistantwire/integrations_projection_gen.go",
-    "ts": "web/src/lib/integrations-projection-wire.ts"
+    "ts": "web/src/lib/integrations-projection-wire.ts",
+    "swift": "apple/Packages/PersonaIntegrations/Sources/PersonaIntegrations/IntegrationsProjectionWire.swift",
+    "kotlin": "android/core/contracts/src/main/kotlin/persona/core/contracts/generated/IntegrationsProjectionWire.kt"
   },
-  "x-guard": ["swift", "kotlin", "arkts", "rust"],
+  "x-guard": ["arkts", "rust"],
   "$defs": {
     "IntegrationManagerID": { "type": "string", "x-id": "IntegrationManagerID" },
     "IntegrationResourceID": { "type": "string", "x-id": "IntegrationResourceID" },
@@ -43,7 +46,7 @@
     "IntegrationReason": {
       "type": "string",
       "x-enum": "closed",
-      "enum": ["read_failed", "not_connected", "runtime_error", "managed_elsewhere", "rate_limited", "incompatible"]
+      "enum": ["read_failed", "not_connected", "runtime_error", "managed_elsewhere", "rate_limited", "incompatible", "not_configured", "signed_out", "no_permission"]
     },
     "IntegrationAvailability": {
       "type": "object",

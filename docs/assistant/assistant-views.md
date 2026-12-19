@@ -6,18 +6,23 @@ Confirmed product decision: cards, HTML cards included, are always on, with no s
 
 ## Cards reuse extension View
 
-When comparisons, choices, input, or progress monitoring are needed, the assistant decides to draw a card. Cards and extensions share `schema/extension/view.schema.json`, generated types, and component renderers. One-off cards in the body are saved with the transcript; cards that keep updating are handed to the hub through tools for storage.
+The assistant can draw a card to explain a mechanism, compare results, explore a calculation, or show progress. Cards and extensions share `schema/extension/view.schema.json`, generated types, and component renderers. One-off cards in the body are saved with the transcript. Cards that keep updating are handed to the hub through tools for storage.
 
-Conclusions and key numbers still belong in the body. Every card requires a plain-text `fallback` for Watch, notifications, summaries, and unsupported clients. The resident assistant instructions retain these principles and the tool entry points; the embedded `persona-views` built-in skill (`server/internal/assistantskills/builtin/persona-views/SKILL.md`) carries the complete construction example and free-form HTML procedure on demand. During rolling upgrades, `claude_md` retains that complete procedure for older nodes; a new node selects the compact `views_guide_md` only after both managed skill copies are ready, and preserves a local same-name skill with the complete fallback. An in-directory ownership marker must be the same inode as its separate ownership file, so a copied and edited personal replacement is not adopted. The node saves the complete instructions before selecting compact text; a later per-send sync that finds a user or cached-extension replacement restores that complete form until the next verified prepare. The legacy shared inventory deliberately omits this always-on guide so a node downgrade cannot delete it before the next prepare (docs/protocol/rolling-upgrade-compatibility.md, "On-demand assistant skills"). Legacy `persona-card` continues to convert to View through `sdk/go/wire/personacard.go`, without a separate rendering implementation. Paseo's ```paseo-ui blocks reach the apps as `persona-view`, written by the hub (`docs/integrations/paseo.md`, "Mapping").
+Use ordinary Markdown for prose and static comparisons, including Markdown tables, Mermaid diagrams, and LaTeX math. Reserve a native card for a task where controls, a visual pattern, or a sortable and styled data view helps the reader explore the answer. Pair a rich table with a summary, chart, or controls. A static table on its own belongs in the reply body.
+
+Conclusions and key numbers still belong in the body. Every card requires a plain-text `fallback` for Watch, notifications, summaries, and unsupported clients. The resident assistant instructions retain these principles and the tool entry points. The embedded `persona-views` built-in skill (`server/internal/assistantskills/builtin/persona-views/SKILL.md`) routes the assistant to one-hop references with construction examples and the HTML sandbox procedure.
+
+During rolling upgrades, `claude_md` retains the complete procedure for older nodes. A new node selects the compact `views_guide_md` only after both managed skill copies are ready, and preserves a local same-name skill with the complete fallback. An in-directory ownership marker must be the same inode as its separate ownership file, so a copied and edited personal replacement is not adopted. The node saves the complete instructions before selecting compact text. A later per-send sync that finds a user or cached-extension replacement restores that complete form until the next verified prepare. The hub re-prepares when a node reports a different build, so the node can refresh its embedded skill even when the hub's instructions match. The legacy shared inventory deliberately omits this always-on guide so a node downgrade cannot delete it before the next prepare (docs/protocol/rolling-upgrade-compatibility.md, "On-demand assistant skills").
+
+Legacy `persona-card` continues to convert to View through `sdk/go/wire/personacard.go`, sharing the rendering implementation. Paseo's ```paseo-ui blocks reach the apps as `persona-view`, written by the hub (`docs/integrations/paseo.md`, "Mapping").
 
 ```persona-view
 {
-  "title": "Which option?",
-  "fallback": "Recommend B: deduplicate the existing queue, half a day. A: rewrite the sync layer, 3 days; C: add monitoring first, 1 hour.",
+  "title": "Queue investigation",
+  "fallback": "Duplicates account for half the retries. You can explore how deduplication works or see the monitoring signals.",
   "sections": [{"items": [
-    {"type": "row", "title": "A Rewrite sync layer", "subtitle": "3 days, high risk", "action": {"id": "a", "reply": "Choose A: rewrite the sync layer"}},
-    {"type": "row", "title": "B Deduplicate queue", "subtitle": "Half a day, recommended", "badge": {"text": "Recommended", "tone": "positive"}, "action": {"id": "b", "reply": "Choose B: deduplicate the queue"}},
-    {"type": "row", "title": "C Add monitoring first", "subtitle": "1 hour", "action": {"id": "c", "reply": "Choose C: add monitoring first"}}
+    {"type": "row", "title": "Deduplication", "action": {"id": "dedup", "reply": "Explain how queue deduplication works."}},
+    {"type": "row", "title": "Monitoring signals", "action": {"id": "signals", "reply": "Show which metrics reveal duplicate retries."}}
   ]}]
 }
 ```
@@ -25,6 +30,14 @@ Conclusions and key numbers still belong in the body. Every card requires a plai
 A `persona-view` code block contains a View; single-component shorthand is also supported but still requires `fallback`, and is wrapped into a View during parsing. `fallback` is at most 2000 characters and the whole block at most 64 KB. Each card supports at most 8 named detail pages, each with at most 300 components; each reply displays at most 3 cards, with excess cards showing fallback.
 
 Components reuse existing extension text, markdown, row, metric, stat_grid, chart, table, progress, field, segmented, empty, loading, etc. List search, filters, and loading more reuse View search, filter, and Section.more. Timeline, diff / code, image, tabs, and pie will be added to the same Component union in later small PRs, shared by extensions and the assistant; these are follow-up work within this task, and existing components must not be presented as completing them.
+
+## Decision questions and their evidence
+
+The control plane uses `ask_user` for any choice, approval, or confirmation that is needed to proceed or has consequences. Existing tool approvals still authorize tool execution. The data plane uses `persona-view` for explanations, comparisons, local `$expr` calculators, progress, and optional follow-ups that can be skipped without holding the task or authorizing anything.
+
+When a table, metric, chart, graph, diagram, or formula helps someone make a decision, attach it to the question as the optional `context_view` object. Use a complete View with `sections` and a nonempty plain-text `fallback` of at most 2,000 characters. The encoded attachment is limited to 32 KiB. Use literal display data and actionless components. A graph can include literal edge labels, tones, and graph steps. A table can include static `sortable` and `cell_styles` metadata. The manager rejects pages, actions (including graph node actions), HTML, input controls, models, and expressions (including in `visible`) before it publishes the question. The ordinary question and its options still contain the decision and enough context to answer it.
+
+The manager stores the validated evidence with the interaction. Its text and data enter sensitivity checks. When the complete text exceeds the tagging budget, the question stays out of automatic channel broadcasts. The fallback appears before the options on a Lark question card and in the to-do notes if the question expires. Notifications with evidence require opening the question to answer. Clients that predate the field continue to show the ordinary question and options. Native and web rendering of the optional attachment follows separately. See [rolling-upgrade compatibility](../protocol/rolling-upgrade-compatibility.md#ask_user-visual-evidence).
 
 ## Card identity
 
@@ -52,6 +65,31 @@ Add fields to the existing Action, keeping its original `id`. Assistant actions 
 
 `confirm` continues to use native secondary confirmation; `submit: true` is only for reply and submits the current page's fields. Assistant forms do not support secret fields and cannot collect keys or passwords.
 
+## UI v14 interactive cards and stream protocol 2
+
+UI v14 (`schema/extension/view.schema.json`, `x-since: 14`) extends the shared `View` contract with bounded client-side interactivity and five visual primitives while preserving backward compatibility for clients at `ui_version < 14`:
+
+- **Bounded `View.model` (`DataModel`)**: optional local state object for instant slider/pill interaction with zero round-trips. Enforced server-side limits: at most 32,768 UTF-8 bytes, 128 keys total recursively, nesting depth 4 (root is depth 1), array length 256, leaf primitives only (finite number, string up to 2,000 characters, boolean, or null; `NaN`/`Infinity` and prototype-chain keys `__proto__`, `constructor`, `prototype` are rejected).
+- **`View.display_mode`**: optional `"inline" | "side_panel" | "fullscreen"` presentation hint.
+- **Pure `$expr` expressions (`ExprOp`, `ExprCall`, `ExprNode`)**: `{"$expr": [op, ...args]}` (1–16 items) over an exact allowlist of 28 pure operators (`add`, `sub`, `mul`, `div`, `mod`, `round`, `clamp`, `min`, `max`, `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `and`, `or`, `not`, `if`, `fmt`, `concat`, `fixed`, `percent`, `get`, `len`, `map`, `index`, `lookup`). AST limits: max depth 8, max 200 AST nodes, single-level `map` (nested `map` is rejected), prototype-chain keys rejected, safe division-by-zero (`null`). Existing components (`text`, `metric`, `progress`, `row`, `badge`, `stat_grid`) and v14 components accept `BindableString`, `BindableNumber`, `BindableBoolean`, `BindableTone`, and `BindableColor` alongside plain literals.
+- **Local state mutation (`Action.set`, `SetActionTarget`)**: 5th mutually exclusive action mode alongside `reply` / `open` / `push` / `pop` (1–16 keys mapped to `ExprNode`). Cannot attach `confirm` or `submit`, never sends a server submission, and never consumes a card's one-shot `reply`. `Action.values` accepts `BindableString` so a persistent `reply` can submit bound model values (validated against declared keys on the server).
+- **Five new v14 components**: `cell_strip` (1–64 `CellItem`), `matrix_grid` (1–16 columns, 1–256 `CellItem`), `diagram` (allowlisted `rect` / `circle` / `line` / `path` / `text` / `group` with `view_box`; forbids `<script>`, external `href`/`url()`, and `<foreignObject>`), `formula` (1–32 `FormulaTerm`: `symbol` / `op` / `value` / `fraction` / `group`), and `control_bar` (`pills` with 2–8 options or `slider` with `min`/`max`/`step > 0`, bound via `bind` to a `View.model` key). Clients negotiating `ui_version < 14` receive a downgraded view via `extension.Fit` that falls back to plain-text `fallback` whenever v14 features are present.
+- **Stream protocol 2 (`schema/extension/stream.schema.json`)**: progressive assistant surface frames (`surface_begin`, `patch_model` using the RFC 7396 Merge Patch subset, `patch_section`, `patch_item` atomic insert/replace by `section_key` + `item_key`, `surface_commit`, and `surface_abort`), each carrying `surface_id` and monotonic `seq`, relayed on `assistant_surface_stream`. `sdk/go/wire/surfacestream.go` and `server/internal/hub/surface_stream.go` enforce a read-only lock on persistent `reply` / `open` actions until `surface_commit` passes `CheckAssistantView` and completes durable registration; any validation or registration failure turns the commit into a read-only `surface_abort` carrying `fallback`.
+
+### Visual answers settings (Labs defaults off)
+
+The assistant profile (`server/internal/assistant/profile.go`, `profile_write.go`) exposes three settings with conservative defaults so existing chats behave identically unless opted in:
+
+- `visual_answers_density`: `"auto" | "compact" | "text_only"` (default `"auto"`).
+- `intelligent_ui_v1`: boolean Labs flag (default `false`).
+- `visual_answers_lane2b`: boolean Labs flag (default `false`).
+
+### Context sensitivity, sandbox origin, and MCP `ui://`
+
+- **Sensitivity classification (`AssistantView.sensitivity`)**: `server/internal/assistant/visualanswers/view_sensitivity.go` classifies every assistant view as `"sensitive"` or `"non_sensitive"` (fail-closed to `"sensitive"` when unknown). Conversations involving Feishu/Lark, mail, local files, private knowledge-base notes, credentials, or personal to-dos are always `"sensitive"`, keeping them on the offline zero-network lane.
+- **Optional admin `sandbox_origin` (Lane 2C)**: `server/internal/hub/config_sandbox.go` validates an optional `sandbox.origin` entry in `hub.json` (HTTPS, cross-origin from the hub's own origin, no credentials/path/query/fragment) and exposes health/CSP probing (`ProbeSandboxOrigin`). Zero-config single-domain hubs leave it unset and omit both `hello.features["sandbox_origin"]` and `hello.sandbox_origin`.
+- **Server-side MCP `ui://` validation**: `server/internal/assistant/visualanswers/mcp_ui_resource.go` validates `ui://` resource URIs and fetched payloads before clients render them (scheme/host/path hygiene, 512 KB cap, `text/html` MIME allowlist, strict CSP with `default-src 'none'`, static-markup rejection of active script/iframe/external-resource tags, and sensitivity/tier verdict).
+
 Named pages are still Views but cannot declare nested pages. All pages share the root's named-page map; push is limited to 4 levels. Action ids are unique across every page of a card; component keys and field names are unique within their own page.
 
 open accepts only https or explicitly supported `persona://session/<machine>/<session>`, `persona://task/<id>`, `persona://kb/<relative-path>`, and `persona://file/<machine>/<path>` (legacy persona schemes remain compatible). Validate segment count, escaping, and paths separately for each target type, rejecting credential URLs, control characters, invalid escapes, and knowledge-base path traversal. Unsupported targets show an explanation, never falling back to external system opening.
@@ -73,6 +111,43 @@ API: `POST /api/v1/assistant/conversations/{conversation}/views/{key}/actions`, 
 
 The initial draft's repeat is not added to the protocol for now: it conflicts with this task's "no duplicate submissions" requirement. For "another batch," the assistant updates or creates a card rather than adding multi-submit semantics from the start.
 
+### Card replies in the chat
+
+A message sent from a card is drawn without a large user bubble (web `views/chat/CardReplyNote.tsx` and
+`lib/card-reply-place.ts`, iOS `CardReplyNote.swift` and `CardReplyPlace.swift`, Android `CardReplyNote.kt`). This is presentation only: the stored message, what the model
+reads and what chat search matches stay the hub's text.
+
+- **Right under its card**: when the line before the reply is the assistant reply whose `<item id>/<n>` key the tag
+  names, with no other visible message in between, the reply is one quiet line under the card ("Chosen · Show full
+  text"). The card already shows the selection and submitted values.
+- **Anywhere else** (an older card answered later, the card on a page not loaded): a right-aligned one-line receipt
+  ("Answered on a card · <reply and values>"), truncated to one line. When the card is in the loaded chat, an arrow
+  scrolls back to it.
+- Either opens on tap to the whole reply text and the form's `values`, and closes on a second tap.
+- A reply still in the outbox (sending, failed, waiting to retry), one being edited, and one that quotes or forwards
+  keeps its normal bubble with its state and retry actions. A reply that carries photos, files or context blocks is
+  drawn as a receipt with those attachments above it. Ordinary messages are never affected.
+
+## UI v15 visibility, graphs, and tables
+
+UI v15 adds optional fields to the shared View contract (`extension.UIVersion`, `x-since: 15`). The generated client
+contracts describe the new fields. Clients need renderer support before advertising version 15.
+
+- `visible` on a section or component accepts a literal boolean or a boolean `$expr` over declared `View.model` keys.
+  Omit it to show the content by default. A `control_bar` with `kind: "pills"` can update a local model key and drive tabs,
+  a stepper, or a filter without sending a request.
+- Graph edges accept a `label` of up to 40 characters and a semantic `tone`. An ordered list of up to 20 `steps` can
+  explain a route through the graph. Each step supplies a title and can add detail and reference existing nodes or
+  directed edges. A node or directed edge may be referenced once per step.
+- A table keeps `rows` as arrays of strings. `sortable: true` enables local sorting. Up to 200 sparse `cell_styles`
+  entries target distinct cells by zero-based source `row` and `col`, each with a semantic `tone`, a `badge`, or both.
+  Styling follows the source cell when rows are reordered. The first cell is explicitly encoded as `row: 0, col: 0`.
+
+`extension.Fit` drops these fields for clients negotiating below 15. Those clients still receive the underlying
+sections, components, graphs, and table rows, subject to the older version's existing fallback rules. Keep the complete
+answer in the reply text or card fallback so readers can follow it without local controls or graph steps. See
+[UI v15 negotiation](../protocol/rolling-upgrade-compatibility.md#ui-v15-negotiation).
+
 ## Live cards
 
 | MCP tool | Parameters | Returns |
@@ -85,9 +160,24 @@ Descriptions and parameter documentation live in `server/internal/prompts/mcp/as
 
 Postgres `assistant_views` stores content, ownership, version, and timestamps; creation and the feed view entry happen in one transaction. Updates add no feed entries and redraw in the original position. Submitted results survive updates, and the assistant cannot reopen an answered card.
 
-Broadcast `assistant_view` with payload `{conversation, view: {id, version, view, updated_at}}`, using existing event_seq replay. The feed returns a `views` snapshot for recovery after disconnect or restart; clients discard old updates by version. The hub builds the snapshot from a per-process cache of each card's encoded JSON (`server/internal/assistant/views.go`): every request first reads the cards' version and row version (`xmin`) from Postgres and reads again only the cards that changed, so a card written by another hub process is never served stale. The cache holds at most 4 MiB of encoded cards and drops the least recently read conversations first. Preserve editing and navigation state for component keys that still exist, but submitted values are server-authoritative.
+Broadcast `assistant_view` with payload `{conversation, view: {id, version, view, updated_at}}`, using existing event_seq replay. The feed returns a `views` snapshot for recovery after disconnect or restart; clients discard old updates by version. The hub builds the snapshot from a per-process cache of each card's encoded JSON (`server/internal/assistant/views/views.go`): every request first reads the cards' version and row version (`xmin`) from Postgres and reads again only the cards that changed, so a card written by another hub process is never served stale. The cache holds at most 4 MiB of encoded cards and drops the least recently read conversations first. Preserve editing and navigation state for component keys that still exist, but submitted values are server-authoritative.
 
 At most 64 KB per card, 200 cards per chat. Persist content first; push events are limited to once per second per card. Coalesce only notifications, never merely queue unsaved content in memory. Creation and updates do not send separate notifications; the assistant uses notify_user when the user needs reminding.
+
+**Pinned (#23000, #25535).** The envelope's optional `pin` (`top`) marks the card the conversation keeps in reach. The
+web draws it as the capsule row's last entry, Summary (`lib/summary-card.ts`, `views/assistant/Tasks.tsx`). The entry
+shows the card's `View.entry_count` (the one number a client folding the card into an entry shows, the hub's) and opens a
+tray holding the card. In the transcript it is one line of its title and counts (`View.counts`: at most four
+`{label, count, color}`, the hub's words and colors, on the card's root only) that opens the same tray. The iPhone does
+the same since #25581 (`SummaryCard.swift`, `ActionTray.summary`). Either way, its title and the text of its
+leading section keyed `status` (the progress card's update time) are said beside the card, so the card's first page
+leaves them out; its other pages keep their titles. No client counts the card's rows or reads its fallback for this. Only the manager pins a card: today the progress
+conversation's ([owner-utterances.md](owner-utterances.md) "Progress"); the model's `view_show` and `view_update` neither set
+nor keep it, and `view_update` refuses the progress card. A conversation has at most one pinned card
+(`assistant_views_one_pin`): a newer one takes the pin from the one before in the same write. A client that draws no
+entry (or bar) draws the card where it was shown. Whether the pinned card still needs the owner's look is the card's own
+`View.needs_look` (#23246, the card's root only): the hub's answer, the same on every device; an app sends the card's
+action `opened` when the owner opens it and only reads the field ([owner-utterances.md](owner-utterances.md) "Progress").
 
 A live card is for this conversation: its progress, a choice, a form. What the owner comes back to over days (a streak, a reading list, a weekly watch) is a dashboard instead: the `page` tool drafts a page with the same View, offered on a preview card made through `view_show`'s path, and kept in the sidebar once the owner taps Keep on it ([dashboards.md](dashboards.md)). That preview card is the hub's: `view_update` refuses it, and `page update` redraws it while the page is a draft.
 
@@ -140,7 +230,7 @@ Body diagnostics persist by machine / chat / item; replay of the same error does
 
 ### Next-turn feedback
 
-The Stop hook handles only Claude's current turn; for Codex, runtimes, and Claude replies not blocked by Stop, diagnostics accompany the next message (`assistant/context_view_errors.go`, `node/assistant_context.go`):
+The Stop hook handles only Claude's current turn; for Codex, runtimes, and Claude replies not blocked by Stop, diagnostics accompany the next message (`assistant/views/view_errors.go`, `node/assistant_context.go`):
 
 - **Placement**: append `<persona-view-errors>` after this message's `<persona-context>` as message content, not system prompt content (preserving prefix caching). Template `prompts/assistant/view_errors.md` explains this is validation feedback, not a new user request, authorization, or confirmation; do not repeat completed operations to fix a card, and do not redraw cards unrelated to the current topic.
 - **Not the user's words**: the transcript parser drops the block from user text like the snapshot (`transcript.ViewErrorsRe`, Claude and Codex), and so does the runtime SDK's `SNAPSHOT_RE` (DSH, Antigravity), so a current hub does not hand it to the apps as a user item; the watch's `WatchText` drops it too; web (`withoutViewErrors`), iOS (`ChatStore.withoutViewFeedback`) and Android (`withoutViewFeedback`) also drop it from items an older hub or cache still has (#4335).
@@ -155,9 +245,15 @@ The Stop hook handles only Claude's current turn; for Codex, runtimes, and Claud
 
 The assistant is always taught persona-view and the card tools (`view_show`, `view_update`, `view_get`); there is no switch (#5509). The hub no longer reads hub.json's `assistant.persona_view` or `assistant.html_views`: a file that still has them works as before, and the hub logs at start that they are ignored (`sayRetiredKeys`). `hello.features` always lists `assistant_views` and `assistant_html_bridge`; an HTML card runs only on a client whose execution path passed its security acceptance, and every other client shows its fallback. That per-client fallback is compatibility, not a switch: an app draws what it can, and each unknown component, an HTML card it may not run, the watch, notifications and summaries take the card's text. Lark answers write each card as its fallback too (`feishubot.PersonaCards`).
 
-Rolling upgrades: the hub still sends `persona_view: true` and `html_views: true` in the assistant's hello, so a manager from before keeps drawing cards; a current manager reads neither, so an older hub with its switches off changes nothing there (that hub's own features and checks still follow its switches until it is updated). Health conversations keep their own persona-card charts (`health_claude_md.md`).
+Rolling upgrades: the hub still sends `persona_view: true` and `html_views: true` in the assistant's hello, so a manager from before keeps drawing cards; a current manager reads neither, so an older hub with its switches off changes nothing there (that hub's own features and checks still follow its switches until it is updated). Health conversations are taught the same native components with their own picks and limits, and get a views-guide variant of their own (`health_claude_md.md`, `docs/assistant/health.md` "Charts").
 
-Prompts explain component selection: options for decisions, table for comparisons, metric / chart for numbers, progress live cards for processes, forms for information gathering; if one sentence suffices, do not draw. Each card fits one phone screen, with details in named pages or the body; at most 3 cards, fallback required, conclusions still in the body. Decisions that require waiting for the user's answer and authorization for dangerous operations still use ask_user; cards cannot bypass tool approval.
+Prompts recommend tables for comparisons, metrics and charts for numbers, and live cards for progress. Brief replies stay in prose. Chat cards fit one phone screen, with details in named pages or the body, a fallback for each card, and conclusions in the body. Required or consequential decisions use `ask_user`, with read-only visual evidence when helpful.
+
+From `server/`, `go test ./internal/assistant/modeleval -run VisualAnswers` checks the synthetic visual-answer cases
+and their reference cards offline. Set `PERSONA_LIVE_AI` to a Messages API configuration, as for the supervision
+evaluation, and add `-v -count=1` to measure model behavior. The live run reports when the model uses cards, how
+often its first pass parses, whether sensitive cases stay declarative, and how closely its cards follow style and
+state initialization rules. It sends only synthetic inputs and serves skill files and tool results from fixtures.
 
 The admin UI describes client support and previews static examples. Previews do not connect to real chats or send actions; describe actual client support. The hello feature `assistant_views` means APIs and events are available; each client still chooses renderer or fallback according to its actual capabilities.
 
@@ -165,14 +261,14 @@ The admin UI describes client support and previews static examples. Previews do 
 
 What you see is what you share (#7261). Share as Image (iOS `MessageShareCard`, Android `MessageShareCard`) draws a reply's cards as the chat draws them, never their JSON:
 
-- **Split by the chat's fence rules**: the picture splits the message as the chat does (iOS `ShareCardParts` over `AssistantViewBlocks`, Android `ChatMarkdownCards` over `AssistantFences`). A closed ```persona-view among the first three, within the limits and with its `fallback`, is a card; anything else is its fallback, or the placeholder when it has none. A ```persona-card in the words is drawn as always, in words when the app cannot draw it, else the placeholder. An example inside another code block stays code.
+- **Split by the chat's fence rules**: the picture splits the message as the chat does (iOS `ShareCardParts` over `AssistantViewBlocks`, Android `compileChatMarkdownBlocks` over `AssistantFences`). A closed ```persona-view among the first three, within the limits and with its `fallback`, is a card; anything else is its fallback, or the placeholder when it has none. A ```persona-card in the words is drawn as always, in words when the app cannot draw it, else the placeholder. An example inside another code block stays code.
 - **Drawn with nothing to use**: the same renderer, in a picture mode (iOS `extensionPicture`, Android `ViewBlocks.picture` without a conversation's card host). Buttons, fields, segmented choices and row controls are drawn as they look, so a decision card shows its choices; nothing on it answers. On iOS, where `ImageRenderer` draws no scroll views and no UIKit controls, progress bars, switches and segmented choices are shapes and the style's icons, and tables and Markdown wrap at the picture's width.
 - **Its fallback where it only draws live**: a card with an HTML page on its first page is its fallback on both. On iOS a card with pictures that load later (an `image`, a `grid` or `carousel`, a row's thumbnail or avatar picture) is its fallback too: the picture is drawn offscreen at once, and Android records the live card, so its pictures show once loaded.
 - **Never cut or widened by its source**: a card's JSON does not count as a wide code block (`ShareCardBlocks`). The 3,000-character cut never splits a card: iOS counts a card as long as its fallback and leaves out a card past the cut whole; Android cuts before a card the cut would split.
 - **Text stays text**: Copy and Share Text keep the message's text as it is.
 - **Several at once** (#9468): Export Image for picked messages (iOS `ChatExportRenderer`, docs/apple/ios.md "Forwarding a message") draws each reply's cards from the same parts (`ShareCardParts`), taking each message whole up to a forward's 20,000 characters instead of the single card's 3,000.
 
-- **On the web** (#9469): Export image for picked messages (`web/src/views/chat/ExportImage.tsx`, docs/web/web.md "Forwarding a message") draws each reply with the chat's own Markdown, so its cards are the chat's cards; nothing on them answers in a picture, and a code block's Copy and a diagram's tools are left out. The web has no share-as-image of a single message.
+- **On the web** (#9469): Export image for picked messages (`web/src/views/shell/chat/ExportImage.tsx`, docs/web/web.md "Forwarding a message") draws each reply with the chat's own Markdown, so its cards are the chat's cards; nothing on them answers in a picture, and a code block's Copy and a diagram's tools are left out. The web has no share-as-image of a single message.
 
 Tests: `ShareCardPartsTests` (iOS), `MessagePictureTest` and `AssistantCardsTest.whatAPictureDraws` (Android).
 

@@ -18,10 +18,13 @@ import (
 
 // child is one run of the program.
 type child struct {
-	cmd    *exec.Cmd
-	peer   *rpc.Peer
-	stdin  io.Closer
-	served chan error
+	cmd        *exec.Cmd
+	peer       *rpc.Peer
+	stdin      io.Closer
+	outR       *os.File
+	errR       *os.File
+	servedDone chan struct{}
+	logged     chan struct{}
 }
 
 func (ch *child) err(start error) error {
@@ -37,12 +40,42 @@ func (ch *child) stop() {
 	ch.peer.Close(rpc.ErrClosed)
 	done := make(chan struct{})
 	go func() { _ = ch.cmd.Wait(); close(done) }()
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
+	case <-timer.C:
 		_ = ch.cmd.Process.Kill()
 		<-done
 	}
+	// The child has exited so its write ends are closed; drain stdout/stderr readers promptly and
+	// close the read ends only if a descendant held an inherited pipe open past the drain window.
+	drain := time.NewTimer(time.Second)
+	defer drain.Stop()
+	expired := false
+	waitReader := func(chDone <-chan struct{}) {
+		if chDone == nil {
+			return
+		}
+		if expired {
+			<-chDone
+			return
+		}
+		select {
+		case <-chDone:
+		case <-drain.C:
+			expired = true
+			if ch.outR != nil {
+				_ = ch.outR.Close()
+			}
+			if ch.errR != nil {
+				_ = ch.errR.Close()
+			}
+			<-chDone
+		}
+	}
+	waitReader(ch.servedDone)
+	waitReader(ch.logged)
 }
 
 // spawn checks the program and starts it, sending init.
@@ -60,7 +93,7 @@ func (c *Conn) spawn(ctx context.Context) (*child, error) {
 			return nil, fmt.Errorf("%s 的程序运行不了：%v", c.cfg.Name, err)
 		}
 		if got := strings.TrimSpace(string(out)); got != strings.TrimSpace(c.cfg.Version) {
-			return nil, fmt.Errorf("%s 的程序和 hub 不是同一个版本（%s / %s）", c.cfg.Name, firstLine(got), firstLine(c.cfg.Version))
+			return nil, fmt.Errorf("%s 的程序和 Persona 服务器不是同一个版本（%s / %s）", c.cfg.Name, firstLine(got), firstLine(c.cfg.Version))
 		}
 	}
 	cmd := exec.Command(c.cfg.Path, c.cfg.Args...)
@@ -69,23 +102,46 @@ func (c *Conn) spawn(ctx context.Context) (*child, error) {
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
+	outR, outW, err := os.Pipe()
 	if err != nil {
+		_ = stdin.Close()
 		return nil, err
 	}
-	stderr, err := cmd.StderrPipe()
+	errR, errW, err := os.Pipe()
 	if err != nil {
+		_ = stdin.Close()
+		_ = outR.Close()
+		_ = outW.Close()
 		return nil, err
 	}
+	cmd.Stdout = outW
+	cmd.Stderr = errW
 	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		_ = outR.Close()
+		_ = outW.Close()
+		_ = errR.Close()
+		_ = errW.Close()
 		return nil, fmt.Errorf("%s 的程序起不来：%v", c.cfg.Name, err)
 	}
-	go c.logLines(stderr)
+	_ = outW.Close()
+	_ = errW.Close()
+	logged := make(chan struct{})
+	go func() {
+		defer close(logged)
+		defer func() { _ = errR.Close() }()
+		c.logLines(errR)
+	}()
 	peer := rpc.New("h", stdin)
 	peer.OnRequest = c.fromProgram
 	peer.OnEvent = c.onEvent
-	ch := &child{cmd: cmd, peer: peer, stdin: stdin, served: make(chan error, 1)}
-	go func() { ch.served <- peer.Serve(context.Background(), stdout) }()
+	servedDone := make(chan struct{})
+	ch := &child{cmd: cmd, peer: peer, stdin: stdin, outR: outR, errR: errR, servedDone: servedDone, logged: logged}
+	go func() {
+		defer close(servedDone)
+		defer func() { _ = outR.Close() }()
+		_ = peer.Serve(context.Background(), outR)
+	}()
 	ictx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	settings := c.cfg.Settings
@@ -99,7 +155,7 @@ func (c *Conn) spawn(ctx context.Context) (*child, error) {
 	}
 	if man.Protocol != serve.Protocol {
 		ch.stop()
-		return nil, fmt.Errorf("%s 的程序用的协议版本是 %d，hub 要 %d", c.cfg.Name, man.Protocol, serve.Protocol)
+		return nil, fmt.Errorf("%s 的程序用的协议版本是 %d，Persona 服务器要 %d", c.cfg.Name, man.Protocol, serve.Protocol)
 	}
 	if man.ID != c.cfg.ID {
 		ch.stop()

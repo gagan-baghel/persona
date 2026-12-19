@@ -1,0 +1,16 @@
+{
+  "manifest_version": 1,
+  "id": "fixture-standard",
+  "name": "Standard fixture",
+  "version": "1.0.0",
+  "engines": {"extension_protocol": 1},
+  "runtime": {"command": "fixture"},
+  "activation_events": ["on_call"],
+  "permissions": {"storage": {"keys": ["state"]}},
+  "configuration": {"type": "object", "properties": {"label": {"type": "string", "default": "fresh"}}},
+  "contributes": {"ui": [
+    {"id": "home", "title": "Home", "placement": "extension_page"},
+    {"id": "extra", "title": "Extra", "placement": "extension_page"}
+  ]},
+  "off_by_default": ["ui/extra"]
+}

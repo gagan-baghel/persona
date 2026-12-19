@@ -14,12 +14,13 @@ nonisolated struct NativeContinuityInput: Sendable {
     var backlog = false
     var hasMore: Bool?
     var moreAfter = false
+    var fallback = false
     var rangeMore = false
     var fold: Item?
 
     static func batch(_ kind: Kind, items: [Item], span: ItemSpan, backlog: Bool = false,
-                      hasMore: Bool? = nil, moreAfter: Bool = false) -> Self {
-        Self(kind: kind, items: items, span: span, backlog: backlog, hasMore: hasMore, moreAfter: moreAfter)
+                      hasMore: Bool? = nil, moreAfter: Bool = false, fallback: Bool = false) -> Self {
+        Self(kind: kind, items: items, span: span, backlog: backlog, hasMore: hasMore, moreAfter: moreAfter, fallback: fallback)
     }
 
     static func range(_ items: [Item], fold: Item, more: Bool) -> Self {
@@ -79,7 +80,8 @@ extension ChatStore: ChatContinuityAdapting {
     }
 
     private func shadow(_ input: NativeContinuityInput, gap: ChatStore.Gap? = nil) {
-        guard let hook = Self.shadowHook, continuityShadowEnabled else { return }
+        // The pre-clear mirror contract has no retired history window, lower transcript boundary, or fallback flag.
+        guard clearFloorSeq == nil, !input.fallback, let hook = Self.shadowHook, continuityShadowEnabled else { return }
         let snapshot = initialContinuitySnapshot ?? nativeSnapshot()
         let result = nativeResult()
         if initialContinuitySnapshot == nil { initialContinuitySnapshot = snapshot }
@@ -105,19 +107,19 @@ extension ChatStore: ChatContinuityAdapting {
         switch input.kind {
         case .latest, .pushed:
             let gap = applyNative(input.items, span: input.span, backlog: input.backlog,
-                                  hasMore: input.hasMore, moreAfter: input.moreAfter)
+                                  hasMore: input.hasMore, moreAfter: input.moreAfter, fallback: input.fallback)
             #if DEBUG
             shadow(input, gap: gap)
             #endif
             return gap
         case .after:
-            let gap = applyNative(input.items, span: input.span, moreAfter: input.moreAfter)
+            let gap = applyNative(input.items, span: input.span, moreAfter: input.moreAfter, fallback: input.fallback)
             #if DEBUG
             shadow(input, gap: gap)
             #endif
             return gap
         case .reloaded:
-            replaceNative(with: input.items, hasMore: input.hasMore ?? false, span: input.span)
+            replaceNative(with: input.items, hasMore: input.hasMore ?? false, span: input.span, fallback: input.fallback)
             #if DEBUG
             shadow(input)
             #endif

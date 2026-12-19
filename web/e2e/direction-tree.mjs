@@ -1,13 +1,9 @@
-// End-to-end check of the direction tree on the web's pages (#4352, docs/web/web.md "Persona chats"): the To-dos page
-// groups by 常驻 with what each direction has going as the sidebar shows it (the working arc while anything under it runs,
-// the hub's `running`, and 等你 N; never 在做 N, #6626), the secretary's group 书记官 last; the Agents list has no 常驻
-// grouping (#6662: the sidebar's 常驻 rows unfold to the same tree); the default 状态 grouping and the sidebar's 常驻
-// rows keep #4610's look, each with a disclosure (folded by default) that opens to its tasks (state
-// words) and a task to its agents; no 书记官 row in the sidebar.
+// The sidebar shows the direction tree and expands each direction to its tasks and their Agents (#4352).
+// Saved direction links open the matching scoped Tasks page. The Agents grouping menu leaves the tree in the sidebar (#6662).
 //
 // Needs the web page against the fake hub with leaders, and Chrome (or any Chromium through --executable):
 //
-//   MOCK_LEADERS=1 PORT=18990 python3 scripts/mock/mock_hub.py &
+//   MOCK_LEADERS=1 MOCK_CORE_TASKS=1 MOCK_PERSONAL_TODOS=off PORT=18990 python3 scripts/mock/mock_hub.py &
 //   (cd web && PERSONA_HUB_URL=http://127.0.0.1:18990 npx vite --port 5990 --strictPort &)
 //   node web/e2e/direction-tree.mjs http://127.0.0.1:5990 [--shots <dir>] [--executable <chromium>]
 //
@@ -46,7 +42,7 @@ const tree = (await hub("/assistant/directions/tree")).directions ?? [];
 const leaders = tree.filter((d) => !d.secretary);
 if (leaders.length < 2) fail("the fake hub has no leaders (start it with MOCK_LEADERS=1)");
 // the sidebar's 常驻 rows' words (sidebar.leader_needs_you): what waits on you; what runs is the arc alone (#6626)
-const countsText = (c) => (c.needs_you > 0 ? `等你 ${c.needs_you}` : "");
+const countsText = (c) => (c.needs_you > 0 ? `待处理 ${c.needs_you}` : "");
 if (!leaders.some((d) => d.running) || !leaders.some((d) => !d.running)) fail("the fake hub needs a 常驻 with something running and one without");
 // each lead's own conversation state: its own turn spins its row too, whatever runs under it
 const ownState = new Map(((await hub("/assistant")).conversations ?? []).map((c) => [c.session_id, c.state]));
@@ -63,7 +59,7 @@ async function open(browser, theme, width, prefs = {}, path = "/overview") {
   }, [theme, prefs]);
   await page.goto(`${base}${path}`);
   await page.waitForSelector("main", { timeout: 15000 });
-  if (width <= 600 && path !== "/agents") {
+  if (width <= 600) {
     await page.locator("main").getByRole("button", { name: "侧边栏" }).first().click();
     await page.waitForTimeout(500); // the drawer slides in
   }
@@ -74,7 +70,7 @@ const first = leaders.find((d) => d.tasks.some((t) => t.agents.length > 0));
 if (!first) fail("no leader with a task an agent is on");
 const task = first.tasks.find((t) => t.agents.length > 0);
 const row = (page, id) => page.locator(`aside [data-direction="${id}"]`).first();
-const disclosure = (page, id) => page.locator(`aside [data-direction="${id}"] > div > button[aria-expanded]`).first();
+const disclosure = (page, id) => row(page, id).getByRole("button", { name: /^(展开|收起)「.+」的未完成任务$/ });
 
 const browser = await chromium.launch(executable ? { executablePath: executable } : { channel: "chrome" });
 try {
@@ -87,7 +83,7 @@ try {
     for (const d of leaders) {
       const text = await row(page, d.id).textContent();
       if (!text.includes(d.name) || !text.includes(countsText(d.counts))) fail(`${where}: ${d.name} row says ${text}`);
-      // the lead's own row (its tasks folded under it say their state words): 等你 N, never 在做 N, and one activity mark
+      // The direction's row shows the count of tasks needing attention and an activity mark
       // that spins while anything under the row runs or its own conversation does (#6626)
       const lead = row(page, d.id).locator(`a[href^="/persona/${d.id}"]`).first();
       if ((await lead.textContent()).includes("在做")) fail(`${where}: ${d.name}'s row says 在做: ${await lead.textContent()}`);
@@ -106,13 +102,13 @@ try {
       return [[-21, 0], [21, 0], [0, -21], [0, 21]].filter(([dx, dy]) => !b.contains(document.elementFromPoint(x + dx, y + dy))).map((d) => d.join(","));
     }) : [];
     if (hit.length) fail(`${where}: the disclosure's hit area misses ${hit.join(" ")} (under 44×44)`);
-    ok(`${where}: ${leaders.length} 常驻 rows folded, each spinning exactly when something under it runs, 等你 N in words, no 书记官 row${width <= 600 ? ", disclosure hit area 44×44" : ""}`);
+    ok(`${where}: ${leaders.length} direction rows folded, with activity and attention counts${width <= 600 ? ", disclosure hit area 44×44" : ""}`);
     if (shots) await page.screenshot({ path: join(shots, `web-sidebar-folded-${width > 600 ? "wide" : "narrow"}-${theme}.png`) });
     await disclosure(page, first.id).click();
     await page.locator(`aside [data-direction="${first.id}"] a[href="/todos?id=${task.id}"]`).waitFor({ state: "visible", timeout: 5000 }).catch(() => fail(`${where}: the task ${task.title} does not show`));
     const words = await row(page, first.id).locator("[data-task-state]").allTextContents();
     if (words.length !== first.tasks.length) fail(`${where}: ${words.length} state words for ${first.tasks.length} tasks`);
-    const taskButton = row(page, first.id).locator(`button[aria-label="${task.title}的 Agent"]`);
+    const taskButton = row(page, first.id).getByRole("button", { name: `「${task.title}」的 Agent`, exact: true });
     if ((await taskButton.getAttribute("aria-expanded")) !== "false") fail(`${where}: a task does not start folded`);
     await taskButton.click();
     const agent = task.agents[0];
@@ -133,47 +129,26 @@ try {
     await ctx.close();
   }
 
-  // the To-dos page by 常驻
+  // A saved direction link follows the Manager's Tasks contract and keeps the direction in the address.
   for (const theme of ["light", "dark"]) {
-    const { ctx, page } = await open(browser, theme, 1280, { "persona.todos.grouping": "direction" }, "/todos");
-    const groups = page.locator('[data-testid="todo-group"][data-group^="direction:"]');
-    await groups.first().waitFor({ state: "visible", timeout: 10000 }).catch(() => fail(`${theme}: the To-dos page is not grouped by 常驻`));
-    const shown = await groups.evaluateAll((gs) => gs.map((g) => g.getAttribute("data-group")));
-    const expected = tree.filter((d) => d.tasks.length > 0).map((d) => `direction:${d.secretary ? "secretary" : d.id}`);
-    if (JSON.stringify(shown) !== JSON.stringify(expected)) fail(`${theme}: To-dos groups ${shown.join(",")} != ${expected.join(",")}`);
-    if (!(await page.getByRole("radio", { name: "常驻" }).count()) && !(await page.getByText("常驻", { exact: true }).count())) fail(`${theme}: no 常驻 grouping option`);
-    // each section's end as the sidebar shows it: the arc exactly while something under it runs, then 等你 N
-    const said = await groups.evaluateAll((gs) => gs.map((g) => {
-      const end = g.querySelector("[data-direction-counts]");
-      return [end?.getAttribute("title") ?? "", !!end?.querySelector('[data-shape="arc"][data-state="working"]')];
-    }));
-    const want = tree.filter((d) => d.tasks.length > 0).map((d) => [countsText(d.counts), d.running]);
-    if (JSON.stringify(said) !== JSON.stringify(want)) fail(`${theme}: To-dos section ends ${JSON.stringify(said)} != ${JSON.stringify(want)}`);
-    ok(`${theme}: To-dos grouped by 常驻 in the tree's order (${shown.length} groups), each end as the sidebar shows it`);
-    if (shots) await page.screenshot({ path: join(shots, `web-direction-todos-${theme}.png`) });
+    const { ctx, page } = await open(browser, theme, 1280, {}, `/todos?direction=${encodeURIComponent(first.id)}`);
+    await page.waitForURL(url => url.pathname === "/tasks" && url.searchParams.get("direction") === first.id, { timeout: 10000 });
+    await page.locator("main").getByRole("heading", { name: first.name, exact: true }).waitFor();
+    ok(`${theme}: the saved direction link opens ${first.name} in Tasks`);
+    if (shots) await page.screenshot({ path: join(shots, `web-direction-tasks-${theme}.png`) });
     await ctx.close();
   }
 
-  // the To-dos page's default grouping (状态), as before: no 常驻 section
-  {
-    const { ctx, page } = await open(browser, "light", 1280, {}, "/todos");
-    await page.locator('[data-testid="todo-section"]').first().waitFor({ state: "visible", timeout: 10000 }).catch(() => fail("the To-dos page shows no status sections"));
-    if (await page.locator('[data-testid="todo-group"][data-group^="direction:"]').count()) fail("the default To-dos grouping shows 常驻 sections");
-    ok("To-dos by 状态 by default");
-    if (shots) await page.screenshot({ path: join(shots, "web-direction-todos-default-light.png") });
-    await ctx.close();
-  }
-
-  // the Agents list has no 常驻 grouping (#6662): a choice saved before it went shows By to-do, the 常驻 rows above hold the tree
+  // A saved direction grouping falls back to By to-do in Agents. The sidebar holds the direction tree.
   for (const [theme, width] of [["light", 1280], ["light", 390]]) {
     const where = `${theme} ${width}px`;
-    const { ctx, page } = await open(browser, theme, width, { "persona.agentGrouping": "direction", "persona.agentChatList": "0" }, "/agents");
-    const bar = page.locator('main [role="radiogroup"][aria-label="Agent 分组"]').first();
-    await bar.waitFor({ state: "visible", timeout: 10000 }).catch(() => fail(`${where}: no grouping bar on the Agents page`));
-    const segments = await bar.locator('[role="radio"]').allInnerTexts();
-    if (segments.includes("常驻")) fail(`${where}: the Agents page still offers 常驻: ${segments.join(" / ")}`);
-    if ((await bar.locator('[role="radio"][aria-checked="true"]').innerText()) !== "待办") fail(`${where}: a saved 常驻 choice does not read as By to-do`);
-    ok(`${where}: the Agents page offers ${segments.join(" / ")}, a saved 常驻 choice read as 待办`);
+    const { ctx, page } = await open(browser, theme, width, { "persona.agentGrouping": "direction", "persona.agentChatList": "0" });
+    await page.locator("aside").getByTestId("agents-list-menu").click({ timeout: 10000 });
+    const options = page.getByRole("menu").getByRole("menuitemradio");
+    const byTask = options.filter({ hasText: "按待办" });
+    if (await byTask.getAttribute("aria-checked") !== "true") fail(`${where}: the saved 常驻 grouping did not fall back to 按待办`);
+    if (await options.filter({ hasText: "常驻" }).count()) fail(`${where}: the Agents menu still offers 常驻`);
+    ok(`${where}: the saved 常驻 grouping falls back to 按待办 in the Agents menu`);
     await ctx.close();
   }
   console.log("PASS direction tree");

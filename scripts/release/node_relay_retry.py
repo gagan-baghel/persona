@@ -1,4 +1,5 @@
 """Bound retries to the original deadline and an already selected node transaction."""
+import http.client
 import time
 import urllib.error
 
@@ -10,7 +11,7 @@ TRANSIENT_HTTP = {502, 503, 504}
 def transient(error):
     if isinstance(error, urllib.error.HTTPError):
         return error.code in TRANSIENT_HTTP
-    return isinstance(error, (OSError, TimeoutError))
+    return isinstance(error, (OSError, TimeoutError, http.client.HTTPException))
 
 
 def request(relay, root, target, action, deadline, params=None, retry=False):
@@ -21,7 +22,7 @@ def request(relay, root, target, action, deadline, params=None, retry=False):
             raise TimeoutError('Node update deadline exceeded')
         try:
             return relay(root, target, action, params, timeout=min(50, remaining))
-        except (OSError, TimeoutError) as error:
+        except (OSError, TimeoutError, http.client.HTTPException) as error:
             if not transient(error) or attempt + 1 == attempts:
                 raise
             remaining = deadline - time.monotonic()

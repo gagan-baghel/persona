@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"io"
 	"reflect"
-	"runtime"
-	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -24,29 +22,19 @@ func ownedIsUnmarshal(t *testing.T, line []byte) bool {
 	var want, got message
 	werr := json.Unmarshal(line, &want)
 	ok := unmarshalOwned(line, &got)
-	if !bytes.Equal(line, kept) {
-		t.Fatalf("%q: reading the line changed it", kept)
-	}
+	require(t, bytes.Equal(line, kept), "%q: reading the line changed it", kept)
 	if !ok {
-		if !reflect.DeepEqual(got, message{}) {
-			t.Fatalf("%q: not read, but the message is %+v", line, got)
-		}
+		require(t, reflect.DeepEqual(got, message{}), "%q: not read, but the message is %+v", line, got)
 		return false
 	}
-	if werr != nil {
-		t.Fatalf("%q: read as %+v, but json.Unmarshal says %v", line, got, werr)
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("%q:\nread as          %+v\njson.Unmarshal's %+v", line, got, want)
-	}
-	for _, value := range []json.RawMessage{got.Params, got.Result} {
+	require(t, werr == nil, "%q: read as %+v, but json.Unmarshal says %v", line, got, werr)
+	require(t, reflect.DeepEqual(got, want), "%q:\nread as          %+v\njson.Unmarshal's %+v", line, got, want)
+	for _, value := range []Marshaled{got.Params, got.Result} {
 		if value == nil {
 			continue
 		}
 		at := partOf(line, value)
-		if most := 2*len(value) >= len(line); most != (at >= 0) {
-			t.Fatalf("%q: the value %q (most of the line: %v) is a part of the line: %v", line, value, most, at >= 0)
-		}
+		requireEqual(t, 2*len(value) >= len(line), (at >= 0))
 		if at >= 0 && cap(value) != len(value) {
 			t.Fatalf("%q: the value %q has %d bytes of the line behind it", line, value, cap(value)-len(value))
 		}
@@ -64,9 +52,6 @@ func partOf(line, value []byte) int {
 	return -1
 }
 
-// Lines of every kind Serve takes read the same either way, and the ones the peers write are read without a copy:
-// requests, replies, errors and events, null and missing values, a key twice or in other letters (json takes those
-// for the same field), whitespace, escapes, bytes that are not UTF-8, and lines that are not a message at all.
 func TestUnmarshalOwnedIsUnmarshal(t *testing.T) {
 	long := `{"method":"POST","body":"` + strings.Repeat("QUJD", 100) + `","more":[1,{"a":null}]}` // most of its line
 	for _, c := range []struct {
@@ -138,14 +123,10 @@ func TestUnmarshalOwnedIsUnmarshal(t *testing.T) {
 		{`{"id":"h1","method":"m","params":{"a":1}}` + "\x00", false},
 		{strings.Repeat("x", 100), false},
 	} {
-		if read := ownedIsUnmarshal(t, []byte(c.line)); read != c.read {
-			t.Errorf("%q: read without a copy: %v, want %v", c.line, read, c.read)
-		}
+		checkEqual(t, ownedIsUnmarshal(t, []byte(c.line)), c.read)
 	}
 }
 
-// A value the decoder handed on from a buffer of its own, or one that is not where its offset says, is not taken for a
-// part of the line: unmarshalOwned then leaves the line to json.Unmarshal.
 func TestKeptValueMustBeTheLines(t *testing.T) {
 	line := []byte(`{"params":{"a":1}}`)
 	const from, end = 10, 17
@@ -197,16 +178,10 @@ func uploadParams(t *testing.T, n int, salt byte) []byte {
 		body[i] = byte(i*7+i>>8) + salt
 	}
 	params, err := Marshal(uploadRequest{Method: "POST", Path: "/api/v1/assistant/conversations", Body: body})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireOK(t, err)
 	return params
 }
 
-// Serve hands a long line's params to the handler, its result to the call and an event's params to OnEvent as they
-// were sent, whatever the reads split, with short lines before, between and behind them; and what a handler keeps of
-// any line, long (the line's own bytes) or not (a copy out of the reader's buffer, also when the params are nearly
-// all of the line), is still that after everything behind it was read.
 func TestServeHandsOnLongLines(t *testing.T) {
 	first := uploadParams(t, 3<<20, 1)
 	second := uploadParams(t, linePiece, 2)
@@ -218,9 +193,7 @@ func TestServeHandsOnLongLines(t *testing.T) {
 	var stream bytes.Buffer
 	add := func(m message) {
 		line, err := encodeLine(m)
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireOK(t, err)
 		stream.Write(line)
 	}
 	add(message{ID: "n1", Method: "n1", Params: small})
@@ -263,11 +236,9 @@ func TestServeHandsOnLongLines(t *testing.T) {
 				got[event] = params
 			}
 			reply := make(chan message, 1)
-			p.pending["h7"] = reply
+			p.pending["h7"] = pendingCall{reply: reply, method: "http.request"}
 			r := &chunks{data: bytes.Clone(stream.Bytes()), sizes: reads, scale: 1024, end: io.EOF}
-			if err := p.Serve(context.Background(), r); err != io.EOF {
-				t.Fatal(err)
-			}
+			requireEqual(t, p.Serve(context.Background(), r), io.EOF)
 			for i := range 7 { // their handlers run on goroutines of their own
 				select {
 				case h := <-requests:
@@ -276,9 +247,7 @@ func TestServeHandsOnLongLines(t *testing.T) {
 					t.Fatalf("%d of 7 requests reached the handler", i)
 				}
 			}
-			if notes != 201 {
-				t.Errorf("%d notes, want 201", notes)
-			}
+			check(t, notes == 201, "%d notes, want 201", notes)
 			for id, params := range want {
 				if !bytes.Equal(got[id], params) {
 					t.Errorf("%s got %d bytes of params, want the %d sent", id, len(got[id]), len(params))
@@ -286,9 +255,7 @@ func TestServeHandsOnLongLines(t *testing.T) {
 			}
 			select {
 			case m := <-reply:
-				if !bytes.Equal(m.Result, answer) || m.ID != "h7" {
-					t.Errorf("the call got %d bytes of result, want the %d sent", len(m.Result), len(answer))
-				}
+				check(t, !(!bytes.Equal(m.Result, answer) || m.ID != "h7"), "the call got %d bytes of result, want the %d sent", len(m.Result), len(answer))
 			default:
 				t.Error("the call got no reply")
 			}
@@ -296,8 +263,6 @@ func TestServeHandsOnLongLines(t *testing.T) {
 	}
 }
 
-// Serve's limit on a line is what it was: a line one byte under Limits.FrameBytes is served, one of FrameBytes ends
-// the connection with bufio.ErrTooLong before any handler sees it, also when the line is read in pieces.
 func TestServeLongLineAtTheLimit(t *testing.T) {
 	const limit = 2<<20 + 77
 	line := func(length int) []byte {
@@ -322,8 +287,6 @@ func TestServeLongLineAtTheLimit(t *testing.T) {
 	}
 }
 
-// A request whose params are megabytes costs Serve its line twice, the pieces it was read in and the line they are
-// put together in: the handler's params are that line's, not one more copy (and no buffers doubled on the way).
 func TestServeCopiesALongLineOnce(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector's instrumentation allocates on its own")
@@ -336,30 +299,13 @@ func TestServeCopiesALongLineOnce(t *testing.T) {
 			got <- len(params)
 			return nil, nil
 		}
-		if err := p.Serve(context.Background(), &socketReads{data: line}); err != io.EOF {
-			t.Fatal(err)
-		}
-		select {
-		case n := <-got:
-			if n < 16<<20 {
-				t.Fatalf("the handler got %d bytes of params", n)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("the request did not reach the handler")
+		requireEqual(t, p.Serve(context.Background(), &socketReads{data: line}), io.EOF)
+		if n := receiveWithin(t, got, 10*time.Second, "the request did not reach the handler"); n < 16<<20 {
+			t.Fatalf("the handler got %d bytes of params", n)
 		}
 	}
 	serve()
-	var before, after runtime.MemStats
-	least := ^uint64(0)
-	func() {
-		defer debug.SetGCPercent(debug.SetGCPercent(-1)) // no GC empties grownBufs in the middle of a run
-		for range 3 {
-			runtime.ReadMemStats(&before)
-			serve()
-			runtime.ReadMemStats(&after)
-			least = min(least, after.TotalAlloc-before.TotalAlloc)
-		}
-	}()
+	least := leastAllocated(serve, false)
 	if limit := uint64(float64(2*len(line))*1.03) + 3*linePiece; least > limit {
 		t.Errorf("serving a %d-byte request allocated %d bytes, over %d (its pieces and the line)", len(line), least, limit)
 	}

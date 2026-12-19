@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "schedule_tags_all",
+      "value": "All tasks"
+    },
+    {
+      "name": "schedule_tag_input",
+      "value": "Enter a tag"
+    },
+    {
+      "name": "schedule_tag_add",
+      "value": "Add tag"
+    },
+    {
+      "name": "schedule_tags_too_many",
+      "value": "Use up to 16 tags per task."
+    },
+    {
+      "name": "schedule_tag_too_long",
+      "value": "Use up to 64 characters per tag."
+    },
+    {
+      "name": "schedule_tags_changed",
+      "value": "Tags changed while you were editing. Reopen this task to see the latest tags."
+    }
+  ]
+}

@@ -1,4 +1,4 @@
 {
-  "center_offline": "The current primary hub can’t be reached. If you confirm, it becomes a member hub when it’s back",
-  "target_unreachable": "Hub {id} can’t be reached right now. Only a reachable hub can be made the primary hub"
+  "center_offline": "The current primary server can’t be reached. If you confirm, it becomes a member server when it’s back",
+  "target_unreachable": "Server {id} can’t be reached right now. Only a reachable server can be made the primary server"
 }

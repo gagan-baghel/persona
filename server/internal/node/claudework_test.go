@@ -218,9 +218,9 @@ func TestPeerMessageStartsATurn(t *testing.T) {
 		}
 		// A session Persona started runs its hooks: they saw the last turn's Stop an hour ago and no prompt since (the
 		// peer's message fires none), and the transcript's open turn written after it says working.
-		n.hooks = &hookTurns{}
-		n.hooks.prompt(id, now.Add(-time.Hour))
-		n.hooks.stop(id, now.Add(-time.Hour+time.Second))
+		n.hooks = newHookTurns()
+		n.hooks.Prompt(id, now.Add(-time.Hour))
+		n.hooks.Stop(id, now.Add(-time.Hour+time.Second))
 		if got := n.claudeStatus(id, host2(proto.StatusIdle), now); got != proto.StatusWorking {
 			t.Fatalf("%s, with hooks: %s, want working", name, got)
 		}

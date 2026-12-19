@@ -389,6 +389,17 @@ func TestCheckProgramReadsHistory(t *testing.T) {
 	}
 }
 
+func TestCheckProgramHistoryLocalAnchorsManifest(t *testing.T) {
+	f := declaring(t, "history", "history_anchors", "history_local_anchors")
+	if got := f.check(t); got != "" {
+		t.Fatalf("CheckProgram failed a program declaring history_local_anchors with history_anchors:\n%s", got)
+	}
+	bad := declaring(t, "history", "history_local_anchors")
+	if got := bad.check(t); !strings.Contains(got, "declares history_local_anchors without history_anchors") {
+		t.Fatalf("CheckProgram should have rejected history_local_anchors without history_anchors, got:\n%s", got)
+	}
+}
+
 // A program that does not declare history is never asked for it.
 func TestCheckProgramLeavesHistoryUndeclared(t *testing.T) {
 	f := &fixtureProgram{}
@@ -420,8 +431,8 @@ func TestCheckProgramCatchesHistoryDrift(t *testing.T) {
 		{"a stop without a reason", "archive.history.paced.json", "without a reason", func(v map[string]any) {
 			v["pace"] = map[string]any{"stop": true}
 		}},
-		{"an empty page with more", "archive.history.json", "more on a page with no messages", func(v map[string]any) {
-			v["messages"] = []any{}
+		{"retry on a complete page", "archive.history.json", "retry without deferred", func(v map[string]any) {
+			v["retry"] = true
 		}},
 		{"an older cursor at the start", "archive.history.start.json", "an older cursor without more", func(v map[string]any) {
 			v["older"] = "1"
@@ -451,14 +462,6 @@ func TestCheckProgramCatchesHistoryDrift(t *testing.T) {
 				t.Fatalf("CheckProgram should have failed with %q, said:\n%s", c.want, got)
 			}
 		})
-	}
-}
-
-// A declaration the hub would refuse: history without an archive, history_anchors without history.
-func TestCheckProgramRefusesHistoryWithoutItsBase(t *testing.T) {
-	f := declaring(t, "history_anchors")
-	if got := f.check(t); !strings.Contains(got, "declares history_anchors without history") {
-		t.Fatalf("history_anchors without history passed:\n%s", got)
 	}
 }
 
@@ -671,4 +674,14 @@ func startFixtureServer(t *testing.T, script string) map[string]string {
 		t.Fatal(err)
 	}
 	return login
+}
+
+func TestHistoryEmptyCursorConformance(t *testing.T) {
+	q := connectorwire.HistoryQuery{Chat: "a", Before: "8"}
+	if _, err := checkHistoryPage(q, json.RawMessage(`{"more":true,"older":"4"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkHistoryPage(q, json.RawMessage(`{"more":true,"older":"8"}`)); err == nil {
+		t.Fatal("stuck cursor accepted")
+	}
 }

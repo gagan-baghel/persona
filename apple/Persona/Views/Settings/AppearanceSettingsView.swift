@@ -2,9 +2,10 @@ import BeautifulUI
 import SwiftUI
 
 // Settings › Appearance (2026-11-01): laid out like Connectors, one row per thing that changes how the app looks
-// (Avatar, Theme Color, Interface Style, Light & Dark on iPhone and iPad), each opening its own page; the first three are apart (docs/apple/ios.md「设计语言」).
-// Glow While Replying is a switch in place, not a page: it is one on/off choice (iOS only, `ComposerGlow`); so is
-// Return Key Sends beside it, the composer's other choice (iOS only, `ReturnSends`, #8178).
+// (Avatar, Theme Color, Interface Style, Light & Dark on iPhone and iPad), each opening its own page; the first three are apart (docs/apple/ios.md「Design language」).
+// Glow While Replying is a switch in place, not a page: it is one on/off choice (iOS only, `ComposerGlow`); so are
+// Reply Animation after it (`ReplyMotion`, #26224), Return Key Sends (`ReturnSends`, #8178), and Hold to Transcribe
+// Input Box (`ComposerFieldHold`, #32910).
 // The home screen icon is the Avatar's, not a row of its own (#3203). Picking anything
 // there rebuilds the whole tree (`AppModel.look`); the settings path lives in AppModel, so the
 // rebuilt app is back on the same page.
@@ -17,10 +18,12 @@ struct AppearanceSection: View {
     @StoredValue(NavigationLayout.key) private var navigation = ""
     #endif
     @StoredValue(ComposerGlowPrefs.enabledKey) private var composerGlow = false
+    @StoredValue(ReplyMotion.enabledKey) private var replyMotion = true
     @StoredValue(AgentIconPrefs.backdropKey) private var agentBackdropRaw = AgentIconPrefs.Backdrop.none.rawValue
     @StoredValue(AgentIconPrefs.showEngineBadgeKey) private var agentEngineBadge = true
     #if os(iOS)
     @StoredValue(ReturnSends.enabledKey) private var returnSends = false
+    @StoredValue(ComposerFieldHold.enabledKey) private var holdFieldToTranscribe = ComposerFieldHold.enabledByDefault
     #endif
     @StoredValue(ScreenshotBannerPrefs.enabledKey) private var screenshotBanner = ScreenshotBannerPrefs.enabledByDefault
 
@@ -61,6 +64,11 @@ struct AppearanceSection: View {
                 }
                 .settingsListRow(SettingsPage.layout)
                 .accessibilityIdentifier("settings-layout-page")
+                NavigationLink(value: SettingsPage.conversationLayout) {
+                    SettingsRow(title: String(localized: "Interface Layout"), symbol: Theme.Icon.terminal, tint: Theme.Hue.orange, look: .oneLine)
+                }
+                .settingsListRow(SettingsPage.conversationLayout)
+                .accessibilityIdentifier("settings-conversation-layout")
                 #endif
                 NavigationLink(value: SettingsPage.colorScheme) {
                     SettingsRow(title: String(localized: "Light & Dark"), symbol: Theme.Icon.colorScheme, tint: Theme.Hue.indigo,
@@ -96,17 +104,32 @@ struct AppearanceSection: View {
                                   detail: String(localized: "Show the hosting runtime icon (Orca, herdr, Paseo, T3 Code) in the bottom corner of Agent icons"),
                                   symbol: Theme.Icon.byApp, tint: Theme.Hue.blue,
                                   accessibilityID: "settings-agent-engine-badge", isOn: $agentEngineBadge)
+                #if os(iOS)
+                AgentIconSettingsPreview(backdrop: agentBackdropBinding.wrappedValue, badge: agentEngineBadge)
+                #endif
                 if ComposerGlowPrefs.isAvailable {
                     SettingsSwitchRow(title: String(localized: "Glow While Replying"),
                                       detail: String(localized: "Light up the input box while Persona writes a reply"),
                                       symbol: Theme.Icon.composerGlow, tint: Theme.Hue.purple,
                                       accessibilityID: "settings-composer-glow", isOn: $composerGlow)
+                    #if os(iOS)
+                    ComposerGlowSettingsPreview(enabled: composerGlow)
+                    #endif
                 }
+                SettingsSwitchRow(title: String(localized: "Reply Animation"),
+                                  detail: String(localized: "New replies appear word by word. Off when the system's Reduce Motion is on."),
+                                  symbol: Theme.Icon.replyMotion, tint: Theme.Hue.pink,
+                                  accessibilityID: "settings-reply-motion", isOn: $replyMotion)
                 #if os(iOS)
+                ReplyMotionSettingsPreview(enabled: replyMotion)
                 SettingsSwitchRow(title: String(localized: "Return Key Sends"),
                                   detail: String(localized: "Send with Return; Shift-Return starts a new line"),
                                   symbol: Theme.Icon.enter, tint: Theme.Hue.blue,
                                   accessibilityID: "settings-return-sends", isOn: $returnSends)
+                SettingsSwitchRow(title: String(localized: "Hold to Transcribe Input Box"),
+                                  detail: String(localized: "Hold unfocused input box to dictate; release to add to your draft, or slide left to cancel"),
+                                  symbol: Theme.Icon.dictate, tint: Theme.Hue.blue,
+                                  accessibilityID: "settings-hold-field-to-transcribe", isOn: $holdFieldToTranscribe)
                 // A chat's screenshots show the assistant's banner where the top bar is (#9508); not offered where the
                 // system has no layer to keep the bar out of a screenshot.
                 if ScreenshotBanner.isAvailable {
@@ -114,6 +137,7 @@ struct AppearanceSection: View {
                                       detail: String(localized: "Screenshots and screen recordings of chats show your assistant's picture and name at the top"),
                                       symbol: Theme.Icon.screenshotBanner, tint: Theme.persona,
                                       accessibilityID: "settings-screenshot-banner", isOn: $screenshotBanner)
+                    CaptureHeaderSettingsPreview(enabled: screenshotBanner)
                 }
                 #endif
             }
@@ -128,6 +152,30 @@ struct AppearanceSection: View {
         model.textSize == .standard ? model.style.title : String(localized: "\(model.style.title) · Text \(model.textSize.title)")
     }
 }
+
+#if os(iOS)
+struct SidebarConversationTreeSettingsSection: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let title = String(localized: "Expand tasks & agents in sidebar")
+        Section {
+            SettingsSwitchRow(
+                title: title,
+                detail: String(localized: "Show a progress ring while Main chat and unpinned chats are working, and expand their tasks and agents in the sidebar. Off by default. Saved on this device only."),
+                symbol: Theme.Icon.sidebar,
+                tint: Theme.Hue.teal,
+                accessibilityID: "settings-sidebar-conversation-tree",
+                isOn: Binding(get: { model.sidebarConversationTreeEnabled }, set: { model.setSidebarConversationTreeEnabled($0) })
+            )
+            .bareListRow()
+            SidebarConversationTreeSettingsPreview(title: title, enabled: model.sidebarConversationTreeEnabled)
+        } header: {
+            SettingsHeading(String(localized: "Icons & Navigation"))
+        }
+    }
+}
+#endif
 
 /// Settings › Appearance › Avatar: Persona's name, face, status dot, logo and home screen icon (its colors are the Theme Color Match Avatar).
 struct PersonaSettingsPage: View {

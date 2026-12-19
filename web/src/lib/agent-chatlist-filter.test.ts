@@ -83,19 +83,21 @@ describe("session metadata extractors & facet building", () => {
     const s2 = mkSession("s2", { agent: "", launcher: "codex-gpt-5", model: "", repo_root: undefined, cwd: "/code/weather", turn_error: "rate_limited" });
     expect(sessionHarnessId(s1)).toBe("claude");
     expect(sessionProjectName(s1)).toBe("persona");
-    expect(sessionModelId(s1)).toBe("opus 5.5 1M");
+    expect(sessionModelId(s1)).toBe("Opus 5.5");
     expect(sessionHasError(s1)).toBe(false);
 
     expect(sessionHarnessId(s2)).toBe("codex");
     expect(sessionProjectName(s2)).toBe("weather");
-    expect(sessionModelId(s2)).toBe("gpt-5");
+    expect(sessionModelId(s2)).toBe("GPT-5");
     expect(sessionHasError(s2)).toBe(true);
   });
 
-  it("keeps a gateway's routed model with its prefix", () => {
-    expect(sessionModelId(mkSession("s", { model: "passthrough/route-gemini-4-carbon/gemini-4-carbon" }))).toBe("passthrough/route-gemini-4-carbon/gemini-4-carbon");
-    expect(sessionModelId(mkSession("s", { model: "route-a/gemini-4-carbon" }))).toBe("route-a/gemini-4-carbon");
-    expect(sessionModelId(mkSession("s", { model: "passthrough/claude-opus-5-5[1m]" }))).toBe("passthrough/claude-opus-5-5[1m]");
+  it("names a gateway's routed model by the model it routes to: one choice however it is reached (#26534)", () => {
+    expect(sessionModelId(mkSession("s", { model: "passthrough/route-gemini-4-carbon/gemini-4-carbon" }))).toBe("Gemini 4 Carbon");
+    expect(sessionModelId(mkSession("s", { model: "route-a/gemini-4-carbon" }))).toBe("Gemini 4 Carbon");
+    expect(sessionModelId(mkSession("s", { model: "passthrough/claude-opus-5-5[1m]" }))).toBe("Opus 5.5");
+    // a Persona chat: the model it was asked to run, not the gateway's echo
+    expect(sessionModelId(mkSession("s", { assistant: true, model: "model_api/seed-serving-dev-test-20261128", requested_model: "seed-ultrafast[1m]" }))).toBe("Seed Ultrafast");
   });
 
   it("builds facet counts across harnesses, projects, models, machines, and pins", () => {

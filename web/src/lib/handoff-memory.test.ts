@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fixture from "../../../spec/fixtures/inbox/handoff_memory.json";
-import { forgetHandOffs, handOffEntries, handOffSourceKey, HANDOFF_MEMORY_LIMIT, recallHandOff, rememberHandOff, resolveHandOff } from "./handoff-memory";
+import { conversationTarget, forgetHandOffs, handOffEntries, handOffSourceKey, HANDOFF_MEMORY_LIMIT, recallHandOff, rememberHandOff, resolveHandOff } from "./handoff-memory";
 
 /** A scratch Storage. */
 function memoryStore(): Storage {
@@ -35,6 +35,31 @@ describe("Hand to AI memory per source (#2121, spec/fixtures/inbox/handoff_memor
       expect(r?.gone ?? false).toBe(c.gone);
     });
   }
+
+  it("recalls a conversation by both machine and session, only among conversation offers", () => {
+    const target = conversationTarget("studio", "planning");
+    expect(target).toBe("conversation:studio/planning");
+    expect(resolveHandOff(target, () => false, (path) => path === "studio/planning")).toEqual({ target, lastTime: true, gone: false });
+    const gone = { target: "main", lastTime: false, gone: true };
+    expect(resolveHandOff(target, () => true, (path) => path === "laptop/planning")).toEqual(gone);
+    expect(resolveHandOff(target, () => true)).toEqual(gone);
+  });
+
+  it.each(["conversation:", "conversation:studio", "conversation:/planning", "conversation:studio/"])("ignores an incomplete reference %s", (target) => {
+    expect(resolveHandOff(target, () => true, () => true)).toBeNull();
+  });
+
+  it("keeps conversation memory independent for the same source on different managers", () => {
+    const store = memoryStore();
+    const mutes = [{ tag: "repo", value: "example/weather", name: "Weather" }];
+    const primary = handOffSourceKey("github", mutes)!;
+    const secondary = handOffSourceKey("github", mutes, "manager-two")!;
+    const target = conversationTarget("studio", "planning");
+    rememberHandOff(primary, "new", store);
+    rememberHandOff(secondary, target, store);
+    expect(recallHandOff(primary, store)).toBe("new");
+    expect(recallHandOff(secondary, store)).toBe(target);
+  });
 
   it("keeps one entry per source, latest first", () => {
     const store = memoryStore();

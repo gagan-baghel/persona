@@ -7,6 +7,7 @@ import persona.core.navigation.KnowledgeRoute
 import androidx.compose.ui.res.stringResource
 import androidx.navigation3.runtime.EntryProviderScope
 import androidx.navigation3.runtime.NavKey
+import persona.core.moduleapi.AudioUse
 import persona.core.moduleapi.ModuleNavContext
 import persona.core.moduleapi.ModuleRegistry
 import persona.core.moduleapi.PersonaModule
@@ -21,6 +22,7 @@ object KnowledgeModule : PersonaModule {
     override val id = "knowledge-ui"
     override val feature = ModuleRegistry.moduleFeature(id)
     override val places = setOf(KnowledgeRoute::class, KnowledgeKindRoute::class, KnowledgeMapRoute::class, KnowledgeDetailRoute::class)
+    override val audioUses = setOf(AudioUse.Recording)
 
     override fun navEntries(entries: EntryProviderScope<NavKey>, context: ModuleNavContext) {
         val shell = context.shell
@@ -33,6 +35,7 @@ object KnowledgeModule : PersonaModule {
         } else {
             entries.knowledgeEntries(context.navigator, shell.knowledge, shell.assistant, shell.sender, shell::mainConversationSender, shell.sessions,
                 shell.knowledgeNamespace, shell::openLink,
+                audioFocus = context.audioFocus,
                 onNewAgent = { start -> context.navigator.navigate(NewAgentRoute(start.machineId, start.cwd, start.prompt)) })
         }
     }

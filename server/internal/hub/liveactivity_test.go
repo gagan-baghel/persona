@@ -551,7 +551,7 @@ func TestLiveActivityTokenAPI(t *testing.T) {
 	post := func(body string) {
 		t.Helper()
 		req, _ := http.NewRequest("POST", srv.URL+"/api/v1/devices/phone/live-activity", strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil || resp.StatusCode != 200 {
 			t.Fatalf("%v %v", err, resp.Status)
@@ -607,7 +607,7 @@ func TestPrefsChangeResends(t *testing.T) {
 	srv := httptest.NewServer(h.routes())
 	defer srv.Close()
 	req, _ := http.NewRequest("PUT", srv.URL+"/api/v1/devices/phone/prefs", strings.NewReader(`{"lock_details":true}`))
-	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != 200 {
 		t.Fatalf("%v %v", err, resp.Status)
@@ -721,7 +721,7 @@ func putFleetPrefs(t *testing.T, h *Hub, device, body string) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/devices/"+device+"/prefs", strings.NewReader(body))
 	req.RemoteAddr = "127.0.0.1:1234"
-	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	w := httptest.NewRecorder()
 	h.routes().ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
@@ -1124,8 +1124,8 @@ func TestCoalescerNeedsYouBothWays(t *testing.T) {
 	}
 }
 
-// A card with fields names no interaction on its row (the assistant's fleet_live.go): another such card of the same
-// agent, after the first was answered, is still a new request and goes out at once.
+// A card with fields names no interaction on its row (the assistant's fleetlive/fleet_live.go): another such card of
+// the same agent, after the first was answered, is still a new request and goes out at once.
 func TestCoalescerNewCardWithFieldsOfTheSameAgent(t *testing.T) {
 	var c coalescer
 	first := FleetState{Phase: "needsYou", NeedsYou: 1, Items: []FleetItem{{ID: "m/p", Kind: proto.IxPermission, Since: 1761700000}}}

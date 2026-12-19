@@ -226,3 +226,38 @@ func TestRemoteWindowsAndUnixPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCanonicalCwdRejectsWindowsNamespacesAndControlCharacters(t *testing.T) {
+	bad := []string{
+		`\\?\C:\Projects\Example`,
+		`\\?\UNC\Server\Share\Example`,
+		`//?/C:/Projects/Example`,
+		`\\.\C:\Projects\Example`,
+		`//./C:/Projects/Example`,
+		`\??\C:\Projects\Example`,
+		`/??/C:/Projects/Example`,
+		"/projects/one\ntwo",
+		"/projects/one\rtwo",
+		"/projects/one\ttwo",
+		"/projects/one\x7ftwo",
+		"C:\\Projects\\one\ntwo",
+	}
+	for _, p := range bad {
+		if got, err := CanonicalCwd(p); !errors.Is(err, ErrInvalid) {
+			t.Errorf("CanonicalCwd(%q) = (%q, %v), want ErrInvalid", p, got, err)
+		}
+	}
+
+	// Ensure a Windows extended-length path cannot bypass duplicate binding checks on Apply or Validate.
+	s := Default()
+	s.Cards = []Card{{
+		ID: "existing", MachineID: "win-box", WorkspaceID: "ws-1",
+		Title: "Example", Cwd: `c:/Projects/Example`, Source: "directory", ColumnID: "todo",
+	}}
+	if _, err := Apply(s, Mutation{
+		Action: "add_card", ID: "dup", MachineID: "win-box", WorkspaceID: "ws-2",
+		Title: text("Example"), Cwd: `\\?\C:\Projects\Example`, Source: "directory", ColumnID: "todo",
+	}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("Apply accepted Windows extended-length path alias: %v", err)
+	}
+}

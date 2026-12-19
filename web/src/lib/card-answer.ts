@@ -162,6 +162,13 @@ export function usePendingLine(ix: Interaction): { pending: boolean; line: strin
   const answer = usePendingAnswer(ix);
   const offline = useStore((s) => s.conn !== "online");
   const [late, setLate] = useState(false);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (ix.answer_delivery !== "queued" || !ix.answer_queued_at) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [ix.answer_delivery, ix.answer_queued_at]);
   useEffect(() => {
     setLate(false);
     if (!answer) return;
@@ -169,7 +176,24 @@ export function usePendingLine(ix: Interaction): { pending: boolean; line: strin
     return () => clearTimeout(timer);
   }, [answer]);
   switch (ix.answer_delivery) {
-    case "queued": return { pending: true, line: t("chat-interactions.answer_queued") };
+    case "queued": {
+      if (!ix.answer_wait_reason && !ix.answer_queued_at) return { pending: true, line: t("chat-interactions.answer_queued") };
+      const reasons: Record<string, string> = {
+        checking: t("chat-interactions.answer_wait_checking"),
+        working: t("chat-interactions.answer_wait_working"), busy: t("chat-interactions.answer_wait_working"),
+        delivery_busy: t("chat-interactions.answer_wait_delivery"), transcript_unavailable: t("chat-interactions.answer_wait_record"),
+        native_layout: t("chat-interactions.answer_wait_native"), native_unavailable: t("chat-interactions.answer_wait_native"),
+        native_changed: t("chat-interactions.answer_wait_changed"), draft: t("chat-interactions.answer_wait_draft"),
+        protocol_unsupported: t("chat-interactions.answer_wait_protocol"), older_peer: t("chat-interactions.answer_wait_older"),
+        compacting: t("chat-interactions.answer_wait_compacting"), multiple_questions: t("chat-interactions.answer_wait_multiple"),
+        protocol_unavailable: t("chat-interactions.answer_wait_connection"),
+        claude_hook_unavailable: t("chat-interactions.answer_wait_claude_hook"),
+      };
+      const reason = reasons[ix.answer_wait_reason ?? ""] ?? t("chat-interactions.answer_wait_working");
+      const at = Date.parse(ix.answer_queued_at ?? "");
+      const elapsed = Number.isFinite(at) ? t("chat-interactions.answer_wait_elapsed", { seconds: Math.max(0, Math.floor((now - at) / 1000)) }) : "";
+      return { pending: true, line: `${reason}${elapsed ? ` ${elapsed}` : ""}` };
+    }
     case "unconfirmed": return { pending: true, line: t("chat-interactions.answer_unconfirmed") };
     case "input_draft": return { pending: !!answer, line: t("chat-interactions.answer_draft") };
     case "dialog_open": return { pending: !!answer, line: t("chat-interactions.answer_dialog") };
@@ -177,6 +201,12 @@ export function usePendingLine(ix: Interaction): { pending: boolean; line: strin
   if (!answer || !(offline || late)) return { pending: !!answer, line: "" };
   const words = answerLines(ix, answer).map((l) => l.answer).join(t("lib-answered.separator"));
   return { pending: true, line: t(offline ? "chat-interactions.pending_offline" : "chat-interactions.pending_sending", { answer: words }) };
+}
+
+/** Ask the existing delivery worker to interrupt; never submit the answer a second time. */
+export function interruptCardAnswer(ix: Interaction): Promise<CardAnswer> {
+  if (ix.answer_delivery !== "queued" || !ix.can_interrupt_answer) return Promise.resolve({ ok: false, error: t("chat-interactions.answer_unconfirmed") });
+  return send(ix, { action: "interrupt_and_deliver" });
 }
 
 async function send(ix: Interaction, body: Resolution, headers?: Record<string, string>): Promise<CardAnswer> {
@@ -211,9 +241,18 @@ async function send(ix: Interaction, body: Resolution, headers?: Record<string, 
     }
     if (e instanceof ApiError && e.status === 410) {
       endInteraction(ix.id, undefined, ix.created_at); // over (expired, withdrawn, handed back): nothing left to answer
-      return { ok: false, error: endedText(e.body.status) };
+      return { ok: false, error: endedText(e.body.status, e.code) };
     }
     if (e instanceof ApiError && e.code === "prompt_changed") return { ok: false, error: t("chat-interactions.prompt_changed") };
+    if (e instanceof ApiError && e.code === "voice_lint_ack_required") return { ok: false, error: t("chat-interactions.voice_lint_ack_required") };
+    if (e instanceof ApiError && e.code === "approved_text_mismatch") return { ok: false, error: t("chat-interactions.approved_text_mismatch") };
+    if (e instanceof ApiError && e.code === "invalid_edit_reason") return { ok: false, error: t("chat-interactions.invalid_edit_reason") };
+    // The hub took the answer and delivers it when the agent is idle; without our respond-async (a card copy without
+    // can_queue_answer, or an answer queued already) it says so with 409 answer_queued. Not a failed send (#25302).
+    if (e instanceof ApiError && e.code === "answer_queued") {
+      markCardAnswerQueued(ix);
+      return { ok: true, already: false };
+    }
     return { ok: false, error: t("chat-interactions.send_failed", { error: errorText(e) }) };
   }
 }

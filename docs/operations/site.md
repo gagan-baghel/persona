@@ -207,7 +207,11 @@ are on in one click, and still reach every other device, component and earlier v
 - `/releases/data.json` (`site/releases.mjs`) reads the public GitHub API (at most 100 releases) and keeps only semver
   `v*` tags that are published (no drafts, no media releases such as `promo-v1`), each with its tag, date, release page,
   note summary and files: name, size, kind (`app`, `computer`, `web`, `component`, `checksum`, `installer`, `other`),
-  platform and architecture from the file name, and GitHub's SHA-256 digest when present. `latest` is the highest stable
+  platform and architecture from the file name, and GitHub's SHA-256 digest when present. A `computer` file is
+  `Persona-<version>-<darwin|linux|windows>-<amd64|arm64>.tar.gz` / `.zip`, or the Windows desktop installer under
+  electron-builder's own words (`desktop/electron-builder.yml`, `artifactName`): `Persona-<version>-win-x64.exe` (amd64)
+  and `Persona-<version>-win-arm64.exe` (arm64). Its `.exe.blockmap` and `windows-desktop-release.json` stay `other`;
+  when a release has both the installer and the older `.zip` for one architecture, the page offers the installer. `latest` is the highest stable
   version, not the newest tag. The repository, API address and download origin are fixed; no URL or token is configured.
 - **Cache**: the slim copy stays in the edge cache, fresh for 10 minutes; after that GitHub is asked again, and when it
   cannot be reached the old copy is served marked `stale` for up to 30 days. With no copy the route answers 503 and

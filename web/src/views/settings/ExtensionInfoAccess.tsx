@@ -16,7 +16,7 @@ import { Loading, Pill, Switch, toast } from "../../ui/atoms";
 import { categoryLabel } from "../spaces/labels";
 import { Group, Row, RowFailed, SettingsHint } from "./SettingsParts";
 import { DisclosureRow } from "./integrations/primitives";
-import { useScopedAssistant } from "./integrations/useScopedAssistant";
+import { useScopedAssistant } from "../../lib/useScopedAssistant";
 
 type Props = { client: ScopedAssistantClient; extension: string; editable?: boolean; disclosure?: boolean };
 

@@ -2,8 +2,12 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -84,7 +88,7 @@ class DbShTestCase(unittest.TestCase):
                "TEST_NETWORK": network, "TEST_LISTEN_PORT": str(listen_port), "TEST_CONTAINERS": containers,
                "TEST_VOLUMES": volumes, "TEST_TEST_DB": test_db, "TEST_RUN_FAILS": run_fails,
                "TEST_EXTRA_CONTAINERS": str(extra_containers), "TEST_EXTRA_ENV": str(extra_env)}
-        return subprocess.run(["bash", str(SCRIPTS / "db.sh")], env=env, capture_output=True, text=True, timeout=30)
+        return subprocess.run([host_bash.bash(), str(SCRIPTS / "db.sh")], env=env, capture_output=True, text=True, timeout=30)
 
     def calls(self):
         return self.log.read_text() if self.log.exists() else ""
@@ -228,6 +232,89 @@ class DbShTestCase(unittest.TestCase):
         self.assertIn("volume rm persona-pgdata", calls)
         self.assertFalse((self.state / "hub.json").exists() and "database_url" in (self.state / "hub.json").read_text())
 
+    def _install_python_recorder(self):
+        """Wrap python3 on PATH to record argv and any pre-existing hub.json mode."""
+        argv_log = self.root / "python-argv.jsonl"
+        wrapper = self.tools / "python3"
+        wrapper.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            "hub = os.path.join(os.environ['_PERSONA_STATE_DIR'], 'hub.json')\n"
+            "mode = (os.stat(hub).st_mode & 0o777) if os.path.exists(hub) else None\n"
+            f"with open({str(argv_log)!r}, 'a', encoding='utf-8') as log:\n"
+            "    log.write(json.dumps({'argv': sys.argv[1:], 'hub_mode': mode}) + '\\n')\n"
+            f"os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])\n"
+        )
+        wrapper.chmod(0o755)
+        return argv_log
+
+    def test_new_hub_keeps_database_password_off_python_argv_and_never_creates_world_readable_hub_json(self):
+        argv_log = self._install_python_recorder()
+        result = self.run_with(None)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        records = [json.loads(line) for line in argv_log.read_text(encoding="utf-8").splitlines()]
+        for record in records:
+            for arg in record["argv"]:
+                self.assertNotIn("postgres://", arg, f"database URL leaked in python3 argv: {record['argv']!r}")
+            if record["hub_mode"] is not None:
+                self.assertEqual(record["hub_mode"], 0o600,
+                                 f"hub.json existed with insecure mode {oct(record['hub_mode'])} before update")
+        hub = self.state / "hub.json"
+        self.assertEqual(hub.stat().st_mode & 0o777, 0o600)
+        self.assertEqual([p.name for p in self.state.iterdir()], ["hub.json"])
+
+    def test_new_hub_replaces_existing_hub_json_atomically_and_preserves_existing_keys(self):
+        hub = self.state / "hub.json"
+        hub.write_text(json.dumps({"token": "keep-token"}))
+        hub.chmod(0o600)
+        before_inode = hub.stat().st_ino
+        result = self.run_with(None)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        after = hub.stat()
+        self.assertNotEqual(after.st_ino, before_inode, "hub.json must be replaced atomically, not truncated in place")
+        self.assertEqual(after.st_mode & 0o777, 0o600)
+        data = json.loads(hub.read_text(encoding="utf-8"))
+        self.assertEqual(data["token"], "keep-token")
+        self.assertRegex(data["database_url"], r"^postgres://persona:[0-9a-f]{48}@127\.0\.0\.1:18661/persona\?sslmode=disable$")
+        self.assertEqual([p.name for p in self.state.iterdir()], ["hub.json"])
+
+    def test_failed_hub_json_dump_preserves_existing_hub_json_and_removes_temp_files(self):
+        hub = self.state / "hub.json"
+        original = json.dumps({"token": "must-survive"})
+        hub.write_text(original)
+        hub.chmod(0o600)
+        inject_dir = self.root / "inject"
+        inject_dir.mkdir()
+        (inject_dir / "sitecustomize.py").write_text(
+            "import json\n"
+            "_orig_dump = json.dump\n"
+            "def _failing_dump(obj, fp, *args, **kwargs):\n"
+            "    fp.write('{\"partial\":')\n"
+            "    fp.flush()\n"
+            "    raise OSError('simulated disk full')\n"
+            "json.dump = _failing_dump\n"
+        )
+        env = {
+            "PATH": str(self.tools) + os.pathsep + os.defpath,
+            "HOME": str(self.root),
+            "PYTHONPATH": str(inject_dir),
+            "_PERSONA_STATE_DIR": str(self.state),
+            "TEST_LOG": str(self.log),
+            "TEST_NETWORK": "bridge",
+            "TEST_LISTEN_PORT": "5432",
+            "TEST_CONTAINERS": "",
+            "TEST_VOLUMES": "",
+            "TEST_TEST_DB": "1",
+            "TEST_RUN_FAILS": "",
+            "TEST_EXTRA_CONTAINERS": "",
+            "TEST_EXTRA_ENV": "",
+        }
+        result = subprocess.run([host_bash.bash(), str(SCRIPTS / "db.sh")], env=env, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(hub.read_text(encoding="utf-8"), original,
+                         "a failed write must not truncate or corrupt existing hub.json")
+        self.assertEqual([p.name for p in self.state.iterdir()], ["hub.json"],
+                         "a failed write must not leave temporary files behind")
 
 
 if __name__ == "__main__":

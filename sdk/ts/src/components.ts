@@ -1,10 +1,10 @@
 import type * as Wire from "./wire.ts";
 
 /** Extension actions retain native confirmation/submit/navigation metadata. */
-export type ActionOptions = Omit<Wire.Action, "id" | "reply" | "open" | "pop" | "push"> & {
+export type ActionOptions = Omit<Wire.Action, "id" | "reply" | "open" | "pop" | "push" | "copy"> & {
   push?: Omit<Wire.Push, "page">;
 };
-export type NativeAction = ActionOptions & Pick<Wire.Action, "id">;
+export type NativeAction = ActionOptions & Pick<Wire.Action, "id" | "copy">;
 export type Values = Readonly<Record<string, string>>;
 export interface ActionContext { readonly signal: AbortSignal }
 export const callbackTag: unique symbol = Symbol("callback");
@@ -16,6 +16,8 @@ export interface CallbackAction {
 
 function stringValues(value: unknown): Values {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid action values");
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) throw new Error("invalid action values");
   const entries = Object.entries(value);
   if (entries.length > 128 || entries.some(([key, item]) => key.length > 256 || typeof item !== "string" || item.length > 16384)) {
     throw new Error("invalid action values");
@@ -112,3 +114,8 @@ export const Scene = native<SceneProps>("scene");
 export type MapMarkerProps = Omit<Wire.MapMarker, "action"> & { action?: NativeAction | CallbackAction };
 export type MapProps = Omit<ComponentProps<"map">, "markers" | "routes"> & { markers?: MapMarkerProps[]; routes?: Wire.MapRoute[] };
 export const Map = native<MapProps>("map");
+export const CellStrip = native<ComponentProps<"cell_strip">>("cell_strip");
+export const MatrixGrid = native<ComponentProps<"matrix_grid">>("matrix_grid");
+export const Diagram = native<ComponentProps<"diagram">>("diagram");
+export const Formula = native<ComponentProps<"formula">>("formula");
+export const ControlBar = native<ComponentProps<"control_bar">>("control_bar");

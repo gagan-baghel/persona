@@ -71,6 +71,6 @@ struct CodexSubtasksRow: View {
     }
 
     private var chevron: some View {
-        ThemedIcon(open ? Theme.Icon.collapse : Theme.Icon.expand).foregroundStyle(.tertiary)
+        FoldChevron(folded: !open)
     }
 }

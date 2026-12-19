@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.autofill.ContentDataType
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDataType
@@ -69,7 +70,6 @@ import androidx.compose.ui.node.requireDensity
 import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import dev.chrisbanes.haze.HazeState
 import persona.core.designsystem.icons.PhIcon
 import persona.core.designsystem.icons.PhIcons
 
@@ -193,9 +193,9 @@ fun JButton(
     Row(
         modifier.heightIn(min = size.height).minimumInteractiveComponentSize().scale(scale)
             .onSizeChanged { if (style == AppStyle.Glass && !reduceMotion) widthPx[0] = it.width.toFloat() }
+            .stableAlpha(if (enabled || busy) 1f else 0.4f)
             .then(frame)
             .clickable(interaction, indication = androidx.compose.material3.ripple(), enabled = enabled && !busy, role = Role.Button, onClick = onClick)
-            .stableAlpha(if (enabled || busy) 1f else 0.4f)
             .padding(horizontal = if (kind == JButtonKind.Quiet) 8.dp.dense else size.padding),
         horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -243,13 +243,22 @@ fun JIconButton(
     selected: Boolean = false,
     count: Int = 0,
     expandOnHomePress: Boolean = true,
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
 ) {
-    if (count <= 0) JIconButtonBox(icon, contentDescription, onClick, modifier, enabled, raised, tint, badge, selected, expandOnHomePress)
-    else Box(modifier) {
+    if (count <= 0) {
+        JIconButtonBox(
+            icon, contentDescription, onClick, modifier, enabled, raised, tint, badge, selected, expandOnHomePress,
+            onLongClick = onLongClick, onLongClickLabel = onLongClickLabel,
+        )
+    } else Box(modifier) {
         // The circle clips the button's ripple; the capsule hangs over its edge, so it sits outside that clip.
         val palette = PersonaTheme.palette
         val label = if (count > 99) "99+" else "$count"
-        JIconButtonBox(icon, contentDescription, onClick, Modifier, enabled, raised, tint, badge, selected, expandOnHomePress)
+        JIconButtonBox(
+            icon, contentDescription, onClick, Modifier, enabled, raised, tint, badge, selected, expandOnHomePress,
+            onLongClick = onLongClick, onLongClickLabel = onLongClickLabel,
+        )
         Text(label, style = PersonaTheme.type.micro.copy(fontWeight = FontWeight.SemiBold),
             color = palette.ink2, maxLines = 1,
             modifier = Modifier.align(Alignment.BottomEnd).clearAndSetSemantics {}.stableAlpha(if (enabled) 1f else 0.4f)
@@ -258,24 +267,19 @@ fun JIconButton(
     }
 }
 
-/** A round floating navigation action, using the same Glass material as the home header actions. */
+/** A round navigation action that can be drawn inside the captured page content. */
 @Composable
 fun JHomeNavigationIconButton(
     icon: PhIcon,
     contentDescription: String,
     onClick: () -> Unit,
 ) {
-    // A control inside the page body cannot sample the body's ancestor Haze source. Sample the
-    // window-aligned page backdrop just within the circle, without recapturing the transcript.
-    val glass = if (PersonaTheme.style == AppStyle.Glass && PersonaTheme.glass != GlassLevel.Solid &&
-        LocalGlassSource.current != null) remember { HazeState() } else null
-    CompositionLocalProvider(LocalGlassSource provides glass) {
+    // This in-page control sits inside the recording of the transcript. Use the solid circle so
+    // it stays legible over text without recapturing its background or sampling an ancestor.
+    CompositionLocalProvider(LocalGlassSource provides null) {
         HomeNavigationActions {
-            Box(Modifier.clip(CircleShape)) {
-                if (glass != null) PageBackdrop(Modifier.matchParentSize().glassSource())
-                JIconButtonBox(icon, contentDescription, onClick, Modifier, enabled = true, raised = true,
-                    tint = null, badge = false, selected = false, expandOnHomePress = false, circular = true)
-            }
+            JIconButtonBox(icon, contentDescription, onClick, Modifier, enabled = true, raised = true,
+                tint = null, badge = false, selected = false, expandOnHomePress = false, circular = true)
         }
     }
 }
@@ -284,13 +288,14 @@ fun JHomeNavigationIconButton(
 private fun JIconButtonBox(
     icon: PhIcon, contentDescription: String?, onClick: () -> Unit, modifier: Modifier, enabled: Boolean, raised: Boolean,
     tint: Color?, badge: Boolean, selected: Boolean, expandOnHomePress: Boolean, circular: Boolean = false,
+    onLongClick: (() -> Unit)? = null, onLongClickLabel: String? = null,
 ) {
     val palette = PersonaTheme.palette
     val style = PersonaTheme.style
     val color = tint ?: palette.ink
     val homeAction = raised && style == AppStyle.Glass && LocalHomeNavigationActions.current
     val interactive = homeAction && enabled && LocalGlassSource.current != null &&
-        PersonaTheme.glass == GlassLevel.Liquid && !PersonaTheme.reduceMotion
+        glassChromeLevel == GlassLevel.Liquid && !PersonaTheme.reduceMotion
     val pressSource = if (interactive) remember { MutableInteractionSource() } else null
     val feedback = if (pressSource != null) {
         val pressed by pressSource.collectIsPressedAsState()
@@ -327,7 +332,21 @@ private fun JIconButtonBox(
                     else -> Modifier.clip(CircleShape)
                 },
             )
-            .clickable(interactionSource = pressSource, indication = LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick)
+            .then(
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(
+                        interactionSource = pressSource,
+                        indication = LocalIndication.current,
+                        enabled = enabled,
+                        role = Role.Button,
+                        onClick = onClick,
+                        onLongClick = onLongClick,
+                        onLongClickLabel = onLongClickLabel,
+                    )
+                } else {
+                    Modifier.clickable(interactionSource = pressSource, indication = LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick)
+                },
+            )
             .semantics { if (contentDescription != null) this.contentDescription = contentDescription }
             .stableAlpha(if (enabled) 1f else 0.4f),
         contentAlignment = Alignment.Center,
@@ -448,12 +467,18 @@ fun JSecretField(
 }
 
 @Composable
-fun JSearchField(query: String, onQueryChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier) {
+fun JSearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    onClear: (() -> Unit)? = null,
+) {
     val clear = stringResource(R.string.designsystem_search_clear)
     JTextField(
         query, onQueryChange, modifier, placeholder = placeholder, singleLine = true, leading = PhIcons.MagnifyingGlass,
         trailing = if (query.isEmpty()) null else ({
-            Box(Modifier.size(24.dp).clip(CircleShape).clickable(role = Role.Button) { onQueryChange("") }.semantics { contentDescription = clear }, contentAlignment = Alignment.Center) {
+            Box(Modifier.size(24.dp).clip(CircleShape).clickable(role = Role.Button) { (onClear ?: { onQueryChange("") })() }.semantics { contentDescription = clear }, contentAlignment = Alignment.Center) {
                 JIcon(PhIcons.XCircle, null, size = 18.dp, tint = PersonaTheme.palette.ink3, selected = true)
             }
         }),
@@ -814,6 +839,7 @@ object JChipTokens {
     val iconSize = 15.dp
     val iconGap = 5.dp
     val countGap = 5.dp
+    const val secondaryAlpha = 0.8f
 }
 
 /**
@@ -853,6 +879,14 @@ fun JChip(
     countTone: Status? = null,
     /** Gives a standalone chip an opaque surface using its usual style colors. */
     opaque: Boolean = false,
+    /** Secondary inline detail beside [text] (e.g. a pluralized hidden count); stays single-line while [text] ellipsizes first. */
+    secondaryText: String? = null,
+    /** Whether the trailing × button accepts taps; false disables clicks while an action is in flight. */
+    removeEnabled: Boolean = true,
+    /** Replaces the trailing × with a compact spinner while the removal action is saving. */
+    removeBusy: Boolean = false,
+    /** Optional test tag for the trailing × button. */
+    removeTestTag: String? = null,
 ) {
     val palette = PersonaTheme.palette
     val style = PersonaTheme.style
@@ -903,15 +937,42 @@ fun JChip(
             Spacer(Modifier.width(JChipTokens.countGap))
             Text("$it", style = PersonaTheme.type.micro, color = if (selected && style != AppStyle.Board) ink else palette.ink3, maxLines = 1, softWrap = false)
         }
+        secondaryText?.let { detail ->
+            Spacer(Modifier.width(JChipTokens.countGap))
+            Text(
+                detail,
+                style = PersonaTheme.type.micro,
+                color = if (selected && style != AppStyle.Board) ink else ink.copy(alpha = JChipTokens.secondaryAlpha),
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
         trailingIcon?.let {
             Spacer(Modifier.width(JChipTokens.iconGap))
             JIcon(it, null, size = JChipTokens.iconSize, tint = ink)
         }
         onRemove?.let { remove ->
             Spacer(Modifier.width(Tokens.Space.xs))
-            Box(Modifier.minimumInteractiveComponentSize().clip(CircleShape).clickable(role = Role.Button, onClick = remove)
-                .semantics { removeLabel?.let { contentDescription = it } }, contentAlignment = Alignment.Center) {
-                JIcon(persona.core.designsystem.icons.PersonaIcons.close, null, size = JChipTokens.iconSize, tint = ink)
+            val removeInteractive = removeEnabled && !removeBusy
+            Box(
+                Modifier
+                    .then(if (removeTestTag != null) Modifier.testTag(removeTestTag) else Modifier)
+                    .sizeIn(minWidth = Tokens.MinTouch.android, minHeight = Tokens.MinTouch.android)
+                    .clip(CircleShape)
+                    .clickable(enabled = removeInteractive, role = Role.Button, onClick = remove)
+                    .semantics { removeLabel?.let { contentDescription = it } },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (removeBusy) {
+                    JSpinner(Modifier.size(JChipTokens.iconSize), color = ink, stroke = SpinnerTokens.compactStroke)
+                } else {
+                    JIcon(
+                        persona.core.designsystem.icons.PersonaIcons.close,
+                        null,
+                        size = JChipTokens.iconSize,
+                        tint = if (removeEnabled) ink else palette.ink3,
+                    )
+                }
             }
         }
     }

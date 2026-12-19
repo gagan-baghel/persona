@@ -1,8 +1,19 @@
+import { decisionRelayEchoId } from '../core/FeedTailProtocol';
 import { Wire } from './Wire';
 import type { ClientModel } from './ClientModel';
 import type { HubRepository } from './HubRepository';
 
 export type BriefAction = 'accept' | 'complete' | 'handled';
+
+export function briefOutcomeTextKey(outcome: string): string {
+  switch (outcome) {
+    case 'recorded_pending': return 'card_action_recorded_pending';
+    case 'recorded_blocked': return 'w42b2_recorded_refused_short';
+    case 'recorded_supervisor': return 'card_action_recorded_supervisor';
+    case 'sent': return 'chat_side_request_sent_note';
+    default: return 'brief_row_' + outcome;
+  }
+}
 
 export function briefTake(row: Record<string,Object>): string {
   const outcome = Wire.text(row,'outcome').trim();
@@ -29,8 +40,15 @@ export interface BriefRoute {
 }
 
 export function briefRowPath(manager: string, id: string, action: BriefAction): string {
-  const base = action === 'handled' ? '/api/v1/later/' : '/api/v1/todos/';
-  const suffix = action === 'handled' ? '/handled' : action === 'accept' ? '/accept' : '';
+  if (action === 'handled') {
+    const suffix = '/handled';
+    return '/api/v1/later/' + encodeURIComponent(id) + suffix + (manager ? '?manager=' + encodeURIComponent(manager) : '');
+  }
+  // Wave 1 (#34278): the accept action shares one unbranched handler at the /tasks twin (S1).
+  // 'complete' still reads the wide legacy detail ({todo} with ask/read_only/can_write) and PATCHes
+  // the wide envelope, so it stays on /todos until the PR-2 list/detail field projection lands.
+  const base = action === 'accept' ? '/api/v1/tasks/' : '/api/v1/todos/';
+  const suffix = action === 'accept' ? '/accept' : '';
   return base + encodeURIComponent(id) + suffix + (manager ? '?manager=' + encodeURIComponent(manager) : '');
 }
 
@@ -58,6 +76,57 @@ export class BriefRowLedger {
     return this.details[rowKey(scope,section,row)] || '';
   }
 
+  /** A closed briefing row is not proof of delivery; never erase a more precise receipt with it. */
+  noteHandled(scope: string, row: Record<string,Object>): void {
+    const key=rowKey(scope,'accept',row);
+    if (!this.outcomes[key] && Wire.bool(row,'handled')) this.outcomes=replacing(this.outcomes,key,'already');
+  }
+
+  reconcileBlocked(scope: string, row: Record<string,Object>, todo: Record<string,Object>): boolean {
+    const ask=Wire.object(todo,'ask'), round=Wire.text(row,'asked_at');
+    if (!round || Wire.text(todo,'id')!==Wire.text(row,'id') || Wire.text(ask,'asked_at')!==round ||
+        Wire.text(ask,'delivery')!=='blocked' || !Wire.text(ask,'chosen').trim()) return false;
+    const key=rowKey(scope,'accept',row);
+    if (!['busy','sent','recorded_blocked'].includes(this.outcomes[key])) {
+      this.outcomes=replacing(this.outcomes,key,'recorded_blocked');
+      this.errors=replacing(this.errors,key,''); this.details=replacing(this.details,key,'');
+    }
+    return true;
+  }
+
+  waitingForDelivery(scope: string, row: Record<string,Object>): boolean {
+    return ['recorded_pending','recorded_blocked'].includes(this.outcome(scope,'accept',row));
+  }
+
+  /** Only a node's exact user-input echo can bind a routed recommendation (which has no round) to this accept. */
+  async reconcileEcho(scope: string, row: Record<string,Object>, todo: Record<string,Object>, items: Record<string,Object>[],
+    readItems: (machine: string, session: string) => Promise<Record<string,Object>>, current: () => boolean): Promise<void> {
+    const id=Wire.text(row,'id'), round=Wire.text(row,'asked_at'), choice=Wire.text(row,'recommend'), origin=Wire.text(todo,'origin');
+    if (!choice || !origin || !round || Wire.text(todo,'id')!==id) return;
+    const agents=Wire.rows(todo,'agents');
+    for (const item of items) {
+      if (Wire.text(item,'kind')!=='routed' || Wire.text(item,'ref')!==id || Wire.text(item,'conversation')!==origin) continue;
+      const body=Wire.object(item,'body'), text=Wire.text(body,'text'), machine=Wire.text(body,'machine_id'), session=Wire.text(body,'session_id');
+      if (!text || !machine || !session || Wire.text(body,'relay')!=='answer' || Wire.text(body,'answer')!==choice ||
+          !agents.some((a: Record<string,Object>) => Wire.text(a,'machine_id')===machine && Wire.text(a,'session_id')===session &&
+            !a['released_at'] && !a['dismissed_at'] && !a['start_error'])) continue;
+      if (!current() || !this.waitingForDelivery(scope,row)) return;
+      const page=await readItems(machine,session);
+      if (!current() || !this.waitingForDelivery(scope,row)) return;
+      if (!Wire.bool(page,'strict_read') || Wire.bool(page,'partial') || Wire.bool(page,'fallback')) continue;
+      const msgID=decisionRelayEchoId(id,round,session,text);
+      if (Wire.rows(page,'items').some((entry: Record<string,Object>) => {
+        const source=Wire.object(entry,'source');
+        return Wire.text(entry,'role')==='user' && Wire.text(entry,'kind')==='text' && !entry['withdrawn'] &&
+          Wire.text(entry,'client_msg_id')===msgID && Wire.text(source,'kind')==='conversation' && Wire.text(source,'conversation_id')===origin;
+      })) {
+        const key=rowKey(scope,'accept',row);
+        this.outcomes=replacing(this.outcomes,key,'sent'); this.errors=replacing(this.errors,key,''); this.details=replacing(this.details,key,'');
+        return;
+      }
+    }
+  }
+
   async perform(route: BriefRoute, section: string, row: Record<string,Object>, action: BriefAction): Promise<boolean> {
     const id = Wire.text(row,'id'), round = Wire.text(row,'asked_at'), take = briefTake(row);
     const offered = action === 'handled' ? section === 'later' : section === 'accept' && !!round.trim() &&
@@ -68,7 +137,7 @@ export class BriefRowLedger {
     this.outcomes=replacing(this.outcomes,key,'busy');
     this.errors=replacing(this.errors,key,'');
     this.details=replacing(this.details,key,'');
-    let outcome = '', error = '', detail = '';
+    let outcome = '', error = '', detail = '', refresh = false;
     try {
       const repository=await route.loadRepository();
       if (!route.current() || route.blocked(path)) return false;
@@ -94,27 +163,33 @@ export class BriefRowLedger {
         action==='accept' ? Wire.payload(['asked_at'],[round]) : Wire.payload([],[]);
       const response=await repository.call(path,action==='complete'?'PATCH':'POST',body,'',route.current,false,accepted,action==='handled');
       if (!accepted(response)) { outcome='unknown'; return false; }
-      outcome=action==='handled'?'handled':action==='complete'?'completed':take==='accept'?'accepted':take==='got_it'?'noted':'recommended';
-      if (action!=='handled' && route.current()) {
-        try { await route.reloadTodos(); } catch (_) { /* The Hub already acknowledged the write. */ }
-      }
+      if (action==='accept' && Wire.text(response,'delivered')==='pending') outcome='recorded_pending';
+      else if (action==='accept' && Wire.text(response,'delivered')==='none') { outcome='recorded_supervisor'; detail=Wire.text(response,'reason').trim(); }
+      else outcome=action==='handled'?'handled':action==='complete'?'completed':take==='accept'?'accepted':take==='got_it'?'noted':'recommended';
+      refresh = action!=='handled';
       return true;
     } catch (cause) {
-      const failure=cause as Object as Record<string,Object>, status=Wire.number(failure,'status');
+      const failure=cause as Object as Record<string,Object>, status=Wire.number(failure,'status'), fields=Wire.object(failure,'fields');
       if (Wire.bool(failure,'resultPending')) outcome='pending';
       else if (Wire.bool(failure,'resultUnknown') || Wire.text(failure,'code')==='send_in_doubt') outcome='unknown';
+      else if (action==='accept' && status===422 && Wire.text(failure,'code')==='todo_accept_delivery_changed') { outcome='recheck_waiting'; refresh=true; }
+      else if (action==='accept' && status===423 && Wire.bool(fields,'recorded') && Wire.text(fields,'delivered')==='none') outcome='recorded_blocked';
       else if (action!=='complete' && status===409) outcome='already';
       else if (action!=='complete' && status===404) outcome='unsupported';
       else if (status===401 || status===403) error='permission_denied';
       else if (Wire.text(failure,'code')==='request_updated' || Wire.text(failure,'message')==='request_updated') error='request_updated';
       else error=action==='handled'?'brief_row_handle_failed':action==='complete'?'brief_row_complete_failed':'brief_row_accept_failed';
-      if (error || outcome==='unknown') detail=Wire.text(failure,'userMessage').trim().slice(0,512);
+      if (error || outcome==='unknown' || outcome==='recorded_blocked') detail=Wire.text(failure,'userMessage').trim().slice(0,512);
       return false;
     } finally {
       // This key names the original account and round even if navigation changed while the Hub was responding.
       this.outcomes=replacing(this.outcomes,key,outcome);
       this.errors=replacing(this.errors,key,error);
       this.details=replacing(this.details,key,detail);
+      // Publish the receipt before refreshing: an immediate blocked/sent observation must win.
+      if (refresh && route.current()) {
+        try { await route.reloadTodos(); } catch (_) { /* Keep the write's receipt if the read fails. */ }
+      }
     }
   }
 }

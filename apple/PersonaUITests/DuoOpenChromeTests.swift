@@ -137,7 +137,7 @@ final class DuoOpenChromeTests: XCTestCase {
         let close = app.buttons["settings-close"].firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 10), "Settings has no ×:\n\(app.debugDescription)")
         shot("settings")
-        let window = app.windows.firstMatch.frame, list = element("settings-list")
+        let window = app.windows.firstMatch.frame, list = element("settings-v2-list")
         XCTAssertTrue(list.exists, "no settings list:\n\(app.debugDescription)")
         XCTAssertGreaterThan(list.frame.width, window.width * 0.8, "Settings does not cover the window: \(list.frame) in \(window)")
         XCTAssertLessThan(close.frame.midX, window.width * 0.15, "the × is not at the window's left: \(close.frame) in \(window)")

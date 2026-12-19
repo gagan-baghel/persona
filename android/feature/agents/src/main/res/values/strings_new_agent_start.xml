@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_new_blocked_loading">Loading options…</string>
+    <string name="agents_new_blocked_loading_launchers">Loading launchers…</string>
+    <string name="agents_new_blocked_no_online_machine">No computers are online.</string>
+    <string name="agents_new_blocked_machine_missing">Choose an online computer first.</string>
+    <string name="agents_new_blocked_machine_offline">This computer is offline.</string>
+    <string name="agents_new_blocked_directory_missing">Choose a directory before starting.</string>
+    <string name="agents_new_blocked_directory_invalid">Choose a valid directory before starting.</string>
+    <string name="agents_new_blocked_no_launchers">This computer has no available launchers.</string>
+    <string name="agents_new_blocked_launcher_missing">Choose a launcher before starting.</string>
+    <string name="agents_new_blocked_orchestrator">Fix the Orchestrator role models.</string>
+    <string name="agents_new_blocked_attachment_failed">Retry or remove the failed attachment.</string>
+    <string name="agents_new_blocked_prompt_required">Enter a first message to start.</string>
+    <string name="agents_new_blocker_locate">Go to field</string>
+</resources>

@@ -9,7 +9,10 @@ const hub = vi.hoisted(() => ({
   calls: [] as { path: string; method: string }[],
   composer: 0,
   chatReadOnly: undefined as boolean | undefined,
+  chatAt: undefined as string | undefined,
   tracksSupported: true,
+  // the hub's built-in track as it really stores it: no title or icon of its own
+  bareTrack: false,
 }));
 
 vi.hoisted(() => {
@@ -28,7 +31,7 @@ vi.mock("../../lib/api", async (orig) => {
     api: (path: string, init?: { method?: string }) => {
       const method = init?.method ?? "GET";
       hub.calls.push({ path, method });
-      if (path === "/assistant/tracks") return Promise.resolve(hub.tracksSupported ? { tracks: [track] } : {});
+      if (path === "/assistant/tracks") return Promise.resolve(hub.tracksSupported ? { tracks: [hub.bareTrack ? { ...track, title: "", icon: "" } : track] } : {});
       if (path === "/assistant?space=health") return Promise.resolve({ machine_id: "mac", conversations: [{ machine_id: "mac", session_id: "c1", title: "Sleep review", space: "health", updated_at: "2026-11-20T08:00:00Z" }] });
       if (path === "/machines/mac/health/reports") return Promise.resolve({ reports: [{ name: "annual", title: "Annual checkup", path: "/reports/annual.pdf", record_path: "/reports/annual.md", size: 1200, modified_at: "2026-11-20T08:00:00Z" }] });
       if (path === "/assistant/memory?space=health") return Promise.resolve({ files: [{ name: "MEMORY.md", content: "- [Sleep pattern](sleep.md) — nightly routine" }, { name: "sleep.md", content: "---\ndescription: nightly routine\n---\nUsually wakes at 07:00." }] });
@@ -38,15 +41,17 @@ vi.mock("../../lib/api", async (orig) => {
     },
   };
 });
-vi.mock("../chat/ChatView", () => ({ ChatView: ({ readOnly, headerActions }: { readOnly?: boolean; headerActions?: React.ReactNode }) => {
+vi.mock("../shell/chat/ChatView", () => ({ ChatView: ({ readOnly, headerActions, landAt }: { readOnly?: boolean; headerActions?: React.ReactNode; landAt?: string }) => {
   hub.chatReadOnly = readOnly;
+  hub.chatAt = landAt;
   return <><div data-testid="archive-chat" data-readonly={readOnly}>Stored transcript</div>{headerActions}</>;
 } }));
-vi.mock("../chat/ReadOnlyChatView", () => ({ ReadOnlyChatView: ({ headerActions }: { headerActions?: React.ReactNode }) => {
+vi.mock("../chat/ReadOnlyChatView", () => ({ ReadOnlyChatView: ({ headerActions, landAt }: { headerActions?: React.ReactNode; landAt?: string }) => {
   hub.chatReadOnly = true;
+  hub.chatAt = landAt;
   return <><div data-testid="archive-chat" data-readonly>Stored transcript</div>{headerActions}</>;
 } }));
-vi.mock("../chat/Composer", () => ({ Composer: () => {
+vi.mock("../shell/chat/Composer", () => ({ Composer: () => {
   hub.composer++;
   return <div data-testid="composer" />;
 } }));
@@ -71,7 +76,9 @@ beforeEach(() => {
   hub.calls.length = 0;
   hub.composer = 0;
   hub.chatReadOnly = undefined;
+  hub.chatAt = undefined;
   hub.tracksSupported = true;
+  hub.bareTrack = false;
   resetModulesForTest();
   resetTracksForTest();
   localStorage.clear();
@@ -93,7 +100,7 @@ describe("Health's default-panel archive", () => {
     hub.tracksSupported = false;
     act(() => root.render(<Space slug="health" fresh onToggleSidebar={() => {}} />));
     await flush();
-    expect(host.querySelector("h1")?.textContent).toBe("Health");
+    expect(host.querySelector("h1")?.textContent).toBe(t("sidebar.nav_health"));
     expect(host.querySelector('[data-testid="health-readonly-note"]')?.textContent).toBe(t("spaces.health_read_only"));
     expect(host.textContent).toContain("Sleep review");
     expect(host.textContent).toContain("Annual checkup");
@@ -118,10 +125,19 @@ describe("Health's default-panel archive", () => {
     expect(hub.calls.filter((c) => c.method !== "GET")).toEqual([]);
   });
 
+  it("names the hub's built-in track Health, not its slug, when the hub stores it without a title", async () => {
+    hub.bareTrack = true;
+    act(() => root.render(<Space slug="health" fresh onToggleSidebar={() => {}} />));
+    await flush();
+    expect(host.querySelector("h1")?.textContent).toBe(t("sidebar.nav_health"));
+    expect(host.querySelector("h2")?.textContent).toBe(t("sidebar.nav_health"));
+  });
+
   it("opens a stored conversation in read-only mode and keeps history navigation but not New or category writes", async () => {
-    act(() => root.render(<Space slug="health" sid="c1" onToggleSidebar={() => {}} />));
+    act(() => root.render(<Space slug="health" sid="c1" at="item-1" onToggleSidebar={() => {}} />));
     await flush();
     expect(hub.chatReadOnly).toBe(true);
+    expect(hub.chatAt).toBe("item-1");
     expect(host.querySelector('[data-testid="archive-chat"]')?.textContent).toBe("Stored transcript");
     expect(host.querySelector(`button[aria-label="${t("spaces.history")}"]`)).not.toBeNull();
     expect(host.querySelector(`button[aria-label="${t("spaces.new_chat")}"]`)).toBeNull();

@@ -8,26 +8,29 @@ import SwiftUI
 /// The parts under the summary, by name. Photos only where the meeting has them, Conversation where the room or a
 /// follow-up has one: the composer at the bottom writes to it.
 nonisolated enum MeetingAfterPart: String, CaseIterable, Hashable, Sendable {
-    case minutes, transcript, photos, conversation
+    case minutes, transcript, photos, materials, conversation
 
     var title: String {
         switch self {
         case .minutes: String(localized: "Minutes [Meeting After]")
         case .transcript: String(localized: "Transcript [Meeting After]")
         case .photos: String(localized: "Photos [Meeting After]")
+        case .materials: String(localized: "Shared material [Meeting After]")
         case .conversation: String(localized: "Conversation [Meeting After]")
         }
     }
 
     /// The parts a meeting shows (pure, for the tests).
-    static func shown(photos: Bool, conversation: Bool) -> [MeetingAfterPart] {
-        allCases.filter { ($0 != .photos || photos) && ($0 != .conversation || conversation) }
+    static func shown(photos: Bool, materials: Bool = false, conversation: Bool) -> [MeetingAfterPart] {
+        allCases.filter { ($0 != .photos || photos) && ($0 != .materials || materials) && ($0 != .conversation || conversation) }
     }
 }
 
 /// The meeting's name, then when it ran, how long, who was in it and where it was transcribed.
 struct MeetingAfterHeader: View {
     var entry: RecordingEntry
+    /// The hub's `meta.device` (e.g. `"lark"` for a Feishu meeting bot recording).
+    var device: String? = nil
 
     /// Persona answered in the meeting at some point: invited from the start, or later.
     static func personaWasIn(_ entry: RecordingEntry) -> Bool {
@@ -55,6 +58,7 @@ struct MeetingAfterHeader: View {
             entry.createdAt.formatted(.dateTime.month().day()) + " " + MeetingPage.span(entry),
             String(localized: "\(minutes) min [Meeting After]"),
             people,
+            device == "lark" ? RecordingDeviceLabel.title(for: "lark") : nil,
             entry.attendance?.transcription == .hub ? String(localized: "Cloud Transcription [Meeting After]") : nil,
         ]
         return parts.compactMap { $0 }.joined(separator: " · ")

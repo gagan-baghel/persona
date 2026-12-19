@@ -28,7 +28,7 @@
     <string name="chat_background_output_empty">没有输出</string>
     <string name="chat_background_output_unavailable">此处无法查看输出。</string>
     <string name="chat_background_output_failed">无法读取输出。</string>
-    <string name="chat_background_open_file">以文件打开</string>
+    <string name="chat_background_open_file">作为文件打开</string>
     <string name="chat_background_separator">" · "</string>
     <plurals name="chat_background_lines">
         <item quantity="other">%d 行</item>

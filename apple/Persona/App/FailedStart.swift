@@ -10,6 +10,14 @@ import PersonaWire
 final class FailedStart {
     static let shared = FailedStart()
 
+    nonisolated struct Choice: Codable, Equatable, Sendable {
+        var launcher: String?
+        var model: String?
+        var effort: String?
+        var permissionMode: String?
+        var main: Bool
+    }
+
     nonisolated struct Message: Codable, Equatable, Sendable {
         var text: String
         var images: [ImagePayload]
@@ -30,6 +38,7 @@ final class FailedStart {
         /// The manager whose Persona page it was sent from (`AppModel.assistantManagerID`), nil for the default's: that
         /// page alone shows it and sends it again.
         var manager: String? = nil
+        var choice: Choice? = nil
 
         func samePage(_ o: Message) -> Bool { space == o.space && (space != nil || manager == o.manager) }
 

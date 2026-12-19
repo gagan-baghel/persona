@@ -1,0 +1,7 @@
+test "shows the computer and its sessions" {
+    set(params: ["mid": "laptop"])
+    handle("appear")
+    advance(20)
+    expect(state("machine").name == "Laptop")
+    expect(element("session-s-1").exists)
+}

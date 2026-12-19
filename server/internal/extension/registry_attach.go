@@ -133,6 +133,7 @@ func (r *Registry) switchRemote(ctx context.Context, old *Extension, row Record)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	next := r.fromRow(row)
+	next.webBundles = old.webBundles
 	r.extensions[old.Record.ID] = next
 	return snapshotExtension(next), nil
 }

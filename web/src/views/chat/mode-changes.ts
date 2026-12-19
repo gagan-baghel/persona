@@ -15,7 +15,7 @@ export type ModeChange = {
   kind: "set" | "restart_done" | "restart_failed" | "restart_dropped";
   from?: string;
   to?: string;
-  applied?: "now" | "restart" | "";
+  applied?: "now" | "restart" | "resume" | "";
   actor_kind?: string;
   device_name?: string;
   /** What became of a restart, why: a code (docs/protocol/protocol.md "Session mode changes"). */

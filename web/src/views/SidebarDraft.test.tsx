@@ -26,8 +26,8 @@ vi.mock("../lib/drafts", async (load) => {
 import { addQuote, setQuotes } from "../lib/drafts";
 import { refresh, reset } from "../lib/store";
 import type { Machine, Session } from "../lib/types";
-import { Composer } from "./chat/Composer";
-import { PersonaRow, Sidebar } from "./Sidebar";
+import { Composer } from "./shell/chat/Composer";
+import { PersonaRow, Sidebar } from "./shell/navigation/Sidebar";
 import { SidebarRowHoverHost } from "./SidebarRowHover";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -124,7 +124,7 @@ describe("a sidebar row with an unsent draft (#5568)", () => {
 
     await show("s2");
     expect(draftOf("s1")).toBe("草稿：先把网络层的测试 跑一遍");
-    expect(row("s1").querySelector("[data-draft] .text-attention")?.textContent).toBe("草稿：");
+    expect(row("s1").querySelector("[data-draft] .text-status-needs-ink")?.textContent).toBe("草稿：");
     expect(draftOf("s2")).toBeUndefined();
   });
 
@@ -189,7 +189,7 @@ describe("a sidebar row with an unsent draft (#5568)", () => {
     await show("s1");
     typeInto("  \n\t ");
     await show("s2");
-    expect(localStorage.getItem("draft:hub/s1")).toBe("  \n\t ");
+    expect(localStorage.getItem("draft:hub/s1")).toBeNull(); // a whitespace-only draft is not saved (#32761)
     expect(draftOf("s1")).toBeUndefined();
   });
 

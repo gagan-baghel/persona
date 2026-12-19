@@ -72,6 +72,30 @@ class BackgroundRoundsTest {
         }
     }
 
+    @Test fun ownerMarkedRoundsStayVisibleEvenWithSilentReceipts() {
+        for (kind in listOf("notice", "conversation", "patrol", "supervision")) {
+            val source = MessageSource(kind, title = "Persona")
+            for (owner in listOf(source.copy(ownerSubscribed = true), source.copy(ownerQuoted = true))) {
+                val items = listOf(user(1, "The user answered the card", owner),
+                    use(2, "supervision_finish"), result(3, 2, """{"visibility":"silent"}"""), reply(4, "I have applied your choice."))
+                val shown = project(items).foreground
+                assertTrue(folds(shown).isEmpty())
+                assertTrue(shown.any { it.id == "u1" })
+                assertTrue(shown.any { it.id == "a4" })
+            }
+        }
+    }
+
+    @Test fun foldedRoundSummarizesTheStructuredResultBeforeTheReply() {
+        val source = MessageSource("conversation", title = "Release review")
+        val finish = use(2, "supervision_finish", buildJsonObject { put("summary", "Previous summary") })
+        val receipt = result(3, 2, """{"visibility":"silent","summary":"**Merged** [review](https://example.com)."}""")
+        val items = listOf(user(1, "Release", source), finish, receipt, reply(4, "Reply"))
+        assertEquals(BackgroundSummary("Merged review."), folds(project(items).foreground).single().summary)
+        val answer = reply(2, """<persona-context kind="context">Do not show context</persona-context> **Merged** [review](https://example.com).""")
+        assertEquals(BackgroundSummary("Merged review."), backgroundSummary(listOf(items[0], answer), emptyMap(), source))
+    }
+
     @Test fun usageContinuationsWakeUpsAndUntitledFollowUpsAreNotFolded() {
         val items = listOf(user(1, "My question"), reply(2, "Partial answer"),
             user(3, "Continue after the usage limit", MessageSource("followup", title = "Usage limit"),

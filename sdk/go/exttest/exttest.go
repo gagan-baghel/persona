@@ -82,6 +82,9 @@ func Check(t testing.TB, manifest []byte, run Run, config ...json.RawMessage) wi
 	defer cancel()
 	h := newHub(run)
 	h.manifest = &m // what it declares is granted here
+	if len(config) > 0 {
+		h.config = slices.Clone(config[0])
+	}
 	go h.serve(ctx)
 	defer func() {
 		for _, p := range h.takeProblems() {
@@ -407,10 +410,12 @@ func snakeKeys(t testing.TB, at string, raw json.RawMessage, depth int) {
 			if !snake.MatchString(k) {
 				t.Fatalf("%s: key %q is not snake_case", at, k)
 			}
-			// These two catalog payloads belong to the upstream tool. Keep
-			// checking their surrounding protocol fields, including these keys.
-			if at == "connector.catalog.list.sources.tools" && k == "input_schema" ||
-				at == "connector.catalog.list.sources.recipes" && k == "args" {
+			// Opaque payloads are JSON documents the protocol carries verbatim: a tool's
+			// input_schema (the shared ConnectorTool shape serves tools.list, actions.list
+			// and catalog tools) and a subscription recipe's args. Their own keywords
+			// (additionalProperties, $schema, pageToken…) are not protocol keys, so the
+			// lint stops at the field; every surrounding protocol key is still checked.
+			if opaqueSnakeValue(at, k) {
 				continue
 			}
 			snakeKeys(t, at+"."+k, v, depth+1)
@@ -423,6 +428,22 @@ func snakeKeys(t testing.TB, at string, raw json.RawMessage, depth int) {
 			snakeKeys(t, at, v, depth+1)
 		}
 	}
+}
+
+// opaqueSnakeValue reports whether the key's value at the given lint path is an opaque
+// JSON document carried verbatim by the protocol rather than a Persona protocol object,
+// so the snake_case key lint must not descend into it. The path conventions mirror the
+// method names the host calls (connector.tools.list, connector.catalog.list, …).
+func opaqueSnakeValue(at, key string) bool {
+	if key == "input_schema" {
+		switch at {
+		case "connector.tools.list.tools",
+			"connector.actions.list.tools",
+			"connector.catalog.list.sources.tools":
+			return true
+		}
+	}
+	return at == "connector.catalog.list.sources.recipes" && key == "args"
 }
 
 func code(err error) string {

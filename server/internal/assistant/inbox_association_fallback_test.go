@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -6,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -21,14 +24,9 @@ func testInboxAssociationOutboundChat(t *testing.T, recalled bool) {
 	ctx := t.Context()
 	store := &replyLedger{memStore: &memStore{}}
 	s, f := newQuietServiceOn(t, store)
-	in := newFakeInbox()
-	f.inbox, in.svc = in, s
-	if err := s.inboxReady(ctx); err != nil {
-		t.Fatal(err)
-	}
-	turnInboxTodoForwardOn(t, s)
+	forwardInbox(t, s, f, nil)
 	if _, err := s.updateSettings(ctx, func(v *Settings) error {
-		v.ChatReplyRelay = boolPtr(true)
+		v.ChatReplyRelay = models.BoolPtr(true)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -69,21 +67,15 @@ func testInboxAssociationOutboundChat(t *testing.T, recalled bool) {
 func TestInboxAssociationJudgeOnlyWakesEvidencedHighConfidence(t *testing.T) {
 	for _, tc := range []struct {
 		name, confidence, quote string
-		want                    int
 	}{
-		{"high confidence", "high", "The rollout completed", 1},
-		{"low confidence", "low", "The rollout completed", 0},
-		{"high confidence without inbox evidence", "high", "Missing from the original message", 0},
+		{"high confidence", "high", "The rollout completed"},
+		{"low confidence", "low", "The rollout completed"},
+		{"high confidence without inbox evidence", "high", "Missing from the original message"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			s, f := newQuietService(t)
-			in := newFakeInbox()
-			f.inbox, in.svc = in, s
-			if err := s.inboxReady(ctx); err != nil {
-				t.Fatal(err)
-			}
-			turnInboxTodoForwardOn(t, s)
+			in := forwardInbox(t, s, f, nil)
 			turnInboxSignalsOn(t, s)
 			todo := agentTask(t, s, f)
 			raw, err := json.Marshal(map[string]string{"task_id": todo.ID, "evidence": "Complete the rollout",
@@ -99,8 +91,8 @@ func TestInboxAssociationJudgeOnlyWakesEvidencedHighConfidence(t *testing.T) {
 			s.inbox.items[it.ID] = it
 			s.inbox.mu.Unlock()
 			tasks := []prompts.InboxTask{{ID: todo.ID, Title: "Complete the rollout", State: "active"}}
-			if !s.linkTaskFor(ctx, it, tasks, nil) || it.Agent.TodoID != todo.ID {
-				t.Fatalf("expected the Inbox judge to save a task association: %+v", it.Agent)
+			if !s.linkTaskFor(ctx, it, tasks, nil) || it.Agent.TodoID != "" {
+				t.Fatalf("expected the Inbox judge to keep TodoID empty for a suggested link: %+v", it.Agent)
 			}
 			if call := onlyCall(t, calls()); !strings.Contains(call.System, "event_evidence") {
 				t.Fatal("the existing Inbox judge was not asked for confidence")
@@ -109,11 +101,21 @@ func TestInboxAssociationJudgeOnlyWakesEvidencedHighConfidence(t *testing.T) {
 			s.forwardInboxToTodos(ctx)
 			s.forwardInboxToTodos(ctx)
 			s.superviseInbox(ctx, []*InboxItem{it}, nil)
-			if got := len(sentToAgent(f)) - before; got != tc.want {
-				t.Fatalf("Agent deliveries = %d, want %d", got, tc.want)
+			done := true
+			if _, err := s.editTodo(ctx, todo.ID, db.TodoEdit{Done: &done}); err != nil {
+				t.Fatal(err)
 			}
-			if tc.want == 0 && (it.TodoForward != nil || len(pendingKinds(s, todo.ID)) != 0) {
-				t.Fatal("hint-only match scheduled a delivery")
+			s.fileTaskDone(ctx, []*InboxItem{it})
+			if got := len(sentToAgent(f)) - before; got != 0 {
+				t.Fatalf("suggested judge link triggered %d Agent deliveries, want 0", got)
+			}
+			if it.TodoForward != nil || len(pendingKinds(s, todo.ID)) != 0 || !it.open() {
+				t.Fatalf("suggested judge match triggered automation: fwd=%+v pending=%v open=%t", it.TodoForward, pendingKinds(s, todo.ID), it.open())
+			}
+			it.Agent.TodoID = todo.ID
+			s.fileTaskDone(ctx, []*InboxItem{it})
+			if it.open() {
+				t.Fatal("confirmed link did not auto-file when its task finished")
 			}
 		})
 	}

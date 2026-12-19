@@ -42,6 +42,7 @@ nonisolated enum TodoFiling {
         case .pr: (.waiting, false)
         case .other: (.todo, false)
         case .justDone: (.justFinished, false)
+        case .check: (.todo, false) // finished, seen, nobody closed it: a To do to tick (finished_seen, #19378)
         case .shelved: (.todo, true)
         case .done, .cancelled: (.done, false)
         }
@@ -57,7 +58,8 @@ nonisolated enum TodoFiling {
         var legacy: [(index: Int, last: Date)] = []
         for row in rows {
             if let view = views[row.id], knows(view) {
-                out.append(TodoFiled(id: row.id, manager: row.manager, section: view.section, closed: view.phase == TodoPhase.done,
+                out.append(TodoFiled(id: row.id, manager: row.manager, section: view.section,
+                                     closed: view.phase == TodoPhase.done || view.isSuperseded,
                                      rank: view.rank, inactive: !(view.inactive ?? "").isEmpty, byView: true, quiet: row.quiet,
                                      partOf: row.partOf, project: row.project, asks: (view.asks ?? []).map(\.id)))
             } else {
@@ -69,16 +71,16 @@ nonisolated enum TodoFiling {
         }
         guard !legacy.isEmpty else { return out }
         let sessions = lookup()
-        let superseded = TodoTriageLogic.supersededFailedStarts(rows)
+        let superseded = TodoTriageLogic.supersededFailedStarts(rows, now: now, views: views)
         for (n, entry) in legacy.enumerated() {
             let row = rows[entry.index]
             let back = [row.restoredAt, restored[row.id]].compactMap { $0 }.max()
             let t = TodoTriageLogic.triage(row, lookup: sessions, now: now, restoredAt: back,
-                                           superseded: superseded.contains(row.id), calendar: calendar)
+                                           superseded: superseded.contains(row.id), calendar: calendar, view: views[row.id])
             let placed = Self.section(legacy: t.section)
             out[entry.index].section = placed.section
             out[entry.index].inactive = placed.inactive
-            out[entry.index].closed = !TodoTriageLogic.checksAsOpen(row, t)
+            out[entry.index].closed = !TodoTriageLogic.checksAsOpen(row, t, view: views[row.id])
             legacy[n].last = t.last
         }
         // Rows the app's rules filed have no rank: by when they last moved, newest first, within each manager's section,

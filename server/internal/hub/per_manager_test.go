@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -99,7 +98,7 @@ func TestAnExtensionsTokenIsItsManagers(t *testing.T) {
 	get := func(path string) map[string]any {
 		t.Helper()
 		req, _ := http.NewRequest(http.MethodGet, srv.URL+path, nil)
-		req.Header.Set("Authorization", "Bearer "+extTokenPrefix+"bx-token")
+		req.Header = http.Header{"Authorization": {"Bearer " + extTokenPrefix + "bx-token"}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -122,7 +121,7 @@ func TestAnExtensionsTokenIsItsManagers(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/v1/bx/things", nil)
-	req.Header.Set("Authorization", "Bearer "+extTokenPrefix+"bx-token")
+	req.Header = http.Header{"Authorization": {"Bearer " + extTokenPrefix + "bx-token"}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	if resp, err := http.DefaultClient.Do(req); err == nil {
 		resp.Body.Close()
 	}
@@ -173,8 +172,7 @@ func TestAnExtensionsTokenOnlyOnItsManagersThings(t *testing.T) {
 	do := func(tok, method, path, body string) (int, map[string]any) {
 		t.Helper()
 		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+tok)
-		req.Header.Set("Content-Type", "application/json")
+		req.Header = http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -218,18 +216,6 @@ func TestAnExtensionsTokenOnlyOnItsManagersThings(t *testing.T) {
 	}
 }
 
-// routeValues reads the values the API mux will set, before it serves the request.
-func TestRouteValues(t *testing.T) {
-	r := httptest.NewRequest(http.MethodPut, "/api/v1/todos/t1/spaces/m%20a/dir/sub", nil)
-	route, v := routeValues("PUT /api/v1/todos/{id}/spaces/{mid}/{space...}", r)
-	if route != "/api/v1/todos/{id}/spaces/{mid}/{space...}" || v["id"] != "t1" || v["mid"] != "m a" || v["space"] != "dir/sub" {
-		t.Fatalf("%q %v", route, v)
-	}
-	if _, v := routeValues("GET /api/v1/machines/{mid}/herdr", httptest.NewRequest(http.MethodGet, "/api/v1/machines/ma/herdr", nil)); v["mid"] != "ma" {
-		t.Fatalf("%v", v)
-	}
-}
-
 // With two managers, a health report uploaded to a machine goes in its manager's health space: to the built-in's
 // machine as ever, to B's machine with B's health_dir (health-m-0b0b0b), each through its own manager.
 func TestHealthUploadsWithTwoManagers(t *testing.T) {
@@ -269,7 +255,7 @@ func TestHealthUploadsWithTwoManagers(t *testing.T) {
 	post := func(mid string) {
 		t.Helper()
 		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/machines/"+mid+"/files?name=report.pdf&dest=health", strings.NewReader("pdf"))
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)

@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -27,6 +28,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import persona.core.contracts.JsonCodec
+import persona.core.contracts.api.SessionFileExistsException
 import persona.core.hub.HubFailure
 
 // File changes in the browser (docs/protocol/protocol.md "Changing files", iOS FolderEdits). The machine allows them
@@ -40,7 +42,7 @@ internal fun nameProblem(name: String): NameProblem? {
     return when {
         n.isEmpty() -> NameProblem.Empty
         n == "." || n == ".." -> NameProblem.Dots
-        '/' in n || '\u0000' in n -> NameProblem.Slash
+        '/' in n || '\\' in n || '\u0000' in n -> NameProblem.Slash
         else -> null
     }
 }
@@ -51,8 +53,14 @@ internal sealed interface EditRefusal {
     data object ReadOnly : EditRefusal
     /** The name is taken there (409 `exists`): the hub's `name`, or the name asked for when the hub gave none. */
     data class Exists(val name: String) : EditRefusal
+    /** The file exceeds the server's write ceiling (`too_large`). */
+    data object TooLarge : EditRefusal
+    /** A directory upload exceeds the 2 GB limit (`413 too_large` or pre-flight size check). */
+    data class UploadTooLarge(val name: String) : EditRefusal
     /** The file, or the trashed copy Undo looks for, is gone (404 `not_found`). */
     data object Gone : EditRefusal
+    /** The computer does not support this operation (e.g. `409 unsupported` for `chmod` on Windows). */
+    data object Unsupported : EditRefusal
     /** The computer's personad predates these changes: the hub's words, which name the computer (409 `node_outdated`). */
     data class NodeOutdated(val message: String) : EditRefusal
     /** A hub without the routes (a plain 404). */
@@ -68,15 +76,22 @@ internal sealed interface EditRefusal {
 
 /** [error] as an [EditRefusal]; [name] is the name asked for, said by a 409 `exists` whose body names none. */
 internal fun editRefusal(error: Throwable, name: String?): EditRefusal {
+    if (error is SessionFileExistsException) {
+        return EditRefusal.Exists(error.name.ifBlank { name.orEmpty() })
+    }
     val failure = (error as? HubFailure) ?: generateSequence(error) { it.cause }.take(8).filterIsInstance<HubFailure>().firstOrNull()
             ?: return EditRefusal.Other(error)
     val status = failure.status ?: 0
     return when {
         failure.code == "read_only" -> EditRefusal.ReadOnly
         failure.code == "exists" -> EditRefusal.Exists(bodyName(failure.body) ?: name.orEmpty())
+        failure.code == "too_large" || status == 413 -> EditRefusal.TooLarge
         failure.code == "not_found" -> EditRefusal.Gone
+        failure.code == "unsupported" -> EditRefusal.Unsupported
         failure.code == "node_outdated" -> EditRefusal.NodeOutdated(failure.message)
-        failure.code == null && status == 404 -> EditRefusal.HubTooOld
+        (failure.code == null && status == 404) ||
+            (status == 400 && listOfNotNull(failure.message, failure.detail, failure.body).any { it.contains("unknown dest", ignoreCase = true) }) ->
+            EditRefusal.HubTooOld
         failure.code == "internal" && status >= 500 -> EditRefusal.Unavailable(status, failure.requestId, failure.userMessage)
         else -> EditRefusal.Other(error)
     }
@@ -86,7 +101,16 @@ internal fun editRefusal(error: Throwable, name: String?): EditRefusal {
 internal sealed interface FileEdit {
     data class Invalid(val problem: NameProblem) : FileEdit
     data object Renamed : FileEdit
-    data class Moved(val name: String, val folder: String) : FileEdit
+    data class Moved(val name: String, val folder: String, val count: Int = 1) : FileEdit
+    data class Copied(val name: String, val folder: String, val count: Int = 1, val skipped: Int = 0) : FileEdit
+    data class Duplicated(val name: String, val count: Int = 1) : FileEdit
+    data class Compressed(val archiveName: String) : FileEdit
+    data object SkippedAll : FileEdit
+    data object OperationCancelled : FileEdit
+    data class Uploaded(val name: String, val count: Int = 1, val skipped: Int = 0) : FileEdit
+    data object UploadSkippedAll : FileEdit
+    data object UploadCancelled : FileEdit
+    data class UploadPartialFailure(val uploaded: Int, val total: Int, val refusal: EditRefusal) : FileEdit
     /** [trashIds] put them back ([FilesController.restore]); empty when the machine gave none (no Undo then). */
     data class Trashed(val paths: List<String>, val trashIds: List<String>) : FileEdit
     data object Restored : FileEdit
@@ -103,7 +127,10 @@ internal fun nameProblemText(resources: Resources, problem: NameProblem): String
 internal fun editRefusalText(resources: Resources, refusal: EditRefusal): String = when (refusal) {
     EditRefusal.ReadOnly -> resources.getString(R.string.files_edit_read_only)
     is EditRefusal.Exists -> resources.getString(R.string.files_edit_exists, refusal.name)
+    EditRefusal.TooLarge -> resources.getString(R.string.files_edit_too_large)
+    is EditRefusal.UploadTooLarge -> resources.getString(R.string.files_upload_too_large, refusal.name)
     EditRefusal.Gone -> resources.getString(R.string.files_edit_gone)
+    EditRefusal.Unsupported -> resources.getString(R.string.files_perm_unsupported)
     is EditRefusal.NodeOutdated -> refusal.message
     EditRefusal.HubTooOld -> resources.getString(R.string.files_edit_hub_too_old)
     is EditRefusal.Unavailable -> {
@@ -141,7 +168,66 @@ internal fun rememberFileEditReport(controller: FilesController): (FileEdit) -> 
             when (edit) {
                 is FileEdit.Invalid -> feedback?.notice(nameProblemText(resources, edit.problem), FeedbackStyle.Error)
                 FileEdit.Renamed -> haptics(Haptic.Tap)
-                is FileEdit.Moved -> feedback?.notice(resources.getString(R.string.files_moved, edit.name, edit.folder), FeedbackStyle.Success)
+                is FileEdit.Moved -> {
+                    val text = if (edit.count == 1) {
+                        resources.getString(R.string.files_moved, edit.name, edit.folder)
+                    } else {
+                        resources.getQuantityString(R.plurals.files_moved_many, edit.count, edit.count, edit.folder)
+                    }
+                    feedback?.notice(text, FeedbackStyle.Success)
+                }
+                is FileEdit.Copied -> {
+                    val text = when {
+                        edit.skipped > 0 -> resources.getQuantityString(
+                            R.plurals.files_copied_skipped,
+                            edit.count,
+                            edit.count,
+                            edit.skipped,
+                        )
+                        edit.count == 1 -> resources.getString(R.string.files_copied, edit.name, edit.folder)
+                        else -> resources.getQuantityString(R.plurals.files_copied_many, edit.count, edit.count, edit.folder)
+                    }
+                    haptics(Haptic.Tap)
+                    feedback?.notice(text, FeedbackStyle.Success)
+                }
+                is FileEdit.Duplicated -> {
+                    val text = if (edit.count == 1) {
+                        resources.getString(R.string.files_duplicated, edit.name)
+                    } else {
+                        resources.getQuantityString(R.plurals.files_duplicated_many, edit.count, edit.count)
+                    }
+                    haptics(Haptic.Success)
+                    feedback?.notice(text, FeedbackStyle.Success)
+                }
+                is FileEdit.Compressed -> {
+                    haptics(Haptic.Success)
+                    feedback?.notice(resources.getString(R.string.files_compressed, edit.archiveName), FeedbackStyle.Success)
+                }
+                FileEdit.SkippedAll -> feedback?.notice(resources.getString(R.string.files_copy_skipped_all), FeedbackStyle.Info)
+                FileEdit.OperationCancelled -> feedback?.notice(resources.getString(R.string.files_op_cancelled), FeedbackStyle.Info)
+                is FileEdit.Uploaded -> {
+                    val text = when {
+                        edit.skipped > 0 -> resources.getQuantityString(
+                            R.plurals.files_uploaded_skipped,
+                            edit.count,
+                            edit.count,
+                            edit.skipped,
+                        )
+                        edit.count == 1 -> resources.getString(R.string.files_uploaded, edit.name)
+                        else -> resources.getQuantityString(R.plurals.files_uploaded_many, edit.count, edit.count)
+                    }
+                    haptics(Haptic.Success)
+                    feedback?.notice(text, FeedbackStyle.Success)
+                }
+                FileEdit.UploadSkippedAll -> feedback?.notice(resources.getString(R.string.files_upload_skipped_all), FeedbackStyle.Info)
+                FileEdit.UploadCancelled -> feedback?.notice(resources.getString(R.string.files_upload_cancelled), FeedbackStyle.Info)
+                is FileEdit.UploadPartialFailure -> {
+                    val reason = editRefusalText(resources, edit.refusal)
+                    feedback?.notice(
+                        resources.getString(R.string.files_upload_partial_failed, edit.uploaded, edit.total, reason),
+                        FeedbackStyle.Error,
+                    )
+                }
                 FileEdit.Restored -> Unit
                 is FileEdit.Failed -> {
                     val text = editRefusalText(resources, edit.refusal)
@@ -149,7 +235,11 @@ internal fun rememberFileEditReport(controller: FilesController): (FileEdit) -> 
                 }
                 is FileEdit.Trashed -> {
                     val name = FilesPaths.name(edit.paths.first())
-                    val message = resources.getString(R.string.files_trashed, name)
+                    val message = if (edit.paths.size == 1) {
+                        resources.getString(R.string.files_trashed, name)
+                    } else {
+                        resources.getQuantityString(R.plurals.files_trashed_many, edit.paths.size, edit.paths.size)
+                    }
                     if (edit.trashIds.isEmpty()) feedback?.notice(message, FeedbackStyle.Success)
                     else {
                         // A toast with a button plays no haptic of its own: the success one plays here, as iOS's does.
@@ -178,7 +268,17 @@ internal fun RenameFileDialog(name: String, onRename: (String) -> Unit, onDismis
 
 /** Move to Trash's confirmation (iOS's alert): where it goes, and that it can be undone. */
 @Composable
-internal fun TrashFileDialog(name: String, onTrash: () -> Unit, onDismiss: () -> Unit) {
-    JDialog(onDismiss, title = stringResource(R.string.files_trash_title, name), text = stringResource(R.string.files_trash_message),
+internal fun TrashFileDialog(paths: List<String>, onTrash: () -> Unit, onDismiss: () -> Unit) {
+    val title = if (paths.size == 1) {
+        stringResource(R.string.files_trash_title, FilesPaths.name(paths.first()))
+    } else {
+        pluralStringResource(R.plurals.files_trash_many_title, paths.size, paths.size)
+    }
+    JDialog(onDismiss, title = title, text = stringResource(R.string.files_trash_message),
         confirm = stringResource(R.string.files_trash) to { onDismiss(); onTrash() }, destructive = true)
+}
+
+@Composable
+internal fun TrashFileDialog(name: String, onTrash: () -> Unit, onDismiss: () -> Unit) {
+    TrashFileDialog(listOf(name), onTrash, onDismiss)
 }

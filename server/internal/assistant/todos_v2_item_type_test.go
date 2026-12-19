@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -22,9 +24,7 @@ func TestTodosV2ItemTypeInferenceAndExplicit(t *testing.T) {
 		want         string
 	}{
 		{
-			name: "plain personal reminder",
-			todo: Todo{ID: "t1", Title: "Buy coffee"},
-			want: db.ItemTypePersonal,
+			name: "plain personal reminder", todo: Todo{ID: "t1", Title: "Buy coffee"}, want: db.ItemTypePersonal,
 		},
 		{
 			name: "explicit personal overrides task signals",
@@ -32,60 +32,45 @@ func TestTodosV2ItemTypeInferenceAndExplicit(t *testing.T) {
 			want: db.ItemTypePersonal,
 		},
 		{
-			name: "explicit task overrides plain personal",
-			todo: Todo{ID: "t3", Title: "Milestone rollup", ItemType: db.ItemTypeTask},
+			name: "explicit task overrides plain personal", todo: Todo{ID: "t3", Title: "Milestone rollup", ItemType: db.ItemTypeTask},
 			want: db.ItemTypeTask,
 		},
 		{
 			name: "inferred task from bound agent",
-			todo: Todo{ID: "t4", Title: "Work", Agents: []TodoAgent{{MachineID: "m1", SessionID: "s1"}}},
-			want: db.ItemTypeTask,
+			todo: Todo{ID: "t4", Title: "Work", Agents: []TodoAgent{{MachineID: "m1", SessionID: "s1"}}}, want: db.ItemTypeTask,
 		},
 		{
-			name: "inferred task from plan_id",
-			todo: Todo{ID: "t5", Title: "Planned", PlanID: "plan_42"},
-			want: db.ItemTypeTask,
+			name: "inferred task from plan_id", todo: Todo{ID: "t5", Title: "Planned", PlanID: "plan_42"}, want: db.ItemTypeTask,
 		},
 		{
 			name: "inferred task from supervision done_when",
-			todo: Todo{ID: "t6", Title: "Criteria", Supervision: &Supervision{DoneWhen: []string{"tests pass"}}},
-			want: db.ItemTypeTask,
+			todo: Todo{ID: "t6", Title: "Criteria", Supervision: &Supervision{DoneWhen: []string{"tests pass"}}}, want: db.ItemTypeTask,
 		},
 		{
 			name: "inferred task from supervisor",
-			todo: Todo{ID: "t7", Title: "Supervised", Supervision: &Supervision{Supervisor: "lead_1"}},
-			want: db.ItemTypeTask,
+			todo: Todo{ID: "t7", Title: "Supervised", Supervision: &Supervision{Supervisor: "lead_1"}}, want: db.ItemTypeTask,
 		},
 		{
 			name: "inferred task from brief done_when",
-			todo: Todo{ID: "t8", Title: "Briefed", Brief: &TaskBrief{DoneWhen: []string{"merged"}}},
+			todo: Todo{ID: "t8", Title: "Briefed", Brief: &TaskBrief{DoneWhen: []string{"merged"}}}, want: db.ItemTypeTask,
+		},
+		{
+			name: "inferred task from part_of", todo: Todo{ID: "t9", Title: "Subtask", PartOf: "todo_parent"}, want: db.ItemTypeTask,
+		},
+		{
+			name: "inferred task from origin", todo: Todo{ID: "t10", Title: "From chat", Origin: "conv_main"}, want: db.ItemTypeTask,
+		},
+		{
+			name: "inferred task from repository binding", todo: Todo{ID: "t11", Title: "Repo bound"}, hasRepoLinks: true,
 			want: db.ItemTypeTask,
 		},
 		{
-			name: "inferred task from part_of",
-			todo: Todo{ID: "t9", Title: "Subtask", PartOf: "todo_parent"},
-			want: db.ItemTypeTask,
-		},
-		{
-			name: "inferred task from origin",
-			todo: Todo{ID: "t10", Title: "From chat", Origin: "conv_main"},
-			want: db.ItemTypeTask,
-		},
-		{
-			name:         "inferred task from repository binding",
-			todo:         Todo{ID: "t11", Title: "Repo bound"},
-			hasRepoLinks: true,
-			want:         db.ItemTypeTask,
-		},
-		{
-			name: "inferred task from kind=task",
-			todo: Todo{ID: "t12", Title: "Explicit kind", Kind: db.ItemTypeTask},
+			name: "inferred task from kind=task", todo: Todo{ID: "t12", Title: "Explicit kind", Kind: db.ItemTypeTask},
 			want: db.ItemTypeTask,
 		},
 		{
 			name: "concern without task signals resolves to personal without mutating kind",
-			todo: Todo{ID: "t13", Title: "Watch deployment", Kind: db.KindConcern},
-			want: db.ItemTypePersonal,
+			todo: Todo{ID: "t13", Title: "Watch deployment", Kind: db.KindConcern}, want: db.ItemTypePersonal,
 		},
 	}
 
@@ -98,12 +83,11 @@ func TestTodosV2ItemTypeInferenceAndExplicit(t *testing.T) {
 	}
 }
 
-func TestTodosV2ItemTypeHTTPAndToolGatingAndRollback(t *testing.T) {
+func TestTodosV2ItemTypeHTTPAndTools(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 
 	st := &fakeTodoRepoStore{
-		planMemStore: &planMemStore{memStore: &memStore{}},
-		repos:        map[string][]repository.TaskRepository{},
+		planMemStore: &planMemStore{memStore: &memStore{}}, repos: map[string][]repository.TaskRepository{},
 	}
 	f := newFakeHub().withMachine()
 	s := newServiceOn(t, f, st)
@@ -116,22 +100,13 @@ func TestTodosV2ItemTypeHTTPAndToolGatingAndRollback(t *testing.T) {
 	s.todos.loaded = true
 	s.todos.todos = map[string]*Todo{
 		plainID: {
-			ID:        plainID,
-			Title:     "Call dentist",
-			CreatedAt: now.Add(-3 * time.Minute),
-			UpdatedAt: now.Add(-3 * time.Minute),
+			ID: plainID, Title: "Call dentist", CreatedAt: now.Add(-3 * time.Minute), UpdatedAt: now.Add(-3 * time.Minute),
 		},
 		repoID: {
-			ID:        repoID,
-			Title:     "Repo-linked item",
-			CreatedAt: now.Add(-2 * time.Minute),
-			UpdatedAt: now.Add(-2 * time.Minute),
+			ID: repoID, Title: "Repo-linked item", CreatedAt: now.Add(-2 * time.Minute), UpdatedAt: now.Add(-2 * time.Minute),
 		},
 		originID: {
-			ID:        originID,
-			Title:     "Milestone rollup",
-			Origin:    "conv_main",
-			CreatedAt: now.Add(-1 * time.Minute),
+			ID: originID, Title: "Milestone rollup", Origin: "conv_main", CreatedAt: now.Add(-1 * time.Minute),
 			UpdatedAt: now.Add(-1 * time.Minute),
 		},
 	}
@@ -153,13 +128,7 @@ func TestTodosV2ItemTypeHTTPAndToolGatingAndRollback(t *testing.T) {
 
 	getTodosRaw := func() map[string]map[string]any {
 		t.Helper()
-		r := httptest.NewRequest("GET", "/api/v1/todos", nil)
-		r.Header.Set(RoleHeader, "full")
-		w := httptest.NewRecorder()
-		s.ServeHTTP(w, r)
-		if w.Code != http.StatusOK {
-			t.Fatalf("GET /api/v1/todos: code=%d body=%s", w.Code, w.Body.String())
-		}
+		w := getTodosList(t, s)
 		var payload struct {
 			Todos []map[string]any `json:"todos"`
 		}
@@ -192,29 +161,6 @@ func TestTodosV2ItemTypeHTTPAndToolGatingAndRollback(t *testing.T) {
 		return payload.Todo
 	}
 
-	setTodosV2 := func(want, expected bool) {
-		t.Helper()
-		body, _ := json.Marshal(map[string]any{"todos_v2": want, "expected_todos_v2": expected})
-		w, _ := permissionSettingsRequest(t, s, "PUT", "/api/v1/assistant", s.managerIdentity(), "full", string(body))
-		if w.Code != http.StatusOK {
-			t.Fatalf("PUT todos_v2=%t: code=%d body=%s", want, w.Code, w.Body.String())
-		}
-	}
-
-	// Phase 1: with todos_v2 off, item_type is omitted.
-	setTodosV2Enabled(t, s, false)
-	before := getTodosRaw()
-	for _, id := range []string{plainID, repoID, originID} {
-		if _, has := before[id]["item_type"]; has {
-			t.Fatalf("todos_v2=false: todo %s unexpectedly emitted item_type: %v", id, before[id]["item_type"])
-		}
-	}
-	if _, has := getTodoItemRaw(originID)["item_type"]; has {
-		t.Fatalf("todos_v2=false: GET /api/v1/todos/%s unexpectedly emitted item_type", originID)
-	}
-
-	// Phase 2: enable todos_v2=true -> inferred & explicit item_type are returned, tools accept & validate item_type.
-	setTodosV2(true, false)
 	enabled := getTodosRaw()
 	if got := enabled[plainID]["item_type"]; got != db.ItemTypePersonal {
 		t.Fatalf("plainID item_type = %v, want %q", got, db.ItemTypePersonal)
@@ -231,8 +177,7 @@ func TestTodosV2ItemTypeHTTPAndToolGatingAndRollback(t *testing.T) {
 
 	// todo_create with explicit item_type="task" and invalid item_type error.
 	res, err := runJSON(t, s, "conv_main", "todo_create", map[string]any{
-		"title":     "Explicit task without agents",
-		"item_type": "task",
+		"title": "Explicit task without agents", "item_type": "task",
 	})
 	if err != nil || !strings.HasPrefix(res, "Created: ") {
 		t.Fatalf("todo_create explicit task: res=%q err=%v", res, err)
@@ -251,16 +196,14 @@ func TestTodosV2ItemTypeHTTPAndToolGatingAndRollback(t *testing.T) {
 	}
 
 	if _, err := runJSON(t, s, "conv_main", "todo_create", map[string]any{
-		"title":     "Bad type",
-		"item_type": "epic",
+		"title": "Bad type", "item_type": "epic",
 	}); err == nil {
 		t.Fatal("expected todo_create with invalid item_type to fail")
 	}
 
 	// todo_update changing item_type to personal, rejecting invalid, and clearing back to null.
 	if res, err := runJSON(t, s, "conv_main", "todo_update", map[string]any{
-		"id":        createdID,
-		"item_type": "personal",
+		"id": createdID, "item_type": "personal",
 	}); err != nil || !strings.HasPrefix(res, "Updated: ") {
 		t.Fatalf("todo_update to personal: res=%q err=%v", res, err)
 	}
@@ -268,24 +211,9 @@ func TestTodosV2ItemTypeHTTPAndToolGatingAndRollback(t *testing.T) {
 		t.Fatalf("after update to personal: item_type = %v, want personal", got)
 	}
 	if _, err := runJSON(t, s, "conv_main", "todo_update", map[string]any{
-		"id":        createdID,
-		"item_type": "bogus",
+		"id": createdID, "item_type": "bogus",
 	}); err == nil {
 		t.Fatal("expected todo_update with invalid item_type to fail")
-	}
-
-	// Phase 3: lossless rollback off -> on -> off.
-	setTodosV2(false, true)
-	rolledBack := getTodosRaw()
-	for _, id := range []string{plainID, repoID, originID, createdID} {
-		if _, has := rolledBack[id]["item_type"]; has {
-			t.Fatalf("after rollback todos_v2=false: todo %s unexpectedly emitted item_type: %v", id, rolledBack[id]["item_type"])
-		}
-	}
-	// Re-enabling todos_v2 restores the stored explicit value.
-	setTodosV2(true, false)
-	if got := getTodoItemRaw(createdID)["item_type"]; got != db.ItemTypePersonal {
-		t.Fatalf("after re-enabling todos_v2: item_type = %v, want personal", got)
 	}
 }
 
@@ -302,10 +230,7 @@ func TestTodosV2TodoCompleteDirectAndLiveAgentConfirmation(t *testing.T) {
 		e := newTodoEnv(t, nil)
 		setTodosV2Enabled(t, e.s, false)
 		putTodo(e.s, Todo{
-			ID:          "todo_default_rollup",
-			Title:       "Phase 3 milestone rollup",
-			Origin:      "conv1",
-			PlanID:      "plan_1",
+			ID: "todo_default_rollup", Title: "Phase 3 milestone rollup", Origin: "conv1", PlanID: "plan_1",
 			Supervision: &Supervision{Supervisor: "conv1"},
 		})
 		res, err := directComplete(t, e, "conv1", "todo_default_rollup")
@@ -320,10 +245,7 @@ func TestTodosV2TodoCompleteDirectAndLiveAgentConfirmation(t *testing.T) {
 		}
 
 		putTodo(e.s, Todo{
-			ID:          "todo_default_cross_session",
-			Title:       "Another session's rollup",
-			Origin:      "conv2",
-			PlanID:      "plan_1",
+			ID: "todo_default_cross_session", Title: "Another session's rollup", Origin: "conv2", PlanID: "plan_1",
 			Supervision: &Supervision{Supervisor: "conv2"},
 		})
 		shown := make(chan proto.Interaction, 1)
@@ -343,12 +265,8 @@ func TestTodosV2TodoCompleteDirectAndLiveAgentConfirmation(t *testing.T) {
 	t.Run("todos_v2=true completes agent-free task directly without phone card", func(t *testing.T) {
 		e := newTodoEnv(t, nil)
 		putTodo(e.s, Todo{
-			ID:          "todo_v2_rollup",
-			Title:       "Phase 3 milestone rollup",
-			Origin:      "conv1",
-			PlanID:      "plan_1",
-			Supervision: &Supervision{Supervisor: "conv1"},
-			ItemType:    db.ItemTypeTask,
+			ID: "todo_v2_rollup", Title: "Phase 3 milestone rollup", Origin: "conv1", PlanID: "plan_1",
+			Supervision: &Supervision{Supervisor: "conv1"}, ItemType: db.ItemTypeTask,
 		})
 		res, err := directComplete(t, e, "conv1", "todo_v2_rollup")
 		if err != nil || !strings.HasPrefix(res, "Completed: ") {
@@ -366,16 +284,10 @@ func TestTodosV2TodoCompleteDirectAndLiveAgentConfirmation(t *testing.T) {
 		e := newTodoEnv(t, nil)
 		released := time.Now().UTC().Add(-time.Minute)
 		e.f.setSessions("server", proto.Session{
-			SessionID: "agent_done",
-			MachineID: "server",
-			Status:    proto.StatusOffline,
-			State:     proto.StateOffline,
+			SessionID: "agent_done", MachineID: "server", Status: proto.StatusOffline, State: proto.StateOffline,
 		})
 		putTodo(e.s, Todo{
-			ID:          "todo_v2_ended_agents",
-			Title:       "Task with finished agents",
-			Origin:      "conv1",
-			Supervision: &Supervision{Supervisor: "conv1"},
+			ID: "todo_v2_ended_agents", Title: "Task with finished agents", Origin: "conv1", Supervision: &Supervision{Supervisor: "conv1"},
 			Agents: []TodoAgent{
 				{MachineID: "server", SessionID: "agent_released", ReleasedAt: &released},
 				{MachineID: "server", SessionID: "agent_done"},
@@ -393,17 +305,11 @@ func TestTodosV2TodoCompleteDirectAndLiveAgentConfirmation(t *testing.T) {
 	t.Run("todos_v2=true still requires phone confirmation when a live agent is running", func(t *testing.T) {
 		e := newTodoEnv(t, nil)
 		e.f.setSessions("server", proto.Session{
-			SessionID: "agent_live",
-			MachineID: "server",
-			Status:    proto.StatusWorking,
-			State:     proto.StateWorking,
+			SessionID: "agent_live", MachineID: "server", Status: proto.StatusWorking, State: proto.StateWorking,
 		})
 		putTodo(e.s, Todo{
-			ID:          "todo_v2_live_agent",
-			Title:       "Task with live agent",
-			Origin:      "conv1",
-			Supervision: &Supervision{Supervisor: "conv1"},
-			Agents:      []TodoAgent{{MachineID: "server", SessionID: "agent_live"}},
+			ID: "todo_v2_live_agent", Title: "Task with live agent", Origin: "conv1", Supervision: &Supervision{Supervisor: "conv1"},
+			Agents: []TodoAgent{{MachineID: "server", SessionID: "agent_live"}},
 		})
 		shown := make(chan proto.Interaction, 1)
 		go answerArchiveCard(t, e.s, false, shown)
@@ -422,11 +328,8 @@ func TestTodosV2TodoCompleteDirectAndLiveAgentConfirmation(t *testing.T) {
 	t.Run("todos_v2=true still requires phone confirmation for cross-session completion", func(t *testing.T) {
 		e := newTodoEnv(t, nil)
 		putTodo(e.s, Todo{
-			ID:          "todo_v2_cross_session",
-			Title:       "Owned by another conversation",
-			Origin:      "conv2",
-			Supervision: &Supervision{Supervisor: "conv2"},
-			ItemType:    db.ItemTypeTask,
+			ID: "todo_v2_cross_session", Title: "Owned by another conversation", Origin: "conv2",
+			Supervision: &Supervision{Supervisor: "conv2"}, ItemType: db.ItemTypeTask,
 		})
 		shown := make(chan proto.Interaction, 1)
 		go answerArchiveCard(t, e.s, false, shown)
@@ -445,9 +348,7 @@ func TestTodosV2TodoCompleteDirectAndLiveAgentConfirmation(t *testing.T) {
 	t.Run("todos_v2=true still refuses todo_complete for concern", func(t *testing.T) {
 		e := newTodoEnv(t, nil)
 		putTodo(e.s, Todo{
-			ID:    "todo_v2_concern",
-			Title: "Check production alert",
-			Kind:  db.KindConcern,
+			ID: "todo_v2_concern", Title: "Check production alert", Kind: db.KindConcern,
 		})
 		_, err := directComplete(t, e, "conv1", "todo_v2_concern")
 		if err == nil || !strings.Contains(err.Error(), "concern_report") {
@@ -458,40 +359,34 @@ func TestTodosV2TodoCompleteDirectAndLiveAgentConfirmation(t *testing.T) {
 		}
 	})
 
-	t.Run("opting out keeps side-effect confirmation boundaries", func(t *testing.T) {
+	t.Run("saved opt-out keeps side-effect confirmation boundaries", func(t *testing.T) {
 		e := newTodoEnv(t, nil)
-		setTodosV2ForTest(t, e.s, false, true)
+		setTodosV2Enabled(t, e.s, false)
 		putTodo(e.s, Todo{
-			ID:          "todo_rollback_direct",
-			Title:       "Same-session rollup after rollback",
-			Origin:      "conv1",
-			Supervision: &Supervision{Supervisor: "conv1"},
+			ID: "todo_rollback_direct", Title: "Same-session rollup", Origin: "conv1", Supervision: &Supervision{Supervisor: "conv1"},
 		})
 		res, err := directComplete(t, e, "conv1", "todo_rollback_direct")
 		if err != nil || !strings.HasPrefix(res, "Completed: ") {
-			t.Fatalf("post-rollback same-session completion: res=%q err=%v", res, err)
+			t.Fatalf("with saved opt-out same-session completion: res=%q err=%v", res, err)
 		}
 		if got := todoNow(e.s, "todo_rollback_direct"); got.DoneAt == nil {
 			t.Fatal("expected todo_rollback_direct to be marked done")
 		}
 
 		putTodo(e.s, Todo{
-			ID:          "todo_rollback_cross",
-			Title:       "Cross-session rollup after rollback",
-			Origin:      "conv2",
-			Supervision: &Supervision{Supervisor: "conv2"},
+			ID: "todo_rollback_cross", Title: "Cross-session rollup", Origin: "conv2", Supervision: &Supervision{Supervisor: "conv2"},
 		})
 		shown := make(chan proto.Interaction, 1)
 		go answerArchiveCard(t, e.s, false, shown)
 		res, err = e.tool("todo_complete", map[string]any{"id": "todo_rollback_cross"})
 		if err != nil || !strings.Contains(res, "declined") {
-			t.Fatalf("post-rollback cross-session completion: res=%q err=%v", res, err)
+			t.Fatalf("with saved opt-out cross-session completion: res=%q err=%v", res, err)
 		}
 		if card := <-shown; card.ToolName != "todo_complete" {
-			t.Fatalf("expected todo_complete card after rollback, got: %+v", card)
+			t.Fatalf("expected todo_complete card, got: %+v", card)
 		}
 		if got := todoNow(e.s, "todo_rollback_cross"); got.DoneAt != nil {
-			t.Fatal("completed cross-session task after rollback despite decline")
+			t.Fatal("completed cross-session task despite decline")
 		}
 	})
 }

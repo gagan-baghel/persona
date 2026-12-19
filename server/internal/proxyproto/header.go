@@ -1,7 +1,4 @@
-// Package proxyproto reads the PROXY protocol header (versions 1 and 2) that a TCP proxy or port forward sends ahead of
-// a connection's own bytes to say whom it relays (https://www.haproxy.org/download/2.9/doc/proxy-protocol.txt), and
-// wraps a listener so that connections from trusted upstreams report that client as their RemoteAddr. Only what a TCP
-// server needs is understood: TCP over IPv4 / IPv6, v1 UNKNOWN, v2 LOCAL and UNSPEC; TLVs are skipped.
+// Package proxyproto reads and writes TCP PROXY v1 and v2 headers and wraps trusted upstreams.
 package proxyproto
 
 import (
@@ -12,18 +9,16 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"slices"
 	"strconv"
-	"strings"
 )
 
 // Header is one parsed PROXY protocol header.
 type Header struct {
 	Version int // 1 or 2
-	// Local: the upstream opened this connection for itself (v2 LOCAL, e.g. a health check) rather than relaying a
-	// client; the connection's own addresses are the right ones (the spec says so).
+	// Local marks a v2 health check originating at the proxy itself.
 	Local bool
-	// Source is the client and Destination the address it connected to, as the upstream saw them. Both are invalid
-	// when the header carries none: Local, v1 UNKNOWN, v2 UNSPEC.
+	// Addressless headers leave both endpoints invalid.
 	Source, Destination netip.AddrPort
 }
 
@@ -41,15 +36,13 @@ var (
 const (
 	// V1MaxLen is the spec's longest v1 line, CRLF included.
 	V1MaxLen = 107
-	// V2MaxPayload bounds what follows v2's 16 fixed bytes (addresses and TLVs). The spec allows 64 KiB; real
-	// proxies send the addresses and a few short TLVs, so a header this long is not one worth waiting for.
+	// V2MaxPayload caps the combined address and TLV bytes.
 	V2MaxPayload = 4096
 )
 
 var v2Signature = []byte("\r\n\r\n\x00\r\nQUIT\n")
 
-// Read reads one header from r, consuming exactly its bytes: what follows stays in r. The caller bounds the time it
-// may take (a deadline on the connection underneath).
+// Read consumes one header and leaves application bytes in r.
 func Read(r *bufio.Reader) (Header, error) {
 	first, err := r.Peek(1)
 	if err != nil {
@@ -73,144 +66,293 @@ func readErr(err error) error {
 }
 
 func readV1(r *bufio.Reader) (Header, error) {
-	line := make([]byte, 0, V1MaxLen)
-	for {
+	// Inspect only buffered bytes so a complete short header never waits for payload.
+	p, _ := r.Peek(min(r.Buffered(), V1MaxLen))
+	if bytes.HasPrefix(p, []byte("PROXY ")) {
+		if i := bytes.IndexByte(p, '\n'); i >= 0 {
+			h, err := parseV1(p[:i+1])
+			_, _ = r.Discard(i + 1)
+			return h, err
+		}
+	}
+	var line [V1MaxLen]byte
+	for i := range line {
 		b, err := r.ReadByte()
 		if err != nil {
 			return Header{}, readErr(err)
 		}
-		line = append(line, b)
-		if len(line) == 6 && string(line) != "PROXY " {
+		line[i] = b
+		if i == 5 && string(line[:6]) != "PROXY " {
 			return Header{}, ErrNoHeader
 		}
 		if b == '\n' {
-			break
-		}
-		if len(line) == V1MaxLen {
-			return Header{}, ErrTooLong
+			return parseV1(line[:i+1])
 		}
 	}
+	return Header{}, ErrTooLong
+}
+
+func parseV1(line []byte) (Header, error) {
 	if len(line) < 8 || line[len(line)-2] != '\r' {
 		return Header{}, ErrMalformed
 	}
-	fields := strings.Split(string(line[6:len(line)-2]), " ")
-	h := Header{Version: 1}
-	var v4 bool
-	switch fields[0] {
-	case "UNKNOWN":
-		return h, nil // the spec: whatever follows UNKNOWN on the line is ignored
-	case "TCP4":
-		v4 = true
-	case "TCP6":
-	default:
+	family, fields, _ := bytes.Cut(line[6:len(line)-2], []byte(" "))
+	if string(family) == "UNKNOWN" {
+		return Header{Version: 1}, nil
+	}
+	v4 := string(family) == "TCP4"
+	if !v4 && string(family) != "TCP6" {
 		return Header{}, ErrMalformed
 	}
-	if len(fields) != 5 {
+	src, fields, _ := bytes.Cut(fields, []byte(" "))
+	dst, fields, _ := bytes.Cut(fields, []byte(" "))
+	sport, dport, _ := bytes.Cut(fields, []byte(" "))
+	s, d := textAddr(src, v4), textAddr(dst, v4)
+	sp, ok1 := decimal(sport, 65535)
+	dp, ok2 := decimal(dport, 65535)
+	if !s.IsValid() || !d.IsValid() || !ok1 || !ok2 {
 		return Header{}, ErrMalformed
 	}
-	src, err1 := v1Addr(fields[1], v4)
-	dst, err2 := v1Addr(fields[2], v4)
-	sport, err3 := v1Port(fields[3])
-	dport, err4 := v1Port(fields[4])
-	if err := errors.Join(err1, err2, err3, err4); err != nil {
-		return Header{}, ErrMalformed
-	}
-	h.Source, h.Destination = netip.AddrPortFrom(src, sport), netip.AddrPortFrom(dst, dport)
-	return h, nil
+	return Header{Version: 1, Source: netip.AddrPortFrom(s, sp), Destination: netip.AddrPortFrom(d, dp)}, nil
 }
 
-func v1Addr(s string, v4 bool) (netip.Addr, error) {
-	a, err := netip.ParseAddr(s)
-	if err != nil || a.Zone() != "" || a.Is4() != v4 {
-		return netip.Addr{}, ErrMalformed
+func decimal(p []byte, maxValue int) (uint16, bool) {
+	if len(p) == 0 || len(p) > 5 {
+		return 0, false
 	}
-	return a, nil
+	n := 0
+	for _, b := range p {
+		d := b - '0'
+		if d > 9 {
+			return 0, false
+		}
+		n = n*10 + int(d)
+	}
+	return uint16(n), n <= maxValue
 }
 
-func v1Port(s string) (uint16, error) {
-	if s == "" || len(s) > 5 || strings.Trim(s, "0123456789") != "" {
+func textIPv4(p []byte) (a [4]byte, ok bool) {
+	for i := range a {
+		part, rest, dot := bytes.Cut(p, []byte("."))
+		n, valid := decimal(part, 255)
+		if !valid || len(part) > 1 && part[0] == '0' || dot != (i < 3) {
+			return a, false
+		}
+		a[i], p = byte(n), rest
+	}
+	return a, true
+}
+
+func textAddr(p []byte, v4 bool) netip.Addr {
+	if v4 {
+		if a, ok := textIPv4(p); ok {
+			return netip.AddrFrom4(a)
+		}
+		return netip.Addr{}
+	}
+	var a [16]byte
+	used, gap := 0, -1
+	if bytes.HasPrefix(p, []byte("::")) {
+		gap, p = 0, p[2:]
+	}
+	for len(p) != 0 {
+		word, rest, colon := bytes.Cut(p, []byte(":"))
+		if len(word) > 4 { // An IPv4 tail occupies the last two words.
+			v, ok := textIPv4(word)
+			if !ok || colon || used > 12 {
+				return netip.Addr{}
+			}
+			copy(a[used:], v[:])
+			used += 4
+		} else {
+			n, err := strconv.ParseUint(string(word), 16, 16)
+			if err != nil || used > 14 {
+				return netip.Addr{}
+			}
+			binary.BigEndian.PutUint16(a[used:], uint16(n))
+			used += 2
+		}
+		if colon && len(rest) == 0 {
+			return netip.Addr{}
+		}
+		if len(rest) > 0 && rest[0] == ':' {
+			if gap >= 0 {
+				return netip.Addr{}
+			}
+			gap, rest = used, rest[1:]
+		}
+		p = rest
+	}
+	if gap >= 0 && used < len(a) {
+		end := gap + len(a) - used
+		copy(a[end:], a[gap:used])
+		clear(a[gap:end])
+	} else if gap >= 0 || used != len(a) {
+		return netip.Addr{}
+	}
+	return netip.AddrFrom16(a)
+}
+
+// v2TupleSize validates the command and family independently of trailing TLVs.
+func v2TupleSize(cmd, fam byte) (int, error) {
+	switch {
+	case cmd == 0x20:
+		return 0, nil
+	case cmd != 0x21:
 		return 0, ErrMalformed
+	case fam>>4 == 0:
+		return 0, nil
+	case fam == 0x11:
+		return 12, nil
+	case fam == 0x21:
+		return 36, nil
+	default:
+		return 0, ErrUnsupported
 	}
-	n, err := strconv.ParseUint(s, 10, 16)
-	return uint16(n), err
 }
 
 func readV2(r *bufio.Reader) (Header, error) {
-	var fixed [16]byte
-	if got, err := io.ReadFull(r, fixed[:]); err != nil {
-		if got < len(v2Signature) && !bytes.HasPrefix(v2Signature, fixed[:got]) {
-			return Header{}, ErrNoHeader // a stray CR, not a signature cut short
+	fixed, err := r.Peek(16) // bufio's minimum reader size
+	if err != nil {
+		mismatch := len(fixed) < len(v2Signature) && !bytes.HasPrefix(v2Signature, fixed)
+		_, _ = r.Discard(len(fixed))
+		if mismatch {
+			return Header{}, ErrNoHeader
 		}
 		return Header{}, readErr(err)
 	}
-	if !bytes.Equal(fixed[:12], v2Signature) {
+	signature := bytes.Equal(fixed[:12], v2Signature)
+	cmd, fam, n := fixed[12], fixed[13], int(binary.BigEndian.Uint16(fixed[14:]))
+	_, _ = r.Discard(16)
+	if !signature {
 		return Header{}, ErrNoHeader
 	}
-	verCmd, fam := fixed[12], fixed[13]
-	n := int(binary.BigEndian.Uint16(fixed[14:]))
-	if verCmd>>4 != 2 {
+	if cmd>>4 != 2 {
 		return Header{}, ErrMalformed
 	}
 	if n > V2MaxPayload {
 		return Header{}, ErrTooLong
 	}
-	payload := make([]byte, n)
-	if _, err := io.ReadFull(r, payload); err != nil {
+
+	h := Header{Version: 2, Local: cmd == 0x20}
+	need, verdict := v2TupleSize(cmd, fam)
+	if n < need {
+		need, verdict = 0, ErrMalformed
+	}
+	if need > 0 {
+		var tuple []byte
+		if need > r.Size() {
+			// A tiny reader cannot hold the IPv6 tuple in one Peek.
+			var scratch [36]byte
+			for off := 0; off < need; {
+				part, err := r.Peek(min(r.Size(), need-off))
+				off += copy(scratch[off:], part)
+				_, _ = r.Discard(len(part))
+				if err != nil {
+					return Header{}, readErr(err)
+				}
+			}
+			tuple, n = scratch[:need], n-need
+		} else if tuple, err = r.Peek(need); err != nil {
+			_, _ = r.Discard(len(tuple))
+			return Header{}, readErr(err)
+		}
+		width := (need - 4) / 2
+		s, _ := netip.AddrFromSlice(tuple[:width])
+		d, _ := netip.AddrFromSlice(tuple[width : 2*width])
+		h.Source = netip.AddrPortFrom(s, binary.BigEndian.Uint16(tuple[need-4:]))
+		h.Destination = netip.AddrPortFrom(d, binary.BigEndian.Uint16(tuple[need-2:]))
+	}
+	// Starting Discard on an empty reader can refill before observing a saved error.
+	if n > 0 && r.Buffered() == 0 {
+		if _, err := r.Peek(1); err != nil {
+			return Header{}, readErr(err)
+		}
+	}
+	if _, err := r.Discard(n); err != nil {
 		return Header{}, readErr(err)
 	}
-	h := Header{Version: 2}
-	switch verCmd & 0x0f {
-	case 0x0: // LOCAL: whatever the family, the receiver ignores the addresses
-		h.Local = true
-		return h, nil
-	case 0x1: // PROXY
-	default:
-		return Header{}, ErrMalformed
-	}
-	family, transport := fam>>4, fam&0x0f
-	switch {
-	case family == 0x0: // UNSPEC: the upstream does not know whom it relays
-		return h, nil
-	case transport != 0x1: // not STREAM
-		return Header{}, ErrUnsupported
-	case family == 0x1: // INET
-		if n < 12 {
-			return Header{}, ErrMalformed
-		}
-		h.Source = netip.AddrPortFrom(netip.AddrFrom4([4]byte(payload[0:4])), binary.BigEndian.Uint16(payload[8:10]))
-		h.Destination = netip.AddrPortFrom(netip.AddrFrom4([4]byte(payload[4:8])), binary.BigEndian.Uint16(payload[10:12]))
-	case family == 0x2: // INET6
-		if n < 36 {
-			return Header{}, ErrMalformed
-		}
-		h.Source = netip.AddrPortFrom(netip.AddrFrom16([16]byte(payload[0:16])), binary.BigEndian.Uint16(payload[32:34]))
-		h.Destination = netip.AddrPortFrom(netip.AddrFrom16([16]byte(payload[16:32])), binary.BigEndian.Uint16(payload[34:36]))
-	default: // UNIX, or a family the spec does not define
-		return Header{}, ErrUnsupported
+	if verdict != nil {
+		return Header{}, verdict
 	}
 	return h, nil
 }
 
-// AppendV2 appends a v2 PROXY header for a TCP connection from src to dst: INET when both are IPv4 (or IPv4-mapped),
-// INET6 otherwise. An invalid src or dst writes LOCAL (no addresses). Zones are not carried.
-func AppendV2(b []byte, src, dst netip.AddrPort) []byte {
-	b = append(b, v2Signature...)
+// AppendV1 appends a TCP4 or TCP6 header, or UNKNOWN for an addressless connection.
+func AppendV1(b []byte, src, dst netip.AddrPort) []byte {
 	if !src.IsValid() || !dst.IsValid() {
-		return append(b, 0x20, 0x00, 0, 0) // LOCAL, UNSPEC, no payload
+		return append(b, "PROXY UNKNOWN\r\n"...)
+	}
+	if len(b) == cap(b) {
+		b = slices.Grow(b, V1MaxLen)
 	}
 	s, d := src.Addr().Unmap(), dst.Addr().Unmap()
-	var payload []byte
 	if s.Is4() && d.Is4() {
-		b = append(b, 0x21, 0x11)
-		s4, d4 := s.As4(), d.As4()
-		payload = append(append(payload, s4[:]...), d4[:]...)
+		b = append(b, "PROXY TCP4 "...)
 	} else {
-		b = append(b, 0x21, 0x21)
-		s16, d16 := s.As16(), d.As16()
-		payload = append(append(payload, s16[:]...), d16[:]...)
+		b = append(b, "PROXY TCP6 "...)
+		s, d = netip.AddrFrom16(s.As16()), netip.AddrFrom16(d.As16())
 	}
-	payload = binary.BigEndian.AppendUint16(payload, src.Port())
-	payload = binary.BigEndian.AppendUint16(payload, dst.Port())
-	b = binary.BigEndian.AppendUint16(b, uint16(len(payload)))
-	return append(b, payload...)
+	b = d.AppendTo(append(s.AppendTo(b), ' '))
+	b = strconv.AppendUint(append(b, ' '), uint64(src.Port()), 10)
+	b = strconv.AppendUint(append(b, ' '), uint64(dst.Port()), 10)
+	return append(b, '\r', '\n')
 }
+
+// AppendV2 appends a v2 TCP header, using LOCAL when either address is invalid.
+func AppendV2(b []byte, src, dst netip.AddrPort) []byte {
+	if !src.IsValid() || !dst.IsValid() {
+		b = append(slices.Grow(b, 16), v2Signature...)
+		return append(b, 0x20, 0, 0, 0)
+	}
+	s, d := src.Addr().Unmap(), dst.Addr().Unmap()
+	if s.Is4() && d.Is4() {
+		b = append(slices.Grow(b, 28), v2Signature...)
+		b = append(b, 0x21, 0x11, 0, 12)
+		a, z := s.As4(), d.As4()
+		b = append(append(b, a[:]...), z[:]...)
+	} else {
+		b = append(slices.Grow(b, 52), v2Signature...)
+		b = append(b, 0x21, 0x21, 0, 36)
+		a, z := s.As16(), d.As16()
+		b = append(append(b, a[:]...), z[:]...)
+	}
+	b = binary.BigEndian.AppendUint16(b, src.Port())
+	return binary.BigEndian.AppendUint16(b, dst.Port())
+}
+
+// StripLeading removes one optional PROXY header and distinguishes incomplete prefixes from malformed ones.
+func StripLeading(sent []byte) ([]byte, bool) {
+	if bytes.HasPrefix(sent, []byte("PROXY ")) {
+		n := bytes.IndexByte(sent[:min(len(sent), V1MaxLen)], '\n')
+		if n < 0 {
+			return nil, len(sent) < V1MaxLen
+		}
+		if _, err := parseV1(sent[:n+1]); err != nil {
+			return nil, false
+		}
+		return sent[n+1:], true
+	}
+	// Leading CRLFs alone are also legal ahead of HTTP. Require the NUL.
+	if len(sent) >= 5 && len(sent) < 12 && bytes.HasPrefix(v2Signature, sent) {
+		return nil, true
+	}
+	if !bytes.HasPrefix(sent, v2Signature) {
+		return sent, true
+	}
+	if len(sent) < 16 {
+		return nil, true
+	}
+	need, err := v2TupleSize(sent[12], sent[13])
+	n := int(binary.BigEndian.Uint16(sent[14:16]))
+	if err != nil || n < need || n > V2MaxPayload {
+		return nil, false
+	}
+	if len(sent) < 16+n {
+		return nil, true
+	}
+	return sent[16+n:], true
+}
+
+// ReplayPayload is the original name for StripLeading.
+func ReplayPayload(sent []byte) ([]byte, bool) { return StripLeading(sent) }

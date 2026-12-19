@@ -54,9 +54,9 @@ func icoToPNG(data []byte) ([]byte, error) {
 		}
 	}
 	e := data[6+16*best:]
-	size := int(binary.LittleEndian.Uint32(e[8:12]))
-	off := int(binary.LittleEndian.Uint32(e[12:16]))
-	if size <= 0 || off < 0 || off > len(data) || size > len(data)-off {
+	size := uint64(binary.LittleEndian.Uint32(e[8:12]))
+	off := uint64(binary.LittleEndian.Uint32(e[12:16]))
+	if size == 0 || off > uint64(len(data)) || size > uint64(len(data))-off {
 		return nil, errICO
 	}
 	frame := data[off : off+size]
@@ -137,13 +137,24 @@ func decodeICODIB(dib []byte) (image.Image, error) {
 // decodePalettedDIB lends a paletted frame a BMP file header (with the height halved, so the mask is left out) and
 // lets the bmp package read it; such old icons are opaque.
 func decodePalettedDIB(dib []byte, hdr, h int) (image.Image, error) {
+	bpp := int(binary.LittleEndian.Uint16(dib[14:16]))
+	if bpp != 1 && bpp != 4 && bpp != 8 {
+		return nil, errICO
+	}
+	maxColors := 1 << bpp
+	rawColors := binary.LittleEndian.Uint32(dib[32:36])
+	if rawColors > uint32(maxColors) {
+		return nil, errICO
+	}
+	colors := int(rawColors)
+	if colors == 0 {
+		colors = maxColors
+	}
+	if colors*4 > len(dib)-hdr {
+		return nil, errICO
+	}
 	frame := append([]byte(nil), dib...)
 	binary.LittleEndian.PutUint32(frame[8:12], uint32(h))
-	bpp := int(binary.LittleEndian.Uint16(frame[14:16]))
-	colors := int(binary.LittleEndian.Uint32(frame[32:36]))
-	if colors == 0 && bpp <= 8 {
-		colors = 1 << bpp
-	}
 	file := make([]byte, 14, 14+len(frame))
 	file[0], file[1] = 'B', 'M'
 	binary.LittleEndian.PutUint32(file[2:6], uint32(14+len(frame)))

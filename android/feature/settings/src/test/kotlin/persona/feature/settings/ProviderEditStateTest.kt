@@ -21,6 +21,11 @@ import persona.core.contracts.api.*
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35])
 class ProviderEditStateTest {
+    @Test fun modelWindowUsesSharedTokenFormat() {
+        assertEquals("12.3K", tokensText(12_345))
+        assertEquals("1M", tokensText(999_500))
+    }
+
     private val res: Resources get() = ApplicationProvider.getApplicationContext<Context>().resources
 
     private class Hub(private val scoped: Boolean = true) : ProviderSetup {
@@ -284,5 +289,76 @@ class ProviderEditStateTest {
         assertFalse(s.saved)
         assertTrue(s.dirty)
         assertTrue(s.error?.resolve(res).orEmpty().contains("Base URL 无效"))
+    }
+
+    @Test fun catalogModelsRenderFullUniverseWithSelectionFromModelsOnly() {
+        val catalog = listOf(
+            PresetModel("gw-pro", "GW Pro", contextWindow = 200000),
+            PresetModel("gw-mini", "GW Mini", contextWindow = 128000),
+            PresetModel("gw-max", "GW Max", contextWindow = 1000000, efforts = listOf("high", "max")),
+        )
+        val unlisted = PresetModel("custom-unlisted", "Custom Unlisted")
+        val withCatalog = stored.copy(
+            model = "gw-pro",
+            models = listOf(PresetModel("gw-mini", "GW Mini", contextWindow = 128000), unlisted),
+            catalogModels = catalog,
+        )
+        val model = editing(withCatalog)
+        val d = model.state.value.draft
+        // Checked set comes only from models (+ default enriched from catalog), never from catalog-only entries.
+        assertEquals(listOf("gw-pro", "gw-mini", "custom-unlisted"), d.models.map { it.id })
+        assertEquals(200000, d.models.first().contextWindow)
+        // Full row universe renders the entire catalog plus selected unlisted/hand-entered models.
+        val rows = providerModelRows(d, withCatalog.catalogModels)
+        assertEquals(listOf("gw-pro", "gw-mini", "gw-max", "custom-unlisted"), rows.map { it.id })
+        assertNull("untouched catalog provider sends no models diff", providerUpdate(d, withCatalog).models)
+
+        // Checking a catalog-only model saves only the checked subset back to models.
+        val added = d.toggleModel(catalog.last())
+        assertEquals(listOf("gw-pro", "gw-mini", "custom-unlisted", "gw-max"), providerUpdate(added, withCatalog).models?.map { it.id })
+    }
+
+    @Test fun uncheckingACatalogModelKeepsItInFullListToReCheck() {
+        val catalog = listOf(
+            PresetModel("gw-pro", "GW Pro", contextWindow = 200000),
+            PresetModel("gw-mini", "GW Mini", contextWindow = 128000),
+            PresetModel("gw-max", "GW Max", contextWindow = 1000000),
+        )
+        val withCatalog = stored.copy(
+            model = "gw-pro",
+            models = listOf(PresetModel("gw-pro", "GW Pro", contextWindow = 200000), PresetModel("gw-mini", "GW Mini", contextWindow = 128000)),
+            catalogModels = catalog,
+        )
+        val opened = providerDraftOf(withCatalog)
+        val unchecked = opened.toggleModel(catalog[1])
+        assertEquals(listOf("gw-pro"), unchecked.models.map { it.id })
+        // Unchecked model remains visible in the full catalog list and can be re-checked.
+        val rowsAfterUncheck = providerModelRows(unchecked, withCatalog.catalogModels)
+        assertEquals(listOf("gw-pro", "gw-mini", "gw-max"), rowsAfterUncheck.map { it.id })
+        val reChecked = unchecked.toggleModel(rowsAfterUncheck.first { it.id == "gw-mini" })
+        assertEquals(listOf("gw-pro", "gw-mini"), reChecked.models.map { it.id })
+        assertEquals(128000, reChecked.models.last().contextWindow)
+    }
+
+    @Test fun olderServerWithoutCatalogModelsFallsBackToModelsAndDiscovered() {
+        assertTrue(stored.catalogModels.isEmpty())
+        val d = providerDraftOf(stored)
+        val found = listOf(PresetModel("gw-mini"), PresetModel("gw-extra", "GW Extra"))
+        assertEquals(listOf("gw-pro", "gw-mini", "gw-max"), providerModelRows(d, stored.catalogModels).map { it.id })
+        assertEquals(listOf("gw-pro", "gw-mini", "gw-max", "gw-extra"), providerModelRows(d, stored.catalogModels, found).map { it.id })
+    }
+
+    @Test fun modelSearchFiltersByIdAndDisplayNameCaseInsensitively() {
+        val rows = listOf(
+            PresetModel("claude-sonnet-4", "Claude Sonnet 4"),
+            PresetModel("gpt-5-mini", "Fast Mini"),
+            PresetModel("custom-unlisted"),
+        )
+        assertEquals(rows, filterProviderModels(rows, ""))
+        assertEquals(rows, filterProviderModels(rows, "   "))
+        assertEquals(listOf("claude-sonnet-4"), filterProviderModels(rows, "SONNET").map { it.id })
+        assertEquals(listOf("gpt-5-mini"), filterProviderModels(rows, "  fast mini ").map { it.id })
+        assertEquals(listOf("custom-unlisted"), filterProviderModels(rows, "unlisted").map { it.id })
+        assertTrue(filterProviderModels(rows, "does-not-exist").isEmpty())
     }
 }

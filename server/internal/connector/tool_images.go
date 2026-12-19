@@ -9,19 +9,24 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"image"
-	_ "image/jpeg" // the decoders ToolResult checks pictures with
-	_ "image/png"
+	"image/color"
+	"image/jpeg"
+	"image/png"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"unicode"
 
-	_ "golang.org/x/image/webp"
+	"golang.org/x/image/draw"
+	"golang.org/x/image/webp"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/imageorient"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -52,16 +57,29 @@ type ImageTools interface {
 // transcript keeps for the apps (transcript maxImageLen); 2000 pixels a side is the most Claude takes in a request
 // with more than 20 pictures, which a conversation soon is; 4 MiB in all fits a source runtime's 8 MiB message with
 // base64's third on top; 8 million pixels (about 11,000 tokens) keeps an answer well inside Claude Code's MCP output
-// limit.
+// limit. Larger inputs up to ToolImageRawBytesMost are automatically downscaled and compressed to fit.
 const (
 	ToolImagesMost       = 16
 	ToolImageBytesMost   = 1 << 20
 	ToolImageSideMost    = 2000
 	ToolImagesBytesMost  = 4 << 20
 	ToolImagesPixelsMost = 8_000_000
+	// ToolImageRawBytesMost is the raw encoded size cap accepted before refusing to decode and downscale.
+	ToolImageRawBytesMost = 10 << 20
 	// ToolImageCaptionMost is how much of a caption's first line is kept (runes).
 	ToolImageCaptionMost = 200
 )
+
+// Decompression-bomb and per-call resize work guards applied before full pixel decoding.
+const (
+	toolImageRawSideMost      = 16384
+	toolImageRawPixelsMost    = int64(64_000_000)
+	toolImageFitMost          = ToolImagesMost             // cap decode+resize operations per ToolResult
+	toolImageFitRawPixelsMost = 2 * toolImageRawPixelsMost // cap raw pixels decoded for resizing per ToolResult
+	toolImageFitRejectedMost  = 3                          // stop resizing once 3 resized images exceed remaining byte budget
+)
+
+var toolImageJPEGQualities = []int{85, 75, 60, 45}
 
 // Why a picture was left out, in the order the note says them.
 const (
@@ -96,20 +114,74 @@ func ToolResult(a ToolAnswer) proto.ToolResult {
 	var keep []kept
 	left := map[string]int{}
 	bytesSoFar, pixelsSoFar := 0, 0
+	fitAttempts, fitBytesRejected := 0, 0
+	var fitRawPixels int64
 	for _, img := range a.Images {
 		if len(keep) >= ToolImagesMost {
 			left[leftTooMany]++
 			continue
 		}
-		data, mime, w, h, why := checkToolImage(img)
+		data, mime, cfg, why := checkToolImageHeader(img)
+		if why != "" {
+			left[why]++
+			continue
+		}
+		w, h := cfg.Width, cfg.Height
+		needsFit := len(data) > ToolImageBytesMost || w > ToolImageSideMost || h > ToolImageSideMost
+		if !needsFit {
+			switch {
+			case bytesSoFar+len(data) > ToolImagesBytesMost:
+				why = leftAllBytes
+			case pixelsSoFar+w*h > ToolImagesPixelsMost:
+				why = leftAllPixels
+			case !decodes(data):
+				why = leftNotImage
+			}
+			if why != "" {
+				left[why]++
+				continue
+			}
+			bytesSoFar, pixelsSoFar = bytesSoFar+len(data), pixelsSoFar+w*h
+			keep = append(keep, kept{data: data, mime: mime, caption: captionLine(img.Caption)})
+			continue
+		}
+
+		// Check combined pixel, byte, and per-call resize work budgets before full decoding.
+		// fitToolImageSize(w, h) has the same pixel area under EXIF 90/270-degree swaps.
+		outW, outH := fitToolImageSize(w, h, ToolImageSideMost)
+		rawPixels := int64(w) * int64(h)
 		switch {
-		case why != "":
+		case bytesSoFar >= ToolImagesBytesMost:
+			why = leftAllBytes
+		case pixelsSoFar+outW*outH > ToolImagesPixelsMost:
+			why = leftAllPixels
+		case fitBytesRejected >= toolImageFitRejectedMost:
+			why = leftAllBytes
+		case fitAttempts >= toolImageFitMost || fitRawPixels+rawPixels > toolImageFitRawPixelsMost:
+			if w > ToolImageSideMost || h > ToolImageSideMost {
+				why = leftTooWide
+			} else {
+				why = leftTooBig
+			}
+		}
+		if why != "" {
+			left[why]++
+			continue
+		}
+
+		fitAttempts++
+		fitRawPixels += rawPixels
+		data, mime, w, h, why = fitToolImage(data, mime)
+		if why != "" {
+			left[why]++
+			continue
+		}
+		switch {
 		case bytesSoFar+len(data) > ToolImagesBytesMost:
+			fitBytesRejected++
 			why = leftAllBytes
 		case pixelsSoFar+w*h > ToolImagesPixelsMost:
 			why = leftAllPixels
-		case !decodes(data):
-			why = leftNotImage
 		}
 		if why != "" {
 			left[why]++
@@ -138,31 +210,199 @@ func ToolResult(a ToolAnswer) proto.ToolResult {
 	return out
 }
 
-// checkToolImage is img's bytes, type and size, or why it is left out (its own limits; the totals and the full decode
-// are ToolResult's).
-func checkToolImage(img ToolImage) (data []byte, mime string, w, h int, why string) {
-	if base64.StdEncoding.DecodedLen(len(img.Data)) > ToolImageBytesMost+3 {
-		return nil, "", 0, 0, leftTooBig
+// checkToolImageHeader decodes base64 and validates MIME type, header dimensions, and decompression-bomb
+// guards without decoding pixel buffers.
+func checkToolImageHeader(img ToolImage) (data []byte, mime string, cfg image.Config, why string) {
+	if base64.StdEncoding.DecodedLen(len(img.Data)) > ToolImageRawBytesMost+3 {
+		return nil, "", image.Config{}, leftTooBig
 	}
 	data, err := base64.StdEncoding.DecodeString(img.Data)
 	if err != nil || len(data) == 0 {
-		return nil, "", 0, 0, leftNotImage
+		return nil, "", image.Config{}, leftNotImage
 	}
-	if len(data) > ToolImageBytesMost {
-		return nil, "", 0, 0, leftTooBig
+	if len(data) > ToolImageRawBytesMost {
+		return nil, "", image.Config{}, leftTooBig
 	}
 	mime = http.DetectContentType(data)
 	if !slices.Contains(toolImageTypes, mime) {
+		return nil, "", image.Config{}, leftNotImage
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || format != strings.TrimPrefix(mime, "image/") {
+		return nil, "", image.Config{}, leftNotImage
+	}
+	if cfg.Width > toolImageRawSideMost || cfg.Height > toolImageRawSideMost ||
+		int64(cfg.Width)*int64(cfg.Height) > toolImageRawPixelsMost {
+		return nil, "", image.Config{}, leftTooWide
+	}
+	if mime == "image/webp" {
+		if why := checkWebPBitstream(data, cfg.Width, cfg.Height); why != "" {
+			return nil, "", image.Config{}, why
+		}
+	}
+	return data, mime, cfg, ""
+}
+
+// checkWebPBitstream enforces RFC 9649 leading WebP chunks ("VP8 ", "VP8L", or "VP8X") and, for
+// extended (VP8X) WebP, verifies that the embedded VP8/VP8L frame header agrees with the VP8X canvas
+// and stays within the decompression-bomb bounds before full decoding.
+func checkWebPBitstream(data []byte, cfgW, cfgH int) string {
+	if len(data) < 16 {
+		return leftNotImage
+	}
+	switch string(data[12:16]) {
+	case "VP8 ", "VP8L":
+		return ""
+	case "VP8X":
+	default:
+		return leftNotImage
+	}
+	riffSize := uint64(binary.LittleEndian.Uint32(data[4:8]))
+	if riffSize < 4 {
+		return leftNotImage
+	}
+	limit := len(data)
+	if 8+riffSize < uint64(limit) {
+		limit = 8 + int(riffSize)
+	}
+	for pos := 12; pos+8 <= limit; {
+		tag := string(data[pos : pos+4])
+		size := uint64(binary.LittleEndian.Uint32(data[pos+4 : pos+8]))
+		if size > uint64(limit-(pos+8)) {
+			return leftNotImage
+		}
+		end := pos + 8 + int(size)
+		switch tag {
+		case "VP8X":
+			if pos != 12 || size != 10 || data[pos+8]&0x02 != 0 {
+				return leftNotImage
+			}
+		case "VP8 ", "VP8L":
+			chunk := data[pos:end]
+			padded := len(chunk) + (len(chunk) & 1)
+			var hdr [12]byte
+			copy(hdr[0:4], "RIFF")
+			binary.LittleEndian.PutUint32(hdr[4:8], uint32(4+padded))
+			copy(hdr[8:12], "WEBP")
+			var r io.Reader
+			if len(chunk)&1 == 1 {
+				r = io.MultiReader(bytes.NewReader(hdr[:]), bytes.NewReader(chunk), bytes.NewReader([]byte{0}))
+			} else {
+				r = io.MultiReader(bytes.NewReader(hdr[:]), bytes.NewReader(chunk))
+			}
+			bcfg, err := webp.DecodeConfig(r)
+			if err != nil || bcfg.Width <= 0 || bcfg.Height <= 0 {
+				return leftNotImage
+			}
+			if bcfg.Width > toolImageRawSideMost || bcfg.Height > toolImageRawSideMost ||
+				int64(bcfg.Width)*int64(bcfg.Height) > toolImageRawPixelsMost {
+				return leftTooWide
+			}
+			if bcfg.Width != cfgW || bcfg.Height != cfgH {
+				return leftNotImage
+			}
+			return ""
+		}
+		pos = end + int(size&1)
+	}
+	return leftNotImage
+}
+
+// fitToolImage decodes an oversized picture, applies EXIF orientation for JPEG, scales proportionally to
+// at most ToolImageSideMost on each side, and re-encodes to fit within ToolImageBytesMost.
+func fitToolImage(data []byte, mime string) (out []byte, outMime string, w, h int, why string) {
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
 		return nil, "", 0, 0, leftNotImage
 	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+	if mime == "image/jpeg" {
+		if o := imageorient.JPEG(bytes.NewReader(data), int64(len(data))); o >= 2 && o <= 8 {
+			src = imageorient.Image{Image: src, Orientation: o}
+		}
+	}
+	b := src.Bounds()
+	w, h = b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
 		return nil, "", 0, 0, leftNotImage
 	}
-	if cfg.Width > ToolImageSideMost || cfg.Height > ToolImageSideMost {
-		return nil, "", 0, 0, leftTooWide
+	opaque := isOpaqueImage(src)
+	if w > ToolImageSideMost || h > ToolImageSideMost {
+		nw, nh := fitToolImageSize(w, h, ToolImageSideMost)
+		if opaque {
+			dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
+			draw.CatmullRom.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
+			// Pin alpha on scaled opaque images so CatmullRom rounding never turns an opaque PNG into RGBA.
+			for i := 3; i < len(dst.Pix); i += 4 {
+				dst.Pix[i] = 0xff
+			}
+			src = dst
+		} else {
+			dst := image.NewNRGBA(image.Rect(0, 0, nw, nh))
+			draw.CatmullRom.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
+			src = dst
+		}
+		w, h = nw, nh
 	}
-	return data, mime, cfg.Width, cfg.Height, ""
+	if !opaque {
+		for _, level := range []png.CompressionLevel{png.DefaultCompression, png.BestCompression} {
+			if encoded, ok := encodeToolPNG(src, level); ok {
+				return encoded, "image/png", w, h, ""
+			}
+		}
+		// Flatten onto white before JPEG fallback so drop-shadow screenshots do not get black halos.
+		flat := image.NewRGBA(image.Rect(0, 0, w, h))
+		draw.Draw(flat, flat.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
+		draw.Draw(flat, flat.Bounds(), src, src.Bounds().Min, draw.Over)
+		src = flat
+	} else if mime == "image/png" {
+		if encoded, ok := encodeToolPNG(src, png.DefaultCompression); ok {
+			return encoded, "image/png", w, h, ""
+		}
+	}
+	for _, q := range toolImageJPEGQualities {
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, src, &jpeg.Options{Quality: q}); err != nil {
+			return nil, "", 0, 0, leftNotImage
+		}
+		if buf.Len() <= ToolImageBytesMost {
+			return buf.Bytes(), "image/jpeg", w, h, ""
+		}
+	}
+	return nil, "", 0, 0, leftTooBig
+}
+
+func isOpaqueImage(img image.Image) bool {
+	if o, ok := img.(interface{ Opaque() bool }); ok {
+		return o.Opaque()
+	}
+	b := img.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			if _, _, _, a := img.At(x, y).RGBA(); a != 0xffff {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func fitToolImageSize(w, h, limit int) (int, int) {
+	if w <= limit && h <= limit {
+		return w, h
+	}
+	if w >= h {
+		return limit, max(1, int(int64(h)*int64(limit)/int64(w)))
+	}
+	return max(1, int(int64(w)*int64(limit)/int64(h))), limit
+}
+
+func encodeToolPNG(src image.Image, level png.CompressionLevel) ([]byte, bool) {
+	var buf bytes.Buffer
+	enc := png.Encoder{CompressionLevel: level}
+	if err := enc.Encode(&buf, src); err != nil || buf.Len() > ToolImageBytesMost {
+		return nil, false
+	}
+	return buf.Bytes(), true
 }
 
 // decodes says whether data decodes whole: a header that reads with a body cut short or broken is refused here, not

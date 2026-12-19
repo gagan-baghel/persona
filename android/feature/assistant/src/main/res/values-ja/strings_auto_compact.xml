@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_auto_compact_title">自動圧縮とアイドル時の解放</string>
+    <string name="assistant_auto_compact_entry_on">アイドル圧縮オン · %1$d分後に解放</string>
+    <string name="assistant_auto_compact_entry_off">アイドル圧縮オフ · %1$d分後に解放</string>
+    <string name="assistant_auto_compact_entry_summary">コンテキスト上限・アイドル圧縮・セッション解放</string>
+    <string name="assistant_auto_compact_main_title">メインチャットの圧縮</string>
+    <string name="assistant_auto_compact_main_window">コンテキスト上限（トークン）</string>
+    <string name="assistant_auto_compact_main_hint">通常より低い上限は、メインチャットと各プロジェクトをまとめるチャットの次回起動時、または次のメッセージから適用されます。Antigravityにも保存時に反映されます。0を入力すると、「モデル」でプロバイダーごとに設定した上限など、チャットの通常の上限に従います。</string>
+    <string name="assistant_auto_compact_idle_title">アイドル中のアシスタントチャットの圧縮</string>
+    <string name="assistant_auto_compact_idle_enabled">アイドル中のアシスタントチャットを要約する</string>
+    <string name="assistant_auto_compact_idle_hint">オンにすると、使っていない会話が設定した時間とトークン数に達した場合、次のバックグラウンドメッセージの前に Persona が古い履歴を要約します。オフの場合はこの手順を省きます。メモリ解放前に要約する場合はあります。</string>
+    <string name="assistant_auto_compact_agy_title">Antigravityのアイドル時の圧縮</string>
+    <string name="assistant_auto_compact_agy_enabled">アイドル中のAntigravityチャットを要約する</string>
+    <string name="assistant_auto_compact_agy_hint">オンにすると、Persona はここで設定した時間とトークン数で、使っていない Antigravity のタスク会話を要約します。Antigravity のアシスタント会話では、アシスタント用の値が使われ、両方のスイッチが必要です。オフの場合は、使っていない Antigravity の会話を要約しません。保存するとオンラインのコンピューターにすぐ反映されます。</string>
+    <string name="assistant_auto_compact_idle_minutes">待ち時間（分）</string>
+    <string name="assistant_auto_compact_context_tokens">圧縮するトークン数</string>
+    <string name="assistant_auto_compact_release_title">アイドル時のセッション解放</string>
+    <string name="assistant_auto_compact_release_minutes">解放までの時間（分）</string>
+    <string name="assistant_auto_compact_release_hint">メイン会話をこの時間だけ使わなかった場合、Persona がメモリを解放します。履歴は引き続き確認できます。自動要約がオフでも、解放前に保存済みのトークン数に達した会話は要約されることがあります。新しい時間はメイン会話の次のメッセージから適用されます。</string>
+    <string name="assistant_auto_compact_range_main">0、または%1$s〜%2$sトークン</string>
+    <string name="assistant_auto_compact_range_minutes">%1$s〜%2$s分</string>
+    <string name="assistant_auto_compact_range_tokens">%1$s〜%2$sトークン</string>
+    <string name="assistant_auto_compact_number_invalid">範囲内の整数を入力してください。%1$s</string>
+    <string name="assistant_auto_compact_legacy">この Persona サーバーでは一部の設定を変更できません。変更するには Persona サーバーを更新してください。</string>
+    <string name="assistant_auto_compact_save">圧縮と解放の設定を保存</string>
+    <string name="assistant_auto_compact_saving">保存中…</string>
+    <string name="assistant_auto_compact_saved">保存済み</string>
+    <string name="assistant_auto_compact_save_error">設定を保存できませんでした。%1$s</string>
+    <string name="assistant_auto_compact_unconfirmed">Persona サーバーですべての変更を確認できませんでした。</string>
+    <string name="assistant_auto_compact_wrong_assistant">Persona サーバーで選択したアシスタントを確認できませんでした。</string>
+</resources>

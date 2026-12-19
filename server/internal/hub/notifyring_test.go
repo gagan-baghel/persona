@@ -17,6 +17,7 @@ import (
 func ringHub(t *testing.T) *Hub {
 	t.Helper()
 	h := &Hub{clients: map[*client]struct{}{}, push: newPusher(t.TempDir(), nil, t.Logf)}
+	disablePushGradingForTest(t, h.push)
 	if err := h.push.setPrefs("phone", NotifyPrefs{Input: true, Done: DoneAlways}); err != nil {
 		t.Fatal(err)
 	}

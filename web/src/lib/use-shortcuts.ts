@@ -7,21 +7,24 @@ import { AGENT_GROUPINGS, type AgentGrouping } from "./agent-groups";
 import { adjacentTab, machineAt, panelToggle, terminalChat, type PaneRef } from "./shortcut-nav";
 import { closeHelp, toggleHelp } from "./shortcut-help";
 import { focusInColumn, toggleMaximized, toggleSidebarColumn } from "./layout";
+import { workspaceLab } from "./labs";
 import { closePalette, getPalette, togglePalette, type PaletteMode } from "./palette";
 import { closePanel, getPanel, openPanel, type Panel } from "./panel";
 import { splitSubagentLink } from "./subagent-link";
 import { inWorkView, navigate, withWorkView, type Route } from "./router";
 import { canShowTerminal, readView, rememberView, resolveView } from "./session-view";
-import { cycleGrouping, groupingLabel, setAllFolded, stepSidebarRow } from "./sidebar-api";
+import { cycleGrouping, groupingLabel, locateInSidebar, setAllFolded, stepSidebarRow, type SidebarLocateTarget } from "./sidebar-api";
 import { focusWaitingCard } from "./card-keys";
 import { COMPOSER_INPUT } from "./dock-focus";
 import { dispatchKey, registerShortcut } from "./shortcuts";
+import { HOME_FEATURE } from "./shell-entry";
 import { getSession, getState } from "./store";
 
 export interface ShortcutContext {
   route: Route;
   /** The conversation on the page. */
   pane?: PaneRef;
+  locateTarget?: SidebarLocateTarget | null;
   workPaneAvailable?: (pane: PaneRef) => boolean;
   /** A phone-width screen: the sidebar is a drawer, there is no column to hide. */
   narrow: boolean;
@@ -68,13 +71,28 @@ const enabledInput = (el: HTMLElement) => !el.matches(":disabled,[aria-disabled=
 
 /** ⌘I: the conversation's input box, else the terminal that is showing. */
 function focusInput(route: Route): boolean {
-  const chat = ["session", "tab", "persona", "persona-new", "agents"].includes(route.name);
+  const chat = ["session", "tab", "persona", "persona-new", "agents", "split"].includes(route.name);
   let box: HTMLElement | undefined;
   if (chat) {
-    const composers = [...document.querySelectorAll<HTMLElement>(`main ${COMPOSER_INPUT}`)];
+    const scopeRoot: ParentNode =
+      route.name === "split"
+        ? document.querySelector('[data-split-pane][data-focused="true"]') ??
+          document.querySelector("[data-split-pane]") ??
+          document.querySelector("main") ??
+          document
+        : document.querySelector("main") ?? document;
+    const composers = [...scopeRoot.querySelectorAll<HTMLElement>(COMPOSER_INPUT)];
     box = composers.length
       ? composers.find(enabledInput)
-      : [...document.querySelectorAll<HTMLTextAreaElement>("main textarea:not(.xterm-helper-textarea)")].find(enabledInput);
+      : [...scopeRoot.querySelectorAll<HTMLTextAreaElement>("textarea:not(.xterm-helper-textarea)")].find(enabledInput);
+    if (!box && scopeRoot.querySelector("[data-composer-collapsed-bar]")) {
+      window.dispatchEvent(
+        new CustomEvent("persona:expand-composer", {
+          detail: { targetContainer: scopeRoot instanceof Element ? scopeRoot : null },
+        }),
+      );
+      return true;
+    }
   }
   const el = box ?? [...document.querySelectorAll<HTMLTextAreaElement>(".xterm-helper-textarea")].find((t) => visible(t.closest(".xterm") ?? t));
   if (!el) return false;
@@ -97,6 +115,13 @@ export function useShortcuts(ctx: ShortcutContext) {
       registerShortcut("persona", () => {
         navigate({ name: "persona" });
         // a route change closes the drawer (App.tsx); already on Persona it would stay open over it
+        if (at.current.narrow) at.current.closeDrawer?.();
+      }),
+      // the Terminal page (/shell), where the hub opens My terminals; else the key is left to the page. On the page
+      // already it takes the place of the shell on screen (which the page puts back), so Back does not repeat it.
+      registerShortcut("open-terminal", () => {
+        if (!getState().features.includes(HOME_FEATURE)) return false;
+        navigate({ name: "shell" }, at.current.route.name === "shell");
         if (at.current.narrow) at.current.closeDrawer?.();
       }),
       registerShortcut("machine", ({ digit }) => {
@@ -123,7 +148,8 @@ export function useShortcuts(ctx: ShortcutContext) {
       registerShortcut("right-panel", () => {
         const current = getPanel();
         const pane = at.current.pane;
-        const to = panelToggle(current, lastPanel, pane, pane ? getSession(pane.mid, pane.sid)?.cwd : undefined);
+        const session = pane ? getSession(pane.mid, pane.sid) : undefined;
+        const to = panelToggle(current, lastPanel, pane, session?.cwd, Boolean(session && !session.assistant) && workspaceLab());
         if (!to) return false;
         if ("close" in to) {
           lastPanel = current;
@@ -135,6 +161,11 @@ export function useShortcuts(ctx: ShortcutContext) {
       registerShortcut("focus-card", () => focusWaitingCard()),
       registerShortcut("prev-tab", () => step(-1)),
       registerShortcut("next-tab", () => step(1)),
+      registerShortcut("locate-in-sidebar", () => {
+        const target = at.current.locateTarget;
+        if (!target) return false;
+        locateInSidebar(target);
+      }),
       registerShortcut("sidebar-grouping", () => {
         const st = getState();
         const offered: AgentGrouping[] = [

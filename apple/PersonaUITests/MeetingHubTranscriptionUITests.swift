@@ -184,7 +184,7 @@ final class MeetingHubTranscriptionUITests: XCTestCase {
         app.launchArguments = ["-pairURL", pair(hub), "-tab", "settings", "-openMeetingSettings", "YES"]
         app.launchPinned()
         // An inline picker's option is found by its words (an identifier on its text isn't exposed).
-        let onHub = app.buttons.matching(NSPredicate(format: "label == %@", "在 hub 上")).firstMatch
+        let onHub = app.buttons.matching(NSPredicate(format: "label == %@", "在 Persona 服务器上")).firstMatch
         if !onHub.waitForExistence(timeout: 20) { reveal(onHub, in: app) }
         XCTAssertTrue(onHub.waitForExistence(timeout: 5), "no Transcription section: \(app.debugDescription)")
         try shot(app, "settings")
@@ -236,7 +236,7 @@ final class MeetingHubTranscriptionUITests: XCTestCase {
         XCTAssertTrue(hubLine.waitForExistence(timeout: 60),
                       "the hub's lines never showed: \(String(describing: try? transcription(hub, live)))\n\(app.debugDescription)")
         let subtitle = element(app, "meeting-page-subtitle")
-        XCTAssertTrue(waitFor(5) { subtitle.label.contains("在 hub 上转写") }, "hub mode not said: \(subtitle.label)")
+        XCTAssertTrue(waitFor(5) { subtitle.label.contains("在 Persona 服务器上转写") }, "hub mode not said: \(subtitle.label)")
         XCTAssertFalse(element(app, "meeting-transcription-fallback").exists, "a fallback notice while the hub is up")
         sleep(2)
         try shot(app, "page-hub")
@@ -266,7 +266,7 @@ final class MeetingHubTranscriptionUITests: XCTestCase {
         open.tap()
         let facts = element(app, "recording-transcription")
         XCTAssertTrue(facts.waitForExistence(timeout: 30), "the recording's page doesn't say how it was transcribed:\n\(app.debugDescription)")
-        XCTAssertTrue(waitFor(30) { facts.label.contains("在 hub 上转写") && ["正在完成", "定稿", "没能转写"].contains { facts.label.contains($0) } },
+        XCTAssertTrue(waitFor(30) { facts.label.contains("在 Persona 服务器上转写") && ["正在完成", "定稿", "没能转写"].contains { facts.label.contains($0) } },
                       "the recording's page doesn't say the hub's state: \(facts.label); the hub: \(String(describing: try? transcription(hub, live)))")
         sleep(1)
         try shot(app, "detail")

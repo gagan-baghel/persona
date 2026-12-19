@@ -174,6 +174,9 @@ func (c *conversation) closeReply(cut bool) {
 		return
 	}
 	c.replyOpen = false
+	if !cut {
+		c.noteReadbackReplyEndLocked(time.Now())
+	}
 	if c.version >= 2 && !c.dictation {
 		c.sendApp(map[string]any{"type": "reply", "state": replyEnd})
 	}
@@ -185,9 +188,36 @@ func (c *conversation) finishReplyAudio(cut bool) {
 	if c.tts != nil {
 		source = "tts audio"
 	}
+	if c.av != nil && c.av.relaying {
+		source, c.av.relaying = "avatar audio", false
+	}
 	line := c.replyAudio.logLineFor(source, c.voice, cut)
 	c.replyAudio = replyAudio{}
 	if line != "" {
 		c.logf("%s", line)
 	}
+}
+
+// speakOut counts n bytes of the model's speech (PCM16 at c.outRate, or what a relayed Opus packet of the avatar's plays
+// as) going to the app at now (mu held): the reply's audio for the log, the model acting (it answers what it owed), when
+// the app plays it to (the insertion gate's playEnd, the echo tail), and the user's open line closing. Every source of
+// the model's speech counts here, as it is sent to the app: the upstream's audio, the TTS bridge's, and the avatar's
+// (avatar_stage.go). starts: with TTS, this piece starts the speech again for the barge-in rule's settle window
+// (ttsRunAt, gate.go "Barging in"). PCM goes faster than real time, so the app starting again is it having had nothing
+// left to play (callers pass !now.Before(c.pace.playEnd)); the avatar's audio comes at real time, so only a reply's
+// first relayed packet starts it.
+func (c *conversation) speakOut(now time.Time, n int, starts bool) {
+	c.speakOutFor(now, n, starts, false)
+}
+
+func (c *conversation) speakOutFor(now time.Time, n int, starts, holding bool) {
+	c.replyAudio.add(now, n, c.outRate)
+	c.logMeetingLatencyLocked(now, holding)
+	c.modelActed(now) // before its caption of the user's line closes, if that is still open: this answers it
+	if c.tts != nil && starts {
+		c.ttsRunAt = now // the app had nothing of it left to play: it starts again, and so does its echo (cutIn)
+	}
+	c.pace.played(now, n, c.outRate)
+	c.listenSpokeLocked(now) // the reply has begun: a listener's motion from now on is late (avatar_listen.go)
+	c.closeUser()
 }

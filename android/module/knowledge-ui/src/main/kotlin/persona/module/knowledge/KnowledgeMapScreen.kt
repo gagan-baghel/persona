@@ -96,6 +96,9 @@ internal fun KnowledgeMapScreen(model: KnowledgeMapViewModel, navigator: Navigat
             }
             else -> {
                 item("stats", contentType = "stats") { MapStats(side, root) }
+                if (side == MapSide.Topics) {
+                    item("export", contentType = "export") { TopicTreeExportActions(root) }
+                }
                 itemsIndexed(rows, key = { index, _ -> keys[index] }, contentType = { _, _ -> "row" }) { _, row ->
                     val node = row.node
                     OutlineRowView(row, node.id in open, onToggle = { toggle(node.id) }) {

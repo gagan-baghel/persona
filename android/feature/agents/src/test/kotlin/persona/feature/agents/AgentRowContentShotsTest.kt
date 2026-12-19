@@ -35,6 +35,9 @@ import persona.core.domain.sort.AgentGrouping
 import persona.core.navigation.AppTab
 import persona.core.navigation.Navigator
 import java.io.File
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
 
 /**
  * The Agents list's rows (#4338 A9) on two computers, in By Repository and By Status: on Glass iOS's Avatar row, the
@@ -48,6 +51,7 @@ import java.io.File
 class AgentRowContentShotsTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
+    private val clock = Clock.fixed(Instant.parse("2026-01-01T00:08:00Z"), ZoneOffset.UTC)
     private val sessions = listOf(
         """"machine_id":"mac","session_id":"waiting","title":"Start later","state":"idle","status":"idle","agent":"codex",
            "awaiting_first_message":true,"cwd":"/code/app","pane_id":"waiting-pane","space_name":"app","slot_name":"codex"""",
@@ -91,7 +95,8 @@ class AgentRowContentShotsTest {
         assertTrue(working.toString(), "To-do: Ship 1.2" in working)
         assertTrue(working.toString(), "Sonnet 4.5" in working)
         assertTrue(working.toString(), "app › login · MacBook" in working)
-        assertTrue(working.toString(), "Terminal" in working)
+        assertTrue(working.toString(), "In a tab" in working)
+        assertTrue(working.toString(), "8 min ago" in working)
         assertTrue("Notifications muted" in said("Side experiment"))
         // Elsewhere the word leads line 2 and is read with it; a row under its space's card names the tab alone.
         rule.runOnIdle { model.grouping(AgentGrouping.Repo) }
@@ -132,7 +137,7 @@ class AgentRowContentShotsTest {
         rule.setContent {
             PersonaTheme(darkTheme = dark, reduceMotion = true, style = style) {
                 CompositionLocalProvider(LocalHomeChrome provides HomeChrome(emptyList(), "Agents", onSelect = {}, leading = {})) {
-                    AgentsScreen(model, Nowhere, AgentsMetadata())
+                    AgentsScreen(model, Nowhere, AgentsMetadata(), clock = clock)
                 }
             }
         }

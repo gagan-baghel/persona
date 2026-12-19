@@ -2,7 +2,7 @@
   "read_files_other": "读取 {count} 个文件",
   "searches_other": "搜索 {count} 次",
   "listings_other": "列出目录 {count} 次",
-  "working": "正在工作…",
+  "working": "进行中",
   "worked_for": "已工作 {duration}",
   "work": "工作过程",
   "dur_seconds": "{s} 秒",
@@ -13,10 +13,5 @@
   "actions_read": "读取 {count} 个文件",
   "actions_edit": "编辑 {count} 个文件",
   "actions_run": "运行 {count} 条命令",
-  "actions_search": "搜索 {count} 次",
-  "live_run": "正在运行 {target}",
-  "live_edit": "正在编辑 {target}",
-  "live_read": "正在读取 {target}",
-  "live_search": "正在搜索 {target}",
-  "live_agent": "正在协调 {target}"
+  "actions_search": "搜索 {count} 次"
 }

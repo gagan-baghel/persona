@@ -27,7 +27,8 @@ final class TaskDockTests: XCTestCase {
         let board = app.buttons["action-tray.board"]
         XCTAssertTrue(board.exists, "no 全部 in the tray")
         sleep(2) // the conversation above settles
-        XCTAssertLessThan(board.frame.maxY, tasks.element(boundBy: 0).frame.minY, "全部 is not above the tasks")
+        // The header's 44 pt targets end where the first row starts (no padding between them since #24828): touching is above.
+        XCTAssertLessThanOrEqual(board.frame.maxY, tasks.element(boundBy: 0).frame.minY + 0.5, "全部 is not above the tasks")
         XCTAssertLessThan(tasks.element(boundBy: 0).frame.maxY, progress.frame.minY, "the tray is not above the bar")
 
         // Scroll the tasks: they move, All does not.

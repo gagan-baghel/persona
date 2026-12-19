@@ -1,3 +1,4 @@
+import PersonaModuleAPI
 import PhotosUI
 import SwiftUI
 
@@ -39,7 +40,9 @@ struct FilesPane: View {
     }
     /// The item to mark after opening a folder (a found file, Show in Files Page, a link's real location).
     @State private var highlight: String?
-    @AppStorage("files.showHidden") private var showHidden = false
+    @AppStorage("files.showHidden") private var storedShowHidden = false
+    private var layout: SecondaryLayout<FileBrowserPlacement> { SecondaryLayout(model.link(group)) }
+    private var showHidden: Bool { layout.choice(.hiddenFiles) != .hidden && storedShowHidden }
     @State private var transfers: FolderTransfers
     @State private var pickingFiles = false
     @State private var pickingPhotos = false
@@ -351,25 +354,16 @@ struct FilesPane: View {
                     .accessibilityIdentifier("files.select.done")
                 } else {
                     if writable {
-                        // ＋ (#5828): new folder and text file, then the uploads
-                        Menu {
-                            Section {
-                                if hubHas("file_mkdir") {
-                                    Button { startNew(.folder) } label: { Label("New Folder", systemImage: Theme.Icon.newFolder) }
-                                }
-                                if hubHas("file_write") {
-                                    Button { startNew(.text) } label: { Label("New Text File", systemImage: Theme.Icon.newFile) }
-                                }
-                            }
-                            Section {
-                                Button { pickingPhotos = true } label: { Label("Upload from Photos", systemImage: Theme.Icon.photos) }
-                                Button { pickingFiles = true } label: { Label("Upload from Files", systemImage: Theme.Icon.upload) }
-                            }
-                        } label: { tool(Theme.Icon.add) }
-                        .themedButton()
-                        .clipShape(.circle)
-                        .accessibilityLabel("New or Upload")
-                        .accessibilityIdentifier("files.upload")
+                        createFileActions
+                    }
+                    if layout.choice(.copyPath) == .pinned {
+                        Button { copy(shown) } label: { tool(Theme.Icon.copy) }
+                            .themedButton().clipShape(.circle).accessibilityLabel("Copy Path")
+                    }
+                    if layout.choice(.hiddenFiles) == .pinned {
+                        Button { storedShowHidden.toggle() } label: { tool(Theme.Icon.view) }
+                            .themedButton().clipShape(.circle).accessibilityLabel("Show Hidden Files")
+                            .accessibilityAddTraits(showHidden ? .isSelected : [])
                     }
                     if canEdit, listing?.entries.isEmpty == false {
                         Button {
@@ -387,6 +381,47 @@ struct FilesPane: View {
         }
         .padding(.horizontal, Theme.Space.l)
         .padding(.vertical, Theme.Space.sm)
+    }
+
+    @ViewBuilder private var createFileActions: some View {
+        let canMakeFolder = hubHas("file_mkdir")
+        let canMakeText = hubHas("file_write")
+        let folderInMenu = canMakeFolder && layout.choice(.newFolder) == nil
+        let textInMenu = canMakeText && layout.choice(.newText) == nil
+        if canMakeFolder, layout.choice(.newFolder) == .pinned {
+            Button { startNew(.folder) } label: { tool(Theme.Icon.newFolder) }
+                .themedButton().clipShape(.circle).accessibilityLabel("New Folder")
+        }
+        if canMakeText, layout.choice(.newText) == .pinned {
+            Button { startNew(.text) } label: { tool(Theme.Icon.newFile) }
+                .themedButton().clipShape(.circle).accessibilityLabel("New Text File")
+        }
+        if layout.choice(.upload) == .pinned {
+            Menu { uploads } label: { tool(Theme.Icon.upload) }
+                .themedButton().clipShape(.circle).accessibilityLabel("Upload")
+        }
+        if folderInMenu || textInMenu || layout.choice(.upload) == nil {
+            Menu {
+                Section {
+                    if folderInMenu {
+                        Button { startNew(.folder) } label: { Label("New Folder", systemImage: Theme.Icon.newFolder) }
+                    }
+                    if textInMenu {
+                        Button { startNew(.text) } label: { Label("New Text File", systemImage: Theme.Icon.newFile) }
+                    }
+                }
+                if layout.choice(.upload) == nil { Section { uploads } }
+            } label: { tool(Theme.Icon.add) }
+            .themedButton()
+            .clipShape(.circle)
+            .accessibilityLabel("New or Upload")
+            .accessibilityIdentifier("files.upload")
+        }
+    }
+
+    @ViewBuilder private var uploads: some View {
+        Button { pickingPhotos = true } label: { Label("Upload from Photos", systemImage: Theme.Icon.photos) }
+        Button { pickingFiles = true } label: { Label("Upload from Files", systemImage: Theme.Icon.upload) }
     }
 
     private func tool(_ symbol: String) -> some View {
@@ -426,7 +461,9 @@ struct FilesPane: View {
             .onChange(of: shown) { proxy.scrollTo(segments.count - 1, anchor: .trailing) }
         }
         .contextMenu {
-            Button { copy(shown) } label: { Label("Copy Path", systemImage: Theme.Icon.copy) }
+            if layout.choice(.copyPath) != .hidden {
+                Button { copy(shown) } label: { Label("Copy Path", systemImage: Theme.Icon.copy) }
+            }
         }
     }
 
@@ -491,10 +528,21 @@ struct FilesPane: View {
                         .accessibilityIdentifier("files.terminal")
                 }
                 Button { info = InfoTarget(path: shown, entry: nil) } label: { Label("Info [File Info]", systemImage: Theme.Icon.info) }
-                Button { copy(shown) } label: { Label("Copy Path", systemImage: Theme.Icon.copy) }
+                if layout.shows(.copyPath, at: .more, native: .more) {
+                    Button { copy(shown) } label: { Label("Copy Path", systemImage: Theme.Icon.copy) }
+                }
             }
             Section {
-                Toggle(isOn: $showHidden) { Label("Show Hidden Files", systemImage: Theme.Icon.view) }
+                if layout.shows(.hiddenFiles, at: .more, native: .more) {
+                    Toggle(isOn: $storedShowHidden) { Label("Show Hidden Files", systemImage: Theme.Icon.view) }
+                }
+                if writable, hubHas("file_mkdir"), layout.choice(.newFolder) == .more {
+                    Button { startNew(.folder) } label: { Label("New Folder", systemImage: Theme.Icon.newFolder) }
+                }
+                if writable, hubHas("file_write"), layout.choice(.newText) == .more {
+                    Button { startNew(.text) } label: { Label("New Text File", systemImage: Theme.Icon.newFile) }
+                }
+                if writable, layout.choice(.upload) == .more { Menu("Upload") { uploads } }
                 if let sessionFolder, shown != sessionFolder {
                     Button { go(sessionFolder) } label: { Label("Back to Session Folder", systemImage: Theme.Icon.folder) }
                 }
@@ -514,31 +562,70 @@ struct FilesPane: View {
     private var selectionBar: some View {
         let none = selection.isEmpty || edits.busy
         return HStack(spacing: Theme.Space.xs) {
-            barButton(Theme.Icon.save, String(localized: "Download"), id: "files.select.download", disabled: selection.isEmpty || !canDownloadSelection) {
-                downloadSelection()
-            }
-            if hubHas("file_copy") {
-                barButton(Theme.Icon.copy, String(localized: "Copy To [Files]"), id: "files.select.copy", disabled: none) {
-                    copyingPick = true
-                    moving = Array(selection).sorted()
+            if layout.shows(.download) {
+                barButton(Theme.Icon.save, String(localized: "Download"), id: "files.select.download", disabled: selection.isEmpty || !canDownloadSelection) {
+                    downloadSelection()
                 }
             }
-            barButton(Theme.Icon.folder, String(localized: "Move To [Files]"), id: "files.select.move", disabled: none || !writable) {
-                copyingPick = false
-                moving = Array(selection).sorted()
+            if hubHas("file_copy"), layout.shows(.copyTo) {
+                barButton(Theme.Icon.copy, String(localized: "Copy To [Files]"), id: "files.select.copy", disabled: none) {
+                    moveSelection(copy: true)
+                }
+            }
+            if layout.shows(.move) {
+                barButton(Theme.Icon.folder, String(localized: "Move To [Files]"), id: "files.select.move", disabled: none || !writable) {
+                    moveSelection(copy: false)
+                }
             }
             if hubHas("file_zip") {
                 barButton(Theme.Icon.fileArchive, String(localized: "Compress"), id: "files.select.compress", disabled: none || !writable) {
                     compress(Array(selection).sorted())
                 }
             }
-            barButton(Theme.Icon.delete, String(localized: "Trash [Files]"), id: "files.select.trash", disabled: none || !writable, role: .destructive) {
-                trashing = Array(selection).sorted()
+            if layout.shows(.delete) {
+                barButton(Theme.Icon.delete, String(localized: "Trash [Files]"), id: "files.select.trash", disabled: none || !writable, role: .destructive) {
+                    trashing = Array(selection).sorted()
+                }
             }
+            selectionMore(disabled: none)
         }
         .padding(.horizontal, Theme.Space.s)
         .padding(.vertical, Theme.Space.s)
         .surface(in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+    }
+
+    private func moveSelection(copy: Bool) {
+        copyingPick = copy
+        moving = Array(selection).sorted()
+    }
+
+    @ViewBuilder private func selectionMore(disabled: Bool) -> some View {
+        let download = layout.choice(.download) == .more
+        let copy = hubHas("file_copy") && layout.choice(.copyTo) == .more
+        let move = layout.choice(.move) == .more
+        let delete = layout.choice(.delete) == .more
+        if download || copy || move || delete {
+            LayoutMore {
+                if download {
+                    Button(action: downloadSelection) { Label("Download", systemImage: Theme.Icon.save) }
+                        .disabled(selection.isEmpty || !canDownloadSelection)
+                }
+                if copy {
+                    Button { moveSelection(copy: true) } label: { Label("Copy To…", systemImage: Theme.Icon.copy) }
+                        .disabled(disabled)
+                }
+                if move {
+                    Button { moveSelection(copy: false) } label: { Label("Move", systemImage: Theme.Icon.folder) }
+                        .disabled(disabled || !writable)
+                }
+                if delete {
+                    Button(role: .destructive) { trashing = Array(selection).sorted() } label: {
+                        Label("Move to Trash", systemImage: Theme.Icon.delete)
+                    }
+                    .disabled(disabled || !writable)
+                }
+            }
+        }
     }
 
     /// One action of the selection bar: its mark over its word, the whole cell a target.
@@ -578,7 +665,8 @@ struct FilesPane: View {
         let full = full(e.name)
         let mark = gitMark(full, dir: e.dir)
         let marked = highlight == e.name
-        return Button {
+        let pinned = layout.hasPinned && !selecting ? pinnedEntryActions(e) : []
+        let content = Button {
             if selecting {
                 Haptics.tap()
                 if selection.contains(e.name) { selection.remove(e.name) } else { selection.insert(e.name) }
@@ -614,7 +702,7 @@ struct FilesPane: View {
                             Text("Link → \(target)")
                         } else {
                             if !e.dir { Text(e.size.storageText) }
-                            if let m = e.mtime { Text(Fmt.relative(m)) }
+                            if let m = e.mtime { Text(WhenText.text(of: m)) }
                         }
                     }
                     .font(Theme.Font.label)
@@ -635,33 +723,44 @@ struct FilesPane: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        return Group {
+            if pinned.isEmpty {
+                content
+            } else {
+                HStack(spacing: Theme.Space.xs) {
+                    content
+                    ForEach(pinned.prefix(2), id: \.self) { action in
+                        entryAction(action, e, full: full).labelStyle(.iconOnly).buttonStyle(.borderless)
+                    }
+                    if pinned.count > 2 {
+                        LayoutMore { ForEach(pinned.dropFirst(2), id: \.self) { entryAction($0, e, full: full) } }
+                    }
+                }
+            }
+        }
         .listRowBackground(marked ? Theme.accent.opacity(0.14) : nil)
         .accessibilityAddTraits(selecting && selection.contains(e.name) ? .isSelected : [])
         .accessibilityIdentifier("files.row." + e.name)
         .contextMenu {
-            if !e.dir && e.linkBroken != true {
-                Button { save(e, full) } label: { Label("Save to Files", systemImage: Theme.Icon.save) }
-            } else if e.dir, hubHas("file_zip") {
-                Button { transfers.downloadZip([full], name: e.name + ".zip", cwd: cwd, machine: machine, model: model) } label: {
-                    Label("Download as Zip", systemImage: Theme.Icon.save)
-                }
+            if offersDownload(e), layout.shows(.download, at: .more, native: .more) {
+                entryAction(.download, e, full: full)
             }
             if e.dir, e.linkBroken != true, hubHas("pane_cwd") {
                 Button { openTerminal(in: full) } label: { Label("Open Terminal Here", systemImage: Theme.Icon.terminal) }
             }
-            Button { copy(full) } label: { Label("Copy Path", systemImage: Theme.Icon.copy) }
+            if layout.shows(.copyPath, at: .more, native: .more) { entryAction(.copyPath, e, full: full) }
             Button { info = InfoTarget(path: full, entry: e) } label: { Label("Info [File Info]", systemImage: Theme.Icon.info) }
             if canChangeMode, e.symlink != true {
                 Button { permissions = InfoTarget(path: full, entry: e) } label: { Label("Permissions…", systemImage: Theme.Icon.permissions) }
             }
             if writable || hubHas("file_copy") {
                 Divider()
-                if writable { Button { startRename(e) } label: { Label("Rename [Chats View 0d0cba]", systemImage: Theme.Icon.edit) } }
-                if hubHas("file_copy") {
-                    Button { copyingPick = true; moving = [e.name] } label: { Label("Copy To…", systemImage: Theme.Icon.copy) }
+                if writable, layout.shows(.rename, at: .more, native: .more) { entryAction(.rename, e, full: full) }
+                if hubHas("file_copy"), layout.shows(.copyTo, at: .more, native: .more) {
+                    entryAction(.copyTo, e, full: full)
                 }
                 if writable {
-                    Button { copyingPick = false; moving = [e.name] } label: { Label("Move", systemImage: Theme.Icon.folder) }
+                    if layout.shows(.move, at: .more, native: .more) { entryAction(.move, e, full: full) }
                     if hubHas("file_copy") {
                         Button { duplicate([e.name]) } label: { Label("Duplicate", systemImage: Theme.Icon.duplicate) }
                     }
@@ -670,21 +769,58 @@ struct FilesPane: View {
                     }
                 }
             }
-            if writable {
+            if writable, layout.shows(.delete, at: .more, native: .more) {
                 Divider()
-                Button(role: .destructive) { trashing = [e.name] } label: { Label("Move to Trash", systemImage: Theme.Icon.delete) }
+                entryAction(.delete, e, full: full)
             }
         }
         .accessibilityActions {
-            if !e.dir { Button("Save to Files") { save(e, full) } }
+            if !e.dir, layout.choice(.download) != .hidden { Button("Save to Files") { save(e, full) } }
             Button("Info [File Info]") { info = InfoTarget(path: full, entry: e) }
             if writable {
-                Button("Rename [Chats View 0d0cba]") { startRename(e) }
-                Button("Move") { copyingPick = false; moving = [e.name] }
+                if layout.choice(.rename) != .hidden { Button("Rename [Chats View 0d0cba]") { startRename(e) } }
+                if layout.choice(.move) != .hidden { Button("Move") { copyingPick = false; moving = [e.name] } }
                 if hubHas("file_copy") { Button("Duplicate") { duplicate([e.name]) } }
                 if hubHas("file_zip") { Button("Compress") { compress([e.name]) } }
-                Button("Move to Trash") { trashing = [e.name] }
+                if layout.choice(.delete) != .hidden { Button("Move to Trash") { trashing = [e.name] } }
             }
+        }
+    }
+
+    private func offersDownload(_ entry: FileEntry) -> Bool {
+        entry.dir ? hubHas("file_zip") : entry.linkBroken != true
+    }
+
+    private func pinnedEntryActions(_ entry: FileEntry) -> [FileBrowserPlacement] {
+        var actions: [FileBrowserPlacement] = [.copyPath]
+        if offersDownload(entry) { actions.append(.download) }
+        if writable { actions += [.rename, .move, .delete] }
+        if hubHas("file_copy") { actions.append(.copyTo) }
+        return actions.filter { layout.choice($0) == .pinned }
+    }
+
+    @ViewBuilder private func entryAction(_ action: FileBrowserPlacement, _ entry: FileEntry, full: String) -> some View {
+        switch action {
+        case .download:
+            if entry.dir {
+                Button { transfers.downloadZip([full], name: entry.name + ".zip", cwd: cwd, machine: machine, model: model) } label: {
+                    Label("Download as Zip", systemImage: Theme.Icon.save)
+                }
+            } else {
+                Button { save(entry, full) } label: { Label("Save to Files", systemImage: Theme.Icon.save) }
+            }
+        case .copyPath:
+            Button { copy(full) } label: { Label("Copy Path", systemImage: Theme.Icon.copy) }
+        case .rename:
+            Button { startRename(entry) } label: { Label("Rename [Chats View 0d0cba]", systemImage: Theme.Icon.edit) }
+        case .copyTo:
+            Button { copyingPick = true; moving = [entry.name] } label: { Label("Copy To…", systemImage: Theme.Icon.copy) }
+        case .move:
+            Button { copyingPick = false; moving = [entry.name] } label: { Label("Move", systemImage: Theme.Icon.folder) }
+        case .delete:
+            Button(role: .destructive) { trashing = [entry.name] } label: { Label("Move to Trash", systemImage: Theme.Icon.delete) }
+        case .hiddenFiles, .newFolder, .newText, .upload:
+            EmptyView()
         }
     }
 

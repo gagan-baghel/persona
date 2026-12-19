@@ -178,13 +178,13 @@ func TestPruneSelectedByRule(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()
 	at := now.AddDate(0, 0, -60).Truncate(time.Hour)
-	img := func(id string) SourceMessage {
-		return SourceMessage{ID: id, Type: "IMAGE", Media: []string{"x.png"}, At: at, SenderName: "S"}
+	img := func(id, media string) SourceMessage {
+		return SourceMessage{ID: id, Type: "IMAGE", Media: []string{media}, At: at, SenderName: "S"}
 	}
 	e.AttachmentDays = 100
-	dl := func(_ context.Context, _, dst string) error { return writeFile(dst, []byte("img")) }
+	dl := func(_ context.Context, media, dst string) error { return writeFile(dst, []byte("img:"+media)) }
 	src := selSource{name: "chat", dl: dl}
-	plainImg, mentionImg := img("p"), img("q")
+	plainImg, mentionImg := img("p", "plain.png"), img("q", "mention.png")
 	plainImg.At, mentionImg.At = at.Add(time.Minute), at.Add(2*time.Minute)
 	mentionImg.Mentioned = true
 	msgs := []SourceMessage{
@@ -200,9 +200,17 @@ func TestPruneSelectedByRule(t *testing.T) {
 	}
 	day := at.In(st.Zone()).Format("2006-01-02")
 	before, _ := os.ReadFile(st.path(KindChat, "chat-g", "messages", day+".md"))
-	attDir := st.path(KindChat, "chat-g", "attachments", day, "messages")
-	files, _ := os.ReadDir(attDir)
-	if len(files) != 2 {
+	poolBlobs := func() []string {
+		var out []string
+		_ = filepath.WalkDir(filepath.Join(st.Dir, attachmentPoolDir, attachmentByHashDir), func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				out = append(out, p)
+			}
+			return nil
+		})
+		return out
+	}
+	if files := poolBlobs(); len(files) != 2 {
 		t.Fatalf("attachments %v", files)
 	}
 	// Nothing past its days yet.
@@ -224,8 +232,7 @@ func TestPruneSelectedByRule(t *testing.T) {
 	if got := rowsOf(string(after)); !slices.Equal(got, wantRows) {
 		t.Fatalf("rewritten\n%q\nwant\n%q", got, wantRows)
 	}
-	files, _ = os.ReadDir(attDir)
-	if len(files) != 1 || !strings.Contains(string(after), files[0].Name()) {
+	if files := poolBlobs(); len(files) != 1 || !strings.Contains(string(after), filepath.Base(files[0])) {
 		t.Fatalf("attachments left %v\n%s", files, after)
 	}
 	// Turning the mentions rule off keeps its lines text_days (365), not shorter: the 60-day-old mention stays.

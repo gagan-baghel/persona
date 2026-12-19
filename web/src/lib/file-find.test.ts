@@ -95,6 +95,28 @@ describe("matching", () => {
     expect(paths(createFileSearch(["a"]).search("a"))).toEqual(["a"]);
     expect(createFileSearch(["a"]).search("ab")).toEqual([]);
   });
+  it("matches paths with length-changing Unicode case folding without crashing or shifting highlights", () => {
+    const list = ["İstanbul/app.ts", "İstanbul/AppView.ts"];
+    const appHits = createFileSearch(list).search("app.ts");
+    expect(paths(appHits)).toEqual(["İstanbul/app.ts", "İstanbul/AppView.ts"]);
+    expect(marked(appHits[0])).toBe("app.ts");
+    expect(marked(appHits[1])).toBe("App.ts");
+    const dir = appHits[0].path.slice(0, appHits[0].path.lastIndexOf("/") + 1);
+    expect(highlightRuns(appHits[0].path.slice(dir.length), dir.length, appHits[0].matched)).toEqual([{ text: "app.ts", hit: true }]);
+
+    const cityHits = createFileSearch(list).search("İstanbul");
+    expect(cityHits).toHaveLength(2);
+    expect(marked(cityHits[0])).toBe("İstanbul");
+
+    const camelHits = createFileSearch(list).search("av");
+    expect(paths(camelHits)).toEqual(["İstanbul/AppView.ts"]);
+    expect(marked(camelHits[0])).toBe("AV");
+  });
+  it("returns no hits for non-positive or NaN limits", () => {
+    expect(createFileSearch(files).search("app", -1)).toEqual([]);
+    expect(createFileSearch(files).search("app", 0)).toEqual([]);
+    expect(createFileSearch(files).search("app", Number.NaN)).toEqual([]);
+  });
 });
 
 describe("drawing a hit", () => {
@@ -206,6 +228,22 @@ describe("walking a node that cannot list in one go", () => {
   it("skips a folder that cannot be read", async () => {
     const got = await walkTree(async (dir) => (dir === "/r/src" ? Promise.reject(new Error("denied")) : list(dir)), "/r");
     expect(got.files).toEqual(["z.txt"]);
+  });
+  it("uses the full folder budget on a partial parallel batch before truncating", async () => {
+    const wide: Record<string, { name: string; dir: boolean }[]> = {
+      "/w": [{ name: "root.txt", dir: false }, { name: "a", dir: true }, { name: "b", dir: true }, { name: "c", dir: true }],
+      "/w/a": [{ name: "a.ts", dir: false }],
+      "/w/b": [{ name: "b.ts", dir: false }],
+      "/w/c": [{ name: "c.ts", dir: false }],
+    };
+    const wideList = vi.fn(async (dir: string): Promise<FsListing> => ({
+      path: dir,
+      entries: (wide[dir] ?? []).map((e) => ({ ...e, size: 0 })),
+      truncated: false,
+    }));
+    const got = await walkTree(wideList, "/w", { folders: 3, files: 100, parallel: 4 });
+    expect(got).toEqual({ files: ["root.txt", "a/a.ts", "b/b.ts"], truncated: true });
+    expect(wideList).toHaveBeenCalledTimes(3);
   });
 });
 

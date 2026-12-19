@@ -38,12 +38,63 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
         case explainFirst = "explain_first"
     }
 
+    /// Sanitized client-ready visual acceptance evidence attached to an ask (`ask.visual_evidence`).
+    nonisolated struct VisualEvidence: Codable, Hashable, Sendable {
+        nonisolated struct Screenshot: Codable, Hashable, Sendable {
+            var label: String?
+            var caption: String?
+            var imgKey: String?
+            var previewURL: String?
+
+            enum CodingKeys: String, CodingKey {
+                case label, caption
+                case imgKey = "img_key", previewURL = "preview_url"
+            }
+
+            init(label: String? = nil, caption: String? = nil, imgKey: String? = nil, previewURL: String? = nil) {
+                self.label = label
+                self.caption = caption
+                self.imgKey = imgKey
+                self.previewURL = previewURL
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                label = try? c.decodeIfPresent(String.self, forKey: .label)
+                caption = try? c.decodeIfPresent(String.self, forKey: .caption)
+                imgKey = try? c.decodeIfPresent(String.self, forKey: .imgKey)
+                previewURL = try? c.decodeIfPresent(String.self, forKey: .previewURL)
+            }
+        }
+
+        var screenshots: [Screenshot]
+        var links: [TodoCardLink]
+
+        init(screenshots: [Screenshot] = [], links: [TodoCardLink] = []) {
+            self.screenshots = screenshots
+            self.links = links
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            screenshots = (try? c.decodeIfPresent([Screenshot].self, forKey: .screenshots)) ?? []
+            links = (try? c.decodeIfPresent([TodoCardLink].self, forKey: .links)) ?? []
+        }
+    }
+
+    var link: String?
+    var links: [TodoCardLink]?
+    var visualEvidence: VisualEvidence?
+
     var outcome: String?
     var verdict: String?
     var recommend: String?
     var askedAt: String
     /// What is to be decided, in one sentence.
     var question: String?
+    /// Short headline and body detail carried by structured decision asks (included in Second Opinion content_hash).
+    var headline: String?
+    var detail: String?
     /// Why only the owner can decide: irreversible, visible_to_others, priority, acceptance or only_owner_knows.
     var whyOwner: String?
     /// 2 to 4, the recommended one first.
@@ -65,22 +116,54 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
     /// A standing rule the hub suggests on this decision (#4929, #5802): the owner gave this go-ahead for this
     /// directory three times. A hub from before sends none.
     var suggestion: TodoDecisionRuleSuggestion?
+    /// The card's class and its secondary actions as the hub declares them (#24198, `CardActions`); absent from a hub
+    /// before it, and from one in a shape this build cannot read.
+    var card: PendingCard?
+    /// `blocked` (#25490): the round's answer is recorded, but the Agent's computer refused it before anything was typed.
+    /// The round waits until it is answered again with `chosen`, the recorded answer, which is all it takes (#25534).
+    var delivery: String?
+    var chosen: String?
+    /// The Agent's session whose terminal holds this round (a dialog there), when the hub knows it.
+    var resumeTerminal: Terminal?
+
+    nonisolated struct Terminal: Codable, Hashable, Sendable {
+        var machineID: String
+        var sessionID: String
+        enum CodingKeys: String, CodingKey { case machineID = "machine_id", sessionID = "session_id" }
+    }
 
     enum CodingKeys: String, CodingKey {
-        case outcome, verdict, recommend, question, options, background, deadline, responses, response, suggestion
+        case outcome, verdict, recommend, question, headline, detail, options, background, deadline, responses, response, suggestion, link, links, card
+        case delivery, chosen
         case askedAt = "asked_at", whyOwner = "why_owner", costOfWaiting = "cost_of_waiting", defaultAction = "default"
-        case forBriefing = "for_briefing"
+        case forBriefing = "for_briefing", visualEvidence = "visual_evidence", resumeTerminal = "resume_terminal"
+    }
+
+    /// The recorded answer of a blocked round (`delivery`), which is all it takes again; nil for any other ask.
+    var keptAnswer: String? {
+        guard delivery == "blocked", let chosen = chosen?.trimmingCharacters(in: .whitespacesAndNewlines), !chosen.isEmpty else { return nil }
+        return chosen
     }
 
     init(outcome: String? = nil, verdict: String? = nil, recommend: String? = nil, askedAt: String,
          question: String? = nil, whyOwner: String? = nil, options: [Option]? = nil, costOfWaiting: String? = nil,
          background: String? = nil, deadline: String? = nil, defaultAction: String? = nil, responses: [String]? = nil,
-         response: String? = nil, forBriefing: Bool? = nil, suggestion: TodoDecisionRuleSuggestion? = nil) {
+         response: String? = nil, forBriefing: Bool? = nil, suggestion: TodoDecisionRuleSuggestion? = nil,
+         link: String? = nil, links: [TodoCardLink]? = nil, card: PendingCard? = nil, headline: String? = nil, detail: String? = nil,
+         visualEvidence: VisualEvidence? = nil, delivery: String? = nil, chosen: String? = nil, resumeTerminal: Terminal? = nil) {
+        self.delivery = delivery
+        self.chosen = chosen
+        self.resumeTerminal = resumeTerminal
+        self.link = link
+        self.links = links
+        self.visualEvidence = visualEvidence
         self.outcome = outcome
         self.verdict = verdict
         self.recommend = recommend
         self.askedAt = askedAt
         self.question = question
+        self.headline = headline
+        self.detail = detail
         self.whyOwner = whyOwner
         self.options = options
         self.costOfWaiting = costOfWaiting
@@ -91,16 +174,22 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
         self.response = response
         self.forBriefing = forBriefing
         self.suggestion = suggestion
+        self.card = card
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        link = try? c.decodeIfPresent(String.self, forKey: .link)
+        links = try? c.decodeIfPresent([TodoCardLink].self, forKey: .links)
+        visualEvidence = (try? c.decodeIfPresent(VisualEvidence.self, forKey: .visualEvidence)) ?? nil
         // As before #3804: an ask without its round, or with one of these in another shape, is no ask.
         outcome = try c.decodeIfPresent(String.self, forKey: .outcome)
         verdict = try c.decodeIfPresent(String.self, forKey: .verdict)
         recommend = try c.decodeIfPresent(String.self, forKey: .recommend)
         askedAt = try c.decode(String.self, forKey: .askedAt)
         question = try? c.decodeIfPresent(String.self, forKey: .question)
+        headline = try? c.decodeIfPresent(String.self, forKey: .headline)
+        detail = try? c.decodeIfPresent(String.self, forKey: .detail)
         whyOwner = try? c.decodeIfPresent(String.self, forKey: .whyOwner)
         options = try? c.decodeIfPresent([Option].self, forKey: .options)
         costOfWaiting = try? c.decodeIfPresent(String.self, forKey: .costOfWaiting)
@@ -111,16 +200,36 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
         response = try? c.decodeIfPresent(String.self, forKey: .response)
         forBriefing = (try? c.decodeIfPresent(Bool.self, forKey: .forBriefing)) ?? nil
         suggestion = (try? c.decodeIfPresent(TodoDecisionRuleSuggestion.self, forKey: .suggestion)) ?? nil
+        card = (try? c.decodeIfPresent(PendingCard.self, forKey: .card)) ?? nil
+        delivery = (try? c.decodeIfPresent(String.self, forKey: .delivery)) ?? nil
+        chosen = (try? c.decodeIfPresent(String.self, forKey: .chosen)) ?? nil
+        resumeTerminal = (try? c.decodeIfPresent(Terminal.self, forKey: .resumeTerminal)) ?? nil
     }
 
     /// Held for the next briefing and not pushed.
     var isForBriefing: Bool { forBriefing == true }
 
+    /// Canonical decision input matching Go `secondopinionadapt.DecisionContentHash`.
+    func secondOpinionHashInput(todoID: String, title: String) -> SecondOpinionHash.DecisionInput {
+        SecondOpinionHash.DecisionInput(
+            todoID: todoID,
+            askedAt: askedAt,
+            title: title,
+            question: question,
+            headline: headline,
+            detail: detail,
+            recommend: recommend,
+            whyOwner: whyOwner,
+            costOfWaiting: costOfWaiting,
+            options: (options ?? []).map { SecondOpinionHash.DecisionOptionInput(label: $0.label, leadsTo: $0.leadsTo ?? "") }
+        )
+    }
+
     func row(for todo: TodoItem) -> BriefBody.Row {
         let waited = JSON.parseDate(askedAt).map { Int(max(0, Date.now.timeIntervalSince($0))) } ?? 0
         return BriefBody.Row(id: todo.id, title: todo.title, waitedS: waited, askedAt: askedAt,
                              verdict: verdict, outcome: outcome, recommend: recommend,
-                             forBriefing: isForBriefing, suggestion: suggestion)
+                             forBriefing: isForBriefing, suggestion: suggestion, evidenceLink: link, links: links)
     }
 }
 
@@ -178,5 +287,23 @@ nonisolated extension TodoAsk {
         style.calendar = calendar
         let day = date.formatted(style)
         return String(localized: "\(day), \(time)")
+    }
+}
+
+/// Display-ready destinations, validated before SwiftUI arranges the card's rows.
+nonisolated struct TodoCardLinkTarget: Hashable, Sendable {
+    var label: String
+    var url: URL
+
+    /// Structured links replace the old single link; an absent or empty list keeps older hubs working.
+    static func targets(links: [TodoCardLink]?, legacy: String? = nil) -> [Self] {
+        let candidates: [TodoCardLink]
+        if let links, !links.isEmpty { candidates = links }
+        else { candidates = legacy.map { [TodoCardLink(label: "", url: $0)] } ?? [] }
+        return candidates.compactMap { link in
+            guard let raw = Elicitation.urlTarget(link.url), let url = URL(string: raw) else { return nil }
+            let label = link.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            return Self(label: label.isEmpty ? (url.host() ?? raw) : label, url: url)
+        }
     }
 }

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -209,6 +211,61 @@ func TestLatePressOutcomeIsSaidInTheChat(t *testing.T) {
 			t.Fatal("a card answered elsewhere must not wait again")
 		}
 	})
+}
+
+// A press whose answer comes back within cardAnswerWait as not taken, because another surface answered first, closes
+// its card as handled in the callback's own answer, as a late press does (#4123). The press took the card off the
+// chat's records before resolving, so the interaction's ended update finds no card to close and the old buttons would
+// stay live (#12499). A card whose interaction still waits is put back for its own ended update instead.
+func TestFastLostPressClosesTheCard(t *testing.T) {
+	needsLarkLayer(t) // the chat is the lark module's
+	for _, c := range []struct {
+		name  string
+		ended bool // another surface answered the interaction while this press was out
+	}{
+		{"answered elsewhere", true},
+		{"still waiting", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ix := qCard("ix_q", false, "北京", "上海")
+			var ended atomic.Bool
+			s, f, posts, _, rs := textAnswerBot(t, func(json.RawMessage) (any, error) {
+				ended.Store(c.ended)
+				return map[string]any{"ok": false}, nil
+			}, ix)
+			s.setLarkTiming("card_answer_wait", time.Minute) // the answer always comes back within the callback
+			endingQueue(f, ix, &ended, "resolved")
+			seedCard(s, ix)
+			r := s.larkModule().Action(context.Background(), ixPress(ix.ID, "上海"), "oa_1")
+			if r == nil || r.Toast == nil || r.Toast.Content != "已经处理过了" || len(*rs) != 1 {
+				t.Fatalf("toast %+v, resolves %v", r, *rs)
+			}
+			_, waits := chatCard(s, ix.ID)
+			if !c.ended {
+				if r.Card != nil || !waits {
+					t.Fatalf("a card that still waits was not put back: card %+v, waits %v", r.Card, waits)
+				}
+				return
+			}
+			if r.Card == nil {
+				t.Fatal("the pressed card keeps its buttons: the callback answered with a toast only")
+			}
+			closed, _ := json.Marshal(r.Card)
+			if !strings.Contains(string(closed), "已处理") || strings.Contains(string(closed), `"a":"ix"`) {
+				t.Fatalf("the card was not closed as handled: %s", closed)
+			}
+			if waits {
+				t.Fatal("a card answered elsewhere must not wait again")
+			}
+			// The ended update that follows finds nothing left to close: the card is not updated a second time.
+			s.InteractionEnded(context.Background(), InteractionEnded{Interaction: ix, Resolution: &proto.Resolution{Answers: map[string]string{"选哪个？": "北京"}}})
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(*posts) != 0 {
+				t.Fatalf("the closed card was posted or updated again: %v", *posts)
+			}
+		})
+	}
 }
 
 // A press or typed answer on a card the hub no longer has pending says why: it expired, it was withdrawn, or (answered,

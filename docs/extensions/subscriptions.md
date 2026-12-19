@@ -40,7 +40,7 @@ A built-in connector of this kind can also implement `connector.ReadJSON` (found
 | `mail` | `accounts` | `accounts` | the account's id |
 | `mail` | `search` | `messages` | the Message-ID, else `account:mailbox:uid` |
 
-iMessage declares a catalog of its own (`connector.Catalog`, #6317): the three tools above as the derived catalog had them (same names, descriptions and schemas, so existing subscriptions keep theirs), and `inbox_things`, which answers the rows its `Collect` has, computed by the same function (`rows` in `modules/imessage/persona.go`). `inbox_things` is a catalog tool only, not one of the assistant's. `modules/imessage/inbox_things_test.go` compares the rows field by field: `Collect`'s with the tool's, and with what iMessage's default things subscription hands the Inbox once its feed is switched (P5a).
+iMessage declares a catalog of its own (`connector.Catalog`, #6317): the three tools above as the derived catalog had them (same names, descriptions and schemas, so existing subscriptions keep theirs), and `inbox_things`, which answers the rows its `Collect` has, computed by the same function (`rows` in `server/extensions/imessage/persona.go`). `inbox_things` is a catalog tool only, not one of the assistant's. `subscriptions/imessage_inbox_things_test.go` compares the rows field by field: `Collect`'s with the tool's, and with what iMessage's default things subscription hands the Inbox once its feed is switched (P5a).
 
 `mail` `read` stays text: one message has no list to follow. The answers are pinned in each connector's `testdata/readjson`, and `server/internal/subscriptions/builtin_test.go` dry-runs them item by item. A snapshot subscription already made on one of these tools keeps working; its state is now the JSON.
 
@@ -243,6 +243,32 @@ draws the view itself with `context.graph` in these page requests (never handed 
 with a **Source Relationships** row whose press answers `open_url` `persona://sources-graph`: the app pushes the view (a tree per
 extension with filters, a sheet for the picked source). Only these pages may answer it, and a device that may only look may
 press it too, as it changes nothing. The frozen Mac app sends no `context.graph`.
+
+Connector and relationship responses can include `sync_health`. Each record describes one synchronization stage for
+an entire source or one opaque account or binding. It includes the outcome, redacted reason, and latest attempt and
+success times when known. An Inbox enumeration failure has its own record, so a failed inventory cannot be mistaken
+for a successful empty inventory. Inbox triage continues to use its existing backlog state and read-error notices.
+
+Mail stores its observations in Manager Postgres settings under `source_sync_health.v1.mail`. Subscriptions and Lark user
+sync use their own persisted run and binding state. For frequent sources, a blocking failure is sustained after
+three consecutive failures and at least the longer of ten minutes or two poll intervals. A daily source can record
+an outage from its first failed scheduled run. Confirmed credential rejection requires reconnection immediately.
+A complete read clears the active failure and leaves notification cooldown timestamps available for future incidents.
+A disabled feed is excluded from active outages and a failed body read is an informational degradation.
+
+The main Assistant conversation reads active sustained outages on each turn. Daily briefings include outages that have
+lasted an hour and sources that need reconnection. The fixed facts appear beside the brief in the existing chat notice
+format, and the model-failure fallback uses the same section. The copy contains only a localized source category and
+the repair entry in Settings.
+
+An outage can issue one P1 after an hour. An enabled Inbox entry that is blocked can issue one P0 after 24 hours of
+blockage or immediately on confirmed credential rejection. A daily source's outage starts at the first failed scheduled
+read, with a failed early manual read counting from its next slot. The notification policy is independent of the briefing
+schedule. Each effective level has a 12-hour cooldown across incidents. The manager commits each receipt with its outbox
+item and checks the live outage again before handing the push to the hub.
+
+When a mail archive page fails, the archive commits any healthy batches and their safe cursor before returning the
+failure. The unread folder or gap remains eligible on the next scheduled read.
 
 | Page (`state.p`) | What it shows |
 | --- | --- |

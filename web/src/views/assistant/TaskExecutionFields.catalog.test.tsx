@@ -33,21 +33,22 @@ it.each(["computer", "launcher"])("does not expose another %s's catalog during l
   let draft: Task = { ...blankTask(), id: "job", execution_machine_id: "first", launcher: "first" };
   const changed = vi.fn();
   const render = async () => { await act(async () => root.render(<TaskExecutionFields draft={draft} disabled={false} onChange={changed} />)); await flush(); };
-  const picker = () => host.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+  // the model picker, not the options fold's own header
+  const picker = () => [...host.querySelectorAll<HTMLButtonElement>('button[aria-expanded]')].find((b) => !b.matches('[data-task-execution] > button'))!;
   const options = () => [...host.querySelectorAll('[role="option"]')].map((el) => el.textContent);
   const reply = async (index: number, model: string) => { await act(async () => pending[index].resolve(json({ agent: "codex", models: [{ id: model, name: model, efforts: ["high"] }] }))); await flush(); };
   await render();
-  await act(async () => { const details = host.querySelector("details")!; details.open = true; details.dispatchEvent(new Event("toggle")); });
+  await act(async () => { host.querySelector<HTMLButtonElement>("[data-task-execution] > button[aria-expanded]")!.click(); });
   await flush();
   await reply(0, "first-model");
   await act(async () => picker().click());
-  expect(options()).toContain("first-model");
+  expect(options()).toContain("First Model");
 
   draft = kind === "computer" ? { ...draft, execution_machine_id: "second" } : { ...draft, launcher: "second" };
   await render();
   expect(pending).toHaveLength(2);
   expect(picker().closest("fieldset")?.disabled).toBe(true);
-  expect(options()).not.toContain("first-model");
+  expect(options()).not.toContain("First Model");
   draft = { ...draft, launcher: "third" };
   await render();
   expect(pending).toHaveLength(3);
@@ -55,20 +56,21 @@ it.each(["computer", "launcher"])("does not expose another %s's catalog during l
   if (kind === "computer") {
     await reply(1, "stale-model");
     expect(picker().closest("fieldset")?.disabled).toBe(true);
-    expect(options()).not.toContain("stale-model");
+    expect(options()).not.toContain("Stale Model");
   }
   await act(async () => pending[2].resolve(json({ error: "Current catalog unavailable" }, 503)));
   await flush();
   if (kind === "launcher") await reply(1, "stale-model");
   await act(async () => picker().click());
-  expect(options()).not.toContain("first-model");
-  expect(options()).not.toContain("stale-model");
+  expect(options()).not.toContain("First Model");
+  expect(options()).not.toContain("Stale Model");
   expect(host.textContent).toContain("Current catalog unavailable");
   expect(changed).not.toHaveBeenCalled();
   // A failed model read must not disable the saved-launcher inheritance recovery control.
-  const agent = [...host.querySelectorAll("label")].find((el) => el.textContent?.startsWith(t("assistant-taskeditor.execution_agent")))!.querySelector("select")!;
-  expect(agent.disabled).toBe(false);
-  expect(agent.options[0].value).toBe("");
+  // four-dimension picker: the engine × channel chips stay usable and lead with Automatic (inherit)
+  const agent = host.querySelector<HTMLElement>("[data-route-axis-fields]")!;
+  expect(agent.hasAttribute("aria-disabled")).toBe(false);
+  expect(agent.querySelector('[data-panel-axis="runtime"] [data-panel-axis-option]')!.getAttribute("data-panel-axis-option")).toBe("@auto");
 });
 
 it("previews the selected computer's inherited provider and its own model defaults", async () => {
@@ -85,12 +87,12 @@ it("previews the selected computer's inherited provider and its own model defaul
   }));
   await act(async () => root.render(<TaskExecutionFields draft={{ ...blankTask(), execution_machine_id: "second" }} disabled={false} onChange={() => {}} />));
   await flush();
-  const details = host.querySelector("details")!;
-  expect(details.querySelector("summary")!.textContent).toContain("remote-agent · codex");
-  expect(details.querySelector("summary")!.textContent).not.toContain("main-only");
-  await act(async () => { details.open = true; details.dispatchEvent(new Event("toggle")); });
+  const details = host.querySelector<HTMLElement>("[data-task-execution]")!;
+  expect(details.querySelector(":scope > button")!.textContent).toContain("remote-agent · codex");
+  expect(details.querySelector(":scope > button")!.textContent).not.toContain("main-only");
+  await act(async () => { details.querySelector<HTMLButtonElement>(":scope > button")!.click(); });
   await flush();
-  expect(details.querySelector("summary")!.textContent).toContain("remote-agent · codex · remote-default · low");
+  expect(details.querySelector(":scope > button")!.textContent).toContain("remote-agent · codex · remote-default · low");
 });
 
 it("uses a folded saved alias's advertised default effort without changing the choice", async () => {
@@ -105,10 +107,10 @@ it("uses a folded saved alias's advertised default effort without changing the c
   const draft = { ...blankTask(), execution_machine_id: "first", launcher: "second", model: "test-alias" };
   await act(async () => root.render(<TaskExecutionFields draft={draft} disabled={false} onChange={changed} />));
   await flush();
-  const details = host.querySelector("details")!;
-  await act(async () => { details.open = true; details.dispatchEvent(new Event("toggle")); });
+  const details = host.querySelector<HTMLElement>("[data-task-execution]")!;
+  await act(async () => { details.querySelector<HTMLButtonElement>(":scope > button")!.click(); });
   await flush();
-  expect(details.querySelector("summary")!.textContent).toContain("second · codex · test-alias · low");
+  expect(details.querySelector(":scope > button")!.textContent).toContain("second · codex · test-alias · low");
   const effort = [...host.querySelectorAll("label")].find((el) => el.textContent?.startsWith(t("settings-modelconfiguration.effort")))!.querySelector("select")!;
   expect([...effort.options].map((option) => option.value)).toEqual(["", "low"]);
   expect(effort.options[0].textContent).toContain("Low");
@@ -134,15 +136,13 @@ async function editExecution(stored: Partial<Task>, catalog = agyModels) {
   await act(async () => root.render(<Harness />));
   await flush();
   await act(async () => {
-    const details = host.querySelector("details")!;
-    details.open = true;
-    details.dispatchEvent(new Event("toggle"));
+    host.querySelector<HTMLButtonElement>("[data-task-execution] > button[aria-expanded]")!.click();
   });
   await flush();
   return () => taskInputSettings(draft, saved);
 }
 
-const taskPicker = () => host.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+const taskPicker = () => [...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")].find((b) => !b.matches("[data-task-execution] > button"))!;
 const taskEffort = () => [...host.querySelectorAll("select")]
   .find((node) => node.closest("label")?.querySelector("span")?.textContent === t("settings-modelconfiguration.effort"))!;
 async function setEffort(value: string) {

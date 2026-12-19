@@ -119,6 +119,7 @@ private fun CapsuleMarkdown(text: String, modifier: Modifier) {
     val type = PersonaTheme.type
     val body = type.callout.copy(color = palette.ink)
     Markdown(text, modifier = modifier.fillMaxWidth(),
+        flavour = remember { PersonaGfmFlavourDescriptor() },
         colors = markdownColor(text = palette.ink, codeBackground = palette.sunken, inlineCodeBackground = palette.sunken,
             dividerColor = palette.line, tableBackground = palette.surface),
         typography = markdownTypography(h1 = type.headline, h2 = type.headline, h3 = type.bodyStrong, h4 = type.bodyStrong,

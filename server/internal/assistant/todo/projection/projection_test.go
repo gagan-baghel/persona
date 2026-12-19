@@ -105,25 +105,112 @@ func TestClosedParentKeepsItsStepsApart(t *testing.T) {
 	}
 }
 
-// A part of a list reads a failed start as the whole list does once Superseded, worked out over the whole list, is set
-// on it: the related to-do that finished need not be in the part.
+// A part of a list reads a failed start as the whole list does once Superseded (and its covering target), worked out
+// over the whole list, is set on it: the related to-do that covered it need not be in the part.
 func TestSupersededFromTheWholeList(t *testing.T) {
 	failed := Facts{ID: "todo_f", Title: "Book the ferry", CreatedAt: hours(-30), UpdatedAt: hours(-3),
 		DoneAt: at(hours(-3)), StartError: "Desk Mac is offline"}
 	finished := Facts{ID: "todo_d", Title: "book the ferry!", CreatedAt: hours(-30), UpdatedAt: hours(-2),
 		DoneAt: at(hours(-2))}
 	whole := Views([]Facts{failed, finished}, testNow)[0]
-	if whole.Phase != assistantwire.TodoPhaseDone || whole.Line == nil || whole.Line.Key != "superseded" {
-		t.Fatalf("the whole list: %+v", whole)
+	if whole.Phase != assistantwire.TodoPhaseDone || whole.Line == nil || whole.Line.Key != "superseded" ||
+		whole.Line.Args["todo_id"] != "todo_d" || whole.Line.Args["todo_title"] != "book the ferry!" {
+		t.Fatalf("the whole list: %+v (line %+v)", whole, whole.Line)
 	}
 	if v := Views([]Facts{failed}, testNow)[0]; v.Reason != assistantwire.TodoReasonFailedStart {
 		t.Fatalf("the part alone: %+v", v)
 	}
-	sup := Superseded([]Facts{{ID: failed.ID, Title: failed.Title, DoneAt: failed.DoneAt, StartError: failed.StartError},
-		{ID: finished.ID, Title: finished.Title, DoneAt: finished.DoneAt}})
-	failed.Superseded = sup[failed.ID]
+	summaryList := []Facts{{ID: failed.ID, Title: failed.Title, DoneAt: failed.DoneAt, StartError: failed.StartError},
+		{ID: finished.ID, Title: finished.Title, DoneAt: finished.DoneAt}}
+	if sup := Superseded(summaryList); !sup[failed.ID] {
+		t.Fatalf("Superseded = %v, want %s", sup, failed.ID)
+	}
+	target, ok := SupersededTargets(summaryList)[failed.ID]
+	if !ok || target[0] != "todo_d" || target[1] != "book the ferry!" {
+		t.Fatalf("SupersededTargets = %v %v", target, ok)
+	}
+	failed.Superseded, failed.SupersededBy, failed.SupersededByTitle = true, target[0], target[1]
 	if v := Views([]Facts{failed}, testNow)[0]; !sameView(v, whole) {
 		t.Fatalf("the part with Superseded set: %+v, the whole list's %+v", v, whole)
+	}
+}
+
+func TestSupersededByActiveReplacementAndPlanSiblingIsolation(t *testing.T) {
+	failedLogin := Facts{
+		ID: "todo_fail_login", Title: "Fix login crash #420", CreatedAt: hours(-5), UpdatedAt: hours(-5),
+		DoneAt: at(hours(-5)), Origin: "conv_main", PlanID: "plan_batch", StartError: "box offline",
+	}
+	failedDocs := Facts{
+		ID: "todo_fail_docs", Title: "Update account guide", CreatedAt: hours(-5), UpdatedAt: hours(-5),
+		DoneAt: at(hours(-5)), Origin: "conv_main", PlanID: "plan_batch", StartError: "box offline",
+	}
+	activeLogin := Facts{
+		ID: "todo_active_login", Title: "Fix login crash #420", CreatedAt: hours(-4), UpdatedAt: hours(-1),
+		Origin: "conv_main", PlanID: "plan_batch",
+		Agents:   []Agent{{MachineID: "m1", SessionID: "s1", Title: "Login fix"}},
+		Sessions: []proto.Session{{MachineID: "m1", SessionID: "s1", State: proto.StateWorking, StateSince: hours(-1)}},
+	}
+	cancelledDocs := Facts{
+		ID: "todo_cancel_docs", Title: "Update account guide", CreatedAt: hours(-4), UpdatedAt: hours(-2),
+		DoneAt: at(hours(-2)), DoneBy: doneByCancelled, PlanID: "plan_batch",
+	}
+	openConcernDocs := Facts{
+		ID: "todo_concern_docs", Title: "Update account guide", CreatedAt: hours(-4), UpdatedAt: hours(-2),
+		Kind: kindConcern,
+	}
+	otherFailedDocs := Facts{
+		ID: "todo_fail_docs_2", Title: "Update account guide", CreatedAt: hours(-3), UpdatedAt: hours(-3),
+		DoneAt: at(hours(-3)), StartError: "still offline",
+	}
+
+	list := []Facts{failedLogin, failedDocs, activeLogin, cancelledDocs, openConcernDocs, otherFailedDocs}
+	targets := SupersededTargets(list)
+	if got, ok := targets[failedLogin.ID]; !ok || got[0] != activeLogin.ID || got[1] != activeLogin.Title {
+		t.Fatalf("failedLogin target = %v (%v), want %s", got, ok, activeLogin.ID)
+	}
+	if got, ok := targets[failedDocs.ID]; ok {
+		t.Fatalf("unrelated sibling failedDocs should not be superseded by activeLogin, cancelledDocs, openConcernDocs, or another failed start; got %v", got)
+	}
+
+	views := Views(list, testNow)
+	if views[0].Phase != assistantwire.TodoPhaseDone || views[0].Line == nil ||
+		views[0].Line.Key != string(assistantwire.TodoLineKeySuperseded) ||
+		views[0].Line.Args["todo_id"] != activeLogin.ID || views[0].Line.Args["todo_title"] != activeLogin.Title {
+		t.Fatalf("superseded failedLogin view = %+v (line %+v)", views[0], views[0].Line)
+	}
+	if views[1].Section != assistantwire.TodoListSectionNeedsYou || views[1].Reason != assistantwire.TodoReasonFailedStart {
+		t.Fatalf("failedDocs view = %+v, want needs_you/failed_start", views[1])
+	}
+
+	// PR URL match also supersedes immediately while the replacement is active.
+	failedPR := Facts{
+		ID: "todo_fail_pr", Title: "First attempt on billing", PRURL: "https://github.com/org/repo/pull/99",
+		CreatedAt: hours(-5), UpdatedAt: hours(-5), DoneAt: at(hours(-5)), StartError: "no launcher",
+	}
+	activePR := Facts{
+		ID: "todo_active_pr", Title: "Retry billing rollout", PRURL: "https://github.com/org/repo/pull/99/",
+		CreatedAt: hours(-4), UpdatedAt: hours(-1),
+	}
+	if got, ok := SupersededTargets([]Facts{failedPR, activePR})[failedPR.ID]; !ok || got[0] != activePR.ID {
+		t.Fatalf("PR active replacement target = %v (%v), want %s", got, ok, activePR.ID)
+	}
+
+	// Deferred legacy Someday to-do (future SomedayUntil) does not cover a failed start until deferral expires.
+	somedayFuture := hours(24)
+	somedayPast := hours(-1)
+	deferredPR := Facts{
+		ID: "todo_someday_pr", Title: "Retry billing rollout", PRURL: "https://github.com/org/repo/pull/99",
+		CreatedAt: hours(-4), UpdatedAt: hours(-1), SomedayUntil: &somedayFuture,
+	}
+	if got, ok := SupersededTargetsAt([]Facts{failedPR, deferredPR}, testNow)[failedPR.ID]; ok {
+		t.Fatalf("future someday row should not supersede failed start; got %v", got)
+	}
+	if v := Views([]Facts{failedPR, deferredPR}, testNow)[0]; v.Reason != assistantwire.TodoReasonFailedStart {
+		t.Fatalf("failed start next to future someday row = %+v, want failed_start", v)
+	}
+	deferredPR.SomedayUntil = &somedayPast
+	if got, ok := SupersededTargetsAt([]Facts{failedPR, deferredPR}, testNow)[failedPR.ID]; !ok || got[0] != deferredPR.ID {
+		t.Fatalf("expired someday row should supersede failed start; got %v (%v)", got, ok)
 	}
 }
 

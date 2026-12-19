@@ -2,31 +2,33 @@ package rpc
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"math/bits"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
-// laneWriter writes a framed connection (lanes.go). The peer's writers queue their lines on it and wait; one goroutine
-// (run) cuts them into frames and writes them, each write a batch of up to frameMax bytes: the acknowledgement due
-// first, then control and the other lanes, with a turn for waiting bulk during sustained traffic. A line once started is
-// written to its end, as a line on the one writer was; one not started yet can still be withdrawn (NotSent).
+// laneWriter schedules one physical writer across four independently admitted traffic classes.
 type laneWriter struct {
-	w      io.Writer
-	closed <-chan struct{} // the peer's
-	fail   func(error)     // closes the peer: a write failed, or the other side broke the protocol
-	filter func([]byte) []byte
-	wrote  *atomic.Int64 // when a write last went through (Peer.LastWrite); nil: not kept
+	w          io.Writer
+	closed     <-chan struct{} // the peer's
+	fail       func(error)     // closes the peer: a write failed, or the other side broke the protocol
+	filter     func([]byte) []byte
+	writeLimit func() int    // recheck the peer budget after a rewrite
+	wrote      *atomic.Int64 // when a write last went through (Peer.LastWrite); nil: not kept
 
 	mu      sync.Mutex
-	wake    chan struct{} // 1: lines queued, credit or an acknowledgement due
-	busy    bool          // a write is under way
-	err     error         // why the writer stopped; nil while it goes on
+	wake    chan struct{}     // 1: lines queued, credit or an acknowledgement due
+	busy    bool              // a write is under way
+	active  [laneCount]uint16 // incomplete slots present in the current physical batch
+	err     error             // why the writer stopped; nil while it goes on
 	lanes   [laneCount]laneQueue
 	seq     uint64 // the last data frame numbered
 	ackDue  uint64 // the reader has read every frame with credit through this one, and wants it acknowledged
@@ -39,11 +41,7 @@ type laneWriter struct {
 	lastUncredited uint64    // latest event or interactive answer put on the transport without waiting for credit
 	ackAdvanced    time.Time // when the peer last acknowledged new data, on any lane
 
-	// Resuming (resume.go): keep says frames are kept until the other side acknowledges them (kept, keptBytes; none
-	// through gapThrough: not kept, so the connection resumes only once those are acknowledged, ackedThrough).
-	// allDue / allAt / allSent are the acknowledgement of every frame read, as ackDue is of those with credit. lost:
-	// the transport of generation gen failed and the writer waits for the next; resend is the index in kept from which
-	// it writes again what the other side did not read (-1: nothing to write again).
+	// Keep unacknowledged frames for replay, and track the last sequence discarded at a retention limit.
 	keep         bool
 	kept         []keptFrame
 	keptBytes    int
@@ -62,11 +60,13 @@ type laneWriter struct {
 }
 
 // keptFrame is a data frame kept for a resume, its header and payload. Frames after a gap are kept on: once the other
-// side acknowledges the gap, the connection is resumable again.
+// side acknowledges the gap, the connection is resumable again. start: the frame is its line's first (replay.go
+// puts the lines the other side never read back together from their frames).
 type keptFrame struct {
-	seq uint64
-	b   []byte
-	at  time.Time
+	seq   uint64
+	b     []byte
+	at    time.Time
+	start bool
 }
 
 // A pending bulk frame gets one turn after this many interactive or event frames. Control always goes first.
@@ -77,10 +77,14 @@ const laneSlots = 16
 
 var newline = []byte("\n")
 
+var errSequenceExhausted = fmt.Errorf("%w: frame sequence exhausted", ErrFrame)
+
 type laneQueue struct {
-	lines []*outLine // waiting or in progress, in turn order
-	next  int        // whose turn it is
-	slots uint16     // slots in use, one bit each
+	lines []*outLine  // waiting or in progress, in turn order
+	next  int         // whose turn it is
+	slots uint16      // slots in use, one bit each
+	fifo  bool        // every queued line is short and uncredited
+	one   [1]*outLine // avoid an allocation for isolated writes
 }
 
 type laneTotals struct {
@@ -88,17 +92,28 @@ type laneTotals struct {
 	maxWait time.Duration
 }
 
-// outLine is a line queued on a laneWriter.
 type outLine struct {
-	b       []byte // the line; once it starts, as it goes out: filtered, its newline dropped
-	off     int    // written so far
-	lane    Lane
-	credit  bool // it waits for credit (route)
-	slot    uint16
-	started bool
-	queued  time.Time
-	done    chan error // told once: nil when the last frame is written, or why it never will be
+	group        *writeGroup
+	charge       int64  // original line bytes reserved by its caller
+	b            []byte // the line; once it starts, as it goes out: filtered, its newline dropped
+	off          int    // written so far
+	lane         Lane
+	credit       bool // it waits for credit (route)
+	slot         uint16
+	started      bool
+	keepOriginal bool // LineWritten retains the original through physical completion
+	hint         int  // last rewritten body size when the first frame was deferred
+	queued       time.Time
+	done         chan error // told once: nil when the last frame is written, or why it never will be
 }
+
+func (l *outLine) release() {
+	if l.group != nil {
+		l.group.release(l.charge)
+	}
+}
+
+func (l *outLine) finish(err error) { l.release(); l.done <- err }
 
 func newLaneWriter(w io.Writer, closed <-chan struct{}, fail func(error), filter func([]byte) []byte) *laneWriter {
 	return &laneWriter{w: w, closed: closed, fail: fail, filter: filter, wake: make(chan struct{}, 1), win: newCreditWindow(), resend: -1}
@@ -111,9 +126,6 @@ func (lw *laneWriter) poke() {
 	}
 }
 
-// start begins writing: from now on everything this side sends is frames.
-func (lw *laneWriter) start() { go lw.run() }
-
 // enqueue records any wait for the writer and, for a control line, the uncredited traffic already ahead of it.
 func (lw *laneWriter) enqueue(l *outLine) (observation writeObservation, err error) {
 	lw.mu.Lock()
@@ -121,17 +133,33 @@ func (lw *laneWriter) enqueue(l *outLine) (observation writeObservation, err err
 	if lw.err != nil {
 		return observation, lw.err
 	}
-	observation.delayed = lw.busy
-	for i := range lw.lanes {
-		observation.delayed = observation.delayed || len(lw.lanes[i].lines) > 0
+	if _, closed := tryReceive(lw.closed); closed {
+		return observation, ErrClosed
+	}
+	q := &lw.lanes[l.lane]
+	empty := len(q.lines) == 0
+	observation.delayed = !empty || lw.busy
+	if !observation.delayed {
+		for i := range lw.lanes {
+			if len(lw.lanes[i].lines) > 0 {
+				observation.delayed = true
+				break
+			}
+		}
 	}
 	if l.lane == LaneControl && lw.lastUncredited > lw.ackedThrough {
 		observation.writer = lw
 		observation.acked, observation.ahead = lw.ackedThrough, lw.lastUncredited
 	}
-	q := &lw.lanes[l.lane]
+	if empty {
+		q.lines = q.one[:0]
+		q.fifo = true
+	}
+	q.fifo = q.fifo && !l.credit && l.left() <= framePayloadMax
 	q.lines = append(q.lines, l)
-	lw.poke()
+	if empty || !q.fifo {
+		lw.poke()
+	}
 	return observation, nil
 }
 
@@ -139,26 +167,36 @@ func (lw *laneWriter) enqueue(l *outLine) (observation writeObservation, err err
 func (lw *laneWriter) withdraw(l *outLine) bool {
 	lw.mu.Lock()
 	defer lw.mu.Unlock()
-	if !l.started {
-		lw.lanes[l.lane].drop(l) // not found: the writer stopped and let it go
+	if !l.started && lw.lanes[l.lane].drop(l) {
+		l.release()
+		return true
 	}
-	return !l.started
+	return false
 }
 
 // drop takes l out of the turn order, which goes on with the line after it.
-func (q *laneQueue) drop(l *outLine) {
-	for i, x := range q.lines {
-		if x == l {
-			q.lines = append(q.lines[:i], q.lines[i+1:]...)
-			if i < q.next {
-				q.next--
-			}
-			if q.next >= len(q.lines) {
-				q.next = 0
-			}
-			return
-		}
+func (q *laneQueue) drop(l *outLine) bool {
+	i := slices.Index(q.lines, l)
+	if i < 0 {
+		return false
 	}
+	if i == 0 {
+		q.lines[0] = nil
+		q.lines = q.lines[1:]
+	} else {
+		q.lines = slices.Delete(q.lines, i, i+1)
+	}
+	q.one[0] = nil
+	if i < q.next {
+		q.next--
+	}
+	if q.next >= len(q.lines) {
+		q.next = 0
+	}
+	if len(q.lines) == 0 {
+		q.lines = nil
+	}
+	return true
 }
 
 // ack asks for an acknowledgement of every frame read through seq, read at at (clockMS).
@@ -171,8 +209,7 @@ func (lw *laneWriter) ack(seq uint64, at uint32) {
 	lw.mu.Unlock()
 }
 
-// ackAll asks for an acknowledgement of every frame read through seq (resuming: what the other side need not keep).
-// It goes with the next write, or on its own after allAckDelay: one a read would be a write a read the other way.
+// Coalesce resume acknowledgements but flush them even when no outgoing data is queued.
 func (lw *laneWriter) ackAll(seq uint64, at uint32) {
 	lw.mu.Lock()
 	defer lw.mu.Unlock()
@@ -191,12 +228,8 @@ func (lw *laneWriter) ackAll(seq uint64, at uint32) {
 	}
 }
 
-// allAckDelay bounds how long an acknowledgement of every frame read waits for a write to go with. It stays well under
-// resumeStale, or the other side takes a transport for silent before an acknowledgement was due: a test that shortens
-// resumeStale shortens this too (TestResumeBusyReaderIsNotSilence).
 var allAckDelay = 500 * time.Millisecond
 
-// acked takes the other side's acknowledgement of every frame through seq, the last read at at by its clock.
 func (lw *laneWriter) acked(seq uint64, at uint32) error {
 	lw.mu.Lock()
 	defer lw.mu.Unlock()
@@ -216,16 +249,18 @@ func (lw *laneWriter) run() {
 	buf := make([]byte, 0, frameMax)
 	var finished []*outLine
 	for {
-		select {
-		case <-lw.closed: // nothing more goes out on a closed peer, however much is queued
+		if _, closed := tryReceive(lw.closed); closed {
 			lw.stop(ErrClosed)
 			return
-		default:
 		}
 		lw.mu.Lock()
 		var batch []byte
-		if !lw.lost {
+		if !lw.lost && lw.err == nil {
 			if lw.resend >= 0 && lw.resend < len(lw.kept) {
+				// In-progress slots and held replies can depend on this replay.
+				for i := range lw.lanes {
+					lw.active[i] = lw.lanes[i].slots
+				}
 				batch, finished = lw.resendLocked(buf[:0]), finished[:0]
 			} else {
 				lw.resend = -1
@@ -234,7 +269,15 @@ func (lw *laneWriter) run() {
 			}
 		}
 		if len(batch) == 0 {
+			err := lw.err
 			lw.mu.Unlock()
+			if err != nil {
+				lw.stop(err)
+				if err == errSequenceExhausted && lw.fail != nil {
+					lw.fail(err)
+				}
+				return
+			}
 			select {
 			case <-lw.wake:
 			case <-lw.closed:
@@ -246,34 +289,27 @@ func (lw *laneWriter) run() {
 		w, gen := lw.w, lw.gen
 		lw.busy = true
 		lw.mu.Unlock()
-		n, err := w.Write(batch)
-		if err == nil && n != len(batch) {
-			err = io.ErrShortWrite
-		}
+		err := writeWhole(w, batch)
 		if err == nil && lw.wrote != nil {
 			lw.wrote.Store(time.Now().UnixNano())
 		}
 		resuming := err != nil && lw.lose != nil && lw.lose(err, gen)
 		lw.mu.Lock()
 		lw.busy = false
-		switch {
-		case resuming:
-			// What this write carried is kept and goes again on the next transport: its lines are written once the
-			// frames written again are (or told the error if the peer closes first).
+		if resuming && lw.err == nil {
+			// Complete these lines only after their retained frames are replayed or the peer closes.
 			lw.held = append(lw.held, finished...)
 			err = nil
-		default:
-			doneErr := err
-			if doneErr != nil {
-				doneErr = droppedWith(doneErr)
-			}
+		} else {
+			doneErr := droppedWith(err)
 			for _, l := range finished {
-				l.done <- doneErr
+				l.finish(doneErr)
 			}
-			if err == nil && lw.resend < 0 {
+			if err == nil && lw.err == nil && lw.resend < 0 {
 				lw.releaseHeldLocked()
 			}
 		}
+		clear(finished)
 		lw.mu.Unlock()
 		if err != nil {
 			lw.stop(err)
@@ -285,44 +321,64 @@ func (lw *laneWriter) run() {
 
 // releaseHeldLocked completes lines held across a lost transport once nothing remains to resend.
 func (lw *laneWriter) releaseHeldLocked() {
-	if len(lw.held) == 0 {
-		return
-	}
 	for _, l := range lw.held {
-		l.done <- nil
+		l.finish(nil)
 	}
 	lw.held = nil
 }
 
-// stop ends the writer: every line still queued is told err.
 func (lw *laneWriter) stop(err error) {
 	lw.mu.Lock()
 	defer lw.mu.Unlock()
+	lw.stopLocked(err)
+}
+
+// A filter can call Close under the scheduler lock; finish transport cleanup outside that call.
+func (lw *laneWriter) closeTransport() {
+	finish := func() {
+		w, busy := lw.w, lw.busy
+		lw.stopLocked(ErrClosed)
+		lw.mu.Unlock()
+		if busy {
+			interruptWrite(w)
+		}
+	}
+	if lw.mu.TryLock() {
+		finish()
+	} else {
+		go func() { lw.mu.Lock(); finish() }()
+	}
+}
+
+func (lw *laneWriter) stopLocked(err error) {
 	if lw.err == nil {
 		lw.err = err
 	}
 	for i := range lw.lanes {
 		q := &lw.lanes[i]
 		for _, l := range q.lines {
-			if l.started {
-				l.done <- droppedWith(lw.err)
+			if l.started && lw.busy && lw.active[i]&(1<<l.slot) != 0 {
+				lw.held = append(lw.held, l)
+			} else if l.started {
+				l.finish(droppedWith(lw.err))
 			} else {
-				l.done <- NotSent(lw.err) // none of it went out
+				l.finish(NotSent(lw.err)) // none of it went out
 			}
 		}
 		*q = laneQueue{}
 	}
-	for _, l := range lw.held {
-		l.done <- droppedWith(lw.err)
+	if !lw.busy {
+		for _, l := range lw.held {
+			l.finish(droppedWith(lw.err))
+		}
+		lw.held = nil
 	}
-	lw.held = nil
+	lw.kept, lw.keptBytes = nil, 0
 }
 
-// fillLocked makes the next write: the acknowledgement due, then frames in priority order while they fit in frameMax
-// (the first always does). Once the link's rate is known, credited frames in one write are also bounded by frameSize so
-// slow WebSocket transports do not coalesce several small bulk frames back into one 32 KiB message ahead of pings.
-// finished is the lines whose last frame it holds.
+// Bound the whole batch and the credited bytes in it, so coalescing cannot strand slow-link pings.
 func (lw *laneWriter) fillLocked(batch []byte, finished []*outLine, now time.Time) ([]byte, []*outLine) {
+	lw.active = [laneCount]uint16{}
 	batch = lw.acksLocked(batch)
 	creditBudget := frameMax
 	if lw.win.rate > 0 {
@@ -330,17 +386,23 @@ func (lw *laneWriter) fillLocked(batch []byte, finished []*outLine, now time.Tim
 	}
 	creditBytes := 0
 	for {
-		l, n, ok := lw.pickLocked(frameMax-len(batch), creditBudget-creditBytes, len(batch) == 0, now)
-		if !ok {
+		if lw.seq == ^uint64(0) {
+			lw.err = errSequenceExhausted
+			break
+		}
+		l, n := lw.pickLocked(frameMax-len(batch), creditBudget-creditBytes, len(batch) == 0, now)
+		if l == nil {
 			break
 		}
 		lw.seq++
 		fin := l.off+n == len(l.b)
-		var h [frameHeader]byte
-		putHead(h[:], frameHead{kind: frameData, lane: l.lane, fin: fin, slot: l.slot, size: n, seq: lw.seq})
 		at := len(batch)
-		batch = append(append(batch, h[:]...), l.b[l.off:l.off+n]...)
-		lw.keepLocked(lw.seq, batch[at:], now)
+		batch = append(batch, make([]byte, frameHeader)...)
+		putHead(batch[at:], frameHead{kind: frameData, lane: l.lane, fin: fin, slot: l.slot, size: n, seq: lw.seq})
+		batch = append(batch, l.b[l.off:l.off+n]...)
+		if frame := lw.keepLocked(lw.seq, batch[at:], now); frame != nil {
+			frame.start = l.off == 0
+		}
 		l.off += n
 		lw.totals[l.lane].frames++
 		switch {
@@ -361,56 +423,99 @@ func (lw *laneWriter) fillLocked(batch []byte, finished []*outLine, now time.Tim
 			q.slots &^= 1 << l.slot
 			q.drop(l)
 			finished = append(finished, l)
+		} else {
+			lw.active[l.lane] |= 1 << l.slot
 		}
 	}
 	return batch, finished
 }
 
-// pickLocked is the next frame: its line, advanced to its turn, and its size; ok false when there is none, or when
-// the next one would not fit in room (or creditRoom for credited frames, when the batch is not empty: first). Within a
-// lane, lines that fit in one frame take turns with the lane's oldest long line; the other long lines wait until it is
-// through, as they would on the one writer: taking turns among them would finish every one of them only at the end,
-// each later than its caller can wait (concurrent file chunks, each a minute's worth on a slow link).
-func (lw *laneWriter) pickLocked(room, creditRoom int, first bool, now time.Time) (*outLine, int, bool) {
+// Share a lane between short lines and its oldest long line; a stalled request must let an uncredited reply pass.
+func (lw *laneWriter) pickLocked(room, creditRoom int, first bool, now time.Time) (*outLine, int) {
 	order := [laneCount]Lane{LaneControl, LaneInteractive, LaneEvents, LaneBulk}
 	if lw.highFrames >= highFramesBeforeBulk {
 		order = [laneCount]Lane{LaneControl, LaneBulk, LaneInteractive, LaneEvents}
 	}
+choose:
 	for _, lane := range order {
 		q := &lw.lanes[lane]
 		if len(q.lines) == 0 {
 			continue
 		}
-		long := q.long(lw.most, nil)
-		var beside *outLine
-		if long != nil && long.credit && !lw.win.room(min(long.left(), lw.most(long))) {
-			// It waits for credit: the oldest long line that needs none (an answer) goes beside it, which a read loop
-			// waiting for it (AfterReply) must never wait for credit through.
-			beside = q.long(lw.most, func(l *outLine) bool { return !l.credit })
+		if q.fifo && lw.filter == nil {
+			// Every queued line completes in a single uncredited frame, so slot zero is free between writes.
+			l := q.lines[0]
+			body := bytes.TrimSuffix(l.b, newline)
+			if !first && frameHeader+len(body) > room {
+				return nil, 0
+			}
+			l.b, l.started, l.slot = body, true, 0
+			lw.totals[lane].maxWait = max(lw.totals[lane].maxWait, now.Sub(l.queued))
+			return l, len(body)
 		}
-		for k := 0; k < len(q.lines); k++ {
-			i := (q.next + k) % len(q.lines)
+		var long, beside *outLine
+		if !q.fifo {
+			long = q.long(lw.most, false)
+		}
+		if long != nil && long.credit && !lw.win.room(min(long.left(), lw.most(long))) {
+			// An uncredited reply can progress beside a credit-stalled request.
+			beside = q.long(lw.most, true)
+		}
+		for k, i := 0, q.next; k < len(q.lines); k++ {
 			l := q.lines[i]
-			most := lw.most(l)
-			if l != long && l != beside && l.left() > most {
+			i++
+			if i == len(q.lines) {
+				i = 0
+			}
+			most, left := lw.most(l), l.left()
+			if l != long && l != beside && left > most {
 				continue // a long line behind the one going out
 			}
 			if !l.started && q.slots == 1<<laneSlots-1 {
 				continue // every slot is busy with a line in progress: this one waits for its turn
 			}
-			n := min(l.left(), most)
+			n := min(left, most)
+			var filtered []byte
+			if !l.started && lw.filter != nil {
+				if !first && (frameHeader+n > room || l.credit && frameHeader+n > creditRoom) {
+					return nil, 0 // filter the deferred line with the rules in effect in its next batch
+				}
+				if l.hint == 0 && l.credit && !lw.win.canSend(n) {
+					continue
+				}
+				var err error
+				input := l.b
+				// A deferred line is filtered again at dispatch, when the rules may have changed.
+				// Give speculative filters their own bytes, including filters that rewrite in place.
+				competing := long != nil && l != long && l != beside
+				if l.keepOriginal || competing || !first && frameHeader+most > room ||
+					l.credit && (!lw.win.room(most) || !first && frameHeader+most > creditRoom) {
+					input = bytes.Clone(input)
+				}
+				filtered, err = lw.filterLine(input)
+				if err != nil {
+					q.drop(l)
+					l.finish(err)
+					goto choose
+				}
+				l.hint = len(bytes.TrimSuffix(filtered, newline))
+				if l.hint > most && l != long && l != beside {
+					q.fifo = false
+					if competing {
+						goto choose
+					}
+				}
+				n = min(l.hint, most)
+			}
 			if l.credit && !lw.win.canSend(n) {
-				continue // no credit for it; a line of the lane that needs none may go
+				continue // an uncredited line of the lane can still go
 			}
 			if !first && (frameHeader+n > room || l.credit && frameHeader+n > creditRoom) {
-				return nil, 0, false // the next frame in priority goes first in the next write
+				return nil, 0 // the next frame in priority goes first in the next write
 			}
 			if !l.started {
-				// Filtered as it goes on the wire, as a line on the one writer was: a value handed over (node/secretenv.go)
-				// while the line waited is hidden too. Under the lock, the scan holds up the writers and the reader's
-				// acknowledgements for as long as it takes, only while values are handed over.
 				if lw.filter != nil {
-					l.b = lw.filter(l.b)
+					l.commitFilter(filtered)
 				}
 				l.b = bytes.TrimSuffix(l.b, newline)
 				n = min(len(l.b), most)
@@ -419,11 +524,39 @@ func (lw *laneWriter) pickLocked(room, creditRoom int, first bool, now time.Time
 				l.started = true
 				lw.totals[lane].maxWait = max(lw.totals[lane].maxWait, now.Sub(l.queued))
 			}
-			q.next = (i + 1) % len(q.lines)
-			return l, n, true
+			q.next = i
+			return l, n
 		}
 	}
-	return nil, 0, false
+	return nil, 0
+}
+
+func (lw *laneWriter) filterLine(line []byte) (b []byte, err error) {
+	defer catchWritePanic(&err)
+	b = lw.filter(line)
+	if lw.writeLimit != nil {
+		if limit := lw.writeLimit(); limit > 0 && len(b) > limit {
+			return nil, writeLimitError{size: len(b), limit: limit}
+		}
+	}
+	return b, nil
+}
+
+// Admission accounts for the replacement only when its first frame commits.
+func (l *outLine) commitFilter(b []byte) {
+	if l.group != nil {
+		charge := int64(len(b))
+		if len(b) > 0 && len(l.b) > 0 && &b[0] == &l.b[0] {
+			charge = max(charge, l.charge)
+		} else if l.keepOriginal {
+			charge += l.charge
+		}
+		if charge != l.charge {
+			l.group.adjust(charge - l.charge)
+			l.charge = charge
+		}
+	}
+	l.b = b
 }
 
 // left is what of l is still to go; before it starts, before filter, which may change it a little: a hint is enough.
@@ -431,15 +564,16 @@ func (l *outLine) left() int {
 	if l.started {
 		return len(l.b) - l.off
 	}
+	if l.hint > 0 {
+		return l.hint
+	}
 	return len(bytes.TrimSuffix(l.b, newline))
 }
 
-// long is the lane's long line whose frames go now, among those only takes (nil: all): the one in progress, else the
-// oldest that needs more than one frame (most); nil when there is none.
-func (q *laneQueue) long(most func(*outLine) int, only func(*outLine) bool) *outLine {
+func (q *laneQueue) long(most func(*outLine) int, uncredited bool) *outLine {
 	var oldest *outLine
 	for _, l := range q.lines {
-		if only != nil && !only(l) {
+		if uncredited && l.credit {
 			continue
 		}
 		if l.started {
@@ -460,14 +594,13 @@ type LaneStats struct {
 	InFlight int           // those sent and not acknowledged
 	RTT      time.Duration // the latest round trip of such a frame
 	Queued   time.Duration // how long the latest such frame spent queued on its way
-	// Resuming (resume.go): frames are kept for it, their bytes, and the frames written again, every resume together.
+	// Keep unacknowledged frames for replay, and track the last sequence discarded at a retention limit.
 	Resume bool
 	Kept   int
 	Resent int64
 }
 
-// LaneCounters is one lane's: what waits now, the frames sent, and the longest a line waited for its first frame (one
-// still waiting included).
+// LaneCounters reports queue depth, throughput and maximum wait for one lane.
 type LaneCounters struct {
 	QueuedFrames int
 	QueuedBytes  int64
@@ -475,9 +608,7 @@ type LaneCounters struct {
 	MaxWait      time.Duration
 }
 
-// String is the counters on one line, for a log, each field per lane in priority order (control/interactive/events/
-// bulk): "lanes=on queued=0/1/0/3 bytes=0B/1KiB/0B/96KiB maxwait=1ms/40ms/2ms/1.2s sent=12/340/88/51 window=64KiB
-// inflight=32KiB rtt=410ms queued=30ms"; "lanes=off" for a connection of lines.
+// String reports per-lane counters in priority order.
 func (s LaneStats) String() string {
 	if !s.Framed {
 		return "lanes=off"
@@ -537,8 +668,6 @@ func (lw *laneWriter) stats() LaneStats {
 	return s
 }
 
-// acksLocked appends the acknowledgements due: of the frames with credit (the window's samples), then, resuming, of
-// every frame read when that goes further.
 func (lw *laneWriter) acksLocked(batch []byte) []byte {
 	sent := uint64(0)
 	if lw.ackDue > lw.ackSent {
@@ -561,19 +690,18 @@ func appendAck(batch []byte, seq uint64, at uint32) []byte {
 	return append(batch, h[:]...)
 }
 
-// keepLocked keeps frame seq, b (header and payload), for a resume. Past resumeKeepMax bytes, or with the oldest kept
-// for resumeKeepAge (the other side does not acknowledge), nothing is kept through seq: a gap the other side must
-// acknowledge before the connection can resume again.
-func (lw *laneWriter) keepLocked(seq uint64, b []byte, now time.Time) {
+// Crossing either retention bound creates a replay gap through the current sequence.
+func (lw *laneWriter) keepLocked(seq uint64, b []byte, now time.Time) *keptFrame {
 	if !lw.keep {
-		return
+		return nil
 	}
 	if lw.keptBytes+len(b) > resumeKeepMax || len(lw.kept) > 0 && now.Sub(lw.kept[0].at) > resumeKeepAge {
 		lw.kept, lw.keptBytes, lw.gapThrough = nil, 0, seq
-		return
+		return nil
 	}
 	lw.kept = append(lw.kept, keptFrame{seq: seq, b: bytes.Clone(b), at: now})
 	lw.keptBytes += len(b)
+	return &lw.kept[len(lw.kept)-1]
 }
 
 // dropKeptLocked lets go what the other side read, every frame through seq.
@@ -599,49 +727,23 @@ func (lw *laneWriter) dropKeptLocked(seq uint64, now time.Time) {
 	}
 }
 
-// oldestKept is when the oldest frame waiting to be acknowledged was written; zero with none.
-func (lw *laneWriter) oldestKept() time.Time {
-	lw.mu.Lock()
-	defer lw.mu.Unlock()
-	if len(lw.kept) == 0 {
-		return time.Time{}
-	}
-	return lw.kept[0].at
-}
-
-// resumable: what is kept would resume the connection, every frame after those the other side acknowledged.
 func (lw *laneWriter) resumable() bool {
 	lw.mu.Lock()
 	defer lw.mu.Unlock()
 	return lw.keptAfterLocked(lw.ackedThrough)
 }
 
-// canResume: the frames after peerRead, which a resume writes again, are all kept.
 func (lw *laneWriter) canResume(peerRead uint64) bool {
 	lw.mu.Lock()
 	defer lw.mu.Unlock()
 	return lw.keptAfterLocked(peerRead)
 }
 
-// keptAfterLocked: every frame written after seq is kept. What is kept is every frame after the gap and the
-// acknowledged ones, so seq must be at least both.
 func (lw *laneWriter) keptAfterLocked(seq uint64) bool {
 	return lw.keep && max(lw.gapThrough, lw.ackedThrough) <= seq && seq <= lw.seq
 }
 
-// loseGen: the transport of generation gen failed; nothing more is written until resume. w is what it was written on.
-func (lw *laneWriter) loseGen(gen uint64) (w io.Writer) {
-	lw.mu.Lock()
-	defer lw.mu.Unlock()
-	if gen != lw.gen {
-		return nil
-	}
-	lw.lost = true
-	return lw.w
-}
-
-// resume writes on w, generation gen, from now on: first again what came after peerRead, then on as before. The
-// acknowledgements go again too, the last ones may have been lost with the old transport.
+// Reset path measurements and replay retained frames and ACKs on the new transport.
 func (lw *laneWriter) resume(w io.Writer, gen, peerRead uint64) {
 	lw.mu.Lock()
 	defer lw.mu.Unlock()
@@ -656,7 +758,6 @@ func (lw *laneWriter) resume(w io.Writer, gen, peerRead uint64) {
 	lw.poke()
 }
 
-// resendLocked is the next write of frames written again (resume), whole frames up to frameMax (the first always).
 func (lw *laneWriter) resendLocked(batch []byte) []byte {
 	batch = lw.acksLocked(batch)
 	for lw.resend >= 0 && lw.resend < len(lw.kept) {
@@ -672,4 +773,381 @@ func (lw *laneWriter) resendLocked(batch []byte) []byte {
 		lw.resend = -1
 	}
 	return batch
+}
+
+// Bound encoders, outstanding lines and bytes per class; one oversized permitted line can occupy it alone.
+const (
+	queuedLines      = 256
+	queuedBytes      = 64 << 20
+	encodersPerGroup = 4
+)
+
+type writeGroup struct {
+	mu              sync.Mutex
+	count, encoding int
+	bytes           int64
+	changed         chan struct{} // allocated only during contention
+}
+
+func (g *writeGroup) reserve(ctx context.Context, p *Peer, obs *writeObservation) error {
+	if err := p.beforeWrite(ctx); err != nil {
+		return err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for g.count >= queuedLines || g.encoding >= encodersPerGroup || g.bytes >= queuedBytes {
+		if err := g.wait(ctx, p, obs); err != nil {
+			return err
+		}
+	}
+	g.count++
+	g.encoding++
+	return nil
+}
+
+func (g *writeGroup) charge(ctx context.Context, p *Peer, obs *writeObservation, n int) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for g.bytes > 0 && int64(n) > queuedBytes-g.bytes {
+		if err := g.wait(ctx, p, obs); err != nil {
+			return err
+		}
+	}
+	g.encoding--
+	g.bytes += int64(n)
+	g.signal()
+	return nil
+}
+
+func (g *writeGroup) wait(ctx context.Context, p *Peer, obs *writeObservation) error {
+	if g.changed == nil {
+		g.changed = make(chan struct{})
+	}
+	c := g.changed
+	obs.delayed = true
+	p.writeWaiters.Add(1)
+	g.mu.Unlock()
+	defer g.mu.Lock()
+	defer p.writeWaiters.Add(-1)
+	_, err := await(ctx, p.closed, c)
+	return err
+}
+
+func (g *writeGroup) signal() {
+	if g.changed != nil {
+		close(g.changed)
+		g.changed = nil
+	}
+}
+
+func (g *writeGroup) abort() {
+	g.mu.Lock()
+	g.encoding--
+	g.count--
+	g.signal()
+	g.mu.Unlock()
+}
+
+func (g *writeGroup) release(n int64) {
+	g.mu.Lock()
+	g.count--
+	g.bytes -= n
+	g.signal()
+	g.mu.Unlock()
+}
+
+func (g *writeGroup) adjust(delta int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.bytes += delta
+	if delta < 0 {
+		g.signal()
+	}
+}
+
+// creditWindow adapts in-flight bytes to forward queue delay and receiver delivery rate.
+type creditWindow struct {
+	cwnd               int
+	inFlight           int
+	sent               []sentFrame  // sent and not acknowledged, oldest first; one entry per frame
+	limited            bool         // a frame waited for the window since it last grew
+	base               [2]baseDelay // the link's own delay as short frames [0] and full ones [1] see it (sentFrame.full)
+	lastCut            time.Time
+	rtt                time.Duration // the latest round trip: how often the window may shrink
+	queued             time.Duration // the time the latest sample spent queued on its way
+	done               int64         // bytes acknowledged so far
+	mark               rateMark      // where the delivery rate is measured from
+	rates              [rateSlots]rateSample
+	rate               float64 // bytes a second the other side has read, the most of the last rateFor (0: not known yet)
+	paths              [rateSlots]pathSample
+	lastRecv           uint32 // when the latest sample's frame was read, by the other side's clock
+	nextPath, nextRate uint8
+	lastRecvSet        bool
+}
+
+// pathSample measures the ACK path with forward queueing excluded.
+type pathSample struct {
+	d  time.Duration
+	at time.Time
+}
+
+// Full and short frames use separate delay baselines to account for serialization time.
+type sentFrame struct {
+	seq   uint64
+	bytes int
+	at    time.Time
+	full  bool
+}
+
+const (
+	windowInit     = 32 << 10
+	windowMin      = 8 << 10
+	windowMax      = 4 << 20
+	bulkFrameMin   = 4 << 10
+	queueTarget    = 100 * time.Millisecond
+	maxSentEntries = 4096
+)
+
+func newCreditWindow() creditWindow { return creditWindow{cwnd: windowInit} }
+
+// rateMark is a sample the next delivery rate is measured from: bytes acknowledged through the frame, read at recv.
+type rateMark struct {
+	acked     int64
+	recv      uint32
+	set       bool
+	saturated bool // forward queue was busy at this mark and stayed in flight, so the next sample reflects bottleneck rate
+}
+
+type rateSample struct {
+	rate float64
+	at   time.Time
+}
+
+const (
+	rateSlots = 16
+	rateFor   = 10 * time.Second
+	// rateSpan: samples closer than this in the other side's time (one read can bring several) are not a rate.
+	rateSpan = 50
+)
+
+// Only the recent peak matters; overwriting the oldest sample avoids moving the other fifteen on each ACK.
+func remember[T any](samples *[rateSlots]T, next *uint8, value T) {
+	*next = (*next + rateSlots - 1) % rateSlots
+	samples[*next] = value
+}
+
+func (w *creditWindow) bytesAtRate(seconds float64) int {
+	return int(min(w.rate*seconds, float64(windowMax)))
+}
+
+func addDuration(a, b time.Duration) time.Duration {
+	return min(a, time.Duration(math.MaxInt64)-b) + b
+}
+
+func (w *creditWindow) frameSize() int {
+	n := w.cwnd / 4
+	if w.rate > 0 {
+		n = min(n, w.bytesAtRate(queueTarget.Seconds()))
+	}
+	return min(max(n, bulkFrameMin), framePayloadMax)
+}
+
+func (w *creditWindow) canSend(n int) bool {
+	if w.room(n) {
+		return true
+	}
+	w.limited = true
+	return false
+}
+
+func (w *creditWindow) room(n int) bool { return w.inFlight == 0 || w.inFlight+n <= w.cwnd }
+
+func (w *creditWindow) wrote(seq uint64, n int, at time.Time, full bool) {
+	w.inFlight += n
+	if k := len(w.sent); k >= maxSentEntries {
+		// Merge with the newest frame's timestamp so transmission time does not appear as queueing.
+		e := &w.sent[k-1]
+		e.seq, e.bytes, e.at, e.full = seq, e.bytes+n, at, full
+		return
+	}
+	w.sent = append(w.sent, sentFrame{seq: seq, bytes: n, at: at, full: full})
+}
+
+func (w *creditWindow) acked(seq uint64, recv uint32, now time.Time) {
+	if len(w.sent) == 0 || w.sent[0].seq > seq {
+		return
+	}
+	oldest := w.sent[0].at
+	freed, sample := w.releaseThrough(seq)
+	at, full := sample.at, sample.full
+	if at.IsZero() { // the frame it names is not one of these: no sample
+		if w.inFlight == 0 {
+			w.mark.saturated = false
+		}
+		return
+	}
+	rtt := max(now.Sub(at), 0)
+	w.rtt = rtt
+	base := &w.base[0]
+	if full {
+		base = &w.base[1]
+	}
+	delay := recv - clockMS(at) // one way, plus the clocks' difference: only differences of it mean anything
+	base.add(delay, now)
+	baseMS := base.min()
+	queued := time.Duration(int32(delay-baseMS)) * time.Millisecond
+	w.queued = queued
+	w.noteRate(recv, now, queued, w.inFlight > 0)
+	// Size for the longest recent ACK path to keep the link busy through a slow return path.
+	from := clockMS(oldest) + baseMS
+	if w.lastRecvSet && before(from, w.lastRecv) {
+		from = w.lastRecv
+	}
+	var span time.Duration
+	if before(from, recv) {
+		span = time.Duration(recv-from) * time.Millisecond
+	}
+	w.lastRecv, w.lastRecvSet = recv, true
+	latest := addDuration(max(rtt-queued, 0), span)
+	remember(&w.paths, &w.nextPath, pathSample{d: latest, at: now})
+	need, limit := 0, windowMax
+	if w.rate > 0 {
+		var path time.Duration
+		for _, p := range w.paths {
+			if !p.at.IsZero() && now.Sub(p.at) < rateFor {
+				path = max(path, p.d)
+			}
+		}
+		need = w.bytesAtRate(addDuration(path, queueTarget).Seconds())
+		limit = max(min(need+w.bytesAtRate(queueTarget.Seconds()), windowMax), w.cwnd)
+	}
+	switch {
+	case queued > queueTarget:
+		if now.Sub(w.lastCut) >= rtt {
+			cut := w.cwnd / 4 // a quarter off, half when the queue is far over
+			if queued > 4*queueTarget {
+				cut = w.cwnd / 2
+			}
+			w.cwnd = max(w.cwnd-cut, windowMin)
+			w.lastCut = now
+		}
+	case !w.limited:
+		// The window was not what held these lines back: growing it would only allow a burst later.
+	case queued < queueTarget/2:
+		w.cwnd = min(w.cwnd+freed, limit) // about doubling each round trip
+	default:
+		w.cwnd = min(w.cwnd+max(int(int64(freed)*framePayloadMax/int64(w.cwnd)), 1), limit) // about a frame each round trip
+	}
+	w.limited = false
+	w.cwnd = max(w.cwnd, need)
+	// When the return queue drains, cap forward queueing against the latest path sample.
+	if queued > queueTarget && w.rate > 0 {
+		w.cwnd = max(min(w.cwnd, w.bytesAtRate(addDuration(latest, 2*queueTarget).Seconds())), windowMin)
+	}
+}
+
+// Sample delivery on the receiver clock; sustained queueing after a rate drop invalidates older peaks.
+func (w *creditWindow) noteRate(recv uint32, now time.Time, queued time.Duration, inFlight bool) {
+	m := &w.mark
+	busy := queued > queueTarget && inFlight
+	if !m.set || before(recv, m.recv) {
+		*m = rateMark{acked: w.done, recv: recv, set: true, saturated: busy}
+		return
+	}
+	span := recv - m.recv
+	if span < rateSpan {
+		if !busy {
+			m.saturated = false
+		}
+		return
+	}
+	r := float64(w.done-m.acked) / (float64(span) / 1000)
+	saturated := m.saturated && busy
+	*m = rateMark{acked: w.done, recv: recv, set: true, saturated: busy}
+	remember(&w.rates, &w.nextRate, rateSample{rate: r, at: now})
+	if saturated && queued > 4*queueTarget && r < w.rate {
+		for i := range w.rates {
+			w.rates[i].rate = min(w.rates[i].rate, r)
+		}
+	}
+	w.rate = 0
+	for _, s := range w.rates {
+		if !s.at.IsZero() && now.Sub(s.at) < rateFor {
+			w.rate = max(w.rate, s.rate)
+		}
+	}
+}
+
+// baseDelay tracks the minimum wrapping delay over the most recent five minutes.
+type baseDelay struct {
+	slot [baseSlots]uint32
+	at   [baseSlots]int64 // the minute each slot is for
+	set  [baseSlots]bool
+}
+
+const baseSlots = 5
+
+// before: a is less than b, as wrapping millisecond counts are (they never differ by half their range here).
+func before(a, b uint32) bool { return int32(a-b) < 0 }
+
+func (b *baseDelay) add(d uint32, now time.Time) {
+	minute := now.Unix() / 60
+	i := int((minute%baseSlots + baseSlots) % baseSlots)
+	if !b.set[i] || b.at[i] != minute {
+		b.slot[i], b.at[i], b.set[i] = d, minute, true
+	} else if before(d, b.slot[i]) {
+		b.slot[i] = d
+	}
+}
+
+func (b *baseDelay) min() uint32 {
+	newest := int64(-1 << 63)
+	for i, m := range b.at {
+		if b.set[i] {
+			newest = max(newest, m)
+		}
+	}
+	var out uint32
+	found := false
+	for i, d := range b.slot {
+		if b.set[i] && newest-b.at[i] < baseSlots && (!found || before(d, out)) {
+			out, found = d, true
+		}
+	}
+	return out
+}
+
+func (w *creditWindow) resumed(peerRead uint64, now time.Time) {
+	w.releaseThrough(peerRead)
+	for i := range w.sent {
+		w.sent[i].at = now
+	}
+	sent, inFlight, done := w.sent, w.inFlight, w.done
+	*w = newCreditWindow()
+	w.sent, w.inFlight, w.done = sent, inFlight, done
+}
+
+// Advance the cumulative ACK frontier without shifting the remaining frames.
+func (w *creditWindow) releaseThrough(seq uint64) (freed int, sample sentFrame) {
+	n := 0
+	for n < len(w.sent) && w.sent[n].seq <= seq {
+		f := w.sent[n]
+		freed += f.bytes
+		if f.seq == seq {
+			sample = f
+		}
+		n++
+	}
+	if n == len(w.sent) {
+		w.sent = w.sent[:0]
+	} else {
+		w.sent = w.sent[n:]
+	}
+	w.inFlight -= freed
+	if w.done > (1<<63-1)-int64(freed) {
+		// Start a fresh delivery-rate sample at counter exhaustion.
+		w.done, w.mark = 0, rateMark{}
+	}
+	w.done += int64(freed)
+	return
 }

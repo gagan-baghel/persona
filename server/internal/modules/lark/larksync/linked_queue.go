@@ -2,68 +2,34 @@ package larksync
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"sort"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/lark/syncalgo"
 	"github.com/nwverse/persona/server/internal/botcard"
+	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/larksyncwire"
 )
 
-// Pending linked-document queue constants and retry schedule.
 const (
-	// pendingLinksMost caps the per-binding persisted queue in lark_sync_cursors.
-	pendingLinksMost = 5000
-
-	// recentLinkWindow: during an initial chat/search backfill (no prior cursor), messages within the last 24 hours
-	// still receive live (non-backfill) priority so fresh links are never stuck behind older historical messages.
-	recentLinkWindow = 24 * time.Hour
-
-	linkStatusPending      = ""
-	linkStatusForbidden    = "forbidden"
-	linkStatusScopeMissing = "scope_missing"
-	linkStatusFailed       = "failed"
-
-	transientLinkRetryWait = 15 * time.Minute
+	recentLinkWindow       = syncalgo.RecentLinkWindow
+	linkStatusPending      = syncalgo.LinkPending
+	linkStatusForbidden    = syncalgo.LinkForbidden
+	linkStatusScopeMissing = syncalgo.LinkScopeMissing
+	linkStatusFailed       = syncalgo.LinkFailed
+	transientLinkRetryWait = syncalgo.TransientLinkRetryWait
 )
 
-// linkRetryBackoff is the wait between automatic retries of forbidden (403) or scope_missing links when the binding's
-// authorization has not visibly changed yet. Links are never permanently abandoned; the wait caps at 24 hours.
-var linkRetryBackoff = []time.Duration{
-	time.Hour,
-	6 * time.Hour,
-	24 * time.Hour,
-}
+type pendingLink = syncalgo.PendingLink
 
-// pendingLink is one cloud document or wiki link persisted in lark_sync_cursors[larksyncwire.PendingLinksCursor].
-type pendingLink struct {
-	Token         string `json:"token"`
-	ObjType       string `json:"obj_type"`
-	URL           string `json:"url,omitempty"`
-	Alias         string `json:"alias,omitempty"`
-	Title         string `json:"title,omitempty"`
-	Edited        int64  `json:"edited,omitempty"`
-	MessageAt     int64  `json:"message_at,omitempty"`
-	Backfill      bool   `json:"backfill,omitempty"`
-	Status        string `json:"status,omitempty"`
-	Reason        string `json:"reason,omitempty"`
-	LastAttemptAt int64  `json:"last_attempt_at,omitempty"`
-	RetryAfter    int64  `json:"retry_after,omitempty"`
-	Attempts      int    `json:"attempts,omitempty"`
-}
+var linkRules = syncalgo.NewLinkRules(entrySignalRank, kbwire.CanonicalSignals,
+	larksyncwire.EntryMessage, larksyncwire.EntryDocSearch, kbwire.SignalMentions)
 
-// pendingLinksState is the JSON envelope stored under larksyncwire.PendingLinksCursor.
-type pendingLinksState struct {
-	AuthEpoch string        `json:"auth_epoch,omitempty"`
-	Items     []pendingLink `json:"items,omitempty"`
-}
+func pendingLinkEntries(it *pendingLink) []string { return linkRules.Entries(it) }
 
 // ExtractDocLinks extracts Feishu / Lark cloud document and wiki links (excluding minutes, handled by readMinutes)
 // from a synced message text (larksyncwire.PendingLinkBackfiller).
@@ -90,113 +56,45 @@ func (*Syncer) ExtractDocLinks(text string) []larksyncwire.PendingLinkCandidate 
 // MergePendingLinks merges historical remediation candidates into an existing PendingLinksCursor payload as Backfill
 // entries without duplicating tokens (or resolved wiki aliases) or downgrading existing live entries.
 func (*Syncer) MergePendingLinks(existingCursor string, add []larksyncwire.PendingLinkCandidate) (string, int) {
-	if len(add) == 0 {
-		return existingCursor, 0
-	}
-	st := parsePendingLinksState(existingCursor)
-	byToken := map[string]*pendingLink{}
-	byAlias := map[string]string{}
-	for i := range st.Items {
-		it := st.Items[i]
-		if it.Token == "" || it.ObjType == "" {
-			continue
-		}
-		cp := it
-		byToken[cp.Token] = &cp
-		if cp.Alias != "" {
-			byAlias[cp.Alias] = cp.Token
-		}
-	}
-	added := 0
+	candidates := make([]syncalgo.LinkCandidate, 0, len(add))
 	for _, c := range add {
-		objType := string(c.ObjType)
-		if c.Token == "" || objType == "" || objType == "minutes" {
-			continue
+		if c.ObjType != "minutes" {
+			candidates = append(candidates, syncalgo.LinkCandidate{
+				Token: c.Token, ObjType: syncalgo.ObjectType(c.ObjType), URL: c.URL, MessageAt: c.MessageAt,
+			})
 		}
-		if _, ok := byToken[c.Token]; ok {
-			continue
-		}
-		if _, ok := byAlias[c.Token]; ok {
-			continue
-		}
-		msgAt := int64(0)
-		if !c.MessageAt.IsZero() {
-			msgAt = c.MessageAt.Unix()
-		}
-		cp := pendingLink{
-			Token:     c.Token,
-			ObjType:   objType,
-			URL:       c.URL,
-			MessageAt: msgAt,
-			Backfill:  true,
-		}
-		byToken[cp.Token] = &cp
-		added++
 	}
-	if added == 0 {
-		return existingCursor, 0
-	}
-	items := collectAndTrimPendingLinks(byToken)
-	raw, err := marshalPendingLinksState(st.AuthEpoch, items)
-	if err != nil {
-		return existingCursor, 0
-	}
-	return raw, added
+	return syncalgo.MergePendingLinks(existingCursor, candidates, time.Time{})
 }
 
-func parsePendingLinksState(raw string) pendingLinksState {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "{}" {
-		return pendingLinksState{}
+// mergeExternalKBLinks merges link-only Feishu / Lark document, wiki, and minutes stubs recorded in the knowledge base
+// by other connectors into an existing PendingLinksCursor payload. Existing queued tokens (and resolved wiki aliases)
+// keep their status and retry schedule; links seen within recentLinkWindow receive live priority.
+func mergeExternalKBLinks(existingCursor string, kbItems []kbwire.Item, haveBody map[string]bool, aliasHasBody map[string]bool, now time.Time) (string, int) {
+	refs := make([]syncalgo.LinkReference, len(kbItems))
+	for i, it := range kbItems {
+		refs[i] = syncalgo.LinkReference{URL: it.URL, At: it.At}
 	}
-	var st pendingLinksState
-	if err := json.Unmarshal([]byte(raw), &st); err != nil {
-		return pendingLinksState{}
-	}
-	return st
+	candidates := slices.DeleteFunc(syncalgo.ExternalLinks(refs), func(c syncalgo.LinkCandidate) bool {
+		key := larksyncwire.KeyDoc + c.Token
+		if c.ObjType == syncalgo.ObjMinutes {
+			key = larksyncwire.KeyMinute + c.Token
+		}
+		return haveBody[key] || aliasHasBody[c.Token]
+	})
+	return syncalgo.MergePendingLinks(existingCursor, candidates, now)
+}
+
+func parsePendingLinksState(raw string) syncalgo.PendingLinksState {
+	return syncalgo.ParsePendingLinksState(raw)
 }
 
 func marshalPendingLinksState(epoch string, items []pendingLink) (string, error) {
-	if len(items) == 0 {
-		return "{}", nil
-	}
-	b, err := json.Marshal(pendingLinksState{AuthEpoch: epoch, Items: items})
-	if err != nil {
-		return "", err
-	}
-	return string(b), nil
+	return syncalgo.MarshalPendingLinksState(epoch, items)
 }
 
-// authEpoch fingerprints the binding's current user authorization (AuthorizedAt + sorted unique GrantedScopes).
-// When the owner re-authorizes or gains new scopes, the epoch changes and blocked links wake up immediately.
 func authEpoch(b larksyncwire.Binding) string {
-	if b.AuthorizedAt.IsZero() && len(b.GrantedScopes) == 0 {
-		return ""
-	}
-	scopes := append([]string(nil), b.GrantedScopes...)
-	sort.Strings(scopes)
-	uniq := scopes[:0]
-	for _, s := range scopes {
-		if s != "" && (len(uniq) == 0 || uniq[len(uniq)-1] != s) {
-			uniq = append(uniq, s)
-		}
-	}
-	var sb strings.Builder
-	if !b.AuthorizedAt.IsZero() {
-		sb.WriteString(strconv.FormatInt(b.AuthorizedAt.UTC().Unix(), 10))
-	}
-	sb.WriteByte('|')
-	sb.WriteString(strings.Join(uniq, ","))
-	sum := sha256.Sum256([]byte(sb.String()))
-	return hex.EncodeToString(sum[:8])
-}
-
-func retryBackoffFor(attempts int) time.Duration {
-	if attempts <= 1 {
-		return linkRetryBackoff[0]
-	}
-	idx := min(attempts-1, len(linkRetryBackoff)-1)
-	return linkRetryBackoff[idx]
+	return syncalgo.AuthEpoch(b.AuthorizedAt, b.GrantedScopes)
 }
 
 // loadPendingLinks loads the binding's persisted pending linked-doc queue from cursors once per run, waking
@@ -248,7 +146,7 @@ func (r *run) enqueueDocLeads() {
 		}
 		r.upsertPendingLink(pendingLink{
 			Token:     l.token,
-			ObjType:   l.objType,
+			ObjType:   syncalgo.ObjectType(l.objType),
 			URL:       l.url,
 			MessageAt: l.messageAt,
 			Backfill:  l.backfill,
@@ -258,115 +156,26 @@ func (r *run) enqueueDocLeads() {
 
 // upsertPendingLink inserts or merges item into r.pendingLinks, deduplicating by Token (obj_token) and resolved wiki
 // Alias. Live references promote backfill items and clear retry delays when referenced again in a newer message.
-func (r *run) upsertPendingLink(item pendingLink, fromLiveRun bool) {
-	if item.Token == "" || item.ObjType == "" {
-		return
-	}
-	cur := r.pendingLinks[item.Token]
-	if cur == nil {
-		for _, existing := range r.pendingLinks {
-			if existing.Alias != "" && existing.Alias == item.Token {
-				cur = existing
-				break
-			}
-		}
-	}
-	if cur == nil {
-		cp := item
-		r.pendingLinks[cp.Token] = &cp
-		if fromLiveRun {
-			r.pendingLinksDirty = true
-		}
-		return
-	}
-	changed := false
-	if item.MessageAt > cur.MessageAt {
-		cur.MessageAt = item.MessageAt
-		changed = true
-	}
-	if !item.Backfill && cur.Backfill {
-		cur.Backfill = false
-		changed = true
-	}
-	if item.Alias != "" && cur.Alias == "" {
-		cur.Alias = item.Alias
-		changed = true
-	}
-	if item.Title != "" && cur.Title == "" {
-		cur.Title = item.Title
-		changed = true
-	}
-	if item.Edited > cur.Edited {
-		cur.Edited = item.Edited
-		changed = true
-	}
-	if item.URL != "" && (cur.URL == "" || (strings.Contains(cur.URL, "/wiki/") && !strings.Contains(item.URL, "/wiki/"))) {
-		cur.URL = item.URL
-		changed = true
-	}
-	if fromLiveRun && cur.Status != linkStatusPending && (item.MessageAt == 0 || item.MessageAt > cur.LastAttemptAt) {
-		if cur.RetryAfter != 0 {
-			cur.RetryAfter = 0
-			changed = true
-		}
-	}
+// It reports whether r.pendingLinks was inserted into or updated.
+func (r *run) upsertPendingLink(item pendingLink, fromLiveRun bool) bool {
+	changed := linkRules.Upsert(r.pendingLinks, item, fromLiveRun)
 	if changed && fromLiveRun {
 		r.pendingLinksDirty = true
 	}
+	return changed
 }
 
-// resolvePendingWiki migrates a queued wiki node_token entry to its resolved obj_token, deduplicating against any
-// existing obj_token entry in r.pendingLinks.
 func (r *run) resolvePendingWiki(nodeToken string, node wikiNodeInfo) *pendingLink {
-	old := r.pendingLinks[nodeToken]
-	if old == nil {
-		return nil
+	resolved := linkRules.ResolveWiki(r.pendingLinks, nodeToken, pendingLink{
+		Token: node.objToken, ObjType: syncalgo.ObjectType(node.objType), Title: node.title, Edited: node.edited,
+	})
+	if resolved != nil {
+		r.pendingLinksDirty = true
 	}
-	delete(r.pendingLinks, nodeToken)
-	r.pendingLinksDirty = true
-
-	merged := pendingLink{
-		Token:     node.objToken,
-		ObjType:   node.objType,
-		URL:       old.URL,
-		Alias:     nodeToken,
-		Title:     cmpString(old.Title, node.title),
-		Edited:    max(old.Edited, node.edited),
-		MessageAt: old.MessageAt,
-		Backfill:  old.Backfill,
-		Status:    old.Status,
-		Reason:    old.Reason,
-		Attempts:  old.Attempts,
-	}
-	if existing := r.pendingLinks[node.objToken]; existing != nil {
-		if merged.MessageAt > existing.MessageAt {
-			existing.MessageAt = merged.MessageAt
-		}
-		if !merged.Backfill {
-			existing.Backfill = false
-		}
-		if existing.Alias == "" {
-			existing.Alias = nodeToken
-		}
-		if existing.Title == "" {
-			existing.Title = merged.Title
-		}
-		if merged.Edited > existing.Edited {
-			existing.Edited = merged.Edited
-		}
-		if existing.URL == "" {
-			existing.URL = merged.URL
-		}
-		if merged.Status == linkStatusPending && existing.Status != linkStatusPending {
-			existing.RetryAfter = 0
-		}
-		return existing
-	}
-	r.pendingLinks[node.objToken] = &merged
-	return &merged
+	return resolved
 }
 
-func (r *run) markPendingFailure(token, status, reason string, wait time.Duration) {
+func (r *run) markPendingFailure(token string, status syncalgo.LinkStatus, reason string, wait time.Duration) {
 	it := r.pendingLinks[token]
 	if it == nil {
 		return
@@ -377,7 +186,7 @@ func (r *run) markPendingFailure(token, status, reason string, wait time.Duratio
 	it.LastAttemptAt = now.Unix()
 	it.Attempts++
 	if wait <= 0 {
-		wait = retryBackoffFor(it.Attempts)
+		wait = syncalgo.LinkRetryDelay(it.Attempts)
 	}
 	it.RetryAfter = now.Add(wait).Unix()
 	r.pendingLinksDirty = true
@@ -392,11 +201,13 @@ func (r *run) removePendingLink(token string) {
 
 // deferForScope queues a listed document whose kind a missing scope refused as a scope_missing link: it is read
 // again once the authorization changes (loadPendingLinks) and reported as a scope gap until then (reportScopeGaps).
-// A document already waiting for a scope keeps its retry schedule.
-func (r *run) deferForScope(c docCandidate, err error) {
+// A document already waiting for a scope keeps its retry schedule, while preserving its originating entry and signals.
+func (r *run) deferForScope(entry string, c docCandidate, err error) {
 	r.loadPendingLinks()
-	r.upsertPendingLink(pendingLink{Token: c.objToken, ObjType: c.objType, URL: c.url, Alias: c.alias, Title: c.title,
-		Edited: c.edited, Backfill: true}, false)
+	if r.upsertPendingLink(pendingLink{Token: c.objToken, ObjType: syncalgo.ObjectType(c.objType), URL: c.url, Alias: c.alias, Title: c.title,
+		Entries: linkRules.CompactEntries([]string{entry}), Signals: linkRules.CompactSignals(c.signals), Edited: c.edited, Backfill: true}, false) {
+		r.pendingLinksDirty = true
+	}
 	if it := r.pendingLinks[c.objToken]; it != nil && it.Status != linkStatusScopeMissing {
 		r.markPendingFailure(c.objToken, linkStatusScopeMissing, unreadableReason(err), 0)
 	}
@@ -407,7 +218,7 @@ func (r *run) deferForScope(c docCandidate, err error) {
 func (r *run) reportScopeGaps() {
 	for _, tok := range sortedKeys(r.pendingLinks) {
 		if it := r.pendingLinks[tok]; it.Status == linkStatusScopeMissing {
-			r.noteScopeGap(it.ObjType, it.Reason)
+			r.noteScopeGap(string(it.ObjType), it.Reason)
 		}
 	}
 }
@@ -416,7 +227,7 @@ func (r *run) reportScopeGaps() {
 // succeeds (proving the missing scope was restored).
 func (r *run) wakeScopeType(objType string) {
 	for _, it := range r.pendingLinks {
-		if it.Status == linkStatusScopeMissing && it.ObjType == objType && it.RetryAfter != 0 {
+		if it.Status == linkStatusScopeMissing && string(it.ObjType) == objType && it.RetryAfter != 0 {
 			it.Status = linkStatusPending
 			it.RetryAfter = 0
 			it.Attempts = 0
@@ -425,57 +236,39 @@ func (r *run) wakeScopeType(objType string) {
 	}
 }
 
-// comparePendingLinkPriority orders links for fetching:
-// 1. Live / recent links (!Backfill) before historical backfill / remediation links (Backfill).
-// 2. Fresh never-attempted links (Attempts == 0) before retries (Attempts > 0).
-// 3. Newer message timestamps (MessageAt DESC) before older ones.
-// 4. Deterministic token tie-breaker.
-func comparePendingLinkPriority(a, b pendingLink) bool {
-	if a.Backfill != b.Backfill {
-		return !a.Backfill
-	}
-	aFresh := a.Attempts == 0 && a.Status == linkStatusPending
-	bFresh := b.Attempts == 0 && b.Status == linkStatusPending
-	if aFresh != bFresh {
-		return aFresh
-	}
-	if a.MessageAt != b.MessageAt {
-		return a.MessageAt > b.MessageAt
-	}
-	return a.Token < b.Token
-}
-
-func collectAndTrimPendingLinks(byToken map[string]*pendingLink) []pendingLink {
-	items := make([]pendingLink, 0, len(byToken))
-	for _, it := range byToken {
-		items = append(items, *it)
-	}
-	sort.Slice(items, func(i, j int) bool {
-		return comparePendingLinkPriority(items[i], items[j])
-	})
-	if len(items) > pendingLinksMost {
-		items = items[:pendingLinksMost]
-	}
-	return items
-}
-
 // savePendingLinks merges any unfetched valid leads (even if readLinkedDocs was skipped due to budget exhaustion),
 // prunes links already fetched with content in this run, and stages the updated queue cursor when changed.
 func (r *run) savePendingLinks() {
 	r.enqueueDocLeads()
 	for tok, it := range r.pendingLinks {
+		if it.ObjType == syncalgo.ObjMinutes {
+			if st := r.docs[larksyncwire.KeyMinute+tok]; st != nil && st.fetched && st.lastErr == nil && (st.doc.Body != "" || st.doc.Revision > 0) {
+				st.sightings = append(st.sightings, sighting{
+					resource: larksyncwire.PendingLinksCursor,
+					ref:      r.ref(larksyncwire.EntryMessage),
+					revision: st.doc.Revision,
+				})
+				delete(r.pendingLinks, tok)
+				r.pendingLinksDirty = true
+			}
+			continue
+		}
 		docTok := tok
-		if it.ObjType == "wiki" {
+		if it.ObjType == syncalgo.ObjWiki {
 			if node, ok := r.wikiNodes[tok]; ok && node.objToken != "" {
 				docTok = node.objToken
 			}
 		}
 		if st := r.docs[larksyncwire.KeyDoc+docTok]; st != nil && st.fetched && st.lastErr == nil && (st.doc.Body != "" || st.doc.Revision > 0) {
-			st.sightings = append(st.sightings, sighting{
-				resource: larksyncwire.PendingLinksCursor,
-				ref:      r.ref(larksyncwire.EntryMessage),
-				revision: st.doc.Revision,
-			})
+			sigs := linkRules.Signals(it)
+			for _, entry := range pendingLinkEntries(it) {
+				st.sightings = append(st.sightings, sighting{
+					resource: larksyncwire.PendingLinksCursor,
+					ref:      r.ref(entry),
+					revision: st.doc.Revision,
+					signals:  sigs,
+				})
+			}
 			delete(r.pendingLinks, tok)
 			r.pendingLinksDirty = true
 		}
@@ -487,7 +280,7 @@ func (r *run) savePendingLinks() {
 	if !r.pendingLinksDirty && prev != "" {
 		return
 	}
-	items := collectAndTrimPendingLinks(r.pendingLinks)
+	items := syncalgo.CollectAndTrimPendingLinks(r.pendingLinks)
 	raw, err := marshalPendingLinksState(r.pendingLinksAuth, items)
 	if err != nil {
 		return
@@ -505,7 +298,8 @@ func isPermissionCode(code int) bool {
 		1061005, // drive no permission
 		1062007, // drive permission denied
 		1254302, // bitable permission denied
-		90202:   // sheets permission denied
+		90202,   // sheets permission denied
+		2091005: // minutes permission denied / export not allowed
 		return true
 	}
 	return false
@@ -539,24 +333,9 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 		return nil
 	}
 
-	nowSec := r.s.now().Unix()
-	ready := make([]string, 0, len(r.pendingLinks))
-	for tok, it := range r.pendingLinks {
-		if it.RetryAfter > nowSec {
-			continue
-		}
-		ready = append(ready, tok)
-	}
+	ready, capped := syncalgo.ReadyLinks(r.pendingLinks, r.s.now(), linkedDocsMost)
 	if len(ready) == 0 {
 		return nil
-	}
-	sort.Slice(ready, func(i, j int) bool {
-		return comparePendingLinkPriority(*r.pendingLinks[ready[i]], *r.pendingLinks[ready[j]])
-	})
-	capped := false
-	if len(ready) > linkedDocsMost {
-		ready = ready[:linkedDocsMost]
-		capped = true
 	}
 
 	const linkRes = larksyncwire.PendingLinksCursor
@@ -588,8 +367,12 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 				if direct[i].url == "" || (strings.Contains(direct[i].url, "/wiki/") && c.alias == "" && c.url != "") {
 					direct[i].url = cmpString(c.url, direct[i].url)
 				}
+				direct[i].entries = linkRules.CanonicalEntries(append(direct[i].entries, c.entries...))
+				direct[i].signals = kbwire.CanonicalSignals(append(direct[i].signals, c.signals...))
 				return
 			}
+			c.entries = linkRules.CanonicalEntries(c.entries)
+			c.signals = kbwire.CanonicalSignals(c.signals)
 			directIdx[c.objToken] = len(direct)
 			direct = append(direct, c)
 		}
@@ -604,24 +387,70 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 			if it == nil {
 				continue // already resolved/deduplicated earlier in this run
 			}
-			if it.ObjType != "wiki" {
+			if it.ObjType == syncalgo.ObjMinutes {
+				if serr := scopeBlocked["minutes"]; serr != nil {
+					r.markPendingFailure(it.Token, linkStatusScopeMissing, unreadableReason(serr), 0)
+					continue
+				}
+				key := larksyncwire.KeyMinute + it.Token
+				if err := r.lookup(ctx, key); err != nil {
+					if fatal(err) {
+						return err
+					}
+					r.fail("links:minutes:"+it.Token, err)
+					r.markPendingFailure(it.Token, linkStatusFailed, unreadableReason(err), transientLinkRetryWait)
+					continue
+				}
+				if err := r.readMinute(ctx, linkRes, key, minuteLead{token: it.Token, url: it.URL, resource: linkRes, entry: larksyncwire.EntryMessage}); err != nil {
+					if fatal(err) {
+						return err
+					}
+					if e := asSyncError(err); e != nil {
+						switch e.Kind {
+						case larksyncwire.ErrKindRateLimited:
+							r.fail("links", err)
+							return nil
+						case larksyncwire.ErrKindScope:
+							r.noteScopeGap("minutes", err.Error())
+							scopeBlocked["minutes"] = err
+							r.markPendingFailure(it.Token, linkStatusScopeMissing, unreadableReason(err), 0)
+							continue
+						}
+					}
+					r.fail("links:minutes:"+it.Token, err)
+					r.markPendingFailure(it.Token, linkStatusFailed, unreadableReason(err), transientLinkRetryWait)
+					continue
+				}
+				st := r.docs[key]
+				if st != nil && isPermissionError(st.lastErr) {
+					r.markPendingFailure(it.Token, linkStatusForbidden, cmpString(st.doc.Note, unreadableReason(st.lastErr)), 0)
+					continue
+				}
+				if st != nil && st.fetched && st.doc.Body != "" {
+					r.wakeScopeType("minutes")
+				}
+				r.removePendingLink(it.Token)
+				continue
+			}
+			if it.ObjType != syncalgo.ObjWiki {
 				addDirect(linkedCandidate{
 					docCandidate: docCandidate{
 						objToken: it.Token,
-						objType:  it.ObjType,
+						objType:  string(it.ObjType),
 						title:    it.Title,
 						url:      it.URL,
 						alias:    it.Alias,
 						edited:   it.Edited,
+						signals:  linkRules.Signals(it),
 					},
 					resource: linkRes,
-					entry:    larksyncwire.EntryMessage,
+					entries:  pendingLinkEntries(it),
 				})
 				continue
 			}
 			if serr := scopeBlocked["wiki"]; serr != nil {
 				reason := unreadableReason(serr)
-				r.recordUnreadableDoc(linkRes, larksyncwire.EntryMessage, it.Token, "wiki", it.Token, it.URL, reason)
+				r.recordUnreadableEntries(linkRes, pendingLinkEntries(it), it.Token, "wiki", it.Token, it.URL, reason, linkRules.Signals(it)...)
 				r.markPendingFailure(it.Token, linkStatusScopeMissing, reason, 0)
 				continue
 			}
@@ -633,6 +462,8 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 						ObjToken    string `json:"obj_token"`
 						ObjType     string `json:"obj_type"`
 						Title       string `json:"title"`
+						Owner       string `json:"owner"`
+						Creator     string `json:"creator"`
 						ObjEditTime string `json:"obj_edit_time"`
 					} `json:"node"`
 				}
@@ -655,7 +486,7 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 							// A gap, not a failure: the link waits as scope_missing (reportScopeGaps).
 							scopeBlocked["wiki"] = err
 							reason := unreadableReason(err)
-							r.recordUnreadableDoc(linkRes, larksyncwire.EntryMessage, it.Token, "wiki", it.Token, it.URL, reason)
+							r.recordUnreadableEntries(linkRes, pendingLinkEntries(it), it.Token, "wiki", it.Token, it.URL, reason, linkRules.Signals(it)...)
 							r.markPendingFailure(it.Token, linkStatusScopeMissing, reason, 0)
 							continue
 						case larksyncwire.ErrKindTransient:
@@ -665,7 +496,7 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 						}
 					}
 					reason := unreadableReason(err)
-					r.recordUnreadableDoc(linkRes, larksyncwire.EntryMessage, it.Token, "wiki", it.Token, it.URL, reason)
+					r.recordUnreadableEntries(linkRes, pendingLinkEntries(it), it.Token, "wiki", it.Token, it.URL, reason, linkRules.Signals(it)...)
 					if isPermissionError(err) {
 						r.markPendingFailure(it.Token, linkStatusForbidden, reason, 0)
 					} else {
@@ -677,6 +508,8 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 					objToken: data.Node.ObjToken,
 					objType:  strings.ToLower(data.Node.ObjType),
 					title:    data.Node.Title,
+					owner:    strings.TrimSpace(data.Node.Owner),
+					creator:  strings.TrimSpace(data.Node.Creator),
 					edited:   parseUnix(data.Node.ObjEditTime),
 				}
 				r.wikiNodes[it.Token] = node
@@ -695,17 +528,26 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 			if resolved == nil {
 				continue
 			}
+			sigs := linkRules.Signals(resolved)
+			if node.personal || r.isOwner(node.owner) || r.isOwner(node.creator) {
+				sigs = kbwire.CanonicalSignals(append(sigs, kbwire.SignalAuthored))
+				if compacted := linkRules.CompactSignals(sigs); !slices.Equal(resolved.Signals, compacted) {
+					resolved.Signals = compacted
+					r.pendingLinksDirty = true
+				}
+			}
 			addDirect(linkedCandidate{
 				docCandidate: docCandidate{
 					objToken: resolved.Token,
-					objType:  resolved.ObjType,
+					objType:  string(resolved.ObjType),
 					title:    resolved.Title,
 					url:      resolved.URL,
 					alias:    resolved.Alias,
 					edited:   resolved.Edited,
+					signals:  sigs,
 				},
 				resource: linkRes,
-				entry:    larksyncwire.EntryMessage,
+				entries:  pendingLinkEntries(resolved),
 			})
 		}
 
@@ -755,6 +597,9 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 					if m.docType != "" && docType(m.docType) {
 						direct[i].objType = m.docType
 					}
+					if r.isOwner(m.ownerID) {
+						direct[i].signals = kbwire.CanonicalSignals(append(direct[i].signals, kbwire.SignalAuthored))
+					}
 					if pl := r.pendingLinks[tok]; pl != nil {
 						if pl.Title == "" && direct[i].title != "" {
 							pl.Title = direct[i].title
@@ -768,8 +613,12 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 							pl.URL = direct[i].url
 							r.pendingLinksDirty = true
 						}
-						if direct[i].objType != "" && pl.ObjType != direct[i].objType {
-							pl.ObjType = direct[i].objType
+						if direct[i].objType != "" && string(pl.ObjType) != direct[i].objType {
+							pl.ObjType = syncalgo.ObjectType(direct[i].objType)
+							r.pendingLinksDirty = true
+						}
+						if compacted := linkRules.CompactSignals(direct[i].signals); !slices.Equal(pl.Signals, compacted) {
+							pl.Signals = compacted
 							r.pendingLinksDirty = true
 						}
 					}
@@ -788,20 +637,20 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 			}
 			if serr := scopeBlocked[c.objType]; serr != nil {
 				reason := unreadableReason(serr)
-				r.recordUnreadableDoc(c.resource, c.entry, c.objToken, c.objType, c.alias, c.url, reason)
+				r.recordUnreadableEntries(c.resource, c.entries, c.objToken, c.objType, c.alias, c.url, reason, c.signals...)
 				r.markPendingFailure(c.objToken, linkStatusScopeMissing, reason, 0)
 				continue
 			}
 			if c.objType == "file" && c.title == "" {
 				if serr := scopeBlocked["meta"]; serr != nil {
 					reason := unreadableReason(serr)
-					r.recordUnreadableDoc(c.resource, c.entry, c.objToken, c.objType, c.alias, c.url, reason)
+					r.recordUnreadableEntries(c.resource, c.entries, c.objToken, c.objType, c.alias, c.url, reason, c.signals...)
 					r.markPendingFailure(c.objToken, linkStatusScopeMissing, reason, 0)
 					continue
 				}
 				if c.metaFailCode != 0 {
 					reason := fmt.Sprintf("unreadable: drive metadata failed (code %d)", c.metaFailCode)
-					r.recordUnreadableDoc(c.resource, c.entry, c.objToken, c.objType, c.alias, c.url, reason)
+					r.recordUnreadableEntries(c.resource, c.entries, c.objToken, c.objType, c.alias, c.url, reason, c.signals...)
 					if isPermissionCode(c.metaFailCode) {
 						r.markPendingFailure(c.objToken, linkStatusForbidden, reason, 0)
 					} else {
@@ -810,7 +659,11 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 					continue
 				}
 			}
-			if err := r.consider(ctx, c.resource, c.entry, c.docCandidate); err != nil {
+			primaryEntry := larksyncwire.EntryMessage
+			if len(c.entries) > 0 {
+				primaryEntry = c.entries[0]
+			}
+			if err := r.consider(ctx, c.resource, primaryEntry, c.docCandidate); err != nil {
 				if fatal(err) {
 					return err
 				}
@@ -823,7 +676,7 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 						// A gap, not a failure: the link waits as scope_missing (reportScopeGaps).
 						scopeBlocked[c.objType] = err
 						reason := unreadableReason(err)
-						r.recordUnreadableDoc(c.resource, c.entry, c.objToken, c.objType, c.alias, c.url, reason)
+						r.recordUnreadableEntries(c.resource, c.entries, c.objToken, c.objType, c.alias, c.url, reason, c.signals...)
 						r.markPendingFailure(c.objToken, linkStatusScopeMissing, reason, 0)
 						continue
 					}
@@ -833,6 +686,21 @@ func (r *run) readLinkedDocs(ctx context.Context) error {
 				continue
 			}
 			st := r.docs[larksyncwire.KeyDoc+c.objToken]
+			if st != nil && len(c.entries) > 1 {
+				rev := max(st.doc.Revision, 0)
+				if n := len(st.sightings); n > 0 {
+					rev = st.sightings[n-1].revision
+				}
+				sigs := kbwire.CanonicalSignals(c.signals)
+				for _, entry := range c.entries[1:] {
+					st.sightings = append(st.sightings, sighting{
+						resource: c.resource,
+						ref:      r.ref(entry),
+						revision: rev,
+						signals:  sigs,
+					})
+				}
+			}
 			if st != nil && isPermissionError(st.lastErr) {
 				r.markPendingFailure(c.objToken, linkStatusForbidden, cmpString(st.doc.Note, unreadableReason(st.lastErr)), 0)
 				continue

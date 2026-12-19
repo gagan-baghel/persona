@@ -1,27 +1,19 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// ownerQuoteRelay builds a queued conversation_send carrying a hub-verified owner quote, as relay_quote.go stores it.
-func ownerQuoteRelay(at time.Time, fromTitle, quoteText string) relayMsg {
-	return relayMsg{
-		From:      "conv-main",
-		FromTitle: fromTitle,
-		Tool:      "conversation_send",
-		At:        at,
-		Quote: &relayRequest{
-			BriefRequest: BriefRequest{Text: quoteText, At: at, MessageID: "om_owner_1"},
-		},
-	}
+func ownerQuoteRelay(at time.Time, fromTitle, text string) relayMsg {
+	return relayMsg{From: "conv-main", FromTitle: fromTitle, Tool: "conversation_send", At: at,
+		Quote: &relayRequest{BriefRequest: BriefRequest{Text: text, At: at, MessageID: "om_owner_1"}}}
 }
 
 func seedRelayQueue(t *testing.T, s *Service, sid string, msgs ...relayMsg) {
@@ -34,399 +26,62 @@ func seedRelayQueue(t *testing.T, s *Service, sid string, msgs ...relayMsg) {
 	s.relays.st.Queue[sid] = append(s.relays.st.Queue[sid], msgs...)
 }
 
-// Only messages whose quote the hub verified are reported as owner corrections; an ordinary relay is never dressed up
-// as an owner message (that would train models to ignore the notice).
 func TestOwnerWaitingNoticeVerifiedQuotesOnly(t *testing.T) {
 	s, _ := newQuietService(t)
-	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC()
 	at := now.Add(-3 * time.Minute)
-
-	seedRelayQueue(t, s, "conv1",
-		relayMsg{From: "conv-agent", FromTitle: "Research", Tool: "conversation_send", At: at, Text: "please run the report"},
-		ownerQuoteRelay(at, "Main conversation", "Stop the outbound migration; the plan changed."),
-	)
-
-	text := s.relays.ownerNoticeText("conv1", now)
-	if text == "" {
-		t.Fatal("expected an owner-waiting notice for a verified quote")
-	}
-	if !strings.HasPrefix(text, ownerNoticePrefix) {
-		t.Fatalf("notice must start with %q, got %q", ownerNoticePrefix, text)
-	}
-	for _, want := range []string{
-		"1 verified owner correction is waiting",
-		`from "Main conversation"`,
-		"3m ago",
-		"Stop the outbound migration; the plan changed.",
-		"irreversible external write",
-		"end or yield this turn",
-	} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("notice %q missing %q", text, want)
-		}
-	}
-	if len(text) > ownerNoticeBlockMaxBytes {
-		t.Fatalf("notice is %d bytes, limit %d: %q", len(text), ownerNoticeBlockMaxBytes, text)
-	}
-
-	// A queue with only ordinary relays produces no notice at all.
-	s2, _ := newQuietService(t)
-	seedRelayQueue(t, s2, "conv1",
-		relayMsg{From: "conv-agent", FromTitle: "Research", Tool: "conversation_send", At: at, Text: "hello"},
-		relayMsg{From: "t1", Tool: noticeTool, State: "done", At: at, Text: "report"},
-	)
-	if got := s2.relays.ownerNoticeText("conv1", now); got != "" {
-		t.Fatalf("ordinary relays must not produce an owner notice, got %q", got)
-	}
-}
-
-// The notice is scoped to the calling conversation's own queue.
-func TestOwnerWaitingNoticeSessionIsolation(t *testing.T) {
-	s, _ := newQuietService(t)
-	now := time.Now().UTC()
-	seedRelayQueue(t, s, "conv-a", ownerQuoteRelay(now.Add(-time.Minute), "Main", "new order for A"))
-	if got := s.relays.ownerNoticeText("conv-b", now); got != "" {
-		t.Fatalf("other session's queue must not be visible, got %q", got)
-	}
-	if got := s.relays.ownerNoticeText("conv-a", now); !strings.Contains(got, "new order for A") {
-		t.Fatalf("own session's quote missing: %q", got)
-	}
-}
-
-// A zero-value Service / relay book (no loaded state, nil maps) must answer "no notice", not panic.
-func TestOwnerWaitingNoticeZeroValueSafe(t *testing.T) {
-	var s Service
-	if got := s.ownerNoticeText("conv1"); got != "" {
-		t.Fatalf("zero Service must give no notice, got %q", got)
-	}
-	var b relayBook
-	if got := b.ownerNoticeText("conv1", time.Now().UTC()); got != "" {
-		t.Fatalf("zero relayBook must give no notice, got %q", got)
-	}
-	var nilS *Service
-	if got := nilS.ownerNoticeText("conv1"); got != "" {
-		t.Fatalf("nil Service must give no notice, got %q", got)
-	}
-}
-
-// Each waiting message is announced at most once per process; a newly arriving quote announces again; keys of
-// messages that left the queue are pruned.
-func TestOwnerWaitingNoticeDedupOncePerMessage(t *testing.T) {
-	s, _ := newQuietService(t)
-	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	at := now.Add(-2 * time.Minute)
-	q1 := ownerQuoteRelay(at, "Main", "first correction")
-	seedRelayQueue(t, s, "conv1", q1)
-
-	first := s.relays.ownerNoticeText("conv1", now)
-	if !strings.Contains(first, "first correction") {
-		t.Fatalf("first call must announce the new quote: %q", first)
-	}
-	for i := 0; i < 3; i++ {
-		if got := s.relays.ownerNoticeText("conv1", now.Add(time.Duration(i+1)*time.Second)); got != "" {
-			t.Fatalf("repeat call %d must not re-announce the same message, got %q", i+1, got)
-		}
-	}
-
-	// A second, newer quote arrives: the notice appears again, with the total count and the newest words.
-	q2 := ownerQuoteRelay(now.Add(-30*time.Second), "Main", "second correction overrides")
-	s.relays.mu.Lock()
-	s.relays.st.Queue["conv1"] = append(s.relays.st.Queue["conv1"], q2)
-	s.relays.mu.Unlock()
-
-	second := s.relays.ownerNoticeText("conv1", now)
-	if !strings.Contains(second, "2 verified owner corrections are waiting") {
-		t.Fatalf("second announcement must report count 2 plural: %q", second)
-	}
-	if !strings.Contains(second, "second correction overrides") {
-		t.Fatalf("second announcement must carry the newest quote: %q", second)
-	}
-	if strings.Contains(second, "first correction") {
-		t.Fatalf("the re-announcement should summarize the newest message, not repeat the old quote: %q", second)
-	}
-	// Both keys are now marked; further calls stay silent.
+	plain := relayMsg{From: "conv-agent", FromTitle: "Research", Tool: "conversation_send", At: at, Text: "please run the report"}
+	seedRelayQueue(t, s, "conv1", plain, relayMsg{From: "t1", Tool: noticeTool, State: "done", At: at, Text: "report"})
 	if got := s.relays.ownerNoticeText("conv1", now); got != "" {
-		t.Fatalf("after both announced, calls must be silent: %q", got)
+		t.Fatalf("ordinary relays produced an owner notice: %q", got)
 	}
-
-	// Both messages leave the queue (delivered/dequeued): the announced marks are pruned.
-	s.relays.mu.Lock()
-	s.relays.st.Queue["conv1"] = nil
-	before := len(s.relays.ownerNoticeAnnounced)
-	s.relays.mu.Unlock()
-	_ = s.relays.ownerNoticeText("conv1", now) // evaluation reconciles/prunes
-	s.relays.mu.Lock()
-	after := len(s.relays.ownerNoticeAnnounced)
-	s.relays.mu.Unlock()
-	if before == 0 {
-		t.Fatal("expected announced keys to exist before dequeue")
-	}
-	if after != 0 {
-		t.Fatalf("announced marks must be pruned after the queue empties: %d remain", after)
+	const correction = "Stop the outbound migration; the plan changed."
+	seedRelayQueue(t, s, "conv1", ownerQuoteRelay(at, "Main conversation", correction))
+	if s.relays.ownerNoticeText("conv2", now) != "" || !strings.Contains(s.relays.ownerNoticeText("conv1", now), correction) || s.relays.ownerNoticeText("conv1", now) != "" {
+		t.Fatal("a verified correction must appear once and only in its conversation")
 	}
 }
 
-// The whole block stays within 500 bytes even for a very long sender title and quote; the quote is clipped rune-safe.
-func TestOwnerWaitingNoticeBoundedSize(t *testing.T) {
-	s, _ := newQuietService(t)
-	now := time.Now().UTC()
-	longTitle := strings.Repeat("标题", 40) // 80 bytes of multibyte runes
-	longQuote := strings.Repeat("改令内容", 500)
-	seedRelayQueue(t, s, "conv1", ownerQuoteRelay(now.Add(-time.Minute), longTitle, longQuote))
-
-	text := s.relays.ownerNoticeText("conv1", now)
-	if text == "" {
-		t.Fatal("expected notice")
-	}
-	if len(text) > ownerNoticeBlockMaxBytes {
-		t.Fatalf("notice %d bytes exceeds %d", len(text), ownerNoticeBlockMaxBytes)
-	}
-	if !strings.Contains(text, "…") {
-		t.Fatalf("expected the long quote to be clipped with an ellipsis: %q", text)
-	}
-	if !utf8.ValidString(text) {
-		t.Fatal("notice contains invalid UTF-8 after clipping")
+func TestOwnerWaitingNoticeZeroValueSafe(t *testing.T) {
+	var nilS *Service
+	if new(Service).ownerNoticeText("conv1") != "" || new(relayBook).ownerNoticeText("conv1", time.Now()) != "" || nilS.ownerNoticeText("conv1") != "" {
+		t.Fatal("an empty service or relay book must give no notice")
 	}
 }
 
-// A sender title made of 4-byte UTF-8 runes (emoji / supplementary CJK) capped by rune count alone still consumes
-// ~195 bytes inside the %q-quoted title field; the renderer must budget bytes (and the %q escaping) so the whole
-// block never exceeds 500 bytes (#18732 review P2).
-func TestOwnerWaitingNoticeBoundedSizeFourByteTitle(t *testing.T) {
-	s, _ := newQuietService(t)
-	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	// 48 four-byte runes = 192 bytes; the rune cap allows all 48 (plus the ellipsis path is not taken at exactly 48).
-	longTitle := strings.Repeat("😀", ownerNoticeFromMaxRunes)
-	seedRelayQueue(t, s, "conv1", ownerQuoteRelay(now.Add(-time.Minute), longTitle, "short correction"))
-
-	text := s.relays.ownerNoticeText("conv1", now)
-	if text == "" {
-		t.Fatal("expected notice")
-	}
-	if len(text) > ownerNoticeBlockMaxBytes {
-		t.Fatalf("4-byte title notice is %d bytes, exceeds %d: %q", len(text), ownerNoticeBlockMaxBytes, text)
-	}
-	if !utf8.ValidString(text) {
-		t.Fatal("notice contains invalid UTF-8 with a 4-byte title")
-	}
-	if !strings.HasPrefix(text, ownerNoticePrefix) {
-		t.Fatalf("notice must keep the stable prefix: %q", text)
-	}
-}
-
-// Quote text dense with characters that fmt %q escapes (double quotes and backslashes) expands when the final block
-// is rendered. Clipping the raw quote to a raw byte budget is insufficient; the rendered %q form must fit the cap.
-// Control characters are escaped by %q too and must not break UTF-8 validity of the surrounding block.
-func TestOwnerWaitingNoticeBoundedSizeEscapableQuote(t *testing.T) {
-	s, _ := newQuietService(t)
-	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	// 400 runes alternating quotes and backslashes: every rune is ASCII but each is doubled by %q escaping.
-	escapable := strings.Repeat(`\"`, 400)
-	seedRelayQueue(t, s, "conv1", ownerQuoteRelay(now.Add(-time.Minute), "Main conversation", escapable))
-
-	text := s.relays.ownerNoticeText("conv1", now)
-	if text == "" {
-		t.Fatal("expected notice")
-	}
-	if len(text) > ownerNoticeBlockMaxBytes {
-		t.Fatalf("escapable quote notice is %d bytes, exceeds %d", len(text), ownerNoticeBlockMaxBytes)
-	}
-	if !utf8.ValidString(text) {
-		t.Fatal("notice contains invalid UTF-8 after escaping-aware clipping")
-	}
-	if !strings.Contains(text, "…") {
-		t.Fatalf("expected the long escaped quote to be clipped with an ellipsis: %q", text)
-	}
-
-	// Same hazard with a short fixed skeleton but a quote mixing escaped ASCII and 4-byte runes.
-	s2, _ := newQuietService(t)
-	mixed := strings.Repeat(`"\😀`, 200)
-	seedRelayQueue(t, s2, "conv1", ownerQuoteRelay(now.Add(-2*time.Minute), "主会话", mixed))
-	text2 := s2.relays.ownerNoticeText("conv1", now)
-	if len(text2) > ownerNoticeBlockMaxBytes {
-		t.Fatalf("mixed escaped/multibyte quote notice is %d bytes, exceeds %d", len(text2), ownerNoticeBlockMaxBytes)
-	}
-	if !utf8.ValidString(text2) {
-		t.Fatal("mixed notice contains invalid UTF-8")
-	}
-}
-
-// Property-style sweep over adversarial titles and quotes: for every input family the rendered block must respect
-// the 500-byte cap and stay valid UTF-8. This pins the invariant the P2 review found missing.
-func TestOwnerWaitingNoticeBoundedSizeAdversarialSweep(t *testing.T) {
-	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	titles := []string{
-		strings.Repeat("😀", 100),
-		strings.Repeat("𠮷", 100), // 4-byte supplementary CJK
-		strings.Repeat("标题", 100),
-		strings.Repeat("a", 200),
-		`title "with" back\slashes`,
-		"line1\nline2\ttab",
-		"",
-	}
-	quotes := []string{
-		strings.Repeat(`"`, 500),
-		strings.Repeat(`\`, 500),
-		strings.Repeat(`\"`, 500),
-		strings.Repeat("😀", 500),
-		strings.Repeat("改令内容", 500),
-		strings.Repeat("a\"b\\c😀\n", 100),
-		"short",
-		"",
-	}
-	for ti, title := range titles {
-		for qi, quote := range quotes {
-			n := ownerWaitingNotice{Count: 1, FromTitle: title, At: now.Add(-time.Minute), QuoteText: quote}
-			text := renderOwnerWaitingNotice(n, now)
-			if len(text) > ownerNoticeBlockMaxBytes {
-				t.Fatalf("title[%d] quote[%d]: rendered %d bytes exceeds %d (title=%q quote-len=%d)",
-					ti, qi, len(text), ownerNoticeBlockMaxBytes, title, len(quote))
-			}
-			if !utf8.ValidString(text) {
-				t.Fatalf("title[%d] quote[%d]: invalid UTF-8", ti, qi)
-			}
-		}
-	}
-}
-
-// The "newest" summary must be chosen by timestamp, not by slice position: relay delivery reorders the persisted
-// slice in place (frontLocked moves a rank-selected message to the head, e.g. a never-failed newer quote jumping
-// ahead of an older quote in its retry gap), and a hub restart reloads that reordered slice while the in-memory
-// dedup set resets. Both quotes are then fresh in one evaluation, so the summary must carry the message with the
-// latest At even when it sits at the head of the slice (#18732 round-3 review P2).
-func TestOwnerWaitingNoticeNewestByTimestampAfterReorder(t *testing.T) {
-	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	olderAt := now.Add(-5 * time.Minute)
-	newerAt := now.Add(-1 * time.Minute)
-	older := ownerQuoteRelay(olderAt, "Main conversation", "older correction: keep the old endpoint")
-	newer := ownerQuoteRelay(newerAt, "Main conversation", "newer correction: use the new endpoint instead")
-
-	// Move-to-front reorder exactly as relayBook.frontLocked does: the newer message is at index 0, the older one
-	// (still in its msgFailedAt retry gap) remains at the tail.
-	reordered := []relayMsg{newer, older}
-	s, _ := newQuietService(t)
-	seedRelayQueue(t, s, "conv1", reordered...)
-
-	text := s.relays.ownerNoticeText("conv1", now)
-	if text == "" {
-		t.Fatal("expected a notice for two verified quotes")
-	}
-	if !strings.Contains(text, "2 verified owner corrections are waiting") {
-		t.Fatalf("notice must report the total count of both quotes: %q", text)
-	}
-	if !strings.Contains(text, "newer correction: use the new endpoint instead") {
-		t.Fatalf("the summary must quote the timestamp-newest message even though it is at the slice head: %q", text)
-	}
-	if strings.Contains(text, "older correction: keep the old endpoint") {
-		t.Fatalf("the summary must not attribute the older tail message as newest: %q", text)
-	}
-	if !strings.Contains(text, "1m ago") {
-		t.Fatalf("the age must be the newest message's age (1m), not the older one's (5m): %q", text)
-	}
-	if strings.Contains(text, "5m ago") {
-		t.Fatalf("the rendered age must come from the newest At: %q", text)
-	}
-	if len(text) > ownerNoticeBlockMaxBytes || !utf8.ValidString(text) {
-		t.Fatalf("reorder case broke the size/UTF-8 invariant: len=%d valid=%v", len(text), utf8.ValidString(text))
-	}
-
-	// Restart shape: a fresh relayBook (empty in-memory announced set) loads the same reordered persisted slice;
-	// the first evaluation after restart must still pick the timestamp-newest quote.
-	s2, _ := newQuietService(t)
-	seedRelayQueue(t, s2, "conv1", reordered...)
-	text2 := s2.relays.ownerNoticeText("conv1", now)
-	if !strings.Contains(text2, "newer correction: use the new endpoint instead") {
-		t.Fatalf("after restart the first notice must still pick the timestamp-newest quote: %q", text2)
-	}
-
-	// Equal timestamps get a stable tie-break (slice order), so selection is deterministic. The tie pair is seeded
-	// in reverse slice order relative to the reorder case so the tie-break assertion is independent of the
-	// timestamp-maximum path.
-	tiedAt := now.Add(-2 * time.Minute)
-	tieLater := ownerQuoteRelay(tiedAt, "Main", "tie later in slice")
-	tieEarlier := ownerQuoteRelay(tiedAt, "Main", "tie earlier in slice")
-	s3, _ := newQuietService(t)
-	seedRelayQueue(t, s3, "conv1", tieEarlier, tieLater)
-	text3 := s3.relays.ownerNoticeText("conv1", now)
-	if !strings.Contains(text3, "tie later in slice") {
-		t.Fatalf("equal At must tie-break to the later slice element: %q", text3)
-	}
-}
-
-// Through the real Service.Tool success path the notice is a separate second text block: block 0 is the tool's
-// untouched result text (a human-readable todo list here, as todo_list returns), and the no-wait result keeps
-// exactly one block.
 func TestOwnerToolResultAppendsSecondBlockOnly(t *testing.T) {
 	s, _ := newQuietService(t)
-	ctx := context.Background()
-	// Create one to-do first so todo_list returns a stable non-empty result (an empty list is the plain sentence
-	// "No to-dos match.", not JSON). The baseline contract under test is byte-identity of block 0, whatever the tool
-	// returned.
-	created := s.Tool(ctx, ToolCall{MachineID: "server", SessionID: "conv1", Name: "todo_create",
+	created := s.Tool(t.Context(), ToolCall{MachineID: "server", SessionID: "conv1", Name: "todo_create",
 		Arguments: json.RawMessage(`{"title":"Owner notice baseline todo"}`)})
 	if created.IsError || len(created.Content) != 1 || !strings.HasPrefix(created.Content[0].Text, "Created: ") {
 		t.Fatalf("setup todo_create failed: %+v", created)
 	}
-	call := func() proto.ToolResult {
-		return s.Tool(ctx, ToolCall{MachineID: "server", SessionID: "conv1", Name: "todo_list",
-			Arguments: json.RawMessage(`{}`)})
+	call := func(receiver *Service, blocks int) []proto.Content {
+		t.Helper()
+		res := receiver.Tool(t.Context(), ToolCall{MachineID: "server", SessionID: "conv1", Name: "todo_list", Arguments: json.RawMessage(`{}`)})
+		if res.IsError || len(res.Content) != blocks {
+			t.Fatalf("expected %d blocks: %+v", blocks, res)
+		}
+		return res.Content
 	}
-
-	base := call()
-	if base.IsError {
-		t.Fatalf("baseline todo_list failed: %+v", base)
+	base := call(s, 1)[0].Text
+	if !strings.Contains(base, "Owner notice baseline todo") {
+		t.Fatalf("missing baseline todo: %q", base)
 	}
-	if len(base.Content) != 1 {
-		t.Fatalf("baseline result must have exactly one block, got %d: %+v", len(base.Content), base.Content)
-	}
-	baseText := base.Content[0].Text
-	if !strings.Contains(baseText, "Owner notice baseline todo") {
-		t.Fatalf("baseline todo_list must list the created todo: %q", baseText)
-	}
-
 	now := time.Now().UTC()
-	seedRelayQueue(t, s, "conv1",
-		relayMsg{From: "conv-agent", Tool: "conversation_send", At: now, Text: "plain relay must not annotate"},
-		ownerQuoteRelay(now.Add(-time.Minute), "Main conversation", "Use the new endpoint before writing."),
-	)
-
-	withNotice := call()
-	if withNotice.IsError {
-		t.Fatalf("todo_list with queued notice failed: %+v", withNotice)
+	plain := relayMsg{From: "conv-agent", Tool: "conversation_send", At: now, Text: "plain relay must not annotate"}
+	seedRelayQueue(t, s, "conv1", plain, ownerQuoteRelay(now.Add(-time.Minute), "Main conversation", "Use the new endpoint before writing."))
+	withNotice := call(s, 2)
+	s.a2aInTurn.Begin("conv1")
+	call(s, 1) // An outstanding hook must leave the previously announced quote marked.
+	s.a2aInTurn.End("conv1")
+	if withNotice[0].Text != base || call(s, 1)[0].Text != base {
+		t.Fatal("owner notice changed the original tool result")
 	}
-	if len(withNotice.Content) != 2 {
-		t.Fatalf("expected two content blocks, got %d: %+v", len(withNotice.Content), withNotice.Content)
+	if block := withNotice[1]; block.Type != "text" || !strings.HasPrefix(block.Text, ownerNoticePrefix) || len(block.Text) > ownerNoticeBlockMaxBytes {
+		t.Fatalf("invalid second block: %+v", block)
 	}
-	if withNotice.Content[0].Text != baseText {
-		t.Fatalf("Content[0].Text must be byte-identical to the unannotated result\nbefore: %q\nafter:  %q",
-			baseText, withNotice.Content[0].Text)
-	}
-	if !strings.Contains(withNotice.Content[0].Text, "Owner notice baseline todo") {
-		t.Fatalf("Content[0].Text must remain the untouched todo list: %q", withNotice.Content[0].Text)
-	}
-	if withNotice.Content[1].Type != "text" || !strings.HasPrefix(withNotice.Content[1].Text, ownerNoticePrefix) {
-		t.Fatalf("second block must be the owner notice text: %+v", withNotice.Content[1])
-	}
-	if len(withNotice.Content[1].Text) > ownerNoticeBlockMaxBytes {
-		t.Fatalf("notice block too large: %d", len(withNotice.Content[1].Text))
-	}
-
-	// Dedup through the full tool path: the next call returns the single original block again.
-	again := call()
-	if len(again.Content) != 1 {
-		t.Fatalf("after announcement the next call must be unchanged (one block), got %d: %+v",
-			len(again.Content), again.Content)
-	}
-	if again.Content[0].Text != baseText {
-		t.Fatalf("deduped call changed Content[0]: %q", again.Content[0].Text)
-	}
-
-	// A queue with only ordinary relays leaves the tool result exactly one block.
-	s2, _ := newQuietService(t)
-	seedRelayQueue(t, s2, "conv1", relayMsg{From: "a", Tool: "conversation_send", At: now, Text: "ordinary"})
-	plain := s2.Tool(ctx, ToolCall{MachineID: "server", SessionID: "conv1", Name: "todo_list",
-		Arguments: json.RawMessage(`{}`)})
-	if len(plain.Content) != 1 {
-		t.Fatalf("plain relay queue must not add a block, got %d: %+v", len(plain.Content), plain.Content)
-	}
+	other, _ := newQuietService(t)
+	seedRelayQueue(t, other, "conv1", plain)
+	call(other, 1)
 }

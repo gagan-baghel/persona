@@ -14,7 +14,7 @@ import (
 type codexApprovalOwner struct{}
 
 func (c *codexConn) askResumable(ctx context.Context, ix proto.Interaction) (proto.Resolution, bool, error) {
-	if c.n.keeper == nil {
+	if c.n.keeper() == nil {
 		return c.p.ownerOr(c.n).askOnce(ctx, ix)
 	}
 	ix.Resumable = true

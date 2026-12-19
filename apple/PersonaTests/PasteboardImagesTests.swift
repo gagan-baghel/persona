@@ -5,8 +5,9 @@ import XCTest
 @testable import Persona
 
 #if DEBUG
-/// The composer's picture offer (#4573): copies are offered once, returning to the app looks again, and Paste and Close
-/// handle only the copy the user acted on. Readers are gated to pin ordering without timing sleeps.
+/// The composer's inline clipboard offer: copies (images or text) are offered once using prompt-free metadata off the
+/// main actor, returning to the app looks again, and take/dismiss handle only the copy the user acted on. Readers are
+/// gated to pin ordering without timing sleeps.
 @MainActor final class PasteboardImagesTests: XCTestCase {
     func testPictureCopiedElsewhereIsOfferedWithoutReadingOnMain() async {
         let (model, board, center) = makeModel()
@@ -17,10 +18,35 @@ import XCTest
         await model.idle()
 
         XCTAssertTrue(model.offered)
+        XCTAssertEqual(model.offer, .image)
         XCTAssertEqual(board.mainThreadReadCount, 0)
     }
 
-    func testOwnPictureWriteIsOfferedAndOwnTextWriteClearsIt() async throws {
+    func testTextCopiedElsewhereIsOfferedWithoutReadingOnMain() async {
+        let (model, board, center) = makeModel()
+        await model.idle()
+        board.set(hasText: true, changeCount: 10)
+
+        center.post(name: UIPasteboard.changedNotification, object: nil)
+        await model.idle()
+
+        XCTAssertTrue(model.offered)
+        XCTAssertEqual(model.offer, .text)
+        XCTAssertEqual(board.mainThreadReadCount, 0)
+    }
+
+    func testImageTakesPriorityWhenClipboardHasImageAndText() async {
+        let (model, board, center) = makeModel()
+        await model.idle()
+        board.set(hasImages: true, hasText: true, changeCount: 10)
+
+        center.post(name: UIPasteboard.changedNotification, object: nil)
+        await model.idle()
+
+        XCTAssertEqual(model.offer, .image)
+    }
+
+    func testOwnPictureAndTextWritesAreOfferedAndClearingClearsOffer() async throws {
         let board = UIPasteboard.general
         board.items = []
         let model = PasteboardImages(center: .default, read: PasteboardImages.readSnapshot)
@@ -30,13 +56,35 @@ import XCTest
         PhonePasteboard.live.write(.image(ClipboardImage(mime: "image/png", bytes: bytes)))
         await model.idle()
         XCTAssertTrue(model.offered)
+        XCTAssertEqual(model.offer, .image)
 
         PhonePasteboard.live.write(.text("synthetic clipboard text"))
         await model.idle()
-        XCTAssertFalse(model.offered)
+        XCTAssertTrue(model.offered)
+        XCTAssertEqual(model.offer, .text)
 
         board.items = []
         await model.idle()
+        XCTAssertFalse(model.offered)
+        XCTAssertNil(model.offer)
+    }
+
+    func testProviderHelpersDecodeTextURLAndImage() async {
+        let textProvider = NSItemProvider(object: "hello clipboard" as NSString)
+        let loadedText = await PasteboardImages.text([textProvider])
+        XCTAssertEqual(loadedText, "hello clipboard")
+
+        let urlProvider = NSItemProvider()
+        urlProvider.registerDataRepresentation(forTypeIdentifier: UTType.url.identifier, visibility: .all) { handler in
+            handler(Data("https://example.com/docs".utf8), nil)
+            return nil
+        }
+        let loadedURL = await PasteboardImages.text([urlProvider])
+        XCTAssertEqual(loadedURL, "https://example.com/docs")
+
+        let imageProvider = NSItemProvider(object: SyntheticClipboardImage.image())
+        let loadedImage = await PasteboardImages.image(imageProvider)
+        XCTAssertEqual(loadedImage?.size, CGSize(width: 2, height: 2))
     }
 
     func testTakenOrDismissedCopyIsNotOfferedAgain() async {
@@ -290,6 +338,20 @@ import XCTest
         XCTAssertFalse(board.gateTimedOut)
     }
 
+    func testPastePlaceholderOfferEligibilityAndMetadata() {
+        XCTAssertNil(ComposerPastePlaceholder.activeOffer(focused: false, offer: .text, supportsImage: true))
+        XCTAssertNil(ComposerPastePlaceholder.activeOffer(focused: false, offer: .image, supportsImage: true))
+        XCTAssertNil(ComposerPastePlaceholder.activeOffer(focused: true, offer: nil, supportsImage: true))
+        XCTAssertNil(ComposerPastePlaceholder.activeOffer(focused: true, offer: .image, supportsImage: false))
+        XCTAssertEqual(ComposerPastePlaceholder.activeOffer(focused: true, offer: .text, supportsImage: false), .text)
+        XCTAssertEqual(ComposerPastePlaceholder.activeOffer(focused: true, offer: .image, supportsImage: true), .image)
+
+        XCTAssertEqual(ComposerPastePlaceholder.accessibilityIdentifier(for: .text), "composer-paste-text")
+        XCTAssertEqual(ComposerPastePlaceholder.accessibilityIdentifier(for: .image), "composer-paste-image")
+        XCTAssertEqual(ComposerPastePlaceholder.supportedContentTypes(for: .text), [.plainText, .url])
+        XCTAssertEqual(ComposerPastePlaceholder.supportedContentTypes(for: .image), [.image])
+    }
+
     private func makeModel() -> (PasteboardImages, FakePasteboard, NotificationCenter) {
         let board = FakePasteboard()
         let center = NotificationCenter()
@@ -305,6 +367,7 @@ private nonisolated final class FakePasteboard: @unchecked Sendable {
 
     private let lock = NSLock()
     private var hasImages = false
+    private var hasText = false
     private var changeCount = 0
     private var reads = 0
     private var mainReads = 0
@@ -317,9 +380,10 @@ private nonisolated final class FakePasteboard: @unchecked Sendable {
     var mainThreadReadCount: Int { withLock { mainReads } }
     var gateTimedOut: Bool { withLock { timedOut } }
 
-    func set(hasImages: Bool, changeCount: Int) {
+    func set(hasImages: Bool = false, hasText: Bool = false, changeCount: Int) {
         withLock {
             self.hasImages = hasImages
+            self.hasText = hasText
             self.changeCount = changeCount
         }
     }
@@ -342,7 +406,7 @@ private nonisolated final class FakePasteboard: @unchecked Sendable {
     }
 
     func read() -> PasteboardImages.Snapshot {
-        let planned: (Bool, Int, Bool, Gate?, Bool) = withLock {
+        let planned: (Bool, Bool, Int, Bool, Gate?, Bool) = withLock {
             reads += 1
             if Thread.isMainThread { mainReads += 1 }
             let retry = retryBeforeNextRead
@@ -351,17 +415,18 @@ private nonisolated final class FakePasteboard: @unchecked Sendable {
             let afterWait = retry ? false : nextGateCapturesAfterWait
             nextGate = retry ? nextGate : nil
             nextGateCapturesAfterWait = retry ? nextGateCapturesAfterWait : false
-            return (hasImages, changeCount, retry, gate, afterWait)
+            return (hasImages, hasText, changeCount, retry, gate, afterWait)
         }
-        if let gate = planned.3 {
+        if let gate = planned.4 {
             gate.started.fulfill()
             if gate.proceed.wait(timeout: .now() + 5) == .timedOut {
                 withLock { timedOut = true }
             }
         }
-        let current: (Bool, Int) = planned.4 ? withLock { (hasImages, changeCount) } : (planned.0, planned.1)
-        return PasteboardImages.Snapshot(hasImages: current.0, changeCount: current.0 ? current.1 : nil,
-                                         retry: planned.2)
+        let current: (Bool, Bool, Int) = planned.5 ? withLock { (hasImages, hasText, changeCount) } : (planned.0, planned.1, planned.2)
+        let hasOffer = current.0 || current.1
+        return PasteboardImages.Snapshot(hasImages: current.0, hasText: current.1, changeCount: hasOffer ? current.2 : nil,
+                                         retry: planned.3)
     }
 
     private func withLock<T>(_ body: () -> T) -> T {

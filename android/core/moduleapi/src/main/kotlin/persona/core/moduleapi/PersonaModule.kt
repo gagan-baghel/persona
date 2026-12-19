@@ -2,8 +2,10 @@ package persona.core.moduleapi
 
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.navigation3.runtime.EntryProviderScope
 import androidx.navigation3.runtime.NavKey
+import persona.core.contracts.SessionKey
 import persona.core.designsystem.icons.PhIcon
 import persona.core.navigation.Navigator
 import kotlin.reflect.KClass
@@ -33,6 +35,13 @@ interface PersonaModule {
     val feature: String? get() = null
 
     /**
+     * Whether this module's pages stay registered when [feature] is off so the user can still read retained history
+     * (`docs/architecture/core-and-modules.md`, #19128). [settingsPages], [menuActions] and [places] still follow
+     * [ModuleRegistry.active].
+     */
+    val keepsHistory: Boolean get() = false
+
+    /**
      * The client half of `hub_routes`: what the module keeps for one pairing, built once per pairing (never in demo mode).
      * Null: it keeps nothing. The shell hands it back as [ModuleNavContext.services] and [ModuleUiContext.services].
      */
@@ -58,6 +67,13 @@ interface PersonaModule {
     fun menuActions(slot: MenuSlot, context: ModuleUiContext): List<ModuleMenuAction> = emptyList()
 
     /**
+     * The module's contribution to a new-conversation composer trailing slot (e.g. a trailing button and an optional
+     * inline status banner while a conversation is opening). Returns null by default.
+     */
+    @Composable
+    fun starterComposer(context: StarterComposerContext): ComposerStarterContribution? = null
+
+    /**
      * `settings`: pages Settings lists for the module, at the end of the assistant's group, while the module is active.
      * Each opens its [ModuleSettingsPage.route], which the module registers in [navEntries].
      */
@@ -78,7 +94,7 @@ interface ModuleServices {
     fun close() {}
 }
 
-/** The places a module can add actions to (#13433, #13847); the shell serves each through [LocalModuleActions] or Root. */
+/** The places a module can add actions to (#13433, #13847); the shell serves each through [ConversationMenuSlots] or Root. */
 enum class MenuSlot {
     /** The assistant's title menu, after Details (a place the module opens: `shell_places`). */
     AssistantTitle,
@@ -121,4 +137,52 @@ class ModuleUiContext(
     val active: Boolean,
     /** What a composer, session or message action is about; null for [MenuSlot.AssistantTitle]. */
     val target: ModuleActionTarget? = null,
+)
+
+/**
+ * A trailing action button a module offers on a new-conversation composer.
+ * When [primary] is true, the composer places it in the primary trailing slot while the input is empty;
+ * otherwise (or once the user has typed text) it appears as a secondary icon action beside Send.
+ */
+@Immutable
+data class ComposerStarterAction(
+    val id: String,
+    val label: String,
+    val icon: PhIcon,
+    val onClick: () -> Unit,
+    val testTag: String? = null,
+    val primary: Boolean = false,
+)
+
+/**
+ * What a module contributes to a new-conversation composer slot:
+ * - [action]: the trailing action button offered in the composer (null while hidden or replaced by [banner]).
+ * - [banner]: optional inline status bar rendered directly above the composer.
+ * - [holdComposer]: true while the starter page should hold its composer and suggestions so a typed first message
+ *   cannot race an in-flight start.
+ */
+@Immutable
+data class ComposerStarterContribution(
+    val action: ComposerStarterAction? = null,
+    val banner: (@Composable () -> Unit)? = null,
+    val holdComposer: Boolean = false,
+)
+
+/** What [PersonaModule.starterComposer] receives from the shell and the new-conversation surface. */
+class StarterComposerContext(
+    val navigator: Navigator,
+    /** The module's [PersonaModule.services] for the paired hub; null in demo mode or when it keeps none. */
+    val services: ModuleServices?,
+    /** Whether the hub is reachable and the starter page can currently open a new conversation. */
+    val canStart: Boolean,
+    /** Display name of the assistant being started. */
+    val assistantName: String,
+    /** True when starting here opens the main conversation; false for a new side conversation. */
+    val startsMain: Boolean,
+    /**
+     * Opens an empty conversation with the starter page's current picks (and `main: true` when [startsMain])
+     * and moves to it if [wanted] still returns true; returns the opened [SessionKey] on success or null on
+     * failure/cancellation.
+     */
+    val openConversation: suspend (wanted: () -> Boolean) -> SessionKey?,
 )

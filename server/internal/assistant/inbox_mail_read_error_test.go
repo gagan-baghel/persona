@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -14,7 +16,7 @@ import (
 // collectedJSON hands the inbox a round as the wire carries it (inbox.collected through the kernel's decoding).
 func collectedJSON(t *testing.T, h *inboxHub, round string) {
 	t.Helper()
-	if _, ok, err := h.kernel.Answer(context.Background(), assistantwire.MethodInboxCollected, json.RawMessage(round)); !ok || err != nil {
+	if _, ok, err := h.Service.kernel.Answer(context.Background(), assistantwire.MethodInboxCollected, json.RawMessage(round)); !ok || err != nil {
 		t.Fatalf("inbox.collected: %v %v", ok, err)
 	}
 }
@@ -48,7 +50,7 @@ func TestInboxSaysWhichMailAccountCouldNotBeRead(t *testing.T) {
 		t.Fatalf("the account that could not be read lost its mail: %d items", len(items))
 	}
 	want := InboxTriageSource{Source: "mail:acc-work", Name: "work@example.com", State: "ok", ReadError: assistantwire.ReadTimeout,
-		ReadReason: i18n.T(h.lang(context.Background()), "assistant-inbox_admit.read_timeout")}
+		ReadReason: i18n.T(h.Service.lang(context.Background()), "assistant-inbox_admit.read_timeout")}
 	if len(tr.Sources) != 1 || tr.Sources[0] != want || tr.State != "ok" || tr.Waiting != 0 {
 		t.Fatalf("triage after a mail account could not be read: %+v, want the source %+v", tr, want)
 	}
@@ -70,7 +72,7 @@ func TestInboxSaysWhichMailAccountCouldNotBeRead(t *testing.T) {
 // changed; mail itself gone (no "mail" among the round's connectors) takes its accounts' failures with it.
 func TestInboxMailAccountReadCodes(t *testing.T) {
 	h := newInboxHub(t)
-	l := h.lang(context.Background())
+	l := h.Service.lang(context.Background())
 	names := `"names":{"mail":"Mail"}`
 	pushes := func() int {
 		h.in.mu.Lock()

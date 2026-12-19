@@ -1,9 +1,11 @@
 import importlib.util
+import os
 from pathlib import Path
 import re
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 SPEC = importlib.util.spec_from_file_location("check_android_shrink", Path(__file__).with_name("check_android_shrink.py"))
 shrink = importlib.util.module_from_spec(SPEC)
@@ -571,6 +573,31 @@ class MethodRegisterTests(unittest.TestCase):
             self.assertFalse(key.startswith("persona."), key)
             self.assertIn("()", key)
             self.assertGreater(count, shrink.REGISTER_LIMIT, key)
+
+
+class BuildToolsSelectionTests(unittest.TestCase):
+    def _make_sdk(self, root: Path, versions) -> Path:
+        for name in versions:
+            tool_dir = root / "build-tools" / name
+            tool_dir.mkdir(parents=True)
+            (tool_dir / "aapt2").write_text("")
+        return root
+
+    def test_mixed_numeric_and_non_numeric_build_tools_do_not_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk = self._make_sdk(Path(tmp), ("VanillaIceCream", "35.0.0-rc1", "35.0.0.1", "35.0.0-2"))
+            with mock.patch.dict(os.environ, {"ANDROID_HOME": str(sdk)}, clear=False):
+                self.assertEqual(shrink.build_tools(None).name, "35.0.0.1")
+
+    def test_stable_release_outranks_prerelease_and_numeric_rc_ordering(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk = self._make_sdk(Path(tmp), ("35.0.0", "36.0.0-rc2", "36.0.0-rc10", "36.0.0"))
+            with mock.patch.dict(os.environ, {"ANDROID_HOME": str(sdk)}, clear=False):
+                self.assertEqual(shrink.build_tools(None).name, "36.0.0")
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk = self._make_sdk(Path(tmp), ("36.0.0-rc2", "36.0.0-rc10"))
+            with mock.patch.dict(os.environ, {"ANDROID_HOME": str(sdk)}, clear=False):
+                self.assertEqual(shrink.build_tools(None).name, "36.0.0-rc10")
 
 
 if __name__ == "__main__":

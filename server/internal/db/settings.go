@@ -51,7 +51,12 @@ func (d *DB) keepForOlderHub(ctx context.Context, tx pgx.Tx, key string, raw []b
 		_, err := tx.Exec(ctx, `DELETE FROM settings WHERE key = $1`, key)
 		return err
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, now())
+	var err error
+	raw, err = sanitizeSettingJSONB(key, raw)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, now())
 		ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()`, key, raw)
 	return err
 }
@@ -205,7 +210,7 @@ func (d *DB) SettingsPrefix(ctx context.Context, prefix string) (map[string]json
 }
 
 func (d *DB) PutSetting(ctx context.Context, key string, v any) error {
-	raw, err := json.Marshal(v)
+	raw, err := marshalSettingJSONB(key, v)
 	if err != nil {
 		return err
 	}
@@ -215,6 +220,17 @@ func (d *DB) PutSetting(ctx context.Context, key string, v any) error {
 		return err
 	}
 	if !isHubKey(key) {
+		if l := d.writerLease.Load(); l != nil && d.sets != HubSet {
+			if key == ManagerWriterLeaseKey {
+				return ErrWriterLeaseLost
+			}
+			return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+				if err := d.checkWriterLeaseTx(ctx, tx, l); err != nil {
+					return err
+				}
+				return put(tx)
+			})
+		}
 		return put(d.pool)
 	}
 	if shared, err := d.sharedWithOlderHub(ctx); err != nil || !shared {
@@ -258,6 +274,14 @@ func (d *DB) updateSettingTx(ctx context.Context, tx pgx.Tx, key string, edit fu
 	if isHubKey(key) {
 		return nil, fmt.Errorf("update setting: %s is a hub key", key)
 	}
+	if l := d.writerLease.Load(); l != nil && d.sets != HubSet {
+		if key == ManagerWriterLeaseKey {
+			return nil, ErrWriterLeaseLost
+		}
+		if err := d.checkWriterLeaseTx(ctx, tx, l); err != nil {
+			return nil, err
+		}
+	}
 	table := d.settingsTable()
 	tag, err := tx.Exec(ctx, `INSERT INTO `+table+` (key, value) VALUES ($1, 'null')
 		ON CONFLICT (key) DO NOTHING`, key)
@@ -281,6 +305,10 @@ func (d *DB) updateSettingTx(ctx context.Context, tx pgx.Tx, key string, edit fu
 		}
 		return current, err
 	}
+	next, err = sanitizeSettingJSONB(key, next)
+	if err != nil {
+		return nil, err
+	}
 	var saved json.RawMessage
 	err = tx.QueryRow(ctx, `UPDATE `+table+` SET value = $2, updated_at = now()
 		WHERE key = $1 RETURNING value`, key, next).Scan(&saved)
@@ -291,13 +319,24 @@ func (d *DB) updateSettingTx(ctx context.Context, tx pgx.Tx, key string, edit fu
 // categories it sets, the launchers and what it replaced together, docs/assistant/model-profiles.md). Only keys of this
 // database's own: a hub key, kept for an older hub too, goes through PutSetting.
 func (d *DB) PutSettings(ctx context.Context, values map[string]any) error {
+	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error { return d.PutSettingsTx(ctx, tx, values) })
+}
+
+// PutSettingsTx writes several settings in the caller's transaction, with the same encoding and writer-lease checks.
+func (d *DB) PutSettingsTx(ctx context.Context, tx pgx.Tx, values map[string]any) error {
 	keys, raws, err := encodeSettings(values)
 	if err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
-		return putSettings(ctx, tx, d.settingsTable(), keys, raws)
-	})
+	if l := d.writerLease.Load(); l != nil && d.sets != HubSet {
+		if slices.Contains(keys, ManagerWriterLeaseKey) {
+			return ErrWriterLeaseLost
+		}
+		if err := d.checkWriterLeaseTx(ctx, tx, l); err != nil {
+			return err
+		}
+	}
+	return putSettings(ctx, tx, d.settingsTable(), keys, raws)
 }
 
 func encodeSettings(values map[string]any) ([]string, [][]byte, error) {
@@ -307,7 +346,7 @@ func encodeSettings(values map[string]any) ([]string, [][]byte, error) {
 		if isHubKey(key) {
 			return nil, nil, fmt.Errorf("put settings: %s is a hub key", key)
 		}
-		raw, err := json.Marshal(values[key])
+		raw, err := marshalSettingJSONB(key, values[key])
 		if err != nil {
 			return nil, nil, err
 		}
@@ -365,14 +404,280 @@ func (d *DB) TakeSetting(ctx context.Context, key string, out any) (bool, error)
 	return true, json.Unmarshal(raw, out)
 }
 
+// lockSettingKeyTx serializes writers and missing-row revision readers on one setting key without locking
+// unrelated settings rows. Advisory locks are transaction-scoped and released automatically on commit/rollback.
+func lockSettingKeyTx(ctx context.Context, tx pgx.Tx, key string, exclusive bool) error {
+	if exclusive {
+		_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, key)
+		return err
+	}
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))`, key)
+	return err
+}
+
 // CompareSetting atomically replaces a versioned setting without losing another writer's update.
 // A cleared binding keeps its revision, so restoring defaults does not reset concurrency history.
 func (d *DB) CompareSetting(ctx context.Context, key string, revision int64, value any) (bool, error) {
-	raw, err := json.Marshal(value)
+	raw, err := marshalSettingJSONB(key, value)
 	if err != nil {
 		return false, err
 	}
-	return compareSetting(ctx, d.pool, d.settingsTable(), key, revision, raw)
+	l := d.writerLease.Load()
+	checkLease := l != nil && d.sets != HubSet && !isHubKey(key)
+	if checkLease && key == ManagerWriterLeaseKey {
+		return false, ErrWriterLeaseLost
+	}
+	var ok bool
+	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if checkLease {
+			if err := d.checkWriterLeaseTx(ctx, tx, l); err != nil {
+				return err
+			}
+		}
+		if err := lockSettingKeyTx(ctx, tx, key, true); err != nil {
+			return err
+		}
+		var cerr error
+		ok, cerr = compareSetting(ctx, tx, d.settingsTable(), key, revision, raw)
+		return cerr
+	})
+	return ok, err
+}
+
+// ErrSettingRevisionConflict is returned by an error-only write when its expected revision is stale.
+var ErrSettingRevisionConflict = errors.New("setting revision conflict")
+
+// SettingsRollbackError means a revision transaction definitely did not commit. An adapter that
+// loses the result must not mark its own transport error as a rollback.
+type SettingsRollbackError struct{ Err error }
+
+func (e *SettingsRollbackError) Error() string { return e.Err.Error() }
+func (e *SettingsRollbackError) Unwrap() error { return e.Err }
+
+// SettingWithRevision decodes a manager setting and returns its monotonic row revision (0 and false when absent).
+func (d *DB) SettingWithRevision(ctx context.Context, key string, out any) (int64, bool, error) {
+	if d.sets == HubSet {
+		return 0, false, errors.New("setting revision requires a manager database")
+	}
+	var raw []byte
+	var rev int64
+	err := d.pool.QueryRow(ctx, `SELECT value, revision FROM `+d.settingsTable()+` WHERE key = $1`, key).Scan(&raw, &rev)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return rev, true, json.Unmarshal(raw, out)
+}
+
+// SettingsWithRevisions decodes manager settings and their row revisions in one statement
+// snapshot. Include absent keys with revision zero so CompareSettingsRevisions also checks
+// concurrent first inserts. Missing rows leave their destinations unchanged.
+func (d *DB) SettingsWithRevisions(ctx context.Context, out map[string]any) (map[string]int64, error) {
+	if d.sets == HubSet {
+		return nil, errors.New("setting revisions require a manager database")
+	}
+	revisions := make(map[string]int64, len(out))
+	for key := range out {
+		revisions[key] = 0
+	}
+	rows, err := d.pool.Query(ctx, `SELECT key, value, revision FROM `+d.settingsTable()+` WHERE key = ANY($1)`, slices.Collect(maps.Keys(out)))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var raw []byte
+		var revision int64
+		if err := rows.Scan(&key, &raw, &revision); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, out[key]); err != nil {
+			return nil, err
+		}
+		revisions[key] = revision
+	}
+	return revisions, rows.Err()
+}
+
+// CompareSettingRevision atomically replaces a manager setting only if its row revision equals expectedRev
+// (0 means the row must not exist yet), returning the new row revision and true on success.
+// Works for all JSON shapes (arrays, maps, objects) without changing the stored JSON format.
+func (d *DB) CompareSettingRevision(ctx context.Context, key string, expectedRev int64, value any) (int64, bool, error) {
+	if d.sets == HubSet {
+		return 0, false, errors.New("compare setting revision requires a manager database")
+	}
+	if isHubKey(key) {
+		return 0, false, fmt.Errorf("compare setting revision: %s is a hub key", key)
+	}
+	if key == ManagerWriterLeaseKey {
+		return 0, false, ErrWriterLeaseLost
+	}
+	raw, err := marshalSettingJSONB(key, value)
+	if err != nil {
+		return 0, false, err
+	}
+	if l := d.writerLease.Load(); l != nil {
+		var rev int64
+		var ok bool
+		err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+			if err := d.checkWriterLeaseTx(ctx, tx, l); err != nil {
+				return err
+			}
+			var cerr error
+			rev, ok, cerr = compareSettingRevisionRow(ctx, tx, d.settingsTable(), key, expectedRev, raw)
+			return cerr
+		})
+		return rev, ok, err
+	}
+	return compareSettingRevisionRow(ctx, d.pool, d.settingsTable(), key, expectedRev, raw)
+}
+
+// CompareSettingsRevisions checks manager settings and commits the writes together. An expected-only key is
+// locked but never written; its unchanged revision (0 if absent) is included in the result. A negative or omitted
+// expectation on a written key means an unconditional write. Nothing is returned or committed on conflict.
+func (d *DB) CompareSettingsRevisions(ctx context.Context, expected map[string]int64, values map[string]any) (map[string]int64, bool, error) {
+	return d.compareSettingsRevisions(ctx, expected, values, nil)
+}
+
+// after runs in the same transaction, and only if all revisions match. Its error also rolls back the settings.
+func (d *DB) compareSettingsRevisions(ctx context.Context, expected map[string]int64, values map[string]any, after func(pgx.Tx) error) (map[string]int64, bool, error) {
+	return d.settingsRevisionTransaction(ctx, expected, values, nil, after)
+}
+
+// Channel writers lock their receipts before their settings rows, including on cancellation.
+// Both hooks run inside the CAS transaction; a failed receipt or settings comparison rolls back both.
+func (d *DB) settingsRevisionTransaction(ctx context.Context, expected map[string]int64, values map[string]any, before, after func(pgx.Tx) error) (revs map[string]int64, saved bool, err error) {
+	// BeginTxFunc calls Commit only after the callback returns nil. Preserve the underlying cause,
+	// but never report rollback solely because that final call returned an error.
+	var committing bool
+	defer func() {
+		if err != nil && (!committing || commitRejected(err)) {
+			err = &SettingsRollbackError{Err: err}
+		}
+	}()
+	if d.sets == HubSet {
+		return nil, false, errors.New("compare settings revisions requires a manager database")
+	}
+	keys := slices.Collect(maps.Keys(values))
+	var checkAbsent bool
+	for key, want := range expected {
+		if _, write := values[key]; !write {
+			if want < 0 {
+				return nil, false, fmt.Errorf("compare settings revisions: expected-only key %q has negative revision", key)
+			}
+			checkAbsent = checkAbsent || want == 0
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)                 // one lock order for companion rows and writes, the same as PutSettings
+	raws := make([][]byte, len(keys)) // nil is a check only; JSON null is the four bytes "null"
+	for i, key := range keys {
+		if isHubKey(key) {
+			return nil, false, fmt.Errorf("compare settings revisions: %s is a hub key", key)
+		}
+		if key == ManagerWriterLeaseKey {
+			return nil, false, ErrWriterLeaseLost
+		}
+		if value, write := values[key]; write {
+			raw, err := marshalSettingJSONB(key, value)
+			if err != nil {
+				return nil, false, err
+			}
+			raws[i] = raw
+		}
+	}
+	table, lease := d.settingsTable(), d.writerLease.Load()
+	revs = make(map[string]int64, len(keys))
+	err = pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if before != nil {
+			if err := before(tx); err != nil {
+				return err
+			}
+		}
+		if checkAbsent {
+			// PostgreSQL has no row to lock for a missing key. Only a read-only absence check needs this fence:
+			// inserts (including older binaries) take ROW EXCLUSIVE, and a checked *write* of a missing row
+			// uses the primary key instead. Acquire before even the writer lease (FOR KEY SHARE). EXCLUSIVE also
+			// orders against row lockers that can later write; plain reads still run. Check on a fresh snapshot.
+			if _, err := tx.Exec(ctx, `LOCK TABLE `+table+` IN EXCLUSIVE MODE`); err != nil {
+				return err
+			}
+		}
+		if err := d.checkWriterLeaseTx(ctx, tx, lease); err != nil {
+			return err
+		}
+		for i, key := range keys {
+			want, check := expected[key]
+			var rev int64
+			switch {
+			case raws[i] == nil:
+				err := tx.QueryRow(ctx, `SELECT revision FROM `+table+` WHERE key = $1 FOR SHARE`, key).Scan(&rev)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				if rev != want {
+					return ErrSettingRevisionConflict
+				}
+			case check && want >= 0:
+				var ok bool
+				var err error
+				rev, ok, err = compareSettingRevisionRow(ctx, tx, table, key, want, raws[i])
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return ErrSettingRevisionConflict
+				}
+			default:
+				if err := tx.QueryRow(ctx, `INSERT INTO `+table+` (key, value, updated_at) VALUES ($1, $2::jsonb, now())
+					ON CONFLICT (key) DO UPDATE SET value = $2::jsonb, updated_at = now()
+					RETURNING revision`, key, raws[i]).Scan(&rev); err != nil {
+					return err
+				}
+			}
+			revs[key] = rev
+		}
+		if after != nil {
+			if err := after(tx); err != nil {
+				return err
+			}
+		}
+		committing = true
+		return nil
+	})
+	if errors.Is(err, ErrSettingRevisionConflict) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return revs, true, nil
+}
+
+type settingRowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func compareSettingRevisionRow(ctx context.Context, q settingRowQuerier, table, key string, expectedRev int64, raw json.RawMessage) (int64, bool, error) {
+	var newRev int64
+	var err error
+	if expectedRev == 0 {
+		err = q.QueryRow(ctx, `INSERT INTO `+table+` (key, value, updated_at) VALUES ($1, $2::jsonb, now())
+			ON CONFLICT (key) DO NOTHING RETURNING revision`, key, raw).Scan(&newRev)
+	} else {
+		err = q.QueryRow(ctx, `UPDATE `+table+` SET value = $2::jsonb, updated_at = now()
+			WHERE key = $1 AND revision = $3 RETURNING revision`, key, raw, expectedRev).Scan(&newRev)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return newRev, true, nil
 }
 
 func compareSetting(ctx context.Context, q execer, table, key string, revision int64, raw json.RawMessage) (bool, error) {
@@ -390,11 +695,38 @@ func compareSetting(ctx context.Context, q execer, table, key string, revision i
 // PutSettingIfUnset migrates a legacy client preference without overwriting a
 // concurrent explicit choice. The unique key arbitrates across manager processes.
 func (d *DB) PutSettingIfUnset(ctx context.Context, key string, value any) error {
-	raw, err := json.Marshal(value)
+	raw, err := marshalSettingJSONB(key, value)
 	if err != nil {
 		return err
 	}
 	_, err = d.pool.Exec(ctx, `INSERT INTO `+d.settingsTable()+` (key, value, updated_at)
  VALUES ($1, $2, now()) ON CONFLICT (key) DO NOTHING`, key, raw)
 	return err
+}
+
+// Settings reads several JSON settings in one statement. A caller merging a base
+// configuration with a layer therefore sees one statement-consistent generation,
+// rather than two reads that a concurrent writer could tear apart.
+func (d *DB) Settings(ctx context.Context, keys []string) (map[string]json.RawMessage, error) {
+	out := map[string]json.RawMessage{}
+	if len(keys) == 0 {
+		return out, nil
+	}
+	rows, err := d.pool.Query(ctx, `SELECT key, value FROM `+d.settingsTable()+` WHERE key = ANY($1)`, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var value json.RawMessage
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, err
+		}
+		out[key] = value
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

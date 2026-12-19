@@ -87,8 +87,8 @@ func Split(cmd string) (segs []Segment, ok bool) {
 		start = at
 	}
 	// skipGroup copies $( … ) / `…` into the word, nesting and quotes respected; false when it never closes or holds
-	// syntax Split does not follow (heredocs, process substitution, nested backticks, case patterns, brace groups,
-	// ANSI-C/locale quotes, or complex parameter expansions).
+	// syntax Split does not follow (heredocs, process substitution, nested backticks, backtick backslash escapes,
+	// case patterns, brace groups, ANSI-C/locale quotes, or complex parameter expansions).
 	var skipGroup func(i int, open, close rune) (int, bool)
 	skipGroup = func(i int, open, close rune) (int, bool) {
 		depth := 0
@@ -110,6 +110,9 @@ func Split(cmd string) (segs []Segment, ok bool) {
 			case r[i] == '\\':
 				if i+1 >= len(r) {
 					return i, false
+				}
+				if open == '`' && strings.ContainsRune("$`\\\"\n", r[i+1]) {
+					return i, false // POSIX backtick backslash-unescaping alters the nested command
 				}
 				i++
 				word.WriteRune(r[i])

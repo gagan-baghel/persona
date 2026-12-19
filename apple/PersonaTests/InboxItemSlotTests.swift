@@ -90,7 +90,7 @@ import PersonaWire
         let s = slots(hub)
         let lark = try item("lark:F1:1051", source: "lark"), mail = try item("mail:acc1:t1:501", source: "mail")
         #expect(!s.plain(lark) && !s.plain(mail), "nothing known yet: an item waits for the list")
-        await s.reload(for: "https://hub-a.example")
+        await s.reload()
         #expect(s.places?.map(\.id) == ["event"], "only inbox_item contributions that name their connector")
         #expect(s.place(for: "lark")?.plugin == "larkext" && s.place(for: "mail") == nil)
         #expect(!s.plain(lark) && s.plain(mail))
@@ -102,7 +102,7 @@ import PersonaWire
         let hub = FakeHub()
         listing(hub)
         let s = slots(hub, features: ["plugins", "plugin_manager"])
-        await s.reload(for: "https://hub-a.example")
+        await s.reload()
         let slot = InboxItemSlotModel(item: try item("lark:F1:1051", source: "lark"), slots: s, deps: .init(api: { hub.client }))
         #expect(slot.phase == .plain)
         await slot.start()
@@ -159,7 +159,7 @@ import PersonaWire
 
         // The context says which item, with the app's UI version and platform.
         let drawn = try #require(bodies.first)
-        #expect(drawn["context"]?["item"] == .string("lark:F1:1051") && drawn["context"]?["ui_version"] == .number(12))
+        #expect(drawn["context"]?["item"] == .string("lark:F1:1051") && drawn["context"]?["ui_version"] == .number(18))
         #expect(drawn["context"]?["platform"] == .string("ios") && drawn["action"] == nil)
 
         // A button: the same item, the plugin's state, the page's fields when it submits.
@@ -267,20 +267,24 @@ import PersonaWire
     }
 
     @Test func anotherHubIsAskedAfresh() async throws {
-        let hub = FakeHub()
-        listing(hub)
-        let s = slots(hub)
-        await s.reload(for: "https://hub-a.example")
-        #expect(s.place(for: "lark") != nil)
-        listing(hub, #"{"ui":[]}"#)
-        await s.reload(for: "https://hub-b.example")
-        #expect(s.places == [] && s.place(for: "lark") == nil, "nothing of the last hub's stays")
-        // A list that cannot be read keeps what there was.
-        listing(hub)
-        await s.reload()
-        hub.on("GET", "/api/v1/plugins/-/ui") { _ in throw APIError(status: 0, message: "offline") }
-        await s.reload()
-        #expect(s.place(for: "lark")?.id == "event")
+        let first = FakeHub()
+        let second = FakeHub(url: "https://second.example")
+        listing(first)
+        listing(second, #"{"ui":[]}"#)
+        var api = first.client
+        let slots = InboxItemSlots(deps: .init(api: { api }), features: { ["plugin_ui_slots"] })
+        await slots.reload()
+        #expect(slots.place(for: "lark") != nil)
+        api = second.client
+        #expect(slots.places == nil && slots.place(for: "lark") == nil)
+        await slots.reload()
+        #expect(slots.places == [] && second.sent("GET", "/api/v1/plugins/-/ui").count == 1)
+        // A failed refresh keeps the list already read for the same Hub.
+        listing(second)
+        await slots.reload()
+        second.on("GET", "/api/v1/plugins/-/ui") { _ in throw APIError(status: 0, message: "offline") }
+        await slots.reload()
+        #expect(slots.place(for: "lark")?.id == "event")
     }
 
     @Test func thePlaceAndContextCode() throws {

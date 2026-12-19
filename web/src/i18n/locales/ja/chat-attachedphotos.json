@@ -1,5 +1,8 @@
 {
   "photo": "画像 {n}、開いて表示",
+  "more_other": "ほか{count}枚の画像、開いて表示",
   "files_more_other": "ほか{count}個のファイル",
-  "files_less": "閉じる"
+  "files_less": "閉じる",
+  "files_count_other": "{count}個のファイル",
+  "picture_open": "{name} を表示"
 }

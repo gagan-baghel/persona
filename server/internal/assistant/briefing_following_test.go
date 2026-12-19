@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -10,51 +12,12 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
-// The model-only Inbox facts in a routine briefing (briefing.go). All items and times are synthetic.
-func briefFollowingTestTime(at time.Time) *time.Time { return &at }
-
 func briefFollowingTestItem(id, state string, checkAt *time.Time) InboxItem {
 	it := InboxItem{ID: id, Title: id, Now: state}
 	if checkAt != nil {
 		it.Follow = &InboxFollow{CheckAt: checkAt}
 	}
 	return it
-}
-
-func briefFollowingTestTitles(rows []prompts.BriefFollow) []string {
-	out := make([]string, len(rows))
-	for i, r := range rows {
-		out[i] = r.Title
-	}
-	return out
-}
-
-// briefFollowingTestCopy copies every field these tests can ask the pure function to read, including pointed-to state.
-func briefFollowingTestCopy(items []InboxItem) []InboxItem {
-	out := append([]InboxItem(nil), items...)
-	for i := range out {
-		if items[i].DoneAt != nil {
-			at := *items[i].DoneAt
-			out[i].DoneAt = &at
-		}
-		if items[i].Follow != nil {
-			f := *items[i].Follow
-			if f.CheckAt != nil {
-				at := *f.CheckAt
-				f.CheckAt = &at
-			}
-			out[i].Follow = &f
-		}
-		if items[i].Handling != nil {
-			h := *items[i].Handling
-			if h.Since != nil {
-				at := *h.Since
-				h.Since = &at
-			}
-			out[i].Handling = &h
-		}
-	}
-	return out
 }
 
 // Exactly 24 hours is not over a day. Done matters, other states and incomplete handling records never enter either list.

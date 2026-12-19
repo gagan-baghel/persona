@@ -3,7 +3,7 @@ package assistant
 import (
 	"context"
 	"errors"
-	"slices"
+	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -79,7 +79,7 @@ func (q *question) holdsTurn() bool {
 // releaseAsk has q, an ask_user a call waits on, let go of its turn: its record is kept first and its card made
 // resumable (a card whose end could reach nobody after a restart does not stop being waited on), then it is a
 // question asked without waiting and the call returns (errReleased). false when it stays as it was: it was answered
-// or taken back meanwhile, at most askLaterMax questions are out without waiting already, or its card could not be
+// or taken back meanwhile, at most askround.AskLaterMax questions are out without waiting already, or its card could not be
 // kept; the message then waits behind the turn as before.
 func (s *Service) releaseAsk(ctx context.Context, q *question) bool {
 	s.questions.mu.Lock()
@@ -149,33 +149,22 @@ func (s *Service) releaseAsk(ctx context.Context, q *question) bool {
 func (s *Service) keepAskLater(ctx context.Context, ix proto.Interaction) error {
 	b := &s.askLaters
 	s.loadAskLater(ctx) // the ones a manager before this one left go back first: this read must not stand in for theirs
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.Lock()
+	defer b.Unlock()
 	if !s.loadAskLaterLocked(ctx) {
 		return errors.New("the questions asked without waiting can't be read")
 	}
-	if len(b.list) >= askLaterMax {
+	full, err := askround.Add(ctx, s, b, askround.AskLater{Interaction: ix})
+	if full {
 		return errors.New("too many questions are out without waiting")
 	}
-	b.list = append(b.list, askLater{Interaction: ix})
-	if err := s.saveAskLaterLocked(ctx); err != nil {
-		b.list = slices.DeleteFunc(b.list, func(a askLater) bool { return a.Interaction.ID == ix.ID })
-		return err
-	}
-	return nil
+	return err
 }
 
 // forgetAskLater drops the record of question id, one that did not let go of its turn after all.
 func (s *Service) forgetAskLater(ctx context.Context, id string) {
 	b := &s.askLaters
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	n := len(b.list)
-	b.list = slices.DeleteFunc(b.list, func(a askLater) bool { return a.Interaction.ID == id })
-	if len(b.list) == n {
-		return
-	}
-	if err := s.saveAskLaterLocked(context.WithoutCancel(ctx)); err != nil {
-		s.logf("ask_user %s: forget its record: %v", id, err)
-	}
+	b.Lock()
+	defer b.Unlock()
+	_, _ = askround.Forget(context.WithoutCancel(ctx), s, b, id)
 }

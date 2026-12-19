@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -8,12 +10,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// "Start new Agents as Orca chats" (orca_chat_default.go, #17650).
+// "Start new Agents as Orca chats" (models/orca_chat_default.go, #17650).
 
 // fakeOrcaChats is the devices' switches: the computers it is on for (Orca in their engine set).
 type fakeOrcaChats map[string]bool
@@ -64,7 +67,7 @@ func orcaChatHub(t *testing.T) (*Service, *fakeHub, fakeOrcaChats) {
 // startOn is a person's New Agent start on machine with params, as the hub asks for it, and its launcher note.
 func startOn(t *testing.T, s *Service, machine string, params map[string]any) (map[string]any, string) {
 	t.Helper()
-	ctx, note := withLauncherNote(context.Background())
+	ctx, note := models.WithLauncherNote(context.Background())
 	out, err := s.AgentStartParams(ctx, AgentStartParams{MachineID: machine, Params: params})
 	if err != nil {
 		t.Fatalf("%s %v: %v", machine, params, err)
@@ -148,9 +151,9 @@ func TestOrcaChatDefaultRoutesPersonStarts(t *testing.T) {
 		for k, v := range extra {
 			p[k] = v
 		}
-		ctx, _ := withLauncherNote(context.Background())
+		ctx, _ := models.WithLauncherNote(context.Background())
 		out, err := s.AgentStartParams(ctx, AgentStartParams{MachineID: "box", Params: p})
-		if err == nil && strings.HasPrefix(stringOf(out["launcher"]), orcaChatLauncherPrefix) {
+		if err == nil && strings.HasPrefix(stringOf(out["launcher"]), "orca-") {
 			t.Errorf("%s: routed to %v", why, out["launcher"])
 		}
 	}
@@ -167,8 +170,6 @@ func TestOrcaChatDefaultRoutesPersonStarts(t *testing.T) {
 		}
 	}
 }
-
-func stringOf(v any) string { s, _ := v.(string); return s }
 
 // Codex's default goes to Orca's Codex chat, unless the mode is one Orca's Codex chats don't take; a default that runs
 // another provider's model (a wrapper of Claude Code) stays in a terminal.

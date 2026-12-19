@@ -254,6 +254,10 @@ nonisolated enum MeetingAudioIn: Equatable, Sendable {
     case line(MeetingHubLine)
     /// Transcription is degraded (`upstream_unavailable`, `upstream_failed`, `no_interim`; an open set); nil: it is back.
     case problem(String?)
+    /// The owner ended the meeting from another device or tab (#22551): it ends here as after the page's End.
+    case stop
+    /// Nobody has spoken for a while, or the meeting has run long (#22603): the page asks to end it or keep recording.
+    case reminder(MeetingGuardReminder)
     /// The socket closes after it. An open set: act on the code, never on the close.
     case error(code: String)
     /// A frame of a type the phone doesn't know, or one it can't read: nothing to do.
@@ -278,6 +282,12 @@ nonisolated enum MeetingAudioIn: Equatable, Sendable {
             return .line(MeetingHubLine(n: n, start: start, end: end, text: text, source: o["source"]?.meetingText ?? "hub"))
         case "problem":
             return .problem(o["code"]?.meetingText)
+        case "stop":
+            return .stop
+        case "reminder":
+            guard let reason = o["reason"]?.meetingText.flatMap(MeetingGuardReminder.Reason.init(rawValue:)),
+                  let minutes = position(o["minutes"]) else { return .other }
+            return .reminder(MeetingGuardReminder(reason: reason, minutes: minutes))
         case "error":
             return .error(code: o["code"]?.meetingText ?? "")
         default:
@@ -578,6 +588,9 @@ nonisolated enum MeetingTranscriptionRule {
         /// Hub transcription stopped for this meeting: no more socket, its hub-mode time ends here for good
         /// (`RecordingAttendance.stopHub`), and the phone's own transcription goes on.
         case stop
+        /// The hub ended the meeting (`recording_stopped`, #22551): no more socket, what went up stays, and the
+        /// recording ends here too, as after the page's End.
+        case ended
     }
 
     static func reaction(toError code: String) -> Reaction {
@@ -585,6 +598,7 @@ nonisolated enum MeetingTranscriptionRule {
         case "recording_not_found": .uploadFirst
         case "bad_frame", "hub_failed": .retry
         case "replaced": .yield
+        case "recording_stopped": .ended
         // `audio_full`, `recording_deleted`, `kb_read_only`, `not_hub`, `transcript_expired`, `transcription_final`, and
         // every code the phone doesn't know.
         default: .stop

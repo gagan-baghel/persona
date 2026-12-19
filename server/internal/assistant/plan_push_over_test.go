@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -42,7 +44,7 @@ func TestPlanPushIsTakenBackOnceDecided(t *testing.T) {
 		defer f.mu.Unlock()
 		for _, e := range f.told {
 			var r assistantwire.FleetResolved
-			if e.event == assistantwire.EventFleetResolved && json.Unmarshal(e.params, &r) == nil && r.ID == id {
+			if e.event == assistantwire.EventFleetResolved && json.Unmarshal(e.params, &r) == nil && r.ID == assistantwire.FleetResolvedID(id) {
 				return true
 			}
 		}

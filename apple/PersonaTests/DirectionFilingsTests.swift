@@ -136,7 +136,7 @@ struct DirectionFilingsTests {
         s.move(Self.key, title: "Trip", state: .idle, to: Self.product, from: nil)
         #expect(hub.requests.isEmpty)
         #expect(s.pending.isEmpty)
-        #expect(probe.toasts.first?.message == "连不上 hub，刚才的操作没有生效")
+        #expect(probe.toasts.first?.message == "连不上 Persona 服务器，刚才的操作没有生效")
     }
 
     /// Connections that never reached the hub put it back; answers lost after sending read the tree again, send

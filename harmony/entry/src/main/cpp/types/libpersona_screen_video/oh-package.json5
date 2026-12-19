@@ -1,0 +1,5 @@
+{
+  "name": "libpersona_screen_video.so",
+  "version": "0.1.0",
+  "types": "./index.d.ts"
+}

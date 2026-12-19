@@ -45,6 +45,13 @@ func CheckReplace(current, next string) error {
 			return fmt.Errorf("%s is the %s edition: not replacing it with a %s build", current, cur, nxt)
 		}
 	}
+	// A node build carrying embedded runtime packages is never replaced with one built without
+	// `go generate ./internal/runtimepkg` (#24106).
+	if curApp, curOK := inspectRuntimePackagesPath(current); curApp && curOK {
+		if nextApp, nextOK := inspectRuntimePackagesPath(next); nextApp && !nextOK {
+			return fmt.Errorf("%s carries embedded runtime packages: not replacing it with %s (built without go generate ./internal/runtimepkg)", current, next)
+		}
+	}
 	return nil
 }
 

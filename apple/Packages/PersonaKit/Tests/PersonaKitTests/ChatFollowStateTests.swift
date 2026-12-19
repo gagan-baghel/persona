@@ -342,4 +342,125 @@ struct ChatFollowStateTests {
         a.tapped()
         #expect(a.mode == .holding && a.anchored, "near the newest, but the user did not scroll there: still anchored")
     }
+
+    /// Flicking away from the newest end and catching the decelerating glide with a tap
+    /// (`.decelerating -> .tracking -> .idle`) must settle via `released()`, never `tapped()`, so `mode` transitions to
+    /// `.reading` with `holdsBack == true` and `follows == false`.
+    @Test func catchingAnInertiaGlideAwayFromNewestSettlesToReading() {
+        var f = ChatFollow()
+        var g = ChatScrollGesture()
+        #expect(g.transition(from: .idle, to: .tracking) == (false, .none))
+        f.touched()
+        #expect(g.transition(from: .tracking, to: .interacting) == (false, .none))
+        f.touched()
+        f.scrolled(gap: 350)
+        #expect(g.transition(from: .interacting, to: .decelerating) == (true, .none))
+        f.scrolled(gap: 900)
+        // User taps the screen to brake inertia before lifting.
+        #expect(g.transition(from: .decelerating, to: .tracking) == (false, .none))
+        #expect(g.userDragging && g.movedInGesture)
+        f.touched()
+        let end = g.transition(from: .tracking, to: .idle)
+        #expect(end == (false, .released))
+        #expect(!g.userDragging && !g.movedInGesture)
+        f.released()
+        #expect(f.mode == .reading)
+        #expect(f.holdsBack && !f.follows && f.arrow)
+        #expect(!f.touching && !f.draggedAway)
+    }
+
+    /// Reverse direction: flicking from history back near the newest end and catching the glide with a tap
+    /// (`.decelerating -> .tracking -> .idle`) must settle to `.following`, even when no >tolerance sample occurred
+    /// during the flick itself.
+    @Test func catchingAnInertiaGlideBackNearNewestSettlesToFollowing() {
+        for initialGap in [CGFloat(1200), CGFloat(120)] {
+            var f = ChatFollow()
+            drag(&f, to: initialGap)
+            #expect(f.mode == .reading)
+
+            var g = ChatScrollGesture()
+            _ = g.transition(from: .idle, to: .tracking)
+            f.touched()
+            _ = g.transition(from: .tracking, to: .interacting)
+            f.touched()
+            if initialGap > 500 { f.scrolled(gap: 500) }
+            #expect(g.transition(from: .interacting, to: .decelerating) == (true, .none))
+            f.scrolled(gap: 30)
+            _ = g.transition(from: .decelerating, to: .tracking)
+            f.touched()
+            let end = g.transition(from: .tracking, to: .idle)
+            #expect(end == (false, .released))
+            f.released()
+            #expect(f.mode == .following)
+            #expect(f.follows && !f.holdsBack && !f.arrow)
+        }
+    }
+
+    /// Flicking away from an anchored hold and catching the glide with a tap ends the anchor and enters `.reading`.
+    @Test func catchingAnInertiaGlideFromAnAnchoredHoldEndsTheAnchor() {
+        var f = ChatFollow()
+        f.hold(anchored: true)
+        var g = ChatScrollGesture()
+        _ = g.transition(from: .idle, to: .tracking)
+        f.touched()
+        _ = g.transition(from: .tracking, to: .interacting)
+        f.touched()
+        f.scrolled(gap: 900)
+        _ = g.transition(from: .interacting, to: .decelerating)
+        _ = g.transition(from: .decelerating, to: .tracking)
+        f.touched()
+        #expect(g.transition(from: .tracking, to: .idle) == (false, .released))
+        f.released()
+        #expect(f.mode == .reading && !f.anchored && f.holdsBack && !f.follows)
+    }
+
+    /// Preserves #3005: a stationary tap (`.idle -> .tracking -> .idle`) never marks `movedInGesture`, settles via
+    /// `.tapped`, and leaves an anchored toggled row intact even if the opened row pushes the newest end past tolerance.
+    @Test func stationaryTapPreservesAnchoredHoldThroughGestureTracker() {
+        var f = ChatFollow()
+        var g = ChatScrollGesture()
+        #expect(g.transition(from: .idle, to: .tracking) == (false, .none))
+        f.touched()
+        #expect(f.toggledRow() == .kept)
+        f.scrolled(gap: 300)
+        #expect(g.transition(from: .tracking, to: .idle) == (false, .tapped))
+        f.tapped()
+        #expect(f.mode == .holding && f.anchored && !f.touching && !f.holdsBack)
+    }
+
+    /// Defensive fallback: if `tapped()` is called directly after the list actually scrolled past tolerance while not
+    /// holding a toggled row, `ChatFollow` settles via `released()` instead of leaving `.following` active far away.
+    @Test func tappedDefensivelySettlesToReadingWhenDraggedAwayOutsideHold() {
+        var f = ChatFollow()
+        f.touched()
+        f.scrolled(gap: 600)
+        #expect(f.draggedAway && f.mode == .following)
+        f.tapped()
+        #expect(f.mode == .reading)
+        #expect(f.holdsBack && !f.follows && f.arrow)
+        #expect(!f.touching && !f.draggedAway)
+    }
+
+    /// Edge transitions: quick flick skipping `.interacting`, drag pausing back to `.tracking`, and programmatic
+    /// `.animating` clearing prior gesture movement before a later stationary tap.
+    @Test func gestureEdgeTransitionsSettleCleanly() {
+        var quickFlick = ChatScrollGesture()
+        _ = quickFlick.transition(from: .idle, to: .tracking)
+        #expect(quickFlick.transition(from: .tracking, to: .decelerating) == (true, .none))
+        _ = quickFlick.transition(from: .decelerating, to: .tracking)
+        #expect(quickFlick.transition(from: .tracking, to: .idle) == (false, .released))
+
+        var pausedDrag = ChatScrollGesture()
+        _ = pausedDrag.transition(from: .idle, to: .interacting)
+        _ = pausedDrag.transition(from: .interacting, to: .tracking)
+        #expect(pausedDrag.transition(from: .tracking, to: .idle) == (false, .released))
+
+        var interrupted = ChatScrollGesture()
+        _ = interrupted.transition(from: .idle, to: .interacting)
+        _ = interrupted.transition(from: .interacting, to: .decelerating)
+        _ = interrupted.transition(from: .decelerating, to: .animating)
+        #expect(interrupted.transition(from: .animating, to: .idle) == (false, .none))
+        _ = interrupted.transition(from: .idle, to: .tracking)
+        #expect(interrupted.transition(from: .tracking, to: .idle) == (false, .tapped))
+    }
 }

@@ -7,8 +7,8 @@ import { onOpenForward, type ForwardBatch, type ForwardChat, type ForwardPick } 
 import type { Item } from "../../lib/types";
 import { FORWARD_MOST, INCLUDE_KEY, messagePick, type MessagePick } from "../../lib/message-pick";
 import { ChatActionsContext, type ChatActions } from "./chat-actions";
-import { MessageActions } from "./MessageActions";
-import { PickBar, PickRow } from "./Picking";
+import { MessageActions } from "../shell/chat/MessageActions";
+import { PickBar, PickRow } from "../shell/chat/Picking";
 import { pickParts } from "./picking-parts";
 
 // Picking messages to forward at once (#3838): while the chat holds picks, each message with a Forward has a checkbox
@@ -16,7 +16,9 @@ import { pickParts } from "./picking-parts";
 // it was. Not picking, a message is drawn as it always was.
 
 const toast = vi.hoisted(() => vi.fn());
+const openShareImageMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast }));
+vi.mock("../shell/chat/share-image", () => ({ openShareImage: (...args: unknown[]) => openShareImageMock(...args) }));
 vi.hoisted(() => {
   window.matchMedia = ((query: string) => ({
     matches: false,
@@ -40,6 +42,7 @@ const p = (itemId: string): ForwardPick => ({ itemId, text: `words of ${itemId}`
 beforeEach(async () => {
   await initI18n("en");
   toast.mockClear();
+  openShareImageMock.mockClear();
   // Forward to's Select messages… hands these over as it starts picking
   pickParts.Row = PickRow;
   pickParts.Bar = PickBar;
@@ -229,5 +232,83 @@ describe("the pick bar", () => {
     act(() => button("pick-cancel").click());
     act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
     expect(onEnd).toHaveBeenCalledTimes(2);
+  });
+
+  it("converges PickBar Export image onto openShareImage and syncs Include questions (#26108)", () => {
+    const asked: ForwardPick = { itemId: "u#1", text: "How many times does it retry?", isUser: true };
+    pick = messagePick();
+    pick.setQuestions(() => new Map([["r#2", [asked]]]));
+    pick.start(p("r#2"));
+    const fromWith: ForwardChat = { ...from, items: [{ id: "u#1", seq: 1, role: "user", kind: "text", text: asked.text }, { id: "r#2", seq: 2, role: "assistant", kind: "text", text: "Three times." }] as Item[] };
+    const chat: ChatActions = { draftKey: "m/s", canCompose: true, speaker: "Agent", title: "Network tests", forward: () => {}, pick, images: () => [] };
+    act(() => root.render(<ChatActionsContext.Provider value={chat}><PickBar pick={pick} chat={() => fromWith} onEnd={() => {}} /></ChatActionsContext.Provider>));
+
+    act(() => button("pick-export").click());
+    expect(openShareImageMock).toHaveBeenCalledTimes(1);
+    const source = openShareImageMock.mock.calls[0][0] as {
+      kind: string;
+      chat: ForwardChat;
+      without: ForwardPick[];
+      with: ForwardPick[];
+      initialInclude?: boolean;
+      onIncludeChange?: (on: boolean) => boolean | void;
+    };
+    expect(source.kind).toBe("messages");
+    expect(source.chat).toBe(fromWith);
+    expect(source.without.map((x) => x.itemId)).toEqual(["r#2"]);
+    expect(source.with.map((x) => x.itemId)).toEqual(["u#1", "r#2"]);
+    expect(source.initialInclude).toBe(true);
+    source.onIncludeChange?.(false);
+    expect(pick.include()).toBe(false);
+    localStorage.removeItem(INCLUDE_KEY);
+  });
+
+  it("offers Share as image in message menus for assistant replies and user messages (#26108)", async () => {
+    const shareImage = vi.fn();
+    const forward = vi.fn();
+    const chat: ChatActions = { draftKey: "m/s", canCompose: true, speaker: "Agent", title: "Network tests", forward, shareImage, images: () => [] };
+    act(() =>
+      root.render(
+        <ChatActionsContext.Provider value={chat}>
+          <MessageActions text="My question" isUser side messageId="u#1">
+            <p data-user-words>My question</p>
+          </MessageActions>
+          <MessageActions text="Three times." itemId="r#2" bar>
+            <p data-reply-words>Three times.</p>
+          </MessageActions>
+        </ChatActionsContext.Provider>,
+      ),
+    );
+
+    // 1. Assistant reply right-click menu
+    await act(async () => {
+      host.querySelector<HTMLElement>("[data-reply-words]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+      await vi.dynamicImportSettled();
+    });
+    const replyItems = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    expect(replyItems.at(-1)?.textContent).toBe("Select messages");
+    const replyShare = replyItems.find((el) => el.textContent === "Share as image");
+    expect(replyShare).toBeDefined();
+    act(() => replyShare!.click());
+    expect(shareImage).toHaveBeenCalledWith(expect.objectContaining({ itemId: "r#2", isUser: false }));
+
+    // 2. User message right-click menu
+    await act(async () => {
+      host.querySelector<HTMLElement>("[data-user-words]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+      await vi.dynamicImportSettled();
+    });
+    const userShare = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent === "Share as image");
+    expect(userShare).toBeDefined();
+    act(() => userShare!.click());
+    expect(shareImage).toHaveBeenCalledWith(expect.objectContaining({ itemId: "u#1", isUser: true }));
+
+    // 3. ReplyBar ⋯ menu on assistant reply
+    const moreBtn = host.querySelector<HTMLButtonElement>('[data-reply-bar] button[aria-haspopup="menu"]');
+    expect(moreBtn).not.toBeNull();
+    act(() => moreBtn!.click());
+    const barShare = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent === "Share as image");
+    expect(barShare).toBeDefined();
+    act(() => barShare!.click());
+    expect(shareImage).toHaveBeenCalledTimes(3);
   });
 });

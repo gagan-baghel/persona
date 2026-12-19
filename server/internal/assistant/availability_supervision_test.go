@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -12,96 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/availability"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// The supervision read (#5086): acceptances, those settled, reopens within a day and rework rounds by the reviewer's
-// model and effort, and a supervisor conversation's day of output next to that day's acceptances.
-func TestSummarizeSupervision(t *testing.T) {
-	day := time.Date(2026, 3, 2, 10, 0, 0, 0, time.UTC)
-	since := day.Add(-time.Hour)
-	now := since.Add(48 * time.Hour)
-	ev := func(at time.Time, session, kind string, detail map[string]any) db.WorkEvent {
-		b, _ := json.Marshal(detail) // as the store returns them
-		var d map[string]any
-		_ = json.Unmarshal(b, &d)
-		machine := "server"
-		if kind != roundEvent {
-			machine, session = "", ""
-		}
-		return db.WorkEvent{At: at, MachineID: machine, SessionID: session, Kind: kind, Detail: d}
-	}
-	reviewed := func(at time.Time, by, role, todo, verdict string, rounds int, model, effort string) db.WorkEvent {
-		return ev(at, "", taskReviewedEvent, map[string]any{"todo": todo, "verdict": verdict, "round": rounds + 5, "rework_rounds": rounds,
-			"conversation": by, "role": role, "model": model, "effort": effort})
-	}
-	round := func(at time.Time, session string, tokens int, model, effort string) db.WorkEvent {
-		d := map[string]any{"source": proto.SourceSupervision, "seconds": 10.0, "main": false, "model": model, "effort": effort}
-		if tokens > 0 {
-			d["output_tokens"] = tokens
-		}
-		return ev(at, session, roundEvent, d)
-	}
-	events := []db.WorkEvent{
-		// Before the window: only what the first difference is taken from; its acceptance is not counted.
-		round(since.Add(-2*time.Hour), "bg", 1000, "small", "medium"),
-		reviewed(since.Add(-2*time.Hour), "bg", supervisorBackground, "old", reviewAccepted, 0, "small", "medium"),
-		round(day, "bg", 1500, "small", "medium"),
-		reviewed(day, "bg", supervisorBackground, "t1", reviewRework, 1, "small", "medium"),
-		reviewed(day.Add(time.Minute), "bg", supervisorBackground, "t1", reviewAccepted, 1, "small", "medium"),
-		reviewed(day.Add(2*time.Minute), "bg", supervisorBackground, "t2", reviewAccepted, 2, "small", "medium"),
-		round(day.Add(3*time.Minute), "bg", 1800, "small", "medium"),
-		// t1 is reopened, twice: its acceptance counts as reopened once. A reopen of a task nobody accepted counts nothing.
-		ev(day.Add(time.Hour), "", todoReopenedEvent, map[string]any{"todo": "t1"}),
-		ev(day.Add(2*time.Hour), "", todoReopenedEvent, map[string]any{"todo": "t1"}),
-		ev(day.Add(2*time.Hour), "", todoReopenedEvent, map[string]any{"todo": "t9"}),
-		// Accepted again after one more round: a second acceptance, charged that round alone (the event's own count,
-		// not the ledger's running one).
-		reviewed(day.Add(3*time.Hour), "bg", supervisorBackground, "t1", reviewAccepted, 1, "small", "medium"),
-		// A reopen more than a day after the acceptance is not held against it.
-		reviewed(day.Add(4*time.Minute), "bg", supervisorBackground, "t5", reviewAccepted, 0, "small", "medium"),
-		ev(day.Add(30*time.Hour), "", todoReopenedEvent, map[string]any{"todo": "t5"}),
-		// A task leader's agent: a row by its model, no day of its own.
-		reviewed(day.Add(5*time.Minute), "lead-agent", supervisorTaskLeader, "w1", reviewRework, 1, "top", "medium"),
-		reviewed(day.Add(6*time.Minute), "lead-agent", supervisorTaskLeader, "w1", reviewAccepted, 1, "top", "medium"),
-		// The next day it runs a stronger model: a new transcript counts from zero, and a round with no count adds nothing.
-		round(day.Add(24*time.Hour), "bg", 400, "big", "high"),
-		round(day.Add(24*time.Hour+time.Minute), "bg", 0, "big", "high"),
-		// Its acceptance is less than a day old at the read: not settled, and its reopen waits with it.
-		reviewed(day.Add(24*time.Hour+2*time.Minute), "bg", supervisorBackground, "t3", reviewAccepted, 0, "big", "high"),
-		ev(day.Add(25*time.Hour), "", todoReopenedEvent, map[string]any{"todo": "t3"}),
-		// The main conversation accepted one on a model its node did not name; a conversation that reviewed nothing has no row.
-		round(day, "main", 5000, "", ""),
-		round(day.Add(time.Minute), "main", 9000, "", ""),
-		ev(day.Add(2*time.Minute), "", taskReviewedEvent, map[string]any{"todo": "t4", "verdict": reviewAccepted, "round": 0, "rework_rounds": 0, "conversation": "main", "role": supervisorMain}),
-		round(day, "side", 100, "small", "medium"),
-		round(day.Add(time.Minute), "side", 300, "small", "medium"),
-	}
-	slices.SortStableFunc(events, func(a, b db.WorkEvent) int { return a.At.Compare(b.At) }) // oldest first, as the store gives them
-	got := summarizeSupervision(since, now, events, time.UTC)
-	want := supervisionStats{
-		ByModel: []supervisorModel{
-			{Model: "small", Effort: "medium", Accepted: 4, Settled: 4, Reopened: 1, ReworkRounds: 4, ReworkRoundsPerTask: 1},
-			{Model: "", Effort: "", Accepted: 1, Settled: 1},
-			{Model: "big", Effort: "high", Accepted: 1},
-			{Model: "top", Effort: "medium", Accepted: 1, Settled: 1, ReworkRounds: 1, ReworkRoundsPerTask: 1},
-		},
-		Days: []supervisorDay{
-			{Day: "2026-03-03", Conversation: "bg", Role: supervisorBackground, Model: "big", Effort: "high", Accepted: 1, OutputTokens: 400},
-			{Day: "2026-03-02", Conversation: "bg", Role: supervisorBackground, Model: "small", Effort: "medium", Accepted: 4, OutputTokens: 800},
-			{Day: "2026-03-02", Conversation: "main", Role: supervisorMain, Accepted: 1, OutputTokens: 4000},
-		},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("supervision\n got %+v\nwant %+v", got, want)
-	}
-	if all := summarizeAvailability(48, since, events, time.UTC, nil, nil); !reflect.DeepEqual(all.Supervision, want) {
-		t.Fatalf("the availability read's supervision: %+v", all.Supervision)
-	}
-}
 
 // A task_review is recorded with who reviewed and what that conversation ran on: the model and effort its node lists
 // for it, else what its purpose is set to. A round's event carries the model, the effort and the output count too.
@@ -118,7 +36,7 @@ func TestTaskReviewIsRecordedByTheSupervisorsModel(t *testing.T) {
 	reviews := func() []map[string]any {
 		var out []map[string]any
 		for _, e := range testEvents(s) {
-			if e.Kind == taskReviewedEvent {
+			if e.Kind == availability.TaskReviewedEvent {
 				out = append(out, e.Detail)
 			}
 		}
@@ -143,9 +61,9 @@ func TestTaskReviewIsRecordedByTheSupervisorsModel(t *testing.T) {
 		t.Fatalf("%d reviews recorded: %v", len(got), got)
 	}
 	for i, want := range []map[string]any{
-		{"todo": todo.ID, "verdict": reviewRework, "round": 1, "rework_rounds": 1, "conversation": bg, "role": supervisorBackground},
-		{"todo": todo.ID, "verdict": reviewRework, "round": 2, "rework_rounds": 2, "conversation": "conv1", "role": supervisorMain},
-		{"todo": todo.ID, "verdict": reviewAccepted, "round": 2, "rework_rounds": 2, "conversation": bg, "role": supervisorBackground},
+		{"todo": todo.ID, "verdict": reviewRework, "round": 1, "rework_rounds": 1, "conversation": bg, "role": availability.SupervisorBackground},
+		{"todo": todo.ID, "verdict": reviewRework, "round": 2, "rework_rounds": 2, "conversation": "conv1", "role": availability.SupervisorMain},
+		{"todo": todo.ID, "verdict": reviewAccepted, "round": 2, "rework_rounds": 2, "conversation": bg, "role": availability.SupervisorBackground},
 	} {
 		for k, v := range want {
 			if got[i][k] != v {
@@ -158,7 +76,7 @@ func TestTaskReviewIsRecordedByTheSupervisorsModel(t *testing.T) {
 	if n := len(reviews()); n != 3 {
 		t.Fatalf("accepting a closed task was recorded: %d", n)
 	}
-	stats := summarizeSupervision(time.Now().Add(-time.Hour), time.Now(), testEvents(s), time.UTC)
+	stats := availability.SummarizeSupervision(time.Now().Add(-time.Hour), time.Now(), testEvents(s), time.UTC)
 	if len(stats.ByModel) != 1 || stats.ByModel[0].Accepted != 1 || stats.ByModel[0].ReworkRounds != 2 || stats.ByModel[0].Settled != 0 || stats.ByModel[0].Reopened != 0 {
 		t.Fatalf("read back: %+v", stats)
 	}
@@ -240,7 +158,7 @@ func TestTaskLeadersReviewIsRecorded(t *testing.T) {
 	call(reviewAccepted) // closed already: no acceptance of its own
 	var got []map[string]any
 	for _, e := range testEvents(s) {
-		if e.Kind == taskReviewedEvent {
+		if e.Kind == availability.TaskReviewedEvent {
 			got = append(got, e.Detail)
 		}
 	}
@@ -248,8 +166,8 @@ func TestTaskLeadersReviewIsRecorded(t *testing.T) {
 		t.Fatalf("%d reviews recorded: %v", len(got), got)
 	}
 	for i, want := range []map[string]any{
-		{"todo": w.ID, "verdict": reviewRework, "rework_rounds": 1, "conversation": "s1", "role": supervisorTaskLeader},
-		{"todo": w.ID, "verdict": reviewAccepted, "rework_rounds": 1, "conversation": "s1", "role": supervisorTaskLeader},
+		{"todo": w.ID, "verdict": reviewRework, "rework_rounds": 1, "conversation": "s1", "role": availability.SupervisorTaskLeader},
+		{"todo": w.ID, "verdict": reviewAccepted, "rework_rounds": 1, "conversation": "s1", "role": availability.SupervisorTaskLeader},
 	} {
 		for k, v := range want {
 			if got[i][k] != v {
@@ -257,7 +175,7 @@ func TestTaskLeadersReviewIsRecorded(t *testing.T) {
 			}
 		}
 	}
-	stats := summarizeSupervision(time.Now().Add(-time.Hour), time.Now(), testEvents(s), time.UTC)
+	stats := availability.SummarizeSupervision(time.Now().Add(-time.Hour), time.Now(), testEvents(s), time.UTC)
 	if len(stats.ByModel) != 1 || stats.ByModel[0].Accepted != 1 || stats.ByModel[0].ReworkRounds != 1 || len(stats.Days) != 0 {
 		t.Fatalf("read back: %+v", stats)
 	}
@@ -274,40 +192,25 @@ func TestSupervisorRuns(t *testing.T) {
 	reviewer.SetOutputTokens(1234)
 	ft.sessions("mac", reviewer)
 	waitUntil(t, func() bool { _, ok := s.nodeSession("mac", "bg"); return ok })
-	if model, effort := s.supervisorRuns(ctx, "bg", supervisorOther); model != "listed-model" || effort != "high" {
+	if model, effort := s.availability().SupervisorRuns(ctx, "bg", availability.SupervisorOther); model != "listed-model" || effort != "high" {
 		t.Fatalf("as its node lists it: %q %q", model, effort)
 	}
-	if model, effort := s.supervisorRuns(ctx, "gone", supervisorOther); model != "" || effort != "" {
+	if model, effort := s.availability().SupervisorRuns(ctx, "gone", availability.SupervisorOther); model != "" || effort != "" {
 		t.Fatalf("a conversation nothing is known of: %q %q", model, effort)
 	}
-	d := s.roundRan("mac", "bg", map[string]any{"source": roundOwner})
-	if d["model"] != "listed-model" || d["effort"] != "high" || d["output_tokens"] != 1234 || d["source"] != roundOwner {
+	d := s.availability().RoundRan("mac", "bg", map[string]any{"source": availability.RoundOwner})
+	if d["model"] != "listed-model" || d["effort"] != "high" || d["output_tokens"] != 1234 || d["source"] != availability.RoundOwner {
 		t.Fatalf("a round's detail: %v", d)
 	}
-	if d := s.roundRan("mac", "gone", map[string]any{"source": roundOwner}); len(d) != 1 {
+	if d := s.availability().RoundRan("mac", "gone", map[string]any{"source": availability.RoundOwner}); len(d) != 1 {
 		t.Fatalf("a round of a conversation its node does not list: %v", d)
 	}
-}
-
-// planUpdateStore is planMemStore whose plans can also change state, so a task_plan starts on it.
-type planUpdateStore struct{ *planMemStore }
-
-func (m planUpdateStore) UpdateTaskPlan(_ context.Context, id, from, to string, tasks json.RawMessage, at time.Time) (bool, error) {
-	m.pmu.Lock()
-	defer m.pmu.Unlock()
-	p, ok := m.plans[id]
-	if !ok || p.State != from {
-		return false, nil
-	}
-	p.State, p.Tasks, p.UpdatedAt = to, tasks, at
-	m.plans[id] = p
-	return true, nil
 }
 
 // superviseRun is main's task flow plus one legacy background supervisor's work on a fresh manager, with patch saved
 // for that background purpose first ("" for none). No background conversation is started for the new task (#5732).
 // models are the model, effort and launcher each legacy background message carried, including model_fingerprint.
-func superviseRun(t *testing.T, patch string) (run map[string]any, models []map[string]any) {
+func superviseRun(t *testing.T, patch string) (run map[string]any, modelList []map[string]any) {
 	t.Helper()
 	s, f, todo := newSupervisedServiceOn(t, planUpdateStore{&planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}})
 	s.noBackground = false
@@ -316,7 +219,7 @@ func superviseRun(t *testing.T, patch string) (run map[string]any, models []map[
 	f.mu.Unlock()
 	ctx := context.Background()
 	if patch != "" {
-		if r := modelRequest(s, "PATCH", purposeSupervise, patch); r.Code != 200 {
+		if r := modelRequest(s, "PATCH", models.PurposeSupervise, patch); r.Code != 200 {
 			t.Fatalf("saving %s: %d %s", patch, r.Code, r.Body.String())
 		}
 	}
@@ -369,7 +272,7 @@ func superviseRun(t *testing.T, patch string) (run map[string]any, models []map[
 				delete(a, k)
 			}
 		}
-		models = append(models, m)
+		modelList = append(modelList, m)
 		if id, _ := a["once_id"].(string); strings.HasPrefix(id, "relay-") {
 			a["once_id"] = "<relay id>" // made from the message, its time too: each run's own (relay_once.go)
 		}
@@ -403,12 +306,12 @@ func superviseRun(t *testing.T, patch string) (run map[string]any, models []map[
 	run["feed"] = feed
 	var reviewed []string
 	for _, e := range testEvents(s) {
-		if e.Kind == taskReviewedEvent {
+		if e.Kind == availability.TaskReviewedEvent {
 			reviewed = append(reviewed, e.Detail["verdict"].(string)+" by "+e.Detail["role"].(string))
 		}
 	}
 	run["events"] = reviewed
-	return run, models
+	return run, modelList
 }
 
 // PRINCIPLES 5: giving the background supervisor another model changes the model it runs on and nothing else: it is
@@ -452,38 +355,13 @@ func TestSwitchingTheSuperviseModelChangesOnlyTheModel(t *testing.T) {
 	}
 }
 
-// The main chat's rule for a task's model (#5086) picks a preset by the kind of work, not by strength (#14700), names
-// no provider's model, and says what to do when no preset fits.
-func TestTaskModelRuleNamesNoModel(t *testing.T) {
-	md := prompts.RenderAssistantClaudeMD(prompts.AssistantClaudeMD{})
-	_, rest, ok := strings.Cut(md, "任务用哪个 Agent 预设")
-	if !ok {
-		t.Fatal("CLAUDE.md has no rule for a task's model")
-	}
-	rule, _, ok := strings.Cut(rest, "写进 `why`。")
-	if !ok {
-		t.Fatal("the rule does not end with stating the choice in why")
-	}
-	for _, want := range []string{"按活的类型来选", "不按强弱排档", "`medium`", "先提高 `effort`", "`effort` 留空", "`tier`、`model`、`effort` 都留空", "而不是「模型设置」里 Agents 的默认", "永远优先"} {
-		if !strings.Contains(rule, want) {
-			t.Errorf("the rule lacks %q", want)
-		}
-	}
-	lower := strings.ToLower(rule)
-	for _, name := range []string{"claude", "opus", "sonnet", "haiku", "fable", "gpt", "gemini", "codex", "deepseek"} {
-		if strings.Contains(lower, name) {
-			t.Errorf("the rule names %q", name)
-		}
-	}
-}
-
 // Every built-in purpose says what it is for in each language, and the sentence names no model.
 func TestModelPurposesDescribeThemselves(t *testing.T) {
 	s, _, _ := modelService(t)
 	for _, c := range []struct{ lang, supervise string }{
 		{"", "跟进并验收"}, {"en", "Follows up and reviews"}, {"ja", "フォローして検収"},
 	} {
-		for _, p := range modelPurposes {
+		for _, p := range models.ModelPurposes {
 			h := map[string][]string{}
 			if c.lang != "" {
 				h["Accept-Language"] = []string{c.lang}
@@ -493,7 +371,7 @@ func TestModelPurposesDescribeThemselves(t *testing.T) {
 				t.Fatalf("%s %q: %d %v", p.ID, c.lang, res.Status, err)
 			}
 			var out struct {
-				Purpose ModelPurpose `json:"purpose"`
+				Purpose models.ModelPurpose `json:"purpose"`
 			}
 			if err := json.Unmarshal(res.Body, &out); err != nil {
 				t.Fatal(err)
@@ -502,7 +380,7 @@ func TestModelPurposesDescribeThemselves(t *testing.T) {
 			if d == "" || strings.HasPrefix(d, "assistant-models.") {
 				t.Errorf("%s %q has no description: %q", p.ID, c.lang, d)
 			}
-			if p.ID == purposeSupervise && !strings.Contains(d, c.supervise) {
+			if p.ID == models.PurposeSupervise && !strings.Contains(d, c.supervise) {
 				t.Errorf("%q: the background supervisor's: %q", c.lang, d)
 			}
 			// Claude Code is a launcher, not a model: the In-meeting conversation says it runs only there (#7980).
@@ -517,9 +395,9 @@ func TestModelPurposesDescribeThemselves(t *testing.T) {
 	// The catalog carries it too, and the sentence is wording only: no binding moved.
 	r := modelRequest(s, "GET", "", "")
 	var out struct {
-		Purposes []ModelPurpose `json:"purposes"`
+		Purposes []models.ModelPurpose `json:"purposes"`
 	}
-	if err := json.Unmarshal(r.Body.Bytes(), &out); err != nil || len(out.Purposes) != len(modelConfigIDs) {
+	if err := json.Unmarshal(r.Body.Bytes(), &out); err != nil || len(out.Purposes) != len(models.ModelConfigIDs) {
 		t.Fatalf("catalog: %v %s", err, r.Body.String())
 	}
 	for _, p := range out.Purposes {

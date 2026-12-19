@@ -1,0 +1,188 @@
+{
+  "workspace_fork/en": {
+    "Name": "workspace_fork",
+    "Description": "Fork a finished turn's checkpoint into an isolated Git worktree on a new branch and start a candidate session there (`fork`), or resolve a candidate by adopting it (`adopt`) or stopping it and removing its worktree (`discard`). Only available while the workspace checkpoint rewind lab is on. Use `role` only with a live handle from the role catalog. Adopting may discard unadopted sibling candidates of the same checkpoint when `discard_siblings` is true.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "fork",
+            "adopt",
+            "discard"
+          ]
+        },
+        "machine_id": {
+          "type": "string",
+          "description": "computer id; omit for the calling computer"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "fork: source session, default the calling session; adopt/discard: candidate session"
+        },
+        "fork_id": {
+          "type": "string",
+          "description": "adopt/discard: candidate record id instead of session_id"
+        },
+        "turn": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "fork: checkpoint turn; omit for the latest one"
+        },
+        "role": {
+          "type": "string",
+          "description": "fork: optional role handle such as @dev"
+        },
+        "prompt": {
+          "type": "string",
+          "description": "fork: optional initial instruction for the candidate"
+        },
+        "branch": {
+          "type": "string",
+          "description": "fork: optional new branch name"
+        },
+        "title": {
+          "type": "string",
+          "description": "fork: optional candidate title"
+        },
+        "parent_todo_id": {
+          "type": "string",
+          "description": "fork/adopt: optional to-do to link the candidate to"
+        },
+        "discard_siblings": {
+          "type": "boolean",
+          "description": "adopt: also stop and clean up other active candidates of the same checkpoint"
+        }
+      }
+    }
+  },
+  "workspace_fork/ja": {
+    "Name": "workspace_fork",
+    "Description": "Fork a finished turn's checkpoint into an isolated Git worktree on a new branch and start a candidate session there (`fork`), or resolve a candidate by adopting it (`adopt`) or stopping it and removing its worktree (`discard`). Only available while the workspace checkpoint rewind lab is on. Use `role` only with a live handle from the role catalog. Adopting may discard unadopted sibling candidates of the same checkpoint when `discard_siblings` is true.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "fork",
+            "adopt",
+            "discard"
+          ]
+        },
+        "machine_id": {
+          "type": "string",
+          "description": "computer id; omit for the calling computer"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "fork: source session, default the calling session; adopt/discard: candidate session"
+        },
+        "fork_id": {
+          "type": "string",
+          "description": "adopt/discard: candidate record id instead of session_id"
+        },
+        "turn": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "fork: checkpoint turn; omit for the latest one"
+        },
+        "role": {
+          "type": "string",
+          "description": "fork: optional role handle such as @dev"
+        },
+        "prompt": {
+          "type": "string",
+          "description": "fork: optional initial instruction for the candidate"
+        },
+        "branch": {
+          "type": "string",
+          "description": "fork: optional new branch name"
+        },
+        "title": {
+          "type": "string",
+          "description": "fork: optional candidate title"
+        },
+        "parent_todo_id": {
+          "type": "string",
+          "description": "fork/adopt: optional to-do to link the candidate to"
+        },
+        "discard_siblings": {
+          "type": "boolean",
+          "description": "adopt: also stop and clean up other active candidates of the same checkpoint"
+        }
+      }
+    }
+  },
+  "workspace_fork/zh-Hans": {
+    "Name": "workspace_fork",
+    "Description": "Fork a finished turn's checkpoint into an isolated Git worktree on a new branch and start a candidate session there (`fork`), or resolve a candidate by adopting it (`adopt`) or stopping it and removing its worktree (`discard`). Only available while the workspace checkpoint rewind lab is on. Use `role` only with a live handle from the role catalog. Adopting may discard unadopted sibling candidates of the same checkpoint when `discard_siblings` is true.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "fork",
+            "adopt",
+            "discard"
+          ]
+        },
+        "machine_id": {
+          "type": "string",
+          "description": "computer id; omit for the calling computer"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "fork: source session, default the calling session; adopt/discard: candidate session"
+        },
+        "fork_id": {
+          "type": "string",
+          "description": "adopt/discard: candidate record id instead of session_id"
+        },
+        "turn": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "fork: checkpoint turn; omit for the latest one"
+        },
+        "role": {
+          "type": "string",
+          "description": "fork: optional role handle such as @dev"
+        },
+        "prompt": {
+          "type": "string",
+          "description": "fork: optional initial instruction for the candidate"
+        },
+        "branch": {
+          "type": "string",
+          "description": "fork: optional new branch name"
+        },
+        "title": {
+          "type": "string",
+          "description": "fork: optional candidate title"
+        },
+        "parent_todo_id": {
+          "type": "string",
+          "description": "fork/adopt: optional to-do to link the candidate to"
+        },
+        "discard_siblings": {
+          "type": "boolean",
+          "description": "adopt: also stop and clean up other active candidates of the same checkpoint"
+        }
+      }
+    }
+  }
+}

@@ -103,9 +103,13 @@ func (c *conversation) archive() *callArchive {
 	if len(c.kept) == 0 {
 		return nil
 	}
+	dir, ok := cleanArchiveDir(firstNonEmpty(c.pl.cfg.ArchiveDir, DefaultArchiveDir))
+	if !ok {
+		return nil
+	}
 	a := &callArchive{id: c.log.id, opened: c.log.opened, ended: time.Now(), resumed: c.resumed, model: c.modelID,
 		lines: c.kept, dropped: c.keptDropped, machine: c.pl.cfg.ArchiveMachine, nonce: c.pl.nonce,
-		dir: strings.TrimRight(firstNonEmpty(c.pl.cfg.ArchiveDir, DefaultArchiveDir), "/")}
+		dir: dir}
 	if c.target != nil {
 		a.target = c.target.MachineID + "/" + c.target.SessionID
 	}
@@ -228,6 +232,11 @@ func archiveReason(err error) string {
 // the root, then …/files/write with create): folders are made when they are not there (those the write guard keeps
 // off limits are left to the write); a taken name is the hub's 409 exists, nothing replaced.
 func (h *hubClient) writeFile(ctx context.Context, machine, dir, name, text string) error {
+	cleanDir, ok := cleanArchiveDir(dir)
+	if !ok {
+		return fmt.Errorf("invalid archive_dir %q", dir)
+	}
+	dir = cleanDir
 	base := "/api/v1/machines/" + url.PathEscape(machine) + "/files/"
 	root, rest := "/", strings.TrimPrefix(dir, "/")
 	if dir == "~" || strings.HasPrefix(dir, "~/") {

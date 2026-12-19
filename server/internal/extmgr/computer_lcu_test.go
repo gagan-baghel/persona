@@ -136,3 +136,22 @@ func TestLCUElicitationUsesTheExistingCard(t *testing.T) {
 		t.Fatalf("assistant answer cancels: %v", got)
 	}
 }
+
+func TestLCUElicitationFallsBackToAssistantMachine(t *testing.T) {
+	h, _ := extensionTestHub(t)
+	h.opts.AssistantMachine = func() string { return "hub-server" }
+	_, _ = computerMac(t, h, "mac")
+	mac := h.machineByName("mac")
+	var got proto.Interaction
+	h.opts.Ask = func(_ context.Context, ix proto.Interaction) (proto.Resolution, error) {
+		got = ix
+		return proto.Resolution{Dismiss: true}, nil
+	}
+	raw := json.RawMessage(`{"conversation":"conv-main","params":{"mode":"form","message":"Allow Computer Use to use \"Edge\"?","requestedSchema":{"type":"object","properties":{}},"_meta":{"codex_approval_kind":"mcp_tool_call","connector_id":"computer-use","tool_params":{"app":"com.microsoft.edgemac"},"persist":["session"]}}}`)
+	if _, err := h.answerComputerElicit(context.Background(), mac, raw); err != nil {
+		t.Fatal(err)
+	}
+	if got.MachineID != "hub-server" || got.SessionID != "conv-main" {
+		t.Fatalf("fallback card target = %s/%s, want hub-server/conv-main", got.MachineID, got.SessionID)
+	}
+}

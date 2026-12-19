@@ -79,6 +79,8 @@ const mount = async (props: ActionRowProps) => {
   await act(async () => root.render(<ActionRow {...props} />));
 };
 const rowButton = () => host.querySelector<HTMLButtonElement>("[data-action-row] > button")!;
+/** A landed edit's Open in side panel (#32362): pressing the row itself folds its diff open instead. */
+const sideButton = () => host.querySelector<HTMLButtonElement>("[data-open-changes]")!;
 const flush = async () => {
   for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); });
 };
@@ -177,7 +179,7 @@ describe("ActionRow with controlled props", () => {
     const onExpandedChange = vi.fn();
     const loadFullText = vi.fn();
 
-    const editStep = makeStep("Edit", { file_path: "src/app.ts", old_string: "old", new_string: "new" });
+    const editStep = makeStep("Edit", { file_path: "src/app.ts", old_string: "old", new_string: "new" }, { result: {} });
     await mount({
       step: editStep,
       mid: "m-shell",
@@ -185,10 +187,14 @@ describe("ActionRow with controlled props", () => {
       cwd: "/workspace/repo",
       taskBadge: null,
       expanded: false,
+      onExpandedChange,
       onOpenPanel,
       loadFullText,
     });
     act(() => rowButton().click());
+    expect(onExpandedChange).toHaveBeenLastCalledWith(true);
+    expect(onOpenPanel).not.toHaveBeenCalled();
+    act(() => sideButton().click());
     expect(onOpenPanel).toHaveBeenCalledWith({
       kind: "changes",
       mid: "m-shell",
@@ -524,9 +530,9 @@ describe("ActionRow with controlled props", () => {
   });
 
   it("supports partial overrides without breaking the remaining default fallbacks", async () => {
-    const editStep = makeStep("Edit", { file_path: "src/file.ts", old_string: "a", new_string: "b" });
+    const editStep = makeStep("Edit", { file_path: "src/file.ts", old_string: "a", new_string: "b" }, { result: {} });
     await mount({ step: editStep, mid: "m1", sid: "s1", cwd: "/panel/cwd" });
-    act(() => rowButton().click());
+    act(() => sideButton().click());
     expect(mocks.getSession).not.toHaveBeenCalled();
     expect(mocks.openPanel).toHaveBeenCalledWith({
       kind: "changes",
@@ -541,7 +547,7 @@ describe("ActionRow with controlled props", () => {
     mocks.useExpanded.mockReturnValue([false, vi.fn()]);
     const onOpenPanel = vi.fn();
     await mount({ step: editStep, mid: "m1", sid: "s1", onOpenPanel });
-    act(() => rowButton().click());
+    act(() => sideButton().click());
     expect(mocks.getSession).toHaveBeenCalledWith("m1", "s1");
     expect(onOpenPanel).toHaveBeenCalledWith({
       kind: "changes",
@@ -601,9 +607,9 @@ describe("ActionRow default compatibility", () => {
 
   it("reads getSession cwd and calls openPanel for default edit and read rows", async () => {
     mocks.getSession.mockReturnValue({ cwd: "/session/cwd" });
-    const editStep = makeStep("Edit", { file_path: "src/index.ts", old_string: "a", new_string: "b" });
+    const editStep = makeStep("Edit", { file_path: "src/index.ts", old_string: "a", new_string: "b" }, { result: {} });
     await mount({ step: editStep, mid: "m-def", sid: "s-def" });
-    act(() => rowButton().click());
+    act(() => sideButton().click());
     expect(mocks.getSession).toHaveBeenCalledWith("m-def", "s-def");
     expect(mocks.openPanel).toHaveBeenCalledWith({
       kind: "changes",

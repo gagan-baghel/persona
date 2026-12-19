@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, useRef, useState, type RefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -123,4 +125,23 @@ it("copies readable text and pastes only plain text over a selection, with line 
   expect(clipboard("paste").defaultPrevented).toBe(true);
   expect(changed).toHaveBeenLastCalledWith(["介<b>你好</b>\n相关信息"]);
   expect(box().querySelector("b")).toBeNull();
+});
+
+it("uses the shared inline-reference token style with translucent accent hover wash instead of opaque accent-tint", () => {
+  const el = token()!;
+  expect(el.classList.contains("inline-reference")).toBe(true);
+  expect(el.className).not.toContain("hover:bg-accent-tint");
+  expect(el.className).not.toContain("rounded-sm");
+  const icon = el.querySelector("svg")!;
+  expect(icon.getAttribute("width")).toBe("14");
+  expect(icon.getAttribute("class")).toContain("inline-reference-icon");
+  expect(icon.getAttribute("class")).not.toContain("top-0.5");
+
+  const css = readFileSync(resolve(import.meta.dirname, "./inline-reference.css"), "utf8");
+  expect(css).toContain("border-radius: var(--radius-chip)");
+  expect(css).toContain("@media (hover: hover)");
+  expect(css).toMatch(/\.inline-reference:hover\s*\{[^}]*color-mix\(in srgb,\s*var\(--accent-ink\)/);
+  expect(css).toMatch(/\.inline-reference\[aria-expanded="true"\]\s*\{[^}]*color-mix\(in srgb,\s*var\(--accent-ink\)/);
+  expect(css).toContain("@media (prefers-reduced-motion: reduce)");
+  expect(css).not.toContain("--accent-tint");
 });

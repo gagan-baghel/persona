@@ -9,9 +9,11 @@ package host
 import (
 	"context"
 	"errors"
-	"path/filepath"
+	"path"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/dialogwire"
 )
 
 // Host kinds. Herdr panes are stored and sent without a prefix (see PaneRef).
@@ -348,8 +350,8 @@ var (
 
 // Mark makes err also match kind with errors.Is, keeping its text and what it already matches.
 func Mark(err, kind error) error {
-	if err == nil {
-		return nil
+	if err == nil || kind == nil {
+		return err
 	}
 	return marked{err, kind}
 }
@@ -388,7 +390,9 @@ type Agent struct {
 	// Name is the agent's name in the host (NameAgent).
 	Name string
 	// AgentStatus is the host's state for the agent (proto.Status*), "" when it has none.
-	AgentStatus    string
+	AgentStatus string
+	// OSC7501 is the host's copy of the program's immutable status report, nil when absent.
+	OSC7501        *dialogwire.OSC7501Status
 	Cwd            string
 	ForegroundCwd  string
 	ForegroundPID  int
@@ -398,7 +402,8 @@ type Agent struct {
 	PaneID string
 	// ParentPaneID is the pane that started this one as a PaneRef string (String), "" when the host says it belongs to
 	// none. A host that knows its panes' parent (herdr-core's terminal.parent, the coordinator Orca names for a worker
-	// it dispatched) reports it: the node draws the session under its parent's while both are listed (linkHostChildren).
+	// it dispatched) reports it: the node draws the session under its parent's while both are listed (linkHostChildren
+	// for a side, linkOrcaWorkers for an Orca worker, which is its coordinator's child).
 	ParentPaneID string
 	// TabID, WorkspaceID: the host's slot and space ids.
 	TabID       string
@@ -443,11 +448,16 @@ func (a Agent) SessionID() string {
 	case "id":
 		return a.AgentSession.Value
 	case "path":
-		name := strings.TrimSuffix(filepath.Base(a.AgentSession.Value), filepath.Ext(a.AgentSession.Value))
+		norm := strings.TrimRight(strings.ReplaceAll(a.AgentSession.Value, `\`, "/"), "/")
+		if norm == "" || (len(norm) == 2 && norm[1] == ':') {
+			return ""
+		}
+		base := path.Base(norm)
+		name := strings.TrimSuffix(base, path.Ext(base))
 		if i := strings.LastIndexByte(name, '_'); i >= 0 {
 			name = name[i+1:]
 		}
-		if name == "." || name == "/" {
+		if strings.Trim(name, ".") == "" || name == "/" {
 			return ""
 		}
 		return name

@@ -443,3 +443,122 @@ func TestProvisionManagerDBKeepsAnOlderContainersOwnUser(t *testing.T) {
 		t.Fatalf("new: %q", URL("pw", 1))
 	}
 }
+
+func TestPasswordPreservesSurroundingSpacesFromEnv(t *testing.T) {
+	const spaced = " leading-and-trailing "
+	f := &fake{exists: true, published: true, port: 25432, user: User, password: spaced}
+	o := ManagerDBOptions{
+		Run:      f.run,
+		LookPath: func(string) (string, error) { return "/usr/bin/docker", nil },
+		FreePort: func() (int, error) { return 25432, nil },
+		Sleep:    func(time.Duration) {},
+		Wait:     time.Second,
+	}
+	gotURL, created, err := ProvisionManagerDB(context.Background(), "m-0a1b2c", o)
+	if err != nil || created {
+		t.Fatalf("ProvisionManagerDB = (%q, %v, %v)", gotURL, created, err)
+	}
+	cfg, err := pgx.ParseConfig(gotURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Password != spaced {
+		t.Fatalf("password from container env = %q, want %q", cfg.Password, spaced)
+	}
+}
+
+func TestCommandErrorsFallBackToRunnerErrorWhenOutputEmpty(t *testing.T) {
+	c := &Container{
+		Name:   "persona-postgres",
+		Volume: "persona-pgdata",
+		Port:   18661,
+		Run: func(_ context.Context, _ []string, _ string, args ...string) ([]byte, error) {
+			if len(args) > 0 && args[0] == "ps" {
+				return []byte("persona-postgres\n"), nil
+			}
+			return nil, errors.New("daemon socket unavailable")
+		},
+	}
+	ctx := context.Background()
+	for name, fn := range map[string]func() error{
+		"Create": func() error { return c.Create(ctx, "pw") },
+		"Start":  func() error { return c.Start(ctx, "") },
+		"Stop":   func() error { return c.Stop(ctx) },
+		"Remove": func() error { return c.Remove(ctx) },
+	} {
+		err := fn()
+		if err == nil || !strings.Contains(err.Error(), "daemon socket unavailable") {
+			t.Fatalf("%s error = %q, want runner error text preserved", name, err)
+		}
+	}
+}
+
+func TestStartAndProvisionRespectCancellationAndNilSleep(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	c := &Container{
+		Name: "persona-postgres",
+		Wait: 5 * time.Second,
+		Run: func(_ context.Context, _ []string, _ string, args ...string) ([]byte, error) {
+			if len(args) > 0 && args[0] == "exec" {
+				calls++
+				if calls == 2 {
+					cancel()
+				}
+				return nil, errors.New("not ready")
+			}
+			return nil, nil
+		},
+	}
+	// First check nil Sleep does not panic when cancelling on the second poll; trigger cancel after entering sleep on poll 1.
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	var panicked bool
+	var startErr error
+	func() {
+		defer func() {
+			if recover() != nil {
+				panicked = true
+			}
+		}()
+		c1 := &Container{
+			Name: "persona-postgres",
+			Wait: 5 * time.Second,
+			Run: func(_ context.Context, _ []string, _ string, args ...string) ([]byte, error) {
+				if len(args) > 0 && args[0] == "exec" {
+					go cancel1()
+					return nil, errors.New("not ready")
+				}
+				return nil, nil
+			},
+		}
+		startErr = c1.Start(ctx1, "")
+	}()
+	if panicked {
+		t.Fatal("Container.Start panicked when Sleep == nil")
+	}
+	if !errors.Is(startErr, context.Canceled) {
+		t.Fatalf("Container.Start on cancelled ctx = %v, want context.Canceled", startErr)
+	}
+
+	c.Sleep = func(time.Duration) {}
+	if err := c.Start(ctx, ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Container.Start with Sleep on cancelled ctx = %v, want context.Canceled", err)
+	}
+
+	// ProvisionManagerDB Ping loop also propagates ctx.Err() instead of masking it with a stale ping error.
+	pctx, pcancel := context.WithCancel(context.Background())
+	f := &fake{exists: true, published: true, port: 25432, user: User, password: "pw"}
+	_, _, err := ProvisionManagerDB(pctx, "m-0a1b2c", ManagerDBOptions{
+		Run:      f.run,
+		LookPath: func(string) (string, error) { return "/usr/bin/docker", nil },
+		Sleep:    func(time.Duration) {},
+		Wait:     5 * time.Second,
+		Ping: func(context.Context, string) error {
+			pcancel()
+			return errors.New("connection refused")
+		},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ProvisionManagerDB on cancelled Ping = %v, want context.Canceled", err)
+	}
+}

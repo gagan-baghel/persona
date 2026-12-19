@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/sessionhost"
 )
 
 type Machine struct {
@@ -34,11 +35,19 @@ type Machine struct {
 	// is decided by its protocol and capabilities (docs/protocol/protocol.md "Node handshake").
 	NodeVersion  string `json:"node_version,omitempty"`
 	NodeMismatch bool   `json:"node_mismatch,omitempty"`
+	// NodePinned is true while an online node's resolved target build comes from a manually pinned local personad
+	// binary (a .version sidecar differing from the hub's version without a matching hub-published
+	// package-manifest.json), rather than the hub's own build or a release fallback.
+	NodePinned bool `json:"node_pinned,omitempty"`
 	// NodeProtocol is the node protocol the node announced (0: from before the handshake). NodeIncompatible is a
 	// code when its manager cannot drive it (it then refuses everything but updating it): node_protocol_old (an older
 	// protocol, or a required capability missing: update the node) or node_protocol_new (it needs a newer manager).
 	NodeProtocol     int    `json:"node_protocol,omitempty"`
 	NodeIncompatible string `json:"node_incompatible,omitempty"`
+	// SessionImagePreview is available through this hub on nodes that announced it.
+	SessionImagePreview bool `json:"session_image_preview,omitempty"`
+	// SessionClear reports whether the connected node can clear a terminal session. Older peers omit it.
+	SessionClear SessionClearSupport `json:"session_clear,omitempty"`
 	// Deploying: the hub is installing its own node build there (POST …/deploy); DeployError: why the last one failed.
 	Deploying   bool   `json:"deploying,omitempty"`
 	DeployError string `json:"deploy_error,omitempty"`
@@ -117,6 +126,17 @@ type Machine struct {
 	// Paths: every way the center has to this computer (docs/archive/operations/plan-hub-center.md 5), when there is more than one or it
 	// is a member hub's; the machine detail and the admin page show them.
 	Paths []MachinePath `json:"paths,omitempty"`
+}
+
+// SessionClearUnreported is the zero value left when an older peer omits the field.
+const SessionClearUnreported SessionClearSupport = ""
+
+// SessionClearSupportOf is the reported state for the current node connection.
+func SessionClearSupportOf(available bool) SessionClearSupport {
+	if available {
+		return SessionClearSupportSupported
+	}
+	return SessionClearSupportUnsupported
 }
 
 // OrcaChatStarts is Machine.OrcaChatStarts, a closed set: the switch "Start new Agents as Orca chats" on a computer
@@ -278,6 +298,12 @@ type NodeInfo struct {
 	// BuiltinPrograms are the extensions' programs built into this node (cua, ego): the hub asks them over
 	// plugin.node.call (node/builtin.go). An older node leaves it out, and the hub asks it by the old method names.
 	BuiltinPrograms []string `json:"builtin_programs,omitempty"`
+	// BuiltinHandoffs are the built-in program ids this node lets an installed package of the same id replace (#16271):
+	// while such a package runs with a live lease, plugin.node.call {id, method, params} and the legacy direct
+	// connector.* methods answer from it; otherwise the built-in program answers as before. An older node leaves it
+	// out, and the hub then never starts such a package there. Only ids in node/builtin.go's builtinHandoffs are
+	// announced (imessage); cua, ego and iphone are never handed off.
+	BuiltinHandoffs []string `json:"builtin_handoffs,omitempty"`
 	// Clipboard: whether the node reaches a clipboard where it runs (clipboard.get / clipboard.set, capability
 	// clipboard). An older node leaves it out.
 	Clipboard *ClipboardSupport `json:"clipboard,omitempty"`
@@ -297,6 +323,13 @@ type NodeInfo struct {
 	Runners           []NodeRunner `json:"runners,omitempty"`
 	RunnersBefore     *int         `json:"runners_before,omitempty"`
 	RunnersReattached *int         `json:"runners_reattached,omitempty"`
+	// Handover is the latest SessionHost hot-handover report (capability session_host_v1,
+	// server/internal/sessionhost): generation, session counts, manifest digests and any
+	// verification failure details. Older nodes leave it out.
+	Handover *sessionhost.Report `json:"handover,omitempty"`
+	// Signing is the Mac code-signing state of this node's executable (#21415): nil off macOS and when the
+	// probe is unavailable. It is informational for the signing-setup offer; no capability gates it.
+	Signing *NodeSigning `json:"signing,omitempty"`
 }
 
 // NodeRunner describes one conversation hosted outside the node process.
@@ -324,6 +357,35 @@ func (i *NodeInstance) Valid() bool {
 	return i != nil && i.ID != "" && i.PID > 0 && !i.StartedAt.IsZero()
 }
 
+// NodeSigning reports the Mac code-signing state of the running node program (#21415). A self-built hub that
+// redeploys a Linux-built darwin node ships the Go linker's ad-hoc signature (identifier a.out, cdhash requirement),
+// so every update resets the TCC privacy grants the owner gave; node-signing.json plus a keychain certificate makes
+// every build meet one stable designated requirement. The node reports this so the hub and clients can offer to turn
+// signing on instead of the owner meeting a fresh permission prompt after every redeploy. The field is omitted on
+// non-darwin nodes and when the probe cannot run; older hubs ignore it.
+type NodeSigning struct {
+	// Available is true when the node runs on macOS and the probe ran (the other fields are meaningful).
+	Available bool `json:"available"`
+	// Configured reports a readable node-signing.json naming a certificate identity.
+	Configured bool `json:"configured"`
+	// AdHoc reports the running executable carries the Go linker's ad-hoc signature (the requirement is its cdhash).
+	AdHoc bool `json:"ad_hoc"`
+	// Suggest is the offer condition: macOS, no signing setting, the running build is ad-hoc, and the login keychain
+	// lists at least one identity codesign can sign with.
+	Suggest bool `json:"suggest"`
+	// Identities are the codesigning identities this Mac's keychain offers, for the owner to pick in the offer.
+	Identities []NodeSigningIdentity `json:"identities,omitempty"`
+	// Reason carries a short diagnostics note when part of the probe failed (missing tool, timeout, bad setting).
+	Reason string `json:"reason,omitempty"`
+}
+
+// NodeSigningIdentity is one certificate this Mac can sign with: its SHA-1 fingerprint and the name
+// `security find-identity -v -p codesigning` prints (the value node-signing.json's identity accepts).
+type NodeSigningIdentity struct {
+	SHA1 string `json:"sha1"`
+	Name string `json:"name"`
+}
+
 // System is what a machine is: OS, hardware, since when it runs (sysmon; docs/server/machines.md). Read once when the node
 // starts and sent with node.info; the hub keeps the last one of every machine in Postgres.
 type System struct {
@@ -340,4 +402,7 @@ type System struct {
 	Cores    int    `json:"cores"`               // logical CPUs
 	Memory   int64  `json:"memory"`              // bytes
 	BootTime int64  `json:"boot_time,omitempty"` // Unix seconds
+	// Timezone is the node's IANA local time zone, when it can name one; older nodes omit it and the hub falls back
+	// to the assistant's configured zone (#26889).
+	Timezone string `json:"timezone,omitempty"`
 }

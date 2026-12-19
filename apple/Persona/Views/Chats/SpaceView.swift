@@ -74,7 +74,11 @@ struct SiblingTabs: View {
         } else {
             stopping = latest.key
             Task {
-                if await model.close(latest.key) { closed(latest.key, closeOrder) }
+                if await model.close(latest.key) {
+                    closed(latest.key, closeOrder)
+                } else if model.terminalCloseOffers[latest.key] != nil {
+                    closing = latest // its terminal holds something else now: the sheet says what and offers to close it anyway
+                }
                 stopping = nil
             }
         }
@@ -233,6 +237,8 @@ private struct SiblingList: View {
             Task {
                 if await model.close(latest.key) {
                     closed(latest.key, closeOrder)
+                } else if model.terminalCloseOffers[latest.key] != nil {
+                    closing = latest // its terminal holds something else now: the sheet says what and offers to close it anyway
                 } else {
                     failure = model.toast?.message ?? String(localized: "Couldn't stop it. The tab is still open; try again.")
                 }
@@ -241,10 +247,10 @@ private struct SiblingList: View {
         }
     }
 
-    /// Where a new tab goes: the space this chat is in (its machine, directory and herdr workspace).
+    /// Where a new tab goes: the space this chat is in (its machine, directory and workspace), on the space's host.
     private var preset: SpacePreset? {
-        guard let s = space, let ws = s.spaceID else { return nil }
-        return SpacePreset(machineID: s.machineRef.path, cwd: s.cwd, workspaceID: ws, spaceName: s.spaceName ?? "", host: s.hostKind ?? s.spaceKind)
+        guard let s = space else { return nil }
+        return SpacePreset.newTab(at: s, in: [s] + siblings)
     }
 
     var body: some View {
@@ -305,7 +311,7 @@ private struct SiblingList: View {
                                 (Text(s.stateLabel(muted: model.isMuted(s))).foregroundStyle(s.stateTone(muted: model.isMuted(s)).text)
                                     + Text(titleDetail.map { " · " + $0 } ?? "").foregroundStyle(.secondary)
                                     + Text(role?.launcher == true ? String(localized: " · Started It") : "").foregroundStyle(.secondary)
-                                    + Text(Fmt.model(s.model).map { " · " + $0 } ?? "").foregroundStyle(.secondary))
+                                    + Text(Fmt.model(s.shownModel).map { " · " + $0 } ?? "").foregroundStyle(.secondary))
                                     .font(Theme.Font.label).lineLimit(1).truncationMode(.tail)
                             }
                             Spacer(minLength: 8)
@@ -319,7 +325,7 @@ private struct SiblingList: View {
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(String(localized: "\(label)\(role?.launcher == true ? String(localized: " (starter)") : ""), \(s.stateLabel(muted: model.isMuted(s)))") + (Fmt.model(s.model).map { String(localized: ", \($0)") } ?? ""))
+                    .accessibilityLabel(String(localized: "\(label)\(role?.launcher == true ? String(localized: " (starter)") : ""), \(s.stateLabel(muted: model.isMuted(s)))") + (Fmt.model(s.shownModel).map { String(localized: ", \($0)") } ?? ""))
                     .accessibilityAddTraits(on ? .isSelected : [])
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
@@ -434,7 +440,7 @@ struct SpaceView: View {
             .padding(Theme.Space.l)
         }
         .themedGroupedPage()
-        .navigationTitle(first?.spaceName ?? String(localized: "Space [Space View 3347e0]"))
+        .navigationTitle(first?.displaySpaceName ?? String(localized: "Space [Space View 3347e0]"))
         .navigationBarTitleDisplayMode(.large)
         .pageToolbar {
             if let g = SpaceGroup.build(sessions).first {
@@ -447,8 +453,8 @@ struct SpaceView: View {
             }
         }
         .sheet(isPresented: $showNew) {
-            if let first, let ws = first.spaceID {
-                NewChatView(preset: SpacePreset(machineID: first.machineRef.path, cwd: first.cwd, workspaceID: ws, spaceName: first.spaceName ?? "", host: first.hostKind ?? first.spaceKind)) { s in
+            if let first, first.spaceID != nil {
+                NewChatView(preset: SpacePreset.newTab(at: first, in: sessions)) { s in
                     showNew = false
                     started = s.key
                 }
@@ -503,7 +509,7 @@ struct SlotCard: View {
                 Text(t).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(3)
             }
             Spacer(minLength: 0)
-            if let m = Fmt.model(session.model) { Text(m).font(Theme.Font.label).foregroundStyle(.tertiary).lineLimit(1) }
+            if let m = Fmt.model(session.shownModel) { Text(m).font(Theme.Font.label).foregroundStyle(.tertiary).lineLimit(1) }
         }
         .scaledFrame(minWidth: 0, maxWidth: .infinity, minHeight: Theme.Size.box150, alignment: .topLeading)
         .card(padding: 12)

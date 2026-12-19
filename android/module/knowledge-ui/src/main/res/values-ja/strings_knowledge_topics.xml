@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ナレッジトピック整理の文言（Web KnowledgeTopics およびトピック編集に準拠）。 -->
+<resources>
+    <string name="knowledge_ui_topics_curation_title">ナレッジポイント</string>
+    <string name="knowledge_ui_topics_curation_switch">トピックごとにナレッジポイントを整理</string>
+    <string name="knowledge_ui_topics_curation_footer">Persona はバックグラウンドで、プロジェクトのタイムラインと会話から後で役立つ知識（概念、決定、やり方、落とし穴、事実）を取り出し、トピックごとに整理します。ナレッジベースのモデルを使います。オフにすると新しい整理は止まり、整理済みのトピックは残ります。</string>
+    <string name="knowledge_ui_topics_curation_load_failed">設定を読み込めませんでした：%1$s</string>
+    <string name="knowledge_ui_topics_curation_save_failed">保存できませんでした：%1$s</string>
+    <string name="knowledge_ui_topics_open_map">ナレッジマップを開く</string>
+    <string name="knowledge_ui_topics_aliases">別名</string>
+    <string name="knowledge_ui_topics_aliases_placeholder">カンマ区切りで入力</string>
+    <string name="knowledge_ui_topics_pending_curation">このトピックへの統合待ちの新しいポイントがあります</string>
+    <string name="knowledge_ui_topics_edit_title">%1$s を編集</string>
+    <string name="knowledge_ui_topics_name">トピック名</string>
+    <string name="knowledge_ui_topics_name_placeholder">トピック名を入力</string>
+    <string name="knowledge_ui_topics_note">概要メモ</string>
+    <string name="knowledge_ui_topics_note_placeholder">このトピックの一行説明</string>
+    <string name="knowledge_ui_topics_locked_hint">手動で編集した名前、メモ、別名、タグは固定され、自動トピック整理で上書きされません。</string>
+</resources>

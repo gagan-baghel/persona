@@ -28,9 +28,10 @@ export function decoderSetup(codec: string, parameterSets: Uint8Array[]): Decode
 const hex2 = (v: number) => v.toString(16).toUpperCase().padStart(2, "0");
 
 function avc(sets: Uint8Array[]): DecoderSetup | null {
-  const sps = sets.filter((s) => (s[0] & 0x1f) === 7);
-  const pps = sets.filter((s) => (s[0] & 0x1f) === 8);
-  if (!sps.length || !pps.length || sps[0].length < 4) return null;
+  const sps = sets.filter((s) => s.length >= 1 && (s[0] & 0x1f) === 7);
+  const pps = sets.filter((s) => s.length >= 1 && (s[0] & 0x1f) === 8);
+  if (!sps.length || sps.length > 31 || !pps.length || pps.length > 255 || sps[0].length < 4) return null;
+  if (sps.some((s) => s.length > 0xffff) || pps.some((p) => p.length > 0xffff)) return null;
   const [profile, compat, level] = [sps[0][1], sps[0][2], sps[0][3]];
   const out = new Out();
   out.u8(1, profile, compat, level, 0xff, 0xe0 | sps.length);
@@ -44,17 +45,20 @@ function avc(sets: Uint8Array[]): DecoderSetup | null {
     r.ue(); // seq_parameter_set_id
     const chroma = r.ue();
     if (chroma === 3) r.skip(1);
-    out.u8(0xfc | chroma, 0xf8 | r.ue(), 0xf8 | r.ue(), 0);
+    const depthLuma = r.ue(), depthChroma = r.ue();
+    if (chroma > 3 || depthLuma > 7 || depthChroma > 7) return null;
+    out.u8(0xfc | chroma, 0xf8 | depthLuma, 0xf8 | depthChroma, 0);
   }
   return { codec: `avc1.${hex2(profile)}${hex2(compat)}${hex2(level)}`, description: out.done() };
 }
 
 function hevc(sets: Uint8Array[]): DecoderSetup | null {
-  const kind = (s: Uint8Array) => (s[0] >> 1) & 0x3f;
+  const kind = (s: Uint8Array) => (s.length >= 2 ? (s[0] >> 1) & 0x3f : -1);
   const vps = sets.filter((s) => kind(s) === 32);
   const sps = sets.filter((s) => kind(s) === 33);
   const pps = sets.filter((s) => kind(s) === 34);
   if (!vps.length || !sps.length || !pps.length) return null;
+  if ([vps, sps, pps].some((arr) => arr.length > 0xffff || arr.some((n) => n.length > 0xffff))) return null;
   const r = new Bits(rbsp(sps[0], 2));
   r.skip(4); // sps_video_parameter_set_id
   const subLayers = r.u(3); // sps_max_sub_layers_minus1
@@ -79,6 +83,7 @@ function hevc(sets: Uint8Array[]): DecoderSetup | null {
     height -= sy * (top + bottom);
   }
   const depthLuma = r.ue(), depthChroma = r.ue();
+  if (chroma > 3 || depthLuma > 7 || depthChroma > 7 || width <= 0 || height <= 0) return null;
 
   const out = new Out();
   out.u8(1, (space << 6) | (tier << 5) | profile);

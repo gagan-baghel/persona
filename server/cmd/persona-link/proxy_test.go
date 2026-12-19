@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -185,5 +186,28 @@ func TestPairAndInstallTakeTheProxy(t *testing.T) {
 	}
 	if err := pairCmd(f.env, []string{"--proxy"}); err == nil {
 		t.Fatal("--proxy without a value")
+	}
+}
+
+func TestPairAndInstallRejectDuplicateOrConflictingProxyFlags(t *testing.T) {
+	f := newFakeEnv(t)
+	for _, args := range [][]string{
+		{"--proxy", "http://a.example:8080", "--proxy", "http://b.example:8080", "persona://link?token=jp_x"},
+		{"--proxy", "http://a.example:8080", "--proxy-always", "--no-proxy-always", "persona://link?token=jp_x"},
+		{"--proxy", "http://a.example:8080", "--no-proxy-always", "--proxy-always", "persona://link?token=jp_x"},
+		{"--proxy", "http://a.example:8080", "--proxy-always", "--proxy-always", "persona://link?token=jp_x"},
+		{"--no-proxy-always", "--no-proxy-always", "persona://link?token=jp_x"},
+	} {
+		if err := pairCmd(f.env, args); !errors.Is(err, errUsage) {
+			t.Errorf("pair %v = %v, want errUsage", args, err)
+		}
+		installArgs := append([]string{"--pair"}, args[len(args)-1])
+		installArgs = append(installArgs, args[:len(args)-1]...)
+		if err := install(f.env, installArgs); !errors.Is(err, errUsage) {
+			t.Errorf("install %v = %v, want errUsage", installArgs, err)
+		}
+		if _, err := link.Read(f.configPath()); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("rejected command wrote link.json (%v)", err)
+		}
 	}
 }

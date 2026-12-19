@@ -5,7 +5,7 @@
   "warn_signed_out": "まだサインインしていません（{title}）。拡張機能の詳細からサインインしてください",
   "warn_expired": "サインインの有効期限が切れました（{title}）。拡張機能の詳細からもう一度サインインしてください",
   "invalid_callback_url": "無効なループバックコールバック URL です：資格情報やフラグメントのない http://127.0.0.1:<port>/...、http://localhost:<port>/...、または http://[::1]:<port>/... のみ許可されます",
-  "loopback_only": "ハブのループバック OAuth は、このコンピュータ上の localhost / 127.0.0.1 からのアクセス時のみ利用できます",
+  "loopback_only": "Persona サーバーのループバック OAuth は、このコンピューター上の localhost / 127.0.0.1 からのアクセス時のみ利用できます",
   "loopback_unsupported": "この拡張機能はループバック OAuth サインインを宣言していません",
   "loopback_busy": "進行中のサインインセッションが多すぎます。しばらくしてからもう一度お試しください",
   "loopback_invalid_prompt": "拡張機能から不完全なループバック OAuth プロンプトが返されました",

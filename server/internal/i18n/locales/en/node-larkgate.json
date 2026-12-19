@@ -9,5 +9,18 @@
   "original": "Original message: {text}",
   "mentions": "Mentions: {mentions}",
   "outgoing": "Message text:\n{text}",
-  "refresh_unavailable": "The latest extension permissions could not be loaded, so this action was blocked. Try again shortly."
+  "download_local": "Download a Lark attachment to this computer.",
+  "script_write": "This script includes a write operation.",
+  "script_unknown": "This script references a tool that needs approval. Persona can’t tell whether the script makes changes.",
+  "command_unknown": "Persona can’t tell whether this command makes changes.",
+  "refresh_unavailable": "The latest extension permissions could not be loaded, so this action was blocked. Try again shortly.",
+  "readonly_required": "Persona could not verify that this command is read-only.",
+  "readonly_unavailable": "Check the Lark CLI configuration on the node.",
+  "readonly_offline": "No command ran. Check that personad is running and up to date, or run the original lark-cli in a separate terminal.",
+  "readonly_hint": "Read-only commands can run directly. For writes or downloads, request approval in a Persona-managed session, ask your supervisor for a writable task, or run the original lark-cli in a separate terminal.",
+  "runtime_denied": "This Lark operation was denied.",
+  "shell_env_unavailable": "The session stopped because Assistant could not set up its commands.",
+  "custom_rule_denied": "This command is blocked by a configured command gate rule.",
+  "custom_rule_confirm": "This command requires your approval under a configured command gate rule.",
+  "custom_rule_allowed": "Allowed by a configured command gate rule."
 }

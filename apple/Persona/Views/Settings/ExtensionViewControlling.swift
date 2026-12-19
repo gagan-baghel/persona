@@ -1,14 +1,79 @@
 import Foundation
 import PersonaWire
+#if os(iOS)
+import UIKit
+#endif
+
+nonisolated extension ExtensionView {
+    /// Only graph and scene controls keep camera or fold state between visits.
+    var keepsComponentState: Bool {
+        let hasState = sections.contains { section in
+            section.items.contains { switch $0 { case .graph, .scene: true; default: false } }
+        }
+        return hasState && allowsPersistentCache
+    }
+}
+
+nonisolated extension ExtensionFieldComponent {
+    var localBinding: String? { kind == "secret" ? nil : bind }
+    func boundValue(_ text: String, snapshot: JSONValue?) -> JSONValue {
+        if case .string = snapshot { return .string(text) }
+        switch kind {
+        case "toggle": return .bool(text == "true")
+        case "number":
+            if text.isEmpty { return .null }
+            if let number = Double(text), number.isFinite { return .number(number) }
+        case "multichoice": return .array(ExtensionFieldValues.chosen(text).map(JSONValue.string))
+        default: break
+        }
+        return .string(text)
+    }
+
+    func displayedValue(_ draft: String?, model: [String: JSONValue]) -> String {
+        let value = draft ?? initialValue
+        guard let bind = localBinding, let bound = model[bind],
+              bound != boundValue(value, snapshot: bound) else { return value }
+        if case .array = bound, let data = try? JSONEncoder().encode(bound) { return String(decoding: data, as: UTF8.self) }
+        return bound.string ?? ""
+    }
+
+    var initialValue: String { kind == "secret" ? "" : value ?? (kind == "toggle" ? "false" : "") }
+}
+
+@MainActor enum ExtensionLocalCopy {
+    #if os(iOS)
+    static func options(for copy: ExtensionCopyAction, now: Date) -> [UIPasteboard.OptionsKey: Any] {
+        var options: [UIPasteboard.OptionsKey: Any] = [:]
+        if copy.sensitive == true { options[.localOnly] = true }
+        if copy.sensitive == true || copy.clearAfterSeconds != nil {
+            let ttl = min(300, max(5, copy.clearAfterSeconds ?? 30))
+            options[.expirationDate] = now.addingTimeInterval(TimeInterval(ttl))
+        }
+        return options
+    }
+    #endif
+
+    static func write(_ copy: ExtensionCopyAction) -> ExtensionViewModel.Outcome {
+        #if os(iOS)
+        UIPasteboard.general.setItems([["public.utf8-plain-text": copy.text]], options: options(for: copy, now: .now))
+        return .init(toast: copy.toast ?? String(localized: "Copied to clipboard"))
+        #else
+        return .init(cancelled: true)
+        #endif
+    }
+}
 
 /// The same component renderer serves extension pages and assistant cards; only their control transport differs.
 @MainActor
 protocol ExtensionViewControlling: AnyObject {
     var values: [String: String] { get set }
+    func fieldValue(_ field: ExtensionFieldComponent) -> String
+    func edit(_ field: ExtensionFieldComponent, to value: String)
     var query: String { get set }
     var running: String? { get }
     var loadingMore: String? { get }
     var fieldsEnabled: Bool { get }
+    var keepsComponentState: Bool { get }
     var managesConfirmation: Bool { get }
     func isEnabled(_ action: ExtensionAction) -> Bool
     func selected(_ action: String) -> Bool
@@ -39,7 +104,10 @@ protocol ExtensionViewControlling: AnyObject {
 }
 
 extension ExtensionViewControlling {
+    func fieldValue(_ field: ExtensionFieldComponent) -> String { values[field.name] ?? field.initialValue }
+    func edit(_ field: ExtensionFieldComponent, to value: String) { values[field.name] = value }
     var fieldsEnabled: Bool { true }
+    var keepsComponentState: Bool { false }
     var managesConfirmation: Bool { false }
     func isEnabled(_ action: ExtensionAction) -> Bool { running == nil }
     func selected(_ action: String) -> Bool { false }

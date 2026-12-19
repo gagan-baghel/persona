@@ -2,40 +2,19 @@ package assistant
 
 import (
 	"context"
-	"sync"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/assistant/notifygate"
 )
 
-// The hub's low-distraction mode, as the assistant honours it (docs/server/server.md "Low-distraction
-// mode"). The hub filters the phone pushes by level; what never was a hub push is the assistant's to hold back: with
-// the switch on, an escalated card pushes only when what it asks is the owner's alone (escalateLevel), a card parked
-// with its supervisor emits only an internal reminder (ask_route.go quietRemind), and conclusions, "Please verify"
-// asks and leader progress reach the owner through the briefing and the board instead of a card (quietHoldsAsk,
-// leaderReportLevel). With the switch off, everything is as before. Either way no agent card climbs to the owner on
-// its own (askTick): that is the supervisor's, switch or not.
+// The hub's low-distraction mode, as the assistant honours it (docs/server/server.md "Push grading"), is the
+// decision-rights gate's (internal/assistant/notifygate's push_quiet.go). The root keeps the switch's type under its
+// name, for service.go's pushQuiet, and the names its callers read.
 
-// quietSwitch overrides the hub's answer in tests.
-type quietSwitch struct {
-	mu sync.Mutex
-	// force, when set, answers instead of the hub's hello (tests).
-	force *bool
-}
+// quietSwitch overrides the hub's answer in tests (notifygate.Quiet).
+type quietSwitch = notifygate.Quiet
 
-// quietModeOn says whether the hub's push tiering switch is on, as its hello last said (Hello.QuietPush; the hub sends
-// manager.updated when the switch changes). The manager never reads the hub's settings itself (db/settings.go: each
-// side has its own), and an older hub that does not send it is off.
-func (s *Service) quietModeOn(ctx context.Context) bool {
-	b := &s.pushQuiet
-	b.mu.Lock()
-	force := b.force
-	b.mu.Unlock()
-	if force != nil {
-		return *force
-	}
-	// An attention mode other than normal counts as the switch on, whatever the switch says (attention.go).
-	return s.hello(ctx).QuietPush || s.attentionNow(ctx).Active()
-}
+// quietModeOn says whether the hub's push tiering switch is on (notifygate.Component.QuietModeOn).
+func (s *Service) quietModeOn(ctx context.Context) bool { return s.notifyGate().QuietModeOn(ctx) }
 
 // quietHoldsAsk: low-distraction mode keeps ask a off the Feishu bot: a conclusion (task_review accepted, cannot) or a "Please verify"
 // is listed by the briefing, the board and the web app instead (NoCard), as one held for a briefing is. A decision is
@@ -52,15 +31,8 @@ func askKind(a *acceptAsk) string {
 	return "acceptance"
 }
 
-// leaderReportLevel is the push level a leader report carries to the extensions in low-distraction mode: progress and a goal
-// reached are P1 (the briefing's and the work log's, no alert); a decision P0; stuck P1. "" with low-distraction mode off: the
-// extensions do as before.
+// leaderReportLevel is the push level a leader report carries to the extensions in low-distraction mode
+// (notifygate.Component.LeaderReportLevel).
 func (s *Service) leaderReportLevel(ctx context.Context, kind string) string {
-	if !s.quietModeOn(ctx) {
-		return ""
-	}
-	if kind == assistantwire.LeaderDecision {
-		return assistantwire.LevelP0
-	}
-	return assistantwire.LevelP1
+	return s.notifyGate().LeaderReportLevel(ctx, kind)
 }

@@ -268,6 +268,64 @@ func TestEchoFits(t *testing.T) {
 	}
 }
 
+func TestEchoMatchesWithAutomaticPromptContext(t *testing.T) {
+	for _, lang := range []struct{ segment, relay string }{
+		{"en", "English"}, {"zh-Hans", "简体中文"}, {"ja", "日本語"},
+	} {
+		relay := prompts.RenderRelayLater(prompts.RelayLater{
+			Language: lang.relay,
+			Items:    []prompts.RelayLaterItem{{FromTitle: "Background chat", Text: "An external note", External: true}},
+		})
+		segment := prompts.RenderSegmentHandoff(prompts.SegmentHandoff{Language: lang.segment, Summary: "Earlier work"})
+		for _, tc := range []struct{ name, block string }{{"relay", relay}, {"segment", segment}} {
+			t.Run(lang.segment+"/"+tc.name, func(t *testing.T) {
+				const user = "Please check the invoice."
+				raw := tc.block + "\n" + user
+				now := time.Now()
+				for _, pair := range []struct{ sent, received string }{{raw, user}, {user, raw}} {
+					var log echoLog
+					log.expect(echoRecord{SessionID: "s", ClientMsgID: "sent", Text: pair.sent, SentAt: now})
+					items := []proto.Item{{ID: "line#0", Seq: 1, TS: now, Role: "user", Kind: proto.KindText, Text: pair.received}}
+					log.match("s", echoInTranscript, items)
+					sameTags(t, log.tag("s", echoInTranscript, items), map[string]string{"line#0": "sent"})
+				}
+				history := mapAgySteps([]agyStep{*newAgyStep().SetType("USER_INPUT").SetContent(raw).SetKey("line").SetSeq(1)}, now, nil)
+				if len(history.Items()) != 1 || history.Items()[0].Text != user {
+					t.Errorf("Antigravity history did not emit only %q", user)
+				}
+			})
+		}
+	}
+}
+
+func TestEchoKeepsUserContextInMatching(t *testing.T) {
+	canonical := strings.TrimSpace(prompts.RenderSegmentHandoff(prompts.SegmentHandoff{Language: "en", Summary: "Quoted work"}))
+	for _, context := range []string{
+		strings.Replace(canonical, `url=""`, `url="https://example.com/quote"`, 1),
+		`<persona-context kind="context" title="Conversation continuity" url="">My continuation notes</persona-context>`,
+		prompts.RenderSessionHandoff("User chose to carry this conversation over", nil),
+	} {
+		const user = "Please check the invoice."
+		raw := context + "\n" + user
+		now := time.Now()
+		var log echoLog
+		log.expect(echoRecord{SessionID: "s", ClientMsgID: "sent", Text: user, SentAt: now})
+		item := proto.Item{ID: "line#0", Seq: 1, TS: now, Role: "user", Kind: proto.KindText, Text: raw}
+		if found := log.match("s", echoInTranscript, []proto.Item{item}); len(found) != 0 {
+			t.Errorf("echo matched a bare send to a line where the user included context %q", context)
+		}
+	}
+}
+
+func TestAgyAutomaticHandoffKeepsCompactText(t *testing.T) {
+	const user = "/compact notes"
+	raw := prompts.RenderSegmentHandoff(prompts.SegmentHandoff{Language: "en", Summary: "Earlier work", Text: user})
+	history := mapAgySteps([]agyStep{*newAgyStep().SetType("USER_INPUT").SetContent(raw).SetKey("line").SetSeq(1)}, time.Now(), nil)
+	if len(history.Items()) != 1 || history.Items()[0].Kind != proto.KindText || history.Items()[0].Text != user {
+		t.Fatalf("expected a user message containing %q", user)
+	}
+}
+
 // Lines looked at and passed over are not looked at again: a later push only reads what is new.
 func TestEchoScansEachLineOnce(t *testing.T) {
 	t0 := time.Now()
@@ -654,7 +712,12 @@ func TestHeldEchoStatus(t *testing.T) {
 			case "accepted":
 				r.Accepted = true
 			case "active":
-				n.sends.sent = map[string]*sendRecord{"m1": {at: now, done: make(chan struct{})}}
+				started, release := make(chan struct{}), make(chan struct{})
+				defer close(release)
+				go func() {
+					_ = n.execution().Deliveries().Once("m1", func() error { close(started); <-release; return nil })
+				}()
+				<-started
 			case "partial":
 				file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 				if err != nil {
@@ -754,7 +817,7 @@ func TestHeldEchoGuardedSendReplacesOnlyUnseenAttempt(t *testing.T) {
 				t.Fatalf("status %v, error %v", out, err)
 			}
 			if name == "agent started a turn while the retry waited" {
-				unlock := sync.OnceFunc(n.typing.lock(sidA))
+				unlock := sync.OnceFunc(n.execution().Writes().Take(sidA))
 				defer unlock()
 				done := make(chan error, 1)
 				go func() {
@@ -762,7 +825,7 @@ func TestHeldEchoGuardedSendReplacesOnlyUnseenAttempt(t *testing.T) {
 					done <- err
 				}()
 				waitFor(t, "the retry to wait for input", func() bool {
-					_, canRetry := n.sends.completed("m1")
+					_, canRetry := n.execution().Deliveries().Completed("m1")
 					return !canRetry
 				})
 				n.mu.Lock()

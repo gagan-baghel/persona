@@ -73,4 +73,8 @@ describe("whether a turn was done, for the bar's ✓ Done (cindy's, #5312)", () 
     expect(turnDone("idle", { failure_reason: "The host stopped" }, reply, items)).toBe(false);
     expect(turnDone("idle", {}, reply, [...items, item("notice", { text: "已中断" })])).toBe(false);
   });
+
+  it("is not done when Claude Code took the last message back before answering it (#24231)", () => {
+    expect(turnDone("idle", {}, reply, [...items, { ...user(), withdrawn: true }])).toBe(false);
+  });
 });

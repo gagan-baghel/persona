@@ -12,6 +12,9 @@ const spies = vi.hoisted(() => ({
   defaultMenuCall: vi.fn(),
 }));
 
+// Move up / Move down save the order through the hub's writer: a spy here, so the menu's fencing is what is tested
+const saveOrder = vi.hoisted(() => vi.fn(async (_order: string[]) => {}));
+vi.mock("../lib/conversation-order-save", () => ({ saveConversationOrder: saveOrder }));
 vi.mock("../lib/conversation-delete", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/conversation-delete")>();
   return {
@@ -217,9 +220,10 @@ describe("ConversationRowMenu (controlled & default)", () => {
     const s = makeSession();
     const canDeleteBox = createExternalBox(true);
     const customSelect = vi.fn();
-    const itemsBox = createExternalBox<MenuItem[]>([{ key: "custom-a", label: "Custom A", onSelect: customSelect }]);
+    const itemsBox = createExternalBox<MenuItem[]>([{ key: "copy", label: "Custom A", onSelect: customSelect }]);
     const customNavigate = vi.fn();
-    const onArrange = vi.fn();
+    const order = [s, makeSession({ session_id: "conv-2" })];
+    saveOrder.mockClear();
     const onClose = vi.fn();
     let menuMounts = 0;
     let capturedView: ConversationRowMenuViewProps | null = null;
@@ -242,7 +246,7 @@ describe("ConversationRowMenu (controlled & default)", () => {
         leader
         anchor={anchor}
         onClose={onClose}
-        onArrange={onArrange}
+        order={order}
         deps={{
           canDelete: () => canDeleteBox.get(),
           subscribeCanDelete: canDeleteBox.subscribe,
@@ -254,12 +258,15 @@ describe("ConversationRowMenu (controlled & default)", () => {
       />,
     ));
     expect(menuMounts).toBe(1);
-    expect(capturedView!.items.map((i) => i.key)).toEqual(["arrange", "direction-detail", "custom-a"]);
+    // Move up / Move down (in place of Arrange chats, 2026-12-02) come after the items, before any destructive one
+    expect(capturedView!.items.map((i) => i.key)).toEqual(["direction-detail", "copy", "move-up", "move-down"]);
+    expect(capturedView!.items.find((i) => i.key === "move-up")!.disabled).toBe(true); // the first can't go up
     act(() => capturedView!.items.find((i) => i.key === "direction-detail")!.onSelect());
     expect(customNavigate).toHaveBeenCalledWith({ name: "todos", direction: "conv-1", manager: "mgr-1" });
-    act(() => capturedView!.items.find((i) => i.key === "arrange")!.onSelect());
-    expect(onArrange).toHaveBeenCalledTimes(1);
-    act(() => capturedView!.items.find((i) => i.key === "custom-a")!.onSelect());
+    act(() => capturedView!.items.find((i) => i.key === "move-down")!.onSelect());
+    expect(saveOrder).toHaveBeenCalledTimes(1);
+    expect(saveOrder).toHaveBeenLastCalledWith(["conv-2", "conv-1"]);
+    act(() => capturedView!.items.find((i) => i.key === "copy")!.onSelect());
     expect(customSelect).toHaveBeenCalledTimes(1);
 
     // Switch canDelete and items from getter+subscribe to direct values: menu must NOT remount.
@@ -270,10 +277,10 @@ describe("ConversationRowMenu (controlled & default)", () => {
         leader
         anchor={anchor}
         onClose={onClose}
-        onArrange={onArrange}
+        order={order}
         deps={{
           canDelete: true,
-          items: [{ key: "custom-a", label: "Custom A", onSelect: customSelect }],
+          items: [{ key: "copy", label: "Custom A", onSelect: customSelect }],
           navigate: customNavigate,
           renderView,
         }}
@@ -289,13 +296,35 @@ describe("ConversationRowMenu (controlled & default)", () => {
         anchor={anchor}
         onClose={onClose}
         deps={{
-          items: [{ key: "custom-only", label: "Custom Only", onSelect: customSelect }],
+          items: [{ key: "rename", label: "Rename", onSelect: customSelect }, { key: "custom-only", label: "Custom Only", onSelect: customSelect }],
           renderView,
         }}
       />,
     ));
-    expect(capturedView!.items.map((i) => i.key)).toEqual(["custom-only"]);
+    expect(capturedView!.items.map((i) => i.key)).toEqual(["rename"]);
     expectNoDefaultSingletons();
+  });
+
+  it("keeps a group submenu item's original handler when the same row receives another menu source", () => {
+    const s = makeSession();
+    const first = vi.fn(), second = vi.fn();
+    let items: MenuItem[] = [];
+    const render = (onGroup: typeof first) => act(() => root.render(<ConversationRowMenu s={s} main={false} anchor={anchor}
+      groups={[{ tag: "trip", color: "blue" }]} onGroup={onGroup} onClose={() => {}}
+      deps={{ items: [], renderView: view => { items = view.items; return null; } }} />));
+    const move = () => {
+      const children = items.find(i => i.key === "group-move")!.children;
+      if (!Array.isArray(children)) throw new Error("Expected group choices");
+      return children.find(i => i.key === "group:trip")!.onSelect;
+    };
+    render(first);
+    const oldChoice = move();
+    render(second);
+    act(() => { oldChoice(); });
+    expect(first).toHaveBeenCalledWith({ kind: "move", tag: "trip" });
+    expect(second).not.toHaveBeenCalled();
+    act(() => { move()(); });
+    expect(second).toHaveBeenCalledTimes(1);
   });
 
   it("enforces fail-closed canDelete downgrades and deleting source-switch invalidation", () => {
@@ -366,7 +395,6 @@ describe("ConversationRowMenu (controlled & default)", () => {
     const scopeBox = createExternalBox("acct-1");
     const { deps: menuDeps, calls } = makeControlledMenuDeps();
     const onClose = vi.fn();
-    const onArrange = vi.fn();
     const onDeletingChange = vi.fn();
     const customNav = vi.fn();
     let captured: ConversationRowMenuViewProps | null = null;
@@ -377,6 +405,8 @@ describe("ConversationRowMenu (controlled & default)", () => {
     };
 
     const s1 = makeSession({ session_id: "conv-1", status: "idle", title: "Original" });
+    const order = [s1, makeSession({ session_id: "conv-9" })];
+    saveOrder.mockClear();
     act(() => root.render(
       <ConversationRowMenu
         s={s1}
@@ -384,7 +414,7 @@ describe("ConversationRowMenu (controlled & default)", () => {
         leader={false}
         anchor={anchor}
         onClose={onClose}
-        onArrange={onArrange}
+        order={order}
         deps={{
           scopeKey: scopeBox.get,
           subscribeScopeKey: scopeBox.subscribe,
@@ -398,7 +428,7 @@ describe("ConversationRowMenu (controlled & default)", () => {
     ));
     const initialMenuKey = captured!.menuKey;
     const staleClose = captured!.onClose;
-    const staleArrange = captured!.items.find((i) => i.key === "arrange")!;
+    const staleArrange = captured!.items.find((i) => i.key === "move-down")!;
 
     // Start an in-flight lead operation; updating mutable progress (status/title/leader) must NOT cancel it.
     const leadGate = deferred<void>();
@@ -419,7 +449,7 @@ describe("ConversationRowMenu (controlled & default)", () => {
         leader
         anchor={anchor}
         onClose={onClose}
-        onArrange={onArrange}
+        order={order}
         deps={{
           scopeKey: scopeBox.get,
           subscribeScopeKey: scopeBox.subscribe,
@@ -453,7 +483,7 @@ describe("ConversationRowMenu (controlled & default)", () => {
         leader
         anchor={anchor}
         onClose={onClose}
-        onArrange={onArrange}
+        order={order}
         deps={{
           scopeKey: scopeBox.get,
           subscribeScopeKey: scopeBox.subscribe,
@@ -480,7 +510,7 @@ describe("ConversationRowMenu (controlled & default)", () => {
       staleArrange.onSelect();
     });
     expect(onClose).not.toHaveBeenCalled();
-    expect(onArrange).not.toHaveBeenCalled();
+    expect(saveOrder).not.toHaveBeenCalled();
 
     // Archive completes after menu unmounts (same scope), delivers Undo with single-flight, and fences Undo after scope drift.
     calls.notify.mockClear();

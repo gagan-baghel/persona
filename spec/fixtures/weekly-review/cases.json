@@ -160,6 +160,13 @@
       }
     },
     {
+      "name": "settings: a notification when the meeting comes, no ring",
+      "expected": {
+        "definition": "WeeklyReviewSettings",
+        "value": {"enabled": false, "weekday": 5, "time": "17:00", "call": "notify", "sources": {"todos": true, "assistant": true, "conversations": true, "agents": true, "chats": true, "knowledge": true}}
+      }
+    },
+    {
       "name": "the meeting booked: its time as its to-do says",
       "expected": {
         "definition": "WeeklyReview",
@@ -177,12 +184,33 @@
       }
     },
     {
+      "name": "the booked time's call was missed: no second ring, Call me now instead",
+      "expected": {
+        "definition": "WeeklyReview",
+        "value": {
+          "id": "2026-W49",
+          "state": "ready",
+          "from": "2026-11-28T00:00:00+08:00",
+          "to": "2026-12-04T17:00:00+08:00",
+          "version": 2,
+          "title": "Week 49 review",
+          "updated_at": "2026-12-04T17:00:02+08:00",
+          "pages": [{"kind": "summary", "title": "The week in numbers", "lead": "12 done, 8 new."}],
+          "meeting": {"state": "booked", "at": "2026-12-07T15:30:00+08:00", "todo_id": "todo_0a1b2c3d4e5f6a7b", "minutes": 30, "call": "missed"}
+        }
+      }
+    },
+    {
       "name": "the owner picks one of the offered times",
       "expected": {"definition": "WeeklyReviewMeetingPick", "value": {"choice": "slot", "at": "2026-12-05T10:00:00+08:00"}}
     },
     {
       "name": "the owner wants the document only",
       "expected": {"definition": "WeeklyReviewMeetingPick", "value": {"choice": "document"}}
+    },
+    {
+      "name": "the owner asks Persona to call now for the booked meeting",
+      "expected": {"definition": "WeeklyReviewMeetingPick", "value": {"choice": "call"}}
     }
   ]
 }

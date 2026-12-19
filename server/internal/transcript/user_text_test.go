@@ -54,3 +54,19 @@ func TestTaskNotificationsAreNotKept(t *testing.T) {
 	}
 	runtime.KeepAlive(&meta)
 }
+
+// WholePaste reads a prompt that is one paste and nothing else; words around it, two pastes or none leave it alone.
+func TestWholePaste(t *testing.T) {
+	open, end := `<pasted_content id="ab12">`, `</pasted_content id="ab12">`
+	for in, want := range map[string]string{
+		"\n\n" + open + "\nlong words\n" + end + "\n": "long words",
+		"see " + open + "long words" + end:            "",
+		open + "a" + end + open + "b" + end:           "",
+		"plain words":                                 "",
+		end + "long words" + open:                     "",
+	} {
+		if got, ok := WholePaste(in); got != want || ok != (want != "") {
+			t.Errorf("WholePaste(%q) = %q, %v; want %q", in, got, ok, want)
+		}
+	}
+}

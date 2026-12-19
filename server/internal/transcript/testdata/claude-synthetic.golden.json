@@ -60,14 +60,6 @@
       }
     },
     {
-      "id": "00000000-0000-4000-8000-000000000008#0",
-      "seq": 8,
-      "ts": "2026-01-01T00:32:00Z",
-      "role": "user",
-      "kind": "text",
-      "text": "/model"
-    },
-    {
       "id": "00000000-0000-4000-8000-000000000009#0",
       "seq": 9,
       "ts": "2026-01-01T00:32:00Z",
@@ -81,11 +73,11 @@
     "last_text": "Checks pass.",
     "model": "claude-opus-5-5",
     "cwd": "/work/project",
-    "turns": 2,
+    "turns": 1,
     "compactions": 0,
     "context_tokens": 10,
     "output_tokens": 3,
     "turn_open": true,
-    "last_activity": "2026-01-01T00:32:00Z"
+    "last_activity": "2026-01-01T00:00:05Z"
   }
 }

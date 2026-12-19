@@ -4,5 +4,9 @@
   "api": 1,
   "origin": "builtin",
   "title": "Full-duplex voice",
+  "categories": ["voice_media", "channels"],
+  "tier": "featured",
+  "host_target": {"kind": "extension", "id": "voice"},
+  "hot_reload": false,
   "feature": "module.voice"
 }

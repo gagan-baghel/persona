@@ -329,7 +329,7 @@ struct WorkspaceAgentRow: View {
         if session.showsJustFinished(muted: muted) {
             Text(StateName.justFinished.text).font(Theme.WorkspaceSidebar.meta).foregroundStyle(StatusPalette.unread.text)
         }
-        Text(session.model.flatMap { $0.isEmpty ? nil : $0 } ?? session.agentLabel)
+        Text(session.shownModel ?? session.agentLabel)
             .font(Theme.WorkspaceSidebar.meta.monospaced()).foregroundStyle(Theme.WorkspaceSidebar.muted).lineLimit(1)
             .scaledWidthCap(Theme.WorkspaceSidebar.projectBadgeWidth).fixedSize(horizontal: true, vertical: false)
             .accessibilityIdentifier("agents.workspaceModel")

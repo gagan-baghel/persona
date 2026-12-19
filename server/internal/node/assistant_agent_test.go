@@ -67,12 +67,12 @@ func TestAssistantAgentCustomLaunchersStillUseProbe(t *testing.T) {
 	}{
 		{"custom-codex", proto.LauncherDetail{Agent: "codex"}, "codex"},
 		{"custom-claude", proto.LauncherDetail{Agent: "claude"}, "claude"},
-		{"custom-unavailable", proto.LauncherDetail{Error: "probe failed"}, "claude"},
+		{"custom-unavailable", proto.LauncherDetail{Error: "probe failed"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cachedAssistantProbe(t, tc.name, tc.detail)
 			n := &Node{runtimes: newRuntimeRegistry()}
-			if agent, err := n.assistantAgent(context.Background(), tc.name); err != nil || agent != tc.want {
+			if agent, err := n.assistantAgent(context.Background(), tc.name); (err != nil) != (tc.detail.Error != "") || agent != tc.want {
 				t.Fatalf("assistantAgent(%s) = %q, %v; want %s", tc.name, agent, err, tc.want)
 			}
 		})

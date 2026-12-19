@@ -5,21 +5,13 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestAssistantViewSelectsBeforeDecorating(t *testing.T) {
-	f := newFakeHub()
-	f.hello.Assistant.MachineID = "box"
-	f.hello.Assistant.Machines = []string{"box"}
-	f.devices = []Device{{ID: "box", Home: "/home/u"}}
-	d := newFleetDevs()
-	d.add("box", "Computer")
-	st := newFleetMem()
-	s := New(Options{Hub: f, Devices: d, Store: func() Store { return st }})
+	s, _, d := boxInventory()
 	list := []proto.Session{
 		{SessionID: "main", Cwd: "/home/u/.persona/assistant", Status: proto.StatusWorking},
 		{SessionID: "archived", Cwd: "/home/u/.persona/assistant", Status: proto.StatusDone},
@@ -28,18 +20,19 @@ func TestAssistantViewSelectsBeforeDecorating(t *testing.T) {
 		{SessionID: "pane", Cwd: "/home/u/.persona/assistant", PaneID: "pane-1", Status: proto.StatusDone},
 	}
 	d.setSessions("box", list)
-	s.fleet.rep.sessions = map[string]SessionView{
+	s.fleet.rep.got, s.fleet.rep.sessions = true, map[string]SessionView{
 		"main":     {Title: "Persona", Origin: "app"},
 		"archived": {Title: "Archived conversation", Archived: true},
 	}
 	key := [2]string{"box", "coding"}
 	s.fleet.hooked = map[[2]string]bool{key: true}
-	// Populate all marks first, as a regular inventory publication would.
+	// Publish first so both kinds of reads use the same authoritative times.
+	s.publishListAtArchiveMark("box")
 	full, err := s.sessions(context.Background(), "box")
 	if err != nil {
 		t.Fatal(err)
 	}
-	mark := s.fleet.stateSince[key]
+	mark, _ := s.fleet.stateMarks.Get(key[0], key[1])
 	for _, tc := range []struct {
 		space    string
 		archived bool
@@ -58,7 +51,7 @@ func TestAssistantViewSelectsBeforeDecorating(t *testing.T) {
 		if string(gotJSON) != string(wantJSON) || len(got) != tc.count {
 			t.Fatalf("space=%q archived=%v: got %s, want %s", tc.space, tc.archived, gotJSON, wantJSON)
 		}
-		if !reflect.DeepEqual(s.fleet.stateSince[key], mark) || !s.fleet.hooked[key] {
+		if got, _ := s.fleet.stateMarks.Get(key[0], key[1]); !reflect.DeepEqual(got, mark) || !s.fleet.hooked[key] {
 			t.Fatal("a Persona-only read removed a coding session's state or hook flag")
 		}
 	}
@@ -113,7 +106,7 @@ func TestAssistantViewIncludesLogicalOfflinePinnedLeaders(t *testing.T) {
 		{MachineID: "box", SessionID: "dir-9", Space: ""},
 		{MachineID: "box", SessionID: "dir-archived", Space: ""},
 	})
-	s.fleet.rep.sessions = map[string]SessionView{
+	s.fleet.rep.got, s.fleet.rep.sessions = true, map[string]SessionView{
 		"main":              {Title: "Persona"},
 		"dir-7":             {Title: "Direction 7"},
 		"dir-8":             {Title: "Direction 8"},
@@ -142,19 +135,42 @@ func TestAssistantViewIncludesLogicalOfflinePinnedLeaders(t *testing.T) {
 	}
 }
 
-func TestPartialStateMarksKeepOtherSessions(t *testing.T) {
-	s := &Service{}
-	start := time.Now()
-	s.markStates("box", []proto.Session{{SessionID: "coding", State: proto.StateWorking}}, start)
-	key := [2]string{"box", "coding"}
-	s.fleet.hooked = map[[2]string]bool{key: true}
-	rows := []proto.Session{{SessionID: "main", State: proto.StateWorking}}
-	s.fillStateMarks("box", rows, start.Add(time.Minute), false)
-	if !s.fleet.stateSince[key].at.Equal(start) || !s.fleet.hooked[key] || !rows[0].StateSince.Equal(start.Add(time.Minute)) {
-		t.Fatal("partial decoration lost state continuity")
+func TestSeedStartupBookSessionViews(t *testing.T) {
+	ctx, ft := t.Context(), newFleetTest(t)
+	if err := ft.st.PutSettings(ctx, map[string]any{
+		titlesKey:  map[string]*convTitle{"chat": {MachineID: "mac", Title: "Saved title"}},
+		originsKey: map[string]*convOrigin{"chat": {MachineID: "mac", Origin: OriginTask, Ref: "task-1"}},
+	}); err != nil {
+		t.Fatal(err)
 	}
-	s.markStates("box", rows, start.Add(2*time.Minute))
-	if _, ok := s.fleet.stateSince[key]; ok || s.fleet.hooked[key] {
-		t.Fatal("complete inventories must still forget removed sessions")
+	m, _ := ft.s.fleetMachine("mac")
+	ft.d.setSessions("mac", []proto.Session{{SessionID: "chat", Cwd: m.assistantCwd(), Title: "Node title"}})
+	rows := ft.s.viewMachineConversations(ctx, Device{ID: "mac"})
+	if got := ft.s.fleet.rep.sessions["chat"]; got.Title != "Saved title" || got.Origin != OriginTask || got.OriginRef != "task-1" {
+		t.Fatalf("startup Fleet cache: %+v", got)
+	}
+	if len(rows) != 1 || rows[0].Title != "Saved title" || rows[0].Origin != OriginTask || rows[0].OriginRef != "task-1" {
+		t.Fatalf("startup Assistant conversations: %+v", rows)
+	}
+}
+
+func TestSeedRetriesUnreadBook(t *testing.T) {
+	ctx, st := t.Context(), newSettingsFaultStore()
+	if err := st.PutSettings(ctx, map[string]any{
+		titlesKey:  map[string]*convTitle{"chat": {MachineID: "mac", Title: "Saved title"}},
+		originsKey: map[string]*convOrigin{"chat": {MachineID: "mac", Origin: OriginUser}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := newFleetTestOn(t, st).s
+	st.setFailRead(originsKey)
+	s.seedFleetSessionViews(ctx)
+	if s.fleet.rep.seedComplete || s.fleet.rep.sessions["chat"].Title != "Saved title" {
+		t.Fatal("the first seed did not keep the readable book as provisional")
+	}
+	st.setFailRead("")
+	s.seedFleetSessionViews(ctx)
+	if !s.fleet.rep.seedComplete || s.fleet.rep.sessions["chat"].Origin != OriginUser {
+		t.Fatal("the next seed did not recover the origin")
 	}
 }

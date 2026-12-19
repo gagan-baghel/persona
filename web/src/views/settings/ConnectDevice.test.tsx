@@ -5,12 +5,21 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const hub = vi.hoisted(() => ({ reads: 0, tokens: [] as { id: string; name?: string }[] }));
+const hub = vi.hoisted(() => ({
+  reads: 0,
+  tokens: [] as { id: string; name?: string }[],
+  appLink: "persona://pair?url=https%3A%2F%2Fhub.example&alt=http%3A%2F%2Fhome.example%3A18660&token=jp_x&alt=https%3A%2F%2Fhome.example%3A18662",
+}));
 vi.mock("../../lib/api", async (original) => ({
   ...(await original<typeof import("../../lib/api")>()),
   api: vi.fn(async (path: string) => {
     if (path === "/auth/tokens") return (hub.reads++, { tokens: [...hub.tokens] });
-    if (path === "/auth/pair-codes") return { token: "jp_x", expires_at: new Date(Date.now() + 600_000).toISOString(), pair_url: "persona://pair?token=jp_x" };
+    if (path === "/auth/pair-codes") return {
+      token: "jp_x",
+      expires_at: new Date(Date.now() + 600_000).toISOString(),
+      pair_url: hub.appLink,
+      qr: { size: 2, rows: ["10", "01"] },
+    };
     throw new Error(`unexpected ${path}`);
   }),
 }));
@@ -65,6 +74,24 @@ afterEach(() => {
 });
 
 describe("ConnectDevice", () => {
+  it("renders the hub's app QR and copies the original link with every alternate address", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      await openDialog();
+      const qr = document.querySelector(`svg[aria-label="${t("settings-connectdevice.qr_app")}"]`);
+      expect(qr?.querySelector("path")?.getAttribute("d")).toBe("M2 2h1v1h-1zM3 3h1v1h-1z");
+      const copy = Array.from(document.querySelectorAll("button")).find(button => button.textContent === t("settings-connectdevice.copy_app"));
+      expect(copy).toBeDefined();
+      await act(async () => copy!.click());
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(hub.appLink);
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
   it("looks for the device that used the code every 3 s and names it", async () => {
     await openDialog();
     expect(hub.reads).toBe(1); // the devices there before the code

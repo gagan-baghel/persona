@@ -87,8 +87,7 @@ func newCountingInbox(t *testing.T, h *Hub, n int) *countingInbox {
 // getInbox is GET path through routes as an app asks it, in lang, taking gzip when gz.
 func getInbox(ctx context.Context, h *Hub, routes http.Handler, path string, lang i18n.Lang, gz bool, header ...string) *httptest.ResponseRecorder {
 	req := localRequest("GET", path).WithContext(ctx)
-	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-	req.Header.Set("Accept-Language", string(lang))
+	req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Accept-Language": {string(lang)}}
 	if gz {
 		req.Header.Set("Accept-Encoding", "gzip")
 	}
@@ -215,6 +214,52 @@ func TestMergedInboxFetchedAgain(t *testing.T) {
 	listed(9, "another language")
 	get()
 	listed(9, "the first again")
+}
+
+func TestMergedInboxFoldedOmitCacheAndValidator(t *testing.T) {
+	h := newTestHub(t)
+	m, _ := connectInboxManager(t, h)
+	queries := make(chan string, 8)
+	m.mu.Lock()
+	m.http = func(_ context.Context, r assistantwire.HTTPRequest) (any, error) {
+		if r.Path == "/api/v1/inbox" {
+			queries <- r.Query
+		}
+		// A manager from before folded=omit returns the same rows for either query.
+		return assistantwire.HTTPResponse{
+			Status: http.StatusOK,
+			Body:   json.RawMessage(`{"items":[{"id":"noise","status":"noise","now":"folded"}]}`),
+		}, nil
+	}
+	m.mu.Unlock()
+	routes := h.routes()
+	get := func(query, tag string) *httptest.ResponseRecorder {
+		return getInbox(t.Context(), h, routes, "/api/v1/inbox?"+query, i18n.En, false, "If-None-Match", tag)
+	}
+	const all, omit = "sources=all", "sources=all&folded=omit"
+	full := get(all, `W/"i1-"`)
+	fullTag := full.Header().Get("ETag")
+	trimmed := get(omit, fullTag)
+	omitTag := trimmed.Header().Get("ETag")
+	if full.Code != http.StatusOK || trimmed.Code != http.StatusOK || fullTag == "" || omitTag == "" || fullTag == omitTag ||
+		!bytes.Equal(full.Body.Bytes(), trimmed.Body.Bytes()) || !bytes.Contains(trimmed.Body.Bytes(), []byte(`"id":"noise"`)) {
+		t.Fatalf("same rows from an older manager: full %d %q %s, omit %d %q %s",
+			full.Code, fullTag, full.Body, trimmed.Code, omitTag, trimmed.Body)
+	}
+	if again := get(all, omitTag); again.Code != http.StatusOK || again.Header().Get("ETag") != fullTag {
+		t.Fatalf("omit tag on the full list: %d %q", again.Code, again.Header().Get("ETag"))
+	}
+	for _, shape := range []struct{ query, tag string }{{all, fullTag}, {omit, omitTag}} {
+		if again := get(shape.query, shape.tag); again.Code != http.StatusNotModified {
+			t.Fatalf("same-shape validator for %s: %d %s", shape.query, again.Code, again.Body)
+		}
+	}
+	if len(queries) != 2 {
+		t.Fatalf("manager got %d list requests, want one per query", len(queries))
+	}
+	if gotAll, gotOmit := <-queries, <-queries; gotAll != all || gotOmit != omit {
+		t.Fatalf("manager got queries %q and %q", gotAll, gotOmit)
+	}
 }
 
 // A list fetched while a change passed to the manager is not kept: the next one is fetched afresh.

@@ -129,12 +129,11 @@ class InboxHandOffBarShotsTest {
             }
         }
         rule.onNodeWithTag("inbox-handoff-target").performClick()
-        save("inbox-handoff-target-menu-glass-light", rule.onAllNodes(isPopup()).onLast().captureToImage().asAndroidBitmap())
-        rule.onNodeWithText("More…").performClick()
-        rule.onNode(hasText("Main chat") and hasAnyAncestor(isPopup())).assertExists()
-        rule.onNodeWithText("Also mark as done").assertExists()
-        for (index in 1..12) rule.onNodeWithText("Agent $index").assertExists()
-        rule.onNodeWithText("Agent 4").performClick()
+        rule.onNodeWithText("Agent").performClick()
+        save("inbox-handoff-picker-glass-light", rule.onNodeWithTag("handoff-picker").captureToImage().asAndroidBitmap())
+        rule.onNodeWithTag("handoff-more").performClick()
+        rule.onNodeWithTag("handoff-query").onChild().performTextInput("Agent 4")
+        rule.onNode(hasText("Agent 4") and hasAnyAncestor(hasTestTag("handoff-list"))).performClick()
         rule.onNodeWithTag("inbox-handoff-chip-draft").performClick()
         rule.onNodeWithText("Existing AI reply").assertExists()
         lateinit var draftBitmap: Bitmap

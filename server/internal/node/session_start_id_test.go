@@ -12,6 +12,7 @@ import (
 // --session-id with it and answers the session under it. The hub relies on this to reconcile an unanswered start by
 // exact id (#6908). Older hubs send no session_id and keep the node-generated one.
 func TestSyncStartUsesTheHubNamedSessionID(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, home := herdrNode(t)
 	cwd := mkdir(t, filepath.Join(home, "proj"))
 	named := "0e000000-0000-4000-8000-0000000000bb"
@@ -32,7 +33,7 @@ func TestSyncStartUsesTheHubNamedSessionID(t *testing.T) {
 		t.Fatalf("answered session id %q, want the hub-named %q", s.SessionID, named)
 	}
 	typed := f.trace("pane.send_input")
-	want := startCmd("claude", "--session-id "+named, personaDir(home))
+	want := startCmd("claude", "--session-id "+named, personaDir(home)) + " --strict-mcp-config"
 	if !slices.Contains(typed, call("pane.send_input", map[string]any{"pane_id": "w1:p2", "keys": []string{"Enter"}, "text": want})) {
 		t.Fatalf("typed %v, want a start under %s", typed, named)
 	}
@@ -40,6 +41,7 @@ func TestSyncStartUsesTheHubNamedSessionID(t *testing.T) {
 
 // Without a hub-named id the node still generates its own, as before.
 func TestSyncStartWithoutANamedIDGeneratesOne(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, home := herdrNode(t)
 	cwd := mkdir(t, filepath.Join(home, "proj"))
 	f.reply("workspace.list", map[string]any{"workspaces": []any{

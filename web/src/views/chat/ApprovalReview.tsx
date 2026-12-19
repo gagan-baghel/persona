@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { t } from "../../i18n";
 import { confirmationEnabled, useApprovalConfirmation } from "../../lib/approval-confirmation";
-import { approvalImpact, type ApprovalImpact } from "../../lib/approval-impact";
+import { confirmationImpact } from "../../lib/approval-action";
+import type { ApprovalImpact } from "../../lib/approval-impact";
 import { cardTapKey } from "../../lib/card-tap-key";
 import type { Interaction } from "../../lib/types";
 import { Icon } from "../../ui/icons";
@@ -10,10 +11,11 @@ import { Icon } from "../../ui/icons";
 // and switching sender on an outbound approval card must invalidate any open confirmation immediately.
 export function useApprovalReview(ix: Interaction, selectedSender?: string) {
   const enabled = useApprovalConfirmation();
-  const impact = enabled ? approvalImpact(ix) : null;
+  const impact = enabled ? confirmationImpact(ix) : null;
   const [pending, setPending] = useState<{ key: string; choice: string } | null>(null);
   const currentKey = JSON.stringify([
     ix.id, ix.created_at, cardTapKey(ix), ix.cwd, ix.always_keys, ix.summary, ix.editable_text, ix.outward_write,
+    ix.decision_class, ix.fields,
     ix.default_sender, ix.sender_options, selectedSender ?? "",
     ix.approval_batch_id, ix.owner_approval_phrases, ix.dialog?.rev, ix.dialog?.detail, ix.dialog?.command, ix.dialog?.options,
   ]);
@@ -22,7 +24,7 @@ export function useApprovalReview(ix: Interaction, selectedSender?: string) {
     if (pending && pending.key !== currentKey) setPending(null);
   }, [pending, currentKey]);
   const request = (answer: string) => {
-    if (!confirmationEnabled() || !approvalImpact(ix)) return false;
+    if (!confirmationEnabled() || !confirmationImpact(ix)) return false;
     setPending({ key: currentKey, choice: answer });
     return true;
   };
@@ -30,8 +32,12 @@ export function useApprovalReview(ix: Interaction, selectedSender?: string) {
   return { impact, choice, request, cancel };
 }
 
-export function ApprovalImpactLine({ impact }: { impact: ApprovalImpact | null }) {
-  return impact && <p role="status" className="mt-2 flex items-start gap-1.5 text-label font-medium text-attention">
+export function ApprovalImpactLine({ impact, quiet = false }: { impact: ApprovalImpact | null; quiet?: boolean }) {
+  if (!impact) return null;
+  if (quiet) {
+    return <p role="status" className="mt-1.5 text-label leading-snug text-ink-2">{t(`approval-impact.${impact}`)}</p>;
+  }
+  return <p role="status" className="mt-2 flex items-start gap-1.5 text-label font-medium text-attention">
     <Icon name="warning" size={14} className="shrink-0" />{t(`approval-impact.${impact}`)}
   </p>;
 }

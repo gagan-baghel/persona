@@ -26,6 +26,7 @@
   "tile_on": "On",
   "control_range": "{title} ({min}–{max}{unit})",
   "closing_price": "Close",
+  "chart_no_data": "No data to draw",
   "field_detail": "{label} ({detail})",
   "comma_separated": "{label} (separate several with commas)",
   "image_newer": "Image: {alt} (view it in a newer app version)",

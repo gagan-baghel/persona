@@ -43,7 +43,7 @@ import java.io.File
 import java.time.Instant
 
 /**
- * The Agents list's parity with iOS / the web (#3038): "Lark groups" / "Terminal" quick filters, the three
+ * The Agents list's parity with iOS / the web (#3038): "Lark groups" / "In a tab" quick filters, the three
  * empty states (search, quick filter, none at all) and a herdr start that failed, with its reason on the row. Every
  * style in light and dark, written to `build/parity-shots/` (or `-Dpersona.shots=<dir>`).
  */
@@ -121,10 +121,10 @@ class AgentsParityShotsTest {
             }
             rule.waitForIdle()
             val expected = when (p) {
-                Page.List -> listOf("飞书群", "终端")
+                Page.List -> listOf("飞书群", "在标签页中")
                 Page.FilterEmpty -> listOf("没有需要你的会话", "看全部")
-                Page.SearchEmpty -> listOf("没有找到「deploy」")
-                Page.Herdr -> listOf("没启动：这台电脑上没装 herdr")
+                Page.SearchEmpty -> listOf("未找到「deploy」")
+                Page.Herdr -> listOf("MacBook Pro 上的 Agent 服务（herdr）已停止", "这台电脑缺少 Agent 服务（herdr）")
             }
             for (s in AppStyle.entries) for (d in listOf(false, true)) {
                 rule.runOnIdle { style = s; dark = d }
@@ -157,7 +157,7 @@ class AgentsParityShotsTest {
         for (s in AppStyle.entries) for (d in listOf(false, true)) {
             rule.runOnIdle { style = s; dark = d }
             rule.waitForIdle()
-            listOf("All", "Needs you", "Unread", "Working", "Lark groups", "Terminal").forEach {
+            listOf("All", "Needs you", "Unread", "Working", "Lark groups", "In a tab").forEach {
                 assertTrue("$s shows $it", rule.onAllNodesWithText(it, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
             }
             val bitmap = rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap()

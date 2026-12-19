@@ -187,6 +187,12 @@ struct TodosLogicTests {
         #expect(xml == "<persona-context kind=\"context\" title=\"待办 · 测试 &lt;&amp;&gt; &quot;待办&quot;\" url=\"\">说明内容</persona-context>")
     }
 
+    /// Handed over from the Tasks page, it is named a task (#24893); the to-dos page keeps 「待办」.
+    @Test func formatTodoContextNamesATask() {
+        let xml = TodosLogic.formatTodoContext(title: "整理 <发票>", notes: nil, kind: .task)
+        #expect(xml == "<persona-context kind=\"context\" title=\"任务 · 整理 &lt;发票&gt;\" url=\"\"></persona-context>")
+    }
+
     /// An older hub answers GET /api/v1/todos with 404: the store's refresh hides the entrance and shows no error.
     @Test func refreshHidesTheEntranceOnAnOldHub() async {
         let hub = FakeHub()  // no todos route, so the fake hub answers 404
@@ -549,7 +555,7 @@ struct TodosLogicTests {
             try await store.setSpace(todoID: "t", space: .init(machineID: "m", space: "p"), linked: true, api: hub.client)
         }
         #expect(!store.spacesSupported)
-        #expect(store.error == "这台 hub 还不支持整组挂，升级 hub 后再试")
+        #expect(store.error == "这台 Persona 服务器还不支持整组挂，升级 Persona 服务器后再试")
         #expect(store.todos == original)
         await store.refresh(api: hub.client)
         #expect(store.spacesSupported)
@@ -705,7 +711,7 @@ struct TodosLogicTests {
             try await store.setSpace(todoID: "t", space: .init(machineID: "m", space: "p"), linked: linked, api: hub.client)
         }
         #expect(!store.spacesSupported)
-        #expect(store.error == "这台 hub 还不支持整组挂，升级 hub 后再试")
+        #expect(store.error == "这台 Persona 服务器还不支持整组挂，升级 Persona 服务器后再试")
         #expect(store.todos == original)
     }
 
@@ -736,7 +742,7 @@ struct TodosLogicTests {
         await store.refresh(api: hub.client)
         #expect(store.spacesSupported)
         let message = try await store.createAndLink(title: "Created", target: .space(.init(machineID: "m", space: "p")), api: hub.client)
-        #expect(message == "待办已创建，但挂到待办失败：这台 hub 还不支持整组挂，升级 hub 后再试")
+        #expect(message == "待办已创建，但挂到待办失败：这台 Persona 服务器还不支持整组挂，升级 Persona 服务器后再试")
         #expect(store.todo(id: "new")?.title == "Created")
         #expect(!store.spacesSupported)
     }

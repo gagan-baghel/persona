@@ -42,6 +42,7 @@ var shellMissLines = []struct {
 	re   *lazyre.Regexp
 	kind string
 }{
+	{lazyre.New(`^(pwsh): (.+): command not found$`), missNotFound},
 	// bash (and sh as bash): "bash: x: command not found", "-bash: …", "/bin/bash: …", "bash: line 1: …"; Fedora's
 	// handler adds "...".
 	{lazyre.New(`^([^\s:]+)(?:: line \d+)?: ([^\s:]+): command not found(?:\.\.\.)?$`), missNotFound},
@@ -135,6 +136,15 @@ func localShellMiss(line string, known func(string) bool, startFile string) (she
 	if shell == "" && (startFile == "" || prefix != startFile) {
 		return shellMiss{}, false
 	}
+	// Match the known path before splitting fields: a Windows drive colon belongs to the path, and gettext may
+	// put a space before the message separator. A suffix such as .old must still name a different file.
+	if tail, ok := strings.CutPrefix(strings.TrimSpace(rest), startFile); shell != "" && startFile != "" && ok && known(startFile) {
+		for _, separator := range []string{":", "："} {
+			if reason, ok := strings.CutPrefix(strings.TrimSpace(tail), separator); ok && strings.TrimSpace(reason) != "" {
+				return shellMiss{Word: startFile, Kind: missNoSuchFile, Shell: shell, Line: line}, true
+			}
+		}
+	}
 	parts := strings.FieldsFunc(rest, func(r rune) bool { return r == ':' || r == '：' })
 	word, others := "", 0
 	for _, part := range parts {
@@ -183,6 +193,36 @@ func parseShellMiss(line string) (shellMiss, bool) {
 	return shellMiss{}, false
 }
 
+// startFileShellMiss handles Bash errors that name the exact start file. A drive colon or spaces in its path do not
+// fit the ordinary shell-error patterns.
+func startFileShellMiss(line, startFile string, known func(string) bool) (shellMiss, bool) {
+	if startFile == "" {
+		return shellMiss{}, false
+	}
+	line = strings.TrimSpace(line)
+	if rest, ok := strings.CutPrefix(line, startFile+": "); ok {
+		if m, ok := parseShellMiss("bash: " + rest); ok {
+			m.Line = line
+			return m, true
+		}
+		if known != nil {
+			if m, ok := localShellMiss("bash: "+rest, known, ""); ok {
+				m.Line = line
+				return m, true
+			}
+		}
+	}
+	if prefix, rest, ok := cutShellPrefix(line); ok && shellPrefix(prefix) != "" {
+		if reason, ok := strings.CutPrefix(strings.TrimSpace(rest), startFile+": "); ok {
+			if m, ok := parseShellMiss(prefix + ": /start-file: " + reason); ok {
+				m.Word, m.Line = startFile, line
+				return m, true
+			}
+		}
+	}
+	return shellMiss{}, false
+}
+
 // shellMissAt is a not-found line on a start's screen, and whether it comes after the last line holding the start's
 // anchor: a shell slow to read its rc file has the terminal echo the typed command first, then prints the rc file's
 // own lines, then its prompt and the command again; only what comes after that is the command's.
@@ -224,6 +264,8 @@ func shellMisses(screen, anchor string, known func(string) bool, startFile strin
 			continue
 		}
 		if m, ok := parseShellMiss(lines[i]); ok {
+			out = append(out, shellMissAt{m, i > last})
+		} else if m, ok := startFileShellMiss(lines[i], startFile, known); ok {
 			out = append(out, shellMissAt{m, i > last})
 		} else if known != nil {
 			if m, ok := localShellMiss(lines[i], known, startFile); ok {
@@ -379,6 +421,10 @@ func (n *Node) probeFor(ctx context.Context, id, launcher string, shells []strin
 	}
 	shell := ""
 	for _, sh := range shells {
+		if sh == windowsGitBashShell {
+			shell = "bash"
+			break
+		}
 		if sh != "" { // herdr on Windows names none
 			shell = strings.TrimSuffix(strings.TrimPrefix(filepath.Base(sh), "-"), ".exe")
 			break
@@ -408,6 +454,13 @@ func (n *Node) launcherListed(ctx context.Context, name string) bool {
 // line after the command, for the timeout to name. shellBack says the tab's shell is back in front (or that the host
 // cannot tell): a missing claude ends the start only then, since a launcher may go on after its first try.
 func (p *startProbe) verdict(screen string, shellBack func() bool) (refused error, other string) {
+	if strings.HasSuffix(p.startFile, ".ps1") {
+		marker := "__PERSONA_START_EXIT__:" + filepath.Base(p.startFile) + ":"
+		if _, rest, ok := strings.Cut(screen, marker); ok && shellBack() {
+			code, _, _ := strings.Cut(rest, "\n")
+			return refusal("launcher_failed", "The Windows Agent exited before becoming ready (exit "+strings.TrimSpace(code)+")", map[string]any{"launcher": p.launcher}), ""
+		}
+	}
 	for _, m := range shellMisses(screen, p.anchor, p.knows, p.startFile) {
 		switch {
 		case p.rejects(m):
@@ -490,7 +543,7 @@ func (n *Node) shellBackOrUnknown(ctx context.Context, pane string) bool {
 		return true
 	}
 	for _, name := range names {
-		if !shellProgram(name) {
+		if !paneShellProgram(name) {
 			return false
 		}
 	}

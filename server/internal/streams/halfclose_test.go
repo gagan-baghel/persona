@@ -8,48 +8,37 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func tcpPair(t *testing.T) (*net.TCPConn, *net.TCPConn) {
 	t.Helper()
 	ln, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	defer ln.Close()
-	if err := ln.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, ln.SetDeadline(time.Now().Add(5*time.Second)))
 	outer, err := net.DialTCP("tcp", nil, ln.Addr().(*net.TCPAddr))
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	t.Cleanup(func() { outer.Close() })
 	inner, err := ln.AcceptTCP()
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	t.Cleanup(func() { inner.Close() })
 	for _, c := range []*net.TCPConn{outer, inner} {
-		if err := c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, c.SetDeadline(time.Now().Add(5*time.Second)))
 	}
 	return outer, inner
 }
 
-func dialForHalfClose(t *testing.T, hub *Mux, hp *rpc.Peer, addr string) {
+func halfClosePair(t *testing.T) (hub, node *Mux, client, bridge, server *net.TCPConn) {
 	t.Helper()
-	if err := hub.Open("s1"); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	if err := hp.Call(ctx, "port.dial", map[string]any{"id": "s1", "addr": addr}, nil); err != nil {
-		t.Fatal(err)
-	}
+	hub, node, hp := pairWith(t, nodeHooks{halfClose: true})
+	accepted := make(chan *net.TCPConn, 1)
+	addr := listen(t, func(c net.Conn) { accepted <- c.(*net.TCPConn) })
+	reserveRemote(t, hub, hp, "s1", addr)
+	server = <-accepted
+	t.Cleanup(func() { _ = server.Close() })
+	requireNoError(t, server.SetDeadline(time.Now().Add(5*time.Second)))
+	client, bridge = tcpPair(t)
+	return
 }
 
 func TestTCPStreamHalfCloseBothDirections(t *testing.T) {
@@ -59,16 +48,7 @@ func TestTCPStreamHalfCloseBothDirections(t *testing.T) {
 			name = "node sends EOF before hub starts"
 		}
 		t.Run(name, func(t *testing.T) {
-			hub, node, hp := pairWith(t, nodeHooks{halfClose: true})
-			accepted := make(chan *net.TCPConn, 1)
-			addr := listen(t, func(c net.Conn) { accepted <- c.(*net.TCPConn) })
-			dialForHalfClose(t, hub, hp, addr)
-			server := <-accepted
-			defer server.Close()
-			if err := server.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-				t.Fatal(err)
-			}
-			client, bridge := tcpPair(t)
+			hub, node, client, bridge, server := halfClosePair(t)
 			sender, receiver := client, server
 			payload := bytes.Repeat([]byte("request"), window/2) // multiple windows
 			if nodeFirst {
@@ -86,9 +66,7 @@ func TestTCPStreamHalfCloseBothDirections(t *testing.T) {
 				sent <- err
 			}()
 			if nodeFirst {
-				hub.mu.Lock()
-				s := hub.streams["s1"]
-				hub.mu.Unlock()
+				s := hub.lookup("s1")
 				if s == nil {
 					t.Fatal("hub stream closed before Start")
 				}
@@ -102,18 +80,14 @@ func TestTCPStreamHalfCloseBothDirections(t *testing.T) {
 			if got, err := io.ReadAll(receiver); err != nil || !bytes.Equal(got, payload) {
 				t.Fatalf("read through EOF: got %d/%d bytes, err %v", len(got), len(payload), err)
 			}
-			if err := <-sent; err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, <-sent)
 			if hub.Len() != 1 || node.Len() != 1 {
 				t.Fatal("one EOF ended the stream")
 			}
 			if _, err := io.WriteString(receiver, "response"); err != nil {
 				t.Fatal(err)
 			}
-			if err := receiver.CloseWrite(); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, receiver.CloseWrite())
 			if got, err := io.ReadAll(sender); err != nil || string(got) != "response" {
 				t.Fatalf("reverse read through EOF: %q, %v", got, err)
 			}
@@ -123,32 +97,17 @@ func TestTCPStreamHalfCloseBothDirections(t *testing.T) {
 }
 
 func TestTCPStreamAbortAfterHalfClose(t *testing.T) {
-	hub, node, hp := pairWith(t, nodeHooks{halfClose: true})
-	accepted := make(chan net.Conn, 1)
-	addr := listen(t, func(c net.Conn) { accepted <- c })
-	dialForHalfClose(t, hub, hp, addr)
-	server := <-accepted
-	defer server.Close()
-	if err := server.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	client, bridge := tcpPair(t)
+	hub, node, client, bridge, server := halfClosePair(t)
 	blocked := &blockedTCPWrite{TCPConn: bridge, writing: make(chan struct{}), closed: make(chan struct{})}
 	hub.StartHalfClose("s1", blocked, false)
-	if err := client.CloseWrite(); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, client.CloseWrite())
 	if _, err := io.ReadAll(server); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := io.WriteString(server, "response"); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-blocked.writing:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the hub did not start writing the response")
-	}
+	receiveWithin(t, blocked.writing, 5*time.Second, "the hub did not start writing the response")
 	node.Abort("s1", context.Canceled)
 	if got, err := io.ReadAll(client); err != nil || len(got) != 0 {
 		t.Fatalf("read after abort: %q, %v", got, err)

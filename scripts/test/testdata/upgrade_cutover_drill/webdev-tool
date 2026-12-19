@@ -1,0 +1,33 @@
+#!/usr/bin/python3
+"""Supply offline build inputs to the unmodified Web development publisher."""
+import json
+import os
+from pathlib import Path
+import sys
+
+root = Path(os.environ["DRILL_BUILD_ROOT"])
+builds = json.loads((root / "builds.json").read_text())
+commit = builds["web-compat"]["commit"]
+tool, args = Path(sys.argv[0]).name, sys.argv[1:]
+if tool == "git":
+    if args[0] == "ls-remote":
+        print(commit + "\trefs/heads/main")
+    elif "log" in args:
+        print("2099-01-01T00:01:00Z")
+    elif "rev-list" in args:
+        print(commit, builds["bridge"]["commit"], sep="\n")
+    elif "--no-checkout" in args:
+        source = Path(args[-2])
+        (source / "web").mkdir(parents=True)
+        (source / "server").mkdir()
+        (source / "server/build-tags.txt").touch()
+elif tool == "npm" and args[0] == "run":
+    Path("dist").mkdir()
+    os.link(root / "tab/tab.js", "dist/tab.js")
+elif tool == "go":
+    if args == ["tool", "dist", "list"]:
+        print(os.environ["DRILL_PLATFORM"].replace("-", "/"))
+    elif args[0] == "build":
+        program = Path(args[-1]).name
+        binary = "web-compat" if program == "personad" else "web-compat-" + program
+        os.link(root / binary, args[args.index("-o") + 1])

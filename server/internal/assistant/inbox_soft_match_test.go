@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -280,7 +282,7 @@ func TestInboxSoftMatchDualSourcePreservesRoutes(t *testing.T) {
 
 func TestInboxSoftMatchFailedSaveRollsBack(t *testing.T) {
 	st := &taskInboxFailStore{DB: todoTestDB(t)}
-	s, f := newTaskServiceOn(t, st)
+	s, f := newTaskServiceOn(t, overrideDB(st.DB, st))
 	f.inbox = newFakeInbox()
 	ctx := context.Background()
 	conversation := t.Name() + "-" + randomHex(4)

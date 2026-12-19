@@ -2,6 +2,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -146,6 +147,40 @@ class CompatibilityIdentifierTests(unittest.TestCase):
                              [name + ': compatibility symlink target differs from its exact registration'])
             file.unlink()
             file.write_text('canonical')
+            self.assertEqual(guard.repository_findings(root, registry, [name]),
+                             [name + ': compatibility entrypoint is no longer a symlink'])
+
+    def test_a_symlink_git_checked_out_as_a_plain_file_is_still_its_registered_symlink(self):
+        # Git for Windows writes a symlink as a plain file holding its target (core.symlinks false, #32941): the guard
+        # reads such a stand-in from git, and still catches a wrong target or a file that replaced the symlink.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            name = FORMER + '_config.py'
+
+            def git(*args, data=None):
+                return subprocess.run(['git', '-C', str(root), *args], input=data, capture_output=True, check=True,
+                                      timeout=30).stdout.decode().strip()
+
+            def record(target):
+                blob = git('hash-object', '-w', '--stdin', data=target.encode())
+                git('update-index', '--add', '--cacheinfo', '120000,' + blob + ',' + name)
+                git('checkout-index', '-f', '--', name)
+
+            git('init', '-q')
+            git('config', 'core.symlinks', 'false')
+            registry = {name: dict(entry(path_values=(name,)), symlink_target='persona_config.py')}
+            record('persona_config.py')
+            self.assertFalse((root / name).is_symlink())
+            self.assertEqual(guard.repository_findings(root, registry, [name]), [])
+            record('other.py')
+            self.assertEqual(guard.repository_findings(root, registry, [name]),
+                             [name + ': compatibility symlink target differs from its exact registration'])
+            (root / name).write_text('canonical')
+            self.assertEqual(guard.repository_findings(root, registry, [name]),
+                             [name + ': compatibility entrypoint is no longer a symlink'])
+            git('update-index', '--force-remove', name)
+            (root / name).write_text('persona_config.py')
+            git('add', name)  # a regular file holding the name is not a symlink, even where git writes stand-ins
             self.assertEqual(guard.repository_findings(root, registry, [name]),
                              [name + ': compatibility entrypoint is no longer a symlink'])
 

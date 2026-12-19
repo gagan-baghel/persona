@@ -92,11 +92,18 @@ func usageLimitClockReset(text string, at time.Time) (time.Time, bool) {
 		year, _ = strconv.Atoi(m[3])
 	}
 	t := time.Date(year, month, day, hour, minute, 0, 0, loc)
-	if t.Day() != day {
-		return time.Time{}, false // Feb 30
+	valid := t.Month() == month && t.Day() == day
+	if m[3] != "" {
+		if !valid {
+			return time.Time{}, false // Feb 29 on non-leap year, Feb 30, Apr 31
+		}
+		return t.UTC(), true
 	}
-	if m[3] == "" && t.Before(now.Add(-time.Hour)) {
-		t = time.Date(year+1, month, day, hour, minute, 0, 0, loc) // "Jan 2" written on Dec 30
+	if !valid || t.Before(now.Add(-time.Hour)) {
+		t = time.Date(year+1, month, day, hour, minute, 0, 0, loc) // "Jan 2" or "Feb 29" written on Dec 30
+		if t.Month() != month || t.Day() != day {
+			return time.Time{}, false
+		}
 	}
 	return t.UTC(), true
 }

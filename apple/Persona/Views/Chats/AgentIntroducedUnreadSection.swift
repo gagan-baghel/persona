@@ -6,11 +6,11 @@ struct AgentIntroducedUnreadSection: View {
     let count: Int, hiddenCount: Int
     @Binding var showing: Bool
     let selectedHub: String?, compact: Bool, floating: Bool
-    @AppStorage("agents.agentIntroducedUnreadHintDismissed") private var hintDismissed = false
+    @StoredValue("agents.agentIntroducedUnreadHintDismissed") private var hintDismissed = false
     private var activeStore: AgentsDisplayStore? { model.isDemo ? nil : selectedHub.flatMap { g in model.links.first { $0.group == g }?.agentsDisplay } ?? model.hub?.agentsDisplay }
 
     var body: some View {
-        let font = compact ? CompactList.meta : Theme.Font.caption, strong = compact ? CompactList.metaStrong : Theme.Font.caption.weight(.medium)
+        let font = compact ? CompactList.meta : Theme.Font.caption, strong = compact ? CompactList.metaStrong : Theme.Font.captionMedium
         if hiddenCount > 0 {
             wrap { HStack(spacing: Theme.Space.s) {
                 ThemedIcon(Theme.Icon.filter).font(font).foregroundStyle(.secondary)

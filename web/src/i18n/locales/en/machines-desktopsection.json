@@ -1,0 +1,9 @@
+{
+  "title": "Desktop",
+  "vnc": "VNC desktop",
+  "vnc_detail": "VNC server on port {port} ({version}). You sign in to it on the live screen.",
+  "open": "Open desktop",
+  "not_ready": "No VNC desktop yet",
+  "no_server": "No VNC server answered on this computer. Start one on port 5900, or set PERSONA_DESKTOP_VNC_PORT on this computer to the port it uses.",
+  "unsupported": "The VNC server only offers sign-ins Persona can't do. Allow VNC password, VeNCrypt or no-password sign-in on it."
+}

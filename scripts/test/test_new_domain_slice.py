@@ -95,7 +95,7 @@ HOOKED = ["./internal/agentref/...", "./internal/domainkit/..."]
 
 def scaffold(*args, root):
     return subprocess.run([sys.executable, "-B", str(SCRIPT), *args, "--root", str(root)], capture_output=True,
-                          text=True, timeout=120)
+                          encoding="utf-8", timeout=120)
 
 
 def files_under(root):
@@ -172,10 +172,10 @@ class GenerateTests(unittest.TestCase):
     def test_the_other_platforms_say_when_they_arrive(self):
         for platform, item in (("swift", "6.5"), ("kotlin", "6.11"), ("web", "6.1")):
             done = subprocess.run([sys.executable, "-B", str(SCRIPT), platform, "Inbox"], capture_output=True,
-                                  text=True, timeout=60)
+                                  encoding="utf-8", timeout=60)
             self.assertEqual(done.returncode, 2)
             self.assertIn(f"arrives with the first {platform} domain module (#10613, item {item})", done.stderr)
-        helped = subprocess.run([sys.executable, "-B", str(SCRIPT), "--help"], capture_output=True, text=True,
+        helped = subprocess.run([sys.executable, "-B", str(SCRIPT), "--help"], capture_output=True, encoding="utf-8",
                                 timeout=60)
         self.assertEqual(helped.returncode, 0)
         self.assertIn("The Swift, Kotlin and web flavours", helped.stdout)
@@ -191,7 +191,8 @@ def go_env():
 
 
 def go(module, *args, timeout=600):
-    return subprocess.run(["go", *args], cwd=module, env=go_env(), capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(["go", *args], cwd=module, env=go_env(), capture_output=True, encoding="utf-8",
+                          timeout=timeout)
 
 
 def copy_package(src, dst, tests=False):
@@ -210,8 +211,10 @@ class CompileTests(unittest.TestCase):
     def setUpClass(cls):
         cls.work = tempfile.TemporaryDirectory(prefix="domain-slice-")
         module = cls.module = Path(cls.work.name)
-        version = next(line for line in (SERVER / "go.mod").read_text().splitlines() if line.startswith("go "))
-        (module / "go.mod").write_text(f"module github.com/nwverse/persona/server\n\n{version}\n")
+        version = next(line for line in (SERVER / "go.mod").read_text(encoding="utf-8").splitlines()
+                       if line.startswith("go "))
+        (module / "go.mod").write_text(f"module github.com/nwverse/persona/server\n\n{version}\n", encoding="utf-8",
+                                        newline="\n")
         for pkg in sorted({f.parent for f in (SERVER / "internal" / "domainkit").rglob("*.go")}):
             copy_package(pkg, module / pkg.relative_to(SERVER))
         copy_package(SERVER / "internal" / "agentref", module / "internal" / "agentref")
@@ -233,14 +236,14 @@ class CompileTests(unittest.TestCase):
                 raise AssertionError(f"{name}: {done.stderr}")
             if name != "getter":
                 cls.dirs.append("./" + args[1] + "/...")
-        (module / "internal" / "assistant" / "getter" / "getter.go").write_text(GETTER)
+        (module / "internal" / "assistant" / "getter" / "getter.go").write_text(GETTER, encoding="utf-8", newline="\n")
 
     @classmethod
     def tearDownClass(cls):
         cls.work.cleanup()
 
     def test_every_combination_is_formatted(self):
-        listed = subprocess.run(["gofmt", "-l", "internal"], cwd=self.module, capture_output=True, text=True,
+        listed = subprocess.run(["gofmt", "-l", "internal"], cwd=self.module, capture_output=True, encoding="utf-8",
                                 timeout=120)
         self.assertEqual(listed.returncode, 0, listed.stderr)
         self.assertEqual(listed.stdout.split(), [])

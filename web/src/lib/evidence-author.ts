@@ -1,5 +1,4 @@
-// Used only by the lazy To-dos detail (views/Todos.tsx ReviewChecklist), so its code and i18n keys need not load with
-// the first screen.
+// ReviewChecklist uses this to resolve evidence authors within the task's Manager.
 import { t } from "../i18n";
 import { sessionTitle } from "./format";
 import { sameManager } from "./manager-choice";
@@ -28,6 +27,7 @@ export interface EvidenceAuthorContext {
 export function evidenceAuthorLabel(by: string | undefined, ctx: EvidenceAuthorContext = {}): string | undefined {
   const raw = by?.trim();
   if (!raw) return undefined;
+  if (raw === "user") return t("criterion-review.acceptance_user");
 
   if (raw.startsWith("supervisor:")) {
     const id = raw.slice("supervisor:".length).trim();

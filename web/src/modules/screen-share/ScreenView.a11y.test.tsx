@@ -19,11 +19,15 @@ vi.mock("@novnc/novnc", () => ({
 }));
 vi.mock("../../views/theme", () => ({})); // follows the system theme through matchMedia, which jsdom has none of
 vi.mock("./aes", () => ({ ensureSubtleAES: () => {} }));
-vi.mock("../../lib/api", async (actual) => ({
-  ...(await actual<typeof import("../../lib/api")>()),
-  api: async (path: string) =>
-    path === "/machines" ? { machines: [{ id: "mac", name: "Mac", online: true }] } : { enabled: true, screen_sharing: true },
-}));
+vi.mock("../../lib/api", async (actual) => {
+  const { mockUrlSignResponse } = await import("../../test/url-sign-fixture");
+  return {
+    ...(await actual<typeof import("../../lib/api")>()),
+    api: async (path: string, init?: { json?: unknown }) =>
+      path === "/auth/url-sign" ? mockUrlSignResponse(init)
+      : path === "/machines" ? { machines: [{ id: "mac", name: "Mac", online: true }] } : { enabled: true, screen_sharing: true },
+  };
+});
 import { ScreenView } from "./ScreenView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -64,5 +68,25 @@ describe("ScreenView sign-in", () => {
     fire("securityfailure", { reason: "nope" });
     const alert = host.querySelector('[role="alert"]');
     expect(alert?.textContent).toBe(t("screen-share-screenview.sign_in_failed", { reason: "nope" }));
+  });
+});
+
+// #22670: in a chat's side panel the panel's header names the computer and closes it, so the page draws no Back (which
+// would take the frame to the machine's page) and no name of its own; its state stays until the switch beside says it
+describe("ScreenView in the side panel", () => {
+  const back = () => [...host.querySelectorAll("a")].find((a) => a.textContent === t("screen-share-screenview.back"));
+  const title = t("screen-share-screenview.title", { name: "Mac" });
+  it("keeps Back and its name on a page of its own", async () => {
+    act(() => root.render(<ScreenView target={{ mid: "mac", token: "tok", embedded: false, name: "Mac", keep: "", unlock: false }} />));
+    await flush();
+    expect(back()).toBeDefined();
+    expect(host.querySelector("header")?.textContent).toContain(title);
+  });
+  it("leaves them to the panel", async () => {
+    act(() => root.render(<ScreenView target={{ mid: "mac", token: "tok", embedded: false, name: "Mac", keep: "", unlock: false, panel: true }} />));
+    await flush();
+    expect(back()).toBeUndefined();
+    expect(host.querySelector("header")?.textContent).not.toContain(title);
+    expect(host.querySelector("header")?.textContent).not.toBe("");
   });
 });

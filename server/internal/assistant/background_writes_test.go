@@ -106,33 +106,24 @@ func TestSessionWorkWaitingForWriteHonorsCallerCancel(t *testing.T) {
 	}
 }
 
-type usageWriteFaultStore struct {
-	usageStore
-	add func(context.Context, time.Time, db.ModelCall) error
-}
-
-func (st *usageWriteFaultStore) AddModelCall(ctx context.Context, at time.Time, call db.ModelCall) error {
-	return st.add(ctx, at, call)
-}
-
 var usageCheckpointModelSequence atomic.Uint64
 
 func TestModelUsageWriteSurvivesCheckpoint(t *testing.T) {
 	run := func(t *testing.T) {
-		st := &usageWriteFaultStore{usageStore: usageStore{downStore: &downStore{memStore: &memStore{}}}}
-		st.add = func(ctx context.Context, at time.Time, call db.ModelCall) error {
+		st := &usageStore{downStore: &downStore{memStore: &memStore{}}}
+		st.wait = func(ctx context.Context) error {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-time.After(37 * time.Second):
-				return st.usageStore.AddModelCall(ctx, at, call)
+				return nil
 			}
 		}
-		s := New(Options{Hub: newFakeHub(), Devices: &runDevs{usage: ai.Usage{InputTokens: 11}}, Store: func() Store { return st }})
+		s := New(Options{Hub: newFakeHub(), Devices: &viaDevs{run: true, usage: ai.Usage{InputTokens: 11}}, Store: func() Store { return st }})
 		// The process-wide CLI gate keeps a wake channel owned by this bubble.
 		// Give each invocation its own gate key, including repeated runs of the same test name.
 		model := fmt.Sprintf("usage-checkpoint-%d", usageCheckpointModelSequence.Add(1))
-		c := s.countedClient("test", "", "test", ai.Config{ViaMachine: "server", RunLauncher: "codex", Model: model})
+		c := s.models().CountedClient("test", "", "test", ai.Config{ViaMachine: "server", RunLauncher: "codex", Model: model})
 		start := time.Now()
 		if _, err := c.Complete(t.Context(), "", "example", 16); err != nil {
 			t.Fatal(err)
@@ -171,27 +162,25 @@ func TestWorkEventWriteSurvivesCheckpoint(t *testing.T) {
 	})
 }
 
-type relayWriteFaultStore struct {
-	memStore
-	put func(context.Context, relayState) error
-}
-
-func (st *relayWriteFaultStore) PutSetting(ctx context.Context, key string, value any) error {
-	if key == relayKey {
-		return st.put(ctx, value.(relayState))
+// relayPut is a PutSetting of st whose relay queue writes go to put; its other writes pass through.
+func relayPut(st *memOver, put func(context.Context, relayState) error) func(context.Context, string, any) error {
+	return func(ctx context.Context, key string, value any) error {
+		if key == relayKey {
+			return put(ctx, value.(relayState))
+		}
+		return st.memStore.PutSetting(ctx, key, value)
 	}
-	return st.memStore.PutSetting(ctx, key, value)
 }
 
 func TestConversationRelayRetryWritesLatestSnapshot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		st := &relayWriteFaultStore{}
+		st := &memOver{memStore: &memStore{}}
 		s := New(Options{Store: func() Store { return st }})
 		s.relays.loaded = true
 		s.relays.roundsFrom = map[string]time.Time{}
 		recovered := time.Now().Add(37 * time.Second)
 		saved := make(chan relayState, 1)
-		st.put = func(ctx context.Context, state relayState) error {
+		st.putSetting = relayPut(st, func(ctx context.Context, state relayState) error {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -199,7 +188,7 @@ func TestConversationRelayRetryWritesLatestSnapshot(t *testing.T) {
 				saved <- state
 				return nil
 			}
-		}
+		})
 		s.userSpoke("one")
 		synctest.Wait()
 		if !s.relays.mu.TryLock() {
@@ -222,7 +211,7 @@ func TestConversationRelayRetryWritesLatestSnapshot(t *testing.T) {
 // that way) is still written, under its own timeout (#18491): it had failed at once with context canceled, losing the
 // queue change.
 func TestConversationRelaySaveAfterRunEnds(t *testing.T) {
-	st := &relayWriteFaultStore{}
+	st := &memOver{memStore: &memStore{}}
 	s := New(Options{Store: func() Store { return st }})
 	s.relays.loaded = true
 	s.relays.roundsFrom = map[string]time.Time{}
@@ -230,7 +219,7 @@ func TestConversationRelaySaveAfterRunEnds(t *testing.T) {
 	s.running.Store(&run)
 	stop()
 	var saved []relayState
-	st.put = func(ctx context.Context, state relayState) error {
+	st.putSetting = relayPut(st, func(ctx context.Context, state relayState) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -239,7 +228,7 @@ func TestConversationRelaySaveAfterRunEnds(t *testing.T) {
 		}
 		saved = append(saved, state)
 		return nil
-	}
+	})
 	s.userSpoke("one") // a best-effort save
 	s.relays.mu.Lock()
 	err := s.saveRelayLocked() // the one a supervision queue waits on
@@ -251,7 +240,7 @@ func TestConversationRelaySaveAfterRunEnds(t *testing.T) {
 
 func TestConversationRelayRetryStopsOnShutdown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		st := &relayWriteFaultStore{}
+		st := &memOver{memStore: &memStore{}}
 		s := New(Options{Store: func() Store { return st }})
 		s.relays.loaded = true
 		s.relays.roundsFrom = map[string]time.Time{}
@@ -261,7 +250,7 @@ func TestConversationRelayRetryStopsOnShutdown(t *testing.T) {
 		retrying := make(chan struct{})
 		canceled := make(chan error, 1)
 		attempts := 0
-		st.put = func(ctx context.Context, _ relayState) error {
+		st.putSetting = relayPut(st, func(ctx context.Context, _ relayState) error {
 			attempts++
 			if attempts == 1 {
 				return syscall.ECONNRESET
@@ -272,7 +261,7 @@ func TestConversationRelayRetryStopsOnShutdown(t *testing.T) {
 				canceled <- ctx.Err()
 			}
 			return syscall.ECONNRESET
-		}
+		})
 		s.userSpoke("one")
 		select {
 		case <-retrying:
@@ -294,20 +283,20 @@ func TestConversationRelayRetryStopsOnShutdown(t *testing.T) {
 
 func TestSpawnedRelayReportIsRetried(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		st := &relayWriteFaultStore{}
+		st := &memOver{memStore: &memStore{}}
 		s := New(Options{Store: func() Store { return st }})
 		s.relays.loaded = true
 		s.relays.st.Spawned = map[string]spawnedConv{"child": {Parent: "parent", At: time.Now()}}
 		stored := make(chan bool, 1)
 		attempts := 0
-		st.put = func(_ context.Context, state relayState) error {
+		st.putSetting = relayPut(st, func(_ context.Context, state relayState) error {
 			attempts++
 			if attempts == 1 {
 				return syscall.ECONNRESET
 			}
 			stored <- state.Spawned["child"].Reported
 			return nil
-		}
+		})
 		s.spawnReported("child", "parent")
 		select {
 		case reported := <-stored:

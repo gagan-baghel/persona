@@ -188,6 +188,7 @@ class AlwaysGrantsTest {
 
     private fun openSessionInfo() {
         rule.onNodeWithText("Persona").performClick()
+        rule.onNodeWithText("开发者").performClick()
         rule.onNodeWithText("会话信息").performClick()
         rule.waitForIdle()
     }

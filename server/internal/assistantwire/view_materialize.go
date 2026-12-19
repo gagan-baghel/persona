@@ -23,15 +23,35 @@ type ViewMaterializeRequest struct {
 	Reason          string `json:"reason,omitempty"`
 }
 
+// ViewGitFailure says which git step left a written view uncommitted. Git's own words go beside it (GitErrorMessage);
+// an older node may still send those words here, so a reader checks Valid.
+type ViewGitFailure string
+
+const (
+	// ViewGitStageFailed: git add of the written files failed.
+	ViewGitStageFailed ViewGitFailure = "stage_failed"
+	// ViewGitCommitFailed: git commit of the staged files failed.
+	ViewGitCommitFailed ViewGitFailure = "commit_failed"
+	// ViewGitHeadUnread: the commit was made, but its id could not be read back.
+	ViewGitHeadUnread ViewGitFailure = "head_unread"
+)
+
+// Valid reports whether f is one of the three failures.
+func (f ViewGitFailure) Valid() bool {
+	return f == ViewGitStageFailed || f == ViewGitCommitFailed || f == ViewGitHeadUnread
+}
+
 // ViewMaterializeResponse says what the node did. Paths in it are file names relative to the target's folder.
 type ViewMaterializeResponse struct {
-	TargetSlug            string `json:"target_slug"`
-	Rev                   int64  `json:"rev"`
-	ActiveWritten         bool   `json:"active_written"`
-	HistoryWritten        bool   `json:"history_written"`
-	ManualEditOverwritten bool   `json:"manual_edit_overwritten,omitempty"`
-	BackupPath            string `json:"backup_path,omitempty"`
-	GitCommitted          bool   `json:"git_committed,omitempty"`
-	GitCommit             string `json:"git_commit,omitempty"`
-	GitError              string `json:"git_error,omitempty"`
+	TargetSlug            string         `json:"target_slug"`
+	Rev                   int64          `json:"rev"`
+	ActiveWritten         bool           `json:"active_written"`
+	HistoryWritten        bool           `json:"history_written"`
+	ManualEditOverwritten bool           `json:"manual_edit_overwritten,omitempty"`
+	BackupPath            string         `json:"backup_path,omitempty"`
+	GitCommitted          bool           `json:"git_committed,omitempty"`
+	GitCommit             string         `json:"git_commit,omitempty"`
+	GitError              ViewGitFailure `json:"git_error,omitempty"`
+	// GitErrorMessage is git's own words for GitError, for a person reading the log.
+	GitErrorMessage string `json:"git_error_message,omitempty"`
 }

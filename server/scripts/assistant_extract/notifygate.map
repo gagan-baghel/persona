@@ -1,0 +1,53 @@
+# The decision-rights gate's mappings (internal/assistant/notifygate, #7891): which notify_user and phone_notify calls
+# may ring the phone when push grading is off (an owner-subscribed scheduled or watch task, a one-time owner_quote
+# verified against the owner's own words, an uncapped P0), the same gate under push grading and attention mode for
+# phone_notify, the conversations whose scheduled tasks are internal, the phone_notify schema's gate arguments and the
+# answer a held phone_notify gives. Replay it from server/ on the commit before the move, after the preparation commit
+# (put the owner quotes' bookkeeping in notifygate_wire.go):
+#   go run ./scripts/assistant_extract -export-members -set notify_decision_gate.go \
+#     -field zznotifygate -to internal/assistant/notifygate \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/notifygate.map rewrite
+# It runs without -tests: the root's notify_decision_gate_test.go is edited by hand (below), so no test-only name is
+# exported. Then the hand edits, which the move's commit lists:
+# - fleet_tools.go and tools.go (open PRs) and service.go come back from the commit before the move (git checkout)
+#   and keep the root's names, which notifygate_wire.go forwards: classifyNotifyAlert, evaluatePhoneNotifyGate,
+#   phoneNotifyHeldText, augmentPhoneNotifyTools and the alias notifyGateDecision. consumeOwnerNotifyQuote is not a
+#   forwarder: the owner quotes' bookkeeping stays in the root (below).
+# - The component holds no state, so the Service gains no field: notifygate_wire.go's s.notifyGate() makes it on each
+#   use, and s.zznotifygate.X becomes s.notifyGate().X (schedule_wire.go's IsInternalScheduleCaller). The generated
+#   zznotifygate_wire.go folds into notifygate_wire.go: the accessor, the adapter notifyGateHost over platform.Base,
+#   and the forwarders.
+# - The Host is narrowed: ConversationOrigins (a map of the root's shownOrigin) becomes TaskOrigin, the task a
+#   conversation was opened for, which the adapter reads off the origins; Settings becomes MainAndSupervisor, the two
+#   conversations the gate reads of them; the codemod's Host.CappedLevel (track_attention.go's cappedLevel, #19908's
+#   file) is declared by hand. The card sources (card_layers.go, which card_layers_test.go parses by name) and
+#   fleet_push.go's reportLead are handed to New, not copied.
+# - Docs: notifygate/host.go (the package doc, the layer, the Host's docs, Component and New), and the exported names.
+# - hooks.go: OwnerSubscribedTask, for the root's live-round test, which calls ownerSubscribedScheduledTask.
+# - The tests: TestAugmentPhoneNotifyToolsAddsGateArgs, which needs no root code, moves into
+#   notifygate/notify_decision_gate_test.go; the component's own tests run on a fake Host (notifygate/host_test.go).
+#
+# What stays in the root, and why: the owner quotes' bookkeeping (notifyOwnerQuotesKey and its bounds,
+# consumedOwnerQuote, loadOwnerQuotesLocked, isOwnerQuoteConsumed, consumeOwnerNotifyQuote), which works on the
+# notifications book's lock and records (notifylog_wire.go); the component asks QuoteConsumed of its Host. The tests
+# that run the gate through a whole Service (the notify_user and phone_notify tools, the schedule's live rounds, the
+# track registry's push_cap, the north star, the notifications log), and TestCardGateClassCoversAllCategories, which
+# reads card_layers.go's cards. The debt: the root's forwarders, until fleet_tools.go and tools.go call
+# s.notifyGate() themselves.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host isOwnerQuoteConsumed QuoteConsumed
+
+# Root objects: track_attention.go's level cap through the Host; the card sources and the run lead handed to New.
+ident cappedLevel c.host.CappedLevel
+ident cardNotifyScheduled c.scheduledCard
+ident cardNotifyOwnerAsked c.ownerAskedCard
+ident reportLead c.runLead
+
+# What the rest of the package uses of the set, under the component's names.
+export augmentPhoneNotifyTools AugmentPhoneNotifyTools
+export classifyNotifyAlert Classify
+export evaluatePhoneNotifyGate EvaluatePhoneNotify
+export isInternalScheduleCaller IsInternalScheduleCaller
+export notifyGateDecision Decision
+export phoneNotifyHeldText HeldText

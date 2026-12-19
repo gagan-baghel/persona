@@ -15,8 +15,20 @@ const appIcon = (name: string): { src: string; srcSet?: string } => ({
   srcSet: `${BASE}/${name}-64.png 64w, ${BASE}/${name}-128.png 128w, ${BASE}/${name}.png 256w`,
 });
 
-export function AppMark({ size, radius, className }: { size: number; radius: number; className?: string }) {
-  const look = useLookIcon();
+export function AppMark({
+  size,
+  radius,
+  className,
+  look: lookOverride,
+}: {
+  size: number;
+  radius: number;
+  className?: string;
+  /** Explicit light/dark picture pair (or null to force the default Persona icon, ignoring cached look-icon). */
+  look?: { light: string; dark: string } | null;
+}) {
+  const cached = useLookIcon();
+  const look = lookOverride !== undefined ? lookOverride : cached;
   const dark = useDark();
   const style = { width: size, height: size, borderRadius: radius };
   const pic: { src: string; srcSet?: string } = look ? { src: dark ? look.dark : look.light } : appIcon(dark ? "app-icon-dark" : "app-icon");

@@ -35,7 +35,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -67,6 +69,8 @@ import persona.core.inbox.InboxHandOffRequest
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class InboxHandOffRecoveryIndependentTest {
+    @get:Rule val folder = TemporaryFolder()
+
     @Test fun originReopenReconcilesTargetJournalWithoutBufferedEvent() = runTest {
         val root = Files.createTempDirectory("handoff-independent-origin-replay").toFile()
         val origin = uniqueScope("origin-replay")
@@ -183,7 +187,9 @@ class InboxHandOffRecoveryIndependentTest {
 
     @Test fun targetGroupMergeKeepsExternalOriginReplayableAfterAccepted() = runBlocking {
         val base = RuntimeEnvironment.getApplication()
-        val root = File(base.cacheDir, "handoff-independent-merge-${UUID.randomUUID()}").apply { mkdirs() }
+        // Not under Robolectric's per-test folder, whose name holds the class and the method: nested there, the database
+        // path passed 260 characters, which SQLite cannot open on Windows (#33147).
+        val root = folder.root
         val context = object : ContextWrapper(base) {
             override fun getApplicationContext(): Context = this
             override fun getFilesDir() = File(root, "files").apply { mkdirs() }

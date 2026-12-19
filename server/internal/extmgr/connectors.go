@@ -9,21 +9,28 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/cliport"
 	"github.com/nwverse/persona/server/internal/connector"
-	"github.com/nwverse/persona/server/internal/extmgr/githubport"
+	"github.com/nwverse/persona/server/internal/connectorwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/extmgr/mailhost"
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/githubwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/imessagewire"
 	"github.com/nwverse/persona/server/internal/mailwire"
-	"github.com/nwverse/persona/server/internal/netproxy"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/qrtext"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/visiblewrite"
 )
 
 // Connectors: each source of the user's information plugs in as a connector, and the hub's pipes pick up what it
@@ -34,6 +41,23 @@ import (
 // to the connector first. A connector may share a prefix with the hub's tools ("lark") as long as it does not offer
 // them; the hub's own then move to it (docs/plans/plan-connectors.md M4).
 func (h *Manager) addConnector(c connector.Connector) error {
+	if err := h.checkConnectorTools(c); err != nil {
+		return err
+	}
+	return h.connectors.Add(c)
+}
+
+// Check tool names before switching the registered Messages program atomically.
+func (h *Manager) replaceConnector(c connector.Connector) error {
+	if err := h.checkConnectorTools(c); err != nil {
+		return err
+	}
+	_, err := h.connectors.Replace(c)
+	return err
+}
+
+// checkConnectorTools refuses a connector that offers a tool the hub has itself ("kb_search", "phone_…").
+func (h *Manager) checkConnectorTools(c connector.Connector) error {
 	for _, t := range connector.ToolNames(c) {
 		for _, b := range h.builtinTools() {
 			if t == b || strings.HasSuffix(b, "_") && strings.HasPrefix(t, b) {
@@ -41,7 +65,7 @@ func (h *Manager) addConnector(c connector.Connector) error {
 			}
 		}
 	}
-	return h.connectors.Add(c)
+	return nil
 }
 
 // builtinTools are the names of every tool the hub offers besides connectors', whether or not it is set up to offer
@@ -55,18 +79,18 @@ func (h *Manager) builtinTools() []string {
 	return names
 }
 
-// connectorChanged is a connector's realtime event: collect the inbox or archive soon, and run the subscriptions that
+// connectorChanged is a connector's realtime event: collect its inbox or archive soon, and run the subscriptions that
 // read it (#6247), in the background: the event's caller never waits on their store.
 func (h *Manager) connectorChanged(id string, scope connector.Scope) {
 	switch scope {
 	case connector.ScopeInbox:
-		h.kickInbox()
+		h.kickInboxForConnector(id)
 	case connector.ScopeChats, connector.ScopeItems:
 		h.kbKick(id, scope)
 	}
 	if subs := h.subsLive.Load(); subs != nil {
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), subscriptionKickWait)
+			ctx, cancel := context.WithTimeout(db.Background(context.Background()), subscriptionKickWait)
 			defer cancel()
 			subs.ConnectorChanged(ctx, id)
 		}()
@@ -94,14 +118,25 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 			ctx = connector.WithCallContext(ctx, connector.CallContext{ConversationID: by.session})
 		}
 	}
-	if inSpace(h.askerCwd(by)) { // a space conversation's writes: on the phone each time (hubglue.go inSpace)
+	// Snapshot the authenticated call context before any card waits: Apply may run later under the owner-resolution
+	// or durable-replay context, which carries neither (connector_call_origin.go).
+	origin := snapshotConnectorCallOrigin(ctx)
+	// The pending write must own its inputs across detachment. Neither the
+	// caller's buffer nor the displayed card can change the approved targets.
+	args = slices.Clone(args)
+	// A standing send rule never releases files. Ask about this send first,
+	// then confirm the exact files and recipients in the mail connector.
+	files := mailHasAttachments(name, args)
+	if inSpace(h.askerCwd(by)) || files {
 		ctx = connector.ConfirmEach(ctx)
 	}
 	// The ledger of what went out (sent_ledger.go) is told of the write with this ctx: who asked, and the card the user answered.
 	trace := &sentTrace{by: by}
 	ctx = context.WithValue(ctx, sentTraceKey{}, trace)
+	var moveCall *mailMoveCall
 	if name == mailwire.ToolMove {
-		ctx = context.WithValue(ctx, mailMoveKey{}, &mailMoveCall{})
+		moveCall = &mailMoveCall{}
+		ctx = context.WithValue(ctx, mailMoveKey{}, moveCall)
 	}
 	class := connectorApprovalDecisionClass(name, args)
 	privacyReview := false
@@ -117,19 +152,164 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 			})
 		}
 	}
-	return h.connectors.Call(ctx, name, args, func(ctx context.Context, summary string, input json.RawMessage) bool {
-		if privacyReview {
-			summary = i18n.T(h.userLang(), "assistant-outbound.privacy_review") + "\n\n" + summary
+	prep, immediate := h.connectors.PrepareCall(ctx, name, args)
+	if immediate != nil {
+		return *immediate
+	}
+	summary := prep.Summary()
+	workspace := connector.WorkspaceOperation(name) != ""
+	if workspace {
+		var change wire.WorkspaceApplyRequest
+		if json.Unmarshal(prep.Input(), &change) != nil {
+			return workspaceRefused()
 		}
-		r, id := h.approveCardWithClass(ctx, by, name, summary, input, class, privacyReview)
-		trace.card, trace.answeredBy = id, r.AnsweredBy
-		if privacyReview && r.Remembered {
-			connector.TellAskOutcome(ctx, proto.OutcomeUnanswered)
-			return false
-		}
-		connector.TellAskOutcome(ctx, r.Outcome()) // a card nobody answered is no decline
-		return r.Allow != nil && *r.Allow
-	})
+		summary = string(change.ObjectRef) + " · " + string(change.ApprovalSummary) + "\n\n" + summary
+	}
+	if privacyReview {
+		summary = i18n.T(h.userLang(), "assistant-outbound.privacy_review") + "\n\n" + summary
+	}
+	now := time.Now().UTC()
+	ix := proto.Interaction{
+		ID: "ix_" + randomHex(6), MachineID: by.machine, SessionID: by.session,
+		Kind: proto.IxPermission, ToolName: name, Summary: summary, Format: prep.Format(), ToolInput: prep.Input(),
+		SessionTitle: "Persona", Cwd: h.askerCwd(by),
+		DecisionClass: class, OutwardWrite: class == proto.DecisionOutward, Private: privacyReview || files,
+		CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute),
+	}
+	var (
+		followRule connector.UserRule
+		canFollow  bool
+	)
+	if !privacyReview {
+		followRule, canFollow = h.clubFollowCardRule(ctx, by, name, prep.Input())
+	}
+	if canFollow {
+		yes := true
+		ix.AlwaysLabel = clubFollowAlwaysLabel
+		ix.AlwaysHonored = &yes
+	} else if !workspace && !files {
+		ix.AutoAllowOptions = h.autoAllowOptions(ctx, by, name, prep.Input(), privacyReview)
+	}
+	confirmEach := connector.ConfirmsEach(ctx)
+	moveSummary := ""
+	if moveCall != nil {
+		moveSummary = moveCall.summary
+	}
+	approvedPayloadHash := prep.ApprovedPayloadHash()
+	deniedText := "The user declined " + name + "."
+	unansweredText := prompts.RenderOutboundUnanswered(prompts.OutboundUnanswered{Outcome: proto.OutcomeUnanswered, Nothing: name + " did not run"})
+	durable := buildConnectorDurable(by, name, prep, origin, class, confirmEach, privacyReview, canFollow, summary, moveSummary, ix, deniedText, unansweredText)
+	var (
+		applyMu     sync.Mutex
+		applyResult *proto.ToolResult
+		appliedOK   bool
+	)
+	op := approval.Operation{
+		Denied:     deniedText,
+		Unanswered: unansweredText,
+		Durable:    durable,
+		Discard: func(_ context.Context, _ string) {
+			prep.Discard()
+		},
+		Apply: func(applyCtx context.Context, r proto.Resolution) (string, error) {
+			if err := applyCtx.Err(); err != nil {
+				return "", fmt.Errorf("%w: %v", approval.ErrNotApplied, err)
+			}
+			if !r.UserAllowed() && !proto.MaintenanceAllowed(ix, r, time.Now()) && !(!privacyReview && !confirmEach && !inSpace(ix.Cwd) && proto.AutonomousAllowed(ix, r, time.Now())) {
+				return "", fmt.Errorf("%w: owner confirmation is required", approval.ErrNotApplied)
+			}
+			if (privacyReview || files) && r.Remembered {
+				return "", fmt.Errorf("%w: outbound privacy review requires a fresh owner decision", approval.ErrNotApplied)
+			}
+			// Restore call context values needed by connector execution and sent-ledger recording.
+			// After a 75s detach, applyCtx comes from the owner resolution request rather than the original caller.
+			applyCtx = i18n.With(applyCtx, h.userLang())
+			// actions.do and the follow-up rule check run as the original call: its CallContext (origin device,
+			// conversation, track, categories) and owner mark, never the resolution request's.
+			applyCtx = origin.restore(applyCtx)
+			if confirmEach {
+				applyCtx = connector.ConfirmEach(applyCtx)
+			}
+			applyInput := prep.Input()
+			sentPayloadHash := connector.PayloadHash(prep.ConnectorID(), name, applyInput)
+			if err := visiblewrite.VerifyPayloadHash(approvedPayloadHash, sentPayloadHash); err != nil {
+				prep.Discard()
+				return "", fmt.Errorf("%w: %w", approval.ErrNotApplied, err)
+			}
+			applyTrace := &sentTrace{by: by, card: ix.ID, answeredBy: r.AnsweredBy}
+			applyCtx = context.WithValue(applyCtx, sentTraceKey{}, applyTrace)
+			if moveCall != nil {
+				applyCtx = context.WithValue(applyCtx, mailMoveKey{}, moveCall)
+			}
+			pick, picked := autoAllowPick(r, ix.AutoAllowOptions)
+			picked = picked && !privacyReview && !confirmEach
+			var (
+				res      proto.ToolResult
+				applyErr error
+				handled  bool
+			)
+			if picked {
+				if res, handled, applyErr = h.applyDelegatedPick(applyCtx, prep.ConnectorID(), name, applyInput, approvedPayloadHash, true, pick); handled {
+					prep.Discard() // the write ran with always_allow instead of the prepared arguments
+				}
+			}
+			if !handled {
+				res, applyErr = h.applyConnector(applyCtx, by, name, applyInput, ix.ExpiresAt, r, func(checked context.Context) (proto.ToolResult, error) {
+					return prep.Apply(checked, ix.ID)
+				})
+			}
+			if applyErr != nil {
+				applyMu.Lock()
+				applyResult = &res
+				applyMu.Unlock()
+				if errors.Is(applyErr, connector.ErrPrecheckFailed) || errors.Is(applyErr, connector.ErrAlreadyApplied) {
+					return "", fmt.Errorf("%w: %v", approval.ErrNotApplied, applyErr)
+				}
+				return "", applyErr
+			}
+			if picked {
+				h.grantAutoAllow(applyCtx, prep.ConnectorID(), name, prep.Input(), ix.ID, summary, pick)
+			}
+			if canFollow && r.Always && r.AnsweredBy == "" && !r.Remembered && !r.Late && !privacyReview {
+				if freshRule, ok := h.clubFollowCardRule(applyCtx, by, name, prep.Input()); ok {
+					h.grantClubFollowCardRule(applyCtx, freshRule, summary)
+				} else if followRule.ID() != "" {
+					// Rule eligibility changed while waiting; fail closed and skip granting.
+					h.logf("user rules: club follow-up rule no longer eligible for %s", name)
+				}
+			}
+			applyMu.Lock()
+			applyResult = &res
+			appliedOK = true
+			applyMu.Unlock()
+			text, _ := toolText(res)
+			return text, nil
+		},
+	}
+	outcome, err := h.waitPrepared(ctx, ix, op)
+	if outcome.Clarifying {
+		prep.Detach()
+		return proto.TextResult(outcome.Text, false)
+	}
+	applyMu.Lock()
+	res := applyResult
+	ok := appliedOK
+	applyMu.Unlock()
+	if ok && res != nil {
+		return *res
+	}
+	if res != nil {
+		return *res
+	}
+	prep.Discard()
+	if err == nil && strings.HasPrefix(outcome.Text, op.Denied) {
+		return proto.ErrorResult(proto.ToolErrorDeclined, outcome.Text, 0)
+	}
+	text := outcome.Text
+	if text == "" {
+		text = op.Unanswered
+	}
+	return proto.ErrorResult(proto.ToolErrorUnanswered, text, 0)
 }
 
 func connectorPrivacyText(args json.RawMessage) string {
@@ -168,6 +348,7 @@ func (h *Manager) connectorRoutes(api *http.ServeMux) {
 	h.sentRoutes(api)
 	h.sentRecallRoutes(api)
 	h.chatRuleRoutes(api)
+	h.autoAllowRoutes(api)
 	api.HandleFunc("GET /api/v1/connectors", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"connectors": h.listedConnectors(r.Context(), r.URL.Query().Get("all") == "1")})
 	})
@@ -187,14 +368,56 @@ func (h *Manager) connectorRoutes(api *http.ServeMux) {
 			writeBodyErr(w, err, err)
 			return
 		}
-		p, err := h.connectorLoginStep(r.Context(), id, l, body.Step, body.Values)
+		if body.Step == "" {
+			h.connectorOAuth.cancel(id)
+		}
+		if len(body.Values) == 0 && body.Step != "" {
+			if pending, ok := h.connectorOAuth.poll(id, actor(r), body.Step); ok {
+				writeJSON(w, pending)
+				return
+			}
+		}
+		ctx := r.Context()
+		callbackURL := ""
+		if origin, ok := extwire.OAuthOrigin(r.Header.Get(extwire.HeaderOAuthOrigin)); ok {
+			callbackURL = origin + extwire.OAuthCallbackPath
+			ctx = connectorwire.WithLoginCallbackURL(ctx, callbackURL)
+		}
+		p, err := h.connectorLoginStep(ctx, id, l, body.Step, body.Values)
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, err)
 			return
 		}
+		if p.Kind == connectorwire.PromptOAuth2 {
+			if callbackURL == "" || len(p.State) < 43 || !extwire.ValidLoopbackToken(p.State) || (!strings.HasPrefix(strings.ToLower(p.URL), "https://") || !extwire.IsSafeAuthWebURL(p.URL)) {
+				writeErr(w, http.StatusBadGateway, errors.New("invalid OAuth authorization prompt"))
+				return
+			}
+			if p.Link == "" {
+				p.Link = callbackURL
+			}
+			if p.Interval <= 0 {
+				p.Interval = 2
+			}
+			expires := time.Now().Add(3 * time.Minute)
+			if !p.ExpiresAt.IsZero() && p.ExpiresAt.Before(expires) {
+				expires = p.ExpiresAt
+			}
+			if !expires.After(time.Now()) {
+				writeErr(w, http.StatusBadGateway, errors.New("expired OAuth authorization prompt"))
+				return
+			}
+			p.ExpiresAt = expires
+		}
 		if err := withQR(&p); err != nil {
 			writeErr(w, http.StatusBadGateway, err)
 			return
+		}
+		if p.Kind == connectorwire.PromptOAuth2 {
+			if err := h.connectorOAuth.register(&connectorOAuthSession{lang: i18n.From(r.Context()), id: id, actor: actor(r), state: p.State, callback: callbackURL, step: p.Step, expires: p.ExpiresAt, prompt: p, login: l}); err != nil {
+				writeErr(w, http.StatusTooManyRequests, err)
+				return
+			}
 		}
 		writeJSON(w, p)
 	})
@@ -204,6 +427,7 @@ func (h *Manager) connectorRoutes(api *http.ServeMux) {
 		if !ok {
 			return
 		}
+		h.connectorOAuth.cancel(id)
 		if err := h.connectorLogout(r.Context(), id, l); err != nil {
 			writeErr(w, http.StatusBadGateway, err)
 			return
@@ -428,7 +652,7 @@ func withQR(p *connector.Prompt) error {
 		if !urlCarriesCode(p.URL, p.UserCode) {
 			return nil
 		}
-	} else if p.Kind != connector.PromptQRCode {
+	} else if p.Kind != connector.PromptQRCode && p.Kind != connectorwire.PromptOAuth2 {
 		return nil
 	}
 	if p.URL == "" {
@@ -485,6 +709,9 @@ func (h *Manager) restoreConnectorSwitches(ctx context.Context) {
 		}
 		ch := h.connectorChange(c.ID())
 		ch.mu.Lock()
+		// Startup runs applyIMessage (which publishes the Messages bridge and reconciles the switch) before this
+		// restore (startConnectors order); the single imessage derivation then applies the regime equation with
+		// readiness as an input.
 		h.restoreConnectorPreferences(c, cs, err, ch)
 		ch.mu.Unlock()
 	}
@@ -514,6 +741,10 @@ func (h *Manager) connectorOn(cs connectorSettings, id string) bool {
 	return on
 }
 
+// restoreSwitchesOf applies one registered connector's saved options and feeds, then its effective main switch.
+// For id imessage the switch is the single regime derivation imessageSwitchLocked (package equation with readiness
+// as an input; the built-in/other regimes keep the base stored-generic value), so every restore path computes the
+// same E and a pre-bridge package with no bridge stays off without a caller-supplied hold flag.
 func (h *Manager) restoreSwitchesOf(c connector.Connector, cs connectorSettings) {
 	if raw, ok := cs.Options[c.ID()]; ok {
 		if o, ok := connector.As[connector.Options](c); ok {
@@ -531,7 +762,11 @@ func (h *Manager) restoreSwitchesOf(c connector.Connector, cs connectorSettings)
 			}
 		}
 	}
-	if on := h.connectorOn(cs, c.ID()); h.connectors.Enabled(c.ID()) != on {
+	on := h.connectorOn(cs, c.ID())
+	if c.ID() == imessagewire.ID {
+		on = h.imessageSwitchLocked(c, on, false)
+	}
+	if h.connectors.Enabled(c.ID()) != on {
 		_ = h.connectors.SetEnabled(c.ID(), on)
 	}
 }
@@ -620,47 +855,16 @@ func (h *Manager) startConnectors(ctx context.Context) {
 	if h.cfg.Lark.CLI != nil {
 		h.larkCLIRecovery.preferencesUnread.Store(true)
 	}
-	h.registerConnectors()
+	h.registerConfiguredConnectors()
 	h.attachExtensions(ctx) // the plugins' connectors, after the hub's own: those ids are taken
 	h.migrateIMessage(ctx)  // manager.json's imessage.machine into Settings › Extensions › Messages, once (imessage_extension.go)
 	h.applyIMessage()       // Messages on the Mac picked there, else manager.json's
 	h.restoreConnectorSwitches(ctx)
-	h.restoreGitHubSource(ctx)
-	h.connectors.Start(ctx, h.connectorChanged, h.logf) // GitHub's old muted repositories move when the manager connects
+	h.connectors.Start(db.Background(ctx), h.connectorChanged, h.logf) // GitHub's old muted repositories move when the manager connects
 }
 
-// registerConnectors registers the connectors hub.json sets up.
-func (h *Manager) registerConnectors() {
-	if h.mail != nil {
-		if err := h.addConnector(mailConnector{h}); err != nil {
-			h.logf("mail connector: %v", err)
-		}
-	}
-	// GitHub on every hub that has its module (githubport): hub.json's github.auth.from_machine reads that computer's
-	// gh login; without it (or before it) the user signs in from the app with the device flow.
-	if newGitHub := githubport.Factory(h.modules()); newGitHub != nil {
-		gh := githubwire.Config{}
-		if h.cfg.GitHub != nil {
-			gh = *h.cfg.GitHub
-		}
-		if _, err := netproxy.Parse(gh.Proxy); err != nil {
-			h.logf("github: %v (every GitHub request fails until it is fixed)", err)
-		}
-		var ghc githubwire.Connector
-		if gh.Configured() {
-			name := gh.Auth.FromMachine
-			if m := h.localMachine(name); m != nil {
-				name = m.name()
-			}
-			ghc = newGitHub(gh, name, h.ghToken(gh.Auth.FromMachine))
-		} else {
-			ghc = newGitHub(gh, "", nil)
-		}
-		ghc.UseSecrets(h.secretsFor("github"))
-		if err := h.addConnector(ghc); err != nil {
-			h.logf("github connector: %v", err)
-		}
-	}
+// registerConfiguredConnectors registers the connectors hub.json sets up.
+func (h *Manager) registerConfiguredConnectors() {
 	// lark-cli is a separate source from the optional Lark gateway extension. It
 	// is deliberately absent when lark.cli is unset, preserving existing hubs.
 	if h.cfg.Lark.CLI != nil && cliport.Available(h.modules()) {
@@ -714,4 +918,122 @@ func (h *Manager) ghToken(machine string) githubwire.TokenSource {
 		}
 		return out.Token, nil
 	}
+}
+
+// The host gate uses the same verified process for the preview and write.
+// The program owns the tool catalog, IMAP session and move tokens.
+type hostedMail struct {
+	h *Manager
+	*mailhost.Client
+}
+
+func (c hostedMail) Describe(ctx context.Context, name string, args json.RawMessage) (connector.Action, string, error) {
+	return describeMail(ctx, c, name, args)
+}
+
+func (c hostedMail) DoRef(ctx context.Context, name string, args json.RawMessage) (connector.DoResult, error) {
+	return c.h.applyMail(ctx, c, name, args)
+}
+
+func isMailAction(name string) bool { return name == mailwire.ToolSend || name == mailwire.ToolMove }
+
+// mailMoveCall carries the prepared move from Describe to DoRef within this connector call. The registry invokes
+// them synchronously around the confirmation step. Ungated paths never acquire a prepared move.
+type mailMoveCall struct {
+	apply   mailwire.PreparedMove
+	summary string
+}
+type mailMoveKey struct{}
+
+// describeMail refuses an invalid write before the user is asked.
+func describeMail(ctx context.Context, client Mail, name string, args json.RawMessage) (connector.Action, string, error) {
+	act := connector.Action{Name: name}
+	if name == mailwire.ToolMove {
+		call, _ := ctx.Value(mailMoveKey{}).(*mailMoveCall)
+		if call == nil {
+			return act, "", mailMoveNeedsApproval(ctx)
+		}
+		summary, move, err := client.PrepareMove(ctx, args)
+		if err != nil {
+			return act, "", mailMoveError(ctx, err)
+		}
+		call.apply = move
+		call.summary = summary
+		return act, summary, nil
+	}
+	summary, err := client.SendSummary(args)
+	return act, summary, err
+}
+
+func mailMoveNeedsApproval(ctx context.Context) error {
+	return errors.New(i18n.T(i18n.From(ctx), "mail-errors.move_approval_required"))
+}
+
+func mailMoveError(ctx context.Context, err error) error {
+	text := i18n.Localize(err, i18n.From(ctx))
+	var coded interface{ Code() string }
+	if errors.As(err, &coded) {
+		return fmt.Errorf("%s: %s", coded.Code(), text)
+	}
+	return errors.New(text)
+}
+
+func mailHasAttachments(name string, args json.RawMessage) bool {
+	if name != mailwire.ToolSend {
+		return false
+	}
+	var req struct {
+		Attachments []json.RawMessage `json:"attachments"`
+	}
+	return json.Unmarshal(args, &req) == nil && len(req.Attachments) > 0
+}
+
+func (h *Manager) applyMail(ctx context.Context, client Mail, name string, args json.RawMessage) (connector.DoResult, error) {
+	if name == mailwire.ToolMove {
+		call, _ := ctx.Value(mailMoveKey{}).(*mailMoveCall)
+		if call == nil || call.apply == nil || ctx.Err() != nil {
+			return connector.DoResult{}, mailMoveNeedsApproval(ctx)
+		}
+		apply := call.apply
+		call.apply = nil
+		result, err := apply(ctx)
+		if err != nil {
+			return connector.DoResult{}, mailMoveError(ctx, err)
+		}
+		raw, err := json.Marshal(result)
+		if err != nil {
+			return connector.DoResult{}, mailMoveError(ctx, err)
+		}
+		return connector.DoResult{Text: string(raw)}, nil
+	}
+
+	if name != mailwire.ToolSend {
+		return connector.DoResult{}, errors.New("unknown mail action")
+	}
+	var files func(context.Context, string, json.RawMessage) bool
+	if mailHasAttachments(name, args) {
+		trace, _ := ctx.Value(sentTraceKey{}).(*sentTrace)
+		if trace == nil || trace.card == "" || trace.answeredBy != "" || !connector.ConfirmsEach(ctx) {
+			return connector.DoResult{}, errors.New(i18n.T(i18n.From(ctx), "mail-errors.attachments_declined"))
+		}
+		files = func(ctx context.Context, summary string, input json.RawMessage) bool {
+			answer, _ := h.approveCardWithClass(ctx, trace.by, name, summary, input, proto.DecisionOutward, true)
+			return answer.UserAllowed() && !answer.Remembered
+		}
+	}
+	res, messageID := client.CallApprovedSend(ctx, args, files)
+	text, err := toolText(res)
+	return connector.DoResult{Text: text, MessageRef: messageID}, err
+}
+
+// toolText is a tool result as text, its error as an error (connector.ReadTools / Actions return them that way).
+func toolText(r proto.ToolResult) (string, error) {
+	var b strings.Builder
+	for _, c := range r.Content {
+		b.WriteString(c.Text)
+	}
+	if r.IsError {
+		return "", errors.New(b.String())
+	}
+	return b.String(), nil
 }

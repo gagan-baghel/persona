@@ -1,0 +1,16 @@
+{
+  "string": [
+    { "name": "screen_video_start_button", "value": "Video" },
+    { "name": "screen_video_stop_button", "value": "Stop video" },
+    { "name": "screen_video_retry", "value": "Retry" },
+    { "name": "screen_video_stop", "value": "Stop" },
+    { "name": "screen_video_fallback_lost", "value": "Video stopped. Showing VNC for now." },
+    { "name": "screen_video_fallback_locked", "value": "The Mac is locked. Showing VNC until it's unlocked." },
+    { "name": "screen_video_fallback_permission", "value": "This Mac hasn't allowed video yet. Turn on Persona Screen in System Settings › Privacy & Security › Screen & System Audio Recording." },
+    { "name": "screen_video_fallback_permission_asking", "value": "That Mac will show a permission window: choose Open System Settings, then turn on Persona Screen." },
+    { "name": "screen_video_fallback_busy", "value": "Two devices are already watching this Mac's video. Showing VNC for now." },
+    { "name": "screen_video_fallback_unavailable", "value": "Hardware video isn't available right now. Showing VNC." },
+    { "name": "screen_video_fallback_decoder", "value": "Video couldn't decode here. Showing VNC for now." },
+    { "name": "screen_video_fallback_silent", "value": "Video timed out without frames. Showing VNC for now." }
+  ]
+}

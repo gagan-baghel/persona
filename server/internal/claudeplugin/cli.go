@@ -118,6 +118,8 @@ type listed struct {
 	Version string `json:"version"`
 	Scope   string `json:"scope"`
 	Enabled bool   `json:"enabled"`
+	// ReadFromFolder is the folder a folder marketplace's plugin is read from (2.1.337; "" from a CLI that does not say).
+	ReadFromFolder string `json:"readFromFolder"`
 }
 
 // result is a --json command's line: outcome ok | failed, with failureCode saying why.

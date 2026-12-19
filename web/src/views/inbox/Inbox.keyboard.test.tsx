@@ -11,12 +11,23 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 
-const calls = vi.hoisted(() => ({ items: [] as unknown[] }));
+type BulkChange = { action: "done" | "reopen"; items: { id: string; version: string }[] };
+const calls = vi.hoisted(() => ({ items: [] as InboxItem[], bulk: [] as BulkChange[] }));
 vi.mock("../../lib/api", async (orig) => ({
   ...(await orig<typeof import("../../lib/api")>()),
-  api: (path: string) => {
+  api: (path: string, init?: { json?: BulkChange }) => {
     if (path.startsWith("/inbox?")) return Promise.resolve({ items: calls.items });
     if (path === "/mail/accounts") return Promise.resolve({ accounts: [] });
+    if (path === "/inbox/bulk" && init?.json) {
+      const request = init.json;
+      calls.bulk.push(request);
+      const ids = new Set(request.items.map((it) => it.id));
+      const done = request.action === "done";
+      calls.items = calls.items.map((it) => ids.has(it.id) ? {
+        ...it, done_at: done ? new Date().toISOString() : null, done_by: done ? "user" : null,
+      } : it);
+      return Promise.resolve({ changed: calls.items.filter((it) => ids.has(it.id)), unchanged: [], skipped: [] });
+    }
     return Promise.resolve({});
   },
 }));
@@ -31,6 +42,7 @@ vi.mock("./LarkThread", () => ({ LarkThread: () => null, chatOfItem: () => ({}) 
 import { reloadInbox, resetInboxForTests, type InboxItem } from "../../lib/inbox";
 import { settleRosterDefault } from "../../lib/manager-choice";
 import { t } from "../../i18n";
+import { Toasts } from "../../ui/atoms";
 import { Inbox } from "./Inbox";
 
 settleRosterDefault();
@@ -48,8 +60,8 @@ let drawn: (el: Element) => boolean;
 const flush = async () => {
   for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); });
 };
-const render = async (id?: string) => {
-  act(() => root.render(<Inbox id={id} onToggleSidebar={() => {}} />));
+const render = async (id?: string, toasts = false) => {
+  act(() => root.render(<><Inbox id={id} onToggleSidebar={() => {}} />{toasts && <Toasts />}</>));
   await flush();
 };
 const button = (text: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === text);
@@ -76,6 +88,7 @@ const popped = (go: () => void) =>
   });
 
 beforeEach(async () => {
+  calls.bulk = [];
   calls.items = [item("a1"), item("a2"), item("a3"), { ...item("d1"), done_at: new Date().toISOString(), done_by: "user" }];
   resetInboxForTests();
   vi.stubGlobal("CSS", { escape: (v: string) => v });
@@ -268,10 +281,75 @@ describe("J / K and ? (the Inbox's single keys)", () => {
     expect(location.pathname).toBe("/inbox/a1");
   });
 
+  it("moves one row from an older item opened through the conversation switcher", async () => {
+    await loadConversation();
+    press("j");
+    expect(location.pathname).toBe("/inbox/a1");
+    await render("a1");
+    const older = chatSwitcher()?.querySelector<HTMLAnchorElement>('a[href="/inbox/a3"]')!;
+    expect(older.textContent).toContain("Member B");
+    expect(older.textContent).toContain("Confirm the string length");
+    expect(chatSwitcher()?.textContent).not.toContain("Demo Group");
+    act(() => older.focus());
+    act(() => older.click());
+    expect(location.pathname).toBe("/inbox/a3");
+    await render("a3");
+    expect(older.getAttribute("aria-current")).toBe("page");
+    expect(document.activeElement).toBe(older);
+    expect(title().textContent).toContain("Demo Group");
+    expect(rowLink("a1").getAttribute("aria-current")).toBe("page");
+    expect(rowLink("a3")).toBeNull();
+    press("j", older);
+    expect(location.pathname).toBe("/inbox/a2");
+    await render("a2");
+    expect(chatSwitcher()).toBeNull();
+    press("k");
+    expect(location.pathname).toBe("/inbox/a1");
+  });
+
   it("? lists the keys", async () => {
     press("?", document.body, { shiftKey: true });
     const list = document.querySelector("[data-inbox-keys]");
     expect(list?.textContent).toContain("J");
     expect(list?.textContent).toContain(t("inbox-quick.key_background"));
   });
+});
+
+const chatSwitcher = () => detail().querySelector("[data-inbox-chat-switcher]");
+
+async function loadConversation() {
+  const [latest, other, earlier, filed] = calls.items;
+  const chat = { feed_id: "demo-chat", is_group: true };
+  calls.items = [
+    { ...latest, lark: chat, title: "Choose a kite color", where: "Demo Group", sender: "Member A" },
+    other,
+    { ...earlier, lark: chat, title: "Demo Group：Check an earlier item", where: "Demo Group", sender: "Member B", summary: "Confirm the string length" },
+    { ...filed, lark: chat },
+    { ...item("fyi"), lark: chat, tier: "fyi" },
+  ];
+  await act(() => reloadInbox());
+  await flush();
+}
+
+it("marks the current section's conversation items done and reopens them through Undo", async () => {
+  await loadConversation();
+  act(() => rowLink("a1").click());
+  await render("a1", true);
+  const strip = chatSwitcher()!;
+  expect([...strip.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(["/inbox/a1", "/inbox/a3"]);
+  expect(strip.querySelector("[aria-current=page]")?.getAttribute("href")).toBe("/inbox/a1");
+  const allDone = button(t("inbox-inboxdetail.chat_mark_all_done"))!;
+  await popped(() => act(() => allDone.click()));
+  await render(undefined, true);
+  expect(location.pathname).toBe("/inbox");
+  expect(rowLink("a1")).toBeNull();
+  expect(rowLink("a2")).not.toBeNull();
+  const items = [{ id: "a1", version: "v-a1" }, { id: "a3", version: "v-a3" }];
+  expect(calls.bulk).toEqual([{ action: "done", items }]);
+  const undo = [...document.querySelectorAll("button")].findLast((b) => b.textContent?.trim() === t("lib-inbox.undo"))!;
+  await act(async () => undo.click());
+  await flush();
+  expect(calls.bulk).toEqual([{ action: "done", items }, { action: "reopen", items }]);
+  expect(rowLink("a1")).not.toBeNull();
+  expect(rowLink("a3")).toBeNull();
 });

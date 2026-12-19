@@ -101,6 +101,9 @@ export class SshTunnel {
   private opening: Promise<SshProxyLease | undefined> | undefined;
   private dnsWaiters: Set<() => void> = new Set();
   private directRecheck: number = -1;
+  private directCheck: (() => Promise<string>) | undefined;
+  private directRestore: (() => void) | undefined;
+  private directProbing: boolean = false;
 
   initialize(_context: common.UIAbilityContext): void { if (!this.vault) this.vault = new SshCredentialVault(); }
   async bind(client: ClientModel, admitForeground: () => boolean = (): boolean => true): Promise<void> {
@@ -136,15 +139,45 @@ export class SshTunnel {
   }
   watchDirect(check: () => Promise<string>, restore: () => void): void {
     const lease = this.lease;
-    if (this.configuration.routePolicy !== 'fallback' || !lease?.isCurrent() || this.directRecheck !== -1) return;
+    if (this.configuration.routePolicy !== 'fallback' || !lease?.isCurrent()) return;
+    this.directCheck = check;
+    this.directRestore = restore;
+    if (this.directRecheck !== -1 || this.directProbing) return;
     this.directRecheck = setTimeout(async (): Promise<void> => {
       this.directRecheck = -1;
-      if (!lease.isCurrent()) return;
-      try {
-        await check();
-        if (lease.isCurrent()) restore();
-      } catch (_) { if (lease.isCurrent()) this.watchDirect(check,restore); }
-    },120000);
+      await this.runDirectProbe(lease, check, restore);
+    }, 120000);
+  }
+  /** Immediately probes direct Hub reachability on network recovery / handover instead of waiting 120s. */
+  async probeDirectNow(): Promise<boolean> {
+    const lease = this.lease, check = this.directCheck, restore = this.directRestore;
+    if (this.configuration.routePolicy !== 'fallback' || !lease?.isCurrent() || !check || !restore || this.directProbing) return false;
+    if (this.directRecheck !== -1) {
+      clearTimeout(this.directRecheck);
+      this.directRecheck = -1;
+    }
+    return this.runDirectProbe(lease, check, restore);
+  }
+  private async runDirectProbe(lease: SshProxyLease, check: () => Promise<string>, restore: () => void): Promise<boolean> {
+    if (!lease.isCurrent() || this.directProbing) return false;
+    this.directProbing = true;
+    let restored = false;
+    try {
+      await check();
+      if (lease.isCurrent()) {
+        restored = true;
+        restore();
+        return true;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    } finally {
+      this.directProbing = false;
+      if (!restored && lease.isCurrent() && this.directCheck === check && this.directRestore === restore && this.directRecheck === -1) {
+        this.watchDirect(check, restore);
+      }
+    }
   }
   static validate(config: SshConfiguration, baseUrl: string, pin: string): void {
     SshTunnel.validateServer(config);
@@ -332,6 +365,9 @@ export class SshTunnel {
   stop(): void {
     if (this.directRecheck !== -1) clearTimeout(this.directRecheck);
     this.directRecheck = -1;
+    this.directCheck = undefined;
+    this.directRestore = undefined;
+    this.directProbing = false;
     this.attempt++; const pending = this.pendingId, active = this.lease?.id || '';
     this.pendingId = ''; this.lease = undefined; this.opening = undefined; this.phase = 'idle';
     for (const cancel of this.dnsWaiters) cancel();

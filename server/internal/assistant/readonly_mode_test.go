@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
@@ -110,7 +112,7 @@ func TestReadonlyModeToolConfirmation(t *testing.T) {
 			tool := func(args string) proto.ToolResult {
 				return s.Tool(ctx, ToolCall{Name: "persona_settings", MachineID: "server", SessionID: "c1", Arguments: json.RawMessage(args)})
 			}
-			for _, action := range []string{`{"action":"list"}`, `{"action":"get","key":"assistant.readonly_mode"}`} {
+			for _, action := range []string{`{"action":"list","query":"assistant.readonly_mode"}`, `{"action":"get","key":"assistant.readonly_mode"}`} {
 				r := tool(action)
 				if r.IsError || !strings.Contains(r.Content[0].Text, readonlySandbox) {
 					t.Fatalf("%s: %+v", action, r)
@@ -201,7 +203,7 @@ func TestReadonlyModeTaskPlan(t *testing.T) {
 
 func TestReadonlyModeKeepsUnsupportedLaunchersRefused(t *testing.T) {
 	for _, mode := range []string{readonlySandbox, readonlyPrompt} {
-		for _, launcher := range []string{"pi", "cursor", "agy"} {
+		for _, launcher := range []string{"pi", "agy"} {
 			t.Run(mode+"/"+launcher, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					s, f := readonlyTaskService(t)

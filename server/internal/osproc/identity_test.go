@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"syscall"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/procinfo"
 )
 
 // startSleeper starts a child that waits for SIGKILL and returns its command.
@@ -26,6 +28,9 @@ func TestIdentifyGivesExactStableIdentity(t *testing.T) {
 	}
 	if Identify(os.Getpid()) != self {
 		t.Fatalf("identity unstable: %q then %q", self.Start, Identify(os.Getpid()).Start)
+	}
+	if want := procinfo.StartMark(os.Getpid()); self.Start != want {
+		t.Fatalf("Identify().Start = %q, want procinfo.StartMark = %q", self.Start, want)
 	}
 	// Two processes forked within one tick of the platform's resolution can
 	// share a start time (Linux counts 100 per second); identity only has to
@@ -70,5 +75,32 @@ func TestIdentityStillIsAndKillIfStill(t *testing.T) {
 	}
 	if err := id.KillIfStill(child.Process.Pid); err != nil {
 		t.Fatalf("killing a gone process: %v", err)
+	}
+}
+
+func TestProcIdentityCanonicalAndMatches(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		a, b  string
+		match bool
+	}{
+		{name: "linux canonical and legacy", a: "linux:253125168", b: "ticks:253125168", match: true},
+		{name: "darwin canonical and legacy", a: "darwin:1764780000.42", b: "usec:1764780000000042", match: true},
+		{name: "windows canonical and legacy", a: "windows:133444736001234567", b: "ft:1700000000123456700", match: true},
+		{name: "different linux ticks", a: "linux:100", b: "ticks:101", match: false},
+		{name: "different darwin usec", a: "darwin:10.5", b: "usec:10000006", match: false},
+		{name: "cross platform", a: "linux:100", b: "windows:100", match: false},
+		{name: "malformed equal strings never match", a: "bogus", b: "bogus", match: false},
+		{name: "empty never matches", a: "", b: "", match: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pa, pb := ProcIdentity{Start: tc.a}, ProcIdentity{Start: tc.b}
+			if got := pa.Matches(pb); got != tc.match {
+				t.Fatalf("Matches(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.match)
+			}
+			if got := pb.Matches(pa); got != tc.match {
+				t.Fatalf("Matches(%q, %q) = %v, want %v", tc.b, tc.a, got, tc.match)
+			}
+		})
 	}
 }

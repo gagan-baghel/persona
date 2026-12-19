@@ -141,11 +141,12 @@ claude-play() { echo account; }
 	list, _, settings, scripts := mergeLaunchers(asBashIn(t, home, defs, launcherScript))
 	list = withoutInstalledWorkAgents(list)
 	workDir := filepath.Join(home, ".config", "claude-accounts", "work", "config")
+	workSettings := filepath.Join(home, ".claude", "profiles", "work.json")
 	if got := launcherNames(list); !slices.Equal(got, []string{"claude-work:", "claude-home:", "claude-play:"}) {
 		t.Fatalf("helper order, source or deduplication changed: %v", got)
 	}
-	if list[0].ConfigDir != workDir || list[0].Model != "listed-model" || len(settings) != 0 || len(scripts) != 0 {
-		t.Errorf("want helper metadata plus the PATH config directory, got %+v", list[0])
+	if list[0].ConfigDir != workDir || list[0].Model != "listed-model" || len(settings) != 1 || settings["claude-work"] != workSettings || len(scripts) != 0 {
+		t.Errorf("want helper metadata plus the unshadowed PATH config directory and settings, got launcher=%+v settings=%v scripts=%v", list[0], settings, scripts)
 	}
 	for _, shadowed := range list[1:] {
 		if shadowed.ConfigDir != "" {

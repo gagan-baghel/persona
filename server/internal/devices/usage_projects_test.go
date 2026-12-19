@@ -157,6 +157,53 @@ func TestUsageProjectsAcrossMachines(t *testing.T) {
 	}
 }
 
+// Each range is also by machine and by agent (#29451), largest first: each adds up to the range's total, so a client's
+// one range picker shows the same count whichever way it splits it.
+func TestUsageProjectsByMachineAndAgent(t *testing.T) {
+	d, now := projectHub(t)
+	out, err := d.usageProjects(context.Background(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type part struct {
+		key   string
+		total int64
+	}
+	parts := func(ps []devicewire.UsagePart) []part {
+		out := make([]part, 0, len(ps))
+		for _, p := range ps {
+			out = append(out, part{p.Key, tokensTotal(p.Tokens)})
+		}
+		return out
+	}
+	for _, r := range out.Ranges {
+		var machines, agents int64
+		for _, p := range r.Machines {
+			machines += tokensTotal(p.Tokens)
+		}
+		for _, p := range r.Agents {
+			agents += tokensTotal(p.Tokens)
+		}
+		if machines != tokensTotal(r.Total) || agents != tokensTotal(r.Total) {
+			t.Fatalf("%d days: machines %d, agents %d, total %d", r.Days, machines, agents, tokensTotal(r.Total))
+		}
+	}
+	// today: machine b's 2000 before a's 1065; yesterday evening's 70 (not split) joins a and claude from 3 days on
+	today, three := out.Ranges[0], out.Ranges[1]
+	if got, want := parts(today.Machines), []part{{"b", 2000}, {"a", 1065}}; !slices.Equal(got, want) {
+		t.Fatalf("today's machines = %v, want %v", got, want)
+	}
+	if got, want := parts(today.Agents), []part{{"codex", 2000}, {"claude", 1065}}; !slices.Equal(got, want) {
+		t.Fatalf("today's agents = %v, want %v", got, want)
+	}
+	if got, want := parts(three.Machines), []part{{"b", 2000}, {"a", 1135}}; !slices.Equal(got, want) {
+		t.Fatalf("3 days' machines = %v, want %v", got, want)
+	}
+	if got, want := parts(three.Agents), []part{{"codex", 2000}, {"claude", 1135}}; !slices.Equal(got, want) {
+		t.Fatalf("3 days' agents = %v, want %v", got, want)
+	}
+}
+
 // A project's breakdown: by machine, agent, model, launcher and place (a worktree marked), by day and today's hours,
 // its share of everything and its cache hit rate.
 func TestUsageProjectDetail(t *testing.T) {

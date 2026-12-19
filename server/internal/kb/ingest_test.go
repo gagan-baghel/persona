@@ -93,7 +93,7 @@ func TestIngestLegacyAndMissingIDs(t *testing.T) {
 	}
 }
 
-// Stop before/after each durable replacement: intent, two days, receipts, meta.
+// Stop before/after each durable write: intent, two days, receipt append, meta.
 // Reopen uses only disk state, and retry must neither lose lines nor count twice.
 func TestIngestRecoversEveryWriteBoundary(t *testing.T) {
 	for write := 1; write <= 5; write++ {
@@ -116,7 +116,7 @@ func TestIngestRecoversEveryWriteBoundary(t *testing.T) {
 					}
 					injected := errors.New("synthetic archive write failure")
 					calls, stopped := 0, false
-					s.ingestWrite = func(path string, raw []byte) error {
+					inject := func(writeFile func(string, []byte) error, path string, raw []byte) error {
 						if stopped {
 							return injected
 						}
@@ -125,7 +125,7 @@ func TestIngestRecoversEveryWriteBoundary(t *testing.T) {
 							stopped = true
 							return injected
 						}
-						if err := archiveWrite(path, raw); err != nil {
+						if err := writeFile(path, raw); err != nil {
 							return err
 						}
 						if calls == write {
@@ -134,6 +134,8 @@ func TestIngestRecoversEveryWriteBoundary(t *testing.T) {
 						}
 						return nil
 					}
+					s.ingestWrite = func(path string, raw []byte) error { return inject(archiveWrite, path, raw) }
+					s.ingestAppend = func(path string, raw []byte) error { return inject(appendArchiveDelta, path, raw) }
 					if n, err := e.Ingest(context.Background(), named("example"), SourceChat{ID: "thread"}, msgs); n != 0 || !errors.Is(err, injected) || !stopped {
 						t.Fatalf("failure not exercised: %d, %v, stopped %v", n, err, stopped)
 					}
@@ -162,6 +164,7 @@ func TestIngestRecoversEveryWriteBoundary(t *testing.T) {
 						e = &Engine{Store: s}
 					} else {
 						s.ingestWrite = nil
+						s.ingestAppend = nil
 					}
 					want := 2
 					if pending {
@@ -218,7 +221,11 @@ func TestIngestReplayKeepsAttachmentsAndSurvivesRezone(t *testing.T) {
 	if n, err := e.Ingest(context.Background(), src, chat, []SourceMessage{m}); n != 1 || err != nil {
 		t.Fatalf("image ingest: %d, %v", n, err)
 	}
-	path := s.path(KindChat, "example-thread", "attachments", at.UTC().Format("2006-01-02"), "messages", attachmentName("image", 0, "image.png", "IMAGE"))
+	links := attachmentLinks(s, "example-thread")
+	if len(links) != 1 {
+		t.Fatalf("attachment links: %v", links)
+	}
+	path := links[0]
 	if raw, err := os.ReadFile(path); err != nil || string(raw) != "synthetic attachment" {
 		t.Fatalf("attachment lost: %q, %v", raw, err)
 	}
@@ -232,8 +239,8 @@ func TestIngestReplayKeepsAttachmentsAndSurvivesRezone(t *testing.T) {
 		t.Fatalf("replayed attachment downloaded %d times", src.downloads)
 	}
 	text := assertArchiveCounts(t, s, "example-thread", 1, 1)
-	rel, _ := filepath.Rel(s.path(KindChat, "example-thread"), path)
-	if !strings.Contains(text, rel) {
+	rel, _ := filepath.Rel(s.Dir, path)
+	if !strings.Contains(text, filepath.ToSlash(rel)) {
 		t.Fatalf("attachment link changed after rezone: %q", text)
 	}
 	if _, err := os.Stat(path); err != nil {

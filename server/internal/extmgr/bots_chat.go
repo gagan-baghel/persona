@@ -20,6 +20,8 @@ import (
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/larkcommentwire"
+	"github.com/nwverse/persona/server/internal/larkmeetingwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -84,6 +86,14 @@ func (h *Manager) botEventFrom(ctx context.Context, payload []byte, api botport.
 		b.line = done
 		b.mu.Unlock()
 		go h.botMessage(ev, env.Event, time.Now(), prev, done, queued)
+	case larkcommentwire.EventType:
+		if botcard.FromOfficialConnection(ctx) {
+			var ev larkcommentwire.Event
+			if err := json.Unmarshal(env.Event, &ev); err != nil {
+				return nil, err
+			}
+			h.queueDocumentComment(api, env.Header.AppID, env.Header.EventID, botcard.MsTime(env.Header.CreateTime), ev)
+		}
 	case botcard.EventCardAction:
 		h.bots.mu.Lock()
 		current := h.bots.acceptBotEventLocked(api, env.Header.AppID)
@@ -112,8 +122,217 @@ func (h *Manager) botEventFrom(ctx context.Context, payload []byte, api botport.
 		if json.Unmarshal(env.Event, &ev) == nil {
 			go h.botWelcome(ev.OperatorID.OpenID, ev.ChatID)
 		}
+	case botcard.EventMeetingInvited:
+		h.botMeetingInvited(api, env.Header.AppID, env.Header.EventID, payload)
+	case botcard.EventMeetingEnded:
+		h.botMeetingEnded(api, env.Header.AppID, env.Header.EventID, payload)
+	case botcard.EventBotMenu:
+		h.bots.mu.Lock()
+		current := h.bots.acceptBotEventLocked(api, env.Header.AppID)
+		h.bots.mu.Unlock()
+		if !current {
+			return nil, nil
+		}
+		var ev botcard.BotMenu
+		if err := json.Unmarshal(env.Event, &ev); err != nil {
+			return nil, err
+		}
+		// A press Feishu delivers again (its acknowledgement lost) is the same event: dropped here, as a redelivered
+		// message is, and claimed again by the assistant, which keeps its ids across restarts. Its place in the chat's
+		// line is taken in the same step, as it comes, as a message's is: a /new pressed and a message sent right after
+		// it reach the assistant in that order.
+		id := env.Header.EventID
+		b := &h.bots
+		b.mu.Lock()
+		if id != "" && slices.Contains(b.seen, "menu:"+id) {
+			b.mu.Unlock()
+			return nil, nil
+		}
+		if id != "" {
+			b.rememberBotMessageLocked("menu:" + id)
+		}
+		done := make(chan struct{})
+		prev := b.line
+		b.line = done
+		b.mu.Unlock()
+		go h.botMenu(ev, id, time.Now(), prev, done)
 	}
 	return nil, nil
+}
+
+// botMeetingInvited gates, deduplicates, authenticates, and hands off a vc.bot.meeting_invited_v1 event
+// without blocking the long-connection event handler.
+func (h *Manager) botMeetingInvited(api botport.Client, appID, headerEventID string, payload []byte) {
+	b := &h.bots
+	b.mu.Lock()
+	if !b.acceptBotEventLocked(api, appID) {
+		b.mu.Unlock()
+		return
+	}
+	if !b.set.Features.Meetings {
+		logOnce := !b.meetingOffLogged
+		b.meetingOffLogged = true
+		b.mu.Unlock()
+		if logOnce {
+			h.logf("bots: meeting invite ignored because features.meetings is off")
+		}
+		return
+	}
+	eventID := strings.TrimSpace(headerEventID)
+	if eventID != "" && !b.claimBotEventLocked(eventID) {
+		b.mu.Unlock()
+		return
+	}
+	owner := b.set.Owner
+	if owner == nil {
+		b.mu.Unlock()
+		return
+	}
+	ownerOpenID, ownerChatID := owner.OpenID, owner.ChatID
+	runCtx := h.meetingRunContextLocked()
+	b.mu.Unlock()
+
+	inv, ok := larkmeetingwire.DecodeInvite(payload)
+	if !ok {
+		h.logf("bots: ignoring undecodable meeting invite (shape=%s)", larkmeetingwire.PayloadShape(payload))
+		return
+	}
+	if inv.EventID == "" && eventID != "" {
+		inv.EventID = larkmeetingwire.EventID(eventID)
+	} else if eventID == "" && inv.EventID != "" {
+		b.mu.Lock()
+		claimed := b.claimBotEventLocked(string(inv.EventID))
+		b.mu.Unlock()
+		if !claimed {
+			return
+		}
+	}
+
+	if string(inv.InviterOpenID) != ownerOpenID {
+		go h.notifyMeetingInviteDeclined(runCtx, api, ownerChatID, inv)
+		return
+	}
+	svc := h.larkMeeting()
+	go svc.OnInvite(runCtx, inv)
+}
+
+// botMeetingEnded gates, deduplicates, and hands off a vc.bot.meeting_ended_v1 event asynchronously.
+func (h *Manager) botMeetingEnded(api botport.Client, appID, headerEventID string, payload []byte) {
+	b := &h.bots
+	b.mu.Lock()
+	if !b.acceptBotEventLocked(api, appID) || !b.set.Features.Meetings || b.set.Owner == nil {
+		b.mu.Unlock()
+		return
+	}
+	eventID := strings.TrimSpace(headerEventID)
+	if eventID != "" && !b.claimBotEventLocked(eventID) {
+		b.mu.Unlock()
+		return
+	}
+	runCtx := h.meetingRunContextLocked()
+	b.mu.Unlock()
+
+	ended, ok := larkmeetingwire.DecodeEnded(payload)
+	if !ok {
+		h.logf("bots: ignoring undecodable meeting ended event (shape=%s)", larkmeetingwire.PayloadShape(payload))
+		return
+	}
+	if ended.EventID == "" && eventID != "" {
+		ended.EventID = larkmeetingwire.EventID(eventID)
+	} else if eventID == "" && ended.EventID != "" {
+		b.mu.Lock()
+		claimed := b.claimBotEventLocked(string(ended.EventID))
+		b.mu.Unlock()
+		if !claimed {
+			return
+		}
+	}
+	svc := h.larkMeeting()
+	go svc.OnEnded(runCtx, ended)
+}
+
+func (h *Manager) notifyMeetingInviteDeclined(ctx context.Context, api botport.Client, ownerChatID string, inv larkmeetingwire.Invite) {
+	if api == nil || ownerChatID == "" {
+		return
+	}
+	lang := h.userLang()
+	who := h.resolveMeetingInviterName(ctx, api, inv, lang)
+	var note string
+	if topic := strings.TrimSpace(inv.Topic); topic != "" {
+		note = i18n.T(lang, "hub-bots_chat.meeting_invite_declined_topic", i18n.Args{"who": who, "topic": topic})
+	} else {
+		note = i18n.T(lang, "hub-bots_chat.meeting_invite_declined", i18n.Args{"who": who})
+	}
+	h.botSendNote(api, ownerChatID, note)
+	detail := map[string]any{}
+	if inv.MeetingID != "" {
+		detail["meeting_id"] = string(inv.MeetingID)
+	}
+	if inv.InviterOpenID != "" {
+		detail["inviter_open_id"] = string(inv.InviterOpenID)
+	}
+	h.auditBot(ctx, botRecord{action: auditBotMeetingInviteDeclined, detail: detail})
+}
+
+func (h *Manager) resolveMeetingInviterName(ctx context.Context, api botport.Client, inv larkmeetingwire.Invite, lang i18n.Lang) string {
+	if name := strings.TrimSpace(inv.InviterName); name != "" {
+		return name
+	}
+	if openID := string(inv.InviterOpenID); openID != "" {
+		nameCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		name, err := api.UserName(nameCtx, openID)
+		cancel()
+		if err == nil && strings.TrimSpace(name) != "" {
+			return strings.TrimSpace(name)
+		}
+	}
+	return i18n.T(lang, "hub-bots_chat.meeting_someone")
+}
+
+// botMenu hands the owner's press on the bot's menu to the assistant once the message or press before it was handed
+// over (prev), and lets the next one go (done) once this one is; the assistant answers it in the owner's private chat
+// as the command the entry names (docs/extensions/bots.md "The menu"). Anyone else's press is nothing: the menu shows
+// to whoever opens a chat with the bot.
+func (h *Manager) botMenu(ev botcard.BotMenu, id string, since time.Time, prev, done chan struct{}) {
+	passed := false
+	pass := func() {
+		if !passed {
+			passed = true
+			close(done)
+		}
+	}
+	defer pass()
+	if prev != nil {
+		t := time.NewTimer(botTurnWait())
+		select {
+		case <-prev:
+		case <-t.C:
+		}
+		t.Stop()
+	}
+	api, set := h.botAPI()
+	key := strings.TrimSpace(ev.EventKey)
+	if api == nil || set.Owner == nil || ev.Operator.OperatorID.OpenID != set.Owner.OpenID || key == "" {
+		return
+	}
+	err := h.toAssistantSince(assistantwire.MethodFeishuMenu, assistantwire.FeishuMenu{Key: key, EventID: assistantwire.FeishuEventID(id)}, since)
+	if err == nil {
+		return
+	}
+	// Not handed over: the press is let go of, so one Feishu delivers again is handed over then (the assistant claims
+	// it too, so a press that did reach it is still answered once), and the owner is told, as for a message. The
+	// event names no chat: the note goes to the owner, which is the private chat with the bot.
+	if id != "" {
+		h.forgetBotMessage("menu:" + id)
+	}
+	pass()
+	h.logf("bots: the menu's %s: %v", key, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	text := i18n.T(h.userLang(), "hub-bots_chat.not_sent", i18n.Args{"error": clip(oneLine(err.Error()), 200)})
+	if _, err := api.Send(ctx, "open_id", set.Owner.OpenID, botcard.TypeText, botcard.TextContent(text), feishuSendUUID()); err != nil {
+		h.logf("bots: tell: %v", err)
+	}
 }
 
 // botRecalled cancels a queued owner message locally, or tells the assistant
@@ -181,6 +400,22 @@ func (b *botHub) claimBotMessageLocked(ev botcard.MessageEvent) (*botQueuedMessa
 	return b.queueMessageLocked(ev), true
 }
 
+// claimBotEventLocked deduplicates schema-2.0 event ids (for example, meeting invite and ended events)
+// in a bounded memory ring. Empty event ids are not rejected.
+func (b *botHub) claimBotEventLocked(eventID string) bool {
+	if eventID == "" {
+		return true
+	}
+	if slices.Contains(b.seenEvents, eventID) {
+		return false
+	}
+	b.seenEvents = append(b.seenEvents, eventID)
+	if len(b.seenEvents) > botSeenKeep {
+		b.seenEvents = b.seenEvents[len(b.seenEvents)-botSeenKeep:]
+	}
+	return true
+}
+
 // Refreshing a completed pending id gives immediate redelivery the same bounded
 // protection as a new arrival, without retaining completed pending records.
 func (b *botHub) rememberBotMessageLocked(id string) {
@@ -189,6 +424,18 @@ func (b *botHub) rememberBotMessageLocked(id string) {
 	if len(b.seen) > botSeenKeep {
 		b.seen = b.seen[len(b.seen)-botSeenKeep:]
 	}
+}
+
+// forgetBotMessage lets go of an event's id the hub remembered (rememberBotMessageLocked), for an event that was not
+// handed over after all.
+func (h *Manager) forgetBotMessage(id string) {
+	if id == "" {
+		return
+	}
+	b := &h.bots
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.seen = slices.DeleteFunc(b.seen, func(seen string) bool { return seen == id })
 }
 
 // feishuMaxUUID is the open platform's uuid length cap on the send/reply message APIs.
@@ -405,8 +652,17 @@ func (h *Manager) handToAssistant(api botport.Client, ev botcard.MessageEvent, r
 	h.botNoteIn(ctx, api, msg.ChatID, msg.MessageID, text, inThread)
 }
 
+var (
+	// feishuCardCallbackBudget is the total callback budget for Feishu's 3 s card.action.trigger hard limit,
+	// shared across cardChat lookup and the assistant RPC so they can never add up past 3 s.
+	feishuCardCallbackBudget = 2500 * time.Millisecond
+	// feishuCardCallPer is the per-attempt RPC timeout inside feishuCardCallbackBudget.
+	feishuCardCallPer = 2 * time.Second
+)
+
 // botCardAction answers a press on one of the bot's cards: only the owner's count, and the assistant answers them.
 func (h *Manager) botCardAction(ctx context.Context, source botport.Client, appID string, a *botcard.CardAction, raw json.RawMessage) any {
+	callbackDeadline := time.Now().Add(feishuCardCallbackBudget)
 	api, set := h.botAPI()
 	if api == nil || api != source || set.Owner == nil || a.Operator.OpenID == "" || a.Operator.OpenID != set.Owner.OpenID {
 		return toast("error", i18n.T(h.userLang(), "hub-bots_chat.owner_only_action"))
@@ -417,7 +673,9 @@ func (h *Manager) botCardAction(ctx context.Context, source botport.Client, appI
 	// told is refused rather than let through.
 	chat := a.Context.ChatID
 	if chat == "" {
-		chat = h.cardChat(ctx, api, a.Context.MessageID)
+		chatCtx, cancel := context.WithDeadline(ctx, callbackDeadline)
+		chat = h.cardChat(chatCtx, api, a.Context.MessageID)
+		cancel()
 	}
 	if !botChatAllowed(set, chat) {
 		key := "hub-bots_chat.chat_not_enabled"
@@ -426,27 +684,64 @@ func (h *Manager) botCardAction(ctx context.Context, source botport.Client, appI
 		}
 		return toast("error", i18n.T(h.userLang(), key))
 	}
+	if err := ctx.Err(); err != nil {
+		return toast("error", clip(oneLine(err.Error()), 80))
+	}
+	if a.Str("a") == "todo_confirm" {
+		actCtx, cancel := context.WithDeadline(ctx, callbackDeadline)
+		defer cancel()
+		return h.todoConfirmationAction(actCtx, api, set, appID, chat, a)
+	}
+	if a.Str("a") == "meeting_attendance" {
+		actCtx, cancel := context.WithDeadline(ctx, callbackDeadline)
+		defer cancel()
+		resp, err := h.larkMeeting().SetAttendance(actCtx, a.Str("rec"), a.Str("to"))
+		if err != nil {
+			return toast("error", clip(oneLine(err.Error()), 80))
+		}
+		if resp == nil {
+			return toast("error", i18n.T(h.userLang(), "botcard-meeting.toast_unavailable"))
+		}
+		rawResp, err := json.Marshal(resp)
+		if err != nil {
+			return resp
+		}
+		return h.decorateFeishuDMCardResponse(actCtx, set, chat, rawResp)
+	}
 	// The owner pressed it (checked here): the assistant answers the card with this, once (interactions.resolve).
 	action := ""
 	if a.Str("a") == "ix" && a.Str("id") != "" {
 		action = h.issueOwnerAction(channel.Feishu, a.Str("id"))
 	}
 	var out json.RawMessage
-	// Feishu waits 3 s: a moment for an assistant that is reconnecting, then the call itself.
-	press := assistantwire.FeishuAction{Event: raw, Action: action,
-		VerifiedOwnerButton: a.Str("a") == "accept" && appID != "" && appID == api.AppID() &&
-			ctx.Err() == nil && botcard.FromOfficialConnection(ctx)}
-	err := h.callAssistantWaiting(assistantwire.MethodFeishuAction, press, &out,
-		time.Now().Add(2500*time.Millisecond), 2*time.Second)
+	// Feishu waits 3 s: share one callbackDeadline across cardChat and the assistant call. Only the actions that need
+	// the high-trust owner-button proof carry it; every other action keeps the owner-only/chat checks above.
+	ownerProofBase := a.Context.MessageID != "" && appID != "" && appID == api.AppID() &&
+		ctx.Err() == nil && botcard.FromOfficialConnection(ctx)
+	verifiedOwnerButton := false
+	switch a.Str("a") {
+	case "accept":
+		verifiedOwnerButton = ownerProofBase && a.Str("asked_at") == ""
+	case "pvact":
+		// Persona-view reply buttons are owner-DM only in this slice: require the callback chat to be the owner's
+		// private chat with the bot (groups/topics are refused, never routed without chat/thread ext).
+		verifiedOwnerButton = ownerProofBase && chat == set.Owner.ChatID
+	}
+	press := assistantwire.FeishuAction{Event: raw, Action: action, VerifiedOwnerButton: verifiedOwnerButton}
+	err := h.callAssistantWaitingCtx(ctx, assistantwire.MethodFeishuAction, press, &out, callbackDeadline, feishuCardCallPer)
 	switch {
 	case errors.Is(err, errAssistantOffline):
 		return toast("error", errAssistantOffline.Error())
+	case errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, rpc.ErrNotSent) && !errors.Is(err, rpc.ErrNotWritten):
+		return toast("info", i18n.T(h.userLang(), "assistant-feishu_cards.working_on_it"))
 	case err != nil:
 		return toast("error", clip(oneLine(err.Error()), 80))
 	case len(out) == 0 || string(out) == "null":
 		return nil
 	}
-	return h.decorateFeishuDMCardResponse(ctx, set, chat, out)
+	decorateCtx, cancel := context.WithDeadline(ctx, callbackDeadline)
+	defer cancel()
+	return h.decorateFeishuDMCardResponse(decorateCtx, set, chat, out)
 }
 
 // cardChat is the chat of the message a card press names when the callback does not say: what the hub remembers of the
@@ -550,6 +845,13 @@ func (h *Manager) botPair(api botport.Client, openID, chatID, text string) {
 	if record != nil { // done in the chat: the Feishu account that sent the message did it
 		h.audit(context.Background(), channel.Feishu, record.action, botChatActor(openID), record.detail)
 	}
+	if ok {
+		if previousOwner == nil || previousOwner.OpenID != openID {
+			h.larkMeeting().ForgetOwner(context.Background()) // another owner: nothing kept of the last one's joins
+			h.revokeMeetings(context.Background())            // nor of their bookings
+		}
+		h.sendReport() // a paired bot may join meetings now (lark_meeting_join)
+	}
 	if !ok {
 		h.botSendNote(api, chatID, i18n.T(h.userLang(), noteKey, noteArgs))
 		return
@@ -576,6 +878,12 @@ func (h *Manager) botPair(api botport.Client, openID, chatID, text string) {
 	if _, err := h.botPost(ctx, api, chatID, "", card, body); err != nil {
 		h.logf("bots: paired note: %v", err)
 	}
+}
+
+func (h *Manager) botFeatures() BotFeatures {
+	h.bots.mu.Lock()
+	defer h.bots.mu.Unlock()
+	return h.bots.set.Features
 }
 
 // botName is a user's name (the contact API; the app may not have that permission, then the hub's owner name).
@@ -734,41 +1042,86 @@ func (h *Manager) botPostJSONKeyed(ctx context.Context, api botport.Client, chat
 	return h.botPostJSONKeyedOpt(ctx, api, chatID, replyTo, card, fallback, key, inThread, false)
 }
 
+// feishuPlainTextFallbackMaxBytes caps the last-resort plain-text fallback when even rich text is refused.
+const feishuPlainTextFallbackMaxBytes = 30000
+
 // botPostJSONKeyedOpt is botPostJSONKeyed with noDetour (replyOrSendOpt).
+// When Feishu rejects a card's content/parameters (CardRejected), it degrades step by step:
+//  1. strip img elements and retry as a card (if any img elements were present),
+//  2. strip open_url link buttons and retry as a card (if any link buttons were present),
+//  3. fall back to PostMarkdown rich text,
+//  4. if rich text is also refused for content/parameter validation (PostRejected), fall back to plain text.
 func (h *Manager) botPostJSONKeyedOpt(ctx context.Context, api botport.Client, chatID, replyTo, card, fallback, key string, inThread, noDetour bool) (string, error) {
 	key = cutUTF8(key, feishuMaxUUID-4)
-	cardUUID := feishuSendUUID()
-	switch {
-	case key != "": // the caller's key wins, for a reply too: it can tell two cards with the same words apart
-		cardUUID = "k:" + key + ":c"
-	case replyTo != "":
-		cardUUID = feishuReplyUUIDIn(replyTo, "c", card, inThread)
+	uuidFor := func(kind, content string) string {
+		switch {
+		case key != "": // the caller's key wins, for a reply too: it can tell two cards with the same words apart
+			return "k:" + key + ":" + kind
+		case replyTo != "":
+			return feishuReplyUUIDIn(replyTo, kind, content, inThread)
+		default:
+			return feishuSendUUID()
+		}
 	}
 	send := func(typ, content, uuid string) (string, error) {
+		var id string
+		var rerouted bool
+		var err error
 		if replyTo == "" && key != "" {
-			return api.Send(ctx, "chat_id", chatID, typ, content, uuid) // the caller's key, not a fresh one
+			id, err = api.Send(ctx, "chat_id", chatID, typ, content, uuid) // the caller's key, not a fresh one
+		} else {
+			id, rerouted, err = h.replyOrSendOpt(ctx, api, chatID, replyTo, typ, content, uuid, inThread, noDetour)
+			if rerouted {
+				replyTo = "" // a fallback after the detour must go to the chat too, never retry the dead reply
+			}
 		}
-		id, rerouted, err := h.replyOrSendOpt(ctx, api, chatID, replyTo, typ, content, uuid, inThread, noDetour)
-		if rerouted {
-			replyTo = "" // a fallback after the detour must go to the chat too, never retry the dead reply
+		// Preserve the landed type: a refused card that degrades to rich text/plain returns the
+		// fallback message's id, and a later card PATCH must not target that non-card message.
+		if err == nil && id != "" {
+			h.rememberMessageKind(id, typ)
 		}
 		return id, err
 	}
-	id, err := send(botcard.TypeInteractive, card, cardUUID)
-	if err != nil && botcard.CardRejected(err) {
-		h.logf("bots: card refused (%v); sending it as rich text", err)
-		if fallback == "" {
-			fallback = i18n.T(h.botLang(ctx), "hub-bots_chat.card_refused")
-		}
-		fallbackUUID := feishuSendUUID()
-		switch {
-		case key != "":
-			fallbackUUID = "k:" + key + ":f"
-		case replyTo != "":
-			fallbackUUID = feishuReplyUUIDIn(replyTo, "f", fallback, inThread)
-		}
-		return send(botcard.TypePost, botcard.PostMarkdown(fallback), fallbackUUID)
+	id, err := send(botcard.TypeInteractive, card, uuidFor("c", card))
+	if err == nil || !botcard.CardRejected(err) {
+		return id, err
 	}
+	if strippedImg, ok := botcard.StripImages(card); ok {
+		h.logf("bots: card refused (code=%d: %v); retrying without images", botcard.ErrorCode(err), err)
+		card = strippedImg
+		id, err = send(botcard.TypeInteractive, card, uuidFor("i", card))
+		if err == nil || !botcard.CardRejected(err) {
+			return id, err
+		}
+	}
+	if stripped, ok := botcard.StripLinkButtons(card); ok {
+		h.logf("bots: card refused (code=%d: %v); retrying without link buttons", botcard.ErrorCode(err), err)
+		id, err = send(botcard.TypeInteractive, stripped, uuidFor("s", stripped))
+		if err == nil || !botcard.CardRejected(err) {
+			return id, err
+		}
+	}
+	h.logf("bots: card refused (code=%d: %v); sending it as rich text", botcard.ErrorCode(err), err)
+	if fallback == "" {
+		fallback = i18n.T(h.botLang(ctx), "hub-bots_chat.card_refused")
+	}
+	id, err = send(botcard.TypePost, botcard.PostMarkdown(fallback), uuidFor("f", fallback))
+	if err == nil {
+		return id, nil
+	}
+	if botcard.PostRejected(err) {
+		h.logf("bots: rich text fallback refused (code=%d: %v); sending it as plain text", botcard.ErrorCode(err), err)
+		plain := fallback
+		if len(plain) > feishuPlainTextFallbackMaxBytes {
+			plain = cutUTF8(plain, feishuPlainTextFallbackMaxBytes) + "…"
+		}
+		id, plainErr := send(botcard.TypeText, botcard.TextContent(plain), uuidFor("t", plain))
+		if plainErr != nil {
+			h.logf("bots: plain text fallback failed (code=%d: %v)", botcard.ErrorCode(plainErr), plainErr)
+		}
+		return id, plainErr
+	}
+	h.logf("bots: rich text fallback failed (code=%d: %v)", botcard.ErrorCode(err), err)
 	return id, err
 }
 

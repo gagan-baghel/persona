@@ -2,12 +2,15 @@ package extension
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
@@ -24,6 +27,115 @@ type SkillItem struct {
 	Title  string `json:"title,omitempty"` // display-only, for the contribution switch
 	Dir    string `json:"dir"`
 	Source string `json:"source,omitempty"`
+	// Programs are the programs the skill runs, by name, each one package path per platform ("linux-amd64":
+	// "bin/x-linux-amd64"). The assistant's computer gets only its own platform's, at SkillProgramFile in the skill
+	// (#16265). At most SkillProgramsMost; not with source data.
+	Programs map[string]Command `json:"programs,omitempty"`
+	// Agents: the Agents Persona starts on every computer get the skill too, in their plugin beside the built-in skills
+	// (agent.skills.apply, docs/extensions/extensions.md "Skills for Agents on every computer", #16265); without it only
+	// the assistant does. Part of what the owner agrees to (Digest). Not with source data. It takes effect only for a
+	// package from the official market or one under `personad extension dev`.
+	Agents bool `json:"agents,omitempty"`
+}
+
+// SkillProgramsMost is the most programs one skill may carry.
+const SkillProgramsMost = 2
+
+// skillProgramName is a skill program's name: the file it becomes in the skill's bin directory.
+var skillProgramName = lazyre.New(`^[a-z][a-z0-9-]{0,31}$`)
+
+// skillProgramSystems are the systems a skill's program may be built for.
+var skillProgramSystems = []string{"darwin", "linux", "windows"}
+
+// SkillProgramFile is where program name goes in a skill on platform ("linux-amd64"): bin/<name>, bin/<name>.exe on
+// Windows.
+func SkillProgramFile(name, platform string) string {
+	if sys, _, _ := strings.Cut(platform, "-"); sys == "windows" {
+		return "bin/" + name + ".exe"
+	}
+	return "bin/" + name
+}
+
+// ProgramsFor are s's programs on platform, program name → package path; false when one of them has no build for
+// it (the skill does not go to a computer of that platform without all of its programs).
+func (s SkillItem) ProgramsFor(platform string) (map[string]string, bool) {
+	out := make(map[string]string, len(s.Programs))
+	for name, c := range s.Programs {
+		if c.ByPlatform == nil {
+			return nil, false
+		}
+		p, ok := c.For(platform)
+		if !ok {
+			return nil, false
+		}
+		out[name] = p
+	}
+	return out, true
+}
+
+// ProgramPaths are the package paths of all of s's programs, every platform's.
+func (s SkillItem) ProgramPaths() []string {
+	var out []string
+	for _, c := range s.Programs {
+		for _, p := range c.ByPlatform {
+			out = append(out, p)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// checkSkillPrograms holds a skill's programs to SkillProgramsMost, a name each that is a file name on every system,
+// and one package path per darwin-, linux- or windows-<arch>.
+func checkSkillPrograms(s SkillItem) error {
+	if len(s.Programs) == 0 {
+		if s.Programs != nil {
+			return errors.New("programs: none listed (leave it out)")
+		}
+		return nil
+	}
+	if s.FromData() {
+		return errors.New("programs: not for a skill from the data directory (source data)")
+	}
+	if len(s.Programs) > SkillProgramsMost {
+		return fmt.Errorf("programs: at most %d", SkillProgramsMost)
+	}
+	for _, name := range sortedKeys(s.Programs) {
+		c := s.Programs[name]
+		if !skillProgramName.MatchString(name) || windowsDeviceName(name) {
+			return fmt.Errorf("programs: %q is not a program name (a-z0-9-, starting with a letter)", name)
+		}
+		if len(c.ByPlatform) == 0 {
+			return fmt.Errorf("programs.%s: one package path per platform (\"linux-amd64\": \"bin/%s-linux-amd64\")", name, name)
+		}
+		for _, platform := range sortedKeys(c.ByPlatform) {
+			p := c.ByPlatform[platform]
+			sys, _, _ := strings.Cut(platform, "-")
+			if !platformKey.MatchString(platform) || !slices.Contains(skillProgramSystems, sys) {
+				return fmt.Errorf("programs.%s: platform %q is not darwin-<arch>, linux-<arch> or windows-<arch>", name, platform)
+			}
+			if IsBuiltinCommand(p) {
+				return fmt.Errorf("programs.%s: the hub's own binary is not a skill's program", name)
+			}
+			if err := checkPackagePath(p); err != nil {
+				return fmt.Errorf("programs.%s.%s: %v", name, platform, err)
+			}
+		}
+	}
+	return nil
+}
+
+// windowsDeviceName says whether name is one Windows keeps for a device (con, nul, com1, …), with any extension.
+func windowsDeviceName(name string) bool {
+	base, _, _ := strings.Cut(strings.ToLower(name), ".")
+	switch base {
+	case "con", "prn", "aux", "nul":
+		return true
+	}
+	if len(base) == 4 && (strings.HasPrefix(base, "com") || strings.HasPrefix(base, "lpt")) && base[3] >= '0' && base[3] <= '9' {
+		return true
+	}
+	return false
 }
 
 // Prompt kinds.
@@ -74,16 +186,16 @@ func checkSource(s string) error {
 	return nil
 }
 
-// ThemeRoles are the colors a theme may give: the design system's role colors, nothing else (no sizes, fonts or
-// arbitrary colors).
+// ThemeRoles are the allowed role colors of a legacy Theme Color.
 var ThemeRoles = []string{"accent", "positive", "caution", "danger", "ai"}
 
-// ThemeItem is a contribution to themes: one more theme color, each role a #RRGGBB for light and dark.
+// ThemeItem is a legacy Theme Color or a Settings v2 design-token declaration.
 type ThemeItem struct {
-	ID    string            `json:"id"`
-	Name  string            `json:"name"`
-	Light map[string]string `json:"light"`
-	Dark  map[string]string `json:"dark"`
+	ID     string            `json:"id"`
+	Name   string            `json:"name"`
+	Light  map[string]string `json:"light"`
+	Dark   map[string]string `json:"dark"`
+	Tokens *wire.ThemeTokens `json:"tokens,omitempty"`
 }
 
 // TriageTemplateItem is a contribution to triage_templates: a ready text for an inbox source's triage rules.
@@ -115,6 +227,12 @@ func init() {
 		}
 		if err := checkPackagePath(s.Dir); err != nil {
 			return s.ID, fmt.Errorf("skill %s: dir: %v", s.ID, err)
+		}
+		if err := checkSkillPrograms(s); err != nil {
+			return s.ID, fmt.Errorf("skill %s: %v", s.ID, err)
+		}
+		if s.Agents && s.FromData() {
+			return s.ID, fmt.Errorf("skill %s: agents: not for a skill from the data directory (source data)", s.ID)
 		}
 		return s.ID, nil
 	}}
@@ -171,32 +289,7 @@ func init() {
 		}
 		return p.ID, nil
 	}}
-	Points["themes"] = Point{Name: "themes", Namespace: "themes", Version: 1, Item: func(raw json.RawMessage) (string, error) {
-		var th ThemeItem
-		if err := strict(raw, &th); err != nil {
-			return "", err
-		}
-		if !idPattern.MatchString(th.ID) {
-			return th.ID, fmt.Errorf("theme id %q: a-z0-9_-", th.ID)
-		}
-		if n := utf8.RuneCountInString(strings.TrimSpace(th.Name)); n == 0 || n > 20 {
-			return th.ID, fmt.Errorf("theme %s: name: 1 to 20 characters", th.ID)
-		}
-		for scheme, colors := range map[string]map[string]string{"light": th.Light, "dark": th.Dark} {
-			if colors["accent"] == "" {
-				return th.ID, fmt.Errorf("theme %s: %s.accent is required", th.ID, scheme)
-			}
-			for role, c := range colors {
-				if !strings.Contains(" "+strings.Join(ThemeRoles, " ")+" ", " "+role+" ") {
-					return th.ID, fmt.Errorf("theme %s: %s.%s: only %s", th.ID, scheme, role, strings.Join(ThemeRoles, ", "))
-				}
-				if !hexColor.MatchString(c) {
-					return th.ID, fmt.Errorf("theme %s: %s.%s %q: #RRGGBB", th.ID, scheme, role, c)
-				}
-			}
-		}
-		return th.ID, nil
-	}}
+	Points["themes"] = Point{Name: "themes", Namespace: "themes", Version: 1, Item: checkTheme}
 	Points["triage_templates"] = Point{Name: "triage_templates", Namespace: "triage_templates", Version: 1, Item: func(raw json.RawMessage) (string, error) {
 		var tt TriageTemplateItem
 		if err := strict(raw, &tt); err != nil {
@@ -256,6 +349,17 @@ func (m *Manifest) AssistantParts() []AssistantItem {
 	for _, p := range m.Prompts() {
 		if p.Kind == PromptInstructions && !p.FromData() {
 			out = append(out, AssistantItem{ID: "prompts/" + p.ID, Instructions: p.File})
+		}
+	}
+	return out
+}
+
+// AgentSkills are the manifest's skills contributions the Agents on every computer get too (SkillItem.Agents).
+func (m *Manifest) AgentSkills() []SkillItem {
+	var out []SkillItem
+	for _, s := range m.Skills() {
+		if s.Agents && !s.FromData() {
+			out = append(out, s)
 		}
 	}
 	return out
@@ -325,7 +429,7 @@ func luminance(hex string) float64 {
 	ch := func(i int) float64 {
 		v, _ := strconv.ParseUint(hex[i:i+2], 16, 8)
 		c := float64(v) / 255
-		if c <= 0.03928 {
+		if c <= 0.04045 {
 			return c / 12.92
 		}
 		return math.Pow((c+0.055)/1.055, 2.4)

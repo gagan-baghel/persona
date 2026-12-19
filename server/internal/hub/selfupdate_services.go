@@ -249,6 +249,17 @@ func sortedKeys[V any](m map[string]V) []string {
 // hub-systemd.sh reads a unit the same way (unit_program; scripts/test/test_hub_switch_deploy.py runs it over
 // testdata/exec_start.json, as TestExecProgram does here).
 func unitPrograms(file string, dropins []string, home string) []string {
+	starts := unitExecStarts(file, dropins)
+	programs := make([]string, 0, len(starts))
+	for _, s := range starts {
+		if p := execProgram(s, home); p != "" {
+			programs = append(programs, p)
+		}
+	}
+	return programs
+}
+
+func unitExecStarts(file string, dropins []string) []string {
 	var starts []string
 	for _, path := range append([]string{file}, dropins...) {
 		b, err := os.ReadFile(path)
@@ -273,13 +284,7 @@ func unitPrograms(file string, dropins []string, home string) []string {
 			}
 		}
 	}
-	programs := make([]string, 0, len(starts))
-	for _, s := range starts {
-		if p := execProgram(s, home); p != "" {
-			programs = append(programs, p)
-		}
-	}
-	return programs
+	return starts
 }
 
 // execProgram is the first word of an ExecStart value, unquoted, with the specifiers systemd replaces in a path (%h,

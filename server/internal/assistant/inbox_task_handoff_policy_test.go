@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -32,23 +34,23 @@ func TestInboxTaskOwnerBotHandoffPolicy(t *testing.T) {
 func TestInboxTaskOwnerBotHandoffSkipsBothRouters(t *testing.T) {
 	h, todo, it := taskRecheckHub(t)
 	const pr = "https://github.com/example/project/pull/123"
-	h.todos.mu.Lock()
-	h.todos.todos[todo.ID].PRURL = pr
-	h.todos.mu.Unlock()
+	h.Service.todos.mu.Lock()
+	h.Service.todos.todos[todo.ID].PRURL = pr
+	h.Service.todos.mu.Unlock()
 	it.Source, it.Kind, it.Connector = "larkcli", "bot_handoff", taskNotification("ou_example")
 	it.Context = pr
 	model, calls := captureModel(t, `{"task_id":"`+todo.ID+`","evidence":"`+todo.Title+`"}`)
 	h.in.setModel(model)
 
-	h.linkInboxTaskURLs(context.Background())
+	h.Service.linkInboxTaskURLs(context.Background())
 	if it.Agent.TodoID != "" {
 		t.Fatalf("the URL router linked an owner request to %q", it.Agent.TodoID)
 	}
-	if h.linkTask(context.Background(), it, []prompts.InboxTask{{ID: todo.ID, Title: todo.Title}}) ||
+	if h.Service.linkTask(context.Background(), it, []prompts.InboxTask{{ID: todo.ID, Title: todo.Title}}) ||
 		it.Agent.TodoID != "" || len(calls()) != 0 {
 		t.Fatalf("the owner request was judged or linked: %+v, calls=%d", it.Agent, len(calls()))
 	}
-	out, code, err := h.recheckInboxTask(context.Background(), it.ID)
+	out, code, err := h.Service.recheckInboxTask(context.Background(), it.ID)
 	if err != nil || code != http.StatusOK || out.Status != "excluded" || out.Method != "policy" || len(calls()) != 0 {
 		t.Fatalf("recheck: %d %+v %v; calls=%d", code, out, err, len(calls()))
 	}
@@ -77,7 +79,7 @@ func TestInboxTaskOwnerBotHandoffClearsStoredLinkOnly(t *testing.T) {
 		len(calls()) != 0 || len(h.f.notices()) != 0 {
 		t.Fatal("link correction changed handling or the handoff, called the model, or sent a message")
 	}
-	h.linkInboxTaskURLs(context.Background())
+	h.Service.linkInboxTaskURLs(context.Background())
 	_, read := inboxCall(t, h.routes(), "GET", "/api/v1/inbox/"+it.ID, "")
 	if a, ok := read["agent"].(map[string]any); !ok || a["todo_id"] != nil {
 		t.Fatalf("the cleared association reappeared: %+v", read)

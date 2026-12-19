@@ -59,6 +59,41 @@ func TestTerminalEntryTextOnlyForTheTerminal(t *testing.T) {
 	}
 }
 
+func TestReadonlyMCPTaskHandoffKeepsScopedReporting(t *testing.T) {
+	got := RenderTaskHandoff(TaskHandoff{MCP: true, Readonly: true})
+	for _, required := range []string{"report_to_supervisor", "todo_decisions", "wait_state"} {
+		if !strings.Contains(got, required) {
+			t.Errorf("read-only handoff lacks %q", required)
+		}
+	}
+	for _, writable := range []string{"delivery_pr", "merge of a Ready PR", "todo_repository_links_add"} {
+		if strings.Contains(got, writable) {
+			t.Errorf("read-only handoff contains %q", writable)
+		}
+	}
+}
+
+func TestLookupToolAndSlimTerminalHints(t *testing.T) {
+	tool, ok := LookupTool("report_to_supervisor", "en")
+	if !ok || tool.Name != "report_to_supervisor" || len(tool.InputSchema) == 0 {
+		t.Fatalf("LookupTool(report_to_supervisor) = %+v, %v", tool, ok)
+	}
+	if _, ok := LookupTool("nonexistent_tool_for_test"); ok {
+		t.Fatal("expected unknown tool lookup to return false without panicking")
+	}
+	for _, lang := range []string{"", "English", "日本語"} {
+		got := RenderSlimTaskHandoff(SlimTaskHandoff{
+			TaskHandoff: TaskHandoff{Language: lang, Executable: `"/opt/tools/persona-node"`},
+			HasTodo:     true,
+		})
+		for _, want := range []string{`--json-file <path>`, "`-`", "progress|question|blocked|done", `["..."]`, `"wait_target":{"ref":"..."}`} {
+			if !strings.Contains(got, want) {
+				t.Errorf("slim handoff (%q) missing %q:\n%s", lang, want, got)
+			}
+		}
+	}
+}
+
 // schemaProblems checks value against the parts of a JSON schema the tools' schemas use: type, required, properties
 // (with additionalProperties closed or not), items and enum.
 func schemaProblems(schema map[string]any, value any, at string) []string {

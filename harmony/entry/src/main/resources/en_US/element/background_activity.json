@@ -13,6 +13,10 @@
       "value": "Completed quiet rounds stay here for you to inspect."
     },
     {
+      "name": "activity_task_notice",
+      "value": "Task notification"
+    },
+    {
       "name": "activity_record",
       "value": "Handled in the background"
     },
@@ -75,6 +79,22 @@
     {
       "name": "activity_start_failed",
       "value": "Couldn’t start the Agent"
+    },
+    {
+      "name": "activity_waiting_prerequisites",
+      "value": "Waiting on a prerequisite"
+    },
+    {
+      "name": "activity_waiting_for_prerequisites",
+      "value": "Waiting for {titles}"
+    },
+    {
+      "name": "activity_waiting_for_prerequisites_more",
+      "value": "Waiting for {titles} and {count} more"
+    },
+    {
+      "name": "activity_list_separator",
+      "value": ", "
     }
   ]
 }

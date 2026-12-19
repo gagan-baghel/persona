@@ -8,9 +8,10 @@ import { bytes } from "../../lib/format";
 import type { Skill } from "../../lib/hub-update";
 import { useShownManager } from "../../lib/manager-choice";
 import { importSkill, readSkillZIP, skillImportError, skillImportList, type SkillImportResult } from "../../lib/skill-import";
-import { Button, cx, Dialog, Loading } from "../../ui/atoms";
+import { Button, cx, Dialog, Loading, Switch } from "../../ui/atoms";
 import { ErrorNotice } from "../../ui/ErrorNotice";
 import { Icon } from "../../ui/icons";
+import type { CapabilityUsageEntry, PinnedSkillSummaries, PinnedSkillStatus } from "../settings-v2/capabilities-api";
 import { Group, Pill, Row, RowFailed, SettingsHint } from "./SettingsParts";
 
 type Phase = "select" | "checking" | "preview" | "installing" | "success" | "undoing" | "undone";
@@ -24,15 +25,122 @@ type ImportView = {
   error?: string;
 };
 
-export function SkillsGroup({ manager }: { manager?: string } = {}) {
-  const shown = useShownManager();
-  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner);
-  return <SkillsForManager key={JSON.stringify([manager ?? shown, owner])} manager={manager ?? shown} owner={owner} />;
+export interface SkillsGroupProps {
+  manager?: string;
+  /** Optional heading override (Settings v2 clarifies Persona-shared vs per-CLI skills). */
+  title?: string;
+  /** Optional TOC label override when rendered inside SettingsTocLayout. */
+  tocTitle?: string;
+  /** Optional intro caption shown at the top of the card. */
+  intro?: string;
+  /** Optional usage metrics keyed by skill name (kind === "skill"). */
+  skillUsageByName?: ReadonlyMap<string, CapabilityUsageEntry>;
+  /** Optional set of skill names currently manually pinned as always-loaded summaries. */
+  pinnedSkillNames?: ReadonlySet<string>;
+  /** Optional handler to toggle a shared skill's always-loaded summary pin. */
+  onToggleSkillPin?: (skillName: string, nextPinned: boolean) => Promise<void>;
+  /** Name of a skill whose pin mutation is currently in flight. */
+  pinBusySkill?: string | null;
+  /** Optional pinned skill summary budget/status projection from cli-capabilities. */
+  pinnedSummaries?: PinnedSkillSummaries | null;
+  /** Optional handler to open the on-demand full-content inspection drawer for a shared skill. */
+  onInspectSkill?: (skillName: string, machineId?: string) => void;
+  /** Bound list height with internal scrolling (used in Settings v2 Skills & Tools). */
+  scrollable?: boolean;
 }
 
-function SkillsForManager({ manager, owner }: { manager: string; owner: string }) {
+export function SkillsGroup({
+  manager,
+  title,
+  tocTitle,
+  intro,
+  skillUsageByName,
+  pinnedSkillNames,
+  onToggleSkillPin,
+  pinBusySkill,
+  pinnedSummaries,
+  onInspectSkill,
+  scrollable,
+}: SkillsGroupProps = {}) {
+  const shown = useShownManager();
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner);
+  return (
+    <SkillsForManager
+      key={JSON.stringify([manager ?? shown, owner])}
+      manager={manager ?? shown}
+      owner={owner}
+      title={title}
+      tocTitle={tocTitle}
+      intro={intro}
+      skillUsageByName={skillUsageByName}
+      pinnedSkillNames={pinnedSkillNames}
+      onToggleSkillPin={onToggleSkillPin}
+      pinBusySkill={pinBusySkill}
+      pinnedSummaries={pinnedSummaries}
+      onInspectSkill={onInspectSkill}
+      scrollable={scrollable}
+    />
+  );
+}
+
+function pinnedSummaryStatusTone(status: PinnedSkillStatus): "green" | "orange" | "red" | undefined {
+  switch (status) {
+    case "included":
+      return "green";
+    case "truncated":
+    case "over_budget":
+      return "orange";
+    case "unavailable":
+      return "red";
+    default:
+      return undefined;
+  }
+}
+
+function pinnedSummaryStatusLabel(status: PinnedSkillStatus): string {
+  switch (status) {
+    case "included":
+      return t("settings-v2.cap_skill_summary_included");
+    case "truncated":
+      return t("settings-v2.cap_skill_summary_truncated");
+    case "over_budget":
+      return t("settings-v2.cap_skill_summary_over_budget");
+    case "unavailable":
+    default:
+      return t("settings-v2.cap_skill_summary_unavailable");
+  }
+}
+
+function SkillsForManager({
+  manager,
+  owner,
+  title,
+  tocTitle,
+  intro,
+  skillUsageByName,
+  pinnedSkillNames,
+  onToggleSkillPin,
+  pinBusySkill,
+  pinnedSummaries,
+  onInspectSkill,
+  scrollable,
+}: {
+  manager: string;
+  owner: string;
+  title?: string;
+  tocTitle?: string;
+  intro?: string;
+  skillUsageByName?: ReadonlyMap<string, CapabilityUsageEntry>;
+  pinnedSkillNames?: ReadonlySet<string>;
+  onToggleSkillPin?: (skillName: string, nextPinned: boolean) => Promise<void>;
+  pinBusySkill?: string | null;
+  pinnedSummaries?: PinnedSkillSummaries | null;
+  onInspectSkill?: (skillName: string, machineId?: string) => void;
+  scrollable?: boolean;
+}) {
   const [list, setList] = useState<Skill[] | null>(null);
   const [machine, setMachine] = useState<string>();
+  const [machineId, setMachineId] = useState<string>();
   const [error, setError] = useState("");
   const [view, setView] = useState<ImportView | null>(null);
   const [lastInstall, setLastInstall] = useState<SkillImportResult>();
@@ -52,7 +160,7 @@ function SkillsForManager({ manager, owner }: { manager: string; owner: string }
     try {
       const r = await skillImportList(manager, controller.signal, current);
       if (!current() || controller.signal.aborted) return;
-      setList(r.skills ?? []); setMachine(r.machine || r.machine_id); setError("");
+      setList(r.skills ?? []); setMachine(r.machine || r.machine_id); setMachineId(r.machine_id || undefined); setError("");
     } catch (e) {
       if (!current() || controller.signal.aborted) return;
       setError(errorText(e)); setList([]);
@@ -127,10 +235,11 @@ function SkillsForManager({ manager, owner }: { manager: string; owner: string }
     <>
       <Group
         anchor="skills"
+        tocTitle={tocTitle}
         title={
           <span className="flex items-center gap-2">
-            {t("settings-skills.title")}
-            {list && list.length > 0 && <span className="font-normal tabular-nums">{t("settings-skills.count", { count: list.length })}</span>}
+            {title ?? t("settings-skills.title")}
+            {list && list.length > 0 && <span className="font-normal tabular-nums"> {t("settings-skills.count", { count: list.length })}</span>}
           </span>
         }
         right={
@@ -140,6 +249,27 @@ function SkillsForManager({ manager, owner }: { manager: string; owner: string }
         }
         footer={machine ? t("settings-skills.footer_where", { machine }) : t("settings-skills.footer_shared")}
       >
+        {intro && <SettingsHint>{intro}</SettingsHint>}
+        {pinnedSummaries && (pinnedSummaries.items.length > 0 || pinnedSummaries.bytes > 0) && (
+          <div className="sv2-cap-pinned-summary" data-pinned-skill-summaries="">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-submeta font-medium text-ink-2">
+                {t("settings-v2.cap_skill_summaries_title")}
+              </span>
+              <span className="text-submeta tabular-nums text-ink-3" data-pinned-skill-bytes="">
+                {t("settings-v2.cap_skill_summaries_budget", {
+                  used: bytes(pinnedSummaries.bytes),
+                  limit: bytes(pinnedSummaries.limit_bytes),
+                })}
+              </span>
+            </div>
+            {pinnedSummaries.items.some((it) => it.status !== "included") && (
+              <p className="mt-1 text-submeta text-orange" data-pinned-skill-warning="">
+                {t("settings-v2.cap_skill_summaries_truncated_hint")}
+              </p>
+            )}
+          </div>
+        )}
         {list === null ? (
           <div className="px-4 py-4"><Loading /></div>
         ) : error ? (
@@ -147,11 +277,67 @@ function SkillsForManager({ manager, owner }: { manager: string; owner: string }
         ) : list.length === 0 ? (
           <SettingsHint>{t("settings-skills.empty")}</SettingsHint>
         ) : (
-          list.map((s) => (
-            <Row key={s.name} label={s.name} hint={s.description} wrapHint>
-              <Pill tone={s.source === "builtin" ? undefined : "accent"}>{t(s.source === "builtin" ? "settings-skills.source_builtin" : s.source === "plugin" ? "settings-skills.source_plugin" : "settings-skills.source_mine")}</Pill>
-            </Row>
-          ))
+          <div className={cx("divide-y divide-line", scrollable && "sv2-cap-scroll-box sv2-cap-scroll-shared")} data-shared-skills-list="">
+            {list.map((s) => {
+              const usage = skillUsageByName?.get(s.name);
+              const isPinned = pinnedSkillNames?.has(s.name) ?? false;
+              const summaryItem = pinnedSummaries?.items.find((it) => it.name === s.name);
+              const pinBusy = pinBusySkill === s.name;
+              return (
+                <Row
+                  key={s.name}
+                  label={
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      <span>{s.name}</span>
+                      {usage && usage.calls_total > 0 && (
+                        <Pill>{t("settings-v2.cap_metric_calls_short", { total: usage.calls_total })}</Pill>
+                      )}
+                      {onToggleSkillPin && (
+                        <Pill tone={isPinned ? "accent" : undefined} data-shared-skill-state={s.name}>
+                          {isPinned ? t("settings-v2.cap_manual_pinned") : t("settings-v2.cap_default_folded")}
+                        </Pill>
+                      )}
+                      {summaryItem && summaryItem.status !== "included" && (
+                        <Pill tone={pinnedSummaryStatusTone(summaryItem.status)} data-shared-skill-summary-status={s.name}>
+                          {pinnedSummaryStatusLabel(summaryItem.status)}
+                        </Pill>
+                      )}
+                    </span>
+                  }
+                  hint={s.description}
+                  wrapHint
+                  wrapLabel
+                  stackOnNarrow={Boolean(onToggleSkillPin || onInspectSkill)}
+                >
+                  <Pill tone={s.source === "builtin" ? undefined : "accent"}>
+                    {t(s.source === "builtin" ? "settings-skills.source_builtin" : s.source === "plugin" ? "settings-skills.source_plugin" : "settings-skills.source_mine")}
+                  </Pill>
+                  {onInspectSkill && (
+                    <Button
+                      tone="quiet"
+                      size="sm"
+                      icon="read"
+                      className="touch-hit"
+                      aria-label={t("settings-v2.cap_inspect_skill_aria", { name: s.name })}
+                      testId={`shared-skill-inspect-${s.name}`}
+                      onClick={() => onInspectSkill(s.name, machineId)}
+                    >
+                      {t("settings-v2.cap_inspect_action")}
+                    </Button>
+                  )}
+                  {onToggleSkillPin && (
+                    <Switch
+                      on={isPinned}
+                      disabled={pinBusy}
+                      label={t("settings-v2.cap_skill_pin_aria", { name: s.name })}
+                      title={t("settings-v2.cap_skill_pin_hint")}
+                      onChange={(nextOn) => void onToggleSkillPin(s.name, nextOn)}
+                    />
+                  )}
+                </Row>
+              );
+            })}
+          </div>
         )}
         {lastInstall && !view && (
           <Row icon="check" label={t("settings-skills.installed", { name: lastInstall.name })} hint={t("settings-skills.undo_hint")} wrapHint stackOnNarrow>
@@ -264,7 +450,7 @@ function PickZip({ view, onPick }: { view: ImportView; onPick: (file?: File) => 
 function Preview({ result }: { result: SkillImportResult }) {
   return (
     <>
-      <p role="status" className="flex items-center gap-1.5 text-label font-medium text-green">
+      <p role="status" className="flex items-center gap-1.5 text-label text-green">
         <Icon name="check" size={13} stroke={2.4} className="shrink-0" />
         {t("settings-skills.valid")}
       </p>

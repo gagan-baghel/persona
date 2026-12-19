@@ -8,7 +8,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extwire"
-	"github.com/nwverse/persona/server/internal/githubwire"
 )
 
 // extensionGitHub is an extension's connector that took the "github" id over (connector/proc in production): its
@@ -58,7 +57,7 @@ func TestGitHubLoginFromTheConnectorHoldingTheID(t *testing.T) {
 		{"the extension's, signed in", extensionGitHub{connector.Status{State: connector.StateOK, Account: " octocat "}}, "octocat", true},
 		{"the extension's, signed out", extensionGitHub{connector.Status{State: connector.StateNotSignedIn}}, "", true},
 		{"the extension's, not said yet", extensionGitHub{}, "", false},
-		{"the hub's own", signedInGitHub{newTestGitHub(t, githubwire.Config{}, "Mac", nil).(fullGitHub)}, "", true},
+		{"ready without an account", extensionGitHub{connector.Status{State: connector.StateOK}}, "", true},
 	} {
 		h := newTestManager(t)
 		h.connectors = connector.NewRegistry(nil)

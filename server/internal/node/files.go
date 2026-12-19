@@ -14,8 +14,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/workspace"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
 )
 
 // maxFileBytes caps what the phone can pull in one request: a bigger text file comes in pages (`offset`, `next`).
@@ -54,19 +57,9 @@ type FileContent struct {
 }
 
 // resolvePath turns a path as the conversation wrote it into one on this machine: ~ is the home, a relative path is
-// in cwd. "" when there is nothing to resolve it against.
+// in cwd. "" when there is nothing to resolve it against. Path bytes are kept intact (#4567).
 func (n *Node) resolvePath(path, cwd string) string {
-	path = proto.ExpandHome(strings.TrimSpace(path), n.home)
-	switch {
-	case path == "":
-		return ""
-	case !filepath.IsAbs(path):
-		if cwd == "" {
-			return ""
-		}
-		path = filepath.Join(cwd, path)
-	}
-	return filepath.Clean(path)
+	return nodekit.ResolveExactPath(path, n.home, cwd)
 }
 
 // readFile reads a file for the phone's viewer, a text file maxFileBytes at a time from offset (the page before's
@@ -82,8 +75,8 @@ func (n *Node) readFile(path, cwd string, offset int64, stream bool) (*FileConte
 	if n.fileReadDeps != nil && n.fileReadDeps.isSysfs != nil {
 		isSysfs = n.fileReadDeps.isSysfs
 	}
-	asked := strings.TrimSpace(path)
-	if asked == "" {
+	asked, ok := nodekit.ExactPath(path)
+	if !ok {
 		return nil, fmt.Errorf("empty path")
 	}
 	path = n.resolvePath(asked, cwd)
@@ -277,9 +270,7 @@ func (n *Node) readFile(path, cwd string, offset int64, stream bool) (*FileConte
 	return fc, nil
 }
 
-func sameFileRead(a, b os.FileInfo) bool {
-	return os.SameFile(a, b) && a.Mode() == b.Mode() && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
-}
+func sameFileRead(a, b os.FileInfo) bool { return nodekit.SameFileRead(a, b) }
 
 // A zero-byte read does not distinguish the end from an offset past it. Check the preceding byte, without reading
 // the whole file or assuming that the reported size is the true size.
@@ -298,7 +289,8 @@ func checkFileEnd(f fileReadHandle, offset int64) error {
 // maxStatPaths bounds one fs.stat: a page of conversation mentions a few dozen paths at most.
 const maxStatPaths = 200
 
-// PathStat is whether a path mentioned in a conversation is there on this machine: file, dir, denied (macOS keeps
+// PathStat is whether a path mentioned in a conversation is there on this machine: file, dir, device (a block or
+// character device, socket or pipe — something that exists but is not a file the panel can open), denied (macOS keeps
 // the folder from personad; opening it explains what to do) or missing (also: not resolvable, iCloud Drive).
 type PathStat struct {
 	Path string `json:"path"` // as asked
@@ -376,6 +368,13 @@ func (n *Node) statPaths(paths []string, cwd string, detail ...bool) []PathStat 
 	return out
 }
 
+// pathKindOf classifies a stat'd entry for the path links in messages. Only regular files and directories are things
+// the file panel opens; a /dev/vda1 block device (or a character device, socket or FIFO) exists but must not be turned
+// into a file card labelled with its basename ("vda1"). Callers that lstat a symlink first pass the resolved target's
+// mode, as statDetail does.
+// pathKindOf forwards to the workspace classifier (W8-1a, #33387).
+func pathKindOf(mode fs.FileMode, isDir bool) string { return workspace.PathKindOf(mode, isDir) }
+
 func (n *Node) statPath(asked, cwd string) PathStat {
 	s := PathStat{Path: asked, Kind: "missing"}
 	p := n.resolvePath(asked, cwd)
@@ -384,10 +383,11 @@ func (n *Node) statPath(asked, cwd string) PathStat {
 	}
 	_, st, err := n.statSafe(p)
 	switch {
-	case err == nil && st.IsDir():
-		s.Kind = "dir"
 	case err == nil:
-		s.Kind, s.Size = "file", st.Size()
+		s.Kind = pathKindOf(st.Mode(), st.IsDir())
+		if s.Kind == "file" {
+			s.Size = st.Size()
+		}
 	case errors.Is(err, fs.ErrPermission):
 		s.Kind = "denied"
 	case errors.Is(err, fs.ErrNotExist):
@@ -440,24 +440,16 @@ func explainDeniedFor(path, home, via, exe string, err error) error {
 		if exe == "" {
 			exe = "personad"
 		}
-		how = "点「+」加上 " + exe + " 并打开它（Persona 的 node 由 launchd 服务启动，macOS 按这个服务运行的程序给权限；它更新后又读不了的话，把开关关了再打开）"
+		how = "点「+」加上 " + exe + " 并打开它（Persona 后台服务由 launchd 启动，macOS 按这个服务运行的程序给权限；它更新后又读不了的话，把开关关了再打开）"
 	default:
-		how = "打开运行 Persona node 的终端或 App"
+		how = "打开运行 Persona 的终端或 App"
 	}
 	return fmt.Errorf("macOS 不让 Persona 读「%s」文件夹里的文件。要读的话，在这台 Mac 的「系统设置 › 隐私与安全性 › 完全磁盘访问权限」里"+
 		"%s，或者把文件放到别的文件夹（%w）", name, how, err)
 }
 
 // trimPartialRune drops a UTF-8 sequence cut in half at the end of a truncated read.
-func trimPartialRune(b []byte) []byte {
-	for i := 0; i < 4 && len(b) > 0; i++ {
-		if utf8.Valid(b) {
-			return b
-		}
-		b = b[:len(b)-1]
-	}
-	return b
-}
+func trimPartialRune(b []byte) []byte { return localws.TrimPartialRune(b) }
 
 // DirEntry is one row of the phone's file tree.
 type DirEntry struct {
@@ -492,21 +484,9 @@ func (n *Node) resolveDir(path, cwd string) (shown, real string, err error) {
 }
 
 // expandPath turns a path as the app gives it (~/…, relative to cwd, empty for cwd itself) into a clean one; "" when
-// there is nothing to go by. Links are not followed.
+// there is nothing to go by. Links are not followed. Path bytes are kept intact (#4567).
 func (n *Node) expandPath(path, cwd string) string {
-	path = strings.TrimSpace(path)
-	switch {
-	case path == "":
-		path = cwd
-	case path == "~" || strings.HasPrefix(path, "~/"):
-		path = filepath.Join(n.home, strings.TrimPrefix(path, "~"))
-	case !filepath.IsAbs(path) && cwd != "":
-		path = filepath.Join(cwd, path)
-	}
-	if path == "" {
-		return ""
-	}
-	return filepath.Clean(path)
+	return nodekit.ExpandExactPath(path, n.home, cwd)
 }
 
 // listDir lists a directory for the file tree in treeOrder. A folder over maxDirEntries keeps the first maxDirEntries in

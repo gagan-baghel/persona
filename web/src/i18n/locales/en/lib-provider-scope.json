@@ -1,6 +1,6 @@
 {
   "pick_machine": "Choose at least one computer",
-  "summary_none": "Hub only",
+  "summary_none": "Persona server only",
   "summary_selected_none": "No computers chosen",
   "summary_all": "All computers",
   "summary_push": "kept on each",

@@ -1,0 +1,37 @@
+# The remote image route (#7891, #9473): GET /api/v1/remote-image, full devices only, the picture answered so that
+# nothing runs or sniffs it, a refusal a code with a sentence in the caller's language, the url parameter read with
+# its plus signs kept; and manager.json's remote_images.doh (#9550), the DNS-over-HTTPS API the fetcher asks. The set
+# uses no Service member once its preparation commit ran, so it moves as a leaf, internal/assistant/remoteimagehttp,
+# beside the library internal/remoteimage and shaped like navprefshttp and webfonts: no Host, no component and no
+# Service field.
+#
+# The preparation commit makes the route a function of the route binder, the fetcher and the log
+# (bindRemoteImageRoute(bind, images, logf)) and the DoH a function of the manager.json path (remoteImageDoHIn(path)),
+# reads the role with requestrole.Full (the root's fullRole wraps it), and keeps the two names service.go's New calls,
+# remoteImageRoutes and remoteImageDoH, as one-line forwarders in channels_images.go, beside the channel pictures that
+# share the fetcher (a file of their own would be one more root file). Replay the move from server/ on the commit
+# before it, after that commit:
+#   go run ./scripts/assistant_extract -export-members -set remote_image.go -field zzremoteimagehttp \
+#     -to internal/assistant/remoteimagehttp -map scripts/assistant_extract/remoteimagehttp.map rewrite
+# It runs without -tests: the root's remote_image_test.go is ported by hand (below), so no test-only name is exported.
+# The rewrite moves the file (a git rename), exports bindRemoteImageRoute as Routes and remoteImageDoHIn as DoH, and
+# points the two forwarders at them, with the import. Then the hand edits, which the move's commit lists:
+# - Delete the remoteimagehttp/host.go and zzremoteimagehttp_wire.go it writes (a leaf has neither).
+# - remoteimagehttp/remote_image.go: a package doc with //persona:layer application above the package clause (the
+#   file's opening comment stays as it was); the docs of Routes and DoH rewrapped.
+# - channels_images.go: the forwarders' doc names the package rather than remote_image.go.
+# - remoteimagehttp/remote_image_test.go (git mv of the root's): the root's Service on a fake hub becomes a ServeMux
+#   the package's Routes are bound on, over a real remoteimage.New fetcher with a cache in t.TempDir() (every case is
+#   refused before a fetch), and RoleHeader, roleFull and roleExtension become assistantwire.RoleHeader and test
+#   constants of the same values as handler.go's; TestRemoteImageDoHFromManagerConfig calls DoH with "" (the test
+#   Service named no manager.json) and then with the path of the file it writes. The test names and the tables are
+#   unchanged. No scripts/ci/server.sh -run regex selects any of the four.
+#
+# What stays in the root, and why: channels_images.go keeps remoteImageRoutes and remoteImageDoH, the names
+# service.go's New calls (New is not edited here; a later commit of the change points service.go's comments on
+# RemoteImageCache and remoteImages at remoteimagehttp). Debt: once New calls remoteimagehttp.Routes and
+# remoteimagehttp.DoH itself, the two forwarders go.
+
+# The names the root reads the set by.
+export bindRemoteImageRoute Routes
+export remoteImageDoHIn DoH

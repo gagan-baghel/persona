@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The shared motion hooks (#3434): the running bar's token count (merged from RunningStatusBar, the same curve and
 // the same snap on a drop) and the rows that just came in. Frames are driven by hand.
-import { act } from "react";
+import { act, createElement, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => {
@@ -12,7 +12,7 @@ vi.hoisted(() => {
     media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false,
   })) as unknown as typeof window.matchMedia;
 });
-import { COUNT_MS, easeOutCubic, ENTER_MS, useArrivals, useCountUp } from "./motion";
+import { COUNT_MS, easeOutCubic, ENTER_MS, MOVE_MS, useArrivals, useCountUp, useReorderGlide } from "./motion";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -99,5 +99,56 @@ describe("useArrivals", () => {
     act(() => root.render(<Rows keys={["a"]} />));
     act(() => root.render(<Rows keys={["a", "b"]} />));
     expect(host.textContent).toBe("");
+  });
+});
+
+describe("useReorderGlide (the sidebar's held Persona chats, 2026-12-11)", () => {
+  // jsdom lays nothing out: each row's top is its index in the list, 30 px apart, and the list sits 100 px down
+  function Rows({ keys, held }: { keys: string[]; held: boolean }) {
+    const ref = useRef<HTMLDivElement>(null);
+    useReorderGlide(ref, held);
+    return createElement("div", { ref, "data-list": "" }, keys.map((k) => createElement("div", { key: k, "data-row-key": k }, k)));
+  }
+  const draw = (keys: string[], held: boolean) => {
+    act(() => root.render(createElement(Rows, { keys, held })));
+  };
+  let animated: { key: string; frames: Keyframe[]; options: KeyframeAnimationOptions }[];
+  beforeEach(() => {
+    animated = [];
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const list = this.closest("[data-list]");
+      const top = this.hasAttribute("data-list") ? 100 : 100 + 30 * [...(list?.children ?? [])].indexOf(this);
+      return { top, bottom: top + 30, left: 0, right: 200, width: 200, height: 30, x: 0, y: top, toJSON() {} } as DOMRect;
+    });
+    HTMLElement.prototype.animate = function (this: HTMLElement, frames: Keyframe[], options: KeyframeAnimationOptions) {
+      animated.push({ key: this.dataset.rowKey ?? "", frames, options });
+      return {} as Animation;
+    } as HTMLElement["animate"];
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete (HTMLElement.prototype as { animate?: unknown }).animate;
+  });
+
+  it("slides each moved row from where it was held to its new place once let go, and nothing else", () => {
+    draw(["a", "b", "c"], false);
+    draw(["a", "b", "c"], true);
+    expect(animated).toEqual([]);
+    draw(["c", "a", "b", "new"], false);
+    expect(animated.map((a) => [a.key, a.frames[0].transform])).toEqual([
+      ["c", "translateY(60px)"], ["a", "translateY(-30px)"], ["b", "translateY(-30px)"],
+    ]);
+    expect(animated[0].options.duration).toBe(MOVE_MS);
+    // the next reorder while free is not a release: it does not glide
+    animated = [];
+    draw(["a", "b", "c", "new"], false);
+    expect(animated).toEqual([]);
+  });
+
+  it("glides nothing with reduced motion", () => {
+    (globalThis as { __reduce?: boolean }).__reduce = true;
+    draw(["a", "b"], true);
+    draw(["b", "a"], false);
+    expect(animated).toEqual([]);
   });
 });

@@ -50,7 +50,7 @@ def main():
                 pass
 
     def select_sample(name, inline=False):
-        view = json.loads((samples / f"{name}.json").read_text())
+        view = json.loads((samples / f"{name}.json").read_text(encoding="utf-8"))
         if name == "form":
             view["sections"][0]["items"][-1]["action"]["confirm"] = "确认安排这项任务？"
         now = base.ago(minutes=1)
@@ -186,7 +186,7 @@ def main():
     server.daemon_threads = True
     base.PORT = server.server_port
     base.ENDPOINTS.append(base.endpoint("127.0.0.1", server.server_port, "http", "lan"))
-    args.port_file.write_text(str(server.server_port))
+    args.port_file.write_text(str(server.server_port), encoding="utf-8")
     def stop(*_):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, stop)

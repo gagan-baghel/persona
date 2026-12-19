@@ -8,7 +8,7 @@ vi.hoisted(() => {
 });
 vi.mock("./ConfigurationManager", () => ({ ConfigurationManager: ({ children }: { children: (id: string) => unknown }) => children("manager-b") }));
 vi.mock("./ModelProfiles", () => ({ ModelProfiles: () => null }));
-vi.mock("../../lib/store", () => ({ useStore: (select: (s: { machines: []; features: [] }) => unknown) => select({ machines: [], features: [] }) }));
+vi.mock("../../lib/store", () => ({ useStore: (select: (s: { machines: []; features: [] }) => unknown) => select({ machines: [], features: [] }), onHubEvent: () => () => {} }));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
 import { formatDate, initI18n, t } from "../../i18n";
 import type { ModelProvider, ModelPurpose } from "../../lib/model-config";
@@ -81,8 +81,9 @@ describe("extension candidate settings", () => {
     await initI18n(lang); await render();
     expect(mode().value).toBe("extension");
     expect([...mode().options].map((o) => o.text)).toEqual([tr("extension"), tr("off"), tr("custom")]);
-    const history = dialog().querySelector("details")!;
-    expect(history.open).toBe(false); await click(history.querySelector("summary")!);
+    const history = dialog().querySelector<HTMLElement>("[data-candidate-requests]")!;
+    const header = history.querySelector<HTMLButtonElement>(":scope > button[aria-expanded]")!;
+    expect(header.getAttribute("aria-expanded")).toBe("false"); await click(header);
     expect([...history.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["firstNorth", `missing${tr("unavailable")} · No configured provider offers this model`]);
     expect(history.querySelector("time")?.textContent).toContain(formatDate(last, { dateStyle: "medium", timeStyle: "short" }));
     expect(writes).toEqual([]);

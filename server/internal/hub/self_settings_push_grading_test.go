@@ -74,7 +74,7 @@ func TestPushGradingSettingChangesTheSwitchOnlyOnApproval(t *testing.T) {
 		for {
 			if pending := h.pendingInteractions(); answer != nil && len(cards) == 0 && len(pending) == 1 {
 				cards = pending
-				if h.push.pushGradingOn() || route() {
+				if !h.push.pushGradingOn() || !route() {
 					t.Fatal("the switch changed before the owner answered the card")
 				}
 				_ = h.resolve(pending[0].ID, proto.Resolution{Allow: answer})
@@ -90,35 +90,35 @@ func TestPushGradingSettingChangesTheSwitchOnlyOnApproval(t *testing.T) {
 		}
 	}
 	get := `{"action":"get","key":"notifications.low_distraction"}`
-	set := `{"action":"set","key":"notifications.low_distraction","value":true}`
+	set := `{"action":"set","key":"notifications.low_distraction","value":false}`
 
-	if out, _ := run(get, nil); out != "false" || route() {
-		t.Fatalf("get = %q, route = %v; want both off", out, route())
+	if out, _ := run(get, nil); out != "true" || !route() {
+		t.Fatalf("get = %q, route = %v; want both on by default", out, route())
 	}
 	no, yes := false, true
-	if out, cards := run(set, &no); !strings.Contains(out, "declined") || len(cards) != 1 || h.push.pushGradingOn() {
+	if out, cards := run(set, &no); !strings.Contains(out, "declined") || len(cards) != 1 || !h.push.pushGradingOn() {
 		t.Fatalf("declined: %q, cards %d, on %v", out, len(cards), h.push.pushGradingOn())
 	}
 	out, cards := run(set, &yes)
 	if len(cards) != 1 || cards[0].Kind != proto.IxPermission || cards[0].ToolName != "persona_settings" ||
-		cards[0].Summary != i18n.T(h.userLang(), "hub-self_settings_lnmode.change", i18n.Args{"before": i18n.T(h.userLang(), "hub-self_settings_lnmode.off"),
-			"after": i18n.T(h.userLang(), "hub-self_settings_lnmode.on"), "what": i18n.T(h.userLang(), "hub-self_settings_lnmode.when_on")}) {
+		cards[0].Summary != i18n.T(h.userLang(), "hub-self_settings_lnmode.change", i18n.Args{"before": i18n.T(h.userLang(), "hub-self_settings_lnmode.on"),
+			"after": i18n.T(h.userLang(), "hub-self_settings_lnmode.off"), "what": i18n.T(h.userLang(), "hub-self_settings_lnmode.when_off")}) {
 		t.Fatalf("the card: %+v", cards)
 	}
-	if !h.push.pushGradingOn() || !route() || !strings.Contains(out, "true") {
+	if h.push.pushGradingOn() || route() || !strings.Contains(out, "false") {
 		t.Fatalf("approved: %q, on %v, route %v", out, h.push.pushGradingOn(), route())
 	}
-	if got, _ := run(get, nil); got != "true" {
-		t.Fatalf("get after the change = %q, want what the route says (true)", got)
+	if got, _ := run(get, nil); got != "false" {
+		t.Fatalf("get after the change = %q, want what the route says (false)", got)
 	}
-	eventually(t, 5*time.Second, "the manager told the switch is on", func() bool {
+	eventually(t, 5*time.Second, "the manager told the switch is off", func() bool {
 		hello, _ := a.bh.Hello(context.Background())
-		return hello.QuietPush
+		return !hello.QuietPush
 	})
 	if out, cards := run(set, &yes); len(cards) != 0 || !strings.Contains(out, "already") {
 		t.Fatalf("setting what it already is: %q, %d cards", out, len(cards))
 	}
-	if out, _ := run(`{"action":"set","key":"notifications.low_distraction","value":"yes"}`, nil); !strings.HasPrefix(out, "error:") || !route() {
+	if out, _ := run(`{"action":"set","key":"notifications.low_distraction","value":"yes"}`, nil); !strings.HasPrefix(out, "error:") || route() {
 		t.Fatalf("a value that is not true or false: %q", out)
 	}
 }

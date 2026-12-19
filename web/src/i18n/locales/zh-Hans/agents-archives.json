@@ -19,7 +19,7 @@
   "load_failed": "无法加载已归档会话",
   "retry": "重试",
   "unsupported_title": "归档功能暂不可用",
-  "unsupported_body": "请更新 hub 及其助手以使用会话归档功能。",
+  "unsupported_body": "请更新 Persona 服务器及其助手以使用会话归档功能。",
   "client_web": "网页端",
   "client_ios": "iOS App",
   "client_macos": "Mac App",

@@ -122,7 +122,10 @@ function Services({ activeMachine }: { activeMachine?: Machine }) {
   const [refreshing, setRefreshing] = useState(false);
   const [category, setCategory] = useState<CategoryFilter>("all");
   const [query, setQuery] = useState("");
+  const mountedRef = useRef(true);
+  const scopeSeq = useRef(0);
   const seq = useRef(0);
+  const servicesAbortRef = useRef<AbortController | null>(null);
 
   // Bounded log viewer dialog state.
   const [logTarget, setLogTarget] = useState<MachineServiceItem | null>(null);
@@ -131,92 +134,144 @@ function Services({ activeMachine }: { activeMachine?: Machine }) {
   const [logError, setLogError] = useState("");
   const [logLoading, setLogLoading] = useState(false);
   const logSeq = useRef(0);
+  const logsAbortRef = useRef<AbortController | null>(null);
 
   // Explicit confirmation dialog state for start/stop/restart.
   const [confirming, setConfirming] = useState<{ item: MachineServiceItem; action: ServiceAction } | null>(null);
   const [acting, setActing] = useState(false);
-
-  const fetchServices = useCallback(
-    async (signal?: AbortSignal) => {
-      if (!mid || !online) return;
-      const mine = ++seq.current;
-      setRefreshing(true);
-      try {
-        const report = await api<MachineServicesReport>(`/machines/${enc(mid)}/services`, {
-          signal,
-          timeout: pastHub(25_000),
-        });
-        if (mine !== seq.current) return;
-        setLoad({
-          kind: "report",
-          report: {
-            ...report,
-            managers: report.managers ?? [],
-            services: report.services ?? [],
-            containers: report.containers ?? [],
-          },
-        });
-      } catch (e) {
-        if (isAbort(e) || mine !== seq.current) return;
-        const why = classifyUnavailable(e);
-        setLoad(why ? { kind: "unavailable", reason: why } : { kind: "error", text: errorText(e) });
-      } finally {
-        if (mine === seq.current) setRefreshing(false);
-      }
-    },
-    [mid, online],
-  );
+  const actingRef = useRef(false);
+  const actionSeq = useRef(0);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const fetchServices = useCallback(async () => {
+    if (!mid || !online) return;
+    servicesAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    servicesAbortRef.current = ctrl;
+    const mine = ++seq.current;
+    setRefreshing(true);
+    try {
+      const report = await api<MachineServicesReport>(`/machines/${enc(mid)}/services`, {
+        signal: ctrl.signal,
+        timeout: pastHub(25_000),
+      });
+      if (!mountedRef.current || mine !== seq.current) return;
+      setLoad({
+        kind: "report",
+        report: {
+          ...report,
+          managers: report.managers ?? [],
+          services: report.services ?? [],
+          containers: report.containers ?? [],
+        },
+      });
+    } catch (e) {
+      if (!mountedRef.current || isAbort(e) || mine !== seq.current) return;
+      const why = classifyUnavailable(e);
+      setLoad(why ? { kind: "unavailable", reason: why } : { kind: "error", text: errorText(e) });
+    } finally {
+      if (servicesAbortRef.current === ctrl) servicesAbortRef.current = null;
+      if (mountedRef.current && mine === seq.current) setRefreshing(false);
+    }
+  }, [mid, online]);
+
+  useEffect(() => {
+    const currentScope = ++scopeSeq.current;
+    servicesAbortRef.current?.abort();
+    servicesAbortRef.current = null;
+    logsAbortRef.current?.abort();
+    logsAbortRef.current = null;
+    seq.current++;
+    logSeq.current++;
+    actionSeq.current++;
+    actingRef.current = false;
     setLogTarget(null);
+    setLogData(null);
+    setLogError("");
+    setLogLoading(false);
     setConfirming(null);
+    setActing(false);
     if (!mid || !online) {
-      seq.current++;
       setLoad({ kind: "idle" });
       setRefreshing(false);
       return;
     }
     setLoad({ kind: "loading" });
-    const ctrl = new AbortController();
-    void fetchServices(ctrl.signal);
-    return () => ctrl.abort();
+    void fetchServices();
+    return () => {
+      if (scopeSeq.current === currentScope) {
+        scopeSeq.current++;
+      }
+      servicesAbortRef.current?.abort();
+      servicesAbortRef.current = null;
+      logsAbortRef.current?.abort();
+      logsAbortRef.current = null;
+      seq.current++;
+      logSeq.current++;
+      actionSeq.current++;
+      actingRef.current = false;
+    };
   }, [mid, online, fetchServices]);
 
   const fetchLogs = useCallback(
-    async (item: MachineServiceItem, lines: number, signal?: AbortSignal) => {
-      if (!mid) return;
+    async (item: MachineServiceItem, lines: number) => {
+      if (!mid || !online) return;
+      logsAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      logsAbortRef.current = ctrl;
       const mine = ++logSeq.current;
       setLogLoading(true);
       setLogError("");
       try {
         const qs = new URLSearchParams({ kind: item.kind, id: item.id, lines: String(lines) }).toString();
         const res = await api<MachineServiceLogsResult>(`/machines/${enc(mid)}/services/logs?${qs}`, {
-          signal,
+          signal: ctrl.signal,
           timeout: pastHub(20_000),
         });
-        if (mine !== logSeq.current) return;
+        if (!mountedRef.current || mine !== logSeq.current) return;
         setLogData(res);
       } catch (e) {
-        if (isAbort(e) || mine !== logSeq.current) return;
+        if (!mountedRef.current || isAbort(e) || mine !== logSeq.current) return;
         setLogError(errorText(e));
       } finally {
-        if (mine === logSeq.current) setLogLoading(false);
+        if (logsAbortRef.current === ctrl) logsAbortRef.current = null;
+        if (mountedRef.current && mine === logSeq.current) setLogLoading(false);
       }
     },
-    [mid],
+    [mid, online],
   );
 
   useEffect(() => {
-    if (!logTarget) return;
+    logsAbortRef.current?.abort();
+    logsAbortRef.current = null;
+    logSeq.current++;
+    if (!logTarget || !online) {
+      setLogData(null);
+      setLogError("");
+      setLogLoading(false);
+      return;
+    }
     setLogData(null);
-    const ctrl = new AbortController();
-    void fetchLogs(logTarget, logLines, ctrl.signal);
-    return () => ctrl.abort();
-  }, [logTarget, logLines, fetchLogs]);
+    void fetchLogs(logTarget, logLines);
+    return () => {
+      logsAbortRef.current?.abort();
+      logsAbortRef.current = null;
+      logSeq.current++;
+    };
+  }, [logTarget, logLines, online, fetchLogs]);
 
   const runAction = async () => {
-    if (!confirming || !mid) return;
+    if (!confirming || !mid || !online || actingRef.current) return;
     const { item, action } = confirming;
+    const scope = scopeSeq.current;
+    const mine = ++actionSeq.current;
+    actingRef.current = true;
     setActing(true);
     try {
       await api(`/machines/${enc(mid)}/services/action`, {
@@ -224,13 +279,18 @@ function Services({ activeMachine }: { activeMachine?: Machine }) {
         json: { kind: item.kind, id: item.id, action, confirmed: true },
         timeout: pastHub(30_000),
       });
+      if (!mountedRef.current || scope !== scopeSeq.current || mine !== actionSeq.current) return;
       toast(t("machines-services.action_succeeded", { action: actionLabel(action), name: item.name }), "ok");
       setConfirming(null);
       void fetchServices();
     } catch (e) {
+      if (!mountedRef.current || scope !== scopeSeq.current || mine !== actionSeq.current) return;
       toast(t("machines-services.action_failed", { error: errorText(e) }), "error");
     } finally {
-      setActing(false);
+      if (scope === scopeSeq.current && mine === actionSeq.current) {
+        actingRef.current = false;
+        if (mountedRef.current) setActing(false);
+      }
     }
   };
 

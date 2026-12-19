@@ -91,4 +91,15 @@ describe("deadline calendar download", () => {
     expect(unfold(file)).toContain("SUMMARY:" + words + "\\, tea\\; milk\\\\coffee\\nLOCATION:home\\nend\\nfinish\r\n");
     expect(file.replaceAll("\r\n", "")).not.toMatch(/[\r\n]/);
   });
+
+  it("falls back cleanly when updatedAt or createdAt is missing or unparseable", () => {
+    const base = visible([todo("fallback-1", "Malformed update", { due_at: "2026-11-01T09:00:00Z", created_at: "2026-11-02T10:11:12Z", updated_at: "not-a-date" })]);
+    expect(deadlineCalendar(base, source)).toContain("DTSTAMP:20261102T101112Z\r\n");
+
+    const missingBoth = visible([todo("fallback-2", "No timestamps", { due_at: "2026-11-01T09:00:00Z", created_at: "", updated_at: "" })]);
+    expect(deadlineCalendar(missingBoth, source)).toContain("DTSTAMP:20261101T090000Z\r\n");
+
+    const directInvalidStart = [{ ...missingBoth[0], dueDate: "2026-11-01", start: Number.NaN }];
+    expect(deadlineCalendar(directInvalidStart, source)).toContain("DTSTAMP:19700101T000000Z\r\n");
+  });
 });

@@ -63,6 +63,38 @@
     {
       "name": "brief_row_handle_failed",
       "value": "Couldn’t mark as handled. Try again."
+    },
+    {
+      "name": "brief_row_recheck_returned",
+      "value": "Returned to supervisor: {reason}"
+    },
+    {
+      "name": "brief_row_recheck_reason_repository",
+      "value": "Delivery associations changed"
+    },
+    {
+      "name": "brief_row_recheck_reason_links",
+      "value": "Delivery links changed"
+    },
+    {
+      "name": "brief_row_recheck_reason_completion",
+      "value": "Completion requirements changed"
+    },
+    {
+      "name": "brief_row_recheck_reason_delivery",
+      "value": "Delivery changed"
+    },
+    {
+      "name": "brief_row_recheck_loading",
+      "value": "Checking the review request status…"
+    },
+    {
+      "name": "brief_row_recheck_queued",
+      "value": "The review request is queued for your supervisor. Pass will be available after a fresh review."
+    },
+    {
+      "name": "brief_row_recheck_retrying",
+      "value": "The request is waiting to send and will retry automatically. Pass will be available after a fresh review."
     }
   ]
 }

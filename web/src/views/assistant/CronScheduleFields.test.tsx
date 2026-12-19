@@ -62,8 +62,13 @@ const open = async () => {
   await flush(40); // lets the real 300 ms Cron validation timer finish
 };
 const editor = () => document.querySelector<HTMLElement>("[data-cron-schedule]")!;
-const advanced = () => editor().querySelector<HTMLDetailsElement>("[data-cron-advanced]")!;
+const advanced = () => editor().querySelector<HTMLElement>("[data-cron-advanced]")!;
+/** The raw Cron fold's header: aria-expanded says whether it is open; what it holds mounts when it opens. */
+const advancedHeader = () => advanced().querySelector<HTMLButtonElement>(":scope > button[aria-expanded]")!;
+const advancedOpen = () => advancedHeader().getAttribute("aria-expanded") === "true";
 const raw = () => advanced().querySelector<HTMLInputElement>("input")!;
+/** The expression the folded header shows (the raw field itself mounts when the fold opens). */
+const shownCron = () => advancedHeader().querySelector("code")!.textContent;
 const frequency = () => editor().querySelector<HTMLSelectElement>("select")!;
 const time = () => editor().querySelector<HTMLInputElement>('input[type="time"]')!;
 const save = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Save")!;
@@ -82,11 +87,11 @@ describe("structured Cron editor", () => {
     expect(frequency().value).toBe("weekdays");
     expect(time().value).toBe("09:30");
     expect(editor().querySelector("[data-cron-summary]")!.textContent).toBe("Every weekday at 09:30");
-    expect(advanced().open).toBe(false);
+    expect(advancedOpen()).toBe(false);
 
     await change(time(), "10:45");
     await flush(40);
-    expect(raw().value).toBe("45 10 * * 1-5");
+    expect(shownCron()).toBe("45 10 * * 1-5");
     expect(editor().querySelector("[data-cron-summary]")!.textContent).toBe("Every weekday at 10:45");
     await click(save());
     await flush();
@@ -98,19 +103,19 @@ describe("structured Cron editor", () => {
     await open();
     await change(frequency(), "weekly");
     for (const day of ["Wed", "Fri"]) await click(editor().querySelector(`button[aria-label="${day}"]`)!);
-    expect(raw().value).toBe("30 9 * * 1,3,5");
+    expect(shownCron()).toBe("30 9 * * 1,3,5");
     expect(editor().querySelector("[data-cron-summary]")!.textContent).toBe("Every Mon, Wed, Fri at 09:30");
 
     await change(frequency(), "monthly");
     await change(editor().querySelectorAll<HTMLSelectElement>("select")[1], "31");
-    expect(raw().value).toBe("30 9 31 * *");
+    expect(shownCron()).toBe("30 9 31 * *");
     expect(editor().textContent).toContain("Days 29–31 are skipped");
   });
 
   it("syncs a standard raw edit back to the controls and blocks an invalid expression", async () => {
     await open();
-    await click(advanced().querySelector("summary")!);
-    expect(advanced().open).toBe(true);
+    await click(advancedHeader());
+    expect(advancedOpen()).toBe(true);
     await change(raw(), "0 18 * * 1,3");
     expect(frequency().value).toBe("weekly");
     expect(time().value).toBe("18:00");
@@ -119,7 +124,7 @@ describe("structured Cron editor", () => {
 
     await change(raw(), "bad");
     await flush(40);
-    expect(advanced().open).toBe(true);
+    expect(advancedOpen()).toBe(true);
     expect(frequency().value).toBe("custom");
     expect(raw().value).toBe("bad");
     expect(document.body.textContent).toContain("Use 5 fields: minute, hour, day of month, month, and day of week.");
@@ -130,7 +135,7 @@ describe("structured Cron editor", () => {
 
   it("blocks a fast save before the edited Cron has been validated", async () => {
     await open();
-    await click(advanced().querySelector("summary")!);
+    await click(advancedHeader());
     const previousFetch = fetch;
     let resolvePending!: (response: Response) => void;
     const pending = new Promise<Response>((resolve) => { resolvePending = resolve; });
@@ -173,7 +178,7 @@ describe("structured Cron editor", () => {
     await open();
     const runNow = [...document.querySelectorAll<HTMLButtonElement>("button")]
       .find((button) => button.textContent === "Run now")!;
-    expect(advanced().open).toBe(false);
+    expect(advancedOpen()).toBe(false);
     expect(runNow.disabled).toBe(false);
     expect(save().disabled).toBe(true);
 
@@ -194,7 +199,7 @@ describe("structured Cron editor", () => {
     const title = document.querySelector<HTMLInputElement>('[role="dialog"] input:not([type])')!;
     await change(title, "Review again");
     expect(save().disabled).toBe(false);
-    await click(advanced().querySelector("summary")!);
+    await click(advancedHeader());
     const selected = editor().querySelector<HTMLButtonElement>('button[title="0 9 * * 1-5"]')!;
     expect(selected.getAttribute("aria-pressed")).toBe("true");
     await click(selected);
@@ -206,7 +211,7 @@ describe("structured Cron editor", () => {
     await open();
     await change(time(), "");
     expect(time().value).toBe("");
-    expect(raw().value).toBe("30 9 * * 1-5");
+    expect(shownCron()).toBe("30 9 * * 1-5");
     expect(editor().textContent).toContain("Choose a time.");
     expect(save().disabled).toBe(true);
     await click(save());
@@ -214,7 +219,7 @@ describe("structured Cron editor", () => {
 
     await change(time(), "10:45");
     await flush(40);
-    expect(raw().value).toBe("45 10 * * 1-5");
+    expect(shownCron()).toBe("45 10 * * 1-5");
     expect(save().disabled).toBe(false);
   });
 
@@ -222,7 +227,7 @@ describe("structured Cron editor", () => {
     task = { ...task, cron: "@daily" };
     await open();
     expect(frequency().value).toBe("custom");
-    expect(advanced().open).toBe(true);
+    expect(advancedOpen()).toBe(true);
     expect(raw().value).toBe("@daily");
     expect(raw().getAttribute("aria-invalid")).toBeNull();
 
@@ -239,7 +244,7 @@ describe("structured Cron editor", () => {
     task = { ...task, cron: "*/15 * * * *" };
     await open();
     expect(frequency().value).toBe("custom");
-    expect(advanced().open).toBe(true);
+    expect(advancedOpen()).toBe(true);
     expect(raw().value).toBe("*/15 * * * *");
     expect(editor().querySelector("[data-cron-custom]")!.textContent).toContain("stays unchanged");
 

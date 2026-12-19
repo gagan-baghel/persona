@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/repositorywire"
 )
 
 func TestWorkspaceNamingSharedFixture(t *testing.T) {
@@ -19,7 +19,7 @@ func TestWorkspaceNamingSharedFixture(t *testing.T) {
 		row.SourceSnapshot.CloneURL = row.SourceSnapshot.Identity.CanonicalURL
 		row.SourceSnapshot.TransportOrigin = "canonical_default"
 		row.SourceSnapshot.CatalogRevision = 1
-		s.Repositories, _ = repository.Snapshot(s.Manager, s.TodoID, 1, []repository.TaskRepository{{RepoID: row.RepoID, RequestedRef: row.RequestedRef, SourceSnapshot: row.SourceSnapshot}}, []string{row.RepoID})
+		s.Repositories, _ = repositorywire.Snapshot(s.Manager, s.TodoID, 1, []repositorywire.TaskRepository{{RepoID: row.RepoID, RequestedRef: row.RequestedRef, SourceSnapshot: row.SourceSnapshot}}, []string{row.RepoID})
 		p := Resolve(s, NodeContext{Home: "/home/example", PersonaHome: "/home/example/.persona"})
 		if p.Plan == nil {
 			t.Fatal(p.Diagnostics)
@@ -60,9 +60,9 @@ func TestWorkspaceNamingPreviewMetadataFixture(t *testing.T) {
 	}
 	s := source()
 	s.Rules.BranchTemplate = "work/{base-branch}/{task-id}"
-	s.Repositories.Repositories[0].RequestedRef = repository.RequestedRef{Kind: "branch", Value: "release/next"}
+	s.Repositories.Repositories[0].RequestedRef = repositorywire.RequestedRef{Kind: "branch", Value: "release/next"}
 	api := s.Repositories.Repositories[0]
-	api.RepoID, api.DirectoryAlias, api.RequestedRef = "api", "api", repository.RequestedRef{Kind: "default"}
+	api.RepoID, api.DirectoryAlias, api.RequestedRef = "api", "api", repositorywire.RequestedRef{Kind: "default"}
 	s.Repositories.Repositories = append(s.Repositories.Repositories, api)
 	got := Resolve(s, NodeContext{Home: "/home/example"})
 	if got.Status != "incomplete" || got.Plan != nil || !reflect.DeepEqual(got.SystemDefaults, want.SystemDefaults) || !reflect.DeepEqual(got.BranchSources, want.BranchSources) {

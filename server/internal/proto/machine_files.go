@@ -41,13 +41,171 @@ const (
 	CodeMachineFileNotEmpty = "machine_file_not_empty"
 )
 
+// MachineFileRootID identifies one quick root shortcut.
+type MachineFileRootID string
+
+// String returns the root ID as it is on the wire.
+func (id MachineFileRootID) String() string { return string(id) }
+
+// Valid reports whether id is non-empty.
+func (id MachineFileRootID) Valid() bool { return id != "" }
+
+// MachineFileUploadID identifies one in-flight streaming upload.
+type MachineFileUploadID string
+
+// String returns the upload ID as it is on the wire.
+func (id MachineFileUploadID) String() string { return string(id) }
+
+// Valid reports whether id is non-empty.
+func (id MachineFileUploadID) Valid() bool { return id != "" }
+
+// MachineFileRootKind classifies a quick root shortcut.
+// Unknown values keep their raw string on JSON round-trips and are not Valid.
+type MachineFileRootKind string
+
+const (
+	MachineFileRootKindHome      MachineFileRootKind = "home"
+	MachineFileRootKindDrive     MachineFileRootKind = "drive"
+	MachineFileRootKindWorkspace MachineFileRootKind = "workspace"
+	MachineFileRootKindConfig    MachineFileRootKind = "config"
+)
+
+// MachineFileRootKinds lists the known root shortcut kinds in order.
+var MachineFileRootKinds = []MachineFileRootKind{
+	MachineFileRootKindHome,
+	MachineFileRootKindDrive,
+	MachineFileRootKindWorkspace,
+	MachineFileRootKindConfig,
+}
+
+// Valid reports whether k is one of MachineFileRootKinds.
+func (k MachineFileRootKind) Valid() bool {
+	switch k {
+	case MachineFileRootKindHome, MachineFileRootKindDrive, MachineFileRootKindWorkspace, MachineFileRootKindConfig:
+		return true
+	}
+	return false
+}
+
+// String returns the root kind as it is on the wire.
+func (k MachineFileRootKind) String() string { return string(k) }
+
+// MachineFileEntryKind classifies one directory entry.
+// Unknown values keep their raw string on JSON round-trips and are not Valid.
+type MachineFileEntryKind string
+
+const (
+	MachineFileEntryKindDir     MachineFileEntryKind = "dir"
+	MachineFileEntryKindFile    MachineFileEntryKind = "file"
+	MachineFileEntryKindSymlink MachineFileEntryKind = "symlink"
+	MachineFileEntryKindOther   MachineFileEntryKind = "other"
+)
+
+// MachineFileEntryKinds lists the known directory entry kinds in order.
+var MachineFileEntryKinds = []MachineFileEntryKind{
+	MachineFileEntryKindDir,
+	MachineFileEntryKindFile,
+	MachineFileEntryKindSymlink,
+	MachineFileEntryKindOther,
+}
+
+// Valid reports whether k is one of MachineFileEntryKinds.
+func (k MachineFileEntryKind) Valid() bool {
+	switch k {
+	case MachineFileEntryKindDir, MachineFileEntryKindFile, MachineFileEntryKindSymlink, MachineFileEntryKindOther:
+		return true
+	}
+	return false
+}
+
+// String returns the entry kind as it is on the wire.
+func (k MachineFileEntryKind) String() string { return string(k) }
+
+// MachineFileTargetKind classifies a safely resolved symlink target.
+// Unknown values keep their raw string on JSON round-trips and are not Valid.
+type MachineFileTargetKind string
+
+const (
+	MachineFileTargetKindDir   MachineFileTargetKind = "dir"
+	MachineFileTargetKindFile  MachineFileTargetKind = "file"
+	MachineFileTargetKindOther MachineFileTargetKind = "other"
+)
+
+// MachineFileTargetKinds lists the known symlink target kinds in order.
+var MachineFileTargetKinds = []MachineFileTargetKind{
+	MachineFileTargetKindDir,
+	MachineFileTargetKindFile,
+	MachineFileTargetKindOther,
+}
+
+// Valid reports whether k is one of MachineFileTargetKinds.
+func (k MachineFileTargetKind) Valid() bool {
+	switch k {
+	case MachineFileTargetKindDir, MachineFileTargetKindFile, MachineFileTargetKindOther:
+		return true
+	}
+	return false
+}
+
+// String returns the target kind as it is on the wire.
+func (k MachineFileTargetKind) String() string { return string(k) }
+
+// MachineFileCreateKind selects the entry type a create operation makes.
+// Unknown values keep their raw string on JSON round-trips and are not Valid.
+type MachineFileCreateKind string
+
+const (
+	MachineFileCreateKindFile MachineFileCreateKind = "file"
+	MachineFileCreateKindDir  MachineFileCreateKind = "dir"
+)
+
+// MachineFileCreateKinds lists the known create kinds in order.
+var MachineFileCreateKinds = []MachineFileCreateKind{MachineFileCreateKindFile, MachineFileCreateKindDir}
+
+// Valid reports whether k is one of MachineFileCreateKinds.
+func (k MachineFileCreateKind) Valid() bool {
+	return k == MachineFileCreateKindFile || k == MachineFileCreateKindDir
+}
+
+// String returns the create kind as it is on the wire.
+func (k MachineFileCreateKind) String() string { return string(k) }
+
+// MachineFileDeleteKind identifies the entry type a delete operation removed.
+// Unknown values keep their raw string on JSON round-trips and are not Valid.
+type MachineFileDeleteKind string
+
+const (
+	MachineFileDeleteKindFile    MachineFileDeleteKind = "file"
+	MachineFileDeleteKindDir     MachineFileDeleteKind = "dir"
+	MachineFileDeleteKindSymlink MachineFileDeleteKind = "symlink"
+)
+
+// MachineFileDeleteKinds lists the known delete result kinds in order.
+var MachineFileDeleteKinds = []MachineFileDeleteKind{
+	MachineFileDeleteKindFile,
+	MachineFileDeleteKindDir,
+	MachineFileDeleteKindSymlink,
+}
+
+// Valid reports whether k is one of MachineFileDeleteKinds.
+func (k MachineFileDeleteKind) Valid() bool {
+	switch k {
+	case MachineFileDeleteKindFile, MachineFileDeleteKindDir, MachineFileDeleteKindSymlink:
+		return true
+	}
+	return false
+}
+
+// String returns the delete result kind as it is on the wire.
+func (k MachineFileDeleteKind) String() string { return string(k) }
+
 // MachineFileRoot describes a quick root shortcut surfaced in the Web file browser.
 type MachineFileRoot struct {
-	ID     string `json:"id"`
-	Label  string `json:"label"`
-	Path   string `json:"path"`
-	Kind   string `json:"kind"` // home, drive, workspace, config
-	Exists bool   `json:"exists"`
+	ID     MachineFileRootID   `json:"id"`
+	Label  string              `json:"label"`
+	Path   string              `json:"path"`
+	Kind   MachineFileRootKind `json:"kind"` // home, drive, workspace, config
+	Exists bool                `json:"exists"`
 }
 
 // MachineFileRootsResponse lists quick root shortcuts for a machine.
@@ -66,20 +224,20 @@ type MachineFileListRequest struct {
 
 // MachineFileEntry describes one entry in a single-level directory listing.
 type MachineFileEntry struct {
-	Name            string    `json:"name"`
-	Path            string    `json:"path"`
-	Kind            string    `json:"kind"` // dir, file, symlink, other
-	Size            int64     `json:"size"`
-	Mode            string    `json:"mode"`
-	Perm            uint32    `json:"perm"`
-	ModTime         time.Time `json:"mtime"`
-	Symlink         bool      `json:"symlink,omitempty"`
-	LinkTarget      string    `json:"link_target,omitempty"`
-	LinkBroken      bool      `json:"link_broken,omitempty"`
-	TargetKind      string    `json:"target_kind,omitempty"` // dir, file, other when symlink resolves safely
-	Sensitive       bool      `json:"sensitive,omitempty"`
-	SensitiveReason string    `json:"sensitive_reason,omitempty"`
-	Binary          bool      `json:"binary,omitempty"`
+	Name            string                `json:"name"`
+	Path            string                `json:"path"`
+	Kind            MachineFileEntryKind  `json:"kind"` // dir, file, symlink, other
+	Size            int64                 `json:"size"`
+	Mode            string                `json:"mode"`
+	Perm            uint32                `json:"perm"`
+	ModTime         time.Time             `json:"mtime"`
+	Symlink         bool                  `json:"symlink,omitempty"`
+	LinkTarget      string                `json:"link_target,omitempty"`
+	LinkBroken      bool                  `json:"link_broken,omitempty"`
+	TargetKind      MachineFileTargetKind `json:"target_kind,omitempty"` // dir, file, other when symlink resolves safely
+	Sensitive       bool                  `json:"sensitive,omitempty"`
+	SensitiveReason string                `json:"sensitive_reason,omitempty"`
+	Binary          bool                  `json:"binary,omitempty"`
 }
 
 // MachineFileListResponse returns a single-level directory listing with canonical path metadata.
@@ -202,12 +360,12 @@ type MachineFileWriteResponse struct {
 
 // MachineFileCreateRequest creates a new regular file ("file") or directory ("dir") inside Dir.
 type MachineFileCreateRequest struct {
-	Dir              string `json:"dir"`
-	Name             string `json:"name"`
-	Kind             string `json:"kind"` // "file" or "dir"
-	Root             string `json:"root,omitempty"`
-	Text             string `json:"text,omitempty"`
-	ConfirmSensitive bool   `json:"confirm_sensitive,omitempty"`
+	Dir              string                `json:"dir"`
+	Name             string                `json:"name"`
+	Kind             MachineFileCreateKind `json:"kind"` // "file" or "dir"
+	Root             string                `json:"root,omitempty"`
+	Text             string                `json:"text,omitempty"`
+	ConfirmSensitive bool                  `json:"confirm_sensitive,omitempty"`
 }
 
 // MachineFileCreateResponse returns the created entry metadata.
@@ -244,10 +402,10 @@ type MachineFileDeleteRequest struct {
 
 // MachineFileDeleteResponse confirms deletion of a single entry.
 type MachineFileDeleteResponse struct {
-	Path          string `json:"path"`
-	CanonicalPath string `json:"canonical_path"`
-	Kind          string `json:"kind"`
-	Deleted       bool   `json:"deleted"`
+	Path          string                `json:"path"`
+	CanonicalPath string                `json:"canonical_path"`
+	Kind          MachineFileDeleteKind `json:"kind"`
+	Deleted       bool                  `json:"deleted"`
 }
 
 // MachineFileUploadBeginRequest opens a bounded streaming upload into a directory temp file.
@@ -262,29 +420,29 @@ type MachineFileUploadBeginRequest struct {
 
 // MachineFileUploadBeginResponse identifies the open streaming upload session and its bounds.
 type MachineFileUploadBeginResponse struct {
-	UploadID   string `json:"upload_id"`
-	Dir        string `json:"dir"`
-	Name       string `json:"name"`
-	MaxBytes   int64  `json:"max_bytes"`
-	ChunkBytes int    `json:"chunk_bytes"`
+	UploadID   MachineFileUploadID `json:"upload_id"`
+	Dir        string              `json:"dir"`
+	Name       string              `json:"name"`
+	MaxBytes   int64               `json:"max_bytes"`
+	ChunkBytes int                 `json:"chunk_bytes"`
 }
 
 // MachineFileUploadChunkRequest appends one sequential byte chunk to an open streaming upload.
 type MachineFileUploadChunkRequest struct {
-	UploadID string `json:"upload_id"`
-	Offset   int64  `json:"offset"`
-	Data     []byte `json:"data"`
+	UploadID MachineFileUploadID `json:"upload_id"`
+	Offset   int64               `json:"offset"`
+	Data     []byte              `json:"data"`
 }
 
 // MachineFileUploadChunkResponse acknowledges the cumulative bytes written.
 type MachineFileUploadChunkResponse struct {
-	UploadID string `json:"upload_id"`
-	Written  int64  `json:"written"`
+	UploadID MachineFileUploadID `json:"upload_id"`
+	Written  int64               `json:"written"`
 }
 
 // MachineFileUploadEndRequest finalizes and atomically commits a streaming upload.
 type MachineFileUploadEndRequest struct {
-	UploadID string `json:"upload_id"`
+	UploadID MachineFileUploadID `json:"upload_id"`
 }
 
 // MachineFileUploadEndResponse returns the committed file metadata and SHA-256 checksum.
@@ -297,5 +455,5 @@ type MachineFileUploadEndResponse struct {
 
 // MachineFileUploadAbortRequest cancels an in-flight upload and removes its partial temp file.
 type MachineFileUploadAbortRequest struct {
-	UploadID string `json:"upload_id"`
+	UploadID MachineFileUploadID `json:"upload_id"`
 }

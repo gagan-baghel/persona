@@ -2,53 +2,71 @@ package hub
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"math"
+	"slices"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-// One center per group (docs/archive/operations/plan-hub-center.md 2, docs/server/mesh.md "Primary"): every hub of a mesh group keeps which hub
-// it takes for the center and a term; the larger term wins wherever records meet, so the whole group comes to agree.
-// A hub alone is its own center. Using another hub's code joins this hub (with its whole group) to that hub's group:
-// the center becomes that group's, under a term larger than both had. "Set as center" in the admin page adds one to
-// the term. A center that cannot be reached is never replaced by itself (two centers at once would split the state):
-// members answer the apps 503 center_unreachable until someone sets another center by hand; an old center coming back
-// hears the larger term and becomes a member.
-
+// A group elects one center. A higher term wins, with the smaller center ID breaking ties.
 type meshGroup struct {
 	Center string `json:"center"`
 	Term   int64  `json:"term"`
 }
 
+func (g meshGroup) newerThan(old meshGroup) bool {
+	return g.Center != "" && (g.Term > old.Term || g.Term == old.Term && (old.Center == "" || g.Center < old.Center))
+}
+
 var errCenterOffline = i18n.Err("hub-mesh_group.center_offline")
+var errMeshElection = errors.New("mesh election could not be committed")
 
 // loadGroup reads the group's center from the database (a hub that never had one is its own, term 0).
 func (h *Hub) loadGroup(ctx context.Context) {
-	g := meshGroup{Center: h.hubID()}
+	ms := &h.mesh
+	ms.groupMu.Lock()
+	defer ms.groupMu.Unlock()
+	self := h.hubID()
+	g := meshGroup{Center: self}
 	if cs := h.centerStore(); cs != nil {
-		center, term, ok, err := cs.MeshGroup(ctx, h.hubID())
+		center, term, ok, err := cs.MeshGroup(ctx, self)
 		if err != nil {
+			ms.mu.Lock()
+			ms.groupUnread = true
+			ms.mu.Unlock()
 			h.logf("mesh: load the group's center: %v", err)
-		} else if ok && center != "" {
+			return
+		}
+		if ok && center != "" {
 			g = meshGroup{Center: center, Term: term}
 		}
 	}
-	ms := &h.mesh
 	ms.mu.Lock()
-	ms.group = g
+	recovered := ms.groupUnread
+	ms.group, ms.groupUnread = g, false
 	ms.mu.Unlock()
-	if g.Center != h.hubID() {
+	if recovered {
+		h.groupChanged("", g.Center)
+	} else if g.Center != self {
 		h.logf("mesh: a member of the group whose center is %s (term %d)", shortID(g.Center), g.Term)
 	}
 }
 
-// group is the center this hub has and its term.
 func (h *Hub) group() meshGroup {
 	ms := &h.mesh
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
+	if ms.running && ms.groupUnread {
+		return meshGroup{}
+	}
 	g := ms.group
 	if !ms.running || g.Center == "" {
 		g.Center = h.hubID()
@@ -56,121 +74,177 @@ func (h *Hub) group() meshGroup {
 	return g
 }
 
-// centerID is the group's center (this hub when it is alone, or the mesh is not running).
 func (h *Hub) centerID() string { return h.group().Center }
 
-// isCenter: this hub serves the apps and drives the computers (a hub without peers always does).
 func (h *Hub) isCenter() bool { return h.centerID() == h.hubID() }
 
-// isMember: another hub is the center; this one passes the apps' requests and its computers' streams on to it.
 func (h *Hub) isMember() bool { return !h.isCenter() }
 
-// centerReachable: there is a way over the links to the center (always, for the center itself).
-func (h *Hub) centerReachable() bool {
-	c := h.centerID()
-	return c == h.hubID() || h.meshView().reachable(c)
-}
-
-// adoptGroup takes the center a record (or a pairing) says when its term is larger; at the same term the smaller
-// center hub_id wins, so two hubs that raced settle the same way everywhere. It reports whether anything changed.
+// Adopt a newer remote election and remember a failed durable write for the next refresh.
 func (h *Hub) adoptGroup(center string, term int64, why string) bool {
-	if center == "" {
-		return false
-	}
-	ms := &h.mesh
-	ms.mu.Lock()
-	cur := ms.group
-	if cur.Center == "" {
-		cur.Center = h.hubID()
-	}
-	if term < cur.Term || term == cur.Term && (center == cur.Center || center > cur.Center) {
-		ms.mu.Unlock()
-		return false
-	}
-	ms.group = meshGroup{Center: center, Term: term}
-	ms.mu.Unlock()
-	h.logf("mesh: the center is now %s, term %d (%s)", h.hubLabel(center), term, why)
-	h.saveGroup(meshGroup{Center: center, Term: term})
-	h.groupChanged(cur.Center, center)
-	return true
+	return h.adoptPeerGroup(nil, meshGroup{center, term}, why)
 }
 
-// setGroup makes center the center under a term past every one this hub has seen (joining, set as center).
-func (h *Hub) setGroup(center string, atLeast int64, why string) meshGroup {
+func (h *Hub) adoptPeerGroup(from *peerLink, proposal meshGroup, why string) bool {
 	ms := &h.mesh
-	ms.mu.Lock()
-	cur := ms.group
-	if cur.Center == "" {
-		cur.Center = h.hubID()
+	ms.groupMu.Lock()
+	defer ms.groupMu.Unlock()
+	if from != nil && !h.activePeer(from) {
+		return false
 	}
-	term := max(cur.Term, atLeast) + 1
-	for _, r := range ms.records {
-		term = max(term, r.Term+1)
-	}
-	g := meshGroup{Center: center, Term: term}
-	ms.group = g
-	ms.mu.Unlock()
-	h.logf("mesh: the center is now %s, term %d (%s)", h.hubLabel(center), term, why)
-	h.saveGroup(g)
-	h.groupChanged(cur.Center, center)
-	return g
-}
-
-func (h *Hub) saveGroup(g meshGroup) {
-	if cs := h.centerStore(); cs != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := cs.SaveMeshGroup(ctx, h.hubID(), g.Center, g.Term); err != nil {
-			h.logf("mesh: save the group's center: %v", err)
+	_, changed, err := h.changeGroupLocked(proposal.Center, proposal.Term, false, why)
+	if err != nil {
+		if proposal.newerThan(ms.pendingGroup) {
+			ms.pendingGroup = proposal
+			ms.pendingPeer, ms.pendingCredential = "", ""
+			if from != nil {
+				ms.pendingPeer, ms.pendingCredential = from.hubID, from.credential
+			}
 		}
+		h.logf("mesh: adopt group: %v", err)
+	}
+	return changed
+}
+
+// setGroup selects a term greater than every term this hub has seen.
+func (h *Hub) setGroup(center string, atLeast int64, why string) (meshGroup, error) {
+	ms := &h.mesh
+	ms.groupMu.Lock()
+	defer ms.groupMu.Unlock()
+	g, _, err := h.changeGroupLocked(center, atLeast, true, why)
+	return g, err
+}
+
+func (h *Hub) selectPairedGroupLocked(center string, term int64, why string) (meshGroup, error) {
+	cur := h.group()
+	g, _, err := h.changeGroupLocked(center, term, true, why)
+	if err != nil {
+		h.mesh.pendingLocal = meshGroup{center, term}
+		if g.Center == center && g.Term > cur.Term {
+			// The last peer is already gone. Serve locally while persistence retries.
+			h.mesh.pendingLocal = g
+			h.installGroup(cur, g, why)
+		}
+		h.logf("mesh: set group: %v", err)
+	}
+	return g, err
+}
+
+func (h *Hub) proposeGroupLocked(cur, g meshGroup, promote bool) (meshGroup, error) {
+	ms := &h.mesh
+	if cur.Center == "" {
+		return cur, errors.New("mesh: group has not been loaded")
+	}
+	if g.Center == "" || !promote && !g.newerThan(cur) {
+		return cur, nil
+	}
+	if promote {
+		ms.mu.Lock()
+		g.Term = max(g.Term, cur.Term, ms.pendingGroup.Term)
+		for _, r := range ms.records {
+			g.Term = max(g.Term, r.Term)
+		}
+		ms.mu.Unlock()
+		if g.Term == math.MaxInt64 {
+			return cur, errors.New("mesh: group term exhausted")
+		}
+		g.Term++
+	}
+	return g, nil
+}
+
+func (h *Hub) changeGroupLocked(center string, term int64, promote bool, why string) (meshGroup, bool, error) {
+	ms := &h.mesh
+	cur := h.group()
+	g, err := h.proposeGroupLocked(cur, meshGroup{center, term}, promote)
+	if err != nil || g == cur {
+		return cur, false, err
+	}
+	durable, err := h.persistElection(g, promote)
+	if err != nil {
+		return g, false, err
+	}
+	ms.pendingLocal = meshGroup{}
+	h.installGroup(cur, durable, why)
+	return durable, true, nil
+}
+
+func (h *Hub) persistElection(g meshGroup, promote bool) (meshGroup, error) {
+	cs := h.centerStore()
+	if cs == nil {
+		return g, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if pg, ok := cs.(*db.DB); ok {
+		return persistGroup(ctx, pg.QueryRow, h.hubID(), g, promote)
+	}
+	return g, cs.SaveMeshGroup(ctx, h.hubID(), g.Center, g.Term)
+}
+
+func (h *Hub) installGroup(cur, next meshGroup, why string) {
+	ms := &h.mesh
+	ms.mu.Lock()
+	ms.group = next
+	ms.mu.Unlock()
+	if cur != next {
+		h.logf("mesh: the center is now %s, term %d (%s)", h.hubLabel(next.Center), next.Term, why)
+		h.groupChanged(cur.Center, next.Center)
 	}
 }
 
-// groupChanged acts on a new center: this hub's role may have changed (it starts or stops driving its computers and
-// serving apps), every hub's record says the new center, and a member hands its credentials over.
+// Concurrent writers of one identity merge by term, then by bytewise center ID.
+func persistGroup(ctx context.Context, queryRow func(context.Context, string, ...any) pgx.Row, self string, proposed meshGroup, promote bool) (meshGroup, error) {
+	for {
+		var winner meshGroup
+		err := queryRow(ctx, `INSERT INTO mesh_group (hub_id, center, term) VALUES ($1, $2, $3)
+			ON CONFLICT (hub_id) DO UPDATE SET
+				center = CASE WHEN EXCLUDED.term > mesh_group.term THEN EXCLUDED.center
+					WHEN EXCLUDED.term < mesh_group.term THEN mesh_group.center
+					ELSE LEAST(EXCLUDED.center COLLATE "C", mesh_group.center COLLATE "C") END,
+				term = GREATEST(EXCLUDED.term, mesh_group.term), updated_at = now()
+			RETURNING center, term`, self, proposed.Center, proposed.Term).Scan(&winner.Center, &winner.Term)
+		if err != nil || !promote || winner == proposed {
+			return winner, err
+		}
+		if winner.Term == math.MaxInt64 {
+			return winner, errors.New("mesh: group term exhausted")
+		}
+		proposed.Term = winner.Term + 1
+	}
+}
+
+// Switch local responsibilities and redirect clients to the new center.
 func (h *Hub) groupChanged(oldCenter, newCenter string) {
 	defer h.assistantUpdated() // a member's assistant stands by
 	self := h.hubID()
 	switch {
 	case oldCenter == self && newCenter != self:
 		h.logf("mesh: this hub is a member now: its apps go to the center, its computers too")
-		h.becameMember()
+		h.dropAppConnections("this hub joined a group: the center serves the apps now")
+		h.fleetRegroup()
 	case oldCenter != self && newCenter == self:
 		h.logf("mesh: this hub is the center now")
-		h.becameCenter()
+		h.dropAppConnections("this hub is the center now")
+		h.fleetRegroup()
 	case oldCenter != newCenter:
 		h.dropAppConnections("the group has another center") // passing on to the old one: reconnect to the new one
 	}
 	h.mesh.mu.Lock()
-	h.mesh.handedTo = ""
+	h.mesh.handedTo = meshGroup{}
+	h.mesh.stopHandoverRetry()
+	h.mesh.peerAuth = nil
 	h.mesh.mu.Unlock()
 	h.meshPublish(true)
 	h.meshRebuild()
 	h.sendLinkEndpoints()
 }
 
-// becameMember: this hub stops driving its computers (the center connects through it) and serving apps (their
-// connections are dropped: they come back and are passed on to the center).
-func (h *Hub) becameMember() {
-	h.dropAppConnections("this hub joined a group: the center serves the apps now")
-	h.fleetRegroup() // the manager parks the machines: the center connects them through this hub
-}
-
-// becameCenter: this hub drives the computers again, its own and the members'.
-func (h *Hub) becameCenter() {
-	h.dropAppConnections("this hub is the center now")
-	h.fleetRegroup() // the manager connects the computers again, its own and the members'
-}
-
-// dropAppConnections closes every app WebSocket this hub serves itself, and every request it is passing on to a
-// center (they reconnect, and get where they should now).
+// Reconnect both local and proxied clients after a center change.
 func (h *Hub) dropAppConnections(why string) {
 	h.dropProxiedApps()
 	h.mu.Lock()
-	var gone []*client
-	for c := range h.clients {
-		gone = append(gone, c)
-	}
+	gone := slices.Collect(maps.Keys(h.clients))
 	h.mu.Unlock()
 	for _, c := range gone {
 		if c.conn != nil {
@@ -179,8 +253,7 @@ func (h *Hub) dropAppConnections(why string) {
 	}
 }
 
-// setCenter makes hub target the group's center (the admin page's "Make primary"). The center now in place hears the
-// larger term and becomes a member; when it cannot be reached that needs confirm (it becomes a member when it is back).
+// Promoting a new center while the current center is unreachable requires confirmation.
 func (h *Hub) setCenter(ctx context.Context, target string, confirm bool) (meshGroup, error) {
 	g := h.group()
 	if target == "" {
@@ -196,49 +269,100 @@ func (h *Hub) setCenter(ctx context.Context, target string, confirm bool) (meshG
 	if g.Center != h.hubID() && !v.reachable(g.Center) && !confirm {
 		return g, errCenterOffline
 	}
-	return h.setGroup(target, g.Term, "set as center in the admin page"), nil
+	next, err := h.setGroup(target, g.Term, "set as center in the admin page")
+	if err != nil {
+		return h.group(), fmt.Errorf("%w: %w", errMeshElection, err)
+	}
+	return next, nil
 }
 
-// leftGroup: this hub has no peers any more: it is its own center again (its own data was kept all along).
 func (h *Hub) leftGroup() {
 	ms := &h.mesh
+	ms.groupMu.Lock()
+	defer ms.groupMu.Unlock()
 	ms.mu.Lock()
 	alone := len(ms.peers) == 0
-	center := ms.group.Center
 	ms.mu.Unlock()
-	if alone && center != "" && center != h.hubID() {
-		h.setGroup(h.hubID(), 0, "no other hub is paired")
+	if !alone {
+		return
+	}
+	cur, remote := h.group(), ms.pendingGroup
+	term := max(remote.Term, ms.pendingLocal.Term)
+	ms.pendingGroup = meshGroup{}
+	if cur.Center != h.hubID() || remote.newerThan(cur) {
+		_, _ = h.selectPairedGroupLocked(h.hubID(), term, "no other hub is paired")
+	} else if ms.pendingLocal.Center != h.hubID() {
+		ms.pendingLocal = meshGroup{}
+	}
+}
+
+func (h *Hub) retryGroup() {
+	ms := &h.mesh
+	ms.groupMu.Lock()
+	defer ms.groupMu.Unlock()
+	if local := ms.pendingLocal; local.Center != "" {
+		cur := h.group()
+		if cur.Center == "" {
+			return
+		}
+		if cur != local {
+			_, _ = h.selectPairedGroupLocked(local.Center, local.Term, "retrying pairing election")
+			return
+		}
+		durable, err := h.persistElection(cur, cur.Center == h.hubID())
+		if err != nil {
+			return
+		}
+		ms.pendingLocal = meshGroup{}
+		h.installGroup(cur, durable, "retrying pairing election")
+	}
+	g := ms.pendingGroup
+	if g.Center == "" {
+		return
+	}
+	if ms.pendingPeer != "" {
+		p, ok := h.pairedWith(ms.pendingPeer)
+		if !ok || p.CredentialID != ms.pendingCredential {
+			ms.pendingGroup = meshGroup{}
+			return
+		}
+	}
+	if _, _, err := h.changeGroupLocked(g.Center, g.Term, false, "retrying a remote election"); err == nil {
+		ms.pendingGroup = meshGroup{}
 	}
 }
 
 // meshSettle: how long a hub that starts with peers waits for a link before driving its computers.
 const meshSettle = 10 * time.Second
 
-// credsHandoverRetryEvery is how soon a hub retries handing over device credentials if the center rejected or dropped the call.
 var credsHandoverRetryEvery = 30 * time.Second
 
-// handOverCredentials gives the center the device credentials this hub knows (once per center and term): the apps
-// paired with this hub keep working when their requests reach the center (plan 3 "Device credentials").
-func (h *Hub) handOverCredentials() {
-	if !h.isMember() || !h.centerReachable() {
-		return
+func (ms *meshState) stopHandoverRetry() {
+	if ms.handoverRetry != nil {
+		ms.handoverRetry.Stop()
+		ms.handoverRetry = nil
 	}
+}
+
+// Hand a member's device credentials to each reachable center once per term.
+func (h *Hub) handOverCredentials() {
 	cs := h.centerStore()
 	if cs == nil {
 		return
 	}
-	g := h.group()
-	key := g.Center + "/" + itoa(int(g.Term))
 	ms := &h.mesh
 	ms.mu.Lock()
-	if ms.handedTo == key {
+	g, parent := ms.group, ms.ctx
+	if !ms.running || parent == nil || parent.Err() != nil || g.Center == "" ||
+		g.Center == h.hubID() || !ms.view.Load().reachable(g.Center) || ms.handedTo == g {
 		ms.mu.Unlock()
 		return
 	}
-	ms.handedTo = key // one try at a time; a failure clears it for the next change
+	ms.handedTo = g
+	ms.stopHandoverRetry()
 	ms.mu.Unlock()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 		defer cancel()
 		list, err := cs.AppTokens(ctx)
 		if err == nil && len(list) > 0 {
@@ -253,11 +377,13 @@ func (h *Hub) handOverCredentials() {
 		if err != nil {
 			h.logf("mesh: hand the device credentials to the center: %v", err)
 			ms.mu.Lock()
-			if ms.handedTo == key {
-				ms.handedTo = ""
+			if ms.handedTo == g {
+				ms.handedTo = meshGroup{}
+				if ms.running && parent.Err() == nil {
+					ms.handoverRetry = time.AfterFunc(credsHandoverRetryEvery, h.handOverCredentials)
+				}
 			}
 			ms.mu.Unlock()
-			time.AfterFunc(credsHandoverRetryEvery, h.handOverCredentials)
 		}
 	}()
 }

@@ -57,29 +57,38 @@ test.describe("Shell split pane & Frosted Glass invariants", () => {
       await expectSingleLineButtons(main.locator("header").first());
       await expectSingleLineButtons(aside.locator("header").first());
 
+      // The Agents grouping lives in the list's ⋯ (#22709), so the title row reads "Agent list options".
       await expect(sidebar).toMatchAriaSnapshot(`
         - complementary:
+          - link /Inbox/
+          - button "Persona chats" [expanded]
           - link "Main chat":
             - /url: /
-          - button "Pages" [expanded]
-          - link /Inbox/
           - button "Agents" [expanded]
-          - radiogroup "Group agents by"
+          - button "Agent list options"
       `);
     });
   }
 
-  test("web-only Frosted Glass preserves CSS blur when desktop bridge is absent", async ({ openApp }) => {
+  test("web Frosted Glass uses an unfiltered shell under a working split view and a blurred palette", async ({ openApp }) => {
     const page = await openApp({ theme: "light", surfaceStyle: "liquid-glass", desktopBridge: false });
     await openSplitPanelAgent(page);
 
     const glass = await readShellGlassState(page);
     expect(glass.surfaceStyle).toBe("liquid-glass");
     expect(glass.desktopGlass).toBeNull();
-    expect(glass.shell).toContain("blur(");
-    expect(glass.main).toContain("blur(");
-    expect(glass.aside).toContain("blur(");
+    expect(glass.shell).toBe("none");
+    expect(glass.main).toBe("none");
+    expect(glass.aside).toBe("none");
+    await expect(page.locator("body")).toHaveCSS("background-image", /radial-gradient/);
     await expectNoHorizontalOverflow(page);
+
+    await page.keyboard.press("ControlOrMeta+k");
+    const palette = page.getByRole("dialog", { name: "Search sessions" });
+    await expect(palette.getByRole("combobox")).toBeFocused();
+    await expect(palette.locator("..")).toHaveCSS("backdrop-filter", "blur(2px)");
+    await page.keyboard.press("Escape");
+    await expect(palette).toBeHidden();
   });
 
   test("default opaque appearance keeps glass attributes and blur disabled", async ({ openApp }) => {

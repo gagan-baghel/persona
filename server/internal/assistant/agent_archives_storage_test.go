@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -5,6 +7,7 @@ import (
 	"errors"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -68,28 +71,19 @@ func TestAgentSessionArchiveStorageFailure(t *testing.T) {
 	}
 }
 
-type archiveBlockingStore struct {
-	*fleetMem
-	read    bool
-	entered chan struct{}
-}
-
-func (s *archiveBlockingStore) wait(ctx context.Context) error {
-	close(s.entered)
-	<-ctx.Done()
-	return ctx.Err()
-}
-func (s *archiveBlockingStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	if key == agentArchivesKey && s.read {
-		return false, s.wait(ctx)
-	}
-	return s.fleetMem.Setting(ctx, key, out)
-}
-func (s *archiveBlockingStore) PutSetting(ctx context.Context, key string, value any) error {
-	if key == agentArchivesKey && !s.read {
-		return s.wait(ctx)
-	}
-	return s.fleetMem.PutSetting(ctx, key, value)
+// archiveStall is m whose agent archive reads (read) or writes (!read) run stall instead.
+func archiveStall(m *fleetMem, read bool, stall func(ctx context.Context) error) *fleetOver {
+	return &fleetOver{fleetMem: m, setting: func(ctx context.Context, key string, out any) (bool, error) {
+		if key == agentArchivesKey && read {
+			return false, stall(ctx)
+		}
+		return m.Setting(ctx, key, out)
+	}, putSetting: func(ctx context.Context, key string, value any) error {
+		if key == agentArchivesKey && !read {
+			return stall(ctx)
+		}
+		return m.PutSetting(ctx, key, value)
+	}}
 }
 
 func TestAgentSessionArchiveBoundedStorageAndLock(t *testing.T) {
@@ -99,75 +93,64 @@ func TestAgentSessionArchiveBoundedStorageAndLock(t *testing.T) {
 			name = "read"
 		}
 		t.Run(name, func(t *testing.T) {
-			ft, rows := archiveTestService(t)
-			h := ft.s
-			mid := "mac"
-			if !read {
-				ft.d.setSessions(mid, rows)
-				h.decorated(mid)
-			}
-			store := &archiveBlockingStore{fleetMem: ft.st, read: read, entered: make(chan struct{})}
-			h.setStore(func() Store { return store })
-			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-			defer cancel()
-			done := make(chan error, 1)
-			go func() { done <- h.noteAgentArchive(ctx, rows[0], true) }()
-			<-store.entered
-			// A contending paginated/list reader can cancel its wait for the gate.
-			waiter, stop := context.WithTimeout(t.Context(), 20*time.Millisecond)
-			defer stop()
-			start := time.Now()
-			if _, _, err := h.archivedSessions(waiter, mid, rows, h.archiveMark()); !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("lock wait: %v", err)
-			}
-			if time.Since(start) > 500*time.Millisecond {
-				t.Fatal("lock ignored reader deadline")
-			}
-			// Visibility reads do not acquire the mutation gate at all.
-			h.agentArchiveChanges(mid)
-			if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("store wait: %v", err)
-			}
-			if _, ok := h.agentArchives.records[runtimeListID(mid, rows[0].SessionID)]; ok {
-				t.Fatal("timed-out mutation committed")
-			}
+			synctest.Test(t, func(t *testing.T) { // the mutation's second of deadline passes on the fake clock
+				ft, rows := archiveTestService(t)
+				h := ft.s
+				mid := "mac"
+				if !read {
+					ft.d.setSessions(mid, rows)
+					h.decorated(mid)
+				}
+				entered := make(chan struct{})
+				store := archiveStall(ft.st, read, func(ctx context.Context) error {
+					close(entered)
+					<-ctx.Done()
+					return ctx.Err()
+				})
+				h.setStore(func() Store { return store })
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- h.noteAgentArchive(ctx, rows[0], true) }()
+				<-entered
+				// A contending paginated/list reader can cancel its wait for the gate.
+				waiter, stop := context.WithTimeout(t.Context(), 20*time.Millisecond)
+				defer stop()
+				start := time.Now()
+				if _, _, err := h.archivedSessions(waiter, mid, rows, h.archiveMark()); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("lock wait: %v", err)
+				}
+				if time.Since(start) > 500*time.Millisecond {
+					t.Fatal("lock ignored reader deadline")
+				}
+				// Visibility reads do not acquire the mutation gate at all.
+				h.agentArchiveChanges(mid)
+				if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("store wait: %v", err)
+				}
+				if _, ok := h.agentArchives.records[runtimeListID(mid, rows[0].SessionID)]; ok {
+					t.Fatal("timed-out mutation committed")
+				}
+			})
 		})
 	}
 }
 
-type archiveDeadlineStore struct {
-	*fleetMem
-	read   bool
-	budget time.Duration
-}
-
-func (s *archiveDeadlineStore) check(ctx context.Context) error {
-	deadline, ok := ctx.Deadline()
-	if !ok {
-		s.budget = -1
-	} else {
-		s.budget = time.Until(deadline)
-	}
-	return context.DeadlineExceeded
-}
-func (s *archiveDeadlineStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	if key == agentArchivesKey && s.read {
-		return false, s.check(ctx)
-	}
-	return s.fleetMem.Setting(ctx, key, out)
-}
-func (s *archiveDeadlineStore) PutSetting(ctx context.Context, key string, value any) error {
-	if key == agentArchivesKey && !s.read {
-		return s.check(ctx)
-	}
-	return s.fleetMem.PutSetting(ctx, key, value)
-}
 func TestAgentSessionArchiveHTTPStorageDeadline(t *testing.T) {
 	for _, read := range []bool{true, false} {
 		ft, _ := archiveTestService(t)
 		h := ft.s
 		mid := "mac"
-		store := &archiveDeadlineStore{fleetMem: ft.st, read: read}
+		var budget time.Duration
+		store := archiveStall(ft.st, read, func(ctx context.Context) error {
+			deadline, ok := ctx.Deadline()
+			if !ok {
+				budget = -1
+			} else {
+				budget = time.Until(deadline)
+			}
+			return context.DeadlineExceeded
+		})
 		h.setStore(func() Store { return store })
 		var w *httptest.ResponseRecorder
 		if read {
@@ -176,8 +159,8 @@ func TestAgentSessionArchiveHTTPStorageDeadline(t *testing.T) {
 		} else {
 			w = archiveRequest(h, mid, "codex-session", roleFull, true)
 		}
-		if w.Code != 500 || store.budget <= 0 || store.budget > agentArchiveTimeout {
-			t.Fatalf("read=%v code=%d deadline=%v", read, w.Code, store.budget)
+		if w.Code != 500 || budget <= 0 || budget > agentArchiveTimeout {
+			t.Fatalf("read=%v code=%d deadline=%v", read, w.Code, budget)
 		}
 	}
 }

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="machines_persona_filter_chip_label">Persona セッションのみ</string>
+    <plurals name="machines_persona_filter_hidden">
+        <item quantity="other">%d件非表示</item>
+    </plurals>
+    <string name="machines_persona_filter_chip_off">Persona 専用セッションフィルターをオフにする</string>
+    <string name="machines_notice_persona_filter_failed">セッションの表示設定を保存できませんでした：%1$s</string>
+</resources>

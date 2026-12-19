@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -8,20 +10,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
 // Fail only the final scheduler write, after the needs_user review and ask were saved.
 type scheduleEscalationWriteStore struct {
-	*db.DB
+	DB       *db.DB
 	mu       sync.Mutex
 	fail     bool
 	failures int
 }
 
-func (st *scheduleEscalationWriteStore) PutSetting(ctx context.Context, key string, value any) error {
-	if tasks, ok := value.([]Task); ok && key == tasksKey &&
-		slices.ContainsFunc(tasks, func(t Task) bool { return t.TodoProgress != nil && t.TodoProgress.Escalated }) {
+func (st *scheduleEscalationWriteStore) failEscalationWrite(key string, value any) error {
+	if tasks, ok := value.([]schedule.Task); ok && key == schedule.TasksKey &&
+		slices.ContainsFunc(tasks, func(t schedule.Task) bool { return t.TodoProgress != nil && t.TodoProgress.Escalated }) {
 		st.mu.Lock()
 		fail := st.fail
 		if fail {
@@ -32,7 +35,30 @@ func (st *scheduleEscalationWriteStore) PutSetting(ctx context.Context, key stri
 			return errors.New("injected escalation marker write failure")
 		}
 	}
+	return nil
+}
+
+func (st *scheduleEscalationWriteStore) PutSetting(ctx context.Context, key string, value any) error {
+	if err := st.failEscalationWrite(key, value); err != nil {
+		return err
+	}
 	return st.DB.PutSetting(ctx, key, value)
+}
+
+func (st *scheduleEscalationWriteStore) CompareSettingRevision(ctx context.Context, key string, expectedRev int64, value any) (int64, bool, error) {
+	if err := st.failEscalationWrite(key, value); err != nil {
+		return 0, false, err
+	}
+	return st.DB.CompareSettingRevision(ctx, key, expectedRev, value)
+}
+
+func (st *scheduleEscalationWriteStore) CompareSettingsRevisions(ctx context.Context, expected map[string]int64, values map[string]any) (map[string]int64, bool, error) {
+	for k, v := range values {
+		if err := st.failEscalationWrite(k, v); err != nil {
+			return nil, false, err
+		}
+	}
+	return st.DB.CompareSettingsRevisions(ctx, expected, values)
 }
 
 func TestScheduledTodoTaskLeaderEscalation(t *testing.T) {
@@ -109,12 +135,12 @@ func TestScheduledTodoEscalationMarkerRecovery(t *testing.T) {
 			store := &scheduleEscalationWriteStore{DB: todoTestDB(t), fail: true}
 			ctx := t.Context()
 			seedTodos(t, store.DB, db.TodoRow{ID: "marker-recovery", Title: "Backfill", Origin: "conv1"})
-			if err := store.PutTodoSupervision(ctx, db.TodoSupervisionRow{
+			if err := store.DB.PutTodoSupervision(ctx, db.TodoSupervisionRow{
 				TodoID: "marker-recovery", Supervisor: "conv1", UpdatedAt: time.Now(),
 			}); err != nil {
 				t.Fatal(err)
 			}
-			s, _ := newQuietServiceOn(t, store)
+			s, _ := newQuietServiceOn(t, overrideDB(store.DB, store))
 			s.superviseTimes.gather = time.Hour
 			s.todoAskAfter = time.Nanosecond
 			task := todoProgressTask("marker-recovery")
@@ -144,13 +170,13 @@ func TestScheduledTodoEscalationMarkerRecovery(t *testing.T) {
 
 			if tc.legacy {
 				var stored []map[string]any
-				if _, err := store.Setting(ctx, tasksKey, &stored); err != nil {
+				if _, err := store.DB.Setting(ctx, schedule.TasksKey, &stored); err != nil {
 					t.Fatal(err)
 				}
 				for _, task := range stored {
 					delete(task["todo_progress"].(map[string]any), "escalation_run")
 				}
-				if err := store.PutSetting(ctx, tasksKey, stored); err != nil {
+				if err := store.PutSetting(ctx, schedule.TasksKey, stored); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -165,14 +191,14 @@ func TestScheduledTodoEscalationMarkerRecovery(t *testing.T) {
 				}
 			}
 			if tc.restart {
-				s, _ = newQuietServiceTimed(t, store, heldSuperviseTimings())
+				s, _ = newQuietServiceTimed(t, overrideDB(store.DB, store), heldSuperviseTimings())
 				s.todoAskAfter = time.Nanosecond
 			}
 			retry := func() {
 				t.Helper()
 				if tc.replay {
 					current, _ := taskByID(s, task.ID)
-					s.finishScheduledTodo(ctx, current, run)
+					s.schedule().FinishScheduledTodo(ctx, current, run)
 				} else {
 					run, _ = assessTodoRun(t, s, task.ID, nil)
 				}
@@ -211,11 +237,11 @@ func TestScheduledTodoEscalationMarkerRecovery(t *testing.T) {
 			if recoveredAsk == nil || !recoveredAsk.AskedAt.Equal(ask.AskedAt) {
 				t.Fatal("marker recovery replaced its existing owner decision")
 			}
-			var stored []Task
-			if _, err := store.Setting(ctx, tasksKey, &stored); err != nil {
+			var stored []schedule.Task
+			if _, err := store.DB.Setting(ctx, schedule.TasksKey, &stored); err != nil {
 				t.Fatal(err)
 			}
-			i := slices.IndexFunc(stored, func(t Task) bool { return t.ID == task.ID })
+			i := slices.IndexFunc(stored, func(t schedule.Task) bool { return t.ID == task.ID })
 			if i < 0 || stored[i].TodoProgress == nil || stored[i].TodoProgress.Escalated == tc.other {
 				t.Fatal("the repaired marker was not durable")
 			}

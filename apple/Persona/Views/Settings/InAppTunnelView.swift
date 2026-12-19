@@ -206,7 +206,8 @@ struct InAppTunnelPanelSheet: View {
                     // ✕ at the leading corner, the page's own Reload at the trailing one (#9653).
                     SheetClose { dismiss() }
                     ToolbarItem(placement: .primaryAction) {
-                        Button { store.reload() } label: { ThemedIcon(Theme.Icon.reload) }
+                        Button { store.reload() } label: { ToolbarIcon(Theme.Icon.reload) }
+                            .tint(.primary)
                             .accessibilityLabel(String(localized: "Reload [Lark Chat Pins View 7bdd5c]"))
                     }
                 }

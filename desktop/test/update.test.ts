@@ -230,6 +230,83 @@ test("stopping cancels the schedule", async () => {
   assert.deepEqual(h.timers, []);
 });
 
+test("stop() cancels queued and in-flight checks and tick() does not leak timers after re-entrant stop or ready", async () => {
+  // 1. Synchronous stop() right after start() must skip the queued microtask check entirely.
+  const h1 = harness();
+  h1.controller.start();
+  h1.controller.stop();
+  await h1.settle();
+  assert.equal(h1.checks(), 0, "stop() must cancel the queued microtask check");
+  assert.deepEqual(h1.timers, []);
+
+  // 2. An in-flight check settling or rejecting after stop() must not mutate state or notify changed().
+  const h2 = harness();
+  h2.controller.start();
+  await h2.settle();
+  assert.equal(h2.checks(), 1);
+  const statesBeforeStop = h2.states.length;
+  h2.controller.stop();
+  h2.reject(0);
+  await h2.settle();
+  assert.equal(h2.states.length, statesBeforeStop, "rejection after stop() must not dispatch failed");
+
+  const h3 = harness();
+  h3.controller.start();
+  await h3.settle();
+  const h3StatesBeforeStop = h3.states.length;
+  h3.controller.stop();
+  h3.resolve(0);
+  await h3.settle();
+  assert.equal(h3.states.length, h3StatesBeforeStop, "resolution after stop() must not dispatch failed");
+
+  // 3. Re-entrant stop() or ready transition inside changed() during tick() must not leak a timer or start a check.
+  for (const mode of ["stop", "ready"] as const) {
+    const timers: number[] = [];
+    let checks = 0;
+    let nextTimer = 0;
+    let controller!: UpdateController;
+    controller = new UpdateController({
+      check: async () => { checks += 1; },
+      install: () => {},
+      setTimer: () => { const id = nextTimer++; timers.push(id); return id; },
+      clearTimer: handle => { const index = timers.indexOf(handle as number); if (index >= 0) timers.splice(index, 1); },
+      changed: state => {
+        if (state.phase !== "checking") return;
+        if (mode === "stop") controller.stop();
+        else controller.dispatch({ type: "downloaded", version: "2.0.0" });
+      },
+    });
+    controller.start();
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    assert.deepEqual(timers, [], `re-entrant ${mode} during tick() must not leak a scheduled timer`);
+    assert.equal(checks, 0, `re-entrant ${mode} during tick() must not run deps.check()`);
+  }
+});
+
+test("a stale check promise settling after a newer check started does not abort the newer check or download", async () => {
+  const h1 = harness();
+  h1.controller.start();
+  await h1.settle();
+  h1.controller.dispatch({ type: "current" });
+  h1.controller.check();
+  await h1.settle();
+  assert.deepEqual(h1.controller.state, { phase: "checking", manual: true });
+  h1.resolve(0);
+  await h1.settle();
+  assert.deepEqual(h1.controller.state, { phase: "checking", manual: true });
+
+  const h2 = harness();
+  h2.controller.start();
+  await h2.settle();
+  h2.controller.dispatch({ type: "current" });
+  h2.controller.check();
+  await h2.settle();
+  h2.controller.dispatch({ type: "available", version: "2.0.0" });
+  h2.reject(0);
+  await h2.settle();
+  assert.deepEqual(h2.controller.state, { phase: "downloading", version: "2.0.0", manual: true });
+});
+
 test("no run-time switch can point a packaged app at another update feed", async () => {
   const source = join(import.meta.dirname, "..", "..", "src");
   for (const name of (await readdir(source)).filter(file => /\.c?ts$/.test(file))) {

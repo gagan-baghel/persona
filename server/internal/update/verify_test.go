@@ -145,6 +145,11 @@ func TestVerifyReleaseRefusesAChangedOrMissingDownload(t *testing.T) {
 	if err := VerifyRelease(context.Background(), dir, m); err == nil || !strings.Contains(err.Error(), "invalid artifact name") {
 		t.Fatalf("a name outside the directory: %v", err)
 	}
+	for _, bad := range []string{".", "..", ".gz", "..gz", "...gz", "bad?x=1.gz", "bad#frag.gz", "bad\x00.gz"} {
+		if err := verifyDownload(dir, File{Name: bad}, 0, ""); err == nil || !strings.Contains(err.Error(), "invalid artifact name") {
+			t.Fatalf("verifyDownload(%q) = %v, want invalid artifact name error", bad, err)
+		}
+	}
 }
 
 // The build number is found wherever the binary is cut into writes, and only standing alone: inside a longer number it

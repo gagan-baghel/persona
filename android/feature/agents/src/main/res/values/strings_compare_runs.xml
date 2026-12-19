@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_compare_title">Compare runs</string>
+    <string name="agents_compare_menu_action">Compare runs</string>
+    <string name="agents_compare_refresh">Read changes again</string>
+    <plurals name="agents_compare_summary">
+        <item quantity="one">%1$d run on %2$s</item>
+        <item quantity="other">%1$d runs on %2$s</item>
+    </plurals>
+    <string name="agents_compare_description">The same task, started in a worktree of its own each time. Open a run to keep working on it; nothing here merges or deletes anything.</string>
+    <string name="agents_compare_run">Run %1$d</string>
+    <string name="agents_compare_not_started_title">Not started yet</string>
+    <string name="agents_compare_waiting">Waiting for its turn</string>
+    <string name="agents_compare_making_worktree">Making its worktree…</string>
+    <string name="agents_compare_starting">Starting…</string>
+    <string name="agents_compare_elsewhere">Waiting for its session</string>
+    <string name="agents_compare_elsewhere_hint">Its start was sent before the app restarted. It shows here once its session appears.</string>
+    <string name="agents_compare_stopped">Stopped</string>
+    <string name="agents_compare_stopped_retry">It stopped before it started. Retry starts it now.</string>
+    <string name="agents_compare_stopped_gone">The app restarted before it started, so the task is no longer here. Start it again from New agent.</string>
+    <string name="agents_compare_uncertain">The Persona server couldn’t say whether it started. Open it to decide.</string>
+    <plurals name="agents_compare_changes">
+        <item quantity="one">%1$d file · +%2$d −%3$d</item>
+        <item quantity="other">%1$d files · +%2$d −%3$d</item>
+    </plurals>
+    <string name="agents_compare_no_changes">No changes yet</string>
+    <string name="agents_compare_changes_reading">Reading changes…</string>
+    <string name="agents_compare_changes_failed">Couldn’t read its changes</string>
+    <string name="agents_compare_open">Open</string>
+    <string name="agents_compare_review">Review changes</string>
+    <string name="agents_compare_retry">Retry</string>
+    <string name="agents_compare_not_found_title">This comparison isn’t here</string>
+    <string name="agents_compare_not_found_body">Comparisons are kept on the device that started them, the latest 20 only.</string>
+    <string name="agents_compare_go_agents">Go to Agents</string>
+
+    <string name="agents_compare_err_task_gone">The task is no longer in memory.</string>
+    <string name="agents_compare_err_signed_out">You signed out or paired again before it started.</string>
+    <string name="agents_compare_err_offline">The computer is offline.</string>
+
+    <string name="agents_compare_status_needs_you">Needs you</string>
+    <string name="agents_compare_status_working">Working</string>
+    <string name="agents_compare_status_done">Done</string>
+    <string name="agents_compare_status_idle">Idle</string>
+    <string name="agents_compare_status_offline">Offline</string>
+
+    <string name="agents_compare_history">Recent comparisons</string>
+    <plurals name="agents_compare_history_item">
+        <item quantity="one">%1$d run · %2$s</item>
+        <item quantity="other">%1$d runs · %2$s</item>
+    </plurals>
+
+    <string name="agents_compare_review_title">Branch changes</string>
+    <string name="agents_compare_review_base">Compared with %1$s</string>
+    <string name="agents_compare_review_empty">No file changes on this branch yet.</string>
+    <string name="agents_compare_review_unsupported">This Persona server does not support branch diff review yet.</string>
+    <string name="agents_compare_review_truncated">Showing a partial diff. Open the session to inspect everything.</string>
+    <string name="agents_compare_review_binary">Binary</string>
+    <string name="agents_compare_review_generated">Generated</string>
+    <string name="agents_compare_review_too_big">Too large</string>
+    <string name="agents_compare_review_refused">Unavailable</string>
+    <string name="agents_compare_review_hunk_omitted">Patch omitted for this file.</string>
+    <string name="agents_compare_review_status_added">Added</string>
+    <string name="agents_compare_review_status_modified">Modified</string>
+    <string name="agents_compare_review_status_deleted">Deleted</string>
+    <string name="agents_compare_review_status_renamed">Renamed</string>
+    <string name="agents_compare_review_status_untracked">New</string>
+    <string name="agents_compare_review_expand">Show diff</string>
+    <string name="agents_compare_review_collapse">Hide diff</string>
+
+    <string name="agents_compare_uncertain_title">Unconfirmed start</string>
+    <string name="agents_compare_uncertain_body">The Persona server couldn’t confirm whether Run %1$d started. Check its receipt without starting a second copy, or inspect Agents.</string>
+    <string name="agents_compare_uncertain_check">Check status</string>
+    <string name="agents_compare_uncertain_checking">Checking…</string>
+    <string name="agents_compare_uncertain_still_pending">Still starting on the Persona server. Check again in a moment.</string>
+    <string name="agents_compare_uncertain_still_unknown">Couldn’t confirm with the Persona server yet. Try again when online.</string>
+    <string name="agents_compare_uncertain_dismiss">Close</string>
+
+    <string name="agents_new_runs_label">Runs</string>
+    <string name="agents_new_runs_hint">Start this task %1$d times, each in a worktree of its own, and compare the results.</string>
+    <string name="agents_new_start_runs">Start %1$d</string>
+</resources>

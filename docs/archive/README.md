@@ -9,6 +9,12 @@ Place necessary historical text under its module directory and list it below.
 
 | File | Contents |
 | --- | --- |
+| `22940-acceptance-rereview.md` | Approved delivery-change supervisor re-review workflow and verification boundaries (#22940) |
+| `22417-result-first-acceptance-design.md` | Result-first acceptance card design gate, delivery-change refusal trace, and incumbent-style prototype review boundaries (#22417) |
+| `operations/2026-12-10-user-copy-internal-names-28390.md` | Every Persona server, iOS and lost-tasks string reworded to drop node, personad and plugin, before and after in each language, what was kept and why, and how older wordings stay recognizable (#28390) |
+| `operations/2026-12-10-web-copy-persona-server-28457.md` | Every web string on the Settings, admin and Computers pages and the entry points that stopped calling the Persona server "hub", before and after in each language, with the names used and what was kept (#28457) |
+| `operations/2026-12-10-ios-copy-persona-server-28743.md` | Every iPhone, iPad and Apple Watch catalog string that stopped calling the Persona server "hub", before and after in each language, with what was kept (#28743) |
+| `operations/2026-12-05-web-memory.md` | Web cache retention measurements, transcript and preview limits, recovery tests and remaining boundaries |
 | `assistant/knowledge-prompt-language-6272.md` | Caller inventory, generated/source-language boundaries and compatibility verification |
 | `assistant/agent-prompt-language-6268.md` | Complete Agent prompt caller/parser inventory, language and source-data boundaries, legacy compatibility and synthetic verification scope (#6268) |
 | `assistant/2026-11-18-inbox-prompt-language.md` | Inbox prompt migration caller/parser inventory, bounded phases, source-language and provenance boundaries (#6271) |
@@ -40,6 +46,7 @@ Place necessary historical text under its module directory and list it below.
 | `assistant/assistant-rich-ui-predeployment-2026-11-06.md` | Main chat rich UI: pre-deployment acceptance |
 | `assistant/assistant-records.md` | Main chat before the 2026-10-26 capability upgrade, the tests added for it, and the capability measurements and retest on the production hub (2026-10-26 to 2026-10-31) |
 | `assistant/voice-plan.md` | Voice mode phase one: work breakdown, acceptance and test plan, risks and the design-review answers (2026-11-05 / 06) |
+| `extensions/2026-12-imessage-provider-16271.md` | Isolated-hub Linux verification of the iMessage built-in hand-off to the signed official package (#16271) |
 | `extensions/feishu-records.md` | Lark gateway topic paging: read-only review of the gateway's source (2026-10-31) |
 | `extensions/plan-telegram.md` | Plan: Telegram connector (the user's own account) |
 | `extensions/source-extension-migration-2026-11-07.md` | Server-rendered source extensions: migration and acceptance record |

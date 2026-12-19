@@ -75,7 +75,7 @@ describe("MachineDetail hosted managers (#14964)", () => {
     expect(section.querySelector('[data-testid="manager-version-lag-hint"]')?.textContent).toContain("重启其管理服务");
 
     expect(section.textContent).toContain("离线助手");
-    expect(section.textContent).toContain("hub 内置");
+    expect(section.textContent).toContain("Persona 服务器内置");
     expect(section.textContent).toContain("离线");
     expect(section.textContent).toContain("v1-202611201000");
 

@@ -1,0 +1,5 @@
+--- a/src/build/libsystem_override.sh
++++ b/src/build/libsystem_override.sh
+@@ -99 +99 @@
+-tmp="$(/usr/bin/mktemp -d)"
++tmp="$(/usr/bin/mktemp -d "${TMPDIR:?TMPDIR must be set}/zig-libsystem.XXXXXX")"

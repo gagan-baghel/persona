@@ -32,13 +32,10 @@ type highlightsTodoInfo struct {
 }
 
 func (s *Service) agentsHighlightsAt(ctx context.Context, nowTime time.Time, now instant.Now) assistantwire.AgentsHighlights {
+	display, err := s.agentPrefs().ReadDisplay(ctx)
+	showBotmux := err != nil || display.ShowBotmux
 
-	showBotmux := true
-	if display, err := s.readAgentsDisplay(ctx); err == nil {
-		showBotmux = display.ShowBotmux
-	}
-
-	pins := s.loadPins()
+	pins := s.agentPrefs().LoadPins()
 	pinSessions := make(map[string]bool, len(pins.Sessions))
 	for _, k := range pins.Sessions {
 		pinSessions[k] = true
@@ -57,6 +54,12 @@ func (s *Service) agentsHighlightsAt(ctx context.Context, nowTime time.Time, now
 	dirNames := s.directionNames(ctx, cfg, titles, false)
 	sessionDirs := s.highlightsDirectionSessions(ctx, cfg, currentDir)
 	todosByID, activeTodoBySession := s.highlightsTodoIndex(ctx, nowTime)
+	supervisedRefs := map[[2]string]bool{} // todoReport's rule: a task the assistant handed out, open or done within quietKeep
+	if rep := s.todoReport(ctx); rep != nil {
+		for _, l := range slices.Concat(rep.Links, rep.Completed) {
+			supervisedRefs[[2]string{l.MachineID, l.SessionID}] = l.Supervised
+		}
+	}
 
 	cards, _ := s.visiblePendingCards()
 	reviewers := s.reviewerSessions()
@@ -69,14 +72,18 @@ func (s *Service) agentsHighlightsAt(ctx context.Context, nowTime time.Time, now
 
 	var views fleetcountadapt.Views
 	var records []agenthighlightsadapt.Record
+	var originErr error // retry a failed origin-book load on the next request
 
-	for _, m := range s.fleetMachines() {
+	for _, m := range s.strictFleetMachines() { // fleet machine IDs are already canonical
 		mark := s.archiveMark()
-		shown, _ := s.decoratedApart(m.ID, mark)
+		shown, _, _ := s.decoratedApart(m.ID, mark)
 		roundForks := s.hiddenBackgroundRoundForks(ctx, m.ID, shown)
 
 		visible := make([]proto.Session, 0, len(shown))
 		for _, sess := range shown {
+			if s.sessionHiddenByHubDeletion(m.ID, sess) {
+				continue
+			}
 			if reviewers[[2]string{m.ID, sess.SessionID}] || roundForks[[2]string{m.ID, sess.SessionID}] {
 				continue
 			}
@@ -98,18 +105,18 @@ func (s *Service) agentsHighlightsAt(ctx context.Context, nowTime time.Time, now
 
 		for _, sess := range visible {
 			key := [2]string{m.ID, sess.SessionID}
+			var external bool
+			if originErr == nil {
+				_, _, external, originErr = s.externalAgentOriginOf(ctx, m.ID, sess.SessionID)
+			}
 			eng := engagements[key]
 			pinKey := m.ID + "/" + sess.SessionID
-			spacePin := sess.SpaceName != "" && pinSpaces[m.ID+"/"+sess.SpaceName]
 
 			var todoOpen, todoUrgent bool
-			var todoTitle string
-			var dirID string
+			var todoTitle, dirID string
 			if tid := todoIDForSession(&sess, activeTodoBySession[key]); tid != "" {
 				if info, ok := todosByID[tid]; ok {
-					todoOpen = true
-					todoUrgent = info.urgent
-					todoTitle = info.title
+					todoOpen, todoUrgent, todoTitle = true, info.urgent, info.title
 					if currentDir(info.directionID) {
 						dirID = info.directionID
 					}
@@ -118,11 +125,6 @@ func (s *Service) agentsHighlightsAt(ctx context.Context, nowTime time.Time, now
 			if filed := sessionDirs[key]; filed != "" {
 				dirID = filed
 			}
-			dirTitle := ""
-			if dirID != "" {
-				dirTitle = strings.TrimSpace(dirNames[dirID])
-			}
-
 			records = append(records, agenthighlightsadapt.Record{
 				Session:           sess,
 				SeenAt:            eng.SeenAt,
@@ -131,16 +133,17 @@ func (s *Service) agentsHighlightsAt(ctx context.Context, nowTime time.Time, now
 				OpenEMA:           eng.OpenEMA,
 				Muted:             s.mutedAs(m.ID, sess.SessionID, sess.SpaceName),
 				PinSession:        pinSessions[pinKey],
-				PinSpace:          spacePin,
+				PinSpace:          sess.SpaceName != "" && pinSpaces[m.ID+"/"+sess.SpaceName],
 				Folded:            sess.FoldedUnder() != "" || sess.IsSubagent || sess.IsCodexSubagent(),
 				HiddenByDirectory: sess.HiddenByDirectory() || s.hiddenByDirectory(m.ID, sess),
-				IsBotmux:          isBotmuxSession(&sess),
 				ShowBotmux:        showBotmux,
 				TodoOpen:          todoOpen,
 				TodoUrgent:        todoUrgent,
 				TodoTitle:         todoTitle,
 				DirectionMember:   dirID != "",
-				DirectionTitle:    dirTitle,
+				DirectionTitle:    strings.TrimSpace(dirNames[dirID]),
+				Supervised:        supervisedRefs[key],
+				External:          external,
 			})
 		}
 	}
@@ -222,10 +225,4 @@ func (s *Service) highlightsDirectionSessions(ctx context.Context, cfg Settings,
 	}
 	b.mu.Unlock()
 	return out
-}
-
-func isBotmuxSession(sess *proto.Session) bool {
-	return sess.Host == "botmux" ||
-		strings.HasPrefix(sess.PaneID, "botmux:") ||
-		strings.HasPrefix(sess.SessionID, "pane:botmux:")
 }

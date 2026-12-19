@@ -23,6 +23,7 @@ export interface PersonaCoreNative {
   coreProjectRecents(input: string): string;
   coreProjectTaskIndex(input: string): string;
   coreProjectTurns(input: string): string;
+  coreProjectMarkdown(input: string): string;
 }
 
 declare const native: PersonaCoreNative;

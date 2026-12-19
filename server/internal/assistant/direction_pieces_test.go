@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -14,15 +16,6 @@ import (
 // A leader's pieces of work (#5846): todo_create in a leader opens the to-do under its direction (origin and supervisor
 // the leader, no agent, no done_when), task_plan's todo_id can run an agent on it later, the direction tree shows it as
 // planned until an agent works on it, and it raises no stuck report while it has not started. Ids are placeholders.
-
-func mustTodo(t *testing.T, s *Service, title string) Todo {
-	t.Helper()
-	td, ok := todoByTitle(s, title)
-	if !ok {
-		t.Fatalf("no to-do %q", title)
-	}
-	return td
-}
 
 func TestLeaderTodoCreateIsAPieceOfItsDirection(t *testing.T) {
 	e := treeEnv(t)

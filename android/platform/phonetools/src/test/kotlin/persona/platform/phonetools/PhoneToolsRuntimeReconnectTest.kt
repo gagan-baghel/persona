@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -24,6 +25,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.JsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -48,6 +50,9 @@ import kotlin.coroutines.ContinuationInterceptor
  * - Retries transient registration send failures with bounded backoff within the active socket hello,
  *   and cancels pending retries when the socket drops or advances generation.
  * - Does not spam duplicate registrations for an unchanged [SocketHello].
+ * - Keeps every enabled tool registered while Persona is in the background or behind the assistant overlay, and never
+ *   sends an empty list for a dropped socket or before the stored settings were read (#26114).
+ * - Sends a list again on the next trigger when every attempt for it failed (#26114).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -286,6 +291,146 @@ class PhoneToolsRuntimeReconnectTest {
         connection.currentHello.value = SocketHello(3L, Hello())
         advanceUntilIdle()
         assertEquals(1, transport.attempts.count { it.generation == 3L && it.toolNames.isNotEmpty() })
+
+        runtime.close()
+        scope.cancel()
+    }
+
+    @Test
+    fun backgroundAndOverlayKeepForegroundOnlyToolsRegistered() = runTest {
+        val connection = FakeConnection()
+        val transport = FakeTransport { connection.currentHello.value?.generation }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val runtime = createRuntime(scope, transport, connection, "background-keeps-tools")
+        runtime.settings.setEnabled(PhoneSource.Clipboard, true)
+        runtime.settings.setEnabled(PhoneSource.Device, true)
+        runtime.setForeground(true)
+        advanceUntilIdle()
+        val registered = transport.attempts.last { it.accepted }.toolNames
+        assertTrue("phone_clipboard_get" in registered)
+        val before = transport.attempts.size
+
+        // Leaving the screen (and the resident service stopping) changes nothing the hub stores.
+        runtime.setForeground(false)
+        runtime.setResidentConnection(false)
+        advanceTimeBy(10_000L)
+        runCurrent()
+        runtime.setOverlayForeground(true)
+        advanceUntilIdle()
+        runtime.setOverlayForeground(false)
+        advanceUntilIdle()
+
+        assertEquals("an unchanged list is not sent again", before, transport.attempts.size)
+
+        runtime.close()
+        scope.cancel()
+    }
+
+    @Test
+    fun aDroppedSocketSendsNoEmptyList() = runTest {
+        val connection = FakeConnection()
+        val transport = FakeTransport { connection.currentHello.value?.generation }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val runtime = createRuntime(scope, transport, connection, "dropped-socket")
+        runtime.settings.setEnabled(PhoneSource.Device, true)
+        advanceUntilIdle()
+        val setup = transport.attempts.size
+
+        connection.currentHello.value = null
+        connection.state.value = ConnectionState.Connecting
+        advanceUntilIdle()
+        connection.state.value = ConnectionState.Online
+        connection.currentHello.value = SocketHello(2L, Hello())
+        advanceUntilIdle()
+
+        val afterSetup = transport.attempts.drop(setup)
+        assertTrue(afterSetup.none { it.toolNames.isEmpty() })
+        assertEquals(1, afterSetup.count { it.generation == 2L && "phone_device_info" in it.toolNames })
+
+        // Unpairing still clears the hub's table.
+        runtime.close()
+        assertTrue(transport.attempts.last().toolNames.isEmpty())
+        scope.cancel()
+    }
+
+    @Test
+    fun theFirstRegistrationWaitsForTheStoredSettings() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val hubScope = HubScope("stored-before-start", "gen-1")
+        // A previous run turned the device source on.
+        val previous = CoroutineScope(coroutineContext + Job())
+        PhoneToolSettings(context, hubScope, previous).setEnabled(PhoneSource.Device, true)
+        previous.cancel()
+        advanceUntilIdle()
+
+        val connection = FakeConnection()
+        val transport = FakeTransport { connection.currentHello.value?.generation }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val runtime = createRuntime(scope, transport, connection, "stored-before-start")
+        advanceUntilIdle()
+
+        assertTrue("no placeholder empty list before DataStore read the file", transport.attempts.none { it.toolNames.isEmpty() })
+        assertEquals(1, transport.attempts.size)
+        assertTrue("phone_device_info" in transport.attempts.single().toolNames)
+
+        runtime.close()
+        scope.cancel()
+    }
+
+    @Test
+    fun aListWhoseAttemptsAllFailedIsSentAgainOnTheNextTrigger() = runTest {
+        val connection = FakeConnection()
+        val transport = FakeTransport { connection.currentHello.value?.generation }
+        var accept = false
+        transport.registerHandler = { tools -> tools.isEmpty() || accept }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val runtime = createRuntime(scope, transport, connection, "retry-after-exhausted")
+        runtime.settings.setEnabled(PhoneSource.Device, true)
+        runtime.setForeground(true)
+        advanceTimeBy(10_000L)
+        runCurrent()
+        assertEquals(4, transport.attempts.count { it.toolNames.isNotEmpty() })
+        assertFalse(transport.attempts.any { it.accepted && it.toolNames.isNotEmpty() })
+
+        // The same list, after a permission refresh: sent again, not remembered as sent.
+        accept = true
+        runtime.refreshPermissions()
+        advanceUntilIdle()
+        assertEquals(5, transport.attempts.count { it.toolNames.isNotEmpty() })
+        assertTrue(transport.attempts.last().accepted)
+
+        // Once accepted, further triggers send nothing.
+        runtime.refreshPermissions()
+        runtime.setOverlayForeground(true)
+        connection.state.value = ConnectionState.Connecting
+        connection.state.value = ConnectionState.Online
+        advanceUntilIdle()
+        assertEquals(5, transport.attempts.count { it.toolNames.isNotEmpty() })
+
+        runtime.close()
+        scope.cancel()
+    }
+
+    @Test
+    fun theConnectionComingBackOnlineRetriesAFailedList() = runTest {
+        val connection = FakeConnection()
+        val transport = FakeTransport { connection.currentHello.value?.generation }
+        var accept = false
+        transport.registerHandler = { tools -> tools.isEmpty() || accept }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val runtime = createRuntime(scope, transport, connection, "retry-on-online")
+        runtime.settings.setEnabled(PhoneSource.Device, true)
+        advanceTimeBy(10_000L)
+        runCurrent()
+        assertEquals(4, transport.attempts.count { it.toolNames.isNotEmpty() })
+
+        accept = true
+        connection.state.value = ConnectionState.Updating
+        advanceUntilIdle()
+        connection.state.value = ConnectionState.Online
+        advanceUntilIdle()
+        assertTrue(transport.attempts.last().accepted)
+        assertEquals(1, transport.attempts.count { it.accepted && it.toolNames.isNotEmpty() })
 
         runtime.close()
         scope.cancel()

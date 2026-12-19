@@ -42,17 +42,24 @@ import {
 } from "../../lib/kb";
 import { machineWithHub } from "../../lib/mesh";
 import { openPanel } from "../../lib/panel";
-import { href, onLinkClick } from "../../lib/router";
+import { href, navigate, onLinkClick } from "../../lib/router";
 import { openedFromHere } from "../../lib/handoff";
 import { getState, onHubEvent, useStore } from "../../lib/store";
 import type { Session } from "../../lib/types";
-import { Button, Collapse, copyText, cx, IconButton, Loading, StatePill, toast } from "../../ui/atoms";
+import { Button, Collapse, copyText, cx, Dialog, IconButton, Loading, StatePill, toast } from "../../ui/atoms";
 import { StatusMark } from "../../ui/StatusMark";
 import { Icon } from "../../ui/icons";
 import { BrandMark } from "../../ui/BrandMark";
 import { connectorBrand } from "../../lib/connectors";
 import { Markdown } from "../../ui/Markdown";
-import { known, remember } from "./cache";
+import { currentKBScope, known, remember } from "./cache";
+import {
+  canDeleteRecordingDetail,
+  isRecordingHidden,
+  scheduleRecordingDelete,
+  subscribeRecordingDeleteCommitted,
+  useRecordingDeleteVersion,
+} from "./recording-delete";
 import { askPersona } from "../../lib/outbox";
 import { openNewAgent } from "../../lib/new-agent";
 import { DayDialog, MessageView, MomentDialog, TagEditor } from "./KBDialogs";
@@ -61,6 +68,7 @@ import { Empty } from "../session/files/parts";
 import { Badges, Card, importedMeetingOf, importedNotesLabel, KBIcon, Marked, MoreRow, onPlainClick, SectionTitle, Tile, TonePill } from "./KBParts";
 import { ChatInbox, InboxMessageLink } from "./KBInbox";
 import { t } from "../../i18n";
+import { spaceLabel } from "../../lib/space-name";
 
 /** Timeline lines shown before "Show all". */
 const LOG_SHOWN = 6;
@@ -128,7 +136,10 @@ function OwnedEntryDetail({ kind, id, query, reloadKey, onToggleSidebar, onBack,
   const [reloadError, setReloadError] = useState("");
   const [retry, setRetry] = useState(0);
   const [editing, setEditing] = useState(false);
+  const [confirmDeleteRecording, setConfirmDeleteRecording] = useState(false);
   const [asking, setAsking] = useState(false);
+  const deleteVersion = useRecordingDeleteVersion();
+  const cacheScope = currentKBScope();
   const [allLog, setAllLog] = useState(false);
   const [allMatches, setAllMatches] = useState(false);
   const [allMoments, setAllMoments] = useState(false);
@@ -177,11 +188,33 @@ function OwnedEntryDetail({ kind, id, query, reloadKey, onToggleSidebar, onBack,
   // would. A section's own detail read that failed (a meeting's photos) keeps its own rules for when to read again.
   const failed = Boolean(resp ? reloadError : error);
   useEffect(() => (failed ? onHubEvent("hello", () => setRetry((x) => x + 1)) : undefined), [failed]);
-
   const d = resp?.detail;
+
+  // Refresh projects, entries linking the deleted recording, or a reopened deleted recording once committed on the hub.
+  useEffect(() => subscribeRecordingDeleteCommitted((event) => {
+    if (event.scope !== cacheScope) return;
+    const lower = event.id.toLowerCase();
+    const linked = Boolean(d?.links?.some((link) => link.kind === "recordings" && link.id.toLowerCase() === lower));
+    if (kind === "projects" || linked || (kind === "recordings" && id.toLowerCase() === lower)) {
+      setRetry((x) => x + 1);
+    }
+  }), [cacheScope, kind, id, d]);
 
   const base = known(kind, id);
   const e: KBEntry = d ? entryFromDetail(base, d) : (base ?? { kind, id, name: id, relevance: 0 });
+  const canDeleteRecording = useMemo(
+    () => canDeleteRecordingDetail(d, e, { scope: cacheScope }),
+    // deleteVersion tracks live running state from RecordingDetail as well as pending/in-flight deletions.
+    [d, e, cacheScope, deleteVersion],
+  );
+  useEffect(() => {
+    if (!canDeleteRecording) setConfirmDeleteRecording(false);
+  }, [canDeleteRecording]);
+  const detailWithVisibleLinks = useMemo(() => {
+    if (!d?.links?.length) return d;
+    const links = d.links.filter((link) => !(link.kind === "recordings" && isRecordingHidden(link.id, cacheScope)));
+    return links.length === d.links.length ? d : { ...d, links };
+  }, [d, cacheScope, deleteVersion]);
   const status = statusLabel(projectInfo(e)?.status);
 
   // the main conversation opens at once with the message on its way (no main one yet: this starts it)
@@ -283,6 +316,17 @@ function OwnedEntryDetail({ kind, id, query, reloadKey, onToggleSidebar, onBack,
                     title={t("knowledge-kbdetail.new_agent_title")}
                   >
                     {t("knowledge-kbdetail.new_agent")}
+                  </Button>
+                )}
+                {canDeleteRecording && (
+                  <Button
+                    tone="quiet"
+                    icon="trash"
+                    className="text-red enabled:hover:text-red"
+                    testId="recording-delete"
+                    onClick={() => setConfirmDeleteRecording(true)}
+                  >
+                    {t("knowledge-kblist.delete")}
                   </Button>
                 )}
               </div>
@@ -451,7 +495,7 @@ function OwnedEntryDetail({ kind, id, query, reloadKey, onToggleSidebar, onBack,
                 )}
 
                 <Relationships
-                  detail={d}
+                  detail={detailWithVisibleLinks ?? d}
                   name={e.name}
                   auth={auth}
                   current={current}
@@ -530,6 +574,33 @@ function OwnedEntryDetail({ kind, id, query, reloadKey, onToggleSidebar, onBack,
         </div>
 
         {d && <TagEditor entry={e} auth={auth} open={editing} onClose={() => setEditing(false)} onSaved={onSaved} />}
+        {d && kind === "recordings" && (
+          <Dialog
+            open={confirmDeleteRecording}
+            onClose={() => setConfirmDeleteRecording(false)}
+            title={t("knowledge-kblist.delete_recording_title")}
+          >
+            <div className="py-2 text-meta text-ink-2">
+              {t("knowledge-kblist.delete_recording_confirm", { name: e.name })}
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <Button tone="secondary" onClick={() => setConfirmDeleteRecording(false)}>
+                {t("common.cancel")}
+              </Button>
+              <Button
+                tone="danger"
+                onClick={() => {
+                  setConfirmDeleteRecording(false);
+                  if (scheduleRecordingDelete({ entry: e, scope: cacheScope, auth })) {
+                    navigate({ name: "kb", kind: "meetings" }, true);
+                  }
+                }}
+              >
+                {t("knowledge-kblist.delete")}
+              </Button>
+            </div>
+          </Dialog>
+        )}
         {parts.dialogs}
         {d?.kind === "chats" && <DayDialog chat={d.id} chatName={e.name} auth={auth} day={day?.day ?? null} focus={day?.focus} query={day?.query} onClose={() => setDay(null)} />}
         <MomentDialog moment={moment} auth={auth} onClose={() => setMoment(null)} />
@@ -614,7 +685,7 @@ function Agents({ agents }: { agents: Session[] }) {
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[13px] font-medium text-ink">{sessionTitle(s)}</span>
                 <span className="block truncate text-[11.5px] text-ink-3">
-                  {[machineWithHub(s.machine_id, machines), s.space_name, tabLabel(s)].filter(Boolean).join(" › ")}
+                  {[machineWithHub(s.machine_id, machines), spaceLabel(s), tabLabel(s)].filter(Boolean).join(" › ")}
                   {preview ? ` · ${preview}` : ""}
                 </span>
               </span>

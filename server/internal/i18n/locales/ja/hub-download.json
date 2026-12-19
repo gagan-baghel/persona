@@ -1,5 +1,12 @@
 {
-  "outdated_file": "このマシンの personad が古いため、ファイル全体をダウンロードできません。再デプロイしてください",
-  "outdated_thumbnail": "このマシンの personad が古いため、サムネイルがありません。再デプロイしてください",
-  "outdated_convert": "このマシンの personad が古いため、ドキュメントを変換できません。再デプロイしてください"
+  "outdated_file": "このコンピューターの Persona が古いため、ファイル全体をダウンロードできません。再デプロイしてください",
+  "outdated_thumbnail": "このコンピューターの Persona が古いため、サムネイルがありません。再デプロイしてください",
+  "outdated_convert": "このコンピューターの Persona が古いため、ドキュメントを変換できません。再デプロイしてください",
+  "outdated_archive": "このコンピューターの Persona が古いため、アーカイブの内容をプレビューできません。再デプロイしてください",
+  "archive_unsupported": "このアーカイブ形式はプレビューに対応していません。",
+  "archive_encrypted": "このアーカイブは暗号化されているためプレビューできません。",
+  "archive_corrupt": "このアーカイブは破損しているか読み取れません。",
+  "archive_too_large": "アーカイブまたはファイルがプレビューのサイズ上限を超えています。ダウンロードして確認してください。",
+  "archive_symlink": "アーカイブ内のシンボリックリンクは開けません。",
+  "archive_invalid_entry": "アーカイブ内のこの項目は開けません。"
 }

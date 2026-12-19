@@ -37,7 +37,7 @@ class InboxBarFixtureTest internal constructor(private val fixture: ListFixture)
                     "shown_sections" to bar.shown, "empty" to bar.empty?.let(::empty))
             }
             "inbox_bar_landing" -> InboxBar.landing(inboxFixtureItem(input.obj("item"))).let {
-                obj("choice" to it.choice, "open_collapsed" to it.openCollapsed)
+                obj("choice" to it.choice)
             }
             "inbox_bar_search" -> {
                 val start = input.obj("start")

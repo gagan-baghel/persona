@@ -3,39 +3,49 @@ package prompts
 // TodoContextHandoff is the deterministic, auditable context block injected before a replacement
 // Agent's task prompt when continuing a to-do on another provider or launcher (#12980).
 type TodoContextHandoff struct {
-	HandoffID      string
-	OperationID    string
-	TodoID         string
-	TodoTitle      string
-	Strategy       string
-	Generator      string
-	SupersedesID   string
-	SourceMachine  string
-	SourceSession  string
-	SourceLauncher string
-	SourceAgent    string
-	TargetMachine  string
-	TargetLauncher string
-	TargetAgent    string
-	BriefRevision  string
-	KnownFailure   string
-	Goal           string
-	Request        string
-	Criteria       []string
-	OutOfBounds    []string
-	Decisions      []TodoContextDecision
-	SourceRanges   []TodoContextSourceRange
-	Files          []string
-	Commands       []string
-	Failed         []string
-	RecentTurns    []TodoContextTurn
-	DiffScope      string
-	DiffBase       string
-	DiffHead       string
-	DiffBranch     string
-	DiffFiles      []string
-	DiffTruncated  bool
-	MissingSources []TodoContextGap
+	HandoffID          string
+	OperationID        string
+	TodoID             string
+	TodoTitle          string
+	Strategy           string
+	Generator          string
+	SupersedesID       string
+	SourceMachine      string
+	SourceSession      string
+	SourceLauncher     string
+	SourceAgent        string
+	SourceModel        string
+	SourceTier         string
+	TargetMachine      string
+	TargetLauncher     string
+	TargetAgent        string
+	TargetModel        string
+	TargetTier         string
+	BudgetTokens       int
+	ReservedTokens     int
+	OmittedItems       int
+	BriefRevision      string
+	ContinuationReason string
+	KnownFailure       string
+	Goal               string
+	Request            string
+	InitialPrompt      string
+	Criteria           []string
+	OutOfBounds        []string
+	Decisions          []TodoContextDecision
+	SourceRanges       []TodoContextSourceRange
+	Files              []string
+	Commands           []string
+	CommandResults     []TodoContextCommandResult
+	Failed             []string
+	RecentTurns        []TodoContextTurn
+	DiffScope          string
+	DiffBase           string
+	DiffHead           string
+	DiffBranch         string
+	DiffFiles          []string
+	DiffTruncated      bool
+	MissingSources     []TodoContextGap
 }
 
 type TodoContextDecision struct {
@@ -53,11 +63,23 @@ type TodoContextSourceRange struct {
 	ToSeq     int
 	ItemCount int
 	Truncated bool
+	History   string
+	Omitted   bool
 }
 
 type TodoContextTurn struct {
 	Speaker string
 	Text    string
+	Seq     int
+	Clipped bool
+}
+
+type TodoContextCommandResult struct {
+	Seq     int
+	Command string
+	Tail    string
+	Clipped bool
+	Failed  bool
 }
 
 type TodoContextGap struct {

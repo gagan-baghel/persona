@@ -71,4 +71,40 @@ class ExtensionCodeTest {
         assertEquals(mapOf("q" to "x", "body" to "hi"), ExtensionViewText.sent(ExtensionViewAction("c", submit = true), mapOf("q" to "x"), mapOf("body" to "hi")))
         assertNull(ExtensionViewText.sent(ExtensionViewAction("plain"), mapOf("q" to "x"), null))
     }
+
+    @Test fun readsV16HeaderThumbnailExampleAndResolvesAspectsAndSources() {
+        assertTrue(ExtensionUi.SupportedVersion >= 16)
+        val example = JsonCodec.decodeFromString(
+            ExtensionView.serializer(),
+            File("../../../schema/extension/examples/View.v16-header-thumbnail.json").readText(),
+        )
+        val header = example.sections.single().items.first()
+        assertEquals("header", header.type)
+        assertEquals("Field recordings", header.title)
+        assertEquals("Sounds of the coast", header.subtitle)
+        val thumb = requireNotNull(header.thumbnail)
+        assertEquals("coast-cover", thumb.ref)
+        assertEquals("wide", thumb.aspect)
+        assertTrue(HeaderThumbnailSpec.isWide(thumb))
+        assertEquals(HeaderThumbnailSpec.WideAspectRatio, HeaderThumbnailSpec.aspectRatio(thumb), 0.001f)
+        assertNull(HeaderThumbnailSpec.loadableModel(thumb, hasHubLoader = true))
+
+        val signed = thumb.copy(path = "/api/v1/extensions/audio/-/image/tok_123")
+        assertEquals(ExtensionHubPicture("/api/v1/extensions/audio/-/image/tok_123"), HeaderThumbnailSpec.loadableModel(signed, hasHubLoader = true))
+        assertNull(HeaderThumbnailSpec.loadableModel(signed, hasHubLoader = false))
+
+        val squareHttps = ExtensionViewThumbnail(url = "https://example.com/cover.jpg", aspect = "square")
+        assertFalse(HeaderThumbnailSpec.isWide(squareHttps))
+        assertEquals(HeaderThumbnailSpec.SquareAspectRatio, HeaderThumbnailSpec.aspectRatio(squareHttps), 0.001f)
+        assertEquals("https://example.com/cover.jpg", HeaderThumbnailSpec.loadableModel(squareHttps, hasHubLoader = false))
+
+        val defaultSquare = ExtensionViewThumbnail(url = "https://example.com/default.jpg")
+        assertFalse(HeaderThumbnailSpec.isWide(defaultSquare))
+        assertEquals(HeaderThumbnailSpec.SquareAspectRatio, HeaderThumbnailSpec.aspectRatio(defaultSquare), 0.001f)
+
+        val insecure = ExtensionViewThumbnail(url = "http://example.com/cover.jpg", aspect = "wide")
+        assertNull(HeaderThumbnailSpec.loadableModel(insecure, hasHubLoader = true))
+        val badPath = ExtensionViewThumbnail(path = "/api/v1/other/route")
+        assertNull(HeaderThumbnailSpec.loadableModel(badPath, hasHubLoader = true))
+    }
 }

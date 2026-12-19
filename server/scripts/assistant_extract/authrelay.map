@@ -1,0 +1,64 @@
+# The auth relay's mappings (internal/assistant/authrelay, #7891; docs/operations/auth-relay.md): before an
+# authorization link an Agent stopped at goes on a card, the extension whose auth_relay contribution names it is asked
+# to complete it with the account it is signed in with, once the link's source checks out (one of the user's own
+# computers, a session known there, and a command of that session's last turn that printed the link as it is). Replay
+# it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set agents_auth_relay.go -field zzauthrelay \
+#     -to internal/assistant/authrelay \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/authrelay.map rewrite
+# It runs without -tests: the root's agents_auth_relay_test.go stays in the root (it triages a stopped turn on a whole
+# Service with the fake hub, the work cards and an extension of its own, and agent_language_migration_test.go uses its
+# rig) and is edited by hand (below), so no test-only name is exported by the tool.
+# The rewrite moves the file (git mv), turns s.call, s.device, s.hello, s.lang, s.logf and s.session into the Host's
+# platform.Base and the other Service members into Host methods, maps the root forwarders (clip, oneLine, short,
+# DeviceSessionItems, answerLanguage) to what they forward to, and exports relayAuth, which agents_work_act.go calls.
+# It keeps the receiver s on Relay, whose body names the session c, so the SameTurn line below reads s.host. Then the
+# hand edits, which the move's commit lists:
+# - The generated zzauthrelay_wire.go goes. The rewrite leaves service.go alone, and the Service gains no field: the
+#   component holds no state, so the root makes it on each use (s.authRelay()), not in New as the tool's TODO says.
+#   The accessor and the adapter authRelayHost over platform.Base, with the Service in a field, go in agents_work.go,
+#   beside workT and sameTurn, so the root gains no file. agents_work_act.go calls s.authRelay().Relay (the rewrite
+#   writes s.zzauthrelay.Relay), so no forwarder is left.
+# - The tool's Host.AuthRelayer answers the root's ExtensionTools; it answers the extensions' Relayer (authRelayer,
+#   exported, since the adapter names it) or nil instead: the adapter makes the type assertion the moved code made
+#   (s.ext.(authRelayer)), so no root type is in the Host, and Relay checks for nil.
+# - Host.Devs is the Service's devices (ports.Devices), nil without a fleet. ownComputer reads it once (the tool
+#   writes three calls) and falls back to the Base's Device without it, as it did.
+# - sameTurn (agents_work.go, the triage's rule for a session still on the turn that ended) is reached through the
+#   Host's SameTurn (the ident line below writes the call; the Host's method is a hand edit), not copied. workT, the
+#   triage's texts under assistant-agents_work., is a one-line copy at the end of the moved file (the i18n checks find
+#   a wrapper's keys per directory); the root keeps its own.
+# - renderAuthRelayed (agents_triage.go) becomes the prompts call it made (on two lines, the notice's fields first),
+#   and the root's copy goes: no production code calls it any more, and TestGoldenAuthRelayed calls prompts itself.
+# - authrelay/host.go (the package doc, the layer, the Host's docs, Component and New), authrelay/hooks.go (the
+#   member hub's kind, which TestAuthRelayNotAMembersComputer gives a computer), and Relayer's doc names the Host's
+#   nil.
+# - The root's agents_auth_relay_test.go: TestCommandPrinted needs no root code and moves into the component, with
+#   copies of printedBy and relayLink (the root keeps both: its triage tests and agent_language_migration_test.go use
+#   them); TestGoldenAuthRelayed calls prompts.RenderAgentAuthRelayed; TestAuthRelayNotAMembersComputer reads the
+#   member hub's kind through hooks.go.
+# - authrelay/agents_auth_relay_test.go (new) holds TestCommandPrinted and tests the relay on a fake Host over
+#   platformtest.FakeBase: a done relay and its notice, the link's source (the fleet's devices, an absorbed id, a
+#   member hub's computer with and without a fleet, an unknown session, a link only written, a last turn that cannot be
+#   read), what the card says when the link stays the user's, a turn that went on or an agent that was not told, and
+#   work events that hold their status and reason only.
+# - Text that named agents_auth_relay.go: agents_work_act.go's comment, extmgr/auth_relay.go's comment,
+#   docs/assistant/prompts.md and docs/operations/auth-relay.md.
+#
+# What stays in the root, and why: agents_work.go's accessor and adapter (above); agents_auth_relay_test.go (above).
+# No debt: the one caller names the component itself.
+
+# The Service members the component reaches through its Host.
+host devs Devs
+host ext AuthRelayer
+host sendToSession SendToSession
+host workEvent WorkEvent
+
+# Root functions the set calls: the triage's turn rule through the Host, the triage's texts as a copy of the same
+# one-line wrapper, and the answer language where it is decided.
+ident sameTurn s.host.SameTurn
+ident workT workT
+ident answerLanguage answerlang.Of github.com/nwverse/persona/server/internal/assistant/answerlang
+
+# The exported names of what the rest of the package uses.
+export relayAuth Relay

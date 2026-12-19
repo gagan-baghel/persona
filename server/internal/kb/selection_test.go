@@ -342,8 +342,8 @@ func TestSelectionValidate(t *testing.T) {
 	if err := s.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if s.MineContext() != 0 || s.BackDays("s") != 30 || s.BackDays("t") != 0 {
-		t.Fatalf("context %d, back days %d", s.MineContext(), s.BackDays("s"))
+	if s.MineContext("s") != 0 || s.BackDays("s") != 30 || s.BackDays("t") != 0 {
+		t.Fatalf("context %d, back days %d", s.MineContext("s"), s.BackDays("s"))
 	}
 	for _, raw := range []string{`{"version":1,"unknown":true}`, selectionJSON + `{}`, `[]`} {
 		if _, err := ParseSelection([]byte(raw)); !errors.Is(err, ErrSelection) {

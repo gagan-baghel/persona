@@ -46,7 +46,7 @@ struct MenuView: View {
                         }
                     }
                 } else if let node = model.nodeService, !node.installed {
-                    MenuRow(title: linkText("Install the Local node Service"), symbol: "square.and.arrow.down", disabled: model.serviceBusy) {
+                    MenuRow(title: linkText("Install Persona Service"), symbol: "square.and.arrow.down", disabled: model.serviceBusy) {
                         Task { await model.installNode() }
                     }
                 }
@@ -143,7 +143,7 @@ struct StatePill: View {
         case .awaitingConfirm: linkText("Awaiting Confirmation")
         case .nodeMissing: linkText("Service Not Running")
         case .connecting: linkText("Connecting")
-        case .listening: linkText("Waiting for Hub")
+        case .listening: linkText("Waiting for Server")
         case .down: linkText("Offline")
         case .unpaired: linkText("Not Paired")
         }
@@ -211,7 +211,7 @@ struct StatusBlock: View {
     }
 
     func activeLines(_ s: LinkStatus, at now: Date) -> [Line] {
-        let machine = s.shownMachine.map { Line(symbol: "laptopcomputer", text: linkText("This computer is “\($0)” on the hub")) }
+        let machine = s.shownMachine.map { Line(symbol: "laptopcomputer", text: linkText("This computer is “\($0)” on the Persona server")) }
         // Which hub, from hubs that say (older ones do not: no line then); its mesh only while connected.
         let hubName = s.hubName.flatMap { $0.isEmpty ? nil : $0 }
         let hub = hubName.map { Line(symbol: "server.rack", text: LinkText.hub(name: $0, mesh: s.state == "connected" ? s.meshHubs : nil)) }
@@ -224,7 +224,7 @@ struct StatusBlock: View {
                          text: "\(LinkText.kinds[s.kind ?? ""] ?? linkText("Address")) · \(LinkText.host(s.address))")]
                 + [hub, machine].compactMap { $0 }
         case "connected":
-            var out = [Line(symbol: "checkmark.circle.fill", text: linkText("Connected to the hub"), primary: true, tint: .green),
+            var out = [Line(symbol: "checkmark.circle.fill", text: linkText("Connected to the Persona server"), primary: true, tint: .green),
                        Line(symbol: "point.3.connected.trianglepath.dotted",
                             text: "\(LinkText.kinds[s.kind ?? ""] ?? linkText("Address")) · \(LinkText.host(s.address))")]
             if s.systemTrust { out.append(Line(symbol: "lock.shield", text: LinkText.systemTrust)) }
@@ -234,7 +234,7 @@ struct StatusBlock: View {
             }
             switch s.node {
             case "online":
-                out.append(Line(symbol: "checkmark.circle", text: linkText("The local node is online"), tint: .green))
+                out.append(Line(symbol: "checkmark.circle", text: linkText("Persona on this computer is online"), tint: .green))
             case "offline":
                 // The first line says it: what is wrong is on this computer, not the link.
                 if model.serviceSnapshot.node == .requiresApproval {
@@ -242,20 +242,20 @@ struct StatusBlock: View {
                     out.insert(Line(symbol: "info.circle", text: linkText("Allow Persona Link in System Settings › General › Login Items, then it starts automatically.")), at: 1)
                 } else {
                     out[0] = Line(symbol: "exclamationmark.triangle", text: linkText("The Persona service on this computer isn't running"), primary: true, tint: .orange)
-                    out.insert(Line(symbol: "info.circle", text: linkText("Connected to the hub, but the hub can't use this computer: click “Restart Background Service” below")), at: 1)
+                    out.insert(Line(symbol: "info.circle", text: linkText("Connected to the Persona server, but it can't use this computer: click “Restart Background Service” below")), at: 1)
                     if let e = s.nodeError, !e.isEmpty { out.append(Line(symbol: "info.circle", text: e)) }
                 }
             default:
-                out.append(Line(symbol: "ellipsis.circle", text: linkText("The hub is connecting to the local node…")))
+                out.append(Line(symbol: "ellipsis.circle", text: linkText("The Persona server is connecting to Persona on this computer…")))
             }
             return out + [machine].compactMap { $0 }
         case "connecting":
-            return [Line(symbol: "arrow.triangle.2.circlepath", text: linkText("Connecting: looking for the hub…"), primary: true, tint: .blue)] + [hub, machine].compactMap { $0 }
+            return [Line(symbol: "arrow.triangle.2.circlepath", text: linkText("Connecting: looking for the Persona server…"), primary: true, tint: .blue)] + [hub, machine].compactMap { $0 }
         case "unpaired":
-            return [Line(symbol: "link.badge.plus", text: linkText("Not connected to the hub yet"), primary: true),
+            return [Line(symbol: "link.badge.plus", text: linkText("Not connected to the Persona server yet"), primary: true),
                     Line(symbol: "info.circle", text: linkText("Get a pairing link from “Add Computer” in the phone app or the web app, then click “Paste Pairing Link…”, or just open the link."))]
         case "refused":
-            return [Line(symbol: "lock.slash", text: s.error ?? linkText("The hub doesn't recognize this computer's credentials: pair again"), primary: true, tint: .red)] + [hub, machine].compactMap { $0 }
+            return [Line(symbol: "lock.slash", text: s.error ?? linkText("The Persona server doesn't recognize this computer's credentials: pair again"), primary: true, tint: .red)] + [hub, machine].compactMap { $0 }
         default: // waiting
             var out = [Line(symbol: "personalhotspot.slash", text: linkText("Offline") + (s.retry.map { " · " + LinkText.until($0, now: now) } ?? ""),
                             primary: true, tint: .red)]
@@ -282,7 +282,7 @@ extension StatusBlock {
     func serviceLines() -> [Line] {
         var out: [Line] = []
         if !model.paired {
-            out = [Line(symbol: "link.badge.plus", text: linkText("Not connected to the hub yet"), primary: true),
+            out = [Line(symbol: "link.badge.plus", text: linkText("Not connected to the Persona server yet"), primary: true),
                    Line(symbol: "info.circle", text: linkText("Get a pairing link from “Add Computer” in the phone app or the web app, then click “Paste Pairing Link…”, or just open the link."))]
             if model.serviceInstalled { return out }
         }
@@ -304,10 +304,10 @@ extension StatusBlock {
     func passiveLines(_ s: LinkStatus, at now: Date) -> [Line] {
         let listen = s.listen ?? model.passivePairing?.listen ?? ":18663"
         let mode = Line(symbol: "arrow.down.left.circle", text: linkText("\(LinkText.mode(true)) · Listening on \(listen)"))
-        let machine = s.shownMachine.map { Line(symbol: "laptopcomputer", text: linkText("This computer is “\($0)” on the hub")) }
+        let machine = s.shownMachine.map { Line(symbol: "laptopcomputer", text: linkText("This computer is “\($0)” on the Persona server")) }
         let hub = s.hubName.flatMap { $0.isEmpty ? nil : $0 }.map { Line(symbol: "server.rack", text: LinkText.hub(name: $0, mesh: nil)) }
         let seen = s.lastSeen.map {
-            Line(symbol: "clock", text: linkText("The hub last connected in: \(LinkText.ago($0, now: now))") + (s.from.map { linkText(" · from \($0)") } ?? ""))
+            Line(symbol: "clock", text: linkText("The Persona server last connected in: \(LinkText.ago($0, now: now))") + (s.from.map { linkText(" · from \($0)") } ?? ""))
         }
         var node: [Line] = []
         if s.node == "offline" {
@@ -315,27 +315,27 @@ extension StatusBlock {
                 node.append(Line(symbol: "exclamationmark.shield", text: linkText("The Persona service on this computer needs approval"), tint: .orange))
                 node.append(Line(symbol: "info.circle", text: linkText("Allow Persona Link in System Settings › General › Login Items, then it starts automatically.")))
             } else {
-                node.append(Line(symbol: "exclamationmark.triangle", text: linkText("The hub connected in, but the local node isn't running"), tint: .orange))
+                node.append(Line(symbol: "exclamationmark.triangle", text: linkText("The Persona server connected in, but Persona on this computer isn't running"), tint: .orange))
                 if let e = s.nodeError, !e.isEmpty { node.append(Line(symbol: "info.circle", text: e)) }
             }
         }
         switch s.state {
         case "connected":
-            var out = [Line(symbol: "point.3.connected.trianglepath.dotted", text: linkText("The hub connected in · from \(s.address ?? "")"), primary: true, tint: .green), mode]
+            var out = [Line(symbol: "point.3.connected.trianglepath.dotted", text: linkText("The Persona server connected in · from \(s.address ?? "")"), primary: true, tint: .green), mode]
             if let hub { out.append(hub) }
             if let since = s.since { out.append(Line(symbol: "clock", text: linkText("Connected for \(LinkText.duration(since: since, now: now))"))) }
-            out.append(s.node == "online" ? Line(symbol: "checkmark.circle", text: linkText("The local node is online"), tint: .green) : node.first
-                ?? Line(symbol: "ellipsis.circle", text: linkText("The hub is connecting to the local node…")))
+            out.append(s.node == "online" ? Line(symbol: "checkmark.circle", text: linkText("Persona on this computer is online"), tint: .green) : node.first
+                ?? Line(symbol: "ellipsis.circle", text: linkText("The Persona server is connecting to Persona on this computer…")))
             return out + [machine].compactMap { $0 }
         case "listening":
-            return [Line(symbol: "antenna.radiowaves.left.and.right", text: linkText("Listening, waiting for the hub to connect"), primary: true, tint: .blue), mode]
+            return [Line(symbol: "antenna.radiowaves.left.and.right", text: linkText("Listening, waiting for the Persona server to connect"), primary: true, tint: .blue), mode]
                 + [hub, seen].compactMap { $0 } + node + [machine].compactMap { $0 }
         case "unpaired":
-            var out = [Line(symbol: "link.badge.plus", text: linkText("Listening, waiting for the hub to pair"), primary: true), mode]
+            var out = [Line(symbol: "link.badge.plus", text: linkText("Listening, waiting for the Persona server to pair"), primary: true), mode]
             if let until = s.codeExpires, until > now {
-                out.append(Line(symbol: "hourglass", text: linkText("The pairing link is good for \(LinkText.left(until, now: now)) more: paste it into the hub admin page under “Computers › Add Computer › Hub connects”")))
+                out.append(Line(symbol: "hourglass", text: linkText("The pairing link is good for \(LinkText.left(until, now: now)) more: paste it into Server admin under “Computers › Add computer › Server connects”")))
             } else {
-                out.append(Line(symbol: "info.circle", text: linkText("Click “Pair / Change Connection…” to make a pairing link for the hub")))
+                out.append(Line(symbol: "info.circle", text: linkText("Click “Pair / Change Connection…” to make a pairing link for the Persona server")))
             }
             return out
         default: // waiting: cannot listen

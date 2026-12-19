@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_overview_title">总览</string>
+    <string name="assistant_overview_greeting_late">夜深了</string>
+    <string name="assistant_overview_greeting_morning">早上好</string>
+    <string name="assistant_overview_greeting_noon">中午好</string>
+    <string name="assistant_overview_greeting_afternoon">下午好</string>
+    <string name="assistant_overview_greeting_evening">晚上好</string>
+    <string name="assistant_overview_headline_quiet">一切平静，目前没有待你处理的事项</string>
+    <string name="assistant_overview_summary_separator">，</string>
+    <plurals name="assistant_overview_summary_needs_you">
+        <item quantity="other">%1$d 项待你处理</item>
+    </plurals>
+    <plurals name="assistant_overview_summary_unread">
+        <item quantity="other">%1$d 项未读</item>
+    </plurals>
+    <plurals name="assistant_overview_summary_active">
+        <item quantity="other">%1$d 项进行中</item>
+    </plurals>
+    <string name="assistant_overview_open_main_chat">前往主对话</string>
+    <string name="assistant_overview_section_needs_you">需要你</string>
+    <string name="assistant_overview_section_unread">未读</string>
+    <string name="assistant_overview_section_active">进行中</string>
+    <string name="assistant_overview_section_extensions">扩展卡片</string>
+    <string name="assistant_overview_see_all">查看全部</string>
+    <string name="assistant_overview_empty_title">都已处理完毕</string>
+    <string name="assistant_overview_empty_detail">当前没有待你处理、未读或正在运行的事项。</string>
+    <string name="assistant_overview_decision_badge">待决策</string>
+    <string name="assistant_overview_decision_recommended">推荐</string>
+    <string name="assistant_overview_decision_open">打开</string>
+    <string name="assistant_overview_decision_review">去审核</string>
+    <string name="assistant_overview_decision_chosen">已选择：%1$s</string>
+    <string name="assistant_overview_decision_handled">已处理</string>
+    <string name="assistant_overview_decision_failed">提交决策失败：%1$s</string>
+    <string name="assistant_overview_unread_agent_subtitle">有未读回复</string>
+    <plurals name="assistant_overview_unread_sides">
+        <item quantity="other">%1$d 个未读旁白会话</item>
+    </plurals>
+    <string name="assistant_overview_unread_todo_subtitle">刚刚完成</string>
+    <string name="assistant_overview_active_agent_subtitle">进行中</string>
+    <string name="assistant_overview_active_todo_steps">已完成 %1$d/%2$d 步</string>
+    <string name="assistant_overview_active_todo_running">进行中</string>
+    <string name="assistant_overview_arrange">整理</string>
+    <string name="assistant_overview_arrange_title">整理总览</string>
+    <string name="assistant_overview_arrange_hint">点击箭头调整分区和扩展卡片的顺序，可为卡片选择半行或整行宽度，关闭开关即可隐藏。</string>
+    <string name="assistant_overview_arrange_synced">更改会同步到你的所有设备。</string>
+    <string name="assistant_overview_arrange_sections_local">卡片设置会同步到所有设备；由于当前 hub 暂不支持保存分区顺序，分区顺序仅保存在本设备。</string>
+    <string name="assistant_overview_arrange_local_only">仅保存在本设备。</string>
+    <string name="assistant_overview_arrange_read_only">当前设备为只读权限，无法修改共享的总览设置。</string>
+    <string name="assistant_overview_arrange_error">总览布局同步失败，已暂存本地并将在重连后重试。</string>
+    <string name="assistant_overview_arrange_done">完成</string>
+    <string name="assistant_overview_arrange_reset">恢复默认</string>
+    <string name="assistant_overview_arrange_reset_done">总览已恢复默认。</string>
+    <string name="assistant_overview_arrange_undo">撤销</string>
+    <string name="assistant_overview_arrange_undo_stale">无法撤销：总览布局在这之后已有新的更改。</string>
+    <string name="assistant_overview_arrange_earlier">将「%1$s」向前移动</string>
+    <string name="assistant_overview_arrange_later">将「%1$s」向后移动</string>
+    <string name="assistant_overview_arrange_show">在总览中显示「%1$s」</string>
+    <string name="assistant_overview_arrange_always_shown">始终显示，用于呈现需要你处理的事项</string>
+    <string name="assistant_overview_arrange_section_hidden">已隐藏</string>
+    <string name="assistant_overview_arrange_card_hidden">已隐藏，暂不加载</string>
+    <string name="assistant_overview_arrange_span_half">半行</string>
+    <string name="assistant_overview_arrange_span_full">整行</string>
+    <string name="assistant_overview_ext_loading">加载中…</string>
+    <string name="assistant_overview_ext_retry">重试</string>
+    <string name="assistant_overview_ext_load_failed">卡片加载失败</string>
+    <string name="assistant_overview_ext_action_failed">操作执行失败</string>
+    <string name="assistant_overview_ext_open_page">打开 %1$s</string>
+    <string name="assistant_overview_ext_confirm_title">确认操作</string>
+    <string name="assistant_overview_ext_confirm_ok">继续</string>
+    <string name="assistant_overview_ext_confirm_cancel">取消</string>
+</resources>

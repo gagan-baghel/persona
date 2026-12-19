@@ -116,5 +116,18 @@
   "new_chat_in": "New conversation in {name}",
   "edit_md_for": "View or edit SPACE.md for {name}",
   "expand_space": "Show conversations in {name}",
-  "collapse_space": "Hide conversations in {name}"
+  "collapse_space": "Hide conversations in {name}",
+  "supervisor": "Space supervisor",
+  "supervisor_unset": "No supervisor assigned",
+  "supervisor_assigned": "Supervisor assigned",
+  "supervisor_hint": "Choose a conversation to look after the work across this space. New spaces start without a supervisor.",
+  "supervisor_conversation": "Conversation",
+  "supervisor_choose": "Choose a conversation",
+  "supervisor_assign": "Assign supervisor",
+  "supervisor_replace": "Replace supervisor",
+  "supervisor_remove": "Remove supervisor",
+  "supervisor_saving": "Updating supervisor…",
+  "supervisor_failed": "Couldn’t update the supervisor. Try again.",
+  "supervisor_refresh_failed": "The change was saved, but the latest status couldn’t be loaded. Refresh to check it.",
+  "supervisor_open": "Space supervisor: {name}"
 }

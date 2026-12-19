@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -7,36 +9,12 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// companionLaunchers is a computer whose Antigravity companion is connected: its launcher list names the companion's
-// own agy launcher (source agy) beside Claude Code's.
-func companionLaunchers() []proto.Launcher {
-	return []proto.Launcher{{Name: "claude", Agent: "claude"}, {Name: "agy", Agent: "agy", Source: "agy", BuiltinCompanion: true}}
-}
-
-// paneLaunchers is the same computer with its companion away: agy is the login shell's CLI, which runs in a pane.
-func paneLaunchers() []proto.Launcher {
-	return []proto.Launcher{{Name: "claude", Agent: "claude"}, {Name: "agy", Agent: "agy", Source: "zshrc"}}
-}
-
-// startHosts is the host each session.start f saw named, "" for none.
-func startHosts(f *fakeHub) []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var hosts []string
-	for _, start := range f.starts {
-		host, _ := start["host"].(string)
-		hosts = append(hosts, host)
-	}
-	return hosts
-}
-
-var companionAwayErr = &rpc.Error{Code: proto.CodeAgyCompanionOffline, Message: "the companion is not connected"}
 
 // An agy task that names no host starts on the computer's Antigravity companion while that is connected, in the
 // default host (a herdr pane) while it is not, and in the default host again when the companion the hub picked went
@@ -45,13 +23,22 @@ var companionAwayErr = &rpc.Error{Code: proto.CodeAgyCompanionOffline, Message: 
 func TestTaskPlanStartHost(t *testing.T) {
 	for _, tc := range []struct {
 		name, launcher, host, role string
+		channel                    string
 		tierHost                   *string
 		launchers                  []proto.Launcher
+		managed, refused           bool     // refused: task_plan refuses it (a node's persona entry is no launcher, #24899)
 		away                       bool     // the node answers a start naming agy with agy_companion_offline
 		want                       []string // each session.start's host
 		failed                     string   // the task's error code
 	}{
 		{name: "companion connected", launcher: "agy", launchers: companionLaunchers(), want: []string{"agy"}},
+		{name: "managed agy on companion", launcher: "agy-wrapper", managed: true, launchers: companionLaunchers(), want: []string{"agy"}},
+		{name: "discovered agy wrapper", launcher: "agy-wrapper", launchers: agyWrapperLaunchers("path"), want: []string{""}},
+		{name: "explicit shell channel", launcher: "agy-wrapper", channel: proto.ShellChannel("agy-wrapper"),
+			launchers: agyWrapperLaunchers("zshrc"), want: []string{""}},
+		{name: "persona source without managed provider", launcher: "agy-wrapper", launchers: agyWrapperLaunchers("persona"), refused: true},
+		{name: "shell source", launcher: "agy-wrapper", launchers: agyWrapperLaunchers("shell"), want: []string{""}},
+		{name: "shell shadows managed launcher", launcher: "agy-wrapper", managed: true, launchers: agyWrapperLaunchers("path"), want: []string{""}},
 		{name: "no companion", launcher: "agy", launchers: paneLaunchers(), want: []string{""}},
 		{name: "companion went away", launcher: "agy", launchers: companionLaunchers(), away: true, want: []string{"agy", ""}},
 		{name: "named herdr", launcher: "agy", host: proto.EngineHerdr, launchers: companionLaunchers(), want: []string{"herdr"}},
@@ -73,17 +60,28 @@ func TestTaskPlanStartHost(t *testing.T) {
 					f.refuseHost = map[string]error{proto.HostAgy: companionAwayErr}
 				}
 				ctx := context.Background()
-				task := readonlyTestTask("")
-				task.Readonly, task.Launcher, task.Host = false, tc.launcher, tc.host
-				task.Role = tc.role
-				if tc.tierHost != nil {
+				if tc.managed || tc.tierHost != nil {
 					st := planUpdateStore{&planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}
 					s.setStore(func() Store { return st })
-					putTierProfiles(t, s, "economy", map[string]ModelTier{"agy-work": {Launcher: "agy", Host: tc.tierHost}}, nil)
+				}
+				if tc.managed {
+					managed := []models.StoredLauncher{{ManagedLauncher: proto.ManagedLauncher{Name: tc.launcher, Agent: "agy"}}}
+					if err := s.models().PutSetting(ctx, models.LaunchersManagedKey, managed); err != nil {
+						t.Fatal(err)
+					}
+				}
+				task := readonlyTestTask("")
+				task.Readonly, task.Launcher, task.Host = false, tc.launcher, tc.host
+				task.Role, task.Channel = tc.role, tc.channel
+				if tc.tierHost != nil {
+					putTierProfiles(t, s, "economy", map[string]models.ModelTier{"agy-work": {Launcher: "agy", Host: tc.tierHost}}, nil)
 					task.Tier = "agy-work"
 				}
-				if _, err := s.toolTaskPlan(ctx, "host-chat", readonlyTaskArgs(t, task)); err != nil {
-					t.Fatal(err)
+				if _, err := s.toolTaskPlan(ctx, "host-chat", readonlyTaskArgs(t, task)); tc.refused != (err != nil) ||
+					tc.refused && (!strings.Contains(err.Error(), tc.launcher) || len(startHosts(f)) != 0) {
+					t.Fatalf("task_plan = %v, starts %q; want refused %v", err, startHosts(f), tc.refused)
+				} else if tc.refused {
+					return
 				}
 				p := readonlyFeedPlan(t, s, "host-chat")
 				if p.Tasks[0].Host != tc.host {
@@ -108,8 +106,8 @@ func TestTaskPlanStartHost(t *testing.T) {
 	}
 }
 
-// A host no Agent starts in is refused when the task is planned, and the companion runs nothing but agy: nothing is
-// started either way.
+// A host no Agent starts in is refused when the task is planned, and so is a launcher the companion cannot run, since
+// the companion runs nothing but agy (#30253): no task is created and nothing is started either way.
 func TestTaskPlanRefusesHostsItCannotStartIn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, f := readonlyTaskService(t)
@@ -122,16 +120,12 @@ func TestTaskPlanRefusesHostsItCannotStartIn(t *testing.T) {
 			t.Fatalf("unknown host: %v", err)
 		}
 		task.Launcher, task.Host = "claude", proto.HostAgy
-		if _, err := s.toolTaskPlan(ctx, "host-chat", readonlyTaskArgs(t, task)); err != nil {
-			t.Fatal(err)
+		if _, err := s.toolTaskPlan(ctx, "host-chat", readonlyTaskArgs(t, task)); err == nil ||
+			!strings.Contains(err.Error(), "runs only the Antigravity CLI") || !strings.Contains(err.Error(), "launcher claude") {
+			t.Fatalf("claude on the companion: %v", err)
 		}
-		p := readonlyFeedPlan(t, s, "host-chat")
-		if _, err := s.startPlan(ctx, p.ID, nil, false); err != nil {
-			t.Fatal(err)
-		}
-		synctest.Wait()
-		if got := readonlyFeedPlan(t, s, "host-chat").Tasks[0]; !strings.Contains(got.Error, "runs only the Antigravity CLI") {
-			t.Fatalf("claude on the companion = %+v", got)
+		if _, plans, _ := s.feed(ctx, "host-chat", time.Time{}); len(plans) != 0 {
+			t.Fatalf("a refused task_plan left plans %v", plans)
 		}
 		if hosts := startHosts(f); len(hosts) != 0 {
 			t.Fatalf("a start went to the node: %q", hosts)
@@ -150,6 +144,7 @@ func TestAgentStartHost(t *testing.T) {
 		want       []string
 	}{
 		{name: "companion connected", args: `"launcher":"agy"`, launchers: companionLaunchers(), want: []string{"agy"}},
+		{name: "shell wrapper with companion", args: `"launcher":"agy-wrapper"`, launchers: agyWrapperLaunchers("path"), want: []string{""}},
 		{name: "no companion", args: `"launcher":"agy"`, launchers: paneLaunchers(), want: []string{""}},
 		{name: "companion went away", args: `"launcher":"agy"`, launchers: companionLaunchers(), away: true, want: []string{"agy", ""}},
 		{name: "named herdr", args: `"launcher":"agy","host":"herdr"`, launchers: companionLaunchers(), want: []string{"herdr"}},
@@ -165,7 +160,7 @@ func TestAgentStartHost(t *testing.T) {
 			s, f := newTaskServiceOn(t, st)
 			f.launcherList = tc.launchers
 			if tc.usePreset {
-				putTierProfiles(t, s, "economy", map[string]ModelTier{"agy-work": {Launcher: "agy", Host: new(proto.EngineHerdr)}}, nil)
+				putTierProfiles(t, s, "economy", map[string]models.ModelTier{"agy-work": {Launcher: "agy", Host: new(proto.EngineHerdr)}}, nil)
 			}
 			if tc.away {
 				f.refuseHost = map[string]error{proto.HostAgy: companionAwayErr}
@@ -185,5 +180,63 @@ func TestAgentStartHost(t *testing.T) {
 		json.RawMessage(`{"machine":"box","cwd":"/code/app","prompt":"inspect","launcher":"agy","host":"tmux"}`))
 	if err == nil || !strings.Contains(err.Error(), "no agent was started") || len(startHosts(f)) != 0 {
 		t.Fatalf("unknown host: %v, starts %q", err, startHosts(f))
+	}
+}
+
+// A top-level agent session started via agent_start (origin="assistant_start") must stay visible
+// as a root session in the sidebar instead of being tagged IsSubagent / folded under the assistant
+// conversation, while genuine subagent origins (a2a, dispatch, spawned) still fold under their parent.
+func TestAgentStartSessionNotFoldedAsSubagent(t *testing.T) {
+	s, f := newTaskService(t)
+	f.launcherList = []proto.Launcher{{Name: "cursor", Agent: "cursor"}}
+	ctx := context.Background()
+
+	out, err := s.runTool(ctx, "server", "conv-main", "agent_start",
+		json.RawMessage(`{"machine":"box","cwd":"/code/app","prompt":"hello","launcher":"cursor"}`))
+	if err != nil {
+		t.Fatalf("agent_start: %v", err)
+	}
+	if !strings.Contains(out, "session s1") {
+		t.Fatalf("unexpected agent_start output = %s", out)
+	}
+	startedID := "s1"
+
+	rows := []proto.Session{{
+		SessionID: startedID,
+		Agent:     "cursor",
+		Cwd:       "/code/app",
+		Status:    proto.StatusDone,
+	}}
+	s.decorateSubagents(ctx, "box", rows)
+	if rows[0].IsSubagent || rows[0].ParentSessionID != "" {
+		t.Fatalf("agent_start session misclassified as subagent: IsSubagent=%v ParentSessionID=%q Origin=%q",
+			rows[0].IsSubagent, rows[0].ParentSessionID, rows[0].SubagentOrigin())
+	}
+	if !rows[0].AgentIntroduced() {
+		t.Fatalf("agent_start session lost AgentIntroduced provenance")
+	}
+	if _, ok := s.resolvedLaunchFor(ctx, "box", startedID); !ok {
+		t.Fatalf("agent_start session lost resolvedLaunchFor entry")
+	}
+
+	// Genuine subagent origins still tag IsSubagent and ParentSessionID.
+	rl, _ := s.resolvedLaunchFor(ctx, "box", startedID)
+	s.recordCustodyResolvedLaunch(ctx, "box", "child-a2a", rl, launchCustodyMeta{
+		ParentKind:    db.CustodyParentAgent,
+		ParentMachine: "box",
+		ParentSession: startedID,
+		Origin:        proto.SubagentOriginA2A,
+		A2ATaskID:     "task-1",
+	})
+	childRows := []proto.Session{{
+		SessionID: "child-a2a",
+		Agent:     "cursor",
+		Cwd:       "/code/app",
+		Status:    proto.StatusDone,
+	}}
+	s.decorateSubagents(ctx, "box", childRows)
+	if !childRows[0].IsSubagent || childRows[0].ParentSessionID != startedID {
+		t.Fatalf("a2a child session was not tagged as subagent: IsSubagent=%v ParentSessionID=%q",
+			childRows[0].IsSubagent, childRows[0].ParentSessionID)
 	}
 }

@@ -68,11 +68,11 @@ vi.mock("../../lib/store", async (orig) => {
     },
   };
 });
-vi.mock("../../views/chat/ChatView", () => ({ ChatView: () => null }));
+vi.mock("../../views/shell/chat/ChatView", () => ({ ChatView: () => null }));
 
 import { Toasts } from "../../ui/atoms";
 import { setRosterDefault } from "../../lib/manager-choice";
-import { Health } from "./Health";
+import { HealthWorkspace as Health } from "./HealthWorkspace";
 import { mergeItems } from "./items";
 import { t } from "../../i18n";
 
@@ -113,7 +113,10 @@ const today = () => host.querySelector('[data-testid="health-today"]');
 const ask = () => host.querySelector<HTMLElement>('[data-testid="health-items-ask"]');
 const itemReads = () => hub.calls.filter((c) => c.method === "GET" && c.path.startsWith("/assistant/health/items"));
 const puts = () => hub.calls.filter((c) => c.method === "PUT");
-const editButton = () => byLabel(host, t("health.items_edit"));
+const editButton = async () => {
+  if (!document.querySelector("[role=menu]")) await press(byText(host, t("health.manage")));
+  return [...document.querySelectorAll<HTMLElement>("[role^=menuitem]")].find((row) => row.textContent?.trim() === t("health.items_edit")) ?? null;
+};
 const dialog = () => document.body.querySelector<HTMLElement>('[role="dialog"]');
 const rows = () => [...dialog()!.querySelectorAll<HTMLElement>("[data-item]")].map((r) => `${r.dataset.item}:${r.querySelector('[role="switch"]')!.getAttribute("aria-checked")}`);
 const sw = (scope: ParentNode, name: string) => scope.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${name}"]`);
@@ -150,7 +153,7 @@ describe("Health items: a hub without them", () => {
     await render();
     expect(itemReads()).toEqual([]);
     expect(rings()).toEqual(["water", "protein"]);
-    expect(editButton()).toBeNull();
+    expect(await editButton()).toBeNull();
     expect(ask()).toBeNull();
     await emit("health_items");
     expect(itemReads()).toEqual([]);
@@ -161,7 +164,7 @@ describe("Health items: a hub without them", () => {
     await render();
     expect(itemReads()).toEqual([]);
     expect(today()).toBeNull();
-    expect(editButton()).toBeNull();
+    expect(await editButton()).toBeNull();
   });
 });
 
@@ -171,7 +174,7 @@ describe("Health items: what Today shows", () => {
     expect(itemReads().map((c) => c.path)).toEqual(["/assistant/health/items?space=health"]);
     expect(rings()).toEqual(["water", "protein"]);
     expect(ask()).toBeNull();
-    expect(editButton()).not.toBeNull();
+    expect(await editButton()).not.toBeNull();
   });
 
   it("draws only the items added, in their order", async () => {
@@ -188,7 +191,7 @@ describe("Health items: what Today shows", () => {
     await render();
     expect(today()).toBeNull();
     expect(ask()).toBeNull();
-    expect(editButton()).not.toBeNull();
+    expect(await editButton()).not.toBeNull();
   });
 
   it("reads again on the hub's message and on a hello", async () => {
@@ -208,7 +211,7 @@ describe("Health items: the editor", () => {
     hub.catalog = [...hub.catalog, { id: "sleep", source: "apple_health" }];
     owner(["water", "activity", "protein", "trends", "sleep"], true, 2);
     await render();
-    await press(editButton());
+    await press(await editButton());
     expect(rows()).toEqual(["water:true", "protein:true"]);
     // protein first, then water off: the list keeps its other items in place
     await press(byLabel(dialog()!, t("health.items_move_up", { name: t("health.today_protein") })));
@@ -219,7 +222,7 @@ describe("Health items: the editor", () => {
     expect(dialog()).toBeNull();
     expect(rings()).toEqual(["protein"]);
     // water back: after protein, where the web's items were; what it logged shows again
-    await press(editButton());
+    await press(await editButton());
     expect(rows()).toEqual(["protein:true", "water:false"]);
     await press(sw(dialog()!, t("health.today_water")));
     await press(byText(dialog()!, t("health.items_save")));
@@ -230,7 +233,7 @@ describe("Health items: the editor", () => {
 
   it("shows the hub's list and says so when it was changed elsewhere, without overwriting it", async () => {
     await render();
-    await press(editButton());
+    await press(await editButton());
     await press(sw(dialog()!, t("health.today_protein")));
     owner(["protein", "activity", "trends"], true, 5); // a phone saved meanwhile
     await press(byText(dialog()!, t("health.items_save")));
@@ -247,7 +250,7 @@ describe("Health items: the editor", () => {
 
   it("says why a save failed and keeps the edits", async () => {
     await render();
-    await press(editButton());
+    await press(await editButton());
     await press(sw(dialog()!, t("health.today_water")));
     hub.failPut = "disk full";
     await press(byText(dialog()!, t("health.items_save")));
@@ -262,10 +265,10 @@ describe("Health items: the editor", () => {
 
   it("drops edits that were not saved", async () => {
     await render();
-    await press(editButton());
+    await press(await editButton());
     await press(sw(dialog()!, t("health.today_water")));
     await press(byText(dialog()!, t("health.items_cancel")));
-    await press(editButton());
+    await press(await editButton());
     expect(rows()).toEqual(["water:true", "protein:true"]);
     expect(puts()).toEqual([]);
   });
@@ -276,7 +279,7 @@ describe("Health items: crossing changes", () => {
   it("saves an edit at the list it started from, so a change that reached the page meanwhile is a 409, not overwritten", async () => {
     owner(["water", "protein", "activity", "trends"], true, 2);
     await render();
-    await press(editButton());
+    await press(await editButton());
     await press(sw(dialog()!, t("health.today_water")));
     // a phone removes protein; its message reaches the page, which reads the list again for the home
     owner(["water", "activity", "trends"], true, 3);
@@ -299,7 +302,7 @@ describe("Health items: crossing changes", () => {
     owner(["protein", "activity", "trends"], true, 1);
     await emit("hello");
     expect(rings()).toEqual(["protein"]);
-    await press(editButton());
+    await press(await editButton());
     await press(byText(dialog()!, t("health.items_save")));
     expect(puts().map((c) => c.json)).toEqual([{ items: ["protein", "activity", "trends"], revision: 1 }]);
     expect(dialog()).toBeNull();
@@ -309,14 +312,14 @@ describe("Health items: crossing changes", () => {
     act(() => setRosterDefault("health-items-a"));
     owner(["water", "activity", "trends"], true, 10);
     await render();
-    await press(editButton());
+    await press(await editButton());
     owner(["protein", "activity", "trends"], true, 1);
     act(() => setRosterDefault("health-items-b"));
     await flush();
     expect(dialog()).toBeNull();
     expect(rings()).toEqual(["protein"]);
     expect(itemReads()).toHaveLength(2);
-    await press(editButton());
+    await press(await editButton());
     expect(rows()).toEqual(["protein:true", "water:false"]);
     await press(byText(dialog()!, t("health.items_save")));
     expect(puts().at(-1)!.json).toEqual({ items: ["protein", "activity", "trends"], revision: 1 });

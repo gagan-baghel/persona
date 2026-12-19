@@ -20,11 +20,21 @@ import (
 )
 
 func syncLocalNode(ctx context.Context, root string, services serviceFinder, want *update.Manifest) error {
+	_, err := syncLocalNodeMode(ctx, root, services, want, false)
+	return err
+}
+
+func retryLocalNode(ctx context.Context, root string, services serviceFinder, want *update.Manifest) (residentHandover, error) {
+	return syncLocalNodeMode(ctx, root, services, want, true)
+}
+
+func syncLocalNodeMode(ctx context.Context, root string, services serviceFinder, want *update.Manifest, repeat bool) (residentHandover, error) {
 	if want.Version == "" || want.Build <= 0 {
-		return nil
+		return residentHandover{}, nil
 	}
 	domain := "gui/" + strconv.Itoa(os.Getuid()) + "/"
 	binDir := resolvedPath(filepath.Join(root, "bin"))
+	var got residentHandover
 	var first error
 	// Persona installs the resident in the current user's login session.
 	for _, label := range []string{"com.persona.node", compat.NodeLabel} {
@@ -49,7 +59,7 @@ func syncLocalNode(ctx context.Context, root string, services serviceFinder, wan
 		if err != nil {
 			continue
 		}
-		err = reconcileResident(root, target, proc, func() (string, error) {
+		st, err := signalResident(root, target, proc, func() (string, error) {
 			start := procinfo.StartMark(pid)
 			if start == "" {
 				return "", nil
@@ -77,13 +87,14 @@ func syncLocalNode(ctx context.Context, root string, services serviceFinder, wan
 				return "", nil
 			}
 			return fmt.Sprintf("%d %s %d:%d %d:%d %d\n", pid, start, dev, ino, st.Dev, st.Ino, info.ModTime().UnixNano()), nil
-		})
+		}, repeat)
 		_ = proc.Release()
 		if err != nil {
 			first = errors.Join(first, fmt.Errorf("%s: %w", label, err))
 		}
+		got = preferResidentHandover(got, st)
 	}
-	return first
+	return got, first
 }
 
 func launchdMainPID(ctx context.Context, service, program string) int {

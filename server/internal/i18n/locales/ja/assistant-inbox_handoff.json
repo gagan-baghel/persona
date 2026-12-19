@@ -1,4 +1,7 @@
 {
+  "archived": "アーカイブ済み",
+  "stopped": "停止済み",
+  "read_only": "読み取り専用",
   "summarize_title": "要約して返信案",
   "summarize_ask": "要約して、やるべきことと返信案を教えてください",
   "background_title": "背景を調べる",

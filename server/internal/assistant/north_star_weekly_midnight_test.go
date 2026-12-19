@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -7,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/northstar"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -17,7 +20,7 @@ func seedWeeklyRows(t *testing.T, database *db.DB, instants []time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	setNorthStarWeeklyOwnConfig(t, `{"agents":{"review":{"launcher":"fixture"},"dispatch":{"enabled":true}}}`)
-	mustDo(t, database.PutSetting(ctx, northStarSinceKey, northStarSince{At: instants[0].AddDate(0, 0, -40), Build: "fixture"}))
+	mustDo(t, database.PutSetting(ctx, northstar.RecordingStartKey, northstar.RecordingStart{At: instants[0].AddDate(0, 0, -40), Build: "fixture"}))
 	const path = "/synthetic/private/path"
 	older := instants[0].AddDate(0, 0, -60)
 	mustDo(t, database.PutSetting(ctx, agentArchivesKey, map[string]agentArchive{
@@ -49,9 +52,9 @@ func seedWeeklyRows(t *testing.T, database *db.DB, instants []time.Time) {
 		mustDo(t, err)
 		dispatches = append(dispatches, dispatchTask{Session: prefix + "dispatch", Cwd: path, At: at})
 		for _, event := range []db.WorkEvent{
-			{At: at, MachineID: prefix + "machine", SessionID: "main-chat", Kind: notifyEvent, Detail: map[string]any{"todo": todo}},
-			{At: at, MachineID: prefix + "machine", SessionID: "main-chat", Kind: sendEvent, Detail: map[string]any{
-				"op": "resume", "origin": originManager, "role": roleMain, "outcome": outcomeFailed, "reason": "conversation_not_found"}},
+			{At: at, MachineID: prefix + "machine", SessionID: "main-chat", Kind: northstar.NotifyEventKind, Detail: map[string]any{"todo": todo}},
+			{At: at, MachineID: prefix + "machine", SessionID: "main-chat", Kind: northstar.SendEventKind, Detail: map[string]any{
+				"op": "resume", "origin": northstar.OriginManager, "role": northstar.RoleMain, "outcome": northstar.OutcomeFailed, "reason": "conversation_not_found"}},
 			{At: at, Kind: todoReopenedEvent, Detail: map[string]any{"todo": todo, "after": 3600}},
 		} {
 			mustDo(t, database.AddWorkEvent(ctx, event))

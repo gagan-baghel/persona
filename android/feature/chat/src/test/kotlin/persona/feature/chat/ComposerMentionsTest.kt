@@ -5,6 +5,9 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
+import persona.core.contracts.api.ModelProfileTier
+import persona.core.contracts.api.ModelRole
+import persona.core.contracts.api.ResolvedBinding
 import persona.core.contracts.api.SessionFileEntry
 
 /**
@@ -71,6 +74,31 @@ class ComposerMentionsTest {
         assertEquals(listOf("top:.env"), names(".e", list = hidden))
         // A file the chat used is not listed again among the folder's.
         assertEquals(listOf("file:$cwd/README.md"), names("read", used = listOf("$cwd/README.md")))
+    }
+
+    @Test fun roleIdentityMatchesPrecedePurposeMatchesAndDescriptionPrecedesModel() {
+        val roles = linkedMapOf(
+            "proof" to ModelRole(
+                tier = ModelProfileTier(description = "Review the evidence"),
+                resolved = ResolvedBinding(modelName = "Deep reasoning"),
+            ),
+            "review" to ModelRole(
+                tier = ModelProfileTier(description = " "),
+                resolved = ResolvedBinding(modelName = "Fast reasoning"),
+            ),
+            "inspector" to ModelRole(tier = ModelProfileTier(displayName = "Reviewer", description = "Inspect changes")),
+        )
+        val source = mentions(used = listOf("$cwd/review.md")).copy(roles = MentionRoles { roles })
+
+        val rows = mentionRows(source, "REVIEW", roles = roles)
+        assertEquals(listOf("role:review", "role:inspector", "role:proof", "file:$cwd/review.md"), rows.map { it.key })
+        assertEquals(
+            listOf("Fast reasoning", "Inspect changes", "Review the evidence"),
+            rows.filterIsInstance<MentionRow.Role>().map { it.detail },
+        )
+        assertEquals(emptyList<MentionRow>(), mentionRows(source, "reasoning", roles = roles))
+        assertEquals(listOf("file:$cwd/review.md"), mentionRows(source.copy(roles = null), "review", roles = roles).map { it.key })
+        assertEquals(emptyList<MentionRow>(), mentionRows(source, "review/", roles = roles))
     }
 
     @Test fun browsingARelativePathListsThatFolderAlone() {

@@ -12,7 +12,7 @@ import (
 
 const (
 	agyRecoverySnapshot = "- Current time\n- Current tasks"
-	agyRecoveryBlock    = `<persona-context kind="context" title="Compaction recovery">Remember this</persona-context>`
+	agyRecoveryBlock    = `<persona-context kind="compaction-recovery" title="Compaction recovery" checkpoint="test">Remember this</persona-context>`
 	agyRecoveryHistory  = `{"step_index":0,"type":"CHECKPOINT","source":"SYSTEM","created_at":"2026-11-21T10:00:00Z"}` + "\n" +
 		`{"step_index":1,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"Prior question"}` + "\n"
 )

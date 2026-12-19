@@ -4,7 +4,9 @@ import (
 	"context"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/moduleswitch"
 )
 
 // extensionLark stands in for a plugin's connector "lark": an inbox that records replies.
@@ -52,27 +54,18 @@ func TestExtensionTakesOverLark(t *testing.T) {
 	}
 }
 
-// GitHub moves out of the hub (#2830): an extension's connector github takes the hub's place while it is there, the
-// hub's own is kept aside (it still checks the computers' gh logins for Settings › Connectors › GitHub) and comes back
-// after.
-func TestExtensionTakesOverGitHub(t *testing.T) {
-	needsGitHubModule(t)
-	h := newTestManager(t)
+// Only a compiled program can supply a rollback target. Removing an installed
+// connector must never create an in-process replacement.
+func TestGitHubExtensionHandback(t *testing.T) {
+	h := newTestManagerWithModules(t, moduleswitch.Set{})
 	h.connectors = connector.NewRegistry(nil)
 	h.registerConnectors()
-	own := h.githubConnector()
-	if own == nil {
-		t.Fatal("the hub has its own GitHub connector")
-	}
-	h.yieldOwnConnector("github")
-	if h.connectors.Get("github") != nil || h.githubConnector() != nil {
-		t.Fatal("set aside for the extension's")
-	}
-	if h.ownGitHub() != own || !h.hasOwnConnector("github") {
-		t.Fatal("the hub's own is kept: its sign-in and settings stay when the extension goes")
+	_, compiled := builtinext.LookupProgram("github")
+	if h.hasOwnConnector("github") != compiled {
+		t.Fatal("wrong retention policy")
 	}
 	h.restoreOwnConnector("github")
-	if h.githubConnector() != own {
-		t.Fatal("back to the hub's own")
+	if h.connectors.Get("github") != nil {
+		t.Fatal("unexpected fallback connector")
 	}
 }

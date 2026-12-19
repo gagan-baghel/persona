@@ -29,3 +29,33 @@ func TestReplayRejectsUnsupportedRequests(t *testing.T) {
 		}
 	}
 }
+
+func TestReplayNullThinkingAndFieldValidation(t *testing.T) {
+	nullThinking := strings.Replace(warmBody, `{"type":"disabled"}`, `null`, 1)
+	out, limit, err := Replay([]byte(nullThinking))
+	if err != nil || limit != 1 {
+		t.Fatalf("Replay(thinking:null) = (%d, %v), want (1, nil)", limit, err)
+	}
+	if !strings.Contains(string(out), `"thinking":null`) {
+		t.Fatalf("Replay altered thinking:null bytes: %s", out)
+	}
+
+	nullStream := strings.Replace(warmBody, `"stream" : true`, `"stream" : null`, 1)
+	outStream, limitStream, err := Replay([]byte(nullStream))
+	if err != nil || limitStream != 1 || !strings.Contains(string(outStream), `"stream" : false`) {
+		t.Fatalf("Replay(stream:null) = (%d, %v, %s)", limitStream, err, outStream)
+	}
+
+	for _, bad := range []string{
+		strings.Replace(warmBody, `"max_tokens" : 1024`, `"max_tokens" : 0`, 1),
+		strings.Replace(warmBody, `"max_tokens" : 1024`, `"max_tokens" : -5`, 1),
+		strings.Replace(warmBody, `"max_tokens" : 1024`, `"max_tokens" : null`, 1),
+		strings.Replace(warmBody, `"max_tokens" : 1024`, `"max_tokens" : "1024"`, 1),
+		strings.Replace(warmBody, `"stream" : true`, `"stream" : "true"`, 1),
+		strings.Replace(warmBody, `"stream" : true`, `"stream" : 1`, 1),
+	} {
+		if _, _, err := Replay([]byte(bad)); err == nil {
+			t.Fatalf("Replay accepted malformed field in %s", bad)
+		}
+	}
+}

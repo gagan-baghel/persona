@@ -1,12 +1,16 @@
 package extmgr
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/imessagewire"
 )
 
 // inboxVisibilityForConnectors gives a plugin only the boundary for a connector it contributes. Chat ids stay in
@@ -35,14 +39,50 @@ func (h *Manager) InboxVisibilityProvider(source string) bool {
 	return c != nil && c.Manifest().Has(connector.CapInboxVisibility)
 }
 
+// ExtensionDisplayName returns the localized display name of extension id, or "" when unknown.
+func (h *Manager) ExtensionDisplayName(id string, l i18n.Lang) string {
+	if h == nil || id == "" || h.extensions == nil || h.extensions.reg == nil {
+		return ""
+	}
+	p := h.extensions.reg.GetExact(id)
+	if p == nil || p.Full == nil {
+		return ""
+	}
+	return strings.TrimSpace(p.L10n.Name(l, p.Full.Name))
+}
+
+// inboxVisibilityConfigApplies reports whether the Inbox visibility control actively blocks source: a non-empty
+// control (direct chats or an explicit chat list) that applies to the source. It reads only the config value and is
+// safe to call from lock-free readers.
+func inboxVisibilityConfigApplies(cfg *assistantwire.InboxVisibilityConfig, source string) bool {
+	return cfg != nil && (cfg.DirectChats || len(cfg.Chats) > 0) && cfg.AppliesTo(source)
+}
+
 // inboxVisibilityBlocksSource pauses a selected source with no provider-side preflight. Result filtering cannot undo a
 // body read or a KB copy, so this decision is made before collection, archive enumeration and history calls.
 func (h *Manager) inboxVisibilityBlocksSource(source string) bool {
 	if h == nil || h.cfg == nil {
 		return false
 	}
-	cfg := h.cfg.Inbox.Visibility
-	return cfg != nil && (cfg.DirectChats || len(cfg.Chats) > 0) && cfg.AppliesTo(source) && !h.InboxVisibilityProvider(source)
+	return inboxVisibilityConfigApplies(h.cfg.Inbox.Visibility, source) && !h.InboxVisibilityProvider(source)
+}
+
+// imessageVisibilityBlockedLockFree is the V term for the lock-free Messages readers (imessageHeld and the
+// nodes.call content gate). It reads the visibility config directly (config is an allowed lock-free input) and
+// combines it with the provider-capability bit published in Manager.imessageSwitchRecord by the single derivation
+// under connectorChange(imessage).mu. It never calls connector.Registry.Get/All/Enabled and takes no Registry lock:
+// the capability is a property of the registered connector's manifest and changes only at registration/replacement,
+// each of which re-derives the record. Before the first record exists the capability defaults to false (no positive
+// provider preflight), the fail-closed direction for a blocking config.
+func (h *Manager) imessageVisibilityBlockedLockFree() bool {
+	if h == nil || h.cfg == nil {
+		return false
+	}
+	if !inboxVisibilityConfigApplies(h.cfg.Inbox.Visibility, imessagewire.ID) {
+		return false
+	}
+	rec := h.imessageSwitch.Load()
+	return rec == nil || !rec.visibilityCapable
 }
 
 func (h *Manager) inboxVisibilitySubscriptionAllowed(id, backing string) bool {
@@ -59,11 +99,16 @@ func (h *Manager) inboxVisibilitySubscriptionAllowed(id, backing string) bool {
 // enforceIMessageVisibility also stops its background Watch loop, which otherwise constructs unread DM context before
 // Collect is called. The user's stored Hand-to-Persona choice is not rewritten; the runtime source simply stays off.
 func (h *Manager) enforceIMessageVisibility() {
-	if h == nil || h.connectors == nil || !h.inboxVisibilityBlocksSource("imessage") {
+	if h == nil || h.connectors == nil || !h.inboxVisibilityBlocksSource(imessagewire.ID) {
 		return
 	}
-	if c := h.imessage(); c != nil {
-		c.SetAI(false)
+	ctx := context.Background()
+	if err := h.imessageSettingsMu.lock(ctx); err != nil {
+		return
+	}
+	defer h.imessageSettingsMu.unlock()
+	if s := h.imessageSurfaceLocked(); s != nil {
+		h.setIMessageAI(ctx, s, false)
 	}
 }
 

@@ -27,6 +27,9 @@ func follow(ctx context.Context, restartWait time.Duration, skipFirstRow func(st
 				}
 				line(sc.Text())
 			}
+			if sc.Err() != nil {
+				_ = cmd.Process.Kill() // it can no longer publish readings to this scanner
+			}
 			_ = cmd.Wait()
 		}
 		if stopped != nil {

@@ -2,18 +2,125 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 const testGrace = 10 * time.Minute
+
+func TestFinishedHerdrTerminalHonorsManagerDecision(t *testing.T) {
+	n, f, _ := keptAgent(t)
+	reclaimManagerReplies(t, n, testGrace, true)
+	t0 := time.Now()
+	got := rounds(t, n, t0, 0, testGrace)
+	if len(got[1]) != 0 {
+		t.Fatalf("manager denied reclaim but node closed %v", got[1])
+	}
+	closesNothing(t, f)
+	got = rounds(t, n, t0, testGrace+time.Minute)
+	if len(got[0]) != 0 {
+		t.Fatalf("manager query failed but node closed %v", got[0])
+	}
+	closesNothing(t, f)
+	got = rounds(t, n, t0, testGrace+2*time.Minute)
+	if !slices.Equal(got[0], []string{"w1:p1"}) {
+		t.Fatalf("manager allowed reclaim but node closed %v", got[0])
+	}
+}
+
+func reclaimManagerReplies(t *testing.T, n *Node, grace time.Duration, includeError bool) {
+	t.Helper()
+	a, b := net.Pipe()
+	t.Cleanup(func() { a.Close(); b.Close() })
+	n.peer = rpc.New("node", a)
+	manager := rpc.New("manager", b)
+	decisions := make(chan *bool, 3)
+	allowed, denied := true, false
+	decisions <- &denied
+	if includeError {
+		decisions <- nil
+	}
+	decisions <- &allowed
+	manager.OnRequest = func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+		var q assistantwire.TerminalReclaimQuery
+		if method != assistantwire.NodeTerminalReclaim || json.Unmarshal(raw, &q) != nil ||
+			string(q.SessionID) != sidA || q.GraceSeconds != int64(grace/time.Second) {
+			return nil, errors.New("unexpected reclaim request")
+		}
+		select {
+		case allowed := <-decisions:
+			if allowed == nil {
+				return nil, errors.New("manager could not check retention")
+			}
+			return assistantwire.TerminalReclaimReply{Allowed: *allowed}, nil
+		default:
+			return nil, errors.New("unexpected extra reclaim request")
+		}
+	}
+	go n.peer.Serve(t.Context(), a)
+	go manager.Serve(t.Context(), b)
+}
+
+func TestFinishedHerdrTerminalKeepsPaneWithConflictingSessionBinding(t *testing.T) {
+	n, f, _ := keptAgent(t)
+	bindPane(n, "w1:p1", sidB)
+	got := rounds(t, n, time.Now(), 0, testGrace)
+	if len(got[1]) != 0 {
+		t.Fatalf("closed a pane with conflicting session ownership: %v", got[1])
+	}
+	closesNothing(t, f)
+}
+
+func TestFinishedHerdrTerminalKeepsPaneThatBecameBusyDuringCapture(t *testing.T) {
+	n, f, _ := keptAgent(t)
+	f.after(func(call herdrCall) {
+		if call.Method == "pane.read" && call.Params["source"] == "recent" {
+			f.reply("pane.process_info", map[string]any{"process_info": map[string]any{
+				"foreground_processes": []any{map[string]any{"pid": 1234, "name": "vim", "argv0": "vim"}},
+			}})
+		}
+	})
+	got := rounds(t, n, time.Now(), 0, testGrace)
+	if len(got[1]) != 0 {
+		t.Fatalf("closed a pane that became busy during capture: %v", got[1])
+	}
+	closesNothing(t, f)
+}
+
+func TestFinishedHerdrTerminalSavesTailBeforeClose(t *testing.T) {
+	n, f, _ := keptAgent(t)
+	n.dir = t.TempDir()
+	f.setScreen("w1:p1", "terminal tail")
+	t0 := time.Now()
+	rounds(t, n, t0, 0, testGrace)
+	calls := f.trace("pane.read", "tab.close", "pane.close")
+	if len(calls) < 2 || !strings.Contains(calls[len(calls)-1], ".close") ||
+		!slices.ContainsFunc(calls[:len(calls)-1], func(call string) bool {
+			return strings.Contains(call, `"source":"recent"`)
+		}) {
+		t.Fatalf("expected recent tail read before close: %v", calls)
+	}
+	files, err := filepath.Glob(filepath.Join(n.dir, "finished-terminal-tails", "*.txt"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("expected one tail file: %v, %v", files, err)
+	}
+	got, err := os.ReadFile(files[0])
+	if err != nil || !strings.Contains(string(got), "terminal tail") {
+		t.Fatalf("unexpected tail %q: %v", got, err)
+	}
+}
 
 // zshInFront answers pane.process_info with a login zsh alone in front.
 func zshInFront(f *fakeHerdr) {

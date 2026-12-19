@@ -1,114 +1,194 @@
 import SwiftUI
 
-/// What an upstream refusal and its fallback say (#2528, #4489), as the web (`chat-modelfallback`): the refusal's own line
-/// in the transcript, and the card above the composer while the session still runs on the fallback model. Models are
-/// named by their short names (`SessionModes.modelName`; the raw id when it has none).
+struct AgyQuotaNotice: View {
+    @Environment(AppModel.self) private var model
+    let key: SessionKey
+    let session: Session
+    var pickAccount: ((AgyAccountChoice) -> Void)?
+    @State private var handingOff = false
+    @State private var newAgent = false
+
+    private var assistant: Bool {
+        Self.usesHandoff(session, main: model.assistantMain)
+    }
+
+    static func usesHandoff(_ session: Session, main: SessionKey?) -> Bool {
+        AssistantModelChoice.isAssistantSession(isMain: session.key == main, sessionAssistant: session.assistant)
+    }
+
+    static func exhaustedAccount(_ session: Session) -> AgyAccountChoice? {
+        guard session.turnErrorKind == "usage_limit", let launcher = session.launcher,
+              AgyAccountChoice.matches(launcher) else { return nil }
+        return AgyAccountChoice(machine: session.executionMachineRef, launcher: launcher)
+    }
+
+    private struct HandoffStatus: Decodable {
+        var agyFallbackHandoffPending: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case agyFallbackHandoffPending = "agy_fallback_handoff_pending"
+        }
+    }
+
+    static func applies(to session: Session) -> Bool {
+        exhaustedAccount(session) != nil
+    }
+
+    var body: some View {
+        let account = Self.exhaustedAccount(session)
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            Label("Antigravity model usage limit reached", systemImage: Theme.Icon.error)
+                .font(Theme.Font.secondaryStrong).foregroundStyle(Theme.caution)
+            if handingOff {
+                Text("Preparing a summary for the Antigravity account handoff.")
+                    .font(Theme.Font.label).foregroundStyle(.secondary)
+            } else if assistant, let pickAccount, let account {
+                Button("Switch accounts to continue") { pickAccount(account) }
+                    .themedButton().lineLimit(1)
+            } else if !assistant, account != nil {
+                Button("Start a new chat with another account") { newAgent = true }
+                    .themedButton().lineLimit(1)
+            }
+        }
+        .padding(Theme.Space.m)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .surface(in: .rect(cornerRadius: Theme.Radius.card))
+        .task(id: key) { await watchHandoff() }
+        .sheet(isPresented: $newAgent) {
+            if let account {
+                NewChatView(projectFolder: AgentProjectFolder(machine: account.machine, cwd: session.cwd),
+                            onlyGroup: account.machine.group, exhaustedAccount: account) { started in
+                    newAgent = false
+                    model.open(started.key)
+                }
+            }
+        }
+    }
+
+    private func watchHandoff() async {
+        guard assistant, let api = model.api(key.group)?.manager(session.manager) else { return }
+        while !Task.isCancelled {
+            let status = try? await api.get("/api/v1/assistant/conversations/\(key.sessionID)/segments",
+                                           query: ["machine_id": key.machineID, "agy_fallback_status": "1"],
+                                           as: HandoffStatus.self)
+            guard !Task.isCancelled else { return }
+            handingOff = status?.agyFallbackHandoffPending == true
+            try? await Task.sleep(for: .seconds(5))
+        }
+    }
+}
+
+/// What an upstream refusal and its fallback say (#2528, #4489), as the web (`chat-refusal`): in every chat the refusal is
+/// the chat's model divider with its reason (#24333, the web's #23233 and #24276), and the card above the composer while
+/// the session still runs on the fallback model says one plain sentence, why, the way back, and under Details the plain
+/// facts with the record under Original (docs/design/DESIGN_SYSTEM.md 3.10.1). Models by their short names only
+/// (`SessionModes.modelName`; the raw id when it has none).
 enum ModelFallbackText {
     /// `Session.turnErrorCode` when the turn failed because the fallback model is missing: Continue would go to it again.
     static let unavailableCode = "model_fallback_unavailable"
 
     static func model(_ id: String?) -> String { SessionModes.modelName(id) ?? id ?? "?" }
 
-    // MARK: The refusal's line
+    // MARK: The refusal in the chat
 
-    static var refusalTitle: String { String(localized: "The upstream refused this request") }
-    static var refusalTextLabel: String { String(localized: "Refusal text") }
-
-    /// The facts under the title, in the web's order: the switch (or that none is recorded), later turns, category,
-    /// explanation. The refusal's words go apart (`ModelRefusal.text`).
-    static func refusalFacts(_ r: ModelRefusal) -> [String] {
-        var out: [String] = []
-        if r.isFallback {
-            let from = model(r.originalModel), to = model(r.fallbackModel)
-            out.append(String(localized: "Claude Code switched from \(from) to \(to) on its own"))
-            if r.scope == "session" { out.append(String(localized: "Later turns of this session may keep using it")) }
-        } else {
-            out.append(String(localized: "The record doesn't say another model was used"))
-        }
-        if let c = r.category { out.append(String(localized: "Category: \(c)")) }
-        if let e = r.explanation { out.append(String(localized: "Explanation: \(e)")) }
-        return out
+    /// Why a refusal's fallback switched, in a few plain words and never "upstream" (one wording for every chat): the
+    /// node's own recovery names its cause (#7824), any other record says the request was refused.
+    static func reason(_ r: ModelRefusal) -> String {
+        r.recoveryCategory?.phrase ?? String(localized: "Refused [Model Change]")
     }
 
-    /// A Persona conversation's one sentence for the refusal (#5202): the switch, by the model's short name, or only
-    /// that the upstream refused. The node's own recovery adds the cause in plain words (#7824); a runtime-written
-    /// record without one of the known categories keeps the earlier sentence untouched. The rest goes under Details.
-    static func plainRefusal(_ r: ModelRefusal) -> String {
-        guard r.isFallback else { return refusalTitle }
-        let to = model(r.fallbackModel)
-        if let cause = r.recoveryCategory?.phrase {
-            return String(localized: "The upstream refused this request, so it switched to \(to) (\(cause)).")
-        }
-        return String(localized: "The upstream refused this request, so it switched to \(to).")
-    }
-
-    /// The short line while the configured model answered a probe: the next request runs on it again (#7824).
-    static func returningLine(_ r: ModelRefusal) -> String? {
-        guard r.recoveryReturning, let o = r.originalModel, !o.isEmpty else { return nil }
-        return String(localized: "\(model(o)) is available again; your next message switches back")
-    }
-
-    /// A Persona conversation's card title while on the fallback model (#5202), naming the model that answers now. The
-    /// node's own recovery (#7824) says the switch with its cause, the same sentence as the refusal's line; a
-    /// runtime-written record keeps the earlier title.
-    static func plainCard(_ s: Session) -> String? {
-        guard let f = s.modelFallback, f.isFallback else { return nil }
-        if f.recoveryCategory != nil { return plainRefusal(f) }
-        let m = model(f.fallbackModel)
-        return String(localized: "After an upstream refusal, this conversation answers with \(m).")
-    }
-
-    /// The same word as `ReadinessCard`'s Details.
-    static var detailsLabel: String { String(localized: "Details [Readiness Card 979a33]") }
-
-    /// The refusal's words when it has any (shown as they are).
-    static func words(_ r: ModelRefusal) -> String? {
-        guard let t = r.text, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        return t
-    }
+    /// A refusal whose record names no switch: one quiet line.
+    static var refusedLine: String { String(localized: "This request was refused [Refusal]") }
 
     // MARK: The card above the composer
 
+    /// One "label · value" line of the card's Details, in plain words.
+    struct Fact: Equatable {
+        var label: String
+        var value: String
+    }
+
     struct Card: Equatable {
+        /// One plain sentence: who answers now, or that the next message goes back.
         var title: String
-        /// Shown under the title; in a Persona conversation only the configured model while going back is pending.
-        var lines: [String]
-        /// A Persona conversation's record, folded under Details (#5202); empty for a terminal session.
-        var details: [String] = []
-        /// Back to configured model is offered: a Persona conversation not already going back.
+        /// Why, under the title; nil while going back is pending.
+        var reason: String?
+        /// A terminal session's way back in words (the /model step); nil elsewhere and once there is nothing to do.
+        var step: String?
+        /// The configured model answered a probe: the mark is a check, not a warning (#7824).
+        var returning: Bool
+        /// Details' plain facts: the original model, the one answering now, what happens.
+        var facts: [Fact]
+        /// The record under Details › Original: category, explanation, the refusal's words, the error since; "" none.
+        var original: String
+        /// Switch back is offered: a Persona conversation, not already going back or coming back by itself.
         var offersRestore: Bool
+        /// The button's words: "Switch Back to <model>", or to the configured model when the record names none.
+        var restoreTitle: String
+        /// What ✕ remembers: the card's news. Dismissing the fallback does not hide that the model is back.
+        var state: String
     }
 
     /// Nil unless the session still runs on a fallback model. `headless`: a Persona conversation, which can go back from
-    /// here; a terminal session gets only the /model step.
+    /// here; a terminal session gets the /model step in words, never a button (the node does not type /model for the
+    /// user: it may also become the default for new sessions, server/internal/node/model_restore.go).
     static func card(_ s: Session, headless: Bool) -> Card? {
         guard let f = s.modelFallback, f.isFallback else { return nil }
         let pending = s.modelRestore?.pending == true
-        var lines: [String] = []
-        if let o = f.originalModel { let m = model(o); lines.append(String(localized: "Originally requested model: \(m)")) }
-        let fallback = model(f.fallbackModel)
-        lines.append(String(localized: "Fallback model: \(fallback)"))
-        if pending, let to = s.modelRestore?.to { let m = model(to); lines.append(String(localized: "Configured model: \(m)")) }
-        if let e = s.turnError, !e.isEmpty { lines.append(String(localized: "Error since: \(e)")) }
-        if pending { lines.append(String(localized: "Which model actually runs is only known from this session's next reply.")) }
-        lines.append(headless
-            ? String(localized: "No message is resent; the same request may be refused again.")
-            : String(localized: "For a terminal session, type /model in Claude Code yourself; it may also change the default model for new sessions."))
-        // A successful probe says the next request runs on the configured model again (#7824): one visible line.
-        let returning = returningLine(f)
-        if let returning { lines.append(returning) }
-        let pendingTitle = String(localized: "The next start will use the configured model")
-        guard headless else {
-            return Card(title: pending ? pendingTitle : String(localized: "After an upstream refusal, this session switched to a fallback model"),
-                        lines: lines, offersRestore: false)
+        let original = f.originalModel.map { model($0) } ?? ""
+        let now = model(f.fallbackModel)
+        let returning = f.recoveryReturning && !original.isEmpty
+        let back = pending ? model(s.modelRestore?.to ?? f.originalModel) : returning ? original : ""
+        let title: String
+        if back.isEmpty {
+            title = String(localized: "\(now) is answering this conversation for now")
+        } else if pending {
+            title = String(localized: "Your next message goes back to \(back)")
+        } else {
+            title = String(localized: "\(back) is available again")
         }
-        // A Persona conversation is for everyday people (#5202): one sentence, the configured model while pending,
-        // and the record under Details.
-        let configured = pending ? s.modelRestore?.to.map { m in String(localized: "Configured model: \(model(m))") } : nil
-        var visible = configured.map { [$0] } ?? []
-        if let returning { visible.append(returning) }
-        return Card(title: pending ? pendingTitle : plainCard(s) ?? pendingTitle, lines: visible,
-                    details: lines.filter { $0 != configured && $0 != returning }, offersRestore: !pending)
+        let reason: String?
+        if pending {
+            reason = nil
+        } else if returning {
+            reason = String(localized: "Your next message switches back to \(back) by itself.")
+        } else if let cause = f.recoveryCategory?.phrase, !original.isEmpty {
+            reason = String(localized: "It switched from \(original) to \(now) on its own: \(cause).")
+        } else if !original.isEmpty {
+            reason = String(localized: "\(original) refused the last request, so it switched to \(now) on its own.")
+        } else {
+            reason = String(localized: "The last request was refused, so it switched to \(now) on its own.")
+        }
+        var step: String?
+        if !headless, !pending, !returning {
+            step = original.isEmpty
+                ? String(localized: "To switch back to the original model, type /model in Claude Code and choose it. This may also change the default model for new sessions.")
+                : String(localized: "To switch back to \(original), type /model in Claude Code and choose it. This may also change the default model for new sessions.")
+        }
+        var facts: [Fact] = []
+        if !original.isEmpty { facts.append(Fact(label: String(localized: "Original Model [Model Fallback Card]"), value: original)) }
+        facts.append(Fact(label: String(localized: "Answering Now [Model Fallback Card]"), value: now))
+        let effect = pending
+            ? String(localized: "Which model actually runs is only known from this session's next reply.")
+            : headless
+                ? String(localized: "No message is resent; the same request may be refused again.")
+                : String(localized: "Replies stay on \(now) until you switch back; the same request may be refused again after that.")
+        facts.append(Fact(label: String(localized: "What Happens [Model Fallback Card]"), value: effect))
+        var record: [String] = []
+        if let c = f.category, !c.isEmpty { record.append(String(localized: "Category: \(c)")) }
+        if let e = f.explanation, !e.isEmpty { record.append(e) }
+        if let w = words(f) { record.append(w) }
+        if let e = s.turnError, !e.isEmpty { record.append(String(localized: "Error since: \(e)")) }
+        return Card(title: title, reason: reason, step: step, returning: returning && !pending, facts: facts,
+                    original: record.joined(separator: "\n"), offersRestore: headless && !pending && !returning,
+                    restoreTitle: original.isEmpty ? String(localized: "Switch Back [Model Fallback Card]") : String(localized: "Switch Back to \(original)"),
+                    state: [f.originalModel ?? "", f.fallbackModel ?? "", pending ? "pending" : returning ? "returning" : "on"].joined(separator: ">"))
+    }
+
+    /// The refusal's words when it has any (shown as they are, under Original).
+    static func words(_ r: ModelRefusal) -> String? {
+        guard let t = r.text, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return t
     }
 
     /// The words an exhausted recovery chain adds to the last API error's card (#7824). Nil for any other session,
@@ -169,67 +249,59 @@ extension AppModel {
     }
 }
 
-/// An upstream refusal in the transcript (#4489): a line of its own after the exchange, never folded into the work row.
-/// What happened (the switch, or that none is recorded), then the refusal's words as they are. In a Persona
-/// conversation (`plainRefusals`, #5202) one sentence with the model's short name, the record under a closed Details.
+/// An upstream refusal in the transcript (#4489), said once and quietly in every chat (#24333): the chat's model divider
+/// with its reason ("Opus 5.5 → Opus 5 · ⚠ Refused"), drawn only where the exchange's own divider does not say the switch
+/// already (`ModelChanges.mark` leaves the line out then). The record itself is the fallback card's Original while the
+/// fallback lasts. A refusal whose record names no switch is one quiet line.
 struct RefusalNotice: View {
     var refusal: ModelRefusal
-    @Environment(\.plainRefusals) private var plain
-    @State private var open = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: Theme.Space.s) {
-            ThemedIcon(Theme.Icon.error).font(Theme.Font.label).foregroundStyle(Theme.caution)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                if plain {
-                    Text(ModelFallbackText.plainRefusal(refusal)).font(Theme.Font.labelStrong).foregroundStyle(Theme.cautionText)
-                    DisclosureGroup(isExpanded: $open) {
-                        VStack(alignment: .leading, spacing: Theme.Space.xxs) { record }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    } label: {
-                        Text(ModelFallbackText.detailsLabel).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    .accessibilityIdentifier("refusal-details")
-                } else {
-                    Text(ModelFallbackText.refusalTitle).font(Theme.Font.labelStrong).foregroundStyle(Theme.cautionText)
-                    record
+        if refusal.isFallback, let to = refusal.fallbackModel {
+            ModelChangeDivider(names: (refusal.originalModel.map(replyModelName) ?? "", replyModelName(to)),
+                               rawFrom: refusal.originalModel ?? "", rawTo: to, reason: ModelFallbackText.reason(refusal),
+                               identifier: "refusal-notice")
+        } else {
+            HStack(spacing: Theme.Space.m) {
+                ModelChangeDivider.rule
+                HStack(spacing: Theme.Space.sm) {
+                    ThemedIcon(Theme.Icon.error).scaledFrame(width: Theme.Size.iconXS, height: Theme.Size.iconXS)
+                    Text(ModelFallbackText.refusedLine).lineLimit(1)
                 }
+                .font(Theme.Font.label)
+                .foregroundStyle(Theme.cautionText)
+                .fixedSize()
+                ModelChangeDivider.rule
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, Theme.Space.m)
-        .padding(.vertical, Theme.Space.s)
-        .background(Theme.Fill.well, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
-        .accessibilityElement(children: plain ? .contain : .combine)
-        .accessibilityIdentifier("refusal-notice")
-        .contextMenu { CopyButton(text: ModelFallbackText.words(refusal) ?? refusal.publicText) }
-    }
-
-    /// The record: the switch or that none is recorded, later turns, category, explanation, then the words as they are.
-    @ViewBuilder private var record: some View {
-        ForEach(ModelFallbackText.refusalFacts(refusal), id: \.self) { line in
-            Text(line).font(Theme.Font.label).foregroundStyle(.secondary)
-        }
-        if let words = ModelFallbackText.words(refusal) {
-            Text(ModelFallbackText.refusalTextLabel).font(Theme.Font.label).foregroundStyle(.tertiary)
-                .padding(.top, Theme.Space.xxs)
-            Text(words).font(Theme.Font.label).foregroundStyle(.secondary).textSelection(.enabled)
-                .accessibilityIdentifier("refusal-text")
+            .padding(.vertical, Theme.Space.s)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(ModelFallbackText.refusedLine)
+            .accessibilityIdentifier("refusal-notice")
         }
     }
 }
 
-extension EnvironmentValues {
-    /// The chat is a Persona conversation, for everyday people: a refusal says one plain sentence (#5202).
-    @Entry var plainRefusals = false
+/// What ✕ put away, per chat, until the card has news (the web's `persona.dismissedFallbacks`).
+enum DismissedFallbacks {
+    private static let key = "modelFallback.dismissed"
+
+    static func closed(_ chat: String) -> String? {
+        (UserDefaults.standard.dictionary(forKey: key) as? [String: String])?[chat]
+    }
+
+    static func close(_ chat: String, _ state: String) {
+        var all = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+        all[chat] = state
+        UserDefaults.standard.set(all, forKey: key)
+    }
 }
 
-/// Over the composer while the session still runs on a fallback model (#4489): which models, the error since, and what
-/// can be done. A terminal session: only the /model step. A Persona conversation: Back to configured model, and New Main
-/// Chat on the main conversation where the hub has it. While going back is pending: only that the next start uses the
-/// configured model, and which; nothing more is claimed.
+/// Over the composer while the session still runs on a fallback model (#4489, #24333; the web's `ModelFallbackCard`): a
+/// quiet card with an orange mark (a check once the model is back), one plain sentence, why, the way back, and Details:
+/// the plain facts, then the record under Original, folded, with Copy (3.10.1). A Persona conversation goes back with
+/// Switch Back to <model> (and New Main Chat on the main conversation where the hub has it); a terminal session has the
+/// /model step in words. While going back is pending the card says only that the next message goes back. ✕ puts it away
+/// on this device until it has news; the chat's divider keeps the record.
 struct ModelFallbackCard: View {
     @Environment(AppModel.self) private var model
     let key: SessionKey
@@ -237,19 +309,154 @@ struct ModelFallbackCard: View {
     /// The conversation is answering: going back waits until it stops (the hub would refuse, `restore_busy`).
     var working: Bool
     @State private var busy = false
+    @State private var open = false
+    @State private var rawOpen = false
+    @State private var closed: String?
+
+    init(key: SessionKey, session: Session, working: Bool) {
+        self.key = key
+        self.session = session
+        self.working = working
+        _closed = State(initialValue: DismissedFallbacks.closed(Self.chat(key)))
+        #if DEBUG
+        // `-showFallbackDetails 1|2`: the card starts with Details (1) or Details and Original (2) open, for screenshots.
+        let shown = UserDefaults.standard.integer(forKey: "showFallbackDetails")
+        _open = State(initialValue: shown >= 1)
+        _rawOpen = State(initialValue: shown >= 2)
+        #endif
+    }
+
+    private static func chat(_ key: SessionKey) -> String { key.machineID + "/" + key.sessionID }
 
     var body: some View {
-        if let card = ModelFallbackText.card(session, headless: session.assistant == true) {
-            let restore = card.offersRestore && !working && !busy
-            let newMain = session.assistant == true && model.canStartNewMain(key)
-            ReadinessCard(title: card.title, detail: card.lines.joined(separator: "\n"), tone: .caution,
-                          actionTitle: restore ? String(localized: "Switch Back [Model Fallback Card]") : nil,
-                          action: restore ? { go() } : nil,
-                          altTitle: newMain ? String(localized: "New Main Chat [Model Fallback Card]") : nil,
-                          alt: newMain ? { model.newMainAsked = true } : nil,
-                          details: card.details,
-                          busy: busy)
-                .accessibilityIdentifier("model-fallback-card")
+        if let card = ModelFallbackText.card(session, headless: session.assistant == true), closed != card.state {
+            content(card)
+        }
+    }
+
+    private func content(_ card: ModelFallbackText.Card) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                ThemedIcon(card.returning ? Theme.Icon.done : Theme.Icon.error)
+                    .font(Theme.Font.secondaryStrong)
+                    .foregroundStyle(card.returning ? Theme.positive : Theme.caution)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                    Text(card.title).font(Theme.Font.secondaryStrong).foregroundStyle(Color.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let reason = card.reason {
+                        Text(reason).font(Theme.Font.secondary).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let step = card.step {
+                        Text(step).font(Theme.Font.secondary).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("model-fallback-step")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button {
+                    DismissedFallbacks.close(Self.chat(key), card.state)
+                    withAnimation(Theme.Motion.state) { closed = card.state }
+                } label: {
+                    ThemedIcon(Theme.Icon.close).font(Theme.Font.label).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .tapTargetOutset()
+                .accessibilityLabel(Text("Dismiss"))
+                .accessibilityIdentifier("model-fallback-dismiss")
+            }
+            buttons(card).padding(.leading, Theme.Space.l)
+            if open { details(card).padding(.leading, Theme.Space.l).transition(.opacity) }
+        }
+        .padding(Theme.Space.m)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .surface(in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("model-fallback-card")
+    }
+
+    /// Switch Back and New Main Chat when there are any (one under another when they don't fit), and Details at the
+    /// trailing end, as `ReadinessCard` lays out its buttons and Details.
+    private func buttons(_ card: ModelFallbackText.Card) -> some View {
+        let restore = card.offersRestore
+        let newMain = session.assistant == true && model.canStartNewMain(key)
+        return HStack(alignment: .center, spacing: Theme.Space.m) {
+            if restore || newMain {
+                StackingButtonRow(spacing: Theme.Space.s) {
+                    if restore {
+                        Button { go() } label: {
+                            Text(card.restoreTitle).font(Theme.Font.secondaryStrong).buttonLabelLine()
+                                .opacity(busy ? 0 : 1)
+                                .overlay { if busy { ProgressView().controlSize(.small) } }
+                        }
+                        .themedButton()
+                        .disabled(working || busy)
+                        .accessibilityIdentifier("model-fallback-restore")
+                    }
+                    if newMain {
+                        Button { model.newMainAsked = true } label: {
+                            Text("New Main Chat [Model Fallback Card]").font(Theme.Font.secondaryStrong).buttonLabelLine()
+                        }
+                        .themedButton()
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            DisclosureButton(kind: .details, open: open, identifier: "model-fallback-details") {
+                withAnimation(Theme.Motion.state) { open.toggle() }
+            }
+            .fixedSize()
+        }
+    }
+
+    /// The plain facts, then the record under its own Original fold with Copy.
+    private func details(_ card: ModelFallbackText.Card) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            // Labels in a column as wide as the widest one, each on one line; the values wrap beside them.
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: Theme.Space.m, verticalSpacing: Theme.Space.xs) {
+                ForEach(card.facts, id: \.label) { fact in
+                    GridRow {
+                        Text(fact.label).font(Theme.Font.caption).foregroundStyle(.secondary).fixedSize()
+                        Text(fact.value).font(Theme.Font.label).foregroundStyle(Color.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            if !card.original.isEmpty {
+                DisclosureButton(kind: .raw, open: rawOpen, identifier: "model-fallback-original") {
+                    withAnimation(Theme.Motion.state) { rawOpen.toggle() }
+                }
+                if rawOpen {
+                    ZStack(alignment: .topTrailing) {
+                        Text(card.original)
+                            .font(Theme.Font.code)
+                            .lineHeight(.code)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(Theme.Space.s)
+                            .padding(.trailing, Theme.Space.xl)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Theme.codeBackground, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
+                            .accessibilityIdentifier("model-fallback-original-text")
+                        Button {
+                            UIPasteboard.general.string = card.original
+                            Haptics.success()
+                        } label: {
+                            ThemedIcon(Theme.Icon.copy).font(Theme.Font.caption).foregroundStyle(.secondary)
+                                .padding(Theme.Space.s)
+                        }
+                        .buttonStyle(.borderless)
+                        .tapTargetOutset()
+                        .accessibilityLabel(Text("Copy [Readiness Views d37380]"))
+                        .accessibilityIdentifier("model-fallback-copy")
+                    }
+                    .transition(.opacity)
+                }
+            }
         }
     }
 

@@ -1,0 +1,19 @@
+{
+  "string": [
+    { "name": "offline_archive_section_title", "value": "ローカルアーカイブ（即時 / オフライン）" },
+    { "name": "offline_archive_kind_chat", "value": "チャット" },
+    { "name": "offline_archive_kind_message", "value": "メッセージ" },
+    { "name": "offline_archive_kind_knowledge", "value": "ナレッジ" },
+    { "name": "offline_queue_banner_title", "value": "オフラインキュー" },
+    { "name": "offline_queue_banner_count", "value": "オフラインキュー（{count}）" },
+    { "name": "offline_queue_opt_in_toggle", "value": "オフライン自動キュー" },
+    { "name": "offline_queue_stage_button", "value": "オフライン中にキューへ追加" },
+    { "name": "offline_queue_auto_send", "value": "再接続時に自動送信" },
+    { "name": "offline_queue_send_now", "value": "今すぐ送信" },
+    { "name": "offline_queue_status_pending", "value": "送信待ち" },
+    { "name": "offline_queue_status_sending", "value": "送信中" },
+    { "name": "offline_queue_status_paused", "value": "一時停止" },
+    { "name": "offline_queue_status_failed", "value": "失敗" },
+    { "name": "offline_queue_unknown_warning", "value": "送信結果が不明です。再送前にチャットを確認してください" }
+  ]
+}

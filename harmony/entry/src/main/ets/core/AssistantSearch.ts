@@ -1,7 +1,7 @@
 /**
- * Pure TypeScript Unified Assistant Search helpers aligned with
- * `apple/Persona/Views/Assistant/AssistantChatSearch.swift` and
- * `apple/Persona/Views/Assistant/AssistantFullSearch.swift`.
+ * Pure TypeScript Unified Assistant Search & Runtime Archived Search helpers aligned with
+ * `apple/Persona/Views/Assistant/AssistantChatSearch.swift`, `web/src/lib/runtime-search.ts`,
+ * `web/src/lib/runtime-session.ts`, and `web/src/lib/archive-source.ts`.
  * Zero ArkUI dependencies so host Node test suites can import directly.
  */
 
@@ -9,11 +9,25 @@ import type { SearchTextPart } from './PhoneSearchExcerpt.ts';
 import { phoneSearchExcerpt, searchHitRanges } from './PhoneSearchExcerpt.ts';
 
 export const ASSISTANT_SEARCH_FEATURE = 'assistant_search';
+export const RUNTIME_SEARCH_FEATURE = 'sessions_search';
+export const ARCHIVE_SEARCH_FEATURE = 'agent_session_archives';
 export const ASSISTANT_SEARCH_DEBOUNCE_MS = 200;
 export const ASSISTANT_SEARCH_LIMIT = 30;
 export const ASSISTANT_FULL_SEARCH_AGENT_CAP = 50;
+export const RUNTIME_SEARCH_PAGE_SIZE = 40;
+export const ARCHIVE_EXACT_LOOKUP_LIMIT = 50;
+export const SHORT_SESSION_PREFIX_MIN = 8;
 
-export type AssistantSearchScope = 'chats' | 'agents';
+export type AssistantSearchScope = 'chats' | 'agents' | 'visual';
+
+export interface ArchiveSourceMeta {
+  readonly kind: string;
+  readonly action?: string;
+  readonly client?: string;
+  readonly device?: string;
+  readonly tool?: string;
+  readonly extension?: string;
+}
 
 export interface AssistantSearchHit {
   readonly item_id: string;
@@ -30,11 +44,48 @@ export interface AssistantSearchResult {
   readonly archived: boolean;
   readonly title_match: boolean;
   readonly hits: AssistantSearchHit[];
+  readonly archive_source?: ArchiveSourceMeta;
 }
 
 export interface AssistantSearchAnswer {
   readonly results: AssistantSearchResult[];
   readonly partial: boolean;
+}
+
+export interface RuntimeSearchEvidence {
+  readonly role: string;
+  readonly before: string;
+  readonly match: string;
+  readonly after: string;
+}
+
+export interface RuntimeSessionSearchItem {
+  readonly session_id: string;
+  readonly machine_id: string;
+  readonly manager: string;
+  readonly title: string;
+  readonly herdr_tab_name?: string;
+  readonly last_text?: string;
+  readonly updated_at?: string;
+  readonly archived: boolean;
+  readonly assistant: boolean;
+  readonly is_subagent: boolean;
+  readonly cwd?: string;
+  readonly branch?: string;
+  readonly state?: string;
+  readonly score: number;
+  readonly side?: string;
+  readonly evidence?: RuntimeSearchEvidence;
+  readonly archive_source?: ArchiveSourceMeta;
+  readonly rawRecord: Record<string, Object>;
+}
+
+export interface RuntimeSessionSearchAnswer {
+  readonly hits: RuntimeSessionSearchItem[];
+  readonly has_more: boolean;
+  readonly next_cursor: string;
+  readonly revision: string;
+  readonly total: number;
 }
 
 export interface AssistantSearchSessionInput {
@@ -45,6 +96,7 @@ export interface AssistantSearchSessionInput {
   readonly last_text?: string;
   readonly updated_at?: string;
   readonly archived?: boolean;
+  readonly archive_source?: ArchiveSourceMeta;
   readonly assistant?: boolean;
   readonly is_subagent?: boolean;
   readonly cwd?: string;
@@ -93,10 +145,185 @@ function sessionKeyOf(item: AssistantSearchSessionInput): string {
   return (item.session_id || item.id || '').trim();
 }
 
-export function assistantSearchPath(query: string, limit: number = ASSISTANT_SEARCH_LIMIT): string {
+export function parseArchiveSource(value: Object | undefined | null): ArchiveSourceMeta | undefined {
+  const rec = asRecord(value);
+  const kind = cleanString(rec['kind']);
+  if (!kind) return undefined;
+  return {
+    kind,
+    action: cleanString(rec['action']) || undefined,
+    client: cleanString(rec['client']) || undefined,
+    device: cleanString(rec['device']) || undefined,
+    tool: cleanString(rec['tool']) || undefined,
+    extension: cleanString(rec['extension']) || undefined
+  };
+}
+
+export function archiveSourceTranslationSpec(src: ArchiveSourceMeta | undefined): { key: string; param?: string } {
+  if (!src || !src.kind) return { key: '' };
+  const whereParts: string[] = [];
+  if (src.client) {
+    const low = src.client.toLowerCase();
+    if (low === 'web') whereParts.push('Web');
+    else if (low === 'harmony' || low === 'harmony-app') whereParts.push('HarmonyOS');
+    else if (low === 'ios' || low === 'ios-app') whereParts.push('iOS');
+    else if (low === 'macos' || low === 'macos-app') whereParts.push('macOS');
+    else if (low === 'android' || low === 'android-app') whereParts.push('Android');
+    else whereParts.push(src.client);
+  }
+  if (src.device) whereParts.push(src.device);
+  const where = whereParts.join(' · ');
+
+  if (src.kind === 'user') {
+    if (src.action === 'archive_close') {
+      return where ? { key: 'archive_source_user_close_at', param: where } : { key: 'archive_source_user_close' };
+    }
+    if (src.action === 'force_archive') {
+      return where ? { key: 'archive_source_user_force_at', param: where } : { key: 'archive_source_user_force' };
+    }
+    return where ? { key: 'archive_source_user_at', param: where } : { key: 'archive_source_user' };
+  }
+  if (src.kind === 'space_close') {
+    return where ? { key: 'archive_source_space_close_at', param: where } : { key: 'archive_source_space_close' };
+  }
+  if (src.kind === 'assistant') {
+    return src.tool ? { key: 'archive_source_assistant_tool', param: src.tool } : { key: 'archive_source_assistant' };
+  }
+  if (src.kind === 'idle_api') {
+    if (src.extension) return { key: 'archive_source_idle_extension', param: src.extension };
+    return where ? { key: 'archive_source_idle_at', param: where } : { key: 'archive_source_idle' };
+  }
+  if (src.kind === 'auto_closed') return { key: 'archive_source_auto_closed' };
+  if (src.kind === 'task_retired') return { key: 'archive_source_task_retired' };
+  if (src.kind === 'auto_active') return { key: 'archive_source_auto_active' };
+  return { key: '' };
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isShortArchivedSessionPrefix(sessionId: string): boolean {
+  return sessionId.length >= SHORT_SESSION_PREFIX_MIN && !UUID_PATTERN.test(sessionId) && !sessionId.includes('/');
+}
+
+export function runtimeSessionExactLookupPath(
+  machineId: string,
+  sessionId: string,
+  includeArchived: boolean
+): string {
+  const query =
+    'summary=0&limit=' +
+    String(ARCHIVE_EXACT_LOOKUP_LIMIT) +
+    '&machine_id=' +
+    encodeURIComponent(machineId) +
+    '&session_id=' +
+    encodeURIComponent(sessionId) +
+    (includeArchived ? '&include_archived=1' : '');
+  return '/api/v1/sessions?' + query;
+}
+
+export function runtimeAgentSearchPath(
+  query: string,
+  limit: number = RUNTIME_SEARCH_PAGE_SIZE,
+  includeArchived: boolean = true,
+  cursor?: string,
+  manager?: string
+): string {
+  const q = (query || '').trim();
+  const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : RUNTIME_SEARCH_PAGE_SIZE;
+  let path = '/api/v1/sessions?search=' + encodeURIComponent(q) + '&summary=1&roots=1&limit=' + String(safeLimit);
+  if (includeArchived) path += '&include_archived=1';
+  if (cursor) path += '&cursor=' + encodeURIComponent(cursor);
+  if (manager) path += '&manager=' + encodeURIComponent(manager);
+  return path;
+}
+
+export function assistantSearchPath(
+  query: string,
+  limit: number = ASSISTANT_SEARCH_LIMIT,
+  includeArchived: boolean = false
+): string {
   const q = (query || '').trim();
   const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : ASSISTANT_SEARCH_LIMIT;
-  return '/api/v1/assistant/search?q=' + encodeURIComponent(q) + '&limit=' + String(safeLimit);
+  return '/api/v1/assistant/search?q=' + encodeURIComponent(q) + '&limit=' + String(safeLimit) +
+    (includeArchived ? '&include_archived=1' : '');
+}
+
+const EVIDENCE_ROLES = new Set<string>(['user', 'agent', 'error', 'title']);
+
+export function parseRuntimeSessionSearchAnswer(raw: Record<string, Object>): RuntimeSessionSearchAnswer | undefined {
+  if (!Array.isArray(raw['sessions']) || raw['search_hits'] === undefined) return undefined;
+  const rawSessions = raw['sessions'] as Object[];
+  if (rawSessions.length > RUNTIME_SEARCH_PAGE_SIZE) return undefined;
+  const searchHits = asRecord(raw['search_hits']);
+  if (!searchHits || typeof raw['has_more'] !== 'boolean' || typeof raw['revision'] !== 'string' || !raw['revision']) {
+    return undefined;
+  }
+  const totalRaw = raw['total'];
+  if (typeof totalRaw !== 'number' || !Number.isSafeInteger(totalRaw) || (totalRaw as number) < rawSessions.length) {
+    return undefined;
+  }
+  const hasMore = raw['has_more'] as boolean;
+  const nextCursor = typeof raw['next_cursor'] === 'string' ? (raw['next_cursor'] as string) : '';
+  if (hasMore && (!nextCursor || rawSessions.length === 0)) return undefined;
+
+  const seen = new Set<string>();
+  const hits: RuntimeSessionSearchItem[] = [];
+  for (const item of rawSessions) {
+    const rec = asRecord(item);
+    const machineId = cleanString(rec['machine_id'] ?? rec['machine']);
+    const sessionId = cleanString(rec['session_id'] ?? rec['id']);
+    if (!machineId || !sessionId || rec['assistant'] === true) return undefined;
+    const identity = machineId + '/' + sessionId;
+    const match = asRecord(searchHits[identity]);
+    const score = typeof match['score'] === 'number' ? (match['score'] as number) : 0;
+    if (seen.has(identity) || !Object.keys(match).length || !Number.isFinite(score) || score <= 0 || score > 200) {
+      return undefined;
+    }
+    seen.add(identity);
+    let evidence: RuntimeSearchEvidence | undefined = undefined;
+    if (match['evidence'] !== undefined) {
+      const ev = asRecord(match['evidence']);
+      const role = cleanString(ev['role']);
+      const before = rawString(ev['before']);
+      const matchText = rawString(ev['match']);
+      const after = rawString(ev['after']);
+      if (!EVIDENCE_ROLES.has(role) || before.length > 512 || matchText.length > 2048 || after.length > 512) {
+        return undefined;
+      }
+      evidence = { role, before, match: matchText, after };
+    }
+    const side = typeof match['hit_session_id'] === 'string' ? (match['hit_session_id'] as string) : undefined;
+    hits.push({
+      session_id: sessionId,
+      machine_id: machineId,
+      manager: cleanString(rec['manager'] ?? rec['manager_id']),
+      title: rawString(rec['title']),
+      herdr_tab_name: rawString(rec['herdr_tab_name']) || undefined,
+      last_text: rawString(rec['last_text']) || undefined,
+      updated_at: rawString(rec['updated_at'] ?? rec['last_at']) || undefined,
+      archived: rec['archived'] === true,
+      assistant: rec['assistant'] === true,
+      is_subagent: rec['is_subagent'] === true,
+      cwd: rawString(rec['cwd']) || undefined,
+      branch: rawString(rec['git_branch'] ?? rec['branch']) || undefined,
+      state: cleanString(rec['status'] ?? rec['state']) || undefined,
+      score,
+      side,
+      evidence,
+      archive_source: parseArchiveSource(rec['archive_source']),
+      rawRecord: rec
+    });
+  }
+  if (Object.keys(searchHits).some((key: string) => !seen.has(key))) {
+    return undefined;
+  }
+  return {
+    hits,
+    has_more: hasMore,
+    next_cursor: nextCursor,
+    revision: raw['revision'] as string,
+    total: totalRaw as number
+  };
 }
 
 export function parseAssistantSearchAnswer(raw: Record<string, Object>): AssistantSearchAnswer {
@@ -130,7 +357,8 @@ export function parseAssistantSearchAnswer(raw: Record<string, Object>): Assista
       title: rawString(rec['title']),
       archived: rec['archived'] === true,
       title_match: rec['title_match'] === true,
-      hits
+      hits,
+      archive_source: parseArchiveSource(rec['archive_source'])
     });
   }
   return {
@@ -201,26 +429,25 @@ export function mergeAssistantSearchRows<T extends AssistantSearchSessionInput>(
     if (!byMachineAndId.has(machineKey)) byMachineAndId.set(machineKey, item);
     if (!byId.has(sid)) byId.set(sid, item);
   }
-  const out: AssistantSearchMergedRow<T>[] = [];
-  const seen = new Set<string>();
-  for (const result of answer.results) {
-    const sid = result.session_id;
-    if (!sid || seen.has(sid)) continue;
-    const match = byMachineAndId.get((result.machine_id || '') + '|' + sid) || byId.get(sid);
-    if (!match) continue;
-    seen.add(sid);
-    out.push({
-      session: match,
-      hit: result.title_match ? undefined : result.hits[0]
-    });
+
+  const seenKeys = new Set<string>();
+  const rows: AssistantSearchMergedRow<T>[] = [];
+  for (const res of answer.results) {
+    const matched = byMachineAndId.get(res.machine_id + '|' + res.session_id) || byId.get(res.session_id);
+    if (!matched) continue;
+    const rowKey = (matched.machine_id || res.machine_id) + '|' + sessionKeyOf(matched);
+    if (seenKeys.has(rowKey)) continue;
+    seenKeys.add(rowKey);
+    const hit = res.title_match ? undefined : res.hits[0];
+    rows.push({ session: matched, hit });
   }
   for (const item of local) {
-    const sid = sessionKeyOf(item);
-    if (!sid || seen.has(sid)) continue;
-    seen.add(sid);
-    out.push({ session: item });
+    const rowKey = (item.machine_id || '') + '|' + sessionKeyOf(item);
+    if (seenKeys.has(rowKey)) continue;
+    seenKeys.add(rowKey);
+    rows.push({ session: item });
   }
-  return out;
+  return rows;
 }
 
 export function assistantSearchLead(fontScale: number): number {
@@ -334,6 +561,11 @@ export class AssistantSearchDebouncer {
     return !!hubKey && this.unsupportedHubs.has(hubKey);
   }
 
+  clearUnsupported(hubKey?: string): void {
+    if (hubKey) this.unsupportedHubs.delete(hubKey);
+    else this.unsupportedHubs.clear();
+  }
+
   cancel(): void {
     this.sequence++;
     if (this.timer !== -1) {
@@ -370,8 +602,17 @@ export class AssistantSearchDebouncer {
         if (token !== this.sequence) return;
         const rec = asRecord(error);
         const status = typeof rec['status'] === 'number' ? Number(rec['status']) : 0;
+        const code = typeof rec['code'] === 'string' ? String(rec['code']) : '';
         const message = typeof rec['message'] === 'string' ? String(rec['message']) : '';
-        if (status === 404 || message === 'not_found' || message === 'unsupported_feature' || message === 'unsupported') {
+        if (
+          status === 404 ||
+          code === 'not_found' ||
+          code === 'unsupported_feature' ||
+          code === 'unsupported' ||
+          message === 'not_found' ||
+          message === 'unsupported_feature' ||
+          message === 'unsupported'
+        ) {
           if (ctx.hubKey) this.unsupportedHubs.add(ctx.hubKey);
           this.answeredQuery = '';
           this.currentAnswer = undefined;

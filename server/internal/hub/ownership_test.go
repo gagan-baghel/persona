@@ -26,12 +26,13 @@ import (
 // fakeManager is a manager on the bus that answers every http.request with who it is and a list of one item of its
 // own under each list key, and every devices.call with who it is.
 type fakeManager struct {
-	id  string
-	bus *rawBus
-	got chan string // "METHOD path" of each http.request
+	id    string
+	bus   *rawBus
+	got   chan string // "METHOD path" of each http.request
+	hello assistantwire.Hello
 }
 
-func connectFakeManager(t *testing.T, h *Hub, srv *httptest.Server, id string) *fakeManager {
+func connectFakeManager(t *testing.T, h *Hub, srv *httptest.Server, id string, capabilities ...string) *fakeManager {
 	t.Helper()
 	f := &fakeManager{id: id, got: make(chan string, 64)}
 	token := busToken(t, h, id, id)
@@ -57,14 +58,14 @@ func connectFakeManager(t *testing.T, h *Hub, srv *httptest.Server, id string) *
 			default:
 			}
 			item := []map[string]any{{"id": "item-" + id}}
-			body, _ := json.Marshal(map[string]any{"who": id, "items": item, "todos": item, "as_of": "t"})
+			body, _ := json.Marshal(map[string]any{"who": id, "items": item, "todos": item, "as_of": "t", "query": req.Query})
 			return assistantwire.HTTPResponse{Status: http.StatusOK, Header: map[string][]string{"Content-Type": {"application/json"}}, Body: body}, nil
 		case devicewire.MethodCall:
 			return map[string]any{"who": id}, nil
 		}
 		return nil, &rpc.Error{Code: "no_such_thing", Message: "the fake manager has no " + method}
 	})
-	if err := f.bus.call("manager.hello", map[string]any{"id": id}, nil); err != nil {
+	if err := f.bus.call("manager.hello", map[string]any{"id": id, "capabilities": capabilities}, &f.hello); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -86,8 +87,7 @@ func (f *fakeManager) report(t *testing.T, mids ...string) {
 func ownershipGet(t *testing.T, h *Hub, srv *httptest.Server, method, path string, header map[string]string) (int, map[string]any) {
 	t.Helper()
 	req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader("{}"))
-	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-	req.Header.Set("Content-Type", "application/json")
+	req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 	for k, v := range header {
 		req.Header.Set(k, v)
 	}
@@ -100,6 +100,61 @@ func ownershipGet(t *testing.T, h *Hub, srv *httptest.Server, method, path strin
 	var out map[string]any
 	_ = json.Unmarshal(b, &out)
 	return resp.StatusCode, out
+}
+
+func TestModelOverrideWritesRelayToTheExplicitCapableManager(t *testing.T) {
+	h, srv, store := newBusHub(t)
+	const target = "m-0a0b0c"
+	defaultManager := connectFakeManager(t, h, srv, assistantwire.AssistantID)
+	capable := connectFakeManager(t, h, srv, target, assistantwire.CapabilityModelOverrideWrites)
+	if !capable.hello.ModelOverrideWrites {
+		t.Fatal("Hub hello did not announce the forwarding routes")
+	}
+	const phone, watch = "synthetic-override-phone", "synthetic-override-watch"
+	for _, d := range []struct{ token, role, kind string }{{phone, roleFull, "phone"}, {watch, roleAnswer, "watch"}} {
+		credential := db.DeviceToken{ID: d.token, Role: d.role, Kind: d.kind, Name: "Fixture"}
+		requireNoError(t, store.CreateDeviceToken(t.Context(), credential, hashToken(d.token)))
+		t.Cleanup(func() { _, _ = store.RevokeDeviceToken(context.Background(), credential.ID) })
+	}
+	for _, path := range []string{assistantwire.ModelOverrideResetPath, assistantwire.ModelOverrideRestorePath} {
+		for _, tc := range []struct {
+			name, token, manager, query string
+			want                        int
+		}{
+			{"full", phone, target, "", http.StatusOK},
+			{"watch", watch, target, "", http.StatusForbidden},
+			{"missing", phone, "", "?manager=" + target, http.StatusBadRequest},
+			{"mismatch", phone, target, "?manager=" + assistantwire.AssistantID, http.StatusBadRequest},
+			{"old-manager", phone, assistantwire.AssistantID, "", http.StatusNotFound},
+		} {
+			t.Run(path+"/"+tc.name, func(t *testing.T) {
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+path+tc.query, strings.NewReader(`{}`))
+				requireNoError(t, err)
+				req.Header = http.Header{"Authorization": {"Bearer " + tc.token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
+				req.Header.Set(ManagerHeader, tc.manager)
+				req.Header.Set(assistantwire.RoleHeader, roleFull) // caller-supplied metadata does not elevate the watch
+				resp, err := srv.Client().Do(req)
+				requireNoError(t, err)
+				defer resp.Body.Close()
+				body, err := io.ReadAll(resp.Body)
+				requireNoError(t, err)
+				if resp.StatusCode != tc.want || tc.want == http.StatusOK && !strings.Contains(string(body), `"who":"`+target+`"`) {
+					t.Fatalf("response = %d %s, want %d", resp.StatusCode, body, tc.want)
+				}
+			})
+		}
+		select {
+		case got := <-capable.got:
+			if got != "POST "+path {
+				t.Fatalf("relayed %s, want POST %s", got, path)
+			}
+		default:
+			t.Fatalf("capable Manager did not receive POST %s", path)
+		}
+		if len(capable.got) != 0 || len(defaultManager.got) != 0 {
+			t.Fatalf("a refused POST %s crossed the Hub", path)
+		}
+	}
 }
 
 // With two managers on the bus, a request goes to the manager its thing belongs to, or the one it names, else the
@@ -128,6 +183,7 @@ func TestOwnershipRoutesByManager(t *testing.T) {
 		{"/api/v1/assistant", nil, assistantwire.AssistantID},
 		{"/api/v1/assistant", map[string]string{ManagerHeader: "m-0a0b0c"}, "m-0a0b0c"},
 		{"/api/v1/assistant?manager=m-0a0b0c", nil, "m-0a0b0c"},
+		{assistantwire.CapabilityInspectPath + "?kind=tool&name=ask_user", map[string]string{ManagerHeader: "m-0a0b0c"}, "m-0a0b0c"},
 		{"/api/v1/model-config", map[string]string{ManagerHeader: "m-0a0b0c"}, "m-0a0b0c"},
 		{"/api/v1/inbox/x?manager=m-0a0b0c", nil, "m-0a0b0c"},
 		// A machine's route goes to its manager, whatever the request names.
@@ -139,12 +195,16 @@ func TestOwnershipRoutesByManager(t *testing.T) {
 			t.Fatalf("%s %v: %d %v, want %s's", tc.path, tc.header, code, out, tc.want)
 		}
 	}
+	code, out := ownershipGet(t, h, srv, http.MethodGet, "/api/v1/model-config?view=inheritance", map[string]string{ManagerHeader: "m-0a0b0c"})
+	if code != http.StatusOK || out["who"] != "m-0a0b0c" || out["query"] != "view=inheritance" {
+		t.Fatalf("inheritance view must reach the selected manager: %d %v", code, out)
+	}
 	if code, out := ownershipGet(t, h, srv, http.MethodGet, "/api/v1/assistant", map[string]string{ManagerHeader: "m-ffffff"}); code != http.StatusNotFound || out["code"] != "no_manager" {
 		t.Fatalf("unknown manager: %d %v", code, out)
 	}
 
 	// A list merges every manager's, the default's first, each item with its manager.
-	code, out := ownershipGet(t, h, srv, http.MethodGet, "/api/v1/inbox", nil)
+	code, out = ownershipGet(t, h, srv, http.MethodGet, "/api/v1/inbox", nil)
 	items, _ := out["items"].([]any)
 	if code != http.StatusOK || len(items) != 2 || out["as_of"] != "t" {
 		t.Fatalf("merged inbox: %d %v", code, out)
@@ -195,7 +255,7 @@ func TestOwnershipRoutesByManager(t *testing.T) {
 	// Choosing also follows the card's manager, even if the request names another.
 	rev := askRev(proto.Question{Question: "Which option?", Options: []proto.QuestionOption{{Label: "First"}}})
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/interactions/ix-b/choose", strings.NewReader(`{"option":0,"rev":"`+rev+`"}`))
-	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	req.Header.Set(ManagerHeader, assistantwire.AssistantID)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

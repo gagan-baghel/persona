@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -64,12 +66,12 @@ func TestInboxHistoryPagesTheStoredDoneItems(t *testing.T) {
 		store(&InboxItem{ID: id, Source: "mail", Kind: KindMail, UpdatedAt: now.Add(-time.Hour)})
 		bulk = append(bulk, id)
 	}
-	if err := h.inboxReady(ctx); err != nil {
+	if err := h.Service.inboxReady(ctx); err != nil {
 		t.Fatal(err)
 	}
-	h.inbox.mu.Lock()
-	_, loaded := h.inbox.items["mail:old"]
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	_, loaded := h.Service.inbox.items["mail:old"]
+	h.Service.inbox.mu.Unlock()
 	if loaded {
 		t.Fatal("an item done 30 days ago was loaded into memory")
 	}
@@ -78,15 +80,15 @@ func TestInboxHistoryPagesTheStoredDoneItems(t *testing.T) {
 	if code, out := inboxCall(t, mux, "POST", "/api/v1/inbox/bulk", `{"action":"dismiss","ids":`+string(ids)+`}`); code != http.StatusOK {
 		t.Fatalf("bulk: %d %v", code, out)
 	}
-	h.inbox.mu.Lock()
-	at := *h.inbox.items["mail:b0"].DoneAt
+	h.Service.inbox.mu.Lock()
+	at := *h.Service.inbox.items["mail:b0"].DoneAt
 	for _, id := range bulk {
-		if !h.inbox.items[id].DoneAt.Equal(at) {
-			h.inbox.mu.Unlock()
+		if !h.Service.inbox.items[id].DoneAt.Equal(at) {
+			h.Service.inbox.mu.Unlock()
 			t.Fatal("the bulk action filed its items at different instants")
 		}
 	}
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 
 	// Pages of 2 end twice among the five filed together; the third is full, so a fourth (empty) ends it.
 	got, pages := historyIDs(t, mux, "limit=2")
@@ -188,7 +190,7 @@ func TestInboxDoneRowsOutliveMemory(t *testing.T) {
 		return ok
 	}
 	put("mail:past", now.Add(-inboxKeepHistory-time.Hour)) // purged at load
-	if err := h.inboxReady(ctx); err != nil {
+	if err := h.Service.inboxReady(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if rowKept("mail:past") {
@@ -197,17 +199,17 @@ func TestInboxDoneRowsOutliveMemory(t *testing.T) {
 	// Done past inboxForget while the manager runs: held until the next round.
 	forgotten := now.Add(-inboxForget - time.Minute)
 	put("mail:forgotten", forgotten)
-	h.inbox.mu.Lock()
-	h.inbox.items["mail:forgotten"] = &InboxItem{ID: "mail:forgotten", Source: "mail", Kind: KindMail, UpdatedAt: forgotten, DoneAt: &forgotten}
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items["mail:forgotten"] = &InboxItem{ID: "mail:forgotten", Source: "mail", Kind: KindMail, UpdatedAt: forgotten, DoneAt: &forgotten}
+	h.Service.inbox.mu.Unlock()
 	put("mail:expiring", now.Add(-inboxKeepHistory-time.Minute)) // stored meanwhile; the round purges it
-	h.inbox.mu.Lock()
-	h.inbox.purgedAt = now.Add(-inboxPurgeEvery)
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.purgedAt = now.Add(-inboxPurgeEvery)
+	h.Service.inbox.mu.Unlock()
 	h.collectInbox(ctx, roundPoll)
-	h.inbox.mu.Lock()
-	_, held := h.inbox.items["mail:forgotten"]
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	_, held := h.Service.inbox.items["mail:forgotten"]
+	h.Service.inbox.mu.Unlock()
 	if held {
 		t.Fatal("the round kept an item done past inboxForget in memory")
 	}
@@ -215,7 +217,7 @@ func TestInboxDoneRowsOutliveMemory(t *testing.T) {
 		t.Fatalf("after the round: forgotten row kept %v (want true), expiring row kept %v (want false)",
 			rowKept("mail:forgotten"), rowKept("mail:expiring"))
 	}
-	if list := h.inboxList(true); len(list) != 0 {
+	if list := h.Service.inboxList(true); len(list) != 0 {
 		t.Fatalf("the list shows %d items", len(list))
 	}
 	if got, _ := historyIDs(t, h.routes(), ""); strings.Join(got, ",") != "mail:forgotten" {
@@ -243,17 +245,17 @@ func TestInboxForgetDeletesTheHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := h.inboxReady(ctx); err != nil {
+	if err := h.Service.inboxReady(ctx); err != nil {
 		t.Fatal(err)
 	}
 	before := h.in.pushes()
-	if n, err := h.InboxForget(ctx, "example"); err != nil || n != 1 {
+	if n, err := h.Service.InboxForget(ctx, "example"); err != nil || n != 1 {
 		t.Fatalf("forget: %d %v", n, err)
 	}
 	if h.st.rows["example:old"] != nil || h.st.rows["mail:old"] == nil || h.in.pushes() != before+1 {
 		t.Fatalf("after forgetting: rows %v, %d pushes", h.st.rows, h.in.pushes()-before)
 	}
-	if n, err := h.InboxForget(ctx, "example"); err != nil || n != 0 || h.in.pushes() != before+1 {
+	if n, err := h.Service.InboxForget(ctx, "example"); err != nil || n != 0 || h.in.pushes() != before+1 {
 		t.Fatalf("forget again: %d %v", n, err)
 	}
 }
@@ -273,18 +275,18 @@ func TestInboxHistoryItemOpensAndComesBack(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := h.inboxReady(ctx); err != nil {
+	if err := h.Service.inboxReady(ctx); err != nil {
 		t.Fatal(err)
 	}
 	mux := h.routes()
 	held := func(id string) bool {
-		h.inbox.mu.Lock()
-		defer h.inbox.mu.Unlock()
-		_, ok := h.inbox.items[id]
+		h.Service.inbox.mu.Lock()
+		defer h.Service.inbox.mu.Unlock()
+		_, ok := h.Service.inbox.items[id]
 		return ok
 	}
 	listed := func(id string) bool {
-		for _, it := range h.inboxList(true) {
+		for _, it := range h.Service.inboxList(true) {
 			if it.ID == id {
 				return it.DoneAt == nil
 			}
@@ -425,7 +427,7 @@ func TestInboxDoneDays(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := h.inboxReady(ctx); err != nil {
+	if err := h.Service.inboxReady(ctx); err != nil {
 		t.Fatal(err)
 	}
 	mux := h.routes()

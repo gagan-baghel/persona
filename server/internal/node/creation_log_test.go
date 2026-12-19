@@ -2,6 +2,7 @@ package node
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log"
 	"strings"
@@ -76,6 +77,43 @@ func TestShareCreationLogSkippedReceipt(t *testing.T) {
 			}
 			if !strings.Contains(logs.String(), `"step":"node_receipt"`) || strings.Contains(logs.String(), "private-") || strings.Contains(logs.String(), "must-not-be-logged") {
 				t.Fatal("missing or unsafe skip log")
+			}
+		})
+	}
+}
+
+func TestShareCreationLogStartFailureReasonsStayStaticAndSafe(t *testing.T) {
+	cases := []struct {
+		name   string
+		err    error
+		reason string
+	}{
+		{"pool_full", &rpc.Error{Code: proto.CodeAgyPoolFull, Message: "token=secret pool full"}, "agy_pool_full"},
+		{"upgrading", &rpc.Error{Code: proto.CodeAgyUpgrading, Message: "path=/secret/agy"}, "agy_upgrading"},
+		{"cold_start_timeout", &rpc.Error{Code: proto.CodeAgyColdStartTimeout, Message: "cold start timed out"}, "agy_cold_start_timeout"},
+		{"incompatible", &rpc.Error{Code: proto.CodeAgyIncompatible, Message: "bad version"}, "agy_incompatible"},
+		{"rpc_timeout", context.DeadlineExceeded, "rpc_timeout"},
+		{"rpc_cancelled", context.Canceled, "rpc_cancelled"},
+		{"runtime_closed", rpc.ErrClosed, "runtime_away"},
+		{"unlisted_code", &rpc.Error{Code: "custom_secret_code", Message: "token=secret"}, "runtime_error"},
+		{"plain_error", errors.New("token=secret"), "start_error"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			n := &Node{state: newState(), logger: log.New(&logs, "", 0)}
+			_, err := n.creationResult(nil, tc.err, "", "", "")
+			if err != tc.err {
+				t.Fatalf("err = %v, want %v", err, tc.err)
+			}
+			out := logs.String()
+			if !strings.Contains(out, `"result":"start_failed"`) || !strings.Contains(out, `"reason":"`+tc.reason+`"`) {
+				t.Fatalf("logs = %q, want start_failed with reason %q", out, tc.reason)
+			}
+			for _, forbidden := range []string{"token=secret", "/secret/agy", "custom_secret_code"} {
+				if strings.Contains(out, forbidden) {
+					t.Fatalf("private error text leaked into logs: %q", out)
+				}
 			}
 		})
 	}

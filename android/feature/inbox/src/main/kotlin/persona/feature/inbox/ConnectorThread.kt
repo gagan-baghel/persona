@@ -41,6 +41,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import persona.core.designsystem.JAction
+import persona.core.moduleapi.SecondaryAction.InboxReplyQuote
+import persona.core.moduleapi.SecondaryPlacementRegion
+import persona.core.moduleapi.rememberSecondaryPlacement
 import persona.core.contracts.api.ConnectorReplyOutcome
 import persona.core.contracts.api.ConnectorThreadChat
 import persona.core.contracts.api.ConnectorThreadMedia
@@ -66,6 +70,7 @@ import persona.core.designsystem.Tokens
 import persona.core.designsystem.UserBubbleFrame
 import persona.core.designsystem.failureReasonText
 import persona.core.designsystem.icons.PhIcon
+import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
 import persona.core.designsystem.text
 import persona.core.navigation.Navigator
@@ -150,6 +155,7 @@ private fun ConnectorChat(record: InboxRecord, model: ConnectorThreadModel, stat
     LaunchedEffect(page.messages.lastOrNull()?.id) {
         if (lit == null && page.messages.isNotEmpty()) list.scrollToItem(page.messages.size)
     }
+    val contentQuotePlacement = rememberSecondaryPlacement(SecondaryPlacementRegion.InboxDetail)
     JPage(
         title = page.chat.name.ifBlank { record.item.title },
         subtitle = chatHeadline(page.chat) ?: record.sourceLabel.takeIf { it.isNotBlank() },
@@ -184,8 +190,11 @@ private fun ConnectorChat(record: InboxRecord, model: ConnectorThreadModel, stat
                     }
                 }
             }
+            val quotePlacement = contentQuotePlacement
             items(page.messages, key = { it.id }) { message ->
-                ConnectorMessageRow(message, imageSource, lit = message.id == lit, canReply = !page.chat.reply.isNullOrBlank(),
+                ConnectorMessageRow(message, imageSource, lit = message.id == lit,
+                    directReply = !page.chat.reply.isNullOrBlank() && quotePlacement.pinned(InboxReplyQuote),
+                    moreReply = !page.chat.reply.isNullOrBlank() && quotePlacement.more(InboxReplyQuote),
                     onQuote = { id -> jump(id) }, onReply = { replyTo = message })
             }
         }
@@ -210,7 +219,8 @@ private fun ConnectorMessageRow(
     message: ConnectorThreadMessage,
     imageSource: persona.core.contracts.api.ReplyImageSource?,
     lit: Boolean,
-    canReply: Boolean,
+    directReply: Boolean,
+    moreReply: Boolean,
     onQuote: (String) -> Unit,
     onReply: () -> Unit,
 ) {
@@ -224,7 +234,8 @@ private fun ConnectorMessageRow(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
             if (message.mine && time.isNotEmpty()) Text(time, style = PersonaTheme.type.micro, color = palette.ink3)
             if (message.edited) Text(stringResource(R.string.inbox_connector_edited), style = PersonaTheme.type.micro, color = palette.ink3)
-            if (canReply) JTextButton(stringResource(R.string.inbox_connector_reply), onClick = onReply, icon = PhIcons.ArrowBendUpLeft)
+            if (directReply) JTextButton(stringResource(R.string.inbox_connector_reply), onClick = onReply, icon = PersonaIcons.reply)
+            if (moreReply) InboxDetailMore(listOf(JAction(stringResource(R.string.inbox_connector_reply), PersonaIcons.reply, onClick = onReply)))
         }
     }
     val body: @Composable () -> Unit = {
@@ -319,7 +330,7 @@ internal fun ConnectorComposer(
             replyStatus(state)?.let { (line, tone) -> JInlineStatus(line, Modifier.padding(bottom = Tokens.Space.s), tone = tone) }
             replyTo?.let { quoted ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    JIcon(PhIcons.ArrowBendUpLeft, null, size = Tokens.Space.l, tint = palette.ink3)
+                    JIcon(PersonaIcons.reply, null, size = Tokens.Space.l, tint = palette.ink3)
                     Spacer(Modifier.width(Tokens.Space.s))
                     Text(stringResource(R.string.inbox_connector_replying_to, quoted.sender.name.ifBlank { quoted.text.orEmpty() }),
                         style = PersonaTheme.type.caption, color = palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis,

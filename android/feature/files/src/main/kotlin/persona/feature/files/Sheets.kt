@@ -4,12 +4,19 @@ import androidx.annotation.StringRes
 import org.xml.sax.Attributes
 import org.xml.sax.InputSource
 import org.xml.sax.SAXException
+import org.xml.sax.SAXNotRecognizedException
+import org.xml.sax.SAXNotSupportedException
+import org.xml.sax.XMLReader
 import org.xml.sax.helpers.DefaultHandler
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserException
+import org.xmlpull.v1.sax2.Driver
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.File
 import java.time.LocalDateTime
 import java.util.Locale
-import java.util.zip.ZipInputStream
+import org.xml.sax.ext.DefaultHandler2
 import javax.xml.parsers.SAXParserFactory
 import kotlin.math.abs
 import kotlin.math.roundToLong
@@ -162,6 +169,10 @@ internal object Xlsx {
         val maxSheets: Int = MAX_SHEETS,
         val maxSharedStrings: Int = MAX_SHARED_STRINGS,
         val maxStyleEntries: Int = MAX_STYLE_ENTRIES,
+        val maxArchiveEntries: Int = 4096,
+        val maxSelectedEntries: Int = MAX_SHEETS + 4,
+        val maxEntryBytes: Long = 32L shl 20,
+        val maxInflatedBytes: Long = MAX_INFLATED,
     ) {
         var slots: Long = 0L
         var chars: Long = 0L
@@ -172,13 +183,14 @@ internal object Xlsx {
 
     fun read(bytes: ByteArray): List<TableSheet> = read(bytes, WorkbookBudget())
 
-    internal fun read(bytes: ByteArray, budget: WorkbookBudget): List<TableSheet> {
-        val files = unzip(bytes)
-        val workbook = files["xl/workbook.xml"] ?: throw SheetFailure(R.string.files_sheet_no_workbook)
-        val sheets = sheetRefs(workbook, budget)
-        val targets = files["xl/_rels/workbook.xml.rels"]?.let { workbookRelationships(it, budget) }.orEmpty()
-        val strings = files["xl/sharedStrings.xml"]?.let { sharedStrings(it, budget) }.orEmpty()
-        val dates = files["xl/styles.xml"]?.let { dateStyles(it, budget) }.orEmpty()
+    internal fun read(bytes: ByteArray, budget: WorkbookBudget): List<TableSheet> =
+        OfficeArchive.fromStream(bytes.inputStream(), MaxDocumentBytes) { read(it, budget) }
+
+    fun read(file: File, budget: WorkbookBudget = WorkbookBudget()): List<TableSheet> = OfficeArchive.open(file, budget) { files ->
+        val sheets = files.part("xl/workbook.xml") { sheetRefs(it, budget) } ?: throw SheetFailure(R.string.files_sheet_no_workbook)
+        val targets = files.part("xl/_rels/workbook.xml.rels") { workbookRelationships(it, budget) }.orEmpty()
+        val strings = files.part("xl/sharedStrings.xml") { sharedStrings(it, budget) }.orEmpty()
+        val dates = files.part("xl/styles.xml") { dateStyles(it, budget) }.orEmpty()
         val cache = HashMap<String, CachedSheet>()
         val out = sheets.mapIndexedNotNull { i, s ->
             val path = s.rId?.let(targets::get) ?: "xl/worksheets/sheet${i + 1}.xml"
@@ -191,19 +203,20 @@ internal object Xlsx {
                 budget.chars += cached.chars
                 cached.sheet.copyAs(s.name)
             } else {
-                val xml = files[path] ?: return@mapIndexedNotNull null
+                if (!path.startsWith("xl/") || !path.endsWith(".xml")) return@mapIndexedNotNull null
                 val slotsBefore = budget.slots
                 val charsBefore = budget.chars
-                val parsed = cells(xml, s.name, strings, dates, TableSheet.MAX_ROWS, budget)
+                val parsed = files.part(path) { cells(it, s.name, strings, dates, TableSheet.MAX_ROWS, budget) }
+                    ?: return@mapIndexedNotNull null
                 cache[path] = CachedSheet(parsed, budget.slots - slotsBefore, budget.chars - charsBefore)
                 parsed
             }
         }
         if (out.isEmpty()) throw SheetFailure(R.string.files_sheet_no_sheets)
-        return out
+        out
     }
 
-    private fun sheetRefs(xml: ByteArray, budget: WorkbookBudget): List<SheetRef> {
+    private fun sheetRefs(xml: InputStream, budget: WorkbookBudget): List<SheetRef> {
         val out = ArrayList<SheetRef>()
         var metaChars = 0L
         var tooBig = false
@@ -223,7 +236,7 @@ internal object Xlsx {
         return out
     }
 
-    private fun workbookRelationships(xml: ByteArray, budget: WorkbookBudget): Map<String, String> {
+    private fun workbookRelationships(xml: InputStream, budget: WorkbookBudget): Map<String, String> {
         val out = HashMap<String, String>()
         var seen = 0
         var relChars = 0L
@@ -255,34 +268,10 @@ internal object Xlsx {
     }
 
     /** The parts of an Office archive a reader uses (the XML under [folder]), inflated; the comparing reads word/ and ppt/. */
-    internal fun unzip(bytes: ByteArray, folder: String = "xl/"): Map<String, ByteArray> {
-        val out = HashMap<String, ByteArray>()
-        var total = 0L
-        try {
-            ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    val entry = zip.nextEntry ?: break
-                    if (entry.isDirectory || !entry.name.startsWith(folder) || !entry.name.endsWith(".xml") && !entry.name.endsWith(".rels")) continue
-                    val data = ByteArrayOutputStream()
-                    while (true) {
-                        val n = zip.read(buffer)
-                        if (n < 0) break
-                        total += n
-                        if (total > MAX_INFLATED) throw SheetFailure(R.string.files_sheet_too_big)
-                        data.write(buffer, 0, n)
-                    }
-                    out[entry.name] = data.toByteArray()
-                }
-            }
-        } catch (e: SheetFailure) {
-            throw e
-        } catch (e: Exception) {
-            if (out.isEmpty()) throw SheetFailure(R.string.files_sheet_not_xlsx)
+    internal fun unzip(bytes: ByteArray, folder: String): Map<String, ByteArray> =
+        OfficeArchive.fromStream(bytes.inputStream(), MaxDocumentBytes) { file ->
+            OfficeArchive.open(file, WorkbookBudget(maxSelectedEntries = 4096)) { it.parts(folder) }
         }
-        if (out.isEmpty()) throw SheetFailure(R.string.files_sheet_not_xlsx)
-        return out
-    }
 
     /** A number as Excel shows it in a General cell: integers without ".0", others to 15 significant digits. */
     fun number(raw: String): String {
@@ -322,7 +311,7 @@ internal object Xlsx {
         if (t.second == 0) "%02d:%02d".format(Locale.ROOT, t.hour, t.minute) else "%02d:%02d:%02d".format(Locale.ROOT, t.hour, t.minute, t.second)
 
     /** xl/sharedStrings.xml: each `<si>`'s text, its runs joined; phonetic guides (`<rPh>`) left out. */
-    private fun sharedStrings(xml: ByteArray, budget: WorkbookBudget): List<String> {
+    private fun sharedStrings(xml: InputStream, budget: WorkbookBudget): List<String> {
         val strings = ArrayList<String>()
         val current = StringBuilder()
         var seen = 0
@@ -364,7 +353,7 @@ internal object Xlsx {
     }
 
     /** xl/styles.xml: which cell styles (`cellXfs` index) show a number as a date or time. */
-    private fun dateStyles(xml: ByteArray, budget: WorkbookBudget): List<Boolean> {
+    private fun dateStyles(xml: InputStream, budget: WorkbookBudget): List<Boolean> {
         val custom = HashMap<Int, Boolean>()
         val formats = ArrayList<Int>()
         var seenNumFmts = 0
@@ -444,6 +433,10 @@ internal object Xlsx {
         dates: List<Boolean>,
         maxRows: Int = TableSheet.MAX_ROWS,
         budget: WorkbookBudget = WorkbookBudget(),
+    ): TableSheet = cells(xml.inputStream(), name, strings, dates, maxRows, budget)
+
+    private fun cells(
+        xml: InputStream, name: String, strings: List<String>, dates: List<Boolean>, maxRows: Int, budget: WorkbookBudget,
     ): TableSheet {
         val sheet = TableSheet(name, maxRows)
         var row = ArrayList<String>()
@@ -608,6 +601,10 @@ internal object Xml {
 
     fun parse(xml: ByteArray, handler: DefaultHandler) {
         if (declaresDtd(xml)) return
+        parse(ByteArrayInputStream(xml), handler)
+    }
+
+    fun parse(xml: InputStream, handler: DefaultHandler) {
         val factory = SAXParserFactory.newInstance().apply { isNamespaceAware = false }
         for ((feature, on) in listOf(
             "http://apache.org/xml/features/disallow-doctype-decl" to true,
@@ -617,9 +614,49 @@ internal object Xml {
             val _ = runCatching { factory.setFeature(feature, on) }
         }
         try {
-            factory.newSAXParser().parse(InputSource(ByteArrayInputStream(xml)), handler)
-        } catch (_: Exception) {
+            parse(xml, handler, factory.newSAXParser().xmlReader)
+        } catch (_: SAXException) {
             // A cut or broken part: keep what was read before the error.
+        }
+    }
+
+    internal fun parse(xml: InputStream, handler: DefaultHandler, reader: XMLReader) {
+        val lexical = try {
+            reader.setProperty("http://xml.org/sax/properties/lexical-handler", object : DefaultHandler2() {
+                override fun startDTD(name: String?, publicId: String?, systemId: String?) { throw SAXException() }
+            })
+            true
+        } catch (_: SAXNotRecognizedException) { false }
+        catch (_: SAXNotSupportedException) { false }
+        if (!lexical) {
+            val forbidsDtd = try { reader.getFeature("http://apache.org/xml/features/disallow-doctype-decl") }
+            catch (_: SAXNotRecognizedException) { false }
+            catch (_: SAXNotSupportedException) { false }
+            if (!forbidsDtd) {
+                parseWithoutDtd(xml, handler)
+                return
+            }
+        }
+        reader.contentHandler = handler
+        reader.errorHandler = handler
+        reader.parse(InputSource(xml))
+    }
+
+    private fun parseWithoutDtd(xml: InputStream, handler: DefaultHandler) {
+        try {
+            val parser = android.util.Xml.newPullParser()
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
+            parser.setInput(xml, null)
+            while (true) {
+                when (parser.nextToken()) {
+                    XmlPullParser.DOCDECL, XmlPullParser.END_DOCUMENT -> return
+                    XmlPullParser.START_TAG -> break
+                }
+            }
+            Driver(parser).apply { contentHandler = handler; errorHandler = handler }.parseSubTree(parser)
+        } catch (failure: XmlPullParserException) {
+            throw SAXException(failure)
         }
     }
 

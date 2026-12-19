@@ -14,7 +14,7 @@ vi.hoisted(() => {
 });
 vi.mock("./ConfigurationManager", () => ({ ConfigurationManager: ({ children }: { children: (id: string) => unknown }) => children("assistant") }));
 vi.mock("./ModelProfiles", () => ({ ModelProfiles: () => null }));
-vi.mock("../../lib/store", () => ({ useStore: (select: (s: { machines: []; features: [] }) => unknown) => select({ machines: [], features: [] }) }));
+vi.mock("../../lib/store", () => ({ useStore: (select: (s: { machines: []; features: [] }) => unknown) => select({ machines: [], features: [] }), onHubEvent: () => () => {} }));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
 import { initI18n, t } from "../../i18n";
 import type { ModelBinding, ModelProvider, ModelPurpose } from "../../lib/model-config";
@@ -61,7 +61,7 @@ const catalog = (): ModelPurpose[] => {
   const use = (id: string, parent: ModelPurpose, extra: Partial<ModelPurpose>): ModelPurpose => ({
     ...parent, id, parent: parent.id, category_id: parent.id, uses: undefined, runtimes: undefined, fields, revision: 0, inherited_from: parent.name, ...extra,
   });
-  const lark = use("lark.agent", agents, { name: "Lark /agent", launch: "headless", inherited_from: "Agents" });
+  const lark = use("lark.agent", main, { name: "Lark /agent", group: "Agents", launch: "headless", inherited_from: main.name });
   const supervise = use("assistant.supervise", main, { name: "Background supervisor", description: "Follows up the tasks Persona hands out." });
   const extension = use("extension.notes", kb, { name: "Notes extension", fields: ["provider", "model"], ...stored["extension.notes"] });
   const hubs = [main, agents, kb, triage, lark, supervise];
@@ -158,13 +158,19 @@ const modelField = () => dialog().querySelector<HTMLInputElement>(`input[aria-la
 const picker = () => dialog().querySelector<HTMLButtonElement>("button[aria-expanded]");
 const option = (name: string) => [...dialog().querySelectorAll<HTMLButtonElement>('[role="option"]')].find((b) => b.textContent?.startsWith(name));
 /** The page, with the editor of `opened` open from the start (a link to it). */
-async function render(opened: string | null = null) {
+/** The fine-grained uses are a fold (Advanced overrides) whose rows mount when it opens: render() opens it. */
+async function openOverrides() {
+  const header = document.querySelector<HTMLButtonElement>('[data-testid="model-config-advanced-overrides"] > button[aria-expanded="false"]');
+  if (header) await act(async () => header.click());
+}
+async function render(opened: string | null = null, overrides = true) {
   function Harness() {
     const [open, onOpen] = useState<string | null>(opened);
     return <ModelConfiguration open={open} onOpen={onOpen} onProviders={() => {}} />;
   }
   await act(async () => root.render(<Harness />));
   await flush();
+  if (overrides) await openOverrides();
 }
 async function open(id: string) {
   await act(async () => row(id).querySelector("button")!.click());
@@ -697,6 +703,7 @@ describe("the meeting uses' models (#7980)", () => {
     type(modelField()!, "own-model");
     await act(async () => button("Save", dialog())!.click());
     await flush();
+    await openOverrides(); // the rows came with the save's reload, folded
     expect(row("meeting.room").textContent).toContain("Separately configured");
     release(); // the GET from before the save, at last
     await flush();
@@ -707,7 +714,7 @@ describe("the meeting uses' models (#7980)", () => {
   it("leaves the background supervisor, Lark /agent and the extension's purpose as they were", async () => {
     await render();
     expect(row("assistant.supervise").textContent).toContain("Follows Main chat");
-    expect(row("lark.agent").textContent).toContain(t("settings-modelconfiguration.lark_headless_inheritance"));
+    expect(row("lark.agent").textContent).toContain(t("settings-modelconfiguration.follows_conversation_defaults"));
     expect(row("extension.notes").textContent).toContain("Follows Information processing");
     await open("assistant.supervise");
     expect(button(t("settings-modelconfiguration.restore"), dialog())).toBeDefined();
@@ -722,7 +729,8 @@ describe("the meeting uses' models (#7980)", () => {
     await render();
     expect(rows().map((r) => r.dataset.modelPurpose)).toEqual(["assistant", "assistant.supervise", "lark.agent", "agent.new", "kb", "inbox.triage", "extension.notes"]);
     expect(requested().filter((p) => p.includes("meeting."))).toEqual([]);
-    expect(requested()).toEqual(["/api/v1/model-config"]);
+    // besides the model config, only Safety approvals' plain-explanation switch reads its preference (#23300)
+    expect(requested().filter((p) => p !== "/api/v1/assistant")).toEqual(["/api/v1/model-config"]);
     expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 });

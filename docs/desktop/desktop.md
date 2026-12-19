@@ -10,17 +10,24 @@ The desktop experience for macOS and Windows is an Electron shell around the hub
 
 When an installed Link is present, the desktop's local setup page can show its redacted status and offer fixed operations for pairing, reconnect and node-service installation. Link remains a separate install; the desktop app never silently installs a background service or bundles one as a prerequisite. When it is absent, those controls are disabled and the page offers the separate installation guide.
 
-After sign-in, **Settings › General › This computer** opens that same local options window through the additive `openLocalSettings` bridge capability. A normal browser and an older desktop without the method do not show the entry. The hub renderer can request only that the window open: it receives no Link command, local status, hub address or credential. The separate local window retains its own origin-checked preload for the fixed operations. Merely opening or closing it does not navigate or destroy the signed-in hub window. If the person explicitly chooses **Continue** for a different hub, the shell waits for the old hub window to close and creates a new window with that hub's own persistent session; merely saving the global address cannot leave the old page denied by IPC. The acceptance smoke checks both boundaries, the absent-Link explanation and the second hub's sign-in; it does not perform real pairing.
+After sign-in, **Settings › General › Desktop options and Persona Link** opens that same local options window through the additive `openLocalSettings` bridge capability. A normal browser and an older desktop without the method do not show the entry. The hub renderer can request only that the window open: it receives no Link command, local status, hub address or credential. The separate local window retains its own origin-checked preload for the fixed operations. Merely opening or closing it does not navigate or destroy the signed-in hub window. If the person explicitly chooses **Continue** for a different hub, the shell waits for the old hub window to close and creates a new window with that hub's own persistent session; merely saving the global address cannot leave the old page denied by IPC. The acceptance smoke checks both boundaries, the absent-Link explanation and the second hub's sign-in; it does not perform real pairing.
 
 If a saved hub cannot be reached at launch, the shell keeps its address, generation and persistent per-hub session instead of treating the profile as a new install. The same local setup window shows a plain connection failure with **Retry** and **Local settings**. Retry submits the unchanged address through the existing validated setup bridge and persists nothing when the load fails; Local settings reveals the existing form and desktop options. Closing setup during a pending attempt retires that attempt without reopening a window, and quitting cannot reopen recovery. Closing the onboarding or recovery setup window when no signed-in hub window exists quits the app cleanly instead of reopening setup. A late failure from an older generation cannot clear a replacement hub or its IPC owner.
 
-During first-run setup, entering an explicit pairing link (`persona://pair?…`) or a hub URL carrying a token (`#token=…` or `?token=…`) extracts the hub address, passes the token through the existing `#token=` web sign-in path in one step, and avoids a second sign-in prompt.
+During first-run setup, entering an explicit pairing link (`persona://pair?…`), a `POST /api/v1/auth/pair-codes` JSON reply, or a hub URL carrying a token (`#token=…` or `?token=…`) extracts the hub address, passes the token through the existing `#token=` web sign-in path in one step, and avoids a second sign-in prompt. When a pairing link or JSON reply includes both `hub` and repeatable `via` member addresses (`#19592`), the shell probes `url`, `alt`, and `via` concurrently via unauthenticated `GET /api/v1/health` (accepting `hub_id == hub` or a member's `center.hub_id == hub`, preferring the primary hub within a 1.5 s grace window), rejects mismatched hubs without sending the token, and saves the candidate list alongside the primary hub address so cold starts and connectivity failures fall back to a reachable member and recheck the primary hub every 5 minutes (and on resume/unlock/show) to switch back once it recovers. Legacy links without `via` or `hub` stay on the direct path unchanged.
 
 ## Existing web behavior
 
+On Mac, people reviewing generated files can right-click a machine file link or the video itself (#30475).
+A regular click still opens the existing preview. Browser playback opens the Hub file page in the default
+browser, which signs in separately if needed. The default player and Show in Finder act on the original
+file only when the installed node identifies this Mac as the file's computer. Finder also works on other
+regular files. A missing or remote file never falls through to a matching path on this Mac.
+The shell handles the native menu in the main Hub window without adding a renderer API for opening paths.
+
 - The desktop loads only the configured hub origin (including its reverse-proxy prefix). Other HTTP/HTTPS links open in the system browser. A hub page meant for a new window (`target="_blank"`, `window.open`) loads in the same window, except Hub Admin (the hub's `/admin` pages, [admin.md](../operations/admin.md)): the Assistant window sends it, as a new window or as its own navigation, to one admin window beside it, so the Assistant keeps its page (#16992). A second admin link shows that window again, on the link's page. It has the hub's session (its sign-in, TLS pin and permissions), no preload and the system's standard title bar, and closes with the Assistant window (`src/hub-links.ts`). Authentication, service-worker permission actions, notification text/tags/deduplication/withdrawal, quiet hours and the Needs-you count stay in the existing web code.
 - Native notification clicks return to the existing SPA route. Native display failure keeps the browser fallback. Signing out clears the previous account's native notices.
-- `persona://` links open a page of the route table in the window (`docs/protocol/deep-links.md`, #9931): `persona://open<path>` (the hub's web path after `persona://open`) and the first form `persona://open?route=<path>` go through the same route as a notification click, with only the query keys a page reads (no `hub`, no token). The web app opens the path or says it is no page. A port, a user name, a fragment, or a route that does not start with a single `/` or would leave the hub is refused (`src/urls.ts` `parseDeepLink`, checked against `spec/fixtures/deep-links/cases.json`). The packaged app lists the scheme in `electron-builder.yml` `protocols`, so macOS hands it these links (its Info.plist `CFBundleURLTypes`); Windows registers it at run time. Pairing links (`persona://pair`, `persona://link`) are data as before, never automatic pairing. A route that comes before the page listens for it (the link that started the app, a notification or island click while the page reloads) waits in the main process until the page's app calls `onOpenNotification`; only the latest one waits (`src/page-routes.ts`, #10282).
+- `persona://` links open a page of the route table in the window (`docs/protocol/deep-links.md`, #9931): `persona://open<path>` (the hub's web path after `persona://open`) and the first form `persona://open?route=<path>` go through the same route as a notification click, with only the query keys a page reads (no `hub`, no token). The web app opens the path or says it is no page. A port, a user name, a fragment, or a route that does not start with a single `/` or would leave the hub is refused (`src/urls.ts` `parseDeepLink`, checked against `spec/fixtures/deep-links/cases.json`). The packaged app lists the scheme in `electron-builder.yml` `protocols`, so macOS hands it these links (its Info.plist `CFBundleURLTypes`); Windows registers it at run time. Pairing links (`persona://pair`, `persona://link`) are data as before, never automatic pairing. A route that comes before the page listens for it (the link that started the app, a notification or island click while the page reloads) waits in the main process until the page's app calls `onOpenNotification`; only the latest one waits (`src/page-routes.ts`, #10282). A link to Persona's main conversation, a new conversation or one conversation may carry `text=` (`persona://open/persona?text=…`, `persona://open/persona/<id>?text=…`): the desktop app hands it on only for those paths and up to `LINK_TEXT_CARRY_MAX` characters, and the web app puts it in that conversation's message box without sending (`docs/protocol/deep-links.md`, "Prefilled text").
 - `register_desktop` uses the existing authenticated web socket, never a token in the Electron main process. An active, unlocked, recently used desktop with notifications may register. Locking, idling or disabling notifications withdraws it. New hubs use `unregister_desktop`; older hubs use socket-close withdrawal and reconnect only when active and notifying again. Resume alone does not mean unlocked; only the actual unlock event restores presence.
 - Standard platform TLS validation is used by default. When an explicit pairing link supplies an SPKI SHA-256 fingerprint (`fp`) for a direct Hub TLS origin (`tls`), the desktop installs `webRequest.onBeforeRequest` to block off-port or plaintext (`http:`/`ws:`) requests on the pinned hostname so only the exact pinned `https:`/`wss:` origin matches, and verifies its leaf certificate SPKI hash with `setCertificateVerifyProc`. Whenever the Hub window opens or reuses a pinned session or its active pin changes, it refreshes both hooks and closes pooled connections (`closeAllConnections`) first. There is no broad certificate bypass and no unverified saved-pin shortcut.
 
@@ -28,13 +35,17 @@ During first-run setup, entering an explicit pairing link (`persona://pair?…`)
 
 `desktop/` uses TypeScript and Electron. The hub renderer has `contextIsolation: true`, `nodeIntegration: false`, sandboxing, web security, no webviews, no Node workers/subframes and no production DevTools. The privileged local setup window has a different preload from the hub window.
 
-Preloads expose fixed operations, not arbitrary IPC, WebSocket messages, paths, tokens or process execution. Desktop IPC checks the owning window, current main frame and expected origin. Link commands use only `~/.persona/bin/persona-link` (`.exe` on Windows), fixed argv, no shell and pairing input on stdin. Status returns only the state and names needed by the UI, not `link.json`, internal addresses, PIDs, logs or node errors. Per-window handlers are removed when that window closes. The local window's login-item operations use their own setup-only channels; its cleanup never removes the hub window's public `DesktopBridge` login-item handlers.
+Preloads expose fixed operations, not arbitrary IPC, WebSocket messages, paths, tokens or process execution. Desktop IPC checks the owning window, current main frame and expected origin. Link commands use only a fixed executable path: `bin/persona-link` under the current Persona home (`PERSONA_HOME`, default `~/.persona`; `.exe` on Windows), with the fixed helper inside `/Applications/Persona Link.app/Contents/Helpers/` accepted as a fallback on macOS when the home copy is absent; fixed argv, no shell and pairing input on stdin. Status returns only the state and names needed by the UI, not `link.json`, internal addresses, PIDs, logs or node errors. Per-window handlers are removed when that window closes. The local window's login-item operations use their own setup-only channels; its cleanup never removes the hub window's public `DesktopBridge` login-item handlers.
 
 ### One bridge type, additive compatibility
 
 `spec/desktop-bridge.d.ts` is the single pure-type `DesktopBridge` contract shared by the web renderer and desktop preload. `web/` and `desktop/` remain separate build roots: both use `import type` and neither bundles a runtime module from that file. The hub-window preload annotates its complete implementation with `satisfies DesktopBridge`; web mocks use the same type. Runtime route validation and the local setup-window's separate privileged contract are not part of this type-only file.
 
 **Compatibility rule:** the desktop application may update more slowly than the hub-hosted web it loads. Version 1 therefore only adds capabilities. The web checks for an additive method or field before using it and keeps its browser fallback when an older desktop does not provide it. `openLocalSettings` is such an optional addition: without it, the Settings entry stays absent. A removed or incompatible method, parameter, return value or meaning requires incrementing `version` and an explicit migration, never silently changing the version-1 contract.
+
+On macOS, the optional `terminalLocal` capability lets the Agents terminal read output from the local Node after the Hub authorizes the existing subscription. The main process checks ownership and POSIX permissions on the account's `~/.persona/node.sock` path and rejects symlinks. `prepare` checks the canonical machine ID with `ping` before opening the output socket and returns `not_local` for any other machine. `confirm` checks the socket proof against the Hub's commitment. Each handle binds the output to the exact subscription ID in main. `read` returns bounded batches with `epoch`, `seq`, `full`, `cols`, `rows` and `data`. `close` is idempotent. Reloading, leaving the Hub path, a renderer crash or closing the window releases the document's handles.
+
+The Hub WebSocket remains the path for subscription, input, resize and replay. This bridge requires the canonical machine ID and the standard local service path. An unavailable or incompatible local service leaves the normal Hub transport available. The bridge is an additive shell capability that a Hub-hosted renderer can opt into.
 
 Closing the main window hides it to the tray while the signed-in renderer stays alive. The tray opens the current main window, not a destroyed setup window; explicit Quit exits. Only the desktop app itself is controlled by launch at login, not the Link service. macOS may still require approval in System Settings, which the setting must report rather than claim success.
 
@@ -56,10 +67,10 @@ The app and its tray use the Persona helper, the same art as the iPhone, Mac and
 
 On macOS (`#16607`), the main window uses `titleBarStyle: "hiddenInset"` with `trafficLightPosition: { x: 14, y: 19 }` so the traffic lights sit inside the same surface rather than above a separate OS title bar strip:
 
-- **Expanded sidebar**: displays the 44 px window drag strip at the top of the sidebar column with the co-linear `MacBayTools` sidebar collapse toggle directly beside the macOS traffic lights (`left: 80, top: 11`, `#17136`), keeping the toggle pixel-locked across expanded/rail/hidden states while the main inset card keeps standard rounded corners.
-- **Collapsed rail / hidden sidebar**: the web shell activates a 44 px co-linear Apple G2 continuous-curvature control bay (`web/src/lib/mac-chrome.ts`, `web/src/views/MacChrome.tsx`) holding the sidebar expand button and quick search right beside the traffic lights, keeping the header's 45 px divider co-linear with the bay floor across Settings and list pages. Fullscreen retracts the bay and restores standard rounded corners.
+- **Expanded sidebar**: displays the 44 px window drag strip at the top of the sidebar column with the co-linear `MacBayTools` sidebar collapse toggle directly beside the macOS traffic lights (`left: 86, top: 11.5`, `#17136`; adjusted in `#17322`), keeping the toggle pixel-locked across expanded/rail/hidden states while the main inset card keeps standard rounded corners.
+- **Collapsed rail / hidden sidebar**: the web shell activates a 44 px co-linear Apple G2 continuous-curvature control bay (`web/src/lib/mac-chrome.ts`, `web/src/views/shell/overlays/MacChrome.tsx`) holding the sidebar expand button and quick search right beside the traffic lights, keeping the header's 45 px divider co-linear with the bay floor across Settings and list pages. Fullscreen retracts the bay and restores standard rounded corners.
 - **Hub Admin** (#16992) opens in its own window with the standard title bar (above), so nothing sits under its window controls. A desktop build from before that still loads it in this window; there the admin sidebar takes the expanded sidebar's 38 px inset and 44 px drag strip (the same rule in `web/src/styles.css`, `data-mac-chrome` from `web/src/lib/mac-chrome.ts`), so the controls clear its shield and hub name.
-- **Bridge and opt-in Frosted Glass**: `windowChrome`, `onWindowChromeChange`, `setSurfaceStyle` and `setThemeSource` are optional additive v1 methods on `DesktopBridge`. Default appearance stays opaque; on macOS, `showMain()` keeps the window opaque (`transparent: false` default) with `visualEffectState: "active"`, and when **Frosted Glass** (`liquid-glass`) is active (saved in `desktop-state.json` or toggled under Settings › Advanced › Appearance) seeds `vibrancy` (`hud` in dark mode, `popover` in light mode) alongside `#00000000` background. Paired with disabling redundant CSS `backdrop-filter` across the document (including `<main>`, the split panel `<aside>`, portals, and arbitrary `backdrop-*` utilities) under `[data-desktop-glass="1"]` (`web/src/styles.css`), this lets Chromium clear alpha frames cleanly over native vibrancy while avoiding macOS Stage Manager's ~400 ms opaque gray vibrancy dropout triggered by `transparent: true`. Switching back to **Default** clears vibrancy and restores opaque `#0b0b0c` / `#f1f1f4` backing, while `setThemeSource` keeps Electron `nativeTheme.themeSource` aligned with the web theme even when OS appearance differs (#16776, #17012, #17322). Older shells without those methods keep plain frame behavior automatically.
+- **Bridge and opt-in Frosted Glass**: `windowChrome`, `onWindowChromeChange`, `setSurfaceStyle` and `setThemeSource` are optional additive v1 methods on `DesktopBridge`. Default appearance stays opaque; on macOS, `showMain()` keeps the window opaque (`transparent: false` default) with `visualEffectState: "active"`, and when **Frosted Glass** (`liquid-glass`) is active (saved in `desktop-state.json` or toggled under Settings › Appearance (**Window style** › **Frosted Glass**)) seeds `vibrancy` (`hud` in dark mode, `popover` in light mode) alongside `#00000000` background. Paired with disabling redundant CSS `backdrop-filter` across the document (including `<main>`, the split panel `<aside>`, portals, and arbitrary `backdrop-*` utilities) under `[data-desktop-glass="1"]` (`web/src/styles.css`), this lets Chromium clear alpha frames cleanly over native vibrancy while avoiding macOS Stage Manager's ~400 ms opaque gray vibrancy dropout triggered by `transparent: true`. Switching back to **Default** clears vibrancy and restores opaque `#0b0b0c` / `#f1f1f4` backing, while `setThemeSource` keeps Electron `nativeTheme.themeSource` aligned with the web theme even when OS appearance differs (#16776, #17012, #17322). Older shells without those methods keep plain frame behavior automatically.
 
 ## Island at the MacBook notch
 
@@ -77,6 +88,21 @@ On a Mac the desktop app can show the Agents' state at the notch (#7669), as the
   last first, by `state_since`, so a working agent's updates do not move its row), each with its title, state and the
   line its Agents-list row shows. A click shows the desktop window at that session through the notification-click
   path. With nothing to count, it is hidden.
+- **Calls and meetings** (#21418, `island-model.ts` `islandLiveRows`, from what the app already knows: the page's live
+  call and recording, `live.ts`, and the latest call ringing, `ring.ts`): while one is live it takes the pill's left
+  side, the Agents' most urgent count moving to the right. A call (green) shows a phone and its clock, which the page
+  ticks from when the call started (the bridge's `call.since`). A ringing call (green, its phone beating) and a
+  recording (a red dot) show their mark. The list's first rows are the live ones, a ringing call first, then the call,
+  then the recording, each with its buttons:
+  - a ringing call: its title, what it is about, **Decline** (red) and **Answer** (green), the notification's words
+    and the same actions (the ringer's `act`). While a call rings the island opens by itself, and it closes when the
+    ring stops;
+  - the call: its name and clock, **Mute** or **Unmute**, **Hang Up** (red);
+  - the recording: the meeting's name, Recording or Paused, **Pause** or **Resume**, **Stop** (red).
+  The Agents' rows follow. A click on a live row's words brings the desktop window forward; its buttons act as the
+  tray's (the bridge's `onLiveAction`, which gains `pause-recording` and `resume-recording`) and the notification's.
+  The buttons' words are the app's, in the system's language, as the tray's; a ringing call's come with it, in the
+  page's.
 - **Data**: the web works it out from the Agents list (`web/src/lib/desktop-island.ts`, a leaf beside
   `AttentionSignals`) and sends it with `setIslandState` when it changes, words already in the user's language. The
   counts and the rows come from the same list, so the pill counts no agent its list cannot show: not the Persona
@@ -128,9 +154,75 @@ island at its place over a notched display, before and after its open width and 
 
 The check by a person on a real Mac is section 9 of [mac-acceptance.md](mac-acceptance.md).
 
+## Calls and meetings
+
+The page tells the app what it keeps live, a voice call and a meeting being recorded, and what it can start (#21379).
+The app acts on it while its window is closed to the tray.
+
+- **Bridge** (`spec/desktop-bridge.d.ts`, additive): `setLive({call?: {name, muted}, recording?: {name, paused}, offers: {call,
+  meeting}})` and `onLiveAction(callback)`. The page side is `web/src/lib/desktop-live.ts`: the voice module sets the call as
+  the tab title and media controls follow it (`modules/voice/outside.ts`), the recorder sets the recording once it records
+  (`modules/recording/meetings/recorder.ts`: not while it starts, when its Stop does nothing yet), and the shell's `DesktopLiveOffers` sets the offers from the modules that are
+  on (`lib/desktop-live-offers.ts`). Each is sent only on a change; a browser, and an app from before, get nothing. The app
+  keeps it to the bridge's shape (`desktop/src/live.ts`: names on one line, at most 80 characters) and forgets it when the
+  page's document goes (navigated, crashed, closed).
+- **Tray** (`liveMenu`, between Open and the update section): during a call, "On a call with Persona" (a status line),
+  Mute or Unmute, and Hang Up; during a recording, "Recording “Weekly sync”" and Stop Recording; then Call Persona while no call
+  is live and the voice module is on, and Start Meeting while nothing records and the recording module is on. Call Persona
+  and Start Meeting bring the window forward. Call Persona opens the main conversation, whose page starts the call
+  (`lib/voice-request.ts`, as an answered urgent call does); Start Meeting opens `/meetings`. Mute, Unmute, Hang Up and
+  Stop Recording act on the call or the recording in place.
+- **Awake**: while a call or a recording is live, `powerSaveBlocker.start("prevent-app-suspension")` keeps the computer from
+  sleeping while idle and the app from being suspended (the screen may still turn off); it stops as soon as neither is.
+  Closing a MacBook's lid still puts it to sleep: nothing keeps a call or a recording going then.
+- **Quit**: while one is live, every quit (Cmd+Q, the tray, the Dock) asks first: "A call is on. Quit Persona anyway?" (or
+  "A meeting is being recorded…"), Quit or Cancel. Cancel keeps everything as it was: the question (`mayQuit`) is the first
+  `before-quit` listener and prevents it, and the others (`quitting`, the dictation's cleanup, the Windows and Linux
+  installer of a downloaded update) see `defaultPrevented` and do nothing; the update installs at the quit that goes.
+  Restart to update asks the same question before it closes any window (`updater.ts`), so Cancel there keeps the call
+  and restarts nothing.
+- **Incoming calls** (#21403, `desktop/src/ring.ts`; bridge `ring`, `stopRing`, `onRingAction`): a call that rings while
+  the page is not in front (the window closed to the tray, hidden, or another app in front) rings the app instead of
+  posting the page's notification (`web/src/views/assistant/IncomingCall.tsx`). The app shows a notification with Answer
+  and Decline, makes the Dock bounce (`critical`, until the ring stops; the taskbar flashes on Windows), and shows the
+  window in front with `showInactive`: it does not take the keyboard, so a person typing in another app keeps typing
+  there (the approved design's "window to the front", the main session's choice B, 2026-12-03). Answer or a click on the
+  notification gives the window the keyboard; Answer and Decline then do what the card's own buttons do (report it,
+  open the conversation and start the voice call, or decline). Every way the ring ends (answered here or on another
+  device, declined, missed, the page gone) takes the notification and the bounce away. An app from before posts the
+  page's notification as it always did. macOS shows an app's notifications as banners unless the person chooses Alerts
+  for Persona in System Settings › Notifications: a banner shows Answer and Decline under Options when the pointer is
+  over it, an alert keeps them as buttons. The app does not change that setting.
+- **Sharing the screen** (#21411, `desktop/src/display-capture.ts`, the hub session's `setDisplayMediaRequestHandler`):
+  the page's `getDisplayMedia` is granted only to the hub's own top document, inside a click (the `display-capture`
+  permission is its alone too). macOS 15+ asks with the system's own picker (`useSystemPicker`); elsewhere the primary
+  screen is shared. The system's sound comes with it on Windows only (Electron's `loopback`); on macOS the page gets the
+  picture, and the meetings page says so (bridge `displayCapture()`: `{sound}`), offering "The screen's picture + my
+  microphone" and pointing a web meeting's sound to Chrome or Edge. The screen gives the meeting its Screenshot button.
+  Whether macOS 15's picker brings sound is to be tried on a real Mac; recording macOS's own sound needs a native helper
+  (phase 2).
+- **Microphone prompt**: macOS asks with "Persona uses the microphone for dictation, calls and recording meetings."
+  (`electron-builder.yml`); the dictation helper keeps its own.
+- **Not yet**: macOS's own sound for meetings (a native helper). The island's calls and meetings are in "Island at the
+  MacBook notch".
+- **Tests**: `desktop/test/live.test.ts` (the shape kept, the tray's section in three languages, the menu, the power
+  blocker), `desktop/test/ipc-lifecycle.test.ts` (the page's state reaches the app, a quit kept on ends nothing, a
+  navigation clears it), `web/src/lib/desktop-live.test.ts`; for incoming calls `desktop/test/ring.test.ts` and
+  `web/src/views/assistant/IncomingCall.test.tsx`; for the screen `desktop/test/display-capture.test.ts` and
+  `web/src/modules/recording/meetings/meeting-parts.test.ts`.
+
 ## Packaging and verification
 
 `electron-builder.yml` defines universal macOS DMG/ZIP and Windows NSIS artifacts, setting `mac.mergeASARs: false` so the pure JS desktop bundle keeps its byte-identical x64/arm64 `app.asar` intact without repacking through `@electron/asar`'s legacy glob dependency. The macOS app declares macOS 15.0 as its minimum. Electron's prebuilt executable has an older Mach-O floor, so `desktop/scripts/macos-after-pack.cjs` rewrites it to 15.0 while retaining its SDK and linker metadata, then the fuse writer restores the development bundle's ad-hoc signatures before electron-builder's normal release-signing step. After either a signed or unsigned Mac package build, `scripts/ci/desktop-package.sh` runs `scripts/release/check_macos_artifact.py`: the app and every bundled `.appex` must declare 15.0 and contain x86_64 and arm64 slices whose own minimum is 15.0, the packaged `Contents/Resources/app.asar` must be non-empty and contain `package.json` and its `main` entrypoint, and `hdiutil verify` must accept the DMG. The check reads the packaged metadata and Mach-O build versions without mounting the image. `electron-builder.unsigned.yml` uses a temporary development app ID and explicitly disables certificate discovery/signing and notarization. It is for development only. Unsigned artifacts do not prove signed distribution, notarization or installation.
+
+`desktop/package.json` overrides two build-time dependencies of electron-builder so `npm audit --audit-level=high` stays
+clean (#20499): `minimatch` at a patched 11.0.x, and `tar` at 8.x, a major version above the `^7` that `app-builder-lib`
+and `node-gyp` ask for, because every tar 7 release is affected by GHSA-p96f-8xj2-g85p. tar 8 changed its API; the
+override is safe only because `npmRebuild: false` keeps `node-gyp` from extracting headers and `app-builder-lib` calls
+just `tar.create({ file, … })` and `tar.extract({ file, cwd, strip })`, which tar 8 keeps. Drop the `tar` override once
+an electron-builder release depends on tar 8. Regenerate `desktop/package-lock.json` with npm 10 (`npx npm@10 install
+--package-lock-only --ignore-scripts`), which reproduces the committed file byte for byte; npm 11 also rewrites unrelated
+`peer` flags.
 
 CI has a Linux job (policy tests, the web client's build and the headless acceptance smoke), macOS universal packaging and Windows NSIS jobs, each with the acceptance smoke on its own runner and its screenshots uploaded (`persona-desktop-<os>-smoke`). Windows is built on Windows, not via a failed Wine cross-build. The package steps run whether or not the smoke passed, so each reports its own verdict. The Linux job builds the web client once (`scripts/ci/desktop-web.sh`) and hands the bundle to the other two jobs. The desktop lane needs that bundle, not the web lane's verdict: when the only thing that failed in the web build is its first-screen size budget, checked after every file is written, the script warns and the smoke runs on the complete bundle; any other build failure fails the job. The development workflow builds unsigned packages only and never receives signing credentials; signing and notarization run only in the release workflow. Signed artifacts require explicitly supplied credentials and an authorized run; no certificate is purchased, inferred from App Store signing or sought from a private key store. The secrets and what each must contain are listed under "What the owner must provide" below.
 
@@ -323,8 +415,10 @@ green.
 
 The notch island's page failed the same way in every packaged app, not only on a first run: its window was on screen and
 empty. It now loads from its own scheme ("Island at the MacBook notch"). The setup page now likewise loads from its own
-scheme (`persona-setup://app/setup.html`, `desktop/src/setup-page.ts`), which serves only `setup.html`, `setup.css` and
-`setup.cjs` from `dist/setup/` on the default session with `grantFileProtocolExtraPrivileges: false` unchanged. Full
+scheme (`persona-setup://app/setup.html`, `desktop/src/setup-page.ts`), which serves only the three page files
+(`setup.html`, `setup.css`, `setup.cjs`) and the two app icons (`app-icon.png`, `app-icon-dark.png`): five fixed
+resources from `dist/setup/` and nothing else, on the default session with
+`grantFileProtocolExtraPrivileges: false` unchanged. Full
 signed-release, macOS and physical-device acceptance under #6770 remain separate.
 
 ## Owner actions and decisions still required

@@ -52,6 +52,9 @@ type botState struct {
 	// Runs are an older hub's turns being answered: moved to the channels' runs (takeLegacyBotRuns).
 	Runs []*botRun `json:"runs,omitempty"`
 	Seen []string  `json:"seen,omitempty"`
+	// Forwards are the private merged forwards taken (Seen) and still waiting for their note, oldest first: a restart
+	// meanwhile takes them up again (resumeForwards).
+	Forwards []botcard.MessageEvent `json:"forwards,omitempty"`
 	// Cards are the cards asking what is asked that are still open in the chat, by interaction id: only where each
 	// is and what it answers (never what it says), so a card answered elsewhere after a restart is still closed.
 	Cards map[string]*botCardRef `json:"cards,omitempty"`
@@ -109,6 +112,11 @@ type feishuBook struct {
 	// line is closed when the last message taken is through (FeishuMessage): the chat's messages are handled one at
 	// a time, in the order they came.
 	line chan struct{}
+	// forwardNotes are the private forwards waiting for the note sent with them (forward_note.go), carried the ones
+	// whose history went in with their note lately, leftForwards the ones the last stop left waiting (resumeForwards).
+	forwardNotes map[string]*forwardNote
+	carried      map[string]time.Time
+	leftForwards []botcard.MessageEvent
 	// recalled are the messages the owner recalled lately (FeishuRecalled): one not in its conversation yet is not sent.
 	recalled map[string]time.Time
 	// hinted are the topics told lately that they are tied to no open to-do (threadHint), by chat and thread.
@@ -134,16 +142,24 @@ func (s core) noteRecalled(id string) {
 	b := s.fbot()
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	now := b.clock()
-	for id, at := range b.recalled {
-		if now.Sub(at) > feishuRecalledKeep {
-			delete(b.recalled, id)
+	b.recalled = rememberFor(b.recalled, id, b.clock(), feishuRecalledKeep)
+	if f := b.forwardNotes[id]; f != nil {
+		f.settle("") // nothing to wait for
+	}
+}
+
+// rememberFor puts id in seen as of now, and drops the ones in it for longer than keep.
+func rememberFor(seen map[string]time.Time, id string, now time.Time, keep time.Duration) map[string]time.Time {
+	for old, at := range seen {
+		if now.Sub(at) > keep {
+			delete(seen, old)
 		}
 	}
-	if b.recalled == nil {
-		b.recalled = map[string]time.Time{}
+	if seen == nil {
+		seen = map[string]time.Time{}
 	}
-	b.recalled[id] = now
+	seen[id] = now
+	return seen
 }
 
 // botRecalled says whether the owner recalled message id.
@@ -220,6 +236,7 @@ func (s core) loadBotLocked(ctx context.Context) {
 		return // the next look tries again
 	}
 	b.loaded = true
+	b.leftForwards = slices.Clone(b.st.Forwards)
 	if b.st.Threads == nil {
 		b.st.Threads = map[string]*botThread{}
 	}
@@ -238,7 +255,7 @@ func (s core) loadBotLocked(ctx context.Context) {
 				b.cards = map[string]botCard{}
 			}
 			b.cards[id] = botCard{MessageID: ref.MessageID, Thread: ref.Thread, ChatID: ref.ChatID, At: ref.At, NudgedAt: ref.NudgedAt, SkippedAt: ref.SkippedAt, Tries: ref.Tries, TriedAt: ref.TriedAt,
-				DeadlineNudge: ref.DeadlineNudge,
+				NudgeMessageID: ref.NudgeMessageID, DeadlineNudge: ref.DeadlineNudge,
 				Ix: proto.Interaction{ID: id, Kind: ref.Kind, MachineID: ref.MachineID, SessionID: ref.SessionID, CreatedAt: ref.CreatedAt, ExpiresAt: ref.ExpiresAt,
 					ApprovalBatchID: ref.ApprovalBatchID, ApprovalItemID: ref.ApprovalItemID, OwnerProposal: ref.OwnerProposal, Resumable: ref.Resumable, NoExpiry: ref.NoExpiry}}
 		}
@@ -302,7 +319,7 @@ func (s core) keepBotCardLocked(id string, card *botCard) {
 		Thread: card.Thread, ChatID: card.ChatID, At: at.UTC(), ExpiresAt: card.Ix.ExpiresAt.UTC(), NudgedAt: card.NudgedAt.UTC(),
 		ApprovalBatchID: card.Ix.ApprovalBatchID, ApprovalItemID: card.Ix.ApprovalItemID, OwnerProposal: card.Ix.OwnerProposal,
 		Resumable: card.Ix.Resumable, NoExpiry: card.Ix.NoExpiry,
-		SkippedAt: card.SkippedAt.UTC(), Tries: card.Tries, TriedAt: card.TriedAt.UTC(), DeadlineNudge: card.DeadlineNudge}
+		SkippedAt: card.SkippedAt.UTC(), Tries: card.Tries, TriedAt: card.TriedAt.UTC(), NudgeMessageID: card.NudgeMessageID, DeadlineNudge: card.DeadlineNudge}
 	s.saveBotStateLocked()
 }
 
@@ -359,6 +376,7 @@ func (s core) feishuStatus(ctx context.Context) (FeishuStatus, error) {
 	b.status, b.statusAt = &st, time.Now()
 	b.mu.Unlock()
 	s.feishuReconcile(st)
+	s.resumeForwards(st)
 	return st, nil
 }
 
@@ -377,7 +395,7 @@ func (s core) feishuReconcile(st FeishuStatus) {
 	fresh := b.st.Pairing != nil // nil: recorded for the first time, the state stays
 	if fresh {
 		b.st = botState{Current: botTarget{Kind: targetMain}, Threads: map[string]*botThread{}, TopicSessions: map[string]*botThread{}, Seen: b.st.Seen}
-		b.cards, b.ended = nil, nil
+		b.cards, b.ended, b.leftForwards = nil, nil, nil
 	}
 	b.st.Pairing = &key
 	s.saveBotStateLocked()
@@ -424,8 +442,8 @@ func (s core) feishuFeatures(ctx context.Context) (FeishuFeatures, bool) {
 // ---- the chat's state ----
 
 // claimBotMessage: the first time this message is taken (Feishu delivers again what it thinks was missed); an error
-// while the chat's state can't be read.
-func (s core) claimBotMessage(id string) (bool, error) {
+// while the chat's state can't be read. forward is the message when it now waits for its note (botState.Forwards), else nil.
+func (s core) claimBotMessage(id string, forward *botcard.MessageEvent) (bool, error) {
 	b := s.fbot()
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -437,6 +455,9 @@ func (s core) claimBotMessage(id string) (bool, error) {
 		return false, nil
 	}
 	b.st.Seen = append(b.st.Seen, id)
+	if forward != nil {
+		b.st.Forwards = append(b.st.Forwards, *forward)
+	}
 	s.saveBotStateLocked()
 	return true, nil
 }
@@ -466,6 +487,17 @@ func (s core) botTargetFor(root, parent string) botTarget {
 	}
 	return b.st.Current
 }
+func (s core) ResolvePVactBinding(ctx context.Context, mid string) (target botTarget, f FeishuFeatures, ok bool) {
+	f, _ = s.feishuFeatures(ctx)
+	b := s.fbot()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s.loadBotLocked(context.Background())
+	if th := b.st.Threads[strings.TrimSpace(mid)]; th != nil && (th.At.IsZero() || b.clock().UTC().Sub(th.At) <= botThreadsKeepFor) {
+		target, ok = th.Target, true // expired bindings (older than the retention window) do not count
+	}
+	return
+}
 
 // rememberBotThread binds a message the bot posted to a target: replying to it talks to that target.
 func (s core) rememberBotThread(messageID string, t botTarget, title string) {
@@ -491,7 +523,7 @@ func (s core) feishuReset() {
 	s.loadBotLocked(context.Background())
 	pairing := b.st.Pairing
 	b.st = botState{Current: botTarget{Kind: targetMain}, Threads: map[string]*botThread{}, TopicSessions: map[string]*botThread{}, Seen: b.st.Seen, Pairing: pairing}
-	b.cards, b.ended = nil, nil
+	b.cards, b.ended, b.leftForwards = nil, nil, nil
 	b.status = nil
 	s.saveBotStateLocked()
 	b.mu.Unlock()

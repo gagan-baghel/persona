@@ -40,14 +40,16 @@ const (
 // the owner's language; Link the task's PR or delivery link when it has one; At when what it reports happened. A plan
 // of the leader's waiting for the owner's Start is a decision too (#3608): Plan is its id, Todo "" (it has none yet).
 type LeaderReportEvent struct {
-	ID     string    `json:"id"`
-	Leader string    `json:"leader"`
-	Kind   string    `json:"kind"`
-	Todo   string    `json:"todo"`
-	Plan   string    `json:"plan,omitempty"`
-	Text   string    `json:"text"`
-	Link   string    `json:"link,omitempty"`
-	At     time.Time `json:"at"`
+	SpaceSlug string    `json:"space_slug,omitempty"`
+	Scope     string    `json:"scope,omitempty"`
+	ID        string    `json:"id"`
+	Leader    string    `json:"leader"`
+	Kind      string    `json:"kind"`
+	Todo      string    `json:"todo"`
+	Plan      string    `json:"plan,omitempty"`
+	Text      string    `json:"text"`
+	Link      string    `json:"link,omitempty"`
+	At        time.Time `json:"at"`
 	// A progress report's parts as the leader wrote them (Text puts them together): what was reached, what is being
 	// done and where it is stuck, what the owner has to do; Links its evidence (Link is the first).
 	Reached  string   `json:"reached,omitempty"`
@@ -62,3 +64,19 @@ type LeaderReportEvent struct {
 
 // LeaderReportTextMost is how long a report's text may be, in characters.
 const LeaderReportTextMost = 300
+
+// LeaderProgressSnapshot is a leader's summary of its direction.
+type LeaderProgressSnapshot struct {
+	Reached  string    `json:"reached,omitempty"`
+	Doing    string    `json:"doing,omitempty"`
+	NeedsYou string    `json:"needs_you,omitempty"`
+	Links    []string  `json:"links,omitempty"`
+	At       time.Time `json:"at"`
+}
+
+type LeaderProgressInput struct {
+	Reached  string   `json:"reached"`
+	Doing    string   `json:"doing"`
+	NeedsYou string   `json:"needs_you"`
+	Links    []string `json:"links"`
+}

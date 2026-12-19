@@ -1,0 +1,22 @@
+{
+  "string": [
+    {"name": "conversation_layout_conversation_list", "value": "对话列表"},
+    {"name": "conversation_layout_direction_badge", "value": "方向图标"},
+    {"name": "conversation_layout_tasks", "value": "任务"},
+    {"name": "conversation_layout_inbox_list", "value": "收件箱列表"},
+    {"name": "conversation_layout_inbox_detail", "value": "收件箱详情"},
+    {"name": "conversation_layout_task_list", "value": "任务列表"},
+    {"name": "conversation_layout_task_detail", "value": "任务详情"},
+    {"name": "conversation_layout_open_task", "value": "打开任务"},
+    {"name": "conversation_layout_task_links", "value": "交付物"},
+    {"name": "conversation_layout_agent_directory", "value": "Agent 列表"},
+    {"name": "conversation_layout_agent_row", "value": "Agent 列表项操作"},
+    {"name": "conversation_layout_agent_group_actions", "value": "分组操作"},
+    {"name": "conversation_layout_file_preview", "value": "文件预览"},
+    {"name": "conversation_layout_file_mode", "value": "查看方式"},
+    {"name": "conversation_layout_preview_port", "value": "本地预览"},
+    {"name": "conversation_layout_file_browser", "value": "文件浏览"},
+    {"name": "conversation_layout_shown", "value": "显示"},
+    {"name": "conversation_layout_restore_group", "value": "恢复此组默认设置"}
+  ]
+}

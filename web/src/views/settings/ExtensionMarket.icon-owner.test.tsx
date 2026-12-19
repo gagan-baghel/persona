@@ -58,7 +58,7 @@ it("the real MarketItem catalog and its authenticated catalog-icon path both nam
 it("MarketCatalog artwork stays on the resolved default even when a catalog path is pinned elsewhere", async () => {
   const unpin = pinManager("/extensions/-/catalog", "unrelated-owner");
   try {
-    act(() => root.render(<MarketCatalog onBack={() => {}} onOpen={() => {}} onMarkets={() => {}} />));
+    act(() => root.render(<MarketCatalog onBack={() => {}} onOpen={() => {}} onManageMarkets={() => {}} />));
     await flush();
     const image = calls.find(call => call.path === icon)!;
     expect(image).toBeDefined();

@@ -1,0 +1,114 @@
+test "shows the transcript's words and the session's permission card" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    expect(count(state("items")) == 2)
+    expect(element("card-p1").exists)
+}
+
+test "question, plan and other sessions' cards are not drawn as permission cards" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    expect(count(state("cards")) == 7)
+    expect(!element("card-q1").exists && !element("card-pl1").exists && !element("card-p2").exists)
+}
+
+test "allowing the permission card resolves it with allow" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    tap("allow-p1")
+    advance(20)
+    expectCall("hub.post", args: ["/api/v1/interactions/p1/resolve", ["allow": true]], count: 1)
+}
+
+test "send posts the draft" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    type("composer", "go on")
+    tap("send")
+    advance(20)
+    expect(state("draft") == "")
+}
+
+test "permission cards that need input or a supervisor holds open the web page instead of Allow / Deny" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    expect(element("card-f1").exists && element("answer-f1").exists && !element("allow-f1").exists && !element("deny-f1").exists)
+    expect(element("card-sr1").exists && element("answer-sr1").exists && !element("allow-sr1").exists && !element("deny-sr1").exists)
+    expect(element("card-dg1").exists && element("answer-dg1").exists && !element("allow-dg1").exists && !element("deny-dg1").exists)
+    expect(element("card-et1").exists && element("answer-et1").exists && !element("allow-et1").exists && !element("deny-et1").exists)
+    expect(element("card-vl1").exists && element("answer-vl1").exists && !element("allow-vl1").exists && !element("deny-vl1").exists)
+    expect(element("card-vls1").exists && element("allow-vls1").exists && element("deny-vls1").exists && !element("answer-vls1").exists)
+    expect(element("allow-p1").exists && !element("answer-p1").exists)
+    tap("answer-f1")
+    expectCall("app.openWeb", args: ["/s/laptop/s-1"], count: 1)
+    expectCall("hub.post", count: 0)
+}
+
+test "reads the ordinary items page, not the CLI export's strict page" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    expectCall("hub.get", args: ["/api/v1/sessions/laptop/s-1/items?turns=2&limit=80&lazy_images=1&fold_work=1"], count: 1)
+    expectCall("hub.get", args: ["/api/v1/sessions/laptop/s-1/items?strict=1&limit=80"], count: 0)
+}
+
+test "watches the open session's live items" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    expectCall("hub.watch", args: ["laptop", "s-1"], count: 1)
+}
+
+test "Terminal stays native in the toolbar or its More menu" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    expect(element("terminal").exists && element("web").exists)
+    tap("terminal")
+    expectCall("app.open", args: ["/terminal/laptop/s-1"], count: 1)
+    set(terminalPlacement: "more")
+    expect(!element("terminal").exists && element("session-more").exists)
+    tap("session-more")
+    expectCall("app.openTerminalMenu", args: ["/terminal/laptop/s-1"], count: 1)
+    set(terminalPlacement: "hidden")
+    expect(!element("terminal").exists)
+    expect(!element("session-more").exists)
+    expect(element("web").exists && element("composer").exists && element("allow-p1").exists)
+    set(terminalPlacement: "pinned")
+    expect(element("terminal").exists)
+}
+
+test "the header shows the session's title from the sessions list, since /info has none" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    handle("appear")
+    advance(20)
+    expectCall("hub.get", args: ["/api/v1/sessions?machine_id=laptop"], count: 1)
+    expect(state("title") == "Fix the build")
+    expect(state("info").title == nil)
+}
+
+test "ids are escaped as one path segment and one query value" {
+    set(params: ["mid": "m 1", "sid": "a/b"])
+    handle("appear")
+    advance(20)
+    expectCall("hub.get", args: ["/api/v1/sessions/m%201/a%2Fb/info"], count: 1)
+    expectCall("hub.get", args: ["/api/v1/sessions/m%201/a%2Fb/items?turns=2&limit=80&lazy_images=1&fold_work=1"], count: 1)
+    expectCall("hub.get", args: ["/api/v1/sessions?machine_id=m%201"], count: 1)
+    tap("web")
+    expectCall("app.openWeb", args: ["/s/m%201/a%2Fb"], count: 1)
+}
+
+test "the session's saved prompt fills without sending" {
+    set(params: ["mid": "laptop", "sid": "s-1"])
+    set(savedPromptChoices: [["id": "p1", "name": "Plan", "pinned": true, "machine": "laptop", "session": "s-1"]])
+    tap("saved-prompt-p1")
+    expect(state("draft") == "Review the plan.")
+    expectCall("hub.post", count: 0)
+    handle("fillSavedPrompt", args: [["id": "p1", "machine": "laptop", "session": "s-2"]])
+    expectCall("app.savedPromptDraft", count: 1)
+}

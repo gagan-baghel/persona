@@ -5,10 +5,12 @@
 import { useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import { api, ApiError, enc } from "./api";
+import { executionProviderId } from "./execution-id";
 import { modelName } from "./launcher-models";
 import type { LauncherHealthRecord } from "./machine-alerts";
 import type { PanelProvider } from "./model-panel";
 import type { ModelPick, Session } from "./types";
+export { EXECUTION_PROVIDER_PREFIX, executionProviderId, isExecutionProviderId, parseExecutionProviderId } from "./execution-id";
 
 // ── wire types (server/internal/proto/execspec.go) ───────────────────────────
 
@@ -42,6 +44,8 @@ export interface ChannelEdge {
 }
 
 export interface ChannelModel {
+  /** Owner reported by the gateway, for display only. */
+  owned_by?: string;
   canonical: string;
   name?: string;
   efforts?: string[];
@@ -57,9 +61,36 @@ export interface ChannelModel {
 
 export type ModelPolicyMode = "fixed" | "passthrough";
 
+/** Where a channel's models are read from, and what of them it keeps (docs/assistant/execution-spec.md "Model discovery"). */
+export interface ModelDiscover {
+  path: string;
+  protocol?: string;
+  refresh?: string;
+  /** Keep only models whose id matches one of these ("*" any run, "?" one character, case-insensitive). */
+  include?: string[];
+  /** Then skip models whose id matches one of these. */
+  exclude?: string[];
+  /** Thinking levels for a discovered model neither the upstream nor the built-in catalog knows. */
+  efforts?: string[];
+  default_effort?: string;
+}
+
+/** What the last refresh kept of what the upstream listed (read-only). */
+export interface DiscoveryReport {
+  listed: number;
+  filtered?: number;
+  kept: number;
+  over_limit?: number;
+  limit: number;
+  filled?: number;
+}
+
 export interface ModelPolicy {
   mode: ModelPolicyMode;
-  discover?: { path: string; protocol?: string; refresh?: string };
+  discover?: ModelDiscover;
+  discovered_at?: string;
+  /** Read-only: the hub ignores it on save. */
+  last_discovery?: DiscoveryReport;
 }
 
 /** One protocol a managed channel serves, where, and whether direct API calls may use it. */
@@ -142,6 +173,29 @@ export interface ExecutionCatalog {
   verdicts?: CombinationVerdict[];
 }
 
+/** The launch settings of one runtime (or direct API) a channel runs: what its launcher alias starts with
+ *  (docs/assistant/execution-spec.md "Runtime settings"). A view names every field that is set; a save names only the
+ *  fields it changes (one left out keeps what the hub has, "" / 0 / false / [] clears it). */
+export interface ChannelRuntimeSettings {
+  runtime?: string;
+  api?: string;
+  /** Read-only: the launcher name it runs under. */
+  alias?: string;
+  model?: string;
+  effort?: string;
+  small_model?: string;
+  subagent_model?: string;
+  subagent_force?: boolean;
+  opus_model?: string;
+  sonnet_model?: string;
+  haiku_model?: string;
+  fable_model?: string;
+  compact_window?: number;
+  max_context?: number;
+  disable_one_million_suffix?: boolean;
+  args?: string[];
+}
+
 /** ChannelConfig as Settings reads it: the key and headers are write-only, a view says only has_key / has_headers. */
 export interface ChannelConfig {
   name: string;
@@ -163,6 +217,10 @@ export interface ChannelConfig {
   quota?: ChannelQuota;
   extension_source?: ChannelExtensionSource;
   replace_launchers?: string[];
+  /** Each runtime's launch settings; absent from an older hub, which keeps them unchanged. */
+  runtime_settings?: ChannelRuntimeSettings[];
+  /** Read-only: models discovery lists that the owner removed; a save that lists one again brings it back. */
+  removed_models?: ChannelModel[];
   rev?: string;
   updated?: string;
 }
@@ -320,7 +378,7 @@ export function clearExecutionCatalogCache(): void {
 }
 
 export const refreshExecutionChannelModels = (name: string, revision?: number) =>
-  api<unknown>(`/execution/channels/${enc(name)}/refresh-models`, { method: "POST", json: revision !== undefined ? { revision } : {} });
+  api<{ ok: boolean; revision: number; discovery?: DiscoveryReport }>(`/execution/channels/${enc(name)}/refresh-models`, { method: "POST", json: revision !== undefined ? { revision } : {} });
 
 export const syncExecutionChannelExtension = (name: string, revision?: number) => {
   clearExecutionCatalogCache();
@@ -435,8 +493,10 @@ export const sameSpec = (a: ExecutionSpec, b: ExecutionSpec) => JSON.stringify(c
 /** What a PUT writes: never the read-only fields (has_key, has_headers, rev, updated); empty secrets are left out so the
  *  hub keeps the stored ones. */
 export function writableChannel(c: ChannelConfig): ChannelConfig {
-  const { name, display_name, base_url, auth, proxy, no_proxy, share, scope_machines, delivery, endpoints, models, model_policy, quota, replace_launchers, api_key, headers } = c;
-  const rest = Object.fromEntries(Object.entries({ name, display_name, base_url, auth, proxy, no_proxy, share, scope_machines, delivery, endpoints, models, model_policy, quota, replace_launchers }).filter(([, value]) => value !== undefined));
+  const { name, display_name, base_url, auth, proxy, no_proxy, share, scope_machines, delivery, endpoints, models, model_policy, quota, replace_launchers, runtime_settings, api_key, headers } = c;
+  // runtime_settings is sent only when it names a change (lib/channel-runtime.ts runtimeSettingsPatch): left out, the hub keeps them
+  const settings = runtime_settings?.length ? runtime_settings.map(({ alias: _alias, ...rest }) => rest) : undefined;
+  const rest = Object.fromEntries(Object.entries({ name, display_name, base_url, auth, proxy, no_proxy, share, scope_machines, delivery, endpoints, models, model_policy, quota, replace_launchers, runtime_settings: settings }).filter(([, value]) => value !== undefined));
   return { ...rest, ...(api_key?.trim() ? { api_key: api_key.trim() } : {}), ...(headers?.trim() ? { headers: headers.trim() } : {}) } as ChannelConfig;
 }
 
@@ -491,19 +551,77 @@ export function channelOptions(catalog: ExecutionCatalog | null | undefined, mac
 export const channelAllowsModelID = (channel: ChannelSupply | undefined): boolean =>
   !!channel && (channel.model_policy?.mode ?? (channel.models?.length ? "fixed" : "passthrough")) === "passthrough";
 
+const EDGE_TIER_RANK: Record<EdgeTier, number> = { native: 0, bridged_stable: 1, bridged_experimental: 2 };
+
+/** Resolves a passthrough catalog model's compatibility tier for `(channel, runtime)`:
+ *  prefers the hub-authoritative `catalog.verdicts` when present (dropping models where every verdict is blocked and
+ *  reading `v.tier` directly from the hub), and falls back to matching declared `model.edges` against the runtime's
+ *  protocols only when `catalog.verdicts` has no entry for that model. */
+function passthroughModelTier(
+  catalog: ExecutionCatalog,
+  channel: ChannelSupply,
+  runtime: string,
+  model: ChannelModel,
+): EdgeTier | null | undefined {
+  const verdicts = (catalog.verdicts ?? []).filter(
+    (v) => v.spec.channel === channel.name && v.spec.runtime === runtime && v.spec.model === model.canonical,
+  );
+  if (verdicts.length > 0) {
+    const runnable = verdicts.filter((v) => v.level !== "blocked");
+    if (runnable.length === 0) return null;
+    let best: EdgeTier | undefined;
+    for (const v of runnable) {
+      if (!v.tier) continue;
+      if (!best || EDGE_TIER_RANK[v.tier] < EDGE_TIER_RANK[best]) best = v.tier;
+    }
+    return best;
+  }
+  const protocols = catalog.runtimes.find((r) => r.runtime === runtime)?.protocols ?? [];
+  if (!model.edges?.length || !protocols.length) return undefined;
+  let best: ChannelEdge | undefined;
+  for (const e of model.edges) {
+    if (!protocols.includes(e.protocol)) continue;
+    if (
+      !best ||
+      EDGE_TIER_RANK[e.tier] < EDGE_TIER_RANK[best.tier] ||
+      (EDGE_TIER_RANK[e.tier] === EDGE_TIER_RANK[best.tier] &&
+        protocols.indexOf(e.protocol) < protocols.indexOf(best.protocol))
+    ) {
+      best = e;
+    }
+  }
+  return best ? best.tier : null;
+}
+
 /** Passthrough routes stay directly selectable even after discovery returns recommendations.
  * IDs identify picker rows only; submissions carry explicit dimensions, never these IDs as launchers. */
 export function passthroughModelProviders(catalog: ExecutionCatalog | null | undefined, machine?: string): PanelProvider[] {
+  if (!catalog) return [];
   return channelOptions(catalog, machine, undefined).filter((c) => c.kind === "managed" && channelAllowsModelID(c)).flatMap((c) =>
-    (c.runtimes ?? []).map((runtime): PanelProvider => ({
-      id: `execution:${encodeURIComponent(c.name)}:${encodeURIComponent(runtime)}`,
-      name: `${channelLabel(catalog, c.name)} · ${runtimeLabel(runtime)}`,
-      engine: runtime,
-      runtime,
-      channel: c.name,
-      typable: true,
-      models: (c.models ?? []).map((m) => ({ id: m.canonical, name: modelLabel(catalog, m.canonical), efforts: m.efforts ?? [], ...(m.default_effort ? { defaultEffort: m.default_effort } : {}) })),
-    })),
+    (c.runtimes ?? []).map((runtime): PanelProvider => {
+      const models = (c.models ?? []).flatMap((m) => {
+        const tier = passthroughModelTier(catalog, c, runtime, m);
+        if (tier === null) return [];
+        const bridged = tier === "bridged_stable" || tier === "bridged_experimental" ? tier : undefined;
+        return [{
+          id: m.canonical,
+          name: modelLabel(catalog, m.canonical),
+          ...(m.owned_by ? { owner: m.owned_by } : {}),
+          efforts: m.efforts ?? [],
+          ...(m.default_effort ? { defaultEffort: m.default_effort } : {}),
+          ...(bridged ? { edgeTier: bridged } : {}),
+        }];
+      });
+      return {
+        id: executionProviderId(c.name, runtime),
+        name: `${channelLabel(catalog, c.name)} · ${runtimeLabel(runtime)}`,
+        engine: runtime,
+        runtime,
+        channel: c.name,
+        typable: true,
+        models,
+      };
+    }),
   );
 }
 

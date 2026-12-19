@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/nwverse/persona/server/internal/kbwire"
 	"math"
 	"net/http"
 	"strconv"
@@ -18,7 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/transcribejob"
@@ -39,6 +38,7 @@ const (
 	codeTranscriptionFinal = "transcription_final"
 	codeHubTranscribes     = "hub_transcribes"
 	codeBadAudio           = "bad_audio"
+	codeNoDayAudio         = "no_day_audio"
 	codeHubFailed          = "hub_failed" // the hub's own failure (closed 1011)
 )
 
@@ -90,11 +90,12 @@ func (s *Recordings) audioSocket(w http.ResponseWriter, r *http.Request) {
 	defer s.hubTr.wg.Done()
 	var helpers sync.WaitGroup // the socket's own goroutines, ended before it returns
 	defer helpers.Wait()
-	p := newPhoneSocket(c)
+	p := newPhoneSocket(s.runCtx(), c, &s.hubTr.wg)
 	defer p.wait()
 	id := r.PathValue("id")
-	aw, err := writersOf(e).AudioOpen(id)
-	if code := s.audioRefusal(ctx, e, err); code != "" {
+	store := transcriptionOf(e)
+	aw, err := store.writers.AudioOpen(id)
+	if code := s.audioRefusal(s.meetingWritable(ctx, e), err); code != "" {
 		if aw != nil {
 			_ = aw.Close()
 		}
@@ -103,7 +104,11 @@ func (s *Recordings) audioSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	defer aw.Close()
 	rid, _ := recordingwire.RecordingID(id)
-	run := s.hubRunFor(e, rid)
+	if _, rec, err := store.writers.MeetingRead(rid); err == nil && rec.Stopped() {
+		p.fail(codeRecordingStopped) // the hub ended it (meeting_stop.go)
+		return
+	}
+	run := s.hubRunFor(store, rid)
 	if run == nil {
 		p.fail(codeTranscriptionFinal) // its live pass is over
 		return
@@ -117,21 +122,23 @@ func (s *Recordings) audioSocket(w http.ResponseWriter, r *http.Request) {
 	helpers.Add(1)
 	go func() {
 		defer helpers.Done()
-		p.keepAlive(heard, s.tm().audioPingEvery)
+		p.keepAlive(heard, s.tm().audioPingEvery, &helpers)
 	}()
 
-	// start, within audioStartWait; no audio before ready.
+	// start, within audioStartWait; no audio before ready. The timer callback is one of the socket's helpers, and every
+	// exit stops it or waits for it before the socket returns.
 	var start phoneFrame
-	timer := time.AfterFunc(s.tm().audioStartWait, func() { p.fail(codeBadFrame) })
+	stopStart := trackedAfterFunc(&helpers, s.tm().audioStartWait, func() { p.fail(codeBadFrame) })
+	defer stopStart()
 	for {
 		typ, raw, err := c.Read(ctx)
 		if err != nil {
-			timer.Stop()
+			stopStart()
 			return
 		}
 		note()
 		if typ != websocket.MessageText || len(raw) > maxAudioText || json.Unmarshal(raw, &start) != nil {
-			timer.Stop()
+			stopStart()
 			p.fail(codeBadFrame)
 			return
 		}
@@ -139,7 +146,7 @@ func (s *Recordings) audioSocket(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	if !timer.Stop() {
+	if !stopStart() {
 		return // too late: refused
 	}
 	var tl *recordingwire.Timeline
@@ -147,7 +154,7 @@ func (s *Recordings) audioSocket(w http.ResponseWriter, r *http.Request) {
 		tl = &t
 	}
 	from := aw.HeldTo()
-	held, _ := writersOf(e).AudioHeld(rid)
+	held, _ := store.writers.AudioHeld(rid)
 	gaps := recordingwire.GapsIn(held, 0, from)
 	if gaps == nil {
 		gaps = [][2]float64{}
@@ -227,7 +234,7 @@ func (s *Recordings) audioSocket(w http.ResponseWriter, r *http.Request) {
 				p.fail(codeBadFrame)
 				return
 			}
-			pos = int64(math.Round(at * recordingwire.AudioRate))
+			pos = seekSample(at)
 		case "role":
 			if hasAt {
 				run.roleFrame(at, f.Attendance)
@@ -241,7 +248,7 @@ func (s *Recordings) audioSocket(w http.ResponseWriter, r *http.Request) {
 				at = float64(pos) / recordingwire.AudioRate
 			}
 			ended = true
-			s.audioEnd(e, run, p, aw, rid, at)
+			s.audioEnd(store.writers, run, p, aw, rid, at)
 			return
 		}
 	}
@@ -250,10 +257,19 @@ func (s *Recordings) audioSocket(w http.ResponseWriter, r *http.Request) {
 // finiteTime: t is a recording time (a number of 0 or more).
 func finiteTime(t float64) bool { return !math.IsNaN(t) && !math.IsInf(t, 0) && t >= 0 }
 
+// seekSample converts a non-negative finite recording timestamp in seconds to a sample offset without overflowing
+// int64; positions past MaxAudioSeconds clamp just past the limit so the next audio frame fails with audio_full.
+func seekSample(at float64) int64 {
+	if at >= float64(recordingwire.MaxAudioSeconds+1) {
+		return int64(recordingwire.MaxAudioSeconds)*recordingwire.AudioRate + 1
+	}
+	return int64(math.Round(at * recordingwire.AudioRate))
+}
+
 // audioEnd is the phone's end at recording second at on socket p: the recording's end is stored, the audio
 // acknowledged up to it, the job's last sentences sent as lines (within audioEndWait), then the socket closed 1000.
-func (s *Recordings) audioEnd(e *kb.Engine, run *hubRun, p *phoneSocket, aw *writers.AudioWriter, id string, at float64) {
-	if _, err := writersOf(e).TranscriptionUpdate(id, func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
+func (s *Recordings) audioEnd(w *writers.Writers, run *hubRun, p audioPeer, aw *writers.AudioWriter, id string, at float64) {
+	if _, err := w.TranscriptionUpdate(id, func(t *recordingwire.MeetingTranscription, _ recordingwire.Recording) error {
 		t.End = at
 		return nil
 	}); err != nil {
@@ -273,7 +289,7 @@ func (s *Recordings) audioEnd(e *kb.Engine, run *hubRun, p *phoneSocket, aw *wri
 // come (within audioEndWait); a speaking span still open counts as closed at end (expireSpanLocked: the sentences held
 // for it are judged with [from, end] and their line frames go out on p before it closes), then the hub's transcript is
 // written.
-func (r *hubRun) finishLive(p *phoneSocket, end float64) {
+func (r *hubRun) finishLive(p audioPeer, end float64) {
 	r.mu.Lock()
 	if r.phone == p {
 		r.ended = true
@@ -315,8 +331,7 @@ func (r *hubRun) finishLive(p *phoneSocket, end float64) {
 
 // audioRefusal is the code of the fatal error that refuses the socket for err (AudioOpen's), in the contract's order;
 // "" when it is taken. A knowledge base read-only in the settings takes kb_read_only's place.
-func (s *Recordings) audioRefusal(ctx context.Context, e *kb.Engine, err error) string {
-	writable := s.meetingWritable(ctx, e)
+func (s *Recordings) audioRefusal(writable bool, err error) string {
 	switch {
 	case errors.Is(err, recordingwire.ErrRecordingDeleted):
 		return codeRecordingDeleted
@@ -360,10 +375,25 @@ func audioWriteCode(err error) string {
 
 // ---- the socket's writes ----
 
+// audioPeer is the sending side of a meeting audio stream (either the WebSocket phoneSocket or an in-process
+// capturePeer), so hubRun attach/begin/audio/speaking/finishLive/detach/stop share one implementation.
+// Implementations must be comparable (pointer types) and never block or invoke external callbacks synchronously
+// under hubRun.mu.
+type audioPeer interface {
+	send(v any)
+	fail(code string)
+	closeWith(status websocket.StatusCode)
+}
+
+var _ audioPeer = (*phoneSocket)(nil)
+
 // phoneSocket is one audio socket's sending side: frames go out in order through one writer, which closes it after
 // the last one; a phone that does not keep up is closed (it reads what it missed with GET …/live?from=).
 type phoneSocket struct {
 	c      *websocket.Conn
+	ctx    context.Context // the module's run, ended by the writer when this socket ends
+	cancel context.CancelFunc
+	ping   func(context.Context) error
 	out    chan phoneOut
 	done   chan struct{} // closed once the writer ended (the socket is closed)
 	mu     sync.Mutex
@@ -377,20 +407,26 @@ type phoneOut struct {
 	status websocket.StatusCode
 }
 
-func newPhoneSocket(c *websocket.Conn) *phoneSocket {
-	p := &phoneSocket{c: c, out: make(chan phoneOut, audioSendQueue), done: make(chan struct{})}
-	go p.writeLoop()
+func newPhoneSocket(ctx context.Context, c *websocket.Conn, wg *sync.WaitGroup) *phoneSocket {
+	ctx, cancel := context.WithCancel(ctx)
+	p := &phoneSocket{c: c, ctx: ctx, cancel: cancel, ping: c.Ping, out: make(chan phoneOut, audioSendQueue), done: make(chan struct{})}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		p.writeLoop()
+	}()
 	return p
 }
 
 func (p *phoneSocket) writeLoop() {
 	defer close(p.done)
+	defer p.cancel()
 	for out := range p.out {
 		if out.close {
 			_ = p.c.Close(out.status, "")
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), transcribejob.WriteWait)
+		ctx, cancel := context.WithTimeout(p.ctx, transcribejob.WriteWait)
 		err := p.c.Write(ctx, websocket.MessageText, out.frame)
 		cancel()
 		if err != nil {
@@ -460,12 +496,14 @@ func (p *phoneSocket) wait() {
 
 // keepAlive pings the phone every audioPingEvery and closes a socket that sent nothing, not even a ping or a pong,
 // for audioSilentMost.
-func (p *phoneSocket) keepAlive(heard *atomic.Int64, ping time.Duration) {
+func (p *phoneSocket) keepAlive(heard *atomic.Int64, ping time.Duration, helpers *sync.WaitGroup) {
 	t := time.NewTicker(min(ping, audioSilentMost/2))
 	defer t.Stop()
 	for {
 		select {
 		case <-p.done:
+			return
+		case <-p.ctx.Done():
 			return
 		case <-t.C:
 		}
@@ -474,10 +512,12 @@ func (p *phoneSocket) keepAlive(heard *atomic.Int64, ping time.Duration) {
 			return
 		}
 		wait := ping
+		helpers.Add(1)
 		go func() { // the pong is read by the socket's reader
-			ctx, cancel := context.WithTimeout(context.Background(), wait)
+			defer helpers.Done()
+			ctx, cancel := context.WithTimeout(p.ctx, wait)
 			defer cancel()
-			_ = p.c.Ping(ctx)
+			_ = p.ping(ctx)
 		}()
 	}
 }
@@ -487,7 +527,7 @@ func (p *phoneSocket) keepAlive(heard *atomic.Int64, ping time.Duration) {
 // audioPut is PUT /api/v1/recordings/{id}/audio?at=: audio the hub lacks, uploaded after the meeting (PCM16 16 kHz
 // mono, at most maxAudioBody) → the gaps still left. Refusals in the contract's order: 403, 503, 413 too_large, 410,
 // 404, 400 (at missing or not 0 or more, a body that is not whole samples), 403 kb_read_only, 409 not_hub, 409
-// transcript_expired, 409 transcription_final; 413 audio_full past the 12 hours a recording may hold.
+// transcript_expired, 409 transcription_final; 413 audio_full past the 24 hours a recording may hold.
 func (s *Recordings) audioPut(w http.ResponseWriter, r *http.Request) {
 	if !meetingCaller(w, r) {
 		return
@@ -501,10 +541,30 @@ func (s *Recordings) audioPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if _, _, ok := meetingRecording(w, e, id); !ok {
+	_, rec, ok := meetingRecording(w, e, id)
+	if !ok {
 		return
 	}
-	at, ok := audioAt(r.URL.Query().Get("at"))
+	query := r.URL.Query()
+	if rec.Kind == recordingwire.RecordingDay {
+		if !s.meetingWritable(r.Context(), e) {
+			apierr.WriteCode(w, http.StatusForbidden, assistantwire.CodeKBReadOnly, i18n.Err("assistant-kb_routes.read_only"))
+			return
+		}
+		from, err := strconv.ParseUint(query.Get("from_sample"), 10, 63)
+		if err != nil || len(query["from_sample"]) != 1 || query.Has("at") {
+			writeMeetingError(w, recordingwire.ErrBadAudio)
+			return
+		}
+		held, err := writersOf(e).PutDayAudio(id, int64(from), raw)
+		if err != nil {
+			writeMeetingError(w, err)
+			return
+		}
+		apierr.WriteJSON(w, map[string]any{"held": held})
+		return
+	}
+	at, ok := audioAt(query.Get("at"))
 	if !ok || len(raw)%2 != 0 {
 		apierr.WriteCode(w, http.StatusBadRequest, codeBadAudio, i18n.Err("assistant-meeting.bad_audio"))
 		return
@@ -512,6 +572,14 @@ func (s *Recordings) audioPut(w http.ResponseWriter, r *http.Request) {
 	if !s.meetingWritable(r.Context(), e) {
 		apierr.WriteCode(w, http.StatusForbidden, assistantwire.CodeKBReadOnly, i18n.Err("assistant-kb_routes.read_only"))
 		return
+	}
+	if rec.Stopped() { // the hub ended it (meeting_stop.go): audio past its end is kept out, the final pass would bill it
+		most := int(max(0, math.Floor((rec.Duration-at)*recordingwire.AudioRate))) * 2
+		if most == 0 {
+			apierr.WriteCode(w, http.StatusConflict, codeRecordingStopped, i18n.Err("assistant-meeting.recording_stopped"))
+			return
+		}
+		raw = raw[:min(len(raw), most)]
 	}
 	gaps, err := writersOf(e).AudioPut(id, at, raw)
 	if gaps == nil {
@@ -531,6 +599,45 @@ func (s *Recordings) audioPut(w http.ResponseWriter, r *http.Request) {
 		s.kickFinal() // no gap left: the final pass may start
 	}
 	apierr.WriteJSON(w, map[string]any{"gaps": gaps})
+}
+
+// audioComplete is POST /api/v1/recordings/{id}/audio/complete: an idempotent upload-complete marker for a day
+// recording's staged audio. The held spans and the staging deadline come back with the completion timestamps.
+func (s *Recordings) audioComplete(w http.ResponseWriter, r *http.Request) {
+	if !meetingCaller(w, r) {
+		return
+	}
+	e := s.meetingEngine(w, r)
+	if e == nil {
+		return
+	}
+	id := r.PathValue("id")
+	_, rec, ok := meetingRecording(w, e, id)
+	if !ok {
+		return
+	}
+	if rec.Kind != recordingwire.RecordingDay {
+		writeMeetingError(w, recordingwire.ErrNotHub)
+		return
+	}
+	if !s.meetingWritable(r.Context(), e) {
+		apierr.WriteCode(w, http.StatusForbidden, assistantwire.CodeKBReadOnly, i18n.Err("assistant-kb_routes.read_only"))
+		return
+	}
+	held, staging, err := writersOf(e).SealDayAudio(id)
+	if err != nil {
+		writeMeetingError(w, err)
+		return
+	}
+	if held == nil {
+		held = [][2]float64{}
+	}
+	apierr.WriteJSON(w, map[string]any{
+		"held":                  held,
+		"audio_upload_complete": true,
+		"audio_sealed_at":       staging.SealedAt.UTC().Format(time.RFC3339Nano),
+		"audio_until":           staging.Until.UTC().Format(time.RFC3339Nano),
+	})
 }
 
 // audioAt is PUT …/audio's at: a decimal number of seconds, 0 or more.

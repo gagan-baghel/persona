@@ -5,12 +5,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.navigation3.runtime.NavKey
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -77,8 +83,10 @@ class AssistantArchiveNavigationTest {
     }
 
     private fun archiveFirst() {
-        rule.onAllNodesWithContentDescription("对话操作")[1].performClick()
+        rule.onAllNodesWithContentDescription("对话操作")[0].performClick()
         rule.onNodeWithText("归档").performClick()
+        rule.onNode(hasText("归档这个方向？") and hasAnyAncestor(isDialog())).assertExists()
+        rule.onNode(hasText("归档") and hasAnyAncestor(isDialog())).performClick()
         rule.onNodeWithText("对话列表").assertExists()
     }
 
@@ -97,10 +105,12 @@ class AssistantArchiveNavigationTest {
 
     @Test fun archivingAnotherConversationKeepsTheActiveOne() {
         val hub = show(first)
-        rule.onAllNodesWithContentDescription("对话操作")[2].performClick()
+        rule.onAllNodesWithContentDescription("对话操作")[1].performClick()
         rule.onNodeWithText("归档").performClick()
+        rule.onNode(hasText("归档这个方向？") and hasAnyAncestor(isDialog())).assertExists()
+        rule.onNode(hasText("归档") and hasAnyAncestor(isDialog())).performClick()
         assertEquals(listOf(second.key), hub.archived)
-        rule.onNodeWithText(first.title!!).assertExists()
+        rule.onNode(hasText(first.title!!) and hasAnyAncestor(isDialog())).assertExists()
         rule.onAllNodesWithText(second.title!!).assertCountEquals(0)
         rule.onNodeWithText("已归档（1）").assertExists()
         rule.onNodeWithText("chat:a").assertExists()
@@ -138,7 +148,7 @@ class AssistantArchiveNavigationTest {
 
     @Test fun endingTheActiveConversationStillOpensTheMainOneWithoutClosingTheList() {
         val hub = show(first)
-        rule.onAllNodesWithContentDescription("对话操作")[1].performClick()
+        rule.onAllNodesWithContentDescription("对话操作")[0].performClick()
         rule.onNodeWithText("结束…").performClick()
         rule.onNodeWithText("结束对话").performClick()
         assertEquals(listOf(first.key), hub.ended)
@@ -152,7 +162,7 @@ class AssistantArchiveNavigationTest {
         val hub = show(first)
         hub.fail = true
         archiveFirst()
-        rule.onNodeWithText(first.title!!).assertExists()
+        rule.onNode(hasText(first.title!!) and hasAnyAncestor(isDialog())).assertExists()
         rule.onNodeWithText("归档失败").assertExists()
         rule.onNodeWithText("chat:a").assertExists()
         assertTrue(hub.archived.isEmpty())
@@ -169,7 +179,7 @@ class AssistantArchiveNavigationTest {
 
     @Test fun theMainConversationStillHasNoArchiveAction() {
         show()
-        rule.onAllNodesWithContentDescription("对话操作")[0].performClick()
+        rule.onNodeWithTag("sidebar-header-main").performTouchInput { longClick() }
         rule.onAllNodesWithText("归档").assertCountEquals(0)
     }
 

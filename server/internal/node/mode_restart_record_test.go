@@ -64,6 +64,7 @@ func outcome(t *testing.T, events func() []proto.ModeRestartEvent, want string) 
 // session.modes says how a pick took effect, for the manager's record (#10297): Allow All for a working claude without
 // the flag waits for a restart; another mode is switched at once, and the waiting restart it drops is reported.
 func TestModesAnswerSaysHowAPickTookEffect(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, _, _, _ := switchNode(t, proto.StatusWorking, nil)
 	knownProcess(t, n, 4101)
 	events := modeRestartEvents(t, n)
@@ -88,6 +89,7 @@ func TestModesAnswerSaysHowAPickTookEffect(t *testing.T) {
 // Picking the mode the session still runs in while a restart into Allow All waits calls the restart off: reported as
 // cancelled, not as replaced by another switch, which a pick of a third mode still is (#11089).
 func TestPickingTheModeItRunsInCancelsAWaitingRestart(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, _, _, _ := switchNode(t, proto.StatusWorking, nil)
 	knownProcess(t, n, 4101)
 	events := modeRestartEvents(t, n)
@@ -119,7 +121,9 @@ func TestPickingTheModeItRunsInCancelsAWaitingRestart(t *testing.T) {
 // What became of a waiting restart reaches the manager: done once it ran, dropped (with why) when the claude it was
 // picked for exited or it waited too long.
 func TestModeRestartOutcomesAreReported(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	t.Run("done", func(t *testing.T) {
+		useSignedInClaudeProbe(t)
 		n, f, _, cwd, _ := switchNode(t, proto.StatusIdle, nil)
 		knownProcess(t, n, 4101)
 		events := modeRestartEvents(t, n)
@@ -181,6 +185,7 @@ func TestRestartFailureReasons(t *testing.T) {
 		{refusal(proto.CodeSwitchNotStopped, "the agent did not quit", nil), proto.ModeRestartReasonNotStopped},
 		{refusal(proto.CodeSwitchFailed, "did not come up", nil), proto.ModeRestartReasonStartFailed},
 		{refusal(proto.CodeSwitchFailedStopped, "it has stopped", nil), proto.ModeRestartReasonStopped},
+		{refusal(proto.CodeClaudeNotLoggedIn, "not signed in", nil), proto.ModeRestartReasonClaudeNotLoggedIn},
 		{refusal(proto.CodeSwitchUnsupported, "no", nil), ""},
 		{io.ErrUnexpectedEOF, ""},
 	} {

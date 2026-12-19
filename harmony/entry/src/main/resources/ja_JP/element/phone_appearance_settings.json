@@ -241,6 +241,22 @@
       "value": "このデバイスにのみ適用され、選択するとすぐに切り替わります。"
     },
     {
+      "name": "phone_look_sidebar_conversation_tree",
+      "value": "サイドバーでタスクとエージェントを展開"
+    },
+    {
+      "name": "phone_look_sidebar_conversation_tree_hint",
+      "value": "オンにすると、メインチャットや固定していない会話でも進捗リングが表示され、サイドバー内でタスクとエージェントを展開できます。既定ではオフで、この端末にのみ保存されます。"
+    },
+    {
+      "name": "phone_look_sidebar_conversation_tree_preview_task",
+      "value": "集合時間を決める"
+    },
+    {
+      "name": "phone_look_sidebar_conversation_tree_preview_agent",
+      "value": "天気予報を確認する"
+    },
+    {
       "name": "phone_look_glow",
       "value": "返信中に光らせる"
     },

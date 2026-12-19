@@ -27,6 +27,7 @@ type (
 	FeishuStatus   = assistantwire.FeishuStatus
 	FeishuFeatures = assistantwire.FeishuFeatures
 	FeishuMessage  = assistantwire.FeishuMessage
+	FeishuMenu     = assistantwire.FeishuMenu
 	FeishuAction   = assistantwire.FeishuAction
 	FeishuOwner    = assistantwire.FeishuOwner
 	FeishuRecalled = assistantwire.FeishuRecalled
@@ -107,9 +108,10 @@ func botTargetOf(r *channel.Run) botTarget {
 
 // ---- the transport, over the host's ----
 
-// botPost posts a card into the owner's chat, or as a reply to replyTo.
+// botPost posts a card into the owner's chat, or as a reply to replyTo. It goes through
+// botPostTo so the 230028 sensitive-content guard applies to every owner-DM card send.
 func (s core) botPost(ctx context.Context, replyTo string, card *botcard.Card, fallback string) (string, error) {
-	return s.h.Post(ctx, feishuTarget{}, replyTo, card, fallback, "")
+	return s.botPostTo(ctx, feishuTarget{}, replyTo, card, fallback, "")
 }
 
 // botNote writes a line of text under a message of the owner's chat.
@@ -143,7 +145,29 @@ func (s core) appCallTo(ctx context.Context, app, method string, params, out any
 func (s core) hello(ctx context.Context) assistantwire.Hello { return s.h.Hello(ctx) }
 
 func (s core) resolveBotTarget(ctx context.Context, t botTarget) (resolvedTarget, error) {
-	return s.h.ResolveTarget(ctx, t)
+	var rt resolvedTarget
+	err := s.retryInbound(ctx, "resolve_target", botcard.IsInboundTransient, func() error {
+		var rerr error
+		rt, rerr = s.h.ResolveTarget(ctx, t)
+		return rerr
+	})
+	return rt, err
+}
+
+func (s core) retryInbound(ctx context.Context, op string, isRetryable func(error) bool, fn func() error) error {
+	return botcard.RetryInbound(ctx, s.h, s.timingList("inbound_retry_delays"), s.timing("bus_ready_wait"), op, isRetryable, s.logf, fn)
+}
+
+func (s core) inboundCtx(messageID string) (context.Context, context.CancelFunc) {
+	return botcard.InboundContext(&s.t.busGate, messageID, 3*time.Minute, s.timing("bus_ready_wait"), s.fbot().clock)
+}
+
+func (s core) classifyInboundFailure(ctx context.Context, chatID, threadID, messageID, space string, recorded bool, err error) string {
+	return botcard.ClassifyAndAlertInbound(ctx, s.h, s.botLang(ctx), chatID, threadID, messageID, space, recorded, err)
+}
+
+func (s core) notifyInboundFailure(ctx context.Context, to feishuTarget, chatID, threadID, messageID, space string, recorded bool, err error) {
+	s.botNoteTo(ctx, to, messageID, s.classifyInboundFailure(ctx, chatID, threadID, messageID, space, recorded, err))
 }
 
 func (s core) botAllowed(l i18n.Lang, f FeishuFeatures, t botTarget) error {

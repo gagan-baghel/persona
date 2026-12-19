@@ -15,12 +15,15 @@ import { segments } from "../../lib/turns";
 import type { Item, Session } from "../../lib/types";
 import { ChatContext } from "./chat-context";
 import { SegmentView } from "./SegmentView";
+import { setTurnChangesSettingForTest } from "../../lib/turn-changes-shown";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let host: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
+  // the card shows only with Settings › Agents › "Changed files after each reply" on (off by default)
+  setTurnChangesSettingForTest(true);
   reset();
   host = document.createElement("div");
   document.body.append(host);

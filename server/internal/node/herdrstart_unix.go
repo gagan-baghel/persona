@@ -16,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/fslock"
 	"github.com/nwverse/persona/server/internal/herdr"
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/osproc"
 )
 
@@ -50,7 +51,7 @@ func launchHerdrServerWith(ctx context.Context, bin, sock string, ops herdrLaunc
 		}
 		argv = append(unit, argv...)
 	}
-	logDir, err := privateCacheDir("herdr")
+	logDir, err := localpath.PrivateCacheDir("herdr")
 	if err != nil {
 		return nil, fmt.Errorf("herdr server log: %w", err)
 	}
@@ -286,6 +287,10 @@ func systemdRunWith(ops herdrLauncherOps) (string, bool) {
 // its foreground process and [terminal] default_shell (freshPaneShells); resume_argv has no foreground query and keeps
 // this fallback. A var for tests.
 var herdrPaneShell = sync.OnceValue(userShell)
+
+// herdrRestoreShells are the shells that read a resume_argv after herdr restarts (herdrresume.go): herdrPaneShell, as
+// for a new pane. A var for tests.
+var herdrRestoreShells = func(string) []string { return []string{herdrPaneShell()} }
 
 // userShell is the user's login shell: $SHELL, else the account's (launchd does not set SHELL), else zsh / sh.
 func userShell() string {

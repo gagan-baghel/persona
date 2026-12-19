@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
@@ -16,6 +17,10 @@ import (
 // for a few seconds: right after node starts the claudes' config directories are not all known yet, and a minute of
 // "no pid file" let a stale pane binding show another session after every redeploy (2026-10-31).
 func (n *Node) sessionFromProcess(pane string) string {
+	return n.sessionFromProcessIn(pane, nil)
+}
+
+func (n *Node) sessionFromProcessIn(pane string, liveByPID map[int]claudeProc) string {
 	retry := panePIDRetry
 	if n.freshPane(pane) {
 		retry = 0 // its claude is about to write the file: look every refresh, so the pane shows within a second of it
@@ -28,44 +33,69 @@ func (n *Node) sessionFromProcess(pane string) string {
 		pids, err := n.paneProcesses(ctx, pane)
 		cancel()
 		if err != nil {
-			return n.sessionOfPID(pane, c.pid) // the pid found before, as the other hosts' refreshes read it
+			return n.sessionOfPIDIn(pane, c.pid, liveByPID) // the pid found before, as the other hosts' refreshes read it
 		}
 		c = panePID{checked: time.Now()}
 		for _, pid := range pids {
-			if _, err := os.Stat(n.claudeSessionFile(pid)); err == nil {
+			if p, hit := liveByPID[pid]; hit && p.SessionID != "" {
 				c.pid = pid
 				break
+			}
+		}
+		if c.pid == 0 {
+			for _, pid := range pids {
+				if _, _, found := n.claudeSessionFileInfo(pid); found {
+					c.pid = pid
+					break
+				}
 			}
 		}
 		n.mu.Lock()
 		n.panePIDs[pane] = c
 		n.mu.Unlock()
 	}
-	return n.sessionOfPID(pane, c.pid)
+	return n.sessionOfPIDIn(pane, c.pid, liveByPID)
 }
 
 // sessionFromKnownProcess is sessionFromProcess without asking the pane's host: from the pid an earlier look found,
 // however long ago ("" when none was found).
 func (n *Node) sessionFromKnownProcess(pane string) string {
+	return n.sessionFromKnownProcessIn(pane, nil)
+}
+
+func (n *Node) sessionFromKnownProcessIn(pane string, liveByPID map[int]claudeProc) string {
 	n.mu.Lock()
 	c := n.panePIDs[pane]
 	n.mu.Unlock()
-	return n.sessionOfPID(pane, c.pid)
+	return n.sessionOfPIDIn(pane, c.pid, liveByPID)
 }
 
 // sessionOfPID is the session the claude with pid runs, from its sessions/<pid>.json; with the file gone the pane's pid
 // is forgotten, and the next look at the pane finds it again.
 func (n *Node) sessionOfPID(pane string, pid int) string {
+	return n.sessionOfPIDIn(pane, pid, nil)
+}
+
+func (n *Node) sessionOfPIDIn(pane string, pid int, liveByPID map[int]claudeProc) string {
 	if pid == 0 {
 		return ""
 	}
-	f := n.claudeSessionFile(pid)
-	if _, err := os.Stat(f); err != nil {
+	if p, hit := liveByPID[pid]; hit && p.SessionID != "" {
+		return p.SessionID
+	}
+	f, st, ok := n.claudeSessionFileInfo(pid)
+	if !ok {
 		n.mu.Lock()
-		if c, ok := n.panePIDs[pane]; ok && c.pid == pid { // not a newer pid a concurrent look just found
+		if c, exists := n.panePIDs[pane]; exists && c.pid == pid { // not a newer pid a concurrent look just found
 			delete(n.panePIDs, pane) // claude exited / restarted: look again next time
 		}
 		n.mu.Unlock()
+		return ""
+	}
+	if st != nil && st.Size() <= claudeFileMaxBytes {
+		if p, decoded := n.cfiles.parse(f, st); decoded {
+			return p.SessionID
+		}
 		return ""
 	}
 	return readClaudeSessionID(f)
@@ -121,13 +151,41 @@ type panePID struct {
 	checked time.Time
 }
 
-// bindPane records which session runs in a pane (from start() and from hook events).
-func (n *Node) bindPane(pane, id string) {
+// noteProcessSession remembers the session the pane's own claude process named (sessions/<pid>.json).
+// A later look that cannot read the process keeps this instead of a stale start/hook binding or the newest
+// transcript. A new process file replaces it. Callers do not hold n.mu.
+func (n *Node) noteProcessSession(pane, id string) {
 	if pane == "" || !validID(id) {
 		return
 	}
 	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.processSessions == nil {
+		n.processSessions = map[string]string{}
+	}
+	n.processSessions[pane] = id
+}
+
+// processSession is the session noteProcessSession remembers for pane, "" when none.
+func (n *Node) processSession(pane string) string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.processSessions[pane]
+}
+
+// bindPane records which session runs in a pane (from start() and from hook events).
+func (n *Node) bindPane(pane, id string) {
+	if pane == "" || (!validID(id) && !cursor.EIsCursorSessionID(id)) {
+		return
+	}
+	n.mu.Lock()
+	if n.panes == nil {
+		n.panes = map[string]string{}
+	}
 	previous := n.panes[pane]
+	if previous != id {
+		n.revokePaneReportsLocked(pane)
+	}
 	for oldPane, oldID := range n.panes {
 		if oldPane != pane && oldID == id {
 			delete(n.panes, oldPane)
@@ -168,6 +226,7 @@ func (n *Node) forgetPane(pane string) {
 	}
 	n.mu.Lock()
 	delete(n.panes, pane)
+	n.revokePaneReportsLocked(pane)
 	n.mu.Unlock()
 	if n.state != nil {
 		n.state.forgetPane(pane)

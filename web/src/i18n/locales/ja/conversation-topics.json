@@ -21,7 +21,7 @@
   "add_topic": "漏れを追加",
   "add_title_placeholder": "記録から漏れた議題を入力",
   "add_status_label": "状態",
-  "add_resolution_placeholder": "一言の結論（任意）",
+  "add_resolution_placeholder": "一言の結論（必須）",
   "add_submit": "追加",
   "add_cancel": "キャンセル",
   "reorganize": "再整理",
@@ -45,10 +45,14 @@
   "todo_done": "完了",
   "todo_canceled": "キャンセル済み",
   "todo_failed_start": "開始に失敗",
-  "todo_someday": "あとで",
+  "todo_someday": "いつかやる",
   "todo_open": "未着手",
   "todo_missing": "To-do リンクが無効",
   "todo_unavailable": "To-do の状態を取得できません",
   "hide_bar": "非表示",
-  "hide_bar_label": "非表示: 会話上部のトピックバー"
+  "hide_bar_label": "非表示: 会話上部のトピックバー",
+  "resolve_dialog_title": "トピックを解決済みにする",
+  "resolve_note_label": "解決内容",
+  "resolve_note_placeholder": "解決方法を一言で（必須）",
+  "resolve_note_required": "解決済みにするには解決内容が必要です。"
 }

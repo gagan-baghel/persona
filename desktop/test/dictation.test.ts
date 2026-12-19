@@ -99,3 +99,46 @@ test("stop absorbs broken or destroyed child stdin without unhandled stream erro
   assert.doesNotThrow(() => second.stop());
   second.cancel();
 });
+test("terminal events clear the active child before invoking send so restarts and throwing listeners cannot wedge dictation", () => {
+  const children: FakeChild[] = [];
+  let restarted = false;
+  const controller = new DesktopDictation(
+    event => {
+      if (event.type === "done" && children.length === 1) {
+        restarted = controller.start();
+      }
+    },
+    "helper",
+    () => {
+      const child = new FakeChild();
+      children.push(child);
+      return child as unknown as ChildProcessWithoutNullStreams;
+    },
+    () => true,
+  );
+  assert.equal(controller.start(), true);
+  children[0]!.emitEvent({ type: "done", text: "first" });
+  assert.equal(restarted, true, "done listener must be able to synchronously restart dictation");
+  assert.equal(children[0]!.killed, true);
+  assert.equal(children.length, 2);
+  controller.cancel();
+
+  let failSend = true;
+  const throwingChildren: FakeChild[] = [];
+  const resilient = new DesktopDictation(
+    () => { if (failSend) throw new Error("renderer gone"); },
+    "helper",
+    () => {
+      const child = new FakeChild();
+      throwingChildren.push(child);
+      return child as unknown as ChildProcessWithoutNullStreams;
+    },
+    () => true,
+  );
+  assert.equal(resilient.start(), true);
+  assert.throws(() => throwingChildren[0]!.emitEvent({ type: "error", code: "failed" }), /renderer gone/);
+  assert.equal(throwingChildren[0]!.killed, true);
+  failSend = false;
+  assert.equal(resilient.start(), true, "a throwing terminal listener must not wedge dictation");
+  resilient.cancel();
+});

@@ -183,14 +183,26 @@ nonisolated enum HealthCatalog {
     }
 
     /// What to ask HealthKit for to read the entry. Correlations cannot be authorized themselves: HealthKit raises an
-    /// exception for them, so their component types are asked for instead.
+    /// exception for them, so their component types are asked for instead. Child types that HealthKit ties to a parent
+    /// type (`heartbeat_series` requires `heart_rate_variability_sdnn`) must include that parent type or HealthKit
+    /// throws `NSInvalidArgumentException` during authorization validation.
     static func authorizationTypes(_ entry: Entry) -> Set<HKObjectType> {
         guard unreadableReason(entry) == nil, let type = objectType(entry) else { return [] }
-        guard entry.kind == .correlation else { return [type] }
-        let components: [Entry] = entry.name == "blood_pressure"
-            ? entries.filter { $0.name == "blood_pressure_systolic" || $0.name == "blood_pressure_diastolic" }
-            : entries.filter { $0.kind == .quantity && $0.name.hasPrefix("dietary_") }
-        return Set(components.compactMap(objectType))
+        switch entry.kind {
+        case .correlation:
+            let components: [Entry] = entry.name == "blood_pressure"
+                ? entries.filter { $0.name == "blood_pressure_systolic" || $0.name == "blood_pressure_diastolic" }
+                : entries.filter { $0.kind == .quantity && $0.name.hasPrefix("dietary_") }
+            return Set(components.compactMap(objectType))
+        case .heartbeatSeries:
+            var types: Set<HKObjectType> = [type]
+            if let hrv = HKObjectType.quantityType(forIdentifier: .heartRateVariabilitySDNN) {
+                types.insert(hrv)
+            }
+            return types
+        default:
+            return [type]
+        }
     }
 
     /// The readable entries of `kind` (all kinds when nil) whose type this iOS has.

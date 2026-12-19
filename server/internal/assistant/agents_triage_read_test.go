@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -13,12 +15,6 @@ import (
 // What triage reads of a session (agents_triage.go triageRead, #8132): a turn once, and nothing that would start a
 // stopped agent. An engine that lets idle agents go (Paseo) loads one to answer for its items, which relaunches its
 // provider's process; with a triage model that kept failing, every retry read the turn again.
-
-func itemReads(f *fakeHub) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.itemReads
-}
 
 func triageCalls(f *fakeHub) []modelCall {
 	f.mu.Lock()

@@ -1,0 +1,12 @@
+{
+  "user_only": "Only a signed-in device can take over a Claude session.",
+  "token_required": "Prepare the takeover before confirming it.",
+  "unsupported": "This Claude session has no usable transcript or project folder.",
+  "confirmation_required": "Confirm that this Claude session should move to a managed terminal.",
+  "expired": "This takeover request expired. Open it again to get the latest session status.",
+  "changed": "The original Claude session changed. Try taking over again.",
+  "fork_only": "Persona could not safely take over this session. Fork it to continue.",
+  "fork_transcript": "The Claude transcript is unavailable.",
+  "fork_project": "The Claude session's project folder is unavailable.",
+  "fork_turn_running": "Wait for this turn to finish before forking it."
+}

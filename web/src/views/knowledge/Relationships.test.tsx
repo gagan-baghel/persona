@@ -151,7 +151,7 @@ it.each([false, true])("refreshes both ends after rejected writes and retries th
 it("retries reads only after an accepted mutation and failed readback", async () => {
   await load(); click("Remove relationship"); click("Remove");
   await reply(writes()[0], {}); await verify(project, person, "people", "projects", { fail: true });
-  expect(dialog()?.textContent).toContain("The hub accepted the request");
+  expect(dialog()?.textContent).toContain("The Persona server accepted the request");
   expect(dialog()?.textContent).toContain("Synthetic read failure");
   expect(buttons("Retry removal")).toHaveLength(0); expect(saved).not.toHaveBeenCalled();
   click("Retry verification");
@@ -356,7 +356,7 @@ it("locks both whole lists only when the switch is on, and then confirms the loc
   expect(buttons("Also stop automatic changes to both lists")[0].disabled).toBe(true);
   await reply(writes()[0], {});
   await verify(); // excluded on both ends, lists not locked: an older or failed lock is not success
-  expect(saved).not.toHaveBeenCalled(); expect(dialog()?.textContent).toContain("This hub may need an update");
+  expect(saved).not.toHaveBeenCalled(); expect(dialog()?.textContent).toContain("This Persona server may need an update");
   click("Retry verification"); await verify(project, person, "people", "projects", { locked: true });
   expect(saved).toHaveBeenCalledOnce();
   expect(host.textContent).toContain("Relationship removed and protection confirmed on both entries.");

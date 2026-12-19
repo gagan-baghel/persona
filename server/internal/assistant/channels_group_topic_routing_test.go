@@ -1,43 +1,28 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func setIntegrationsV2(t *testing.T, s *Service, on bool) {
+func seedIntegrationsV2Preference(t *testing.T, s *Service, on bool) {
 	t.Helper()
 	setSettings(t, s, func(v *Settings) {
 		b := on
 		v.IntegrationsV2 = &b
 	})
-}
-
-func channelAPIRequest(t *testing.T, s *Service, method, path, role, body string) *httptest.ResponseRecorder {
-	t.Helper()
-	var req *http.Request
-	if body != "" {
-		req = httptest.NewRequest(method, path, strings.NewReader(body))
-	} else {
-		req = httptest.NewRequest(method, path, nil)
-	}
-	if role != "" {
-		req.Header.Set(RoleHeader, role)
-	}
-	rec := httptest.NewRecorder()
-	s.ServeHTTP(rec, req)
-	return rec
 }
 
 func TestChannelThreadModeAndIdleHoursAPIRoundTripAndValidation(t *testing.T) {
@@ -142,15 +127,9 @@ func TestChannelThreadModeAndIdleHoursAPIRoundTripAndValidation(t *testing.T) {
 		Channels []channel.View `json:"channels"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &listResp)
-	var found *channel.View
-	for i := range listResp.Channels {
-		if listResp.Channels[i].ID == "examplechat" {
-			found = &listResp.Channels[i]
-			break
-		}
-	}
-	if found == nil || found.ThreadMode != channel.ThreadModePerGroupAndTopic || found.ThreadIdleHours != 12 {
-		t.Fatalf("reloaded list view = %+v", found)
+	index := slices.IndexFunc(listResp.Channels, func(view channel.View) bool { return view.ID == "examplechat" })
+	if index < 0 || listResp.Channels[index].ThreadMode != channel.ThreadModePerGroupAndTopic || listResp.Channels[index].ThreadIdleHours != 12 {
+		t.Fatalf("reloaded list views = %+v", listResp.Channels)
 	}
 
 	// Resetting thread_idle_hours back to 0 and thread_mode to per_topic works cleanly.
@@ -166,126 +145,10 @@ func TestChannelThreadModeAndIdleHoursAPIRoundTripAndValidation(t *testing.T) {
 	}
 }
 
-func TestChannelRoutingGatedByIntegrationsV2AndLosslessRollback(t *testing.T) {
-	s, f, _ := threadsChannelService(t, true)
-	setIntegrationsV2(t, s, false)
-	ctx := context.Background()
-	clock := &fakeClock{now: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)}
-	s.setChannelTestClock(clock.Now)
-
-	// Configure thread_mode and thread_idle_hours while integrations_v2 is OFF.
-	rec := channelAPIRequest(t, s, http.MethodPut, "/api/v1/channels/examplechat", "full",
-		`{"thread_mode":"per_group_and_topic","thread_idle_hours":1}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("PUT config: %d %s", rec.Code, rec.Body.String())
-	}
-
-	// integrations_v2 == false: ignores thread_mode and chat_id/chat_kind/topic_id; uses 100% legacy m.Thread + 30d TTL.
-	if err := s.channelForward(ctx, "examplechat", channel.Message{
-		ID: "off_group_no_thread", Text: "group msg", ChatID: "oc_g1", ChatKind: channel.ChatKindGroup,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if f.sent() != 0 || lastSendOnceSession(f) != "m1" {
-		t.Fatalf("integrations_v2=false routed structured group without m.Thread away from main: starts=%d session=%q", f.sent(), lastSendOnceSession(f))
-	}
-
-	// Legacy m.Thread works as before and stays alive past 1h (thread_idle_hours=1 is ignored while off).
-	if err := s.channelForward(ctx, "examplechat", channel.Message{
-		ID: "off_legacy_1", Text: "legacy 1", ChatID: "oc_g1", ChatKind: channel.ChatKindGroup, Thread: "legacy:t1",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	legacySess := boundThread(s, "legacy:t1")
-	if legacySess == "" || f.sent() != 1 {
-		t.Fatalf("legacy start failed: starts=%d sess=%q", f.sent(), legacySess)
-	}
-	f.setSessions("server",
-		proto.Session{SessionID: "m1", MachineID: "server", Assistant: true},
-		proto.Session{SessionID: legacySess, MachineID: "server", Assistant: true},
-	)
-	clock.advance(2 * time.Hour)
-	if err := s.channelForward(ctx, "examplechat", channel.Message{
-		ID: "off_legacy_2", Text: "legacy 2", ChatID: "oc_g1", ChatKind: channel.ChatKindGroup, Thread: "legacy:t1",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if f.sent() != 1 || lastSendOnceSession(f) != legacySess {
-		t.Fatalf("integrations_v2=false rotated legacy thread after 2h: starts=%d session=%q want %q", f.sent(), lastSendOnceSession(f), legacySess)
-	}
-
-	// Toggle integrations_v2 ON -> persisted thread_mode=per_group_and_topic & thread_idle_hours=1 immediately take effect.
-	setIntegrationsV2(t, s, true)
-	if err := s.channelForward(ctx, "examplechat", channel.Message{
-		ID: "on_group_1", Text: "group 1", ChatID: "oc_g1", ChatKind: channel.ChatKindGroup, Thread: "legacy:per_msg_1",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	groupKey := channelGroupRouteKey("oc_g1")
-	groupSess := boundThread(s, groupKey)
-	if groupSess == "" || groupSess == legacySess || f.sent() != 2 {
-		t.Fatalf("integrations_v2=true did not start group conversation: starts=%d groupSess=%q", f.sent(), groupSess)
-	}
-	f.setSessions("server",
-		proto.Session{SessionID: "m1", MachineID: "server", Assistant: true},
-		proto.Session{SessionID: legacySess, MachineID: "server", Assistant: true},
-		proto.Session{SessionID: groupSess, MachineID: "server", Assistant: true},
-	)
-
-	// Toggle integrations_v2 back OFF -> lossless rollback:
-	// 1. Saved thread_mode & thread_idle_hours remain intact on GET detail.
-	// 2. Legacy m.Thread routing + 30d TTL resumes immediately.
-	setIntegrationsV2(t, s, false)
-	rec = channelAPIRequest(t, s, http.MethodGet, "/api/v1/channels/examplechat", "full", "")
-	var detail channel.Detail
-	_ = json.Unmarshal(rec.Body.Bytes(), &detail)
-	if detail.ThreadMode != channel.ThreadModePerGroupAndTopic || detail.ThreadIdleHours != 1 {
-		t.Fatalf("rollback lost persisted settings: mode=%q idle=%d", detail.ThreadMode, detail.ThreadIdleHours)
-	}
-	clock.advance(5 * time.Hour) // > 1h idle, still < 30d
-	if err := s.channelForward(ctx, "examplechat", channel.Message{
-		ID: "off_again_legacy", Text: "back to legacy", Thread: "legacy:t1",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if f.sent() != 2 || lastSendOnceSession(f) != legacySess {
-		t.Fatalf("after rollback off: starts=%d session=%q want legacy %q", f.sent(), lastSendOnceSession(f), legacySess)
-	}
-
-	// Toggle integrations_v2 ON again -> persisted config still active; groupSess is now idle > 1h so it rotates.
-	setIntegrationsV2(t, s, true)
-	rec = channelAPIRequest(t, s, http.MethodGet, "/api/v1/channels/examplechat", "full", "")
-	detail = channel.Detail{}
-	_ = json.Unmarshal(rec.Body.Bytes(), &detail)
-	if detail.TargetOverride == nil || detail.TargetOverride.Mode != channel.TargetOverrideGroupsAndTopics {
-		t.Fatalf("integrations_v2=true per_group_and_topic target_override = %+v, want groups_and_topics", detail.TargetOverride)
-	}
-	if err := s.channelForward(ctx, "examplechat", channel.Message{
-		ID: "on_again_rotated", Text: "rotated group", ChatID: "oc_g1", ChatKind: channel.ChatKindGroup,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	rotatedSess := boundThread(s, groupKey)
-	if f.sent() != 3 || rotatedSess == "" || rotatedSess == groupSess {
-		t.Fatalf("re-enabled integrations_v2 did not rotate idle group: starts=%d new=%q old=%q", f.sent(), rotatedSess, groupSess)
-	}
-
-	// Switching to channel_default while integrations_v2=true clears target_override.
-	rec = channelAPIRequest(t, s, http.MethodPut, "/api/v1/channels/examplechat", "full", `{"thread_mode":"channel_default"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("PUT channel_default: %d %s", rec.Code, rec.Body.String())
-	}
-	detail = channel.Detail{}
-	_ = json.Unmarshal(rec.Body.Bytes(), &detail)
-	if detail.TargetOverride != nil {
-		t.Fatalf("integrations_v2=true channel_default target_override = %+v, want nil", detail.TargetOverride)
-	}
-}
-
-func TestChannelRoutingModesWhenIntegrationsV2Enabled(t *testing.T) {
+func TestChannelRoutingModes(t *testing.T) {
 	t.Run("channel_default routes all chat kinds to channel target", func(t *testing.T) {
 		s, f, _ := threadsChannelService(t, true)
-		setIntegrationsV2(t, s, true)
+
 		ctx := context.Background()
 
 		rec := channelAPIRequest(t, s, http.MethodPut, "/api/v1/channels/examplechat", "full", `{"thread_mode":"channel_default"}`)
@@ -309,7 +172,7 @@ func TestChannelRoutingModesWhenIntegrationsV2Enabled(t *testing.T) {
 
 	t.Run("per_group_and_topic splits topics, merges regular groups, defaults directs, and falls back to legacy Thread", func(t *testing.T) {
 		s, f, sent := threadsChannelService(t, false) // works even without legacy capabilities.threads
-		setIntegrationsV2(t, s, true)
+
 		ctx := context.Background()
 
 		rec := channelAPIRequest(t, s, http.MethodPut, "/api/v1/channels/examplechat", "full", `{"thread_mode":"per_group_and_topic"}`)
@@ -317,108 +180,41 @@ func TestChannelRoutingModesWhenIntegrationsV2Enabled(t *testing.T) {
 			t.Fatalf("PUT per_group_and_topic: %d %s", rec.Code, rec.Body.String())
 		}
 
-		registerSession := func(id string) {
-			f.mu.Lock()
-			f.sessions["server"] = append(f.sessions["server"], proto.Session{SessionID: id, MachineID: "server", Assistant: true})
-			f.mu.Unlock()
-		}
-
-		// 1. Topic 1 in group A.
-		if err := s.channelForward(ctx, "examplechat", channel.Message{
-			ID: "m_t1_1", Text: "topic 1 start", ChatID: "oc_gA", ChatKind: channel.ChatKindTopic, TopicID: "omt_1",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		topicA1 := boundThread(s, channelTopicRouteKey("oc_gA", "omt_1"))
-		if topicA1 == "" || f.sent() != 1 {
-			t.Fatalf("topicA1=%q starts=%d", topicA1, f.sent())
-		}
-		registerSession(topicA1)
-
-		// Follow-up in same (oc_gA, omt_1) continues topicA1 (even if plugin sets chat_kind=group with topic_id).
-		if err := s.channelForward(ctx, "examplechat", channel.Message{
-			ID: "m_t1_2", Text: "topic 1 reply", ChatID: "oc_gA", ChatKind: channel.ChatKindGroup, TopicID: "omt_1",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if f.sent() != 1 || lastSendOnceSession(f) != topicA1 {
-			t.Fatalf("topic follow-up: starts=%d session=%q want %q", f.sent(), lastSendOnceSession(f), topicA1)
-		}
-
-		// Same topic_id in group B gets its own conversation.
-		if err := s.channelForward(ctx, "examplechat", channel.Message{
-			ID: "m_tB_1", Text: "group B topic", ChatID: "oc_gB", ChatKind: channel.ChatKindTopic, TopicID: "omt_1",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		topicB1 := boundThread(s, channelTopicRouteKey("oc_gB", "omt_1"))
-		if topicB1 == "" || topicB1 == topicA1 || f.sent() != 2 {
-			t.Fatalf("topicB1=%q topicA1=%q starts=%d", topicB1, topicA1, f.sent())
-		}
-		registerSession(topicB1)
-
-		// 2. Regular group messages in oc_gA merge into ONE group conversation (ignoring differing legacy m.Thread).
-		if err := s.channelForward(ctx, "examplechat", channel.Message{
-			ID: "m_gA_1", Text: "regular group 1", ChatID: "oc_gA", ChatKind: channel.ChatKindGroup, Thread: "oc_gA:m_gA_1",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		groupA := boundThread(s, channelGroupRouteKey("oc_gA"))
-		if groupA == "" || groupA == topicA1 || f.sent() != 3 {
-			t.Fatalf("groupA=%q topicA1=%q starts=%d", groupA, topicA1, f.sent())
-		}
-		registerSession(groupA)
-
-		if err := s.channelForward(ctx, "examplechat", channel.Message{
-			ID: "m_gA_2", Text: "regular group 2", ChatID: "oc_gA", ChatKind: channel.ChatKindGroup, Thread: "oc_gA:m_gA_2",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if f.sent() != 3 || lastSendOnceSession(f) != groupA {
-			t.Fatalf("regular group message 2 did not merge: starts=%d session=%q want %q", f.sent(), lastSendOnceSession(f), groupA)
-		}
-
-		// Regular group B gets its own group conversation separate from group A.
-		if err := s.channelForward(ctx, "examplechat", channel.Message{
-			ID: "m_gB_1", Text: "regular group B", ChatID: "oc_gB", ChatKind: channel.ChatKindGroup,
-		}); err != nil {
-			t.Fatal(err)
-		}
-		groupB := boundThread(s, channelGroupRouteKey("oc_gB"))
-		if groupB == "" || groupB == groupA || f.sent() != 4 {
-			t.Fatalf("groupB=%q groupA=%q starts=%d", groupB, groupA, f.sent())
-		}
-		registerSession(groupB)
-
-		// 3. Direct message goes to channel's default target (m1), even when chat_id and legacy thread are present.
-		if err := s.channelForward(ctx, "examplechat", channel.Message{
-			ID: "m_dm_1", Text: "private msg", ChatID: "oc_dm_1", ChatKind: channel.ChatKindDirect, Thread: "oc_dm_1:m_dm_1",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if f.sent() != 4 || lastSendOnceSession(f) != "m1" {
-			t.Fatalf("direct message: starts=%d session=%q want m1", f.sent(), lastSendOnceSession(f))
-		}
-
-		// 4. Legacy plugin (no chat_id/chat_kind/topic_id) falls back smoothly to m.Thread.
-		if err := s.channelForward(ctx, "examplechat", channel.Message{
-			ID: "m_leg_1", Text: "legacy plugin msg 1", Thread: "legacy_chat:root_1",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		legacySess := boundThread(s, "legacy_chat:root_1")
-		if legacySess == "" || f.sent() != 5 {
-			t.Fatalf("legacy fallback start: starts=%d sess=%q", f.sent(), legacySess)
-		}
-		registerSession(legacySess)
-
-		if err := s.channelForward(ctx, "examplechat", channel.Message{
-			ID: "m_leg_2", Text: "legacy plugin msg 2", Thread: "legacy_chat:root_1",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if f.sent() != 5 || lastSendOnceSession(f) != legacySess {
-			t.Fatalf("legacy fallback continuation: starts=%d session=%q want %q", f.sent(), lastSendOnceSession(f), legacySess)
+		topicA, topicB := channelTopicRouteKey("oc_gA", "omt_1"), channelTopicRouteKey("oc_gB", "omt_1")
+		groupA, groupB := channelGroupRouteKey("oc_gA"), channelGroupRouteKey("oc_gB")
+		legacy := "legacy_chat:root_1"
+		sessions := map[string]string{"": "m1"}
+		used := map[string]bool{"m1": true}
+		for _, turn := range []struct {
+			msg   channel.Message
+			route string
+		}{
+			{channel.Message{ID: "t1", ChatID: "oc_gA", ChatKind: channel.ChatKindTopic, TopicID: "omt_1"}, topicA},
+			{channel.Message{ID: "t2", ChatID: "oc_gA", ChatKind: channel.ChatKindGroup, TopicID: "omt_1"}, topicA},
+			{channel.Message{ID: "t3", ChatID: "oc_gB", ChatKind: channel.ChatKindTopic, TopicID: "omt_1"}, topicB},
+			{channel.Message{ID: "g1", ChatID: "oc_gA", ChatKind: channel.ChatKindGroup, Thread: "oc_gA:g1"}, groupA},
+			{channel.Message{ID: "g2", ChatID: "oc_gA", ChatKind: channel.ChatKindGroup, Thread: "oc_gA:g2"}, groupA},
+			{channel.Message{ID: "g3", ChatID: "oc_gB", ChatKind: channel.ChatKindGroup}, groupB},
+			{channel.Message{ID: "dm", ChatID: "oc_dm", ChatKind: channel.ChatKindDirect, Thread: "oc_dm:legacy"}, ""},
+			{channel.Message{ID: "l1", Thread: legacy}, legacy},
+			{channel.Message{ID: "l2", Thread: legacy}, legacy},
+		} {
+			turn.msg.Text = "route this message"
+			if err := s.channelForward(ctx, "examplechat", turn.msg); err != nil {
+				t.Fatalf("%s: %v", turn.msg.ID, err)
+			}
+			if want := sessions[turn.route]; want != "" {
+				if f.sent() != len(sessions)-1 || lastSendOnceSession(f) != want {
+					t.Fatalf("%s: %d starts, sent to %q, want %q", turn.msg.ID, f.sent(), lastSendOnceSession(f), want)
+				}
+				continue
+			}
+			id := boundThread(s, turn.route)
+			if id == "" || used[id] || f.sent() != len(sessions) {
+				t.Fatalf("%s: route %q bound to %q after %d starts", turn.msg.ID, turn.route, id, f.sent())
+			}
+			sessions[turn.route], used[id] = id, true
+			registerAssistantSession(f, id)
 		}
 
 		// 5. /new inside regular group resets only that group's binding, leaving channel default target intact.
@@ -440,7 +236,7 @@ func TestChannelRoutingModesWhenIntegrationsV2Enabled(t *testing.T) {
 
 	t.Run("per_topic isolates only topics and sends regular groups and directs to default target", func(t *testing.T) {
 		s, f, _ := threadsChannelService(t, true)
-		setIntegrationsV2(t, s, true)
+
 		ctx := context.Background()
 
 		rec := channelAPIRequest(t, s, http.MethodPut, "/api/v1/channels/examplechat", "full", `{"thread_mode":"per_topic"}`)
@@ -494,7 +290,7 @@ func TestChannelRoutingModesWhenIntegrationsV2Enabled(t *testing.T) {
 
 func TestChannelThreadIdleHoursRotationAndPruning(t *testing.T) {
 	s, f, _ := threadsChannelService(t, true)
-	setIntegrationsV2(t, s, true)
+
 	ctx := context.Background()
 	clock := &fakeClock{now: time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)}
 	s.setChannelTestClock(clock.Now)
@@ -589,9 +385,9 @@ func TestChannelThreadIdleHoursRotationAndPruning(t *testing.T) {
 	}
 }
 
-func TestChannelReceiveConcurrentGroupMessagesSerializeUnderIntegrationsV2(t *testing.T) {
+func TestChannelReceiveConcurrentGroupMessagesSerialize(t *testing.T) {
 	s, f, h := admissionChannelService(t, false, nil)
-	setIntegrationsV2(t, s, true)
+
 	rec := channelAPIRequest(t, s, http.MethodPut, "/api/v1/channels/examplechat", "full", `{"thread_mode":"per_group_and_topic"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT: %d %s", rec.Code, rec.Body.String())
@@ -628,23 +424,5 @@ func TestChannelReceiveConcurrentGroupMessagesSerializeUnderIntegrationsV2(t *te
 	waitAdmissionDrained(t, s)
 	if got := h.starts.Load(); got != 1 {
 		t.Fatalf("concurrent regular group messages started %d conversations, want 1", got)
-	}
-}
-
-func TestChannelReceiveWireSchemaGroupTopicFields(t *testing.T) {
-	valid := []string{
-		`{"contribution":"examplechat","message":{"id":"m1","text":"legacy"}}`,
-		`{"contribution":"examplechat","message":{"id":"m2","text":"dm","chat_id":"oc_dm","chat_kind":"direct"}}`,
-		`{"contribution":"examplechat","message":{"id":"m3","text":"group","chat_id":"oc_g1","chat_kind":"group"}}`,
-		`{"contribution":"examplechat","message":{"id":"m4","text":"topic","chat_id":"oc_g1","chat_kind":"topic","topic_id":"omt_1","thread":"oc_g1:omt_1"}}`,
-	}
-	for _, raw := range valid {
-		if err := wire.ValidateParams("channel.receive", json.RawMessage(raw)); err != nil {
-			t.Errorf("valid channel.receive rejected (%s): %v", raw, err)
-		}
-	}
-	invalid := `{"contribution":"examplechat","message":{"id":"m5","text":"bad","chat_kind":"channel"}}`
-	if err := wire.ValidateParams("channel.receive", json.RawMessage(invalid)); err == nil {
-		t.Error("invalid chat_kind was accepted by channel.receive schema")
 	}
 }

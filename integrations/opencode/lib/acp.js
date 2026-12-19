@@ -1,19 +1,18 @@
-// Minimal JSON-RPC 2.0 stdio client for `opencode acp` (zero external dependencies).
-// Handles initialization, session/new, session/load, session/prompt, session/set_config_option,
-// session/cancel, session/close, streaming `session/update` notifications, and server-initiated
-// `session/request_permission` callbacks.
+// Minimal JSON-RPC 2.0 stdio client for `opencode acp`.
 
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
+import { delimiter, isAbsolute, join } from 'node:path'
 
 const DEFAULT_RPC_TIMEOUT_MS = 60_000
 const STOP_GRACE_MS = 3_000
 const childExited = (child) => !child || child.exitCode != null || child.signalCode != null
 
-// Dedicated workers must not inherit a user's fixed/public server listener.
-// Keep ordinary ACP arguments untouched, and never mutate the supplied array.
-export function privateAcpArgs(args = ['acp']) {
+const CLI_VERSION_TIMEOUT_MS = 10_000
+
+function withoutListenerFlags(args) {
   const result = []
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
@@ -25,7 +24,57 @@ export function privateAcpArgs(args = ['acp']) {
     if (/^(?:-p\d+|--(?:port|hostname|(?:no-)?mdns)=)/.test(arg)) continue
     result.push(arg)
   }
-  return [...result, '--port', '0', '--hostname', '127.0.0.1', '--no-mdns']
+  return result
+}
+
+// Strip fixed/public listener flags for dedicated workers without mutating args.
+export function privateAcpArgs(args = ['acp']) {
+  return [...withoutListenerFlags(args), '--port', '0', '--hostname', '127.0.0.1', '--no-mdns']
+}
+
+// OpenCode 2.x prints `opencode v2.5.1`; 1.x prints a bare `1.19.6`. Anything else (another program, an
+// error) reads as 0 and keeps the 1.x arguments.
+export function opencodeCliMajor(output) {
+  const text = String(output ?? '').trim()
+  const match = /^opencode v(\d+)\.\d+\.\d+/.exec(text) || /^(\d+)\.\d+\.\d+(?:\s|$)/.exec(text)
+  return match ? Number(match[1]) : 0
+}
+
+// The arguments `opencode acp` accepts. 2.x takes no --cwd and no listener flags: it exits with
+// "Unrecognized flag", and each `opencode acp` already runs its own `serve --stdio --port 0` on loopback, so the
+// isolation privateAcpArgs asks 1.x for is 2.x's default. The child still starts in the directory.
+export function acpArgsFor(args, cwd, major) {
+  if (major >= 2) return withoutListenerFlags(args.filter((a, i) => a !== '--cwd' && args[i - 1] !== '--cwd' && !a.startsWith('--cwd=')))
+  return args.some((a) => a === '--cwd' || a.startsWith('--cwd=')) ? [...args] : [...args, '--cwd', cwd]
+}
+
+async function resolvedBinary(bin, env) {
+  const candidates = isAbsolute(bin) || bin.includes('/')
+    ? [bin]
+    : String(env?.PATH ?? '').split(delimiter).filter(Boolean).map((dir) => join(dir, bin))
+  for (const path of candidates) {
+    try {
+      const info = await stat(path)
+      if (info.isFile()) return `${path}\0${info.size}\0${info.mtimeMs}`
+    } catch {}
+  }
+  return ''
+}
+
+const runVersion = (bin, env) => new Promise((resolve) => {
+  execFile(bin, ['--version'], { env, timeout: CLI_VERSION_TIMEOUT_MS, maxBuffer: 4096 }, (err, stdout) => resolve(err ? '' : stdout))
+})
+
+const cliMajors = new Map()
+
+// The CLI's major version, read once per binary file: a replaced or upgraded binary has another size or mtime and
+// is read again. A binary that cannot be found or run reads as 0 (1.x arguments, the behavior before 2.x).
+export async function opencodeCliMajorOf(bin, env = process.env, run = runVersion) {
+  const key = await resolvedBinary(bin, env)
+  if (key && cliMajors.has(key)) return cliMajors.get(key)
+  const major = opencodeCliMajor(await run(bin, env))
+  if (key) cliMajors.set(key, major)
+  return major
 }
 
 export class OpencodeAcpClient extends EventEmitter {
@@ -37,9 +86,14 @@ export class OpencodeAcpClient extends EventEmitter {
     this.env = options.env || process.env
     this.log = options.log || (() => {})
     this._spawn = options.spawn || spawn
+    this._now = options.now || Date.now
     this.processGroup = options.processGroup === true && process.platform !== 'win32'
     this.onPermissionRequest = options.onPermissionRequest || (async () => ({ outcome: { outcome: 'cancelled' } }))
+    // Optional `() => Promise<major>`: without it the 1.x arguments are used, as before.
+    this.cliMajor = typeof options.cliMajor === 'function' ? options.cliMajor : null
+    this.stopSeq = 0
     this.proc = null
+    this.startedAt = 0
     this.pending = new Map() // id -> { resolve, reject, timer }
     this.loadedSessions = new Set()
     this.generation = 0
@@ -65,14 +119,21 @@ export class OpencodeAcpClient extends EventEmitter {
       return { capabilities: this.capabilities, agentInfo: this.agentInfo }
     }
     if (this.starting) return this.starting
-    this.starting = this._start(timeoutMs).finally(() => {
-      this.starting = null
+    const starting = this._start(timeoutMs).finally(() => {
+      if (this.starting === starting) this.starting = null
     })
-    return this.starting
+    this.starting = starting
+    return starting
   }
 
   async _start(timeoutMs) {
-    const args = this.args.some((a) => a === '--cwd' || a.startsWith('--cwd=')) ? [...this.args] : [...this.args, '--cwd', this.cwd]
+    let major = 0
+    if (this.cliMajor) {
+      const seq = this.stopSeq
+      try { major = Number(await this.cliMajor()) || 0 } catch { major = 0 }
+      if (this.stopped || seq !== this.stopSeq) throw new Error('opencode acp stopped')
+    }
+    const args = acpArgsFor(this.args, this.cwd, major)
     const child = this._spawn(this.bin, args, {
       cwd: this.cwd,
       env: this.env,
@@ -80,6 +141,7 @@ export class OpencodeAcpClient extends EventEmitter {
       ...(this.processGroup ? { detached: true } : {}),
     })
     this.proc = child
+    this.startedAt = this._now()
     this.generation++
     this.loadedSessions.clear()
     this.buf = ''
@@ -87,16 +149,16 @@ export class OpencodeAcpClient extends EventEmitter {
     this.agentInfo = null
     this.emit('process', child.pid ?? 0)
 
-    child.stdin?.on('error', (err) => {
-      this.log(`opencode acp stdin error: ${err?.message ?? err}`)
-      if (this.proc === child) {
-        this._failAll(new Error(`opencode acp stdin error: ${err?.message ?? err}`))
-        this._clearProc()
-        this._terminateChild(child)
-      }
-    })
+    const onPipeErr = (stream, retire) => (err) => {
+      const msg = `opencode acp ${stream} error: ${err?.message ?? err}`
+      this.log(msg)
+      if (retire) this._retireProc(child, new Error(msg))
+    }
+    child.stdin?.on('error', onPipeErr('stdin', true))
+    child.stdout?.on('error', onPipeErr('stdout', true))
     child.stdout?.setEncoding('utf8')
     child.stdout?.on('data', (chunk) => { if (this.proc === child) this._onStdout(chunk) })
+    child.stderr?.on('error', onPipeErr('stderr', false))
     child.stderr?.setEncoding('utf8')
     child.stderr?.on('data', (chunk) => {
       for (const line of String(chunk).split(/\r?\n/)) {
@@ -113,7 +175,7 @@ export class OpencodeAcpClient extends EventEmitter {
     child.on('exit', (code, signal) => {
       // A native launcher may have spawned a server beneath itself. A crashed
       // group leader must not leave that server driving the retired session.
-      if (this.processGroup) {
+      if (this.processGroup && child.pid > 1) {
         try { process.kill(-child.pid, 'SIGKILL') } catch {}
       }
       const reason = signal ? `signal ${signal}` : `exit code ${code}`
@@ -134,6 +196,10 @@ export class OpencodeAcpClient extends EventEmitter {
       if (this.proc === child) this._clearProc()
       this._terminateChild(child)
       throw err
+    }
+    if (this.stopped || this.proc !== child) {
+      this._terminateChild(child)
+      throw new Error('opencode acp stopped')
     }
     this.capabilities = init?.agentCapabilities || {}
     this.agentInfo = init?.agentInfo || null
@@ -161,10 +227,19 @@ export class OpencodeAcpClient extends EventEmitter {
     child.once('exit', () => clearTimeout(killTimer))
   }
 
+  _retireProc(child, err) {
+    if (!child || this.proc !== child) return
+    this._failAll(err)
+    this._clearProc()
+    this._terminateChild(child)
+  }
+
   _clearProc() {
     this.proc = null
+    this.startedAt = 0
     this.loadedSessions.clear()
     this.capabilities = null
+    this.agentInfo = null
     this.emit('process', 0)
   }
 
@@ -195,7 +270,6 @@ export class OpencodeAcpClient extends EventEmitter {
   }
 
   _handleMessage(msg) {
-    // Response to our RPC request
     if (msg.id !== undefined && msg.method === undefined) {
       const entry = this.pending.get(msg.id)
       if (!entry) return
@@ -211,7 +285,6 @@ export class OpencodeAcpClient extends EventEmitter {
       }
       return
     }
-    // Server-initiated request (e.g. session/request_permission)
     if (msg.id !== undefined && typeof msg.method === 'string') {
       const expectedProc = this.proc
       const expectedGen = this.generation
@@ -220,7 +293,6 @@ export class OpencodeAcpClient extends EventEmitter {
       })
       return
     }
-    // Notification (e.g. session/update)
     if (typeof msg.method === 'string') {
       if (msg.method === 'session/update') this.emit('update', msg.params)
       this.emit('notification', msg.method, msg.params)
@@ -268,10 +340,17 @@ export class OpencodeAcpClient extends EventEmitter {
   }
 
   _write(obj) {
-    if (!this.proc?.stdin || this.proc.stdin.destroyed || !this.proc.stdin.writable) {
+    const child = this.proc
+    if (!child?.stdin || child.stdin.destroyed || !child.stdin.writable) {
       throw new Error('opencode acp stdin is closed')
     }
-    this.proc.stdin.write(`${JSON.stringify(obj)}\n`)
+    try {
+      child.stdin.write(`${JSON.stringify(obj)}\n`)
+    } catch (err) {
+      this.log(`opencode acp stdin write failed: ${err?.message ?? err}`)
+      this._retireProc(child, err)
+      throw err
+    }
   }
 
   _callRaw(method, params, timeoutMs = DEFAULT_RPC_TIMEOUT_MS) {
@@ -321,20 +400,23 @@ export class OpencodeAcpClient extends EventEmitter {
   }
 
   async newSession({ cwd, mcpServers = [], systemPrompt }, timeoutMs = DEFAULT_RPC_TIMEOUT_MS) {
-    const res = await this.call('session/new', { cwd, mcpServers, ...(systemPrompt === undefined ? {} : { systemPrompt }) }, timeoutMs)
+    const servers = Array.isArray(mcpServers) ? mcpServers : []
+    const res = await this.call('session/new', { cwd, mcpServers: servers, ...(systemPrompt === undefined ? {} : { systemPrompt }) }, timeoutMs)
     if (res?.sessionId) this.loadedSessions.add(res.sessionId)
     return res
   }
 
   async loadSession({ sessionId, cwd, mcpServers = [] }, timeoutMs = DEFAULT_RPC_TIMEOUT_MS) {
-    const res = await this.call('session/load', { sessionId, cwd, mcpServers }, timeoutMs)
+    const servers = Array.isArray(mcpServers) ? mcpServers : []
+    const res = await this.call('session/load', { sessionId, cwd, mcpServers: servers }, timeoutMs)
     this.loadedSessions.add(sessionId)
     return res
   }
 
   async resumeSession({ sessionId, cwd, mcpServers = [], systemPrompt }, timeoutMs = DEFAULT_RPC_TIMEOUT_MS) {
     // resume reconnects without replaying the transcript as session/update.
-    const res = await this.call('session/resume', { sessionId, cwd, mcpServers, ...(systemPrompt === undefined ? {} : { systemPrompt }) }, timeoutMs)
+    const servers = Array.isArray(mcpServers) ? mcpServers : []
+    const res = await this.call('session/resume', { sessionId, cwd, mcpServers: servers, ...(systemPrompt === undefined ? {} : { systemPrompt }) }, timeoutMs)
     this.loadedSessions.add(sessionId)
     return res
   }
@@ -363,6 +445,8 @@ export class OpencodeAcpClient extends EventEmitter {
 
   async stopChild() {
     const child = this.proc
+    this.starting = null
+    this.stopSeq++
     this._failAll(new Error('opencode acp stopped'))
     if (!child) return
     this._clearProc()

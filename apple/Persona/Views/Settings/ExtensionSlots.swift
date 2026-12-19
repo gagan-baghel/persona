@@ -17,88 +17,106 @@ import PersonaWire
 /// The plugins' main-navigation entries and overview cards of the hub, with their badges (`plugin_ui` events change
 /// them in place).
 @MainActor @Observable final class ExtensionSlots {
-    static let shared = ExtensionSlots()
+    static let shared = ExtensionSlots(app: .shared)
 
-    /// nav_page entries, in the hub's order.
-    private(set) var pages: [ExtensionUIPlace] = []
-    /// The entries Settings › Extensions lists: the extensions' own. Dashboards (#15017) are the assistant's, kept in the
-    /// sidebar and the drawer only.
-    var extensionPages: [ExtensionUIPlace] { pages.filter { !DashboardsUI.owns($0.owner) } }
-    /// overview_card entries, in the hub's order: the extensions' own (not a reserved "-" id's, see `reload`).
-    private(set) var cards: [ExtensionUIPlace] = []
-    /// The cards' models, made when the cards are listed (the page pushes what they ask for, `extensionPushes`).
+    private var listedPages: [ExtensionUIPlace] = []
+    private var webPages: [String: WebBundleRoute] = [:]
+
+    func webPage(owner: String, ui: String, group: String, manager: String?) -> WebBundleRoute? {
+        guard let scope, scope.group == group, scope.manager == manager else { return nil }
+        return webPages[owner + "/" + ui]
+    }
+
+    private var listedCards: [ExtensionUIPlace] = []
     private var cardModels: [String: ExtensionViewModel] = [:]
-    @ObservationIgnored private var lastHub: String?
+    private var loadedSource: Source?
     @ObservationIgnored private var reloadGeneration = 0
     @ObservationIgnored private let deps: ExtensionViewModel.Deps
-    @ObservationIgnored private let features: () -> Set<String>
-    let manager: String?
+    @ObservationIgnored private let currentSource: () -> Source
 
-    init(deps: ExtensionViewModel.Deps = .live, features: @escaping () -> Set<String> = { AppModel.shared.hubFeatures },
-         manager: String? = nil) {
-        self.deps = deps
-        self.features = features
-        self.manager = manager
+    convenience init(app: AppModel) {
+        self.init(deps: .active(app: app), source: { ExtensionSlots.source(app) })
     }
 
-    /// The hub has the slots (and so the context, charts and badges).
-    var available: Bool { features().hasExtensionFeature("ui_slots") }
+    convenience init(deps: ExtensionViewModel.Deps, features: @escaping () -> Set<String>) {
+        self.init(deps: deps, source: { Source(api: deps.api(), features: features()) })
+    }
 
-    /// The optional domain-space product surface is enabled only while its
-    /// extension contributes a running navigation page.
-    var spaceConversationsEnabled: Bool { pages.contains { $0.owner == "space-conversations" && $0.id == "home" } }
+    private init(deps: ExtensionViewModel.Deps, source: @escaping () -> Source) {
+        self.deps = deps
+        self.currentSource = source
+    }
 
-    /// Asks the hub again for the entries and the cards (a list that cannot be read keeps what there was).
-    func reload(for hub: String? = nil) async {
+    var source: Source { currentSource() }
+    var scope: Scope? {
+        guard let loadedSource, loadedSource.slots == true, loadedSource == source else { return nil }
+        return loadedSource.scope
+    }
+
+    /// The previously loaded catalog becomes invisible as soon as the active source changes.
+    var pages: [ExtensionUIPlace] { scope == nil ? [] : listedPages }
+    var cards: [ExtensionUIPlace] { scope == nil ? [] : listedCards }
+    var extensionPages: [ExtensionUIPlace] { pages.filter { !DashboardsUI.owns($0.owner) } }
+    var cardPages: [ExtensionViewModel] { cards.compactMap { cardModels[Self.key($0)] } }
+
+    /// Asks the current Hub again. A failed refresh keeps the catalog already read for this source.
+    func reload(for expected: Source? = nil) async {
+        let requested = source
+        guard !Task.isCancelled, expected == nil || expected == requested else { return }
+
         reloadGeneration += 1
         let generation = reloadGeneration
-        // Another hub: nothing of the last one's stays on screen while this one's are read.
-        if let hub, hub != lastHub {
-            lastHub = hub
-            pages = []
-            cards = []
+        if loadedSource != requested {
+            webPages = [:]
+            listedPages = []
+            listedCards = []
             cardModels = [:]
+            loadedSource = requested
         }
-        guard available, let api = deps.api()?.manager(manager) else {
-            pages = []
-            cards = []
-            cardModels = [:]
-            return
-        }
-        // No placement: every slot's at once (not launchers' sections), in the hub's order.
-        guard let all = try? await api.pluginUI(placement: nil), generation == reloadGeneration else { return }
-        // A slower reply cannot restore another hub's slots, or slots whose feature was removed.
-        do {
-            let next = all.filter { $0.placement == "nav_page" }
-            if next != pages { pages = next }
-        }
-        do {
-            // Settings draws the extensions' own cards only: an id that starts with "-" is a manager's (Dashboards' watch
-            // cards, #13020, which a hub lists only to the web's Overview), never asked for or drawn here.
-            let next = all.filter { $0.placement == "overview_card" && !ReservedExtensionUI.reserved($0.owner) }
-            if next != cards { cards = next }
-            var models = cardModels.filter { k, _ in next.contains { Self.key($0) == k } }
-            for c in next where models[Self.key(c)] == nil {
-                models[Self.key(c)] = ExtensionViewModel(plugin: c.owner, ui: c.id, context: .here(size: "compact"), deps: deps, manager: manager)
+        guard requested.slots == true, let api = deps.api(), let scope = requested.scope else { return }
+        let pinned = deps.pinned(to: api)
+        guard let catalog = try? await api.manager(scope.manager).extensionCatalog(),
+              generation == reloadGeneration, requested == source, !Task.isCancelled else { return }
+
+        let all = catalog.map(\.place)
+        var routes: [String: WebBundleRoute] = [:]
+        if api.extensionsAPI && ExtensionSlotCatalog.supported {
+            for item in catalog where item.bundle != nil && (item.place.placement == "nav_page" || item.place.isExtensionPage) {
+                let place = item.place
+                routes[place.scopedID] = WebBundleRoute(owner: place.owner, page: place.id, fallback: item.fallback)
             }
-            cardModels = models
         }
+        if webPages != routes { webPages = routes }
+        let pages = all.filter { $0.placement == "nav_page" }
+        if pages != listedPages { listedPages = pages }
+        // Reserved manager cards are only drawn on the web Overview.
+        let cards = all.filter { $0.placement == "overview_card" && !ReservedExtensionUI.reserved($0.owner) }
+        if cards != listedCards { listedCards = cards }
+        var models: [String: ExtensionViewModel] = [:]
+        for card in cards {
+            let key = Self.key(card)
+            models[key] = cardModels[key] ?? ExtensionViewModel(
+                plugin: card.owner, ui: card.id, context: .here(size: "compact"), deps: pinned, manager: scope.manager
+            )
+        }
+        cardModels = models
     }
 
-    /// A plugin changed an entry's badge (nil: none).
-    func received(plugin: String, id: String, badge: ExtensionBadge?) {
-        guard let i = pages.firstIndex(where: { $0.owner == plugin && $0.id == id }), pages[i].badge != badge else { return }
-        pages[i].badge = badge
+    /// Badge events carry a manager stamp normalized by the receiving Hub's roster.
+    func received(plugin: String, id: String, badge: ExtensionBadge?, group: String, manager: String?) {
+        guard let scope, group == scope.group, manager == scope.manager,
+              let i = listedPages.firstIndex(where: { $0.owner == plugin && $0.id == id }),
+              listedPages[i].badge != badge else { return }
+        listedPages[i].badge = badge
     }
 
-    /// A card's model, kept while the card is listed (a card drawn again keeps its state).
-    func model(for card: ExtensionUIPlace) -> ExtensionViewModel {
-        cardModels[Self.key(card)]
-            ?? ExtensionViewModel(plugin: card.owner, ui: card.id, context: .here(size: "compact"), deps: deps, manager: manager)
+    func model(for card: ExtensionUIPlace) -> ExtensionViewModel? {
+        scope == nil ? nil : cardModels[Self.key(card)]
     }
 
-    /// The cards' models, for the page that pushes what they ask for.
-    var cardPages: [ExtensionViewModel] { cards.compactMap { cardModels[Self.key($0)] } }
+    func route(for place: ExtensionUIPlace) -> ExtensionNavRoute? {
+        scope.map { ExtensionNavRoute(place, scope: $0) }
+    }
 
     /// The page a card opens (`opens`: the plugin's nav_page or plugin_page), with its title.
     func opened(by card: ExtensionUIPlace) -> (ui: String, title: String)? {
@@ -114,23 +132,43 @@ import PersonaWire
         return (count, count == 0 && badges.contains { Int($0.text) == nil })
     }
 
-    /// `total` as the ways to Settings show it (its tab, the drawer's button), for one that is read naming none (the
-    /// default assistant's, as `shared` is): only while the default is current. Settings shows the current assistant's
-    /// entries (Extensions), so with another one current these would point at nothing there.
     func settingsTotal(_ model: AppModel) -> (count: Int, dot: Bool) {
-        model.assistantManagerID == nil ? total : (0, false)
+        loadedSource == Self.source(model) ? total : (0, false)
     }
 
     static func key(_ p: ExtensionUIPlace) -> String { p.scopedID }
 
-    /// What the lists depend on: which hub (paired again with another, or another group picked) and whether it has slots.
+    nonisolated struct Scope: Hashable, Sendable {
+        let hub: String
+        let group: String
+        let manager: String?
+    }
+
     nonisolated struct Source: Hashable, Sendable {
-        var hub: String?
-        var slots: Bool
+        let scope: Scope?
+        /// Nil before hello, when opening an Inbox item may still try discovery.
+        let slots: Bool?
+
+        init(scope: Scope?, slots: Bool?) {
+            self.scope = scope
+            self.slots = slots
+        }
+
+        init(scope: Scope?, features: Set<String>) {
+            self.init(scope: scope, slots: features.isEmpty ? nil : features.hasExtensionFeature("ui_slots"))
+        }
+
+        init(api: APIClient?, features: Set<String>) {
+            let scope = api.map { Scope(hub: $0.config.url.absoluteString, group: $0.group, manager: $0.managerID ?? $0.shownManager) }
+            self.init(scope: scope, features: features)
+        }
+
+        var inbox: Source { Source(scope: scope, slots: slots != false) }
     }
 
     static func source(_ app: AppModel) -> Source {
-        Source(hub: app.isPaired ? app.config?.url.absoluteString : nil, slots: app.hubFeatures.hasExtensionFeature("ui_slots"))
+        let scope = app.hub.map { Scope(hub: $0.config.url.absoluteString, group: $0.group, manager: app.assistantManagerID) }
+        return Source(scope: scope, features: app.hubFeatures)
     }
 
     /// An entry's icon: one of the few a plugin may ask for, anything else the plugin's.
@@ -139,26 +177,42 @@ import PersonaWire
 
 /// An extension's main-navigation page opened from the sidebar or the shell's drawer (#2961).
 nonisolated struct ExtensionNavRoute: Hashable, Sendable, Identifiable {
-    var owner: String
-    var ui: String
-    var title: String
-    var id: String { owner + "/" + ui }
+    let owner: String
+    let ui: String
+    let title: String
+    let scope: ExtensionSlots.Scope
 
-    init(owner: String, ui: String, title: String) {
+    struct ID: Hashable, Sendable {
+        let scope: ExtensionSlots.Scope
+        let contribution: String
+    }
+
+    var id: ID { ID(scope: scope, contribution: owner + "/" + ui) }
+
+    init(owner: String, ui: String, title: String, scope: ExtensionSlots.Scope) {
         self.owner = owner
         self.ui = ui
         self.title = title
+        self.scope = scope
     }
 
-    init(_ p: ExtensionUIPlace) { self.init(owner: p.owner, ui: p.id, title: p.title) }
+    init(_ p: ExtensionUIPlace, scope: ExtensionSlots.Scope) {
+        self.init(owner: p.owner, ui: p.id, title: p.title, scope: scope)
+    }
 }
 
-/// The page for it: the extension's View, drawn again from the start for another entry.
+/// The route retains the Hub and assistant that listed it.
 struct ExtensionNavPage: View {
+    @Environment(AppModel.self) private var app
     var route: ExtensionNavRoute
 
     var body: some View {
-        ExtensionPageView(plugin: route.owner, ui: route.ui, title: route.title).id(route.id)
+        let source = ExtensionSlots.source(app)
+        if source.slots == true, route.scope == source.scope {
+            ExtensionPageView(plugin: route.owner, ui: route.ui, title: route.title,
+                              group: route.scope.group, manager: route.scope.manager)
+                .id(route.id)
+        }
     }
 }
 
@@ -200,23 +254,23 @@ struct ExtensionSettingsBadge: View {
 /// Settings home's Extensions section, at the top: the plugins' cards, then their pages, one row each (icon, title, badge).
 /// Nothing when no plugin puts anything there.
 struct ExtensionSlotsSettingsSection: View {
-    @Environment(AppModel.self) private var model
     /// Where the cards' links open: the page's (`pluginLinks` on the page, not on a section of its list).
     @Binding var link: LinkTarget?
     var slots: ExtensionSlots = .shared
 
     var body: some View {
-        if slots.available {
-            ExtensionCardsSection(link: $link, slots: slots)
+        if let scope = slots.scope {
+            ExtensionCardsSection(link: $link, slots: slots).id(scope)
             let pages = slots.extensionPages
             if !pages.isEmpty {
                 Section {
                     Group {
                         ForEach(pages, id: \.scopedID) { page in
-                            NavigationLink(value: SettingsPage.pluginPage(plugin: page.owner, ui: page.id, title: page.title, manager: slots.manager)) {
+                            let destination = SettingsPage.extensionSlot(ExtensionNavRoute(page, scope: scope))
+                            NavigationLink(value: destination) {
                                 ExtensionNavRow(place: page)
                             }
-                            .settingsListRow(SettingsPage.pluginPage(plugin: page.owner, ui: page.id, title: page.title, manager: slots.manager))
+                            .settingsListRow(destination)
                             .accessibilityIdentifier("plugin-nav-\(page.owner)-\(page.id)")
                         }
                     }
@@ -262,13 +316,16 @@ struct ExtensionCardsSection: View {
 
     var body: some View {
         ForEach(slots.cards, id: \.scopedID) { card in
-            Section {
-                ExtensionCard(card: card, model: slots.model(for: card), link: $link) {
-                    if let (ui, title) = slots.opened(by: card) {
-                        model.settingsPath.append(SettingsPage.pluginPage(plugin: card.owner, ui: ui, title: title, manager: slots.manager))
+            if let page = slots.model(for: card), let scope = slots.scope {
+                Section {
+                    ExtensionCard(card: card, model: page, link: $link) {
+                        if let (ui, title) = slots.opened(by: card) {
+                            let route = ExtensionNavRoute(owner: card.owner, ui: ui, title: title, scope: scope)
+                            model.settingsPath.append(SettingsPage.extensionSlot(route))
+                        }
                     }
+                    .accessibilityIdentifier("plugin-card-\(card.owner)-\(card.id)")
                 }
-                .accessibilityIdentifier("plugin-card-\(card.owner)-\(card.id)")
             }
         }
     }
@@ -283,12 +340,13 @@ struct ExtensionCard: View {
     var open: () -> Void
 
     private var opens: Bool { card.opens?.isEmpty == false }
-    /// A graph or 3D scene preview owns its tap (full screen). The card's title keeps the card's ordinary page-opening path.
-    private var graphPreview: Bool {
+    /// Interactive previews and table headers own their taps. The card's title still opens its page.
+    private var hasInteractiveItems: Bool {
         model.view?.sections.contains { section in
             section.items.contains { item in
                 switch item {
                 case .graph, .scene, .map: true
+                case .table(let table): table.sortable == true
                 default: false
                 }
             }
@@ -303,7 +361,7 @@ struct ExtensionCard: View {
 
     private var content: some View {
             VStack(alignment: .leading, spacing: Theme.Space.m) {
-                if opens && graphPreview {
+                if opens && hasInteractiveItems {
                     Button(action: open) { title }
                         .buttonStyle(.plain)
                         .tapTargetOutset(.vertical)
@@ -330,9 +388,9 @@ struct ExtensionCard: View {
             }
             .padding(.vertical, Theme.Space.xs)
             .contentShape(.rect)
-            .modifier(ExtensionCardOpenGesture(enabled: opens && !graphPreview, action: open))
+            .modifier(ExtensionCardOpenGesture(enabled: opens && !hasInteractiveItems, action: open))
             .accessibilityElement(children: .contain)
-            .accessibilityAddTraits(opens && !graphPreview ? .isButton : [])
+            .accessibilityAddTraits(opens && !hasInteractiveItems ? .isButton : [])
             .task { if model.view == nil { await model.load() } }
             .pluginRefresh(model)
     }

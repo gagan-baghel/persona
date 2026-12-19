@@ -31,6 +31,11 @@ func Getenv(name string) string {
 	return v
 }
 
+// HasServiceSupervisor reports that systemd or an explicitly configured supervisor owns this process.
+func HasServiceSupervisor() bool {
+	return os.Getenv("INVOCATION_ID") != "" || Getenv("PERSONA_SUPERVISED") == "1"
+}
+
 // Environment applies updates once per key, preserving first appearance order.
 func Environment(base []string, updates ...string) []string {
 	values := make(map[string]string)

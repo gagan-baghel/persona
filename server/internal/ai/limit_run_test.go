@@ -10,8 +10,13 @@ import (
 )
 
 func runConfig(t *testing.T) Config {
+	oldRand := busyJitterRand
+	busyJitterRand = zeroInt64N
 	cfg := Config{ViaMachine: "node", RunLauncher: "cli", Model: t.Name()}
-	t.Cleanup(func() { gates.Delete(runKey(cfg)) })
+	t.Cleanup(func() {
+		busyJitterRand = oldRand
+		gates.Delete(runKey(cfg))
+	})
 	return cfg
 }
 

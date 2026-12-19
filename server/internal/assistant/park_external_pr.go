@@ -6,7 +6,36 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
+	"github.com/nwverse/persona/server/internal/assistant/prwait"
+	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 )
+
+// admitPRWait applies draft/closed admission rules to a new PR-bound wait, not to one on the PR the current park (prior)
+// waits on: the PR sweep owns its facts. Provider failures defer to observation; a draft terminal wait gets a warning.
+func (s *Service) admitPRWait(ctx context.Context, e *ParkEvidence, prior *TaskReview) (string, error) {
+	if e == nil || prior != nil && prior.Evidence != nil && prwait.SamePR(prior.Evidence.URL, e.URL) {
+		return "", nil
+	}
+	b := prwait.NewBinding(e.URL, e.Kind, e.PREvent, e.Watch != nil)
+	d := prwait.Check(ctx, b, func(c context.Context, repo string, n int) (prwait.Status, error) {
+		f, ok := s.forge().(prStatusForge)
+		if !ok {
+			return prwait.Status{}, errPRWaitForgeUnavailable
+		}
+		st, err := f.PRStatus(c, repo, n)
+		if err != nil {
+			s.logf("PR wait admission: %s#%d status unavailable: %v", repo, n, err)
+			return prwait.Status{}, err
+		}
+		return prwait.NewStatus(st.State, st.Draft), nil
+	})
+	return d.Warn(), prwait.RefusalError(d)
+}
+
+var errPRWaitForgeUnavailable = fmt.Errorf("PR status forge unavailable")
 
 const (
 	prEventMerged           = "merged"
@@ -20,12 +49,10 @@ func externalPREvent(event string) bool {
 }
 
 func githubParkPRURL(raw string) string {
-	source := triageNormalizePRURL(raw)
-	m := ciPRURL.FindStringSubmatch(source)
-	if m == nil || m[0] != source {
+	source := taskapp.PRObjectURL(raw) // the PR itself: not a page below it (#24499)
+	if m := ciPRURL.FindStringSubmatch(source); m == nil || m[0] != source {
 		return ""
-	}
-	if _, err := strconv.Atoi(m[2]); err != nil {
+	} else if _, err := strconv.Atoi(m[2]); err != nil {
 		return ""
 	}
 	return source
@@ -38,7 +65,14 @@ func externalParkPRURL(r *TaskReview) string {
 			r.WaitingOn == parkSomeoneElse && r.Evidence.Kind == "merge_review" && r.Evidence.PREvent == prEventMerged) {
 		return ""
 	}
-	return githubParkPRURL(r.Evidence.URL)
+	if source := githubParkPRURL(r.Evidence.URL); source != "" {
+		return source
+	}
+	source := triageNormalizePRURL(r.Evidence.URL)
+	if parkwatch.SourceURL(source) && repository.OtherReviewLink(source) {
+		return source
+	}
+	return ""
 }
 
 func parkPREvent(r *TaskReview) string {
@@ -56,6 +90,7 @@ type externalPRObservation struct {
 	HeadOID             string            `json:"head_oid,omitempty"`
 	Conflicts           bool              `json:"conflicts,omitempty"`
 	Review              prSubmittedReview `json:"review,omitzero"`
+	Delivers            bool              `json:"delivers,omitempty"` // the task delivers this PR: its conflicts are the task's own
 	ReadySince          time.Time         `json:"ready_since,omitzero"`
 	CurrentHeadReviewed *bool             `json:"current_head_reviewed,omitempty"`
 	PendingSince        time.Time         `json:"pending_since,omitzero"`
@@ -66,7 +101,7 @@ func (o externalPRObservation) terminalWakes(r *TaskReview) bool {
 }
 
 func (o externalPRObservation) conflictWakes() bool {
-	return o.State == "open" && o.Conflicts && o.HeadOID != ""
+	return o.State == "open" && o.Conflicts && o.HeadOID != "" && o.Delivers
 }
 
 func (o externalPRObservation) reviewWakes(r *TaskReview) bool {
@@ -101,7 +136,7 @@ func externalParkAcceptsStatus(cur Todo, held *TaskReview, status TodoPRStatus) 
 	return true
 }
 
-func (s *Service) applyExternalParkPRStatus(ctx context.Context, t Todo, held *TaskReview, status TodoPRStatus, conflictRouted, reviewRouted bool, wake func(superviseSignal)) (bool, error) {
+func (s *Service) applyExternalParkPRStatus(ctx context.Context, t Todo, held *TaskReview, status TodoPRStatus, delivers, conflictRouted, reviewRouted bool, wake func(superviseSignal)) (bool, error) {
 	source := externalParkPRURL(held)
 	if source == "" || source != triageNormalizePRURL(status.URL) || held.At.IsZero() ||
 		status.CheckedAt.IsZero() || status.CheckedAt.Before(held.At) ||
@@ -109,7 +144,7 @@ func (s *Service) applyExternalParkPRStatus(ctx context.Context, t Todo, held *T
 		return false, nil
 	}
 	observation := externalPRObservation{URL: source, State: status.State, CheckedAt: status.CheckedAt,
-		HeadOID: status.HeadOID, Conflicts: status.Conflicts, Review: status.submittedReview}
+		HeadOID: status.HeadOID, Conflicts: status.Conflicts, Delivers: delivers, Review: status.submittedReview}
 	hint := ""
 	if status.State == "closed" { // closed unmerged: name the linked PRs that may continue it (#14049)
 		hint = s.closedPRSuccessors(ctx, t, status.URL)
@@ -172,8 +207,8 @@ func (v *Supervision) externalPRWake() *TaskReview {
 
 func (v *Supervision) externalPRConflictWoke(prURL, headOID string) bool {
 	r := v.externalPRWake()
-	if r == nil || r.ExternalPR == nil || !r.ExternalPR.conflictWakes() || headOID == "" {
-		return false
+	if r == nil || r.ExternalPR == nil || r.ExternalPR.State != "open" || !r.ExternalPR.Conflicts || headOID == "" || !r.ExternalPR.Delivers && r.ExternalPR.reviewWakes(r) {
+		return false // whether the wake told this conflict (detail), also one saved before Delivers; a review wake without Delivers told only the review
 	}
 	return r.ExternalPR.HeadOID == headOID && normalizePRKey(r.ExternalPR.URL) == normalizePRKey(prURL)
 }
@@ -185,10 +220,10 @@ func (o externalPRObservation) detail(r *TaskReview) string {
 		switch {
 		case hasConflict && hasReview:
 			return fmt.Sprintf("The bound PR has merge conflicts at head %s and a new review (%s#pullrequestreview-%d). Reassess the task against its criteria.", o.HeadOID, o.URL, o.Review.ID)
-		case hasConflict:
-			return fmt.Sprintf("The bound PR has merge conflicts at head %s: %s. Reassess the task against its criteria.", o.HeadOID, o.URL)
-		default:
+		case hasReview:
 			return fmt.Sprintf("A new review was submitted on the bound PR: %s#pullrequestreview-%d. Reassess the task against its criteria.", o.URL, o.Review.ID)
+		default: // a conflict, also one recorded before an observation said whether the task delivers the PR
+			return fmt.Sprintf("The bound PR has merge conflicts at head %s: %s. Reassess the task against its criteria.", o.HeadOID, o.URL)
 		}
 	}
 	return fmt.Sprintf("The bound PR is %s: %s. Reassess the task against its criteria.", o.State, o.URL)

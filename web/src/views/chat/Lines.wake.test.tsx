@@ -55,20 +55,25 @@ describe.each(["assistant", "agents"] as const)("%s background continuation", (s
     expect(headers()).toHaveLength(2);
     expect(slots()).toHaveLength(2);
     const woken = slots()[1];
+    const wokenSegment = woken.closest("[data-segment]");
     expect(woken.textContent).toContain("New progress.");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     // nothing opens by itself, during execution or after it (super rule 2)
     expect(headers().map((h) => h.getAttribute("aria-expanded"))).toEqual(["false", "false"]);
     act(() => headers()[1].click());
+    // Opening the summary moves the live preview into its timeline.
+    expect(slots()).toEqual([answered]);
+    expect(details().join("\n")).toContain("New progress.");
     for (const h of host.querySelectorAll<HTMLButtonElement>("[data-work-detail] [data-work-group] > button")) if (h.getAttribute("aria-expanded") === "false") act(() => h.click());
     for (const seq of [5, 7]) expect(details().join("\n")).toContain(`echo example-${seq}`);
     expect(details().join("\n")).not.toContain("echo example-2");
     const done = [...live, item(9, "text", "Final result.")];
     render(done, false);
+    expect(slots()).toHaveLength(2);
     expect(slots()[0]).toBe(answered);
     expect(answered.textContent).toContain("Earlier progress.");
-    expect(slots()[1]).toBe(woken);
-    expect(woken.textContent).toContain("Final result.");
+    expect(slots()[1].closest("[data-segment]")).toBe(wokenSegment);
+    expect(slots()[1].textContent).toContain("Final result.");
     expect(headers().map((h) => h.getAttribute("aria-expanded"))).toEqual(["false", "false"]);
     // every step stays inspectable in the summary of the turn it belongs to
     act(() => headers()[1].click());

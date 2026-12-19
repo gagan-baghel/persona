@@ -9,7 +9,8 @@ import type { MenuItem } from "../ui/menu-model";
 import { initI18n } from "../i18n";
 
 const fake = vi.hoisted(() => ({
-  state: {} as ReturnType<typeof import("../lib/store").getState>,
+  // lib/outbox.ts reads the outbox when the credential changes (#32670), which can happen before a test sets the state
+  state: { outbox: {} } as unknown as ReturnType<typeof import("../lib/store").getState>,
   initial: {} as ReturnType<typeof import("../lib/store").getState>,
   catalog: {} as WorkspaceCatalogSnapshot,
   items: [] as MenuItem[], node: undefined as { workspaceId?: string } | undefined, openChild: vi.fn(), refreshCatalog: vi.fn(),

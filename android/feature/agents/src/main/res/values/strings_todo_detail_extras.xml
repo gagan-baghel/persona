@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- TodoImages (aligned with Web TodoImages.tsx, todo-image.ts, NewTodoDialog.tsx) -->
+    <string name="agents_todo_images_section">Images · %1$d</string>
+    <string name="agents_todo_image_label">Image %1$d</string>
+    <string name="agents_todo_image_open">Open %1$s</string>
+    <string name="agents_todo_images_loading">Loading images…</string>
+    <string name="agents_todo_image_retry">Retry reading %1$s</string>
+    <string name="agents_todo_image_failed_short">Failed</string>
+    <string name="agents_todo_add_images">Add images</string>
+    <string name="agents_todo_images_hint">JPEG or PNG · up to %1$d images · larger ones are made smaller to fit 1 MiB</string>
+    <string name="agents_todo_images_uploading">Uploading…</string>
+    <string name="agents_todo_image_type">%1$s must be a JPEG or PNG image</string>
+    <string name="agents_todo_image_source_too_big">%1$s is too large to prepare (up to %2$d MiB and %3$d megapixels)</string>
+    <string name="agents_todo_image_unreadable">%1$s can\'t be read as a JPEG or PNG image</string>
+    <string name="agents_todo_image_too_long">%1$s is too long to stay readable at %2$d pixels. Crop or split it</string>
+    <string name="agents_todo_image_not_prepared">%1$s couldn\'t be prepared: it may be damaged, or too detailed to fit 1 MiB and stay readable</string>
+    <string name="agents_todo_images_limit">Up to %1$d images</string>
+    <string name="agents_todo_images_unsupported">This Persona server doesn\'t support to-do images. Update every assistant to add them.</string>
+    <string name="agents_todo_images_not_saved">The Persona server didn\'t save the images. Your draft is still here; try again.</string>
+    <string name="agents_todo_images_cleanup_failed">The Persona server created a to-do without its images and couldn\'t remove it. Your draft is still here; check the to-do list.</string>
+    <string name="agents_todo_image_remove">Remove %1$s</string>
+    <string name="agents_todo_image_remove_confirm_title">Remove image?</string>
+    <string name="agents_todo_image_remove_confirm_body">Remove %1$s from this new to-do?</string>
+    <string name="agents_todo_image_remove_confirm_action">Remove</string>
+    <string name="agents_todo_image_removed">Removed %1$s</string>
+    <plurals name="agents_todo_images_preparing">
+        <item quantity="one">Preparing %1$d image…</item>
+        <item quantity="other">Preparing %1$d images…</item>
+    </plurals>
+
+    <!-- TodoRequestGraph (aligned with Web TodoRequestGraph.tsx / request-graph.json) -->
+    <string name="agents_todo_graph_title">Dependency graph</string>
+    <string name="agents_todo_graph_root_label">Request</string>
+    <string name="agents_todo_graph_root_quote">Your words: %1$s</string>
+    <string name="agents_todo_graph_progress">%1$d of %2$d done</string>
+    <string name="agents_todo_graph_current">Current</string>
+    <string name="agents_todo_graph_waits_for">Waits for %1$s</string>
+    <string name="agents_todo_graph_list_sep">, </string>
+    <string name="agents_todo_graph_no_agent">No Agent yet</string>
+    <string name="agents_todo_graph_tap_hint">Scroll horizontally and tap any node to open its to-do</string>
+    <string name="agents_todo_graph_state_queued">Queued</string>
+    <string name="agents_todo_graph_state_ready">Ready</string>
+    <string name="agents_todo_graph_state_working">Working</string>
+    <string name="agents_todo_graph_state_needs_you">Needs you</string>
+    <string name="agents_todo_graph_state_review">Awaiting review</string>
+    <string name="agents_todo_graph_state_stopped">Follow up</string>
+    <string name="agents_todo_graph_state_done">Done</string>
+    <string name="agents_todo_graph_state_cancelled">Cancelled</string>
+    <string name="agents_todo_graph_state_failed">Failed</string>
+    <plurals name="agents_todo_graph_pieces">
+        <item quantity="one">%1$d piece</item>
+        <item quantity="other">%1$d pieces</item>
+    </plurals>
+
+    <!-- TodoCausalTrace (aligned with Web TodoCausalTraceSection.tsx) -->
+    <string name="agents_todo_causal_trace_title">Causal trace</string>
+    <string name="agents_todo_causal_trace_refresh">Refresh</string>
+    <string name="agents_todo_causal_trace_loading">Loading trace…</string>
+    <string name="agents_todo_causal_trace_failed">Couldn\'t load causal trace: %1$s</string>
+    <string name="agents_todo_causal_trace_empty">No causal trace events recorded yet.</string>
+    <string name="agents_todo_causal_trace_unavailable">Causal trace isn\'t available on this Persona server.</string>
+    <string name="agents_todo_causal_trace_retry">Retry</string>
+    <string name="agents_todo_causal_trace_open_link">Open link</string>
+    <string name="agents_todo_causal_trace_kind">Event: %1$s</string>
+    <string name="agents_todo_causal_trace_ref">Ref: %1$s</string>
+    <string name="agents_todo_causal_trace_cat_lifecycle">Lifecycle</string>
+    <string name="agents_todo_causal_trace_cat_queue">Queue</string>
+    <string name="agents_todo_causal_trace_cat_blocker">Blocker</string>
+    <string name="agents_todo_causal_trace_cat_recovery">Recovery</string>
+    <string name="agents_todo_causal_trace_cat_review">Review</string>
+    <string name="agents_todo_causal_trace_cat_supervision">Supervision</string>
+    <string name="agents_todo_causal_trace_cat_pr">PR</string>
+</resources>

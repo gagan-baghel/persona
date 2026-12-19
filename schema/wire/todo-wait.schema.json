@@ -131,6 +131,10 @@
         "step": {
           "type": "string",
           "description": "Title of the child step whose wait rolled up onto this parent to-do; absent when the to-do itself is waiting."
+        },
+        "watch": {
+          "$ref": "#/$defs/TodoWaitWatch",
+          "description": "Current parked watch, absent for other waits or older peers."
         }
       }
     },
@@ -163,6 +167,158 @@
         "pr_number": {"type": "integer", "minimum": 1},
         "todo_id": {"type": "string", "x-id": "TodoID"},
         "blocker_id": {"$ref": "#/$defs/TodoBlockerID"}
+      }
+    },
+    "TodoWaitWatchResult": {
+      "type": "object",
+      "x-decode": "strict",
+      "required": [
+        "exit_code"
+      ],
+      "properties": {
+        "exit_code": {
+          "type": "integer"
+        },
+        "output_hash": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "matched": {
+          "type": "boolean"
+        }
+      }
+    },
+    "TodoWaitWatchObservation": {
+      "type": "object",
+      "x-decode": "strict",
+      "required": [],
+      "properties": {
+        "checked_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "result": {
+          "$ref": "#/$defs/TodoWaitWatchResult"
+        },
+        "failures": {
+          "type": "integer"
+        },
+        "hit": {
+          "type": "boolean"
+        },
+        "failure": {
+          "$ref": "#/$defs/TodoWaitWatchFailure"
+        }
+      }
+    },
+    "TodoWaitWatch": {
+      "type": "object",
+      "x-decode": "strict",
+      "required": [
+        "park_at",
+        "machine",
+        "command",
+        "interval_s",
+        "timeout_s",
+        "trigger",
+        "exit_code",
+        "risk"
+      ],
+      "properties": {
+        "park_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "machine": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "interval_s": {
+          "type": "integer"
+        },
+        "timeout_s": {
+          "type": "integer"
+        },
+        "max_wait_s": {
+          "type": "integer",
+          "description": "Independent stall bound in seconds, shorter than until; 0 means the hub default, -1 disables the max-wait guard for this watch."
+        },
+        "stall_after_s": {
+          "type": "integer",
+          "description": "Same output-hash limit in seconds before an unchanged-reading stall; 0 means the hub default, -1 disables the no-change guard for this watch."
+        },
+        "trigger": {
+          "$ref": "#/$defs/TodoWaitWatchTrigger"
+        },
+        "exit_code": {
+          "type": "integer"
+        },
+        "match": {
+          "type": "string"
+        },
+        "risk": {
+          "$ref": "#/$defs/TodoWaitWatchRisk"
+        },
+        "observation": {
+          "$ref": "#/$defs/TodoWaitWatchObservation"
+        },
+        "stopped": {
+          "type": "boolean",
+          "description": "The owner stopped checks for this parking round; older hubs omit it."
+        }
+      },
+      "description": "An admitted watch and its current observation. park_at is the latest review time and must be echoed unchanged to watch/check and watch/stop; never derive it on a client."
+    },
+    "TodoWaitWatchTrigger": {
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "exit_code",
+        "changed",
+        "match"
+      ]
+    },
+    "TodoWaitWatchRisk": {
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "low",
+        "high",
+        "forbidden"
+      ]
+    },
+    "TodoWaitWatchFailureCode": {
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "unavailable",
+        "timeout",
+        "cancelled",
+        "invalid_result",
+        "execution_failed"
+      ]
+    },
+    "TodoWaitWatchFailure": {
+      "type": "object",
+      "x-decode": "strict",
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/TodoWaitWatchFailureCode"
+        },
+        "message": {
+          "type": "string"
+        }
       }
     }
   }

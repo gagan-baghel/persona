@@ -1,4 +1,5 @@
 {
   "unverified_after_paste": "The text was pasted, but the Agent could not be verified. It was not submitted: {reason}",
-  "changed_after_paste": "The Agent changed or opened a dialog after the text was pasted. The text was not submitted."
+  "changed_after_paste": "The Agent changed or opened a dialog after the text was pasted. The text was not submitted.",
+  "codex_paste_unseen": "The message was pasted into Codex's input box, but the box did not show all of it within {seconds} seconds, so Enter was not pressed. Check the computer before sending again."
 }

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
@@ -13,99 +15,9 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-type preparedTestResult struct {
-	out approvalops.Outcome
-	err error
-}
-
-func preparedTestConversation(ft *fleetTest) {
-	sess := proto.Session{MachineID: "mac", SessionID: "s1", Assistant: true,
-		Agent: "claude", Status: proto.StatusIdle, State: proto.StateIdle}
-	ft.f.setSessions("mac", sess)
-	ft.d.setSessions("mac", []proto.Session{sess})
-	ft.f.mu.Lock()
-	if ft.f.known == nil {
-		ft.f.known = map[string]bool{}
-	}
-	ft.f.known["s1"] = true // the listed conversation also accepts resume_only delivery
-	ft.f.mu.Unlock()
-}
-
-func startPreparedTest(t *testing.T, ft *fleetTest, id, replacement string, apply func(context.Context, proto.Resolution) (string, error)) <-chan preparedTestResult {
-	t.Helper()
-	if apply == nil {
-		apply = func(context.Context, proto.Resolution) (string, error) { return "applied", nil }
-	}
-	ix := proto.Interaction{ID: id, MachineID: "mac", SessionID: "s1", Kind: proto.IxPermission,
-		ToolName: "persona_settings", Summary: "Change the example setting", ExpiresAt: time.Now().Add(time.Hour)}
-	done := make(chan preparedTestResult, 1)
-	go func() {
-		out, err := ft.s.waitPreparedCard(context.Background(), ix, approvalops.Operation{Replacement: replacement, Apply: apply})
-		done <- preparedTestResult{out: out, err: err}
-	}()
-	ft.waitPending(1)
-	t.Cleanup(func() {
-		ft.s.fleet.mu.Lock()
-		p := ft.s.fleet.interactions[id]
-		ft.s.fleet.mu.Unlock()
-		if p != nil {
-			ft.s.endPrepared(p, "cancelled", "test cleanup")
-		}
-	})
-	return done
-}
-
-func awaitPreparedTest(t *testing.T, done <-chan preparedTestResult) preparedTestResult {
-	t.Helper()
-	select {
-	case got := <-done:
-		return got
-	case <-time.After(5 * time.Second):
-		t.Fatal("the original prepared tool call did not return")
-		return preparedTestResult{}
-	}
-}
-
-func ownerQuestionSends(ft *fleetTest) []map[string]any {
-	ft.f.mu.Lock()
-	defer ft.f.mu.Unlock()
-	out := make([]map[string]any, len(ft.f.sentOnce))
-	copy(out, ft.f.sentOnce)
-	return out
-}
-
-func waitApprovalResult(t *testing.T, ft *fleetTest, id string) string {
-	t.Helper()
-	return waitFakeApprovalResult(t, ft.f, id)
-}
-
-func waitFakeApprovalResult(t *testing.T, f *fakeHub, id string) string {
-	t.Helper()
-	var result string
-	waitFor(t, "approval "+id+" terminal result", func() bool {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		var found []string
-		for _, p := range f.sends {
-			text, _ := p["text"].(string)
-			if strings.Contains(text, "Approval "+id+" ") {
-				found = append(found, text)
-			}
-		}
-		if len(found) > 1 {
-			t.Fatalf("approval %s delivered %d terminal results: %q", id, len(found), found)
-		}
-		if len(found) == 1 {
-			result = found[0]
-			return true
-		}
-		return false
-	})
-	return result
-}
 
 func TestClarifiedApprovalQuestionThenAllowOnce(t *testing.T) {
 	ft := newFleetTestNoStore(t)
@@ -194,11 +106,8 @@ func TestClarifiedApprovalConcurrentAllowClaimsOnce(t *testing.T) {
 	}()
 	select {
 	case err := <-second:
-		if err == nil {
-			t.Fatal("a concurrent second Allow was accepted")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("a concurrent second Allow entered apply instead of losing the final claim")
+		t.Fatalf("second Allow settled before first Apply finished: %v", err)
+	case <-time.After(40 * time.Millisecond):
 	}
 	if got := applies.Load(); got != 1 {
 		t.Fatalf("apply count while the first Allow is in flight = %d, want one", got)
@@ -206,6 +115,9 @@ func TestClarifiedApprovalConcurrentAllowClaimsOnce(t *testing.T) {
 	release()
 	if err := <-first; err != nil {
 		t.Fatalf("first Allow: %v", err)
+	}
+	if err := <-second; !errors.Is(err, errNotPending) {
+		t.Fatalf("second Allow = %v, want errNotPending", err)
 	}
 	if got := applies.Load(); got != 1 {
 		t.Fatalf("final apply count = %d, want exactly one", got)
@@ -520,15 +432,15 @@ func TestRestoredOwnerClaimPreservesUncertainApply(t *testing.T) {
 	// Recovery has made the interrupted apply's outcome durable, but its terminal
 	// interaction finalization has not won before the restored owner claim.
 	ft.s.approvals.mu.Lock()
-	i := slices.IndexFunc(ft.s.approvals.list, func(a approvalJournalEntry) bool { return a.ID == ix.ID })
+	i := slices.IndexFunc(ft.s.approvals.journal.List(), func(a approvaldurable.JournalEntry) bool { return a.ID == ix.ID })
 	if i < 0 {
 		ft.s.approvals.mu.Unlock()
 		t.Fatal("missing applying journal")
 	}
-	ft.s.approvals.list[i].Status = "failed"
-	ft.s.approvals.list[i].Result = approvalResultText(ix.ID, "failed", "The earlier execution outcome is uncertain; do not assume it did nothing.")
-	ft.s.approvals.list[i].Finalized = false
-	ft.s.approvals.list[i].live = false
+	ft.s.approvals.journal.List()[i].Status = "failed"
+	ft.s.approvals.journal.List()[i].Result = approvalResultText(ix.ID, "failed", "The earlier execution outcome is uncertain; do not assume it did nothing.")
+	ft.s.approvals.journal.List()[i].Finalized = false
+	ft.s.approvals.journal.List()[i].Live = false
 	ft.s.approvals.mu.Unlock()
 	ft.s.fleet.mu.Lock()
 	p := ft.s.fleet.interactions[ix.ID]

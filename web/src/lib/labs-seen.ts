@@ -2,8 +2,8 @@ import { useSyncExternalStore } from "react";
 import { onCredentialChange } from "./api";
 import { BASE } from "./base";
 import { feedCacheScope, scopedKey } from "./feed-cache";
-import { LABS_CATALOG, isUnseenLab, unseenLabs, visibleLabs, type LabId } from "./labs-catalog";
-import { readTerminalRenderer, subscribeTerminalRenderer } from "./labs";
+import { LABS_CATALOG, isUnseenLab, type LabId } from "./labs-catalog";
+import { readTerminalRenderer, subscribeTerminalLocalOutput, subscribeTerminalRenderer, terminalLocalOutputEnabled } from "./labs";
 import { useShownManager } from "./manager-choice";
 import { useStore } from "./store";
 import type { AssistantInfo } from "./types";
@@ -87,31 +87,23 @@ export function pendingLabsSeen(manager: string, ids: readonly LabId[]) {
 
 const webglEnabled = () => readTerminalRenderer().value === "webgl";
 
-function matches(assistant: AssistantInfo | null, manager: string): assistant is AssistantInfo {
+export function labsProfileMatches(assistant: AssistantInfo | null, manager: string): assistant is AssistantInfo {
   return typeof assistant?.machine_id === "string" && (!assistant.manager || assistant.manager === manager);
 }
 
-function useLabsInputs(manager: string, legacy: boolean) {
+export function useLabsInputs(manager: string, legacy: boolean) {
   const key = legacy ? fallbackKey(manager) : null;
   const fallback = fallbackIds(useSyncExternalStore(subscribe, () => key ? readFallbackRaw(key) : "", () => ""));
   const waiting = useSyncExternalStore(subscribe, () => pending.get(manager) ?? EMPTY, () => EMPTY);
   const webgl = useSyncExternalStore(subscribeTerminalRenderer, webglEnabled, () => false);
-  return { fallback, waiting, webgl };
+  const localOutput = useSyncExternalStore(subscribeTerminalLocalOutput, terminalLocalOutputEnabled, () => false);
+  return { fallback, waiting, terminal: { webgl, localOutput } };
 }
 
 export function useHasUnseenLabs(): boolean {
   const manager = useShownManager();
-  const legacy = useStore(({ assistant, labsSeen }) => matches(assistant, manager) && labsSeen === null);
-  const { fallback, waiting, webgl } = useLabsInputs(manager, legacy);
-  return useStore(({ assistant, labsSeen }) => labsSeen !== undefined && matches(assistant, manager)
-    && LABS_CATALOG.some((id) => isUnseenLab(id, assistant, webgl, labsSeen ?? fallback, waiting)));
-}
-
-export function useLabsState() {
-  const manager = useShownManager();
-  const confirmed = useStore(({ assistant, labsSeen }) => matches(assistant, manager) ? labsSeen : undefined);
-  const { fallback, waiting, webgl } = useLabsInputs(manager, confirmed === null);
-  const visible = useStore(({ assistant }) => matches(assistant, manager) ? visibleLabs(assistant) : EMPTY);
-  const unseen = useStore(({ assistant, labsSeen }) => labsSeen !== undefined && matches(assistant, manager) ? unseenLabs(assistant, webgl, labsSeen ?? fallback, waiting) : EMPTY);
-  return { visible, unseen, seen: confirmed ?? fallback, waiting, synced: Array.isArray(confirmed), ready: confirmed !== undefined };
+  const legacy = useStore(({ assistant, labsSeen }) => labsProfileMatches(assistant, manager) && labsSeen === null);
+  const { fallback, waiting, terminal } = useLabsInputs(manager, legacy);
+  return useStore(({ assistant, labsSeen }) => labsSeen !== undefined && labsProfileMatches(assistant, manager)
+    && LABS_CATALOG.some((id) => isUnseenLab(id, assistant, terminal, labsSeen ?? fallback, waiting)));
 }

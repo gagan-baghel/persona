@@ -1461,7 +1461,8 @@ private final class Collected<Element: Sendable>: Sendable {
         loop.expectStoredOnce([0, 1, 2, 5], in: record)
 
         // The hub: repaired by a `PUT` that keeps every other sentence's position, an empty one in place of each erased.
-        #expect(loop.phone.hub.texts(id) == [0, 1, 2].map(FakeEngine.text) + ["", ""] + [FakeEngine.text(5)])
+        let repaired: [String] = [0, 1, 2].map(FakeEngine.text) + ["", ""] + [FakeEngine.text(5)] // typed for Xcode 26.0 (#34374)
+        #expect(loop.phone.hub.texts(id) == repaired)
         #expect(loop.phone.hub.bodies(id, "PUT").count >= 2, "the create, then the repair")
         #expect(!loop.watch.holdsAnything, "the erase event acknowledged")
     }

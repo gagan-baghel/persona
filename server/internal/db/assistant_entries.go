@@ -27,7 +27,7 @@ func (d *DB) AppendAssistantEntry(ctx context.Context, e proto.AssistantEntry) (
 		}
 		// Duplicate internal source IDs replay without appending another entry.
 		var existing []byte
-		err := tx.QueryRow(ctx, `SELECT body FROM assistant_entries WHERE id=$1`, e.ID).Scan(&existing)
+		err := tx.QueryRow(ctx, `SELECT body FROM assistant_entries WHERE id=$1`, string(e.ID)).Scan(&existing)
 		if err == nil {
 			var previous proto.AssistantEntry
 			if err := json.Unmarshal(existing, &previous); err != nil {
@@ -72,8 +72,11 @@ func (d *DB) AppendAssistantEntry(ctx context.Context, e proto.AssistantEntry) (
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO assistant_entries(id,at,supersedes,body) VALUES($1,$2,NULLIF($3,''),$4)`, e.ID, e.At, e.Supersedes, b)
-		return err
+		_, err = tx.Exec(ctx, `INSERT INTO assistant_entries(id,at,supersedes,body) VALUES($1,$2,NULLIF($3,''),$4)`, string(e.ID), e.At, e.Supersedes, b)
+		if err != nil {
+			return err
+		}
+		return recordEntryBehavior(ctx, tx, e)
 	})
 	return e, err
 }
@@ -151,7 +154,7 @@ func (d *DB) listAssistantEntries(ctx context.Context, p proto.AssistantEntriesP
  SELECT 1 FROM jsonb_array_elements_text($10::jsonb) v WHERE body->'scope'->'project' @> jsonb_build_array(v.value)))
  AND ($11::boolean IS NULL OR (body->'scope'->>'personal')::boolean=$11)
  AND ($12::timestamptz IS NULL OR (at,id)`+after+`($12,$13::text))
- ORDER BY `+order+` LIMIT $14`, now, personal, p.By, p.Trust, p.Status, p.Tag, p.Type, filter.Executor, machines, projects, filter.Personal, cursorTime(c), c.ID, p.Limit+1)
+ ORDER BY `+order+` LIMIT $14`, now, personal, p.By, p.Trust, string(p.Status), p.Tag, string(p.Type), filter.Executor, machines, projects, filter.Personal, cursorTime(c), c.ID, p.Limit+1)
 	if err != nil {
 		return out, err
 	}
@@ -166,7 +169,7 @@ func (d *DB) listAssistantEntries(ctx context.Context, p proto.AssistantEntriesP
 		if err := json.Unmarshal(b, &e); err != nil {
 			return out, err
 		}
-		e.Status = status
+		e.Status = proto.AssistantEntryStatus(status)
 		out.Entries = append(out.Entries, e)
 	}
 	if err := rows.Err(); err != nil {

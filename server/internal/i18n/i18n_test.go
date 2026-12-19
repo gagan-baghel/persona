@@ -15,6 +15,24 @@ import (
 	"testing"
 )
 
+func TestNoticeSourceTitles(t *testing.T) {
+	for _, tc := range []struct {
+		lang        Lang
+		task, inbox string
+	}{
+		{En, "Task Review notes", "Inbox update"},
+		{ZhHans, "任务「Review notes」", "收件箱更新"},
+		{Ja, "タスク「Review notes」", "受信トレイの更新"},
+	} {
+		if got := T(tc.lang, "assistant-conversations.task_notice_source", Args{"title": "Review notes"}); got != tc.task {
+			t.Errorf("%s task notice title = %q, want %q", tc.lang, got, tc.task)
+		}
+		if got := T(tc.lang, "assistant-conversations.inbox_notice_source"); got != tc.inbox {
+			t.Errorf("%s Inbox notice title = %q, want %q", tc.lang, got, tc.inbox)
+		}
+	}
+}
+
 func TestResolve(t *testing.T) {
 	for tag, want := range map[string]Lang{
 		"zh": ZhHans, "zh-CN": ZhHans, "zh-Hans": ZhHans, "zh-Hant": ZhHans, "zh_TW": ZhHans, "ZH-hk": ZhHans,

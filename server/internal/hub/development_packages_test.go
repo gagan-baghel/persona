@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/update"
 )
@@ -30,7 +32,18 @@ func TestPublishedPackagesArePinnedToServingHubBuild(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := update.PublishPackages(staged, dir, h.build); err != nil {
+	h.cfg.AutoUpdateNodes = true
+	const preflight = `{"format":1,"manager_from_generation":1}`
+	pending := update.Pending{ToVersion: version, ToBuild: number, Nodes: staged, HubPreflight: json.RawMessage(preflight)}
+	path := update.PendingPath(h.upd.dir)
+	if err := update.Save(path, pending); err != nil {
+		t.Fatal(err)
+	}
+	var resumed update.Pending
+	if ok, err := update.Load(path, &resumed); err != nil || !ok {
+		t.Fatalf("pending package publication = %t, %v", ok, err)
+	}
+	if err := h.upd.updateNodes(resumed); err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
@@ -40,7 +53,7 @@ func TestPublishedPackagesArePinnedToServingHubBuild(t *testing.T) {
 		r := httptest.NewRequest(http.MethodGet, target.Packages+"/"+file, nil)
 		r.RemoteAddr = "127.0.0.1:12345"
 		if credential != "" {
-			r.Header.Set("Authorization", "Bearer "+credential)
+			r.Header = http.Header{"Authorization": {"Bearer " + credential}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		}
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, r)
@@ -56,6 +69,9 @@ func TestPublishedPackagesArePinnedToServingHubBuild(t *testing.T) {
 	manifest, err := update.ParseManifest([]byte(request("manifest.json", token, http.StatusOK)))
 	if err != nil || manifest.Version != version || manifest.Commit != commit || manifest.Build != number {
 		t.Fatalf("manifest %+v, %v", manifest, err)
+	}
+	if got := string(manifest.HubPreflight); got != preflight {
+		t.Fatalf("ordinary package directory served preflight %q, want %q", got, preflight)
 	}
 	name := manifest.Programs["persona-manager"]["linux-amd64"].Name
 	if got := request(name, token, http.StatusOK); name == "" || got != name {
@@ -86,6 +102,9 @@ func TestPublishedPackagesArePinnedToServingHubBuild(t *testing.T) {
 	if err != nil || index.Files["linux-amd64"].Name != daemonName || index.Files["linux-amd64"].Size != int64(len(daemonName)) {
 		t.Fatalf("immutable package index %+v, %v", index, err)
 	}
+	if got := string(index.HubPreflight); got != preflight {
+		t.Fatalf("managed package directory served preflight %q, want %q", got, preflight)
+	}
 	if got := request(daemonName, token, http.StatusOK); got != daemonName {
 		t.Fatalf("immutable program = %q", got)
 	}
@@ -94,6 +113,35 @@ func TestPublishedPackagesArePinnedToServingHubBuild(t *testing.T) {
 	}
 	h.build.Number++
 	request("manifest.json", token, http.StatusNotFound)
+}
+
+func TestManagerPackageHandoverDoesNotFollowDevicesOwner(t *testing.T) {
+	predecessor := publishedManagerPredecessor
+	publishedManagerPredecessor = func() int64 { return 7 }
+	t.Cleanup(func() { publishedManagerPredecessor = predecessor })
+
+	for _, owner := range []string{"", "carrier"} {
+		t.Run("owner="+owner, func(t *testing.T) {
+			h := newTestHub(t)
+			h.cfg.DevicesOwner = owner
+			target := devicewire.DevelopmentBuild(strings.Repeat("a", 40), "web-dev-aaaaaaaaaaaa-202611230910", 202611230910)
+			h.version, h.build.Number, h.build.Commit = target.Version, target.Build, target.Commit
+			h.upd.settings.ConfirmedDevelopment = &target
+			h.upd.loaded = true
+			h.bus.current = map[string]*busConn{}
+			for _, id := range []string{assistantwire.AssistantID, "carrier", "remote"} {
+				h.bus.current[id] = &busConn{presence: busPresence{Capabilities: []string{devicewire.DevelopmentPackagesCapability}}}
+				cfg := h.devicesConfigFor(id)
+				if id == assistantwire.AssistantID {
+					if cfg.ManagerFromGeneration != 0 || cfg.DevelopmentTarget != nil {
+						t.Fatalf("Assistant must not follow an independent Manager package: %+v", cfg)
+					}
+				} else if cfg.ManagerFromGeneration != 7 || cfg.DevelopmentTarget == nil || *cfg.DevelopmentTarget != target || cfg.DevelopmentHold {
+					t.Fatalf("Manager %q must receive the generation and development target: %+v", id, cfg)
+				}
+			}
+		})
+	}
 }
 
 func TestDevelopmentPackagesRequireConfirmedAdoptionAndManagerAuth(t *testing.T) {
@@ -123,7 +171,7 @@ func TestDevelopmentPackagesRequireConfirmedAdoptionAndManagerAuth(t *testing.T)
 		r := httptest.NewRequest(http.MethodGet, target.Packages+"/"+file, nil)
 		r.RemoteAddr = "127.0.0.1:12345"
 		if bearer != "" {
-			r.Header.Set("Authorization", "Bearer "+bearer)
+			r.Header = http.Header{"Authorization": {"Bearer " + bearer}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		}
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, r)

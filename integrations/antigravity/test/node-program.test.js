@@ -49,10 +49,13 @@ async function startCompanion(t, f, args = []) {
   const exited = new Promise((resolve) => child.once('exit', resolve))
   f.stops.push(async () => { child.kill('SIGTERM'); await exited })
   await node.ready
-  // The MCP servers a new chat is loaded with: the runtime resumes it with them, and not at all with none.
+  // The program fixture is intentionally empty. Capture the MCP launch before the turn refuses it.
   const servers = async () => {
     const session = (await node.peer.call('session.start', { cwd: f.home })).session.session_id
-    return readFileSync(record, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
+    await assert.rejects(node.peer.call('session.send', { session_id: session, text: 'First input' }), { code: 'agy_mcp_unavailable' })
+    const calls = readFileSync(record, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
+    assert.equal(calls.some((entry) => entry.method === 'session/prompt'), false)
+    return calls
       .findLast((entry) => entry.method === 'session/resume' && entry.params?.sessionId === toAgyId(session))?.params.mcpServers ?? []
   }
   return { servers, log: () => stderr.join('') }
@@ -89,7 +92,7 @@ test('a companion started without --personad-bin finds persona-node where person
   assert.ok(!companion.log().includes(NOT_FOUND))
 })
 
-test('without a node program the chats get no Persona tools, and the companion says so once', async (t) => {
+test('without a node program the companion refuses turns and reports the missing program once at startup', async (t) => {
   const f = fixture(t)
   const companion = await startCompanion(t, f)
   assert.deepEqual([...await companion.servers(), ...await companion.servers()], [])

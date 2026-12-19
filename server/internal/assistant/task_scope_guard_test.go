@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -8,32 +10,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// scopeArgs is a task_scope call that only moves the estimate, the estimate_due response the guard must catch.
-func scopeArgs(todo string) map[string]any {
-	return map[string]any{"todo_id": todo, "change": "give the verification another hour",
-		"why": "the estimate ran out before the owner looked", "expect_minutes": 90}
-}
-
-// agePendingReview puts the task's current pending_review round past the card-less settle window.
-func agePendingReview(t *testing.T, s *Service, id string) {
-	t.Helper()
-	old := time.Now().Add(-(decisionSettle + time.Minute)).UTC()
-	if _, _, err := s.updateSupervision(context.Background(), id, func(v *Supervision) bool {
-		v.PendingSince = &old
-		return true
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func briefLogLen(s *Service, id string) int {
-	brief, ok := s.briefOfTodo(id)
-	if !ok {
-		return 0
-	}
-	return len(brief.Log)
-}
 
 // A card-less pending_review task cannot hide an owner wait behind an estimate extension or scope change: the call is
 // refused before the brief is written and names the card to open (#12648).

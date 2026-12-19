@@ -121,7 +121,8 @@ test('chat components remove raw Image(Symbols.more) and apply flagship HarmonyO
   assert.ok(composerBlock.includes('PhoneStyle.floatingElevation'));
   assert.ok(composerBlock.includes('PhoneStyle.floatingBorder'));
   assert.ok(composerBlock.includes('BlurStyle.COMPONENT_THICK'));
-  assert.match(composerBlock, /this\.showContextMenu && this\.model\.demo[\s\S]{0,200}Symbols\.plus/);
+  assert.match(composerBlock, /this\.composerPinned\('core\/composer\.open-attachments'\)[\s\S]{0,100}SymbolGlyph\(Symbols\.plus\)/);
+  assert.match(composerBlock, /if \(this\.model\.demo\) Haptics\.tap\(\); this\.openAttachmentChooser\(event\)/);
 
   // AssistantCards tray chips are borderless/shadowless in Glass with colored status dots, press scale, and haptics; trayList floats with Liquid Glass.
   const dock = cards.slice(cards.indexOf('@Builder decisionEntry()'), cards.indexOf('private receiptTodo('));

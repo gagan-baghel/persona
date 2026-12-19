@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -9,38 +11,11 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// projectEnv is todoEnv with a knowledge base that has two long-term projects, 社群运营 and 诊断能力, and a third one
-// merged into the first.
-func projectEnv(t *testing.T, database *db.DB) *todoEnv {
-	t.Helper()
-	f := newFakeHub().withMachine()
-	var s *Service
-	if database == nil {
-		s = newKBService(t, f)
-	} else {
-		s = newKBServiceOn(t, f, database)
-	}
-	e := kbEng(t, s)
-	for _, name := range []string{"社群运营", "诊断能力", "社区运营"} {
-		if _, err := e.Apply(kb.KindProject, name, kb.Update{Name: name, Kind: "long"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := e.Apply(kb.KindProject, "社区运营", kb.Update{MergeInto: "社群运营"}); err != nil {
-		t.Fatal(err)
-	}
-	return &todoEnv{t: t, s: s, f: f}
-}
-
-// projectStores runs body on projectEnv in memory and, when there is a test database, on it.
-func projectStores(t *testing.T, body func(t *testing.T, e *todoEnv)) {
-	t.Run("memory", func(t *testing.T) { body(t, projectEnv(t, nil)) })
-	t.Run("store", func(t *testing.T) { body(t, projectEnv(t, todoTestDB(t))) })
-}
 
 // The apps put a todo in a knowledge-base project and take it out (#2581): by slug or name (a merged project's name
 // leads to the one it went into), kept by other edits, cleared by "", refused when no project has that name; a todo
@@ -141,8 +116,8 @@ func taskPlanProject(t *testing.T) {
 	f.ownModels = true
 	f.hello.KB = &KBSettings{}
 	// no database (plans live in memory), a knowledge base of its own
-	s := withSettings(t, f, New(Options{Hub: f, Logf: testLogf(t), KB: &KBOptions{Dir: t.TempDir()}}))
-	t.Cleanup(s.kbEnd)
+	s := withSettings(t, f, New(Options{Hub: f, Logf: testLogf(t), KB: &knowledge.Options{Dir: t.TempDir()}}))
+	t.Cleanup(s.knowledge.End)
 	if _, err := kbEng(t, s).Apply(kb.KindProject, "诊断能力", kb.Update{Name: "诊断能力", Kind: "long"}); err != nil {
 		t.Fatal(err)
 	}
@@ -186,29 +161,77 @@ func TestTaskOutcomeGoesToTheTodosProject(t *testing.T) {
 
 	gone := moved
 	gone.Project = "删掉的项目"
-	if got := outcomeProjects(e, gone, []outcomeAgent{{MachineID: "box", Cwd: "/code/weather/ios"}}); len(got) != 1 || got[0].Slug != "天气-app" {
+	if got := s.outcomeProjects(context.Background(), e, gone, []outcomeAgent{{MachineID: "box", Cwd: "/code/weather/ios"}}); len(got) != 1 || got[0].Slug != "天气-app" {
 		t.Fatalf("with its project gone: %v", got)
 	}
 }
 
+func TestAcceptedOutcomeDirectionOwnershipSettlementAndPrivacy(t *testing.T) {
+	ctx, doneAt := context.Background(), time.Date(2026, 12, 8, 4, 0, 0, 0, time.UTC)
+	s, f, todo := outcomeEnv(t, todoTestDB(t), outcomeReply)
+	e := kbEng(t, s)
+	_, _ = e.Apply(kb.KindProject, "社群运营", kb.Update{Name: "社群运营", Kind: "long"})
+	setSettings(t, s, func(v *Settings) { v.Main, v.Leaders = "conv1", []string{"lead_dir"} })
+	f.setSessions("server", proto.Session{MachineID: "server", SessionID: "conv1", Title: "Persona", Assistant: true}, proto.Session{MachineID: "server", SessionID: "lead_dir", Title: "Direction", Assistant: true}, proto.Session{MachineID: "server", SessionID: "conv_health", Title: "Health", Assistant: true, Space: SpaceHealth})
+	s.directions.mu.Lock()
+	s.directionsLocked(ctx)
+	s.directions.m["lead_dir"] = &direction{MachineID: "server", Project: "社群运营", By: directionByUser}
+	s.directions.mu.Unlock()
+	todo.Project, todo.Agents, todo.Supervision = "", []TodoAgent{{MachineID: "box", SessionID: "s1", Cwd: "/scratch/unrelated"}}, &Supervision{Supervisor: "lead_dir", Reviews: []TaskReview{{At: doneAt, Verdict: reviewAccepted, Note: "Verified with tests"}}}
+	putTodo(s, todo)
+	_ = e.AppendProjectMemoryBatch("社群运营", []kb.ProjectMemoryRecord{
+		{ID: todo.ID + "/s1/1/0/decision/1", TodoID: todo.ID, Agent: "s1", Type: kb.ProjectMemoryDecision, Question: "Retry mode", Decision: "Bounded backoff", Reason: "Prevent storms", Verification: kb.ProjectMemoryAgentReported, RecordedAt: "2026-12-08T03:00:00Z"},
+		{ID: todo.ID + "/s1/1/0", TodoID: todo.ID, Agent: "s1", Type: kb.ProjectMemoryOutcome, Conclusion: "Draft cache fix", Verification: kb.ProjectMemoryAgentReported, RecordedAt: "2026-12-08T03:00:00Z"},
+	})
+	f.outcome = `{"outcome":"Verified cache fix","links":["https://github.com/o/r/pull/9"],"pitfalls":["Check nil store"]}`
+	s.recordTaskOutcome(todo, doneAt)
+	if log := e.Store.Log("社群运营", 10); len(log) != 1 || !strings.Contains(log[0], "Verified cache fix") || len(e.Store.Log("天气-app", 10)) != 0 {
+		t.Fatalf("logs: dir=%v other=%v", log, e.Store.Log("天气-app", 10))
+	}
+	block, _ := s.projectContextForTodoSlugs(ctx, "box", "/scratch/unrelated", Todo{Supervision: &Supervision{Supervisor: "lead_dir"}})
+	if !strings.Contains(block, "Verified cache fix") || !strings.Contains(block, "Bounded backoff") || !strings.Contains(block, "Check nil store") || !strings.Contains(block, "accepted") || strings.Contains(block, " · agent_reported") {
+		t.Fatalf("dispatch block after acceptance:\n%s", block)
+	}
+	s.tasks.mu.Lock()
+	s.tasks.outcomes = nil
+	s.tasks.mu.Unlock()
+	s.recordTaskOutcome(todo, doneAt)
+	// Health space and NoKBWrite-only track still read their own outcome (one model call each), but write no log.md or memory.jsonl.
+	privTodo, _ := s.createTodo(ctx, "Secret lab audit", "", "conv_health", "")
+	privTodo.Agents, privTodo.Supervision = []TodoAgent{{MachineID: "box", SessionID: "s1", Cwd: "/code/weather/ios"}}, &Supervision{Supervisor: "lead_dir", Reviews: []TaskReview{{At: doneAt, Verdict: reviewAccepted}}}
+	putTodo(s, privTodo)
+	s.recordTaskOutcome(privTodo, doneAt)
+	if len(f.outcomeAsked) != 2 || len(e.Store.Log("天气-app", 10)) != 0 {
+		t.Fatalf("replay/health leaked: model=%d log=%v", len(f.outcomeAsked), e.Store.Log("天气-app", 10))
+	}
+	f2 := newFakeHub().withMachine()
+	f2.setSessions("server", proto.Session{MachineID: "server", SessionID: "conv_nokb", Title: "NoKB", Assistant: true, Space: "qa-no-kb"})
+	f2.setSessions("box", proto.Session{MachineID: "box", SessionID: "s1", Cwd: "/code/weather/ios", Status: proto.StatusDone, LastText: outcomeReply})
+	s2 := newKBServiceOn(t, f2, &trackRegistryStore{memStore: &memStore{}, rows: []db.Track{{Slug: "qa-no-kb", Kind: trackKindSpace, Template: trackTemplateSpace, ConfigOverride: json.RawMessage(`{"usage":[{"scene":"kb_write","category":"*","rule":"deny"}]}`)}}})
+	e2 := kbEng(t, s2)
+	_, _ = e2.Apply(kb.KindProject, "天气-app", kb.Update{Dirs: []string{"box:/code/weather"}})
+	t2, _ := s2.createTodo(ctx, "NoKB track task", "", "conv_nokb", "")
+	t2.Agents, t2.Supervision = []TodoAgent{{MachineID: "box", SessionID: "s1", Cwd: "/code/weather/ios"}}, &Supervision{Supervisor: "conv_nokb", Reviews: []TaskReview{{At: doneAt, Verdict: reviewAccepted}}}
+	putTodo(s2, t2)
+	s2.recordTaskOutcome(t2, doneAt)
+	if len(f2.outcomeAsked) != 1 || len(e2.Store.Log("天气-app", 10)) != 0 || len(e2.ProjectMemory("天气-app", 10)) != 0 {
+		t.Fatalf("NoKBWrite track leaked model=%d log=%v mem=%v", len(f2.outcomeAsked), e2.Store.Log("天气-app", 10), e2.ProjectMemory("天气-app", 10))
+	}
+}
+
 func TestDirectionForTodoAndProjectPrecedence(t *testing.T) {
-	env := projectEnv(t, nil)
-	s := env.s
-	ctx := context.Background()
+	s, ctx := projectEnv(t, nil).s, context.Background()
 	e := kbEng(t, s)
 	other, _ := e.Store.Project("诊断能力")
 	other.Dirs = []string{"box:/code/other"}
-	if err := e.Store.PutProject(other); err != nil {
-		t.Fatal(err)
-	}
-	setSettings(t, s, func(v *Settings) { v.Main = "main"; v.Leaders = []string{"lead"} })
-	b := &s.directions
-	b.mu.Lock()
+	_ = e.Store.PutProject(other)
+	setSettings(t, s, func(v *Settings) { v.Main, v.Leaders = "main", []string{"lead"} })
+	s.directions.mu.Lock()
 	if !s.directionsLocked(ctx) {
 		t.Fatal("directions unreadable")
 	}
-	b.m["lead"] = &direction{Project: "社群运营", By: directionByUser}
-	b.mu.Unlock()
+	s.directions.m["lead"] = &direction{Project: "社群运营", By: directionByUser}
+	s.directions.mu.Unlock()
 
 	worker := Todo{ID: "worker", Supervision: &Supervision{Supervisor: "lead"}}
 	if id, d, ok := s.directionForTodo(ctx, worker); !ok || id != "lead" || d.Project != "社群运营" {
@@ -278,4 +301,90 @@ func TestDirectionForTodoRejectsAmbiguousLeaderHistory(t *testing.T) {
 	if got := s.projectsForTask(ctx, e, worker, "box", "/code/other"); len(got) != 1 || got[0].Slug != "诊断能力" {
 		t.Fatalf("ambiguous direction must leave the cwd fallback: %+v", got)
 	}
+}
+
+// A conversation put in a knowledge-base project hands its project down (#31854): todo_create without a project
+// inherits it, an explicit project still wins, the Tasks board's "By project" groups the to-do under it, and an
+// unbound conversation inherits nothing.
+func TestConversationProjectInheritedByTodoCreate(t *testing.T) {
+	projectStores(t, func(t *testing.T, e *todoEnv) {
+		if _, changed, err := e.s.archived.projects.Bind(t.Context(), convProjectHost{e.s}, "server", "conv1", "社区运营", titleByUser); err != nil || !changed {
+			t.Fatalf("bind: %v %v", changed, err)
+		}
+		if got := e.s.archived.projects.Project(t.Context(), e.s.store(), "conv1"); got != "社群运营" {
+			t.Fatalf("a merged project's name binds to the one it went into, got %q", got)
+		}
+
+		res, err := e.tool("todo_create", map[string]any{"title": "Draft the weekly post"})
+		if err != nil || !strings.Contains(res, "project 社群运营") {
+			t.Fatalf("inherited: %s %v", res, err)
+		}
+		res, err = e.tool("todo_create", map[string]any{"title": "Check the probe", "project": "诊断能力"})
+		if err != nil || !strings.Contains(res, "project 诊断能力") {
+			t.Fatalf("explicit project: %s %v", res, err)
+		}
+
+		list := readTodoBoardForTest(t, e)
+		if list.Board == nil {
+			t.Fatal("no board")
+		}
+		grouped := map[string]int{}
+		for _, g := range list.Board.ProjectGroups {
+			grouped[g.Project] += len(g.TodoIds)
+		}
+		if grouped["社群运营"] != 1 || grouped["诊断能力"] != 1 {
+			t.Fatalf("board project groups: %+v", list.Board.ProjectGroups)
+		}
+
+		if _, changed, err := e.s.archived.projects.Bind(t.Context(), convProjectHost{e.s}, "server", "conv1", "", titleByUser); err != nil || !changed {
+			t.Fatalf("unbind: %v %v", changed, err)
+		}
+		res, err = e.tool("todo_create", map[string]any{"title": "Water the plants"})
+		if err != nil || strings.Contains(res, "project ") {
+			t.Fatalf("an unbound conversation inherited a project: %s %v", res, err)
+		}
+	})
+}
+
+// conversation_tags_set binds and unbinds a conversation's project, alone or with its tags; conversations_list shows it.
+func TestConversationProjectTool(t *testing.T) {
+	e := projectEnv(t, nil)
+	e.f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+	res, err := e.tool("conversation_tags_set", map[string]any{"id": "conv1", "project": "诊断能力"})
+	if err != nil || !strings.Contains(res, "project 诊断能力") {
+		t.Fatalf("bind: %s %v", res, err)
+	}
+	if res, err = e.tool("conversations_list", map[string]any{}); err != nil || !strings.Contains(res, "project: 诊断能力") {
+		t.Fatalf("list: %s %v", res, err)
+	}
+	if res, err = e.tool("conversation_tags_set", map[string]any{"id": "conv1", "tags": []string{"ops"}, "project": ""}); err != nil ||
+		!strings.Contains(res, "no project") || !strings.Contains(res, "ops") {
+		t.Fatalf("tags and unbind: %s %v", res, err)
+	}
+	if _, err = e.tool("conversation_tags_set", map[string]any{"id": "conv1"}); err == nil {
+		t.Fatal("neither tags nor project was accepted")
+	}
+}
+
+// A task_plan task that names no project goes in the planning conversation's project (#31854).
+func TestTaskPlanInheritsConversationProject(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeHub()
+		f.sessions["box"] = nil
+		f.ownModels = true
+		f.hello.KB = &KBSettings{}
+		s := withSettings(t, f, New(Options{Hub: f, Logf: testLogf(t), KB: &knowledge.Options{Dir: t.TempDir()}}))
+		t.Cleanup(s.knowledge.End)
+		if _, err := kbEng(t, s).Apply(kb.KindProject, "诊断能力", kb.Update{Name: "诊断能力", Kind: "long"}); err != nil {
+			t.Fatal(err)
+		}
+		s.archived.projects.Install(map[string]string{"conv1": "诊断能力"})
+		if _, err := s.toolTaskPlan(context.Background(), "conv1", readonlyTaskArgs(t, readonlyTestTask(""))); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if todo := onlyTodo(s); todo.Project != "诊断能力" || todo.Origin != "conv1" {
+			t.Fatalf("task's todo = %+v", todo)
+		}
+	})
 }

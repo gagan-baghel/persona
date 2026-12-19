@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -20,21 +22,21 @@ func TestLarkCLIFYIItemIsAskedAgainWhenTheOwnerIsMentioned(t *testing.T) {
 			Sender: "Example peer", Preview: "preview", Context: context, At: at, Last: last, CanReply: true}
 	}
 	update := "Example peer（@所有人）: @_all the release went out"
-	h.inbox.mu.Lock()
-	h.inbox.applyConnector("larkcli", "Lark", []connector.InboxThing{larkThing("om_1", update, now.Add(-time.Hour))}, now)
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.applyConnector("larkcli", "Lark", []connector.InboxThing{larkThing("om_1", update, now.Add(-time.Hour))}, now)
 	it := openItems(h)[0]
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 
 	h.in.model, _ = captureModel(t, `{"tier":"fyi","summary":"The release went out","reason":"An @all update"}`)
-	if !h.triageOne(context.Background(), it) || it.Tier != TierFYI || it.TriagedAt != "om_1" {
+	if !h.Service.triageOne(context.Background(), it) || it.Tier != TierFYI || it.TriagedAt != "om_1" {
 		t.Fatalf("setup: tier %q, triaged at %q", it.Tier, it.TriagedAt)
 	}
 
 	request := update + "\nExample peer（@了我）: @Example user can you approve the budget today?"
-	h.inbox.mu.Lock()
-	h.inbox.applyConnector("larkcli", "Lark", []connector.InboxThing{larkThing("om_2", request, now)}, now)
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.applyConnector("larkcli", "Lark", []connector.InboxThing{larkThing("om_2", request, now)}, now)
 	open := openItems(h)
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	if len(open) != 1 || open[0] != it || it.Last != "om_2" || it.Context != request {
 		t.Fatalf("the request did not join the FYI item: %d open, last %q, context %q", len(open), it.Last, it.Context)
 	}
@@ -44,7 +46,7 @@ func TestLarkCLIFYIItemIsAskedAgainWhenTheOwnerIsMentioned(t *testing.T) {
 
 	model, calls := captureModel(t, `{"tier":"action","summary":"Approve the budget today","reason":"Asked to approve","urgent":true}`)
 	h.in.model = model
-	if !h.triageOne(context.Background(), it) {
+	if !h.Service.triageOne(context.Background(), it) {
 		t.Fatal("the new content was not triaged")
 	}
 	got := calls()

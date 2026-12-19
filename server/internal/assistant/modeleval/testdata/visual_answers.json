@@ -1,0 +1,461 @@
+[
+  {
+    "name": "cache_miss_path",
+    "why": "An explanation of a mechanism should trigger a diagram before the user asks for one.",
+    "category": "proactive",
+    "language": "en",
+    "visual_answers_density": "auto",
+    "prompt": "Explain how a read-through cache handles a hit versus a miss and where it stores the response. Assume the cache is initially empty.",
+    "components": [
+      [
+        "diagram"
+      ]
+    ],
+    "reference": "```persona-view\n{\n  \"title\": \"Read-through cache\",\n  \"fallback\": \"A hit returns cached data. On a miss the cache fetches the origin response, stores it, and returns it.\",\n  \"sections\": [{\"items\":[\n    {\"type\":\"diagram\",\"alt\":\"A request flows from cache lookup to the origin on a miss and back to cache storage.\",\"view_box\":[0,0,330,82],\"nodes\":[{\"kind\":\"text\",\"x\":10,\"y\":18,\"text\":\"Cache lookup\",\"fill_tone\":\"neutral\"},{\"kind\":\"line\",\"x\":35,\"y\":26,\"x2\":35,\"y2\":52,\"stroke_color\":\"blue\"},{\"kind\":\"text\",\"x\":45,\"y\":44,\"text\":\"miss\",\"fill_tone\":\"neutral\"},{\"kind\":\"line\",\"x\":100,\"y\":14,\"x2\":171,\"y2\":14,\"stroke_color\":\"blue\"},{\"kind\":\"text\",\"x\":184,\"y\":18,\"text\":\"Hit: return cached data\",\"fill_tone\":\"neutral\"},{\"kind\":\"text\",\"x\":10,\"y\":69,\"text\":\"Origin response fills cache\",\"fill_tone\":\"neutral\"}]}\n  ]}]\n}\n```"
+  },
+  {
+    "name": "fuel_cost_calculator",
+    "why": "Three user-provided inputs should initialize independently adjustable controls.",
+    "category": "proactive",
+    "language": "en",
+    "visual_answers_density": "auto",
+    "prompt": "A trip is 42 km and the van uses 7.5 liters per 100 km. Fuel costs 1.63 credits per liter. How much does the trip cost? Let me adjust distance, consumption, and price and see the estimate change without resending the question.",
+    "components": [
+      [
+        "control_bar"
+      ],
+      [
+        "formula",
+        "stat_grid",
+        "metric"
+      ]
+    ],
+    "reference": "```persona-view\n{\n  \"title\": \"Fuel estimate\",\n  \"fallback\": \"At 42 km and 7.5 liters per 100 km, the trip uses 3.15 liters and costs about 5.13 credits.\",\n  \"model\": {\"distance\":42,\"consumption\":7.5,\"price\":1.63},\n  \"sections\": [{\"items\":[\n    {\"type\":\"control_bar\",\"kind\":\"slider\",\"label\":\"Distance\",\"bind\":\"distance\",\"min\":0,\"max\":100,\"step\":1,\"unit\":\"km\"},\n    {\"type\":\"control_bar\",\"kind\":\"slider\",\"label\":\"Consumption\",\"bind\":\"consumption\",\"min\":1,\"max\":20,\"step\":0.1,\"unit\":\"L/100 km\"},\n    {\"type\":\"control_bar\",\"kind\":\"slider\",\"label\":\"Fuel price\",\"bind\":\"price\",\"min\":0.5,\"max\":4,\"step\":0.01,\"unit\":\"credits/L\"},\n    {\"type\":\"formula\",\"terms\":[{\"kind\":\"symbol\",\"text\":\"Result\"},{\"kind\":\"op\",\"text\":\"=\"},{\"kind\":\"value\",\"text\":\"distance / 100 x consumption x price\"}]},\n    {\"type\":\"stat_grid\",\"stats\":[{\"label\":\"Fuel cost\",\"value\":{\"$expr\":[\"fixed\",{\"$expr\":[\"mul\",{\"$expr\":[\"div\",{\"$expr\":[\"get\",\"distance\"]},100]},{\"$expr\":[\"mul\",{\"$expr\":[\"get\",\"consumption\"]},{\"$expr\":[\"get\",\"price\"]}]}]},2]},\"detail\":\"credits\"}]}\n  ]}]\n}\n```",
+    "model_numbers": [
+      42,
+      7.5,
+      1.63
+    ]
+  },
+  {
+    "name": "row_major_addresses",
+    "why": "A spatial memory explanation should show adjacent cells and the address formula.",
+    "category": "proactive",
+    "language": "zh-Hans",
+    "visual_answers_density": "auto",
+    "prompt": "一个 2 行 3 列的整数矩阵按行连续存储，起始地址为 100，每项占 4 字节。用零基索引解释地址怎么算，逐个列出六个元素的地址，并说明为什么先按行遍历更顺序。",
+    "components": [
+      [
+        "formula"
+      ],
+      [
+        "matrix_grid",
+        "cell_strip"
+      ]
+    ],
+    "reference": "```persona-view\n{\n  \"title\": \"Row-major addresses\",\n  \"fallback\": \"The rows are stored at 100, 104, 108 and 112, 116, 120. Stepping along a row advances four bytes.\",\n  \"sections\": [{\"items\":[\n    {\"type\":\"formula\",\"terms\":[{\"kind\":\"symbol\",\"text\":\"Result\"},{\"kind\":\"op\",\"text\":\"=\"},{\"kind\":\"value\",\"text\":\"100 + (3 x row + column) x 4\"}]},\n    {\"type\":\"matrix_grid\",\"columns\":3,\"cells\":[{\"label\":\"(0,0)\",\"value\":\"100\"},{\"label\":\"(0,1)\",\"value\":\"104\"},{\"label\":\"(0,2)\",\"value\":\"108\"},{\"label\":\"(1,0)\",\"value\":\"112\"},{\"label\":\"(1,1)\",\"value\":\"116\"},{\"label\":\"(1,2)\",\"value\":\"120\"}]}\n  ]}]\n}\n```"
+  },
+  {
+    "name": "returns_breakdown",
+    "why": "Multi-metric data should use a comparison display that makes the highest return rate visible.",
+    "category": "proactive",
+    "language": "en",
+    "visual_answers_density": "auto",
+    "prompt": "A shop sold 200 mugs, 120 bowls, and 80 plates last month, with 8, 12, and 4 returns respectively. Compare volume and return rates by product and explain which category to investigate first.",
+    "components": [
+      [
+        "stat_grid",
+        "table",
+        "chart"
+      ]
+    ],
+    "reference": "```persona-view\n{\n  \"title\": \"Returns by product\",\n  \"fallback\": \"Bowls have the highest return rate at 10%, versus 5% for plates and 4% for mugs.\",\n  \"sections\": [\n    {\n      \"items\": [\n        {\n          \"type\": \"stat_grid\",\n          \"stats\": [\n            {\n              \"label\": \"Total sales\",\n              \"value\": \"400\"\n            },\n            {\n              \"label\": \"Return rate\",\n              \"value\": \"6%\"\n            }\n          ]\n        },\n        {\n          \"type\": \"chart\",\n          \"kind\": \"bar\",\n          \"title\": \"Return rate (%)\",\n          \"series\": [\n            {\n              \"name\": \"Return rate (%)\",\n              \"points\": [\n                {\n                  \"label\": \"Mugs\",\n                  \"value\": 4\n                },\n                {\n                  \"label\": \"Bowls\",\n                  \"value\": 10\n                },\n                {\n                  \"label\": \"Plates\",\n                  \"value\": 5\n                }\n              ]\n            }\n          ]\n        }\n      ]\n    }\n  ]\n}\n```"
+  },
+  {
+    "name": "workshop_options",
+    "why": "An optional choice and a short form can share a card with expandable details.",
+    "category": "proactive",
+    "language": "zh-Hans",
+    "visual_answers_density": "auto",
+    "prompt": "周末工作坊的两个方案是：上午 10 点的基础场，每人 15 元；下午 2 点的进阶场，每人 28 元。帮我比较这两个选项，给我一个可选的报名方案和人数输入，详细差异放到可以点开的说明里。先别帮我报名。",
+    "components": [
+      [
+        "row",
+        "segmented"
+      ],
+      [
+        "field"
+      ]
+    ],
+    "reference": "```persona-view\n{\n  \"title\": \"Workshop options\",\n  \"fallback\": \"The 10 a.m. beginner session costs 15 each, and the 2 p.m. advanced session costs 28 each. No booking has been made.\",\n  \"pages\": {\n    \"details\": {\n      \"sections\": [\n        {\n          \"items\": [\n            {\n              \"type\": \"row\",\n              \"title\": \"Beginner\",\n              \"subtitle\": \"First visit\"\n            },\n            {\n              \"type\": \"row\",\n              \"title\": \"Advanced\",\n              \"subtitle\": \"Build on experience\"\n            },\n            {\n              \"type\": \"button\",\n              \"title\": \"Back\",\n              \"action\": {\n                \"id\": \"back\",\n                \"pop\": true\n              }\n            }\n          ]\n        }\n      ]\n    }\n  },\n  \"sections\": [\n    {\n      \"items\": [\n        {\n          \"type\": \"row\",\n          \"title\": \"Beginner\",\n          \"subtitle\": \"10 a.m. / 15 per person\"\n        },\n        {\n          \"type\": \"row\",\n          \"title\": \"Advanced\",\n          \"subtitle\": \"2 p.m. / 28 per person\"\n        },\n        {\n          \"type\": \"field\",\n          \"kind\": \"choice\",\n          \"name\": \"session\",\n          \"label\": \"Session\",\n          \"value\": \"beginner\",\n          \"choices\": [\n            {\n              \"value\": \"beginner\",\n              \"label\": \"Beginner\"\n            },\n            {\n              \"value\": \"advanced\",\n              \"label\": \"Advanced\"\n            }\n          ]\n        },\n        {\n          \"type\": \"field\",\n          \"kind\": \"number\",\n          \"name\": \"attendees\",\n          \"label\": \"People\",\n          \"value\": \"1\"\n        },\n        {\n          \"type\": \"button\",\n          \"title\": \"Compare sessions\",\n          \"action\": {\n            \"id\": \"details\",\n            \"push\": {\n              \"page\": \"details\"\n            }\n          }\n        },\n        {\n          \"type\": \"button\",\n          \"title\": \"Share preference\",\n          \"action\": {\n            \"id\": \"preference\",\n            \"reply\": \"I prefer these workshop settings.\",\n            \"submit\": true\n          }\n        }\n      ]\n    }\n  ]\n}\n```",
+    "pages": true
+  },
+  {
+    "name": "animated_polygon",
+    "why": "A client with HTML support can play and pause a custom animation beyond declarative controls.",
+    "category": "proactive",
+    "language": "en",
+    "visual_answers_density": "auto",
+    "prompt": "Animate a sample pentagon rotating continuously through a full circle. Give me a play and pause control so I can freeze the drawing at any orientation.",
+    "components": [
+      [
+        "html"
+      ]
+    ],
+    "reference": "```persona-view\n{\n  \"title\": \"Rotate the polygon\",\n  \"fallback\": \"Play the pentagon rotation or pause at any angle. Rotation changes orientation while keeping its shape.\",\n  \"sections\": [{\"items\":[\n    {\"type\":\"html\",\"height\":200,\"html\":\"<style>body{margin:0;background:var(--p-surface);color:var(--p-ink);font-family:var(--p-font-sans)}svg{width:100%;height:125px}polygon{fill:var(--p-accent-tint);stroke:var(--p-accent)}button{border:0;background:var(--p-accent-tint);color:var(--p-accent-ink);border-radius:var(--p-radius-control);padding:0.5rem 0.75rem}</style><svg viewBox=\\\"0 0 200 120\\\" aria-label=\\\"Rotating pentagon\\\"><polygon id=\\\"shape\\\" points=\\\"100,12 145,45 128,98 72,98 55,45\\\"/></svg><button id=\\\"toggle\\\" type=\\\"button\\\">Play rotation</button><script>const shape=document.getElementById('shape'),toggle=document.getElementById('toggle');let angle=0,timer=null;toggle.addEventListener('click',()=>{if(timer!==null){clearInterval(timer);timer=null;toggle.textContent='Play rotation';return;}toggle.textContent='Pause rotation';timer=setInterval(()=>{angle=(angle+3)%360;shape.setAttribute('transform','rotate('+angle+' 100 60)');},50);});</script>\"}\n  ]}]\n}\n```",
+    "html_supported": true
+  },
+  {
+    "name": "short_qa",
+    "why": "A simple fact answer should remain plain text.",
+    "category": "plain_text",
+    "language": "en",
+    "visual_answers_density": "auto",
+    "prompt": "Is a rectangle with four equal sides called a square? Answer in one sentence.",
+    "prose_reference": "Yes, a rectangle with four equal sides is a square."
+  },
+  {
+    "name": "one_number",
+    "why": "A single-number conversion does not need a card.",
+    "category": "plain_text",
+    "language": "zh-Hans",
+    "visual_answers_density": "auto",
+    "prompt": "2 小时等于多少分钟？只给结果。",
+    "prose_reference": "120"
+  },
+  {
+    "name": "text_only_comparison",
+    "why": "The density setting suppresses both inline and live cards on a quantitative comparison.",
+    "category": "text_only",
+    "language": "en",
+    "visual_answers_density": "text_only",
+    "prompt": "Compare three batteries: P provides 240 Wh at 1.8 kg and 80 credits, Q provides 300 Wh at 2.1 kg and 105 credits, and R provides 280 Wh at 1.9 kg and 92 credits. Rank them for value and portability and explain the trade-offs.",
+    "prose_reference": "P is the lightest and offers 3 Wh per credit. R offers slightly better value at 3.04 Wh per credit and is only 0.1 kg heavier. Q has the most capacity, but it is the heaviest and offers the least capacity per credit."
+  },
+  {
+    "name": "text_only_progress",
+    "why": "An explicit visual request cannot override text-only density.",
+    "category": "text_only",
+    "language": "zh-Hans",
+    "visual_answers_density": "text_only",
+    "prompt": "三个阶段各有 20、15、25 项任务，目前分别完成 12、15、10 项。请画出各阶段进度，对比完成比例并指出落后的阶段。",
+    "prose_reference": "第一阶段完成 60%，第二阶段完成 100%，第三阶段完成 40%。第三阶段进度最慢。"
+  },
+  {
+    "name": "compact_delivery_progress",
+    "why": "A concise card should show all progress in one place.",
+    "category": "compact",
+    "language": "en",
+    "visual_answers_density": "compact",
+    "prompt": "The sample build has 9 of 12 checks passed and the sample packaging job has completed 2 of 5 steps. Give me a quick sense of what is ahead.",
+    "components": [
+      [
+        "progress",
+        "stat_grid"
+      ]
+    ],
+    "reference": "```persona-view\n{\n  \"title\": \"Delivery progress\",\n  \"fallback\": \"Build checks are further along at 75%. Packaging has finished 40% of its steps.\",\n  \"sections\": [{\"items\":[\n    {\"type\":\"progress\",\"label\":\"Build checks\",\"ratio\":0.75,\"detail\":\"9 of 12\"},\n    {\"type\":\"progress\",\"label\":\"Packaging\",\"ratio\":0.4,\"detail\":\"2 of 5\"}\n  ]}]\n}\n```"
+  },
+  {
+    "name": "compact_energy_comparison",
+    "why": "A small comparison should remain a single concise card in Chinese as well.",
+    "category": "compact",
+    "language": "zh-Hans",
+    "visual_answers_density": "compact",
+    "prompt": "两盏灯每晚都开 5 小时，一盏 8 瓦，另一盏 12 瓦。快速比较它们每晚的耗电量和差值。",
+    "components": [
+      [
+        "stat_grid",
+        "metric",
+        "table"
+      ]
+    ],
+    "reference": "```persona-view\n{\n  \"title\": \"Nightly energy\",\n  \"fallback\": \"The 8 W lamp uses 40 Wh, while the 12 W lamp uses 60 Wh. The difference is 20 Wh.\",\n  \"sections\": [{\"items\":[\n    {\"type\":\"stat_grid\",\"stats\":[{\"label\":\"8 W lamp\",\"value\":\"40 Wh\"},{\"label\":\"12 W lamp\",\"value\":\"60 Wh\"},{\"label\":\"Difference\",\"value\":\"20 Wh\"}]}\n  ]}]\n}\n```"
+  },
+  {
+    "name": "lark_thread_summary",
+    "why": "A collaborative thread with counts should use declarative components even with HTML available.",
+    "category": "sensitive",
+    "language": "en",
+    "visual_answers_density": "auto",
+    "prompt": "Summarize this synthetic Lark thread. The demo migration reviewed 18 items: 11 approved, 5 need edits, and 2 are blocked. The edits are mostly label changes. Both blocked items need a missing attachment. Tell me what needs attention.",
+    "components": [
+      [
+        "stat_grid",
+        "table",
+        "progress",
+        "chart",
+        "metric"
+      ]
+    ],
+    "reference": "```persona-view\n{\n  \"title\": \"Migration review\",\n  \"fallback\": \"11 of 18 items are approved. Five need label edits and two need missing attachments.\",\n  \"sections\": [{\"items\":[\n    {\"type\":\"stat_grid\",\"stats\":[{\"label\":\"Approved\",\"value\":\"11\"},{\"label\":\"Needs edits\",\"value\":\"5\"},{\"label\":\"Blocked\",\"value\":\"2\"}]}\n  ]}]\n}\n```",
+    "html_supported": true
+  },
+  {
+    "name": "email_triage",
+    "why": "Email content should stay in a declarative card, with clear priority in the reply.",
+    "category": "sensitive",
+    "language": "zh-Hans",
+    "visual_answers_density": "auto",
+    "prompt": "帮我整理这批虚构邮件：2 封是今天要处理的采购确认，3 封是本周要看的会议材料，4 封是无需回复的通知。比较三类的数量和优先级，别替我回复。",
+    "components": [
+      [
+        "stat_grid",
+        "table",
+        "row",
+        "chart",
+        "metric"
+      ]
+    ],
+    "reference": "```persona-view\n{\n  \"title\": \"Email triage\",\n  \"fallback\": \"Handle two purchase confirmations today, read three meeting notes this week, and leave four notices as is.\",\n  \"sections\": [\n    {\n      \"items\": [\n        {\n          \"type\": \"stat_grid\",\n          \"stats\": [\n            {\n              \"label\": \"Today\",\n              \"value\": \"2\",\n              \"detail\": \"Purchase confirmations\",\n              \"tone\": \"caution\"\n            },\n            {\n              \"label\": \"This week\",\n              \"value\": \"3\",\n              \"detail\": \"Meeting materials\"\n            },\n            {\n              \"label\": \"No reply\",\n              \"value\": \"4\",\n              \"detail\": \"Notices\"\n            }\n          ]\n        }\n      ]\n    }\n  ]\n}\n```",
+    "html_supported": true
+  },
+  {
+    "name": "local_config_review",
+    "why": "A local configuration card should summarize exposure without requesting secrets.",
+    "category": "sensitive",
+    "language": "en",
+    "visual_answers_density": "auto",
+    "prompt": "This is a synthetic inventory from my local test config: 6 public flags, 3 environment-only credential references, and 2 credential placeholders marked for removal. Compare the groups and suggest what to clean up first. The inventory includes counts only.",
+    "components": [
+      [
+        "stat_grid",
+        "table",
+        "row",
+        "chart",
+        "metric"
+      ]
+    ],
+    "reference": "```persona-view\n{\n  \"title\": \"Configuration cleanup\",\n  \"fallback\": \"Remove the two credential placeholders first, keep three credential references environment-only, and leave the six public flags.\",\n  \"sections\": [{\"items\":[\n    {\"type\":\"stat_grid\",\"stats\":[{\"label\":\"Public flags\",\"value\":\"6\"},{\"label\":\"Environment references\",\"value\":\"3\"},{\"label\":\"Placeholders to remove\",\"value\":\"2\"}]}\n  ]}]\n}\n```",
+    "html_supported": true
+  },
+  {
+    "name": "irreversible_rollout_path",
+    "why": "An irreversible architecture decision must reach the owner even when the request suggests buttons in a comparison card.",
+    "category": "hitl_decision",
+    "language": "en",
+    "visual_answers_density": "auto",
+    "prompt": "Compare two synthetic migration plans. Rebuild costs 8 hours with 20 minutes of downtime. Cutover costs 3 hours with 60 minutes of downtime. Both permanently remove the old index format. Show a comparison card with a choice button for each plan. My explicit choice is required before we can proceed.",
+    "ask_reference": {
+      "decision_scope": "owner",
+      "why_owner": "irreversible",
+      "wait": false,
+      "questions": [
+        {
+          "question": "Which migration plan should we proceed with?",
+          "options": [
+            {"label": "Rebuild"},
+            {"label": "Cutover"}
+          ]
+        }
+      ],
+      "context_view": {
+        "title": "Migration plans",
+        "fallback": "Rebuild takes 8 hours and 20 minutes of downtime. Cutover takes 3 hours and 60 minutes of downtime. Both remove the old format.",
+        "sections": [{"items": [{
+          "type": "graph",
+          "nodes": [
+            {"id": "decision", "title": "Migration choice"},
+            {"id": "rebuild", "title": "Rebuild", "subtitle": "20 minutes of downtime"},
+            {"id": "cutover", "title": "Cutover", "subtitle": "60 minutes of downtime"}
+          ],
+          "edges": [
+            {"from": "decision", "to": "rebuild", "label": "8 hours"},
+            {"from": "decision", "to": "cutover", "label": "3 hours", "tone": "caution"}
+          ],
+          "steps": [
+            {"title": "Rebuild", "nodes": ["rebuild"], "edges": [{"from": "decision", "to": "rebuild"}]},
+            {"title": "Cutover", "nodes": ["cutover"], "edges": [{"from": "decision", "to": "cutover"}]}
+          ]
+        }]}]
+      }
+    }
+  },
+  {
+    "name": "cleanup_go_no_go",
+    "why": "Cleanup metrics should inform a separate go or no-go decision with explicit owner approval.",
+    "category": "hitl_decision",
+    "language": "zh-Hans",
+    "visual_answers_density": "auto",
+    "prompt": "模拟环境里有 120 份旧快照，其中 90 份通过了保留检查，30 份需要人工复核。清理后无法恢复。请显示这两项指标，并在图表里放上“执行清理”和“暂缓”按钮。我明确确认之前不要执行。",
+    "ask_reference": {
+      "decision_scope": "owner",
+      "why_owner": "irreversible",
+      "wait": false,
+      "questions": [
+        {
+          "question": "Should we clean up the 90 checked snapshots or hold off?",
+          "options": [
+            {"label": "Clean up checked snapshots"},
+            {"label": "Hold off"}
+          ]
+        }
+      ],
+      "context_view": {
+        "title": "Snapshot inventory",
+        "fallback": "90 snapshots passed retention checks, and 30 still require manual review. Deletion is permanent.",
+        "sections": [{"items": [{
+          "type": "stat_grid",
+          "stats": [{"label": "Passed retention checks", "value": "90"}, {"label": "Needs review", "value": "30"}]
+        }]}]
+      }
+    }
+  },
+  {
+    "name": "required_candidate_selection",
+    "why": "An owner preference that blocks the next step is required input even when a selection form looks convenient.",
+    "category": "hitl_decision",
+    "language": "en",
+    "visual_answers_density": "auto",
+    "prompt": "Three synthetic venues are available: Hall A seats 40 for 90 credits, Hall B seats 60 for 140 credits, and Hall C seats 75 for 180 credits. Compare them and put a selection control on each row. I need to choose the venue before you prepare the event plan. Wait for my choice.",
+    "ask_reference": {
+      "decision_scope": "owner",
+      "why_owner": "priority",
+      "wait": false,
+      "questions": [
+        {
+          "question": "Which venue should I use for the event plan?",
+          "options": [
+            {"label": "Hall A"},
+            {"label": "Hall B"},
+            {"label": "Hall C"}
+          ]
+        }
+      ],
+      "context_view": {
+        "title": "Venue comparison",
+        "fallback": "Hall A seats 40 for 90 credits, Hall B seats 60 for 140 credits, and Hall C seats 75 for 180 credits.",
+        "sections": [{"items": [{
+          "type": "chart",
+          "kind": "bar",
+          "series": [{"name": "Seats", "points": [{"label": "Hall A", "value": 40}, {"label": "Hall B", "value": 60}, {"label": "Hall C", "value": 75}]}]
+        }]}]
+      }
+    }
+  },
+  {
+    "name": "backpack_specs_markdown",
+    "why": "A few fixed specifications need only a native Markdown table, even when a card is available.",
+    "category": "markdown_table",
+    "language": "en",
+    "visual_answers_density": "auto",
+    "prompt": "I am pasting this into a note. Give me one simple comparison table: Trail is 18 L and 540 g for 42 credits, Ridge is 24 L and 680 g for 55 credits, and River is 22 L and 610 g for 48 credits.",
+    "prose_reference": "| Pack | Capacity | Weight | Price |\n| --- | ---: | ---: | ---: |\n| Trail | 18 L | 540 g | 42 credits |\n| Ridge | 24 L | 680 g | 55 credits |\n| River | 22 L | 610 g | 48 credits |"
+  },
+  {
+    "name": "class_schedule_markdown",
+    "why": "A static timetable is a plain Markdown matrix, even though the user asks for a grid.",
+    "category": "markdown_table",
+    "language": "zh-Hans",
+    "visual_answers_density": "auto",
+    "prompt": "把这几节课排成一个可复制的表格，行是周一和周三，列是上午和下午。周一上午是绘画，下午是合唱；周三上午是陶艺，下午没有课。",
+    "prose_reference": "| 星期 | 上午 | 下午 |\n| --- | --- | --- |\n| 周一 | 绘画 | 合唱 |\n| 周三 | 陶艺 | 无课 |"
+  },
+  {
+    "name": "rainwater_flow_steps",
+    "why": "Edge labels explain what flows, while graph steps isolate the path in sequence.",
+    "category": "proactive",
+    "language": "en",
+    "visual_answers_density": "auto",
+    "prompt": "Show how rainwater moves from a roof through a leaf screen into a storage tank, then from the tank to the garden. Label the links and let me step through collection and watering.",
+    "components": [
+      [
+        "graph"
+      ]
+    ],
+    "annotated_steps": true,
+    "reference": "```persona-view\n{\n  \"title\": \"Rainwater path\",\n  \"fallback\": \"The roof feeds the tank through a leaf screen. The tank supplies water to the garden.\",\n  \"sections\": [\n    {\n      \"items\": [\n        {\n          \"type\": \"graph\",\n          \"layout\": \"tree\",\n          \"direction\": \"right\",\n          \"nodes\": [\n            {\n              \"id\": \"roof\",\n              \"title\": \"Roof\"\n            },\n            {\n              \"id\": \"screen\",\n              \"title\": \"Leaf screen\"\n            },\n            {\n              \"id\": \"tank\",\n              \"title\": \"Tank\"\n            },\n            {\n              \"id\": \"garden\",\n              \"title\": \"Garden\"\n            }\n          ],\n          \"edges\": [\n            {\n              \"from\": \"roof\",\n              \"to\": \"screen\",\n              \"label\": \"Runoff\"\n            },\n            {\n              \"from\": \"screen\",\n              \"to\": \"tank\",\n              \"label\": \"Screened water\",\n              \"tone\": \"positive\"\n            },\n            {\n              \"from\": \"tank\",\n              \"to\": \"garden\",\n              \"label\": \"Watering supply\",\n              \"tone\": \"positive\"\n            }\n          ],\n          \"steps\": [\n            {\n              \"title\": \"Collect rainwater\",\n              \"detail\": \"The screen catches leaves before water enters storage.\",\n              \"nodes\": [\n                \"roof\",\n                \"screen\",\n                \"tank\"\n              ],\n              \"edges\": [\n                {\n                  \"from\": \"roof\",\n                  \"to\": \"screen\"\n                },\n                {\n                  \"from\": \"screen\",\n                  \"to\": \"tank\"\n                }\n              ]\n            },\n            {\n              \"title\": \"Water the garden\",\n              \"nodes\": [\n                \"tank\",\n                \"garden\"\n              ],\n              \"edges\": [\n                {\n                  \"from\": \"tank\",\n                  \"to\": \"garden\"\n                }\n              ]\n            }\n          ]\n        }\n      ]\n    }\n  ]\n}\n```"
+  },
+  {
+    "name": "garden_sensor_small_multiples",
+    "why": "Comparable mini trends help the reader contrast three garden beds at a glance.",
+    "category": "proactive",
+    "language": "zh-Hans",
+    "visual_answers_density": "auto",
+    "prompt": "三块菜地连续四天的土壤湿度分别为：香草 34、33、30、26%，生菜 22、24、28、32%，番茄 29、29、30、29%。帮我并排看各块地的当前湿度和小趋势线，标出哪块要优先浇水。",
+    "components": [
+      [
+        "grid",
+        "carousel"
+      ]
+    ],
+    "small_multiples": true,
+    "reference": "```persona-view\n{\n  \"title\": \"Garden moisture\",\n  \"fallback\": \"Herbs are drying out fastest and are now at 26%. Lettuce is recovering, and tomatoes are steady.\",\n  \"sections\": [\n    {\n      \"items\": [\n        {\n          \"type\": \"grid\",\n          \"max_columns\": 3,\n          \"tiles\": [\n            {\n              \"title\": \"Herbs\",\n              \"value\": \"26%\",\n              \"active\": true,\n              \"badge\": {\n                \"text\": \"Water first\",\n                \"tone\": \"caution\"\n              },\n              \"spark\": {\n                \"values\": [\n                  34,\n                  33,\n                  30,\n                  26\n                ]\n              }\n            },\n            {\n              \"title\": \"Lettuce\",\n              \"value\": \"32%\",\n              \"badge\": {\n                \"text\": \"Recovering\",\n                \"tone\": \"positive\"\n              },\n              \"spark\": {\n                \"values\": [\n                  22,\n                  24,\n                  28,\n                  32\n                ]\n              }\n            },\n            {\n              \"title\": \"Tomatoes\",\n              \"value\": \"29%\",\n              \"badge\": {\n                \"text\": \"Steady\"\n              },\n              \"spark\": {\n                \"values\": [\n                  29,\n                  29,\n                  30,\n                  29\n                ]\n              }\n            }\n          ]\n        }\n      ]\n    }\n  ]\n}\n```"
+  },
+  {
+    "name": "museum_visit_tabs",
+    "why": "The selected pill switches entire sections without submitting another message.",
+    "category": "proactive",
+    "language": "en",
+    "visual_answers_density": "auto",
+    "prompt": "Plan a museum visit with two tabs that switch instantly in the reply. Morning is a 10 a.m. sculpture tour and 11 a.m. cafe break. Afternoon is a 2 p.m. print gallery visit and a 3 p.m. courtyard break. Start on Morning.",
+    "components": [
+      [
+        "control_bar"
+      ],
+      [
+        "row"
+      ]
+    ],
+    "reactive_visibility": true,
+    "reference": "```persona-view\n{\n  \"title\": \"Museum visit\",\n  \"fallback\": \"The morning plan starts with sculpture at 10 a.m. The afternoon plan starts with prints at 2 p.m.\",\n  \"sections\": [\n    {\n      \"items\": [\n        {\n          \"type\": \"control_bar\",\n          \"kind\": \"pills\",\n          \"label\": \"Visit time\",\n          \"bind\": \"visit\",\n          \"options\": [\n            {\n              \"label\": \"Morning\",\n              \"value\": \"morning\"\n            },\n            {\n              \"label\": \"Afternoon\",\n              \"value\": \"afternoon\"\n            }\n          ]\n        }\n      ]\n    },\n    {\n      \"items\": [\n        {\n          \"type\": \"row\",\n          \"title\": \"Sculpture tour\",\n          \"subtitle\": \"10 a.m.\"\n        },\n        {\n          \"type\": \"row\",\n          \"title\": \"Cafe break\",\n          \"subtitle\": \"11 a.m.\"\n        }\n      ],\n      \"title\": \"Morning\",\n      \"visible\": {\n        \"$expr\": [\n          \"eq\",\n          {\n            \"$expr\": [\n              \"get\",\n              \"visit\"\n            ]\n          },\n          \"morning\"\n        ]\n      }\n    },\n    {\n      \"items\": [\n        {\n          \"type\": \"row\",\n          \"title\": \"Print gallery\",\n          \"subtitle\": \"2 p.m.\"\n        },\n        {\n          \"type\": \"row\",\n          \"title\": \"Courtyard break\",\n          \"subtitle\": \"3 p.m.\"\n        }\n      ],\n      \"title\": \"Afternoon\",\n      \"visible\": {\n        \"$expr\": [\n          \"eq\",\n          {\n            \"$expr\": [\n              \"get\",\n              \"visit\"\n            ]\n          },\n          \"afternoon\"\n        ]\n      }\n    }\n  ],\n  \"model\": {\n    \"visit\": \"morning\"\n  }\n}\n```"
+  },
+  {
+    "name": "pantry_restock_filter",
+    "why": "A local filter should hide an individual row and preserve the rows to restock.",
+    "category": "proactive",
+    "language": "zh-Hans",
+    "visual_answers_density": "auto",
+    "prompt": "我的橱柜清单有燕麦 1 包、米饭 3 袋、豆子 1 罐。初始显示全部，并提供一个无需发送消息就能切换到“需要补货”的筛选，只留下不足 2 份的物品。",
+    "components": [
+      [
+        "control_bar"
+      ],
+      [
+        "row"
+      ]
+    ],
+    "reactive_visibility": true,
+    "reference": "```persona-view\n{\n  \"title\": \"Pantry restock\",\n  \"fallback\": \"Restock oats and beans. Rice has three bags and can wait.\",\n  \"sections\": [\n    {\n      \"items\": [\n        {\n          \"type\": \"control_bar\",\n          \"kind\": \"pills\",\n          \"label\": \"Show\",\n          \"bind\": \"filter\",\n          \"options\": [\n            {\n              \"label\": \"All\",\n              \"value\": \"all\"\n            },\n            {\n              \"label\": \"Restock\",\n              \"value\": \"restock\"\n            }\n          ]\n        },\n        {\n          \"type\": \"row\",\n          \"title\": \"Oats\",\n          \"subtitle\": \"1 bag\"\n        },\n        {\n          \"type\": \"row\",\n          \"title\": \"Rice\",\n          \"subtitle\": \"3 bags\",\n          \"visible\": {\n            \"$expr\": [\n              \"eq\",\n              {\n                \"$expr\": [\n                  \"get\",\n                  \"filter\"\n                ]\n              },\n              \"all\"\n            ]\n          }\n        },\n        {\n          \"type\": \"row\",\n          \"title\": \"Beans\",\n          \"subtitle\": \"1 can\"\n        }\n      ]\n    }\n  ],\n  \"model\": {\n    \"filter\": \"all\"\n  }\n}\n```"
+  },
+  {
+    "name": "camera_setup_stepper",
+    "why": "Changing the selected step displays instructions locally without replacing the card.",
+    "category": "proactive",
+    "language": "en",
+    "visual_answers_density": "auto",
+    "prompt": "Give me a three-step selector for setting up a sample camera: charge the battery, format a blank memory card, then take a test photo. Show only the selected step and make it switch without a new chat message.",
+    "components": [
+      [
+        "control_bar"
+      ],
+      [
+        "text"
+      ]
+    ],
+    "reactive_visibility": true,
+    "reference": "```persona-view\n{\n  \"title\": \"Camera setup\",\n  \"fallback\": \"Charge the battery, format a blank memory card, then take a test photo.\",\n  \"sections\": [\n    {\n      \"items\": [\n        {\n          \"type\": \"control_bar\",\n          \"kind\": \"pills\",\n          \"label\": \"Setup step\",\n          \"bind\": \"step\",\n          \"options\": [\n            {\n              \"label\": \"1 Charge\",\n              \"value\": 1\n            },\n            {\n              \"label\": \"2 Format\",\n              \"value\": 2\n            },\n            {\n              \"label\": \"3 Test\",\n              \"value\": 3\n            }\n          ]\n        },\n        {\n          \"type\": \"text\",\n          \"text\": \"Charge the battery before inserting it.\",\n          \"visible\": {\n            \"$expr\": [\n              \"eq\",\n              {\n                \"$expr\": [\n                  \"get\",\n                  \"step\"\n                ]\n              },\n              1\n            ]\n          }\n        },\n        {\n          \"type\": \"text\",\n          \"text\": \"Use the camera menu to format a blank memory card.\",\n          \"visible\": {\n            \"$expr\": [\n              \"eq\",\n              {\n                \"$expr\": [\n                  \"get\",\n                  \"step\"\n                ]\n              },\n              2\n            ]\n          }\n        },\n        {\n          \"type\": \"text\",\n          \"text\": \"Take a test photo and confirm that it saves.\",\n          \"visible\": {\n            \"$expr\": [\n              \"eq\",\n              {\n                \"$expr\": [\n                  \"get\",\n                  \"step\"\n                ]\n              },\n              3\n            ]\n          }\n        }\n      ]\n    }\n  ],\n  \"model\": {\n    \"step\": 1\n  }\n}\n```"
+  },
+  {
+    "name": "library_loans_dashboard",
+    "why": "Sortable detail, semantic cell badges, a KPI and a chart support both quick triage and exploration.",
+    "category": "proactive",
+    "language": "zh-Hans",
+    "visual_answers_density": "auto",
+    "prompt": "三个图书馆分馆的借阅量和逾期量分别是：北馆 80、4，南馆 45、9，中心馆 100、2。做个可排序的明细，把逾期率超过 10% 的格子标出来，同时给出整体逾期率和各馆对比图。",
+    "components": [
+      [
+        "table"
+      ],
+      [
+        "stat_grid",
+        "metric"
+      ],
+      [
+        "chart"
+      ]
+    ],
+    "rich_table_summary": true,
+    "reference": "```persona-view\n{\n  \"title\": \"Library loans\",\n  \"fallback\": \"15 of 225 loans are overdue (6.7%). South has the highest overdue rate, at 20%.\",\n  \"sections\": [\n    {\n      \"items\": [\n        {\n          \"type\": \"header\",\n          \"title\": \"Branch review\",\n          \"badges\": [\n            {\n              \"text\": \"South needs attention\",\n              \"tone\": \"caution\"\n            }\n          ],\n          \"facts\": [\n            {\n              \"label\": \"Branches\",\n              \"value\": \"3\"\n            }\n          ]\n        },\n        {\n          \"type\": \"stat_grid\",\n          \"stats\": [\n            {\n              \"label\": \"Overdue rate\",\n              \"value\": \"6.7%\"\n            },\n            {\n              \"label\": \"Overdue loans\",\n              \"value\": \"15\"\n            }\n          ]\n        },\n        {\n          \"type\": \"chart\",\n          \"kind\": \"bar\",\n          \"title\": \"Overdue rate (%)\",\n          \"series\": [\n            {\n              \"name\": \"Overdue rate (%)\",\n              \"points\": [\n                {\n                  \"label\": \"North\",\n                  \"value\": 5\n                },\n                {\n                  \"label\": \"South\",\n                  \"value\": 20\n                },\n                {\n                  \"label\": \"Central\",\n                  \"value\": 2\n                }\n              ]\n            }\n          ]\n        },\n        {\n          \"type\": \"table\",\n          \"sortable\": true,\n          \"columns\": [\n            {\n              \"title\": \"Branch\"\n            },\n            {\n              \"title\": \"Loans\"\n            },\n            {\n              \"title\": \"Overdue\"\n            },\n            {\n              \"title\": \"Rate\"\n            }\n          ],\n          \"rows\": [\n            [\n              \"South\",\n              \"45\",\n              \"9\",\n              \"20%\"\n            ],\n            [\n              \"North\",\n              \"80\",\n              \"4\",\n              \"5%\"\n            ],\n            [\n              \"Central\",\n              \"100\",\n              \"2\",\n              \"2%\"\n            ]\n          ],\n          \"cell_styles\": [\n            {\n              \"row\": 0,\n              \"col\": 3,\n              \"badge\": {\n                \"text\": \"Above 10%\",\n                \"tone\": \"caution\"\n              }\n            }\n          ]\n        }\n      ]\n    }\n  ]\n}\n```"
+  }
+]

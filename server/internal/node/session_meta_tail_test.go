@@ -281,9 +281,9 @@ func boundaries(lines []string, first int) []int64 {
 	return at
 }
 
-// hooks are lines that are no exchange, say nothing of a turn and fill a tail: the tail reads nothing of where the
+// hookLines are lines that are no exchange, say nothing of a turn and fill a tail: the tail reads nothing of where the
 // session stands, and lookBack reads all of it.
-func hooks(from time.Time) []string {
+func hookLines(from time.Time) []string {
 	var out []string
 	for i := range 7 {
 		out = append(out, fmt.Sprintf(`{"type":"system","subtype":"async_hook_response","uuid":"h%d","timestamp":%q,"content":"%s"}`, i,
@@ -334,7 +334,7 @@ func TestQuickMetaLookBackKeepsTheNearestTurnWholeAcrossWindows(t *testing.T) {
 	} {
 		for _, at := range boundaries(c.lines, 1) {
 			path := filepath.Join(t.TempDir(), "s.jsonl")
-			m := readQuickMeta(path, placeBoundary(t, path, c.lines, hooks(c.tail), at))
+			m := readQuickMeta(path, placeBoundary(t, path, c.lines, hookLines(c.tail), at))
 			if m.claudeTurn != c.open || m.turnClosed == c.open {
 				t.Errorf("%s, cut at %d: turn open %v, closed %v", c.name, at, m.claudeTurn, m.turnClosed)
 			}

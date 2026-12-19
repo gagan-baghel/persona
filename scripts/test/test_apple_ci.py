@@ -17,6 +17,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/ci/apple.sh"
+FLOOR_RUNTIME_BRANCH = 'if [ "$LANE" = ios18 ] || [ "$LANE" = ios-terminal ]; then'
 # The regular iPad diagnostic's evidence collection in the readiness step's exit trap, as apple.sh writes it.
 DIAGNOSTIC_COLLECTION = (
     '        if [ "$lane" = ios-ipad-diagnostic ]; then\n'
@@ -37,6 +38,9 @@ sys.path.insert(0, str(ROOT / "scripts/ci"))
 import apple_runtime
 import apple_result
 import apple_diagnostics
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 
 class AppleOfflineUnitSchemeTests(unittest.TestCase):
@@ -70,7 +74,7 @@ class AppleOfflineUnitSchemeTests(unittest.TestCase):
                        '-only-testing:PersonaTests/TypeScaleTests -resultBundlePath "$bundle" test-without-building',
                        '-only-testing:PersonaTests/AboutVersionRegularVisualTests'):
             self.assertIn(marker, self.script)
-        self.assertIn('BUILD_SECONDS=1800', self.script)
+        self.assertIn('BUILD_SECONDS=3600', self.script)
         self.assertIn('UNIT_SECONDS=1800', self.script)
         self.assertIn("result ios-unit \"$SIM\" TypeScaleTests IconVocabularyTests TokenRatchetTests StyleSpecTests", self.script)
 
@@ -91,7 +95,7 @@ class AppleOfflineUnitSchemeTests(unittest.TestCase):
                       '    -clonedSourcePackagesDirPath "$SPM/SourcePackages" -scheme PersonaOfflineUnitTests', script)
         self.assertNotIn('PERSONA_LEAN_DEV_BUILD=YES', script)
         self.assertIn('ci_run \'Generate Apple project\' 120 xcodegen generate --spec "$SOURCE/apple/project.yml" --project "$SOURCE/apple"', script)
-        self.assertIn('ci_run \'Unsigned iOS and embedded watch/extensions build\' 1800 "${XCODE[@]}" -scheme Persona', script)
+        self.assertIn('ci_run \'Unsigned iOS and embedded watch/extensions build\' 2400 "${XCODE[@]}" -scheme Persona', script)
         self.assertIn('ci_run \'Generate offline unit-test Xcode project\'', script)
         self.assertIn('xcodegen dump --spec "$spec"', script)
 
@@ -109,7 +113,7 @@ class AppleOfflineUnitSchemeTests(unittest.TestCase):
         self.assertNotIn('ios-regressions ]; then\n    OFFLINE_PROFILE', generation)
         self.assertNotIn('ios18 ]; then\n    OFFLINE_PROFILE', generation)
         self.assertNotIn('LANE" = all', generation)
-        self.assertIn('BUILD_SECONDS=1800', script)
+        self.assertIn('BUILD_SECONDS=3600', script)
         self.assertIn('UNIT_SECONDS=1800', script)
         for deadline in (
                 "ci_run 'Verify hosted iOS test readiness' 900",
@@ -174,7 +178,7 @@ class AppleCIPreparationTests(unittest.TestCase):
                 with self.subTest(status=status):
                     log.write_text('')
                     env['INITIALIZE_STATUS'] = status
-                    result = subprocess.run(['bash', '-c', '\n'.join(body)], cwd=ROOT, env=env,
+                    result = subprocess.run([host_bash.bash(), '-c', '\n'.join(body)], cwd=ROOT, env=env,
                                             text=True, capture_output=True, timeout=15)
                     self.assertEqual(result.returncode, int(status), result.stdout + result.stderr)
                     expected = [
@@ -217,26 +221,67 @@ ci_run() {
 """
         for failures, attempts, code in ((0, 1, 0), (1, 2, 0), (2, 2, 124)):
             with self.subTest(failures=failures):
-                result = subprocess.run(["bash", "-c", stub + f"failures={failures}\n" + install],
+                result = subprocess.run([host_bash.bash(), "-c", stub + f"failures={failures}\n" + install],
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, code, result.stderr)
                 self.assertEqual(len(result.stdout.splitlines()), attempts)
         self.assertIn("'Launch PersonaVision in demo mode' 300 xcrun simctl launch", script)
         self.assertIn("'Capture Vision Pro framebuffer' 120 xcrun simctl io", script)
 
+    def test_hosted_vision_requires_smoke_then_pairing_and_both_artifacts(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/apple-test.yml').read_text())
+        steps = workflow['jobs']['vision']['steps']
+        run = next(step for step in steps if step.get('run') == 'scripts/ci/apple.sh vision')
+        self.assertEqual(run['env']['PERSONA_TEST_VISION_PAIRING'], '1')
+        script = SCRIPT.read_text()
+        smoke = script.index("ci_run 'Capture Vision Pro framebuffer'")
+        pairing_flag = script.index('if [ "${PERSONA_TEST_VISION_PAIRING:-0}" = 1 ]')
+        pairing_call = script.index('\n    vision_pairing\n')
+        self.assertLess(smoke, pairing_flag)
+        self.assertLess(pairing_flag, pairing_call)
+        uploads = [step['with'] for step in steps if step.get('uses') == 'actions/upload-artifact@v4']
+        selector = workflow.get('on', workflow.get(True))['workflow_dispatch']['inputs']['vision_journey']
+        self.assertEqual(selector['default'], 'pairing')
+        self.assertIn('navigation', selector['options'])
+        self.assertEqual(workflow['jobs']['vision']['env']['PERSONA_VISION_JOURNEY'],
+                         "${{ inputs.vision_journey || 'pairing' }}")
+        for suffix in ('/vision-demo.png', '/${{ env.PERSONA_VISION_JOURNEY }}/'):
+            self.assertTrue(any(upload['path'].endswith(suffix) and upload['if-no-files-found'] == 'error'
+                                for upload in uploads))
+
+    def test_pairing_artifact_requires_four_frames_and_excludes_fixture_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'source'
+            source.mkdir()
+            phases = ['pairing', 'paired', 'restart-reconnected', 'cold-reconnected']
+            for phase in phases:
+                (source / (phase + '.png')).write_bytes(b'fixture frame')
+            (source / 'hub.log').write_text('fixture log')
+            dest = root / 'artifact'
+            command = [host_bash.bash(), '-c', 'source "$1"; shift; publish_vision_frames "$@"', '--',
+                       str(ROOT / 'scripts/ci/vision_pairing.sh'), str(source), str(dest), *phases]
+            subprocess.run(command, check=True)
+            self.assertEqual(sorted(path.stem for path in dest.iterdir()), sorted(phases))
+            for phase in phases:
+                frame = source / (phase + '.png')
+                frame.write_bytes(b'')
+                self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0, phase)
+                frame.write_bytes(b'fixture frame')
+
     def test_explicit_unsigned_build_lane_preserves_the_real_build_and_skips_devices(self):
         script = SCRIPT.read_text()
         workflow = (ROOT / '.github/workflows/apple-test.yml').read_text()
-        self.assertIn('options: [ios, ios18, ios-build, ios-core-only, packages, ios-focused, ios-regressions, ios-model-picker, ios-ipad-diagnostic, vision]', workflow)
+        self.assertIn('options: [ios, ios18, ios-terminal, ios-build, ios-core-only, packages, ios-focused, ios-regressions, ios-model-picker, ios-ipad-diagnostic, vision]', workflow)
         self.assertIn("inputs.lane == 'packages' && 'Native package tests (Xcode 26.0)'", workflow)
         self.assertIn("inputs.lane == 'ios-focused' && 'Focused iOS and About tests (Xcode 26.0)'", workflow)
         self.assertIn("inputs.lane == 'ios-regressions' && 'iOS stack and Live Activity regressions (Xcode 26.0)'", workflow)
         self.assertIn("inputs.lane == 'ios-model-picker' && 'iOS Assistant model picker regressions (Xcode 26.0)'", workflow)
-        self.assertIn('all|ios|ios18|packages|ios-build|ios-core-only|ios-focused|ios-regressions|ios-model-picker|ios-ipad-diagnostic', script)
+        self.assertIn('all|ios|ios18|ios-terminal|packages|ios-build|ios-core-only|ios-focused|ios-regressions|ios-model-picker|ios-ipad-diagnostic', script)
         self.assertIn('[ "$LANE" = all ] || [ "$LANE" = ios ] || [ "$LANE" = ios-build ] || [ "$LANE" = ios-core-only ] || [ "$LANE" = ios-focused ] || [ "$LANE" = ios-regressions ] || [ "$LANE" = ios-model-picker ] || [ "$LANE" = ios-ipad-diagnostic ]', script)
         self.assertIn('[ "$LANE" != packages ] && [ "$LANE" != ios-build ] && [ "$LANE" != ios-core-only ]', script)
         start = script.index('if [ "$LANE" = all ] || [ "$LANE" = ios ] || [ "$LANE" = ios-build ] || [ "$LANE" = ios-core-only ] || [ "$LANE" = ios-focused ] || [ "$LANE" = ios-regressions ]')
-        end = script.index('if [ "$LANE" = ios18 ]; then', start)
+        end = script.index(FLOOR_RUNTIME_BRANCH, start)
         device = script[start:end]
         for step in ('Stage resolved packages for Meta configuration',
                      'Build PersonaCore XCFramework before package resolution',
@@ -277,7 +322,7 @@ ci_run() {
         ordinary = yaml.safe_load(subprocess.run(
             ['git', 'show', 'af32ff9d9459e4faafbba63cd93b3901bd487534:.github/workflows/apple-test.yml'], cwd=ROOT,
             check=True, capture_output=True, text=True).stdout)
-        self.assertEqual(data['jobs']['apple']['if'], "inputs.lane != 'ios18' && inputs.lane != 'ios-core-only' && inputs.lane != 'vision'")
+        self.assertEqual(data['jobs']['apple']['if'], "inputs.lane != 'ios18' && inputs.lane != 'ios-terminal' && inputs.lane != 'ios-build' && inputs.lane != 'ios-core-only' && inputs.lane != 'vision'")
         for lane in ('ios', 'ios-focused', 'ios-regressions'):
             current = dict(data['jobs']['apple'])
             current.pop('steps')
@@ -310,6 +355,8 @@ ci_run() {
         self.assertNotIn("ci_run 'Collect regular iPad diagnostic evidence'", script)
         original_script = subprocess.run(['git', 'show', 'af32ff9d9459e4faafbba63cd93b3901bd487534:scripts/ci/apple.sh'], cwd=ROOT,
                                          check=True, capture_output=True, text=True).stdout
+        original_script = original_script.replace("'Unsigned iOS and embedded watch/extensions build' 1800",
+                                                  "'Unsigned iOS and embedded watch/extensions build' 2400")
         current = script.replace('ci_run "Download matching $platform 26.0 simulator runtime" 1200 python3 "$CI_ROOT/scripts/ci/apple_runtime.py" --platform "$platform" --download',
                                  'ci_run "Download matching $platform 26.0 simulator runtime" 1200 xcodebuild -downloadPlatform "$platform" -architectureVariant universal')
         # The packages lane's PersonaWire tests came later (#12734) and are pinned on their own.
@@ -323,7 +370,7 @@ ci_run() {
         self.assertIn("ci_run 'Persona Link menu bar unit tests'", link_app)
         self.assertIn('apple/PersonaLink/App', link_app)
         # And the core-only build without the moved feature modules (#14017), split into its own lane in #14496.
-        core_only = script[script.index('  fi\n  if [ "$LANE" = all ] || [ "$LANE" = ios-core-only ]; then'):script.index('fi\nif [ "$LANE" = ios18 ]; then')]
+        core_only = script[script.index('  fi\n  if [ "$LANE" = all ] || [ "$LANE" = ios-core-only ]; then'):script.index('fi\n' + FLOOR_RUNTIME_BRANCH)]
         self.assertIn("ci_run 'Generate core-only Apple project' 120 env PERSONA_CORE_ONLY=YES xcodegen generate", core_only)
         self.assertIn("ci_run 'Core-only iOS build' 1800", core_only)
         self.assertIn("ci_run 'Generate Apple project again (whole)' 120 xcodegen generate", core_only)
@@ -339,10 +386,33 @@ ci_run() {
         self.assertIn('PERSONA_APP_BUILD_LOGS="$OUTPUT/ios-device.log"', domain_log)
         device_log = ' 2>&1 | tee "$OUTPUT/ios-device.log"'
         self.assertIn('-disableAutomaticPackageResolution "${UNSIGNED[@]}" build' + device_log, script)
+        # The ios lane's device build moved to its own parallel ios-build job, and the offline test build gained
+        # CI-only compiler settings (#11828); both are pinned on their own.
+        device_split = script[script.index('  # The ios lane leaves this build to the ios-build lane'):
+                              script.index("  ci_run 'Unsigned iOS and embedded watch/extensions build'")]
+        self.assertIn('own parallel job', device_split)
+        build_speed = script[script.index('  # CI-only settings for the one offline test build'):
+                             script.index('  IOS_COMMON=(xcodebuild')]
+        self.assertIn('IOS_BUILD_SPEED=(GCC_GENERATE_DEBUGGING_SYMBOLS=NO COMPILER_INDEX_STORE_ENABLE=NO', build_speed)
         for lane in ('ios', 'ios-focused', 'ios-regressions'):
-            current = script.replace('ci_run "Download matching $platform 26.0 simulator runtime" 1200 python3 "$CI_ROOT/scripts/ci/apple_runtime.py" --platform "$platform" --download',
+            # The terminal VT package added native setup to every lane and a standalone package test.
+            current, terminal_vt_steps = re.subn(r"^  ci_run '[^'\n]*PersonaTerminalVT[^'\n]*' [^\n]+\n",
+                                                '', script, flags=re.M)
+            self.assertEqual(terminal_vt_steps, 4)
+            current = current.replace('ci_run "Download matching $platform 26.0 simulator runtime" 1200 python3 "$CI_ROOT/scripts/ci/apple_runtime.py" --platform "$platform" --download',
                                      'ci_run "Download matching $platform 26.0 simulator runtime" 1200 xcodebuild -downloadPlatform "$platform" -architectureVariant universal')
             current = current.replace('|vision', '')
+            terminal_start = current.index('  if [ "$LANE" = ios-terminal ]; then\n    # The selected tests')
+            terminal_end = current.index("  ci_run 'Verify hosted iOS test readiness'", terminal_start)
+            current = current[:terminal_start] + current[terminal_end:]
+            current = current.replace(' || [ "$LANE" = ios-terminal ]', '').replace('|ios-terminal', '')
+            current = current.replace(device_split, '').replace(' && [ "$LANE" != ios ]; then', '; then')
+            current = current.replace(build_speed, '').replace(' "${IOS_BUILD_SPEED[@]}" \\\n', ' \\\n')
+            # #34146 raised the iOS 26.0 test build's limit to the iOS 18 lanes' 3600 s.
+            raised = ('    # The hosted runner needs about 29 minutes for the app alone (#34146); the iOS 18 lanes already allow 3600 s.\n'
+                      '    BUILD_SECONDS=3600\n    UNIT_SECONDS=1800\n')
+            self.assertEqual(current.count(raised), 1)
+            current = current.replace(raised, '    BUILD_SECONDS=1800\n    UNIT_SECONDS=1800\n')
             current, exclusive_vision_branches = re.subn(
                 r'^if \[ "\$LANE" = vision \]; then\n.*?^elif \[ "\$LANE" = ios18 \]; then$',
                 'if [ "$LANE" = ios18 ]; then', current, flags=re.M | re.S)
@@ -560,7 +630,8 @@ ci_run() {
 
     def test_regression_lane_stops_after_two_strict_suites(self):
         script = SCRIPT.read_text()
-        selection = script[script.index('if [ "$LANE" = ios-regressions ]; then'):script.index('# A generic destination')]
+        selection_start = script.index('if [ "$LANE" = ios-regressions ]; then')
+        selection = script[selection_start:script.index('\nfi', selection_start)]
         self.assertEqual(re.findall(r'-only-testing:PersonaTests/(\w+)', selection), [
             'MainPagesStackTests', 'PhoneSystemToolsTests',
         ])
@@ -603,7 +674,7 @@ ci_run() {
         self.assertNotIn('IOS_EXCLUSIONS', selection)
         self.assertIn('if [ "$LANE" = ios-model-picker ] && [ "$platform" = watchOS ]; then', script)
         resolve = script.index('  resolve Persona')
-        guard = script.index('  if [ "$LANE" != ios-model-picker ] && [ "$LANE" != ios-core-only ]; then', resolve)
+        guard = script.index('  if [ "$LANE" != ios-model-picker ] && [ "$LANE" != ios-core-only ] && [ "$LANE" != ios ]; then', resolve)
         unsigned = script.index("ci_run 'Unsigned iOS and embedded watch/extensions build'", resolve)
         core_only_guard = script.index('  if [ "$LANE" = all ] || [ "$LANE" = ios-core-only ]; then', resolve)
         core_only = script.index("ci_run 'Core-only iOS build'", resolve)
@@ -743,7 +814,7 @@ ci_run() {
             for status in (0, 42):
                 with self.subTest(status=status):
                     env['SSH_STATUS'] = str(status)
-                    result = subprocess.run(['bash', '-c', shell], cwd=ROOT, env=env,
+                    result = subprocess.run([host_bash.bash(), '-c', shell], cwd=ROOT, env=env,
                                             text=True, capture_output=True, timeout=15)
                     self.assertEqual(result.returncode, status, result.stdout + result.stderr)
                     # The complete native suite runs from the disposable snapshot, with no filters or skips.
@@ -787,7 +858,7 @@ ci_run() {
         create = script.index('ci_run "Create stock iOS $IOS_VERSION test simulator" 100')
         readiness = script.index("ci_run 'Verify hosted iOS test readiness' 900")
         execution = script.index("test_batch ios-unit 'iOS offline unit and design/token tests'")
-        self.assertIn('BUILD_SECONDS=1800', script)
+        self.assertIn('BUILD_SECONDS=3600', script)
         self.assertIn('UNIT_SECONDS=1800', script)
         self.assertLess(build, create)
         self.assertLess(create, readiness)
@@ -806,7 +877,7 @@ ci_run() {
         self.assertLess(script.index('trap cleanup EXIT'), source)
         self.assertLess(source, script.index("ci_run 'Build PersonaCore XCFramework before package resolution'"))
         self.assertLess(source, script.index('if [ "$LANE" = all ] || [ "$LANE" = ios ] || [ "$LANE" = packages ]'))
-        device_build = script.index("ci_run 'Unsigned iOS and embedded watch/extensions build' 1800")
+        device_build = script.index("ci_run 'Unsigned iOS and embedded watch/extensions build' 2400")
         device_check = script.index("ci_run 'No CallKit in the device build' 300")
         simulator_build = script.index("ci_run 'Build iOS offline unit tests' ")
         simulator_check = script.index("ci_run 'No CallKit in the simulator build' 300")
@@ -964,6 +1035,84 @@ class AppleFloorResultsTests(unittest.TestCase):
             check()
         with patch.dict(summary, result="Passed", failedTests=0, testFailures=[]), self.assertRaises(ValueError):
             check()
+
+    def test_exact_cases_allow_bundle_prefix_and_print_each_passed_case(self):
+        first = "TerminalFeedTests/framesApplyInOrder()"
+        second = "TerminalFeedTests/theScreenEndsAtItsLastTextOrTheCursor()"
+        cases = [(first, "Passed"), ("PersonaTests/" + second, "Passed")]
+        code, output = self.run_exact([first, second], cases)
+        self.assertEqual(code, 0)
+        self.assertIn(f"passed case: {first}", output)
+        self.assertIn(f"passed case: {second}", output)
+        self.assertIn("2 exact test cases passed, zero failures/skips/restarts", output)
+
+    def test_exact_cases_reject_inventory_mismatches_and_non_passes(self):
+        first = "TerminalFeedTests/framesApplyInOrder()"
+        second = "TerminalFeedTests/theScreenEndsAtItsLastTextOrTheCursor()"
+        passed = [(first, "Passed"), (second, "Passed")]
+        for cases, failure in (
+            (passed[:1], "missing"),
+            (passed + [("OtherTests/extra()", "Passed")], "extra"),
+            ([(first, "Passed"), ("PersonaTests/" + first, "Passed")], "duplicate test status"),
+            ([(first, "Passed"), (second, "Failed")], "non-passing cases"),
+            ([(first, "Passed"), (second, "Skipped")], "non-passing cases"),
+            ([(first, "Passed"), (second, "Expected Failure")], "non-passing cases"),
+        ):
+            with self.subTest(cases=cases):
+                code, output = self.run_exact([first, second], cases)
+                self.assertEqual(code, 1)
+                self.assertIn(failure, output)
+                self.assertNotIn("passed case:", output)
+
+    def test_exact_cases_reject_known_restarts_and_inconsistent_summary(self):
+        case = "TerminalFeedTests/framesApplyInOrder()"
+        known_restart = f"{self.marker} in -[PersonaTests.{self.suite} {self.known}]"
+        for changes, failure in (
+            (dict(lines=[known_restart]), "unexpected test-host"),
+            (dict(lines=[self.marker]), "unexpected test-host"),
+            (dict(summary_changes={"passedTests": 2}), "required exactly 1 passing cases"),
+            (dict(summary_changes={"expectedFailures": 1}), "1 expected failures"),
+            (dict(summary_changes={"totalTestCount": 2}), "passed of 2"),
+            (dict(summary_changes={"skippedTests": 1}), "1 skipped"),
+            (dict(status=65), "xcodebuild exit 65"),
+        ):
+            with self.subTest(changes=changes):
+                code, output = self.run_exact([case], [(case, "Passed")], **changes)
+                self.assertEqual(code, 1)
+                self.assertIn(failure, output)
+                self.assertNotIn("passed case:", output)
+
+    def test_exact_cases_require_audited_destination_and_canonical_unique_requests(self):
+        case = "TerminalFeedTests/framesApplyInOrder()"
+        for args in (
+            ["--exact-case", case],
+            ["--ios18", "phone", "xcode.log", "--exact-case", "PersonaTests/" + case],
+            ["--ios18", "phone", "xcode.log", "--exact-case", case, "--exact-case", case],
+        ):
+            with self.subTest(args=args), patch("sys.stderr"), self.assertRaises(SystemExit) as error:
+                apple_result.main(["test.xcresult", *args])
+            self.assertEqual(error.exception.code, 2)
+
+    def run_exact(self, expected, cases, *, lines=(), summary_changes=None, status=0):
+        device = dict(platform="iOS Simulator", osVersion="18.6", deviceId="phone")
+        summary = dict(devicesAndConfigurations=[dict(device=device)], result="Passed", failedTests=0, skippedTests=0,
+                       testFailures=[], passedTests=len(expected), totalTestCount=len(expected), expectedFailures=0)
+        summary.update(summary_changes or {})
+        tests = {"testNodes": [dict(nodeType="Test Case", nodeIdentifier=name, result=result) for name, result in cases]}
+
+        def run(command, **_kwargs):
+            data = {"summary": summary, "tests": tests}[command[4]]
+            return subprocess.CompletedProcess(command, 0, json.dumps(data), "")
+
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "xcode.log"
+            log.write_text("\n".join(["Test run started", *lines]))
+            args = ["test.xcresult", "--ios18", "phone", str(log), "--xcode-status", str(status)]
+            for case in expected:
+                args.extend(["--exact-case", case])
+            with patch("builtins.print") as output:
+                code = apple_result.main(args, run)
+        return code, "\n".join(call.args[0] for call in output.call_args_list)
 
 
 
@@ -1295,6 +1444,7 @@ class AppleCoreOnlySplitTests(unittest.TestCase):
     PACKAGE_STEPS = (
         "PersonaSSH native tunnel integration tests",
         "PersonaCore strict-concurrency tests and C-binding fixture replay",
+        "PersonaTerminalVT strict-concurrency tests and C-binding fixture replay",
         "PersonaWire unit tests",
         "PersonaKit unit tests",
         "PersonaScreenCore unit tests",
@@ -1566,7 +1716,7 @@ class AppleCoreOnlySplitTests(unittest.TestCase):
                 "FAKE_XCODE_VERSION": xcode_version,
                 "CI_STEP_LOG": str(step_log),
             })
-            cmd = ["bash", str(SCRIPT)]
+            cmd = [host_bash.bash(), str(SCRIPT)]
             if lane is not None:
                 cmd.append(lane)
             result = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
@@ -1722,6 +1872,7 @@ class AppleCoreOnlySplitTests(unittest.TestCase):
         ios18_failure_upload = next(
             s for s in ios18_job["steps"]
             if s.get("uses", "").startswith("actions/upload-artifact@")
+            and self._eval_gha_if(s.get("if"), lane="ios18", failed=True)
         )
         template_ctx = {
             "inputs.lane": "ios",
@@ -1731,7 +1882,8 @@ class AppleCoreOnlySplitTests(unittest.TestCase):
         }
         core_artifact = self._expand_gha_template(core_upload["with"]["name"], template_ctx)
         apple_artifact = self._expand_gha_template(apple_failure_upload["with"]["name"], template_ctx)
-        ios18_artifact = self._expand_gha_template(ios18_failure_upload["with"]["name"], template_ctx)
+        ios18_artifact = self._expand_gha_template(ios18_failure_upload["with"]["name"],
+                                                 dict(template_ctx, **{"inputs.lane": "ios18"}))
         self.assertNotEqual(
             core_artifact,
             apple_artifact,
@@ -1755,13 +1907,18 @@ class AppleCoreOnlySplitTests(unittest.TestCase):
                     runs_apple = self._eval_gha_if(apple_job.get("if"), lane=lane, event_name=event_name)
                     runs_core = self._eval_gha_if(core_job.get("if"), lane=lane, event_name=event_name)
                     runs_ios18 = self._eval_gha_if(ios18_job.get("if"), lane=lane, event_name=event_name)
+                    # The ios lane's device build runs in its own parallel ios-build job (#11828).
+                    runs_build = self._eval_gha_if(jobs["ios-build"].get("if"), lane=lane, event_name=event_name)
+                    self.assertEqual(runs_build, lane in ("ios", "ios-build"))
                     vision_job = jobs["vision"]
                     self.assertEqual(self._eval_gha_if(vision_job["if"], lane=lane, event_name=event_name), lane == "vision")
                     if lane == "ios":
                         self.assertEqual((runs_apple, runs_core, runs_ios18), (True, True, False))
                     elif lane == "ios-core-only":
                         self.assertEqual((runs_apple, runs_core, runs_ios18), (False, True, False))
-                    elif lane == "ios18":
+                    elif lane == "ios-build":
+                        self.assertEqual((runs_apple, runs_core, runs_ios18), (False, False, False))
+                    elif lane in ("ios18", "ios-terminal"):
                         self.assertEqual(
                             (runs_apple, runs_core, runs_ios18),
                             (False, False, event_name == "workflow_dispatch"),
@@ -1803,6 +1960,8 @@ class AppleCoreOnlySplitTests(unittest.TestCase):
         self.assertTrue(self._eval_gha_if(apple_wf["jobs"]["ios-core-only"].get("if"), lane=called_lane, event_name="workflow_call"))
         self.assertFalse(apple_wf["jobs"]["apple"].get("continue-on-error"))
         self.assertFalse(apple_wf["jobs"]["ios-core-only"].get("continue-on-error"))
+        self.assertTrue(self._eval_gha_if(apple_wf["jobs"]["ios-build"].get("if"), lane=called_lane, event_name="workflow_call"))
+        self.assertFalse(apple_wf["jobs"]["ios-build"].get("continue-on-error"))
 
         # Confirm scripts/ci/required.py fails CI required when apple fails/cancels and skips cleanly when unselected.
         all_platforms = ("server", "web", "android", "apple", "core", "runtimes", "desktop", "scripts")
@@ -1829,12 +1988,13 @@ class AppleCoreOnlySplitTests(unittest.TestCase):
             ["apple: not selected but failure"],
         )
 
-    def test_ios_lane_skips_core_only_build_and_keeps_device_and_unit_tests(self):
+    def test_ios_lane_skips_core_only_and_device_builds_and_keeps_unit_tests(self):
         result, steps = self._run_apple_lane("ios")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         labels = [step["label"] for step in steps]
 
-        for forbidden in self.CORE_ONLY_STEPS:
+        # Both run in their own parallel jobs of the same workflow call (#14496, #11828).
+        for forbidden in self.CORE_ONLY_STEPS + self.ORDINARY_DEVICE_STEPS:
             self.assertNotIn(forbidden, labels, f"ios lane must not run {forbidden!r}")
         self.assertFalse(
             any(self._step_has_core_only(s) for s in steps),
@@ -1844,16 +2004,16 @@ class AppleCoreOnlySplitTests(unittest.TestCase):
         expected_in_order = [
             "No CallKit in Apple sources and build settings",
             "Build PersonaCore XCFramework before package resolution",
+            "Build PersonaTerminalVT XCFramework before package resolution",
             "Generate Apple project",
             "PersonaSSH native tunnel integration tests",
+            "PersonaTerminalVT strict-concurrency tests and C-binding fixture replay",
             "PersonaKit unit tests",
             "Blocking calls on the main actor (isolation lint)",
             "Resolve Swift packages (Persona)",
-            "Unsigned iOS and embedded watch/extensions build",
-            "No CallKit in the device build",
-            "Debug view stack frames (device build)",
             "Generate iPhone-only offline unit-test project",
             "Build iOS offline unit tests",
+            "No CallKit in the simulator build",
             "Create stock iOS 26.0 test simulator",
             "Verify hosted iOS test readiness",
             "iOS offline unit and design/token tests",
@@ -1986,6 +2146,7 @@ class AppleCoreOnlySplitTests(unittest.TestCase):
             "ios-ipad-diagnostic",
             "packages",
             "ios18",
+            "ios-terminal",
         )
         for lane in other_lanes:
             with self.subTest(lane=lane):
@@ -2006,7 +2167,110 @@ class AppleCoreOnlySplitTests(unittest.TestCase):
                     self.assertIn("PersonaKit unit tests", labels)
                     self.assertNotIn("Unsigned iOS and embedded watch/extensions build", labels)
 
-    def test_no_timeout_or_budget_increased_compared_to_pre_split_baseline(self):
+    def test_terminal_lane_builds_and_runs_one_suite_on_the_owned_floor_simulator(self):
+        result, steps = self._run_apple_lane("ios-terminal", xcode_version="Xcode 26.3\nBuild version 17E100\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        by_label = {step["label"]: step for step in steps}
+        ordered = (
+            "Build PersonaCore for the simulator",
+            "Build PersonaTerminalVT for the simulator",
+            "Generate iPhone-only offline unit-test project",
+            "Build iOS offline unit tests",
+            "No CallKit in the simulator build",
+            "Create stock iOS 18.6 test simulator",
+            "Run TerminalFeedTests on the hosted iOS 18.6 simulator",
+            "Verify exact TerminalFeedTests results",
+            "Collect terminal simulator results",
+            "Delete owned simulator",
+        )
+        self.assertEqual([step["label"] for step in steps if step["label"] in ordered], list(ordered))
+        for label in self.CORE_ONLY_STEPS + self.ORDINARY_DEVICE_STEPS + self.PACKAGE_STEPS:
+            self.assertNotIn(label, by_label)
+        for label in ("Verify hosted iOS test readiness", "Grant Reminders access to the owned test app",
+                      "iOS offline unit and design/token tests", "iOS HTML card tests (separate batch)",
+                      "Create stock regular-width About test simulator"):
+            self.assertNotIn(label, by_label)
+        self.assertIn("terminal-feed", by_label[ordered[2]]["command"])
+        build, test = (by_label[label]["command"] for label in (ordered[3], ordered[6]))
+        selector = "-only-testing:PersonaTests/TerminalFeedTests"
+        for command in (build, test):
+            self.assertIn("PersonaOfflineUnitTests", command)
+            self.assertEqual([arg for arg in command if arg.startswith(("-only-testing:", "-skip-testing:"))],
+                             [selector])
+        self.assertIn("build-for-testing", build)
+        self.assertIn("test-without-building", test)
+        self.assertIn("platform=iOS Simulator,id=11111111-1111-1111-1111-111111111111", test)
+        verification = by_label[ordered[7]]["command"]
+        self.assertEqual(verification[verification.index("--ios18") + 1], "11111111-1111-1111-1111-111111111111")
+        self.assertCountEqual(
+            [verification[i + 1] for i, arg in enumerate(verification) if arg == "--exact-case"],
+            ["TerminalFeedTests/" + method + "()" for method in (
+                "framesApplyInOrder", "theScreenEndsAtItsLastTextOrTheCursor", "shadowIsOffByDefault",
+                "optedInShadowKeepsRenderedRowsCursorAndScrollback",
+                "shadowFailureLeavesTheFeedLiveUntilTheNextWholeFrame",
+            )],
+        )
+
+    def test_terminal_workflow_publishes_only_verified_test_results_on_success(self):
+        steps = yaml.safe_load(self.WORKFLOW.read_text())["jobs"]["ios18"]["steps"]
+        full = next(step for step in steps if step.get("run") == "scripts/ci/apple.sh ios18")
+        terminal = next(step for step in steps if step.get("run") == "scripts/ci/apple.sh ios-terminal")
+        self.assertEqual(full["if"], "inputs.lane == 'ios18'")
+        self.assertEqual(terminal["if"], "inputs.lane == 'ios-terminal'")
+        upload = next(step for step in steps if step.get("name") == "Upload terminal test results")
+        self.assertEqual(upload["if"], "success() && inputs.lane == 'ios-terminal'")
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+        directory = terminal["env"]["CI_APPLE_DIAGNOSTICS"]
+        self.assertEqual(upload["with"]["path"].splitlines(),
+                         [directory + "/ios-unit.xcresult", directory + "/ios-unit.log"])
+
+    def test_ios_build_job_runs_the_device_build_in_parallel(self):
+        workflow = yaml.safe_load(self.WORKFLOW.read_text())
+        jobs = workflow["jobs"]
+        build_job, core_job = jobs["ios-build"], jobs["ios-core-only"]
+        self.assertFalse(build_job.get("needs"), "ios-build must run in parallel without needs:")
+        self.assertFalse(build_job.get("continue-on-error"))
+        self.assertEqual(build_job["runs-on"], "macos-26")
+        self.assertEqual(build_job["timeout-minutes"], 60)
+        self.assertEqual(build_job["env"]["DEVELOPER_DIR"], self.PINNED_DEVELOPER_DIR)
+        # The same preparation as ios-core-only; only the lane, its diagnostics and the step names differ.
+        same = [dict(step, name=None) for step in core_job["steps"]]
+        for step in same:
+            for key in ("env", "with", "run"):
+                if isinstance(step.get(key), dict):
+                    step[key] = {k: v.replace("ios-core-only", "ios-build") if isinstance(v, str) else v
+                                 for k, v in step[key].items()}
+                elif isinstance(step.get(key), str):
+                    step[key] = step[key].replace("ios-core-only", "ios-build")
+        self.assertEqual([dict(step, name=None) for step in build_job["steps"]], same)
+        runs = [step["run"] for step in build_job["steps"] if "apple.sh" in step.get("run", "")]
+        self.assertEqual(runs, ["scripts/ci/apple.sh ios-build"])
+
+        result, steps = self._run_apple_lane("ios-build")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        labels = [step["label"] for step in steps]
+        for label in self.ORDINARY_DEVICE_STEPS + ("The app keeps the domain results (AppleDomain)",):
+            self.assertIn(label, labels)
+        for label in self.PACKAGE_STEPS + self.CORE_ONLY_STEPS + ("Build iOS offline unit tests",):
+            self.assertNotIn(label, labels)
+
+    def test_only_the_offline_test_build_uses_the_ci_compiler_settings(self):
+        script = SCRIPT.read_text()
+        settings = ("GCC_GENERATE_DEBUGGING_SYMBOLS=NO COMPILER_INDEX_STORE_ENABLE=NO\n"
+                    "    'OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-size-limit 100')")
+        self.assertIn("  IOS_BUILD_SPEED=(" + settings, script)
+        self.assertEqual(script.count('"${IOS_BUILD_SPEED[@]}"'), 1)
+        build = script.index("ci_run 'Build iOS offline unit tests'")
+        self.assertLess(build, script.index('"${IOS_BUILD_SPEED[@]}"'))
+        self.assertLess(script.index('"${IOS_BUILD_SPEED[@]}"'), script.index('build-for-testing', build))
+        # Local and release builds keep the project's settings.
+        for path in ("apple/project.yml", "scripts/app/sim.sh", "scripts/release/release.sh"):
+            text = (ROOT / path).read_text()
+            self.assertNotIn("driver-batch-size-limit", text, path)
+            self.assertNotIn("driver-batch-count", text, path)
+            self.assertNotIn("COMPILER_INDEX_STORE_ENABLE", text, path)
+
+    def test_budgets_respect_pre_split_baseline_and_reviewed_unsigned_build_limit(self):
         # Compare .github/workflows/apple-test.yml job timeouts and inline ci_run timeouts against the pre-#14496 commit.
         baseline_ref = "6d8f97f71faf6e370bbbcafbbec3deece631c9d3"
         base_wf_text = subprocess.run(
@@ -2051,6 +2315,7 @@ class AppleCoreOnlySplitTests(unittest.TestCase):
         base_step_max = {}
         for label, seconds in base_budgets["steps"]:
             base_step_max[label] = max(base_step_max.get(label, 0), seconds)
+        base_step_max["Unsigned iOS and embedded watch/extensions build"] = 2400
         for label, seconds in curr_budgets["steps"]:
             if label in base_step_max:
                 self.assertLessEqual(
@@ -2064,6 +2329,8 @@ class AppleCoreOnlySplitTests(unittest.TestCase):
         for label, tok in curr_budgets["variable_steps"]:
             self.assertIn(tok, allowed_vars, f"unexpected variable timeout {tok!r} for {label!r}")
 
+        # Reviewed: the iOS 26.0 test build (second BUILD_SECONDS) needs 3600 s on the hosted runner, as iOS 18 (#34146).
+        base_budgets["BUILD_SECONDS"][1] = 3600
         for var_name in ("BUILD_SECONDS", "UNIT_SECONDS"):
             self.assertTrue(base_budgets[var_name], f"baseline {var_name} missing")
             self.assertEqual(

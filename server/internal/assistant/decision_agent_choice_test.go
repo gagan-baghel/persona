@@ -1,77 +1,16 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
-
-func TestExactDecisionOption(t *testing.T) {
-	options := []DecisionOption{{Label: "Small rollout"}, {Label: "Full rollout"}}
-	for _, tc := range []struct {
-		name, text, want string
-	}{
-		{"first letter", "A", "Small rollout"},
-		{"second letter", "B", "Full rollout"},
-		{"lowercase letter", "b", "Full rollout"},
-		{"letter punctuation", "\u300c B!\u300d", "Full rollout"},
-		{"full label", "Full rollout", "Full rollout"},
-		{"label spacing", " Full \trollout! ", "Full rollout"},
-		{"label punctuation", "Full-rollout", "Full rollout"},
-		{"incomplete label", "Full", ""},
-		{"label case is exact", "full rollout", ""},
-		{"prose", "I choose B", ""},
-		{"two letters", "A/B", ""},
-		{"negation", "Not B, A", ""},
-		{"out of range", "C", ""},
-		{"number", "2", ""},
-		{"empty", " \t\n", ""},
-		{"punctuation only", "!?...", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := exactDecisionOption(tc.text, options); got != tc.want {
-				t.Fatalf("exactDecisionOption(%q) = %q, want %q", tc.text, got, tc.want)
-			}
-		})
-	}
-	t.Run("four options preserve displayed order", func(t *testing.T) {
-		four := append(options, DecisionOption{Label: "Wait"}, DecisionOption{Label: "Cancel"})
-		if got := exactDecisionOption("D.", four); got != "Cancel" {
-			t.Fatalf("fourth letter chose %q", got)
-		}
-	})
-	for _, tc := range []struct {
-		name, text string
-		options    []DecisionOption
-	}{
-		{"duplicate normalized labels", "Ship now", []DecisionOption{{Label: "Ship now"}, {Label: "Ship-now"}}},
-		{"letter conflicts with label", "A", []DecisionOption{{Label: "B"}, {Label: "A"}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := exactDecisionOption(tc.text, tc.options); got != "" {
-				t.Fatalf("ambiguous answer %q chose %q", tc.text, got)
-			}
-		})
-	}
-}
-
-func agentChoiceMessage(t *testing.T, s *Service, r SessionRef, text string) {
-	t.Helper()
-	raw, err := json.Marshal(assistantwire.UserSpokeParams{SessionRef: r, Text: text})
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := &BusHub{svc: s}
-	if err := b.event(context.Background(), busEvent{name: assistantwire.EventUserSpoke, params: raw}); err != nil {
-		t.Fatal(err)
-	}
-}
 
 func TestAgentDecisionExactChoiceSettlesWithoutSupervisor(t *testing.T) {
 	for _, letter := range []string{"A", "B"} {
@@ -162,7 +101,7 @@ func TestAgentDecisionUnclearTextDoesNotChoose(t *testing.T) {
 	}
 }
 
-type failingAgentDecisionStore struct{ *db.DB }
+type failingAgentDecisionStore struct{}
 
 func (s failingAgentDecisionStore) InsertTodoDecision(context.Context, db.TodoDecisionRow) (bool, error) {
 	return false, errors.New("decision write unavailable")
@@ -170,7 +109,7 @@ func (s failingAgentDecisionStore) InsertTodoDecision(context.Context, db.TodoDe
 
 func TestAgentDecisionWriteFailureKeepsTheAskPaused(t *testing.T) {
 	database := todoTestDB(t)
-	s, f, todo, _, _ := conclusionServiceOn(t, failingAgentDecisionStore{database}, false)
+	s, f, todo, _, _ := conclusionServiceOn(t, overrideDB(database, failingAgentDecisionStore{}), false)
 	waitsForReview(t, s, f, todo.ID, "The owner needs to choose a rollout.")
 	reviewTask(t, s, todo.ID, rolloutDecision())
 	a := askOf(s, todo.ID)

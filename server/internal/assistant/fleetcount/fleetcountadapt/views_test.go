@@ -5,6 +5,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/agentviewwire"
 	"github.com/nwverse/persona/server/internal/assistant/fleetcount"
@@ -125,5 +126,29 @@ func TestAttachViewsSkipsRefusedSessionsAndCopiesOnWrite(t *testing.T) {
 	}
 	if kept.View() != nil {
 		t.Fatal("writing the view changed another copy of the row")
+	}
+}
+
+func TestNativeQuestionAttentionFollowsAnswerState(t *testing.T) {
+	queued := proto.QueueAnswer(time.Now())
+	for _, tc := range []struct {
+		name             string
+		delivery         proto.AnswerDelivery
+		unknown, counted bool
+	}{
+		{name: "open", counted: true},
+		{name: "queued", delivery: queued},
+		{name: "unconfirmed", delivery: queued.AfterAttempt(proto.AnswerUnconfirmed)},
+		{name: "unreadable", unknown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			list := []proto.Session{{MachineID: "studio", SessionID: "chat", State: proto.StateWorking, Status: proto.StatusWorking}}
+			cards := []proto.Interaction{{ID: "cxq_a1", SessionID: "chat", MachineID: "studio", Kind: proto.IxQuestion,
+				ToolName: "request_user_input_async", Agent: "codex", AnswerState: tc.delivery, QuestionSourceUnavailable: tc.unknown}}
+			AttachViews(list, func(*proto.Session) bool { return false }, cards)
+			if v := list[0].View(); v == nil || v.Counted != tc.counted || (v.Phase == agentviewwire.AgentPhaseNeedsYou) != tc.counted {
+				t.Fatalf("view %+v, want needs you = %v", v, tc.counted)
+			}
+		})
 	}
 }

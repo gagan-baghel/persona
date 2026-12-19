@@ -1,5 +1,8 @@
 {
   "back_to_chat": "Back to chat",
+  "keep_in_unread": "Keep in Unread",
+  "kept_in_unread": "Kept in Unread",
+  "keep_in_unread_failed": "Couldn't keep in Unread: {error}",
   "mark_seen": "Mark as seen",
   "unpin": "Unpin",
   "pin": "Pin",
@@ -9,6 +12,7 @@
   "hand_to_persona": "Hand to Persona",
   "move_to_other_todo": "Move to another to-do…",
   "link_to_todo": "Link to to-do…",
+  "move_to_direction": "Move to direction…",
   "unlink": "Unlink",
   "copy_folder": "Copy folder path",
   "copy_resume": "Copy resume command",
@@ -28,10 +32,17 @@
   "mark_all_seen_body_one": "Mark {count} unread session as seen? It changes on your phone and other browsers too.",
   "mark_all_seen_body_other": "Mark {count} unread sessions as seen? They change on your phone and other browsers too.",
   "open_space": "Open space page",
+  "open_spatial_window": "Open in spatial window",
+  "open_in_split": "Open in split stage",
   "archive": "Archive",
   "close": "Close…",
   "archive_busy": "Busy now: archive it once it's done",
   "close_busy": "Busy now: it can't be closed while it works, waits, loops or runs a server",
   "archived_agents": "Archived sessions",
-  "worktree_source_unavailable": "Open this repository in a terminal workspace that supports worktrees."
+  "worktree_source_unavailable": "Open this repository in a terminal workspace that supports worktrees.",
+  "developer": "Developer",
+  "section_conversation": "Conversation",
+  "section_view": "View",
+  "section_terminal": "Terminal",
+  "section_organize": "Organize"
 }

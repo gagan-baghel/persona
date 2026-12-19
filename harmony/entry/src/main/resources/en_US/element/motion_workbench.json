@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "fold_posture_wide_workbench",
+      "value": "Wide Workbench"
+    },
+    {
+      "name": "settings_appearance_haptics_title",
+      "value": "Haptic Feedback"
+    },
+    {
+      "name": "settings_appearance_haptics_note",
+      "value": "Subtle tactile feedback on taps, switches, and confirmations."
+    }
+  ]
+}

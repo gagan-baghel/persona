@@ -24,6 +24,7 @@ import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -62,8 +63,9 @@ import java.io.File
 import java.lang.reflect.Proxy
 
 /**
- * Settings › Phone data and call / calendar confirmations in each language (docs/protocol/i18n.md), Glass light, dark
- * and large text. PNGs go to `build/i18n-shots/` (or `-Dpersona.shots=<dir>`).
+ * Settings › Phone data (with the Calls, Messages, Alarms and Music switches) and call / calendar / alarm confirmations in each
+ * language (docs/protocol/i18n.md), Glass light, dark and large text. PNGs go to `build/i18n-shots/` (or
+ * `-Dpersona.shots=<dir>`).
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -76,13 +78,13 @@ class PhoneToolsShotsTest {
     private fun out(): File = File(System.getProperty("persona.shots") ?: "build/i18n-shots").also { it.mkdirs() }
 
     @Config(sdk = [35], qualifiers = "zh-w400dp-h1800dp-xhdpi")
-    @Test fun simplifiedChinese() = shots("zh", "手机数据", "已授权", "确认手机操作", "允许", "电话")
+    @Test fun simplifiedChinese() = shots("zh", "手机数据", "已授权", "确认手机操作", "允许", "电话", "短信", "闹钟和计时器", "音乐")
 
     @Config(sdk = [35], qualifiers = "en-w400dp-h1800dp-xhdpi")
-    @Test fun english() = shots("en", "Phone data", "Allowed", "Confirm phone action", "Allow", "Phone calls")
+    @Test fun english() = shots("en", "Phone data", "Allowed", "Confirm phone action", "Allow", "Phone calls", "Messages", "Alarms and timers", "Music")
 
     @Config(sdk = [35], qualifiers = "ja-w400dp-h1800dp-xhdpi")
-    @Test fun japanese() = shots("ja", "スマートフォンのデータ", "許可済み", "スマートフォンの操作を確認", "許可", "電話")
+    @Test fun japanese() = shots("ja", "スマートフォンのデータ", "許可済み", "スマートフォンの操作を確認", "許可", "電話", "メッセージ", "アラームとタイマー", "ミュージック")
 
     @Config(sdk = [35], qualifiers = "zh-w400dp-h1800dp-xhdpi")
     @Test fun simplifiedChineseLargeCall() = largeCall("zh", "手机数据", "已授权", "确认手机操作", "允许", "电话")
@@ -96,11 +98,11 @@ class PhoneToolsShotsTest {
     private fun largeCall(language: String, title: String, granted: String, confirmTitle: String, allow: String, calls: String) {
         // A dialog has its own window: set the configuration before mounting, not only the composition's density.
         RuntimeEnvironment.setFontScale(2f)
-        shots(language, title, granted, confirmTitle, allow, calls, largeCallOnly = true)
+        shots(language, title, granted, confirmTitle, allow, calls, messages = null, alarms = null, music = null, largeCallOnly = true)
     }
 
     private fun shots(language: String, title: String, granted: String, confirmTitle: String, allow: String, calls: String,
-        largeCallOnly: Boolean = false) {
+        messages: String?, alarms: String?, music: String?, largeCallOnly: Boolean = false) {
         val app = ApplicationProvider.getApplicationContext<Application>()
         // A mix of states: contacts allowed, location only approximate, calendar read only, the rest not asked yet.
         Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS, Manifest.permission.ACCESS_COARSE_LOCATION,
@@ -143,6 +145,8 @@ class PhoneToolsShotsTest {
             val appearances = listOf(Triple("light", false, 1f), Triple("dark", true, 1f), Triple("light-xl", false, 2f))
             for ((suffix, isDark, scale) in appearances) {
                 dark = isDark; fontScale = scale
+                // Back to the top: the last appearance ended scrolled down to the Music row, past the first rows.
+                rule.onNode(hasScrollAction()).performScrollToIndex(0)
                 rule.waitForIdle()
                 rule.onNodeWithText(title).assertExists()
                 rule.onNodeWithText(granted).assertExists()
@@ -150,6 +154,24 @@ class PhoneToolsShotsTest {
                 rule.onNode(hasScrollAction()).performScrollToNode(hasText(calls))
                 rule.onNodeWithText(calls).assertExists()
                 capture(rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap(), "phone-tools-calls-$language-$suffix")
+                if (messages != null) {
+                    // The Messages switch (#4050), off by default, below Calls.
+                    rule.onNode(hasScrollAction()).performScrollToNode(hasText(messages))
+                    rule.onNodeWithText(messages).assertExists()
+                    capture(rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap(), "phone-tools-messages-$language-$suffix")
+                }
+                if (alarms != null) {
+                    // The Alarms and timers switch (#4050), off by default, below Messages.
+                    rule.onNode(hasScrollAction()).performScrollToNode(hasText(alarms))
+                    rule.onNodeWithText(alarms).assertExists()
+                    capture(rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap(), "phone-tools-alarms-$language-$suffix")
+                }
+                if (music != null) {
+                    // The Music switch (#4050), off by default, below Alarms and timers; its Allow opens notification access.
+                    rule.onNode(hasScrollAction()).performScrollToNode(hasText(music))
+                    rule.onNodeWithText(music).assertExists()
+                    capture(rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap(), "phone-tools-music-$language-$suffix")
+                }
             }
             val event = CalendarArguments.parse(kotlinx.serialization.json.buildJsonObject {
                 put("title", kotlinx.serialization.json.JsonPrimitive("Weekly sync"))
@@ -185,6 +207,33 @@ class PhoneToolsShotsTest {
         }
         callAsking.cancel()
         rule.waitForIdle()
+        // Alarm, timer and cancel cards (#4050): a weekly alarm with a label, a timer, turning an alarm off.
+        val alarmCards = listOf(
+            "alarm" to AlarmsTool.alarmConfirmation(kotlinx.serialization.json.buildJsonObject {
+                put("time", kotlinx.serialization.json.JsonPrimitive("07:30"))
+                put("repeat", kotlinx.serialization.json.JsonArray(listOf("mon", "wed", "fri").map { kotlinx.serialization.json.JsonPrimitive(it) }))
+                put("label", kotlinx.serialization.json.JsonPrimitive("Gym"))
+            }),
+            "timer" to AlarmsTool.timerConfirmation(kotlinx.serialization.json.buildJsonObject {
+                put("seconds", kotlinx.serialization.json.JsonPrimitive(5400))
+                put("label", kotlinx.serialization.json.JsonPrimitive("Tea"))
+            }),
+            "alarm-cancel" to AlarmsTool.cancelConfirmation(kotlinx.serialization.json.buildJsonObject {
+                put("id", kotlinx.serialization.json.JsonPrimitive("android-alarm-07:30"))
+            }),
+        )
+        for ((kind, card) in alarmCards) {
+            val asking = scope.launch { runtime.confirmations.confirm(card) }
+            for ((suffix, isDark, scale) in callAppearances) {
+                dark = isDark; fontScale = scale
+                rule.waitForIdle()
+                rule.onNodeWithText(confirmTitle).assertExists()
+                rule.onNode(hasText(allow) and hasAnyAncestor(isDialog())).assertExists()
+                capture(rule.onNode(isDialog()).captureToImage().asAndroidBitmap(), "phone-$kind-confirm-$language-$suffix")
+            }
+            asking.cancel()
+            rule.waitForIdle()
+        }
         runtime.close()
     }
 

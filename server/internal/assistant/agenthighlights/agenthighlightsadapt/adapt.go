@@ -31,13 +31,18 @@ type Record struct {
 	PinSpace          bool
 	Folded            bool
 	HiddenByDirectory bool
-	IsBotmux          bool
+	IsBotmux          bool // also recognized from the row itself (isBotmux)
 	ShowBotmux        bool
 	TodoOpen          bool
 	TodoUrgent        bool
 	TodoTitle         string
 	DirectionMember   bool
 	DirectionTitle    string
+	// Supervised: the session's open to-do is a task the assistant handed out and follows up (Persona supervises it
+	// on the owner's behalf). A quiet task's session (Session.Quiet) counts as supervised too.
+	Supervised bool
+	// External marks a session started by an extension or a scoped token.
+	External bool
 }
 
 // Project ranks records into deterministic tiered Agents Highlights at instant now.
@@ -85,7 +90,7 @@ func toCandidate(rec Record, idx int) (agenthighlights.Candidate, bool) {
 		lineage = agenthighlights.LineageFolded()
 	}
 	visibility := agenthighlights.VisibilityShown()
-	if rec.HiddenByDirectory || sess.HiddenByDirectory() || (rec.IsBotmux && !rec.ShowBotmux) {
+	if rec.HiddenByDirectory || sess.HiddenByDirectory() || ((rec.IsBotmux || isBotmux(sess)) && !rec.ShowBotmux) {
 		visibility = agenthighlights.VisibilityHidden()
 	}
 
@@ -137,6 +142,12 @@ func toCandidate(rec Record, idx int) (agenthighlights.Candidate, bool) {
 	if rec.DirectionMember {
 		direction = agenthighlights.DirectionMember()
 	}
+	delegation := agenthighlights.DelegationOwn()
+	if rec.Supervised || sess.Quiet {
+		delegation = agenthighlights.DelegationSupervised()
+	} else if rec.External {
+		delegation = agenthighlights.DelegationExternal()
+	}
 
 	seenAt := newerTime(sess.SeenAt, rec.SeenAt)
 	cand, candFail := outcome.Unpack(
@@ -144,7 +155,7 @@ func toCandidate(rec Record, idx int) (agenthighlights.Candidate, bool) {
 			Identity(role, archive, lineage, visibility).
 			State(activity, needsYou, rank, muting).
 			Signals(pin, quiet, woke, ema).
-			Context(todo, direction).
+			Context(todo, direction, delegation).
 			Times(
 				optionalInstant(sess.UpdatedAt),
 				optionalInstant(rec.LastOpenedAt),
@@ -159,11 +170,14 @@ func toCandidate(rec Record, idx int) (agenthighlights.Candidate, bool) {
 	return cand, true
 }
 
+// classifyState is the session's activity, whether it waits on the owner (a counted row or an unmuted awaits reply),
+// and its view rank. The error phase (an error, a usage limit, a restart that cut it off) is ActivityError and does not
+// wait on the owner by itself: Rank lets a fresh one into Needs you (agenthighlights freshStop).
 func classifyState(sess *proto.Session, muted bool) (agenthighlights.Activity, agenthighlights.NeedsYou, int) {
 	view := sess.View()
 	if view != nil {
 		needsYou := agenthighlights.NeedsYouNo()
-		if view.Counted || view.Phase == agentviewwire.AgentPhaseError || (!muted && sess.AwaitsReply) {
+		if view.Counted || (!muted && sess.AwaitsReply) {
 			needsYou = agenthighlights.NeedsYouYes()
 		}
 		rank := max(0, view.Rank)
@@ -204,16 +218,17 @@ func classifyState(sess *proto.Session, muted bool) (agenthighlights.Activity, a
 	// Fallback when Session.View() has not been attached.
 	needsYou := agenthighlights.NeedsYouNo()
 	rank := 9
-	if !muted && (sess.State == proto.StateNeedsYou || sess.PendingInteractions > 0 || sess.TurnError != "" || sess.AwaitsReply) {
+	if !muted && (sess.State == proto.StateNeedsYou || sess.PendingInteractions > 0 || sess.AwaitsReply) {
 		needsYou = agenthighlights.NeedsYouYes()
-		switch {
-		case sess.PendingInteractions > 0 || sess.State == proto.StateNeedsYou:
-			rank = 0
-		case sess.TurnError != "":
-			rank = 1
-		case sess.AwaitsReply:
-			rank = 2
-		}
+	}
+	switch {
+	case muted:
+	case sess.PendingInteractions > 0 || sess.State == proto.StateNeedsYou:
+		rank = 0
+	case sess.TurnError != "":
+		rank = 1
+	case sess.AwaitsReply:
+		rank = 2
 	}
 	switch {
 	case sess.State == proto.StateNeedsYou || sess.PendingInteractions > 0:
@@ -232,6 +247,11 @@ func classifyState(sess *proto.Session, muted bool) (agenthighlights.Activity, a
 	default:
 		return agenthighlights.ActivityIdle(), needsYou, rank
 	}
+}
+
+// isBotmux: a BotMux session, by its host, pane or id.
+func isBotmux(sess *proto.Session) bool {
+	return sess.Host == "botmux" || strings.HasPrefix(sess.PaneID, "botmux:") || strings.HasPrefix(sess.SessionID, "pane:botmux:")
 }
 
 func optionalInstant(t time.Time) instant.Instant {
@@ -341,6 +361,7 @@ func sessionSummary(s *proto.Session) *proto.Session {
 		SpaceID:                s.SpaceID,
 		SpaceName:              s.SpaceName,
 		SpaceIndex:             s.SpaceIndex,
+		SpaceRole:              s.SpaceRole,
 		SlotIndex:              s.SlotIndex,
 		ParentSpaceID:          s.ParentSpaceID,
 		SlotID:                 s.SlotID,
@@ -349,6 +370,7 @@ func sessionSummary(s *proto.Session) *proto.Session {
 		BackgroundWorking:      s.BackgroundWorking,
 		BackgroundWaiting:      s.BackgroundWaiting,
 		BackgroundStalledSince: s.BackgroundStalledSince,
+		ForegroundStalledSince: s.ForegroundStalledSince,
 		WokeByTask:             s.WokeByTask,
 		Starting:               s.Starting,
 		Quiet:                  s.Quiet,

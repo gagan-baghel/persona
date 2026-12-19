@@ -52,6 +52,9 @@ func TestReleaseBase(t *testing.T) {
 	for _, tc := range []struct{ base, version, want string }{
 		{"https://github.com/nwverse/persona/releases/latest/download", "0.6.1", "https://github.com/nwverse/persona/releases/download/v0.6.1"},
 		{"https://github.com/nwverse/persona/releases/latest/download/", "0.6.1", "https://github.com/nwverse/persona/releases/download/v0.6.1"},
+		{"https://github.com/nwverse/persona/releases/download/beta-channel", "0.18.0-beta.4", "https://github.com/nwverse/persona/releases/download/v0.18.0-beta.4"},
+		{"https://github.com/nwverse/persona/releases/download/beta-channel/", "0.18.0-beta.4", "https://github.com/nwverse/persona/releases/download/v0.18.0-beta.4"},
+		{"https://mirror.example/nwverse/persona/releases/download/beta-channel", "0.18.0-beta.4", ""},
 		{"https://github.com/nwverse/persona/releases/latest/download", "../0.6.1", ""}, // not a version
 		{"https://github.com/nwverse/persona/releases/latest/download", "", ""},
 		{"https://github.com/persona/releases/latest/download", "0.6.1", ""},             // not a repository

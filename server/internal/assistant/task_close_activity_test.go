@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -14,29 +16,15 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func setTaskViewer(t *testing.T, s *Service, machine, session string, viewing bool) {
-	t.Helper()
-	c := assistantwire.Clients{}
-	if viewing {
-		c.Viewing = []SessionRef{{MachineID: machine, SessionID: session}}
-	}
-	raw, _ := json.Marshal(c)
-	if !s.FleetEvent(context.Background(), assistantwire.EventClients, raw) {
-		t.Fatal("viewing report was not handled")
-	}
-}
-
 func TestTaskReviewRefusesOwnerActivityWithoutSideEffects(t *testing.T) {
 	for _, verdict := range []string{reviewAccepted, reviewCancelled} {
-		for _, activity := range []string{"message", "message bus", "view"} {
-			if verdict == reviewCancelled && activity == "view" {
-				continue // an open page alone does not hold a cancellation: TestMainConversationCancelIgnoresAnOpenPage
-			}
+		for _, activity := range []string{"message", "message bus"} {
 			t.Run(verdict+"/"+activity, func(t *testing.T) {
 				s, f := newTaskService(t)
 				setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
 				todo := startedTask(t, s, f)
 				ctx := context.Background()
+				setTaskViewer(t, s, "box", "s1", true)
 				switch activity {
 				case "message":
 					s.UserSpoke(ctx, SessionRef{MachineID: "box", SessionID: "s1"})
@@ -51,13 +39,11 @@ func TestTaskReviewRefusesOwnerActivityWithoutSideEffects(t *testing.T) {
 					if err := (&BusHub{svc: s}).event(ctx, busEvent{name: assistantwire.EventUserSpoke, params: raw}); err != nil {
 						t.Fatal(err)
 					}
-				case "view":
-					setTaskViewer(t, s, "box", "s1", true)
 				}
 				before, feed := todoNow(s, todo.ID), feedKinds(s, "conv1")
 				_, err := runJSON(t, s, "conv1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": verdict})
 				if err == nil || !strings.Contains(err.Error(), "cannot be closed") ||
-					!strings.Contains(err.Error(), "user") || !strings.Contains(err.Error(), "retry") {
+					!strings.Contains(err.Error(), "within the last 10 minutes") || !strings.Contains(err.Error(), "retry") {
 					t.Fatalf("missing actionable refusal: %v", err)
 				}
 				after := todoNow(s, todo.ID)
@@ -185,6 +171,31 @@ func TestIdlePassDoesNotBypassClosedTaskGrace(t *testing.T) {
 	}
 }
 
+func TestDoneCloseFailsClosedWhenActivityUnknown(t *testing.T) {
+	ctx := context.Background()
+	s, f := newTaskService(t)
+	startedTask(t, s, f)
+	old := time.Now().Add(-2 * time.Hour)
+	row := idleAgent(old)
+	row.Status, row.State, row.SessionID, row.Work = proto.StatusDone, proto.StateIdle, "activity-a", &proto.WorkState{Phase: proto.WorkDone}
+	f.setSessions("box", row)
+
+	st := newSettingsFaultStore()
+	st.failRead = taskActivityKey
+	s.setStore(func() Store { return st })
+	s.taskActivity.mu.Lock()
+	s.taskActivity.loaded, s.taskActivity.times = false, nil
+	s.taskActivity.mu.Unlock()
+	seen := idleSeen{{"box", "activity-a"}: old, idlePrimed("box"): time.Now()}
+
+	s.closeIdleAgents(ctx, taskCloseRefused{}, nil, seen)
+	assertFakeRetired(t, f)
+
+	st.failRead = ""
+	s.closeIdleAgents(ctx, taskCloseRefused{}, nil, seen)
+	assertFakeRetired(t, f, "activity-a")
+}
+
 func TestClosedTaskAgentWaitsForOwnerThenArchivesWithReason(t *testing.T) {
 	for _, accepted := range []bool{true, false} {
 		t.Run(map[bool]string{true: "completed", false: "cancelled"}[accepted], func(t *testing.T) {
@@ -269,6 +280,7 @@ func TestAcceptedPlannedTaskStaysClosedWhenOwnerChatsDirectly(t *testing.T) {
 		t.Fatal("fixture is not a planned task")
 	}
 	agentTurn(s, f, proto.StatusIdle, "READY", 0)
+	reportCleanFindings(t, s, todo)
 	reviewed := make(chan error, 1)
 	raw, _ := json.Marshal(map[string]any{"todo_id": todo.ID, "verdict": reviewAccepted, "note": "Disposable lifecycle probe", "checks": completeReviewChecks(todo)})
 	go func() {

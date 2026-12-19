@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 // What this manager's own readers of a machine's sessions cost (#3197): a turn end reads one session, the per-minute
@@ -189,10 +191,11 @@ func readsGoldenFleet(t *testing.T) *Service {
 		t.Fatal(err)
 	}
 	b.unlock()
+	s.publishListAtArchiveMark("mac") // separate reads of the same row share the published time
 	return s
 }
 
-// stateSince is the one value of a list that is the time it was first decorated.
+// stateSince is the one value of the list that depends on when it was published.
 var stateSince = regexp.MustCompile(`("state_since": ?)"[^"]*"`)
 
 // The list the apps get (sessions.list, the same rows fleet.sessions tells) is byte for byte what it was before the

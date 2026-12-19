@@ -3,11 +3,12 @@ package extmgr
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
-	"github.com/nwverse/persona/server/internal/extmgr/imessageport"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/imessagewire"
 )
@@ -18,7 +19,7 @@ import (
 // Mac comes from changed:
 //
 //   - the extension on with a Mac picked: that Mac;
-//   - else manager.json's imessage.machine, as before (kept one version, read-only, never written);
+//   - else manager.json's imessage.machine until it is migrated;
 //   - else no connector.
 //
 // hub.json's value moves into the extension once (migrateIMessage), marked so a Mac the user turns off later is not
@@ -26,57 +27,96 @@ import (
 // The Mac's node answers over plugin.node.call {id: imessage} when it says it has the built-in program, by the old
 // connector.* names when it does not (Machine.callBuiltinProgram).
 
-const imessageExtensionID = "imessage"
+const imessageExtensionID = imessagewire.ID
 
 // imessageMigratedKey marks manager.json's imessage.machine moved into the extension (or found nothing to move).
 const imessageMigratedKey = "imessage.migrated_to_extension"
 
-const imessageConfig = `{
-  "type": "object",
-  "properties": {
-    "machines": {"type": "array", "title": "读哪台 Mac", "description": "打开的那台 Mac 上的「信息」由 hub 只读读取（只能开一台：同一个 Apple ID 的 Mac 里是同一份）。开关即时生效。请先在该 Mac 上为 personad 开启「完全磁盘访问权限」，详细步骤见本页或对应连接器的状态说明。", "items": {"type": "string", "format": "machine", "x-os": ["darwin"]}, "uniqueItems": true, "maxItems": 1}
-  }
-}`
-
-// imessageManifest is the built-in Messages extension's manifest; nil in a build without the iMessage module, which
-// has no such extension.
-func imessageManifest(h *Manager) *extension.Manifest {
-	newRemote := imessageport.Factory(h.opts.Modules)
-	if newRemote == nil {
-		return nil
-	}
-	connector, _ := json.Marshal([]extension.ConnectorItem{{ID: imessagewire.ID, Name: newRemote(imessagewire.Config{}, "", nil).Name(),
-		Capabilities: []string{"status", "tools", "events", "inbox", "archive", "machines"}}})
-	return &extension.Manifest{ManifestVersion: extension.ManifestVersion, ID: imessageExtensionID, Name: "信息（iMessage）", Version: h.version,
-		Description: "读你一台 Mac 上「信息」App 的短信和 iMessage（只读，不发送），交给收件箱、知识库和助手。读哪台 Mac 在这里选；「交给 Persona」和删除已存的数据可在本页的收件箱与连接器设置中管理。",
-		Contributes: map[string]json.RawMessage{"connectors": connector}, Configuration: json.RawMessage(imessageConfig), Node: builtinNode("machines")}
+// imessageConfigSchema is the settings form's canonical (English) schema; imessageTranslations supplies the
+// zh-Hans/ja field titles and descriptions through the extension L10n mechanism.
+func imessageConfigSchema() json.RawMessage {
+	ct := func(key string) string { return i18n.T(i18n.En, "hub-imessage_extension.cfg_"+key) }
+	return json.RawMessage(`{"type":"object","properties":{"machines":{"type":"array","title":` + jsonString(ct("machines_title")) +
+		`,"description":` + jsonString(ct("machines_description")) +
+		`,"items":{"type":"string","format":"machine","x-os":["darwin"]},"uniqueItems":true,"maxItems":1}}}`)
 }
 
-// imessageExtensionMachines is the Macs picked in the extension's settings, and whether it is on.
-func (h *Manager) imessageExtensionMachines() ([]string, bool) {
-	if h.extensions == nil || h.extensions.reg == nil {
-		return nil, false
+// Keep the installed settings, translations and node.command=builtin contract.
+// The Manager command and connector contribution come from the standard program.
+// The embedded reader needs neither package installation nor a new hub grant.
+func addIMessageBuiltin(reg *extension.Registry, m *extension.Manifest) error {
+	if !builtinHandoffShape(imessagewire.ID, m) {
+		return errors.New("invalid Messages connector manifest")
 	}
-	p := h.extensions.reg.Get(imessageExtensionID)
-	if p == nil {
-		return nil, false
+	m.Node = builtinNode("machines")
+	m.Permissions = extension.Permissions{}
+	m.Name = i18n.T(i18n.En, "hub-imessage_extension.manifest_name")
+	m.Description = i18n.T(i18n.En, "hub-imessage_extension.manifest_description")
+	m.Configuration = imessageConfigSchema()
+	return reg.AddBuiltinTranslated(m, "", false, imessageTranslations())
+}
+
+// imessageTranslations are the manifest's name, description and settings-form text in every language but English.
+func imessageTranslations() extension.Translations {
+	out := extension.Translations{}
+	for _, l := range []i18n.Lang{i18n.ZhHans, i18n.Ja} {
+		t := func(key string) string { return i18n.T(l, "hub-imessage_extension."+key) }
+		ct := func(key string) string { return i18n.T(l, "hub-imessage_extension.cfg_"+key) }
+		out[l] = &extension.Translation{
+			Name:        t("manifest_name"),
+			Description: t("manifest_description"),
+			Configuration: map[string]*extension.FieldText{
+				"machines": {Title: ct("machines_title"), Description: ct("machines_description")},
+			},
+		}
+	}
+	return out
+}
+
+func imessageRowPickedMac(row *extension.Extension) string {
+	if row == nil {
+		return ""
 	}
 	var cfg struct {
 		Machines []string `json:"machines"`
 	}
-	_ = json.Unmarshal(p.Record.Config, &cfg)
-	return cfg.Machines, p.Record.Enabled
+	if json.Unmarshal(row.Record.Config, &cfg) != nil || len(cfg.Machines) != 1 {
+		return ""
+	}
+	return cfg.Machines[0]
 }
 
-// imessageMachine is the Mac the connector should read now ("" none): the extension's, else hub.json's.
-func (h *Manager) imessageMachine() string {
-	if machines, on := h.imessageExtensionMachines(); on && len(machines) > 0 {
-		return machines[0]
+func (h *Manager) imessageRow() *extension.Extension {
+	if h.extensions == nil || h.extensions.reg == nil {
+		return nil
 	}
-	if im := h.cfg.IMessage; im.Configured() {
-		return im.Machine
+	return h.extensions.reg.SnapshotExact(imessageExtensionID)
+}
+
+func (h *Manager) imessageMachine(row *extension.Extension) string {
+	machine, _ := h.imessageSelection(row)
+	return machine
+}
+
+func (h *Manager) imessageSelection(row *extension.Extension) (machine string, legacy bool) {
+	if row != nil && row.Record.Enabled {
+		if machine := imessageRowPickedMac(row); machine != "" {
+			return machine, false
+		}
 	}
-	return ""
+	if row != nil && row.Record.Source != extension.SourceBuiltin || !h.cfg.IMessage.Configured() {
+		return "", false
+	}
+	if h.store != nil {
+		var migrated bool
+		if _, err := h.store.Setting(context.Background(), imessageMigratedKey, &migrated); err != nil {
+			return "", true
+		}
+		if migrated {
+			return "", false
+		}
+	}
+	return h.cfg.IMessage.Machine, true
 }
 
 // migrateIMessage moves manager.json's imessage.machine into the extension, once: the Mac's id in its settings, the
@@ -92,12 +132,12 @@ func (h *Manager) migrateIMessage(ctx context.Context) {
 		return
 	}
 	reg := h.extensions.reg
-	p := reg.Snapshot(imessageExtensionID)
-	if p == nil {
+	p := h.imessageRow()
+	if p == nil || p.Record.Source != extension.SourceBuiltin {
 		return
 	}
 	_, revision := reg.ConfigSnapshot(p)
-	if machines, _ := h.imessageExtensionMachines(); len(machines) > 0 {
+	if imessageRowPickedMac(p) != "" {
 		_ = h.store.PutSetting(ctx, imessageMigratedKey, true) // the user picked one already: theirs stands
 		return
 	}
@@ -121,34 +161,84 @@ func (h *Manager) migrateIMessage(ctx context.Context) {
 	h.logf("imessage: manager.json's imessage.machine moved to 设置 › 扩展 › 信息 (manager.json's is read-only now)")
 }
 
-// applyIMessage makes the connector read the Mac it should (imessageMachine): registered with it, taken out when
-// there is none, made again when the Mac changed.
-func (h *Manager) applyIMessage() {
-	_ = h.imessageSettingsMu.lock(context.Background())
-	defer h.imessageSettingsMu.unlock()
-	want := h.imessageMachine()
-	cur := h.imessage()
-	if cur != nil && want != "" && cur.Machine() == want {
+// retireIMessage runs under the runtime and settings locks. Keep the old slot
+// visible for Registry.Replace, but stop its workers and join outstanding reads
+// before switching the package, the Mac or the archive writer.
+func (h *Manager) retireIMessage(ctx context.Context) error {
+	const id = imessageExtensionID
+	previous := h.imessageProvider.Load()
+	if previous == nil && h.connectors.Get(id) == nil {
+		return nil
+	}
+	h.imessageArchive.revoke()
+	h.imessageEpoch.Add(1)
+	h.replaceIMessageProviderLocked(nil)
+	// Stopping the RPC process cancels its node calls. Join already admitted
+	// reads first so cancellation cannot look like a completed drain.
+	h.imessageReads.Lock()
+	h.imessageReads.Unlock()
+	ch := h.connectorChange(id)
+	ch.mu.Lock()
+	h.imessageMarkHostOffLocked()
+	h.connectors.StartOffAndWait(id)
+	ch.mu.Unlock()
+	if previous != nil {
+		h.stopIMessageNode(ctx, previous.machineID)
+	}
+	return h.imessageArchive.disable(ctx)
+}
+
+// Serialize withdrawal with a start already on the wire. A disconnected
+// node cannot read on its own: the reader serves requests only, and the
+// withdrawn lease is no longer renewed.
+func (h *Manager) stopIMessageNode(ctx context.Context, machine string) {
+	ps := h.extensions
+	lock := ps.nodes.lock(machine)
+	lock.Lock()
+	defer lock.Unlock()
+	ps.forgetNodeState(imessageExtensionID, machine)
+	m := h.machineByID(machine)
+	if m == nil || !m.isOnline() || !m.handsOff(imessageExtensionID) {
 		return
 	}
-	if cur != nil {
-		h.connectors.Remove(imessagewire.ID)
-	}
-	if want == "" {
-		return
-	}
-	if err := h.addIMessage(imessagewire.Config{Machine: want}); err != nil {
-		h.logf("imessage connector: %v", err)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := m.call(ctx, "plugin.node.stop", map[string]string{"id": imessageExtensionID}, nil); err != nil {
+		h.logf("imessage: stopping node reader: %v", err)
 	}
 }
 
+// applyIMessage reconciles the selected Mac after startup or a runtime change.
+// A rollback replaces the stopped package atomically, after its process exits.
+func (h *Manager) applyIMessage() {
+	_ = h.imessageSettingsMu.lock(context.Background())
+	defer h.imessageSettingsMu.unlock()
+	h.applyIMessageLocked()
+}
+
+func (h *Manager) applyIMessageLocked() {
+	defer h.applyIMessageHold(context.Background())
+	row := h.imessageRow()
+	if !h.trustedIMessageReader(row) {
+		h.replaceIMessageProviderLocked(nil)
+		return
+	}
+	want := h.imessageMachine(row)
+	if want == "" {
+		h.rememberIMessageMac(imessageRowPickedMac(row))
+	}
+	h.applyIMessageProvider(want, row.Record.UpdatedAt)
+}
+
 // An enabled extension without a Mac is not running yet: its form is the next step, and the connector appears once
-// one is picked. Do not turn hub.json's configured fallback into a setup failure.
+// one is picked. Do not turn hub.json's configured fallback into a setup failure. For an installed provider row the
+// manager.json fallback does not count (imessageMachine gates it on the built-in row): the package's own settings
+// own its Mac.
 func (ps *extensions) imessageView(ctx context.Context, p *extension.Extension, v *ExtensionView) {
 	if p.Record.ID != imessageExtensionID || !p.Record.Enabled || v.Status == extensionIncompatible || v.Status == host.StateError {
 		return
 	}
-	if machines, _ := ps.h.imessageExtensionMachines(); len(machines) > 0 || ps.h.cfg.IMessage.Configured() {
+	if ps.h.imessageMachine(p) != "" {
 		return
 	}
 	v.Status, v.NeedsSetup = extensionNeedsSetup, append(v.NeedsSetup, i18n.T(ps.h.contextLang(ctx), "hub-imessage_extension.no_mac"))
@@ -163,19 +253,12 @@ func (h *Manager) imessageOneMac(raw json.RawMessage) *extension.FieldError {
 	if json.Unmarshal(raw, &next) != nil || len(next.Machines) <= 1 {
 		return nil
 	}
-	cur, _ := h.imessageExtensionMachines()
+	cur := imessageRowPickedMac(h.imessageRow())
 	other := next.Machines[0]
-	for _, m := range next.Machines {
-		if slices.Contains(cur, m) {
-			other = m
-			break
-		}
+	if cur != "" && slices.Contains(next.Machines, cur) {
+		other = cur
 	}
-	name := other
-	if m := h.localMachine(other); m != nil {
-		name = m.name()
-	}
-	return &extension.FieldError{Path: "machines", Message: i18n.T(h.userLang(), "hub-imessage_extension.one_mac", i18n.Args{"name": name})}
+	return &extension.FieldError{Path: "machines", Message: i18n.T(h.userLang(), "hub-imessage_extension.one_mac", i18n.Args{"name": h.machineName(other)})}
 }
 
 var errNoIMessageMac = i18n.Err("hub-imessage_extension.no_mac")

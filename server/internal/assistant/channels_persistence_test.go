@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -24,7 +26,6 @@ func TestChannelUpdateSaveFailurePreservesPreferences(t *testing.T) {
 	})
 	s := newTestService(t, f)
 	st := s.store().(*memStore)
-	setIntegrationsV2(t, s, true)
 	put := func(body string) (int, string) {
 		t.Helper()
 		res := channelAPIRequest(t, s, http.MethodPut, "/api/v1/channels/examplechat", "full", body)
@@ -34,12 +35,12 @@ func TestChannelUpdateSaveFailurePreservesPreferences(t *testing.T) {
 		t.Fatalf("seed PUT: %d %s", status, body)
 	}
 	before := getChannelDetail(t, s, "examplechat")
-	saved, exists := st.rawSetting(channelsKey)
+	saved, exists := st.Raw(channelsKey)
 	if !exists {
 		t.Fatal("seed PUT did not persist the channel settings")
 	}
 
-	st.setFailPut(errors.New("synthetic channel settings write failure"))
+	st.FailPuts(errors.New("synthetic channel settings write failure"))
 	const update = `{"target":{"kind":"new"},"thread_mode":"channel_default","thread_idle_hours":24,"features":{"all_asks":true}}`
 	if status, body := put(update); status != http.StatusServiceUnavailable {
 		t.Errorf("failed PUT: %d %s, want 503", status, body)
@@ -47,11 +48,11 @@ func TestChannelUpdateSaveFailurePreservesPreferences(t *testing.T) {
 	if after := getChannelDetail(t, s, "examplechat"); !reflect.DeepEqual(after, before) {
 		t.Fatalf("failed PUT changed in-memory detail: got %+v, want %+v", after, before)
 	}
-	if current, _ := st.rawSetting(channelsKey); !bytes.Equal(current, saved) {
+	if current, _ := st.Raw(channelsKey); !bytes.Equal(current, saved) {
 		t.Fatalf("failed PUT changed persisted preferences: got %s, want %s", current, saved)
 	}
 
-	st.setFailPut(nil)
+	st.FailPuts(nil)
 	if status, body := put(update); status != http.StatusOK {
 		t.Fatalf("retried PUT: %d %s", status, body)
 	}
@@ -73,7 +74,7 @@ func TestChannelNewSaveFailurePreservesThread(t *testing.T) {
 	s, _, sent := threadsChannelService(t, true)
 	const thread = "oc_group:omt_topic"
 	s.seedThreadBinding("examplechat", thread, "server", "existing")
-	s.store().(*memStore).setFailPut(errors.New("synthetic thread reset write failure"))
+	s.store().(*memStore).FailPuts(errors.New("synthetic thread reset write failure"))
 
 	ctx := context.Background()
 	message := channel.Message{ID: "reset", Thread: thread}

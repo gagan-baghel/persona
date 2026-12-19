@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/runtimepkg"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // The bridge is written out once per version, and older versions go.
@@ -54,10 +55,8 @@ func TestPaseoBridgeIsWrittenOut(t *testing.T) {
 func TestPaseoBridgeJSRuntime(t *testing.T) {
 	t.Setenv("ELECTRON_RUN_AS_NODE", "1") // as under an Electron host, such as an editor's extension host
 	dir := t.TempDir()
-	fake := func(name, version string) string {
-		p := filepath.Join(dir, name)
-		_ = os.WriteFile(p, []byte(fmt.Sprintf("#!/bin/sh\nif [ \"$ELECTRON_RUN_AS_NODE\" != \"${WANT_ELECTRON:-}\" ]; then exit 3; fi\nprintf %s\n", version)), 0o755)
-		return p
+	fake := func(name, version string) string { // <name>.exe on Windows (#32726)
+		return fakeexe.Write(t, filepath.Join(dir, name), fmt.Sprintf("#!/bin/sh\nif [ \"$ELECTRON_RUN_AS_NODE\" != \"${WANT_ELECTRON:-}\" ]; then exit 3; fi\nprintf %s\n", version))
 	}
 	old := fake("node-old", "16.20.0")
 	t.Setenv("PERSONA_NODEJS", old)
@@ -236,7 +235,7 @@ func TestJSRuntimeEnv(t *testing.T) {
 func TestPaseoBridgeArgsNameTheNodesMCPConfig(t *testing.T) {
 	sock := filepath.FromSlash("/data/persona/runtime.sock")
 	for _, pipe := range []string{"", `\\.\pipe\persona-runtime-0123456789abcdef`} {
-		rh := &RuntimeHost{path: sock, pipe: pipe}
+		rh := &RuntimeHost{dataDir: filepath.FromSlash("/data/persona"), path: sock, pipe: pipe}
 		got := paseoBridgeArgs("/pkg", rh.dialPath(), rh.mcpConfig(), "/home/u/.paseo")
 		want := []string{filepath.FromSlash("/pkg/paseo/bridge.mjs"), "--socket", rh.dialPath(), "--paseo-home", "/home/u/.paseo",
 			"--mcp-config", filepath.FromSlash("/data/persona/mcp.json"), "--allow-tools", ownToolsRule}
@@ -255,8 +254,8 @@ func fakeBridge(t *testing.T, quit bool) string {
 	t.Cleanup(func() { paseoBridgeCommand = old })
 	paseoBridgeCommand = func(ctx context.Context, rh *RuntimeHost) (*exec.Cmd, error) {
 		script := fmt.Sprintf("echo started >> %q; echo hello from the bridge", filepath.Join(dir, "starts"))
-		if !quit {
-			script += "; trap 'echo stopped >> " + filepath.Join(dir, "starts") + "; exit 0' TERM; while :; do sleep 0.05; done"
+		if !quit { // the trap first, as in markedUntilTerm
+			script = fmt.Sprintf("trap 'echo stopped >> %q; exit 0' TERM; %s; while :; do sleep 0.05; done", filepath.Join(dir, "starts"), script)
 		}
 		return exec.Command("/bin/sh", "-c", script), nil
 	}
@@ -269,6 +268,15 @@ func fakeBridge(t *testing.T, quit bool) string {
 func starts(path string) []string {
 	b, _ := os.ReadFile(path)
 	return strings.Fields(string(b))
+}
+
+// markedUntilTerm is a fake companion: a shell that appends mark to the file marks (read with starts), then runs
+// until a TERM, which appends "stopped" and ends it. The trap is set before the mark is written, so a test that sees
+// the mark and stops the companion at once always finds "stopped" after it. The other way round, a TERM landing
+// between the two lines ended the shell by default, with no "stopped", and the test failed under load (#30743).
+func markedUntilTerm(marks, mark string) *exec.Cmd {
+	script := fmt.Sprintf("trap 'echo stopped >> %q; exit 0' TERM; echo %s >> %q; while :; do sleep 0.02; done", marks, mark, marks)
+	return exec.Command("/bin/sh", "-c", script)
 }
 
 // The bridge runs while the engine is Paseo: engine.use starts it, another engine stops it; one that exits is run
@@ -402,9 +410,9 @@ func TestPaseoBridgeRunningButNotConnectedSaysSo(t *testing.T) {
 	}
 	defer n.runtimeHost.setPaseoBridge(false)
 	waitFor(t, "the bridge's line", func() bool {
-		n.runtimeHost.paseo.mu.Lock()
-		defer n.runtimeHost.paseo.mu.Unlock()
-		return len(n.runtimeHost.paseo.tail) == 1
+		n.runtimeHost.paseo().mu.Lock()
+		defer n.runtimeHost.paseo().mu.Unlock()
+		return len(n.runtimeHost.paseo().tail) == 1
 	})
 	if e := n.paseoEngine(context.Background()); !e.Available || e.Note != "" {
 		t.Fatalf("a bridge still starting: %+v", e)
@@ -415,9 +423,9 @@ func TestPaseoBridgeRunningButNotConnectedSaysSo(t *testing.T) {
 	if e := n.paseoEngine(context.Background()); !e.Available || e.Note != want {
 		t.Fatalf("a bridge that does not connect: %+v", e)
 	}
-	n.runtimeHost.paseo.mu.Lock()
-	n.runtimeHost.paseo.tail = nil // one that printed nothing
-	n.runtimeHost.paseo.mu.Unlock()
+	n.runtimeHost.paseo().mu.Lock()
+	n.runtimeHost.paseo().tail = nil // one that printed nothing
+	n.runtimeHost.paseo().mu.Unlock()
 	if e := n.paseoEngine(context.Background()); e.Note != i18n.T(i18n.Default, "node-engine.paseo_not_connected") {
 		t.Fatalf("a silent bridge: %+v", e)
 	}

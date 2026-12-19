@@ -1,0 +1,242 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "activity.schema.json",
+  "title": "Bounded activity reads",
+  "description": "One projection per call. Requires the exact permissions.hub grant activity.read:<selector>, never hub_api. Errors: invalid_params, permission_denied, kb_disabled, kb_unavailable, activity_unavailable or assistant_offline. An available source with no matching activity returns an empty array.",
+  "x-side": "plugin",
+  "x-methods": {"activity.read": {"from": "program", "params": "ActivityReadParams", "result": "ActivityReadResult"}},
+  "$defs": {
+    "ActivityReadParams": {
+      "description": "A nonempty [from, to) interval in RFC 3339 instants. At most one local calendar day (28 for owner_activity) in the owner's time zone. Archive entries with only a wall-clock minute are included only when the whole minute is in bounds.",
+      "x-discriminator": "selector",
+      "x-enum": "closed",
+      "x-preserve-required": true,
+      "oneOf": [
+        {"$ref": "#/$defs/ActivityOwnerActivityParams"},
+        {"$ref": "#/$defs/ActivityOwnerWordsParams"},
+        {"$ref": "#/$defs/ActivityAgentConclusionsParams"},
+        {"$ref": "#/$defs/ActivityOwnerAgentWordsParams"},
+        {"$ref": "#/$defs/ActivityChatDaysParams"},
+        {"$ref": "#/$defs/ActivityProjectActivityParams"},
+        {"$ref": "#/$defs/ActivityMeetingMinutesParams"}
+      ]
+    },
+    "ActivityOwnerActivityParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["selector", "from", "to"],
+      "properties": {
+        "selector": {"type": "string", "const": "owner_activity"},
+        "from": {"type": "string", "format": "date-time"},
+        "to": {"type": "string", "format": "date-time"}
+      }
+    },
+    "ActivityOwnerWordsParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["selector", "from", "to"],
+      "properties": {
+        "selector": {"type": "string", "const": "owner_words"},
+        "from": {"type": "string", "format": "date-time"},
+        "to": {"type": "string", "format": "date-time"}
+      }
+    },
+    "ActivityAgentConclusionsParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["selector", "from", "to"],
+      "properties": {
+        "selector": {"type": "string", "const": "agent_conclusions"},
+        "from": {"type": "string", "format": "date-time"},
+        "to": {"type": "string", "format": "date-time"}
+      }
+    },
+    "ActivityOwnerAgentWordsParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["selector", "from", "to"],
+      "properties": {
+        "selector": {"type": "string", "const": "owner_agent_words"},
+        "from": {"type": "string", "format": "date-time"},
+        "to": {"type": "string", "format": "date-time"}
+      }
+    },
+    "ActivityChatDaysParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["selector", "from", "to"],
+      "properties": {
+        "selector": {"type": "string", "const": "chat_days"},
+        "from": {"type": "string", "format": "date-time"},
+        "to": {"type": "string", "format": "date-time"}
+      }
+    },
+    "ActivityProjectActivityParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["selector", "from", "to"],
+      "properties": {
+        "selector": {"type": "string", "const": "project_activity"},
+        "from": {"type": "string", "format": "date-time"},
+        "to": {"type": "string", "format": "date-time"}
+      }
+    },
+    "ActivityMeetingMinutesParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["selector", "from", "to"],
+      "properties": {
+        "selector": {"type": "string", "const": "meeting_minutes"},
+        "from": {"type": "string", "format": "date-time"},
+        "to": {"type": "string", "format": "date-time"}
+      }
+    },
+    "ActivityReadResult": {
+      "description": "Only the requested projection. Truncated means data was omitted to meet limits. At most 128 KiB encoded (24 KiB for chat_days and agent_conclusions); at most four conclusions per Agent. Repeated local hours share one count.",
+      "x-discriminator": "selector",
+      "x-enum": "closed",
+      "x-preserve-required": true,
+      "oneOf": [
+        {"$ref": "#/$defs/ActivityOwnerActivityResult"},
+        {"$ref": "#/$defs/ActivityOwnerWordsResult"},
+        {"$ref": "#/$defs/ActivityAgentConclusionsResult"},
+        {"$ref": "#/$defs/ActivityOwnerAgentWordsResult"},
+        {"$ref": "#/$defs/ActivityChatDaysResult"},
+        {"$ref": "#/$defs/ActivityProjectActivityResult"},
+        {"$ref": "#/$defs/ActivityMeetingMinutesResult"}
+      ]
+    },
+    "ActivityOwnerActivityResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["selector", "truncated", "hours"],
+      "properties": {
+        "selector": {"type": "string", "const": "owner_activity"},
+        "truncated": {"type": "boolean"},
+        "hours": {"type": "array", "maxItems": 673, "items": {"$ref": "#/$defs/ActivityHour"}}
+      }
+    },
+    "ActivityOwnerWordsResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["selector", "truncated", "words"],
+      "properties": {
+        "selector": {"type": "string", "const": "owner_words"},
+        "truncated": {"type": "boolean"},
+        "words": {"type": "array", "maxItems": 200, "items": {"$ref": "#/$defs/ActivityOwnerWord"}}
+      }
+    },
+    "ActivityAgentConclusionsResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["selector", "truncated", "conclusions"],
+      "properties": {
+        "selector": {"type": "string", "const": "agent_conclusions"},
+        "truncated": {"type": "boolean"},
+        "conclusions": {"type": "array", "maxItems": 150, "items": {"$ref": "#/$defs/ActivityConclusion"}}
+      }
+    },
+    "ActivityOwnerAgentWordsResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["selector", "truncated", "agent_words"],
+      "properties": {
+        "selector": {"type": "string", "const": "owner_agent_words"},
+        "truncated": {"type": "boolean"},
+        "agent_words": {"type": "array", "maxItems": 200, "items": {"$ref": "#/$defs/ActivityAgentWord"}}
+      }
+    },
+    "ActivityChatDaysResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["selector", "truncated", "days"],
+      "properties": {
+        "selector": {"type": "string", "const": "chat_days"},
+        "truncated": {"type": "boolean"},
+        "days": {"type": "array", "maxItems": 200, "items": {"$ref": "#/$defs/ActivityChatDay"}}
+      }
+    },
+    "ActivityProjectActivityResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["selector", "truncated", "projects"],
+      "properties": {
+        "selector": {"type": "string", "const": "project_activity"},
+        "truncated": {"type": "boolean"},
+        "projects": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/ActivityProjectLine"}}
+      }
+    },
+    "ActivityMeetingMinutesResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["selector", "truncated", "meetings"],
+      "properties": {
+        "selector": {"type": "string", "const": "meeting_minutes"},
+        "truncated": {"type": "boolean"},
+        "meetings": {"type": "array", "maxItems": 10, "items": {"$ref": "#/$defs/ActivityMinutes"}}
+      }
+    },
+    "ActivityHour": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["date", "hour", "count"],
+      "properties": {
+        "date": {"type": "string"},
+        "hour": {"type": "integer", "minimum": 0, "maximum": 23},
+        "count": {"type": "integer", "minimum": 1}
+      }
+    },
+    "ActivityOwnerWord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["at", "conversation", "text"],
+      "properties": {
+        "at": {"type": "string", "format": "date-time"},
+        "conversation": {"type": "string"},
+        "text": {"type": "string"}
+      }
+    },
+    "ActivityConclusion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["at", "agent", "line"],
+      "properties": {"at": {"type": "string", "format": "date-time"}, "agent": {"type": "string"}, "line": {"type": "string"}}
+    },
+    "ActivityAgentWord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["at", "agent", "text"],
+      "properties": {"at": {"type": "string", "format": "date-time"}, "agent": {"type": "string"}, "text": {"type": "string"}}
+    },
+    "ActivityChatKind": {"type": "string", "x-enum": "closed", "enum": ["chat", "mail"]},
+    "ActivityChatDay": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["date", "chat", "kind", "lines"],
+      "properties": {
+        "date": {"type": "string"},
+        "chat": {"type": "string"},
+        "kind": {"$ref": "#/$defs/ActivityChatKind"},
+        "lines": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "ActivityProjectLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["project", "line"],
+      "properties": {"project": {"type": "string"}, "line": {"type": "string"}}
+    },
+    "ActivityMinutes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["at", "title"],
+      "properties": {
+        "at": {"type": "string", "format": "date-time"},
+        "title": {"type": "string"},
+        "points": {"type": "array", "items": {"type": "string"}},
+        "decisions": {"type": "array", "items": {"type": "string"}},
+        "actions": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  }
+}

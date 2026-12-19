@@ -6,14 +6,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/localpath"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Guest conversations (the hub's assistant/guest.go, docs/assistant/assistant.md ("Guest conversations")): an assistant conversation that
@@ -23,15 +29,32 @@ import (
 // server (strict MCP config, no user's or extensions' servers), and only its own tools. The hub lists and runs only those
 // for it and gives it no live snapshot; the tools it has are kept in its sessionState.Guest.
 
-// maxGuestTools is the hub's bound (assistant/guest.go).
+// maxGuestTools is the hub's bound for ordinary extension/group/handoff guests (assistant/guest.go).
 const maxGuestTools = 8
+
+// maxMeetingGuestTools bounds MCP tools for a meeting room guest (meeting tools + scoped work lookups).
+const maxMeetingGuestTools = 24
+
+// meetingGuestDefaultBuiltinTools is the default read-only web search built-in exposed to Claude Code meeting
+// rooms; WebFetch is added only when the hub explicitly grants guest.web_read=true.
+// Local filesystem, shell, edit, agent, and skill tools remain stripped.
+const (
+	meetingGuestDefaultBuiltinTools = "WebSearch"
+	meetingGuestWebReadBuiltinTools = "WebSearch,WebFetch"
+)
 
 var guestToolName = lazyre.New(`^[a-z][a-z0-9_]{0,63}$`)
 
-// checkGuestTools: one to maxGuestTools tool names, plain identifiers (they go into --allowedTools).
-func checkGuestTools(tools []string) error {
-	if len(tools) == 0 || len(tools) > maxGuestTools {
-		return fmt.Errorf("a guest conversation takes 1 to %d tools", maxGuestTools)
+// checkGuestToolsForKind validates tools against kind's tool-count limit (maxMeetingGuestTools for meeting
+// rooms, maxGuestTools for all other guest kinds) and checks that every entry is a plain identifier
+// (they go into --allowedTools).
+func checkGuestToolsForKind(kind string, tools []string) error {
+	limit := maxGuestTools
+	if kind == guestMeeting || kind == "larkx_dm" { // larkx_dm mirrors assistant/larkxdm.GuestKind; same 24 cap
+		limit = maxMeetingGuestTools
+	}
+	if len(tools) == 0 || len(tools) > limit {
+		return fmt.Errorf("a guest conversation takes 1 to %d tools", limit)
 	}
 	for _, t := range tools {
 		if !guestToolName.MatchString(t) {
@@ -41,11 +64,12 @@ func checkGuestTools(tools []string) error {
 	return nil
 }
 
-// guestParams is assistant.send's guest: the tools of Persona's it may use, and its kind ("" an extension's,
-// guestMeeting a meeting's room).
+// guestParams is assistant.send's guest: the tools of Persona's it may use, its kind ("" an extension's,
+// guestMeeting a meeting's room), and for meeting rooms whether read-only web built-ins are enabled.
 type guestParams struct {
-	Tools []string `json:"tools"`
-	Kind  string   `json:"kind,omitempty"`
+	Tools   []string `json:"tools"`
+	Kind    string   `json:"kind,omitempty"`
+	WebRead *bool    `json:"web_read,omitempty"`
 }
 
 // guestRuntimePolicy is the engine-agnostic isolation contract forwarded to an attested runtime advertising
@@ -63,14 +87,26 @@ type guestRuntimePolicy struct {
 // setup in any of its processes (guestSettingArgs).
 const guestMeeting = "meeting"
 
+// guestDefault is the canonical runtime guest_policy.kind for non-room guests (extension, group, and handoff
+// conversations) whose wire guest.kind is omitted (""). Runtimes advertising caps.guest_isolation require a non-empty
+// token kind on guest_policy and echo it back in session.attest_guest.
+const guestDefault = "guest"
+
+// guestRuntimeKind returns the non-empty kind sent in guest_policy and registered with beginGuestStart.
+// Call validateGuestRuntimePolicy before defaulting so meeting-room kind mismatches still fail closed.
+func guestRuntimeKind(kind string) string {
+	return cmp.Or(strings.TrimSpace(kind), guestDefault)
+}
+
 // guestMeetingDir is where the rooms' directories are, one per meeting, relative to the home as the hub names them.
 var guestMeetingDir = compat.StateDir + "/guest-meeting"
 
 type guestKey struct{}
 
 type guestStart struct {
-	tools []string
-	kind  string
+	tools   []string
+	kind    string
+	webRead *bool
 }
 
 // withGuest marks ctx's assistant.send as starting a guest conversation with tools.
@@ -80,7 +116,17 @@ func withGuest(ctx context.Context, tools []string) context.Context {
 
 // withGuestKind is withGuest for a guest of kind.
 func withGuestKind(ctx context.Context, tools []string, kind string) context.Context {
-	return context.WithValue(ctx, guestKey{}, guestStart{tools: tools, kind: kind})
+	return withGuestSpec(ctx, tools, kind, nil)
+}
+
+// withGuestSpec is withGuestKind with an explicit optional web_read setting (honored for guestMeeting only).
+func withGuestSpec(ctx context.Context, tools []string, kind string, webRead *bool) context.Context {
+	var wr *bool
+	if webRead != nil {
+		v := *webRead
+		wr = &v
+	}
+	return context.WithValue(ctx, guestKey{}, guestStart{tools: tools, kind: kind, webRead: wr})
 }
 
 func guestFrom(ctx context.Context) []string {
@@ -91,6 +137,15 @@ func guestFrom(ctx context.Context) []string {
 func guestKindFrom(ctx context.Context) string {
 	g, _ := ctx.Value(guestKey{}).(guestStart)
 	return g.kind
+}
+
+func guestWebReadFrom(ctx context.Context) *bool {
+	g, _ := ctx.Value(guestKey{}).(guestStart)
+	return g.webRead
+}
+
+func meetingWebReadAllowed(kind string, webRead *bool) bool {
+	return kind == guestMeeting && webRead != nil && *webRead
 }
 
 type newIDKey struct{}
@@ -110,7 +165,7 @@ func newIDFrom(ctx context.Context) string {
 // one that failed to start left nothing to resume; its start asked again starts it.
 func (n *Node) knowsConversation(id string) bool {
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	return p != nil || n.transcriptPath(id) != ""
 }
@@ -144,6 +199,9 @@ func (n *Node) assistantGuestPrepare(params json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if n.isOwnerAssistantOrSpacePath(dir) {
+		return nil, errors.New("bad guest dir")
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -153,7 +211,13 @@ func (n *Node) assistantGuestPrepare(params json.RawMessage) (any, error) {
 		}
 	}
 	if a.Kind == guestMeeting {
-		return map[string]any{"cwd": dir, "kind": guestMeeting, "start_ids": true}, nil
+		return map[string]any{
+			"cwd":       dir,
+			"kind":      guestMeeting,
+			"start_ids": true,
+			"max_tools": maxMeetingGuestTools,
+			"web_read":  true,
+		}, nil
 	}
 	return map[string]any{"cwd": dir}, nil
 }
@@ -176,6 +240,13 @@ var uuidRe = lazyre.New(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 // session must be a meeting guest of this node, or (its state gone) have its transcript under the room's directory's
 // project; anything else is refused. Removing what is gone already is not an error.
 func (n *Node) assistantGuestDelete(params json.RawMessage) (any, error) {
+	return n.assistantGuestDeleteCtx(context.Background(), params)
+}
+
+func (n *Node) assistantGuestDeleteCtx(ctx context.Context, params json.RawMessage) (any, error) {
+	if err := n.awaitStateLoaded(ctx); err != nil {
+		return nil, err
+	}
 	var a struct {
 		Dir       string `json:"dir"`
 		SessionID string `json:"session_id"`
@@ -189,25 +260,54 @@ func (n *Node) assistantGuestDelete(params json.RawMessage) (any, error) {
 	if !isRuntime {
 		transcript = n.transcriptPath(a.SessionID)
 	}
-	st, known := n.state.get(a.SessionID)
+	var st sessionState
+	var known bool
+	if n.state != nil {
+		st, known = n.state.get(a.SessionID)
+	}
+	listedMatched := false
+	listedRowCwd := ""
+	revokedMatched := false
 	switch {
-	case known && n.roomState(st) && filepath.Clean(st.Cwd) == filepath.Clean(dir):
+	case known && n.roomState(st) && foldGuestPath(st.Cwd) == foldGuestPath(dir):
 	case known:
 		return nil, errors.New("not this meeting's room")
-	case !isRuntime && transcript != "" && filepath.Base(filepath.Dir(transcript)) != claudeProjectName(dir):
+	case isRuntime:
+		if n.state != nil {
+			if rk, rcwd, isRev := n.state.revokedGuestInfo(a.SessionID); isRev {
+				if rk != guestMeeting || rcwd == "" || foldGuestPath(rcwd) != foldGuestPath(dir) {
+					return nil, errors.New("not this meeting's room")
+				}
+				revokedMatched = true
+			}
+		}
+		if !revokedMatched && n.runtimes != nil {
+			if row, _, hasRow := n.runtimes.rowOf(a.SessionID); hasRow {
+				if foldGuestPath(row.Cwd) != foldGuestPath(dir) {
+					return nil, errors.New("not this meeting's room")
+				}
+				listedMatched = true
+				listedRowCwd = row.Cwd
+			} else if h, _, _ := n.runtimes.belongs(a.SessionID); h != nil {
+				return nil, errors.New("not this meeting's room")
+			}
+		}
+	case !isRuntime && transcript != "" && !strings.EqualFold(filepath.Base(filepath.Dir(transcript)), claudeProjectName(dir)):
 		return nil, errors.New("not this meeting's room")
 	}
 	// Claude Code writes its last lines into the transcript as it exits (the last prompt, its costs): removed before
 	// then, the file came back with the owner's last question in it (#4665). One still running is asked again.
 	n.cancelAssistantRecovery(a.SessionID)
 	if isRuntime {
-		if n.runtimes != nil {
-			if h, _, _ := n.runtimes.belongs(a.SessionID); h != nil {
+		if known || listedMatched || revokedMatched {
+			if n.state != nil {
+				n.state.revokeGuestWithCwd(a.SessionID, guestMeeting, cmp.Or(st.Cwd, listedRowCwd, dir))
+			}
+			if n.runtimes != nil {
+				n.runtimes.revokeGuestStartsForSession(nil, a.SessionID)
+				h, _, _ := n.runtimes.belongs(a.SessionID)
 				n.closeUnattestedRuntimeSession(context.Background(), h, a.SessionID)
 			}
-		}
-		if n.state != nil && known {
-			n.state.delete(a.SessionID)
 		}
 	} else {
 		if p := n.takeAssistant(a.SessionID); p != nil && stopAndWait([]*assistantProc{p}) > 0 {
@@ -249,7 +349,7 @@ func claudeProjectName(dir string) string {
 
 // guestKindOf is conversation id's guest kind ("" for none or an extension's guest).
 func (n *Node) guestKindOf(id string) string {
-	if id == "" {
+	if id == "" || n.state == nil {
 		return ""
 	}
 	st, _ := n.state.get(id)
@@ -262,23 +362,686 @@ func (n *Node) guestKindOf(id string) string {
 // roomState: st is a meeting's room: its kind says so, or, a record that lost its kind (kept by a manager that did not
 // store it), its directory is a room's.
 func (n *Node) roomState(st sessionState) bool {
-	return st.GuestKind == guestMeeting || st.GuestKind == "" && n.roomCwd(st.Cwd)
+	return n.roomStateIn(st, nil)
 }
 
-// roomCwd: cwd is a meeting room's directory on this node, guestMeetingDir/<recording id> in its state directory (in
-// either spelling).
-func (n *Node) roomCwd(cwd string) bool {
+func (n *Node) roomStateIn(st sessionState, pass *codexListPass) bool {
+	return st.GuestKind == guestMeeting ||
+		(st.GuestKind == "" || st.GuestKind == "revoked") && pass.guestDirs().room(n, st.Cwd)
+}
+
+// guestSessionInfo inspects session id (and optional fallback cwd from a runtime row) to decide whether it is a
+// guest/meeting-room session and return its canonicalized policy inputs without panicking when n.state == nil.
+func (n *Node) guestSessionInfo(id, fallbackCwd string) (isGuest, isRoom bool, kind string, tools []string, cwd string) {
+	return n.guestSessionInfoLookup(id, fallbackCwd, true, nil)
+}
+
+func (n *Node) guestSessionInfoFast(id, fallbackCwd string) (isGuest, isRoom bool, kind string, tools []string, cwd string) {
+	return n.guestSessionInfoLookup(id, fallbackCwd, false, nil)
+}
+
+// awaitStateLoaded waits for initial hub state loading to finish before evaluating guest/assistant identity
+// on mutating or tool-serving RPCs. If the initial hub state load failed and reloadState is retrying, it fails
+// closed until stateReady closes rather than proceeding with empty session state.
+func (n *Node) awaitStateLoaded(ctx context.Context) error {
+	if n == nil || n.state == nil {
+		return nil
+	}
+	if n.state.isLoading() {
+		if err := n.state.loaded(ctx); err != nil {
+			return err
+		}
+	}
+	if n.stateReady != nil {
+		select {
+		case <-n.stateReady:
+			return nil
+		default:
+		}
+		if n.stateMissed != nil {
+			select {
+			case <-n.stateMissed:
+				return errors.New("session state unavailable while reloading from hub")
+			default:
+			}
+		}
+		select {
+		case <-n.stateReady:
+			return nil
+		case <-n.stateMissed:
+			return errors.New("session state unavailable while reloading from hub")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+// guestDirMemo keeps guest-directory answers by working directory and root spellings by kind for one list pass.
+// A nil memo uses current filesystem results.
+type guestDirMemo struct {
+	pass  *codexListPass
+	seen  map[guestDirKey]bool
+	roots map[string][][]string // by guest directory name: each state root's spelling as given and resolved, split
+}
+
+type guestDirKey struct{ name, cwd string }
+
+func (m *guestDirMemo) room(n *Node, cwd string) bool {
+	return m.of(n, "guest-meeting", cwd, meetingRoomCwdIn)
+}
+
+func (m *guestDirMemo) ext(n *Node, cwd string) bool {
+	return m.of(n, "guest", cwd, extensionGuestDir)
+}
+
+// of runs the full check only when cwd could be under a guest root, with links resolved on either side.
+func (m *guestDirMemo) of(n *Node, name, cwd string, check func(string, []string, *codexListPass) bool) bool {
+	cwd = proto.ExpandHome(strings.TrimSpace(cwd), n.home)
 	if cwd == "" {
 		return false
 	}
-	cwd = filepath.Clean(cwd)
-	name := filepath.Base(cwd)
-	if !uuidRe.MatchString(name) {
+	var pass *codexListPass
+	key := guestDirKey{name, cwd}
+	if m != nil {
+		if v, ok := m.seen[key]; ok {
+			return v
+		}
+		pass = m.pass
+	}
+	bases := pass.ownPersona(n).dirs
+	var roots [][]string
+	var ok bool
+	if m != nil {
+		roots, ok = m.roots[name]
+	}
+	if !ok {
+		for _, r := range guestRootSpellings(bases, name, pass) {
+			roots = append(roots, splitGuestPath(r))
+		}
+		if m != nil {
+			m.roots[name] = roots
+		}
+	}
+	clean := filepath.Clean(identity.NodePath(cwd))
+	cands := [][]string{splitGuestPath(clean), splitGuestPath(pass.realPath(clean))}
+	v := anyFoldPrefix(cands, roots) && check(cwd, bases, pass)
+	if m != nil {
+		m.seen[key] = v
+	}
+	return v
+}
+
+func (n *Node) guestSessionInfoLookup(id, fallbackCwd string, lookDisk bool, pass *codexListPass) (isGuest, isRoom bool, kind string, tools []string, cwd string) {
+	dirs := pass.guestDirs()
+	origID := id
+	if parent, _, ok := strings.Cut(id, subagentSep); ok {
+		id = parent
+	}
+	if n.state != nil {
+		if id != "" {
+			if rk, revoked := n.state.revokedGuestKind(id); revoked {
+				return true, rk == guestMeeting || dirs.room(n, fallbackCwd), cmp.Or(rk, func() string {
+					if dirs.room(n, fallbackCwd) {
+						return guestMeeting
+					}
+					return ""
+				}()), nil, strings.TrimSpace(fallbackCwd)
+			}
+		}
+		if origID != "" && origID != id {
+			if rk, revoked := n.state.revokedGuestKind(origID); revoked {
+				return true, rk == guestMeeting || dirs.room(n, fallbackCwd), cmp.Or(rk, func() string {
+					if dirs.room(n, fallbackCwd) {
+						return guestMeeting
+					}
+					return ""
+				}()), nil, strings.TrimSpace(fallbackCwd)
+			}
+		}
+	}
+	var st sessionState
+	if n.state != nil && id != "" {
+		st, _ = n.state.get(id)
+	}
+	var candidates []string
+	addCwd := func(c string) {
+		c = strings.TrimSpace(c)
+		if c != "" && !slices.Contains(candidates, c) {
+			candidates = append(candidates, c)
+		}
+	}
+	addCwd(st.Cwd)
+	addCwd(fallbackCwd)
+	if n.runtimes != nil {
+		if id != "" {
+			if row, _, ok := n.runtimes.rowOf(id); ok {
+				addCwd(row.Cwd)
+			}
+		}
+		if origID != "" && origID != id {
+			if row, _, ok := n.runtimes.rowOf(origID); ok {
+				addCwd(row.Cwd)
+			}
+		}
+	}
+	if len(candidates) > 0 {
+		cwd = candidates[0]
+	}
+	stKind := strings.TrimSpace(st.GuestKind)
+	isRoom = stKind == guestMeeting
+	isGuestDir := false
+	for _, c := range candidates {
+		if dirs.room(n, c) {
+			isRoom = true
+			cwd = c
+		}
+		if dirs.ext(n, c) {
+			isGuestDir = true
+			if !isRoom {
+				cwd = c
+			}
+		}
+	}
+	kind = stKind
+	if isRoom && kind == "" {
+		kind = guestMeeting
+	}
+	isGuest = st.Guest != nil || kind != "" || isRoom || isGuestDir
+	if !isGuest && n.state != nil && id != "" {
+		if rv, ok := n.state.hasGuestRoomID(id); ok {
+			return true, true, cmp.Or(strings.TrimSpace(rv.GuestKind), guestMeeting), nil, cmp.Or(cwd, strings.TrimSpace(rv.Cwd))
+		}
+	}
+	if st.Guest != nil && len(st.Guest) == 0 {
+		return true, isRoom, cmp.Or(kind, "revoked"), nil, cwd
+	}
+	tools = canonicalGuestTools(st.Guest)
+	checkTranscript := func(tid string) {
+		if tid == "" || !validID(tid) {
+			return
+		}
+		if guest, room := n.guestTranscriptPathIn(n.claudeTranscript(tid, lookDisk), pass); guest {
+			isGuest = true
+			if room {
+				isRoom = true
+				if kind == "" {
+					kind = guestMeeting
+				}
+			}
+		}
+	}
+	if !isRoom {
+		checkTranscript(id)
+	}
+	if n.runtimes != nil {
+		t := ""
+		if id != "" {
+			t = n.runtimes.transcriptOf(id)
+		}
+		if t == "" && origID != "" && origID != id {
+			t = n.runtimes.transcriptOf(origID)
+		}
+		if t != "" && t != id {
+			if n.state != nil {
+				if rk, revoked := n.state.revokedGuestKind(t); revoked {
+					return true, rk == guestMeeting || isRoom, cmp.Or(rk, kind), nil, cwd
+				}
+				if stT, ok := n.state.get(t); ok {
+					tKind := strings.TrimSpace(stT.GuestKind)
+					tRoom := n.roomState(stT) || dirs.room(n, stT.Cwd)
+					tGuestDir := dirs.ext(n, stT.Cwd)
+					if stT.Guest != nil || tKind != "" || tRoom || tGuestDir {
+						isGuest = true
+						if tRoom {
+							isRoom = true
+						}
+						if kind == "" {
+							kind = cmp.Or(tKind, func() string {
+								if tRoom {
+									return guestMeeting
+								}
+								return ""
+							}())
+						}
+						// Never borrow stT.Guest onto a distinct runtime session id: fail closed.
+						tools = nil
+						if cwd == "" {
+							cwd = strings.TrimSpace(stT.Cwd)
+						}
+					}
+				}
+				if !isGuest {
+					if rv, ok := n.state.hasGuestRoomID(t); ok {
+						return true, true, cmp.Or(strings.TrimSpace(rv.GuestKind), guestMeeting), nil, cmp.Or(cwd, strings.TrimSpace(rv.Cwd))
+					}
+				}
+			}
+			if !isRoom {
+				wasGuest := isGuest
+				checkTranscript(t)
+				if !wasGuest && isGuest {
+					tools = nil
+				}
+			}
+		}
+	}
+	return isGuest, isRoom, kind, tools, cwd
+}
+
+func (n *Node) validateGuestRuntimePolicy(isRoom bool, kind string, tools []string, cwd string) error {
+	cwd = strings.TrimSpace(cwd)
+	kind = strings.TrimSpace(kind)
+	if checkGuestToolsForKind(kind, tools) != nil || (isRoom && kind != guestMeeting) || (kind != "" && !guestToolName.MatchString(kind)) ||
+		cwd == "" || !filepath.IsAbs(cwd) || n.isOwnerAssistantOrSpacePath(cwd) {
+		if isRoom {
+			return errRoomRecord
+		}
+		return errGuestAgent
+	}
+	return nil
+}
+
+func guestPathCaseFold() bool {
+	return runtime.GOOS == "darwin" || runtime.GOOS == "windows"
+}
+
+func foldGuestPath(p string) string {
+	clean := filepath.Clean(identity.NodePath(p))
+	if guestPathCaseFold() {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
+func guestPathCandidates(p string) []string {
+	return guestPathCandidatesIn(p, nil)
+}
+
+func guestPathCandidatesIn(p string, pass *codexListPass) []string {
+	clean := filepath.Clean(identity.NodePath(p))
+	out := []string{clean}
+	add := func(s string) {
+		if s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	add(workspaceDiskCaseIn(clean, pass))
+	if resolved := pass.realPath(clean); resolved != "" {
+		add(resolved)
+		add(workspaceDiskCaseIn(resolved, pass))
+	}
+	return out
+}
+
+func isOwnerStateDirCaseFolded(dir string) bool {
+	if !guestPathCaseFold() {
 		return false
 	}
-	for _, rel := range []string{guestMeetingDir + "/" + name, ".persona/guest-meeting/" + name} {
-		if filepath.Clean(n.assistantDirOf(rel)) == cwd {
+	base := strings.ToLower(filepath.Base(dir))
+	parent := filepath.Dir(dir)
+	parentBase := strings.ToLower(filepath.Base(parent))
+	if (identity.IsManagerDirName(base, "assistant") || identity.IsManagerDirName(base, identity.SpaceHealth) ||
+		identity.IsManagerDirName(base, "tracks")) && compat.IsStateDir(parentBase) {
+		return true
+	}
+	if identity.ValidTrackSlug(base) && identity.IsManagerDirName(parentBase, "tracks") &&
+		compat.IsStateDir(strings.ToLower(filepath.Base(filepath.Dir(parent)))) {
+		return true
+	}
+	return false
+}
+
+// isOwnerAssistantOrSpacePath reports whether cwd (or any of its ancestors, before or after symlink/case resolution) is an
+// owner assistant directory, multi-manager assistant directory, or space/track directory.
+func (n *Node) isOwnerAssistantOrSpacePath(cwd string) bool {
+	if cwd == "" {
+		return false
+	}
+	candidates := guestPathCandidates(cwd)
+	trackDirs := identity.TrackDirs()
+	for _, cand := range candidates {
+		for dir := cand; ; {
+			if identity.IsAssistantDir(dir) || identity.InSpace(dir) || isOwnerStateDirCaseFolded(dir) {
+				return true
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+		for td := range trackDirs {
+			if pathEqualOrUnder(cand, td) {
+				return true
+			}
+			if rtd := realPath(td); rtd != "" && pathEqualOrUnder(cand, rtd) {
+				return true
+			}
+		}
+		if n.isInsideOwnerAssistantDir(cand) {
 			return true
+		}
+	}
+	return false
+}
+
+// isInsideOwnerAssistantDir reports whether cwd is equal to or nested inside one of this node's owner assistant or
+// space directories (never matching guest or guest-meeting directories).
+func (n *Node) isInsideOwnerAssistantDir(cwd string) bool {
+	if cwd == "" {
+		return false
+	}
+	candidates := guestPathCandidates(cwd)
+	for _, rawRoot := range n.ownPersonaOf().dirs {
+		if rawRoot == "" {
+			continue
+		}
+		for _, root := range guestPathCandidates(rawRoot) {
+			foldRoot := foldGuestPath(root)
+			for _, cand := range candidates {
+				relPath, err := filepath.Rel(foldRoot, foldGuestPath(cand))
+				if err != nil || relPath == "." || relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) {
+					continue
+				}
+				first, _, _ := strings.Cut(relPath, string(filepath.Separator))
+				if guestPathCaseFold() {
+					first = strings.ToLower(first)
+				}
+				if first == "assistant" || strings.HasPrefix(first, "assistant-m-") ||
+					first == identity.SpaceHealth || strings.HasPrefix(first, identity.SpaceHealth+"-m-") ||
+					first == "tracks" || strings.HasPrefix(first, "tracks-m-") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func pathEqualOrUnder(candidate, target string) bool {
+	if candidate == "" || target == "" {
+		return false
+	}
+	rel, err := filepath.Rel(foldGuestPath(target), foldGuestPath(candidate))
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// guestRootSpellings are the name directory of each state root in dirs, as given and with its links resolved.
+func guestRootSpellings(dirs []string, name string, pass *codexListPass) []string {
+	var out []string
+	for _, rawRoot := range dirs {
+		if rawRoot == "" {
+			continue
+		}
+		root := filepath.Clean(identity.NodePath(filepath.Join(filepath.Clean(rawRoot), name)))
+		out = append(out, root, pass.realPath(root))
+	}
+	return out
+}
+
+func splitGuestPath(p string) []string { return strings.Split(p, string(filepath.Separator)) }
+
+// anyFoldPrefix: some path of cands is one of roots or under it, each component compared with strings.EqualFold.
+func anyFoldPrefix(cands, roots [][]string) bool {
+	for _, r := range roots {
+	cand:
+		for _, c := range cands {
+			if len(c) < len(r) {
+				continue
+			}
+			for i, part := range r {
+				if !strings.EqualFold(c[i], part) {
+					continue cand
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// guestExtensionCwd reports whether cwd is (or is nested inside) this node's extension guest directory (.persona/guest
+// in any state root spelling), matching lexical, symlink-resolved, and case-folded paths on macOS/Windows.
+func (n *Node) guestExtensionCwd(cwd string) bool {
+	return (*guestDirMemo)(nil).ext(n, cwd)
+}
+
+func extensionGuestDir(cwd string, bases []string, pass *codexListPass) bool {
+	candidates := guestPathCandidatesIn(cwd, pass)
+	for _, rawRoot := range bases {
+		if rawRoot == "" {
+			continue
+		}
+		for _, target := range guestPathCandidatesIn(filepath.Join(filepath.Clean(rawRoot), "guest"), pass) {
+			for _, cand := range candidates {
+				if pathEqualOrUnder(cand, target) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// checkGuestCwd verifies that a Claude or runtime guest never launches in an empty, relative, or owner-assistant/space
+// working directory (where `--setting-sources project` would load owner CLAUDE.md/AGENTS.md/.claude/rules).
+func (n *Node) checkGuestCwd(isRoom bool, cwd string) error {
+	clean := strings.TrimSpace(cwd)
+	if clean == "" || !filepath.IsAbs(clean) || n.isOwnerAssistantOrSpacePath(clean) {
+		if isRoom {
+			return errRoomRecord
+		}
+		return errGuestAgent
+	}
+	return nil
+}
+
+// guestCaller reports whether the unix-socket caller runs inside a guest conversation's process tree,
+// including revoked or partially loaded runtime workers matched by verified PID lineage.
+func (n *Node) guestCaller(c net.Conn) bool {
+	if id, ok := n.assistantCaller(c); ok && id != "" {
+		isGuest, _, _, _, _ := n.guestSessionInfo(id, "")
+		if isGuest {
+			return true
+		}
+	}
+	if c == nil || n.runtimes == nil {
+		return false
+	}
+	pid, err := peerPID(c)
+	if err != nil {
+		return false
+	}
+	if id, _, ok := n.runtimeWorkerSessionInLine(lineage(pid, parentPID), nil, parentPID); ok && id != "" {
+		isGuest, _, _, _, _ := n.guestSessionInfo(id, "")
+		return isGuest
+	}
+	return false
+}
+
+// peerInAssistantOrRuntimeTree reports whether the peer on c descends from any local assistant process,
+// assistant-capable runtime host, or tracked/closed runtime worker.
+func (n *Node) peerInAssistantOrRuntimeTree(c net.Conn) bool {
+	if c == nil {
+		return false
+	}
+	pid, err := peerPID(c)
+	if err != nil {
+		return false
+	}
+	line := lineage(pid, parentPID)
+	if _, ok := assistantIn(line, n.localAssistantRoots()); ok {
+		return true
+	}
+	if n.runtimes != nil {
+		if n.runtimes.assistantIn(line) != nil {
+			return true
+		}
+		if _, _, ok := n.runtimeWorkerSessionInLine(line, nil, parentPID); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// guestOrUnloadedAssistantSockCaller guards sensitive launcher/secret node.sock endpoints against guest workers,
+// closed/revoked runtime workers, and assistant/runtime peers whose session state has not finished loading yet,
+// without blocking unrelated terminal launchers while hub state reloads.
+func (n *Node) guestOrUnloadedAssistantSockCaller(ctx context.Context, c net.Conn) bool {
+	if n.guestCaller(c) || n.closedRuntimeWorkerCaller(c) {
+		return true
+	}
+	if n.state == nil || n.recordsLoaded() {
+		return false
+	}
+	if !n.peerInAssistantOrRuntimeTree(c) {
+		return false
+	}
+	if err := n.awaitStateLoaded(ctx); err != nil {
+		return true
+	}
+	return n.guestCaller(c) || n.closedRuntimeWorkerCaller(c)
+}
+
+// localGuestLauncherBootstrap reports whether c is the initial `personad launch` bootstrap of a local Claude guest
+// process this node just spawned (such as a meeting room or extension guest using a managed launcher) before Claude
+// itself has started. Runtime guest workers, closed/revoked workers, revoked or corrupted guest records, already-
+// started guests, guests whose one-shot bootstrap was already consumed, and requests for another managed launcher
+// than a directly managed guest's own launcher all return nil, false.
+func (n *Node) localGuestLauncherBootstrap(ctx context.Context, c net.Conn, launcherName string) (*assistantProc, bool) {
+	if c == nil || strings.TrimSpace(launcherName) == "" {
+		return nil, false
+	}
+	if err := n.awaitStateLoaded(ctx); err != nil {
+		return nil, false
+	}
+	if n.closedRuntimeWorkerCaller(c) {
+		return nil, false
+	}
+	pid, err := peerPID(c)
+	if err != nil {
+		return nil, false
+	}
+	id, local, ok := n.assistantOriginInLine(lineage(pid, parentPID), parentPID)
+	if !ok || !local || id == "" {
+		return nil, false
+	}
+	n.mu.Lock()
+	p := n.processes.Session(id)
+	n.mu.Unlock()
+	if p == nil || !p.guest || p.agent != "claude" || !p.attributable() || p.hasStarted() || p.guestLaunchDone.Load() {
+		return nil, false
+	}
+	if isGuest, _, kind, guestTools, _ := n.guestSessionInfo(id, p.cwd); !isGuest || checkGuestToolsForKind(kind, guestTools) != nil {
+		return nil, false
+	}
+	if p.launcher == "" || p.launcher == "claude" {
+		return nil, false
+	}
+	if _, managed := n.managedLauncher(p.launcher); managed && launcherName != p.launcher {
+		return nil, false
+	}
+	return p, true
+}
+
+func (n *Node) isMeetingRoomTranscriptPath(src string) bool {
+	return n.isMeetingRoomTranscriptPathIn(src, nil)
+}
+
+func (n *Node) isMeetingRoomTranscriptPathIn(src string, pass *codexListPass) bool {
+	_, meeting := n.guestTranscriptPathIn(src, pass)
+	return meeting
+}
+
+// isGuestTranscriptPath reports whether Claude transcript file src lives inside a meeting room or extension guest
+// projects directory (including nested subdirectories, case-folded paths on macOS/Windows, and custom PERSONA_HOME data dirs).
+func (n *Node) isGuestTranscriptPath(src string) bool {
+	return n.isGuestTranscriptPathIn(src, nil)
+}
+
+func (n *Node) isGuestTranscriptPathIn(src string, pass *codexListPass) bool {
+	guest, _ := n.guestTranscriptPathIn(src, pass)
+	return guest
+}
+
+// guestTranscriptPathIn reports guest and meeting-room status for the list and fork guards, using a fresh ownPersona as needed when pass is nil.
+func (n *Node) guestTranscriptPathIn(src string, pass *codexListPass) (guest, meeting bool) {
+	return guestTranscriptPath(src, guestPathCaseFold(), func() ownPersona { return pass.ownPersona(n) })
+}
+
+// Both state directory spellings produce lowercase ASCII markers.
+var guestProjectSuffixes = sync.OnceValue(func() [2]struct{ exact, nested string } {
+	current, former := "--persona-guest", formerProjectPrefix()+"-guest"
+	return [2]struct{ exact, nested string }{{current, current + "-"}, {former, former + "-"}}
+})
+
+// guestTranscriptPath uses the supplied fold mode and asks for the matching project names only after the generic
+// meeting check. A state root can itself contain a guest marker, so owned meetings take priority over guest suffixes.
+func guestTranscriptPath(src string, fold bool, own func() ownPersona) (guest, meeting bool) {
+	if src == "" {
+		return false, false
+	}
+	base := filepath.Base(filepath.Dir(src))
+	matchBase := base
+	if fold {
+		matchBase = strings.ToLower(base)
+	}
+	if isMeetingRoomProject(base) || (fold && isMeetingRoomProject(matchBase)) {
+		return true, true
+	}
+	persona := own()
+	for _, prefix := range persona.meetingProjects {
+		if rest, ok := strings.CutPrefix(matchBase, prefix); ok {
+			// Nested directories encode as `<prefix><uuid>-<sub>`.
+			if uuidRe.MatchString(rest) || (len(rest) > 36 && rest[36] == '-' && uuidRe.MatchString(rest[:36])) {
+				return true, true
+			}
+		}
+	}
+	for _, suffix := range guestProjectSuffixes() {
+		if strings.HasSuffix(matchBase, suffix.exact) || strings.Contains(matchBase, suffix.nested) {
+			return true, false
+		}
+	}
+	for _, pfx := range persona.guestProjects {
+		if strings.HasPrefix(matchBase, pfx) && (len(matchBase) == len(pfx) || matchBase[len(pfx)] == '-') {
+			return true, false
+		}
+	}
+	return false, false
+}
+
+// roomCwd: cwd is (or is nested inside) a meeting room's directory on this node, guest-meeting/<recording id> in any
+// state root spelling, matching lexical, symlink-resolved, and case-folded paths on macOS/Windows.
+func (n *Node) roomCwd(cwd string) bool {
+	return (*guestDirMemo)(nil).room(n, cwd)
+}
+
+func meetingRoomCwdIn(cwd string, bases []string, pass *codexListPass) bool {
+	candidates := guestPathCandidatesIn(cwd, pass)
+	for _, rawRoot := range bases {
+		if rawRoot == "" {
+			continue
+		}
+		for _, mroot := range guestPathCandidatesIn(filepath.Join(filepath.Clean(rawRoot), "guest-meeting"), pass) {
+			foldRoot := foldGuestPath(mroot)
+			for _, cand := range candidates {
+				rel, err := filepath.Rel(foldRoot, foldGuestPath(cand))
+				if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+					continue
+				}
+				first, _, _ := strings.Cut(rel, string(filepath.Separator))
+				if guestPathCaseFold() {
+					first = strings.ToLower(first)
+				}
+				if uuidRe.MatchString(first) {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -311,19 +1074,33 @@ func guestIsolation(s map[string]any, cwd, home, configDir string) {
 			excludes = append(excludes, f)
 		}
 	}
-	for dir := filepath.Dir(filepath.Clean(cwd)); ; dir = filepath.Dir(dir) {
+	addDirFiles := func(dir string) {
 		for _, name := range []string{"CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", filepath.Join(".claude", "CLAUDE.md"),
 			filepath.Join(".claude", "AGENTS.md"), filepath.Join(".claude", "rules", "**")} {
 			add(filepath.Join(dir, name))
 		}
-		if dir == filepath.Dir(dir) {
-			break
+	}
+	addAncestors := func(start string) {
+		if start == "" {
+			return
+		}
+		for dir := filepath.Dir(filepath.Clean(start)); ; dir = filepath.Dir(dir) {
+			addDirFiles(dir)
+			if dir == filepath.Dir(dir) {
+				break
+			}
 		}
 	}
+	addAncestors(cwd)
+	if realCwd := realPath(filepath.Clean(cwd)); realCwd != "" && realCwd != filepath.Clean(cwd) {
+		addAncestors(realCwd)
+	}
 	if home != "" {
-		add(filepath.Join(home, ".claude", "CLAUDE.md"))
-		add(filepath.Join(home, ".claude", "AGENTS.md"))
-		add(filepath.Join(home, ".claude", "rules", "**"))
+		cleanHome := filepath.Clean(home)
+		addDirFiles(cleanHome)
+		if realHome := realPath(cleanHome); realHome != "" && realHome != cleanHome {
+			addDirFiles(realHome)
+		}
 	}
 	for _, cfg := range []string{os.Getenv("CLAUDE_CONFIG_DIR"), configDir} {
 		if cfg != "" {
@@ -349,6 +1126,30 @@ func guestIsolation(s map[string]any, cwd, home, configDir string) {
 var guestSettingsKeys = []string{"env", "model", "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "forceLoginMethod", "forceLoginOrgUUID",
 	"enableArtifact"}
 
+// keepGuestSettings copies from into s the keys of guestSettingsKeys, the environment merged by name as Claude Code
+// ranks a settings file's env under another's. One list, one meaning: what a process that carries none of the user's
+// setup — a guest conversation, the usage probe in a config directory — keeps of a settings file to sign in the way a
+// start there does, since flag settings load whatever --setting-sources says (#3862, #25907).
+func keepGuestSettings(s, from map[string]any) {
+	for _, k := range guestSettingsKeys {
+		v, ok := from[k]
+		if !ok {
+			continue
+		}
+		if env, isEnv := v.(map[string]any); isEnv && k == "env" {
+			merged, _ := s["env"].(map[string]any)
+			if merged == nil {
+				merged = map[string]any{}
+			}
+			for name, value := range env {
+				merged[name] = value
+			}
+			v = merged
+		}
+		s[k] = v
+	}
+}
+
 // meetingRoomProfile is the profile a new room of a node with no session scope signs in with when its start names
 // none: the one the assistant's conversations had before each new one got a private profile (assistant_config_dir.go
 // "legacy"). A private profile is a new config directory with no login in it (no credentials, no settings.json with a
@@ -371,29 +1172,10 @@ func (n *Node) startProfile(asked, guestKind string, resume bool) string {
 // for the room, another guest's for the guest.
 func (n *Node) guestSettingsFile(id, cwd, configDir, settings string, personaHooks bool) (string, error) {
 	s := map[string]any{}
-	keep := func(from map[string]any) {
-		for _, k := range guestSettingsKeys {
-			v, ok := from[k]
-			if !ok {
-				continue
-			}
-			if env, isEnv := v.(map[string]any); isEnv && k == "env" {
-				merged, _ := s["env"].(map[string]any)
-				if merged == nil {
-					merged = map[string]any{}
-				}
-				for name, value := range env {
-					merged[name] = value
-				}
-				v = merged
-			}
-			s[k] = v
-		}
-	}
 	if configDir != "" {
 		// Anything wrong with it: none of it, as Claude Code would start without it too.
 		if user, err := readLauncherSettings(filepath.Join(configDir, "settings.json"), cwd, n.home); err == nil {
-			keep(user)
+			keepGuestSettings(s, user)
 		}
 	}
 	if settings != "" {
@@ -401,7 +1183,7 @@ func (n *Node) guestSettingsFile(id, cwd, configDir, settings string, personaHoo
 		if err != nil && !os.IsNotExist(err) {
 			return "", err
 		}
-		keep(start)
+		keepGuestSettings(s, start)
 	}
 	if personaHooks { // from Persona's own file: the merged one holds the launcher's hooks too
 		if ours, err := readLauncherSettings(filepath.Join(n.dir, "assistant-settings.json"), cwd, n.home); err == nil && ours["hooks"] != nil {
@@ -428,8 +1210,11 @@ func (n *Node) guestSettingsFile(id, cwd, configDir, settings string, personaHoo
 
 // guestOf is conversation id's guest tools (nil: not a guest).
 func (n *Node) guestOf(id string) []string {
-	if id == "" {
+	if id == "" || n.state == nil {
 		return nil
+	}
+	if parent, _, ok := strings.Cut(id, subagentSep); ok {
+		id = parent
 	}
 	st, _ := n.state.get(id)
 	return st.Guest
@@ -442,8 +1227,12 @@ func (n *Node) guestMCPSessionID(id string) string {
 	if id == "" || n.state == nil {
 		return id
 	}
-	if st, ok := n.state.get(id); ok && len(st.Guest) > 0 {
-		if roomID := cmp.Or(st.GuestRoomID, n.state.provisionalGuestRoom(id)); roomID != "" {
+	lookupID := id
+	if parent, _, ok := strings.Cut(id, subagentSep); ok {
+		lookupID = parent
+	}
+	if st, ok := n.state.get(lookupID); ok && len(st.Guest) > 0 {
+		if roomID := cmp.Or(st.GuestRoomID, n.state.provisionalGuestRoom(lookupID)); roomID != "" {
 			return roomID
 		}
 	}
@@ -452,9 +1241,12 @@ func (n *Node) guestMCPSessionID(id string) string {
 
 // guestToolAllowed reports whether toolName is permitted for a guest session (defense-in-depth on node).
 func (n *Node) guestToolAllowed(id, toolName string) bool {
-	tools := n.guestOf(id)
-	if len(tools) == 0 {
+	isGuest, _, kind, tools, _ := n.guestSessionInfo(id, "")
+	if !isGuest {
 		return true
+	}
+	if checkGuestToolsForKind(kind, tools) != nil {
+		return false
 	}
 	return slices.Contains(tools, compat.MCPToolIdentity(toolName))
 }
@@ -472,13 +1264,25 @@ func (n *Node) findGuestRoomSession(roomID string) string {
 }
 
 // guestMCPAndTools are a guest conversation's process flags: Persona's MCP server alone, told it is a guest's, and
-// only its tools allowed.
-func (n *Node) guestMCPAndTools(id string, tools []string, legacyMCP bool) []string {
+// only its tools allowed. Meeting rooms expose WebSearch by default and add WebFetch only when the hub
+// explicitly requests web_read=true; ordinary guests always keep --tools empty, and local shell, file, edit,
+// agent, and skill tools always remain stripped.
+func (n *Node) guestMCPAndTools(id, kind string, tools []string, webRead bool, legacyMCP bool) []string {
 	env := assistantMCPEnv(id, n.dir)
 	env["PERSONA_GUEST"] = "1"
 	mcp, _ := json.Marshal(map[string]any{"mcpServers": compat.MCPRegistrationServers(map[string]any{"persona": map[string]any{"command": n.bin, "args": []string{"mcp"}, "env": env}}, legacyMCP)})
 	allowed := compat.MCPAllowedToolNames(tools, legacyMCP)
-	return []string{"--mcp-config", string(mcp), "--strict-mcp-config", "--tools", "", "--allowedTools", strings.Join(allowed, ",")}
+	builtins := ""
+	if kind == guestMeeting {
+		if webRead {
+			builtins = meetingGuestWebReadBuiltinTools
+			allowed = append(allowed, "WebSearch", "WebFetch")
+		} else {
+			builtins = meetingGuestDefaultBuiltinTools
+			allowed = append(allowed, "WebSearch")
+		}
+	}
+	return []string{"--mcp-config", string(mcp), "--strict-mcp-config", "--tools", builtins, "--allowedTools", strings.Join(allowed, ",")}
 }
 
 // assistantDirOf is where a directory the hub names relative to HOME for the assistant (".persona/assistant",
@@ -538,4 +1342,11 @@ func (n *Node) customDataDir() bool {
 	}
 	d := filepath.Clean(n.dir)
 	return d != filepath.Join(n.home, ".persona") && d != filepath.Join(n.home, compat.StateDir)
+}
+
+func workspaceDiskCaseIn(path string, pass *codexListPass) string {
+	if pass == nil {
+		return localpath.DiskCase(path)
+	}
+	return localpath.DiskCaseIn(path, &pass.diskNames)
 }

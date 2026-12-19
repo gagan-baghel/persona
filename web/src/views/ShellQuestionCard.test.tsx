@@ -74,7 +74,7 @@ describe("the card", () => {
     expect(buttons()).toEqual([t("shellquestioncard.update_yes", { key: "y" }), t("shellquestioncard.update_no", { key: "n" }), t("shellquestioncard.enter_yes")]);
     expect(card()!.textContent).toContain(t("shellquestioncard.kept_until", { time: clock(a.kept_until) }));
     expect(card()!.textContent).not.toContain("Last login");
-    const details = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes(t("ui-errornotice.details")))!;
+    const details = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes(t("ui-disclosure.raw")))!;
     act(() => details.click());
     expect(card()!.textContent).toContain("Last login");
   });
@@ -177,7 +177,7 @@ describe("a planned task's failed start", () => {
     act(() => host.querySelector<HTMLButtonElement>("[data-testid=shell-choice-n]")!.click());
     await flush();
     const posts = fetcher.mock.calls.filter((c) => c[1]?.method === "POST");
-    expect(posts.map((c) => c[0])).toEqual(["/api/v1/todos/todo_1/start/answer"]);
+    expect(posts.map((c) => c[0])).toEqual(["/api/v1/tasks/todo_1/start/answer"]);
     expect(JSON.parse(String(posts[0][1]?.body))).toEqual({ choice: "n" });
     expect(resend).not.toHaveBeenCalled();
     expect(host.querySelector("[role=alert]")).toBeNull();

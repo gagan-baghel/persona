@@ -20,6 +20,11 @@
   "owner": "{who}：",
   "by": "（{by}）",
   "photo": "（照片 {n}）",
+  "material": "（材料 {n}）",
+  "material_named": "（材料 {n}：{title}）",
+  "references": "引用材料",
+  "material_unreadable": "正文不可读：{reason}",
   "partial": "转写太长，结尾部分没有整理进纪要。",
+  "materials_truncated": "分享材料内容较长，纪要仅纳入了前段正文；完整内容请查看引用材料。",
   "ai_note": "由 AI 根据录音生成，重要内容请核对。"
 }

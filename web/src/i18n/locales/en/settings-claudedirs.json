@@ -13,5 +13,5 @@
   "delete": "Delete",
   "input_placeholder": "~/.automation/* or a path",
   "input_label": "Directory or pattern to block",
-  "offline_note": "This computer is offline or its node is old, so these are the directories the hub remembers. They'll all show once it connects."
+  "offline_note": "This computer is offline or Persona on it is out of date, so these are the directories the Persona server remembers. They'll all show once it connects."
 }

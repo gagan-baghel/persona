@@ -78,8 +78,36 @@ func TestProviderRecoveryAt(t *testing.T) {
 			ok:   true,
 		},
 		{
+			name: "keyword rfc3339 lowercase t and z",
+			text: "API Error: 503 upstream pool exhausted; resets at 2026-11-23t12:00:00z",
+			at:   time.Time{},
+			want: time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC),
+			ok:   true,
+		},
+		{
+			name: "retry-after rfc3339 with trailing prose",
+			text: "API Error: 429 overloaded · Retry-After: 2026-11-23T11:45:00Z, please wait",
+			at:   time.Time{},
+			want: time.Date(2026, 11, 23, 11, 45, 0, 0, time.UTC),
+			ok:   true,
+		},
+		{
+			name: "retry_after lowercase rfc3339 with trailing prose",
+			text: "API Error: 429 overloaded · retry_after=2026-11-23t11:45:00z (wait)",
+			at:   time.Time{},
+			want: time.Date(2026, 11, 23, 11, 45, 0, 0, time.UTC),
+			ok:   true,
+		},
+		{
 			name: "json resets_at rfc3339",
 			text: `API Error: 503 {"error":{"type":"overloaded_error","resets_at":"2026-11-23T12:00:00Z"}}`,
+			at:   time.Time{},
+			want: time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC),
+			ok:   true,
+		},
+		{
+			name: "json resets_at lowercase rfc3339",
+			text: `API Error: 503 {"error":{"type":"overloaded_error","resets_at":"2026-11-23t12:00:00z"}}`,
 			at:   time.Time{},
 			want: time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC),
 			ok:   true,
@@ -338,6 +366,28 @@ func TestProviderRecoveryAt(t *testing.T) {
 			}
 			if ok && got.Location() != time.UTC {
 				t.Fatalf("ProviderRecoveryAt(%q) location = %v, want UTC", tc.text, got.Location())
+			}
+		})
+	}
+}
+
+func TestProviderRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		text string
+		want time.Duration
+	}{
+		{"retry-after header seconds", "HTTP 429 Too Many Requests; Retry-After: 45", 45 * time.Second},
+		{"try again phrase", "Rate limit reached. Please try again in 1m30s.", 90 * time.Second},
+		{"json retry_after_ms", `{"error":{"retry_after_ms":2500}}`, 2500 * time.Millisecond},
+		{"rfc3339 in future", `{"retry_at":"2026-12-10T12:02:00Z"}`, 2 * time.Minute},
+		{"rfc3339 in past", `{"retry_at":"2026-12-10T11:59:00Z"}`, 0},
+		{"absent hint", "API Error: 429 Too Many Requests", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ProviderRetryAfter(tc.text, now); got != tc.want {
+				t.Fatalf("ProviderRetryAfter(%q) = %v, want %v", tc.text, got, tc.want)
 			}
 		})
 	}

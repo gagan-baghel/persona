@@ -1,0 +1,47 @@
+# The dictation socket's mappings (internal/assistant/dictationsocket, #7891): GET /api/v1/assistant/dictation
+# (assistantwire.DictationSocket), the WebSocket an app streams its microphone over for dictation, with its frames, the
+# frame and audio limits, the stop's wait for the job's last text and the two sessions at a time. Replay it from
+# server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set dictation_socket.go -state dictationSessions \
+#     -field zzdictationsocket -to internal/assistant/dictationsocket \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/dictationsocket.map rewrite
+# It runs without -tests: the root's dictation_socket_test.go stays in the root (it drives ServeSocket on a whole
+# Service with the root's fake transcription contributions and the settings' routes) and is edited by hand (below), so
+# no test-only name is exported by the tool.
+# The rewrite moves the file (git mv), turns s.dictationTarget and s.dialJob into Host methods, reads the role with
+# requestrole.Full, and makes the sessions' counter (dictationSessions) the component's. It exports nothing: the route
+# table names the handler as a method expression, which it does not count as a use. Then the hand edits, which the
+# move's commit lists:
+# - The generated zzdictationsocket_wire.go goes, and service.go comes back from the commit before the move: the root's
+#   sockets.go, whose route table serves the socket, gets the Service field's type dictationSocketRef (an
+#   atomic.Pointer alias declared there, so service.go gains no import), the accessor s.dictationSocket() (the
+#   component made on first use through CompareAndSwap and kept, so the two sessions at a time hold across requests,
+#   on a Service a test builds as a literal too), and the adapter dictationsocketHost with the Service in a field. The
+#   route table's row calls s.dictationSocket().Serve, so no forwarder is left. service.go's one edited line is the
+#   field: dictationSessions becomes dictationComp, the component's pointer.
+# - The handler dictationSocket becomes the component's Serve, with a doc comment.
+# - Host.DictationTarget is narrowed from the root's (ref, choice, error) to the ref and the error (ref, _, err was
+#   the only use), as exttranscribe's TranscriptionTarget is; the adapter drops the choice.
+# - Host.Settings, which the tool writes for meetingGlossaryOf(s.settings(ctx)), becomes Host.MeetingGlossary, so
+#   Settings stays out of the Host; the adapter answers meetingGlossaryOf(h.s.settings(ctx)), as recording_host.go
+#   does.
+# - dictationsocket/host.go (the package doc, the layer, the Host, Component and New); dictationsocket/hooks.go: the
+#   stop's wait, which only the root's TestDictationStopTimeout shortens, as the method StopWait.
+# - The root's dictation_socket_test.go: TestDictationStopTimeout shortens the wait through
+#   s.dictationSocket().StopWait(), after it makes its Service; TestDictationSocket and
+#   TestDictationUpstreamErrorAndDisconnect write and decode the socket's frames as JSON objects rather than as the
+#   component's unexported frame type.
+# - exttranscribe_wire.go's two comments that named dictation_socket.go name sockets.go.
+# - dictationsocket/dictation_socket_test.go (new) tests the socket on a fake Host whose jobs are fake contributions'
+#   job sockets: the codes passed to the app, the refused answer-only device, the two sessions at a time, a job's
+#   start, audio, text and stop, the error frame of a job that did not start, and the frame and audio limits.
+#
+# What stays in the root, and why: sockets.go's side described above, and dictation_socket_test.go (above). No debt:
+# the route table names the component itself.
+
+# The Service members the component reaches through its Host.
+host dialJob DialJob
+host dictationTarget DictationTarget
+
+# Root objects: a shared package.
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole

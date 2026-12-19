@@ -1,45 +1,13 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
-	"context"
 	"encoding/json"
-	"sync"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/workspaceboard"
 )
-
-// settingsBoardStore keeps the settings table in memory next to the board.
-type settingsBoardStore struct {
-	*memoryBoardStore
-	smu      sync.Mutex
-	settings map[string][]byte
-}
-
-func newSettingsBoardStore() *settingsBoardStore {
-	return &settingsBoardStore{memoryBoardStore: newMemoryBoardStore(), settings: map[string][]byte{}}
-}
-func (s *settingsBoardStore) Setting(_ context.Context, key string, out any) (bool, error) {
-	s.smu.Lock()
-	defer s.smu.Unlock()
-	raw, ok := s.settings[key]
-	if !ok {
-		return false, nil
-	}
-	return true, json.Unmarshal(raw, out)
-}
-func (s *settingsBoardStore) PutSetting(_ context.Context, key string, v any) error {
-	raw, err := json.Marshal(v)
-	s.smu.Lock()
-	defer s.smu.Unlock()
-	s.settings[key] = raw
-	return err
-}
-func (s *settingsBoardStore) WorkspaceBoardInUse(context.Context) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.state.Revision > 0, nil
-}
 
 func boardEnabled(t *testing.T, s *Service, role string) (bool, bool) {
 	t.Helper()

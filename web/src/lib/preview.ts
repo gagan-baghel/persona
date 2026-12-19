@@ -3,7 +3,7 @@
 // the panel sends back, the servers it offers, and a picked element as a comment for the agent. Drawn by
 // views/session/PreviewPanel.tsx.
 import { BASE } from "./base";
-import { enc, getToken } from "./api";
+import { enc } from "./api";
 import { MAX_CODE_LINES, truncateLines, type ElementSpot } from "./comments";
 import type { DraftQuote } from "./drafts";
 import type { Port } from "./types";
@@ -237,13 +237,11 @@ export interface PreviewSize {
 /** A phone's viewport (CSS pixels): what "Phone" shows, scaled to the panel. */
 export const PHONE_SIZE = { w: 390, h: 844 };
 
-/** The preview's WebSocket address. A browser cannot set headers on one, so the token goes in the query, as the
- *  other sockets do. */
-export function previewSocketURL(loc: { protocol: string; host: string }, mid: string, port: number, path: string, size: PreviewSize, token = getToken()): string {
+/** The preview's tokenless WebSocket address (callers sign via `signSocketURL` before opening the socket). */
+export function previewSocketURL(loc: { protocol: string; host: string }, mid: string, port: number, path: string, size: PreviewSize): string {
   const scheme = loc.protocol === "https:" ? "wss" : "ws";
   const q = new URLSearchParams({ port: String(port), path: path || "/", w: String(Math.round(size.w)), h: String(Math.round(size.h)), dpr: String(size.dpr) });
   if (size.mobile) q.set("mobile", "1");
-  if (token) q.set("token", token);
   return `${scheme}://${loc.host}${BASE}/api/v1/machines/${enc(mid)}/preview/connect?${q}`;
 }
 

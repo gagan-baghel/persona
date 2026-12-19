@@ -4,9 +4,10 @@ import Foundation
 import Testing
 @testable import Persona
 
-/// The to-dos' calendar (#2029): which to-dos it shows and on what day, the days of a day / week / month, side by side
-/// where blocks overlap, what a month's day fits, where a finger held on the axis lands, the axis's and the levels'
-/// zoom, where a dragged to-do lands and what moving it saves (#2045), and the headings.
+/// The to-dos' calendar (#2029): which to-dos it shows and on what day, the days of a day / week / month, the axis's
+/// layout (#27122: each to-do on its own line, empty hours folded), side by side where events overlap, what a month's
+/// day fits, where a finger held on the axis lands, the axis's and the levels' zoom, where a dragged to-do lands and
+/// what moving it saves (#2045), and the headings.
 struct TodoCalendarTests {
     /// Monday-first, in a fixed time zone: Monday 2026-11-09 is "today" in these tests.
     private var cal: Calendar {
@@ -102,19 +103,128 @@ struct TodoCalendarTests {
         #expect(TodoCalendar.on(at(9, 12), entries, calendar: cal).map(\.title) == ["rent", "open", "done", "late"])
     }
 
-    @Test func overlappingLinesFold() {
-        // A to-do's line is half an hour (#18857): two at 18:00 overlap and fold into one; 18:30 starts where they end and
-        // has its own line, as 20:00 does.
-        let a = entry("a", at(9, 18)), b = entry("b", at(9, 18)), c = entry("c", at(9, 18, 30)), d = entry("d", at(9, 20))
-        let rows = Theme.CalendarGrid.rowMinutes
-        #expect(TodoCalendar.clusters([d, c, b, a], minutes: rows).map { $0.map(\.title) } == [["a", "b"], ["c"], ["d"]])
-        // 18:15 starts inside 18:00's line: the three fold together, in drawing order.
-        let e = entry("e", at(9, 18, 15))
-        #expect(TodoCalendar.clusters([e, b, a], minutes: rows).map { $0.map(\.title) } == [["a", "b", "e"]])
-        // An entry with an end (a calendar event, later) is as long as it lasts.
-        var long = entry("long", at(9, 9))
-        long.end = at(9, 12)
-        #expect(TodoCalendar.clusters([long, entry("x", at(9, 11))], minutes: rows).count == 1)
+    /// A phone's day card (#26076): what is still to do first, the overdue on top, then all-day and by time; the done
+    /// after, all-day first and by time; an event with the open ones by its time.
+    @Test func aDaysCardListsWhatIsStillToDoFirst() {
+        var overdue = entry("missed", at(9, 11))
+        overdue.overdue = true
+        var event = entry("standup", at(9, 9, 30))
+        event.source = .event("standup")
+        let entries = [entry("done-early", at(9, 8), done: true), overdue, entry("lunch", at(9, 12)),
+                       entry("rent", at(9, 0), allDay: true), entry("done-day", at(9, 0), allDay: true, done: true),
+                       event, entry("done-late", at(9, 16), done: true), entry("call", at(9, 15))]
+        let card = TodoCalendar.on(at(9, 12), entries, calendar: cal).sorted(by: TodoCalendar.cardOrder)
+        #expect(card.map(\.title) == ["missed", "rent", "standup", "lunch", "call", "done-day", "done-early", "done-late"])
+        // The month's lines keep the drawing order.
+        #expect(TodoCalendar.on(at(9, 12), entries, calendar: cal).map(\.title).prefix(3) == ["rent", "done-day", "done-early"])
+    }
+
+    /// The web's sizes (#27121): an hour 40 at the least, a line 26 from the next, 3 above the first, a band 20, the
+    /// moment's hour 10 more, six lines an hour.
+    private let web = CalendarAxisMetrics(hour: 40, step: 26, pad: 3, band: 20, now: 10, lines: 6, tail: 4)
+
+    private func overdue(_ e: CalendarEntry) -> CalendarEntry {
+        var e = e
+        e.overdue = true
+        return e
+    }
+
+    /// The day's axis (#27122): each to-do on its own line, an hour as tall as its lines, a run of empty hours one band,
+    /// the moment's hour never folded and its line between what is due before it and after it. The web's sample day.
+    @Test func eachToDoOnItsOwnLine() {
+        let todos = [overdue(entry("landlord", at(9, 9, 30))), overdue(entry("parcel", at(9, 11, 30))),
+                     overdue(entry("insurance", at(9, 11, 40))), entry("leave", at(9, 15, 30)), entry("a-dentist", at(9, 16)),
+                     entry("b-receipts", at(9, 16)), entry("photos", at(9, 16, 10)), entry("groceries", at(9, 18)),
+                     entry("report", at(9, 23, 59)), entry("gym", at(9, 23, 59)), entry("rent", at(9, 0), allDay: true)]
+        let axis = TodoCalendar.axis(days: [at(9, 0)], todos: todos, now: at(9, 15, 9), metrics: web, calendar: cal)
+        #expect(axis.parts.map { "\($0.hours.lowerBound)-\($0.hours.upperBound)\($0.band ? "b" : "") \(Int($0.top))+\(Int($0.height))" }
+                == ["0-9b 0+20", "9-10 20+40", "10-11b 60+20", "11-12 80+58", "12-15b 138+20", "15-16 158+50", "16-17 208+84",
+                    "17-18b 292+20", "18-19 312+40", "19-23b 352+20", "23-24 372+58"])
+        #expect(axis.height == 434)
+        #expect(axis.lines[0].map(\.entry.title) == ["landlord", "parcel", "insurance", "leave", "a-dentist", "b-receipts", "photos",
+                                                      "groceries", "gym", "report"])
+        #expect(axis.lines[0].map(\.top) == [23, 83, 109, 171, 211, 237, 263, 315, 375, 401])
+        // 15:09 falls 165.5 down; kept half its room (5) under the hour's top room (3), at 166, above 15:30's line
+        #expect(axis.now == 166)
+        #expect(axis.more == [[]])
+    }
+
+    /// In the moment's hour, the to-dos already due stack above its line and the rest below it, the line moved only as
+    /// far as they need.
+    @Test func theMomentBetweenWhatIsDueAndWhatIsToCome() {
+        let todos = [entry("a", at(9, 16)), entry("b", at(9, 16)), entry("c", at(9, 16, 10))]
+        let axis = TodoCalendar.axis(days: [at(9, 0)], todos: todos, now: at(9, 16, 5), metrics: web, calendar: cal)
+        let hour = axis.part(hour: 16)!
+        #expect(hour.height == 94)
+        #expect(axis.now == hour.top + 60)
+        #expect(axis.lines[0].map { $0.top - hour.top } == [3, 29, 65])
+        // due this very minute (the minute's tick is the moment): already due, above the line
+        let onTheMinute = TodoCalendar.axis(days: [at(9, 0)], todos: todos, now: at(9, 16), metrics: web, calendar: cal)
+        #expect(onTheMinute.now == onTheMinute.part(hour: 16)!.top + 60)
+        // a few days: each day's lines due by 16:05 above the line, the rest below; the hour holds the most of each
+        let days = [at(9, 0), at(10, 0)]
+        let both = TodoCalendar.axis(days: days, todos: todos + [entry("d", at(10, 16, 30)), entry("e", at(10, 16, 40))],
+                                     now: at(9, 16, 5), metrics: web, calendar: cal)
+        let shared = both.part(hour: 16)!
+        // Typed in steps outside #expect: Xcode 26.0's Swift spends seconds on literal chains that mix * into + (#34374).
+        let fourLines: Double = 26 * 4
+        let sharedHeight: Double = 6 + fourLines + 10
+        #expect(shared.height == sharedHeight)
+        #expect(both.now == shared.top + 3 + 52 + 5)
+        #expect(both.lines[1].map { $0.top - shared.top } == [65, 91])
+        // the moment's hour with nothing in it: never folded, the line where it falls
+        let empty = TodoCalendar.axis(days: [at(9, 0)], todos: [], now: at(9, 14, 30), metrics: web, calendar: cal)
+        #expect(empty.parts.map(\.band) == [true, false, true])
+        #expect(empty.now == 45.0)
+    }
+
+    /// More than six in an hour (#27122): five lines and the pill, red when it hides an overdue one; all of them once
+    /// the hour is opened.
+    @Test func pastSixAnHourThePill() {
+        var todos = (0..<8).map { entry("t\($0)", at(9, 14, $0)) }
+        todos[6] = overdue(todos[6])
+        let axis = TodoCalendar.axis(days: [at(9, 0)], todos: todos, now: at(10, 9), metrics: web, calendar: cal)
+        #expect(axis.lines[0].count == 5)
+        #expect(axis.more[0] == [CalendarAxis.More(hour: 14, top: axis.part(hour: 14)!.top + 3 + 26 * 5, count: 3, overdue: true)])
+        #expect(axis.part(hour: 14)!.height == 162)
+        let opened = TodoCalendar.axis(days: [at(9, 0)], todos: todos, now: at(10, 9), whole: [14], metrics: web, calendar: cal)
+        #expect(opened.lines[0].count == 8 && opened.more == [[]])
+        #expect(opened.part(hour: 14)!.height == 214)
+    }
+
+    /// A day with nothing due is one band; opened, its hours are the least an hour takes. A day's hours a few days
+    /// share: each as tall as the busiest day has it. An hour one of the phone's events covers is not empty.
+    @Test func bandsWeeksAndEvents() {
+        let none = TodoCalendar.axis(days: [at(11, 0)], todos: [], now: at(9, 9), metrics: web, calendar: cal)
+        #expect(none.parts.count == 1 && none.parts[0].band && none.parts[0].hours == 0..<24 && none.now == nil)
+        let opened = TodoCalendar.axis(days: [at(11, 0)], todos: [], now: at(9, 9), opened: Set(0..<24), metrics: web, calendar: cal)
+        #expect(opened.parts.count == 24 && opened.parts.allSatisfy { !$0.band && $0.height == 40 })
+
+        let days = [at(10, 0), at(11, 0)]
+        let todos = [entry("x", at(10, 10)), entry("y", at(10, 10)), entry("z", at(10, 10, 30)), entry("p", at(11, 10, 15)),
+                     entry("q", at(11, 12))]
+        let week = TodoCalendar.axis(days: days, todos: todos, now: at(9, 9), metrics: web, calendar: cal)
+        #expect(week.part(hour: 10)!.height == 84 && week.part(hour: 12)!.height == 40)
+        #expect(week.lines[1].map(\.top) == [week.part(hour: 10)!.top + 3, week.part(hour: 12)!.top + 3])
+        #expect(week.part(hour: 11)!.band)
+
+        let meeting = event("meeting", at(10, 13), at(10, 15))
+        let busy = TodoCalendar.axis(days: [at(10, 0)], todos: [], events: [meeting], now: at(9, 9), metrics: web, calendar: cal)
+        #expect(busy.parts.map(\.band) == [true, false, false, true])
+        #expect(busy.y(14 * 60) == busy.part(hour: 14)!.top)
+    }
+
+    /// A moment's place on the folded axis and the moment at a place (a finger's, #27122): as far into its hour, or its
+    /// band, as it is.
+    @Test func timesAndPlacesOnTheAxis() {
+        let axis = TodoCalendar.axis(days: [at(9, 0)], todos: [entry("x", at(9, 9, 30))], now: at(10, 9), metrics: web, calendar: cal)
+        // a band 0–9 (20), 9:00 (40), a band 10–24 (20)
+        #expect(axis.y(9 * 60 + 30) == 40)
+        #expect(axis.minutes(40) == 9 * 60 + 30)
+        #expect(axis.minutes(10) == 4.5 * 60)
+        #expect(axis.y(0) == 0 && axis.minutes(-5) == 0)
+        #expect(axis.minutes(1000) == 24 * 60 && axis.y(24 * 60) == 80)
+        #expect(axis.part(at: 70)?.hours == 10..<24)
     }
 
     @Test func theLevels() {
@@ -182,24 +292,16 @@ struct TodoCalendarTests {
         #expect(TodoCalendar.firstHour(days: [at(11, 0)], timed: [], now: at(9, 14), calendar: cal) == TodoCalendar.morning)
     }
 
-    /// The axis pinched (#18857): an hour the text's height times the zoom, 40–150 pt (the least grown with the text,
-    /// never less than the text's own); the moment between the fingers stays under them, within the day.
+    /// The axis pinched (#18857): the least an hour takes (#27122) is the text's height times the zoom, up to 150 pt,
+    /// never less than the text's own.
     @Test func theAxisPinched() {
-        #expect(TodoCalendar.zoomedHour(52, zoom: 1, least: 40, most: 150) == 52)
-        #expect(TodoCalendar.zoomedHour(52, zoom: 2, least: 40, most: 150) == 104)
-        #expect(TodoCalendar.zoomedHour(52, zoom: 5, least: 40, most: 150) == 150)
-        #expect(TodoCalendar.zoomedHour(52, zoom: 0.5, least: 40, most: 150) == 40)
-        #expect(TodoCalendar.zoomedHour(160, zoom: 1, least: 58, most: 150) == 160)
-        #expect(TodoCalendar.zoomedHour(52, zoom: .nan, least: 40, most: 150) == 52)
-        #expect(TodoCalendar.zoomedHour(52, zoom: 0, least: 40, most: 150) == 52)
-        // 14:00 was 100 pt below the top: at 104 pt an hour it is still
-        #expect(TodoCalendar.pinchedScroll(minutes: 14 * 60, y: 100, hour: 104, visible: 500) == 14 * 104 - 100)
-        #expect(TodoCalendar.pinchedScroll(minutes: 30, y: 100, hour: 104, visible: 500) == 0)
-        #expect(TodoCalendar.pinchedScroll(minutes: 23 * 60 + 50, y: 10, hour: 40, visible: 500) == 24 * 40 - 500)
-        #expect(TodoCalendar.pinchedScroll(minutes: 12 * 60, y: 10, hour: 20, visible: 500) == 0)
-        // room under 24:00 for a line due at 23:59: half an hour's line and a margin
-        #expect(TodoCalendar.axisTail(hour: 52, rowMinutes: 30, margin: 16) == 42)
-        #expect(TodoCalendar.axisTail(hour: 150, rowMinutes: 30, margin: 16) == 91)
+        #expect(TodoCalendar.zoomedHour(40, zoom: 1, least: 40, most: 150) == 40)
+        #expect(TodoCalendar.zoomedHour(40, zoom: 2, least: 40, most: 150) == 80)
+        #expect(TodoCalendar.zoomedHour(40, zoom: 5, least: 40, most: 150) == 150)
+        #expect(TodoCalendar.zoomedHour(40, zoom: 0.5, least: 40, most: 150) == 40)
+        #expect(TodoCalendar.zoomedHour(160, zoom: 1, least: 160, most: 150) == 160)
+        #expect(TodoCalendar.zoomedHour(40, zoom: .nan, least: 40, most: 150) == 40)
+        #expect(TodoCalendar.zoomedHour(40, zoom: 0, least: 40, most: 150) == 40)
     }
 
     /// The levels' zoom (#18857): down, the level below comes small and the one above grows as it goes; up the other
@@ -344,17 +446,28 @@ struct TodoCalendarTests {
     /// top edge `grab` above it with the scroll counted, the All Day row above the axis, nowhere above or below.
     @Test func whereOnTheTimelineAFingerIs() {
         // 60 pt of hours and seven 40 pt columns; the row from y 50 to 80, the axis in sight from 81 to 581, scrolled
-        // 8 hours down (52 pt an hour).
+        // 8 hours down (every hour opened, 52 pt each).
+        var hours = web
+        hours.hour = 52
+        let layout = TodoCalendar.axis(days: [at(11, 0)], todos: [], now: at(9, 9), opened: Set(0..<24), metrics: hours, calendar: cal)
         let map = TimelineDropMap(width: 340, gutter: 60, days: 7, allDay: CGRect(x: 0, y: 50, width: 340, height: 30),
-                                  axis: CGRect(x: 0, y: 81, width: 340, height: 500), scrolled: 8 * 52, hour: 52)
+                                  axis: CGRect(x: 0, y: 81, width: 340, height: 500), scrolled: 8 * 52, layout: layout)
         #expect(map.day(10) == 0 && map.day(61) == 0 && map.day(101) == 1 && map.day(339) == 6 && map.day(500) == 6)
         // a finger 20 pt into the block, 26 pt (half an hour) below the axis's top: the block's top is at 8:30 − 20 pt
         // (the minutes as a typed constant: inside `#expect`, Xcode 26.0 reads the literals as Int)
-        let top: Double = (8 * 52 + 26 - 20) / 52 * 60
+        let top: Double = 8 * 60 + (26 - 20) / 52 * 60
         #expect(map.spot(CGPoint(x: 150, y: 81 + 26), grab: 20) == .axis(day: 2, minutes: top))
         #expect(map.spot(CGPoint(x: 150, y: 60), grab: 20) == .allDay(day: 2))
         #expect(map.spot(CGPoint(x: 150, y: 40), grab: 20) == nil)
         #expect(map.spot(CGPoint(x: 150, y: 600), grab: 20) == nil)
+        // over a band (#27122): its first hour, where a held to-do opens it
+        #expect(map.band(CGPoint(x: 150, y: 120), grab: 0) == nil)
+        let folded = TimelineDropMap(width: 340, gutter: 60, days: 1, allDay: .zero, axis: CGRect(x: 0, y: 81, width: 340, height: 500),
+                                     layout: TodoCalendar.axis(days: [at(11, 0)], todos: [entry("x", at(11, 9))], now: at(9, 9),
+                                                               metrics: web, calendar: cal))
+        #expect(folded.band(CGPoint(x: 150, y: 81 + 10), grab: 0) == 0)
+        #expect(folded.band(CGPoint(x: 150, y: 81 + 30), grab: 0) == nil)
+        #expect(folded.band(CGPoint(x: 150, y: 81 + 70), grab: 0) == 10)
         // the axis scrolls near its edges, and on below it; not over the row
         #expect(map.autoscroll(CGPoint(x: 150, y: 90), edge: 44) == -1)
         #expect(map.autoscroll(CGPoint(x: 150, y: 570), edge: 44) == 1)
@@ -413,6 +526,19 @@ struct TodoCalendarTests {
         #expect(store.todo(id: "b") == b)
         #expect(store.todo(id: "a")?.dueDate == "2026-11-12") // the other move stays
         #expect(hub.sent("PATCH", "/api/v1/todos/b").count == 1)
+    }
+
+    /// A column's weekday is its day's own (#27799): a phone's Multi-Day from Wednesday 11 November says Wed and Thu,
+    /// not the week's first two names.
+    @Test func aColumnNamesItsOwnDay() {
+        let days = TodoCalendar.days(.week, anchor: at(11, 9), calendar: cal, compact: true)
+        #expect(days.map { TodoCalendar.weekdaySymbol($0, calendar: cal, narrow: false) } == ["Wed", "Thu"])
+        #expect(days.map { TodoCalendar.weekdaySymbol($0, calendar: cal, narrow: true) } == ["W", "T"])
+        #expect(TodoCalendar.weekdaySymbols(calendar: cal, narrow: false).prefix(2) == ["Mon", "Tue"])
+        // a whole week (an iPad's) names its columns in the week's order, Monday first
+        let week = TodoCalendar.days(.week, anchor: at(11, 9), calendar: cal)
+        #expect(week.map { TodoCalendar.weekdaySymbol($0, calendar: cal, narrow: false) }
+                == TodoCalendar.weekdaySymbols(calendar: cal, narrow: false))
     }
 
     @Test func headings() {

@@ -1,0 +1,72 @@
+# The Task Workspace's read views (internal/assistant/task/workspace, #7891; step 2 of the move plan on #19908, its
+# second part): a to-do's causal trace and journey with the adaptive visual's route, and the merge train's queue view.
+# Replay it from server/ on the commit before the move, after the preparation commit (read the to-do book, the started
+# plans' queues, the asks and the repositories through the narrow root methods in taskworkspace_wire.go, the to-do a
+# trace reads as traceTask and the merge train's to-dos as mergeTrainTask):
+#   go run ./scripts/assistant_extract -set todo_causal_trace.go,todo_mergetrain_wiring.go -field zztaskworkspace \
+#     -to internal/assistant/task/workspace \
+#     -base github.com/nwverse/persona/server/internal/assistant/platform.Base \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/taskworkspace.map rewrite
+# Without -tests: the root's tests reach the views through the Service and the root's names (projectMergeTrain,
+# buildMergeTrainSnapshotResponse) and read the trace route's answer as assistantwire.TodoCausalTraceResponse.
+# Then the hand edits, which the move's commit lists: the component holds no state, so the Service gains no field (the
+# rewrite leaves service.go alone and prints a TODO to construct s.zztaskworkspace in New, which is not done) and
+# s.zztaskworkspace.X becomes taskWorkspaceOf(s).X, a function, not a Service method, that makes the component at each
+# use; the generated zztaskworkspace_wire.go folds into taskworkspace_wire.go, whose adapter answers the Host itself and
+# embeds platform.Routes, so the preparation's narrow Service methods (traceTaskNow, traceQueue, traceAskWaiting,
+# traceNeighbors, mergeTrainTasks, mergeTrainPRExclusions) go; todos.go, todo_view_routes.go and
+# modules_task_workspace_orchestration.go (#19908's lane, and step 2's files that stay) come back from the commit before
+# the move and call the root's one-line forwarders todoCausalTraceRoutes, todoJourneyRoutes, todoMergeTrainRoutes,
+# projectMergeTrain and buildMergeTrainSnapshotResponse; the rewrite's host.go gives way to workspace/host.go (the Host
+# over platform.Base and platform.Routes with its doc comments, Component and New); workspace/doc.go says what the
+# package now holds; workspace/shared.go (the copy the ident line below names, naming its source); and the doc
+# comments of ProjectMergeTrain and MergeTrainSnapshotResponse. The views' own tests on the platform's fake base come
+# in the next commit. Left as they are: the comments in assistantwire/todos.go name the two files by their base names,
+# which they keep.
+#
+# What stays in the root, and why: the merge train's observation times on a to-do's stage (mergeTrainTiming,
+# noteMergeTrainObservation, pruneMergeTrain: fields and methods of reports.go's todoStage and todos.go's Todo, which
+# the PR status watch writes) and a to-do's merge train entries from its PR facts (mergeTrainTaskEntries reads the
+# root's Todo and TodoPRStatus), the open to-dos with a PR and their PR exclusions (the to-do book under its lock, and
+# todo_after_ready.go's nonDeliveryPRKeys over the repository store), a to-do's places in the started plans' queues
+# (tasks.go's TaskPlan), whether it waits on the owner (the asks, acceptance.go's decisionOpen over the Todo) and its
+# one-hop neighbours (todoJourneyNeighbors, under the book's lock). The rest of step 2's second part stays too: the
+# topology writes and the split and merge (todo_topology_write.go, todo_topology_ops.go) hold the to-do book's write
+# lock and edit Todo rows, which todo_blockers_routes.go and todo_reorganize.go share; the write conflicts
+# (todo_conflict_wiring.go) read tasks.go's TaskPlan and PlanTask and carry supervise_signals.go's superviseSignal,
+# whose writeConflictWake field and PlanTask's planWriteScope they declare; the decision batches
+# (todo_decisions_batch.go) answer the asks through acceptance's locked answer paths and lark_batch_decisions.go reads
+# their records; the reorganize (todo_reorganize.go) has an open pull request on it; and the module's governance and
+# orchestration ports (modules_task_workspace_governance.go, modules_task_workspace_orchestration.go) are methods of the
+# root's module port briefTodoPort over all of these.
+
+# The Service members the views reach through their Host, under the names it gives them.
+base handle Handle
+host ensureTodosLoaded EnsureTodosLoaded
+host loadTodoInventory LoadTodoInventory
+host todosHidden TodosHidden
+host todoViewNow TodoViewNow
+host traceTaskNow TaskNow
+host traceQueue QueueOf
+host listTodoBlockers ListTodoBlockers
+host todoRunSessions RunSessions
+host traceAskWaiting AskWaiting
+host traceNeighbors Neighbors
+host mergeTrainTasks MergeTrainTasks
+host mergeTrainPRExclusions PRExclusions
+
+# A full device's request (requestrole), the to-do book's load error (the Host's) and the extension role (handler.go):
+# a copy in workspace/shared.go under the same name.
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident errTodosUnavailable c.host.TodosUnavailable()
+ident roleExtension roleExtension
+
+# What the rest of the package uses of the set, under the package's names.
+export traceTask TraceTask
+export mergeTrainTask MergeTrainTask
+export traceJourneyInput JourneyInput
+export todoCausalTraceRoutes CausalTraceRoutes
+export todoJourneyRoutes JourneyRoutes
+export todoMergeTrainRoutes MergeTrainRoutes
+export projectMergeTrain ProjectMergeTrain
+export buildMergeTrainSnapshotResponse MergeTrainSnapshotResponse

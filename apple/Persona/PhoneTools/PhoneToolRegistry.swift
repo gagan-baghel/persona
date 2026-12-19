@@ -127,13 +127,54 @@ enum PhoneToolRegistry {
         await PhoneAuthorization.request(source)
     }
 
+    /// The hub's `phoneConfirmedTools` (server/internal/hub/hub.go), including tools this phone may not offer, so the
+    /// check below says what the hub says. A tool outside this list is never autonomous.
+    nonisolated static let hubConfirmedTools: Set<String> = [
+        "phone_calendar_create_event", "phone_calendar_update_event", "phone_calendar_delete_event",
+        "phone_reminders_create", "phone_reminders_complete", "phone_reminders_update", "phone_reminders_delete",
+        "phone_health_write_sample", "phone_alarm_create", "phone_timer_start", "phone_alarm_cancel",
+        "phone_messages_compose", "phone_call_start", "phone_shortcuts_register",
+        "phone_home_control", "phone_home_run_scene", "phone_contacts_create", "phone_contacts_update",
+    ]
+
+    /// Home controls that always ask, autonomous or not (the hub's list).
+    nonisolated static let homeSecurityControls: Set<String> = ["lock", "door", "garage_door", "security_system"]
+
+    /// The phone's own check before a call the hub marked `autonomous` skips the confirmation card (#26391; #26270 on Android):
+    /// it mirrors the hub's `phoneToolAutonomousEligible` and never trusts the flag alone. Health access requests (an
+    /// iOS permission sheet), clipboard writes of a file, and lock, door, garage door or security system controls
+    /// always ask, as does an argument of the wrong type. Only the card is skipped: the source switch, iOS's permission
+    /// dialog and the tool's own argument checks still apply.
+    nonisolated static func autonomousEligible(name: String, args: JSONValue) -> Bool {
+        if name == "phone_health_request_access" { return false }
+        if name == "phone_clipboard_set" {
+            guard case .object(let fields) = args else { return false }
+            switch fields["file"] {
+            case nil, .null?: return true
+            case .string(let file)?: return file.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            default: return false
+            }
+        }
+        guard hubConfirmedTools.contains(name) else { return false }
+        if name == "phone_home_control" {
+            // Stricter than the hub on a missing control: the tool refuses such a call anyway, so it may as well ask.
+            guard case .object(let fields) = args, case .string(let control)? = fields["control"] else { return false }
+            let normalized = control.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if homeSecurityControls.contains(normalized) { return false }
+        }
+        return true
+    }
+
     /// Runs one tool call. Never throws: failures come back as an error result
     /// with a message meant for Claude and for the transcript on the phone.
     /// In order: the source's switch, the write's confirmation card, iOS's permission dialog for a source it hasn't
     /// asked about yet (`askOnFirstUse`), then the tool.
+    /// `autonomous`: the hub's `tool_call` flag (full autonomy). The card is skipped only when the phone's own
+    /// `autonomousEligible` agrees; nothing else is skipped, and no card is queued, so the call never waits behind one.
     static func call(
         name: String,
         args: JSONValue,
+        autonomous: Bool = false,
         confirm: (String) async -> Bool
     ) async -> (content: [ToolContent], isError: Bool) {
         guard let tool = all.first(where: { $0.spec.name == name }) else {
@@ -141,9 +182,11 @@ enum PhoneToolRegistry {
         }
         guard tool.source.isEnabled else {
             return ([.text("“\(tool.source.title)” 已在手机上关闭 / The \(tool.source.rawValue) data source is turned off on the phone. " // i18n-ignore
-                + "The user can enable it in Persona › 设置 › 连接器 › 这台 iPhone.")], true) // i18n-ignore
+                + "The user can enable it in Persona › Settings › Devices & Persona Server › This iPhone (设置 › 设备与 Persona 服务器 › 这台 iPhone).")], true) // i18n-ignore
         }
-        if let summary = tool.confirmation?(args) {
+        // The card is only a question on iOS (no write is prepared by it), so an autonomous call skips building it too.
+        let skipsCard = autonomous && autonomousEligible(name: name, args: args)
+        if !skipsCard, let summary = tool.confirmation?(args) {
             let allowed = await confirm(summary)
             guard allowed else {
                 return ([.text("The user declined on the phone.")], true)

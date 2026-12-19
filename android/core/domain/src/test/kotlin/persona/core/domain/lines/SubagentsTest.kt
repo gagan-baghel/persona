@@ -89,7 +89,7 @@ class SubagentsTest {
 
     @Test fun tokensReadAsTheWebWritesThem() {
         assertEquals("950", Subagents.tokens(950))
-        assertEquals("23.4k", Subagents.tokens(23_400))
+        assertEquals("23.4K", Subagents.tokens(23_400))
         assertEquals("1.2M", Subagents.tokens(1_200_000))
     }
 

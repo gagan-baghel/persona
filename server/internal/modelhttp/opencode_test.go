@@ -104,3 +104,33 @@ func TestSetAndClearOpenCodeSession(t *testing.T) {
 		t.Fatalf("ClearOpenCodeSession left headers: %v %v %v %v", custom, emptyLower, mixed, h)
 	}
 }
+
+func TestOpenCodeGoURLAndHeaderHardening(t *testing.T) {
+	cases := map[string]bool{
+		"https://opencode.ai./inference/go/v1":       true,
+		"https://sub.opencode.ai./zen/go/v1":         true,
+		"https://user:@opencode.ai/inference/go/v1":  false,
+		"https://:@sub.opencode.ai/zen/go/v1":        false,
+		"https://opencode.ai/inference%2fgo/v1":      false,
+		"https://opencode.ai/zen%2Fgo/v1":            false,
+		"https://opencode.ai/inference/go%2f..%2fv1": false,
+		"https://opencode.ai/inference/go/%2e%2e/v1": false,
+		"https://opencode.ai/inference/go%5c../v1":   false,
+	}
+	for raw, want := range cases {
+		if got := OpenCodeGo(raw); got != want {
+			t.Errorf("OpenCodeGo(%q) = %v, want %v", raw, got, want)
+		}
+	}
+
+	if got := OpenCodeSessionHeaderValue("x-opencode-session: bad\x00value\nx-opencode-session: clean-id"); got != "clean-id" {
+		t.Fatalf("OpenCodeSessionHeaderValue accepted control char: %q", got)
+	}
+
+	injected := http.Header{"x-opencode-session": {"bad\r\nX-Injected: 1"}}
+	SetOpenCodeSession(injected, "https://opencode.ai/inference/go/v1", "ses-safe\r\nboom")
+	got := injected.Get(OpenCodeSessionHeader)
+	if !uuidV4Pattern.MatchString(got) {
+		t.Fatalf("SetOpenCodeSession did not fall back to generated UUIDv4 on unsafe inputs: %q", got)
+	}
+}

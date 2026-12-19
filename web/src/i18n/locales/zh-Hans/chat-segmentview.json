@@ -1,8 +1,6 @@
 {
   "sending": "发送中…",
   "processing": "处理中…",
-  "queued": "工作中发送",
-  "collapse": "收起",
-  "expand": "展开",
+  "queued": "已送达，当前步骤完成后处理",
   "from": "来自 {name}"
 }

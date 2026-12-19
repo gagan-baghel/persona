@@ -1,0 +1,47 @@
+# The bounds on a model's tool's node calls (internal/assistant/toolnodewait, #7891, #13196): a model's tool call is
+# marked on its context, and the node calls it makes are bounded per method (the default waits), unless the tool's own
+# code chose a deadline; a call that ran out of its bound ends in an error that names the computer and when its node
+# last reported. The preparation commit makes tool_node_wait.go use no Service member (the bound and the error take
+# the tests' waits, the computer's name and the time since its node's last report as arguments) and puts the root's
+# side in toolnodewait_wire.go, so tool_node_wait.go moves as a leaf. Replay it from server/ on the commit before the
+# move, after that commit:
+#   go run ./scripts/assistant_extract -export-members -set tool_node_wait.go -field zztoolnodewait \
+#     -to internal/assistant/toolnodewait \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/toolnodewait.map rewrite
+# It runs without -tests: the root's tool_node_wait_test.go is split by hand (below), so no test-only name is exported
+# by the tool.
+# The rewrite moves the file (git mv), exports what the rest of the package calls, points toolnodewait_wire.go and
+# logical_authority.go at them, and turns the root's forwarders DeviceSessionItems, DeviceSessionSend and
+# DeviceSessionRename into the assistantwire names they forward to. Then the hand edits, which the move's commit lists
+# (since the root's side takes the old file name, git shows the package's file as a new one):
+# - Delete the toolnodewait/host.go and zztoolnodewait_wire.go it writes (a library has neither).
+# - toolnodewait_wire.go becomes the root's tool_node_wait.go (git mv), so the root gains no file name and the
+#   "(tool_node_wait.go)" comments in service.go and tools.go stay true; its opening comment names the package.
+# - toolnodewait/tool_node_wait.go: the package doc with //persona:layer library above the package clause (the file's
+#   opening comment, which said why the bounds exist, becomes it); doc comments for SilentError's Error and Unwrap;
+#   the comments on toolCallKey and SilentError name Service.Tool and sendUnknown as the root's; Bound's doc comment
+#   is rewrapped after its rename.
+# - logical_authority.go: the comment on the AsToolCall line drops "(tool_node_wait.go)", since the line names the
+#   package.
+# - The tests: TestToolNodeContextBounds reads only the bound, the default waits and the tool call's mark: it moves
+#   into toolnodewait/tool_node_wait_test.go, its assertions unchanged. No -run regex of scripts/ci/server.sh selects
+#   it. New tests beside it: a test's own waits replace the default ones whole (TestBoundTakesTheTestsWaits), the
+#   error's exact text (TestSilentErrorSaysTheWaitTheLastReportAndWhatItLeaves) and the edges of the age it says
+#   (TestRoundAge).
+#   TestNodeSilentErrorSaysTheLastReport and TestToolNodeCallsToASilentNodeEnd stay in the root's
+#   tool_node_wait_test.go: they need a whole Service (the devices' resource samples, the computers' names, the tool
+#   calls through a hub whose node never answers).
+#
+# What stays in the root, and why: tool_node_wait.go, the side described above. The Service field toolNodeWait (the
+# tests' own waits) is set by the root's TestToolNodeCallsToASilentNodeEnd; the computer's name and the resource
+# sample are the Service's; and service.go's call() and tools.go's sendUnknown, which open PRs hold, read
+# toolNodeContext, nodeSilent, errNodeSilent and nodeSilentError under those names. The debt: the Service methods
+# toolNodeContext and nodeSilent and the forwarders errNodeSilent and nodeSilentError, until those files call the
+# package themselves.
+
+# The functions and the types the rest of the package calls.
+export asToolCall AsToolCall
+export errToolNodeSilent ErrNodeSilent
+export boundToolNode Bound
+export silentNodeError SilentError
+export newSilentNodeError NewSilentError

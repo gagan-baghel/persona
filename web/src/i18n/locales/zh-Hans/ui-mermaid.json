@@ -1,9 +1,12 @@
 {
+  "rendering": "正在绘制图表…",
+  "retry": "重试",
   "show_diagram": "查看图表",
   "show_source": "查看源码",
   "zoom": "放大",
   "copy_code": "复制代码",
   "copy": "复制",
+  "share_image": "分享为图片",
   "diagram": "图表",
   "zoom_out": "缩小",
   "zoom_in": "放大",

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="phonetools_todo_calendar_section">To-dos calendar</string>
+    <string name="phonetools_todo_calendar_events_title">Show events in the to-dos calendar</string>
+    <string name="phonetools_todo_calendar_events_detail">This phone\'s calendar events appear read-only in the to-dos calendar. Nothing goes to the hub, and nothing is written back to Calendar.</string>
+    <string name="phonetools_todo_calendar_events_denied">Allow Calendar access in system settings to show this phone\'s events in the to-dos calendar.</string>
+</resources>

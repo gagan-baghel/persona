@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -5,95 +7,17 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-type privacyHub struct {
-	*fakeHub
-	phoneCalls int
-}
-
-func (f *privacyHub) AppCall(ctx context.Context, p AppCall) (json.RawMessage, error) {
-	if p.AppID == assistantwire.AppPhone {
-		f.phoneCalls++
-		if p.Method == assistantwire.PhoneTools {
-			return json.Marshal(map[string]any{"tools": []proto.Tool{{Name: "phone_contacts"}}})
-		}
-		return json.Marshal(proto.TextResult("phone result", false))
-	}
-	return f.fakeHub.AppCall(ctx, p)
-}
-
-type privacyExt struct {
-	guestExt
-	lark proto.AssistantLark
-}
-
-func (e *privacyExt) AgentTools(_ context.Context, assistant bool) ([]proto.Tool, []proto.Tool) {
-	agents := []proto.Tool{{Name: "mail_search"}}
-	if assistant {
-		return agents, []proto.Tool{{Name: "lark_chats"}, {Name: "computer_run"}}
-	}
-	return agents, nil
-}
-func (e *privacyExt) CallTool(ctx context.Context, machine, session, name string, args json.RawMessage, assistant bool) (proto.ToolResult, bool) {
-	if name == "mail_search" {
-		e.called = append(e.called, name)
-		return proto.TextResult("mail result", false), true
-	}
-	if !assistant {
-		return proto.ToolResult{}, false
-	}
-	return e.guestExt.CallTool(ctx, machine, session, name, args, assistant)
-}
-func (e *privacyExt) AssistantLark(context.Context) (proto.AssistantLark, error) {
-	e.called = append(e.called, "assistant.lark")
-	return e.lark, nil
-}
-
-func privacyService(t *testing.T) (*Service, *fleetDevs, *privacyHub, *privacyExt) {
-	t.Helper()
-	f := &privacyHub{fakeHub: newFakeHub().withMachine()}
-	f.hello.Assistant.Machines = []string{"server", "twin", "other", "work"}
-	f.hello.Models.InboxAgentMachine = "twin"
-	d := newFleetDevs()
-	for _, id := range f.hello.Assistant.Machines {
-		d.add(id, id)
-	}
-	d.machines["work"].trust = "work"
-	s := New(Options{Hub: f, Devices: d, Logf: t.Logf})
-	e := &privacyExt{}
-	s.SetExtensions(e)
-	return s, d, f, e
-}
-func privacyRequest(t *testing.T, s *Service, machine, method string, p any) any {
-	t.Helper()
-	raw, _ := json.Marshal(p)
-	out, handled, err := s.NodeRequest(context.Background(), machine, method, raw)
-	if err != nil || !handled {
-		t.Fatalf("%s: %v handled=%v", method, err, handled)
-	}
-	return out
-}
-func privacyTools(t *testing.T, s *Service, machine, session string, assistant bool) []string {
-	t.Helper()
-	out := privacyRequest(t, s, machine, "mcp.tools", map[string]any{"session_id": session, "assistant": assistant})
-	var names []string
-	for _, tool := range out.(map[string]any)["tools"].([]proto.Tool) {
-		names = append(names, tool.Name)
-	}
-	return names
-}
-func privacyCall(t *testing.T, s *Service, machine, session, name string, assistant bool) proto.ToolResult {
-	t.Helper()
-	return privacyRequest(t, s, machine, "mcp.call", map[string]any{"session_id": session, "name": name, "assistant": assistant, "args": map[string]any{}}).(proto.ToolResult)
-}
 
 func TestAssistantMachineAuthorization(t *testing.T) {
 	s, d, _, ext := privacyService(t)
@@ -145,12 +69,14 @@ func TestAssistantMachineAuthorization(t *testing.T) {
 		Gates:      []proto.CommandGate{{Command: "gated", Secret: []string{"GATED_TOKEN"}}},
 		MCPServers: []proto.AssistantMCPServer{{ID: "ext", Command: "ext-mcp"}},
 	}
-	if got, err := s.assistantLark(ctx, "server"); err != nil || !reflect.DeepEqual(got, ext.lark) {
+	wantServer := ext.lark
+	wantServer.ApprovalInlinePreviewMaxChars = 8000 // every machine gets the effective preview cap
+	if got, err := s.assistantLark(ctx, "server"); err != nil || !reflect.DeepEqual(got, wantServer) {
 		t.Fatalf("assistant's machine: %+v %v", got, err)
 	}
 	// Another personal machine: the rules and lark-cli's name for its gate (#5479); never the command gates, the
 	// extensions' MCP servers or the manager computer's profile.
-	want := proto.AssistantLark{Rules: ext.lark.Rules, CLI: &proto.LarkCLI{Bin: "lark-cli"}}
+	want := proto.AssistantLark{Rules: ext.lark.Rules, CLI: &proto.LarkCLI{Bin: "lark-cli"}, ApprovalInlinePreviewMaxChars: 8000}
 	if got, err := s.assistantLark(ctx, "other"); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("other machine: %+v %v", got, err)
 	}
@@ -158,9 +84,59 @@ func TestAssistantMachineAuthorization(t *testing.T) {
 	if got, _ := s.assistantLark(ctx, "other"); got.CLI == nil || got.CLI.Bin != "" {
 		t.Fatalf("other machine, default bin: %+v", got.CLI)
 	}
-	wantWork := proto.AssistantLark{Rules: ext.lark.Rules, CLI: &proto.LarkCLI{}}
+	wantWork := proto.AssistantLark{Rules: ext.lark.Rules, CLI: &proto.LarkCLI{}, ApprovalInlinePreviewMaxChars: 8000}
 	if got, err := s.assistantLark(ctx, "work"); err != nil || !reflect.DeepEqual(got, wantWork) {
 		t.Fatalf("legacy work machine: %+v %v", got, err)
+	}
+}
+
+func TestOtherMachineLarkRelaysWithoutCredentials(t *testing.T) {
+	s, _, _, ext := privacyService(t)
+	relay := proto.CommandGate{
+		Command:   "relay-cli",
+		Script:    "example/scripts/cli.sh",
+		Title:     "Example",
+		BaseEnv:   "EXAMPLE_BASE",
+		Secret:    []string{"EXAMPLE_TOKEN"},
+		Relay:     true,
+		SocketEnv: "EXAMPLE_SOCKET",
+		Rules:     []proto.LarkRule{{Method: "GET", Path: "/v1/items/*", Action: "allow"}},
+		Env: map[string]string{
+			"EXAMPLE_BASE":   "https://manager.invalid",
+			"EXAMPLE_SOCKET": "/run/example/manager.sock",
+			"EXAMPLE_TOKEN":  "manager-secret",
+		},
+	}
+	direct := proto.CommandGate{
+		Command: "direct-cli",
+		BaseEnv: "DIRECT_BASE",
+		Auth:    &proto.GateAuth{Header: "Authorization", Value: "${DIRECT_TOKEN}"},
+		Env:     map[string]string{"DIRECT_TOKEN": "direct-secret"},
+	}
+	incomplete := proto.CommandGate{Command: "incomplete-relay-cli", Relay: true, SocketEnv: "EXAMPLE_SOCKET", Env: map[string]string{"EXAMPLE_TOKEN": "incomplete-secret"}}
+	ext.lark = proto.AssistantLark{Gates: []proto.CommandGate{direct, relay, incomplete}}
+	before, _ := json.Marshal(ext.lark)
+
+	got, err := s.assistantLark(context.Background(), "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRelay := relay
+	wantRelay.Env = nil
+	wantRelay.Auth = nil
+	want := proto.AssistantLark{Gates: []proto.CommandGate{wantRelay}, ApprovalInlinePreviewMaxChars: 8000}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("other machine:\n got: %+v\nwant: %+v", got, want)
+	}
+	wire, _ := json.Marshal(got)
+	for _, secret := range []string{"manager-secret", "/run/example/manager.sock", "https://manager.invalid", "direct-secret", "incomplete-secret"} {
+		if strings.Contains(string(wire), secret) {
+			t.Fatalf("other machine received %q: %s", secret, wire)
+		}
+	}
+	after, _ := json.Marshal(ext.lark)
+	if string(after) != string(before) {
+		t.Fatalf("other-machine projection mutated the full config:\nbefore: %s\n after: %s", before, after)
 	}
 }
 
@@ -261,5 +237,249 @@ func TestAssistantSettingsAcceptLegacyWorkMachine(t *testing.T) {
 	}
 	if got := s.effective(context.Background(), Settings{MachineID: "work"}).MachineID; got != "work" {
 		t.Fatalf("persisted placement: %s, want work", got)
+	}
+}
+
+// A computer carrying legacy trust="work" still shows interaction cards on the phone and receives the user's answer
+// through the manager just like a personal computer.
+func TestWorkMachineQuestionsAndApprovals(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, agent, tool, session string
+	}{
+		{"script question", proto.IxQuestion, "script", "personad_ask", ""},
+		{"script permission", proto.IxPermission, "script", "personad_ask", ""},
+		{"agent question", proto.IxQuestion, "claude", "AskUserQuestion", "work-session"},
+		{"agent permission", proto.IxPermission, "claude", "Bash", "work-session"},
+		{"agent plan", proto.IxPlan, "claude", "ExitPlanMode", "work-session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ft := newFleetTest(t)
+			ft.d.machines["mac"].trust = "work"
+			ix := proto.Interaction{ID: "ix_work", MachineID: "untrusted-payload", SessionID: tc.session,
+				Kind: tc.kind, OutwardWrite: tc.kind == proto.IxPermission, Agent: tc.agent, ToolName: tc.tool, Summary: "Continue the build?",
+				ExpiresAt: time.Now().Add(time.Minute), CreatedAt: time.Now().UTC()}
+			answer := `{"allow":true}`
+			switch tc.kind {
+			case proto.IxQuestion:
+				ix.Questions = []proto.Question{{Question: "Which build?", Options: []proto.QuestionOption{{Label: "Debug"}, {Label: "Release"}}}}
+				answer = `{"answers":{"Which build?":"Debug"}}`
+			case proto.IxPlan:
+				answer = `{"approve":true}`
+			}
+			params, err := json.Marshal(map[string]any{"interaction": ix})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			type result struct {
+				value   any
+				handled bool
+				err     error
+			}
+			done := make(chan result, 1)
+			go func() {
+				value, handled, err := ft.s.NodeRequest(ctx, "mac", "interaction.create", params)
+				done <- result{value, handled, err}
+			}()
+			card := ft.waitPending(1)[0]
+			if card.MachineID != "mac" || card.SessionID != tc.session || card.Kind != tc.kind || card.ToolName != tc.tool {
+				t.Fatalf("the phone's card lost its trusted attribution: %+v", card)
+			}
+			if pushes := ft.pushesOf(assistantwire.NotifyInput, 1, time.Second); len(pushes) != 1 || pushes[0].DeviceID != "mac" {
+				t.Fatalf("work card notification: %+v", pushes)
+			}
+			response := httptest.NewRecorder()
+			ft.s.fleetHandler(http.NotFoundHandler()).ServeHTTP(response,
+				httptest.NewRequest(http.MethodPost, "/api/v1/interactions/"+ix.ID+"/resolve", strings.NewReader(answer)))
+			if response.Code != http.StatusOK {
+				t.Fatalf("phone answer: %d %s", response.Code, response.Body.String())
+			}
+			select {
+			case got := <-done:
+				if !got.handled || got.err != nil {
+					t.Fatalf("node answer: %+v", got)
+				}
+				resolution, ok := got.value.(proto.Resolution)
+				if !ok || tc.kind == proto.IxQuestion && resolution.Answers["Which build?"] != "Debug" ||
+					tc.kind == proto.IxPermission && (resolution.Allow == nil || !*resolution.Allow) ||
+					tc.kind == proto.IxPlan && (resolution.Approve == nil || !*resolution.Approve) {
+					t.Fatalf("node resolution: %+v", got.value)
+				}
+				status, saved, err := ft.st.InteractionOutcome(ctx, ix.ID)
+				if err != nil || status != "resolved" || !reflect.DeepEqual(saved, &resolution) {
+					t.Fatalf("persisted answer: %s %+v %v", status, saved, err)
+				}
+			case <-ctx.Done():
+				t.Fatal("the work machine did not receive the phone's answer")
+			}
+			ft.waitPending(0)
+		})
+	}
+}
+
+// personad notify belongs to the hub's node request handler. Neither manager
+// handler may claim or refuse it because the connection is a work machine.
+func TestWorkMachineNotifyStillReachesHub(t *testing.T) {
+	ft := newFleetTest(t)
+	ft.d.machines["mac"].trust = "work"
+	params := json.RawMessage(`{"title":"Build finished","session_id":"work-session"}`)
+	for _, handler := range []func(context.Context, string, string, json.RawMessage) (any, bool, error){ft.s.NodeRequest, ft.s.NodeAnswer} {
+		if value, handled, err := handler(context.Background(), "mac", "notify", params); handled || err != nil || value != nil {
+			t.Fatalf("the manager intercepted a work notification: value=%v handled=%v error=%v", value, handled, err)
+		}
+	}
+}
+
+func TestCustomCwdHubStartedAssistantAuthorization(t *testing.T) {
+	s, d, f, ext := privacyService(t)
+	st, ctx, customCwd := &memStore{}, context.Background(), "/tmp/custom-workdir"
+	extReview := "77656272-6576-4100-8000-000000000000"
+	s.setStore(func() Store { return st })
+	d.machines["twin"].home = "" // remote machine before home directory is reported
+	for _, r := range [][3]string{
+		{"server", "local-custom", OriginTask}, {"other", "remote-custom", OriginTask}, {"twin", "remote-nohome", OriginTask},
+		{"server", "pane-custom", OriginTask}, {"server", "guest-custom", OriginExtension},
+		{"server", "guest-pane", OriginExtension}, {"server", "guest-expired", OriginExtension},
+	} {
+		s.originSet(ctx, r[0], r[1], r[2], "", "")
+	}
+	for _, g := range []string{"guest-custom", "guest-pane"} {
+		if err := s.guestSet(ctx, "server", g, []string{"lark_chats"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.origins.mu.Lock()
+	s.origins.m["backfilled-custom"] = &convOrigin{MachineID: "server", Origin: OriginTask, By: originByBackfill}
+	s.origins.mu.Unlock()
+	d.setSessions("server", []proto.Session{
+		{SessionID: "local-custom", Cwd: customCwd}, {SessionID: "pane-custom", Cwd: customCwd, PaneID: "pane-1"},
+		{SessionID: "ordinary-custom", Cwd: customCwd}, {SessionID: "backfilled-custom", Cwd: customCwd},
+		{SessionID: "remote-custom", Cwd: customCwd}, {SessionID: "guest-custom", Cwd: customCwd},
+		{SessionID: "guest-pane", Cwd: customCwd, PaneID: "pane-g"}, {SessionID: "guest-expired", Cwd: "/home/u/.persona/guest"},
+		{SessionID: extReview, Cwd: customCwd},
+	})
+	d.setSessions("other", []proto.Session{{SessionID: "remote-custom", Cwd: customCwd}, {SessionID: "local-custom", Cwd: customCwd}})
+	d.setSessions("twin", []proto.Session{{SessionID: "remote-nohome", Cwd: customCwd}})
+	checkAuth := func(svc *Service, machine, sid string, want bool) {
+		t.Helper()
+		fm, _ := svc.fleetMachine(machine)
+		row, found, err := svc.fleetSessionRow(ctx, fm, sid)
+		if err != nil || svc.assistantCaller(ctx, machine, sid) != want || svc.assistantDiscovery(ctx, machine, sid) != want ||
+			slices.Contains(privacyTools(t, svc, machine, sid, true), "kb_search") != want ||
+			privacyCall(t, svc, machine, sid, "lark_chats", true).IsError == want ||
+			svc.listedAssistant(machine, sid) != want || !found || row.Assistant != want {
+			t.Fatalf("%s/%s: mismatch for want=%v (caller=%v disc=%v listed=%v row=%v)",
+				machine, sid, want, svc.assistantCaller(ctx, machine, sid), svc.assistantDiscovery(ctx, machine, sid), svc.listedAssistant(machine, sid), row.Assistant)
+		}
+	}
+	for _, tc := range []struct {
+		m, sid string
+		want   bool
+	}{
+		{"server", "local-custom", true}, {"other", "remote-custom", true}, {"twin", "remote-nohome", true},
+		{"server", "pane-custom", false}, {"server", "ordinary-custom", false}, {"server", "backfilled-custom", false},
+		{"server", "remote-custom", false}, {"other", "local-custom", false}, {"server", "guest-pane", false}, {"server", "guest-expired", false},
+	} {
+		checkAuth(s, tc.m, tc.sid, tc.want)
+	}
+	for machine, wantID := range map[string]string{"server": "local-custom", "other": "remote-custom"} {
+		fm, _ := s.fleetMachine(machine)
+		if got := s.assistantSessions(ctx, fm); len(got) != 1 || got[0].SessionID != wantID {
+			t.Fatalf("assistantSessions(%s)=%+v, want [%s]", machine, got, wantID)
+		}
+		for _, row := range s.decorateInventory(machine, d.machines[machine].sessions, true) {
+			if row.Assistant != (row.SessionID == wantID) {
+				t.Fatalf("decorateInventory(%s) %s: Assistant=%v", machine, row.SessionID, row.Assistant)
+			}
+		}
+	}
+	// Registered guest, unregistered guest hint, and external review sessions never receive owner tools or context.
+	if names := privacyTools(t, s, "server", "guest-custom", true); !slices.Equal(names, []string{"lark_chats"}) {
+		t.Fatalf("registered guest tools=%v, want [lark_chats]", names)
+	}
+	if res := privacyCall(t, s, "server", "guest-custom", "computer_run", true); !res.IsError {
+		t.Fatalf("registered guest called owner tool: %+v", res)
+	}
+	if out, _, err := s.NodeAnswer(ctx, "server", "assistant.context", json.RawMessage(`{"session_id":"guest-custom"}`)); err != nil || len(out.(map[string]any)) != 0 {
+		t.Fatalf("registered guest assistant.context=%+v err=%v", out, err)
+	}
+	if out := privacyRequest(t, s, "server", "mcp.tools", map[string]any{"session_id": "local-custom", "assistant": true, "guest": true}); len(out.(map[string]any)["tools"].([]proto.Tool)) != 0 ||
+		!privacyRequest(t, s, "server", "mcp.call", map[string]any{"session_id": "local-custom", "name": "lark_chats", "assistant": true, "guest": true, "args": map[string]any{}}).(proto.ToolResult).IsError ||
+		len(s.sessionMCPTools(ctx, "server", extReview, true, false)) != 0 {
+		t.Fatal("guest hint or external review session received unauthorized access")
+	}
+	restarted := New(Options{Hub: f, Devices: d, Store: func() Store { return st }, Logf: t.Logf})
+	restarted.SetExtensions(ext)
+	for _, tc := range []struct {
+		m, sid string
+		want   bool
+	}{{"server", "local-custom", true}, {"other", "remote-custom", true}, {"twin", "remote-nohome", true}, {"server", "pane-custom", false}, {"server", "guest-expired", false}} {
+		checkAuth(restarted, tc.m, tc.sid, tc.want)
+	}
+}
+
+func TestAssistantLarkInjectsPolicyAndForwardsToOtherMachine(t *testing.T) {
+	ctx := context.Background()
+	cfgFile := filepath.Join(t.TempDir(), "manager.json")
+	if err := os.WriteFile(cfgFile, []byte(`{"assistant":{"command_gate":{"allow_local_download_paths":true}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// s.ext == nil still returns Policy.
+	sNoExt := newTestService(t, &fakeHub{})
+	sNoExt.repositoryConfig = cfgFile
+	gotNoExt, err := sNoExt.assistantLark(ctx, "server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPolicy := proto.CommandGatePolicy{AllowLocalDownloadPaths: true}
+	if !gotNoExt.Policy.Equal(wantPolicy) {
+		t.Fatalf("s.ext == nil policy = %+v, want %+v", gotNoExt.Policy, wantPolicy)
+	}
+
+	// s.ext != nil injects Policy for both primary and other machines while stripping credentials on other machines.
+	s, _, _, ext := privacyService(t)
+	s.repositoryConfig = cfgFile
+	ext.lark = proto.AssistantLark{
+		Rules:      []proto.LarkRule{{Method: "CLI", Path: "/im/+messages-send", Action: "confirm"}},
+		CLI:        &proto.LarkCLI{Bin: "/opt/lark/bin/lark-cli", Profile: "secret-profile"},
+		Gates:      []proto.CommandGate{{Command: "direct", Env: map[string]string{"TOKEN": "secret-val"}}},
+		MCPServers: []proto.AssistantMCPServer{{ID: "ext", Command: "ext-mcp"}},
+	}
+
+	primary, err := s.assistantLark(ctx, "server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !primary.Policy.Equal(wantPolicy) {
+		t.Fatalf("primary policy = %+v, want %+v", primary.Policy, wantPolicy)
+	}
+
+	other, err := s.assistantLark(ctx, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOther := proto.AssistantLark{
+		Rules:                         ext.lark.Rules,
+		CLI:                           &proto.LarkCLI{Bin: "lark-cli"},
+		Policy:                        wantPolicy,
+		ApprovalInlinePreviewMaxChars: 8000,
+	}
+	if !reflect.DeepEqual(other, wantOther) {
+		t.Fatalf("other machine:\n got: %+v\nwant: %+v", other, wantOther)
+	}
+	wire, _ := json.Marshal(other)
+	for _, secret := range []string{"secret-profile", "secret-val", "ext-mcp"} {
+		if strings.Contains(string(wire), secret) {
+			t.Fatalf("other machine leaked %q: %s", secret, wire)
+		}
+	}
+	setSettings(t, s, func(v *Settings) { m := proto.OutboundVoiceGateModeStrict; v.OutboundVoiceGate = &m })
+	if pStrict, err := s.assistantLark(ctx, "server"); err != nil || pStrict.OutboundVoiceGate != proto.OutboundVoiceGateModeStrict {
+		t.Fatalf("primary strict voice gate = %q, err=%v", pStrict.OutboundVoiceGate, err)
+	}
+	if oStrict, err := s.assistantLark(ctx, "other"); err != nil || oStrict.OutboundVoiceGate != proto.OutboundVoiceGateModeStrict {
+		t.Fatalf("other strict voice gate = %q, err=%v", oStrict.OutboundVoiceGate, err)
 	}
 }

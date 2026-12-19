@@ -11,9 +11,10 @@ import (
 
 // Node RPC method names for managed bare repository mirrors under ~/.persona/repos/.
 const (
-	MethodRepoMirrorEnsure = "repo.mirror.ensure"
-	MethodRepoMirrorStatus = "repo.mirror.status"
-	MethodRepoMirrorRemove = "repo.mirror.remove"
+	MethodRepoMirrorEnsure          = "repo.mirror.ensure"
+	MethodRepoMirrorStatus          = "repo.mirror.status"
+	MethodRepoMirrorRemove          = "repo.mirror.remove"
+	MethodRepoMirrorRemoveConfirmed = "repo.mirror.remove-confirmed"
 )
 
 // MirrorColdFetchTimeout is the Node's cold build budget.
@@ -82,6 +83,36 @@ func NormalizeMirrorSyncIntervalMinutes(minutes int) (int, error) {
 	return minutes, nil
 }
 
+// RepoMirrorDefaultMode controls enrollment of a repository with no saved
+// mirror configuration on the chosen computer.
+type RepoMirrorDefaultMode string
+
+const (
+	RepoMirrorOff      RepoMirrorDefaultMode = "off"
+	RepoMirrorOnDemand RepoMirrorDefaultMode = "on_demand"
+	RepoMirrorAutoSync RepoMirrorDefaultMode = "auto_sync"
+)
+
+type RepoMirrorDefaultPolicy struct {
+	Mode                RepoMirrorDefaultMode `json:"mode"`
+	SyncIntervalMinutes int                   `json:"sync_interval_minutes"`
+}
+
+func DefaultRepoMirrorPolicy() RepoMirrorDefaultPolicy {
+	return RepoMirrorDefaultPolicy{Mode: RepoMirrorAutoSync, SyncIntervalMinutes: DefaultMirrorSyncIntervalMinutes}
+}
+
+func (p RepoMirrorDefaultPolicy) Normalized() (RepoMirrorDefaultPolicy, error) {
+	switch p.Mode {
+	case RepoMirrorOff, RepoMirrorOnDemand, RepoMirrorAutoSync:
+	default:
+		return RepoMirrorDefaultPolicy{}, Problem("invalid")
+	}
+	interval, err := NormalizeMirrorSyncIntervalMinutes(p.SyncIntervalMinutes)
+	p.SyncIntervalMinutes = interval
+	return p, err
+}
+
 // MirrorEnsureRequest asks a Node to ensure ~/.persona/repos/<repo_id>.git exists and is fetched within TTL.
 type MirrorEnsureRequest struct {
 	RepoID     RepositoryID `json:"repo_id"`
@@ -110,7 +141,7 @@ type MirrorInfo struct {
 	DefaultRef    string       `json:"default_ref,omitempty"`
 	HeadCommit    string       `json:"head_commit,omitempty"`
 	LastSyncedAt  time.Time    `json:"last_synced_at,omitzero"`
-	DiskBytes     int64        `json:"disk_bytes"`
+	DiskBytes     int64        `json:"disk_bytes"` // Measured by status. Ensure can leave it at zero.
 	Fetched       bool         `json:"fetched,omitempty"`
 	Coalesced     bool         `json:"coalesced,omitempty"`
 	SkippedReason string       `json:"skipped_reason,omitempty"`
@@ -144,26 +175,41 @@ type MirrorStatusResponse struct {
 
 // MirrorRemoveResponse is returned by repo.mirror.remove.
 type MirrorRemoveResponse struct {
-	RepoID     RepositoryID `json:"repo_id"`
-	Removed    bool         `json:"removed"`
-	FreedBytes int64        `json:"freed_bytes"`
+	RepoID             RepositoryID `json:"repo_id"`
+	Removed            bool         `json:"removed"`
+	FreedBytes         int64        `json:"freed_bytes"`
+	MeasuredFreedBytes *int64       `json:"measured_freed_bytes,omitempty"`
+	SkipReason         string       `json:"skip_reason,omitempty"`
 }
+
+// RepoMirrorRemovalOutcome describes the result of a Manager DELETE. Only
+// cache_deleted and disabled confirm that the Node handled the removal.
+type RepoMirrorRemovalOutcome string
+
+const (
+	RepoMirrorCacheDeleted RepoMirrorRemovalOutcome = "cache_deleted"
+	RepoMirrorDisabled     RepoMirrorRemovalOutcome = "disabled"
+	RepoMirrorForgotten    RepoMirrorRemovalOutcome = "forgotten"
+)
 
 // RepoMirrorRecord is the Manager-persisted configuration and sync status for one (machine, repo_id) pair.
 type RepoMirrorRecord struct {
-	MachineID           wireids.MachineID `json:"machine_id"`
-	RepoID              RepositoryID      `json:"repo_id"`
-	Enabled             bool              `json:"enabled"`
-	AutoSync            bool              `json:"auto_sync"`
-	SyncIntervalMinutes int               `json:"sync_interval_minutes"`
-	LastSyncedAt        time.Time         `json:"last_synced_at,omitzero"`
-	LastHeadCommit      string            `json:"last_head_commit,omitempty"`
-	LastDefaultRef      string            `json:"last_default_ref,omitempty"`
-	LastError           string            `json:"last_error,omitempty"`
-	DiskBytes           int64             `json:"disk_bytes"`
-	ConsecutiveFailures int               `json:"consecutive_failures"`
-	NextSyncAt          time.Time         `json:"next_sync_at,omitzero"`
-	UpdatedAt           time.Time         `json:"updated_at"`
+	MachineID wireids.MachineID `json:"machine_id"`
+	RepoID    RepositoryID      `json:"repo_id"`
+	Enabled   bool              `json:"enabled"`
+	AutoSync  bool              `json:"auto_sync"`
+	// ManualOnly serves task preparation from the local mirror. Without this
+	// flag an enabled mirror can refresh during use even if AutoSync is false.
+	ManualOnly          bool      `json:"manual_only,omitempty"`
+	SyncIntervalMinutes int       `json:"sync_interval_minutes"`
+	LastSyncedAt        time.Time `json:"last_synced_at,omitzero"`
+	LastHeadCommit      string    `json:"last_head_commit,omitempty"`
+	LastDefaultRef      string    `json:"last_default_ref,omitempty"`
+	LastError           string    `json:"last_error,omitempty"`
+	DiskBytes           int64     `json:"disk_bytes"`
+	ConsecutiveFailures int       `json:"consecutive_failures"`
+	NextSyncAt          time.Time `json:"next_sync_at,omitzero"`
+	UpdatedAt           time.Time `json:"updated_at"`
 }
 
 // UnmarshalJSON keeps the legacy pointer fields' explicit-null clearing behavior.
@@ -199,11 +245,22 @@ type RepoMirrorSyncUpdate struct {
 	ConsecutiveFailures int
 	NextSyncAt          *time.Time
 	UpdatedAt           time.Time
+	ExpectedUpdatedAt   time.Time
 }
 
 // RepoMirrorConfigInput is the request body for configuring a per-(machine, repo_id) managed bare mirror.
 type RepoMirrorConfigInput struct {
 	Enabled             bool `json:"enabled"`
 	AutoSync            bool `json:"auto_sync"`
+	ManualOnly          bool `json:"manual_only,omitempty"`
 	SyncIntervalMinutes int  `json:"sync_interval_minutes,omitempty"`
+}
+
+func (in RepoMirrorConfigInput) Normalized() (RepoMirrorConfigInput, error) {
+	if (in.AutoSync || in.ManualOnly) && !in.Enabled || in.AutoSync && in.ManualOnly {
+		return RepoMirrorConfigInput{}, Problem("invalid")
+	}
+	interval, err := NormalizeMirrorSyncIntervalMinutes(in.SyncIntervalMinutes)
+	in.SyncIntervalMinutes = interval
+	return in, err
 }

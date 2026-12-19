@@ -72,8 +72,8 @@ nonisolated enum ReportFold {
     }
 }
 
-/// A report folded to one line with "Expand", or whole (`full`) with "Collapse"; a short one is just whole. `id`: its
-/// card's, unique in the chat, and the key the card is pinned by (`chatPinned`).
+/// A report folded to one line with the shared fold's Show Full Text, or whole (`full`) with Show Less (3.10.1); a short
+/// one is just whole. `id`: its card's, unique in the chat, and the key the card is pinned by (`chatPinned`).
 struct FoldedReport<Full: View>: View {
     var id: String
     var text: String
@@ -124,11 +124,7 @@ struct FoldedReport<Full: View>: View {
     }
 
     private func label(_ open: Bool) -> some View {
-        Text(open ? String(localized: "Collapse [Folded Report]") : String(localized: "Expand [Folded Report]"))
-            .font(Theme.Font.captionMedium)
-            .foregroundStyle(Theme.accent)
-            .lineLimit(1)
-            .fixedSize()
+        DisclosureLabel(kind: .full, open: open).fixedSize()
     }
 
     private func flip(_ open: Bool) {

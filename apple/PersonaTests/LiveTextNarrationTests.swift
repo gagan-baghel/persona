@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 @testable import Persona
 
@@ -27,6 +28,58 @@ struct LiveTextNarrationTests {
     }
 
     private func settle() async { try? await Task.sleep(for: .milliseconds(300)) } // a rebuild
+
+    /// The row setter notifies before publication. Resuming on the store's actor observes the whole completed pass.
+    private func waitForRows(_ store: ChatStore) async {
+        guard store.isRebuilding else { return }
+        await withCheckedContinuation { continuation in
+            withObservationTracking { _ = store.rows } onChange: { continuation.resume() }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func clearKeepsTheFullReplyUntilItsAcceptedRowPublishes(agents: Bool) async {
+        let store = ChatStore(key: SessionKey(machineID: "test", sessionID: UUID().uuidString))
+        store.stopCaching()
+        let prompt = item(1, .text, role: "user", text: "Explain the result.")
+        store.apply([prompt], span: ItemSpan(history: "chat", from: nil, to: 1), backlog: true, hasMore: false)
+        await waitForRows(store)
+
+        let first = "First paragraph."
+        let final = first + "\n\nFinal paragraph."
+        store.streamed(first, agents: agents)
+        store.streamed("", agents: agents, newest: final)
+        #expect(store.liveText == final && store.liveDone)
+        #expect(store.rows.map(\.id) == [prompt.id])
+
+        // A different item's rebuild must preserve the held reply and its completed reveal state.
+        let note = item(2, .thinking, text: "Checking the result.")
+        store.apply([note], span: ItemSpan(history: "chat", from: 1, to: 2))
+        await waitForRows(store)
+        #expect(store.liveText == final && store.liveDone)
+
+        let answer = item(3, .text, text: final)
+        store.apply([answer], span: ItemSpan(history: "chat", from: 2, to: 3))
+        if !agents { #expect(store.landed([answer], pending: nil)) }
+        #expect(store.isRebuilding && store.liveText == final && store.liveDone)
+        #expect(!store.rows.contains(.assistant(answer)))
+
+        await waitForRows(store)
+        #expect(store.rows.contains(.assistant(answer)))
+        #expect(store.liveText.isEmpty && !store.hasLiveText && !store.liveDone)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func anUnacceptedItemDoesNotRetireTheReplyDuringAnotherRebuild() async {
+        let store = ChatStore(key: SessionKey(machineID: "test", sessionID: UUID().uuidString))
+        store.stopCaching()
+        store.merge([item(1, .text, role: "user", text: "Explain the result.")])
+        store.streamed("The answer is ready.", agents: false)
+        let notCommitted = item(3, .text, text: store.liveText)
+        #expect(!store.landed([notCommitted], pending: nil))
+        await waitForRows(store)
+        #expect(store.liveText == "The answer is ready.")
+        #expect(!store.rows.contains(.assistant(notCommitted)))
+    }
 
     @Test func aThinkingLineIsTheWordsLandedCopy() {
         #expect(ChatStore.isLiveCopy(item(2, .thinking, text: words), of: words))

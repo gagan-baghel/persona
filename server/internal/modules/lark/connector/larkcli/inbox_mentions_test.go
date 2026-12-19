@@ -55,6 +55,34 @@ func TestContextMarksWhomEachMessageMentions(t *testing.T) {
 	}
 }
 
+// An interactive card's structured @ or responsibility element names the owner without the text Mentions field (a
+// card's content elements never populate it, cardOwnerMatch). A plain card @ is now sorted by the model rather than
+// forced into a tier, so it needs the same owner mark in Context a text @ gets.
+func TestContextMarksACardsStructuredOwnerMention(t *testing.T) {
+	const me = "ou_example_user"
+	card := func(content string) adapter.Message {
+		return adapter.Message{ChatType: "group", MsgType: "interactive",
+			Sender: adapter.Sender{ID: "ou_example_peer", Name: "Example peer"}, Content: json.RawMessage(content)}
+	}
+	for _, tc := range []struct {
+		name    string
+		message adapter.Message
+		want    string
+	}{
+		{"plain card at", card(`{"elements":[{"tag":"at","user_id":"ou_example_user"}]}`), "Example peer（@了我）: [card]"},
+		{"card at of someone else", card(`{"elements":[{"tag":"at","user_id":"ou_example_other"}]}`), "Example peer: [card]"},
+		{"role-labeled card person", card(`{"elements":[{"tag":"plain_text","text":"On-call:"},{"tag":"person","user_id":"ou_example_user"}]}`),
+			"Example peer（@了我）: On-call:"},
+		{"card person without a role label", card(`{"elements":[{"tag":"person","user_id":"ou_example_user"}]}`), "Example peer: [card]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := contextLines([]adapter.Message{tc.message}, me, 0); got != tc.want {
+				t.Fatalf("context = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // The marks are spelled exactly as the tier criteria name them.
 func TestContextMarksMatchTheTierCriteria(t *testing.T) {
 	criteria := prompts.RenderInboxTriage(prompts.InboxTriage{})

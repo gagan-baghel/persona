@@ -1,9 +1,10 @@
 import Foundation
 import Testing
 
-/// The CarPlay scene delegate and the Siri intent use the rules tested in CarPlayVoiceScreenTests (CarPlayAutoStart,
-/// CarPlayTalk, opening states). The delegate needs a real car connection, so these read the sources next to this file,
+/// The CarPlay voice screen and Siri's Talk to Persona use the rules tested in CarPlayVoiceScreenTests (CarPlayAutoStart,
+/// CarPlayTalk, opening states). The scene needs a real car connection, so these read the sources next to this file,
 /// like `HoldSourceTests`: each bug came back by calling the session or the template straight from a lifecycle method.
+/// Both are the voice module's (apple/Modules/Voice/CarPlay, #13431): the core's scene delegate and intent hand on to it.
 struct CarPlayWiringSourceTests {
     private static let ios = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
 
@@ -28,7 +29,10 @@ struct CarPlayWiringSourceTests {
         return nil
     }
 
-    private static let delegate = "Persona/CarPlay/CarPlaySceneDelegate.swift"
+    private static let delegate = "Modules/Voice/CarPlay/CarPlayVoiceScene.swift"
+    /// Talk to Persona's car path (`CarVoice.siriTalk`); the intent itself stays in the core.
+    private static let siri = "Modules/Voice/CarPlay/CarVoiceState.swift"
+    private static let intent = "Persona/Intents/TalkToPersonaIntent.swift"
 
     /// A banner, Siri or a call makes the scene active again: only an armed CarPlayAutoStart may start it.
     @Test func becomingActiveStartsOnlyWhenArmed() throws {
@@ -37,15 +41,15 @@ struct CarPlayWiringSourceTests {
         #expect(active.contains("autoStart.takeOnBecomingActive()"))
         let foreground = try #require(Self.body(lines, "func sceneWillEnterForeground("))
         #expect(foreground.contains("autoStart.arm()"))
-        let connect = try #require(Self.body(lines, "didConnect interfaceController"))
+        let connect = try #require(Self.body(lines, "func didConnect(_ interfaceController"))
         #expect(connect.contains("autoStart.arm()"))
     }
 
     /// Siri may only open the microphone with Persona on the car screen, so the foreground is tracked.
     @Test func siriChecksTheForeground() throws {
-        let intent = try Self.code("Persona/Intents/TalkToPersonaIntent.swift").joined(separator: "\n")
-        #expect(!intent.contains("CarPlayVoicePresence.isConnected"))
-        #expect(intent.contains("CarPlayVoicePresence.talk"))
+        let siri = try Self.code(Self.siri).joined(separator: "\n")
+        #expect(!siri.contains("CarPlayVoicePresence.isConnected"))
+        #expect(siri.contains("CarPlayVoicePresence.talk"))
         let lines = try Self.code(Self.delegate)
         let background = try #require(Self.body(lines, "func sceneDidEnterBackground("))
         #expect(background.contains("CarPlayVoicePresence.isForeground = false"))
@@ -57,21 +61,25 @@ struct CarPlayWiringSourceTests {
     /// (the system takes a call's Start only from an app in front), the way Call Persona places it. The car's path is
     /// as it was: the same check, the same delayed start of the car's session.
     @Test func withoutACarSiriCallsPersonaOnThePhone() throws {
-        let lines = try Self.code("Persona/Intents/TalkToPersonaIntent.swift")
+        let lines = try Self.code(Self.intent)
         let perform = try #require(Self.body(lines, "func perform() async throws"))
-        let phone = try #require(Self.body(perform.components(separatedBy: "\n"), "if talk.callsOnThePhone"))
-        let foreground = try #require(phone.range(of: "try await continueInForeground(alwaysConfirm: false)"))
-        let place = try #require(phone.range(of: "CallPersonaIntent.place()"))
+        #expect(perform.contains("switch await CarVoiceEntry.siriTalk()"), "the car's answer, or the phone's call without the module")
+        let phone = try #require(perform.range(of: "case .callOnThePhone:")).upperBound
+        let rest = String(perform[phone...])
+        let foreground = try #require(rest.range(of: "try await continueInForeground(alwaysConfirm: false)"))
+        let place = try #require(rest.range(of: "CallPersonaIntent.place()"))
         #expect(foreground.upperBound < place.lowerBound, "in front before the call's Start")
-        #expect(!phone.contains("CarPlayVoiceSession"))
+        #expect(!perform.contains("CarPlayVoiceSession") && !perform.contains("CarPlayVoicePresence"), "the core names no module type")
         // The decision is `talkNow`'s, which asks the audio route when Persona has no scene (a car showing Maps, or Siri
         // having just launched the app, is a car): Persona's scene alone is not whether a car is there.
-        let decided = try #require(perform.range(of: "let talk = await CarPlayVoicePresence.talkNow()"))
-        #expect(perform.range(of: "if talk.callsOnThePhone").map { decided.upperBound < $0.lowerBound } == true)
-        #expect(!perform.contains("MainActor.run { CarPlayVoicePresence.talk }"))
-        let car = try #require(perform.range(of: "guard talk == .start else"))
-        #expect(perform.range(of: "if talk.callsOnThePhone").map { $0.upperBound < car.lowerBound } == true)
-        let start = try #require(Self.body(perform.components(separatedBy: "\n"), "Task { @MainActor in"))
+        let siriLines = try Self.code(Self.siri)
+        let talk = try #require(Self.body(siriLines, "func siriTalk() async -> CarVoiceSiri"))
+        let decided = try #require(talk.range(of: "let talk = await CarPlayVoicePresence.talkNow()"))
+        #expect(talk.range(of: "if talk.callsOnThePhone { return .callOnThePhone }").map { decided.upperBound < $0.lowerBound } == true)
+        #expect(!talk.contains("MainActor.run { CarPlayVoicePresence.talk }"))
+        let car = try #require(talk.range(of: "guard talk == .start else"))
+        #expect(talk.range(of: "if talk.callsOnThePhone").map { $0.upperBound < car.lowerBound } == true)
+        let start = try #require(Self.body(talk.components(separatedBy: "\n"), "Task { @MainActor in"))
         #expect(start.contains("try? await Task.sleep(for: .seconds(1.5))"))
         #expect(start.contains("guard CarPlayVoicePresence.talk == .start else { return }"))
         #expect(start.contains("_ = await CarPlayVoiceSession.start()"))
@@ -92,7 +100,7 @@ struct CarPlayWiringSourceTests {
     /// Without Persona's scene the route is read off the main actor (a system service, docs/apple/performance.md P1):
     /// `talkNow` is `@concurrent`, and the route is asked only when there is no scene.
     @Test func theCarsRouteIsReadOffTheMainActor() throws {
-        let lines = try Self.code("Persona/CarPlay/CarPlayVoiceScreen.swift")
+        let lines = try Self.code("Modules/Voice/CarPlay/CarPlayVoiceScreen.swift")
         let talkNow = try #require(lines.first { $0.contains("static func talkNow(") })
         #expect(talkNow.contains("@concurrent nonisolated static func talkNow(car: @Sendable () -> Bool = soundGoesToACar)"))
         let body = try #require(Self.body(lines, "static func talkNow("))
@@ -130,16 +138,16 @@ struct CarPlayWiringSourceTests {
         #expect(delegate.contains("CarPlayVoiceSession"))
         #expect(delegate.contains("VoiceCalls"))
         #expect(!delegate.contains("DuplexVoiceSession"))
-        let intent = try Self.code("Persona/Intents/TalkToPersonaIntent.swift").joined(separator: "\n")
-        #expect(intent.contains("CarPlayVoiceSession"))
-        #expect(!intent.contains("DuplexVoiceSession"))
+        let siri = try Self.code(Self.siri).joined(separator: "\n")
+        #expect(siri.contains("CarPlayVoiceSession"))
+        #expect(!siri.contains("DuplexVoiceSession"))
     }
 
     /// CarPlay resolves through `AppModel`'s route/tunnel recovery instead of falling back to direct-HTTPS
     /// `IntentSupport.client()`, keeps tunnels open while a CarPlay call runs, closes them when it ends in the
     /// background, and cancels any in-flight start when leaving the CarPlay screen (#18572).
     @Test func theCarUsesAppModelTunnelsInsteadOfIntentSupportBypass() throws {
-        let session = try Self.code("Persona/CarPlay/CarPlayVoiceSession.swift").joined(separator: "\n")
+        let session = try Self.code("Modules/Voice/CarPlay/CarPlayVoiceSession.swift").joined(separator: "\n")
         #expect(!session.contains("IntentSupport.client"), "CarPlay must not bypass tunnels via raw HTTPS IntentSupport.client()")
         #expect(!session.contains("IntentSupport.host"), "CarPlay must read host from AppModel instead of keychain IntentSupport.host()")
         #expect(session.contains("model.ensureRoute("))
@@ -157,7 +165,24 @@ struct CarPlayWiringSourceTests {
         let delegateLines = try Self.code(Self.delegate)
         let background = try #require(Self.body(delegateLines, "func sceneDidEnterBackground("))
         #expect(background.contains("startTask?.cancel()"))
-        let disconnect = try #require(Self.body(delegateLines, "didDisconnectInterfaceController"))
+        let disconnect = try #require(Self.body(delegateLines, "func didDisconnect()"))
         #expect(disconnect.contains("startTask?.cancel()"))
+    }
+
+    /// The class Info.plist names stays in the core and only hands its scene on: without the voice module the car shows
+    /// one line instead of the voice screen (#13431).
+    @Test func theCoresSceneDelegateHandsTheSceneToTheModule() throws {
+        let lines = try Self.code("Persona/App/CarPlaySceneDelegate.swift")
+        let all = lines.joined(separator: "\n")
+        #expect(all.contains("final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate"))
+        let connect = try #require(Self.body(lines, "didConnect interfaceController"))
+        #expect(connect.contains("guard let car = CarVoiceEntry.current else"))
+        #expect(connect.contains("setRootTemplate(Self.offTemplate()"))
+        #expect(connect.contains("handler.didConnect(interfaceController)"))
+        for name in ["func sceneWillEnterForeground(", "func sceneDidBecomeActive(", "func sceneDidEnterBackground("] {
+            let body = try #require(Self.body(lines, name), "\(name)")
+            #expect(body.contains("handler?."), "\(name)")
+        }
+        #expect(!all.contains("CarPlayVoice") && !all.contains("VoiceCalls"), "the core names no module type")
     }
 }

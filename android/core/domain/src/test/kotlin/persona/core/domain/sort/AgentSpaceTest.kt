@@ -2,6 +2,7 @@ package persona.core.domain.sort
 
 import persona.core.contracts.Machine
 import persona.core.contracts.Session
+import persona.core.contracts.api.SpaceOrderRef
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -10,12 +11,13 @@ private val MachineSpaceTree = AgentListSettings(grouping = AgentGrouping.Machin
 
 class AgentSpaceTest {
     @Test fun projectHeadingsUseTheMostCommonFolderAndQualifyNamesOnTheSameComputer() {
-        fun row(id: String, machine: String, space: String?, name: String, cwd: String, physical: String? = null) =
+        fun row(id: String, machine: String, space: String?, name: String?, cwd: String, physical: String? = null) =
             AgentSession(Session(machineId = machine, sessionId = id, state = "working", spaceId = space,
                 spaceName = name, cwd = cwd, workspaceCwd = physical))
 
         val mac = Machine("mac", online = true, home = "/Users/sample")
         val pc = Machine("pc", online = true, home = "C:\\Users\\Sample")
+        val windowsPath = "C:\\Users\\Sample\\code\\api"
         val rows = listOf(
             row("a", mac.id, "desk", "site", "/tmp/site", "/Users/sample/Desktop/site"),
             row("b", mac.id, "desk", "site", "/Users/sample/Desktop/site"),
@@ -24,16 +26,77 @@ class AgentSpaceTest {
             row("e", pc.id, "remote", "site", "C:\\Users\\Sample\\code\\site"),
             row("f", pc.id, "other", "work", "C:\\Users\\Sample\\work\\docs"),
             row("g", pc.id, "more", "Work", "C:\\Users\\Sample\\tmp\\docs"),
-            row("h", mac.id, null, "No project", "/Users/sample/tmp"),
+            row("h", mac.id, null, null, "/Users/sample/tmp/site"),
             AgentSession(row("i", mac.id, null, "Workspace", "/Users/sample/fixtures/workspace").session.copy(workspaceId = "workspace")),
+            row("j", mac.id, null, null, ""),
+            row("k", pc.id, null, null, windowsPath),
         )
         val groups = buildAgentList(rows, listOf(mac, pc), settings = MachineSpaceTree).groups.associateBy { it.id }
         assertEquals(AgentProjectFolder(mac.id, "/Users/sample/Desktop/site", "~/Desktop"), groups["mac/desk"]?.projectFolder)
         assertEquals("~/code", groups["mac/code"]?.projectFolder?.qualifier)
         assertNull(groups.getValue("pc/remote").projectFolder?.qualifier)
         assertEquals("~\\work", groups.getValue("pc/other").projectFolder?.qualifier)
+        val folder = groups.getValue("mac/-//Users/sample/tmp/site")
+        assertEquals("site", folder.title.shown)
+        assertEquals(AgentProjectFolder(mac.id, "/Users/sample/tmp/site", "~/tmp"), folder.projectFolder)
+        val windowsFolder = groups.getValue("pc/-/$windowsPath")
+        assertEquals("api", windowsFolder.title.shown)
+        assertEquals(windowsPath, windowsFolder.projectFolder?.path)
         assertNull(groups.getValue("mac/-").projectFolder)
         assertEquals("/Users/sample/fixtures/workspace", groups.getValue("mac/workspace").projectFolder?.path)
+    }
+
+    @Test fun looseAgentsJoinOnlyTheUniqueOwnerOfTheirRawDirectoryOnTheSameComputer() {
+        fun row(id: String, cwd: String, space: String? = null, workspace: String? = null, machine: String = "mac") =
+            AgentSession(Session(machineId = machine, sessionId = id, state = "working", cwd = cwd,
+                spaceId = space, spaceName = space?.takeIf { it != "-" }, workspaceId = workspace,
+                workspaceCwd = "/workspace/physical", slotIndex = if (space == null) 0 else 1))
+        val rows = listOf(
+            row("joined", "/a/site"),
+            row("main-z", "/z/site", "main"),
+            row("main-a", "/a/site", "main"),
+            row("other-directory", "/z/site"),
+            row("shared-a", "/shared", "a"),
+            row("shared-b", "/shared", "b"),
+            row("shared-c", "/shared", "c"),
+            row("ambiguous", "/shared", "-"),
+            row("remote", "/a/site", machine = "pc"),
+            row("workspace", "/workspace/raw", space = "", workspace = "ws"),
+            row("joined-workspace", "/workspace/raw"),
+            row("unknown-folder", ""),
+        )
+        val settings = MachineSpaceTree.copy(spaceOrder = listOf(SpaceOrderRef("mac", ""), SpaceOrderRef("mac", "main")))
+        val list = buildAgentList(rows, settings = settings)
+        val groups = list.groups.associateBy { it.id }
+        assertEquals(mapOf(
+            "mac/main" to setOf("main-a", "main-z", "joined"),
+            "mac/-//z/site" to setOf("other-directory"),
+            "mac/a" to setOf("shared-a"),
+            "mac/b" to setOf("shared-b"),
+            "mac/c" to setOf("shared-c"),
+            "mac/-//shared" to setOf("ambiguous"),
+            "pc/-//a/site" to setOf("remote"),
+            "mac/ws" to setOf("workspace", "joined-workspace"),
+            "mac/-" to setOf("unknown-folder"),
+        ), groups.mapValues { (_, group) -> group.rows.map { it.session.sessionId }.toSet() })
+        assertEquals("main", groups.getValue("mac/main").title.shown)
+        assertTrue(list.groups.indexOf(groups.getValue("mac/-//shared")) < list.groups.indexOf(groups.getValue("mac/main")))
+        assertEquals("a", groups.getValue("mac/a").projectCountGroupId)
+        for (id in listOf("mac/main", "mac/-//shared", "mac/-", "mac/ws")) {
+            assertNull(groups.getValue(id).projectCountGroupId)
+        }
+        assertEquals("/shared", groups.getValue("mac/-//shared").projectFolder?.path)
+    }
+
+    @Test fun aVisibleDirectoryGroupKeepsItsFolderWhenItsOwnerIsFilteredOut() {
+        val owner = AgentSession(Session(machineId = "mac", sessionId = "owner", state = "idle",
+            cwd = "/work/project", spaceId = "main"))
+        val loose = AgentSession(Session(machineId = "mac", sessionId = "loose", state = "working", cwd = "/work/project"))
+        val result = buildAgentList(listOf(owner, loose), settings = MachineSpaceTree.copy(quick = AgentQuickFilter.Working))
+        val group = result.groups.single()
+        assertEquals("mac/-//work/project", group.id)
+        assertEquals(AgentProjectFolder("mac", "/work/project"), group.projectFolder)
+        assertEquals(listOf(loose.id), group.visibleRows.map { it.id })
     }
 
     @Test fun detailKeepsTabOrderAndMuteExceptionsOverrideSpace() {

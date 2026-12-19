@@ -67,12 +67,12 @@ describe("LinkSwitch states", () => {
   });
 
   it.each([
-    ["link_unavailable", "hub 尚未启用 Persona Link 连接"],
+    ["link_unavailable", "Persona 服务器尚未启用 Persona Link 连接"],
     ["unsupported_os", "仅支持在此切换 Linux 电脑。Mac 或 Windows 电脑请直接在该电脑上安装 Persona Link。"],
     ["pending", "请先确认这台电脑是你的。"],
     ["custom_node", "安装在自定义路径"],
     ["unsafe_permissions", "chmod go-w ~ ~/.persona ~/.persona/bin"],
-    ["hub_old", "hub 需要更新后才能切换电脑。"],
+    ["hub_old", "Persona 服务器需要更新后才能切换电脑。"],
     ["something_new", "这台电脑暂时无法切换到 Persona Link。"],
   ])("says why it can't start (%s), with no button", async (reason, words) => {
     await render(view({ available: false, reason }));
@@ -148,7 +148,7 @@ describe("LinkSwitch states", () => {
     await render(view({ available: false, reason: "in_progress", phase: "failed", error: "hub_unanswered", rollback_unconfirmed: true }));
     const line = host.querySelector("[data-link-switch-failed]")!;
     expect(line.getAttribute("data-link-switch-failed")).toBe("unconfirmed");
-    expect(line.textContent).toContain("hub 在 1 小时内未响应，因此无法回退此次切换。");
+    expect(line.textContent).toContain("Persona 服务器在 1 小时内未响应，因此无法回退此次切换。");
     expect(line.textContent).not.toContain("hub_unanswered");
   });
 

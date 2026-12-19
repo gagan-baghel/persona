@@ -1,0 +1,204 @@
+# The models component's mappings (internal/assistant/models, #23574): the models and launcher clusters, the
+# model-execution files and the launch catalog. This file describes the whole move: the "stay" lines below are the
+# files -set names that stay in the root (the settings tool's model entries, the sources' model, the Feishu agent's
+# existing conversations, and the root's integration tests that build a Service or a root test rig), so the command
+# needs no -stay of its own. Replay it from server/ on the commit before the move, after the three preparation commits
+# (put the models' boundary on one side before they move; reach the models' state through methods; keep the launch
+# resolve's start, custody and caller halves in the root):
+#   go run ./scripts/assistant_extract -tests -export-members \
+#     -set candidate_,execution_,keyrotate_,launcher_,model_,models_,capacity.go,compatibility.go,keyrotate.go,launch_catalog.go,models.go,profile_trial.go,purpose_circuit.go,purpose_failure_kind_test.go,schedule_view_memo.go,switch_level.go,tier_pick.go \
+#     -state models,health,purposeHealth,modelPicks,tierRank,execChannels,lastGood,discoveredAllowAll \
+#     -field zzmodels -to internal/assistant/models \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/models.map rewrite
+# Then the hand edits, which the move's commit lists: s.zzmodels.X becomes s.models().X (models_wire.go makes the
+# component on first use), the root's Devices narrowed to the models' DeviceLayer, the Host methods for the ident
+# lines below, models/shared.go, models/hooks.go, and the tests' fixes.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host id AssistantID
+host devs DeviceLayer
+host physicalDevices PhysicalDeviceLayer
+host refs SecretRefs
+host modelSettings Settings
+
+# The root's HTTP and session helpers the models use, copied into models/shared.go.
+ident writeBodyErr writeBodyErr
+ident decodeBody decodeBody
+ident fullRole fullRole
+ident roleExtension roleExtension
+ident until until
+ident validSessionID validSessionID
+ident preservePermissionMode preservePermissionMode
+ident rateLimited rateLimited
+ident modelPaused modelPaused
+
+# The root's start, fleet and request-memo rules the models ask through their Host.
+ident decorateLimit c.host.DecorateLimit
+ident usageLimitReset c.host.UsageLimitReset
+ident latestTurnError c.host.LatestTurnError
+ident missingCode c.host.MissingCode
+ident transientStartErr c.host.TransientStartErr
+ident logicalRefusal c.host.LogicalRefusal
+ident checkStartHostName c.host.CheckStartHostName
+ident historyTimeout c.host.HistoryTimeout()
+ident taskStartTimeout c.host.TaskStartTimeout()
+ident withRequestDeviceMemo c.host.WithRequestDeviceMemo
+ident withoutRequestDeviceMemo c.host.WithoutRequestDeviceMemo
+
+# Names the export would give twice: a function and a type, a field and a method of one type.
+export profileActor RequestActor
+export LauncherHealth.limitModels LimitFamilies
+export ModelPurpose.launch LaunchForm
+export importGroup.key KeySecret
+export importGroup.headers HeadersSecret
+export importGroup.env EnvSecret
+export importGroup.variants VariantGroups
+export storedLauncher.rev SavedRev
+export storedLauncher.procRev ProcRevFor
+
+# Names the rest of the root package or the domain rules keep for their own: the root's to-do imports have an
+# ImportResult, and a method named Wire is an adapter's (out-wire-ref).
+export importResult LauncherImportResult
+export execVerdict.wire ProtoVerdict
+export modelPick.wire ProtoPick
+
+# The root's integration tests that build a Service, and the source files -set names that stay. The codemod moves a
+# whole test file or none, so the tests of a file that stays and needs no root code (the key rotation's two files
+# moved whole; 47 more files gave up part of their tests) were moved by hand afterwards: the commit "test(assistant):
+# move the models' own tests into the component" lists them, and models/fixture_test.go holds what they need of the
+# root's test helpers.
+stay candidate_dispatch_test.go
+stay candidate_headroom_test.go
+stay candidate_policy_test.go
+stay candidate_quota_test.go
+stay candidate_routing_trial_test.go
+stay candidate_score_test.go
+stay execution_channel_credentials_test.go
+stay execution_channel_models_test.go
+stay execution_channel_rotate_test.go
+stay execution_discover_test.go
+stay execution_discovered_test.go
+stay execution_doctor_test.go
+stay execution_effort_fold_test.go
+stay execution_extension_channels_test.go
+stay execution_pools_ids_test.go
+stay execution_pools_module_test.go
+stay execution_pools_routing_test.go
+stay execution_pools_test.go
+stay execution_test.go
+stay launcher_balance_test.go
+stay launcher_fallback_kind_test.go
+stay launcher_fit_lastseen_test.go
+stay launcher_fit_remote_agent_test.go
+stay launcher_fit_test.go
+stay launcher_health_backoff_test.go
+stay launcher_health_escape_test.go
+stay launcher_health_limit_test.go
+stay launcher_health_manual_test.go
+stay launcher_health_probe_safety_test.go
+stay launcher_health_record_rules_test.go
+stay launcher_health_recovery_test.go
+stay launcher_health_runtime_test.go
+stay launcher_health_stalled_test.go
+stay launcher_health_terminal_test.go
+stay launcher_health_test.go
+stay launcher_hidden_uses_test.go
+stay launcher_host_set_test.go
+stay launcher_import_tool.go
+stay launcher_import_tool_test.go
+stay launcher_kind_test.go
+stay launcher_list_cache_test.go
+stay launcher_mainchat_test.go
+stay launcher_model_cooldown_test.go
+stay launcher_model_family_test.go
+stay launcher_model_fit_test.go
+stay launcher_model_manual_test.go
+stay launcher_model_quota_test.go
+stay launcher_purpose_test.go
+stay launcher_recovery_test.go
+stay launcher_replacement_test.go
+stay launcher_secrets_test.go
+stay launcher_session_quota_test.go
+stay model_aliases_test.go
+stay model_candidates_test.go
+stay model_fallback_test.go
+stay model_follow_leader_test.go
+stay model_pick_test.go
+stay model_probe_test.go
+stay model_profile_conversation_test.go
+stay model_profile_managed.go
+stay model_profile_managed_test.go
+stay model_profile_removal_tools_test.go
+stay model_profile_tools.go
+stay model_profile_tools_test.go
+stay model_profiles_optional_test.go
+stay model_profiles_test.go
+stay model_refused_test.go
+stay model_retry_process_test.go
+stay model_retry_test.go
+stay model_rpc_test.go
+stay model_source.go
+stay model_source_test.go
+stay model_tier_speed_acceptance_test.go
+stay model_usage_test.go
+stay models_agy_multi_test.go
+stay models_api_transport_test.go
+stay models_api_warning_test.go
+stay models_assistant_fit_test.go
+stay models_base_url_test.go
+stay models_catalog_routes_test.go
+stay models_chat_safety_test.go
+stay models_codex_effort_test.go
+stay models_config_dir_test.go
+stay models_credentials_repair_test.go
+stay models_custom_test.go
+stay models_deepseek_test.go
+stay models_desktop_test.go
+stay models_device_memo_test.go
+stay models_discover_meta_test.go
+stay models_extension_provider_test.go
+stay models_external_config_test.go
+stay models_external_directory_test.go
+stay models_external_health_test.go
+stay models_external_test.go
+stay models_failure_test.go
+stay models_i18n_test.go
+stay models_import_env_test.go
+stay models_import_parse_test.go
+stay models_import_store_test.go
+stay models_inbox_agent_test.go
+stay models_lark_agent_existing.go
+stay models_lark_agent_existing_test.go
+stay models_lark_agent_test.go
+stay models_launch_test.go
+stay models_launchers_builtin_test.go
+stay models_launchers_extension_test.go
+stay models_launchers_fold_test.go
+stay models_launchers_names_test.go
+stay models_launchers_runhere_test.go
+stay models_launchers_scope_test.go
+stay models_launchers_sync_test.go
+stay models_main_reload_test.go
+stay models_main_segments_test.go
+stay models_main_test.go
+stay models_managed_headers_ac3_test.go
+stay models_meeting_test.go
+stay models_opencode_test.go
+stay models_orchestrator_test.go
+stay models_permission_mode_test.go
+stay models_presets_test.go
+stay models_probe_auth_test.go
+stay models_probe_test.go
+stay models_protocol_test.go
+stay models_quota_test.go
+stay models_read_failure_test.go
+stay models_resolved_test.go
+stay models_run_test.go
+stay models_runtime_test.go
+stay models_settings_memo_test.go
+stay models_side_effort_test.go
+stay models_test.go
+stay models_tier_alias_test.go
+stay models_translation_test.go
+stay models_validation_test.go
+stay models_via_test.go

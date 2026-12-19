@@ -6,9 +6,14 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { loadPages } from "../../lib/lazy-page";
+import { setToken } from "../../lib/api";
+import { readView, type UIAction, type UIItem, type UIView } from "../../lib/extension-ui";
+import { resetSignedURLCache } from "../../lib/url-sign";
+import { mockUrlSignFetch } from "../../test/url-sign-fixture";
 import { SHOWCASE } from "../../showcase/snapshots";
-import type { UIAction } from "../../lib/extension-ui";
-import { INERT, ViewSections } from "./ViewBody";
+import { Header } from "./CodeViews";
+import { INERT, ViewMarkdownRenderer, ViewSections } from "./ViewBody";
+import { ViewMarkdown } from "./ViewMarkdown";
 
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;
@@ -51,7 +56,11 @@ beforeAll(() => loadPages(), 60_000);
 
 describe("代码托管组件", () => {
   it.each(["code-review", "code-browse", "code-overview"])("draws %s", (name) => {
-    const html = renderToStaticMarkup(<ViewSections view={SHOWCASE[name]} {...INERT} />);
+    const html = renderToStaticMarkup(
+      <ViewMarkdownRenderer.Provider value={ViewMarkdown}>
+        <ViewSections view={SHOWCASE[name]} {...INERT} />
+      </ViewMarkdownRenderer.Provider>,
+    );
     expect(html).not.toContain("undefined");
     if (name === "code-review") {
       expect(html).toContain("src/upload/client.go");
@@ -134,5 +143,152 @@ describe("代码托管组件", () => {
     type(root.querySelector("textarea")!, "LGTM");
     click(byText(root, "button", "批准"));
     expect(sent).toEqual([["approve", { body: "LGTM" }]]);
+  });
+});
+
+const HEADER_IMAGE_PATH = "/api/v1/extensions/media/-/image/eyJhIjoxfQ.c2ln";
+
+describe("Header thumbnails (UI v16)", () => {
+  function mountHeader(item: UIItem, opts?: { native?: boolean; onImageFailed?: () => void }) {
+    host = document.createElement("div");
+    document.body.append(host);
+    const r = createRoot(host);
+    root = r;
+    flush(() => r.render(<Header item={item} native={opts?.native} onImageFailed={opts?.onImageFailed} />));
+    return host;
+  }
+
+  it("renders a wide cover thumbnail and lets long subtitles wrap naturally", () => {
+    const subtitle = "Recorded live along the northern shoreline during autumn storms, featuring eight ambient field tracks with liner notes.";
+    const el = mountHeader({
+      type: "header",
+      title: "Field recordings",
+      subtitle,
+      thumbnail: { url: "https://example.com/coast.jpg", aspect: "wide" },
+      badges: [{ text: "New", tone: "positive" }],
+      facts: [{ label: "Tracks", value: "8" }],
+    });
+    const frame = el.querySelector<HTMLElement>('[data-header-thumbnail="wide"]');
+    expect(frame).not.toBeNull();
+    expect(frame!.className).toContain("aspect-video");
+    const img = frame!.querySelector("img");
+    expect(img?.getAttribute("src")).toBe("https://example.com/coast.jpg");
+    expect(img?.getAttribute("alt")).toBe("");
+    expect(img?.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(img?.className).toContain("object-cover");
+    const sub = el.querySelector("p");
+    expect(sub?.textContent).toBe(subtitle);
+    expect(sub?.className).toContain("line-clamp-3");
+    expect(sub?.className).toContain("whitespace-normal");
+    expect(sub?.className).toContain("break-words");
+    expect(sub?.className).not.toContain("truncate");
+  });
+
+  it("renders a square cover thumbnail for explicit square and omitted aspect", () => {
+    for (const thumbnail of [
+      { url: "https://example.com/album.jpg", aspect: "square" },
+      { url: "https://example.com/default.jpg" },
+    ]) {
+      const el = mountHeader({ type: "header", title: "Midnight Quartet", subtitle: "Studio album", thumbnail });
+      const frame = el.querySelector<HTMLElement>('[data-header-thumbnail="square"]');
+      expect(frame).not.toBeNull();
+      expect(frame!.className).toContain("aspect-square");
+      expect(frame!.querySelector("img")?.getAttribute("src")).toBe(thumbnail.url);
+      flush(() => root?.unmount());
+      root = null;
+      host?.remove();
+      host = null;
+    }
+  });
+
+  it("falls back to a clean text-only header with no empty box when the image errors or has no loadable URL", () => {
+    const el = mountHeader({
+      type: "header",
+      title: "Missing cover",
+      subtitle: "Still readable without artwork",
+      thumbnail: { url: "https://example.com/broken.jpg", aspect: "wide" },
+      facts: [{ label: "Year", value: "2026" }],
+    });
+    const img = el.querySelector("img");
+    expect(img).not.toBeNull();
+    flush(() => img!.dispatchEvent(new Event("error")));
+    expect(el.querySelector("img")).toBeNull();
+    expect(el.querySelector("[data-header-thumbnail]")).toBeNull();
+    expect(el.textContent).toContain("Missing cover");
+    expect(el.textContent).toContain("Still readable without artwork");
+
+    flush(() => root?.unmount());
+    root = null;
+    host?.remove();
+    host = null;
+
+    // Unsigned ref without a hub path also renders cleanly without a placeholder box.
+    const el2 = mountHeader({
+      type: "header",
+      title: "Unsigned ref",
+      thumbnail: { ref: "coast-cover", aspect: "square" },
+    });
+    expect(el2.querySelector("img")).toBeNull();
+    expect(el2.querySelector("[data-header-thumbnail]")).toBeNull();
+    expect(el2.textContent).toContain("Unsigned ref");
+  });
+
+  it("keeps avatar mutually exclusive with thumbnail and omits thumbnail on native stream protocol 1", () => {
+    const withBoth = mountHeader({
+      type: "header",
+      title: "Ada Lovelace",
+      avatar: { text: "AL" },
+      thumbnail: { url: "https://example.com/cover.jpg", aspect: "wide" },
+    });
+    expect(withBoth.querySelector("[data-header-thumbnail]")).toBeNull();
+    expect(withBoth.textContent).toContain("AL");
+
+    flush(() => root?.unmount());
+    root = null;
+    host?.remove();
+    host = null;
+
+    const nativeHeader = mountHeader(
+      { type: "header", title: "Native stream", thumbnail: { url: "https://example.com/cover.jpg", aspect: "wide" } },
+      { native: true },
+    );
+    expect(nativeHeader.querySelector("[data-header-thumbnail]")).toBeNull();
+    expect(nativeHeader.querySelector("img")).toBeNull();
+  });
+
+  it("loads a hub-signed header thumbnail through ViewSections and notifies onImageFailed on error", async () => {
+    resetSignedURLCache();
+    setToken("tok");
+    vi.stubGlobal("fetch", mockUrlSignFetch());
+    const onImageFailed = vi.fn();
+    try {
+      const view: UIView = readView({
+        sections: [{
+          items: [{
+            type: "header",
+            key: "album",
+            title: "Field recordings",
+            subtitle: "Sounds of the coast",
+            thumbnail: { ref: "coast-cover", path: HEADER_IMAGE_PATH, aspect: "wide" },
+          }],
+        }],
+      });
+      host = document.createElement("div");
+      document.body.append(host);
+      const r = createRoot(host);
+      root = r;
+      await flush(async () => r.render(<ViewSections view={view} {...INERT} onImageFailed={onImageFailed} />));
+      for (let i = 0; i < 6; i++) await flush(async () => { await Promise.resolve(); });
+      const img = host.querySelector<HTMLImageElement>('[data-header-thumbnail="wide"] img');
+      expect(img).not.toBeNull();
+      expect(img!.getAttribute("src")).toMatch(/^.*\/api\/v1\/extensions\/media\/-\/image\/eyJhIjoxfQ\.c2ln\?sig=v1\.test$/);
+      expect(img!.getAttribute("src")).not.toContain("token=");
+      flush(() => img!.dispatchEvent(new Event("error")));
+      expect(onImageFailed).toHaveBeenCalledTimes(1);
+      expect(host.querySelector("[data-header-thumbnail]")).toBeNull();
+    } finally {
+      resetSignedURLCache();
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -1,6 +1,6 @@
 import { SymbolGlyphModifier } from '@kit.ArkUI';
 import { i18n } from '@kit.LocalizationKit';
-import { relativeActivityDate } from '../core/PhoneDate';
+import { phoneWhenText } from '../core/PhoneDate';
 import { Colors } from '../design/Colors';
 import { PhoneStyle } from '../design/PhoneStyle';
 import { tr } from '../design/Strings';
@@ -52,8 +52,7 @@ export struct HealthConversationHistory {
   }
   private activity(row: ResourceRow): string {
     const locale = this.model.language === 'default' ? i18n.System.getSystemLanguage() : this.model.language;
-    return relativeActivityDate(Date.parse(Wire.text(row.data(), 'updated_at')), this.now, locale,
-      tr('agent_time_just_now'), tr('kb_minutes_ago'), tr('kb_yesterday'), i18n.System.is24HourClock() ? '24' : '12');
+    return phoneWhenText(Wire.text(row.data(), 'updated_at'), this.now, locale);
   }
   private rowHeight(row: ResourceRow): number {
     // The two text lines have a 2vp gap. A single line is shorter than the heart tile.
@@ -102,14 +101,20 @@ export struct HealthConversationHistory {
       }.width(this.scaledLength(32,42)).height(this.scaledLength(32,42)).borderRadius(this.scaledLength(16,21))
         .backgroundColor(Colors.healthRoseWash).accessibilityLevel('no')
       Column({space:2}) {
-        Text(this.title(row)).fontSize(17).maxFontScale(Tokens.interfaceScaleFor(17)).lineHeight(String(this.scaledLength(20.3,27.7))+'vp')
+        Text(this.title(row)).fontSize(Tokens.typeSize('cardTitle', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('cardTitle')).maxFontScale(Tokens.typeMaxScale('cardTitle'))
+          .lineHeight(String(this.scaledLength(20.3,27.7))+'vp')
           .fontColor(this.titleInk).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).id('health.history.title.'+row.id)
-        if (preview) Text(preview).fontSize(15).maxFontScale(Tokens.interfaceScaleFor(15)).lineHeight(String(this.scaledLength(18,25.3))+'vp')
+        if (preview) Text(preview).fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
+          .lineHeight(String(this.scaledLength(18,25.3))+'vp')
           .fontColor(this.secondaryInk).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).id('health.history.preview.'+row.id)
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       if (activity) {
         Blank().width(8).flexShrink(0).accessibilityLevel('no')
-        Text(activity).fontSize(12).maxFontScale(Tokens.interfaceScaleFor(12)).lineHeight(String(this.scaledLength(14.3,21.7))+'vp')
+        Text(activity).fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label'))
+          .fontFeature(Tokens.tabularNumerals).lineHeight(String(this.scaledLength(14.3,21.7))+'vp')
           .fontColor(this.secondaryInk).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).id('health.history.activity.'+row.id)
       }
     }.width('100%').height(this.rowHeight(row)).padding({left:20,right:20}).alignItems(VerticalAlign.Center)
@@ -140,9 +145,11 @@ export struct HealthConversationHistory {
     Button({type:ButtonType.Normal}) {
       Column({space:2}) {
         SymbolGlyph($r('sys.symbol.archivebox')).fontSize('19vp').fontColor([Colors.onAction])
-        Text(tr('health_archive')).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.onAction).maxLines(1)
+        Text(tr('health_archive')).fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption'))
+          .fontColor(Colors.onAction).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
       }
-    }.width(80).height(this.rowHeight(binding.value)).padding(0).backgroundColor(Colors.action).accessibilityText(tr('health_archive'))
+    }.constraintSize({minWidth:80}).height(this.rowHeight(binding.value)).padding({left:Tokens.spaceS,right:Tokens.spaceS}).backgroundColor(Colors.action).accessibilityText(tr('health_archive'))
       .enabled(this.archiveAllowed(binding)).onClick(() => { this.archive(binding); }).id('health.chat.archive.'+binding.value.id)
   }
   @Builder entry(binding: BoundRow<ResourceRow>) {
@@ -156,8 +163,10 @@ export struct HealthConversationHistory {
   }
   build() {
     Column() {
-      Text(tr('health_chats')).fontSize(15).maxFontScale(Tokens.interfaceScaleFor(15)).fontColor(this.secondaryInk)
-        .height(this.scaledLength(40.3,47.7)).width('100%').padding({left:20,right:20})
+      Text(tr('health_chats')).fontSize(Tokens.typeSize('sectionHeader', this.env.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('sectionHeader')).maxFontScale(Tokens.typeMaxScale('sectionHeader'))
+        .fontWeight(600).fontColor(this.secondaryInk)
+        .constraintSize({minHeight:this.scaledLength(40.3,47.7)}).width('100%').padding({left:20,right:20})
       if (this.visibleRows.length) {
         List() {
           ForEach(this.visibleRows, (binding: BoundRow<ResourceRow>) => { this.entry(binding); },
@@ -169,7 +178,9 @@ export struct HealthConversationHistory {
         Column() {
           if (this.workspace.loading) LoadingProgress().width(Tokens.touch).height(Tokens.touch)
           else Text(tr(this.workspace.error ? 'health_chats_unavailable' : 'health_no_chats'))
-            .fontSize(15).maxFontScale(Tokens.interfaceScaleFor(15)).fontColor(this.secondaryInk).width('100%')
+            .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
+            .fontColor(this.secondaryInk).width('100%')
         }.width('100%').padding({left:20,right:20,top:15,bottom:15}).alignItems(HorizontalAlign.Start)
           .backgroundColor(Colors.surface).borderRadius(26)
       }

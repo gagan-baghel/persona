@@ -9,7 +9,9 @@ const hub = vi.hoisted(() => ({
 }));
 
 vi.mock("../../../lib/store", () => ({
+  onAppSocket: () => () => {},
   isOpen: () => true,
+  appSocketReady: () => true,
   getState: () => ({ features: ["herdr_client", "terminal_stream", "terminal_control"], conn: "online", sessions: {} }),
   send: (msg: Record<string, unknown>) => void hub.sent.push(msg),
   onHubEvent: (type: string, l: (msg: Record<string, unknown>) => void) => {
@@ -125,6 +127,9 @@ afterEach(() => {
   feeds.splice(0).forEach((f) => f.dispose());
   style.remove();
   root.className = "";
+  delete root.dataset.lightTheme;
+  delete root.dataset.darkTheme;
+  delete root.dataset.surfaceStyle;
   localStorage.clear();
   document.body.innerHTML = "";
   vi.unstubAllGlobals();
@@ -270,6 +275,32 @@ describe("Single pane under the Appearance", () => {
     await feed.mount(document.body.appendChild(document.createElement("div")), document.createElement("div"));
     return feed;
   }
+
+  it("updates both mounted terminals when only the tone or surface changes", async () => {
+    style.textContent += `
+      :root[data-light-theme="graphite"] { --page: #f1f1f3; }
+      :root.dark[data-dark-theme="dimmed"] { --page: #22272e; }
+      :root[data-surface-style="liquid-glass"] { --page: color-mix(in srgb, #22272e 95%, transparent); --tone-page: #22272e; --line-strong: #455667; }`;
+    const single = await pane();
+    const full = await liveFull();
+    full.notify();
+    const check = async (background: string) => {
+      await settle();
+      for (const feed of [single, full.feed]) expect(feed.snapshot().palette?.background).toBe(background);
+      for (const term of terms) expect(term.options.theme).toMatchObject({ background });
+    };
+    root.dataset.lightTheme = "graphite";
+    await check("#f1f1f3");
+    pageDark(true);
+    await settle();
+    root.dataset.darkTheme = "dimmed";
+    await check("#22272e");
+    input();
+    root.dataset.surfaceStyle = "liquid-glass";
+    await check("#22272e");
+    for (const term of terms) expect(term.options.theme).toMatchObject({ black: "#455667" });
+    expect(input()).toBe("");
+  });
 
   it("follows the page under Match page", async () => {
     const feed = await pane();

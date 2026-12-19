@@ -1,0 +1,9 @@
+{
+  "title": "桌面",
+  "vnc": "VNC 桌面",
+  "vnc_detail": "VNC 服务器在端口 {port}（{version}）。在实时屏幕中登录。",
+  "open": "打开桌面",
+  "not_ready": "尚无 VNC 桌面",
+  "no_server": "这台电脑上没有 VNC 服务器响应。请在端口 5900 启动一个，或在这台电脑上设置 PERSONA_DESKTOP_VNC_PORT 为它使用的端口。",
+  "unsupported": "该 VNC 服务器只提供 Persona 不支持的登录方式。请在其上允许 VNC 密码、VeNCrypt 或免密登录。"
+}

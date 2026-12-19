@@ -1,0 +1,33 @@
+{
+  "string": [
+    { "name": "desktop_menu_detach_code", "value": "コードウィンドウを切り離す" },
+    { "name": "desktop_menu_dock_code", "value": "コードウィンドウを戻す" },
+    { "name": "desktop_menu_jump_needs_you", "value": "要対応へジャンプ" },
+    { "name": "desktop_menu_open_main_chat", "value": "メインチャットを開く" },
+    { "name": "desktop_menu_toggle_quick_command", "value": "クイックコマンドを切替" },
+    { "name": "desktop_statusbar_all_caught_up", "value": "すべて対応済み" },
+    { "name": "desktop_statusbar_disconnected", "value": "未接続" },
+    { "name": "desktop_statusbar_locked", "value": "ロック中 — 詳細を非表示" },
+    { "name": "desktop_statusbar_needs_you", "value": "{count} 件が要対応" },
+    { "name": "desktop_statusbar_title", "value": "Persona" },
+    { "name": "desktop_statusbar_unread", "value": "{count} 件未読" },
+    { "name": "desktop_statusbar_working", "value": "{count} 件実行中" },
+    { "name": "float_view_reason", "value": "アプリ切替中もコンパクトなライブフリートパルス小窓を最前面に表示するために使用します。" },
+    { "name": "workstation_detached_code_label", "value": "コードワークベンチ" },
+    { "name": "workstation_detached_focus_main", "value": "メインウィンドウ" },
+    { "name": "workstation_detached_screen_label", "value": "リモート画面" },
+    { "name": "workstation_detached_terminal_label", "value": "ターミナル" },
+    { "name": "workstation_detached_unavailable", "value": "セッションが切断または切替されました" },
+    { "name": "workstation_dock_window", "value": "メインへ戻す" },
+    { "name": "workstation_float_failed", "value": "ライブフリートパルス小窓を開けませんでした" },
+    { "name": "workstation_float_open_main", "value": "開く" },
+    { "name": "workstation_float_permission_denied", "value": "ライブフリートパルスを表示するにはシステム設定でフローティングウィンドウ権限を許可してください" },
+    { "name": "workstation_float_pulse", "value": "フロートパルス" },
+    { "name": "workstation_float_pulse_stop", "value": "フロート終了" },
+    { "name": "workstation_float_pulse_title", "value": "ライブフリートパルス" },
+    { "name": "workstation_float_unsupported", "value": "この端末ではフロート表示を利用できません" },
+    { "name": "workstation_pop_out_code_title", "value": "コードを別ウィンドウで開く" },
+    { "name": "workstation_pop_out_screen_title", "value": "リモート画面を別ウィンドウで開く" },
+    { "name": "workstation_pop_out_window", "value": "別ウィンドウ" }
+  ]
+}

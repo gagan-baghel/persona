@@ -1,35 +1,81 @@
 """Authoritative CLI evidence and isolated remote dependency closure regressions."""
+import contextlib
 import copy
 import datetime as dt
+import io
 import json
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 import promote_manager_release as promoter
+from test_publisher_io import Channel
 with patch.dict(sys.modules, {'paramiko': Mock()}):
     import publish_manager_release as publisher
 
 
+def fake_streams(output, errors=b'', code=0):
+    channel = Channel(output=output, errors=errors, code=code)
+    stream = SimpleNamespace(channel=channel)
+    return Mock(), stream, stream
+
+
 class ModuleClosureTests(unittest.TestCase):
     def test_remote_program_runs_under_the_configured_python(self):
+        receipt = json.dumps({'manager_id': 'assistant', 'run_id': 'run-1',
+                              'source': 'a' * 40, 'phase': 'checked'}).encode() + b'\n'
         for extra, expected in (({}, 'python3 -'), ({'remote_python': '/opt/python3.13/bin/python3'},
                                                      '/opt/python3.13/bin/python3 -')):
             with self.subTest(extra=extra):
                 client = Mock()
-                stdout, stderr = Mock(), Mock()
-                stdout.read.return_value = json.dumps({'manager_id': 'assistant', 'run_id': 'run-1',
-                                                       'source': 'a' * 40, 'phase': 'checked'}).encode()
-                stdout.channel.recv_exit_status.return_value = 0
-                stderr.read.return_value = b''
-                client.exec_command.return_value = Mock(), stdout, stderr
+                client.exec_command.return_value = fake_streams(receipt)
                 cfg = {'target': {'manager_id': 'assistant'}, 'remote_root': '/example', **extra}
                 with patch.object(publisher, 'manager_manifest', return_value={'commit': 'a' * 40, 'files': {}}), \
-                        patch.object(publisher, 'connect_publisher', return_value=(client, None)):
+                        patch.object(publisher, 'connect_publisher', return_value=(client, None)), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                     publisher.publish(cfg, Path('/example/artifacts'), 'assistant', 'run-1')
                 self.assertEqual(client.exec_command.call_args.args[0], expected)
+
+    def test_publish_drains_stderr_concurrently_without_deadlock(self):
+        receipt_dict = {'manager_id': 'assistant', 'run_id': 'run-1', 'source': 'a' * 40, 'phase': 'checked'}
+        receipt = json.dumps(receipt_dict).encode() + b'\n'
+        cfg = {'target': {'manager_id': 'assistant'}, 'remote_root': '/example'}
+
+        client = Mock()
+        client.exec_command.return_value = fake_streams(receipt, errors=b'e' * (256 * 1024) + b'\xff\n', code=0)
+        with patch.object(publisher, 'manager_manifest', return_value={'commit': 'a' * 40, 'files': {}}), \
+                patch.object(publisher, 'connect_publisher', return_value=(client, None)), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            result = publisher.publish(cfg, Path('/example/artifacts'), 'assistant', 'run-1')
+        self.assertEqual(result, receipt_dict)
+
+        client_fail = Mock()
+        client_fail.exec_command.return_value = fake_streams(b'', errors=b'remote boom \xff\n', code=2)
+        with patch.object(publisher, 'manager_manifest', return_value={'commit': 'a' * 40, 'files': {}}), \
+                patch.object(publisher, 'connect_publisher', return_value=(client_fail, None)), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError, r'Manager publisher failed \(2\): remote boom'):
+                publisher.publish(cfg, Path('/example/artifacts'), 'assistant', 'run-1')
+
+    def test_publish_rejects_non_object_config_target_and_receipt(self):
+        for bad_cfg in ([], None, 'cfg', {'target': None, 'remote_root': '/example'},
+                        {'target': [], 'remote_root': '/example'}):
+            with self.subTest(cfg=bad_cfg), self.assertRaises(ValueError):
+                publisher.publish(bad_cfg, Path('/example/artifacts'), 'assistant', 'run-1')
+
+        cfg = {'target': {'manager_id': 'assistant'}, 'remote_root': '/example'}
+        for bad_receipt in (b'[]\n', b'null\n', b'"ok"\n', b'123\n'):
+            with self.subTest(receipt=bad_receipt):
+                client = Mock()
+                client.exec_command.return_value = fake_streams(bad_receipt)
+                with patch.object(publisher, 'manager_manifest', return_value={'commit': 'a' * 40, 'files': {}}), \
+                        patch.object(publisher, 'connect_publisher', return_value=(client, None)), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaisesRegex(ValueError, 'unbound or incomplete receipt'):
+                        publisher.publish(cfg, Path('/example/artifacts'), 'assistant', 'run-1')
 
     def test_remote_program_loads_without_repository_import_path(self):
         program = publisher.remote_program({}).rsplit('module.promote(', 1)[0]

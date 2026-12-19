@@ -14,7 +14,7 @@ vi.hoisted(() => {
 import { setSidebarCollapsed } from "../lib/layout";
 import { addPageGroup, resetSidebarPrefs, setPageGroup } from "../lib/sidebar-pages";
 import { reset } from "../lib/store";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 // the health module, when this run has it (the core-only lane, #13932, runs with no module)
 const HEALTH = MODULES.some((m) => m.id === "health");
 

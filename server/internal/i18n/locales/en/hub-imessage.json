@@ -1,5 +1,14 @@
 {
   "not_configured": "Messages isn’t set up",
   "ai_on": "Turn off “Hand to Persona” before deleting",
-  "archive_pending": "“Hand to Persona” is off, but Persona could not confirm that archiving has stopped. Please try again."
+  "archive_pending": "“Hand to Persona” is off, but Persona could not confirm that archiving has stopped. Please try again.",
+  "reader_not_official": "Only the official Messages extension can read Messages on a Mac",
+  "checking": "Asking {name}…",
+  "offline": "{name} is offline",
+  "node_too_old": "Persona on {name} is too old to read Messages. Update it",
+  "no_permission": "macOS doesn’t let Persona read Messages on {name}: give it Full Disk Access",
+  "no_chat": "No such conversation",
+  "not_a_mac": "{name} isn’t a Mac, or has no Messages data",
+  "read_failed": "Can’t read Messages on {name}: {error}",
+  "reader_starting": "The Messages reader on {name} isn’t running yet"
 }

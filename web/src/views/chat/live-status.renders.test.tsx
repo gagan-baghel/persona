@@ -4,7 +4,7 @@
 // live turn and rendered every one of its work groups again.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
@@ -21,6 +21,7 @@ import { receiveLive, resetLive } from "../../lib/live";
 import { reset, upsertSession } from "../../lib/store";
 import { segments } from "../../lib/turns";
 import type { Item, Session } from "../../lib/types";
+import { loadMarkdown } from "../../ui/MarkdownOnDemand";
 import { SegmentView } from "./SegmentView";
 import { forgetExpanded } from "./expanded";
 
@@ -46,6 +47,7 @@ const items: Item[] = [
 
 let host: HTMLDivElement;
 let root: Root;
+beforeAll(() => loadMarkdown());
 beforeEach(() => {
   forgetExpanded();
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -96,6 +98,18 @@ describe("status-line pushes", () => {
     act(() => receiveLive({ machine_id: "m", session_id: "s", live: { verb: "Frosting", thinking: false, elapsed_s: 6 } }));
     expect(titles.n).toBe(0);
     expect(host.querySelector('[data-thinking="live"]')).toBeNull();
+  });
+
+  it("does not redraw work rows for more words in the same expanded narration", () => {
+    const [seg] = segments(items);
+    const expandFold = async () => {};
+    const draw = (streaming: string) => act(() => root.render(<SegmentView seg={seg} live mid="m" sid="s" expandFold={expandFold} streaming={streaming} />));
+    draw("Checking");
+    act(() => (host.querySelector("[data-work-group] > button") as HTMLButtonElement).click());
+    expect(host.querySelector("[data-work-detail] [data-latest-text] [data-answer='streaming']")).not.toBeNull();
+    titles.n = 0;
+    draw("Checking the output.");
+    expect(titles.n).toBe(0);
   });
 
   it("keeps narration through new tool calls, replaces it on new words, and folds it when the turn ends", () => {

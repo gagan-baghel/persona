@@ -1,4 +1,6 @@
 import SwiftUI
+import PersonaModuleAPI
+import PersonaWire
 
 // MARK: - A pressed message, lifted over the dimmed chat (#603)
 
@@ -18,7 +20,7 @@ struct MessageBarInfo {
     var from: String? = nil
     var delete: MessageBarDelete? = nil
     var starItem: Item? = nil
-    var starredAction: StarredMenuAction? = nil
+    var showsShortcuts = true
 }
 
 /// The bar's last item on a message that is only on this phone (`PendingMessage.onlyHere`, #4626), in the danger color:
@@ -602,8 +604,8 @@ extension View {
 }
 
 extension View {
-    /// The chat page under `MessageLiftLayer`: blurred a little while a message is lifted over it. The radius goes to
-    /// zero rather than the modifier away, so the page keeps its identity (and its scroll position).
+    /// The chat page under `MessageLiftLayer`: blurred a little while a message is lifted and Reduce Motion is off.
+    /// Keeping the modifier at a zero radius preserves the page's identity and scroll position.
     func liftBlur(_ menu: MessageMenu?) -> some View { modifier(LiftBlur(menu: menu)) }
 
     /// `liftBlur` for the menu a page's chat hands its `MessageLiftHost`, read here rather than in the page's body: the
@@ -632,10 +634,11 @@ struct MessageLiftHostLayer: View {
 
 private struct LiftBlur: ViewModifier {
     var menu: MessageMenu?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         // Not opaque: the page's background is behind this view, not in it, and an opaque blur fills what is clear with black.
-        content.blur(radius: menu?.lift == nil ? 0 : Theme.Lift.blur)
+        content.blur(radius: !reduceMotion && menu?.raised == true ? Theme.Lift.blur : 0)
     }
 }
 
@@ -715,15 +718,53 @@ struct LiftLinesReader: ViewModifier {
 /// The dimmed chat, the lifted message and its bar, over the whole chat page while a message is pressed.
 struct MessageLiftLayer: View {
     var menu: MessageMenu
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if let lift = menu.lift {
+        if menu.raised {
             GeometryReader { geo in
-                LiftedMessage(lift: lift, menu: menu, space: geo.frame(in: .global))
+                let space = geo.frame(in: .global)
+                if let lift = menu.lift {
+                    LiftedMessage(lift: lift, menu: menu, space: space)
+                } else if let link = menu.link {
+                    #if os(iOS)
+                    LinkLiftView(link: link, menu: menu, space: space) // a pressed link (#26211)
+                    #endif
+                }
             }
             .ignoresSafeArea()
-            .transition(.opacity)
+            .transition(reduceMotion ? .opacity.animation(Theme.Motion.tabFade) : .opacity)
         }
+    }
+}
+
+/// The dimmed chat under a lifted message or a pressed link (#26211): a tap or a pull down closes what is up.
+struct LiftBackdrop: View {
+    var tap: () -> Void
+    var close: () -> Void
+
+    var body: some View {
+        Rectangle()
+            .fill(Theme.Lift.scrim)
+            .contentShape(.rect)
+            .onTapGesture(perform: tap)
+            .gesture(DragGesture(minimumDistance: Theme.Space.l).onEnded { if $0.translation.height > Theme.Size.tapTarget { close() } })
+            .accessibilityElement()
+            .accessibilityLabel(String(localized: "Close"))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { close() }
+    }
+
+    /// The screen inside its safe area, in the coordinates of a layer whose frame is `space` (global). The window's: the
+    /// chat page may be laid out past the safe area and report none.
+    static func safeBounds(in space: CGRect) -> CGRect {
+        var safe = space
+        #if os(iOS)
+        if let w = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first {
+            safe = w.bounds.inset(by: w.safeAreaInsets).intersection(space)
+        }
+        #endif
+        return safe.offsetBy(dx: -space.minX, dy: -space.minY)
     }
 }
 
@@ -763,17 +804,8 @@ private struct LiftedMessage: View {
         lift.card ? EdgeInsets(top: Theme.Space.m, leading: Theme.Space.s, bottom: Theme.Space.m, trailing: Theme.Space.s) : EdgeInsets()
     }
 
-    /// The screen inside its safe area, in the layer's coordinates. The window's: the chat page may be laid out past the
-    /// safe area and report none.
-    private var bounds: CGRect {
-        var safe = space
-        #if os(iOS)
-        if let w = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first {
-            safe = w.bounds.inset(by: w.safeAreaInsets).intersection(space)
-        }
-        #endif
-        return safe.offsetBy(dx: -space.minX, dy: -space.minY)
-    }
+    /// The screen inside its safe area, in the layer's coordinates (`LiftBackdrop.safeBounds`).
+    private var bounds: CGRect { LiftBackdrop.safeBounds(in: space) }
 
     /// Its words are being selected (`MessageMenu.inPlace`).
     private var selecting: Bool { menu.inPlace != nil }
@@ -785,12 +817,34 @@ private struct LiftedMessage: View {
         let above = lift.part != nil ? partTop ?? 0 : 0
         let message = CGRect(x: f.minX - pad.leading, y: f.minY - pad.top - above, width: f.width + pad.leading + pad.trailing,
                              height: height > 0 ? height : f.height + pad.top + pad.bottom)
-        let count = MessageActionBar.count(id: lift.bar.id, isUser: lift.bar.isUser, menu: menu, pending: lift.bar.pending,
-                                           deletes: lift.bar.delete != nil)
-        let barWidth = min(MessageActionBar.width(count: count), bounds.width - 2 * Theme.Space.s)
-        let selects = MessageActionBar.selects(id: lift.bar.id, menu: menu, pending: lift.bar.pending)
-        let star = lift.bar.starredAction
-        let bar = CGSize(width: barWidth, height: MessageActionBar.height(selects: selects, stars: star != nil))
+        #if os(iOS)
+        let placement = lift.environment?.messagePlacementHub?.uiPlacementProjection(in: MessageFooterPlacement.region.id)
+        let star = MessageFooterPlacement.star
+        let shownStar = placement?.deviceVisibility(of: star.id) ?? star.nativeVisibility
+        let menuStar = shownStar == .more ? lift.environment?.starredChat?.action(for: lift.bar) : nil
+        #else
+        let placement: UIPlacementProjection? = nil
+        let menuStar: StarredMenuAction? = nil
+        #endif
+        let translate = ReplyTranslations.shared.menuAction(
+            for: lift.bar, in: lift.environment,
+            includesFooter: placement?.deviceVisibility(of: MessageFooterPlacement.translate.id) == .more)
+        let actions = MessageActionBar.actions(for: lift.bar, menu: menu, placement: placement,
+                                               memoScope: lift.environment?.rowMemoScope ?? "", translate: translate,
+                                               usage: lift.environment?.replyUsage[lift.bar.id])
+        let selects = MessageActionBar.selects(id: lift.bar.id, menu: menu, pending: lift.bar.pending, placement: placement)
+        let customized = placement?.entries.contains { $0.deviceVisibility != nil } == true
+        let columns = if customized {
+            min(max(actions.count, 1), max(1, Int(bounds.width / Theme.Size.tapTarget)))
+        } else {
+            MessageActionBar.count(id: lift.bar.id, isUser: lift.bar.isUser, menu: menu, pending: lift.bar.pending,
+                                   deletes: lift.bar.delete != nil) + (translate == nil ? 0 : 1)
+        }
+        // Select Messages and Star use a full row even when the owner hides the icons above them.
+        let minimumColumns = selects || menuStar != nil ? 3 : 1
+        let barWidth = min(MessageActionBar.width(count: max(columns, minimumColumns)), bounds.width - 2 * Theme.Space.s)
+        let rows = (actions.count + columns - 1) / columns
+        let bar = CGSize(width: barWidth, height: MessageActionBar.height(selects: selects, stars: menuStar != nil, rows: rows))
         let p = LiftLayout.place(message: message, press: lift.press.y + pad.top + above, bar: bar, bounds: bounds,
                                  margin: Theme.Space.s, gap: Theme.Space.s, trailing: lift.bar.isUser,
                                  part: lift.part != nil ? above : nil, pressInSight: Theme.Size.tapTarget)
@@ -807,12 +861,12 @@ private struct LiftedMessage: View {
                 .frame(width: p.preview.width, height: p.preview.height)
                 .position(x: p.preview.midX, y: p.preview.midY)
             // Out of the way of the edit menu while the words are selected.
-            if !selecting {
-                MessageActionBar(id: lift.bar.id, text: lift.bar.text, isUser: lift.bar.isUser, date: lift.bar.date, menu: menu,
-                                 pending: lift.bar.pending, from: lift.bar.from, delete: lift.bar.delete,
-                                 itemWidth: MessageActionBar.itemWidth(barWidth, count: count), starredAction: star)
+            if !selecting, !actions.isEmpty || menuStar != nil || selects {
+                MessageActionBar(id: lift.bar.id, menu: menu, width: barWidth, columns: columns,
+                                 actions: actions, starredAction: menuStar, selects: selects)
                     .position(x: p.bar.midX, y: p.bar.midY)
-                    .transition(.scale(scale: 0.85, anchor: p.below ? .top : .bottom).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity.animation(Theme.Motion.tabFade)
+                                : .scale(scale: 0.85, anchor: p.below ? .top : .bottom).combined(with: .opacity))
             }
         }
         .accessibilityAddTraits(.isModal)
@@ -822,15 +876,7 @@ private struct LiftedMessage: View {
     /// Dims the chat behind, which `liftBlur` blurs; a tap or a pull down puts the message back. While its words are
     /// selected, a tap ends that and brings the bar back.
     private var backdrop: some View {
-        Rectangle()
-            .fill(Theme.Lift.scrim)
-            .contentShape(.rect)
-            .onTapGesture { if selecting { menu.endSelection() } else { menu.close() } }
-            .gesture(DragGesture(minimumDistance: Theme.Space.l).onEnded { if $0.translation.height > Theme.Size.tapTarget { menu.close() } })
-            .accessibilityElement()
-            .accessibilityLabel(String(localized: "Close"))
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { menu.close() }
+        LiftBackdrop(tap: { if selecting { menu.endSelection() } else { menu.close() } }, close: { menu.close() })
     }
 
     @ViewBuilder private func preview(_ p: LiftLayout.Placement, whole: CGFloat, screen: CGFloat) -> some View {

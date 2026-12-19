@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -729,5 +730,376 @@ func TestStartPrepareTimeoutReportsMountTimeout(t *testing.T) {
 	}
 	if rec, err := m.store.Load(testUDID); err != nil || rec.AutoPrepare {
 		t.Fatalf("record = %+v, err = %v", rec, err)
+	}
+}
+
+func TestCloseWaitsForAutoPrepare(t *testing.T) {
+	m, p := testManager(t, Record{Address: "192.0.2.5:49152", AutoPrepare: true})
+	m.dial = func(ctx context.Context, rec Record, path string, ep Endpoint) (Link, json.RawMessage, error) {
+		l, _, err := p.dial(ctx, rec, path, ep)
+		if err != nil {
+			return nil, nil, err
+		}
+		return l, json.RawMessage(`{"name":"Test Phone","ddi_mounted":false}`), nil
+	}
+
+	var (
+		closeReturned    atomic.Bool
+		loggedAfterClose atomic.Bool
+		mountOnce        sync.Once
+		releaseOnce      sync.Once
+		logOnce          sync.Once
+	)
+	mountEntered := make(chan struct{})
+	releaseMount := make(chan struct{})
+	mountLogDone := make(chan struct{})
+	release := func() { releaseOnce.Do(func() { close(releaseMount) }) }
+	t.Cleanup(release)
+
+	m.logf = func(format string, args ...any) {
+		if strings.Contains(format, "developer disk image") {
+			if closeReturned.Load() {
+				loggedAfterClose.Store(true)
+			}
+			logOnce.Do(func() { close(mountLogDone) })
+		}
+	}
+	p.handler = func(l *fakeLink, r request) {
+		if r.Op == opMountDDI {
+			mountOnce.Do(func() { close(mountEntered) })
+			<-releaseMount
+			return
+		}
+		l.answer(r, `{"done":"`+r.Op+`"}`)
+	}
+
+	if _, err := call(t, m, "device_info", 2*time.Second); err != nil {
+		t.Fatalf("device_info: %v", err)
+	}
+	select {
+	case <-mountEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("maybePrepare did not start mount_ddi")
+	}
+
+	closeDone := make(chan struct{})
+	go func() {
+		m.Close()
+		closeReturned.Store(true)
+		close(closeDone)
+	}()
+
+	select {
+	case <-m.ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("Manager.Close did not cancel context")
+	}
+
+	timer := time.NewTimer(50 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-closeDone:
+		release()
+		select {
+		case <-mountLogDone:
+		case <-time.After(2 * time.Second):
+		}
+		t.Fatalf("Manager.Close returned while maybePrepare was still running (loggedAfterClose=%v)", loggedAfterClose.Load())
+	case <-timer.C:
+	}
+
+	release()
+	select {
+	case <-closeDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Manager.Close did not return after maybePrepare finished")
+	}
+	select {
+	case <-mountLogDone:
+	default:
+		t.Fatal("maybePrepare did not finish logging before Manager.Close returned")
+	}
+	if loggedAfterClose.Load() {
+		t.Fatal("maybePrepare logged after Manager.Close returned")
+	}
+}
+
+func TestConnectClearsStaleErrorOnParkedSessionAndWakesBackoff(t *testing.T) {
+	t.Run("parked idle session clears stale error and reconnects on Connect", func(t *testing.T) {
+		m, p := testManager(t, Record{Address: "192.0.2.5:49152"})
+		parkAfter = 15 * time.Millisecond
+		backoffMin = 5 * time.Millisecond
+		backoffMax = 5 * time.Millisecond
+
+		p.mu.Lock()
+		p.dialErr = &Error{Code: bridgeTimeout, Message: "network timeout"}
+		p.mu.Unlock()
+
+		if err := m.Connect(testUDID); err != nil {
+			t.Fatal(err)
+		}
+		// Wait until the session fails and parks in StateIdle with LastErrorCode == "timeout".
+		waitFor(t, func() bool {
+			d := m.Devices(context.Background())
+			return len(d) == 1 && d[0].State == StateIdle && d[0].LastErrorCode == bridgeTimeout
+		})
+
+		// Block the next dial briefly so we can verify stale error is cleared immediately upon entering StateConnecting.
+		dialEntered := make(chan struct{})
+		releaseDial := make(chan struct{})
+		var dialOnce sync.Once
+		origDial := p.dial
+		m.dial = func(ctx context.Context, rec Record, path string, ep Endpoint) (Link, json.RawMessage, error) {
+			dialOnce.Do(func() { close(dialEntered) })
+			select {
+			case <-releaseDial:
+			case <-ctx.Done():
+				return nil, nil, ctx.Err()
+			}
+			return origDial(ctx, rec, path, ep)
+		}
+		p.mu.Lock()
+		p.dialErr = nil
+		p.mu.Unlock()
+
+		if err := m.Connect(testUDID); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-dialEntered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("Connect did not start a fresh dial on parked session")
+		}
+		if d := m.Devices(context.Background()); len(d) != 1 || d[0].State != StateConnecting || d[0].LastErrorCode != "" || d[0].LastError != "" {
+			close(releaseDial)
+			t.Fatalf("while reconnecting from parked idle, want StateConnecting with cleared error, got %+v", d)
+		}
+
+		close(releaseDial)
+		waitFor(t, func() bool {
+			d := m.Devices(context.Background())
+			return len(d) == 1 && d[0].State == StateConnected && d[0].LastErrorCode == "" && d[0].LastError == ""
+		})
+	})
+
+	t.Run("Connect wakes long backoff immediately", func(t *testing.T) {
+		m, p := testManager(t, Record{Address: "192.0.2.5:49152"})
+		backoffMin = 30 * time.Second
+		backoffMax = 30 * time.Second
+		minGap = time.Millisecond
+
+		p.mu.Lock()
+		p.dialErr = &Error{Code: bridgeTimeout, Message: "network timeout"}
+		p.mu.Unlock()
+
+		if err := m.Connect(testUDID); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, func() bool {
+			d := m.Devices(context.Background())
+			return len(d) == 1 && d[0].State == StateBackoff && d[0].LastErrorCode == bridgeTimeout
+		})
+
+		p.mu.Lock()
+		p.dialErr = nil
+		p.mu.Unlock()
+
+		started := time.Now()
+		if err := m.Connect(testUDID); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, func() bool {
+			d := m.Devices(context.Background())
+			return len(d) == 1 && d[0].State == StateConnected && d[0].LastErrorCode == ""
+		})
+		if elapsed := time.Since(started); elapsed >= 5*time.Second {
+			t.Fatalf("Connect took %v to wake 30s backoff, want immediate wake", elapsed)
+		}
+	})
+
+	t.Run("USB attach wakes transient backoff once and ignores needsUser backoff", func(t *testing.T) {
+		m, p := testManager(t, Record{Address: "192.0.2.5:49152"})
+		backoffMin = 30 * time.Second
+		backoffMax = 30 * time.Second
+		minGap = time.Millisecond
+
+		// Transient failure ("timeout"): USB attach edge wakes backoff immediately.
+		p.mu.Lock()
+		p.dialErr = &Error{Code: bridgeTimeout, Message: "network timeout"}
+		p.mu.Unlock()
+
+		if err := m.Connect(testUDID); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, func() bool {
+			d := m.Devices(context.Background())
+			return len(d) == 1 && d[0].State == StateBackoff && d[0].LastErrorCode == bridgeTimeout
+		})
+
+		p.mu.Lock()
+		p.dialErr = nil
+		p.mu.Unlock()
+
+		s := m.session(testUDID)
+		s.observeUSB(true)
+		waitFor(t, func() bool {
+			d := m.Devices(context.Background())
+			return len(d) == 1 && d[0].State == StateConnected
+		})
+	})
+
+	t.Run("USB attach does not wake needsUser backoff", func(t *testing.T) {
+		m, p := testManager(t, Record{Address: "192.0.2.5:49152"})
+		backoffMin = 30 * time.Second
+		backoffMax = 30 * time.Second
+		minGap = time.Millisecond
+
+		p.mu.Lock()
+		p.dialErr = &Error{Code: "developer_mode_off", Message: "turn on developer mode"}
+		p.mu.Unlock()
+
+		if err := m.Connect(testUDID); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, func() bool {
+			d := m.Devices(context.Background())
+			return len(d) == 1 && d[0].State == StateBackoff && d[0].LastErrorCode == "developer_mode_off"
+		})
+
+		before := p.dialCount()
+		m.session(testUDID).observeUSB(true)
+		if d := m.Devices(context.Background()); d[0].State != StateBackoff || d[0].LastErrorCode != "developer_mode_off" {
+			t.Fatalf("needsUser backoff must not wake on passive USB attach: got %+v", d[0])
+		}
+		if got := p.dialCount(); got != before {
+			t.Fatalf("needsUser backoff triggered unexpected dial: before=%d after=%d", before, got)
+		}
+	})
+}
+
+func TestRoundTripDoesNotDropLiveAnswerAfterStaleReplies(t *testing.T) {
+	m, p := testManager(t, Record{Address: "192.0.2.5:49152"})
+
+	// Bring up the resident link first.
+	if _, err := m.Call(context.Background(), testUDID, "device_info", nil); err != nil {
+		t.Fatalf("initial device_info: %v", err)
+	}
+	s := m.session(testUDID)
+	s.mu.Lock()
+	c := s.cur
+	s.mu.Unlock()
+	if c == nil {
+		t.Fatal("expected connected session")
+	}
+
+	// Simulate 4 earlier calls that timed out while the bridge held their replies.
+	var (
+		staleMu   sync.Mutex
+		staleReqs []request
+		staleLink *fakeLink
+		gotReq    = make(chan struct{}, 4)
+	)
+	p.mu.Lock()
+	p.handler = func(l *fakeLink, r request) {
+		staleMu.Lock()
+		staleLink = l
+		staleReqs = append(staleReqs, r)
+		staleMu.Unlock()
+		gotReq <- struct{}{}
+	}
+	p.mu.Unlock()
+
+	for i := range cap(c.answers) {
+		cctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			_, err := m.Call(cctx, testUDID, "tap", json.RawMessage(`{}`))
+			done <- err
+		}()
+		select {
+		case <-gotReq:
+		case <-time.After(2 * time.Second):
+			cancel()
+			t.Fatalf("stale call %d did not reach fakeLink", i)
+		}
+		cancel()
+		select {
+		case err := <-done:
+			if Code(err) != CodeUncertain {
+				t.Fatalf("canceled tap %d: err=%v, want %s", i, err, CodeUncertain)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("stale call %d did not return after cancel", i)
+		}
+	}
+
+	// All 4 late answers arrive while no call is waiting, filling c.answers completely.
+	staleMu.Lock()
+	for _, r := range staleReqs {
+		staleLink.answer(r, `{"stale":true}`)
+	}
+	staleMu.Unlock()
+	waitFor(t, func() bool { return len(c.answers) == cap(c.answers) })
+
+	// Next call's reply arrives immediately during Send, before waitAnswer runs.
+	// Push a trailing event and wait until startConn reads it so the reply has already passed through startConn.
+	p.mu.Lock()
+	p.handler = func(l *fakeLink, r request) {
+		l.answer(r, `{"tapped":true}`)
+		l.push([]byte(`{"event":"ping"}`))
+		waitFor(t, func() bool { return len(l.lines) == 0 })
+	}
+	p.mu.Unlock()
+
+	callCtx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	got, err := m.Call(callCtx, testUDID, "tap", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("live tap after stale replies failed: %v", err)
+	}
+	if string(got) != `{"tapped":true}` {
+		t.Fatalf("live tap result = %s, want {\"tapped\":true}", got)
+	}
+
+	// Even if a burst of stale replies arrives right after Send (before the live reply) and exceeds
+	// c.answers capacity, startConn must evict the oldest unread reply rather than dropping the live one.
+	p.mu.Lock()
+	p.handler = func(l *fakeLink, r request) {
+		for _, sr := range staleReqs {
+			l.answer(sr, `{"burst":true}`)
+		}
+		l.answer(r, `{"after_burst":true}`)
+		l.push([]byte(`{"event":"ping"}`))
+		waitFor(t, func() bool { return len(l.lines) == 0 })
+	}
+	p.mu.Unlock()
+
+	callCtx2, cancel2 := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel2()
+	got, err = m.Call(callCtx2, testUDID, "tap", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("live tap after post-send stale burst failed: %v", err)
+	}
+	if string(got) != `{"after_burst":true}` {
+		t.Fatalf("live tap after burst result = %s, want {\"after_burst\":true}", got)
+	}
+}
+
+func TestDrainAnswersReturnsOnClosedChannel(t *testing.T) {
+	ch := make(chan []byte, 2)
+	ch <- []byte(`{"id":"1"}`)
+	close(ch)
+	done := make(chan struct{})
+	go func() {
+		drainAnswers(ch)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("drainAnswers hung on closed channel")
+	}
+	if len(ch) != 0 {
+		t.Fatalf("remaining buffered answers = %d, want 0", len(ch))
 	}
 }

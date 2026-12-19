@@ -1,0 +1,1 @@
+persona-work 読込済: 状態確認はスナップショット/読取ツールを直接利用（agent_send 不可）。委任は task_plan、継続は agent_send、レビューは task_review。詳細参照のみ必要時に再読。

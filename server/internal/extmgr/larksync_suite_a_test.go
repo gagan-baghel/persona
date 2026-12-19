@@ -20,7 +20,6 @@ import (
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/larksyncwire"
-	_ "github.com/nwverse/persona/server/internal/modules/all" // the lark module's real service and readers
 )
 
 // Mock suite A, end to end: dedup, revisions and alignment with the Lark gateway's content.

@@ -2,10 +2,14 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"maps"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 // ---- source subscriptions (#2038, internal/subscriptions) ----
@@ -87,12 +91,91 @@ func (d *DB) CreateSubscription(ctx context.Context, r SubscriptionRow) error {
 // UpdateSubscription writes r over the subscription if it is still at revision prev; false when it is not (or gone).
 // The lease is left as it is.
 func (d *DB) UpdateSubscription(ctx context.Context, r SubscriptionRow, prev int64) (bool, error) {
-	tag, err := d.pool.Exec(ctx, `UPDATE subscriptions SET connector = $2, source = $3, revision = $4, data = $5, updated_at = $6
-		WHERE id = $1 AND revision = $7`, r.ID, r.Connector, r.Source, r.Revision, r.Data, r.UpdatedAt, prev)
-	if err != nil {
-		return false, err
+	var updated bool
+	err := d.TransactionContext(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		var old []byte
+		err := tx.QueryRow(ctx, `SELECT data FROM subscriptions WHERE id = $1 AND revision = $2 FOR UPDATE`, r.ID, prev).Scan(&old)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		r.Data, err = subscriptionDataWithReceipts(old, r.Data)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE subscriptions SET connector = $2, source = $3, revision = $4, data = $5, updated_at = $6 WHERE id = $1`,
+			r.ID, r.Connector, r.Source, r.Revision, r.Data, r.UpdatedAt)
+		updated = err == nil
+		return err
+	})
+	return updated && err == nil, err
+}
+
+// Merge only the alert-owned fields using Go's JSON decoder, which also reads
+// the legacy subscription JSON strings Postgres cannot cast to jsonb.
+func subscriptionDataWithReceipts(old, next []byte) ([]byte, error) {
+	var saved struct {
+		Keep map[string]json.RawMessage `json:"keep"`
 	}
-	return tag.RowsAffected() == 1, nil
+	if err := json.Unmarshal(old, &saved); err != nil {
+		return nil, err
+	}
+	keys := []string{"last_sync_p0_at", "last_sync_p1_at"}
+	var receipts map[string]json.RawMessage
+	for _, key := range keys {
+		if value := saved.Keep[key]; value != nil && string(value) != "null" {
+			if receipts == nil {
+				receipts = make(map[string]json.RawMessage)
+			}
+			receipts[key] = value
+		}
+	}
+	if len(receipts) == 0 {
+		return next, nil
+	}
+	var fields, keep map[string]json.RawMessage
+	if err := json.Unmarshal(next, &fields); err != nil {
+		return nil, err
+	}
+	if raw := fields["keep"]; raw != nil {
+		if err := json.Unmarshal(raw, &keep); err != nil {
+			return nil, err
+		}
+	}
+	if keep == nil {
+		keep = make(map[string]json.RawMessage)
+	}
+	maps.Copy(keep, receipts)
+	raw, err := json.Marshal(keep)
+	if err != nil {
+		return nil, err
+	}
+	fields["keep"] = raw
+	return json.Marshal(fields)
+}
+
+// UpdateSubscriptionWithPushes commits notification receipts and pending pushes
+// without changing the subscription's revision or lease.
+func (d *DB) UpdateSubscriptionWithPushes(ctx context.Context, id string, at time.Time, edit func(SubscriptionRow) ([]byte, []assistantwire.Notification, error)) error {
+	return d.TransactionContext(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		prior, err := scanSubscription(tx.QueryRow(ctx, `SELECT `+subscriptionCols+` FROM subscriptions WHERE id = $1 FOR UPDATE`, id))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		next, items, err := edit(prior)
+		if err != nil || next == nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE subscriptions SET data = $2 WHERE id = $1`, id, next); err != nil {
+			return err
+		}
+		return insertOutboxPushes(ctx, tx, at, items)
+	})
 }
 
 // DeleteSubscription removes a subscription with its dedup keys and pending items.

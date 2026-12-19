@@ -174,13 +174,34 @@ private sealed interface ViewerPicture {
     class Ready(val picture: DecodedViewerPicture, val bytes: ByteArray) : ViewerPicture
 }
 
-/** Bytes of the last few pictures, so swiping back does not load them again. Touched on the main thread only. */
-private class ViewerBytes(private val limit: Int = 8) {
-    private val entries = object : LinkedHashMap<String, ByteArray>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>) = size > limit
+/** Bytes of recently viewed pictures, bounded by decoded-source bytes rather than picture count. Main thread only. */
+internal class ViewerBytes(private val limitBytes: Long = DEFAULT_VIEWER_BYTES_LIMIT) {
+    private val entries = LinkedHashMap<String, ByteArray>(16, 0.75f, true)
+    private var bytes = 0L
+
+    init {
+        require(limitBytes > 0)
     }
+
     operator fun get(key: String): ByteArray? = entries[key]
-    operator fun set(key: String, bytes: ByteArray) { entries[key] = bytes }
+
+    operator fun set(key: String, value: ByteArray) {
+        if (value.size > limitBytes) {
+            entries.remove(key)?.let { bytes -= it.size }
+            return
+        }
+        entries.put(key, value)?.let { bytes -= it.size }
+        bytes += value.size
+        while (bytes > limitBytes && entries.isNotEmpty()) {
+            val eldest = entries.entries.iterator().next()
+            bytes -= eldest.value.size
+            entries.remove(eldest.key)
+        }
+    }
+
+    internal companion object {
+        const val DEFAULT_VIEWER_BYTES_LIMIT = 32L * 1024 * 1024
+    }
 }
 
 private val PullToClose = 120.dp

@@ -7,7 +7,7 @@ Use an isolated Hub, synthetic tasks and dedicated Agent profiles. A passed port
 |Category|Required cases|Layout decision|
 |---|---|---|
 |Straight phone|Root list, chat, decision, file preview, keyboard, 200% text, background/foreground|Use the actual native compact window class|
-|Mate X-style conventional foldable|Cover, expanded portrait, expanded landscape, half fold, rotation with an unsent draft|An expanded MD window remains a native stack|
+|Mate X-style conventional foldable|Cover, expanded portrait, expanded landscape, half fold, rotation with an unsent draft|Cover stays a native stack; expanded and half-fold postures use the posture-aware split in `FoldPosture.ts`, including an MD-class expanded window (about 707 vp)|
 |Pura X Max-style wide foldable|Native split, drag the master width, collapse/restore, select/filter/scroll the current Agent, child navigation|LG/XL use native Navigation split; title follows whether the selected row identifies the detail|
 
 Record measured pixels, density and window class with the native captures attached to the PR. Keep development images, UI trees and capture indexes outside the checkout, as required by the documentation media policy. An emulator lacking a valid crease region cannot establish hover or hinge avoidance. Verify that capability separately on an image or device that supplies real geometry.

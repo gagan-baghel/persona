@@ -130,6 +130,13 @@ func TestStepsTargetInheritanceIsolation(t *testing.T) {
 		{"browser_click must not pollute last target", "run_steps", `{"steps": [{"browser_click": {"app": "Notes", "ref": "e1"}}, {"press_key": {"key": "space"}}]}`, "front"},
 		{"page tool must not pollute last target", "run_steps", `{"steps": [{"page": {"app": "Notes"}}, {"press_key": {"key": "space"}}]}`, "front"},
 		{"launch_app must not pollute last target", "run_steps", `{"steps": [{"launch_app": {"app": "Notes", "name": "Notes"}}, {"press_key": {"key": "space"}}]}`, "front"},
+		{"kill_app must not establish focus for press_key", "run_steps", `{"steps": [{"kill_app": {"app": "Notes"}}, {"press_key": {"key": "space"}}]}`, "front"},
+		{"set_window_frame must not establish focus for press_key", "run_steps", `{"steps": [{"set_window_frame": {"pid": 626, "window_id": 130, "x": 0, "y": 0}}, {"press_key": {"key": "space"}}]}`, "front"},
+		{"set_value must not establish focus for press_key", "run_steps", `{"steps": [{"set_value": {"pid": 626, "element_token": "s0000024a:5", "value": "x"}}, {"press_key": {"key": "space"}}]}`, "front"},
+		{"move_cursor must not establish focus for press_key", "run_steps", `{"steps": [{"move_cursor": {"pid": 626, "window_id": 130, "x": 100, "y": 100}}, {"press_key": {"key": "space"}}]}`, "front"},
+		{"scroll must not establish focus for type_text", "run_steps", `{"steps": [{"scroll": {"pid": 626, "window_id": 130, "x": 100, "y": 100, "direction": "down"}}, {"type_text": {"text": "x"}}]}`, "front"},
+		{"set_window_frame must not establish focus for untargeted scroll", "run_steps", `{"steps": [{"set_window_frame": {"pid": 626, "window_id": 130, "x": 0, "y": 0}}, {"scroll": {"direction": "down"}}]}`, "front"},
+		{"kill_app after click clears inherited focus for follow-up hotkey", "run_steps", `{"steps": [{"click": {"app": "Microsoft Edge", "x": 100, "y": 100}}, {"kill_app": {"app": "Microsoft Edge"}}, {"hotkey": {"keys": ["cmd", "v"]}}]}`, "front"},
 	})
 }
 
@@ -217,5 +224,51 @@ func TestStepsTargetsDesktopAndZoomInheritance(t *testing.T) {
 		{"top-level scope desktop with app blocks hotkey when System Settings is front", "run_steps", `{"app": "Microsoft Edge", "scope": "desktop", "steps": [{"hotkey": {"keys": ["cmd", "v"]}}]}`, "front"},
 		{"step-level scope desktop after element_token blocks hotkey when System Settings is front", "run_steps", `{"steps": [{"click": {"element_token": "s0000024a:5"}}, {"hotkey": {"scope": "desktop", "keys": ["cmd", "v"]}}]}`, "front"},
 		{"unplaced key step after desktop step runs frontCheck instead of keeping prior app", "run_steps", `{"steps": [{"click": {"app": "Microsoft Edge", "x": 100, "y": 100}}, {"click": {"scope": "desktop", "x": 300, "y": 300}}, {"press_key": {"key": "space"}}]}`, "front"},
+	})
+}
+
+func TestDesktopMultiDisplayPointerChecks(t *testing.T) {
+	// Secondary display to the right of primary: System Settings sits at (2100, 200), so a display-local
+	// click at (300, 300) on display 2 can hit it even though the ray from (0, 0) misses it.
+	rightMac := behindEdge()
+	rightMac.gone = true
+	rightMac.extra = `{"window_id": 18641, "pid": 3341, "app_name": "System Settings", "title": "Privacy & Security", "layer": 0, "z_index": 25, "is_on_screen": true, "bounds": {"x": 2100, "y": 200, "width": 723, "height": 625}}`
+	runChecks(t, rightMac, []checkCase{
+		{"non-primary string display_id fails closed", "click", `{"target": {"kind": "desktop", "display_id": "2"}, "x": 300, "y": 300}`, "unplaced"},
+		{"non-primary numeric CGDirectDisplayID fails closed", "click", `{"target": {"kind": "desktop", "display_id": 69733382}, "x": 300, "y": 300}`, "unplaced"},
+		{"top-level non-primary display_id with scope desktop fails closed", "click", `{"scope": "desktop", "display_id": "secondary", "x": 300, "y": 300}`, "unplaced"},
+		{"run_steps top-level non-primary display_id propagates to step", "run_steps", `{"target": {"kind": "desktop", "display_id": "2"}, "steps": [{"click": {"x": 300, "y": 300}}]}`, "unplaced"},
+		{"run_steps prior step non-primary display_id propagates to follow-up step", "run_steps", `{"steps": [{"move_cursor": {"target": {"kind": "desktop", "display_id": "2"}, "x": 100, "y": 100}}, {"click": {"x": 300, "y": 300}}]}`, "unplaced"},
+		{"primary display_id still allowed away from System Settings", "click", `{"target": {"kind": "desktop", "display_id": "PRIMARY"}, "x": 300, "y": 300}`, ""},
+		{"keyboard-only desktop hotkey on non-primary display still checks frontmost app", "hotkey", `{"target": {"kind": "desktop", "display_id": "2"}, "keys": ["cmd", "v"]}`, ""},
+	})
+
+	// Secondary display to the left of primary (negative X bounds): scale-2 point (-500, 150) falls outside
+	// [-1200, -600], while scale-1 point (-1000, 300) lands directly on System Settings.
+	leftMac := behindEdge()
+	leftMac.gone = true
+	leftMac.extra = `{"window_id": 18642, "pid": 3341, "app_name": "System Settings", "title": "Privacy & Security", "layer": 0, "z_index": 25, "is_on_screen": true, "bounds": {"x": -1200, "y": 100, "width": 600, "height": 625}}`
+	runChecks(t, leftMac, []checkCase{
+		{"negative X desktop click hitting System Settings on left display", "click", `{"scope": "desktop", "x": -1000, "y": 300}`, "covered"},
+		{"negative X desktop drag ending on System Settings on left display", "drag", `{"scope": "desktop", "from_x": -100, "from_y": 2, "to_x": -1000, "to_y": 300}`, "covered"},
+		{"negative X desktop click clear of System Settings remains allowed", "click", `{"scope": "desktop", "x": -100, "y": 2}`, ""},
+	})
+
+	// Secondary display above primary (negative Y bounds): scale-2 point (150, -300) falls outside
+	// [-800, -400], while scale-1 point (300, -600) lands directly on System Settings.
+	topMac := behindEdge()
+	topMac.gone = true
+	topMac.extra = `{"window_id": 18643, "pid": 3341, "app_name": "System Settings", "title": "Privacy & Security", "layer": 0, "z_index": 25, "is_on_screen": true, "bounds": {"x": 100, "y": -800, "width": 723, "height": 400}}`
+	runChecks(t, topMac, []checkCase{
+		{"negative Y desktop click hitting System Settings on upper display", "click", `{"scope": "desktop", "x": 300, "y": -600}`, "covered"},
+		{"negative Y desktop click clear of System Settings remains allowed", "click", `{"scope": "desktop", "x": 10, "y": -100}`, ""},
+	})
+
+	// Secondary display above and left of primary (both X and Y negative).
+	topLeftMac := behindEdge()
+	topLeftMac.gone = true
+	topLeftMac.extra = `{"window_id": 18644, "pid": 3341, "app_name": "System Settings", "title": "Privacy & Security", "layer": 0, "z_index": 25, "is_on_screen": true, "bounds": {"x": -1200, "y": -800, "width": 600, "height": 400}}`
+	runChecks(t, topLeftMac, []checkCase{
+		{"negative X and Y desktop click hitting System Settings", "click", `{"scope": "desktop", "x": -1000, "y": -600}`, "covered"},
 	})
 }

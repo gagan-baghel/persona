@@ -1,13 +1,13 @@
 package assistant
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 )
 
 // A scope or estimate change must not push a finished, card-less review further out of sight (#12648). A supervised
@@ -18,7 +18,7 @@ import (
 // Narrow deadlock-break exemption: when a pending_review investigation task has stale findings or unresolved findings
 // waiting on findingActionMet/done_when alignment, task_scope may update ONLY done_when (acceptance criteria) so the
 // supervisor can record finding dispositions and close the review. Any attempt to mutate expect_minutes/estimate_due
-// or any other field (work_mode, completion_mode, inbox_item) on this exemption path is hard-refused, preserving
+// or any other field (title, work_mode, completion_mode, inbox_item) on this exemption path is hard-refused, preserving
 // #12648 completely.
 //
 // It only fires once the review has sat past the same settle window the watch's card-less backstop uses
@@ -70,7 +70,7 @@ func (s *Service) cardlessOwnerWaitGuard(ctx context.Context, t Todo, req taskSc
 		}
 		if req.changesOtherFields || !req.hasDoneWhen {
 			return false, fmt.Errorf("task %s has been waiting for review for %d minutes since its work finished: "+
-				"only done_when criteria may be updated while stale or pending investigation findings block closure (no contract, inbox_item, or estimate changes). "+
+				"only done_when criteria may be updated while stale or pending investigation findings block closure (no title, contract, inbox_item, or estimate changes). "+
 				"Pass done_when alone to align acceptance criteria, or give task_review first",
 				t.ID, int(waited.Minutes()))
 		}
@@ -109,7 +109,7 @@ func (s *Service) hasInvestigationFindingScopeBlocker(ctx context.Context, t Tod
 		if len(d.followUpIDs()) > 0 && s.investigationActionCovered(ctx, t, f) {
 			continue
 		}
-		if d.NeedsUser != "" && s.investigationDecisionCovers(ctx, t, f) {
+		if d.NeedsUser != "" && s.investigationDecisionMatches(ctx, t, f, true) {
 			continue
 		}
 		if d.Drop != "" && s.investigationDropRecorded(ctx, t.ID, f) {
@@ -134,61 +134,6 @@ func criteriaSetDiffers(before, after []string) bool {
 	}
 	return false
 }
-
-// jsonHasKey reports whether top-level JSON object raw contains key, using case-insensitive
-// matching to stay consistent with Go's encoding/json struct-field decoding.
 func jsonHasKey(raw json.RawMessage, key string) bool {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	tok, err := dec.Token()
-	if err != nil {
-		return false
-	}
-	delim, ok := tok.(json.Delim)
-	if !ok || delim != '{' {
-		return false
-	}
-	for dec.More() {
-		tok, err := dec.Token()
-		if err != nil {
-			return false
-		}
-		k, ok := tok.(string)
-		if !ok {
-			return false
-		}
-		if strings.EqualFold(k, key) {
-			return true
-		}
-		if err := skipJSONValue(dec); err != nil {
-			return false
-		}
-	}
-	return false
-}
-
-func skipJSONValue(dec *json.Decoder) error {
-	tok, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	delim, ok := tok.(json.Delim)
-	if !ok || (delim != '{' && delim != '[') {
-		return nil
-	}
-	depth := 1
-	for depth > 0 {
-		tok, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		if d, ok := tok.(json.Delim); ok {
-			switch d {
-			case '{', '[':
-				depth++
-			case '}', ']':
-				depth--
-			}
-		}
-	}
-	return nil
+	return settings.HasPatchKey(raw, key)
 }

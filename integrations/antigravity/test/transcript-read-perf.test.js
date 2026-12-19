@@ -5,21 +5,31 @@ import fs, {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readFileSync,
   renameSync,
+  statSync,
+  truncateSync,
   rmSync,
   utimesSync,
   writeFileSync,
   writeSync,
 } from 'node:fs'
 import fsPromises from 'node:fs/promises'
+import { Session } from 'node:inspector/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { performance } from 'node:perf_hooks'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, it } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import {
+  clearPagingBrain,
+  hasCachedTranscript,
+  protectActiveTranscript,
+  protectBrainDir,
   readTranscript,
+  readTranscriptAsync,
   rememberObservedWake,
   stepsToItems,
 } from '../lib/map.js'
@@ -51,7 +61,7 @@ function line(step) {
 
 // Wrap real node:fs read operations and sync ESM bindings so we measure exact
 // bytes read from real temporary files without modifying production I/O paths.
-function installReadMeter(t, targetPrefix) {
+function installReadMeter(t, targetPrefix, filter = () => true) {
   const origOpen = fs.openSync
   const origRead = fs.readSync
   const origReadFile = fs.readFileSync
@@ -61,7 +71,7 @@ function installReadMeter(t, targetPrefix) {
   const trackedFds = new Set()
   let insideReadFile = 0
   const stats = { opens: 0, reads: 0, readFiles: 0, bytesRead: 0 }
-  const matches = (p) => typeof p === 'string' && p.startsWith(targetPrefix)
+  const matches = (p) => typeof p === 'string' && p.startsWith(targetPrefix) && filter(p)
 
   fs.openSync = function (path, ...rest) {
     const fd = origOpen.call(this, path, ...rest)
@@ -145,16 +155,396 @@ function installReadMeter(t, targetPrefix) {
   }
 }
 
+// Some tests install several clocks. Their after hooks run in registration
+// order, so each must restore the real clock before the next file-age check.
+const realNow = Date.now
 function installFakeNow(t, initialMs) {
-  const origNow = Date.now
   let current = initialMs
   Date.now = () => current
-  t.after(() => { Date.now = origNow })
+  const restore = () => { Date.now = realNow }
+  t.after(restore)
   return {
     get: () => current,
     set: (ms) => { current = ms },
     advance: (deltaMs) => { current += deltaMs },
+    restore,
   }
+}
+
+function makeLargeExport(file, mib) {
+  const bytes = mib * 1024 * 1024
+  const padding = 'x'.repeat(16 * 1024)
+  const fd = openSync(file, 'w')
+  let size = 0
+  let index = 0
+  try {
+    while (size < bytes) {
+      const row = line(makeStep(index++, padding.slice(0, Math.min(padding.length, bytes - size))))
+      size += writeSync(fd, row)
+    }
+  } finally {
+    closeSync(fd)
+  }
+  return index
+}
+
+function writeSizedExport(file, mib, content) {
+  const row = line(makeStep(0, content)).trimEnd()
+  writeFileSync(file, row.padEnd(mib * 1024 * 1024 - 1) + '\n')
+  return statSync(file).size
+}
+
+async function checkEvictionDuringPrefixHash(context) {
+  const { root, file } = makeBrainDir(context)
+  const middle = makeBrainDir(context)
+  const incoming = makeBrainDir(context)
+  const bytes = writeSizedExport(file, 24, 'prefix')
+  writeSizedExport(middle.file, 40, 'middle')
+  writeSizedExport(incoming.file, 24, 'incoming')
+  const clock = installFakeNow(context, Date.now() + 5_000)
+  const meter = installReadMeter(context, root)
+  const first = readTranscript(root, true)
+  const middleSnapshot = readTranscript(middle.root, true)
+  const open = fsPromises.open
+  const entered = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  fsPromises.open = async (path, ...args) => {
+    const handle = await open(path, ...args)
+    if (path === file) {
+      entered.resolve()
+      await resume.promise
+    }
+    return handle
+  }
+  syncBuiltinESMExports()
+  context.after(() => { resume.resolve() })
+
+  utimesSync(file, new Date(1_000), new Date(1_000))
+  clock.advance(5_000)
+  const verifying = readTranscriptAsync(root, true)
+  await entered.promise
+  const incomingSnapshot = readTranscript(incoming.root, true)
+  resume.resolve()
+  assert.equal((await verifying).steps, first.steps)
+  assert.equal(readTranscript(middle.root, true), middleSnapshot)
+  assert.equal(readTranscript(incoming.root, true), incomingSnapshot)
+
+  meter.reset()
+  const reread = await readTranscriptAsync(root, true)
+  const unchargedBytes = bytes - meter.stats.bytesRead
+  context.diagnostic(`uncharged resident bytes: ${unchargedBytes}; reread bytes: ${meter.stats.bytesRead}`)
+  assert.equal(unchargedBytes, 0, 'the evicted entry cannot hit while the other two fill the budget')
+  assert.deepEqual(reread.steps, first.steps)
+}
+
+it('a list stat racing an active append cannot evict or reread the newer >64 MiB snapshot', async t => {
+  const { root, file } = makeBrainDir(t)
+  const count = makeLargeExport(file, 65)
+  const clock = installFakeNow(t, Date.now() + 5_000)
+  const release = protectActiveTranscript(root)
+  t.after(() => { release(); clearPagingBrain(root) })
+  readTranscript(root, true)
+  const meter = installReadMeter(t, root)
+  const stat = fsPromises.stat
+  let appended = false
+  fsPromises.stat = async (path, ...args) => {
+    const info = await stat(path, ...args)
+    if (path === file && !appended) {
+      appended = true
+      appendFileSync(file, line(makeStep(count, 'new export')))
+      clock.advance(5_000)
+      readTranscript(root, true)
+      meter.reset()
+    }
+    return info
+  }
+  syncBuiltinESMExports()
+  t.after(() => { fsPromises.stat = stat; syncBuiltinESMExports() })
+  const listing = await readTranscriptAsync(root, true, { cold: true })
+  assert.equal(listing.steps.at(-1).content, 'new export')
+  assert.equal(meter.stats.bytesRead, 0, 'an old stat must not look like truncation after a newer poll')
+
+  release()
+  assert.equal((await readTranscriptAsync(root, true)).steps, listing.steps)
+  assert.equal(meter.stats.bytesRead, 0, 'the final list refresh and next turn share a short paging lease')
+  clearPagingBrain(root)
+  assert.equal(hasCachedTranscript(file), false, 'the ordinary limit applies when the lease ends')
+})
+
+it('four watched large exports survive rotation and rejoin the ordinary budget on release', async (context) => {
+  const { root } = makeBrainDir(context)
+  const exports = [16, 24, 19, 21].map(size => {
+    const brain = join(root, String(size))
+    const logs = join(brain, '.system_generated', 'logs')
+    mkdirSync(logs, { recursive: true })
+    return { brain, bytes: writeSizedExport(join(logs, 'transcript_full.jsonl'), size, `export ${size}`) }
+  })
+  installFakeNow(context, Date.now() + 5_000)
+  const meter = installReadMeter(context, root)
+  let watched = true
+  function unwatch() {
+    if (!watched) return
+    watched = false
+    for (const { brain } of exports) protectBrainDir(brain, false)
+  }
+  context.after(unwatch)
+  for (const { brain } of exports) protectBrainDir(brain, true)
+  for (const { brain } of exports) await readTranscriptAsync(brain, true)
+  meter.reset()
+  for (const { brain } of exports) await readTranscriptAsync(brain, true)
+  const watchedBytes = meter.stats.bytesRead
+  unwatch()
+  meter.reset()
+  for (const { brain } of exports) await readTranscriptAsync(brain, true)
+  context.diagnostic(`watched rotation: ${watchedBytes} B; unwatched rotation: ${meter.stats.bytesRead} B`)
+  assert.equal(watchedBytes, 0)
+  assert.equal(meter.stats.bytesRead, exports.reduce((sum, entry) => sum + entry.bytes, 0))
+})
+
+it('an async prefix check does not restore an evicted snapshot outside the byte budget', { timeout: 10_000 }, checkEvictionDuringPrefixHash)
+
+it('concurrent full and compact requests share one read of the same fallback export', async (context) => {
+  const { root, logs } = makeBrainDir(context)
+  const bytes = writeSizedExport(join(logs, 'transcript.jsonl'), 16, 'fallback')
+  installFakeNow(context, Date.now() + 5_000)
+  const meter = installReadMeter(context, root)
+  const [compact, direct, duplicate] = await Promise.all([
+    readTranscriptAsync(root, true), readTranscriptAsync(root), readTranscriptAsync(root),
+  ])
+  context.diagnostic(`fallback full reads: ${meter.stats.readFiles}; bytes: ${meter.stats.bytesRead}`)
+  assert.equal(meter.stats.readFiles, 1)
+  assert.equal(meter.stats.bytesRead, bytes)
+  assert.equal(compact.compact, true)
+  assert.equal(direct.compact, false)
+  assert.equal(duplicate.steps, direct.steps)
+  assert.equal(compact.steps, direct.steps)
+})
+
+it('async reads keep overlapping rewrite, truncation, and replacement versions distinct', { timeout: 10_000 }, async (context) => {
+  const { root, file, logs } = makeBrainDir(context)
+  const original = line(makeStep(0, 'first')) + line(makeStep(1, 'reply'))
+  const rewritten = line(makeStep(0, 'later')) + line(makeStep(1, 'reply'))
+  assert.equal(Buffer.byteLength(original), Buffer.byteLength(rewritten))
+  writeFileSync(file, original)
+  const clock = installFakeNow(context, Date.now() + 5_000)
+  const readFile = fsPromises.readFile
+  const captured = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  let first = true
+  fsPromises.readFile = async (path, ...args) => {
+    const buffer = await readFile(path, ...args)
+    if (path === file && first) {
+      first = false
+      captured.resolve()
+      await resume.promise
+    }
+    return buffer
+  }
+  syncBuiltinESMExports()
+  context.after(() => {
+    resume.resolve()
+    fsPromises.readFile = readFile
+    syncBuiltinESMExports()
+  })
+
+  const oldRead = readTranscriptAsync(root, true)
+  await captured.promise
+  writeFileSync(file, rewritten)
+  utimesSync(file, new Date(1_000), new Date(1_000))
+  const newRead = readTranscriptAsync(root, true)
+  const synchronous = readTranscript(root, true)
+  resume.resolve()
+  assert.equal((await oldRead).steps[0].content, 'first')
+  assert.equal((await newRead).steps, synchronous.steps)
+  assert.equal(synchronous.steps[0].content, 'later')
+
+  const changed = await readTranscriptAsync(root, true)
+  truncateSync(file, Buffer.byteLength(line(makeStep(0, 'later'))))
+  clock.advance(5_000)
+  const truncated = await readTranscriptAsync(root, true)
+  assert.deepEqual(truncated.steps.map(step => step.content), ['later'])
+  assert.notEqual(truncated.revision, changed.revision)
+
+  const replacement = join(logs, 'replacement.jsonl')
+  writeFileSync(replacement, line(makeStep(0, 'newer')))
+  renameSync(replacement, file)
+  const replaced = await readTranscriptAsync(root, true)
+  assert.deepEqual(replaced.steps.map(step => step.content), ['newer'])
+  assert.notEqual(replaced.revision, truncated.revision)
+})
+
+it('concurrent misses limit the number of whole exports being read', { timeout: 10_000 }, async (context) => {
+  const exports = Array.from({ length: 4 }, (_, index) => {
+    const brain = makeBrainDir(context)
+    writeSizedExport(brain.file, 16, `export ${index}`)
+    return brain
+  })
+  const targets = new Set(exports.map(({ file }) => file))
+  const lstat = fsPromises.lstat
+  const readFile = fsPromises.readFile
+  const sampled = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  let stats = 0
+  let reading = 0
+  let peak = 0
+  fsPromises.lstat = async (path, ...args) => {
+    try { return await lstat(path, ...args) } finally {
+      if (exports.some(({ root }) => path === join(root, '.persona-observed-wakes')) && ++stats === exports.length) sampled.resolve()
+    }
+  }
+  fsPromises.readFile = async (path, ...args) => {
+    if (!targets.has(path)) return readFile(path, ...args)
+    peak = Math.max(peak, ++reading)
+    try {
+      await resume.promise
+      return await readFile(path, ...args)
+    } finally {
+      reading--
+    }
+  }
+  syncBuiltinESMExports()
+  context.after(() => {
+    resume.resolve()
+    fsPromises.lstat = lstat
+    fsPromises.readFile = readFile
+    syncBuiltinESMExports()
+  })
+  const results = Promise.all(exports.map(({ root }) => readTranscriptAsync(root, true)))
+  await sampled.promise
+  await new Promise(setImmediate)
+  resume.resolve()
+  assert.deepEqual((await results).map(result => result.steps[0].content), exports.map((_, index) => `export ${index}`))
+  context.diagnostic(`peak concurrent whole-export reads: ${peak}`)
+  assert.ok(peak > 0 && peak <= 2, `unexpected peak: ${peak}`)
+})
+
+for (const sizes of [[32], [90], [14, 15, 16, 17, 18, 19, 20, 21]]) {
+  it(`active ticks and ACP chunks reuse ${sizes.join('/')} MiB transcript exports`, async (t) => {
+    const home = mkdtempSync(join(tmpdir(), 'agy-active-perf-'))
+    const agyDir = join(home, 'agy')
+    const brain = join(agyDir, 'brain')
+    const fakeAcp = join(home, 'fake-acp.mjs')
+    const exports = sizes.map((size, i) => {
+      const rawId = `11111111-2222-4333-8444-${String(i).padStart(12, '0')}`
+      const root = join(brain, rawId)
+      const logs = join(root, '.system_generated', 'logs')
+      mkdirSync(logs, { recursive: true })
+      const file = join(logs, 'transcript_full.jsonl')
+      return { rawId, root, file, index: makeLargeExport(file, size) }
+    })
+    writeFileSync(fakeAcp, String.raw`
+import { createInterface } from 'node:readline'
+import { existsSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+const home = process.argv[2]
+const send = msg => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n')
+createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, params } = JSON.parse(line)
+  if (id === undefined) return
+  if (method !== 'session/prompt') return send({ id, result: {} })
+  const sessionId = params.sessionId
+  const gate = join(home, sessionId + '.chunks')
+  const finish = join(home, sessionId + '.done')
+  let streamed = false
+  // A retry can open after its finish marker exists. Check the marker
+  // directly so the fake does not depend on a subsequent directory event.
+  const poll = setInterval(() => {
+    if (!streamed && existsSync(gate)) {
+      streamed = true
+      for (const text of ['new ', 'stream ', 'text']) {
+        send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { text } } } })
+      }
+    }
+    if (existsSync(finish)) {
+      clearInterval(poll)
+      send({ id, result: { stopReason: 'end_turn' } })
+    }
+  }, 20)
+  writeFileSync(join(home, sessionId + '.held'), '')
+})
+`)
+    // Drive the actual runTurn callbacks in a known order, without wall-clock tick races.
+    const ticks = []
+    const setInterval = globalThis.setInterval
+    t.mock.method(globalThis, 'setInterval', (fn, ms, ...args) => {
+      if (ms !== 407) return setInterval(fn, ms, ...args)
+      const timer = setInterval(() => {}, 60_000)
+      ticks.push({ fn, timer })
+      return timer
+    })
+    const node = await startFakeNode(t)
+    const runtime = createAgyRuntime({ home, agyDir, agyBin: process.execPath, agyArgs: [fakeAcp, home],
+      socketPath: node.path, exportPollMs: 407, log: () => {} })
+    t.after(async () => {
+      await runtime.stop()
+      for (const { timer } of ticks) clearInterval(timer)
+      rmSync(home, { recursive: true, force: true })
+    })
+    runtime.start()
+    await node.ready
+    for (const { rawId } of exports) {
+      const sessionId = `agy-${rawId}`
+      await node.peer.call('session.watch', { session_id: sessionId })
+      await node.peer.call('session.send', { session_id: sessionId, text: 'Start turn' })
+      await until('ACP prompt held', () => fs.existsSync(join(home, rawId + '.held')), 5000)
+    }
+    assert.equal(ticks.length, sizes.length)
+    const meter = installReadMeter(t, brain, path => path.endsWith('.jsonl'))
+    const clock = installFakeNow(t, Date.now() + 100)
+    const measure = async (name, run) => {
+      meter.reset()
+      const start = performance.now()
+      await run()
+      const { bytesRead, readFiles } = meter.stats
+      t.diagnostic(`${name}: ${bytesRead} B, ${readFiles} full reads, ${(performance.now() - start).toFixed(2)} ms`)
+      return bytesRead
+    }
+    const onePass = () => { for (const { fn } of ticks) fn() }
+    const stable = await measure('three stable ticks per session', () => {
+      for (let i = 0; i < 3; i++) onePass()
+    })
+    const newest = exports.at(-1)
+    const latest = () => node.peer.call('session.items', {
+      session_id: `agy-${newest.rawId}`, turns: 2, fold_work: true, lazy_images: true,
+    })
+    const active = await latest()
+    assert.equal(active.items.at(-1).text, 'Start turn')
+    assert.equal(active.committed_to_seq, newest.index)
+    assert.equal(active.to_seq, newest.index + 1)
+    const appended = line(makeStep(newest.index, 'Start turn', { type: 'USER_INPUT', source: 'USER_EXPLICIT' })) +
+      line(makeStep(newest.index + 1, 'new stream text', { type: 'PLANNER_RESPONSE', source: 'MODEL' }))
+    appendFileSync(newest.file, appended)
+    // Simulate the append landing immediately before the poll while avoiding a race with the next ACP read.
+    const appendedAt = Math.max(fs.statSync(newest.file).mtimeMs, fs.statSync(newest.file).ctimeMs)
+    clock.set(appendedAt)
+    const during = await measure('live page while the native export advances', async () => {
+      assert.deepEqual(await latest(), active, 'the live overlay owns the turn until handoff')
+    })
+    const changed = await measure('one tick after a small append', onePass)
+    clock.set(appendedAt + 1000)
+    onePass()
+    clock.restore()
+    const streamed = await measure('ACP chunks on the same export', async () => {
+      writeFileSync(join(home, newest.rawId + '.chunks'), '')
+      await until('live ACP text', () => node.last('session.delta')?.text === 'new stream text')
+    })
+    const refreshed = await measure('list refresh during active turns', async () => {
+      const sessionId = `agy-${newest.rawId}`
+      await node.peer.call('session.rename', { session_id: sessionId, title: 'Active export' })
+      await until('list refresh published', () => node.last('runtime.sessions')?.sessions.some(
+        row => row.session_id === sessionId && row.title === 'Active export'), 10_000)
+    })
+    assert.equal(readTranscript(newest.root, true).steps.at(-1).content, 'new stream text')
+    for (const { rawId } of exports) writeFileSync(join(home, rawId + '.done'), '')
+    await until('ACP turns completed', () => runtime.idle(), 15_000)
+    const page = await node.peer.call('session.items', { session_id: `agy-${newest.rawId}`, limit: 6 })
+    assert.ok(page.items.some(item => item.text === 'new stream text'), 'the append is visible after the turn ends')
+    assert.equal(during, 0, 'reading a live page must not open the advancing export')
+    assert.equal(stable, 0, 'stable active ticks must not reread transcript bytes')
+    assert.ok(changed <= 2 * 4096 + Buffer.byteLength(appended), 'a small append must read only bounded anchors and the added bytes')
+    assert.equal(streamed, 0, 'ACP chunks must reuse the verified transcript')
+    assert.equal(refreshed, 0, 'the active list refresh must reuse the verified exports')
+  })
 }
 
 describe('companion transcript read performance, integrity, backoff, and bounded caches', () => {
@@ -811,6 +1201,10 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       // Two 550k-line "{}\n" files: ~1.65MB raw each (3.3MB total << 64MiB), but ~136MiB weight each (>256MiB combined).
       const d1 = makeChild('d1')
       const d2 = makeChild('d2')
+      for (const { root } of [d1, d2]) {
+        protectBrainDir(root, true)
+        t.after(() => protectBrainDir(root, false))
+      }
       const tinyBlock = '{}\n'.repeat(10_000)
       writeBulkLines(d1.file, 55, () => tinyBlock)
       writeBulkLines(d2.file, 55, () => tinyBlock)
@@ -841,6 +1235,8 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
 
       // A single degenerate file >256MiB weight (1.06M "{}\n" lines = 3.18MB raw << 64MiB) must be refused admission.
       const huge = makeChild('huge')
+      protectBrainDir(huge.root, true)
+      t.after(() => protectBrainDir(huge.root, false))
       writeBulkLines(huge.file, 106, () => tinyBlock)
       const metaHuge = touchMsOf(huge.file)
       assert.ok(metaHuge.size < 4 * 1024 * 1024)
@@ -854,4 +1250,204 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       assert.equal(meter.stats.bytesRead, metaHuge.size)
     }
   })
+})
+
+function coldExport(file, bytes) {
+  const fd = openSync(file, 'w')
+  let index = 0
+  try {
+    while (bytes > 0) {
+      const final = bytes < 20_000
+      const step = makeStep(index++, '', final ? { type: 'PLANNER_RESPONSE', source: 'MODEL' } : {})
+      const length = final ? bytes : 10_000
+      step.content = (step.type === 'USER_INPUT' ? 'question ' : 'answer ').padEnd(length - Buffer.byteLength(line(step)), 'x')
+      bytes -= writeSync(fd, line(step))
+    }
+  } finally {
+    closeSync(fd)
+  }
+  return index
+}
+
+async function coldRuntime(t, sizes, kind) {
+  const home = mkdtempSync(join(tmpdir(), 'agy-cold-'))
+  const agyDir = join(home, 'agy')
+  const brain = join(agyDir, 'brain')
+  const fakeAcp = join(home, 'agy.mjs')
+  writeFileSync(fakeAcp, "if (process.argv.includes('models')) console.log('test-model\\tTest Model')\n")
+  const exports = sizes.map((bytes, i) => {
+    const rawId = '11111111-2222-4333-8444-' + String(i).padStart(12, '0')
+    const logs = join(brain, rawId, '.system_generated', 'logs')
+    mkdirSync(logs, { recursive: true })
+    const compact = kind(i) === 'compact'
+    const file = join(logs, compact ? 'transcript.jsonl' : 'transcript_full.jsonl')
+    return { rawId, session_id: 'agy-' + rawId, file, steps: coldExport(file, bytes) }
+  })
+  const db = new DatabaseSync(join(agyDir, 'conversation_summaries.db'))
+  db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
+  const set = db.prepare("INSERT OR REPLACE INTO conversation_summaries VALUES (?, 'CASCADE_RUN_STATUS_IDLE', 0, 0, ?, 'Cold fixture', '[]', ?)")
+  const modifies = (i, count, time = '2026-01-01T00:00:00Z') => set.run(exports[i].rawId, count, time)
+  for (const [i, entry] of exports.entries()) modifies(i, kind(i) === 'behind' ? 1 : entry.steps)
+  const meter = installReadMeter(t, brain, (path) => /transcript(?:_full)?\.jsonl$/.test(path))
+  const clock = installFakeNow(t, Date.now() + 2_000)
+  const node = await startFakeNode(t, { hub: false })
+  const runtime = createAgyRuntime({
+    home, agyDir, agyBin: process.execPath, agyArgs: [fakeAcp], socketPath: node.path,
+    maxSessions: exports.length, log: () => {},
+  })
+  t.after(async () => {
+    await runtime.stop()
+    db.close()
+    rmSync(home, { recursive: true, force: true })
+  })
+  runtime.start()
+  await node.ready
+  const rows = () => node.last('runtime.sessions')?.sessions
+  await until('all cold exports listed', () => rows()?.length === exports.length, 60_000)
+  const refresh = async (title) => {
+    const session_id = exports[0].session_id
+    await node.peer.call('session.rename', { session_id, title })
+    return until('cold list refreshed', () => rows()?.find((row) => row.session_id === session_id)?.title === title && rows(), 60_000)
+  }
+  return { node, exports, modifies, meter, refresh, clock }
+}
+
+it('cold list refreshes reuse all 658 exports across lagging, compact and changing native state', { timeout: 120_000 }, async (t) => {
+  const count = 658
+  const bytes = 232_300_000
+  const sizes = Array.from({ length: count }, (_, i) => Math.floor(bytes / count) + Number(i < bytes % count))
+  const kind = (i) => i === 0 ? 'compact' : 'behind'
+  const { exports, modifies, meter, refresh } = await coldRuntime(t, sizes, kind)
+  const measured = []
+  for (let round = 0; round < 3; round++) {
+    // Change SQLite state alone. A current summary can close a transcript that was still unknown.
+    modifies(1, round === 1 ? exports[1].steps : 1, '2026-01-01T00:00:0' + round + 'Z')
+    meter.reset()
+    const rows = await refresh('Cold refresh ' + round)
+    measured.push(meter.stats.bytesRead)
+    const row = (i) => rows.find((r) => r.session_id === exports[i].session_id)
+    assert.equal(row(0).rev, exports[0].steps)
+    assert.equal(row(1).status, round === 1 ? 'done' : 'unknown')
+    assert.equal(row(2).status, 'unknown')
+  }
+  t.diagnostic('list transcript bytes per refresh: ' + measured.join(', '))
+  assert.deepEqual(measured, [0, 0, 0], 'stable exports must produce zero transcript reads')
+})
+
+async function sampleMappingCPU(run) {
+  const inspector = new Session()
+  inspector.connect()
+  try {
+    await inspector.post('Profiler.enable')
+    await inspector.post('Profiler.start')
+    const start = process.cpuUsage()
+    await run()
+    const cpu = process.cpuUsage(start)
+    const { profile } = await inspector.post('Profiler.stop')
+    const mapping = new Set()
+    const nodes = new Map(profile.nodes.map((node) => [node.id, node]))
+    function include(node) {
+      mapping.add(node.id)
+      for (const child of node.children ?? []) include(nodes.get(child))
+    }
+    for (const node of nodes.values()) {
+      if (node.callFrame.functionName === 'stepsToItemsAsync' && node.callFrame.url.endsWith('/lib/map.js')) include(node)
+    }
+    const mappingMs = profile.samples.reduce((sum, sample, i) =>
+      mapping.has(sample) ? sum + profile.timeDeltas[i] / 1_000 : sum, 0)
+    return { mappingMs, rpcMs: (cpu.user + cpu.system) / 1_000 }
+  } finally {
+    inspector.disconnect()
+  }
+}
+
+it('cold history rotation reuses newest pages and full items without repeated reads or mapping', { timeout: 120_000 }, async (t) => {
+  const sizes = [11, 12, 13, 14, 15, 15.5, 16, 17, 17.5, 18, 24, 24.5].map((mib) => mib * 1024 * 1024)
+  const { node, exports, modifies, meter, clock } = await coldRuntime(t, sizes, () => 'full')
+  const latest = ({ session_id }) => node.peer.call('session.items', { session_id, limit: 1 })
+  const detail = ({ session_id }, item_id) => node.peer.call('session.item', { session_id, item_id })
+  const warm = []
+  const cold = await sampleMappingCPU(async () => {
+    for (const entry of exports) {
+      const page = await latest(entry)
+      assert.ok(page.has_more)
+      assert.equal(page.to_seq, entry.steps)
+      const item = await detail(entry, page.items.find((it) => it.kind === 'text').id)
+      assert.ok(item.text.startsWith('answer '))
+      warm.push({ page, item })
+    }
+  })
+  meter.reset()
+  const repeated = await sampleMappingCPU(async () => {
+    for (const [i, entry] of exports.entries()) assert.deepEqual(await latest(entry), warm[i].page)
+    for (const [i, entry] of exports.entries()) assert.deepEqual(await detail(entry, warm[i].item.id), warm[i].item)
+  })
+  const readBytes = meter.stats.bytesRead
+  t.diagnostic('rotation transcript bytes: ' + readBytes + ', mapping samples in ms (first / repeated): ' +
+    cold.mappingMs.toFixed(1) + ' / ' + repeated.mappingMs.toFixed(1) + ', RPC CPU ms (first / repeated): ' +
+    cold.rpcMs.toFixed(1) + ' / ' + repeated.rpcMs.toFixed(1))
+  assert.ok(readBytes <= sizes.reduce((sum, size) => sum + size, 0) * 0.2, 'warm rotation must avoid at least 90% of two full passes')
+  assert.ok(cold.mappingMs > 0 && repeated.mappingMs <= cold.mappingMs * 0.1, 'warm rotation must use at most 10% of cold mapping CPU')
+
+  const entry = exports[0]
+  const { file } = entry
+  const original = statSync(file)
+  const exportText = readFileSync(file, 'utf8')
+  const lastLineStart = exportText.lastIndexOf('\n', exportText.length - 2) + 1
+  const rewritten = exportText.slice(0, lastLineStart) + exportText.slice(lastLineStart).replace('answer ', 'Answer ')
+  writeFileSync(file, rewritten)
+  utimesSync(file, original.atime, original.mtime)
+  clock.advance(2_000)
+  const changed = await latest(entry)
+  assert.notEqual(changed.history, warm[0].page.history)
+  assert.equal(changed.items[0].id, warm[0].item.id)
+  assert.match((await detail(entry, warm[0].item.id)).text, /^Answer /)
+
+  truncateSync(file, lastLineStart)
+  modifies(0, entry.steps - 1)
+  clock.advance(2_000)
+  const shortened = await latest(entry)
+  assert.notEqual(shortened.history, changed.history)
+  assert.equal(shortened.to_seq, entry.steps - 1)
+  await assert.rejects(detail(entry, warm[0].item.id), /not found/)
+})
+
+it('cold detail preserves external tool output and selects full and compact exports by generation', { timeout: 30_000 }, async (t) => {
+  const { node, exports, modifies, clock } = await coldRuntime(t, [11 * 1024 * 1024], () => 'full')
+  const entry = exports[0]
+  const latest = () => node.peer.call('session.items', { session_id: entry.session_id, limit: 1 })
+  const detail = (item_id) => node.peer.call('session.item', { session_id: entry.session_id, item_id })
+  const original = await latest()
+  await detail(original.items[0].id)
+
+  const logs = join(entry.file, '..')
+  const compact = join(logs, 'transcript.jsonl')
+  const hiddenFull = join(logs, 'full-export.saved')
+  const toolIndex = entry.steps - 1
+  const outputDir = join(logs, '..', 'steps', String(toolIndex))
+  const output = join(outputDir, 'output.txt')
+  mkdirSync(outputDir, { recursive: true })
+  writeFileSync(output, 'first full result')
+  writeFileSync(compact, readFileSync(entry.file))
+  appendFileSync(compact, line(makeStep(toolIndex, 'compact placeholder', {
+    type: 'GENERIC', truncated_fields: ['content'],
+  })))
+  renameSync(entry.file, hiddenFull)
+  clock.advance(2_000)
+
+  const selected = await latest()
+  assert.match(selected.history, /:compact/)
+  const toolId = selected.items.find((item) => item.kind === 'tool_result').id
+  assert.equal((await detail(toolId)).text, 'first full result')
+  writeFileSync(output, 'updated full result')
+  assert.equal((await detail(toolId)).text, 'updated full result')
+
+  renameSync(hiddenFull, entry.file)
+  modifies(0, entry.steps)
+  clock.advance(2_000)
+  const restored = await latest()
+  assert.doesNotMatch(restored.history, /:compact/)
+  assert.equal(restored.items[0].id, original.items[0].id)
+  assert.equal(restored.items[0].text, original.items[0].text)
+  await assert.rejects(detail(toolId), /not found/)
 })

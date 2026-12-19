@@ -83,6 +83,15 @@ func TestGoldenVoicePrompts(t *testing.T) {
 		render("tools", prompts.VoiceInstructions{Owner: x.owner, Notes: x.notes, Tools: "all"})
 		render("ask_persona", prompts.VoiceInstructions{Tools: "ask_persona"})
 		render("reconnected", prompts.VoiceInstructions{Owner: x.owner, History: x.history})
+		// With a tone card and a name (the style resolve answer, tone.go): the name in the identity line, the card after
+		// the measured sentence and before the owner's notes, which keep the last word.
+		card := prompts.RenderToneCard(prompts.ToneCard{Lang: lang, Assistant: "Nova", Owner: x.owner, Name: "calm",
+			Rules: "Short, warm sentences.", Examples: []string{"Sure, on it."}})
+		toned := render("tone", prompts.VoiceInstructions{Owner: x.owner, Notes: x.notes, Tools: "all", Assistant: "Nova", ToneCard: card})
+		if plain := prompts.RenderVoiceInstructions(prompts.VoiceInstructions{Lang: lang, Owner: x.owner, Notes: x.notes, Tools: "all"}); strings.Replace(strings.Replace(toned, "\n\n"+card, "", 1), "Nova", "Persona", 1) != plain ||
+			!strings.Contains(toned, card+"\n\n"+x.notes) {
+			t.Errorf("instructions.tone.%s: the card is not just before the notes, or the name is not only in the identity line", lang)
+		}
 		bound := map[string]string{
 			"bound_agent": render("bound_agent", prompts.VoiceInstructions{Owner: x.owner, Tools: "bound", Target: x.agent}),
 			"bound_main":  render("bound_main", prompts.VoiceInstructions{Tools: "bound", Target: x.main}),
@@ -94,10 +103,68 @@ func TestGoldenVoicePrompts(t *testing.T) {
 				Waiting: x.waiting, Paused: true}),
 			// With external streaming TTS (#17843): adds voice/tts_after_ack; non-TTS goldens stay byte-for-byte identical.
 			"bound_tts": render("bound_tts", prompts.VoiceInstructions{Owner: x.owner, Tools: "bound", Target: x.agent, TTS: true}),
+			// With the avatar on the user's screen (docs/assistant/voice.md 5.13): adds voice/avatar after the identity
+			// line, and nothing else.
+			"bound_avatar": render("bound_avatar", prompts.VoiceInstructions{Owner: x.owner, Tools: "bound", Target: x.agent, TTS: true,
+				Avatar: true}),
+		}
+		if line := "\n" + avatarLine(t, l, x.owner); strings.Count(bound["bound_avatar"], line) != 1 ||
+			strings.Replace(bound["bound_avatar"], line, "", 1) != bound["bound_tts"] {
+			t.Errorf("instructions.bound_avatar.%s is not instructions.bound_tts.%s with one line after the identity line", lang, lang)
+		}
+		// A session that declares change_look (5.13 "Controls"): the avatar's line says the look can change, and nothing
+		// else differs; without the avatar's line, Looks adds nothing.
+		looks := render("bound_avatar_looks", prompts.VoiceInstructions{Owner: x.owner, Tools: "bound", Target: x.agent, TTS: true,
+			Avatar: true, Looks: true})
+		if line := avatarLine(t, l, x.owner); !strings.Contains(looks, line+avatarLooksLine[l]+"\n") ||
+			strings.Replace(looks, avatarLooksLine[l], "", 1) != bound["bound_avatar"] {
+			t.Errorf("instructions.bound_avatar_looks.%s is not instructions.bound_avatar.%s with the looks sentence after the avatar's line", lang, lang)
+		}
+		if got := prompts.RenderVoiceInstructions(prompts.VoiceInstructions{Lang: lang, Owner: x.owner, Tools: "bound",
+			Target: x.agent, TTS: true, Looks: true}); got != bound["bound_tts"] {
+			t.Errorf("instructions with Looks and without the avatar differ from instructions.bound_tts.%s", lang)
+		}
+		// A session that declares avatar_expression (5.13 "Expressions on request"): the avatar's line no longer says
+		// the expression cannot change, and says an expression the user asks for is the tool's; nothing else differs.
+		// Without the avatar's line, Expressions adds nothing.
+		expressions := render("bound_avatar_expressions", prompts.VoiceInstructions{Owner: x.owner, Tools: "bound", Target: x.agent,
+			TTS: true, Avatar: true, Looks: true, Expressions: true})
+		if line := avatarExpressionsLine(t, l, x.owner); !strings.Contains(expressions, line+avatarLooksLine[l]+avatarExpressionsSentence[l]+"\n") ||
+			strings.Replace(expressions, line+avatarLooksLine[l]+avatarExpressionsSentence[l], avatarLine(t, l, x.owner)+avatarLooksLine[l], 1) != looks {
+			t.Errorf("instructions.bound_avatar_expressions.%s is not instructions.bound_avatar_looks.%s with the expressions sentence", lang, lang)
+		}
+		if got := prompts.RenderVoiceInstructions(prompts.VoiceInstructions{Lang: lang, Owner: x.owner, Tools: "bound",
+			Target: x.agent, TTS: true, Expressions: true}); got != bound["bound_tts"] {
+			t.Errorf("instructions with Expressions and without the avatar differ from instructions.bound_tts.%s", lang)
+		}
+		// A session whose text the TTS speaks while the avatar's service declared expressions (5.13 "Controls",
+		// avatar_expression.go): the avatar's line tells the model to open a reply that shows one with a tag
+		// (voice/avatar_tags, English in every language), and no longer says the expression follows its words by itself;
+		// nothing else differs. With the tool or without it (a provider whose tools are off), and without the avatar's
+		// line, where Tags add nothing.
+		tags := render("bound_avatar_tags", prompts.VoiceInstructions{Owner: x.owner, Tools: "bound", Target: x.agent,
+			TTS: true, Avatar: true, Looks: true, Expressions: true, Tags: avatar2dExpressions})
+		if want := strings.Replace(expressions, avatarExpressionsSentence[l], avatarTagsToolSentence[l]+" "+avatarTagsSentence, 1); tags != want {
+			t.Errorf("instructions.bound_avatar_tags.%s is not instructions.bound_avatar_expressions.%s with the tag sentence", lang, lang)
+		}
+		tagsOnly := render("bound_avatar_tags_only", prompts.VoiceInstructions{Owner: x.owner, Tools: "bound", Target: x.agent,
+			TTS: true, Avatar: true, Tags: avatar2dExpressions})
+		if line := avatarExpressionsLine(t, l, x.owner); tagsOnly != strings.Replace(bound["bound_avatar"], avatarLine(t, l, x.owner),
+			line+" "+avatarTagsSentence, 1) {
+			t.Errorf("instructions.bound_avatar_tags_only.%s is not instructions.bound_avatar.%s with the tag sentence", lang, lang)
+		}
+		if got := prompts.RenderVoiceInstructions(prompts.VoiceInstructions{Lang: lang, Owner: x.owner, Tools: "bound",
+			Target: x.agent, TTS: true, Expressions: true, Tags: avatar2dExpressions}); got != bound["bound_tts"] {
+			t.Errorf("instructions with Tags and without the avatar differ from instructions.bound_tts.%s", lang)
 		}
 		for name, got := range bound {
-			// The three marks, the measured sentence, and other people's words inside one block they cannot close.
-			for _, want := range instructionMarks[l] {
+			// The three marks (the controls' tools where they are declared, #33179), the measured sentence, and other
+			// people's words inside one block they cannot close.
+			marks := instructionMarks[l]
+			if name != "bound_plain" {
+				marks = controlTools
+			}
+			for _, want := range marks {
 				if !strings.Contains(got, want) {
 					t.Errorf("instructions.%s.%s lacks %q", name, lang, want)
 				}
@@ -414,6 +481,18 @@ func TestGoldenVoiceTurnPrompts(t *testing.T) {
 			"sent":          {Tool: "send_to_agent"},
 			"send_no_args":  {Tool: "send_to_agent", Code: "bad_args"},
 			"unknown":       {Tool: "do_anything", Code: "unknown_tool"},
+			// change_look (docs/assistant/voice.md 5.13 "Controls"): what the avatar answered, or why it was not asked.
+			"look":             {Tool: lookTool, Looks: []string{"base", "glasses"}},
+			"look_unknown":     {Tool: lookTool, Code: "unknown_look", Looks: []string{"base", "glasses", "bg_sky"}},
+			"look_unavailable": {Tool: lookTool, Code: "unavailable"},
+			"look_failed":      {Tool: lookTool, Code: "failed"},
+			"look_no_args":     {Tool: lookTool, Code: "bad_args"},
+			// avatar_expression (5.13 "Expressions on request"): sent at once, or why not.
+			"expression":             {Tool: expressionTool, Expressions: []string{"smile", "nod"}},
+			"expression_unknown":     {Tool: expressionTool, Code: "unknown_expression", Expressions: []string{"smile", "thinking", "nod"}},
+			"expression_unavailable": {Tool: expressionTool, Code: "unavailable"},
+			"expression_failed":      {Tool: expressionTool, Code: "failed"},
+			"expression_no_args":     {Tool: expressionTool, Code: "bad_args"},
 		} {
 			res.Lang = lang
 			got := prompts.RenderVoiceToolResult(res)

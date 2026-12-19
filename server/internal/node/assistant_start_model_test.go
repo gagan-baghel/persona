@@ -60,7 +60,7 @@ sleep 30
 			defer n.stopAssistant(id)
 
 			n.mu.Lock()
-			p := n.procs[id]
+			p := n.processes.Session(id)
 			n.mu.Unlock()
 			if p == nil {
 				t.Fatal("expected running claude process")
@@ -127,7 +127,7 @@ func TestAssistantGatewayModelResolutionFailsClosedOnUnresolvableTier(t *testing
 				t.Fatal("claude process was spawned despite unresolvable tier")
 			}
 			n.mu.Lock()
-			procCount := len(n.procs)
+			procCount := n.processes.Count()
 			n.mu.Unlock()
 			if procCount != 0 {
 				t.Fatalf("expected 0 tracked procs, got %d", procCount)

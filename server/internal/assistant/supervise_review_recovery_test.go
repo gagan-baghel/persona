@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -59,6 +61,7 @@ func TestAcceptedResearchWithIssueOnlyCloseout(t *testing.T) {
 			s.deploy.forge = githubForge{base: server.URL, client: server.Client()}
 			s.deploy.hubBuild = func(context.Context) (string, string, error) { return "dev", "", nil }
 			s.deploy.listPaths = []string{}
+			reportCleanFindings(t, s, todo, "Research complete; no PR opened.")
 			_, err := acceptReview(s, todo.ID, map[string]any{
 				"link":   "https://github.com/o/r/issues/4",
 				"checks": []ReviewCheck{{Criterion: criterion, Met: true, Evidence: "The research findings were reviewed"}},
@@ -129,6 +132,8 @@ func TestAcceptedRecoversActualPRFromCloseout(t *testing.T) {
 				case "/repos/o/r/pulls/5":
 					w.WriteHeader(tc.status)
 					_, _ = fmt.Fprintf(w, `{"number":5,"merged":%v,"merge_commit_sha":"%s"}`, tc.merged, mergeSHA)
+				case "/repos/o/r/compare/" + mergeSHA + "..." + oldHub:
+					_, _ = w.Write([]byte(`{"status":"ahead"}`))
 				default:
 					http.NotFound(w, r)
 				}
@@ -185,32 +190,10 @@ func TestReportedTaskPRDoesNotRecoverAnotherIssue(t *testing.T) {
 	}
 }
 
-func TestAcceptedReviewPRLinkOverridesFalseRecord(t *testing.T) {
-	for _, merged := range []bool{false, true} {
-		t.Run(fmt.Sprint(merged), func(t *testing.T) {
-			s, todo := deliveryReviewService(t, &fakeForge{}, &runningHub{commit: oldHub}, false)
-			s.setTaskStage(context.Background(), todo.ID, "review", "https://github.com/o/r/pull/4")
-			var paths []string
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				paths = append(paths, r.URL.Path)
-				if r.URL.Path == "/repos/o/r/pulls/5" {
-					_, _ = fmt.Fprintf(w, `{"merged":%v,"merge_commit_sha":"%s"}`, merged, mergeSHA)
-				} else {
-					http.NotFound(w, r)
-				}
-			}))
-			defer server.Close()
-			s.deploy.forge = githubForge{base: server.URL, client: server.Client()}
-			_, err := acceptReview(s, todo.ID, map[string]any{"link": "https://github.com/o/r/pull/5"})
-			if merged && err != nil || !merged && (err == nil || !strings.Contains(err.Error(), "not merged")) {
-				t.Fatalf("review link was not used: %v", err)
-			}
-			for _, path := range paths {
-				if strings.HasSuffix(path, "/pulls/4") {
-					t.Fatal("the false recorded PR overrode the explicit review link")
-				}
-			}
-		})
+func TestAcceptedReviewLinkCannotReplaceRecordedDelivery(t *testing.T) {
+	s, todo := deliveryReviewService(t, &fakeForge{}, &runningHub{commit: oldHub}, false)
+	if _, err := acceptReview(s, todo.ID, map[string]any{"link": "https://github.com/o/r/pull/5"}); err == nil || !strings.Contains(err.Error(), "/pull/9") {
+		t.Fatalf("display link replaced the recorded PR: %v", err)
 	}
 }
 
@@ -279,7 +262,8 @@ func TestAcceptedRecoversCanonicalVerifiedPR(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st := repositorystore.New(todoTestDB(t))
 			s, f, todo := newSupervisedServiceOn(t, st)
-			deliveryOn(t, s)
+			setDeliveryGate(t, s, deliveryGateMerged)
+			s.gitlabReview = (&fakeGitLab{state: "merged"}).read
 			s.deploy.forge = &fakeForge{merged: true}
 			s.deploy.hubBuild = func(context.Context) (string, string, error) { return "dev", "", nil }
 			s.deploy.listPaths = []string{}

@@ -14,7 +14,7 @@ import { setSidebarCollapsed } from "../lib/layout";
 import { addPageGroup, getSidebarPrefs, resetSidebarPrefs, setPageGroup, setPageShown } from "../lib/sidebar-pages";
 import { reset } from "../lib/store";
 import { SidebarPagesGroup } from "./settings/SidebarPages";
-import { NavGrid, Sidebar, SidebarRail } from "./Sidebar";
+import { NavGrid, Sidebar, SidebarRail } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -62,10 +62,23 @@ afterEach(() => {
 
 describe("更多 in the sidebar", () => {
   it("is not there while every page is in the list", async () => {
-    for (const k of ["routines", "kb", "machines", "settings"]) setPageShown(k, true);
+    for (const k of ["routines", "kb", "machines", "review-center", "settings"]) setPageShown(k, true);
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     expect(moreButton()).toBeUndefined();
+  });
+
+  it.each([["expanded", Sidebar], ["rail", SidebarRail]] as const)("keeps a Settings shortcut outside direct navigation (%s)", async (_layout, SidebarView) => {
+    act(() => root.render(<SidebarView route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    await flush();
+    expect(await headMenuRows()).toContain("设置");
+    act(() => setPageShown("settings", true));
+    await flush();
+    expect(host.querySelector('a[href="/settings"]:not([tabindex="-1"])')?.closest("[inert]")).toBeNull();
+    expect(await headMenuRows()).not.toContain("设置");
+    act(() => setPageShown("settings", false));
+    await flush();
+    expect(await headMenuRows()).toContain("设置");
   });
 
   it("holds the daily pages put away in a fold at the list's end, folded until opened, and opens to them", async () => {
@@ -87,12 +100,33 @@ describe("更多 in the sidebar", () => {
     expect(pageLinks()).not.toContain("待办");
     act(() => more.click());
     expect(more.getAttribute("aria-expanded")).toBe("true");
-    expect(moreRows()).toEqual(["收件箱", "待办", "定时任务", "知识库", "机器", "设置"]);
+    expect(moreRows()).toEqual(["收件箱", "待办", "外部评审", "定时任务", "知识库", "资源", "设置"]);
     expect(localStorage.getItem("fold:pages:more")).toBe("0");
     // the head's assistant menu lists no pages, only its own Settings row
     const head = await headMenuRows();
     expect(head).toContain("设置");
     expect(head).not.toContain("定时任务");
+  });
+
+  it("folds and unfolds as every sidebar group does: its rows glide, its chevron turns on the same timing", async () => {
+    setPageShown("inbox", false);
+    act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    await flush();
+    const more = moreButton()!;
+    // The grid and chevron use the same direction class.
+    const fold = more.closest<HTMLElement>("[data-page-group]")!.querySelector<HTMLElement>(":scope > .grid")!;
+    const chevron = more.querySelector<SVGElement>("svg")!;
+    expect(fold.style.gridTemplateRows).toBe("0fr");
+    act(() => more.click());
+    await vi.waitFor(() => expect(fold.style.gridTemplateRows).toBe("1fr"));
+    expect(fold.classList.contains("fold-open")).toBe(true);
+    expect(chevron.classList.contains("fold-open")).toBe(true);
+    act(() => more.click());
+    expect(fold.style.gridTemplateRows).toBe("0fr");
+    expect(fold.classList.contains("fold-close")).toBe(true);
+    expect(chevron.classList.contains("fold-close")).toBe(true);
+    // its rows stay while it shuts, so it folds over them instead of snapping to an empty box
+    expect(moreRows()).toContain("收件箱");
   });
 
   it("is open while one of its pages is open, that page's row current, without keeping the fold open", async () => {
@@ -116,7 +150,7 @@ describe("更多 in the sidebar", () => {
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     expect(moreButton()).toBeTruthy();
-    expect(getSidebarPrefs()).not.toHaveProperty("more");
+    expect(getSidebarPrefs().more).toBe(false);
     expect(pageLinks()).not.toContain("收件箱");
     act(() => moreButton()!.click());
     await flush();
@@ -131,7 +165,7 @@ describe("更多 in the sidebar", () => {
     expect(labels).not.toContain("收件箱");
     const more = host.querySelector<HTMLButtonElement>('nav button[aria-haspopup="menu"]')!;
     // Inbox, put away, and the pages used now and then
-    expect(more.getAttribute("aria-label")).toBe("更多（5 个页面）");
+    expect(more.getAttribute("aria-label")).toBe("更多（6 个页面）");
     act(() => more.click());
     await flush();
     expect(menuRows()).toContain("收件箱");
@@ -167,7 +201,7 @@ describe("设置 › 通用 › 侧栏", () => {
     expect(topPageLinks()).toEqual(["总览", "收件箱", "待办"]);
 
     // pages tucked under More by default appear switched off in Settings, including Settings itself (never locked)
-    for (const [label, key] of [["定时任务", "routines"], ["知识库", "kb"], ["机器", "machines"], ["设置", "settings"]] as const) {
+    for (const [label, key] of [["外部评审", "review-center"], ["定时任务", "routines"], ["知识库", "kb"], ["资源", "machines"], ["设置", "settings"]] as const) {
       expect(sw(label).getAttribute("aria-checked"), label).toBe("false");
       expect(sw(label).disabled, label).toBe(false);
       expect(rowText(key), label).toContain("位于「更多」中");
@@ -199,7 +233,7 @@ describe("设置 › 通用 › 侧栏", () => {
   });
 
   it("keeps 设置 reachable via More, the rail's More menu, and the assistant menu even when every page is switched off", async () => {
-    for (const k of ["home", "inbox", "todos", "routines", "kb", "machines", "settings"]) setPageShown(k, false);
+    for (const k of ["home", "inbox", "todos", "review-center", "routines", "kb", "machines", "settings"]) setPageShown(k, false);
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     expect(topPageLinks()).toEqual([]);

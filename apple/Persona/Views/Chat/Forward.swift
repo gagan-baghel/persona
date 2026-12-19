@@ -38,6 +38,9 @@ nonisolated enum ForwardMessage {
         /// The computer's name; nil for Persona's chats.
         var machine: String?
         var time: Date?
+        /// The original's address when it is not an Agent's or Persona's chat (a personal Agent's conversation, #23197);
+        /// nil: the session's link (`url`).
+        var link: String? = nil
     }
 
     /// The block for a message whose text, as the transcript has it, is `raw`.
@@ -46,7 +49,7 @@ nonisolated enum ForwardMessage {
         if let p = s.project, !p.isEmpty { extra["project"] = p }
         if let m = s.machine, !m.isEmpty { extra["machine"] = m }
         if let t = s.time { extra["time"] = timeFormat.string(from: t) }
-        var ref = ContextRef(kind: kind, title: "", url: url(s.key, item: s.item), text: body(raw, machine: s.machine, limit: limit),
+        var ref = ContextRef(kind: kind, title: "", url: s.link ?? url(s.key, item: s.item), text: body(raw, machine: s.machine, limit: limit),
                              msg: s.item, extra: extra)
         ref.title = heading(ref)
         return ref
@@ -194,37 +197,19 @@ nonisolated enum ForwardTarget: Hashable, Sendable {
     case newAgent
     /// An Agent's session or another Persona conversation.
     case session(SessionKey)
-
-    /// How the recent targets remember it.
-    var stored: String? {
-        switch self {
-        case .persona: "persona"
-        case .newAgent: nil
-        case .session(let key): "session:" + key.path
-        }
-    }
-
-    init?(stored: String) {
-        if stored == "persona" {
-            self = .persona
-        } else if stored.hasPrefix("session:"), let key = SessionKey(path: String(stored.dropFirst("session:".count))) {
-            self = .session(key)
-        } else {
-            return nil
-        }
-    }
 }
 
-/// The picker's lists (`ForwardSheet`): which sessions a forward may go to, the recent ones first, the rest by computer,
-/// and what a search finds. Built from the sessions the app already has; nothing is fetched.
+/// The picker's lists (`ForwardSheet`, Dev Send): which sessions a forward may go to, in what order and under which
+/// headings. The order is the one the app lists them in elsewhere (#28723), so a chat is where the user knows it from:
+/// Persona's chats as the sidebar lists them (`AssistantSidebarGroups.chats`), then the Agents as the Agents list lists
+/// them (`AgentListSections`), a folded section's in its place. What those do not show follows: Agents the list does not
+/// have (another computer of the machine menu, another hub's) by computer, in the list's order; Persona's chats past
+/// Recent last, under Other Persona Chats. A search only leaves out what does not match, never moves a row, and also
+/// finds ended Agents. Built from the sessions the app already has; nothing is fetched.
 nonisolated enum ForwardTargets {
-    /// Recent targets shown at most.
-    static let recentLimit = 5
-
+    /// A heading of the sidebar's or the Agents list's ("" for none) and its chats, in their order.
     struct Section: Identifiable, Equatable {
-        enum Kind: Equatable { case recent, machine, results }
         var id: String
-        var kind: Kind
         var title: String
         var sessions: [Session]
     }
@@ -244,64 +229,89 @@ nonisolated enum ForwardTargets {
         return [s.agentLabel, project, machine].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
-    /// The sections for `query`: with none, the recent targets, then each computer's live Agents (latest first);
-    /// with one, every match, ended Agents and Persona conversations included.
-    static func sections(_ all: [Session], from: SessionKey, recents: [SessionKey], main: SessionKey?,
-                         machines: [(ref: MachineRef, name: String)], query: String,
-                         online: (MachineRef) -> Bool) -> [Section] {
+    /// The sections for `query`. `persona`: the sidebar's Persona sections and `rest`, the chats past Recent; `agents`:
+    /// the Agents list's sections; `machines`: the computers in the list's order with their names; `ordered`: the
+    /// list's order of rows, for the Agents it does not have; `title`: a row's title as the lists name it (a
+    /// direction's name). `main` has its own row above the lists.
+    static func sections(_ all: [Session], from: SessionKey, main: SessionKey?, persona: [Section], rest: [Session], agents: [Section],
+                         machines: [(ref: MachineRef, name: String)], query: String, online: (MachineRef) -> Bool,
+                         ordered: ([Session]) -> [Session] = { $0 }, title: (Session) -> String = { $0.displayTitle }) -> [Section] {
         let latest: (Session, Session) -> Bool = { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
         let name: (MachineRef) -> String = { ref in machines.first { $0.ref == ref }?.name ?? ref.id }
         let terms = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
-        if !terms.isEmpty {
-            let found = all.filter { s in
-                guard s.key != main, takes(s, from: from, ended: true, online: online) else { return false }
-                let hay = [s.displayTitle, s.slotName ?? "", detail(s, machine: s.assistant ? nil : name(s.machineRef))].joined(separator: " ").lowercased()
-                return terms.allSatisfy { hay.contains($0) }
+        let searching = !terms.isEmpty
+        let byKey = Dictionary(all.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        func matches(_ s: Session) -> Bool {
+            guard searching else { return true }
+            let hay = [title(s), s.slotName ?? "", detail(s, machine: s.assistant ? nil : name(s.machineRef))].joined(separator: " ").lowercased()
+            return terms.allSatisfy { hay.contains($0) }
+        }
+        // the chats of `list` that take the forward and match, each once, in the first place the lists have it
+        var placed = Set<SessionKey>()
+        func take(_ list: [Session]) -> [Session] {
+            list.compactMap { x -> Session? in
+                let s = byKey[x.key] ?? x
+                guard !placed.contains(s.key), s.key != main, takes(s, from: from, ended: searching, online: online), matches(s) else { return nil }
+                placed.insert(s.key)
+                return s
             }
-            return found.isEmpty ? [] : [Section(id: "results", kind: .results, title: "", sessions: found.sorted(by: latest))]
         }
         var out: [Section] = []
-        let byKey = Dictionary(all.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
-        let recent = recents.compactMap { byKey[$0] }.filter { $0.key != main && takes($0, from: from, ended: false, online: online) }
-            .prefix(recentLimit)
-        if !recent.isEmpty { out.append(Section(id: "recent", kind: .recent, title: "", sessions: Array(recent))) }
-        let shown = Set(recent.map(\.key))
-        let agents = all.filter { !$0.assistant && !shown.contains($0.key) && takes($0, from: from, ended: false, online: online) }
-        for m in machines {
-            let rows = agents.filter { $0.machineRef == m.ref }.sorted(by: latest)
-            if !rows.isEmpty { out.append(Section(id: "machine:" + m.ref.path, kind: .machine, title: m.name, sessions: rows)) }
+        func add(_ id: String, _ title: String, _ rows: [Session]) {
+            if !rows.isEmpty { out.append(Section(id: id, title: title, sessions: rows)) }
         }
+        for g in persona { add("persona:" + g.id, g.title, take(g.sessions.filter(\.assistant))) }
+        for g in agents { add("agents:" + g.id, g.title, take(g.sessions.filter { !$0.assistant })) }
+        let left = take(ordered(all.filter { !$0.assistant }))
+        for m in machines { add("machine:" + m.ref.path, m.name, left.filter { $0.machineRef == m.ref }) }
+        add("machine:", "", left.filter { s in !machines.contains { $0.ref == s.machineRef } })
+        add("more", String(localized: "Other Persona Chats"), take(rest + all.filter(\.assistant).sorted(by: latest)))
         return out
     }
 }
 
-/// The targets forwards went to lately, latest first (`ForwardSheet`'s Recent): local to the device, ids only, per hub
-/// group, never synced, gone with the group (`forget`), as Hand to AI's memory (InboxHandOffMemory).
-struct ForwardMemory {
-    static let limit = 8
-    static let base = "forward.recentTargets"
-
-    var group: String
-    var defaults: UserDefaults = .standard
-
-    private var name: String { PinsStore.name(Self.base, group) }
-
-    var targets: [ForwardTarget] {
-        (defaults.stringArray(forKey: name) ?? []).compactMap(ForwardTarget.init(stored:))
+extension ForwardTargets {
+    /// What a picker's lists are made from, read once as it opens (#28723): the sidebar's Persona chats, the Agents
+    /// list's sections, its computers and its order of rows, and a row's title as those lists name it.
+    struct Lists {
+        var persona: [Section] = []
+        var rest: [Session] = []
+        var agents: [Section] = []
+        var machines: [(ref: MachineRef, name: String)] = []
+        var ordered: ([Session]) -> [Session] = { $0 }
+        var title: (Session) -> String = { $0.displayTitle }
     }
 
-    var sessions: [SessionKey] {
-        targets.compactMap { target -> SessionKey? in
-            if case .session(let k) = target { return k }
-            return nil
+    /// The lists for a forward on `group`'s hub: Persona's chats as the sidebar lists them (`AssistantSidebarGroups.chats`:
+    /// Directions under their names, ordinary Pinned chats, Waiting for You, Recent, and the rest; what the attention
+    /// limit folds away in its place), the Agents as the Agents list does (`AgentListSections`).
+    @MainActor static func lists(_ model: AppModel, group: String) -> Lists {
+        let chats = AssistantSidebarGroups.chats(model.assistantConversations, model: model,
+                                                 tasks: AssistantTaskChatsStore.shared.known(on: model.api), open: true)
+        let names = model.directionNames
+        let order = AgentListSettings.projection(model).order
+        var personaSections: [Section] = []
+        if !model.conversationPinsOrthogonal {
+            personaSections.append(Section(id: "directions", title: String(localized: "Directions [Conversation Pins]"), sessions: chats.directions.compactMap(\.session)))
         }
+        personaSections.append(Section(id: "pinned", title: String(localized: "Pinned [Conversation Pins]"), sessions: chats.pinned))
+        personaSections.append(Section(id: "waiting", title: AssistantSidebarGroups.Attention.waitingTitle, sessions: chats.sections.waiting))
+        personaSections.append(Section(id: "recent", title: String(localized: "Recent"), sessions: chats.sections.recent))
+        return Lists(
+            persona: personaSections,
+            rest: chats.rest,
+            agents: AgentListSections.now(model).map { Section(id: $0.id, title: $0.title, sessions: $0.sessions) },
+            // every computer of the hub: an Agent the list leaves out may run on one another assistant has
+            machines: model.machines.filter { $0.group == group }.map { (ref: $0.ref, name: $0.title) },
+            ordered: { order.ordered($0) },
+            title: { s in s.assistant ? (names[s.sessionID].flatMap { $0.isEmpty ? nil : $0 } ?? s.displayTitle) : s.displayTitle })
     }
+}
 
-    func remember(_ target: ForwardTarget) {
-        guard let stored = target.stored else { return }
-        let list = [stored] + (defaults.stringArray(forKey: name) ?? []).filter { $0 != stored }
-        defaults.set(Array(list.prefix(Self.limit)), forKey: name)
-    }
+/// Forward To kept the targets forwards went to lately and listed them first (#3807) until #28723: it lists the chats in
+/// the app's own order now, so nothing writes them. What an earlier version kept goes with its hub group (`forget`).
+enum ForwardMemory {
+    static let base = "forward.recentTargets"
 
     static func forget(group: String, defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: PinsStore.name(base, group))
@@ -314,7 +324,6 @@ extension AppModel {
     /// the chat (`ForwardSheet`). Several forwarded together (#3838) go over the box in the chat's order, as one bar.
     func forward(_ refs: [ContextRef], images: [UIImage], to target: ForwardTarget, group: String) {
         guard let first = refs.first else { return }
-        ForwardMemory(group: group).remember(target)
         let from = first.extra?["machine"]
         switch target {
         case .newAgent:

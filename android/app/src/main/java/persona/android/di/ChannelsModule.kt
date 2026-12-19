@@ -63,6 +63,9 @@ object ChannelsModule {
         }
         override suspend fun status() = api().status()
         override suspend fun update(update: FeishuBotUpdate) = api().update(update)
+        override suspend fun setTokenSource(provider: String, appId: String?, domain: String?) =
+            api().setTokenSource(provider, appId, domain)
+        override suspend fun testTokenSource() = api().testTokenSource()
         override val sync: LarkSyncSettings = LarkSyncThrough { HttpLarkSync(runtime.connectionFor(
             runtime.scopedData.value ?: throw HubFailure(HubError.NoNetwork, AppText.get(R.string.app_error_pair_first), retryable = false))) }
         override val groupAccess: FeishuGroupAccessSettings = object : FeishuGroupAccessSettings {

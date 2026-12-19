@@ -1,0 +1,6 @@
+{
+  "exec_allow": "{prefix} で始まるコマンドを今後のセッションでも許可",
+  "network_allow": "{host} へのアクセスを今後のセッションでも許可",
+  "network_deny": "{host} へのアクセスを今後のセッションでも拒否",
+  "rule_scope": "Codex はこのルールを CODEX_HOME（{home}）に保存し、今後のセッションにも適用します。"
+}

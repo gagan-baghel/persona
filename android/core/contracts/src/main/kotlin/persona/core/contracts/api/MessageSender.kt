@@ -1,5 +1,6 @@
 package persona.core.contracts.api
 
+import persona.core.contracts.ImagePayload
 import persona.core.contracts.SessionKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -50,6 +51,24 @@ interface MessageSender : MessageSendReceiptSource {
     ) {
         require(via == null) { "Message provenance is not supported" }
         send(session, text, clientMessageId, clearDraft, launcher, model)
+    }
+
+    /** Sends with inline [images] (e.g. recovered compact-and-resend payloads); default rejects non-empty images. */
+    suspend fun send(
+        session: SessionKey, text: String, clientMessageId: String, clearDraft: String?,
+        launcher: String?, model: String?, via: String?, images: List<ImagePayload>,
+    ) {
+        require(images.isEmpty()) { "Inline image attachments are not supported" }
+        send(session, text, clientMessageId, clearDraft, launcher, model, via)
+    }
+
+    /** Sends with optional explicit [steer] intent (`true` = steer, `false` = queue, `null` = omit). */
+    suspend fun send(
+        session: SessionKey, text: String, clientMessageId: String, clearDraft: String?,
+        launcher: String?, model: String?, via: String?, images: List<ImagePayload>,
+        steer: Boolean?,
+    ) {
+        send(session, text, clientMessageId, clearDraft, launcher, model, via, images)
     }
     /**
      * [send] for the user's own message from a chat whose session shows a launcher switch waiting

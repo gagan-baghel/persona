@@ -15,6 +15,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -36,9 +37,14 @@ class TasksStorePushInterceptsTest {
     private class Api(var enabled: Boolean, var rows: List<PushIntercept>) : TasksApi {
         var modeCalls = 0
         var listCalls = 0
+        var modeError: Exception? = null
         var listError: Exception? = null
         var gate: CompletableDeferred<Unit>? = null
-        override suspend fun lnMode(): LnModeResponse { modeCalls++; return LnModeResponse(enabled) }
+        override suspend fun lnMode(): LnModeResponse {
+            modeCalls++
+            modeError?.let { throw it }
+            return LnModeResponse(enabled)
+        }
         override suspend fun pushIntercepts(): PushInterceptsResponse {
             listCalls++
             gate?.await()
@@ -78,10 +84,54 @@ class TasksStorePushInterceptsTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val store = TasksStore(api, Connection(), scope, clock = Clock.fixed(now, ZoneId.of("Asia/Shanghai")))
         store.refreshPushIntercepts()
-        assertFalse(store.lnModeEnabled.value)
+        assertEquals(false, store.lnModeEnabled.value)
         assertEquals(1, api.modeCalls)
         assertEquals(0, api.listCalls)
         scope.cancel()
+    }
+
+    @Test fun modeStaysUnknownUntilTheHubConfirmsIt() {
+        val api = Api(true, emptyList())
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val store = TasksStore(api, Connection(), scope)
+            assertNull(store.lnModeEnabled.value)
+
+            api.modeError = java.io.IOException("Connection lost")
+            store.refreshPushIntercepts()
+            assertNull(store.lnModeEnabled.value)
+            assertEquals(0, api.listCalls)
+
+            api.modeError = null
+            store.refreshPushIntercepts()
+            assertEquals(true, store.lnModeEnabled.value)
+            assertEquals(1, api.listCalls)
+
+            api.modeError = java.io.IOException("Connection lost")
+            store.refreshPushIntercepts()
+            assertEquals(true, store.lnModeEnabled.value)
+            assertEquals(1, api.listCalls)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    class UnavailableModeRoute(val status: Int) : RuntimeException()
+
+    @Test fun legacyHubsWithoutModeRouteKeepHeldPushesHidden() {
+        for (status in listOf(404, 405)) {
+            val api = Api(true, emptyList()).apply { modeError = UnavailableModeRoute(status) }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            try {
+                val store = TasksStore(api, Connection(), scope)
+                assertNull(store.lnModeEnabled.value)
+                store.refreshPushIntercepts()
+                assertEquals(false, store.lnModeEnabled.value)
+                assertEquals(0, api.listCalls)
+            } finally {
+                scope.cancel()
+            }
+        }
     }
 
     @Test fun enabledModeReadsRowsAndListFailureKeepsRetry() = runBlocking {
@@ -89,13 +139,13 @@ class TasksStorePushInterceptsTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val store = TasksStore(api, Connection(), scope, clock = Clock.fixed(now, ZoneId.of("Asia/Shanghai")))
         store.refreshPushIntercepts()
-        assertTrue(store.lnModeEnabled.value)
+        assertEquals(true, store.lnModeEnabled.value)
         assertEquals(1, store.heldPushes.value.total)
         assertEquals(1, api.listCalls)
 
         api.listError = RuntimeException("404")
         store.refreshPushIntercepts()
-        assertFalse(store.lnModeEnabled.value)
+        assertEquals(false, store.lnModeEnabled.value)
         assertTrue(store.heldPushesFailed.value)
         scope.cancel()
     }

@@ -63,7 +63,7 @@ func recordAgyModelCatalog(models []proto.AgentModel) bool {
 		if proto.IsOrchestratorModelID(m.ID) {
 			continue
 		}
-		if base := trimAgyEffortSuffix(m.ID); base != "" {
+		if base, _, ok := proto.SplitModelEffortSuffix(proto.TrimModelWindow(m.ID)); ok {
 			if _, exists := agyModelCatalogCache.byID[strings.ToLower(base)]; !exists && len(m.Efforts) > 0 {
 				put(base, agyCatalogEntry{efforts: m.Efforts})
 			}
@@ -92,8 +92,8 @@ func lookupAgyCatalogEntry(models []proto.AgentModel, model string) (agyCatalogE
 			continue
 		}
 		for _, m := range models {
-			base := strings.ToLower(trimAgyEffortSuffix(m.ID))
-			if base != "" && base == target {
+			base, _, ok := proto.SplitModelEffortSuffix(proto.TrimModelWindow(m.ID))
+			if ok && strings.EqualFold(base, target) {
 				return agyCatalogEntry{efforts: slices.Clone(m.Efforts)}, true
 			}
 		}
@@ -116,6 +116,13 @@ func (n *Node) agyCatalogFor(launcher, model string) (agyCatalogEntry, bool) {
 		if ok && len(cached.Models) > 0 {
 			if entry, found := lookupAgyCatalogEntry(cached.Models, model); found {
 				return entry, true
+			}
+		}
+		if n.runtimes != nil {
+			if res, ok := launcherModelsOf(n.runtimes.launcherRuntime(name), name); ok && (res.Agent == "" || res.Agent == agyAgent) && len(res.Models) > 0 {
+				if entry, found := lookupAgyCatalogEntry(res.Models, model); found {
+					return entry, true
+				}
 			}
 		}
 	}
@@ -143,17 +150,76 @@ func (n *Node) agyCatalogFor(launcher, model string) (agyCatalogEntry, bool) {
 
 // agyModelEffort extracts the trailing effort tier from a suffixed agy model ID, or "" if none.
 func agyModelEffort(model string) string {
-	trimmed := strings.TrimSpace(proto.TrimModelWindow(model))
-	lower := strings.ToLower(trimmed)
-	for _, level := range proto.EffortLevels {
-		if strings.HasSuffix(lower, "-"+level) && len(trimmed) > len(level)+1 {
-			return level
+	_, level, _ := proto.SplitModelEffortSuffix(proto.TrimModelWindow(model))
+	return level
+}
+
+func (n *Node) agyCatalogModels(launcher string) []proto.AgentModel {
+	if n == nil {
+		return nil
+	}
+	name := cmp.Or(strings.TrimSpace(launcher), agyAgent)
+	key := n.home + "\x00" + name + "\x00" + agyAgent + "\x00" + n.catalogFingerprint(name)
+	launcherModelsCache.Lock()
+	cached, ok := launcherModelsCache.got[key]
+	launcherModelsCache.Unlock()
+	if ok && len(cached.Models) > 0 {
+		return cached.Models
+	}
+	if n.runtimes != nil {
+		if res, ok := launcherModelsOf(n.runtimes.launcherRuntime(name), name); ok && (res.Agent == "" || res.Agent == agyAgent) && len(res.Models) > 0 {
+			return res.Models
 		}
+		if name != agyAgent {
+			if res, ok := launcherModelsOf(n.runtimes.launcherRuntime(agyAgent), agyAgent); ok && len(res.Models) > 0 {
+				return res.Models
+			}
+		}
+	}
+	return nil
+}
+
+// agyRuntimeModelEffort uses the companion's concrete rows. Older companions
+// without a catalog can only resolve a model that already carries a suffix.
+func (n *Node) agyRuntimeModelEffort(launcher, model, effort string) (string, string) {
+	model, effort = strings.TrimSpace(model), strings.TrimSpace(effort)
+	if model == "" {
+		return model, effort
+	}
+	if rows := n.agyCatalogModels(launcher); len(rows) > 0 {
+		match := proto.ResolveCatalogModelEffort(rows, model, effort, proto.CatalogResolveOptions{AllowDefaultEffort: true})
+		if match.Matched {
+			return match.ConcreteModel, match.WireEffort
+		}
+	} else if resolved, ok := proto.ResolveEffortVariantModel(model, effort); ok {
+		return resolved, ""
+	}
+	return model, effort
+}
+
+func agySameModel(a, b string) bool {
+	a = strings.TrimSpace(proto.TrimModelWindow(a))
+	b = strings.TrimSpace(proto.TrimModelWindow(b))
+	return a != "" && b != "" && strings.EqualFold(a, b)
+}
+
+func agyShownEffort(m sessionModes, activeModel, fromTranscript string) string {
+	if m.Effort == "" || time.Since(m.EffortAt) > pendingModelTTL {
+		return ""
+	}
+	if m.agyEffortModel != "" {
+		if activeModel == "" || agySameModel(activeModel, m.agyEffortModel) {
+			return m.Effort
+		}
+		return ""
+	}
+	if m.Model == nil || fromTranscript == m.Model.From || agySameModel(fromTranscript, m.Model.Model) {
+		return m.Effort
 	}
 	return ""
 }
 
-// agyPaneControls populates live model/effort capabilities and current switch state on a terminal agy row.
+// agyPaneControls populates live model, effort and permission controls on a terminal agy row.
 func (n *Node) agyPaneControls(s *proto.Session, id string) {
 	if s == nil {
 		return
@@ -167,16 +233,19 @@ func (n *Node) agyPaneControls(s *proto.Session, id string) {
 			stLauncher, stModel = st.Launcher, st.Model
 		}
 	}
+	activeModel := cmp.Or(s.Model, stModel)
 	n.mu.Lock()
 	m, hasModes := n.modes[id]
 	n.mu.Unlock()
-	if hasModes && m.Effort != "" && time.Since(m.EffortAt) <= pendingModelTTL {
-		if m.Model == nil || fromTranscript == m.Model.From {
-			s.Effort = m.Effort
-		}
+	s.PermissionMode = cmp.Or(m.Mode, s.PermissionMode)
+	// terminalModesRow pre-populates s.Effort using Claude's unconditional mode rule; recompute it for agy panes
+	// so expired overrides and TUI model switches cannot leak stale effort values.
+	s.Effort = ""
+	if hasModes {
+		s.Effort = agyShownEffort(m, activeModel, fromTranscript)
 	}
 	if s.Effort == "" {
-		if e := agyModelEffort(s.Model); e != "" {
+		if e := agyModelEffort(activeModel); e != "" {
 			s.Effort = e
 		}
 	}
@@ -185,8 +254,12 @@ func (n *Node) agyPaneControls(s *proto.Session, id string) {
 		return
 	}
 	s.Capabilities.Model = proto.Bool(true)
+	s.Capabilities.Modes = proto.CanModes(s.PermissionMode != proto.ModeBypass)
+	s.Capabilities.PermissionModes = 0
+	if *s.Capabilities.Modes {
+		s.Capabilities.PermissionModes = proto.PermissionModeSetOf(proto.ModeDefault, proto.ModePlan)
+	}
 
-	activeModel := cmp.Or(s.Model, stModel)
 	if entry, ok := n.agyCatalogFor(cmp.Or(s.Launcher, stLauncher), activeModel); ok && len(entry.efforts) > 0 {
 		s.Efforts = entry.efforts
 		if s.Effort == "" && entry.defaultEffort != "" {
@@ -387,12 +460,12 @@ func (n *Node) agyTranscriptModel(id, pane string) string {
 		return runtimeRow.Model
 	}
 	if u, ok := n.agyTranscriptMeta(conversation); ok {
-		return u.model
+		return u.Model()
 	}
 	return ""
 }
 
-func (n *Node) noteAgySwitch(id, model, from, effort string, setEffort bool) {
+func (n *Node) noteAgySwitch(id, model, from, effortModel, effort string, setEffort bool) {
 	now := time.Now()
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -403,12 +476,14 @@ func (n *Node) noteAgySwitch(id, model, from, effort string, setEffort bool) {
 	if model != "" {
 		m.Model = &pendingModel{Model: model, From: from, At: now}
 		m.Awaited = nil
+	} else if m.Model != nil && (m.Model.From != from || time.Since(m.Model.At) > pendingModelTTL) {
+		m.Model = nil
 	}
 	if setEffort {
 		if effort == "" {
-			m.Effort, m.EffortAt = "", time.Time{}
+			m.Effort, m.EffortAt, m.agyEffortModel = "", time.Time{}, ""
 		} else {
-			m.Effort, m.EffortAt = effort, now
+			m.Effort, m.EffortAt, m.agyEffortModel = effort, now, strings.TrimSpace(proto.TrimModelWindow(effortModel))
 		}
 	}
 	n.modes[id] = m
@@ -421,13 +496,21 @@ func (n *Node) runAgySwitchCommand(ctx context.Context, pane, cmd, before string
 		}
 		return before, uncertain(err)
 	}
-	n.typing.typed(pane, cmd)
+	n.execution().Input().Typed(pane, cmd)
 	last := before
 	var lastErr error
 	for range 15 {
-		time.Sleep(modelLook)
+		if ctx.Err() != nil {
+			return last, ctx.Err()
+		}
+		if !sleepCtx(ctx, modelLook) {
+			return last, ctx.Err()
+		}
 		s, err := n.readPane(ctx, pane, "visible", 60)
 		if err != nil {
+			if ctx.Err() != nil {
+				return last, ctx.Err()
+			}
 			continue
 		}
 		last = s
@@ -470,16 +553,29 @@ func (n *Node) agyPaneModesCall(ctx context.Context, id string, a host.Agent, pa
 	return n.setAgyPaneModes(ctx, id, a, p.Model, p.PermissionMode, p.Effort)
 }
 
-// setAgyPaneModes switches model and/or effort on a live terminal agy session.
+func (n *Node) agyPanePermissionModeState(id string) string {
+	var stMode string
+	if n.state != nil {
+		if st, ok := n.state.get(id); ok {
+			stMode = st.AppMode
+		}
+	}
+	n.mu.Lock()
+	m := n.modes[id]
+	n.mu.Unlock()
+	return cmp.Or(m.Mode, stMode)
+}
+
+// setAgyPaneModes switches model, effort or permission mode on a live terminal agy session.
 func (n *Node) setAgyPaneModes(ctx context.Context, id string, a host.Agent, model, mode, effort string) error {
 	model = strings.TrimSpace(model)
 	mode = strings.TrimSpace(mode)
 	effort = strings.TrimSpace(effort)
 
-	if mode != "" {
+	if mode != "" && (mode != proto.ModeDefault && mode != proto.ModePlan || n.agyPanePermissionModeState(id) == proto.ModeBypass) {
 		return refusal(proto.CodeModesUnsupported, i18n.T(i18n.Default, "rpc-errors.modes_unsupported"), nil)
 	}
-	if model == "" && effort == "" {
+	if model == "" && effort == "" && mode == "" {
 		return nil
 	}
 
@@ -499,7 +595,7 @@ func (n *Node) setAgyPaneModes(ctx context.Context, id string, a host.Agent, mod
 		return err
 	}
 
-	defer n.typing.lock(id)()
+	defer n.execution().Writes().Take(id)()
 
 	live, ok := n.agent(id)
 	if !ok || live.Agent != agyAgent || live.PaneID == "" || live.AgentStatus == proto.StatusOffline || live.AgentStatus == proto.StatusInterrupted {
@@ -515,7 +611,7 @@ func (n *Node) setAgyPaneModes(ctx context.Context, id string, a host.Agent, mod
 	if err != nil {
 		return unreadBoxRefusal()
 	}
-	if agyHasDraft(before) {
+	if agyHasDraft(before) && agyPanePermissionMode(before) == "" {
 		return refusal(screen.InputDraft, "Terminal input box has an unsent draft; clear it before switching model or effort", nil)
 	}
 
@@ -549,8 +645,8 @@ func (n *Node) setAgyPaneModes(ctx context.Context, id string, a host.Agent, mod
 			return err
 		}
 		reconciledEffort := n.reconcileAgyEffort(id, launcher, model)
-		n.noteAgySwitch(id, model, fromTranscript, reconciledEffort, true)
-		if effort != "" && reconciledEffort == effort {
+		n.noteAgySwitch(id, model, fromTranscript, model, reconciledEffort, true)
+		if effort != "" && agyModelEffort(model) == effort {
 			effort = ""
 		}
 	}
@@ -564,17 +660,69 @@ func (n *Node) setAgyPaneModes(ctx context.Context, id string, a host.Agent, mod
 			}
 			return err
 		}
-		nextModel := ""
-		if active := cmp.Or(model, curModel); active != "" {
-			if variant := agyEffortModel(active, effort); variant != active {
+		active := cmp.Or(model, curModel)
+		nextModel, effortModel := "", active
+		if active != "" {
+			if variant, _ := n.agyRuntimeModelEffort(launcher, active, effort); variant != active {
 				nextModel = variant
+				effortModel = variant
 			}
 		}
-		n.noteAgySwitch(id, nextModel, fromTranscript, effort, true)
+		n.noteAgySwitch(id, nextModel, fromTranscript, effortModel, effort, true)
 	}
 
-	n.notifySessions()
+	defer n.notifySessions()
+	if mode != "" {
+		if err := n.setAgyPermissionMode(ctx, live.PaneID, mode); err != nil {
+			return err
+		}
+		n.noteModes(id, mode, "")
+	}
 	return nil
+}
+
+// The CLI puts its cycle-mode hints inside the composer. Inspect only that box.
+func agyPanePermissionMode(text string) string {
+	lines := strings.Split(text, "\n")
+	top, bottom := agyInputBoxBounds(lines)
+	if top < 0 || bottom != top+2 || agyStartNotice(text) || screen.Choosing(text) {
+		return ""
+	}
+	prompt := strings.TrimSpace(lines[top+1])
+	switch {
+	case prompt == ">":
+		return proto.ModeDefault
+	case strings.HasPrefix(prompt, "> Plan mode") && strings.Contains(prompt, "shift+tab to cycle"):
+		return proto.ModePlan
+	case strings.HasSuffix(prompt, "(shift+tab to cycle)") &&
+		(strings.HasPrefix(prompt, "> Auto mode") || strings.HasPrefix(prompt, "> Accept-edits mode") || strings.HasPrefix(prompt, "> Best-of-N mode")):
+		return "other"
+	default:
+		return ""
+	}
+}
+
+func (n *Node) setAgyPermissionMode(ctx context.Context, pane, want string) error {
+	for step := range 6 {
+		text, err := n.readPane(ctx, pane, "visible", 60)
+		if err != nil {
+			return err
+		}
+		current := agyPanePermissionMode(text)
+		if current == want {
+			return nil
+		}
+		if current == "" || step == 5 {
+			break
+		}
+		if err := n.sendKeys(ctx, pane, "shift+tab"); err != nil {
+			return err
+		}
+		if !sleepCtx(ctx, modelLook) {
+			return ctx.Err()
+		}
+	}
+	return agySwitchUnconfirmed{kind: "permission mode", value: want}
 }
 
 // reconcileAgyEffort computes the effective effort after switching to model: a suffixed variant

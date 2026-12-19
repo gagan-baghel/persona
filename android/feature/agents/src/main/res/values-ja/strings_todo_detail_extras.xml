@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- ToDo 画像添付（Web TodoImages.tsx / todo-image.ts / NewTodoDialog.tsx 準拠） -->
+    <string name="agents_todo_images_section">画像 · %1$d</string>
+    <string name="agents_todo_image_label">画像 %1$d</string>
+    <string name="agents_todo_image_open">「%1$s」を開く</string>
+    <string name="agents_todo_images_loading">画像を読み込んでいます…</string>
+    <string name="agents_todo_image_retry">「%1$s」の読み込みを再試行</string>
+    <string name="agents_todo_image_failed_short">失敗</string>
+    <string name="agents_todo_add_images">画像を追加</string>
+    <string name="agents_todo_images_hint">JPEG または PNG · 最大 %1$d 枚 · 大きい画像は 1 MiB 以内に自動調整します</string>
+    <string name="agents_todo_images_uploading">アップロード中…</string>
+    <string name="agents_todo_image_type">「%1$s」は JPEG または PNG 画像にしてください</string>
+    <string name="agents_todo_image_source_too_big">「%1$s」は大きすぎて準備できません（%2$d MiB・%3$d メガピクセルまで）</string>
+    <string name="agents_todo_image_unreadable">「%1$s」を JPEG または PNG 画像として読み込めません</string>
+    <string name="agents_todo_image_too_long">「%1$s」は長すぎて、%2$d ピクセルに収めると読めなくなります。切り抜くか分割してください</string>
+    <string name="agents_todo_image_not_prepared">「%1$s」を準備できませんでした。破損しているか、細かすぎて読める大きさのまま 1 MiB に収まりません</string>
+    <string name="agents_todo_images_limit">画像は最大 %1$d 枚です</string>
+    <string name="agents_todo_images_unsupported">この Persona サーバーは ToDo の画像に対応していません。すべてのアシスタントを更新してから追加してください。</string>
+    <string name="agents_todo_images_not_saved">Persona サーバーに画像が保存されませんでした。下書きは残っています。もう一度お試しください。</string>
+    <string name="agents_todo_images_cleanup_failed">画像のない ToDo が作成され、削除できませんでした。下書きは残っています。ToDo 一覧を確認してください。</string>
+    <string name="agents_todo_image_remove">「%1$s」を削除</string>
+    <string name="agents_todo_image_remove_confirm_title">画像を削除しますか？</string>
+    <string name="agents_todo_image_remove_confirm_body">この新規 ToDo から「%1$s」を削除しますか？</string>
+    <string name="agents_todo_image_remove_confirm_action">削除</string>
+    <string name="agents_todo_image_removed">「%1$s」を削除しました</string>
+    <plurals name="agents_todo_images_preparing">
+        <item quantity="other">%1$d 枚の画像を準備中…</item>
+    </plurals>
+
+    <!-- 依存トポロジー図（Web TodoRequestGraph.tsx / request-graph.json 準拠） -->
+    <string name="agents_todo_graph_title">依存トポロジー</string>
+    <string name="agents_todo_graph_root_label">依頼</string>
+    <string name="agents_todo_graph_root_quote">あなたの言葉：%1$s</string>
+    <string name="agents_todo_graph_progress">完了 %1$d/%2$d</string>
+    <string name="agents_todo_graph_current">現在</string>
+    <string name="agents_todo_graph_waits_for">%1$s 待ち</string>
+    <string name="agents_todo_graph_list_sep">、</string>
+    <string name="agents_todo_graph_no_agent">Agent 未割り当て</string>
+    <string name="agents_todo_graph_tap_hint">左右にスクロールし、ノードをタップして該当 ToDo を開きます</string>
+    <string name="agents_todo_graph_state_queued">待機中</string>
+    <string name="agents_todo_graph_state_ready">着手可</string>
+    <string name="agents_todo_graph_state_working">作業中</string>
+    <string name="agents_todo_graph_state_needs_you">要対応</string>
+    <string name="agents_todo_graph_state_review">レビュー待ち</string>
+    <string name="agents_todo_graph_state_stopped">フォローアップ</string>
+    <string name="agents_todo_graph_state_done">完了</string>
+    <string name="agents_todo_graph_state_cancelled">キャンセル</string>
+    <string name="agents_todo_graph_state_failed">失敗</string>
+    <plurals name="agents_todo_graph_pieces">
+        <item quantity="other">%1$d 件の作業</item>
+    </plurals>
+
+    <!-- 因果トレース（Web TodoCausalTraceSection.tsx 準拠） -->
+    <string name="agents_todo_causal_trace_title">因果トレース</string>
+    <string name="agents_todo_causal_trace_refresh">更新</string>
+    <string name="agents_todo_causal_trace_loading">トレースを読み込み中…</string>
+    <string name="agents_todo_causal_trace_failed">因果トレースを読み込めませんでした：%1$s</string>
+    <string name="agents_todo_causal_trace_empty">記録された因果トレースイベントはありません。</string>
+    <string name="agents_todo_causal_trace_unavailable">この Persona サーバーでは因果トレースを利用できません。</string>
+    <string name="agents_todo_causal_trace_retry">再試行</string>
+    <string name="agents_todo_causal_trace_open_link">リンクを開く</string>
+    <string name="agents_todo_causal_trace_kind">種別：%1$s</string>
+    <string name="agents_todo_causal_trace_ref">参照：%1$s</string>
+    <string name="agents_todo_causal_trace_cat_lifecycle">ライフサイクル</string>
+    <string name="agents_todo_causal_trace_cat_queue">キュー</string>
+    <string name="agents_todo_causal_trace_cat_blocker">ブロッカー</string>
+    <string name="agents_todo_causal_trace_cat_recovery">復旧</string>
+    <string name="agents_todo_causal_trace_cat_review">レビュー</string>
+    <string name="agents_todo_causal_trace_cat_supervision">監督</string>
+    <string name="agents_todo_causal_trace_cat_pr">PR</string>
+</resources>

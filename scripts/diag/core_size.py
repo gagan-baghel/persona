@@ -25,12 +25,19 @@ PROGRAMS = ("personad", "persona-hub", "persona-manager")
 MODULES = "server/internal/modules/"
 
 
+def _validate_ref(ref):
+    if (not isinstance(ref, str) or not ref.strip() or ref.startswith("-")
+            or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in ref)):
+        raise ValueError(f"invalid git ref: {ref!r}")
+
+
 def lines(data):
-    return data.count(b"\n")
+    return len(data.splitlines())
 
 
 def count(ref):
     """Core and per-module line counts at ref, straight from git's objects."""
+    _validate_ref(ref)
     git = ["git", "-C", str(ROOT)]
     paths = subprocess.check_output([*git, "ls-tree", "-r", "--name-only", "-z", ref, "--", "server"])
     # Unlike a server directory archive, the Go pathspec would fail on a ref with no matches.
@@ -45,7 +52,7 @@ def count(ref):
                     continue
                 n = lines(tar.extractfile(m).read())
                 test = m.name.endswith("_test.go")
-                if m.name.startswith(MODULES):
+                if m.name.startswith(MODULES) and "/" in m.name[len(MODULES):]:
                     mid = m.name[len(MODULES):].split("/", 1)[0]
                     row = modules.setdefault(mid, {"lines": 0, "test_lines": 0})
                     row["test_lines" if test else "lines"] += n
@@ -63,14 +70,21 @@ def count(ref):
 
 def sizes(ref):
     """Stripped binary sizes at ref, default and core-only."""
+    _validate_ref(ref)
     out = {}
     with tempfile.TemporaryDirectory(prefix="persona-core-size.") as tmp:
         src = Path(tmp) / "src"
         src.mkdir()
-        archive = subprocess.Popen(["git", "-C", str(ROOT), "archive", "--format=tar", ref, "server", "sdk/go"],
-                                   stdout=subprocess.PIPE)
-        subprocess.run(["tar", "-x", "-C", str(src)], stdin=archive.stdout, check=True)
-        if archive.wait() != 0:
+        with subprocess.Popen(
+            ["git", "-C", str(ROOT), "archive", "--format=tar", ref, "--", "server", "sdk/go"],
+            stdout=subprocess.PIPE,
+        ) as archive:
+            try:
+                subprocess.run(["tar", "-x", "-C", str(src)], stdin=archive.stdout, check=True)
+            except BaseException:
+                archive.kill()
+                raise
+        if archive.returncode != 0:
             raise SystemExit(f"git archive {ref} failed")
         env = dict(os.environ, GOFLAGS="")  # the flags below only, the same for both builds
         for label, tags in (("default", []), ("core_only", ["-tags", "persona_core_only"])):
@@ -111,8 +125,16 @@ def main():
     a = ap.parse_args()
     results = {}
     for ref in a.refs:
-        commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--verify", ref + "^{commit}"], check=True,
-                                capture_output=True, text=True).stdout.strip()
+        try:
+            _validate_ref(ref)
+        except ValueError as exc:
+            raise SystemExit(f"core_size: {exc}")
+        rev = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--verify", ref + "^{commit}"],
+                             capture_output=True, text=True)
+        if rev.returncode != 0:
+            detail = rev.stderr.strip() or f"unknown revision {ref!r}"
+            raise SystemExit(f"core_size: {detail}")
+        commit = rev.stdout.strip()
         r = count(commit)
         if not a.no_build:
             r["sizes"] = sizes(commit)

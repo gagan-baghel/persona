@@ -8,5 +8,8 @@
   "tab": "Tab",
   "todo": "To-do",
   "tool": "Tool",
-  "workspace": "Workspace"
+  "workspace": "Workspace",
+  "background_work": "Background work",
+  "task_count_one": "{count} task",
+  "task_count_other": "{count} tasks"
 }

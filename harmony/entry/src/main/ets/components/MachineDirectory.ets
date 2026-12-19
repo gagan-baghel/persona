@@ -1,10 +1,12 @@
 import { i18n } from '@kit.LocalizationKit';
-import { relativeActivityDate } from '../core/PhoneDate';
+import { phoneWhenText } from '../core/PhoneDate';
+import { WorkingPeerOrder } from '../core/WorkingPeerOrder';
 import { LengthMetrics } from '@kit.ArkUI';
 import { Colors } from '../design/Colors';
 import { PhoneStyle } from '../design/PhoneStyle';
 import { Motion } from '../design/Motion';
 import { PhoneOutlineIcon } from '../design/PhoneOutlineIcon';
+import { ButtonStyles } from '../design/Controls';
 import { Symbols } from '../design/Symbols';
 import { tr } from '../design/Strings';
 import { Tokens } from '../design/Tokens';
@@ -13,13 +15,29 @@ import { NeedsYouPulseDot } from './StatusMotionMarks';
 import { workspaceGridColumns, workspaceGridGutter, workspaceHorizontalPadding } from '../core/WorkspaceGrid';
 import { ClientModel } from '../models/ClientModel';
 import { HubProfile, ResourceRow, Wire } from '../models/Wire';
-import { DashboardPoint, MachineAgent, MachineAlert, MachineReading, formatMachineLoad, machineAgents, machineAlerts, machineBytes,
-  machineConcern, machineAgentTimeBeside, machineKey, machineOnline, machinePending, machinePercent, machineTokens, machineTokenTotal,
+import { DashboardPoint, MachineAgent, MachineAlert, MachineReading, formatGpuPercent, formatGpuSummaryText, formatGpuVramUsage, formatMachineLoad, machineAgents, machineAlerts, machineBytes,
+  machineConcern, machineAgentTimeBeside, machineGpus, machineKey, machineOnline, machinePending, machinePercent, machineTokens, machineTokenTotal,
   dashboardLabelTicks, dashboardTickLeft, machineTrace, machineAvatarSymbol, osFamily, percentOf } from '../models/MachineDashboard';
+import type { MachineGpuReading, MachineProblem } from '../models/MachineDashboard';
 import { nativeEnvironment } from '../platform/NativeEnvironment';
 import { MachineChart } from './MachineChart';
+import { MachineLimitSheet } from './MachineLimitSheet';
+import { BlockedCodexDirsSheet } from './BlockedCodexDirsSheet';
 import { MachineSubscriptionUsage,SubscriptionAccount } from '../models/MachineSubscriptionUsage';
 import { MachineSubscriptionCards } from './MachineSubscriptionCards';
+import { parseCoreUsages } from '../core/MachineOps';
+import { supportsTerminalsDirectory } from '../core/HomeTerminal';
+import { MachineRemoveSection } from './RemovalActions';
+import {
+  MachineAlertChips,
+  MachineClipboardSection,
+  MachineComputerControlSection,
+  MachineCoreBarsCard,
+  MachineDesktopSection,
+  MachineEngineSection,
+  MachineNodeDoctorSection,
+  machineAlertDisplayLabel
+} from './MachineOpsSections';
 
 const MARKS: Record<string,Resource> = {
   'macos':$r('app.media.machine_os_macos'), 'ubuntu':$r('app.media.machine_os_ubuntu'), 'debian':$r('app.media.machine_os_debian'),
@@ -90,18 +108,18 @@ class ComputerCard {
   readonly priority: number;
   readonly tokens: number;
   readonly stamp: string;
-  constructor(row:ResourceRow, sessions:ResourceRow[], sample?:MachineReading,pagedOrder:boolean=false) {
+  constructor(row:ResourceRow, sessions:ResourceRow[], sample?:MachineReading, pagedOrder: boolean = false, order?: WorkingPeerOrder) {
     this.row = row; this.raw = row.data(); this.sample = sample;
     this.key = machineKey(row.group,row.manager,row.id);
     this.system = sample && Object.keys(sample.system).length ? sample.system : Wire.object(this.raw,'system');
     this.online = machineOnline(row); this.pending = machinePending(this.raw);
     this.family = osFamily(this.system, Wire.text(this.raw,'os'));
     this.avatarSymbol = machineAvatarSymbol(Wire.text(this.raw,'icon'));
-    this.agents = machineAgents(sessions,pagedOrder); this.alerts = this.online ? machineAlerts(sample,this.system) : [];
+    this.agents = machineAgents(sessions, pagedOrder, order); this.alerts = this.online ? machineAlerts(sample,this.system) : [];
     this.needs = this.agents.filter((a:MachineAgent) => a.counted === 'needs_you').length;
     this.working = this.agents.filter((a:MachineAgent) => a.counted === 'working').length;
     this.idle = this.agents.length - this.needs - this.working;
-    this.priority = machineConcern(this.raw,this.online,this.alerts,this.needs);
+    this.priority = machineConcern(this.raw,this.online,this.alerts,this.needs,sample?.latest);
     this.tokens = sample ? machineTokenTotal(Wire.object(sample.usage,'today')) : 0;
     this.stamp = JSON.stringify([this.key,row.raw,sample?.latest,sample?.usage,this.needs,this.working,this.idle]);
   }
@@ -123,17 +141,17 @@ struct MachineTimeAxis {
   build() {
     Stack({alignContent:Alignment.TopStart}) {
       // This native label reserves a full line and measures the actual scaled, tabular clock face.
-      Text('00:00').fontSize(10).maxFontScale(Tokens.interfaceScaleFor(10)).fontFeature('tnum 1').visibility(Visibility.Hidden)
+      Text('00:00').fontSize(10).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.interfaceScaleFor(10)).fontFeature(Tokens.tabularNumerals).visibility(Visibility.Hidden)
         .onAreaChange((_:Area,area:Area) => { this.labelWidth = Math.ceil(Number(area.width)); })
       if (this.ticks.length) {
         ForEach(this.ticks,(time:number) => {
-          Text(clockLabel(time)).fontSize(10).maxFontScale(Tokens.interfaceScaleFor(10)).fontFeature('tnum 1').fontColor(Colors.secondary)
+          Text(clockLabel(time)).fontSize(10).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.interfaceScaleFor(10)).fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary)
             .position({x:dashboardTickLeft(time,this.end,this.seconds,this.axisWidth,this.labelWidth),y:0})
         },(time:number) => String(time))
       } else {
-        Flex({wrap:FlexWrap.Wrap,justifyContent:FlexAlign.SpaceBetween}) {
-          Text(clockLabel(this.end-this.seconds)).fontSize(10).maxFontScale(Tokens.interfaceScaleFor(10)).fontFeature('tnum 1').fontColor(Colors.secondary)
-          Text(clockLabel(this.end)).fontSize(10).maxFontScale(Tokens.interfaceScaleFor(10)).fontFeature('tnum 1').fontColor(Colors.secondary)
+        Flex({wrap:FlexWrap.Wrap,alignItems:ItemAlign.Center,alignContent:FlexAlign.Center,justifyContent:FlexAlign.SpaceBetween}) {
+          Text(clockLabel(this.end-this.seconds)).fontSize(10).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.interfaceScaleFor(10)).fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary)
+          Text(clockLabel(this.end)).fontSize(10).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.interfaceScaleFor(10)).fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary)
         }.width('100%')
       }
     }.width('100%').accessibilityLevel('no-hide-descendants')
@@ -153,9 +171,13 @@ export struct MachineDirectory {
   @Param selected: ResourceRow | undefined = undefined;
   @Event onManage: () => void = () => {};
   @Event onMachine: (row: ResourceRow) => void = () => {};
+  @Event onComputer: (row: ResourceRow) => void = () => {};
+  @Event onComputerUnlock: (row: ResourceRow) => void = () => {};
   @Event onDetails: (row: ResourceRow) => void = () => {};
   @Event onSession: (row: ResourceRow) => void = () => {};
   @Event onStorageMap: (row: ResourceRow) => void = () => {};
+  @Event onTerminals: (row: ResourceRow) => void = () => {};
+  @Event onRemoved: (machineId: string) => void = (_machineId: string) => {};
   @Local private readings: Map<string,MachineReading> = new Map();
   @Local private subscriptionUsage: MachineSubscriptionUsage = new MachineSubscriptionUsage();
   @Local private detailSample: MachineReading | undefined = undefined;
@@ -167,6 +189,14 @@ export struct MachineDirectory {
   @Local private range: number = 0;
   @Local private shownRange: number = 0;
   @Local private inspected: number = 0;
+  @Local private limitSheetOpen: boolean = false;
+  @Local private limitSheetMachineKey: string = '';
+  @Local private limitSheetMachineName: string = '';
+  @Local private limitSheetKind: 'processes' | 'open_files' = 'processes';
+  @Local private limitSheetFallback: MachineProblem | undefined = undefined;
+  @Local private codexDirsSheetOpen: boolean = false;
+  @Local private codexDirsMachineId: string = '';
+  @Local private codexDirsMachineName: string = '';
   private revision: number = 0;
   private timer: number = -1;
   private bound: string = '';
@@ -183,6 +213,7 @@ export struct MachineDirectory {
     this.revision++;
     if (this.timer !== -1) clearTimeout(this.timer);
     this.timer = -1; this.loading = false; this.refreshing = false;
+    this.codexDirsSheetOpen = false;
   }
   private sync(roster:boolean):void {
     this.stop();
@@ -193,7 +224,15 @@ export struct MachineDirectory {
       this.bound = identity; this.readings = new Map(); this.detailSample = undefined; this.expanded = false;
       this.inspected = 0; this.range = 0; this.shownRange = 0; this.failed = false;
     }
-    if (this.active && this.model.connected) this.load(this.revision,roster);
+    if (this.active && this.model.connected) {
+      if (this.selected) {
+        const owner = this.model.directoryOwnerFor(this.selected);
+        if (owner?.connected && !owner.demo && typeof owner.prefetchComputerStatus === 'function') {
+          owner.prefetchComputerStatus(this.selected).catch(() => {});
+        }
+      }
+      this.load(this.revision,roster);
+    }
   }
   private async load(revision:number, roster:boolean):Promise<void> {
     const root = this.model, epoch = root.connectionGeneration(), scope = root.scope();
@@ -266,7 +305,9 @@ export struct MachineDirectory {
       return !profile.manager || (!this.settingsScope && this.model.managers.length <= 1) || r.manager === profile.manager;
     });
   }
+  private workingAgentOrder?: WorkingPeerOrder;
   @Computed get cards(): ComputerCard[] {
+    this.workingAgentOrder = this.selected ? new WorkingPeerOrder(this.selected.key(), this.workingAgentOrder) : undefined;
     const sessions = new Map<string,ResourceRow[]>();
     for (const s of this.model.directorySessions) {
       const key = machineKey(s.group,s.manager,s.machine);
@@ -276,7 +317,8 @@ export struct MachineDirectory {
     return this.visibleRows.map((r:ResourceRow) => {
       const key = machineKey(r.group,r.manager,r.id);
       const owner=this.model.directoryOwnerFor(r);
-      return new ComputerCard(r,sessions.get(key) || [],this.selected ? this.detailSample : this.readings.get(key),owner?.features.includes('sessions_list')===true);
+      return new ComputerCard(r,sessions.get(key) || [],this.selected ? this.detailSample : this.readings.get(key),
+        owner?.features.includes('sessions_list')===true, this.workingAgentOrder);
     }).sort((a:ComputerCard,b:ComputerCard) => a.priority-b.priority);
   }
   @Computed get shares(): ComputerCard[] {
@@ -295,6 +337,7 @@ export struct MachineDirectory {
   private machineColumns(): number {
     return workspaceGridColumns(this.paneWidth, nativeEnvironment.fontScale, 3);
   }
+  @Computed get isCompact(): boolean { return nativeEnvironment.isCompactSlab || Tokens.isCompactWidth(this.paneWidth); }
   private machineSidePadding(): number {
     return workspaceHorizontalPadding(this.paneWidth);
   }
@@ -329,7 +372,7 @@ export struct MachineDirectory {
     }
     const cores = Wire.number(c.system,'cores'), memory = Wire.number(c.system,'memory');
     return [name,cores ? tr('machine_cpu_cores').replace('{count}',String(cores)) : '',memory ? machineBytes(memory) : '']
-      .filter((v:string) => !!v).join(' · ') || Wire.text(c.raw,'hostname') || Wire.text(c.raw,'ssh_host') || c.row.id;
+      .filter((v:string) => !!v).join(' · ') || Wire.text(c.raw,'hostname') || Wire.text(c.raw,'ssh_host');
   }
   private osColor(c:ComputerCard): ResourceColor {
     if (!c.online) return Colors.secondary;
@@ -341,72 +384,137 @@ export struct MachineDirectory {
       Rect().width(42).height(42).radius(11).fill(this.osColor(c)).opacity(0.13)
       if (MARKS[c.family]) Image(MARKS[c.family]).width(23.5).height(23.5).objectFit(ImageFit.Contain)
         .supportSvg2(true).colorFilter(this.osColor(c))
-      else SymbolGlyph(Symbols.device).fontSize('23vp').fontColor([this.osColor(c)])
+      else SymbolGlyph(Symbols.machine).fontSize('23vp').fontColor([this.osColor(c)])
     }.width(42).height(42).accessibilityLevel('no')
   }
   @Builder count(label:string,n:number,tint:ResourceColor,dot:ResourceColor) {
     Row({space:6}) {
       Circle().width(PhoneStyle.sidebarMetric(7,nativeEnvironment.fontScale)).height(PhoneStyle.sidebarMetric(7,nativeEnvironment.fontScale))
         .fill(n ? dot : Colors.tertiary)
-      Text(String(n)).fontSize(Tokens.body).maxFontScale(Tokens.interfaceFontMaxScale).fontWeight(FontWeight.Medium).fontColor(n ? tint : Colors.secondary)
-      Text(label).fontSize(12).maxFontScale(Tokens.interfaceScaleFor(12)).fontColor(Colors.secondary).maxLines(1)
+      Text(String(n)).fontSize(Tokens.typeSize('bodyUi', this.isCompact)).minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi')).fontFeature(Tokens.tabularNumerals).fontWeight(FontWeight.Medium).fontColor(n ? tint : Colors.secondary)
+      Text(label).fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontColor(Colors.secondary).maxLines(1)
     }.constraintSize({minWidth:'30%'}).flexGrow(1).flexShrink(0)
   }
-  @Builder tag(a:MachineAlert) {
-    Row({space:Tokens.spaceXs}) {
-      SymbolGlyph(a.severity === 2 ? $r('sys.symbol.exclamationmark_circle_fill') : $r('sys.symbol.exclamationmark_triangle_fill')).fontSize('12vp').fontColor([a.severity === 2 ? Colors.danger : Colors.working])
-      Text(tr(a.key)).fontSize(Tokens.typeLabel).maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel)).fontWeight(FontWeight.Medium).fontColor(Colors.ink)
-    }.padding({left:Tokens.spaceS,right:Tokens.spaceS,top:Tokens.spaceXs,bottom:Tokens.spaceXs}).borderRadius(Tokens.radiusCapsule)
-      .backgroundColor(a.severity === 2 ? Colors.dangerWash : Colors.workingWash)
+  private openLimitSheet(card: ComputerCard, alert: MachineAlert): void {
+    if (!alert.problem || (alert.kind !== 'processes' && alert.kind !== 'open_files')) return;
+    this.limitSheetMachineKey = card.key;
+    this.limitSheetMachineName = card.row.title && card.row.title !== card.row.id ? card.row.title : (card.row.title || card.row.id || tr('machine'));
+    this.limitSheetKind = alert.kind === 'open_files' ? 'open_files' : 'processes';
+    this.limitSheetFallback = alert.problem;
+    this.limitSheetOpen = true;
+  }
+
+  private liveLimitSample(): Record<string, Object> | undefined {
+    if (this.selected) return this.detailSample?.latest;
+    return this.readings.get(this.limitSheetMachineKey)?.latest;
+  }
+
+  @Builder limitSheetBuilder() {
+    if (this.limitSheetFallback) {
+      MachineLimitSheet({
+        machineName: this.limitSheetMachineName,
+        kind: this.limitSheetKind,
+        fallbackProblem: this.limitSheetFallback,
+        liveSample: this.liveLimitSample(),
+        onClose: () => { this.limitSheetOpen = false; }
+      })
+    }
+  }
+  private canViewScreen(row: ResourceRow): boolean {
+    const owner = this.model.directoryOwnerFor(row);
+    return this.active && !!this.selected && this.selected.key() === row.key() &&
+      !!owner && owner.connected && !owner.demo && row.supportsScreen();
   }
   @Builder summary(c:ComputerCard, selected:boolean) {
     Column({space:Tokens.inset}) {
       Row({space:Tokens.inset}) {
         this.osMark(c)
         Column({space:2}) {
-          if (!selected) Text(c.row.title || c.row.id).fontSize(17).maxFontScale(Tokens.interfaceFontMaxScale).lineHeight(this.overviewTextHeight(20.33,27.67)).fontWeight(FontWeight.Bold).fontColor(Colors.ink).maxLines(1)
-          Text(this.hardware(c)).fontSize(12).maxFontScale(Tokens.interfaceScaleFor(12)).lineHeight(selected ? undefined : this.overviewTextHeight(14.33,21.67)).fontColor(Colors.secondary).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
-          if (selected && c.online && c.sample && Wire.has(c.sample.latest,'load'))
-            Text(tr('machine_load')+' '+formatMachineLoad(Wire.number(c.sample.latest,'load',-1),Wire.number(c.system,'cores'),tr('machine_load_per_core')))
-              .fontSize(12).maxFontScale(Tokens.interfaceScaleFor(12)).fontColor(Colors.secondary).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+          if (!selected) {
+            Row({space:Tokens.spaceS}) {
+              Text(c.row.title && c.row.title !== c.row.id ? c.row.title : tr('machine'))
+                .fontSize(Tokens.typeSize('cardTitle', this.isCompact)).minFontScale(Tokens.typeMinScale('cardTitle')).maxFontScale(Tokens.typeMaxScale('cardTitle'))
+                .lineHeight(Tokens.typeLineHeightVp('cardTitle', nativeEnvironment.fontScale, this.isCompact)).fontWeight(FontWeight.Bold).fontColor(Colors.ink)
+                .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1)
+              Column({space:2}) {
+                Row({space:4}) {
+                  if (c.online && !c.pending) NeedsYouPulseDot({dotSize:6,tint:Colors.positive,surface:Colors.card(this.selected !== undefined),bordered:false})
+                  Text(this.status(c)).fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).lineHeight(Tokens.typeLineHeightVp('label', nativeEnvironment.fontScale, this.isCompact)).fontWeight(FontWeight.Medium).fontColor(c.pending ? Colors.working : c.online ? Colors.positive : Colors.secondary)
+                }.alignItems(VerticalAlign.Center)
+                if (!c.online && this.ageLabel(Date.parse(Wire.text(c.raw,'last_seen')))) Text(this.ageLabel(Date.parse(Wire.text(c.raw,'last_seen'))))
+                  .fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('badge')).maxFontScale(Tokens.typeMaxScale('label')).fontFeature(Tokens.tabularNumerals)
+                  .lineHeight(Tokens.typeLineHeightVp('label', nativeEnvironment.fontScale, this.isCompact)).fontColor(Colors.tertiary)
+              }.alignItems(HorizontalAlign.End).flexShrink(0)
+            }.width('100%').alignItems(VerticalAlign.Top)
+            Text(this.hardware(c)).fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontFeature(Tokens.tabularNumerals).lineHeight(Tokens.typeLineHeightVp('label', nativeEnvironment.fontScale, this.isCompact)).fontColor(Colors.secondary).width('100%').maxLines(this.isCompact && nativeEnvironment.fontScale >= 1.3 ? 2 : 1).textOverflow({overflow:TextOverflow.Ellipsis})
+          } else {
+            Row({space:Tokens.spaceS}) {
+              Text(this.hardware(c)).fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary).maxLines(this.isCompact && nativeEnvironment.fontScale >= 1.3 ? 2 : 1).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1)
+              Column({space:2}) {
+                Row({space:4}) {
+                  if (c.online && !c.pending) NeedsYouPulseDot({dotSize:6,tint:Colors.positive,surface:Colors.card(this.selected !== undefined),bordered:false})
+                  Text(this.status(c)).fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontWeight(FontWeight.Medium).fontColor(c.pending ? Colors.working : c.online ? Colors.positive : Colors.secondary)
+                }.alignItems(VerticalAlign.Center)
+                if (!c.online && this.ageLabel(Date.parse(Wire.text(c.raw,'last_seen')))) Text(this.ageLabel(Date.parse(Wire.text(c.raw,'last_seen'))))
+                  .fontSize(Tokens.typeSize('badge', this.isCompact)).minFontScale(Tokens.typeMinScale('badge')).maxFontScale(Tokens.typeMaxScale('label')).fontFeature(Tokens.tabularNumerals)
+                  .fontColor(Colors.secondary)
+              }.alignItems(HorizontalAlign.End).flexShrink(0)
+            }.width('100%').alignItems(VerticalAlign.Top)
+            if (c.online && !c.pending)
+              Text(tr('machine_load')+' '+(c.sample && Wire.has(c.sample.latest,'load') ?
+                formatMachineLoad(Wire.number(c.sample.latest,'load',-1),Wire.number(c.system,'cores'),tr('machine_load_per_core')) : '—'))
+                .fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+          }
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        Column({space:2}) {
-          Row({space:4}) {
-            if (c.online && !c.pending) NeedsYouPulseDot({dotSize:6,tint:Colors.positive,surface:Colors.card(this.selected !== undefined),bordered:false})
-            Text(this.status(c)).fontSize(12).maxFontScale(Tokens.interfaceScaleFor(12)).lineHeight(selected ? undefined : this.overviewTextHeight(14.33,21.67)).fontWeight(FontWeight.Medium).fontColor(c.pending ? Colors.working : c.online ? Colors.positive : Colors.secondary)
-          }.alignItems(VerticalAlign.Center)
-          if (!c.online && this.ageLabel(Date.parse(Wire.text(c.raw,'last_seen')))) Text(this.ageLabel(Date.parse(Wire.text(c.raw,'last_seen'))))
-            .fontSize(selected ? 11 : 12).maxFontScale(Tokens.interfaceScaleFor(selected ? 11 : 12))
-            .lineHeight(selected ? undefined : this.overviewTextHeight(14.33,21.67)).fontColor(selected ? Colors.secondary : Colors.tertiary)
-        }.alignItems(HorizontalAlign.End)
-      }.width('100%')
-      if (c.alerts.length > 0) Flex({wrap:FlexWrap.Wrap,space:{main:LengthMetrics.vp(6),cross:LengthMetrics.vp(3)}}) {
-        ForEach(c.alerts,(a:MachineAlert) => { this.tag(a) },(a:MachineAlert) => a.key+String(a.severity))
-      }.width('100%')
-      if (c.online) Flex({wrap:FlexWrap.Wrap,space:{main:LengthMetrics.vp(8),cross:LengthMetrics.vp(4)}}) {
+      }.width('100%').alignItems(VerticalAlign.Top)
+      if (c.alerts.length > 0) {
+        MachineAlertChips({
+          alerts: c.alerts,
+          compact: this.isCompact,
+          machineId: c.row.id,
+          hasStorageMap: true,
+          onSelectLimit: (a: MachineAlert) => this.openLimitSheet(c, a),
+          onSelectDisk: () => this.onStorageMap(c.row)
+        })
+      }
+      if (c.online) Flex({wrap:FlexWrap.Wrap,alignItems:ItemAlign.Center,alignContent:FlexAlign.Center,space:{main:LengthMetrics.vp(8),cross:LengthMetrics.vp(4)}}) {
         this.count(tr('needs_you'),c.needs,Colors.needs,Colors.needsMark)
         this.count(tr('working'),c.working,Colors.working,Colors.workingMark)
         this.count(tr('machine_agent_idle'),c.idle,Colors.ink,Colors.tertiary)
       }.width('100%').padding({left:12,right:12,top:8,bottom:8}).borderRadius(Tokens.radiusControl).backgroundColor($r('app.color.machine_count_surface'))
       else if (this.reason(c)) Column({space:selected ? 4 : 2}) {
-        Text(this.reason(c)).fontSize(12).maxFontScale(Tokens.interfaceScaleFor(12)).lineHeight(selected ? undefined : this.overviewTextHeight(14.33,21.67))
+        Text(this.reason(c)).fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).lineHeight(selected ? undefined : Tokens.typeLineHeightVp('label', nativeEnvironment.fontScale, this.isCompact))
           .lineSpacing(LengthMetrics.vp(selected ? 0 : 2),{onlyBetweenLines:true}).fontColor(Colors.secondary).maxLines(selected ? 6 : 3)
         if (Wire.text(c.raw,'error') && Wire.text(c.raw,'error') !== this.reason(c))
-          Text(Wire.text(c.raw,'error')).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).lineHeight(selected ? undefined : this.overviewTextHeight(15.67,23)).fontColor(Colors.tertiary).maxLines(selected ? 7 : 1).textOverflow({overflow:TextOverflow.Ellipsis})
+          Text(Wire.text(c.raw,'error')).fontSize(Tokens.typeSize('caption', this.isCompact)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).lineHeight(selected ? undefined : Tokens.typeLineHeightVp('caption', nativeEnvironment.fontScale, this.isCompact)).fontColor(Colors.tertiary).maxLines(selected ? 7 : 1).textOverflow({overflow:TextOverflow.Ellipsis})
       }.width('100%').alignItems(HorizontalAlign.Start)
       if (Wire.bool(c.raw,'node_mismatch') || Wire.bool(c.raw,'deploying')) Text(tr(Wire.bool(c.raw,'deploying') ? 'admin_node_deploying' : 'machine_update_needed'))
-        .fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.working)
+        .fontSize(Tokens.typeSize('caption', this.isCompact)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontColor(Colors.working)
       if (!selected && c.online && c.sample && Object.keys(c.sample.latest).length) this.metrics(c.sample,Wire.number(c.system,'cores'))
+      if (!selected && c.online && c.sample && machineGpus(c.sample).length > 0) this.summaryGpuStrip(c.row.id, machineGpus(c.sample))
       if (!selected) {
-        Button({type:ButtonType.Normal}) {
-          Row({space:Tokens.spaceS}) {
-            SymbolGlyph($r('sys.symbol.externaldrive')).fontSize('15vp').fontColor([Colors.link])
-            Text(tr('storage_map_title')).fontSize(Tokens.typeSecondary).maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
-              .fontWeight(FontWeight.Medium).fontColor(Colors.link).layoutWeight(1)
-            SymbolGlyph(Symbols.expand).fontSize('12vp').fontColor([Colors.tertiary])
-          }.width('100%').constraintSize({minHeight:Tokens.controlBar}).padding({left:Tokens.spaceS,right:Tokens.spaceS})
-        }.width('100%').padding(0).backgroundColor(Colors.control).borderRadius(Tokens.radiusControl)
-          .onClick(() => { Haptics.tap(); this.onStorageMap(c.row); }).id('machines.storage_map.'+c.row.id)
+        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, alignContent: FlexAlign.Center, space: { main: LengthMetrics.vp(Tokens.spaceXs), cross: LengthMetrics.vp(Tokens.spaceXs) } }) {
+          Button({type:ButtonType.Normal}) {
+            Row({space:Tokens.spaceS}) {
+              SymbolGlyph($r('sys.symbol.externaldrive')).fontSize('15vp').fontColor([Colors.link])
+              Text(tr('storage_map_title')).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
+                .fontWeight(FontWeight.Medium).fontColor(Colors.link).layoutWeight(1)
+              SymbolGlyph(Symbols.expand).fontSize('12vp').fontColor([Colors.tertiary])
+            }.width('100%').constraintSize({minHeight:Tokens.controlBar}).padding({left:Tokens.spaceM,right:Tokens.spaceM})
+          }.constraintSize({ minWidth: 130 }).flexGrow(1).padding(0).backgroundColor(Colors.control).borderRadius(Tokens.radiusControl)
+            .onClick(() => { Haptics.tap(); this.onStorageMap(c.row); }).id('machines.storage_map.'+c.row.id)
+          if (c.online && !c.pending && this.model.features.includes('terminal_panes')) {
+            Button({type:ButtonType.Normal}) {
+              Row({space:Tokens.spaceS}) {
+                SymbolGlyph($r('sys.symbol.code')).fontSize('15vp').fontColor([Colors.link])
+                Text(tr('terminals_title')).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
+                  .fontWeight(FontWeight.Medium).fontColor(Colors.link).layoutWeight(1)
+                SymbolGlyph(Symbols.expand).fontSize('12vp').fontColor([Colors.tertiary])
+              }.width('100%').constraintSize({minHeight:Tokens.controlBar}).padding({left:Tokens.spaceM,right:Tokens.spaceM})
+            }.constraintSize({ minWidth: 130 }).flexGrow(1).padding(0).backgroundColor(Colors.control).borderRadius(Tokens.radiusControl)
+              .onClick(() => { Haptics.tap(); this.onTerminals(c.row); }).id('machines.terminals.'+c.row.id)
+          }
+        }.width('100%')
       }
     }.width('100%').padding(14).alignItems(HorizontalAlign.Start).backgroundColor(Colors.card(this.selected !== undefined)).borderRadius(PhoneStyle.cardRadius)
       .border({width:c.alerts.length ? 0.8 : PhoneStyle.surfaceEdgeWidth(0.5),
@@ -415,12 +523,12 @@ export struct MachineDirectory {
       .shadow(PhoneStyle.cardElevation(nativeEnvironment.dark))
       .onClick(() => { Haptics.tap(); if (selected) this.onDetails(c.row); else this.onMachine(c.row); })
       .accessibilityGroup(true).accessibilityText([c.row.title,this.status(c),this.hardware(c),c.online ? [c.needs+' '+tr('needs_you'),c.working+' '+tr('working'),c.idle+' '+tr('machine_agent_idle')].join(' · ') : this.reason(c),
-        ...c.alerts.map((a:MachineAlert) => tr(a.key))].filter((v:string) => !!v).join(' · ')).id(selected ? 'machines.selected' : 'machines.row')
+        ...c.alerts.map((a:MachineAlert) => machineAlertDisplayLabel(a))].filter((v:string) => !!v).join(' · ')).id(selected ? 'machines.selected' : 'machines.row')
   }
 
   private ageLabel(stamp: number): string {
     const locale = this.model.language === 'default' ? i18n.getSystemLanguage() : this.model.language;
-    return relativeActivityDate(stamp, this.chartEnd * 1000, locale, tr('agent_time_just_now'), tr('kb_minutes_ago'), tr('kb_yesterday'));
+    return phoneWhenText(stamp, this.chartEnd * 1000, locale);
   }
   private historyTitle(key: string): string {
     if (key !== 'mem') return this.label(key);
@@ -454,28 +562,33 @@ export struct MachineDirectory {
   @Builder metricCell(m:MachineReading,key:string,cores:number = Wire.number(m.system,'cores')) {
     Column({space:4}) {
       Row({space:3}) {
-        Text(this.label(key)).fontSize(12).maxFontScale(Tokens.interfaceScaleFor(12)).fontColor(Colors.secondary).maxLines(1)
+        Text(this.label(key)).fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontColor(Colors.secondary).maxLines(1)
         if (key === 'cpu' && this.latest(m,key) >= 75 || key === 'mem' && this.latest(m,key) >= 80)
           SymbolGlyph($r('sys.symbol.exclamationmark_circle')).fontSize('10vp').fontColor([this.latest(m,key) >= 90 ? Colors.danger : Colors.working])
       }
-      Text((key === 'network' ? '↓ ' : '') + this.present(key,this.latest(m,key))).fontSize(Tokens.body).maxFontScale(Tokens.interfaceFontMaxScale)
-        .minFontSize(Tokens.interfaceFontVp(12,nativeEnvironment.fontScale)).maxFontSize(Tokens.interfaceFontVp(Tokens.body,nativeEnvironment.fontScale))
-        .fontWeight(FontWeight.Bold).fontColor(Colors.ink).maxLines(1)
-      Text(this.metricDetail(m,key,cores) || ' ').fontSize(12).maxFontScale(Tokens.interfaceScaleFor(12))
-        .minFontSize(Tokens.interfaceFontVp(8,nativeEnvironment.fontScale)).maxFontSize(Tokens.interfaceFontVp(12,nativeEnvironment.fontScale)).fontColor(Colors.secondary).maxLines(1)
+      Text((key === 'network' ? '↓ ' : '') + this.present(key,this.latest(m,key))).fontSize(Tokens.typeSize('metricCompact', this.isCompact)).minFontScale(Tokens.typeMinScale('metricCompact')).maxFontScale(Tokens.typeMaxScale('metricCompact'))
+        .minFontSize(Tokens.interfaceFontVp(12,nativeEnvironment.fontScale)).maxFontSize(Tokens.cappedFontVp('metricCompact',nativeEnvironment.fontScale,this.isCompact))
+        .fontFeature(Tokens.tabularNumerals).fontWeight(FontWeight.Bold).fontColor(Colors.ink).maxLines(1)
+      Text(this.metricDetail(m,key,cores) || ' ').fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label'))
+        .minFontSize(Tokens.interfaceFontVp(10,nativeEnvironment.fontScale)).maxFontSize(Tokens.cappedFontVp('label',nativeEnvironment.fontScale,this.isCompact))
+        .fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary).maxLines(1)
       MachineChart({points:machineTrace(m,key,3600,this.chartEnd),end:this.chartEnd,tint:this.tint(key),
         ceiling:key === 'cpu' || key === 'mem' ? 100 : 0,alternateTint:key === 'network' ? this.tint('upload') : '',dark:nativeEnvironment.dark,
-        chartHeight:PhoneStyle.sidebarMetric(30,nativeEnvironment.fontScale)}).margin({top:2})
+        chartHeight:PhoneStyle.sidebarMetric(32,nativeEnvironment.fontScale)}).margin({top:2})
     }.layoutWeight(1).alignItems(HorizontalAlign.Start)
   }
   @Builder metrics(m:MachineReading,cores:number = Wire.number(m.system,'cores')) {
-    if (Math.min(nativeEnvironment.fontScale,Tokens.interfaceScaleFor(12)) < 1.4) Row({space:7}) {
+    if (this.isCompact || (this.paneWidth > 0 && this.paneWidth < 400) || Math.min(nativeEnvironment.fontScale,Tokens.interfaceScaleFor(12)) >= 1.3) Column({space:12}) {
+      Row({space:12}) { this.metricCell(m,'cpu',cores); this.metricCell(m,'mem',cores) }.width('100%')
+      Row({space:12}) {
+        this.metricCell(m,'network',cores)
+        if (Object.keys(m.usage).length) this.metricCell(m,'tokens',cores)
+        else Blank().layoutWeight(1)
+      }.width('100%')
+    }.width('100%')
+    else Row({space:7}) {
       this.metricCell(m,'cpu',cores); this.metricCell(m,'mem',cores); this.metricCell(m,'network',cores)
       if (Object.keys(m.usage).length) this.metricCell(m,'tokens',cores)
-    }.width('100%')
-    else Column({space:8}) {
-      Row({space:9}) { this.metricCell(m,'cpu',cores); this.metricCell(m,'mem',cores) }.width('100%')
-      Row({space:9}) { this.metricCell(m,'network',cores); if (Object.keys(m.usage).length) this.metricCell(m,'tokens',cores) }.width('100%')
     }.width('100%')
   }
 
@@ -484,18 +597,15 @@ export struct MachineDirectory {
     const read = this.totalFor('cache_read'), input = read+this.totalFor('cache_write')+this.totalFor('in');
     return input ? Math.round(100*read/input)+'%' : '—';
   }
-  private overviewTextHeight(regular: number, large: number): string {
-    return String(PhoneStyle.formSize(regular,large,nativeEnvironment.fontScale))+'vp';
-  }
   @Builder stat(key:string,value:string) {
     Column({space:2}) {
-      Text(tr(key)).fontSize(12).maxFontScale(Tokens.interfaceScaleFor(12)).lineHeight(this.overviewTextHeight(14.33,21.67)).fontColor(Colors.secondary)
-      Text(value).fontSize(17).maxFontScale(Tokens.interfaceFontMaxScale).lineHeight(this.overviewTextHeight(20.33,27.67)).fontWeight(FontWeight.Bold).fontColor(Colors.ink).maxLines(1).minFontSize(12).maxFontSize(17)
+      Text(tr(key)).fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).lineHeight(Tokens.typeLineHeightVp('label', nativeEnvironment.fontScale, this.isCompact)).fontColor(Colors.secondary)
+      Text(value).fontSize(Tokens.typeSize('metricCompact', this.isCompact)).minFontScale(Tokens.typeMinScale('metricCompact')).maxFontScale(Tokens.typeMaxScale('metricCompact')).fontFeature(Tokens.tabularNumerals).lineHeight(Tokens.typeLineHeightVp('metricCompact', nativeEnvironment.fontScale, this.isCompact)).fontWeight(FontWeight.Bold).fontColor(Colors.ink).maxLines(1).minFontSize(Tokens.interfaceFontVp(12,nativeEnvironment.fontScale)).maxFontSize(Tokens.cappedFontVp('metricCompact',nativeEnvironment.fontScale,this.isCompact))
     }.alignItems(HorizontalAlign.Start).layoutWeight(1)
   }
   @Builder tokensCard() {
     Column({space:Tokens.inset}) {
-      Text(tr('phone_today_tokens')).fontSize(17).maxFontScale(Tokens.interfaceFontMaxScale).lineHeight(this.overviewTextHeight(20.33,27.67)).fontWeight(FontWeight.Bold).fontColor(Colors.ink)
+      Text(tr('phone_today_tokens')).fontSize(Tokens.typeSize('cardTitle', this.isCompact)).minFontScale(Tokens.typeMinScale('cardTitle')).maxFontScale(Tokens.typeMaxScale('cardTitle')).lineHeight(Tokens.typeLineHeightVp('cardTitle', nativeEnvironment.fontScale, this.isCompact)).fontWeight(FontWeight.Bold).fontColor(Colors.ink)
       Row({space:8}) {
         this.stat('phone_total',machineTokens(this.total))
         this.stat('phone_rate',tr('machine_per_minute').replace('{value}',machineTokens(this.shares.reduce((s:number,c:ComputerCard) => s+Wire.number(c.sample!.usage,'per_minute'),0))))
@@ -507,12 +617,12 @@ export struct MachineDirectory {
             Blank().height(PhoneStyle.sidebarMetric(7,nativeEnvironment.fontScale)).layoutWeight(c.tokens).backgroundColor(Colors.ink).borderRadius(Tokens.radiusBadge).opacity(NEUTRAL_SHADES[Math.min(i,4)])
           },(c:ComputerCard,i:number) => c.key+String(c.tokens)+String(i))
         }.width('100%')
-        Flex({wrap:FlexWrap.Wrap,space:{main:LengthMetrics.vp(6),cross:LengthMetrics.vp(6)}}) {
+        Flex({wrap:FlexWrap.Wrap,alignItems:ItemAlign.Center,alignContent:FlexAlign.Center,space:{main:LengthMetrics.vp(6),cross:LengthMetrics.vp(6)}}) {
           ForEach(this.shares.filter((c:ComputerCard) => c.tokens>0),(c:ComputerCard,i:number) => {
             Row({space:4}) {
               Circle().width(PhoneStyle.sidebarMetric(7,nativeEnvironment.fontScale)).height(PhoneStyle.sidebarMetric(7,nativeEnvironment.fontScale)).fill(Colors.ink).opacity(NEUTRAL_SHADES[Math.min(i,4)])
-              Text(c.row.title).fontSize(12).maxFontScale(Tokens.interfaceScaleFor(12)).lineHeight(this.overviewTextHeight(14.33,21.67)).fontColor(Colors.ink).maxLines(1)
-              Text(machineTokens(c.tokens)).fontSize(12).maxFontScale(Tokens.interfaceScaleFor(12)).lineHeight(this.overviewTextHeight(14.33,21.67)).fontColor(Colors.secondary).maxLines(1)
+              Text(c.row.title).fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).lineHeight(Tokens.typeLineHeightVp('label', nativeEnvironment.fontScale, this.isCompact)).fontColor(Colors.ink).maxLines(1)
+              Text(machineTokens(c.tokens)).fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontFeature(Tokens.tabularNumerals).lineHeight(Tokens.typeLineHeightVp('label', nativeEnvironment.fontScale, this.isCompact)).fontColor(Colors.secondary).maxLines(1)
             }
           },(c:ComputerCard,i:number) => c.key+String(c.tokens)+String(i))
         }.width('100%')
@@ -525,32 +635,39 @@ export struct MachineDirectory {
     Row({space:4}) {
       if (alert) SymbolGlyph($r('sys.symbol.exclamationmark_circle')).fontSize('12vp').fontColor([tint])
       else Circle().width(6).height(6).fill(tint)
-      Text(value).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontWeight(FontWeight.Medium).fontColor(Colors.ink)
+      Text(value).fontSize(Tokens.typeSize('caption', this.isCompact)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontFeature(Tokens.tabularNumerals).fontWeight(FontWeight.Medium).fontColor(Colors.ink)
     }
   }
+  private waitingAgentsLabel(count: number): string {
+    const template = tr('machine_waiting_agents');
+    if (count === 1 && /\{count\}\s+agents\s+need\s+you/i.test(template)) {
+      return template.replace(/\{count\}\s+agents\s+need\s+you/i, '1 agent needs you');
+    }
+    return template.replace('{count}', String(count));
+  }
   @Builder homeStatus() {
-    Flex({wrap:FlexWrap.Wrap,space:{main:LengthMetrics.vp(16),cross:LengthMetrics.vp(4)}}) {
+    Flex({wrap:FlexWrap.Wrap,alignItems:ItemAlign.Center,alignContent:FlexAlign.Center,space:{main:LengthMetrics.vp(16),cross:LengthMetrics.vp(4)}}) {
       this.statusBadge(tr('machine_online_ratio').replace('{online}',String(this.cards.filter((c:ComputerCard) => c.online).length)).replace('{total}',String(this.cards.length)),
         this.cards.every((c:ComputerCard) => c.online) ? Colors.positive : Colors.secondary)
       if (this.cards.some((c:ComputerCard) => c.alerts.length > 0)) this.statusBadge(tr('machine_running_high').replace('{count}',String(this.cards.filter((c:ComputerCard) => c.alerts.length>0).length)),
         this.cards.some((c:ComputerCard) => c.alerts[0]?.severity === 2) ? Colors.danger : Colors.working,true)
-      if (this.cards.some((c:ComputerCard) => c.needs>0)) this.statusBadge(tr('machine_waiting_agents').replace('{count}',String(this.cards.reduce((v:number,c:ComputerCard) => v+c.needs,0))),Colors.needs)
+      if (this.cards.some((c:ComputerCard) => c.needs>0)) this.statusBadge(this.waitingAgentsLabel(this.cards.reduce((v:number,c:ComputerCard) => v+c.needs,0)),Colors.needs)
     }.width('100%').padding({left:4,right:4})
   }
 
   @Builder groupHeader(group:string) {
     if (this.groupCards(group).length) Row({space:6}) {
       Circle().width(7).height(7).fill(this.groupCards(group).some((c:ComputerCard) => this.model.directoryOwnerFor(c.row)?.connected) ? Colors.positive : Colors.secondary)
-      Text(this.model.groupName(this.groupCards(group)[0].row) || group).fontSize(15).maxFontScale(Tokens.interfaceScaleFor(15)).fontWeight(FontWeight.Medium)
+      Text(this.model.groupName(this.groupCards(group)[0].row) || group).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontWeight(FontWeight.Medium)
         .fontColor(Colors.secondary).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis}).flexShrink(1)
-      Text(String(this.groupCards(group).filter((c:ComputerCard) => c.online).length)+'/'+String(this.groupCards(group).length)).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.secondary)
+      Text(String(this.groupCards(group).filter((c:ComputerCard) => c.online).length)+'/'+String(this.groupCards(group).length)).fontSize(Tokens.typeSize('caption', this.isCompact)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary)
     }.width('100%').alignItems(VerticalAlign.Center).padding({left:4,right:4,top:10,bottom:1}).accessibilityGroup(true).id('machines.group.'+group)
   }
 
   @Builder section(title:string,count:string = '') {
     Row({space:6}) {
-      Text(title).fontSize(17).maxFontScale(Tokens.interfaceFontMaxScale).fontWeight(FontWeight.Bold).fontColor(Colors.ink)
-      if (count) Text(count).fontSize(14).maxFontScale(Tokens.interfaceScaleFor(14)).fontColor(Colors.secondary)
+      Text(title).fontSize(Tokens.typeSize('cardTitle', this.isCompact)).minFontScale(Tokens.typeMinScale('cardTitle')).maxFontScale(Tokens.typeMaxScale('cardTitle')).fontWeight(FontWeight.Bold).fontColor(Colors.ink)
+      if (count) Text(count).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary)
     }.width('100%').padding({left:5,top:12,bottom:2})
   }
   private agentInk(a:MachineAgent):ResourceColor {
@@ -569,16 +686,16 @@ export struct MachineDirectory {
   }
   @Builder agentWords(a: MachineAgent) {
     Column({space:4}) {
-      Text(a.row.title || tr('agent_untitled')).fontSize(17).maxFontScale(Tokens.interfaceScaleFor(17))
+      Text(a.row.title || tr('agent_untitled')).fontSize(Tokens.typeSize('cardTitle', this.isCompact)).minFontScale(Tokens.typeMinScale('cardTitle')).maxFontScale(Tokens.typeMaxScale('cardTitle'))
         .fontWeight(a.state === 'unread' ? FontWeight.Bold : FontWeight.Medium).fontColor(Colors.ink)
         .maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis}).id('machines.agent.title')
-      if (a.note) Text(a.note).fontSize(15).maxFontScale(Tokens.interfaceScaleFor(15)).fontColor(Colors.secondary)
+      if (a.note) Text(a.note).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor(Colors.secondary)
         .lineSpacing(LengthMetrics.vp(3), {onlyBetweenLines:true}).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis}).id('machines.agent.preview')
       Row({space:4}) {
         Text() {
           if (a.stateLabel) Span(tr(a.stateLabel)).fontWeight(FontWeight.Medium).fontColor(this.agentInk(a))
           if (a.context) Span((a.stateLabel ? ' · ' : '')+a.context)
-        }.fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.secondary)
+        }.fontSize(Tokens.typeSize('caption', this.isCompact)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontColor(Colors.secondary)
           .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).flexShrink(1)
         if (a.todoTitle) SymbolGlyph($r('sys.symbol.list_checkmark')).fontSize('13vp').fontColor([Colors.secondary]).accessibilityText(a.todoTitle)
       }.width('100%').padding({top:1}).id('machines.agent.metadata')
@@ -586,9 +703,9 @@ export struct MachineDirectory {
   }
   @Builder agentTime(a: MachineAgent, beside: boolean) {
     Column({space:4}) {
-      if (Number.isFinite(a.updated)) Text(this.ageLabel(a.updated)).fontSize(12).maxFontScale(Tokens.interfaceScaleFor(12))
+      if (Number.isFinite(a.updated)) Text(this.ageLabel(a.updated)).fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontFeature(Tokens.tabularNumerals)
         .fontColor(Colors.secondary).maxLines(1).id('machines.agent.time')
-      if (a.sourceLabel) Text(tr(a.sourceLabel)).fontSize(12).maxFontScale(Tokens.interfaceScaleFor(12))
+      if (a.sourceLabel) Text(tr(a.sourceLabel)).fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label'))
         .fontColor(Colors.link).borderRadius(Tokens.radiusBadge).padding({left:6,right:6,top:1,bottom:1}).backgroundColor(Colors.control).id('machines.agent.source')
     }.alignItems(HorizontalAlign.End)
       // Align the time label to the title’s first baseline when they share a line.
@@ -644,10 +761,12 @@ export struct MachineDirectory {
       },(a:MachineAgent) => a.row.key()+a.row.raw)
       if (c.agents.length>5 && !this.expanded) {
         Divider().strokeWidth(0.5).color(Colors.divider).margin({left:14})
-        Button(tr('machine_all_agents').replace('{count}',String(c.agents.length)),{buttonStyle:ButtonStyleMode.TEXTUAL})
-          .height(44).width('100%').fontSize(15).maxFontScale(Tokens.interfaceScaleFor(15)).fontColor(Colors.link).onClick(() => { Haptics.tap(); this.expanded = true; }).id('machines.show_all')
+        Button({buttonStyle:ButtonStyleMode.TEXTUAL}) {
+          Text(tr('machine_all_agents').replace('{count}',String(c.agents.length)))
+            .fontSize(Tokens.typeSize('buttonSecondary', this.isCompact)).minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary')).fontFeature(Tokens.tabularNumerals).fontColor(Colors.link)
+        }.constraintSize({minHeight:44}).width('100%').onClick(() => { Haptics.tap(); this.expanded = true; }).id('machines.show_all')
       }
-      if (!c.agents.length) Text(tr(c.online ? 'machine_no_agents' : 'machine_offline_agents')).fontSize(15).maxFontScale(Tokens.interfaceScaleFor(15)).fontColor(Colors.secondary).width('100%').padding(14)
+      if (!c.agents.length) Text(tr(c.online ? 'machine_no_agents' : 'machine_offline_agents')).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor(Colors.secondary).width('100%').padding(14)
     }.width('100%').backgroundColor(Colors.card(this.selected !== undefined)).borderRadius(PhoneStyle.cardRadius)
       .border({width:PhoneStyle.surfaceEdgeWidth(0.5),color:PhoneStyle.cardBorder(nativeEnvironment.dark),radius:PhoneStyle.cardRadius})
       .shadow(PhoneStyle.cardElevation(nativeEnvironment.dark)).clip(true)
@@ -707,12 +826,12 @@ export struct MachineDirectory {
   @Builder liveTile(tile:LiveMetric,alert:MachineAlert|undefined) {
     Column({space:3}) {
       Row({space:5}) {
-        Text(tile.title).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.secondary).maxLines(2).flexShrink(1)
+        Text(tile.title).fontSize(Tokens.typeSize('caption', this.isCompact)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontColor(Colors.secondary).maxLines(2).flexShrink(1)
         if (alert) SymbolGlyph($r('sys.symbol.exclamationmark_circle_fill')).fontSize('13vp')
-          .fontColor([alert.severity === 2 ? Colors.danger : Colors.working]).accessibilityText(tr(alert.key))
+          .fontColor([alert.severity === 2 ? Colors.danger : Colors.working]).accessibilityText(machineAlertDisplayLabel(alert))
       }
-      Text(tile.value).fontSize(22).maxFontScale(Tokens.interfaceScaleFor(22)).minFontSize(16).maxFontSize(22).maxLines(1).fontWeight(FontWeight.Bold).fontColor(Colors.ink)
-      Text(tile.detail || ' ').fontSize(12).maxFontScale(Tokens.interfaceScaleFor(12)).minFontSize(9).maxFontSize(12)
+      Text(tile.value).fontSize(Tokens.typeSize('pageTitle', this.isCompact)).minFontScale(Tokens.typeMinScale('pageTitle')).maxFontScale(Tokens.typeMaxScale('pageTitle')).fontFeature(Tokens.tabularNumerals).minFontSize(16).maxFontSize(22).maxLines(1).fontWeight(FontWeight.Bold).fontColor(Colors.ink)
+      Text(tile.detail || ' ').fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontFeature(Tokens.tabularNumerals).minFontSize(9).maxFontSize(12)
         .fontColor(Colors.secondary).maxLines(2).width('100%').textOverflow({overflow:TextOverflow.Ellipsis})
       if (tile.percent >= 0) Progress({value:Math.min(100,tile.percent),total:100,type:ProgressType.Linear})
         .width('100%').height(4).style({strokeWidth:4}).color(alert ? alert.severity === 2 ? Colors.danger : Colors.working : tile.tint)
@@ -741,12 +860,12 @@ export struct MachineDirectory {
     Row({space:5}) {
       if (key === 'network') {
         Circle().width(7).height(7).fill(this.tint(upload ? 'upload' : key))
-        Text(tr(upload ? 'machine_net_up' : 'machine_net_down')).fontSize(12).maxFontScale(Tokens.interfaceScaleFor(12)).fontColor(Colors.secondary)
+        Text(tr(upload ? 'machine_net_up' : 'machine_net_down')).fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontColor(Colors.secondary)
       }
       Text(key === 'load'
         ? formatMachineLoad(this.currentChartValue(key,upload),Wire.number(this.cards[0]?.system || {},'cores'),tr('machine_load_per_core'))
         : this.present(key,this.currentChartValue(key,upload)))
-        .fontSize(key === 'network' ? 18 : 24).maxFontScale(Tokens.interfaceScaleFor(key === 'network' ? 18 : 24)).fontWeight(FontWeight.Bold).fontColor(Colors.ink)
+        .fontSize(key === 'network' ? Tokens.typeSize('navTitle', this.isCompact) : Tokens.typeSize('display', this.isCompact)).minFontScale(Tokens.typeMinScale('display')).maxFontScale(Tokens.typeMaxScale(key === 'network' ? 'pageTitle' : 'display')).fontFeature(Tokens.tabularNumerals).fontWeight(FontWeight.Bold).fontColor(Colors.ink)
     }.accessibilityGroup(true)
   }
   // The horizontal time labels are outside the canvas. Scale the remaining plot and its vertical axis together.
@@ -761,9 +880,9 @@ export struct MachineDirectory {
         MachineTimeAxis({end:this.chartEnd,seconds:RANGE_SECONDS[this.shownRange]})
       }.layoutWeight(1)
       Column() {
-        Text(this.present(key,this.series(key).ceiling)).fontSize(11).maxFontScale(Tokens.interfaceScaleFor(11)).fontColor(Colors.secondary)
-        Text(this.present(key,this.series(key).ceiling/2)).fontSize(11).maxFontScale(Tokens.interfaceScaleFor(11)).fontColor(Colors.secondary)
-        Text(this.present(key,0)).fontSize(11).maxFontScale(Tokens.interfaceScaleFor(11)).fontColor(Colors.secondary)
+        Text(this.present(key,this.series(key).ceiling)).fontSize(Tokens.typeSize('badge', this.isCompact)).minFontScale(Tokens.typeMinScale('badge')).maxFontScale(Tokens.typeMaxScale('badge')).fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary)
+        Text(this.present(key,this.series(key).ceiling/2)).fontSize(Tokens.typeSize('badge', this.isCompact)).minFontScale(Tokens.typeMinScale('badge')).maxFontScale(Tokens.typeMaxScale('badge')).fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary)
+        Text(this.present(key,0)).fontSize(Tokens.typeSize('badge', this.isCompact)).minFontScale(Tokens.typeMinScale('badge')).maxFontScale(Tokens.typeMaxScale('badge')).fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary)
       }.height(this.historyPlotHeight).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.SpaceBetween)
         .accessibilityLevel('no-hide-descendants')
     }.width('100%').alignItems(VerticalAlign.Top)
@@ -771,10 +890,10 @@ export struct MachineDirectory {
   @Builder chartRow(key:string) {
     Column({space:Tokens.inset}) {
       Row({space:8}) {
-        Text(this.historyTitle(key)).fontSize(16).maxFontScale(Tokens.interfaceScaleFor(16)).fontWeight(FontWeight.Medium).fontColor(Colors.ink).layoutWeight(1)
-        if (this.inspected) Text(clockLabel(this.inspected)).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.secondary)
+        Text(this.historyTitle(key)).fontSize(Tokens.typeSize('bodyUi', this.isCompact)).minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi')).fontFeature(Tokens.tabularNumerals).fontWeight(FontWeight.Medium).fontColor(Colors.ink).layoutWeight(1)
+        if (this.inspected) Text(clockLabel(this.inspected)).fontSize(Tokens.typeSize('caption', this.isCompact)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary)
       }.width('100%')
-      Flex({wrap:FlexWrap.Wrap,space:{main:LengthMetrics.vp(13),cross:LengthMetrics.vp(4)}}) {
+      Flex({wrap:FlexWrap.Wrap,alignItems:ItemAlign.Center,alignContent:FlexAlign.Center,space:{main:LengthMetrics.vp(13),cross:LengthMetrics.vp(4)}}) {
         this.seriesValue(key)
         if (key === 'network') this.seriesValue(key,true)
       }.width('100%')
@@ -783,13 +902,124 @@ export struct MachineDirectory {
       .border({width:PhoneStyle.surfaceEdgeWidth(0.5),color:PhoneStyle.cardBorder(nativeEnvironment.dark),radius:PhoneStyle.cardRadius})
       .shadow(PhoneStyle.cardElevation(nativeEnvironment.dark))
   }
+  @Builder summaryGpuStrip(machineId: string, gpus: MachineGpuReading[]) {
+    Column({ space: 6 }) {
+      ForEach(gpus.slice(0, 2), (gpu: MachineGpuReading) => {
+        Column({ space: 3 }) {
+          Row({ space: 6 }) {
+            Text(gpu.name)
+              .fontSize(Tokens.typeSize('label', this.isCompact))
+              .minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label'))
+              .fontWeight(FontWeight.Medium).fontColor(Colors.ink)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+            Text(formatGpuSummaryText(gpu) || '—')
+              .fontSize(Tokens.typeSize('label', this.isCompact))
+              .minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label'))
+              .fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary).maxLines(1)
+          }.width('100%')
+          if (gpu.utilizationPercent >= 0 || gpu.memoryPercent >= 0) {
+            Progress({
+              value: Math.min(100, Math.max(0, gpu.utilizationPercent >= 0 ? gpu.utilizationPercent : gpu.memoryPercent)),
+              total: 100,
+              type: ProgressType.Linear
+            })
+              .width('100%').height(4).style({ strokeWidth: 4 })
+              .color((gpu.utilizationPercent >= 90 || gpu.memoryPercent >= 90) ? Colors.danger : (gpu.utilizationPercent >= 75 || gpu.memoryPercent >= 80) ? Colors.working : Colors.link)
+              .backgroundColor(Colors.control).accessibilityLevel('no')
+          }
+        }.width('100%').id('machines.card.gpu.' + machineId + '.' + String(gpu.index))
+      }, (gpu: MachineGpuReading) => String(gpu.index) + ':' + gpu.name + ':' + String(gpu.utilizationPercent) + ':' + String(gpu.memoryUsedBytes) + ':' + String(gpu.memoryTotalBytes) + ':' + String(gpu.tempC))
+    }.width('100%').padding({ left: 10, right: 10, top: 8, bottom: 8 }).borderRadius(Tokens.radiusControl)
+      .backgroundColor($r('app.color.machine_count_surface')).id('machines.card.gpus.' + machineId)
+  }
+
+  @Builder gpuDetailSection(gpus: MachineGpuReading[]) {
+    Column({ space: 8 }) {
+      Text(tr('gpu_section_title'))
+        .fontSize(Tokens.typeSize('caption', this.isCompact))
+        .minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption'))
+        .fontWeight(FontWeight.Medium).fontColor(Colors.secondary)
+        .padding({ left: 4 })
+      ForEach(gpus, (gpu: MachineGpuReading) => {
+        Column({ space: 6 }) {
+          Row({ space: 8 }) {
+            Text(tr('gpu_index_label').replace('{index}', String(gpu.index)))
+              .fontSize(Tokens.typeSize('label', this.isCompact))
+              .minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label'))
+              .fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary)
+            Text(gpu.name)
+              .fontSize(Tokens.typeSize('secondary', this.isCompact))
+              .minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
+              .fontWeight(FontWeight.Bold).fontColor(Colors.ink)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+            if (gpu.tempC > 0) {
+              Text(String(Math.round(gpu.tempC)) + '°C')
+                .fontSize(Tokens.typeSize('label', this.isCompact))
+                .minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label'))
+                .fontFeature(Tokens.tabularNumerals)
+                .fontColor(gpu.tempC >= 85 ? Colors.danger : Colors.secondary)
+            }
+          }.width('100%')
+          Row({ space: 12 }) {
+            Column({ space: 3 }) {
+              Text(tr('gpu_utilization_label'))
+                .fontSize(Tokens.typeSize('label', this.isCompact))
+                .minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label'))
+                .fontColor(Colors.secondary)
+              Text(formatGpuPercent(gpu.utilizationPercent))
+                .fontSize(Tokens.typeSize('bodyUi', this.isCompact))
+                .minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi'))
+                .fontFeature(Tokens.tabularNumerals).fontWeight(FontWeight.Bold).fontColor(Colors.ink)
+              if (gpu.utilizationPercent >= 0) {
+                Progress({ value: Math.min(100, gpu.utilizationPercent), total: 100, type: ProgressType.Linear })
+                  .width('100%').height(4).style({ strokeWidth: 4 })
+                  .color(gpu.utilizationPercent >= 90 ? Colors.danger : gpu.utilizationPercent >= 75 ? Colors.working : Colors.link)
+                  .backgroundColor(Colors.control).accessibilityLevel('no')
+              }
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+            Column({ space: 3 }) {
+              Text(tr('gpu_memory_label'))
+                .fontSize(Tokens.typeSize('label', this.isCompact))
+                .minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label'))
+                .fontColor(Colors.secondary)
+              Text(formatGpuVramUsage(gpu.memoryUsedBytes, gpu.memoryTotalBytes))
+                .fontSize(Tokens.typeSize('bodyUi', this.isCompact))
+                .minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi'))
+                .fontFeature(Tokens.tabularNumerals).fontWeight(FontWeight.Bold).fontColor(Colors.ink)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              if (gpu.memoryPercent >= 0) {
+                Progress({ value: Math.min(100, gpu.memoryPercent), total: 100, type: ProgressType.Linear })
+                  .width('100%').height(4).style({ strokeWidth: 4 })
+                  .color(gpu.memoryPercent >= 90 ? Colors.danger : gpu.memoryPercent >= 80 ? Colors.working : Colors.positive)
+                  .backgroundColor(Colors.control).accessibilityLevel('no')
+              }
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          }.width('100%')
+        }
+        .width('100%')
+        .padding(12)
+        .backgroundColor(Colors.card(this.selected !== undefined))
+        .borderRadius(PhoneStyle.cardRadius)
+        .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(nativeEnvironment.dark), radius: PhoneStyle.cardRadius })
+        .shadow(PhoneStyle.cardElevation(nativeEnvironment.dark))
+        .id('machines.gpu.' + String(gpu.index))
+      }, (gpu: MachineGpuReading) => String(gpu.index) + ':' + gpu.name + ':' + String(gpu.utilizationPercent) + ':' + String(gpu.memoryUsedBytes) + ':' + String(gpu.memoryTotalBytes) + ':' + String(gpu.tempC))
+    }.width('100%').alignItems(HorizontalAlign.Start).id('machines.gpus')
+  }
+
   @Builder monitor() {
     Column({space:Tokens.inset}) {
       if (this.liveTiles.length) this.liveGrid()
+      if (this.cards[0]?.online && this.detailSample && machineGpus(this.detailSample).length > 0) {
+        this.gpuDetailSection(machineGpus(this.detailSample))
+      }
+      if (this.cards[0]?.online && this.detailSample && parseCoreUsages(this.detailSample.latest).length > 1) {
+        MachineCoreBarsCard({ cores: parseCoreUsages(this.detailSample.latest), elevated: this.selected !== undefined })
+      }
       Row({space:2}) {
         ForEach(RANGE_LABELS,(key:string,i:number) => {
           Button({type:ButtonType.Normal}) {
-            Text(tr(key)).fontSize(14).maxFontScale(Tokens.navigationTextMaxScale).textAlign(TextAlign.Center)
+            Text(tr(key)).fontSize(14).maxFontScale(Tokens.navigationTextMaxScale).minFontScale(Tokens.typeMinScale('buttonSecondary')).textAlign(TextAlign.Center)
               .fontWeight(this.range === i ? FontWeight.Bold : FontWeight.Normal).fontColor(this.range === i ? Colors.ink : Colors.secondary)
           }.layoutWeight(1).constraintSize({minHeight:44}).padding({left:3,right:3,top:5,bottom:5}).borderRadius(Tokens.radiusControl)
             .backgroundColor(this.range === i ? Colors.surface : Color.Transparent)
@@ -803,9 +1033,9 @@ export struct MachineDirectory {
         if (this.inspected || (this.loading && this.shownRange !== this.range)) Row() {
           if (this.loading && this.shownRange !== this.range) LoadingProgress().width(18).height(18).margin({right:6})
           Text(this.inspected ? clockLabel(this.inspected) : tr(RANGE_LABELS[this.shownRange]))
-            .fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.secondary).layoutWeight(1)
+            .fontSize(Tokens.typeSize('caption', this.isCompact)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary).layoutWeight(1)
           if (this.inspected) Button(tr('machine_now'),{buttonStyle:ButtonStyleMode.TEXTUAL}).constraintSize({minHeight:44})
-            .fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.link).onClick(() => { Haptics.tap(); this.inspected=0; }).id('machines.chart.latest')
+            .fontSize(Tokens.typeSize('caption', this.isCompact)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontColor(Colors.link).onClick(() => { Haptics.tap(); this.inspected=0; }).id('machines.chart.latest')
         }.width('100%').constraintSize({minHeight:44}).padding({left:4,right:4})
         if (this.detailSample.points.some((p:Record<string,Object>) => !Wire.bool(p,'gap'))) {
           if (this.machineColumns() > 1) {
@@ -817,20 +1047,53 @@ export struct MachineDirectory {
           } else {
             ForEach(HISTORY_FIELDS,(key:string) => { this.chartRow(key) },(key:string) => key)
           }
-          Text(tr('machine_history_hint')).fontSize(12).maxFontScale(Tokens.interfaceScaleFor(12)).fontColor(Colors.secondary)
-        } else Text(tr('machine_no_samples')).fontSize(14).maxFontScale(Tokens.interfaceScaleFor(14)).fontColor(Colors.secondary).padding(8)
+          Text(tr('machine_history_hint')).fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontColor(Colors.secondary)
+        } else Text(tr('machine_no_samples')).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor(Colors.secondary).padding(8)
       } else if (this.loading) LoadingProgress().width(26).height(26).margin(12)
       if (this.failed) Row({space:7}) {
-        Text(tr('machine_monitor_unavailable')).fontSize(14).maxFontScale(Tokens.interfaceScaleFor(14)).fontColor(Colors.secondary).layoutWeight(1)
-        Button(tr('retry'),{buttonStyle:ButtonStyleMode.TEXTUAL}).maxFontScale(Tokens.interfaceFontMaxScale).fontColor(Colors.link).onClick(() => { Haptics.tap(); this.sync(false); })
+        Text(tr('machine_monitor_unavailable')).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor(Colors.secondary).layoutWeight(1)
+        Button(tr('retry'),{buttonStyle:ButtonStyleMode.TEXTUAL}).fontSize(Tokens.typeSize('buttonSecondary', this.isCompact)).minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary')).constraintSize({minHeight:Tokens.controlBar}).fontColor(Colors.link).onClick(() => { Haptics.tap(); this.sync(false); })
       }.width('100%')
     }.width('100%').alignItems(HorizontalAlign.Start).id('machines.monitor')
   }
   @Builder property(label:string,value:string) {
     Row({space:10}) {
-      Text(tr(label)).fontSize(15).maxFontScale(Tokens.interfaceScaleFor(15)).fontColor(Colors.ink)
-      Text(value).fontSize(14).maxFontScale(Tokens.interfaceScaleFor(14)).fontColor(Colors.secondary).textAlign(TextAlign.End).layoutWeight(1)
+      Text(tr(label)).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor(Colors.ink)
+      Text(value).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary).textAlign(TextAlign.End).layoutWeight(1)
     }.width('100%').constraintSize({minHeight:40})
+  }
+  @Builder detailActions(c: ComputerCard) {
+    Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(Tokens.gap), cross: LengthMetrics.vp(Tokens.gap) } }) {
+      if (this.canViewScreen(c.row)) {
+        Button(tr('computer_screen_open')).attributeModifier(ButtonStyles.secondary)
+          .constraintSize({ minWidth: Tokens.minimumInput }).flexGrow(1)
+          .onClick(() => {
+            const row = c.row;
+            if (this.canViewScreen(row)) this.onComputer(row);
+          }).id('machines.screen')
+      }
+      if (c.online && !c.pending && supportsTerminalsDirectory(this.model.features, this.model.demo)) {
+        Button(tr('terminals_title')).attributeModifier(ButtonStyles.secondary)
+          .constraintSize({ minWidth: Tokens.minimumInput }).flexGrow(1)
+          .onClick(() => { if (this.active && this.selected?.key() === c.row.key()) { Haptics.tap(); this.onTerminals(c.row); } })
+          .id('machines.terminals')
+      }
+      Button(tr('codex_dirs_manage')).attributeModifier(ButtonStyles.secondary)
+        .constraintSize({ minWidth: Tokens.minimumInput }).flexGrow(1)
+        .onClick(() => {
+          if (this.active && this.selected?.key() === c.row.key()) {
+            Haptics.tap();
+            this.codexDirsMachineId = c.row.machine || c.row.id;
+            this.codexDirsMachineName = c.row.title || this.codexDirsMachineId;
+            this.codexDirsSheetOpen = true;
+          }
+        })
+        .id('machines.codex_dirs')
+      Button(tr('phone_machine_manage')).attributeModifier(ButtonStyles.secondary)
+        .constraintSize({ minWidth: Tokens.minimumInput }).flexGrow(1)
+        .onClick(() => { if (this.active && this.selected?.key() === c.row.key()) { Haptics.tap(); this.onDetails(c.row); } })
+        .id('machines.management')
+    }.width('100%')
   }
   @Builder systemCard(c:ComputerCard) {
     Column() {
@@ -841,31 +1104,89 @@ export struct MachineDirectory {
       if (Wire.text(c.raw,'hostname')) this.property('machine_hostname',Wire.text(c.raw,'hostname'))
       if (this.detailSample && Wire.number(this.detailSample.latest,'disk_total')) this.property('machine_disk',
         machineBytes(Wire.number(this.detailSample.latest,'disk_used',-1))+' / '+machineBytes(Wire.number(this.detailSample.latest,'disk_total')))
-      Button(tr('storage_map_title'),{buttonStyle:ButtonStyleMode.TEXTUAL}).constraintSize({minHeight:Tokens.controlBar}).maxFontScale(Tokens.interfaceFontMaxScale).fontColor(Colors.link).width('100%')
+      Button(tr('storage_map_title'),{buttonStyle:ButtonStyleMode.TEXTUAL}).constraintSize({minHeight:Tokens.controlBar}).fontSize(Tokens.typeSize('buttonPrimary', this.isCompact)).minFontScale(Tokens.typeMinScale('buttonPrimary')).maxFontScale(Tokens.typeMaxScale('buttonPrimary')).fontColor(Colors.link).width('100%')
         .onClick(() => { Haptics.tap(); this.onStorageMap(c.row); }).id('machines.storage_map')
-      Button(tr('phone_machine_manage'),{buttonStyle:ButtonStyleMode.TEXTUAL}).constraintSize({minHeight:Tokens.controlBar}).maxFontScale(Tokens.interfaceFontMaxScale).fontColor(Colors.link).width('100%')
-        .onClick(() => { Haptics.tap(); this.onDetails(c.row); }).id('machines.management')
     }.width('100%').padding({left:14,right:14,top:4,bottom:4}).backgroundColor(Colors.card(this.selected !== undefined)).borderRadius(PhoneStyle.cardRadius)
       .border({width:PhoneStyle.surfaceEdgeWidth(0.5),color:PhoneStyle.cardBorder(nativeEnvironment.dark),radius:PhoneStyle.cardRadius})
       .shadow(PhoneStyle.cardElevation(nativeEnvironment.dark))
   }
   build() {
+    Stack() {
     Refresh({refreshing:$$this.refreshing}) {
       List({space:Tokens.inset}) {
         if (this.selected) {
           if (this.cards.length) {
             ListItem() { this.summary(this.cards[0],true) }
+            ListItem() { this.detailActions(this.cards[0]) }
             ListItem() { this.section(tr('agent'),this.cards[0].online ? String(this.cards[0].agents.length) : '') }
             ListItem() { this.agentsCard(this.cards[0]) }
             ListItem() { this.section(tr('machine_monitor')) }
             ListItem() { this.monitor() }
             ListItem() { this.section(tr('system')) }
             ListItem() { this.systemCard(this.cards[0]) }
+            if (this.cards[0].row.isLinuxDesktop()) {
+              ListItem() {
+                MachineDesktopSection({
+                  model: this.model,
+                  row: this.cards[0].row,
+                  online: this.cards[0].online,
+                  onOpenVnc: (row: ResourceRow): void => {
+                    const owner = this.model.directoryOwnerFor(row);
+                    if (this.active && this.selected?.key() === row.key() && !!owner && owner.connected && !owner.demo) {
+                      this.onComputer(row);
+                    }
+                  }
+                })
+              }
+            } else {
+              ListItem() {
+                MachineComputerControlSection({
+                  model: this.model,
+                  row: this.cards[0].row,
+                  online: this.cards[0].online,
+                  onOpenScreen: (row: ResourceRow, unlock: boolean): void => {
+                    if (unlock) this.onComputerUnlock(row);
+                    else this.onComputer(row);
+                  }
+                })
+              }
+            }
+            ListItem() {
+              MachineClipboardSection({
+                model: this.model,
+                row: this.cards[0].row,
+                online: this.cards[0].online
+              })
+            }
+            ListItem() {
+              MachineNodeDoctorSection({
+                model: this.model,
+                row: this.cards[0].row,
+                online: this.cards[0].online
+              })
+            }
+            ListItem() {
+              MachineEngineSection({
+                model: this.model,
+                row: this.cards[0].row,
+                online: this.cards[0].online,
+                onUpdated: (): void => this.sync(true)
+              })
+            }
+            ListItem() {
+              MachineRemoveSection({
+                model: this.model.directoryOwnerFor(this.cards[0].row) || this.model,
+                machine: this.cards[0].row,
+                onRemoved: (machineId: string): void => {
+                  this.onRemoved(machineId);
+                }
+              })
+            }
           } else if (this.loading) ListItem() { LoadingProgress().width(28).height(28) }
-          else ListItem() { Text(tr('machine_time_unavailable')).fontSize(15).maxFontScale(Tokens.interfaceScaleFor(15)).fontColor(Colors.secondary).padding(14) }
+          else ListItem() { Text(tr('machine_time_unavailable')).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor(Colors.secondary).padding(14) }
         } else {
           if (this.settingsHeading) ListItem() {
-            Text(tr('phone_machines')).fontSize(34).maxFontScale(Tokens.interfaceScaleFor(34)).fontWeight(FontWeight.Bold)
+            Text(tr('phone_machines')).fontSize(Tokens.typeSize('largeTitle', this.isCompact)).minFontScale(Tokens.typeMinScale('largeTitle')).maxFontScale(Tokens.typeMaxScale('largeTitle')).fontWeight(FontWeight.Bold)
               .fontColor(Colors.ink).width('100%').accessibilityRole(AccessibilityRoleType.TITLE_BAR).id('machines.settings.title')
           }
           if (this.cards.length) ListItem() { this.homeStatus() }
@@ -901,20 +1222,48 @@ export struct MachineDirectory {
           }
           if (!this.cards.length && !this.loading) ListItem() {
             Column({space:8}) {
-              SymbolGlyph(Symbols.device).fontSize('34vp').fontColor([Colors.secondary]).accessibilityLevel('no')
-              Text(tr('machine_empty_title')).fontSize(20).maxFontScale(Tokens.interfaceScaleFor(20)).fontWeight(FontWeight.Bold).fontColor(Colors.ink)
-              Text(tr('machine_empty_detail')).fontSize(15).maxFontScale(Tokens.interfaceScaleFor(15)).fontColor(Colors.secondary).textAlign(TextAlign.Center)
+              SymbolGlyph(Symbols.machine).fontSize('34vp').fontColor([Colors.secondary]).accessibilityLevel('no')
+              Text(tr('machine_empty_title')).fontSize(Tokens.typeSize('pageTitle', this.isCompact)).minFontScale(Tokens.typeMinScale('pageTitle')).maxFontScale(Tokens.typeMaxScale('pageTitle')).fontWeight(FontWeight.Bold).fontColor(Colors.ink)
+              Text(tr('machine_empty_detail')).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor(Colors.secondary).textAlign(TextAlign.Center)
             }.width('100%').padding({left:24,right:24,top:35,bottom:16}).accessibilityGroup(true)
           }
           if (this.loading && !this.cards.length) ListItem() { LoadingProgress().width(28).height(28) }
-          ListItem() { Button(tr('phone_machine_manage'),{buttonStyle:ButtonStyleMode.TEXTUAL}).fontSize(15).maxFontScale(Tokens.interfaceScaleFor(15)).fontColor(Colors.link)
+          ListItem() { Button(tr('phone_machine_manage'),{buttonStyle:ButtonStyleMode.TEXTUAL}).constraintSize({minHeight:Tokens.controlBar}).fontSize(Tokens.typeSize('buttonSecondary', this.isCompact)).minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary')).fontColor(Colors.link)
             .onClick(() => { Haptics.tap(); this.onManage(); }).id('machines.manage') }
         }
       }.width('100%').height('100%').padding({left:this.machineSidePadding(),right:this.machineSidePadding(),
-        top:this.selected ? PhoneStyle.detailListTop : PhoneStyle.formSize(20,16,nativeEnvironment.fontScale),bottom:24}).id('machines.list')
+        top:this.selected ? Tokens.inset : PhoneStyle.formSize(20,16,nativeEnvironment.fontScale),bottom:24}).id('machines.list')
     }.onRefreshing(() => {
       this.sync(true); this.refreshing=this.active && this.model.connected;
     }).width('100%').height('100%').backgroundColor(Colors.listGroup(this.selected !== undefined))
       .onAreaChange((_:Area,area:Area)=>{ const w=Number(area.width); if (Number.isFinite(w) && w>0 && Math.abs(w-this.paneWidth)>0.5) this.paneWidth=w; })
+    Column() {}.width(0).height(0)
+      .bindSheet($$this.limitSheetOpen, this.limitSheetBuilder(), {
+        height: SheetSize.LARGE,
+        showClose: false,
+        dragBar: true,
+        backgroundColor: Colors.sheetBackground,
+        onDisappear: () => { this.limitSheetOpen = false; }
+      })
+    Column() {}.width(0).height(0)
+      .bindSheet($$this.codexDirsSheetOpen, this.codexDirsSheetBuilder(), {
+        height: SheetSize.LARGE,
+        showClose: false,
+        dragBar: true,
+        backgroundColor: Colors.sheetBackground,
+        onDisappear: () => { this.codexDirsSheetOpen = false; }
+      })
+    }.width('100%').height('100%')
+  }
+
+  @Builder codexDirsSheetBuilder() {
+    BlockedCodexDirsSheet({
+      model: this.model,
+      machineId: this.codexDirsMachineId || this.selected?.machine || this.selected?.id || '',
+      machineLabel: this.codexDirsMachineName || this.selected?.title || '',
+      canEdit: !this.model.demo,
+      onClose: () => { this.codexDirsSheetOpen = false; },
+      onUpdated: () => { this.sync(true); }
+    })
   }
 }

@@ -1,0 +1,22 @@
+[0m[38;5;76m❯[0m [0m[38;5;2mcursor-agent[0m --trust [0m[38;5;3m'Run the shell command git status in this folder and tell me the result in one sentence.'[0m
+
+
+  Cursor Agent
+  [0m[2mv2026.12.04-3564be9[0m
+  [0m[2mTip: Use /run-everything to skip all approvals.[0m
+
+ [0m[48;2;36;36;40m                                                                                                                     [0m
+ [0m[48;2;36;36;40m Run the shell command git status in this folder and tell me the result in one sentence.                             [0m
+ [0m[48;2;36;36;40m                                                                                                                     [0m
+
+  $ git status [0m[2mWaiting for approval...[0m
+
+[0m[38;2;167;139;250m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+ $  git status [0m[2min .[0m
+
+ [0m[1m[38;2;167;139;250mRun this command?[0m
+ [0m[2mNot in allowlist: git status[0m
+  [0m[38;2;167;139;250m→ [0m[1m[38;2;167;139;250mRun (once)[0m[38;2;167;139;250m (y)[0m
+    Add Shell(git status) to allowlist? (tab)
+    Run Everything (shift+tab)
+    Skip & tell the agent what to do instead (esc or n)

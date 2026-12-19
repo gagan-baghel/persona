@@ -204,7 +204,7 @@ enum LinkText {
         case "forward_refused":
             return linkText("The SSH server refused port forwarding to \(target); check AllowTcpForwarding and permitopen on the server.")
         case "target_unreachable":
-            return linkText("The hub isn't answering at \(target) through the SSH server; check that the hub is running and the target port is right.")
+            return linkText("The Persona server isn't answering at \(target) through the SSH server; check that the Persona server is running and the target port is right.")
         case "invalid":
             return linkText("Enter an SSH server as [user@]host[:port] or an alias, and a target as host:port.")
         default:
@@ -235,9 +235,9 @@ enum LinkText {
     /// The hub line: its name, and how many hubs its mesh has when that is known.
     static func hub(name: String, mesh: Int?) -> String {
         switch mesh {
-        case let n? where n > 1: linkText("Hub “\(name)” · \(n) hubs in its mesh")
-        case 1: linkText("Hub “\(name)” · not meshed with other hubs")
-        default: linkText("Hub “\(name)”")
+        case let n? where n > 1: linkText("Persona server “\(name)” · \(n) linked servers in its group")
+        case 1: linkText("Persona server “\(name)” · not linked with other servers")
+        default: linkText("Persona server “\(name)”")
         }
     }
 
@@ -266,7 +266,7 @@ enum LinkText {
         return linkText("\(s / 60) min")
     }
 
-    static func mode(_ passive: Bool) -> String { passive ? linkText("The hub connects to me (passive)") : linkText("I connect to the hub (active)") }
+    static func mode(_ passive: Bool) -> String { passive ? linkText("Persona server connects (passive)") : linkText("This computer connects (active)") }
 }
 
 /// What the menu bar App knows about the independently installed persona-link (launchd `com.persona.link`,
@@ -349,13 +349,23 @@ enum LinkText {
         environment["PERSONA_LANG"] = linkLanguage
         return environment
     }
-    /// The installed persona-link, else the App's own. When bundled SMAppService LaunchAgents are present,
-    /// prefer the bundled executable inside `Persona Link.app/Contents/Helpers/`.
+    /// The installed persona-link, else the App's own. Prefer the bundled executable inside
+    /// `Persona Link.app/Contents/Helpers/` only when bundled SMAppService LaunchAgents are actively registered.
     nonisolated static var helperURL: URL {
+        resolvedHelperURL(serviceManager: ServiceManager())
+    }
+
+    nonisolated static func resolvedHelperURL(
+        serviceManager: ServiceManager,
+        bundledHelperURL: URL = bundledHelperURL,
+        installedHelperURL: URL = installedHelperURL,
+        isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
+    ) -> URL {
         resolvedHelperURL(
             bundledHelperURL: bundledHelperURL,
             installedHelperURL: installedHelperURL,
-            bundleManaged: ServiceManager.defaultHasBundledAgents
+            bundleManaged: serviceManager.supportsBundledAgents && serviceManager.snapshot().anyRegistered,
+            isExecutable: isExecutable
         )
     }
 
@@ -462,7 +472,7 @@ enum LinkText {
             refresh()
             Task { await refreshNodeService() }
         case .verificationTimedOut:
-            serviceNote = linkText("The background node did not finish restarting after update; check logs if offline.")
+            serviceNote = linkText("Persona's background service did not finish restarting after update; check logs if offline.")
             refresh()
             Task { await refreshNodeService() }
         }
@@ -635,6 +645,18 @@ enum LinkText {
         serviceBusy = serviceBusyDepth > 0
     }
 
+    nonisolated static func shouldAutoMigrateBundledAgents(
+        serviceManager manager: ServiceManager,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> Bool {
+        guard manager.supportsBundledAgents,
+              LegacyMigration.bundleHasConfiguredUpdater(bundleURL: manager.bundleURL),
+              !manager.snapshot().anyRegistered else {
+            return false
+        }
+        return LegacyMigration(home: home, serviceManager: manager).hasLegacyPlists()
+    }
+
     /// Coalesces launch auto-migration and user-initiated service installation into one active task.
     private func runBundledMigration(autoOnly: Bool) async -> LegacyMigration.Outcome? {
         if let existing = activeMigrationTask {
@@ -645,8 +667,7 @@ enum LinkText {
         let manager = serviceManager
         if autoOnly {
             let needsAuto = await Task.detached(priority: .utility) {
-                guard manager.supportsBundledAgents, !manager.snapshot().anyRegistered else { return false }
-                return LegacyMigration(serviceManager: manager).hasLegacyPlists()
+                Self.shouldAutoMigrateBundledAgents(serviceManager: manager)
             }.value
             guard needsAuto else { return nil }
             if let existing = activeMigrationTask {
@@ -700,7 +721,7 @@ enum LinkText {
         case .alreadyMigrated, .migrated, .requiresApproval, .unsupportedBundle:
             return nil
         case .hubOrManagerHost:
-            return linkText("This computer also hosts a Persona hub or manager, so its existing service was kept as is.")
+            return linkText("This computer also runs the Persona server or an assistant, so its existing service was kept as is.")
         case .multipleProfiles(let homes):
             let list = homes.joined(separator: ", ")
             return linkText("Multiple Persona data folders are active (\(list)). Keep or remove the extra service first before migrating.")
@@ -784,12 +805,13 @@ enum LinkText {
     // MARK: pairing and addresses: one-off runs of persona-link, which owns link.json
 
     /// A `persona://` link opened from outside: the pairing window fills in a link for this app and says what a link
-    /// for another one is. Nothing is sent to any hub here.
-    func openLink(_ url: URL) {
+    /// for another one is. Only a prefill or a recovery notice needs the pairing window.
+    @discardableResult
+    func openLink(_ url: URL) -> Bool {
         let check = PairLink.parseUpdateCheck(url)
         if check.isUpdateCheck {
-            checkForUpdates(channel: check.channel, userInitiated: false)
-            return
+            if updaterConfigured { checkForUpdates(channel: check.channel, userInitiated: false) }
+            return false
         }
         let parsed = PairLink.parse(url)
         if case .link(let l) = parsed {
@@ -798,14 +820,14 @@ enum LinkText {
         } else if let notice = PairLink.notice(for: parsed) {
             incoming = nil
             incomingNotice = notice
+        } else {
+            return false
         }
+        return true
     }
 
     /// The pairing window took the incoming link into its field.
     func clearIncoming() { incoming = nil }
-
-    /// The notice about a link for another app goes once the user pairs or opens a link for this one.
-    func clearNotice() { incomingNotice = nil }
 
     /// `persona-link pair` with the link on stdin; a Mac without the background service gets it set up after.
     func pair(link: String, machine: String, ssh: SSHConfig? = nil) async -> (ok: Bool, message: String) {
@@ -869,7 +891,7 @@ enum LinkText {
         if let reply = try? JSONDecoder().decode(Reply.self, from: Data(r.out.utf8)) {
             if reply.ok {
                 let resolved = reply.target ?? tgt
-                return (true, linkText("SSH tunnel reached the hub at \(resolved)."), reply.target)
+                return (true, linkText("SSH tunnel reached the Persona server at \(resolved)."), reply.target)
             }
             if let code = reply.code, !code.isEmpty {
                 let se = SSHStatusError(code: code, server: reply.server ?? server, target: reply.target ?? tgt)
@@ -954,7 +976,7 @@ enum LinkText {
                     _ = try manager.registerIfNeeded(.node)
                     return (true, nil)
                 } catch {
-                    return (true, linkText("Couldn't set up the local node service: \(error.localizedDescription)"))
+                    return (true, linkText("Couldn't set up Persona's background service: \(error.localizedDescription)"))
                 }
             }.value
             if result.handled {

@@ -13,8 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
-// The hub keeps a manager's hello capabilities up to maxManagerCapabilities, so a capability past the cut is dropped
-// without a word and the feature it gates silently never starts.
+// Keep distinct nonempty capabilities up to the bound and report overflow.
 func TestCapabilityListBounds(t *testing.T) {
 	var in []string
 	for i := range maxManagerCapabilities + 1 {
@@ -35,30 +34,29 @@ func TestCapabilityListBounds(t *testing.T) {
 	}
 }
 
-// The real manager's hello must fit with room to spare: at the limit, the next capability a change adds would be
-// cut (#13941: a project-review manager's 33rd capability was, once main's own list reached 32).
+// Keep room in a real manager hello for the next capability.
 func TestManagerHelloCapabilitiesFit(t *testing.T) {
 	h, server, _ := newBusHub(t)
 	dialAssistant(t, h, server.URL, false)
 	var n int
+	var feedTail bool
 	eventually(t, 5*time.Second, "the manager's hello", func() bool {
 		h.bus.mu.Lock()
 		defer h.bus.mu.Unlock()
 		for _, c := range h.bus.current {
 			if c != nil && len(c.presence.Capabilities) > 0 {
 				n = len(c.presence.Capabilities)
+				feedTail = slices.Contains(c.presence.Capabilities, assistantwire.CapabilityFeedTail)
 				return true
 			}
 		}
 		return false
 	})
-	if n+8 > maxManagerCapabilities {
-		t.Fatalf("the manager's hello has %d capabilities and the hub keeps %d: raise maxManagerCapabilities", n, maxManagerCapabilities)
-	}
+	requireThat(t, n+8 <= maxManagerCapabilities, "the manager's hello has %d capabilities and the hub keeps %d: raise maxManagerCapabilities", n, maxManagerCapabilities)
+	requireThat(t, feedTail, "the manager's hello is missing %s", assistantwire.CapabilityFeedTail)
 }
 
-// A hello past the limit is still accepted with what fits, and the hub says which capabilities it dropped, so the
-// feature that never starts can be traced to the cut.
+// Accept an oversized hello and log the discarded names.
 func TestManagerHelloLogsCutCapabilities(t *testing.T) {
 	h, srv, _ := newBusHub(t)
 	var logMu sync.Mutex
@@ -70,34 +68,24 @@ func TestManagerHelloLogsCutCapabilities(t *testing.T) {
 		caps = append(caps, fmt.Sprintf("cap.%d", i))
 	}
 	features := caps[1:]
-	if err := m.call(t, busHello, map[string]any{"id": m.id, "capabilities": caps, "features": features}, nil); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, m.call(t, busHello, map[string]any{"id": m.id, "capabilities": caps, "features": features}, nil))
 	logMu.Lock()
 	got := logs.String()
 	logMu.Unlock()
 	want := fmt.Sprintf("bus: [m-cut] hello names %d capabilities and the hub keeps %d: dropped cap.%d, cap.%d",
 		maxManagerCapabilities+2, maxManagerCapabilities, maxManagerCapabilities-1, maxManagerCapabilities)
-	if !strings.Contains(got, want) {
-		t.Fatalf("log %q lacks %q", got, want)
-	}
+	requireThat(t, strings.Contains(got, want), "log %q lacks %q", got, want)
 	// the hello's module features go through the same bound, and their cut is told the same way
 	want = fmt.Sprintf("bus: [m-cut] hello names %d features and the hub keeps %d: dropped cap.%d",
 		maxManagerCapabilities+1, maxManagerCapabilities, maxManagerCapabilities)
-	if !strings.Contains(got, want) {
-		t.Fatalf("log %q lacks %q", got, want)
-	}
+	requireThat(t, strings.Contains(got, want), "log %q lacks %q", got, want)
 
 	logMu.Lock()
 	logs.Reset()
 	logMu.Unlock()
-	if err := m.call(t, busHello, map[string]any{"id": m.id, "capabilities": caps[:3]}, nil); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, m.call(t, busHello, map[string]any{"id": m.id, "capabilities": caps[:3]}, nil))
 	logMu.Lock()
 	got = logs.String()
 	logMu.Unlock()
-	if strings.Contains(got, "dropped") {
-		t.Fatalf("a hello within the limit logged a cut: %q", got)
-	}
+	requireThat(t, !strings.Contains(got, "dropped"), "a hello within the limit logged a cut: %q", got)
 }

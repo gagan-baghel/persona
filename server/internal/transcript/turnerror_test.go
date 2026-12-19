@@ -467,7 +467,8 @@ func TestClaudeLimitResumes(t *testing.T) {
 }
 
 // AfterWork: the failed turn did something before the error (a continuation the limit refused again did not); a turn
-// that ended between does not lend its work to Claude Code's own continuation.
+// that ended between does not lend its work to Claude Code's own continuation. Upstream stream failures additionally
+// treat thinking-only output as no progress.
 func TestClaudeTurnErrorAfterWork(t *testing.T) {
 	limit := apiErrorLine(t, "e", fixtureLimit, map[string]any{"error": "rate_limit", "quotaLimits": map[string]any{"status": "rejected", "resetsAt": 1767284400}})
 	autoPrompt := `{"type":"user","uuid":"c","timestamp":"2026-01-01T12:00:00Z","isMeta":true,"origin":{"kind":"auto-continuation"},"message":{"role":"user","content":"Continue."}}`
@@ -636,8 +637,8 @@ func TestUpstreamErrorStreakAndCode(t *testing.T) {
 		t.Fatalf("after recovery + single 503: streak=%d code=%q, want 1 / empty", m.UpstreamErrorStreak, m.TurnErrorCode)
 	}
 
-	// 4. A turn that did work before failing resets the streak instead of triggering >= 2.
-	for i, l := range []string{prompt("u5", "work"), thinkingLine, fail503("e5"), turnEndLine} {
+	// 4. A turn with a visible reply or tool call before failing resets the streak instead of triggering >= 2.
+	for i, l := range []string{prompt("u5", "work"), replyLine, fail503("e5"), turnEndLine} {
 		ParseLine(30+i, []byte(l), &m)
 	}
 	if m.UpstreamErrorStreak != 0 || m.TurnErrorCode != "" || !m.TurnErrorAfterWork {

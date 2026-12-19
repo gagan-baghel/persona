@@ -1,7 +1,10 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -43,37 +46,21 @@ func closeTestTodo(t *testing.T) (*fleetTest, Todo, proto.Session) {
 	return e.fleetTest, todoNow(e.s, e.todo.ID), row
 }
 
-func confirmActiveTaskClose(t *testing.T, s *Service, todo Todo, method, path, payload, agentTitle string, allow bool) *httptest.ResponseRecorder {
+// ownerClosesActiveTask presses Done or Pass from an app on a task whose Agent still runs something (#25811): the press
+// closes it at once, with no card in the main chat and no wait, and the reply says what the Agent still runs.
+func ownerClosesActiveTask(t *testing.T, s *Service, todo Todo, method, path, payload, agentTitle string, kind string) *httptest.ResponseRecorder {
 	t.Helper()
 	res := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		s.ServeHTTP(res, httptest.NewRequest(method, path, strings.NewReader(payload)).WithContext(t.Context()))
-	}()
-	waitFor(t, "the active-work confirmation", func() bool { return len(s.pendingQuestions()) == 1 })
-	card := s.pendingQuestions()[0]
-	if got := todoNow(s, todo.ID); got.DoneAt != nil {
-		t.Fatal("first app press closed the to-do")
+	s.ServeHTTP(res, httptest.NewRequest(method, path, strings.NewReader(payload)).WithContext(t.Context()))
+	var reply struct {
+		StillRunning *assistantwire.TodoStillRunning `json:"still_running"`
 	}
-	if card.Kind != proto.IxPermission {
-		t.Fatalf("active-work confirmation kind = %q, want %q", card.Kind, proto.IxPermission)
+	_ = json.Unmarshal(res.Body.Bytes(), &reply)
+	if res.Code >= 300 || todoNow(s, todo.ID).DoneAt == nil || len(s.pendingQuestions()) != 0 {
+		t.Fatalf("the press did not close it at once: status=%d questions=%d: %s", res.Code, len(s.pendingQuestions()), res.Body.String())
 	}
-	if !strings.Contains(card.Summary, agentTitle) {
-		t.Fatalf("confirmation does not name the Agent: %s", card.Summary)
-	}
-	raw, _ := json.Marshal(proto.Resolution{Allow: &allow})
-	if _, err := s.Action(t.Context(), Action{Op: "answer", InteractionID: card.ID, Answer: raw}); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("confirmation did not finish the app request")
-	}
-	got := todoNow(s, todo.ID)
-	if (got.DoneAt != nil) != allow || (res.Code == http.StatusOK) != allow {
-		t.Fatalf("confirm=%t: status=%d done=%v: %s", allow, res.Code, got.DoneAt != nil, res.Body.String())
+	if r := reply.StillRunning; r == nil || r.Agent != agentTitle || len(r.Kinds) == 0 || r.Kinds[0] != kind {
+		t.Fatalf("the reply does not say what %q still runs: %s", agentTitle, res.Body.String())
 	}
 	return res
 }
@@ -132,13 +119,13 @@ func TestTaskCloseWorkSignals(t *testing.T) {
 	expired, future := now.Add(-time.Second), now.Add(time.Hour)
 	row.Loop = &proto.LoopInfo{Kind: "wakeup", NextAt: expired}
 	row.Background = []proto.BackgroundTask{{Kind: "monitor", ExpiresAt: &expired}}
-	row.Work = &proto.WorkState{WakeAt: &expired}
+	row.Work = &proto.WorkState{WakeAt: expired}
 	ft.d.setSessions("mac", []proto.Session{row})
 	if got := ft.s.taskCloseWorkSnapshot(todo, now); got != nil {
 		t.Fatalf("expired work blocked closure: %+v", got)
 	}
 	row.Background = append(row.Background, proto.BackgroundTask{Kind: "monitor", ExpiresAt: &future}, proto.BackgroundTask{Kind: "shell"})
-	row.Work.WakeAt = &future
+	row.Work.WakeAt = future
 	ft.d.setSessions("mac", []proto.Session{row})
 	if got := ft.s.taskCloseWorkSnapshot(todo, now); got == nil || got.items != "background work, monitor, scheduled wake" {
 		t.Fatalf("active work: %+v", got)
@@ -147,6 +134,24 @@ func TestTaskCloseWorkSignals(t *testing.T) {
 	ft.d.setSessions("mac", []proto.Session{row})
 	if got := ft.s.taskCloseWorkSnapshot(todo, now); got != nil {
 		t.Fatalf("offline session blocked closure: %+v", got)
+	}
+}
+
+func TestMainConversationAcceptRefusesUnfinishedBackgroundWork(t *testing.T) {
+	ft, todo, row := closeTestTodo(t)
+	row.Background = []proto.BackgroundTask{{Kind: "shell"}}
+	ft.d.setSessions("mac", []proto.Session{row})
+	setTaskViewer(t, ft.s, "mac", row.SessionID, true)
+
+	_, err := runJSON(t, ft.s, "conv1", "task_review", map[string]any{
+		"todo_id": todo.ID, "verdict": reviewAccepted, "checks": completeReviewChecks(todo),
+	})
+	var hold *taskCloseHoldError
+	if !errors.As(err, &hold) || hold.work == nil || hold.work.items != "background work" {
+		t.Fatalf("acceptance did not report unfinished background work: %v", err)
+	}
+	if after := todoNow(ft.s, todo.ID); after.DoneAt != nil || after.Supervision.state(after) != todo.Supervision.state(todo) {
+		t.Fatalf("refused acceptance changed the task: %+v", after)
 	}
 }
 
@@ -184,7 +189,7 @@ func TestTaskCloseDeclineSurvivesRestartUntilAgentTurn(t *testing.T) {
 	}
 }
 
-func TestTaskCloseOwnerAppConfirmation(t *testing.T) {
+func TestTaskCloseOwnerAppPressClosesAtOnce(t *testing.T) {
 	for _, action := range []string{"complete", "pass"} {
 		t.Run(action, func(t *testing.T) {
 			ft, todo, row := closeTestTodo(t)
@@ -205,10 +210,7 @@ func TestTaskCloseOwnerAppConfirmation(t *testing.T) {
 			}
 			row.Loop = closeTestLoop(t, time.Now(), "cron")
 			ft.d.setSessions("mac", []proto.Session{row})
-			for _, allow := range []bool{false, true} {
-				res := confirmActiveTaskClose(t, s, todo, method, path, payload, row.Title, allow)
-				t.Logf("%s confirm=%v status=%d done=%v", action, allow, res.Code, todoNow(s, todo.ID).DoneAt != nil)
-			}
+			ownerClosesActiveTask(t, s, todo, method, path, payload, row.Title, assistantwire.TodoStillRunningKindLoop)
 		})
 	}
 }
@@ -235,16 +237,15 @@ func TestTaskCloseWorkRefusesWithdrawal(t *testing.T) {
 }
 
 func TestTaskCloseWorkRefusesLeaderAndRehome(t *testing.T) {
-	s, f := newQuietService(t)
+	d := newFleetDevs()
+	d.add("box", "Box")
+	s, f := newQuietServiceWithOpts(t, nil, shortSuperviseTimings, Options{Devices: d})
 	ctx := t.Context()
 	lead := startTaskLeader(t, s, f)
 	worker := planWorker(t, s, f, nil)
-	d := newFleetDevs()
-	d.add("box", "Box")
 	row := proto.Session{MachineID: "box", SessionID: worker.Agents[0].SessionID, Status: proto.StatusIdle,
 		Loop: closeTestLoop(t, time.Now(), "cron")}
 	d.setSessions("box", []proto.Session{row})
-	s.devs = d
 	for _, verdict := range []string{reviewAccepted, reviewCancelled} {
 		raw, _ := json.Marshal(map[string]any{"todo_id": worker.ID, "verdict": verdict})
 		if _, err := s.leaderReview(ctx, lead.Agents[0], raw); err == nil || !strings.Contains(err.Error(), "loop (cron)") ||

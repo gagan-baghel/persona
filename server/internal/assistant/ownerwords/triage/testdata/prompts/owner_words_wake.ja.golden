@@ -1,0 +1,1 @@
+オーナーの言葉の振り分けが、オーナーの操作を待っているこのタスクに、この会話の外で書かれたオーナーの新しい言葉を付けました：MM-DD hh:mm「release tab」で「Renew the cert: done」；MM-DD hh:mm「Morning plan」で「Renew the cert: it is renewed」。タスクは変わっておらず、振り分けが誤っていることもあります。これがタスクの待っている答えなら、それに沿って進め、todo_update で waiting_kind を消してください。違えばそのままにしてください。

@@ -26,7 +26,7 @@ struct RenameView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(linkText("Name on the hub")).font(.headline)
+            Text(linkText("Name on the Persona server")).font(.headline)
             TextField(model.status?.machine ?? "", text: $name)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { save() }

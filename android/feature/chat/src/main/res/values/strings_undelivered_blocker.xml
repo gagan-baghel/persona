@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_undelivered_stop_background_and_send">Stop background tasks and send</string>
+    <plurals name="chat_undelivered_background_tasks_fallback">
+        <item quantity="one">Waiting for %1$d background task (%2$s) — will send when it ends</item>
+        <item quantity="other">Waiting for %1$d background tasks (%2$s) — will send when they end</item>
+    </plurals>
+    <plurals name="chat_undelivered_background_tasks_fallback_no_desc">
+        <item quantity="one">Waiting for %1$d background task — will send when it ends</item>
+        <item quantity="other">Waiting for %1$d background tasks — will send when they end</item>
+    </plurals>
+</resources>

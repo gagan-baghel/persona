@@ -1,0 +1,10 @@
+{
+  "notify_title": "Global spending cap reached",
+  "notify_body_stop": "Persona paused model calls and Agent runs after hitting the {{.window}} limit ({{.detail}}). Raise or reset the cap in Settings, or wait until {{.resets_at}}.",
+  "notify_body_ask_owner": "Persona hit the {{.window}} spending cap ({{.detail}}) and paused background runs. Confirm, raise, or reset the cap in Settings to continue before {{.resets_at}}.",
+  "notify_body_warn_only": "Persona passed the {{.window}} spending warning threshold ({{.detail}}). Runs continue in warn-only mode until {{.resets_at}}.",
+  "window_daily": "daily",
+  "window_monthly": "monthly",
+  "err_forbidden": "Only full access may read or change spending cap settings.",
+  "err_no_database": "Spending cap settings need a database."
+}

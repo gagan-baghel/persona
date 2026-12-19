@@ -102,7 +102,7 @@ async function verify(theme, width) {
   await card.locator("button").first().click();
   await card.locator("[data-report-line]").waitFor();
   assert.equal(await card.locator("[data-report]").getAttribute("data-report"), "folded");
-  await card.locator("[data-report-line]").click();
+  await card.locator('[data-report] [data-testid="report-toggle"]').first().click();
   await card.getByText("The fictional checks are still running.", { exact: true }).waitFor();
   assert(await page.getByText("1 subagent working", { exact: false }).isVisible(), "interim report keeps the working bar");
   await shot("running-report-expanded");
@@ -116,7 +116,7 @@ async function verify(theme, width) {
   assert.equal(await card.locator("button").first().getAttribute("aria-expanded"), "false");
   await shot("completed-tool-collapsed");
   await card.locator("button").first().click();
-  await card.locator('[data-items="report-example-6#0"] [data-report-line]').click();
+  await card.locator('[data-items="report-example-6#0"] [data-testid="report-toggle"]').click();
   await card.getByText("Every fictional check passed.", { exact: true }).waitFor();
   assert.equal(await chat.locator("[data-subagent-card]").count(), 1);
   assert.equal(await chat.getByText("Async agent launched", { exact: false }).count(), 0);

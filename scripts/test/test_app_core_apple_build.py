@@ -13,8 +13,12 @@ import plistlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'native/app-core/scripts/build-apple.sh'
@@ -32,7 +36,7 @@ def bashes():
     """Every bash on the machine, once each: macOS's 3.2 drops a NUL in a command substitution silently, 4.4 and later
     warn about it on stderr."""
     found = {}
-    for path in (shutil.which('bash'), '/bin/bash', '/usr/bin/bash', '/opt/homebrew/bin/bash', '/usr/local/bin/bash'):
+    for path in (host_bash.bash_path(), '/bin/bash', '/usr/bin/bash', '/opt/homebrew/bin/bash', '/usr/local/bin/bash'):
         if path and os.access(path, os.X_OK):
             found.setdefault(os.path.realpath(path), path)
     return list(found.values())
@@ -133,8 +137,8 @@ class Harness(unittest.TestCase):
         (root / 'apple/Packages/PersonaCore').mkdir(parents=True)
         return root
 
-    def run_script(self, root, *args, bash='bash', **env):
-        result = subprocess.run([bash, str(root / 'native/app-core/scripts/build-apple.sh'), *args],
+    def run_script(self, root, *args, bash=None, **env):
+        result = subprocess.run([bash or host_bash.bash(), str(root / 'native/app-core/scripts/build-apple.sh'), *args],
                                 env={**self.env, **env}, capture_output=True, text=True, timeout=120)
         return result
 
@@ -494,7 +498,7 @@ class LinuxAppleCoreBuildTests(Harness):
                                                 for s in slices)))
             for entry in plist['AvailableLibraries']:
                 self.assertEqual(list(entry), sorted(entry), 'keys in the order Xcode writes them')
-            self.assertEqual(sorted(str(p.relative_to(dest)) for p in dest.rglob('*')), sorted(
+            self.assertEqual(sorted(p.relative_to(dest).as_posix() for p in dest.rglob('*')), sorted(
                 ['Info.plist'] + [s + suffix for s in slices for suffix in (
                     '', '/libpersona_core.a', '/Headers', '/Headers/persona_core.h', '/Headers/module.modulemap')]))
             for identifier in slices:

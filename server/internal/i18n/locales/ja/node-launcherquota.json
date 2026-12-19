@@ -1,0 +1,4 @@
+{
+  "key_helper_failed": "ランチャーの apiKeyHelper からキーを取得できませんでした",
+  "key_helper_timeout": "ランチャーの apiKeyHelper がキーを返すまでに時間がかかりすぎました"
+}

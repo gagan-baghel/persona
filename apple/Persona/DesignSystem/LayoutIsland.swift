@@ -78,6 +78,11 @@ private struct IslandHost<Content: View & Equatable>: UIViewControllerRepresenta
 /// Here the menu is the root of a hosting controller that the page leaves alone: it gets a new root only when its
 /// `Content` (Equatable) or the look around it changes (`IslandLook`). What the menu shows from the app model and its
 /// stored choices it follows itself (Observation), as anywhere. It is as wide and as tall as its label.
+///
+/// The traits the page hands down stop at `MenuIslandController` (#29052): SwiftUI sets the representable's override
+/// trait collection again whenever the environment where it sits changes, and in a chat's composer that is every push.
+/// Each time, the island's graph ran again and the open menu was replaced, though its root, environment, size and
+/// place had not changed.
 struct MenuIsland<Content: View & Equatable>: View {
     let content: Content
 
@@ -95,28 +100,28 @@ private struct MenuIslandHost<Content: View & Equatable>: UIViewControllerRepres
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIViewController(context: Context) -> UIHostingController<AnyView> {
+    func makeUIViewController(context: Context) -> MenuIslandController {
         let host = UIHostingController(rootView: root(context))
         host.safeAreaRegions = []
         host.sizingOptions = .intrinsicContentSize
         host.view.backgroundColor = .clear
         context.coordinator.content = content
         context.coordinator.look = IslandLook(context.environment)
-        return host
+        return MenuIslandController(host: host)
     }
 
-    func updateUIViewController(_ host: UIHostingController<AnyView>, context: Context) {
+    func updateUIViewController(_ island: MenuIslandController, context: Context) {
         // A root handed in again, even an equal one, updates the menu and replaces it if it is open.
         let look = IslandLook(context.environment)
         guard content != context.coordinator.content || look != context.coordinator.look else { return }
         context.coordinator.content = content
         context.coordinator.look = look
-        host.rootView = root(context)
+        island.host.rootView = root(context)
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiViewController host: UIHostingController<AnyView>, context: Context) -> CGSize? {
-        let fit = host.sizeThatFits(in: CGSize(width: proposal.width ?? .greatestFiniteMagnitude,
-                                               height: proposal.height ?? .greatestFiniteMagnitude))
+    func sizeThatFits(_ proposal: ProposedViewSize, uiViewController island: MenuIslandController, context: Context) -> CGSize? {
+        let fit = island.host.sizeThatFits(in: CGSize(width: proposal.width ?? .greatestFiniteMagnitude,
+                                                      height: proposal.height ?? .greatestFiniteMagnitude))
         return CGSize(width: ceil(fit.width), height: ceil(fit.height))
     }
 
@@ -125,14 +130,80 @@ private struct MenuIslandHost<Content: View & Equatable>: UIViewControllerRepres
     }
 }
 
-/// What of the page's environment a `MenuIsland` draws again for: the look and the type size, the style and its theme
-/// color. The rest it reads from the app model as it changes.
+/// `MenuIsland`'s hosting controller in a container that keeps the traits it hands down to it (#29052). SwiftUI sets the
+/// container's override trait collection whenever the environment where the island sits changes, a chat's composer on
+/// every push, and the hosting controller took each as a trait change: its graph ran again, and SwiftUI handed the open
+/// menu to UIKit again, which put it back at its first item. The container hands down the traits it had when it last
+/// took them, as a whole, and takes them again only when one that changes how the island draws does (the look, the text
+/// size, the size classes, the scale, the direction); a menu open at that moment is replaced, as anywhere. The traits
+/// also carry the page's environment (SwiftUI hands it to a nested hosting controller with them), so the island sees it
+/// as it was when the traits were last taken. What can change while the island is on screen comes in its root
+/// (`IslandEnvironment`), set both ways.
+final class MenuIslandController: UIViewController {
+    let host: UIHostingController<AnyView>
+
+    init(host: UIHostingController<AnyView>) {
+        self.host = host
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func loadView() {
+        let view = UIView()
+        view.backgroundColor = .clear
+        self.view = view
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        addChild(host)
+        host.view.frame = view.bounds
+        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(host.view)
+        host.didMove(toParent: self)
+        keepTraits()
+        registerForTraitChanges(Self.drawingTraits) { (island: MenuIslandController, _: UITraitCollection) in island.keepTraits() }
+    }
+
+    /// Made before it is in a window, it takes the traits again as it comes on screen, where they are the window's.
+    override func viewIsAppearing(_ animated: Bool) {
+        super.viewIsAppearing(animated)
+        keepTraits()
+    }
+
+    /// The traits that change how the island draws: when one of these changes, the island takes the traits again, which
+    /// replaces a menu that is open. Not the active appearance: nothing the island draws depends on it, and it can change
+    /// while the user is in the menu (#29052).
+    private static let drawingTraits: [UITrait] = [
+        UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self, UITraitUserInterfaceLevel.self,
+        UITraitPreferredContentSizeCategory.self, UITraitLegibilityWeight.self, UITraitLayoutDirection.self,
+        UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self, UITraitDisplayScale.self,
+    ]
+
+    /// Hands the current traits down as a whole. `traitOverrides` can only set the traits it names, and what changes
+    /// on every update is one SwiftUI keeps to itself, so the whole collection is the only way to hold it.
+    private func keepTraits() {
+        setOverrideTraitCollection(traitCollection, forChild: host)
+    }
+}
+
+/// What of the page's environment a `MenuIsland` draws again for: the look and the type size, the style (its font design
+/// too) and its theme color, Bold Text, and whether the page has it enabled. The rest it reads from the app model as it
+/// changes.
+/// The island holds the traits the page hands down (`MenuIslandController`), and with them the page's environment as it
+/// was when it took them: a value that can change while the island is on screen (whether the page is enabled, the
+/// style's font design) reaches it only as its root carries it (`IslandEnvironment`), so it must be in both, and the
+/// root sets it both ways (#29052).
 struct IslandLook: Equatable {
     var colorScheme: ColorScheme
     var dynamicTypeSize: DynamicTypeSize
     var readingTypeSize: DynamicTypeSize?
     var locale: Locale
     var layoutDirection: LayoutDirection
+    var legibilityWeight: LegibilityWeight?
+    var isEnabled: Bool
     var style: AppStyle
     var color: ThemeColor
 
@@ -142,6 +213,8 @@ struct IslandLook: Equatable {
         readingTypeSize = env.readingTypeSize
         locale = env.locale
         layoutDirection = env.layoutDirection
+        legibilityWeight = env.legibilityWeight
+        isEnabled = env.isEnabled
         style = AppStyle.current
         color = ThemeColor.current
     }
@@ -168,6 +241,11 @@ struct IslandEnvironment: ViewModifier {
             .environment(\.colorScheme, env.colorScheme)
             .environment(\.locale, env.locale)
             .environment(\.layoutDirection, env.layoutDirection)
+            .environment(\.legibilityWeight, env.legibilityWeight)
+            .fontDesign(AppStyle.current.fontDesign) // RootView's: the style's (Clay's rounded words)
+            // Whether the page is enabled around the island (a composer that cannot send), both ways: `.disabled(false)`
+            // cannot enable an island that took a disabled environment when it appeared (#29052).
+            .environment(\.isEnabled, env.isEnabled)
             .tint(Theme.accent) // RootView's
     }
 }

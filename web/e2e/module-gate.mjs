@@ -8,7 +8,8 @@
 // spec: { base, token, phase, hub: "test" | "mock", expect: { <id>: true | false }, modules: { <id>: { entries, chunks } },
 //         shots, out, schemes: ["light", "dark"], viewports?: [{ name, width, height }] }
 // An entry (scripts/ci/module-e2e.py MODULES): { name, hubs, page, ready, selector | text, opens?: { selector | text | url },
-// off_page?: { path, text }, sidebar?: open the phone drawer before checking, off?: { kept: [{ name, selector | text, shows: [{ name, selector | text }] }],
+// off_page?: { path, text }, sidebar?: open the phone drawer before checking, fold?: the sidebar page group the entry is
+// folded into ("more"), opened before checking, on and off, off?: { kept: [{ name, selector | text, shows: [{ name, selector | text }] }],
 // hides: [{ name, selector | text }] } }. `off` is for data the user already has (#13430): with the module off each
 // kept item is still listed on the entry's page, opens, shows what it stored and none of the module's controls.
 // Writes { checks: [{ module, check, scheme, ok, detail }], hello, requested } to `out`.
@@ -27,7 +28,7 @@ const CORE_PAGES = [
   { name: "overview", path: "/overview", ready: { selector: "main button[aria-label='Arrange Overview']" } },
   { name: "inbox", path: "/inbox", ready: { selector: "main h1:text-is(\"Inbox\")" } },
   { name: "knowledge", path: "/kb", ready: { selector: "main h1:text-is(\"Knowledge\")" } },
-  { name: "to-dos", path: "/todos", ready: { selector: "[data-testid='todos-list-column']" } },
+  { name: "tasks", path: "/tasks", ready: { selector: "main .tasks-core-shell" } },
   { name: "settings-advanced", path: "/settings?tab=advanced", ready: { selector: "[data-settings-group='outward-confirmation']" } },
 ];
 
@@ -36,6 +37,18 @@ const locate = (page, e) => (e.selector ? page.locator(e.selector) : page.getByT
 async function visible(page, e, ms) {
   try {
     await locate(page, e).first().waitFor({ state: "visible", timeout: ms });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// A sidebar page group (SidebarPageList.tsx PageFold, e.g. "more") keeps its pages out of the DOM until it is opened.
+async function openFold(page, id) {
+  const button = page.locator(`[data-page-group='${id}'] > button[aria-expanded]`).first();
+  try {
+    await button.waitFor({ state: "visible", timeout: 10000 });
+    if ((await button.getAttribute("aria-expanded")) !== "true") await button.click();
     return true;
   } catch {
     return false;
@@ -138,7 +151,8 @@ try {
         let phoneSidebar = true;
         if (viewport.width < 600 && e.sidebar) phoneSidebar = await openPhoneSidebar(page);
         const ready = await visible(page, e.ready, 30000);
-        record(id, `${e.name}: its page renders`, scheme, ready && phoneSidebar, e.page);
+        const folded = e.fold ? await openFold(page, e.fold) : true;
+        record(id, `${e.name}: its page renders`, scheme, ready && phoneSidebar && folded, e.page + (e.fold && !folded ? ` (no sidebar group ${e.fold})` : ""));
         const visibleEntry = await visible(page, e, on || e.off ? 15000 : 4000);
         const there = visibleEntry && phoneSidebar;
         // An entry with `off` is the user's data: it stays while the module is off (checked item by item below).

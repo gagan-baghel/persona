@@ -28,6 +28,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.internal.tls.OkHostnameVerifier
 import java.io.IOException
@@ -56,6 +57,15 @@ class SpkiTrustManager(
     fun matches(certificate: X509Certificate): Boolean {
         val digest = MessageDigest.getInstance("SHA-256").digest(certificate.publicKey.encoded)
         return expected?.let { MessageDigest.isEqual(it, digest) } == true || extra.any { MessageDigest.isEqual(it, digest) }
+    }
+
+    /** Whether [chain] validates against the system trust store (independent of any pinned keys). */
+    internal fun isSystemTrusted(chain: Array<out java.security.cert.Certificate>?): Boolean {
+        val manager = system ?: return false
+        if (chain.isNullOrEmpty()) return false
+        val x509 = Array(chain.size) { index -> chain[index] as? X509Certificate ?: return false }
+        val authType = x509[0].publicKey.algorithm.takeIf(String::isNotBlank) ?: "RSA"
+        return runCatching { manager.checkServerTrusted(x509, authType) }.isSuccess
     }
 
     override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
@@ -144,7 +154,7 @@ internal fun isCurrentAssistantPath(url: HttpUrl, method: String = "GET"): Boole
     if (isAssistantPath(url)) return true
     val api = apiSegments(url) ?: return false
     return when (api.firstOrNull()) {
-        "kb", "kb-search" -> true
+        "kb", "kb-search", "task-trust" -> true
         "todos" -> api.size == 1 && method.equals("POST", ignoreCase = true)
         else -> false
     }
@@ -204,9 +214,16 @@ const val PROXY_CERTIFICATE = "proxy_certificate"
 /** Additional VPN ranges must be supplied by the caller; endpoint labels are not trusted. */
 class LocalAddressPolicy(private val isVpnAddress: (InetAddress) -> Boolean = { false }) {
     fun allows(address: InetAddress): Boolean {
+        return address.isLoopbackAddress || address.isLinkLocalAddress || privateAddress(address) || isVpnAddress(address)
+    }
+
+    /** A discovered mDNS name may resolve only to a private peer for plaintext hub traffic. */
+    internal fun allowsCleartextPeer(host: String, address: InetAddress): Boolean =
+        if (host.removeSuffix(".").endsWith(".local")) privateAddress(address) else allows(address)
+
+    private fun privateAddress(address: InetAddress): Boolean {
         val bytes = address.address
-        val ula = bytes.size == 16 && (bytes[0].toInt() and 0xfe) == 0xfc
-        return address.isLoopbackAddress || address.isSiteLocalAddress || address.isLinkLocalAddress || ula || isVpnAddress(address)
+        return address.isSiteLocalAddress || (bytes.size == 16 && (bytes[0].toInt() and 0xfe) == 0xfc)
     }
 }
 
@@ -235,6 +252,8 @@ class HubHttpClient(
     healthKeepAliveMillis: Long = HEALTH_KEEP_ALIVE_MILLIS,
     /** Keep-alive for main API connections; shorter than the hub's 120 s IdleTimeout so Android closes idle sockets first. */
     keepAliveMillis: Long = MAIN_KEEP_ALIVE_MILLIS,
+    /** Installed Android versionCode sent in `X-Persona-App-Build` when positive (PR 04 runtime admission). */
+    val appBuild: Long = 0L,
 ) : AutoCloseable {
     val client: OkHttpClient
     internal val mainConnectionPool = ConnectionPool(MAIN_MAX_IDLE_CONNECTIONS, keepAliveMillis, TimeUnit.MILLISECONDS)
@@ -283,16 +302,29 @@ class HubHttpClient(
             .sslSocketFactory(tls.socketFactory, trust)
             .hostnameVerifier { host, session ->
                 val leaf = session.peerCertificates.firstOrNull() as? X509Certificate
-                if (leaf != null && !trust.matches(leaf) && (systemTrusted || tlsKey(host, session.peerPort) in systemOrigins)) {
-                    // Passed the system CAs in the trust manager: the name must be this endpoint's, as for any site. A
-                    // pinned pairing's other endpoints fall to the next branch and are refused.
-                    OkHostnameVerifier.verify(host, session)
-                } else if (leaf == null || !trust.matches(leaf)) false else {
-                    val key = tlsKey(host, session.peerPort)
-                    val pin = spkiFingerprint(leaf)
-                    seenPins[key] = pin
-                    // A group's client trusts every hub's pin; an endpoint of a known hub must present that hub's.
-                    expectedPins[key]?.let { it == pin } ?: true
+                val key = tlsKey(host, session.peerPort)
+                val expectedPin = expectedPins[key]
+                when {
+                    leaf == null -> false
+                    expectedPin != null -> {
+                        // Explicitly pinned endpoint: require its exact SPKI pin, never system CA or another hub's pin.
+                        if (!trust.matches(leaf)) false else {
+                            val pin = spkiFingerprint(leaf)
+                            seenPins[key] = pin
+                            pin == expectedPin
+                        }
+                    }
+                    systemTrusted || key in systemOrigins -> {
+                        // Unpinned / reverse-proxied origin without an explicit pin: always require system CA trust
+                        // (never another member's self-signed pin) and hostname verification.
+                        trust.isSystemTrusted(session.peerCertificates) && OkHostnameVerifier.verify(host, session)
+                    }
+                    !trust.matches(leaf) -> false
+                    else -> {
+                        val pin = spkiFingerprint(leaf)
+                        seenPins[key] = pin
+                        true
+                    }
                 }
             }
             .dns(dns)
@@ -313,6 +345,15 @@ class HubHttpClient(
                 // The language the app shows, so the hub answers in it (docs/protocol/i18n.md); also on WebSocket upgrades.
                 val builder = request.newBuilder().header("Accept-Language", persona.core.contracts.ClientLanguage.tag)
                 ProtocolCompatibility.clientHeaders.forEach { builder.header(it, clientHeaderValue) }
+                if (request.header(persona.core.contracts.api.HubCompat.ClientProtocolHeader) == null) {
+                    builder.header(persona.core.contracts.api.HubCompat.ClientProtocolHeader, persona.core.contracts.api.HubCompat.ClientProtocol.toString())
+                }
+                if (request.header(persona.core.contracts.api.HubCompat.MinHubProtocolHeader) == null) {
+                    builder.header(persona.core.contracts.api.HubCompat.MinHubProtocolHeader, persona.core.contracts.api.HubCompat.MinHubProtocol.toString())
+                }
+                if (appBuild > 0 && request.header(persona.core.contracts.api.HubCompat.AppBuildHeader) == null) {
+                    builder.header(persona.core.contracts.api.HubCompat.AppBuildHeader, appBuild.toString())
+                }
                 ProtocolCompatibility.operationHeaders.firstNotNullOfOrNull { request.header(it) }?.let { id ->
                     ProtocolCompatibility.operationHeaders.forEach { builder.header(it, id) }
                 }
@@ -327,7 +368,7 @@ class HubHttpClient(
                 if (!url.isHttps) {
                     // WebSocket upgrades skip network interceptors. Freeze the checked DNS
                     // result into the URL so the upgrade cannot resolve to a different peer.
-                    val peer = dns.lookup(url.host).firstOrNull(localAddressPolicy::allows)
+                    val peer = dns.lookup(url.host).firstOrNull { localAddressPolicy.allowsCleartextPeer(url.host, it) }
                         ?: throw HubFailure(HubError.TlsRequired, retryable = false)
                     val authority = url.toString().substringAfter("://").substringBefore('/')
                     builder.url(url.newBuilder().host(peer.hostAddress!!).build()).header("Host", authority)
@@ -372,6 +413,11 @@ class HubHttpClient(
         expectedHubId: String? = hubId,
         /** The pin the TLS leaf must have. Defaults to this client's own when it also trusts other hubs' pins. */
         expectedPin: String? = null,
+        /**
+         * Also accept a mesh member whose health reports `center.hub_id == expectedHubId` (used during pairing
+         * with `via` candidates, #22445).
+         */
+        allowCenterHubId: Boolean = false,
     ): Health {
         val url = endpoint.baseUrl().hubUrl("/api/v1/health")
         // Non-fresh probes use a dedicated short-keep-alive pool (shorter than the hub's 120 s IdleTimeout) so
@@ -380,18 +426,19 @@ class HubHttpClient(
         // allowed, OkHttp closes it as soon as the body's Content-Length bytes are read, and over HTTP/2 the stream's
         // end can still be on its way in a frame of its own; the read that waits for it then fails ("Connection failed", #1519).
         val caller = if (!fresh) healthClient else client.newBuilder().connectionPool(ConnectionPool(1, 1, TimeUnit.SECONDS)).build()
-        val proxied = systemOrigins.isNotEmpty() && systemTrusts(url)
+        val proxiedOrigin = expectedPin == null && url.isHttps && tlsKey(url.host, url.port) in systemOrigins
+        val usesSystemTrust = expectedPin == null && systemTrusts(url)
         val call = try { caller.newCall(Request.Builder().url(url).build()).awaitResponse() }
         catch (error: Exception) {
             // The link's proxied address (#2622): its certificate is checked like any site's, so a refusal there is the
             // proxy's certificate, named as such, not a hub that changed its key.
             val failure = HubFailure.from(error)
-            if (proxied && failure.kind == HubError.CertificateMismatch) throw HubFailure(HubError.CertificateMismatch,
+            if (proxiedOrigin && failure.kind == HubError.CertificateMismatch) throw HubFailure(HubError.CertificateMismatch,
                 code = PROXY_CERTIFICATE, detail = endpoint.url, retryable = false, cause = error)
             throw error
         }
         call.use { response ->
-            if (url.isHttps && !proxied) {
+            if (url.isHttps && !usesSystemTrust) {
                 // The trust manager accepts every pin of the group; the leaf must be this endpoint's own hub's.
                 val pin = expectedPin ?: fingerprint.takeIf { extraPins.isNotEmpty() }
                 if (pin != null && seenPin(url) != pin) throw HubFailure(HubError.CertificateMismatch, retryable = false)
@@ -400,7 +447,11 @@ class HubHttpClient(
             val health = runCatching { JsonCodec.decodeFromString<Health>(response.body!!.string()) }
                 .getOrElse { throw HubFailure(HubError.Protocol, cause = it) }
             if (!health.ok) throw HubFailure(HubError.Server)
-            if (expectedHubId != null && health.hubId != expectedHubId) throw HubFailure(HubError.HubMismatch, retryable = false)
+            if (expectedHubId != null) {
+                val matchesSelf = health.hubId == expectedHubId
+                val matchesCenter = allowCenterHubId && health.center?.hubId == expectedHubId
+                if (!matchesSelf && !matchesCenter) throw HubFailure(HubError.HubMismatch, retryable = false)
+            }
             return health
         }
     }
@@ -512,7 +563,7 @@ suspend fun Call.awaitResponse(buffered: Boolean = true): Response = suspendCanc
         }
 
         override fun onResponse(call: Call, response: Response) {
-            val ready = if (!buffered) response else try {
+            val ready = if (!buffered) response.cancelCallOnConcurrentClose(call) else try {
                 val body = response.body
                 if (body == null) response
                 else response.newBuilder().body(body.use { it.bytes() }.toResponseBody(body.contentType())).build()
@@ -524,6 +575,27 @@ suspend fun Call.awaitResponse(buffered: Boolean = true): Response = suspendCanc
             continuation.resume(ready) { _, value, _ -> value.close() }
         }
     })
+}
+
+private fun Response.cancelCallOnConcurrentClose(call: Call): Response {
+    val delegate = body ?: return this
+    return newBuilder().body(object : ResponseBody() {
+        override fun contentType() = delegate.contentType()
+        override fun contentLength() = delegate.contentLength()
+        override fun source() = delegate.source()
+        override fun close() {
+            try {
+                delegate.close()
+            } catch (error: RuntimeException) {
+                // Closing an unbuffered HTTP/1.1 body from another thread while source().read() is parked in Okio's
+                // SocketAsyncTimeout throws IllegalStateException("Unbalanced enter/exit") (or NetworkOnMainThreadException
+                // if close attempts a 100 ms socket drain on Android's main thread) before tearing down the socket;
+                // Call.cancel() closes the raw socket or resets the HTTP/2 stream safely from any thread.
+                call.cancel()
+                throw error
+            }
+        }
+    }).build()
 }
 
 /** Consume a bounded response on OkHttp's thread while the awaiting coroutine still owns Call.cancel. */

@@ -105,7 +105,7 @@ final class FileViewerUITests: XCTestCase {
         XCTAssertTrue(found, "no picture:\n\(app.debugDescription)")
         XCTAssertGreaterThan(tappable.frame.width, 300, "the picture is a thumbnail, not the sheet's width")
         tappable.tap()
-        XCTAssertTrue(app.buttons["viewer-close"].waitForExistence(timeout: 5), "the tap opened no viewer while the sheet is up")
+        XCTAssertTrue(app.buttons["file-zoom-close"].waitForExistence(timeout: 5), "the tap opened no viewer while the sheet is up")
         shot(app, "picture-viewer")
     }
 

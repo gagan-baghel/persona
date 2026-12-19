@@ -1,3 +1,4 @@
+import { ExtensionDownloadMirrors } from "./ExtensionDownloadMirrors";
 // Settings › Extensions › Extension marketplace (docs/extensions/extensions.md "Extension marketplace"): the catalog of the markets this hub reads (search, a market at a
 // time), one extension of it (what it may do; preview → install / upgrade; uninstall when this market installed it), and
 // the markets themselves (add with an optional write-only token, remove, read again, change the token). Logic in
@@ -9,23 +10,35 @@ import { useRoster } from "../../lib/managers";
 import { ago, safeWebURL } from "../../lib/format";
 import {
   addMarket, agreeLabel, canUninstall, getCatalog, installPreview, isGitMarket, itemLine, itemState, listMarkets, MARKET_SPEC_HINT, MARKET_SPEC_PLACEHOLDER, marketKind, marketLine, newerIncompatibleHint, previewFromMarket,
-  previewVersion, renameConsent, refreshMarket, removeMarket, setMarketToken, specLabel, uninstallExtension, upgradePreview, upgradingFrom, wantsGitHubToken,
+  previewVersion, renameConsent, refreshMarket, removeMarket, setMarketToken, specLabel, upgradePreview, upgradingFrom, wantsGitHubToken,
   GITHUB_TOKEN_URL, isGitHubMarket, type Catalog, type CatalogItem, type Market, type MarketPreview,
 } from "../../lib/extension-market";
-import { extensionDetail, listExtensions, pointText, type ExtensionPermission } from "../../lib/extensions";
+import {
+  discoverExtensions,
+  findCatalogOffer,
+  offerClientTierBadge,
+  offerProvenanceBadge,
+  type OfferBadgeTone,
+  type TaskOffer,
+  type TaskOfferClientTier,
+  type TaskOfferProvenance,
+} from "../../lib/extension-discover";
+import { listExtensions, pointText, type ExtensionPermission } from "../../lib/extensions";
 import { currentAssistant, ownedAssistant, type ScopedAssistantClient } from "../../lib/scoped-assistant-api";
 import { extRoot } from "../../lib/extension-api";
-import { useScopedAssistant } from "./integrations/useScopedAssistant";
+import { useScopedAssistant } from "../../lib/useScopedAssistant";
+import { PackMemberRow, UninstallDialog, useInstalledNames } from "./integrations/ExtensionPack";
 import { Button, cx, Dialog, EASE, IconButton, Loading, Spinner, toast, useNow } from "../../ui/atoms";
 import { ExtensionLogo } from "../../ui/ExtensionLogo";
 import { ExtensionDownloads, packageDownloads } from "../../ui/ExtensionDownloads";
 import { Icon } from "../../ui/icons";
-import { dependentError, dependencyText, partialUninstall, previewBlocked, type Dependent, type PackMember, type PartialUninstall } from "../../lib/extension-model";
+import { dependencyText, previewBlocked } from "../../lib/extension-model";
 import { Group, Pill, Row, settingsInputClass as inputClass, Switch } from "./SettingsParts";
 import { agreeTo, cancelOperation, forget, getOperation, isActive, opGone, operationsOn, retryOperation, startFromMarket, wantsSignIn } from "../../lib/extension-operations";
 import { askSignIn } from "../../lib/extension-auth";
 import { useStore } from "../../lib/store";
 import { OperationSteps, useOperation } from "./ExtensionOperation";
+import { ExtensionClientSupport } from "./ExtensionClientSupport";
 
 // A paragraph of body text in the market's pages and dialogs, as each writes it.
 const BODY = "text-[12.5px] leading-relaxed text-ink-2";
@@ -57,6 +70,54 @@ function Problem({ text, onRetry, busy }: { text: string; onRetry: () => void; b
 }
 
 const STATE_TONE = { accent: "accent", green: "green", orange: "orange", red: "red", gray: undefined } as const;
+const OFFER_PILL_TONE: Record<OfferBadgeTone, "accent" | "green" | "orange" | undefined> = {
+  accent: "accent",
+  green: "green",
+  orange: "orange",
+  gray: undefined,
+};
+const TIER_ICON: Record<TaskOfferClientTier, "appWindow" | "layers" | "tool"> = {
+  web_bundle: "appWindow",
+  declarative: "layers",
+  headless: "tool",
+};
+const TIER_FILTERS: readonly { id: "all" | TaskOfferClientTier; labelKey: string }[] = [
+  { id: "all", labelKey: "extension-discover.filter_tier_all" },
+  { id: "web_bundle", labelKey: "extension-discover.tier_web_bundle" },
+  { id: "declarative", labelKey: "extension-discover.tier_declarative" },
+  { id: "headless", labelKey: "extension-discover.tier_headless" },
+];
+
+function OfferProvenancePill({ provenance, compact }: { provenance?: TaskOfferProvenance; compact?: boolean }) {
+  const badge = offerProvenanceBadge(provenance);
+  if (!badge) return null;
+  return (
+    <Pill size={compact ? "sm" : undefined} tone={OFFER_PILL_TONE[badge.tone]} className="gap-1" data-offer-provenance={badge.tier}>
+      <Icon name={badge.tier === "unsigned" ? "shieldAlert" : "shield"} size={11} className="shrink-0" />
+      {t(compact ? badge.shortKey : badge.labelKey)}
+    </Pill>
+  );
+}
+
+function OfferZeroConfigPill({ compact }: { compact?: boolean }) {
+  return (
+    <Pill size={compact ? "sm" : undefined} tone="green" className="gap-1" data-offer-zero-config="true">
+      <Icon name="spark" size={10} className="shrink-0" />
+      {t("extension-discover.zero_config")}
+    </Pill>
+  );
+}
+
+function OfferClientTierPill({ tier, compact }: { tier?: TaskOfferClientTier; compact?: boolean }) {
+  if (!tier) return null;
+  const badge = offerClientTierBadge(tier);
+  return (
+    <Pill size={compact ? "sm" : undefined} tone={OFFER_PILL_TONE[badge.tone]} className="gap-1" data-offer-tier={badge.tier}>
+      <Icon name={TIER_ICON[tier]} size={11} className="shrink-0" />
+      {t(compact ? badge.shortKey : badge.labelKey)}
+    </Pill>
+  );
+}
 
 /** Under a GitHub market's read error: why a token helps, and the way to add it (the markets' own dialog). */
 function TokenHint({ onFix }: { onFix: () => void }) {
@@ -82,24 +143,23 @@ export function MarketCatalog({
   onBack,
   backLabel,
   onOpen,
-  onMarkets,
   onManageMarkets,
 }: {
   manager?: string;
   onBack?: () => void;
-  /** Back button label when opened outside legacy Extensions (for example Settings › Integrations). */
+  /** Label used by the Settings host for its return route. */
   backLabel?: string;
   onOpen: (it: CatalogItem) => void;
-  /** Callback to open the Markets management page (legacy Extensions.tsx prop). */
-  onMarkets?: () => void;
   /** Optional callback to open the Markets management page from the catalog header's top-right action. */
   onManageMarkets?: () => void;
 }) {
   const client = useMarketScope(manager);
-  const manageMarkets = onManageMarkets ?? onMarkets;
   const [q, setQ] = useState("");
   const [market, setMarket] = useState("");
+  const [zeroConfigOnly, setZeroConfigOnly] = useState(false);
+  const [tierFilter, setTierFilter] = useState<"all" | TaskOfferClientTier>("all");
   const [data, setData] = useState<Catalog | null>(null);
+  const [offers, setOffers] = useState<TaskOffer[]>([]);
   // the search + market the list in `data` answers: a response for an earlier one (or a query still waiting out its typing pause) is
   // not the page's current results, so the page says it is updating instead of presenting them as the answer (#6468)
   const [answered, setAnswered] = useState<string | null>(null);
@@ -107,10 +167,21 @@ export function MarketCatalog({
   const [loading, setLoading] = useState(false);
   const [tokenFor, setTokenFor] = useState<Market | null>(null);
   const seq = useRef(0);
+  const offerCtrlRef = useRef<AbortController | null>(null);
   const load = (refresh = false) => {
     const n = ++seq.current;
     const asked = askKey(q, market);
     setLoading(true);
+    offerCtrlRef.current?.abort();
+    const offerCtrl = new AbortController();
+    offerCtrlRef.current = offerCtrl;
+    void discoverExtensions({ q, manager, clientApi: client, signal: offerCtrl.signal })
+      .then((list) => {
+        if (!offerCtrl.signal.aborted && n === seq.current) setOffers(list);
+      })
+      .catch(() => {
+        // Older hubs or minimal mocks may not expose /-/discover; degrade gracefully.
+      });
     getCatalog(q, market, refresh, manager, client)
       .then((c) => n === seq.current && (setData(c), setAnswered(asked), setError("")))
       .catch((e) => n === seq.current && setError(errorText(e)))
@@ -119,7 +190,10 @@ export function MarketCatalog({
   // typing waits a moment; picking a market reads at once
   useEffect(() => {
     const timer = setTimeout(() => load(), q ? 250 : 0);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      offerCtrlRef.current?.abort();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q, market, manager, client]);
 
@@ -129,6 +203,19 @@ export function MarketCatalog({
   // nothing listed because the market(s) shown could not be read: not "This marketplace has no extensions yet" under "can't read right now" (#4480)
   // with several markets and none picked there is no single "this marketplace": say what was read is empty (some may be unreadable)
   const unread = market ? !!markets.find((m) => m.id === market)?.error : markets.length > 0 && broken.length === markets.length;
+  const hasDiscoverFilters = zeroConfigOnly || tierFilter !== "all";
+  const showDiscoverBar = !error && (offers.length > 0 || hasDiscoverFilters);
+  const resetDiscoverFilters = () => {
+    setZeroConfigOnly(false);
+    setTierFilter("all");
+  };
+  const visibleExtensions = (data?.extensions ?? []).filter((it) => {
+    if (!hasDiscoverFilters) return true;
+    const offer = findCatalogOffer(offers, it);
+    if (zeroConfigOnly && !offer?.zero_config) return false;
+    if (tierFilter !== "all" && offer?.client_tier !== tierFilter) return false;
+    return true;
+  });
   return (
     <>
       <Back
@@ -137,8 +224,8 @@ export function MarketCatalog({
         right={
           <>
             <IconButton icon="retry" label={t("settings-extensionmarket.reload_all")} onClick={() => load(true)} disabled={loading} />
-            {manageMarkets && (
-              <Button tone="secondary" icon="gear" testId="market-manage-markets" onClick={manageMarkets}>
+            {onManageMarkets && (
+              <Button tone="secondary" icon="gear" testId="market-manage-markets" onClick={onManageMarkets}>
                 {t("settings-extensionmarket.manage_markets")}
               </Button>
             )}
@@ -183,6 +270,47 @@ export function MarketCatalog({
           })}
         </div>
       )}
+      {showDiscoverBar && (
+        <div className="mb-4 flex flex-wrap items-center gap-1.5" data-market-discover-filters="">
+          <button
+            type="button"
+            aria-pressed={zeroConfigOnly}
+            data-testid="market-filter-zero-config"
+            onClick={() => setZeroConfigOnly((prev) => !prev)}
+            className={cx(
+              "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-label transition-colors duration-150",
+              zeroConfigOnly
+                ? "bg-green-tint font-medium text-green shadow-hairline"
+                : "bg-surface text-ink-2 shadow-hairline hover:bg-hover hover:text-ink",
+            )}
+          >
+            <Icon name="spark" size={11} className="shrink-0" />
+            {t("extension-discover.filter_zero_config")}
+          </button>
+          <span aria-hidden className="mx-0.5 hidden h-4 w-px bg-line sm:inline-block" />
+          <div role="radiogroup" aria-label={t("extension-discover.filter_tier_label")} className="flex flex-wrap items-center gap-1.5">
+            {TIER_FILTERS.map((opt) => {
+              const on = tierFilter === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  data-testid={`market-filter-tier-${opt.id}`}
+                  onClick={() => setTierFilter(opt.id)}
+                  className={cx(
+                    "inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-full px-3 text-label transition-colors duration-150",
+                    on ? "bg-ink font-medium text-surface" : "bg-surface text-ink-2 shadow-hairline hover:bg-hover hover:text-ink",
+                  )}
+                >
+                  {t(opt.labelKey)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
       {broken.map((m) =>
         // the official market out of reach is the network's, grey not red and no token asked of a newcomer here
         // (docs/assistant/onboarding.md 4.5); the hub reads it elsewhere when GitHub rate-limits it, and for whoever still wants a
@@ -193,8 +321,8 @@ export function MarketCatalog({
               <Icon name="info" size={13} className="mt-0.5 shrink-0" />
               {t("settings-extensionmarket.official_unreachable")}
             </p>
-            {wantsGitHubToken(m) && manageMarkets && (
-              <button type="button" onClick={manageMarkets} className="mt-1 block max-w-full truncate pr-1 pl-[25px] text-[11.5px] text-ink-3 underline underline-offset-2 hover:text-ink-2">
+            {wantsGitHubToken(m) && onManageMarkets && (
+              <button type="button" onClick={onManageMarkets} className="mt-1 block max-w-full truncate pr-1 pl-[25px] text-[11.5px] text-ink-3 underline underline-offset-2 hover:text-ink-2">
                 {t("settings-extensionmarket.official_token_link")}
               </button>
             )}
@@ -210,7 +338,7 @@ export function MarketCatalog({
         ),
       )}
 
-      <Group title={data && !error && !updating ? t("settings-extensionmarket.extension_count", { count: data.extensions.length }) : t("settings-extensionmarket.extensions")}>
+      <Group title={data && !error && !updating ? t("settings-extensionmarket.extension_count", { count: visibleExtensions.length }) : t("settings-extensionmarket.extensions")}>
         {updating && data && (
           <p role="status" className="flex items-center gap-2 px-4 py-2 text-label text-ink-3">
             <Spinner />
@@ -230,8 +358,8 @@ export function MarketCatalog({
             </span>
             <p className="text-[13px] font-medium text-ink">{t("settings-extensionmarket.no_markets")}</p>
             <p className="max-w-[420px] text-[12px] leading-relaxed text-ink-3">{t("settings-extensionmarket.no_markets_body")}</p>
-            {manageMarkets && (
-              <Button tone="primary" icon="plus" onClick={manageMarkets}>
+            {onManageMarkets && (
+              <Button tone="primary" icon="plus" onClick={onManageMarkets}>
                 {t("settings-extensionmarket.add_market")}
               </Button>
             )}
@@ -240,32 +368,59 @@ export function MarketCatalog({
         {data && !error && !updating && markets.length > 0 && data.extensions.length === 0 && (
           <p className="px-4 py-6 text-center text-[12.5px] text-ink-3">{q ? t("settings-extensionmarket.not_found", { query: q.trim() }) : unread ? t("settings-extensionmarket.market_unread") : !market && markets.length > 1 ? t("settings-extensionmarket.markets_read_empty") : t("settings-extensionmarket.market_empty")}</p>
         )}
-        {!error && data?.extensions.map((it, i) => {
+        {data && !error && !updating && data.extensions.length > 0 && visibleExtensions.length === 0 && hasDiscoverFilters && (
+          <div className="flex flex-col items-center gap-2.5 px-4 py-6 text-center" data-market-filter-empty="">
+            <p className="text-tree-row text-ink-3">{t("extension-discover.filter_empty")}</p>
+            <Button tone="secondary" size="sm" onClick={resetDiscoverFilters}>
+              {t("extension-discover.filter_reset")}
+            </Button>
+          </div>
+        )}
+        {!error && visibleExtensions.map((it, i) => {
           const st = itemState(it);
+          const offer = findCatalogOffer(offers, it);
           const incompatible = newerIncompatibleHint(it);
+          const problemText = it.problem || offer?.problem || "";
+          const clients = offer?.clients ?? it.clients;
           return (
             <button
               key={`${it.market}/${it.id}`}
               type="button"
               onClick={() => onOpen(it)}
               aria-busy={updating || undefined} // a filter, not opacity: the row's fade-up animation holds opacity at 1
-              className={cx("flex w-full items-center gap-3 px-4 py-3 text-left transition-[colors,filter] hover:bg-hover", updating && "[filter:opacity(0.5)]")}
+              className={cx("flex w-full items-start gap-3 px-4 py-3.5 text-left transition-[colors,filter] hover:bg-hover sm:items-center", updating && "[filter:opacity(0.5)]")}
               style={{ animation: `fade-up 320ms ${EASE} ${Math.min(i, 8) * 30}ms both` }}
             >
-              <ExtensionLogo url={it.icon_url} manager="" iconSize={16} className={cx("flex size-9 shrink-0 items-center justify-center rounded-[9px]", it.installed ? "bg-accent-tint text-accent-ink" : "bg-inset text-ink-3 shadow-hairline")} />
+              <ExtensionLogo url={it.icon_url} manager="" iconSize={16} className={cx("mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-[9px] sm:mt-0", it.installed ? "bg-accent-tint text-accent-ink" : "bg-inset text-ink-3 shadow-hairline")} />
               <div className="min-w-0 flex-1">
-                <div className="flex min-w-0 items-center gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                   <span className="truncate text-[13px] font-medium text-ink">{it.name}</span>
                   <span className="shrink-0 font-mono text-[11px] text-ink-3">{it.version}</span>
+                  <OfferProvenancePill provenance={offer?.provenance} compact />
                 </div>
-                {it.description && <div className="mt-0.5 truncate text-[11.5px] text-ink-3">{it.description}</div>}
-                <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1">
-                  <span className="mr-1 truncate text-[11px] text-ink-3">{it.market_name}</span>
+                {it.description && <div className="mt-0.5 line-clamp-2 text-[11.5px] leading-relaxed text-ink-2">{it.description}</div>}
+                <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1.5">
+                  {offer?.zero_config && <OfferZeroConfigPill compact />}
+                  <OfferClientTierPill tier={offer?.client_tier} compact />
+                  <ExtensionClientSupport clients={clients} compact />
+                  <span className="mr-0.5 truncate text-[11px] text-ink-3">{it.market_name}</span>
                   <ExtensionDownloads downloads={it.downloads} />
                   {(it.tags ?? []).map((tag) => (
                     <Pill key={tag}>{tag}</Pill>
                   ))}
                 </div>
+                {problemText && (
+                  <div data-offer-problem="" className="mt-1.5 flex min-w-0 items-start gap-1.5 text-submeta text-orange">
+                    <Icon name="info" size={12} className="mt-0.5 shrink-0" />
+                    <span className="break-words">{problemText}</span>
+                  </div>
+                )}
+                {!problemText && offer?.blocker && (
+                  <div data-offer-blocker="" className="mt-1.5 flex min-w-0 items-start gap-1.5 text-submeta text-orange">
+                    <Icon name="info" size={12} className="mt-0.5 shrink-0" />
+                    <span className="break-words">{t("extension-discover.blocker_label", { reason: offer.blocker })}</span>
+                  </div>
+                )}
                 {incompatible && (
                   <div
                     data-incompatible-hint
@@ -283,10 +438,8 @@ export function MarketCatalog({
               </div>
               <span className="flex shrink-0 flex-col items-end gap-1">
                 <Pill tone={STATE_TONE[st.tone]}>{st.label}</Pill>
-                {/* on a phone the chip alone: the reason would squeeze the name; the item page says it in full */}
-                {it.problem && <span className="hidden max-w-[180px] truncate text-[11px] text-orange sm:block">{it.problem}</span>}
               </span>
-              <Icon name="chevronRight" size={12} stroke={2} className="shrink-0 text-ink-3" />
+              <Icon name="chevronRight" size={12} stroke={2} className="mt-1 shrink-0 text-ink-3 sm:mt-0" />
             </button>
           );
         })}
@@ -324,11 +477,12 @@ export function MarketItem({
   manager?: string;
   onBack?: () => void;
   onInstalled: (id: string) => void;
-  /** Optional shortcut to jump directly to the installed extension's Settings detail (used by integrations_v2). */
+  /** Optional shortcut to jump directly to the installed extension's Settings detail. */
   onOpenSettings?: (id: string) => void;
 }) {
   const managerName = useRoster()?.managers.find((m) => m.id === manager)?.name ?? manager;
   const [it, setIt] = useState<CatalogItem | null>(null);
+  const [itemOffers, setItemOffers] = useState<TaskOffer[]>([]);
   const client = useMarketScope(manager, id);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -340,8 +494,18 @@ export function MarketItem({
   const op = useOperation(it?.id || id, market, client.managerId);
   const [previewOf, setPreviewOf] = useState(""); // the operation whose preview is open
   const seen = useRef<string>("");
+  const autoPreviewed = useRef(false);
+  const offerCtrlRef = useRef<AbortController | null>(null);
   const load = () => {
     setLoading(true);
+    offerCtrlRef.current?.abort();
+    const offerCtrl = new AbortController();
+    offerCtrlRef.current = offerCtrl;
+    void discoverExtensions({ q: id, manager, clientApi: client, signal: offerCtrl.signal })
+      .then((list) => {
+        if (!offerCtrl.signal.aborted) setItemOffers(list);
+      })
+      .catch(() => {});
     getCatalog("", market, false, manager, client)
       .then((c) => {
         const found = c.extensions.find((x) => x.id === id) ?? c.extensions.find((x) => x.replaces === id) ?? null;
@@ -351,7 +515,13 @@ export function MarketItem({
       .catch((e) => setError(errorText(e)))
       .finally(() => setLoading(false));
   };
-  useEffect(load, [market, id, manager, client]);
+  useEffect(() => {
+    load();
+    return () => {
+      offerCtrlRef.current?.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [market, id, manager, client]);
 
   // An operation of this page's extension: when it waits for the user, its preview opens; when it is done, the page
   // moves on as after a synchronous install.
@@ -398,9 +568,22 @@ export function MarketItem({
   // What a request about the operation got back: one the manager no longer has is let go (lib), and the page says so.
   const opFailed = (e: unknown) => (opGone(e) ? toast(t("settings-extensionmarket.op_gone"), "info") : toast(errorText(e), "error"));
   const st = it ? itemState(it) : null;
+  const offer = it ? findCatalogOffer(itemOffers, it) ?? null : null;
   const incompatible = it ? newerIncompatibleHint(it) : null;
   const contributes = Object.entries(it?.contributes ?? {});
   const home = safeWebURL(it?.homepage, true) ?? "";
+  const clients = offer?.clients ?? it?.clients;
+  const problemText = it?.problem || offer?.problem || "";
+
+  // When opened from ⌘K global search with #install, open the explicit permission preview immediately without ever skipping consent.
+  useEffect(() => {
+    if (autoPreviewed.current || !it || !st || st.kind !== "install" || problemText || preview || previewing) return;
+    if (typeof location === "undefined" || location.hash !== "#install") return;
+    autoPreviewed.current = true;
+    history.replaceState(history.state, "", location.pathname + location.search);
+    void look();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [it, st, problemText, preview, previewing]);
 
   return (
     <>
@@ -415,9 +598,17 @@ export function MarketItem({
           {loading && !it && <Spinner />}
           {st && <Pill tone={STATE_TONE[st.tone]}>{st.label}</Pill>}
         </div>
-        {(it?.description || it?.tags?.length || it?.problem || incompatible || error || managerName) && (
-          <div className="flex flex-col gap-2 border-t border-line px-4 py-3">
+        {(it?.description || it?.tags?.length || clients?.length || offer || problemText || incompatible || error || managerName) && (
+          <div className="flex flex-col gap-2.5 border-t border-line px-4 py-3">
             {it?.description && <p className={BODY}>{it.description}</p>}
+            {offer && (
+              <div className="flex flex-wrap items-center gap-1.5" data-market-item-offer-badges="">
+                <OfferProvenancePill provenance={offer.provenance} />
+                {offer.zero_config && <OfferZeroConfigPill />}
+                <OfferClientTierPill tier={offer.client_tier} />
+              </div>
+            )}
+            <ExtensionClientSupport clients={clients} />
             {!!it?.tags?.length && (
               <div className="flex flex-wrap gap-1">
                 {it.tags.map((tag) => (
@@ -425,7 +616,10 @@ export function MarketItem({
                 ))}
               </div>
             )}
-            {it?.problem && <p className="text-[12px] text-orange">{it.problem}</p>}
+            {problemText && <p className="text-[12px] text-orange">{problemText}</p>}
+            {!problemText && offer?.blocker && (
+              <p className="text-label text-orange" data-offer-blocker="">{t("extension-discover.blocker_label", { reason: offer.blocker })}</p>
+            )}
             {incompatible && (
               <div
                 role="note"
@@ -504,6 +698,25 @@ export function MarketItem({
 
       {it && (
         <>
+          {offer && (
+            <Group title={t("extension-discover.detail_highlights")}>
+              {offer.provenance && (
+                <Row label={t("extension-discover.detail_provenance")}>
+                  <OfferProvenancePill provenance={offer.provenance} />
+                </Row>
+              )}
+              <Row label={t("extension-discover.detail_interface")}>
+                <OfferClientTierPill tier={offer.client_tier} />
+              </Row>
+              <Row
+                label={t("extension-discover.detail_setup")}
+                hint={offer.zero_config ? t("extension-discover.zero_config_detail") : t("extension-discover.detail_setup_needed")}
+                wrapHint
+              >
+                {offer.zero_config ? <OfferZeroConfigPill /> : null}
+              </Row>
+            </Group>
+          )}
           <Group title={t("settings-extensionmarket.can_title")} footer={t("settings-extensionmarket.can_footer")}>
             {(it.permissions ?? []).length ? (
               (it.permissions ?? []).map((p) => <PermissionRow key={p.key + p.title} p={p} />)
@@ -548,6 +761,8 @@ export function MarketItem({
       {preview && it && (
         <PreviewDialog
           pv={preview}
+          offer={offer}
+          client={client}
           managerName={managerName}
           onClose={() => {
             setPreview(null);
@@ -584,13 +799,13 @@ export function MarketItem({
   );
 }
 
-export function PermissionRow({ p, tone }: { p: ExtensionPermission; tone?: "orange" }) {
+function PermissionRow({ p, tone }: { p: ExtensionPermission; tone?: "orange" }) {
   return (
     <div className="flex items-start gap-2.5 px-4 py-2.5">
       <Icon name={permissionIcon(p.key)} size={14} className={cx("mt-0.5 shrink-0", tone === "orange" ? "text-orange" : "text-ink-3")} />
       <div className="min-w-0">
-        <div className="text-[13px] text-ink">{p.title}</div>
-        {p.detail && <div className="mt-0.5 text-[11.5px] leading-snug break-words text-ink-3">{p.detail}</div>}
+        <div className="text-meta text-ink">{p.title}</div>
+        {p.detail && <div className="mt-0.5 text-submeta leading-snug break-words text-ink-3">{p.detail}</div>}
       </div>
     </div>
   );
@@ -599,10 +814,10 @@ export function PermissionRow({ p, tone }: { p: ExtensionPermission; tone?: "ora
 /** The preview of what installing (or upgrading) does; agreeing installs exactly this (its permissions digest). */
 /** `managerName`: the manager whose copy it installs or upgrades, when another than the default's (said on the
  *  consent, so it is agreed to for that one). */
-export function PreviewDialog({ pv, managerName, onClose, onAgree }: { pv: MarketPreview; managerName?: string; onClose: () => void; onAgree: () => Promise<void> }) {
+export function PreviewDialog({ pv, offer, client, managerName, onClose, onAgree }: { pv: MarketPreview; offer?: TaskOffer | null; client: ScopedAssistantClient; managerName?: string; onClose: () => void; onAgree: () => Promise<void> }) {
   // A pack's members named (#4122): the ones installed with it by their manifests, the ones already here by the installed list.
-  const installedNames = useInstalledNames(!!pv.manifest.extension_pack?.length);
-  const memberNames: Record<string, string> = { ...installedNames, ...Object.fromEntries((pv.bundle ?? []).map((b) => [b.manifest.id, b.manifest.name])) };
+  const memberNames = new Map(useInstalledNames(!!pv.manifest.extension_pack?.length, client));
+  for (const { manifest } of pv.bundle ?? []) memberNames.set(manifest.id, manifest.name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const now = useNow(1000);
@@ -644,17 +859,24 @@ export function PreviewDialog({ pv, managerName, onClose, onAgree }: { pv: Marke
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-baseline gap-x-2">
-              <span className="text-[14px] font-semibold text-ink">{m.name}</span>
+              <span className="text-meta font-semibold text-ink">{m.name}</span>
               <span className="font-mono text-[12px] text-ink-2">{previewVersion(pv)}</span>
             </div>
-            <div className="mt-0.5 text-[11.5px] text-ink-3">
+            <div className="mt-0.5 text-submeta text-ink-3">
               <span className="font-mono">{m.id}</span>
               {m.publisher && <> · {m.publisher}</>}
             </div>
-            {m.description && <p className="mt-1.5 text-[12.5px] leading-relaxed text-ink-2">{m.description}</p>}
+            {offer && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5" data-preview-offer-badges="">
+                <OfferProvenancePill provenance={offer.provenance} compact />
+                {offer.zero_config && <OfferZeroConfigPill compact />}
+                <OfferClientTierPill tier={offer.client_tier} compact />
+              </div>
+            )}
+            {m.description && <p className="mt-1.5 text-meta leading-relaxed text-ink-2">{m.description}</p>}
           </div>
         </div>
-        {managerName && <p className="rounded-[8px] bg-inset px-3 py-2 text-[12px] leading-relaxed text-ink-2 shadow-hairline" data-for-manager>{t("settings-extensionmarket.for_manager", { name: managerName })}</p>}
+        {managerName && <p className="rounded-[8px] bg-inset px-3 py-2 text-meta leading-relaxed text-ink-2 shadow-hairline" data-for-manager>{t("settings-extensionmarket.for_manager", { name: managerName })}</p>}
         {pv.rename_from && (
           <Group title={t("lib-extension-market.rename_title")} footer={renameConsent(pv)}>
             <Row label={t("lib-extension-market.rename_from")} mono>{pv.rename_from}</Row>
@@ -662,11 +884,11 @@ export function PreviewDialog({ pv, managerName, onClose, onAgree }: { pv: Marke
           </Group>
         )}
         {pv.upgrade && pv.more_permissions && (
-          <p className="rounded-[8px] bg-red-tint px-3 py-2 text-[12px] leading-relaxed text-red">{t("settings-extensionmarket.more_permissions")}</p>
+          <p className="rounded-[8px] bg-red-tint px-3 py-2 text-meta leading-relaxed text-red">{t("settings-extensionmarket.more_permissions")}</p>
         )}
         {pv.upgrade && !!pv.added_permissions?.length && (
           <div>
-            <div className="mb-1 px-1 text-[11.5px] font-medium text-orange">{t("settings-extensionmarket.added")}</div>
+            <div className="mb-1 px-1 text-submeta font-medium text-orange">{t("settings-extensionmarket.added")}</div>
             <div className="divide-y divide-line overflow-hidden rounded-control bg-orange-tint shadow-hairline">
               {pv.added_permissions.map((p) => (
                 <PermissionRow key={p.key + p.title} p={p} tone="orange" />
@@ -675,13 +897,13 @@ export function PreviewDialog({ pv, managerName, onClose, onAgree }: { pv: Marke
           </div>
         )}
         <div>
-          <div className="mb-1 px-1 text-[11.5px] font-medium text-ink-3">{pv.upgrade ? t("settings-extensionmarket.new_version_can") : t("settings-extensionmarket.can_title")}</div>
+          <div className="mb-1 px-1 text-submeta font-medium text-ink-3">{pv.upgrade ? t("settings-extensionmarket.new_version_can") : t("settings-extensionmarket.can_title")}</div>
           <div className="divide-y divide-line overflow-hidden rounded-control bg-inset shadow-hairline">
-            {pv.permissions.length ? pv.permissions.map((p) => <PermissionRow key={p.key + p.title} p={p} />) : <p className="px-4 py-2.5 text-[12.5px] text-ink-2">{t("settings-extensionmarket.no_permissions")}</p>}
+            {pv.permissions.length ? pv.permissions.map((p) => <PermissionRow key={p.key + p.title} p={p} />) : <p className="px-4 py-2.5 text-meta text-ink-2">{t("settings-extensionmarket.no_permissions")}</p>}
           </div>
         </div>
         {!!pv.depends?.length && <Group title={t("settings-extensionmarket.depends")}>{pv.depends.map((d) => <Row key={d.id} label={d.name || d.id} hint={d.version}>{dependencyText(d)}</Row>)}</Group>}
-        {!!m.extension_pack?.length && <Group title={t("settings-extensionmarket.pack_members")}>{m.extension_pack.map((p) => <PackMemberRow key={p.id} member={p} name={memberNames[p.id]} />)}</Group>}
+        {!!m.extension_pack?.length && <Group title={t("settings-extensionmarket.pack_members")}>{m.extension_pack.map((p) => <PackMemberRow key={p.id} member={p} name={memberNames.get(p.id)} />)}</Group>}
         {!!pv.bundle?.length && (
           <Group title={t("settings-extensionmarket.bundle")} footer={t("settings-extensionmarket.bundle_footer")}>
             {pv.bundle.map((b) => (
@@ -699,132 +921,17 @@ export function PreviewDialog({ pv, managerName, onClose, onAgree }: { pv: Marke
         )}
         {!!pv.unresolved?.length && <p role="alert" className="text-red">{t("settings-extensionmarket.unresolved", { items: pv.unresolved.join(t("settings-extensionmarket.list_separator")) })}</p>}
         {pv.warnings?.map((w) => (
-          <p key={w} className="flex items-start gap-1.5 text-[12px] leading-relaxed text-orange">
+          <p key={w} className="flex items-start gap-1.5 text-meta leading-relaxed text-orange">
             <Icon name="info" size={13} className="mt-0.5 shrink-0" />
             {w}
           </p>
         ))}
-        <p className="text-[11.5px] leading-relaxed text-ink-3">
+        <p className="text-submeta leading-relaxed text-ink-3">
           {expired ? t("settings-extensionmarket.preview_expired") : t("settings-extensionmarket.preview_valid", { count: Math.ceil(left / 60000) })}
         </p>
-        {error && <p className="rounded-[8px] bg-red-tint px-3 py-2 text-[12px] break-words text-red">{t("settings-extensionmarket.not_done", { error })}</p>}
+        {error && <p className="rounded-[8px] bg-red-tint px-3 py-2 text-meta break-words text-red">{t("settings-extensionmarket.not_done", { error })}</p>}
       </div>
     </Dialog>
-  );
-}
-
-/** The installed extensions' names by id, read once [active] is (a pack's members are named, #4122); one not installed keeps its id. */
-export function useInstalledNames(active: boolean): Record<string, string> {
-  const [names, setNames] = useState<Record<string, string>>({});
-  useEffect(() => {
-    if (active) void listExtensions().then((list) => setNames(Object.fromEntries(list.map((x) => [x.id, x.name || x.id]))), () => {});
-  }, [active]);
-  return names;
-}
-
-/** A pack member's row: its name when known, its id beside the market as the hint (only the id when the name isn't known). */
-export function PackMemberRow({ member, name, mono }: { member: PackMember; name?: string; mono?: boolean }) {
-  return <Row label={name || member.id} hint={[name ? member.id : "", member.market ?? ""].filter(Boolean).join(" · ") || undefined} mono={mono}>{member.version || ""}</Row>;
-}
-
-/** Uninstalling an extension a market installed; its data can stay for a later install. */
-export function UninstallDialog({ id, name, version, pack, client, onClose, onDone }: {
-  id: string; name: string; version?: string; pack?: PackMember[]; client?: ScopedAssistantClient; onClose: () => void; onDone: () => void;
-}) {
-  const [members, setMembers] = useState(false);
-  const [packMembers, setPackMembers] = useState(pack);
-  useEffect(() => { if (!pack) void extensionDetail(id, undefined, client).then((d) => setPackMembers(d.extension_pack), () => {}); }, [id, pack, client]);
-  // A pack's members by the names they're installed under (#4072); one not installed keeps its id.
-  const names = useInstalledNames(!!packMembers?.length);
-  const named = (ids: string[]) => ids.map((m) => names[m] || m).join(t("settings-extensionmarket.list_separator"));
-  // Uninstalled part way: which members went, which didn't and why, which weren't tried. Uninstall tries again.
-  const [partial, setPartial] = useState<PartialUninstall | null>(null);
-  const [dependents, setDependents] = useState<Dependent[] | null>(null);
-  const [cascade, setCascade] = useState(false);
-  const [keep, setKeep] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [warnings, setWarnings] = useState<string[] | null>(null);
-  const go = async () => {
-    if (busy || warnings) return;
-    setBusy(true);
-    setError("");
-    setPartial(null);
-    try {
-      const result = await uninstallExtension(id, keep, cascade, members, client);
-      if (result.warnings?.length) setWarnings(result.warnings);
-      else {
-        toast(t("settings-extensionmarket.uninstalled", { name }), "ok");
-        onDone();
-      }
-    } catch (e) {
-      const deps = dependentError(e);
-      if (deps) { setDependents(deps); setCascade(false); }
-      const part = partialUninstall(e);
-      if (part) setPartial(part);
-      else setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <Dialog
-      open
-      onClose={() => !busy && (warnings ? onDone() : onClose())}
-      width={440}
-      title={t(warnings ? "settings-extensionmarket.uninstalled" : "settings-extensionmarket.uninstall_title", { name })}
-      footer={
-        warnings ? <Button tone="primary" onClick={onDone}>{t("ui-atoms.close")}</Button> : <>
-          <Button tone="quiet" onClick={onClose} disabled={busy}>
-            {t("common.cancel")}
-          </Button>
-          <Button tone="danger" busy={busy} disabled={!!dependents && !cascade} onClick={() => void go()}>
-            {t("settings-extensionmarket.uninstall")}
-          </Button>
-        </>
-      }
-    >
-      {warnings ? <div role="status">
-        <p className={BODY}>{t("settings-extensionmarket.uninstalled_warnings")}</p>
-        <ul className="mt-3 space-y-2">
-          {warnings.map((warning, index) => <li key={index} className="rounded-control bg-orange-tint px-3 py-2 text-[12.5px] leading-relaxed whitespace-pre-wrap break-all text-orange">{warning}</li>)}
-        </ul>
-      </div> : <>
-      {version && <Row label={t("settings-extensions.version")} mono wrapValue>{version}</Row>}
-      <p className={BODY}>{t("settings-extensionmarket.uninstall_body")}</p>
-      {/* The choices, one row each in one box (#4072): keep the data, and for a pack its members too. */}
-      <div className="mt-3 divide-y divide-line overflow-hidden rounded-control bg-inset shadow-hairline">
-        <UninstallChoice checked={keep} onChange={setKeep} title={t("settings-extensionmarket.keep_data")} hint={t("settings-extensionmarket.keep_data_hint")} />
-        {!!packMembers?.length && <UninstallChoice checked={members} onChange={(on) => { setMembers(on); setCascade(false); setDependents(null); }}
-          title={t("settings-extensionmarket.uninstall_members_title")} hint={t("settings-extensionmarket.uninstall_members_hint", { names: named(packMembers.map((p) => p.id)) })} />}
-      </div>
-      {dependents && <label className="mt-3 flex items-start gap-2.5 text-ink-2"><input type="checkbox" checked={cascade} onChange={(e) => setCascade(e.target.checked)} />{t("settings-extensionmarket.disable_dependents", { names: dependents.map((d) => d.name).join(t("settings-extensionmarket.list_separator")) })}</label>}
-      {error && <p className="mt-2 rounded-[8px] bg-red-tint px-3 py-2 text-[12px] break-words text-red">{t("settings-extensionmarket.not_uninstalled", { error })}</p>}
-      {partial && <div role="alert" data-partial-uninstall className="mt-2 rounded-[8px] bg-orange-tint px-3 py-2.5 text-[12px] leading-relaxed break-words text-orange">
-        <p className="font-medium">{t("settings-extensionmarket.partial_title")}</p>
-        <p className="mt-1">{t("settings-extensionmarket.partial_body", { name })}</p>
-        <ul className="mt-1.5 space-y-1">
-          {!!partial.removed.length && <li>{t("settings-extensionmarket.partial_removed", { names: named(partial.removed) })}</li>}
-          {!!partial.failed.length && <li>{t("settings-extensionmarket.partial_failed", { names: partial.failed.map((f) => f.error
-            ? t("settings-extensionmarket.partial_failed_item", { name: names[f.id] || f.id, error: f.error }) : names[f.id] || f.id).join(t("settings-extensionmarket.list_separator")) })}</li>}
-          {!!partial.remaining.length && <li>{t("settings-extensionmarket.partial_remaining", { names: named(partial.remaining) })}</li>}
-        </ul>
-      </div>}
-      </>}
-    </Dialog>
-  );
-}
-
-/** One of the uninstall dialog's choices: a checkbox, its title and what it means. */
-function UninstallChoice({ checked, onChange, title, hint }: { checked: boolean; onChange: (on: boolean) => void; title: string; hint: string }) {
-  return (
-    <label className="flex cursor-pointer items-start gap-2.5 px-3 py-2.5">
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="mt-0.5 size-3.5 shrink-0 accent-[var(--accent)]" />
-      <span className="min-w-0">
-        <span className="block text-[12.5px] font-medium text-ink">{title}</span>
-        <span className="mt-0.5 block text-[11.5px] leading-relaxed break-words text-ink-3">{hint}</span>
-      </span>
-    </label>
   );
 }
 
@@ -930,6 +1037,7 @@ export function Markets({ onBack, manager }: { onBack?: () => void; manager?: st
       <p className="mb-4 px-1 text-[12.5px] leading-relaxed text-ink-3">
         {t("settings-extensionmarket.markets_intro")}
       </p>
+      <ExtensionDownloadMirrors manager={manager} />
       {auto !== null && !!list?.length && (
         <Group
           footer={

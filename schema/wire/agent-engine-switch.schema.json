@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "agent-engine-switch.schema.json",
+  "title": "Agent engine switch",
+  "description": "Projections of the existing terminal Agent switch contract in proto.Session, node session.modes and session.send. Other fields of those routes are shared with ordinary Agent chat. See docs/protocol/protocol.md, Switching a running Agent to another engine.",
+  "x-out": {
+    "swift": "apple/Packages/PersonaWire/Sources/PersonaWire/AgentEngineSwitchWire.swift"
+  },
+  "$defs": {
+    "AgentSwitchEngine": {
+      "type": "string",
+      "enum": [
+        "claude",
+        "codex",
+        "agy"
+      ],
+      "x-enum": "closed"
+    },
+    "AgentSwitchModesBody": {
+      "description": "POST session modes. The running launcher in both fields cancels a waiting switch.",
+      "type": "object",
+      "required": [
+        "launcher",
+        "from"
+      ],
+      "properties": {
+        "launcher": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string"
+        }
+      }
+    },
+    "AgentSwitchSendFields": {
+      "description": "Optional switch fields alongside the ordinary POST messages body.",
+      "type": "object",
+      "properties": {
+        "apply_switch": {
+          "type": "boolean"
+        }
+      }
+    },
+    "AgentSwitchSessionFields": {
+      "description": "Switch fields of a complete session row, in session pushes or lookup responses.",
+      "type": "object",
+      "required": [
+        "session_id"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "ids.schema.json#/$defs/SessionID"
+        },
+        "machine_id": {
+          "$ref": "ids.schema.json#/$defs/MachineID"
+        },
+        "agent": {
+          "$ref": "#/$defs/AgentSwitchEngine"
+        },
+        "launcher": {
+          "type": "string"
+        },
+        "starting": {
+          "type": "boolean"
+        },
+        "pending_switch": {
+          "$ref": "#/$defs/AgentPendingSwitchFields"
+        },
+        "engine_history": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentEngineLegFields"
+          }
+        },
+        "pane_id": {
+          "type": "string"
+        },
+        "source_kind": {
+          "type": "string"
+        },
+        "assistant": {
+          "type": "boolean"
+        },
+        "agent_surface": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        }
+      }
+    },
+    "AgentPendingSwitchFields": {
+      "description": "The node's pending pick. Agent is absent for a same-engine launcher switch.",
+      "type": "object",
+      "required": [
+        "launcher",
+        "at"
+      ],
+      "properties": {
+        "launcher": {
+          "type": "string"
+        },
+        "agent": {
+          "$ref": "#/$defs/AgentSwitchEngine"
+        },
+        "model": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        }
+      }
+    },
+    "AgentEngineLegFields": {
+      "description": "An earlier stretch, ending at until (an RFC3339 timestamp). Rows list these oldest first.",
+      "type": "object",
+      "required": [
+        "session_id",
+        "agent",
+        "until"
+      ],
+      "properties": {
+        "session_id": {
+          "$ref": "ids.schema.json#/$defs/SessionID"
+        },
+        "agent": {
+          "$ref": "#/$defs/AgentSwitchEngine"
+        },
+        "until": {
+          "type": "string"
+        }
+      }
+    },
+    "AgentSwitchDelivery": {
+      "type": "string",
+      "enum": [
+        "none",
+        "unknown",
+        "later"
+      ],
+      "x-enum": "closed"
+    },
+    "AgentSwitchReplyFields": {
+      "description": "Fields read from modes and message replies and their HTTP refusal envelopes.",
+      "type": "object",
+      "x-decode": "strict",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "changed": {
+          "type": "boolean"
+        },
+        "queued": {
+          "type": "boolean"
+        },
+        "waits_on_computer": {
+          "type": "boolean"
+        },
+        "delivered": {
+          "$ref": "#/$defs/AgentSwitchDelivery"
+        },
+        "code": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

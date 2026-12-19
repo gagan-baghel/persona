@@ -1,12 +1,12 @@
 {
-  "no_tls": "TLS is off on this hub (public.tls_listen in hub.json). Turn it on to link hubs, or list the addresses that may link without TLS in mesh.plaintext.allow",
+  "no_tls": "TLS is off on this server (public.tls_listen in hub.json). Turn it on to link servers, or list the addresses that may link without TLS in mesh.plaintext.allow",
   "not_a_code": "This isn’t a link code (persona://peer?…)",
-  "incomplete": "The link code is incomplete. Generate a new one on the other hub",
-  "no_address": "The link code has no address for the other hub",
-  "own_code": "This is this hub’s own link code. Use it on another hub",
+  "incomplete": "The link code is incomplete. Generate a new one on the other server",
+  "no_address": "The link code has no address for the other server",
+  "own_code": "This is this server’s own link code. Use it on another server",
   "fingerprint_changed": "Already linked with this hub_id, but the public key fingerprint is different. Unlink the old one, then link again",
-  "code_invalid": "The link code is invalid, used or expired. Generate a new one on the other hub",
-  "refused": "The other hub refused: {err}",
-  "no_credentials": "The other hub didn’t return link credentials. Update the other hub",
-  "wrong_hub": "Connected to hub {got}, not {want} from the link code"
+  "code_invalid": "The link code is invalid, used or expired. Generate a new one on the other server",
+  "refused": "The other server refused: {err}",
+  "no_credentials": "The other server didn’t return link credentials. Update the other server",
+  "wrong_hub": "Connected to server {got}, not {want} from the link code"
 }

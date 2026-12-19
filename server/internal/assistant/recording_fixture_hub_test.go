@@ -17,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/assistant/exttranscribe"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/kb"
 )
@@ -29,7 +30,8 @@ import (
 // meeting fixture hands its service; recTimings otherwise) and those of the core's transcription for extensions.
 func shortHubTimes(t *testing.T) {
 	t.Helper()
-	saved := []*time.Duration{&jobReadyWait, &jobDoneWait, &replayAhead}
+	ready, done, ahead, _ := exttranscribe.JobWaits()
+	saved := []*time.Duration{ready, done, ahead}
 	old := make([]time.Duration, len(saved))
 	for i, p := range saved {
 		old[i] = *p
@@ -39,13 +41,13 @@ func shortHubTimes(t *testing.T) {
 			*p = old[i]
 		}
 	})
-	jobReadyWait, jobDoneWait, replayAhead = 2*time.Second, 5*time.Second, time.Minute
+	*ready, *done, *ahead = 2*time.Second, 5*time.Second, time.Minute
 	pendingRec(t, map[string]time.Duration{
 		"audioStartWait": time.Second, "audioAckEvery": 30 * time.Millisecond, "audioPingEvery": time.Minute, "audioEndWait": 3 * time.Second,
 		"fallbackAfter": 300 * time.Millisecond, "jobRetry": 200 * time.Millisecond, "jobReadyWait": 2 * time.Second, "jobIdle": time.Minute,
 		"jobDoneWait": 5 * time.Second, "jobAwayIdle": 10 * time.Second, "echoHoldMost": time.Minute, "hubSegmentsEvery": 50 * time.Millisecond,
 		"hubTick": 10 * time.Millisecond, "interimShown": 10 * time.Second, "finalEvery": time.Hour, "finalGapWait": time.Hour,
-		"askLiveWait": 3 * time.Second, "askLivePoll": 5 * time.Millisecond,
+		"askLiveWait": 3 * time.Second, "askLivePoll": 5 * time.Millisecond, "liveEvery": 20 * time.Millisecond,
 	}, map[string][]time.Duration{"finalRetries": {0, 0}, "finalUnreachableRetries": {0, 0, 0, 0, 0}})
 }
 
@@ -504,12 +506,18 @@ func (h *hubFixture) hubUpload(id string, rev int, fields map[string]any) map[st
 // open opens recording id's socket and starts it at at: ready is its first frame.
 func (h *hubFixture) open(id string, at float64, timeline any) (*testPhone, map[string]any) {
 	h.t.Helper()
-	p := dialPhone(h.t, h.sockets, id)
 	start := map[string]any{"type": "start", "at": at}
 	if timeline != nil {
 		start["timeline"] = timeline
 	}
-	p.send(start)
+	raw, err := json.Marshal(start)
+	if err != nil {
+		h.t.Fatalf("marshal start: %v", err)
+	}
+	p := dialPhone(h.t, h.sockets, id)
+	if err := p.c.Write(context.Background(), websocket.MessageText, raw); err != nil {
+		h.t.Fatalf("send start: %v", err)
+	}
 	ready := p.wait("ready", 1)
 	return p, ready
 }

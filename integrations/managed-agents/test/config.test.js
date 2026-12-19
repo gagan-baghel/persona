@@ -3,7 +3,7 @@ import { chmod, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { createClient } from '../lib/client.js'
+import { ApiError, createClient } from '../lib/client.js'
 import { defaultConfigPath, loadConfig, parseConfig } from '../lib/config.js'
 import { createSecrets, parseRef } from '../lib/secrets.js'
 
@@ -179,4 +179,33 @@ test('stream flushes trailing SSE frames without final blank line and maps 401/4
     })
     await assert.rejects(errClient.stream('s1', () => {}), (e) => e.status === status && e.code === wantCode)
   }
+})
+
+test('request wraps and redacts mid-body res.text() errors as network ApiError and stream cancels non-OK bodies', async () => {
+  const { profiles } = parseConfig({ profiles: [{ id: 'lab', mode: 'self', base_url: 'http://127.0.0.1:9999', api_key: 'env:K' }] })
+  const secrets = createSecrets({ env: { K: 'secret-val-999' } })
+  const midBodyClient = createClient(profiles[0], secrets, {
+    fetch: async () => ({
+      ok: true,
+      status: 200,
+      text: async () => { throw new Error('socket reset while carrying secret-val-999') },
+    }),
+  })
+  await assert.rejects(
+    midBodyClient.listSessions(),
+    (e) => e instanceof ApiError && e.status === 0 && e.code === 'network' && e.message.includes('socket reset') && !e.message.includes('secret-val-999'),
+  )
+
+  let cancelled = false
+  const nonOkStreamClient = createClient(profiles[0], secrets, {
+    fetch: async () => new Response(new ReadableStream({
+      start() {},
+      cancel() { cancelled = true },
+    }), { status: 503 }),
+  })
+  await assert.rejects(
+    nonOkStreamClient.stream('s1', () => {}),
+    (e) => e instanceof ApiError && e.status === 503 && e.code === 'http_503',
+  )
+  assert.equal(cancelled, true, 'non-OK stream response body must be cancelled')
 })

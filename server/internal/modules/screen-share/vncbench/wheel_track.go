@@ -106,7 +106,14 @@ func lumaPlane(fb *image.RGBA, box image.Rectangle) []uint8 {
 // ±most, chosen where they differ least; and that difference (mean absolute luma). Only shifts that keep at least a
 // third of region's rows inside the plane count.
 func rowShift(a, b []uint8, w int, region image.Rectangle, most int) (int, float64) {
-	h := len(a) / w
+	if w <= 0 {
+		return 0, math.Inf(1)
+	}
+	h := min(len(a), len(b)) / w
+	region = region.Intersect(image.Rect(0, 0, w, h))
+	if region.Empty() {
+		return 0, math.Inf(1)
+	}
 	cost := func(s, ystep, xstep int) (float64, bool) {
 		sum, n, rows := 0, 0, 0
 		for y := region.Min.Y; y < region.Max.Y; y += ystep {

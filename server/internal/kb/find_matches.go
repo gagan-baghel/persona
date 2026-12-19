@@ -45,7 +45,11 @@ func (e *Engine) Matches(kind, id, query string, limit int) []Match {
 		} else {
 			raw, err = os.ReadFile(p)
 		}
-		if err != nil || !hasAll(fold(string(raw)), ws) {
+		if err != nil {
+			return
+		}
+		raw = searchableReplayText(p, raw)
+		if !hasAll(fold(string(raw)), ws) {
 			return
 		}
 		rel, _ := filepath.Rel(e.Store.Dir, p)

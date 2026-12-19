@@ -1,0 +1,16 @@
+{
+  "width": 760,
+  "height": 600,
+  "libraries": {
+    "hub.get": {"value": {"sessions": [
+      {"machine_id": "laptop", "session_id": "s-1", "title": "Fix the build", "cwd": "~/src/app", "state": "needs_you"},
+      {"machine_id": "desk", "session_id": "s-2", "title": "Write the release notes", "cwd": "~/src/site", "state": "working"},
+      {"machine_id": "hub", "session_id": "main-1", "title": "Persona", "assistant": true, "state": "idle"}
+    ]}, "delayMs": 5},
+    "app.open": null
+  },
+  "scenarios": {
+    "loaded": {"actions": [{"handle": "appear"}, {"advance": 20}]},
+    "dark": {"theme": "dark", "actions": [{"handle": "appear"}, {"advance": 20}]}
+  }
+}

@@ -19,7 +19,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -108,13 +107,27 @@ func main() {
 	case "plugin":
 		err = pluginCmd(e, args)
 	case "version", "--version", "-v":
-		fmt.Println(version)
-		if slices.Contains(args, "-v") {
+		switch {
+		case os.Args[1] == "version" && len(args) == 1 && args[0] == "help":
+			fmt.Fprintln(stdout, subcommandHelp("version"))
+		case len(args) == 0:
+			fmt.Fprintln(stdout, version)
+		case os.Args[1] == "version" && len(args) == 1 && args[0] == "-v":
+			fmt.Fprintln(stdout, version)
 			b := update.Make(version, channel, build, "")
-			fmt.Printf("channel %s, build %d\n", b.Channel, b.Number)
+			fmt.Fprintf(stdout, "channel %s, build %d\n", b.Channel, b.Number)
+		default:
+			err = errUsage
 		}
-	case "help", "--help", "-h":
-		fmt.Fprintln(stdout, usage())
+	case "help", "--help", "-h", "-help":
+		switch {
+		case len(args) == 0:
+			fmt.Fprintln(stdout, usage())
+		case os.Args[1] == "help" && len(args) == 1 && helpTopics[args[0]]:
+			fmt.Fprintln(stdout, subcommandHelp(args[0]))
+		default:
+			err = errUsage
+		}
 	default:
 		fmt.Fprintln(stderr, usage())
 		os.Exit(2)
@@ -152,7 +165,7 @@ var errUsage = errors.New("usage")
 // helpTopics are the subcommands `<sub> -h` answers for (supervise is not for people: its -h shows the whole usage).
 var helpTopics = map[string]bool{"pair": true, "mode": true, "node": true, "discover": true, "install": true,
 	"uninstall": true, "status": true, "reconnect": true, "logs": true, "log": true, "run": true, "supervise": true, "ssh": true,
-	"address": true, "name": true, "plugin": true, "proxy": true, "tray": true}
+	"address": true, "name": true, "plugin": true, "proxy": true, "tray": true, "version": true}
 
 // wantsHelp says whether args ask for help (-h, -help or --help anywhere).
 func wantsHelp(args []string) bool {

@@ -4,6 +4,5 @@
   "api_repeated_other": "连续 {count} 次",
   "request_id": "请求 ID",
   "time": "时间",
-  "copy_raw": "复制原文",
   "copy_field": "复制{label}"
 }

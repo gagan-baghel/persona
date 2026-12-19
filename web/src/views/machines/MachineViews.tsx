@@ -5,6 +5,7 @@ import { href, onLinkClick } from "../../lib/router";
 import type { MachineSubview } from "../../lib/machine-route";
 import type { Machine } from "../../lib/types";
 import { Loading } from "../../ui/atoms";
+import { useSidewaysRow } from "../../ui/use-sideways-row";
 
 const PortsProcessesPanel = lazyPage(() => import("./PortsProcessesPanel").then((m) => m.PortsProcessesPanel));
 const ToolchainPanel = lazyPage(() => import("./ToolchainPanel").then((m) => m.ToolchainPanel));
@@ -12,13 +13,14 @@ const ServicesPanel = lazyPage(() => import("./ServicesPanel").then((m) => m.Ser
 const FileBrowserPanel = lazyPage(() => import("./FileBrowserPanel").then((m) => m.FileBrowserPanel));
 const NetworkPanel = lazyPage(() => import("./NetworkPanel").then((m) => m.NetworkPanel));
 const StoragePanel = lazyPage(() => import("./StoragePanel").then((m) => m.StoragePanel));
+const MachineTerminalSubview = lazyPage(() => import("./MachineTerminalSubview").then((m) => m.MachineTerminalSubview));
 
 const labels = {
-  work: "machines.view_work", monitoring: "machines-machinedetail.monitoring", files: "machines.view_files",
+  work: "machines.view_work", monitoring: "machines-machinedetail.monitoring", terminal: "machines.view_terminal", files: "machines.view_files",
   storage: "machines.view_storage", diagnostics: "machines.view_diagnostics", management: "machines.view_management",
   procs: "machines.view_procs", services: "machines.view_services", network: "machines-network.tab_label", toolchain: "machines.view_toolchain",
 } as const;
-const primary = ["work", "monitoring", "files", "storage", "diagnostics", "management"] as const;
+const primary = ["work", "monitoring", "terminal", "files", "storage", "diagnostics", "management"] as const;
 const tools = { procs: PortsProcessesPanel, services: ServicesPanel, toolchain: ToolchainPanel, network: NetworkPanel };
 type Diagnostic = keyof typeof tools;
 function isDiagnostic(view: MachineSubview): view is Diagnostic {
@@ -28,6 +30,7 @@ function isDiagnostic(view: MachineSubview): view is Diagnostic {
 export function MachineViewLinks({ mid, view }: { mid: string; view: MachineSubview }) {
   const active = isDiagnostic(view) ? "diagnostics" : view === "config" ? "management" : view;
   const primaryNav = useRef<HTMLElement>(null);
+  const primaryRow = useSidewaysRow({ ref: primaryNav });
   useLayoutEffect(() => {
     const nav = primaryNav.current;
     const selected = nav?.querySelector('[aria-current="page"]');
@@ -46,7 +49,7 @@ export function MachineViewLinks({ mid, view }: { mid: string; view: MachineSubv
   const tab = "-mb-px flex min-h-11 shrink-0 items-center whitespace-nowrap border-b-2 px-3 text-label font-medium hover:text-ink";
   const pill = "flex min-h-8 items-center whitespace-nowrap rounded-full px-3 text-label font-medium hover:bg-hover [@media(pointer:coarse)]:min-h-11";
   return <div className="grid gap-2">
-    <nav ref={primaryNav} aria-label={t("machines.view_label")} className="flex min-w-0 flex-nowrap overflow-x-auto border-b border-line scrollbar-none">
+    <nav ref={primaryRow} aria-label={t("machines.view_label")} className="flex min-w-0 flex-nowrap overflow-x-auto border-b border-line scrollbar-none">
       {primary.map(v => link(v, active, tab + (v === active ? " border-ink text-ink" : " border-transparent text-ink-2")))}
     </nav>
     {active === "diagnostics" && <nav aria-label={t("machines.view_diagnostics")} className="flex flex-wrap gap-1">
@@ -56,10 +59,11 @@ export function MachineViewLinks({ mid, view }: { mid: string; view: MachineSubv
   </div>;
 }
 
-export function MachineToolView({ machine, view, mode, path }: { machine: Machine; view: MachineSubview; path?: string; mode?: "reclaim" }) {
+export function MachineToolView({ machine, view, mode, path, file }: { machine: Machine; view: MachineSubview; path?: string; file?: string; mode?: "reclaim" }) {
   const Panel = isDiagnostic(view) ? tools[view] : null;
   return <Suspense fallback={<Loading />}>
-    {view === "files" && <FileBrowserPanel key={path} machine={machine} path={path} routed />}
+    {view === "terminal" && <MachineTerminalSubview machine={machine} />}
+    {view === "files" && <FileBrowserPanel key={path} machine={machine} path={path} file={file} routed />}
     {Panel && <Panel machine={machine} />}
     {view === "storage" && <StoragePanel machine={machine} focus={mode && { mid: machine.id, mode, seq: 1 }} />}
   </Suspense>;

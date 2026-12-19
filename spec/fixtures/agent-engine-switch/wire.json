@@ -1,0 +1,133 @@
+{
+  "cases": [
+    {
+      "expected": {
+        "definition": "AgentSwitchModesBody",
+        "value": {
+          "launcher": "codex",
+          "from": "claude",
+          "model": "gpt-5",
+          "effort": "high"
+        }
+      },
+      "name": "pick model"
+    },
+    {
+      "expected": {
+        "definition": "AgentSwitchModesBody",
+        "value": {
+          "launcher": "claude",
+          "from": "claude"
+        }
+      },
+      "name": "cancel pick"
+    },
+    {
+      "expected": {
+        "definition": "AgentSwitchSendFields",
+        "value": {
+          "apply_switch": true
+        }
+      },
+      "name": "apply on handoff"
+    },
+    {
+      "expected": {
+        "definition": "AgentSwitchSendFields",
+        "value": {}
+      },
+      "name": "ordinary send"
+    },
+    {
+      "expected": {
+        "definition": "AgentSwitchSessionFields",
+        "value": {
+          "session_id": "s1"
+        }
+      },
+      "name": "legacy row"
+    },
+    {
+      "expected": {
+        "definition": "AgentSwitchSessionFields",
+        "value": {
+          "session_id": "s1",
+          "machine_id": "box",
+          "agent": "claude",
+          "launcher": "claude",
+          "starting": false,
+          "pending_switch": {
+            "launcher": "codex",
+            "agent": "codex",
+            "model": "gpt-5",
+            "effort": "high",
+            "at": "2026-01-02T00:02:00Z"
+          },
+          "engine_history": [
+            {
+              "session_id": "s0",
+              "agent": "codex",
+              "until": "2026-01-02T00:01:00.123456789Z"
+            }
+          ],
+          "pane_id": "herdr:pane",
+          "host": "herdr",
+          "agent_surface": "cli"
+        }
+      },
+      "name": "scheduled with earlier leg"
+    },
+    {
+      "expected": {
+        "definition": "AgentSwitchReplyFields",
+        "value": {
+          "ok": true,
+          "changed": true
+        }
+      },
+      "name": "pick acknowledged"
+    },
+    {
+      "expected": {
+        "definition": "AgentSwitchReplyFields",
+        "value": {
+          "ok": true,
+          "changed": false
+        }
+      },
+      "name": "already cancelled"
+    },
+    {
+      "expected": {
+        "definition": "AgentSwitchReplyFields",
+        "value": {
+          "ok": true,
+          "queued": true
+        }
+      },
+      "name": "queued on current engine"
+    },
+    {
+      "expected": {
+        "definition": "AgentSwitchReplyFields",
+        "value": {
+          "code": "switch_failed",
+          "error": "Could not start the selected launcher.",
+          "detail": "The previous launcher was restored.",
+          "delivered": "none"
+        }
+      },
+      "name": "handoff refused"
+    },
+    {
+      "expected": {
+        "definition": "AgentSwitchReplyFields",
+        "value": {
+          "code": "delivery_unknown",
+          "delivered": "unknown"
+        }
+      },
+      "name": "delivery uncertain"
+    }
+  ]
+}

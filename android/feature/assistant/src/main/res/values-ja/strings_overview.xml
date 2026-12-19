@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_overview_title">概要</string>
+    <string name="assistant_overview_greeting_late">夜遅くまでお疲れさまです</string>
+    <string name="assistant_overview_greeting_morning">おはようございます</string>
+    <string name="assistant_overview_greeting_noon">こんにちは</string>
+    <string name="assistant_overview_greeting_afternoon">こんにちは</string>
+    <string name="assistant_overview_greeting_evening">こんばんは</string>
+    <string name="assistant_overview_headline_quiet">対応が必要な事項はありません</string>
+    <string name="assistant_overview_summary_separator">、</string>
+    <plurals name="assistant_overview_summary_needs_you">
+        <item quantity="other">要対応 %1$d 件</item>
+    </plurals>
+    <plurals name="assistant_overview_summary_unread">
+        <item quantity="other">未読 %1$d 件</item>
+    </plurals>
+    <plurals name="assistant_overview_summary_active">
+        <item quantity="other">進行中 %1$d 件</item>
+    </plurals>
+    <string name="assistant_overview_open_main_chat">メインチャットを開く</string>
+    <string name="assistant_overview_section_needs_you">要対応</string>
+    <string name="assistant_overview_section_unread">未読</string>
+    <string name="assistant_overview_section_active">進行中</string>
+    <string name="assistant_overview_section_extensions">拡張カード</string>
+    <string name="assistant_overview_see_all">すべて表示</string>
+    <string name="assistant_overview_empty_title">すべて確認済みです</string>
+    <string name="assistant_overview_empty_detail">要対応・未読・進行中の項目はありません。</string>
+    <string name="assistant_overview_decision_badge">要判断</string>
+    <string name="assistant_overview_decision_recommended">おすすめ</string>
+    <string name="assistant_overview_decision_open">開く</string>
+    <string name="assistant_overview_decision_review">確認する</string>
+    <string name="assistant_overview_decision_chosen">選択済み：%1$s</string>
+    <string name="assistant_overview_decision_handled">処理済み</string>
+    <string name="assistant_overview_decision_failed">判断を送信できませんでした：%1$s</string>
+    <string name="assistant_overview_unread_agent_subtitle">未読の返信があります</string>
+    <plurals name="assistant_overview_unread_sides">
+        <item quantity="other">未読のサイドセッション %1$d 件</item>
+    </plurals>
+    <string name="assistant_overview_unread_todo_subtitle">完了しました</string>
+    <string name="assistant_overview_active_agent_subtitle">作業中</string>
+    <string name="assistant_overview_active_todo_steps">%1$d/%2$d ステップ完了</string>
+    <string name="assistant_overview_active_todo_running">進行中</string>
+    <string name="assistant_overview_arrange">整理</string>
+    <string name="assistant_overview_arrange_title">概要を整理</string>
+    <string name="assistant_overview_arrange_hint">矢印でセクションや拡張カードの順番を変え、カードの幅（半分の幅・全幅）や表示を切り替えられます。</string>
+    <string name="assistant_overview_arrange_synced">変更はすべてのデバイスに同期されます。</string>
+    <string name="assistant_overview_arrange_sections_local">カードはすべてのデバイスに同期されます。セクションの並びはこのデバイスにのみ保存されます。</string>
+    <string name="assistant_overview_arrange_local_only">このデバイスにのみ保存されます。</string>
+    <string name="assistant_overview_arrange_read_only">このデバイスは読み取り専用のため、共有の概要設定を変更できません。</string>
+    <string name="assistant_overview_arrange_error">概要の同期に失敗しました。ローカルに保存し、再接続時に再試行します。</string>
+    <string name="assistant_overview_arrange_done">完了</string>
+    <string name="assistant_overview_arrange_reset">リセット</string>
+    <string name="assistant_overview_arrange_reset_done">概要を元に戻しました。</string>
+    <string name="assistant_overview_arrange_undo">元に戻す</string>
+    <string name="assistant_overview_arrange_undo_stale">元に戻せませんでした：その後、概要が変更されています。</string>
+    <string name="assistant_overview_arrange_earlier">「%1$s」を前へ</string>
+    <string name="assistant_overview_arrange_later">「%1$s」を後ろへ</string>
+    <string name="assistant_overview_arrange_show">「%1$s」を概要に表示</string>
+    <string name="assistant_overview_arrange_always_shown">常に表示：対応が必要な項目が入ります</string>
+    <string name="assistant_overview_arrange_section_hidden">非表示</string>
+    <string name="assistant_overview_arrange_card_hidden">非表示：読み込みません</string>
+    <string name="assistant_overview_arrange_span_half">半分の幅</string>
+    <string name="assistant_overview_arrange_span_full">全幅</string>
+    <string name="assistant_overview_ext_loading">読み込み中…</string>
+    <string name="assistant_overview_ext_retry">再試行</string>
+    <string name="assistant_overview_ext_load_failed">カードを読み込めませんでした</string>
+    <string name="assistant_overview_ext_action_failed">操作に失敗しました</string>
+    <string name="assistant_overview_ext_open_page">%1$s を開く</string>
+    <string name="assistant_overview_ext_confirm_title">操作の確認</string>
+    <string name="assistant_overview_ext_confirm_ok">続行</string>
+    <string name="assistant_overview_ext_confirm_cancel">キャンセル</string>
+</resources>

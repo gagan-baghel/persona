@@ -6,6 +6,9 @@
 
 export type TodoStage = 'plan' | 'develop' | 'review' | 'merge' | 'deploy' | 'verify';
 
+import type { CardDeliverableLink } from './CardLinks.ts';
+import { extractDecisionRecordDeliverables } from './CardLinks.ts';
+
 export const TODO_STAGES: readonly TodoStage[] = ['plan', 'develop', 'review', 'merge', 'deploy', 'verify'];
 
 export interface TodoStageStep {
@@ -90,6 +93,7 @@ export interface TodoDecision {
   readonly supersedesId: string;
   readonly supersededBy: string;
   readonly createdAt: string;
+  readonly links: CardDeliverableLink[];
 }
 
 function asObj(raw: Object | null | undefined): Record<string, Object> | null {
@@ -106,9 +110,10 @@ export function parseTodoDecision(raw: Object | null | undefined): TodoDecision 
   if (!obj) return null;
   const id = asStr(obj['id']).trim();
   if (!id) return null;
+  const todoId = asStr(obj['todo_id']);
   return {
     id,
-    todoId: asStr(obj['todo_id']),
+    todoId,
     question: asStr(obj['question']),
     choice: asStr(obj['choice']),
     reason: asStr(obj['reason']),
@@ -118,7 +123,8 @@ export function parseTodoDecision(raw: Object | null | undefined): TodoDecision 
     sourceMessage: asStr(obj['source_message']),
     supersedesId: asStr(obj['supersedes_id']),
     supersededBy: asStr(obj['superseded_by']),
-    createdAt: asStr(obj['created_at'])
+    createdAt: asStr(obj['created_at']),
+    links: extractDecisionRecordDeliverables(obj, todoId)
   };
 }
 
@@ -158,18 +164,20 @@ export function supersedeCandidatesFor(decision: TodoDecision, all: readonly Tod
   return all.slice(0, end).filter((item: TodoDecision) => isDecisionCurrent(item) && item.id !== decision.supersedesId);
 }
 
+// Wave 1 (#34278): decisions are dual-registered at /api/v1/tasks/{id}/decisions by the Core Task
+// write API; HubRepository retries the legacy /todos twin on a pre-handler route absence for N-1 hubs.
 export function todoDecisionsListPath(todoId: string, manager?: string): string {
-  const base = '/api/v1/todos/' + encodeURIComponent(todoId) + '/decisions?all=1';
+  const base = '/api/v1/tasks/' + encodeURIComponent(todoId) + '/decisions?all=1';
   return manager ? base + '&manager=' + encodeURIComponent(manager) : base;
 }
 
 export function todoDecisionsPostPath(todoId: string, manager?: string): string {
-  const base = '/api/v1/todos/' + encodeURIComponent(todoId) + '/decisions';
+  const base = '/api/v1/tasks/' + encodeURIComponent(todoId) + '/decisions';
   return manager ? base + '?manager=' + encodeURIComponent(manager) : base;
 }
 
 export function todoDecisionPatchPath(todoId: string, decisionId: string, manager?: string): string {
-  const base = '/api/v1/todos/' + encodeURIComponent(todoId) + '/decisions/' + encodeURIComponent(decisionId);
+  const base = '/api/v1/tasks/' + encodeURIComponent(todoId) + '/decisions/' + encodeURIComponent(decisionId);
   return manager ? base + '?manager=' + encodeURIComponent(manager) : base;
 }
 

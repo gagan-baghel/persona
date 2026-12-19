@@ -1,7 +1,7 @@
 import { t } from "../../i18n";
 import type { RepositoryTaskWorkflow } from "../../lib/task-repositories";
 
-const guide = "docs/extensions/repository-providers.md";
+const guide = "docs/operations/node-repository-adapters.md";
 
 type RepositoryDetails = {
   url: string;

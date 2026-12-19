@@ -7,8 +7,7 @@ import Foundation
 nonisolated enum HubOutcome: String, CaseIterable, Codable, Hashable, Sendable {
     /// A healthy hub answer, with the paired hub's `hub_id` where the probe checks it (added addresses).
     case answers
-    /// TLS failed the system's trust (an unknown root, a self-signed certificate, a wrong host name or date). Kept apart
-    /// from the rest: without key pinning the phone can't tell the hub's own self-signed certificate from someone else's.
+    /// TLS failed system trust or the address's saved public-key pin.
     case untrusted = "certificate_not_trusted"
     /// An added public address answered with another `hub_id`.
     case notYourHub = "not_your_hub"
@@ -80,33 +79,58 @@ nonisolated enum HubOutcome: String, CaseIterable, Codable, Hashable, Sendable {
 /// `.local` names. The same rule as Android's (`LocalAddressPolicy`, `endpointKind`); no DNS is asked.
 nonisolated enum HubAddressScope {
     static func isPrivate(_ url: URL) -> Bool {
-        guard var host = url.host(percentEncoded: false)?.lowercased(), !host.isEmpty else { return false }
-        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
-        if let zone = host.firstIndex(of: "%") { host = String(host[..<zone]) }
-        if host == "localhost" || host.hasSuffix(".local") || host.hasSuffix(".local.") { return true }
+        let host = hostname(url)
+        if isLocalhost(host) || host.hasSuffix(".local") { return true }
         if let v4 = ipv4(host) { return privateV4(v4) }
         if let v6 = ipv6(host) { return privateV6(v6) }
         return false
     }
 
-    /// Whether the address names this machine itself: `localhost`, `127.0.0.0/8`, `::1`, or `::ffff:127.0.0.0/104`.
-    /// Used only in DEBUG builds to allow loopback `http://` `via` pairing candidates against `mock_hub.py` (#19592).
+    /// Additional addresses may use HTTPS or local HTTP. Pairing links apply their own loopback policy.
+    static func allowsAddedAddress(_ url: URL) -> Bool {
+        let scheme = url.scheme?.lowercased()
+        let host = hostname(url)
+        if let v4 = ipv4(host, legacy: true), v4[0] == 169 && v4[1] == 254 { return false }
+        if let v6 = ipv6(host) {
+            if v6[0] == 0xfe && (v6[1] & 0xc0) == 0x80 { return false }
+            if let v4 = mappedIPv4(v6), v4[0] == 169 && v4[1] == 254 { return false }
+        }
+        return scheme == "https" || (scheme == "http" && (isPrivate(url) || isLoopback(url)))
+    }
+
+    static func isIPLiteral(_ url: URL) -> Bool {
+        let host = hostname(url)
+        return ipv4(host) != nil || ipv6(host) != nil
+    }
+
+    /// Whether the address names this machine itself, including mapped IPv4 loopback addresses.
     static func isLoopback(_ url: URL) -> Bool {
-        guard var host = url.host(percentEncoded: false)?.lowercased(), !host.isEmpty else { return false }
-        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
-        if let zone = host.firstIndex(of: "%") { host = String(host[..<zone]) }
-        if host == "localhost" { return true }
-        if let v4 = ipv4(host) { return v4[0] == 127 }
+        let host = hostname(url)
+        if isLocalhost(host) { return true }
+        if let v4 = ipv4(host, legacy: true) { return v4[0] == 127 }
         if let v6 = ipv6(host) {
             if v6[0..<15].allSatisfy({ $0 == 0 }) && v6[15] == 1 { return true }
-            if v6[0..<10].allSatisfy({ $0 == 0 }) && v6[10] == 0xff && v6[11] == 0xff { return v6[12] == 127 }
+            return mappedIPv4(v6)?.first == 127
         }
         return false
     }
 
-    private static func ipv4(_ host: String) -> [UInt8]? {
+    private static func hostname(_ url: URL) -> String {
+        var host = url.host(percentEncoded: false)?.lowercased() ?? ""
+        if host.hasSuffix(".") { host.removeLast() }
+        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        if host.contains(":"), let zone = host.firstIndex(of: "%") { host = String(host[..<zone]) }
+        return host
+    }
+
+    private static func isLocalhost(_ host: String) -> Bool {
+        host == "localhost" || host.hasSuffix(".localhost")
+    }
+
+    private static func ipv4(_ host: String, legacy: Bool = false) -> [UInt8]? {
         var addr = in_addr()
-        guard host.contains("."), !host.contains(":"), inet_pton(AF_INET, host, &addr) == 1 else { return nil }
+        let parsed = legacy ? inet_aton(host, &addr) : inet_pton(AF_INET, host, &addr)
+        guard parsed == 1 else { return nil }
         return withUnsafeBytes(of: addr.s_addr) { Array($0) }
     }
 
@@ -127,7 +151,11 @@ nonisolated enum HubAddressScope {
         if b[0] == 0xfe && (b[1] & 0xc0) == 0xc0 { return true } // fec0::/10, the old site-local (Java's isSiteLocal)
         if (b[0] & 0xfe) == 0xfc { return true } // fc00::/7, unique local
         // An IPv4 address written as IPv6 (`::ffff:a.b.c.d`): by its IPv4 part.
-        if b[0..<10].allSatisfy({ $0 == 0 }) && b[10] == 0xff && b[11] == 0xff { return privateV4(Array(b[12..<16])) }
-        return false
+        return mappedIPv4(b).map(privateV4) ?? false
+    }
+
+    private static func mappedIPv4(_ b: [UInt8]) -> [UInt8]? {
+        guard b[0..<10].allSatisfy({ $0 == 0 }), b[10] == 0xff, b[11] == 0xff else { return nil }
+        return Array(b[12..<16])
     }
 }

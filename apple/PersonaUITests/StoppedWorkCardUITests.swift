@@ -93,8 +93,8 @@ final class StoppedWorkCardUITests: XCTestCase {
 
             launch(style: style)
             let beforeDismiss = resolutions().count
-            app.buttons["interaction-menu"].tap()
-            app.buttons["交给电脑上的终端处理"].tap()
+            // Hand back, in the card's header (#24224).
+            app.buttons["interaction-handback"].firstMatch.tap()
             let dismissed = waitForResolution(after: beforeDismiss)
             let body = dismissed?["resolution"] as? [String: Any]
             XCTAssertEqual(body?["dismiss"] as? Bool, true)

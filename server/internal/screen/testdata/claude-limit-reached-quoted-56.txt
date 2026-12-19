@@ -1,0 +1,9 @@
+● The run stopped earlier with:
+  "⚠ Usage limit reached · limit resets 3am
+   Continuing automatically at 3am · esc to cancel"
+  It continued after the reset; tests pass now.
+
+────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle)

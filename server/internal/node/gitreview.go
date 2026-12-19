@@ -45,9 +45,9 @@ func (n *Node) gitReview(ctx context.Context, p proto.GitReviewRequest) (*proto.
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	switch p.Scope {
-	case proto.ReviewUncommitted, proto.ReviewBranch, proto.ReviewCommit, proto.ReviewTurn:
+	case proto.ReviewUncommitted, proto.ReviewBranch, proto.ReviewCommit, proto.ReviewTurn, proto.ReviewSession:
 	default:
-		return nil, reviewErr(proto.CodeBadScope, "scope is uncommitted, branch, commit or turn")
+		return nil, reviewErr(proto.CodeBadScope, "scope is uncommitted, branch, commit, turn or session")
 	}
 	dir, err := n.gitDir(p.Cwd)
 	if err != nil {
@@ -79,7 +79,8 @@ func (n *Node) gitReview(ctx context.Context, p proto.GitReviewRequest) (*proto.
 		return nil, err
 	}
 	alone := len(p.Paths) > 0
-	files, err := n.reviewFiles(ctx, root, base, target, p.Scope == proto.ReviewTurn && p.Live, spec)
+	liveCheckpoint := (p.Scope == proto.ReviewTurn || p.Scope == proto.ReviewSession) && p.Live
+	files, err := n.reviewFiles(ctx, root, base, target, liveCheckpoint, spec)
 	if err != nil {
 		return nil, err
 	}
@@ -116,11 +117,107 @@ func commitInfo(ctx context.Context, root, rev string) (commit, bool) {
 }
 
 func reviewBaseTarget(ctx context.Context, root string, p proto.GitReviewRequest, res *proto.GitReview) (string, string, error) {
-	if p.Scope != proto.ReviewTurn {
-		base, err := reviewBase(ctx, root, p, res)
-		return base, "", err
+	switch p.Scope {
+	case proto.ReviewTurn:
+		return reviewTurn(ctx, root, p, res)
+	case proto.ReviewSession:
+		return reviewSession(ctx, root, p, res)
+	case proto.ReviewBranch:
+		if strings.TrimSpace(p.Target) != "" {
+			return reviewBranchPair(ctx, root, p, res)
+		}
 	}
-	return reviewTurn(ctx, root, p, res)
+	base, err := reviewBase(ctx, root, p, res)
+	return base, "", err
+}
+
+// reviewSession compares the commit before the session's first checkpoint with its latest checkpoint, or with the
+// working tree when Live is true. Explicit Base/Target hashes are supported so individual big files can be reloaded.
+func reviewSession(ctx context.Context, root string, p proto.GitReviewRequest, res *proto.GitReview) (string, string, error) {
+	if strings.TrimSpace(p.Session) == "" {
+		return "", "", reviewErr(proto.CodeBadScope, "session scope needs a session")
+	}
+	if p.Live && p.Target != "" {
+		return "", "", reviewErr(proto.CodeBadScope, "session scope takes a target checkpoint or live, not both")
+	}
+	refs, err := checkpointRefs(ctx, root, p.Session)
+	if err != nil {
+		return "", "", err
+	}
+	res.Session = p.Session
+	if len(refs) == 0 && p.Base == "" && p.Target == "" {
+		return "", "", reviewErr(proto.CodeNoCheckpoint, "the session has no completed turn checkpoint yet")
+	}
+	if p.Base != "" || p.Target != "" {
+		return reviewTurn(ctx, root, p, res)
+	}
+	first, latest := refs[0], refs[len(refs)-1]
+	baseHash := ""
+	if parent, ok := checkpointParent(ctx, root, first.Hash); ok {
+		baseHash = parent
+	}
+	var base string
+	if baseHash == "" {
+		o, err := git(ctx, root, "hash-object", "-t", "tree", "--stdin")
+		if err != nil {
+			return "", "", err
+		}
+		res.Base = proto.GitReviewBase{Empty: true}
+		base = strings.TrimSpace(o)
+	} else {
+		c, ok := commitInfo(ctx, root, baseHash)
+		if !ok {
+			return "", "", reviewErr(proto.CodeBadBase, "not a commit of this repository: "+baseHash)
+		}
+		res.Base.Hash, res.Base.Short, res.Base.Subject = c.hash, c.short, c.subject
+		base = c.hash
+	}
+	if p.Live {
+		res.Target = &proto.GitReviewTarget{Working: true}
+		res.Turn = latest.Turn
+		return base, "", nil
+	}
+	tc, ok := commitInfo(ctx, root, latest.Hash)
+	if !ok {
+		return "", "", reviewErr(proto.CodeBadBase, "not a checkpoint of this session: "+latest.Hash)
+	}
+	res.Target = &proto.GitReviewTarget{Hash: tc.hash, Short: tc.short, Subject: tc.subject}
+	res.Turn = latest.Turn
+	return base, tc.hash, nil
+}
+
+// reviewBranchPair compares two branches (merge-base(base, target) → target) when branch scope names an explicit target.
+func reviewBranchPair(ctx context.Context, root string, p proto.GitReviewRequest, res *proto.GitReview) (string, string, error) {
+	baseRef := strings.TrimSpace(p.Base)
+	targetRef := strings.TrimSpace(p.Target)
+	for _, ref := range []string{baseRef, targetRef} {
+		if ref != "" && (strings.HasPrefix(ref, "-") || strings.ContainsAny(ref, " \t\n:")) {
+			return "", "", reviewErr(proto.CodeBadBase, "not a branch of this repository: "+ref)
+		}
+	}
+	if baseRef == "" {
+		if baseRef = defaultBranch(ctx, root); baseRef == "" {
+			return "", "", reviewErr(proto.CodeNoDefaultBranch, "no default branch (origin/HEAD, main or master)")
+		}
+	} else if _, ok := commitInfo(ctx, root, baseRef); !ok {
+		return "", "", reviewErr(proto.CodeBadBase, "not a branch of this repository: "+baseRef)
+	}
+	tc, ok := commitInfo(ctx, root, targetRef)
+	if !ok {
+		return "", "", reviewErr(proto.CodeBadBase, "not a branch of this repository: "+targetRef)
+	}
+	res.Base.Ref = baseRef
+	res.Target = &proto.GitReviewTarget{Hash: tc.hash, Short: tc.short, Subject: tc.subject, Ref: targetRef}
+	mb, err := git(ctx, root, "merge-base", targetRef, baseRef)
+	if err != nil || strings.TrimSpace(mb) == "" {
+		return "", "", reviewErr(proto.CodeNoMergeBase, targetRef+" and "+baseRef+" have no commit in common")
+	}
+	bc, ok := commitInfo(ctx, root, strings.TrimSpace(mb))
+	if !ok {
+		return "", "", reviewErr(proto.CodeBadBase, "not a commit of this repository: "+strings.TrimSpace(mb))
+	}
+	res.Base.Hash, res.Base.Short, res.Base.Subject = bc.hash, bc.short, bc.subject
+	return bc.hash, tc.hash, nil
 }
 
 // reviewTurn chooses the checkpoints a turn review compares. Without an explicit Target, it shows the latest completed
@@ -201,21 +298,30 @@ func reviewTurn(ctx context.Context, root string, p proto.GitReviewRequest, res 
 			}
 			targetParent, _ = checkpointParent(ctx, root, targetRef.Hash)
 		}
+		sessionBase := ""
+		if p.Scope == proto.ReviewSession && len(refs) > 0 {
+			sessionBase, _ = checkpointParent(ctx, root, refs[0].Hash)
+		}
 		if p.Base != "" {
 			baseRef, baseIsCheckpoint = resolve(p.Base)
 		}
 		if p.Base != "" && !p.Live && !baseAllowed(p.Base) && !baseIsCheckpoint &&
-			(targetParent == "" || !strings.HasPrefix(targetParent, p.Base)) {
+			(targetParent == "" || !strings.HasPrefix(targetParent, p.Base)) &&
+			(sessionBase == "" || !strings.HasPrefix(sessionBase, p.Base)) {
 			return "", "", reviewErr(proto.CodeBadBase, "not a checkpoint of this session: "+p.Base)
 		}
 		baseHash := p.Base
 		if baseIsCheckpoint {
 			baseHash = baseRef.Hash
+		} else if p.Base != "" && sessionBase != "" && strings.HasPrefix(sessionBase, p.Base) {
+			baseHash = sessionBase
 		} else if p.Base != "" && targetParent != "" && strings.HasPrefix(targetParent, p.Base) {
 			baseHash = targetParent
 		}
 		if baseHash == "" && p.Target != "" {
-			if previous, ok := checkpointBefore(refs, targetRef.Turn); ok {
+			if p.Scope == proto.ReviewSession {
+				baseHash = sessionBase
+			} else if previous, ok := checkpointBefore(refs, targetRef.Turn); ok {
 				baseHash = previous.Hash
 			} else if targetParent != "" {
 				baseHash = targetParent

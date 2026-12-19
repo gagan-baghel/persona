@@ -1,5 +1,12 @@
 {
-  "outdated_file": "这台机器上的 personad 太旧，不能下载完整文件，需要重新部署",
-  "outdated_thumbnail": "这台机器上的 personad 太旧，没有缩略图，需要重新部署",
-  "outdated_convert": "这台机器上的 personad 太旧，不能转换文档，需要重新部署"
+  "outdated_file": "这台电脑上的 Persona 太旧，不能下载完整文件，需要重新部署",
+  "outdated_thumbnail": "这台电脑上的 Persona 太旧，没有缩略图，需要重新部署",
+  "outdated_convert": "这台电脑上的 Persona 太旧，不能转换文档，需要重新部署",
+  "outdated_archive": "这台电脑上的 Persona 太旧，不支持预览压缩包内容，需要重新部署",
+  "archive_unsupported": "暂不支持预览这种压缩包格式。",
+  "archive_encrypted": "这个压缩包已加密，无法预览。",
+  "archive_corrupt": "这个压缩包可能已损坏或无法读取。",
+  "archive_too_large": "压缩包或单个文件超出预览大小限制，请直接下载查看。",
+  "archive_symlink": "不能打开压缩包里的符号链接。",
+  "archive_invalid_entry": "无法打开压缩包里的这个条目。"
 }

@@ -111,7 +111,7 @@ import PersonaWire
         let path = "/api/v1/lark/conversations/123/pins"
         hub.on("GET", path) { _ in throw APIError(status: 404, message: "not found") }
         do { _ = try await hub.client.larkChatPins("123", account: "one", cursor: nil); Issue.record("missing route accepted") }
-        catch let e as APIError { #expect(e.code == "lark_hub_upgrade_required" && e.message.contains("升级 Hub")) }
+        catch let e as APIError { #expect(e.code == "lark_hub_upgrade_required" && e.message.contains("升级 Persona 服务器")) }
         hub.on("GET", path) { _ in throw APIError(status: 404, message: "unavailable", fields: ["code": "lark_pin_not_found"]) }
         do { _ = try await hub.client.larkChatPins("123", account: "one", cursor: nil); Issue.record("missing data accepted") }
         catch let e as APIError { #expect(e.code == "lark_pin_not_found") }

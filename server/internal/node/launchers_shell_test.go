@@ -271,6 +271,7 @@ func TestBashrcAliasLaunchers(t *testing.T) {
 // sudo once (#6310), other rc files a greeting, and an exit trap prints after the script. None of it is a launcher,
 // and the last PATH entry (where a wrapper script is) stays whole.
 func TestRcFileOutputIsNotLaunchers(t *testing.T) {
+	skipPOSIXOnWindows(t, "launcher discovery in bash and zsh login shells")
 	defs := `cat <<'EOF'
 To run a command as administrator (user "root"), use "sudo <command>".
 See "man sudo_root" for details.

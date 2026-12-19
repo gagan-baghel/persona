@@ -1,0 +1,28 @@
+{
+  "name": "task_reopen",
+  "description": "按用户要求重新打开任务。已有执行记录时可能需要确认。传 resume 和 text 时，确认后在原会话恢复最近停止的 Agent。",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id"
+    ],
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "resume": {
+        "type": "boolean"
+      },
+      "resume_why": {
+        "type": "string"
+      },
+      "resume_session": {
+        "type": "string"
+      },
+      "text": {
+        "type": "string"
+      }
+    }
+  }
+}

@@ -43,8 +43,8 @@ var (
 // settingsCheckMessageMost is the most of an extension's refusal that goes back to the user (runes).
 const settingsCheckMessageMost = 300
 
-// settingsCheckFailed is the extension's refusal of a change, its words already scrubbed (the route answers
-// check_failed).
+// settingsCheckFailed carries the summary shown to the person saving settings in a check_failed response.
+// The text is the extension's scrubbed refusal or an already localized hub message.
 type settingsCheckFailed struct{ msg string }
 
 func (e settingsCheckFailed) Error() string { return e.msg }
@@ -199,8 +199,9 @@ func scrubSecrets(msg string, secrets map[string]string) string {
 }
 
 // writeSettingsCheckError answers a change the check refused (400 check_failed, the extension's scrubbed words),
-// one refused for too many checks (429 check_rate_limited), or one the settings moved under (409
-// settings_moved); false for any other error.
+// one refused for too many checks (429 check_rate_limited), one waiting for owner approval of expanded built-in
+// permissions (409 pending_permissions), or one the settings moved under (409 settings_moved); false for any other
+// error.
 func writeSettingsCheckError(w http.ResponseWriter, r *http.Request, err error) bool {
 	var failed settingsCheckFailed
 	switch {
@@ -208,6 +209,8 @@ func writeSettingsCheckError(w http.ResponseWriter, r *http.Request, err error) 
 		writeExtensionResponseError(w, r, http.StatusBadRequest, "check_failed", err)
 	case errors.As(err, new(settingsCheckLimited)):
 		writeExtensionResponseError(w, r, http.StatusTooManyRequests, "check_rate_limited", err)
+	case errors.Is(err, extension.ErrPendingPermissions):
+		writeExtensionResponseError(w, r, http.StatusConflict, "pending_permissions", err)
 	case errors.Is(err, extension.ErrSettingsMoved):
 		writeExtensionResponseError(w, r, http.StatusConflict, "settings_moved", err)
 	default:

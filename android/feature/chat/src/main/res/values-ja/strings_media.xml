@@ -14,9 +14,13 @@
     <plurals name="chat_files_more">
         <item quantity="other">ほか%1$d個のファイル</item>
     </plurals>
+    <plurals name="chat_reply_files_count">
+        <item quantity="other">%1$d件のファイル</item>
+    </plurals>
+    <string name="chat_reply_picture_actions">ファイル操作</string>
     <string name="chat_files_show_less">閉じる</string>
     <string name="chat_composer_video_placeholder">[動画]</string>
-    <string name="chat_paste_image">ペースト</string>
+    <string name="chat_paste_image">貼り付け</string>
     <string name="chat_paste_dont">ペーストしない</string>
     <string name="chat_share_card_title">メッセージカード</string>
     <string name="chat_share_card_me">自分</string>
@@ -27,7 +31,12 @@
     <string name="chat_reply_image_original">元の画像を開く</string>
     <string name="chat_local_image_load_failed">ローカル画像を読み込めませんでした</string>
     <string name="chat_local_image_not_found">ファイルが見つかりません</string>
-    <string name="chat_local_image_denied">ファイルへのアクセス権限がありません</string>
+    <string name="chat_local_image_denied">アクセス権限がありません</string>
     <string name="chat_local_image_unreadable">画像を読み取れません</string>
     <string name="chat_local_image_open_file">ファイルを開く</string>
+    <string name="chat_composer_long_image_badge">%1$d 枚に分割</string>
+    <string name="chat_attach_photo_sliced">%1$s、%2$d 枚に分割</string>
+    <string name="chat_composer_long_image_note">（長い画像を順番に %1$d 枚に分割）</string>
+    <string name="chat_composer_long_image_note_partial">（長い画像を順番に %1$d 枚に分割、最初の %2$d 枚のみ添付）</string>
+    <string name="chat_composer_long_image_partial">長い画像が 1 件のメッセージに収まりません。%2$d 枚のうち最初の %1$d 枚だけ送信します。</string>
 </resources>

@@ -102,5 +102,8 @@
   "check_missing": "在最新消息中未找到该记录，可能尚未发送成功。",
   "thread_placeholder": "回复话题…",
   "unavailable_title": "该会话暂不可用",
-  "unavailable_detail": "该群聊可能已解散，或飞书应用已失去访问权限。"
+  "unavailable_detail": "该群聊可能已解散，或飞书应用已失去访问权限。",
+  "summary_default_title": "飞书会话",
+  "summary_where": "，在飞书账号 {account}：lark_messages 传 account={account}",
+  "summary_prompt": "读取我飞书会话「{title}」（飞书网关 feedId {feed}{where}）最近的消息，总结要点，列出需要我回复或处理的事，并给出建议的回复。"
 }

@@ -331,10 +331,10 @@ func TestWorkspaceNamingAndPrepareAllowSymlinkedHomeAncestor(t *testing.T) {
 				if got := workspaceCall(t, n, "inspect", req); got.State != "ready" || got.Error != nil {
 					t.Fatalf("inspect under symlinked home failed: %+v", got)
 				}
-				if err := n.guardBackendDeletion(ready.Plan.RootPath); err == nil {
+				if err := n.localWorkspace().GuardBackendDeletion(ready.Plan.RootPath); err == nil {
 					t.Fatal("deletion guard missed resolved path")
 				}
-				if err := n.guardBackendDeletion(filepath.Join(linkHome, ".herdr", "worktrees", "task-todo_example")); baseKind != "default" && err == nil {
+				if err := n.localWorkspace().GuardBackendDeletion(filepath.Join(linkHome, ".herdr", "worktrees", "task-todo_example")); baseKind != "default" && err == nil {
 					t.Fatal("deletion guard missed symlinked-home path")
 				}
 				if got := workspaceCall(t, n, "cleanup", req); got.State != "removed" || got.Error != nil {
@@ -530,14 +530,17 @@ func TestWorkspaceControlDirectoryDiagnostics(t *testing.T) {
 				if preview.Plan == nil {
 					t.Fatal(preview)
 				}
-				req := taskworkspace.Request{WorkspaceID: "ws_control", OperationID: "op_control", Plan: *preview.Plan, MirrorRepos: []string{"web"}}
-				got := workspaceCall(t, n, "prepare", req)
+				req := taskworkspace.Request{WorkspaceID: "ws_control", OperationID: "op_control", Plan: *preview.Plan}
 				want := "base_scope_denied"
 				if target == "ordinary" {
 					want = "path_symlink"
 				}
-				if got.Error == nil || got.Error.Code != want {
-					t.Fatalf("prepare error = %v, want %s", got.Error, want)
+				for _, mirrors := range [][]string{{"web"}, nil} {
+					req.MirrorRepos = mirrors
+					got := workspaceCall(t, n, "prepare", req)
+					if got.Error == nil || got.Error.Code != want {
+						t.Fatalf("prepare with mirrors %v: error = %v, want %s", mirrors, got.Error, want)
+					}
 				}
 				if entries, err := os.ReadDir(dst); err != nil || len(entries) != 0 {
 					t.Fatalf("link target changed: %v, %v", entries, err)

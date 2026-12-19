@@ -34,15 +34,22 @@ public nonisolated struct ExtensionManifest: Codable, Hashable, Sendable {
     /// Source-only square PNG artwork: 256–4096 pixels, at most 2 MiB. Catalog entry icon carries this path; strip it
     /// from packaged and runtime manifests for compatibility.
     public var icon: String?
+    /// Open category ids for the capability catalog, in primary-first order. Omit to classify by contributions.
+    public var categories: [String]?
     /// What the market shows and searches (docs "Extension market"): at most 16, each 1 to 24 characters. Packages
     /// and indexes carry the manifest without them (hubs before tags refuse an unknown field); the index entry
     /// carries them instead.
     public var tags: [String]?
+    /// Client platforms this extension's UI supports. Omitted means all platforms.
+    public var clients: [String]?
     public var engines: ExtensionEngines?
     public var runtime: ExtensionRuntime?
     public var node: ExtensionNodeRuntime?
     public var activationEvents: [String]?
     public var contributes: ExtensionContributes?
+    /// Extension-local scopes for conversation intents. IDs must be unique; UI and quick prompt references must
+    /// belong to this installation.
+    public var conversationScopes: [ExtensionConversationScope]?
     /// Contributions ("<point>/<id>") that start switched off: at install, and at an upgrade the ones the version
     /// before did not have (docs "Contribution switches"). Not a connector or a channel bound to one (their switch is
     /// the connector's). Hubs before it refuse the manifest.
@@ -72,7 +79,7 @@ public nonisolated struct ExtensionManifest: Codable, Hashable, Sendable {
     public var hostIntegrations: [ExtensionHostIntegrationSpec]?
     public var upgrade: ExtensionUpgradeSpec?
 
-    public init(manifestVersion: Int = 0, id: String = "", name: String = "", version: String = "", description: String? = nil, publisher: String? = nil, homepage: String? = nil, icon: String? = nil, tags: [String]? = nil, engines: ExtensionEngines? = nil, runtime: ExtensionRuntime? = nil, node: ExtensionNodeRuntime? = nil, activationEvents: [String]? = nil, contributes: ExtensionContributes? = nil, offByDefault: [String]? = nil, depends: [ExtensionDependency]? = nil, exports: ExtensionExports? = nil, extensionPack: [ExtensionPackMember]? = nil, configuration: JSONValue? = nil, secrets: [ExtensionSecretSpec]? = nil, setupGuide: ExtensionSetupGuideSpec? = nil, settingsCheck: Bool? = nil, permissions: ExtensionPermissions? = nil, tools: [ExtensionToolSpec]? = nil, auth: ExtensionAuthSpec? = nil, hostIntegrations: [ExtensionHostIntegrationSpec]? = nil, upgrade: ExtensionUpgradeSpec? = nil) {
+    public init(manifestVersion: Int = 0, id: String = "", name: String = "", version: String = "", description: String? = nil, publisher: String? = nil, homepage: String? = nil, icon: String? = nil, categories: [String]? = nil, tags: [String]? = nil, clients: [String]? = nil, engines: ExtensionEngines? = nil, runtime: ExtensionRuntime? = nil, node: ExtensionNodeRuntime? = nil, activationEvents: [String]? = nil, contributes: ExtensionContributes? = nil, conversationScopes: [ExtensionConversationScope]? = nil, offByDefault: [String]? = nil, depends: [ExtensionDependency]? = nil, exports: ExtensionExports? = nil, extensionPack: [ExtensionPackMember]? = nil, configuration: JSONValue? = nil, secrets: [ExtensionSecretSpec]? = nil, setupGuide: ExtensionSetupGuideSpec? = nil, settingsCheck: Bool? = nil, permissions: ExtensionPermissions? = nil, tools: [ExtensionToolSpec]? = nil, auth: ExtensionAuthSpec? = nil, hostIntegrations: [ExtensionHostIntegrationSpec]? = nil, upgrade: ExtensionUpgradeSpec? = nil) {
         self.manifestVersion = manifestVersion
         self.id = id
         self.name = name
@@ -81,12 +88,15 @@ public nonisolated struct ExtensionManifest: Codable, Hashable, Sendable {
         self.publisher = publisher
         self.homepage = homepage
         self.icon = icon
+        self.categories = categories
         self.tags = tags
+        self.clients = clients
         self.engines = engines
         self.runtime = runtime
         self.node = node
         self.activationEvents = activationEvents
         self.contributes = contributes
+        self.conversationScopes = conversationScopes
         self.offByDefault = offByDefault
         self.depends = depends
         self.exports = exports
@@ -111,12 +121,15 @@ public nonisolated struct ExtensionManifest: Codable, Hashable, Sendable {
         case publisher
         case homepage
         case icon
+        case categories
         case tags
+        case clients
         case engines
         case runtime
         case node
         case activationEvents = "activation_events"
         case contributes
+        case conversationScopes = "conversation_scopes"
         case offByDefault = "off_by_default"
         case depends
         case exports
@@ -142,12 +155,15 @@ public nonisolated struct ExtensionManifest: Codable, Hashable, Sendable {
         self.publisher = try? c.decodeIfPresent(String.self, forKey: .publisher)
         self.homepage = try? c.decodeIfPresent(String.self, forKey: .homepage)
         self.icon = try? c.decodeIfPresent(String.self, forKey: .icon)
+        self.categories = try? c.decodeIfPresent([String].self, forKey: .categories)
         self.tags = try? c.decodeIfPresent([String].self, forKey: .tags)
+        self.clients = try? c.decodeIfPresent([String].self, forKey: .clients)
         self.engines = try? c.decodeIfPresent(ExtensionEngines.self, forKey: .engines)
         self.runtime = try? c.decodeIfPresent(ExtensionRuntime.self, forKey: .runtime)
         self.node = try? c.decodeIfPresent(ExtensionNodeRuntime.self, forKey: .node)
         self.activationEvents = try? c.decodeIfPresent([String].self, forKey: .activationEvents)
         self.contributes = try? c.decodeIfPresent(ExtensionContributes.self, forKey: .contributes)
+        self.conversationScopes = try? c.decodeIfPresent([ExtensionConversationScope].self, forKey: .conversationScopes)
         self.offByDefault = try? c.decodeIfPresent([String].self, forKey: .offByDefault)
         self.depends = try? c.decodeIfPresent([ExtensionDependency].self, forKey: .depends)
         self.exports = try? c.decodeIfPresent(ExtensionExports.self, forKey: .exports)
@@ -706,22 +722,29 @@ public nonisolated struct ExtensionNodeRuntime: Codable, Hashable, Sendable {
 }
 
 /// What the program on computers asks for there: hosts it reaches, files outside its data directory, macOS's privacy
-/// permissions.
+/// permissions, or to register agents through the computer's runtime socket.
 public nonisolated struct ExtensionNodePermissions: Codable, Hashable, Sendable {
     public var network: [String]?
     public var files: Bool?
     public var macosPrivacy: Bool?
+    /// Its program is an agent runtime that connects to this computer's node: the node creates a private 0600 relay
+    /// socket in the program's run directory and points PERSONA_RUNTIME_SOCKET at it, forwarding only to the node's
+    /// runtime.sock. The program must have a legal node.command. Without a signed relay ticket it is confined to an
+    /// extension-namespaced runtime id and cannot claim a built-in family.
+    public var agentRuntimes: Bool?
 
-    public init(network: [String]? = nil, files: Bool? = nil, macosPrivacy: Bool? = nil) {
+    public init(network: [String]? = nil, files: Bool? = nil, macosPrivacy: Bool? = nil, agentRuntimes: Bool? = nil) {
         self.network = network
         self.files = files
         self.macosPrivacy = macosPrivacy
+        self.agentRuntimes = agentRuntimes
     }
 
     enum CodingKeys: String, CodingKey {
         case network
         case files
         case macosPrivacy = "macos_privacy"
+        case agentRuntimes = "agent_runtimes"
     }
 
     public init(from decoder: Decoder) throws {
@@ -729,6 +752,7 @@ public nonisolated struct ExtensionNodePermissions: Codable, Hashable, Sendable 
         self.network = try? c.decodeIfPresent([String].self, forKey: .network)
         self.files = try? c.decodeIfPresent(Bool.self, forKey: .files)
         self.macosPrivacy = try? c.decodeIfPresent(Bool.self, forKey: .macosPrivacy)
+        self.agentRuntimes = try? c.decodeIfPresent(Bool.self, forKey: .agentRuntimes)
     }
 }
 
@@ -849,16 +873,21 @@ public nonisolated struct ExtensionPermissions: Codable, Hashable, Sendable {
     /// The routine sends its local date and language to this extension and may include its facts and report sections
     /// in the briefing.
     public var routineFacts: Bool?
+    /// The manager asks this extension over its local HTTP socket to stream decoded meeting audio into the meeting
+    /// recording capture port, and supplies per-meeting endpoints when requested. Needed by
+    /// contributes.meeting_audio.
+    public var meetingAudio: Bool?
     /// It receives the error and crash reports of the hub and the user's devices, scrubbed (no message text, tokens,
     /// user names, machine names or IP addresses). Needed by contributes.error_reports.
     public var errorReports: Bool?
     public var storage: ExtensionStoragePermission?
+    public var secrets: ExtensionSecretsPermission?
     /// It is handed the authorization links the user's Agents stop at (only links its contributes.auth_relay names,
     /// printed by the Agent's own command) to complete them with the account it is signed in with. Needed by
     /// contributes.auth_relay.
     public var authRelay: Bool?
 
-    public init(browser: ExtensionBrowserPermission? = nil, network: [String]? = nil, hubApi: Bool? = nil, hub: [String]? = nil, launcherKeys: Bool? = nil, ghLogin: Bool? = nil, usageGateways: Bool? = nil, agentRuntimes: Bool? = nil, routineFacts: Bool? = nil, errorReports: Bool? = nil, storage: ExtensionStoragePermission? = nil, authRelay: Bool? = nil) {
+    public init(browser: ExtensionBrowserPermission? = nil, network: [String]? = nil, hubApi: Bool? = nil, hub: [String]? = nil, launcherKeys: Bool? = nil, ghLogin: Bool? = nil, usageGateways: Bool? = nil, agentRuntimes: Bool? = nil, routineFacts: Bool? = nil, meetingAudio: Bool? = nil, errorReports: Bool? = nil, storage: ExtensionStoragePermission? = nil, secrets: ExtensionSecretsPermission? = nil, authRelay: Bool? = nil) {
         self.browser = browser
         self.network = network
         self.hubApi = hubApi
@@ -868,8 +897,10 @@ public nonisolated struct ExtensionPermissions: Codable, Hashable, Sendable {
         self.usageGateways = usageGateways
         self.agentRuntimes = agentRuntimes
         self.routineFacts = routineFacts
+        self.meetingAudio = meetingAudio
         self.errorReports = errorReports
         self.storage = storage
+        self.secrets = secrets
         self.authRelay = authRelay
     }
 
@@ -883,8 +914,10 @@ public nonisolated struct ExtensionPermissions: Codable, Hashable, Sendable {
         case usageGateways = "usage_gateways"
         case agentRuntimes = "agent_runtimes"
         case routineFacts = "routine_facts"
+        case meetingAudio = "meeting_audio"
         case errorReports = "error_reports"
         case storage
+        case secrets
         case authRelay = "auth_relay"
     }
 
@@ -899,8 +932,10 @@ public nonisolated struct ExtensionPermissions: Codable, Hashable, Sendable {
         self.usageGateways = try? c.decodeIfPresent(Bool.self, forKey: .usageGateways)
         self.agentRuntimes = try? c.decodeIfPresent(Bool.self, forKey: .agentRuntimes)
         self.routineFacts = try? c.decodeIfPresent(Bool.self, forKey: .routineFacts)
+        self.meetingAudio = try? c.decodeIfPresent(Bool.self, forKey: .meetingAudio)
         self.errorReports = try? c.decodeIfPresent(Bool.self, forKey: .errorReports)
         self.storage = try? c.decodeIfPresent(ExtensionStoragePermission.self, forKey: .storage)
+        self.secrets = try? c.decodeIfPresent(ExtensionSecretsPermission.self, forKey: .secrets)
         self.authRelay = try? c.decodeIfPresent(Bool.self, forKey: .authRelay)
     }
 }
@@ -922,6 +957,25 @@ public nonisolated struct ExtensionBrowserPermission: Codable, Hashable, Sendabl
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.sites = (try? c.decodeIfPresent([String].self, forKey: .sites)) ?? []
+    }
+}
+
+/// Read, write and delete only these exact installation-owned secret names. No wildcards, user-supplied credentials
+/// or business storage access.
+public nonisolated struct ExtensionSecretsPermission: Codable, Hashable, Sendable {
+    public var keys: [String]
+
+    public init(keys: [String] = []) {
+        self.keys = keys
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case keys
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.keys = (try? c.decodeIfPresent([String].self, forKey: .keys)) ?? []
     }
 }
 
@@ -962,6 +1016,7 @@ public nonisolated struct ExtensionContributes: Codable, Hashable, Sendable {
     public var connectors: [ExtensionConnectorItem]?
     public var voice: [ExtensionNamedItem]?
     public var transcription: [ExtensionNamedItem]?
+    public var meetingAudio: [ExtensionMeetingAudioItem]?
     public var speech: [ExtensionNamedItem]?
     public var computer: [ExtensionNamedItem]?
     public var browser: [ExtensionNamedItem]?
@@ -973,6 +1028,8 @@ public nonisolated struct ExtensionContributes: Codable, Hashable, Sendable {
     public var api: [ExtensionAPIItem]?
     public var assistant: [ExtensionAssistantItem]?
     public var mcpServers: [ExtensionMCPServerItem]?
+    public var mcpTools: [ExtensionMCPToolItem]?
+    public var promptSections: [ExtensionPromptSectionItem]?
     public var ui: [ExtensionUIItem]?
     public var trackKinds: [ExtensionTrackKindItem]?
     public var agentSources: [ExtensionAgentSourceItem]?
@@ -987,23 +1044,32 @@ public nonisolated struct ExtensionContributes: Codable, Hashable, Sendable {
     public var agentFilters: [ExtensionAgentFilterItem]?
     public var tunnels: [ExtensionTunnelItem]?
     public var routineFacts: [ExtensionRoutineFactsItem]?
+    public var schedules: [ExtensionScheduleItem]?
+    public var notificationCategories: [ExtensionNotificationCategoryItem]?
+    public var inboxScopes: [ExtensionInboxScopeItem]?
     public var errorReports: [ExtensionErrorReportsItem]?
     public var authRelay: [ExtensionAuthRelayItem]?
     public var secretProviders: [ExtensionSecretProviderItem]?
+    public var larkTokenProviders: [ExtensionLarkTokenProviderItem]?
     public var repositoryProviders: [ExtensionRepositoryProviderItem]?
     public var textLookup: [ExtensionTextLookupItem]?
     public var memorySources: [ExtensionMemorySourceItem]?
     public var diskOffload: [ExtensionDiskOffloadItem]?
     public var webShells: [ExtensionWebShellItem]?
+    public var webSurfaces: [ExtensionWebSurfaceItem]?
     public var cloudHosts: [ExtensionCloudHostItem]?
+    public var codeIntelligence: [ExtensionCodeIntelligenceItem]?
+    public var terminalSessions: [ExtensionTerminalSessionItem]?
+    public var outbound: [ExtensionOutboundItem]?
     public var messaging: [ExtensionMessagingItem]?
     /// Extra keys stay at this object's level on the wire; declared fields always win.
     public var additionalProperties: [String: JSONValue]
 
-    public init(connectors: [ExtensionConnectorItem]? = nil, voice: [ExtensionNamedItem]? = nil, transcription: [ExtensionNamedItem]? = nil, speech: [ExtensionNamedItem]? = nil, computer: [ExtensionNamedItem]? = nil, browser: [ExtensionNamedItem]? = nil, iphone: [ExtensionNamedItem]? = nil, quota: [ExtensionQuotaItem]? = nil, usage: [ExtensionUsageItem]? = nil, providers: [ExtensionProviderItem]? = nil, modelChannels: [ExtensionModelChannelItem]? = nil, api: [ExtensionAPIItem]? = nil, assistant: [ExtensionAssistantItem]? = nil, mcpServers: [ExtensionMCPServerItem]? = nil, ui: [ExtensionUIItem]? = nil, trackKinds: [ExtensionTrackKindItem]? = nil, agentSources: [ExtensionAgentSourceItem]? = nil, channel: [ExtensionChannelItem]? = nil, events: [ExtensionEventsItem]? = nil, shortcuts: [ExtensionShortcutItem]? = nil, skills: [ExtensionSkillItem]? = nil, prompts: [ExtensionPromptItem]? = nil, themes: [ExtensionThemeItem]? = nil, looks: [ExtensionLookItem]? = nil, triageTemplates: [ExtensionTriageTemplateItem]? = nil, agentFilters: [ExtensionAgentFilterItem]? = nil, tunnels: [ExtensionTunnelItem]? = nil, routineFacts: [ExtensionRoutineFactsItem]? = nil, errorReports: [ExtensionErrorReportsItem]? = nil, authRelay: [ExtensionAuthRelayItem]? = nil, secretProviders: [ExtensionSecretProviderItem]? = nil, repositoryProviders: [ExtensionRepositoryProviderItem]? = nil, textLookup: [ExtensionTextLookupItem]? = nil, memorySources: [ExtensionMemorySourceItem]? = nil, diskOffload: [ExtensionDiskOffloadItem]? = nil, webShells: [ExtensionWebShellItem]? = nil, cloudHosts: [ExtensionCloudHostItem]? = nil, messaging: [ExtensionMessagingItem]? = nil, additionalProperties: [String: JSONValue] = [:]) {
+    public init(connectors: [ExtensionConnectorItem]? = nil, voice: [ExtensionNamedItem]? = nil, transcription: [ExtensionNamedItem]? = nil, meetingAudio: [ExtensionMeetingAudioItem]? = nil, speech: [ExtensionNamedItem]? = nil, computer: [ExtensionNamedItem]? = nil, browser: [ExtensionNamedItem]? = nil, iphone: [ExtensionNamedItem]? = nil, quota: [ExtensionQuotaItem]? = nil, usage: [ExtensionUsageItem]? = nil, providers: [ExtensionProviderItem]? = nil, modelChannels: [ExtensionModelChannelItem]? = nil, api: [ExtensionAPIItem]? = nil, assistant: [ExtensionAssistantItem]? = nil, mcpServers: [ExtensionMCPServerItem]? = nil, mcpTools: [ExtensionMCPToolItem]? = nil, promptSections: [ExtensionPromptSectionItem]? = nil, ui: [ExtensionUIItem]? = nil, trackKinds: [ExtensionTrackKindItem]? = nil, agentSources: [ExtensionAgentSourceItem]? = nil, channel: [ExtensionChannelItem]? = nil, events: [ExtensionEventsItem]? = nil, shortcuts: [ExtensionShortcutItem]? = nil, skills: [ExtensionSkillItem]? = nil, prompts: [ExtensionPromptItem]? = nil, themes: [ExtensionThemeItem]? = nil, looks: [ExtensionLookItem]? = nil, triageTemplates: [ExtensionTriageTemplateItem]? = nil, agentFilters: [ExtensionAgentFilterItem]? = nil, tunnels: [ExtensionTunnelItem]? = nil, routineFacts: [ExtensionRoutineFactsItem]? = nil, schedules: [ExtensionScheduleItem]? = nil, notificationCategories: [ExtensionNotificationCategoryItem]? = nil, inboxScopes: [ExtensionInboxScopeItem]? = nil, errorReports: [ExtensionErrorReportsItem]? = nil, authRelay: [ExtensionAuthRelayItem]? = nil, secretProviders: [ExtensionSecretProviderItem]? = nil, larkTokenProviders: [ExtensionLarkTokenProviderItem]? = nil, repositoryProviders: [ExtensionRepositoryProviderItem]? = nil, textLookup: [ExtensionTextLookupItem]? = nil, memorySources: [ExtensionMemorySourceItem]? = nil, diskOffload: [ExtensionDiskOffloadItem]? = nil, webShells: [ExtensionWebShellItem]? = nil, webSurfaces: [ExtensionWebSurfaceItem]? = nil, cloudHosts: [ExtensionCloudHostItem]? = nil, codeIntelligence: [ExtensionCodeIntelligenceItem]? = nil, terminalSessions: [ExtensionTerminalSessionItem]? = nil, outbound: [ExtensionOutboundItem]? = nil, messaging: [ExtensionMessagingItem]? = nil, additionalProperties: [String: JSONValue] = [:]) {
         self.connectors = connectors
         self.voice = voice
         self.transcription = transcription
+        self.meetingAudio = meetingAudio
         self.speech = speech
         self.computer = computer
         self.browser = browser
@@ -1015,6 +1081,8 @@ public nonisolated struct ExtensionContributes: Codable, Hashable, Sendable {
         self.api = api
         self.assistant = assistant
         self.mcpServers = mcpServers
+        self.mcpTools = mcpTools
+        self.promptSections = promptSections
         self.ui = ui
         self.trackKinds = trackKinds
         self.agentSources = agentSources
@@ -1029,15 +1097,23 @@ public nonisolated struct ExtensionContributes: Codable, Hashable, Sendable {
         self.agentFilters = agentFilters
         self.tunnels = tunnels
         self.routineFacts = routineFacts
+        self.schedules = schedules
+        self.notificationCategories = notificationCategories
+        self.inboxScopes = inboxScopes
         self.errorReports = errorReports
         self.authRelay = authRelay
         self.secretProviders = secretProviders
+        self.larkTokenProviders = larkTokenProviders
         self.repositoryProviders = repositoryProviders
         self.textLookup = textLookup
         self.memorySources = memorySources
         self.diskOffload = diskOffload
         self.webShells = webShells
+        self.webSurfaces = webSurfaces
         self.cloudHosts = cloudHosts
+        self.codeIntelligence = codeIntelligence
+        self.terminalSessions = terminalSessions
+        self.outbound = outbound
         self.messaging = messaging
         self.additionalProperties = additionalProperties
     }
@@ -1046,6 +1122,7 @@ public nonisolated struct ExtensionContributes: Codable, Hashable, Sendable {
         case connectors
         case voice
         case transcription
+        case meetingAudio = "meeting_audio"
         case speech
         case computer
         case browser
@@ -1057,6 +1134,8 @@ public nonisolated struct ExtensionContributes: Codable, Hashable, Sendable {
         case api
         case assistant
         case mcpServers = "mcp_servers"
+        case mcpTools = "mcp_tools"
+        case promptSections = "prompt_sections"
         case ui
         case trackKinds = "track_kinds"
         case agentSources = "agent_sources"
@@ -1071,15 +1150,23 @@ public nonisolated struct ExtensionContributes: Codable, Hashable, Sendable {
         case agentFilters = "agent_filters"
         case tunnels
         case routineFacts = "routine_facts"
+        case schedules
+        case notificationCategories = "notification_categories"
+        case inboxScopes = "inbox_scopes"
         case errorReports = "error_reports"
         case authRelay = "auth_relay"
         case secretProviders = "secret_providers"
+        case larkTokenProviders = "lark_token_providers"
         case repositoryProviders = "repository_providers"
         case textLookup = "text_lookup"
         case memorySources = "memory_sources"
         case diskOffload = "disk_offload"
         case webShells = "web_shells"
+        case webSurfaces = "web_surfaces"
         case cloudHosts = "cloud_hosts"
+        case codeIntelligence = "code_intelligence"
+        case terminalSessions = "terminal_sessions"
+        case outbound
         case messaging
     }
 
@@ -1088,6 +1175,7 @@ public nonisolated struct ExtensionContributes: Codable, Hashable, Sendable {
         self.connectors = ExtensionWireJSON.decode([ExtensionConnectorItem].self, from: raw["connectors"])
         self.voice = ExtensionWireJSON.decode([ExtensionNamedItem].self, from: raw["voice"])
         self.transcription = ExtensionWireJSON.decode([ExtensionNamedItem].self, from: raw["transcription"])
+        self.meetingAudio = ExtensionWireJSON.decode([ExtensionMeetingAudioItem].self, from: raw["meeting_audio"])
         self.speech = ExtensionWireJSON.decode([ExtensionNamedItem].self, from: raw["speech"])
         self.computer = ExtensionWireJSON.decode([ExtensionNamedItem].self, from: raw["computer"])
         self.browser = ExtensionWireJSON.decode([ExtensionNamedItem].self, from: raw["browser"])
@@ -1099,6 +1187,8 @@ public nonisolated struct ExtensionContributes: Codable, Hashable, Sendable {
         self.api = ExtensionWireJSON.decode([ExtensionAPIItem].self, from: raw["api"])
         self.assistant = ExtensionWireJSON.decode([ExtensionAssistantItem].self, from: raw["assistant"])
         self.mcpServers = ExtensionWireJSON.decode([ExtensionMCPServerItem].self, from: raw["mcp_servers"])
+        self.mcpTools = ExtensionWireJSON.decode([ExtensionMCPToolItem].self, from: raw["mcp_tools"])
+        self.promptSections = ExtensionWireJSON.decode([ExtensionPromptSectionItem].self, from: raw["prompt_sections"])
         self.ui = ExtensionWireJSON.decode([ExtensionUIItem].self, from: raw["ui"])
         self.trackKinds = ExtensionWireJSON.decode([ExtensionTrackKindItem].self, from: raw["track_kinds"])
         self.agentSources = ExtensionWireJSON.decode([ExtensionAgentSourceItem].self, from: raw["agent_sources"])
@@ -1113,26 +1203,35 @@ public nonisolated struct ExtensionContributes: Codable, Hashable, Sendable {
         self.agentFilters = ExtensionWireJSON.decode([ExtensionAgentFilterItem].self, from: raw["agent_filters"])
         self.tunnels = ExtensionWireJSON.decode([ExtensionTunnelItem].self, from: raw["tunnels"])
         self.routineFacts = ExtensionWireJSON.decode([ExtensionRoutineFactsItem].self, from: raw["routine_facts"])
+        self.schedules = ExtensionWireJSON.decode([ExtensionScheduleItem].self, from: raw["schedules"])
+        self.notificationCategories = ExtensionWireJSON.decode([ExtensionNotificationCategoryItem].self, from: raw["notification_categories"])
+        self.inboxScopes = ExtensionWireJSON.decode([ExtensionInboxScopeItem].self, from: raw["inbox_scopes"])
         self.errorReports = ExtensionWireJSON.decode([ExtensionErrorReportsItem].self, from: raw["error_reports"])
         self.authRelay = ExtensionWireJSON.decode([ExtensionAuthRelayItem].self, from: raw["auth_relay"])
         self.secretProviders = ExtensionWireJSON.decode([ExtensionSecretProviderItem].self, from: raw["secret_providers"])
+        self.larkTokenProviders = ExtensionWireJSON.decode([ExtensionLarkTokenProviderItem].self, from: raw["lark_token_providers"])
         self.repositoryProviders = ExtensionWireJSON.decode([ExtensionRepositoryProviderItem].self, from: raw["repository_providers"])
         self.textLookup = ExtensionWireJSON.decode([ExtensionTextLookupItem].self, from: raw["text_lookup"])
         self.memorySources = ExtensionWireJSON.decode([ExtensionMemorySourceItem].self, from: raw["memory_sources"])
         self.diskOffload = ExtensionWireJSON.decode([ExtensionDiskOffloadItem].self, from: raw["disk_offload"])
         self.webShells = ExtensionWireJSON.decode([ExtensionWebShellItem].self, from: raw["web_shells"])
+        self.webSurfaces = ExtensionWireJSON.decode([ExtensionWebSurfaceItem].self, from: raw["web_surfaces"])
         self.cloudHosts = ExtensionWireJSON.decode([ExtensionCloudHostItem].self, from: raw["cloud_hosts"])
+        self.codeIntelligence = ExtensionWireJSON.decode([ExtensionCodeIntelligenceItem].self, from: raw["code_intelligence"])
+        self.terminalSessions = ExtensionWireJSON.decode([ExtensionTerminalSessionItem].self, from: raw["terminal_sessions"])
+        self.outbound = ExtensionWireJSON.decode([ExtensionOutboundItem].self, from: raw["outbound"])
         self.messaging = ExtensionWireJSON.decode([ExtensionMessagingItem].self, from: raw["messaging"])
-        let known: Set<String> = ["connectors", "voice", "transcription", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "cloud_hosts", "messaging"]
+        let known: Set<String> = ["connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "outbound", "messaging"]
         additionalProperties = raw.filter { !known.contains($0.key) }
     }
 
     public func encode(to encoder: Encoder) throws {
-        let known: Set<String> = ["connectors", "voice", "transcription", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "error_reports", "auth_relay", "secret_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "cloud_hosts", "messaging"]
+        let known: Set<String> = ["connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "outbound", "messaging"]
         var fields = additionalProperties.filter { !known.contains($0.key) }
         if let value = connectors { fields["connectors"] = try ExtensionWireJSON.encode(value) }
         if let value = voice { fields["voice"] = try ExtensionWireJSON.encode(value) }
         if let value = transcription { fields["transcription"] = try ExtensionWireJSON.encode(value) }
+        if let value = meetingAudio { fields["meeting_audio"] = try ExtensionWireJSON.encode(value) }
         if let value = speech { fields["speech"] = try ExtensionWireJSON.encode(value) }
         if let value = computer { fields["computer"] = try ExtensionWireJSON.encode(value) }
         if let value = browser { fields["browser"] = try ExtensionWireJSON.encode(value) }
@@ -1144,6 +1243,8 @@ public nonisolated struct ExtensionContributes: Codable, Hashable, Sendable {
         if let value = api { fields["api"] = try ExtensionWireJSON.encode(value) }
         if let value = assistant { fields["assistant"] = try ExtensionWireJSON.encode(value) }
         if let value = mcpServers { fields["mcp_servers"] = try ExtensionWireJSON.encode(value) }
+        if let value = mcpTools { fields["mcp_tools"] = try ExtensionWireJSON.encode(value) }
+        if let value = promptSections { fields["prompt_sections"] = try ExtensionWireJSON.encode(value) }
         if let value = ui { fields["ui"] = try ExtensionWireJSON.encode(value) }
         if let value = trackKinds { fields["track_kinds"] = try ExtensionWireJSON.encode(value) }
         if let value = agentSources { fields["agent_sources"] = try ExtensionWireJSON.encode(value) }
@@ -1158,15 +1259,23 @@ public nonisolated struct ExtensionContributes: Codable, Hashable, Sendable {
         if let value = agentFilters { fields["agent_filters"] = try ExtensionWireJSON.encode(value) }
         if let value = tunnels { fields["tunnels"] = try ExtensionWireJSON.encode(value) }
         if let value = routineFacts { fields["routine_facts"] = try ExtensionWireJSON.encode(value) }
+        if let value = schedules { fields["schedules"] = try ExtensionWireJSON.encode(value) }
+        if let value = notificationCategories { fields["notification_categories"] = try ExtensionWireJSON.encode(value) }
+        if let value = inboxScopes { fields["inbox_scopes"] = try ExtensionWireJSON.encode(value) }
         if let value = errorReports { fields["error_reports"] = try ExtensionWireJSON.encode(value) }
         if let value = authRelay { fields["auth_relay"] = try ExtensionWireJSON.encode(value) }
         if let value = secretProviders { fields["secret_providers"] = try ExtensionWireJSON.encode(value) }
+        if let value = larkTokenProviders { fields["lark_token_providers"] = try ExtensionWireJSON.encode(value) }
         if let value = repositoryProviders { fields["repository_providers"] = try ExtensionWireJSON.encode(value) }
         if let value = textLookup { fields["text_lookup"] = try ExtensionWireJSON.encode(value) }
         if let value = memorySources { fields["memory_sources"] = try ExtensionWireJSON.encode(value) }
         if let value = diskOffload { fields["disk_offload"] = try ExtensionWireJSON.encode(value) }
         if let value = webShells { fields["web_shells"] = try ExtensionWireJSON.encode(value) }
+        if let value = webSurfaces { fields["web_surfaces"] = try ExtensionWireJSON.encode(value) }
         if let value = cloudHosts { fields["cloud_hosts"] = try ExtensionWireJSON.encode(value) }
+        if let value = codeIntelligence { fields["code_intelligence"] = try ExtensionWireJSON.encode(value) }
+        if let value = terminalSessions { fields["terminal_sessions"] = try ExtensionWireJSON.encode(value) }
+        if let value = outbound { fields["outbound"] = try ExtensionWireJSON.encode(value) }
         if let value = messaging { fields["messaging"] = try ExtensionWireJSON.encode(value) }
         var container = encoder.singleValueContainer()
         try container.encode(fields)
@@ -1184,12 +1293,24 @@ public nonisolated struct ExtensionSkillItem: Codable, Hashable, Sendable {
     /// The directory, relative to the package (or to the data directory with source data).
     public var dir: String
     public var source: String?
+    /// Programs the skill runs, by name (docs "Programs in a skill", #16265): each one package path per
+    /// darwin-<arch>, linux-<arch> or windows-<arch>. The assistant's computer gets only its own platform's, at
+    /// bin/<name> in the skill (bin/<name>.exe on Windows). At most 2; not with source data. Hubs before them refuse
+    /// the manifest.
+    public var programs: [String: [String: String]]?
+    /// The Agents Persona starts on every computer get the skill too, in their plugin beside the built-in skills
+    /// (docs "Skills for Agents on every computer", #16265); without it, only the assistant does. Part of what the
+    /// owner agrees to. Takes effect only for a package from the official market or one under extension dev. Not with
+    /// source data. Hubs before it refuse the manifest.
+    public var agents: Bool?
 
-    public init(id: String = "", title: String? = nil, dir: String = "", source: String? = nil) {
+    public init(id: String = "", title: String? = nil, dir: String = "", source: String? = nil, programs: [String: [String: String]]? = nil, agents: Bool? = nil) {
         self.id = id
         self.title = title
         self.dir = dir
         self.source = source
+        self.programs = programs
+        self.agents = agents
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1197,6 +1318,8 @@ public nonisolated struct ExtensionSkillItem: Codable, Hashable, Sendable {
         case title
         case dir
         case source
+        case programs
+        case agents
     }
 
     public init(from decoder: Decoder) throws {
@@ -1205,6 +1328,8 @@ public nonisolated struct ExtensionSkillItem: Codable, Hashable, Sendable {
         self.title = try? c.decodeIfPresent(String.self, forKey: .title)
         self.dir = (try? c.decodeIfPresent(String.self, forKey: .dir)) ?? ""
         self.source = try? c.decodeIfPresent(String.self, forKey: .source)
+        self.programs = try? c.decodeIfPresent([String: [String: String]].self, forKey: .programs)
+        self.agents = try? c.decodeIfPresent(Bool.self, forKey: .agents)
     }
 }
 
@@ -1262,6 +1387,62 @@ public nonisolated struct ExtensionWebShellItem: Codable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.id = (try? c.decodeIfPresent(ExtensionWebShellID.self, forKey: .id)) ?? ExtensionWebShellID("")
+        self.name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        self.description = try? c.decodeIfPresent(String.self, forKey: .description)
+        self.dir = (try? c.decodeIfPresent(String.self, forKey: .dir)) ?? ""
+    }
+}
+
+/// Identifies one web_surfaces contribution within its extension.
+/// It encodes as the bare string.
+public nonisolated struct ExtensionWebSurfaceID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// A read-only Web surface for the credential-free HTML runtime. Settings v2 must be enabled on the owning manager.
+public nonisolated struct ExtensionWebSurfaceItem: Codable, Hashable, Sendable {
+    public var id: ExtensionWebSurfaceID
+    public var name: String
+    public var description: String?
+    /// A package-relative directory of local files, including index.html.
+    public var dir: String
+
+    public init(id: ExtensionWebSurfaceID = ExtensionWebSurfaceID(""), name: String = "", description: String? = nil, dir: String = "") {
+        self.id = id
+        self.name = name
+        self.description = description
+        self.dir = dir
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case description
+        case dir
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decodeIfPresent(ExtensionWebSurfaceID.self, forKey: .id)) ?? ExtensionWebSurfaceID("")
         self.name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
         self.description = try? c.decodeIfPresent(String.self, forKey: .description)
         self.dir = (try? c.decodeIfPresent(String.self, forKey: .dir)) ?? ""
@@ -1375,19 +1556,21 @@ public nonisolated struct ExtensionThemeColors: Codable, Hashable, Sendable {
     }
 }
 
-/// A theme (Theme Color): the design system's role colors for light and dark; the apps check the contrast and do not
-/// offer one that fails.
+/// A theme with role colors for light and dark. Themes declaring static content tokens are offered only in Settings
+/// v2.
 public nonisolated struct ExtensionThemeItem: Codable, Hashable, Sendable {
     public var id: String
     public var name: String
     public var light: ExtensionThemeColors
     public var dark: ExtensionThemeColors
+    public var tokens: ExtensionThemeTokens?
 
-    public init(id: String = "", name: String = "", light: ExtensionThemeColors = ExtensionThemeColors(), dark: ExtensionThemeColors = ExtensionThemeColors()) {
+    public init(id: String = "", name: String = "", light: ExtensionThemeColors = ExtensionThemeColors(), dark: ExtensionThemeColors = ExtensionThemeColors(), tokens: ExtensionThemeTokens? = nil) {
         self.id = id
         self.name = name
         self.light = light
         self.dark = dark
+        self.tokens = tokens
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1395,6 +1578,7 @@ public nonisolated struct ExtensionThemeItem: Codable, Hashable, Sendable {
         case name
         case light
         case dark
+        case tokens
     }
 
     public init(from decoder: Decoder) throws {
@@ -1403,7 +1587,182 @@ public nonisolated struct ExtensionThemeItem: Codable, Hashable, Sendable {
         self.name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
         self.light = (try? c.decodeIfPresent(ExtensionThemeColors.self, forKey: .light)) ?? ExtensionThemeColors()
         self.dark = (try? c.decodeIfPresent(ExtensionThemeColors.self, forKey: .dark)) ?? ExtensionThemeColors()
+        self.tokens = try? c.decodeIfPresent(ExtensionThemeTokens.self, forKey: .tokens)
     }
+}
+
+/// Settings v2 tokens for ordinary content and message bubbles. Persona owns the appearance and placement of approval
+/// cards, identity chrome, and recovery controls.
+public nonisolated struct ExtensionThemeTokens: Codable, Hashable, Sendable {
+    public var colors: ExtensionThemeTokenColors?
+    public var radii: ExtensionThemeTokenRadii?
+    public var shadow: String?
+    public var borderStrength: String?
+    public var density: String?
+    public var typography: String?
+    public var bubbleStyle: String?
+
+    public init(colors: ExtensionThemeTokenColors? = nil, radii: ExtensionThemeTokenRadii? = nil, shadow: String? = nil, borderStrength: String? = nil, density: String? = nil, typography: String? = nil, bubbleStyle: String? = nil) {
+        self.colors = colors
+        self.radii = radii
+        self.shadow = shadow
+        self.borderStrength = borderStrength
+        self.density = density
+        self.typography = typography
+        self.bubbleStyle = bubbleStyle
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case colors
+        case radii
+        case shadow
+        case borderStrength = "border_strength"
+        case density
+        case typography
+        case bubbleStyle = "bubble_style"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.colors = try? c.decodeIfPresent(ExtensionThemeTokenColors.self, forKey: .colors)
+        self.radii = try? c.decodeIfPresent(ExtensionThemeTokenRadii.self, forKey: .radii)
+        self.shadow = try? c.decodeIfPresent(String.self, forKey: .shadow)
+        self.borderStrength = try? c.decodeIfPresent(String.self, forKey: .borderStrength)
+        self.density = try? c.decodeIfPresent(String.self, forKey: .density)
+        self.typography = try? c.decodeIfPresent(String.self, forKey: .typography)
+        self.bubbleStyle = try? c.decodeIfPresent(String.self, forKey: .bubbleStyle)
+    }
+}
+
+public nonisolated struct ExtensionThemeTokenColors: Codable, Hashable, Sendable {
+    public var light: ExtensionThemeTokenPalette
+    public var dark: ExtensionThemeTokenPalette
+
+    public init(light: ExtensionThemeTokenPalette = ExtensionThemeTokenPalette(), dark: ExtensionThemeTokenPalette = ExtensionThemeTokenPalette()) {
+        self.light = light
+        self.dark = dark
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case light
+        case dark
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.light = (try? c.decodeIfPresent(ExtensionThemeTokenPalette.self, forKey: .light)) ?? ExtensionThemeTokenPalette()
+        self.dark = (try? c.decodeIfPresent(ExtensionThemeTokenPalette.self, forKey: .dark)) ?? ExtensionThemeTokenPalette()
+    }
+}
+
+public nonisolated struct ExtensionThemeTokenPalette: Codable, Hashable, Sendable {
+    public var content: ExtensionThemeTextSurface
+    public var bubble: ExtensionThemeTextSurface?
+
+    public init(content: ExtensionThemeTextSurface = ExtensionThemeTextSurface(), bubble: ExtensionThemeTextSurface? = nil) {
+        self.content = content
+        self.bubble = bubble
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case content
+        case bubble
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.content = (try? c.decodeIfPresent(ExtensionThemeTextSurface.self, forKey: .content)) ?? ExtensionThemeTextSurface()
+        self.bubble = try? c.decodeIfPresent(ExtensionThemeTextSurface.self, forKey: .bubble)
+    }
+}
+
+/// An opaque surface and its text colors. The hub requires each text color to have at least 4.5:1 contrast against
+/// this surface.
+public nonisolated struct ExtensionThemeTextSurface: Codable, Hashable, Sendable {
+    public var surface: String
+    public var text: String
+    public var mutedText: String?
+
+    public init(surface: String = "", text: String = "", mutedText: String? = nil) {
+        self.surface = surface
+        self.text = text
+        self.mutedText = mutedText
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case surface
+        case text
+        case mutedText = "muted_text"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.surface = (try? c.decodeIfPresent(String.self, forKey: .surface)) ?? ""
+        self.text = (try? c.decodeIfPresent(String.self, forKey: .text)) ?? ""
+        self.mutedText = try? c.decodeIfPresent(String.self, forKey: .mutedText)
+    }
+}
+
+/// Panel and message-bubble corner radii in logical pixels.
+public nonisolated struct ExtensionThemeTokenRadii: Codable, Hashable, Sendable {
+    public var panel: Int
+    public var bubble: Int
+
+    public init(panel: Int = 0, bubble: Int = 0) {
+        self.panel = panel
+        self.bubble = bubble
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case panel
+        case bubble
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.panel = (try? c.decodeIfPresent(Int.self, forKey: .panel)) ?? 0
+        self.bubble = (try? c.decodeIfPresent(Int.self, forKey: .bubble)) ?? 0
+    }
+}
+
+/// Values of ThemeShadow.
+public nonisolated enum ExtensionThemeShadow {
+    public static let none = "none"
+    public static let subtle = "subtle"
+    public static let raised = "raised"
+    public static let all = ["none", "subtle", "raised"]
+}
+
+/// Values of ThemeBorderStrength.
+public nonisolated enum ExtensionThemeBorderStrength {
+    public static let subtle = "subtle"
+    public static let standard = "standard"
+    public static let strong = "strong"
+    public static let all = ["subtle", "standard", "strong"]
+}
+
+/// Values of ThemeDensity.
+public nonisolated enum ExtensionThemeDensity {
+    public static let compact = "compact"
+    public static let comfortable = "comfortable"
+    public static let spacious = "spacious"
+    public static let all = ["compact", "comfortable", "spacious"]
+}
+
+/// Values of ThemeTypography.
+public nonisolated enum ExtensionThemeTypography {
+    public static let system = "system"
+    public static let sans = "sans"
+    public static let serif = "serif"
+    public static let all = ["system", "sans", "serif"]
+}
+
+/// Values of ThemeBubbleStyle.
+public nonisolated enum ExtensionThemeBubbleStyle {
+    public static let filled = "filled"
+    public static let outlined = "outlined"
+    public static let plain = "plain"
+    public static let all = ["filled", "outlined", "plain"]
 }
 
 /// The look every app draws itself: Mochi (the default).
@@ -1764,6 +2123,102 @@ public nonisolated struct ExtensionSecretProviderItem: Codable, Hashable, Sendab
     }
 }
 
+/// Access tokens for the user's Feishu / Lark apps, supplied instead of the app secret: when an app's token source is
+/// this contribution, the manager calls lark_tokens.tenant, lark_tokens.user and lark_tokens.endpoint
+/// (protocol.schema.json) for that app and the hub never reads or sends its secret. The install's permission summary
+/// says that Persona gives it the authorization codes and refresh tokens of the accounts the user connects; a kind
+/// added on upgrade asks again. Needs the program to speak the protocol.
+public nonisolated struct ExtensionLarkTokenProviderItem: Codable, Hashable, Sendable {
+    public var id: ExtensionLarkTokenContributionID
+    /// Whose tokens these are, in a few words: the bot's settings list it by this name.
+    public var name: String
+    /// The clouds whose apps it supplies tokens for: feishu (Feishu and private deployments) and lark (Lark).
+    public var kinds: [ExtensionLarkTokenKind]
+
+    public init(id: ExtensionLarkTokenContributionID = ExtensionLarkTokenContributionID(""), name: String = "", kinds: [ExtensionLarkTokenKind] = []) {
+        self.id = id
+        self.name = name
+        self.kinds = kinds
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case kinds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decodeIfPresent(ExtensionLarkTokenContributionID.self, forKey: .id)) ?? ExtensionLarkTokenContributionID("")
+        self.name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        self.kinds = (try? c.decodeIfPresent([ExtensionLarkTokenKind].self, forKey: .kinds)) ?? []
+    }
+}
+
+/// Identifies one lark_token_providers contribution within its extension; a setting names it <extension
+/// id>/<contribution id>.
+/// It encodes as the bare string.
+public nonisolated struct ExtensionLarkTokenContributionID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// A cloud a lark_token_providers contribution supplies tokens for: feishu (Feishu, and an app on a private
+/// deployment) or lark (Lark).
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionLarkTokenKind: Codable, Hashable, Sendable {
+    case feishu
+    case lark
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionLarkTokenKind] = [.feishu, .lark]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "feishu": self = .feishu
+        case "lark": self = .lark
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .feishu: "feishu"
+        case .lark: "lark"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
 /// A code-hosting source on the exact hosts it names, for the repository catalog and a to-do's repositories and links
 /// there: the manager asks the program (repo.parse, repo.check, repo.link, repo.describe; repository.schema.json) and
 /// re-checks every answer. Needs the program to speak the protocol. A host another installed extension claims, on or
@@ -1860,6 +2315,123 @@ public nonisolated struct ExtensionTextLookupItem: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.id = (try? c.decodeIfPresent(ExtensionTextLookupContributionID.self, forKey: .id)) ?? ExtensionTextLookupContributionID("")
         self.name = try? c.decodeIfPresent(String.self, forKey: .name)
+        self.languages = try? c.decodeIfPresent([String].self, forKey: .languages)
+    }
+}
+
+/// Identifies one code_intelligence provider within its extension.
+/// It encodes as the bare string.
+public nonisolated struct ExtensionCodeIntelligenceContributionID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// A question a code_intelligence provider answers about a file the built-in file viewer shows: definition,
+/// implementation, references, hover, symbols (the file's outline). workspace_symbols and call_hierarchy are
+/// reserved: a manifest may name them, the manager does not ask for them yet.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionCodeIntelCapability: Codable, Hashable, Sendable {
+    case definition
+    case implementation
+    case references
+    case hover
+    case symbols
+    case workspaceSymbols
+    case callHierarchy
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionCodeIntelCapability] = [.definition, .implementation, .references, .hover, .symbols, .workspaceSymbols, .callHierarchy]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "definition": self = .definition
+        case "implementation": self = .implementation
+        case "references": self = .references
+        case "hover": self = .hover
+        case "symbols": self = .symbols
+        case "workspace_symbols": self = .workspaceSymbols
+        case "call_hierarchy": self = .callHierarchy
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .definition: "definition"
+        case .implementation: "implementation"
+        case .references: "references"
+        case .hover: "hover"
+        case .symbols: "symbols"
+        case .workspaceSymbols: "workspace_symbols"
+        case .callHierarchy: "call_hierarchy"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// A provider of code intelligence for the built-in file viewer (docs/extensions/extensions.md "Code intelligence for
+/// the file viewer"): where a name is defined or implemented, where it is used, what it is, and a file's outline, on
+/// a computer's files. The manager asks the program (code_intel.status, code_intel.definition,
+/// code_intel.implementation, code_intel.references, code_intel.hover, code_intel.symbols;
+/// code_intelligence.schema.json). Needs the program to speak the protocol.
+public nonisolated struct ExtensionCodeIntelligenceItem: Codable, Hashable, Sendable {
+    public var id: ExtensionCodeIntelligenceContributionID
+    /// What the provider is called, in a few words.
+    public var name: String?
+    /// The questions it answers, each once.
+    public var capabilities: [ExtensionCodeIntelCapability]
+    /// The language ids it knows (go, typescript, python, rust…), as the Language Server Protocol names them. Omitted
+    /// says nothing.
+    public var languages: [String]?
+
+    public init(id: ExtensionCodeIntelligenceContributionID = ExtensionCodeIntelligenceContributionID(""), name: String? = nil, capabilities: [ExtensionCodeIntelCapability] = [], languages: [String]? = nil) {
+        self.id = id
+        self.name = name
+        self.capabilities = capabilities
+        self.languages = languages
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case capabilities
+        case languages
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decodeIfPresent(ExtensionCodeIntelligenceContributionID.self, forKey: .id)) ?? ExtensionCodeIntelligenceContributionID("")
+        self.name = try? c.decodeIfPresent(String.self, forKey: .name)
+        self.capabilities = (try? c.decodeIfPresent([ExtensionCodeIntelCapability].self, forKey: .capabilities)) ?? []
         self.languages = try? c.decodeIfPresent([String].self, forKey: .languages)
     }
 }
@@ -2025,6 +2597,98 @@ public nonisolated enum ExtensionDiskOffloadKind {
     public static let all = ["file", "dir", "app"]
 }
 
+/// Identifies one terminal_sessions provider within its extension.
+/// It encodes as the bare string.
+public nonisolated struct ExtensionTerminalSessionContributionID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// An interactive PTY terminal session provider (terminal.open, terminal.input, terminal.resize, terminal.close;
+/// terminal.frame and terminal.closed events; terminal.schema.json). Isolated from real computer machines/herdr
+/// panes; only full devices may open or type after explicit owner confirmation.
+public nonisolated struct ExtensionTerminalSessionItem: Codable, Hashable, Sendable {
+    public var id: ExtensionTerminalSessionContributionID
+    /// Display label for the terminal provider.
+    public var title: String?
+    public var description: String?
+    /// Optional concurrent session cap (default and hard limit 4 per extension).
+    public var maxSessions: Int?
+
+    public init(id: ExtensionTerminalSessionContributionID = ExtensionTerminalSessionContributionID(""), title: String? = nil, description: String? = nil, maxSessions: Int? = nil) {
+        self.id = id
+        self.title = title
+        self.description = description
+        self.maxSessions = maxSessions
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case description
+        case maxSessions = "max_sessions"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decodeIfPresent(ExtensionTerminalSessionContributionID.self, forKey: .id)) ?? ExtensionTerminalSessionContributionID("")
+        self.title = try? c.decodeIfPresent(String.self, forKey: .title)
+        self.description = try? c.decodeIfPresent(String.self, forKey: .description)
+        self.maxSessions = try? c.decodeIfPresent(Int.self, forKey: .maxSessions)
+    }
+}
+
+/// A domain-neutral outbound hook (outbound.prepare, outbound.observe; outbound.schema.json). The hub asks the
+/// program to prepare candidate outbound text for the surfaces this item declares and to observe delivery. The hook
+/// never sends or blocks: the hub keeps the visible-write airlock and fails open when the extension is absent, times
+/// out or returns invalid output. No permission scope is added; the owner installs and enables the extension as
+/// usual.
+public nonisolated struct ExtensionOutboundItem: Codable, Hashable, Sendable {
+    public var id: String
+    /// Optional display name for the contribution; the extension id when absent.
+    public var name: String?
+    /// The outbound surfaces this hook handles: message and/or document. The authoritative wire enum is
+    /// OutboundSurface in outbound.schema.json.
+    public var surfaces: [String]
+
+    public init(id: String = "", name: String? = nil, surfaces: [String] = []) {
+        self.id = id
+        self.name = name
+        self.surfaces = surfaces
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case surfaces
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? ""
+        self.name = try? c.decodeIfPresent(String.self, forKey: .name)
+        self.surfaces = (try? c.decodeIfPresent([String].self, forKey: .surfaces)) ?? []
+    }
+}
+
 /// The extension's memory, read by the manager one entry at a time (memory.entries; memory.schema.json) so the hub
 /// decides which entries reach which scene (a conversation's standing context, a recall, a dispatched task, the
 /// Inbox's helper). Needs the program to speak the protocol; one per extension. Once declared, the hub stops
@@ -2136,6 +2800,272 @@ public nonisolated struct ExtensionRoutineFactsItem: Codable, Hashable, Sendable
     }
 }
 
+/// Identifies one meeting audio contribution within its extension.
+/// It encodes as the bare string.
+public nonisolated struct ExtensionMeetingAudioContributionID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// A meeting audio stream decoder served over the extension's HTTP socket (/meeting-audio/<id>/ws), dialed only by
+/// the manager. Requires an HTTP runtime and permissions.meeting_audio.
+public nonisolated struct ExtensionMeetingAudioItem: Codable, Hashable, Sendable {
+    public var id: ExtensionMeetingAudioContributionID
+    public var name: String?
+    public var kinds: [String]
+
+    public init(id: ExtensionMeetingAudioContributionID = ExtensionMeetingAudioContributionID(""), name: String? = nil, kinds: [String] = []) {
+        self.id = id
+        self.name = name
+        self.kinds = kinds
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case kinds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decodeIfPresent(ExtensionMeetingAudioContributionID.self, forKey: .id)) ?? ExtensionMeetingAudioContributionID("")
+        self.name = try? c.decodeIfPresent(String.self, forKey: .name)
+        self.kinds = (try? c.decodeIfPresent([String].self, forKey: .kinds)) ?? []
+    }
+}
+
+/// Identifies one scheduled job within its extension.
+/// It encodes as the bare string.
+public nonisolated struct ExtensionScheduleContributionID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// A job the extension host runs on a schedule through schedule.run (#13402). Exactly one of every_minutes and cron
+/// must be given: every_minutes is 5 to 10080 minutes; cron is a standard 5-field rule (or an alias) read in the
+/// owner's time zone with runs at least 5 minutes apart. Requires an RPC runtime. At most 8 jobs per manifest.
+public nonisolated struct ExtensionScheduleItem: Codable, Hashable, Sendable {
+    public var id: ExtensionScheduleContributionID
+    /// Shown to the owner and translated with l10n/<lang>.json schedules.<id>.
+    public var title: String
+    /// Run every N minutes, 5 to 10080 (at most once a week).
+    public var everyMinutes: Int?
+    /// A 5-field cron rule or an alias (@hourly, @daily, @midnight, @weekly, @monthly, @yearly, @annually), in the
+    /// owner's time zone; runs at least 5 minutes apart. @every, a seconds field and TZ= are refused.
+    public var cron: String?
+    /// When true, an occurrence that ended interrupted or unavailable is retried (same run id, at most 3 attempts).
+    /// Defaults to false.
+    public var durable: Bool?
+
+    public init(id: ExtensionScheduleContributionID = ExtensionScheduleContributionID(""), title: String = "", everyMinutes: Int? = nil, cron: String? = nil, durable: Bool? = nil) {
+        self.id = id
+        self.title = title
+        self.everyMinutes = everyMinutes
+        self.cron = cron
+        self.durable = durable
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case everyMinutes = "every_minutes"
+        case cron
+        case durable
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decodeIfPresent(ExtensionScheduleContributionID.self, forKey: .id)) ?? ExtensionScheduleContributionID("")
+        self.title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
+        self.everyMinutes = try? c.decodeIfPresent(Int.self, forKey: .everyMinutes)
+        self.cron = try? c.decodeIfPresent(String.self, forKey: .cron)
+        self.durable = try? c.decodeIfPresent(Bool.self, forKey: .durable)
+    }
+}
+
+/// Identifies one notification category within its extension.
+/// It encodes as the bare string.
+public nonisolated struct ExtensionNotificationCategoryID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// The category's default alert priority, with the same meaning as POST /api/v1/notify push_level: P0 must interrupt,
+/// P1 is the default (worth knowing), P2 is background news. The manifest default is P1; an alert without an explicit
+/// push level takes its category's priority. Closed: a newer value is decoded as unknown and the alert keeps its own
+/// level.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionNotificationPriority: Codable, Hashable, Sendable {
+    case P0
+    case P1
+    case P2
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionNotificationPriority] = [.P0, .P1, .P2]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "P0": self = .P0
+        case "P1": self = .P1
+        case "P2": self = .P2
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .P0: "P0"
+        case .P1: "P1"
+        case .P2: "P2"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// A kind of alert the extension sends with contributes.notification_categories (#13402): an id, a 1 to 40 character
+/// title and a default priority. The extension needs the notify scope (permissions.hub: [notify]) or hub_api. At most
+/// 16 categories per manifest. Categories are shown at install but not agreed to; each appears as a contribution
+/// whose switch later becomes the owner's mute. Alerts are not categorized yet in this slice.
+public nonisolated struct ExtensionNotificationCategoryItem: Codable, Hashable, Sendable {
+    public var id: ExtensionNotificationCategoryID
+    /// Shown to the owner and translated with l10n/<lang>.json notification_categories.<id>.
+    public var title: String
+    /// Default push grading urgency P0/P1/P2; omitted reads as P1.
+    public var priority: ExtensionNotificationPriority?
+
+    public init(id: ExtensionNotificationCategoryID = ExtensionNotificationCategoryID(""), title: String = "", priority: ExtensionNotificationPriority? = nil) {
+        self.id = id
+        self.title = title
+        self.priority = priority
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case priority
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decodeIfPresent(ExtensionNotificationCategoryID.self, forKey: .id)) ?? ExtensionNotificationCategoryID("")
+        self.title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
+        self.priority = try? c.decodeIfPresent(ExtensionNotificationPriority.self, forKey: .priority)
+    }
+}
+
+/// Identifies one Inbox scope provider within its extension.
+/// It encodes as the bare string.
+public nonisolated struct ExtensionInboxScopeContributionID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// A provider of Inbox scopes (inbox_scope.list, inbox_scope.channels): named sets of connector channels the user can
+/// narrow the Inbox to. Requires an RPC runtime.
+public nonisolated struct ExtensionInboxScopeItem: Codable, Hashable, Sendable {
+    public var id: ExtensionInboxScopeContributionID
+    public var name: String
+
+    public init(id: ExtensionInboxScopeContributionID = ExtensionInboxScopeContributionID(""), name: String = "") {
+        self.id = id
+        self.name = name
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decodeIfPresent(ExtensionInboxScopeContributionID.self, forKey: .id)) ?? ExtensionInboxScopeContributionID("")
+        self.name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
+    }
+}
+
 /// It is given the error and crash reports of the hub and the user's devices (error_reports.deliver): needs the
 /// program to speak the protocol, on_startup and permissions.error_reports.
 public nonisolated struct ExtensionErrorReportsItem: Codable, Hashable, Sendable {
@@ -2236,6 +3166,94 @@ public nonisolated struct ExtensionAgentFilterItem: Codable, Hashable, Sendable 
     }
 }
 
+/// Who reads what a write tool produces, declared by the tool or connector (never model-overridable): read_only (no
+/// external write), machine_or_admin (machine/system/API state only), owner_internal (owner-only notes, tasks or
+/// private views), or human_external (content visible to other people, observed by Persona's visible-write boundary).
+public nonisolated enum ExtensionVisibleWriteAudience {
+    public static let readOnly = "read_only"
+    public static let machineOrAdmin = "machine_or_admin"
+    public static let ownerInternal = "owner_internal"
+    public static let humanExternal = "human_external"
+    public static let all = ["read_only", "machine_or_admin", "owner_internal", "human_external"]
+}
+
+/// Content syntax carried in visible_text_fields so Persona's visible-write boundary parses inline formatting, links
+/// and tables cleanly: plain (default), markdown, html, or xml_fragment.
+public nonisolated enum ExtensionVisibleWriteFormat {
+    public static let plain = "plain"
+    public static let markdown = "markdown"
+    public static let html = "html"
+    public static let xmlFragment = "xml_fragment"
+    public static let all = ["plain", "markdown", "html", "xml_fragment"]
+}
+
+/// Visible-write classification for one exact write action of a connector (Manifest.VisibleWrites).
+public nonisolated struct ExtensionConnectorVisibleWrite: Codable, Hashable, Sendable {
+    /// The exact action name, the connector's id and _ first.
+    public var action: String
+    public var audience: String
+    public var format: String?
+    /// Argument JSON field paths carrying human-visible prose (supports top-level, dot-nested and array-wildcard
+    /// paths such as operations[].text).
+    public var visibleTextFields: [String]?
+
+    public init(action: String = "", audience: String = "", format: String? = nil, visibleTextFields: [String]? = nil) {
+        self.action = action
+        self.audience = audience
+        self.format = format
+        self.visibleTextFields = visibleTextFields
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case action
+        case audience
+        case format
+        case visibleTextFields = "visible_text_fields"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.action = (try? c.decodeIfPresent(String.self, forKey: .action)) ?? ""
+        self.audience = (try? c.decodeIfPresent(String.self, forKey: .audience)) ?? ""
+        self.format = try? c.decodeIfPresent(String.self, forKey: .format)
+        self.visibleTextFields = try? c.decodeIfPresent([String].self, forKey: .visibleTextFields)
+    }
+}
+
+/// One write action's policy (docs/extensions/connectors.md "Write policies").
+public nonisolated struct ExtensionConnectorWritePolicy: Codable, Hashable, Sendable {
+    /// The exact action name, the connector's id and _ first.
+    public var action: String
+    /// What it does can be undone afterwards.
+    public var reversible: Bool?
+    /// The top-level string argument naming the resource it writes to.
+    public var resourceArg: String?
+    /// Its only effect is this hub-guarded ledger (needs reversible and resource_arg).
+    public var ledger: String?
+
+    public init(action: String = "", reversible: Bool? = nil, resourceArg: String? = nil, ledger: String? = nil) {
+        self.action = action
+        self.reversible = reversible
+        self.resourceArg = resourceArg
+        self.ledger = ledger
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case action
+        case reversible
+        case resourceArg = "resource_arg"
+        case ledger
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.action = (try? c.decodeIfPresent(String.self, forKey: .action)) ?? ""
+        self.reversible = try? c.decodeIfPresent(Bool.self, forKey: .reversible)
+        self.resourceArg = try? c.decodeIfPresent(String.self, forKey: .resourceArg)
+        self.ledger = try? c.decodeIfPresent(String.self, forKey: .ledger)
+    }
+}
+
 /// The connector protocol's manifest (docs/protocol/connector-protocol.md).
 public nonisolated struct ExtensionConnectorItem: Codable, Hashable, Sendable {
     public var id: String
@@ -2245,9 +3263,28 @@ public nonisolated struct ExtensionConnectorItem: Codable, Hashable, Sendable {
     public var agentTools: [String]?
     public var unlisted: [String]?
     public var confirmAlways: [String]?
+    /// Promises about some write actions (docs/extensions/connectors.md "Write policies"): each exact action at most
+    /// once. reversible: what it does can be undone, so one approval card may cover a batch of the same action on the
+    /// same resource in one conversation for a short while; resource_arg: the top-level string argument naming that
+    /// resource; ledger "rulebook": its only effect is the managed rulebook named by resource_arg, written through
+    /// assistant.entries.write / withdraw, which the hub authorizes itself, so it runs without a card for a
+    /// conversation among the rulebook's writers. A connector_gate rule, confirm_always and the hub's own checks
+    /// still win, and an action whose name sends, pays, deletes or touches credentials is refused.
+    public var writePolicies: [ExtensionConnectorWritePolicy]?
+    /// Visible-write audience, format and field metadata for exact write actions of this connector (each exact action
+    /// at most once).
+    public var visibleWrites: [ExtensionConnectorVisibleWrite]?
+    /// Connector-specific opaque internal handle prefixes (for example usr_ or ch_) containing at least one delimiter
+    /// (_, -, or :) observed when leaked into human-visible prose.
+    public var handlePrefixes: [String]?
+    /// Destination-platform autolink prefixes (for example # or !) that render as clickable links and are exempted
+    /// from bare-reference observations.
+    public var autolinks: [String]?
     public var pollSeconds: Int?
     public var kinds: [String]?
     public var kindDescriptions: [String: String]?
+    /// Maximum archive.history page size. Zero uses the profile default.
+    public var historyPageLimit: Int?
     public var archiveSources: [String]?
     public var metaDescription: String?
     public var cli: String?
@@ -2256,7 +3293,7 @@ public nonisolated struct ExtensionConnectorItem: Codable, Hashable, Sendable {
     /// install preview says so.
     public var sendsAsUser: Bool?
 
-    public init(id: String = "", name: String = "", capabilities: [String] = [], hosts: [String]? = nil, agentTools: [String]? = nil, unlisted: [String]? = nil, confirmAlways: [String]? = nil, pollSeconds: Int? = nil, kinds: [String]? = nil, kindDescriptions: [String: String]? = nil, archiveSources: [String]? = nil, metaDescription: String? = nil, cli: String? = nil, sendsAsUser: Bool? = nil) {
+    public init(id: String = "", name: String = "", capabilities: [String] = [], hosts: [String]? = nil, agentTools: [String]? = nil, unlisted: [String]? = nil, confirmAlways: [String]? = nil, writePolicies: [ExtensionConnectorWritePolicy]? = nil, visibleWrites: [ExtensionConnectorVisibleWrite]? = nil, handlePrefixes: [String]? = nil, autolinks: [String]? = nil, pollSeconds: Int? = nil, kinds: [String]? = nil, kindDescriptions: [String: String]? = nil, historyPageLimit: Int? = nil, archiveSources: [String]? = nil, metaDescription: String? = nil, cli: String? = nil, sendsAsUser: Bool? = nil) {
         self.id = id
         self.name = name
         self.capabilities = capabilities
@@ -2264,9 +3301,14 @@ public nonisolated struct ExtensionConnectorItem: Codable, Hashable, Sendable {
         self.agentTools = agentTools
         self.unlisted = unlisted
         self.confirmAlways = confirmAlways
+        self.writePolicies = writePolicies
+        self.visibleWrites = visibleWrites
+        self.handlePrefixes = handlePrefixes
+        self.autolinks = autolinks
         self.pollSeconds = pollSeconds
         self.kinds = kinds
         self.kindDescriptions = kindDescriptions
+        self.historyPageLimit = historyPageLimit
         self.archiveSources = archiveSources
         self.metaDescription = metaDescription
         self.cli = cli
@@ -2281,9 +3323,14 @@ public nonisolated struct ExtensionConnectorItem: Codable, Hashable, Sendable {
         case agentTools = "agent_tools"
         case unlisted
         case confirmAlways = "confirm_always"
+        case writePolicies = "write_policies"
+        case visibleWrites = "visible_writes"
+        case handlePrefixes = "handle_prefixes"
+        case autolinks
         case pollSeconds = "poll_seconds"
         case kinds
         case kindDescriptions = "kind_descriptions"
+        case historyPageLimit = "history_page_limit"
         case archiveSources = "archive_sources"
         case metaDescription = "meta_description"
         case cli
@@ -2299,9 +3346,14 @@ public nonisolated struct ExtensionConnectorItem: Codable, Hashable, Sendable {
         self.agentTools = try? c.decodeIfPresent([String].self, forKey: .agentTools)
         self.unlisted = try? c.decodeIfPresent([String].self, forKey: .unlisted)
         self.confirmAlways = try? c.decodeIfPresent([String].self, forKey: .confirmAlways)
+        self.writePolicies = try? c.decodeIfPresent([ExtensionConnectorWritePolicy].self, forKey: .writePolicies)
+        self.visibleWrites = try? c.decodeIfPresent([ExtensionConnectorVisibleWrite].self, forKey: .visibleWrites)
+        self.handlePrefixes = try? c.decodeIfPresent([String].self, forKey: .handlePrefixes)
+        self.autolinks = try? c.decodeIfPresent([String].self, forKey: .autolinks)
         self.pollSeconds = try? c.decodeIfPresent(Int.self, forKey: .pollSeconds)
         self.kinds = try? c.decodeIfPresent([String].self, forKey: .kinds)
         self.kindDescriptions = try? c.decodeIfPresent([String: String].self, forKey: .kindDescriptions)
+        self.historyPageLimit = try? c.decodeIfPresent(Int.self, forKey: .historyPageLimit)
         self.archiveSources = try? c.decodeIfPresent([String].self, forKey: .archiveSources)
         self.metaDescription = try? c.decodeIfPresent(String.self, forKey: .metaDescription)
         self.cli = try? c.decodeIfPresent(String.self, forKey: .cli)
@@ -2938,11 +3990,182 @@ public nonisolated struct ExtensionMCPServerItem: Codable, Hashable, Sendable {
     }
 }
 
+/// The tool's name, starting with the extension id without '-' and then '_' (example-notes: examplenotes_find); a
+/// letter first, a-z0-9_ only, at most 64 characters.
+/// It encodes as the bare string.
+public nonisolated struct ExtensionMCPToolName: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// What an assistant tool does: mixed follows write consent and can attest individual read requests; read only reads;
+/// write acts on the user's behalf (sends, changes, deletes).
+public nonisolated enum ExtensionMCPToolAccess {
+    public static let read = "read"
+    public static let write = "write"
+    public static let mixed = "mixed"
+    public static let all = ["read", "write", "mixed"]
+}
+
+/// The tool's exposure class for the protocol-layer MCP folding policy (#23568). When the field is omitted the class
+/// is normal (the code default). normal is an ordinary tool. outward is a tool that sends or writes outside Persona
+/// (mail_send, message_send…); it may stay in a fixed core set. high is an S2 tool: privileged execution, credential
+/// stores, network/host operations, desktop or device control, or endpoint probing. High tools never enter a fixed
+/// core set and are excluded from tools/list, search and call by default in ordinary, Space and coding-Agent
+/// conversations unless the owner explicitly allowlists the name in MCP tool visibility; in the main conversation
+/// they stay folded and discoverable. Declare high for credential-manager, network-operations, remote-control and
+/// endpoint-probing tools; the hub keeps an exact built-in S2 table and never guesses from names.
+public nonisolated enum ExtensionMCPToolSensitivity {
+    public static let normal = "normal"
+    public static let outward = "outward"
+    public static let high = "high"
+    public static let all = ["normal", "outward", "high"]
+}
+
+/// The tool's parameters as a JSON Schema object (type object), at most 16 KB, with no enum the stricter model APIs
+/// refuse. Opaque JSON: A JSON Schema shown to the model; the hub checks its shape at install and never reads its
+/// values.
+public typealias ExtensionMCPToolInputSchema = JSONValue
+
+/// A tool the extension gives the assistant, declared in the manifest so the hub reads and checks it at install
+/// (docs/extensions/extensions.md "Assistant tools (`mcp_tools`, #13401)"). Its id is the tool's name; the program
+/// speaks the protocol. Serving the tools comes in later #13401 PRs.
+public nonisolated struct ExtensionMCPToolItem: Codable, Hashable, Sendable {
+    public var id: ExtensionMCPToolName
+    /// What the tool does, for the model; translated in l10n's mcp_tools.<name>.description.
+    public var description: String
+    public var inputSchema: ExtensionMCPToolInputSchema
+    public var access: String
+    public var sensitivity: String?
+    public var audience: String?
+    /// Argument JSON field paths carrying human-visible prose when audience is human_external (supports top-level,
+    /// dot-nested and array-wildcard paths).
+    public var visibleTextFields: [String]?
+    /// The coding Agents Persona starts get the tool too; honoured only for a package from the official marketplace
+    /// or one under extension dev. Without it only the assistant's conversations get it.
+    public var agents: Bool?
+
+    public init(id: ExtensionMCPToolName = ExtensionMCPToolName(""), description: String = "", inputSchema: ExtensionMCPToolInputSchema = .null, access: String = "", sensitivity: String? = nil, audience: String? = nil, visibleTextFields: [String]? = nil, agents: Bool? = nil) {
+        self.id = id
+        self.description = description
+        self.inputSchema = inputSchema
+        self.access = access
+        self.sensitivity = sensitivity
+        self.audience = audience
+        self.visibleTextFields = visibleTextFields
+        self.agents = agents
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case description
+        case inputSchema = "input_schema"
+        case access
+        case sensitivity
+        case audience
+        case visibleTextFields = "visible_text_fields"
+        case agents
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decodeIfPresent(ExtensionMCPToolName.self, forKey: .id)) ?? ExtensionMCPToolName("")
+        self.description = (try? c.decodeIfPresent(String.self, forKey: .description)) ?? ""
+        self.inputSchema = (try? c.decodeIfPresent(ExtensionMCPToolInputSchema.self, forKey: .inputSchema)) ?? .null
+        self.access = (try? c.decodeIfPresent(String.self, forKey: .access)) ?? ""
+        self.sensitivity = try? c.decodeIfPresent(String.self, forKey: .sensitivity)
+        self.audience = try? c.decodeIfPresent(String.self, forKey: .audience)
+        self.visibleTextFields = try? c.decodeIfPresent([String].self, forKey: .visibleTextFields)
+        self.agents = try? c.decodeIfPresent(Bool.self, forKey: .agents)
+    }
+}
+
+/// Identifies one prompt section within its extension.
+/// It encodes as the bare string.
+public nonisolated struct ExtensionPromptSectionContributionID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// A section of the assistant's instructions, static Markdown in one package file per language
+/// (docs/extensions/extensions.md "Assistant prompt sections (`prompt_sections`, #13401)"). At most 3 per extension;
+/// the manifest and its files are checked at install, and rendering into the assistant's instructions comes in a
+/// following #13401 PR.
+public nonisolated struct ExtensionPromptSectionItem: Codable, Hashable, Sendable {
+    public var id: ExtensionPromptSectionContributionID
+    /// The section's .md file in the package by language (zh-Hans, en, ja); zh-Hans or en is required. Each file is a
+    /// regular UTF-8 file inside the package and at most 6 KB.
+    public var files: [String: String]
+    /// Tools of this extension's mcp_tools the section is about: the section is included only while all of them are
+    /// switched on. Every name must be one of this manifest's mcp_tools.
+    public var tools: [ExtensionMCPToolName]?
+
+    public init(id: ExtensionPromptSectionContributionID = ExtensionPromptSectionContributionID(""), files: [String: String] = [:], tools: [ExtensionMCPToolName]? = nil) {
+        self.id = id
+        self.files = files
+        self.tools = tools
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case files
+        case tools
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decodeIfPresent(ExtensionPromptSectionContributionID.self, forKey: .id)) ?? ExtensionPromptSectionContributionID("")
+        self.files = (try? c.decodeIfPresent([String: String].self, forKey: .files)) ?? [:]
+        self.tools = try? c.decodeIfPresent([ExtensionMCPToolName].self, forKey: .tools)
+    }
+}
+
 /// A place in the apps the extension draws (docs "UI slots").
 public nonisolated struct ExtensionUIItem: Codable, Hashable, Sendable {
     public var id: String
     public var title: String
     public var placement: String
+    /// Client platforms this UI supports. Omitted inherits the extension's clients; an explicit list can only narrow
+    /// them.
+    public var clients: [String]?
+    /// Full pages only. Another declarative full page in this extension to open when this page is unsupported.
+    public var fallbackUi: String?
     /// launcher_section only.
     public var hosts: [String]?
     /// nav_page only.
@@ -2961,11 +4184,17 @@ public nonisolated struct ExtensionUIItem: Codable, Hashable, Sendable {
     /// nav_page only: the sidebar group the page goes in unless the user put it elsewhere (#9071). Title translated
     /// in l10n's groups.
     public var group: ExtensionUIGroup?
+    /// An optional custom Web page for a full-page placement. A static-only page needs no RPC runtime.
+    public var webBundle: ExtensionWebBundle?
+    /// Full pages and side panels only: the files a button of this page (action.upload) may take from the user.
+    public var upload: ExtensionUIUpload?
 
-    public init(id: String = "", title: String = "", placement: String = "", hosts: [String]? = nil, icon: String? = nil, iconColor: String? = nil, opens: String? = nil, connector: String? = nil, families: [String]? = nil, refreshMinutes: Int? = nil, group: ExtensionUIGroup? = nil) {
+    public init(id: String = "", title: String = "", placement: String = "", clients: [String]? = nil, fallbackUi: String? = nil, hosts: [String]? = nil, icon: String? = nil, iconColor: String? = nil, opens: String? = nil, connector: String? = nil, families: [String]? = nil, refreshMinutes: Int? = nil, group: ExtensionUIGroup? = nil, webBundle: ExtensionWebBundle? = nil, upload: ExtensionUIUpload? = nil) {
         self.id = id
         self.title = title
         self.placement = placement
+        self.clients = clients
+        self.fallbackUi = fallbackUi
         self.hosts = hosts
         self.icon = icon
         self.iconColor = iconColor
@@ -2974,12 +4203,16 @@ public nonisolated struct ExtensionUIItem: Codable, Hashable, Sendable {
         self.families = families
         self.refreshMinutes = refreshMinutes
         self.group = group
+        self.webBundle = webBundle
+        self.upload = upload
     }
 
     enum CodingKeys: String, CodingKey {
         case id
         case title
         case placement
+        case clients
+        case fallbackUi = "fallback_ui"
         case hosts
         case icon
         case iconColor = "icon_color"
@@ -2988,6 +4221,8 @@ public nonisolated struct ExtensionUIItem: Codable, Hashable, Sendable {
         case families
         case refreshMinutes = "refresh_minutes"
         case group
+        case webBundle = "web_bundle"
+        case upload
     }
 
     public init(from decoder: Decoder) throws {
@@ -2995,6 +4230,8 @@ public nonisolated struct ExtensionUIItem: Codable, Hashable, Sendable {
         self.id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? ""
         self.title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
         self.placement = (try? c.decodeIfPresent(String.self, forKey: .placement)) ?? ""
+        self.clients = try? c.decodeIfPresent([String].self, forKey: .clients)
+        self.fallbackUi = try? c.decodeIfPresent(String.self, forKey: .fallbackUi)
         self.hosts = try? c.decodeIfPresent([String].self, forKey: .hosts)
         self.icon = try? c.decodeIfPresent(String.self, forKey: .icon)
         self.iconColor = try? c.decodeIfPresent(String.self, forKey: .iconColor)
@@ -3003,6 +4240,208 @@ public nonisolated struct ExtensionUIItem: Codable, Hashable, Sendable {
         self.families = try? c.decodeIfPresent([String].self, forKey: .families)
         self.refreshMinutes = try? c.decodeIfPresent(Int.self, forKey: .refreshMinutes)
         self.group = try? c.decodeIfPresent(ExtensionUIGroup.self, forKey: .group)
+        self.webBundle = try? c.decodeIfPresent(ExtensionWebBundle.self, forKey: .webBundle)
+        self.upload = try? c.decodeIfPresent(ExtensionUIUpload.self, forKey: .upload)
+    }
+}
+
+/// The files a page takes from the user (docs "Files from the user"): the hub refuses any other type, a larger file
+/// and more files at once, and hands the rest to ui.action as files.
+public nonisolated struct ExtensionUIUpload: Codable, Hashable, Sendable {
+    /// File name extensions, lowercase with the dot (".epub").
+    public var accept: [String]
+    /// The most one file may be, in bytes (at most 1 GiB).
+    public var maxBytes: Int
+    /// The most files one press takes (1 when not said).
+    public var maxFiles: Int?
+
+    public init(accept: [String] = [], maxBytes: Int = 0, maxFiles: Int? = nil) {
+        self.accept = accept
+        self.maxBytes = maxBytes
+        self.maxFiles = maxFiles
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case accept
+        case maxBytes = "max_bytes"
+        case maxFiles = "max_files"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.accept = (try? c.decodeIfPresent([String].self, forKey: .accept)) ?? []
+        self.maxBytes = (try? c.decodeIfPresent(Int.self, forKey: .maxBytes)) ?? 0
+        self.maxFiles = try? c.decodeIfPresent(Int.self, forKey: .maxFiles)
+    }
+}
+
+/// Static pages have no data or action bridge. Privileged pages may declare named queries and actions.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionWebBundleTier: Codable, Hashable, Sendable {
+    case `static`
+    case privileged
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionWebBundleTier] = [.`static`, .privileged]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "static": self = .`static`
+        case "privileged": self = .privileged
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .`static`: "static"
+        case .privileged: "privileged"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// Verified files for a full page, contained in web/<tier>/<page id>/ within the extension package.
+public nonisolated struct ExtensionWebBundle: Codable, Hashable, Sendable {
+    public var tier: ExtensionWebBundleTier
+    /// A listed .html or .htm entry relative to the page directory.
+    public var entry: String
+    /// Every sealed HTML, script, stylesheet, image, font or JSON file, in ascending path order with each path listed
+    /// once.
+    public var files: [ExtensionWebBundleFile]
+    /// Privileged only. Exact extension action names that the page may request.
+    public var allowedActions: [String]?
+    /// Privileged only. Exact read-only queries the page may run without a user gesture.
+    public var allowedQueries: [String]?
+    /// Privileged only. Optional confirmation requirements keyed by allowed action name.
+    public var actionMetadata: [String: ExtensionWebBundleActionMetadata]?
+
+    public init(tier: ExtensionWebBundleTier = .unknown(""), entry: String = "", files: [ExtensionWebBundleFile] = [], allowedActions: [String]? = nil, allowedQueries: [String]? = nil, actionMetadata: [String: ExtensionWebBundleActionMetadata]? = nil) {
+        self.tier = tier
+        self.entry = entry
+        self.files = files
+        self.allowedActions = allowedActions
+        self.allowedQueries = allowedQueries
+        self.actionMetadata = actionMetadata
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case tier
+        case entry
+        case files
+        case allowedActions = "allowed_actions"
+        case allowedQueries = "allowed_queries"
+        case actionMetadata = "action_metadata"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.tier = (try? c.decodeIfPresent(ExtensionWebBundleTier.self, forKey: .tier)) ?? .unknown("")
+        self.entry = (try? c.decodeIfPresent(String.self, forKey: .entry)) ?? ""
+        self.files = (try? c.decodeIfPresent([ExtensionWebBundleFile].self, forKey: .files)) ?? []
+        self.allowedActions = try? c.decodeIfPresent([String].self, forKey: .allowedActions)
+        self.allowedQueries = try? c.decodeIfPresent([String].self, forKey: .allowedQueries)
+        self.actionMetadata = try? c.decodeIfPresent([String: ExtensionWebBundleActionMetadata].self, forKey: .actionMetadata)
+    }
+}
+
+public nonisolated struct ExtensionWebBundleActionMetadata: Codable, Hashable, Sendable {
+    /// Persona asks the user for confirmation before invoking the action.
+    public var confirm: Bool?
+    /// Persona asks for destructive confirmation before invoking the action.
+    public var destructive: Bool?
+    public var verify: ExtensionWebBundleVerification?
+
+    public init(confirm: Bool? = nil, destructive: Bool? = nil, verify: ExtensionWebBundleVerification? = nil) {
+        self.confirm = confirm
+        self.destructive = destructive
+        self.verify = verify
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case confirm
+        case destructive
+        case verify
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.confirm = try? c.decodeIfPresent(Bool.self, forKey: .confirm)
+        self.destructive = try? c.decodeIfPresent(Bool.self, forKey: .destructive)
+        self.verify = try? c.decodeIfPresent(ExtensionWebBundleVerification.self, forKey: .verify)
+    }
+}
+
+/// The host must verify this action. Only biometric_or_confirm permits owner confirmation without biometrics.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionWebBundleVerification: Codable, Hashable, Sendable {
+    case biometric
+    case biometricOrConfirm
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionWebBundleVerification] = [.biometric, .biometricOrConfirm]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "biometric": self = .biometric
+        case "biometric_or_confirm": self = .biometricOrConfirm
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .biometric: "biometric"
+        case .biometricOrConfirm: "biometric_or_confirm"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+public nonisolated struct ExtensionWebBundleFile: Codable, Hashable, Sendable {
+    public var path: String
+    public var sha256: String
+    public var bytes: Int64
+
+    public init(path: String = "", sha256: String = "", bytes: Int64 = 0) {
+        self.path = path
+        self.sha256 = sha256
+        self.bytes = bytes
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case path
+        case sha256
+        case bytes
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.path = (try? c.decodeIfPresent(String.self, forKey: .path)) ?? ""
+        self.sha256 = (try? c.decodeIfPresent(String.self, forKey: .sha256)) ?? ""
+        self.bytes = (try? c.decodeIfPresent(Int64.self, forKey: .bytes)) ?? 0
     }
 }
 
@@ -3389,22 +4828,25 @@ public nonisolated struct ExtensionAuthStatus: Codable, Hashable, Sendable {
     }
 }
 
-/// What an auth.step prompt shows: device_code, qr, or loopback_oauth. Absent (or empty in Go) means fields to fill.
+/// What an auth.step prompt shows: device_code, qr, loopback_oauth, or fixed-path oauth2. Absent (or empty in Go)
+/// means fields to fill.
 /// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
 public nonisolated enum ExtensionAuthPromptKind: Codable, Hashable, Sendable {
     case deviceCode
     case qr
     case loopbackOauth
+    case oauth2
     /// A value this app does not know, kept as it came.
     case unknown(String)
 
-    public static let all: [ExtensionAuthPromptKind] = [.deviceCode, .qr, .loopbackOauth]
+    public static let all: [ExtensionAuthPromptKind] = [.deviceCode, .qr, .loopbackOauth, .oauth2]
 
     public init(rawValue: String) {
         switch rawValue {
         case "device_code": self = .deviceCode
         case "qr": self = .qr
         case "loopback_oauth": self = .loopbackOauth
+        case "oauth2": self = .oauth2
         default: self = .unknown(rawValue)
         }
     }
@@ -3414,6 +4856,7 @@ public nonisolated enum ExtensionAuthPromptKind: Codable, Hashable, Sendable {
         case .deviceCode: "device_code"
         case .qr: "qr"
         case .loopbackOauth: "loopback_oauth"
+        case .oauth2: "oauth2"
         case .unknown(let raw): raw
         }
     }
@@ -3429,7 +4872,7 @@ public nonisolated enum ExtensionAuthPromptKind: Codable, Hashable, Sendable {
     }
 }
 
-/// Opaque CSRF state returned on a loopback_oauth prompt and echoed back on the loopback callback.
+/// Opaque CSRF state returned on a browser OAuth prompt and echoed back on the callback.
 /// It encodes as the bare string.
 public nonisolated struct ExtensionAuthPromptState: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
     public let rawValue: String
@@ -3454,13 +4897,13 @@ public nonisolated struct ExtensionAuthPromptState: RawRepresentable, Codable, H
     }
 }
 
-/// auth.step: step "" starts over; values are the fields of the step before; callback_url is an optional loopback
-/// HTTP callback URL offered by a client that supports loopback_oauth.
+/// auth.step: step "" starts over; values are the fields of the step before; callback_url is an optional
+/// host-provided fixed OAuth redirect URI or an explicit client loopback callback.
 public nonisolated struct ExtensionAuthStepParams: Codable, Hashable, Sendable {
     public var step: String
     public var values: [String: String]?
-    /// Optional loopback HTTP callback URL (http://127.0.0.1:<port>/..., http://localhost:<port>/..., or
-    /// http://[::1]:<port>/...) for loopback_oauth.
+    /// Optional host-provided HTTPS or local loopback fixed OAuth redirect URI, or an explicit loopback HTTP callback
+    /// for loopback_oauth.
     public var callbackUrl: String?
 
     public init(step: String = "", values: [String: String]? = nil, callbackUrl: String? = nil) {
@@ -3514,14 +4957,15 @@ public nonisolated struct ExtensionAuthField: Codable, Hashable, Sendable {
 
 /// auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter), a QR
 /// code (url, scanned with another app), loopback_oauth (url to open in the browser and opaque state checked on
-/// callback), or done. For device_code and qr the app asks the same step again (no values) every interval seconds.
+/// callback), or done. For device_code, qr and oauth2 the app asks the same step again (no values) every interval
+/// seconds.
 public nonisolated struct ExtensionAuthPrompt: Codable, Hashable, Sendable {
     public var step: String?
     public var fields: [ExtensionAuthField]?
-    /// Absent or empty: fields to fill; device_code; qr; loopback_oauth.
+    /// Absent or empty: fields to fill; device_code; qr; loopback_oauth; oauth2.
     public var kind: ExtensionAuthPromptKind?
     public var url: String?
-    /// Opaque state for loopback_oauth, echoed on the loopback callback and verified before submitting the
+    /// Opaque state for loopback_oauth or oauth2, echoed on the callback and verified before submitting the
     /// authorization code.
     public var state: ExtensionAuthPromptState?
     public var userCode: String?
@@ -3647,7 +5091,16 @@ public nonisolated enum ExtensionHubCapability {
     public static let inboxGroupState = "inbox_group_state"
     public static let toolImages = "tool_images"
     public static let toolViews = "tool_views"
-    public static let all = ["inbox_group", "inbox_group_state", "tool_images", "tool_views"]
+    public static let releaseEntities = "release_entities"
+    public static let memoryApplicability = "memory_applicability"
+    public static let memoryApplicabilityReincluded = "memory_applicability_reincluded"
+    public static let assistantSessionPlaces = "assistant_session_places"
+    public static let styleCards = "style_cards"
+    public static let appointments = "appointments"
+    public static let modelCandidateEffort = "model_candidate_effort"
+    public static let appointmentCalls = "appointment_calls"
+    public static let modelCacheSystem = "model_cache_system"
+    public static let all = ["inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls", "model_cache_system"]
 }
 
 /// What the hub sends first. The extension is under extension; hubs before the rename (#1844) send it as plugin,
@@ -3850,40 +5303,81 @@ public nonisolated struct ExtensionInitializeResult: Codable, Hashable, Sendable
     }
 }
 
+/// The authenticated viewing device's credential id (dev_<12hex>) when known; omitted for non-device or unidentified
+/// callers.
+/// It encodes as the bare string.
+public nonisolated struct ExtensionViewerDeviceID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// One JSON value whose shape belongs to the extension's named query or action.
+public typealias ExtensionWebBundleValue = JSONValue
+
 /// ui.render's and ui.action's parameters: what to draw, where, for whom.
 public nonisolated struct ExtensionUIParams: Codable, Hashable, Sendable {
     public var contribution: String
     public var state: String
     public var action: String?
     public var values: [String: String]?
+    /// Structured Web page action input, independent of the legacy string values.
+    public var params: ExtensionWebBundleValue?
     /// ui.action only, to an extension granted assistant.entries.write: a one-use token, good for 30 seconds, that
     /// lets the write this action makes (assistant.entries.write / withdraw) be stored as the owner's own.
     public var ownerUiToken: String?
     public var placement: String
     public var size: String
     public var uiVersion: Int
+    /// Recognized host presentations for scoped conversation intents, independent of ui_version. If absent, keep the
+    /// existing workflow.
+    public var conversationPresentations: [ExtensionWorkspacePresentation]?
     public var tz: String?
     public var locale: String?
     public var platform: String?
+    public var viewerDeviceId: ExtensionViewerDeviceID?
     public var machine: ExtensionUIMachine?
     public var launcher: ExtensionUILauncher?
     public var item: ExtensionUIInboxItem?
+    /// ui.action only, for an action with upload: the files the user picked, in the order picked.
+    public var files: [ExtensionUIFile]?
 
-    public init(contribution: String = "", state: String = "", action: String? = nil, values: [String: String]? = nil, ownerUiToken: String? = nil, placement: String = "", size: String = "", uiVersion: Int = 0, tz: String? = nil, locale: String? = nil, platform: String? = nil, machine: ExtensionUIMachine? = nil, launcher: ExtensionUILauncher? = nil, item: ExtensionUIInboxItem? = nil) {
+    public init(contribution: String = "", state: String = "", action: String? = nil, values: [String: String]? = nil, params: ExtensionWebBundleValue? = nil, ownerUiToken: String? = nil, placement: String = "", size: String = "", uiVersion: Int = 0, conversationPresentations: [ExtensionWorkspacePresentation]? = nil, tz: String? = nil, locale: String? = nil, platform: String? = nil, viewerDeviceId: ExtensionViewerDeviceID? = nil, machine: ExtensionUIMachine? = nil, launcher: ExtensionUILauncher? = nil, item: ExtensionUIInboxItem? = nil, files: [ExtensionUIFile]? = nil) {
         self.contribution = contribution
         self.state = state
         self.action = action
         self.values = values
+        self.params = params
         self.ownerUiToken = ownerUiToken
         self.placement = placement
         self.size = size
         self.uiVersion = uiVersion
+        self.conversationPresentations = conversationPresentations
         self.tz = tz
         self.locale = locale
         self.platform = platform
+        self.viewerDeviceId = viewerDeviceId
         self.machine = machine
         self.launcher = launcher
         self.item = item
+        self.files = files
     }
 
     enum CodingKeys: String, CodingKey {
@@ -3891,16 +5385,20 @@ public nonisolated struct ExtensionUIParams: Codable, Hashable, Sendable {
         case state
         case action
         case values
+        case params
         case ownerUiToken = "owner_ui_token"
         case placement
         case size
         case uiVersion = "ui_version"
+        case conversationPresentations = "conversation_presentations"
         case tz
         case locale
         case platform
+        case viewerDeviceId = "viewer_device_id"
         case machine
         case launcher
         case item
+        case files
     }
 
     public init(from decoder: Decoder) throws {
@@ -3909,16 +5407,177 @@ public nonisolated struct ExtensionUIParams: Codable, Hashable, Sendable {
         self.state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? ""
         self.action = try? c.decodeIfPresent(String.self, forKey: .action)
         self.values = try? c.decodeIfPresent([String: String].self, forKey: .values)
+        self.params = try? c.decodeIfPresent(ExtensionWebBundleValue.self, forKey: .params)
         self.ownerUiToken = try? c.decodeIfPresent(String.self, forKey: .ownerUiToken)
         self.placement = (try? c.decodeIfPresent(String.self, forKey: .placement)) ?? ""
         self.size = (try? c.decodeIfPresent(String.self, forKey: .size)) ?? ""
         self.uiVersion = (try? c.decodeIfPresent(Int.self, forKey: .uiVersion)) ?? 0
+        self.conversationPresentations = try? c.decodeIfPresent([ExtensionWorkspacePresentation].self, forKey: .conversationPresentations)
         self.tz = try? c.decodeIfPresent(String.self, forKey: .tz)
         self.locale = try? c.decodeIfPresent(String.self, forKey: .locale)
         self.platform = try? c.decodeIfPresent(String.self, forKey: .platform)
+        self.viewerDeviceId = try? c.decodeIfPresent(ExtensionViewerDeviceID.self, forKey: .viewerDeviceId)
         self.machine = try? c.decodeIfPresent(ExtensionUIMachine.self, forKey: .machine)
         self.launcher = try? c.decodeIfPresent(ExtensionUILauncher.self, forKey: .launcher)
         self.item = try? c.decodeIfPresent(ExtensionUIInboxItem.self, forKey: .item)
+        self.files = try? c.decodeIfPresent([ExtensionUIFile].self, forKey: .files)
+    }
+}
+
+/// A file the user uploaded for an action (docs "Files from the user"): its name as the user's file was called (no
+/// directories), its size in bytes, and where it is now, inside the extension's own data directory. The hub deletes
+/// it when ui.action returns: move or copy it to keep it.
+public nonisolated struct ExtensionUIFile: Codable, Hashable, Sendable {
+    public var name: String
+    public var size: Int
+    public var path: String
+
+    public init(name: String = "", size: Int = 0, path: String = "") {
+        self.name = name
+        self.size = size
+        self.path = path
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case size
+        case path
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        self.size = (try? c.decodeIfPresent(Int.self, forKey: .size)) ?? 0
+        self.path = (try? c.decodeIfPresent(String.self, forKey: .path)) ?? ""
+    }
+}
+
+/// A privileged Web bundle action's host-only clipboard result. Value is limited to 4096 UTF-8 bytes. Label and toast
+/// must be public.
+public nonisolated struct ExtensionProtectedCopy: Codable, Hashable, Sendable {
+    public var value: String
+    public var clearAfterSeconds: Int?
+    public var label: String?
+    public var toast: String?
+
+    public init(value: String = "", clearAfterSeconds: Int? = nil, label: String? = nil, toast: String? = nil) {
+        self.value = value
+        self.clearAfterSeconds = clearAfterSeconds
+        self.label = label
+        self.toast = toast
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case value
+        case clearAfterSeconds = "clear_after_seconds"
+        case label
+        case toast
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.value = (try? c.decodeIfPresent(String.self, forKey: .value)) ?? ""
+        self.clearAfterSeconds = try? c.decodeIfPresent(Int.self, forKey: .clearAfterSeconds)
+        self.label = try? c.decodeIfPresent(String.self, forKey: .label)
+        self.toast = try? c.decodeIfPresent(String.self, forKey: .toast)
+    }
+}
+
+/// A custom page's ui.action reply. Only toast, view.state and optional JSON data reach the page.
+public nonisolated struct ExtensionUIBundleActionResult: Codable, Hashable, Sendable {
+    public var toast: String?
+    public var view: ExtensionView?
+    public var data: ExtensionWebBundleValue?
+    public var protectedCopy: ExtensionProtectedCopy?
+
+    public init(toast: String? = nil, view: ExtensionView? = nil, data: ExtensionWebBundleValue? = nil, protectedCopy: ExtensionProtectedCopy? = nil) {
+        self.toast = toast
+        self.view = view
+        self.data = data
+        self.protectedCopy = protectedCopy
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case toast
+        case view
+        case data
+        case protectedCopy = "protected_copy"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.toast = try? c.decodeIfPresent(String.self, forKey: .toast)
+        self.view = try? c.decodeIfPresent(ExtensionView.self, forKey: .view)
+        self.data = try? c.decodeIfPresent(ExtensionWebBundleValue.self, forKey: .data)
+        self.protectedCopy = try? c.decodeIfPresent(ExtensionProtectedCopy.self, forKey: .protectedCopy)
+    }
+}
+
+/// A read-only ui.query from an authorized custom page. May run on load or after ui.invalidate, without a user
+/// gesture.
+public nonisolated struct ExtensionUIQueryParams: Codable, Hashable, Sendable {
+    public var contribution: String
+    public var query: String
+    public var params: ExtensionWebBundleValue?
+    public var placement: String
+    public var size: String
+    public var uiVersion: Int
+    public var platform: String?
+    public var viewerDeviceId: ExtensionViewerDeviceID?
+    public var locale: String?
+
+    public init(contribution: String = "", query: String = "", params: ExtensionWebBundleValue? = nil, placement: String = "", size: String = "", uiVersion: Int = 0, platform: String? = nil, viewerDeviceId: ExtensionViewerDeviceID? = nil, locale: String? = nil) {
+        self.contribution = contribution
+        self.query = query
+        self.params = params
+        self.placement = placement
+        self.size = size
+        self.uiVersion = uiVersion
+        self.platform = platform
+        self.viewerDeviceId = viewerDeviceId
+        self.locale = locale
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case contribution
+        case query
+        case params
+        case placement
+        case size
+        case uiVersion = "ui_version"
+        case platform
+        case viewerDeviceId = "viewer_device_id"
+        case locale
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.contribution = (try? c.decodeIfPresent(String.self, forKey: .contribution)) ?? ""
+        self.query = (try? c.decodeIfPresent(String.self, forKey: .query)) ?? ""
+        self.params = try? c.decodeIfPresent(ExtensionWebBundleValue.self, forKey: .params)
+        self.placement = (try? c.decodeIfPresent(String.self, forKey: .placement)) ?? ""
+        self.size = (try? c.decodeIfPresent(String.self, forKey: .size)) ?? ""
+        self.uiVersion = (try? c.decodeIfPresent(Int.self, forKey: .uiVersion)) ?? 0
+        self.platform = try? c.decodeIfPresent(String.self, forKey: .platform)
+        self.viewerDeviceId = try? c.decodeIfPresent(ExtensionViewerDeviceID.self, forKey: .viewerDeviceId)
+        self.locale = try? c.decodeIfPresent(String.self, forKey: .locale)
+    }
+}
+
+public nonisolated struct ExtensionUIQueryResult: Codable, Hashable, Sendable {
+    public var data: ExtensionWebBundleValue
+
+    public init(data: ExtensionWebBundleValue = .null) {
+        self.data = data
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case data
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.data = (try? c.decodeIfPresent(ExtensionWebBundleValue.self, forKey: .data)) ?? .null
     }
 }
 
@@ -4145,6 +5804,9 @@ public nonisolated struct ExtensionUIContext: Codable, Hashable, Sendable {
     public var locale: String?
     public var platform: String?
     public var uiVersion: Int?
+    /// Explicit opt-in to scoped conversations. The host ignores unknown presentation names. No known value means
+    /// unsupported.
+    public var conversationPresentations: [String]?
     /// Component types this client cannot draw even within ui_version (such as ["scene"] while rendering v12 "map").
     /// The hub downgrades each listed type in place.
     public var unsupported: [String]?
@@ -4152,7 +5814,7 @@ public nonisolated struct ExtensionUIContext: Codable, Hashable, Sendable {
     /// client or hub advertises it.
     public var stream: ExtensionUIStreamCapability?
 
-    public init(launcher: String? = nil, machine: String? = nil, item: String? = nil, size: String? = nil, tz: String? = nil, locale: String? = nil, platform: String? = nil, uiVersion: Int? = nil, unsupported: [String]? = nil, stream: ExtensionUIStreamCapability? = nil) {
+    public init(launcher: String? = nil, machine: String? = nil, item: String? = nil, size: String? = nil, tz: String? = nil, locale: String? = nil, platform: String? = nil, uiVersion: Int? = nil, conversationPresentations: [String]? = nil, unsupported: [String]? = nil, stream: ExtensionUIStreamCapability? = nil) {
         self.launcher = launcher
         self.machine = machine
         self.item = item
@@ -4161,6 +5823,7 @@ public nonisolated struct ExtensionUIContext: Codable, Hashable, Sendable {
         self.locale = locale
         self.platform = platform
         self.uiVersion = uiVersion
+        self.conversationPresentations = conversationPresentations
         self.unsupported = unsupported
         self.stream = stream
     }
@@ -4174,6 +5837,7 @@ public nonisolated struct ExtensionUIContext: Codable, Hashable, Sendable {
         case locale
         case platform
         case uiVersion = "ui_version"
+        case conversationPresentations = "conversation_presentations"
         case unsupported
         case stream
     }
@@ -4188,6 +5852,7 @@ public nonisolated struct ExtensionUIContext: Codable, Hashable, Sendable {
         self.locale = try? c.decodeIfPresent(String.self, forKey: .locale)
         self.platform = try? c.decodeIfPresent(String.self, forKey: .platform)
         self.uiVersion = try? c.decodeIfPresent(Int.self, forKey: .uiVersion)
+        self.conversationPresentations = try? c.decodeIfPresent([String].self, forKey: .conversationPresentations)
         self.unsupported = try? c.decodeIfPresent([String].self, forKey: .unsupported)
         self.stream = try? c.decodeIfPresent(ExtensionUIStreamCapability.self, forKey: .stream)
     }
@@ -4621,6 +6286,79 @@ public nonisolated struct ExtensionShortcutResult: Codable, Hashable, Sendable {
     }
 }
 
+/// One durable acceptance per installation and key. Independent of notification replacement IDs.
+/// It encodes as the bare string.
+public nonisolated struct ExtensionNotifyOccurrenceKey: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// A review identified by its ISO week, never an application URL or path. N-1 projection retires with #30273.
+public nonisolated struct ExtensionNotifyDestination: Codable, Hashable, Sendable {
+    public var review: String
+
+    public init(review: String = "") {
+        self.review = review
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case review
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.review = (try? c.decodeIfPresent(String.self, forKey: .review)) ?? ""
+    }
+}
+
+/// Delivery selection for one notification. A duplicate was already accepted; its physical delivery is not known.
+public nonisolated struct ExtensionNotifyResult: Codable, Hashable, Sendable {
+    public var sent: Bool
+    public var held: Bool?
+    public var reason: String?
+    public var duplicate: Bool?
+
+    public init(sent: Bool = false, held: Bool? = nil, reason: String? = nil, duplicate: Bool? = nil) {
+        self.sent = sent
+        self.held = held
+        self.reason = reason
+        self.duplicate = duplicate
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case sent
+        case held
+        case reason
+        case duplicate
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.sent = (try? c.decodeIfPresent(Bool.self, forKey: .sent)) ?? false
+        self.held = try? c.decodeIfPresent(Bool.self, forKey: .held)
+        self.reason = try? c.decodeIfPresent(String.self, forKey: .reason)
+        self.duplicate = try? c.decodeIfPresent(Bool.self, forKey: .duplicate)
+    }
+}
+
 /// A button on an extension's notification (POST /api/v1/notify actions, at most 3). A tap runs ui.action on the
 /// notification's ui with this id; input asks for a line of text first (values.text).
 public nonisolated struct ExtensionNotifyAction: Codable, Hashable, Sendable {
@@ -4715,14 +6453,18 @@ public nonisolated struct ExtensionErrorFrame: Codable, Hashable, Sendable {
     public var column: Int?
     /// Persona's own code, not a library's or the system's.
     public var inApp: Bool?
+    /// A native frame's instruction address, lowercase hexadecimal: with the report's images, a backend that has the
+    /// debug symbols symbolicates it.
+    public var address: String?
 
-    public init(function: String? = nil, module: String? = nil, file: String? = nil, line: Int? = nil, column: Int? = nil, inApp: Bool? = nil) {
+    public init(function: String? = nil, module: String? = nil, file: String? = nil, line: Int? = nil, column: Int? = nil, inApp: Bool? = nil, address: String? = nil) {
         self.function = function
         self.module = module
         self.file = file
         self.line = line
         self.column = column
         self.inApp = inApp
+        self.address = address
     }
 
     enum CodingKeys: String, CodingKey {
@@ -4732,6 +6474,7 @@ public nonisolated struct ExtensionErrorFrame: Codable, Hashable, Sendable {
         case line
         case column
         case inApp = "in_app"
+        case address
     }
 
     public init(from decoder: Decoder) throws {
@@ -4742,6 +6485,47 @@ public nonisolated struct ExtensionErrorFrame: Codable, Hashable, Sendable {
         self.line = try? c.decodeIfPresent(Int.self, forKey: .line)
         self.column = try? c.decodeIfPresent(Int.self, forKey: .column)
         self.inApp = try? c.decodeIfPresent(Bool.self, forKey: .inApp)
+        self.address = try? c.decodeIfPresent(String.self, forKey: .address)
+    }
+}
+
+/// A binary image a native stack ran through: which build of it (its UUID, by which debug symbols such as a dSYM are
+/// found) and where it was loaded.
+public nonisolated struct ExtensionErrorImage: Codable, Hashable, Sendable {
+    /// The image's file name, never a path.
+    public var name: String?
+    /// The image's build UUID (Mach-O LC_UUID), lowercase.
+    public var uuid: String
+    /// Where the image was loaded, lowercase hexadecimal.
+    public var address: String
+    /// The image's size in bytes, when known.
+    public var size: Int?
+    /// The CPU architecture, such as arm64e.
+    public var arch: String?
+
+    public init(name: String? = nil, uuid: String = "", address: String = "", size: Int? = nil, arch: String? = nil) {
+        self.name = name
+        self.uuid = uuid
+        self.address = address
+        self.size = size
+        self.arch = arch
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case uuid
+        case address
+        case size
+        case arch
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try? c.decodeIfPresent(String.self, forKey: .name)
+        self.uuid = (try? c.decodeIfPresent(String.self, forKey: .uuid)) ?? ""
+        self.address = (try? c.decodeIfPresent(String.self, forKey: .address)) ?? ""
+        self.size = try? c.decodeIfPresent(Int.self, forKey: .size)
+        self.arch = try? c.decodeIfPresent(String.self, forKey: .arch)
     }
 }
 
@@ -4826,6 +6610,8 @@ public nonisolated struct ExtensionErrorReport: Codable, Hashable, Sendable {
     public var tags: [String: String]?
     /// It happened in an earlier run of the app and is sent now.
     public var previousLaunch: Bool?
+    /// The binary images the frames' addresses fall in, for symbolication.
+    public var images: [ExtensionErrorImage]?
     /// Set by the manager: reports with the same one are the same problem.
     public var fingerprint: String?
     /// Set by the manager: how many of this fingerprint it folded into this one (1 or more).
@@ -4833,7 +6619,7 @@ public nonisolated struct ExtensionErrorReport: Codable, Hashable, Sendable {
     /// Set by the manager, RFC 3339.
     public var receivedAt: String?
 
-    public init(id: String = "", source: String = "", kind: String = "", level: String = "", time: String = "", release: String? = nil, build: String? = nil, commit: String? = nil, os: String? = nil, osVersion: String? = nil, deviceModel: String? = nil, message: String? = nil, exceptions: [ExtensionErrorException]? = nil, breadcrumbs: [ExtensionErrorBreadcrumb]? = nil, tags: [String: String]? = nil, previousLaunch: Bool? = nil, fingerprint: String? = nil, count: Int? = nil, receivedAt: String? = nil) {
+    public init(id: String = "", source: String = "", kind: String = "", level: String = "", time: String = "", release: String? = nil, build: String? = nil, commit: String? = nil, os: String? = nil, osVersion: String? = nil, deviceModel: String? = nil, message: String? = nil, exceptions: [ExtensionErrorException]? = nil, breadcrumbs: [ExtensionErrorBreadcrumb]? = nil, tags: [String: String]? = nil, previousLaunch: Bool? = nil, images: [ExtensionErrorImage]? = nil, fingerprint: String? = nil, count: Int? = nil, receivedAt: String? = nil) {
         self.id = id
         self.source = source
         self.kind = kind
@@ -4850,6 +6636,7 @@ public nonisolated struct ExtensionErrorReport: Codable, Hashable, Sendable {
         self.breadcrumbs = breadcrumbs
         self.tags = tags
         self.previousLaunch = previousLaunch
+        self.images = images
         self.fingerprint = fingerprint
         self.count = count
         self.receivedAt = receivedAt
@@ -4872,6 +6659,7 @@ public nonisolated struct ExtensionErrorReport: Codable, Hashable, Sendable {
         case breadcrumbs
         case tags
         case previousLaunch = "previous_launch"
+        case images
         case fingerprint
         case count
         case receivedAt = "received_at"
@@ -4895,6 +6683,7 @@ public nonisolated struct ExtensionErrorReport: Codable, Hashable, Sendable {
         self.breadcrumbs = try? c.decodeIfPresent([ExtensionErrorBreadcrumb].self, forKey: .breadcrumbs)
         self.tags = try? c.decodeIfPresent([String: String].self, forKey: .tags)
         self.previousLaunch = try? c.decodeIfPresent(Bool.self, forKey: .previousLaunch)
+        self.images = try? c.decodeIfPresent([ExtensionErrorImage].self, forKey: .images)
         self.fingerprint = try? c.decodeIfPresent(String.self, forKey: .fingerprint)
         self.count = try? c.decodeIfPresent(Int.self, forKey: .count)
         self.receivedAt = try? c.decodeIfPresent(String.self, forKey: .receivedAt)
@@ -5209,8 +6998,9 @@ public nonisolated struct ExtensionTextLookupSavedResult: Codable, Hashable, Sen
 }
 
 /// What a secret value is resolved for: kind extension (an extension's secret, id its id), launcher (a launcher's or
-/// model provider's key, id its name, machine the computer it goes to) or agent_run (handed to one Agent run after
-/// the user approved it on the phone, id the variable's name, machine and session the Agent's).
+/// model provider's key, id its name, machine the computer it goes to), agent_run (handed to one Agent run after the
+/// user approved it on the phone, id the variable's name, machine and session the Agent's) or fill (filled into a
+/// page in the browser after the user approved it on the phone, id the site's host, machine the computer).
 public nonisolated struct ExtensionSecretPurpose: Codable, Hashable, Sendable {
     public var kind: String
     public var id: String
@@ -5262,25 +7052,79 @@ public nonisolated struct ExtensionSecretsDescribeParams: Codable, Hashable, Sen
     }
 }
 
-/// What secrets.describe answers: words for people (the item and field), never a value.
+/// What secrets.describe answers: words for people (the item and field), never a value. A provider whose items keep
+/// websites says them too, with the field's kind: a fill in the browser goes only to a page on one of the item's
+/// websites, and only into a field that fits its kind.
 public nonisolated struct ExtensionSecretsDescribeResult: Codable, Hashable, Sendable {
     public var title: String
     public var detail: String?
+    /// The item's websites, scheme, host and path only (never a user name, password, query or fragment); none for an
+    /// item without any.
+    public var websites: [String]?
+    public var kind: ExtensionSecretFieldKind?
 
-    public init(title: String = "", detail: String? = nil) {
+    public init(title: String = "", detail: String? = nil, websites: [String]? = nil, kind: ExtensionSecretFieldKind? = nil) {
         self.title = title
         self.detail = detail
+        self.websites = websites
+        self.kind = kind
     }
 
     enum CodingKeys: String, CodingKey {
         case title
         case detail
+        case websites
+        case kind
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
         self.detail = try? c.decodeIfPresent(String.self, forKey: .detail)
+        self.websites = try? c.decodeIfPresent([String].self, forKey: .websites)
+        self.kind = try? c.decodeIfPresent(ExtensionSecretFieldKind.self, forKey: .kind)
+    }
+}
+
+/// A referenced field's kind, which fields a browser fill may put its value into: concealed (a password: a password
+/// field only), otp (a one-time password's secret: the current code goes in, never the secret) or text (anything
+/// else).
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionSecretFieldKind: Codable, Hashable, Sendable {
+    case concealed
+    case otp
+    case text
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionSecretFieldKind] = [.concealed, .otp, .text]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "concealed": self = .concealed
+        case "otp": self = .otp
+        case "text": self = .text
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .concealed: "concealed"
+        case .otp: "otp"
+        case .text: "text"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
     }
 }
 
@@ -5332,6 +7176,329 @@ public nonisolated struct ExtensionSecretsResolveResult: Codable, Hashable, Send
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.value = (try? c.decodeIfPresent(String.self, forKey: .value)) ?? ""
+    }
+}
+
+/// A Feishu / Lark app's id on its open platform (its client id).
+/// It encodes as the bare string.
+public nonisolated struct ExtensionLarkAppID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// The kind of token the platform's token endpoint answered: Bearer.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionLarkTokenType: Codable, Hashable, Sendable {
+    case Bearer
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionLarkTokenType] = [.Bearer]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "Bearer": self = .Bearer
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .Bearer: "Bearer"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// lark_tokens.tenant's parameters: the app whose tenant access token the hub needs now (it keeps the answer until
+/// expires_in runs out, then asks again). Only the manager calls it. domain is the open platform's base URL the hub
+/// calls with the token: https://open.feishu.cn, https://open.larksuite.com or a private deployment's.
+public nonisolated struct ExtensionLarkTenantTokenParams: Codable, Hashable, Sendable {
+    public var contribution: String
+    public var appId: ExtensionLarkAppID
+    public var domain: String
+
+    public init(contribution: String = "", appId: ExtensionLarkAppID = ExtensionLarkAppID(""), domain: String = "") {
+        self.contribution = contribution
+        self.appId = appId
+        self.domain = domain
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case contribution
+        case appId = "app_id"
+        case domain
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.contribution = (try? c.decodeIfPresent(String.self, forKey: .contribution)) ?? ""
+        self.appId = (try? c.decodeIfPresent(ExtensionLarkAppID.self, forKey: .appId)) ?? ExtensionLarkAppID("")
+        self.domain = (try? c.decodeIfPresent(String.self, forKey: .domain)) ?? ""
+    }
+}
+
+/// What lark_tokens.tenant answers: a tenant access token and its lifetime in seconds. Errors: rate_limited
+/// (data.retry_after), refused, unavailable.
+public nonisolated struct ExtensionLarkTenantTokenResult: Codable, Hashable, Sendable {
+    public var accessToken: String
+    public var expiresIn: Int
+
+    public init(accessToken: String = "", expiresIn: Int = 0) {
+        self.accessToken = accessToken
+        self.expiresIn = expiresIn
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case accessToken = "access_token"
+        case expiresIn = "expires_in"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.accessToken = (try? c.decodeIfPresent(String.self, forKey: .accessToken)) ?? ""
+        self.expiresIn = (try? c.decodeIfPresent(Int.self, forKey: .expiresIn)) ?? 0
+    }
+}
+
+/// What a lark_tokens.user call trades: an authorization code the authorization page redirected with, or a refresh
+/// token.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionLarkUserGrantType: Codable, Hashable, Sendable {
+    case authorizationCode
+    case refreshToken
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionLarkUserGrantType] = [.authorizationCode, .refreshToken]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "authorization_code": self = .authorizationCode
+        case "refresh_token": self = .refreshToken
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .authorizationCode: "authorization_code"
+        case .refreshToken: "refresh_token"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// lark_tokens.user's parameters: trade an authorization code (with the redirect_uri and PKCE code_verifier the hub
+/// used) or a refresh token for the user's access token. The platform rotates refresh tokens, so the hub calls it
+/// once per code or refresh token and never retries. Only the manager calls it.
+public nonisolated struct ExtensionLarkUserTokenParams: Codable, Hashable, Sendable {
+    public var contribution: String
+    public var appId: ExtensionLarkAppID
+    public var domain: String
+    public var grantType: ExtensionLarkUserGrantType
+    /// authorization_code only.
+    public var code: String?
+    /// authorization_code only: the redirect URL the authorization page was opened with.
+    public var redirectUri: String?
+    /// authorization_code only, when the page was opened with PKCE.
+    public var codeVerifier: String?
+    /// refresh_token only.
+    public var refreshToken: String?
+
+    public init(contribution: String = "", appId: ExtensionLarkAppID = ExtensionLarkAppID(""), domain: String = "", grantType: ExtensionLarkUserGrantType = .unknown(""), code: String? = nil, redirectUri: String? = nil, codeVerifier: String? = nil, refreshToken: String? = nil) {
+        self.contribution = contribution
+        self.appId = appId
+        self.domain = domain
+        self.grantType = grantType
+        self.code = code
+        self.redirectUri = redirectUri
+        self.codeVerifier = codeVerifier
+        self.refreshToken = refreshToken
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case contribution
+        case appId = "app_id"
+        case domain
+        case grantType = "grant_type"
+        case code
+        case redirectUri = "redirect_uri"
+        case codeVerifier = "code_verifier"
+        case refreshToken = "refresh_token"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.contribution = (try? c.decodeIfPresent(String.self, forKey: .contribution)) ?? ""
+        self.appId = (try? c.decodeIfPresent(ExtensionLarkAppID.self, forKey: .appId)) ?? ExtensionLarkAppID("")
+        self.domain = (try? c.decodeIfPresent(String.self, forKey: .domain)) ?? ""
+        self.grantType = (try? c.decodeIfPresent(ExtensionLarkUserGrantType.self, forKey: .grantType)) ?? .unknown("")
+        self.code = try? c.decodeIfPresent(String.self, forKey: .code)
+        self.redirectUri = try? c.decodeIfPresent(String.self, forKey: .redirectUri)
+        self.codeVerifier = try? c.decodeIfPresent(String.self, forKey: .codeVerifier)
+        self.refreshToken = try? c.decodeIfPresent(String.self, forKey: .refreshToken)
+    }
+}
+
+/// What lark_tokens.user answers: the user's token as the platform's token endpoint answers it. A refresh_token
+/// absent keeps the old one; refresh_token_expires_in absent or 0 is unknown. Errors: invalid_grant (the code or
+/// refresh token is no longer valid: the user authorizes again), rate_limited (data.retry_after), refused,
+/// unavailable.
+public nonisolated struct ExtensionLarkUserTokenResult: Codable, Hashable, Sendable {
+    public var accessToken: String
+    public var expiresIn: Int
+    public var refreshToken: String?
+    public var refreshTokenExpiresIn: Int?
+    /// The granted scopes, space-separated.
+    public var scope: String?
+    public var tokenType: ExtensionLarkTokenType?
+
+    public init(accessToken: String = "", expiresIn: Int = 0, refreshToken: String? = nil, refreshTokenExpiresIn: Int? = nil, scope: String? = nil, tokenType: ExtensionLarkTokenType? = nil) {
+        self.accessToken = accessToken
+        self.expiresIn = expiresIn
+        self.refreshToken = refreshToken
+        self.refreshTokenExpiresIn = refreshTokenExpiresIn
+        self.scope = scope
+        self.tokenType = tokenType
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case accessToken = "access_token"
+        case expiresIn = "expires_in"
+        case refreshToken = "refresh_token"
+        case refreshTokenExpiresIn = "refresh_token_expires_in"
+        case scope
+        case tokenType = "token_type"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.accessToken = (try? c.decodeIfPresent(String.self, forKey: .accessToken)) ?? ""
+        self.expiresIn = (try? c.decodeIfPresent(Int.self, forKey: .expiresIn)) ?? 0
+        self.refreshToken = try? c.decodeIfPresent(String.self, forKey: .refreshToken)
+        self.refreshTokenExpiresIn = try? c.decodeIfPresent(Int.self, forKey: .refreshTokenExpiresIn)
+        self.scope = try? c.decodeIfPresent(String.self, forKey: .scope)
+        self.tokenType = try? c.decodeIfPresent(ExtensionLarkTokenType.self, forKey: .tokenType)
+    }
+}
+
+/// lark_tokens.endpoint's parameters: the app whose event long connection the hub opens now (at start and on every
+/// reconnect). Only the manager calls it.
+public nonisolated struct ExtensionLarkEndpointParams: Codable, Hashable, Sendable {
+    public var contribution: String
+    public var appId: ExtensionLarkAppID
+    public var domain: String
+
+    public init(contribution: String = "", appId: ExtensionLarkAppID = ExtensionLarkAppID(""), domain: String = "") {
+        self.contribution = contribution
+        self.appId = appId
+        self.domain = domain
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case contribution
+        case appId = "app_id"
+        case domain
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.contribution = (try? c.decodeIfPresent(String.self, forKey: .contribution)) ?? ""
+        self.appId = (try? c.decodeIfPresent(ExtensionLarkAppID.self, forKey: .appId)) ?? ExtensionLarkAppID("")
+        self.domain = (try? c.decodeIfPresent(String.self, forKey: .domain)) ?? ""
+    }
+}
+
+/// What lark_tokens.endpoint answers: the long connection's address (wss://) as the platform's endpoint call gives
+/// it, and the client settings that came with it. Errors: rate_limited (data.retry_after), refused, unavailable.
+public nonisolated struct ExtensionLarkEndpointResult: Codable, Hashable, Sendable {
+    public var url: String
+    public var clientConfig: ExtensionLarkEndpointClientConfig?
+
+    public init(url: String = "", clientConfig: ExtensionLarkEndpointClientConfig? = nil) {
+        self.url = url
+        self.clientConfig = clientConfig
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case url
+        case clientConfig = "client_config"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.url = (try? c.decodeIfPresent(String.self, forKey: .url)) ?? ""
+        self.clientConfig = try? c.decodeIfPresent(ExtensionLarkEndpointClientConfig.self, forKey: .clientConfig)
+    }
+}
+
+/// The long connection's client settings the platform hands out with its address, in seconds (counts for
+/// reconnect_count); 0 or absent: the hub's own.
+public nonisolated struct ExtensionLarkEndpointClientConfig: Codable, Hashable, Sendable {
+    public var reconnectCount: Int?
+    public var reconnectInterval: Int?
+    public var reconnectNonce: Int?
+    public var pingInterval: Int?
+
+    public init(reconnectCount: Int? = nil, reconnectInterval: Int? = nil, reconnectNonce: Int? = nil, pingInterval: Int? = nil) {
+        self.reconnectCount = reconnectCount
+        self.reconnectInterval = reconnectInterval
+        self.reconnectNonce = reconnectNonce
+        self.pingInterval = pingInterval
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case reconnectCount = "reconnect_count"
+        case reconnectInterval = "reconnect_interval"
+        case reconnectNonce = "reconnect_nonce"
+        case pingInterval = "ping_interval"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.reconnectCount = try? c.decodeIfPresent(Int.self, forKey: .reconnectCount)
+        self.reconnectInterval = try? c.decodeIfPresent(Int.self, forKey: .reconnectInterval)
+        self.reconnectNonce = try? c.decodeIfPresent(Int.self, forKey: .reconnectNonce)
+        self.pingInterval = try? c.decodeIfPresent(Int.self, forKey: .pingInterval)
     }
 }
 
@@ -5523,12 +7690,17 @@ public nonisolated struct ExtensionNotification: Codable, Hashable, Sendable {
     public var ui: String?
     public var state: String?
     public var actions: [ExtensionNotifyAction]?
+    /// The extension's notification category id (one of its manifest notification_categories), when the alert named
+    /// one (#13402). Older hubs omit it and older apps ignore it. Declared after actions so the generated positional
+    /// constructors keep the historical (extension, ui, state, actions) parameter order.
+    public var category: ExtensionNotificationCategoryID?
 
-    public init(`extension`: String = "", ui: String? = nil, state: String? = nil, actions: [ExtensionNotifyAction]? = nil) {
+    public init(`extension`: String = "", ui: String? = nil, state: String? = nil, actions: [ExtensionNotifyAction]? = nil, category: ExtensionNotificationCategoryID? = nil) {
         self.extension = `extension`
         self.ui = ui
         self.state = state
         self.actions = actions
+        self.category = category
     }
 
     enum CodingKeys: String, CodingKey {
@@ -5536,6 +7708,7 @@ public nonisolated struct ExtensionNotification: Codable, Hashable, Sendable {
         case ui
         case state
         case actions
+        case category
     }
 
     public init(from decoder: Decoder) throws {
@@ -5544,6 +7717,7 @@ public nonisolated struct ExtensionNotification: Codable, Hashable, Sendable {
         self.ui = try? c.decodeIfPresent(String.self, forKey: .ui)
         self.state = try? c.decodeIfPresent(String.self, forKey: .state)
         self.actions = try? c.decodeIfPresent([ExtensionNotifyAction].self, forKey: .actions)
+        self.category = try? c.decodeIfPresent(ExtensionNotificationCategoryID.self, forKey: .category)
     }
 }
 
@@ -5603,6 +7777,83 @@ public nonisolated enum ExtensionChartKind {
     public static let all = ["bar", "line", "area", "candlestick", "donut", "pie"]
 }
 
+/// A series' own kind in a bar, line or area chart (UI version 17).
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionChartSeriesKind: Codable, Hashable, Sendable {
+    case bar
+    case line
+    case area
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionChartSeriesKind] = [.bar, .line, .area]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "bar": self = .bar
+        case "line": self = .line
+        case "area": self = .area
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .bar: "bar"
+        case .line: "line"
+        case .area: "area"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// A chart's value axis (UI version 17): left (the default) or right.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionChartAxis: Codable, Hashable, Sendable {
+    case left
+    case right
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionChartAxis] = [.left, .right]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "left": self = .left
+        case "right": self = .right
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .left: "left"
+        case .right: "right"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
 /// A candlestick's rising candle: green (the default) or red, as the market writes it; the falling one is the other.
 public nonisolated enum ExtensionCandleRising {
     public static let green = "green"
@@ -5636,7 +7887,8 @@ public nonisolated enum ExtensionButtonRole {
 }
 
 /// A slot in the apps an extension draws at (docs "UI slots"). extension_page is plugin_page's new name (UI version
-/// 3): the hub takes both and answers the new API with extension_page, the old one with plugin_page.
+/// 3): the hub takes both and answers the new API with extension_page, the old one with plugin_page. side_panel is a
+/// page the Web opens in the right-hand panel beside any page; clients that do not know it ignore it.
 public nonisolated enum ExtensionPlacement {
     public static let pluginPage = "plugin_page"
     public static let launcherSection = "launcher_section"
@@ -5647,7 +7899,8 @@ public nonisolated enum ExtensionPlacement {
     public static let extensionPage = "extension_page"
     public static let widget = "widget"
     public static let capsuleCard = "capsule_card"
-    public static let all = ["plugin_page", "launcher_section", "nav_page", "overview_card", "machine_section", "inbox_item", "extension_page", "widget", "capsule_card"]
+    public static let sidePanel = "side_panel"
+    public static let all = ["plugin_page", "launcher_section", "nav_page", "overview_card", "machine_section", "inbox_item", "extension_page", "widget", "capsule_card", "side_panel"]
 }
 
 /// How much room a view has: compact (a card), full (a page, a section), or for a widget the family it is drawn for
@@ -5771,6 +8024,8 @@ public nonisolated struct ExtensionView: Codable, Hashable, Sendable {
     public var sections: [ExtensionSection]
     /// The extension's own, sent back with the next render or action; at most 16 KB.
     public var state: String?
+    /// Sensitive content: clients must not persist this view or its page state in a local cache.
+    public var noCache: Bool?
     /// Draw again after this many seconds while on screen (30 at least; 0 never).
     public var refreshAfter: Int?
     public var search: ExtensionSearch?
@@ -5783,11 +8038,32 @@ public nonisolated struct ExtensionView: Codable, Hashable, Sendable {
     /// Assistant card details keyed by page name; at most 8. A detail page cannot contain pages itself. Push.page
     /// refers to this root map.
     public var pages: [String: ExtensionView]?
+    /// Bounded client-local reactive data store (UI version 14): max 32 KB UTF-8, max 128 keys recursively, max depth
+    /// 4, max array length 256, finite leaf primitives only.
+    public var model: ExtensionDataModel?
+    /// Preferred presentation mode for the card (UI version 14): inline (default), side_panel, or fullscreen.
+    public var displayMode: String?
+    /// An assistant card's few numbers that say it at a glance (#23000), in the order drawn: a client that folds the
+    /// card (a pinned card's bar) shows them beside its title, and keeps them on top as the open card's index. Absent
+    /// for none. The card's root only: a detail page carries none, and extension views leave it out.
+    public var counts: [ExtensionViewCount]?
+    /// The one number of an assistant card that a client folding it into an entry (the main chat's Summary capsule,
+    /// #25535) shows on that entry: what on the card waits for the owner's own hand, counted by the hub (the progress
+    /// card: its replies nobody answered plus its lines still to sort; its decisions are counted under Needs you
+    /// already). Clients draw it as given and never pick it out of counts. Absent for none, and from a hub before it:
+    /// the entry then shows no number. The card's root only.
+    public var entryCount: Int?
+    /// An assistant card still needs the owner's look (#23246): the hub sets it while the card shows something for
+    /// the owner that no app of theirs has opened the card since, and clears it once one does (the card's action
+    /// `opened`) or nothing is left for them on it, so every device shows the same. Clients only read it. Absent for
+    /// false. The card's root only: a detail page carries none, and extension views leave it out.
+    public var needsLook: Bool?
 
-    public init(title: String? = nil, sections: [ExtensionSection] = [], state: String? = nil, refreshAfter: Int? = nil, search: ExtensionSearch? = nil, filter: ExtensionFilter? = nil, tabs: ExtensionTabs? = nil, layout: String? = nil, review: ExtensionReview? = nil, fallback: String? = nil, pages: [String: ExtensionView]? = nil) {
+    public init(title: String? = nil, sections: [ExtensionSection] = [], state: String? = nil, noCache: Bool? = nil, refreshAfter: Int? = nil, search: ExtensionSearch? = nil, filter: ExtensionFilter? = nil, tabs: ExtensionTabs? = nil, layout: String? = nil, review: ExtensionReview? = nil, fallback: String? = nil, pages: [String: ExtensionView]? = nil, model: ExtensionDataModel? = nil, displayMode: String? = nil, counts: [ExtensionViewCount]? = nil, entryCount: Int? = nil, needsLook: Bool? = nil) {
         self.title = title
         self.sections = sections
         self.state = state
+        self.noCache = noCache
         self.refreshAfter = refreshAfter
         self.search = search
         self.filter = filter
@@ -5796,12 +8072,18 @@ public nonisolated struct ExtensionView: Codable, Hashable, Sendable {
         self.review = review
         self.fallback = fallback
         self.pages = pages
+        self.model = model
+        self.displayMode = displayMode
+        self.counts = counts
+        self.entryCount = entryCount
+        self.needsLook = needsLook
     }
 
     enum CodingKeys: String, CodingKey {
         case title
         case sections
         case state
+        case noCache = "no_cache"
         case refreshAfter = "refresh_after"
         case search
         case filter
@@ -5810,6 +8092,11 @@ public nonisolated struct ExtensionView: Codable, Hashable, Sendable {
         case review
         case fallback
         case pages
+        case model
+        case displayMode = "display_mode"
+        case counts
+        case entryCount = "entry_count"
+        case needsLook = "needs_look"
     }
 
     public init(from decoder: Decoder) throws {
@@ -5817,6 +8104,7 @@ public nonisolated struct ExtensionView: Codable, Hashable, Sendable {
         self.title = try? c.decodeIfPresent(String.self, forKey: .title)
         self.sections = (try? c.decodeIfPresent([ExtensionSection].self, forKey: .sections)) ?? []
         self.state = try? c.decodeIfPresent(String.self, forKey: .state)
+        self.noCache = try? c.decodeIfPresent(Bool.self, forKey: .noCache)
         self.refreshAfter = try? c.decodeIfPresent(Int.self, forKey: .refreshAfter)
         self.search = try? c.decodeIfPresent(ExtensionSearch.self, forKey: .search)
         self.filter = try? c.decodeIfPresent(ExtensionFilter.self, forKey: .filter)
@@ -5825,10 +8113,17 @@ public nonisolated struct ExtensionView: Codable, Hashable, Sendable {
         self.review = try? c.decodeIfPresent(ExtensionReview.self, forKey: .review)
         self.fallback = try? c.decodeIfPresent(String.self, forKey: .fallback)
         self.pages = try? c.decodeIfPresent([String: ExtensionView].self, forKey: .pages)
+        self.model = try? c.decodeIfPresent(ExtensionDataModel.self, forKey: .model)
+        self.displayMode = try? c.decodeIfPresent(String.self, forKey: .displayMode)
+        self.counts = try? c.decodeIfPresent([ExtensionViewCount].self, forKey: .counts)
+        self.entryCount = try? c.decodeIfPresent(Int.self, forKey: .entryCount)
+        self.needsLook = try? c.decodeIfPresent(Bool.self, forKey: .needsLook)
     }
 }
 
 public nonisolated struct ExtensionSection: Codable, Hashable, Sendable {
+    /// Whether to show this section. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
     /// Stable section identity in stream protocol 1 (UI version 7); optional for legacy snapshots.
     public var key: String?
     public var title: String?
@@ -5841,11 +8136,16 @@ public nonisolated struct ExtensionSection: Codable, Hashable, Sendable {
     public var icon: String?
     public var iconColor: String?
     public var link: ExtensionSectionLink?
-    /// How many rows sit side by side in the section on a wide screen (UI version 8), in reading order; one on a
-    /// narrow screen and when absent. Other components keep the whole width.
+    /// How many rows (UI version 8) or fields (UI version 18) sit side by side in reading order on wide screens. One
+    /// on narrow screens or when absent. Other components keep the whole width unless they opt in with span.
     public var columns: Int?
+    /// Let the user expand or collapse this section locally.
+    public var collapsible: Bool?
+    /// Initially collapsed. Requires collapsible: true; otherwise sections start expanded.
+    public var collapsed: Bool?
 
-    public init(key: String? = nil, title: String? = nil, footer: String? = nil, items: [ExtensionComponent] = [], more: ExtensionMore? = nil, pane: String? = nil, span: String? = nil, icon: String? = nil, iconColor: String? = nil, link: ExtensionSectionLink? = nil, columns: Int? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, key: String? = nil, title: String? = nil, footer: String? = nil, items: [ExtensionComponent] = [], more: ExtensionMore? = nil, pane: String? = nil, span: String? = nil, icon: String? = nil, iconColor: String? = nil, link: ExtensionSectionLink? = nil, columns: Int? = nil, collapsible: Bool? = nil, collapsed: Bool? = nil) {
+        self.visible = visible
         self.key = key
         self.title = title
         self.footer = footer
@@ -5857,9 +8157,12 @@ public nonisolated struct ExtensionSection: Codable, Hashable, Sendable {
         self.iconColor = iconColor
         self.link = link
         self.columns = columns
+        self.collapsible = collapsible
+        self.collapsed = collapsed
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
         case key
         case title
         case footer
@@ -5871,10 +8174,13 @@ public nonisolated struct ExtensionSection: Codable, Hashable, Sendable {
         case iconColor = "icon_color"
         case link
         case columns
+        case collapsible
+        case collapsed
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.title = try? c.decodeIfPresent(String.self, forKey: .title)
         self.footer = try? c.decodeIfPresent(String.self, forKey: .footer)
@@ -5886,6 +8192,45 @@ public nonisolated struct ExtensionSection: Codable, Hashable, Sendable {
         self.iconColor = try? c.decodeIfPresent(String.self, forKey: .iconColor)
         self.link = try? c.decodeIfPresent(ExtensionSectionLink.self, forKey: .link)
         self.columns = try? c.decodeIfPresent(Int.self, forKey: .columns)
+        self.collapsible = try? c.decodeIfPresent(Bool.self, forKey: .collapsible)
+        self.collapsed = try? c.decodeIfPresent(Bool.self, forKey: .collapsed)
+    }
+}
+
+/// Space in a section's columns (UI version 18): auto takes one column, full starts a new row and spans it.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionComponentSpan: Codable, Hashable, Sendable {
+    case auto
+    case full
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionComponentSpan] = [.auto, .full]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "auto": self = .auto
+        case "full": self = .full
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .auto: "auto"
+        case .full: "full"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
     }
 }
 
@@ -5920,13 +8265,18 @@ public nonisolated enum ExtensionComponent: Codable, Hashable, Sendable {
     case graph(ExtensionGraphComponent)
     case scene(ExtensionSceneComponent)
     case map(ExtensionMapComponent)
+    case cellStrip(ExtensionCellStripComponent)
+    case matrixGrid(ExtensionMatrixGridComponent)
+    case diagram(ExtensionDiagramComponent)
+    case formula(ExtensionFormulaComponent)
+    case controlBar(ExtensionControlBarComponent)
     /// A type this app does not know, or a variant it could not read: skipped when drawn.
     case unknown(type: String)
 
-    public static let types = ["text", "metric", "progress", "row", "button", "link", "field", "divider", "chart", "stat_grid", "segmented", "markdown", "table", "empty", "loading", "html", "header", "breadcrumb", "file_tree", "code", "diff", "comment_thread", "composer", "image", "grid", "carousel", "graph", "scene", "map"]
+    public static let types = ["text", "metric", "progress", "row", "button", "link", "field", "divider", "chart", "stat_grid", "segmented", "markdown", "table", "empty", "loading", "html", "header", "breadcrumb", "file_tree", "code", "diff", "comment_thread", "composer", "image", "grid", "carousel", "graph", "scene", "map", "cell_strip", "matrix_grid", "diagram", "formula", "control_bar"]
 
     /// The UI version that brought each type.
-    public static let since: [String: Int] = ["text": 1, "metric": 1, "progress": 1, "row": 1, "button": 1, "link": 1, "field": 1, "divider": 1, "chart": 2, "stat_grid": 2, "segmented": 2, "markdown": 3, "table": 3, "empty": 3, "loading": 3, "html": 4, "header": 4, "breadcrumb": 4, "file_tree": 4, "code": 4, "diff": 4, "comment_thread": 4, "composer": 4, "image": 6, "grid": 6, "carousel": 6, "graph": 10, "scene": 11, "map": 12]
+    public static let since: [String: Int] = ["text": 1, "metric": 1, "progress": 1, "row": 1, "button": 1, "link": 1, "field": 1, "divider": 1, "chart": 2, "stat_grid": 2, "segmented": 2, "markdown": 3, "table": 3, "empty": 3, "loading": 3, "html": 4, "header": 4, "breadcrumb": 4, "file_tree": 4, "code": 4, "diff": 4, "comment_thread": 4, "composer": 4, "image": 6, "grid": 6, "carousel": 6, "graph": 10, "scene": 11, "map": 12, "cell_strip": 14, "matrix_grid": 14, "diagram": 14, "formula": 14, "control_bar": 14]
 
     private enum TagKey: String, CodingKey {
         case tag = "type"
@@ -5963,44 +8313,226 @@ public nonisolated enum ExtensionComponent: Codable, Hashable, Sendable {
         case .graph: "graph"
         case .scene: "scene"
         case .map: "map"
+        case .cellStrip: "cell_strip"
+        case .matrixGrid: "matrix_grid"
+        case .diagram: "diagram"
+        case .formula: "formula"
+        case .controlBar: "control_bar"
         case .unknown(let t): t
         }
     }
 
     public init(from decoder: Decoder) throws {
         let t = (try? decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)) ?? ""
+        let decode: (Decoder, String) -> Self
         switch t {
-        case "text": self = (try? ExtensionTextComponent(from: decoder)).map { .text($0) } ?? .unknown(type: t)
-        case "metric": self = (try? ExtensionMetricComponent(from: decoder)).map { .metric($0) } ?? .unknown(type: t)
-        case "progress": self = (try? ExtensionProgressComponent(from: decoder)).map { .progress($0) } ?? .unknown(type: t)
-        case "row": self = (try? ExtensionRowComponent(from: decoder)).map { .row($0) } ?? .unknown(type: t)
-        case "button": self = (try? ExtensionButtonComponent(from: decoder)).map { .button($0) } ?? .unknown(type: t)
-        case "link": self = (try? ExtensionLinkComponent(from: decoder)).map { .link($0) } ?? .unknown(type: t)
-        case "field": self = (try? ExtensionFieldComponent(from: decoder)).map { .field($0) } ?? .unknown(type: t)
-        case "divider": self = (try? ExtensionDividerComponent(from: decoder)).map { .divider($0) } ?? .unknown(type: t)
-        case "chart": self = (try? ExtensionChartComponent(from: decoder)).map { .chart($0) } ?? .unknown(type: t)
-        case "stat_grid": self = (try? ExtensionStatGridComponent(from: decoder)).map { .statGrid($0) } ?? .unknown(type: t)
-        case "segmented": self = (try? ExtensionSegmentedComponent(from: decoder)).map { .segmented($0) } ?? .unknown(type: t)
-        case "markdown": self = (try? ExtensionMarkdownComponent(from: decoder)).map { .markdown($0) } ?? .unknown(type: t)
-        case "table": self = (try? ExtensionTableComponent(from: decoder)).map { .table($0) } ?? .unknown(type: t)
-        case "empty": self = (try? ExtensionEmptyComponent(from: decoder)).map { .empty($0) } ?? .unknown(type: t)
-        case "loading": self = (try? ExtensionLoadingComponent(from: decoder)).map { .loading($0) } ?? .unknown(type: t)
-        case "html": self = (try? ExtensionHtmlComponent(from: decoder)).map { .html($0) } ?? .unknown(type: t)
-        case "header": self = (try? ExtensionHeaderComponent(from: decoder)).map { .header($0) } ?? .unknown(type: t)
-        case "breadcrumb": self = (try? ExtensionBreadcrumbComponent(from: decoder)).map { .breadcrumb($0) } ?? .unknown(type: t)
-        case "file_tree": self = (try? ExtensionFileTreeComponent(from: decoder)).map { .fileTree($0) } ?? .unknown(type: t)
-        case "code": self = (try? ExtensionCodeComponent(from: decoder)).map { .code($0) } ?? .unknown(type: t)
-        case "diff": self = (try? ExtensionDiffComponent(from: decoder)).map { .diff($0) } ?? .unknown(type: t)
-        case "comment_thread": self = (try? ExtensionCommentThreadComponent(from: decoder)).map { .commentThread($0) } ?? .unknown(type: t)
-        case "composer": self = (try? ExtensionComposerComponent(from: decoder)).map { .composer($0) } ?? .unknown(type: t)
-        case "image": self = (try? ExtensionImageComponent(from: decoder)).map { .image($0) } ?? .unknown(type: t)
-        case "grid": self = (try? ExtensionGridComponent(from: decoder)).map { .grid($0) } ?? .unknown(type: t)
-        case "carousel": self = (try? ExtensionCarouselComponent(from: decoder)).map { .carousel($0) } ?? .unknown(type: t)
-        case "graph": self = (try? ExtensionGraphComponent(from: decoder)).map { .graph($0) } ?? .unknown(type: t)
-        case "scene": self = (try? ExtensionSceneComponent(from: decoder)).map { .scene($0) } ?? .unknown(type: t)
-        case "map": self = (try? ExtensionMapComponent(from: decoder)).map { .map($0) } ?? .unknown(type: t)
-        default: self = .unknown(type: t)
+        case "text": decode = Self.decodeText
+        case "metric": decode = Self.decodeMetric
+        case "progress": decode = Self.decodeProgress
+        case "row": decode = Self.decodeRow
+        case "button": decode = Self.decodeButton
+        case "link": decode = Self.decodeLink
+        case "field": decode = Self.decodeField
+        case "divider": decode = Self.decodeDivider
+        case "chart": decode = Self.decodeChart
+        case "stat_grid": decode = Self.decodeStatGrid
+        case "segmented": decode = Self.decodeSegmented
+        case "markdown": decode = Self.decodeMarkdown
+        case "table": decode = Self.decodeTable
+        case "empty": decode = Self.decodeEmpty
+        case "loading": decode = Self.decodeLoading
+        case "html": decode = Self.decodeHtml
+        case "header": decode = Self.decodeHeader
+        case "breadcrumb": decode = Self.decodeBreadcrumb
+        case "file_tree": decode = Self.decodeFileTree
+        case "code": decode = Self.decodeCode
+        case "diff": decode = Self.decodeDiff
+        case "comment_thread": decode = Self.decodeCommentThread
+        case "composer": decode = Self.decodeComposer
+        case "image": decode = Self.decodeImage
+        case "grid": decode = Self.decodeGrid
+        case "carousel": decode = Self.decodeCarousel
+        case "graph": decode = Self.decodeGraph
+        case "scene": decode = Self.decodeScene
+        case "map": decode = Self.decodeMap
+        case "cell_strip": decode = Self.decodeCellStrip
+        case "matrix_grid": decode = Self.decodeMatrixGrid
+        case "diagram": decode = Self.decodeDiagram
+        case "formula": decode = Self.decodeFormula
+        case "control_bar": decode = Self.decodeControlBar
+        default: self = .unknown(type: t); return
         }
+        self = decode(decoder, t)
+    }
+
+    @inline(never)
+    private static func decodeText(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionTextComponent(from: decoder)).map { .text($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeMetric(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMetricComponent(from: decoder)).map { .metric($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeProgress(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionProgressComponent(from: decoder)).map { .progress($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeRow(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionRowComponent(from: decoder)).map { .row($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeButton(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionButtonComponent(from: decoder)).map { .button($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeLink(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionLinkComponent(from: decoder)).map { .link($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeField(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionFieldComponent(from: decoder)).map { .field($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeDivider(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionDividerComponent(from: decoder)).map { .divider($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeChart(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionChartComponent(from: decoder)).map { .chart($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeStatGrid(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionStatGridComponent(from: decoder)).map { .statGrid($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeSegmented(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionSegmentedComponent(from: decoder)).map { .segmented($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeMarkdown(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMarkdownComponent(from: decoder)).map { .markdown($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeTable(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionTableComponent(from: decoder)).map { .table($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeEmpty(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionEmptyComponent(from: decoder)).map { .empty($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeLoading(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionLoadingComponent(from: decoder)).map { .loading($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeHtml(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionHtmlComponent(from: decoder)).map { .html($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeHeader(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionHeaderComponent(from: decoder)).map { .header($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeBreadcrumb(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionBreadcrumbComponent(from: decoder)).map { .breadcrumb($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeFileTree(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionFileTreeComponent(from: decoder)).map { .fileTree($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeCode(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionCodeComponent(from: decoder)).map { .code($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeDiff(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionDiffComponent(from: decoder)).map { .diff($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeCommentThread(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionCommentThreadComponent(from: decoder)).map { .commentThread($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeComposer(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionComposerComponent(from: decoder)).map { .composer($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeImage(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionImageComponent(from: decoder)).map { .image($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeGrid(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionGridComponent(from: decoder)).map { .grid($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeCarousel(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionCarouselComponent(from: decoder)).map { .carousel($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeGraph(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionGraphComponent(from: decoder)).map { .graph($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeScene(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionSceneComponent(from: decoder)).map { .scene($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeMap(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMapComponent(from: decoder)).map { .map($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeCellStrip(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionCellStripComponent(from: decoder)).map { .cellStrip($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeMatrixGrid(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMatrixGridComponent(from: decoder)).map { .matrixGrid($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeDiagram(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionDiagramComponent(from: decoder)).map { .diagram($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeFormula(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionFormulaComponent(from: decoder)).map { .formula($0) } ?? .unknown(type: tag)
+    }
+
+    @inline(never)
+    private static func decodeControlBar(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionControlBarComponent(from: decoder)).map { .controlBar($0) } ?? .unknown(type: tag)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -6034,6 +8566,11 @@ public nonisolated enum ExtensionComponent: Codable, Hashable, Sendable {
         case .graph(let v): try v.encode(to: encoder)
         case .scene(let v): try v.encode(to: encoder)
         case .map(let v): try v.encode(to: encoder)
+        case .cellStrip(let v): try v.encode(to: encoder)
+        case .matrixGrid(let v): try v.encode(to: encoder)
+        case .diagram(let v): try v.encode(to: encoder)
+        case .formula(let v): try v.encode(to: encoder)
+        case .controlBar(let v): try v.encode(to: encoder)
         case .unknown: break
         }
         var c = encoder.container(keyedBy: TagKey.self)
@@ -6043,17 +8580,24 @@ public nonisolated enum ExtensionComponent: Codable, Hashable, Sendable {
 
 /// A paragraph.
 public nonisolated struct ExtensionTextComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var text: String
     public var style: String?
 
-    public init(key: String? = nil, text: String = "", style: String? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, text: String = "", style: String? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.text = text
         self.style = style
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case text
         case style
@@ -6061,6 +8605,8 @@ public nonisolated struct ExtensionTextComponent: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.text = (try? c.decodeIfPresent(String.self, forKey: .text)) ?? ""
         self.style = try? c.decodeIfPresent(String.self, forKey: .style)
@@ -6069,6 +8615,9 @@ public nonisolated struct ExtensionTextComponent: Codable, Hashable, Sendable {
 
 /// A number with its label.
 public nonisolated struct ExtensionMetricComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var label: String
     public var value: String
@@ -6078,7 +8627,9 @@ public nonisolated struct ExtensionMetricComponent: Codable, Hashable, Sendable 
     public var iconColor: String?
     public var spark: ExtensionSpark?
 
-    public init(key: String? = nil, label: String = "", value: String = "", detail: String? = nil, tone: String? = nil, icon: String? = nil, iconColor: String? = nil, spark: ExtensionSpark? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, label: String = "", value: String = "", detail: String? = nil, tone: String? = nil, icon: String? = nil, iconColor: String? = nil, spark: ExtensionSpark? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.label = label
         self.value = value
@@ -6090,6 +8641,8 @@ public nonisolated struct ExtensionMetricComponent: Codable, Hashable, Sendable 
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case label
         case value
@@ -6102,6 +8655,8 @@ public nonisolated struct ExtensionMetricComponent: Codable, Hashable, Sendable 
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
         self.value = (try? c.decodeIfPresent(String.self, forKey: .value)) ?? ""
@@ -6115,6 +8670,9 @@ public nonisolated struct ExtensionMetricComponent: Codable, Hashable, Sendable 
 
 /// Progress toward a goal, filled to ratio (0 to 1).
 public nonisolated struct ExtensionProgressComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var label: String
     public var ratio: Double
@@ -6125,7 +8683,9 @@ public nonisolated struct ExtensionProgressComponent: Codable, Hashable, Sendabl
     public var detail: String?
     public var tone: String?
 
-    public init(key: String? = nil, label: String = "", ratio: Double = 0, style: String? = nil, detail: String? = nil, tone: String? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, label: String = "", ratio: Double = 0, style: String? = nil, detail: String? = nil, tone: String? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.label = label
         self.ratio = ratio
@@ -6135,6 +8695,8 @@ public nonisolated struct ExtensionProgressComponent: Codable, Hashable, Sendabl
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case label
         case ratio
@@ -6145,6 +8707,8 @@ public nonisolated struct ExtensionProgressComponent: Codable, Hashable, Sendabl
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
         self.ratio = (try? c.decodeIfPresent(Double.self, forKey: .ratio)) ?? 0
@@ -6156,6 +8720,9 @@ public nonisolated struct ExtensionProgressComponent: Codable, Hashable, Sendabl
 
 /// A row of a list; with an action it can be tapped.
 public nonisolated struct ExtensionRowComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var title: String
     public var subtitle: String?
@@ -6174,7 +8741,9 @@ public nonisolated struct ExtensionRowComponent: Codable, Hashable, Sendable {
     public var actions: [ExtensionRowAction]?
     public var spark: ExtensionSpark?
 
-    public init(key: String? = nil, title: String = "", subtitle: String? = nil, value: String? = nil, badge: ExtensionBadge? = nil, action: ExtensionAction? = nil, icon: String? = nil, avatar: ExtensionAvatar? = nil, thumbnail: ExtensionThumbnail? = nil, iconColor: String? = nil, control: ExtensionRowControl? = nil, actions: [ExtensionRowAction]? = nil, spark: ExtensionSpark? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, title: String = "", subtitle: String? = nil, value: String? = nil, badge: ExtensionBadge? = nil, action: ExtensionAction? = nil, icon: String? = nil, avatar: ExtensionAvatar? = nil, thumbnail: ExtensionThumbnail? = nil, iconColor: String? = nil, control: ExtensionRowControl? = nil, actions: [ExtensionRowAction]? = nil, spark: ExtensionSpark? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.title = title
         self.subtitle = subtitle
@@ -6191,6 +8760,8 @@ public nonisolated struct ExtensionRowComponent: Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case title
         case subtitle
@@ -6208,6 +8779,8 @@ public nonisolated struct ExtensionRowComponent: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
         self.subtitle = try? c.decodeIfPresent(String.self, forKey: .subtitle)
@@ -6226,12 +8799,17 @@ public nonisolated struct ExtensionRowComponent: Codable, Hashable, Sendable {
 
 /// A button; its title never wraps.
 public nonisolated struct ExtensionButtonComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var title: String
     public var action: ExtensionAction
     public var role: String?
 
-    public init(key: String? = nil, title: String = "", action: ExtensionAction = ExtensionAction(), role: String? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, title: String = "", action: ExtensionAction = ExtensionAction(), role: String? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.title = title
         self.action = action
@@ -6239,6 +8817,8 @@ public nonisolated struct ExtensionButtonComponent: Codable, Hashable, Sendable 
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case title
         case action
@@ -6247,6 +8827,8 @@ public nonisolated struct ExtensionButtonComponent: Codable, Hashable, Sendable 
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
         self.action = (try? c.decodeIfPresent(ExtensionAction.self, forKey: .action)) ?? ExtensionAction()
@@ -6256,17 +8838,24 @@ public nonisolated struct ExtensionButtonComponent: Codable, Hashable, Sendable 
 
 /// A link the app opens inside itself: https only.
 public nonisolated struct ExtensionLinkComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var title: String
     public var url: String
 
-    public init(key: String? = nil, title: String = "", url: String = "") {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, title: String = "", url: String = "") {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.title = title
         self.url = url
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case title
         case url
@@ -6274,6 +8863,8 @@ public nonisolated struct ExtensionLinkComponent: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
         self.url = (try? c.decodeIfPresent(String.self, forKey: .url)) ?? ""
@@ -6282,10 +8873,15 @@ public nonisolated struct ExtensionLinkComponent: Codable, Hashable, Sendable {
 
 /// An input; its value goes back under name when an action submits. A secret is never filled in.
 public nonisolated struct ExtensionFieldComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var name: String
     public var label: String
     public var kind: String
+    /// Mirror edits to this local View.model key without an RPC. Never on a secret field. Submission still uses name.
+    public var bind: String?
     public var value: String?
     public var choices: [ExtensionChoice]?
     public var placeholder: String?
@@ -6296,11 +8892,14 @@ public nonisolated struct ExtensionFieldComponent: Codable, Hashable, Sendable {
     /// A line of help under the field.
     public var detail: String?
 
-    public init(key: String? = nil, name: String = "", label: String = "", kind: String = "", value: String? = nil, choices: [ExtensionChoice]? = nil, placeholder: String? = nil, earliest: String? = nil, latest: String? = nil, detail: String? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, name: String = "", label: String = "", kind: String = "", bind: String? = nil, value: String? = nil, choices: [ExtensionChoice]? = nil, placeholder: String? = nil, earliest: String? = nil, latest: String? = nil, detail: String? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.name = name
         self.label = label
         self.kind = kind
+        self.bind = bind
         self.value = value
         self.choices = choices
         self.placeholder = placeholder
@@ -6310,10 +8909,13 @@ public nonisolated struct ExtensionFieldComponent: Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case name
         case label
         case kind
+        case bind
         case value
         case choices
         case placeholder
@@ -6324,10 +8926,13 @@ public nonisolated struct ExtensionFieldComponent: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
         self.label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
         self.kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? ""
+        self.bind = try? c.decodeIfPresent(String.self, forKey: .bind)
         self.value = try? c.decodeIfPresent(String.self, forKey: .value)
         self.choices = try? c.decodeIfPresent([ExtensionChoice].self, forKey: .choices)
         self.placeholder = try? c.decodeIfPresent(String.self, forKey: .placeholder)
@@ -6339,18 +8944,27 @@ public nonisolated struct ExtensionFieldComponent: Codable, Hashable, Sendable {
 
 /// A line between two groups of a section.
 public nonisolated struct ExtensionDividerComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
 
-    public init(key: String? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
     }
 }
@@ -6359,6 +8973,9 @@ public nonisolated struct ExtensionDividerComponent: Codable, Hashable, Sendable
 /// same order; with more than one series each is named. A candlestick has one series whose points all have open,
 /// high, low and close (value is the close), at most 240 of them; a donut or a pie one series of 2 to 8 points.
 public nonisolated struct ExtensionChartComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var kind: String
     public var series: [ExtensionChartSeries]
@@ -6370,8 +8987,17 @@ public nonisolated struct ExtensionChartComponent: Codable, Hashable, Sendable {
     public var center: String?
     /// candlestick: the color of a rising candle.
     public var rising: String?
+    /// bar, line and area: dashed target or reference lines across the plot.
+    public var referenceLines: [ExtensionChartReferenceLine]?
+    /// bar, line and area: shaded ranges (a normal range) under the data.
+    public var referenceBands: [ExtensionChartReferenceBand]?
+    /// The unit of the right axis, when a series is on it; unit is the left axis's. Series on one axis share its
+    /// unit.
+    public var rightUnit: String?
 
-    public init(key: String? = nil, kind: String = "", series: [ExtensionChartSeries] = [], title: String? = nil, unit: String? = nil, stacked: Bool? = nil, detail: String? = nil, center: String? = nil, rising: String? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, kind: String = "", series: [ExtensionChartSeries] = [], title: String? = nil, unit: String? = nil, stacked: Bool? = nil, detail: String? = nil, center: String? = nil, rising: String? = nil, referenceLines: [ExtensionChartReferenceLine]? = nil, referenceBands: [ExtensionChartReferenceBand]? = nil, rightUnit: String? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.kind = kind
         self.series = series
@@ -6381,9 +9007,14 @@ public nonisolated struct ExtensionChartComponent: Codable, Hashable, Sendable {
         self.detail = detail
         self.center = center
         self.rising = rising
+        self.referenceLines = referenceLines
+        self.referenceBands = referenceBands
+        self.rightUnit = rightUnit
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case kind
         case series
@@ -6393,10 +9024,15 @@ public nonisolated struct ExtensionChartComponent: Codable, Hashable, Sendable {
         case detail
         case center
         case rising
+        case referenceLines = "reference_lines"
+        case referenceBands = "reference_bands"
+        case rightUnit = "right_unit"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? ""
         self.series = (try? c.decodeIfPresent([ExtensionChartSeries].self, forKey: .series)) ?? []
@@ -6406,26 +9042,38 @@ public nonisolated struct ExtensionChartComponent: Codable, Hashable, Sendable {
         self.detail = try? c.decodeIfPresent(String.self, forKey: .detail)
         self.center = try? c.decodeIfPresent(String.self, forKey: .center)
         self.rising = try? c.decodeIfPresent(String.self, forKey: .rising)
+        self.referenceLines = try? c.decodeIfPresent([ExtensionChartReferenceLine].self, forKey: .referenceLines)
+        self.referenceBands = try? c.decodeIfPresent([ExtensionChartReferenceBand].self, forKey: .referenceBands)
+        self.rightUnit = try? c.decodeIfPresent(String.self, forKey: .rightUnit)
     }
 }
 
 /// A few numbers side by side.
 public nonisolated struct ExtensionStatGridComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var stats: [ExtensionStat]
 
-    public init(key: String? = nil, stats: [ExtensionStat] = []) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, stats: [ExtensionStat] = []) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.stats = stats
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case stats
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.stats = (try? c.decodeIfPresent([ExtensionStat].self, forKey: .stats)) ?? []
     }
@@ -6433,13 +9081,18 @@ public nonisolated struct ExtensionStatGridComponent: Codable, Hashable, Sendabl
 
 /// One of a few, chosen at once: its action goes with values {name: the chosen value}.
 public nonisolated struct ExtensionSegmentedComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var name: String
     public var choices: [ExtensionChoice]
     public var value: String
     public var action: ExtensionAction
 
-    public init(key: String? = nil, name: String = "", choices: [ExtensionChoice] = [], value: String = "", action: ExtensionAction = ExtensionAction()) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, name: String = "", choices: [ExtensionChoice] = [], value: String = "", action: ExtensionAction = ExtensionAction()) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.name = name
         self.choices = choices
@@ -6448,6 +9101,8 @@ public nonisolated struct ExtensionSegmentedComponent: Codable, Hashable, Sendab
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case name
         case choices
@@ -6457,6 +9112,8 @@ public nonisolated struct ExtensionSegmentedComponent: Codable, Hashable, Sendab
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
         self.choices = (try? c.decodeIfPresent([ExtensionChoice].self, forKey: .choices)) ?? []
@@ -6469,21 +9126,30 @@ public nonisolated struct ExtensionSegmentedComponent: Codable, Hashable, Sendab
 /// quotes, https links (opened in the app). No HTML, no images, no tables (a table is a table component). An older
 /// app gets it as plain text.
 public nonisolated struct ExtensionMarkdownComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var text: String
 
-    public init(key: String? = nil, text: String = "") {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, text: String = "") {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.text = text
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case text
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.text = (try? c.decodeIfPresent(String.self, forKey: .text)) ?? ""
     }
@@ -6492,36 +9158,87 @@ public nonisolated struct ExtensionMarkdownComponent: Codable, Hashable, Sendabl
 /// A table: 1 to 8 columns, at most 100 rows, each with as many cells as there are columns. Narrow screens scroll it
 /// sideways; cells never squeeze. An older app gets a row per line.
 public nonisolated struct ExtensionTableComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var columns: [ExtensionTableColumn]
     public var rows: [[String]]
     public var caption: String?
+    /// Whether the person can sort rows by a column locally.
+    public var sortable: Bool?
+    /// Optional styles tied to the original row and column indexes.
+    public var cellStyles: [ExtensionTableCellStyle]?
 
-    public init(key: String? = nil, columns: [ExtensionTableColumn] = [], rows: [[String]] = [], caption: String? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, columns: [ExtensionTableColumn] = [], rows: [[String]] = [], caption: String? = nil, sortable: Bool? = nil, cellStyles: [ExtensionTableCellStyle]? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.columns = columns
         self.rows = rows
         self.caption = caption
+        self.sortable = sortable
+        self.cellStyles = cellStyles
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case columns
         case rows
         case caption
+        case sortable
+        case cellStyles = "cell_styles"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.columns = (try? c.decodeIfPresent([ExtensionTableColumn].self, forKey: .columns)) ?? []
         self.rows = (try? c.decodeIfPresent([[String]].self, forKey: .rows)) ?? []
         self.caption = try? c.decodeIfPresent(String.self, forKey: .caption)
+        self.sortable = try? c.decodeIfPresent(Bool.self, forKey: .sortable)
+        self.cellStyles = try? c.decodeIfPresent([ExtensionTableCellStyle].self, forKey: .cellStyles)
+    }
+}
+
+public nonisolated struct ExtensionTableCellStyle: Codable, Hashable, Sendable {
+    public var row: Int
+    public var col: Int
+    public var tone: String?
+    public var badge: ExtensionBadge?
+
+    public init(row: Int = 0, col: Int = 0, tone: String? = nil, badge: ExtensionBadge? = nil) {
+        self.row = row
+        self.col = col
+        self.tone = tone
+        self.badge = badge
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case row
+        case col
+        case tone
+        case badge
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.row = (try? c.decodeIfPresent(Int.self, forKey: .row)) ?? 0
+        self.col = (try? c.decodeIfPresent(Int.self, forKey: .col)) ?? 0
+        self.tone = try? c.decodeIfPresent(String.self, forKey: .tone)
+        self.badge = try? c.decodeIfPresent(ExtensionBadge.self, forKey: .badge)
     }
 }
 
 /// An empty state: nothing here yet, and maybe one thing to do about it. An older app gets a text and a button.
 public nonisolated struct ExtensionEmptyComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var title: String
     public var detail: String?
@@ -6529,7 +9246,9 @@ public nonisolated struct ExtensionEmptyComponent: Codable, Hashable, Sendable {
     public var button: ExtensionEmptyButton?
     public var iconColor: String?
 
-    public init(key: String? = nil, title: String = "", detail: String? = nil, icon: String? = nil, button: ExtensionEmptyButton? = nil, iconColor: String? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, title: String = "", detail: String? = nil, icon: String? = nil, button: ExtensionEmptyButton? = nil, iconColor: String? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.title = title
         self.detail = detail
@@ -6539,6 +9258,8 @@ public nonisolated struct ExtensionEmptyComponent: Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case title
         case detail
@@ -6549,6 +9270,8 @@ public nonisolated struct ExtensionEmptyComponent: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
         self.detail = try? c.decodeIfPresent(String.self, forKey: .detail)
@@ -6561,21 +9284,30 @@ public nonisolated struct ExtensionEmptyComponent: Codable, Hashable, Sendable {
 /// Loading: the extension answers it while its data comes, then sends ui.invalidate to be drawn again. An older app
 /// gets a quiet text.
 public nonisolated struct ExtensionLoadingComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var title: String?
 
-    public init(key: String? = nil, title: String? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, title: String? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.title = title
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case title
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.title = try? c.decodeIfPresent(String.self, forKey: .title)
     }
@@ -6584,12 +9316,17 @@ public nonisolated struct ExtensionLoadingComponent: Codable, Hashable, Sendable
 /// Assistant only: self-contained HTML. Execution requires an isolated, network-denying renderer; unsupported clients
 /// show the root fallback. Extensions never execute it.
 public nonisolated struct ExtensionHtmlComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var html: String
     public var height: Int?
     public var title: String?
 
-    public init(key: String? = nil, html: String = "", height: Int? = nil, title: String? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, html: String = "", height: Int? = nil, title: String? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.html = html
         self.height = height
@@ -6597,6 +9334,8 @@ public nonisolated struct ExtensionHtmlComponent: Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case html
         case height
@@ -6605,6 +9344,8 @@ public nonisolated struct ExtensionHtmlComponent: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.html = (try? c.decodeIfPresent(String.self, forKey: .html)) ?? ""
         self.height = try? c.decodeIfPresent(Int.self, forKey: .height)
@@ -6615,59 +9356,82 @@ public nonisolated struct ExtensionHtmlComponent: Codable, Hashable, Sendable {
 /// A detail page's head: a big title, state badges, a line of facts (author, branches, time, size). An older app gets
 /// a text and a row per fact.
 public nonisolated struct ExtensionHeaderComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var title: String
     public var subtitle: String?
     public var badges: [ExtensionBadge]?
     public var facts: [ExtensionFact]?
     public var avatar: ExtensionAvatar?
+    /// A cover in place of an avatar. Older apps get the header without the cover.
+    public var thumbnail: ExtensionThumbnail?
 
-    public init(key: String? = nil, title: String = "", subtitle: String? = nil, badges: [ExtensionBadge]? = nil, facts: [ExtensionFact]? = nil, avatar: ExtensionAvatar? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, title: String = "", subtitle: String? = nil, badges: [ExtensionBadge]? = nil, facts: [ExtensionFact]? = nil, avatar: ExtensionAvatar? = nil, thumbnail: ExtensionThumbnail? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.title = title
         self.subtitle = subtitle
         self.badges = badges
         self.facts = facts
         self.avatar = avatar
+        self.thumbnail = thumbnail
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case title
         case subtitle
         case badges
         case facts
         case avatar
+        case thumbnail
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
         self.subtitle = try? c.decodeIfPresent(String.self, forKey: .subtitle)
         self.badges = try? c.decodeIfPresent([ExtensionBadge].self, forKey: .badges)
         self.facts = try? c.decodeIfPresent([ExtensionFact].self, forKey: .facts)
         self.avatar = try? c.decodeIfPresent(ExtensionAvatar.self, forKey: .avatar)
+        self.thumbnail = try? c.decodeIfPresent(ExtensionThumbnail.self, forKey: .thumbnail)
     }
 }
 
 /// A path (repo / src / main.go): every crumb but the last may be tapped. An older app gets one text.
 public nonisolated struct ExtensionBreadcrumbComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var crumbs: [ExtensionCrumb]
 
-    public init(key: String? = nil, crumbs: [ExtensionCrumb] = []) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, crumbs: [ExtensionCrumb] = []) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.crumbs = crumbs
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case crumbs
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.crumbs = (try? c.decodeIfPresent([ExtensionCrumb].self, forKey: .crumbs)) ?? []
     }
@@ -6677,13 +9441,18 @@ public nonisolated struct ExtensionBreadcrumbComponent: Codable, Hashable, Senda
 /// (values {path}); expand loads a directory given with no entries under it (values {path}). An older app gets a row
 /// per entry.
 public nonisolated struct ExtensionFileTreeComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var entries: [ExtensionTreeEntry]
     public var selected: String?
     public var action: ExtensionAction?
     public var expand: ExtensionAction?
 
-    public init(key: String? = nil, entries: [ExtensionTreeEntry] = [], selected: String? = nil, action: ExtensionAction? = nil, expand: ExtensionAction? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, entries: [ExtensionTreeEntry] = [], selected: String? = nil, action: ExtensionAction? = nil, expand: ExtensionAction? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.entries = entries
         self.selected = selected
@@ -6692,6 +9461,8 @@ public nonisolated struct ExtensionFileTreeComponent: Codable, Hashable, Sendabl
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case entries
         case selected
@@ -6701,6 +9472,8 @@ public nonisolated struct ExtensionFileTreeComponent: Codable, Hashable, Sendabl
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.entries = (try? c.decodeIfPresent([ExtensionTreeEntry].self, forKey: .entries)) ?? []
         self.selected = try? c.decodeIfPresent(String.self, forKey: .selected)
@@ -6713,6 +9486,9 @@ public nonisolated struct ExtensionFileTreeComponent: Codable, Hashable, Sendabl
 /// truncated with load: the rest comes from load (values {path, from: the next line}). An older app gets a code
 /// block.
 public nonisolated struct ExtensionCodeComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var path: String?
     public var language: String?
@@ -6730,7 +9506,9 @@ public nonisolated struct ExtensionCodeComponent: Codable, Hashable, Sendable {
     /// older app leaves it out.
     public var navigate: ExtensionAction?
 
-    public init(key: String? = nil, path: String? = nil, language: String? = nil, text: String = "", startLine: Int? = nil, highlight: ExtensionLineRange? = nil, truncated: Bool? = nil, load: ExtensionAction? = nil, lineUrl: String? = nil, navigate: ExtensionAction? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, path: String? = nil, language: String? = nil, text: String = "", startLine: Int? = nil, highlight: ExtensionLineRange? = nil, truncated: Bool? = nil, load: ExtensionAction? = nil, lineUrl: String? = nil, navigate: ExtensionAction? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.path = path
         self.language = language
@@ -6744,6 +9522,8 @@ public nonisolated struct ExtensionCodeComponent: Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case path
         case language
@@ -6758,6 +9538,8 @@ public nonisolated struct ExtensionCodeComponent: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.path = try? c.decodeIfPresent(String.self, forKey: .path)
         self.language = try? c.decodeIfPresent(String.self, forKey: .language)
@@ -6776,6 +9558,9 @@ public nonisolated struct ExtensionCodeComponent: Codable, Hashable, Sendable {
 /// body}); expand shows hidden lines between hunks (values {path, hunk, direction: up, down or all}); collapsed, or
 /// without hunks, it shows a button calling load (values {path}). An older app gets a code block.
 public nonisolated struct ExtensionDiffComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var path: String
     public var oldPath: String?
@@ -6809,7 +9594,9 @@ public nonisolated struct ExtensionDiffComponent: Codable, Hashable, Sendable {
     /// The extension takes ```suggestion blocks in comments.
     public var suggestions: Bool?
 
-    public init(key: String? = nil, path: String = "", oldPath: String? = nil, status: String? = nil, language: String? = nil, additions: Int? = nil, deletions: Int? = nil, binary: Bool? = nil, collapsed: Bool? = nil, hunks: [ExtensionHunk]? = nil, threads: [ExtensionThread]? = nil, load: ExtensionAction? = nil, expand: ExtensionAction? = nil, comment: ExtensionAction? = nil, context: ExtensionAction? = nil, viewed: Bool? = nil, markViewed: ExtensionAction? = nil, revision: String? = nil, generated: Bool? = nil, similarity: Int? = nil, draft: ExtensionAction? = nil, suggestions: Bool? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, path: String = "", oldPath: String? = nil, status: String? = nil, language: String? = nil, additions: Int? = nil, deletions: Int? = nil, binary: Bool? = nil, collapsed: Bool? = nil, hunks: [ExtensionHunk]? = nil, threads: [ExtensionThread]? = nil, load: ExtensionAction? = nil, expand: ExtensionAction? = nil, comment: ExtensionAction? = nil, context: ExtensionAction? = nil, viewed: Bool? = nil, markViewed: ExtensionAction? = nil, revision: String? = nil, generated: Bool? = nil, similarity: Int? = nil, draft: ExtensionAction? = nil, suggestions: Bool? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.path = path
         self.oldPath = oldPath
@@ -6835,6 +9622,8 @@ public nonisolated struct ExtensionDiffComponent: Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case path
         case oldPath = "old_path"
@@ -6861,6 +9650,8 @@ public nonisolated struct ExtensionDiffComponent: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.path = (try? c.decodeIfPresent(String.self, forKey: .path)) ?? ""
         self.oldPath = try? c.decodeIfPresent(String.self, forKey: .oldPath)
@@ -6889,13 +9680,18 @@ public nonisolated struct ExtensionDiffComponent: Codable, Hashable, Sendable {
 /// A discussion: comments in order (an event is drawn as a quiet line), and a reply box when reply is set (values
 /// {body}). An older app gets a row and a text per comment.
 public nonisolated struct ExtensionCommentThreadComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var title: String?
     public var comments: [ExtensionComment]
     public var resolved: Bool?
     public var reply: ExtensionAction?
 
-    public init(key: String? = nil, title: String? = nil, comments: [ExtensionComment] = [], resolved: Bool? = nil, reply: ExtensionAction? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, title: String? = nil, comments: [ExtensionComment] = [], resolved: Bool? = nil, reply: ExtensionAction? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.title = title
         self.comments = comments
@@ -6904,6 +9700,8 @@ public nonisolated struct ExtensionCommentThreadComponent: Codable, Hashable, Se
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case title
         case comments
@@ -6913,6 +9711,8 @@ public nonisolated struct ExtensionCommentThreadComponent: Codable, Hashable, Se
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.title = try? c.decodeIfPresent(String.self, forKey: .title)
         self.comments = (try? c.decodeIfPresent([ExtensionComment].self, forKey: .comments)) ?? []
@@ -6924,13 +9724,18 @@ public nonisolated struct ExtensionCommentThreadComponent: Codable, Hashable, Se
 /// A multi-line input (Markdown) with a few buttons (comment, approve, request changes, merge): the one tapped sends
 /// the text as name, with the page's fields. An older app gets a field and a button each.
 public nonisolated struct ExtensionComposerComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var name: String
     public var placeholder: String?
     public var value: String?
     public var buttons: [ExtensionComposerButton]
 
-    public init(key: String? = nil, name: String = "", placeholder: String? = nil, value: String? = nil, buttons: [ExtensionComposerButton] = []) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, name: String = "", placeholder: String? = nil, value: String? = nil, buttons: [ExtensionComposerButton] = []) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.name = name
         self.placeholder = placeholder
@@ -6939,6 +9744,8 @@ public nonisolated struct ExtensionComposerComponent: Codable, Hashable, Sendabl
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case name
         case placeholder
@@ -6948,6 +9755,8 @@ public nonisolated struct ExtensionComposerComponent: Codable, Hashable, Sendabl
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
         self.placeholder = try? c.decodeIfPresent(String.self, forKey: .placeholder)
@@ -6960,6 +9769,9 @@ public nonisolated struct ExtensionComposerComponent: Codable, Hashable, Sendabl
 /// picture (a camera, a map) fetched through the hub. An older app gets a row with a thumbnail (url) or a line of
 /// text (ref).
 public nonisolated struct ExtensionImageComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var src: ExtensionImageSource
     /// Read out, and shown when the picture does not load.
@@ -6970,7 +9782,9 @@ public nonisolated struct ExtensionImageComponent: Codable, Hashable, Sendable {
     /// Tapping does nothing (else it shows the picture full screen).
     public var noZoom: Bool?
 
-    public init(key: String? = nil, src: ExtensionImageSource = ExtensionImageSource(), alt: String = "", caption: String? = nil, aspect: String? = nil, fit: String? = nil, noZoom: Bool? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, src: ExtensionImageSource = ExtensionImageSource(), alt: String = "", caption: String? = nil, aspect: String? = nil, fit: String? = nil, noZoom: Bool? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.src = src
         self.alt = alt
@@ -6981,6 +9795,8 @@ public nonisolated struct ExtensionImageComponent: Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case src
         case alt
@@ -6992,6 +9808,8 @@ public nonisolated struct ExtensionImageComponent: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.src = (try? c.decodeIfPresent(ExtensionImageSource.self, forKey: .src)) ?? ExtensionImageSource()
         self.alt = (try? c.decodeIfPresent(String.self, forKey: .alt)) ?? ""
@@ -7005,17 +9823,24 @@ public nonisolated struct ExtensionImageComponent: Codable, Hashable, Sendable {
 /// Tiles in columns that fit the width: two on a phone, more on wider screens, at most max_columns (4 when absent).
 /// Each tile counts as a component of the page. An older app gets a row per tile.
 public nonisolated struct ExtensionGridComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var tiles: [ExtensionTile]
     public var maxColumns: Int?
 
-    public init(key: String? = nil, tiles: [ExtensionTile] = [], maxColumns: Int? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, tiles: [ExtensionTile] = [], maxColumns: Int? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.tiles = tiles
         self.maxColumns = maxColumns
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case tiles
         case maxColumns = "max_columns"
@@ -7023,6 +9848,8 @@ public nonisolated struct ExtensionGridComponent: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.tiles = (try? c.decodeIfPresent([ExtensionTile].self, forKey: .tiles)) ?? []
         self.maxColumns = try? c.decodeIfPresent(Int.self, forKey: .maxColumns)
@@ -7032,12 +9859,17 @@ public nonisolated struct ExtensionGridComponent: Codable, Hashable, Sendable {
 /// Tiles in one line that scrolls sideways: cameras, rooms, a watchlist. Each tile counts as a component of the page.
 /// An older app gets a text (the title) and a row per tile.
 public nonisolated struct ExtensionCarouselComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     public var key: String?
     public var title: String?
     public var tiles: [ExtensionTile]
     public var width: String?
 
-    public init(key: String? = nil, title: String? = nil, tiles: [ExtensionTile] = [], width: String? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, title: String? = nil, tiles: [ExtensionTile] = [], width: String? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.title = title
         self.tiles = tiles
@@ -7045,6 +9877,8 @@ public nonisolated struct ExtensionCarouselComponent: Codable, Hashable, Sendabl
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case title
         case tiles
@@ -7053,6 +9887,8 @@ public nonisolated struct ExtensionCarouselComponent: Codable, Hashable, Sendabl
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.title = try? c.decodeIfPresent(String.self, forKey: .title)
         self.tiles = (try? c.decodeIfPresent([ExtensionTile].self, forKey: .tiles)) ?? []
@@ -7068,10 +9904,15 @@ public nonisolated struct ExtensionCarouselComponent: Codable, Hashable, Sendabl
 /// itself, a repeated edge, a cycle, a second parent in a tree, and selected or folded naming an unknown node. In a
 /// card it is a still preview that opens full screen. An older app gets a row per node in reading order, indented.
 public nonisolated struct ExtensionGraphComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     /// Keeps the person's pan, zoom and folding across redraws of the page.
     public var key: String?
     public var nodes: [ExtensionGraphNode]
     public var edges: [ExtensionGraphEdge]?
+    /// An ordered walkthrough that highlights nodes and edges already in the graph.
+    public var steps: [ExtensionGraphStep]?
     public var layout: String?
     public var direction: String?
     /// A node's id: drawn as selected, and the canvas opens centred on it.
@@ -7080,10 +9921,13 @@ public nonisolated struct ExtensionGraphComponent: Codable, Hashable, Sendable {
     /// this key.
     public var folded: [String]?
 
-    public init(key: String? = nil, nodes: [ExtensionGraphNode] = [], edges: [ExtensionGraphEdge]? = nil, layout: String? = nil, direction: String? = nil, selected: String? = nil, folded: [String]? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, nodes: [ExtensionGraphNode] = [], edges: [ExtensionGraphEdge]? = nil, steps: [ExtensionGraphStep]? = nil, layout: String? = nil, direction: String? = nil, selected: String? = nil, folded: [String]? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.nodes = nodes
         self.edges = edges
+        self.steps = steps
         self.layout = layout
         self.direction = direction
         self.selected = selected
@@ -7091,9 +9935,12 @@ public nonisolated struct ExtensionGraphComponent: Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case nodes
         case edges
+        case steps
         case layout
         case direction
         case selected
@@ -7102,9 +9949,12 @@ public nonisolated struct ExtensionGraphComponent: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.nodes = (try? c.decodeIfPresent([ExtensionGraphNode].self, forKey: .nodes)) ?? []
         self.edges = try? c.decodeIfPresent([ExtensionGraphEdge].self, forKey: .edges)
+        self.steps = try? c.decodeIfPresent([ExtensionGraphStep].self, forKey: .steps)
         self.layout = try? c.decodeIfPresent(String.self, forKey: .layout)
         self.direction = try? c.decodeIfPresent(String.self, forKey: .direction)
         self.selected = try? c.decodeIfPresent(String.self, forKey: .selected)
@@ -7221,6 +10071,35 @@ public nonisolated struct ExtensionGraphNodeLink: Codable, Hashable, Sendable {
 public nonisolated struct ExtensionGraphEdge: Codable, Hashable, Sendable {
     public var from: String
     public var to: String
+    public var label: String?
+    public var tone: String?
+
+    public init(from: String = "", to: String = "", label: String? = nil, tone: String? = nil) {
+        self.from = from
+        self.to = to
+        self.label = label
+        self.tone = tone
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case from
+        case to
+        case label
+        case tone
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.from = (try? c.decodeIfPresent(String.self, forKey: .from)) ?? ""
+        self.to = (try? c.decodeIfPresent(String.self, forKey: .to)) ?? ""
+        self.label = try? c.decodeIfPresent(String.self, forKey: .label)
+        self.tone = try? c.decodeIfPresent(String.self, forKey: .tone)
+    }
+}
+
+public nonisolated struct ExtensionGraphStepEdge: Codable, Hashable, Sendable {
+    public var from: String
+    public var to: String
 
     public init(from: String = "", to: String = "") {
         self.from = from
@@ -7236,6 +10115,35 @@ public nonisolated struct ExtensionGraphEdge: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.from = (try? c.decodeIfPresent(String.self, forKey: .from)) ?? ""
         self.to = (try? c.decodeIfPresent(String.self, forKey: .to)) ?? ""
+    }
+}
+
+public nonisolated struct ExtensionGraphStep: Codable, Hashable, Sendable {
+    public var title: String
+    public var detail: String?
+    public var nodes: [String]?
+    public var edges: [ExtensionGraphStepEdge]?
+
+    public init(title: String = "", detail: String? = nil, nodes: [String]? = nil, edges: [ExtensionGraphStepEdge]? = nil) {
+        self.title = title
+        self.detail = detail
+        self.nodes = nodes
+        self.edges = edges
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case title
+        case detail
+        case nodes
+        case edges
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
+        self.detail = try? c.decodeIfPresent(String.self, forKey: .detail)
+        self.nodes = try? c.decodeIfPresent([String].self, forKey: .nodes)
+        self.edges = try? c.decodeIfPresent([ExtensionGraphStepEdge].self, forKey: .edges)
     }
 }
 
@@ -7263,6 +10171,9 @@ public nonisolated enum ExtensionGraphDirection {
 /// above. Each pin counts as a component of the page; a view has at most one scene. In a card it is a still preview
 /// that opens full screen. An older app gets the poster as an image, or without one a row per pin.
 public nonisolated struct ExtensionSceneComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     /// Keeps the person's camera across redraws of the page.
     public var key: String?
     /// What the model shows, in a sentence: read out first, and shown when it cannot be drawn.
@@ -7276,7 +10187,9 @@ public nonisolated struct ExtensionSceneComponent: Codable, Hashable, Sendable {
     public var labels: [ExtensionSceneLabel]?
     public var pins: [ExtensionScenePin]?
 
-    public init(key: String? = nil, alt: String = "", caption: String? = nil, poster: ExtensionImageSource? = nil, camera: ExtensionSceneCamera? = nil, shapes: [ExtensionSceneShape] = [], labels: [ExtensionSceneLabel]? = nil, pins: [ExtensionScenePin]? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, alt: String = "", caption: String? = nil, poster: ExtensionImageSource? = nil, camera: ExtensionSceneCamera? = nil, shapes: [ExtensionSceneShape] = [], labels: [ExtensionSceneLabel]? = nil, pins: [ExtensionScenePin]? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.alt = alt
         self.caption = caption
@@ -7288,6 +10201,8 @@ public nonisolated struct ExtensionSceneComponent: Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case alt
         case caption
@@ -7300,6 +10215,8 @@ public nonisolated struct ExtensionSceneComponent: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.alt = (try? c.decodeIfPresent(String.self, forKey: .alt)) ?? ""
         self.caption = try? c.decodeIfPresent(String.self, forKey: .caption)
@@ -7368,12 +10285,29 @@ public nonisolated enum ExtensionSceneShape: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let t = (try? decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)) ?? ""
+        let decode: (Decoder, String) -> Self
         switch t {
-        case "box": self = (try? ExtensionSceneBox(from: decoder)).map { .box($0) } ?? .unknown(kind: t)
-        case "cylinder": self = (try? ExtensionSceneCylinder(from: decoder)).map { .cylinder($0) } ?? .unknown(kind: t)
-        case "prism": self = (try? ExtensionScenePrism(from: decoder)).map { .prism($0) } ?? .unknown(kind: t)
-        default: self = .unknown(kind: t)
+        case "box": decode = Self.decodeBox
+        case "cylinder": decode = Self.decodeCylinder
+        case "prism": decode = Self.decodePrism
+        default: self = .unknown(kind: t); return
         }
+        self = decode(decoder, t)
+    }
+
+    @inline(never)
+    private static func decodeBox(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionSceneBox(from: decoder)).map { .box($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeCylinder(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionSceneCylinder(from: decoder)).map { .cylinder($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodePrism(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionScenePrism(from: decoder)).map { .prism($0) } ?? .unknown(kind: tag)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -7649,6 +10583,9 @@ public nonisolated enum ExtensionSceneWarmth {
 /// views; tapping opens an interactive sheet unless static is true. An older app gets the caption, route summaries,
 /// marker rows and links.
 public nonisolated struct ExtensionMapComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
     /// Keeps camera state across redraws of the page.
     public var key: String?
     public var title: String?
@@ -7666,7 +10603,9 @@ public nonisolated struct ExtensionMapComponent: Codable, Hashable, Sendable {
     /// beneath the map.
     public var showList: Bool?
 
-    public init(key: String? = nil, title: String? = nil, alt: String = "", caption: String? = nil, aspect: String? = nil, viewport: ExtensionMapViewport? = nil, markers: [ExtensionMapMarker]? = nil, routes: [ExtensionMapRoute]? = nil, links: [ExtensionMapLink]? = nil, `static`: Bool? = nil, showList: Bool? = nil) {
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, title: String? = nil, alt: String = "", caption: String? = nil, aspect: String? = nil, viewport: ExtensionMapViewport? = nil, markers: [ExtensionMapMarker]? = nil, routes: [ExtensionMapRoute]? = nil, links: [ExtensionMapLink]? = nil, `static`: Bool? = nil, showList: Bool? = nil) {
+        self.visible = visible
+        self.span = span
         self.key = key
         self.title = title
         self.alt = alt
@@ -7681,6 +10620,8 @@ public nonisolated struct ExtensionMapComponent: Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case visible
+        case span
         case key
         case title
         case alt
@@ -7696,6 +10637,8 @@ public nonisolated struct ExtensionMapComponent: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
         self.key = try? c.decodeIfPresent(String.self, forKey: .key)
         self.title = try? c.decodeIfPresent(String.self, forKey: .title)
         self.alt = (try? c.decodeIfPresent(String.self, forKey: .alt)) ?? ""
@@ -8630,14 +11573,21 @@ public nonisolated struct ExtensionAssistantView: Codable, Hashable, Sendable {
     public var view: ExtensionView
     public var createdAt: String
     public var updatedAt: String
+    /// Fail-closed context sensitivity classification for Phase 3 HTML/MCP execution routing.
+    public var sensitivity: String?
+    /// Where the card is pinned in its conversation besides where it was shown; absent for none. A conversation has
+    /// at most one pinned card.
+    public var pin: ExtensionAssistantViewPin?
 
-    public init(id: String = "", conversation: String = "", version: Int64 = 0, view: ExtensionView = ExtensionView(), createdAt: String = "", updatedAt: String = "") {
+    public init(id: String = "", conversation: String = "", version: Int64 = 0, view: ExtensionView = ExtensionView(), createdAt: String = "", updatedAt: String = "", sensitivity: String? = nil, pin: ExtensionAssistantViewPin? = nil) {
         self.id = id
         self.conversation = conversation
         self.version = version
         self.view = view
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.sensitivity = sensitivity
+        self.pin = pin
     }
 
     enum CodingKeys: String, CodingKey {
@@ -8647,6 +11597,8 @@ public nonisolated struct ExtensionAssistantView: Codable, Hashable, Sendable {
         case view
         case createdAt = "created_at"
         case updatedAt = "updated_at"
+        case sensitivity
+        case pin
     }
 
     public init(from decoder: Decoder) throws {
@@ -8657,6 +11609,44 @@ public nonisolated struct ExtensionAssistantView: Codable, Hashable, Sendable {
         self.view = (try? c.decodeIfPresent(ExtensionView.self, forKey: .view)) ?? ExtensionView()
         self.createdAt = (try? c.decodeIfPresent(String.self, forKey: .createdAt)) ?? ""
         self.updatedAt = (try? c.decodeIfPresent(String.self, forKey: .updatedAt)) ?? ""
+        self.sensitivity = try? c.decodeIfPresent(String.self, forKey: .sensitivity)
+        self.pin = try? c.decodeIfPresent(ExtensionAssistantViewPin.self, forKey: .pin)
+    }
+}
+
+/// Where a live card is pinned in its conversation (#23000): top, a bar under the conversation's header that opens to
+/// the card, in place of the card in the transcript. A client that does not draw the bar, or does not know the value,
+/// draws the card where it was shown.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionAssistantViewPin: Codable, Hashable, Sendable {
+    case top
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionAssistantViewPin] = [.top]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "top": self = .top
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .top: "top"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
     }
 }
 
@@ -8905,8 +11895,43 @@ public nonisolated struct ExtensionViewChangedError: Codable, Hashable, Sendable
     }
 }
 
-/// What a row, a button or a segmented does: ui.action with its id. An object, so later kinds of action (push or pop
-/// a page) are fields added here.
+/// Copy text on the device after a user gesture (UI version 18). A sensitive copy must not be persisted. Only clear
+/// the clipboard if it still contains this copy.
+public nonisolated struct ExtensionCopyAction: Codable, Hashable, Sendable {
+    public var text: String
+    public var sensitive: Bool?
+    public var clearAfterSeconds: Int?
+    public var label: String?
+    public var toast: String?
+
+    public init(text: String = "", sensitive: Bool? = nil, clearAfterSeconds: Int? = nil, label: String? = nil, toast: String? = nil) {
+        self.text = text
+        self.sensitive = sensitive
+        self.clearAfterSeconds = clearAfterSeconds
+        self.label = label
+        self.toast = toast
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case text
+        case sensitive
+        case clearAfterSeconds = "clear_after_seconds"
+        case label
+        case toast
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.text = (try? c.decodeIfPresent(String.self, forKey: .text)) ?? ""
+        self.sensitive = try? c.decodeIfPresent(Bool.self, forKey: .sensitive)
+        self.clearAfterSeconds = try? c.decodeIfPresent(Int.self, forKey: .clearAfterSeconds)
+        self.label = try? c.decodeIfPresent(String.self, forKey: .label)
+        self.toast = try? c.decodeIfPresent(String.self, forKey: .toast)
+    }
+}
+
+/// A row, button or control calls ui.action with its id unless it declares another behavior such as navigation, set
+/// or copy.
 public nonisolated struct ExtensionAction: Codable, Hashable, Sendable {
     public var id: String
     /// Ask the user first, in these words.
@@ -8916,20 +11941,30 @@ public nonisolated struct ExtensionAction: Codable, Hashable, Sendable {
     /// Assistant only: send this text back to the same conversation. The hub reads it from the saved view, not from
     /// the client.
     public var reply: String?
-    /// Assistant only, except that a full extension page may open persona://session/<machine>/<session> or
-    /// persona://task/<id>: an https URL or a validated persona session, task, kb or file target, opened inside the
-    /// app.
+    /// Assistant only, except that a full extension page may open persona://session/<machine>/<session>,
+    /// persona://task/<id>, persona://terminal/<machine_id>, or persona://ext-terminal/<ext_id>/<target_id>: an https
+    /// URL or a validated persona session, task, terminal, ext-terminal, kb or file target, opened inside the app.
     public var open: String?
     /// Assistant only: return one page within the card.
     public var pop: Bool?
     /// Open a page on top of this one instead of calling ui.action (an app of UI version 3; an older one calls
     /// ui.action with id).
     public var push: ExtensionPush?
-    /// Values the action carries (UI version 4): sent with the page's and the component's values, these winning on a
-    /// name they share. An older app sends none.
+    /// Local DataModel mutation map (UI version 14). Mutually exclusive with reply/open/push/pop; cannot combine with
+    /// confirm or submit; never consumes persistent reply.
+    public var set: ExtensionSetActionTarget?
+    /// Ask the user for files first: the app offers the files the page's ui contribution declares in upload
+    /// (manifest), uploads them to the hub, and sends this action with them; the extension gets them as files. An app
+    /// that does not know it sends the action without files.
+    public var upload: Bool?
+    /// Local clipboard action only. The id identifies the action, never an RPC. Do not combine with other actions,
+    /// confirm, submit or values.
+    public var copy: ExtensionCopyAction?
+    /// Values the action carries (UI version 4; BindableString entries in UI version 14): sent with the page's and
+    /// the component's values, these winning on a name they share. An older app sends none.
     public var values: [String: String]?
 
-    public init(id: String = "", confirm: String? = nil, submit: Bool? = nil, reply: String? = nil, open: String? = nil, pop: Bool? = nil, push: ExtensionPush? = nil, values: [String: String]? = nil) {
+    public init(id: String = "", confirm: String? = nil, submit: Bool? = nil, reply: String? = nil, open: String? = nil, pop: Bool? = nil, push: ExtensionPush? = nil, set: ExtensionSetActionTarget? = nil, upload: Bool? = nil, copy: ExtensionCopyAction? = nil, values: [String: String]? = nil) {
         self.id = id
         self.confirm = confirm
         self.submit = submit
@@ -8937,6 +11972,9 @@ public nonisolated struct ExtensionAction: Codable, Hashable, Sendable {
         self.open = open
         self.pop = pop
         self.push = push
+        self.set = set
+        self.upload = upload
+        self.copy = copy
         self.values = values
     }
 
@@ -8948,6 +11986,9 @@ public nonisolated struct ExtensionAction: Codable, Hashable, Sendable {
         case open
         case pop
         case push
+        case set
+        case upload
+        case copy
         case values
     }
 
@@ -8960,7 +12001,47 @@ public nonisolated struct ExtensionAction: Codable, Hashable, Sendable {
         self.open = try? c.decodeIfPresent(String.self, forKey: .open)
         self.pop = try? c.decodeIfPresent(Bool.self, forKey: .pop)
         self.push = try? c.decodeIfPresent(ExtensionPush.self, forKey: .push)
+        self.set = try? c.decodeIfPresent(ExtensionSetActionTarget.self, forKey: .set)
+        self.upload = try? c.decodeIfPresent(Bool.self, forKey: .upload)
+        self.copy = try? c.decodeIfPresent(ExtensionCopyAction.self, forKey: .copy)
         self.values = try? c.decodeIfPresent([String: String].self, forKey: .values)
+    }
+}
+
+/// How to present the destination (UI version 18): a page by default, or a sheet.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionPushPresentation: Codable, Hashable, Sendable {
+    case page
+    case sheet
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionPushPresentation] = [.page, .sheet]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "page": self = .page
+        case "sheet": self = .sheet
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .page: "page"
+        case .sheet: "sheet"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
     }
 }
 
@@ -8968,13 +12049,15 @@ public nonisolated struct ExtensionAction: Codable, Hashable, Sendable {
 /// extension_page, plugin_page or nav_page) with state. title is shown until the view comes.
 public nonisolated struct ExtensionPush: Codable, Hashable, Sendable {
     public var ui: String?
+    public var presentation: ExtensionPushPresentation?
     /// Assistant only: a page in the root View.pages. Never combined with ui or state.
     public var page: String?
     public var state: String?
     public var title: String?
 
-    public init(ui: String? = nil, page: String? = nil, state: String? = nil, title: String? = nil) {
+    public init(ui: String? = nil, presentation: ExtensionPushPresentation? = nil, page: String? = nil, state: String? = nil, title: String? = nil) {
         self.ui = ui
+        self.presentation = presentation
         self.page = page
         self.state = state
         self.title = title
@@ -8982,6 +12065,7 @@ public nonisolated struct ExtensionPush: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case ui
+        case presentation
         case page
         case state
         case title
@@ -8990,6 +12074,7 @@ public nonisolated struct ExtensionPush: Codable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.ui = try? c.decodeIfPresent(String.self, forKey: .ui)
+        self.presentation = try? c.decodeIfPresent(ExtensionPushPresentation.self, forKey: .presentation)
         self.page = try? c.decodeIfPresent(String.self, forKey: .page)
         self.state = try? c.decodeIfPresent(String.self, forKey: .state)
         self.title = try? c.decodeIfPresent(String.self, forKey: .title)
@@ -9113,8 +12198,8 @@ public nonisolated struct ExtensionAvatar: Codable, Hashable, Sendable {
     }
 }
 
-/// A small picture at the row's start: an https image the app loads without any credentials, or (UI version 6) a ref
-/// the extension serves (ui.image) through the hub; exactly one of url and ref.
+/// A small picture at the start of a row or header: an https image the app loads without any credentials, or (UI
+/// version 6) a ref the extension serves (ui.image) through the hub; exactly one of url and ref.
 public nonisolated struct ExtensionThumbnail: Codable, Hashable, Sendable {
     public var url: String?
     public var aspect: String?
@@ -9202,6 +12287,34 @@ public nonisolated struct ExtensionEmptyButton: Codable, Hashable, Sendable {
     }
 }
 
+/// One of an assistant card's counts (#23000): how many there are of one thing the card lists, its short label and
+/// its named color. The hub's words and color: a client draws them as they come, never counting the card's rows
+/// itself.
+public nonisolated struct ExtensionViewCount: Codable, Hashable, Sendable {
+    public var label: String
+    public var count: Int
+    public var color: String?
+
+    public init(label: String = "", count: Int = 0, color: String? = nil) {
+        self.label = label
+        self.count = count
+        self.color = color
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case label
+        case count
+        case color
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
+        self.count = (try? c.decodeIfPresent(Int.self, forKey: .count)) ?? 0
+        self.color = try? c.decodeIfPresent(String.self, forKey: .color)
+    }
+}
+
 public nonisolated struct ExtensionBadge: Codable, Hashable, Sendable {
     public var text: String
     public var tone: String?
@@ -9255,12 +12368,18 @@ public nonisolated struct ExtensionChartSeries: Codable, Hashable, Sendable {
     public var tone: String?
     public var points: [ExtensionChartPoint]
     public var color: String?
+    /// bar, line and area charts: this series' own kind; the chart's kind when left out.
+    public var kind: ExtensionChartSeriesKind?
+    /// bar, line and area charts: the value axis of this series; left when left out.
+    public var axis: ExtensionChartAxis?
 
-    public init(name: String? = nil, tone: String? = nil, points: [ExtensionChartPoint] = [], color: String? = nil) {
+    public init(name: String? = nil, tone: String? = nil, points: [ExtensionChartPoint] = [], color: String? = nil, kind: ExtensionChartSeriesKind? = nil, axis: ExtensionChartAxis? = nil) {
         self.name = name
         self.tone = tone
         self.points = points
         self.color = color
+        self.kind = kind
+        self.axis = axis
     }
 
     enum CodingKeys: String, CodingKey {
@@ -9268,6 +12387,8 @@ public nonisolated struct ExtensionChartSeries: Codable, Hashable, Sendable {
         case tone
         case points
         case color
+        case kind
+        case axis
     }
 
     public init(from decoder: Decoder) throws {
@@ -9276,6 +12397,73 @@ public nonisolated struct ExtensionChartSeries: Codable, Hashable, Sendable {
         self.tone = try? c.decodeIfPresent(String.self, forKey: .tone)
         self.points = (try? c.decodeIfPresent([ExtensionChartPoint].self, forKey: .points)) ?? []
         self.color = try? c.decodeIfPresent(String.self, forKey: .color)
+        self.kind = try? c.decodeIfPresent(ExtensionChartSeriesKind.self, forKey: .kind)
+        self.axis = try? c.decodeIfPresent(ExtensionChartAxis.self, forKey: .axis)
+    }
+}
+
+/// A dashed line at a value on one axis (UI version 17): a goal, a limit.
+public nonisolated struct ExtensionChartReferenceLine: Codable, Hashable, Sendable {
+    public var value: Double
+    public var label: String?
+    public var tone: String?
+    public var axis: ExtensionChartAxis?
+
+    public init(value: Double = 0, label: String? = nil, tone: String? = nil, axis: ExtensionChartAxis? = nil) {
+        self.value = value
+        self.label = label
+        self.tone = tone
+        self.axis = axis
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case value
+        case label
+        case tone
+        case axis
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.value = (try? c.decodeIfPresent(Double.self, forKey: .value)) ?? 0
+        self.label = try? c.decodeIfPresent(String.self, forKey: .label)
+        self.tone = try? c.decodeIfPresent(String.self, forKey: .tone)
+        self.axis = try? c.decodeIfPresent(ExtensionChartAxis.self, forKey: .axis)
+    }
+}
+
+/// A shaded range from one value to a higher one on one axis (UI version 17): a normal range. It does not stretch the
+/// axis.
+public nonisolated struct ExtensionChartReferenceBand: Codable, Hashable, Sendable {
+    public var from: Double
+    public var to: Double
+    public var label: String?
+    public var tone: String?
+    public var axis: ExtensionChartAxis?
+
+    public init(from: Double = 0, to: Double = 0, label: String? = nil, tone: String? = nil, axis: ExtensionChartAxis? = nil) {
+        self.from = from
+        self.to = to
+        self.label = label
+        self.tone = tone
+        self.axis = axis
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case from
+        case to
+        case label
+        case tone
+        case axis
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.from = (try? c.decodeIfPresent(Double.self, forKey: .from)) ?? 0
+        self.to = (try? c.decodeIfPresent(Double.self, forKey: .to)) ?? 0
+        self.label = try? c.decodeIfPresent(String.self, forKey: .label)
+        self.tone = try? c.decodeIfPresent(String.self, forKey: .tone)
+        self.axis = try? c.decodeIfPresent(ExtensionChartAxis.self, forKey: .axis)
     }
 }
 
@@ -9290,8 +12478,10 @@ public nonisolated struct ExtensionChartPoint: Codable, Hashable, Sendable {
     public var low: Double?
     public var close: Double?
     public var volume: Double?
+    /// No reading at this label (UI version 17): a gap, not a zero. value is then 0 and not drawn.
+    public var missing: Bool?
 
-    public init(label: String = "", value: Double = 0, display: String? = nil, open: Double? = nil, high: Double? = nil, low: Double? = nil, close: Double? = nil, volume: Double? = nil) {
+    public init(label: String = "", value: Double = 0, display: String? = nil, open: Double? = nil, high: Double? = nil, low: Double? = nil, close: Double? = nil, volume: Double? = nil, missing: Bool? = nil) {
         self.label = label
         self.value = value
         self.display = display
@@ -9300,6 +12490,7 @@ public nonisolated struct ExtensionChartPoint: Codable, Hashable, Sendable {
         self.low = low
         self.close = close
         self.volume = volume
+        self.missing = missing
     }
 
     enum CodingKeys: String, CodingKey {
@@ -9311,6 +12502,7 @@ public nonisolated struct ExtensionChartPoint: Codable, Hashable, Sendable {
         case low
         case close
         case volume
+        case missing
     }
 
     public init(from decoder: Decoder) throws {
@@ -9323,6 +12515,7 @@ public nonisolated struct ExtensionChartPoint: Codable, Hashable, Sendable {
         self.low = try? c.decodeIfPresent(Double.self, forKey: .low)
         self.close = try? c.decodeIfPresent(Double.self, forKey: .close)
         self.volume = try? c.decodeIfPresent(Double.self, forKey: .volume)
+        self.missing = try? c.decodeIfPresent(Bool.self, forKey: .missing)
     }
 }
 
@@ -9359,11 +12552,12 @@ public nonisolated struct ExtensionStat: Codable, Hashable, Sendable {
     }
 }
 
-/// What ui.action answers: a new view, a short message, an https link to open, a page to push or to pop (UI version
-/// 3), or nothing (draw again).
+/// What ui.action answers: a view, a short message, navigation, a scoped conversation intent or nothing (draw again).
 public nonisolated struct ExtensionActionResult: Codable, Hashable, Sendable {
     public var view: ExtensionView?
     public var toast: String?
+    public var protectedCopy: ExtensionProtectedCopy?
+    public var conversation: ExtensionConversationIntent?
     public var openUrl: String?
     /// Then open this page on top (after a submit: list, detail, edit).
     public var push: ExtensionPush?
@@ -9375,9 +12569,11 @@ public nonisolated struct ExtensionActionResult: Codable, Hashable, Sendable {
     /// again.
     public var items: [ExtensionComponent]?
 
-    public init(view: ExtensionView? = nil, toast: String? = nil, openUrl: String? = nil, push: ExtensionPush? = nil, pop: Bool? = nil, lines: ExtensionFileLines? = nil, items: [ExtensionComponent]? = nil) {
+    public init(view: ExtensionView? = nil, toast: String? = nil, protectedCopy: ExtensionProtectedCopy? = nil, conversation: ExtensionConversationIntent? = nil, openUrl: String? = nil, push: ExtensionPush? = nil, pop: Bool? = nil, lines: ExtensionFileLines? = nil, items: [ExtensionComponent]? = nil) {
         self.view = view
         self.toast = toast
+        self.protectedCopy = protectedCopy
+        self.conversation = conversation
         self.openUrl = openUrl
         self.push = push
         self.pop = pop
@@ -9388,6 +12584,8 @@ public nonisolated struct ExtensionActionResult: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case view
         case toast
+        case protectedCopy = "protected_copy"
+        case conversation
         case openUrl = "open_url"
         case push
         case pop
@@ -9399,6 +12597,8 @@ public nonisolated struct ExtensionActionResult: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.view = try? c.decodeIfPresent(ExtensionView.self, forKey: .view)
         self.toast = try? c.decodeIfPresent(String.self, forKey: .toast)
+        self.protectedCopy = try? c.decodeIfPresent(ExtensionProtectedCopy.self, forKey: .protectedCopy)
+        self.conversation = try? c.decodeIfPresent(ExtensionConversationIntent.self, forKey: .conversation)
         self.openUrl = try? c.decodeIfPresent(String.self, forKey: .openUrl)
         self.push = try? c.decodeIfPresent(ExtensionPush.self, forKey: .push)
         self.pop = try? c.decodeIfPresent(Bool.self, forKey: .pop)
@@ -9586,6 +12786,711 @@ public nonisolated struct ExtensionCardPart: Codable, Hashable, Sendable {
         self.label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
         self.value = (try? c.decodeIfPresent(Double.self, forKey: .value)) ?? 0
         self.note = try? c.decodeIfPresent(String.self, forKey: .note)
+    }
+}
+
+/// Presentation mode for an assistant or extension card (UI version 14).
+public nonisolated enum ExtensionViewDisplayMode {
+    public static let inline = "inline"
+    public static let sidePanel = "side_panel"
+    public static let fullscreen = "fullscreen"
+    public static let all = ["inline", "side_panel", "fullscreen"]
+}
+
+/// Fail-closed context sensitivity classification for assistant HTML/MCP cards (UI version 14).
+public nonisolated enum ExtensionViewSensitivity {
+    public static let sensitive = "sensitive"
+    public static let nonSensitive = "non_sensitive"
+    public static let all = ["sensitive", "non_sensitive"]
+}
+
+/// Bounded client-local reactive data store for UI version 14 (max 32 KB UTF-8, <= 128 keys total recursively, max
+/// depth 4, max array length 256, leaf primitives only).
+public nonisolated struct ExtensionDataModel: Codable, Hashable, Sendable {
+    /// Extra keys stay at this object's level on the wire; declared fields always win.
+    public var additionalProperties: [String: JSONValue]
+
+    public init(additionalProperties: [String: JSONValue] = [:]) {
+        self.additionalProperties = additionalProperties
+    }
+
+    public init(from decoder: Decoder) throws {
+        additionalProperties = try decoder.singleValueContainer().decode([String: JSONValue].self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(additionalProperties)
+    }
+}
+
+/// Exact allowlist of 28 deterministic pure expression operators (UI version 14).
+public nonisolated enum ExtensionExprOp {
+    public static let add = "add"
+    public static let sub = "sub"
+    public static let mul = "mul"
+    public static let div = "div"
+    public static let mod = "mod"
+    public static let round = "round"
+    public static let clamp = "clamp"
+    public static let min = "min"
+    public static let max = "max"
+    public static let eq = "eq"
+    public static let ne = "ne"
+    public static let lt = "lt"
+    public static let lte = "lte"
+    public static let gt = "gt"
+    public static let gte = "gte"
+    public static let and = "and"
+    public static let or = "or"
+    public static let not = "not"
+    public static let `if` = "if"
+    public static let fmt = "fmt"
+    public static let concat = "concat"
+    public static let fixed = "fixed"
+    public static let percent = "percent"
+    public static let get = "get"
+    public static let len = "len"
+    public static let map = "map"
+    public static let index = "index"
+    public static let lookup = "lookup"
+    public static let all = ["add", "sub", "mul", "div", "mod", "round", "clamp", "min", "max", "eq", "ne", "lt", "lte", "gt", "gte", "and", "or", "not", "if", "fmt", "concat", "fixed", "percent", "get", "len", "map", "index", "lookup"]
+}
+
+/// One element of an $expr S-expression array (operator name, scalar literal, or nested $expr call) (UI version 14).
+/// Opaque JSON: An $expr array holds an allowlisted operator name followed by JSON scalar literals or recursive $expr
+/// AST nodes validated by CheckExpr.
+public typealias ExtensionExprArg = JSONValue
+
+/// Deterministic allowlisted expression call node (UI version 14): {"$expr": [op, ...args]} (array length 1..16, max
+/// AST depth 8, max 200 nodes).
+public nonisolated struct ExtensionExprCall: Codable, Hashable, Sendable {
+    public var expr: [ExtensionExprArg]
+
+    public init(expr: [ExtensionExprArg] = []) {
+        self.expr = expr
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case expr = "$expr"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.expr = (try? c.decodeIfPresent([ExtensionExprArg].self, forKey: .expr)) ?? []
+    }
+}
+
+/// Deterministic allowlisted expression AST node (max AST depth 8, max 200 nodes). Form: {"$expr": [op, ...args]} or
+/// JSON scalar.
+public typealias ExtensionExprNode = JSONValue
+
+/// String literal (<= 2000 chars) or $expr binding (UI version 14).
+public typealias ExtensionBindableString = JSONValue
+
+/// Finite number literal or $expr binding (UI version 14).
+public typealias ExtensionBindableNumber = JSONValue
+
+/// Boolean literal or $expr binding (UI version 14).
+public typealias ExtensionBindableBoolean = JSONValue
+
+/// Semantic Tone or $expr binding (UI version 14).
+public typealias ExtensionBindableTone = JSONValue
+
+/// Named Color or $expr binding (UI version 14).
+public typealias ExtensionBindableColor = JSONValue
+
+/// Local DataModel mutation map (UI version 14). Mutates 1..16 keys in View.model locally with zero Hub roundtrip and
+/// never consumes persistent reply.
+public nonisolated struct ExtensionSetActionTarget: Codable, Hashable, Sendable {
+    /// Extra keys stay at this object's level on the wire; declared fields always win.
+    public var additionalProperties: [String: JSONValue]
+
+    public init(additionalProperties: [String: JSONValue] = [:]) {
+        self.additionalProperties = additionalProperties
+    }
+
+    public init(from decoder: Decoder) throws {
+        additionalProperties = try decoder.singleValueContainer().decode([String: JSONValue].self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(additionalProperties)
+    }
+}
+
+/// Stable identifier of a cell within a cell_strip or matrix_grid (UI version 14).
+/// It encodes as the bare string.
+public nonisolated struct ExtensionCellID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// One cell of a cell_strip or matrix_grid (UI version 14).
+public nonisolated struct ExtensionCellItem: Codable, Hashable, Sendable {
+    public var id: ExtensionCellID?
+    public var label: ExtensionBindableString
+    public var value: ExtensionBindableString?
+    public var tone: ExtensionBindableTone?
+    public var color: ExtensionBindableColor?
+    public var active: ExtensionBindableBoolean?
+    public var widthRatio: ExtensionBindableNumber?
+
+    public init(id: ExtensionCellID? = nil, label: ExtensionBindableString = .null, value: ExtensionBindableString? = nil, tone: ExtensionBindableTone? = nil, color: ExtensionBindableColor? = nil, active: ExtensionBindableBoolean? = nil, widthRatio: ExtensionBindableNumber? = nil) {
+        self.id = id
+        self.label = label
+        self.value = value
+        self.tone = tone
+        self.color = color
+        self.active = active
+        self.widthRatio = widthRatio
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case label
+        case value
+        case tone
+        case color
+        case active
+        case widthRatio = "width_ratio"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try? c.decodeIfPresent(ExtensionCellID.self, forKey: .id)
+        self.label = (try? c.decodeIfPresent(ExtensionBindableString.self, forKey: .label)) ?? .null
+        self.value = try? c.decodeIfPresent(ExtensionBindableString.self, forKey: .value)
+        self.tone = try? c.decodeIfPresent(ExtensionBindableTone.self, forKey: .tone)
+        self.color = try? c.decodeIfPresent(ExtensionBindableColor.self, forKey: .color)
+        self.active = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .active)
+        self.widthRatio = try? c.decodeIfPresent(ExtensionBindableNumber.self, forKey: .widthRatio)
+    }
+}
+
+/// A horizontal strip of proportional or uniform cells for byte masks, SIMD lanes, cache lines and traffic splits (UI
+/// version 14).
+public nonisolated struct ExtensionCellStripComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
+    public var key: String?
+    public var title: String?
+    public var caption: String?
+    public var cells: [ExtensionCellItem]
+
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, title: String? = nil, caption: String? = nil, cells: [ExtensionCellItem] = []) {
+        self.visible = visible
+        self.span = span
+        self.key = key
+        self.title = title
+        self.caption = caption
+        self.cells = cells
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case visible
+        case span
+        case key
+        case title
+        case caption
+        case cells
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
+        self.key = try? c.decodeIfPresent(String.self, forKey: .key)
+        self.title = try? c.decodeIfPresent(String.self, forKey: .title)
+        self.caption = try? c.decodeIfPresent(String.self, forKey: .caption)
+        self.cells = (try? c.decodeIfPresent([ExtensionCellItem].self, forKey: .cells)) ?? []
+    }
+}
+
+/// A 2D grid of cells with optional row and column labels for matrices, attention weights and memory layouts (UI
+/// version 14).
+public nonisolated struct ExtensionMatrixGridComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
+    public var key: String?
+    public var title: String?
+    public var columns: Int
+    public var rowLabels: [ExtensionBindableString]?
+    public var colLabels: [ExtensionBindableString]?
+    public var cells: [ExtensionCellItem]
+
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, title: String? = nil, columns: Int = 0, rowLabels: [ExtensionBindableString]? = nil, colLabels: [ExtensionBindableString]? = nil, cells: [ExtensionCellItem] = []) {
+        self.visible = visible
+        self.span = span
+        self.key = key
+        self.title = title
+        self.columns = columns
+        self.rowLabels = rowLabels
+        self.colLabels = colLabels
+        self.cells = cells
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case visible
+        case span
+        case key
+        case title
+        case columns
+        case rowLabels = "row_labels"
+        case colLabels = "col_labels"
+        case cells
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
+        self.key = try? c.decodeIfPresent(String.self, forKey: .key)
+        self.title = try? c.decodeIfPresent(String.self, forKey: .title)
+        self.columns = (try? c.decodeIfPresent(Int.self, forKey: .columns)) ?? 0
+        self.rowLabels = try? c.decodeIfPresent([ExtensionBindableString].self, forKey: .rowLabels)
+        self.colLabels = try? c.decodeIfPresent([ExtensionBindableString].self, forKey: .colLabels)
+        self.cells = (try? c.decodeIfPresent([ExtensionCellItem].self, forKey: .cells)) ?? []
+    }
+}
+
+/// Allowlisted vector primitive kind inside a diagram component (UI version 14).
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionDiagramNodeKind: Codable, Hashable, Sendable {
+    case rect
+    case circle
+    case line
+    case path
+    case text
+    case group
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionDiagramNodeKind] = [.rect, .circle, .line, .path, .text, .group]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "rect": self = .rect
+        case "circle": self = .circle
+        case "line": self = .line
+        case "path": self = .path
+        case "text": self = .text
+        case "group": self = .group
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .rect: "rect"
+        case .circle: "circle"
+        case .line: "line"
+        case .path: "path"
+        case .text: "text"
+        case .group: "group"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// Horizontal text alignment inside a diagram node (UI version 14).
+public nonisolated enum ExtensionDiagramTextAnchor {
+    public static let start = "start"
+    public static let middle = "middle"
+    public static let end = "end"
+    public static let all = ["start", "middle", "end"]
+}
+
+/// One declarative vector node inside a diagram component (UI version 14). No scripts, external href/url() or
+/// foreignObject.
+public nonisolated struct ExtensionDiagramNode: Codable, Hashable, Sendable {
+    public var kind: ExtensionDiagramNodeKind
+    public var x: ExtensionBindableNumber?
+    public var y: ExtensionBindableNumber?
+    public var x2: ExtensionBindableNumber?
+    public var y2: ExtensionBindableNumber?
+    public var w: ExtensionBindableNumber?
+    public var h: ExtensionBindableNumber?
+    public var r: ExtensionBindableNumber?
+    public var rx: ExtensionBindableNumber?
+    public var d: String?
+    public var text: ExtensionBindableString?
+    public var textAnchor: String?
+    public var fillTone: ExtensionBindableTone?
+    public var fillColor: ExtensionBindableColor?
+    public var strokeTone: ExtensionBindableTone?
+    public var strokeColor: ExtensionBindableColor?
+    public var strokeWidth: ExtensionBindableNumber?
+    public var opacity: ExtensionBindableNumber?
+    public var children: [ExtensionDiagramNode]?
+
+    public init(kind: ExtensionDiagramNodeKind = .unknown(""), x: ExtensionBindableNumber? = nil, y: ExtensionBindableNumber? = nil, x2: ExtensionBindableNumber? = nil, y2: ExtensionBindableNumber? = nil, w: ExtensionBindableNumber? = nil, h: ExtensionBindableNumber? = nil, r: ExtensionBindableNumber? = nil, rx: ExtensionBindableNumber? = nil, d: String? = nil, text: ExtensionBindableString? = nil, textAnchor: String? = nil, fillTone: ExtensionBindableTone? = nil, fillColor: ExtensionBindableColor? = nil, strokeTone: ExtensionBindableTone? = nil, strokeColor: ExtensionBindableColor? = nil, strokeWidth: ExtensionBindableNumber? = nil, opacity: ExtensionBindableNumber? = nil, children: [ExtensionDiagramNode]? = nil) {
+        self.kind = kind
+        self.x = x
+        self.y = y
+        self.x2 = x2
+        self.y2 = y2
+        self.w = w
+        self.h = h
+        self.r = r
+        self.rx = rx
+        self.d = d
+        self.text = text
+        self.textAnchor = textAnchor
+        self.fillTone = fillTone
+        self.fillColor = fillColor
+        self.strokeTone = strokeTone
+        self.strokeColor = strokeColor
+        self.strokeWidth = strokeWidth
+        self.opacity = opacity
+        self.children = children
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case x
+        case y
+        case x2
+        case y2
+        case w
+        case h
+        case r
+        case rx
+        case d
+        case text
+        case textAnchor = "text_anchor"
+        case fillTone = "fill_tone"
+        case fillColor = "fill_color"
+        case strokeTone = "stroke_tone"
+        case strokeColor = "stroke_color"
+        case strokeWidth = "stroke_width"
+        case opacity
+        case children
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.kind = (try? c.decodeIfPresent(ExtensionDiagramNodeKind.self, forKey: .kind)) ?? .unknown("")
+        self.x = try? c.decodeIfPresent(ExtensionBindableNumber.self, forKey: .x)
+        self.y = try? c.decodeIfPresent(ExtensionBindableNumber.self, forKey: .y)
+        self.x2 = try? c.decodeIfPresent(ExtensionBindableNumber.self, forKey: .x2)
+        self.y2 = try? c.decodeIfPresent(ExtensionBindableNumber.self, forKey: .y2)
+        self.w = try? c.decodeIfPresent(ExtensionBindableNumber.self, forKey: .w)
+        self.h = try? c.decodeIfPresent(ExtensionBindableNumber.self, forKey: .h)
+        self.r = try? c.decodeIfPresent(ExtensionBindableNumber.self, forKey: .r)
+        self.rx = try? c.decodeIfPresent(ExtensionBindableNumber.self, forKey: .rx)
+        self.d = try? c.decodeIfPresent(String.self, forKey: .d)
+        self.text = try? c.decodeIfPresent(ExtensionBindableString.self, forKey: .text)
+        self.textAnchor = try? c.decodeIfPresent(String.self, forKey: .textAnchor)
+        self.fillTone = try? c.decodeIfPresent(ExtensionBindableTone.self, forKey: .fillTone)
+        self.fillColor = try? c.decodeIfPresent(ExtensionBindableColor.self, forKey: .fillColor)
+        self.strokeTone = try? c.decodeIfPresent(ExtensionBindableTone.self, forKey: .strokeTone)
+        self.strokeColor = try? c.decodeIfPresent(ExtensionBindableColor.self, forKey: .strokeColor)
+        self.strokeWidth = try? c.decodeIfPresent(ExtensionBindableNumber.self, forKey: .strokeWidth)
+        self.opacity = try? c.decodeIfPresent(ExtensionBindableNumber.self, forKey: .opacity)
+        self.children = try? c.decodeIfPresent([ExtensionDiagramNode].self, forKey: .children)
+    }
+}
+
+/// An allowlisted declarative vector diagram rendered natively on every client (UI version 14).
+public nonisolated struct ExtensionDiagramComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
+    public var key: String?
+    public var alt: String
+    public var viewBox: [Double]
+    public var aspect: String?
+    public var nodes: [ExtensionDiagramNode]
+
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, alt: String = "", viewBox: [Double] = [], aspect: String? = nil, nodes: [ExtensionDiagramNode] = []) {
+        self.visible = visible
+        self.span = span
+        self.key = key
+        self.alt = alt
+        self.viewBox = viewBox
+        self.aspect = aspect
+        self.nodes = nodes
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case visible
+        case span
+        case key
+        case alt
+        case viewBox = "view_box"
+        case aspect
+        case nodes
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
+        self.key = try? c.decodeIfPresent(String.self, forKey: .key)
+        self.alt = (try? c.decodeIfPresent(String.self, forKey: .alt)) ?? ""
+        self.viewBox = (try? c.decodeIfPresent([Double].self, forKey: .viewBox)) ?? []
+        self.aspect = try? c.decodeIfPresent(String.self, forKey: .aspect)
+        self.nodes = (try? c.decodeIfPresent([ExtensionDiagramNode].self, forKey: .nodes)) ?? []
+    }
+}
+
+/// Node kind inside a structured formula component (UI version 14).
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionFormulaTermKind: Codable, Hashable, Sendable {
+    case symbol
+    case op
+    case value
+    case fraction
+    case group
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionFormulaTermKind] = [.symbol, .op, .value, .fraction, .group]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "symbol": self = .symbol
+        case "op": self = .op
+        case "value": self = .value
+        case "fraction": self = .fraction
+        case "group": self = .group
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .symbol: "symbol"
+        case .op: "op"
+        case .value: "value"
+        case .fraction: "fraction"
+        case .group: "group"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// One structured term of a formula (UI version 14).
+public nonisolated struct ExtensionFormulaTerm: Codable, Hashable, Sendable {
+    public var kind: ExtensionFormulaTermKind
+    public var text: ExtensionBindableString?
+    public var sub: ExtensionBindableString?
+    public var sup: ExtensionBindableString?
+    public var tone: ExtensionBindableTone?
+    public var color: ExtensionBindableColor?
+    public var num: [ExtensionFormulaTerm]?
+    public var den: [ExtensionFormulaTerm]?
+    public var children: [ExtensionFormulaTerm]?
+
+    public init(kind: ExtensionFormulaTermKind = .unknown(""), text: ExtensionBindableString? = nil, sub: ExtensionBindableString? = nil, sup: ExtensionBindableString? = nil, tone: ExtensionBindableTone? = nil, color: ExtensionBindableColor? = nil, num: [ExtensionFormulaTerm]? = nil, den: [ExtensionFormulaTerm]? = nil, children: [ExtensionFormulaTerm]? = nil) {
+        self.kind = kind
+        self.text = text
+        self.sub = sub
+        self.sup = sup
+        self.tone = tone
+        self.color = color
+        self.num = num
+        self.den = den
+        self.children = children
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case text
+        case sub
+        case sup
+        case tone
+        case color
+        case num
+        case den
+        case children
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.kind = (try? c.decodeIfPresent(ExtensionFormulaTermKind.self, forKey: .kind)) ?? .unknown("")
+        self.text = try? c.decodeIfPresent(ExtensionBindableString.self, forKey: .text)
+        self.sub = try? c.decodeIfPresent(ExtensionBindableString.self, forKey: .sub)
+        self.sup = try? c.decodeIfPresent(ExtensionBindableString.self, forKey: .sup)
+        self.tone = try? c.decodeIfPresent(ExtensionBindableTone.self, forKey: .tone)
+        self.color = try? c.decodeIfPresent(ExtensionBindableColor.self, forKey: .color)
+        self.num = try? c.decodeIfPresent([ExtensionFormulaTerm].self, forKey: .num)
+        self.den = try? c.decodeIfPresent([ExtensionFormulaTerm].self, forKey: .den)
+        self.children = try? c.decodeIfPresent([ExtensionFormulaTerm].self, forKey: .children)
+    }
+}
+
+/// A structured mathematical or compute formula block with live $expr-bound values (UI version 14).
+public nonisolated struct ExtensionFormulaComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
+    public var key: String?
+    public var title: String?
+    public var terms: [ExtensionFormulaTerm]
+    public var caption: String?
+
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, title: String? = nil, terms: [ExtensionFormulaTerm] = [], caption: String? = nil) {
+        self.visible = visible
+        self.span = span
+        self.key = key
+        self.title = title
+        self.terms = terms
+        self.caption = caption
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case visible
+        case span
+        case key
+        case title
+        case terms
+        case caption
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
+        self.key = try? c.decodeIfPresent(String.self, forKey: .key)
+        self.title = try? c.decodeIfPresent(String.self, forKey: .title)
+        self.terms = (try? c.decodeIfPresent([ExtensionFormulaTerm].self, forKey: .terms)) ?? []
+        self.caption = try? c.decodeIfPresent(String.self, forKey: .caption)
+    }
+}
+
+/// Control bar interaction kind (UI version 14): pills or slider.
+public nonisolated enum ExtensionControlBarKind {
+    public static let pills = "pills"
+    public static let slider = "slider"
+    public static let all = ["pills", "slider"]
+}
+
+/// Scalar value assigned to View.model by a control_bar option (UI version 14).
+public typealias ExtensionControlBarValue = JSONValue
+
+/// One selectable pill option of a control_bar (UI version 14).
+public nonisolated struct ExtensionControlBarOption: Codable, Hashable, Sendable {
+    public var label: String
+    public var value: ExtensionControlBarValue
+
+    public init(label: String = "", value: ExtensionControlBarValue = .null) {
+        self.label = label
+        self.value = value
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case label
+        case value
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
+        self.value = (try? c.decodeIfPresent(ExtensionControlBarValue.self, forKey: .value)) ?? .null
+    }
+}
+
+/// A client-local reactive control bar (pills or slider) bound to a View.model key with zero Hub roundtrip (UI
+/// version 14).
+public nonisolated struct ExtensionControlBarComponent: Codable, Hashable, Sendable {
+    /// Whether to show this item. Defaults to true. A binding can read the local view model.
+    public var visible: ExtensionBindableBoolean?
+    public var span: ExtensionComponentSpan?
+    public var key: String?
+    public var kind: String
+    public var label: String?
+    public var bind: String
+    public var options: [ExtensionControlBarOption]?
+    public var min: Double?
+    public var max: Double?
+    /// Positive step size (> 0, checked by the hub).
+    public var step: Double?
+    public var unit: String?
+
+    public init(visible: ExtensionBindableBoolean? = nil, span: ExtensionComponentSpan? = nil, key: String? = nil, kind: String = "", label: String? = nil, bind: String = "", options: [ExtensionControlBarOption]? = nil, min: Double? = nil, max: Double? = nil, step: Double? = nil, unit: String? = nil) {
+        self.visible = visible
+        self.span = span
+        self.key = key
+        self.kind = kind
+        self.label = label
+        self.bind = bind
+        self.options = options
+        self.min = min
+        self.max = max
+        self.step = step
+        self.unit = unit
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case visible
+        case span
+        case key
+        case kind
+        case label
+        case bind
+        case options
+        case min
+        case max
+        case step
+        case unit
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.visible = try? c.decodeIfPresent(ExtensionBindableBoolean.self, forKey: .visible)
+        self.span = try? c.decodeIfPresent(ExtensionComponentSpan.self, forKey: .span)
+        self.key = try? c.decodeIfPresent(String.self, forKey: .key)
+        self.kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? ""
+        self.label = try? c.decodeIfPresent(String.self, forKey: .label)
+        self.bind = (try? c.decodeIfPresent(String.self, forKey: .bind)) ?? ""
+        self.options = try? c.decodeIfPresent([ExtensionControlBarOption].self, forKey: .options)
+        self.min = try? c.decodeIfPresent(Double.self, forKey: .min)
+        self.max = try? c.decodeIfPresent(Double.self, forKey: .max)
+        self.step = try? c.decodeIfPresent(Double.self, forKey: .step)
+        self.unit = try? c.decodeIfPresent(String.self, forKey: .unit)
     }
 }
 
@@ -10597,24 +14502,101 @@ public nonisolated enum ExtensionMessagingPart: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let t = (try? decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)) ?? ""
+        let decode: (Decoder, String) -> Self
         switch t {
-        case "text": self = (try? ExtensionMessagingTextPart(from: decoder)).map { .text($0) } ?? .unknown(kind: t)
-        case "mention": self = (try? ExtensionMessagingMentionPart(from: decoder)).map { .mention($0) } ?? .unknown(kind: t)
-        case "link": self = (try? ExtensionMessagingLinkPart(from: decoder)).map { .link($0) } ?? .unknown(kind: t)
-        case "emoji": self = (try? ExtensionMessagingEmojiPart(from: decoder)).map { .emoji($0) } ?? .unknown(kind: t)
-        case "sticker": self = (try? ExtensionMessagingStickerPart(from: decoder)).map { .sticker($0) } ?? .unknown(kind: t)
-        case "image": self = (try? ExtensionMessagingImagePart(from: decoder)).map { .image($0) } ?? .unknown(kind: t)
-        case "file": self = (try? ExtensionMessagingFilePart(from: decoder)).map { .file($0) } ?? .unknown(kind: t)
-        case "video": self = (try? ExtensionMessagingVideoPart(from: decoder)).map { .video($0) } ?? .unknown(kind: t)
-        case "audio": self = (try? ExtensionMessagingAudioPart(from: decoder)).map { .audio($0) } ?? .unknown(kind: t)
-        case "code": self = (try? ExtensionMessagingCodePart(from: decoder)).map { .code($0) } ?? .unknown(kind: t)
-        case "divider": self = (try? ExtensionMessagingDividerPart(from: decoder)).map { .divider($0) } ?? .unknown(kind: t)
-        case "card": self = (try? ExtensionMessagingCardPart(from: decoder)).map { .card($0) } ?? .unknown(kind: t)
-        case "forward": self = (try? ExtensionMessagingForwardPart(from: decoder)).map { .forward($0) } ?? .unknown(kind: t)
-        case "share": self = (try? ExtensionMessagingSharePart(from: decoder)).map { .share($0) } ?? .unknown(kind: t)
-        case "system": self = (try? ExtensionMessagingSystemPart(from: decoder)).map { .system($0) } ?? .unknown(kind: t)
-        default: self = .unknown(kind: t)
+        case "text": decode = Self.decodeText
+        case "mention": decode = Self.decodeMention
+        case "link": decode = Self.decodeLink
+        case "emoji": decode = Self.decodeEmoji
+        case "sticker": decode = Self.decodeSticker
+        case "image": decode = Self.decodeImage
+        case "file": decode = Self.decodeFile
+        case "video": decode = Self.decodeVideo
+        case "audio": decode = Self.decodeAudio
+        case "code": decode = Self.decodeCode
+        case "divider": decode = Self.decodeDivider
+        case "card": decode = Self.decodeCard
+        case "forward": decode = Self.decodeForward
+        case "share": decode = Self.decodeShare
+        case "system": decode = Self.decodeSystem
+        default: self = .unknown(kind: t); return
         }
+        self = decode(decoder, t)
+    }
+
+    @inline(never)
+    private static func decodeText(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingTextPart(from: decoder)).map { .text($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeMention(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingMentionPart(from: decoder)).map { .mention($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeLink(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingLinkPart(from: decoder)).map { .link($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeEmoji(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingEmojiPart(from: decoder)).map { .emoji($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeSticker(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingStickerPart(from: decoder)).map { .sticker($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeImage(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingImagePart(from: decoder)).map { .image($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeFile(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingFilePart(from: decoder)).map { .file($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeVideo(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingVideoPart(from: decoder)).map { .video($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeAudio(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingAudioPart(from: decoder)).map { .audio($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeCode(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingCodePart(from: decoder)).map { .code($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeDivider(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingDividerPart(from: decoder)).map { .divider($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeCard(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingCardPart(from: decoder)).map { .card($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeForward(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingForwardPart(from: decoder)).map { .forward($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeShare(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingSharePart(from: decoder)).map { .share($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeSystem(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionMessagingSystemPart(from: decoder)).map { .system($0) } ?? .unknown(kind: tag)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -12124,6 +16106,279 @@ public nonisolated struct ExtensionMessagingError: Codable, Hashable, Sendable {
     }
 }
 
+/// ConversationScopeID: an ID.
+/// It encodes as the bare string.
+public nonisolated struct ExtensionConversationScopeID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// WorkspaceUIID: an ID.
+/// It encodes as the bare string.
+public nonisolated struct ExtensionWorkspaceUIID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// WorkspacePromptID: an ID.
+/// It encodes as the bare string.
+public nonisolated struct ExtensionWorkspacePromptID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// A stable opaque lookup key within the installation and scope. Never encode private content, names or credentials.
+/// Possession is not authorization.
+/// It encodes as the bare string.
+public nonisolated struct ExtensionWorkspaceObjectRef: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// An expiring, immutable focus for one interaction on this object. Never a conversation key, instruction or
+/// credential.
+/// It encodes as the bare string.
+public nonisolated struct ExtensionWorkspaceContextRef: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// WorkspaceOperation: a closed set of values.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionWorkspaceOperation: Codable, Hashable, Sendable {
+    case read
+    case proposeUpdate
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionWorkspaceOperation] = [.read, .proposeUpdate]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "read": self = .read
+        case "propose_update": self = .proposeUpdate
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .read: "read"
+        case .proposeUpdate: "propose_update"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// WorkspacePresentation: a closed set of values.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionWorkspacePresentation: Codable, Hashable, Sendable {
+    case adaptive
+    case panel
+    case sheet
+    case page
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionWorkspacePresentation] = [.adaptive, .panel, .sheet, .page]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "adaptive": self = .adaptive
+        case "panel": self = .panel
+        case "sheet": self = .sheet
+        case "page": self = .page
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .adaptive: "adaptive"
+        case .panel: "panel"
+        case .sheet: "sheet"
+        case .page: "page"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// An extension-local object type, its enabled UI contributions, optional quick prompts and maximum capabilities. The
+/// host may permit less.
+public nonisolated struct ExtensionConversationScope: Codable, Hashable, Sendable {
+    public var id: ExtensionConversationScopeID
+    public var ui: [ExtensionWorkspaceUIID]
+    public var prompts: [ExtensionWorkspacePromptID]?
+    public var operations: [ExtensionWorkspaceOperation]
+
+    public init(id: ExtensionConversationScopeID = ExtensionConversationScopeID(""), ui: [ExtensionWorkspaceUIID] = [], prompts: [ExtensionWorkspacePromptID]? = nil, operations: [ExtensionWorkspaceOperation] = []) {
+        self.id = id
+        self.ui = ui
+        self.prompts = prompts
+        self.operations = operations
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case ui
+        case prompts
+        case operations
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decodeIfPresent(ExtensionConversationScopeID.self, forKey: .id)) ?? ExtensionConversationScopeID("")
+        self.ui = (try? c.decodeIfPresent([ExtensionWorkspaceUIID].self, forKey: .ui)) ?? []
+        self.prompts = try? c.decodeIfPresent([ExtensionWorkspacePromptID].self, forKey: .prompts)
+        self.operations = (try? c.decodeIfPresent([ExtensionWorkspaceOperation].self, forKey: .operations)) ?? []
+    }
+}
+
+/// Ask the host to open an object. The host chooses presentation. A quick prompt suggests an editable draft, never a
+/// send.
+public nonisolated struct ExtensionConversationIntent: Codable, Hashable, Sendable {
+    public var scope: ExtensionConversationScopeID
+    public var objectRef: ExtensionWorkspaceObjectRef
+    public var contextRef: ExtensionWorkspaceContextRef?
+    public var promptId: ExtensionWorkspacePromptID?
+    public var presentation: ExtensionWorkspacePresentation?
+
+    public init(scope: ExtensionConversationScopeID = ExtensionConversationScopeID(""), objectRef: ExtensionWorkspaceObjectRef = ExtensionWorkspaceObjectRef(""), contextRef: ExtensionWorkspaceContextRef? = nil, promptId: ExtensionWorkspacePromptID? = nil, presentation: ExtensionWorkspacePresentation? = nil) {
+        self.scope = scope
+        self.objectRef = objectRef
+        self.contextRef = contextRef
+        self.promptId = promptId
+        self.presentation = presentation
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case scope
+        case objectRef = "object_ref"
+        case contextRef = "context_ref"
+        case promptId = "prompt_id"
+        case presentation
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.scope = (try? c.decodeIfPresent(ExtensionConversationScopeID.self, forKey: .scope)) ?? ExtensionConversationScopeID("")
+        self.objectRef = (try? c.decodeIfPresent(ExtensionWorkspaceObjectRef.self, forKey: .objectRef)) ?? ExtensionWorkspaceObjectRef("")
+        self.contextRef = try? c.decodeIfPresent(ExtensionWorkspaceContextRef.self, forKey: .contextRef)
+        self.promptId = try? c.decodeIfPresent(ExtensionWorkspacePromptID.self, forKey: .promptId)
+        self.presentation = try? c.decodeIfPresent(ExtensionWorkspacePresentation.self, forKey: .presentation)
+    }
+}
+
 /// Bounded JSON scalar, not executable content. Strings at most 4096 code points; finite numbers in the JSON-safe
 /// range.
 public typealias ExtensionUIStreamScalar = JSONValue
@@ -12315,13 +16570,35 @@ public nonisolated enum ExtensionUIStreamOperation: Codable, Hashable, Sendable 
 
     public init(from decoder: Decoder) throws {
         let t = (try? decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)) ?? ""
+        let decode: (Decoder, String) -> Self
         switch t {
-        case "replace": self = (try? ExtensionUIStreamReplace(from: decoder)).map { .replace($0) } ?? .unknown(op: t)
-        case "insert": self = (try? ExtensionUIStreamInsert(from: decoder)).map { .insert($0) } ?? .unknown(op: t)
-        case "remove": self = (try? ExtensionUIStreamRemove(from: decoder)).map { .remove($0) } ?? .unknown(op: t)
-        case "move": self = (try? ExtensionUIStreamMove(from: decoder)).map { .move($0) } ?? .unknown(op: t)
-        default: self = .unknown(op: t)
+        case "replace": decode = Self.decodeReplace
+        case "insert": decode = Self.decodeInsert
+        case "remove": decode = Self.decodeRemove
+        case "move": decode = Self.decodeMove
+        default: self = .unknown(op: t); return
         }
+        self = decode(decoder, t)
+    }
+
+    @inline(never)
+    private static func decodeReplace(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamReplace(from: decoder)).map { .replace($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodeInsert(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamInsert(from: decoder)).map { .insert($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodeRemove(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamRemove(from: decoder)).map { .remove($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodeMove(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamMove(from: decoder)).map { .move($0) } ?? .unknown(op: tag)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -12474,15 +16751,47 @@ public nonisolated enum ExtensionUIStreamRequest: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let t = (try? decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)) ?? ""
+        let decode: (Decoder, String) -> Self
         switch t {
-        case "open": self = (try? ExtensionUIStreamOpenRequest(from: decoder)).map { .open($0) } ?? .unknown(request: t)
-        case "close": self = (try? ExtensionUIStreamCloseRequest(from: decoder)).map { .close($0) } ?? .unknown(request: t)
-        case "suspend": self = (try? ExtensionUIStreamSuspendRequest(from: decoder)).map { .suspend($0) } ?? .unknown(request: t)
-        case "resume": self = (try? ExtensionUIStreamResumeRequest(from: decoder)).map { .resume($0) } ?? .unknown(request: t)
-        case "event": self = (try? ExtensionUIStreamEventRequest(from: decoder)).map { .event($0) } ?? .unknown(request: t)
-        case "snapshot": self = (try? ExtensionUIStreamSnapshotRequest(from: decoder)).map { .snapshot($0) } ?? .unknown(request: t)
-        default: self = .unknown(request: t)
+        case "open": decode = Self.decodeOpen
+        case "close": decode = Self.decodeClose
+        case "suspend": decode = Self.decodeSuspend
+        case "resume": decode = Self.decodeResume
+        case "event": decode = Self.decodeEvent
+        case "snapshot": decode = Self.decodeSnapshot
+        default: self = .unknown(request: t); return
         }
+        self = decode(decoder, t)
+    }
+
+    @inline(never)
+    private static func decodeOpen(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamOpenRequest(from: decoder)).map { .open($0) } ?? .unknown(request: tag)
+    }
+
+    @inline(never)
+    private static func decodeClose(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamCloseRequest(from: decoder)).map { .close($0) } ?? .unknown(request: tag)
+    }
+
+    @inline(never)
+    private static func decodeSuspend(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamSuspendRequest(from: decoder)).map { .suspend($0) } ?? .unknown(request: tag)
+    }
+
+    @inline(never)
+    private static func decodeResume(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamResumeRequest(from: decoder)).map { .resume($0) } ?? .unknown(request: tag)
+    }
+
+    @inline(never)
+    private static func decodeEvent(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamEventRequest(from: decoder)).map { .event($0) } ?? .unknown(request: tag)
+    }
+
+    @inline(never)
+    private static func decodeSnapshot(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamSnapshotRequest(from: decoder)).map { .snapshot($0) } ?? .unknown(request: tag)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -12726,13 +17035,15 @@ public nonisolated struct ExtensionUIStreamClientEnvelope: Codable, Hashable, Se
 /// native URL).
 public nonisolated struct ExtensionUIStreamActionResult: Codable, Hashable, Sendable {
     public var toast: String?
+    public var conversation: ExtensionConversationIntent?
     public var openUrl: String?
     public var push: ExtensionUIStreamPush?
     public var pop: Bool?
     public var lines: ExtensionUIStreamFileLines?
 
-    public init(toast: String? = nil, openUrl: String? = nil, push: ExtensionUIStreamPush? = nil, pop: Bool? = nil, lines: ExtensionUIStreamFileLines? = nil) {
+    public init(toast: String? = nil, conversation: ExtensionConversationIntent? = nil, openUrl: String? = nil, push: ExtensionUIStreamPush? = nil, pop: Bool? = nil, lines: ExtensionUIStreamFileLines? = nil) {
         self.toast = toast
+        self.conversation = conversation
         self.openUrl = openUrl
         self.push = push
         self.pop = pop
@@ -12741,6 +17052,7 @@ public nonisolated struct ExtensionUIStreamActionResult: Codable, Hashable, Send
 
     enum CodingKeys: String, CodingKey {
         case toast
+        case conversation
         case openUrl = "open_url"
         case push
         case pop
@@ -12750,6 +17062,7 @@ public nonisolated struct ExtensionUIStreamActionResult: Codable, Hashable, Send
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.toast = c.contains(.toast) ? try c.decode(String.self, forKey: .toast) : nil
+        self.conversation = c.contains(.conversation) ? try c.decode(ExtensionConversationIntent.self, forKey: .conversation) : nil
         self.openUrl = c.contains(.openUrl) ? try c.decode(String.self, forKey: .openUrl) : nil
         self.push = c.contains(.push) ? try c.decode(ExtensionUIStreamPush.self, forKey: .push) : nil
         self.pop = c.contains(.pop) ? try c.decode(Bool.self, forKey: .pop) : nil
@@ -12761,17 +17074,20 @@ public nonisolated struct ExtensionUIStreamActionResult: Codable, Hashable, Send
 /// UTF-8. Not authority to invoke an action.
 public nonisolated struct ExtensionUIStreamPush: Codable, Hashable, Sendable {
     public var ui: String?
+    public var presentation: ExtensionPushPresentation?
     public var state: String?
     public var title: String?
 
-    public init(ui: String? = nil, state: String? = nil, title: String? = nil) {
+    public init(ui: String? = nil, presentation: ExtensionPushPresentation? = nil, state: String? = nil, title: String? = nil) {
         self.ui = ui
+        self.presentation = presentation
         self.state = state
         self.title = title
     }
 
     enum CodingKeys: String, CodingKey {
         case ui
+        case presentation
         case state
         case title
     }
@@ -12779,6 +17095,7 @@ public nonisolated struct ExtensionUIStreamPush: Codable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.ui = c.contains(.ui) ? try c.decode(String.self, forKey: .ui) : nil
+        self.presentation = c.contains(.presentation) ? try c.decode(ExtensionPushPresentation.self, forKey: .presentation) : nil
         self.state = c.contains(.state) ? try c.decode(String.self, forKey: .state) : nil
         self.title = c.contains(.title) ? try c.decode(String.self, forKey: .title) : nil
     }
@@ -13052,15 +17369,47 @@ public nonisolated enum ExtensionUIStreamServerEnvelope: Codable, Hashable, Send
 
     public init(from decoder: Decoder) throws {
         let t = (try? decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)) ?? ""
+        let decode: (Decoder, String) -> Self
         switch t {
-        case "snapshot": self = (try? ExtensionUIStreamSnapshotEnvelope(from: decoder)).map { .snapshot($0) } ?? .unknown(kind: t)
-        case "delta": self = (try? ExtensionUIStreamDeltaEnvelope(from: decoder)).map { .delta($0) } ?? .unknown(kind: t)
-        case "receipt": self = (try? ExtensionUIStreamReceiptEnvelope(from: decoder)).map { .receipt($0) } ?? .unknown(kind: t)
-        case "error": self = (try? ExtensionUIStreamErrorEnvelope(from: decoder)).map { .error($0) } ?? .unknown(kind: t)
-        case "closed": self = (try? ExtensionUIStreamClosedEnvelope(from: decoder)).map { .closed($0) } ?? .unknown(kind: t)
-        case "suspended": self = (try? ExtensionUIStreamSuspendedEnvelope(from: decoder)).map { .suspended($0) } ?? .unknown(kind: t)
-        default: self = .unknown(kind: t)
+        case "snapshot": decode = Self.decodeSnapshot
+        case "delta": decode = Self.decodeDelta
+        case "receipt": decode = Self.decodeReceipt
+        case "error": decode = Self.decodeError
+        case "closed": decode = Self.decodeClosed
+        case "suspended": decode = Self.decodeSuspended
+        default: self = .unknown(kind: t); return
         }
+        self = decode(decoder, t)
+    }
+
+    @inline(never)
+    private static func decodeSnapshot(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamSnapshotEnvelope(from: decoder)).map { .snapshot($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeDelta(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamDeltaEnvelope(from: decoder)).map { .delta($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeReceipt(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamReceiptEnvelope(from: decoder)).map { .receipt($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeError(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamErrorEnvelope(from: decoder)).map { .error($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeClosed(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamClosedEnvelope(from: decoder)).map { .closed($0) } ?? .unknown(kind: tag)
+    }
+
+    @inline(never)
+    private static func decodeSuspended(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionUIStreamSuspendedEnvelope(from: decoder)).map { .suspended($0) } ?? .unknown(kind: tag)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -13135,6 +17484,437 @@ public nonisolated struct ExtensionUIPageSnapshot: Codable, Hashable, Sendable {
         self.version = try c.decode(Int64.self, forKey: .version)
         self.rootKey = try c.decode(String.self, forKey: .rootKey)
         self.view = try c.decode(ExtensionView.self, forKey: .view)
+    }
+}
+
+/// Opaque stable identifier of a stream protocol 2 surface (UI version 14). Never an authority claim or a credential.
+/// It encodes as the bare string.
+public nonisolated struct ExtensionSurfaceID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// Opens a stream protocol 2 surface in read-only mode (persistent reply/open actions locked until surface_commit
+/// passes CheckAssistantView and registration).
+public nonisolated struct ExtensionSurfaceBeginFrame: Codable, Hashable, Sendable {
+    public var `protocol`: Int
+    public var surfaceId: ExtensionSurfaceID
+    public var seq: Int64
+    public var uiVersion: Int
+    public var title: String?
+    public var fallback: String
+    public var displayMode: String?
+    public var model: ExtensionDataModel?
+
+    public init(`protocol`: Int = 0, surfaceId: ExtensionSurfaceID = ExtensionSurfaceID(""), seq: Int64 = 0, uiVersion: Int = 0, title: String? = nil, fallback: String = "", displayMode: String? = nil, model: ExtensionDataModel? = nil) {
+        self.protocol = `protocol`
+        self.surfaceId = surfaceId
+        self.seq = seq
+        self.uiVersion = uiVersion
+        self.title = title
+        self.fallback = fallback
+        self.displayMode = displayMode
+        self.model = model
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case `protocol`
+        case surfaceId = "surface_id"
+        case seq
+        case uiVersion = "ui_version"
+        case title
+        case fallback
+        case displayMode = "display_mode"
+        case model
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.protocol = (try? c.decodeIfPresent(Int.self, forKey: .`protocol`)) ?? 0
+        self.surfaceId = (try? c.decodeIfPresent(ExtensionSurfaceID.self, forKey: .surfaceId)) ?? ExtensionSurfaceID("")
+        self.seq = (try? c.decodeIfPresent(Int64.self, forKey: .seq)) ?? 0
+        self.uiVersion = (try? c.decodeIfPresent(Int.self, forKey: .uiVersion)) ?? 0
+        self.title = try? c.decodeIfPresent(String.self, forKey: .title)
+        self.fallback = (try? c.decodeIfPresent(String.self, forKey: .fallback)) ?? ""
+        self.displayMode = try? c.decodeIfPresent(String.self, forKey: .displayMode)
+        self.model = try? c.decodeIfPresent(ExtensionDataModel.self, forKey: .model)
+    }
+}
+
+/// Applies an RFC 7396 Merge Patch subset to View.model while enforcing UI v14 DataModel budgets and prototype-key
+/// rejection.
+public nonisolated struct ExtensionSurfacePatchModelFrame: Codable, Hashable, Sendable {
+    public var `protocol`: Int
+    public var surfaceId: ExtensionSurfaceID
+    public var seq: Int64
+    public var patch: ExtensionDataModel
+
+    public init(`protocol`: Int = 0, surfaceId: ExtensionSurfaceID = ExtensionSurfaceID(""), seq: Int64 = 0, patch: ExtensionDataModel = ExtensionDataModel()) {
+        self.protocol = `protocol`
+        self.surfaceId = surfaceId
+        self.seq = seq
+        self.patch = patch
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case `protocol`
+        case surfaceId = "surface_id"
+        case seq
+        case patch
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.protocol = (try? c.decodeIfPresent(Int.self, forKey: .`protocol`)) ?? 0
+        self.surfaceId = (try? c.decodeIfPresent(ExtensionSurfaceID.self, forKey: .surfaceId)) ?? ExtensionSurfaceID("")
+        self.seq = (try? c.decodeIfPresent(Int64.self, forKey: .seq)) ?? 0
+        self.patch = (try? c.decodeIfPresent(ExtensionDataModel.self, forKey: .patch)) ?? ExtensionDataModel()
+    }
+}
+
+/// Creates, updates, reorders or removes a keyed section in a stream protocol 2 surface.
+public nonisolated struct ExtensionSurfacePatchSectionFrame: Codable, Hashable, Sendable {
+    public var `protocol`: Int
+    public var surfaceId: ExtensionSurfaceID
+    public var seq: Int64
+    public var sectionKey: String
+    public var title: String?
+    public var footer: String?
+    public var beforeSection: String?
+    public var remove: Bool?
+
+    public init(`protocol`: Int = 0, surfaceId: ExtensionSurfaceID = ExtensionSurfaceID(""), seq: Int64 = 0, sectionKey: String = "", title: String? = nil, footer: String? = nil, beforeSection: String? = nil, remove: Bool? = nil) {
+        self.protocol = `protocol`
+        self.surfaceId = surfaceId
+        self.seq = seq
+        self.sectionKey = sectionKey
+        self.title = title
+        self.footer = footer
+        self.beforeSection = beforeSection
+        self.remove = remove
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case `protocol`
+        case surfaceId = "surface_id"
+        case seq
+        case sectionKey = "section_key"
+        case title
+        case footer
+        case beforeSection = "before_section"
+        case remove
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.protocol = (try? c.decodeIfPresent(Int.self, forKey: .`protocol`)) ?? 0
+        self.surfaceId = (try? c.decodeIfPresent(ExtensionSurfaceID.self, forKey: .surfaceId)) ?? ExtensionSurfaceID("")
+        self.seq = (try? c.decodeIfPresent(Int64.self, forKey: .seq)) ?? 0
+        self.sectionKey = (try? c.decodeIfPresent(String.self, forKey: .sectionKey)) ?? ""
+        self.title = try? c.decodeIfPresent(String.self, forKey: .title)
+        self.footer = try? c.decodeIfPresent(String.self, forKey: .footer)
+        self.beforeSection = try? c.decodeIfPresent(String.self, forKey: .beforeSection)
+        self.remove = try? c.decodeIfPresent(Bool.self, forKey: .remove)
+    }
+}
+
+/// Atomically inserts, replaces or removes a complete component node by section_key and item_key (never partial
+/// property merges).
+public nonisolated struct ExtensionSurfacePatchItemFrame: Codable, Hashable, Sendable {
+    public var `protocol`: Int
+    public var surfaceId: ExtensionSurfaceID
+    public var seq: Int64
+    public var sectionKey: String
+    public var itemKey: String
+    public var beforeItem: String?
+    public var item: ExtensionComponent?
+    public var remove: Bool?
+
+    public init(`protocol`: Int = 0, surfaceId: ExtensionSurfaceID = ExtensionSurfaceID(""), seq: Int64 = 0, sectionKey: String = "", itemKey: String = "", beforeItem: String? = nil, item: ExtensionComponent? = nil, remove: Bool? = nil) {
+        self.protocol = `protocol`
+        self.surfaceId = surfaceId
+        self.seq = seq
+        self.sectionKey = sectionKey
+        self.itemKey = itemKey
+        self.beforeItem = beforeItem
+        self.item = item
+        self.remove = remove
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case `protocol`
+        case surfaceId = "surface_id"
+        case seq
+        case sectionKey = "section_key"
+        case itemKey = "item_key"
+        case beforeItem = "before_item"
+        case item
+        case remove
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.protocol = (try? c.decodeIfPresent(Int.self, forKey: .`protocol`)) ?? 0
+        self.surfaceId = (try? c.decodeIfPresent(ExtensionSurfaceID.self, forKey: .surfaceId)) ?? ExtensionSurfaceID("")
+        self.seq = (try? c.decodeIfPresent(Int64.self, forKey: .seq)) ?? 0
+        self.sectionKey = (try? c.decodeIfPresent(String.self, forKey: .sectionKey)) ?? ""
+        self.itemKey = (try? c.decodeIfPresent(String.self, forKey: .itemKey)) ?? ""
+        self.beforeItem = try? c.decodeIfPresent(String.self, forKey: .beforeItem)
+        self.item = try? c.decodeIfPresent(ExtensionComponent.self, forKey: .item)
+        self.remove = try? c.decodeIfPresent(Bool.self, forKey: .remove)
+    }
+}
+
+/// Finalizes a stream protocol 2 surface, triggering full CheckAssistantView validation and registration.
+public nonisolated struct ExtensionSurfaceCommitFrame: Codable, Hashable, Sendable {
+    public var `protocol`: Int
+    public var surfaceId: ExtensionSurfaceID
+    public var seq: Int64
+    /// Set true by the Hub only after CheckAssistantView and durable registration succeed, lifting the read-only lock
+    /// on persistent reply/open actions.
+    public var registered: Bool?
+    public var viewKey: String?
+    public var version: Int64?
+
+    public init(`protocol`: Int = 0, surfaceId: ExtensionSurfaceID = ExtensionSurfaceID(""), seq: Int64 = 0, registered: Bool? = nil, viewKey: String? = nil, version: Int64? = nil) {
+        self.protocol = `protocol`
+        self.surfaceId = surfaceId
+        self.seq = seq
+        self.registered = registered
+        self.viewKey = viewKey
+        self.version = version
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case `protocol`
+        case surfaceId = "surface_id"
+        case seq
+        case registered
+        case viewKey = "view_key"
+        case version
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.protocol = (try? c.decodeIfPresent(Int.self, forKey: .`protocol`)) ?? 0
+        self.surfaceId = (try? c.decodeIfPresent(ExtensionSurfaceID.self, forKey: .surfaceId)) ?? ExtensionSurfaceID("")
+        self.seq = (try? c.decodeIfPresent(Int64.self, forKey: .seq)) ?? 0
+        self.registered = try? c.decodeIfPresent(Bool.self, forKey: .registered)
+        self.viewKey = try? c.decodeIfPresent(String.self, forKey: .viewKey)
+        self.version = try? c.decodeIfPresent(Int64.self, forKey: .version)
+    }
+}
+
+/// Aborts a stream protocol 2 surface safely to plain-text fallback while keeping persistent actions locked.
+public nonisolated struct ExtensionSurfaceAbortFrame: Codable, Hashable, Sendable {
+    public var `protocol`: Int
+    public var surfaceId: ExtensionSurfaceID
+    public var seq: Int64
+    public var reason: String?
+    public var fallback: String?
+
+    public init(`protocol`: Int = 0, surfaceId: ExtensionSurfaceID = ExtensionSurfaceID(""), seq: Int64 = 0, reason: String? = nil, fallback: String? = nil) {
+        self.protocol = `protocol`
+        self.surfaceId = surfaceId
+        self.seq = seq
+        self.reason = reason
+        self.fallback = fallback
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case `protocol`
+        case surfaceId = "surface_id"
+        case seq
+        case reason
+        case fallback
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.protocol = (try? c.decodeIfPresent(Int.self, forKey: .`protocol`)) ?? 0
+        self.surfaceId = (try? c.decodeIfPresent(ExtensionSurfaceID.self, forKey: .surfaceId)) ?? ExtensionSurfaceID("")
+        self.seq = (try? c.decodeIfPresent(Int64.self, forKey: .seq)) ?? 0
+        self.reason = try? c.decodeIfPresent(String.self, forKey: .reason)
+        self.fallback = try? c.decodeIfPresent(String.self, forKey: .fallback)
+    }
+}
+
+/// One JSONL frame of stream protocol 2 (UI version 14) carrying surface_id and monotonic seq.
+public nonisolated enum ExtensionSurfaceStreamFrame: Codable, Hashable, Sendable {
+    case surfaceBegin(ExtensionSurfaceBeginFrame)
+    case patchModel(ExtensionSurfacePatchModelFrame)
+    case patchSection(ExtensionSurfacePatchSectionFrame)
+    case patchItem(ExtensionSurfacePatchItemFrame)
+    case surfaceCommit(ExtensionSurfaceCommitFrame)
+    case surfaceAbort(ExtensionSurfaceAbortFrame)
+    /// A op this app does not know, or a variant it could not read: reject the entire request.
+    case unknown(op: String)
+
+    public static let ops = ["surface_begin", "patch_model", "patch_section", "patch_item", "surface_commit", "surface_abort"]
+
+    /// The UI version that brought each op.
+    public static let since: [String: Int] = ["surface_begin": 14, "patch_model": 14, "patch_section": 14, "patch_item": 14, "surface_commit": 14, "surface_abort": 14]
+
+    private enum TagKey: String, CodingKey {
+        case tag = "op"
+    }
+
+    public var op: String {
+        switch self {
+        case .surfaceBegin: "surface_begin"
+        case .patchModel: "patch_model"
+        case .patchSection: "patch_section"
+        case .patchItem: "patch_item"
+        case .surfaceCommit: "surface_commit"
+        case .surfaceAbort: "surface_abort"
+        case .unknown(let t): t
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let t = (try? decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)) ?? ""
+        let decode: (Decoder, String) -> Self
+        switch t {
+        case "surface_begin": decode = Self.decodeSurfaceBegin
+        case "patch_model": decode = Self.decodePatchModel
+        case "patch_section": decode = Self.decodePatchSection
+        case "patch_item": decode = Self.decodePatchItem
+        case "surface_commit": decode = Self.decodeSurfaceCommit
+        case "surface_abort": decode = Self.decodeSurfaceAbort
+        default: self = .unknown(op: t); return
+        }
+        self = decode(decoder, t)
+    }
+
+    @inline(never)
+    private static func decodeSurfaceBegin(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionSurfaceBeginFrame(from: decoder)).map { .surfaceBegin($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodePatchModel(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionSurfacePatchModelFrame(from: decoder)).map { .patchModel($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodePatchSection(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionSurfacePatchSectionFrame(from: decoder)).map { .patchSection($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodePatchItem(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionSurfacePatchItemFrame(from: decoder)).map { .patchItem($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodeSurfaceCommit(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionSurfaceCommitFrame(from: decoder)).map { .surfaceCommit($0) } ?? .unknown(op: tag)
+    }
+
+    @inline(never)
+    private static func decodeSurfaceAbort(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? ExtensionSurfaceAbortFrame(from: decoder)).map { .surfaceAbort($0) } ?? .unknown(op: tag)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        switch self {
+        case .surfaceBegin(let v): try v.encode(to: encoder)
+        case .patchModel(let v): try v.encode(to: encoder)
+        case .patchSection(let v): try v.encode(to: encoder)
+        case .patchItem(let v): try v.encode(to: encoder)
+        case .surfaceCommit(let v): try v.encode(to: encoder)
+        case .surfaceAbort(let v): try v.encode(to: encoder)
+        case .unknown: break
+        }
+        var c = encoder.container(keyedBy: TagKey.self)
+        try c.encode(op, forKey: .tag)
+    }
+}
+
+/// WebSocket event type of a stream protocol 2 surface envelope.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionSurfaceStreamEnvelopeType: Codable, Hashable, Sendable {
+    case assistantSurfaceStream
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionSurfaceStreamEnvelopeType] = [.assistantSurfaceStream]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "assistant_surface_stream": self = .assistantSurfaceStream
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .assistantSurfaceStream: "assistant_surface_stream"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// Hub-relayed WebSocket envelope for assistant stream protocol 2 surface updates.
+public nonisolated struct ExtensionSurfaceStreamEnvelope: Codable, Hashable, Sendable {
+    public var type: ExtensionSurfaceStreamEnvelopeType
+    public var conversation: String
+    public var surfaceId: ExtensionSurfaceID
+    /// True while streaming or aborted; becomes false only on a Hub-verified surface_commit with registered: true.
+    public var readonly: Bool
+    public var frame: ExtensionSurfaceStreamFrame?
+
+    public init(type: ExtensionSurfaceStreamEnvelopeType = .unknown(""), conversation: String = "", surfaceId: ExtensionSurfaceID = ExtensionSurfaceID(""), readonly: Bool = false, frame: ExtensionSurfaceStreamFrame? = nil) {
+        self.type = type
+        self.conversation = conversation
+        self.surfaceId = surfaceId
+        self.readonly = readonly
+        self.frame = frame
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case type
+        case conversation
+        case surfaceId = "surface_id"
+        case readonly
+        case frame
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.type = (try? c.decodeIfPresent(ExtensionSurfaceStreamEnvelopeType.self, forKey: .type)) ?? .unknown("")
+        self.conversation = (try? c.decodeIfPresent(String.self, forKey: .conversation)) ?? ""
+        self.surfaceId = (try? c.decodeIfPresent(ExtensionSurfaceID.self, forKey: .surfaceId)) ?? ExtensionSurfaceID("")
+        self.readonly = (try? c.decodeIfPresent(Bool.self, forKey: .readonly)) ?? false
+        self.frame = try? c.decodeIfPresent(ExtensionSurfaceStreamFrame.self, forKey: .frame)
     }
 }
 
@@ -15329,6 +20109,769 @@ public nonisolated struct ExtensionCloudError: Codable, Hashable, Sendable {
     }
 }
 
+/// A computer's id at the hub.
+/// It encodes as the bare string.
+public nonisolated struct ExtensionCodeIntelMachineID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// What a symbol is, in the provider's own word (function, method, struct, class, interface, variable, constant,
+/// field…): a label to show and pick an icon by, not a closed set.
+/// It encodes as the bare string.
+public nonisolated struct ExtensionCodeIntelSymbolKind: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(_ rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public var description: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// Whether a language's server is there on the computer: ok, missing (its program is not installed: binary names it)
+/// or disabled (the user switched it off).
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionCodeIntelLanguageStatus: Codable, Hashable, Sendable {
+    case ok
+    case missing
+    case disabled
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionCodeIntelLanguageStatus] = [.ok, .missing, .disabled]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "ok": self = .ok
+        case "missing": self = .missing
+        case "disabled": self = .disabled
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .ok: "ok"
+        case .missing: "missing"
+        case .disabled: "disabled"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// Why a provider did not answer, as its program returns it in the error's code: invalid (the question is malformed,
+/// or a file outside every repository came without repo), not_found (no such file), forbidden (the provider does not
+/// read this path: outside the repositories it was set up with, or a secret), unsupported (no language it knows has
+/// this file), stale (the file changed since the viewer read it: data is CodeIntelStaleData), machine_offline (the
+/// computer is not connected), unavailable (anything else that may pass).
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionCodeIntelErrorCode: Codable, Hashable, Sendable {
+    case invalid
+    case notFound
+    case forbidden
+    case unsupported
+    case stale
+    case machineOffline
+    case unavailable
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionCodeIntelErrorCode] = [.invalid, .notFound, .forbidden, .unsupported, .stale, .machineOffline, .unavailable]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "invalid": self = .invalid
+        case "not_found": self = .notFound
+        case "forbidden": self = .forbidden
+        case "unsupported": self = .unsupported
+        case "stale": self = .stale
+        case "machine_offline": self = .machineOffline
+        case "unavailable": self = .unavailable
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .invalid: "invalid"
+        case .notFound: "not_found"
+        case .forbidden: "forbidden"
+        case .unsupported: "unsupported"
+        case .stale: "stale"
+        case .machineOffline: "machine_offline"
+        case .unavailable: "unavailable"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// A stale error's data: the file's revision now, for the viewer to read it again.
+public nonisolated struct ExtensionCodeIntelStaleData: Codable, Hashable, Sendable {
+    public var revision: String
+
+    public init(revision: String = "") {
+        self.revision = revision
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case revision
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.revision = (try? c.decodeIfPresent(String.self, forKey: .revision)) ?? ""
+    }
+}
+
+/// One language a provider knows on a computer, and whether its server is there.
+public nonisolated struct ExtensionCodeIntelLanguage: Codable, Hashable, Sendable {
+    public var lang: String
+    public var status: ExtensionCodeIntelLanguageStatus
+    /// The server program it runs, or would run once installed.
+    public var binary: String?
+
+    public init(lang: String = "", status: ExtensionCodeIntelLanguageStatus = .unknown(""), binary: String? = nil) {
+        self.lang = lang
+        self.status = status
+        self.binary = binary
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case lang
+        case status
+        case binary
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.lang = (try? c.decodeIfPresent(String.self, forKey: .lang)) ?? ""
+        self.status = (try? c.decodeIfPresent(ExtensionCodeIntelLanguageStatus.self, forKey: .status)) ?? .unknown("")
+        self.binary = try? c.decodeIfPresent(String.self, forKey: .binary)
+    }
+}
+
+/// code_intel.status's parameters: whether the provider works on this computer.
+public nonisolated struct ExtensionCodeIntelStatusParams: Codable, Hashable, Sendable {
+    public var contribution: ExtensionCodeIntelligenceContributionID
+    public var machine: ExtensionCodeIntelMachineID
+    public var uiLang: String?
+
+    public init(contribution: ExtensionCodeIntelligenceContributionID = ExtensionCodeIntelligenceContributionID(""), machine: ExtensionCodeIntelMachineID = ExtensionCodeIntelMachineID(""), uiLang: String? = nil) {
+        self.contribution = contribution
+        self.machine = machine
+        self.uiLang = uiLang
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case contribution
+        case machine
+        case uiLang = "ui_lang"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.contribution = (try? c.decodeIfPresent(ExtensionCodeIntelligenceContributionID.self, forKey: .contribution)) ?? ExtensionCodeIntelligenceContributionID("")
+        self.machine = (try? c.decodeIfPresent(ExtensionCodeIntelMachineID.self, forKey: .machine)) ?? ExtensionCodeIntelMachineID("")
+        self.uiLang = try? c.decodeIfPresent(String.self, forKey: .uiLang)
+    }
+}
+
+/// code_intel.status's answer: available false says the provider does not work on this computer now; languages are
+/// the ones it knows there, roots the folders it reads.
+public nonisolated struct ExtensionCodeIntelStatusResult: Codable, Hashable, Sendable {
+    public var available: Bool
+    public var languages: [ExtensionCodeIntelLanguage]?
+    public var roots: [String]?
+
+    public init(available: Bool = false, languages: [ExtensionCodeIntelLanguage]? = nil, roots: [String]? = nil) {
+        self.available = available
+        self.languages = languages
+        self.roots = roots
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case available
+        case languages
+        case roots
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.available = (try? c.decodeIfPresent(Bool.self, forKey: .available)) ?? false
+        self.languages = try? c.decodeIfPresent([ExtensionCodeIntelLanguage].self, forKey: .languages)
+        self.roots = try? c.decodeIfPresent([String].self, forKey: .roots)
+    }
+}
+
+/// The parameters of code_intel.definition, implementation, references and hover: a place in a file. path is
+/// absolute; repo is the repository it belongs to when the provider cannot tell from path (a file of a toolchain
+/// reached by an earlier answer: send that answer's repo back); revision the viewer's FileContent.revision.
+public nonisolated struct ExtensionCodeIntelPositionParams: Codable, Hashable, Sendable {
+    public var contribution: ExtensionCodeIntelligenceContributionID
+    public var machine: ExtensionCodeIntelMachineID
+    public var path: String
+    public var repo: String?
+    public var line: Int
+    public var col: Int
+    public var revision: String?
+    public var uiLang: String?
+
+    public init(contribution: ExtensionCodeIntelligenceContributionID = ExtensionCodeIntelligenceContributionID(""), machine: ExtensionCodeIntelMachineID = ExtensionCodeIntelMachineID(""), path: String = "", repo: String? = nil, line: Int = 0, col: Int = 0, revision: String? = nil, uiLang: String? = nil) {
+        self.contribution = contribution
+        self.machine = machine
+        self.path = path
+        self.repo = repo
+        self.line = line
+        self.col = col
+        self.revision = revision
+        self.uiLang = uiLang
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case contribution
+        case machine
+        case path
+        case repo
+        case line
+        case col
+        case revision
+        case uiLang = "ui_lang"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.contribution = (try? c.decodeIfPresent(ExtensionCodeIntelligenceContributionID.self, forKey: .contribution)) ?? ExtensionCodeIntelligenceContributionID("")
+        self.machine = (try? c.decodeIfPresent(ExtensionCodeIntelMachineID.self, forKey: .machine)) ?? ExtensionCodeIntelMachineID("")
+        self.path = (try? c.decodeIfPresent(String.self, forKey: .path)) ?? ""
+        self.repo = try? c.decodeIfPresent(String.self, forKey: .repo)
+        self.line = (try? c.decodeIfPresent(Int.self, forKey: .line)) ?? 0
+        self.col = (try? c.decodeIfPresent(Int.self, forKey: .col)) ?? 0
+        self.revision = try? c.decodeIfPresent(String.self, forKey: .revision)
+        self.uiLang = try? c.decodeIfPresent(String.self, forKey: .uiLang)
+    }
+}
+
+/// code_intel.symbols's parameters: a whole file, with repo and revision as in CodeIntelPositionParams.
+public nonisolated struct ExtensionCodeIntelFileParams: Codable, Hashable, Sendable {
+    public var contribution: ExtensionCodeIntelligenceContributionID
+    public var machine: ExtensionCodeIntelMachineID
+    public var path: String
+    public var repo: String?
+    public var revision: String?
+    public var uiLang: String?
+
+    public init(contribution: ExtensionCodeIntelligenceContributionID = ExtensionCodeIntelligenceContributionID(""), machine: ExtensionCodeIntelMachineID = ExtensionCodeIntelMachineID(""), path: String = "", repo: String? = nil, revision: String? = nil, uiLang: String? = nil) {
+        self.contribution = contribution
+        self.machine = machine
+        self.path = path
+        self.repo = repo
+        self.revision = revision
+        self.uiLang = uiLang
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case contribution
+        case machine
+        case path
+        case repo
+        case revision
+        case uiLang = "ui_lang"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.contribution = (try? c.decodeIfPresent(ExtensionCodeIntelligenceContributionID.self, forKey: .contribution)) ?? ExtensionCodeIntelligenceContributionID("")
+        self.machine = (try? c.decodeIfPresent(ExtensionCodeIntelMachineID.self, forKey: .machine)) ?? ExtensionCodeIntelMachineID("")
+        self.path = (try? c.decodeIfPresent(String.self, forKey: .path)) ?? ""
+        self.repo = try? c.decodeIfPresent(String.self, forKey: .repo)
+        self.revision = try? c.decodeIfPresent(String.self, forKey: .revision)
+        self.uiLang = try? c.decodeIfPresent(String.self, forKey: .uiLang)
+    }
+}
+
+/// A place an answer points at: path absolute; repo the repository it is in (empty outside every repository, such as
+/// a toolchain's sources); rel the path within repo; preview the line's text, at most 300 characters.
+public nonisolated struct ExtensionCodeIntelLocation: Codable, Hashable, Sendable {
+    public var path: String
+    public var repo: String?
+    public var rel: String?
+    public var line: Int
+    public var col: Int
+    public var preview: String?
+
+    public init(path: String = "", repo: String? = nil, rel: String? = nil, line: Int = 0, col: Int = 0, preview: String? = nil) {
+        self.path = path
+        self.repo = repo
+        self.rel = rel
+        self.line = line
+        self.col = col
+        self.preview = preview
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case path
+        case repo
+        case rel
+        case line
+        case col
+        case preview
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.path = (try? c.decodeIfPresent(String.self, forKey: .path)) ?? ""
+        self.repo = try? c.decodeIfPresent(String.self, forKey: .repo)
+        self.rel = try? c.decodeIfPresent(String.self, forKey: .rel)
+        self.line = (try? c.decodeIfPresent(Int.self, forKey: .line)) ?? 0
+        self.col = (try? c.decodeIfPresent(Int.self, forKey: .col)) ?? 0
+        self.preview = try? c.decodeIfPresent(String.self, forKey: .preview)
+    }
+}
+
+/// The answer of code_intel.definition, implementation and references: at most 200 places; word the name asked about;
+/// no_server the language whose server is not installed (not an error: the viewer offers to install it); warming true
+/// when the language's server just started and may not know the answer yet (the viewer asks once more a moment
+/// later).
+public nonisolated struct ExtensionCodeIntelLocationsResult: Codable, Hashable, Sendable {
+    public var locations: [ExtensionCodeIntelLocation]
+    public var word: String?
+    public var noServer: String?
+    public var warming: Bool?
+
+    public init(locations: [ExtensionCodeIntelLocation] = [], word: String? = nil, noServer: String? = nil, warming: Bool? = nil) {
+        self.locations = locations
+        self.word = word
+        self.noServer = noServer
+        self.warming = warming
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case locations
+        case word
+        case noServer = "no_server"
+        case warming
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.locations = (try? c.decodeIfPresent([ExtensionCodeIntelLocation].self, forKey: .locations)) ?? []
+        self.word = try? c.decodeIfPresent(String.self, forKey: .word)
+        self.noServer = try? c.decodeIfPresent(String.self, forKey: .noServer)
+        self.warming = try? c.decodeIfPresent(Bool.self, forKey: .warming)
+    }
+}
+
+/// code_intel.hover's answer: text says what the name is (at most 16 000 characters), Markdown when markdown is true;
+/// word, no_server and warming as in CodeIntelLocationsResult. An empty text says nothing is known.
+public nonisolated struct ExtensionCodeIntelHoverResult: Codable, Hashable, Sendable {
+    public var text: String
+    public var markdown: Bool?
+    public var word: String?
+    public var noServer: String?
+    public var warming: Bool?
+
+    public init(text: String = "", markdown: Bool? = nil, word: String? = nil, noServer: String? = nil, warming: Bool? = nil) {
+        self.text = text
+        self.markdown = markdown
+        self.word = word
+        self.noServer = noServer
+        self.warming = warming
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case text
+        case markdown
+        case word
+        case noServer = "no_server"
+        case warming
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.text = (try? c.decodeIfPresent(String.self, forKey: .text)) ?? ""
+        self.markdown = try? c.decodeIfPresent(Bool.self, forKey: .markdown)
+        self.word = try? c.decodeIfPresent(String.self, forKey: .word)
+        self.noServer = try? c.decodeIfPresent(String.self, forKey: .noServer)
+        self.warming = try? c.decodeIfPresent(Bool.self, forKey: .warming)
+    }
+}
+
+/// One entry of a file's outline: depth 0 is top level, 1 inside it and so on; container the enclosing symbol's name.
+public nonisolated struct ExtensionCodeIntelSymbol: Codable, Hashable, Sendable {
+    public var name: String
+    public var kind: ExtensionCodeIntelSymbolKind
+    public var detail: String?
+    public var container: String?
+    public var line: Int
+    public var col: Int
+    public var depth: Int
+
+    public init(name: String = "", kind: ExtensionCodeIntelSymbolKind = ExtensionCodeIntelSymbolKind(""), detail: String? = nil, container: String? = nil, line: Int = 0, col: Int = 0, depth: Int = 0) {
+        self.name = name
+        self.kind = kind
+        self.detail = detail
+        self.container = container
+        self.line = line
+        self.col = col
+        self.depth = depth
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case kind
+        case detail
+        case container
+        case line
+        case col
+        case depth
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        self.kind = (try? c.decodeIfPresent(ExtensionCodeIntelSymbolKind.self, forKey: .kind)) ?? ExtensionCodeIntelSymbolKind("")
+        self.detail = try? c.decodeIfPresent(String.self, forKey: .detail)
+        self.container = try? c.decodeIfPresent(String.self, forKey: .container)
+        self.line = (try? c.decodeIfPresent(Int.self, forKey: .line)) ?? 0
+        self.col = (try? c.decodeIfPresent(Int.self, forKey: .col)) ?? 0
+        self.depth = (try? c.decodeIfPresent(Int.self, forKey: .depth)) ?? 0
+    }
+}
+
+/// code_intel.symbols's answer: at most 500 symbols in the file's order; no_server and warming as in
+/// CodeIntelLocationsResult.
+public nonisolated struct ExtensionCodeIntelSymbolsResult: Codable, Hashable, Sendable {
+    public var symbols: [ExtensionCodeIntelSymbol]
+    public var noServer: String?
+    public var warming: Bool?
+
+    public init(symbols: [ExtensionCodeIntelSymbol] = [], noServer: String? = nil, warming: Bool? = nil) {
+        self.symbols = symbols
+        self.noServer = noServer
+        self.warming = warming
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case symbols
+        case noServer = "no_server"
+        case warming
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.symbols = (try? c.decodeIfPresent([ExtensionCodeIntelSymbol].self, forKey: .symbols)) ?? []
+        self.noServer = try? c.decodeIfPresent(String.self, forKey: .noServer)
+        self.warming = try? c.decodeIfPresent(Bool.self, forKey: .warming)
+    }
+}
+
+/// Why GET /api/v1/machines/{mid}/code-intel/status answered available false: no_provider (no code_intelligence
+/// provider is on), not_on_machine (the provider's program does not run on this computer), offline (the computer is
+/// not connected), failed (the provider did not answer).
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionCodeIntelUnavailableReason: Codable, Hashable, Sendable {
+    case noProvider
+    case notOnMachine
+    case offline
+    case failed
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionCodeIntelUnavailableReason] = [.noProvider, .notOnMachine, .offline, .failed]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "no_provider": self = .noProvider
+        case "not_on_machine": self = .notOnMachine
+        case "offline": self = .offline
+        case "failed": self = .failed
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .noProvider: "no_provider"
+        case .notOnMachine: "not_on_machine"
+        case .offline: "offline"
+        case .failed: "failed"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// What GET /api/v1/machines/{mid}/code-intel/status answers, always with 200: whether the file viewer offers code
+/// intelligence for this computer's files, from which provider, what it answers (capabilities), the languages it
+/// knows there and the folders it reads. available false carries reason.
+public nonisolated struct ExtensionCodeIntelState: Codable, Hashable, Sendable {
+    public var available: Bool
+    public var reason: ExtensionCodeIntelUnavailableReason?
+    public var `extension`: String?
+    public var contribution: ExtensionCodeIntelligenceContributionID?
+    public var name: String?
+    public var capabilities: [ExtensionCodeIntelCapability]?
+    public var languages: [ExtensionCodeIntelLanguage]?
+    public var roots: [String]?
+
+    public init(available: Bool = false, reason: ExtensionCodeIntelUnavailableReason? = nil, `extension`: String? = nil, contribution: ExtensionCodeIntelligenceContributionID? = nil, name: String? = nil, capabilities: [ExtensionCodeIntelCapability]? = nil, languages: [ExtensionCodeIntelLanguage]? = nil, roots: [String]? = nil) {
+        self.available = available
+        self.reason = reason
+        self.extension = `extension`
+        self.contribution = contribution
+        self.name = name
+        self.capabilities = capabilities
+        self.languages = languages
+        self.roots = roots
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case available
+        case reason
+        case `extension`
+        case contribution
+        case name
+        case capabilities
+        case languages
+        case roots
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.available = (try? c.decodeIfPresent(Bool.self, forKey: .available)) ?? false
+        self.reason = try? c.decodeIfPresent(ExtensionCodeIntelUnavailableReason.self, forKey: .reason)
+        self.extension = try? c.decodeIfPresent(String.self, forKey: .`extension`)
+        self.contribution = try? c.decodeIfPresent(ExtensionCodeIntelligenceContributionID.self, forKey: .contribution)
+        self.name = try? c.decodeIfPresent(String.self, forKey: .name)
+        self.capabilities = try? c.decodeIfPresent([ExtensionCodeIntelCapability].self, forKey: .capabilities)
+        self.languages = try? c.decodeIfPresent([ExtensionCodeIntelLanguage].self, forKey: .languages)
+        self.roots = try? c.decodeIfPresent([String].self, forKey: .roots)
+    }
+}
+
+/// The body of POST /api/v1/machines/{mid}/code-intel/definition, implementation, references and hover: a place in a
+/// file, as in CodeIntelPositionParams.
+public nonisolated struct ExtensionCodeIntelQuery: Codable, Hashable, Sendable {
+    public var path: String
+    public var repo: String?
+    public var line: Int
+    public var col: Int
+    public var revision: String?
+
+    public init(path: String = "", repo: String? = nil, line: Int = 0, col: Int = 0, revision: String? = nil) {
+        self.path = path
+        self.repo = repo
+        self.line = line
+        self.col = col
+        self.revision = revision
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case path
+        case repo
+        case line
+        case col
+        case revision
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.path = (try? c.decodeIfPresent(String.self, forKey: .path)) ?? ""
+        self.repo = try? c.decodeIfPresent(String.self, forKey: .repo)
+        self.line = (try? c.decodeIfPresent(Int.self, forKey: .line)) ?? 0
+        self.col = (try? c.decodeIfPresent(Int.self, forKey: .col)) ?? 0
+        self.revision = try? c.decodeIfPresent(String.self, forKey: .revision)
+    }
+}
+
+/// The body of POST /api/v1/machines/{mid}/code-intel/symbols: a whole file, as in CodeIntelFileParams.
+public nonisolated struct ExtensionCodeIntelFileQuery: Codable, Hashable, Sendable {
+    public var path: String
+    public var repo: String?
+    public var revision: String?
+
+    public init(path: String = "", repo: String? = nil, revision: String? = nil) {
+        self.path = path
+        self.repo = repo
+        self.revision = revision
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case path
+        case repo
+        case revision
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.path = (try? c.decodeIfPresent(String.self, forKey: .path)) ?? ""
+        self.repo = try? c.decodeIfPresent(String.self, forKey: .repo)
+        self.revision = try? c.decodeIfPresent(String.self, forKey: .revision)
+    }
+}
+
+/// The code of a code-intel route's error: invalid (400), code_intel_unavailable (404: no provider is on or ready),
+/// code_intel_not_on_machine (404), code_intel_machine_offline (409), code_intel_forbidden (403: the provider does
+/// not read this path; the viewer quietly offers nothing), code_intel_not_found (404), code_intel_unsupported (422),
+/// code_intel_stale (409: revision is the file's now), code_intel_timeout (504), code_intel_failed (502).
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum ExtensionCodeIntelRouteErrorCode: Codable, Hashable, Sendable {
+    case invalid
+    case codeIntelUnavailable
+    case codeIntelNotOnMachine
+    case codeIntelMachineOffline
+    case codeIntelForbidden
+    case codeIntelNotFound
+    case codeIntelUnsupported
+    case codeIntelStale
+    case codeIntelTimeout
+    case codeIntelFailed
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [ExtensionCodeIntelRouteErrorCode] = [.invalid, .codeIntelUnavailable, .codeIntelNotOnMachine, .codeIntelMachineOffline, .codeIntelForbidden, .codeIntelNotFound, .codeIntelUnsupported, .codeIntelStale, .codeIntelTimeout, .codeIntelFailed]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "invalid": self = .invalid
+        case "code_intel_unavailable": self = .codeIntelUnavailable
+        case "code_intel_not_on_machine": self = .codeIntelNotOnMachine
+        case "code_intel_machine_offline": self = .codeIntelMachineOffline
+        case "code_intel_forbidden": self = .codeIntelForbidden
+        case "code_intel_not_found": self = .codeIntelNotFound
+        case "code_intel_unsupported": self = .codeIntelUnsupported
+        case "code_intel_stale": self = .codeIntelStale
+        case "code_intel_timeout": self = .codeIntelTimeout
+        case "code_intel_failed": self = .codeIntelFailed
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .invalid: "invalid"
+        case .codeIntelUnavailable: "code_intel_unavailable"
+        case .codeIntelNotOnMachine: "code_intel_not_on_machine"
+        case .codeIntelMachineOffline: "code_intel_machine_offline"
+        case .codeIntelForbidden: "code_intel_forbidden"
+        case .codeIntelNotFound: "code_intel_not_found"
+        case .codeIntelUnsupported: "code_intel_unsupported"
+        case .codeIntelStale: "code_intel_stale"
+        case .codeIntelTimeout: "code_intel_timeout"
+        case .codeIntelFailed: "code_intel_failed"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// A code-intel route's error body: message is one line for people, code what the app acts on, revision the file's
+/// current revision with code_intel_stale.
+public nonisolated struct ExtensionCodeIntelError: Codable, Hashable, Sendable {
+    public var message: String
+    public var code: ExtensionCodeIntelRouteErrorCode
+    public var revision: String?
+
+    public init(message: String = "", code: ExtensionCodeIntelRouteErrorCode = .unknown(""), revision: String? = nil) {
+        self.message = message
+        self.code = code
+        self.revision = revision
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case message
+        case code
+        case revision
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.message = (try? c.decodeIfPresent(String.self, forKey: .message)) ?? ""
+        self.code = (try? c.decodeIfPresent(ExtensionCodeIntelRouteErrorCode.self, forKey: .code)) ?? .unknown("")
+        self.revision = try? c.decodeIfPresent(String.self, forKey: .revision)
+    }
+}
+
 public nonisolated enum ExtensionWireSchemas {
-    public static let json = ###"{"stream.schema.json":{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"stream.schema.json","title":"Extension native UI stream protocol","description":"Native UI stream protocol 1 (#5956). Server-only JSX execution, manager-owned sessions and native snapshots/deltas over the existing authenticated app WebSocket. Engine activation remains subject to independent sandbox gates. Empty deltas may retain a version for unchanged non-event work or advance exactly one to consume every accepted/ambiguous callback, including no-UI-change writes.","$defs":{"UIStreamItem":{"$ref":"view.schema.json#/$defs/Component","oneOf":[{"$ref":"view.schema.json#/$defs/TextComponent","properties":{"type":{},"key":{},"text":{},"style":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/MetricComponent","properties":{"type":{},"key":{},"label":{},"value":{},"detail":{},"tone":{},"icon":{},"icon_color":{},"spark":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/ProgressComponent","properties":{"type":{},"key":{},"label":{},"ratio":{},"detail":{},"tone":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/RowComponent","properties":{"type":{},"key":{},"title":{},"subtitle":{},"value":{},"badge":{},"action":{},"icon":{},"avatar":{},"thumbnail":{},"icon_color":{},"control":{},"actions":{},"spark":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/ButtonComponent","properties":{"type":{},"key":{},"title":{},"action":{},"role":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/LinkComponent","properties":{"type":{},"key":{},"title":{},"url":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/FieldComponent","properties":{"type":{},"key":{},"name":{},"label":{},"kind":{},"value":{},"choices":{},"placeholder":{},"earliest":{},"latest":{},"detail":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/DividerComponent","properties":{"type":{},"key":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/ChartComponent","properties":{"type":{},"key":{},"kind":{},"series":{},"title":{},"unit":{},"stacked":{},"detail":{},"center":{},"rising":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/StatGridComponent","properties":{"type":{},"key":{},"stats":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/SegmentedComponent","properties":{"type":{},"key":{},"name":{},"choices":{},"value":{},"action":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/MarkdownComponent","properties":{"type":{},"key":{},"text":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/TableComponent","properties":{"type":{},"key":{},"columns":{},"rows":{},"caption":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/EmptyComponent","properties":{"type":{},"key":{},"title":{},"detail":{},"icon":{},"button":{},"icon_color":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/LoadingComponent","properties":{"type":{},"key":{},"title":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/HeaderComponent","properties":{"type":{},"key":{},"title":{},"subtitle":{},"badges":{},"facts":{},"avatar":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/BreadcrumbComponent","properties":{"type":{},"key":{},"crumbs":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/FileTreeComponent","properties":{"type":{},"key":{},"entries":{},"selected":{},"action":{},"expand":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/CodeComponent","properties":{"type":{},"key":{},"path":{},"language":{},"text":{},"start_line":{},"highlight":{},"truncated":{},"load":{},"line_url":{},"navigate":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/DiffComponent","properties":{"type":{},"key":{},"path":{},"old_path":{},"status":{},"language":{},"additions":{},"deletions":{},"binary":{},"collapsed":{},"hunks":{},"threads":{},"load":{},"expand":{},"comment":{},"context":{},"viewed":{},"mark_viewed":{},"revision":{},"generated":{},"similarity":{},"draft":{},"suggestions":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/CommentThreadComponent","properties":{"type":{},"key":{},"title":{},"comments":{},"resolved":{},"reply":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/ComposerComponent","properties":{"type":{},"key":{},"name":{},"placeholder":{},"value":{},"buttons":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/ImageComponent","properties":{"type":{},"key":{},"src":{},"alt":{},"caption":{},"aspect":{},"fit":{},"no_zoom":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/GridComponent","properties":{"type":{},"key":{},"tiles":{},"max_columns":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/CarouselComponent","properties":{"type":{},"key":{},"title":{},"tiles":{},"width":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/GraphComponent","properties":{"type":{},"key":{},"nodes":{},"edges":{},"layout":{},"direction":{},"selected":{},"folded":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/SceneComponent","properties":{"type":{},"key":{},"alt":{},"caption":{},"poster":{},"camera":{},"shapes":{},"labels":{},"pins":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/MapComponent","properties":{"type":{},"key":{},"title":{},"alt":{},"caption":{},"aspect":{},"viewport":{},"markers":{},"routes":{},"links":{},"static":{},"show_list":{}},"additionalProperties":false}],"x-discriminator":"type","properties":{"key":{"$ref":"#/$defs/UIStreamKey"}},"required":["key"]},"UIStreamSection":{"$ref":"view.schema.json#/$defs/Section","properties":{"key":{"$ref":"#/$defs/UIStreamKey"},"title":{},"footer":{},"items":{"type":"array","maxItems":300,"items":{"$ref":"#/$defs/UIStreamItem"}},"more":{},"pane":{},"span":{},"icon":{},"icon_color":{},"link":{},"columns":{}},"required":["key"],"additionalProperties":false},"UIStreamView":{"$ref":"view.schema.json#/$defs/View","properties":{"title":{},"sections":{"type":"array","maxItems":300,"items":{"$ref":"#/$defs/UIStreamSection"}},"state":{"type":"string","maxLength":16384},"refresh_after":{},"search":{},"filter":{},"tabs":{},"layout":{},"review":{},"fallback":{},"pages":{"type":"object","maxProperties":0}},"additionalProperties":false},"UIStreamKey":{"type":"string","minLength":1,"maxLength":128,"description":"Opaque stable node key; one namespace for root, sections, components and tiles. Uniqueness and topology are reducer checks."},"UIStreamID":{"type":"string","minLength":1,"maxLength":128,"description":"Opaque session, generation, request or event identifier. Never an authority claim or a credential."},"UIStreamVersion":{"type":"integer","minimum":1,"maximum":9007199254740991,"x-go-type":"int64","description":"Positive JSON-safe integer. Monotonic within an epoch; rotate the epoch before exhaustion. Ordering is a reducer check."},"UIStreamScalar":{"oneOf":[{"type":"null"},{"type":"boolean"},{"type":"number","minimum":-9007199254740991,"maximum":9007199254740991},{"type":"string","maxLength":4096}],"x-untagged":true,"x-json-value":true,"description":"Bounded JSON scalar, not executable content. Strings at most 4096 code points; finite numbers in the JSON-safe range."},"UIStreamValue":{"oneOf":[{"$ref":"#/$defs/UIStreamScalar"},{"type":"array","items":{"$ref":"#/$defs/UIStreamScalar"},"maxItems":64},{"type":"object","additionalProperties":{"$ref":"#/$defs/UIStreamScalar"},"propertyNames":{"type":"string","minLength":1,"maxLength":128},"maxProperties":64}],"x-untagged":true,"x-json-value":true,"description":"Interaction value: scalar, scalar array or scalar map only (one container level). No functions, callbacks, binary data or nested containers. Never send credentials or secret field contents."},"UIStreamCapability":{"type":"object","properties":{"protocol":{"type":"integer","const":1},"components":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64},"maxItems":64,"uniqueItems":true}},"required":["protocol","components"],"additionalProperties":false,"x-preserve-required":true,"description":"Client opt-in for protocol 1 plus supported native component tags. ui_version alone does not opt in. Declaration is not runtime support."},"UIStreamSnapshot":{"type":"object","properties":{"protocol":{"type":"integer","const":1},"session":{"$ref":"#/$defs/UIStreamID"},"epoch":{"$ref":"#/$defs/UIStreamID"},"version":{"$ref":"#/$defs/UIStreamVersion"},"root_key":{"$ref":"#/$defs/UIStreamKey"},"view":{"$ref":"#/$defs/UIStreamView"}},"required":["protocol","session","epoch","version","root_key","view"],"additionalProperties":false,"x-preserve-required":true,"description":"Full authoritative tree before deltas, including after resume or recovery. Keys required on sections/items; tiles and global uniqueness need semantic validation."},"UIStreamDelta":{"type":"object","properties":{"protocol":{"type":"integer","const":1},"session":{"$ref":"#/$defs/UIStreamID"},"epoch":{"$ref":"#/$defs/UIStreamID"},"base_version":{"$ref":"#/$defs/UIStreamVersion"},"version":{"$ref":"#/$defs/UIStreamVersion"},"operations":{"type":"array","items":{"$ref":"#/$defs/UIStreamOperation"},"maxItems":256}},"required":["protocol","session","epoch","base_version","version","operations"],"additionalProperties":false,"x-preserve-required":true,"description":"Atomic batch, at most 256 operations. An explicit empty batch keeps the version for a non-event no-op or advances exactly one revision as an accepted or ambiguous callback fence. Validate against a staged whole tree before committing. Ordering/equality are reducer checks."},"UIStreamEvent":{"type":"object","properties":{"protocol":{"type":"integer","const":1},"session":{"$ref":"#/$defs/UIStreamID"},"epoch":{"$ref":"#/$defs/UIStreamID"},"version":{"$ref":"#/$defs/UIStreamVersion"},"event_id":{"$ref":"#/$defs/UIStreamID"},"key":{"$ref":"#/$defs/UIStreamKey"},"action":{"$ref":"#/$defs/UIStreamID","description":"Opaque registered callback Action.id for this node and event slot; never callback code or an authority claim."},"event":{"type":"string","enum":["press","change","submit"]},"value":{"$ref":"#/$defs/UIStreamValue"}},"required":["protocol","session","epoch","version","event_id","key","action","event","value"],"additionalProperties":false,"x-preserve-required":true,"description":"Authenticated owner interaction for the displayed generation/version. Deduplicate event_id before writes. Validate action against the saved node/event slot, then resolve its callback server-side; no callback code or secrets in this payload."},"UIStreamOperation":{"oneOf":[{"$ref":"#/$defs/UIStreamReplace"},{"$ref":"#/$defs/UIStreamInsert"},{"$ref":"#/$defs/UIStreamRemove"},{"$ref":"#/$defs/UIStreamMove"}],"x-discriminator":"op","x-preserve-required":true,"x-unknown-policy":"recover","description":"Atomic native tree operation. Unknown operations invalidate the entire batch and require a snapshot, never skipping. Tiles update by replacing their containing grid/carousel."},"UIStreamReplace":{"type":"object","properties":{"op":{"const":"replace"},"key":{"$ref":"#/$defs/UIStreamKey"},"view":{"$ref":"#/$defs/UIStreamView"},"section":{"$ref":"#/$defs/UIStreamSection"},"item":{"$ref":"#/$defs/UIStreamItem"}},"required":["op","key"],"additionalProperties":false,"description":"Replace a complete node/subtree; omitted properties are cleared. Exactly one payload, matching the target kind and key.","oneOf":[{"required":["view"]},{"required":["section"]},{"required":["item"]}]},"UIStreamInsert":{"type":"object","properties":{"op":{"const":"insert"},"parent":{"$ref":"#/$defs/UIStreamKey"},"before":{"$ref":"#/$defs/UIStreamKey"},"section":{"$ref":"#/$defs/UIStreamSection"},"item":{"$ref":"#/$defs/UIStreamItem"}},"required":["op","parent"],"additionalProperties":false,"description":"Insert a section under root or item under section. before names a destination sibling; omitted means append.","oneOf":[{"required":["section"]},{"required":["item"]}]},"UIStreamRemove":{"type":"object","properties":{"op":{"const":"remove"},"key":{"$ref":"#/$defs/UIStreamKey"}},"required":["op","key"],"additionalProperties":false,"description":"Remove a node and its subtree, never the root. Existence/root checks are semantic."},"UIStreamMove":{"type":"object","properties":{"op":{"const":"move"},"key":{"$ref":"#/$defs/UIStreamKey"},"parent":{"$ref":"#/$defs/UIStreamKey"},"before":{"$ref":"#/$defs/UIStreamKey"}},"required":["op","key","parent"],"additionalProperties":false,"description":"Move a section/item subtree. No cycles, tile moves or wrong parent kinds. Omitted before appends."},"UIStreamRequest":{"oneOf":[{"$ref":"#/$defs/UIStreamOpenRequest"},{"$ref":"#/$defs/UIStreamCloseRequest"},{"$ref":"#/$defs/UIStreamSuspendRequest"},{"$ref":"#/$defs/UIStreamResumeRequest"},{"$ref":"#/$defs/UIStreamEventRequest"},{"$ref":"#/$defs/UIStreamSnapshotRequest"}],"x-discriminator":"request","x-preserve-required":true,"x-unknown-policy":"reject","description":"Owner-bound lifecycle request over the authenticated WebSocket. The transport supplies principal/hub identity; never trust an owner field from JSON. No endpoint or runtime is enabled by these contracts."},"UIStreamOpenRequest":{"type":"object","properties":{"request":{"const":"open"},"protocol":{"type":"integer","const":1},"request_id":{"$ref":"#/$defs/UIStreamID"},"extension":{"$ref":"#/$defs/UIStreamID"},"contribution":{"$ref":"#/$defs/UIStreamID"},"context":{"$ref":"protocol.schema.json#/$defs/UIContext"},"state":{"type":"string","maxLength":16384}},"required":["request","protocol","request_id","extension","contribution","context","state"],"additionalProperties":false,"description":"Reauthorize the extension/contribution and explicit context.stream capability; allocate an owner-bound session and send a snapshot before deltas."},"UIStreamCloseRequest":{"type":"object","properties":{"request":{"const":"close"},"protocol":{"type":"integer","const":1},"request_id":{"$ref":"#/$defs/UIStreamID"},"session":{"$ref":"#/$defs/UIStreamID"},"epoch":{"$ref":"#/$defs/UIStreamID"}},"required":["request","protocol","request_id","session","epoch"],"additionalProperties":false,"description":"Idempotent for unknown/already closed owned sessions; unmount and release state, callbacks and effects."},"UIStreamSuspendRequest":{"type":"object","properties":{"request":{"const":"suspend"},"protocol":{"type":"integer","const":1},"request_id":{"$ref":"#/$defs/UIStreamID"},"session":{"$ref":"#/$defs/UIStreamID"},"epoch":{"$ref":"#/$defs/UIStreamID"}},"required":["request","protocol","request_id","session","epoch"],"additionalProperties":false,"description":"Stop UI intervals/polling and bound pending work. Service work is independent of visibility."},"UIStreamResumeRequest":{"type":"object","properties":{"request":{"const":"resume"},"protocol":{"type":"integer","const":1},"request_id":{"$ref":"#/$defs/UIStreamID"},"session":{"$ref":"#/$defs/UIStreamID"},"epoch":{"$ref":"#/$defs/UIStreamID"},"version":{"$ref":"#/$defs/UIStreamVersion"}},"required":["request","protocol","request_id","session","epoch","version"],"additionalProperties":false,"description":"Reauthorize the owned session, discard stale delta chains and send a fresh snapshot before further deltas."},"UIStreamEventRequest":{"type":"object","properties":{"request":{"const":"event"},"protocol":{"type":"integer","const":1},"request_id":{"$ref":"#/$defs/UIStreamID"},"interaction":{"$ref":"#/$defs/UIStreamEvent"}},"required":["request","protocol","request_id","interaction"],"additionalProperties":false,"description":"Authorize and deduplicate the interaction before invoking its registered server-side callback. request_id is correlation, not write deduplication."},"UIStreamSnapshotRequest":{"type":"object","properties":{"request":{"const":"snapshot"},"protocol":{"type":"integer","const":1},"request_id":{"$ref":"#/$defs/UIStreamID"},"session":{"$ref":"#/$defs/UIStreamID"},"epoch":{"$ref":"#/$defs/UIStreamID"},"version":{"$ref":"#/$defs/UIStreamVersion"}},"required":["request","protocol","request_id","session","epoch","version"],"additionalProperties":false,"description":"Read-only recovery request: reauthorize and send a complete snapshot, never replay an interaction or write."},"UIStreamClientEnvelope":{"type":"object","additionalProperties":false,"x-preserve-required":true,"properties":{"type":{"const":"extension_ui_stream"},"manager":{"type":"string","minLength":1,"maxLength":128},"request":{"$ref":"#/$defs/UIStreamRequest"}},"required":["type"],"oneOf":[{"required":["request"]}]},"UIStreamActionResult":{"x-preserve-required":true,"allOf":[{"$ref":"view.schema.json#/$defs/ActionResult"}],"type":"object","additionalProperties":false,"properties":{"toast":{"type":"string","maxLength":2000},"open_url":{"type":"string","maxLength":4096},"push":{"$ref":"#/$defs/UIStreamPush"},"pop":{"type":"boolean"},"lines":{"$ref":"#/$defs/UIStreamFileLines"}},"description":"Bounded presentation-only subset of native ActionResult, at most 64 KiB UTF-8 JSON. Carried in the correlated event receipt and cached on replay. Clients apply it once per session/epoch/event_id, only after reaching receipt.version; never execute HTML, JavaScript or infer authorization from a result. JSX state owns view/items updates through snapshots/deltas. Manager validates push ownership and credential-free HTTPS (or its own permitted native URL)."},"UIStreamPush":{"x-preserve-required":true,"allOf":[{"$ref":"view.schema.json#/$defs/Push"}],"type":"object","additionalProperties":false,"properties":{"ui":{"type":"string","maxLength":64},"state":{"type":"string","maxLength":16384},"title":{"type":"string","maxLength":2000}},"description":"Extension-owned native Push only: no assistant page or arbitrary target. State is additionally bounded to 16 KiB UTF-8. Not authority to invoke an action."},"UIStreamFileLines":{"allOf":[{"$ref":"view.schema.json#/$defs/FileLines"}],"type":"object","additionalProperties":false,"properties":{"path":{"type":"string","minLength":1,"maxLength":4096},"side":{"$ref":"view.schema.json#/$defs/DiffSide"},"start":{"type":"integer","minimum":1,"maximum":9007199254740991},"lines":{"type":"array","maxItems":20000,"items":{"type":"string","maxLength":20000}},"total":{"type":"integer","minimum":0,"maximum":9007199254740991}},"required":["path","start","lines"],"x-preserve-required":true,"description":"Native FileLines presentation response correlated to the saved event, not filesystem access or code execution. The complete result remains limited to 64 KiB UTF-8 JSON."},"UIStreamReceipt":{"type":"object","additionalProperties":false,"x-preserve-required":true,"properties":{"session":{"type":"string","minLength":1,"maxLength":128},"epoch":{"type":"string","minLength":1,"maxLength":128},"event_id":{"type":"string","minLength":1,"maxLength":128},"version":{"type":"integer","minimum":1,"maximum":9007199254740991,"x-go-type":"int64"},"status":{"type":"string","enum":["accepted","ambiguous","rejected"]},"result":{"$ref":"#/$defs/UIStreamActionResult"}},"required":["session","epoch","event_id","version","status"]},"UIStreamFailure":{"type":"object","additionalProperties":false,"x-preserve-required":true,"properties":{"code":{"type":"string","minLength":1,"maxLength":128},"message":{"type":"string","maxLength":4096}},"required":["code","message"]},"UIStreamSnapshotEnvelope":{"type":"object","additionalProperties":false,"x-preserve-required":true,"properties":{"type":{"const":"extension_ui_stream"},"kind":{"const":"snapshot"},"request_id":{"type":"string","minLength":1,"maxLength":128},"manager":{"type":"string","minLength":1,"maxLength":128},"snapshot":{"$ref":"#/$defs/UIStreamSnapshot"}},"required":["type","kind","snapshot"]},"UIStreamDeltaEnvelope":{"type":"object","additionalProperties":false,"x-preserve-required":true,"properties":{"type":{"const":"extension_ui_stream"},"kind":{"const":"delta"},"request_id":{"type":"string","minLength":1,"maxLength":128},"manager":{"type":"string","minLength":1,"maxLength":128},"delta":{"$ref":"#/$defs/UIStreamDelta"}},"required":["type","kind","delta"]},"UIStreamReceiptEnvelope":{"type":"object","additionalProperties":false,"x-preserve-required":true,"properties":{"type":{"const":"extension_ui_stream"},"kind":{"const":"receipt"},"request_id":{"type":"string","minLength":1,"maxLength":128},"manager":{"type":"string","minLength":1,"maxLength":128},"receipt":{"$ref":"#/$defs/UIStreamReceipt"}},"required":["type","kind","receipt"]},"UIStreamErrorEnvelope":{"type":"object","additionalProperties":false,"x-preserve-required":true,"properties":{"type":{"const":"extension_ui_stream"},"kind":{"const":"error"},"request_id":{"type":"string","minLength":1,"maxLength":128},"manager":{"type":"string","minLength":1,"maxLength":128},"error":{"$ref":"#/$defs/UIStreamFailure"}},"required":["type","kind","error"]},"UIStreamClosedEnvelope":{"type":"object","additionalProperties":false,"x-preserve-required":true,"properties":{"type":{"const":"extension_ui_stream"},"kind":{"const":"closed"},"request_id":{"type":"string","minLength":1,"maxLength":128},"manager":{"type":"string","minLength":1,"maxLength":128},"session":{"type":"string","minLength":1,"maxLength":128}},"required":["type","kind","session"]},"UIStreamServerEnvelope":{"oneOf":[{"$ref":"#/$defs/UIStreamSnapshotEnvelope"},{"$ref":"#/$defs/UIStreamDeltaEnvelope"},{"$ref":"#/$defs/UIStreamReceiptEnvelope"},{"$ref":"#/$defs/UIStreamErrorEnvelope"},{"$ref":"#/$defs/UIStreamClosedEnvelope"},{"$ref":"#/$defs/UIStreamSuspendedEnvelope"}],"x-discriminator":"kind","x-preserve-required":true,"x-unknown-policy":"reject"},"UIStreamSuspendedEnvelope":{"type":"object","additionalProperties":false,"x-preserve-required":true,"properties":{"type":{"const":"extension_ui_stream"},"kind":{"const":"suspended"},"request_id":{"type":"string","minLength":1,"maxLength":128},"manager":{"type":"string","minLength":1,"maxLength":128},"session":{"type":"string","minLength":1,"maxLength":128}},"required":["type","kind","session"]},"UIPageSnapshot":{"type":"object","additionalProperties":false,"x-preserve-required":true,"properties":{"generation":{"$ref":"#/$defs/UIStreamID"},"version":{"$ref":"#/$defs/UIStreamVersion"},"rootKey":{"$ref":"#/$defs/UIStreamKey"},"view":{"$ref":"#/$defs/UIStreamView"}},"required":["generation","version","rootKey","view"],"description":"Source-process native render revision, independent of manager-owned wire revisions. Validate original JSON before fitting; never trust source recipients or owners."}}},"view.schema.json":{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"view.schema.json","title":"Extension views","description":"What an extension draws (ui.render, ui.action): a View of sections of components, drawn by every app with its own design system. Also the assistant's persona-card, which joins the components in #1850.","$defs":{"Tone":{"description":"A role color the app picks, never one of the extension's own. An unknown tone draws as neutral.","type":"string","enum":["neutral","positive","caution","danger"]},"TextStyle":{"description":"title and headline (UI version 6) are a section's big title and a small heading; an older app draws them as body.","type":"string","enum":["body","secondary","caption","code","title","headline"]},"ProgressStyle":{"description":"A progress drawing hint: bar (the default) or ring.","type":"string","enum":["bar","ring"]},"FieldKind":{"description":"date, time, datetime, multichoice and multiline are UI version 6. Values stay strings: date YYYY-MM-DD, time HH:MM (24 hours), datetime YYYY-MM-DDTHH:MM local to context.tz, multichoice a JSON array of the chosen values, multiline the text with \\n.","type":"string","enum":["text","secret","number","toggle","choice","date","time","datetime","multichoice","multiline"]},"ChartKind":{"description":"area, candlestick, donut and pie are UI version 6: an older app gets a line (an area, a candlestick's closes) or bars (a donut, a pie).","type":"string","enum":["bar","line","area","candlestick","donut","pie"]},"CandleRising":{"description":"A candlestick's rising candle: green (the default) or red, as the market writes it; the falling one is the other.","type":"string","enum":["green","red"]},"Color":{"description":"A named color (UI version 6): each app has its own of each, right in light and dark and in every style. Not a hex; an unknown one draws as the app's quiet ink. Only on badges, icons, tiles, chart series and sparks, never on text; never with a tone on the same object.","type":"string","enum":["red","orange","amber","yellow","green","teal","blue","indigo","purple","pink","gray"]},"ButtonRole":{"type":"string","enum":["normal","destructive"]},"Placement":{"description":"A slot in the apps an extension draws at (docs \"UI slots\"). extension_page is plugin_page's new name (UI version 3): the hub takes both and answers the new API with extension_page, the old one with plugin_page.","type":"string","enum":["plugin_page","launcher_section","nav_page","overview_card","machine_section","inbox_item","extension_page","widget","capsule_card"]},"Size":{"description":"How much room a view has: compact (a card), full (a page, a section), or for a widget the family it is drawn for (WidgetFamily).","type":"string","enum":["compact","full","small","medium","large","accessory_circular","accessory_rectangular","accessory_inline"]},"WidgetFamily":{"description":"A widget's size outside the app (docs \"System placements\"): a home screen widget's small / medium / large, a Lock Screen or watch face complication's accessory_*.","type":"string","enum":["small","medium","large","accessory_circular","accessory_rectangular","accessory_inline"]},"Platform":{"type":"string","enum":["ios","mac","android","web"]},"NavIcon":{"description":"The fixed icon set: a nav_page's icon, a row's, an empty state's (UI version 3 for the last two and the icons after money; 4 for those after settings; 6 for those after file, and a metric's, a tile's, a row action's; 8 a section's). Each app draws its own icon for the meaning; an unknown one draws as the default (extension; plugin is its old name).","type":"string","enum":["plugin","chart","gauge","list","bell","doc","calendar","money","extension","person","chat","mail","link","folder","star","check","warning","clock","tag","search","settings","branch","commit","code","pull_request","merge","file","home","sofa","light","power","fan","thermometer","droplet","lock","unlock","door","window","camera","video","play","pause","stop","speaker","music","tv","plug","battery","bolt","sun","moon","cloud","rain","snow","wind","leaf","car","location","robot","wifi","shield","trend_up","trend_down","wallet","bank","heart","plus","minus","trash","edit","refresh","share","info"]},"View":{"type":"object","properties":{"title":{"type":"string","maxLength":2000},"sections":{"type":"array","items":{"$ref":"#/$defs/Section"}},"state":{"type":"string","description":"The extension's own, sent back with the next render or action; at most 16 KB."},"refresh_after":{"type":"integer","minimum":0,"maximum":86400,"x-since":2,"description":"Draw again after this many seconds while on screen (30 at least; 0 never)."},"search":{"$ref":"#/$defs/Search","x-since":3},"filter":{"$ref":"#/$defs/Filter","x-since":3},"tabs":{"$ref":"#/$defs/Tabs","x-since":4},"layout":{"$ref":"#/$defs/Layout","x-since":4},"review":{"$ref":"#/$defs/Review","x-since":5},"fallback":{"type":"string","minLength":1,"maxLength":2000,"description":"Plain text for an assistant card: required by CheckAssistantView; not required for extension views."},"pages":{"type":"object","additionalProperties":{"$ref":"#/$defs/View"},"description":"Assistant card details keyed by page name; at most 8. A detail page cannot contain pages itself. Push.page refers to this root map."}},"required":["sections"]},"Section":{"type":"object","properties":{"key":{"type":"string","minLength":1,"maxLength":128,"x-since":7,"description":"Stable section identity in stream protocol 1 (UI version 7); optional for legacy snapshots."},"title":{"type":"string","maxLength":2000},"footer":{"type":"string","maxLength":2000},"items":{"type":"array","items":{"$ref":"#/$defs/Component"}},"more":{"$ref":"#/$defs/More","x-since":3},"pane":{"$ref":"#/$defs/Pane","x-since":4},"span":{"$ref":"#/$defs/SectionSpan","x-since":8},"icon":{"$ref":"#/$defs/NavIcon","x-since":8,"description":"Drawn before the title."},"icon_color":{"$ref":"#/$defs/Color","x-since":8},"link":{"$ref":"#/$defs/SectionLink","x-since":8},"columns":{"type":"integer","minimum":1,"maximum":3,"x-since":8,"description":"How many rows sit side by side in the section on a wide screen (UI version 8), in reading order; one on a narrow screen and when absent. Other components keep the whole width."}},"required":["items"]},"Component":{"description":"One component of a view, told apart by type. A type an app does not know is skipped and the rest drawn.","x-discriminator":"type","oneOf":[{"$ref":"#/$defs/TextComponent"},{"$ref":"#/$defs/MetricComponent"},{"$ref":"#/$defs/ProgressComponent"},{"$ref":"#/$defs/RowComponent"},{"$ref":"#/$defs/ButtonComponent"},{"$ref":"#/$defs/LinkComponent"},{"$ref":"#/$defs/FieldComponent"},{"$ref":"#/$defs/DividerComponent"},{"$ref":"#/$defs/ChartComponent"},{"$ref":"#/$defs/StatGridComponent"},{"$ref":"#/$defs/SegmentedComponent"},{"$ref":"#/$defs/MarkdownComponent"},{"$ref":"#/$defs/TableComponent"},{"$ref":"#/$defs/EmptyComponent"},{"$ref":"#/$defs/LoadingComponent"},{"$ref":"#/$defs/HtmlComponent"},{"$ref":"#/$defs/HeaderComponent"},{"$ref":"#/$defs/BreadcrumbComponent"},{"$ref":"#/$defs/FileTreeComponent"},{"$ref":"#/$defs/CodeComponent"},{"$ref":"#/$defs/DiffComponent"},{"$ref":"#/$defs/CommentThreadComponent"},{"$ref":"#/$defs/ComposerComponent"},{"$ref":"#/$defs/ImageComponent"},{"$ref":"#/$defs/GridComponent"},{"$ref":"#/$defs/CarouselComponent"},{"$ref":"#/$defs/GraphComponent"},{"$ref":"#/$defs/SceneComponent"},{"$ref":"#/$defs/MapComponent"}]},"TextComponent":{"description":"A paragraph.","type":"object","x-since":1,"properties":{"type":{"const":"text"},"key":{"type":"string","maxLength":128,"x-since":3},"text":{"type":"string","minLength":1,"maxLength":2000},"style":{"$ref":"#/$defs/TextStyle"}},"required":["type","text"]},"MetricComponent":{"description":"A number with its label.","type":"object","x-since":1,"properties":{"type":{"const":"metric"},"key":{"type":"string","maxLength":128,"x-since":3},"label":{"type":"string","minLength":1,"maxLength":2000},"value":{"type":"string","minLength":1,"maxLength":2000},"detail":{"type":"string","maxLength":2000},"tone":{"$ref":"#/$defs/Tone"},"icon":{"$ref":"#/$defs/NavIcon","x-since":6},"icon_color":{"$ref":"#/$defs/Color","x-since":6},"spark":{"$ref":"#/$defs/Spark","x-since":6}},"required":["type","label","value"]},"ProgressComponent":{"description":"Progress toward a goal, filled to ratio (0 to 1).","type":"object","x-since":1,"properties":{"type":{"const":"progress"},"key":{"type":"string","maxLength":128,"x-since":3},"label":{"type":"string","minLength":1,"maxLength":2000},"ratio":{"type":"number","minimum":0,"maximum":1,"x-go-pointer":true},"style":{"$ref":"#/$defs/ProgressStyle","description":"A drawing hint; omitted means bar. Apple Home Screen widgets (small, medium and large) draw ring as a ring; other surfaces draw a bar. Apps that do not recognize this field keep drawing a bar. Native stream does not accept this field."},"detail":{"type":"string","maxLength":2000},"tone":{"$ref":"#/$defs/Tone"}},"required":["type","label","ratio"]},"RowComponent":{"description":"A row of a list; with an action it can be tapped.","type":"object","x-since":1,"properties":{"type":{"const":"row"},"key":{"type":"string","maxLength":128,"x-since":3},"title":{"type":"string","minLength":1,"maxLength":2000},"subtitle":{"type":"string","maxLength":2000},"value":{"type":"string","maxLength":2000},"badge":{"$ref":"#/$defs/Badge"},"action":{"$ref":"#/$defs/Action"},"icon":{"$ref":"#/$defs/NavIcon","x-since":3,"description":"At most one of icon, avatar and thumbnail."},"avatar":{"$ref":"#/$defs/Avatar","x-since":3},"thumbnail":{"$ref":"#/$defs/Thumbnail","x-since":3},"icon_color":{"$ref":"#/$defs/Color","x-since":6},"control":{"$ref":"#/$defs/RowControl","x-since":6,"description":"A switch, a slider or a stepper; the row then has a key."},"actions":{"type":"array","minItems":1,"maxItems":4,"items":{"$ref":"#/$defs/RowAction"},"x-since":6,"description":"Extra actions in the row's menu and under a swipe: shortcuts only, the same must be possible on the page the row opens."},"spark":{"$ref":"#/$defs/Spark","x-since":6}},"required":["type","title"]},"ButtonComponent":{"description":"A button; its title never wraps.","type":"object","x-since":1,"properties":{"type":{"const":"button"},"key":{"type":"string","maxLength":128,"x-since":3},"title":{"type":"string","minLength":1,"maxLength":2000},"action":{"$ref":"#/$defs/Action"},"role":{"$ref":"#/$defs/ButtonRole"}},"required":["type","title","action"]},"LinkComponent":{"description":"A link the app opens inside itself: https only.","type":"object","x-since":1,"properties":{"type":{"const":"link"},"key":{"type":"string","maxLength":128,"x-since":3},"title":{"type":"string","minLength":1,"maxLength":2000},"url":{"type":"string","pattern":"^https://[^/?#]+"}},"required":["type","title","url"]},"FieldComponent":{"description":"An input; its value goes back under name when an action submits. A secret is never filled in.","type":"object","x-since":1,"properties":{"type":{"const":"field"},"key":{"type":"string","maxLength":128,"x-since":3},"name":{"type":"string","minLength":1},"label":{"type":"string","minLength":1,"maxLength":2000},"kind":{"$ref":"#/$defs/FieldKind"},"value":{"type":"string","maxLength":2000},"choices":{"type":"array","items":{"$ref":"#/$defs/Choice"}},"placeholder":{"type":"string","maxLength":2000},"earliest":{"type":"string","maxLength":40,"x-since":6,"description":"date, time, datetime: the first one allowed, written like value."},"latest":{"type":"string","maxLength":40,"x-since":6,"description":"date, time, datetime: the last one allowed."},"detail":{"type":"string","maxLength":2000,"x-since":6,"description":"A line of help under the field."}},"required":["type","name","label","kind"]},"DividerComponent":{"description":"A line between two groups of a section.","type":"object","x-since":1,"properties":{"type":{"const":"divider"},"key":{"type":"string","maxLength":128,"x-since":3}},"required":["type"]},"ChartComponent":{"description":"A chart: bar, line, and in UI version 6 area, candlestick, donut, pie. Every series has the same labels in the same order; with more than one series each is named. A candlestick has one series whose points all have open, high, low and close (value is the close), at most 240 of them; a donut or a pie one series of 2 to 8 points.","type":"object","x-since":2,"properties":{"type":{"const":"chart"},"key":{"type":"string","maxLength":128,"x-since":3},"kind":{"$ref":"#/$defs/ChartKind"},"series":{"type":"array","minItems":1,"maxItems":4,"items":{"$ref":"#/$defs/ChartSeries"}},"title":{"type":"string","maxLength":2000},"unit":{"type":"string","maxLength":2000},"stacked":{"type":"boolean"},"detail":{"type":"string","maxLength":2000},"center":{"type":"string","maxLength":20,"x-since":6,"description":"donut: the words in the hole (a total)."},"rising":{"$ref":"#/$defs/CandleRising","x-since":6,"description":"candlestick: the color of a rising candle."}},"required":["type","kind","series"]},"StatGridComponent":{"description":"A few numbers side by side.","type":"object","x-since":2,"properties":{"type":{"const":"stat_grid"},"key":{"type":"string","maxLength":128,"x-since":3},"stats":{"type":"array","minItems":1,"maxItems":6,"items":{"$ref":"#/$defs/Stat"}}},"required":["type","stats"]},"SegmentedComponent":{"description":"One of a few, chosen at once: its action goes with values {name: the chosen value}.","type":"object","x-since":2,"properties":{"type":{"const":"segmented"},"key":{"type":"string","maxLength":128,"x-since":3},"name":{"type":"string","minLength":1},"choices":{"type":"array","minItems":2,"maxItems":5,"items":{"$ref":"#/$defs/Choice"}},"value":{"type":"string"},"action":{"$ref":"#/$defs/Action"}},"required":["type","name","choices","value","action"]},"MarkdownComponent":{"description":"Text in a safe subset of Markdown: headings (1 to 3), paragraphs, lists, bold, italics, inline code, code blocks, quotes, https links (opened in the app). No HTML, no images, no tables (a table is a table component). An older app gets it as plain text.","type":"object","x-since":3,"properties":{"type":{"const":"markdown"},"key":{"type":"string","maxLength":128,"x-since":3},"text":{"type":"string","minLength":1,"maxLength":20000}},"required":["type","text"]},"TableComponent":{"description":"A table: 1 to 8 columns, at most 100 rows, each with as many cells as there are columns. Narrow screens scroll it sideways; cells never squeeze. An older app gets a row per line.","type":"object","x-since":3,"properties":{"type":{"const":"table"},"key":{"type":"string","maxLength":128,"x-since":3},"columns":{"type":"array","minItems":1,"maxItems":8,"items":{"$ref":"#/$defs/TableColumn"}},"rows":{"type":"array","maxItems":100,"items":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":2000}}},"caption":{"type":"string","maxLength":2000}},"required":["type","columns","rows"]},"EmptyComponent":{"description":"An empty state: nothing here yet, and maybe one thing to do about it. An older app gets a text and a button.","type":"object","x-since":3,"properties":{"type":{"const":"empty"},"key":{"type":"string","maxLength":128,"x-since":3},"title":{"type":"string","minLength":1,"maxLength":2000},"detail":{"type":"string","maxLength":2000},"icon":{"$ref":"#/$defs/NavIcon"},"button":{"$ref":"#/$defs/EmptyButton"},"icon_color":{"$ref":"#/$defs/Color","x-since":6}},"required":["type","title"]},"LoadingComponent":{"description":"Loading: the extension answers it while its data comes, then sends ui.invalidate to be drawn again. An older app gets a quiet text.","type":"object","x-since":3,"properties":{"type":{"const":"loading"},"key":{"type":"string","maxLength":128,"x-since":3},"title":{"type":"string","maxLength":2000}},"required":["type"]},"HtmlComponent":{"type":"object","x-since":4,"x-assistant-only":true,"description":"Assistant only: self-contained HTML. Execution requires an isolated, network-denying renderer; unsupported clients show the root fallback. Extensions never execute it.","properties":{"type":{"const":"html"},"key":{"type":"string","maxLength":128},"html":{"type":"string","minLength":1,"maxLength":65536},"height":{"type":"integer","minimum":160,"maximum":640},"title":{"type":"string","maxLength":2000}},"required":["type","html"]},"HeaderComponent":{"description":"A detail page's head: a big title, state badges, a line of facts (author, branches, time, size). An older app gets a text and a row per fact.","type":"object","x-since":4,"properties":{"type":{"const":"header"},"key":{"type":"string","maxLength":128},"title":{"type":"string","minLength":1,"maxLength":2000},"subtitle":{"type":"string","maxLength":2000},"badges":{"type":"array","maxItems":4,"items":{"$ref":"#/$defs/Badge"}},"facts":{"type":"array","maxItems":8,"items":{"$ref":"#/$defs/Fact"}},"avatar":{"$ref":"#/$defs/Avatar"}},"required":["type","title"]},"BreadcrumbComponent":{"description":"A path (repo / src / main.go): every crumb but the last may be tapped. An older app gets one text.","type":"object","x-since":4,"properties":{"type":{"const":"breadcrumb"},"key":{"type":"string","maxLength":128},"crumbs":{"type":"array","minItems":1,"maxItems":20,"items":{"$ref":"#/$defs/Crumb"}}},"required":["type","crumbs"]},"FileTreeComponent":{"description":"Files as a tree the app builds from their paths (a directory with one child folds into a/b/c). action opens a file (values {path}); expand loads a directory given with no entries under it (values {path}). An older app gets a row per entry.","type":"object","x-since":4,"properties":{"type":{"const":"file_tree"},"key":{"type":"string","maxLength":128},"entries":{"type":"array","maxItems":3000,"items":{"$ref":"#/$defs/TreeEntry"}},"selected":{"type":"string","maxLength":4096},"action":{"$ref":"#/$defs/Action"},"expand":{"$ref":"#/$defs/Action"}},"required":["type","entries"]},"CodeComponent":{"description":"A file's content: line numbers, the app's own syntax highlighting (language, else guessed from path), no wrapping. truncated with load: the rest comes from load (values {path, from: the next line}). An older app gets a code block.","type":"object","x-since":4,"properties":{"type":{"const":"code"},"key":{"type":"string","maxLength":128},"path":{"type":"string","maxLength":4096},"language":{"type":"string","maxLength":64},"text":{"type":"string","maxLength":200000},"start_line":{"type":"integer","minimum":1},"highlight":{"$ref":"#/$defs/LineRange"},"truncated":{"type":"boolean"},"load":{"$ref":"#/$defs/Action"},"line_url":{"type":"string","maxLength":4096,"x-since":5,"description":"An https link to lines of this file on its site, {start} and {end} standing for the lines (\u2026/blob/<sha>/a.go#L{start}-L{end})."},"navigate":{"$ref":"#/$defs/Action","x-since":13,"description":"Go to definition (UI version 13): a name in the code chosen to follow it (\u2318/Ctrl-click or \u2318/Ctrl+B on it; Alt+F7 for its usages) calls ui.action with action and values {path, line, column (1-based, in characters), word, intent: definition or references}; \u2318[ (Ctrl+Alt+\u2190 elsewhere) calls it with {path, intent: back}. An older app leaves it out."}},"required":["type","text"]},"DiffComponent":{"description":"One file's diff: hunks of lines each starting with ' ', '+', '-' or '\\'; unified or side by side is the app's choice. threads are inline comments at their lines; comment adds one (values {path, side, line, start_line?, body}); expand shows hidden lines between hunks (values {path, hunk, direction: up, down or all}); collapsed, or without hunks, it shows a button calling load (values {path}). An older app gets a code block.","type":"object","x-since":4,"properties":{"type":{"const":"diff"},"key":{"type":"string","maxLength":128},"path":{"type":"string","minLength":1,"maxLength":4096},"old_path":{"type":"string","maxLength":4096},"status":{"$ref":"#/$defs/FileStatus"},"language":{"type":"string","maxLength":64},"additions":{"type":"integer","minimum":0},"deletions":{"type":"integer","minimum":0},"binary":{"type":"boolean"},"collapsed":{"type":"boolean"},"hunks":{"type":"array","maxItems":2000,"items":{"$ref":"#/$defs/Hunk"}},"threads":{"type":"array","maxItems":500,"items":{"$ref":"#/$defs/Thread"}},"load":{"$ref":"#/$defs/Action"},"expand":{"$ref":"#/$defs/Action"},"comment":{"$ref":"#/$defs/Action"},"context":{"$ref":"#/$defs/Action","x-since":5,"description":"Fetch hidden lines of the file (UI version 5): values {path, side: new or old, from, to: a line or end}; the extension answers with lines (ActionResult.lines), the page is not drawn again."},"viewed":{"type":"boolean","x-since":5,"description":"The user has marked this file viewed."},"mark_viewed":{"$ref":"#/$defs/Action","x-since":5,"description":"Mark the file viewed or not: values {path, viewed: true or false}. Without it the app keeps viewed on the device, by path and revision."},"revision":{"type":"string","maxLength":256,"x-since":5,"description":"What this file's change is (a blob id): a viewed mark kept on the device holds for it only."},"generated":{"type":"boolean","x-since":5,"description":"A generated file or a lockfile: folded at first."},"similarity":{"type":"integer","minimum":0,"maximum":100,"x-since":5,"description":"How alike a renamed file is to its old one, in percent."},"draft":{"$ref":"#/$defs/Action","x-since":5,"description":"Add a comment to the pending review instead of sending it alone: values as comment's."},"suggestions":{"type":"boolean","x-since":5,"description":"The extension takes ```suggestion blocks in comments."}},"required":["type","path"]},"CommentThreadComponent":{"description":"A discussion: comments in order (an event is drawn as a quiet line), and a reply box when reply is set (values {body}). An older app gets a row and a text per comment.","type":"object","x-since":4,"properties":{"type":{"const":"comment_thread"},"key":{"type":"string","maxLength":128},"title":{"type":"string","maxLength":2000},"comments":{"type":"array","maxItems":200,"items":{"$ref":"#/$defs/Comment"}},"resolved":{"type":"boolean"},"reply":{"$ref":"#/$defs/Action"}},"required":["type","comments"]},"ComposerComponent":{"description":"A multi-line input (Markdown) with a few buttons (comment, approve, request changes, merge): the one tapped sends the text as name, with the page's fields. An older app gets a field and a button each.","type":"object","x-since":4,"properties":{"type":{"const":"composer"},"key":{"type":"string","maxLength":128},"name":{"type":"string","minLength":1},"placeholder":{"type":"string","maxLength":2000},"value":{"type":"string","maxLength":2000},"buttons":{"type":"array","minItems":1,"maxItems":4,"items":{"$ref":"#/$defs/ComposerButton"}}},"required":["type","name","buttons"]},"ImageComponent":{"description":"A picture with an optional caption; tapping it shows it full screen unless no_zoom. A ref is the extension's own picture (a camera, a map) fetched through the hub. An older app gets a row with a thumbnail (url) or a line of text (ref).","type":"object","x-since":6,"properties":{"type":{"const":"image"},"key":{"type":"string","maxLength":128},"src":{"$ref":"#/$defs/ImageSource"},"alt":{"type":"string","minLength":1,"maxLength":200,"description":"Read out, and shown when the picture does not load."},"caption":{"type":"string","maxLength":2000},"aspect":{"$ref":"#/$defs/ImageAspect"},"fit":{"$ref":"#/$defs/ImageFit"},"no_zoom":{"type":"boolean","description":"Tapping does nothing (else it shows the picture full screen)."}},"required":["type","src","alt"]},"GridComponent":{"description":"Tiles in columns that fit the width: two on a phone, more on wider screens, at most max_columns (4 when absent). Each tile counts as a component of the page. An older app gets a row per tile.","type":"object","x-since":6,"properties":{"type":{"const":"grid"},"key":{"type":"string","maxLength":128},"tiles":{"type":"array","minItems":1,"maxItems":60,"items":{"$ref":"#/$defs/Tile"}},"max_columns":{"type":"integer","minimum":1,"maximum":6}},"required":["type","tiles"]},"CarouselComponent":{"description":"Tiles in one line that scrolls sideways: cameras, rooms, a watchlist. Each tile counts as a component of the page. An older app gets a text (the title) and a row per tile.","type":"object","x-since":6,"properties":{"type":{"const":"carousel"},"key":{"type":"string","maxLength":128},"title":{"type":"string","maxLength":2000},"tiles":{"type":"array","minItems":1,"maxItems":20,"items":{"$ref":"#/$defs/Tile"}},"width":{"$ref":"#/$defs/TileWidth"}},"required":["type","tiles"]},"GraphComponent":{"description":"Nodes joined by edges, drawn as a canvas the person can pan, zoom, fit and open full screen (UI version 10): work split into parts, a plan's steps, a family of things. The app lays it out (layout, direction) and draws each node with its own design system; tapping a node does its action, as a row's (or opens its in-place inspector first on the web when the node carries facts, detail or links, with the action inside); a node with children folds them. Each node counts as a component of the page. The hub refuses ids that repeat, an edge naming an unknown node or itself, a repeated edge, a cycle, a second parent in a tree, and selected or folded naming an unknown node. In a card it is a still preview that opens full screen. An older app gets a row per node in reading order, indented.","type":"object","x-since":10,"properties":{"type":{"const":"graph"},"key":{"type":"string","maxLength":128,"description":"Keeps the person's pan, zoom and folding across redraws of the page."},"nodes":{"type":"array","minItems":1,"maxItems":300,"items":{"$ref":"#/$defs/GraphNode"}},"edges":{"type":"array","maxItems":600,"items":{"$ref":"#/$defs/GraphEdge"}},"layout":{"$ref":"#/$defs/GraphLayout"},"direction":{"$ref":"#/$defs/GraphDirection"},"selected":{"type":"string","maxLength":128,"description":"A node's id: drawn as selected, and the canvas opens centred on it."},"folded":{"type":"array","maxItems":300,"items":{"type":"string","minLength":1,"maxLength":128},"description":"Ids of nodes whose children start folded. Once the person folds or unfolds one, the app keeps their choice for this key."}},"required":["type","nodes"]},"GraphNode":{"description":"One node of a graph (UI version 10): a box with a title, a state line, a badge, an icon and a progress bar, in tone's role color or color's named color (never both), with optional timing and inspector details.","type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"title":{"type":"string","minLength":1,"maxLength":200},"subtitle":{"type":"string","maxLength":200},"badge":{"$ref":"#/$defs/Badge"},"tone":{"$ref":"#/$defs/Tone"},"color":{"$ref":"#/$defs/Color"},"icon":{"$ref":"#/$defs/NavIcon"},"progress":{"type":"number","minimum":0,"maximum":1,"x-go-pointer":true,"description":"A thin bar along the node's foot, 0 to 1."},"group":{"type":"string","minLength":1,"maxLength":60,"description":"Nodes with the same parents and the same group sit next to each other inside one frame titled with it (the same task tried several ways)."},"action":{"$ref":"#/$defs/Action"},"started_at":{"type":"number","minimum":0,"x-go-pointer":true,"description":"Unix timestamp in seconds when this node started."},"ended_at":{"type":"number","minimum":0,"x-go-pointer":true,"description":"Unix timestamp in seconds when this node ended; omitted while still running."},"facts":{"type":"array","maxItems":8,"items":{"$ref":"#/$defs/Fact"},"description":"Short label/value readings shown in the node inspector."},"detail":{"type":"string","maxLength":2000,"description":"Plain-text summary, verifier feedback or error shown in the node inspector."},"links":{"type":"array","maxItems":8,"items":{"$ref":"#/$defs/GraphNodeLink"},"description":"HTTPS links shown in the node inspector (for example work and verifier sessions across attempts)."}},"required":["id","title"]},"GraphNodeLink":{"description":"An https link shown in a graph node's inspector (UI version 10).","type":"object","additionalProperties":false,"required":["title","url"],"properties":{"title":{"type":"string","minLength":1,"maxLength":80},"url":{"type":"string","minLength":1,"maxLength":2000,"pattern":"^https://[^/?#]+"}}},"GraphEdge":{"description":"An edge from one node to another (UI version 10): from is the parent, to the child.","type":"object","properties":{"from":{"type":"string","minLength":1,"maxLength":128},"to":{"type":"string","minLength":1,"maxLength":128}},"required":["from","to"]},"GraphLayout":{"description":"tree (the default): every node has at most one parent, children under it, a parent centred over its children. layered: a node may have several parents; each node sits one layer past its furthest parent (a plan whose steps wait for several others).","type":"string","enum":["tree","layered"]},"GraphDirection":{"description":"right (the default): roots at the start, children after them, so a wide fan-out reads down the screen like an outline. down: roots at the top, children below.","type":"string","enum":["right","down"]},"SceneComponent":{"description":"A small 3D model the person can turn, zoom and tap (UI version 11): a home with its rooms and furniture as simple shapes, each device pinned where it is with its state, and a light in the model for lamps that are on. The app builds it with its own engine; the extension sends shapes, never a model file or code. Metres; plan coordinates [x, y] with x east and y north, heights up from the floor; angles in degrees counter-clockwise from +x seen from above. Each pin counts as a component of the page; a view has at most one scene. In a card it is a still preview that opens full screen. An older app gets the poster as an image, or without one a row per pin.","type":"object","x-since":11,"properties":{"type":{"const":"scene"},"key":{"type":"string","maxLength":128,"description":"Keeps the person's camera across redraws of the page."},"alt":{"type":"string","minLength":1,"maxLength":200,"description":"What the model shows, in a sentence: read out first, and shown when it cannot be drawn."},"caption":{"type":"string","maxLength":2000},"poster":{"$ref":"#/$defs/ImageSource","description":"A picture of the model for an older app (an image in its place) and for share as image. Without it an older app gets a row per pin."},"camera":{"$ref":"#/$defs/SceneCamera"},"shapes":{"type":"array","minItems":1,"maxItems":500,"items":{"$ref":"#/$defs/SceneShape"}},"labels":{"type":"array","maxItems":32,"items":{"$ref":"#/$defs/SceneLabel"}},"pins":{"type":"array","maxItems":100,"items":{"$ref":"#/$defs/ScenePin"}}},"required":["type","alt","shapes"]},"SceneCamera":{"description":"Where the model is first seen from (UI version 11), orthographic, around the centre of the shapes' bounding box. Each field has its default when absent.","type":"object","properties":{"yaw":{"type":"number","minimum":-360,"maximum":360,"x-go-pointer":true,"description":"The camera's direction from the centre, in degrees counter-clockwise from +x (east): 225 (the default) stands south-west, looking north-east."},"pitch":{"type":"number","minimum":10,"maximum":90,"x-go-pointer":true,"description":"Degrees above the floor plane: 35 by default, 90 straight down."},"zoom":{"type":"number","minimum":0.5,"maximum":4,"x-go-pointer":true,"description":"1 (the default) fits the shapes' bounding box in the view; 2 draws it twice as large."}}},"SceneShape":{"description":"One shape of a scene (UI version 11), told apart by kind: a box, a cylinder or a prism, standing from bottom to top (metres above the floor, at least 0.005 apart). Without color, the material's own.","x-discriminator":"kind","oneOf":[{"$ref":"#/$defs/SceneBox"},{"$ref":"#/$defs/SceneCylinder"},{"$ref":"#/$defs/ScenePrism"}]},"SceneBox":{"description":"A box (UI version 11): at yaw 0, size[0] along +x and size[1] along +y. round rounds its corners seen from above (at most half the smaller size); the app bevels its upright edges no more than half its height. wall says the box is a wall, for an app's cutaway (#13036): the outer walls between the camera and the rooms are drawn low (a wall with a floor on the camera's side, between two rooms, keeps its height), what stands in one is cut to that height, and what stands tall in front of one is drawn see-through; an app without a cutaway draws it as any box.","type":"object","properties":{"kind":{"const":"box"},"center":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":-500,"maximum":500}},"size":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":0.01,"maximum":1000}},"yaw":{"type":"number","minimum":-360,"maximum":360,"x-go-pointer":true},"round":{"type":"number","minimum":0,"maximum":500,"x-go-pointer":true},"bottom":{"type":"number","minimum":-500,"maximum":500,"x-go-pointer":true},"top":{"type":"number","minimum":-500,"maximum":500,"x-go-pointer":true},"color":{"$ref":"#/$defs/SceneColor"},"material":{"$ref":"#/$defs/SceneMaterial"},"wall":{"type":"boolean"}},"required":["kind","center","size","bottom","top"]},"SceneCylinder":{"description":"An upright cylinder (UI version 11): a round table's top, a stool, a lamp's stem.","type":"object","properties":{"kind":{"const":"cylinder"},"center":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":-500,"maximum":500}},"radius":{"type":"number","minimum":0.01,"maximum":500},"bottom":{"type":"number","minimum":-500,"maximum":500,"x-go-pointer":true},"top":{"type":"number","minimum":-500,"maximum":500,"x-go-pointer":true},"color":{"$ref":"#/$defs/SceneColor"},"material":{"$ref":"#/$defs/SceneMaterial"}},"required":["kind","center","radius","bottom","top"]},"ScenePrism":{"description":"A floor plan's polygon raised from bottom to top (UI version 11): a room's floor, an L-shaped counter. The hub refuses a polygon that is not simple: a point twice, an edge shorter than 0.005, an edge folding back, edges that touch, an area under 0.0001.","type":"object","properties":{"kind":{"const":"prism"},"points":{"type":"array","minItems":3,"maxItems":64,"items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":-500,"maximum":500}}},"bottom":{"type":"number","minimum":-500,"maximum":500,"x-go-pointer":true},"top":{"type":"number","minimum":-500,"maximum":500,"x-go-pointer":true},"color":{"$ref":"#/$defs/SceneColor"},"material":{"$ref":"#/$defs/SceneMaterial"}},"required":["kind","points","bottom","top"]},"SceneColor":{"description":"A shape's own color, #RRGGBB in sRGB (UI version 11). A scene's shapes are content, like a picture's pixels: their colors are the extension's. Pins and every control around the model keep the app's colors.","type":"string","pattern":"^#[0-9A-Fa-f]{6}$"},"SceneMaterial":{"description":"How a shape's surface looks (UI version 11): matte (the default), glass (see-through), metal, screen (dark and glossy), tile and wood (the app's own pattern, in metres, in the shape's color).","type":"string","enum":["matte","glass","metal","screen","tile","wood"]},"SceneLabel":{"description":"A quiet name on the floor (UI version 11): a room's. Not tappable and not a component of the page; read out after alt.","type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":40},"at":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":-500,"maximum":500}},"height":{"type":"number","minimum":0,"maximum":500,"x-go-pointer":true}},"required":["text","at"]},"ScenePin":{"description":"A device in the model (UI version 11): a pin at its place with its label and state, in tone's role color or color's named color (never both); with light on, the model lights up around it. Tapping it does its action, as a tile's. state is required when a tone other than neutral, a color or a light that is on says something, so it never rides on color or light alone. A scene has at most 16 pins with a light on.","type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"at":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":-500,"maximum":500}},"height":{"type":"number","minimum":0,"maximum":500,"x-go-pointer":true,"description":"Metres above the floor: a ceiling lamp's 2.4, an AC's 2.2. 0 when absent."},"label":{"type":"string","minLength":1,"maxLength":80},"state":{"type":"string","maxLength":40,"description":"In plain words: On, Off, 26 \u00b0C."},"icon":{"$ref":"#/$defs/NavIcon"},"tone":{"$ref":"#/$defs/Tone"},"color":{"$ref":"#/$defs/Color"},"light":{"$ref":"#/$defs/SceneLight"},"action":{"$ref":"#/$defs/Action"}},"required":["id","at","label"]},"SceneLight":{"description":"A lamp's light (UI version 11): when on, the model is lit around the pin, warm or cool. Off (the default) adds no light.","type":"object","properties":{"on":{"type":"boolean"},"warmth":{"$ref":"#/$defs/SceneWarmth"}}},"SceneWarmth":{"description":"warm (the default): a lamp's yellow light; cool: a white one.","type":"string","enum":["warm","cool"]},"MapComponent":{"description":"An interactive native map (UI version 12): route polylines and markers (waypoints, origin, destination, pins) with distance/duration metadata and external https map links. Drawn as a snapshot preview in cards and inline tool views; tapping opens an interactive sheet unless static is true. An older app gets the caption, route summaries, marker rows and links.","type":"object","x-since":12,"properties":{"type":{"const":"map"},"key":{"type":"string","maxLength":128,"description":"Keeps camera state across redraws of the page."},"title":{"type":"string","maxLength":2000},"alt":{"type":"string","minLength":1,"maxLength":500,"description":"Read out by screen readers and shown as fallback text when the map cannot be drawn."},"caption":{"type":"string","maxLength":2000},"aspect":{"$ref":"#/$defs/ImageAspect"},"viewport":{"$ref":"#/$defs/MapViewport"},"markers":{"type":"array","maxItems":100,"items":{"$ref":"#/$defs/MapMarker"}},"routes":{"type":"array","maxItems":8,"items":{"$ref":"#/$defs/MapRoute"}},"links":{"type":"array","maxItems":6,"items":{"$ref":"#/$defs/MapLink"}},"static":{"type":"boolean","description":"When true, stays a non-interactive snapshot and does not open an interactive sheet."},"show_list":{"type":"boolean","description":"When true (or when multiple routes/stops exist without a compact override), shows a companion route/stop list beneath the map."}},"required":["type","alt"]},"MapTravelMode":{"description":"Travel mode of a route polyline (UI version 12).","type":"string","enum":["driving","walking","transit","cycling"]},"MapMarkerKind":{"description":"Semantic role of a marker on a map (UI version 12).","type":"string","enum":["origin","destination","waypoint","pin","user"]},"MapCoordinate":{"description":"A geographic point in WGS-84 (UI version 12).","type":"object","properties":{"lat":{"type":"number","minimum":-90,"maximum":90,"x-go-pointer":true},"lon":{"type":"number","minimum":-180,"maximum":180,"x-go-pointer":true}},"required":["lat","lon"]},"MapViewport":{"description":"Initial map framing in WGS-84 when not auto-fitted to markers and routes (UI version 12).","type":"object","properties":{"center":{"$ref":"#/$defs/MapCoordinate"},"span_lat":{"type":"number","minimum":0.0001,"maximum":180,"x-go-pointer":true},"span_lon":{"type":"number","minimum":0.0001,"maximum":360,"x-go-pointer":true}},"required":["center"]},"MapMarker":{"description":"One location pin on a map (UI version 12), in tone's role color or color's named color (never both).","type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"lat":{"type":"number","minimum":-90,"maximum":90,"x-go-pointer":true},"lon":{"type":"number","minimum":-180,"maximum":180,"x-go-pointer":true},"kind":{"$ref":"#/$defs/MapMarkerKind"},"label":{"type":"string","minLength":1,"maxLength":200},"subtitle":{"type":"string","maxLength":200},"detail":{"type":"string","maxLength":2000},"icon":{"$ref":"#/$defs/NavIcon"},"tone":{"$ref":"#/$defs/Tone"},"color":{"$ref":"#/$defs/Color"},"action":{"$ref":"#/$defs/Action"}},"required":["id","lat","lon","label"]},"MapRoute":{"description":"One route polyline on a map (UI version 12), in WGS-84 coordinates.","type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"label":{"type":"string","maxLength":200},"mode":{"$ref":"#/$defs/MapTravelMode"},"distance_meters":{"type":"integer","minimum":0,"maximum":100000000,"x-go-pointer":true},"duration_seconds":{"type":"integer","minimum":0,"maximum":100000000,"x-go-pointer":true},"summary":{"type":"string","maxLength":200},"selected":{"type":"boolean"},"tone":{"$ref":"#/$defs/Tone"},"color":{"$ref":"#/$defs/Color"},"points":{"type":"array","minItems":2,"maxItems":1000,"items":{"$ref":"#/$defs/MapCoordinate"}}},"required":["id","points"]},"MapLink":{"description":"An https link shown beside or inside a map component (UI version 12).","type":"object","additionalProperties":false,"required":["title","url"],"properties":{"title":{"type":"string","minLength":1,"maxLength":80},"url":{"type":"string","minLength":1,"maxLength":2000,"pattern":"^https://[^/?#]+"}}},"ImageSource":{"description":"Where a picture comes from (UI version 6): an https url the app loads without credentials, or a ref the extension serves itself (ui.image) through the hub; exactly one. path is written by the hub only, for a ref: its own address, which the app loads with its device credentials. An extension that writes path is refused.","type":"object","properties":{"url":{"type":"string","pattern":"^https://[^/?#]+","maxLength":4096},"ref":{"type":"string","minLength":1,"maxLength":256},"path":{"type":"string","pattern":"^/api/v1/extensions/[^/]+/-/image/[A-Za-z0-9_.-]+$","maxLength":2048},"width":{"type":"integer","minimum":1,"maximum":8192},"height":{"type":"integer","minimum":1,"maximum":8192}}},"ImageAspect":{"description":"square 1:1, landscape 4:3 (the default), wide 16:9, portrait 3:4, auto from src's width and height (4:3 until the picture comes).","type":"string","enum":["square","landscape","wide","portrait","auto"]},"ImageFit":{"description":"fill crops to fill the frame (the default); fit shows all of it.","type":"string","enum":["fill","fit"]},"RowControlKind":{"type":"string","enum":["switch","slider","stepper"]},"RowControl":{"description":"A control in a row or a tile (UI version 6). Changing it calls ui.action with action and values {name: the new value} (a switch \"true\" or \"false\", a slider and a stepper the number). The app shows the new value at once and puts back the old one if the action fails. A slider sends when the finger lifts, a stepper 0.6 s after the last tap.","type":"object","properties":{"kind":{"$ref":"#/$defs/RowControlKind"},"name":{"type":"string","minLength":1,"maxLength":128},"on":{"type":"boolean","description":"switch: on or off."},"value":{"type":"number","x-go-pointer":true,"description":"slider, stepper: the value now."},"min":{"type":"number","x-go-pointer":true},"max":{"type":"number","x-go-pointer":true},"step":{"type":"number","x-go-pointer":true,"description":"More than 0 (checked by the hub); a slider's is (max - min) / 100 when absent."},"unit":{"type":"string","maxLength":8},"display":{"type":"string","maxLength":20,"description":"How to write the value (\"22.5 \u00b0C\"); else the number and unit."},"disabled":{"type":"boolean"},"action":{"$ref":"#/$defs/Action"}},"required":["kind","name","action"]},"RowAction":{"description":"One of a row's or a tile's extra actions (UI version 6): in its menu (long press, right click, the \u2026 button) and, with swipe, under a swipe from the trailing edge. confirm and push work as on any action; a destructive one has confirm.","type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":20},"icon":{"$ref":"#/$defs/NavIcon"},"role":{"$ref":"#/$defs/ButtonRole"},"swipe":{"type":"boolean","description":"Also under a swipe. At most two of a row's actions."},"action":{"$ref":"#/$defs/Action"}},"required":["title","action"]},"Spark":{"description":"A small trend line inside a row, a metric, a stat or a tile (UI version 6): values only, no axes. Without color or tone, the app's quiet ink.","type":"object","properties":{"values":{"type":"array","minItems":2,"maxItems":60,"items":{"type":"number"}},"color":{"$ref":"#/$defs/Color"},"tone":{"$ref":"#/$defs/Tone"},"fill":{"type":"boolean","description":"Shade under the line."}},"required":["values"]},"TileWidth":{"description":"A carousel's tiles: narrow about 140pt (scenes), regular about 200pt (the default; rooms), wide about 80% of the screen (camera pictures).","type":"string","enum":["narrow","regular","wide"]},"Tile":{"description":"A tile of a grid or a carousel (UI version 6): an icon or a picture, a title, a state line, a value; tapping does its action. active marks a tile that is on (a scene running, a light on) in its color.","type":"object","properties":{"key":{"type":"string","maxLength":128},"title":{"type":"string","minLength":1,"maxLength":40},"subtitle":{"type":"string","maxLength":80},"value":{"type":"string","maxLength":40},"icon":{"$ref":"#/$defs/NavIcon","description":"At most one of icon and image."},"image":{"$ref":"#/$defs/ImageSource"},"color":{"$ref":"#/$defs/Color"},"badge":{"$ref":"#/$defs/Badge"},"active":{"type":"boolean"},"spark":{"$ref":"#/$defs/Spark"},"control":{"$ref":"#/$defs/RowControl","description":"A switch only; the tile then has a key."},"actions":{"type":"array","minItems":1,"maxItems":4,"items":{"$ref":"#/$defs/RowAction"}},"action":{"$ref":"#/$defs/Action"},"gauge":{"$ref":"#/$defs/Gauge","x-since":9,"description":"Draws the tile as a ring (UI version 9): never with an image or a spark."}},"required":["title"]},"Gauge":{"description":"A tile's ring (UI version 9), for a quota or a usage: filled to ratio, with the tile's value and the unit in its centre (the percentage when the tile has no value), the title below. Without color, the tile's color, else the app's accent. An older app gets the tile without it: the unit after the value, the percentage in the subtitle, the color as the tile's.","type":"object","properties":{"ratio":{"type":"number","minimum":0,"maximum":1,"x-go-pointer":true,"description":"How full the ring is, 0 to 1."},"unit":{"type":"string","maxLength":8,"description":"A short word under the value (USD, GB, h), as a control's unit."},"color":{"$ref":"#/$defs/Color"}},"required":["ratio"]},"Layout":{"description":"stack: sections one under another. split: on a wide screen the side pane's sections in a column at the start, the rest beside it, each scrolling on its own; on a narrow one the side pane folds into a bar on top that opens as a sheet. columns (UI version 8): on a wide screen the sections are cards in a grid, two columns or three when there is room, in reading order (left to right, then down), each row as tall as its tallest card; on a narrow one a single column, as stack. An older app gets stack.","type":"string","enum":["stack","split","columns"]},"Pane":{"description":"Where a section of a split view goes.","type":"string","enum":["main","side"]},"SectionSpan":{"description":"How much of a row of a columns view a section takes (UI version 8): full, the whole row; absent, one column. Other layouts ignore it.","type":"string","enum":["full"]},"SectionLink":{"description":"A link beside a section's title (UI version 8), such as the page that has all of it: pressing it calls ui.action with action (which may answer with a push) or pushes action.push. An older app on a full page gets it as the section's last row.","type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":40},"action":{"$ref":"#/$defs/Action"}},"required":["title","action"]},"FileStatus":{"type":"string","enum":["added","modified","deleted","renamed"]},"DiffSide":{"type":"string","enum":["old","new"]},"Tabs":{"description":"Tabs on top of the page (UI version 4): choosing calls ui.action with action and values {name: the value} (and the search's q). An older app gets a segmented, or buttons.","type":"object","properties":{"name":{"type":"string","minLength":1},"value":{"type":"string","maxLength":2000},"items":{"type":"array","minItems":2,"maxItems":8,"items":{"$ref":"#/$defs/Tab"}},"action":{"$ref":"#/$defs/Action"}},"required":["name","value","items","action"]},"Tab":{"type":"object","properties":{"value":{"type":"string","minLength":1,"maxLength":2000},"title":{"type":"string","maxLength":40},"badge":{"type":"string","maxLength":8}},"required":["value"]},"Fact":{"description":"A label and its value in a header (Author \u00b7 someone).","type":"object","properties":{"label":{"type":"string","maxLength":200},"value":{"type":"string","minLength":1,"maxLength":2000},"icon":{"$ref":"#/$defs/NavIcon"}},"required":["value"]},"Crumb":{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":2000},"action":{"$ref":"#/$defs/Action"}},"required":["title"]},"TreeEntry":{"description":"A file (or a directory, kind dir) by its whole path from the root, / between names.","type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":4096},"kind":{"$ref":"#/$defs/TreeEntryKind"},"status":{"$ref":"#/$defs/FileStatus"},"additions":{"type":"integer","minimum":0},"deletions":{"type":"integer","minimum":0},"comments":{"type":"integer","minimum":0},"badge":{"$ref":"#/$defs/Badge"},"viewed":{"type":"boolean","x-since":5},"generated":{"type":"boolean","x-since":5}},"required":["path"]},"TreeEntryKind":{"type":"string","enum":["file","dir"]},"LineRange":{"type":"object","properties":{"start":{"type":"integer","minimum":1},"end":{"type":"integer","minimum":1}},"required":["start","end"]},"Hunk":{"description":"A run of a diff: where it starts in the old and the new file, and its lines (' ' both, '+' new, '-' old, '\\' a note such as no newline at end of file).","type":"object","properties":{"header":{"type":"string","maxLength":2000},"old_start":{"type":"integer","minimum":0},"new_start":{"type":"integer","minimum":0},"lines":{"type":"array","maxItems":20000,"items":{"type":"string","maxLength":20000}}},"required":["old_start","new_start","lines"]},"Thread":{"description":"Inline comments at a line of a diff: line (and start_line for a range) on the side's numbering.","type":"object","properties":{"id":{"type":"string","maxLength":256},"side":{"$ref":"#/$defs/DiffSide"},"line":{"type":"integer","minimum":1},"start_line":{"type":"integer","minimum":1},"resolved":{"type":"boolean"},"outdated":{"type":"boolean"},"comments":{"type":"array","minItems":1,"maxItems":200,"items":{"$ref":"#/$defs/Comment"}},"reply":{"$ref":"#/$defs/Action"},"pending":{"type":"boolean","x-since":5,"description":"A draft of the pending review, not sent yet."},"resolve":{"$ref":"#/$defs/Action","x-since":5,"description":"Resolve or reopen: values {thread: id, resolved: true or false}."}},"required":["side","line","comments"]},"Comment":{"description":"A comment: its author, when (the app draws it relative), a body in the markdown subset, a badge (Approved). An event is a quiet line (merged, pushed two commits).","type":"object","properties":{"id":{"type":"string","maxLength":256},"author":{"type":"string","minLength":1,"maxLength":200},"avatar":{"$ref":"#/$defs/Avatar"},"at":{"type":"string","format":"date-time"},"body":{"type":"string","maxLength":20000},"badge":{"$ref":"#/$defs/Badge"},"event":{"type":"boolean"}},"required":["author"]},"ComposerButton":{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":2000},"action":{"$ref":"#/$defs/Action"},"tone":{"$ref":"#/$defs/Tone"}},"required":["title","action"]},"AssistantView":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"conversation":{"type":"string","minLength":1,"maxLength":256},"version":{"type":"integer","minimum":1,"maximum":9007199254740991,"x-go-type":"int64"},"view":{"$ref":"#/$defs/View"},"created_at":{"type":"string","format":"date-time"},"updated_at":{"type":"string","format":"date-time"}},"required":["id","conversation","version","view","created_at","updated_at"]},"ViewAction":{"type":"object","properties":{"key":{"type":"string","minLength":1,"maxLength":512},"action":{"type":"string","minLength":1,"maxLength":128},"page":{"type":"string","maxLength":64},"values":{"type":"object","additionalProperties":{"type":"string","maxLength":2000}},"client_msg_id":{"type":"string","minLength":1,"maxLength":128},"status":{"$ref":"#/$defs/ViewActionStatus"},"revision":{"type":"integer","minimum":1,"maximum":9007199254740991,"x-go-type":"int64"},"error":{"type":"string","maxLength":2000},"updated_at":{"type":"string","format":"date-time"},"at":{"type":"string","format":"date-time"},"kind":{"$ref":"#/$defs/ViewActionKind","description":"Absent or action: a declared Action (action is its id). html: an HTML bridge reply (action is the html component's key, text the confirmed reply)."},"version":{"type":"integer","minimum":1,"maximum":9007199254740991,"x-go-type":"int64","description":"The card version the user saw and confirmed when this was committed; absent on records committed before #2019."},"text":{"type":"string","maxLength":2000,"description":"kind html only: the reply text the user confirmed."}},"required":["key","action","client_msg_id","status","at"]},"ViewActionStatus":{"type":"string","enum":["pending","sent","failed"]},"ViewActionKind":{"type":"string","enum":["action","html"]},"ViewActionInput":{"description":"The body of POST /api/v1/assistant/conversations/{id}/views/{key}/actions. The reply text and form definition are read from the stored View, never from the client.","type":"object","additionalProperties":false,"properties":{"action":{"type":"string","minLength":1,"maxLength":128,"description":"A declared reply action's id."},"page":{"type":"string","maxLength":64,"description":"The named page the action is on; absent for the root page."},"values":{"type":"object","additionalProperties":{"type":"string","maxLength":2000},"description":"The fields this action submits, by name."},"client_msg_id":{"type":"string","minLength":1,"maxLength":128},"confirmed":{"type":"boolean","description":"The user confirmed the action's confirm prompt natively."},"expected_version":{"type":"integer","minimum":1,"maximum":9007199254740991,"x-go-type":"int64","description":"The card version shown (and confirmed) to the user. Required when the action has confirm; a different stored version answers 409 view_changed."}},"required":["action","client_msg_id"]},"AssistantHTMLActionKind":{"type":"string","enum":["reply","open"]},"AssistantHTMLActionInput":{"description":"The body of POST /api/v1/assistant/conversations/{id}/views/{key}/html-actions: a persona.reply / persona.open call of a keyed html component, after the user confirmed it natively.","type":"object","additionalProperties":false,"properties":{"kind":{"$ref":"#/$defs/AssistantHTMLActionKind"},"component_key":{"type":"string","minLength":1,"maxLength":128,"description":"The key of the html component on that page of the stored card."},"page":{"type":"string","maxLength":64,"description":"The named page the component is on; absent for the root page."},"expected_version":{"type":"integer","minimum":1,"maximum":9007199254740991,"x-go-type":"int64","description":"The card version that ran the HTML and was shown in the confirmation."},"text":{"type":"string","minLength":1,"maxLength":2000,"description":"reply only: the text shown in full in the confirmation."},"url":{"type":"string","minLength":1,"maxLength":2048,"description":"open only: an https or supported persona:// target."},"client_msg_id":{"type":"string","minLength":1,"maxLength":128},"confirmed":{"const":true,"type":"boolean","description":"Always true: the call was confirmed natively, outside the HTML."}},"required":["kind","component_key","expected_version","client_msg_id","confirmed"]},"AssistantHTMLOpenResult":{"description":"What an html-actions open answers: the validated target to open inside the app, and the card version it was checked against.","type":"object","properties":{"open":{"type":"string","minLength":1},"version":{"type":"integer","minimum":1,"maximum":9007199254740991,"x-go-type":"int64"}},"required":["open","version"]},"ViewChangedError":{"description":"409 code view_changed: the stored card is not the version the user saw. Refresh, keep the draft and confirm again; never resubmit with the new version automatically.","type":"object","properties":{"error":{"type":"string"},"code":{"const":"view_changed","type":"string"},"version":{"type":"integer","minimum":1,"maximum":9007199254740991,"x-go-type":"int64","description":"The current stored version."},"view":{"$ref":"#/$defs/AssistantView","description":"The current card, as feed.views carries it (a transcript card: id is its key, version 1)."}},"required":["error","code","version"]},"Action":{"description":"What a row, a button or a segmented does: ui.action with its id. An object, so later kinds of action (push or pop a page) are fields added here.","type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"confirm":{"type":"string","description":"Ask the user first, in these words."},"submit":{"type":"boolean","description":"Send the page's fields as values."},"reply":{"type":"string","minLength":1,"maxLength":2000,"description":"Assistant only: send this text back to the same conversation. The hub reads it from the saved view, not from the client."},"open":{"type":"string","minLength":1,"maxLength":4096,"description":"Assistant only, except that a full extension page may open persona://session/<machine>/<session> or persona://task/<id>: an https URL or a validated persona session, task, kb or file target, opened inside the app."},"pop":{"type":"boolean","description":"Assistant only: return one page within the card."},"push":{"$ref":"#/$defs/Push","x-since":3,"description":"Open a page on top of this one instead of calling ui.action (an app of UI version 3; an older one calls ui.action with id)."},"values":{"type":"object","maxProperties":8,"additionalProperties":{"type":"string","maxLength":2000},"x-since":4,"description":"Values the action carries (UI version 4): sent with the page's and the component's values, these winning on a name they share. An older app sends none."}},"required":["id"]},"Push":{"description":"A page pushed on the navigation stack: ui.render of the extension's ui (this one when empty; a full page: extension_page, plugin_page or nav_page) with state. title is shown until the view comes.","type":"object","properties":{"ui":{"type":"string","maxLength":64},"page":{"type":"string","minLength":1,"maxLength":64,"description":"Assistant only: a page in the root View.pages. Never combined with ui or state."},"state":{"type":"string"},"title":{"type":"string","maxLength":2000}}},"Search":{"description":"A search box on top of the page (UI version 3): the app calls ui.action with action and values {\"q\": the text}, 0.3 s after the user stops typing.","type":"object","properties":{"placeholder":{"type":"string","maxLength":2000},"value":{"type":"string","maxLength":2000},"action":{"$ref":"#/$defs/Action"}},"required":["action"]},"Filter":{"description":"A drop-down beside the search box (UI version 3): choosing calls ui.action with action and values {name: the value} (and the search's q).","type":"object","properties":{"name":{"type":"string","minLength":1},"title":{"type":"string","maxLength":2000},"choices":{"type":"array","minItems":2,"maxItems":100,"items":{"$ref":"#/$defs/Choice"}},"value":{"type":"string","maxLength":2000},"action":{"$ref":"#/$defs/Action"}},"required":["name","choices","value","action"]},"More":{"description":"A section's last row, Load More (UI version 3): reaching it (or tapping it) calls ui.action with action once; the extension answers the whole view, longer.","type":"object","properties":{"title":{"type":"string","maxLength":2000},"action":{"$ref":"#/$defs/Action"}},"required":["action"]},"Avatar":{"description":"A person's or a chat's picture: an https image, else up to two characters drawn as the app's initials avatar.","type":"object","properties":{"url":{"type":"string","pattern":"^https://[^/?#]+"},"text":{"type":"string","maxLength":2},"ref":{"type":"string","minLength":1,"maxLength":256,"x-since":6,"description":"The extension's own picture (ui.image) through the hub, in place of url."},"path":{"type":"string","pattern":"^/api/v1/extensions/[^/]+/-/image/[A-Za-z0-9_.-]+$","maxLength":2048,"x-since":6,"description":"Written by the hub only, for a ref."}}},"Thumbnail":{"description":"A small picture at the row's start: an https image the app loads without any credentials, or (UI version 6) a ref the extension serves (ui.image) through the hub; exactly one of url and ref.","type":"object","properties":{"url":{"type":"string","pattern":"^https://[^/?#]+"},"aspect":{"$ref":"#/$defs/ThumbnailAspect"},"ref":{"type":"string","minLength":1,"maxLength":256,"x-since":6},"path":{"type":"string","pattern":"^/api/v1/extensions/[^/]+/-/image/[A-Za-z0-9_.-]+$","maxLength":2048,"x-since":6,"description":"Written by the hub only, for a ref."}}},"ThumbnailAspect":{"type":"string","enum":["square","wide"]},"TableAlign":{"type":"string","enum":["start","end"]},"TableColumn":{"type":"object","properties":{"title":{"type":"string","maxLength":200},"align":{"$ref":"#/$defs/TableAlign"}},"required":["title"]},"EmptyButton":{"description":"An empty state's one button.","type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":2000},"action":{"$ref":"#/$defs/Action"}},"required":["title","action"]},"Badge":{"type":"object","properties":{"text":{"type":"string","maxLength":2000},"tone":{"$ref":"#/$defs/Tone"},"color":{"$ref":"#/$defs/Color","x-since":6}},"required":["text"]},"Choice":{"type":"object","properties":{"value":{"type":"string"},"title":{"type":"string"}},"required":["value"]},"ChartSeries":{"description":"One line, or one color of bars. No tone and no color: the app's own colors, in order. At most 120 points (240 for a candlestick, checked by the hub).","type":"object","properties":{"name":{"type":"string","maxLength":40},"tone":{"$ref":"#/$defs/Tone"},"points":{"type":"array","minItems":1,"maxItems":240,"items":{"$ref":"#/$defs/ChartPoint"}},"color":{"$ref":"#/$defs/Color","x-since":6}},"required":["points"]},"ChartPoint":{"description":"A value at a label (a day, a model); display is how to write it (\"\u00a51.20\"), else the app writes value with the unit.","type":"object","properties":{"label":{"type":"string","maxLength":40},"value":{"type":"number"},"display":{"type":"string","maxLength":40},"open":{"type":"number","x-go-pointer":true,"x-since":6},"high":{"type":"number","x-go-pointer":true,"x-since":6},"low":{"type":"number","x-go-pointer":true,"x-since":6},"close":{"type":"number","x-go-pointer":true,"x-since":6},"volume":{"type":"number","minimum":0,"x-go-pointer":true,"x-since":6}},"required":["label","value"]},"Stat":{"type":"object","properties":{"label":{"type":"string","minLength":1},"value":{"type":"string","minLength":1},"detail":{"type":"string"},"tone":{"$ref":"#/$defs/Tone"},"spark":{"$ref":"#/$defs/Spark","x-since":6}},"required":["label","value"]},"ActionResult":{"description":"What ui.action answers: a new view, a short message, an https link to open, a page to push or to pop (UI version 3), or nothing (draw again).","type":"object","properties":{"view":{"$ref":"#/$defs/View"},"toast":{"type":"string"},"open_url":{"type":"string"},"push":{"$ref":"#/$defs/Push","x-since":3,"description":"Then open this page on top (after a submit: list, detail, edit)."},"pop":{"type":"boolean","x-since":3,"description":"Then go back a page; the page below is drawn again."},"lines":{"$ref":"#/$defs/FileLines","x-since":5,"description":"Lines of a file a diff's context asked for: the page is not drawn again."},"items":{"type":"array","maxItems":50,"items":{"$ref":"#/$defs/Component"},"x-since":5,"description":"Components to put in place of those with the same key on the page (each has a key): the rest is not drawn again."}}},"FileLines":{"description":"Lines of one side of a file from start (1 the first), as many as the extension has at hand (all of it, say); total is how many the file has.","type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":4096},"side":{"$ref":"#/$defs/DiffSide"},"start":{"type":"integer","minimum":1},"lines":{"type":"array","maxItems":20000,"items":{"type":"string","maxLength":20000}},"total":{"type":"integer","minimum":0}},"required":["path","start","lines"]},"Review":{"description":"The pending review (UI version 5): a bar at the page's foot saying how many drafts there are, a summary box (name) and buttons (comment, approve, request changes) that send them all, discard throws them away. An older app gets a text and a composer on top.","type":"object","properties":{"count":{"type":"integer","minimum":0},"name":{"type":"string","minLength":1},"placeholder":{"type":"string","maxLength":2000},"buttons":{"type":"array","minItems":1,"maxItems":4,"items":{"$ref":"#/$defs/ComposerButton"}},"discard":{"$ref":"#/$defs/Action"}},"required":["count","name","buttons"]},"PersonaCardKind":{"type":"string","description":"ring: one day's total and its parts (a donut); stacked_bar: parts side by side to compare (days, people).","enum":["stat","stacked_bar","line","bar","ring"]},"PersonaCard":{"description":"The assistant's ```persona-card block (#886): one JSON object. Joins the components in #1850; this form keeps drawing.","type":"object","properties":{"type":{"$ref":"#/$defs/PersonaCardKind"},"title":{"type":"string"},"subtitle":{"type":"string"},"value":{"type":"number","x-go-pointer":true},"unit":{"type":"string"},"note":{"type":"string"},"total":{"$ref":"#/$defs/CardAmount"},"segments":{"type":"array","items":{"$ref":"#/$defs/CardPart"}},"rest":{"$ref":"#/$defs/CardPart"},"points":{"type":"array","items":{"$ref":"#/$defs/CardPart"}}},"required":["type"]},"CardAmount":{"type":"object","properties":{"value":{"type":"number"},"unit":{"type":"string"}},"required":["value"]},"CardPart":{"type":"object","properties":{"label":{"type":"string"},"value":{"type":"number"},"note":{"type":"string"}},"required":["label","value"]}}},"protocol.schema.json":{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"protocol.schema.json","title":"Extension process protocol","description":"The process protocol (version 1) between the hub and an extension's program: one JSON object a line on stdin / stdout (or a unix socket), keys in snake_case. Also what the apps send the hub to draw a slot.","$defs":{"Frame":{"description":"One line: a request {id, method, params}, an answer {id, result} or {id, error}, or an event {event, params}.","type":"object","properties":{"id":{"type":"string"},"method":{"type":"string"},"event":{"type":"string"},"params":{},"result":{},"error":{"$ref":"#/$defs/RPCError"}}},"RPCError":{"type":"object","properties":{"message":{"type":"string","description":"For people; never a secret or a message's body."},"code":{"type":"string","description":"One of ErrorCode, or an extension point's own (not_found, invalid, conflict\u2026)."},"data":{}},"required":["message"]},"ErrorCode":{"type":"string","enum":["not_initialized","unknown_method","wrong_protocol","no_capability","no_contribution","permission_denied","browser_site_denied","browser_site_guard_unavailable","timeout","unsupported"]},"Method":{"description":"Methods of the base; every other method is <namespace>.<method>, the namespace an extension point's.","type":"string","enum":["initialize","ping","manifest"]},"AuthState":{"type":"string","enum":["signed_out","pending","signed_in","expired","error"]},"AuthStatus":{"description":"auth.status and auth.logout: the extension's sign-in now (manifest.auth).","type":"object","properties":{"state":{"$ref":"#/$defs/AuthState"},"account":{"type":"string"},"message":{"type":"string","description":"For people: why it is in error, what is signed in."},"expires_at":{"type":"string","format":"date-time"}},"required":["state"]},"AuthPromptKind":{"description":"What an auth.step prompt shows: device_code, qr, or loopback_oauth. Absent (or empty in Go) means fields to fill.","type":"string","enum":["device_code","qr","loopback_oauth"],"x-enum":"closed"},"AuthPromptState":{"description":"Opaque CSRF state returned on a loopback_oauth prompt and echoed back on the loopback callback.","type":"string","x-text":"AuthPromptState"},"AuthStepParams":{"description":"auth.step: step \"\" starts over; values are the fields of the step before; callback_url is an optional loopback HTTP callback URL offered by a client that supports loopback_oauth.","type":"object","properties":{"step":{"type":"string"},"values":{"type":"object","additionalProperties":{"type":"string"}},"callback_url":{"type":"string","maxLength":2048,"description":"Optional loopback HTTP callback URL (http://127.0.0.1:<port>/..., http://localhost:<port>/..., or http://[::1]:<port>/...) for loopback_oauth."}},"required":["step"]},"AuthField":{"type":"object","properties":{"name":{"type":"string"},"label":{"type":"string"},"secret":{"type":"boolean"},"placeholder":{"type":"string"}},"required":["name","label"]},"AuthPrompt":{"description":"auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter), a QR code (url, scanned with another app), loopback_oauth (url to open in the browser and opaque state checked on callback), or done. For device_code and qr the app asks the same step again (no values) every interval seconds.","type":"object","properties":{"step":{"type":"string"},"fields":{"type":"array","items":{"$ref":"#/$defs/AuthField"}},"kind":{"$ref":"#/$defs/AuthPromptKind","description":"Absent or empty: fields to fill; device_code; qr; loopback_oauth."},"url":{"type":"string"},"state":{"type":"string","x-text":"AuthPromptState","maxLength":512,"description":"Opaque state for loopback_oauth, echoed on the loopback callback and verified before submitting the authorization code."},"user_code":{"type":"string"},"interval":{"type":"integer"},"hint":{"type":"string"},"error":{"type":"string"},"done":{"type":"boolean"},"account":{"type":"string"},"expires_at":{"type":"string","format":"date-time"}}},"SettingsCheckParams":{"description":"settings.check (manifest settings_check): the configuration and secrets as a change would leave them, before the hub saves it. The program answers whether they work (SettingsCheckResult) within 10 seconds.","type":"object","properties":{"config":{"description":"The whole configuration as it would be saved, the schema's defaults filled in."},"secrets":{"type":"object","additionalProperties":{"type":"string"}},"proxy":{"type":"string","description":"The egress proxy URL for this check only, when the program runs behind the proxy and a config: entry of permissions.network names an address: requests sent through it reach the addresses this configuration names, its ordinary requests only the saved ones. It stops working once the check answers. Absent: use the program's ordinary proxy (an older hub sends none)."}},"required":["config","secrets"]},"SettingsCheckResult":{"description":"settings.check's answer: ok, or why not in one sentence for the owner (the hub takes every secret out of it and cuts it to 300 characters).","type":"object","properties":{"ok":{"type":"boolean"},"error":{"type":"string"}},"required":["ok"]},"HubRole":{"type":"string","enum":["center","member"]},"HubCapability":{"type":"string","enum":["inbox_group","inbox_group_state","tool_images","tool_views"]},"InitializeParams":{"description":"What the hub sends first. The extension is under extension; hubs before the rename (#1844) send it as plugin, newer hubs send both.","type":"object","properties":{"protocol":{"type":"integer","const":1},"hub":{"$ref":"#/$defs/HubInfo"},"extension":{"$ref":"#/$defs/ExtensionInfo"},"plugin":{"$ref":"#/$defs/ExtensionInfo"},"config":{"description":"The configuration with the schema's defaults filled in."},"inbox_visibility":{"description":"The manager's source-privacy boundary, sent only to an extension contributing a selected connector. Runtime authorization input, not extension settings persisted in the extension registry."},"secrets":{"type":"object","additionalProperties":{"type":"string"}},"granted":{"$ref":"manifest.schema.json#/$defs/Permissions"},"active":{"type":"object","additionalProperties":{"type":"array","items":{"type":"string"}},"description":"The contributions this run is for, by extension point."},"contributions_to_me":{"type":"object","additionalProperties":{"type":"array","items":{"$ref":"#/$defs/ExportedContribution"}},"description":"The contributions of the other extensions that are on to the points it exports, by its point id (event extension.contributions_changed says them again when they change)."}},"required":["protocol","hub","granted"]},"ExportedContribution":{"type":"object","properties":{"extension":{"type":"string","description":"The extension it comes from."},"item":{"description":"The contribution, as that extension's manifest wrote it."}},"required":["extension","item"]},"HubInfo":{"type":"object","properties":{"build":{"type":"integer","x-go-type":"int64"},"extension_points":{"type":"object","additionalProperties":{"type":"integer"}},"role":{"$ref":"#/$defs/HubRole"},"timezone":{"type":"string"},"locale":{"type":"string","description":"The user's language (zh-Hans, en, ja; see docs/protocol/i18n.md); empty means zh-Hans."},"capabilities":{"type":"array","items":{"type":"string"}},"url":{"type":"string","description":"The hub's API on this machine, for the token below."},"token":{"type":"string","description":"A token of the scopes it was granted (permissions.hub): new each start."},"scopes":{"type":"array","items":{"type":"string"}}},"required":["build","extension_points"]},"ExtensionInfo":{"type":"object","properties":{"id":{"type":"string"},"version":{"type":"string"},"dir":{"type":"string"},"data_dir":{"type":"string"}},"required":["id","version"]},"InitializeResult":{"type":"object","properties":{"protocol":{"type":"integer","const":1},"id":{"type":"string"},"version":{"type":"string"},"contributes":{"type":"object","additionalProperties":{},"description":"A subset of the manifest's."},"ui_page_cancellation":{"type":"integer","const":1,"description":"Request-ID scoped rpc.cancel for mounted page lifecycle calls only."}},"required":["protocol","id","version"]},"UIParams":{"description":"ui.render's and ui.action's parameters: what to draw, where, for whom.","type":"object","properties":{"contribution":{"type":"string"},"state":{"type":"string"},"action":{"type":"string"},"values":{"type":"object","additionalProperties":{"type":"string"}},"owner_ui_token":{"type":"string","description":"ui.action only, to an extension granted assistant.entries.write: a one-use token, good for 30 seconds, that lets the write this action makes (assistant.entries.write / withdraw) be stored as the owner's own."},"placement":{"$ref":"view.schema.json#/$defs/Placement"},"size":{"$ref":"view.schema.json#/$defs/Size"},"ui_version":{"type":"integer"},"tz":{"type":"string"},"locale":{"type":"string"},"platform":{"$ref":"view.schema.json#/$defs/Platform"},"machine":{"$ref":"#/$defs/UIMachine"},"launcher":{"$ref":"#/$defs/UILauncher"},"item":{"$ref":"#/$defs/UIInboxItem"}},"required":["contribution","state","placement","size","ui_version"]},"UIImageParams":{"description":"ui.image's parameters (UI version 6): the hub asks the extension for a picture it drew as a ref, for the ui contribution that drew it. width is the pixel width the app wants (320, 640, 1280 or 2048; 0 when it says nothing); the extension may ignore it.","type":"object","properties":{"contribution":{"type":"string"},"ref":{"type":"string","minLength":1,"maxLength":256},"width":{"type":"integer","minimum":0,"maximum":8192},"placement":{"$ref":"view.schema.json#/$defs/Placement"}},"required":["contribution","ref"]},"UIImage":{"description":"What ui.image answers: the picture's bytes in base64 (png, jpeg, webp or gif, at most 4 MB decoded and 8192 pixels a side; the hub reads the type from the bytes, not from mime) and how long the hub may keep it (seconds, 60 when absent; a camera 5 to 10, a still 86400).","type":"object","properties":{"mime":{"type":"string","maxLength":64},"data":{"type":"string","minLength":1},"max_age":{"type":"integer","minimum":0,"maximum":86400,"x-go-pointer":true}},"required":["mime","data"]},"UIMachine":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"os":{"type":"string"},"online":{"type":"boolean"}},"required":["id","name","online"]},"UILauncher":{"type":"object","properties":{"name":{"type":"string"},"base_url":{"type":"string"},"query_id":{"type":"string"}},"required":["name","base_url","query_id"]},"UIInboxItem":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"},"summary":{"type":"string"},"tier":{"type":"string"},"reason":{"type":"string"},"done":{"type":"boolean"},"meta":{"description":"The connector's own record of what the item gathers, as stored; null when it has none."},"extra":{"type":"object","additionalProperties":{}},"count":{"type":"integer"},"started_at":{"type":"string","format":"date-time"}},"required":["id","title","done","meta"]},"BadgeEvent":{"description":"ui.badge, sent by an extension: the badge on its nav_page's entry (no text clears it).","type":"object","properties":{"contribution":{"type":"string"},"text":{"type":"string","maxLength":8},"tone":{"$ref":"view.schema.json#/$defs/Tone"}},"required":["contribution"]},"InvalidateEvent":{"description":"ui.invalidate, sent by an extension (UI version 3): what it draws changed; the apps on screen draw it again (contribution: one ui; empty: all of the extension's).","type":"object","properties":{"contribution":{"type":"string"}}},"UIContext":{"description":"What an app says when it draws a slot: for whom and where (the hub checks it and hands the extension UIParams).","type":"object","properties":{"launcher":{"type":"string"},"machine":{"type":"string"},"item":{"type":"string"},"size":{"$ref":"view.schema.json#/$defs/Size"},"tz":{"type":"string"},"locale":{"type":"string"},"platform":{"$ref":"view.schema.json#/$defs/Platform"},"ui_version":{"type":"integer"},"unsupported":{"type":"array","maxItems":32,"items":{"type":"string","minLength":1,"maxLength":64},"description":"Component types this client cannot draw even within ui_version (such as [\"scene\"] while rendering v12 \"map\"). The hub downgrades each listed type in place."},"stream":{"$ref":"stream.schema.json#/$defs/UIStreamCapability","description":"Explicit stream opt-in, independent of ui_version. Absent means snapshot-only. Contract only: no current client or hub advertises it."}}},"UIRequest":{"description":"An app's POST \u2026/-/ui/{ui}: without action it draws, with one a control was used.","type":"object","properties":{"context":{"$ref":"#/$defs/UIContext"},"state":{"type":"string"},"action":{"type":"string"},"values":{"type":"object","additionalProperties":{"type":"string"}}}},"UIPlace":{"description":"Where an extension draws something, as the hub lists it (GET \u2026/-/ui). The new API names the extension extension / extension_name; the old one plugin / plugin_name.","type":"object","properties":{"extension":{"type":"string"},"extension_name":{"type":"string"},"plugin":{"type":"string"},"plugin_name":{"type":"string"},"id":{"type":"string"},"title":{"type":"string"},"placement":{"$ref":"view.schema.json#/$defs/Placement"},"size":{"$ref":"view.schema.json#/$defs/Size"},"icon":{"$ref":"view.schema.json#/$defs/NavIcon"},"opens":{"type":"string"},"badge":{"$ref":"view.schema.json#/$defs/Badge"},"connector":{"type":"string"},"group":{"$ref":"manifest.schema.json#/$defs/UIGroup","description":"A nav_page's sidebar group, its title in the request's language (#9071)."},"icon_color":{"$ref":"view.schema.json#/$defs/Color","description":"A nav_page's icon color as its manifest names it, drawn only with Colored sidebar icons (#10822)."}},"required":["id","title","placement"]},"UIPlaces":{"type":"object","properties":{"ui":{"type":"array","items":{"$ref":"#/$defs/UIPlace"}}},"required":["ui"]},"WidgetPlace":{"description":"A widget an extension draws outside the app (GET \u2026/extensions/-/widgets; docs \"System placements\").","type":"object","properties":{"extension":{"type":"string"},"extension_name":{"type":"string"},"id":{"type":"string"},"title":{"type":"string"},"families":{"type":"array","items":{"$ref":"view.schema.json#/$defs/WidgetFamily"}},"refresh_minutes":{"type":"integer"},"opens":{"type":"string"}},"required":["extension","id","title","families","refresh_minutes"]},"WidgetPlaces":{"type":"object","properties":{"widgets":{"type":"array","items":{"$ref":"#/$defs/WidgetPlace"}}},"required":["widgets"]},"WidgetRequest":{"description":"An app's POST \u2026/extensions/{id}/-/widget/{ui}: context.size is the family it draws (WidgetFamily).","type":"object","properties":{"context":{"$ref":"#/$defs/UIContext"}}},"WidgetAnswer":{"description":"A widget's view, held to what the family draws, and until when the hub keeps it (the app's timeline's next entry).","type":"object","properties":{"view":{"$ref":"view.schema.json#/$defs/View"},"expires_at":{"type":"string","format":"date-time"}},"required":["view","expires_at"]},"DeviceWidget":{"description":"A widget a device has on a screen (PUT /api/v1/devices/{id}/widgets): the hub wakes that device when it changes.","type":"object","properties":{"extension":{"type":"string"},"id":{"type":"string"},"family":{"$ref":"view.schema.json#/$defs/WidgetFamily"}},"required":["extension","id","family"]},"DeviceWidgets":{"type":"object","properties":{"widgets":{"type":"array","items":{"$ref":"#/$defs/DeviceWidget"}}},"required":["widgets"]},"WidgetPush":{"description":"extension_widget in a background push (content-available): a widget the device has changed; the app reloads its timelines.","type":"object","properties":{"extension":{"type":"string"},"id":{"type":"string"}},"required":["extension","id"]},"ShortcutPlace":{"description":"An extension's action the system runs (GET \u2026/extensions/-/shortcuts).","type":"object","properties":{"extension":{"type":"string"},"extension_name":{"type":"string"},"id":{"type":"string"},"title":{"type":"string"},"description":{"type":"string"},"params":{"type":"array","items":{"$ref":"manifest.schema.json#/$defs/ShortcutParam"}},"ui":{"type":"string"}},"required":["extension","id","title"]},"ShortcutPlaces":{"type":"object","properties":{"shortcuts":{"type":"array","items":{"$ref":"#/$defs/ShortcutPlace"}}},"required":["shortcuts"]},"ShortcutRequest":{"description":"An app's POST \u2026/extensions/{id}/-/shortcut/{sid}: the params' values (strings) and the context (tz, locale, platform, ui_version).","type":"object","properties":{"values":{"type":"object","additionalProperties":{"type":"string"}},"context":{"$ref":"#/$defs/UIContext"}}},"ShortcutRunParams":{"description":"shortcut.run's parameters: which shortcut, its values, for whom.","type":"object","properties":{"contribution":{"type":"string"},"values":{"type":"object","additionalProperties":{"type":"string"}},"ui_version":{"type":"integer"},"tz":{"type":"string"},"locale":{"type":"string"},"platform":{"$ref":"view.schema.json#/$defs/Platform"}},"required":["contribution","values","ui_version"]},"ShortcutResult":{"description":"What shortcut.run answers (and the app gets): a sentence Siri says or shows, and a view held to the large widget's subset (the result card).","type":"object","properties":{"text":{"type":"string","maxLength":2000},"view":{"$ref":"view.schema.json#/$defs/View"}}},"NotifyAction":{"description":"A button on an extension's notification (POST /api/v1/notify actions, at most 3). A tap runs ui.action on the notification's ui with this id; input asks for a line of text first (values.text).","type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"title":{"type":"string","minLength":1,"maxLength":40},"role":{"$ref":"view.schema.json#/$defs/ButtonRole"},"foreground":{"type":"boolean","description":"Open the app to run it; otherwise it runs in the background and its toast is shown as a notification."},"input":{"$ref":"#/$defs/NotifyActionInput"}},"required":["id","title"]},"NotifyActionInput":{"type":"object","properties":{"placeholder":{"type":"string","maxLength":80}}},"ErrorSource":{"description":"Which part of Persona an error report comes from.","type":"string","enum":["hub","manager","web","android","ios","mac","watch","vision"]},"ErrorKind":{"description":"What an error report is: a caught exception, a crash (the app died), an ANR (it hung), a Go panic, an error line of a log.","type":"string","enum":["exception","crash","anr","panic","log"]},"ErrorLevel":{"type":"string","enum":["fatal","error","warning"]},"ErrorFrame":{"description":"One frame of a stack trace.","type":"object","properties":{"function":{"type":"string","maxLength":256},"module":{"type":"string","maxLength":256},"file":{"type":"string","maxLength":256},"line":{"type":"integer","minimum":0},"column":{"type":"integer","minimum":0},"in_app":{"type":"boolean","description":"Persona's own code, not a library's or the system's."}},"required":[]},"ErrorException":{"description":"One exception of a report; frames innermost last (the order Sentry uses).","type":"object","properties":{"type":{"type":"string","maxLength":256},"value":{"type":"string","maxLength":1024},"frames":{"type":"array","maxItems":64,"items":{"$ref":"#/$defs/ErrorFrame"}}},"required":["type"]},"ErrorBreadcrumb":{"description":"Something that happened before the error: a screen opened, a request failed. Code-chosen short text, no user content.","type":"object","properties":{"time":{"type":"string"},"category":{"type":"string","maxLength":64},"message":{"type":"string","maxLength":200},"level":{"type":"string","maxLength":16}},"required":["category"]},"ErrorReport":{"description":"An error or crash of the hub or a device (docs/extensions/extensions.md \"Error reports\"). Clients send it to POST /api/v1/error-reports; the manager scrubs it and adds fingerprint, count and received_at before an extension gets it.","type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":64,"description":"Made by the sender; the same id again (a retry) is dropped."},"source":{"$ref":"#/$defs/ErrorSource"},"kind":{"$ref":"#/$defs/ErrorKind"},"level":{"$ref":"#/$defs/ErrorLevel"},"time":{"type":"string","description":"When it happened, RFC 3339."},"release":{"type":"string","maxLength":64},"build":{"type":"string","maxLength":64},"commit":{"type":"string","maxLength":64},"os":{"type":"string","maxLength":32},"os_version":{"type":"string","maxLength":64},"device_model":{"type":"string","maxLength":64,"description":"The model only, never an id of the device."},"message":{"type":"string","maxLength":1024},"exceptions":{"type":"array","maxItems":5,"items":{"$ref":"#/$defs/ErrorException"}},"breadcrumbs":{"type":"array","maxItems":30,"items":{"$ref":"#/$defs/ErrorBreadcrumb"}},"tags":{"type":"object","maxProperties":16,"additionalProperties":{"type":"string","maxLength":64}},"previous_launch":{"type":"boolean","description":"It happened in an earlier run of the app and is sent now."},"fingerprint":{"type":"string","description":"Set by the manager: reports with the same one are the same problem."},"count":{"type":"integer","minimum":1,"description":"Set by the manager: how many of this fingerprint it folded into this one (1 or more)."},"received_at":{"type":"string","description":"Set by the manager, RFC 3339."}},"required":["id","source","kind","level","time"]},"ErrorReportsDeliver":{"description":"error_reports.deliver, sent to an extension with an error_reports contribution: reports, already scrubbed, deduplicated and rate limited. A notification: no answer, not sent again.","type":"object","properties":{"contribution":{"type":"string"},"reports":{"type":"array","items":{"$ref":"#/$defs/ErrorReport"}}},"required":["contribution","reports"]},"AuthRelayCompleteParams":{"description":"auth_relay.complete's parameters: an authorization link one of the user's Agents stopped at, on a host and path the contribution names. The manager has checked that the Agent's own command printed it on one of the user's computers. The link is a secret while it lives: never log it.","type":"object","properties":{"contribution":{"type":"string"},"url":{"type":"string","maxLength":4096}},"required":["contribution","url"]},"AuthRelayStatus":{"description":"How auth_relay.complete ended: done (authorized, the Agent can go on), manual (not one it completes: the user's), failed (one it completes, but it did not go through).","type":"string","enum":["done","manual","failed"]},"AuthRelayReason":{"description":"Why it was not done: not_handled (not a link it completes), not_signed_in (its account is not signed in for the page), new_permissions (the page asks for more than was granted before), app_not_allowed (the extension's own settings leave this app to the user), unknown_page (not the page it knows), unavailable (what it completes them with can't be reached), not_confirmed (it clicked, the page never said it was done), expired (the link is no longer valid).","type":"string","enum":["not_handled","not_signed_in","new_permissions","app_not_allowed","unknown_page","unavailable","not_confirmed","expired"]},"AuthRelayResult":{"description":"What auth_relay.complete answers. Never the link, a token or a page's text.","type":"object","properties":{"status":{"$ref":"#/$defs/AuthRelayStatus"},"app":{"type":"string","maxLength":80,"description":"The app the page authorized (or asked to), as the page names it."},"reason":{"$ref":"#/$defs/AuthRelayReason"}},"required":["status"]},"TextLookupStateParams":{"description":"text_lookup.state's parameters: which contribution to ask for the words the user saved and whether saved words are underlined.","type":"object","properties":{"contribution":{"type":"string"}},"required":["contribution"]},"TextLookupStateResult":{"description":"What text_lookup.state answers. words is capped by the manager at 5000.","type":"object","properties":{"underline_saved":{"type":"boolean"},"words":{"type":"array","maxItems":5000,"items":{"type":"string","maxLength":64}}},"required":["underline_saved"]},"TextLookupLookupParams":{"description":"text_lookup.lookup's parameters: the word the user tapped, an optional sentence around it, the word's language and the language of the app.","type":"object","properties":{"contribution":{"type":"string"},"word":{"type":"string","minLength":1,"maxLength":64},"context":{"type":"string","maxLength":500},"lang":{"type":"string"},"ui_lang":{"type":"string"}},"required":["contribution","word","lang","ui_lang"]},"TextLookupSense":{"description":"One meaning of a looked-up word.","type":"object","properties":{"pos":{"type":"string","maxLength":40},"text":{"type":"string","maxLength":500}},"required":["text"]},"TextLookupLookupResult":{"description":"What text_lookup.lookup answers: found is false when the dictionary has no entry.","type":"object","properties":{"found":{"type":"boolean"},"word":{"type":"string","maxLength":64},"lemma":{"type":"string","maxLength":64},"phonetic":{"type":"string","maxLength":80},"senses":{"type":"array","maxItems":20,"items":{"$ref":"#/$defs/TextLookupSense"}},"saved":{"type":"boolean"}},"required":["found","word","saved"]},"TextLookupSaveParams":{"description":"text_lookup.save's parameters: the word to remember, an optional sentence around it and where the user saved it from.","type":"object","properties":{"contribution":{"type":"string"},"word":{"type":"string","minLength":1,"maxLength":64},"context":{"type":"string","maxLength":500},"source":{"type":"string","maxLength":200}},"required":["contribution","word"]},"TextLookupRemoveParams":{"description":"text_lookup.remove's parameters: the saved word to forget.","type":"object","properties":{"contribution":{"type":"string"},"word":{"type":"string","minLength":1,"maxLength":64}},"required":["contribution","word"]},"TextLookupSavedResult":{"description":"What text_lookup.save and text_lookup.remove answer: whether the word is saved afterwards.","type":"object","properties":{"saved":{"type":"boolean"}},"required":["saved"]},"SecretPurpose":{"description":"What a secret value is resolved for: kind extension (an extension's secret, id its id), launcher (a launcher's or model provider's key, id its name, machine the computer it goes to) or agent_run (handed to one Agent run after the user approved it on the phone, id the variable's name, machine and session the Agent's).","type":"object","properties":{"kind":{"type":"string","enum":["extension","launcher","agent_run"]},"id":{"type":"string","maxLength":200},"machine":{"type":"string","maxLength":200},"session":{"type":"string","maxLength":200}},"required":["kind","id"]},"SecretsDescribeParams":{"description":"secrets.describe's parameters: a reference of one of the contribution's schemes.","type":"object","properties":{"contribution":{"type":"string"},"reference":{"type":"string","maxLength":1024}},"required":["contribution","reference"]},"SecretsDescribeResult":{"description":"What secrets.describe answers: words for people (the item and field), never a value.","type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":200},"detail":{"type":"string","maxLength":200}},"required":["title"]},"SecretsResolveParams":{"description":"secrets.resolve's parameters: the reference and what it is resolved for. Only the manager calls it.","type":"object","properties":{"contribution":{"type":"string"},"reference":{"type":"string","maxLength":1024},"purpose":{"$ref":"#/$defs/SecretPurpose"},"quiet":{"type":"boolean","description":"The manager still holds an earlier value of the reference and uses it if this fails: the provider must not ask the user (no authorization prompt), and answers not_signed_in at once when it cannot answer without them."}},"required":["contribution","reference","purpose"]},"SecretsResolveResult":{"description":"What secrets.resolve answers: the value, at most 16 KB. Errors: not_found, not_signed_in, rate_limited (data.retry_after), refused.","type":"object","properties":{"value":{"type":"string","minLength":1,"maxLength":16384}},"required":["value"]},"SecretStoreField":{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","maxLength":80},"type":{"type":"string","enum":["STRING","CONCEALED","OTP"]},"delete":{"type":"boolean"},"keep_value":{"type":"boolean"}},"required":["name"],"description":"A public field name/type or edit action (delete, keep_value); never a value or source path."},"SecretStoreTarget":{"type":"object","additionalProperties":false,"properties":{"operation":{"type":"string","enum":["create","edit"]},"vault":{"type":"string","maxLength":120},"item":{"type":"string","maxLength":120},"title":{"type":"string","maxLength":200},"category":{"type":"string","maxLength":40},"fields":{"type":"array","items":{"$ref":"#/$defs/SecretStoreField"},"minItems":1,"maxItems":16}},"required":["operation","vault","fields"],"description":"The canonical public target approved on the secret storage card."},"SecretStoreParams":{"type":"object","additionalProperties":false,"properties":{"contribution":{"type":"string","maxLength":120},"phase":{"type":"string","enum":["describe","prepare","commit"]},"target":{"$ref":"#/$defs/SecretStoreTarget"},"machine":{"type":"string","maxLength":120},"session":{"type":"string","maxLength":200},"key_id":{"type":"string","maxLength":100},"sealed":{"type":"string","maxLength":550000}},"required":["phase","target","machine","session"],"description":"secrets.store: describe metadata, prepare an expiring node HPKE key after explicit approval, commit one encrypted payload."},"SecretStoreResult":{"type":"object","additionalProperties":false,"properties":{"target":{"$ref":"#/$defs/SecretStoreTarget"},"vault_name":{"type":"string","maxLength":120},"key":{"type":"string","maxLength":200},"key_id":{"type":"string","maxLength":100},"references":{"type":"object","additionalProperties":{"type":"string","maxLength":1024}}},"required":["target"],"description":"Metadata and a recipient key, or references of written fields. Never values."},"SecretsUsedEvent":{"description":"secrets.used (an event to the provider, no answer): a reference it resolved was used, for the usage record its own page shows. Never the value.","type":"object","properties":{"contribution":{"type":"string"},"reference":{"type":"string","maxLength":1024},"purpose":{"$ref":"#/$defs/SecretPurpose"},"at":{"type":"string","format":"date-time"},"approved_by":{"type":"string","description":"settings (a reference saved in Settings), rule (an Always rule) or the approving device's id.","maxLength":200}},"required":["contribution","reference","purpose","at"]},"ExtensionNotification":{"description":"extension_notification in an extension's alert push: whose it is, the page a tap opens (ui with state) and its buttons (category ext.<extension>.<hash of the action ids>, registered by the app as it meets it).","type":"object","properties":{"extension":{"type":"string"},"ui":{"type":"string"},"state":{"type":"string"},"actions":{"type":"array","maxItems":3,"items":{"$ref":"#/$defs/NotifyAction"}}},"required":["extension"]}}}}"###
+    public static let json = ###"{"stream.schema.json":{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"stream.schema.json","title":"Extension native UI stream protocol","description":"Native UI stream protocol 1 (#5956) and assistant UI v14 Surface Patch stream protocol 2. Protocol 1 covers server-only JSX execution, manager-owned sessions and native snapshots/deltas over the existing authenticated app WebSocket. Protocol 2 covers incremental JSONL assistant surface patching (surface_begin, patch_model, patch_section, patch_item, surface_commit, surface_abort) with surface_id, monotonic seq, and read-only lock on persistent reply/open actions until surface_commit passes CheckAssistantView and registration.","$defs":{"UIStreamItem":{"$ref":"view.schema.json#/$defs/Component","oneOf":[{"$ref":"view.schema.json#/$defs/TextComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"text":{},"style":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/MetricComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"label":{},"value":{},"detail":{},"tone":{},"icon":{},"icon_color":{},"spark":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/ProgressComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"label":{},"ratio":{},"detail":{},"tone":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/RowComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"title":{},"subtitle":{},"value":{},"badge":{},"action":{},"icon":{},"avatar":{},"thumbnail":{},"icon_color":{},"control":{},"actions":{},"spark":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/ButtonComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"title":{},"action":{},"role":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/LinkComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"title":{},"url":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/FieldComponent","properties":{"span":{"x-since":18},"visible":{},"bind":{"x-since":18},"type":{},"key":{},"name":{},"label":{},"kind":{},"value":{},"choices":{},"placeholder":{},"earliest":{},"latest":{},"detail":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/DividerComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/ChartComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"kind":{},"series":{},"title":{},"unit":{},"stacked":{},"detail":{},"center":{},"rising":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/StatGridComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"stats":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/SegmentedComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"name":{},"choices":{},"value":{},"action":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/MarkdownComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"text":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/TableComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"columns":{},"rows":{},"caption":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/EmptyComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"title":{},"detail":{},"icon":{},"button":{},"icon_color":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/LoadingComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"title":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/HeaderComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"title":{},"subtitle":{},"badges":{},"facts":{},"avatar":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/BreadcrumbComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"crumbs":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/FileTreeComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"entries":{},"selected":{},"action":{},"expand":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/CodeComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"path":{},"language":{},"text":{},"start_line":{},"highlight":{},"truncated":{},"load":{},"line_url":{},"navigate":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/DiffComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"path":{},"old_path":{},"status":{},"language":{},"additions":{},"deletions":{},"binary":{},"collapsed":{},"hunks":{},"threads":{},"load":{},"expand":{},"comment":{},"context":{},"viewed":{},"mark_viewed":{},"revision":{},"generated":{},"similarity":{},"draft":{},"suggestions":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/CommentThreadComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"title":{},"comments":{},"resolved":{},"reply":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/ComposerComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"name":{},"placeholder":{},"value":{},"buttons":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/ImageComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"src":{},"alt":{},"caption":{},"aspect":{},"fit":{},"no_zoom":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/GridComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"tiles":{},"max_columns":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/CarouselComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"title":{},"tiles":{},"width":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/GraphComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"nodes":{},"edges":{},"layout":{},"direction":{},"selected":{},"folded":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/SceneComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"alt":{},"caption":{},"poster":{},"camera":{},"shapes":{},"labels":{},"pins":{}},"additionalProperties":false},{"$ref":"view.schema.json#/$defs/MapComponent","properties":{"span":{"x-since":18},"visible":{},"type":{},"key":{},"title":{},"alt":{},"caption":{},"aspect":{},"viewport":{},"markers":{},"routes":{},"links":{},"static":{},"show_list":{}},"additionalProperties":false}],"x-discriminator":"type","properties":{"key":{"$ref":"#/$defs/UIStreamKey"}},"required":["key"]},"UIStreamSection":{"$ref":"view.schema.json#/$defs/Section","properties":{"key":{"$ref":"#/$defs/UIStreamKey"},"title":{},"footer":{},"items":{"type":"array","maxItems":300,"items":{"$ref":"#/$defs/UIStreamItem"}},"more":{},"pane":{},"span":{},"icon":{},"icon_color":{},"link":{},"columns":{},"visible":{},"collapsible":{"x-since":18},"collapsed":{"x-since":18}},"required":["key"],"additionalProperties":false},"UIStreamView":{"$ref":"view.schema.json#/$defs/View","properties":{"title":{},"sections":{"type":"array","maxItems":300,"items":{"$ref":"#/$defs/UIStreamSection"}},"state":{"type":"string","maxLength":16384},"no_cache":{},"model":{},"refresh_after":{},"search":{},"filter":{},"tabs":{},"layout":{},"review":{},"fallback":{},"pages":{"type":"object","maxProperties":0}},"additionalProperties":false},"UIStreamKey":{"type":"string","minLength":1,"maxLength":128,"description":"Opaque stable node key; one namespace for root, sections, components and tiles. Uniqueness and topology are reducer checks."},"UIStreamID":{"type":"string","minLength":1,"maxLength":128,"description":"Opaque session, generation, request or event identifier. Never an authority claim or a credential."},"UIStreamVersion":{"type":"integer","minimum":1,"maximum":9007199254740991,"x-go-type":"int64","description":"Positive JSON-safe integer. Monotonic within an epoch; rotate the epoch before exhaustion. Ordering is a reducer check."},"UIStreamScalar":{"oneOf":[{"type":"null"},{"type":"boolean"},{"type":"number","minimum":-9007199254740991,"maximum":9007199254740991},{"type":"string","maxLength":4096}],"x-untagged":true,"x-json-value":true,"description":"Bounded JSON scalar, not executable content. Strings at most 4096 code points; finite numbers in the JSON-safe range."},"UIStreamValue":{"oneOf":[{"$ref":"#/$defs/UIStreamScalar"},{"type":"array","items":{"$ref":"#/$defs/UIStreamScalar"},"maxItems":64},{"type":"object","additionalProperties":{"$ref":"#/$defs/UIStreamScalar"},"propertyNames":{"type":"string","minLength":1,"maxLength":128},"maxProperties":64}],"x-untagged":true,"x-json-value":true,"description":"Interaction value: scalar, scalar array or scalar map only (one container level). No functions, callbacks, binary data or nested containers. Never send credentials or secret field contents."},"UIStreamCapability":{"type":"object","properties":{"protocol":{"type":"integer","const":1},"components":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64},"maxItems":64,"uniqueItems":true}},"required":["protocol","components"],"additionalProperties":false,"x-preserve-required":true,"description":"Client opt-in for protocol 1 plus supported native component tags. ui_version alone does not opt in. Declaration is not runtime support."},"UIStreamSnapshot":{"type":"object","properties":{"protocol":{"type":"integer","const":1},"session":{"$ref":"#/$defs/UIStreamID"},"epoch":{"$ref":"#/$defs/UIStreamID"},"version":{"$ref":"#/$defs/UIStreamVersion"},"root_key":{"$ref":"#/$defs/UIStreamKey"},"view":{"$ref":"#/$defs/UIStreamView"}},"required":["protocol","session","epoch","version","root_key","view"],"additionalProperties":false,"x-preserve-required":true,"description":"Full authoritative tree before deltas, including after resume or recovery. Keys required on sections/items; tiles and global uniqueness need semantic validation."},"UIStreamDelta":{"type":"object","properties":{"protocol":{"type":"integer","const":1},"session":{"$ref":"#/$defs/UIStreamID"},"epoch":{"$ref":"#/$defs/UIStreamID"},"base_version":{"$ref":"#/$defs/UIStreamVersion"},"version":{"$ref":"#/$defs/UIStreamVersion"},"operations":{"type":"array","items":{"$ref":"#/$defs/UIStreamOperation"},"maxItems":256}},"required":["protocol","session","epoch","base_version","version","operations"],"additionalProperties":false,"x-preserve-required":true,"description":"Atomic batch, at most 256 operations. An explicit empty batch keeps the version for a non-event no-op or advances exactly one revision as an accepted or ambiguous callback fence. Validate against a staged whole tree before committing. Ordering/equality are reducer checks."},"UIStreamEvent":{"type":"object","properties":{"protocol":{"type":"integer","const":1},"session":{"$ref":"#/$defs/UIStreamID"},"epoch":{"$ref":"#/$defs/UIStreamID"},"version":{"$ref":"#/$defs/UIStreamVersion"},"event_id":{"$ref":"#/$defs/UIStreamID"},"key":{"$ref":"#/$defs/UIStreamKey"},"action":{"$ref":"#/$defs/UIStreamID","description":"Opaque registered callback Action.id for this node and event slot; never callback code or an authority claim."},"event":{"type":"string","enum":["press","change","submit"]},"value":{"$ref":"#/$defs/UIStreamValue"}},"required":["protocol","session","epoch","version","event_id","key","action","event","value"],"additionalProperties":false,"x-preserve-required":true,"description":"Authenticated owner interaction for the displayed generation/version. Deduplicate event_id before writes. Validate action against the saved node/event slot, then resolve its callback server-side; no callback code or secrets in this payload."},"UIStreamOperation":{"oneOf":[{"$ref":"#/$defs/UIStreamReplace"},{"$ref":"#/$defs/UIStreamInsert"},{"$ref":"#/$defs/UIStreamRemove"},{"$ref":"#/$defs/UIStreamMove"}],"x-discriminator":"op","x-preserve-required":true,"x-unknown-policy":"recover","description":"Atomic native tree operation. Unknown operations invalidate the entire batch and require a snapshot, never skipping. Tiles update by replacing their containing grid/carousel."},"UIStreamReplace":{"type":"object","properties":{"op":{"const":"replace"},"key":{"$ref":"#/$defs/UIStreamKey"},"view":{"$ref":"#/$defs/UIStreamView"},"section":{"$ref":"#/$defs/UIStreamSection"},"item":{"$ref":"#/$defs/UIStreamItem"}},"required":["op","key"],"additionalProperties":false,"description":"Replace a complete node/subtree; omitted properties are cleared. Exactly one payload, matching the target kind and key.","oneOf":[{"required":["view"]},{"required":["section"]},{"required":["item"]}]},"UIStreamInsert":{"type":"object","properties":{"op":{"const":"insert"},"parent":{"$ref":"#/$defs/UIStreamKey"},"before":{"$ref":"#/$defs/UIStreamKey"},"section":{"$ref":"#/$defs/UIStreamSection"},"item":{"$ref":"#/$defs/UIStreamItem"}},"required":["op","parent"],"additionalProperties":false,"description":"Insert a section under root or item under section. before names a destination sibling; omitted means append.","oneOf":[{"required":["section"]},{"required":["item"]}]},"UIStreamRemove":{"type":"object","properties":{"op":{"const":"remove"},"key":{"$ref":"#/$defs/UIStreamKey"}},"required":["op","key"],"additionalProperties":false,"description":"Remove a node and its subtree, never the root. Existence/root checks are semantic."},"UIStreamMove":{"type":"object","properties":{"op":{"const":"move"},"key":{"$ref":"#/$defs/UIStreamKey"},"parent":{"$ref":"#/$defs/UIStreamKey"},"before":{"$ref":"#/$defs/UIStreamKey"}},"required":["op","key","parent"],"additionalProperties":false,"description":"Move a section/item subtree. No cycles, tile moves or wrong parent kinds. Omitted before appends."},"UIStreamRequest":{"oneOf":[{"$ref":"#/$defs/UIStreamOpenRequest"},{"$ref":"#/$defs/UIStreamCloseRequest"},{"$ref":"#/$defs/UIStreamSuspendRequest"},{"$ref":"#/$defs/UIStreamResumeRequest"},{"$ref":"#/$defs/UIStreamEventRequest"},{"$ref":"#/$defs/UIStreamSnapshotRequest"}],"x-discriminator":"request","x-preserve-required":true,"x-unknown-policy":"reject","description":"Owner-bound lifecycle request over the authenticated WebSocket. The transport supplies principal/hub identity; never trust an owner field from JSON. No endpoint or runtime is enabled by these contracts."},"UIStreamOpenRequest":{"type":"object","properties":{"request":{"const":"open"},"protocol":{"type":"integer","const":1},"request_id":{"$ref":"#/$defs/UIStreamID"},"extension":{"$ref":"#/$defs/UIStreamID"},"contribution":{"$ref":"#/$defs/UIStreamID"},"context":{"$ref":"protocol.schema.json#/$defs/UIContext"},"state":{"type":"string","maxLength":16384}},"required":["request","protocol","request_id","extension","contribution","context","state"],"additionalProperties":false,"description":"Reauthorize the extension/contribution and explicit context.stream capability; allocate an owner-bound session and send a snapshot before deltas."},"UIStreamCloseRequest":{"type":"object","properties":{"request":{"const":"close"},"protocol":{"type":"integer","const":1},"request_id":{"$ref":"#/$defs/UIStreamID"},"session":{"$ref":"#/$defs/UIStreamID"},"epoch":{"$ref":"#/$defs/UIStreamID"}},"required":["request","protocol","request_id","session","epoch"],"additionalProperties":false,"description":"Idempotent for unknown/already closed owned sessions; unmount and release state, callbacks and effects."},"UIStreamSuspendRequest":{"type":"object","properties":{"request":{"const":"suspend"},"protocol":{"type":"integer","const":1},"request_id":{"$ref":"#/$defs/UIStreamID"},"session":{"$ref":"#/$defs/UIStreamID"},"epoch":{"$ref":"#/$defs/UIStreamID"}},"required":["request","protocol","request_id","session","epoch"],"additionalProperties":false,"description":"Stop UI intervals/polling and bound pending work. Service work is independent of visibility."},"UIStreamResumeRequest":{"type":"object","properties":{"request":{"const":"resume"},"protocol":{"type":"integer","const":1},"request_id":{"$ref":"#/$defs/UIStreamID"},"session":{"$ref":"#/$defs/UIStreamID"},"epoch":{"$ref":"#/$defs/UIStreamID"},"version":{"$ref":"#/$defs/UIStreamVersion"}},"required":["request","protocol","request_id","session","epoch","version"],"additionalProperties":false,"description":"Reauthorize the owned session, discard stale delta chains and send a fresh snapshot before further deltas."},"UIStreamEventRequest":{"type":"object","properties":{"request":{"const":"event"},"protocol":{"type":"integer","const":1},"request_id":{"$ref":"#/$defs/UIStreamID"},"interaction":{"$ref":"#/$defs/UIStreamEvent"}},"required":["request","protocol","request_id","interaction"],"additionalProperties":false,"description":"Authorize and deduplicate the interaction before invoking its registered server-side callback. request_id is correlation, not write deduplication."},"UIStreamSnapshotRequest":{"type":"object","properties":{"request":{"const":"snapshot"},"protocol":{"type":"integer","const":1},"request_id":{"$ref":"#/$defs/UIStreamID"},"session":{"$ref":"#/$defs/UIStreamID"},"epoch":{"$ref":"#/$defs/UIStreamID"},"version":{"$ref":"#/$defs/UIStreamVersion"}},"required":["request","protocol","request_id","session","epoch","version"],"additionalProperties":false,"description":"Read-only recovery request: reauthorize and send a complete snapshot, never replay an interaction or write."},"UIStreamClientEnvelope":{"type":"object","additionalProperties":false,"x-preserve-required":true,"properties":{"type":{"const":"extension_ui_stream"},"manager":{"type":"string","minLength":1,"maxLength":128},"request":{"$ref":"#/$defs/UIStreamRequest"}},"required":["type"],"oneOf":[{"required":["request"]}]},"UIStreamActionResult":{"x-preserve-required":true,"allOf":[{"$ref":"view.schema.json#/$defs/ActionResult"}],"type":"object","additionalProperties":false,"properties":{"toast":{"type":"string","maxLength":2000},"conversation":{"$ref":"workspace.schema.json#/$defs/ConversationIntent"},"open_url":{"type":"string","maxLength":4096},"push":{"$ref":"#/$defs/UIStreamPush"},"pop":{"type":"boolean"},"lines":{"$ref":"#/$defs/UIStreamFileLines"}},"description":"Bounded presentation-only subset of native ActionResult, at most 64 KiB UTF-8 JSON. Carried in the correlated event receipt and cached on replay. Clients apply it once per session/epoch/event_id, only after reaching receipt.version; never execute HTML, JavaScript or infer authorization from a result. JSX state owns view/items updates through snapshots/deltas. Manager validates push ownership and credential-free HTTPS (or its own permitted native URL)."},"UIStreamPush":{"x-preserve-required":true,"allOf":[{"$ref":"view.schema.json#/$defs/Push"}],"type":"object","additionalProperties":false,"properties":{"ui":{"type":"string","maxLength":64},"presentation":{"$ref":"view.schema.json#/$defs/PushPresentation","x-since":18},"state":{"type":"string","maxLength":16384},"title":{"type":"string","maxLength":2000}},"description":"Extension-owned native Push only: no assistant page or arbitrary target. State is additionally bounded to 16 KiB UTF-8. Not authority to invoke an action."},"UIStreamFileLines":{"allOf":[{"$ref":"view.schema.json#/$defs/FileLines"}],"type":"object","additionalProperties":false,"properties":{"path":{"type":"string","minLength":1,"maxLength":4096},"side":{"$ref":"view.schema.json#/$defs/DiffSide"},"start":{"type":"integer","minimum":1,"maximum":9007199254740991},"lines":{"type":"array","maxItems":20000,"items":{"type":"string","maxLength":20000}},"total":{"type":"integer","minimum":0,"maximum":9007199254740991}},"required":["path","start","lines"],"x-preserve-required":true,"description":"Native FileLines presentation response correlated to the saved event, not filesystem access or code execution. The complete result remains limited to 64 KiB UTF-8 JSON."},"UIStreamReceipt":{"type":"object","additionalProperties":false,"x-preserve-required":true,"properties":{"session":{"type":"string","minLength":1,"maxLength":128},"epoch":{"type":"string","minLength":1,"maxLength":128},"event_id":{"type":"string","minLength":1,"maxLength":128},"version":{"type":"integer","minimum":1,"maximum":9007199254740991,"x-go-type":"int64"},"status":{"type":"string","enum":["accepted","ambiguous","rejected"]},"result":{"$ref":"#/$defs/UIStreamActionResult"}},"required":["session","epoch","event_id","version","status"]},"UIStreamFailure":{"type":"object","additionalProperties":false,"x-preserve-required":true,"properties":{"code":{"type":"string","minLength":1,"maxLength":128},"message":{"type":"string","maxLength":4096}},"required":["code","message"]},"UIStreamSnapshotEnvelope":{"type":"object","additionalProperties":false,"x-preserve-required":true,"properties":{"type":{"const":"extension_ui_stream"},"kind":{"const":"snapshot"},"request_id":{"type":"string","minLength":1,"maxLength":128},"manager":{"type":"string","minLength":1,"maxLength":128},"snapshot":{"$ref":"#/$defs/UIStreamSnapshot"}},"required":["type","kind","snapshot"]},"UIStreamDeltaEnvelope":{"type":"object","additionalProperties":false,"x-preserve-required":true,"properties":{"type":{"const":"extension_ui_stream"},"kind":{"const":"delta"},"request_id":{"type":"string","minLength":1,"maxLength":128},"manager":{"type":"string","minLength":1,"maxLength":128},"delta":{"$ref":"#/$defs/UIStreamDelta"}},"required":["type","kind","delta"]},"UIStreamReceiptEnvelope":{"type":"object","additionalProperties":false,"x-preserve-required":true,"properties":{"type":{"const":"extension_ui_stream"},"kind":{"const":"receipt"},"request_id":{"type":"string","minLength":1,"maxLength":128},"manager":{"type":"string","minLength":1,"maxLength":128},"receipt":{"$ref":"#/$defs/UIStreamReceipt"}},"required":["type","kind","receipt"]},"UIStreamErrorEnvelope":{"type":"object","additionalProperties":false,"x-preserve-required":true,"properties":{"type":{"const":"extension_ui_stream"},"kind":{"const":"error"},"request_id":{"type":"string","minLength":1,"maxLength":128},"manager":{"type":"string","minLength":1,"maxLength":128},"error":{"$ref":"#/$defs/UIStreamFailure"}},"required":["type","kind","error"]},"UIStreamClosedEnvelope":{"type":"object","additionalProperties":false,"x-preserve-required":true,"properties":{"type":{"const":"extension_ui_stream"},"kind":{"const":"closed"},"request_id":{"type":"string","minLength":1,"maxLength":128},"manager":{"type":"string","minLength":1,"maxLength":128},"session":{"type":"string","minLength":1,"maxLength":128}},"required":["type","kind","session"]},"UIStreamServerEnvelope":{"oneOf":[{"$ref":"#/$defs/UIStreamSnapshotEnvelope"},{"$ref":"#/$defs/UIStreamDeltaEnvelope"},{"$ref":"#/$defs/UIStreamReceiptEnvelope"},{"$ref":"#/$defs/UIStreamErrorEnvelope"},{"$ref":"#/$defs/UIStreamClosedEnvelope"},{"$ref":"#/$defs/UIStreamSuspendedEnvelope"}],"x-discriminator":"kind","x-preserve-required":true,"x-unknown-policy":"reject"},"UIStreamSuspendedEnvelope":{"type":"object","additionalProperties":false,"x-preserve-required":true,"properties":{"type":{"const":"extension_ui_stream"},"kind":{"const":"suspended"},"request_id":{"type":"string","minLength":1,"maxLength":128},"manager":{"type":"string","minLength":1,"maxLength":128},"session":{"type":"string","minLength":1,"maxLength":128}},"required":["type","kind","session"]},"UIPageSnapshot":{"type":"object","additionalProperties":false,"x-preserve-required":true,"properties":{"generation":{"$ref":"#/$defs/UIStreamID"},"version":{"$ref":"#/$defs/UIStreamVersion"},"rootKey":{"$ref":"#/$defs/UIStreamKey"},"view":{"$ref":"#/$defs/UIStreamView"}},"required":["generation","version","rootKey","view"],"description":"Source-process native render revision, independent of manager-owned wire revisions. Validate original JSON before fitting; never trust source recipients or owners."},"SurfaceID":{"type":"string","x-id":"SurfaceID","x-since":14,"minLength":1,"maxLength":128,"description":"Opaque stable identifier of a stream protocol 2 surface (UI version 14). Never an authority claim or a credential."},"SurfaceStreamSeq":{"type":"integer","minimum":1,"maximum":9007199254740991,"x-go-type":"int64","x-since":14,"description":"Strictly monotonic per-surface frame sequence number for stream protocol 2."},"SurfaceBeginFrame":{"type":"object","x-since":14,"additionalProperties":false,"properties":{"op":{"const":"surface_begin"},"protocol":{"type":"integer","const":2},"surface_id":{"$ref":"#/$defs/SurfaceID"},"seq":{"$ref":"#/$defs/SurfaceStreamSeq"},"ui_version":{"type":"integer","minimum":14,"maximum":14},"title":{"type":"string","maxLength":2000},"fallback":{"type":"string","minLength":1,"maxLength":2000},"display_mode":{"$ref":"view.schema.json#/$defs/ViewDisplayMode"},"model":{"$ref":"view.schema.json#/$defs/DataModel"}},"required":["op","protocol","surface_id","seq","ui_version","fallback"],"description":"Opens a stream protocol 2 surface in read-only mode (persistent reply/open actions locked until surface_commit passes CheckAssistantView and registration)."},"SurfacePatchModelFrame":{"type":"object","x-since":14,"additionalProperties":false,"properties":{"op":{"const":"patch_model"},"protocol":{"type":"integer","const":2},"surface_id":{"$ref":"#/$defs/SurfaceID"},"seq":{"$ref":"#/$defs/SurfaceStreamSeq"},"patch":{"$ref":"view.schema.json#/$defs/DataModel"}},"required":["op","protocol","surface_id","seq","patch"],"description":"Applies an RFC 7396 Merge Patch subset to View.model while enforcing UI v14 DataModel budgets and prototype-key rejection."},"SurfacePatchSectionFrame":{"type":"object","x-since":14,"additionalProperties":false,"properties":{"op":{"const":"patch_section"},"protocol":{"type":"integer","const":2},"surface_id":{"$ref":"#/$defs/SurfaceID"},"seq":{"$ref":"#/$defs/SurfaceStreamSeq"},"section_key":{"$ref":"#/$defs/UIStreamKey"},"title":{"type":"string","maxLength":2000},"footer":{"type":"string","maxLength":2000},"before_section":{"$ref":"#/$defs/UIStreamKey"},"remove":{"type":"boolean"}},"required":["op","protocol","surface_id","seq","section_key"],"description":"Creates, updates, reorders or removes a keyed section in a stream protocol 2 surface."},"SurfacePatchItemFrame":{"type":"object","x-since":14,"additionalProperties":false,"properties":{"op":{"const":"patch_item"},"protocol":{"type":"integer","const":2},"surface_id":{"$ref":"#/$defs/SurfaceID"},"seq":{"$ref":"#/$defs/SurfaceStreamSeq"},"section_key":{"$ref":"#/$defs/UIStreamKey"},"item_key":{"$ref":"#/$defs/UIStreamKey"},"before_item":{"$ref":"#/$defs/UIStreamKey"},"item":{"$ref":"view.schema.json#/$defs/Component"},"remove":{"type":"boolean"}},"required":["op","protocol","surface_id","seq","section_key","item_key"],"description":"Atomically inserts, replaces or removes a complete component node by section_key and item_key (never partial property merges)."},"SurfaceCommitFrame":{"type":"object","x-since":14,"additionalProperties":false,"properties":{"op":{"const":"surface_commit"},"protocol":{"type":"integer","const":2},"surface_id":{"$ref":"#/$defs/SurfaceID"},"seq":{"$ref":"#/$defs/SurfaceStreamSeq"},"registered":{"type":"boolean","description":"Set true by the Hub only after CheckAssistantView and durable registration succeed, lifting the read-only lock on persistent reply/open actions."},"view_key":{"type":"string","maxLength":512},"version":{"$ref":"#/$defs/UIStreamVersion"}},"required":["op","protocol","surface_id","seq"],"description":"Finalizes a stream protocol 2 surface, triggering full CheckAssistantView validation and registration."},"SurfaceAbortFrame":{"type":"object","x-since":14,"additionalProperties":false,"properties":{"op":{"const":"surface_abort"},"protocol":{"type":"integer","const":2},"surface_id":{"$ref":"#/$defs/SurfaceID"},"seq":{"$ref":"#/$defs/SurfaceStreamSeq"},"reason":{"type":"string","maxLength":2000},"fallback":{"type":"string","maxLength":2000}},"required":["op","protocol","surface_id","seq"],"description":"Aborts a stream protocol 2 surface safely to plain-text fallback while keeping persistent actions locked."},"SurfaceStreamFrame":{"x-since":14,"x-discriminator":"op","x-unknown-policy":"reject","oneOf":[{"$ref":"#/$defs/SurfaceBeginFrame"},{"$ref":"#/$defs/SurfacePatchModelFrame"},{"$ref":"#/$defs/SurfacePatchSectionFrame"},{"$ref":"#/$defs/SurfacePatchItemFrame"},{"$ref":"#/$defs/SurfaceCommitFrame"},{"$ref":"#/$defs/SurfaceAbortFrame"}],"description":"One JSONL frame of stream protocol 2 (UI version 14) carrying surface_id and monotonic seq."},"SurfaceStreamEnvelopeType":{"type":"string","x-since":14,"x-enum":"closed","enum":["assistant_surface_stream"],"description":"WebSocket event type of a stream protocol 2 surface envelope."},"SurfaceStreamEnvelope":{"type":"object","x-since":14,"additionalProperties":false,"properties":{"type":{"$ref":"#/$defs/SurfaceStreamEnvelopeType"},"conversation":{"type":"string","minLength":1,"maxLength":256},"surface_id":{"$ref":"#/$defs/SurfaceID"},"readonly":{"type":"boolean","description":"True while streaming or aborted; becomes false only on a Hub-verified surface_commit with registered: true."},"frame":{"$ref":"#/$defs/SurfaceStreamFrame"}},"required":["type","conversation","surface_id","readonly"],"oneOf":[{"required":["frame"]}],"description":"Hub-relayed WebSocket envelope for assistant stream protocol 2 surface updates."}}},"view.schema.json":{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"view.schema.json","title":"Extension views","description":"What an extension draws (ui.render, ui.action): a View of sections of components, drawn by every app with its own design system. Also the assistant's persona-card, which joins the components in #1850.","$defs":{"Tone":{"description":"A role color the app picks, never one of the extension's own. An unknown tone draws as neutral.","type":"string","enum":["neutral","positive","caution","danger"]},"TextStyle":{"description":"title and headline (UI version 6) are a section's big title and a small heading; an older app draws them as body.","type":"string","enum":["body","secondary","caption","code","title","headline"]},"ProgressStyle":{"description":"A progress drawing hint: bar (the default) or ring.","type":"string","enum":["bar","ring"]},"FieldKind":{"description":"date, time, datetime, multichoice and multiline are UI version 6. Values stay strings: date YYYY-MM-DD, time HH:MM (24 hours), datetime YYYY-MM-DDTHH:MM local to context.tz, multichoice a JSON array of the chosen values, multiline the text with \\n.","type":"string","enum":["text","secret","number","toggle","choice","date","time","datetime","multichoice","multiline"]},"ChartKind":{"description":"area, candlestick, donut and pie are UI version 6: an older app gets a line (an area, a candlestick's closes) or bars (a donut, a pie).","type":"string","enum":["bar","line","area","candlestick","donut","pie"]},"ChartSeriesKind":{"description":"A series' own kind in a bar, line or area chart (UI version 17).","type":"string","x-enum":"closed","enum":["bar","line","area"]},"ChartAxis":{"description":"A chart's value axis (UI version 17): left (the default) or right.","type":"string","x-enum":"closed","enum":["left","right"]},"CandleRising":{"description":"A candlestick's rising candle: green (the default) or red, as the market writes it; the falling one is the other.","type":"string","enum":["green","red"]},"Color":{"description":"A named color (UI version 6): each app has its own of each, right in light and dark and in every style. Not a hex; an unknown one draws as the app's quiet ink. Only on badges, icons, tiles, chart series and sparks, never on text; never with a tone on the same object.","type":"string","enum":["red","orange","amber","yellow","green","teal","blue","indigo","purple","pink","gray"]},"ButtonRole":{"type":"string","enum":["normal","destructive"]},"Placement":{"description":"A slot in the apps an extension draws at (docs \"UI slots\"). extension_page is plugin_page's new name (UI version 3): the hub takes both and answers the new API with extension_page, the old one with plugin_page. side_panel is a page the Web opens in the right-hand panel beside any page; clients that do not know it ignore it.","type":"string","enum":["plugin_page","launcher_section","nav_page","overview_card","machine_section","inbox_item","extension_page","widget","capsule_card","side_panel"]},"Size":{"description":"How much room a view has: compact (a card), full (a page, a section), or for a widget the family it is drawn for (WidgetFamily).","type":"string","enum":["compact","full","small","medium","large","accessory_circular","accessory_rectangular","accessory_inline"]},"WidgetFamily":{"description":"A widget's size outside the app (docs \"System placements\"): a home screen widget's small / medium / large, a Lock Screen or watch face complication's accessory_*.","type":"string","enum":["small","medium","large","accessory_circular","accessory_rectangular","accessory_inline"]},"Platform":{"type":"string","enum":["ios","mac","android","web"]},"NavIcon":{"description":"The fixed icon set: a nav_page's icon, a row's, an empty state's (UI version 3 for the last two and the icons after money; 4 for those after settings; 6 for those after file, and a metric's, a tile's, a row action's; 8 a section's). Each app draws its own icon for the meaning; an unknown one draws as the default (extension; plugin is its old name).","type":"string","enum":["plugin","chart","gauge","list","bell","doc","calendar","money","extension","person","chat","mail","link","folder","star","check","warning","clock","tag","search","settings","branch","commit","code","pull_request","merge","file","home","sofa","light","power","fan","thermometer","droplet","lock","unlock","door","window","camera","video","play","pause","stop","speaker","music","tv","plug","battery","bolt","sun","moon","cloud","rain","snow","wind","leaf","car","location","robot","wifi","shield","trend_up","trend_down","wallet","bank","heart","plus","minus","trash","edit","refresh","share","info"]},"View":{"type":"object","properties":{"title":{"type":"string","maxLength":2000},"sections":{"type":"array","items":{"$ref":"#/$defs/Section"}},"state":{"type":"string","description":"The extension's own, sent back with the next render or action; at most 16 KB."},"no_cache":{"type":"boolean","description":"Sensitive content: clients must not persist this view or its page state in a local cache."},"refresh_after":{"type":"integer","minimum":0,"maximum":86400,"x-since":2,"description":"Draw again after this many seconds while on screen (30 at least; 0 never)."},"search":{"$ref":"#/$defs/Search","x-since":3},"filter":{"$ref":"#/$defs/Filter","x-since":3},"tabs":{"$ref":"#/$defs/Tabs","x-since":4},"layout":{"$ref":"#/$defs/Layout","x-since":4},"review":{"$ref":"#/$defs/Review","x-since":5},"fallback":{"type":"string","minLength":1,"maxLength":2000,"description":"Plain text for an assistant card: required by CheckAssistantView; not required for extension views."},"pages":{"type":"object","additionalProperties":{"$ref":"#/$defs/View"},"description":"Assistant card details keyed by page name; at most 8. A detail page cannot contain pages itself. Push.page refers to this root map."},"model":{"$ref":"#/$defs/DataModel","x-since":14,"description":"Bounded client-local reactive data store (UI version 14): max 32 KB UTF-8, max 128 keys recursively, max depth 4, max array length 256, finite leaf primitives only."},"display_mode":{"$ref":"#/$defs/ViewDisplayMode","x-since":14,"description":"Preferred presentation mode for the card (UI version 14): inline (default), side_panel, or fullscreen."},"counts":{"type":"array","maxItems":4,"items":{"$ref":"#/$defs/ViewCount"},"description":"An assistant card's few numbers that say it at a glance (#23000), in the order drawn: a client that folds the card (a pinned card's bar) shows them beside its title, and keeps them on top as the open card's index. Absent for none. The card's root only: a detail page carries none, and extension views leave it out."},"entry_count":{"type":"integer","minimum":0,"maximum":999,"description":"The one number of an assistant card that a client folding it into an entry (the main chat's Summary capsule, #25535) shows on that entry: what on the card waits for the owner's own hand, counted by the hub (the progress card: its replies nobody answered plus its lines still to sort; its decisions are counted under Needs you already). Clients draw it as given and never pick it out of counts. Absent for none, and from a hub before it: the entry then shows no number. The card's root only."},"needs_look":{"type":"boolean","description":"An assistant card still needs the owner's look (#23246): the hub sets it while the card shows something for the owner that no app of theirs has opened the card since, and clears it once one does (the card's action `opened`) or nothing is left for them on it, so every device shows the same. Clients only read it. Absent for false. The card's root only: a detail page carries none, and extension views leave it out."}},"required":["sections"]},"Section":{"type":"object","properties":{"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this section. Defaults to true. A binding can read the local view model."},"key":{"type":"string","minLength":1,"maxLength":128,"x-since":7,"description":"Stable section identity in stream protocol 1 (UI version 7); optional for legacy snapshots."},"title":{"type":"string","maxLength":2000},"footer":{"type":"string","maxLength":2000},"items":{"type":"array","items":{"$ref":"#/$defs/Component"}},"more":{"$ref":"#/$defs/More","x-since":3},"pane":{"$ref":"#/$defs/Pane","x-since":4},"span":{"$ref":"#/$defs/SectionSpan","x-since":8},"icon":{"$ref":"#/$defs/NavIcon","x-since":8,"description":"Drawn before the title."},"icon_color":{"$ref":"#/$defs/Color","x-since":8},"link":{"$ref":"#/$defs/SectionLink","x-since":8},"columns":{"type":"integer","minimum":1,"maximum":3,"x-since":8,"description":"How many rows (UI version 8) or fields (UI version 18) sit side by side in reading order on wide screens. One on narrow screens or when absent. Other components keep the whole width unless they opt in with span."},"collapsible":{"type":"boolean","x-tristate":"SectionFoldFlag","x-since":18,"description":"Let the user expand or collapse this section locally."},"collapsed":{"type":"boolean","x-tristate":"SectionFoldFlag","x-since":18,"description":"Initially collapsed. Requires collapsible: true; otherwise sections start expanded."}},"required":["items"]},"SectionFoldFlag":{"description":"A section folding option. Native stream updates distinguish an explicit false from an absent property.","type":"boolean","x-tristate":"SectionFoldFlag","x-since":18},"ComponentSpan":{"description":"Space in a section's columns (UI version 18): auto takes one column, full starts a new row and spans it.","type":"string","x-enum":"closed","enum":["auto","full"]},"Component":{"description":"One component of a view, told apart by type. A type an app does not know is skipped and the rest drawn.","x-discriminator":"type","oneOf":[{"$ref":"#/$defs/TextComponent"},{"$ref":"#/$defs/MetricComponent"},{"$ref":"#/$defs/ProgressComponent"},{"$ref":"#/$defs/RowComponent"},{"$ref":"#/$defs/ButtonComponent"},{"$ref":"#/$defs/LinkComponent"},{"$ref":"#/$defs/FieldComponent"},{"$ref":"#/$defs/DividerComponent"},{"$ref":"#/$defs/ChartComponent"},{"$ref":"#/$defs/StatGridComponent"},{"$ref":"#/$defs/SegmentedComponent"},{"$ref":"#/$defs/MarkdownComponent"},{"$ref":"#/$defs/TableComponent"},{"$ref":"#/$defs/EmptyComponent"},{"$ref":"#/$defs/LoadingComponent"},{"$ref":"#/$defs/HtmlComponent"},{"$ref":"#/$defs/HeaderComponent"},{"$ref":"#/$defs/BreadcrumbComponent"},{"$ref":"#/$defs/FileTreeComponent"},{"$ref":"#/$defs/CodeComponent"},{"$ref":"#/$defs/DiffComponent"},{"$ref":"#/$defs/CommentThreadComponent"},{"$ref":"#/$defs/ComposerComponent"},{"$ref":"#/$defs/ImageComponent"},{"$ref":"#/$defs/GridComponent"},{"$ref":"#/$defs/CarouselComponent"},{"$ref":"#/$defs/GraphComponent"},{"$ref":"#/$defs/SceneComponent"},{"$ref":"#/$defs/MapComponent"},{"$ref":"#/$defs/CellStripComponent"},{"$ref":"#/$defs/MatrixGridComponent"},{"$ref":"#/$defs/DiagramComponent"},{"$ref":"#/$defs/FormulaComponent"},{"$ref":"#/$defs/ControlBarComponent"}]},"TextComponent":{"description":"A paragraph.","type":"object","x-since":1,"properties":{"type":{"const":"text"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128,"x-since":3},"text":{"$ref":"#/$defs/BindableString","minLength":1,"x-legacy-type":"string"},"style":{"$ref":"#/$defs/TextStyle"}},"required":["type","text"]},"MetricComponent":{"description":"A number with its label.","type":"object","x-since":1,"properties":{"type":{"const":"metric"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128,"x-since":3},"label":{"$ref":"#/$defs/BindableString","minLength":1,"x-legacy-type":"string"},"value":{"$ref":"#/$defs/BindableString","minLength":1,"x-legacy-type":"string"},"detail":{"$ref":"#/$defs/BindableString","x-legacy-type":"string"},"tone":{"$ref":"#/$defs/BindableTone","x-legacy-type":"string"},"icon":{"$ref":"#/$defs/NavIcon","x-since":6},"icon_color":{"$ref":"#/$defs/BindableColor","x-since":6,"x-legacy-type":"string"},"spark":{"$ref":"#/$defs/Spark","x-since":6}},"required":["type","label","value"]},"ProgressComponent":{"description":"Progress toward a goal, filled to ratio (0 to 1).","type":"object","x-since":1,"properties":{"type":{"const":"progress"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128,"x-since":3},"label":{"$ref":"#/$defs/BindableString","minLength":1,"x-legacy-type":"string"},"ratio":{"$ref":"#/$defs/BindableNumber","minimum":0,"maximum":1,"x-go-pointer":true,"x-legacy-type":"number"},"style":{"$ref":"#/$defs/ProgressStyle","description":"A drawing hint; omitted means bar. Apple Home Screen widgets (small, medium and large) draw ring as a ring; other surfaces draw a bar. Apps that do not recognize this field keep drawing a bar. Native stream does not accept this field."},"detail":{"$ref":"#/$defs/BindableString","x-legacy-type":"string"},"tone":{"$ref":"#/$defs/BindableTone","x-legacy-type":"string"}},"required":["type","label","ratio"]},"RowComponent":{"description":"A row of a list; with an action it can be tapped.","type":"object","x-since":1,"properties":{"type":{"const":"row"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128,"x-since":3},"title":{"$ref":"#/$defs/BindableString","minLength":1,"x-legacy-type":"string"},"subtitle":{"$ref":"#/$defs/BindableString","x-legacy-type":"string"},"value":{"$ref":"#/$defs/BindableString","x-legacy-type":"string"},"badge":{"$ref":"#/$defs/Badge"},"action":{"$ref":"#/$defs/Action"},"icon":{"$ref":"#/$defs/NavIcon","x-since":3,"description":"At most one of icon, avatar and thumbnail."},"avatar":{"$ref":"#/$defs/Avatar","x-since":3},"thumbnail":{"$ref":"#/$defs/Thumbnail","x-since":3},"icon_color":{"$ref":"#/$defs/Color","x-since":6},"control":{"$ref":"#/$defs/RowControl","x-since":6,"description":"A switch, a slider or a stepper; the row then has a key."},"actions":{"type":"array","minItems":1,"maxItems":4,"items":{"$ref":"#/$defs/RowAction"},"x-since":6,"description":"Extra actions in the row's menu and under a swipe: shortcuts only, the same must be possible on the page the row opens."},"spark":{"$ref":"#/$defs/Spark","x-since":6}},"required":["type","title"]},"ButtonComponent":{"description":"A button; its title never wraps.","type":"object","x-since":1,"properties":{"type":{"const":"button"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128,"x-since":3},"title":{"type":"string","minLength":1,"maxLength":2000},"action":{"$ref":"#/$defs/Action"},"role":{"$ref":"#/$defs/ButtonRole"}},"required":["type","title","action"]},"LinkComponent":{"description":"A link the app opens inside itself: https only.","type":"object","x-since":1,"properties":{"type":{"const":"link"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128,"x-since":3},"title":{"type":"string","minLength":1,"maxLength":2000},"url":{"type":"string","pattern":"^https://[^/?#]+"}},"required":["type","title","url"]},"FieldComponent":{"description":"An input; its value goes back under name when an action submits. A secret is never filled in.","type":"object","x-since":1,"properties":{"type":{"const":"field"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128,"x-since":3},"name":{"type":"string","minLength":1},"label":{"type":"string","minLength":1,"maxLength":2000},"kind":{"$ref":"#/$defs/FieldKind"},"bind":{"type":"string","minLength":1,"maxLength":64,"x-since":18,"description":"Mirror edits to this local View.model key without an RPC. Never on a secret field. Submission still uses name."},"value":{"type":"string","maxLength":2000},"choices":{"type":"array","items":{"$ref":"#/$defs/Choice"}},"placeholder":{"type":"string","maxLength":2000},"earliest":{"type":"string","maxLength":40,"x-since":6,"description":"date, time, datetime: the first one allowed, written like value."},"latest":{"type":"string","maxLength":40,"x-since":6,"description":"date, time, datetime: the last one allowed."},"detail":{"type":"string","maxLength":2000,"x-since":6,"description":"A line of help under the field."}},"required":["type","name","label","kind"]},"DividerComponent":{"description":"A line between two groups of a section.","type":"object","x-since":1,"properties":{"type":{"const":"divider"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128,"x-since":3}},"required":["type"]},"ChartComponent":{"description":"A chart: bar, line, and in UI version 6 area, candlestick, donut, pie. Every series has the same labels in the same order; with more than one series each is named. A candlestick has one series whose points all have open, high, low and close (value is the close), at most 240 of them; a donut or a pie one series of 2 to 8 points.","type":"object","x-since":2,"properties":{"type":{"const":"chart"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128,"x-since":3},"kind":{"$ref":"#/$defs/ChartKind"},"series":{"type":"array","minItems":1,"maxItems":4,"items":{"$ref":"#/$defs/ChartSeries"}},"title":{"type":"string","maxLength":2000},"unit":{"type":"string","maxLength":2000},"stacked":{"type":"boolean"},"detail":{"type":"string","maxLength":2000},"center":{"type":"string","maxLength":20,"x-since":6,"description":"donut: the words in the hole (a total)."},"rising":{"$ref":"#/$defs/CandleRising","x-since":6,"description":"candlestick: the color of a rising candle."},"reference_lines":{"type":"array","maxItems":8,"items":{"$ref":"#/$defs/ChartReferenceLine"},"x-since":17,"description":"bar, line and area: dashed target or reference lines across the plot."},"reference_bands":{"type":"array","maxItems":6,"items":{"$ref":"#/$defs/ChartReferenceBand"},"x-since":17,"description":"bar, line and area: shaded ranges (a normal range) under the data."},"right_unit":{"type":"string","maxLength":2000,"x-since":17,"description":"The unit of the right axis, when a series is on it; unit is the left axis's. Series on one axis share its unit."}},"required":["type","kind","series"]},"StatGridComponent":{"description":"A few numbers side by side.","type":"object","x-since":2,"properties":{"type":{"const":"stat_grid"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128,"x-since":3},"stats":{"type":"array","minItems":1,"maxItems":6,"items":{"$ref":"#/$defs/Stat"}}},"required":["type","stats"]},"SegmentedComponent":{"description":"One of a few, chosen at once: its action goes with values {name: the chosen value}.","type":"object","x-since":2,"properties":{"type":{"const":"segmented"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128,"x-since":3},"name":{"type":"string","minLength":1},"choices":{"type":"array","minItems":2,"maxItems":5,"items":{"$ref":"#/$defs/Choice"}},"value":{"type":"string"},"action":{"$ref":"#/$defs/Action"}},"required":["type","name","choices","value","action"]},"MarkdownComponent":{"description":"Text in a safe subset of Markdown: headings (1 to 3), paragraphs, lists, bold, italics, inline code, code blocks, quotes, https links (opened in the app). No HTML, no images, no tables (a table is a table component). An older app gets it as plain text.","type":"object","x-since":3,"properties":{"type":{"const":"markdown"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128,"x-since":3},"text":{"type":"string","minLength":1,"maxLength":20000}},"required":["type","text"]},"TableComponent":{"description":"A table: 1 to 8 columns, at most 100 rows, each with as many cells as there are columns. Narrow screens scroll it sideways; cells never squeeze. An older app gets a row per line.","type":"object","x-since":3,"properties":{"type":{"const":"table"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128,"x-since":3},"columns":{"type":"array","minItems":1,"maxItems":8,"items":{"$ref":"#/$defs/TableColumn"}},"rows":{"type":"array","maxItems":100,"items":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":2000}}},"caption":{"type":"string","maxLength":2000},"sortable":{"type":"boolean","x-since":15,"description":"Whether the person can sort rows by a column locally."},"cell_styles":{"type":"array","maxItems":200,"items":{"$ref":"#/$defs/TableCellStyle"},"x-since":15,"description":"Optional styles tied to the original row and column indexes."}},"required":["type","columns","rows"]},"TableCellStyle":{"type":"object","additionalProperties":false,"required":["row","col"],"properties":{"row":{"type":"integer","minimum":0,"maximum":99},"col":{"type":"integer","minimum":0,"maximum":7},"tone":{"$ref":"#/$defs/Tone"},"badge":{"$ref":"#/$defs/Badge"}}},"EmptyComponent":{"description":"An empty state: nothing here yet, and maybe one thing to do about it. An older app gets a text and a button.","type":"object","x-since":3,"properties":{"type":{"const":"empty"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128,"x-since":3},"title":{"type":"string","minLength":1,"maxLength":2000},"detail":{"type":"string","maxLength":2000},"icon":{"$ref":"#/$defs/NavIcon"},"button":{"$ref":"#/$defs/EmptyButton"},"icon_color":{"$ref":"#/$defs/Color","x-since":6}},"required":["type","title"]},"LoadingComponent":{"description":"Loading: the extension answers it while its data comes, then sends ui.invalidate to be drawn again. An older app gets a quiet text.","type":"object","x-since":3,"properties":{"type":{"const":"loading"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128,"x-since":3},"title":{"type":"string","maxLength":2000}},"required":["type"]},"HtmlComponent":{"type":"object","x-since":4,"x-assistant-only":true,"description":"Assistant only: self-contained HTML. Execution requires an isolated, network-denying renderer; unsupported clients show the root fallback. Extensions never execute it.","properties":{"type":{"const":"html"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128},"html":{"type":"string","minLength":1,"maxLength":65536},"height":{"type":"integer","minimum":160,"maximum":640},"title":{"type":"string","maxLength":2000}},"required":["type","html"]},"HeaderComponent":{"description":"A detail page's head: a big title, state badges, a line of facts (author, branches, time, size). An older app gets a text and a row per fact.","type":"object","x-since":4,"properties":{"type":{"const":"header"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128},"title":{"type":"string","minLength":1,"maxLength":2000},"subtitle":{"type":"string","maxLength":2000},"badges":{"type":"array","maxItems":4,"items":{"$ref":"#/$defs/Badge"}},"facts":{"type":"array","maxItems":8,"items":{"$ref":"#/$defs/Fact"}},"avatar":{"$ref":"#/$defs/Avatar"},"thumbnail":{"$ref":"#/$defs/Thumbnail","x-since":16,"description":"A cover in place of an avatar. Older apps get the header without the cover."}},"required":["type","title"],"not":{"required":["avatar","thumbnail"]}},"BreadcrumbComponent":{"description":"A path (repo / src / main.go): every crumb but the last may be tapped. An older app gets one text.","type":"object","x-since":4,"properties":{"type":{"const":"breadcrumb"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128},"crumbs":{"type":"array","minItems":1,"maxItems":20,"items":{"$ref":"#/$defs/Crumb"}}},"required":["type","crumbs"]},"FileTreeComponent":{"description":"Files as a tree the app builds from their paths (a directory with one child folds into a/b/c). action opens a file (values {path}); expand loads a directory given with no entries under it (values {path}). An older app gets a row per entry.","type":"object","x-since":4,"properties":{"type":{"const":"file_tree"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128},"entries":{"type":"array","maxItems":3000,"items":{"$ref":"#/$defs/TreeEntry"}},"selected":{"type":"string","maxLength":4096},"action":{"$ref":"#/$defs/Action"},"expand":{"$ref":"#/$defs/Action"}},"required":["type","entries"]},"CodeComponent":{"description":"A file's content: line numbers, the app's own syntax highlighting (language, else guessed from path), no wrapping. truncated with load: the rest comes from load (values {path, from: the next line}). An older app gets a code block.","type":"object","x-since":4,"properties":{"type":{"const":"code"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128},"path":{"type":"string","maxLength":4096},"language":{"type":"string","maxLength":64},"text":{"type":"string","maxLength":200000},"start_line":{"type":"integer","minimum":1},"highlight":{"$ref":"#/$defs/LineRange"},"truncated":{"type":"boolean"},"load":{"$ref":"#/$defs/Action"},"line_url":{"type":"string","maxLength":4096,"x-since":5,"description":"An https link to lines of this file on its site, {start} and {end} standing for the lines (\u2026/blob/<sha>/a.go#L{start}-L{end})."},"navigate":{"$ref":"#/$defs/Action","x-since":13,"description":"Go to definition (UI version 13): a name in the code chosen to follow it (\u2318/Ctrl-click or \u2318/Ctrl+B on it; Alt+F7 for its usages) calls ui.action with action and values {path, line, column (1-based, in characters), word, intent: definition or references}; \u2318[ (Ctrl+Alt+\u2190 elsewhere) calls it with {path, intent: back}. An older app leaves it out."}},"required":["type","text"]},"DiffComponent":{"description":"One file's diff: hunks of lines each starting with ' ', '+', '-' or '\\'; unified or side by side is the app's choice. threads are inline comments at their lines; comment adds one (values {path, side, line, start_line?, body}); expand shows hidden lines between hunks (values {path, hunk, direction: up, down or all}); collapsed, or without hunks, it shows a button calling load (values {path}). An older app gets a code block.","type":"object","x-since":4,"properties":{"type":{"const":"diff"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128},"path":{"type":"string","minLength":1,"maxLength":4096},"old_path":{"type":"string","maxLength":4096},"status":{"$ref":"#/$defs/FileStatus"},"language":{"type":"string","maxLength":64},"additions":{"type":"integer","minimum":0},"deletions":{"type":"integer","minimum":0},"binary":{"type":"boolean"},"collapsed":{"type":"boolean"},"hunks":{"type":"array","maxItems":2000,"items":{"$ref":"#/$defs/Hunk"}},"threads":{"type":"array","maxItems":500,"items":{"$ref":"#/$defs/Thread"}},"load":{"$ref":"#/$defs/Action"},"expand":{"$ref":"#/$defs/Action"},"comment":{"$ref":"#/$defs/Action"},"context":{"$ref":"#/$defs/Action","x-since":5,"description":"Fetch hidden lines of the file (UI version 5): values {path, side: new or old, from, to: a line or end}; the extension answers with lines (ActionResult.lines), the page is not drawn again."},"viewed":{"type":"boolean","x-since":5,"description":"The user has marked this file viewed."},"mark_viewed":{"$ref":"#/$defs/Action","x-since":5,"description":"Mark the file viewed or not: values {path, viewed: true or false}. Without it the app keeps viewed on the device, by path and revision."},"revision":{"type":"string","maxLength":256,"x-since":5,"description":"What this file's change is (a blob id): a viewed mark kept on the device holds for it only."},"generated":{"type":"boolean","x-since":5,"description":"A generated file or a lockfile: folded at first."},"similarity":{"type":"integer","minimum":0,"maximum":100,"x-since":5,"description":"How alike a renamed file is to its old one, in percent."},"draft":{"$ref":"#/$defs/Action","x-since":5,"description":"Add a comment to the pending review instead of sending it alone: values as comment's."},"suggestions":{"type":"boolean","x-since":5,"description":"The extension takes ```suggestion blocks in comments."}},"required":["type","path"]},"CommentThreadComponent":{"description":"A discussion: comments in order (an event is drawn as a quiet line), and a reply box when reply is set (values {body}). An older app gets a row and a text per comment.","type":"object","x-since":4,"properties":{"type":{"const":"comment_thread"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128},"title":{"type":"string","maxLength":2000},"comments":{"type":"array","maxItems":200,"items":{"$ref":"#/$defs/Comment"}},"resolved":{"type":"boolean"},"reply":{"$ref":"#/$defs/Action"}},"required":["type","comments"]},"ComposerComponent":{"description":"A multi-line input (Markdown) with a few buttons (comment, approve, request changes, merge): the one tapped sends the text as name, with the page's fields. An older app gets a field and a button each.","type":"object","x-since":4,"properties":{"type":{"const":"composer"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128},"name":{"type":"string","minLength":1},"placeholder":{"type":"string","maxLength":2000},"value":{"type":"string","maxLength":2000},"buttons":{"type":"array","minItems":1,"maxItems":4,"items":{"$ref":"#/$defs/ComposerButton"}}},"required":["type","name","buttons"]},"ImageComponent":{"description":"A picture with an optional caption; tapping it shows it full screen unless no_zoom. A ref is the extension's own picture (a camera, a map) fetched through the hub. An older app gets a row with a thumbnail (url) or a line of text (ref).","type":"object","x-since":6,"properties":{"type":{"const":"image"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128},"src":{"$ref":"#/$defs/ImageSource"},"alt":{"type":"string","minLength":1,"maxLength":200,"description":"Read out, and shown when the picture does not load."},"caption":{"type":"string","maxLength":2000},"aspect":{"$ref":"#/$defs/ImageAspect"},"fit":{"$ref":"#/$defs/ImageFit"},"no_zoom":{"type":"boolean","description":"Tapping does nothing (else it shows the picture full screen)."}},"required":["type","src","alt"]},"GridComponent":{"description":"Tiles in columns that fit the width: two on a phone, more on wider screens, at most max_columns (4 when absent). Each tile counts as a component of the page. An older app gets a row per tile.","type":"object","x-since":6,"properties":{"type":{"const":"grid"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128},"tiles":{"type":"array","minItems":1,"maxItems":60,"items":{"$ref":"#/$defs/Tile"}},"max_columns":{"type":"integer","minimum":1,"maximum":6}},"required":["type","tiles"]},"CarouselComponent":{"description":"Tiles in one line that scrolls sideways: cameras, rooms, a watchlist. Each tile counts as a component of the page. An older app gets a text (the title) and a row per tile.","type":"object","x-since":6,"properties":{"type":{"const":"carousel"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128},"title":{"type":"string","maxLength":2000},"tiles":{"type":"array","minItems":1,"maxItems":20,"items":{"$ref":"#/$defs/Tile"}},"width":{"$ref":"#/$defs/TileWidth"}},"required":["type","tiles"]},"GraphComponent":{"description":"Nodes joined by edges, drawn as a canvas the person can pan, zoom, fit and open full screen (UI version 10): work split into parts, a plan's steps, a family of things. The app lays it out (layout, direction) and draws each node with its own design system; tapping a node does its action, as a row's (or opens its in-place inspector first on the web when the node carries facts, detail or links, with the action inside); a node with children folds them. Each node counts as a component of the page. The hub refuses ids that repeat, an edge naming an unknown node or itself, a repeated edge, a cycle, a second parent in a tree, and selected or folded naming an unknown node. In a card it is a still preview that opens full screen. An older app gets a row per node in reading order, indented.","type":"object","x-since":10,"properties":{"type":{"const":"graph"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128,"description":"Keeps the person's pan, zoom and folding across redraws of the page."},"nodes":{"type":"array","minItems":1,"maxItems":300,"items":{"$ref":"#/$defs/GraphNode"}},"edges":{"type":"array","maxItems":600,"items":{"$ref":"#/$defs/GraphEdge"}},"steps":{"type":"array","maxItems":20,"items":{"$ref":"#/$defs/GraphStep"},"x-since":15,"description":"An ordered walkthrough that highlights nodes and edges already in the graph."},"layout":{"$ref":"#/$defs/GraphLayout"},"direction":{"$ref":"#/$defs/GraphDirection"},"selected":{"type":"string","maxLength":128,"description":"A node's id: drawn as selected, and the canvas opens centred on it."},"folded":{"type":"array","maxItems":300,"items":{"type":"string","minLength":1,"maxLength":128},"description":"Ids of nodes whose children start folded. Once the person folds or unfolds one, the app keeps their choice for this key."}},"required":["type","nodes"]},"GraphNode":{"description":"One node of a graph (UI version 10): a box with a title, a state line, a badge, an icon and a progress bar, in tone's role color or color's named color (never both), with optional timing and inspector details.","type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"title":{"type":"string","minLength":1,"maxLength":200},"subtitle":{"type":"string","maxLength":200},"badge":{"$ref":"#/$defs/Badge"},"tone":{"$ref":"#/$defs/Tone"},"color":{"$ref":"#/$defs/Color"},"icon":{"$ref":"#/$defs/NavIcon"},"progress":{"type":"number","minimum":0,"maximum":1,"x-go-pointer":true,"description":"A thin bar along the node's foot, 0 to 1."},"group":{"type":"string","minLength":1,"maxLength":60,"description":"Nodes with the same parents and the same group sit next to each other inside one frame titled with it (the same task tried several ways)."},"action":{"$ref":"#/$defs/Action"},"started_at":{"type":"number","minimum":0,"x-go-pointer":true,"description":"Unix timestamp in seconds when this node started."},"ended_at":{"type":"number","minimum":0,"x-go-pointer":true,"description":"Unix timestamp in seconds when this node ended; omitted while still running."},"facts":{"type":"array","maxItems":8,"items":{"$ref":"#/$defs/Fact"},"description":"Short label/value readings shown in the node inspector."},"detail":{"type":"string","maxLength":2000,"description":"Plain-text summary, verifier feedback or error shown in the node inspector."},"links":{"type":"array","maxItems":8,"items":{"$ref":"#/$defs/GraphNodeLink"},"description":"HTTPS links shown in the node inspector (for example work and verifier sessions across attempts)."}},"required":["id","title"]},"GraphNodeLink":{"description":"An https link shown in a graph node's inspector (UI version 10).","type":"object","additionalProperties":false,"required":["title","url"],"properties":{"title":{"type":"string","minLength":1,"maxLength":80},"url":{"type":"string","minLength":1,"maxLength":2000,"pattern":"^https://[^/?#]+"}}},"GraphEdge":{"description":"An edge from one node to another (UI version 10): from is the parent, to the child.","type":"object","properties":{"from":{"type":"string","minLength":1,"maxLength":128},"to":{"type":"string","minLength":1,"maxLength":128},"label":{"type":"string","maxLength":40,"x-since":15},"tone":{"$ref":"#/$defs/Tone","x-since":15}},"required":["from","to"]},"GraphStepEdge":{"type":"object","additionalProperties":false,"required":["from","to"],"properties":{"from":{"type":"string","minLength":1,"maxLength":128},"to":{"type":"string","minLength":1,"maxLength":128}}},"GraphStep":{"type":"object","additionalProperties":false,"required":["title"],"properties":{"title":{"type":"string","minLength":1,"maxLength":120},"detail":{"type":"string","maxLength":500},"nodes":{"type":"array","maxItems":60,"items":{"type":"string","minLength":1,"maxLength":128}},"edges":{"type":"array","maxItems":120,"items":{"$ref":"#/$defs/GraphStepEdge"}}}},"GraphLayout":{"description":"tree (the default): every node has at most one parent, children under it, a parent centred over its children. layered: a node may have several parents; each node sits one layer past its furthest parent (a plan whose steps wait for several others).","type":"string","enum":["tree","layered"]},"GraphDirection":{"description":"right (the default): roots at the start, children after them, so a wide fan-out reads down the screen like an outline. down: roots at the top, children below.","type":"string","enum":["right","down"]},"SceneComponent":{"description":"A small 3D model the person can turn, zoom and tap (UI version 11): a home with its rooms and furniture as simple shapes, each device pinned where it is with its state, and a light in the model for lamps that are on. The app builds it with its own engine; the extension sends shapes, never a model file or code. Metres; plan coordinates [x, y] with x east and y north, heights up from the floor; angles in degrees counter-clockwise from +x seen from above. Each pin counts as a component of the page; a view has at most one scene. In a card it is a still preview that opens full screen. An older app gets the poster as an image, or without one a row per pin.","type":"object","x-since":11,"properties":{"type":{"const":"scene"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128,"description":"Keeps the person's camera across redraws of the page."},"alt":{"type":"string","minLength":1,"maxLength":200,"description":"What the model shows, in a sentence: read out first, and shown when it cannot be drawn."},"caption":{"type":"string","maxLength":2000},"poster":{"$ref":"#/$defs/ImageSource","description":"A picture of the model for an older app (an image in its place) and for share as image. Without it an older app gets a row per pin."},"camera":{"$ref":"#/$defs/SceneCamera"},"shapes":{"type":"array","minItems":1,"maxItems":500,"items":{"$ref":"#/$defs/SceneShape"}},"labels":{"type":"array","maxItems":32,"items":{"$ref":"#/$defs/SceneLabel"}},"pins":{"type":"array","maxItems":100,"items":{"$ref":"#/$defs/ScenePin"}}},"required":["type","alt","shapes"]},"SceneCamera":{"description":"Where the model is first seen from (UI version 11), orthographic, around the centre of the shapes' bounding box. Each field has its default when absent.","type":"object","properties":{"yaw":{"type":"number","minimum":-360,"maximum":360,"x-go-pointer":true,"description":"The camera's direction from the centre, in degrees counter-clockwise from +x (east): 225 (the default) stands south-west, looking north-east."},"pitch":{"type":"number","minimum":10,"maximum":90,"x-go-pointer":true,"description":"Degrees above the floor plane: 35 by default, 90 straight down."},"zoom":{"type":"number","minimum":0.5,"maximum":4,"x-go-pointer":true,"description":"1 (the default) fits the shapes' bounding box in the view; 2 draws it twice as large."}}},"SceneShape":{"description":"One shape of a scene (UI version 11), told apart by kind: a box, a cylinder or a prism, standing from bottom to top (metres above the floor, at least 0.005 apart). Without color, the material's own.","x-discriminator":"kind","oneOf":[{"$ref":"#/$defs/SceneBox"},{"$ref":"#/$defs/SceneCylinder"},{"$ref":"#/$defs/ScenePrism"}]},"SceneBox":{"description":"A box (UI version 11): at yaw 0, size[0] along +x and size[1] along +y. round rounds its corners seen from above (at most half the smaller size); the app bevels its upright edges no more than half its height. wall says the box is a wall, for an app's cutaway (#13036): the outer walls between the camera and the rooms are drawn low (a wall with a floor on the camera's side, between two rooms, keeps its height), what stands in one is cut to that height, and what stands tall in front of one is drawn see-through; an app without a cutaway draws it as any box.","type":"object","properties":{"kind":{"const":"box"},"center":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":-500,"maximum":500}},"size":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":0.01,"maximum":1000}},"yaw":{"type":"number","minimum":-360,"maximum":360,"x-go-pointer":true},"round":{"type":"number","minimum":0,"maximum":500,"x-go-pointer":true},"bottom":{"type":"number","minimum":-500,"maximum":500,"x-go-pointer":true},"top":{"type":"number","minimum":-500,"maximum":500,"x-go-pointer":true},"color":{"$ref":"#/$defs/SceneColor"},"material":{"$ref":"#/$defs/SceneMaterial"},"wall":{"type":"boolean"}},"required":["kind","center","size","bottom","top"]},"SceneCylinder":{"description":"An upright cylinder (UI version 11): a round table's top, a stool, a lamp's stem.","type":"object","properties":{"kind":{"const":"cylinder"},"center":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":-500,"maximum":500}},"radius":{"type":"number","minimum":0.01,"maximum":500},"bottom":{"type":"number","minimum":-500,"maximum":500,"x-go-pointer":true},"top":{"type":"number","minimum":-500,"maximum":500,"x-go-pointer":true},"color":{"$ref":"#/$defs/SceneColor"},"material":{"$ref":"#/$defs/SceneMaterial"}},"required":["kind","center","radius","bottom","top"]},"ScenePrism":{"description":"A floor plan's polygon raised from bottom to top (UI version 11): a room's floor, an L-shaped counter. The hub refuses a polygon that is not simple: a point twice, an edge shorter than 0.005, an edge folding back, edges that touch, an area under 0.0001.","type":"object","properties":{"kind":{"const":"prism"},"points":{"type":"array","minItems":3,"maxItems":64,"items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":-500,"maximum":500}}},"bottom":{"type":"number","minimum":-500,"maximum":500,"x-go-pointer":true},"top":{"type":"number","minimum":-500,"maximum":500,"x-go-pointer":true},"color":{"$ref":"#/$defs/SceneColor"},"material":{"$ref":"#/$defs/SceneMaterial"}},"required":["kind","points","bottom","top"]},"SceneColor":{"description":"A shape's own color, #RRGGBB in sRGB (UI version 11). A scene's shapes are content, like a picture's pixels: their colors are the extension's. Pins and every control around the model keep the app's colors.","type":"string","pattern":"^#[0-9A-Fa-f]{6}$"},"SceneMaterial":{"description":"How a shape's surface looks (UI version 11): matte (the default), glass (see-through), metal, screen (dark and glossy), tile and wood (the app's own pattern, in metres, in the shape's color).","type":"string","enum":["matte","glass","metal","screen","tile","wood"]},"SceneLabel":{"description":"A quiet name on the floor (UI version 11): a room's. Not tappable and not a component of the page; read out after alt.","type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":40},"at":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":-500,"maximum":500}},"height":{"type":"number","minimum":0,"maximum":500,"x-go-pointer":true}},"required":["text","at"]},"ScenePin":{"description":"A device in the model (UI version 11): a pin at its place with its label and state, in tone's role color or color's named color (never both); with light on, the model lights up around it. Tapping it does its action, as a tile's. state is required when a tone other than neutral, a color or a light that is on says something, so it never rides on color or light alone. A scene has at most 16 pins with a light on.","type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"at":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":-500,"maximum":500}},"height":{"type":"number","minimum":0,"maximum":500,"x-go-pointer":true,"description":"Metres above the floor: a ceiling lamp's 2.4, an AC's 2.2. 0 when absent."},"label":{"type":"string","minLength":1,"maxLength":80},"state":{"type":"string","maxLength":40,"description":"In plain words: On, Off, 26 \u00b0C."},"icon":{"$ref":"#/$defs/NavIcon"},"tone":{"$ref":"#/$defs/Tone"},"color":{"$ref":"#/$defs/Color"},"light":{"$ref":"#/$defs/SceneLight"},"action":{"$ref":"#/$defs/Action"}},"required":["id","at","label"]},"SceneLight":{"description":"A lamp's light (UI version 11): when on, the model is lit around the pin, warm or cool. Off (the default) adds no light.","type":"object","properties":{"on":{"type":"boolean"},"warmth":{"$ref":"#/$defs/SceneWarmth"}}},"SceneWarmth":{"description":"warm (the default): a lamp's yellow light; cool: a white one.","type":"string","enum":["warm","cool"]},"MapComponent":{"description":"An interactive native map (UI version 12): route polylines and markers (waypoints, origin, destination, pins) with distance/duration metadata and external https map links. Drawn as a snapshot preview in cards and inline tool views; tapping opens an interactive sheet unless static is true. An older app gets the caption, route summaries, marker rows and links.","type":"object","x-since":12,"properties":{"type":{"const":"map"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128,"description":"Keeps camera state across redraws of the page."},"title":{"type":"string","maxLength":2000},"alt":{"type":"string","minLength":1,"maxLength":500,"description":"Read out by screen readers and shown as fallback text when the map cannot be drawn."},"caption":{"type":"string","maxLength":2000},"aspect":{"$ref":"#/$defs/ImageAspect"},"viewport":{"$ref":"#/$defs/MapViewport"},"markers":{"type":"array","maxItems":100,"items":{"$ref":"#/$defs/MapMarker"}},"routes":{"type":"array","maxItems":8,"items":{"$ref":"#/$defs/MapRoute"}},"links":{"type":"array","maxItems":6,"items":{"$ref":"#/$defs/MapLink"}},"static":{"type":"boolean","description":"When true, stays a non-interactive snapshot and does not open an interactive sheet."},"show_list":{"type":"boolean","description":"When true (or when multiple routes/stops exist without a compact override), shows a companion route/stop list beneath the map."}},"required":["type","alt"]},"MapTravelMode":{"description":"Travel mode of a route polyline (UI version 12).","type":"string","enum":["driving","walking","transit","cycling"]},"MapMarkerKind":{"description":"Semantic role of a marker on a map (UI version 12).","type":"string","enum":["origin","destination","waypoint","pin","user"]},"MapCoordinate":{"description":"A geographic point in WGS-84 (UI version 12).","type":"object","properties":{"lat":{"type":"number","minimum":-90,"maximum":90,"x-go-pointer":true},"lon":{"type":"number","minimum":-180,"maximum":180,"x-go-pointer":true}},"required":["lat","lon"]},"MapViewport":{"description":"Initial map framing in WGS-84 when not auto-fitted to markers and routes (UI version 12).","type":"object","properties":{"center":{"$ref":"#/$defs/MapCoordinate"},"span_lat":{"type":"number","minimum":0.0001,"maximum":180,"x-go-pointer":true},"span_lon":{"type":"number","minimum":0.0001,"maximum":360,"x-go-pointer":true}},"required":["center"]},"MapMarker":{"description":"One location pin on a map (UI version 12), in tone's role color or color's named color (never both).","type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"lat":{"type":"number","minimum":-90,"maximum":90,"x-go-pointer":true},"lon":{"type":"number","minimum":-180,"maximum":180,"x-go-pointer":true},"kind":{"$ref":"#/$defs/MapMarkerKind"},"label":{"type":"string","minLength":1,"maxLength":200},"subtitle":{"type":"string","maxLength":200},"detail":{"type":"string","maxLength":2000},"icon":{"$ref":"#/$defs/NavIcon"},"tone":{"$ref":"#/$defs/Tone"},"color":{"$ref":"#/$defs/Color"},"action":{"$ref":"#/$defs/Action"}},"required":["id","lat","lon","label"]},"MapRoute":{"description":"One route polyline on a map (UI version 12), in WGS-84 coordinates.","type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"label":{"type":"string","maxLength":200},"mode":{"$ref":"#/$defs/MapTravelMode"},"distance_meters":{"type":"integer","minimum":0,"maximum":100000000,"x-go-pointer":true},"duration_seconds":{"type":"integer","minimum":0,"maximum":100000000,"x-go-pointer":true},"summary":{"type":"string","maxLength":200},"selected":{"type":"boolean"},"tone":{"$ref":"#/$defs/Tone"},"color":{"$ref":"#/$defs/Color"},"points":{"type":"array","minItems":2,"maxItems":1000,"items":{"$ref":"#/$defs/MapCoordinate"}}},"required":["id","points"]},"MapLink":{"description":"An https link shown beside or inside a map component (UI version 12).","type":"object","additionalProperties":false,"required":["title","url"],"properties":{"title":{"type":"string","minLength":1,"maxLength":80},"url":{"type":"string","minLength":1,"maxLength":2000,"pattern":"^https://[^/?#]+"}}},"ImageSource":{"description":"Where a picture comes from (UI version 6): an https url the app loads without credentials, or a ref the extension serves itself (ui.image) through the hub; exactly one. path is written by the hub only, for a ref: its own address, which the app loads with its device credentials. An extension that writes path is refused.","type":"object","properties":{"url":{"type":"string","pattern":"^https://[^/?#]+","maxLength":4096},"ref":{"type":"string","minLength":1,"maxLength":256},"path":{"type":"string","pattern":"^/api/v1/extensions/[^/]+/-/image/[A-Za-z0-9_.-]+$","maxLength":2048},"width":{"type":"integer","minimum":1,"maximum":8192},"height":{"type":"integer","minimum":1,"maximum":8192}}},"ImageAspect":{"description":"square 1:1, landscape 4:3 (the default), wide 16:9, portrait 3:4, auto from src's width and height (4:3 until the picture comes).","type":"string","enum":["square","landscape","wide","portrait","auto"]},"ImageFit":{"description":"fill crops to fill the frame (the default); fit shows all of it.","type":"string","enum":["fill","fit"]},"RowControlKind":{"type":"string","enum":["switch","slider","stepper"]},"RowControl":{"description":"A control in a row or a tile (UI version 6). Changing it calls ui.action with action and values {name: the new value} (a switch \"true\" or \"false\", a slider and a stepper the number). The app shows the new value at once and puts back the old one if the action fails. A slider sends when the finger lifts, a stepper 0.6 s after the last tap.","type":"object","properties":{"kind":{"$ref":"#/$defs/RowControlKind"},"name":{"type":"string","minLength":1,"maxLength":128},"on":{"type":"boolean","description":"switch: on or off."},"value":{"type":"number","x-go-pointer":true,"description":"slider, stepper: the value now."},"min":{"type":"number","x-go-pointer":true},"max":{"type":"number","x-go-pointer":true},"step":{"type":"number","x-go-pointer":true,"description":"More than 0 (checked by the hub); a slider's is (max - min) / 100 when absent."},"unit":{"type":"string","maxLength":8},"display":{"type":"string","maxLength":20,"description":"How to write the value (\"22.5 \u00b0C\"); else the number and unit."},"disabled":{"type":"boolean"},"action":{"$ref":"#/$defs/Action"}},"required":["kind","name","action"]},"RowAction":{"description":"One of a row's or a tile's extra actions (UI version 6): in its menu (long press, right click, the \u2026 button) and, with swipe, under a swipe from the trailing edge. confirm and push work as on any action; a destructive one has confirm.","type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":20},"icon":{"$ref":"#/$defs/NavIcon"},"role":{"$ref":"#/$defs/ButtonRole"},"swipe":{"type":"boolean","description":"Also under a swipe. At most two of a row's actions."},"action":{"$ref":"#/$defs/Action"}},"required":["title","action"]},"Spark":{"description":"A small trend line inside a row, a metric, a stat or a tile (UI version 6): values only, no axes. Without color or tone, the app's quiet ink.","type":"object","properties":{"values":{"type":"array","minItems":2,"maxItems":60,"items":{"type":"number"}},"color":{"$ref":"#/$defs/Color"},"tone":{"$ref":"#/$defs/Tone"},"fill":{"type":"boolean","description":"Shade under the line."}},"required":["values"]},"TileWidth":{"description":"A carousel's tiles: narrow about 140pt (scenes), regular about 200pt (the default; rooms), wide about 80% of the screen (camera pictures).","type":"string","enum":["narrow","regular","wide"]},"Tile":{"description":"A tile of a grid or a carousel (UI version 6): an icon or a picture, a title, a state line, a value; tapping does its action. active marks a tile that is on (a scene running, a light on) in its color.","type":"object","properties":{"key":{"type":"string","maxLength":128},"title":{"type":"string","minLength":1,"maxLength":40},"subtitle":{"type":"string","maxLength":80},"value":{"type":"string","maxLength":40},"icon":{"$ref":"#/$defs/NavIcon","description":"At most one of icon and image."},"image":{"$ref":"#/$defs/ImageSource"},"color":{"$ref":"#/$defs/Color"},"badge":{"$ref":"#/$defs/Badge"},"active":{"type":"boolean"},"spark":{"$ref":"#/$defs/Spark"},"control":{"$ref":"#/$defs/RowControl","description":"A switch only; the tile then has a key."},"actions":{"type":"array","minItems":1,"maxItems":4,"items":{"$ref":"#/$defs/RowAction"}},"action":{"$ref":"#/$defs/Action"},"gauge":{"$ref":"#/$defs/Gauge","x-since":9,"description":"Draws the tile as a ring (UI version 9): never with an image or a spark."}},"required":["title"]},"Gauge":{"description":"A tile's ring (UI version 9), for a quota or a usage: filled to ratio, with the tile's value and the unit in its centre (the percentage when the tile has no value), the title below. Without color, the tile's color, else the app's accent. An older app gets the tile without it: the unit after the value, the percentage in the subtitle, the color as the tile's.","type":"object","properties":{"ratio":{"type":"number","minimum":0,"maximum":1,"x-go-pointer":true,"description":"How full the ring is, 0 to 1."},"unit":{"type":"string","maxLength":8,"description":"A short word under the value (USD, GB, h), as a control's unit."},"color":{"$ref":"#/$defs/Color"}},"required":["ratio"]},"Layout":{"description":"stack: sections one under another. split: on a wide screen the side pane's sections in a column at the start, the rest beside it, each scrolling on its own; on a narrow one the side pane folds into a bar on top that opens as a sheet. columns (UI version 8): on a wide screen the sections are cards in a grid, two columns or three when there is room, in reading order (left to right, then down), each row as tall as its tallest card; on a narrow one a single column, as stack. An older app gets stack.","type":"string","enum":["stack","split","columns"]},"Pane":{"description":"Where a section of a split view goes.","type":"string","enum":["main","side"]},"SectionSpan":{"description":"How much of a row of a columns view a section takes (UI version 8): full, the whole row; absent, one column. Other layouts ignore it.","type":"string","enum":["full"]},"SectionLink":{"description":"A link beside a section's title (UI version 8), such as the page that has all of it: pressing it calls ui.action with action (which may answer with a push) or pushes action.push. An older app on a full page gets it as the section's last row.","type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":40},"action":{"$ref":"#/$defs/Action"}},"required":["title","action"]},"FileStatus":{"type":"string","enum":["added","modified","deleted","renamed"]},"DiffSide":{"type":"string","enum":["old","new"]},"Tabs":{"description":"Tabs on top of the page (UI version 4): choosing calls ui.action with action and values {name: the value} (and the search's q). An older app gets a segmented, or buttons.","type":"object","properties":{"name":{"type":"string","minLength":1},"value":{"type":"string","maxLength":2000},"items":{"type":"array","minItems":2,"maxItems":8,"items":{"$ref":"#/$defs/Tab"}},"action":{"$ref":"#/$defs/Action"}},"required":["name","value","items","action"]},"Tab":{"type":"object","properties":{"value":{"type":"string","minLength":1,"maxLength":2000},"title":{"type":"string","maxLength":40},"badge":{"type":"string","maxLength":8}},"required":["value"]},"Fact":{"description":"A label and its value in a header (Author \u00b7 someone).","type":"object","properties":{"label":{"type":"string","maxLength":200},"value":{"type":"string","minLength":1,"maxLength":2000},"icon":{"$ref":"#/$defs/NavIcon"}},"required":["value"]},"Crumb":{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":2000},"action":{"$ref":"#/$defs/Action"}},"required":["title"]},"TreeEntry":{"description":"A file (or a directory, kind dir) by its whole path from the root, / between names.","type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":4096},"kind":{"$ref":"#/$defs/TreeEntryKind"},"status":{"$ref":"#/$defs/FileStatus"},"additions":{"type":"integer","minimum":0},"deletions":{"type":"integer","minimum":0},"comments":{"type":"integer","minimum":0},"badge":{"$ref":"#/$defs/Badge"},"viewed":{"type":"boolean","x-since":5},"generated":{"type":"boolean","x-since":5}},"required":["path"]},"TreeEntryKind":{"type":"string","enum":["file","dir"]},"LineRange":{"type":"object","properties":{"start":{"type":"integer","minimum":1},"end":{"type":"integer","minimum":1}},"required":["start","end"]},"Hunk":{"description":"A run of a diff: where it starts in the old and the new file, and its lines (' ' both, '+' new, '-' old, '\\' a note such as no newline at end of file).","type":"object","properties":{"header":{"type":"string","maxLength":2000},"old_start":{"type":"integer","minimum":0},"new_start":{"type":"integer","minimum":0},"lines":{"type":"array","maxItems":20000,"items":{"type":"string","maxLength":20000}}},"required":["old_start","new_start","lines"]},"Thread":{"description":"Inline comments at a line of a diff: line (and start_line for a range) on the side's numbering.","type":"object","properties":{"id":{"type":"string","maxLength":256},"side":{"$ref":"#/$defs/DiffSide"},"line":{"type":"integer","minimum":1},"start_line":{"type":"integer","minimum":1},"resolved":{"type":"boolean"},"outdated":{"type":"boolean"},"comments":{"type":"array","minItems":1,"maxItems":200,"items":{"$ref":"#/$defs/Comment"}},"reply":{"$ref":"#/$defs/Action"},"pending":{"type":"boolean","x-since":5,"description":"A draft of the pending review, not sent yet."},"resolve":{"$ref":"#/$defs/Action","x-since":5,"description":"Resolve or reopen: values {thread: id, resolved: true or false}."}},"required":["side","line","comments"]},"Comment":{"description":"A comment: its author, when (the app draws it relative), a body in the markdown subset, a badge (Approved). An event is a quiet line (merged, pushed two commits).","type":"object","properties":{"id":{"type":"string","maxLength":256},"author":{"type":"string","minLength":1,"maxLength":200},"avatar":{"$ref":"#/$defs/Avatar"},"at":{"type":"string","format":"date-time"},"body":{"type":"string","maxLength":20000},"badge":{"$ref":"#/$defs/Badge"},"event":{"type":"boolean"}},"required":["author"]},"ComposerButton":{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":2000},"action":{"$ref":"#/$defs/Action"},"tone":{"$ref":"#/$defs/Tone"}},"required":["title","action"]},"AssistantView":{"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"conversation":{"type":"string","minLength":1,"maxLength":256},"version":{"type":"integer","minimum":1,"maximum":9007199254740991,"x-go-type":"int64"},"view":{"$ref":"#/$defs/View"},"created_at":{"type":"string","format":"date-time"},"updated_at":{"type":"string","format":"date-time"},"sensitivity":{"$ref":"#/$defs/ViewSensitivity","x-since":14,"description":"Fail-closed context sensitivity classification for Phase 3 HTML/MCP execution routing."},"pin":{"$ref":"#/$defs/AssistantViewPin","description":"Where the card is pinned in its conversation besides where it was shown; absent for none. A conversation has at most one pinned card."}},"required":["id","conversation","version","view","created_at","updated_at"]},"AssistantViewPin":{"description":"Where a live card is pinned in its conversation (#23000): top, a bar under the conversation's header that opens to the card, in place of the card in the transcript. A client that does not draw the bar, or does not know the value, draws the card where it was shown.","type":"string","enum":["top"],"x-enum":"closed"},"ViewAction":{"type":"object","properties":{"key":{"type":"string","minLength":1,"maxLength":512},"action":{"type":"string","minLength":1,"maxLength":128},"page":{"type":"string","maxLength":64},"values":{"type":"object","additionalProperties":{"type":"string","maxLength":2000}},"client_msg_id":{"type":"string","minLength":1,"maxLength":128},"status":{"$ref":"#/$defs/ViewActionStatus"},"revision":{"type":"integer","minimum":1,"maximum":9007199254740991,"x-go-type":"int64"},"error":{"type":"string","maxLength":2000},"updated_at":{"type":"string","format":"date-time"},"at":{"type":"string","format":"date-time"},"kind":{"$ref":"#/$defs/ViewActionKind","description":"Absent or action: a declared Action (action is its id). html: an HTML bridge reply (action is the html component's key, text the confirmed reply)."},"version":{"type":"integer","minimum":1,"maximum":9007199254740991,"x-go-type":"int64","description":"The card version the user saw and confirmed when this was committed; absent on records committed before #2019."},"text":{"type":"string","maxLength":2000,"description":"kind html only: the reply text the user confirmed."}},"required":["key","action","client_msg_id","status","at"]},"ViewActionStatus":{"type":"string","enum":["pending","sent","failed"]},"ViewActionKind":{"type":"string","enum":["action","html"]},"ViewActionInput":{"description":"The body of POST /api/v1/assistant/conversations/{id}/views/{key}/actions. The reply text and form definition are read from the stored View, never from the client.","type":"object","additionalProperties":false,"properties":{"action":{"type":"string","minLength":1,"maxLength":128,"description":"A declared reply action's id."},"page":{"type":"string","maxLength":64,"description":"The named page the action is on; absent for the root page."},"values":{"type":"object","additionalProperties":{"type":"string","maxLength":2000},"description":"The fields this action submits, by name."},"client_msg_id":{"type":"string","minLength":1,"maxLength":128},"confirmed":{"type":"boolean","description":"The user confirmed the action's confirm prompt natively."},"expected_version":{"type":"integer","minimum":1,"maximum":9007199254740991,"x-go-type":"int64","description":"The card version shown (and confirmed) to the user. Required when the action has confirm; a different stored version answers 409 view_changed."}},"required":["action","client_msg_id"]},"AssistantHTMLActionKind":{"type":"string","enum":["reply","open"]},"AssistantHTMLActionInput":{"description":"The body of POST /api/v1/assistant/conversations/{id}/views/{key}/html-actions: a persona.reply / persona.open call of a keyed html component, after the user confirmed it natively.","type":"object","additionalProperties":false,"properties":{"kind":{"$ref":"#/$defs/AssistantHTMLActionKind"},"component_key":{"type":"string","minLength":1,"maxLength":128,"description":"The key of the html component on that page of the stored card."},"page":{"type":"string","maxLength":64,"description":"The named page the component is on; absent for the root page."},"expected_version":{"type":"integer","minimum":1,"maximum":9007199254740991,"x-go-type":"int64","description":"The card version that ran the HTML and was shown in the confirmation."},"text":{"type":"string","minLength":1,"maxLength":2000,"description":"reply only: the text shown in full in the confirmation."},"url":{"type":"string","minLength":1,"maxLength":2048,"description":"open only: an https or supported persona:// target."},"client_msg_id":{"type":"string","minLength":1,"maxLength":128},"confirmed":{"const":true,"type":"boolean","description":"Always true: the call was confirmed natively, outside the HTML."}},"required":["kind","component_key","expected_version","client_msg_id","confirmed"]},"AssistantHTMLOpenResult":{"description":"What an html-actions open answers: the validated target to open inside the app, and the card version it was checked against.","type":"object","properties":{"open":{"type":"string","minLength":1},"version":{"type":"integer","minimum":1,"maximum":9007199254740991,"x-go-type":"int64"}},"required":["open","version"]},"ViewChangedError":{"description":"409 code view_changed: the stored card is not the version the user saw. Refresh, keep the draft and confirm again; never resubmit with the new version automatically.","type":"object","properties":{"error":{"type":"string"},"code":{"const":"view_changed","type":"string"},"version":{"type":"integer","minimum":1,"maximum":9007199254740991,"x-go-type":"int64","description":"The current stored version."},"view":{"$ref":"#/$defs/AssistantView","description":"The current card, as feed.views carries it (a transcript card: id is its key, version 1)."}},"required":["error","code","version"]},"CopyAction":{"description":"Copy text on the device after a user gesture (UI version 18). A sensitive copy must not be persisted. Only clear the clipboard if it still contains this copy.","type":"object","x-since":18,"additionalProperties":false,"properties":{"text":{"type":"string","minLength":1,"maxLength":4096},"sensitive":{"type":"boolean"},"clear_after_seconds":{"type":"integer","minimum":5,"maximum":300,"x-go-pointer":true},"label":{"type":"string","minLength":1,"maxLength":200},"toast":{"type":"string","minLength":1,"maxLength":2000}},"required":["text"]},"Action":{"description":"A row, button or control calls ui.action with its id unless it declares another behavior such as navigation, set or copy.","type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"confirm":{"type":"string","description":"Ask the user first, in these words."},"submit":{"type":"boolean","description":"Send the page's fields as values."},"reply":{"type":"string","minLength":1,"maxLength":2000,"description":"Assistant only: send this text back to the same conversation. The hub reads it from the saved view, not from the client."},"open":{"type":"string","minLength":1,"maxLength":4096,"description":"Assistant only, except that a full extension page may open persona://session/<machine>/<session>, persona://task/<id>, persona://terminal/<machine_id>, or persona://ext-terminal/<ext_id>/<target_id>: an https URL or a validated persona session, task, terminal, ext-terminal, kb or file target, opened inside the app."},"pop":{"type":"boolean","description":"Assistant only: return one page within the card."},"push":{"$ref":"#/$defs/Push","x-since":3,"description":"Open a page on top of this one instead of calling ui.action (an app of UI version 3; an older one calls ui.action with id)."},"set":{"$ref":"#/$defs/SetActionTarget","x-since":14,"description":"Local DataModel mutation map (UI version 14). Mutually exclusive with reply/open/push/pop; cannot combine with confirm or submit; never consumes persistent reply."},"upload":{"type":"boolean","description":"Ask the user for files first: the app offers the files the page's ui contribution declares in upload (manifest), uploads them to the hub, and sends this action with them; the extension gets them as files. An app that does not know it sends the action without files."},"copy":{"$ref":"#/$defs/CopyAction","x-since":18,"description":"Local clipboard action only. The id identifies the action, never an RPC. Do not combine with other actions, confirm, submit or values."},"values":{"type":"object","maxProperties":8,"additionalProperties":{"$ref":"#/$defs/BindableString"},"x-since":4,"x-legacy-type":"map:string","description":"Values the action carries (UI version 4; BindableString entries in UI version 14): sent with the page's and the component's values, these winning on a name they share. An older app sends none."}},"required":["id"]},"PushPresentation":{"description":"How to present the destination (UI version 18): a page by default, or a sheet.","type":"string","x-enum":"closed","enum":["page","sheet"]},"Push":{"description":"A page pushed on the navigation stack: ui.render of the extension's ui (this one when empty; a full page: extension_page, plugin_page or nav_page) with state. title is shown until the view comes.","type":"object","properties":{"ui":{"type":"string","maxLength":64},"presentation":{"$ref":"#/$defs/PushPresentation","x-since":18},"page":{"type":"string","minLength":1,"maxLength":64,"description":"Assistant only: a page in the root View.pages. Never combined with ui or state."},"state":{"type":"string"},"title":{"type":"string","maxLength":2000}}},"Search":{"description":"A search box on top of the page (UI version 3): the app calls ui.action with action and values {\"q\": the text}, 0.3 s after the user stops typing.","type":"object","properties":{"placeholder":{"type":"string","maxLength":2000},"value":{"type":"string","maxLength":2000},"action":{"$ref":"#/$defs/Action"}},"required":["action"]},"Filter":{"description":"A drop-down beside the search box (UI version 3): choosing calls ui.action with action and values {name: the value} (and the search's q).","type":"object","properties":{"name":{"type":"string","minLength":1},"title":{"type":"string","maxLength":2000},"choices":{"type":"array","minItems":2,"maxItems":100,"items":{"$ref":"#/$defs/Choice"}},"value":{"type":"string","maxLength":2000},"action":{"$ref":"#/$defs/Action"}},"required":["name","choices","value","action"]},"More":{"description":"A section's last row, Load More (UI version 3): reaching it (or tapping it) calls ui.action with action once; the extension answers the whole view, longer.","type":"object","properties":{"title":{"type":"string","maxLength":2000},"action":{"$ref":"#/$defs/Action"}},"required":["action"]},"Avatar":{"description":"A person's or a chat's picture: an https image, else up to two characters drawn as the app's initials avatar.","type":"object","properties":{"url":{"type":"string","pattern":"^https://[^/?#]+"},"text":{"type":"string","maxLength":2},"ref":{"type":"string","minLength":1,"maxLength":256,"x-since":6,"description":"The extension's own picture (ui.image) through the hub, in place of url."},"path":{"type":"string","pattern":"^/api/v1/extensions/[^/]+/-/image/[A-Za-z0-9_.-]+$","maxLength":2048,"x-since":6,"description":"Written by the hub only, for a ref."}}},"Thumbnail":{"description":"A small picture at the start of a row or header: an https image the app loads without any credentials, or (UI version 6) a ref the extension serves (ui.image) through the hub; exactly one of url and ref.","type":"object","properties":{"url":{"type":"string","pattern":"^https://[^/?#]+"},"aspect":{"$ref":"#/$defs/ThumbnailAspect"},"ref":{"type":"string","minLength":1,"maxLength":256,"x-since":6},"path":{"type":"string","pattern":"^/api/v1/extensions/[^/]+/-/image/[A-Za-z0-9_.-]+$","maxLength":2048,"x-since":6,"description":"Written by the hub only, for a ref."}}},"ThumbnailAspect":{"type":"string","enum":["square","wide"]},"TableAlign":{"type":"string","enum":["start","end"]},"TableColumn":{"type":"object","properties":{"title":{"type":"string","maxLength":200},"align":{"$ref":"#/$defs/TableAlign"}},"required":["title"]},"EmptyButton":{"description":"An empty state's one button.","type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":2000},"action":{"$ref":"#/$defs/Action"}},"required":["title","action"]},"ViewCount":{"description":"One of an assistant card's counts (#23000): how many there are of one thing the card lists, its short label and its named color. The hub's words and color: a client draws them as they come, never counting the card's rows itself.","type":"object","properties":{"label":{"type":"string","minLength":1,"maxLength":40},"count":{"type":"integer","minimum":0,"maximum":9999},"color":{"$ref":"#/$defs/Color"}},"required":["label","count"]},"Badge":{"type":"object","properties":{"text":{"$ref":"#/$defs/BindableString","x-legacy-type":"string"},"tone":{"$ref":"#/$defs/BindableTone","x-legacy-type":"string"},"color":{"$ref":"#/$defs/BindableColor","x-since":6,"x-legacy-type":"string"}},"required":["text"]},"Choice":{"type":"object","properties":{"value":{"type":"string"},"title":{"type":"string"}},"required":["value"]},"ChartSeries":{"description":"One line, or one color of bars. No tone and no color: the app's own colors, in order. At most 120 points (240 for a candlestick, checked by the hub).","type":"object","properties":{"name":{"type":"string","maxLength":40},"tone":{"$ref":"#/$defs/Tone"},"points":{"type":"array","minItems":1,"maxItems":240,"items":{"$ref":"#/$defs/ChartPoint"}},"color":{"$ref":"#/$defs/Color","x-since":6},"kind":{"$ref":"#/$defs/ChartSeriesKind","x-since":17,"description":"bar, line and area charts: this series' own kind; the chart's kind when left out."},"axis":{"$ref":"#/$defs/ChartAxis","x-since":17,"description":"bar, line and area charts: the value axis of this series; left when left out."}},"required":["points"]},"ChartReferenceLine":{"description":"A dashed line at a value on one axis (UI version 17): a goal, a limit.","type":"object","properties":{"value":{"type":"number"},"label":{"type":"string","maxLength":40},"tone":{"$ref":"#/$defs/Tone"},"axis":{"$ref":"#/$defs/ChartAxis"}},"required":["value"]},"ChartReferenceBand":{"description":"A shaded range from one value to a higher one on one axis (UI version 17): a normal range. It does not stretch the axis.","type":"object","properties":{"from":{"type":"number"},"to":{"type":"number"},"label":{"type":"string","maxLength":40},"tone":{"$ref":"#/$defs/Tone"},"axis":{"$ref":"#/$defs/ChartAxis"}},"required":["from","to"]},"ChartPoint":{"description":"A value at a label (a day, a model); display is how to write it (\"\u00a51.20\"), else the app writes value with the unit.","type":"object","properties":{"label":{"type":"string","maxLength":40},"value":{"type":"number"},"display":{"type":"string","maxLength":40},"open":{"type":"number","x-go-pointer":true,"x-since":6},"high":{"type":"number","x-go-pointer":true,"x-since":6},"low":{"type":"number","x-go-pointer":true,"x-since":6},"close":{"type":"number","x-go-pointer":true,"x-since":6},"volume":{"type":"number","minimum":0,"x-go-pointer":true,"x-since":6},"missing":{"type":"boolean","x-since":17,"description":"No reading at this label (UI version 17): a gap, not a zero. value is then 0 and not drawn."}},"required":["label","value"]},"Stat":{"type":"object","properties":{"label":{"$ref":"#/$defs/BindableString","minLength":1,"x-legacy-type":"string"},"value":{"$ref":"#/$defs/BindableString","minLength":1,"x-legacy-type":"string"},"detail":{"$ref":"#/$defs/BindableString","x-legacy-type":"string"},"tone":{"$ref":"#/$defs/BindableTone","x-legacy-type":"string"},"spark":{"$ref":"#/$defs/Spark","x-since":6}},"required":["label","value"]},"ActionResult":{"description":"What ui.action answers: a view, a short message, navigation, a scoped conversation intent or nothing (draw again).","type":"object","not":{"required":["conversation"],"anyOf":[{"required":["open_url"]},{"required":["push"]},{"required":["pop"]}]},"properties":{"view":{"$ref":"#/$defs/View"},"toast":{"type":"string"},"protected_copy":{"$ref":"protocol.schema.json#/$defs/ProtectedCopy"},"conversation":{"$ref":"workspace.schema.json#/$defs/ConversationIntent"},"open_url":{"type":"string"},"push":{"$ref":"#/$defs/Push","x-since":3,"description":"Then open this page on top (after a submit: list, detail, edit)."},"pop":{"type":"boolean","x-since":3,"description":"Then go back a page; the page below is drawn again."},"lines":{"$ref":"#/$defs/FileLines","x-since":5,"description":"Lines of a file a diff's context asked for: the page is not drawn again."},"items":{"type":"array","maxItems":50,"items":{"$ref":"#/$defs/Component"},"x-since":5,"description":"Components to put in place of those with the same key on the page (each has a key): the rest is not drawn again."}}},"FileLines":{"description":"Lines of one side of a file from start (1 the first), as many as the extension has at hand (all of it, say); total is how many the file has.","type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":4096},"side":{"$ref":"#/$defs/DiffSide"},"start":{"type":"integer","minimum":1},"lines":{"type":"array","maxItems":20000,"items":{"type":"string","maxLength":20000}},"total":{"type":"integer","minimum":0}},"required":["path","start","lines"]},"Review":{"description":"The pending review (UI version 5): a bar at the page's foot saying how many drafts there are, a summary box (name) and buttons (comment, approve, request changes) that send them all, discard throws them away. An older app gets a text and a composer on top.","type":"object","properties":{"count":{"type":"integer","minimum":0},"name":{"type":"string","minLength":1},"placeholder":{"type":"string","maxLength":2000},"buttons":{"type":"array","minItems":1,"maxItems":4,"items":{"$ref":"#/$defs/ComposerButton"}},"discard":{"$ref":"#/$defs/Action"}},"required":["count","name","buttons"]},"PersonaCardKind":{"type":"string","description":"ring: one day's total and its parts (a donut); stacked_bar: parts side by side to compare (days, people).","enum":["stat","stacked_bar","line","bar","ring"]},"PersonaCard":{"description":"The assistant's ```persona-card block (#886): one JSON object. Joins the components in #1850; this form keeps drawing.","type":"object","properties":{"type":{"$ref":"#/$defs/PersonaCardKind"},"title":{"type":"string"},"subtitle":{"type":"string"},"value":{"type":"number","x-go-pointer":true},"unit":{"type":"string"},"note":{"type":"string"},"total":{"$ref":"#/$defs/CardAmount"},"segments":{"type":"array","items":{"$ref":"#/$defs/CardPart"}},"rest":{"$ref":"#/$defs/CardPart"},"points":{"type":"array","items":{"$ref":"#/$defs/CardPart"}}},"required":["type"]},"CardAmount":{"type":"object","properties":{"value":{"type":"number"},"unit":{"type":"string"}},"required":["value"]},"CardPart":{"type":"object","properties":{"label":{"type":"string"},"value":{"type":"number"},"note":{"type":"string"}},"required":["label","value"]},"ViewDisplayMode":{"description":"Presentation mode for an assistant or extension card (UI version 14).","type":"string","x-since":14,"enum":["inline","side_panel","fullscreen"]},"ViewSensitivity":{"description":"Fail-closed context sensitivity classification for assistant HTML/MCP cards (UI version 14).","type":"string","x-since":14,"enum":["sensitive","non_sensitive"]},"DataModel":{"description":"Bounded client-local reactive data store for UI version 14 (max 32 KB UTF-8, <= 128 keys total recursively, max depth 4, max array length 256, leaf primitives only).","type":"object","x-since":14,"maxProperties":128,"additionalProperties":true},"ExprOp":{"description":"Exact allowlist of 28 deterministic pure expression operators (UI version 14).","type":"string","x-since":14,"enum":["add","sub","mul","div","mod","round","clamp","min","max","eq","ne","lt","lte","gt","gte","and","or","not","if","fmt","concat","fixed","percent","get","len","map","index","lookup"]},"ExprArg":{"description":"One element of an $expr S-expression array (operator name, scalar literal, or nested $expr call) (UI version 14).","x-since":14,"x-opaque":"An $expr array holds an allowlisted operator name followed by JSON scalar literals or recursive $expr AST nodes validated by CheckExpr."},"ExprCall":{"description":"Deterministic allowlisted expression call node (UI version 14): {\"$expr\": [op, ...args]} (array length 1..16, max AST depth 8, max 200 nodes).","type":"object","x-since":14,"additionalProperties":false,"required":["$expr"],"properties":{"$expr":{"type":"array","minItems":1,"maxItems":16,"items":{"$ref":"#/$defs/ExprArg"}}}},"ExprNode":{"description":"Deterministic allowlisted expression AST node (max AST depth 8, max 200 nodes). Form: {\"$expr\": [op, ...args]} or JSON scalar.","x-since":14,"x-untagged":true,"x-json-value":true,"oneOf":[{"$ref":"#/$defs/ExprCall"},{"type":"string","maxLength":2000},{"type":"number"},{"type":"boolean"},{"type":"null"}]},"BindableString":{"description":"String literal (<= 2000 chars) or $expr binding (UI version 14).","x-since":14,"x-untagged":true,"x-json-value":true,"maxLength":2000,"oneOf":[{"type":"string"},{"$ref":"#/$defs/ExprCall"}]},"BindableNumber":{"description":"Finite number literal or $expr binding (UI version 14).","x-since":14,"x-untagged":true,"x-json-value":true,"oneOf":[{"type":"number"},{"$ref":"#/$defs/ExprCall"}]},"BindableBoolean":{"description":"Boolean literal or $expr binding (UI version 14).","x-since":14,"x-untagged":true,"x-json-value":true,"oneOf":[{"type":"boolean"},{"$ref":"#/$defs/ExprCall"}]},"BindableTone":{"description":"Semantic Tone or $expr binding (UI version 14).","x-since":14,"x-untagged":true,"x-json-value":true,"oneOf":[{"$ref":"#/$defs/Tone"},{"$ref":"#/$defs/ExprCall"}]},"BindableColor":{"description":"Named Color or $expr binding (UI version 14).","x-since":14,"x-untagged":true,"x-json-value":true,"oneOf":[{"$ref":"#/$defs/Color"},{"$ref":"#/$defs/ExprCall"}]},"SetActionTarget":{"description":"Local DataModel mutation map (UI version 14). Mutates 1..16 keys in View.model locally with zero Hub roundtrip and never consumes persistent reply.","type":"object","x-since":14,"minProperties":1,"maxProperties":16,"additionalProperties":{"$ref":"#/$defs/ExprNode"}},"CellID":{"description":"Stable identifier of a cell within a cell_strip or matrix_grid (UI version 14).","type":"string","x-id":"CellID","x-since":14,"minLength":1,"maxLength":64},"CellItem":{"description":"One cell of a cell_strip or matrix_grid (UI version 14).","type":"object","x-since":14,"properties":{"id":{"$ref":"#/$defs/CellID"},"label":{"$ref":"#/$defs/BindableString","minLength":1},"value":{"$ref":"#/$defs/BindableString"},"tone":{"$ref":"#/$defs/BindableTone"},"color":{"$ref":"#/$defs/BindableColor"},"active":{"$ref":"#/$defs/BindableBoolean"},"width_ratio":{"$ref":"#/$defs/BindableNumber"}},"required":["label"]},"CellStripComponent":{"description":"A horizontal strip of proportional or uniform cells for byte masks, SIMD lanes, cache lines and traffic splits (UI version 14).","type":"object","x-since":14,"properties":{"type":{"const":"cell_strip"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128},"title":{"$ref":"#/$defs/BindableString","x-legacy-type":"string"},"caption":{"$ref":"#/$defs/BindableString","x-legacy-type":"string"},"cells":{"type":"array","minItems":1,"maxItems":64,"items":{"$ref":"#/$defs/CellItem"}}},"required":["type","cells"]},"MatrixGridComponent":{"description":"A 2D grid of cells with optional row and column labels for matrices, attention weights and memory layouts (UI version 14).","type":"object","x-since":14,"properties":{"type":{"const":"matrix_grid"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128},"title":{"$ref":"#/$defs/BindableString","x-legacy-type":"string"},"columns":{"type":"integer","minimum":1,"maximum":16,"x-go-field":"MatrixColumns"},"row_labels":{"type":"array","maxItems":16,"items":{"$ref":"#/$defs/BindableString"}},"col_labels":{"type":"array","maxItems":16,"items":{"$ref":"#/$defs/BindableString"}},"cells":{"type":"array","minItems":1,"maxItems":256,"items":{"$ref":"#/$defs/CellItem"}}},"required":["type","columns","cells"]},"DiagramNodeKind":{"description":"Allowlisted vector primitive kind inside a diagram component (UI version 14).","type":"string","x-since":14,"x-enum":"closed","enum":["rect","circle","line","path","text","group"]},"DiagramTextAnchor":{"description":"Horizontal text alignment inside a diagram node (UI version 14).","type":"string","x-since":14,"enum":["start","middle","end"]},"DiagramNode":{"description":"One declarative vector node inside a diagram component (UI version 14). No scripts, external href/url() or foreignObject.","type":"object","x-since":14,"properties":{"kind":{"$ref":"#/$defs/DiagramNodeKind"},"x":{"$ref":"#/$defs/BindableNumber"},"y":{"$ref":"#/$defs/BindableNumber"},"x2":{"$ref":"#/$defs/BindableNumber"},"y2":{"$ref":"#/$defs/BindableNumber"},"w":{"$ref":"#/$defs/BindableNumber"},"h":{"$ref":"#/$defs/BindableNumber"},"r":{"$ref":"#/$defs/BindableNumber"},"rx":{"$ref":"#/$defs/BindableNumber"},"d":{"type":"string","maxLength":4096},"text":{"$ref":"#/$defs/BindableString"},"text_anchor":{"$ref":"#/$defs/DiagramTextAnchor"},"fill_tone":{"$ref":"#/$defs/BindableTone"},"fill_color":{"$ref":"#/$defs/BindableColor"},"stroke_tone":{"$ref":"#/$defs/BindableTone"},"stroke_color":{"$ref":"#/$defs/BindableColor"},"stroke_width":{"$ref":"#/$defs/BindableNumber"},"opacity":{"$ref":"#/$defs/BindableNumber"},"children":{"type":"array","maxItems":64,"items":{"$ref":"#/$defs/DiagramNode"}}},"required":["kind"]},"DiagramComponent":{"description":"An allowlisted declarative vector diagram rendered natively on every client (UI version 14).","type":"object","x-since":14,"properties":{"type":{"const":"diagram"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128},"alt":{"type":"string","minLength":1,"maxLength":300},"view_box":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}},"aspect":{"$ref":"#/$defs/ImageAspect"},"nodes":{"type":"array","minItems":1,"maxItems":128,"items":{"$ref":"#/$defs/DiagramNode"},"x-go-field":"DiagramNodes"}},"required":["type","alt","view_box","nodes"]},"FormulaTermKind":{"description":"Node kind inside a structured formula component (UI version 14).","type":"string","x-since":14,"x-enum":"closed","enum":["symbol","op","value","fraction","group"]},"FormulaTerm":{"description":"One structured term of a formula (UI version 14).","type":"object","x-since":14,"properties":{"kind":{"$ref":"#/$defs/FormulaTermKind"},"text":{"$ref":"#/$defs/BindableString"},"sub":{"$ref":"#/$defs/BindableString"},"sup":{"$ref":"#/$defs/BindableString"},"tone":{"$ref":"#/$defs/BindableTone"},"color":{"$ref":"#/$defs/BindableColor"},"num":{"type":"array","maxItems":16,"items":{"$ref":"#/$defs/FormulaTerm"}},"den":{"type":"array","maxItems":16,"items":{"$ref":"#/$defs/FormulaTerm"}},"children":{"type":"array","maxItems":16,"items":{"$ref":"#/$defs/FormulaTerm"}}},"required":["kind"]},"FormulaComponent":{"description":"A structured mathematical or compute formula block with live $expr-bound values (UI version 14).","type":"object","x-since":14,"properties":{"type":{"const":"formula"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128},"title":{"$ref":"#/$defs/BindableString","x-legacy-type":"string"},"terms":{"type":"array","minItems":1,"maxItems":32,"items":{"$ref":"#/$defs/FormulaTerm"}},"caption":{"$ref":"#/$defs/BindableString","x-legacy-type":"string"}},"required":["type","terms"]},"ControlBarKind":{"description":"Control bar interaction kind (UI version 14): pills or slider.","type":"string","x-since":14,"enum":["pills","slider"]},"ControlBarValue":{"description":"Scalar value assigned to View.model by a control_bar option (UI version 14).","x-since":14,"x-untagged":true,"x-json-value":true,"oneOf":[{"type":"string","maxLength":2000},{"type":"number"},{"type":"boolean"}]},"ControlBarOption":{"description":"One selectable pill option of a control_bar (UI version 14).","type":"object","x-since":14,"properties":{"label":{"type":"string","minLength":1,"maxLength":40},"value":{"$ref":"#/$defs/ControlBarValue"}},"required":["label","value"]},"ControlBarComponent":{"description":"A client-local reactive control bar (pills or slider) bound to a View.model key with zero Hub roundtrip (UI version 14).","type":"object","x-since":14,"properties":{"type":{"const":"control_bar"},"visible":{"$ref":"#/$defs/BindableBoolean","x-since":15,"description":"Whether to show this item. Defaults to true. A binding can read the local view model."},"span":{"$ref":"#/$defs/ComponentSpan","x-since":18},"key":{"type":"string","maxLength":128},"kind":{"$ref":"#/$defs/ControlBarKind"},"label":{"type":"string","maxLength":80},"bind":{"type":"string","minLength":1,"maxLength":64},"options":{"type":"array","minItems":2,"maxItems":8,"items":{"$ref":"#/$defs/ControlBarOption"}},"min":{"type":"number","x-go-pointer":true},"max":{"type":"number","x-go-pointer":true},"step":{"type":"number","x-go-pointer":true,"description":"Positive step size (> 0, checked by the hub)."},"unit":{"type":"string","maxLength":16}},"required":["type","kind","bind"]}}},"protocol.schema.json":{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"protocol.schema.json","title":"Extension process protocol","description":"The process protocol (version 1) between the hub and an extension's program: one JSON object a line on stdin / stdout (or a unix socket), keys in snake_case. Also what the apps send the hub to draw a slot.","x-methods":{"ui.query":{"from":"hub","params":"UIQueryParams","result":"UIQueryResult"},"lark_tokens.tenant":{"from":"hub","params":"LarkTenantTokenParams","result":"LarkTenantTokenResult"},"lark_tokens.user":{"from":"hub","params":"LarkUserTokenParams","result":"LarkUserTokenResult"},"lark_tokens.endpoint":{"from":"hub","params":"LarkEndpointParams","result":"LarkEndpointResult"}},"$defs":{"Frame":{"description":"One line: a request {id, method, params}, an answer {id, result} or {id, error}, or an event {event, params}.","type":"object","properties":{"id":{"type":"string"},"method":{"type":"string"},"event":{"type":"string"},"params":{},"result":{},"error":{"$ref":"#/$defs/RPCError"}}},"RPCError":{"type":"object","properties":{"message":{"type":"string","description":"For people; never a secret or a message's body."},"code":{"type":"string","description":"One of ErrorCode, or an extension point's own (not_found, invalid, conflict\u2026)."},"data":{}},"required":["message"]},"ErrorCode":{"type":"string","enum":["not_initialized","unknown_method","wrong_protocol","no_capability","no_contribution","permission_denied","browser_site_denied","browser_site_guard_unavailable","timeout","unsupported"]},"Method":{"description":"Methods of the base; every other method is <namespace>.<method>, the namespace an extension point's.","type":"string","enum":["initialize","ping","manifest"]},"AuthState":{"type":"string","enum":["signed_out","pending","signed_in","expired","error"]},"AuthStatus":{"description":"auth.status and auth.logout: the extension's sign-in now (manifest.auth).","type":"object","properties":{"state":{"$ref":"#/$defs/AuthState"},"account":{"type":"string"},"message":{"type":"string","description":"For people: why it is in error, what is signed in."},"expires_at":{"type":"string","format":"date-time"}},"required":["state"]},"AuthPromptKind":{"description":"What an auth.step prompt shows: device_code, qr, loopback_oauth, or fixed-path oauth2. Absent (or empty in Go) means fields to fill.","type":"string","enum":["device_code","qr","loopback_oauth","oauth2"],"x-enum":"closed"},"AuthPromptState":{"description":"Opaque CSRF state returned on a browser OAuth prompt and echoed back on the callback.","type":"string","x-text":"AuthPromptState"},"AuthStepParams":{"description":"auth.step: step \"\" starts over; values are the fields of the step before; callback_url is an optional host-provided fixed OAuth redirect URI or an explicit client loopback callback.","type":"object","properties":{"step":{"type":"string"},"values":{"type":"object","additionalProperties":{"type":"string"}},"callback_url":{"type":"string","maxLength":2048,"description":"Optional host-provided HTTPS or local loopback fixed OAuth redirect URI, or an explicit loopback HTTP callback for loopback_oauth."}},"required":["step"]},"AuthField":{"type":"object","properties":{"name":{"type":"string"},"label":{"type":"string"},"secret":{"type":"boolean"},"placeholder":{"type":"string"}},"required":["name","label"]},"AuthPrompt":{"description":"auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter), a QR code (url, scanned with another app), loopback_oauth (url to open in the browser and opaque state checked on callback), or done. For device_code, qr and oauth2 the app asks the same step again (no values) every interval seconds.","type":"object","properties":{"step":{"type":"string"},"fields":{"type":"array","items":{"$ref":"#/$defs/AuthField"}},"kind":{"$ref":"#/$defs/AuthPromptKind","description":"Absent or empty: fields to fill; device_code; qr; loopback_oauth; oauth2."},"url":{"type":"string"},"state":{"type":"string","x-text":"AuthPromptState","maxLength":512,"description":"Opaque state for loopback_oauth or oauth2, echoed on the callback and verified before submitting the authorization code."},"user_code":{"type":"string"},"interval":{"type":"integer"},"hint":{"type":"string"},"error":{"type":"string"},"done":{"type":"boolean"},"account":{"type":"string"},"expires_at":{"type":"string","format":"date-time"}}},"SettingsCheckParams":{"description":"settings.check (manifest settings_check): the configuration and secrets as a change would leave them, before the hub saves it. The program answers whether they work (SettingsCheckResult) within 10 seconds.","type":"object","properties":{"config":{"description":"The whole configuration as it would be saved, the schema's defaults filled in."},"secrets":{"type":"object","additionalProperties":{"type":"string"}},"proxy":{"type":"string","description":"The egress proxy URL for this check only, when the program runs behind the proxy and a config: entry of permissions.network names an address: requests sent through it reach the addresses this configuration names, its ordinary requests only the saved ones. It stops working once the check answers. Absent: use the program's ordinary proxy (an older hub sends none)."}},"required":["config","secrets"]},"SettingsCheckResult":{"description":"settings.check's answer: ok, or why not in one sentence for the owner (the hub takes every secret out of it and cuts it to 300 characters).","type":"object","properties":{"ok":{"type":"boolean"},"error":{"type":"string"}},"required":["ok"]},"HubRole":{"type":"string","enum":["center","member"]},"HubCapability":{"type":"string","enum":["inbox_group","inbox_group_state","tool_images","tool_views","release_entities","memory_applicability","memory_applicability_reincluded","assistant_session_places","style_cards","appointments","model_candidate_effort","appointment_calls","model_cache_system"]},"InitializeParams":{"description":"What the hub sends first. The extension is under extension; hubs before the rename (#1844) send it as plugin, newer hubs send both.","type":"object","properties":{"protocol":{"type":"integer","const":1},"hub":{"$ref":"#/$defs/HubInfo"},"extension":{"$ref":"#/$defs/ExtensionInfo"},"plugin":{"$ref":"#/$defs/ExtensionInfo"},"config":{"description":"The configuration with the schema's defaults filled in."},"inbox_visibility":{"description":"The manager's source-privacy boundary, sent only to an extension contributing a selected connector. Runtime authorization input, not extension settings persisted in the extension registry."},"secrets":{"type":"object","additionalProperties":{"type":"string"}},"granted":{"$ref":"manifest.schema.json#/$defs/Permissions"},"active":{"type":"object","additionalProperties":{"type":"array","items":{"type":"string"}},"description":"The contributions this run is for, by extension point."},"contributions_to_me":{"type":"object","additionalProperties":{"type":"array","items":{"$ref":"#/$defs/ExportedContribution"}},"description":"The contributions of the other extensions that are on to the points it exports, by its point id (event extension.contributions_changed says them again when they change)."}},"required":["protocol","hub","granted"]},"ExportedContribution":{"type":"object","properties":{"extension":{"type":"string","description":"The extension it comes from."},"item":{"description":"The contribution, as that extension's manifest wrote it."}},"required":["extension","item"]},"HubInfo":{"type":"object","properties":{"build":{"type":"integer","x-go-type":"int64"},"extension_points":{"type":"object","additionalProperties":{"type":"integer"}},"role":{"$ref":"#/$defs/HubRole"},"timezone":{"type":"string"},"locale":{"type":"string","description":"The user's language (zh-Hans, en, ja; see docs/protocol/i18n.md); empty means zh-Hans."},"capabilities":{"type":"array","items":{"type":"string"}},"url":{"type":"string","description":"The hub's API on this machine, for the token below."},"token":{"type":"string","description":"A token of the scopes it was granted (permissions.hub): new each start."},"scopes":{"type":"array","items":{"type":"string"}}},"required":["build","extension_points"]},"ExtensionInfo":{"type":"object","properties":{"id":{"type":"string"},"version":{"type":"string"},"dir":{"type":"string"},"data_dir":{"type":"string"}},"required":["id","version"]},"InitializeResult":{"type":"object","properties":{"protocol":{"type":"integer","const":1},"id":{"type":"string"},"version":{"type":"string"},"contributes":{"type":"object","additionalProperties":{},"description":"A subset of the manifest's."},"ui_page_cancellation":{"type":"integer","const":1,"description":"Request-ID scoped rpc.cancel for mounted page lifecycle calls only."}},"required":["protocol","id","version"]},"ViewerDeviceID":{"type":"string","x-id":"ViewerDeviceID","description":"The authenticated viewing device's credential id (dev_<12hex>) when known; omitted for non-device or unidentified callers."},"WebBundleValue":{"description":"One JSON value whose shape belongs to the extension's named query or action.","x-untagged":true,"x-json-value":true,"oneOf":[{"type":"null"},{"type":"boolean"},{"type":"number"},{"type":"string"},{"type":"array","items":{}},{"type":"object","additionalProperties":{}}]},"UIParams":{"description":"ui.render's and ui.action's parameters: what to draw, where, for whom.","type":"object","properties":{"contribution":{"type":"string"},"state":{"type":"string"},"action":{"type":"string"},"values":{"type":"object","additionalProperties":{"type":"string"}},"params":{"$ref":"#/$defs/WebBundleValue","description":"Structured Web page action input, independent of the legacy string values."},"owner_ui_token":{"type":"string","description":"ui.action only, to an extension granted assistant.entries.write: a one-use token, good for 30 seconds, that lets the write this action makes (assistant.entries.write / withdraw) be stored as the owner's own."},"placement":{"$ref":"view.schema.json#/$defs/Placement"},"size":{"$ref":"view.schema.json#/$defs/Size"},"ui_version":{"type":"integer"},"conversation_presentations":{"description":"Recognized host presentations for scoped conversation intents, independent of ui_version. If absent, keep the existing workflow.","type":"array","uniqueItems":true,"items":{"$ref":"workspace.schema.json#/$defs/WorkspacePresentation"}},"tz":{"type":"string"},"locale":{"type":"string"},"platform":{"$ref":"view.schema.json#/$defs/Platform"},"viewer_device_id":{"$ref":"#/$defs/ViewerDeviceID"},"machine":{"$ref":"#/$defs/UIMachine"},"launcher":{"$ref":"#/$defs/UILauncher"},"item":{"$ref":"#/$defs/UIInboxItem"},"files":{"type":"array","items":{"$ref":"#/$defs/UIFile"},"description":"ui.action only, for an action with upload: the files the user picked, in the order picked."}},"required":["contribution","state","placement","size","ui_version"]},"UIFile":{"description":"A file the user uploaded for an action (docs \"Files from the user\"): its name as the user's file was called (no directories), its size in bytes, and where it is now, inside the extension's own data directory. The hub deletes it when ui.action returns: move or copy it to keep it.","type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":255},"size":{"type":"integer","minimum":0},"path":{"type":"string","minLength":1}},"required":["name","size","path"]},"ProtectedCopy":{"description":"A privileged Web bundle action's host-only clipboard result. Value is limited to 4096 UTF-8 bytes. Label and toast must be public.","type":"object","additionalProperties":false,"required":["value"],"properties":{"value":{"type":"string","minLength":1,"maxLength":4096},"clear_after_seconds":{"type":"integer","minimum":5,"maximum":300},"label":{"type":"string"},"toast":{"type":"string"}}},"UIBundleActionResult":{"description":"A custom page's ui.action reply. Only toast, view.state and optional JSON data reach the page.","type":"object","properties":{"toast":{"type":"string"},"view":{"$ref":"view.schema.json#/$defs/View"},"data":{"$ref":"#/$defs/WebBundleValue"},"protected_copy":{"$ref":"#/$defs/ProtectedCopy"}}},"UIQueryParams":{"description":"A read-only ui.query from an authorized custom page. May run on load or after ui.invalidate, without a user gesture.","type":"object","additionalProperties":false,"properties":{"contribution":{"type":"string"},"query":{"type":"string","maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},"params":{"$ref":"#/$defs/WebBundleValue"},"placement":{"$ref":"view.schema.json#/$defs/Placement"},"size":{"$ref":"view.schema.json#/$defs/Size"},"ui_version":{"type":"integer"},"platform":{"$ref":"view.schema.json#/$defs/Platform"},"viewer_device_id":{"$ref":"#/$defs/ViewerDeviceID"},"locale":{"type":"string"}},"required":["contribution","query","placement","size","ui_version"]},"UIQueryResult":{"type":"object","properties":{"data":{"$ref":"#/$defs/WebBundleValue"}},"required":["data"]},"UIImageParams":{"description":"ui.image's parameters (UI version 6): the hub asks the extension for a picture it drew as a ref, for the ui contribution that drew it. width is the pixel width the app wants (320, 640, 1280 or 2048; 0 when it says nothing); the extension may ignore it.","type":"object","properties":{"contribution":{"type":"string"},"ref":{"type":"string","minLength":1,"maxLength":256},"width":{"type":"integer","minimum":0,"maximum":8192},"placement":{"$ref":"view.schema.json#/$defs/Placement"}},"required":["contribution","ref"]},"UIImage":{"description":"What ui.image answers: the picture's bytes in base64 (png, jpeg, webp or gif, at most 4 MB decoded and 8192 pixels a side; the hub reads the type from the bytes, not from mime) and how long the hub may keep it (seconds, 60 when absent; a camera 5 to 10, a still 86400).","type":"object","properties":{"mime":{"type":"string","maxLength":64},"data":{"type":"string","minLength":1},"max_age":{"type":"integer","minimum":0,"maximum":86400,"x-go-pointer":true}},"required":["mime","data"]},"UIMachine":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"os":{"type":"string"},"online":{"type":"boolean"}},"required":["id","name","online"]},"UILauncher":{"type":"object","properties":{"name":{"type":"string"},"base_url":{"type":"string"},"query_id":{"type":"string"}},"required":["name","base_url","query_id"]},"UIInboxItem":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"},"summary":{"type":"string"},"tier":{"type":"string"},"reason":{"type":"string"},"done":{"type":"boolean"},"meta":{"description":"The connector's own record of what the item gathers, as stored; null when it has none."},"extra":{"type":"object","additionalProperties":{}},"count":{"type":"integer"},"started_at":{"type":"string","format":"date-time"}},"required":["id","title","done","meta"]},"BadgeEvent":{"description":"ui.badge, sent by an extension: the badge on its nav_page's entry (no text clears it).","type":"object","properties":{"contribution":{"type":"string"},"text":{"type":"string","maxLength":8},"tone":{"$ref":"view.schema.json#/$defs/Tone"}},"required":["contribution"]},"InvalidateEvent":{"description":"ui.invalidate, sent by an extension (UI version 3): what it draws changed; the apps on screen draw it again (contribution: one ui; empty: all of the extension's).","type":"object","properties":{"contribution":{"type":"string"}}},"UIContext":{"description":"What an app says when it draws a slot: for whom and where (the hub checks it and hands the extension UIParams).","type":"object","properties":{"launcher":{"type":"string"},"machine":{"type":"string"},"item":{"type":"string"},"size":{"$ref":"view.schema.json#/$defs/Size"},"tz":{"type":"string"},"locale":{"type":"string"},"platform":{"$ref":"view.schema.json#/$defs/Platform"},"ui_version":{"type":"integer"},"conversation_presentations":{"description":"Explicit opt-in to scoped conversations. The host ignores unknown presentation names. No known value means unsupported.","type":"array","maxItems":16,"items":{"type":"string","maxLength":64}},"unsupported":{"type":"array","maxItems":32,"items":{"type":"string","minLength":1,"maxLength":64},"description":"Component types this client cannot draw even within ui_version (such as [\"scene\"] while rendering v12 \"map\"). The hub downgrades each listed type in place."},"stream":{"$ref":"stream.schema.json#/$defs/UIStreamCapability","description":"Explicit stream opt-in, independent of ui_version. Absent means snapshot-only. Contract only: no current client or hub advertises it."}}},"UIRequest":{"description":"An app's POST \u2026/-/ui/{ui}: without action it draws, with one a control was used.","type":"object","properties":{"context":{"$ref":"#/$defs/UIContext"},"state":{"type":"string"},"action":{"type":"string"},"values":{"type":"object","additionalProperties":{"type":"string"}}}},"UIPlace":{"description":"Where an extension draws something, as the hub lists it (GET \u2026/-/ui). The new API names the extension extension / extension_name; the old one plugin / plugin_name.","type":"object","properties":{"extension":{"type":"string"},"extension_name":{"type":"string"},"plugin":{"type":"string"},"plugin_name":{"type":"string"},"id":{"type":"string"},"title":{"type":"string"},"placement":{"$ref":"view.schema.json#/$defs/Placement"},"size":{"$ref":"view.schema.json#/$defs/Size"},"icon":{"$ref":"view.schema.json#/$defs/NavIcon"},"opens":{"type":"string"},"badge":{"$ref":"view.schema.json#/$defs/Badge"},"connector":{"type":"string"},"group":{"$ref":"manifest.schema.json#/$defs/UIGroup","description":"A nav_page's sidebar group, its title in the request's language (#9071)."},"icon_color":{"$ref":"view.schema.json#/$defs/Color","description":"A nav_page's icon color as its manifest names it, drawn only with Colored sidebar icons (#10822)."}},"required":["id","title","placement"]},"UIPlaces":{"type":"object","properties":{"ui":{"type":"array","items":{"$ref":"#/$defs/UIPlace"}}},"required":["ui"]},"WidgetPlace":{"description":"A widget an extension draws outside the app (GET \u2026/extensions/-/widgets; docs \"System placements\").","type":"object","properties":{"extension":{"type":"string"},"extension_name":{"type":"string"},"id":{"type":"string"},"title":{"type":"string"},"families":{"type":"array","items":{"$ref":"view.schema.json#/$defs/WidgetFamily"}},"refresh_minutes":{"type":"integer"},"opens":{"type":"string"}},"required":["extension","id","title","families","refresh_minutes"]},"WidgetPlaces":{"type":"object","properties":{"widgets":{"type":"array","items":{"$ref":"#/$defs/WidgetPlace"}}},"required":["widgets"]},"WidgetRequest":{"description":"An app's POST \u2026/extensions/{id}/-/widget/{ui}: context.size is the family it draws (WidgetFamily).","type":"object","properties":{"context":{"$ref":"#/$defs/UIContext"}}},"WidgetAnswer":{"description":"A widget's view, held to what the family draws, and until when the hub keeps it (the app's timeline's next entry).","type":"object","properties":{"view":{"$ref":"view.schema.json#/$defs/View"},"expires_at":{"type":"string","format":"date-time"}},"required":["view","expires_at"]},"DeviceWidget":{"description":"A widget a device has on a screen (PUT /api/v1/devices/{id}/widgets): the hub wakes that device when it changes.","type":"object","properties":{"extension":{"type":"string"},"id":{"type":"string"},"family":{"$ref":"view.schema.json#/$defs/WidgetFamily"}},"required":["extension","id","family"]},"DeviceWidgets":{"type":"object","properties":{"widgets":{"type":"array","items":{"$ref":"#/$defs/DeviceWidget"}}},"required":["widgets"]},"WidgetPush":{"description":"extension_widget in a background push (content-available): a widget the device has changed; the app reloads its timelines.","type":"object","properties":{"extension":{"type":"string"},"id":{"type":"string"}},"required":["extension","id"]},"ShortcutPlace":{"description":"An extension's action the system runs (GET \u2026/extensions/-/shortcuts).","type":"object","properties":{"extension":{"type":"string"},"extension_name":{"type":"string"},"id":{"type":"string"},"title":{"type":"string"},"description":{"type":"string"},"params":{"type":"array","items":{"$ref":"manifest.schema.json#/$defs/ShortcutParam"}},"ui":{"type":"string"}},"required":["extension","id","title"]},"ShortcutPlaces":{"type":"object","properties":{"shortcuts":{"type":"array","items":{"$ref":"#/$defs/ShortcutPlace"}}},"required":["shortcuts"]},"ShortcutRequest":{"description":"An app's POST \u2026/extensions/{id}/-/shortcut/{sid}: the params' values (strings) and the context (tz, locale, platform, ui_version).","type":"object","properties":{"values":{"type":"object","additionalProperties":{"type":"string"}},"context":{"$ref":"#/$defs/UIContext"}}},"ShortcutRunParams":{"description":"shortcut.run's parameters: which shortcut, its values, for whom.","type":"object","properties":{"contribution":{"type":"string"},"values":{"type":"object","additionalProperties":{"type":"string"}},"ui_version":{"type":"integer"},"tz":{"type":"string"},"locale":{"type":"string"},"platform":{"$ref":"view.schema.json#/$defs/Platform"}},"required":["contribution","values","ui_version"]},"ShortcutResult":{"description":"What shortcut.run answers (and the app gets): a sentence Siri says or shows, and a view held to the large widget's subset (the result card).","type":"object","properties":{"text":{"type":"string","maxLength":2000},"view":{"$ref":"view.schema.json#/$defs/View"}}},"NotifyOccurrenceKey":{"type":"string","x-id":"NotifyOccurrenceKey","pattern":"^[a-zA-Z0-9._:+-]{1,192}$","description":"One durable acceptance per installation and key. Independent of notification replacement IDs."},"NotifyDestination":{"description":"A review identified by its ISO week, never an application URL or path. N-1 projection retires with #30273.","type":"object","additionalProperties":false,"required":["review"],"properties":{"review":{"type":"string","pattern":"^[0-9]{4}-W(0[1-9]|[1-4][0-9]|5[0-3])$"}}},"NotifyResult":{"description":"Delivery selection for one notification. A duplicate was already accepted; its physical delivery is not known.","type":"object","required":["sent"],"properties":{"sent":{"type":"boolean"},"held":{"type":"boolean"},"reason":{"type":"string"},"duplicate":{"type":"boolean"}}},"NotifyAction":{"description":"A button on an extension's notification (POST /api/v1/notify actions, at most 3). A tap runs ui.action on the notification's ui with this id; input asks for a line of text first (values.text).","type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":128},"title":{"type":"string","minLength":1,"maxLength":40},"role":{"$ref":"view.schema.json#/$defs/ButtonRole"},"foreground":{"type":"boolean","description":"Open the app to run it; otherwise it runs in the background and its toast is shown as a notification."},"input":{"$ref":"#/$defs/NotifyActionInput"}},"required":["id","title"]},"NotifyActionInput":{"type":"object","properties":{"placeholder":{"type":"string","maxLength":80}}},"ErrorSource":{"description":"Which part of Persona an error report comes from.","type":"string","enum":["hub","manager","web","android","ios","mac","watch","vision"]},"ErrorKind":{"description":"What an error report is: a caught exception, a crash (the app died), an ANR (it hung), a Go panic, an error line of a log.","type":"string","enum":["exception","crash","anr","panic","log"]},"ErrorLevel":{"type":"string","enum":["fatal","error","warning"]},"ErrorFrame":{"description":"One frame of a stack trace.","type":"object","properties":{"function":{"type":"string","maxLength":256},"module":{"type":"string","maxLength":256},"file":{"type":"string","maxLength":256},"line":{"type":"integer","minimum":0},"column":{"type":"integer","minimum":0},"in_app":{"type":"boolean","description":"Persona's own code, not a library's or the system's."},"address":{"type":"string","pattern":"^0x[0-9a-f]{1,16}$","description":"A native frame's instruction address, lowercase hexadecimal: with the report's images, a backend that has the debug symbols symbolicates it."}},"required":[]},"ErrorImage":{"description":"A binary image a native stack ran through: which build of it (its UUID, by which debug symbols such as a dSYM are found) and where it was loaded.","type":"object","properties":{"name":{"type":"string","maxLength":256,"description":"The image's file name, never a path."},"uuid":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$","description":"The image's build UUID (Mach-O LC_UUID), lowercase."},"address":{"type":"string","pattern":"^0x[0-9a-f]{1,16}$","description":"Where the image was loaded, lowercase hexadecimal."},"size":{"type":"integer","minimum":0,"description":"The image's size in bytes, when known."},"arch":{"type":"string","maxLength":16,"description":"The CPU architecture, such as arm64e."}},"required":["uuid","address"]},"ErrorException":{"description":"One exception of a report; frames innermost last (the order Sentry uses).","type":"object","properties":{"type":{"type":"string","maxLength":256},"value":{"type":"string","maxLength":1024},"frames":{"type":"array","maxItems":64,"items":{"$ref":"#/$defs/ErrorFrame"}}},"required":["type"]},"ErrorBreadcrumb":{"description":"Something that happened before the error: a screen opened, a request failed. Code-chosen short text, no user content.","type":"object","properties":{"time":{"type":"string"},"category":{"type":"string","maxLength":64},"message":{"type":"string","maxLength":200},"level":{"type":"string","maxLength":16}},"required":["category"]},"ErrorReport":{"description":"An error or crash of the hub or a device (docs/extensions/extensions.md \"Error reports\"). Clients send it to POST /api/v1/error-reports; the manager scrubs it and adds fingerprint, count and received_at before an extension gets it.","type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":64,"description":"Made by the sender; the same id again (a retry) is dropped."},"source":{"$ref":"#/$defs/ErrorSource"},"kind":{"$ref":"#/$defs/ErrorKind"},"level":{"$ref":"#/$defs/ErrorLevel"},"time":{"type":"string","description":"When it happened, RFC 3339."},"release":{"type":"string","maxLength":64},"build":{"type":"string","maxLength":64},"commit":{"type":"string","maxLength":64},"os":{"type":"string","maxLength":32},"os_version":{"type":"string","maxLength":64},"device_model":{"type":"string","maxLength":64,"description":"The model only, never an id of the device."},"message":{"type":"string","maxLength":1024},"exceptions":{"type":"array","maxItems":5,"items":{"$ref":"#/$defs/ErrorException"}},"breadcrumbs":{"type":"array","maxItems":30,"items":{"$ref":"#/$defs/ErrorBreadcrumb"}},"tags":{"type":"object","maxProperties":16,"additionalProperties":{"type":"string","maxLength":64}},"previous_launch":{"type":"boolean","description":"It happened in an earlier run of the app and is sent now."},"images":{"type":"array","maxItems":128,"items":{"$ref":"#/$defs/ErrorImage"},"description":"The binary images the frames' addresses fall in, for symbolication."},"fingerprint":{"type":"string","description":"Set by the manager: reports with the same one are the same problem."},"count":{"type":"integer","minimum":1,"description":"Set by the manager: how many of this fingerprint it folded into this one (1 or more)."},"received_at":{"type":"string","description":"Set by the manager, RFC 3339."}},"required":["id","source","kind","level","time"]},"ErrorReportsDeliver":{"description":"error_reports.deliver, sent to an extension with an error_reports contribution: reports, already scrubbed, deduplicated and rate limited. A notification: no answer, not sent again.","type":"object","properties":{"contribution":{"type":"string"},"reports":{"type":"array","items":{"$ref":"#/$defs/ErrorReport"}}},"required":["contribution","reports"]},"AuthRelayCompleteParams":{"description":"auth_relay.complete's parameters: an authorization link one of the user's Agents stopped at, on a host and path the contribution names. The manager has checked that the Agent's own command printed it on one of the user's computers. The link is a secret while it lives: never log it.","type":"object","properties":{"contribution":{"type":"string"},"url":{"type":"string","maxLength":4096}},"required":["contribution","url"]},"AuthRelayStatus":{"description":"How auth_relay.complete ended: done (authorized, the Agent can go on), manual (not one it completes: the user's), failed (one it completes, but it did not go through).","type":"string","enum":["done","manual","failed"]},"AuthRelayReason":{"description":"Why it was not done: not_handled (not a link it completes), not_signed_in (its account is not signed in for the page), new_permissions (the page asks for more than was granted before), app_not_allowed (the extension's own settings leave this app to the user), unknown_page (not the page it knows), unavailable (what it completes them with can't be reached), not_confirmed (it clicked, the page never said it was done), expired (the link is no longer valid).","type":"string","enum":["not_handled","not_signed_in","new_permissions","app_not_allowed","unknown_page","unavailable","not_confirmed","expired"]},"AuthRelayResult":{"description":"What auth_relay.complete answers. Never the link, a token or a page's text.","type":"object","properties":{"status":{"$ref":"#/$defs/AuthRelayStatus"},"app":{"type":"string","maxLength":80,"description":"The app the page authorized (or asked to), as the page names it."},"reason":{"$ref":"#/$defs/AuthRelayReason"}},"required":["status"]},"TextLookupStateParams":{"description":"text_lookup.state's parameters: which contribution to ask for the words the user saved and whether saved words are underlined.","type":"object","properties":{"contribution":{"type":"string"}},"required":["contribution"]},"TextLookupStateResult":{"description":"What text_lookup.state answers. words is capped by the manager at 5000.","type":"object","properties":{"underline_saved":{"type":"boolean"},"words":{"type":"array","maxItems":5000,"items":{"type":"string","maxLength":64}}},"required":["underline_saved"]},"TextLookupLookupParams":{"description":"text_lookup.lookup's parameters: the word the user tapped, an optional sentence around it, the word's language and the language of the app.","type":"object","properties":{"contribution":{"type":"string"},"word":{"type":"string","minLength":1,"maxLength":64},"context":{"type":"string","maxLength":500},"lang":{"type":"string"},"ui_lang":{"type":"string"}},"required":["contribution","word","lang","ui_lang"]},"TextLookupSense":{"description":"One meaning of a looked-up word.","type":"object","properties":{"pos":{"type":"string","maxLength":40},"text":{"type":"string","maxLength":500}},"required":["text"]},"TextLookupLookupResult":{"description":"What text_lookup.lookup answers: found is false when the dictionary has no entry.","type":"object","properties":{"found":{"type":"boolean"},"word":{"type":"string","maxLength":64},"lemma":{"type":"string","maxLength":64},"phonetic":{"type":"string","maxLength":80},"senses":{"type":"array","maxItems":20,"items":{"$ref":"#/$defs/TextLookupSense"}},"saved":{"type":"boolean"}},"required":["found","word","saved"]},"TextLookupSaveParams":{"description":"text_lookup.save's parameters: the word to remember, an optional sentence around it and where the user saved it from.","type":"object","properties":{"contribution":{"type":"string"},"word":{"type":"string","minLength":1,"maxLength":64},"context":{"type":"string","maxLength":500},"source":{"type":"string","maxLength":200}},"required":["contribution","word"]},"TextLookupRemoveParams":{"description":"text_lookup.remove's parameters: the saved word to forget.","type":"object","properties":{"contribution":{"type":"string"},"word":{"type":"string","minLength":1,"maxLength":64}},"required":["contribution","word"]},"TextLookupSavedResult":{"description":"What text_lookup.save and text_lookup.remove answer: whether the word is saved afterwards.","type":"object","properties":{"saved":{"type":"boolean"}},"required":["saved"]},"SecretPurpose":{"description":"What a secret value is resolved for: kind extension (an extension's secret, id its id), launcher (a launcher's or model provider's key, id its name, machine the computer it goes to), agent_run (handed to one Agent run after the user approved it on the phone, id the variable's name, machine and session the Agent's) or fill (filled into a page in the browser after the user approved it on the phone, id the site's host, machine the computer).","type":"object","properties":{"kind":{"type":"string","enum":["extension","launcher","agent_run","fill"]},"id":{"type":"string","maxLength":200},"machine":{"type":"string","maxLength":200},"session":{"type":"string","maxLength":200}},"required":["kind","id"]},"SecretsDescribeParams":{"description":"secrets.describe's parameters: a reference of one of the contribution's schemes.","type":"object","properties":{"contribution":{"type":"string"},"reference":{"type":"string","maxLength":1024}},"required":["contribution","reference"]},"SecretsDescribeResult":{"description":"What secrets.describe answers: words for people (the item and field), never a value. A provider whose items keep websites says them too, with the field's kind: a fill in the browser goes only to a page on one of the item's websites, and only into a field that fits its kind.","type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":200},"detail":{"type":"string","maxLength":200},"websites":{"type":"array","maxItems":50,"description":"The item's websites, scheme, host and path only (never a user name, password, query or fragment); none for an item without any.","items":{"type":"string","maxLength":2048}},"kind":{"$ref":"#/$defs/SecretFieldKind"}},"required":["title"]},"SecretFieldKind":{"description":"A referenced field's kind, which fields a browser fill may put its value into: concealed (a password: a password field only), otp (a one-time password's secret: the current code goes in, never the secret) or text (anything else).","type":"string","enum":["concealed","otp","text"],"x-enum":"closed"},"SecretsResolveParams":{"description":"secrets.resolve's parameters: the reference and what it is resolved for. Only the manager calls it.","type":"object","properties":{"contribution":{"type":"string"},"reference":{"type":"string","maxLength":1024},"purpose":{"$ref":"#/$defs/SecretPurpose"},"quiet":{"type":"boolean","description":"The manager still holds an earlier value of the reference and uses it if this fails: the provider must not ask the user (no authorization prompt), and answers not_signed_in at once when it cannot answer without them."}},"required":["contribution","reference","purpose"]},"SecretsResolveResult":{"description":"What secrets.resolve answers: the value, at most 16 KB. Errors: not_found, not_signed_in, rate_limited (data.retry_after), refused.","type":"object","properties":{"value":{"type":"string","minLength":1,"maxLength":16384}},"required":["value"]},"LarkAppID":{"type":"string","x-id":"LarkAppID","minLength":1,"maxLength":128,"description":"A Feishu / Lark app's id on its open platform (its client id)."},"LarkTokenType":{"description":"The kind of token the platform's token endpoint answered: Bearer.","type":"string","enum":["Bearer"],"x-enum":"closed"},"LarkTenantTokenParams":{"description":"lark_tokens.tenant's parameters: the app whose tenant access token the hub needs now (it keeps the answer until expires_in runs out, then asks again). Only the manager calls it. domain is the open platform's base URL the hub calls with the token: https://open.feishu.cn, https://open.larksuite.com or a private deployment's.","type":"object","properties":{"contribution":{"type":"string"},"app_id":{"$ref":"#/$defs/LarkAppID"},"domain":{"type":"string","minLength":1,"maxLength":2048}},"required":["contribution","app_id","domain"]},"LarkTenantTokenResult":{"description":"What lark_tokens.tenant answers: a tenant access token and its lifetime in seconds. Errors: rate_limited (data.retry_after), refused, unavailable.","type":"object","properties":{"access_token":{"type":"string","minLength":1,"maxLength":16384},"expires_in":{"type":"integer","minimum":1}},"required":["access_token","expires_in"]},"LarkUserGrantType":{"description":"What a lark_tokens.user call trades: an authorization code the authorization page redirected with, or a refresh token.","type":"string","enum":["authorization_code","refresh_token"],"x-enum":"closed"},"LarkUserTokenParams":{"description":"lark_tokens.user's parameters: trade an authorization code (with the redirect_uri and PKCE code_verifier the hub used) or a refresh token for the user's access token. The platform rotates refresh tokens, so the hub calls it once per code or refresh token and never retries. Only the manager calls it.","type":"object","properties":{"contribution":{"type":"string"},"app_id":{"$ref":"#/$defs/LarkAppID"},"domain":{"type":"string","minLength":1,"maxLength":2048},"grant_type":{"$ref":"#/$defs/LarkUserGrantType"},"code":{"type":"string","maxLength":4096,"description":"authorization_code only."},"redirect_uri":{"type":"string","maxLength":2048,"description":"authorization_code only: the redirect URL the authorization page was opened with."},"code_verifier":{"type":"string","maxLength":256,"description":"authorization_code only, when the page was opened with PKCE."},"refresh_token":{"type":"string","maxLength":16384,"description":"refresh_token only."}},"required":["contribution","app_id","domain","grant_type"]},"LarkUserTokenResult":{"description":"What lark_tokens.user answers: the user's token as the platform's token endpoint answers it. A refresh_token absent keeps the old one; refresh_token_expires_in absent or 0 is unknown. Errors: invalid_grant (the code or refresh token is no longer valid: the user authorizes again), rate_limited (data.retry_after), refused, unavailable.","type":"object","properties":{"access_token":{"type":"string","minLength":1,"maxLength":16384},"expires_in":{"type":"integer","minimum":1},"refresh_token":{"type":"string","maxLength":16384},"refresh_token_expires_in":{"type":"integer","minimum":0},"scope":{"type":"string","maxLength":8192,"description":"The granted scopes, space-separated."},"token_type":{"$ref":"#/$defs/LarkTokenType"}},"required":["access_token","expires_in"]},"LarkEndpointParams":{"description":"lark_tokens.endpoint's parameters: the app whose event long connection the hub opens now (at start and on every reconnect). Only the manager calls it.","type":"object","properties":{"contribution":{"type":"string"},"app_id":{"$ref":"#/$defs/LarkAppID"},"domain":{"type":"string","minLength":1,"maxLength":2048}},"required":["contribution","app_id","domain"]},"LarkEndpointResult":{"description":"What lark_tokens.endpoint answers: the long connection's address (wss://) as the platform's endpoint call gives it, and the client settings that came with it. Errors: rate_limited (data.retry_after), refused, unavailable.","type":"object","properties":{"url":{"type":"string","minLength":1,"maxLength":4096},"client_config":{"$ref":"#/$defs/LarkEndpointClientConfig"}},"required":["url"]},"LarkEndpointClientConfig":{"description":"The long connection's client settings the platform hands out with its address, in seconds (counts for reconnect_count); 0 or absent: the hub's own.","type":"object","properties":{"reconnect_count":{"type":"integer"},"reconnect_interval":{"type":"integer","minimum":0},"reconnect_nonce":{"type":"integer","minimum":0},"ping_interval":{"type":"integer","minimum":0}}},"SecretStoreField":{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","maxLength":80},"type":{"type":"string","enum":["STRING","CONCEALED","OTP"]},"delete":{"type":"boolean"},"keep_value":{"type":"boolean"}},"required":["name"],"description":"A public field name/type or edit action (delete, keep_value); never a value or source path."},"SecretStoreTarget":{"type":"object","additionalProperties":false,"properties":{"operation":{"type":"string","enum":["create","edit"]},"vault":{"type":"string","maxLength":120},"item":{"type":"string","maxLength":120},"title":{"type":"string","maxLength":200},"category":{"type":"string","maxLength":40},"fields":{"type":"array","items":{"$ref":"#/$defs/SecretStoreField"},"minItems":1,"maxItems":16}},"required":["operation","vault","fields"],"description":"The canonical public target approved on the secret storage card."},"SecretStoreParams":{"type":"object","additionalProperties":false,"properties":{"contribution":{"type":"string","maxLength":120},"phase":{"type":"string","enum":["describe","prepare","commit"]},"target":{"$ref":"#/$defs/SecretStoreTarget"},"machine":{"type":"string","maxLength":120},"session":{"type":"string","maxLength":200},"key_id":{"type":"string","maxLength":100},"sealed":{"type":"string","maxLength":550000}},"required":["phase","target","machine","session"],"description":"secrets.store: describe metadata, prepare an expiring node HPKE key after explicit approval, commit one encrypted payload."},"SecretStoreResult":{"type":"object","additionalProperties":false,"properties":{"target":{"$ref":"#/$defs/SecretStoreTarget"},"vault_name":{"type":"string","maxLength":120},"key":{"type":"string","maxLength":200},"key_id":{"type":"string","maxLength":100},"references":{"type":"object","additionalProperties":{"type":"string","maxLength":1024}}},"required":["target"],"description":"Metadata and a recipient key, or references of written fields. Never values."},"SecretsUsedEvent":{"description":"secrets.used (an event to the provider, no answer): a reference it resolved was used, for the usage record its own page shows. Never the value.","type":"object","properties":{"contribution":{"type":"string"},"reference":{"type":"string","maxLength":1024},"purpose":{"$ref":"#/$defs/SecretPurpose"},"at":{"type":"string","format":"date-time"},"approved_by":{"type":"string","description":"settings (a reference saved in Settings), rule (an Always rule) or the approving device's id.","maxLength":200}},"required":["contribution","reference","purpose","at"]},"ExtensionNotification":{"description":"extension_notification in an extension's alert push: whose it is, the page a tap opens (ui with state) and its buttons (category ext.<extension>.<hash of the action ids>, registered by the app as it meets it).","type":"object","properties":{"extension":{"type":"string"},"ui":{"type":"string"},"state":{"type":"string"},"actions":{"type":"array","maxItems":3,"items":{"$ref":"#/$defs/NotifyAction"}},"category":{"$ref":"manifest.schema.json#/$defs/NotificationCategoryID","description":"The extension's notification category id (one of its manifest notification_categories), when the alert named one (#13402). Older hubs omit it and older apps ignore it. Declared after actions so the generated positional constructors keep the historical (extension, ui, state, actions) parameter order."}},"required":["extension"]}}},"workspace.schema.json":{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"workspace.schema.json","title":"Scoped Workspace Collaboration","description":"Shared declarations and opening intents. No declaration, intent or reference grants access or starts a conversation.","$defs":{"ConversationScopeID":{"type":"string","x-id":"ConversationScopeID","pattern":"^[a-z0-9][a-z0-9_-]{0,31}$"},"WorkspaceUIID":{"type":"string","x-id":"WorkspaceUIID","pattern":"^[a-z0-9][a-z0-9_-]{0,31}$"},"WorkspacePromptID":{"type":"string","x-id":"WorkspacePromptID","pattern":"^[a-z0-9][a-z0-9_-]{0,31}$"},"WorkspaceObjectRef":{"description":"A stable opaque lookup key within the installation and scope. Never encode private content, names or credentials. Possession is not authorization.","type":"string","x-id":"WorkspaceObjectRef","pattern":"^obj_[0-9a-f]{4,64}$"},"WorkspaceContextRef":{"description":"An expiring, immutable focus for one interaction on this object. Never a conversation key, instruction or credential.","type":"string","x-id":"WorkspaceContextRef","pattern":"^ctx_[0-9a-f]{4,64}$"},"WorkspaceOperation":{"type":"string","x-enum":"closed","enum":["read","propose_update"]},"WorkspacePresentation":{"type":"string","x-enum":"closed","enum":["adaptive","panel","sheet","page"]},"ConversationScope":{"description":"An extension-local object type, its enabled UI contributions, optional quick prompts and maximum capabilities. The host may permit less.","type":"object","additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/ConversationScopeID"},"ui":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"$ref":"#/$defs/WorkspaceUIID"}},"prompts":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"$ref":"#/$defs/WorkspacePromptID"}},"operations":{"type":"array","minItems":1,"maxItems":2,"uniqueItems":true,"items":{"$ref":"#/$defs/WorkspaceOperation"}}},"required":["id","ui","operations"]},"ConversationIntent":{"description":"Ask the host to open an object. The host chooses presentation. A quick prompt suggests an editable draft, never a send.","type":"object","additionalProperties":false,"properties":{"scope":{"$ref":"#/$defs/ConversationScopeID"},"object_ref":{"$ref":"#/$defs/WorkspaceObjectRef"},"context_ref":{"$ref":"#/$defs/WorkspaceContextRef"},"prompt_id":{"$ref":"#/$defs/WorkspacePromptID"},"presentation":{"$ref":"#/$defs/WorkspacePresentation"}},"required":["scope","object_ref"]}}}}"###
+}
+
+public nonisolated enum WebBundleLimits {
+    public static let fileBytesMost = 2097152
+    public static let filesMost = 256
+    public static let pageBytesMost = 2097152
+    public static let payloadBytesMost = 13631488
+    public static let actionBytesMost = 16384
+    public static let queryRequestBytesMost = 65536
+    public static let queryResponseBytesMost = 524288
 }

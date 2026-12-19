@@ -33,14 +33,25 @@ extension AppModel {
     /// Reads group's roster again. A hub without one (404) has none; one that can't be read now keeps the last.
     func refreshManagerRoster(_ group: String) async {
         guard let api = api(group) else { return }
+        let connection = link(group)
+        let generation = connection?.live.generation
+        let countsKey = connection.flatMap { self.countsKey(for: $0) }
         let read = managerRosterReads[group, default: 0] + 1
         managerRosterReads[group] = read
         let answer = await ManagerRoster.ask(api)
-        guard read == managerRosterReads[group] else { return }
+        guard read == managerRosterReads[group], connection === link(group), generation == connection?.live.generation else { return }
+        #if os(iOS)
+        defer { if group == hub?.group { refreshSavedPromptPlacements() } }
+        #endif
         let wasPick = assistantPick(in: group)
         let roster: ManagerRoster?
+        var countsChanged = false
+        defer { if countsChanged { countBadges() } }
         switch answer {
         case .list(let list):
+            if let connection, let countsKey, self.countsKey(for: connection) == countsKey {
+                countsChanged = navigationCounts.applyRoster(list.managers, for: countsKey)
+            }
             roster = ManagerRoster(list)
             // The inbox counts go beside the roster, which carries none: a count that moved leaves the roster as it was,
             // and nothing that reads the roster is drawn again.
@@ -63,6 +74,7 @@ extension AppModel {
                 followScope()
                 #if os(iOS)
                 refreshStarred(force: false)
+                refreshAssistantNotifications(force: false)
                 #endif
             }
             return
@@ -106,6 +118,7 @@ extension AppModel {
             relistAssistant()
             #if os(iOS)
             refreshStarred(force: false)
+            refreshAssistantNotifications(force: false)
             #endif
         }
     }
@@ -290,6 +303,66 @@ extension AppModel {
     func linkManager(_ manager: String?, group: String? = nil) -> String? {
         guard group == nil || group == (hub?.group ?? "") else { return nil }
         return ManagerRoster.reading(manager, roster: managerRoster)
+    }
+
+    /// Fail-closed viewer role derived from the live Hub connection's authenticated `hello`.
+    /// - Demo links resolve to `"full"`.
+    /// - Real Hubs require BOTH an active `.connected` socket AND `surfaceCapabilitiesConfig == link.config`.
+    /// - `wsHello.read_only == true` resolves to `"read_only"`.
+    /// - Only `roleFull` credentials receive `"device_prefs_v1"` in `wsHello.features` (`server/internal/hub/hello.go`);
+    ///   `roleAnswer` and `roleScoped` omit it and fail closed as `nil`.
+    var inboxViewerRole: String? {
+        guard let link = hub else { return nil }
+        return Self.resolveInboxViewerRole(
+            isDemo: link.isDemo,
+            state: link.live.state,
+            surfaceCapabilitiesConfig: link.surfaceCapabilitiesConfig,
+            activeConfig: link.config,
+            hello: link.hello,
+            features: link.features
+        )
+    }
+
+    /// Pure projection from `HubLink` connection + hello state to fail-closed Inbox governance viewer role.
+    nonisolated static func resolveInboxViewerRole(
+        isDemo: Bool,
+        state: LiveConnection.State,
+        surfaceCapabilitiesConfig: ServerConfig?,
+        activeConfig: ServerConfig,
+        hello: HubHello,
+        features: Set<String>
+    ) -> String? {
+        let isConnected: Bool
+        if case .connected = state {
+            isConnected = true
+        } else {
+            isConnected = false
+        }
+        return InboxProjectionLogic.resolveViewerRole(
+            isDemo: isDemo,
+            isConnected: isConnected,
+            capabilitiesMatchConfig: surfaceCapabilitiesConfig == activeConfig,
+            readOnly: hello.readOnly,
+            helloFeatures: features
+        )
+    }
+
+    /// Builds the deterministic `PersonaWire` capability + role gate context for Inbox task-link governance on `manager`.
+    func inboxTaskGovernanceContext(for manager: String?) -> InboxTaskGovernanceContext {
+        let rosterEntries = (managerRoster?.installed ?? []).map { entry in
+            InboxManagerCapabilityEntry(
+                id: entry.id,
+                online: entry.online,
+                tasksInbox: entry.tasksInbox == true
+            )
+        }
+        return InboxTaskGovernanceContext(
+            helloFeatures: hub?.features ?? [],
+            roster: rosterEntries,
+            defaultManager: managerRoster?.defaultID,
+            targetManager: manager,
+            viewerRole: inboxViewerRole
+        )
     }
 }
 

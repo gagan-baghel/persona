@@ -10,5 +10,8 @@
   "last_location": "Last ran on {location}",
   "interactive": "{harness} (interactive)",
   "print": "{harness} (print mode)",
-  "print_note": "Interactive Claude Code did not start: {reason}"
+  "print_note": "Interactive Claude Code did not start: {reason}",
+  "direction_starting": "Direction · Starting…",
+  "direction_state": "Direction · {state}",
+  "ready": "Ready"
 }

@@ -33,6 +33,11 @@ func TestAssistantPageRestoreVersionPreservesLiveState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err = d.GrantAssistantPageData(ctx, AssistantPageGrantRow{
+		PageID: current.ID, GranteeKind: AssistantPageGrantRoutine, GranteeRef: "rt_rent", CreatedAt: pagesBase,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	_, _, err = d.PinAssistantPage(ctx, current.ID, true, pagesBase)
 	if err != nil {
 		t.Fatal(err)

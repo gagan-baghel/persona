@@ -1,0 +1,54 @@
+/* The review snapshot dialog (#29513): the pieces the Share dialog's classes in ui/share-tokens.css do not already draw.
+   Tokens only; kept out of share-tokens.css, which the public review page also loads. */
+
+/* The rendered opening of the document in the preview card: a glimpse with a fade, not the page. */
+.review-share-excerpt { max-height: 11rem; overflow: hidden; min-width: 0;
+  -webkit-mask-image: linear-gradient(to bottom, black 7.5rem, transparent 11rem); mask-image: linear-gradient(to bottom, black 7.5rem, transparent 11rem); }
+.review-share-excerpt .prose-j > :first-child { margin-top: 0; }
+
+/* The full preview: the whole document as it will read, in its own scrolling well. */
+.review-share-preview { height: min(60vh, 36rem); overflow-y: auto; padding: var(--share-space-m) var(--share-space-l); border-radius: var(--share-radius); background: var(--inset); box-shadow: var(--shadow-hairline); }
+
+/* Images the snapshot cannot carry: one line each, red mark, the file's name and why. */
+.review-share-issues { display: flex; flex-direction: column; gap: var(--share-space-xs); margin: 0; padding: var(--share-space-s) 0 0; list-style: none; border-top: 1px solid var(--line); }
+.review-share-issue { display: flex; align-items: center; gap: var(--share-space-s); min-width: 0; font-size: var(--share-caption); }
+.review-share-issue > svg { flex-shrink: 0; color: var(--red); }
+.review-share-issue-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+
+/* A row's first line: the title, its pills, and (for a row that opens) the chevron at the end. */
+.review-share-row-head { display: flex; align-items: center; gap: var(--share-space-s); min-width: 0; }
+.review-share-row-title { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.875rem; font-weight: var(--share-emphasis); color: var(--ink); }
+.review-share-row-end { margin-left: auto; flex-shrink: 0; }
+.review-share-row-chevron { flex-shrink: 0; color: var(--ink-3); }
+.review-share-snapshot { width: 100%; text-align: left; color: inherit; transition: background-color 150ms ease; }
+.review-share-snapshot:enabled:hover { background: var(--hover); }
+.review-share-snapshot:disabled { cursor: default; }
+.review-share-snapshot > .share-link-row { gap: var(--share-space-xs); }
+
+.review-share-empty { padding: 0; }
+.review-share-empty > div { padding-block: var(--share-space-xl); }
+
+/* A switch row inside a card: the Share dialog's option rows' sizes (share-tokens.css .share-options). */
+.review-share-toggle strong { font-size: 0.875rem; font-weight: var(--share-emphasis); }
+.review-share-toggle p { margin: 0; }
+
+/* Words from outside: a shield and one line, not a banner. */
+.review-share-untrusted { display: flex; align-items: flex-start; gap: var(--share-space-s); margin: 0; }
+.review-share-untrusted > svg { flex-shrink: 0; margin-top: 2px; color: var(--orange); }
+
+.review-share-quote { margin: 0; padding-left: var(--share-space-m); border-left: 2px solid var(--line-strong); font-size: var(--share-caption); color: var(--ink-2); }
+
+/* A comment thread in the Review Center: a raised card without a border; the one a section or quote points at gets
+   the accent bar at its start. */
+.review-thread { border-radius: var(--share-control-radius); transition: background-color 200ms ease; }
+.review-thread-highlighted { background: color-mix(in srgb, var(--accent) 5%, transparent); box-shadow: inset 2px 0 0 var(--accent); }
+.review-center-quote { display: block; width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding-left: var(--share-space-s); border-left: 2px solid color-mix(in srgb, var(--accent) 30%, transparent); color: var(--ink-2); font-size: var(--share-caption); line-height: 1.5; text-align: left; }
+.review-center-quote:hover { color: var(--ink); border-left-color: var(--accent); }
+.review-center-quote-open { white-space: normal; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; border-left-color: var(--accent); }
+.review-center-note { display: flex; gap: var(--share-space-s); align-items: flex-start; padding: var(--share-space-s) 0.6rem; border-radius: var(--share-control-radius); background: color-mix(in srgb, var(--green) 8%, transparent); font-size: var(--share-caption); line-height: 1.5; color: var(--ink-2); }
+.review-center-note > svg { flex-shrink: 0; margin-top: 2px; color: var(--green); }
+.review-center-note p { margin: 0; }
+/* the paragraph a comment points at, shown for a moment when the document scrolls to it */
+.review-center-flash { animation: review-center-flash 1.4s ease-out; border-radius: 4px; }
+@keyframes review-center-flash { 0%, 35% { background-color: color-mix(in srgb, var(--accent) 22%, transparent); } 100% { background-color: transparent; } }
+@media (prefers-reduced-motion: reduce) { .review-center-flash { animation: none; } }

@@ -114,8 +114,15 @@ func (d *DB) CommitLarkSyncRun(ctx context.Context, binding string, cursors map[
 			if row.Kind != LarkSyncChat && row.Kind != LarkSyncDoc {
 				return errors.New("lark sync outbox: unknown kind " + string(row.Kind))
 			}
+			// Lark content can carry U+0000 (a message's text, a document's body), which jsonb refuses (SQLSTATE 22P05).
+			// One such row would fail the whole run: its cursors would stay where they were, and every retry would read
+			// the same content and fail again. The payload's strings are stored without it.
+			payload, err := sanitizeSettingJSONB("lark_sync_outbox "+row.CanonicalKey, []byte(row.Payload))
+			if err != nil {
+				return err
+			}
 			if _, err := tx.Exec(ctx, `INSERT INTO lark_sync_outbox (kind, canonical_key, payload) VALUES ($1, $2, $3)`,
-				string(row.Kind), row.CanonicalKey, []byte(row.Payload)); err != nil {
+				string(row.Kind), row.CanonicalKey, payload); err != nil {
 				return err
 			}
 		}
@@ -166,7 +173,7 @@ func mergeLarkSyncIndex(ctx context.Context, tx pgx.Tx, recs []larksyncwire.Inde
 	for _, k := range keys {
 		have, ok := old[k]
 		r := mergeLarkSyncRecord(have, ok, byKey[k])
-		sources, err := json.Marshal(r.Sources)
+		sources, err := marshalSettingJSONB("lark_sync_index "+k, r.Sources) // jsonb too: no U+0000 (CommitLarkSyncRun)
 		if err != nil {
 			return err
 		}

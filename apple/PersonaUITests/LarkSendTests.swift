@@ -376,8 +376,21 @@ final class LarkSendTests: XCTestCase {
         let mia = app.buttons["@Mia"]
         XCTAssertTrue(mia.waitForExistence(timeout: 5), "the lookup narrows to Mia")
         mia.tap()
+        shot(app, "lark-mention-picked")
         XCTAssertEqual(app.textFields["lark.box"].value as? String, "@Mia ", "picking writes the name and a space")
-        XCTAssertTrue(picker.waitForNonExistence(timeout: 3))
+        // A name typed in English: the picker closes once it is picked (#25865), another @ opens it again, and so does
+        // the name deleted and typed again.
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 3), "the picker stayed open after the pick")
+        box.typeText("@")
+        XCTAssertTrue(picker.waitForExistence(timeout: 5), "another @ does not list the members")
+        box.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 3), "the picker stayed with the @ deleted")
+        box.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 5)) // "@Mia "
+        box.typeText("@M")
+        XCTAssertTrue(mia.waitForExistence(timeout: 5), "the name typed again does not narrow to Mia")
+        mia.tap()
+        XCTAssertEqual(app.textFields["lark.box"].value as? String, "@Mia ", "picking again writes the name once")
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 3), "the picker stayed open after the second pick")
         let words = "周六见 " + UUID().uuidString.prefix(6)
         app.textFields["lark.box"].typeText(words)
         app.buttons["lark.send"].tap()

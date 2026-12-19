@@ -1,9 +1,9 @@
 // What picked messages carry as text and as a picture (#9469; iOS ChatExport.swift): which questions each reply brings
 // (Include questions), each message read whole as a forward reads it, the copied text, and where a long picture's
-// pages break. The picture itself is drawn by views/chat/ExportImage.tsx, a chunk of its own. No DOM here.
+// pages break. The picture itself is drawn by views/shell/chat/ExportImage.tsx, a chunk of its own. No DOM here.
 import { fullItem } from "./api";
 import { FORWARD_LIMIT, forwardBody } from "./forward-block";
-import type { ForwardDraft, ForwardPick, ForwardRole } from "./forward";
+import type { ForwardChat, ForwardDraft, ForwardPick, ForwardRole } from "./forward";
 import { isLoopTick, segments, type UserMessage } from "./turns";
 import type { Item } from "./types";
 import { t } from "../i18n";
@@ -34,6 +34,28 @@ export function pickQuestions(items: Item[]): Map<string, ForwardPick[]> {
     if (asked.length) for (const r of replies) out.set(r, asked);
   }
   return out;
+}
+
+/** `picks` in the chat's order (several.json "three_then_a_note": the blocks go as the chat has them, not as they were
+ *  picked): by where each message is in `items`, the transcript; one it no longer holds goes after, as it was picked. */
+export function inChatOrder(picks: readonly ForwardPick[], items: readonly { id: string }[]): ForwardPick[] {
+  const at = new Map<string, number>();
+  items.forEach((it, i) => {
+    if (!at.has(it.id)) at.set(it.id, i);
+  });
+  const place = (p: ForwardPick) => at.get(p.itemId) ?? Number.MAX_SAFE_INTEGER;
+  return picks
+    .map((p, i) => ({ p, i }))
+    .sort((a, b) => place(a.p) - place(b.p) || a.i - b.i)
+    .map((x) => x.p);
+}
+
+/** Single-message share picks: `without` is `[pick]`; `with` includes its preceding questions in chat order. */
+export function singleMessagePicks(chat: ForwardChat, pick: ForwardPick): { without: ForwardPick[]; with: ForwardPick[] } {
+  const questions = pickQuestions([...chat.items]).get(pick.itemId) ?? [];
+  const without = [pick];
+  const withQuestions = questions.length ? inChatOrder([...questions, pick], chat.items) : without;
+  return { without, with: withQuestions };
 }
 
 /** One message as it goes into the copy or the picture: who wrote it, its whole text as a forward carries it, when,

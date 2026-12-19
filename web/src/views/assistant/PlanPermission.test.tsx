@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PLAN_PERMISSIONS } from "../../lib/feed";
+import { PLAN_PERMISSIONS } from "../../lib/plan-edits";
 import enTasks from "../../i18n/locales/en/assistant-tasks.json";
 import jaTasks from "../../i18n/locales/ja/assistant-tasks.json";
 import zhTasks from "../../i18n/locales/zh-Hans/assistant-tasks.json";

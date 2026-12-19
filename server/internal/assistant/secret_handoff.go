@@ -9,18 +9,18 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/secrets"
+	"github.com/nwverse/persona/server/internal/assistant/sharedelegation"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/transcript"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // The hand-off of secret values to one Agent run (docs/extensions/secret-providers.md "The hand-off to one Agent run",
@@ -28,17 +28,19 @@ import (
 //
 //   - Before anything is asked (handoffPrepare): the names and references are checked, the hub must say it holds every
 //     answer to the card (Hello.SecretHandoffGate), the computer must be one this manager connects whose node announced
-//     secret_env, the launcher must be Claude Code's (a Claude-type managed launcher or plain claude), and each
-//     reference's provider must be installed and on. Any of these failing is the tool's error: no card, no start.
+//     secret_env, the launcher must be Claude Code's (a Claude-type managed launcher, plain claude, or a launcher
+//     script or shell function or alias the computer lists: handoffLauncher), and each reference's provider must be
+//     installed and on. Any of these failing is the tool's error: no card, no start.
 //   - The card (handoffApprove): a permission card under the reserved tool name proto.SecretHandoffTool, naming each
 //     item as its provider describes it, the variable, the Agent and the computer, never a reference or a value. Only
 //     an approval the hub relayed with the device it vouched for counts (resolveApproved); a channel, the assistant, a
 //     remembered answer or an older hub can only say no. "Always" keeps an Always rule per reference × launcher ×
 //     computer (extmgr secret_handoff_rules.go), and a later hand-off they all cover asks nothing.
 //   - After the approval (handoffResolve, handoffValues.stage): the values are resolved (purpose agent_run, approved by
-//     the device or "rule"), sealed to a one-time key of the node and staged there over the manager's own connection
-//     (secret.stage), and the start carries the ticket alone. They are never in the model's context, the tool's
-//     answer, a log or an error, and the manager's copies are zeroed once the start is sent.
+//     the device or "rule") and checked before the start's to-do is made, so one that fails leaves nothing behind
+//     (#30248); right before the start they are sealed to a one-time key of the node and staged there over the
+//     manager's own connection (secret.stage), and the start carries the ticket alone. They are never in the model's
+//     context, the tool's answer, a log or an error, and the manager's copies are zeroed once the start is sent.
 
 // handoffSecrets is what a hand-off asks of the provider extensions (extmgr.Manager).
 type handoffSecrets interface {
@@ -46,6 +48,7 @@ type handoffSecrets interface {
 	DescribeSecret(ctx context.Context, reference string) (extmgr.SecretDescription, error)
 	ResolveSecret(ctx context.Context, reference string, purpose wire.SecretPurpose, approvedBy string) (string, error)
 	HandoffRuleCovers(ctx context.Context, reference, launcher, machine string) bool
+	FillRuleCovers(ctx context.Context, item, site, machine string) bool // internal/assistant/secretfill
 	AddHandoffRules(ctx context.Context, rules []extmgr.HandoffRule) error
 }
 
@@ -62,14 +65,6 @@ var errHandoffElsewhere = i18n.Err("hub-secret_handoff.approve_elsewhere")
 // handoffCardWait is how long a hand-off card waits for its answer.
 var handoffCardWait = 10 * time.Minute
 
-// The statuses of a variable in agent_start's answer.
-const (
-	handoffGranted  = "granted"
-	handoffDeclined = "declined"
-	handoffExpired  = "expired"
-	handoffFailed   = "failed"
-)
-
 // handoffVar is one variable to hand over.
 type handoffVar struct {
 	Name, Reference string
@@ -81,20 +76,10 @@ type handoffVar struct {
 type secretHandoff struct {
 	machine, machineName string
 	launcher             string
-	vars                 []handoffVar
-}
-
-// handoffResult is one variable's outcome, for the model: never a value or a reference.
-type handoffResult struct {
-	Name   string `json:"name"`
-	Status string `json:"status"`
-	Code   string `json:"code,omitempty"`
-}
-
-// handoffAnswer is agent_start's answer when the hand-off stopped the start.
-func handoffAnswer(results []handoffResult, why string) string {
-	b, _ := json.Marshal(results)
-	return why + " No agent was started. secret_env: " + string(b)
+	// launcherKind and launcherShown are what the card names the start by (handoffLauncher).
+	launcherKind  proto.HandoffLauncherKind
+	launcherShown string
+	vars          []handoffVar
 }
 
 func (s *Service) handoffSecrets() handoffSecrets {
@@ -107,24 +92,16 @@ func (s *Service) handoffSecrets() handoffSecrets {
 // handoffPrepare checks a start's secret_env before anything is asked: env (variable → reference) to launcher on
 // machine, as the start's params have them once its model and computer are settled.
 func (s *Service) handoffPrepare(ctx context.Context, machine, machineName string, params map[string]any, env map[string]string) (*secretHandoff, error) {
-	if len(env) == 0 || len(env) > proto.SecretEnvMost {
-		return nil, fmt.Errorf("secret_env takes 1 to %d variables", proto.SecretEnvMost)
+	names, refs, err := sharedelegation.ParseSecretEnvVars(env, func(ref string) bool {
+		_, ok := extension.ReferenceScheme(ref)
+		return ok
+	})
+	if err != nil {
+		return nil, err
 	}
-	h := &secretHandoff{machine: machine, machineName: machineName}
-	names := make([]string, 0, len(env))
-	for name := range env {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		if why := compat.SecretEnvNameProblem(name); why != "" {
-			return nil, fmt.Errorf("secret_env %q: %s", name, why)
-		}
-		ref := strings.TrimSpace(env[name])
-		if _, ok := extension.ReferenceScheme(ref); !ok {
-			return nil, fmt.Errorf("secret_env %s: the value must be a reference such as op://vault/item/field, never a secret itself", name)
-		}
-		h.vars = append(h.vars, handoffVar{Name: name, Reference: ref})
+	h := &secretHandoff{machine: machine, machineName: machineName, vars: make([]handoffVar, len(names))}
+	for i := range names {
+		h.vars[i] = handoffVar{Name: names[i], Reference: refs[i]}
 	}
 	if !s.hello(ctx).SecretHandoffGate {
 		return nil, errors.New("the hub is older than secret hand-offs (it does not check who approves them): update the hub first")
@@ -134,15 +111,15 @@ func (s *Service) handoffPrepare(ctx context.Context, machine, machineName strin
 		return nil, fmt.Errorf("%s is not connected by this manager: secrets can be handed only to an Agent on one of its own computers", machineName)
 	}
 	if !nodes.NodeAnnounced(machine, nodeproto.SecretEnv) {
-		return nil, fmt.Errorf("%s cannot take secrets now: its node is offline, older than secret hand-offs, or not resident "+
-			"(Persona Link or personad node --attach); on Windows not yet", machineName)
+		return nil, s.secretNodeMissing(ctx, machine, nodes, "handed to an Agent")
 	}
 	launcher, _ := params["launcher"].(string)
-	launcher = s.startLauncher(ctx, launcher)
-	if l, managed := s.managedNamed(ctx, launcher); managed && l.AgentType() != "claude" || !managed && launcher != "claude" {
-		return nil, fmt.Errorf("secrets can be handed only to Claude Code with a provider Persona manages or plain claude, not %q", launcher)
+	launcher = s.models().StartLauncher(ctx, launcher)
+	kind, shown, err := s.handoffLauncher(ctx, machine, machineName, launcher, nodes)
+	if err != nil {
+		return nil, err
 	}
-	h.launcher = launcher
+	h.launcher, h.launcherKind, h.launcherShown = launcher, kind, shown
 	hs := s.handoffSecrets()
 	if hs == nil {
 		return nil, errors.New("this manager has no secret providers")
@@ -164,6 +141,46 @@ func (s *Service) handoffPrepare(ctx context.Context, machine, machineName strin
 		}
 	}
 	return h, nil
+}
+
+// handoffLauncher is what a hand-off's Agent starts through on machine, as its card names it: a Claude provider Persona
+// manages, plain claude, or a Claude Code launcher the computer lists as a script on its PATH or a function or alias
+// of its login shell (owner decision 2026-12-02, #20563: any launcher script, and shell functions and aliases; the
+// card shows which, as information, not a restriction). The last three only to a node that takes them
+// (nodeproto.SecretEnvLaunchers); another agent's launcher, a runtime's or one the computer does not list, never.
+func (s *Service) handoffLauncher(ctx context.Context, machine, machineName, launcher string, nodes nodeAnnouncer) (proto.HandoffLauncherKind, string, error) {
+	refuse := fmt.Errorf("secrets can be handed only to Claude Code started by a provider Persona manages, plain claude, "+
+		"a launcher script or a function or alias of the computer's shell, not %q", launcher)
+	if l, managed := s.models().ManagedNamed(ctx, launcher); managed {
+		if l.AgentType() != "claude" {
+			return "", "", refuse
+		}
+		return proto.HandoffLauncherProvider, launcher, nil
+	}
+	if launcher == "claude" {
+		return proto.HandoffLauncherClaude, launcher, nil
+	}
+	list, err := s.models().MachineLaunchers(ctx, machine)
+	if err != nil {
+		return "", "", fmt.Errorf("%v (the launchers of %s could not be read: %v)", refuse, machineName, err)
+	}
+	i := slices.IndexFunc(list, func(l proto.Launcher) bool { return l.Name == launcher })
+	if i < 0 || list[i].Agent != "" || list[i].External != nil {
+		return "", "", refuse
+	}
+	kind, shown, ok := sharedelegation.ClassifyMachineLauncher(list[i])
+	if !ok {
+		return "", "", refuse
+	}
+	if !nodes.NodeAnnounced(machine, nodeproto.SecretEnvLaunchers) {
+		return "", "", fmt.Errorf("%s's Persona Link is older than secrets for launcher scripts and shell launchers: update it there, "+
+			"or start with a provider Persona manages or plain claude", machineName)
+	}
+	return kind, shown, nil
+}
+
+func handoffStarts(l i18n.Lang, h *secretHandoff) string {
+	return sharedelegation.HandoffStarts(l, h.launcherKind, h.launcherShown)
 }
 
 // handoffApprove has the hand-off approved: by Always rules that cover every variable, else on its card. approvedBy is
@@ -193,12 +210,21 @@ func (s *Service) handoffApprove(ctx context.Context, convMachine, self string, 
 	}
 	// Where it runs and what it is asked, for the card itself: never in the summary, which is also the push's text.
 	input.Agent, input.MachineName, input.Cwd, input.Prompt = agent, h.machineName, cwd, clip(oneLine(prompt), 200)
+	input.Launcher, input.LauncherKind = h.launcherShown, h.launcherKind
+	summary := handoffSummary(l, len(names), agent, h.machineName)
+	if starts := handoffStarts(l, h); starts != "" {
+		sep := ""
+		if l == i18n.En {
+			sep = " "
+		}
+		summary += sep + starts
+	}
 	raw, _ := json.Marshal(input)
 	now := time.Now().UTC()
 	expires := now.Add(ownerCardMaxWait)
 	ix := proto.Interaction{ID: "ix_" + randomHex(6), MachineID: convMachine, SessionID: self, SessionTitle: "Persona",
 		Kind: proto.IxPermission, ToolName: proto.SecretHandoffTool, ToolInput: raw, ToolTitle: i18n.T(l, "assistant-secret_handoff.title"),
-		Summary:     handoffSummary(l, len(names), agent, h.machineName),
+		Summary:     summary,
 		AlwaysLabel: i18n.T(l, "assistant-secret_handoff.always", i18n.Args{"launcher": h.launcher, "machine": h.machineName}),
 		CreatedAt:   now, ExpiresAt: expires, SeenTTLSeconds: secondsCeil(handoffCardWait)}
 	r, err := s.ask(withCard(ctx, cardSecretForm), ix)
@@ -207,23 +233,9 @@ func (s *Service) handoffApprove(ctx context.Context, convMachine, self string, 
 	if err != nil {
 		return "", "", err
 	}
-	results := func(status string) []handoffResult {
-		out := make([]handoffResult, 0, len(names))
-		for _, n := range names {
-			out = append(out, handoffResult{Name: n, Status: status})
-		}
-		return out
-	}
-	// The approval that claimed the card is the answer (whatever else reached the question): an explicit allow from a
-	// device the hub vouched for. Anything else declines, a no with "always" or other fields beside it included.
-	switch {
-	case vouched:
-	case r.Dismiss && (r.Outcome() == proto.OutcomeExpired || !time.Now().Before(expires.Add(-time.Second))):
-		return "", handoffAnswer(results(handoffExpired), handoffExpiredMessage(time.Since(now), push, pushed)), nil
-	case proto.SecretHandoffApproves(r): // not through the hub's gate: refused, as the hub would
-		return "", handoffAnswer(results(handoffDeclined), "The hand-off was not approved on iPhone or the web."), nil
-	default:
-		return "", handoffAnswer(results(handoffDeclined), "The user declined handing over the secrets."), nil
+	if !vouched {
+		expired := r.Dismiss && (r.Outcome() == proto.OutcomeExpired || !time.Now().Before(expires.Add(-time.Second)))
+		return "", sharedelegation.HandoffUnapprovedAnswer(names, expired, proto.SecretHandoffApproves(r), time.Since(now), push.err, push.res.Held, push.res.Reason, push.res.Devices, pushed), nil
 	}
 	approvedBy = "device:" + claim.approver.DeviceID
 	if claim.r.Always {
@@ -239,26 +251,10 @@ func (s *Service) handoffApprove(ctx context.Context, convMachine, self string, 
 	return approvedBy, "", nil
 }
 
-// handoffSummary is the card's one line, also the "Needs you" row's and the push's: which Agent asks for how many
-// secrets on which computer, the Agent and the number first (the items are on the card); an Agent without a name yet
-// (a conversation not titled yet) is "an Agent", as the cards say.
 func handoffSummary(l i18n.Lang, count int, agent, machine string) string {
-	if strings.TrimSpace(agent) == "" {
-		return i18n.T(l, "assistant-secret_handoff.summary_unnamed", i18n.Args{"count": count, "machine": machine})
-	}
-	return i18n.T(l, "assistant-secret_handoff.summary", i18n.Args{"count": count, "agent": agent, "machine": machine})
+	return sharedelegation.HandoffSummary(l, count, agent, machine)
 }
 
-// handoffUserTurn reports whether the user asked for this start themselves, the only case an Always rule may spare the
-// card (the decision on #3962): conversation self on machine is one the user opened (its origin, noted when it was
-// started, is "user", and no extension's token opened it), and every message of the turn calling the tool is one a
-// person's own app sent, as the hub vouched (assistantwire.SendParams.Human, kept by its client_msg_id in humanSent),
-// with no other author on it. A message's client_msg_id alone proves nothing: channels, the inbox, extensions and
-// Persona's own sends carry one too. Whatever it cannot tell (an origin the backfill guessed or none, the transcript
-// unreadable or cut, a message the hub did not vouch for, a manager restarted since) is no: the card.
-//
-// It trusts what is not a message in that turn (the tools' results, earlier turns, the context): a page of mail the
-// model read on the user's request can still steer it.
 func (s *Service) handoffUserTurn(ctx context.Context, machine, self string) bool {
 	if !s.userOpened(ctx, self) {
 		return false
@@ -269,106 +265,123 @@ func (s *Service) handoffUserTurn(ctx context.Context, machine, self string) boo
 	if err := s.call(ctx, machine, DeviceSessionItems, map[string]any{"session_id": self, "turns": 1, "lazy_images": true}, &res); err != nil {
 		return false
 	}
-	// A page the node cut (its item cap, its parse budget) may have left the turn's first messages out: only a window that
-	// opens with the turn's prompt is read.
-	if len(res.Items) == 0 || len(res.Items) >= handoffTurnMost {
-		return false
-	}
-	if first := res.Items[0]; first.Role != "user" || first.Kind != proto.KindText && first.Kind != proto.KindImage || first.Queued {
-		return false
-	}
-	for _, it := range res.Items {
-		if it.Role != "user" || it.Kind == proto.KindToolResult || it.ToolUseID != "" { // a tool's result (its pictures too)
-			continue
-		}
-		if it.Source != nil || it.Injected != nil || it.From != "" || it.Task != nil || it.Wake {
-			return false
-		}
-		words := it.Text
-		if it.Kind == proto.KindImage { // a picture of the user's message: tied to it by the id alone
-			words = ""
-		}
-		if !s.humanSent.has(self, it.ClientMsgID, words, it.Kind == proto.KindImage, handoffLine(it.ID)) {
-			return false
-		}
-	}
-	return true
+	return sharedelegation.IsHumanTurn(res.Items, func(id, words string, picture bool, line string) bool {
+		return s.humanSent.has(self, id, words, picture, line)
+	})
 }
 
-// handoffTurnMost is the most items the node gives for one turn (node.go's page cap): a turn that long is not read.
-const handoffTurnMost = 2000
+const handoffTurnMost = sharedelegation.HandoffTurnMost
 
-// humanSends are the messages a person's own app sent into each conversation, by client_msg_id, as the hub vouched
-// (SendParams.Human; a new conversation's first message is not one, #5200), with the start of their words: the node
-// ties an id to the first line that begins like the text sent, so a line is the user's only when it holds those words
-// too. An id counts once: for the first transcript line it was read on, never another line carrying it; and a send of
-// it the hub did not vouch for, or a second one with other words, voids it. Kept a day, at most humanSendsMost per
-// conversation, in memory only (a restart forgets them, and the card is shown).
 type humanSends struct {
-	mu sync.Mutex
-	m  map[string]map[string]humanSend // session → client_msg_id → the send
+	mu         sync.Mutex
+	m          map[string]map[string]humanSend
+	share      sharedelegation.Book
+	planGrants sharedelegation.PlanGrantBook
 }
 
 type humanSend struct {
-	words      string // the text sent, its words joined by single spaces, at most humanWordsMost bytes
+	words      string
 	at         time.Time
-	line       string // the transcript line it counted for (handoffLine), once one was read
-	void       bool   // sent again by someone else, or with other words: it counts for nothing
-	replyAsked bool   // the manager already tried the follow-up (missing_reply.go)
-	replyOnly  bool   // an app start or legacy owner send, usable only for missing-reply recovery
+	line       string
+	void       bool
+	replyAsked bool
+	replyOnly  bool
 }
 
-// withoutContext is a vouched message's words, or its line's, compared without any context block: the ones the
-// transcript drops from every user line, and the workspace mentions, which the app wrote one way and the manager sent
-// filled in (a vouched message holds no other block, workspace_mention.go fillWorkspaces).
-func withoutContext(text string) string {
-	return transcript.ViewErrorsRe.ReplaceAllString(compat.StripContextBlocks(text, "", false), "")
-}
-
-// handoffLine is the transcript line an item belongs to: its id before the last "#", as the node ties a send to a line
-// (node echo.go echoLineKey); "" for an item without an id.
-func handoffLine(id string) string {
-	if i := strings.LastIndexByte(id, '#'); i >= 0 {
-		return id[:i]
-	}
-	return id
-}
-
-// humanWordsMost bounds the words kept of a send: enough that another's line cannot hold them by chance.
-const humanWordsMost = 256
-
-// humanWords are text's words joined by single spaces, cut to at most most bytes on a rune boundary.
-func humanWords(text string, most int) string {
-	w := strings.Join(strings.Fields(text), " ")
-	if len(w) <= most {
-		return w
-	}
-	cut := most
-	for cut > 0 && !utf8.RuneStart(w[cut]) {
-		cut--
-	}
-	return w[:cut]
-}
+func withoutContext(text string) string       { return sharedelegation.WithoutContext(text) }
+func handoffLine(id string) string            { return sharedelegation.HandoffLine(id) }
+func humanWords(text string, most int) string { return sharedelegation.HumanWords(text, most) }
 
 const (
-	humanSendsMost = 64
-	humanSendsKeep = 24 * time.Hour
+	humanWordsMost = sharedelegation.HumanWordsMost
+	humanSendsMost = sharedelegation.HumanSendsMost
+	humanSendsKeep = sharedelegation.HumanSendsKeep
 )
 
-func (h *humanSends) note(session, id, text string) {
-	h.record(session, id, text, false)
+func (h *humanSends) noteShareTurn(session, id string, tok sharedelegation.TurnToken) {
+	h.share.Set(session, id, tok)
+}
+func (h *humanSends) matchShareTurn(session, id, text string, picture bool, line string) (sharedelegation.TurnToken, bool) {
+	if !h.has(session, id, text, picture, line) {
+		return sharedelegation.TurnToken{}, false
+	}
+	return h.share.Get(session, id)
+}
+func (h *humanSends) matchFirstShareTurn(session, text, line string) (sharedelegation.TurnToken, bool) {
+	if !h.hasFirst(session, text, line) {
+		return sharedelegation.TurnToken{}, false
+	}
+	return h.share.Get(session, firstReplySendID)
 }
 
-func (h *humanSends) noteForReply(session, id, text string) {
-	h.record(session, id, text, true)
+type taskPlanShareOriginStore interface {
+	PutTaskPlanShareOrigin(ctx context.Context, planID, issuer, ownerSubject string) error
 }
 
-// markReplyOnly downgrades a recorded vouched send so it remains usable for missing-reply recovery without letting
-// secret hand-off Always rules bypass approval when another conversation's quiet context rode along (#3962).
+type shareTurnHost struct{ s *Service }
+
+func (h shareTurnHost) Unattended(ctx context.Context, machine, session string) bool {
+	return h.s.isBackgroundRound(session) || h.s.schedule().IsUnattended(ctx, machine, session)
+}
+func (h shareTurnHost) UserOpened(ctx context.Context, session string) bool {
+	return h.s.userOpened(ctx, session)
+}
+func (h shareTurnHost) FetchLastTurnItems(ctx context.Context, machine, session string) ([]proto.Item, error) {
+	var res struct {
+		Items []proto.Item `json:"items"`
+	}
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return res.Items, h.s.call(cctx, machine, DeviceSessionItems, map[string]any{"session_id": session, "turns": 1, "lazy_images": true}, &res)
+}
+func (h shareTurnHost) MatchHumanSend(session, id, text string, picture bool, line string) (sharedelegation.TurnToken, bool) {
+	return h.s.humanSent.matchShareTurn(session, id, text, picture, line)
+}
+func (h shareTurnHost) MatchFirstHumanSend(session, text, line string) (sharedelegation.TurnToken, bool) {
+	return h.s.humanSent.matchFirstShareTurn(session, text, line)
+}
+func (shareTurnHost) FirstReplySendID() string { return firstReplySendID }
+func (s *Service) verifiedShareTurn(ctx context.Context, machine, session string) (sharedelegation.VerifiedTurn, bool) {
+	return sharedelegation.VerifyTurn(ctx, shareTurnHost{s}, machine, session)
+}
+func (s *Service) bindConversationShareTurn(ctx context.Context, machine, session string) {
+	if b, ok := s.hub.(sharedelegation.TurnBinder); ok {
+		sharedelegation.BindConversationTurn(ctx, b, &s.humanSent.share, machine, session, firstReplySendID)
+	}
+}
+func (s *Service) recordTaskPlanShareOrigin(ctx context.Context, planID, issuer, subject string) {
+	if st, ok := s.store().(taskPlanShareOriginStore); ok && planID != "" && issuer != "" && subject != "" {
+		_ = st.PutTaskPlanShareOrigin(ctx, planID, issuer, subject)
+	}
+}
+func (s *Service) issuePlanShareGrants(ctx context.Context, p *TaskPlan, ownerClicked bool) {
+	if !ownerClicked || p == nil || p.ID == "" || assistantwire.SharePlanStartProofOf(ctx) == "" {
+		return
+	}
+	issuer, ok := s.hub.(sharedelegation.PlanGrantIssuer)
+	origins, ok2 := s.store().(sharedelegation.PlanOriginReader)
+	if !ok || !ok2 {
+		return
+	}
+	var items []assistantwire.SharePlanStartItem
+	for i, task := range p.Tasks {
+		if !task.Skipped && task.TodoID != "" && task.Error == "" && task.Continues == "" && task.ReuseTodo == "" {
+			items = append(items, assistantwire.SharePlanStartItem{TaskIndex: i, TodoID: wireids.TodoID(task.TodoID)})
+		}
+	}
+	if reason := sharedelegation.IssuePlanGrants(ctx, issuer, origins, &s.humanSent.planGrants, p.ID, items); reason != "" {
+		s.logf("plan %s: share direct grant skipped: %s", p.ID, reason)
+	}
+}
+
+func (h *humanSends) note(session, id, text string)         { h.record(session, id, text, false) }
+func (h *humanSends) noteForReply(session, id, text string) { h.record(session, id, text, true) }
+
 func (h *humanSends) markReplyOnly(session, id string) {
 	if session == "" || id == "" {
 		return
 	}
+	h.share.Clear(session, id)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	ids := h.m[session]
@@ -400,14 +413,11 @@ func (h *humanSends) record(session, id, text string, replyOnly bool) {
 	ids[id] = humanSend{words: words, at: time.Now(), replyOnly: replyOnly}
 }
 
-// voidSend: a send into session carried id, and it is not one that counts (the hub did not vouch for it, or it carries
-// someone else's words). Were id one a person's app sent, it no longer counts (another author's line may carry it
-// now); in a conversation with vouched sends, one not known yet is kept void while there is room, so a later vouched
-// send of it does not count either. A conversation with none keeps nothing, and void ids never push out vouched ones.
 func (h *humanSends) voidSend(session, id string) {
 	if session == "" || id == "" {
 		return
 	}
+	h.share.Clear(session, id)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.m[session]) == 0 {
@@ -504,6 +514,32 @@ func (h *humanSends) has(session, id, text string, picture bool, line string) bo
 	return true
 }
 
+// hasFirst verifies the very first human message of a brand-new user-opened
+// conversation (recorded by Start under firstReplySendID because the first
+// transcript line has no client_msg_id; #5200). It succeeds only while no
+// subsequent SendParams has been recorded for the session, so a later turn can
+// never reuse the first message.
+func (h *humanSends) hasFirst(session, text, line string) bool {
+	if session == "" || line == "" {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ids := h.m[session]
+	if len(ids) != 1 {
+		return false
+	}
+	sent, ok := ids[firstReplySendID]
+	if !ok || sent.words == "" || !sent.matches(text, false, line) {
+		return false
+	}
+	if sent.line == "" {
+		sent.line = line
+		ids[firstReplySendID] = sent
+	}
+	return true
+}
+
 func (sent humanSend) matches(text string, picture bool, line string) bool {
 	return line != "" && !sent.void && time.Since(sent.at) <= humanSendsKeep &&
 		(sent.line == "" || sent.line == line) &&
@@ -535,13 +571,7 @@ func (h *humanSends) claimReply(session string, owner proto.Item) bool {
 // userOpened: conversation id is one the user opened, as noted when it was started (never a backfill's guess), and no
 // extension's token opened it.
 func (s *Service) userOpened(ctx context.Context, id string) bool {
-	b := &s.origins
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.originsLocked(ctx) {
-		return false
-	}
-	o := b.m[id]
+	o, _ := s.originOf(ctx, id)
 	return o != nil && o.Origin == OriginUser && o.By == originByStart && o.Ext == ""
 }
 
@@ -556,7 +586,7 @@ type handoffClaim struct {
 // claimHandoffLocked records, under s.fleet.mu as hand-off card id is claimed with r, whether r is an approval from a
 // device the hub vouched for. Claims left behind by a tool that stopped waiting go after an hour.
 func (s *Service) claimHandoffLocked(id string, r proto.Resolution, approver *assistantwire.HandoffApprover) {
-	if approver == nil || approver.DeviceID == "" || !proto.SecretHandoffApproves(r) || r.AnsweredBy != "" || r.Remembered {
+	if !approver.AllowsHandoff() || !proto.SecretHandoffApproves(r) || r.AnsweredBy != "" || r.Remembered {
 		delete(s.fleet.handoffBy, id)
 		return
 	}
@@ -618,45 +648,8 @@ func (s *Service) takeHandoffPush(id string) (handoffPushOutcome, bool) {
 	return o, ok
 }
 
-// handoffWaitText is how long a hand-off card waited, rounded for the model: whole seconds from a second on ("10m",
-// "1h2m3s"), milliseconds below it.
-func handoffWaitText(d time.Duration) string {
-	if d < 0 {
-		d = 0
-	}
-	if d < time.Second {
-		return d.Round(time.Millisecond).String()
-	}
-	r := d.Round(time.Second)
-	if r >= time.Minute && r%time.Minute == 0 {
-		return strings.TrimSuffix(r.String(), "0s")
-	}
-	return r.String()
-}
-
-// handoffExpiredMessage is agent_start's message for a hand-off card that expired unanswered after waited: how long
-// it waited and, from the hub's answer to its push (pushed: one came), whether any device could have alerted the user.
-// It goes to the model, not the user (handoffAnswer), so it stays in English like the hand-off's other messages.
 func handoffExpiredMessage(waited time.Duration, push handoffPushOutcome, pushed bool) string {
-	head := fmt.Sprintf("The hand-off card expired unanswered after %s.", handoffWaitText(waited))
-	const pending = "; the card stayed pending in the app until it expired."
-	switch {
-	case !pushed:
-		return head + " The user did not respond on iPhone or the web before it expired."
-	case push.err != nil:
-		return head + " Its push notification could not be delivered" + pending
-	case push.res.Held && push.res.Reason != "":
-		return head + fmt.Sprintf(" Its push notification was held back (%s)", push.res.Reason) + pending
-	case push.res.Held:
-		return head + " Its push notification was held back" + pending
-	case push.res.Devices != nil && *push.res.Devices == 0 && push.res.Reason == "no_device":
-		return head + " No device could receive its push notification, so the user was not alerted while the app was closed."
-	case push.res.Devices != nil && *push.res.Devices == 0 && push.res.Reason == "filtered":
-		return head + " The user's notification settings filtered out its push notification, so the user was not alerted while the app was closed."
-	case push.res.Devices != nil && *push.res.Devices == 0:
-		return head + " No device took its push notification, so the user may not have been alerted while the app was closed."
-	}
-	return head + " The user did not respond on iPhone or the web before it expired."
+	return sharedelegation.HandoffExpiredMessage(waited, push.err, push.res.Held, push.res.Reason, push.res.Devices, pushed)
 }
 
 // handoffValues are a hand-off's resolved values, in memory until the start is sent: stage seals them for one start,
@@ -667,47 +660,29 @@ type handoffValues struct {
 	env     []proto.SecretEnvVar
 }
 
-// handoffResolve resolves h's values, approved by approvedBy. A variable that fails stops the start: the answer says
-// which, with its provider's code.
+// handoffResolve resolves and checks h's values, approved by approvedBy. A variable that fails stops the start: the
+// answer (secrets.HandoffCheck) names each one with its cause in words and its code, and marks the others not_handed
+// (nothing was handed over), never with a value.
 func (s *Service) handoffResolve(ctx context.Context, h *secretHandoff, approvedBy string) (*handoffValues, string) {
 	hs := s.handoffSecrets()
 	out := &handoffValues{s: s, machine: h.machine}
-	results := make([]handoffResult, 0, len(h.vars))
-	failed := false
+	var check secrets.HandoffCheck
 	for _, v := range h.vars {
+		code := ""
 		if p, ok := hs.SecretProviderOf(v.Reference); !ok || p.Extension != v.Provider.Extension {
 			// The provider the card named was switched off or another claims the scheme now: not the one approved.
-			failed = true
-			results = append(results, handoffResult{Name: v.Name, Status: handoffFailed, Code: "provider_changed"})
-			continue
-		}
-		val, err := hs.ResolveSecret(ctx, v.Reference, wire.SecretPurpose{Kind: "agent_run", ID: h.launcher, Machine: h.machine}, approvedBy)
-		code := ""
-		switch {
-		case err != nil:
-			code = "failed"
-			var se *extmgr.SecretError
-			if errors.As(err, &se) {
-				code = se.Code
+			code = "provider_changed"
+		} else {
+			val, err := hs.ResolveSecret(ctx, v.Reference, wire.SecretPurpose{Kind: "agent_run", ID: h.launcher, Machine: h.machine}, approvedBy)
+			if code = secrets.HandoffValueCode(val, err); code == "" {
+				out.env = append(out.env, proto.SecretEnvVar{Name: v.Name, Value: []byte(val)})
 			}
-		case len(val) < proto.SecretEnvValueLeast:
-			code = "too_short" // the node hides only values it can tell apart from text
-		case len(val) > proto.SecretEnvValueMost:
-			code = "too_long"
-		case !utf8.ValidString(val) || strings.ContainsRune(val, 0):
-			code = "not_text"
 		}
-		if code != "" {
-			failed = true
-			results = append(results, handoffResult{Name: v.Name, Status: handoffFailed, Code: code})
-			continue
-		}
-		out.env = append(out.env, proto.SecretEnvVar{Name: v.Name, Value: []byte(val)})
-		results = append(results, handoffResult{Name: v.Name, Status: handoffGranted})
+		check.Note(v.Name, code, v.Provider.Name)
 	}
-	if failed {
+	if answer := check.Answer(); answer != "" {
 		out.wipe()
-		return nil, handoffAnswer(results, "A secret could not be read from its provider after the approval.")
+		return nil, answer
 	}
 	return out, ""
 }
@@ -744,67 +719,20 @@ func (v *handoffValues) wipe() {
 	v.env = nil
 }
 
-// granted is the answer's line for a start that took the values.
 func (h *secretHandoff) granted(approvedBy string) string {
-	results := make([]handoffResult, 0, len(h.vars))
+	names := make([]string, 0, len(h.vars))
 	for _, v := range h.vars {
-		results = append(results, handoffResult{Name: v.Name, Status: handoffGranted})
+		names = append(names, v.Name)
 	}
-	b, _ := json.Marshal(results)
-	by := "approved on the user's device"
-	if approvedBy == "rule" {
-		by = "by the user's Always rule"
-	}
-	return fmt.Sprintf(" Its environment has the secrets for this run only (%s); never print or log them. secret_env: %s", by, b)
+	return secrets.HandoffGranted(names, approvedBy)
 }
 
-// checkSecretEnvArg refuses agent_start arguments whose secret_env is not an object of strings (decoding it loosely
-// would start the Agent with fewer variables than asked).
-func checkSecretEnvArg(args json.RawMessage) error {
-	var a struct {
-		SecretEnv json.RawMessage `json:"secret_env"`
-	}
-	if json.Unmarshal(args, &a) != nil || len(a.SecretEnv) == 0 || string(a.SecretEnv) == "null" {
-		return nil
-	}
-	var env map[string]string
-	if err := json.Unmarshal(a.SecretEnv, &env); err != nil {
-		return errors.New("secret_env must be an object of variable names to references (strings)")
-	}
-	return nil
-}
-
-// withoutSecretEnv is agent_start's arguments without secret_env, for a card that shows them (the health space's
-// confirmation): the references stay off every card.
+func checkSecretEnvArg(args json.RawMessage) error { return sharedelegation.CheckSecretEnvArg(args) }
 func withoutSecretEnv(args json.RawMessage) json.RawMessage {
-	var m map[string]json.RawMessage
-	if json.Unmarshal(args, &m) != nil {
-		return args
-	}
-	if _, ok := m["secret_env"]; !ok {
-		return args
-	}
-	delete(m, "secret_env")
-	out, err := json.Marshal(m)
-	if err != nil {
-		return json.RawMessage(`{}`)
-	}
-	return out
+	return sharedelegation.WithoutSecretEnv(args)
 }
-
-// refusedWith: err is a node's or the devices' refusal with code.
 func refusedWith(err error, code string) bool {
 	var re *rpc.Error
 	return errors.As(err, &re) && re.Code == code
 }
-
-// handoffWords are the parts that say something.
-func handoffWords(parts ...string) []string {
-	var out []string
-	for _, p := range parts {
-		if p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
-}
+func handoffWords(parts ...string) []string { return sharedelegation.HandoffWords(parts...) }

@@ -190,7 +190,7 @@ private fun ProjectGroup(
                 color = PersonaTheme.palette.ink3,
             )
             Text(
-                stringResource(R.string.assistant_usage_project_group_sum, compactTokens(sum, currentLocale), usageProjectShare(sum.toDouble() / all, currentLocale)),
+                stringResource(R.string.assistant_usage_project_group_sum, compactTokens(sum), usageProjectShare(sum.toDouble() / all, currentLocale)),
                 style = PersonaTheme.type.label,
                 color = PersonaTheme.palette.ink3,
                 maxLines = 1,
@@ -211,7 +211,7 @@ private fun ProjectGroup(
 @Composable
 private fun ProjectRow(project: UsageProject, top: Long, locale: Locale, onOpen: (UsageProject) -> Unit) {
     val name = usageProjectName(project)
-    val tokens = compactTokens(project.tokens.total, locale)
+    val tokens = compactTokens(project.tokens.total)
     val share = usageProjectShare(project.share, locale)
     JRow(
         Modifier.testTag("usage-project-${project.key}"),
@@ -274,7 +274,7 @@ private fun ProjectNotSplitRow(tokens: Long, all: Long, top: Long, locale: Local
             JLinearProgress(tokens.toDouble().div(top).toFloat(), color = projectNotSplitColor())
         }
         Column(horizontalAlignment = Alignment.End) {
-            Text(compactTokens(tokens, locale), style = PersonaTheme.type.label, color = PersonaTheme.palette.ink2, maxLines = 1)
+            Text(compactTokens(tokens), style = PersonaTheme.type.label, color = PersonaTheme.palette.ink2, maxLines = 1)
             Text(usageProjectShare(tokens.toDouble() / all, locale), style = PersonaTheme.type.micro, color = PersonaTheme.palette.ink3, maxLines = 1)
         }
     }
@@ -386,7 +386,7 @@ private fun ProjectSummary(project: UsageProject, breakdown: UsageProjectBreakdo
             }
             ProjectRangePicker(range, onRange, Modifier.fillMaxWidth())
             JStatGrid(listOf(
-                JStat(stringResource(R.string.assistant_usage_project_tokens), compactTokens(breakdown.total.total, locale)),
+                JStat(stringResource(R.string.assistant_usage_project_tokens), compactTokens(breakdown.total.total)),
                 JStat(stringResource(R.string.assistant_usage_project_share), usageProjectShare(breakdown.share, locale)),
                 JStat(stringResource(R.string.assistant_usage_project_requests), LocalizedFormats.number(breakdown.total.requests, locale)),
                 JStat(
@@ -408,7 +408,7 @@ private fun ProjectSummary(project: UsageProject, breakdown: UsageProjectBreakdo
                             stringResource(
                                 R.string.assistant_usage_project_kind_value,
                                 stringResource(kind.label),
-                                compactTokens(kind.value, locale),
+                                compactTokens(kind.value),
                                 usageProjectShare(kind.value.toDouble() / all, locale),
                             ),
                             style = PersonaTheme.type.label,
@@ -471,7 +471,7 @@ private fun ProjectColumns(detail: UsageProjectDetail, range: Int) {
     val shown = points.firstOrNull { it.key == picked } ?: points.firstOrNull { it.key == largest } ?: points.first()
     val top = maxOf(1L, points.maxOf { it.tokens.total })
     JCard(Modifier.testTag("usage-project-chart"), padding = Tokens.Space.m) {
-        val line = projectColumnLine(shown, locale)
+        val line = projectColumnLine(shown)
         Text(line, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2, minLines = 1)
         Spacer(Modifier.height(Tokens.Space.s))
         Row(
@@ -480,7 +480,7 @@ private fun ProjectColumns(detail: UsageProjectDetail, range: Int) {
             verticalAlignment = Alignment.Bottom,
         ) {
             points.forEach { point ->
-                val description = projectColumnLine(point, locale)
+                val description = projectColumnLine(point)
                 val isShown = point.key == shown.key
                 Box(
                     Modifier.weight(1f).fillMaxHeight()
@@ -518,16 +518,16 @@ private fun ProjectColumns(detail: UsageProjectDetail, range: Int) {
 }
 
 @Composable
-private fun projectColumnLine(column: UsageProjectColumn, locale: Locale): String =
+private fun projectColumnLine(column: UsageProjectColumn): String =
     if (column.hour != null) {
         stringResource(
             R.string.assistant_usage_hour_description,
             column.day,
             column.hour,
-            ChartMath.compact(column.tokens.total.toDouble(), locale),
+            compactTokens(column.tokens.total),
         )
     } else {
-        stringResource(R.string.assistant_usage_day, column.day, ChartMath.compact(column.tokens.total.toDouble(), locale))
+        stringResource(R.string.assistant_usage_day, column.day, compactTokens(column.tokens.total))
     }
 
 @Composable
@@ -546,7 +546,7 @@ private fun ProjectParts(title: String, parts: List<Pair<UsagePart, String>>, ma
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
                         Text(name, Modifier.weight(1f), style = PersonaTheme.type.body, color = PersonaTheme.palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(compactTokens(part.tokens.total, currentLocale), style = PersonaTheme.type.label, color = PersonaTheme.palette.ink3, maxLines = 1)
+                        Text(compactTokens(part.tokens.total), style = PersonaTheme.type.label, color = PersonaTheme.palette.ink3, maxLines = 1)
                     }
                     JLinearProgress(part.tokens.total.toDouble().div(top).toFloat())
                 }
@@ -572,7 +572,7 @@ private fun ProjectPlaces(places: List<UsagePlace>) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
                         Text(place.place, Modifier.weight(1f), style = PersonaTheme.type.body, color = PersonaTheme.palette.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(compactTokens(place.tokens.total, currentLocale), style = PersonaTheme.type.label, color = PersonaTheme.palette.ink3, maxLines = 1)
+                        Text(compactTokens(place.tokens.total), style = PersonaTheme.type.label, color = PersonaTheme.palette.ink3, maxLines = 1)
                     }
                     Text(
                         place.machineName?.takeIf(String::isNotBlank) ?: stringResource(R.string.assistant_usage_unknown_machine),

@@ -33,39 +33,68 @@ class Picture:
         self.width, self.height, self.rgba = width, height, rgba
 
 
+def validate_png_chunks(data):
+    """Validate PNG signature, chunk framing, CRC32 checksums, positive IHDR, and final IEND."""
+    if data[:8] != PNG_SIGNATURE:
+        raise ValueError("invalid PNG signature")
+    pos, first, ended, header, chunks = 8, True, False, None, []
+    while pos < len(data):
+        if ended or pos + 12 > len(data):
+            raise ValueError("truncated or trailing PNG chunk")
+        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        end = pos + 12 + length
+        if end > len(data):
+            raise ValueError("truncated PNG chunk payload")
+        body = data[pos + 8:end - 4]
+        checksum = struct.unpack(">I", data[end - 4:end])[0]
+        if zlib.crc32(kind + body) & 0xFFFFFFFF != checksum:
+            raise ValueError("invalid PNG chunk checksum")
+        if first:
+            if kind != b"IHDR" or length != 13:
+                raise ValueError("missing leading 13-byte IHDR")
+            header = struct.unpack(">IIBBBBB", body)
+            if header[0] <= 0 or header[1] <= 0:
+                raise ValueError("invalid PNG dimensions")
+            first = False
+        elif kind == b"IHDR":
+            raise ValueError("duplicate PNG IHDR")
+        elif kind == b"IDAT":
+            chunks.append(body)
+        elif kind == b"IEND":
+            if length != 0:
+                raise ValueError("invalid PNG IEND chunk")
+            ended = True
+        pos = end
+    if header is None or not ended or not chunks:
+        raise ValueError("incomplete PNG stream")
+    return header, chunks
+
+
 def load(data):
+    validate_png_chunks(data)
     try:
         from PIL import Image
     except ImportError:
         return decode_png(data)
-    with Image.open(BytesIO(data)) as image:
-        image = image.convert("RGBA")
-        return Picture(image.width, image.height, image.tobytes())
+    try:
+        with Image.open(BytesIO(data)) as image:
+            image = image.convert("RGBA")
+            return Picture(image.width, image.height, image.tobytes())
+    except Image.DecompressionBombError as error:
+        raise ValueError("PNG exceeds Pillow decompression limit") from error
 
 
 def decode_png(data):
     """Decode an 8-bit, non-interlaced PNG (gray, RGB, gray + alpha or RGBA) to RGBA bytes."""
-    if data[:8] != PNG_SIGNATURE:
-        raise ValueError("不是 PNG 文件")
-    pos, chunks, header = 8, [], None
-    while pos + 8 <= len(data):
-        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
-        body = data[pos + 8:pos + 8 + length]
-        pos += 12 + length
-        if kind == b"IHDR":
-            header = struct.unpack(">IIBBBBB", body)
-        elif kind == b"IDAT":
-            chunks.append(body)
-        elif kind == b"IEND":
-            break
-    if header is None:
-        raise ValueError("缺少 IHDR")
+    header, chunks = validate_png_chunks(data)
     width, height, depth, color, _, _, interlace = header
     channels = {0: 1, 2: 3, 4: 2, 6: 4}.get(color)
     if depth != 8 or channels is None or interlace:
         raise ValueError("不支持的 PNG 格式（位深 %d、颜色类型 %d、隔行 %d），请安装 Pillow" % (depth, color, interlace))
     raw = zlib.decompress(b"".join(chunks))
     stride = width * channels
+    if len(raw) != height * (1 + stride):
+        raise ValueError("invalid PNG scanline byte length")
     pixels = bytearray(height * stride)
     previous = bytearray(stride)
     pos = 0
@@ -159,9 +188,21 @@ def compare(before, after, tolerance=0, ignored=()):
     return count, box, delta, marks, tolerated, skipped
 
 
+def parse_tolerance(value):
+    try:
+        tolerance = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("--tolerance must be an integer between 0 and 255") from error
+    if not 0 <= tolerance <= 255:
+        raise argparse.ArgumentTypeError("--tolerance must be between 0 and 255")
+    return tolerance
+
+
 def parse_ignore(value):
     try:
         pattern, rectangle = value.rsplit("=", 1)
+        if not pattern:
+            raise ValueError("empty glob pattern")
         x0, y0, x1, y1 = (int(v) for v in rectangle.split(","))
     except ValueError:
         raise argparse.ArgumentTypeError("格式是 '<文件名通配>=x0,y0,x1,y1'：%s" % value)
@@ -173,7 +214,7 @@ def main():
     parser.add_argument("before", type=Path, help="改前的截图目录")
     parser.add_argument("after", type=Path, help="改后的截图目录")
     parser.add_argument("--diff", type=Path, help="把差异图（改后的图变淡，不同的像素标成品红）写到这个目录")
-    parser.add_argument("--tolerance", type=int, default=0, metavar="N",
+    parser.add_argument("--tolerance", type=parse_tolerance, default=0, metavar="N",
                         help="每个通道差不超过 N 的像素算相同（默认 0，严格逐像素）")
     parser.add_argument("--ignore", type=parse_ignore, action="append", default=[], metavar="GLOB=x0,y0,x1,y1",
                         help="文件名匹配 GLOB 的图里不比这个矩形（含边界），可重复")

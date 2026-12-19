@@ -1,3 +1,4 @@
+import { registerSnapshotTaskpool } from './support/session-snapshot-taskpool.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {registerHooks,stripTypeScriptTypes} from 'node:module';
@@ -12,6 +13,7 @@ const platform = new Map([
  ['../design/Strings','export function tr(k){return ({chat_forward_me:"Me",chat_forward_from:"Forwarded from {1}",chat_forward_cut:"CUT",chat_forward_file:"File {1}",chat_forward_computer_file:"File on {1}: {2}"})[k]||k}']
 ]);
 registerHooks({resolve(spec,ctx,next){
+ if(ctx.parentURL?.endsWith('/SessionSnapshot.ts') && spec==='./TranscriptCache')return {url:new URL('./TranscriptCache.ts',ctx.parentURL).href,shortCircuit:true};
  if(ctx.parentURL?.endsWith('.ets')){
   if(platform.has(spec))return {url:'forward-test:'+spec,shortCircuit:true};
   if(spec.startsWith('.')){const path=new URL(spec,ctx.parentURL);return {url:path.href+(existsSync(new URL(path.href+'.ts'))?'.ts':'.ets'),shortCircuit:true};}
@@ -22,6 +24,7 @@ registerHooks({resolve(spec,ctx,next){
  if(url.endsWith('.ets'))return {format:'module',source:stripTypeScriptTypes(readFileSync(new URL(url),'utf8').replace(/@ObservedV2\s*/g,'').replace(/@Trace\s+/g,''),{mode:'transform'}),shortCircuit:true};
  return next(url,ctx);
 }});
+registerSnapshotTaskpool();
 const {PhoneChatForward}=await import('../entry/src/main/ets/models/PhoneChatForward.ets');
 const {ChatMessage,ResourceRow}=await import('../entry/src/main/ets/models/Wire.ets');
 const {ChatDraftStore}=await import('../entry/src/main/ets/models/ChatDraftStore.ets');
@@ -117,4 +120,74 @@ test('named and numbered Hub tabs survive in source attribution and an absent ta
   model.selected.raw=JSON.stringify({space_name:'weather',...props});state.startForward(model,messages[2]);
   assert.equal(state.previews(model)[0].project,expected);
  }
+});
+
+test('the transcript renderer keeps the phone selection and forwarding routes around enriched Agent messages', () => {
+  const view = readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets', import.meta.url), 'utf8');
+  const route = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
+  const message = view.slice(view.indexOf('  @Builder message(entry:'), view.indexOf('  @Builder actionsMenu('));
+  assert.ok(message.includes('this.forwardState.toggle(this.model,entry.item.message!)'));
+  assert.ok(message.includes('this.workBody(entry)'));
+  assert.ok(message.includes('this.canLiftMessage(entry.item.message!)'));
+  assert.ok(message.includes("'chat.lift.source.'+entry.item.id"));
+  assert.ok(message.includes('PhoneForwardSentCard(') && message.includes('this.onForwardOrigin(row,item)'));
+  assert.ok(route.includes('this.selectedComputer()?.key() === row.key()) this.openComputer(row)'));
+});
+
+test('forward picker separates Directions and Pinned conversations without duplicating recent targets', async () => {
+  const { model, messages, first } = fixture();
+  const dir = row('dir-1', 'assistant', 'conversation', 'Release Direction');
+  const pin = row('pin-1', 'assistant', 'conversation', 'Weekly Plan');
+  const pinRecent = row('pin-2', 'assistant', 'conversation', 'Recent Pinned');
+  model.conversations.push(dir, pin, pinRecent);
+  model.sidebarConfig = JSON.stringify({
+    main: 'main',
+    leaders: ['dir-1'],
+    conversation_pins_supported: true,
+    pinned_conversations: [
+      { conversation_id: 'pin-2', machine_id: 'assistant' },
+      { conversation_id: 'pin-1', machine_id: 'assistant' },
+      { conversation_id: 'dir-1', machine_id: 'assistant' }
+    ]
+  });
+  await model.saveView('forwardTargets', JSON.stringify([JSON.stringify(['assistant', 'pin-2'])]));
+  const state = new PhoneChatForward();
+  state.startForward(model, messages[2]);
+  await new Promise(done => setImmediate(done));
+  const sections = state.sections(model);
+  assert.deepEqual(sections.map(s => [s.id, s.rows.map(r => r.id)]), [
+    ['recent', ['pin-2']],
+    ['directions', ['dir-1']],
+    ['pinned', ['pin-1']],
+    ['other', [first.id]]
+  ]);
+  // Search matches pinned and direction conversations once each.
+  state.query = 'Plan';
+  const results = state.sections(model);
+  assert.deepEqual(results.map(s => [s.id, s.rows.map(r => r.id)]), [['results', ['pin-1']]]);
+});
+
+test('orthogonal forward picker omits standalone Directions section and keeps pinned directions in Pinned', async () => {
+  const { model, messages, first } = fixture();
+  const dir = row('dir-1', 'assistant', 'conversation', 'Release Direction');
+  const pin = row('pin-1', 'assistant', 'conversation', 'Weekly Plan');
+  model.conversations.push(dir, pin);
+  model.sidebarConfig = JSON.stringify({
+    main: 'main',
+    leaders: ['dir-1'],
+    conversation_pins_supported: true,
+    conversation_pins_orthogonal: true,
+    pinned_conversations: [
+      { conversation_id: 'dir-1', machine_id: 'assistant' },
+      { conversation_id: 'pin-1', machine_id: 'assistant' }
+    ]
+  });
+  const state = new PhoneChatForward();
+  state.startForward(model, messages[2]);
+  await new Promise(done => setImmediate(done));
+  const sections = state.sections(model);
+  assert.deepEqual(sections.map(s => [s.id, s.rows.map(r => r.id)]), [
+    ['pinned', ['dir-1', 'pin-1']],
+    ['other', [first.id]]
+  ]);
 });

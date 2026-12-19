@@ -426,19 +426,28 @@ func open(ctx context.Context, t target, cred credentials, pf pixelFormat, encs 
 	if err != nil {
 		return nil, err
 	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = c.Close()
+		}
+	}()
 	p := &probeConn{}
 	s := start(c, mode)
 	p.session = s
-	inner := c.OnUpdate
-	c.OnUpdate = func(u updateInfo) {
-		p.mu.Lock()
-		m := p.lay.marker()
-		if !p.lay.View.Empty() && m.In(u.Dirty) {
-			p.samples = append(p.samples, markerSample{u.End, paletteIndex(colourAt(c.fb, m))})
+	c.wrapOnUpdate(func(inner func(updateInfo)) func(updateInfo) {
+		return func(u updateInfo) {
+			p.mu.Lock()
+			m := p.lay.marker()
+			if !p.lay.View.Empty() && m.In(u.Dirty) {
+				p.samples = append(p.samples, markerSample{u.End, paletteIndex(colourAt(c.fb, m))})
+			}
+			p.mu.Unlock()
+			if inner != nil {
+				inner(u)
+			}
 		}
-		p.mu.Unlock()
-		inner(u)
-	}
+	})
 	if mode == "continuous" {
 		// ContinuousUpdates needs the server's EndOfContinuousUpdates first: asked with the first request.
 		if err := s.first(); err != nil {
@@ -453,6 +462,7 @@ func open(ctx context.Context, t target, cred credentials, pf pixelFormat, encs 
 		if err := c.EnableContinuous(true, c.Whole()); err != nil {
 			return nil, err
 		}
+		ok = true
 		return p, nil
 	}
 	if err := s.first(); err != nil {
@@ -461,6 +471,7 @@ func open(ctx context.Context, t target, cred credentials, pf pixelFormat, encs 
 	if s.waitUpdates(1, 10*time.Second) < 1 {
 		return nil, fmt.Errorf("no first update: %v", s.failure())
 	}
+	ok = true
 	return p, nil
 }
 
@@ -470,10 +481,17 @@ func (p *probeConn) setLayout(l layout) {
 	p.mu.Unlock()
 }
 
+func (p *probeConn) layout() layout {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.lay
+}
+
 // markerNow is the marker's colour index in the framebuffer now.
 func (p *probeConn) markerNow() int {
+	m := p.layout().marker()
 	var idx int
-	p.WithFramebuffer(func(fb *image.RGBA) { idx = paletteIndex(colourAt(fb, p.lay.marker())) })
+	p.WithFramebuffer(func(fb *image.RGBA) { idx = paletteIndex(colourAt(fb, m)) })
 	return idx
 }
 
@@ -555,6 +573,9 @@ func runScenes(ctx context.Context, t target, cred credentials, f runFlags) erro
 				var test *probeConn
 				test, err = open(ctx, t, cred, pf, encs, mode, rec)
 				if err != nil {
+					if rec != nil {
+						_ = rec.Close()
+					}
 					return fmt.Errorf("test connection: %w", err)
 				}
 				if *f.area == "page" {
@@ -716,7 +737,7 @@ func runScene(b *bench, scene string, test, ref *probeConn) (sceneResult, error)
 		}
 		t0 = time.Now()
 		for _, ch := range "the quick brown fox jumps over the lazy dog 0123456789" {
-			if !test.lay.View.Empty() {
+			if !test.layout().View.Empty() {
 				var still bool
 				test.WithFramebuffer(func(fb *image.RGBA) { still = near(colourAt(fb, lay.focus()), [3]uint8{30, 200, 30}, 60) })
 				if !still {
@@ -931,22 +952,27 @@ func trace(ctx context.Context, t target, cred credentials, scene, mode string, 
 	p := &probeConn{}
 	p.session = start(c, mode)
 	defer p.Close()
-	inner, innerStart := c.OnUpdate, c.OnUpdateStart
-	c.OnUpdateStart = func() {
-		mu.Lock()
-		lines = append(lines, fmt.Sprintf("%9.1f update starts", stamp()))
-		mu.Unlock()
-		if innerStart != nil {
-			innerStart()
+	c.wrapOnUpdateStart(func(innerStart func()) func() {
+		return func() {
+			mu.Lock()
+			lines = append(lines, fmt.Sprintf("%9.1f update starts", stamp()))
+			mu.Unlock()
+			if innerStart != nil {
+				innerStart()
+			}
 		}
-	}
-	c.OnUpdate = func(u updateInfo) {
-		mu.Lock()
-		lines = append(lines, fmt.Sprintf("%9.1f update ends: %d bytes, %d rects, %d px painted in %v, took %.1f ms", stamp(), u.Bytes, u.Rects,
-			u.Area, u.Dirty, float64(u.End.Sub(u.Start).Microseconds())/1000))
-		mu.Unlock()
-		inner(u)
-	}
+	})
+	c.wrapOnUpdate(func(inner func(updateInfo)) func(updateInfo) {
+		return func(u updateInfo) {
+			mu.Lock()
+			lines = append(lines, fmt.Sprintf("%9.1f update ends: %d bytes, %d rects, %d px painted in %v, took %.1f ms", stamp(), u.Bytes, u.Rects,
+				u.Area, u.Dirty, float64(u.End.Sub(u.Start).Microseconds())/1000))
+			mu.Unlock()
+			if inner != nil {
+				inner(u)
+			}
+		}
+	})
 	if err := p.first(); err != nil {
 		return err
 	}

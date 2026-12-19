@@ -47,5 +47,27 @@ it("ends an unconfirmed model write with a reason without rolling back a change 
   await vi.advanceTimersByTimeAsync(1);
   expect(result).toBe(false);
   expect(getSession("m", "s")?.model).toBe("new-model");
-  expect(toast).toHaveBeenCalledWith("The hub didn't confirm the change within 95 seconds. It may have been applied; check the current settings before trying again.", "error");
+  expect(toast).toHaveBeenCalledWith("The Persona server didn't confirm the change within 95 seconds. It may have been applied; check the current settings before trying again.", "error");
+});
+
+it("toasts next-start confirmation and reconciles session when node answers applied=resume", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: true, changed: true, applied: "resume" }), { status: 200, headers: { "Content-Type": "application/json" } })));
+  const session = {
+    machine_id: "m",
+    session_id: "s",
+    title: "Stopped",
+    agent: "claude",
+    status: "offline",
+    state: "offline",
+    permission_mode: "default",
+    capabilities: { read: true, terminal: true },
+  } as Session;
+  upsertSession(session);
+  await expect(applyModes(() => getSession("m", "s") ?? session, { permission_mode: "bypassPermissions", model: "claude-opus-4-6", effort: "high" })).resolves.toBe(true);
+  const updated = getSession("m", "s");
+  expect(updated?.permission_mode).toBe("bypassPermissions");
+  expect(updated?.requested_model).toBe("claude-opus-4-6");
+  expect(updated?.effort).toBe("high");
+  expect(updated?.bypass_pending).toBeUndefined();
+  expect(toast).toHaveBeenCalledWith("Saved. Takes effect on next start.");
 });

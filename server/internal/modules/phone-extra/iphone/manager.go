@@ -199,6 +199,7 @@ func (m *Manager) Devices(ctx context.Context) []Device {
 		s := m.sessions[r.UDID]
 		m.mu.Unlock()
 		if s != nil {
+			s.observeUSB(d.USB)
 			s.status(&d)
 		}
 		out = append(out, d)

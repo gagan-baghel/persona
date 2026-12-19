@@ -77,56 +77,86 @@ func matcher(query string) func(string) bool {
 	}
 }
 
-// searchable reports whether a file of the data dir (path relative to it) holds text a search may return. Bookkeeping
-// is not: a person's hashed identity hints (handles.json, handles.go), a connector's cursor (cursors/<source>.json),
-// history imports' progress (history/, history.go), the selection's bookkeeping (select/, a chat's retention.json),
-// the Moments verdicts of a project (moments-judged.json, moments_link.go) and recording undo snapshots mean nothing
-// to a model, and the hints are kept out of every tool and prompt. Nor are a topic's points.json and a source's
-// distill mark (.topics.json, topics.go). A meeting's live log (live.json, live.go) is never
-// searched: other people's words said while Persona attended, and the questions asked of it. Nor is photos.json
-// (recording_photos.go: digests, deletions; photos.md has the photos' words), and the photos themselves are in
-// attachments/, which the walk never enters (nor a hub-mode meeting's audio, attachments/audio/). Nor is
-// hub_segments.json (hub_segments.go): transcript.md, rendered from the transcript of record, is the searched text.
-// Nor is live ingestion's bookkeeping in a chat (ingest.go): the receipts
-// (.receipts.json: the source, every message's id and time, one long line), the intent of a write in progress
-// (.ingest.json) and the zone the days are in (messages/.zone, zone.go). Profile files are read before any day, so a
-// query of digits, a date or the source's name matched every chat's receipts and filled the limit (#5991). Nor is the
-// search index itself (.search/, search_index.go).
+// searchable reports whether a file of the data dir (path relative to it) may enter the shared directory walk
+// and search index. Any path with a leading-dot file or directory segment is unconditionally excluded
+// (.search/, .trash/, projects/.dedupe.json, projects/.agent-projects.json, recordings/.deleted.json,
+// chats/.crosswalk.json, chats/.larksync_repair.json, chats/<id>/.receipts.json, .ingest.json, .topics.json,
+// messages/.zone, …), together with all internal bookkeeping directories and ledgers. Legacy Engine.Search
+// continues to read user-authored files under entity directories, while kb_search further converges on the
+// explicit allowlist in kbSearchAllowed.
 func searchable(rel string) bool {
-	parts := strings.Split(filepath.ToSlash(rel), "/")
+	slash := filepath.ToSlash(rel)
+	parts := strings.Split(slash, "/")
+	for _, p := range parts {
+		if p == "" || strings.HasPrefix(p, ".") {
+			return false
+		}
+	}
 	switch {
-	case parts[0] == "cursors" || parts[0] == "history" || parts[0] == selectDir || parts[0] == trashDirName || parts[0] == SearchIndexDir:
+	case parts[0] == "cursors" || parts[0] == "history" || parts[0] == selectDir || parts[0] == "attachments" || parts[0] == opReplayDir:
 		return false
-	case len(parts) == 3 && parts[0] == KindChat && (parts[2] == retentionFile || parts[2] == ingestReceipts || parts[2] == ingestJournal):
+	case len(parts) == 3 && parts[0] == KindChat && (parts[2] == retentionFile || parts[2] == retentionLog):
 		return false
-	case len(parts) == 4 && parts[0] == KindChat && parts[2] == "messages" && parts[3] == zoneFile:
+	case len(parts) == 3 && parts[0] == KindRecording && (parts[2] == recordingJournal || parts[2] == "minutes.json" || parts[2] == "segments.json"):
 		return false
-	case len(parts) == 3 && parts[0] == KindRecording && (parts[2] == recordingJournal || parts[2] == "minutes.json"):
-		return false // minutes.md has the minutes' text
 	case len(parts) == 3 && parts[0] == KindRecording && (parts[2] == recapFile || parts[2] == recapNotesFile):
-		return false // recap.md has the recap's text; the notes are the model's, unchecked (day_recap.go)
-	case len(parts) >= 3 && parts[0] == KindRecording && strings.HasPrefix(parts[2], liveFile):
-		return false // live.json, and its temporary file while it is replaced
-	case len(parts) >= 3 && parts[0] == KindRecording && strings.HasPrefix(parts[2], meetingFile):
-		return false // meeting.json (meeting.go): the manager's bookkeeping of the room and the mark
-	case len(parts) >= 3 && parts[0] == KindRecording && strings.HasPrefix(parts[2], photosFile):
-		return false // photos.json (recording_photos.go): digests and deletions; photos.md has the photos' words
-	case len(parts) >= 3 && parts[0] == KindRecording && strings.HasPrefix(parts[2], hubSegmentsFile):
-		return false // hub_segments.json and its temporary file: transcript.md has the transcript of record
-	case len(parts) >= 3 && parts[0] == KindRecording && strings.HasPrefix(parts[2], speakerTurnsFile):
-		return false // speaker_turns.json and its temporary file: raw speaker timeline, never searched
-	case len(parts) == 3 && parts[0] == KindPerson && parts[2] == "handles.json":
 		return false
-	case len(parts) == 3 && parts[0] == KindPerson && parts[2] == profilesFile:
-		return false // summary.md shows the profiles, each line labelled with its part (profile.go)
+	case len(parts) >= 3 && parts[0] == KindRecording && strings.HasPrefix(parts[2], liveFile):
+		return false
+	case len(parts) >= 3 && parts[0] == KindRecording && strings.HasPrefix(parts[2], meetingFile):
+		return false
+	case len(parts) >= 3 && parts[0] == KindRecording && strings.HasPrefix(parts[2], photosFile):
+		return false
+	case len(parts) >= 3 && parts[0] == KindRecording && strings.HasPrefix(parts[2], artifactsFile):
+		return false
+	case len(parts) >= 3 && parts[0] == KindRecording && strings.HasPrefix(parts[2], hubSegmentsFile):
+		return false
+	case len(parts) >= 3 && parts[0] == KindRecording && strings.HasPrefix(parts[2], speakerTurnsFile):
+		return false
+	case len(parts) == 3 && parts[0] == KindPerson && (parts[2] == "handles.json" || parts[2] == profilesFile):
+		return false
 	case len(parts) == 3 && parts[0] == KindProject && parts[2] == "moments-judged.json":
 		return false
 	case len(parts) == 3 && parts[0] == KindTopic && parts[2] == topicPointsFile:
-		return false // summary.md has the points' text; the candidates waiting in it are the model's, unchecked
-	case len(parts) == 3 && parts[2] == topicMarkFile:
+		return false
+	case len(parts) == 3 && parts[0] == "moments" && parts[1] == "posts" && !strings.HasSuffix(parts[2], ".md"):
 		return false
 	}
 	return true
+}
+
+// kbSearchAllowed is the explicit corpus allowlist for kb_search (SearchTieredText and SearchKindFiltered):
+//   - dotfiles and dotdirs are unconditionally excluded
+//   - entity files match entryOf + shown (summaries, logs, meta.json, chat message days, recording transcripts,
+//     minutes, recaps, photos/artifacts markdown, and docs/meetings/events JSON items)
+//   - non-entity content files: README.md, moments/posts/*.md, shared project/topic agent-notes.md, and
+//     markdown notes directly under docs/
+//
+// ExtraDirs notes live outside Store.Dir and are handled separately.
+func kbSearchAllowed(rel string) bool {
+	slash := filepath.ToSlash(rel)
+	parts := strings.Split(slash, "/")
+	for _, p := range parts {
+		if p == "" || strings.HasPrefix(p, ".") {
+			return false
+		}
+	}
+	if kind, _, ok := entryOf(slash); ok && shown(kind, slash) {
+		return true
+	}
+	if slash == "README.md" {
+		return true
+	}
+	if len(parts) == 3 && parts[0] == "moments" && parts[1] == "posts" && strings.HasSuffix(parts[2], ".md") {
+		return true
+	}
+	if len(parts) == 3 && (parts[0] == KindProject || parts[0] == KindTopic) && parts[2] == agentNoteFile {
+		return true
+	}
+	if len(parts) == 2 && parts[0] == KindDoc && strings.HasSuffix(parts[1], ".md") {
+		return true
+	}
+	return false
 }
 
 // entryOf maps a path relative to the data dir to the entry it belongs to: chats/<id>/…, docs/<id>.json.
@@ -165,13 +195,41 @@ func shown(kind, rel string) bool {
 		day, ok := strings.CutPrefix(rest, "messages/")
 		return kind == KindChat && ok && strings.HasSuffix(day, ".md") && !strings.Contains(day, "/")
 	case KindRecording:
-		return rest == "summary.md" || rest == "minutes.md" || rest == recapMarkdown || rest == "transcript.md" || rest == photosText || rest == "meta.json"
+		return rest == "summary.md" || rest == "minutes.md" || rest == recapMarkdown || rest == "transcript.md" || rest == photosText || rest == artifactsText || rest == "meta.json"
 	case KindTopic:
 		return rest == "summary.md" || rest == "meta.json"
 	case KindDoc, KindMeeting, KindEvent:
 		return true // entryOf already keeps only <kind>/<id>.json
 	}
 	return false
+}
+
+// isUntitledDocStub reports whether rel is a docs/<id>.json stub whose stored title is empty.
+// Untitled doc stubs are hidden from Engine.List and Find and should not pollute kb_search results.
+func (e *Engine) isUntitledDocStub(rel string) bool {
+	kind, id, ok := entryOf(rel)
+	if !ok || kind != KindDoc {
+		return false
+	}
+	it, ok := e.Store.Item(KindDoc, id)
+	return ok && strings.TrimSpace(it.Title) == ""
+}
+
+// isUntitledDocStubContent checks the already-loaded content of rel for an untitled docs/<id>.json stub,
+// avoiding an extra disk read during content scanning. Non-JSON fixtures return false.
+func isUntitledDocStubContent(rel, raw string) bool {
+	kind, _, ok := entryOf(rel)
+	if !ok || kind != KindDoc {
+		return false
+	}
+	var it struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+	}
+	if json.Unmarshal([]byte(raw), &it) != nil {
+		return false
+	}
+	return it.ID != "" && strings.TrimSpace(it.Title) == ""
 }
 
 // Find searches every entry and returns at most limit, ranked; none when limit <= 0.
@@ -440,9 +498,8 @@ func (e *Engine) walkLocked() *dirWalk {
 		for i := range ents {
 			switch d := &ents[i]; {
 			case d.dir:
-				// Attachments hold no text; history/, select/ and the search index are bookkeeping, not searched (see
-				// searchable).
-				if d.name != "attachments" && d.rel != "history" && d.rel != selectDir && d.rel != SearchIndexDir {
+				// Attachments hold no text; dotfiles/dotdirs, history/, select/ and cursors/ hold bookkeeping, not searched.
+				if d.name != "attachments" && !strings.HasPrefix(d.name, ".") && d.rel != "history" && d.rel != selectDir && d.rel != "cursors" {
 					walk(d.path, d.rel)
 				}
 			case d.day:
@@ -550,7 +607,7 @@ func sortHits(h []Found) []Found {
 			return 0
 		case strings.HasSuffix(f.Path, "/log.md"):
 			return 1
-		case strings.Contains(f.Path, "/messages/"), strings.HasSuffix(f.Path, "/transcript.md"), strings.HasSuffix(f.Path, "/"+photosText):
+		case strings.Contains(f.Path, "/messages/"), strings.HasSuffix(f.Path, "/transcript.md"), strings.HasSuffix(f.Path, "/"+photosText), strings.HasSuffix(f.Path, "/"+artifactsText):
 			return 2
 		}
 		return 3

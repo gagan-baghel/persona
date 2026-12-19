@@ -1,0 +1,192 @@
+{
+  "string": [
+    {
+      "name": "saved_prompts_title",
+      "value": "已保存的提示词"
+    },
+    {
+      "name": "saved_prompts_new",
+      "value": "新建提示词"
+    },
+    {
+      "name": "saved_prompts_edit",
+      "value": "编辑提示词"
+    },
+    {
+      "name": "saved_prompts_insert",
+      "value": "填入"
+    },
+    {
+      "name": "saved_prompts_save_copy",
+      "value": "存为副本"
+    },
+    {
+      "name": "saved_prompts_search_placeholder",
+      "value": "搜索 /名称 或提示词正文"
+    },
+    {
+      "name": "saved_prompts_my_prompts",
+      "value": "我的提示词"
+    },
+    {
+      "name": "saved_prompts_quick_templates",
+      "value": "快捷模板"
+    },
+    {
+      "name": "saved_prompts_synced",
+      "value": "已同步"
+    },
+    {
+      "name": "saved_prompts_on_device",
+      "value": "本机保存"
+    },
+    {
+      "name": "saved_prompts_count_format",
+      "value": "{count} / {max}"
+    },
+    {
+      "name": "saved_prompts_empty_title",
+      "value": "暂无已保存的提示词"
+    },
+    {
+      "name": "saved_prompts_empty_message",
+      "value": "保存常用指令以便在快速命令中通过 / 一键填入，或从下方快捷模板开始。"
+    },
+    {
+      "name": "saved_prompts_search_empty",
+      "value": "未找到匹配的提示词"
+    },
+    {
+      "name": "saved_prompts_up",
+      "value": "上移"
+    },
+    {
+      "name": "saved_prompts_down",
+      "value": "下移"
+    },
+    {
+      "name": "saved_prompts_actions",
+      "value": "/{name} 的操作"
+    },
+    {
+      "name": "saved_prompts_delete_title",
+      "value": "删除 /{name}？"
+    },
+    {
+      "name": "saved_prompts_delete_detail",
+      "value": "此提示词将从你的已保存列表中移除。"
+    },
+    {
+      "name": "saved_prompts_name",
+      "value": "名称"
+    },
+    {
+      "name": "saved_prompts_name_placeholder",
+      "value": "review"
+    },
+    {
+      "name": "saved_prompts_name_hint",
+      "value": "/ 后的单个命令词（支持字母、数字、.、_、-）。"
+    },
+    {
+      "name": "saved_prompts_name_rule",
+      "value": "请使用 1-{max} 个字母、数字、组合字符、.、_ 或 -，不能包含空格。"
+    },
+    {
+      "name": "saved_prompts_name_taken",
+      "value": "已存在名为 /{name} 的提示词。"
+    },
+    {
+      "name": "saved_prompts_text",
+      "value": "提示词正文"
+    },
+    {
+      "name": "saved_prompts_text_placeholder",
+      "value": "输入要填入消息草稿的提示词内容..."
+    },
+    {
+      "name": "saved_prompts_text_rule",
+      "value": "请输入 1-{max} 个字符，支持换行和制表符。"
+    },
+    {
+      "name": "saved_prompts_text_count",
+      "value": "{count} / {max}"
+    },
+    {
+      "name": "saved_prompts_limit_reached",
+      "value": "最多可保存 {max} 条提示词。"
+    },
+    {
+      "name": "saved_prompts_saved_toast",
+      "value": "提示词已保存"
+    },
+    {
+      "name": "saved_prompts_deleted_toast",
+      "value": "提示词已删除"
+    },
+    {
+      "name": "saved_prompts_inserted_toast",
+      "value": "已填入草稿"
+    },
+    {
+      "name": "saved_prompts_copied_toast",
+      "value": "提示词已复制"
+    },
+    {
+      "name": "saved_prompts_order_conflict",
+      "value": "提示词已在其他设备变更，已重新加载最新顺序。"
+    },
+    {
+      "name": "saved_prompts_save_failed",
+      "value": "无法保存提示词：{error}"
+    },
+    {
+      "name": "phone_search_alias_saved_prompts",
+      "value": "saved prompts slash commands templates 提示词 模板 指令 快捷短语"
+    },
+    {
+      "name": "quick_palette_prompts",
+      "value": "已保存的提示词"
+    },
+    {
+      "name": "quick_tpl_review_title",
+      "value": "代码审查"
+    },
+    {
+      "name": "quick_tpl_review_text",
+      "value": "审查本次改动中的正确性、边界条件、安全隐患与缺失测试，并按严重程度列出具体问题。"
+    },
+    {
+      "name": "quick_tpl_debug_title",
+      "value": "根因排查"
+    },
+    {
+      "name": "quick_tpl_debug_text",
+      "value": "根据以下日志与堆栈排查根因，给出最小可行修复方案及完整验证步骤。"
+    },
+    {
+      "name": "quick_tpl_summary_title",
+      "value": "精简总结"
+    },
+    {
+      "name": "quick_tpl_summary_text",
+      "value": "用 5 条简洁要点总结关键变更、遗留风险以及下一步具体行动。"
+    },
+    {
+      "name": "quick_tpl_release_notes_title",
+      "value": "发布说明"
+    },
+    {
+      "name": "quick_tpl_release_notes_text",
+      "value": "按重点新特性、问题修复与破坏性变更分组撰写面向用户的发布说明。"
+    },
+    {
+      "name": "quick_tpl_handoff_title",
+      "value": "会话交接"
+    },
+    {
+      "name": "quick_tpl_handoff_text",
+      "value": "写一份交接记录，说明当前状态、已修改的文件、验证结果和后续步骤。"
+    }
+  ]
+}

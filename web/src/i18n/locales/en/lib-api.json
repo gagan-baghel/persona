@@ -1,9 +1,9 @@
 {
-  "cant_reach_hub": "Can't reach the hub",
+  "cant_reach_hub": "Can't reach the Persona server",
   "page_error": "Something went wrong on this page: {detail}",
-  "hub_no_response": "The hub took too long to answer. It may be restarting, or the network may be down. Try again in a moment.",
-  "not_found": "Content not found, or this version doesn't support this feature. Refresh the page or check for updates to the hub and your computer's software. ({detail})",
-  "server_error": "The service ran into a problem. Try again later. If it keeps failing, check that the hub is running properly. ({detail})",
+  "hub_no_response": "The Persona server took too long to answer. It may be restarting, or the network may be down. Try again in a moment.",
+  "not_found": "Content not found, or this version doesn't support this feature. Refresh the page or check for updates to the Persona server and your computer's software. ({detail})",
+  "server_error": "The service ran into a problem. Try again later. If it keeps failing, check that the Persona server is running properly. ({detail})",
   "hub_unavailable": "The service couldn't complete this request. Try again later. ({detail})",
   "knowledge_disabled": "This assistant has turned off the knowledge base. Enable it in the assistant configuration to use it.",
   "knowledge_unavailable": "The knowledge base isn't ready yet. Try again shortly.",

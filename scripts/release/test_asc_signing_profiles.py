@@ -1,9 +1,11 @@
 """Signing preflight and export use the same configured account resource names, without live Apple requests."""
+import base64
 import contextlib
 import importlib.util
 import io
 from pathlib import Path
 import sys
+import tempfile
 import types
 import unittest
 from unittest.mock import Mock, patch
@@ -111,6 +113,79 @@ class SigningProfileTests(unittest.TestCase):
         asc.request.assert_not_called()
         asc.get_all.assert_not_called()
 
+    def test_profile_filters_exact_name_and_type_before_deleting_or_checking(self):
+        bid = 'com.example.persona'
+        signing, _, asc = self.signing({'app': {'bundle_id': bid}})
+        exact_profile = {
+            'id': 'prof-exact',
+            'attributes': {
+                'name': 'Persona App Store',
+                'profileType': 'IOS_APP_STORE',
+                'profileState': 'ACTIVE',
+                'profileContent': base64.b64encode(b'old-exact').decode(),
+            },
+        }
+        prefix_profile = {
+            'id': 'prof-prefix',
+            'attributes': {
+                'name': 'Persona App Store Extra',
+                'profileType': 'IOS_APP_STORE',
+                'profileState': 'ACTIVE',
+                'profileContent': base64.b64encode(b'unrelated-prefix').decode(),
+            },
+        }
+        other_type_profile = {
+            'id': 'prof-dev',
+            'attributes': {
+                'name': 'Persona App Store',
+                'profileType': 'IOS_APP_DEVELOPMENT',
+                'profileState': 'ACTIVE',
+                'profileContent': base64.b64encode(b'unrelated-type').decode(),
+            },
+        }
+        created_bytes = b'new-profile-bytes'
+        created_response = {
+            'data': {
+                'id': 'prof-new',
+                'attributes': {
+                    'uuid': '11111111-2222-3333-4444-555555555555',
+                    'profileContent': base64.b64encode(created_bytes).decode(),
+                },
+            }
+        }
+        calls = []
+
+        def fake_request(method, path, body=None):
+            calls.append((method, path))
+            if method == 'DELETE':
+                return {}
+            if method == 'POST' and path == '/v1/profiles':
+                return created_response
+            raise AssertionError((method, path, body))
+
+        with tempfile.TemporaryDirectory() as tmpdir, \
+                patch.object(signing, 'PROFILE_DIR', tmpdir), \
+                patch.object(signing, 'get_all', return_value=[exact_profile, prefix_profile, other_type_profile]), \
+                patch.object(signing, 'request', side_effect=fake_request), \
+                contextlib.redirect_stdout(io.StringIO()):
+            signing.profile('bid-1', 'Persona App Store', 'cert-1', kind='IOS_APP_STORE', check_only=False)
+            installed = Path(tmpdir) / '11111111-2222-3333-4444-555555555555.mobileprovision'
+            self.assertEqual(installed.read_bytes(), created_bytes)
+
+        self.assertEqual(calls, [
+            ('DELETE', '/v1/profiles/prof-exact'),
+            ('POST', '/v1/profiles'),
+        ])
+        asc.create.assert_not_called()
+
+        # In --check mode, prefix-matching or wrong-type ACTIVE profiles must not satisfy the target check.
+        signing.NOT_READY.clear()
+        with patch.object(signing, 'get_all', return_value=[prefix_profile, other_type_profile]), \
+                patch.object(signing, 'request', side_effect=AssertionError('no writes in check_only')), \
+                contextlib.redirect_stdout(io.StringIO()):
+            signing.profile('bid-1', 'Persona App Store', 'cert-1', kind='IOS_APP_STORE', check_only=True)
+        self.assertEqual(signing.NOT_READY, ['profile Persona App Store: missing or invalid'])
+
 
 class SiriCallsSigningTests(unittest.TestCase):
     """app.siri_calls (#9290): SIRIKIT and the SiriKit extension's App ID and profile are asked for only with the switch
@@ -170,6 +245,77 @@ class SiriCallsSigningTests(unittest.TestCase):
         capability.assert_not_called()
         profile.assert_called_once_with('extension-resource', 'Persona Call Intents App Store', 'certificate',
                                         check_only=False, group=None)
+
+
+class PruneCiDevelopmentCertificatesTests(unittest.TestCase):
+    """#29873: only the exact Xcode/API-minted DEVELOPMENT certificates are ever revoked."""
+
+    def cert(self, cid, ctype, name, expires):
+        return {"id": cid, "attributes": {"certificateType": ctype, "name": name, "expirationDate": expires}}
+
+    def signing(self):
+        bid = 'com.example.persona'
+        return SigningProfileTests.signing(self, {'app': {'bundle_id': bid}})
+
+    def test_revokes_only_old_exact_ci_development_certs_and_keeps_newest_n(self):
+        signing, _, asc = self.signing()
+        ci_name = 'Apple Development: Created via API'
+        certs = [
+            self.cert('ci-oldest', 'DEVELOPMENT', ci_name, '2026-12-11T09:13:46.000+00:00'),
+            self.cert('ci-mid', 'DEVELOPMENT', ci_name, '2026-12-11T13:18:37.000+00:00'),
+            self.cert('ci-newest', 'DEVELOPMENT', ci_name, '2026-12-11T19:00:17.000+00:00'),
+            # Never match: owner development, distribution, Mac installer, Developer ID.
+            self.cert('owner-dev', 'DEVELOPMENT', 'Apple Development: chyroc chen', '2027-09-05T00:00:00.000+00:00'),
+            self.cert('dist', 'DISTRIBUTION', 'Apple Distribution: chyroc chen', '2027-11-21T00:00:00.000+00:00'),
+            self.cert('mac', 'MAC_INSTALLER_DISTRIBUTION', 'Mac Installer Distribution: chyroc chen',
+                      '2027-10-07T00:00:00.000+00:00'),
+            self.cert('devid', 'DEVELOPER_ID_APPLICATION_G2', 'Developer ID Application: chyroc chen',
+                      '2031-09-17T00:00:00.000+00:00'),
+            # Prefix/lookalike names must not match either.
+            self.cert('ci-extra', 'DEVELOPMENT', ci_name + ' (old key)', '2026-12-01T00:00:00.000+00:00'),
+        ]
+        deleted = []
+        with patch.object(signing, 'get_all', return_value=certs), \
+                patch.object(signing, 'request',
+                             side_effect=lambda method, path: deleted.append((method, path)) or {}) as request, \
+                contextlib.redirect_stdout(io.StringIO()):
+            stale = signing.prune_ci_development_certificates(keep=2)
+        self.assertEqual(stale, ['ci-oldest'])
+        self.assertEqual(deleted, [('DELETE', '/v1/certificates/ci-oldest')])
+        request.assert_called_once()
+        asc.create.assert_not_called()
+
+    def test_keeps_all_when_at_or_below_keep(self):
+        signing, _, _ = self.signing()
+        ci_name = 'Apple Development: Created via API'
+        certs = [self.cert('a', 'DEVELOPMENT', ci_name, '2027-12-11T09:00:00.000+00:00'),
+                 self.cert('b', 'DEVELOPMENT', ci_name, '2027-12-11T19:00:00.000+00:00')]
+        with patch.object(signing, 'get_all', return_value=certs), \
+                patch.object(signing, 'request', side_effect=AssertionError('no delete expected')):
+            stale = signing.prune_ci_development_certificates(keep=2)
+        self.assertEqual(stale, [])
+
+    def test_check_only_lists_without_deleting(self):
+        signing, _, _ = self.signing()
+        ci_name = 'Apple Development: Created via API'
+        certs = [self.cert('old1', 'DEVELOPMENT', ci_name, '2026-01-01T00:00:00.000+00:00'),
+                 self.cert('new1', 'DEVELOPMENT', ci_name, '2027-12-11T19:00:00.000+00:00')]
+        with patch.object(signing, 'get_all', return_value=certs), \
+                patch.object(signing, 'request', side_effect=AssertionError('check must not delete')):
+            stale = signing.prune_ci_development_certificates(keep=1, check_only=True)
+        self.assertEqual(stale, ['old1'])
+
+    def test_cli_prune_flag_runs_standalone_without_profile_writes(self):
+        signing, _, asc = self.signing()
+        with patch.object(signing, 'prune_ci_development_certificates') as prune, \
+                patch.object(signing, 'certificate') as cert, \
+                patch.object(sys, 'argv', ['asc_signing.py', '--prune-ci-dev-certificates', '--check']), \
+                contextlib.redirect_stdout(io.StringIO()):
+            signing.main()
+        prune.assert_called_once_with(keep=signing.KEEP_CI_DEVELOPMENT_CERTIFICATES, check_only=True)
+        cert.assert_not_called()
+        asc.create.assert_not_called()
+        asc.request.assert_not_called()
 
 
 if __name__ == '__main__':

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/fslock"
@@ -62,6 +63,14 @@ type Manager struct {
 	// DefaultAuto: the automatic install is on until the user turns it off (macOS and Windows, where the desktop app's
 	// Code sessions need the plugin); elsewhere it is off until turned on.
 	DefaultAuto bool
+	// InUse says whether a Claude Code session runs with config directory dir now (nil: never). An automatic first
+	// install there waits for a check when none does: Claude Code asks every session of that directory that is open
+	// to turn a plugin installed since it started on, a question only a person can answer, and the session waits on it
+	// (#24458). Updates of an installed plugin and an install someone asks for go ahead.
+	InUse func(dir string) bool
+
+	// mu keeps this process's checks and Owns apart (FindClaude may change Dirs); the lock file keeps processes apart.
+	mu sync.Mutex
 }
 
 func (m *Manager) logf(format string, args ...any) {
@@ -86,6 +95,8 @@ func (m *Manager) Do(ctx context.Context, op Op) (proto.ClaudePlugin, error) {
 	if err := os.MkdirAll(m.DataDir, 0o755); err != nil {
 		return proto.ClaudePlugin{State: proto.ClaudePluginError, Error: err.Error()}, err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	unlock, err := fslock.LockFile(filepath.Join(m.DataDir, lockName))
 	if err != nil {
 		return proto.ClaudePlugin{State: proto.ClaudePluginError, Error: err.Error()}, err
@@ -255,6 +266,10 @@ func (m *Manager) dir(ctx context.Context, op Op, c cli, rec *dirRecord, auto bo
 			m.logf("claude plugin: %s was removed from %s outside Persona; leaving it removed", id, c.dir)
 		case entry == nil:
 			if !auto || rec.OptedOut != "" {
+				break
+			}
+			if m.InUse != nil && m.InUse(c.dir) {
+				m.logf("claude plugin: %s not installed in %s yet: a Claude Code session there is open and would be asked to turn it on; the next check tries again", id, c.dir)
 				break
 			}
 			if err := m.install(ctx, c, nil); err != nil {

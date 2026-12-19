@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
@@ -80,12 +82,6 @@ func TestTodoBoardProjectGroupsAndExactPRWaitPostgres(t *testing.T) {
 		!list.TodoContract.PrimaryWait || !list.TodoContract.ProjectGroups {
 		t.Fatalf("unexpected board metadata: %+v", list.TodoReadMetadata)
 	}
-	setTodosV2Enabled(t, e.s, false)
-	off := readTodoBoardForTest(t, e)
-	if off.SettingsRevision == list.SettingsRevision || off.TodoContract == nil || *off.TodoContract != *list.TodoContract ||
-		off.Board != nil || off.Todos[0].PrimaryWait != nil || off.CountRevision != "" {
-		t.Fatalf("layout switch changed contract support or retained v2 fields: %+v", off)
-	}
 }
 
 func TestTodoBoardPendingDecisionsFencePersistedRoundPostgres(t *testing.T) {
@@ -157,8 +153,8 @@ func TestTodoWriteReturnsBoardCountDeltasPostgres(t *testing.T) {
 	if err := json.Unmarshal(e.must(http.MethodPatch, "/api/v1/todos/"+other.ID, `{"title":"Updated work"}`).Body.Bytes(), &raw); err != nil {
 		t.Fatal(err)
 	}
-	if len(raw) != 1 || raw["todo"] == nil {
-		t.Fatalf("legacy PATCH contract changed: %v", raw)
+	if raw["todo"] == nil || raw["count_revision"] == nil {
+		t.Fatalf("compatibility PATCH lost its task or count revision: %v", raw)
 	}
 }
 

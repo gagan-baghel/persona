@@ -17,6 +17,7 @@ func syntheticWaterNotification() assistantwire.Notification {
 
 func TestHealthWaterPayloadPolicyAndFixedCollapse(t *testing.T) {
 	h, f := gradingHub(t)
+	disablePushGradingForTest(t, h.push)
 	// This is a user-requested reminder, so quiet hours must not silence it.
 	if err := h.push.setPrefs("phone", NotifyPrefs{Input: true, Done: DoneOff, Quiet: QuietHours{Enabled: true, Start: "00:00", End: "23:59", TZ: "UTC"}}); err != nil {
 		t.Fatal(err)
@@ -76,6 +77,7 @@ func TestHealthWaterWSPreferencesAndValidation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newTestHub(t)
+			disablePushGradingForTest(t, h.push)
 			c := &client{device: "synthetic-device", out: make(chan []byte, 4)}
 			h.clients = map[*client]struct{}{c: {}}
 			if tc.prefs.MuteWhileDesktop {

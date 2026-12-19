@@ -12,7 +12,12 @@ import (
 
 // agentTabNameStart binds a start's naming input to the session and exact placeholder the node answered with. The
 // requested name is only a fallback for an incomplete answer: the node's expected-name recheck remains the authority.
+// A session in Claude's desktop app has no tab: it gets none to name (nameAgentTabLater skips the empty one), and its
+// manager names the session itself (agentnaming/desktop_start_naming.go, #13728).
 func agentTabNameStart(machine string, c proto.Session, requested, nameFrom string) assistantwire.AgentTabNameStart {
+	if c.SourceKind == proto.SourceClaudeDesktop {
+		return assistantwire.AgentTabNameStart{}
+	}
 	return assistantwire.AgentTabNameStart{
 		MachineID: assistantwire.AgentMachineID(machine), SessionID: assistantwire.AgentSessionID(c.SessionID),
 		TabID:           assistantwire.AgentTabID(cmp.Or(c.SlotID, c.TabID)),
@@ -38,16 +43,7 @@ func (s *Service) nameAgentTabLater(p assistantwire.AgentTabNameStart) {
 	if string(p.SessionID) == "" || p.ExpectedTabName == "" || strings.TrimSpace(p.NameFrom) == "" {
 		return
 	}
-	b := &s.agentNames
-	b.mu.Lock()
-	if s.runCtx().Err() != nil {
-		b.mu.Unlock()
-		return
-	}
-	b.runs.Add(1)
-	b.mu.Unlock()
-	go func() {
-		defer b.runs.Done()
+	s.agentNaming().Go(func() {
 		ctx, cancel := context.WithTimeout(s.runCtx(), agentTabLaterTimeout)
 		defer cancel()
 		name := s.tabNameWithTimeout(ctx, p.NameFrom, agentTitleAsyncTimeout)
@@ -69,12 +65,12 @@ func (s *Service) nameAgentTabLater(p assistantwire.AgentTabNameStart) {
 			return
 		}
 		// nameStartedAgent records the local placeholder for display. Advance it only after the guarded rename lands.
-		if err := s.putInitialAgentTitle(ctx, string(p.MachineID), string(p.SessionID), name); err != nil {
+		if err := s.agentNaming().PutInitialTitle(ctx, string(p.MachineID), string(p.SessionID), name); err != nil {
 			s.logf("tab name %s: save session title: %v", string(p.SessionID), err)
 			return
 		}
 		s.publishSessions(string(p.MachineID))
-	}()
+	})
 }
 
 // startedTabIdentity waits off the start path when an async node's first answer had no tab yet. A different observed
@@ -86,7 +82,7 @@ func (s *Service) startedTabIdentity(ctx context.Context, p assistantwire.AgentT
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		current, found := s.rawAgentForNaming(ctx, string(p.MachineID), string(p.SessionID))
+		current, found := s.agentNaming().RawSession(ctx, string(p.MachineID), string(p.SessionID))
 		if found {
 			label := current.RenamableTabName()
 			if label != "" && label != p.ExpectedTabName {

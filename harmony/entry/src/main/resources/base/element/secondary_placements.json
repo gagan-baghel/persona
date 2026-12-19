@@ -1,0 +1,22 @@
+{
+  "string": [
+    {"name": "conversation_layout_conversation_list", "value": "Conversation list"},
+    {"name": "conversation_layout_direction_badge", "value": "Direction icon"},
+    {"name": "conversation_layout_tasks", "value": "Tasks"},
+    {"name": "conversation_layout_inbox_list", "value": "Inbox list"},
+    {"name": "conversation_layout_inbox_detail", "value": "Inbox item"},
+    {"name": "conversation_layout_task_list", "value": "Task list"},
+    {"name": "conversation_layout_task_detail", "value": "Task details"},
+    {"name": "conversation_layout_open_task", "value": "Open task"},
+    {"name": "conversation_layout_task_links", "value": "Deliverables"},
+    {"name": "conversation_layout_agent_directory", "value": "Agent list"},
+    {"name": "conversation_layout_agent_row", "value": "Agent row actions"},
+    {"name": "conversation_layout_agent_group_actions", "value": "Group actions"},
+    {"name": "conversation_layout_file_preview", "value": "File preview"},
+    {"name": "conversation_layout_file_mode", "value": "View mode"},
+    {"name": "conversation_layout_preview_port", "value": "Local preview"},
+    {"name": "conversation_layout_file_browser", "value": "File browser"},
+    {"name": "conversation_layout_shown", "value": "Shown"},
+    {"name": "conversation_layout_restore_group", "value": "Restore group defaults"}
+  ]
+}

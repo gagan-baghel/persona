@@ -115,7 +115,17 @@ func adminPasswordProblem(password string) error {
 
 // --- sessions ---------------------------------------------------------------------------------------------------
 
-const adminCookiePath = "/api/v1/admin/"
+const (
+	adminCookiePath       = "/api/v1/admin/"
+	adminSecureCookiePath = "/"
+)
+
+func adminCookiePathFor(secure bool, name string) string {
+	if secure && strings.HasPrefix(name, "__Host-") {
+		return adminSecureCookiePath
+	}
+	return adminCookiePath
+}
 
 func sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
@@ -164,19 +174,22 @@ func (h *Hub) startAdminSession(w http.ResponseWriter, r *http.Request, store ad
 	if err := store.CreateAdminSession(r.Context(), s); err != nil {
 		return nil, err
 	}
-	for _, name := range compat.AdminCookieNames(r.TLS != nil) {
-		http.SetCookie(w, &http.Cookie{
-			Name: name, Value: value, Path: adminCookiePath, MaxAge: hours * 3600,
-			HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode,
-		})
-	}
+	secure := r.TLS != nil
+	name := compat.AdminCookieNames(secure)[0]
+	http.SetCookie(w, &http.Cookie{
+		Name: name, Value: value, Path: adminCookiePathFor(secure, name), MaxAge: hours * 3600,
+		HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode,
+	})
 	return &s, nil
 }
 
 func clearAdminCookie(w http.ResponseWriter, r *http.Request) {
-	for _, name := range compat.AdminCookieNames(r.TLS != nil) {
-		http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: adminCookiePath, MaxAge: -1,
-			HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
+	secure := r.TLS != nil
+	for _, name := range compat.AdminCookieNames(secure) {
+		http.SetCookie(w, &http.Cookie{
+			Name: name, Value: "", Path: adminCookiePathFor(secure, name), MaxAge: -1,
+			HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode,
+		})
 	}
 }
 

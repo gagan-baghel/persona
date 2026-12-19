@@ -51,6 +51,8 @@ class PersonaIdentifiersTest(unittest.TestCase):
             self.assertIn('mainActivityIntent(', caller)
             self.assertNotIn('MainActivity::class.java', caller)
         self.assertEqual({('persona', 'pair'), ('persona', 'open'), ('persona', 'password-login'), ('persona', 'provider'),
+                          ('persona', 'session'), ('persona', 'task'), ('persona', 'kb'),
+                          ('persona', 'settings'), ('persona', 'extension'),
                           ('@string/compatibility_legacy_scheme', 'pair'),
                           ('@string/compatibility_legacy_scheme', 'open')}, {
             (data.get('{http://schemas.android.com/apk/res/android}scheme'),

@@ -74,10 +74,12 @@ type AutoConfirmPolicy struct {
 // ExtensionIdentity is the hub-verified installation provenance attached to a connector proxy by the extension manager.
 // It is never read from extension self-reports such as initialize.
 type ExtensionIdentity struct {
-	Extension string
-	Version   string
-	Source    string
-	MarketKey string
+	InstallationScope string
+	UpdatedAt         time.Time
+	Extension         string
+	Version           string
+	Source            string
+	MarketKey         string
 	// Remote marks an unpackaged remote-socket extension (not a verified installed package).
 	Remote bool
 }

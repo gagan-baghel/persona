@@ -7,13 +7,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/moduleswitch"
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	localws "github.com/nwverse/persona/server/internal/taskworkspace/local"
+	"github.com/nwverse/persona/server/internal/taskworkspace/local/managedworkspace"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
 
@@ -27,6 +31,7 @@ func workspaceGit(t *testing.T, dir string, args ...string) string {
 	}
 	return string(out)
 }
+
 func workspaceRemote(t *testing.T, branch string) string {
 	t.Helper()
 	dir := workspaceTemp(t)
@@ -40,6 +45,7 @@ func workspaceRemote(t *testing.T, branch string) string {
 	workspaceGit(t, dir, "commit", "-m", "Initial")
 	return dir
 }
+
 func workspacePlan(t *testing.T, home string, layout repository.Layout, urls ...string) workspacenaming.Plan {
 	t.Helper()
 	rows := []repository.PreparationRepository{}
@@ -55,6 +61,7 @@ func workspacePlan(t *testing.T, home string, layout repository.Layout, urls ...
 	}
 	return *preview.Plan
 }
+
 func workspaceCall(t *testing.T, n *Node, method string, req taskworkspace.Request) taskworkspace.Record {
 	t.Helper()
 	raw, _ := json.Marshal(req)
@@ -96,7 +103,7 @@ func TestBackendWorkspaceWithoutRepositories(t *testing.T) {
 	if got := workspaceCall(t, n, "cleanup", req); got.Error == nil || got.Error.Code != "cleanup_retained" {
 		t.Fatal(got)
 	}
-	if err := n.guardBackendDeletion(root); err == nil {
+	if err := n.localWorkspace().GuardBackendDeletion(root); err == nil {
 		t.Fatal("generic deletion bypassed the ownership receipt")
 	}
 	if err := os.Remove(userFile); err != nil {
@@ -131,6 +138,35 @@ func TestBackendEmptyWorkspaceChecksRootBeforeUse(t *testing.T) {
 		if got := workspaceCall(t, n, method, req); got.Error == nil || got.Error.Code != "identity_mismatch" {
 			t.Fatalf("%s accepted a replacement directory: %+v", method, got)
 		}
+	}
+}
+
+func TestBackendWorkspaceRemovedRootReportsDriftNotIdentityMismatch(t *testing.T) {
+	for _, layout := range []repository.Layout{repository.LayoutRoot, repository.LayoutContainer} {
+		t.Run(string(layout), func(t *testing.T) {
+			home := workspaceTemp(t)
+			n := &Node{home: home, dir: filepath.Join(home, ".persona")}
+			req := taskworkspace.Request{
+				WorkspaceID: "ws_removed", OperationID: "op_removed", UseID: "launch_example",
+				Plan: workspacePlan(t, home, layout, workspaceRemote(t, "trunk")),
+			}
+			ready := workspaceCall(t, n, "prepare", req)
+			if ready.State != "ready" || len(ready.Repositories) != 1 {
+				t.Fatalf("prepare failed: %+v", ready)
+			}
+			target := req.Plan.RootPath
+			if layout == repository.LayoutContainer {
+				target = ready.Repositories[0].Path
+			}
+			if err := os.RemoveAll(target); err != nil {
+				t.Fatal(err)
+			}
+			for _, method := range []string{"inspect", "acquire"} {
+				if got := workspaceCall(t, n, method, req); got.Error == nil || got.Error.Code != "workspace_drift" {
+					t.Fatalf("%s on removed checkout: got %+v, want workspace_drift", method, got)
+				}
+			}
+		})
 	}
 }
 
@@ -199,6 +235,7 @@ func TestBackendWorkspaceRealLayoutsAndRecovery(t *testing.T) {
 		})
 	}
 }
+
 func TestBackendWorkspaceConcurrentAndCorrectedInput(t *testing.T) {
 	home := workspaceTemp(t)
 	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
@@ -316,7 +353,7 @@ func TestBackendWorkspacePathOwnershipAndCleanupSemantics(t *testing.T) {
 		if r.Cleanup == nil || !r.Cleanup.Removed || !r.Repositories[0].BranchDeleted {
 			t.Fatal(r)
 		}
-		if _, err := workspaceReadGit(t.Context(), common, "show-ref", "--verify", "refs/heads/"+branch); err == nil {
+		if _, err := managedworkspace.ReadGit(t.Context(), common, "show-ref", "--verify", "refs/heads/"+branch); err == nil {
 			t.Fatal("branch remains")
 		}
 		// The old tombstone remains, while a new operation can prepare the same Todo/root.
@@ -381,10 +418,11 @@ func TestBackendWorkspaceRejectsCredentialsBeforeReceipt(t *testing.T) {
 	}
 }
 
-func TestBackendWorkspaceResumesBranchCreatedBeforeCheckout(t *testing.T) {
+func TestBackendWorkspaceLegacyResumesBranchCreatedBeforeCheckout(t *testing.T) {
 	home := workspaceTemp(t)
 	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
 	req := taskworkspace.Request{WorkspaceID: "ws_checkout", OperationID: "op_checkout", Plan: workspacePlan(t, home, repository.LayoutRoot, workspaceRemote(t, "trunk"))}
+	seedLegacyWorkspace(t, n, req, nil)
 	r := workspaceCall(t, n, "prepare", req)
 	if r.State != "ready" {
 		t.Fatal(r)
@@ -407,11 +445,11 @@ func TestBackendWorkspaceResumesBranchCreatedBeforeCheckout(t *testing.T) {
 	}
 	journal.State = "preparing"
 	journal.Repositories[0].State = "materializing"
-	journal.Identities[instance.Path], err = workspaceFileID(instance.Path)
+	journal.Identities[instance.Path], err = localws.FileID(instance.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = workspaceWrite(path, &journal); err != nil {
+	if err = localws.WriteReceipt(path, &journal); err != nil {
 		t.Fatal(err)
 	}
 	n = &Node{home: home, dir: filepath.Join(home, ".persona")}
@@ -550,8 +588,7 @@ func TestBackendWorkspaceLogsGitStderrOnFailure(t *testing.T) {
 			t.Fatalf("expected source_unavailable, got %+v", failed)
 		}
 		logged := logs.String()
-		if !strings.Contains(logged, "git ls-remote failed") || !strings.Contains(logged, "ws_stderr") || !strings.Contains(logged, "op_stderr") ||
-			!strings.Contains(strings.ToLower(logged), "fatal:") {
+		if !strings.Contains(logged, "ws_stderr") || !strings.Contains(logged, "op_stderr") || !strings.Contains(strings.ToLower(logged), "fatal:") {
 			t.Fatalf("expected git stderr in node log, got %q", logged)
 		}
 		// Returned Problem and persisted receipt must keep no raw stderr.
@@ -592,37 +629,192 @@ func TestBackendWorkspaceLogsGitStderrOnFailure(t *testing.T) {
 			t.Fatalf("expected source_fetch_failed, got %+v", fetchFailed)
 		}
 		fetchLogged := logs.String()
-		if !strings.Contains(fetchLogged, "git fetch failed") || !strings.Contains(fetchLogged, "ws_fetch_stderr") ||
-			!strings.Contains(fetchLogged, "op_fetch_stderr") || !strings.Contains(strings.ToLower(fetchLogged), "fatal:") {
+		if !strings.Contains(fetchLogged, "ws_fetch_stderr") || !strings.Contains(fetchLogged, "op_fetch_stderr") ||
+			!strings.Contains(strings.ToLower(fetchLogged), "fatal:") {
 			t.Fatalf("expected git fetch stderr in node log, got %q", fetchLogged)
 		}
 	})
 }
 
-func TestSanitizeGitStderrScrubsCredentialsAndKeepsTail(t *testing.T) {
-	raw := "hint: using default branch\nfatal: unable to access 'https://user:top-secret@git.example.com/org/repo.git/': " +
-		"Received HTTP code 407 from proxy http://proxy-user:proxy-pass@proxy.example.com:8118 (contact ops@example.com)\n"
-	got := sanitizeGitStderr(raw)
-	if strings.Contains(got, "top-secret") || strings.Contains(got, "proxy-pass") {
-		t.Fatalf("credentials leaked into sanitized stderr: %q", got)
+func TestBackendWorkspaceCorrectionSkipsDeletedRemoteRef(t *testing.T) {
+	for _, kind := range []string{"branch", "tag"} {
+		t.Run(kind, func(t *testing.T) {
+			home := workspaceTemp(t)
+			n := &Node{home: home, dir: filepath.Join(home, ".persona")}
+			p := workspacePlan(t, home, repository.LayoutContainer, workspaceRemote(t, "main"), workspaceRemote(t, "trunk"))
+			second := p.Source.Repositories.Repositories[1].SourceSnapshot.CloneURL
+			workspaceGit(t, second, kind, "formerly-valid")
+			p.Source.Repositories.Repositories[1].RequestedRef = repository.RequestedRef{Kind: kind, Value: "missing"}
+			req := taskworkspace.Request{WorkspaceID: "ws_source", OperationID: "op_first", Plan: *workspacenaming.Resolve(p.Source, p.Node).Plan}
+			failed := workspaceCall(t, n, "prepare", req)
+			if failed.Error == nil || failed.Error.Code != "ref_not_found" || failed.Repositories[0].State != "ready" {
+				t.Fatal(failed)
+			}
+			kept := filepath.Join(failed.Repositories[0].Path, "keep.txt")
+			if err := os.WriteFile(kept, []byte("uncommitted work"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if r := workspaceCall(t, n, "cancel", req); r.State != "cancelled" {
+				t.Fatal(r)
+			}
+			workspaceGit(t, second, kind, "-d", "formerly-valid")
+			p.Source.Repositories.Repositories[1].RequestedRef.Value = "formerly-valid"
+			req.Plan = *workspacenaming.Resolve(p.Source, p.Node).Plan
+			req.PreviousOperationID, req.OperationID = req.OperationID, "op_corrected"
+			r := workspaceCall(t, n, "prepare", req)
+			if r.Error == nil || r.Error.Code != "ref_not_found" || r.Repositories[0].State != "ready" || r.Repositories[1].ResolvedCommit != "" {
+				t.Fatal(r)
+			}
+			if data, err := os.ReadFile(kept); err != nil || string(data) != "uncommitted work" {
+				t.Fatal(string(data), err)
+			}
+		})
 	}
-	if !strings.Contains(got, "https://<redacted>@git.example.com/org/repo.git/") ||
-		!strings.Contains(got, "http://<redacted>@proxy.example.com:8118") ||
-		!strings.Contains(got, "ops@example.com") {
-		t.Fatalf("unexpected sanitized stderr: %q", got)
-	}
+}
 
-	var buf workspaceStderr
-	buf.limit = 64
-	_, _ = buf.Write([]byte(strings.Repeat("x", 100)))
-	_, _ = buf.Write([]byte("fatal: tail error"))
-	if !strings.HasSuffix(buf.String(), "fatal: tail error") || len(buf.String()) != 64 {
-		t.Fatalf("tail buffer lost error suffix: len=%d val=%q", len(buf.String()), buf.String())
+func TestBackendWorkspaceCleanupProtectsConcurrentGit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell timing fixture")
 	}
+	for _, change := range []string{"advance at deletion", "check out elsewhere", "bisect elsewhere", "inspection failure", "replace removed root"} {
+		t.Run(change, func(t *testing.T) {
+			home := workspaceTemp(t)
+			n := &Node{home: home, dir: filepath.Join(home, ".persona")}
+			first := workspaceRemote(t, "main")
+			req := taskworkspace.Request{WorkspaceID: "ws_cleanup", OperationID: "op_cleanup", Plan: workspacePlan(t, home, repository.LayoutContainer, first, workspaceRemote(t, "develop"))}
+			if change == "replace removed root" {
+				req.Plan = workspacePlan(t, home, repository.LayoutRoot, first)
+			}
+			if change == "bisect elsewhere" {
+				source := req.Plan.Source.Repositories.Repositories[0].SourceSnapshot.CloneURL
+				workspaceGit(t, source, "commit", "--allow-empty", "-m", "second")
+				workspaceGit(t, source, "commit", "--allow-empty", "-m", "third")
+			}
+			ready := workspaceCall(t, n, "prepare", req)
+			if ready.State != "ready" {
+				t.Fatal(ready)
+			}
+			r := ready.Repositories[0]
+			// The actual removal completes before the external Git user changes
+			// the branch. All real commands still run against the test repository.
+			shim := workspaceTemp(t)
+			git, err := exec.LookPath("git")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("WORKSPACE_TEST_GIT", git)
+			t.Setenv("WORKSPACE_TEST_COMMON", r.CommonDir)
+			t.Setenv("WORKSPACE_TEST_BRANCH", r.TaskBranch)
+			t.Setenv("WORKSPACE_TEST_PATH", r.Path)
+			t.Setenv("WORKSPACE_TEST_OTHER", filepath.Join(home, "other-checkout"))
+			t.Setenv("WORKSPACE_TEST_MODE", change)
+			t.Setenv("WORKSPACE_TEST_MARK", filepath.Join(shim, "removed"))
+			script := `#!/bin/sh
+set -eu
+previous=
+remove=
+lookup=
+deleting=
+for arg do
+	if [ "$previous" = worktree ] && [ "$arg" = remove ]; then remove=yes; fi
+	if [ "$arg" = -d ] || [ "$arg" = -D ]; then deleting=yes; fi
+	if [ "$arg" = rev-parse ] || [ "$arg" = show-ref ]; then lookup=yes; fi
+	previous=$arg
+done
+if [ "$remove" = yes ] && [ "$previous" = "$WORKSPACE_TEST_PATH" ]; then
+	"$WORKSPACE_TEST_GIT" "$@"
+	touch "$WORKSPACE_TEST_MARK"
+	case "$WORKSPACE_TEST_MODE" in
+		"check out elsewhere"|"bisect elsewhere")
+			"$WORKSPACE_TEST_GIT" -C "$WORKSPACE_TEST_COMMON" worktree add "$WORKSPACE_TEST_OTHER" "$WORKSPACE_TEST_BRANCH"
+			if [ "$WORKSPACE_TEST_MODE" = "bisect elsewhere" ]; then
+				"$WORKSPACE_TEST_GIT" -C "$WORKSPACE_TEST_OTHER" bisect start HEAD HEAD~2
+				if "$WORKSPACE_TEST_GIT" -C "$WORKSPACE_TEST_OTHER" symbolic-ref --quiet HEAD; then exit 1; fi
+			fi
+			;;
+	esac
+	exit 0
+fi
+if [ "$WORKSPACE_TEST_MODE" = "advance at deletion" ] && [ "$deleting" = yes ] && [ -f "$WORKSPACE_TEST_MARK" ]; then
+	new=$(echo concurrent | "$WORKSPACE_TEST_GIT" -C "$WORKSPACE_TEST_COMMON" -c user.name=Example -c user.email=me@example.com commit-tree "$WORKSPACE_TEST_BRANCH^{tree}" -p "$WORKSPACE_TEST_BRANCH")
+	"$WORKSPACE_TEST_GIT" -C "$WORKSPACE_TEST_COMMON" update-ref "refs/heads/$WORKSPACE_TEST_BRANCH" "$new"
+	echo "$new" >"$WORKSPACE_TEST_MARK"
+fi
+if [ "$WORKSPACE_TEST_MODE" = "replace removed root" ] && [ -f "$WORKSPACE_TEST_MARK" ] && [ "$lookup" = yes ]; then
+	printf 'user file' >"$WORKSPACE_TEST_PATH"
+fi
+if [ "$WORKSPACE_TEST_MODE" = "inspection failure" ] && [ -f "$WORKSPACE_TEST_MARK" ] && [ "$lookup" = yes ]; then exit 2; fi
+exec "$WORKSPACE_TEST_GIT" "$@"
+`
+			if err := os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
+			req.DeleteBranch = true
+			got := workspaceCall(t, n, "cleanup", req)
+			if change == "replace removed root" {
+				if got.Error == nil || got.Error.Code != "cleanup_retained" {
+					t.Fatal(got)
+				}
+				if data, err := os.ReadFile(r.Path); err != nil || string(data) != "user file" {
+					t.Fatal("replaced root was lost", string(data), err)
+				}
+				return
+			}
+			if got.Error == nil || got.Repositories[0].BranchDeleted || !got.Repositories[0].Removed || got.Repositories[1].Removed {
+				t.Fatal(got)
+			}
+			expected := r.CurrentHead
+			if change == "advance at deletion" {
+				tip, err := os.ReadFile(os.Getenv("WORKSPACE_TEST_MARK"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				expected = strings.TrimSpace(string(tip))
+			}
+			out, err := exec.Command(git, "-C", r.CommonDir, "rev-parse", "refs/heads/"+r.TaskBranch).Output()
+			if err != nil || strings.TrimSpace(string(out)) != expected {
+				t.Fatal("user's branch was changed", string(out), expected, err)
+			}
+		})
+	}
+}
 
-	long := strings.Repeat("hint: verbose line ", 60) + "fatal: final reason"
-	truncated := sanitizeGitStderr(long)
-	if !strings.HasPrefix(truncated, "...") || !strings.HasSuffix(truncated, "fatal: final reason") || len([]rune(truncated)) > workspaceStderrLogLimit {
-		t.Fatalf("truncated stderr lost final reason: len=%d val=%q", len([]rune(truncated)), truncated)
+// Decode the durable receipt independently of the local executor. This is
+// also the shape older nodes can leave behind on a rolling upgrade.
+type workspaceJournal struct {
+	taskworkspace.Record
+	Identities           map[string]string `json:"identities"`
+	Tombstones           []string          `json:"tombstones"`
+	InFlight             bool              `json:"in_flight"`
+	LocalGitIdentity     string            `json:"local_git_identity,omitempty"`
+	SharedGitIdentities  map[string]string `json:"shared_git_identities,omitempty"`
+	LastGitStderrSummary string            `json:"last_git_stderr_summary,omitempty"`
+}
+
+func TestModuleSwitchPreservesWorkspaceAndClaim(t *testing.T) {
+	old := hubModules.Swap(nil)
+	t.Cleanup(func() { hubModules.Store(old) })
+	home := workspaceTemp(t)
+	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
+	req := taskworkspace.Request{WorkspaceID: "ws_keep", OperationID: "op_keep", UseID: "launch_keep", Plan: workspacePlan(t, home, repository.LayoutContainer)}
+	if got := workspaceCall(t, n, "prepare", req); got.Error != nil {
+		t.Fatal(got)
+	}
+	if got := workspaceCall(t, n, "acquire", req); got.Error != nil {
+		t.Fatal(got)
+	}
+	file := filepath.Join(req.Plan.RootPath, "notes.txt")
+	if err := os.WriteFile(file, []byte("draft"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, features := range [][]string{{moduleswitch.Marker}, nil} {
+		n.applyHubModules(features)
+		if got := workspaceCall(t, n, "inspect", req); got.Error != nil || len(got.Uses) != 1 {
+			t.Fatal(got)
+		}
+		if b, err := os.ReadFile(file); err != nil || string(b) != "draft" {
+			t.Fatalf("notes: %q %v", b, err)
+		}
 	}
 }

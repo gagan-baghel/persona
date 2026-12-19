@@ -315,7 +315,12 @@ func (mk *orphanTestMarket) preview(t *testing.T, reg *extension.Registry, raw [
 	if err != nil {
 		t.Fatal(err)
 	}
-	return reg.PreviewMarket(t.Context(), &extension.Market{Spec: spec, Client: srv.Client(), TrustedKey: mk.key}, mk.id, &verified.Index.Extensions[0], "")
+	market := &extension.Market{Spec: spec, Client: srv.Client(), TrustedKey: mk.key}
+	if !extension.IsOfficialMarket(mk.spec) {
+		// As extmgr's market() has it: a private market's keys are its trusted keys; its single pin is cleared on load.
+		market.TrustedKey, market.TrustedKeys = "", []string{mk.key}
+	}
+	return reg.PreviewMarket(t.Context(), market, mk.id, &verified.Index.Extensions[0], "")
 }
 
 // A build without a module finds its built-in's row (#16263). Before the dormant table, installing the official

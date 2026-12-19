@@ -1,0 +1,15 @@
+{
+  "page_limit": "The Web page {path} is too large or contains too many files.",
+  "cross_bundle": "The Web page file {path} refers to a path outside its page folder.",
+  "external_url": "The Web page file {path} links to an external resource. Use files from this page instead.",
+  "unsupported_asset": "The Web page file {path} has unsupported or unsafe contents.",
+  "file_integrity": "The Web page file {path} differs from the size or SHA-256 in its manifest.",
+  "invalid_path": "The Web page path {path} must stay in its own folder and use regular files without links.",
+  "missing_file": "The package is missing the declared Web page path {path}.",
+  "overlapping_backend": "The Web page folder {path} also contains the extension's backend program.",
+  "overlapping_shell": "The Web page folder {path} overlaps an existing Web Shell folder.",
+  "package_required": "Custom Web pages need a local extension package so Persona can verify their files.",
+  "static_bridge": "The static Web page file {path} contains a privileged action bridge marker.",
+  "undeclared_asset": "The package contains an executable Web file at {path} without a Web page declaration.",
+  "unlisted_file": "The Web page path {path} is present in the package and missing from the page declaration."
+}

@@ -1,4 +1,4 @@
-Run bounded real samples through a saved provider; configuration unchanged, secrets hidden. Returns status, latency, blocks, usage, retries and redacted text.{{template "shared/mcp_language" .}}
+Run bounded real samples through a saved provider; settings unchanged, secrets hidden. Returns status, latency, blocks, usage, retries and redacted text.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -23,8 +23,8 @@ Run bounded real samples through a saved provider; configuration unchanged, secr
       }
     },
     "concurrency": {"type": "integer", "minimum": 1, "maximum": 4, "default": 1},
-    "max_tokens": {"type": "integer", "minimum": 1, "maximum": 1024, "default": 256},
-    "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 30, "default": 30}
+    "max_tokens": {"type": "integer", "minimum": 1, "maximum": 8192, "default": 256},
+    "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 180, "default": 30}
   },
   "additionalProperties": false,
   "required": ["provider", "samples"]

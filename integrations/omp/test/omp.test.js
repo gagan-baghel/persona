@@ -130,3 +130,37 @@ test('a session the host serves stops listing as working when its turn ends (omp
   fire('agent_end')
   await until('back to done', () => status() === 'done')
 })
+
+test('non-object persona.json, blank socket/approve entries, nested tilde paths, and reused host askUser are handled safely', (t) => {
+  assert.equal(agentDir({ PI_CODING_AGENT_DIR: '~\\nested\\omp-agent' }), join(homedir(), 'nested', 'omp-agent'))
+
+  for (const raw of ['null', '[]', '42', '"hello"', 'true']) {
+    const dir = mkdtempSync(join(tmpdir(), 'omp-raw-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    writeFileSync(ompConfigPath(dir), raw)
+    const o = options({ PI_CODING_AGENT_DIR: dir }, 7)
+    assert.deepEqual(o.approve, [])
+    assert.equal(o.answerFirst, 'auto')
+    assert.equal(o.askUser, true)
+    assert.equal(o.socketPath, undefined)
+  }
+
+  const trimmedDir = ompDir(t, { approve: ['', '  ', ' bash ', 'write'], socket: '   ' })
+  const trimmed = options({ PI_CODING_AGENT_DIR: trimmedDir }, 9)
+  assert.deepEqual(trimmed.approve, ['bash', 'write'])
+  assert.equal(trimmed.socketPath, undefined)
+
+  const spacedSocketDir = ompDir(t, { socket: '  /tmp/omp.sock  ' })
+  assert.equal(options({ PI_CODING_AGENT_DIR: spacedSocketDir }, 9).socketPath, '/tmp/omp.sock')
+
+  clearSlots()
+  t.after(clearSlots)
+  const env = { PI_CODING_AGENT_DIR: ompDir(t, { askUser: true, socket: '/tmp/unused.sock' }) }
+  const first = host(deps(), env)
+  t.after(() => first.stop())
+  assert.equal(globalThis.__personaOmpAskUser, true)
+  delete globalThis.__personaOmpAskUser
+  const reused = host(deps(), env)
+  assert.equal(reused, first)
+  assert.equal(globalThis.__personaOmpAskUser, true)
+})

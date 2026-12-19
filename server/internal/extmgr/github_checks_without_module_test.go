@@ -65,9 +65,6 @@ func newWithoutModuleSnapshotConnector() *withoutModuleSnapshotConnector {
 
 func TestPRChecksWithoutGitHubModuleConsumesInstalledSnapshot(t *testing.T) {
 	c := newWithoutModuleSnapshotConnector()
-	if _, builtin := any(c).(githubwire.Connector); builtin {
-		t.Fatal("the installed-style fixture accidentally implements the built-in interface")
-	}
 	h := withoutModuleSnapshotManager(t, c)
 	got, reset, available, err := h.PRChecks(t.Context(), "example/repo", 12)
 	if err != nil || !available || !reset.IsZero() {
@@ -193,15 +190,6 @@ func TestPRChecksWithoutGitHubModuleRateLimits(t *testing.T) {
 	}
 }
 
-// withoutModuleLegacyGitHub stands in for the hub-owned connector retained while an installed connector holds its id.
-type withoutModuleLegacyGitHub struct{}
-
-func (*withoutModuleLegacyGitHub) ID() string   { return "github" }
-func (*withoutModuleLegacyGitHub) Name() string { return "GitHub" }
-func (*withoutModuleLegacyGitHub) Manifest() connector.Manifest {
-	return connector.Manifest{Hosts: []string{"github.com"}}
-}
-
 func withoutModuleInstalledConnector() *proc.Conn {
 	return proc.New(proc.Config{ID: "github", Name: "GitHub", Manifest: connector.Manifest{
 		Capabilities: []connector.Capability{connector.CapStatus, connector.CapTools}, Hosts: []string{"github.com"},
@@ -222,10 +210,6 @@ func TestGitHubCutoverRollbackWithoutModuleKeepsAuthorizationAndEnablement(t *te
 	if err := h.store.PutSetting(ctx, connectorSettingsKey, connectorSettings{Switch: map[string]bool{"github": false}}); err != nil {
 		t.Fatal(err)
 	}
-	legacy := &withoutModuleLegacyGitHub{}
-	if err := h.addConnector(legacy); err != nil {
-		t.Fatal(err)
-	}
 	assertKept := func(stage string, installed bool, enabled bool) {
 		t.Helper()
 		var gotChoice githubAuth
@@ -238,11 +222,15 @@ func TestGitHubCutoverRollbackWithoutModuleKeepsAuthorizationAndEnablement(t *te
 			if _, ok := registered.(*proc.Conn); !ok {
 				t.Fatalf("%s: installed connector is %T", stage, registered)
 			}
-		} else if registered != legacy {
-			t.Fatalf("%s: hub-owned connector was not restored", stage)
+		} else if registered != nil {
+			t.Fatalf("%s: unexpected connector after removal: %T", stage, registered)
 		}
-		if got := h.connectors.Enabled("github"); got != enabled {
-			t.Fatalf("%s: enabled=%v, want %v", stage, got, enabled)
+		var prefs connectorSettings
+		if found, err := h.store.Setting(ctx, connectorSettingsKey, &prefs); err != nil || !found || prefs.Switch["github"] != enabled {
+			t.Fatalf("%s: saved switch %v, want %v (%v)", stage, prefs.Switch, enabled, err)
+		}
+		if installed && h.connectors.Enabled("github") != enabled {
+			t.Fatalf("%s: active switch differs from the saved preference", stage)
 		}
 	}
 
@@ -253,10 +241,11 @@ func TestGitHubCutoverRollbackWithoutModuleKeepsAuthorizationAndEnablement(t *te
 	h.removeExtensionConnector("github")
 	assertKept("rollback with the saved switch off", false, false)
 
-	if err := h.setConnectorEnabled(ctx, "github", true); err != nil {
+	if err := h.addExtensionConnector(ctx, withoutModuleInstalledConnector(), false); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.addExtensionConnector(ctx, withoutModuleInstalledConnector(), false); err != nil {
+	assertKept("reinstall with the saved switch off", true, false)
+	if err := h.setConnectorEnabled(ctx, "github", true); err != nil {
 		t.Fatal(err)
 	}
 	assertKept("second takeover after enablement", true, true)

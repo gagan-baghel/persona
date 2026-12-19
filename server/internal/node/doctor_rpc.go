@@ -6,6 +6,7 @@ import (
 	"errors"
 	"runtime"
 
+	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
@@ -13,7 +14,7 @@ import (
 // The web machine page's "What this computer can do" card asks the node for the same report `personad node doctor` prints
 // (docs/server/machines.md "Doctor: what this computer can do"). The checks run in this process, so the sockets are looked at by the node that owns them.
 // node.doctor reads and nothing else; the only thing either method may write is what `--fix` writes
-// (writeGeneratedConfig, Persona's own generated files), and only when the caller says fix. The LaunchAgent fix is
+// (Persona's own generated files and Claude plugin), and only when the caller says fix. The LaunchAgent fix is
 // the command line's alone (InsideNode).
 
 // doctorOptions are the places this node looks at: the directory and program it writes its generated files for, the
@@ -22,17 +23,23 @@ func (n *Node) doctorOptions() DoctorOptions {
 	if n.doctorAt != nil {
 		return n.doctorAt()
 	}
+	contracts := n.hubSupportsPersonaContracts()
 	opts := DoctorOptions{
 		Dir: n.dir, Bin: n.bin,
-		NodeSock: nodeclient.SocketPath(), RuntimeSock: RuntimeSocketPath(),
+		NodeSock: nodeclient.SocketPath(), RuntimeSock: RuntimeSocketPath(), HerdrSock: herdr.SocketPath(),
 		ClaudeConfigDir: claudeDirOf(n.home), ClaudeVersion: claudeVersion, ClaudeProbe: claudeProbe,
 		Orca:          doctorOrca,
 		SessionRoutes: n.sessionRoutesCheckIn,
+		CodexHooks:    n.codexHooksCheckIn,
+		ClaudePlugin:  doctorClaudePluginReadOnly,
+		// The in-node doctor shares the live hub-capability snapshot with Agent starts, so its mcp.json check and
+		// --fix narrow or retain the same namespace set the starts use.
+		MCPContracts: &contracts,
 	}
-	if def, err := DefaultDoctorOptions(); err == nil {
-		opts.HerdrSock = def.HerdrSock
+	if n.agyInstalled() {
+		opts.AgyHooksFile = n.agyHooksFile()
 	}
-	// The LaunchAgent is looked at, never reloaded from here: that would stop this node in the middle of the call.
+	// Inspect the node's LaunchAgent, Antigravity hooks, and legacy Antigravity agents, leaving them unchanged inside the node.
 	opts.withLaunchd(n.home)
 	opts.InsideNode = true
 	if runtime.GOOS != "windows" {
@@ -42,7 +49,7 @@ func (n *Node) doctorOptions() DoctorOptions {
 }
 
 // node.doctor is the machine page's "What this computer can do": node doctor's report, read-only unless {"fix":true};
-// node.doctor.fix takes the same path as `node doctor --fix`, on Persona's own generated files only.
+// node.doctor.fix takes the same path as `node doctor --fix`, for Persona's generated files and Claude plugin.
 func init() {
 	nodeRPC("node.doctor", func(n *Node, ctx context.Context, params json.RawMessage) (any, error) {
 		return n.doctor(ctx, params, false)

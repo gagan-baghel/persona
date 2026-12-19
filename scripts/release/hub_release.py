@@ -5,6 +5,7 @@ import datetime as dt
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -60,8 +61,12 @@ def trim_go_cache(checkout, limit_gib):
 
 def prune_attempts(target_state, keep=KEPT_ATTEMPTS):
     """Keep recent attempts for diagnosis; installed/rollback binaries live on the Hub."""
-    attempts = sorted((p for p in target_state.iterdir() if p.is_dir() and (p / 'validation.log').exists()),
-                      key=lambda p: p.name)
+    if isinstance(keep, bool) or not isinstance(keep, int) or keep < 1:
+        raise ValueError('keep must be a positive integer')
+    attempts = sorted(
+        (p for p in target_state.iterdir()
+         if not p.is_symlink() and p.is_dir() and (p / 'validation.log').exists()),
+        key=lambda p: p.name)
     for old in attempts[:-keep]:
         shutil.rmtree(old)
 
@@ -77,6 +82,8 @@ def cache_ready(attempt, publish_nodes, publish_managers=False, source=None, bui
     if not latest.exists():
         return False
     manifest = json.loads(latest.read_text())
+    if not isinstance(manifest, dict):
+        raise ValueError('latest.json must be a JSON object')
     if publish_nodes and node_manifest(attempt, manifest) is None:
         return False
     if publish_managers:
@@ -146,7 +153,10 @@ def main():
     if args.scope == 'node':
         args.node_id = args.node_id or cfg.get('node_id')
         if args.commit is None and cfg.get('node_commit') is not None:
-            args.commit = full_commit(cfg['node_commit'])
+            try:
+                args.commit = full_commit(cfg['node_commit'])
+            except (argparse.ArgumentTypeError, TypeError) as error:
+                parser.error(str(error))
         if args.artifact_dir is None and cfg.get('node_artifact_dir') is not None:
             args.artifact_dir = Path(cfg['node_artifact_dir'])
         args.validate_only = args.validate_only or cfg.get('node_apply') is not True
@@ -168,7 +178,8 @@ def main():
         parser.error('--scope manager requires --commit with a full source SHA')
     publish_command, target_identity = publication_target(cfg, args.scope, args.manager_id)
     go_cache_limit = cfg.get('go_cache_limit_gib', DEFAULT_GO_CACHE_LIMIT_GIB)
-    if isinstance(go_cache_limit, bool) or not isinstance(go_cache_limit, (int, float)) or go_cache_limit <= 0:
+    if (isinstance(go_cache_limit, bool) or not isinstance(go_cache_limit, (int, float))
+            or not math.isfinite(go_cache_limit) or go_cache_limit <= 0):
         raise ValueError('go_cache_limit_gib must be a positive number')
     publish_nodes = args.scope == 'hub' and cfg.get('publish_nodes', False)
     publish_managers = args.scope == 'manager'
@@ -265,7 +276,12 @@ def main():
                 and not missing_required_cache):
             build = previous['build']
         else:
-            last = dt.datetime.strptime(previous.get('build', '200001010000'), '%Y%m%d%H%M').replace(tzinfo=dt.timezone.utc)
+            previous_build = previous.get('build')
+            if isinstance(previous_build, bool) or not isinstance(previous_build, (str, int)) or not str(previous_build):
+                build_text = '200001010000'
+            else:
+                build_text = str(previous_build)
+            last = dt.datetime.strptime(build_text, '%Y%m%d%H%M').replace(tzinfo=dt.timezone.utc)
             build = max(now, last + dt.timedelta(minutes=1)).strftime('%Y%m%d%H%M')
         attempt = target_state / f'{build}-{sha[:12]}'
         attempt.mkdir(exist_ok=True)
@@ -317,6 +333,8 @@ def main():
                     stdout=log, stderr=subprocess.STDOUT)
             if publish_managers:
                 receipt = json.loads((attempt / 'manager-receipt.json').read_text())
+                if not isinstance(receipt, dict):
+                    raise ValueError('Manager publisher receipt must be a JSON object')
                 if any(receipt.get(key) != expected for key, expected in (
                         ('manager_id', args.manager_id), ('run_id', result['run_id']), ('source', sha))):
                     raise ValueError('Manager publisher receipt does not match this transaction')

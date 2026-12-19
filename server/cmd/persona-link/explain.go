@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/link"
@@ -32,21 +33,35 @@ func explainLanguage(l i18n.Lang, err error) string {
 	return raw
 }
 
-// rejected: some candidate's hub answered the pairing with "no" to its token. link.Pair says so as text, "The hub rejected:"
+// rejected: some candidate's hub answered the pairing with "no" to its token. link.Pair says so as text (link-errors.hub_rejected)
 // and the hub's answer: its 401 body ("invalid token") or, from a proxy with no JSON, the status ("401 Unauthorized").
 // A 403 (a link for another machine) or a 429 is a different matter and stays as it is.
 func rejected(err error) bool {
 	for _, e := range leavesOf(err) {
 		s := e.Error()
-		if i := strings.LastIndex(s, "hub 拒绝了："); i >= 0 { // i18n-ignore: detects the canonical hub-refusal prefix before presentation
-			answer := s[i+len("hub 拒绝了："):] // i18n-ignore: detects the canonical hub-refusal prefix before presentation
-			if answer == "invalid token" || strings.HasPrefix(answer, "401 ") {
-				return true
+		for _, prefix := range rejectedPrefixes() {
+			if i := strings.LastIndex(s, prefix); i >= 0 {
+				answer := s[i+len(prefix):]
+				if answer == "invalid token" || strings.HasPrefix(answer, "401 ") {
+					return true
+				}
 			}
 		}
 	}
 	return false
 }
+
+// rejectedPrefixes: the canonical text of link-errors.hub_rejected before its {error}, now and as earlier versions
+// worded it (#29207).
+var rejectedPrefixes = sync.OnceValue(func() []string {
+	var out []string
+	for _, text := range append([]string{i18n.T(i18n.Default, "link-errors.hub_rejected")}, i18n.Retired(i18n.Default)["link-errors.hub_rejected"]...) {
+		if prefix, _, ok := strings.Cut(text, "{"); ok && prefix != "" {
+			out = append(out, prefix)
+		}
+	}
+	return out
+})
 
 // unreachable: every candidate's request to the hub failed with no answer from a hub (refused, unreachable, no such
 // name, or timed out: a hub that is up but hung reads the same here). Only requests count (each failure carries its URL), so a local network error elsewhere is not

@@ -5,5 +5,8 @@
   "origin": "builtin",
   "default": "off",
   "title": "Execution pools",
+  "categories": ["models_engines"],
+  "tier": "advanced",
+  "hot_reload": false,
   "feature": "module.execution-pools"
 }

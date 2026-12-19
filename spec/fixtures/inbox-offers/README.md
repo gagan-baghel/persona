@@ -10,8 +10,8 @@ These cases pin what an Inbox item offers the user, as its manager decides it on
   policy's route for what it holds now. `expected.offers` is the item's `can_reply` and `can_draft`.
 - `suggestions.json`: `input` is a suggestion's `kind` and `handback`; `expected.offers.actions` is its card's buttons in
   order.
-- `handoff.json`: `input` is the request's language and each computer (its name, whether it is online, its sessions as
-  the apps get them); `expected.handoff` is the item page's `handoff`: the presets in that language, the three Agents
-  that can take it and changed last, and how many more can.
+- `handoff.json`: `input` is the request's language, whether to include conversation overflow, and each computer (its
+  name, whether it is online, its sessions as the apps get them). `expected.handoff` has the localized presets and the
+  newest eligible destinations. Agents and conversations have independent overflow counts.
 
-An older manager sends none of these fields; a client then keeps its own rule.
+Managers that predate an offer omit its fields. For conversations, an absent field gives the picker no existing choices.

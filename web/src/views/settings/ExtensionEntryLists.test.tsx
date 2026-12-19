@@ -16,7 +16,7 @@ vi.mock("../../lib/extensions", async (original) => ({
 }));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
 import { extensionDetail, setExtensionConfig, setExtensionSecret } from "../../lib/extensions";
-import { Extensions } from "./Extensions";
+import { IntegrationDetail } from "../../test/legacy-integration-detail";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -61,7 +61,7 @@ const typeInto = (input: HTMLInputElement, value: string) => {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 };
 const open = async () => {
-  act(() => root.render(<Extensions open="example-entries" onOpen={() => {}} />));
+  act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "example-entries", manager: "assistant" }} />));
   await flush();
 };
 

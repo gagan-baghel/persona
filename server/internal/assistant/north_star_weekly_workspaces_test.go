@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_schedule
+
 package assistant
 
 import (
@@ -7,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/northstar"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -16,7 +19,7 @@ func TestNorthStarWeeklyWorkspacesOfClosedTodos(t *testing.T) {
 	loc, err := time.LoadLocation("America/New_York")
 	mustDo(t, err)
 	now := time.Date(2026, 11, 4, 12, 0, 0, 0, loc)
-	mustDo(t, database.PutSetting(ctx, northStarSinceKey, northStarSince{At: time.Date(2026, 10, 1, 0, 0, 0, 0, loc), Build: "fixture"}))
+	mustDo(t, database.PutSetting(ctx, northstar.RecordingStartKey, northstar.RecordingStart{At: time.Date(2026, 10, 1, 0, 0, 0, 0, loc), Build: "fixture"}))
 	closed := time.Date(2026, 11, 1, 12, 0, 0, 0, loc)
 	categories := []string{"created", "reused", "shared", "existing", "none"}
 	tasks := make([]PlanTask, 0, len(categories))

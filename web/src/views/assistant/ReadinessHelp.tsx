@@ -117,11 +117,11 @@ export function HelpDialog({ topic, machine, step, onClose, onAction }: { topic:
               <li>{t("assistant-readiness.help_model_key")}</li>
               <li>{t("assistant-readiness.help_model_claude")}</li>
             </ol>
-            <div data-testid="help-model-computer" className="flex flex-col gap-1 text-[12.5px] leading-relaxed">
+            <div data-testid="help-model-computer" className="flex flex-col gap-1 text-meta leading-relaxed">
               <p className="text-ink-2">{t("assistant-readiness.help_model_computer")}</p>
-              {noComputer && <p className="font-medium text-ink">{t("assistant-readiness.help_model_no_computer")}</p>}
+              {noComputer && <p className="text-ink">{t("assistant-readiness.help_model_no_computer")}</p>}
               {computerStep && !noComputer && (
-                <p className="font-medium text-ink">{t("assistant-readiness.help_model_computer_not_ready", { step: computerStep.title || sendLabel(computerStep) })}</p>
+                <p className="text-ink">{t("assistant-readiness.help_model_computer_not_ready", { step: computerStep.title || sendLabel(computerStep) })}</p>
               )}
             </div>
           </div>

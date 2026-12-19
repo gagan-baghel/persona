@@ -1,13 +1,13 @@
 import XCTest
 
 /// Got It on the To-dos list (#5707, #7148) against the mock hub (`MOCK_TODO_LIST=1`): a Just Finished row files under
-/// Done at once, and Undo puts it back. Its compact chip shares the status line under the time and has a finger-sized
+/// Check and Close at once, still open (#19378), and Undo puts it back. Its compact chip shares the status line under the time and has a finger-sized
 /// hit area without opening the to-do. `TEST_RUNNER_PERSONA_TODOS_HUB=<mock URL>`; `TEST_RUNNER_PERSONA_SHOTS=<dir>`
 /// also saves the screens (`TEST_RUNNER_PERSONA_SHOTS_APPEARANCE` names them).
 final class TodoSeenTests: XCTestCase {
     private var app: XCUIApplication!
 
-    @MainActor func testGotItFilesAJustFinishedRowUnderDoneAndUndoPutsItBack() throws {
+    @MainActor func testGotItFilesAJustFinishedRowUnderCheckAndCloseAndUndoPutsItBack() throws {
         guard let hub = ProcessInfo.processInfo.environment["PERSONA_TODOS_HUB"] else {
             throw XCTSkip("needs scripts/mock/mock_hub.py with MOCK_TODO_LIST=1 (PERSONA_TODOS_HUB)")
         }
@@ -32,8 +32,8 @@ final class TodoSeenTests: XCTestCase {
         let undo = undoButton()
         XCTAssertTrue(undo.waitForExistence(timeout: 5), "no toast with Undo")
         let moved = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@",
-            ["Moved to Done", "已移到「已完成」", "「完了」に移動しました"])).firstMatch // i18n-ignore: the toast in each language
-        XCTAssertTrue(moved.waitForExistence(timeout: 5), "Got It did not immediately say Moved to Done")
+            ["Moved to Check and close", "已移到「待你确认完成」", "「完了の確認待ち」に移動しました"])).firstMatch // i18n-ignore: the toast in each language
+        XCTAssertTrue(moved.waitForExistence(timeout: 5), "Got It did not immediately say Moved to Check and close")
         XCTAssertTrue(gotIt.waitForNonExistence(timeout: 5), "the row stayed in Just Finished")
         XCTAssertTrue(app.buttons["todos.filter"].exists, "Got It opened the to-do instead of filing it")
         XCTAssertFalse(app.buttons["todo.toggleDone"].exists, "the to-do detail opened")
@@ -147,6 +147,59 @@ final class TodoSeenTests: XCTestCase {
         }
         XCTFail("the Just Finished row never became fully visible:\n\(app.debugDescription.prefix(4000))")
         return row
+    }
+
+    /// Check and Close (#19378) against the mock hub with `MOCK_TODO_LIST=1 MOCK_TODO_SEEN_OPEN=1`: a to-do whose Agent
+    /// finished a turn the owner has seen, and nobody closed, is listed open under Check and Close, above the folded
+    /// sections and never in Done. Done is unfolded so the shot shows where the closed ones are.
+    /// `TEST_RUNNER_PERSONA_SHOTS_APPEARANCE` (light or dark) is the look it launches in.
+    @MainActor func testASeenUnclosedToDoWaitsInCheckAndClose() throws {
+        guard let hub = ProcessInfo.processInfo.environment["PERSONA_TODOS_HUB"] else {
+            throw XCTSkip("needs scripts/mock/mock_hub.py with MOCK_TODO_LIST=1 MOCK_TODO_SEEN_OPEN=1 (PERSONA_TODOS_HUB)")
+        }
+        app = XCUIApplication()
+        let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
+        let look = ProcessInfo.processInfo.environment["PERSONA_SHOTS_APPEARANCE"] ?? "light"
+        app.launchArguments = ["-pairURL", pair, "-tab", "assistant", "-openShellPage", "todos", "-todos.view", "list",
+                               "-todos.filter", "all", "-todos.sort", "recent", "-ui.scheme", look]
+        app.launchPinned()
+        dismissSystemAlerts()
+        XCTAssertTrue(app.buttons["todos.filter"].waitForExistence(timeout: 60))
+
+        let done = app.buttons["todos.section.done"]
+        for _ in 0..<12 where !done.isHittable { app.swipeUp() }
+        XCTAssertTrue(done.isHittable, "no Done section")
+        done.tap()
+        let row = app.descendants(matching: .any)["todos.row.tl_seen_open"]
+        for _ in 0..<12 where !row.isHittable { app.swipeDown() }
+        for _ in 0..<12 where !row.isHittable { app.swipeUp() }
+        XCTAssertTrue(row.isHittable, "the seen, unclosed to-do is not listed")
+        // the row near the screen's middle, with the sections around it in the shot
+        let height = app.windows.firstMatch.frame.height
+        let off = row.frame.midY / height - 0.5
+        if abs(off) > 0.15 {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: off > 0 ? 0.8 : 0.2))
+            start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: (off > 0 ? 0.8 : 0.2) - off)),
+                        withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        dismissSystemAlerts()
+        shot("todos-seen-open")
+
+        let check = app.descendants(matching: .any)["todos.section.check"]
+        XCTAssertTrue(check.exists, "no Check and Close section")
+        XCTAssertLessThanOrEqual(check.frame.maxY, row.frame.minY + 1, "the row is not under Check and Close")
+        if done.exists { XCTAssertLessThanOrEqual(row.frame.maxY, done.frame.minY + 1, "the row is under Done") }
+    }
+
+    /// SpringBoard's notification question (never allowed here) and its note that the icon followed the look.
+    @MainActor private func dismissSystemAlerts() {
+        let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for _ in 0..<3 where board.alerts.firstMatch.waitForExistence(timeout: 2) {
+            let alert = board.alerts.firstMatch
+            guard let label = ["不允许", "Don’t Allow", "Don't Allow", "好", "OK"].first(where: { alert.buttons[$0].exists }) else { return } // i18n-ignore: the system's own buttons
+            alert.buttons[label].tap()
+            sleep(1)
+        }
     }
 
     private func undoButton() -> XCUIElement {

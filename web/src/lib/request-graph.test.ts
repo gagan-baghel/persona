@@ -194,6 +194,12 @@ describe("requests", () => {
       { name: "another piece's Agent the direction tree hangs under a leader", todos: [todo("r"), t("p", { part_of: "r" }), t("q", { part_of: "r" })],
         tree: dir("p", [{ machine_id: "mac", session_id: "P", title: "p", state: "working", children: [{ machine_id: "mac", session_id: "Q", title: "q", state: "working" }] }]),
         want: { r: "root todo:r", p: "card todo:r", q: "card todo:r" } },
+      { name: "a garden chat supplies the tree detail for a request piece", todos: [todo("r"), t("p", { part_of: "r" }), t("q", { part_of: "r" })],
+        tree: { directions: [], conversations: [{ id: "garden", name: "Herb garden", running: true,
+          counts: { working: 1, needs_you: 0, stuck: 0, review: 0 },
+          tasks: [{ id: "p", title: "Pick seeds", state: "working", agents: [{ machine_id: "mac", session_id: "P", title: "Compare seeds", state: "working", children: [{ machine_id: "mac", session_id: "Q", title: "Check planting dates", state: "working" }] }] }],
+        }] },
+        want: { r: "root todo:r", p: "card todo:r", q: "card todo:r" } },
       { name: "two to-dos naming each other's Agents", todos: [t("a", { from: "B" }), t("b", { from: "A" })],
         want: { a: "card todo:a", b: "card todo:b" } },
       { name: "a worker whose dispatcher is not listed", todos: [t("w", { from: "NOBODY" })],
@@ -478,6 +484,18 @@ describe("where a to-do stands", () => {
     expect(notesWords("ユーザーの言葉：進めて")).toBe("進めて");
     // not at a line's start, or another label: no words
     expect(notesWords("see 原话：x\nKeywords: y\nnotes")).toBe("");
+  });
+
+  it("shows the projected request quote and the projected progress summary", () => {
+    const req = graph([todo("projected", {
+      title: "Inspect the release",
+      notes_preview: "The summary is not the owner's words",
+      brief: { request: { at: at(0), text: "Could you check the signed release?" } },
+      supervision: { supervisor: "main", state: "pending_review", reviews: [],
+        progress: { kind: "done", text: "The signature checks out" } },
+    })]).active[0];
+    expect(req.quote).toBe("Could you check the signed release?");
+    expect(req.nodes[0].ask).toBe("The signature checks out");
   });
 
   it("heads a request with the sentence it was filed under, the owner's words quoted only when they differ", () => {

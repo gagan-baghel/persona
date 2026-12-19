@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -82,13 +83,16 @@ func (s *Service) saveLaterLocked(ctx context.Context) error {
 // laterBriefed says a morning or evening routine would run with its `facts` on (enabled, daily, with a time of day), so a
 // briefing will list the queue. Without one a question left in the queue would never be seen.
 func (s *Service) laterBriefed(ctx context.Context) bool {
-	sc, err := s.lockedSchedule(ctx)
+	if !s.briefingOn() {
+		return false
+	}
+	sc, err := s.schedule().LockedSchedule(ctx)
 	if err != nil {
 		return false
 	}
-	defer sc.mu.Unlock()
-	for _, t := range sc.tasks {
-		if t.Enabled && t.Facts && t.Repeat == repeatDaily && hhmm.MatchString(t.Time) {
+	defer sc.Mu.Unlock()
+	for _, t := range sc.Tasks {
+		if t.Enabled && t.Facts && t.Repeat == schedule.RepeatDaily && schedule.Hhmm.MatchString(t.Time) {
 			return true
 		}
 	}

@@ -1,0 +1,30 @@
+{
+  "sections": [
+    {
+      "items": [
+        {
+          "type": "chart",
+          "key": "week",
+          "kind": "bar",
+          "title": "This week",
+          "unit": "steps",
+          "right_unit": "h",
+          "reference_lines": [{"value": 8000, "label": "Goal", "tone": "positive"}],
+          "reference_bands": [{"from": 7, "to": 9, "label": "Normal", "tone": "positive", "axis": "right"}],
+          "series": [
+            {"name": "Steps", "points": [
+              {"label": "Mon", "value": 9000},
+              {"label": "Tue", "value": 0, "missing": true},
+              {"label": "Wed", "value": 7200}
+            ]},
+            {"name": "Sleep", "kind": "line", "axis": "right", "points": [
+              {"label": "Mon", "value": 7.5},
+              {"label": "Tue", "value": 6.2},
+              {"label": "Wed", "value": 8.1}
+            ]}
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+@media (width >= 64rem) {
+  [data-side-panel][data-panel-expanded] {
+    width: calc(var(--panel-room) + var(--panel-gap, 0px));
+    /* Grow over the chat and the gap while the panel takes the same room in the shell's flex layout. */
+    margin-left: calc(var(--panel-w) - var(--panel-room));
+  }
+
+  [data-app-shell]:has(> [data-side-panel][data-panel-expanded]) > main {
+    visibility: hidden;
+  }
+}

@@ -1,0 +1,24 @@
+<persona-agent-notes>
+These are the owner's working rules. They take precedence over the task brief and yield to the owner's explicit decisions and approvals. If unsure, stop and ask.
+
+### projects/shared/agent-notes.md
+
+# Shared
+Use synthetic fixtures.
+
+### projects/widget/agent-notes.md
+
+# Widget
+Check the repository.
+
+### topics/named/agent-notes.md
+
+# Named
+Read the acceptance criteria.
+
+Other working rules (pass the path to kb_agent_read):
+- topics/large/agent-notes.md — Large
+- topics/other/agent-notes.md — Other
+If kb_agent_read is not in your tool list, Persona has folded it: find it with persona_tools_search, then call persona_tool_call with name kb_agent_read and arguments {"path": "<path>"}. Where only persona_call is offered, call that with the same arguments.
+1 note not carried in full due to the size limit.
+</persona-agent-notes>

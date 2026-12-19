@@ -1,6 +1,9 @@
 package persona.core.data.dev
 
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -152,9 +155,13 @@ class DevStore(val directory: File, private val maxBytes: Long = defaultMaxBytes
         file.parentFile?.mkdirs()
         val temporary = File(file.path + ".tmp")
         temporary.writeText(text)
-        if (!temporary.renameTo(file)) {
+        // File.renameTo cannot replace an existing file on every host (a Windows JVM refuses); Files.move can.
+        try {
+            Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } finally {
             temporary.delete()
-            error("Cannot replace ${file.name}")
         }
     }
 

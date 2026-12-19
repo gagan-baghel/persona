@@ -10,6 +10,16 @@ vi.hoisted(() => {
 });
 
 const calls = vi.hoisted(() => ({ targets: [] as { scope: string; session?: string; base?: string; target?: string; live?: boolean }[], fail: false }));
+const apiMock = vi.hoisted(() => vi.fn(async (_path: string) => ({ branches: [
+  { name: "main", hash: "a1b2c3d" },
+  { name: "release", hash: "b2c3d4e" },
+  { name: "feature", current: true, hash: "e5f6a7b" },
+  { name: "origin/main", remote: true, hash: "a1b2c3d" },
+] })));
+vi.mock("../../lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/api")>()),
+  api: (path: string) => apiMock(path),
+}));
 vi.mock("../../lib/session-review", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../lib/session-review")>();
   return {
@@ -97,15 +107,45 @@ describe("the review panel opened again", () => {
     expect(calls.targets.at(-1)).toEqual({ scope: "turn", session: "s", target: "76543210fedcba" });
   });
 
-  it("offers This turn beside the other review scopes", async () => {
+  it("offers This turn and Whole session beside the other review scopes", async () => {
     draw({ opened: {} });
     await settle();
-    const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-    expect(tabs).toHaveLength(4);
-    const button = tabs[2];
-    await act(async () => button!.click());
+    const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    expect(tabs).toHaveLength(5);
+    await act(async () => tabs[2]!.click());
     await settle();
     expect(calls.targets.at(-1)).toEqual({ scope: "turn", session: "s" });
+    await act(async () => tabs[3]!.click());
+    await settle();
+    expect(calls.targets.at(-1)).toEqual({ scope: "session", session: "s" });
+  });
+
+  it("lets users freely pick base and target branches in Branch mode", async () => {
+    apiMock.mockClear();
+    draw({ scope: "branch", opened: {} });
+    await settle();
+    const baseBtn = document.querySelector<HTMLButtonElement>("[data-review-branch-base]");
+    const targetBtn = document.querySelector<HTMLButtonElement>("[data-review-branch-target]");
+    expect(baseBtn).toBeTruthy();
+    expect(targetBtn).toBeTruthy();
+
+    await act(async () => baseBtn!.click());
+    await settle();
+    expect(apiMock).toHaveBeenCalledWith("/machines/m/git/branches?cwd=%2Fw");
+    const releaseItem = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((el) => el.textContent?.includes("release"));
+    expect(releaseItem).toBeTruthy();
+    expect(releaseItem!.textContent).toContain("b2c3d4e");
+    await act(async () => releaseItem!.click());
+    await settle();
+    expect(calls.targets.at(-1)).toEqual({ scope: "branch", base: "release" });
+
+    await act(async () => targetBtn!.click());
+    await settle();
+    const featureItem = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((el) => el.textContent?.includes("feature"));
+    expect(featureItem).toBeTruthy();
+    await act(async () => featureItem!.click());
+    await settle();
+    expect(calls.targets.at(-1)).toEqual({ scope: "branch", base: "release", target: "feature" });
   });
 
   it("opens a card's file the review does not list in the files panel instead, preserving back stack", async () => {

@@ -137,6 +137,16 @@ func TestModeChangesAreRecorded(t *testing.T) {
 	if got := st.recorded(); len(got) != 3 || got[2].Applied != db.ModeAppliedResume {
 		t.Fatalf("resume-applied mode change not recorded: %+v", got)
 	}
+
+	mu.Lock()
+	refuse, answer = nil, map[string]any{"ok": true, "applied": "now", "permission_mode": "bypassPermissions"}
+	mu.Unlock()
+	if err := modesCall(d, `{"session_id":"s1","permission_mode":"auto"}`, phone); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.recorded(); len(got) != 4 || got[3].To != "bypassPermissions" || got[3].Applied != db.ModeAppliedNow {
+		t.Fatalf("degraded effective mode not recorded: %+v", got)
+	}
 }
 
 // A pick of the mode the session runs in already changed nothing: no set row, from a node that says how it took effect
@@ -279,5 +289,51 @@ func TestPlanModeEventRecordsActualChoice(t *testing.T) {
 	m.onEvent(proto.EventModeSet, raw)
 	if len(st.recorded()) != 1 {
 		t.Fatal("legacy or unattributed event was recorded")
+	}
+}
+
+// A runtime-reported effective mode that differs from the requested mode is kept once as a runtime observation.
+// Repeating the same observation, reporting the requested mode, or sending an unknown mode adds nothing, and the
+// manager does not broadcast this internal event to the hub.
+func TestRuntimeObservedModeIsRecordedWithoutNoise(t *testing.T) {
+	d := newTestDevices(t)
+	st := &modeChangesStore{memStore: newMemStore()}
+	d.opts.Store = st
+	m := modesMachine(t, d, func() (any, error) { return map[string]any{}, nil })
+	host := d.opts.Hub.(*fakeHost)
+	host.mu.Lock()
+	before := len(host.events)
+	host.mu.Unlock()
+
+	const event = "session.mode_observed"
+	m.onEvent(event, json.RawMessage(`{"session_id":"s1","from":"bypassPermissions","to":"acceptEdits","requested":"bypassPermissions","reason":"mode_drift"}`))
+	rows := st.recorded()
+	if len(rows) != 1 {
+		t.Fatalf("drift rows = %+v, want one", rows)
+	}
+	if got := rows[0]; got.Kind != "runtime_observed" || got.From != "bypassPermissions" || got.To != "acceptEdits" ||
+		got.Reason != "mode_drift" || got.ActorKind != "" || got.DeviceID != "" || got.DeviceName != "" {
+		t.Fatalf("drift row = %+v", got)
+	}
+
+	m.onEvent(event, json.RawMessage(`{"session_id":"s1","from":"bypassPermissions","to":"acceptEdits","requested":"bypassPermissions","reason":"mode_drift"}`))
+	m.onEvent(event, json.RawMessage(`{"session_id":"s1","from":"acceptEdits","to":"bypassPermissions","requested":"bypassPermissions","reason":"mode_drift"}`))
+	m.onEvent(event, json.RawMessage(`{"session_id":"s1","from":"acceptEdits","to":"not-a-mode","requested":"bypassPermissions","reason":"mode_drift"}`))
+	if got := st.recorded(); len(got) != 1 {
+		t.Fatalf("unchanged, matching or invalid observations were recorded: %+v", got)
+	}
+
+	m.onEvent(event, json.RawMessage(`{"session_id":"s1","from":"acceptEdits","to":"default","requested":"bypassPermissions","reason":"mode_drift"}`))
+	rows = st.recorded()
+	if len(rows) != 2 || rows[1].From != "acceptEdits" || rows[1].To != "default" {
+		t.Fatalf("a real observed-mode change was not recorded: %+v", rows)
+	}
+
+	host.mu.Lock()
+	defer host.mu.Unlock()
+	for _, e := range host.events[before:] {
+		if e.Event == event {
+			t.Fatal("the runtime observation was forwarded to the hub")
+		}
 	}
 }

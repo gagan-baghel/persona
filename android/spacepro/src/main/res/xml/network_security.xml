@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android's domain allowlist cannot express private IP ranges. HubHttpClient checks the resolved peer for native
+     HTTP, and authenticated WebViews enforce HTTPS or explicit loopback tunnels at their entry points. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

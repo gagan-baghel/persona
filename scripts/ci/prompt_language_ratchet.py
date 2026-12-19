@@ -25,25 +25,69 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ratchet_base  # noqa: E402
 
-
-def _source_root():
-    configured = os.environ.get("PERSONA_CI_SOURCE_ROOT")
-    if configured:
-        if not Path(configured).is_absolute():
-            raise ValueError("PERSONA_CI_SOURCE_ROOT must be absolute")
-        return Path(configured)
-    return Path(__file__).resolve().parents[2]
-
-
-ROOT = _source_root()
+ROOT = ratchet_base.source_root(__file__)
 SOURCE = "server/internal/prompts"
 BASELINE = "scripts/ci/prompt_language_baseline.json"
 CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
-COMMENT = re.compile(r"{{-?\s*/\*.*?\*/\s*-?}}", re.S)
-ACTION = re.compile(r"{{-?\s*(.*?)\s*-?}}", re.S)
 QUOTED = re.compile(r'"(?:\\.|[^"\\])*"|`[^`]*`', re.S)
-LANGUAGE = re.compile(r"^(?:else\s+)?if\s+.*\.(?:Language|Lang)\b", re.S)
+LANGUAGE = re.compile(r"^(?:else\s+)?if(?:\s+|(?=\()).*\.(?:Language|Lang)\b", re.S)
 INCLUDE = re.compile(r'^template\s+"([^"]+)"\s+\.$')
+
+
+def _extract_actions(text):
+    """Extract non-comment Go template action bodies, respecting quoted/raw strings and comments."""
+    actions = []
+    i, n = 0, len(text)
+    while i < n:
+        start = text.find("{{", i)
+        if start < 0:
+            break
+        j = start + 2
+        if j < n and text[j] == "-":
+            j += 1
+        while j < n and text[j].isspace():
+            j += 1
+        if text.startswith("/*", j):
+            end_comment = text.find("*/", j + 2)
+            if end_comment < 0:
+                break
+            close = text.find("}}", end_comment + 2)
+            if close < 0:
+                break
+            i = close + 2
+            continue
+        body_start = j
+        while j < n:
+            ch = text[j]
+            if ch == '"':
+                j += 1
+                while j < n:
+                    if text[j] == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if text[j] == '"':
+                        j += 1
+                        break
+                    j += 1
+                continue
+            if ch == "`":
+                end_raw = text.find("`", j + 1)
+                if end_raw < 0:
+                    j = n
+                    break
+                j = end_raw + 1
+                continue
+            if text.startswith("}}", j):
+                body = text[body_start:j]
+                if body.endswith("-") and (len(body) == 1 or body[-2].isspace()):
+                    body = body[:-1]
+                actions.append(body.strip())
+                i = j + 2
+                break
+            j += 1
+        else:
+            break
+    return actions
 
 
 def scan(root):
@@ -54,10 +98,10 @@ def scan_texts(texts):
     """The omissions among templates given as {name relative to SOURCE: text}, by directory."""
     direct, includes = set(), {}
     for name, text in texts.items():
-        actions = ACTION.findall(COMMENT.sub("", text))
-        if any(LANGUAGE.match(QUOTED.sub('""', a.strip())) for a in actions):
+        actions = _extract_actions(text)
+        if any(LANGUAGE.match(QUOTED.sub('""', a)) for a in actions):
             direct.add(name)
-        includes[name] = [m.group(1) + ".md" for a in actions if (m := INCLUDE.fullmatch(a.strip()))]
+        includes[name] = [m.group(1) + ".md" for a in actions if (m := INCLUDE.fullmatch(a))]
     localized = set(direct)
     while True:
         expanded = localized | {name for name, refs in includes.items() if any(ref in localized for ref in refs)}
@@ -154,7 +198,7 @@ def main():
     path = ROOT / BASELINE
     # Only a given base holds a changed prompt to the merge base: origin/main is as fresh as the last fetch, and
     # main verification leaves it behind HEAD (scripts/ci/ratchet_base.py).
-    prior_ref = args.base if args.base is not None else os.environ.get("CI_BASE_SHA", "origin/main")
+    prior_ref = args.base or os.environ.get("CI_BASE_SHA") or "origin/main"
     try:
         baseline = decode_baseline(json.loads(path.read_text(encoding="utf-8")))
         actual = scan(ROOT / SOURCE)

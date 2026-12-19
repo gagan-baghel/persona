@@ -26,7 +26,7 @@ const val LauncherSecretReferencesFeature = "launcher_secret_references"
 val AssignPurposes = listOf("assistant", "agent.new")
 
 /**
- * "Add model provider" (docs/integrations/launchers.md "API" "Adding from an extension"): a provider kept by the hub (gateway, key sealed there, models),
+ * "Add model provider" (docs/integrations/launchers.md "API" "Adding from extensions"): a provider kept by the hub (gateway, key sealed there, models),
  * typed in or taken from an extension's preset. Bound to the active pairing, like model configuration.
  */
 interface ProviderSetup {
@@ -99,6 +99,9 @@ interface ProviderSetup {
     /** `POST /api/v1/launchers/import`: the ticked [providers]; the hub reads the keys on the machine again itself. */
     suspend fun import(machine: String, providers: List<String>, alias: String? = null): LauncherImportResult = throw UnsupportedOperationException()
 
+    /** `PUT /api/v1/launchers/{name}` with `{"default_permission_mode": mode}` (e.g. Cursor default permission mode). */
+    suspend fun setDefaultPermissionMode(name: String, mode: String): HubLauncher = throw UnsupportedOperationException()
+
     /** `POST /api/v1/launchers/import/parse`: drafts from a pasted configuration; nothing is read on a computer or saved. */
     suspend fun parse(text: String): ProviderPasteResult = throw UnsupportedOperationException()
 }
@@ -130,6 +133,8 @@ data class HubLauncher(
     @SerialName("machines") val machines: List<String> = emptyList(),
     @SerialName("hidden") val hidden: Boolean = false,
     @SerialName("models") val models: List<PresetModel> = emptyList(),
+    /** Full gateway catalog for the settings browser; [models] is the durable checked selection. */
+    @SerialName("catalog_models") val catalogModels: List<PresetModel> = emptyList(),
     /** "" made by hand, "zshrc:<alias>@<machine>", "preset:<id>". */
     @SerialName("origin") val origin: String? = null,
     /** The detail's: each machine's function body, keys masked. */
@@ -170,6 +175,8 @@ data class HubLauncher(
     @SerialName("machine_key_references") val machineKeyReferences: Map<String, SecretReference> = emptyMap(),
     /** Managed execution channel this launcher is a read-only alias of (docs/assistant/execution-spec.md). */
     @SerialName("channel") val channel: String? = null,
+    /** Default permission mode applied when starting a new Cursor session without an explicit mode. */
+    @SerialName("default_permission_mode") val defaultPermissionMode: String? = null,
 ) {
     val managed: Boolean get() = ProtocolCompatibility.managedProvider(source)
     val isChannelAlias: Boolean get() = !channel.isNullOrBlank()

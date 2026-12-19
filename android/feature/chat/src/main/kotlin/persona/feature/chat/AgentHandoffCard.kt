@@ -6,12 +6,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -22,26 +26,35 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.Instant
+import java.time.ZoneId
+import persona.core.contracts.PaseoAgent
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
+import persona.core.contracts.TraeCliDisplayName
 import persona.core.contracts.UsageLimitWhen
+import persona.core.contracts.isTraeCliId
+import persona.core.designsystem.AgentMarkKind
 import persona.core.designsystem.JCard
 import persona.core.designsystem.JIcon
 import persona.core.designsystem.JStatusDot
 import persona.core.designsystem.LocalizedFormats
 import persona.core.designsystem.PersonaTheme
-import persona.core.designsystem.text
 import persona.core.designsystem.Status
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.currentLocale
-import java.time.ZoneId
 import persona.core.designsystem.icons.PersonaIcons
+import persona.core.designsystem.knownAgentMark
+import persona.core.designsystem.text
 import persona.core.domain.lines.ApiErrorInfo
+import persona.core.domain.lines.CollaborationCalls
+import persona.core.domain.models.ExecutionRules
 import persona.core.domain.tasks.AgentHandoff
 import persona.core.domain.tasks.AssistantLines
 import persona.core.domain.tasks.DispatchHint
 import persona.core.domain.tasks.HandoffWake
+import persona.core.domain.tasks.HandoffTodoSync
 import persona.core.domain.tasks.PlannedHandoff
+import persona.core.domain.tasks.PrerequisiteWait
 import persona.core.domain.tasks.StartCause
 import persona.core.domain.tasks.StartFailurePlain
 import persona.core.domain.tasks.feedWake
@@ -56,16 +69,46 @@ import persona.core.domain.tasks.taskHandoffs
 internal fun DispatchHandoffCards(hint: DispatchHint, host: AssistantTaskHost) {
     val todos by host.tasks.todos.collectAsStateWithLifecycle()
     val plans by host.tasks.plans.collectAsStateWithLifecycle()
+    val todosById = remember(todos) { todos.associateBy { it.id } }
     val ready by host.tasks.todosReady.collectAsStateWithLifecycle()
-    val handoffs = hint.tasks.flatMap { task ->
-        val todo = task.todoId?.let { id -> todos.firstOrNull { it.id == id } }
-        taskHandoffs(
-            todo,
-            PlannedHandoff(task.key ?: task.todoId ?: task.title, task.title, task.error, task.todoId, task.placementWait),
-            feedWake(task.wake),
-            plans,
-            ready,
-        )
+    val history by host.tasks.todoHistory.collectAsStateWithLifecycle()
+    val writeSeq by host.tasks.todoWriteSeq.collectAsStateWithLifecycle()
+    val refreshing by host.tasks.todoRefreshing.collectAsStateWithLifecycle()
+    val legacyConfirmed by host.tasks.todoLegacyConfirmed.collectAsStateWithLifecycle()
+    val legacyVersion by host.tasks.todoLegacyVersion.collectAsStateWithLifecycle()
+    val missingKey = hint.tasks.mapNotNull { it.todoId }.distinct().joinToString("|")
+    LaunchedEffect(missingKey) {
+        for (task in hint.tasks) host.tasks.ensureTodo(task.todoId, task.todoWriteSeq)
+    }
+    val handoffs = key(legacyVersion) {
+        hint.tasks.flatMap { task ->
+            val todo = task.todoId?.let(todosById::get)
+            taskHandoffs(
+                todo,
+                PlannedHandoff(
+                    key = task.key ?: task.todoId ?: task.title,
+                    title = task.title,
+                    error = task.error,
+                    todoId = task.todoId,
+                    todoWriteSeq = task.todoWriteSeq,
+                    placementWait = task.placementWait,
+                    binding = task.binding,
+                    prerequisiteWait = task.prerequisiteWait,
+                ),
+                feedWake(task.wake),
+                plans,
+                ready,
+                hasOlderTodos = history.managers.isNotEmpty(),
+                sync = HandoffTodoSync(
+                    loaded = ready,
+                    syncedWriteSeq = writeSeq,
+                    refreshPending = refreshing,
+                    legacyRefetchDone = task.todoId != null && task.todoId in legacyConfirmed,
+                    legacyElapsedMs = task.todoId?.let { host.tasks.missingElapsedMs(it) } ?: 0L,
+                ),
+                todosById = todosById,
+            )
+        }
     }
     AgentHandoffCards(handoffs, host, Modifier.testTag("assistant-dispatch-hint"))
 }
@@ -102,7 +145,8 @@ internal fun AgentHandoffCard(handoff: AgentHandoff, host: AssistantTaskHost, mo
     val title = session?.title?.trim()?.takeIf { it.isNotEmpty() }
         ?: handoff.agentTitle?.trim()?.takeIf { it.isNotEmpty() }
         ?: handoff.title.ifBlank { stringResource(R.string.chat_tasks_default_title) }
-    JCard(modifier.semantics(mergeDescendants = true) {}, onClick = open, padding = Tokens.Space.l) {
+    JCard(modifier.heightIn(min = Tokens.MinTouch.android).semantics(mergeDescendants = true) {},
+        onClick = open, padding = Tokens.Space.l) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.m)) {
             Box(Modifier.size(Tokens.Size.wellXS).clip(CircleShape).background(palette.sunken), contentAlignment = Alignment.Center) {
                 JIcon(PersonaIcons.followOn, decorative = true, size = Tokens.Size.iconXS, tint = palette.ink)
@@ -110,13 +154,71 @@ internal fun AgentHandoffCard(handoff: AgentHandoff, host: AssistantTaskHost, mo
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
                     Text(title, Modifier.weight(1f, fill = false), style = PersonaTheme.type.bodyStrong, color = palette.ink,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        maxLines = if (host.collaborationRolesEnabled) 2 else 1, overflow = TextOverflow.Ellipsis)
                     HandoffBadge(handoff.wake)
                 }
+                if (host.collaborationRolesEnabled) HandoffBindingLine(handoff, session)
                 HandoffMeta(handoff, session, agent, closed)
             }
             if (interactive) JIcon(PersonaIcons.open, decorative = true, size = Tokens.Size.iconXS, tint = palette.ink2)
         }
+    }
+}
+
+@Composable
+private fun HandoffBindingLine(handoff: AgentHandoff, session: Session?) {
+    val binding = handoff.binding
+    val catalogs = LocalCollaborationRoles.current?.catalog
+    val resolved = remember(binding, catalogs) {
+        binding?.let { bound ->
+            CollaborationCalls.resolveRole(CollaborationCalls.RoleIdentity(
+                handle = bound.handle,
+                displayName = bound.role?.takeIf { it != bound.handle },
+                engine = bound.agent,
+            ), catalogs)
+        }
+    }
+    // The role strings below already carry the leading "@"; a resolved unknown handle arrives as "@write".
+    val role = (resolved?.name ?: binding?.role)?.trim()?.removePrefix("@")?.takeIf(String::isNotEmpty)
+    val reportedLauncher = binding?.takeIf { it.agent == handoff.reportedAgent }?.launcher
+    val agent = when {
+        session?.isCodex == true -> "Codex"
+        else -> session?.let { executionAgentName(it.agent, it.launcher, it.agentLabelHint) }
+            ?: executionAgentName(handoff.reportedAgent, reportedLauncher)
+            ?: executionAgentName(binding?.agent, binding?.launcher, allowLauncherOnly = true)
+    }
+    val label = when {
+        role != null && agent != null -> stringResource(R.string.chat_handoff_role_and_agent, role, agent)
+        role != null -> stringResource(R.string.chat_handoff_role, role)
+        else -> agent ?: return
+    }
+    Text(label, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2,
+        maxLines = 2, overflow = TextOverflow.Ellipsis)
+}
+
+/** The reported product name, without inferring the Agent from its model or naming its hosting engine. */
+private fun executionAgentName(
+    agent: String?,
+    launcher: String?,
+    label: String? = null,
+    allowLauncherOnly: Boolean = false,
+): String? {
+    val reported = agent?.trim()?.takeUnless { it.isEmpty() || it.equals("unknown", ignoreCase = true) }
+    val provider = launcher?.trim()?.takeIf(String::isNotEmpty)
+    val named = label?.trim()?.takeUnless {
+        it.isEmpty() || it.equals(PaseoAgent, ignoreCase = true) || it.equals("unknown", ignoreCase = true)
+    }
+    val product = if (reported.equals(PaseoAgent, ignoreCase = true)) provider else reported
+    val candidate = product ?: named ?: provider.takeIf { allowLauncherOnly }
+    if (isTraeCliId(candidate)) return TraeCliDisplayName
+    return when (val mark = knownAgentMark(candidate)) {
+        AgentMarkKind.Claude -> ExecutionRules.runtimeLabel("claude")
+        AgentMarkKind.Trae -> "TRAE"
+        AgentMarkKind.Gemini -> "Gemini CLI"
+        AgentMarkKind.Dsh -> "DSH"
+        AgentMarkKind.Antigravity -> named ?: ExecutionRules.runtimeLabel("agy")
+        null -> named ?: if (candidate == "omp") ExecutionRules.runtimeLabel(candidate) else product
+        else -> mark.name
     }
 }
 
@@ -181,15 +283,22 @@ private fun HandoffMeta(handoff: AgentHandoff, session: Session?, agent: Boolean
     }
     val failure = handoff.failure
     val placementWait = handoff.placementWait
+    val prerequisiteWait = handoff.prerequisiteWait
     val (words, color) = when {
         failure != null -> startFailureCardLine(failure) to palette.danger.text
         handoff.ended && handoff.todoId != null -> stringResource(R.string.chat_handoff_closed) to palette.ink3
         handoff.ended -> stringResource(R.string.chat_handoff_gone) to palette.ink3
         placementWait != null -> placementWait to palette.ink2
+        prerequisiteWait != null -> prerequisiteWait.displayText() to palette.ink2
         else -> stringResource(R.string.chat_tasks_now_starting) to palette.ink3
     }
     Text(words, style = PersonaTheme.type.caption, color = color, maxLines = 2, overflow = TextOverflow.Ellipsis)
 }
+
+@Composable
+internal fun PrerequisiteWait.displayText(): String =
+    if (titles.isEmpty()) stringResource(R.string.chat_tasks_waiting_for_other_tasks)
+    else stringResource(R.string.chat_tasks_waiting_for_named_tasks, titles.joinToString(stringResource(R.string.chat_tasks_list_separator)))
 
 @Composable
 private fun lastActive(at: Instant, now: Instant): String {

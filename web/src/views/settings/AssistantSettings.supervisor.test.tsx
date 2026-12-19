@@ -7,10 +7,11 @@ vi.mock("../../ui/Markdown", () => ({ Markdown: () => null }));
 vi.mock("../../lib/managers", () => ({
   useRoster: () => ({ default: "assistant", managers: [{ id: "assistant", name: "Personal" }] }),
   managerOrder: (r: { managers: unknown[] }) => r.managers,
+  managerOf: () => null,
 }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }), PersonaAvatar: () => null }));
 vi.mock("./Skills", () => ({ SkillsGroup: () => null }));
-vi.mock("../../lib/store", () => ({ useStore: () => [], refreshAssistant: vi.fn() }));
+vi.mock("../../lib/store", () => ({ useStore: () => [], refreshAssistant: vi.fn(), onHubEvent: () => () => {} }));
 vi.mock("../../ui/atoms", async (original) => ({ ...await original<typeof import("../../ui/atoms")>(), toast: vi.fn() }));
 import { initI18n, t } from "../../i18n";
 import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
@@ -66,8 +67,9 @@ async function click(node: HTMLElement) { await act(async () => { node.click(); 
 it("shows the hub's value, off by default, with the sentence saying what it does", async () => {
   await render();
   expect(row()!.getAttribute("aria-checked")).toBe("false");
-  expect(host.textContent).toContain("Off by default: a built-in background supervisor follows up and reviews the tasks Persona hands out");
-  expect(host.textContent).toContain("turn this on and the main chat does that itself");
+  // #28246 (#28196) put the hint in the "On: … Off (default): …" form; each half says what that position does.
+  expect(host.textContent).toContain("Off (default): A separate chat follows the tasks while the main chat stays available to you.");
+  expect(host.textContent).toContain("On: The main chat checks progress and reviews the tasks it hands out.");
   expect(modelLink()?.getAttribute("href")).toContain("assistant.supervise");
 });
 

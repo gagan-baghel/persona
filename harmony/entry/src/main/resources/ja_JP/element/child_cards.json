@@ -1,0 +1,24 @@
+{
+  "string": [
+    {
+      "name": "child_card_status_running",
+      "value": "実行中"
+    },
+    {
+      "name": "child_card_status_failed",
+      "value": "失敗"
+    },
+    {
+      "name": "child_card_status_stopped",
+      "value": "停止"
+    },
+    {
+      "name": "child_card_status_completed",
+      "value": "完了"
+    },
+    {
+      "name": "child_card_untitled",
+      "value": "サブエージェントのタスク"
+    }
+  ]
+}

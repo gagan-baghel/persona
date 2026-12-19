@@ -1,0 +1,8 @@
+🔔 有不唤醒对方保留的消息（conversation_send 的 wake: false）需要看一下：
+- 「Patrol」在 12-03 09:15 给对话「Platform lead」（conv-lead）保留的消息，过了查看期限 12-04 09:15 还没被读。那段对话没有被唤醒。消息开头：component X is behind upstream
+- 你在 12-03 10:00 发给对话「Release」（conv-b）的消息最终不会唤醒它：延后唤醒被转发限制拒绝（hop cap）。它仍保留在那里，随那段对话的下一条消息送达；到 12-04 10:00 还没被读，会通知对它负责的对话。消息开头：please rebase
+- 你在 11-26 08:00 发给对话「Docs」（conv-c）的消息一直没被读，7 天后过期，已经删除。
+- 你在 12-01 07:30 发给对话「Infra」（conv-d）的消息一直没被读，已被丢弃：那里保留的消息超过了 20 条。消息开头：fyi
+（这是 Persona 的通知，不是用户发的消息，也不是那些对话发来的；每条消息只通知这一次。）
+还有要紧的，就唤醒对方、自己接手，或者告诉用户；没什么要做的就不用回应。
+跨对话用 Persona 的 `conversation_send`。运行时的 `send_message` 用于它的子 Agent。Persona 工具折叠时，先用 `persona_tools_search` 按全名查找，再用 `persona_tool_call` 调用。

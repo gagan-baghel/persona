@@ -36,16 +36,23 @@ func (n *Node) restoreUsageWindows(now time.Time) {
 			return
 		}
 		count := len(accounts)
+		sanitized := false
 		var at time.Time
 		for source, a := range accounts {
 			if !validUsageSampleTime(a.SampledAt, now) {
 				delete(accounts, source)
-			} else if a.SampledAt.After(at) {
+				continue
+			}
+			if sanitizeClaudeDetailsAccount(&a) {
+				accounts[source] = a
+				sanitized = true
+			}
+			if a.SampledAt.After(at) {
 				at = a.SampledAt
 			}
 		}
 		st.mu.Lock()
-		st.dirty = len(accounts) != count
+		st.dirty = len(accounts) != count || sanitized
 		if len(accounts) != 0 {
 			st.accounts, st.at, st.scanRestored = accounts, at, true
 		}
@@ -55,10 +62,17 @@ func (n *Node) restoreUsageWindows(now time.Time) {
 
 // Replace the map under mu so the writer can use it after releasing mu.
 func (st *usageWindowsState) setAccounts(accounts map[string]proto.UsageNodeAccount, at time.Time) {
+	for key, account := range accounts {
+		normalizeAgyUsageTitle(&account.UsageAccount)
+		accounts[key] = account
+	}
 	st.dirty = st.dirty || !maps.EqualFunc(st.accounts, accounts, func(a, b proto.UsageNodeAccount) bool {
 		return reflect.DeepEqual(a, b)
 	})
 	st.accounts, st.at = accounts, at
+	if st.builtinAgyInferred && !hasBuiltinAgyNamedOrKeyedEntry(accounts) {
+		st.builtinAgyInferred = false
+	}
 }
 
 func (st *usageWindowsState) copyAccounts() map[string]proto.UsageNodeAccount {

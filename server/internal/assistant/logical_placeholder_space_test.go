@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -8,157 +10,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"sync"
+	"strings"
 	"testing"
-	"time"
 
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// logicalSpaceMemStore is an in-memory Store implementing logicalConversationStore,
-// conversationSpaceStore, and track lookup so logicalDevices offline-placeholder space
-// isolation tests always run (including under go test -race without Postgres).
-type logicalSpaceMemStore struct {
-	*fleetMem
-	mu         sync.Mutex
-	logical    []db.LogicalConversation
-	spaces     map[string]string
-	tracks     []db.Track
-	trackKinds []db.TrackKind
-	spaceErr   error
-}
-
-var (
-	_ logicalConversationStore = (*logicalSpaceMemStore)(nil)
-	_ conversationSpaceStore   = (*logicalSpaceMemStore)(nil)
-	_ trackStore               = (*logicalSpaceMemStore)(nil)
-	_ trackKindStore           = (*logicalSpaceMemStore)(nil)
-)
-
-func (st *logicalSpaceMemStore) Tracks(context.Context) ([]db.Track, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return slices.Clone(st.tracks), nil
-}
-
-func (st *logicalSpaceMemStore) TrackKinds(context.Context) ([]db.TrackKind, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return slices.Clone(st.trackKinds), nil
-}
-
-func (st *logicalSpaceMemStore) NoteConversationSpaces(_ context.Context, rows []db.ConversationSpace) error {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if st.spaces == nil {
-		st.spaces = map[string]string{}
-	}
-	for _, r := range rows {
-		if existing, ok := st.spaces[r.SessionID]; !ok || existing == "" {
-			st.spaces[r.SessionID] = r.Space
-		}
-	}
-	return nil
-}
-
-func (st *logicalSpaceMemStore) ConversationSpaces(_ context.Context, sessions []string) (map[string]string, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	if st.spaceErr != nil {
-		return nil, st.spaceErr
-	}
-	out := map[string]string{}
-	for _, id := range sessions {
-		if sp, ok := st.spaces[id]; ok {
-			out[id] = sp
-		}
-	}
-	return out, nil
-}
-
-func (st *logicalSpaceMemStore) LogicalConversations(context.Context) ([]db.LogicalConversation, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	out := make([]db.LogicalConversation, len(st.logical))
-	for i, c := range st.logical {
-		c.Segments = slices.Clone(c.Segments)
-		out[i] = c
-	}
-	return out, nil
-}
-
-func (st *logicalSpaceMemStore) LogicalConversation(_ context.Context, machine, session string) (*db.LogicalConversation, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	for i := range st.logical {
-		c := st.logical[i]
-		if c.MachineID == machine && c.SessionID == session {
-			cp := c
-			cp.Segments = slices.Clone(c.Segments)
-			return &cp, nil
-		}
-		for _, seg := range c.Segments {
-			if seg.MachineID == machine && seg.SessionID == session {
-				cp := c
-				cp.Segments = slices.Clone(c.Segments)
-				return &cp, nil
-			}
-		}
-	}
-	return nil, nil
-}
-
-func (st *logicalSpaceMemStore) AdoptConversationAliases(context.Context, string, string, string, string, string, []string) error {
-	return nil
-}
-func (st *logicalSpaceMemStore) CheckConversationEpoch(context.Context, string, string, int64) (*db.LogicalConversation, error) {
-	return nil, db.ErrConversationEpoch
-}
-func (st *logicalSpaceMemStore) AcquireConversationLease(context.Context, db.ConversationLeaseRequest) (*db.ConversationLease, *db.LogicalConversation, error) {
-	return nil, nil, db.ErrConversationEpoch
-}
-func (st *logicalSpaceMemStore) RenewConversationLease(context.Context, *db.ConversationLease, time.Duration) (time.Time, error) {
-	return time.Time{}, db.ErrConversationLeaseLost
-}
-func (st *logicalSpaceMemStore) ReleaseConversationLease(context.Context, *db.ConversationLease) error {
-	return nil
-}
-func (st *logicalSpaceMemStore) BeginConversationSwitch(context.Context, string, string, db.ConversationSwitch) error {
-	return nil
-}
-func (st *logicalSpaceMemStore) PrepareConversationSegment(context.Context, string, string, string, conversationlog.Segment, db.SegmentRoute, int) error {
-	return nil
-}
-func (st *logicalSpaceMemStore) ActivateConversationSegment(context.Context, string, string, string, int64) error {
-	return nil
-}
-func (st *logicalSpaceMemStore) ResolveConversationSwitch(context.Context, string, string, string, string, string) error {
-	return nil
-}
-func (st *logicalSpaceMemStore) ConversationSwitch(context.Context, string, string, string) (*db.ConversationSwitch, error) {
-	return nil, nil
-}
-func (st *logicalSpaceMemStore) ObserveConversationSource(context.Context, string, string, string) error {
-	return nil
-}
-func (st *logicalSpaceMemStore) ObserveConversationRevision(context.Context, string, string, int64) error {
-	return nil
-}
-func (st *logicalSpaceMemStore) ConversationSegmentClosed(context.Context, string) error { return nil }
-func (st *logicalSpaceMemStore) EnqueueConversationInput(context.Context, string, string, string, int64, json.RawMessage) error {
-	return nil
-}
-func (st *logicalSpaceMemStore) ConversationInputReceipt(context.Context, string, string, string, json.RawMessage) (string, error) {
-	return "", nil
-}
-func (st *logicalSpaceMemStore) ClaimConversationInput(context.Context, string, string, int64) (*db.ConversationInput, error) {
-	return nil, nil
-}
-func (st *logicalSpaceMemStore) ResolveConversationInput(context.Context, string, string, string, string) error {
-	return nil
-}
 
 func switchedLogical(machine, rootID, activeSegID string) db.LogicalConversation {
 	return db.LogicalConversation{
@@ -166,18 +24,11 @@ func switchedLogical(machine, rootID, activeSegID string) db.LogicalConversation
 		SessionID: rootID,
 		Epoch:     2,
 		Revision:  200,
-		Segments: []conversationlog.Segment{
+		Segments: []logwire.Segment{
 			placeholderSegment("seg-1", 1, machine, rootID, "claude", "retired"),
 			placeholderSegment("seg-2", 2, machine, activeSegID, "codex", "active"),
 		},
 	}
-}
-
-// placeholderSegment is one segment of switchedLogical, built from the documented zero (archguard's out-literal rule).
-func placeholderSegment(id string, ordinal int, machine, session, engine, state string) conversationlog.Segment {
-	var s conversationlog.Segment
-	s.ID, s.Ordinal, s.MachineID, s.SessionID, s.Engine, s.State = id, ordinal, machine, session, engine, state
-	return s
 }
 
 func TestLogicalDevicesOfflinePlaceholderSpaceIsolationAndFailClosed(t *testing.T) {
@@ -195,12 +46,10 @@ func TestLogicalDevicesOfflinePlaceholderSpaceIsolationAndFailClosed(t *testing.
 		unknownTag        = "unknown-secret-tag"
 		unknownDraft      = "Synthetic unknown-space draft"
 	)
-
 	f := newFakeHub()
 	f.hello.Assistant.MachineID = "box"
 	f.hello.Assistant.Machines = []string{"box"}
 	f.devices = []Device{{ID: "box", Home: "/home/u"}}
-
 	physical := newFleetDevs()
 	physical.add("box", "Computer")
 	physical.setSessions("box", []proto.Session{
@@ -213,7 +62,6 @@ func TestLogicalDevicesOfflinePlaceholderSpaceIsolationAndFailClosed(t *testing.
 		{SessionID: "dir-6", Cwd: "/home/u/.persona/assistant", Status: proto.StatusIdle},
 		{SessionID: "coding-1", Cwd: "/code/example", Status: proto.StatusWorking},
 	})
-
 	kindCfg, err := json.Marshal(validKind())
 	if err != nil {
 		t.Fatal(err)
@@ -256,11 +104,10 @@ func TestLogicalDevicesOfflinePlaceholderSpaceIsolationAndFailClosed(t *testing.
 	}); err != nil {
 		t.Fatal(err)
 	}
-
 	s := New(Options{Hub: f, Devices: physical, Store: func() Store { return st }, Logf: t.Logf})
 	s.devs = &logicalDevices{Devices: physical, s: s}
 	s.logicalChanged()
-	s.fleet.rep.sessions = map[string]SessionView{
+	s.fleet.rep.got, s.fleet.rep.sessions = true, map[string]SessionView{
 		"main":               {Title: "Persona"},
 		"dir-7":              {Title: "Direction 7"},
 		"dir-8":              {Title: "Direction 8"},
@@ -271,7 +118,6 @@ func TestLogicalDevicesOfflinePlaceholderSpaceIsolationAndFailClosed(t *testing.
 		"seg-health-offline": {Title: segHealthTitle},
 		"unknown-offline":    {Title: unknownTitle, Tags: []string{unknownTag}, Undelivered: []proto.UndeliveredMessage{{ID: "u-u", Text: unknownDraft}}},
 	}
-
 	// Verify real logicalDevices.Session preserves/recovers Space on offline placeholders.
 	for _, tc := range []struct {
 		id        string
@@ -290,7 +136,6 @@ func TestLogicalDevicesOfflinePlaceholderSpaceIsolationAndFailClosed(t *testing.
 			t.Fatalf("logicalDevices.Session(%q).Space = %q, want %q", tc.id, row.Space, tc.wantSpace)
 		}
 	}
-
 	get := func(role, path string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		if role != "" {
@@ -314,14 +159,12 @@ func TestLogicalDevicesOfflinePlaceholderSpaceIsolationAndFailClosed(t *testing.
 		}
 		return ids
 	}
-
 	secretTokens := []string{
 		"health-offline", healthTitle, healthTag, healthUndelivered,
 		"track-offline", trackTitle, trackTag, trackUndelivered,
 		"seg-health-offline", segHealthTitle,
 		"unknown-offline", unknownTitle, unknownTag, unknownDraft,
 	}
-
 	// 1. Default space: device and extension both see main + all 9 unarchived pinned directions,
 	//    and neither leaks Health, custom track, segment-noted Health, or unknown-space placeholders.
 	wantDefault := []string{"main", "dir-1", "dir-2", "dir-3", "dir-4", "dir-5", "dir-6", "dir-7", "dir-8", "dir-9"}
@@ -339,7 +182,6 @@ func TestLogicalDevicesOfflinePlaceholderSpaceIsolationAndFailClosed(t *testing.
 			}
 		}
 	}
-
 	// 2. Health space: device sees both health-offline and seg-health-offline; extension sees zero rows and zero secrets.
 	wHealthDev := get("", "/api/v1/assistant?space=health")
 	if wHealthDev.Code != http.StatusOK {
@@ -360,7 +202,6 @@ func TestLogicalDevicesOfflinePlaceholderSpaceIsolationAndFailClosed(t *testing.
 			t.Fatalf("extension ?space=health leaked %q: %s", secret, wHealthExt.Body)
 		}
 	}
-
 	// 3. Custom track space: device sees track-offline; extension sees zero rows and zero secrets.
 	wTrackDev := get("", "/api/v1/assistant?space="+trackSlug)
 	if wTrackDev.Code != http.StatusOK {
@@ -381,7 +222,6 @@ func TestLogicalDevicesOfflinePlaceholderSpaceIsolationAndFailClosed(t *testing.
 			t.Fatalf("extension ?space=%s leaked %q: %s", trackSlug, secret, wTrackExt.Body)
 		}
 	}
-
 	// 4. Extension feed access fails closed for Health, custom track, and unknown-space placeholders.
 	for _, id := range []string{"health-offline", "track-offline", "seg-health-offline", "unknown-offline"} {
 		wFeed := get(roleExtension, "/api/v1/assistant/conversations/"+id+"/feed")
@@ -389,7 +229,6 @@ func TestLogicalDevicesOfflinePlaceholderSpaceIsolationAndFailClosed(t *testing.
 			t.Fatalf("extension feed for %s = %d %s, want 404", id, wFeed.Code, wFeed.Body)
 		}
 	}
-
 	// 5. Unknown-space placeholder must never be poisoned into assistant_conversation_spaces as default space "".
 	decorated := s.decorated("box")
 	s.conversationSpacesListed("box", decorated)
@@ -400,7 +239,16 @@ func TestLogicalDevicesOfflinePlaceholderSpaceIsolationAndFailClosed(t *testing.
 	if poisoned {
 		t.Fatalf("conversationSpacesListed poisoned unknown-offline into assistant_conversation_spaces")
 	}
-
+	// 5b. Direction-level notices (#35196): the unresolved placeholder is an unknown space, so its leader_down and
+	// direction_idle lines are masked (leader_stuck renders through the same noticePrivate); dir-7, noted main, is not.
+	for id, masked := range map[string]bool{"unknown-offline": true, "dir-7": false} {
+		for _, kind := range []string{sigLeaderDown, sigDirectionIdle} {
+			g := superviseSignal{To: "main", RaisedBy: id, Kind: kind, Key: kind, Detail: "Secret " + kind}
+			if e, ok, _ := s.digestEntryRecheck(ctx, g, "", true); !ok || s.noticePrivate(ctx, "", id) != masked || strings.Contains(e.Detail, "Secret") == masked {
+				t.Fatalf("%s %s: masked %v, entry %+v", id, kind, s.noticePrivate(ctx, "", id), e)
+			}
+		}
+	}
 	// 6. Store lookup failure fails closed for uncached logical placeholders (never treated as default space "").
 	st.mu.Lock()
 	st.logical = append(st.logical, switchedLogical("box", "err-offline", "seg-err-active"))

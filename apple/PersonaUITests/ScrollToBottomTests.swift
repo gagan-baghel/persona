@@ -42,9 +42,15 @@ final class ScrollToBottomTests: XCTestCase {
         continueAfterFailure = true
     }
 
-    private func hub(_ name: String) throws -> String {
-        guard let h = ProcessInfo.processInfo.environment[name] else { throw XCTSkip("needs \(name)") }
-        return h
+    /// Each hub's scripts/mock/mock_hub.py flags (the class comment): the reason a missing hub skips with, and what a run
+    /// that starts the mocks itself (the nightly UI run) reads.
+    private static let hubFlags = ["PERSONA_MOCK_HUB": "MOCK_STREAM=1 MOCK_LONG_HISTORY=1 MOCK_AGENTS=1",
+                                   "PERSONA_RUN_HUB": "MOCK_ASSISTANT_RUN=1",
+                                   "PERSONA_LONG_RUN_HUB": "MOCK_ASSISTANT_RUN=1 MOCK_LONG_ASSISTANT=1",
+                                   "PERSONA_TALL_HUB": "MOCK_TALL_HISTORY=1 MOCK_STREAM=1"]
+
+    private func hub(_ name: String, flags: String? = nil) throws -> String {
+        try UITestHub.url(name, flags: flags ?? Self.hubFlags[name] ?? "")
     }
 
     private func launch(_ hub: String, chat: String, assistant: Bool, _ extra: [String] = []) {
@@ -248,6 +254,11 @@ final class ScrollToBottomTests: XCTestCase {
         consistent("3 opened", opened)
         work.tap() // fold
         let folded = record("3 folded", seconds: 5, shots: 2)
+        // Drawn, not only told: folded to less than a screen, the lazy list could draw nothing at all while it reported its
+        // rows, at the newest end and following (`ContentInk`).
+        let ink = ContentInk.now
+        print(String(format: "INK testC folded %.4f", ink))
+        XCTAssertGreaterThanOrEqual(ink, ContentInk.blank, "folded: the chat is blank (ink \(ink))")
         let r = try XCTUnwrap(folded.last?.r)
         XCTAssertTrue(r.mode == "following" && r.newest && !(r.frozen ?? true), "folded: at the newest, following:\n\(describe(folded))")
         XCTAssertFalse(r.arrow ?? true, "folded: no ↓")
@@ -354,7 +365,8 @@ final class ScrollToBottomTests: XCTestCase {
 
     /// 9. A chat shorter than the screen: there is nothing to scroll, the arrow never shows, it keeps following.
     func testI_ShortChat() throws {
-        launch(try hub("PERSONA_RUN_HUB"), chat: Self.main, assistant: true)
+        // The one-screen chat: the run hub started with MOCK_ASSISTANT_RUN=alone, not the others' =1.
+        launch(try hub("PERSONA_RUN_HUB", flags: "MOCK_ASSISTANT_RUN=alone"), chat: Self.main, assistant: true)
         drag(from: 0.4, to: 0.6)
         let s = record("9 short chat", seconds: 6, shots: 1)
         XCTAssertFalse(s.contains { $0.r.arrow ?? false }, "↓ in a chat that fits on one screen:\n\(describe(s))")

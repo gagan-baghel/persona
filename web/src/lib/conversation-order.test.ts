@@ -25,4 +25,13 @@ describe("conversation order", () => {
     expect(conversationOrderAfterStep(rows, ["elsewhere"], "a", 1)).toEqual(["b", "a", "c", "d", "elsewhere"]);
     expect(conversationOrderAfterStep(rows, ["elsewhere"], "a", -1)).toEqual(["a", "b", "c", "d", "elsewhere"]);
   });
+
+  it("preserves hidden pinned slots in place when reordering visible ordinary rows (#31269)", () => {
+    const visible = ["a", "c", "d"].map((session_id) => ({ session_id }));
+    // Saved order had "b" between "a" and "c", plus "elsewhere" from another client at the tail.
+    expect(conversationOrderAfterMove(visible, ["a", "b", "c", "d", "elsewhere"], "d", "c")).toEqual(["a", "b", "d", "c", "elsewhere"]);
+    expect(conversationOrderAfterStep(visible, ["a", "b", "c", "d", "elsewhere"], "c", 1)).toEqual(["a", "b", "d", "c", "elsewhere"]);
+    // When "b" was originally at index 0 before "a", moving "d" before "c" keeps "b" anchored before "a".
+    expect(conversationOrderAfterMove(visible, ["b", "a", "c", "d"], "d", "c")).toEqual(["b", "a", "d", "c"]);
+  });
 });

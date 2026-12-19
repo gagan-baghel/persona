@@ -8,9 +8,9 @@ struct ExtensionsView: View {
     @Environment(AppModel.self) private var app
     @State private var page = ExtensionsModel()
     @State private var cardLink: LinkTarget?
-    @State private var settingsSlots: ExtensionSlots?
 
     var body: some View {
+        let source = ExtensionSlots.source(app)
         SettingsForm {
             // Extension Market (docs/extensions/extensions.md「Extension marketplace」): only with a hub that has markets; first,
             // above the installed ones (#5017).
@@ -25,9 +25,7 @@ struct ExtensionsView: View {
                     .bareListRow()
                 }
             }
-            if let settingsSlots {
-                ExtensionSlotsSettingsSection(link: $cardLink, slots: settingsSlots)
-            }
+            ExtensionSlotsSettingsSection(link: $cardLink)
             if let plugins = page.plugins, plugins.isEmpty {
                 Section {
                     EmptyStateView(symbol: Theme.Icon.plugins, title: String(localized: "No Extensions"),
@@ -49,21 +47,17 @@ struct ExtensionsView: View {
         .accessibilityIdentifier("extensions-list")
         .themedPage()
         .pluginLinks($cardLink)
-        .extensionPushes(settingsSlots?.cardPages ?? [])
+        .extensionPushes(ExtensionSlots.shared.cardPages)
         .overlay { if page.plugins == nil && page.loading { ProgressView() } }
         .detailTitle(String(localized: "Extensions"))
         .navigationBarTitleDisplayMode(.inline)
         .task(id: "\(app.assistantManagerID ?? "")|\(app.managersRevision)|\(app.settingsPath.count)|\(app.config?.url.absoluteString ?? "")") { await page.load() }
-        .task(id: "\(app.assistantManagerID ?? "")|\(app.config?.url.absoluteString ?? "")") {
-            let scope = AssistantSettingsRequestScope(app)
-            let slots = ExtensionSlots(deps: .init(api: { scope.api(app) }, connection: { app.socket(scope.group) }),
-                                       manager: scope.manager)
-            settingsSlots = slots
-            await slots.reload()
+        .task(id: source) {
+            await ExtensionSlots.shared.reload(for: source)
         }
         .refreshable {
             await page.load()
-            await settingsSlots?.reload()
+            await ExtensionSlots.shared.reload(for: source)
         }
     }
 
@@ -90,8 +84,17 @@ private struct ExtensionRowLabel: View {
     private var auth: ExtensionAuth? { ExtensionAuthStore.shared.auth(plugin.id, manager: manager, else: plugin.auth) }
 
     var body: some View {
+        let clientSupport = ExtensionClientSupportPresentation(clients: plugin.clients)
         if AppStyle.current.usesBeautifulUI {
-            SettingsRow(title: plugin.name, symbol: Theme.Icon.plugins, tint: ExtensionStateDot.tone(plugin), value: ExtensionText.summary(plugin, auth: auth), iconURL: plugin.iconURL)
+            if clientSupport.badgeText != nil {
+                VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                    SettingsRow(title: plugin.name, symbol: Theme.Icon.plugins, tint: ExtensionStateDot.tone(plugin), value: ExtensionText.summary(plugin, auth: auth), iconURL: plugin.iconURL)
+                    ExtensionClientSupportView(presentation: clientSupport, compact: true)
+                        .padding(.bottom, Theme.Space.xs)
+                }
+            } else {
+                SettingsRow(title: plugin.name, symbol: Theme.Icon.plugins, tint: ExtensionStateDot.tone(plugin), value: ExtensionText.summary(plugin, auth: auth), iconURL: plugin.iconURL)
+            }
         } else {
             LabeledContent {
                 HStack(spacing: Theme.Space.sm) {
@@ -100,7 +103,12 @@ private struct ExtensionRowLabel: View {
                 }
             } label: {
                 Label {
-                    Text(plugin.name).lineLimit(1)
+                    VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                        Text(plugin.name).lineLimit(1)
+                        if clientSupport.badgeText != nil {
+                            ExtensionClientSupportView(presentation: clientSupport, compact: true)
+                        }
+                    }
                 } icon: {
                     if ExtensionImageCache.url(plugin.iconURL) != nil {
                         ExtensionLogo(url: plugin.iconURL, side: Theme.Size.iconL)
@@ -213,18 +221,36 @@ struct ExtensionDetailView: View {
     }
 
     private struct ConnectorSectionsKey: Equatable {
+        var extensionID: String?
         var ids: [String]
         var depth: Int
         var hub: String?
     }
 
-    /// The connectors it contributes while it is on: switched off, they are off too.
-    private var connectorIDs: [String] {
-        guard let p = page.detail?.plugin, p.enabled ?? true else { return [] }
-        return p.contributes?["connectors"] ?? []
+    private var connectorSectionsKey: ConnectorSectionsKey {
+        let plugin = page.detail?.plugin
+        let enabled = plugin?.enabled ?? true
+        return ConnectorSectionsKey(extensionID: enabled ? plugin?.id : nil, ids: plugin?.contributes?["connectors"] ?? [],
+                                    depth: AppModel.shared.settingsPath.count, hub: AppModel.shared.api?.config.url.absoluteString)
     }
 
     var body: some View {
+        ScrollViewReader { scroller in
+            content(scroller)
+        }
+    }
+
+    /// The "Still needs" line's target: a secret's sheet, or a settings field the form scrolls to and focuses
+    /// (`ExtensionFieldRow` takes the keyboard when `askedField` names it).
+    private func openSetup(_ target: ExtensionSetupTarget) {
+        switch target {
+        case .secret(let secret): editingSecret = EditingSecret(secret: secret, title: ExtensionText.secretSheetTitle(secret))
+        case .field(let name): page.askedField = ExtensionModel.fieldPath([name])
+        }
+    }
+
+    @ViewBuilder private func content(_ scroller: ScrollViewProxy) -> some View {
+        let connectorKey = connectorSectionsKey
         SettingsForm {
             header
             if let d = page.detail {
@@ -237,6 +263,7 @@ struct ExtensionDetailView: View {
                         ExtensionInfoAccessSection(page: trust, editable: ExtensionInfoAccessSection.editable(d))
                     }
                     contributions(d)
+                    schedules(d)
                     dependencies(d)
                     permissions(d)
                 }
@@ -314,13 +341,14 @@ struct ExtensionDetailView: View {
         .task { await page.load() }
         // A launcher field's choices (format launcher): the hub asks every machine for them, so apart from the page.
         .task(id: page.detail?.plugin.id) { await page.loadLaunchersIfNeeded() }
+        // The model lists the model and effort fields read (#26266), again whenever a launcher or computer changes.
+        .task(id: page.modelCatalogRefs) { await page.loadModelCatalogs() }
         // Its own manager's subscriptions (the current assistant's in Settings), as everything else on the page.
         .subscriptionCounts($subscriptions, manager: page.manager) { [id = page.id] in $0.extensionID == id }
         // Again when the connector's page closes (its switch may have changed there) or the extension is switched.
         // Also once paired (opened at launch, before the hub's address is known) or paired to another hub.
-        .task(id: ConnectorSectionsKey(ids: connectorIDs, depth: AppModel.shared.settingsPath.count,
-                                       hub: AppModel.shared.api?.config.url.absoluteString)) {
-            await connectorInbox.load(ids: connectorIDs)
+        .task(id: connectorKey) {
+            await connectorInbox.load(extensionID: connectorKey.extensionID, ids: connectorKey.ids)
         }
         .tabActiveTask(id: ExtensionTextSource(group: AppModel.shared.hub?.group ?? "", features: AppModel.shared.hubFeatures,
                                                hub: AppModel.shared.api?.config.url.absoluteString, active: phase == .active)) {
@@ -328,6 +356,12 @@ struct ExtensionDetailView: View {
             await declarations.refreshWhileActive(api: AppModel.shared.api?.manager(page.manager))
         }
         .refreshable { await page.load() }
+        // What a voice extension says it lacks, for the "Still needs" line, again whenever what it needs changes.
+        .task(id: page.detail?.plugin.needsSetup) { await page.loadSetup() }
+        .onChange(of: page.askedField) { _, field in
+            guard let field else { return }
+            withAnimation { scroller.scrollTo(ExtensionFieldRow.scrollID(field), anchor: .center) }
+        }
         // What the page read is the hub's latest word on the sign-in too; an install that ended waiting for a sign-in
         // opens it here (`next: "auth"`).
         .onChange(of: page.detail?.plugin.auth, initial: true) { _, a in
@@ -359,11 +393,15 @@ struct ExtensionDetailView: View {
             }
             .padding(.vertical, Theme.Space.xs)
             let text = page.detail?.plugin.description ?? ""
+            let clientSupport = ExtensionClientSupportPresentation(clients: page.detail?.plugin.clients)
             let note = page.detail.flatMap { ExtensionText.runNote($0.plugin) }
-            if !text.isEmpty || note != nil {
+            if !text.isEmpty || clientSupport.hasContent || note != nil {
                 // Whether it runs right now is small print under what it is, in the same row (#1684).
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
                     if !text.isEmpty { Text(text).font(Theme.Font.secondary).foregroundStyle(.secondary) }
+                    if clientSupport.hasContent {
+                        ExtensionClientSupportView(presentation: clientSupport)
+                    }
                     if let note {
                         Text(note).font(Theme.Font.label).foregroundStyle(.secondary)
                             .accessibilityIdentifier("plugin-run-note")
@@ -372,9 +410,10 @@ struct ExtensionDetailView: View {
             }
             if let needs = page.detail?.plugin.needsSetup, !needs.isEmpty {
                 let line = Text(String(localized: "Still needs: \(ExtensionText.list(needs))")).font(Theme.Font.label).foregroundStyle(Theme.caution)
-                if let d = page.detail, !d.readOnly, let target = ExtensionText.setupSecret(needs: needs, secrets: d.secrets) {
-                    // What is missing is a secret to set here: the line opens it (#8853).
-                    Button { editingSecret = EditingSecret(secret: target, title: ExtensionText.secretSheetTitle(target)) } label: {
+                if let d = page.detail, let target = ExtensionText.setupTarget(d, setup: page.setupCodes) {
+                    // What is missing can be set here: the line opens its secret's sheet (#8853), or takes the form to
+                    // its field (#28972).
+                    Button { openSetup(target) } label: {
                         HStack(spacing: Theme.Space.xs) {
                             line
                             ThemedIcon(Theme.Icon.disclosure).font(Theme.Font.captionStrong).foregroundStyle(Theme.caution)
@@ -405,16 +444,20 @@ struct ExtensionDetailView: View {
 
     private func hasConfiguration(_ d: HubExtensionDetail) -> Bool {
         auth != nil || !d.ui.isEmpty || !connectorInbox.connectors.isEmpty || d.readOnly || !d.form.isEmpty || !fixedSecrets(d).isEmpty
-            || (AppModel.shared.voice?.showsExtensionSettings(d.plugin, manager: page.manager) ?? false)
+            || (AppModel.shared.voice?.showsExtensionSettings(d.plugin) ?? false)
     }
 
     @ViewBuilder private func configuration(_ d: HubExtensionDetail) -> some View {
         if let auth {
             ExtensionAuthSection(auth: auth, enabled: d.plugin.enabled ?? true, model: signIn)
         }
-        // The voice extension: the voice this device's calls speak with (#2411), whoever's settings the rest are.
-        if let voice = AppModel.shared.voice, voice.showsExtensionSettings(d.plugin, manager: page.manager) {
-            voice.extensionSettings(extensionID: d.plugin.id, group: AppModel.shared.api?.group ?? "")
+        // The voice extension: the voice this device's calls to this copy speak with (#2411), whoever's settings the rest
+        // are, kept for the manager this copy runs on (#21994: another manager's copy has its own).
+        if let voice = AppModel.shared.voice, voice.showsExtensionSettings(d.plugin) {
+            let group = AppModel.shared.api?.group ?? ""
+            voice.extensionSettings(extensionID: d.plugin.id, group: group,
+                                    manager: VoiceAvailability.manager(named: page.manager,
+                                                                       defaultID: AppModel.shared.managerRosters[group]?.defaultID))
         }
         if d.readOnly {
             Section {
@@ -432,7 +475,7 @@ struct ExtensionDetailView: View {
         if !d.readOnly && !fixed.isEmpty { secrets(fixed) }
         SecretProviderSections(users: d.secretUsers, rules: d.handoffRules, editable: !d.readOnly) { await page.removeHandoffRule($0.id) }
         if !d.readOnly && !d.form.isEmpty {
-            let plainEmpty = d.form.allSatisfy { $0.type == "object" || $0.isEntryList }
+            let plainEmpty = d.form.allSatisfy { $0.type == "object" || $0.isEntryList || $0.isObjectList }
             Section {
                 FormAction {
                     Button { Task { await page.save() } } label: {
@@ -469,8 +512,7 @@ struct ExtensionDetailView: View {
         }
     }
 
-    /// A section per connector it contributes that has an inbox (#3228): the connector's own Show in Inbox switch and the
-    /// way to its page. Not while the extension is off, nor when the hub's list cannot be read or has no such switch.
+    /// A section per hosted connector while the extension is on, with a link and its Show in Inbox switch when available (#3228).
     @ViewBuilder private func connectorSections(_ d: HubExtensionDetail) -> some View {
         if d.plugin.enabled ?? true {
             ForEach(connectorInbox.connectors) { c in
@@ -488,7 +530,11 @@ struct ExtensionDetailView: View {
                         Label {
                             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                                 Text("Connector Settings").lineLimit(1)
-                                Text(c.id == "imessage" ? String(localized: "Access, status and Hand to Persona [Extensions Views 1224]") : String(localized: "Sign-in, status and more Inbox settings")).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
+                                if c.id == "imessage" {
+                                    Text("Access, status and Hand to Persona [Extensions Views 1224]").font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
+                                } else if c.inbox != nil {
+                                    Text("Sign-in, status and more Inbox settings").font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
+                                }
                             }
                         } icon: {
                             ThemedIcon(Theme.Icon.connectors)
@@ -523,14 +569,17 @@ struct ExtensionDetailView: View {
     }
 
     private func form(_ d: HubExtensionDetail) -> some View {
-        let plain = d.form.filter { $0.type != "object" && !$0.isEntryList }
+        let plain = d.form.filter { $0.type != "object" && !$0.isEntryList && !$0.isObjectList }
         let entryLists = d.form.filter(\.isEntryList)
+        let objectLists = d.form.filter(\.isObjectList)
         let groups = d.form.filter { $0.type == "object" }
         return Group {
             if !plain.isEmpty {
                 Section {
                     ForEach(plain) { f in
-                        ExtensionFieldRow(field: f, path: [f.name], page: page, templates: declarations.templates, numberFocus: $focusedNumber)
+                        ExtensionFieldRow(field: f, path: [f.name], page: page, templates: declarations.templates, numberFocus: $focusedNumber,
+                                          scopeFields: d.form)
+                            .id(ExtensionFieldRow.scrollID(ExtensionModel.fieldPath([f.name])))
                     }
                 } header: {
                     SettingsHeading(String(localized: "Settings"))
@@ -553,10 +602,14 @@ struct ExtensionDetailView: View {
                     }
                 )
             }
+            ForEach(objectLists) { listField in
+                ExtensionObjectListSection(field: listField, page: page, templates: declarations.templates, numberFocus: $focusedNumber)
+            }
             ForEach(groups) { group in
                 Section {
                     ForEach(group.fields ?? []) { f in
-                        ExtensionFieldRow(field: f, path: [group.name, f.name], page: page, templates: declarations.templates, numberFocus: $focusedNumber)
+                        ExtensionFieldRow(field: f, path: [group.name, f.name], page: page, templates: declarations.templates, numberFocus: $focusedNumber,
+                                          scopeFields: group.fields ?? [])
                     }
                 } header: {
                     SettingsHeading(group.label)
@@ -634,6 +687,34 @@ struct ExtensionDetailView: View {
         }
     }
 
+    /// Automatic runs (#13402, design section 8): one row per declared job from the server's `schedules[]`, after the
+    /// Provides list whose per-job contribution switch is the job's on/off switch. The row draws only server values:
+    /// the translated title, the server rule words, the server-worded `next_text` (owner zone and language, shown
+    /// verbatim; the device-zone `next_run` fallback with an explicit zone label is used only for older hubs), and the
+    /// localized last-run status, plus the off/held state words. Nothing is drawn on an older hub without schedules
+    /// or when the extension has no jobs.
+    @ViewBuilder private func schedules(_ d: HubExtensionDetail) -> some View {
+        if let schedules = d.schedules, !schedules.isEmpty {
+            Section {
+                ForEach(schedules, id: \.id) { schedule in
+                    VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                        Text(schedule.title).font(Theme.Font.body).lineLimit(1)
+                        Text(ExtensionScheduleText.secondaryLine(schedule))
+                            .font(Theme.Font.label)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    .padding(.vertical, Theme.Space.xxs)
+                    .accessibilityIdentifier("extension-schedule-\(schedule.id.rawValue)")
+                }
+            } header: {
+                SettingsHeading(String(localized: "Automatic runs [Extensions Views 2b4a50]"))
+            } footer: {
+                Text(String(localized: "These run on their own on the hub machine. To stop one, switch it off in the list above. [Extensions Views a94cf8]"))
+            }
+        }
+    }
+
     @ViewBuilder private func dependencies(_ d: HubExtensionDetail) -> some View {
         if let dependencies = d.depends, !dependencies.isEmpty {
             Section {
@@ -686,8 +767,15 @@ struct ExtensionFieldRow: View {
     @Bindable var page: ExtensionModel
     var templates: [ExtensionTextTemplate]
     var numberFocus: FocusState<String?>.Binding
+    /// The fields of the object or list row it sits in: its model, effort and launcher siblings (#26266).
+    var scopeFields: [ExtensionField] = []
     /// A switch with x-confirm waiting on its alert before it is turned on.
     @State private var asking = false
+    /// Its text field, focused when the header's "Still needs" line asks for this field (`ExtensionModel.askedField`).
+    @FocusState private var textFocused: Bool
+
+    /// The row's id in the page's list, which the "Still needs" line scrolls to.
+    static func scrollID(_ fieldKey: String) -> String { "plugin-field-row-" + fieldKey }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
@@ -708,6 +796,14 @@ struct ExtensionFieldRow: View {
         // On the whole row, except for a list of machines: there it would replace its machines' own (their setup links,
         // #2446), so the list puts it on its title and switches itself.
         .modifier(ExtensionFieldIdentifier(id: field.items?.format == "machine" ? nil : identifier))
+        // Asked for by the "Still needs" line (#28972): its field takes the keyboard once the row is drawn.
+        .onChange(of: page.askedField == fieldKey, initial: true) { _, asked in
+            guard asked else { return }
+            page.askedField = nil
+            Task { @MainActor in
+                if field.type == "integer" || field.type == "number" { numberFocus.wrappedValue = fieldKey } else { textFocused = true }
+            }
+        }
     }
 
     private var fieldKey: String { ExtensionModel.fieldPath(path) }
@@ -745,6 +841,10 @@ struct ExtensionFieldRow: View {
                 } label: {
                     Text(title).lineLimit(2)
                 }
+            } else if field.picksModel {
+                modelPicker
+            } else if field.picksEffort {
+                effortPicker
             } else if field.picksMachine {
                 // The page's hub's machines (the app's first group), as the machine switches list them.
                 ExtensionChoicePicker(title: title, placeholder: placeholder, path: path, page: page,
@@ -752,8 +852,10 @@ struct ExtensionFieldRow: View {
                                                                               machines: AssistantSettingsRequestScope(group: model.hub?.group ?? "", manager: page.manager, roster: model.managerRoster)
                                                                                 .machines(model).map { ($0.id, $0.name, $0.os) }))
             } else if field.picksLauncher, let launchers = page.launchers {
+                // Through `editLauncher`, as a typed one: its model and effort followers clear what no longer applies (#26266).
                 ExtensionChoicePicker(title: title, placeholder: placeholder, path: path, page: page,
-                                      choices: ExtensionPickerChoice.launchers(current: page.value(path)?.string, launchers: launchers))
+                                      choices: ExtensionPickerChoice.launchers(current: page.value(path)?.string, launchers: launchers),
+                                      onPick: { picked in _ = page.editLauncher(picked, at: path, scopeFields: scopeFields) })
             } else if field.type == "integer" || field.type == "number" {
                 labeled {
                     HStack(spacing: Theme.Space.s) {
@@ -772,8 +874,8 @@ struct ExtensionFieldRow: View {
                 }
             } else {
                 labeled {
-                    TextField(placeholder, text: Binding(get: { page.value(path)?.string ?? "" },
-                                                         set: { page.set($0.isEmpty ? nil : .string($0), at: path) }))
+                    TextField(placeholder, text: page.textBinding(field, at: path, scopeFields: scopeFields))
+                        .focused($textFocused)
                         .keyboardType(field.format == "uri" ? .URL : field.format == "email" ? .emailAddress : .default)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -783,6 +885,28 @@ struct ExtensionFieldRow: View {
                     }
                 }
             }
+        }
+    }
+
+    /// The model picker (#26266): its launcher sibling's list, read by the page.
+    private var modelPicker: some View {
+        let scope = page.scope(of: path)
+        let ref = ExtensionModelFields.catalogRef(model: field, in: scope, fields: scopeFields)
+        return ExtensionModelPicker(title: title, value: page.value(path)?.string ?? "", launcher: ref?.launcher ?? "",
+                                    entry: page.modelCatalogs.entry(ref), launchers: page.launchers?.map(\.name),
+                                    disabled: page.saving, identifier: identifier) { picked in
+            page.pickModel(picked, at: path, scopeFields: scopeFields)
+        }
+    }
+
+    /// The thinking effort picker (#26266): the levels of the model its sibling picks.
+    private var effortPicker: some View {
+        let scope = page.scope(of: path)
+        let ref = ExtensionModelFields.catalogRef(effort: field, in: scope, fields: scopeFields)
+        return ExtensionEffortPicker(title: title, value: page.value(path)?.string ?? "", launcher: ref?.launcher ?? "",
+                                     model: ExtensionModelFields.sibling(field.modelField, in: scope, fields: scopeFields),
+                                     entry: page.modelCatalogs.entry(ref), disabled: page.saving, identifier: identifier) { picked in
+            page.set(picked.map(JSONValue.string), at: path)
         }
     }
 
@@ -823,6 +947,20 @@ struct ExtensionFieldRow: View {
     }
 }
 
+extension ExtensionModel {
+    /// What a typed field edits: its text, "" removing it. A launcher typed while the hub's launchers are not in goes
+    /// through `editLauncher`, as a picked one does, so its model and effort followers clear what no longer applies.
+    func textBinding(_ field: ExtensionField, at path: [String], scopeFields: [ExtensionField]) -> Binding<String> {
+        Binding(get: { self.value(path)?.string ?? "" }, set: { text in
+            if field.format == "launcher" {
+                self.editLauncher(text.isEmpty ? nil : text, at: path, scopeFields: scopeFields)
+            } else {
+                self.set(text.isEmpty ? nil : .string(text), at: path)
+            }
+        })
+    }
+}
+
 /// One of the hub's machines or launchers by name (format machine / launcher on a string, #2385), Not set first; saved
 /// with the rest of the form.
 private struct ExtensionChoicePicker: View {
@@ -831,9 +969,13 @@ private struct ExtensionChoicePicker: View {
     var path: [String]
     @Bindable var page: ExtensionModel
     var choices: [ExtensionPickerChoice]
+    /// Takes the pick instead of setting it (a launcher whose model and effort followers may need clearing).
+    var onPick: ((String?) -> Void)? = nil
 
     var body: some View {
-        Picker(selection: Binding(get: { page.value(path)?.string ?? "" }, set: { page.set($0.isEmpty ? nil : .string($0), at: path) })) {
+        Picker(selection: Binding(get: { page.value(path)?.string ?? "" }, set: { picked in
+            if let onPick { onPick(picked.isEmpty ? nil : picked) } else { page.set(picked.isEmpty ? nil : .string(picked), at: path) }
+        })) {
             Text(placeholder).tag("")
             ForEach(choices) { c in Text(c.label).tag(c.value) }
         } label: {

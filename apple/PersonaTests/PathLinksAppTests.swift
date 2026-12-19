@@ -20,6 +20,18 @@ struct PathTextTests {
         #expect(links.first?.0 == "server/handlers.go:120")
         #expect(links.first.flatMap { PathLinkURL.parse($0.1) }.map { "\($0.path):\($0.line ?? 0)" } == "server/handlers.go:120")
     }
+
+    /// Your bubble's web addresses are links too (#26211), a path inside one being the address's.
+    @Test func linksWebAddressesAroundThePaths() {
+        let t = "帮我看看 www.example.org/team 和 https://example.com/a/b.md，再看 server/handlers.go:120"
+        let refs = PathRefs.pick(PathRefs.find(in: t)) { _ in true }
+        let a = PathText.attributed(t, refs, web: WebLinks.spans(in: t), link: .blue)
+        #expect(String(a.characters) == t)
+        let links = a.runs.compactMap { run in run.link.map { (String(a[run.range].characters), $0.absoluteString) } }
+        #expect(links.map(\.0) == ["www.example.org/team", "https://example.com/a/b.md", "server/handlers.go:120"])
+        #expect(links[0].1 == "http://www.example.org/team")
+        #expect(links[1].1 == "https://example.com/a/b.md")
+    }
 }
 
 /// The chips' list keeps a span that is one path whole: not its folder or the words before a space as well.

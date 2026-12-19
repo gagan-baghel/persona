@@ -1,6 +1,12 @@
-// The bounds an html card runs within on the web (#4215, docs/assistant/assistant-views.md "Do not overstate
-// execution-time limits"). Over any of them the card stops and shows why, with Retry; none is a hard quota on the
-// browser tab, only on what the card's own runtime and the page's copy of its drawing may take.
+// The bounds an html card or Tier 1 extension Web bundle runs within on the web (#4215, #22675,
+// docs/assistant/assistant-views.md "Do not overstate execution-time limits"). Over any of them the runtime stops
+// and shows why, with Retry; none is a hard quota on the browser tab, only on what the isolated runtime and the
+// page's copy of its drawing may take.
+
+import {
+  WEB_BUNDLE_ACTION_BYTES_MOST, WEB_BUNDLE_FILE_BYTES_MOST, WEB_BUNDLE_FILES_MOST, WEB_BUNDLE_PAGE_BYTES_MOST,
+  WEB_BUNDLE_PAYLOAD_BYTES_MOST, WEB_BUNDLE_QUERY_REQUEST_BYTES_MOST, WEB_BUNDLE_QUERY_RESPONSE_BYTES_MOST,
+} from "../extension-wire";
 
 /** One turn of the card's code (a script, an event handler, a timer): QuickJS's interrupt handler stops it past this. */
 export const TURN_MS = 200;
@@ -44,3 +50,86 @@ export const RUNNING_NARROW = 2;
 export const RUNNING_WIDE = 4;
 /** Off screen this long and the card is torn down; back on screen, it starts again from the beginning. */
 export const HIDDEN_GRACE_MS = 1000;
+
+// ── Runtime profiles (Assistant HTML chat cards vs Tier 1 extension Web bundles) ──
+
+export type RuntimeProfile = "card" | "extension_web";
+
+/** Bounds for a Tier 1 extension Web bundle page (larger than the 64 KB chat card limit while keeping strict guards). */
+export const BUNDLE_HTML_BYTES_MOST = WEB_BUNDLE_FILE_BYTES_MOST;
+export const BUNDLE_IMAGE_BYTES_MOST = Math.ceil(WEB_BUNDLE_FILE_BYTES_MOST / 3) * 4 + 64;
+export const BUNDLE_ASSETS_BYTES_MOST = WEB_BUNDLE_PAYLOAD_BYTES_MOST;
+export const BUNDLE_ASSETS_COUNT_MOST = WEB_BUNDLE_FILES_MOST;
+export const BUNDLE_PAYLOAD_BYTES_MOST = WEB_BUNDLE_PAYLOAD_BYTES_MOST;
+export const ACTION_BYTES_MOST = WEB_BUNDLE_ACTION_BYTES_MOST;
+export const QUERY_REQUEST_BYTES_MOST = WEB_BUNDLE_QUERY_REQUEST_BYTES_MOST;
+export const QUERY_RESPONSE_BYTES_MOST = WEB_BUNDLE_QUERY_RESPONSE_BYTES_MOST;
+
+export interface SanitizerLimits {
+  nodesMost: number;
+  textBytesMost: number;
+  cssBytesMost: number;
+  opsPerBatchMost: number;
+  imageBytesMost: number;
+}
+
+export interface RuntimeLimits extends SanitizerLimits {
+  turnMs: number;
+  budgetMs: number;
+  budgetWindowMs: number;
+  heapBytes: number;
+  stackBytes: number;
+  timersMost: number;
+  timerMinMs: number;
+  frameMs: number;
+  batchesPerSecondMost: number;
+  batchBytesMost: number;
+  frameEventsPerSecondMost: number;
+  htmlBytesMost: number;
+}
+
+/** Exact limits for Assistant HTML chat cards (unchanged). */
+export const LIMITS_CARD: Readonly<RuntimeLimits> = Object.freeze({
+  turnMs: TURN_MS,
+  budgetMs: BUDGET_MS,
+  budgetWindowMs: BUDGET_WINDOW_MS,
+  heapBytes: HEAP_BYTES,
+  stackBytes: STACK_BYTES,
+  timersMost: TIMERS_MOST,
+  timerMinMs: TIMER_MIN_MS,
+  frameMs: FRAME_MS,
+  nodesMost: NODES_MOST,
+  textBytesMost: TEXT_BYTES_MOST,
+  cssBytesMost: CSS_BYTES_MOST,
+  opsPerBatchMost: OPS_PER_BATCH_MOST,
+  batchesPerSecondMost: BATCHES_PER_SECOND_MOST,
+  batchBytesMost: BATCH_BYTES_MOST,
+  frameEventsPerSecondMost: FRAME_EVENTS_PER_SECOND_MOST,
+  imageBytesMost: IMAGE_BYTES_MOST,
+  htmlBytesMost: 64 * 1024,
+});
+
+/** Strictly bounded limits for Tier 1 extension Web bundle pages (hover, tile tables, verified local image sprites). */
+export const LIMITS_EXTENSION_WEB: Readonly<RuntimeLimits> = Object.freeze({
+  turnMs: 250,
+  budgetMs: 4000,
+  budgetWindowMs: BUDGET_WINDOW_MS,
+  heapBytes: 64 * 1024 * 1024,
+  stackBytes: STACK_BYTES,
+  timersMost: 48,
+  timerMinMs: TIMER_MIN_MS,
+  frameMs: FRAME_MS,
+  nodesMost: 8000,
+  textBytesMost: WEB_BUNDLE_PAGE_BYTES_MOST,
+  cssBytesMost: WEB_BUNDLE_PAGE_BYTES_MOST * 2,
+  opsPerBatchMost: 10_000,
+  batchesPerSecondMost: 90,
+  batchBytesMost: BUNDLE_PAYLOAD_BYTES_MOST,
+  frameEventsPerSecondMost: 180,
+  imageBytesMost: BUNDLE_IMAGE_BYTES_MOST,
+  htmlBytesMost: BUNDLE_HTML_BYTES_MOST,
+});
+
+export function runtimeLimits(profile: RuntimeProfile = "card"): Readonly<RuntimeLimits> {
+  return profile === "extension_web" ? LIMITS_EXTENSION_WEB : LIMITS_CARD;
+}

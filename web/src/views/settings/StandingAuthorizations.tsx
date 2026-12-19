@@ -3,6 +3,7 @@ import { formatDate, formatList, t } from "../../i18n";
 import { api, ApiError, enc } from "../../lib/api";
 import { MANAGER_HEADER } from "../../lib/manager-choice";
 import { Button, Dialog, Loading, toast } from "../../ui/atoms";
+import { Icon } from "../../ui/icons";
 import { Group, SettingsHint } from "./SettingsParts";
 
 interface StandingAuthorization {
@@ -15,7 +16,10 @@ interface StandingAuthorization {
   source: string;
   granted_at: string;
   reversible: boolean;
-  messages?: { channel: string; target: string; scenario: string; identity: string };
+  messages?: { channel: string; target?: string; scenario?: string; identity: string; delegation?: {
+    machine_id: string; session_id: string; todo_id?: string; recipients: string[]; topic: string;
+    expires_at: string; allow_groups: boolean; allow_everyone: boolean;
+  } };
 }
 
 type Registry = { revision: number; authorizations: StandingAuthorization[] };
@@ -32,6 +36,8 @@ const actionKeys: Record<string, string> = {
   spend: "settings-standing.action_spend",
 };
 const actionLabel = (action: string) => Object.hasOwn(actionKeys, action) ? t(actionKeys[action]) : action;
+const messageScopeLabel = (messages: NonNullable<StandingAuthorization["messages"]>) =>
+  messages.delegation?.topic || messages.target || t("settings-outbound.all_chats");
 const conditionLabel = (condition: string) => condition === "ci_green" ? t("settings-standing.condition_ci_green")
   : condition === "no_conflicts" ? t("settings-standing.condition_no_conflicts") : condition;
 
@@ -62,7 +68,9 @@ export function sourceLabel(source: string): string {
 }
 
 /** The parent is keyed by both manager and credential generation, like the other Persona settings. */
-export function StandingAuthorizations({ manager }: { manager: string }) {
+export type DelegationContext = { todoId?: string; machineId?: string; sessionId?: string };
+export function StandingAuthorizations({ manager, context, compact }: { manager: string; context?: DelegationContext; compact?: boolean }) {
+  const [managing, setManaging] = useState(false);
   const [list, setList] = useState<ListState>({ kind: "loading" });
   const [reload, setReload] = useState(0);
   const [revocation, setRevocation] = useState<Revocation>(null);
@@ -107,26 +115,34 @@ export function StandingAuthorizations({ manager }: { manager: string }) {
   };
   const close = () => { if (!writing.current) setRevocation(null); };
 
-  return <>
-    <Group anchor="standing-authorizations" title={t("settings-standing.title")} footer={t("settings-standing.footer")}
+  const grants = list.kind === "ready" ? list.registry.authorizations.filter(grant => {
+    if (!context) return true;
+    const scope = grant.messages?.delegation;
+    if (compact && scope?.expires_at && Date.parse(scope.expires_at) <= Date.now()) return false;
+    return !!scope && ((!!context.todoId && scope.todo_id === context.todoId) ||
+      (!!context.machineId && !!context.sessionId && scope.machine_id === context.machineId && scope.session_id === context.sessionId));
+  }) : [];
+  const content = <>
+    <Group anchor="standing-authorizations" title={t(context ? "settings-outbound.agent_communication" : "settings-standing.title")} footer={t("settings-standing.footer")}
       right={<Button className="min-h-11" icon="retry" disabled={list.kind === "loading" || !!revocation} onClick={() => setReload(n => n + 1)}>{t("settings-standing.refresh")}</Button>}>
-      <SettingsHint>{t("settings-standing.description")}</SettingsHint>
+      <SettingsHint>{t(context ? "settings-standing.delegation_description" : "settings-standing.description")}</SettingsHint>
       {list.kind === "loading" ? <div className="p-4"><Loading /></div>
         : list.kind === "failed" ? <SettingsHint alert>{t(list.forbidden ? "settings-standing.forbidden" : "settings-standing.load_failed")}</SettingsHint>
-        : list.registry.authorizations.length === 0 ? <SettingsHint>{t("settings-standing.empty")}</SettingsHint>
-        : list.registry.authorizations.map(grant => <article key={grant.id} aria-label={grant.messages?.target || grant.directory} className="space-y-3 p-4">
+        : grants.length === 0 ? <SettingsHint>{t(context ? "settings-standing.delegation_empty" : "settings-standing.empty")}</SettingsHint>
+        : grants.map(grant => <article key={grant.id} aria-label={grant.messages?.delegation?.topic || grant.messages?.target || grant.directory} className="space-y-3 p-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <h3 className="min-w-0 flex-1 break-words font-mono text-sm text-ink [overflow-wrap:anywhere]">{grant.messages ? `${grant.messages.channel} / ${grant.messages.target || t("settings-outbound.all_chats")}` : grant.directory}</h3>
+            <h3 className="min-w-0 flex-1 break-words font-mono text-sm text-ink [overflow-wrap:anywhere]">{grant.messages ? `${grant.messages.channel} / ${messageScopeLabel(grant.messages)}` : grant.directory}</h3>
             <Button className="min-h-11" disabled={!!revocation} onClick={() => setRevocation({ grant, status: "confirm" })}>{t("settings-standing.revoke")}</Button>
           </div>
           <dl className="grid min-w-0 grid-cols-1 gap-3 text-sm text-ink sm:grid-cols-2">
             {grant.messages ? <>
-              <Detail label={t("settings-outbound.scenario")}>{t(`settings-outbound.${grant.messages.scenario}`)}</Detail>
+              {grant.messages.scenario && <Detail label={t("settings-outbound.scenario")}>{t(`settings-outbound.${grant.messages.scenario}`)}</Detail>}
               <Detail label={t("settings-outbound.bound_identity")}>{t(`settings-outbound.${grant.messages.identity}`)}</Detail>
             </> : <>
               <Detail label={t("settings-standing.machine")}>{grant.machine_id}</Detail>
               <Detail label={t("settings-standing.directory")}>{grant.directory}</Detail>
             </>}
+            {grant.messages?.delegation && <DelegationDetails scope={grant.messages.delegation} />}
             <Detail label={t("settings-standing.actions")}><ul>{grant.actions.map(action => <li key={action}>{actionLabel(action)}</li>)}</ul></Detail>
             <Detail label={t("settings-standing.conditions")}>{grant.conditions?.length ? <ul>{grant.conditions.map((condition, i) => <li key={i}>{conditionLabel(condition)}</li>)}</ul> : t("settings-standing.no_conditions")}</Detail>
             <Detail label={t("settings-standing.quote")} wide>{grant.quote}</Detail>
@@ -142,17 +158,30 @@ export function StandingAuthorizations({ manager }: { manager: string }) {
       <Button className="min-h-11" disabled={revocation?.status === "busy"} onClick={close}>{t("common.cancel")}</Button>
       <Button className="min-h-11" tone="danger" busy={revocation?.status === "busy"} onClick={() => void revoke()}>{t("settings-standing.confirm_revoke")}</Button>
     </>}>
-      {revocation && <div className="space-y-3 break-words text-sm text-ink [overflow-wrap:anywhere]">
+      {revocation && <div className="space-y-3 break-words text-meta text-ink [overflow-wrap:anywhere]">
         <p>{t("settings-standing.confirm_effect")}</p>
         <p className="font-mono">{revocation.grant.messages
-          ? `${revocation.grant.messages.channel} / ${revocation.grant.messages.target || t("settings-outbound.all_chats")} / ${t(`settings-outbound.${revocation.grant.messages.scenario}`)} / ${t(`settings-outbound.${revocation.grant.messages.identity}`)}`
+          ? `${revocation.grant.messages.channel} / ${messageScopeLabel(revocation.grant.messages)}${revocation.grant.messages.scenario ? ` / ${t(`settings-outbound.${revocation.grant.messages.scenario}`)}` : ""} / ${t(`settings-outbound.${revocation.grant.messages.identity}`)}`
           : `${revocation.grant.machine_id} · ${revocation.grant.directory}`}</p>
+        {revocation.grant.messages?.delegation && <dl className="space-y-3"><DelegationDetails scope={revocation.grant.messages.delegation} /></dl>}
         <p>{formatList(revocation.grant.actions.map(actionLabel))}</p>
         <p className="whitespace-pre-wrap text-ink-2">{revocation.grant.quote}</p>
         {revocation.status === "failed" && <p role="alert" className="text-red">{t("settings-standing.delete_failed")}</p>}
       </div>}
     </Dialog>
   </>;
+  if (!compact) return content;
+  if (!grants.length) return null;
+  return <div className="task-hint" data-agent-communication-scopes="">
+    <Icon name="shield" size={15} />
+    <span>{t("tasks-core.authorized")}</span>
+    <button type="button" className="touch-hit text-accent-ink hover:underline" onClick={() => setManaging(true)}>
+      {t("tasks-core.manage_scopes")}
+    </button>
+    <Dialog open={managing} title={t("settings-outbound.agent_communication")} width={560} onClose={() => setManaging(false)}>
+      {content}
+    </Dialog>
+  </div>;
 }
 
 function Detail({ label, children, wide }: { label: string; children: React.ReactNode; wide?: boolean }) {
@@ -160,4 +189,17 @@ function Detail({ label, children, wide }: { label: string; children: React.Reac
     <dt className="mb-1 text-xs text-ink-3">{label}</dt>
     <dd className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{children}</dd>
   </div>;
+}
+
+function DelegationDetails({ scope }: { scope: NonNullable<NonNullable<StandingAuthorization["messages"]>["delegation"]> }) {
+  return <>
+    <Detail label={t("settings-standing.machine")}>{scope.machine_id}</Detail>
+    <Detail label={t("settings-standing.delegation_session")}>{scope.session_id}</Detail>
+    {scope.todo_id && <Detail label={t("settings-standing.delegation_task")}>{scope.todo_id}</Detail>}
+    <Detail label={t("settings-standing.delegation_topic")} wide>{scope.topic}</Detail>
+    <Detail label={t("settings-standing.delegation_recipients")} wide><ul>{scope.recipients.map(recipient => <li key={recipient}>{recipient}</li>)}</ul></Detail>
+    <Detail label={t("settings-standing.delegation_expires")}><time dateTime={scope.expires_at}>{formatDate(scope.expires_at, { dateStyle: "medium", timeStyle: "short" })}</time></Detail>
+    <Detail label={t("settings-standing.delegation_groups")}>{t(scope.allow_groups ? "settings-standing.reversible_yes" : "settings-standing.reversible_no")}</Detail>
+    <Detail label={t("settings-standing.delegation_everyone")}>{t(scope.allow_everyone ? "settings-standing.reversible_yes" : "settings-standing.reversible_no")}</Detail>
+  </>;
 }

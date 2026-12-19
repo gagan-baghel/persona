@@ -1,63 +1,97 @@
 package node
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
-	"path/filepath"
-	"time"
 
+	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/link"
-	"github.com/nwverse/persona/server/internal/osproc"
+	"github.com/nwverse/persona/server/internal/nodeclient"
 )
 
-// ResidentTransport owns the attach listener and its run lock independently of a connection's Node.
-// Keeping duplicates through exec leaves the same socket and accept backlog available to reconnecting relays.
+// LocalConfig gives the node's data and protocol endpoints independent locations.
+type LocalConfig struct {
+	DataDir     string
+	AttachPath  string
+	HookPath    string
+	RuntimePath string
+}
+
+// DefaultLocalConfig resolves the installed layout for the node being started.
+func DefaultLocalConfig() LocalConfig {
+	return LocalConfig{
+		DataDir:     identity.HomeDir(),
+		AttachPath:  AttachSocketPath(),
+		HookPath:    nodeclient.SocketPath(),
+		RuntimePath: RuntimeSocketPath(),
+	}
+}
+
+// ResidentTransport owns the public listeners and their run lock for the
+// resident's lifetime, including the descriptor handover through exec.
 type ResidentTransport struct {
-	Listener net.Listener
-	lock     *os.File
-	reload   *ResidentReload
+	config  LocalConfig
+	sockets *socketOwner
+	reload  *ResidentReload
 }
 
-// SetReload attaches the resident's reload coordinator so standby mode can also serve bundle_update.* socket calls.
+// SetReload attaches the resident's reload coordinator for bundle_update.* calls in standby.
 func (t *ResidentTransport) SetReload(reload *ResidentReload) {
-	if t != nil {
-		t.reload = reload
+	t.reload = reload
+}
+
+func newResidentTransport(config LocalConfig, lock *os.File) *ResidentTransport {
+	return &ResidentTransport{
+		config:  config,
+		sockets: newSocketOwner(config.AttachPath+".run", lock, config.AttachPath, config.HookPath, config.RuntimePath),
 	}
 }
 
-func OpenResidentTransport() (*ResidentTransport, error) {
-	path := AttachSocketPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
-	}
-	if transport, inherited, err := inheritedResidentTransport(path); inherited || err != nil {
+func OpenResidentTransport(ctx context.Context, config LocalConfig) (*ResidentTransport, error) {
+	if transport, inherited, err := inheritedResidentTransport(config); inherited || err != nil {
 		return transport, err
 	}
-	lock, err := link.LockFileHandle(path+".run", false)
+	path := config.AttachPath
+	lock, err := lockSocketRun(ctx, path+".run", socketLockWait)
 	if errors.Is(err, link.ErrLocked) {
 		return nil, fmt.Errorf("a resident node is already running (%s.run is locked)", path)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("resident node lock: %w", err)
 	}
-	fail := func(err error) (*ResidentTransport, error) { _ = lock.Close(); return nil, err }
-	if c, err := net.DialTimeout("unix", path, time.Second); err == nil {
-		_ = c.Close()
-		return fail(fmt.Errorf("a resident node is already listening on %s", path))
+	t := newResidentTransport(config, lock)
+	if err := prepareResidentSocketDirs(config.DataDir); err != nil {
+		t.Close()
+		return nil, err
 	}
-	_ = os.Remove(path)
-	ln, err := osproc.Listen("unix", path)
-	if err != nil {
-		return fail(err)
+	if err := t.sockets.listenLocked(ctx, path, false, nil); err != nil {
+		t.Close()
+		return nil, err
 	}
-	_ = os.Chmod(path, 0o600)
-	ln.(*osproc.UnixListener).SetUnlinkOnClose(false)
-	return &ResidentTransport{Listener: ln, lock: lock}, nil
+	sweepLegacyResidentSocket(ctx, config)
+	return t, nil
 }
 
-func (t *ResidentTransport) Close() {
-	_ = t.Listener.Close()
-	_ = t.lock.Close()
+func (t *ResidentTransport) Close() { t.sockets.close(nil) }
+
+func (o *socketOwner) close(sweep func()) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.closed {
+		return
+	}
+	o.closed = true
+	for _, endpoint := range o.endpoints {
+		if endpoint.binding != nil {
+			_ = endpoint.binding.Close()
+		}
+	}
+	if sweep != nil {
+		sweep()
+	}
+	if o.lock != nil {
+		_ = o.lock.Close()
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,9 +21,8 @@ const AgyFlag = "--agy"
 // AgyHookKind is the node socket request that carries one report (node/agyhooks.go).
 const AgyHookKind = "agy.hook"
 
-// AgyEvents are the agy hook events Persona listens to: PreInvocation names the conversation a pane is in, Stop ends a
-// turn.
-var AgyEvents = []string{"PreInvocation", "Stop"}
+// AgyEvents are the session and turn observation hooks Persona listens to.
+var AgyEvents = []string{"SessionStart", "PreInvocation", "PostToolUse", "Stop"}
 
 // AgyReport is what one agy hook tells the node about the pane it runs in.
 type AgyReport struct {
@@ -32,9 +32,23 @@ type AgyReport struct {
 	PromptDigest    string `json:"prompt_digest,omitempty"`
 	InvocationSteps int    `json:"invocation_steps,omitempty"`
 	Settled         bool   `json:"settled,omitempty"`
+	LoopbackAddr    string `json:"loopback_addr,omitempty"`
+	PID             int    `json:"pid,omitempty"`
 }
 
 var agyUUID = lazyre.New(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+var agyLoopback = lazyre.New(`^(127\.0\.0\.1|\[::1\]):([0-9]{1,5})$`)
+
+// AgyLoopbackAddr returns only a literal loopback endpoint with a valid TCP port.
+func AgyLoopbackAddr(addr string) string {
+	m := agyLoopback.FindStringSubmatch(addr)
+	if m != nil {
+		if port, _ := strconv.Atoi(m[2]); port > 0 && port <= 65535 {
+			return addr
+		}
+	}
+	return ""
+}
 
 // agyInputLimit bounds what the hook reads from agy: the fields it needs are a few hundred bytes.
 const agyInputLimit = 1 << 20
@@ -93,7 +107,7 @@ func RunAgyHook(ctx context.Context, args []string, stdin io.Reader, stdout io.W
 	if pane == "" {
 		return
 	}
-	if _, err := os.Stat(SocketPath()); err != nil {
+	if !hasNodeSocket() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, agyHookWait)
@@ -113,6 +127,7 @@ func RunAgyHook(ctx context.Context, args []string, stdin io.Reader, stdout io.W
 	if !ok {
 		return
 	}
+	rep.LoopbackAddr, rep.PID = AgyLoopbackAddr(getenv("ANTIGRAVITY_LS_ADDRESS")), os.Getppid()
 	body, err := json.Marshal(rep)
 	if err != nil {
 		return

@@ -24,11 +24,14 @@ class AnswerReceiptTest {
 
     private val bash = Interaction("b", kind = "permission", toolName = "Bash",
         toolInput = buildJsonObject { put("command", JsonPrimitive("./gradlew test")) })
+    private val globCommand = "find ~/project -maxdepth 3 -not -path '*/.*' | sort; du -sh ~/project/*"
+    private val globBash = Interaction("g", kind = "permission", toolName = "Bash",
+        summary = "find ~/project -maxdepth 3 -not -path '*/.*' | sort;\n  du -sh ~/project/*")
     private val rm = Interaction("r", kind = "permission", summary = "rm -rf build")
     private val plan = Interaction("p", kind = "plan", plan = "## Use Kotlin\n1. Port it")
     private val question = Interaction("q", kind = "question", questions = listOf(Question("Which language?")))
     private val dialog = Interaction("s", kind = "screen", dialog = ScreenDialog(options = listOf(DialogOption("1", "Yes"), DialogOption("2", "No"))))
-    private val asked = Interaction("t", kind = "screen", dialog = ScreenDialog(question = "Do you want to make this edit to **Main.kt**?",
+    private val asked = Interaction("t", kind = "screen", dialog = ScreenDialog(question = "Run `ls *.go`?",
         options = listOf(DialogOption("1", "Yes"), DialogOption("2", "No"))))
 
     private fun sent(interaction: Interaction, resolution: Resolution) =
@@ -54,7 +57,8 @@ class AnswerReceiptTest {
         val long = "x".repeat(80)
         assertEquals("已批准计划：" + "x".repeat(60) + "…", sent(Interaction("p1", kind = "plan", plan = "# $long\nmore"), Resolution(approve = true)))
         assertEquals("已批准计划：Port it", sent(Interaction("p2", kind = "plan", summary = "Port it"), Resolution(approve = true)))
-        assertEquals("已回答「Do you want to make this edit to Main.kt?」：Yes", sent(asked, Resolution(option = "1")))
+        assertEquals("已允许：$globCommand", sent(globBash, Resolution(allow = true)))
+        assertEquals("已回答「Run `ls *.go`?」：Yes", sent(asked, Resolution(option = "1")))
         assertEquals("已回传你的选择", sent(asked, Resolution(keys = listOf("escape"))))
     }
 
@@ -72,17 +76,19 @@ class AnswerReceiptTest {
     @Config(qualifiers = "en")
     @Test fun englishAndJapaneseReadInTheirOwnWords() {
         assertEquals("Allowed: ./gradlew test", sent(bash, Resolution(allow = true)))
+        assertEquals("Allowed: $globCommand", sent(globBash, Resolution(allow = true)))
         assertEquals("Plan approved: Use Kotlin", sent(plan, Resolution(approve = true)))
         assertEquals("Plan approved, Auto accept edits: Use Kotlin", sent(plan, Resolution(approve = true, mode = "acceptEdits")))
-        assertEquals("Answered “Do you want to make this edit to Main.kt?”: No", sent(asked, Resolution(option = "2")))
+        assertEquals("Answered “Run `ls *.go`?”: No", sent(asked, Resolution(option = "2")))
         assertEquals("Handed back to the computer", sent(bash, Resolution(dismiss = true)))
     }
 
     @Config(qualifiers = "ja")
     @Test fun japanese() {
         assertEquals("許可しました：./gradlew test", sent(bash, Resolution(allow = true)))
+        assertEquals("許可しました：$globCommand", sent(globBash, Resolution(allow = true)))
         assertEquals("回答しました：Yes", sent(dialog, Resolution(option = "1")))
         assertEquals("計画を承認しました（編集を自動承認）：Use Kotlin", sent(plan, Resolution(approve = true, mode = "acceptEdits")))
-        assertEquals("「Do you want to make this edit to Main.kt?」に回答しました：Yes", sent(asked, Resolution(option = "1")))
+        assertEquals("「Run `ls *.go`?」に回答しました：Yes", sent(asked, Resolution(option = "1")))
     }
 }

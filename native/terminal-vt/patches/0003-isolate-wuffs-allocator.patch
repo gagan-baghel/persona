@@ -1,0 +1,63 @@
+--- a/pkg/wuffs/include/stdlib.h
++++ b/pkg/wuffs/include/stdlib.h
+@@ -5,6 +5,10 @@
+
+ #include <stddef.h>
+
++// Keep Wuffs' convenience allocation calls separate from the embedder's libc.
++#define calloc ghostty_wuffs_calloc
++#define free ghostty_wuffs_free
++
+ void *malloc(size_t size);
+ void *calloc(size_t count, size_t size);
+ void *realloc(void *ptr, size_t size);
+--- a/pkg/wuffs/src/main.zig
++++ b/pkg/wuffs/src/main.zig
+@@ -17,36 +17,28 @@
+     data: []u8,
+ };
+
+-// Wuffs' generated `wuffs_foo__bar__alloc()` convenience functions are the
+-// only code that references libc's calloc/free. We never call them
+-// and linker garbage collection strips them, but that isn't guaranteed.
+-// When libc isn't linked there would be nothing to provide calloc/free if
+-// they survive, so export stubs to satisfy the link. Weak so that any real
+-// definition wins. Hidden keeps them out of the export table where the
+-// format honors it (e.g. wasm).
++// The Wuffs-only stdlib.h maps the convenience allocator calls to private
++// symbols. Windows uses its system header and calls libc directly.
+ comptime {
+-    if (!builtin.link_libc) {
+-        @export(&callocStub, .{
+-            .name = "calloc",
+-            .linkage = .weak,
++    if (builtin.target.os.tag != .windows) {
++        @export(&calloc, .{
++            .name = "ghostty_wuffs_calloc",
+             .visibility = .hidden,
+         });
+-        @export(&freeStub, .{
+-            .name = "free",
+-            .linkage = .weak,
++        @export(&free, .{
++            .name = "ghostty_wuffs_free",
+             .visibility = .hidden,
+         });
+     }
+ }
+
+-fn callocStub(count: usize, size: usize) callconv(.c) ?*anyopaque {
+-    _ = count;
+-    _ = size;
++fn calloc(count: usize, size: usize) callconv(.c) ?*anyopaque {
++    if (builtin.link_libc) return std.c.calloc(count, size);
+     return null;
+ }
+
+-fn freeStub(ptr: ?*anyopaque) callconv(.c) void {
+-    _ = ptr;
++fn free(ptr: ?*anyopaque) callconv(.c) void {
++    if (builtin.link_libc) std.c.free(ptr);
+ }
+
+ test {

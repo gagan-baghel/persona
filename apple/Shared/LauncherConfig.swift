@@ -57,7 +57,7 @@ nonisolated struct LauncherView: Codable, Identifiable, Hashable, Sendable {
     var agent: String?
     /// A managed provider's device scope (docs/integrations/launchers.md "Device scope and on-demand delivery"); all nil
     /// from a hub without `launcher_scope`. `share`: all | selected | none; `scopeMachines`: the computers it runs on
-    /// (selected) or the work computers added to all; `delivery`: on_demand | push; `ownService`: skip | use.
+    /// (selected); `delivery`: on_demand | push; `ownService`: skip | use.
     var share: String?
     var scopeMachines: [String]?
     var delivery: String?
@@ -69,10 +69,12 @@ nonisolated struct LauncherView: Codable, Identifiable, Hashable, Sendable {
     var keyReference: SecretReference?
     /// The computers whose own key is a reference, by computer.
     var machineKeyReferences: [String: SecretReference]?
-    /// Saved before scopes existed: all (work computers too) + push + use, until a scope field is saved.
+    /// Saved before scopes existed: all + push + use, until a scope field is saved.
     var legacyScope: Bool?
     /// A direct API connection's Send Through: the computer whose node sends its requests; nil the hub itself.
     var viaMachine: String?
+    /// Default permission mode applied when starting a new Cursor session without an explicit mode.
+    var defaultPermissionMode: String?
     var id: String { name }
     /// What a person reads: its display name, the built-in CLI's name on older hubs, or the startup name.
     var title: String {
@@ -95,6 +97,7 @@ nonisolated struct LauncherView: Codable, Identifiable, Hashable, Sendable {
         case scopeMachines = "scope_machines", ownService = "own_service", keyMachines = "key_machines", legacyScope = "legacy_scope"
         case keyReference = "key_reference", machineKeyReferences = "machine_key_references"
         case viaMachine = "via_machine"
+        case defaultPermissionMode = "default_permission_mode"
         case baseURL = "base_url", smallModel = "small_model", hasKey = "has_key"
         case subagentModel = "subagent_model", customModel = "custom_model"
         case customModelName = "custom_model_name", customModelDescription = "custom_model_description"
@@ -542,6 +545,31 @@ extension APIClient {
     func restoreLauncher(_ name: String) async throws {
         _ = try await request("POST", "/api/v1/launchers/\(name)/restore")
     }
+    /// Sets a launcher's default permission mode (e.g. Cursor's `default_permission_mode`) via `PUT /api/v1/launchers/{name}`.
+    func setLauncherDefaultPermissionMode(_ name: String, mode: String) async throws -> LauncherView {
+        struct Body: Encodable {
+            var defaultPermissionMode: String
+            enum CodingKeys: String, CodingKey { case defaultPermissionMode = "default_permission_mode" }
+        }
+        struct R: Decodable { var launcher: LauncherView }
+        let data = try await request("PUT", "/api/v1/launchers/\(name)", body: Body(defaultPermissionMode: mode))
+        return try JSON.decoder.decode(R.self, from: data).launcher
+    }
+    /// `GET /api/v1/execution/discovered`: auto-scanned external local tools per computer; nil on 404 (older hub).
+    func executionDiscovered(machine: String? = nil) async throws -> DiscoveredToolsResponse? {
+        do {
+            let query = machine.flatMap { $0.isEmpty ? nil : ["machine": $0] } ?? [:]
+            let data = try await request("GET", "/api/v1/execution/discovered", query: query, timeout: 25)
+            return try JSON.decoder.decode(DiscoveredToolsResponse.self, from: data)
+        } catch let e as APIError where e.status == 404 {
+            return nil
+        }
+    }
+    /// `PUT /api/v1/execution/discovered`: toggle one discovered external local tool and refresh the execution catalog.
+    func saveExecutionDiscovered(_ update: DiscoveredOptInUpdate) async throws -> DiscoveredToolsResponse {
+        let data = try await request("PUT", "/api/v1/execution/discovered", body: update, timeout: 25)
+        return try JSON.decoder.decode(DiscoveredToolsResponse.self, from: data)
+    }
     /// Test Connection: the hub sends one max_tokens 1 request through the gateway (30 s at most).
     func testLauncher(_ probe: LauncherProbe) async throws -> LauncherProbeResult {
         try await post("/api/v1/launchers/test", body: probe, timeout: 45)
@@ -577,6 +605,89 @@ extension APIClient {
         struct Body: Encodable { var machine: String; var providers: [String]; var alias: String? }
         return try await post("/api/v1/launchers/import", body: Body(machine: machine, providers: providers, alias: alias), timeout: 45)
     }
+}
+
+/// Stored opt-in entry for a discovered external local tool (`proto.DiscoveredOptInEntry`).
+nonisolated struct DiscoveredOptInEntry: Codable, Hashable, Sendable {
+    var key: String?
+    var machine: String
+    var source: String?
+    var launcher: String?
+    var enabled: Bool
+    var autoGrandfathered: Bool?
+    var reason: String?
+    var updatedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case key, machine, source, launcher, enabled, reason
+        case autoGrandfathered = "auto_grandfathered"
+        case updatedAt = "updated_at"
+    }
+}
+
+/// One discovered external local tool on a computer (`proto.DiscoveredToolView`).
+nonisolated struct DiscoveredToolView: Codable, Identifiable, Hashable, Sendable {
+    var key: String
+    var machine: String
+    var machineName: String?
+    var online: Bool
+    var launcher: String
+    var displayName: String?
+    var agent: String?
+    var source: String
+    var sourceKind: String
+    var enabled: Bool
+    var hidden: Bool?
+    var autoGrandfathered: Bool?
+    var reason: String?
+    var references: [String]?
+    var updatedAt: String?
+
+    var id: String { rowKey }
+    var rowKey: String { "\(machine)\u{0000}\(source)\u{0000}\(launcher)" }
+    var title: String {
+        displayName.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 } ?? launcher
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case key, machine, online, launcher, agent, source, enabled, hidden, reason, references
+        case machineName = "machine_name"
+        case displayName = "display_name"
+        case sourceKind = "source_kind"
+        case autoGrandfathered = "auto_grandfathered"
+        case updatedAt = "updated_at"
+    }
+}
+
+/// One computer's discovered external tools (`proto.DiscoveredMachineView`).
+nonisolated struct DiscoveredMachineView: Codable, Identifiable, Hashable, Sendable {
+    var machine: String
+    var name: String?
+    var online: Bool
+    var tools: [DiscoveredToolView]
+
+    var id: String { machine }
+    var title: String {
+        name.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 } ?? machine
+    }
+}
+
+/// Response of `GET` / `PUT /api/v1/execution/discovered`.
+nonisolated struct DiscoveredToolsResponse: Codable, Hashable, Sendable {
+    var ok: Bool?
+    var version: Int?
+    var tools: [DiscoveredToolView]?
+    var machines: [DiscoveredMachineView]?
+    var entries: [DiscoveredOptInEntry]?
+}
+
+/// Single toggle payload for `PUT /api/v1/execution/discovered`.
+nonisolated struct DiscoveredOptInUpdate: Encodable, Hashable, Sendable {
+    var machine: String
+    var source: String?
+    var launcher: String?
+    var enabled: Bool
+    var reason: String?
 }
 
 /// A launcher's quota at its gateway (GET /api/v1/launchers/{name}/quota, docs/integrations/launchers.md「Quota」), as a quota plugin

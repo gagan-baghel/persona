@@ -3,6 +3,8 @@ package state
 import "github.com/nwverse/persona/server/internal/domainkit/defect"
 
 // SectionOf places a to-do from its two canonical states. Waiting states carry their own actor or CanWait.
+// A delivery awaiting acknowledgement is finished work, not an owner decision: it is Done, and the projection shows
+// it as Just finished until it is seen or a day old.
 func SectionOf(lifecycle TodoLifecycle, execution ExecutionState) DisplaySection {
 	if lifecycle == nil || execution == nil {
 		defect.Raise("state.SectionOf", "a zero lifecycle or execution state")
@@ -10,9 +12,7 @@ func SectionOf(lifecycle TodoLifecycle, execution ExecutionState) DisplaySection
 	switch lifecycle.todoLifecycle() {
 	case lifecycleSomeday:
 		return DisplaySectionSomeday()
-	case lifecycleDelivered:
-		return DisplaySectionNeedsYou()
-	case lifecycleClosed:
+	case lifecycleDelivered, lifecycleClosed:
 		return DisplaySectionDone()
 	case lifecycleCancelled:
 		return DisplaySectionCancelled()
@@ -31,7 +31,7 @@ func SectionOf(lifecycle TodoLifecycle, execution ExecutionState) DisplaySection
 	}
 	table := [...]DisplaySection{
 		executionIdle:            DisplaySectionTodo(),
-		executionQueued:          DisplaySectionWorking(),
+		executionQueued:          DisplaySectionTodo(),
 		executionRunning:         DisplaySectionWorking(),
 		executionWaitingExternal: DisplaySectionWaiting(),
 		executionNeedsReview:     DisplaySectionPendingReview(),

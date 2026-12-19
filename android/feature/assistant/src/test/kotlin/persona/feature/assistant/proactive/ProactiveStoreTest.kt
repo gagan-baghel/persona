@@ -59,6 +59,7 @@ private class FakeHub(
             lastSessionId = hub?.lastSessionId, lastStatus = hub?.lastStatus, lastError = hub?.lastError,
             runMachineId = hub?.runMachineId, runSessionId = hub?.runSessionId, machineId = hub?.machineId,
             sessionId = task.sessionId?.takeIf { it.isNotBlank() && hub?.sessionId == it },
+            push = task.push ?: hub?.push,
             inbox = task.inbox ?: hub?.inbox,
             nextRun = if (task.enabled) "2026-11-03T01:00:00Z" else null)
         table = if (hub == null) table + saved else table.map { if (it.id == saved.id) saved else it }
@@ -279,6 +280,8 @@ class ProactiveStoreTest {
         assertEquals("08:45", written.time)
         assertEquals(listOf(1, 2, 3, 4, 5), written.weekdays)
         assertEquals(ScheduledTask.DAILY, written.repeats)
+        assertEquals(ScheduledTask.PUSH_ASKED, written.push)
+        assertEquals("asked", written.editable()["push"].toString().trim('"'))
         assertNull(written.createdBy)
         assertEquals(listOf("morning", saved.id), store.state.value.shownTasks!!.map { it.id })
     }
@@ -401,7 +404,7 @@ class ProactiveStoreTest {
         assertFalse(hub.writes.single().editable().containsKey("push"))
     }
 
-    /** Persona set "Only when it alerts" from a conversation while the page was open; the person's other edit keeps it. */
+    /** Persona set "Only when it alerts" from a conversation while the page was open; the person's other edit keeps it by omitting push. */
     @Test fun pushSetMeanwhileStaysWhenThePersonEditsSomethingElse() = runTest {
         val hub = FakeHub(listOf(morning))
         val store = ProactiveStore(hub, this, say)
@@ -410,7 +413,89 @@ class ProactiveStoreTest {
         hub.table = listOf(morning.copy(push = ScheduledTask.PUSH_ASKED))
         store.loadTasks()
         assertTrue(store.save(TaskChange.Edit("morning", opened, opened.copy(prompt = "早报，三条以内"))).isSuccess)
-        assertEquals(ScheduledTask.PUSH_ASKED, hub.writes.single().push)
+        assertNull(hub.writes.single().push)
+        assertFalse(hub.writes.single().editable().containsKey("push"))
+        assertEquals(ScheduledTask.PUSH_ASKED, hub.table.single().push)
+        assertEquals(ScheduledTask.PUSH_ASKED, store.state.value.task("morning")!!.push)
+    }
+
+    @Test fun newRecurringDraftsAndTemplatesDefaultToPushAskedAndOneOffsToEvery() {
+        assertEquals(ScheduledTask.PUSH_ASKED, BlankTask.push)
+        assertEquals(ScheduledTask.PUSH_ASKED, defaultNewTaskPush(TaskRepeat.Daily))
+        assertEquals(ScheduledTask.PUSH_ASKED, defaultNewTaskPush(TaskRepeat.Interval))
+        assertEquals(ScheduledTask.PUSH_ASKED, defaultNewTaskPush(TaskRepeat.Cron))
+        assertEquals("", defaultNewTaskPush(TaskRepeat.Once))
+        for (template in RoutineTemplates) {
+            assertEquals(ScheduledTask.PUSH_ASKED, template.draft(say).push)
+        }
+        assertEquals(ScheduledTask.PUSH_ASKED, TaskDraft("检查", "看", TaskRepeat.Interval).push)
+        assertEquals(ScheduledTask.PUSH_ASKED, TaskDraft("月报", "总结", TaskRepeat.Cron, cron = "0 9 1 * *").push)
+        assertEquals("", TaskDraft("", "提醒", TaskRepeat.Once, at = Instant.parse("2026-11-02T03:00:00Z")).push)
+
+        val now = Instant.parse("2026-11-02T02:10:00Z")
+        val zone = ZoneId.of("Asia/Shanghai")
+        val toOnce = BlankTask.repeating(TaskRepeat.Once, now, zone, followPushDefault = true)
+        assertEquals("", toOnce.push)
+        assertEquals(ScheduledTask.PUSH_ASKED, toOnce.repeating(TaskRepeat.Interval, now, zone, followPushDefault = true).push)
+        assertEquals(ScheduledTask.PUSH_ASKED, toOnce.repeating(TaskRepeat.Cron, now, zone, followPushDefault = true).push)
+        assertEquals(ScheduledTask.PUSH_ASKED, toOnce.repeating(TaskRepeat.Daily, now, zone, followPushDefault = true).push)
+        // Without followPushDefault (after manual choice or on an existing task), push sticks across repeat changes.
+        val manualEvery = BlankTask.pushing("").repeating(TaskRepeat.Interval, now, zone, followPushDefault = false)
+        assertEquals("", manualEvery.push)
+        assertEquals(ScheduledTask.PUSH_ASKED, BlankTask.repeating(TaskRepeat.Once, now, zone, followPushDefault = false).push)
+    }
+
+    @Test fun addPostsExplicitPushForRecurringAndOmitsEmptyForOneOff() = runTest {
+        val hub = FakeHub(emptyList())
+        val store = ProactiveStore(hub, this, say)
+        val future = Instant.parse("2026-11-03T01:00:00Z")
+
+        // Recurring tasks (daily, interval, cron) send explicit push for both default "asked" and explicit "".
+        val recurringDrafts = listOf(
+            TaskDraft("日报", "总结", TaskRepeat.Daily, time = "09:00"),
+            TaskDraft("早报", "发早报", TaskRepeat.Daily, time = "09:00", push = ""),
+            TaskDraft("巡检", "检查", TaskRepeat.Interval, everyMinutes = 30),
+            TaskDraft("汇报", "每小时报", TaskRepeat.Interval, everyMinutes = 60, push = ""),
+            TaskDraft("月报", "整理", TaskRepeat.Cron, cron = "0 9 1 * *"),
+            TaskDraft("固定月报", "每次推", TaskRepeat.Cron, cron = "0 9 1 * *", push = ""),
+        )
+        for (draft in recurringDrafts) {
+            assertTrue(store.save(TaskChange.Add(draft)).isSuccess)
+            val written = hub.writes.last()
+            assertEquals(draft.push, written.push)
+            assertTrue("POST recurring must explicitly send push", written.editable().containsKey("push"))
+            assertEquals(draft.push, written.editable()["push"].toString().trim('"'))
+        }
+
+        // One-off with default "" omits push; one-off with explicit "asked" sends push = "asked".
+        assertTrue(store.save(TaskChange.Add(TaskDraft("", "提醒我", TaskRepeat.Once, at = future))).isSuccess)
+        assertNull(hub.writes.last().push)
+        assertFalse(hub.writes.last().editable().containsKey("push"))
+
+        assertTrue(store.save(TaskChange.Add(TaskDraft("", "静默提醒", TaskRepeat.Once, at = future, push = ScheduledTask.PUSH_ASKED))).isSuccess)
+        assertEquals(ScheduledTask.PUSH_ASKED, hub.writes.last().push)
+        assertEquals("asked", hub.writes.last().editable()["push"].toString().trim('"'))
+    }
+
+    @Test fun toggleAndUnchangedEditOmitPushAndRecoverOnLostAnswer() = runTest {
+        val asked = morning.copy(push = ScheduledTask.PUSH_ASKED)
+        val hub = FakeHub(listOf(asked))
+        val store = ProactiveStore(hub, this, say)
+        store.refresh()
+
+        store.toggle("morning", false)
+        advanceUntilIdle()
+        assertNull(hub.writes.last().push)
+        assertFalse(hub.writes.last().editable().containsKey("push"))
+        assertEquals(ScheduledTask.PUSH_ASKED, hub.table.single().push)
+        assertEquals(ScheduledTask.PUSH_ASKED, store.state.value.task("morning")!!.push)
+
+        val opened = store.state.value.task("morning")!!.draft()
+        hub.loseAnswer = true
+        assertTrue(store.save(TaskChange.Edit("morning", opened, opened.copy(prompt = "改提示词"))).isSuccess)
+        assertNull(hub.writes.last().push)
+        assertFalse(hub.writes.last().editable().containsKey("push"))
+        assertEquals(ScheduledTask.PUSH_ASKED, store.state.value.task("morning")!!.push)
     }
 
     @Test fun editingATaskDeletedMeanwhileDoesNotBringItBack() = runTest {
@@ -680,8 +765,8 @@ class ProactiveTextTest {
         assertTrue(TaskDraft("", "做", TaskRepeat.Once, at = now).valid)
         assertFalse(TaskDraft("", "做", TaskRepeat.Once).valid)
         assertFalse(TaskDraft("巡检", "看", TaskRepeat.Interval, everyMinutes = 2).valid)
-        assertEquals(TaskDraft("周报", "起草周报", TaskRepeat.Daily, null, "17:00", listOf(5), DefaultInterval, true), byPersona.draft())
-        assertEquals(TaskDraft("巡检", "看看服务", TaskRepeat.Interval, parseTime(patrol.at), "09:00", emptyList(), 30, true, permissionMode = "auto"), patrol.draft())
+        assertEquals(TaskDraft("周报", "起草周报", TaskRepeat.Daily, null, "17:00", listOf(5), DefaultInterval, true, push = ""), byPersona.draft())
+        assertEquals(TaskDraft("巡检", "看看服务", TaskRepeat.Interval, parseTime(patrol.at), "09:00", emptyList(), 30, true, permissionMode = "auto", push = ""), patrol.draft())
     }
 
     @Test fun cronTasksAppearInRepeatingAndUpcomingNotOneOff() = runTest {

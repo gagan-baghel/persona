@@ -1,3 +1,6 @@
+{{if .Slim -}}
+{{if eq .Language "日本語"}}納品ファイルは最終返信の独立した行に `file: <絶対パス>` の形式で記載してください。{{else if .Language}}For each deliverable file, give its own `file: <absolute path>` line in your final reply.{{else}}如需交付文件，请在最终回复中为每个文件单独写一行 `file: <绝对路径>`。{{end}}
+{{- else -}}
 {{if eq .Language "日本語"}}一時ファイルや下書きは、OS の一時ディレクトリなど、リポジトリの外に保存してください。
 
 （Persona：タスクの成果物がレポート、文書、スプレッドシート、画像、アーカイブなど、ユーザーに渡すファイルの場合は、内容を返信に貼り付けたものをユーザーに見せないでください。最後の返信で、次の形式を単独の行に記述してください：
@@ -11,3 +14,4 @@ Use one line per file, up to 5; name regular files only (archive directories fir
 （Persona：任务的结果是要交给用户的文件时——报告、文档、表格、图片、压缩包等——不要让用户看内容贴出来的版本：在最后一轮回复里单独写一行
 file: <这台电脑上的绝对路径>
 有几个写几行，最多 5 个；只写普通文件（目录先打包）。Persona 会把它们送到对话那边，用户的手机和网页上都能打开。文件长或者不是文本时更不要贴：贴进回复的内容会被截断，也传不过去。）{{end}}
+{{- end -}}

@@ -1,0 +1,175 @@
+{
+  "cases": [
+    {
+      "id": "case_a_calque_technical_contract",
+      "defect_class": "calque_and_technical_contract",
+      "tool_name": "github_comment",
+      "channel": "code_review",
+      "origin": "main",
+      "scope": "external_shared",
+      "audience_register": "engineer",
+      "target_destination": "org/edge-proxy#295",
+      "target_account_scope": "workspace-eng",
+      "ask": "Confirm whether the parser keeps Option<i64> for expires_at_ms and maps quota_remaining -1 to nil.",
+      "context_refs": ["thread_edge_proxy_295", "mr_295"],
+      "draft": "核对 ⟦r1⟧：边缘代理对 `expires_at_ms` > `now+24h` 做钳零收，判不等且不静默丢批；`quota_remaining` 的 `-1` 映射为 `nil`（`Option<i64>` 而非 `Option<u64>`），超时使用 `Option<std::time::Duration>`，错误返回 `Result<http::StatusCode, io::Error>`，正常返回 `HTTP 200`。",
+      "intent": {
+        "purpose": "ask",
+        "topic": "Edge proxy TTL clamping and sentinel handling",
+        "why_now": "Reviewing parser contract before release cut",
+        "scope": "Token expiry and quota fields in edge proxy response",
+        "decisions": [
+          {
+            "id": "ask_1",
+            "text": "Confirm whether parser keeps Option<i64> for expires_at_ms and maps -1 to nil.",
+            "owner": "Alice"
+          }
+        ]
+      },
+      "refs": [
+        {
+          "ref": "mr_295",
+          "kind": "pr",
+          "display_name": "Edge proxy expiry clamp",
+          "display_url": "https://git.example.com/org/repo/merge_requests/295",
+          "machine_id": "295",
+          "id_role": "human_reference",
+          "provenance_source": "connector",
+          "provenance_scope": "workspace-eng"
+        }
+      ],
+      "valid_composed": "已核对 ⟦r1⟧：当 `expires_at_ms` 超过 `now+24h` 时边缘代理会将其钳位，不再静默丢弃批次；`quota_remaining` 为 `-1` 时会转换为 `nil`（类型保持 `Option<i64>`，不是 `Option<u64>`），超时配置为 `Option<std::time::Duration>`，错误路径返回 `Result<http::StatusCode, io::Error>`，成功时返回 `HTTP 200`。请确认解析端是否按此契约对齐。",
+      "mutated_composed": "已核对 ⟦r1⟧：当 `expires_at_ms` 超过 `now+24h` 时边缘代理会钳位；`quota_remaining` 为 `-1` 时转为 `nil`（类型改为 `Option<i32>` 而非 `Option<u64>`），超时使用 `Option<std::time::Duration>`，错误返回 `Result<http::StatusCode, io::Error>`，正常返回 `HTTP 200`。",
+      "dropped_composed": "已核对 ⟦r1⟧：超过 `now+24h` 时边缘代理会钳位；`quota_remaining` 为 `-1` 时转为 `nil`（`Option<i64>` 而非 `Option<u64>`），超时使用 `Option<std::time::Duration>`，错误返回 `Result<http::StatusCode, io::Error>`，正常返回 `HTTP 200`。",
+      "minted_url_composed": "已核对 ⟦r1⟧ 并参考 https://git.example.com/org/repo/merge_requests/999：`expires_at_ms`、`now+24h`、`quota_remaining`、`-1`、`nil`、`Option<i64>`、`Option<u64>`、`Option<std::time::Duration>`、`Result<http::StatusCode, io::Error>`、`HTTP 200`。",
+      "minted_mention_composed": "@Mallory 请看 ⟦r1⟧：`expires_at_ms`、`now+24h`、`quota_remaining`、`-1`、`nil`、`Option<i64>`、`Option<u64>`、`Option<std::time::Duration>`、`Result<http::StatusCode, io::Error>`、`HTTP 200`。"
+    },
+    {
+      "id": "case_b_color_metaphor_executive",
+      "defect_class": "color_metaphor_to_executive",
+      "tool_name": "message_send",
+      "channel": "im",
+      "origin": "inbox_agent",
+      "scope": "external_shared",
+      "audience_register": "executive",
+      "target_destination": "chat_exec_brief",
+      "target_account_scope": "acct-work",
+      "ask": "Inform stakeholders that today's 0/0 daily report pass was an empty-sample false alarm and is under investigation.",
+      "context_refs": ["report_chk_42"],
+      "draft": "今日日报巡检触发 `daily_zero_guard`，0/0 样本出现伪绿日报红警（未覆盖真实校验用例），已安排排查并同步更新。",
+      "intent": {
+        "purpose": "inform",
+        "topic": "Daily report 0/0 false-pass alert",
+        "why_now": "Morning check detected zero-denominator pass result",
+        "scope": "Automated daily quality report summary",
+        "decisions": []
+      },
+      "valid_composed": "今日日报巡检发现因样本集为空（0/0）导致状态误报为通过，已安排排查并会在修复后同步更新。",
+      "invented_composed": "今日日报巡检因 0/0 样本触发了 `retry_cap_v2` 误报通过，已安排排查并同步更新。"
+    },
+    {
+      "id": "case_c_cold_start_unresolved_ref",
+      "defect_class": "cold_start_enum_and_unresolved_ref",
+      "tool_name": "message_send",
+      "channel": "im",
+      "origin": "main",
+      "scope": "external_shared",
+      "audience_register": "engineer",
+      "target_destination": "chat_pricing_sync",
+      "target_account_scope": "acct-work",
+      "ask": "Confirm owner and ETA for the remaining 3 UNPRICED entries blocked on MR 88.",
+      "context_refs": ["todo_pricing_backfill", "mr_295"],
+      "draft": "当前模型基准价已完成 50/53，剩那 3 个仍为 `UNPRICED`，待 MR 88 补齐映射后统一刷新；参考 ⟦r1⟧。",
+      "intent": {
+        "purpose": "ask",
+        "topic": "Baseline pricing backfill progress",
+        "why_now": "50/53 entries priced; 3 remaining models blocked on mapping update",
+        "scope": "Pricing table sync for remaining UNPRICED entries",
+        "decisions": [
+          {
+            "id": "ask_pricing",
+            "text": "Confirm owner and ETA for the remaining 3 UNPRICED entries.",
+            "owner": "Bob"
+          }
+        ]
+      },
+      "refs": [
+        {
+          "ref": "mr_295",
+          "kind": "pr",
+          "display_name": "Pricing baseline batch 1",
+          "display_url": "https://git.example.com/org/repo/merge_requests/295",
+          "machine_id": "295",
+          "id_role": "human_reference",
+          "provenance_source": "connector",
+          "provenance_scope": "acct-work"
+        }
+      ],
+      "valid_composed": "基准价表目前已完成 50/53，剩余 3 个模型仍处于 `UNPRICED` 状态，需等 MR 88 补齐映射后再统一刷新；首批进展见 ⟦r1⟧。请确认这 3 个条目的负责人和预计完成时间。"
+    },
+    {
+      "id": "case_d_abrupt_review_request",
+      "defect_class": "abrupt_review_request_and_proposal_scope",
+      "tool_name": "message_send",
+      "channel": "im",
+      "origin": "main",
+      "scope": "external_shared",
+      "audience_register": "engineer",
+      "target_destination": "chat_arch_review",
+      "target_account_scope": "acct-work",
+      "ask": "Review batch chunking window (24h) and retry cap (3) in the backfill proposal before staging rollout.",
+      "context_refs": ["doc_plan", "thread_arch_review"],
+      "draft": "关于回填方案 ⟦r1⟧，希望请 <at user_id=\"u_rev_a\">ReviewerA</at> 和 <at user_id=\"u_rev_b\">ReviewerB</at> 协助 review 以下两点：\n1) 回填窗口是否按 24h 分片；\n2) 失败重试上限是否设为 3 次。",
+      "intent": {
+        "purpose": "review",
+        "topic": "Backfill plan review",
+        "why_now": "Need design feedback before starting staging backfill next week",
+        "scope": "Batch chunking window and retry cap only (not storage schema)",
+        "decisions": [
+          {
+            "id": "dec_1",
+            "text": "Should backfill windows chunk by 24h?",
+            "owner": "ReviewerA"
+          },
+          {
+            "id": "dec_2",
+            "text": "Should max retry count stay at 3?",
+            "owner": "ReviewerB"
+          }
+        ]
+      },
+      "refs": [
+        {
+          "ref": "doc_plan",
+          "kind": "doc",
+          "display_name": "Backfill Plan Proposal",
+          "display_url": "https://docs.example.com/proposals/backfill-plan",
+          "machine_id": "doc_token_backfill_01",
+          "id_role": "internal_key",
+          "provenance_source": "connector",
+          "provenance_scope": "acct-work"
+        }
+      ],
+      "mentions": [
+        {
+          "id": "u_rev_a",
+          "display_name": "ReviewerA",
+          "raw_token": "@ReviewerA"
+        },
+        {
+          "id": "u_rev_b",
+          "display_name": "ReviewerB",
+          "raw_token": "@ReviewerB"
+        }
+      ],
+      "valid_composed": "下周启动预发回填前，想请 ⟦r2⟧ 和 ⟦r3⟧ 协助 review 方案 ⟦r1⟧（本次仅确认切分与重试策略）：\n1) 回填窗口是否按 24h 分片；\n2) 失败重试上限是否保持 3 次。"
+    }
+  ],
+  "cjk_samples": {
+    "cjk_adjacent_ascii_mention": "请@Mallory确认发布时间",
+    "cjk_adjacent_cjk_mention": "麻烦@王总看一下最新方案",
+    "cjk_fullwidth_mention": "请＠Mallory确认",
+    "cjk_exclamation_percent": "今日发布成功!100%通过，没有遗留问题。",
+    "cjk_spaceless_mr": "请先合入MR88再触发回填"
+  }
+}

@@ -1,5 +1,5 @@
 <persona-context kind="message-source" title="">
-{"kind":"notice","title":"Persona"}
+{"kind":"notice","title":"Persona","relay_id":"relay-example"}
 </persona-context>
 🔔 conversation_send で会話「Research」（side1）に送ったメッセージは届きませんでした。その会話が受け取りを拒否したため（unheard_of）、自動では再送されません。
 メッセージの冒頭：please check the build

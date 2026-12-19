@@ -36,7 +36,7 @@ const mount = async (props: EngineSwitchDialogProps) => {
 const findDialog = (container: ParentNode = host) => container.querySelector<HTMLElement>("[data-engine-switch-dialog]");
 const checkbox = (container: ParentNode = host) => findDialog(container)?.querySelector<HTMLInputElement>('input[type="checkbox"]') ?? null;
 const buttonNamed = (label: string, container: ParentNode = host) =>
-  [...(findDialog(container)?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent?.trim() === label);
+  [...(findDialog(container)?.closest('[role="dialog"]')?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent?.trim() === label);
 
 beforeEach(() => {
   mocks.Dialog.mockClear();
@@ -61,14 +61,10 @@ describe("EngineSwitchDialog with controlled props", () => {
       captured = props;
       if (!props.open) return null;
       return (
-        <div
-          data-custom-dialog
-          role="dialog"
-          aria-labelledby={props.labelledBy}
-          aria-describedby={props.describedBy}
-          data-width={props.width}
-        >
+        <div data-custom-dialog role="dialog" aria-labelledby="custom-title" aria-describedby={props.describedBy}>
+          <h2 id="custom-title">{props.title}</h2>
           {props.children}
+          <div data-custom-footer>{props.footer}</div>
         </div>
       );
     });
@@ -86,12 +82,11 @@ describe("EngineSwitchDialog with controlled props", () => {
     expect(mocks.Dialog).not.toHaveBeenCalled();
     expect(renderDialog).toHaveBeenCalledTimes(1);
     const modal = host.querySelector<HTMLElement>("[data-custom-dialog]")!;
-    expect(modal.getAttribute("data-width")).toBe("400");
     expect(document.getElementById(modal.getAttribute("aria-labelledby")!)?.textContent).toBe(t("chat-modelpanel.engine_dialog_title"));
     expect(document.getElementById(modal.getAttribute("aria-describedby")!)?.textContent).toBe(t("chat-modelpanel.engine_dialog_body"));
-    expect([...findDialog()!.querySelectorAll("button")].map((b) => b.textContent?.trim())).toEqual([
-      t("chat-modelpanel.engine_dialog_switch"),
+    expect([...modal.querySelectorAll("[data-custom-footer] button")].map((b) => b.textContent?.trim())).toEqual([
       t("chat-modelpanel.engine_dialog_keep"),
+      t("chat-modelpanel.engine_dialog_switch"),
     ]);
     expect(checkbox()?.checked).toBe(true);
 
@@ -138,7 +133,7 @@ describe("EngineSwitchDialog with controlled props", () => {
           busy={busy}
           renderDialog={(props) => {
             containerClose = props.onClose;
-            return <div data-custom-dialog>{props.children}</div>;
+            return <div data-custom-dialog role="dialog">{props.children}{props.footer}</div>;
           }}
         />
       );

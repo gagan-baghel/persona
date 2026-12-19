@@ -7,6 +7,54 @@ import (
 	"time"
 )
 
+func TestCommitTodoDecisionAnswer(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	const id = "todo_round"
+	if err := d.CreateTodo(ctx, TodoRow{ID: id, Title: id, CreatedAt: at, UpdatedAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	key := decisionAskPrefix + at.Format(time.RFC3339Nano)
+	row := TodoDecisionRow{ID: "first", TodoID: id, AskID: key, Question: longCardQuestion(), Choice: "A", Source: DecisionCard, SourceMessage: key, CreatedAt: at}
+	receipt := map[string]string{"choice": "A", "answer": "A", "relay_text": "Selected A", "delivery": "pending"}
+	answer := map[string]any{"asked_at": at, "accepted_at": at, "chosen": "A", "answer_receipt": receipt}
+	asks := map[string]any{id: map[string]any{"asked_at": at.Add(time.Second)}, "other": map[string]any{"chosen": "keep"}}
+	if err := d.PutAcceptanceSettings(ctx, asks, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := d.CommitTodoDecisionAnswer(ctx, row, answer); ok || !errors.Is(err, ErrTodoStateConflict) {
+		t.Fatalf("stale round: %v, %v", ok, err)
+	}
+	if rows, err := d.ListTodoDecisions(ctx, id, true); err != nil || len(rows) != 0 {
+		t.Fatalf("partial decision after refused card update: %+v, %v", rows, err)
+	}
+	asks[id] = map[string]any{"asked_at": at}
+	if err := d.PutAcceptanceSettings(ctx, asks, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, other := range []string{"B", ""} {
+		receipt["answer"], receipt["relay_text"] = other, "Selected B"
+		if _, ok, err := d.CommitTodoDecisionAnswer(ctx, row, answer); ok || !errors.Is(err, ErrTodoStateConflict) {
+			t.Fatalf("inconsistent payload: %v, %v", ok, err)
+		}
+	}
+	receipt["answer"], receipt["relay_text"] = "A", "Selected A"
+	if _, ok, err := d.CommitTodoDecisionAnswer(ctx, row, answer); !ok || err != nil {
+		t.Fatalf("commit: %v, %v", ok, err)
+	}
+	if rows, err := d.ListTodoDecisions(ctx, id, true); err != nil || len(rows) != 1 || rows[0].Question != row.Question {
+		t.Fatalf("expected the complete card question, got %d rows, err=%v", len(rows), err)
+	}
+	row.ID = "retry"
+	if _, ok, err := d.CommitTodoDecisionAnswer(ctx, row, answer); ok || !errors.Is(err, ErrTodoStateConflict) {
+		t.Fatalf("overwrote an answered round: %v, %v", ok, err)
+	}
+	var saved map[string]struct{ Chosen string }
+	if _, err := d.Setting(ctx, "assistant.acceptance", &saved); err != nil || saved[id].Chosen != "A" || saved["other"].Chosen != "keep" {
+		t.Fatalf("saved cards: %+v, %v", saved, err)
+	}
+}
+
 func TestTodoDecisions(t *testing.T) {
 	d := open(t)
 	ctx := context.Background()
@@ -154,5 +202,92 @@ func TestTodoDecisionsSince(t *testing.T) {
 	}
 	if rows, err := d.TodoDecisionsSince(ctx, base.Add(time.Hour)); err != nil || len(rows) != 0 {
 		t.Fatalf("after the last: %+v, %v", rows, err)
+	}
+}
+
+// Vary the CJK characters so compression cannot hide an oversized B-tree key.
+func longCardQuestion() string {
+	chars := make([]rune, 2048)
+	for i := range chars {
+		chars[i] = '\u4e00' + rune(i)
+	}
+	return "Which sample should we keep? " + string(chars)
+}
+
+func TestInsertTodoDecisionLongCardQuestions(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	at := time.Now().UTC()
+	const id = "long_card"
+	if err := d.CreateTodo(ctx, TodoRow{ID: id, Title: "Choose", CreatedAt: at, UpdatedAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	first := TodoDecisionRow{ID: "first", TodoID: id, Question: longCardQuestion(), Choice: "A",
+		Source: DecisionCard, SourceMessage: "card:first", CreatedAt: at}
+	if ok, err := d.InsertTodoDecision(ctx, first); err != nil || !ok {
+		t.Fatalf("insert: %v, %v", ok, err)
+	}
+	retry := first
+	retry.ID = "retry"
+	if ok, err := d.InsertTodoDecision(ctx, retry); err != nil || ok {
+		t.Fatalf("duplicate: %v, %v", ok, err)
+	}
+	second := first
+	second.ID, second.Source, second.Question = "second", DecisionManual, first.Question+" Why?"
+	_, inserted, err := d.CommitTodoAnswer(ctx, id, []TodoDecisionRow{second}, nil, at)
+	if err != nil || len(inserted) != 1 {
+		t.Fatalf("second question: inserted %d, err=%v", len(inserted), err)
+	}
+	retry = second
+	retry.ID = "another_retry"
+	if _, inserted, err := d.CommitTodoAnswer(ctx, id, []TodoDecisionRow{retry}, nil, at); err != nil || len(inserted) != 0 {
+		t.Fatalf("duplicate answer: inserted %d, err=%v", len(inserted), err)
+	}
+	rows, err := d.ListTodoDecisions(ctx, id, true)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("expected two questions, got %d, err=%v", len(rows), err)
+	}
+	want := map[string]string{first.ID: first.Question, second.ID: second.Question}
+	for _, row := range rows {
+		if row.SourceMessage != first.SourceMessage || row.Question != want[row.ID] {
+			t.Fatalf("unexpected card or question for %s", row.ID)
+		}
+	}
+}
+
+func TestInsertTodoDecisionConcurrentLongCardRetry(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	at := time.Now().UTC()
+	const id = "concurrent_card"
+	if err := d.CreateTodo(ctx, TodoRow{ID: id, Title: "Choose", CreatedAt: at, UpdatedAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	card := TodoDecisionRow{ID: "card", TodoID: id, Question: longCardQuestion(), Choice: "A",
+		Source: DecisionCard, SourceMessage: "same:message", CreatedAt: at}
+	manual := card
+	manual.ID, manual.Source = "manual", DecisionManual
+	type result struct {
+		inserted bool
+		err      error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 2)
+	go func() {
+		<-start
+		ok, err := d.InsertTodoDecision(ctx, card)
+		results <- result{ok, err}
+	}()
+	go func() {
+		<-start
+		_, rows, err := d.CommitTodoAnswer(ctx, id, []TodoDecisionRow{manual}, nil, at)
+		results <- result{len(rows) == 1, err}
+	}()
+	close(start)
+	a, b := <-results, <-results
+	if a.err != nil || b.err != nil || a.inserted == b.inserted {
+		t.Fatalf("expected one writer to insert: %+v, %+v", a, b)
+	}
+	rows, err := d.ListTodoDecisions(ctx, id, true)
+	if err != nil || len(rows) != 1 || rows[0].Question != card.Question || rows[0].SourceMessage != card.SourceMessage {
+		t.Fatalf("expected one complete decision, got %d rows, err=%v", len(rows), err)
 	}
 }

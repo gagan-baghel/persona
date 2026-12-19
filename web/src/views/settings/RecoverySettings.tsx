@@ -1,6 +1,6 @@
 // Settings > Hub > Recovery. Read-only whole-install checks live apart from
 // the program snapshots on the Hub update page and from Machines.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, errorText } from "../../lib/api";
 import { ago, bytes } from "../../lib/format";
 import {
@@ -9,7 +9,8 @@ import {
   type RecoveryBundle, type RecoveryCapability, type RecoveryCheck, type RecoveryOverview,
 } from "../../lib/recovery";
 import { t } from "../../i18n";
-import { Button, copyText, cx, IconButton, Loading, toast } from "../../ui/atoms";
+import { Button, copyText, cx, IconButton, Loading } from "../../ui/atoms";
+import { Disclosure } from "../../ui/Disclosure";
 import { Icon } from "../../ui/icons";
 import { Group, Pill, Row, RowFailed, SettingsHint } from "./SettingsParts";
 
@@ -32,40 +33,85 @@ export function RecoverySettings({ onBack }: { onBack: () => void }) {
   const [actionError, setActionError] = useState("");
   const [busy, setBusy] = useState("");
   const [checks, setChecks] = useState<Record<string, BundleChecks>>({});
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const runSeqRef = useRef(0);
+  const busyRef = useRef("");
 
   const load = useCallback(async () => {
-    setLoading(true); setError(""); setUnsupported(false);
+    const seq = ++loadSeqRef.current;
+    setLoading(true); setError(""); setUnsupported(false); setActionError("");
     try {
       const next = await recoveryOverview();
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setOverview(next);
       // A check belongs to the exact listed revision, never merely its name.
       setChecks(current => Object.fromEntries(Object.entries(current).filter(([id, check]) =>
         next.bundles.some(bundle => bundle.id === id && bundle.revision === check.revision))));
     } catch (e) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setOverview(null);
       if (e instanceof ApiError && e.status === 404) setUnsupported(true);
       else setError(errorText(e));
-    } finally { setLoading(false); }
+    } finally {
+      if (mountedRef.current && seq === loadSeqRef.current) setLoading(false);
+    }
   }, []);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    mountedRef.current = true;
+    busyRef.current = "";
+    void load();
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+      runSeqRef.current += 1;
+      busyRef.current = "";
+    };
+  }, [load]);
 
   const run = async (kind: "inspect" | "verify", bundle: RecoveryBundle) => {
-    setBusy(`${bundle.id}:${kind}`); setActionError("");
+    if (busyRef.current) return;
+    const key = `${bundle.id}:${kind}`;
+    const loadSeq = loadSeqRef.current;
+    const runSeq = ++runSeqRef.current;
+    busyRef.current = key;
+    setBusy(key); setActionError("");
     try {
       let check = kind === "inspect" ? await inspectRecoveryBundle(bundle.id) : await verifyRecoveryBundle(bundle.id);
-      if (check.bundle.id !== bundle.id || check.bundle.revision !== bundle.revision) {
+      if (!mountedRef.current || runSeq !== runSeqRef.current || loadSeq !== loadSeqRef.current) return;
+      const changed = check.bundle.id !== bundle.id || check.bundle.revision !== bundle.revision;
+      if (changed) {
         check = { ...check, bundle, state: "failed", reason: "bundle_changed", report: undefined };
       }
-      setChecks(current => ({ ...current, [bundle.id]: { ...current[bundle.id], revision: bundle.revision, [kind]: check } }));
+      setChecks(current => {
+        const prev = !changed && current[bundle.id]?.revision === bundle.revision ? current[bundle.id] : undefined;
+        return { ...current, [bundle.id]: { ...prev, revision: bundle.revision, [kind]: check } };
+      });
     } catch (e) {
-      setActionError(e instanceof ApiError && e.status === 404 ? t("settings-recovery.bundle_missing") : t("settings-recovery.action_failed", { error: errorText(e) }));
-    } finally { setBusy(""); }
+      if (!mountedRef.current || runSeq !== runSeqRef.current || loadSeq !== loadSeqRef.current) return;
+      if (e instanceof ApiError && e.status === 404) {
+        setChecks(current => {
+          if (!(bundle.id in current)) return current;
+          const next = { ...current };
+          delete next[bundle.id];
+          return next;
+        });
+        setActionError(t("settings-recovery.bundle_missing"));
+      } else {
+        setActionError(t("settings-recovery.action_failed", { error: errorText(e) }));
+      }
+    } finally {
+      if (runSeq === runSeqRef.current) {
+        busyRef.current = "";
+        if (mountedRef.current) setBusy("");
+      }
+    }
   };
 
   const limited = overview && (overview.discovery.state !== "supported" || overview.capabilities.create.state === "unsupported" || overview.capabilities.verify.state === "unsupported");
   return (
     <div data-recovery-page>
-      <div className="mb-4 flex items-center gap-2 px-1">
+      <div id="hub-recovery" className="mb-4 flex items-center gap-2 px-1">
         <IconButton icon="chevronLeft" label={t("settings-recovery.back")} onClick={onBack} />
         <h2 className="min-w-0 truncate text-card-title font-semibold text-ink">{t("settings-recovery.title")}</h2>
       </div>
@@ -185,14 +231,13 @@ function CheckResult({ check }: { check: RecoveryCheck }) {
         </div>
       </div>
       {check.report && (
-        <details className="mt-1.5 text-submeta text-ink-3">
-          <summary className="cursor-pointer text-accent-ink">{t("settings-recovery.inspection_details")}</summary>
-          <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+        <Disclosure className="mt-1.5 text-submeta text-ink-3">
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
             <dt>{t("settings-recovery.created")}</dt><dd>{ago(check.report.created_at)}</dd>
             <dt>{t("settings-recovery.archive")}</dt><dd>{bytes(check.report.archive_bytes)}</dd>
             <dt>{t("settings-recovery.knowledge")}</dt><dd>{knowledgeState(check.report.knowledge_base.state)}</dd>
           </dl>
-        </details>
+        </Disclosure>
       )}
     </div>
   );
@@ -203,7 +248,7 @@ function Command({ command }: { command: string }) {
     <div className="flex items-center gap-2 rounded-control bg-inset px-2.5 py-1.5 shadow-hairline">
       <code className="min-w-0 flex-1 break-all font-mono text-submeta text-ink select-all">{command}</code>
       <IconButton icon="copy" label={t("settings-recovery.copy_command")} size={24} iconSize={12}
-        onClick={() => void copyText(command).then(() => toast(t("settings-recovery.copied"), "ok"))} />
+        onClick={() => void copyText(command, { done: t("settings-recovery.copied") })} />
     </div>
   );
 }

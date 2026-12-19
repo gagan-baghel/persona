@@ -1,0 +1,2173 @@
+{
+  "tone": {
+    "$description": "Settings › Appearance › Tone (#32656): the web's neutral palettes (web/src/ui/tone.ts, web/src/styles.css), chosen apart for light and dark. Default has no tokens: it keeps each style's own palette.",
+    "light": {
+      "graphite": {
+        "canvas": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9098039215686274,
+              0.9098039215686274,
+              0.9215686274509803
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone graphite --tone-canvas: #E8E8EB (web/src/styles.css)."
+        },
+        "page": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9450980392156862,
+              0.9450980392156862,
+              0.9529411764705882
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone graphite --tone-page: #F1F1F3 (web/src/styles.css)."
+        },
+        "surface": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.984313725490196,
+              0.984313725490196,
+              0.9882352941176471
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone graphite --surface: #FBFBFC (web/src/styles.css)."
+        },
+        "inset": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9333333333333333,
+              0.9333333333333333,
+              0.9411764705882353
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone graphite --inset: #EEEEF0 (web/src/styles.css)."
+        },
+        "hover": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.8901960784313725,
+              0.8901960784313725,
+              0.9058823529411765
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone graphite --hover: #E3E3E7 (web/src/styles.css)."
+        },
+        "line": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.8627450980392157,
+              0.8627450980392157,
+              0.8823529411764706
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone graphite --line: #DCDCE1 (web/src/styles.css)."
+        },
+        "lineStrong": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.7843137254901961,
+              0.7843137254901961,
+              0.8117647058823529
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone graphite --line-strong: #C8C8CF (web/src/styles.css)."
+        },
+        "ink": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.09411764705882353,
+              0.09411764705882353,
+              0.10588235294117647
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone graphite --ink: #18181B (web/src/styles.css)."
+        },
+        "ink2": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.2901960784313726,
+              0.2901960784313726,
+              0.3215686274509804
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone graphite --ink-2: #4A4A52 (web/src/styles.css)."
+        },
+        "ink3": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.33725490196078434,
+              0.33725490196078434,
+              0.3686274509803922
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone graphite --ink-3: #56565E (web/src/styles.css)."
+        }
+      },
+      "dimmed": {
+        "canvas": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9215686274509803,
+              0.9372549019607843,
+              0.9568627450980393
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone dimmed --tone-canvas: #EBEFF4 (web/src/styles.css)."
+        },
+        "page": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9607843137254902,
+              0.9686274509803922,
+              0.9803921568627451
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone dimmed --tone-page: #F5F7FA (web/src/styles.css)."
+        },
+        "surface": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone dimmed --surface: #FFFFFF (web/src/styles.css)."
+        },
+        "inset": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9490196078431372,
+              0.9607843137254902,
+              0.9725490196078431
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone dimmed --inset: #F2F5F8 (web/src/styles.css)."
+        },
+        "hover": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.8980392156862745,
+              0.9176470588235294,
+              0.9411764705882353
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone dimmed --hover: #E5EAF0 (web/src/styles.css)."
+        },
+        "line": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.8666666666666667,
+              0.8901960784313725,
+              0.9176470588235294
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone dimmed --line: #DDE3EA (web/src/styles.css)."
+        },
+        "lineStrong": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.788235294117647,
+              0.8196078431372549,
+              0.8588235294117647
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone dimmed --line-strong: #C9D1DB (web/src/styles.css)."
+        },
+        "ink": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.058823529411764705,
+              0.09019607843137255,
+              0.12549019607843137
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone dimmed --ink: #0F1720 (web/src/styles.css)."
+        },
+        "ink2": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.27450980392156865,
+              0.3176470588235294,
+              0.37254901960784315
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone dimmed --ink-2: #46515F (web/src/styles.css)."
+        },
+        "ink3": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.3215686274509804,
+              0.3686274509803922,
+              0.4235294117647059
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone dimmed --ink-3: #525E6C (web/src/styles.css)."
+        }
+      },
+      "warm": {
+        "canvas": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9411764705882353,
+              0.9294117647058824,
+              0.8941176470588236
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone warm --tone-canvas: #F0EDE4 (web/src/styles.css)."
+        },
+        "page": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9764705882352941,
+              0.9725490196078431,
+              0.9568627450980393
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone warm --tone-page: #F9F8F4 (web/src/styles.css)."
+        },
+        "surface": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              1.0,
+              0.996078431372549,
+              0.984313725490196
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone warm --surface: #FFFEFB (web/src/styles.css)."
+        },
+        "inset": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9647058823529412,
+              0.9568627450980393,
+              0.9333333333333333
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone warm --inset: #F6F4EE (web/src/styles.css)."
+        },
+        "hover": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9215686274509803,
+              0.9098039215686274,
+              0.8745098039215686
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone warm --hover: #EBE8DF (web/src/styles.css)."
+        },
+        "line": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.8901960784313725,
+              0.8745098039215686,
+              0.8313725490196079
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone warm --line: #E3DFD4 (web/src/styles.css)."
+        },
+        "lineStrong": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.8235294117647058,
+              0.803921568627451,
+              0.7529411764705882
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone warm --line-strong: #D2CDC0 (web/src/styles.css)."
+        },
+        "ink": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.12156862745098039,
+              0.11764705882352941,
+              0.10588235294117647
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone warm --ink: #1F1E1B (web/src/styles.css)."
+        },
+        "ink2": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.3333333333333333,
+              0.3215686274509804,
+              0.29411764705882354
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone warm --ink-2: #55524B (web/src/styles.css)."
+        },
+        "ink3": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.37254901960784315,
+              0.3568627450980392,
+              0.3254901960784314
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone warm --ink-3: #5F5B53 (web/src/styles.css)."
+        },
+        "accent": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.20784313725490197,
+              0.42745098039215684,
+              0.6392156862745098
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone warm --accent: #356DA3 (web/src/styles.css)."
+        }
+      },
+      "midnight": {
+        "canvas": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9254901960784314,
+              0.9333333333333333,
+              0.9725490196078431
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone midnight --tone-canvas: #ECEEF8 (web/src/styles.css)."
+        },
+        "page": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9647058823529412,
+              0.9686274509803922,
+              0.9882352941176471
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone midnight --tone-page: #F6F7FC (web/src/styles.css)."
+        },
+        "surface": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone midnight --surface: #FFFFFF (web/src/styles.css)."
+        },
+        "inset": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9529411764705882,
+              0.9568627450980393,
+              0.9803921568627451
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone midnight --inset: #F3F4FA (web/src/styles.css)."
+        },
+        "hover": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9019607843137255,
+              0.9098039215686274,
+              0.9568627450980393
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone midnight --hover: #E6E8F4 (web/src/styles.css)."
+        },
+        "line": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.8745098039215686,
+              0.8862745098039215,
+              0.9372549019607843
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone midnight --line: #DFE2EF (web/src/styles.css)."
+        },
+        "lineStrong": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.796078431372549,
+              0.8117647058823529,
+              0.8862745098039215
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone midnight --line-strong: #CBCFE2 (web/src/styles.css)."
+        },
+        "ink": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.07058823529411765,
+              0.08235294117647059,
+              0.1568627450980392
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone midnight --ink: #121528 (web/src/styles.css)."
+        },
+        "ink2": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.2901960784313726,
+              0.3058823529411765,
+              0.4
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone midnight --ink-2: #4A4E66 (web/src/styles.css)."
+        },
+        "ink3": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.3333333333333333,
+              0.35294117647058826,
+              0.4470588235294118
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone midnight --ink-3: #555A72 (web/src/styles.css)."
+        }
+      },
+      "oled": {
+        "canvas": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9254901960784314,
+              0.9254901960784314,
+              0.9254901960784314
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone oled --tone-canvas: #ECECEC (web/src/styles.css)."
+        },
+        "page": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9686274509803922,
+              0.9686274509803922,
+              0.9686274509803922
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone oled --tone-page: #F7F7F7 (web/src/styles.css)."
+        },
+        "surface": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone oled --surface: #FFFFFF (web/src/styles.css)."
+        },
+        "inset": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9490196078431372,
+              0.9490196078431372,
+              0.9490196078431372
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone oled --inset: #F2F2F2 (web/src/styles.css)."
+        },
+        "hover": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9058823529411765,
+              0.9058823529411765,
+              0.9058823529411765
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone oled --hover: #E7E7E7 (web/src/styles.css)."
+        },
+        "line": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.8705882352941177,
+              0.8705882352941177,
+              0.8705882352941177
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone oled --line: #DEDEDE (web/src/styles.css)."
+        },
+        "lineStrong": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.7686274509803922,
+              0.7686274509803922,
+              0.7686274509803922
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone oled --line-strong: #C4C4C4 (web/src/styles.css)."
+        },
+        "ink": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.0392156862745098,
+              0.0392156862745098,
+              0.0392156862745098
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone oled --ink: #0A0A0A (web/src/styles.css)."
+        },
+        "ink2": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.26666666666666666,
+              0.26666666666666666,
+              0.26666666666666666
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone oled --ink-2: #444444 (web/src/styles.css)."
+        },
+        "ink3": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.32941176470588235,
+              0.32941176470588235,
+              0.32941176470588235
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone oled --ink-3: #545454 (web/src/styles.css)."
+        }
+      },
+      "forest": {
+        "canvas": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9058823529411765,
+              0.9372549019607843,
+              0.9137254901960784
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone forest --tone-canvas: #E7EFE9 (web/src/styles.css)."
+        },
+        "page": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9529411764705882,
+              0.9686274509803922,
+              0.9568627450980393
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone forest --tone-page: #F3F7F4 (web/src/styles.css)."
+        },
+        "surface": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9882352941176471,
+              0.996078431372549,
+              0.9921568627450981
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone forest --surface: #FCFEFD (web/src/styles.css)."
+        },
+        "inset": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9294117647058824,
+              0.9529411764705882,
+              0.9372549019607843
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone forest --inset: #EDF3EF (web/src/styles.css)."
+        },
+        "hover": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.8823529411764706,
+              0.9215686274509803,
+              0.8941176470588236
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone forest --hover: #E1EBE4 (web/src/styles.css)."
+        },
+        "line": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.8352941176470589,
+              0.8862745098039215,
+              0.8509803921568627
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone forest --line: #D5E2D9 (web/src/styles.css)."
+        },
+        "lineStrong": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.7490196078431373,
+              0.8196078431372549,
+              0.7725490196078432
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone forest --line-strong: #BFD1C5 (web/src/styles.css)."
+        },
+        "ink": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.06274509803921569,
+              0.11764705882352941,
+              0.08627450980392157
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone forest --ink: #101E16 (web/src/styles.css)."
+        },
+        "ink2": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.2549019607843137,
+              0.32941176470588235,
+              0.2823529411764706
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone forest --ink-2: #415448 (web/src/styles.css)."
+        },
+        "ink3": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.30196078431372547,
+              0.3843137254901961,
+              0.3333333333333333
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone forest --ink-3: #4D6255 (web/src/styles.css)."
+        },
+        "accent": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.20784313725490197,
+              0.42745098039215684,
+              0.6392156862745098
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone forest --accent: #356DA3 (web/src/styles.css)."
+        }
+      },
+      "lavender": {
+        "canvas": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9372549019607843,
+              0.9176470588235294,
+              0.9686274509803922
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone lavender --tone-canvas: #EFEAF7 (web/src/styles.css)."
+        },
+        "page": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9686274509803922,
+              0.9607843137254902,
+              0.9882352941176471
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone lavender --tone-page: #F7F5FC (web/src/styles.css)."
+        },
+        "surface": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.996078431372549,
+              0.9921568627450981,
+              1.0
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone lavender --surface: #FEFDFF (web/src/styles.css)."
+        },
+        "inset": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9529411764705882,
+              0.9411764705882353,
+              0.9803921568627451
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone lavender --inset: #F3F0FA (web/src/styles.css)."
+        },
+        "hover": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9215686274509803,
+              0.9019607843137255,
+              0.9607843137254902
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone lavender --hover: #EBE6F5 (web/src/styles.css)."
+        },
+        "line": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.8862745098039215,
+              0.8627450980392157,
+              0.9411764705882353
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone lavender --line: #E2DCF0 (web/src/styles.css)."
+        },
+        "lineStrong": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.807843137254902,
+              0.7764705882352941,
+              0.8941176470588236
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone lavender --line-strong: #CEC6E4 (web/src/styles.css)."
+        },
+        "ink": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.10588235294117647,
+              0.08627450980392157,
+              0.1607843137254902
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone lavender --ink: #1B1629 (web/src/styles.css)."
+        },
+        "ink2": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.3058823529411765,
+              0.2784313725490196,
+              0.4
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone lavender --ink-2: #4E4766 (web/src/styles.css)."
+        },
+        "ink3": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.34901960784313724,
+              0.3215686274509804,
+              0.45098039215686275
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone lavender --ink-3: #595273 (web/src/styles.css)."
+        },
+        "accent": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.20784313725490197,
+              0.42745098039215684,
+              0.6392156862745098
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone lavender --accent: #356DA3 (web/src/styles.css)."
+        }
+      },
+      "paper": {
+        "canvas": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9372549019607843,
+              0.9098039215686274,
+              0.8470588235294118
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone paper --tone-canvas: #EFE8D8 (web/src/styles.css)."
+        },
+        "page": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9686274509803922,
+              0.9529411764705882,
+              0.9098039215686274
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone paper --tone-page: #F7F3E8 (web/src/styles.css)."
+        },
+        "surface": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.996078431372549,
+              0.9882352941176471,
+              0.9647058823529412
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone paper --surface: #FEFCF6 (web/src/styles.css)."
+        },
+        "inset": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9529411764705882,
+              0.9294117647058824,
+              0.8784313725490196
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone paper --inset: #F3EDE0 (web/src/styles.css)."
+        },
+        "hover": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9333333333333333,
+              0.9019607843137255,
+              0.8392156862745098
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone paper --hover: #EEE6D6 (web/src/styles.css)."
+        },
+        "line": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.8862745098039215,
+              0.8509803921568627,
+              0.7764705882352941
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone paper --line: #E2D9C6 (web/src/styles.css)."
+        },
+        "lineStrong": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.8117647058823529,
+              0.7647058823529411,
+              0.6705882352941176
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone paper --line-strong: #CFC3AB (web/src/styles.css)."
+        },
+        "ink": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.10196078431372549,
+              0.08627450980392157,
+              0.06274509803921569
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone paper --ink: #1A1610 (web/src/styles.css)."
+        },
+        "ink2": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.30980392156862746,
+              0.27450980392156865,
+              0.2196078431372549
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone paper --ink-2: #4F4638 (web/src/styles.css)."
+        },
+        "ink3": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.36470588235294116,
+              0.3254901960784314,
+              0.2627450980392157
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone paper --ink-3: #5D5343 (web/src/styles.css)."
+        },
+        "accent": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.20784313725490197,
+              0.42745098039215684,
+              0.6392156862745098
+            ],
+            "alpha": 1
+          },
+          "$description": "Web light tone paper --accent: #356DA3 (web/src/styles.css)."
+        }
+      }
+    },
+    "dark": {
+      "graphite": {
+        "canvas": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.09019607843137255,
+              0.09019607843137255,
+              0.09803921568627451
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone graphite --tone-canvas: #171719 (web/src/styles.css)."
+        },
+        "page": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.12549019607843137,
+              0.12549019607843137,
+              0.13725490196078433
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone graphite --tone-page: #202023 (web/src/styles.css)."
+        },
+        "surface": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.15294117647058825,
+              0.15294117647058825,
+              0.16862745098039217
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone graphite --surface: #27272B (web/src/styles.css)."
+        },
+        "inset": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.10588235294117647,
+              0.10588235294117647,
+              0.11764705882352941
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone graphite --inset: #1B1B1E (web/src/styles.css)."
+        },
+        "hover": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.17254901960784313,
+              0.17254901960784313,
+              0.19215686274509805
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone graphite --hover: #2C2C31 (web/src/styles.css)."
+        },
+        "line": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.19607843137254902,
+              0.19607843137254902,
+              0.2196078431372549
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone graphite --line: #323238 (web/src/styles.css)."
+        },
+        "lineStrong": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.25882352941176473,
+              0.25882352941176473,
+              0.2901960784313726
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone graphite --line-strong: #42424A (web/src/styles.css)."
+        },
+        "ink": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9254901960784314,
+              0.9254901960784314,
+              0.9411764705882353
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone graphite --ink: #ECECF0 (web/src/styles.css)."
+        },
+        "ink2": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.6588235294117647,
+              0.6588235294117647,
+              0.6980392156862745
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone graphite --ink-2: #A8A8B2 (web/src/styles.css)."
+        },
+        "ink3": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.6274509803921569,
+              0.6274509803921569,
+              0.6666666666666666
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone graphite --ink-3: #A0A0AA (web/src/styles.css)."
+        }
+      },
+      "dimmed": {
+        "canvas": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.10980392156862745,
+              0.12941176470588237,
+              0.1568627450980392
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone dimmed --tone-canvas: #1C2128 (web/src/styles.css)."
+        },
+        "page": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.13333333333333333,
+              0.15294117647058825,
+              0.1803921568627451
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone dimmed --tone-page: #22272E (web/src/styles.css)."
+        },
+        "surface": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.1607843137254902,
+              0.18823529411764706,
+              0.2196078431372549
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone dimmed --surface: #293038 (web/src/styles.css)."
+        },
+        "inset": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.12156862745098039,
+              0.1411764705882353,
+              0.17254901960784313
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone dimmed --inset: #1F242C (web/src/styles.css)."
+        },
+        "hover": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.17647058823529413,
+              0.20392156862745098,
+              0.24313725490196078
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone dimmed --hover: #2D343E (web/src/styles.css)."
+        },
+        "line": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.21568627450980393,
+              0.24313725490196078,
+              0.2784313725490196
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone dimmed --line: #373E47 (web/src/styles.css)."
+        },
+        "lineStrong": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.2784313725490196,
+              0.3137254901960784,
+              0.3607843137254902
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone dimmed --line-strong: #47505C (web/src/styles.css)."
+        },
+        "ink": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.8392156862745098,
+              0.8784313725490196,
+              0.9176470588235294
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone dimmed --ink: #D6E0EA (web/src/styles.css)."
+        },
+        "ink2": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.6901960784313725,
+              0.7372549019607844,
+              0.796078431372549
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone dimmed --ink-2: #B0BCCB (web/src/styles.css)."
+        },
+        "ink3": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.6313725490196078,
+              0.6823529411764706,
+              0.7411764705882353
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone dimmed --ink-3: #A1AEBD (web/src/styles.css)."
+        }
+      },
+      "warm": {
+        "canvas": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.11372549019607843,
+              0.10980392156862745,
+              0.10196078431372549
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone warm --tone-canvas: #1D1C1A (web/src/styles.css)."
+        },
+        "page": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.1450980392156863,
+              0.1411764705882353,
+              0.13333333333333333
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone warm --tone-page: #252422 (web/src/styles.css)."
+        },
+        "surface": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.17647058823529413,
+              0.17254901960784313,
+              0.1607843137254902
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone warm --surface: #2D2C29 (web/src/styles.css)."
+        },
+        "inset": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.12941176470588237,
+              0.12549019607843137,
+              0.11764705882352941
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone warm --inset: #21201E (web/src/styles.css)."
+        },
+        "hover": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.19607843137254902,
+              0.19215686274509805,
+              0.17647058823529413
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone warm --hover: #32312D (web/src/styles.css)."
+        },
+        "line": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.22745098039215686,
+              0.2196078431372549,
+              0.20392156862745098
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone warm --line: #3A3834 (web/src/styles.css)."
+        },
+        "lineStrong": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.2901960784313726,
+              0.2784313725490196,
+              0.25882352941176473
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone warm --line-strong: #4A4742 (web/src/styles.css)."
+        },
+        "ink": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9294117647058824,
+              0.9176470588235294,
+              0.8901960784313725
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone warm --ink: #EDEAE3 (web/src/styles.css)."
+        },
+        "ink2": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.7058823529411765,
+              0.6862745098039216,
+              0.6509803921568628
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone warm --ink-2: #B4AFA6 (web/src/styles.css)."
+        },
+        "ink3": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.6745098039215687,
+              0.6549019607843137,
+              0.6196078431372549
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone warm --ink-3: #ACA79E (web/src/styles.css)."
+        }
+      },
+      "midnight": {
+        "canvas": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.047058823529411764,
+              0.058823529411764705,
+              0.10196078431372549
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone midnight --tone-canvas: #0C0F1A (web/src/styles.css)."
+        },
+        "page": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.07058823529411765,
+              0.08627450980392157,
+              0.14901960784313725
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone midnight --tone-page: #121626 (web/src/styles.css)."
+        },
+        "surface": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.10196078431372549,
+              0.12156862745098039,
+              0.2
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone midnight --surface: #1A1F33 (web/src/styles.css)."
+        },
+        "inset": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.0784313725490196,
+              0.10196078431372549,
+              0.17254901960784313
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone midnight --inset: #141A2C (web/src/styles.css)."
+        },
+        "hover": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.12549019607843137,
+              0.14901960784313725,
+              0.23529411764705882
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone midnight --hover: #20263C (web/src/styles.css)."
+        },
+        "line": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.14901960784313725,
+              0.17254901960784313,
+              0.26666666666666666
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone midnight --line: #262C44 (web/src/styles.css)."
+        },
+        "lineStrong": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.20392156862745098,
+              0.23137254901960785,
+              0.34509803921568627
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone midnight --line-strong: #343B58 (web/src/styles.css)."
+        },
+        "ink": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9019607843137255,
+              0.9137254901960784,
+              0.9607843137254902
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone midnight --ink: #E6E9F5 (web/src/styles.css)."
+        },
+        "ink2": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.6627450980392157,
+              0.6901960784313725,
+              0.788235294117647
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone midnight --ink-2: #A9B0C9 (web/src/styles.css)."
+        },
+        "ink3": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.6039215686274509,
+              0.6352941176470588,
+              0.7490196078431373
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone midnight --ink-3: #9AA2BF (web/src/styles.css)."
+        }
+      },
+      "oled": {
+        "canvas": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone oled --tone-canvas: #000000 (web/src/styles.css)."
+        },
+        "page": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.027450980392156862,
+              0.027450980392156862,
+              0.03137254901960784
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone oled --tone-page: #070708 (web/src/styles.css)."
+        },
+        "surface": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.06666666666666667,
+              0.06666666666666667,
+              0.0784313725490196
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone oled --surface: #111114 (web/src/styles.css)."
+        },
+        "inset": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.043137254901960784,
+              0.043137254901960784,
+              0.050980392156862744
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone oled --inset: #0B0B0D (web/src/styles.css)."
+        },
+        "hover": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.09411764705882353,
+              0.09411764705882353,
+              0.10980392156862745
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone oled --hover: #18181C (web/src/styles.css)."
+        },
+        "line": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.11372549019607843,
+              0.11372549019607843,
+              0.13333333333333333
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone oled --line: #1D1D22 (web/src/styles.css)."
+        },
+        "lineStrong": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.17647058823529413,
+              0.17647058823529413,
+              0.20392156862745098
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone oled --line-strong: #2D2D34 (web/src/styles.css)."
+        },
+        "ink": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9686274509803922,
+              0.9686274509803922,
+              0.9764705882352941
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone oled --ink: #F7F7F9 (web/src/styles.css)."
+        },
+        "ink2": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.6588235294117647,
+              0.6588235294117647,
+              0.6901960784313725
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone oled --ink-2: #A8A8B0 (web/src/styles.css)."
+        },
+        "ink3": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.5882352941176471,
+              0.5882352941176471,
+              0.6235294117647059
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone oled --ink-3: #96969F (web/src/styles.css)."
+        }
+      },
+      "forest": {
+        "canvas": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.050980392156862744,
+              0.08627450980392157,
+              0.07058823529411765
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone forest --tone-canvas: #0D1612 (web/src/styles.css)."
+        },
+        "page": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.07450980392156863,
+              0.12156862745098039,
+              0.09803921568627451
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone forest --tone-page: #131F19 (web/src/styles.css)."
+        },
+        "surface": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.10588235294117647,
+              0.16470588235294117,
+              0.13333333333333333
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone forest --surface: #1B2A22 (web/src/styles.css)."
+        },
+        "inset": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.06274509803921569,
+              0.10588235294117647,
+              0.08627450980392157
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone forest --inset: #101B16 (web/src/styles.css)."
+        },
+        "hover": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.12941176470588237,
+              0.19607843137254902,
+              0.1607843137254902
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone forest --hover: #213229 (web/src/styles.css)."
+        },
+        "line": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.1450980392156863,
+              0.2196078431372549,
+              0.1803921568627451
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone forest --line: #25382E (web/src/styles.css)."
+        },
+        "lineStrong": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.20392156862745098,
+              0.2980392156862745,
+              0.24705882352941178
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone forest --line-strong: #344C3F (web/src/styles.css)."
+        },
+        "ink": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9098039215686274,
+              0.9490196078431372,
+              0.9254901960784314
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone forest --ink: #E8F2EC (web/src/styles.css)."
+        },
+        "ink2": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.6588235294117647,
+              0.7490196078431373,
+              0.6941176470588235
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone forest --ink-2: #A8BFB1 (web/src/styles.css)."
+        },
+        "ink3": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.6,
+              0.6941176470588235,
+              0.6392156862745098
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone forest --ink-3: #99B1A3 (web/src/styles.css)."
+        }
+      },
+      "lavender": {
+        "canvas": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.07450980392156863,
+              0.06274509803921569,
+              0.11372549019607843
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone lavender --tone-canvas: #13101D (web/src/styles.css)."
+        },
+        "page": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.10196078431372549,
+              0.08627450980392157,
+              0.15294117647058825
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone lavender --tone-page: #1A1627 (web/src/styles.css)."
+        },
+        "surface": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.13725490196078433,
+              0.11764705882352941,
+              0.2
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone lavender --surface: #231E33 (web/src/styles.css)."
+        },
+        "inset": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.09019607843137255,
+              0.07450980392156863,
+              0.13333333333333333
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone lavender --inset: #171322 (web/src/styles.css)."
+        },
+        "hover": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.1607843137254902,
+              0.13725490196078433,
+              0.23137254901960785
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone lavender --hover: #29233B (web/src/styles.css)."
+        },
+        "line": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.18823529411764706,
+              0.1607843137254902,
+              0.27058823529411763
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone lavender --line: #302945 (web/src/styles.css)."
+        },
+        "lineStrong": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.2549019607843137,
+              0.2196078431372549,
+              0.3607843137254902
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone lavender --line-strong: #41385C (web/src/styles.css)."
+        },
+        "ink": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9333333333333333,
+              0.9176470588235294,
+              0.9725490196078431
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone lavender --ink: #EEEAF8 (web/src/styles.css)."
+        },
+        "ink2": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.7058823529411765,
+              0.6745098039215687,
+              0.788235294117647
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone lavender --ink-2: #B4ACC9 (web/src/styles.css)."
+        },
+        "ink3": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.6431372549019608,
+              0.6078431372549019,
+              0.7333333333333333
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone lavender --ink-3: #A49BBB (web/src/styles.css)."
+        }
+      },
+      "paper": {
+        "canvas": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.07058823529411765,
+              0.06274509803921569,
+              0.050980392156862744
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone paper --tone-canvas: #12100D (web/src/styles.css)."
+        },
+        "page": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.10196078431372549,
+              0.09019607843137255,
+              0.07450980392156863
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone paper --tone-page: #1A1713 (web/src/styles.css)."
+        },
+        "surface": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.13725490196078433,
+              0.12156862745098039,
+              0.10196078431372549
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone paper --surface: #231F1A (web/src/styles.css)."
+        },
+        "inset": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.08627450980392157,
+              0.07450980392156863,
+              0.06274509803921569
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone paper --inset: #161310 (web/src/styles.css)."
+        },
+        "hover": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.1607843137254902,
+              0.1411764705882353,
+              0.11764705882352941
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone paper --hover: #29241E (web/src/styles.css)."
+        },
+        "line": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.18823529411764706,
+              0.16470588235294117,
+              0.13725490196078433
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone paper --line: #302A23 (web/src/styles.css)."
+        },
+        "lineStrong": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.25882352941176473,
+              0.22745098039215686,
+              0.18823529411764706
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone paper --line-strong: #423A30 (web/src/styles.css)."
+        },
+        "ink": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9529411764705882,
+              0.9294117647058824,
+              0.8862745098039215
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone paper --ink: #F3EDE2 (web/src/styles.css)."
+        },
+        "ink2": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.7294117647058823,
+              0.6901960784313725,
+              0.6274509803921569
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone paper --ink-2: #BAB0A0 (web/src/styles.css)."
+        },
+        "ink3": {
+          "$type": "color",
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.6705882352941176,
+              0.6274509803921569,
+              0.5607843137254902
+            ],
+            "alpha": 1
+          },
+          "$description": "Web dark tone paper --ink-3: #ABA08F (web/src/styles.css)."
+        }
+      }
+    }
+  }
+}

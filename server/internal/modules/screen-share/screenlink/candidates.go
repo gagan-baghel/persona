@@ -48,6 +48,15 @@ var virtualPrefixes = []string{"bridge", "vmnet", "vboxnet", "docker", "br-", "v
 // then IPv6; at most maxCandidates.
 func Candidates(ifs []Iface) []Candidate {
 	var out []Candidate
+	seen := map[string]bool{}
+	add := func(c Candidate) {
+		key := c.Kind + "\x00" + c.Addr
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, c)
+	}
 	for _, i := range ifs {
 		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagLoopback != 0 {
 			continue
@@ -60,22 +69,31 @@ func Candidates(ifs []Iface) []Candidate {
 			}
 		}
 		for _, a := range i.Addrs {
+			if a == nil {
+				continue
+			}
 			ip := a.IP
 			if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() || benchmarkV4.Contains(ip) {
 				continue
 			}
-			prefix, _ := a.Mask.Size()
+			prefix, bits := a.Mask.Size()
+			if v4 := ip.To4(); v4 != nil {
+				ip = v4
+				if bits == 128 && prefix >= 96 {
+					prefix -= 96
+				}
+			}
 			switch {
 			case tailscaleV4.Contains(ip) || tailscaleV6.Contains(ip):
 				if p2p || strings.HasPrefix(i.Name, "tailscale") || strings.HasPrefix(i.Name, "utun") {
-					out = append(out, Candidate{Kind: "tailscale", Addr: ip.String()})
+					add(Candidate{Kind: "tailscale", Addr: ip.String()})
 				}
 			case p2p || virtual:
 				// Another VPN or proxy tunnel, or a bridge to this machine's own guests.
 			case ip.To4() != nil && ip.IsPrivate():
-				out = append(out, Candidate{Kind: "lan", Addr: ip.String(), Prefix: prefix})
+				add(Candidate{Kind: "lan", Addr: ip.String(), Prefix: prefix})
 			case ip.To4() == nil && uniqueLocal6.Contains(ip):
-				out = append(out, Candidate{Kind: "lan", Addr: ip.String(), Prefix: prefix})
+				add(Candidate{Kind: "lan", Addr: ip.String(), Prefix: prefix})
 			}
 		}
 	}

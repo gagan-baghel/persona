@@ -3,13 +3,18 @@
 package noderunner
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -71,7 +76,11 @@ func runIn(t *testing.T, dir, conv string) (runnerproto.Metadata, <-chan error) 
 		case <-deadline.C:
 			t.Fatal("metadata timeout")
 		case <-tick.C:
-			if m, e := ReadMetadata(filepath.Join(dir, "run", "runners", conv+".json")); e == nil {
+			_, meta, err := paths(dir, conv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m, e := ReadMetadata(meta); e == nil {
 				if m.PID != cmd.Process.Pid {
 					t.Fatalf("runner pid %d, process %d", m.PID, cmd.Process.Pid)
 				}
@@ -314,4 +323,223 @@ func TestReclaimAllSweepsEveryConversation(t *testing.T) {
 	if _, err = os.Stat(filepath.Join(root, "notes.txt")); err != nil {
 		t.Fatal("unrelated file removed")
 	}
+}
+
+// Once a live runner's bounded journal has evicted segment 0, Reclaim must still attach
+// without replaying history and stop the runner cleanly through runner_v1 instead of
+// stalling for reclaimStopWait and resorting to SIGKILL.
+func TestReclaimGracefullyStopsRunnerAfterJournalEviction(t *testing.T) {
+	old := reclaimStopWait
+	reclaimStopWait = 2 * time.Second
+	t.Cleanup(func() { reclaimStopWait = old })
+
+	dir := runnerDir(t)
+	m, done := runIn(t, dir, "evicted")
+	marker := filepath.Join(dir, "evicted.marker")
+	c := dial(t, m, 0)
+	// Deliver one small sentinel line followed by 55 x 1 MiB lines (~73 MiB as base64 JSONL,
+	// exceeding MaxLogBytes = 64 MiB) and a burst marker, then close c right after the sentinel
+	// so the host journals locally without streaming 73 MiB back over the test socket.
+	var payload strings.Builder
+	payload.WriteString("started\n")
+	for range 55 {
+		payload.WriteString("large:1048576\n")
+	}
+	payload.WriteString("burst:1:")
+	payload.WriteString(marker)
+	payload.WriteByte('\n')
+	send(t, c, runnerproto.Request{Type: runnerproto.RequestInput, Data: []byte(payload.String())})
+	if ev := next(t, c); ev.Type != runnerproto.EventOutput || string(ev.Data) != "started" {
+		t.Fatalf("sentinel event: type=%q data=%q", ev.Type, string(ev.Data))
+	}
+	_ = c.Close()
+
+	// Wait for the child to finish writing all lines and for the host journal to evict segment 0.
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.NewTimer(30 * time.Second)
+	defer deadline.Stop()
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			c0, err := Dial(context.Background(), m, 0)
+			if err == nil {
+				_ = c0.Close()
+			} else if strings.Contains(err.Error(), ErrReplayGap.Error()) {
+				break
+			}
+		}
+		select {
+		case runErr := <-done:
+			t.Fatalf("runner exited before eviction completed: %v", runErr)
+		case <-deadline.C:
+			t.Fatal("timed out waiting for journal eviction")
+		case <-tick.C:
+		}
+	}
+
+	r, err := Reclaim(context.Background(), dir, "evicted")
+	if err != nil || r != ReclaimStopped {
+		t.Fatalf("got %q, %v", r, err)
+	}
+
+	var runErr error
+	select {
+	case runErr = <-done:
+	case <-time.After(8 * time.Second):
+		t.Fatal("runner did not exit")
+	}
+	var exitErr *exec.ExitError
+	if errors.As(runErr, &exitErr) && exitErr.ExitCode() == -1 {
+		t.Fatalf("runner was force-killed after journal eviction instead of stopping through runner_v1: %v", runErr)
+	}
+	assertGone(t, dir, "evicted")
+}
+
+// A pre-upgrade runner ignores NoReplay and refuses LastSeq 0 once segment 0 is evicted.
+// Reclaim must fall back to a retained cursor from the events directory so the runner still
+// stops gracefully through runner_v1.
+func TestReclaimStopsPreUpgradeEvictedRunner(t *testing.T) {
+	old := reclaimStopWait
+	reclaimStopWait = 500 * time.Millisecond
+	t.Cleanup(func() { reclaimStopWait = old })
+
+	dir := runnerDir(t)
+	root := filepath.Join(dir, "run", "runners")
+	conv := "legacy-evicted"
+	socket := filepath.Join(root, conv+".sock")
+	eventsDir := filepath.Join(root, conv+".events")
+	if err := os.Mkdir(eventsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	seg := filepath.Join(eventsDir, "00000000000000000100.jsonl")
+	segData := `{"type":"output","seq":100,"stream":"stdout","data":"b2s="}` + "\n" +
+		`{"type":"output","seq":101,"stream":"stdout","data":"b2s="}` + "\n"
+	if err := os.WriteFile(seg, []byte(segData), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command("sh", "-c", "read _ || true")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waited := make(chan error, 1)
+	go func() { waited <- cmd.Wait() }()
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		_ = cmd.Process.Kill()
+		select {
+		case <-waited:
+		case <-time.After(5 * time.Second):
+		}
+	})
+
+	id := osproc.Identify(cmd.Process.Pid)
+	meta, err := json.Marshal(runnerproto.Metadata{
+		Conv:           conv,
+		PID:            cmd.Process.Pid,
+		StartTime:      id.Start,
+		RunnerProtocol: runnerproto.Protocol,
+		Socket:         socket,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, conv+".json"), meta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stopOnce sync.Once
+	stopFake := func() {
+		stopOnce.Do(func() {
+			_ = ln.Close()
+			_ = stdin.Close()
+		})
+	}
+	t.Cleanup(stopFake)
+
+	var gotTerm atomic.Bool
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			wg.Add(1)
+			go func(conn net.Conn) {
+				defer wg.Done()
+				defer conn.Close()
+				dec := json.NewDecoder(conn)
+				var hello struct {
+					Conv      string `json:"conv"`
+					PID       int    `json:"pid"`
+					StartTime string `json:"start_time"`
+					Protocol  string `json:"protocol"`
+					LastSeq   uint64 `json:"last_seq"`
+				}
+				if err := dec.Decode(&hello); err != nil {
+					return
+				}
+				// Emulate a pre-upgrade host: ignore no_replay and require LastSeq >= 99 && <= 101.
+				if hello.LastSeq < 99 || hello.LastSeq > 101 {
+					_ = json.NewEncoder(conn).Encode(runnerproto.Event{Type: runnerproto.EventError, Message: ErrReplayGap.Error()})
+					return
+				}
+				if err := json.NewEncoder(conn).Encode(runnerproto.Event{Type: runnerproto.EventReady, Seq: 101}); err != nil {
+					return
+				}
+				sc := bufio.NewScanner(io.MultiReader(dec.Buffered(), conn))
+				for sc.Scan() {
+					line := sc.Bytes()
+					if len(line) == 0 {
+						continue
+					}
+					var req runnerproto.Request
+					if json.Unmarshal(line, &req) != nil {
+						continue
+					}
+					switch req.Type {
+					case runnerproto.RequestSignal:
+						if req.Signal == "term" {
+							gotTerm.Store(true)
+							stopFake()
+						}
+					case runnerproto.RequestHeartbeat:
+						_ = json.NewEncoder(conn).Encode(runnerproto.Event{Type: runnerproto.EventHeartbeat})
+					}
+				}
+			}(c)
+		}
+	}()
+	t.Cleanup(func() {
+		stopFake()
+		wg.Wait()
+	})
+
+	r, err := Reclaim(context.Background(), dir, conv)
+	if err != nil || r != ReclaimStopped {
+		t.Fatalf("got %q, %v", r, err)
+	}
+	if !gotTerm.Load() {
+		t.Fatal("pre-upgrade runner with evicted journal never received RequestSignal term")
+	}
+	select {
+	case runErr := <-waited:
+		if runErr != nil {
+			t.Fatalf("expected graceful exit, got %v", runErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("process did not exit")
+	}
+	assertGone(t, dir, conv)
 }

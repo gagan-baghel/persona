@@ -163,6 +163,8 @@ func (s core) threadFlush(id string) {
 	})
 	switch {
 	case err == nil:
+	case botcard.RecipientInvalid(err):
+		s.h.ReportTodoRecipientInvalid(ctx, id, botcard.RecipientInvalidCode(err))
 	case botcard.MessageGone(err):
 		// The anchor was withdrawn or deleted: the topic has no such message to reply under. This line is lost (a failed
 		// post is not tried again); the next message the owner writes there is the new anchor.

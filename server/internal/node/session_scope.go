@@ -1,8 +1,6 @@
 package node
 
 import (
-	"bufio"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -11,12 +9,13 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
+	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
 // PERSONA_NODE_SESSION_DIR opts a second resident or stdio node into discovering
 // only its assistant's sessions. Each agent profile must be inside its own
 // PERSONA_HOME; the user's terminal hosts and global hooks stay with the primary node.
-const nodeSessionDirEnv = "PERSONA_NODE_SESSION_DIR"
+const nodeSessionDirEnv = usagemeterlocal.NodeSessionDirEnv
 
 type nodeSessionScope struct {
 	dir    string
@@ -47,24 +46,32 @@ func readNodeSessionScope(home, root string) (*nodeSessionScope, error) {
 // Resolve existing ancestors too: a not-yet-created profile beneath a symlink
 // must not escape the independent root.
 func sessionScopePath(p string) string {
-	p = filepath.Clean(p)
-	if real, err := filepath.EvalSymlinks(p); err == nil {
-		return real
+	return sessionScopePathIn(p, nil)
+}
+
+func sessionScopePathIn(p string, pass *codexListPass) string {
+	p = filepath.Clean(stripWinExtendedPath(p))
+	if real, err := pass.evalSymlinks(p); err == nil {
+		return stripWinExtendedPath(real)
 	}
 	parent := filepath.Dir(p)
 	if parent == p {
 		return p
 	}
-	return filepath.Join(sessionScopePath(parent), filepath.Base(p))
+	return filepath.Join(sessionScopePathIn(parent, pass), filepath.Base(p))
 }
 
 func sameScopePath(a, b string) bool { return sessionScopePath(a) == sessionScopePath(b) }
 
 func sessionScopeWithin(root, p string) bool {
+	return sessionScopeWithinIn(root, p, nil)
+}
+
+func sessionScopeWithinIn(root, p string, pass *codexListPass) bool {
 	if p == "" {
 		return false
 	}
-	rel, err := filepath.Rel(sessionScopePath(root), sessionScopePath(p))
+	rel, err := filepath.Rel(sessionScopePathIn(root, pass), sessionScopePathIn(p, pass))
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
@@ -96,34 +103,9 @@ func (n *Node) scopedTranscript(path string) bool {
 	return sessionScopeWithin(n.sessionScope.claude, path) || sessionScopeWithin(n.sessionScope.codex, path)
 }
 
-// Scope checks need only the transcript's initial cwd, not its reply text or
-// activity tail. Match the metadata scanner's header bound without its tail scan.
-const scopeTranscriptHeaderLimit = 256 * 1024
+const scopeTranscriptHeaderLimit = usagemeterlocal.TranscriptHeaderLimit
 
-func scopeTranscriptCwd(reader io.Reader) string {
-	r := bufio.NewReader(io.LimitReader(reader, scopeTranscriptHeaderLimit))
-	for {
-		line, err := r.ReadBytes('\n')
-		var header struct {
-			Type    string `json:"type"`
-			Cwd     string `json:"cwd"`
-			Payload struct {
-				Cwd string `json:"cwd"`
-			} `json:"payload"`
-		}
-		if json.Unmarshal(line, &header) == nil {
-			if header.Cwd != "" {
-				return header.Cwd
-			}
-			if (header.Type == "session_meta" || header.Type == "turn_context") && header.Payload.Cwd != "" {
-				return header.Payload.Cwd
-			}
-		}
-		if err != nil {
-			return "" // missing, unreadable or incomplete metadata fails closed.
-		}
-	}
-}
+func scopeTranscriptCwd(reader io.Reader) string { return usagemeterlocal.TranscriptCwd(reader) }
 
 func (n *Node) scopedTranscriptAllows(path string) bool {
 	if n.sessionScope == nil {

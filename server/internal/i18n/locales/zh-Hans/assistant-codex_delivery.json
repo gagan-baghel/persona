@@ -1,6 +1,10 @@
 {
+  "awaiting_receipt": "已收到回答，正在等 Codex 确认送达。",
   "queued": "回答已排队，待 Agent 空闲时送达。",
   "unconfirmed": "Codex 未确认收到回答。请先检查会话或终端。",
   "invalid_answer": "请回答所有问题后再提交。",
-  "gone": "Agent 已结束或问题已关闭，回答未能送达。"
+  "gone": "Agent 已结束或问题已关闭，回答未能送达。",
+  "terminal_review": "请在原 Codex 终端审阅这些 hooks。",
+  "unavailable_source": "正在等待重新读取原会话的问题。",
+  "terminal_only": "请在原 Codex 会话中回答这道题。"
 }

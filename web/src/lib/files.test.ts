@@ -18,6 +18,7 @@ import {
   isMachineRef,
   isStaged,
   joinPath,
+  linkLine,
   markdownChunks,
   parseDiff,
   prettyJSON,
@@ -67,6 +68,45 @@ describe("paths", () => {
     expect(isMachineRef("//cdn.example.com/x.png")).toBe(false);
     expect(isMachineRef("docs/x.md")).toBe(true);
   });
+
+  it.each([
+    [String.raw`C:\workspace\src\example.cs:28`, String.raw`C:\workspace\src\example.cs`],
+    ["C:/workspace/src/example.cs:28:5", String.raw`C:\workspace\src\example.cs`],
+    ["file:///C:/workspace/src/example%20file.cs:28:5", String.raw`C:\workspace\src\example file.cs`],
+    [String.raw`file:///C:\workspace\images\example%20image.png`, String.raw`C:\workspace\images\example image.png`],
+    ["file:///C%3A%5Cworkspace%5Cimages%5Cexample.png", String.raw`C:\workspace\images\example.png`],
+    ["file://localhost/C:/workspace/images/example.png", String.raw`C:\workspace\images\example.png`],
+    ["file:///C:/", "C:\\"],
+    ["/workspace/src/example.cs:28:5", "/workspace/src/example.cs"],
+    ["./src/example.cs:28", "/workspace/src/example.cs"],
+    ["./src/example.cs:28-35,42-45", "/workspace/src/example.cs"],
+    ["./images/example%3A28.png", "/workspace/images/example:28.png"],
+  ])("resolves source reference %s without joining an absolute path to cwd", (ref, path) => {
+    expect(isMachineRef(ref)).toBe(true);
+    expect(resolveRef("/workspace", ref)).toBe(path);
+  });
+
+  it.each<[string, number | undefined]>([
+    [String.raw`C:\workspace\src\example.cs:28`, 28],
+    ["C:/workspace/src/example.cs:28:5", 28],
+    ["file:///C:/workspace/src/example.cs:28:5", 28],
+    ["/workspace/src/example.cs:28?raw=1", 28],
+    ["/workspace/src/example.cs:28-35,42-45", 28],
+    ["/workspace/src/example.cs:28#L42-L45", 42],
+    ["/workspace/src/example.cs#L28", 28],
+    ["C:/workspace/src/example.cs", undefined],
+    ["C:/", undefined],
+    ["./example%3A28", undefined],
+  ])("reads the line of %s independently of the drive colon", (ref, line) => {
+    expect(linkLine(ref)).toBe(line);
+  });
+
+  it.each(["file://remote/C:/workspace/example.png", "file:///etc/passwd", "file:///C:/workspace/bad%ZZ.png", "file:///C%253A%255Cworkspace/example.png", "file:relative.png"])(
+    "does not accept unsupported or malformed file URI %s", (ref) => {
+      expect(isMachineRef(ref)).toBe(false);
+      expect(resolveRef("/workspace", ref)).toBe("");
+    },
+  );
 
   // A Windows computer answers its paths with backslashes (filepath.Clean on the node): its folder, its name and what its
   // Markdown refers to are read by either separator (#9968), the same test as baseName in lib/format.ts.
@@ -191,18 +231,34 @@ describe("diff", () => {
     expect(parseDiff(parts[path]).filter((line) => line.kind === "add")).toEqual([{ kind: "add", text: "after", new: 1 }]);
   });
 
-  it("maps an actual Git-produced quoted new-file header", () => {
+  /** What `git diff --no-index` prints for `path` as a new file. core.autocrlf is pinned: Git for Windows installs it
+   *  on, and it then warns on stderr that the new file's LF would become CRLF (#32592). */
+  const newFileDiff = (path: string, quotepath: "on" | "off") => {
     const dir = mkdtempSync(join(tmpdir(), "persona-quoted-diff-"));
     try {
-      const path = 'say"hello.ts';
       writeFileSync(join(dir, path), "new content\n");
-      const result = spawnSync("git", ["-c", "core.quotepath=off", "diff", "--no-index", "--", "/dev/null", path], { cwd: dir, encoding: "utf8", timeout: 10_000 });
+      const result = spawnSync("git", ["-c", `core.quotepath=${quotepath}`, "-c", "core.autocrlf=false", "diff", "--no-index", "--", "/dev/null", path], { cwd: dir, encoding: "utf8", timeout: 10_000 });
       expect(result.status).toBe(1); // git diff reports a difference
       expect(result.stderr).toBe("");
-      expect(splitDiff(result.stdout)[path]).toBe(result.stdout);
+      return result.stdout;
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  };
+
+  // Windows refuses `"` in a file name, so no Git there writes this header (#32592); the case below runs everywhere.
+  it.skipIf(process.platform === "win32")("maps an actual Git-produced quoted new-file header", () => {
+    const path = 'say"hello.ts';
+    const diff = newFileDiff(path, "off");
+    expect(diff).toContain('+++ "b/say\\"hello.ts"');
+    expect(splitDiff(diff)[path]).toBe(diff);
+  });
+
+  it("maps an actual Git-produced quoted new-file header for a name every OS allows", () => {
+    const path = "café.ts"; // quoted as octal escapes with core.quotepath on
+    const diff = newFileDiff(path, "on");
+    expect(diff).toContain('+++ "b/caf\\303\\251.ts"');
+    expect(splitDiff(diff)[path]).toBe(diff);
   });
 
   it.each([

@@ -5,12 +5,16 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/binary"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
+	"io"
 	"math"
 	"net"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -304,4 +308,320 @@ func TestDisplaysMapPointsToTheFramebuffer(t *testing.T) {
 	if x, y := d.toPoints(image.Pt(2560, 400)); x != 0 || y != 0 {
 		t.Errorf("toPoints: %v, %v", x, y)
 	}
+}
+
+func TestRFBProtocolBoundsDecodeAndSmallRegionMetrics(t *testing.T) {
+	// 1. Sub-8x8 compare must not report SSIM=1.0 when pixels differ completely, and itoa(math.MinInt) must not overflow.
+	black := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	white := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	for i := 0; i < len(black.Pix); i += 4 {
+		black.Pix[i+3] = 255
+		white.Pix[i], white.Pix[i+1], white.Pix[i+2], white.Pix[i+3] = 255, 255, 255, 255
+	}
+	if q := compare(black, white, black.Rect); q.SSIM > 0.05 || q.PSNR > 1 {
+		t.Fatalf("sub-8x8 black vs white = %+v, want low SSIM and PSNR", q)
+	}
+	if q := compare(black, black, black.Rect); q.SSIM != 1 || !math.IsInf(q.PSNR, 1) {
+		t.Fatalf("sub-8x8 identical = %+v, want SSIM=1 and +Inf PSNR", q)
+	}
+	if got := itoa(math.MinInt); got == "-" || len(got) < 5 {
+		t.Fatalf("itoa(math.MinInt) = %q, want full negative integer", got)
+	}
+
+	// 2. rowShift guards w <= 0 and out-of-bounds regions without panicking.
+	if s, cost := rowShift(nil, nil, 0, image.Rect(0, 0, 10, 10), 4); s != 0 || !math.IsInf(cost, 1) {
+		t.Fatalf("rowShift zero width = (%d, %v), want (0, +Inf)", s, cost)
+	}
+	smallPlane := make([]uint8, 10*10)
+	if _, _ = rowShift(smallPlane, smallPlane, 10, image.Rect(-5, -5, 50, 50), 4); false {
+		t.Fatal("unreachable")
+	}
+
+	// 3. tpixel requires TrueColour.
+	nonTrue := pixelFormat{BPP: 32, Depth: 24, TrueColour: false, RMax: 255, GMax: 255, BMax: 255}
+	if nonTrue.tpixel() {
+		t.Fatal("expected non-TrueColour pixelFormat.tpixel() to be false")
+	}
+
+	// 4. dial discards excess ServerInit desktop name bytes beyond 64 KiB so subsequent messages stay aligned.
+	ca, cb := net.Pipe()
+	defer ca.Close()
+	defer cb.Close()
+	go func() {
+		_, _ = cb.Write([]byte("RFB 003.008\n"))
+		var ver [12]byte
+		_, _ = cb.Read(ver[:])
+		_, _ = cb.Write([]byte{1, 1}) // 1 security type: None (1)
+		var sec [1]byte
+		_, _ = cb.Read(sec[:])
+		_, _ = cb.Write([]byte{0, 0, 0, 0}) // SecurityResult OK
+		var initMsg [1]byte
+		_, _ = cb.Read(initMsg[:])
+		var srvInit []byte
+		srvInit = binary.BigEndian.AppendUint16(srvInit, 8)
+		srvInit = binary.BigEndian.AppendUint16(srvInit, 8)
+		srvInit = append(srvInit, pf32.wire()...)
+		longName := bytes.Repeat([]byte{'A'}, (1<<16)+32)
+		srvInit = binary.BigEndian.AppendUint32(srvInit, uint32(len(longName)))
+		srvInit = append(srvInit, longName...)
+		// Immediately send a 1-rect Raw 1x1 update (if 32 'A' bytes remained unread, Run would fail with unknown msg 65).
+		srvInit = append(srvInit, 0, 0, 0, 1)
+		srvInit = append(srvInit, rectHeader(0, 0, 1, 1, encRaw)...)
+		srvInit = append(srvInit, 10, 20, 30, 0)
+		_, _ = cb.Write(srvInit)
+		_ = cb.Close()
+	}()
+	cli, err := dial(ca, credentials{}, nil)
+	if err != nil {
+		t.Fatalf("dial long name err = %v", err)
+	}
+	updated := make(chan updateInfo, 1)
+	cli.OnUpdate = func(u updateInfo) { updated <- u }
+	_ = cli.Run()
+	select {
+	case u := <-updated:
+		if u.Rects != 1 || at(cli.fb, 0, 0) != [3]uint8{30, 20, 10} {
+			t.Fatalf("post-ServerInit update = %+v pixel=%v", u, at(cli.fb, 0, 0))
+		}
+	default:
+		t.Fatal("expected post-ServerInit update after long desktop name")
+	}
+
+	// 5. ard rejects zero DH modulus without panicking.
+	aa, ab := net.Pipe()
+	defer aa.Close()
+	defer ab.Close()
+	go func() {
+		_, _ = ab.Write([]byte{0, 2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 1})
+		_ = ab.Close()
+	}()
+	ardCli := &client{conn: aa, in: &countingReader{r: aa}}
+	ardCli.r = bufio.NewReader(ardCli.in)
+	if err := ardCli.ard(credentials{Account: "u", Password: "p"}); err == nil {
+		t.Fatal("expected ard with zero modulus to return an error")
+	}
+
+	// 6. CopyRect out-of-bounds, oversize ZRLE length, and ZRLE RLE tile overrun all return errors cleanly.
+	c1, s1 := testClient(t, 8, 8)
+	go func() {
+		var msg []byte
+		msg = append(msg, 0, 0, 0, 1)
+		msg = append(msg, rectHeader(0, 0, 4, 4, encCopyRect)...)
+		msg = binary.BigEndian.AppendUint16(msg, 6) // sx=6, w=4 > Width=8
+		msg = binary.BigEndian.AppendUint16(msg, 0)
+		_, _ = s1.Write(msg)
+		_ = s1.Close()
+	}()
+	if err := c1.Run(); err == nil {
+		t.Fatal("expected out-of-bounds CopyRect source to fail")
+	}
+
+	c2, s2 := testClient(t, 8, 8)
+	go func() {
+		var msg []byte
+		msg = append(msg, 0, 0, 0, 1)
+		msg = append(msg, rectHeader(0, 0, 2, 2, encZRLE)...)
+		msg = binary.BigEndian.AppendUint32(msg, (64<<20)+1)
+		_, _ = s2.Write(msg)
+		_ = s2.Close()
+	}()
+	if err := c2.Run(); err == nil {
+		t.Fatal("expected oversize ZRLE payload length to fail")
+	}
+
+	c3, s3 := testClient(t, 8, 8)
+	go func() {
+		var zb bytes.Buffer
+		zw, _ := zlib.NewWriterLevel(&zb, 6)
+		// 2x2 tile (4 pixels), plain RLE subencoding 128, 1 pixel CPIXEL (1,2,3) with run length 1+5 = 6 > 4!
+		badTile := syncFlushed(t, zw, &zb, []byte{128, 1, 2, 3, 5})
+		var msg []byte
+		msg = append(msg, 0, 0, 0, 1)
+		msg = append(msg, rectHeader(0, 0, 2, 2, encZRLE)...)
+		msg = binary.BigEndian.AppendUint32(msg, uint32(len(badTile)))
+		msg = append(msg, badTile...)
+		_, _ = s3.Write(msg)
+		_ = s3.Close()
+	}()
+	if err := c3.Run(); err == nil {
+		t.Fatal("expected ZRLE RLE tile overrun to fail")
+	}
+}
+
+type shapedFakeConn struct {
+	readCh    chan []byte
+	closeCh   chan struct{}
+	closeOnce sync.Once
+	writeErr  error
+}
+
+func newShapedFakeConn() *shapedFakeConn {
+	return &shapedFakeConn{
+		readCh:  make(chan []byte, 4),
+		closeCh: make(chan struct{}),
+	}
+}
+
+func (c *shapedFakeConn) Read(p []byte) (int, error) {
+	select {
+	case <-c.closeCh:
+		return 0, net.ErrClosed
+	case b, ok := <-c.readCh:
+		if !ok {
+			return 0, io.EOF
+		}
+		return copy(p, b), nil
+	}
+}
+
+func (c *shapedFakeConn) Write(p []byte) (int, error) {
+	select {
+	case <-c.closeCh:
+		return 0, net.ErrClosed
+	default:
+	}
+	if c.writeErr != nil {
+		return 0, c.writeErr
+	}
+	return len(p), nil
+}
+
+func (c *shapedFakeConn) Close() error {
+	c.closeOnce.Do(func() { close(c.closeCh) })
+	return nil
+}
+
+func (c *shapedFakeConn) LocalAddr() net.Addr              { return nil }
+func (c *shapedFakeConn) RemoteAddr() net.Addr             { return nil }
+func (c *shapedFakeConn) SetDeadline(time.Time) error      { return nil }
+func (c *shapedFakeConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *shapedFakeConn) SetWriteDeadline(time.Time) error { return nil }
+
+func TestShapedLifecycle(t *testing.T) {
+	t.Run("close stops pumpUp without goroutine leak", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			conn := newShapedFakeConn()
+			s := shape(conn, 50*time.Millisecond, 0)
+			synctest.Wait()
+			if err := s.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+		})
+	})
+
+	t.Run("write fails after close", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			conn := newShapedFakeConn()
+			s := shape(conn, 0, 0)
+			if err := s.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			if _, err := s.Write([]byte("after-close")); !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("Write after Close err = %v, want net.ErrClosed", err)
+			}
+		})
+	})
+
+	t.Run("write propagates underlying write error", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			writeBoom := errors.New("write boom")
+			conn := newShapedFakeConn()
+			conn.writeErr = writeBoom
+			s := shape(conn, 0, 0)
+			defer s.Close()
+
+			if _, err := s.Write([]byte("first")); err != nil {
+				t.Fatalf("first Write: %v", err)
+			}
+			synctest.Wait()
+			if _, err := s.Write([]byte("second")); !errors.Is(err, writeBoom) {
+				t.Fatalf("Write after underlying failure err = %v, want %v", err, writeBoom)
+			}
+		})
+	})
+
+	t.Run("close interrupts delayed read immediately", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			conn := newShapedFakeConn()
+			s := shape(conn, 10*time.Second, 0)
+			conn.readCh <- []byte("hello")
+			synctest.Wait()
+
+			readErr := make(chan error, 1)
+			go func() {
+				buf := make([]byte, 16)
+				_, err := s.Read(buf)
+				readErr <- err
+			}()
+			synctest.Wait()
+
+			t0 := time.Now()
+			if err := s.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			if err := <-readErr; !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("Read after Close err = %v, want net.ErrClosed", err)
+			}
+			if elapsed := time.Since(t0); elapsed >= time.Second {
+				t.Fatalf("Read waited %v after Close, want immediate return", elapsed)
+			}
+		})
+	})
+
+	t.Run("close interrupts delayed pumpUp and unblocks full write queue", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			conn := newShapedFakeConn()
+			s := shape(conn, 10*time.Second, 0)
+			if _, err := s.Write([]byte("in-flight")); err != nil {
+				t.Fatalf("initial Write: %v", err)
+			}
+			synctest.Wait()
+
+			sh := s.(*shaped)
+			for range cap(sh.up) {
+				if _, err := s.Write([]byte("q")); err != nil {
+					t.Fatalf("fill Write: %v", err)
+				}
+			}
+
+			writeErr := make(chan error, 1)
+			go func() {
+				_, err := s.Write([]byte("blocked"))
+				writeErr <- err
+			}()
+			synctest.Wait()
+
+			t0 := time.Now()
+			if err := s.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			if err := <-writeErr; !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("blocked Write after Close err = %v, want net.ErrClosed", err)
+			}
+			if elapsed := time.Since(t0); elapsed >= time.Second {
+				t.Fatalf("blocked Write waited %v after Close, want immediate return", elapsed)
+			}
+		})
+	})
+
+	t.Run("peer EOF still delivers queued delayed bytes", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			conn := newShapedFakeConn()
+			s := shape(conn, 50*time.Millisecond, 0)
+			defer s.Close()
+
+			conn.readCh <- []byte("tail")
+			close(conn.readCh)
+			synctest.Wait()
+
+			buf := make([]byte, 16)
+			n, err := s.Read(buf)
+			if err != nil || string(buf[:n]) != "tail" {
+				t.Fatalf("Read before EOF = (%q, %v), want (%q, nil)", string(buf[:n]), err, "tail")
+			}
+			if _, err := s.Read(buf); !errors.Is(err, io.EOF) {
+				t.Fatalf("Read at EOF err = %v, want io.EOF", err)
+			}
+		})
+	})
 }

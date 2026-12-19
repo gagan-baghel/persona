@@ -255,11 +255,19 @@ final class LarkChatOutbox {
                 }
             } catch {
                 guard !invalidated else { return }
+                let senderInvalid = OutboundSenderError.isSenderInvalidationError(error)
+                if senderInvalid {
+                    OutboundSendersCache.shared.invalidateMessaging(scope: api.outboundSenderScope, source: api.messagingSource ?? "lark", conversationID: feed)
+                }
                 let offline = (error as? URLError).map { [.notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed].contains($0.code) } ?? false
                 let localFailure = error is CocoaError || error is LarkAttachment.Failure || offline
                 let ambiguousFile = outgoing.attachment?.kind == .file && !localFailure && ((error as? APIError)?.status ?? 500) >= 500
+                let message = OutboundSenderError.localizedMessage(for: error) ?? error.shown ?? error.localizedDescription
                 let state: LarkOutgoing.State = (ambiguousFile || (!offline && error is URLError) || error is CancellationError)
-                    ? .unconfirmed : .failed(error.shown ?? error.localizedDescription)
+                    ? .unconfirmed : .failed(message)
+                if senderInvalid {
+                    AppModel.shared.toast = Toast(message, style: .error)
+                }
                 do {
                     try await change { snapshot in
                         guard let i = snapshot.items.firstIndex(where: { $0.id == id }) else { return }

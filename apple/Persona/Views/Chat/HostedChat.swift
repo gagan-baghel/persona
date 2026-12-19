@@ -18,8 +18,10 @@ struct HostedChat {
     /// The agents the title's ⌄ switches between, the chat's own among them; with fewer than two there is no ⌄.
     var agents: [Session] = []
     var select: (SessionKey) -> Void = { _ in }
-    /// The page's own items at the top of ⋯ (a task's Remove).
+    /// The page's own items at the top of ⋯ (a task's details and Remove).
     var menu: AnyView?
+    /// A task's host draws its own to-do details item, so the Agent menu must not repeat it.
+    var showsLinkedTodo = true
     /// Shows the agent in the Agents page, where its space's other agents are.
     var openInAgents: (SessionKey) -> Void
     /// Full Screen (#3743): the sheet goes down and the agent's page is pushed onto the assistant page. Nil: no button

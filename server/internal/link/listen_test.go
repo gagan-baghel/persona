@@ -26,7 +26,9 @@ import (
 
 	"github.com/coder/websocket"
 
+	appidentity "github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/netaddr"
+	"github.com/nwverse/persona/server/internal/osproc"
 )
 
 // The tests here play the hub as plan-hub-center.md section 4 has it: pin the connector's key from the pairing link,
@@ -44,15 +46,11 @@ const nodeHello = "node says hello\n"
 func newFakeNode(t *testing.T) *fakeNode {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "jl") // short: a unix socket path has a length limit
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	n := &fakeNode{path: filepath.Join(dir, "node.sock")}
 	ln, err := net.Listen("unix", n.path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	t.Cleanup(func() { ln.Close() })
 	go func() {
 		for {
@@ -83,10 +81,8 @@ type connector struct {
 
 func startConnector(t *testing.T, target string, o Options) *connector {
 	t.Helper()
-	c := &connector{path: filepath.Join(t.TempDir(), "link.json"), status: make(chan Status, 1024)}
-	if _, err := SetMode(c.path, ModePassive, "127.0.0.1:0"); err != nil {
-		t.Fatal(err)
-	}
+	c := &connector{path: newConfigPath(t), status: make(chan Status, 1024)}
+	setTestMode(t, c.path, ModePassive, "127.0.0.1:0")
 	c.run(t, target, o)
 	s := c.waitFor(t, func(s Status) bool { return s.Mode == ModePassive && s.State == "unpaired" && s.Listen != "" })
 	c.addr = s.Listen
@@ -97,14 +93,9 @@ func (c *connector) run(t *testing.T, target string, o Options) {
 	o.Path, o.Target, o.Version = c.path, target, "test-version"
 	o.Status = func(s Status) {
 		c.last.Store(&s)
-		select {
-		case c.status <- s:
-		default:
-		}
+		trySend(c.status, s)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { defer close(done); _ = Run(ctx, o) }()
+	cancel, done := startTestRun(o)
 	t.Cleanup(func() { cancel(); <-done })
 }
 
@@ -131,9 +122,7 @@ func (c *connector) waitFor(t *testing.T, ok func(Status) bool) Status {
 func (c *connector) invite(t *testing.T) (fp, code string) {
 	t.Helper()
 	inv, err := PairListen(c.path, "", []string{c.addr}, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	addrs, fp, code, err := ParseConnectorLink(inv.Link)
 	if err != nil || len(addrs) != 1 || addrs[0] != c.addr || fp != inv.FP {
 		t.Fatalf("link %s: %v %v", inv.Link, addrs, err)
@@ -149,7 +138,7 @@ type hubSide struct {
 }
 
 func hubFor(t *testing.T, addr, fp string) *hubSide {
-	h := &hubSide{t: t, base: "https://" + addr, client: pinned(fp, nil)}
+	h := &hubSide{t: t, base: "https://" + addr, client: Pinned(fp)}
 	t.Cleanup(h.client.CloseIdleConnections)
 	return h
 }
@@ -172,9 +161,7 @@ func (h *hubSide) do(method, path, token string, body any) reply {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	resp, err := h.client.Do(req)
-	if err != nil {
-		h.t.Fatalf("%s %s: %v", method, path, err)
-	}
+	requireThat(h.t, err == nil, "%s %s: %v", method, path, err)
 	defer resp.Body.Close()
 	out := reply{status: resp.StatusCode, header: resp.Header}
 	_ = json.NewDecoder(resp.Body).Decode(&out.body)
@@ -209,7 +196,7 @@ func TestPassivePairsAndStreamsToTheNode(t *testing.T) {
 		t.Fatalf("link pin %s, identity %s", fp, want)
 	}
 	// A hub that pinned another key does not get to talk to it.
-	if resp, err := pinned("another-key", nil).Get("https://" + c.addr + ConnectorInfoPath); err == nil || !errors.Is(err, errPin) {
+	if resp, err := Pinned("another-key").Get("https://" + c.addr + ConnectorInfoPath); err == nil || !errors.Is(err, errPin) {
 		if resp != nil {
 			resp.Body.Close()
 		}
@@ -222,9 +209,8 @@ func TestPassivePairsAndStreamsToTheNode(t *testing.T) {
 		t.Fatalf("wrong code: %+v", r)
 	}
 	for _, bad := range []map[string]string{{"code": code, "token": "short", "machine": "example-workstation"}, {"code": code, "token": tokenA}, {"token": tokenA, "machine": "example-workstation"}} {
-		if r := h.do(http.MethodPost, ConnectorPairPath, "", bad); r.status != http.StatusBadRequest {
-			t.Fatalf("pairing with %v: %+v", bad, r)
-		}
+		r := h.do(http.MethodPost, ConnectorPairPath, "", bad)
+		requireThat(t, r.status == http.StatusBadRequest, "pairing with %v: %+v", bad, r)
 	}
 	if r := h.pair(code, tokenA); r.status != http.StatusOK || r.body["version"] != "test-version" {
 		t.Fatalf("pair: %+v", r)
@@ -232,7 +218,7 @@ func TestPassivePairsAndStreamsToTheNode(t *testing.T) {
 	if r := h.pair(code, tokenB); r.status != http.StatusUnauthorized {
 		t.Fatalf("the code twice: %+v", r)
 	}
-	s := c.waitFor(t, func(s Status) bool { return s.State == "listening" })
+	s := c.waitFor(t, inState("listening"))
 	if s.Machine != "example-workstation" || s.HubName != "家里" || s.CodeExpires != nil || s.From != "127.0.0.1" || s.LastSeen == nil {
 		t.Fatalf("status %+v", s)
 	}
@@ -244,10 +230,16 @@ func TestPassivePairsAndStreamsToTheNode(t *testing.T) {
 		cfg.Mode != ModePassive {
 		t.Fatalf("link.json %s", raw)
 	}
+	// The permission bits mean something only where osproc.PosixFileMode holds: Windows makes them up (0666, 0777) and
+	// the profile's access list keeps these files private there (#32715). Each must exist with its type everywhere.
 	for p, want := range map[string]os.FileMode{c.path: 0o600, TLSDir(c.path): 0o700 | os.ModeDir,
 		filepath.Join(TLSDir(c.path), "link.key"): 0o600, filepath.Join(TLSDir(c.path), "link.crt"): 0o600} {
-		if fi, err := os.Stat(p); err != nil || fi.Mode() != want {
-			t.Errorf("%s: %v %v, want %v", p, fi.Mode(), err, want)
+		fi, err := os.Stat(p)
+		switch {
+		case err != nil:
+			t.Errorf("%s: %v", p, err)
+		case fi.Mode().Type() != want.Type(), osproc.PosixFileMode && fi.Mode() != want:
+			t.Errorf("%s: %v, want %v", p, fi.Mode(), want)
 		}
 	}
 
@@ -263,42 +255,26 @@ func TestPassivePairsAndStreamsToTheNode(t *testing.T) {
 	// Nothing else is there, with a credential or without.
 	for _, req := range [][2]string{{"GET", "/"}, {"GET", "/api/v1/connector"}, {"GET", ConnectorInfoPath + "/"}, {"POST", ConnectorInfoPath},
 		{"GET", ConnectorPairPath}, {"PUT", ConnectorStreamPath}, {"GET", "/api/v1/link"}, {"GET", "/../etc/passwd"}} {
-		if r := h.do(req[0], req[1], tokenA, nil); r.status != http.StatusNotFound {
-			t.Errorf("%s %s: %d", req[0], req[1], r.status)
-		}
+		checkEqual(t, h.do(req[0], req[1], tokenA, nil).status, http.StatusNotFound)
 	}
-	if r := h.do(http.MethodGet, ConnectorStreamPath, tokenA, nil); r.status != http.StatusBadRequest {
-		t.Fatalf("a stream without the upgrade: %+v", r)
-	}
+	requireEqual(t, h.do(http.MethodGet, ConnectorStreamPath, tokenA, nil).status, http.StatusBadRequest)
 
 	// The stream: the node's bytes, both ways, as they are.
 	ws, resp, err := h.stream(tokenA)
-	if err != nil {
-		t.Fatalf("stream: %v %v", err, resp)
-	}
+	requireThat(t, err == nil, "stream: %v %v", err, resp)
 	nc := websocket.NetConn(context.Background(), ws, websocket.MessageBinary)
 	defer nc.Close()
-	hello := make([]byte, len(nodeHello))
-	if _, err := io.ReadFull(nc, hello); err != nil || string(hello) != nodeHello {
-		t.Fatalf("node hello %q %v", hello, err)
-	}
-	s = c.waitFor(t, func(s Status) bool { return s.State == "connected" })
-	if s.Address != "127.0.0.1" || s.Node != "online" || s.Since == nil {
-		t.Fatalf("connected status %+v", s)
-	}
+	expectBytes(t, nc, []byte(nodeHello))
+	s = c.waitFor(t, inState("connected"))
+	requireThat(t, s.Address == "127.0.0.1" && s.Node == "online" && s.Since != nil, "connected status %+v", s)
 	payload := make([]byte, 300<<10) // every byte value, past any buffer size
 	_, _ = rand.Read(payload)
 	go func() { _, _ = nc.Write(payload) }()
-	back := make([]byte, len(payload))
-	if _, err := io.ReadFull(nc, back); err != nil || !bytes.Equal(back, payload) {
-		t.Fatalf("echo: %v, same %v", err, bytes.Equal(back, payload))
-	}
+	expectBytes(t, nc, payload)
 	// The hub ends the stream: the node sees EOF and goes, and the connector is back to listening.
 	nc.Close()
-	c.waitFor(t, func(s Status) bool { return s.State == "listening" })
-	if node.attachs.Load() != 1 {
-		t.Fatalf("%d node connections", node.attachs.Load())
-	}
+	c.waitFor(t, inState("listening"))
+	requireEqual(t, node.attachs.Load(), 1)
 }
 
 func TestPassiveRateLimitsFailedAuthentication(t *testing.T) {
@@ -308,9 +284,7 @@ func TestPassiveRateLimitsFailedAuthentication(t *testing.T) {
 	c := startConnector(t, node.path, Options{limiter: lim})
 	fp, code := c.invite(t)
 	h := hubFor(t, c.addr, fp)
-	if r := h.pair(code, tokenA); r.status != http.StatusOK {
-		t.Fatalf("pair %+v", r)
-	}
+	requireEqual(t, h.pair(code, tokenA).status, http.StatusOK)
 	for i := range 3 {
 		if r := h.do(http.MethodGet, ConnectorInfoPath, tokenB, nil); r.status != http.StatusUnauthorized {
 			t.Fatalf("failure %d: %+v", i+1, r)
@@ -319,13 +293,11 @@ func TestPassiveRateLimitsFailedAuthentication(t *testing.T) {
 	// Blocked now: even the right credential waits, and says how long.
 	for _, token := range []string{tokenB, tokenA} {
 		r := h.do(http.MethodGet, ConnectorInfoPath, token, nil)
-		if retry, _ := strconv.Atoi(r.header.Get("Retry-After")); r.status != http.StatusTooManyRequests || r.body["error"] != "rate_limited" || retry < 1 || retry > 60 {
-			t.Fatalf("blocked: %+v", r)
-		}
+		retry, _ := strconv.Atoi(r.header.Get("Retry-After"))
+		requireThat(t, r.status == http.StatusTooManyRequests && r.body["error"] == "rate_limited" && !(retry < 1) && !(retry > 60), "blocked: %+v", r)
 	}
-	if _, resp, err := h.stream(tokenA); err == nil || resp == nil || resp.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("stream while blocked: %v %v", err, resp)
-	}
+	_, resp, err := h.stream(tokenA)
+	requireThat(t, err != nil && resp != nil && resp.StatusCode == http.StatusTooManyRequests, "stream while blocked: %v %v", err, resp)
 	// Wrong pairing codes count the same way.
 	lim2 := newAuthLimiter()
 	lim2.failures = 2
@@ -334,23 +306,18 @@ func TestPassiveRateLimitsFailedAuthentication(t *testing.T) {
 	h2 := hubFor(t, c2.addr, fp2)
 	h2.pair("jc_x", tokenA)
 	h2.pair("jc_y", tokenA)
-	if r := h2.pair(code2, tokenA); r.status != http.StatusTooManyRequests {
-		t.Fatalf("the right code from a blocked source: %+v", r)
-	}
+	requireEqual(t, h2.pair(code2, tokenA).status, http.StatusTooManyRequests)
 }
 
 func TestPassiveCodeRunsOut(t *testing.T) {
 	c := startConnector(t, newFakeNode(t).path, Options{})
 	fp, code := c.invite(t)
-	if err := Update(c.path, func(cfg *Config) error {
+	requireNoError(t, Update(c.path, func(cfg *Config) error {
 		cfg.Passive.Code.Expires = time.Now().Add(-time.Second)
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if r := hubFor(t, c.addr, fp).pair(code, tokenA); r.status != http.StatusUnauthorized || r.body["error"] != "bad_code" {
-		t.Fatalf("expired code: %+v", r)
-	}
+	}))
+	r := hubFor(t, c.addr, fp).pair(code, tokenA)
+	requireThat(t, r.status == http.StatusUnauthorized && r.body["error"] == "bad_code", "expired code: %+v", r)
 	if cfg, _ := Read(c.path); cfg.Passive.Paired() {
 		t.Fatal("paired with an expired code")
 	}
@@ -361,13 +328,9 @@ func TestPassivePairingAgainEndsTheOldCredential(t *testing.T) {
 	c := startConnector(t, node.path, Options{})
 	fp, code := c.invite(t)
 	h := hubFor(t, c.addr, fp)
-	if r := h.pair(code, tokenA); r.status != http.StatusOK {
-		t.Fatalf("pair %+v", r)
-	}
+	requireEqual(t, h.pair(code, tokenA).status, http.StatusOK)
 	ws, _, err := h.stream(tokenA)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	ended := make(chan error, 1)
 	go func() {
 		for {
@@ -377,17 +340,13 @@ func TestPassivePairingAgainEndsTheOldCredential(t *testing.T) {
 			}
 		}
 	}()
-	c.waitFor(t, func(s Status) bool { return s.State == "connected" })
+	c.waitFor(t, inState("connected"))
 	// Another hub pairs (the center changed): the first one's stream ends with 4002 and its credential is no good.
 	_, code2 := c.invite(t)
-	if r := h.pair(code2, tokenB); r.status != http.StatusOK {
-		t.Fatalf("pair again %+v", r)
-	}
+	requireEqual(t, h.pair(code2, tokenB).status, http.StatusOK)
 	select {
 	case err := <-ended:
-		if websocket.CloseStatus(err) != CloseRevoked {
-			t.Fatalf("old stream ended with %v", err)
-		}
+		requireThat(t, websocket.CloseStatus(err) == CloseRevoked, "old stream ended with %v", err)
 	case <-time.After(10 * time.Second):
 		t.Fatal("old stream still open")
 	}
@@ -397,9 +356,7 @@ func TestPassivePairingAgainEndsTheOldCredential(t *testing.T) {
 	if _, resp, err := h.stream(tokenA); err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("old credential's stream: %v", err)
 	}
-	if r := h.do(http.MethodGet, ConnectorInfoPath, tokenB, nil); r.status != http.StatusOK {
-		t.Fatalf("new credential: %+v", r)
-	}
+	requireEqual(t, h.do(http.MethodGet, ConnectorInfoPath, tokenB, nil).status, http.StatusOK)
 }
 
 func TestPassiveWithoutTheNode(t *testing.T) {
@@ -409,9 +366,7 @@ func TestPassiveWithoutTheNode(t *testing.T) {
 	h := hubFor(t, c.addr, fp)
 	h.pair(code, tokenA)
 	_, resp, err := h.stream(tokenA)
-	if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("%v %v", err, resp)
-	}
+	requireThat(t, err != nil && resp != nil && resp.StatusCode == http.StatusServiceUnavailable, "%v %v", err, resp)
 	// The same advice as active mode: how this OS runs the node, not the bare command (#3723). The hub shows the
 	// answer's message on the machine's page; the menu bar shows node_error.
 	want := nodeMissing(runtime.GOOS, target).Error()
@@ -420,9 +375,7 @@ func TestPassiveWithoutTheNode(t *testing.T) {
 		t.Fatalf("answer %+v (%v), want message %q", body, err, want)
 	}
 	s := c.waitFor(t, func(s Status) bool { return s.Node == "offline" })
-	if s.State != "listening" || s.NodeError != want {
-		t.Fatalf("status %+v, want node_error %q", s, want)
-	}
+	requireThat(t, s.State == "listening" && s.NodeError == want, "status %+v, want node_error %q", s, want)
 }
 
 // A stream follows the heartbeat the hub says in PingHeader (hub.json link), either way; without one, or with one that
@@ -440,11 +393,9 @@ func TestPassiveStreamFollowsTheHubsHeartbeat(t *testing.T) {
 			header.Set(PingHeader, ping)
 		}
 		ws, _, err := h.streamWith(header) // and never read again: no pongs
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 		t.Cleanup(func() { ws.CloseNow() })
-		c.waitFor(t, func(s Status) bool { return s.State == "connected" })
+		c.waitFor(t, inState("connected"))
 		return c
 	}
 	for _, tc := range []struct {
@@ -466,9 +417,8 @@ func TestPassiveStreamFollowsTheHubsHeartbeat(t *testing.T) {
 		c := open(t, Options{PingEvery: 50 * time.Millisecond, PingTimeout: 50 * time.Millisecond},
 			PingHeaderValue(time.Minute, time.Minute))
 		for until := time.Now().Add(time.Second); time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
-			if s := c.last.Load(); s.State != "connected" {
-				t.Fatalf("dropped despite the hub's longer heartbeat: %+v", s)
-			}
+			s := c.last.Load()
+			requireThat(t, s.State == "connected", "dropped despite the hub's longer heartbeat: %+v", s)
 		}
 	})
 }
@@ -486,13 +436,10 @@ func TestPassiveClosesARequestWhoseBodyStalls(t *testing.T) {
 	// are, the stream's own request deadline has passed too.
 	fp, code := c.invite(t)
 	h := hubFor(t, c.addr, fp)
-	if r := h.pair(code, tokenA); r.status != http.StatusOK {
-		t.Fatalf("pair: %+v", r)
-	}
+	r := h.pair(code, tokenA)
+	requireThat(t, r.status == http.StatusOK, "pair: %+v", r)
 	ws, resp, err := h.stream(tokenA)
-	if err != nil {
-		t.Fatalf("stream: %v %v", err, resp)
-	}
+	requireThat(t, err == nil, "stream: %v %v", err, resp)
 	nc := websocket.NetConn(context.Background(), ws, websocket.MessageBinary)
 	defer nc.Close()
 	hello := make([]byte, len(nodeHello))
@@ -502,17 +449,13 @@ func TestPassiveClosesARequestWhoseBodyStalls(t *testing.T) {
 
 	for _, head := range []string{"POST " + ConnectorPairPath, "GET /elsewhere"} {
 		conn, err := tls.Dial("tcp", c.addr, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}})
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 		_, _ = io.WriteString(conn, head+" HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 4000\r\n\r\n{\"code\":")
 		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 		got, err := io.ReadAll(conn)
 		conn.Close()
 		var ne net.Error
-		if errors.As(err, &ne) && ne.Timeout() {
-			t.Fatalf("%s: the listener kept the connection of a stalled body open (read %q)", head, got)
-		}
+		requireThat(t, !errors.As(err, &ne) || !ne.Timeout(), "%s: the listener kept the connection of a stalled body open (read %q)", head, got)
 		if len(got) > 0 && !strings.HasPrefix(string(got), "HTTP/1.1 4") { // 400 from pairing, 404 elsewhere, or just closed
 			t.Fatalf("%s: %q", head, got)
 		}
@@ -529,12 +472,10 @@ func TestPassiveClosesARequestWhoseBodyStalls(t *testing.T) {
 
 func TestModeSwitchesBothWays(t *testing.T) {
 	node := newFakeNode(t)
-	c := &connector{path: filepath.Join(t.TempDir(), "link.json"), status: make(chan Status, 1024)}
+	c := &connector{path: newConfigPath(t), status: make(chan Status, 1024)}
 	c.run(t, node.path, Options{})
 	c.waitFor(t, func(s Status) bool { return s.Mode == ModeActive && s.State == "unpaired" })
-	if _, err := SetMode(c.path, ModePassive, "127.0.0.1:0"); err != nil {
-		t.Fatal(err)
-	}
+	setTestMode(t, c.path, ModePassive, "127.0.0.1:0")
 	s := c.waitFor(t, func(s Status) bool { return s.Mode == ModePassive && s.Listen != "" })
 	addr := s.Listen
 	if conn, err := net.Dial("tcp", addr); err != nil {
@@ -542,9 +483,7 @@ func TestModeSwitchesBothWays(t *testing.T) {
 	} else {
 		conn.Close()
 	}
-	if _, err := SetMode(c.path, ModeActive, ""); err != nil {
-		t.Fatal(err)
-	}
+	setTestMode(t, c.path, ModeActive, "")
 	c.waitFor(t, func(s Status) bool { return s.Mode == ModeActive && s.State == "unpaired" })
 	eventually(t, func() bool {
 		conn, err := net.Dial("tcp", addr)
@@ -554,36 +493,26 @@ func TestModeSwitchesBothWays(t *testing.T) {
 		return err != nil
 	})
 	cfg, _ := Read(c.path)
-	if cfg.Passive == nil || cfg.Passive.Listen != "127.0.0.1:0" {
-		t.Fatalf("passive mode's settings stay for switching back: %+v", cfg)
-	}
+	requireThat(t, cfg.Passive != nil && cfg.Passive.Listen == "127.0.0.1:0", "passive mode's settings stay for switching back: %+v", cfg)
 }
 
 func TestPassiveListenFailsWhenThePortIsTaken(t *testing.T) {
 	taken, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	defer taken.Close()
-	c := &connector{path: filepath.Join(t.TempDir(), "link.json"), status: make(chan Status, 1024)}
-	if _, err := SetMode(c.path, ModePassive, taken.Addr().String()); err != nil {
-		t.Fatal(err)
-	}
+	c := &connector{path: newConfigPath(t), status: make(chan Status, 1024)}
+	setTestMode(t, c.path, ModePassive, taken.Addr().String())
 	c.run(t, filepath.Join(t.TempDir(), "x.sock"), Options{})
-	s := c.waitFor(t, func(s Status) bool { return s.State == "waiting" })
-	if !strings.Contains(s.Error, "端口被占用") || s.Retry == nil {
-		t.Fatalf("status %+v", s)
-	}
+	s := c.waitFor(t, inState("waiting"))
+	requireThat(t, strings.Contains(s.Error, "端口被占用") && s.Retry != nil, "status %+v", s)
 }
 
 func TestActivePairingKeepsPassiveMode(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "link.json")
-	if err := Update(path, func(c *Config) error {
+	path := newConfigPath(t)
+	requireNoError(t, Update(path, func(c *Config) error {
 		c.Mode, c.Passive = ModePassive, &Passive{Listen: ":18663", TokenSHA256: hashHex(tokenA), Machine: "example-workstation"}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	if _, err := Load(path); !errors.Is(err, ErrUnpaired) || !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("only passive: %v", err)
 	}
@@ -606,17 +535,13 @@ func TestIdentityKeepsItsKey(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "link-tls")
 	now := time.Now()
 	id, err := loadIdentity(dir, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	first := id.crt.Leaf
 	if len(first.DNSNames) != 1 || first.DNSNames[0] != tlsName || len(first.IPAddresses) != 0 || first.NotAfter.Before(now.Add(300*24*time.Hour)) {
 		t.Fatalf("certificate %v %v %v", first.DNSNames, first.IPAddresses, first.NotAfter)
 	}
 	again, _ := loadIdentity(dir, now)
-	if again.fp != id.fp || !bytes.Equal(again.crt.Leaf.Raw, first.Raw) {
-		t.Fatal("loading again changed the identity")
-	}
+	requireThat(t, again.fp == id.fp && bytes.Equal(again.crt.Leaf.Raw, first.Raw), "loading again changed the identity")
 	// Near its end the certificate is renewed with the same key: the pin stays.
 	later := first.NotAfter.Add(-time.Hour)
 	crt, err := again.certificate(later)
@@ -626,22 +551,19 @@ func TestIdentityKeepsItsKey(t *testing.T) {
 }
 
 func TestListenAddresses(t *testing.T) {
-	for raw, want := range map[string]string{"": ":18663", "18663": ":18663", ":1": ":1", "0.0.0.0:18663": "0.0.0.0:18663",
+	for raw, want := range map[string]string{"": ":18663", "18663": ":18663", ":1": ":1", net.JoinHostPort(netip.IPv4Unspecified().String(), "18663"): net.JoinHostPort(netip.IPv4Unspecified().String(), "18663"),
 		"[::]:18663": "[::]:18663", "127.0.0.1:0": "127.0.0.1:0", "[fd00::1]:9": "[fd00::1]:9"} {
-		if got, err := NormalizeListen(raw); err != nil || got != want {
-			t.Errorf("NormalizeListen(%q) = %q %v, want %q", raw, got, err, want)
-		}
+		got, err := NormalizeListen(raw)
+		checkThat(t, err == nil && got == want, "NormalizeListen(%q) = %q %v, want %q", raw, got, err, want)
 	}
 	for _, bad := range []string{"host.example.com:1", ":99999", "x", "[fe80::1%en0]:1"} {
-		if _, err := NormalizeListen(bad); err == nil {
-			t.Errorf("NormalizeListen(%q) passed", bad)
-		}
+		_, err := NormalizeListen(bad)
+		checkThat(t, err != nil, "NormalizeListen(%q) passed", bad)
 	}
 	for raw, want := range map[string]string{"hub.example.com": "hub.example.com:18663", "2001:db8::5": "[2001:db8::5]:18663",
 		"[2001:db8::5]:1": "[2001:db8::5]:1", "192.0.2.10:443": "192.0.2.10:443"} {
-		if got, err := normalizeAddr(raw, ":18663"); err != nil || got != want {
-			t.Errorf("normalizeAddr(%q) = %q %v, want %q", raw, got, err, want)
-		}
+		got, err := normalizeAddr(raw, ":18663")
+		checkThat(t, err == nil && got == want, "normalizeAddr(%q) = %q %v, want %q", raw, got, err, want)
 	}
 	if _, err := normalizeAddr("hub.example.com", "127.0.0.1:0"); err == nil {
 		t.Error("no port to take")
@@ -669,17 +591,15 @@ func TestListenCandidatesFollowActiveModesOrder(t *testing.T) {
 	localAddrs = func() ([]netaddr.Addr, error) { return addrs, nil }
 	defer func() { localAddrs = old }()
 	got, err := ListenCandidates(":18663")
-	if err != nil || strings.Join(got, " ") != "[fd00::10]:18663 [2400:cb00::10]:18663 8.8.4.4:18663" {
-		t.Fatalf("%v %v", got, err)
-	}
-	if got, _ := ListenCandidates("0.0.0.0:18663"); strings.Join(got, " ") != "8.8.4.4:18663" {
+	requireThat(t, err == nil && strings.Join(got, " ") == "[fd00::10]:18663 [2400:cb00::10]:18663 8.8.4.4:18663", "%v %v", got, err)
+	if got, _ := ListenCandidates(net.JoinHostPort(netip.IPv4Unspecified().String(), "18663")); strings.Join(got, " ") != "8.8.4.4:18663" {
 		t.Fatalf("IPv4 only: %v", got)
 	}
 	if got, _ := ListenCandidates("[fd00::10]:7"); strings.Join(got, " ") != "[fd00::10]:7" {
 		t.Fatalf("one address: %v", got)
 	}
 	// pair --listen without --addr puts them in the link, in that order.
-	path := filepath.Join(t.TempDir(), "link.json")
+	path := newConfigPath(t)
 	inv, err := PairListen(path, "", nil, time.Now())
 	if err != nil || !strings.HasPrefix(inv.Link, "persona://connector?addr=%5Bfd00%3A%3A10%5D%3A18663&addr=%5B2400%3Acb00%3A%3A10%5D%3A18663&addr=8.8.4.4%3A18663&fp=") {
 		t.Fatalf("%+v %v", inv, err)
@@ -704,127 +624,359 @@ func TestListenCandidatesFollowActiveModesOrder(t *testing.T) {
 func TestConnectorLinks(t *testing.T) {
 	link := ConnectorLink([]string{"[fd00::10]:18663", "hub.example.com:18663"}, "pin_-x", "jc_abc")
 	addrs, fp, code, err := ParseConnectorLink(" " + link + "\n")
-	if err != nil || strings.Join(addrs, ",") != "[fd00::10]:18663,hub.example.com:18663" || fp != "pin_-x" || code != "jc_abc" {
-		t.Fatalf("%v %v %v %v", addrs, fp, code, err)
-	}
+	requireThat(t, err == nil && strings.Join(addrs, ",") == "[fd00::10]:18663,hub.example.com:18663" && fp == "pin_-x" && code == "jc_abc", "%v %v %v %v", addrs, fp, code, err)
 	for _, bad := range []string{"persona://link?addr=a:1&fp=x&code=y", "persona://connector?fp=x&code=y", "persona://connector?addr=a:1&code=y",
 		"persona://connector?addr=nohost&fp=x&code=y"} {
-		if _, _, _, err := ParseConnectorLink(bad); err == nil {
-			t.Errorf("%q parsed", bad)
+		_, _, _, err := ParseConnectorLink(bad)
+		checkThat(t, err != nil, "%q parsed", bad)
+	}
+}
+
+func TestAuthLimiterKeepsSourceBudgetsAtCapacity(t *testing.T) {
+	l := newAuthLimiter()
+	now := time.Unix(1, 0)
+	l.now = func() time.Time { return now }
+	blocked := netip.AddrFrom4([4]byte{192, 0, 2, 1})
+	fail := func(time.Time) bool { return false }
+	for range l.failures {
+		l.check(blocked, fail)
+	}
+	key := blocked.Next()
+	for range l.max * 2 {
+		l.check(key, fail)
+		key = key.Next()
+	}
+	requireEqual(t, len(l.buckets), l.max)
+	requireThat(t, l.buckets[key] == nil, "fresh source already tracked")
+	wait, ok := l.check(key, func(time.Time) bool { return true })
+	requireThat(t, wait == 0 && ok && l.buckets[key] == nil, "valid source consumed a slot or inherited a block")
+	for range l.failures {
+		wait, ok = l.check(key, fail)
+		requireThat(t, wait == 0 && !ok, "another source consumed this source's budget")
+	}
+	now = now.Add(l.window)
+	for _, ip := range []netip.Addr{blocked, key} {
+		wait, _ = l.check(ip, func(time.Time) bool { t.Fatal("compared a blocked source"); return true })
+		requireEqual(t, wait, l.block-l.window)
+	}
+	now = now.Add(l.block - l.window)
+	wait, ok = l.check(blocked, func(time.Time) bool { return true })
+	requireThat(t, wait == 0 && ok, "expired block refused a valid source")
+}
+
+func TestPairedPeerDuringAuthOverflow(t *testing.T) {
+	lim := newAuthLimiter()
+	now := time.Now()
+	lim.now = func() time.Time { return now }
+	c := startConnector(t, "", Options{limiter: lim})
+	key := netip.IPv4Unspecified().Next()
+	failSources := func(n int) {
+		for range n {
+			lim.check(key, func(time.Time) bool { return false })
+			key = key.Next()
 		}
 	}
+	failSources(lim.max + lim.failures)
+	fp, code := c.invite(t)
+	h := hubFor(t, c.addr, fp)
+	requireEqual(t, h.pair(code, tokenA).status, http.StatusOK)
+	for round := range 20 {
+		failSources(500)
+		if got := h.do(http.MethodGet, ConnectorInfoPath, tokenA, nil).status; got != http.StatusOK {
+			t.Fatalf("round %d: authenticated info returned %d", round+1, got)
+		}
+	}
+	requireEqual(t, len(lim.buckets), authMaxSources)
+	requireEqual(t, h.do(http.MethodGet, ConnectorInfoPath, tokenB, nil).status, http.StatusUnauthorized)
+	_, fresh := c.invite(t)
+	requireEqual(t, h.pair(fresh, tokenB).status, http.StatusOK)
+	requireEqual(t, h.pair(fresh, tokenA).status, http.StatusUnauthorized)
+	requireEqual(t, h.do(http.MethodGet, ConnectorInfoPath, tokenB, nil).status, http.StatusOK)
+	t.Logf("20/20 pinned HTTPS info requests returned 200 across 10,000 invalid sources (%d tracked buckets)", len(lim.buckets))
+}
+
+func TestBlockedPeerDoesNotWaitForStatus(t *testing.T) {
+	s := newTestPassive("")
+	s.lim.failures = 2
+	var line string
+	s.o.Logf = func(format string, args ...any) { line = fmt.Sprintf(format, args...) }
+	for _, suffix := range []string{"(blocked false)", "(blocked true)"} {
+		s.logged = time.Time{} // sample each transition
+		requireHTTP(t, peerA.info(s, ""), http.StatusUnauthorized)
+		requireThat(t, strings.HasSuffix(line, suffix), "refusal log %q", line)
+	}
+	s.cfg.TokenSHA256 = hashHex(tokenA)
+	held, release := make(chan struct{}), make(chan struct{})
+	s.rep.out = func(Status) { close(held); <-release }
+	done := make(chan struct{})
+	go func() { s.setConfig(s.cfg); close(done) }()
+	<-held
+	defer func() { close(release); <-done }()
+	reply := make(chan *httptest.ResponseRecorder, 1)
+	go func() { reply <- peerA.info(s, "") }()
+	r := receiveWithin(t, reply, time.Second, "blocked peer waited for status publication")
+	requireHTTP(t, r, http.StatusTooManyRequests)
+	requireThat(t, r.Header().Get("Retry-After") != "", "missing Retry-After")
 }
 
 func TestAuthLimiterMakesRoom(t *testing.T) {
 	l := newAuthLimiter()
 	l.failures, l.max = 2, 2
 	now := time.Now()
-	l.fail("a", now)
-	l.fail("a", now) // a is blocked
-	l.fail("b", now)
-	l.fail("c", now) // full: b goes (not blocked), a stays blocked
-	if l.retry("a", now) == 0 || len(l.buckets) != 2 {
+	l.now = func() time.Time { return now }
+	a, b, c := netip.IPv4Unspecified(), netip.IPv4Unspecified().Next(), netip.IPv4Unspecified().Next().Next()
+	for _, key := range []netip.Addr{a, a, b, c} {
+		l.check(key, func(time.Time) bool { return false })
+	}
+	if wait, _ := l.check(a, nil); wait == 0 || len(l.buckets) != 2 {
 		t.Fatalf("%v", l.buckets)
 	}
-	if l.retry("a", now.Add(authBlock)) != 0 {
+	now = now.Add(authBlock)
+	if wait, _ := l.check(a, nil); wait != 0 {
 		t.Fatal("still blocked after the block")
 	}
+
 	if sourceKey(netip.MustParseAddr("2400:cb00::1")) != sourceKey(netip.MustParseAddr("2400:cb00::ffff")) ||
-		sourceKey(netip.MustParseAddr("::ffff:203.0.113.5")) != "203.0.113.5" {
+		sourceKey(netip.MustParseAddr("::ffff:203.0.113.5")) != netip.MustParseAddr("203.0.113.5") {
 		t.Fatal("sources")
 	}
+}
+
+func TestWritePrivateLongName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), strings.Repeat("a", 254))
+	requireNoError(t, WritePrivate(path, []byte("first"), false))
+	requireThat(t, errors.Is(WritePrivate(path, []byte("second"), false), os.ErrExist), "second writer replaced the first")
+	got, err := os.ReadFile(path)
+	requireNoError(t, err)
+	requireEqual(t, string(got), "first")
+	requireNoError(t, WritePrivate(path, []byte("replacement"), true))
+	got, err = os.ReadFile(path)
+	requireNoError(t, err)
+	requireEqual(t, string(got), "replacement")
+}
+
+func TestCredentialStageUsesProtectedDestinationName(t *testing.T) {
+	for _, file := range []string{"link.json", "link.key", "link.crt"} {
+		path := filepath.Join(t.TempDir(), file)
+		requireNoError(t, os.Mkdir(path, 0o700)) // make the final rename return the actual stage path
+		err := publishPrivate(path, []byte("fixture"), true, file != "link.json")
+		move, ok := errors.AsType[*os.LinkError](err)
+		requireThat(t, ok && move.Op == "rename", "expected a failed publication, got %v", err)
+		name := filepath.Base(move.Old)
+		requireThat(t, strings.HasPrefix(name, file+".tmp.") && appidentity.DataSecretName(name),
+			"stage %q is outside the protection for %q", name, file)
+	}
+}
+
+func TestPurgeWaitsForConfigWriterBeforeDiscoveringStages(t *testing.T) {
+	path := newConfigPath(t)
+	run, err := LockRun(path)
+	requireNoError(t, err)
+	_, err = Purge(path)
+	run()
+	requireThat(t, errors.Is(err, ErrRunning), "purge under running daemon: %v", err)
+
+	entered, resume := make(chan struct{}), make(chan struct{})
+	resumeWriter := sync.OnceFunc(func() { close(resume) })
+	defer resumeWriter()
+	written := make(chan error, 1)
+	stage := filepath.Join(filepath.Dir(path), stagePrefix(path)+"123")
+	go func() {
+		written <- Update(path, func(c *Config) error {
+			close(entered)
+			<-resume
+			c.Token = "fixture"
+			return os.WriteFile(stage, []byte("interrupted edit"), 0o600)
+		})
+	}()
+	<-entered
+	done := make(chan error, 1)
+	go func() { _, err := Purge(path); done <- err }()
+	// The writer has yet to create either file. Purge must already exclude startup.
+	waitCondition(t, time.Second, "purge to acquire the run lock", func() bool { return Running(path) })
+	resumeWriter()
+	requireNoError(t, <-written)
+	requireNoError(t, receiveWithin(t, done, time.Second, "purge waited after publication"))
+	for _, name := range []string{path, stage} {
+		_, err := os.Stat(name)
+		requireThat(t, errors.Is(err, os.ErrNotExist), "purge left %s: %v", name, err)
+	}
+}
+
+func TestStatusPreservesStagesAndPurgePreservesBackups(t *testing.T) {
+	path := newConfigPath(t)
+	dir := filepath.Dir(path)
+	keep := []string{".link.json-20261205", ".link.json-1234567890", "link.json.tmp.20261205", stagePrefix(path) + "notes", "other.json.tmp.link-7"}
+	var stages []string
+	for _, target := range []string{path, StatusPath(path), RouteHintPath(path)} {
+		stages = append(stages, stagePrefix(target)+"123", filepath.Base(target)+".tmp")
+	}
+	for _, name := range append(stages, keep...) {
+		requireNoError(t, os.WriteFile(filepath.Join(dir, name), []byte("fixture"), 0o600))
+	}
+	unlock, err := LockFile(path+".lock", true)
+	requireNoError(t, err)
+	edit := sync.OnceFunc(unlock)
+	defer edit()
+	checked := make(chan bool, 1)
+	go func() { checked <- Running(path) }()
+	requireThat(t, !receiveWithin(t, checked, time.Second, "status waited for a writer"), "false running status")
+	_, err = os.Stat(path + ".run")
+	requireThat(t, errors.Is(err, os.ErrNotExist), "status created a run lock")
+	for _, name := range stages {
+		_, err := os.Stat(filepath.Join(dir, name))
+		requireNoError(t, err)
+	}
+	edit()
+
+	_, err = Purge(path)
+	requireNoError(t, err)
+	for _, name := range keep {
+		_, err := os.Stat(filepath.Join(dir, name))
+		requireNoError(t, err)
+	}
+	for _, name := range stages {
+		_, err := os.Stat(filepath.Join(dir, name))
+		requireThat(t, errors.Is(err, os.ErrNotExist), "purge left %s: %v", name, err)
+	}
+
+	requireNoError(t, os.Mkdir(path+".tmp", 0o700))
+	requireNoError(t, os.WriteFile(filepath.Join(path+".tmp", "keep"), nil, 0o600))
+	_, err = Purge(path)
+	requireThat(t, err != nil && strings.Contains(err.Error(), path+".tmp"), "missing removal error: %v", err)
+}
+
+func TestPurgeReportsUnreadableStageDirectory(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "link.json")
+	requireNoError(t, os.WriteFile(path, []byte("{}"), 0o600))
+	requireNoError(t, os.Chmod(dir, 0o300))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if _, err := os.ReadDir(dir); !errors.Is(err, os.ErrPermission) {
+		t.Skip("this filesystem permits listing the directory")
+	}
+	_, err := Purge(path)
+	requireThat(t, errors.Is(err, os.ErrPermission), "stage discovery failure: %v", err)
+	_, err = os.Stat(path)
+	requireNoError(t, err)
+}
+
+// setConfig takes in passive mode's part of link.json as it is now: streams that came with a credential that is no
+// longer the one end.
+func (s *passive) setConfig(p Passive) {
+	s.mu.Lock()
+	s.setConfigLocked(p)
+	s.reportLocked()
+	s.mu.Unlock()
+}
+
+func newTestPassive(path string) *passive {
+	return &passive{o: Options{Path: path, Version: "test-version", Logf: func(string, ...any) {}},
+		rep: &reporter{}, lim: newAuthLimiter(), streams: map[*pstream]struct{}{}, stopped: make(chan struct{})}
+}
+
+func testPassivePath(t *testing.T) string {
+	t.Helper()
+	path := newConfigPath(t)
+	setTestMode(t, path, ModePassive, "127.0.0.1:0")
+	return path
+}
+
+func passiveInviteCode(path string) (string, error) {
+	invite, err := PairListen(path, "", []string{"127.0.0.1:18663"}, time.Now())
+	if err != nil {
+		return "", err
+	}
+	_, _, code, err := ParseConnectorLink(invite.Link)
+	return code, err
+}
+
+func testPassiveCode(t *testing.T, path string) string {
+	t.Helper()
+	code, err := passiveInviteCode(path)
+	requireNoError(t, err)
+	return code
+}
+
+type passiveTestHub struct{ id, addr, token string }
+
+var (
+	peerA = passiveTestHub{"a", "127.0.0.1:43210", tokenA}
+	peerB = passiveTestHub{"b", "127.0.0.2:43211", tokenB}
+	peerC = passiveTestHub{"c", "127.0.0.3:43212", "hub-c-credential-at-least-32-chars-0123456789"}
+)
+
+func (h passiveTestHub) pair(s *passive, code string) *httptest.ResponseRecorder {
+	body := map[string]string{"code": code, "token": h.token, "machine": "workstation-" + h.id,
+		"hub_id": "hub-" + h.id, "hub_name": "Hub " + strings.ToUpper(h.id)}
+	return s.testRequest(http.MethodPost, ConnectorPairPath, h.addr, "", nil, body)
+}
+
+func (h passiveTestHub) info(s *passive, name string) *httptest.ResponseRecorder {
+	var header http.Header
+	if name != "" {
+		header = http.Header{MachineNameHeader: {url.QueryEscape(name)}}
+	}
+	return s.testRequest(http.MethodGet, ConnectorInfoPath, h.addr, h.token, header, nil)
+}
+
+func (s *passive) testRequest(method, target, addr, token string, hdr http.Header, body any) *httptest.ResponseRecorder {
+	rd, raw := body.(io.Reader)
+	if body != nil && !raw {
+		b, _ := json.Marshal(body)
+		rd = bytes.NewReader(b)
+	}
+	req := httptest.NewRequest(method, target, rd)
+	req.RemoteAddr = addr
+	if hdr != nil {
+		req.Header = hdr.Clone()
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	return rec
+}
+
+func requireHTTP(t *testing.T, r *httptest.ResponseRecorder, want int) {
+	t.Helper()
+	requireEqual(t, r.Code, want)
+}
+
+func checkHTTP(t *testing.T, r *httptest.ResponseRecorder, want int) bool {
+	t.Helper()
+	checkEqual(t, r.Code, want)
+	return r.Code == want
 }
 
 // Re-pairing with a new hub while an old hub's GET /info is updating MachineName must never revert
 // in-memory credentials back to the revoked hub or leak the new hub's attention state.
 func TestPassiveKeepMachineNameDoesNotRevertConcurrentRepair(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "link.json")
-	if _, err := SetMode(path, ModePassive, "127.0.0.1:0"); err != nil {
-		t.Fatal(err)
-	}
-	invA, err := PairListen(path, "", []string{"127.0.0.1:18663"}, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, codeA, err := ParseConnectorLink(invA.Link)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := &passive{
-		o:       Options{Path: path, Version: "test-version", Logf: func(string, ...any) {}},
-		rep:     &reporter{},
-		lim:     newAuthLimiter(),
-		streams: map[*pstream]struct{}{},
-		stopped: make(chan struct{}),
-	}
-	serve := func(method, target, remoteAddr, token string, hdr http.Header, body any) *httptest.ResponseRecorder {
-		t.Helper()
-		var rd io.Reader
-		if body != nil {
-			b, _ := json.Marshal(body)
-			rd = bytes.NewReader(b)
-		}
-		req := httptest.NewRequest(method, target, rd)
-		req.RemoteAddr = remoteAddr
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
-		for k, vs := range hdr {
-			for _, v := range vs {
-				req.Header.Add(k, v)
-			}
-		}
-		rec := httptest.NewRecorder()
-		s.ServeHTTP(rec, req)
-		return rec
-	}
+	path := testPassivePath(t)
+	codeA := testPassiveCode(t, path)
+	s := newTestPassive(path)
 
 	// Pair Hub A first.
-	if rec := serve(http.MethodPost, ConnectorPairPath, "127.0.0.1:43210", "", nil, map[string]string{
-		"code": codeA, "token": tokenA, "machine": "workstation-a", "hub_id": "hub-a", "hub_name": "Hub A",
-	}); rec.Code != http.StatusOK {
-		t.Fatalf("pair hub A: %d %s", rec.Code, rec.Body.String())
-	}
+	requireHTTP(t, peerA.pair(s, codeA), http.StatusOK)
 	// Issue a new invite so Hub B can pair concurrently while Hub A's /info is in flight.
-	invB, err := PairListen(path, "", []string{"127.0.0.1:18663"}, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, codeB, err := ParseConnectorLink(invB.Link)
-	if err != nil {
-		t.Fatal(err)
-	}
+	codeB := testPassiveCode(t, path)
 	cfgWithCodeB, err := Read(path)
-	if err != nil || cfgWithCodeB.Passive == nil {
-		t.Fatalf("read after invite B: %+v %v", cfgWithCodeB, err)
-	}
+	requireThat(t, err == nil && cfgWithCodeB.Passive != nil, "read after invite B: %+v %v", cfgWithCodeB, err)
 	s.setConfig(*cfgWithCodeB.Passive)
 
 	hookRan := false
 	s.testAfterKeepNameUpdate = func() {
 		hookRan = true
-		if rec := serve(http.MethodPost, ConnectorPairPath, "127.0.0.2:43211", "", nil, map[string]string{
-			"code": codeB, "token": tokenB, "machine": "workstation-b", "hub_id": "hub-b", "hub_name": "Hub B",
-		}); rec.Code != http.StatusOK {
-			t.Errorf("concurrent pair hub B: %d %s", rec.Code, rec.Body.String())
-		}
+		checkHTTP(t, peerB.pair(s, codeB), http.StatusOK)
 		// Hub B posts an attention summary right after pairing.
-		if rec := serve(http.MethodPost, ConnectorAttentionPath, "127.0.0.2:43211", tokenB, nil, map[string]any{
-			"rev": "rev-hub-b", "count": 1,
-		}); rec.Code != http.StatusNoContent {
-			t.Errorf("hub B attention: %d %s", rec.Code, rec.Body.String())
-		}
+		checkHTTP(t, s.testRequest(http.MethodPost, ConnectorAttentionPath, peerB.addr, peerB.token, nil, map[string]any{"rev": "rev-hub-b", "count": 1}), http.StatusNoContent)
 	}
 
 	// Hub A calls GET /info with a changed machine name, hitting the post-Update / pre-lock window.
-	hdr := http.Header{MachineNameHeader: {url.QueryEscape("RenamedByA")}}
-	recA := serve(http.MethodGet, ConnectorInfoPath, "127.0.0.1:43210", tokenA, hdr, nil)
-	if !hookRan {
-		t.Fatal("test hook did not run")
-	}
-	if recA.Code != http.StatusUnauthorized {
-		t.Fatalf("stale Hub A /info after concurrent re-pair: got %d (%s), want 401", recA.Code, recA.Body.String())
-	}
+	recA := peerA.info(s, "RenamedByA")
+	requireThat(t, hookRan, "test hook did not run")
+	requireHTTP(t, recA, http.StatusUnauthorized)
 
 	// In-memory and on-disk config must still hold Hub B's credential, never rolled back to revoked Hub A,
 	// and Hub B's last-seen source must not be overwritten by stale Hub A.
@@ -832,43 +984,28 @@ func TestPassiveKeepMachineNameDoesNotRevertConcurrentRepair(t *testing.T) {
 		t.Fatalf("in-memory passive config reverted after keepMachineName: %+v", got)
 	}
 	diskCfg, err := Read(path)
-	if err != nil || diskCfg.Passive == nil {
-		t.Fatalf("Read(path): %+v %v", diskCfg, err)
-	}
+	requireThat(t, err == nil && diskCfg.Passive != nil, "Read(path): %+v %v", diskCfg, err)
 	if diskCfg.Passive.TokenSHA256 != hashHex(tokenB) || diskCfg.Passive.HubID != "hub-b" || diskCfg.Passive.MachineName != "" {
 		t.Fatalf("on-disk passive config corrupted after keepMachineName: %+v", diskCfg.Passive)
 	}
-	s.mu.Lock()
 	gotFrom := s.from
-	s.mu.Unlock()
-	if gotFrom != "127.0.0.2" {
-		t.Fatalf("stale Hub A overwrote Hub B last-seen source: got %q, want 127.0.0.2", gotFrom)
-	}
+	requireThat(t, gotFrom == "127.0.0.2", "stale Hub A overwrote Hub B last-seen source: got %q, want 127.0.0.2", gotFrom)
 	// Hub B must still be authorized with its attention rev intact, and revoked Hub A must be rejected.
-	recB := serve(http.MethodGet, ConnectorInfoPath, "127.0.0.2:43211", tokenB, nil, nil)
-	if recB.Code != http.StatusOK {
-		t.Fatalf("newly paired Hub B rejected after Hub A keepMachineName: %d %s", recB.Code, recB.Body.String())
-	}
+	recB := peerB.info(s, "")
+	requireHTTP(t, recB, http.StatusOK)
 	var infoB ConnectorInfo
 	if err := json.Unmarshal(recB.Body.Bytes(), &infoB); err != nil {
 		t.Fatalf("decode Hub B info: %v", err)
 	}
-	if infoB.AttentionRev != "rev-hub-b" {
-		t.Fatalf("Hub B attention_rev = %q, want rev-hub-b", infoB.AttentionRev)
-	}
-	if rec := serve(http.MethodGet, ConnectorInfoPath, "127.0.0.1:43210", tokenA, nil, nil); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("revoked Hub A re-admitted after keepMachineName: %d %s", rec.Code, rec.Body.String())
-	}
+	requireEqual(t, infoB.AttentionRev, "rev-hub-b")
+	requireHTTP(t, peerA.info(s, ""), http.StatusUnauthorized)
 
 	// Subcase: Hub B unpaired concurrently between keepMachineName Update and s.mu re-check.
 	s.testAfterKeepNameUpdate = func() {
 		s.setConfig(Passive{Listen: "127.0.0.1:0"})
 	}
-	recUnpaired := serve(http.MethodGet, ConnectorInfoPath, "127.0.0.2:43211", tokenB,
-		http.Header{MachineNameHeader: {url.QueryEscape("RenamedBeforeUnpair")}}, nil)
-	if recUnpaired.Code != http.StatusUnauthorized {
-		t.Fatalf("info after concurrent unpair: got %d (%s), want 401", recUnpaired.Code, recUnpaired.Body.String())
-	}
+	recUnpaired := peerB.info(s, "RenamedBeforeUnpair")
+	requireHTTP(t, recUnpaired, http.StatusUnauthorized)
 	if got := s.config(); got.Paired() || got.MachineName != "" {
 		t.Fatalf("unpaired passive config reverted after keepMachineName: %+v", got)
 	}
@@ -877,63 +1014,24 @@ func TestPassiveKeepMachineNameDoesNotRevertConcurrentRepair(t *testing.T) {
 	// returns errPairedAgain and /info must reject immediately with 401 without updating lastSeen.
 	s.testAfterKeepNameUpdate = nil
 	s.setConfig(Passive{Listen: "127.0.0.1:0", TokenSHA256: hashHex(tokenA), Machine: "workstation-a", HubID: "hub-a"})
-	s.mu.Lock()
 	s.from = "127.0.0.9"
-	s.mu.Unlock()
-	recDiskStale := serve(http.MethodGet, ConnectorInfoPath, "127.0.0.1:43210", tokenA,
-		http.Header{MachineNameHeader: {url.QueryEscape("StaleOnDisk")}}, nil)
-	if recDiskStale.Code != http.StatusUnauthorized {
-		t.Fatalf("info with stale on-disk credential: got %d (%s), want 401", recDiskStale.Code, recDiskStale.Body.String())
-	}
-	s.mu.Lock()
+	recDiskStale := peerA.info(s, "StaleOnDisk")
+	requireHTTP(t, recDiskStale, http.StatusUnauthorized)
 	gotFromAfterDiskStale := s.from
-	s.mu.Unlock()
-	if gotFromAfterDiskStale != "127.0.0.9" {
-		t.Fatalf("stale on-disk /info updated s.from to %q, want 127.0.0.9", gotFromAfterDiskStale)
-	}
+	requireThat(t, gotFromAfterDiskStale == "127.0.0.9", "stale on-disk /info updated s.from to %q, want 127.0.0.9", gotFromAfterDiskStale)
 }
 
 // Updating MachineName while the same hub remains paired must not clobber a pairing code
 // concurrently loaded into s.cfg via setConfig.
 func TestPassiveKeepMachineNamePreservesConcurrentPairingCode(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "link.json")
-	if _, err := SetMode(path, ModePassive, "127.0.0.1:0"); err != nil {
-		t.Fatal(err)
-	}
-	invA, err := PairListen(path, "", []string{"127.0.0.1:18663"}, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, codeA, err := ParseConnectorLink(invA.Link)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := &passive{
-		o:       Options{Path: path, Version: "test-version", Logf: func(string, ...any) {}},
-		rep:     &reporter{},
-		lim:     newAuthLimiter(),
-		streams: map[*pstream]struct{}{},
-		stopped: make(chan struct{}),
-	}
-	pairBody, _ := json.Marshal(map[string]string{
-		"code": codeA, "token": tokenA, "machine": "workstation-a", "hub_id": "hub-a", "hub_name": "Hub A",
-	})
-	pairReq := httptest.NewRequest(http.MethodPost, ConnectorPairPath, bytes.NewReader(pairBody))
-	pairReq.RemoteAddr = "127.0.0.1:43210"
-	pairRec := httptest.NewRecorder()
-	s.ServeHTTP(pairRec, pairReq)
-	if pairRec.Code != http.StatusOK {
-		t.Fatalf("pair hub A: %d %s", pairRec.Code, pairRec.Body.String())
-	}
+	path := testPassivePath(t)
+	codeA := testPassiveCode(t, path)
+	s := newTestPassive(path)
+	requireHTTP(t, peerA.pair(s, codeA), http.StatusOK)
 
 	var wantCodeSHA string
 	s.testAfterKeepNameUpdate = func() {
-		invNext, err := PairListen(path, "", []string{"127.0.0.1:18663"}, time.Now())
-		if err != nil {
-			t.Errorf("PairListen: %v", err)
-			return
-		}
-		_, _, codeNext, err := ParseConnectorLink(invNext.Link)
+		codeNext, err := passiveInviteCode(path)
 		if err != nil {
 			t.Errorf("ParseConnectorLink: %v", err)
 			return
@@ -950,28 +1048,15 @@ func TestPassiveKeepMachineNamePreservesConcurrentPairingCode(t *testing.T) {
 		s.setConfig(p)
 	}
 
-	infoReq := httptest.NewRequest(http.MethodGet, ConnectorInfoPath, nil)
-	infoReq.RemoteAddr = "127.0.0.1:43210"
-	infoReq.Header.Set("Authorization", "Bearer "+tokenA)
-	infoReq.Header.Set(MachineNameHeader, url.QueryEscape("RenamedByA"))
-	infoRec := httptest.NewRecorder()
-	s.ServeHTTP(infoRec, infoReq)
-	if infoRec.Code != http.StatusOK {
-		t.Fatalf("info: %d %s", infoRec.Code, infoRec.Body.String())
-	}
+	requireHTTP(t, peerA.info(s, "RenamedByA"), http.StatusOK)
+
 	got := s.config()
-	if got.MachineName != "RenamedByA" {
-		t.Fatalf("MachineName = %q, want RenamedByA", got.MachineName)
-	}
+	requireEqual(t, got.MachineName, "RenamedByA")
 	if got.Code == nil || got.Code.SHA256 != wantCodeSHA {
 		t.Fatalf("concurrently loaded pairing code was clobbered: %+v (want %s)", got.Code, wantCodeSHA)
 	}
-	s.rep.mu.Lock()
 	repStatus := s.rep.st
-	s.rep.mu.Unlock()
-	if repStatus.MachineName != "RenamedByA" || repStatus.LastSeen == nil {
-		t.Fatalf("reported Status missing updated MachineName/LastSeen: %+v", repStatus)
-	}
+	requireThat(t, repStatus.MachineName == "RenamedByA" && repStatus.LastSeen != nil, "reported Status missing updated MachineName/LastSeen: %+v", repStatus)
 }
 
 type hookReader struct {
@@ -993,195 +1078,115 @@ func (h *hookReader) Read(p []byte) (int, error) {
 // A stale hub's POST /attention that loses a concurrent re-pair race while its body is read
 // must receive 401 without overwriting the new hub's lastSeen/from or Status.
 func TestPassiveTakeAttentionStaleHubDoesNotClobberSeen(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "link.json")
-	if _, err := SetMode(path, ModePassive, "127.0.0.1:0"); err != nil {
-		t.Fatal(err)
-	}
-	var repMu sync.Mutex
-	var reports int
-	s := &passive{
-		o:       Options{Path: path, Version: "test-version", Logf: func(string, ...any) {}},
-		rep:     &reporter{out: func(Status) { repMu.Lock(); reports++; repMu.Unlock() }},
-		lim:     newAuthLimiter(),
-		cfg:     Passive{Listen: "127.0.0.1:0", TokenSHA256: hashHex(tokenA), Machine: "workstation-a", HubID: "hub-a"},
-		streams: map[*pstream]struct{}{},
-		stopped: make(chan struct{}),
-	}
+	path := testPassivePath(t)
+	var reports atomic.Int32
+	s := newTestPassive(path)
+	s.cfg = Passive{Listen: "127.0.0.1:0", TokenSHA256: hashHex(tokenA), Machine: "workstation-a", HubID: "hub-a"}
+	s.rep.out = func(Status) { reports.Add(1) }
 	hubBTime := time.Now().Add(-10 * time.Second)
-	var reportsAfterHubB int
+	var reportsAfterHubB int32
 	body := &hookReader{
 		before: func() {
 			s.setConfig(Passive{Listen: "127.0.0.1:0", TokenSHA256: hashHex(tokenB), Machine: "workstation-b", HubID: "hub-b"})
-			s.mu.Lock()
 			s.from = "127.0.0.2"
 			s.lastSeen = hubBTime
 			s.attention = &Attention{Rev: "rev-hub-b", NeedsYou: 2}
 			s.reportLocked()
-			s.mu.Unlock()
-			repMu.Lock()
-			reportsAfterHubB = reports
-			repMu.Unlock()
+			reportsAfterHubB = reports.Load()
 		},
 		r: strings.NewReader(`{"rev":"rev-hub-a","needs_you":9}`),
 	}
-	req := httptest.NewRequest(http.MethodPost, ConnectorAttentionPath, body)
-	req.RemoteAddr = "127.0.0.1:43210"
-	req.Header.Set("Authorization", "Bearer "+tokenA)
-	rec := httptest.NewRecorder()
-	s.ServeHTTP(rec, req)
+	rec := s.testRequest(http.MethodPost, ConnectorAttentionPath, peerA.addr, tokenA, nil, body)
 
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("stale Hub A /attention: got %d (%s), want 401", rec.Code, rec.Body.String())
-	}
-	s.mu.Lock()
+	requireHTTP(t, rec, http.StatusUnauthorized)
 	gotFrom, gotSeen, gotAttn := s.from, s.lastSeen, s.attention
-	s.mu.Unlock()
-	if gotFrom != "127.0.0.2" || !gotSeen.Equal(hubBTime) {
-		t.Fatalf("stale Hub A clobbered Hub B seen metadata: from=%q lastSeen=%v (want 127.0.0.2 / %v)", gotFrom, gotSeen, hubBTime)
-	}
-	if gotAttn == nil || gotAttn.Rev != "rev-hub-b" {
-		t.Fatalf("Hub B attention corrupted: %+v", gotAttn)
-	}
-	s.rep.mu.Lock()
+	requireThat(t, gotFrom == "127.0.0.2" && gotSeen.Equal(hubBTime), "stale Hub A clobbered Hub B seen metadata: from=%q lastSeen=%v (want 127.0.0.2 / %v)", gotFrom, gotSeen, hubBTime)
+	requireThat(t, gotAttn != nil && gotAttn.Rev == "rev-hub-b", "Hub B attention corrupted: %+v", gotAttn)
 	st := s.rep.st
-	s.rep.mu.Unlock()
-	if st.From != "127.0.0.2" || st.LastSeen == nil || !st.LastSeen.Equal(hubBTime) {
-		t.Fatalf("reported Status clobbered by stale Hub A: %+v", st)
-	}
-	repMu.Lock()
-	gotReports := reports
-	repMu.Unlock()
-	if gotReports != reportsAfterHubB {
-		t.Fatalf("stale Hub A /attention emitted %d spurious Status reports", gotReports-reportsAfterHubB)
-	}
+	requireThat(t, st.From == "127.0.0.2" && st.LastSeen != nil && st.LastSeen.Equal(hubBTime), "reported Status clobbered by stale Hub A: %+v", st)
+	gotReports := reports.Load()
+	requireEqual(t, gotReports, reportsAfterHubB)
 }
 
 // A stale hub's GET /stream whose resident-node dial fails after another hub pairs must return
 // 401 without clobbering the new hub's node/from state or leaking the local socket path.
 func TestPassiveStreamDialErrorStaleHubReturns401WithoutClobberingNode(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "link.json")
-	if _, err := SetMode(path, ModePassive, "127.0.0.1:0"); err != nil {
-		t.Fatal(err)
-	}
+	path := testPassivePath(t)
 	secretTarget := filepath.Join(t.TempDir(), "private-resident-node.sock")
-	s := &passive{
-		o:       Options{Path: path, Target: secretTarget, Version: "test-version", Logf: func(string, ...any) {}},
-		rep:     &reporter{},
-		lim:     newAuthLimiter(),
-		cfg:     Passive{Listen: "127.0.0.1:0", TokenSHA256: hashHex(tokenA), Machine: "workstation-a", HubID: "hub-a"},
-		streams: map[*pstream]struct{}{},
-		stopped: make(chan struct{}),
-	}
+	s := newTestPassive(path)
+	s.cfg = Passive{Listen: "127.0.0.1:0", TokenSHA256: hashHex(tokenA), Machine: "workstation-a", HubID: "hub-a"}
+	s.o.Target = secretTarget
 	hubBTime := time.Now().Add(-10 * time.Second)
 	s.testDialNode = func() (net.Conn, error) {
 		s.setConfig(Passive{Listen: "127.0.0.1:0", TokenSHA256: hashHex(tokenB), Machine: "workstation-b", HubID: "hub-b"})
-		s.mu.Lock()
 		s.from = "127.0.0.2"
 		s.lastSeen = hubBTime
 		s.node, s.nodeErr = "online", ""
 		s.reportLocked()
-		s.mu.Unlock()
 		return nil, errors.New("dial failed")
 	}
 
-	req := httptest.NewRequest(http.MethodGet, ConnectorStreamPath, nil)
-	req.RemoteAddr = "127.0.0.1:43210"
-	req.Header.Set("Authorization", "Bearer "+tokenA)
-	req.Header.Set("Connection", "Upgrade")
-	req.Header.Set("Upgrade", "websocket")
-	rec := httptest.NewRecorder()
-	s.ServeHTTP(rec, req)
+	upgrade := http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}}
 
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("stale Hub A /stream dial error: got %d (%s), want 401", rec.Code, rec.Body.String())
-	}
+	rec := s.testRequest(http.MethodGet, ConnectorStreamPath, peerA.addr, tokenA, upgrade, nil)
+
+	requireHTTP(t, rec, http.StatusUnauthorized)
 	if strings.Contains(rec.Body.String(), secretTarget) {
 		t.Fatalf("stale Hub A /stream response leaked local socket path: %s", rec.Body.String())
 	}
-	s.mu.Lock()
 	gotNode, gotNodeErr, gotFrom, gotSeen := s.node, s.nodeErr, s.from, s.lastSeen
-	s.mu.Unlock()
-	if gotNode != "online" || gotNodeErr != "" {
-		t.Fatalf("stale Hub A clobbered Hub B node status: node=%q err=%q", gotNode, gotNodeErr)
-	}
-	if gotFrom != "127.0.0.2" || !gotSeen.Equal(hubBTime) {
-		t.Fatalf("stale Hub A clobbered Hub B seen metadata: from=%q lastSeen=%v", gotFrom, gotSeen)
-	}
+	requireThat(t, gotNode == "online" && gotNodeErr == "", "stale Hub A clobbered Hub B node status: node=%q err=%q", gotNode, gotNodeErr)
+	requireThat(t, gotFrom == "127.0.0.2" && gotSeen.Equal(hubBTime), "stale Hub A clobbered Hub B seen metadata: from=%q lastSeen=%v", gotFrom, gotSeen)
+}
+
+func TestCanceledPassiveStreamPreservesNodeStatus(t *testing.T) {
+	s := newTestPassive("")
+	s.cfg.TokenSHA256 = hashHex(tokenA)
+	last := time.Unix(42, 0)
+	s.node, s.from, s.lastSeen = "online", "previous peer", last
+	s.o.Target = newFakeNode(t).path
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, ConnectorStreamPath, nil)
+	req.Header = bearer(tokenA)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	s.rep.out = func(Status) { t.Error("canceled upgrade published status") }
+	s.ServeHTTP(httptest.NewRecorder(), req)
+	requireEqual(t, s.node, "online")
+	requireEqual(t, s.from, "previous peer")
+	requireEqual(t, s.lastSeen, last)
 }
 
 // A lagging POST /pair from Hub A must not roll back s.cfg, close Hub B's streams, clear Hub B's
 // attention, or clobber Hub B's lastSeen/from if Hub B paired after Hub A's Update released link.json.
 func TestPassivePairDoesNotRevertConcurrentRepairOrClobberState(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "link.json")
-	if _, err := SetMode(path, ModePassive, "127.0.0.1:0"); err != nil {
-		t.Fatal(err)
-	}
-	invA, err := PairListen(path, "", []string{"127.0.0.1:18663"}, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, codeA, err := ParseConnectorLink(invA.Link)
-	if err != nil {
-		t.Fatal(err)
-	}
+	path := testPassivePath(t)
+	codeA := testPassiveCode(t, path)
 
-	var repMu sync.Mutex
-	var reports int
-	s := &passive{
-		o:       Options{Path: path, Version: "test-version", Logf: func(string, ...any) {}},
-		rep:     &reporter{out: func(Status) { repMu.Lock(); reports++; repMu.Unlock() }},
-		lim:     newAuthLimiter(),
-		streams: map[*pstream]struct{}{},
-		stopped: make(chan struct{}),
-	}
-	serve := func(method, target, remoteAddr, token string, body any) *httptest.ResponseRecorder {
-		t.Helper()
-		var rd io.Reader
-		if body != nil {
-			b, _ := json.Marshal(body)
-			rd = bytes.NewReader(b)
-		}
-		req := httptest.NewRequest(method, target, rd)
-		req.RemoteAddr = remoteAddr
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
-		rec := httptest.NewRecorder()
-		s.ServeHTTP(rec, req)
-		return rec
-	}
+	var reports atomic.Int32
+	s := newTestPassive(path)
+	s.rep = &reporter{out: func(Status) { reports.Add(1) }}
 
 	var hubBStreamClosed atomic.Bool
 	var hubBSeen time.Time
-	var reportsAfterHubB int
+	var reportsAfterHubB int32
 	var hookRan atomic.Bool
 	s.testAfterPairUpdate = func() {
 		if !hookRan.CompareAndSwap(false, true) {
 			return
 		}
-		invB, err := PairListen(path, "", []string{"127.0.0.1:18663"}, time.Now())
-		if err != nil {
-			t.Errorf("PairListen B: %v", err)
-			return
-		}
-		_, _, codeB, err := ParseConnectorLink(invB.Link)
+		codeB, err := passiveInviteCode(path)
 		if err != nil {
 			t.Errorf("ParseConnectorLink B: %v", err)
 			return
 		}
-		if rec := serve(http.MethodPost, ConnectorPairPath, "127.0.0.2:43211", "", map[string]string{
-			"code": codeB, "token": tokenB, "machine": "workstation-b", "hub_id": "hub-b", "hub_name": "Hub B",
-		}); rec.Code != http.StatusOK {
-			t.Errorf("pair hub B: %d %s", rec.Code, rec.Body.String())
+		if !checkHTTP(t, peerB.pair(s, codeB), http.StatusOK) {
 			return
 		}
-		if rec := serve(http.MethodPost, ConnectorAttentionPath, "127.0.0.2:43211", tokenB, map[string]any{
-			"rev": "rev-hub-b", "needs_you": 1,
-		}); rec.Code != http.StatusNoContent {
-			t.Errorf("hub B attention: %d %s", rec.Code, rec.Body.String())
+		if !checkHTTP(t, s.testRequest(http.MethodPost, ConnectorAttentionPath, peerB.addr, peerB.token, nil, map[string]any{"rev": "rev-hub-b", "needs_you": 1}), http.StatusNoContent) {
 			return
 		}
-		s.mu.Lock()
 		s.streams[&pstream{
 			token: hashHex(tokenB),
 			since: time.Now(),
@@ -1189,54 +1194,28 @@ func TestPassivePairDoesNotRevertConcurrentRepairOrClobberState(t *testing.T) {
 			end:   func(websocket.StatusCode, string) { hubBStreamClosed.Store(true) },
 		}] = struct{}{}
 		hubBSeen = s.lastSeen
-		s.mu.Unlock()
-		repMu.Lock()
-		reportsAfterHubB = reports
-		repMu.Unlock()
+		reportsAfterHubB = reports.Load()
 	}
 
-	if rec := serve(http.MethodPost, ConnectorPairPath, "127.0.0.1:43210", "", map[string]string{
-		"code": codeA, "token": tokenA, "machine": "workstation-a", "hub_id": "hub-a", "hub_name": "Hub A",
-	}); rec.Code != http.StatusOK {
-		t.Fatalf("pair hub A: %d %s", rec.Code, rec.Body.String())
-	}
-	if !hookRan.Load() {
-		t.Fatal("testAfterPairUpdate hook did not run")
-	}
+	requireHTTP(t, peerA.pair(s, codeA), http.StatusOK)
+	requireThat(t, hookRan.Load(), "testAfterPairUpdate hook did not run")
 
-	if got := s.config(); got.TokenSHA256 != hashHex(tokenB) || got.HubID != "hub-b" {
-		t.Fatalf("lagging Hub A pair rolled back s.cfg: %+v", got)
-	}
-	if hubBStreamClosed.Load() {
-		t.Fatal("lagging Hub A pair closed Hub B's active stream")
-	}
-	s.mu.Lock()
+	got := s.config()
+	requireThat(t, got.TokenSHA256 == hashHex(tokenB) && got.HubID == "hub-b", "lagging Hub A pair rolled back s.cfg: %+v", got)
+	requireThat(t, !hubBStreamClosed.Load(), "lagging Hub A pair closed Hub B's active stream")
 	gotFrom, gotSeen, gotAttn := s.from, s.lastSeen, s.attention
-	s.mu.Unlock()
-	if gotFrom != "127.0.0.2" || !gotSeen.Equal(hubBSeen) {
-		t.Fatalf("lagging Hub A pair clobbered Hub B seen metadata: from=%q seen=%v (want 127.0.0.2 / %v)", gotFrom, gotSeen, hubBSeen)
-	}
-	if gotAttn == nil || gotAttn.Rev != "rev-hub-b" {
-		t.Fatalf("lagging Hub A pair wiped Hub B attention: %+v", gotAttn)
-	}
-	repMu.Lock()
-	gotReports := reports
-	repMu.Unlock()
-	if gotReports != reportsAfterHubB {
-		t.Fatalf("lagging Hub A pair emitted %d spurious Status reports", gotReports-reportsAfterHubB)
-	}
+	requireThat(t, gotFrom == "127.0.0.2" && gotSeen.Equal(hubBSeen), "lagging Hub A pair clobbered Hub B seen metadata: from=%q seen=%v (want 127.0.0.2 / %v)", gotFrom, gotSeen, hubBSeen)
+	requireThat(t, gotAttn != nil && gotAttn.Rev == "rev-hub-b", "lagging Hub A pair wiped Hub B attention: %+v", gotAttn)
+	gotReports := reports.Load()
+	requireEqual(t, gotReports, reportsAfterHubB)
 
-	recB := serve(http.MethodGet, ConnectorInfoPath, "127.0.0.2:43211", tokenB, nil)
-	if recB.Code != http.StatusOK {
-		t.Fatalf("Hub B /info rejected after lagging Hub A pair: %d %s", recB.Code, recB.Body.String())
-	}
+	recB := peerB.info(s, "")
+	requireHTTP(t, recB, http.StatusOK)
 	var infoB ConnectorInfo
 	if err := json.Unmarshal(recB.Body.Bytes(), &infoB); err != nil || infoB.AttentionRev != "rev-hub-b" {
 		t.Fatalf("Hub B /info = %+v (err=%v), want attention_rev=rev-hub-b", infoB, err)
 	}
-	if recA := serve(http.MethodGet, ConnectorInfoPath, "127.0.0.1:43210", tokenA, nil); recA.Code != http.StatusUnauthorized {
-		t.Fatalf("revoked Hub A /info admitted after lagging pair: %d %s", recA.Code, recA.Body.String())
-	}
+	requireHTTP(t, peerA.info(s, ""), http.StatusUnauthorized)
 }
 
 // A lagging POST /pair must preserve a concurrently issued invite code and must not undo a
@@ -1244,347 +1223,138 @@ func TestPassivePairDoesNotRevertConcurrentRepairOrClobberState(t *testing.T) {
 func TestPassivePairPreservesConcurrentInviteUnpairAndModeSwitch(t *testing.T) {
 	setup := func(t *testing.T) (string, string, *passive) {
 		t.Helper()
-		path := filepath.Join(t.TempDir(), "link.json")
-		if _, err := SetMode(path, ModePassive, "127.0.0.1:0"); err != nil {
-			t.Fatal(err)
-		}
-		invA, err := PairListen(path, "", []string{"127.0.0.1:18663"}, time.Now())
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _, codeA, err := ParseConnectorLink(invA.Link)
-		if err != nil {
-			t.Fatal(err)
-		}
-		s := &passive{
-			o:       Options{Path: path, Version: "test-version", Logf: func(string, ...any) {}},
-			rep:     &reporter{},
-			lim:     newAuthLimiter(),
-			streams: map[*pstream]struct{}{},
-			stopped: make(chan struct{}),
-		}
+		path := testPassivePath(t)
+		codeA := testPassiveCode(t, path)
+		s := newTestPassive(path)
 		return path, codeA, s
-	}
-	doPairA := func(t *testing.T, s *passive, codeA string) {
-		t.Helper()
-		body, _ := json.Marshal(map[string]string{
-			"code": codeA, "token": tokenA, "machine": "workstation-a", "hub_id": "hub-a", "hub_name": "Hub A",
-		})
-		req := httptest.NewRequest(http.MethodPost, ConnectorPairPath, bytes.NewReader(body))
-		req.RemoteAddr = "127.0.0.1:43210"
-		rec := httptest.NewRecorder()
-		s.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("pair hub A: %d %s", rec.Code, rec.Body.String())
-		}
 	}
 
 	t.Run("preserves_concurrent_invite_code", func(t *testing.T) {
 		path, codeA, s := setup(t)
 		var wantCodeSHA string
 		s.testAfterPairUpdate = func() {
-			invNext, err := PairListen(path, "", []string{"127.0.0.1:18663"}, time.Now())
-			if err != nil {
-				t.Errorf("PairListen next: %v", err)
-				return
-			}
-			_, _, codeNext, err := ParseConnectorLink(invNext.Link)
+			codeNext, err := passiveInviteCode(path)
 			if err != nil {
 				t.Errorf("ParseConnectorLink next: %v", err)
 				return
 			}
 			wantCodeSHA = hashHex(codeNext)
 		}
-		doPairA(t, s, codeA)
+		requireHTTP(t, peerA.pair(s, codeA), http.StatusOK)
 		got := s.config()
-		if !got.Paired() || got.TokenSHA256 != hashHex(tokenA) {
-			t.Fatalf("Hub A not paired: %+v", got)
-		}
+		requireThat(t, got.Paired() && got.TokenSHA256 == hashHex(tokenA), "Hub A not paired: %+v", got)
 		if got.Code == nil || got.Code.SHA256 != wantCodeSHA {
 			t.Fatalf("concurrent invite code was clobbered by pair(): %+v (want %s)", got.Code, wantCodeSHA)
 		}
-		s.mu.Lock()
 		gotFrom := s.from
-		s.mu.Unlock()
-		if gotFrom != "127.0.0.1" {
-			t.Fatalf("Hub A last-seen source = %q, want 127.0.0.1", gotFrom)
-		}
+		requireThat(t, gotFrom == "127.0.0.1", "Hub A last-seen source = %q, want 127.0.0.1", gotFrom)
 	})
 
 	t.Run("does_not_undo_concurrent_unpair", func(t *testing.T) {
 		path, codeA, s := setup(t)
-		s.mu.Lock()
 		s.from = "127.0.0.9"
-		s.mu.Unlock()
 		s.testAfterPairUpdate = func() {
-			if err := Update(path, func(c *Config) error {
+			err := Update(path, func(c *Config) error {
 				if c.Passive != nil {
 					c.Passive.TokenSHA256, c.Passive.HubID, c.Passive.HubName, c.Passive.PairedAt = "", "", "", nil
 				}
 				return nil
-			}); err != nil {
-				t.Errorf("unpair update: %v", err)
-			}
+			})
+			checkThat(t, err == nil, "unpair update: %v", err)
 		}
-		doPairA(t, s, codeA)
-		if got := s.config(); got.Paired() {
-			t.Fatalf("lagging pair() undid concurrent unpair: %+v", got)
-		}
-		s.mu.Lock()
+		requireHTTP(t, peerA.pair(s, codeA), http.StatusOK)
+		got := s.config()
+		requireThat(t, !got.Paired(), "lagging pair() undid concurrent unpair: %+v", got)
 		gotFrom := s.from
-		s.mu.Unlock()
-		if gotFrom != "127.0.0.9" {
-			t.Fatalf("lagging pair() overwrote s.from after concurrent unpair: got %q, want 127.0.0.9", gotFrom)
-		}
-		req := httptest.NewRequest(http.MethodGet, ConnectorInfoPath, nil)
-		req.RemoteAddr = "127.0.0.1:43210"
-		req.Header.Set("Authorization", "Bearer "+tokenA)
-		rec := httptest.NewRecorder()
-		s.ServeHTTP(rec, req)
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("unpaired Hub A /info got %d, want 401", rec.Code)
-		}
+		requireThat(t, gotFrom == "127.0.0.9", "lagging pair() overwrote s.from after concurrent unpair: got %q, want 127.0.0.9", gotFrom)
+		rec := peerA.info(s, "")
+		requireHTTP(t, rec, http.StatusUnauthorized)
 	})
 
-	t.Run("does_not_reauthorize_after_mode_switch", func(t *testing.T) {
-		path, codeA, s := setup(t)
-		var reports atomic.Int32
-		s.rep = &reporter{out: func(Status) { reports.Add(1) }}
-		s.mu.Lock()
-		s.cfg = Passive{Listen: "127.0.0.1:0", HubID: "hub-prev", Machine: "workstation-prev", TokenSHA256: hashHex(tokenB)}
-		s.attention = &Attention{Rev: "rev-prev", NeedsYou: 1}
-		s.mu.Unlock()
-		s.testAfterPairUpdate = func() {
-			if _, err := SetMode(path, ModeActive, ""); err != nil {
-				t.Errorf("SetMode active: %v", err)
+	for _, tc := range []struct {
+		name   string
+		change func(string) error
+	}{
+		{"does_not_reauthorize_after_mode_switch", func(path string) error { _, err := SetMode(path, ModeActive, ""); return err }},
+		{"does_not_reauthorize_after_config_deleted", os.Remove},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, code, s := setup(t)
+			var reports atomic.Int32
+			s.rep.out = func(Status) { reports.Add(1) }
+			s.cfg = Passive{Listen: "127.0.0.1:0", HubID: "hub-prev", Machine: "workstation-prev", TokenSHA256: hashHex(tokenB)}
+			s.attention = &Attention{Rev: "rev-prev", NeedsYou: 1}
+			s.testAfterPairUpdate = func() { checkThat(t, tc.change(path) == nil, "concurrent config change failed") }
+			requireHTTP(t, peerA.pair(s, code), http.StatusOK)
+			requireThat(t, samePassive(s.config(), Passive{}), "lagging pair left a credential")
+			requireThat(t, s.attention == nil, "lagging pair left attention")
+			requireThat(t, reports.Load() != 0, "clearing the credential missed a status report")
+			for _, token := range []string{tokenA, tokenB} {
+				requireHTTP(t, s.testRequest(http.MethodGet, ConnectorInfoPath, peerA.addr, token, nil, nil), http.StatusUnauthorized)
 			}
-		}
-		doPairA(t, s, codeA)
-		if got := s.config(); !samePassive(got, Passive{}) {
-			t.Fatalf("lagging pair() left s.cfg populated after switch to active mode: %+v", got)
-		}
-		s.mu.Lock()
-		gotAttn := s.attention
-		s.mu.Unlock()
-		if gotAttn != nil {
-			t.Fatalf("lagging pair() left s.attention populated after switch to active mode: %+v", gotAttn)
-		}
-		if reports.Load() == 0 {
-			t.Fatal("clearing s.cfg after switch to active mode did not emit a Status report")
-		}
-		for _, tok := range []string{tokenA, tokenB} {
-			req := httptest.NewRequest(http.MethodGet, ConnectorInfoPath, nil)
-			req.RemoteAddr = "127.0.0.1:43210"
-			req.Header.Set("Authorization", "Bearer "+tok)
-			rec := httptest.NewRecorder()
-			s.ServeHTTP(rec, req)
-			if rec.Code != http.StatusUnauthorized {
-				t.Fatalf("active-mode passive /info got %d, want 401", rec.Code)
-			}
-		}
-	})
-
-	t.Run("does_not_reauthorize_after_config_deleted", func(t *testing.T) {
-		path, codeA, s := setup(t)
-		var reports atomic.Int32
-		s.rep = &reporter{out: func(Status) { reports.Add(1) }}
-		s.mu.Lock()
-		s.cfg = Passive{Listen: "127.0.0.1:0", HubID: "hub-prev", Machine: "workstation-prev", TokenSHA256: hashHex(tokenB)}
-		s.attention = &Attention{Rev: "rev-prev", NeedsYou: 1}
-		s.mu.Unlock()
-		s.testAfterPairUpdate = func() {
-			if err := os.Remove(path); err != nil {
-				t.Errorf("remove link.json: %v", err)
-			}
-		}
-		doPairA(t, s, codeA)
-		if got := s.config(); !samePassive(got, Passive{}) {
-			t.Fatalf("lagging pair() left s.cfg populated after link.json removal: %+v", got)
-		}
-		s.mu.Lock()
-		gotAttn := s.attention
-		s.mu.Unlock()
-		if gotAttn != nil {
-			t.Fatalf("lagging pair() left s.attention populated after link.json removal: %+v", gotAttn)
-		}
-		if reports.Load() == 0 {
-			t.Fatal("clearing s.cfg after link.json removal did not emit a Status report")
-		}
-		for _, tok := range []string{tokenA, tokenB} {
-			req := httptest.NewRequest(http.MethodGet, ConnectorInfoPath, nil)
-			req.RemoteAddr = "127.0.0.1:43210"
-			req.Header.Set("Authorization", "Bearer "+tok)
-			rec := httptest.NewRecorder()
-			s.ServeHTTP(rec, req)
-			if rec.Code != http.StatusUnauthorized {
-				t.Fatalf("deleted-config passive /info got %d, want 401", rec.Code)
-			}
-		}
-	})
+		})
+	}
 }
 
 // A transient non-ErrNotExist Read error during syncFromDisk after pair()'s Update must still
 // revoke the previous hub and activate the new pairing when s.cfg still holds the pre-pair state,
 // while never rolling back a concurrent newer pairing that already updated s.cfg in memory.
 func TestPassivePairTransientReadErrorFallback(t *testing.T) {
-	const tokenC = "hub-c-credential-at-least-32-chars-0123456789"
 
-	newServer := func(t *testing.T) (string, *passive, *[]string, *sync.Mutex) {
+	newServer := func(t *testing.T) (string, *passive, *diagnosticLines) {
 		t.Helper()
-		path := filepath.Join(t.TempDir(), "link.json")
-		if _, err := SetMode(path, ModePassive, "127.0.0.1:0"); err != nil {
-			t.Fatal(err)
-		}
-		var logMu sync.Mutex
-		var logs []string
-		s := &passive{
-			o: Options{
-				Path:    path,
-				Version: "test-version",
-				Logf: func(format string, args ...any) {
-					logMu.Lock()
-					logs = append(logs, fmt.Sprintf(format, args...))
-					logMu.Unlock()
-				},
-			},
-			rep:     &reporter{},
-			lim:     newAuthLimiter(),
-			streams: map[*pstream]struct{}{},
-			stopped: make(chan struct{}),
-		}
-		return path, s, &logs, &logMu
+		path := testPassivePath(t)
+		s, logs := newTestPassive(path), &diagnosticLines{}
+		s.o.Logf = logs.logf
+		return path, s, logs
 	}
-	serve := func(t *testing.T, s *passive, method, target, remoteAddr, token string, body any) *httptest.ResponseRecorder {
-		t.Helper()
-		var rd io.Reader
-		if body != nil {
-			b, _ := json.Marshal(body)
-			rd = bytes.NewReader(b)
-		}
-		req := httptest.NewRequest(method, target, rd)
-		req.RemoteAddr = remoteAddr
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
-		rec := httptest.NewRecorder()
-		s.ServeHTTP(rec, req)
-		return rec
-	}
-	issueCode := func(t *testing.T, path string) string {
-		t.Helper()
-		inv, err := PairListen(path, "", []string{"127.0.0.1:18663"}, time.Now())
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _, code, err := ParseConnectorLink(inv.Link)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return code
-	}
-	hasLog := func(logs *[]string, mu *sync.Mutex, substr string) bool {
-		mu.Lock()
-		defer mu.Unlock()
-		for _, line := range *logs {
-			if strings.Contains(line, substr) {
-				return true
-			}
-		}
-		return false
-	}
+	transientRead := func(string) (*Config, error) { return nil, errors.New("transient read failure") }
 
 	t.Run("revokes_previous_hub_and_activates_new_hub", func(t *testing.T) {
-		path, s, logs, logMu := newServer(t)
-		codeA := issueCode(t, path)
-		if rec := serve(t, s, http.MethodPost, ConnectorPairPath, "127.0.0.1:43210", "", map[string]string{
-			"code": codeA, "token": tokenA, "machine": "workstation-a", "hub_id": "hub-a", "hub_name": "Hub A",
-		}); rec.Code != http.StatusOK {
-			t.Fatalf("pair hub A: %d %s", rec.Code, rec.Body.String())
-		}
-		if rec := serve(t, s, http.MethodPost, ConnectorAttentionPath, "127.0.0.1:43210", tokenA, map[string]any{
-			"rev": "rev-hub-a", "needs_you": 2,
-		}); rec.Code != http.StatusNoContent {
-			t.Fatalf("hub A attention: %d %s", rec.Code, rec.Body.String())
-		}
+		path, s, logs := newServer(t)
+		codeA := testPassiveCode(t, path)
+		requireHTTP(t, peerA.pair(s, codeA), http.StatusOK)
+		requireHTTP(t, s.testRequest(http.MethodPost, ConnectorAttentionPath, peerA.addr, peerA.token, nil, map[string]any{"rev": "rev-hub-a", "needs_you": 2}), http.StatusNoContent)
 		var closedCode atomic.Int32
-		s.mu.Lock()
 		s.streams[&pstream{
 			token: hashHex(tokenA),
 			since: time.Now(),
 			from:  "127.0.0.1",
 			end:   func(code websocket.StatusCode, _ string) { closedCode.Store(int32(code)) },
 		}] = struct{}{}
-		s.mu.Unlock()
 
-		codeB := issueCode(t, path)
-		s.testAfterPairUpdate = func() {
-			s.testReadConfig = func(string) (*Config, error) {
-				return nil, errors.New("transient read failure")
-			}
-		}
-		if rec := serve(t, s, http.MethodPost, ConnectorPairPath, "127.0.0.2:43211", "", map[string]string{
-			"code": codeB, "token": tokenB, "machine": "workstation-b", "hub_id": "hub-b", "hub_name": "Hub B",
-		}); rec.Code != http.StatusOK {
-			t.Fatalf("pair hub B: %d %s", rec.Code, rec.Body.String())
-		}
+		codeB := testPassiveCode(t, path)
+		s.testAfterPairUpdate = func() { s.testReadConfig = transientRead }
+		requireHTTP(t, peerB.pair(s, codeB), http.StatusOK)
 
-		if !hasLog(logs, logMu, "passive: reload after pair: transient read failure") {
-			t.Fatalf("expected reload error log, got %v", *logs)
-		}
-		if got := websocket.StatusCode(closedCode.Load()); got != closeCredential {
-			t.Fatalf("Hub A stream closed with %v, want %v", got, closeCredential)
-		}
+		requireDiagnostic(t, logs, "passive: reload after pair: transient read failure")
+		requireEqual(t, websocket.StatusCode(closedCode.Load()), closeCredential)
 		if got := s.config(); got.TokenSHA256 != hashHex(tokenB) || got.HubID != "hub-b" {
 			t.Fatalf("s.cfg = %+v, want Hub B", got)
 		}
-		s.mu.Lock()
 		gotFrom, gotAttn := s.from, s.attention
-		s.mu.Unlock()
-		if gotFrom != "127.0.0.2" || gotAttn != nil {
-			t.Fatalf("after fallback: from=%q attn=%+v, want 127.0.0.2 / nil", gotFrom, gotAttn)
-		}
-		if recB := serve(t, s, http.MethodGet, ConnectorInfoPath, "127.0.0.2:43211", tokenB, nil); recB.Code != http.StatusOK {
-			t.Fatalf("newly paired Hub B /info got %d %s, want 200", recB.Code, recB.Body.String())
-		}
-		if recA := serve(t, s, http.MethodGet, ConnectorInfoPath, "127.0.0.1:43210", tokenA, nil); recA.Code != http.StatusUnauthorized {
-			t.Fatalf("revoked Hub A /info got %d %s, want 401", recA.Code, recA.Body.String())
-		}
+		requireThat(t, gotFrom == "127.0.0.2" && gotAttn == nil, "after fallback: from=%q attn=%+v, want 127.0.0.2 / nil", gotFrom, gotAttn)
+		requireHTTP(t, peerB.info(s, ""), http.StatusOK)
+		requireHTTP(t, peerA.info(s, ""), http.StatusUnauthorized)
 	})
 
 	t.Run("activates_first_pairing_from_unpaired", func(t *testing.T) {
-		path, s, logs, logMu := newServer(t)
-		codeA := issueCode(t, path)
-		s.testAfterPairUpdate = func() {
-			s.testReadConfig = func(string) (*Config, error) {
-				return nil, errors.New("transient read failure")
-			}
-		}
-		if rec := serve(t, s, http.MethodPost, ConnectorPairPath, "127.0.0.1:43210", "", map[string]string{
-			"code": codeA, "token": tokenA, "machine": "workstation-a", "hub_id": "hub-a", "hub_name": "Hub A",
-		}); rec.Code != http.StatusOK {
-			t.Fatalf("pair hub A: %d %s", rec.Code, rec.Body.String())
-		}
-		if !hasLog(logs, logMu, "passive: reload after pair: transient read failure") {
-			t.Fatalf("expected reload error log, got %v", *logs)
-		}
-		if got := s.config(); !got.Paired() || got.TokenSHA256 != hashHex(tokenA) {
-			t.Fatalf("s.cfg = %+v, want Hub A", got)
-		}
-		if recA := serve(t, s, http.MethodGet, ConnectorInfoPath, "127.0.0.1:43210", tokenA, nil); recA.Code != http.StatusOK {
-			t.Fatalf("Hub A /info got %d %s, want 200", recA.Code, recA.Body.String())
-		}
+		path, s, logs := newServer(t)
+		codeA := testPassiveCode(t, path)
+		s.testAfterPairUpdate = func() { s.testReadConfig = transientRead }
+		requireHTTP(t, peerA.pair(s, codeA), http.StatusOK)
+		requireDiagnostic(t, logs, "passive: reload after pair: transient read failure")
+		got := s.config()
+		requireThat(t, got.Paired() && got.TokenSHA256 == hashHex(tokenA), "s.cfg = %+v, want Hub A", got)
+		requireHTTP(t, peerA.info(s, ""), http.StatusOK)
 	})
 
 	t.Run("does_not_roll_back_concurrent_hub_c", func(t *testing.T) {
-		path, s, logs, logMu := newServer(t)
-		codeA := issueCode(t, path)
-		if rec := serve(t, s, http.MethodPost, ConnectorPairPath, "127.0.0.1:43210", "", map[string]string{
-			"code": codeA, "token": tokenA, "machine": "workstation-a", "hub_id": "hub-a", "hub_name": "Hub A",
-		}); rec.Code != http.StatusOK {
-			t.Fatalf("pair hub A: %d %s", rec.Code, rec.Body.String())
-		}
+		path, s, logs := newServer(t)
+		codeA := testPassiveCode(t, path)
+		requireHTTP(t, peerA.pair(s, codeA), http.StatusOK)
 
-		codeB := issueCode(t, path)
+		codeB := testPassiveCode(t, path)
 		var hubCStreamClosed atomic.Bool
 		var hookRan atomic.Bool
 		s.testAfterPairUpdate = func() {
@@ -1592,65 +1362,34 @@ func TestPassivePairTransientReadErrorFallback(t *testing.T) {
 				return
 			}
 			// Hub C pairs cleanly while Hub B's pair is between Update and syncFromDisk.
-			codeC := issueCode(t, path)
-			if rec := serve(t, s, http.MethodPost, ConnectorPairPath, "127.0.0.3:43212", "", map[string]string{
-				"code": codeC, "token": tokenC, "machine": "workstation-c", "hub_id": "hub-c", "hub_name": "Hub C",
-			}); rec.Code != http.StatusOK {
-				t.Errorf("pair hub C: %d %s", rec.Code, rec.Body.String())
+			codeC := testPassiveCode(t, path)
+			if !checkHTTP(t, peerC.pair(s, codeC), http.StatusOK) {
 				return
 			}
-			if rec := serve(t, s, http.MethodPost, ConnectorAttentionPath, "127.0.0.3:43212", tokenC, map[string]any{
-				"rev": "rev-hub-c", "needs_you": 1,
-			}); rec.Code != http.StatusNoContent {
-				t.Errorf("hub C attention: %d %s", rec.Code, rec.Body.String())
+			if !checkHTTP(t, s.testRequest(http.MethodPost, ConnectorAttentionPath, peerC.addr, peerC.token, nil, map[string]any{"rev": "rev-hub-c", "needs_you": 1}), http.StatusNoContent) {
 				return
 			}
-			s.mu.Lock()
 			s.streams[&pstream{
-				token: hashHex(tokenC),
+				token: hashHex(peerC.token),
 				since: time.Now(),
 				from:  "127.0.0.3",
 				end:   func(websocket.StatusCode, string) { hubCStreamClosed.Store(true) },
 			}] = struct{}{}
-			s.mu.Unlock()
 			// Now Hub B's syncFromDisk hits a transient disk read failure.
-			s.testReadConfig = func(string) (*Config, error) {
-				return nil, errors.New("transient read failure")
-			}
+			s.testReadConfig = transientRead
 		}
 
-		if rec := serve(t, s, http.MethodPost, ConnectorPairPath, "127.0.0.2:43211", "", map[string]string{
-			"code": codeB, "token": tokenB, "machine": "workstation-b", "hub_id": "hub-b", "hub_name": "Hub B",
-		}); rec.Code != http.StatusOK {
-			t.Fatalf("pair hub B: %d %s", rec.Code, rec.Body.String())
-		}
-		if !hookRan.Load() {
-			t.Fatal("testAfterPairUpdate hook did not run")
-		}
-		if !hasLog(logs, logMu, "passive: reload after pair: transient read failure") {
-			t.Fatalf("expected reload error log, got %v", *logs)
-		}
-		if got := s.config(); got.TokenSHA256 != hashHex(tokenC) || got.HubID != "hub-c" {
-			t.Fatalf("Hub B transient-read fallback rolled back Hub C: %+v", got)
-		}
-		if hubCStreamClosed.Load() {
-			t.Fatal("Hub B transient-read fallback closed Hub C's active stream")
-		}
-		s.mu.Lock()
+		requireHTTP(t, peerB.pair(s, codeB), http.StatusOK)
+		requireThat(t, hookRan.Load(), "testAfterPairUpdate hook did not run")
+		requireDiagnostic(t, logs, "passive: reload after pair: transient read failure")
+		got := s.config()
+		requireThat(t, got.TokenSHA256 == hashHex(peerC.token) && got.HubID == "hub-c", "Hub B transient-read fallback rolled back Hub C: %+v", got)
+		requireThat(t, !hubCStreamClosed.Load(), "Hub B transient-read fallback closed Hub C's active stream")
 		gotFrom, gotAttn := s.from, s.attention
-		s.mu.Unlock()
-		if gotFrom != "127.0.0.3" || gotAttn == nil || gotAttn.Rev != "rev-hub-c" {
-			t.Fatalf("Hub C state clobbered: from=%q attn=%+v", gotFrom, gotAttn)
-		}
-		if recC := serve(t, s, http.MethodGet, ConnectorInfoPath, "127.0.0.3:43212", tokenC, nil); recC.Code != http.StatusOK {
-			t.Fatalf("Hub C /info got %d %s, want 200", recC.Code, recC.Body.String())
-		}
-		if recB := serve(t, s, http.MethodGet, ConnectorInfoPath, "127.0.0.2:43211", tokenB, nil); recB.Code != http.StatusUnauthorized {
-			t.Fatalf("stale Hub B /info got %d %s, want 401", recB.Code, recB.Body.String())
-		}
-		if recA := serve(t, s, http.MethodGet, ConnectorInfoPath, "127.0.0.1:43210", tokenA, nil); recA.Code != http.StatusUnauthorized {
-			t.Fatalf("revoked Hub A /info got %d %s, want 401", recA.Code, recA.Body.String())
-		}
+		requireThat(t, gotFrom == "127.0.0.3" && gotAttn != nil && gotAttn.Rev == "rev-hub-c", "Hub C state clobbered: from=%q attn=%+v", gotFrom, gotAttn)
+		requireHTTP(t, peerC.info(s, ""), http.StatusOK)
+		requireHTTP(t, peerB.info(s, ""), http.StatusUnauthorized)
+		requireHTTP(t, peerA.info(s, ""), http.StatusUnauthorized)
 	})
 }
 
@@ -1658,82 +1397,39 @@ func TestPassivePairTransientReadErrorFallback(t *testing.T) {
 // deleting link.json, or changing the listen address must leave s.cfg and active streams untouched
 // so serve() exits and ends streams with closeStopping (1001) instead of closeCredential (4002).
 func TestPassivePairSyncFromDiskExpectedListenLeavesStreamsForStopping(t *testing.T) {
-	const listenAddr = "127.0.0.1:18663"
-	seed := func(t *testing.T) (string, *passive, *atomic.Bool) {
-		t.Helper()
-		path := filepath.Join(t.TempDir(), "link.json")
-		if _, err := SetMode(path, ModePassive, listenAddr); err != nil {
-			t.Fatal(err)
-		}
-		var streamEnded atomic.Bool
-		cfg := Passive{Listen: listenAddr, HubID: "hub-a", Machine: "workstation-a", TokenSHA256: hashHex(tokenA)}
-		s := &passive{
-			o:         Options{Path: path, Version: "test-version", Logf: func(string, ...any) {}},
-			rep:       &reporter{},
-			lim:       newAuthLimiter(),
-			cfg:       cfg,
-			attention: &Attention{Rev: "rev-a", NeedsYou: 1},
-			streams: map[*pstream]struct{}{
-				{
-					token: hashHex(tokenA),
-					since: time.Now(),
-					from:  "127.0.0.1",
-					end:   func(websocket.StatusCode, string) { streamEnded.Store(true) },
-				}: {},
-			},
-			stopped: make(chan struct{}),
-		}
-		return path, s, &streamEnded
+	const listen = "127.0.0.1:18663"
+	const moved = "127.0.0.1:18664"
+	for _, tc := range []struct {
+		name, mode, listen string
+		modeOK             bool
+		wantErr            error
+	}{
+		{"mode_switched_to_active", ModeActive, "", false, nil},
+		{"config_deleted", "", "", false, os.ErrNotExist},
+		{"listen_addr_moved", ModePassive, moved, true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := newConfigPath(t)
+			setTestMode(t, path, ModePassive, listen)
+			s := newTestPassive(path)
+			s.cfg = Passive{Listen: listen, HubID: "hub-a", Machine: "workstation-a", TokenSHA256: hashHex(tokenA)}
+			s.attention = &Attention{Rev: "rev-a", NeedsYou: 1}
+			var ended atomic.Bool
+			s.streams[&pstream{token: hashHex(tokenA), since: time.Now(), from: "127.0.0.1",
+				end: func(websocket.StatusCode, string) { ended.Store(true) }}] = struct{}{}
+			if tc.mode == "" {
+				requireNoError(t, os.Remove(path))
+			} else {
+				setTestMode(t, path, tc.mode, tc.listen)
+			}
+			ok, addr, err := s.syncFromDisk(nil, listen)
+			requireThat(t, errors.Is(err, tc.wantErr), "unexpected reload error: %v", err)
+			requireEqual(t, ok, tc.modeOK)
+			requireEqual(t, addr, tc.listen)
+			requireThat(t, !ended.Load(), "reload closed the active stream")
+			got := s.config()
+			requireThat(t, got.TokenSHA256 == hashHex(tokenA) && got.HubID == "hub-a", "reload changed pairing: %+v", got)
+			requireThat(t, s.attention != nil && s.attention.Rev == "rev-a", "reload cleared attention")
+		})
 	}
-	assertUntouched := func(t *testing.T, s *passive, streamEnded *atomic.Bool) {
-		t.Helper()
-		if streamEnded.Load() {
-			t.Fatal("syncFromDisk with expectedListen closed active stream prematurely")
-		}
-		if got := s.config(); got.TokenSHA256 != hashHex(tokenA) || got.HubID != "hub-a" {
-			t.Fatalf("syncFromDisk with expectedListen mutated s.cfg: %+v", got)
-		}
-		s.mu.Lock()
-		gotAttn := s.attention
-		s.mu.Unlock()
-		if gotAttn == nil || gotAttn.Rev != "rev-a" {
-			t.Fatalf("syncFromDisk with expectedListen cleared s.attention: %+v", gotAttn)
-		}
-	}
-
-	t.Run("mode_switched_to_active", func(t *testing.T) {
-		path, s, streamEnded := seed(t)
-		if _, err := SetMode(path, ModeActive, ""); err != nil {
-			t.Fatal(err)
-		}
-		modeOK, addr, err := s.syncFromDisk(nil, listenAddr)
-		if err != nil || modeOK || addr != "" {
-			t.Fatalf("syncFromDisk = (%v, %q, %v), want (false, \"\", nil)", modeOK, addr, err)
-		}
-		assertUntouched(t, s, streamEnded)
-	})
-
-	t.Run("config_deleted", func(t *testing.T) {
-		path, s, streamEnded := seed(t)
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
-		modeOK, addr, err := s.syncFromDisk(nil, listenAddr)
-		if !errors.Is(err, os.ErrNotExist) || modeOK || addr != "" {
-			t.Fatalf("syncFromDisk = (%v, %q, %v), want (false, \"\", ErrNotExist)", modeOK, addr, err)
-		}
-		assertUntouched(t, s, streamEnded)
-	})
-
-	t.Run("listen_addr_moved", func(t *testing.T) {
-		path, s, streamEnded := seed(t)
-		if _, err := SetMode(path, ModePassive, "127.0.0.1:18664"); err != nil {
-			t.Fatal(err)
-		}
-		modeOK, addr, err := s.syncFromDisk(nil, listenAddr)
-		if err != nil || !modeOK || addr != "127.0.0.1:18664" {
-			t.Fatalf("syncFromDisk = (%v, %q, %v), want (true, 127.0.0.1:18664, nil)", modeOK, addr, err)
-		}
-		assertUntouched(t, s, streamEnded)
-	})
 }

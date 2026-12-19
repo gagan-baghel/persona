@@ -42,10 +42,14 @@ const callsFile = dir + '/calls.jsonl'
 const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\\n')
 
 const server = createServer(async (req, res) => {
+  const method = req.method === 'POST' && req.url.split('/').at(-1)
+  if (method !== 'GetCascadeTrajectorySteps' && method !== 'GetCascadeTrajectory') {
+    res.writeHead(404).end(JSON.stringify({ message: 'Unknown method' }))
+    return
+  }
   const chunks = []
   for await (const chunk of req) chunks.push(chunk)
   const params = JSON.parse(Buffer.concat(chunks).toString())
-  const method = req.url.split('/').at(-1)
   appendFileSync(callsFile, JSON.stringify({ worker: process.pid, method, params }) + '\\n')
   const state = JSON.parse(readFileSync(dir + '/trajectory.json', 'utf8'))
   if (method === 'GetCascadeTrajectorySteps') {
@@ -53,15 +57,14 @@ const server = createServer(async (req, res) => {
     res.end(JSON.stringify({ steps: state.trajectory.steps.slice(offset, offset + 8) }))
     return
   }
-  if (method === 'GetCascadeTrajectory') {
-    if (state.failTrajectory) {
-      res.writeHead(500).end(JSON.stringify({ message: 'Transient trajectory error' }))
-      return
-    }
-    res.end(JSON.stringify(state))
+  while (state.blockTrajectory && !existsSync(dir + '/release-trajectory')) {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  if (state.failTrajectory) {
+    res.writeHead(500).end(JSON.stringify({ message: 'Transient trajectory error' }))
     return
   }
-  res.writeHead(404).end(JSON.stringify({ message: 'Unknown method' }))
+  res.end(JSON.stringify(state))
 })
 
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -167,8 +170,11 @@ async function makeFixture(t, {
   const refreshList = async (title) => {
     const before = node.all('runtime.sessions').length
     await node.peer.call('session.rename', { session_id: SESSION, title })
-    await until('inventory updated', () => node.all('runtime.sessions').length > before)
-    return node.last('runtime.sessions').sessions.find((s) => s.session_id === SESSION)
+    // A push already in flight when rename was sent can still arrive first.
+    return until('inventory updated for the rename', () => {
+      const row = node.last('runtime.sessions')?.sessions.find((s) => s.session_id === SESSION)
+      return node.all('runtime.sessions').length > before && row?.title === title && row
+    })
   }
   const setNative = (patch) => {
     const cur = JSON.parse(readFileSync(nativeFile, 'utf8'))
@@ -179,6 +185,119 @@ async function makeFixture(t, {
 }
 
 const textItems = (page) => page.items.filter((i) => i.kind === 'text')
+
+function listClock(t) {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  return (ms) => { now += ms }
+}
+
+test('list rewind checks wait for continuous idle summary lag and reset after recovery', { timeout: 20_000 }, async (t) => {
+  const advance = listClock(t)
+  const { runtime, upsertSummary, trajectoryCalls, refreshList } = await makeFixture(t)
+  advance(19_000)
+  assert.equal((await refreshList('Transient lag')).status, 'unknown')
+  assert.equal(trajectoryCalls(), 0)
+  upsertSummary({ step_count: 4 })
+  assert.equal((await refreshList('Summary caught up')).status, 'done')
+  assert.equal(runtime._debugStats().listedCutObservationCount, 0)
+  upsertSummary({ step_count: 2 })
+  await refreshList('New lag')
+  advance(19_000)
+  await refreshList('New grace period')
+  assert.equal(trajectoryCalls(), 0, 'recovered state must discard the old observation time')
+  advance(1_001)
+  await refreshList('Persistent lag')
+  await until('list starts the native check', () => trajectoryCalls() === 1)
+  await runtime.stop()
+  assert.equal(runtime._debugStats().listedCutObservationCount, 0)
+})
+
+test('list rewind recovery is nonblocking and deduplicates in-flight native checks', { timeout: 20_000 }, async (t) => {
+  const advance = listClock(t)
+  const { home, node, transcript, trajectoryCalls, refreshList } = await makeFixture(t, {
+    summary: { step_count: 1 },
+    nativeSteps: baseRecords.slice(0, 1).map(toNative),
+    extraState: { blockTrajectory: true },
+  })
+  const original = readFileSync(transcript, 'utf8')
+  advance(20_001)
+  assert.equal((await refreshList('Rewind pending')).status, 'unknown')
+  await until('trajectory request blocked', () => trajectoryCalls() === 1)
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await refreshList('Still pending ' + i)).status, 'unknown')
+  }
+  assert.equal(trajectoryCalls(), 1, 'list responses must not wait for or duplicate the pending RPC')
+  writeFileSync(join(home, 'release-trajectory'), '')
+  await until('list recovers without opening the session', () =>
+    node.last('runtime.sessions')?.sessions.find((s) => s.session_id === SESSION)?.status === 'idle')
+  const page = await node.peer.call('session.items', { session_id: SESSION })
+  assert.match(page.history, /:cut:1$/)
+  assert.deepEqual(textItems(page).map((i) => i.text), ['First question'])
+  assert.equal(readFileSync(transcript, 'utf8'), original, 'reconciliation must not truncate the export')
+  advance(60_000)
+  assert.equal((await refreshList('Recovered')).status, 'idle')
+  assert.equal(trajectoryCalls(), 1)
+})
+
+test('list rewind checks never run for a non-idle native summary', { timeout: 20_000 }, async (t) => {
+  const advance = listClock(t)
+  const { upsertSummary, trajectoryCalls, refreshList } = await makeFixture(t)
+  for (const status of ['CASCADE_RUN_STATUS_RUNNING', 'CASCADE_RUN_STATUS_UNSPECIFIED', '']) {
+    upsertSummary({ status, step_count: 2 })
+    await refreshList('Non-idle [' + status + ']')
+    advance(30_000)
+    await refreshList('Still non-idle [' + status + ']')
+    assert.equal(trajectoryCalls(), 0)
+  }
+  upsertSummary({ step_count: 2 })
+  await refreshList('Idle again')
+  advance(19_000)
+  await refreshList('Fresh idle grace')
+  assert.equal(trajectoryCalls(), 0, 'non-idle time must not count toward the grace period')
+})
+
+test('list rewind checks reuse failure backoff and the no-cut cache', { timeout: 20_000 }, async (t) => {
+  const advance = listClock(t)
+  const logs = []
+  const { runtime, transcript, trajectoryCalls, refreshList, setNative } = await makeFixture(t, {
+    nativeSteps: [{ type: 'CORTEX_STEP_TYPE_GENERIC' }],
+    extraState: { failTrajectory: true },
+    runtimeOptions: { cutRetryMs: 10_000, log: (s) => logs.push(s) },
+  })
+  advance(20_001)
+  await refreshList('Failed check')
+  await until('failed check recorded', () => logs.some((s) => s.startsWith('agy rewind history:')))
+  for (let i = 0; i < 5; i++) await refreshList('Failure backoff ' + i)
+  advance(9_999)
+  await refreshList('Before retry')
+  assert.equal(trajectoryCalls(), 1)
+  setNative({ failTrajectory: false })
+  advance(2)
+  await refreshList('Retry allowed')
+  await until('no-cut check completed', () => trajectoryCalls() === 2 && runtime._debugStats().nativeCutCheckCount === 0)
+  advance(120_000)
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await refreshList('Cached no-cut result ' + i)).status, 'unknown')
+  }
+  assert.equal(trajectoryCalls(), 2)
+  appendFileSync(transcript, JSON.stringify({ ...baseRecords[2], step_index: 4 }) + '\n')
+  await refreshList('Export changed')
+  await until('changed export invalidates no-cut cache', () => trajectoryCalls() === 3)
+})
+
+test('list rewind observations are discarded when a session leaves the list', { timeout: 20_000 }, async (t) => {
+  const advance = listClock(t)
+  const { node, runtime, trajectoryCalls, refreshList } = await makeFixture(t)
+  advance(19_000)
+  await refreshList('Almost eligible')
+  assert.equal(runtime._debugStats().listedCutObservationCount, 1)
+  await node.peer.call('session.close', { session_id: SESSION })
+  await until('session leaves list', () => !node.last('runtime.sessions')?.sessions.some((s) => s.session_id === SESSION))
+  assert.equal(runtime._debugStats().listedCutObservationCount, 0)
+  advance(30_000)
+  assert.equal(trajectoryCalls(), 0)
+})
 
 test('summary_behind idle session caches non-rewind check and stops GetCascadeTrajectory storm', async (t) => {
   const { node, trajectoryCalls, refreshList } = await makeFixture(t, {
@@ -587,4 +706,81 @@ test('authoritative GetCascadeTrajectory idle verification resolves summary_behi
   assert.equal(trajectoryCalls(), 3)
   assert.notEqual(idlePage.items.at(-1).kind, 'turn_duration')
   await until('inventory updates to idle for verified non-reply tail', () => row()?.status === 'idle')
+})
+
+test('refreshing a listed native cut still checks a later summary change', async (t) => {
+  const { node, upsertSummary, trajectoryCalls, refreshList, setNative } = await makeFixture(t, {
+    nativeSteps: baseRecords.slice(0, 2).map(toNative),
+  })
+  const first = await node.peer.call('session.items', { session_id: SESSION })
+  assert.match(first.history, /:cut:2$/)
+  assert.equal((await refreshList('First cut')).rev, 2)
+  assert.equal(trajectoryCalls(), 1)
+
+  setNative({ trajectory: { cascadeId: RAW, steps: baseRecords.slice(0, 1).map(toNative) } })
+  upsertSummary({ step_count: 1, last_modified_time: '2026-01-01T00:02:00Z' })
+  await refreshList('Second cut')
+  await until('list refresh rechecks the installed cut', () => trajectoryCalls() === 2)
+  const updated = await until('inventory reflects the reconciled cut', () => {
+    const row = node.last('runtime.sessions')?.sessions.find((entry) => entry.session_id === SESSION)
+    return row?.rev === 1 && row
+  })
+  assert.equal(updated.last_text, '')
+  const checked = await node.peer.call('session.items', { session_id: SESSION })
+  assert.match(checked.history, /:cut:1$/)
+  assert.deepEqual(textItems(checked).map((item) => item.text), ['First question'])
+})
+
+test('cold history cannot retain a page mapped before the native cut check finishes', { timeout: 20_000 }, async (t) => {
+  const now = Date.now
+  Date.now = () => now() + 2_000
+  t.after(() => { Date.now = now })
+  const steps = [baseRecords[0], ...Array.from({ length: 512 }, (_, i) => ({
+    ...baseRecords[1], step_index: i + 1, content: 'Answer ' + 'x'.repeat(20 * 1024),
+  }))]
+  const { node } = await makeFixture(t, {
+    steps, nativeSteps: steps.map(toNative), runtimeOptions: { cutWaitMs: 0 },
+  })
+  const immediate = globalThis.setImmediate
+  let paused = false
+  globalThis.setImmediate = (callback, ...args) => {
+    if (!paused && new Error().stack.includes('stepsToItemsAsync')) {
+      paused = true
+      return immediate(async () => {
+        await until('native cut check verifies the exported reply', () =>
+          node.last('runtime.sessions')?.sessions.some((row) => row.session_id === SESSION && row.status === 'done'),
+        10_000)
+        callback(...args)
+      })
+    }
+    return immediate(callback, ...args)
+  }
+  t.after(() => { globalThis.setImmediate = immediate })
+  const latest = () => node.peer.call('session.items', { session_id: SESSION, limit: 1 })
+  const before = await latest()
+  assert.ok(paused, 'the first page had to yield while its native cut check was outstanding')
+  assert.ok(before.items.every((item) => item.kind !== 'turn_duration'))
+  const after = await latest()
+  assert.equal(after.history, before.history)
+  assert.equal(after.items.at(-1).kind, 'turn_duration')
+})
+
+test('an unhydrated empty GetCascadeTrajectory never installs :cut:0 when summary step_count is positive', async (t) => {
+  const { node, upsertSummary, trajectoryCalls, refreshList, setNative } = await makeFixture(t, {
+    nativeSteps: baseRecords.slice(0, 2).map(toNative),
+  })
+  const first = await node.peer.call('session.items', { session_id: SESSION })
+  assert.match(first.history, /:cut:2$/)
+  assert.equal(textItems(first).length, 2)
+  assert.equal(trajectoryCalls(), 1)
+
+  // Simulate an unhydrated empty trajectory response while conversation_summaries still reports step_count = 2.
+  setNative({ trajectory: { cascadeId: RAW, steps: [] } })
+  upsertSummary({ step_count: 2, last_modified_time: '2026-01-01T00:03:00Z' })
+  await refreshList('Unhydrated empty check')
+  await until('cut recheck queried GetCascadeTrajectory', () => trajectoryCalls() === 2)
+
+  const afterEmpty = await node.peer.call('session.items', { session_id: SESSION })
+  assert.match(afterEmpty.history, /:cut:2$/, 'unhydrated empty trajectory must not overwrite cut with :cut:0')
+  assert.deepEqual(textItems(afterEmpty).map((item) => item.text), ['First question', 'First answer'])
 })

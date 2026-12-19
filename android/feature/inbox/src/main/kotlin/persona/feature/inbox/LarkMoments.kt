@@ -4,8 +4,6 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -143,8 +141,7 @@ fun LarkMomentsScreen(
         onRefresh = ::reload,
         actions = {
             if (record != null) {
-                JIconButton(
-                    PhIcons.CheckCircle,
+                InboxStatusAction(
                     stringResource(if (record.item.isDone) R.string.inbox_move_back else R.string.inbox_done),
                     enabled = !markingDone,
                     onClick = {
@@ -161,12 +158,7 @@ fun LarkMomentsScreen(
                 )
             }
             JIconButton(PhIcons.ArrowSquareOut, stringResource(R.string.inbox_open_in_lark), onClick = {
-                try {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(feishuUrl)).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(intent)
-                } catch (_: Exception) {}
+                openInLark(context, feishuUrl)
             })
         },
         bottomBar = {
@@ -295,14 +287,7 @@ internal fun LarkMomentsSheet(
         Row(Modifier.fillMaxWidth().padding(bottom = Tokens.Space.s), horizontalArrangement = Arrangement.End) {
             JButton(
                 stringResource(R.string.inbox_open_in_lark),
-                onClick = {
-                    try {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(feishuUrl)).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        context.startActivity(intent)
-                    } catch (_: Exception) {}
-                },
+                onClick = { openInLark(context, feishuUrl) },
                 kind = JButtonKind.Secondary,
                 size = JButtonSize.Small,
                 icon = PhIcons.ArrowSquareOut

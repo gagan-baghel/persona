@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_new_blocked_loading">正在加载选项…</string>
+    <string name="agents_new_blocked_loading_launchers">正在加载启动器…</string>
+    <string name="agents_new_blocked_no_online_machine">暂无在线电脑，请先连接一台电脑。</string>
+    <string name="agents_new_blocked_machine_missing">请先选择一台在线电脑。</string>
+    <string name="agents_new_blocked_machine_offline">这台电脑已离线。</string>
+    <string name="agents_new_blocked_directory_missing">请先选择目录再启动。</string>
+    <string name="agents_new_blocked_directory_invalid">请先选择有效的目录再启动。</string>
+    <string name="agents_new_blocked_no_launchers">这台电脑暂无可用的启动器。</string>
+    <string name="agents_new_blocked_launcher_missing">请先选择启动器再启动。</string>
+    <string name="agents_new_blocked_orchestrator">请先修正编排器角色模型。</string>
+    <string name="agents_new_blocked_attachment_failed">请重试或移除上传失败的附件。</string>
+    <string name="agents_new_blocked_prompt_required">请先输入首条消息再启动。</string>
+    <string name="agents_new_blocker_locate">定位到该字段</string>
+</resources>

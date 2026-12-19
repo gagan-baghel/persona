@@ -1,0 +1,8 @@
+{
+  "string": [
+    { "name": "wave44d_trace_debug_toggle", "value": "Record diagnostics for this chat" },
+    { "name": "wave44d_trace_entries", "value": "Trace entries ({count})" },
+    { "name": "wave44d_trace_copy", "value": "Copy trace" },
+    { "name": "wave44d_trace_copied", "value": "Diagnostic trace copied" }
+  ]
+}

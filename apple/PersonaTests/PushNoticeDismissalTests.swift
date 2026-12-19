@@ -32,6 +32,18 @@ struct PushNoticeDismissalTests {
         #expect(moved.mainNotice(group: "g", allowed: nil)?.cause == .updateApp)
     }
 
+    /// Settings › Notifications on a never-asked device reads that the hub has no route for it: not an outage, so the
+    /// main screen keeps Persona's own ask in that place. Turned off afterwards, the off notice shows.
+    @Test func aNeverAskedDeviceGetsNoOutageNotice() {
+        var h = PushHealth()
+        h.read(nil, group: "g")
+        let store = PushHealthStore(health: h, defaults: defaults())
+        #expect(store.notice(group: "g") == nil)
+
+        store.update { $0.notificationsAllowed = false }
+        #expect(store.notice(group: "g")?.cause == .notificationsOff)
+    }
+
     @Test func closingHidesItAndTheNextLaunchRemembers() throws {
         let d = defaults()
         let store = PushHealthStore(health: Self.developerBuild(), defaults: d)

@@ -2,9 +2,11 @@
 // Imported only inside FileBrowserPanel's lazy chunk so it adds zero bytes to the first screen.
 import { useState } from "react";
 import { t } from "../../i18n";
-import { Button } from "../../ui/atoms";
+import { fileOpenRoutePath, onDownloadLinkClick, useSignedURL } from "../../lib/url-sign";
+import { Button, Loading } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { MediaPlayer } from "../../ui/Media";
+import { SignedImg } from "../../ui/SignedImg";
 import {
   isLargeImagePreview,
   isLargePdfPreview,
@@ -50,6 +52,7 @@ export function MachineFileMediaPreview({
 
   const inlineSrc = resolveDownloadURL(path, { inline: true });
   const downloadHref = resolveDownloadURL(path, { inline: false });
+  const signedPdfSrc = useSignedURL(kind === "pdf" && pdfApproved ? inlineSrc : undefined);
   const displayMime = mime || (kind === "pdf" ? "application/pdf" : `${kind}/*`);
 
   return (
@@ -68,7 +71,7 @@ export function MachineFileMediaPreview({
           <>
             <div className="flex-1" />
             <a
-              href={inlineSrc}
+              href={fileOpenRoutePath(inlineSrc, { name })}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 whitespace-nowrap font-sans font-medium text-ink hover:opacity-90"
@@ -96,8 +99,9 @@ export function MachineFileMediaPreview({
                 {t("machines-files.media_load_image")}
               </Button>
               <a
-                href={downloadHref}
+                href={fileOpenRoutePath(downloadHref, { download: true, name })}
                 download={name}
+                onClick={(e) => onDownloadLinkClick(e, downloadHref, name)}
                 className="inline-flex h-8 items-center gap-1.5 rounded-control bg-inset px-3 text-xs font-medium whitespace-nowrap text-ink shadow-hairline transition-colors hover:bg-hover"
               >
                 <Icon name="download" size={13} />
@@ -125,8 +129,9 @@ export function MachineFileMediaPreview({
                 {t("machines-files.retry")}
               </Button>
               <a
-                href={downloadHref}
+                href={fileOpenRoutePath(downloadHref, { download: true, name })}
                 download={name}
+                onClick={(e) => onDownloadLinkClick(e, downloadHref, name)}
                 className="inline-flex h-8 items-center gap-1.5 rounded-control bg-ink px-3 text-xs font-medium whitespace-nowrap text-surface transition-opacity hover:opacity-90"
               >
                 <Icon name="download" size={13} />
@@ -136,7 +141,7 @@ export function MachineFileMediaPreview({
           </div>
         ) : (
           <div className="flex flex-1 items-center justify-center overflow-auto p-6" style={CHECKERBOARD_STYLE}>
-            <img
+            <SignedImg
               key={imageAttempt}
               src={inlineSrc}
               alt={name}
@@ -150,7 +155,7 @@ export function MachineFileMediaPreview({
           </div>
         )
       ) : kind === "video" ? (
-        <div className="flex flex-1 items-center justify-center overflow-auto bg-black/90 p-4" style={{ minHeight: "18rem" }}>
+        <div className="selection-inverted flex flex-1 items-center justify-center overflow-auto bg-black/90 p-4" style={{ minHeight: "18rem" }}>
           <MediaPlayer
             mid={mid}
             path={path}
@@ -183,8 +188,9 @@ export function MachineFileMediaPreview({
               {t("machines-files.media_load_pdf")}
             </Button>
             <a
-              href={downloadHref}
+              href={fileOpenRoutePath(downloadHref, { download: true, name })}
               download={name}
+              onClick={(e) => onDownloadLinkClick(e, downloadHref, name)}
               className="inline-flex h-8 items-center gap-1.5 rounded-control bg-inset px-3 text-xs font-medium whitespace-nowrap text-ink shadow-hairline transition-colors hover:bg-hover"
             >
               <Icon name="download" size={13} />
@@ -192,14 +198,18 @@ export function MachineFileMediaPreview({
             </a>
           </div>
         </div>
-      ) : (
+      ) : signedPdfSrc ? (
         <iframe
-          src={inlineSrc}
+          src={signedPdfSrc}
           title={name}
           data-testid="machine-file-pdf"
           className="min-h-0 w-full flex-1 border-0 bg-inset"
           style={{ minHeight: "28rem" }}
         />
+      ) : (
+        <div className="flex flex-1 items-center justify-center" style={{ minHeight: "28rem" }}>
+          <Loading />
+        </div>
       )}
     </div>
   );

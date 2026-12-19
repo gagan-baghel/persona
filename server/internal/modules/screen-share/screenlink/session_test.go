@@ -891,3 +891,118 @@ func TestFraming(t *testing.T) {
 		t.Fatal("a ragged use is read")
 	}
 }
+
+func TestDeadTransportTypeUseDoesNotWedgeChannel(t *testing.T) {
+	t.Run("fallback transport keeps carrying RFB after racing TypeUse from dead transport", func(t *testing.T) {
+		reg := NewRegistry(testLimits, nil)
+		rfbLocal, rfbRemote := net.Pipe()
+		s, relay1 := reg.Open("pair-fallback", rfbLocal)
+		t.Cleanup(func() { s.End(); _ = rfbRemote.Close() })
+
+		ph := newPhone(t, true)
+		_ = ph.carry(relay1)
+		ph.next(TypePaths)
+
+		relay2, ok := s.Reattach(false)
+		if !ok {
+			t.Fatal("Reattach failed")
+		}
+		c2 := ph.carry(relay2)
+		attachBody, _ := json.Marshal(map[string]string{"token": s.token})
+		c2.send(TypeAttach, attachBody)
+		ph.next(TypeAttached)
+
+		s.mu.Lock()
+		t1 := s.chans[RFB].active
+		s.mu.Unlock()
+		if t1 == nil {
+			t.Fatal("RFB has no active transport")
+		}
+
+		// Lose t1 so RFB fails over to relay2, then process a TypeUse already decoded from t1.
+		s.lose(t1)
+		s.mu.Lock()
+		t2 := s.chans[RFB].active
+		s.mu.Unlock()
+		if t2 == nil || t2 == t1 {
+			t.Fatalf("RFB did not fail over to fallback transport (active=%p, dead=%p)", t2, t1)
+		}
+
+		if ok := s.handle(t1, TypeUse, chanOffset(RFB, 0)); ok {
+			t.Fatal("handle(TypeUse) accepted dead transport and reclaimed channel")
+		}
+
+		s.mu.Lock()
+		active := s.chans[RFB].active
+		s.mu.Unlock()
+		if active != t2 {
+			t.Fatalf("RFB active transport changed to %p after dead TypeUse, want fallback %p", active, t2)
+		}
+
+		payload := []byte("after-failover")
+		go func() { _, _ = rfbRemote.Write(payload) }()
+		ph.waitReceived(RFB, payload)
+	})
+
+	t.Run("lost transport still expires after Grace despite racing TypeUse", func(t *testing.T) {
+		limits := testLimits
+		limits.Grace = 60 * time.Millisecond
+		limits.Tick = 10 * time.Millisecond
+		reg := NewRegistry(limits, nil)
+		rfbLocal, rfbRemote := net.Pipe()
+		s, relay1 := reg.Open("pair-grace", rfbLocal)
+		t.Cleanup(func() { s.End(); _ = rfbRemote.Close() })
+
+		ph := newPhone(t, true)
+		_ = ph.carry(relay1)
+		ph.next(TypePaths)
+
+		s.mu.Lock()
+		t1 := s.chans[RFB].active
+		s.mu.Unlock()
+
+		s.lose(t1)
+		if ok := s.handle(t1, TypeUse, chanOffset(RFB, 0)); ok {
+			t.Fatal("handle(TypeUse) accepted dead transport")
+		}
+
+		s.mu.Lock()
+		active := s.chans[RFB].active
+		lostAt := s.chans[RFB].lostAt
+		s.mu.Unlock()
+		if active != nil || lostAt.IsZero() {
+			t.Fatalf("after losing only transport, active=%p lostAt=%v; want nil and non-zero", active, lostAt)
+		}
+
+		select {
+		case <-s.Done():
+		case <-time.After(time.Second):
+			t.Fatal("session did not end after Grace")
+		}
+	})
+
+	t.Run("movePhoneLocked rejects dead transport and ended session", func(t *testing.T) {
+		reg := NewRegistry(testLimits, nil)
+		rfbLocal, rfbRemote := net.Pipe()
+		s, relay1 := reg.Open("pair-move-guard", rfbLocal)
+		t.Cleanup(func() { s.End(); _ = rfbRemote.Close() })
+
+		ph := newPhone(t, true)
+		_ = ph.carry(relay1)
+		ph.next(TypePaths)
+
+		s.mu.Lock()
+		ch := s.chans[RFB]
+		t1 := ch.active
+		s.mu.Unlock()
+
+		s.lose(t1)
+		s.mu.Lock()
+		moved := s.movePhoneLocked(ch, t1, 0)
+		active := ch.active
+		s.mu.Unlock()
+		if moved || active != nil {
+			t.Fatalf("movePhoneLocked on dead transport = (%v, active=%p), want (false, nil)", moved, active)
+		}
+	})
+}

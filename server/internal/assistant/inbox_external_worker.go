@@ -7,6 +7,9 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/externalbinding/externalbindingadapt"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/triagepace"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -15,7 +18,6 @@ import (
 const (
 	externalInboxSweepInterval = 15 * time.Second
 	externalInboxSweepLeaseTTL = 2 * time.Minute
-	externalInboxRetry         = time.Minute
 	externalInboxBatchSize     = 12
 )
 
@@ -29,9 +31,12 @@ func (s *Service) externalInboxLoop(ctx context.Context) {
 	s.inbox.init()
 	tick := time.NewTicker(externalInboxSweepInterval)
 	defer tick.Stop()
+	eventExpiry := time.NewTicker(time.Hour)
+	defer eventExpiry.Stop()
+	s.pruneSystemEventPayloads(ctx)
 	for {
 		cctx, stop := context.WithTimeout(ctx, 90*time.Second)
-		if err := s.sweepExternalInbox(cctx, time.Now()); err != nil && cctx.Err() == nil {
+		if err := s.sweepExternalInbox(cctx, triagepace.Now()); err != nil && cctx.Err() == nil {
 			s.logf("inbox: external routing: %v", err)
 		}
 		stop()
@@ -40,6 +45,8 @@ func (s *Service) externalInboxLoop(ctx context.Context) {
 			return
 		case <-s.inbox.externalWake:
 		case <-tick.C:
+		case <-eventExpiry.C:
+			s.pruneSystemEventPayloads(ctx)
 		}
 	}
 }
@@ -69,6 +76,8 @@ func (s *Service) sweepExternalInbox(ctx context.Context, now time.Time) error {
 	return s.routeReadyExternalInbox(ctx, store, lease, now)
 }
 
+const tierTerminalWatchOnly = "terminal_watch_only"
+
 func (s *Service) routeReadyExternalInbox(ctx context.Context, store externalInboxStore, lease *db.ManagerBackgroundLease, now time.Time) error {
 	work, err := store.ReadyExternalInboxEvents(ctx, now, 64)
 	if err != nil || len(work) == 0 {
@@ -95,31 +104,49 @@ func (s *Service) routeReadyExternalInbox(ctx context.Context, store externalInb
 			}
 		}
 		ready := externalInboxReady{work: ev}
-		visible, err := s.externalInboxVisible(ctx, store, ev, cfg.Visibility)
+		tier, err := s.externalInboxGate(ctx, store, ev, cfg.Visibility)
 		if err != nil {
 			failures = append(failures, err)
 			continue
 		}
-		if !visible {
+		if tier == TierNoise {
 			failures = append(failures, store.SaveExternalInboxProgress(ctx, ev.Key, now, nil, true))
 			continue
 		}
-		selection, err := s.externalSelection(ctx, store, ev)
-		if err != nil {
-			failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.Key, now.Add(externalInboxRetry), ev.Plan, false))
+		watchOnly := ev.WatchOnly || tier == tierTerminalWatchOnly
+		selWork := ev
+		if watchOnly {
+			selWork.WatchOnly = true
+		}
+		selection, err := s.externalSelection(ctx, store, selWork)
+		if retry, err := s.inbox.pace.Route(ev.Key, "selection", err, now); err != nil { // a success ends its stage's run
+			failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.Key, retry, ev.Plan, false))
 			continue
 		}
 		ready.selection = selection
-		if ev.Plan != nil {
+		if len(selection.Watches()) > 0 && (watchOnly || tier == TierAction || ev.EntityState.IsTerminal()) {
+			if retry, err := s.inbox.pace.Route(ev.Key, "watch", s.deliverExternalWatches(ctx, store, now, ev, selection.Watches()), now); err != nil {
+				failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.Key, retry, ev.Plan, false))
+				continue
+			}
+		}
+		if watchOnly {
+			failures = append(failures, store.SaveExternalInboxProgress(ctx, ev.Key, now, nil, true))
+			continue
+		}
+		if taskapp.ResumeExternalPlan(ev.Plan) {
 			ready.plan = *ev.Plan
+			if tier == TierFYI {
+				ready.plan = taskapp.PassiveExternalPlan(ready.plan)
+			}
 			failures = append(failures, s.deliverExternalPlan(ctx, store, now, ready))
 			continue
 		}
-		if selection.readyAt.After(now) {
-			failures = append(failures, store.SaveExternalInboxProgress(ctx, ev.Key, selection.readyAt, nil, false))
+		if selection.ReadyAt().After(now) {
+			failures = append(failures, store.SaveExternalInboxProgress(ctx, ev.Key, selection.ReadyAt(), nil, false))
 			continue
 		}
-		if plan, ok := deterministicExternalPlan(ev, selection); ok {
+		if plan, ok := deterministicExternalPlan(ev, selection, tier); ok {
 			ready.plan = plan
 			failures = append(failures, s.admitExternalPlan(ctx, store, now, ready))
 			continue
@@ -127,12 +154,12 @@ func (s *Service) routeReadyExternalInbox(ctx context.Context, store externalInb
 		// A digest groups events with the same candidates at the selected scope.
 		// Realtime ambiguity is resolved independently as soon as it arrives.
 		key := ev.Key
-		if selection.readyAt.After(ev.ReceivedAt) {
+		if selection.ReadyAt().After(ev.ReceivedAt) {
 			raw, _ := json.Marshal(struct {
 				Scope      w.ExternalRef
 				At         time.Time
 				Candidates []externalCandidateBrief
-			}{selection.scope, selection.readyAt, externalBriefs(selection)})
+			}{selection.Scope(), selection.ReadyAt(), externalBriefs(selection)})
 			key = string(raw)
 		}
 		if len(groups[key]) == 0 {
@@ -158,12 +185,44 @@ func (s *Service) routeReadyExternalInbox(ctx context.Context, store externalInb
 }
 
 func (s *Service) externalSelection(ctx context.Context, store externalInboxStore, work w.ExternalInboxWork) (externalSelection, error) {
+	if work.ManualTask != "" {
+		links, ok := taskapp.TaskLinkStore(s.store())
+		if !ok {
+			return externalSelection{}, taskapp.ErrInboxUnavailable
+		}
+		row, found, err := links.GetInboxTaskLinkState(ctx, string(work.ManualTask), taskapp.InboxLinkID(work.ManualTask, work.InboxID), string(work.InboxID))
+		if err != nil {
+			return externalSelection{}, err
+		}
+		if !found || !taskapp.TaskLinkAllowsAutomation(row) {
+			return externalSelection{}, nil
+		}
+		target := externalTarget{ID: w.ExternalTargetID(work.ManualTask), Kind: w.ExternalTargetTodo}
+		var policy w.ExternalPolicy
+		if len(work.Path) > 0 {
+			config, err := store.ExternalRoutingConfiguration(ctx, work.Path)
+			if err != nil {
+				return externalSelection{}, err
+			}
+			binding := taskapp.InboxTaskBinding(work.Path, config.Bindings, work.ManualTask)
+			effective, err := externalbindingadapt.Resolve(work.Path[0], config.Policies, binding)
+			if err != nil {
+				return externalSelection{}, err
+			}
+			policy = effective.Policy
+		}
+		cand := taskapp.NewExternalCandidate(target, "", "", "", policy, true, false, work.ReceivedAt)
+		return taskapp.NewExternalSelection(w.ExternalRef{}, []taskapp.ExternalCandidate{cand}, nil, work.ReceivedAt, false), nil
+	}
 	config, err := store.ExternalRoutingConfiguration(ctx, work.Path)
 	if err != nil {
 		return externalSelection{}, err
 	}
-	if len(config.Bindings) == 0 && len(config.Policies) == 0 {
+	if len(config.Bindings) == 0 && len(config.Policies) == 0 && len(config.Watches) == 0 {
 		return externalSelection{}, nil
+	}
+	if work.WatchOnly {
+		return selectExternalCandidates(work, config, nil)
 	}
 	briefs, err := s.externalTargetBriefs(ctx, config)
 	if err != nil {
@@ -216,7 +275,7 @@ func (s *Service) externalTargetBriefs(ctx context.Context, config w.ExternalRou
 	return out, nil
 }
 
-func (s *Service) externalInboxVisible(ctx context.Context, store externalInboxStore, work w.ExternalInboxWork, cfg *w.InboxVisibilityConfig) (bool, error) {
+func (s *Service) externalInboxGate(ctx context.Context, store externalInboxStore, work w.ExternalInboxWork, cfg *w.InboxVisibilityConfig) (string, error) {
 	b := &s.inbox
 	id := string(work.InboxID)
 	b.mu.Lock()
@@ -225,29 +284,72 @@ func (s *Service) externalInboxVisible(ctx context.Context, store externalInboxS
 		b.mu.Unlock()
 		raw, err := store.LoadExternalInboxItem(ctx, work.InboxID)
 		if err != nil || len(raw) == 0 {
-			return false, err
+			return TierNoise, err
 		}
 		var row InboxItem
 		if err := json.Unmarshal(raw, &row); err != nil {
-			return false, err
+			return TierNoise, err
 		}
 		b.mu.Lock()
 		it = b.items[id]
 		if it == nil {
 			b.stored(&row)
-			b.items[id] = &row
+			b.publishItem(id, &row)
 			it = &row
 		}
 	}
 	defer b.mu.Unlock()
-	return it.open() && !it.VisibilityExcluded && slices.Equal(it.ExternalPath, work.Path) &&
-		s.inboxVisibilityProviderAllowed(cfg, it.Source) && !inboxVisibilityWithMembersExcludedLocked(b, it, cfg), nil
+	manual := work.ManualTask != ""
+	if it.VisibilityExcluded ||
+		!s.inboxVisibilityProviderAllowed(cfg, it.Source) || inboxVisibilityWithMembersExcludedLocked(b, it, cfg) {
+		return TierNoise, nil
+	}
+	if manual { // The owner explicitly asked to forward the selected snapshot.
+		return TierAction, nil
+	}
+	if !slices.Equal(it.ExternalPath, work.Path) || b.mutedBy(it) != nil {
+		return TierNoise, nil
+	}
+	if !it.open() {
+		if work.EntityState.IsTerminal() {
+			return tierTerminalWatchOnly, nil
+		}
+		return TierNoise, nil
+	}
+	if work.WatchOnly { // Standalone watches apply the owner's own filter, with no task follow-up.
+		return "", nil
+	}
+	// A configured noise/FYI policy holds even before the worker's model pass.
+	if p := b.policyOf(it); p != nil && (p.Tier == TierNoise || p.Tier == TierFYI) {
+		if p.Tier == TierNoise && work.EntityState.IsTerminal() {
+			return tierTerminalWatchOnly, nil
+		}
+		return p.Tier, nil
+	}
+	if it.Last == work.Cursor && it.TriagedAt == work.Cursor && it.Tier == TierNoise {
+		if work.EntityState.IsTerminal() {
+			return tierTerminalWatchOnly, nil
+		}
+		return TierNoise, nil
+	}
+	// The legacy reservation stamped the cursor with no triage revision. Grouping fallbacks
+	// also stamp it, but their structural tier does not authorize a human update.
+	if it.Last == work.Cursor && it.TriagedAt == work.Cursor && it.TriageRev > 0 && (it.Group == nil || it.TriagedBy == "model") {
+		if it.Tier == TierFYI || it.Tier == TierAction && !taskapp.HumanConversationRef(work.Ref, it.Kind) {
+			return it.Tier, nil
+		}
+	}
+	if work.Signal == w.ExternalInboxSignalAction {
+		return TierAction, nil
+	}
+	return "", nil
 }
 
 func externalBriefs(selection externalSelection) []externalCandidateBrief {
-	briefs := make([]externalCandidateBrief, 0, len(selection.candidates))
-	for _, c := range selection.candidates {
-		briefs = append(briefs, c.externalCandidateBrief)
+	cands := selection.Candidates()
+	briefs := make([]externalCandidateBrief, 0, len(cands))
+	for _, c := range cands {
+		briefs = append(briefs, externalCandidateBrief{externalTarget: c.Target(), Title: c.Title(), Scope: c.Scope(), Status: c.Status()})
 	}
 	return briefs
 }
@@ -277,7 +379,7 @@ func (s *Service) triageExternalInboxBatch(ctx context.Context, store externalIn
 	if err != nil {
 		failures := []error{err}
 		for _, ev := range group {
-			failures = append(failures, store.SaveExternalInboxProgress(ctx, ev.work.Key, now.Add(externalInboxRetry), nil, false))
+			failures = append(failures, store.SaveExternalInboxProgress(ctx, ev.work.Key, s.inbox.pace.RouteRetry(ev.work.Key, "triage", err, now), nil, false))
 		}
 		return errors.Join(failures...)
 	}
@@ -287,18 +389,36 @@ func (s *Service) triageExternalInboxBatch(ctx context.Context, store externalIn
 	}
 	var failures []error
 	for i, ev := range group {
-		visible, err := s.externalInboxVisible(ctx, store, ev.work, cfg.Visibility)
+		_, _ = s.inbox.pace.Route(ev.work.Key, "triage", nil, now) // answered: a later triage failure starts again from the least wait
+		tier, err := s.externalInboxGate(ctx, store, ev.work, cfg.Visibility)
 		if err != nil {
 			failures = append(failures, err)
 			continue
 		}
-		if !visible {
+		if tier == TierNoise {
+			failures = append(failures, store.SaveExternalInboxProgress(ctx, ev.work.Key, now, nil, true))
+			continue
+		}
+		if tier == tierTerminalWatchOnly {
+			selWork := ev.work
+			selWork.WatchOnly = true
+			sel, err := s.externalSelection(ctx, store, selWork)
+			if retry, err := s.inbox.pace.Route(ev.work.Key, "terminal selection", err, now); err != nil {
+				failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.work.Key, retry, ev.work.Plan, false))
+				continue
+			}
+			if len(sel.Watches()) > 0 {
+				if retry, err := s.inbox.pace.Route(ev.work.Key, "terminal watch", s.deliverExternalWatches(ctx, store, now, ev.work, sel.Watches()), now); err != nil {
+					failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.work.Key, retry, ev.work.Plan, false))
+					continue
+				}
+			}
 			failures = append(failures, store.SaveExternalInboxProgress(ctx, ev.work.Key, now, nil, true))
 			continue
 		}
 		plan, err := externalPlanFromVerdict(ev.work, ev.selection, verdicts[i])
-		if err != nil {
-			failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.work.Key, now.Add(externalInboxRetry), nil, false))
+		if retry, err := s.inbox.pace.Route(ev.work.Key, "plan", err, now); err != nil {
+			failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.work.Key, retry, nil, false))
 			continue
 		}
 		// Policy and visibility can change while the model is answering.
@@ -307,9 +427,23 @@ func (s *Service) triageExternalInboxBatch(ctx context.Context, store externalIn
 			failures = append(failures, err)
 			continue
 		}
-		if verdicts[i].Disposition == "ignore" {
-			if err := s.foldExternalChatter(ctx, ev.work); err != nil {
-				failures = append(failures, err)
+		switch {
+		case tier == TierFYI:
+			plan = taskapp.PassiveExternalPlan(plan)
+		case verdicts[i].Disposition == "ignore":
+			tier = TierNoise
+		case verdicts[i].Disposition == "new", plan.Owner != nil:
+			tier = TierAction
+		default:
+			tier = TierFYI
+		}
+		if err := s.classifyExternalInbox(ctx, ev.work, tier); err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		if (tier == TierAction || ev.work.EntityState.IsTerminal()) && len(ev.selection.Watches()) > 0 {
+			if retry, err := s.inbox.pace.Route(ev.work.Key, "action watch", s.deliverExternalWatches(ctx, store, now, ev.work, ev.selection.Watches()), now); err != nil {
+				failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.work.Key, retry, nil, false))
 				continue
 			}
 		}
@@ -328,6 +462,6 @@ func (s *Service) askExternalInboxTriage(ctx context.Context, input externalTria
 		Results []externalVerdict `json:"results"`
 	}
 	system := prompts.RenderExternalInboxTriage(answerLanguage(s.hello(ctx).Locale))
-	err = s.inboxModelJSON(ctx, purposeTriage, system, string(raw), 400+len(input.Summaries)*250, &answer)
+	err = s.inboxModelJSON(ctx, w.PurposeInboxTriageRoute, system, string(raw), 400+len(input.Summaries)*250, &answer)
 	return answer.Results, err
 }

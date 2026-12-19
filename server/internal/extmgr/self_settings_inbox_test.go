@@ -29,7 +29,7 @@ func TestSelfSettingsInboxRulesPersist(t *testing.T) {
 		t.Fatalf("cleared rules: %v %q", err, h.inboxRules(ctx))
 	}
 	keys := map[string]bool{}
-	for _, s := range h.settingsList() {
+	for _, s := range h.settingsList(ctx) {
 		keys[s.Key] = true
 	}
 	if !keys["inbox.rules"] || !keys["inbox.agent_rules"] {
@@ -47,13 +47,13 @@ func TestSelfSettingsAgentRulesTellTheTwinSwitch(t *testing.T) {
 		h.store = newMemStore()
 		h.cfg.Inbox.Agent.Enabled = on
 		var about string
-		for _, s := range h.settingsList() {
+		for _, s := range h.settingsList(ctx) {
 			if s.Key == "inbox.agent_rules" {
 				about = s.About
 			}
 		}
 		var setting selfSetting
-		for _, s := range h.selfSettings() {
+		for _, s := range h.selfSettings(ctx) {
 			if s.key == "inbox.agent_rules" {
 				setting = s
 			}

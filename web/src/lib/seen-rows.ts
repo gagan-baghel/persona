@@ -51,7 +51,7 @@ export function noteShownUnseen(rows: Readonly<Record<string, HeldPlace>>, curre
   if (currentSessions) holdNotedSeen(currentSessions, keys);
 }
 
-export function holdNotedSeen(sessions: readonly Session[], onlyKeys?: Iterable<string>): void {
+export function holdNotedSeen(sessions: Iterable<Session>, onlyKeys?: Iterable<string>): void {
   const hasShown = shownThisVisit.size > 0;
   if (!hasShown && !Object.keys(visit.snapshots).length) return;
 

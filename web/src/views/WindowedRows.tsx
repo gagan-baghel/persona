@@ -26,7 +26,7 @@ const ROW_SCROLLER = "[data-row-scroller]";
 export type WindowedProps<T> = {
   items: readonly T[];
   /** One row, keyed (its key is its identity among the list's rows). */
-  render: (item: T) => ReactElement;
+  render: (item: T, index: number) => ReactElement;
   /** The open row: its part and the two beside it are always drawn. */
   holds?: (item: T) => boolean;
 };
@@ -43,12 +43,12 @@ export const partRows = (i: number, n: number): [number, number] =>
   i === 0 ? [0, HEAD] : i === partCount(n) - 1 ? [n - 1, n] : [HEAD + (i - 1) * PART, Math.min(n - 1, HEAD + i * PART)];
 
 /** The parts of a long list of `items` that hold the rows drawn before (`had`, keyed elements), found by key. */
-function partsHolding<T>(had: readonly ReactNode[], items: readonly T[], render: (item: T) => ReactElement): ReadonlySet<number> {
+function partsHolding<T>(had: readonly ReactNode[], items: readonly T[], render: (item: T, index: number) => ReactElement): ReadonlySet<number> {
   const keys = new Set<string>();
   for (const el of had) if (isValidElement(el) && el.key !== null) keys.add(el.key);
   const out = new Set<number>();
   for (let i = 0, found = 0; i < items.length && found < keys.size; i++) {
-    const key = render(items[i]!).key;
+    const key = render(items[i]!, i).key;
     if (key === null || !keys.has(key)) continue;
     found++;
     out.add(partOf(i, items.length));
@@ -103,7 +103,7 @@ export function WindowedRows<T>({ items, render, holds }: WindowedProps<T>) {
     for (let i = 0; i <= last; i++) {
       const [from, to] = partRows(i, n);
       if (drawn(i)) {
-        const rows = items.slice(from, to).map(render);
+        const rows = items.slice(from, to).map((item, index) => render(item, from + index));
         out.push(<span key={`mark:${rows[0]?.key ?? i}`} hidden data-rows-part={i} />, ...rows);
       } else {
         undrawn = true;

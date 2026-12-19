@@ -1,5 +1,5 @@
 {
-  "timeout": "ハブが {seconds} 秒以内に応答しませんでした",
+  "timeout": "Persona サーバーが {seconds} 秒以内に応答しませんでした",
   "ok": "同期済み",
   "offline": "オフライン",
   "timed_out": "タイムアウト",

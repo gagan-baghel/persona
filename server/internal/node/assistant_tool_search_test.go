@@ -301,7 +301,7 @@ func TestToolSearchRefusalRetriesOnceWithoutToolSearch(t *testing.T) {
 				flags = append(flags, "503-first")
 			}
 			f := toolSearchCLITest(t, flags...)
-			id, err := f.n.assistantSend(context.Background(), "", t.TempDir(), "claude", "original request", nil, "", "", cliExec())
+			id, err := f.n.assistantSend(context.Background(), "", t.TempDir(), "claude", "plan the ferry trip", nil, "", "", cliExec())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -312,7 +312,7 @@ func TestToolSearchRefusalRetriesOnceWithoutToolSearch(t *testing.T) {
 				t.Fatalf("starts' tool search %q, want one with it on, then one restart with it off", got)
 			}
 			retry, _ := json.Marshal(prompts.RenderModelRetry())
-			if got := f.file("user.jsonl"); strings.Count(got, "original request") != 1 || strings.Count(got, strings.Trim(string(retry), `"`)) != users-1 {
+			if got := f.file("user.jsonl"); strings.Count(got, "plan the ferry trip") != 1 || strings.Count(got, strings.Trim(string(retry), `"`)) != users-1 {
 				t.Fatalf("the turn was not resent as the retry prompt: %s", got)
 			}
 			if sess := f.session(t, id); !then503 && sess.TurnError != "" || then503 && !strings.Contains(sess.TurnError, "503") {

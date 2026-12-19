@@ -20,9 +20,11 @@ class HubPhoneToolsTransport(private val connection: HubConnection) : PhoneTools
             null, JsonNull -> JsonObject(emptyMap())
             else -> raw as? JsonObject
         }
+        // Only a JSON true counts: missing, null, a string or anything else keeps the confirmation card.
+        val autonomous = (message["autonomous"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true
         if (name.isNullOrBlank() || args == null) {
             result(id, PhoneToolResult.text("参数错误 / Invalid argument: the arguments are not a JSON object.", true)) // i18n-ignore: a tool result for the model
-        } else if (!queue.trySend(PhoneToolCall(id, name, args)).isSuccess) {
+        } else if (!queue.trySend(PhoneToolCall(id, name, args, autonomous)).isSuccess) {
             result(id, PhoneToolResult.text("手机工具正在忙，请稍后重试。", true)) // i18n-ignore: a tool result for the model
         }
         return true

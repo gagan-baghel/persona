@@ -124,8 +124,8 @@ class SupervisorHandlingTrayTest {
             CompositionLocalProvider(LocalAppStyleStore provides store) {
                 PersonaTheme(reduceMotion = true) {
                     AssistantTrays(
-                        host, trayState, listOf(held), emptyList(), emptyList(), { 480.dp },
-                        busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {}, onSchedule = {},
+                        host, trayState, listOf(held), emptyList(), { 480.dp },
+                        busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {},
                     )
                 }
             }
@@ -163,8 +163,8 @@ class SupervisorHandlingTrayTest {
             CompositionLocalProvider(LocalAppStyleStore provides store) {
                 PersonaTheme(reduceMotion = true) {
                     AssistantTrays(
-                        host, trayState, listOf(ownerCard), emptyList(), emptyList(), { 480.dp },
-                        busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {}, onSchedule = {},
+                        host, trayState, listOf(ownerCard), emptyList(), { 480.dp },
+                        busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {},
                     )
                 }
             }

@@ -1,6 +1,9 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,22 +14,48 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func artifactNodeProof(f *fakeHub, url, author, viewer, branch, head, oid, localOID string) {
-	f.answerNode("git.pr", func(_ string, args json.RawMessage) (any, error) {
-		var in struct {
-			Cwd       string `json:"cwd"`
-			Ownership bool   `json:"ownership"`
-		}
-		if json.Unmarshal(args, &in) != nil || in.Cwd == "" || !in.Ownership {
-			return nil, errors.New("ownership must use the actual session checkout")
-		}
-		return map[string]any{"branch": branch, "head_oid": localOID, "viewer": viewer,
-			"pr": map[string]string{"url": url, "author": author, "head": head, "head_oid": oid}}, nil
-	})
+func TestStructuredTaskTracksOwnedPRFromWorkerReply(t *testing.T) {
+	ctx := t.Context()
+	st := repositorystore.New(todoTestDB(t))
+	s, f := newQuietServiceOn(t, st)
+	holdDigest(s)
+	f.inbox = newFakeInbox()
+	todo := artifactTask(t, s, f)
+	if _, err := s.updateTaskRuntime(ctx, todo.ID, func(_ Todo, stage *todoStage) (bool, error) {
+		stage.Phase = assistantwire.TaskPhaseReviewing
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a := todo.Agents[0]
+	f.setSessions(a.MachineID, proto.Session{SessionID: a.SessionID, Agent: "agy", Status: proto.StatusDone, Cwd: a.Cwd})
+	artifactNodeProof(f, artifactPR, "contributor", "contributor", "fix/parser", "fix/parser", "abc", "abc")
+	const blocker = "https://github.com/example/dependency/pull/9"
+	reply := proto.Item{Role: "assistant", Kind: proto.KindText, TS: artifactTurnAt(todo),
+		Text: "Opened the pull request.\n- **PR 链接**：" + artifactPR + "\nWaiting for the upstream dependency " + blocker} // i18n-ignore: report fixture
+	f.setItems(reply)
+	s.taskStageItems(ctx, SessionItems{MachineID: a.MachineID, SessionID: a.SessionID, Items: []proto.Item{reply}})
+	if got := todoNow(s, todo.ID); got.PRURL != artifactPR || got.Phase != assistantwire.TaskPhaseReviewing {
+		t.Fatalf("reply did not bind the verified PR without advancing the task phase: %q, %s", got.PRURL, got.Phase)
+	}
+	if got := linkRoles(t, s, todo.ID); len(got) != 1 || got[artifactPR] != repository.LinkRoleDelivery {
+		t.Fatalf("saved link roles = %v, want only the verified delivery", got)
+	}
+	comment := artifactInboxItem(s, "github:worker-delivery", artifactPR+"#discussion_r21")
+	s.linkInboxTaskURLs(ctx)
+	if comment.Agent == nil || comment.Agent.TodoID != todo.ID {
+		t.Fatalf("Inbox did not match the delivery PR: %+v", comment.Agent)
+	}
+	s.deploy.forge = &statusForge{status: TodoPRStatus{State: "merged"}}
+	s.sweepPRStatuses(ctx, time.Now())
+	if got := todoNow(s, todo.ID).PRStatus; got == nil || got.State != "merged" {
+		t.Fatalf("PR merge was not tracked without a park: %+v", got)
+	}
 }
 
 func TestTaskRepositoryOwnershipDeploymentReportCannotClaimOthersPRs(t *testing.T) {
@@ -103,6 +132,87 @@ func TestTaskRepositoryOwnershipPreservesExplicitReference(t *testing.T) {
 	}
 }
 
+func TestReportedRuntimeDeliveryPRAcceptsMultiHostAndExtensionLinks(t *testing.T) {
+	ctx := t.Context()
+	st := repositorystore.New(todoTestDB(t))
+	s, f := newQuietServiceOn(t, st)
+	todo := agentTask(t, s, f)
+	a := todo.Agents[0]
+
+	const (
+		genericDelivery = "https://git.example.com/team/app/merge_requests/2466"
+		genericRef      = "https://git.example.com/team/app/merge_requests/881"
+		gitlabDelivery  = "https://gitlab.example.com/group/sub/app/-/merge_requests/42"
+		giteaDelivery   = "https://codeberg.org/team/app/pulls/17"
+		bbDelivery      = "https://bitbucket.org/workspace/app/pull-requests/9"
+		extDelivery     = "https://code.acme.test/team/app/reviews/12"
+		extRef          = "https://code.acme.test/team/app/reviews/13"
+	)
+	extIdentity := repository.Identity{
+		Provider:     "ext:acme-code/acme",
+		InstanceURL:  "https://code.acme.test",
+		Path:         "team/app",
+		CanonicalURL: "https://code.acme.test/team/app",
+	}
+	extSource := repository.SourceSnapshot{Identity: extIdentity, CloneURL: extIdentity.CanonicalURL, ProviderName: "Acme Code"}
+	if _, _, err := st.ImportTodoRepositoryLinkDetails(ctx, todo.ID, []repository.LinkInput{
+		{URL: genericDelivery, Role: repository.LinkRoleDelivery},
+		{URL: genericRef, Role: repository.LinkRoleReference},
+		{URL: gitlabDelivery, Role: repository.LinkRoleDelivery},
+		{URL: giteaDelivery, Role: repository.LinkRoleDelivery},
+		{URL: bbDelivery, Role: repository.LinkRoleDelivery},
+		{
+			URL:  extDelivery,
+			Role: repository.LinkRoleDelivery,
+			Resolved: &repository.ResolvedLink{
+				Source: extSource,
+				Link:   repository.TaskLink{Kind: "pull_request", Number: "12", CanonicalURL: extDelivery},
+			},
+		},
+		{
+			URL:  extRef,
+			Role: repository.LinkRoleReference,
+			Resolved: &repository.ResolvedLink{
+				Source: extSource,
+				Link:   repository.TaskLink{Kind: "pull_request", Number: "13", CanonicalURL: extRef},
+			},
+		},
+	}, "explicit"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{genericDelivery, genericDelivery},
+		{"https://Git.Example.com/Team/App/merge_requests/2466", genericDelivery},
+		{gitlabDelivery, gitlabDelivery},
+		{giteaDelivery, giteaDelivery},
+		{bbDelivery, bbDelivery},
+		{extDelivery, extDelivery},
+	} {
+		got, err := s.reportedRuntimeDeliveryPR(ctx, todo, a.MachineID, a.SessionID, tc.raw)
+		if err != nil || got != tc.want {
+			t.Errorf("reportedRuntimeDeliveryPR(%q) = (%q, %v), want (%q, nil)", tc.raw, got, err, tc.want)
+		}
+	}
+	for _, refURL := range []string{genericRef, extRef} {
+		if _, err := s.reportedRuntimeDeliveryPR(ctx, todo, a.MachineID, a.SessionID, refURL); err == nil || !strings.Contains(err.Error(), "reference") {
+			t.Errorf("reportedRuntimeDeliveryPR(%q) = %v, want reference refusal", refURL, err)
+		}
+	}
+	for _, bad := range []string{
+		"not-a-url",
+		"https://git.example.com/team/app/issues/1",
+		"https://git.example.com/team/app/merge_requests/2466?token=secret",
+	} {
+		if _, err := s.reportedRuntimeDeliveryPR(ctx, todo, a.MachineID, a.SessionID, bad); err == nil || !strings.Contains(err.Error(), "full pull request URL") {
+			t.Errorf("reportedRuntimeDeliveryPR(%q) = %v, want full pull request URL error", bad, err)
+		}
+	}
+}
+
 func TestTaskRepositoryOwnershipRequiresIndependentPublishedHead(t *testing.T) {
 	for _, name := range []string{"owned", "own push", "wrong push branch", "other author", "other branch", "unpushed commit", "other PR", "old node", "unavailable"} {
 		t.Run(name, func(t *testing.T) {
@@ -149,9 +259,7 @@ func TestTaskRepositoryOwnershipRequiresIndependentPublishedHead(t *testing.T) {
 			work := artifactWork(todo)
 			work.Work.Artifacts = work.Work.Artifacts[:1]
 			if name == "own push" {
-				f.mu.Lock()
-				f.items = append(f.items, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "PR: " + artifactPR, TS: work.TurnAt})
-				f.mu.Unlock()
+				f.setItems(append(f.items, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "PR: " + artifactPR, TS: work.TurnAt})...)
 			}
 			s.putWork(t.Context(), work)
 			_, saved := savedArtifactURLs(t, st, todo.ID)
@@ -433,7 +541,7 @@ func TestRejectedDeliveryPRIsVisibleToSupervisor(t *testing.T) {
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 	a := todo.Agents[0]
 	f.answerNode("git.pr", func(string, json.RawMessage) (any, error) {
-		return nil, errors.New("no pull requests found for branch fix/parser")
+		return map[string]any{}, nil
 	})
 	raw, _ := json.Marshal(map[string]any{"kind": "progress", "text": "Ready for review", "delivery_pr": artifactPR})
 	if res := s.agentTool(t.Context(), a.MachineID, a.SessionID, "report_to_supervisor", raw); !res.IsError {
@@ -534,7 +642,7 @@ func TestTaskRepositoryOwnershipContinuesAfterCandidateFailure(t *testing.T) {
 				inputs = append(inputs, repository.LinkInput{URL: u})
 			}
 			a := todo.Agents[0]
-			owned, err := s.ownedTaskRepositoryLinkInputs(t.Context(), todo, a.MachineID, a.SessionID, inputs, "", time.Time{})
+			owned, err := s.ownedTaskRepositoryLinkInputs(t.Context(), todo, a.MachineID, a.SessionID, inputs, "", "", time.Time{})
 			if !slices.Equal(called, urls) {
 				t.Fatalf("did not inspect every candidate: called=%v want=%v err=%v", called, urls, err)
 			}
@@ -553,5 +661,172 @@ func TestTaskRepositoryOwnershipContinuesAfterCandidateFailure(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestExplicitDeliveryURLReportWithoutGitCwd(t *testing.T) {
+	for _, tc := range []struct {
+		name, author, address, head string
+		verified, want              bool
+	}{
+		{"fork URL", "contributor", artifactPR, "abc", true, true},
+		{"different author", "other", artifactPR, "abc", true, false},
+		{"different review", "contributor", "https://github.com/example/project/pull/999", "abc", true, false},
+		{"incomplete head", "contributor", artifactPR, "", true, false},
+		{"old node lacks URL proof", "contributor", artifactPR, "abc", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := repositorystore.New(todoTestDB(t))
+			s, f := newQuietServiceOn(t, st)
+			todo := artifactTask(t, s, f)
+			a := todo.Agents[0]
+			f.setSessions(a.MachineID, proto.Session{SessionID: a.SessionID, Cwd: "/work/no-checkout"})
+			explicitAttempted := false
+			f.answerNode(proto.MethodGitStatus, func(string, json.RawMessage) (any, error) {
+				// A rejected explicit report can subsequently be processed as an ordinary report.
+				if !explicitAttempted || tc.want {
+					t.Error("explicit delivery unnecessarily checked its working directory")
+				}
+				return proto.RepositoryIdentity{Version: 1, PathResolved: true}, nil
+			})
+			f.answerNode("git.pr", func(_ string, args json.RawMessage) (any, error) {
+				var in struct {
+					URL     string `json:"pr_url"`
+					URLOnly bool   `json:"url_only"`
+				}
+				if err := json.Unmarshal(args, &in); err != nil {
+					return nil, err
+				}
+				if !in.URLOnly || in.URL != artifactPR {
+					return nil, errors.New("git symbolic-ref: not a git repository")
+				}
+				explicitAttempted = true
+				return map[string]any{"url_verified": tc.verified, "viewer": "contributor", "pr": map[string]string{"url": tc.address, "author": tc.author, "head": "fork/topic", "head_oid": tc.head}}, nil
+			})
+			raw, _ := json.Marshal(map[string]any{"kind": "progress", "text": "Fork delivery from child checkout", "delivery_pr": artifactPR})
+			receipt, err := s.reportToSupervisor(t.Context(), a.MachineID, a.SessionID, raw, time.Now())
+			if tc.want {
+				if err != nil || !strings.Contains(receipt, `"delivery_pr":"`+artifactPR+`"`) {
+					t.Fatalf("explicit URL report rejected: receipt=%q err=%v", receipt, err)
+				}
+			} else if err == nil {
+				t.Fatalf("unverified URL accepted: %q", receipt)
+			}
+			_, saved := savedArtifactURLs(t, st, todo.ID)
+			if slices.Contains(saved, artifactPR) != tc.want {
+				t.Fatalf("unexpected delivery links: %v", saved)
+			}
+		})
+	}
+}
+
+func TestAutomaticDeliveryDiscoveryRejectsURLOnlyProof(t *testing.T) {
+	st := repositorystore.New(todoTestDB(t))
+	s, f := newQuietServiceOn(t, st)
+	todo := artifactTask(t, s, f)
+	f.answerNode("git.pr", func(_ string, args json.RawMessage) (any, error) {
+		var in struct {
+			URLOnly bool `json:"url_only"`
+		}
+		_ = json.Unmarshal(args, &in)
+		if in.URLOnly {
+			t.Error("automatic report discovery requested explicit URL ownership")
+		}
+		return map[string]any{"url_verified": true, "viewer": "contributor", "pr": map[string]string{"url": artifactPR, "author": "contributor", "head": "another/task", "head_oid": "abc"}}, nil
+	})
+	a := todo.Agents[0]
+	owned, err := s.ownedTaskRepositoryLinkInputs(t.Context(), todo, a.MachineID, a.SessionID, []repository.LinkInput{{URL: artifactPR}}, "", "", time.Time{})
+	if err != nil || len(owned) != 0 {
+		t.Fatalf("automatic mention claimed another PR: %v %v", owned, err)
+	}
+}
+
+func TestTaskRepositoryOwnershipSkipsNonPRGitHubLinks(t *testing.T) {
+	s, f := newQuietService(t)
+	todo := agentTask(t, s, f)
+	a := todo.Agents[0]
+	f.setSessions(a.MachineID, proto.Session{SessionID: a.SessionID, Cwd: "/code/project"})
+	called := false
+	f.answerNode("git.pr", func(string, json.RawMessage) (any, error) {
+		called = true
+		return nil, errors.New("invalid GitHub pull request URL")
+	})
+	var links []repository.LinkInput
+	for _, url := range []string{
+		"https://github.com",
+		"https://www.github.com/example/project",
+		"https://github.com/example/project/issues/7",
+		"https://github.com/example/project/commit/abc",
+		"https://api.github.com/repos/example/project",
+		"https://ssh.github.com",
+	} {
+		links = append(links, repository.LinkInput{URL: url})
+	}
+	owned, err := s.ownedTaskRepositoryLinkInputs(t.Context(), todo, a.MachineID, a.SessionID, links, "", "", time.Time{})
+	if called || err != nil || len(owned) != 0 {
+		t.Fatalf("non-PR links reached ownership lookup: called=%v owned=%v err=%v", called, owned, err)
+	}
+}
+
+func TestTaskRepositoryOwnershipRechecksCheckoutAndTransientFailure(t *testing.T) {
+	s, f := newQuietService(t)
+	todo := agentTask(t, s, f)
+	a := todo.Agents[0]
+	const cwd = "/code/project"
+	f.setSessions(a.MachineID, proto.Session{SessionID: a.SessionID, Cwd: cwd})
+	candidate := artifactPR
+	identity := proto.RepositoryIdentity{Version: 1, PathResolved: true, Cwd: cwd}
+	f.answerNode(proto.MethodGitStatus, func(_ string, raw json.RawMessage) (any, error) {
+		var args proto.GitIdentityParams
+		if err := json.Unmarshal(raw, &args); err != nil || args.Cwd != cwd || !args.IdentityOnly {
+			t.Errorf("checkout preflight did not request local identity: %v, %v", args, err)
+		}
+		return identity, nil
+	})
+	calls := 0
+	f.answerNode("git.pr", func(_ string, raw json.RawMessage) (any, error) {
+		var args struct {
+			URL     string `json:"pr_url"`
+			URLOnly bool   `json:"url_only"`
+		}
+		if err := json.Unmarshal(raw, &args); err != nil || args.URL != candidate || args.URLOnly {
+			t.Errorf("wrong checkout ownership request: %v, %v", args, err)
+		}
+		calls++
+		if calls == 1 {
+			return nil, context.DeadlineExceeded
+		}
+		return map[string]any{"branch": "topic", "head_oid": identity.HeadOID, "viewer": "contributor",
+			"pr": map[string]string{"url": candidate, "author": "contributor", "head": "topic", "head_oid": identity.HeadOID}}, nil
+	})
+	lookup := func() ([]repository.LinkInput, error) {
+		return s.ownedTaskRepositoryLinkInputs(t.Context(), todo, a.MachineID, a.SessionID,
+			[]repository.LinkInput{{URL: candidate}}, "", "", time.Time{})
+	}
+	for range 2 {
+		if owned, err := lookup(); len(owned) != 0 || err == nil || !strings.Contains(err.Error(), "not a Git repository") {
+			t.Errorf("missing repository: owned=%v err=%v", owned, err)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("missing repository sent %d PR queries", calls)
+	}
+	identity.IsRepo = true
+	if owned, err := lookup(); len(owned) != 0 || err == nil || !strings.Contains(err.Error(), "commit") {
+		t.Fatalf("repository without a commit: owned=%v err=%v", owned, err)
+	}
+	if calls != 0 {
+		t.Fatalf("missing commit sent %d PR queries", calls)
+	}
+	identity.HeadOID = "abc"
+	if owned, err := lookup(); len(owned) != 0 || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("transient failure after recovery: owned=%v err=%v", owned, err)
+	}
+	if owned, err := lookup(); len(owned) != 1 || owned[0].URL != artifactPR || err != nil || calls != 2 {
+		t.Fatalf("transient lookup was not retried: owned=%v err=%v calls=%d", owned, err, calls)
+	}
+	candidate, identity.HeadOID = "https://github.com/example/project/pull/8", "def"
+	if owned, err := lookup(); len(owned) != 1 || owned[0].URL != candidate || err != nil || calls != 3 {
+		t.Fatalf("changed candidate and commit were not checked: owned=%v err=%v calls=%d", owned, err, calls)
 	}
 }

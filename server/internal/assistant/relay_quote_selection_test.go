@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -241,7 +243,7 @@ func TestQuoteLongPartsSurviveQueueAndRestart(t *testing.T) {
 		if err := json.Unmarshal(data, &restored); err != nil {
 			t.Fatal(err)
 		}
-		refs = append(refs, prompts.ParseRelayQuoteID(relayText(restored)))
+		refs = append(refs, prompts.ParseRelayQuoteID(relayText(restored, quoteWords{})))
 	}
 	if refs[0] == "" || refs[0] == refs[1] {
 		t.Fatal("the two clipped parts shared a reference")
@@ -258,7 +260,7 @@ func TestQuoteLongPartsSurviveQueueAndRestart(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"quote":{"text":"paint the bridge","message_id":"legacy-message","conversation":"park"}}`), &legacy); err != nil {
 		t.Fatal(err)
 	}
-	if q := relayQuoteOf(legacy.Quote); q.Part || q.ID != "legacy-message" || q.Text != "paint the bridge" {
+	if q := relayQuoteOf(legacy.Quote, quoteWords{}); q.Part || q.ID != "legacy-message" || q.Text != "paint the bridge" {
 		t.Fatalf("legacy queue quote = %+v", q)
 	}
 }

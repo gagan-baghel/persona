@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/node/larkgateport"
 	"github.com/nwverse/persona/server/internal/proto"
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -19,14 +20,8 @@ func gateUsage(command string) string {
 	return "usage: " + command + " METHOD PATH [BODY]"
 }
 
-func gateCommandWrapper(command, script string) string {
-	return "#!/bin/sh\n" + gateWrapperMark + "\n" +
-		"if [ \"$#\" -eq 1 ]; then\n" +
-		"  case \"$1\" in\n" +
-		"    " + strings.Join(gateUsageArgs, "|") + ") printf '%s\\n' " + shellQuote(gateUsage(command)) + " >&2; exit 2 ;;\n" +
-		"  esac\n" +
-		"fi\n" +
-		"exec bash " + shellQuote(script) + " \"$@\"\n"
+func gateCommandWrapper(g proto.CommandGate, script string) string {
+	return larkgateport.CommandWrapper(gateWrapperMark, strings.Join(gateUsageArgs, "|"), shellQuote(gateUsage(g.Command)), shellQuote(script), g.BaseEnv)
 }
 
 // hasGateUsageWrapper checks the assistant's launch directory for a wrapper
@@ -37,7 +32,7 @@ func (n *Node) hasGateUsageWrapper(launchCwd string, g proto.CommandGate) bool {
 	}
 	script := filepath.Join(launchCwd, ".claude", "skills", filepath.FromSlash(g.Script))
 	body, err := readSafeRegularBodyFile(filepath.Join(n.assistantBin(launchCwd), g.Command))
-	return err == nil && string(body) == gateCommandWrapper(g.Command, script)
+	return err == nil && string(body) == gateCommandWrapper(g, script)
 }
 
 // gateUsagePipeline accepts one literal usage invocation under an optional

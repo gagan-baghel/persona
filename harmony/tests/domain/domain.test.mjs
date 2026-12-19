@@ -35,6 +35,12 @@ import {
   sessionRevisionPrompts,
   sessionRevisionTarget,
 } from "../../entry/src/main/ets/core/SessionRevision.ts";
+import {
+  parseHarmonyCapabilityCatalog,
+  parseHarmonyCapabilityDetail,
+  resolveHarmonyCategoryIconToken,
+  visibleCapabilityCategories,
+} from "../../entry/src/main/ets/core/IntegrationsV2.ts";
 
 const fixtureRoot = new URL("../../../spec/fixtures/", import.meta.url);
 const continuityFiles = [
@@ -553,7 +559,18 @@ test("tab stacks and selected tabs remain scoped by group and manager", () => {
   assert.equal(routes.stack(worker, "agents")[0].requestId, "request-a");
 });
 
-const rewindEligibilityFixture = readJson("rewind-edit/eligibility.json");
+function loadRewindEligibilityFixture() {
+  const base = readJson("rewind-edit/eligibility.json");
+  const overlay = readJson("rewind-edit/assistant-offline/eligibility.json");
+  const byName = new Map(overlay.cases.map((c) => [c.name, c]));
+  const cases = base.cases.map((c) => byName.get(c.name) ?? c);
+  for (const c of overlay.cases) {
+    if (!base.cases.some((b) => b.name === c.name)) cases.push(c);
+  }
+  return { version: base.version, cases };
+}
+
+const rewindEligibilityFixture = loadRewindEligibilityFixture();
 for (const scenario of rewindEligibilityFixture.cases) {
   test(`rewind-edit eligibility fixture ${scenario.name}`, () => {
     const rawSession = scenario.input.session;
@@ -723,4 +740,30 @@ test("branch version stepping navigates across multiple versions and back to act
     prefix: "<persona-context kind=\"quote\">ctx</persona-context>\n\n",
     editable: "Hello world",
   });
+});
+
+test("capabilities-catalog shared fixtures decode with open categories, off built-ins, and manager isolation", () => {
+  const doc = readJson("capabilities-catalog/views.json");
+  assert.ok(Array.isArray(doc.cases) && doc.cases.length > 0);
+  for (const tc of doc.cases) {
+    if (tc.expected.catalog) {
+      const cat = parseHarmonyCapabilityCatalog(tc.expected.catalog, "m-example");
+      assert.ok(cat, tc.name);
+      assert.equal(cat.total, tc.expected.catalog.total);
+      assert.equal(cat.items.length, tc.expected.catalog.items.length);
+      assert.equal(parseHarmonyCapabilityCatalog(tc.expected.catalog, "m-foreign"), null);
+      const visible = visibleCapabilityCategories(cat.categories);
+      assert.ok(visible.every((c) => c.count > 0));
+      for (const c of visible) {
+        if (!c.icon) assert.equal(resolveHarmonyCategoryIconToken(c.icon), "generic");
+      }
+    }
+    if (tc.expected.detail) {
+      const ref = tc.expected.detail.item.ref;
+      const detail = parseHarmonyCapabilityDetail(tc.expected.detail, ref.manager, ref.kind, ref.id);
+      assert.ok(detail, tc.name);
+      assert.equal(detail.sections.length, tc.expected.detail.sections.length);
+      assert.equal(parseHarmonyCapabilityDetail(tc.expected.detail, "m-foreign", ref.kind, ref.id), null);
+    }
+  }
 });

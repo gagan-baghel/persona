@@ -37,7 +37,7 @@ func TestNodeProgramHubCallScopes(t *testing.T) {
 			return nil, err
 		}
 		docWrites = append(docWrites, env)
-		return map[string]any{"id": "whoop-weekly-2026-w48", "revision": 1, "created": true, "sensitive": true}, nil
+		return map[string]any{"id": "wearable-weekly-2000-w01", "revision": 1, "created": true, "sensitive": true}, nil
 	})
 	box, _ := extensionNodeMachine(t, h, "box", "linux", "amd64", false)
 	_, _ = extensionNodeMachine(t, h, "other", "linux", "amd64", false)
@@ -93,11 +93,11 @@ func TestNodeProgramHubCallScopes(t *testing.T) {
 	if len(recordingWrites) != 1 || recordingWrites[0].Extension != "example-helper" || !strings.Contains(string(recordingWrites[0].Params), "# Sync") {
 		t.Fatalf("the recording write as the assistant got it: %+v", recordingWrites)
 	}
-	doc := `{"id":"whoop-weekly-2026-w48","title":"Weekly","body":"Recovery 80%","category":"health"}`
+	doc := `{"id":"wearable-weekly-2000-w01","title":"Weekly","body":"Recovery 50%","category":"health"}`
 	if out, err := call("box", assistantwire.MethodKBPutDoc, rev, doc); err != nil || !strings.Contains(string(out), `"created":true`) {
 		t.Fatalf("kb.put_doc from the computer: %s %v", out, err)
 	}
-	if len(docWrites) != 1 || docWrites[0].Extension != "example-helper" || !strings.Contains(string(docWrites[0].Params), "Recovery 80%") {
+	if len(docWrites) != 1 || docWrites[0].Extension != "example-helper" || !strings.Contains(string(docWrites[0].Params), "Recovery 50%") {
 		t.Fatalf("the doc write as the assistant got it: %+v", docWrites)
 	}
 

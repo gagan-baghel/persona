@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Switch all models (docs/assistant/model-config.md "Switch all models"). -->
+<resources>
+    <string name="settings_switch_all_open">Switch all models…</string>
+    <string name="settings_switch_all_hint">Move every default to another model source in one step.</string>
+    <string name="settings_switch_all_title">Switch all models</string>
+    <string name="settings_switch_all_intro">Changes the defaults only. Conversations keep the model they run unless you choose otherwise below. Preview first; you can undo for 10 minutes.</string>
+    <string name="settings_switch_all_group_launcher">Agents on your computers</string>
+    <string name="settings_switch_all_group_managed">Managed by Persona</string>
+    <string name="settings_switch_all_group_api">API connections</string>
+    <string name="settings_switch_all_health_limited">Limited</string>
+    <string name="settings_switch_all_health_down">Unavailable</string>
+    <string name="settings_switch_all_health_unknown">Status unknown</string>
+    <string name="settings_switch_all_model">Model</string>
+    <string name="settings_switch_all_source_default">Source\'s default model</string>
+    <string name="settings_switch_all_effort">Thinking level</string>
+    <string name="settings_switch_all_keep_effort">Keep each one\'s level</string>
+    <string name="settings_switch_all_options">Also</string>
+    <string name="settings_switch_all_include_background">Also switch background processing models</string>
+    <string name="settings_switch_all_include_background_hint">Off by default: background processing calls run frequently, and switching them to a sign-in subscription launcher can trigger rate limits or risk controls.</string>
+    <string name="settings_switch_all_legacy_background_warning">This older version cannot keep background processing models unchanged. Applying will switch them too.</string>
+    <string name="settings_switch_all_legacy_background_confirm">I understand and want to switch background processing models too.</string>
+    <string name="settings_switch_all_background_kept_badge">Kept by default</string>
+    <string name="settings_switch_all_include_overrides">Also switch uses that set their own model</string>
+    <string name="settings_switch_all_include_tiers">Also switch the active profile\'s Agent presets</string>
+    <string name="settings_switch_all_replace_balanced_tiers">Also replace balanced pools</string>
+    <string name="settings_switch_all_replace_balanced_tiers_hint">Off by default; balanced presets stay as they are. On replaces them with the chosen model too (undo restores them).</string>
+    <string name="settings_switch_all_replace_balanced_preview">Replacing balanced pools: any balanced-pool presets in the active profile will be replaced with the single model (undo restores them within 10 minutes).</string>
+    <string name="settings_switch_all_clear_routines">Make scheduled tasks with their own model follow the defaults</string>
+    <string name="settings_switch_all_follow">Make all current conversations follow the defaults</string>
+    <string name="settings_switch_all_follow_hint">Off by default. Undo does not give conversations their old model back.</string>
+    <string name="settings_switch_all_preview">Preview</string>
+    <string name="settings_switch_all_apply">Apply (%1$d)</string>
+    <string name="settings_switch_all_apply_idle">Apply</string>
+    <string name="settings_switch_all_routine_follows">Follows defaults · %1$s</string>
+    <string name="settings_switch_all_nothing">Nothing to change: everything already uses this model.</string>
+    <string name="settings_switch_all_undo">Undo</string>
+    <string name="settings_switch_all_undone">Switch undone.</string>
+    <string name="settings_switch_all_conflict">The models changed since they were loaded. They are up to date now: preview again.</string>
+    <string name="settings_switch_all_undo_expired">The 10 minutes to undo this switch have passed.</string>
+    <string name="settings_switch_all_undo_conflict">The models changed after the switch, so it cannot be undone as it was. Change them on this page.</string>
+    <plurals name="settings_switch_all_done">
+        <item quantity="one">Switched %1$d.</item>
+        <item quantity="other">Switched %1$d.</item>
+    </plurals>
+    <plurals name="settings_switch_all_changes">
+        <item quantity="one">%1$d to change</item>
+        <item quantity="other">%1$d to change</item>
+    </plurals>
+    <plurals name="settings_switch_all_conversations">
+        <item quantity="one">%1$d conversation will follow the defaults</item>
+        <item quantity="other">%1$d conversations will follow the defaults</item>
+    </plurals>
+    <plurals name="settings_switch_all_background_skipped">
+        <item quantity="one">Background processing kept unchanged (%1$d)</item>
+        <item quantity="other">Background processing kept unchanged (%1$d)</item>
+    </plurals>
+    <plurals name="settings_switch_all_skipped">
+        <item quantity="one">%1$d left as it is</item>
+        <item quantity="other">%1$d left as they are</item>
+    </plurals>
+    <string name="settings_switch_all_directions_title">Direction leads</string>
+    <string name="settings_switch_all_directions_desc">A pinned direction keeps its model for the lead and the Agents it starts. Switch all models skips it.</string>
+    <string name="settings_switch_all_directions_empty">No direction leads yet.</string>
+    <string name="settings_switch_all_direction_follows">Follows the defaults</string>
+    <string name="settings_switch_all_direction_pin">Pin</string>
+    <string name="settings_switch_all_direction_edit">Edit</string>
+    <string name="settings_switch_all_direction_unpin">Follow the defaults</string>
+    <string name="settings_switch_all_direction_save">Save</string>
+    <string name="settings_switch_all_direction_cancel">Cancel</string>
+    <string name="settings_switch_all_direction_source">Pin to source</string>
+    <string name="settings_switch_all_direction_launchers_only">Only Agent launchers can be pinned to a direction.</string>
+    <string name="settings_switch_all_direction_pin_saved">Pinned “%1$s” to %2$s</string>
+    <string name="settings_switch_all_direction_pin_cleared">“%1$s” now follows the global defaults</string>
+    <string name="settings_switch_all_pinned_badge">Pinned, skipped</string>
+    <plurals name="settings_switch_all_pinned_directions">
+        <item quantity="one">%1$d pinned direction</item>
+        <item quantity="other">%1$d pinned directions</item>
+    </plurals>
+    <plurals name="settings_switch_all_pinned_conversations">
+        <item quantity="one">%1$d pinned conversation</item>
+        <item quantity="other">%1$d pinned conversations</item>
+    </plurals>
+    <string name="settings_switch_all_will_skip_both">Pinned to skip — directions: %1$d, conversations: %2$d</string>
+    <plurals name="settings_switch_all_will_skip_directions">
+        <item quantity="one">Will skip %1$d pinned direction</item>
+        <item quantity="other">Will skip %1$d pinned directions</item>
+    </plurals>
+    <plurals name="settings_switch_all_will_skip_conversations">
+        <item quantity="one">Will skip %1$d pinned conversation</item>
+        <item quantity="other">Will skip %1$d pinned conversations</item>
+    </plurals>
+    <plurals name="settings_switch_all_pinned_skipped">
+        <item quantity="one">Pinned, skipped (%1$d)</item>
+        <item quantity="other">Pinned, skipped (%1$d)</item>
+    </plurals>
+    <string name="settings_switch_all_quota_left">%1$d%% left</string>
+    <string name="settings_switch_all_role_main">Main conversation</string>
+    <string name="settings_switch_all_role_supervisor">Supervisor</string>
+    <string name="settings_switch_all_picked_at">Model set %1$s</string>
+    <string name="settings_switch_all_launcher_change">New launcher next turn</string>
+    <string name="settings_switch_all_other_engine">Hands off next message</string>
+    <string name="settings_switch_all_across_title">Follow the defaults to another kind of agent</string>
+    <string name="settings_switch_all_across_hint">When the defaults move to another kind of agent (Claude Code to Codex, say), the main conversation and the supervisors that follow them are handed off on their next message. Off: they stay on their agent.</string>
+    <string name="settings_switch_all_across_needs_segments">Needs conversation segments, which are off on this server. Until they are on, conversations stay on their agent.</string>
+    <string name="settings_switch_all_across_save_failed">Couldn\'t save: %1$s</string>
+    <string name="settings_switch_all_mode_single">Single source</string>
+    <string name="settings_switch_all_mode_balanced">Balanced pool</string>
+    <string name="settings_switch_all_balanced_intro">Choose 2–3 sources (at least 2 Agent launchers or managed sources) to pace work across them by remaining quota. If no model profile is active, one is created and removed if you undo.</string>
+    <string name="settings_switch_all_balanced_min_hint">Choose 2–3 sources, including at least 2 launcher or managed sources.</string>
+    <string name="settings_switch_all_balanced_tiers_included">Always included in Balanced pool mode.</string>
+    <string name="settings_switch_all_balanced_pool_badge">Balanced pool</string>
+    <string name="settings_switch_all_will_create_profile">Will create and activate the “%1$s” profile (removed if you undo).</string>
+    <string name="settings_switch_all_pick_source_app">Chosen in the conversation</string>
+    <string name="settings_switch_all_pick_source_start">Started on this model</string>
+    <string name="settings_switch_all_pick_source_tier">Started on a tier</string>
+    <string name="settings_switch_all_pick_source_switch">Set by a conversation switch</string>
+    <string name="settings_switch_all_pick_source_chat">Set by a chat command</string>
+    <string name="settings_switch_all_pick_source_last_good">Put back on the last working setting</string>
+</resources>

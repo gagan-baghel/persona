@@ -1,0 +1,9 @@
+{
+  "help": "Defaults to the local hub (~/.persona/hub.json). For another hub, use --hub or PERSONA_TODO_HUB with a token from --token-file or PERSONA_TODO_TOKEN. Use a unique ID prefix or bind a directory. Notes append by default.",
+  "token": "Cannot read the paired device token.",
+  "invalid": "Invalid cwd-todos.json. Check the file before changing bindings.",
+  "unbound": "No to-do is bound here. Use bind <id> first.",
+  "missing": "No matching to-do.",
+  "ambiguous": "More than one to-do matches. Use a longer ID.",
+  "created": "Created {id}, but could not bind the directory. Use bind to retry."
+}

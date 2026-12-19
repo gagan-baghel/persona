@@ -26,6 +26,15 @@ describe("⌘B, the right panel", () => {
     expect(panelToggle(null, null, here)).toBeNull();
     expect(panelToggle(null, null, undefined, "/code")).toBeNull();
   });
+  it("opens the conversation's overview, the workspace's first tab, with the right-hand workspace on (#30419)", () => {
+    const overview: Panel = { kind: "overview", mid: "m1", sid: "s1" };
+    expect(panelToggle(null, null, here, "/code", true)).toEqual({ open: overview });
+    expect(panelToggle(null, null, here, undefined, true)).toEqual({ open: overview });
+    expect(panelToggle(null, null, undefined, "/code", true)).toBeNull();
+    // the one closed last still comes back first, an overview only on its own conversation
+    expect(panelToggle(null, files, here, "/code", true)).toEqual({ open: files });
+    expect(panelToggle(null, overview, { mid: "m1", sid: "s2" }, "/code", true)).toEqual({ open: { kind: "overview", mid: "m1", sid: "s2" } });
+  });
 });
 
 describe("⌘J, terminal ⇄ chat", () => {

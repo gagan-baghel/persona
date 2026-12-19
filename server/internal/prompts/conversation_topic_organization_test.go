@@ -4,6 +4,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 func TestConversationTopicOrganizationGoldens(t *testing.T) {
@@ -20,7 +22,7 @@ func TestConversationTopicOrganizationGoldens(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := RenderConversationTopicOrganization(ConversationTopicOrganization{Language: tc.language})
+			got := RenderConversationTopicOrganization(ConversationTopicOrganization{Language: tc.language, ProgressLimit: assistantwire.ConversationTopicOrganizerProseTopicsMax})
 			if want := strings.TrimSuffix(string(raw), "\n"); got != want {
 				t.Fatalf("prompt differs from golden:\n%s\nwant:\n%s", got, want)
 			}

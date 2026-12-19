@@ -50,9 +50,7 @@ func (c *lru[K, V]) put(k K, v V) {
 	}
 	c.items[k] = c.order.PushFront(&lruItem[K, V]{key: k, val: v})
 	for c.max > 0 && c.order.Len() > c.max {
-		el := c.order.Back()
-		c.order.Remove(el)
-		delete(c.items, el.Value.(*lruItem[K, V]).key)
+		c.removeOldest()
 	}
 }
 
@@ -66,3 +64,12 @@ func (c *lru[K, V]) delete(k K) {
 }
 
 func (c *lru[K, V]) len() int { return c.order.Len() }
+
+// removeOldest removes the least recently used entry from a nonempty cache.
+func (c *lru[K, V]) removeOldest() V {
+	el := c.order.Back()
+	c.order.Remove(el)
+	item := el.Value.(*lruItem[K, V])
+	delete(c.items, item.key)
+	return item.val
+}

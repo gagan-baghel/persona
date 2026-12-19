@@ -239,7 +239,7 @@ func TestWindowsPortableMessageSelection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeEnv(t)
 			setTerminalLanguage(t, tc.env)
-			state := &serviceState{Manager: "schtasks", Unit: taskName, File: filepath.Join(f.home, "task.xml"), Active: "registered"}
+			state := &serviceState{Manager: "schtasks", Unit: taskName, File: filepath.Join(f.home, "task.xml"), Installed: true, Active: "registered"}
 			var out strings.Builder
 			taskText(state, func(format string, args ...any) { fmt.Fprintf(&out, format+"\n", args...) })
 			want := languageText(tc.want,

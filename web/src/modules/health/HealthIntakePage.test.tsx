@@ -43,6 +43,11 @@ vi.mock("../../lib/store", async (orig) => {
 import { healthIntakePath, healthIntakeState, strengthPath, strengthState } from "../../lib/health-intake-ui";
 import { HealthIntakePage, isStrength, kindOf } from "./HealthIntakePage";
 import { t } from "../../i18n";
+import { writeHealthWorkspaceLab } from "../../lib/labs-health-workspace";
+import { registerModule } from "../../core/module-host";
+import { health } from "./module";
+
+registerModule(health);
 
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;
@@ -55,8 +60,8 @@ let root: Root;
 const settle = async () => {
   for (let i = 0; i < 10; i++) await act(async () => { await Promise.resolve(); });
 };
-const open = async (path: string) => {
-  history.replaceState(null, "", path);
+const open = async (path: string, state: object | null = null) => {
+  history.replaceState(state, "", path);
   await act(async () => root.render(<HealthIntakePage onToggleSidebar={() => {}} />));
   // the page's renderer is a chunk of its own: wait for its first draw
   await vi.waitFor(() => expect(host.textContent).toContain("drawn"), { timeout: 20000 });
@@ -70,6 +75,7 @@ beforeAll(async () => {
 }, 120_000);
 
 beforeEach(() => {
+  writeHealthWorkspaceLab(true);
   hub.calls.length = 0;
   hub.listeners.clear();
   host = document.createElement("div");
@@ -79,6 +85,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  writeHealthWorkspaceLab(false);
   host.remove();
   vi.useRealTimers();
 });
@@ -120,10 +127,19 @@ describe("the page", () => {
     expect(host.textContent).toContain("drawn 2");
   });
 
+  it("returns to the originating Health entry, including its message target and dashboard state", async () => {
+    history.replaceState({ healthDashboard: true }, "", "/health/chat-1?at=message");
+    history.pushState(null, "", healthIntakePath("water"));
+    await open(healthIntakePath("water"), { extensionBack: "/health/chat-1?at=message" });
+    await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("health.title")}"]`)!.click());
+    await vi.waitFor(() => expect(location.pathname + location.search).toBe("/health/chat-1?at=message"));
+    expect(history.state.healthDashboard).toBe(true);
+  });
+
   it("has a way back to the Health home, and another page of the app does not listen for health_intake", async () => {
     await open(healthIntakePath("water"));
     act(() => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("health.title")}"]`)!.click());
-    expect(location.pathname).toBe("/health/new");
+    expect(location.pathname).toBe("/health");
     act(() => root.unmount());
     root = createRoot(host);
     hub.listeners.clear();
@@ -172,10 +188,10 @@ describe("the strength training pages", () => {
     const draft = JSON.stringify({ page: "strength.edit", draft: "00000000-0000-4000-8000-000000000001", rev: 1 });
     const path = `/extension/-health-intake/pages?state=${encodeURIComponent(draft)}`;
     // opened from a chat: the chat's entry is under it
-    history.replaceState(null, "", "/persona/chat-1");
+    history.replaceState({ healthDashboard: true }, "", "/health/chat-1?at=message");
     history.pushState(null, "", path);
     const back = vi.spyOn(history, "back").mockImplementation(() => {});
-    await open(path);
+    await open(path, { extensionBack: "/health/chat-1?at=message" });
     expect(host.querySelector("h1")?.textContent).toBe("Adjust");
     await act(async () => host.querySelector<HTMLButtonElement>("button:not([aria-label])")!.click());
     await settle();
@@ -187,7 +203,32 @@ describe("the strength training pages", () => {
     await open(path);
     await act(async () => host.querySelector<HTMLButtonElement>("button:not([aria-label])")!.click());
     await settle();
-    expect(location.pathname).toBe("/health/new");
+    expect(location.pathname).toBe("/health");
     length.mockRestore();
+  });
+});
+
+describe("the original Health detail return", () => {
+  it("keeps the header's original destination even with a Health chat behind the page", async () => {
+    writeHealthWorkspaceLab(false);
+    await open(healthIntakePath("water"), { extensionBack: "/health/chat-1" });
+    act(() => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("health.title")}"]`)!.click());
+    expect(location.pathname).toBe("/health/new");
+  });
+
+  it("uses the original standalone close when the browser switches layouts while a detail is open", async () => {
+    const draft = JSON.stringify({ page: "strength.edit", draft: "00000000-0000-4000-8000-000000000001", rev: 1 });
+    const path = `/extension/-health-intake/pages?state=${encodeURIComponent(draft)}`;
+    const length = vi.spyOn(history, "length", "get").mockReturnValue(1);
+    try {
+      await open(path);
+      writeHealthWorkspaceLab(false);
+      await act(async () => host.querySelector<HTMLButtonElement>("button:not([aria-label])")!.click());
+      await settle();
+      expect(drawn().at(-1)?.body).toMatchObject({ action: "save" });
+      expect(location.pathname).toBe("/health/new");
+    } finally {
+      length.mockRestore();
+    }
   });
 });

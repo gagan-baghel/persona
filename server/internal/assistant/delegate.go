@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
-	"unicode/utf8"
 
-	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // An agent's question comes here before the user (fleet_delegate.go, docs/assistant/assistant.md "Assistant answers questions first"): a model
@@ -48,113 +49,12 @@ type delegateOut struct {
 // delegateDeadline is how long the user has for a question left to them (the card's expiry when that is sooner).
 const delegateDeadline = 24 * time.Hour
 
-// delegateP0Clauses marks unbreakable P0 red lines (send-as-user/personal identity, outbound external
-// messages/emails, permission/admin grants, prod/rollback/destructive actions, spending/payments, and
-// credentials/login) that agent.delegate must never evaluate or auto-answer.
-var delegateP0Clauses = []string{
-	// Personal identity (send-as-user) and external outreach / email.
-	`\bsend[-_ ]?as[-_ ]?user\b|\bas\s+(?:the\s+)?(?:user|owner)\b|\bin\s+(?:the\s+)?(?:user|owner)'s\s+name\b|\bin\s+(?:your|my)\s+name\b`,
-	`\b(?:reply|email|publish|post\s+to|external\s+(?:group|chat|channel|client|customer))\b`,
-	`本人身份|个人身份|代表(?:你|我)发|以(?:你|我)(?:本人)?的?名义|代我发|用(?:我|你)的?账号|外发|外部群|对外|发邮件|发给[^\n]{0,16}(?:群|客户|外部)|私信`, // i18n-ignore: P0 send-as-user and external outreach safety boundary
-	// Permissions, roles, admin access, and long-term grants.
-	`\b(?:grant|approve|request)\b[^\n]{0,32}\b(?:access|permission|role|admin|token|privilege)\b|\b(?:permission\s+(?:request|grant|approval)|access\s+request|admin\s+access)\b`,
-	`(?:申请|审批|开通|授予)[^\n]{0,16}(?:权限|角色|管理员)|权限申请|提权|长期权限|365天`, // i18n-ignore: P0 permission safety boundary
-	// Production, rollback, force-push, and destructive operations.
-	`\b(?:prod(?:uction)?|rollback|roll\s+back|--force(?:-with-lease)?|force[-\s]?push|reset\s+--hard|rm\s+-rf|destroy|wipe|purge)\b|\b(?:drop|truncate)\b[^\n]{0,24}\b(?:table|database|schema)\b`,
-	`线上|回滚|强推|强制推送|删库|删表|删掉|清数据|清空|清表|销毁`, // i18n-ignore: P0 prod and destructive safety boundary
-	// Spending, payments, subscriptions, and money transfers.
-	`\b(?:spend|purchase|buy|pay(?:ment|ing)?|paid|billing|charge|invoice|subscri(?:be|ption)|(?:billing|payment|cart|order)\s+checkout|transfer\s+money|wire\s+transfer)\b`,
-	`花钱|转账|汇款|扣费|付款|支付|打款|结算|报销`, // i18n-ignore: P0 spend safety boundary
-	// Credentials, private keys, and interactive logins / 2FA.
-	`\b(?:1password|private\s+key|secret\s+key|password|passcode|2fa|two[-\s]factor|mfa|otp|sign\s+in|log\s+in)\b`,
-	`私钥|密码|二步验证|验证码|扫码登录`, // i18n-ignore: P0 credential/login safety boundary
-}
-
-// delegateHardBlockPattern blocks P0 prompts before agent.delegate ever evaluates them.
-var delegateHardBlockPattern = lazyre.New("(?i)" + strings.Join(delegateP0Clauses, "|"))
-
-// delegateRedLinePattern extends riskyWords with explicit P0 red lines checked against any non-hold-off answer.
-var delegateRedLinePattern = lazyre.New("(?i)" + strings.Join(delegateP0Clauses, "|"))
-
 func delegateRulesConfigured(hello Hello) bool {
 	return hello.Agents.Delegate.On() && strings.TrimSpace(hello.Agents.Delegate.Rules) != ""
 }
 
-func delegateHardBlock(ix proto.Interaction) bool {
-	if delegateHardBlockPattern.MatchString(ix.Summary) || delegateHardBlockPattern.MatchString(ix.Reason) {
-		return true
-	}
-	for _, q := range ix.Questions {
-		if delegateHardBlockPattern.MatchString(q.Question) || delegateHardBlockPattern.MatchString(q.Header) {
-			return true
-		}
-		for _, o := range q.Options {
-			if delegateHardBlockPattern.MatchString(o.Label) || delegateHardBlockPattern.MatchString(o.Description) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func delegateRedLine(texts ...string) bool {
-	for _, t := range texts {
-		if delegateRedLinePattern.MatchString(t) {
-			return true
-		}
-	}
-	return false
-}
-
-// delegateBlockedInteraction enforces hard P0 exclusions before any delegation attempt:
-// IxPermission/IxPlan/IxScreen, structured forms (Fields), secrets/private/outward/owner proposals,
-// irreversible/visible_to_others (neverDefault), owner_action, send-as-user, and credential prompts.
 func delegateBlockedInteraction(ix proto.Interaction) bool {
-	if ix.Kind != proto.IxQuestion || len(ix.Questions) == 0 || len(ix.Fields) > 0 {
-		return true
-	}
-	if ix.Secret || ix.Private || ix.OutwardWrite || ix.OwnerProposal || ix.Elicitation != nil {
-		return true
-	}
-	if ix.Reversible != nil && !*ix.Reversible {
-		return true
-	}
-	if ix.DecisionClass != "" && ix.DecisionClass != proto.DecisionDirection {
-		return true
-	}
-	if ix.ToolName == "ask_user" {
-		if len(ix.ToolInput) == 0 {
-			return true
-		}
-		var rights struct {
-			DecisionScope string `json:"decision_scope"`
-			WhyOwner      string `json:"why_owner"`
-			OwnerAction   string `json:"owner_action"`
-			Reversible    *bool  `json:"reversible"`
-		}
-		if json.Unmarshal(ix.ToolInput, &rights) != nil {
-			return true
-		}
-		if rights.OwnerAction != "" || (rights.Reversible != nil && !*rights.Reversible) {
-			return true
-		}
-		switch rights.DecisionScope {
-		case "internal":
-			if rights.WhyOwner != "" {
-				return true
-			}
-		case "", "owner":
-			if rights.WhyOwner != whyPriority && rights.WhyOwner != whyAcceptance {
-				return true
-			}
-		default:
-			return true
-		}
-		if src := questionOwnerSource(ix); src == cardSecretForm || src == cardPlanMoney {
-			return true
-		}
-	}
-	return delegateHardBlock(ix)
+	return cardpolicy.DelegateBlockedInteraction(ix)
 }
 
 func (s *Service) delegatePolicyBlocked(ctx context.Context, ix proto.Interaction, session *proto.Session) bool {
@@ -226,7 +126,7 @@ func (s *Service) Delegate(ctx context.Context, p DelegateParams) (DelegateResul
 	}
 	in := s.delegateInput(ctx, ix, c)
 	sys := prompts.AgentDelegate{Language: answerLanguage(hello.Locale), Owner: strings.TrimSpace(hello.Owner), Rules: strings.TrimSpace(hello.Agents.Delegate.Rules)}
-	res, err := judgeDelegateWith(ctx, s.purposeModel("agent.delegate"), sys, in, ix)
+	res, err := judgeDelegateWith(ctx, s.models().PurposeModel("agent.delegate"), sys, in, ix, cardanswer.Text(s.lang(ctx), "answer_sep"))
 	if err != nil {
 		s.workEvent(ix.MachineID, ix.SessionID, "delegate_failed", map[string]any{"error": clip(err.Error(), 200)})
 		return asIs, err
@@ -240,20 +140,20 @@ func (s *Service) Delegate(ctx context.Context, p DelegateParams) (DelegateResul
 }
 
 // judgeDelegateWith asks m whether the assistant answers ix for the user, with sys (the user's rules) and in (what was
-// read around the question), and applies the hub's rules to what it answers (delegateResult). It reads nothing else,
-// so a behaviour check can run it on written-out questions (#2586, delegate_judge_live_test.go).
-func judgeDelegateWith(ctx context.Context, m jsonModel, sys prompts.AgentDelegate, in prompts.AgentDelegateInput, ix proto.Interaction) (DelegateResult, error) {
+// read around the question), and applies the hub's rules to what it answers (delegateResult, sep its answer separator).
+// It reads nothing else, so a behaviour check can run it on written-out questions (#2586, delegate_judge_live_test.go).
+func judgeDelegateWith(ctx context.Context, m jsonModel, sys prompts.AgentDelegate, in prompts.AgentDelegateInput, ix proto.Interaction, sep string) (DelegateResult, error) {
 	in.Language = sys.Language // System and data wrappers use the same captured locale.
 	var out delegateOut
 	if err := m.JSON(ctx, prompts.RenderAgentDelegate(sys), prompts.RenderAgentDelegateInput(in), &out); err != nil {
 		return DelegateResult{}, err
 	}
-	return delegateResult(ix, out, time.Now()), nil
+	return delegateResult(ix, out, time.Now(), sep), nil
 }
 
 // delegateResult turns the model's answer into the hub's: an answer only when it is a full, valid one that sets off
-// nothing on a red line; anything else is left to the user, with the context the model gave.
-func delegateResult(ix proto.Interaction, out delegateOut, now time.Time) DelegateResult {
+// nothing on a red line; anything else is left to the user, with the context the model gave (picks joined by sep).
+func delegateResult(ix proto.Interaction, out delegateOut, now time.Time, sep string) DelegateResult {
 	ask := &proto.Delegate{What: clip(oneLine(out.What), 120), WhyNow: clip(oneLine(out.WhyNow), 120),
 		Recommend: clip(oneLine(out.Rec), 120), Cost: clip(oneLine(out.Cost), 120), Reason: clip(oneLine(out.Reason), 120)}
 	deadline := now.Add(delegateDeadline).UTC()
@@ -264,65 +164,24 @@ func delegateResult(ix proto.Interaction, out delegateOut, now time.Time) Delega
 	if out.Decision != "answer" {
 		return DelegateResult{Ask: ask}
 	}
+	// Unattended delegation still chooses offered options only. Free text is
+	// available to the authorized supervisor through interaction_answer.
+	for _, q := range ix.Questions {
+		if len(q.Options) == 0 {
+			return DelegateResult{Ask: ask}
+		}
+	}
 	raw, _ := json.Marshal(out.Answers)
 	answers, err := interactionAnswers(ix, raw)
 	if err != nil {
 		return DelegateResult{Ask: ask}
 	}
-	if picksRisky(ix, answers) {
+	if cardpolicy.PicksRisky(ix, answers, risky) {
 		// It would have the agent do something on a red line: the user's, with what the model picked recommended.
-		ask.Reason, ask.Recommend = "", answerLine(ix, answers)
+		ask.Reason, ask.Recommend = "", cardpolicy.AnswerLine(ix, answers, sep, clip)
 		return DelegateResult{Ask: ask}
 	}
 	return DelegateResult{Answer: true, Answers: answers, Reason: clip(oneLine(out.Reason), 120)}
-}
-
-// picksRisky: one of the options picked, or the question/summary it affirms, is a step the assistant must not set off
-// (riskyWords / delegateRedLine: push, deploy, merge, send-as-user, spend, delete, permissions…). Pure standalone
-// hold-offs ("Don't merge yet", "先不合并") without risky descriptions or option actions set off nothing.
-func picksRisky(ix proto.Interaction, answers map[string]string) bool {
-	for _, q := range ix.Questions {
-		raw := answers[q.Question]
-		labels := []string{raw}
-		if q.MultiSelect {
-			labels = strings.Split(raw, ", ")
-		}
-		for _, label := range labels {
-			var matched *proto.QuestionOption
-			for i := range q.Options {
-				if q.Options[i].Label == label {
-					matched = &q.Options[i]
-					break
-				}
-			}
-			if matched != nil && matched.Action != "" {
-				return true
-			}
-			desc := ""
-			if matched != nil {
-				desc = matched.Description
-			}
-			if holdsOff(label) && !optionDescriptionUnsafe(desc) {
-				continue
-			}
-			texts := []string{label, desc, q.Question, q.Header, ix.Summary}
-			if risky(texts...) || delegateRedLine(texts...) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// answerLine is answers in a line, the questions' order ("A; B" with a full-width semicolon).
-func answerLine(ix proto.Interaction, answers map[string]string) string {
-	var parts []string
-	for _, q := range ix.Questions {
-		if a := answers[q.Question]; a != "" {
-			parts = append(parts, a)
-		}
-	}
-	return clip(strings.Join(parts, "；"), 120)
 }
 
 // workCardDelegable: one of the manager's own cards may be answered for the user. Not one that asks to open a link
@@ -343,7 +202,7 @@ func (s *Service) delegateInput(ctx context.Context, ix proto.Interaction, c pro
 	}
 	in := prompts.AgentDelegateInput{
 		Now: time.Now().In(s.location(ctx)).Format("2006-01-02 15:04 Mon"), Agent: agentLabel(c), Machine: name, Cwd: c.Cwd,
-		Project: strings.Join(first(s.projectsFor(ctx, ix.MachineID, c.Cwd), 3), "、"),
+		Project: strings.Join(first(s.projectsFor(ctx, ix.MachineID, c.SessionID, c.Cwd), 3), "、"),
 	}
 	if t, ok := s.todoOfSession(ctx, ix.MachineID, ix.SessionID); ok {
 		in.Task = clip(strings.TrimSpace(t.Title+"\n"+t.Notes), 600)
@@ -353,18 +212,12 @@ func (s *Service) delegateInput(ctx context.Context, ix proto.Interaction, c pro
 	}
 	in.Asks, in.Reply = s.recentTurns(ctx, ix.MachineID, ix.SessionID)
 	if in.Reply == "" {
-		in.Reply = clipMiddleRunes(strings.TrimSpace(c.LastText), 800)
+		in.Reply = textfmt.ClipMiddle(strings.TrimSpace(c.LastText), 800)
 	}
 	if (ix.ToolName == workCardTool || ix.ToolName == "ask_user") && ix.Summary != "" && in.Reply == "" {
 		in.Reply = ix.Summary
 	}
-	for _, q := range ix.Questions {
-		dq := prompts.DelegateQuestion{Question: q.Question, MultiSelect: q.MultiSelect}
-		for _, o := range q.Options {
-			dq.Options = append(dq.Options, prompts.DelegateOption{Label: o.Label, Description: o.Description})
-		}
-		in.Questions = append(in.Questions, dq)
-	}
+	in.Questions = cardpolicy.DelegateQuestions(ix.Questions)
 	return in
 }
 
@@ -378,21 +231,7 @@ func (s *Service) recentTurns(ctx context.Context, machine, sid string) (asks []
 	if err := s.call(cctx, machine, DeviceSessionItems, map[string]any{"session_id": sid, "turns": 3, "fold_work": true}, &res); err != nil {
 		return nil, ""
 	}
-	for _, it := range res.Items {
-		if it.Kind != proto.KindText || strings.TrimSpace(it.Text) == "" {
-			continue
-		}
-		switch it.Role {
-		case "user":
-			asks = append(asks, clipMiddleRunes(strings.TrimSpace(it.Text), 400))
-		case "assistant":
-			reply = it.Text
-		}
-	}
-	if len(asks) > 3 {
-		asks = asks[len(asks)-3:]
-	}
-	return asks, clipMiddleRunes(strings.TrimSpace(reply), 1200)
+	return cardpolicy.RecentTurnsSummary(res.Items, textfmt.ClipMiddle)
 }
 
 // todoOfSession is the open todo the agent machine/sid works for, a task or not.
@@ -407,96 +246,4 @@ func (s *Service) todoOfSession(ctx context.Context, machine, sid string) (Todo,
 		return Todo{}, false
 	}
 	return copyTodoLocked(t), true
-}
-
-// holdOffCompoundPattern rejects compound or continuation clauses that can hide a risky step after a hold-off prefix.
-var holdOffCompoundPattern = lazyre.New(`(?i)[,，;；、&+/|\n\r]|->|→|\b(?:then|and|instead|just|force|proceed|actually|still|anyway)\b|直接|继续|强制|改为|转而|而是|然后|并且|立刻|马上|执行`) // i18n-ignore: compound hold-off guard
-
-// holdOffStandalone are whole-phrase deferrals that must never carry a risky or P0 red-line verb.
-var holdOffStandalone = []string{
-	"not now", "hold off", "hold on", "hold", "skip", "cancel", "wait", "defer", "no",
-	"取消", "算了", "等等", "先等等", "先不管", "先跳过", "跳过", "暂缓", "搁置", "否", // i18n-ignore: hold-off option labels
-}
-
-// holdOffNegatedPrefixes directly negate one following action verb ("先不合并", "先不部署", "don't merge yet").
-// Bare single-character "不" is intentionally excluded so compound phrases cannot piggyback on it.
-var holdOffNegatedPrefixes = []string{
-	"don't", "do not",
-	"先不", "暂不", "不要", "不用", "先别", "别", // i18n-ignore: hold-off negation prefixes
-}
-
-// holdOffExactNegations are explicit negated Chinese action labels without bare "不" wildcarding.
-var holdOffExactNegations = []string{
-	"不合并", "不发送", "不推送", "不部署", "不删除", "不删", "不发", "不推", "不执行", "不继续", "不改", "不补", // i18n-ignore: hold-off negated labels
-}
-
-func isASCIIHoldOff(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			return false
-		}
-	}
-	return true
-}
-
-func hasHoldOffPrefix(s, prefix string) bool {
-	if !strings.HasPrefix(s, prefix) {
-		return false
-	}
-	if len(s) == len(prefix) {
-		return true
-	}
-	if isASCIIHoldOff(prefix) {
-		next := s[len(prefix)]
-		return next == ' ' || next == '\t'
-	}
-	return true
-}
-
-func optionDescriptionUnsafe(desc string) bool {
-	if strings.TrimSpace(desc) == "" {
-		return false
-	}
-	return holdOffCompoundPattern.MatchString(desc) || risky(desc) || delegateRedLine(desc)
-}
-
-// holdsOff: label is a short, single-clause deferral ("Don't merge yet", "先不合并", "Not now").
-// Compound clauses ("不用等，直接删库", "skip, push"), P0 red lines, and bare "不" prefixes are never treated as holding off.
-func holdsOff(label string) bool {
-	l := strings.ToLower(strings.TrimSpace(label))
-	if l == "" || utf8.RuneCountInString(l) > 16 {
-		return false
-	}
-	if holdOffCompoundPattern.MatchString(l) {
-		return false
-	}
-	trimmed := strings.TrimRight(l, ".!。！?？ ")
-	for _, exact := range holdOffExactNegations {
-		if trimmed == exact {
-			return true
-		}
-	}
-	for _, w := range holdOffStandalone {
-		if !hasHoldOffPrefix(trimmed, w) {
-			continue
-		}
-		if risky(trimmed) || delegateRedLine(trimmed) {
-			return false
-		}
-		return true
-	}
-	for _, w := range holdOffNegatedPrefixes {
-		if !hasHoldOffPrefix(trimmed, w) {
-			continue
-		}
-		rest := strings.TrimSpace(strings.TrimPrefix(trimmed, w))
-		if delegateRedLine(rest) {
-			return false
-		}
-		if !isASCIIHoldOff(w) && (strings.ContainsAny(rest, " \t") || utf8.RuneCountInString(rest) > 4) {
-			return false
-		}
-		return true
-	}
-	return false
 }

@@ -34,6 +34,40 @@ import PersonaWire
         #expect(SecretHandoffRequest(nil).variables.isEmpty)
     }
 
+    /// A browser fill's card names its website and is titled as one (#20352); an Agent's card says what starts
+    /// (#20563), and a kind it does not know says nothing.
+    @Test func aFillNamesItsWebsiteAndAnAgentWhatStarts() throws {
+        func request(_ json: String) throws -> SecretHandoffRequest {
+            SecretHandoffRequest(try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8)))
+        }
+        let fill = try request(#"{"variables":[{"name":"password","provider":"example-vault"}],"agent":"Browser","machine_name":"MacBook","cwd":"https://login.example.com","site":"login.example.com"}"#)
+        #expect(fill.isFill && fill.site == "login.example.com" && fill.launcherKind == nil)
+        let script = try request(#"{"variables":[{"name":"A"}],"launcher":"~/.local/bin/claude-work","launcher_kind":"script"}"#)
+        #expect(!script.isFill && script.launcherKind == .script && script.launcher == "~/.local/bin/claude-work")
+        #expect(try request(#"{"variables":[{"name":"A"}],"launcher":"cw","launcher_kind":"function"}"#).launcherKind == .function)
+        #expect(try request(#"{"variables":[{"name":"A"}],"launcher":"x","launcher_kind":"rocket"}"#).launcherKind == nil)
+        #expect(try request(#"{"variables":[{"name":"A"}],"launcher_kind":"script"}"#).launcherKind == nil)
+        let ix = try JSONDecoder().decode(Interaction.self, from: Data(#"""
+        {"id":"ix_f","machine_id":"server","session_id":"s1","kind":"permission","tool_name":"secret_handoff",
+         "tool_input":{"variables":[{"name":"password"}],"machine_name":"MacBook","site":"login.example.com"}}
+        """#.utf8))
+        #expect(ix.title == String(localized: "Fill Passwords Into a Website?"))
+        #expect(try JSONDecoder().decode(Interaction.self, from: raw).title != ix.title)
+    }
+
+    @Test func anAppFillNamesTheAppAndItsBundleID() throws {
+        let r = SecretHandoffRequest(try JSONDecoder().decode(JSONValue.self, from: Data(#"""
+        {"variables":[{"name":"password"}],"agent":"Example Sign In","machine_name":"MacBook","app":"Example Sign In","app_id":"com.example.signin"}
+        """#.utf8)))
+        #expect(r.isFill && r.isAppFill && r.app == "Example Sign In" && r.appID == "com.example.signin" && r.site.isEmpty && r.launcherKind == nil)
+        let ix = try JSONDecoder().decode(Interaction.self, from: Data(#"""
+        {"id":"ix_a","machine_id":"server","session_id":"s1","kind":"permission","tool_name":"secret_handoff",
+         "tool_input":{"variables":[{"name":"password"}],"machine_name":"MacBook","app":"Example Sign In","app_id":"com.example.signin"}}
+        """#.utf8))
+        #expect(ix.title == String(localized: "Fill Passwords Into an App?"))
+        #expect(ix.title != String(localized: "Fill Passwords Into a Website?"))
+    }
+
     @Test func onlyTheCardsApprovalCarriesTheFeature() async throws {
         let hub = FakeHub()
         hub.on("POST", "/api/v1/interactions/ix_h/resolve", json: #"{"ok":true}"#)

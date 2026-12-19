@@ -34,7 +34,7 @@ class RustCoreLifetimeTest {
                         try {
                             core.dispatch(Action.Chat("chat", ChatEvent.Latest(WireBatch(
                                 """[{"id":"1#0","seq":1,"kind":"text","text":"item"}]""",
-                                null, null, 1L, false, null, false,
+                                null, null, 1L, null, false, null, false,
                             ))))
                             core.drain("chat")
                             core.flush(0)

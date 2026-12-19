@@ -22,8 +22,10 @@ setting that is not there stops it rather than turning into nothing.
 """
 import json
 import os
+from pathlib import PurePath
 import plistlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -51,6 +53,12 @@ HEALTH_BACKGROUND = "com.apple.developer.healthkit.background-delivery"
 # "call Persona using Persona" to the app's extension. Asked only of a target whose entitlements have it, so a build
 # with the switch off is checked as before.
 SIRI = "com.apple.developer.siri"
+# The same for Meta glasses (config.json app.meta_wearables.enabled, docs/apple/meta-glasses.md): without the hotspot
+# and Wi-Fi information entitlements the glasses' camera cannot stream over Wi-Fi; without Associated Domains an https
+# callback_url never brings the Meta AI app back to Persona. Asked only of a target whose entitlements have them.
+HOTSPOT = "com.apple.developer.networking.HotspotConfiguration"
+WIFI_INFO = "com.apple.developer.networking.wifi-info"
+ASSOCIATED_DOMAINS = "com.apple.developer.associated-domains"
 
 
 def targets():
@@ -140,33 +148,61 @@ def sign(archive):
                 tmp.flush()
                 cmd += ["--entitlements", tmp.name]
             subprocess.run(cmd + [b], check=True, capture_output=True)
-        print("signed %s%s" % (os.path.relpath(b, os.path.dirname(app)), "" if ents is None else " with its entitlements"))
+        print("signed %s%s" % (PurePath(os.path.relpath(b, os.path.dirname(app))).as_posix(),
+                                "" if ents is None else " with its entitlements"))
 
 
 def signed(bundle):
-    out = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", bundle], capture_output=True).stdout
-    return plistlib.loads(out) if out.strip() else {}
+    result = subprocess.run(
+        ["codesign", "-d", "--entitlements", "-", "--xml", bundle],
+        capture_output=True,
+        timeout=120,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or b"").decode("utf-8", "replace").strip()
+        sys.exit("entitlements: codesign failed for %s (%d): %s" % (bundle, result.returncode, detail))
+    return plistlib.loads(result.stdout) if result.stdout.strip() else {}
+
+
+def _safe_extract_ipa(archive, tmp):
+    root = os.path.realpath(tmp)
+    for member in archive.infolist():
+        if ((member.external_attr >> 16) & 0o170000) == 0o120000:
+            sys.exit("entitlements: unsafe symlink member in archive: %s" % member.filename)
+        parts = os.path.normpath(member.filename).split(os.sep)
+        if member.filename.startswith(("/", "\\")) or ".." in parts or "\\" in member.filename:
+            sys.exit("entitlements: unsafe archive path: %s" % member.filename)
+        dest = os.path.realpath(os.path.join(root, member.filename))
+        if dest != root and not dest.startswith(root + os.sep):
+            sys.exit("entitlements: unsafe archive path: %s" % member.filename)
+        if member.is_dir():
+            os.makedirs(dest, exist_ok=True)
+            continue
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with archive.open(member) as src, open(dest, "wb") as dst:
+            shutil.copyfileobj(src, dst)
 
 
 def check(path):
-    exported = path.endswith((".ipa", ".pkg"))
+    clean_path = path.rstrip("/") or path
+    exported = clean_path.endswith((".ipa", ".pkg"))
     with tempfile.TemporaryDirectory() as tmp:
-        if path.endswith(".ipa"):
-            with zipfile.ZipFile(path) as z:
-                z.extractall(tmp)
+        if clean_path.endswith(".ipa"):
+            with zipfile.ZipFile(clean_path) as z:
+                _safe_extract_ipa(z, tmp)
             subprocess.run(["chmod", "-R", "u+rwX", tmp], check=True)  # zipfile drops the modes codesign reads
             app = app_bundle(os.path.join(tmp, "Payload"))
-        elif path.endswith(".pkg"):
-            subprocess.run(["pkgutil", "--expand-full", path, os.path.join(tmp, "x")], check=True, capture_output=True)
+        elif clean_path.endswith(".pkg"):
+            subprocess.run(["pkgutil", "--expand-full", clean_path, os.path.join(tmp, "x")], check=True, capture_output=True)
             found = [os.path.join(r, d) for r, ds, _ in os.walk(os.path.join(tmp, "x"))
                      for d in ds if d in ("Persona.app",)]
             if len(found) != 1:
                 sys.exit("entitlements: expected one Persona.app or Persona.app in %s" % path)
             app = found[0]
-        elif path.endswith(".xcarchive"):
-            app = app_bundle(os.path.join(path, "Products", "Applications"))
+        elif clean_path.endswith(".xcarchive"):
+            app = app_bundle(os.path.join(clean_path, "Products", "Applications"))
         else:
-            app = path
+            app = clean_path
         known = targets()
         problems = []
         for b in bundles(app):
@@ -177,8 +213,8 @@ def check(path):
                 problems.append("%s: no target builds %s" % (name, key[0]))
                 continue
             have = signed(b)
-            appid = have.get("application-identifier", "")
-            prefix = appid[:appid.index(".") + 1] if "." in appid else team_prefix(settings)
+            appid = have.get("application-identifier") or have.get("com.apple.application-identifier") or ""
+            prefix = appid[:appid.index(".") + 1] if isinstance(appid, str) and "." in appid else team_prefix(settings)
             ents = wanted(settings, prefix) or {}
             groups = have.get("keychain-access-groups", [])
             for g in ents.get("keychain-access-groups", []):
@@ -203,6 +239,14 @@ def check(path):
             if ents.get(SIRI) and not have.get(SIRI):
                 problems.append("%s: %s missing (Siri can't call Persona; enable SIRIKIT with asc_signing.py --only, "
                                 "docs/operations/release.md \"Siri calls\")" % (name, SIRI))
+            for k in (HOTSPOT, WIFI_INFO):
+                if ents.get(k) and not have.get(k):
+                    problems.append("%s: %s missing (the Meta glasses cannot stream; enable it on the App ID with "
+                                    "asc_signing.py, docs/apple/meta-glasses.md)" % (name, k))
+            for d in ents.get(ASSOCIATED_DOMAINS, []):
+                if d not in have.get(ASSOCIATED_DOMAINS, []):
+                    problems.append("%s: associated domain %s missing (the Meta AI app cannot call back; "
+                                    "docs/apple/meta-glasses.md)" % (name, d))
             for k in (k for k in APS if k in ents):
                 if k not in have:
                     problems.append("%s: %s missing (no push)" % (name, k))
@@ -224,7 +268,7 @@ def check(path):
             print(p)
         if problems:
             sys.exit("entitlements: %d problem(s) in %s" % (len(problems), path))
-        print("entitlements ok: %d bundles in %s" % (len(bundles(app)), os.path.basename(path)))
+        print("entitlements ok: %d bundles in %s" % (len(bundles(app)), os.path.basename(clean_path)))
         print("no CallKit: %d Mach-O files checked" % macho)
 
 

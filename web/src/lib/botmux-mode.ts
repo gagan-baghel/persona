@@ -1,4 +1,4 @@
-// Transcript format for visible BotMux sessions, switched by the sidebar's botmux chip (#10764).
+// Transcript format for BotMux sessions, set in Settings › Agents.
 import { useSyncExternalStore } from "react";
 
 export type BotmuxMode = "decode" | "all";

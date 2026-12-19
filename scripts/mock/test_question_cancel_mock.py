@@ -9,8 +9,17 @@ from urllib.error import URLError
 sys.path.insert(0, str(Path(__file__).parent))
 from test_todo_decisions_mock import MockHub  # noqa: E402
 
-IDS = ("ix_tests", "ix_ask_long")
 QUESTION_MODES = ("1", "actions", "swipe", "review")
+# The main conversation's long question in each mode: =swipe and =review are asks of their own, with ids of their own.
+ASK_IDS = {"1": "ix_ask_long", "actions": "ix_ask_long", "swipe": "ix_ask_long_swipe", "review": "ix_ask_long_review"}
+
+
+def ids(mode):
+    """The network tests' question and the mode's long question."""
+    return ("ix_tests", ASK_IDS[mode])
+
+
+IDS = ("ix_tests",) + tuple(sorted(set(ASK_IDS.values())))
 
 
 class CleaningMockHub(MockHub):
@@ -68,38 +77,38 @@ class QuestionCancelMockTests(unittest.TestCase):
         for row in rows:
             self.assertEqual(row["resolution"], {"cancel": True})
 
-    def skip_both(self, hub):
-        for interaction_id in IDS:
+    def skip_both(self, hub, mode):
+        for interaction_id in ids(mode):
             result = hub.request(f"/api/v1/interactions/{interaction_id}/resolve", "POST", {"cancel": True})
             self.assertEqual(result, {"ok": True})
         self.assertEqual(self.pending(hub), [])
-        self.assert_resolved(hub, IDS)
-        self.assert_ids(self.history(hub), IDS)
+        self.assert_resolved(hub, ids(mode))
+        self.assert_ids(self.history(hub), ids(mode))
 
     def test_cancel_reset_restores_both_questions_twice(self):
         for mode in QUESTION_MODES:
             with self.subTest(mode=mode), question_hub(mode, "1") as hub:
-                self.assert_pending(hub, IDS, True)
+                self.assert_pending(hub, ids(mode), True)
                 for _ in range(2):
-                    self.skip_both(hub)
+                    self.skip_both(hub, mode)
                     hub.request("/mock/reset")
-                    self.assert_pending(hub, IDS, True)
+                    self.assert_pending(hub, ids(mode), True)
                     self.assert_resolved(hub, ())
                     self.assertEqual(self.history(hub), [])
 
     def test_plain_mode_one_reset_keeps_current_behavior(self):
         with question_hub("1", "") as hub:
-            self.assert_pending(hub, IDS, False)
-            self.skip_both(hub)
+            self.assert_pending(hub, ids("1"), False)
+            self.skip_both(hub, "1")
             hub.request("/mock/reset")
             self.assert_pending(hub, (), False)
-            self.assert_resolved(hub, IDS)
-            self.assert_ids(self.history(hub), IDS)
+            self.assert_resolved(hub, ids("1"))
+            self.assert_ids(self.history(hub), ids("1"))
 
     def test_plain_actions_reset_restores_only_the_long_question(self):
         with question_hub("actions", "") as hub:
-            self.assert_pending(hub, IDS, False)
-            self.skip_both(hub)
+            self.assert_pending(hub, ids("actions"), False)
+            self.skip_both(hub, "actions")
             hub.request("/mock/reset")
             self.assert_pending(hub, ("ix_ask_long",), False)
             self.assert_resolved(hub, ("ix_tests",))

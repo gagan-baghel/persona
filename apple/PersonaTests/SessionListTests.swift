@@ -618,8 +618,8 @@ import PersonaWire
         await eventually { model.latest(key) != nil }
         #expect(model.latest(key)?.canSend == true)
         #expect(model.missingSessionReason(key) == nil)
-        #expect(hub.sent("GET", "/api/v1/sessions").contains(where: {
-            $0.query["machine_id"] == "macbook" && $0.query["session_id"] == id
+        #expect(hub.sent("GET", "/api/v1/sessions").contains(where: { (request: LocalRequest) -> Bool in
+            request.query["machine_id"] == "macbook" && request.query["session_id"] == id
         }))
     }
 
@@ -638,6 +638,42 @@ import PersonaWire
         model.landCompleteSessionList([stamped], group: key.group, manager: "assistant")
         #expect(model.latest(key)?.sessionID == id, "the open other-manager row must survive a filtered landing")
         #expect(model.latest(key)?.canSend == true)
+    }
+
+    /// The open chat of another manager keeps its space's other tabs of that manager across a filtered landing too: its
+    /// strip lists them (`siblings(of:)`, #21412). That manager's row in another space, and a row of the filter's manager
+    /// that left the list, still go; so do the kept tabs once the chat is no longer open.
+    @Test func aFilteredCompleteLandingKeepsTheOpenChatsSpaceMates() async throws {
+        let hub = FakeHub()
+        let id = UUID().uuidString.lowercased()
+        hub.on("GET", "/api/v1/sessions", json: #"{"sessions":[{"machine_id":"macbook","session_id":"\#(id)","title":"Open","manager":"m-other","state":"idle","status":"idle","space_kind":"herdr","space_id":"w1","pane_id":"w1:p1"}]}"#)
+        let key = SessionKey(group: "complete-fixture", machineID: "macbook", sessionID: id)
+        let model = await completeChatModel(hub, key: key)
+        model.open(key)
+        await eventually { model.latest(key) != nil }
+        func row(_ sid: String, manager: String, space: String, pane: String) throws -> Session {
+            var s = try JSON.decoder.decode(Session.self, from: Data(#"{"machine_id":"macbook","session_id":"\#(sid)","title":"\#(sid)","manager":"\#(manager)","state":"working","status":"working","space_kind":"herdr","space_id":"\#(space)","pane_id":"\#(pane)"}"#.utf8))
+            s.group = key.group
+            return s
+        }
+        let mate = try row("mate", manager: "m-other", space: "w1", pane: "w1:p2")
+        let elsewhere = try row("elsewhere", manager: "m-other", space: "w2", pane: "w2:p1")
+        let mine = try row("mine", manager: "assistant", space: "w1", pane: "w1:p3")
+        let open = try #require(model.latest(key))
+        model.applySessions([key.machineRef: [open, mate, elsewhere, mine]])
+        var main = try JSON.decoder.decode(Session.self, from: Data(#"{"machine_id":"server","session_id":"main","title":"Persona","assistant":true,"manager":"assistant","state":"idle","status":"idle"}"#.utf8))
+        main.group = key.group
+
+        model.landCompleteSessionList([main], group: key.group, manager: "assistant")
+        #expect(model.latest(key) != nil, "the open other-manager chat stays")
+        #expect(model.latest(mate.key) != nil, "its space's other tab of the same manager stays")
+        #expect(model.siblings(of: key).map(\.sessionID).contains("mate"))
+        #expect(model.latest(elsewhere.key) == nil, "that manager's row in another space goes")
+        #expect(model.latest(mine.key) == nil, "a row of the filter's manager that left the list goes")
+
+        model.openChat = nil
+        model.landCompleteSessionList([main], group: key.group, manager: "assistant")
+        #expect(model.latest(mate.key) == nil, "the kept tab goes once the chat is no longer open")
     }
 
     /// A held row of the landing's own manager that left the list, or any held row on an unfiltered landing, still drops

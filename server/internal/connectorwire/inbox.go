@@ -2,8 +2,28 @@ package connectorwire
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
+
+// ContentCoverage describes the worst extracted visibility across the item's new activity batch
+// (`opaque` > `partial` > `full`). Empty means unspecified (for older connectors or unclassified sources).
+type ContentCoverage string
+
+// Coverage levels for extracted message content.
+const (
+	ContentCoverageUnknown ContentCoverage = ""
+	ContentCoverageFull    ContentCoverage = "full"
+	ContentCoveragePartial ContentCoverage = "partial"
+	ContentCoverageOpaque  ContentCoverage = "opaque"
+)
+
+// Known reports whether c is one of the classified coverage levels ("" is unspecified).
+func (c ContentCoverage) Known() bool {
+	return c == ContentCoverageFull || c == ContentCoveragePartial || c == ContentCoverageOpaque
+}
 
 // Tier is the inbox's tier a connector's rules decide for a thing (InboxThing.Tier).
 type Tier string
@@ -18,8 +38,45 @@ const (
 // Known says whether t is one of the tiers ("" is not: it leaves the tier to the model).
 func (t Tier) Known() bool { return t == TierAction || t == TierFYI || t == TierNoise }
 
+// OncallSeverity is the structured severity of an oncall notice (P0 or P1).
+type OncallSeverity string
+
+const (
+	OncallSeverityP0 OncallSeverity = "P0"
+	OncallSeverityP1 OncallSeverity = "P1"
+)
+
+// Known reports whether s is a supported oncall severity.
+func (s OncallSeverity) Known() bool { return s == OncallSeverityP0 || s == OncallSeverityP1 }
+
+// OncallSignal carries structured oncall alert attributes from a verified built-in Feishu card.
+type OncallSignal struct {
+	Severity   OncallSeverity `json:"severity"`
+	SenderApp  string         `json:"sender_app,omitempty"`
+	SenderName string         `json:"sender_name,omitempty"`
+	Chat       string         `json:"chat_id,omitempty"`
+	ChatName   string         `json:"chat_name,omitempty"`
+	TicketRef  string         `json:"ticket_ref,omitempty"`
+	Assigned   bool           `json:"assigned,omitempty"`
+	Mentioned  bool           `json:"mentioned,omitempty"`
+	SentAt     time.Time      `json:"sent_at,omitzero"`
+}
+
+// OncallSourceCandidate records a Feishu bot that recently sent the owner a structured P0/P1 card,
+// used only to pre-fill trusted source options in Settings without enabling calls automatically.
+type OncallSourceCandidate struct {
+	SenderApp  string `json:"sender_app"`
+	SenderName string `json:"sender_name,omitempty"`
+	Chat       string `json:"chat_id,omitempty"`
+	ChatName   string `json:"chat_name,omitempty"`
+}
+
+// ConnectorCommitOID is an observed Git commit object ID (SHA), not an entity ID. Empty means unknown.
+type ConnectorCommitOID string
+
 // Done reasons of an InboxThing (the inbox item's done_by).
 const (
+	// DoneRead means the thread is over without the user: merged, closed, the request withdrawn.
 	DoneRead    = "read"    // over without the user: merged, closed, the request withdrawn
 	DoneReplied = "replied" // the user answered (here or elsewhere)
 )
@@ -28,22 +85,44 @@ const (
 // item per thread gathers its later moves until the user deals with it; a move after that starts a new item. What
 // happens to an item afterwards (triage, the AI twin, done, kept for a while) is the hub's, the same for every source.
 type InboxThing struct {
+	ReleaseEntity        *ReleaseEntity `json:"release_entity,omitempty"`
+	ReleaseLegacyThreads []string       `json:"release_legacy_threads,omitempty"`
 	// Thread is the connector's stable key of the thread ("example-org/example-repo#12").
 	Thread string `json:"thread"`
 	// Kind is the connector's kind of thing ("review_requested"): prompts/inbox/kinds/<id>.md tells the models
 	// what it means; Label is the row's tag for people ("review requested").
-	Kind    string `json:"kind"`
-	Label   string `json:"label,omitempty"`
-	Title   string `json:"title,omitempty"`
-	Sender  string `json:"sender,omitempty"`  // who made the newest move
-	Preview string `json:"preview,omitempty"` // the newest move in a line
+	Kind         string        `json:"kind"`
+	Label        string        `json:"label,omitempty"`
+	Title        string        `json:"title,omitempty"`
+	Sender       string        `json:"sender,omitempty"` // who made the newest move
+	PreviewMedia []ThreadMedia `json:"preview_media,omitempty"`
+	Preview      string        `json:"preview,omitempty"` // the newest move in a line
+	// LastText is the newest message's full text, at most 4000 characters. Watch rules and source pre-filters look for
+	// their keywords and @ mentions in it, so a word past Preview's short line still matches; without it they use
+	// Preview. Preview stays what the Inbox row shows. Optional: an older hub ignores it.
+	LastText  string `json:"last_text,omitempty"`
+	Mentioned bool   `json:"mentioned,omitempty"`
+	// Context is the thread as text, for triage, drafting and the AI twin.
 	Context string `json:"context,omitempty"` // the thread as text, for triage, drafting and the AI twin
+	// ContentCoverage classifies the worst extracted visibility across the item's new activity batch
+	// (opaque > partial > full; empty means unspecified).
+	ContentCoverage ContentCoverage `json:"content_coverage,omitempty"`
+	// ContentCoverageReason gives a short machine code when ContentCoverage is partial or opaque
+	// (for example card_title_only, card_truncated, card_partial_blocks, card_opaque, media_only).
+	ContentCoverageReason string `json:"content_coverage_reason,omitempty"`
 	// At is when the newest move happened; Last marks it, and a different Last adds to the open item.
 	At   time.Time `json:"at,omitempty"`
 	Last string    `json:"last,omitempty"`
-	URL  string    `json:"url,omitempty"` // the thread on the web, opened in the app
+	// LegacyLast is the cursor the previous connector program would have written for this activity
+	// (the official GitHub package before the built-in). An open item still holding it can take Last
+	// without counting a move. Optional: an older hub ignores it.
+	LegacyLast string `json:"legacy_last,omitempty"`
+	URL        string `json:"url,omitempty"` // the thread on the web, opened in the app
 	// ThreadState is the observed lifecycle of a GitHub pull request: open, closed or merged.
 	ThreadState string `json:"thread_state,omitempty"`
+	// HeadOID is the pull request's current head when the source already read its details. It lets an associated
+	// criterion evidence observation reuse that response instead of making another provider request.
+	HeadOID ConnectorCommitOID `json:"head_oid,omitempty"`
 	// OpenURL is a link the system opens instead (sms:…: "Reply in Messages"), kept apart from URL.
 	OpenURL string `json:"open_url,omitempty"`
 	// ReplyTo says where a reply goes and who sees it ("Comment on example-org/example-repo#12 (anyone who can see the repo)");
@@ -63,6 +142,10 @@ type InboxThing struct {
 	// in a responsibility role. The built-in Lark source uses it to override
 	// sender mutes only; chat mutes and already handled state still apply.
 	OwnerAssigned bool `json:"owner_assigned,omitempty"`
+	// Oncall holds structured oncall alert metadata extracted from a trusted built-in Feishu card.
+	Oncall *OncallSignal `json:"oncall,omitempty"`
+	// OncallCandidate identifies a bot that recently sent a structured P0/P1 card (for Settings pre-fill only).
+	OncallCandidate *OncallSourceCandidate `json:"oncall_candidate,omitempty"`
 	// Rules are the user's own triage rules for this thing, in their words (a source's or an account's): when set
 	// the model gets them instead of the hub's inbox.rules; the default criteria stay underneath. "" uses inbox.rules.
 	Rules string `json:"rules,omitempty"`
@@ -91,7 +174,104 @@ type InboxThing struct {
 	// OwnerPromise is an observation from the built-in Lark CLI pilot. The
 	// assistant consumes it before admitting an ordinary Inbox item.
 	OwnerPromise *OwnerPromise `json:"owner_promise,omitempty"`
+	// OwnerResponse is what the user did in the source after the thread's newest incoming messages, reported as
+	// evidence: the hub decides whether it settles the item (docs/assistant/inbox.md "Handled elsewhere"). Optional;
+	// a hub that does not know it behaves as before.
+	OwnerResponse *OwnerResponse `json:"owner_response,omitempty"`
+	// Channel is the conversation of the connector the thing came from (a chat, a mailbox, a webhook), when one
+	// connector fronts several: the item keeps and lists it, so the apps can group by it and an Inbox scope can name
+	// it (docs/assistant/inbox.md "Channels and scopes"). Optional; one that does not hold (ThingChannel.Usable) is none.
+	Channel *ThingChannel `json:"channel,omitempty"`
 }
+
+// OwnerResponseKind is what the user did in the source (OwnerResponse.Kind): a closed set. A kind this hub does not
+// know is not evidence (Known).
+type OwnerResponseKind string
+
+// Kinds of an OwnerResponse.
+const (
+	OwnerResponseReply    OwnerResponseKind = "reply"    // the user wrote the thread's newest messages (with Done: DoneReplied)
+	OwnerResponseReaction OwnerResponseKind = "reaction" // the user has a reaction on one of the unanswered incoming messages (no Done)
+)
+
+// Known says whether k is one of the kinds.
+func (k OwnerResponseKind) Known() bool { return k == OwnerResponseReply || k == OwnerResponseReaction }
+
+// OwnerResponse is the user's own response in the source, as a connector saw it. Kind is OwnerResponseReply or
+// OwnerResponseReaction. Text is a reply's words (the connector may cut them), Reaction the source's key of a reaction
+// ("OK", "THUMBSUP"). On is the message replied or reacted to, when known. Position is the evidence's stable key in the
+// connector's own words (a message position, "reaction:<message>:<key>"): the same response always has the same one.
+type OwnerResponse struct {
+	Kind     OwnerResponseKind `json:"kind"`
+	Text     string            `json:"text,omitempty"`
+	Reaction string            `json:"reaction,omitempty"`
+	On       string            `json:"on,omitempty"`
+	At       time.Time         `json:"at,omitzero"`
+	Position string            `json:"position"`
+}
+
+// ThingChannel is the conversation a thing came from within its connector: ID is stable for it (the connector's own,
+// compared only with the same connector's), Kind what it is and Name what people read.
+type ThingChannel struct {
+	ID   ThingChannelID   `json:"id"`
+	Kind ThingChannelKind `json:"kind"`
+	Name string           `json:"name,omitempty"`
+}
+
+// ThingChannelID is a connector's own id of one of its conversations: stable for it, compared only with ids of the
+// same connector.
+type ThingChannelID string
+
+// ThingChannelKind is what a channel is, a closed set. A kind the hub does not know is kept as ChannelOther.
+type ThingChannelKind string
+
+// The kinds of a channel.
+const (
+	ChannelDirect   ThingChannelKind = "direct"
+	ChannelGroup    ThingChannelKind = "group"
+	ChannelTopic    ThingChannelKind = "topic"
+	ChannelMail     ThingChannelKind = "mail"
+	ChannelWebhook  ThingChannelKind = "webhook"
+	ChannelSchedule ThingChannelKind = "schedule"
+	ChannelRepo     ThingChannelKind = "repo"
+	ChannelDoc      ThingChannelKind = "doc"
+	ChannelOther    ThingChannelKind = "other"
+)
+
+// Known says whether k is one of the kinds.
+func (k ThingChannelKind) Known() bool {
+	switch k {
+	case ChannelDirect, ChannelGroup, ChannelTopic, ChannelMail, ChannelWebhook, ChannelSchedule, ChannelRepo, ChannelDoc, ChannelOther:
+		return true
+	}
+	return false
+}
+
+// The most a channel's id (bytes) and name (runes) may be.
+const (
+	ChannelIDMost   = 128
+	ChannelNameMost = 80
+)
+
+// Usable gives the channel as the hub keeps it (its name trimmed, a kind it does not know as ChannelOther), and
+// whether it holds: an id of 1 to ChannelIDMost bytes without control characters and a name of at most
+// ChannelNameMost characters without control characters.
+func (c *ThingChannel) Usable() (ThingChannel, bool) {
+	if c == nil || c.ID == "" || len(c.ID) > ChannelIDMost || hasControl(string(c.ID)) {
+		return ThingChannel{}, false
+	}
+	name := strings.TrimSpace(c.Name)
+	if utf8.RuneCountInString(name) > ChannelNameMost || hasControl(name) {
+		return ThingChannel{}, false
+	}
+	kind := c.Kind
+	if !kind.Known() {
+		kind = ChannelOther
+	}
+	return ThingChannel{ID: c.ID, Kind: kind, Name: name}, true
+}
+
+func hasControl(s string) bool { return strings.ContainsFunc(s, unicode.IsControl) }
 
 // OwnerPromise carries the exact source of a hand-typed follow-up. Request
 // identifies the preceding request when the connector could verify it.
@@ -185,9 +365,9 @@ type GroupNew struct {
 	Title    string   `json:"title,omitempty"`
 }
 
-// MigratableConnectors are the hub's own connectors a plugin may take over while they move out of the hub (Feishu
-// through the Lark extension, docs/plans/plan-extensions.md "Step 3"; GitHub, #2830): a plugin's connector with the same id replaces
-// the hub's while the plugin is on, and its inbox things may carry the items' own blocks (ThingExtra).
+// MigratableConnectors identifies the historical sources whose Inbox
+// blocks (ThingExtra) follow the same id across connector handoffs. Lark
+// can still have a hub connector. GitHub is served only by a program.
 var MigratableConnectors = []string{"lark", "github"}
 
 // ThingExtra is an inbox item's own fields that the generic thing has no place for: the item keeps the shape the

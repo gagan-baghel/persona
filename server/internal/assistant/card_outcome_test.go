@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_cards_views
+
 package assistant
 
 import (
@@ -210,51 +212,6 @@ func TestAwaitExpiryCarriesReason(t *testing.T) {
 	}
 	if by := ft.st.endedAs("ix_for"); by != db.EndedByAssistant {
 		t.Fatalf("answered for the user, ended by %q", by)
-	}
-}
-
-// A dismissal the manager says was a withdrawal is no "the user closed the password card"; nor is one it says expired,
-// whenever it comes.
-func TestSecretRunWithdrawnIsNotTheUsersClose(t *testing.T) {
-	expires := time.Now().Add(10 * time.Minute)
-	for _, reason := range []string{proto.DismissedWithdrawn, proto.DismissedCleared} {
-		status, message := secretRunDismissal(proto.Resolution{Dismiss: true, Reason: reason}, time.Now(), expires)
-		if status != secretExpired || strings.Contains(message, "The user closed") || !strings.Contains(message, "did NOT decline") {
-			t.Errorf("%s: %s %q", reason, status, message)
-		}
-	}
-	if status, _ := secretRunDismissal(proto.Resolution{Dismiss: true, Reason: proto.DismissedExpired}, time.Now(), expires); status != secretExpired {
-		t.Errorf("expired early by another clock: %s", status)
-	}
-	if status, _ := secretRunDismissal(proto.Resolution{Dismiss: true}, time.Now(), expires); status != secretDeclined {
-		t.Errorf("closed by the user: %s", status)
-	}
-}
-
-// Only the user's own answer on a card is kept as a decision of the task: not a recommendation taken at its deadline,
-// the terminal's, the assistant's, nor an answer that came after the card expired.
-func TestCardDecisionsOnlyTheUsersOwnAnswer(t *testing.T) {
-	database := todoTestDB(t)
-	e := newRouteEnv(t, database, true)
-	ctx := context.Background()
-	q := askQuestion("ixq0", "worker-1")
-	answer := map[string]string{"用哪个分支？": "main"}
-	for i, r := range []proto.Resolution{
-		{Answers: answer, AnsweredBy: proto.AnsweredByDefault, Late: true},
-		{Answers: answer, AnsweredBy: proto.AnsweredByTerminal},
-		{Answers: answer, AnsweredBy: proto.AnsweredByAssistant},
-		{Answers: answer, Late: true},
-	} {
-		q.ID = "ixq" + string(rune('1'+i))
-		e.s.cardDecisions(ctx, q, r, "resolved")
-		if list, _ := database.ListTodoDecisions(ctx, e.todo.ID, false); len(list) != 0 {
-			t.Fatalf("%+v became a decision: %+v", r, list)
-		}
-	}
-	q.ID = "ixq9"
-	e.s.cardDecisions(ctx, q, proto.Resolution{Answers: answer}, "resolved")
-	if list, _ := database.ListTodoDecisions(ctx, e.todo.ID, false); len(list) != 1 || list[0].Source != db.DecisionCard || list[0].Choice != "main" {
-		t.Fatalf("the user's own answer: %+v", list)
 	}
 }
 

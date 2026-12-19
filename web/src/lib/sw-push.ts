@@ -6,7 +6,7 @@
 /** The hub's message. Every field is optional: a hub may send less, never something the worker must understand. */
 export interface PushMessage {
   v?: number;
-  /** interaction | reply | done | assistant | alert | test */
+  /** interaction | reply | done | assistant | alert | test | call (an urgent call ringing, #20818) */
   kind?: string;
   title?: string;
   subtitle?: string;
@@ -32,7 +32,7 @@ export interface PushedData {
 
 export interface PushedNotification {
   title: string;
-  options: { body: string; tag?: string; icon: string; silent: boolean; data: PushedData };
+  options: { body: string; tag?: string; icon: string; silent: boolean; requireInteraction?: boolean; data: PushedData };
 }
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
@@ -70,8 +70,17 @@ export function pushTag(m: PushMessage): string | undefined {
   if (kind === "done" && sid) return `${mid}/${sid}#finished`;
   if (kind === "assistant" && m.todo_id) return `todo:${m.todo_id}`;
   if (kind === "test") return "webpush-test";
+  if (kind === "call" && m.id) return `call:${m.id}`;
   if (m.id) return `alert:${m.id}`;
   return undefined;
+}
+
+const PUSH_LINK_MAX = 200;
+
+function validPushLink(link: string): boolean {
+  if (link.length < 2 || link.length > PUSH_LINK_MAX || !/^\/(?!\/)[\w/.~-]+$/.test(link)) return false;
+  if (link.includes("//")) return false;
+  return !link.split("/").slice(1).some((seg) => seg === "." || seg === "..");
 }
 
 /** Where a click opens, under the worker's scope (the app's root): the agent's conversation, the card of no session,
@@ -80,7 +89,10 @@ export function pushUrl(m: PushMessage, scope: string): string {
   const enc = encodeURIComponent;
   const root = scope.endsWith("/") ? scope : `${scope}/`;
   const link = m.link ?? "";
-  if (/^\/(?!\/)[\w/.~-]+$/.test(link) && !link.includes("/../")) return root + link.slice(1); // the page it names
+  const named = validPushLink(link) ? root + link.slice(1) : "";
+  // an urgent call: its conversation, where the page shows the incoming call (views/shell/overlays/IncomingCallHost.tsx)
+  if (m.kind === "call" && m.id) return `${named || root}?call=${enc(m.id)}`;
+  if (named) return named; // the page it names
   if (m.session_id && m.machine_id) return `${root}s/${enc(m.machine_id)}/${enc(m.session_id)}`;
   if (m.interaction_id) return `${root}requests/${enc(m.interaction_id)}`;
   if (m.todo_id) return `${root}todos/${enc(m.todo_id)}`;
@@ -107,6 +119,8 @@ export function pushedNotification(raw: unknown, scope: string): PushedNotificat
       tag: pushTag(m),
       icon: `${root}app-icon-192.png`,
       silent: m.quiet === true,
+      // a ringing call stays until it is handled, where the browser keeps notifications (Chrome, Edge)
+      ...(m.kind === "call" ? { requireInteraction: true } : {}),
       data: { url: pushUrl(m, scope), pushed: true, kind: m.kind || "alert" },
     },
   };

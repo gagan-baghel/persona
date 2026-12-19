@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_session_review_this_work">Review this work</string>
+    <string name="chat_session_review_with">Review with…</string>
+    <string name="chat_session_review_picker_title">Choose reviewer</string>
+    <string name="chat_session_review_default_tag">Default</string>
+    <string name="chat_session_review_blocking">%1$d blocking</string>
+    <string name="chat_session_review_busy">The Agent is busy, starting, or waiting on another answer</string>
+    <string name="chat_session_review_running">A review is already running</string>
+    <string name="chat_session_review_no_change">There are no changes to review</string>
+    <string name="chat_session_review_not_git">Requires a Git repository</string>
+    <string name="chat_session_review_checking">Checking review availability…</string>
+    <string name="chat_session_review_starting">Starting review…</string>
+    <string name="chat_session_review_requested">Review requested</string>
+    <string name="chat_session_review_failed">Couldn\'t start the review: %1$s</string>
+    <string name="chat_session_review_expand">Show full report</string>
+    <string name="chat_session_review_collapse">Show less</string>
+    <string name="chat_session_review_kicker_default">Independent review</string>
+    <string name="chat_session_review_empty_report">No review findings were included.</string>
+    <plurals name="chat_session_review_findings">
+        <item quantity="one">%1$d finding</item>
+        <item quantity="other">%1$d findings</item>
+    </plurals>
+
+    <string name="chat_auto_review_title">Independent review</string>
+    <string name="chat_auto_review_show">Show report</string>
+    <string name="chat_auto_review_hide">Hide report</string>
+    <string name="chat_auto_review_running">In progress</string>
+    <string name="chat_auto_review_clean">Nothing blocking</string>
+    <plurals name="chat_auto_review_blocking">
+        <item quantity="one">%1$d blocking issue left</item>
+        <item quantity="other">%1$d blocking issues left</item>
+    </plurals>
+    <string name="chat_auto_review_blocking_generic">Blocking issues found</string>
+    <string name="chat_auto_review_rework_cap">Rework limit reached</string>
+    <string name="chat_auto_review_timed_out">Timed out</string>
+    <string name="chat_auto_review_budget_exceeded">Budget exceeded</string>
+    <string name="chat_auto_review_permission_blocked">Blocked by permissions</string>
+    <string name="chat_auto_review_unavailable">Reviewer unavailable</string>
+    <string name="chat_auto_review_skipped">Skipped</string>
+    <string name="chat_auto_review_failed">Didn\'t finish</string>
+    <string name="chat_auto_review_cancelled">Cancelled</string>
+    <string name="chat_auto_review_unknown">Review updated</string>
+    <string name="chat_auto_review_rework_round">Rework round %1$d</string>
+    <string name="chat_auto_review_usage">%1$d turns · %2$d tool calls</string>
+    <string name="chat_auto_review_dedup_joined">Joined active review</string>
+
+    <string name="chat_second_opinion_trigger">Second opinion</string>
+    <string name="chat_second_opinion_re_evaluate">Re-evaluate</string>
+    <string name="chat_second_opinion_loading">Getting second opinion…</string>
+    <string name="chat_second_opinion_advisory_only">Advisory only — never auto-approves</string>
+    <string name="chat_second_opinion_outcome_blocking">Blocking issues found</string>
+    <string name="chat_second_opinion_outcome_no_blocking">No blocking issues found</string>
+    <string name="chat_second_opinion_severity_blocking">Blocking</string>
+    <string name="chat_second_opinion_severity_concern">Concern</string>
+    <string name="chat_second_opinion_severity_note">Note</string>
+    <string name="chat_second_opinion_stale_badge">Content changed — review is outdated</string>
+    <string name="chat_second_opinion_uncovered_toggle">Uncovered scope &amp; assumptions (%1$d)</string>
+    <string name="chat_second_opinion_evidence_label">Evidence: %1$s</string>
+    <string name="chat_second_opinion_change_decision_label">What would change this: %1$s</string>
+    <string name="chat_second_opinion_cached_tag">Cached</string>
+    <string name="chat_second_opinion_quota_line">Daily quota: %1$d/%2$d</string>
+    <string name="chat_second_opinion_files_read_heading">Context files read (%1$d)</string>
+    <string name="chat_second_opinion_not_configured">Configure a direct API reviewer in Settings › Model configuration › Plan &amp; decision review first.</string>
+    <string name="chat_second_opinion_quota_exceeded">Daily second-opinion limit reached (%1$d/%2$d).</string>
+    <string name="chat_second_opinion_target_not_found">This plan or decision is no longer open for review.</string>
+    <string name="chat_second_opinion_reviewer_unavailable">The second-opinion reviewer is currently unavailable. Try again shortly.</string>
+    <string name="chat_second_opinion_failed">Second opinion failed: %1$s</string>
+    <string name="chat_second_opinion_unknown_error">Unexpected error while requesting a second opinion.</string>
+    <string name="chat_second_opinion_kind_plan">Plan second opinion</string>
+    <string name="chat_second_opinion_kind_decision">Decision second opinion</string>
+    <string name="chat_second_opinion_close">Hide</string>
+</resources>

@@ -1,7 +1,7 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
-import { useInbox } from "../../lib/inbox";
+import { needFullInbox, useInbox } from "../../lib/inbox";
 import { defaultManager } from "../../lib/manager-choice";
 import { refreshTodos, useStore } from "../../lib/store";
 import { Button, Dialog, Loading, toast } from "../../ui/atoms";
@@ -33,6 +33,7 @@ export function ExternalSourceBindingEditor({ manager, binding, target, source, 
   const [targetId, setTargetId] = useState(initial?.target_id ?? "");
   const { busy, error, write } = useExternalWrite();
 
+  useEffect(needFullInbox, []);
   const inboxItems = useInbox((state) => state.items);
   const sources = useMemo(() => {
     const choices = new Map<string, { ref: ExternalRef; label: string }>();

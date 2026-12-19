@@ -29,7 +29,8 @@ SIM="${SIM:-$PERSONA_SIM}"
 # boots it slim (SIM_PROFILE picks the simslim profile; a booted one is used as it is), docs/operations/testing.md "Simulators"
 SIM=$(../scripts/app/sim-boot.sh "$SIM") || exit 1
 # apple/lean-dev-build.yml leaves the watch app and the share extension out when this is YES.
-PERSONA_LEAN_DEV_BUILD=$LEAN xcodegen generate -q
+# A fresh checkout may build the terminal XCFramework during project generation.
+PERSONA_LEAN_DEV_BUILD=$LEAN python3 ../scripts/heavy_slot.py run --kind xcode -- xcodegen generate -q
 APP=../build/DerivedData/Build/Products/Debug-iphonesimulator/Persona.app
 if [ "$LEAN" = YES ]; then
   ../scripts/app/lean-build-note.sh

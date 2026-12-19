@@ -42,10 +42,10 @@ class QuietTasksTest {
     @Test fun aReceiptStillSaysWhatAFinishedTaskDid() {
         val todo = Todo("t", "Rename", origin = "main", doneReason = "Closed",
             supervision = Supervision(reviews = listOf(TaskReview(note = "Kept the wording", verdict = "accepted"))))
-        val failed = FeedItem("bad", "main", now.toString(), "receipt", "t", buildJsonObject {
+        val failed = FeedItem("bad", "main", now.toString(), "receipt", "t", body = buildJsonObject {
             put("state", "failed"); put("summary", "The start failed")
         })
-        val receipt = FeedItem("ok", "main", now.toString(), "receipt", "t", buildJsonObject { put("summary", "Renamed the button") })
+        val receipt = FeedItem("ok", "main", now.toString(), "receipt", "t", body = buildJsonObject { put("summary", "Renamed the button") })
         val lead = Session("desk", "a", lastText = "Last words")
         assertEquals("Kept the wording", finishedSummary(todo, listOf(receipt), lead))
         assertEquals("Closed", finishedSummary(todo.copy(supervision = null), listOf(receipt), lead))
@@ -59,6 +59,10 @@ class QuietTasksTest {
         assertEquals(StartFailurePlain.Known(StartCause.TimedOut), startFailurePlain("context deadline exceeded"))
         assertEquals(StartFailurePlain.Known(StartCause.NotAllowed), startFailurePlain("permission denied"))
         assertEquals(StartFailurePlain.Known(StartCause.NeedsUpdate), startFailurePlain("unknown method"))
+        assertEquals(StartFailurePlain.Known(StartCause.NeedsUpdate), startFailurePlain("protocol incompatible"))
+        // A runtime/channel or launcher/model pair mismatch is not an outdated Persona.
+        assertEquals(StartFailurePlain.Details, startFailurePlain("launch refused (channel_unavailable: incompatible)"))
+        assertEquals(StartFailurePlain.Details, startFailurePlain("launcher_incompatible"))
         assertEquals(StartFailurePlain.Known(StartCause.Offline), startFailurePlain("connection refused"))
         assertEquals(StartFailurePlain.Known(StartCause.ConnectionLost), startFailurePlain("unexpected eof"))
         assertEquals(StartFailurePlain.Sentence("电脑拒绝了启动。"), startFailurePlain("电脑拒绝了启动。")) // i18n-ignore: a sentence the hub already wrote

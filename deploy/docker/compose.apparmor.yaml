@@ -1,6 +1,12 @@
 # Opt in only on an AppArmor host after loading persona-hub.apparmor (docs/operations/docker.md).
 # docker compose -f compose.yaml -f compose.apparmor.yaml up -d
 services:
-  hub:
+  hub-blue:
+    security_opt:
+      - apparmor=persona-hub
+  hub-green:
+    security_opt:
+      - apparmor=persona-hub
+  manager:
     security_opt:
       - apparmor=persona-hub

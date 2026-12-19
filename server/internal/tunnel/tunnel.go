@@ -1,11 +1,4 @@
-// Package tunnel is the hub↔node link over tailcat (github.com/tailscale/tailcat): WireGuard through Tailscale's DERP
-// relays, upgraded to a direct path when NAT traversal works, with no public IP, open port or ssh needed on either side.
-// It is the fallback when the hub cannot ssh to a machine (docs/server/server.md "tailcat hole punching").
-//
-// A node keeps a fixed identity in ~/.persona/tailcat.json and serves only the hub keys listed there; the manager that
-// dials it keeps its own (the built-in manager's in ~/.persona/managers/assistant/tailcat-hub.json, docs/assistant/managers.md "The
-// built-in manager's own files") and dials a node's address (hub.json machines[].tailcat_addr). The address holds
-// the node's public keys, the WireGuard pre-shared key and the DERP region: it is a secret, like the hub token.
+// Package tunnel connects hubs to authorized nodes over tailcat; the address contains a secret pre-shared key.
 package tunnel
 
 import (
@@ -13,11 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/nwverse/persona/server/internal/identity"
+	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"sync"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/link"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/tailscale/tailcat"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
@@ -39,16 +38,14 @@ func dataDir() string {
 // NodeKeyPath is where a node keeps its tailcat identity.
 func NodeKeyPath() string { return filepath.Join(dataDir(), "tailcat.json") }
 
-// HubKeyPath is the data directory's tailcat identity of the side that dials the nodes: a manager made in the app (its
-// data directory is its own); the built-in manager's own copy is in its directory (managerconf.OwnFile).
+// HubKeyPath locates the dialing manager’s tailcat identity.
 func HubKeyPath() string { return filepath.Join(dataDir(), "tailcat-hub.json") }
 
 // NodeKey is a node's tailcat identity: fixed, so its address stays the same across restarts.
 type NodeKey struct {
 	Key          key.NodePrivate      `json:"key"`
 	PresharedKey tailcat.PresharedKey `json:"psk"`
-	// RegionID is the DERP region the address names, picked once (the lowest latency at `init`): a node choosing
-	// again at every start could move to another region and no longer match the address the hub has.
+	// RegionID is pinned at initialization so restarts preserve the advertised address.
 	RegionID int `json:"region_id"`
 	// DERPMapURL: a DERP map of your own relays (a derper) instead of Tailscale's public ones; the hub needs the same.
 	DERPMapURL string `json:"derp_map_url,omitempty"`
@@ -76,17 +73,23 @@ func LoadNodeKey(path string) (*NodeKey, error) {
 	return &k, nil
 }
 
-// InitNodeKey creates a node's identity, or adds hub to the existing one (the address does not change). With no
-// region yet it picks the closest one: that needs the network.
+// InitNodeKey creates the identity or adds an authorized hub under an interprocess lock.
 func InitNodeKey(ctx context.Context, path, hub, derpMapURL string) (*NodeKey, error) {
 	var hk key.NodePublic
 	if err := hk.UnmarshalText([]byte(hub)); err != nil {
 		return nil, fmt.Errorf("hub key %q: %w (it is what `personad hub tailcat-key` prints on the hub's machine)", hub, err)
 	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	// Lock a stable sibling: the key file itself changes inode on publication.
+	unlock, err := lockNodeKey(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	var k NodeKey
-	switch err := readJSON(path, &k); {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil:
+	if err := readJSON(path, &k); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	if k.Key.IsZero() {
@@ -119,96 +122,67 @@ func InitNodeKey(ctx context.Context, path, hub, derpMapURL string) (*NodeKey, e
 	if !slices.Contains(k.Hubs, hk) {
 		k.Hubs = append(k.Hubs, hk)
 	}
-	if err := writeJSON(path, &k); err != nil {
+	if err := publishKey(path, &k, os.Rename); err != nil {
 		return nil, err
 	}
 	return &k, nil
 }
 
-// Addr is the node's tailcat address. It names the region by id rather than embedding the region's relays, so it
-// stays valid when Tailscale changes the servers in a region.
-func (k *NodeKey) Addr() tailcat.Addr {
-	ci := tailcat.ConnInfo{
-		ServerPublic:      tailcat.NodePublic{NodePublic: k.Key.Public()},
-		ServerDiscoPublic: tailcat.DiscoPublicForNode(k.Key),
-		PresharedKey:      k.PresharedKey,
-		RegionID:          tailcfg.DERPRegionID(k.RegionID),
+func lockNodeKey(ctx context.Context, path string) (func(), error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		unlock, err := link.LockFile(path+".lock", false)
+		if !errors.Is(err, link.ErrLocked) {
+			return unlock, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(25 * time.Millisecond):
+		}
 	}
+}
+
+// Addr names a stable region ID so relay changes do not invalidate the address.
+func (k *NodeKey) Addr() tailcat.Addr {
+	ci := tailcat.ConnInfo{ServerPublic: tailcat.NodePublic{NodePublic: k.Key.Public()}, ServerDiscoPublic: tailcat.DiscoPublicForNode(k.Key),
+		PresharedKey: k.PresharedKey, RegionID: tailcfg.DERPRegionID(k.RegionID)}
 	return ci.Addr()
 }
 
 // Server is the node's tailcat endpoint: only the listed hubs get a reply, and only the node's two ports are served.
 func (k *NodeKey) Server(logf logger.Logf) *tailcat.Server {
-	return &tailcat.Server{
-		Key:            k.Key,
-		PresharedKey:   k.PresharedKey,
-		RegionID:       tailcfg.DERPRegionID(k.RegionID),
-		DERPMapURL:     k.DERPMapURL,
-		AllowedClients: slices.Clone(k.Hubs),
-		ServedTCPPorts: []filter.PortRange{{First: NodePort, Last: UploadPort}},
-		Logf:           logf,
-	}
+	return &tailcat.Server{Key: k.Key, PresharedKey: k.PresharedKey, RegionID: tailcfg.DERPRegionID(k.RegionID), DERPMapURL: k.DERPMapURL,
+		AllowedClients: slices.Clone(k.Hubs), ServedTCPPorts: []filter.PortRange{{First: NodePort, Last: UploadPort}}, Logf: logf}
 }
 
-// LoadOrCreateHubKey reads the hub's identity, creating it the first time. The hub and `personad hub tailcat-key`
-// running at once must end up with the same key, not each with its own.
+// LoadOrCreateHubKey atomically publishes the first key and reads the winner on concurrent creation.
 func LoadOrCreateHubKey(path string) (*HubKey, error) {
 	var k HubKey
 	err := readJSON(path, &k)
-	switch {
-	case err == nil && !k.Key.IsZero():
-		return &k, nil
-	case err == nil:
+	if errors.Is(err, os.ErrNotExist) {
+		k.Key = key.NewNode()
+		err = publishKey(path, &k, os.Link)
+		if errors.Is(err, os.ErrExist) {
+			k = HubKey{}
+			err = readJSON(path, &k)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if k.Key.IsZero() {
 		return nil, fmt.Errorf("%s: no key in it", path)
-	case !errors.Is(err, os.ErrNotExist):
-		return nil, err
-	}
-	k.Key = key.NewNode()
-	b, err := json.MarshalIndent(&k, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
-	}
-	// Written whole to a file of its own, then linked into place: the link fails if another process got there
-	// first, and a reader never sees a half-written file.
-	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*") // named after it: the node's path guard refuses it too
-	if err != nil {
-		return nil, err
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	_, err = f.Write(append(b, '\n'))
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := os.Link(tmp, path); errors.Is(err, os.ErrExist) { // made by the other one meanwhile: use that
-		var theirs HubKey
-		if err := readJSON(path, &theirs); err != nil {
-			return nil, err
-		}
-		if theirs.Key.IsZero() {
-			return nil, fmt.Errorf("%s: no key in it", path)
-		}
-		return &theirs, nil
-	} else if err != nil {
-		return nil, err
 	}
 	return &k, nil
 }
 
 // Public is what a node's `personad node tailcat init --hub` takes.
-func (k *HubKey) Public() string {
-	b, _ := k.Key.Public().MarshalText()
-	return string(b)
-}
+func (k *HubKey) Public() string { return k.Key.Public().String() }
 
-// Logf is tailscale's logging for this package: silent unless PERSONA_TAILCAT_DEBUG=1, magicsock and wireguard
-// log a few lines a second while a path is being worked out.
+// Logf enables tailcat logging only when PERSONA_TAILCAT_DEBUG is set to 1.
 func Logf(to logger.Logf) logger.Logf {
 	if identity.Getenv("PERSONA_TAILCAT_DEBUG") == "1" && to != nil {
 		return to
@@ -222,7 +196,7 @@ func readJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	if fi, err := os.Stat(path); err == nil && fi.Mode().Perm()&0o077 != 0 {
+	if fi, err := os.Stat(path); err == nil && osproc.PosixFileMode && fi.Mode().Perm()&0o077 != 0 {
 		if err := os.Chmod(path, 0o600); err != nil {
 			return fmt.Errorf("%s is readable by others and cannot be made private: %w", path, err)
 		}
@@ -233,19 +207,219 @@ func readJSON(path string, v any) error {
 	return nil
 }
 
-// writeJSON writes a key file readable by its owner only, replacing the old one in one step.
-func writeJSON(path string, v any) error {
+// publishKey preserves the guarded key-name prefix for temporary files until atomic publication.
+func publishKey(path string, v any, publish func(string, string) error) error {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	_ = os.Remove(tmp) // WriteFile keeps the mode of a file that is already there
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	defer os.Remove(f.Name())
+	_, err = f.Write(append(b, '\n'))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return publish(f.Name(), path)
+}
+
+type tunnelClient interface {
+	DialTCPPort(ctx context.Context, port uint16) (net.Conn, error)
+	path(ctx context.Context) (string, error)
+	Close() error
+}
+
+type tailcatAdapter struct{ *tailcat.Client }
+
+func (a tailcatAdapter) path(ctx context.Context) (string, error) {
+	r, err := a.DiscoPing(ctx)
+	if err != nil {
+		return "", err
+	}
+	if r.Endpoint != "" {
+		return "direct", nil
+	}
+	return "relay", nil
+}
+
+type dialEntry struct {
+	c      tunnelClient
+	ctx    context.Context
+	cancel context.CancelFunc
+	closed bool
+	active int
+}
+
+// Dialer reuses one tailcat client per node address.
+type Dialer struct {
+	Key        key.NodePrivate
+	DERPMapURL string
+	Logf       logger.Logf
+
+	newClient func(addr tailcat.Addr) tunnelClient // tests only; nil constructs a tailcat.Client
+
+	mu      sync.Mutex
+	closed  bool
+	clients map[tailcat.Addr]*dialEntry
+}
+
+func (d *Dialer) acquire(addr tailcat.Addr) (*dialEntry, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return nil, net.ErrClosed
+	}
+	e := d.clients[addr]
+	if e == nil {
+		var c tunnelClient
+		if d.newClient != nil {
+			c = d.newClient(addr)
+		} else {
+			c = tailcatAdapter{&tailcat.Client{Server: addr, Key: d.Key, DERPMapURL: d.DERPMapURL, Logf: Logf(d.Logf)}}
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		e = &dialEntry{c: c, ctx: ctx, cancel: cancel}
+		if d.clients == nil {
+			d.clients = map[tailcat.Addr]*dialEntry{}
+		}
+		d.clients[addr] = e
+	}
+	e.active++
+	return e, nil
+}
+
+// release closes a retired backend only after its last active caller returns.
+func (d *Dialer) release(e *dialEntry) bool {
+	d.mu.Lock()
+	e.active--
+	closed := e.closed
+	shouldClose := closed && e.active == 0
+	d.mu.Unlock()
+	if shouldClose {
+		_ = e.c.Close()
+	}
+	return closed
+}
+
+// withClient fences both operations against retirement of their generation.
+func withClient[T any](d *Dialer, ctx context.Context, addr string, run func(tunnelClient, context.Context) (T, error), discard func(T)) (value T, err error) {
+	var zero T
+	e, err := d.acquire(tailcat.Addr(addr))
+	if err != nil {
+		return zero, err
+	}
+	defer func() {
+		if !d.release(e) {
+			return
+		}
+		// discard releases a resource the run successfully obtained. A failed run owns no connection, and its
+		// result may be a typed-nil concrete value boxed into T (see normalizeDialConn): closing that interface
+		// dispatches to a nil receiver and panics. Only a successful result is discarded here.
+		if err == nil && discard != nil {
+			discard(value)
+		}
+		value = zero
+		if err == nil || ctx.Err() == nil {
+			err = net.ErrClosed
+		}
+	}()
+	if e.ctx.Err() != nil {
+		return zero, net.ErrClosed
+	}
+	var call context.Context
+	var cancel context.CancelFunc
+	if ctx == context.Background() || ctx == context.TODO() {
+		call, cancel = context.WithCancel(e.ctx)
+	} else {
+		call, cancel = context.WithCancel(ctx)
+		stop := context.AfterFunc(e.ctx, cancel)
+		defer stop()
+	}
+	defer cancel()
+	return run(e.c, call)
+}
+
+// Dial opens a TCP connection to port on the node at addr.
+func (d *Dialer) Dial(ctx context.Context, addr string, port uint16) (net.Conn, error) {
+	return withClient(d, ctx, addr, func(c tunnelClient, call context.Context) (net.Conn, error) {
+		conn, err := c.DialTCPPort(call, port)
+		return normalizeDialConn(conn, err)
+	}, func(conn net.Conn) {
+		if conn != nil {
+			_ = conn.Close()
+		}
+	})
+}
+
+// normalizeDialConn removes the Go typed-nil interface trap at the DialTCPPort boundary. The tailcat dial chain
+// returns gVisor's *gonet.TCPConn as a concrete pointer; on a failed connect that pointer is nil, and an adapter
+// closure whose result is declared net.Conn boxes it into a non-nil interface holding a typed-nil pointer. Callers'
+// `conn != nil` checks then pass and conn.Close() reaches (*gonet.TCPConn).Close on a nil receiver and crashes the
+// process. A dial with an error never owns a connection, and a typed-nil connection is no connection at all, so both
+// become an untyped nil here.
+func normalizeDialConn(conn net.Conn, err error) (net.Conn, error) {
+	if err != nil {
+		return nil, err
+	}
+	if conn == nil {
+		return nil, nil
+	}
+	v := reflect.ValueOf(conn)
+	switch v.Kind() {
+	case reflect.Ptr, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		if v.IsNil() {
+			return nil, nil
+		}
+	}
+	return conn, nil
+}
+
+// Path probes the current route and reports direct or relay.
+func (d *Dialer) Path(ctx context.Context, addr string) (string, error) {
+	return withClient(d, ctx, addr, tunnelClient.path, nil)
+}
+
+// retire cancels users under d.mu; the caller closes idle backends after unlocking.
+func (e *dialEntry) retire() bool {
+	e.closed = true
+	e.cancel()
+	return e.active == 0
+}
+
+// Reset retires the address’s client so the next dial creates a fresh tunnel.
+func (d *Dialer) Reset(addr string) {
+	d.mu.Lock()
+	e := d.clients[tailcat.Addr(addr)]
+	delete(d.clients, tailcat.Addr(addr))
+	closeNow := e != nil && e.retire()
+	d.mu.Unlock()
+	if closeNow {
+		_ = e.c.Close()
+	}
+}
+
+// Close ends every tunnel and prevents future Dial/Path calls from opening new ones.
+func (d *Dialer) Close() {
+	d.mu.Lock()
+	d.closed = true
+	var idle []tunnelClient
+	for _, e := range d.clients {
+		if e.retire() {
+			idle = append(idle, e.c)
+		}
+	}
+	d.clients = nil
+	d.mu.Unlock()
+	for _, c := range idle {
+		_ = c.Close()
+	}
 }

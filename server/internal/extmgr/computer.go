@@ -17,39 +17,73 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/devicecontrol"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lcuconfirm"
 	"github.com/nwverse/persona/server/internal/mcpwait"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/protectedapps"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 const cuaExtensionID = "cua"
 
-// cuaConfig is the plugin's settings: the machines it is on for (turned on and off on each machine's page) and
-// whether the assistant asks on the phone before it acts.
-const cuaConfig = `{
-  "type": "object",
-  "properties": {
-    "machines": {"type": "array", "title": "能操控的电脑", "description": "打开的 Mac，助手才能操控。开关即时生效，和它机器页上的「允许助手操控这台电脑」是同一个", "items": {"type": "string", "format": "machine", "x-os": ["darwin"]}, "uniqueItems": true},
-    "backend": {"type": "string", "title": "操控后端", "description": "Cua Driver 用 cua.ai 的驱动。LCU 用本机的 amontlabs/lcu（需要已安装的官方 ChatGPT 桌面版提供运行时，Persona 不下载、不登录它）。确认都在手机和网页上，不在 Claude 或 Codex 里。自动：装好了 LCU 和 ChatGPT 就用 LCU，否则用 Cua Driver。点击音效和 Agent 光标只对 Cua Driver 生效", "oneOf": [{"const": "cua", "title": "Cua Driver"}, {"const": "lcu", "title": "LCU"}, {"const": "auto", "title": "自动"}], "default": "cua"},
-    "confirm": {"type": "boolean", "title": "操作前在手机上确认", "description": "打开后，助手每次点击、输入、按键、打开或关闭 App 之前先在手机上问你；关着时直接做，记进 hub 的日志", "default": false},
-    "app_approval": {"type": "boolean", "title": "第一次操作一个 App 时先问", "description": "助手第一次在一台 Mac 上操作某个 App（或看整个屏幕）时在手机上问一次，选「一直允许」后记住，在机器页可以移除；终端、系统设置、钥匙串访问、密码管理器和 Persona 每次都问", "default": true},
-    "no_auto_lock": {"type": "array", "title": "扩展开着时不自动锁屏", "description": "打开的 Mac 在扩展开着时一直不因空闲锁屏（node 持有 caffeinate，不改系统设置）；和 hub 断开 30 分钟后自动恢复。手动锁屏、合盖照常", "items": {"type": "string", "format": "machine", "x-os": ["darwin"]}, "uniqueItems": true, "x-confirm": "打开后这台 Mac 在扩展开着时一直不会因为空闲锁屏，坐在它前面的人能直接用它。和 hub 断开 30 分钟后自动恢复。"},
-    "screen_x264": {"type": "array", "title": "实时屏幕用 x264 编码", "description": "打开的 Mac 在局域网直连时用你自己装的 ffmpeg（带 libx264，比如 Homebrew 的）编码实时屏幕：每帧快约 6 ms，多用一些 CPU。Persona 不带 x264 或 ffmpeg；没装、离开局域网或跟不上时用系统自带的编码器", "items": {"type": "string", "format": "machine", "x-os": ["darwin"]}, "uniqueItems": true, "x-confirm": "打开后，这台 Mac 在局域网直连时用你自己装的 ffmpeg 编码实时屏幕。x264 是 GPL 软件，Persona 不带它；它更费 CPU，跟不上时自动换回系统自带的编码器。"},
-    "keep_awake": {"type": "boolean", "title": "操作或开着 VNC 时保持唤醒", "description": "助手操作那台 Mac、或有人在看它的画面时，它不睡、不因空闲锁屏；最后一次操作 10 分钟后、画面关掉后就撤掉，不改系统设置", "default": true},
-    "click_sound": {"type": "string", "title": "点击音效", "description": "助手在 Mac 上点按时，那台 Mac 响一下系统提示音，坐在旁边的人听得到它在动。前台点击会把窗口提到前面、动真的鼠标；后台点击不动光标", "oneOf": [{"const": "none", "title": "无"}, {"const": "foreground", "title": "只前台点击"}, {"const": "all", "title": "前台和后台点击"}], "default": "none"},
-    "show_cursor": {"type": "boolean", "title": "显示 Agent 的光标", "description": "助手和电脑上的 Agent 经 Cua Driver 操作时在屏幕上画一个光标，看 VNC 时知道它点在哪。改了会重启扩展打开的 Mac 上 Cua Driver 的后台进程，正在进行的操作会断一下", "default": true}
-  }
-}`
+// cuaConfigSchema is the settings form's canonical (English) schema, preserving the field order of the previous
+// Chinese form; cuaTranslations supplies the zh-Hans/ja field titles, descriptions, confirmations and choice labels
+// through the extension L10n mechanism (the zh-Hans text is the original wording).
+func cuaConfigSchema() json.RawMessage {
+	ct := func(key string) string { return i18n.T(i18n.En, "hub-computer.cfg_"+key) }
+	q := jsonString
+	return json.RawMessage(`{"type":"object","properties":{` +
+		`"machines":{"type":"array","title":` + q(ct("machines_title")) + `,"description":` + q(ct("machines_description")) + `,"items":{"type":"string","format":"machine","x-os":["darwin"]},"uniqueItems":true},` +
+		`"backend":{"type":"string","title":` + q(ct("backend_title")) + `,"description":` + q(ct("backend_description")) + `,"oneOf":[{"const":"cua","title":` + q(ct("backend_choice_cua")) + `},{"const":"lcu","title":` + q(ct("backend_choice_lcu")) + `},{"const":"auto","title":` + q(ct("backend_choice_auto")) + `}],"default":"cua"},` +
+		`"confirm":{"type":"boolean","title":` + q(ct("confirm_title")) + `,"description":` + q(ct("confirm_description")) + `,"default":false},` +
+		`"app_approval":{"type":"boolean","title":` + q(ct("app_approval_title")) + `,"description":` + q(ct("app_approval_description")) + `,"default":true},` +
+		`"no_auto_lock":{"type":"array","title":` + q(ct("no_auto_lock_title")) + `,"description":` + q(ct("no_auto_lock_description")) + `,"items":{"type":"string","format":"machine","x-os":["darwin"]},"uniqueItems":true,"x-confirm":` + q(ct("no_auto_lock_confirm")) + `},` +
+		`"screen_x264":{"type":"array","title":` + q(ct("screen_x264_title")) + `,"description":` + q(ct("screen_x264_description")) + `,"items":{"type":"string","format":"machine","x-os":["darwin"]},"uniqueItems":true,"x-confirm":` + q(ct("screen_x264_confirm")) + `},` +
+		`"keep_awake":{"type":"boolean","title":` + q(ct("keep_awake_title")) + `,"description":` + q(ct("keep_awake_description")) + `,"default":true},` +
+		`"click_sound":{"type":"string","title":` + q(ct("click_sound_title")) + `,"description":` + q(ct("click_sound_description")) + `,"oneOf":[{"const":"none","title":` + q(ct("click_sound_choice_none")) + `},{"const":"foreground","title":` + q(ct("click_sound_choice_foreground")) + `},{"const":"all","title":` + q(ct("click_sound_choice_all")) + `}],"default":"none"},` +
+		`"show_cursor":{"type":"boolean","title":` + q(ct("show_cursor_title")) + `,"description":` + q(ct("show_cursor_description")) + `,"default":true}` +
+		`}}`)
+}
 
+// cuaManifest is the built-in Computer use extension's manifest in English; cuaTranslations carries its name and
+// description in the other languages (a built-in has no package l10n/ files, as for iphone and volc). The Chinese
+// text stays the zh-Hans translation, so a Simplified Chinese UI is unchanged.
 func cuaManifest(h *Manager) *extension.Manifest {
 	items, _ := json.Marshal([]extension.ComputerItem{{ID: cuaExtensionID, Name: "Cua Driver"}})
-	return &extension.Manifest{ManifestVersion: extension.ManifestVersion, ID: cuaExtensionID, Name: "操控电脑（Cua）", Version: h.version,
-		Description: "让助手操控你的 Mac：看窗口和屏幕、点按、输入、截图。后端用 Cua Driver，或用 LCU（amontlabs/lcu，需要官方 ChatGPT 桌面版）。确认都在手机和网页上。",
+	return &extension.Manifest{ManifestVersion: extension.ManifestVersion, ID: cuaExtensionID,
+		Name:        i18n.T(i18n.En, "hub-computer.manifest_name"),
+		Version:     h.version,
+		Description: i18n.T(i18n.En, "hub-computer.manifest_description"),
 		Homepage:    "https://github.com/trycua/cua", Contributes: map[string]json.RawMessage{"computer": items},
-		Configuration: json.RawMessage(cuaConfig), Node: builtinNode("machines")}
+		Configuration: cuaConfigSchema(), Node: builtinNode("machines")}
+}
+
+// cuaTranslations are the manifest's name, description and settings-form text in every language but English.
+func cuaTranslations() extension.Translations {
+	out := extension.Translations{}
+	for _, l := range []i18n.Lang{i18n.ZhHans, i18n.Ja} {
+		t := func(key string) string { return i18n.T(l, "hub-computer."+key) }
+		ct := func(key string) string { return i18n.T(l, "hub-computer.cfg_"+key) }
+		out[l] = &extension.Translation{
+			Name:        t("manifest_name"),
+			Description: t("manifest_description"),
+			Configuration: map[string]*extension.FieldText{
+				"machines":     {Title: ct("machines_title"), Description: ct("machines_description")},
+				"backend":      {Title: ct("backend_title"), Description: ct("backend_description"), Choices: map[string]string{"cua": ct("backend_choice_cua"), "lcu": ct("backend_choice_lcu"), "auto": ct("backend_choice_auto")}},
+				"confirm":      {Title: ct("confirm_title"), Description: ct("confirm_description")},
+				"app_approval": {Title: ct("app_approval_title"), Description: ct("app_approval_description")},
+				"no_auto_lock": {Title: ct("no_auto_lock_title"), Description: ct("no_auto_lock_description"), Confirm: ct("no_auto_lock_confirm")},
+				"screen_x264":  {Title: ct("screen_x264_title"), Description: ct("screen_x264_description"), Confirm: ct("screen_x264_confirm")},
+				"keep_awake":   {Title: ct("keep_awake_title"), Description: ct("keep_awake_description")},
+				"click_sound":  {Title: ct("click_sound_title"), Description: ct("click_sound_description"), Choices: map[string]string{"none": ct("click_sound_choice_none"), "foreground": ct("click_sound_choice_foreground"), "all": ct("click_sound_choice_all")}},
+				"show_cursor":  {Title: ct("show_cursor_title"), Description: ct("show_cursor_description")},
+			},
+		}
+	}
+	return out
 }
 
 // cuaSettings is the plugin's state: On when it is on, then the machines it is on for and whether to ask first.
@@ -110,12 +144,14 @@ func (h *Manager) machineExtension(id string) cuaSettings {
 	return s
 }
 
-// operable: the plugin is on and m is a Mac (the only kind Cua Driver runs on here).
+// operable: the plugin is on, m is a Mac (the only kind Cua Driver runs on here), the computer-use module is in this
+// hub's switch, and m's node advertises cua when it advertises programs at all (a trimmed node omits it; an empty
+// builtin_programs list is a legacy node and keeps the call path).
 func (h *Manager) operable(m *Machine) bool {
 	m.mu.Lock()
 	goos := m.info.OS
 	m.mu.Unlock()
-	return h.cua().On && goos == "darwin"
+	return h.cua().On && goos == "darwin" && h.programModuleOn(cuaExtensionID) && h.nodeAdvertisesBuiltin(m, cuaExtensionID)
 }
 
 // computerOf is m's proto.Machine.Computer: nil unless the plugin is on and m is a Mac; else the last status the node
@@ -126,7 +162,7 @@ func (h *Manager) computerOf(m *Machine) *proto.Computer {
 	m.mu.Lock()
 	darwin, last := m.info.OS == "darwin", m.computer
 	m.mu.Unlock()
-	if !s.On || !darwin {
+	if !s.On || !darwin || !h.programModuleOn(cuaExtensionID) || !h.nodeAdvertisesBuiltin(m, cuaExtensionID) {
 		return nil
 	}
 	c := proto.Computer{}
@@ -348,9 +384,17 @@ func (h *Manager) writeComputerBodyErr(w http.ResponseWriter, r *http.Request, e
 // ---- the assistant's tools ----
 // Tool diagnostics below are model instructions and raw runtime output, not client interface copy.
 
-// computerTools are the assistant's tools while the plugin is on for some machine.
+// computerTools are the assistant's tools while the plugin is on for some machine and at least one configured Mac
+// can serve cua (module on and not a trimmed node that omits the program).
 func (h *Manager) computerTools() []proto.Tool {
-	if s := h.cua(); !s.On || len(s.Machines) == 0 {
+	if !h.programModuleOn(cuaExtensionID) {
+		return nil
+	}
+	s := h.cua()
+	if !s.On || len(s.Machines) == 0 {
+		return nil
+	}
+	if !h.builtinProgramAvailableOnConfigured(cuaExtensionID, s.Machines) {
 		return nil
 	}
 	return []proto.Tool{mcpTool("computer_state"), mcpTool("computer_run")}
@@ -361,17 +405,26 @@ func isComputerTool(name string) bool { return name == "computer_state" || name 
 // computerMost: the most of a tool's JSON the model gets back (a window's tree runs long; it can narrow with query).
 const computerMost = 60000
 
+var computerInputGuard = protectedapps.NewInputGuard()
+
 // callComputerTool runs computer_state or computer_run for the assistant's conversation sessionID.
 func (h *Manager) callComputerTool(ctx context.Context, sessionID, name string, args json.RawMessage) proto.ToolResult {
+	return h.callComputerToolFrom(ctx, "", sessionID, name, args)
+}
+
+func (h *Manager) callComputerToolFrom(ctx context.Context, callerMachine, sessionID, name string, args json.RawMessage) proto.ToolResult {
 	var a struct {
-		Machine    string          `json:"machine"`
-		App        string          `json:"app"`
-		Query      string          `json:"query"`
-		Screenshot *bool           `json:"screenshot"`
-		Script     string          `json:"script"`
-		Steps      json.RawMessage `json:"steps"`
-		Observe    json.RawMessage `json:"observe"`
-		TimeoutMS  int             `json:"timeout_ms"`
+		Machine     string           `json:"machine"`
+		App         string           `json:"app"`
+		Query       string           `json:"query"`
+		Screenshot  *bool            `json:"screenshot"`
+		Diff        bool             `json:"diff"`
+		ZoomRegion  *proto.ImageRect `json:"zoom_region"`
+		ObserveDiff bool             `json:"observe_diff"`
+		Script      string           `json:"script"`
+		Steps       json.RawMessage  `json:"steps"`
+		Observe     json.RawMessage  `json:"observe"`
+		TimeoutMS   int              `json:"timeout_ms"`
 		// PID and WindowID name the process and window when app has more than one (computer_window.go, #7591).
 		PID      int `json:"pid"`
 		WindowID int `json:"window_id"`
@@ -379,9 +432,29 @@ func (h *Manager) callComputerTool(ctx context.Context, sessionID, name string, 
 	if err := json.Unmarshal(args, &a); err != nil {
 		return proto.TextResult("bad arguments: "+err.Error(), true)
 	}
+	if a.ZoomRegion != nil && (a.ZoomRegion.X < 0 || a.ZoomRegion.Y < 0 || a.ZoomRegion.Width <= 0 || a.ZoomRegion.Height <= 0) {
+		return proto.TextResult("bad zoom_region: x and y must be >= 0 and width and height must be > 0", true)
+	}
 	m, err := h.computerMachine(a.Machine)
 	if err != nil {
 		return proto.TextResult(err.Error(), true)
+	}
+	if name == "computer_run" { // a fill's references: computer_secrets.go
+		if a.Script != "" && len(h.scriptSecretRefs(a.Script)) > 0 {
+			return proto.TextResult(`Nothing was filled: a script cannot take secret references; give steps, with {"secret": "op://…"} in a type_text or set_value step`, true)
+		}
+		refs, err := stepSecretRefs(a.Steps)
+		if err != nil {
+			return proto.TextResult("Nothing was filled: "+err.Error(), true)
+		}
+		if len(refs) > 0 {
+			var b struct {
+				Delay int `json:"delay_ms"`
+			}
+			_ = json.Unmarshal(args, &b)
+			return h.callComputerWithSecrets(ctx, m, sessionID, computerFillCall{app: a.App, pid: a.PID, win: a.WindowID,
+				steps: a.Steps, observe: a.Observe, delay: b.Delay}, refs)
+		}
 	}
 	session := cuaConversationLabel(sessionID)
 	lcu := h.callBackend(m) == "lcu"
@@ -397,17 +470,18 @@ func (h *Manager) callComputerTool(ctx context.Context, sessionID, name string, 
 			return proto.TextResult(err.Error(), true)
 		}
 	}
-	declined := func(what, outcome string) proto.ToolResult {
-		h.logf("[%s] %s %s (%s)", m.cfg.ID, name, refusalWord(outcome), what)
-		return notApproved(outcome)
+	declined := func(what string, r proto.Resolution) proto.ToolResult {
+		h.logf("[%s] %s %s (%s)", m.cfg.ID, name, refusalWord(r.Outcome()), what)
+		return notApprovedResolution(r)
 	}
+	by := h.callerAsker(callerMachine, sessionID, m.cfg.ID)
 	apps, whole := callApps(name, a.App, a.Script, a.Steps)
 	if name == "computer_state" {
-		if _, ok, outcome := h.approveAppsOutcome(ctx, m, h.assistantAsker(sessionID, m.cfg.ID), name, apps, whole, args, nil); !ok {
-			return declined("look", outcome)
+		if _, ok, r := h.approveAppsResolution(ctx, m, by, name, apps, whole, args, nil); !ok {
+			return declined("look", r)
 		}
 		shot := a.Screenshot == nil || *a.Screenshot
-		return h.computerState(ctx, m, session, sessionID, a.App, a.Query, shot, a.PID, a.WindowID)
+		return h.computerState(ctx, m, session, sessionID, a.App, a.Query, shot, a.PID, a.WindowID, a.Diff, a.ZoomRegion)
 	}
 	var tool string
 	in := map[string]any{}
@@ -456,6 +530,7 @@ func (h *Manager) callComputerTool(ctx context.Context, sessionID, name string, 
 		return proto.TextResult(protectedapps.UnreadableScript, true)
 	}
 	var known []protectedapps.App
+	var lastLook *protectedapps.Look
 	// guard checks this call, or one of its steps alone, on the Mac as it is now (protectedapps.Look.Check). LCU asks
 	// before touching any app, and those questions are refused for these (computer_lcu.go): it only checks names here.
 	guard := func(string, map[string]any) protectedapps.Verdict { return protectedapps.Verdict{} }
@@ -469,7 +544,8 @@ func (h *Manager) callComputerTool(ctx context.Context, sessionID, name string, 
 	} else {
 		guard = func(tool string, in map[string]any) protectedapps.Verdict {
 			raw, _ := json.Marshal(in)
-			look := h.protectedLook(ctx, m, known)
+			look := h.protectedLook(ctx, m, nil)
+			lastLook = look
 			v := look.Check(m.name(), tool, raw)
 			known = look.Apps()
 			return v
@@ -482,28 +558,52 @@ func (h *Manager) callComputerTool(ctx context.Context, sessionID, name string, 
 	if v := guard(tool, in); v.Why != "" {
 		return refuse(v)
 	}
+	// A declined card must not advance the input history. Scope it to this
+	// machine as well as the conversation, including when labels coincide.
+	key := ""
+	if sessionID != "" {
+		// The driver label is abbreviated and may collide across conversations.
+		key = cuaKey(m.cfg.ID, sessionID)
+	}
+	rawIn, err := json.Marshal(in)
+	if err != nil {
+		return proto.TextResult("invalid computer input", true)
+	}
+	if v := computerInputGuard.CheckCallDryRun(m.name(), key, tool, rawIn, lastLook); v.Why != "" {
+		return refuse(v)
+	}
 	what := computerSummary(h.userLang(), m.name(), tool, a.Script, a.Steps)
-	asked, ok, outcome := h.approveAppsOutcome(ctx, m, h.assistantAsker(sessionID, m.cfg.ID), name, apps, whole, args, known)
+	asked, ok, r := h.approveAppsResolution(ctx, m, by, name, apps, whole, args, known)
 	if ok && h.cua().Confirm && !asked {
-		ok, outcome = h.approveOutcome(ctx, h.assistantAsker(sessionID, m.cfg.ID), name, what, args)
+		class := devicecontrol.ComputerDecisionClass(name, nil, apps, args)
+		r, _ = h.approveCardWithClass(ctx, by, name, what, args, class, false)
+		ok = r.Allow != nil && *r.Allow
 	}
 	if !ok {
-		return declined(computerLogWhat(tool, a.Script, a.Steps), outcome)
+		return declined(computerLogWhat(tool, a.Script, a.Steps), r)
 	}
 	if asked || h.cua().Confirm { // a card may have waited minutes: look again
 		if v := guard(tool, in); v.Why != "" {
 			return refuse(v)
 		}
 	}
+	if v := computerInputGuard.CheckCall(m.name(), key, tool, rawIn, lastLook); v.Why != "" {
+		return refuse(v)
+	}
 	start := time.Now()
 	var res *proto.ComputerResult
 	var stopped string
-	if !lcu && tool == "run_steps" && unnamedSteps(a.App, a.Steps) {
-		res, stopped, err = h.runStepsOneByOne(ctx, m, session, sessionID, a.Steps, a.Observe, func(step json.RawMessage) protectedapps.Verdict {
+	var callMore map[string]any
+	if !lcu && a.ObserveDiff {
+		callMore = map[string]any{"diff": true}
+	}
+
+	if !lcu && tool == "run_steps" && unnamedSteps(a.App, a.Steps) && !lastLook.CanBatch(a.Steps) {
+		res, stopped, err = h.runStepsOneByOne(ctx, m, session, sessionID, a.Steps, a.Observe, callMore, func(step json.RawMessage) protectedapps.Verdict {
 			return guard("run_steps", map[string]any{"steps": []json.RawMessage{step}})
 		})
 	} else {
-		res, err = h.computerCall(ctx, m, session, sessionID, tool, in)
+		res, err = h.computerCallMore(ctx, m, session, sessionID, tool, in, callMore)
 	}
 	h.logf("[%s] computer_run for %s: %s, %v, %s", m.cfg.ID, convID(sessionID), computerLogWhat(tool, a.Script, a.Steps),
 		time.Since(start).Round(time.Millisecond), map[bool]string{true: "failed", false: "ok"}[err != nil || stopped != ""])
@@ -539,9 +639,50 @@ func (h *Manager) computerMachineIDs() string {
 	return strings.Join(ids, ", ")
 }
 
+// computerInspectCapable: m's node supports single-hop computer.inspect (nodeproto.ComputerInspect).
+func (m *Machine) computerInspectCapable() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.info.Protocol > 0 && slices.Contains(m.info.Capabilities, nodeproto.ComputerInspect)
+}
+
+func visualCallOptions(diff bool, zoomRegion *proto.ImageRect) map[string]any {
+	if !diff && zoomRegion == nil {
+		return nil
+	}
+	more := make(map[string]any, 2)
+	if diff {
+		more["diff"] = true
+	}
+	if zoomRegion != nil {
+		more["zoom_region"] = zoomRegion
+	}
+	return more
+}
+
+func inspectAmbiguousResult(app string, amb *proto.ComputerInspectAmbiguous) proto.ToolResult {
+	pick := windowPick{
+		Processes:  amb.Processes,
+		Candidates: make([]windowCandidate, 0, len(amb.Candidates)),
+	}
+	for _, c := range amb.Candidates {
+		pick.Candidates = append(pick.Candidates, windowCandidate{
+			PID:          c.PID,
+			WindowID:     c.WindowID,
+			App:          c.App,
+			Title:        c.Title,
+			Width:        c.Width,
+			Height:       c.Height,
+			CurrentSpace: c.CurrentSpace,
+		})
+	}
+	return ambiguousWindows(app, "computer_state", pick, false)
+}
+
 // computerState: one window of app (its accessibility tree, and its screenshot), or without app the whole screen and
-// the apps and windows on it.
-func (h *Manager) computerState(ctx context.Context, m *Machine, session, conversation, app, query string, shot bool, pid, windowID int) proto.ToolResult {
+// the apps and windows on it. When the node announces nodeproto.ComputerInspect (and backend is not LCU), merges the
+// 2-3 hop lookup+read into a single computer.inspect RPC with automatic fallback to legacy multi-hop RPCs.
+func (h *Manager) computerState(ctx context.Context, m *Machine, session, conversation, app, query string, shot bool, pid, windowID int, diff bool, zoomRegion *proto.ImageRect) proto.ToolResult {
 	if h.callBackend(m) == "lcu" {
 		res, err := h.computerCall(ctx, m, session, conversation, "js", map[string]any{"code": lcuconfirm.StateJS(app, query)})
 		if err != nil {
@@ -553,20 +694,48 @@ func (h *Manager) computerState(ctx context.Context, m *Machine, session, conver
 		return computerResult(res)
 	}
 
-	if app == "" && pid == 0 {
+	if m.computerInspectCapable() {
+		req := proto.ComputerInspectRequest{
+			Session:    session,
+			Backend:    h.callBackend(m),
+			App:        app,
+			PID:        pid,
+			WindowID:   windowID,
+			Query:      query,
+			Screenshot: shot,
+			Diff:       diff,
+			ZoomRegion: zoomRegion,
+			KeepAwake:  h.cua().awake(),
+		}
+		res, err := h.computerInspect(ctx, m, session, conversation, req)
+		if err == nil {
+			if res.Ambiguous != nil {
+				return inspectAmbiguousResult(app, res.Ambiguous)
+			}
+			if !shot {
+				res.Image = nil
+			}
+			return computerResult(res)
+		}
+		if !errors.Is(err, errComputerInspectUnsupported) {
+			return proto.TextResult(err.Error(), true)
+		}
+		// Node returned unknown method: seamlessly fall back to legacy multi-hop path below.
+	}
+
+	visualMore := visualCallOptions(diff, zoomRegion)
+	if app == "" && pid == 0 && windowID == 0 {
 		tree, err := h.computerCall(ctx, m, session, conversation, "get_accessibility_tree", map[string]any{})
 		if err != nil {
 			return proto.TextResult(err.Error(), true)
 		}
 		out := computerResult(tree)
 		if shot {
-			desk, err := h.computerCall(ctx, m, session, conversation, "get_desktop_state", map[string]any{})
+			desk, err := h.computerCallMore(ctx, m, session, conversation, "get_desktop_state", map[string]any{}, visualMore)
 			if err != nil {
 				return proto.TextResult(err.Error(), true)
 			}
-			if desk.Image != nil {
-				out.Content = append(out.Content, proto.Content{Type: "image", Data: desk.Image.Data, MimeType: desk.Image.Mime})
-			}
+			appendVisualMeta(&out, desk)
 		}
 		return out
 	}
@@ -611,7 +780,7 @@ func (h *Manager) computerState(ctx context.Context, m *Machine, session, conver
 	if query != "" {
 		in["query"] = query
 	}
-	state, err := h.computerCall(ctx, m, session, conversation, "get_window_state", in)
+	state, err := h.computerCallMore(ctx, m, session, conversation, "get_window_state", in, visualMore)
 	if err != nil {
 		return proto.TextResult(err.Error(), true)
 	}
@@ -637,12 +806,20 @@ func (h *Manager) callBackend(m *Machine) string {
 
 // computerCallOnce runs one computer-use tool on m's node, as it is (computerCall handles a session that ended).
 func (h *Manager) computerCallOnce(ctx context.Context, m *Machine, session, conversation, tool string, args map[string]any) (*proto.ComputerResult, error) {
+	return h.computerCallWith(ctx, m, session, conversation, tool, args, nil)
+}
+
+// computerCallWith is computerCallOnce with more of computer.call's params (a fill's secrets, computer_secrets.go).
+func (h *Manager) computerCallWith(ctx context.Context, m *Machine, session, conversation, tool string, args, more map[string]any) (*proto.ComputerResult, error) {
 	var res proto.ComputerResult
 	s := h.cua()
 	backend := h.callBackend(m)
 	params := map[string]any{
 		"session": session, "conversation": conversation, "tool": tool, "args": args,
 		"backend": backend, "keep_awake": s.awake(), "click_sound": s.ClickSound,
+	}
+	for k, v := range more {
+		params[k] = v
 	}
 	capable := m.mcpWaitCapable()
 	if callID := mcpwait.CallFrom(ctx); capable && proto.ValidMCPWaitCallID(callID) {
@@ -662,7 +839,50 @@ func (h *Manager) computerCallOnce(ctx context.Context, m *Machine, session, con
 	return &res, nil
 }
 
-// computerResult is a tool's answer for the model: its JSON (cut at computerMost), then its screenshot.
+// computerVisualHint returns a compact visual-delta line when Unchanged or DirtyRect metadata is present, and ""
+// otherwise so results without visual-delta fields remain byte-for-byte identical.
+func computerVisualHint(r *proto.ComputerResult) string {
+	if r == nil {
+		return ""
+	}
+	if r.Unchanged {
+		return "[visual: unchanged]"
+	}
+	if r.DirtyRect != nil {
+		if r.FullWidth > 0 && r.FullHeight > 0 {
+			return fmt.Sprintf("[visual: dirty_rect=(%d,%d,%d,%d) full=%dx%d]",
+				r.DirtyRect.X, r.DirtyRect.Y, r.DirtyRect.Width, r.DirtyRect.Height, r.FullWidth, r.FullHeight)
+		}
+		return fmt.Sprintf("[visual: dirty_rect=(%d,%d,%d,%d)]",
+			r.DirtyRect.X, r.DirtyRect.Y, r.DirtyRect.Width, r.DirtyRect.Height)
+	}
+	return ""
+}
+
+// appendVisualMeta appends a desktop screenshot's visual delta hint and optional image payload onto an existing
+// tool result (used by the legacy full-screen fallback path).
+func appendVisualMeta(out *proto.ToolResult, r *proto.ComputerResult) {
+	if r == nil {
+		return
+	}
+	if hint := computerVisualHint(r); hint != "" {
+		if len(out.Content) > 0 && out.Content[0].Type == "text" {
+			if out.Content[0].Text == "" {
+				out.Content[0].Text = hint
+			} else {
+				out.Content[0].Text += "\n" + hint
+			}
+		} else {
+			out.Content = append([]proto.Content{{Type: "text", Text: hint}}, out.Content...)
+		}
+	}
+	if !r.Unchanged && r.Image != nil {
+		out.Content = append(out.Content, proto.Content{Type: "image", Data: r.Image.Data, MimeType: r.Image.Mime})
+	}
+}
+
+// computerResult is a tool's answer for the model: its JSON (cut at computerMost), optional compact visual-delta
+// metadata, then its screenshot (omitted when Unchanged is true).
 func computerResult(r *proto.ComputerResult) proto.ToolResult {
 	text := r.Text
 	if len(r.Output) > 0 {
@@ -676,9 +896,7 @@ func computerResult(r *proto.ComputerResult) proto.ToolResult {
 		text = text[:cut] + fmt.Sprintf("\n… (%d more bytes: narrow it with query)", len(text)-cut)
 	}
 	out := proto.TextResult(text, false)
-	if r.Image != nil {
-		out.Content = append(out.Content, proto.Content{Type: "image", Data: r.Image.Data, MimeType: r.Image.Mime})
-	}
+	appendVisualMeta(&out, r)
 	return out
 }
 

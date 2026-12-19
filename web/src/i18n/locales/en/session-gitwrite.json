@@ -45,6 +45,7 @@
   "stash_untracked": "Include new files",
   "stash_push": "Stash changes",
   "stash_list": "Stashed",
+  "stashes_failed": "Couldn't read the stashes",
   "no_stashes": "Nothing stashed",
   "stash_apply": "Apply",
   "stash_pop": "Pop",

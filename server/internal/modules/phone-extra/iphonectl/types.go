@@ -193,14 +193,25 @@ func (t Tree) Elements() []Element {
 	return out
 }
 
-// words writes a lower camel case role as words: staticText → static text.
+// words splits camelCase, PascalCase, and acronym runs into lowercase words:
+// staticText → static text, PINField → pin field, PAY NOW → pay now.
 func words(role string) string {
+	rs := []rune(role)
 	var b strings.Builder
-	for i, r := range role {
-		if unicode.IsUpper(r) && i > 0 {
-			b.WriteByte(' ')
+	for i, r := range rs {
+		if i > 0 && unicode.IsUpper(r) {
+			prev := rs[i-1]
+			nextLower := i+1 < len(rs) && unicode.IsLower(rs[i+1])
+			if unicode.IsLower(prev) || unicode.IsDigit(prev) || (unicode.IsUpper(prev) && nextLower) {
+				b.WriteByte(' ')
+			}
 		}
 		b.WriteRune(unicode.ToLower(r))
 	}
 	return b.String()
+}
+
+// roleWords normalizes a camelCase, PascalCase, snake_case, kebab-case or space-separated role to lowercase words.
+func roleWords(role string) string {
+	return strings.Join(strings.Fields(words(strings.NewReplacer("_", " ", "-", " ").Replace(role))), " ")
 }

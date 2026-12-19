@@ -1,98 +1,165 @@
-// Real-time primary label for an in-flight turn capsule (loaded lazily off the first screen via TurnStatusCapsuleBody).
-import { t } from "../i18n";
+// Formatting for the live capsule and its tool rows. Keep it behind the chat's lazy capsule.
+import { currentLanguage, t } from "../i18n";
 import { isChildSessionStep } from "./child-cards";
-import { fileName, toolFile } from "./files";
-import { isAgentStep, type ToolStep, type WorkGroupNode, type WorkLineStyle, type WorkNode } from "./work-groups";
+import { fileName } from "./files";
+import { isNestedSubagentStep } from "./tasks";
+import { baseToolName } from "./tool-detail";
+import { readPersonaToolCall } from "./persona-tool-call";
+import { isPersonaTool, mcpServer } from "./turns";
+import type { Item } from "./types";
+import type { ToolStep, WorkGroupNode, WorkNode } from "./work-groups";
 
-const READ_ACTION_TOOLS = new Set(["Read", "NotebookRead"]);
-const EDIT_ACTION_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"]);
-const CMD_ACTION_TOOLS = new Set(["Bash", "Shell", "shell", "exec_command", "PowerShell"]);
-const SEARCH_ACTION_TOOLS = new Set(["Grep", "Glob", "WebSearch"]);
+type Input = Record<string, unknown>;
+type Kind = "read" | "edit" | "write" | "source" | "command" | "github" | "github_update" | "git" | "git_update" | "test"
+  | "mail" | "mail_send" | "lark" | "lark_send" | "phone" | "web_search" | "web_read" | "agent";
 
-const trimStr = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
+const READ = new Set(["read", "notebookread", "view_file", "read_file"]);
+const EDIT = new Set(["edit", "multiedit", "notebookedit", "apply_patch", "edit_file", "replace_file_content", "multi_replace_file_content"]);
+const WRITE = new Set(["write", "write_file", "write_to_file"]);
+const SEARCH = new Set(["grep", "glob", "ls", "lsp", "grep_search", "find_by_name", "list_directory"]);
+const COMMAND = new Set(["bash", "shell", "exec_command", "powershell", "run_command", "execute_command"]);
+const WEB_SEARCH = new Set(["websearch", "web_search", "search_web"]);
+const WEB_READ = new Set(["webfetch", "web_fetch", "read_url_content"]);
 
-function shortenTarget(raw: string, max: number): string {
-  const chars = [...raw.replace(/\s+/g, " ").trim()];
-  return chars.length <= max ? chars.join("") : `${chars.slice(0, max - 1).join("").trimEnd()}…`;
+const textOf = (value: unknown): string => typeof value === "string" ? value.trim() : "";
+
+function compactSummary(input: Input): string {
+  const summary = textOf(input.toolSummary) || textOf(input.description);
+  if (!summary || [...summary].length > 28 || /^(?:[/~\\]|[a-z]:[/\\])|[\p{C}\p{Zl}\p{Zp}]|(?:\.\.\.|…)$/iu.test(summary)) return "";
+  const language = currentLanguage();
+  if (language === "en") return summary;
+  // Unmarked prose is only usable when its script offers enough evidence. Han alone cannot identify Japanese.
+  const kana = /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(summary);
+  if ((language === "zh-Hans" && kana) || (language === "ja" && !kana)) return "";
+  const local = summary.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu)?.length ?? 0;
+  const latin = summary.match(/\p{Script=Latin}+/gu)?.length ?? 0;
+  return (language === "zh-Hans" || language === "ja") && local >= Math.max(2, latin * 2) ? summary : "";
 }
 
-function lastActiveTool(nodes: readonly WorkNode[]): ToolStep | undefined {
-  for (let i = nodes.length - 1; i >= 0; i--) {
-    const n = nodes[i]!;
-    if (n.kind === "group") {
-      if (!n.live) continue;
-      const inner = lastActiveTool(n.children);
-      if (inner) return inner;
-    } else if (n.step.kind === "tool" && !n.step.result && !isChildSessionStep(n.step)) {
-      return n.step;
-    }
+function withTarget(kind: Kind, rawTarget = ""): string {
+  const action = t(`chat-live-action.${kind}`);
+  const chars = [...rawTarget.replace(/[\s\p{C}]+/gu, " ").trim()];
+  const target = chars.length > 32 ? chars.slice(0, 31).join("").trimEnd() + "…" : chars.join("");
+  return target ? t("chat-live-action.target", { action, target }) : action;
+}
+
+function shellWords(raw: string): string[] {
+  raw = raw.trim();
+  const words: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    const word = /^[ \t]*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"';&|<>]+))(?=\s|[;&|<>]|$)/.exec(raw);
+    if (!word) break;
+    words.push(word[1] ?? word[2] ?? word[3]);
+    raw = raw.slice(word[0].length);
   }
+  return words;
+}
+
+function commandKind(input: Input): Kind {
+  const command = input.command ?? input.cmd ?? input.CommandLine;
+  let words = Array.isArray(command) ? command.map(textOf) : shellWords(textOf(command));
+  const executable = (word = "") => fileName(word).toLowerCase().replace(/\.exe$/, "");
+  if (["bash", "sh", "zsh"].includes(executable(words[0])) && /^-(?:l?c|cl)$/.test(words[1] ?? "") && words[2]) {
+    words = shellWords(words[2]);
+  }
+  const [head, subcommand, operation] = words;
+  const exe = executable(head);
+  if (exe === "gh" || exe === "github-gh") {
+    return ["create", "edit", "close", "reopen", "comment", "merge", "review", "delete", "enable", "disable"].includes(operation)
+      ? "github_update" : "github";
+  }
+  if (exe === "git") {
+    return ["show", "log", "diff", "status", "blame", "rev-parse", "ls-files", "grep"].includes(subcommand) ? "git" : "git_update";
+  }
+  if (["pytest", "vitest", "jest", "ctest", "go-test"].includes(exe)
+    || (["go", "cargo", "swift", "npm", "pnpm", "yarn", "bun", "dotnet", "make", "xcodebuild"].includes(exe)
+      && (subcommand === "test" || (subcommand === "run" && operation === "test")))) return "test";
+  if (["rg", "grep", "ag", "find", "fd"].includes(exe)) return "source";
+  if (["cat", "head", "tail", "bat"].includes(exe)) return "read";
+  if (exe === "lark-cli") return "lark";
+  return "command";
+}
+
+function sourceKind(name: string, tool: string): Kind | undefined {
+  const server = mcpServer(name)?.toLowerCase().replace(/^plugin_/, "");
+  const family = !server || isPersonaTool(name) ? tool.split("_")[0] : server;
+  const sending = /(?:^|_)(?:send|reply|forward|post)(?:_|$)/.test(tool);
+  if (family === "github" || family === "github-mcp-server") {
+    return /(?:^|_)(?:create|update|add|delete|merge|write)(?:_|$)/.test(tool) ? "github_update" : "github";
+  }
+  if (family === "mail" || family === "gmail" || family === "outlook") return sending ? "mail_send" : "mail";
+  if (family === "lark" || family === "larkcli" || family === "feishu") return sending ? "lark_send" : "lark";
+  if (family === "phone") return "phone";
+  if (["browser", "playwright", "chrome-devtools"].includes(family)) return "web_read";
   return undefined;
 }
 
-/** Count tool calls inside a work-node subtree without allocating intermediate arrays. */
-export function countToolSteps(nodes: readonly WorkNode[]): number {
-  let total = 0;
-  for (const n of nodes) {
-    if (n.kind === "group") total += countToolSteps(n.children);
-    else if (n.step.kind === "tool") total++;
+/** A real tool's activity; internal prose only helps when short and in the interface language. */
+export function liveToolLabel(use: Item): string {
+  const { name = "", input = {} } = readPersonaToolCall(use);
+  const tool = baseToolName(name).toLowerCase();
+  const source = sourceKind(name, tool);
+  if (source) return withTarget(source);
+  if (READ.has(tool) || EDIT.has(tool) || WRITE.has(tool)) {
+    const kind = READ.has(tool) ? "read" : EDIT.has(tool) ? "edit" : "write";
+    const path = textOf(input.file_path) || textOf(input.notebook_path) || textOf(input.path) || textOf(input.AbsolutePath);
+    return withTarget(kind, path && fileName(path));
   }
-  return total;
+  if (SEARCH.has(tool)) return withTarget("source");
+  if (COMMAND.has(tool)) {
+    const kind = commandKind(input);
+    return kind === "command" ? compactSummary(input) || withTarget(kind) : withTarget(kind);
+  }
+  if (WEB_SEARCH.has(tool)) return withTarget("web_search");
+  if (WEB_READ.has(tool)) {
+    try {
+      const url = new URL(textOf(input.url));
+      if (url.protocol === "https:" || url.protocol === "http:") return withTarget("web_read", url.hostname);
+    } catch {
+      // An incomplete or invalid URL has no usable target.
+    }
+    return withTarget("web_read");
+  }
+  if (tool === "agent" || tool === "task" || tool === "workflow") {
+    return withTarget("agent", compactSummary(input) || (tool === "workflow" ? textOf(input.workflow) || textOf(input.name) : ""));
+  }
+  return compactSummary(input) || t("lib-work-groups.working");
 }
 
-/** Real-time primary label for an in-flight turn capsule (Route 2: concrete active action, zero counters).
- *  Agents mode names the running command/file/search/subagent target; Persona mode surfaces orchestrated Agents and
- *  plain file/search intent while never exposing raw shell commands, patterns, URLs, or internal prompts. */
-export function liveActionLabel(g: WorkGroupNode, style: WorkLineStyle, fallback?: string): string {
-  const base = fallback || t("lib-work-groups.working");
-  if (!g.live) return base;
-  const active = lastActiveTool(g.children);
-  if (!active) return base;
+interface ToolProgress {
+  calls: number;
+  completed: number;
+  active?: ToolStep;
+}
 
-  const name = active.use.tool_name ?? "";
-  const raw = active.use.tool_input;
-  const inp = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-  const filePath = toolFile(name, inp)?.path ?? (trimStr(inp.file_path) || trimStr(inp.notebook_path) || trimStr(inp.path));
-
-  if (isAgentStep(active) || name === "Workflow") {
-    const desc =
-      trimStr(inp.description) ||
-      trimStr(inp.title) ||
-      trimStr(inp.name) ||
-      trimStr(inp.subject) ||
-      trimStr(inp.workflow) ||
-      (style === "agents" ? trimStr(inp.prompt) : "");
-    return desc ? t("lib-work-groups.live_agent", { target: shortenTarget(desc, style === "assistant" ? 28 : 30) }) : base;
-  }
-  if (READ_ACTION_TOOLS.has(name)) return filePath ? t("lib-work-groups.live_read", { target: shortenTarget(fileName(filePath), 34) }) : base;
-  if (EDIT_ACTION_TOOLS.has(name)) return filePath ? t("lib-work-groups.live_edit", { target: shortenTarget(fileName(filePath), 34) }) : base;
-  if (name === "WebFetch") {
-    if (style === "assistant") return base;
-    const rawUrl = trimStr(inp.url);
-    if (!rawUrl) return base;
-    let host = "";
-    try {
-      host = new URL(rawUrl).hostname;
-    } catch {
-      host = rawUrl;
+function collect(nodes: readonly WorkNode[], progress: ToolProgress, active: boolean) {
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    const node = nodes[i];
+    if (node.kind === "group") {
+      collect(node.children, progress, active && node.live);
+      continue;
     }
-    return host ? t("lib-work-groups.live_read", { target: shortenTarget(host, 34) }) : base;
+    const step = node.step;
+    if (step.kind === "fold") {
+      // The transcript pairs calls with results before folding. Its count survives opening the range.
+      const calls = step.item.fold?.tools ?? 0;
+      progress.calls += calls;
+      progress.completed += calls;
+    }
+    if (step.kind !== "tool" || isChildSessionStep(step) || isNestedSubagentStep(step)) continue;
+    progress.calls++;
+    if (step.result) progress.completed++;
+    else if (active && !progress.active) progress.active = step;
   }
-  if (SEARCH_ACTION_TOOLS.has(name)) {
-    const rawPath = trimStr(inp.path);
-    const query =
-      name === "WebSearch"
-        ? trimStr(inp.query)
-        : style === "assistant"
-          ? rawPath ? fileName(rawPath) : ""
-          : trimStr(inp.query) || trimStr(inp.pattern) || (rawPath ? fileName(rawPath) : "");
-    return query ? t("lib-work-groups.live_search", { target: shortenTarget(query, 34) }) : base;
-  }
-  if (CMD_ACTION_TOOLS.has(name)) {
-    if (style === "assistant") return base;
-    const cmdArr = Array.isArray(inp.command) ? inp.command.filter((x): x is string => typeof x === "string").join(" ").trim() : "";
-    const cmd = cmdArr || trimStr(inp.command) || trimStr(inp.cmd) || trimStr(inp.description);
-    return cmd ? t("lib-work-groups.live_run", { target: shortenTarget(cmd, 38) }) : base;
-  }
-  return base;
+}
+
+/** Progress of the trace already in view, including paired calls counted by the server in folded ranges. */
+export function liveActivity(group: WorkGroupNode, fallback: string) {
+  const progress: ToolProgress = { calls: 0, completed: 0 };
+  collect(group.children, progress, group.live);
+  return {
+    label: progress.active ? liveToolLabel(progress.active.use) : fallback,
+    calls: progress.calls,
+    completed: progress.completed,
+  };
 }

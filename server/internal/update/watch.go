@@ -29,7 +29,7 @@ type Health struct {
 // claimed leaves the update to this watchdog (hub/selfupdate.go confirm). A claim left behind by a watchdog that died
 // goes back at the hub's next start (Unclaim).
 func Watch(ctx context.Context, client *http.Client, p Pending, pendingPath string, deadline time.Time, every time.Duration,
-	restore func() error, restart func() error) error {
+	checkRollback, restore, restart func() error) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -57,6 +57,11 @@ func Watch(ctx context.Context, client *http.Client, p Pending, pendingPath stri
 			t.Stop()
 			return ctx.Err()
 		case <-t.C:
+		}
+	}
+	if checkRollback != nil {
+		if err := checkRollback(); err != nil {
+			return err
 		}
 	}
 	marker := claimedPath(pendingPath)

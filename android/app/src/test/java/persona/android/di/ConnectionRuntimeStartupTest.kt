@@ -7,6 +7,8 @@ import android.security.keystore.KeyGenParameterSpec
 import androidx.arch.core.executor.ArchTaskExecutor
 import androidx.arch.core.executor.TaskExecutor
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.testing.WorkManagerTestInitHelper
+import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.Key
@@ -31,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -58,10 +61,12 @@ import org.robolectric.shadows.ShadowApplication
 import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.robolectric.shadows.ShadowNetworkInfo
 import persona.android.PersonaApp
+import persona.android.assist.AssistOverlayPresence
 import persona.android.data.PairingStore
 import persona.core.contracts.Hello
 import persona.core.contracts.HubScope
 import persona.core.contracts.ServerEvent
+import persona.core.contracts.api.EndpointOverrides
 import persona.core.data.HubCredentials
 import persona.core.data.HubDataStore
 import persona.core.data.StoredGroup
@@ -72,6 +77,7 @@ import persona.core.hub.HeartbeatPolicy
 import persona.core.hub.HubNetwork
 import persona.core.hub.HubNetworkTransport
 import persona.core.hub.OkHttpHubConnection
+import persona.core.hub.endpointKey
 import kotlin.concurrent.thread
 
 /** Startup restores pairings off the caller and starts each restored connection on the network Android already knows (#4055). */
@@ -140,6 +146,42 @@ class ConnectionRuntimeStartupTest {
         }
     }
 
+    /** #26114: the digital assistant overlay stops the app; while it is open the connection keeps the live cadence. */
+    @Test fun theAssistantOverlayKeepsTheLiveCadenceAlongsideTheCapsule() = runBlocking<Unit> {
+        val runtime = ConnectionRuntime(app)
+        try {
+            assertFalse(runtime.liveCadence)
+            runtime.setAssistAttention(true)
+            assertTrue(runtime.liveCadence)
+            runtime.setCapsuleAttention(true)
+            runtime.setAssistAttention(false)
+            assertTrue("the capsule still holds the live cadence", runtime.liveCadence)
+            runtime.setCapsuleAttention(false)
+            assertFalse(runtime.liveCadence)
+        } finally { runtime.dataStore.close() }
+    }
+
+    /** #26114: start() follows the overlay presence that PersonaVoiceInteractionSession reports. */
+    @Test fun startFollowsTheAssistantOverlayPresence() = runBlocking<Unit> {
+        val runtime = ConnectionRuntime(app)
+        val token = Int.MAX_VALUE
+        try {
+            runtime.start()
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertFalse(runtime.liveCadence)
+            AssistOverlayPresence.shown(token)
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertTrue(runtime.liveCadence)
+            AssistOverlayPresence.hidden(token)
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertFalse(runtime.liveCadence)
+        } finally {
+            AssistOverlayPresence.hidden(token)
+            runtime.groups.value.forEach { it.close() }
+            runtime.dataStore.close()
+        }
+    }
+
     @Test fun restoredTransportStartsOnActiveNetworkBeforeACallback() {
         val manager = app.getSystemService(ConnectivityManager::class.java)
         shadowOf(manager).setActiveNetworkInfo(ShadowNetworkInfo.newInstance(
@@ -169,6 +211,79 @@ class ConnectionRuntimeStartupTest {
         } finally { group.close() }
     }
 
+    @Test fun sameHubRePairKeepsLinkRoutesAndManualChoicesAfterRestart() = runBlocking<Unit> {
+        WorkManagerTestInitHelper.initializeTestWorkManager(app)
+        shadowOf(app.getSystemService(ConnectivityManager::class.java)).setActiveNetworkInfo(null)
+        val primary = "https://hub.example.com/persona"
+        val lan = "http://studio.local:18660/"
+        val manual = "https://manual.example.com:443"
+        val newAlternate = "https://alternate.example.com/"
+        val runtime = ConnectionRuntime(app)
+        val original = credentials(primary).copy(candidateAddresses = listOf(primary, lan))
+        val choices = EndpointOverrides(manual = listOf(manual), disabled = setOf(endpointKey(lan)), order = listOf(manual))
+        try {
+            runtime.pair(original)
+            val data = checkNotNull(runtime.scopedData.value)
+            assertEquals(listOf(primary, lan), data.credentials.candidateAddresses)
+            data.endpoints.update { choices }
+
+            runtime.pair(original.copy(hubAddress = newAlternate,
+                candidateAddresses = listOf(newAlternate, "$primary/", "https://MANUAL.example.com/"),
+                deviceToken = "replacement-token"))
+        } finally {
+            runtime.groups.value.forEach { it.close() }
+            runtime.dataStore.close()
+        }
+
+        val restored = ConnectionRuntime(app)
+        try {
+            restored.start()
+            withTimeout(5_000) { restored.settled() }
+            val data = checkNotNull(restored.scopedData.value)
+            assertEquals("replacement-token", data.credentials.deviceToken)
+            val expectedKeys = listOf(newAlternate, primary, manual, lan).map(::endpointKey)
+            assertEquals(expectedKeys, data.credentials.candidateAddresses.map(::endpointKey))
+            assertEquals(choices, data.endpoints.value.value)
+            val connection = restored.connectionFor(data)
+            withTimeout(5_000) { connection.overrides.first { it == choices } }
+            assertEquals(listOf(manual, newAlternate, primary, lan).map(::endpointKey),
+                connection.candidates().map { endpointKey(it.url) })
+        } finally {
+            restored.groups.value.forEach { it.close() }
+            restored.dataStore.close()
+            WorkManagerTestInitHelper.closeWorkDatabase()
+        }
+    }
+
+    @Test fun sameHubRePairRecoversFromCorruptStoredCredentials() = runBlocking<Unit> {
+        val previousScope = savePairing()
+        val previousFile = File(app.noBackupFilesDir, "hub-data/${previousScope.path}/credentials.enc")
+        assertTrue(previousFile.isFile)
+        previousFile.writeBytes(byteArrayOf(0))
+        WorkManagerTestInitHelper.initializeTestWorkManager(app)
+        shadowOf(app.getSystemService(ConnectivityManager::class.java)).setActiveNetworkInfo(null)
+        val runtime = ConnectionRuntime(app)
+        try {
+            runtime.start()
+            withTimeout(5_000) { runtime.settled() }
+            assertNull(runtime.activeCredentials())
+            assertEquals(previousScope, runtime.dataStore.registry().groups.single().home.pairing.scope)
+
+            val replacement = credentials("https://hub.example.com").copy(deviceToken = "replacement-token")
+            runtime.pair(replacement)
+
+            val recovered = checkNotNull(runtime.scopedData.value)
+            assertEquals(replacement.copy(candidateAddresses = listOf(replacement.hubAddress)), recovered.credentials)
+            assertEquals(recovered.scope, runtime.dataStore.registry().groups.single().home.pairing.scope)
+            assertTrue(recovered.scope != previousScope)
+            assertFalse(previousFile.exists())
+        } finally {
+            runtime.groups.value.forEach { it.close() }
+            runtime.dataStore.close()
+            WorkManagerTestInitHelper.closeWorkDatabase()
+        }
+    }
+
     @Test fun transportDoesNotDialBeforeActivate() = runBlocking {
         val manager = app.getSystemService(ConnectivityManager::class.java)
         shadowOf(manager).setActiveNetworkInfo(ShadowNetworkInfo.newInstance(
@@ -190,12 +305,13 @@ class ConnectionRuntimeStartupTest {
         }
     }
 
-    private suspend fun savePairing() {
+    private suspend fun savePairing(): HubScope {
         val parent = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val store = HubDataStore(app, parent) { _, _ -> error("The fixture only writes pairing data") }
         try {
             val scope = store.storeHub(credentials())
             store.change { it.addPairedHub(StoredScope.of(scope), null, 1) }
+            return scope
         } finally {
             store.close()
             parent.cancel()

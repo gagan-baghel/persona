@@ -9,6 +9,7 @@ import (
 	_ "image/gif" // decoders for image.Decode
 	"image/jpeg"
 	"image/png"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -118,24 +119,34 @@ func decodeThumb(path string, size int) (*proto.FileThumb, error) {
 		return nil, err
 	}
 	defer f.Close()
-	cfg, format, err := image.DecodeConfig(f)
+	_, format, err := thumbImageConfig(f)
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width*cfg.Height > thumbMaxPixels {
-		return nil, fmt.Errorf("image is %d×%d", cfg.Width, cfg.Height)
+	return decodeRasterThumb(f, format, size)
+}
+
+func thumbImageConfig(src io.ReadSeeker) (image.Config, string, error) {
+	cfg, format, err := image.DecodeConfig(src)
+	if err != nil {
+		return cfg, "", err
 	}
-	if _, err := f.Seek(0, 0); err != nil {
-		return nil, err
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > thumbMaxPixels/cfg.Height {
+		return cfg, "", fmt.Errorf("image is %d×%d", cfg.Width, cfg.Height)
 	}
+	_, err = src.Seek(0, io.SeekStart)
+	return cfg, format, err
+}
+
+func decodeRasterThumb(r io.ReadSeeker, format string, size int) (*proto.FileThumb, error) {
 	orientation := 1
 	if format == "jpeg" {
-		orientation = jpegThumbOrientation(f)
-		if _, err := f.Seek(0, 0); err != nil {
+		orientation = jpegThumbOrientation(r)
+		if _, err := r.Seek(0, io.SeekStart); err != nil {
 			return nil, err
 		}
 	}
-	src, _, err := image.Decode(f)
+	src, _, err := image.Decode(r)
 	if err != nil {
 		return nil, err
 	}

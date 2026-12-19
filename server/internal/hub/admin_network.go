@@ -8,42 +8,43 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The network and access page: how the hub is reached (public URL, TLS, candidate addresses: written to hub.json,
-// used after a restart), the security settings (read only here) and the admin UI's own scope (narrowed here, widened
-// only on the hub's machine).
+// These fields are JSON arrays even when the configuration omits them.
+func nonNilSlice[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
+
+func cidrStrings(cidrs []netip.Prefix) []string {
+	out := make([]string, len(cidrs))
+	for i, p := range cidrs {
+		out[i] = p.String()
+	}
+	return out
+}
 
 func (h *Hub) adminNetworkView(r *http.Request) map[string]any {
 	scope := h.adminScope()
-	h.adminInit()
 	h.admin.mu.Lock()
 	file := h.admin.file
 	h.admin.mu.Unlock()
-	cidrs := make([]string, 0, len(scope.cidrs))
-	for _, p := range scope.cidrs {
-		cidrs = append(cidrs, p.String())
-	}
-	trusted := h.cfg.Security.TrustedCIDRs
-	if trusted == nil {
-		trusted = []string{}
-	}
 	disk, _ := h.diskConfig()
 	public := h.cfg.Public
 	publicURL := h.cfg.PublicURL
 	if disk != nil { // what the page edits: the file, which may be ahead of the running hub
 		public, publicURL = disk.Public, disk.PublicURL
 	}
-	advertise := public.Advertise
-	if advertise == nil {
-		advertise = []string{}
-	}
-	tls := map[string]any{"listen": public.TLSListen, "port": 0, "fp": ""}
-	if port, fp := h.tlsPin(); port > 0 {
-		tls["port"], tls["fp"] = port, fp
+	port, fp := h.tlsPin()
+	if port <= 0 {
+		port, fp = 0, ""
 	}
 	allowed := map[string]bool{}
 	for _, access := range []string{accessLoopback, accessLAN, accessCIDRs, accessAny} {
@@ -52,22 +53,47 @@ func (h *Hub) adminNetworkView(r *http.Request) map[string]any {
 	}
 	return map[string]any{
 		"listen": h.cfg.Listen, "public_url": publicURL, "public_url_from_env": identity.Getenv("PERSONA_PUBLIC_URL") != "",
-		"tls": tls, "advertise": advertise,
+		"tls": map[string]any{"listen": public.TLSListen, "port": port, "fp": fp}, "advertise": nonNilSlice(public.Advertise),
 		"advertise_ipv6": (public.AdvertiseIPv6 == nil && !h.cfg.Security.PrivateNetworkOnly) || (public.AdvertiseIPv6 != nil && *public.AdvertiseIPv6),
 		"advertise_lan":  public.AdvertiseLAN == nil || *public.AdvertiseLAN,
 		"endpoints":      h.endpointList(),
 		"security": map[string]any{
-			"trusted_cidrs": trusted, "allow_public_plaintext": h.cfg.Security.AllowPublicPlaintext,
+			"trusted_cidrs": nonNilSlice(h.cfg.Security.TrustedCIDRs), "allow_public_plaintext": h.cfg.Security.AllowPublicPlaintext,
 			"plaintext_loopback_only": h.cfg.Security.PlaintextLoopbackOnly,
 			"private_network_only":    h.cfg.Security.PrivateNetworkOnly,
 		},
 		"admin": map[string]any{
-			"access": scope.access, "cidrs": cidrs, "session_hours": file.sessionLifetime(), "from_env": scope.fromEnv,
+			"access": scope.access, "cidrs": cidrStrings(scope.cidrs), "session_hours": file.sessionLifetime(), "from_env": scope.fromEnv,
 			"container": h.adminContainer(),
 		},
 		"you":     map[string]any{"address": remoteIP(r).String(), "tls": r.TLS != nil, "allowed": allowed},
 		"restart": h.pendingRestart(h.requestLang(r)),
 	}
+}
+
+// Applying edits in order preserves the configuration's field order and leaves omitted fields alone.
+type networkField struct {
+	key   string
+	value any // nil deletes the field
+}
+
+func editNetworkSection(o *jsonObject, section string, fields []networkField) error {
+	if len(fields) == 0 {
+		return nil
+	}
+	child, err := o.Object(section)
+	if err != nil {
+		return err
+	}
+	for _, f := range fields {
+		if f.value == nil {
+			child.Del(f.key)
+		} else if err := child.Set(f.key, f.value); err != nil {
+			return err
+		}
+	}
+	o.SetObject(section, child)
+	return nil
 }
 
 func (h *Hub) adminNetworkRoutes(mux *http.ServeMux) {
@@ -99,18 +125,11 @@ func (h *Hub) adminNetworkRoutes(mux *http.ServeMux) {
 			return
 		}
 		if cfg.Access == accessCIDRs {
-			if _, err := parseCIDRs(in.CIDRs); err != nil {
-				writeErrCode(w, http.StatusBadRequest, "invalid_cidr", err)
-				return
-			}
 			if len(next.cidrs) == 0 {
 				writeErrCode(w, http.StatusBadRequest, "invalid_cidr", errors.New("cidrs needs at least one network"))
 				return
 			}
-			cfg.CIDRs = nil
-			for _, p := range next.cidrs {
-				cfg.CIDRs = append(cfg.CIDRs, p.String())
-			}
+			cfg.CIDRs = cidrStrings(next.cidrs)
 		}
 		next.trusted = current.trusted
 		if !narrowerAccess(current, next) {
@@ -122,22 +141,11 @@ func (h *Hub) adminNetworkRoutes(mux *http.ServeMux) {
 			writeErrCode(w, http.StatusConflict, "would_lock_you_out", errors.New("this browser would be outside the new scope"))
 			return
 		}
-		err = editHubJSON(h.cfg.dir, func(o *jsonObject) error {
-			admin, err := o.Object("admin")
-			if err != nil {
-				return err
-			}
-			if err := admin.Set("access", cfg.Access); err != nil {
-				return err
-			}
-			if cfg.Access == accessCIDRs {
-				if err := admin.Set("cidrs", cfg.CIDRs); err != nil {
-					return err
-				}
-			}
-			o.SetObject("admin", admin)
-			return nil
-		})
+		fields := []networkField{{"access", cfg.Access}}
+		if cfg.Access == accessCIDRs {
+			fields = append(fields, networkField{"cidrs", cfg.CIDRs})
+		}
+		err = editHubJSON(h.cfg.dir, func(o *jsonObject) error { return editNetworkSection(o, "admin", fields) })
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
@@ -160,8 +168,7 @@ func (h *Hub) adminNetworkRoutes(mux *http.ServeMux) {
 		if !readAdminJSON(w, r, &in) {
 			return
 		}
-		// PERSONA_PUBLIC_URL (Docker's .env) wins over the file and is never written into it: the page shows its value,
-		// sends it back unchanged with the other fields, and a change of it belongs in the deployment.
+		// The deployment owns PERSONA_PUBLIC_URL. Allow an unchanged value alongside other edits.
 		if env := identity.Getenv("PERSONA_PUBLIC_URL"); env != "" && in.PublicURL != nil {
 			if strings.TrimSpace(*in.PublicURL) != env {
 				writeErrCode(w, http.StatusConflict, "from_env", errors.New("public_url comes from PERSONA_PUBLIC_URL: change it where the hub is deployed"))
@@ -177,20 +184,30 @@ func (h *Hub) adminNetworkRoutes(mux *http.ServeMux) {
 			}
 			*in.PublicURL = v
 		}
+		var fields []networkField
 		if in.TLSListen != nil {
 			v := strings.TrimSpace(*in.TLSListen)
-			if v != "" && !validListen(v) {
-				writeErrCode(w, http.StatusBadRequest, "invalid_tls_listen", i18n.Err("hub-admin_network.invalid_tls_listen"))
-				return
+			if v != "" {
+				host, port, err := net.SplitHostPort(v)
+				n, portErr := strconv.Atoi(port)
+				_, hostErr := netip.ParseAddr(host)
+				if err != nil || portErr != nil || n < 1 || n > 65535 || host != "" && hostErr != nil {
+					writeErrCode(w, http.StatusBadRequest, "invalid_tls_listen", i18n.Err("hub-admin_network.invalid_tls_listen"))
+					return
+				}
+				if _, current, err := net.SplitHostPort(h.cfg.Listen); err == nil && port == current {
+					writeErrCode(w, http.StatusBadRequest, "invalid_tls_listen", i18n.Err("hub-admin_network.tls_listen_same_port"))
+					return
+				}
 			}
-			if v != "" && sameListenPort(v, h.cfg.Listen) {
-				writeErrCode(w, http.StatusBadRequest, "invalid_tls_listen", i18n.Err("hub-admin_network.tls_listen_same_port"))
-				return
+			field := networkField{key: "tls_listen"}
+			if v != "" {
+				field.value = v
 			}
-			*in.TLSListen = v
+			fields = append(fields, field)
 		}
-		var advertise []string
 		if in.Advertise != nil {
+			var advertise []string
 			for _, a := range *in.Advertise {
 				if a = strings.TrimSpace(a); a == "" {
 					continue
@@ -201,6 +218,11 @@ func (h *Hub) adminNetworkRoutes(mux *http.ServeMux) {
 				}
 				advertise = append(advertise, a)
 			}
+			field := networkField{key: "advertise"}
+			if len(advertise) != 0 {
+				field.value = advertise
+			}
+			fields = append(fields, field)
 		}
 		err := editHubJSON(h.cfg.dir, func(o *jsonObject) error {
 			if in.PublicURL != nil {
@@ -208,29 +230,7 @@ func (h *Hub) adminNetworkRoutes(mux *http.ServeMux) {
 					return err
 				}
 			}
-			if in.TLSListen == nil && in.Advertise == nil {
-				return nil
-			}
-			public, err := o.Object("public")
-			if err != nil {
-				return err
-			}
-			if in.TLSListen != nil {
-				if *in.TLSListen == "" {
-					public.Del("tls_listen")
-				} else if err := public.Set("tls_listen", *in.TLSListen); err != nil {
-					return err
-				}
-			}
-			if in.Advertise != nil {
-				if len(advertise) == 0 {
-					public.Del("advertise")
-				} else if err := public.Set("advertise", advertise); err != nil {
-					return err
-				}
-			}
-			o.SetObject("public", public)
-			return nil
+			return editNetworkSection(o, "public", fields)
 		})
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
@@ -241,23 +241,21 @@ func (h *Hub) adminNetworkRoutes(mux *http.ServeMux) {
 	})
 }
 
-func validListen(s string) bool {
-	host, port, err := net.SplitHostPort(s)
-	if err != nil {
-		return false
-	}
-	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
-		return false
-	}
-	if host == "" {
-		return true
-	}
-	_, err = netip.ParseAddr(host)
-	return err == nil
+const machineNetworkTimeout = 15 * time.Second
+
+// Full devices may request diagnostics. The node always receives empty probe parameters.
+func (h *Hub) machineNetwork() http.HandlerFunc {
+	return h.withMachine(func(w http.ResponseWriter, r *http.Request, m *Machine) {
+		if principalOf(r.Context()).Role != roleFull {
+			writeErr(w, http.StatusForbidden, errors.New("machine network diagnostics require a full device"))
+			return
+		}
+		if out, ok := h.callNode(w, r, m, proto.MethodMachineNetwork, proto.MachineNetworkParams{}, machineNetworkTimeout, "", nil); ok {
+			writeRawJSON(w, out)
+		}
+	})
 }
 
-func sameListenPort(a, b string) bool {
-	_, pa, errA := net.SplitHostPort(a)
-	_, pb, errB := net.SplitHostPort(b)
-	return errA == nil && errB == nil && pa == pb
+func (h *Hub) machineNetworkRoutes(api *http.ServeMux) {
+	api.HandleFunc("GET /api/v1/machines/{mid}/network", h.machineNetwork())
 }

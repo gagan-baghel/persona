@@ -12,16 +12,9 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// reloadDrainWindow bounds how long Prepare keeps headless admission closed after the handoff grace
-// while waiting for an active turn or compaction once RPCs have drained. reloadBlockLogEvery
-// rate-limits repeated reminder logs while waiting on long-running assistants. Vars so tests change them.
-var (
-	reloadDrainWindow   = 30 * time.Second
-	reloadBlockLogEvery = 5 * time.Minute
-)
-
-// ResidentReload drains work while Attach is still serving. Only the final exec closes existing connections;
-// idle conversations that need the SIGKILL fallback are reaped before that transport gap begins.
+// ResidentReload drains admitted RPCs while Attach is still serving. Only the final exec closes existing
+// connections; conversations that are not runner-hosted (and therefore cannot be handed over) are reaped before
+// that transport gap begins. Runner-hosted sessions are handed over by the exit handover state machine instead.
 type ResidentReload struct {
 	mu                    sync.Mutex
 	active                int
@@ -32,13 +25,17 @@ type ResidentReload struct {
 	grace                 time.Duration
 	graceSet              bool
 	idle                  chan struct{}
-	peers                 map[*rpc.Peer]func()
+	peers                 map[*rpc.Peer]residentReloadPeer
+	servingPeer           *rpc.Peer // peer that has served node.configure or sessions.list
+	servingGen            uint64    // increases once per such peer, not on later calls
+	servingCond           *sync.Cond
 	logger                *log.Logger
 	draining              *proto.NodeUpdateDraining
 	bundleMu              sync.Mutex
 	bundleExit            func()
 	bundleParked          bool
 	bundleParkToken       string
+	bundleParkGen         uint64
 	bundleParkTimer       *time.Timer
 }
 
@@ -75,6 +72,16 @@ func (r *ResidentReload) enterHeadless() error {
 		return &rpc.Error{Code: nodeproto.CodeRestarting, Message: nodeproto.CodeRestarting}
 	}
 	return nil
+}
+
+// terminalOutputPaused refuses new readers once a reload has frozen RPC admission.
+func (r *ResidentReload) terminalOutputPaused() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.paused
 }
 
 // admitted is the number of RPCs admitted and not yet finished (0 without a resident reload).
@@ -138,20 +145,122 @@ func (r *ResidentReload) SetGrace(grace time.Duration) {
 	r.mu.Unlock()
 }
 
-func (r *ResidentReload) peer(p *rpc.Peer, disconnect func()) {
+// SetTestPeer registers p the way a serving connection does, so another package's test can
+// mark that connection as serving. Production uses peer from the node's own serve loop.
+func (r *ResidentReload) SetTestPeer(p *rpc.Peer) {
+	r.peer(p, func() {})
+}
+
+type residentReloadPeer struct {
+	disconnect   func()
+	revokeOutput func()
+}
+
+func (r *ResidentReload) peer(p *rpc.Peer, disconnect func(), revokeOutput ...func()) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.peers == nil {
-		r.peers = map[*rpc.Peer]func(){}
+		r.peers = map[*rpc.Peer]residentReloadPeer{}
 	}
 	if disconnect != nil {
-		r.peers[p] = disconnect
-	} else {
-		delete(r.peers, p)
+		entry := residentReloadPeer{disconnect: disconnect}
+		if len(revokeOutput) != 0 {
+			entry.revokeOutput = revokeOutput[0]
+		}
+		r.peers[p] = entry
+		return
 	}
+	delete(r.peers, p)
+	if r.servingPeer == p {
+		r.servingPeer = nil
+		if r.servingCond != nil {
+			r.servingCond.Broadcast()
+		}
+	}
+}
+
+func (r *ResidentReload) servingCondLocked() *sync.Cond {
+	if r.servingCond == nil {
+		r.servingCond = sync.NewCond(&r.mu)
+	}
+	return r.servingCond
+}
+
+// MarkServing records that this peer has served node.configure or sessions.list.
+// A deployment handover whose acknowledgement was dropped waits for that before
+// it asks again. Another call on the same peer is still the same connection.
+func (r *ResidentReload) MarkServing(p *rpc.Peer) {
+	if r == nil || p == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.peers[p]; !ok || r.servingPeer == p {
+		return
+	}
+	r.servingPeer = p
+	r.servingGen++
+	if r.servingCond != nil {
+		r.servingCond.Broadcast()
+	}
+}
+
+// ServingGen is how many hub connections have reached node.configure or sessions.list.
+func (r *ResidentReload) ServingGen() uint64 {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.servingGen
+}
+
+// ServingAfter reports a connection that started serving after gen and is still the serving peer.
+func (r *ResidentReload) ServingAfter(gen uint64) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.servingGen > gen && r.servingPeer != nil
+}
+
+// WaitServingAfter blocks until a hub connection newer than gen is serving, or ctx ends.
+func (r *ResidentReload) WaitServingAfter(ctx context.Context, gen uint64) error {
+	if r == nil {
+		return errors.New("resident reload is not configured")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cond := r.servingCondLocked()
+	stop := context.AfterFunc(ctx, func() { cond.Broadcast() })
+	defer stop()
+	for r.servingGen <= gen || r.servingPeer == nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		cond.Wait()
+	}
+	return nil
+}
+
+// HandoverAckAbandoned reports an acknowledgement that failed because the hub
+// connection closed or the one-second ack timed out. Canceling the process is not that case.
+func HandoverAckAbandoned(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, rpc.ErrClosed) {
+		return true
+	}
+	var wire *rpc.Error
+	if errors.As(err, &wire) {
+		return wire.Message == rpc.ErrClosed.Error()
+	}
+	return err.Error() == rpc.ErrClosed.Error()
 }
 
 func (n *Node) SetResidentReload(r *ResidentReload) { n.reload = r }
@@ -163,11 +272,13 @@ func (r *ResidentReload) Resume() {
 	r.mu.Unlock()
 }
 
-// Prepare never stops an answering conversation or an admitted RPC. Natural idle pauses admission immediately;
-// after the grace it drains admitted RPCs and holds only headless admission for a bounded window so short
-// continuous turns finish without locking out read-only RPCs, session.stop/session.interrupt, or unrelated
-// conversations when a long-running background task or turn blocks reload. A pre-transfer headless pause
-// stays in force until the manager clears it.
+// Prepare is the pre-execution step of a resident reload or update. It waits, bounded by the handoff grace, for
+// admitted RPCs to finish so the replacement does not switch the process image mid-RPC, then pauses admission so new
+// work gets node_restarting during the exec gap. It never waits for an answering turn or a background task: every
+// session runs in a detached session host and the exit handover (ArmRunnerHandover plus assistantKeeper.stopAll)
+// hands busy conversations to the replacement mid-turn. Conversations this process still owns directly (no runner
+// or not handover-capable) are stopped here as before; runner-hosted, registered sessions are left for the exit
+// handover. A pre-transfer headless pause (SetHeadlessPaused) stays in force until the manager clears it.
 func (r *ResidentReload) Prepare(ctx context.Context) error {
 	r.mu.Lock()
 	grace, graceSet := r.grace, r.graceSet
@@ -181,165 +292,61 @@ func (r *ResidentReload) Prepare(ctx context.Context) error {
 	if !graceSet {
 		grace = time.Duration(proto.DefaultNodeUpdateHandoffGraceSeconds) * time.Second
 	}
-	var handoffDeadline time.Time
+	// grace == 0 is the documented "wait indefinitely for admitted work to drain" contract: the legacy deployment
+	// path passes HandoffGraceSeconds: 0 and relies on Prepare not switching while an RPC is in flight. Only a
+	// positive grace bounds the drain; a zero grace waits until active reaches zero or the context ends.
+	var deadline time.Time
 	if grace > 0 {
-		handoffDeadline = time.Now().Add(grace)
-	}
-	var (
-		drainDeadline time.Time
-		deferredIDs   map[string]struct{}
-		lastAction    string
-		lastLogAt     time.Time
-	)
-	logBlocking := func(action string, busy []busyAssistant) {
-		now := time.Now()
-		if action == lastAction && !lastLogAt.IsZero() && now.Sub(lastLogAt) < reloadBlockLogEvery {
-			return
-		}
-		lastAction, lastLogAt = action, now
-		r.logf("resident reload: %s; waiting for busy assistant(s): %s", action, formatBusyAssistants(busy))
+		deadline = time.Now().Add(grace)
 	}
 	for {
 		if err := ctx.Err(); err != nil {
 			r.Resume()
 			return err
 		}
-		busy := blockingAssistants()
-		if len(busy) == 0 {
-			// Any previously deferred long-running work has now cleared; reset deferred state
-			// so a subsequent turn starting during active-RPC draining cannot inherit it.
-			deferredIDs = nil
-			drainDeadline = time.Time{}
-			now := time.Now()
-			expired := !handoffDeadline.IsZero() && !now.Before(handoffDeadline)
-			r.mu.Lock()
-			idle, ready := r.idle, r.active == 0
-			if ready || expired {
-				r.paused = true
-			}
-			if expired {
-				r.prepareHeadlessPaused = true
+		r.mu.Lock()
+		ready := r.active == 0
+		expired := !deadline.IsZero() && !time.Now().Before(deadline)
+		if ready || expired {
+			// Freeze admission atomically with the drain check: an RPC entering between observing active==0 and
+			// pausing would be counted and then cut by the exec. enter/enterHeadless take the same lock and see
+			// paused/prepareHeadlessPaused before incrementing active.
+			r.paused = true
+			r.prepareHeadlessPaused = true
+			var revokes []func()
+			for _, peer := range r.peers {
+				if peer.revokeOutput != nil {
+					revokes = append(revokes, peer.revokeOutput)
+				}
 			}
 			r.mu.Unlock()
-			if ready {
-				if len(blockingAssistants()) == 0 {
-					break
-				}
-				r.Resume()
-				continue
+			for _, revoke := range revokes {
+				revoke()
 			}
-			delay := 200 * time.Millisecond
-			if !expired && !handoffDeadline.IsZero() {
-				delay = min(delay, max(time.Until(handoffDeadline), 0))
-			}
-			timer := time.NewTimer(delay)
-			select {
-			case <-idle:
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-				r.Resume()
-				return ctx.Err()
-			}
+			break
+		}
+		idle := r.idle
+		r.mu.Unlock()
+		var timer *time.Timer
+		if !deadline.IsZero() {
+			timer = time.NewTimer(min(time.Until(deadline), 200*time.Millisecond))
+		} else {
+			timer = time.NewTimer(200 * time.Millisecond) // grace 0: poll until the admitted RPCs drain
+		}
+		select {
+		case <-idle:
 			timer.Stop()
-			continue
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			r.Resume()
+			return ctx.Err()
 		}
-
-		now := time.Now()
-		hasTasks := hasBusyBackgroundTasks(busy)
-		// Once every conversation that caused us to defer has cleared, re-arm the handoff grace
-		// so a new stream of continuous turns cannot starve the pending reload.
-		if len(deferredIDs) > 0 && !anyIDBusy(busy, deferredIDs) {
-			deferredIDs = nil
-			drainDeadline = time.Time{}
-			if grace > 0 {
-				handoffDeadline = now.Add(grace)
-			}
-		}
-		expired := !handoffDeadline.IsZero() && !now.Before(handoffDeadline)
-
-		var (
-			idle  chan struct{}
-			ready bool
-		)
-		if !expired {
-			r.mu.Lock()
-			r.paused = false
-			r.prepareHeadlessPaused = false
-			r.mu.Unlock()
-		} else if hasTasks {
-			// Background tasks can run for tens of minutes or wait on this node's own RPCs; never wedge
-			// RPC or headless admission while waiting for them to exit.
-			r.mu.Lock()
-			r.paused = false
-			r.prepareHeadlessPaused = false
-			r.mu.Unlock()
-			drainDeadline = time.Time{}
-			logBlocking("keeping RPCs open while background task(s) finish", busy)
-		} else if len(deferredIDs) > 0 {
-			r.mu.Lock()
-			r.paused = false
-			r.prepareHeadlessPaused = false
-			r.mu.Unlock()
-			logBlocking("bounded drain window elapsed; resumed headless admission", busy)
-		} else {
-			r.mu.Lock()
-			idle, ready = r.idle, r.active == 0
-			if !ready && drainDeadline.IsZero() {
-				r.paused = true
-				r.prepareHeadlessPaused = true
-			} else {
-				r.paused = false
-				if drainDeadline.IsZero() {
-					drainDeadline = now.Add(reloadDrainWindow)
-				}
-				if !now.Before(drainDeadline) {
-					r.prepareHeadlessPaused = false
-					deferredIDs = busyIDSet(busy)
-				} else {
-					r.prepareHeadlessPaused = true
-				}
-			}
-			r.mu.Unlock()
-			if len(deferredIDs) > 0 {
-				logBlocking("bounded drain window elapsed; resumed headless admission", busy)
-			} else {
-				logBlocking("draining busy assistant work before restart", busy)
-			}
-		}
-
-		delay := 200 * time.Millisecond
-		if !expired && !handoffDeadline.IsZero() {
-			delay = min(delay, max(time.Until(handoffDeadline), 0))
-		} else if !drainDeadline.IsZero() && len(deferredIDs) == 0 {
-			delay = min(delay, max(time.Until(drainDeadline), 0))
-		}
-		timer := time.NewTimer(delay)
-		if expired && !hasTasks && len(deferredIDs) == 0 && !ready && drainDeadline.IsZero() && idle != nil {
-			select {
-			case <-idle:
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-				r.Resume()
-				return ctx.Err()
-			}
-		} else {
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-				r.Resume()
-				return ctx.Err()
-			}
-		}
-		timer.Stop()
 	}
 	var procs []*assistantProc
-	handover := runnerHandoverPossible()
 	liveAssistants.Range(func(key, _ any) bool {
 		p := key.(*assistantProc)
-		if handover && p.handoverCapable() && p.registered() {
+		if p.handoverCapable() && p.registered() {
 			return true // handed to the next node process at the exit (assistantKeeper.stopAll)
 		}
 		procs = append(procs, p)
@@ -468,7 +475,7 @@ func (r *ResidentReload) exchange(ctx context.Context, peer *rpc.Peer, send func
 	}
 	if err != nil {
 		r.mu.Lock()
-		disconnect := r.peers[peer]
+		disconnect := r.peers[peer].disconnect
 		r.mu.Unlock()
 		peer.Close(err)
 		if disconnect != nil {

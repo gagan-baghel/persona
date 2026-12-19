@@ -1,5 +1,15 @@
-import { describe, expect, it } from "vitest";
-import { calendarLayout, dayTotal, heatLevels, hourLayout, lastDays, weeksThatFit, type UsageDay } from "./usage-history";
+import { describe, expect, it, vi } from "vitest";
+import { calendarLayout, dayTotal, fetchUsageDays, heatLevels, hourLayout, lastDays, weeksThatFit, type UsageDay } from "./usage-history";
+
+const api = vi.hoisted(() => vi.fn());
+// The usage reads now await ensureBrowserTimezoneSynced(), which starts the sync on demand; with no
+// token the sync settles immediately without a PUT, so the response-validation tests stay focused.
+vi.mock("./api", () => ({
+  api,
+  getToken: () => "",
+  isTemporaryViewSession: () => false,
+  onCredentialChange: () => {},
+}));
 
 const days = (list: [string, number][]): UsageDay[] => list.map(([date, n]) => ({ date, cache_read: n }));
 
@@ -78,5 +88,21 @@ describe("hourLayout", () => {
 
   it("has nothing for no hours", () => {
     expect(hourLayout([])).toEqual({ dates: [], levels: [], tokens: [] });
+  });
+});
+
+describe("fetchUsageDays", () => {
+  it("resolves to the hub's usage", async () => {
+    const usage = { zone: "UTC", days: days([["2026-11-17", 5]]) };
+    api.mockResolvedValueOnce({ usage });
+    await expect(fetchUsageDays(8)).resolves.toBe(usage);
+    expect(api).toHaveBeenLastCalledWith("/usage/days?days=8");
+  });
+
+  it("fails on an answer without the days, so a caller reading them does not throw (#20663)", async () => {
+    for (const answer of [{}, { usage: {} }, { usage: { zone: "UTC", days: null } }, undefined]) {
+      api.mockResolvedValueOnce(answer);
+      await expect(fetchUsageDays(8)).rejects.toThrow("no days");
+    }
   });
 });

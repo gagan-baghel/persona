@@ -1,138 +1,60 @@
 package assistant
 
 import (
-	"cmp"
 	"context"
 	"fmt"
-	"html"
-	"io"
-	"os"
 	"slices"
-	"sort"
 	"strings"
-	"sync"
 	"time"
-	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/askround"
+	"github.com/nwverse/persona/server/internal/assistant/autocompact"
+	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
+	"github.com/nwverse/persona/server/internal/assistant/promisecheck"
+	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
+	"github.com/nwverse/persona/server/internal/compaction"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 const compactRecoveryBytes = 6 * 1024
 
-// compactRecoveryData is the source boundary for the future unified ledger. Collection never summarizes quotes;
-// assembly owns budgets and rendering, independent of today's todo, direction and knowledge-base stores.
-type compactRecoveryData struct {
-	State, Rules, Decisions, Pins []prompts.RecoveryEntry
-}
-
-func assembleCompactRecovery(language, id string, data compactRecoveryData, budget int) string {
-	d := prompts.CompactRecovery{Language: language, ID: id}
-	render := func() string { return prompts.RenderCompactRecovery(d) }
-	if len(render()) > budget {
-		return ""
-	}
-	// Reserve space for each category; the complete rendered block, including escaped text and wrappers, is bounded.
-	add := func(entries []prompts.RecoveryEntry, target *[]prompts.RecoveryEntry, capBytes int, truncate bool) {
-		used := 0
-		for _, e := range entries {
-			e.Source = html.EscapeString(e.Source)
-			e.Text = html.EscapeString(e.Text)
-			if strings.TrimSpace(e.Text) == "" {
-				continue
-			}
-			before := len(render())
-			*target = append(*target, e)
-			cost := len(render()) - before
-			entryLimit := capBytes - used
-			if truncate && len(entries) > 1 {
-				entryLimit = min(entryLimit, capBytes/2)
-			}
-			if truncate && cost > entryLimit {
-				excess := cost - entryLimit
-				n := len(e.Text) - excess - 4
-				if n > 0 {
-					for n > 0 && !utf8.ValidString(e.Text[:n]) {
-						n--
-					}
-					e.Text = e.Text[:n] + " …"
-					(*target)[len(*target)-1] = e
-				}
-			}
-			cost = len(render()) - before
-			if cost > capBytes-used || len(render()) > budget {
-				*target = (*target)[:len(*target)-1]
-				continue
-			}
-			used += cost
-		}
-	}
-	available := budget - len(render())
-	add(data.Rules, &d.Rules, available*12/100, false)
-	add(data.State, &d.State, available*25/100, true)
-	add(data.Decisions, &d.Decisions, available*45/100, false)
-	add(data.Pins, &d.Pins, available*18/100, false)
-	return render()
-}
-
-func compactRecoveryNotes(notes string) string {
-	const maxBytes = 200
-	if strings.TrimSpace(notes) == "" {
-		return ""
-	}
-	preview := clipUTF8Bytes(notes, maxBytes)
-	if len(html.EscapeString(preview)) <= maxBytes {
-		return preview
-	}
-
-	// Find the largest raw budget that still fits after the assembler escapes the preview.
-	firstTooLong := sort.Search(min(len(notes), maxBytes)+1, func(budget int) bool {
-		return len(html.EscapeString(clipUTF8Bytes(notes, budget))) > maxBytes
-	})
-	return clipUTF8Bytes(notes, firstTooLong-1)
-}
+type compactRecoveryData = prompts.CompactRecovery
 
 func recoveryTodoInScope(t Todo, session string, main bool) bool {
-	return main || t.Origin == session || t.Supervision != nil && t.Supervision.Supervisor == session
+	return main || truth.InScope(session, "", t.Origin, t.DirectionID, t.ConversationID) || t.Supervision != nil && t.Supervision.Supervisor == session
 }
 
 // compactRecoverySource reads only records in this managed conversation's scope. Agent outcomes are deliberately
 // excluded from user decisions. Thread/card/manual choices retain their own durable provenance.
 func (s *Service) compactRecoverySource(ctx context.Context, p ContextParams) compactRecoveryData {
-	var out compactRecoveryData
+	out := compactRecoveryData{Unknown: "scope"}
 	if p.SessionID == "" || len(p.RecoveryID) > 128 {
 		return out
 	}
 	cfg := s.settings(ctx)
 	main := cfg.Main == p.SessionID && cfg.mainRouteMachine() == p.MachineID
-	leader := s.isLeader(ctx, p.SessionID)
-	if d := s.directionOf(p.SessionID); leader && (d == nil || cmp.Or(d.MachineID, cfg.MachineID) != p.MachineID || d.EndedAt != nil) {
-		leader = false
-	}
-	_ = s.ensureTodosLoaded(ctx)
+	leader := s.runtimeLeadEligible(ctx, p.SessionID) && s.sameMachine(p.MachineID, s.directionMachine(ctx, cfg, p.SessionID))
+	loadErr := s.ensureTodosLoaded(ctx)
 	worker, isWorker := s.openTodoOfAgent(p.MachineID, p.SessionID)
-	if !main && !leader && !isWorker {
+	// The owner's other conversations read their own scope, as a leader does, once the budget admits them (#24669).
+	if !main && !leader && !isWorker && s.compactRecoveryBudget(ctx, p) == 0 {
 		return out
 	}
-	var todos []Todo
-	s.todos.mu.RLock()
-	for _, t := range s.todos.todos {
-		if isAskTodo(t.ID) {
-			continue
-		}
-		if isWorker && t.ID == worker.ID || !isWorker && recoveryTodoInScope(*t, p.SessionID, main) {
-			todos = append(todos, copyTodoLocked(t))
-		}
+	todos, hidden := s.recoveryTodos(ctx, p.SessionID, main, worker, isWorker)
+	if hidden == nil {
+		out.Unknown = "visibility"
+		return out
 	}
-	s.todos.mu.RUnlock()
 	slices.SortFunc(todos, func(a, b Todo) int {
 		if c := b.UpdatedAt.Compare(a.UpdatedAt); c != 0 {
 			return c
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
+	waits := truth.Read(ctx, waitHost{s, todos, p.MachineID, p.SessionID, loadErr, hidden, nil})
+	waits.Apply(&out)
 	slugs := []string{}
 	lead := p.SessionID
 	if isWorker {
@@ -148,17 +70,25 @@ func (s *Service) compactRecoverySource(ctx context.Context, p ContextParams) co
 			slugs = append(slugs, d.Project)
 		}
 	}
-	for _, line := range strings.Split(s.notes(ctx), "\n") {
-		out.Rules = append(out.Rules, prompts.RecoveryEntry{Source: "assistant/about", Text: line})
+	if (main || leader) && cfg.workGuideOn() {
+		out.Rules = append(out.Rules, prompts.RecoveryEntry{
+			Source: "protocol/persona-work",
+			Text:   segmentrotate.DefaultWorkGuideProtocolSummary(answerLanguage(s.hello(ctx).Locale)),
+		})
 	}
+	// Keep the notes whole so a prepared recovery can use the setting in effect when it renders.
+	out.About = s.notes(ctx)
 	var decisions []db.TodoDecisionRow
 	recentStore, bulk := s.todoDB().(interface {
 		TodoDecisionsSince(context.Context, time.Time) ([]db.TodoDecisionRow, error)
 	})
 	scope := map[string]bool{}
 	for _, t := range todos {
+		if isAskTodo(t.ID) {
+			continue
+		}
 		scope[t.ID] = true
-		if t.DoneAt == nil {
+		if t.DoneAt == nil && t.CancelledAt == nil {
 			state := fmt.Sprintf("%s\nstage=%s", t.Title, t.Stage)
 			if t.Supervision != nil {
 				state += "\ndone_when: " + strings.Join(t.Supervision.DoneWhen, "; ") + "\nstate=" + t.Supervision.State
@@ -166,10 +96,10 @@ func (s *Service) compactRecoverySource(ctx context.Context, p ContextParams) co
 			for _, a := range t.Agents {
 				state += fmt.Sprintf("\nsession=%s/%s", a.MachineID, a.SessionID)
 			}
-			if notes := compactRecoveryNotes(t.Notes); notes != "" {
+			if notes := truth.Notes(t.Notes); notes != "" {
 				state += "\n" + notes
 			}
-			out.State = append(out.State, prompts.RecoveryEntry{Source: "todo/" + t.ID, Text: state})
+			out.Active = append(out.Active, prompts.RecoveryEntry{Source: "todo/" + t.ID, Text: state})
 			if t.Project != "" && !slices.Contains(slugs, t.Project) {
 				slugs = append(slugs, t.Project)
 			}
@@ -199,24 +129,8 @@ func (s *Service) compactRecoverySource(ctx context.Context, p ContextParams) co
 			s.logf("compact recovery: recent decisions unavailable")
 		}
 	}
-	slices.SortFunc(decisions, func(a, b db.TodoDecisionRow) int {
-		if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
-			return c
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
-	seenDecisions := map[string]bool{}
-	for _, r := range decisions {
-		if r.SupersededBy != "" || r.Source != db.DecisionManual && r.Source != db.DecisionThread && r.Source != db.DecisionCard {
-			continue
-		}
-		seenDecisions[normalizeMemoryLine(r.Choice)] = true
-		out.Decisions = append(out.Decisions, prompts.RecoveryEntry{
-			Source: fmt.Sprintf("todo/%s/decision/%s source=%s %s/%s/%s at=%s", r.TodoID, r.ID, r.Source, r.SourceMachine, r.SourceSession, r.SourceMessage, r.CreatedAt.Format(time.RFC3339)),
-			Text:   r.Choice,
-		})
-	}
-	if main || leader {
+	seenDecisions := truth.Decisions(&out, decisions, normalizeMemoryLine)
+	if !isWorker {
 		projectSlug := ""
 		if leader {
 			projectSlug, _ = s.leaderBoundProject(ctx, p.SessionID)
@@ -232,8 +146,11 @@ func (s *Service) compactRecoverySource(ctx context.Context, p ContextParams) co
 		if _, projectEntries := s.leaderProjectMemoryEntries(ctx, p.MachineID, p.SessionID); len(projectEntries) > 0 {
 			out.State = append(out.State, projectEntries...)
 		}
+		if _, kbEntries := s.leaderKBMemoryEntries(ctx, p.MachineID, p.SessionID); len(kbEntries) > 0 {
+			out.State = append(out.State, kbEntries...)
+		}
 	}
-	if e, err := s.kbGet(ctx); err == nil && e != nil {
+	if e, err := s.knowledge.Get(ctx); err == nil && e != nil {
 		for _, slug := range slugs {
 			project := e.FindProject(slug)
 			if project == nil || !project.Live() {
@@ -241,26 +158,21 @@ func (s *Service) compactRecoverySource(ctx context.Context, p ContextParams) co
 			}
 			state := e.Store.ProjectSummary(project.Slug, 2000)
 			source := "project/" + project.Slug + "/summary.md"
-			// STATE is optional in existing projects; never follow arbitrary paths supplied by a session.
-			if f, err := os.Open(e.Store.Path(kb.KindProject, project.Slug, "STATE.md")); err == nil {
-				raw, readErr := io.ReadAll(io.LimitReader(f, 8192))
-				_ = f.Close()
-				if readErr == nil {
-					state = strings.ToValidUTF8(string(raw), "")
-					source = "project/" + project.Slug + "/STATE.md"
-				}
-			}
+			autocompact.AppendLegacy(&out, project.Slug, e.Store.Path(kb.KindProject, project.Slug, "STATE.md"))
 			if state == "" {
 				state = project.OneLine
 			}
 			out.State = append(out.State, prompts.RecoveryEntry{Source: source, Text: state})
 		}
 	}
-	out.Pins = s.compactRecoveryPins(ctx, p)
+	if ctx.Err() != nil {
+		out.Unknown = "timeout"
+	}
 	return out
 }
 
-// Only platform-owned roles get recovery. A machine/session pair must match the recorded owner.
+// Platform-owned roles and the owner's other Assistant conversations (not guests) get recovery. A machine/session
+// pair must match the recorded owner.
 func (s *Service) compactRecoveryBudget(ctx context.Context, p ContextParams) int {
 	if p.SessionID == "" || len(p.RecoveryID) > 128 {
 		return 0
@@ -269,65 +181,35 @@ func (s *Service) compactRecoveryBudget(ctx context.Context, p ContextParams) in
 	if cfg.Main == p.SessionID && cfg.mainRouteMachine() == p.MachineID {
 		return compactRecoveryBytes
 	}
-	if s.isLeader(ctx, p.SessionID) {
-		if d := s.directionOf(p.SessionID); d != nil && cmp.Or(d.MachineID, cfg.MachineID) == p.MachineID && d.EndedAt == nil {
-			return compactRecoveryBytes
-		}
+	if s.runtimeLeadEligible(ctx, p.SessionID) && s.sameMachine(p.MachineID, s.directionMachine(ctx, cfg, p.SessionID)) {
+		return compactRecoveryBytes
 	}
 	if s.ensureTodosLoaded(ctx) == nil {
 		if _, ok := s.openTodoOfAgent(p.MachineID, p.SessionID); ok {
 			return 3 * 1024
 		}
 	}
+	if p.MachineID == cfg.MachineID && !s.isGuest(ctx, p.MachineID, p.SessionID) {
+		if c, ok := s.session(ctx, p.MachineID, p.SessionID); ok && c.Assistant {
+			return compactRecoveryBytes
+		}
+	}
 	return 0
 }
 
-// Cache source records ahead of a native mid-turn hook. Cached data carries no checkpoint or authorization.
-type compactRecoveryCache struct {
-	mu      sync.Mutex
-	entries map[[2]string]compactRecoveryCached
-	busy    map[[2]string]bool
-}
-type compactRecoveryCached struct {
-	data compactRecoveryData
-	at   time.Time
-}
+type compactRecoveryCache = autocompact.Cache
 
 func (s *Service) prepareCompactRecovery(ctx context.Context, p ContextParams) {
 	if s.isGuest(ctx, p.MachineID, p.SessionID) || s.compactRecoveryBudget(ctx, p) == 0 {
 		return
 	}
 	key := [2]string{p.MachineID, p.SessionID}
-	c := &s.compactRecovery
-	c.mu.Lock()
-	if c.busy[key] {
-		c.mu.Unlock()
-		return
-	}
-	if c.busy == nil {
-		c.busy = map[[2]string]bool{}
-	}
-	c.busy[key] = true
-	c.mu.Unlock()
-	go func() {
-		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		defer cancel()
-		data := s.compactRecoverySource(readCtx, p)
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		delete(c.busy, key)
-		if readCtx.Err() != nil {
-			return
-		}
-		if c.entries == nil || len(c.entries) >= 512 {
-			c.entries = map[[2]string]compactRecoveryCached{}
-		}
-		c.entries[key] = compactRecoveryCached{data: data, at: time.Now()}
-	}()
+	caller, _ := ctx.Value(logicalAuthenticatedKey{}).(logicalAuthenticated)
+	s.compactRecovery.Prepare(ctx, key, caller.Epoch, func(ctx context.Context) compactRecoveryData { return s.compactRecoverySource(ctx, p) })
 }
 
 func (s *Service) compactRecoveryContext(ctx context.Context, p ContextParams) ContextResult {
-	if p.RecoveryID == "" || s.cleanRoundSession(p.SessionID) || s.isGuest(ctx, p.MachineID, p.SessionID) {
+	if p.RecoveryID == "" || s.schedule().CleanRoundSession(p.SessionID) || s.isGuest(ctx, p.MachineID, p.SessionID) {
 		return ContextResult{}
 	}
 	budget := s.compactRecoveryBudget(ctx, p)
@@ -337,39 +219,158 @@ func (s *Service) compactRecoveryContext(ctx context.Context, p ContextParams) C
 	var data compactRecoveryData
 	cached := false
 	if p.RecoveryOnly {
-		c := &s.compactRecovery
-		c.mu.Lock()
-		entry, ok := c.entries[[2]string{p.MachineID, p.SessionID}]
-		c.mu.Unlock()
-		if ok && time.Since(entry.at) < 2*time.Minute {
-			data = entry.data
-			cached = true
-		}
+		caller, _ := ctx.Value(logicalAuthenticatedKey{}).(logicalAuthenticated)
+		data, cached = s.compactRecovery.Load([2]string{p.MachineID, p.SessionID}, caller.Epoch)
 	}
 	if !cached {
 		data = s.compactRecoverySource(ctx, p)
-	} else if pins := s.compactRecoveryPins(ctx, p); len(pins) > 0 {
-		data.Pins = pins
 	}
-	return ContextResult{RecoveryID: p.RecoveryID, Recovery: assembleCompactRecovery(answerLanguage(s.hello(ctx).Locale), p.RecoveryID, data, budget)}
-}
-
-func (s *Service) compactRecoveryPins(ctx context.Context, p ContextParams) []prompts.RecoveryEntry {
-	var pins []prompts.RecoveryEntry
-	// Recent user inputs are pins, not inferred decisions. Exclude native senders as well as injected provenance.
-	var recent struct {
-		Items []proto.Item `json:"items"`
-	}
-	readCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	defer cancel()
-	if s.call(readCtx, p.MachineID, DeviceSessionItems, map[string]any{"session_id": p.SessionID, "turns": 4}, &recent) == nil {
-		for i := len(recent.Items) - 1; i >= 0 && len(pins) < 3; i-- {
-			it := recent.Items[i]
-			if it.Role != "user" || it.Kind != proto.KindText || it.From != "" || it.FullSize > 0 || it.Stored != nil || prompts.ItemSource(it) != nil || contextTagRe.MatchString(it.Text) || slashCommandRe.MatchString(strings.TrimSpace(it.Text)) {
-				continue
-			}
-			pins = append(pins, prompts.RecoveryEntry{Source: fmt.Sprintf("session/%s/%s/item/%s seq=%d", p.MachineID, p.SessionID, it.ID, it.Seq), Text: it.Text})
+	if p.RecoveryOnly {
+		if entry, ok := s.topics().RecoveryEntry(ctx, p); ok {
+			state := make([]prompts.RecoveryEntry, 0, len(data.State)+1)
+			state = append(state, entry)
+			state = append(state, data.State...)
+			data.State = state
 		}
 	}
-	return pins
+	if s.promiseCheckEligible(ctx, p.MachineID, p.SessionID) {
+		data.Promises = promisecheck.Recovery(ctx, s.store(), p.MachineID, p.SessionID, string(s.lang(ctx)))
+	}
+	data.Evidence = compaction.Restore(p.Checkpoint, s.compactionProfile(ctx, p))
+	return ContextResult{RecoveryID: p.RecoveryID, Recovery: truth.Assemble(answerLanguage(s.hello(ctx).Locale), p.RecoveryID, data, budget, s.promptContextDedupOn(ctx))}
+}
+
+type waitHost struct {
+	s            *Service
+	todos        []Todo
+	machine, sid string
+	loadErr      error
+	hidden       map[string]bool
+	lists        machineSessions
+}
+
+func (h waitHost) ReadWaits(ctx context.Context, p *truth.Projection) {
+	s := h.s
+	if h.loadErr != nil {
+		p.Missing("todos")
+	}
+	s.askTodos.Lock()
+	if !s.loadAskTodosLocked(ctx) {
+		p.Missing("questions")
+	}
+	questions := slices.Clone(s.askTodos.List())
+	s.askTodos.Unlock()
+	lists := h.lists
+	if lists == nil {
+		lists = machineSessions{}
+	}
+	refs := map[a2aRef][]string{}
+	if h.machine != "" && h.sid != "" {
+		refs[a2aRef{h.machine, h.sid}] = []string{h.sid}
+	}
+	cfg := s.settings(ctx)
+	s.accept.mu.Lock()
+	if !s.loadAcceptLocked(ctx) {
+		s.accept.mu.Unlock()
+		p.Missing("acceptance")
+		return
+	}
+	s.accept.mu.Unlock()
+	for _, t := range h.todos {
+		if ctx.Err() != nil {
+			return
+		}
+		if t.CancelledAt != nil {
+			continue
+		}
+		if a, readable, ok := s.askCopyReadable(t.ID); !readable {
+			p.Missing("acceptance")
+		} else if ok && a.AcceptedAt.IsZero() && acceptRoundWaits(&a, t, false, cfg.OrchestrationPolicy) {
+			p.Acceptance(t.ID, decideAsk(&a), heldForBriefing(&a))
+		}
+		if t.DoneAt != nil {
+			continue
+		}
+		if t.Origin != "" && currentDelivery(t).waitsForOwner() {
+			p.Approval(t.ID)
+		}
+		agents := s.taskAgentsIn(ctx, t, lists)
+		if !cardlessAgentsReachable(t, lists) {
+			p.Unreachable(t.ID)
+		}
+		for _, a := range t.Agents {
+			if a.ReleasedAt == nil && a.DismissedAt == nil {
+				ref := a2aRef{a.MachineID, a.SessionID}
+				refs[ref] = append(refs[ref], t.ID)
+			}
+		}
+		for _, c := range agents {
+			c.State = c.FoldedState()
+			group := snapshotAgentGroup(c, time.Now())
+			p.Worker(t.ID, c, group == snapshotAgentAwaiting, group == snapshotAgentUnread)
+		}
+	}
+	// Question to-dos deliberately have no origin. Scope them by the asker
+	// recorded in the question book, including workers of visible tasks.
+	main := cfg.Main
+	open := func(id string) bool {
+		t, ok := s.todoNow(id)
+		return ok && t.DoneAt == nil && t.CancelledAt == nil
+	}
+	for _, a := range askround.SnapshotLines(questions, time.UTC, time.Now(), len(questions), open, func(askTodo) bool { return false }) {
+		related := refs[a2aRef{a.AskerMachine, a.Asker}]
+		if !h.hidden[a.Asker] && (len(related) > 0 || h.sid == main && h.machine == cfg.mainRouteMachine()) {
+			p.Ask(a.TodoID, related...)
+		}
+	}
+	plans, err := s.openTaskPlans(ctx)
+	if err != nil {
+		p.Missing("plans")
+	}
+	for _, plan := range plans {
+		supervisors := planSnapshotRow(plan, time.UTC).Supervisors
+		if h.hidden[plan.Conversation] || slices.ContainsFunc(supervisors, func(id string) bool { return h.hidden[id] }) {
+			continue
+		}
+		if h.sid == main || plan.Conversation == h.sid || slices.Contains(supervisors, h.sid) {
+			var related []string
+			for _, task := range plan.Tasks {
+				related = append(related, task.ReuseTodo, task.TodoID)
+			}
+			p.Plan(plan.ID, related...)
+		}
+	}
+	if len(refs) == 0 {
+		return
+	}
+	if batch, ok := s.store().(truth.ParticipantReader); ok {
+		truth.ReadParticipants(ctx, p, batch, refs, func(r a2aRef) db.A2AParticipant {
+			return db.A2AParticipant{Owner: a2aSessionCaller(r).Owner, Machine: r.Machine, Session: r.Session}
+		})
+		return
+	}
+	st, err := s.a2aStore()
+	if err != nil {
+		p.Missing("a2a")
+		return
+	}
+	for ref, ids := range refs {
+		p.ReadA2A(ctx, st, a2aSessionCaller(ref).Owner, ref.Machine, ref.Session, ids)
+	}
+}
+
+func (s *Service) recoveryTodos(ctx context.Context, sid string, main bool, worker Todo, isWorker bool) ([]Todo, map[string]bool) {
+	var todos []Todo
+	s.todos.mu.RLock()
+	for _, t := range s.todos.todos {
+		if isWorker && t.ID == worker.ID || !isWorker && recoveryTodoInScope(*t, sid, main) {
+			todos = append(todos, copyTodoLocked(t))
+		}
+	}
+	s.todos.mu.RUnlock()
+	hidden := s.privateSeats(ctx, sid)
+	todos = slices.DeleteFunc(todos, func(t Todo) bool {
+		return hidden[t.Origin] || hidden[t.DirectionID] || hidden[t.ConversationID] || t.Supervision != nil && hidden[t.Supervision.Supervisor]
+	})
+	return todos, hidden
 }

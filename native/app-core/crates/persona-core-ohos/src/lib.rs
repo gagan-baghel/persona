@@ -131,4 +131,9 @@ mod binding {
     pub fn core_project_turns(input: String) -> Result<String> {
         to_json(&persona_core::turns::project(&from_json(&input)?))
     }
+
+    #[napi(catch_unwind)]
+    pub fn core_project_markdown(input: String) -> Result<String> {
+        to_json(&persona_core::markdown::project(&from_json(&input)?))
+    }
 }

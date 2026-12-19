@@ -16,36 +16,29 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// stuckHistoryStore is a database whose interaction history never answers: every read and write waits for its
-// context.
-type stuckHistoryStore struct{ *fleetMem }
-
-func (stuckHistoryStore) InsertInteraction(ctx context.Context, _ proto.Interaction) error {
-	<-ctx.Done()
-	return ctx.Err()
+// stuckHistory is a database whose interaction history never answers: every read and write waits for its context.
+func stuckHistory() *fleetOver {
+	return &fleetOver{fleetMem: newFleetMem(), insertInteraction: func(ctx context.Context, _ proto.Interaction) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}, finishInteraction: func(ctx context.Context, _, _ string, _ *proto.Resolution) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}, interactionOutcome: func(ctx context.Context, _ string) (string, *proto.Resolution, error) {
+		<-ctx.Done()
+		return "", nil, ctx.Err()
+	}}
 }
 
-func (stuckHistoryStore) FinishInteraction(ctx context.Context, _, _ string, _ *proto.Resolution) error {
-	<-ctx.Done()
-	return ctx.Err()
-}
-
-func (stuckHistoryStore) InteractionOutcome(ctx context.Context, _ string) (string, *proto.Resolution, error) {
-	<-ctx.Done()
-	return "", nil, ctx.Err()
-}
-
-// stuckAlwaysStore is a database whose assistant_always table never answers.
-type stuckAlwaysStore struct{ *fleetMem }
-
-func (stuckAlwaysStore) AllowAlways(ctx context.Context, _, _ string, _ []string) error {
-	<-ctx.Done()
-	return ctx.Err()
-}
-
-func (stuckAlwaysStore) AlwaysAllowed(ctx context.Context, _ string, _ []string) (bool, error) {
-	<-ctx.Done()
-	return false, ctx.Err()
+// stuckAlways is a database whose assistant_always table never answers.
+func stuckAlways() *fleetOver {
+	return &fleetOver{fleetMem: newFleetMem(), allowAlways: func(ctx context.Context, _, _ string, _ []string) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}, alwaysAllowed: func(ctx context.Context, _ string, _ []string) (bool, error) {
+		<-ctx.Done()
+		return false, ctx.Err()
+	}}
 }
 
 func shortHistoryTimeout(t *testing.T, d time.Duration) {
@@ -56,12 +49,18 @@ func shortHistoryTimeout(t *testing.T, d time.Duration) {
 }
 
 // newFleetTestOn is newFleetTest on the store st.
-func newFleetTestOn(t *testing.T, st Store) *fleetTest {
+func newFleetTestOn(t *testing.T, st Store, mutate ...func(*Options)) *fleetTest {
 	t.Helper()
 	f := newFakeHub()
 	d := newFleetDevs()
 	d.add("mac", "Mac")
-	s := New(Options{Hub: f, Store: func() Store { return st }, Logf: t.Logf, Devices: d})
+	opts := Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t), Devices: d}
+	for _, fn := range mutate {
+		if fn != nil {
+			fn(&opts)
+		}
+	}
+	s := New(opts)
 	runCtx, cancel := context.WithCancel(context.Background())
 	s.running.Store(&runCtx)
 	ft := &fleetTest{t: t, s: s, d: d, f: f, cancel: cancel}
@@ -92,10 +91,15 @@ func permission(id string) proto.Interaction {
 		ExpiresAt: time.Now().Add(time.Hour)}
 }
 
+// extensionHiddenCards is the feed's hook ExtensionHiddenCards under the name reversible_settings_test.go calls.
+func (s *Service) extensionHiddenCards(ctx context.Context, ext bool, recs []db.InteractionRecord) []bool {
+	return feedOf(s).ExtensionHiddenCards(ctx, ext, recs)
+}
+
 // A database that does not answer holds a new card and its answer back by historyTimeout at most, not until it does.
 func TestInteractionHistoryStuckDatabase(t *testing.T) {
 	shortHistoryTimeout(t, 100*time.Millisecond)
-	ft := newFleetTestOn(t, stuckHistoryStore{newFleetMem()})
+	ft := newFleetTestOn(t, stuckHistory())
 	s := ft.s
 
 	start := time.Now()
@@ -110,13 +114,8 @@ func TestInteractionHistoryStuckDatabase(t *testing.T) {
 	start = time.Now()
 	resolved := make(chan error, 1)
 	go func() { resolved <- s.resolve("ix_stuck", proto.Resolution{Allow: &yes}) }()
-	select {
-	case r := <-got:
-		if r.Allow == nil || !*r.Allow {
-			t.Fatalf("hook got %+v", r)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the hook never got the answer")
+	if r := recvWithin(t, got, 2*time.Second, "the hook never got the answer"); r.Allow == nil || !*r.Allow {
+		t.Fatalf("hook got %+v", r)
 	}
 	if err := <-resolved; err != nil {
 		t.Fatal(err)
@@ -128,7 +127,7 @@ func TestInteractionHistoryStuckDatabase(t *testing.T) {
 // back by historyTimeout at most, and the hook still gets the answer.
 func TestKeepAlwaysStuckDatabase(t *testing.T) {
 	shortHistoryTimeout(t, 100*time.Millisecond)
-	ft := newFleetTestOn(t, stuckAlwaysStore{newFleetMem()})
+	ft := newFleetTestOn(t, stuckAlways())
 	s := ft.s
 
 	got := make(chan proto.Resolution, 1)
@@ -142,13 +141,8 @@ func TestKeepAlwaysStuckDatabase(t *testing.T) {
 	start := time.Now()
 	resolved := make(chan error, 1)
 	go func() { resolved <- s.resolve("ix_always", proto.Resolution{Allow: &yes, Always: true}) }()
-	select {
-	case r := <-got:
-		if r.Allow == nil || !*r.Allow || !r.Always {
-			t.Fatalf("hook got %+v", r)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the hook never got the 本会话总是允许 answer")
+	if r := recvWithin(t, got, 2*time.Second, "the hook never got the 本会话总是允许 answer"); r.Allow == nil || !*r.Allow || !r.Always {
+		t.Fatalf("hook got %+v", r)
 	}
 	if d := time.Since(start); d < historyTimeout {
 		t.Fatalf("answer delivered after %v, before the grant write gave up", d) // the order stays: grant first
@@ -162,7 +156,7 @@ func TestKeepAlwaysStuckDatabase(t *testing.T) {
 // A resolve for a card that is over answers within historyTimeout, and at once when the request is gone.
 func TestWriteEndedStuckDatabase(t *testing.T) {
 	shortHistoryTimeout(t, 100*time.Millisecond)
-	s := newFleetTestOn(t, stuckHistoryStore{newFleetMem()}).s
+	s := newFleetTestOn(t, stuckHistory()).s
 
 	start := time.Now()
 	w := httptest.NewRecorder()
@@ -187,6 +181,7 @@ func TestInteractionResolveRowLockedPostgres(t *testing.T) {
 	if url == "" {
 		t.Skip("PERSONA_TEST_DATABASE_URL not set")
 	}
+	shortHistoryTimeout(t, time.Second) // the locked write's wait is not what this checks; set before the Service exists
 	database, err := db.Open(t.Context(), url, db.ManagerSet)
 	if err != nil {
 		t.Fatal(err)

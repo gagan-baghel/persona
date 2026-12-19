@@ -9,7 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/tokenuse"
+	"github.com/nwverse/persona/server/internal/usagemeter"
 )
 
 func TestRuntimeUsageReport(t *testing.T) {
@@ -22,41 +22,37 @@ func TestRuntimeUsageReport(t *testing.T) {
 	h.hello.Runtime = "toy"
 	h.hello.Agent = "grok"
 	n.runtimes.setSessions(h, []proto.Session{{SessionID: "s1", Agent: "grok"}, {SessionID: "s2", Agent: "grok"}})
-	host := &RuntimeHost{reg: n.runtimes, node: n}
+	host := &RuntimeHost{reg: n.runtimes}
+	host.hub.Bind(n)
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
 	report := func(id, key string) map[string]any {
-		return map[string]any{"session_id": id, "request_id": key, "ts": time.Now().UTC().Format(time.RFC3339Nano), "model": "model", "input": 10, "output": 20, "cache_read": 30, "cache_write": 40, "reasoning": 7}
+		return map[string]any{"session_id": id, "request_id": key, "ts": stamp, "model": "model", "input": 10, "output": 20, "cache_read": 30, "cache_write": 40, "reasoning": 7}
 	}
 	push := func(p map[string]any) { b, _ := json.Marshal(p); host.event(h, "usage.report", b) }
 	push(report("s1", "r1"))
 	push(report("s1", "r1"))
 	push(report("s2", "r1"))
 	n.flushRuntimeUsage()
-	dec := json.NewDecoder(&out)
-	for range 1 {
-		var ev struct {
-			Event  string
-			Params struct {
-				Add     bool
-				Full    bool
-				Buckets []proto.UsageBucket
-			}
-		}
-		if err := dec.Decode(&ev); err != nil {
-			t.Fatal(err)
-		}
-		if ev.Event != "usage" || !ev.Params.Add || ev.Params.Full || len(ev.Params.Buckets) != 1 {
-			t.Fatalf("event %+v", ev)
-		}
-		b := ev.Params.Buckets[0]
-		if b.Agent != "grok" || b.Input != 20 || b.Output != 40 || b.CacheRead != 60 || b.CacheWrite != 80 || b.Requests != 2 {
-			t.Fatalf("bucket %+v", b)
+	var ev struct {
+		Event  string
+		Params struct {
+			Add     bool
+			Full    bool
+			Buckets []proto.UsageReportBucket
 		}
 	}
-	if dec.More() {
-		t.Fatal("duplicate counted")
+	if err := json.Unmarshal(out.Bytes(), &ev); err != nil {
+		t.Fatal(err)
+	}
+	if ev.Event != "usage" || !ev.Params.Add || ev.Params.Full || len(ev.Params.Buckets) != 1 {
+		t.Fatalf("event %+v", ev)
+	}
+	b := ev.Params.Buckets[0]
+	if b.Sessions != nil || b.Agent != "grok" || b.Input != 20 || b.Output != 40 || b.CacheRead != 60 || b.CacheWrite != 80 || b.Requests != 2 {
+		t.Fatalf("bucket %+v", b)
 	}
 	out.Reset()
-	for _, agent := range tokenuse.FileAgents() {
+	for _, agent := range usagemeter.FileAgents() {
 		h.hello.Agent = agent
 		n.runtimes.setSessions(h, []proto.Session{{SessionID: "s1", Agent: agent}})
 		push(report("s1", agent))
@@ -125,7 +121,7 @@ func TestDaemonUsageReportNamespace(t *testing.T) {
 
 func TestRuntimeUsageFileAgentBoundary(t *testing.T) {
 	n, _ := testNode(t)
-	got, want := n.usageAgents(), tokenuse.FileAgents()
+	got, want := n.usageAgents(), usagemeter.FileAgents()
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {

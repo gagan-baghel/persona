@@ -47,6 +47,9 @@ vi.mock("../lib/store", () => ({
     mocks.getState();
     return mocks.storeState;
   },
+  onUIPlacementMessage: () => () => {},
+  onAppSocket: () => () => {},
+  onHubEvent: () => () => {},
 }));
 vi.mock("../lib/workspace-catalog", async (original) => ({
   ...(await original<typeof import("../lib/workspace-catalog")>()),

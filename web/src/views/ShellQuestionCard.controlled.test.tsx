@@ -135,7 +135,7 @@ const flush = async () => {
 const card = () => host.querySelector<HTMLElement>("[data-testid=shell-question]");
 const choiceBtn = (c: string) => host.querySelector<HTMLButtonElement>(`[data-testid=shell-choice-${c}]`);
 const alertText = () => host.querySelector("[role=alert]")?.textContent ?? "";
-const detailsBtn = () => [...host.querySelectorAll("button")].find((b) => b.textContent?.includes(t("ui-errornotice.details")));
+const detailsBtn = () => [...host.querySelectorAll("button")].find((b) => b.textContent?.includes(t("ui-disclosure.raw")));
 
 const expectNoDefaultSingletons = () => {
   expect(mocks.useStore).not.toHaveBeenCalled();

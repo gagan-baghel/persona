@@ -9,6 +9,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/bgjob"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -48,10 +50,10 @@ var extEventIDRe = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 // extEventConversationRe validates an optional target conversation_id (no whitespace or control characters).
 var extEventConversationRe = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$`)
 
-// extEventBook serializes the queueing of events, so the replace-or-add decision and the cap of extEventQueueMost
-// hold for calls that arrive together.
+// extEventBook guards queue admission and binds the live job notification source.
 type extEventBook struct {
-	mu sync.Mutex
+	jobs bgjob.Binding
+	mu   sync.Mutex
 }
 
 // extensionEventRequest answers assistant.extension_event; false for any other method.
@@ -62,7 +64,7 @@ func (s *Service) extensionEventRequest(ctx context.Context, method string, para
 	decode := func(out any) error {
 		return strictParams(method, params, out)
 	}
-	return handleAssistantRequest(ctx, assistantwire.ExtensionEventMethod, decode, s.extensionEvent)
+	return models.HandleAssistantRequest(ctx, assistantwire.ExtensionEventMethod, decode, s.extensionEvent)
 }
 
 // checkedEvent is an event whose fields are within their limits, trimmed, with its severity and replace filled in.
@@ -164,10 +166,24 @@ func (s *Service) extensionEvent(ctx context.Context, req assistantwire.Extensio
 		name = req.Extension
 	}
 	name = cutRunes(name, extEventNameMost)
+	budget := eventExternalBytes
+	switch ev.Severity {
+	case assistantwire.EventSeverityInfo:
+		budget = eventFYIBytes
+	case assistantwire.EventSeverityCritical:
+		budget = eventActionBytes
+	}
+	body, err := s.budgetSystemEvent(ctx, machine, to, systemEvent{
+		budget: budget, key: ev.Key, title: ev.Title, source: req.Extension,
+		status: firstNonEmpty(string(ev.State), ev.Severity), payload: ev.Body,
+	})
+	if err != nil {
+		return assistantwire.AssistantEventResult{}, err
+	}
 	msg := relayMsg{
 		From: req.Extension, FromTitle: name, Tool: extensionEventTool, Key: ev.Key, Title: ev.Title, State: ev.Severity, At: time.Now().UTC(),
 		Text: prompts.RenderExtensionEvent(prompts.ExtensionEvent{ID: req.Extension, Severity: ev.Severity, Name: name, Key: ev.Key,
-			Title: ev.Title, Body: ev.Body, ActionHint: ev.ActionHint, State: string(ev.State)}),
+			Title: ev.Title, Body: body, ActionHint: ev.ActionHint, State: string(ev.State)}),
 	}
 	idle := ok && c.Status != proto.StatusWorking && !c.Starting
 	directFailed, directErr := false, error(nil)
@@ -239,7 +255,7 @@ func (s *Service) queueExtensionEvent(machine, to string, targeted bool, msg rel
 	if replace {
 		q := b.st.Queue[to]
 		for i := range q {
-			if q[i].Tool == extensionEventTool && q[i].From == msg.From && q[i].Key == msg.Key && (i > 0 || !b.draining[to]) {
+			if q[i].Tool == extensionEventTool && q[i].From == msg.From && q[i].Key == msg.Key && q[i].TriedAt.IsZero() && (i > 0 || !b.draining[to]) {
 				q[i] = msg
 				s.saveRelayBestEffortLocked()
 				queuedCopy = q[i]
@@ -266,9 +282,9 @@ func (s *Service) queueExtensionEvent(machine, to string, targeted bool, msg rel
 
 	if directFailed {
 		q := b.st.Queue[to]
-		if !b.draining[to] && len(q) > 0 && q[0] == queuedCopy {
+		if !b.draining[to] && len(q) > 0 && sameRelayValue(q[0], queuedCopy) {
 			wait := relayRetryGap
-			if relayInDoubt(directErr) {
+			if relayInDoubt(directErr) || directErr == errRelayQueued {
 				wait = relayLookGap
 				delete(b.stuck, to)
 				delete(b.failedAt, to)

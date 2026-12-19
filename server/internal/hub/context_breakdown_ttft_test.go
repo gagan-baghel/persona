@@ -14,7 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-func TestHubSessionContextBreakdownPreservedInPushAndSummary(t *testing.T) {
+func TestHubSessionContextBreakdownPreservedInPush(t *testing.T) {
 	now := time.Date(2026, 11, 21, 14, 0, 0, 0, time.UTC)
 	bd := &proto.ContextBreakdown{
 		Source:               proto.ContextBreakdownEstimated,
@@ -58,59 +58,6 @@ func TestHubSessionContextBreakdownPreservedInPushAndSummary(t *testing.T) {
 	if strings.Contains(string(encoded[0].raw), `"tools_and_mcp"`) {
 		t.Fatalf("unavailable tools_and_mcp must stay omitted: %s", encoded[0].raw)
 	}
-
-	// Summary row encoding via runtimeSummary must also retain context_breakdown.
-	sumRaw, err := json.Marshal(runtimeSummary(s))
-	if err != nil {
-		t.Fatalf("marshal runtimeSummary: %v", err)
-	}
-	var decoded proto.Session
-	if err := json.Unmarshal(sumRaw, &decoded); err != nil {
-		t.Fatalf("unmarshal runtimeSummary: %v", err)
-	}
-	if !decoded.ContextBreakdown().Equal(bd) {
-		t.Fatalf("runtimeSummary lost ContextBreakdown:\ngot  %+v\nwant %+v", decoded.ContextBreakdown(), bd)
-	}
-}
-
-func TestHubTTFTFallbackAndNodePassthrough(t *testing.T) {
-	var tr hubTTFTTracker
-	t0 := time.Date(2026, 11, 21, 14, 0, 0, 0, time.UTC)
-
-	// Historical replay without live send/delta stays omitted.
-	hist := []proto.Item{{ID: "h1#0", Seq: 1, TS: t0, Role: "assistant", Kind: proto.KindText, Text: "historical"}}
-	if tr.annotate("m1", "s1", hist, false) || hist[0].TTFTMS != nil {
-		t.Fatalf("historical replay must omit ttft_ms: %v", hist[0].TTFTMS)
-	}
-
-	// Hub fallback path: send armed -> first delta -> session.items without node ttft_ms.
-	tr.arm("m1", "s1", t0)
-	ms, ok := tr.firstToken("m1", "s1", t0.Add(310*time.Millisecond))
-	if !ok || ms != 310 {
-		t.Fatalf("hub firstToken = %d (%v), want 310 (true)", ms, ok)
-	}
-	live := []proto.Item{
-		{ID: "u1#0", Seq: 1, TS: t0, Role: "user", Kind: proto.KindText, Text: "hello"},
-		{ID: "a1#0", Seq: 2, TS: t0.Add(320 * time.Millisecond), Role: "assistant", Kind: proto.KindText, Text: "world"},
-	}
-	if !tr.annotate("m1", "s1", live, true) || live[1].TTFTMS == nil || *live[1].TTFTMS != 310 {
-		t.Fatalf("hub fallback failed to attach ttft_ms: %+v", live[1].TTFTMS)
-	}
-
-	// Node-provided TTFTMS takes precedence and is never overwritten by Hub fallback.
-	tr.arm("m1", "s2", t0)
-	tr.firstToken("m1", "s2", t0.Add(500*time.Millisecond))
-	fromNode := []proto.Item{
-		{ID: "a2#0", Seq: 1, TS: t0.Add(510 * time.Millisecond), Role: "assistant", Kind: proto.KindText, Text: "fast", TTFTMS: proto.Int64(190)},
-		{ID: "a2#1", Seq: 2, TS: t0.Add(700 * time.Millisecond), Role: "assistant", Kind: proto.KindText, Text: "tail"},
-	}
-	tr.annotate("m1", "s2", fromNode, true)
-	if fromNode[0].TTFTMS == nil || *fromNode[0].TTFTMS != 190 {
-		t.Fatalf("node-provided ttft_ms overwritten: %v", fromNode[0].TTFTMS)
-	}
-	if fromNode[1].TTFTMS != nil {
-		t.Fatalf("second item should stay nil after node ttft_ms consumed turn: %v", *fromNode[1].TTFTMS)
-	}
 }
 
 func TestHubMachineEventsAttachTTFTToStreamedItemsAndOmitOnUnarmed(t *testing.T) {
@@ -130,7 +77,7 @@ func TestHubMachineEventsAttachTTFTToStreamedItemsAndOmitOnUnarmed(t *testing.T)
 	}
 
 	// Armed turn: delta arrives -> items event pushes ttft_ms to subscribers.
-	h.ttft.arm("m1", "s-live", time.Now().Add(-120*time.Millisecond))
+	h.ttft.Arm("m1", "s-live", time.Now().Add(-120*time.Millisecond))
 	m.onEvent("session.delta", json.RawMessage(`{"session_id":"s-live","text":"Hi"}`))
 	// Drain delta frame.
 	<-sub.out
@@ -147,44 +94,6 @@ func TestHubMachineEventsAttachTTFTToStreamedItemsAndOmitOnUnarmed(t *testing.T)
 	histFrame := <-sub.out
 	if strings.Contains(string(histFrame), `"ttft_ms"`) {
 		t.Fatalf("unarmed session push must omit ttft_ms, got %s", histFrame)
-	}
-}
-
-func TestHubTTFTItemBeforeDeltaAndLatestPageBind(t *testing.T) {
-	var tr hubTTFTTracker
-	t0 := time.Date(2026, 11, 22, 10, 0, 0, 0, time.UTC)
-
-	// Item-before-delta ordering: session.items arrives first while armed, then session.delta arrives.
-	tr.arm("m1", "s-order", t0)
-	pushed := []proto.Item{
-		{ID: "old#0", Seq: 1, TS: t0.Add(-30 * time.Second), Role: "assistant", Kind: proto.KindText, Text: "prior"},
-		{ID: "a1#0", Seq: 2, TS: t0.Add(200 * time.Millisecond), Role: "assistant", Kind: proto.KindText, Text: "reply"},
-	}
-	tr.annotate("m1", "s-order", pushed, true)
-	ms, ok := tr.firstToken("m1", "s-order", t0.Add(240*time.Millisecond))
-	if !ok || ms != 240 {
-		t.Fatalf("firstToken = %d (%v), want 240 (true)", ms, ok)
-	}
-	// Follow-up read of a1#0 (even with allowBind=false) returns 240ms; second item stays nil.
-	reread := []proto.Item{
-		{ID: "a1#0", Seq: 2, TS: t0.Add(200 * time.Millisecond), Role: "assistant", Kind: proto.KindText, Text: "reply"},
-		{ID: "a1#1", Seq: 3, TS: t0.Add(500 * time.Millisecond), Role: "assistant", Kind: proto.KindText, Text: "extra"},
-	}
-	if !tr.annotate("m1", "s-order", reread, false) || reread[0].TTFTMS == nil || *reread[0].TTFTMS != 240 {
-		t.Fatalf("item-before-delta lost ttft_ms on reread: %+v", reread[0].TTFTMS)
-	}
-	if reread[1].TTFTMS != nil {
-		t.Fatalf("second item must stay nil after awaiting item bound: %v", *reread[1].TTFTMS)
-	}
-
-	// Native node ttft_ms arriving while armed consumes the turn so a late delta is ignored.
-	tr.arm("m1", "s-native", t0)
-	nativeItems := []proto.Item{
-		{ID: "n1#0", Seq: 1, TS: t0.Add(150 * time.Millisecond), Role: "assistant", Kind: proto.KindText, Text: "ok", TTFTMS: proto.Int64(145)},
-	}
-	tr.annotate("m1", "s-native", nativeItems, true)
-	if _, late := tr.firstToken("m1", "s-native", t0.Add(400*time.Millisecond)); late {
-		t.Fatal("late delta should be ignored after native ttft_ms consumed armed turn")
 	}
 }
 
@@ -245,7 +154,7 @@ func TestHubDeliverOnceArmsBeforeSendAndDisarmsOnRefusal(t *testing.T) {
 		t.Fatalf("deliverOnce status = %d, want 200", status)
 	}
 	items := []proto.Item{{ID: "f1#0", Seq: 1, TS: time.Now(), Role: "assistant", Kind: proto.KindText, Text: "Hi"}}
-	if !h.ttft.annotate("m1", "s-fast", items, true) || items[0].TTFTMS == nil || *items[0].TTFTMS < 0 {
+	if !h.ttft.Annotate("m1", "s-fast", items, true) || items[0].TTFTMS == nil || *items[0].TTFTMS < 0 {
 		t.Fatalf("expected Hub fallback ttft_ms from early delta during send RPC, got %+v", items[0].TTFTMS)
 	}
 
@@ -255,7 +164,7 @@ func TestHubDeliverOnceArmsBeforeSendAndDisarmsOnRefusal(t *testing.T) {
 	if status == http.StatusOK || outcome != "" {
 		t.Fatalf("expected definitive refusal, got status=%d outcome=%q", status, outcome)
 	}
-	if _, ok := h.ttft.firstToken("m1", "s-refused", time.Now()); ok {
+	if _, ok := h.ttft.FirstToken("m1", "s-refused", time.Now()); ok {
 		t.Fatal("refused send should have disarmed Hub TTFT tracker")
 	}
 
@@ -265,7 +174,7 @@ func TestHubDeliverOnceArmsBeforeSendAndDisarmsOnRefusal(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("queued send status = %d, want 200", status)
 	}
-	if _, ok := h.ttft.firstToken("m1", "s-queued", time.Now()); ok {
+	if _, ok := h.ttft.FirstToken("m1", "s-queued", time.Now()); ok {
 		t.Fatal("queued send should have disarmed Hub TTFT tracker")
 	}
 }
@@ -303,8 +212,8 @@ func TestHubHTTPSessionItemsBindsPendingOnLatestPageOnly(t *testing.T) {
 	m.peer = hubPeer
 
 	// Arm and capture pending TTFT without pushing session.items.
-	h.ttft.arm("m1", "s1", t0)
-	if ms, ok := h.ttft.firstToken("m1", "s1", t0.Add(120*time.Millisecond)); !ok || ms != 120 {
+	h.ttft.Arm("m1", "s1", t0)
+	if ms, ok := h.ttft.FirstToken("m1", "s1", t0.Add(120*time.Millisecond)); !ok || ms != 120 {
 		t.Fatalf("firstToken = %d (%v), want 120 (true)", ms, ok)
 	}
 

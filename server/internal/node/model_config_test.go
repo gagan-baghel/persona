@@ -106,12 +106,12 @@ func TestModelChangeWhileBusyGoesToTheRunningProcess(t *testing.T) {
 			in := &stdinBuf{}
 			p := &assistantProc{id: testThread, agent: "claude", launcher: "claude", cwd: t.TempDir(), stdin: in, exited: make(chan struct{}), born: time.Now(),
 				mode: "default", model: old, fingerprint: n.executionFingerprint("claude", old), tasks: []string{"background work"}}
-			n.procs[testThread] = p
+			n.processes.Register(testThread, "", p)
 			n.state.put(testThread, sessionState{Launcher: "claude", Cwd: p.cwd, StartedAt: time.Now().UTC(), Model: "old", ModelFingerprint: "before", Tasks: p.tasks})
 			if _, err := n.assistantSend(context.Background(), testThread, p.cwd, "claude", "hello", nil, mode, "", modelExecution{Model: "new", Fingerprint: "after"}); err != nil {
 				t.Fatalf("a busy conversation refused the message: %v", err)
 			}
-			if !p.alive() || n.procs[testThread] != p {
+			if !p.alive() || n.processes.Session(testThread) != p {
 				t.Fatal("background process killed")
 			}
 			if !strings.Contains(in.String(), "hello") {
@@ -135,10 +135,10 @@ func TestAssistantModelComesFromTheHub(t *testing.T) {
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
 	fh.mu.Lock()
-	fh.model = map[string]any{"launcher": "conv", "effort": "high", "model_fingerprint": "fp", "origin_known": true}
+	fh.model = map[string]any{"launcher": "conv", "effort": "high", "model_fingerprint": "fp", "origin_known": true, "follows_setting": true}
 	fh.mu.Unlock()
 	l, m, answered := n.assistantModelDecision(context.Background(), testThread)
-	if l != "conv" || !answered || m != (modelExecution{Effort: "high", UseEffort: true, Fingerprint: "fp", OriginKnown: true}) {
+	if l != "conv" || !answered || m != (modelExecution{Effort: "high", UseEffort: true, Fingerprint: "fp", OriginKnown: true, FollowsSetting: true}) {
 		t.Fatalf("assistantModel = %q %+v answered=%v", l, m, answered)
 	}
 	fh.mu.Lock()

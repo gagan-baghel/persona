@@ -6,8 +6,9 @@ import PersonaWire
 // moved — never from what an agent says about itself. The rules are the SOP's decision table, in its order; the first that
 // holds wins. Mirrors web/src/lib/todo-triage.ts (and Android's TodoTriage.kt): a change to the rules changes all three.
 
-/// The cases are in the page's order (#5707): what the owner has to act on, the unfinished work, what just finished, then
-/// the folded ones, Done last. A merged row is led by its member in the first of these.
+/// The cases are in the page's order (#5707): what the owner has to act on, the unfinished work, what just finished, what
+/// finished and was seen but nobody closed (#19378), then the folded ones, Done last. A merged row is led by its member in
+/// the first of these.
 nonisolated enum TodoSection: String, CaseIterable, Sendable {
     /// Something only the owner can move: an answer, an approval, a decision, a retry.
     case waiting
@@ -19,9 +20,12 @@ nonisolated enum TodoSection: String, CaseIterable, Sendable {
     case other
     /// Fresh closed or accepted results, delivered work still waiting to be seen or accepted; unaccepted live has no timeout.
     case justDone = "just_done"
-    /// A task with no activity for 48 hours and nothing running.
+    /// An unsupervised finished turn the owner has seen since it moved, on a to-do nobody closed: open, drawn with the
+    /// ordinary empty tick for the owner to check and close (rule 9a, #19378).
+    case check
+    /// A task with no activity for 48 hours and nothing running: titled Inactive, as on the web (#21668).
     case shelved
-    /// Closed, accepted or superseded immediately; an unsupervised finished turn seen since it moved.
+    /// Closed, accepted or superseded immediately; nothing open (a seen finished turn is in Check and Close, #19378).
     case done
     /// Cancelled, with its reason; never mixed into Done (#5732).
     case cancelled
@@ -35,9 +39,10 @@ nonisolated enum TodoSection: String, CaseIterable, Sendable {
         case .waiting: StateName.needsYou.text
         case .working: StateName.working.text
         case .justDone: StateName.justFinished.text
+        case .check: String(localized: "Check and Close [To-do Sections]")
         case .pr: String(localized: "PR to Merge")
         case .other: String(localized: "Other Open")
-        case .shelved: String(localized: "Shelved")
+        case .shelved: StateName.todoInactive
         case .done: String(localized: "Done [To-do Sections]")
         case .cancelled: String(localized: "Canceled")
         }
@@ -68,6 +73,19 @@ nonisolated struct TodoTriage: Equatable, Sendable {
     var rule: TodoTriageRule
     /// The last moment anything of it moved (distantPast when nothing says).
     var last: Date
+}
+
+/// The active or finished to-do covering a superseded failed start (#21809).
+nonisolated struct TodoSupersededTarget: Equatable, Hashable, Sendable {
+    var id: String
+    var title: String
+}
+
+/// Calm status text and optional navigable target for a superseded failed start (#21809).
+nonisolated struct TodoSupersededInfo: Equatable, Sendable {
+    var todoID: String?
+    var todoTitle: String?
+    var text: String
 }
 
 /// One row of the list: related to-dos merged, led by the most urgent member.
@@ -239,12 +257,13 @@ nonisolated enum TodoTriageLogic {
     ///  7. finishedUnseen its delivery is live, not accepted                → Delivered · awaiting review, no timeout
     ///  8. finishedUnseen an agent finished unseen, awaits review, or a done ask → Delivered · awaiting review
     ///  9. prOpen         its PR is open, nothing running                   → PR to merge (however old)
-    ///  9a. seen          rule 8 without supervision, seen since it last moved, no PR open → Done
-    /// 10. stale          a task with no activity for 48 h                  → Shelved
+    /// 10. stale          a task with no activity for 48 h                  → Shelved (before 9a)
+    ///  9a. seen          rule 8 without supervision, seen since it last moved, no PR open → Check and Close, open (#19378)
     /// 11. rest           anything else                                     → Other open
     ///
-    /// Seen (#5707) files only an unsupervised finished turn. A supervised task or an unaccepted live delivery remains
-    /// awaiting review even after the owner opens it (#5732).
+    /// Seen (#5707) files only an unsupervised finished turn, and never in Done: nobody closed it, so the owner checks and
+    /// ticks it (#19378). A supervised task or an unaccepted live delivery remains awaiting review even after the owner
+    /// opens it (#5732).
     static func triage(_ todo: TodoItem, lookup: TodosLogic.SessionLookup?, now: Date, restoredAt: Date? = nil,
                        superseded: Bool = false, calendar: Calendar = .current, view: TodoSummary? = nil) -> TodoTriage {
         let last = lastActivity(todo, lookup: lookup, restoredAt: restoredAt)
@@ -260,9 +279,9 @@ nonisolated enum TodoTriageLogic {
         func at(_ s: TodoSection, _ r: TodoTriageRule) -> TodoTriage { TodoTriage(section: s, rule: r, last: last) }
 
         if todo.isCancelled { return at(.cancelled, .cancelled) }
-        if status == .failed {
-            // the same piece of work finished in a related to-do (`supersededFailedStarts`): history, nothing to retry
-            if superseded { return at(.done, .superseded) }
+        if status == .failed || view?.isSuperseded == true {
+            // the same piece of work is covered by a related active or finished to-do (`supersededFailedStarts`): history, nothing to retry
+            if superseded || view?.isSuperseded == true { return at(.done, .superseded) }
             if now.timeIntervalSince(last) < shelveAfter { return at(.waiting, .failedStart) }
             return concern ? at(.other, .rest) : at(.done, .failedStart)
         }
@@ -290,14 +309,16 @@ nonisolated enum TodoTriageLogic {
         // Parked open-PR work is not awaiting acceptance; keep it in PR to Merge, matching Android and the web (#5732).
         if finished, (!seen(last) || acceptanceRequired), todo.supervision?.state != "parked" { return at(.justDone, .finishedUnseen) }
         if hasOpenPR(todo, now: now) { return at(.pr, .prOpen) }
-        // seen since it last moved, and no PR waits on the owner; a concern is never Done while open
-        if finished, !concern { return at(.done, .seen) }
+        // rule 10 before 9a: a seen finished turn nobody closed shelves after 48 h without a move, as any task does
         if shelvable(todo, now: now, calendar: calendar), now.timeIntervalSince(last) >= shelveAfter { return at(.shelved, .stale) }
+        // 9a: seen since it last moved, no PR waits on the owner, and nobody closed it: open, for the owner to check and
+        // tick (#19378); a concern is never filed with the finished ones while open
+        if finished, !concern { return at(.check, .seen) }
         return at(.other, .rest)
     }
 
     /// When a to-do the triage filed with the finished ones (Just Finished or Done) finished: the moment its rule reads
-    /// above — its close, its accepting review, its deploy — else its last move (a finished turn the owner has seen since).
+    /// above — its close, its accepting review, its deploy — else its last move.
     /// The Assistant's Finished entry lists what finished less than `justDone` ago, seen or not (#10922; the web's
     /// `finishedAt`). `distantPast` when nothing says.
     static func finishedAt(_ todo: TodoItem, _ t: TodoTriage) -> Date {
@@ -324,20 +345,24 @@ nonisolated enum TodoTriageLogic {
     /// on the owner (rule 1), which the hub closed itself and the page counts as open (#3713). Ticking an open one closes
     /// it (done: for a failed start the hub clears its start error, so it moves to Just finished); unticking a closed
     /// one reopens it.
-    static func checksAsOpen(_ todo: TodoItem, _ t: TodoTriage?) -> Bool {
+    static func checksAsOpen(_ todo: TodoItem, _ t: TodoTriage?, view: TodoSummary? = nil) -> Bool {
+        if view?.isSuperseded == true { return false }
+        if todo.failedToStart, t?.section == .done { return false }
         if todo.doneAt == nil { return true }
         return todo.failedToStart && t?.rule == .failedStart && t?.section == .waiting
     }
 
     /// `checksAsOpen` for a checkbox drawn outside the To-dos list (a meeting's action item, #6563), with the triage the
-    /// list gives the to-do. Only a closed failed start needs it, so only then are `all` (whose finished work may have
-    /// superseded it) and `lookup` read.
+    /// list gives the to-do. Only a failed start needs it, so only then are `all` (whose active or finished work may
+    /// have superseded it) and `lookup` read.
     static func checksAsOpen(_ todo: TodoItem, among all: () -> [TodoItem], lookup: () -> TodosLogic.SessionLookup?,
-                             now: Date, calendar: Calendar = .current) -> Bool {
-        guard todo.doneAt != nil, todo.failedToStart else { return todo.doneAt == nil }
-        let t = triage(todo, lookup: lookup(), now: now, superseded: supersededFailedStarts(all()).contains(todo.id),
-                       calendar: calendar)
-        return checksAsOpen(todo, t)
+                             now: Date, calendar: Calendar = .current, views: [String: TodoSummary] = [:]) -> Bool {
+        if views[todo.id]?.isSuperseded == true { return false }
+        guard todo.failedToStart else { return todo.doneAt == nil }
+        let t = triage(todo, lookup: lookup(), now: now,
+                       superseded: supersededFailedStarts(all(), now: now, views: views).contains(todo.id),
+                       calendar: calendar, view: views[todo.id])
+        return checksAsOpen(todo, t, view: views[todo.id])
     }
 
     /// Where a to-do stands for every count of open work (#3331): the To-dos page's "Not done" and the assistant's
@@ -378,9 +403,10 @@ nonisolated enum TodoTriageLogic {
         return nil
     }
 
-    /// The keys that make two to-dos the same piece of work: the same PR, the same issue number in the title, the same
-    /// title once case, spaces and punctuation are dropped (six characters or more), or the same plan.
-    static func relatedKeys(_ todo: TodoItem) -> [String] {
+    /// Keys that identify the same piece of work across plans: the same PR, the same issue number in the title, or the
+    /// same normalized title (six Unicode scalars or more). Unlike `relatedKeys`, this omits `plan_id` so an active
+    /// sibling in a multi-task plan never masks an unrelated failed task in the same plan (#21809).
+    static func workIdentityKeys(_ todo: TodoItem) -> [String] {
         var keys: [String] = []
         var pr = (todo.prURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if let cut = pr.firstIndex(where: { $0 == "#" || $0 == "?" }) { pr = String(pr[..<cut]) }
@@ -392,12 +418,20 @@ nonisolated enum TodoTriageLogic {
         scalars.append(contentsOf: todo.title.lowercased().unicodeScalars.filter { !drop.contains($0) })
         // long enough that two short generic titles ("test it") do not merge
         if scalars.count >= 6 { keys.append("title:" + String(scalars)) }
+        return keys
+    }
+
+    /// The keys that make two to-dos the same piece of work: the same PR, the same issue number in the title, the same
+    /// title once case, spaces and punctuation are dropped (six characters or more), or the same plan.
+    static func relatedKeys(_ todo: TodoItem) -> [String] {
+        var keys = workIdentityKeys(todo)
         if let plan = todo.planID, !plan.isEmpty { keys.append("plan:" + plan) }
         return keys
     }
 
     /// The row each to-do is in: the root of its related to-dos (union of shared keys), open and closed kept apart.
-    static func relatedRoots(_ list: [TodoItem]) -> [String: String] {
+    /// An unsuperseded waiting failed start stays separate from closed/superseded rows (mirroring web's `relatedRoots`).
+    static func relatedRoots(_ list: [TodoItem], placed: [String: TodoTriage]? = nil) -> [String: String] {
         var parent: [String: String] = Dictionary(list.map { ($0.id, $0.id) }, uniquingKeysWith: { a, _ in a })
         func find(_ id: String) -> String {
             var r = id
@@ -409,7 +443,18 @@ nonisolated enum TodoTriageLogic {
         for td in list {
             // An open concern has its own row and cannot join, directly or through another to-do (#3582).
             if td.isConcern && td.doneAt == nil { continue }
-            let side = td.isCancelled ? "x" : td.doneAt != nil ? "c" : "o"
+            let side: String
+            if td.isCancelled {
+                side = "x"
+            } else if td.failedToStart {
+                if let tr = placed?[td.id] {
+                    side = countsAsOpen(td, tr) ? "f" : "c"
+                } else {
+                    side = td.doneAt != nil ? "c" : "f"
+                }
+            } else {
+                side = td.doneAt != nil ? "c" : "o"
+            }
             for k in relatedKeys(td) {
                 let key = side + "|" + k
                 if let other = owner[key] {
@@ -425,13 +470,169 @@ nonisolated enum TodoTriageLogic {
         return roots
     }
 
-    /// Failed starts (rule 1) whose row has a to-do that really finished: closed without a start error (#3713). The
-    /// work got done another way; the failed start goes to Just finished / Done and counts as closed, on the page, the
-    /// badge and the assistant's entries alike (the web's `supersededFailedStarts`).
-    static func supersededFailedStarts(_ todos: [TodoItem]) -> Set<String> {
-        let root = relatedRoots(todos)
-        let finished = Set(todos.filter { $0.doneAt != nil && !$0.failedToStart && !$0.isCancelled }.compactMap { root[$0.id] })
-        return Set(todos.filter { $0.failedToStart && root[$0.id].map(finished.contains) == true }.map(\.id))
+    private static func isCancelledForSupersede(_ td: TodoItem, view: TodoSummary?) -> Bool {
+        td.isCancelled || view?.reason == .canceled
+    }
+
+    private static func isFailedStartForSupersede(_ td: TodoItem, view: TodoSummary?) -> Bool {
+        td.failedToStart || view?.reason == .failedStart || view?.isSuperseded == true
+    }
+
+    private static func isFinishedReplacement(_ td: TodoItem, view: TodoSummary?) -> Bool {
+        !isCancelledForSupersede(td, view: view)
+            && !isFailedStartForSupersede(td, view: view)
+            && (td.doneAt != nil || view?.phase == .done)
+    }
+
+    private static func isSomedayForSupersede(_ td: TodoItem, view: TodoSummary?, now: Date?) -> Bool {
+        if view?.section == .someday { return true }
+        guard let until = td.somedayUntil else { return false }
+        guard let now else { return true }
+        return now < until
+    }
+
+    private static func isOpenReplacement(_ td: TodoItem, view: TodoSummary?, now: Date?) -> Bool {
+        if isCancelledForSupersede(td, view: view)
+            || isFailedStartForSupersede(td, view: view)
+            || td.isConcern
+            || isSomedayForSupersede(td, view: view, now: now) {
+            return false
+        }
+        return td.doneAt == nil && view?.phase != .done
+    }
+
+    private static func betterSuperseding(_ a: TodoItem, _ b: TodoItem, views: [String: TodoSummary]) -> Bool {
+        let ua = a.updatedAt ?? .distantPast
+        let ub = b.updatedAt ?? .distantPast
+        if ua != ub { return ua > ub }
+        let aDone = isFinishedReplacement(a, view: views[a.id])
+        let bDone = isFinishedReplacement(b, view: views[b.id])
+        if aDone != bDone { return aDone }
+        return a.id < b.id
+    }
+
+    /// Maps each superseded failed start's ID to its covering to-do's `(id, title)` (mirroring server
+    /// `projection.SupersededTargetsAt` and web `supersededFailedStartTargets`, #3713, #21809):
+    ///  1. a related non-cancelled, non-failed-start, non-someday to-do (active/open or finished, never an open concern)
+    ///     matches on work identity (`pr:`, `issue:`, or normalized `title:`, omitting `plan_id` so an active sibling
+    ///     in a multi-task plan never masks an unrelated failed sibling), or
+    ///  2. a closed, non-cancelled, non-failed-start to-do matches on `relatedKeys` (including `plan_id`) in the closed
+    ///     side.
+    static func supersededFailedStartTargets(_ todos: [TodoItem], now: Date? = nil,
+                                             views: [String: TodoSummary] = [:]) -> [String: TodoSupersededTarget] {
+        func buildUnion(keysOf: (TodoItem) -> [String], include: (TodoItem) -> Bool) -> [String: String] {
+            var parent = Dictionary(todos.map { ($0.id, $0.id) }, uniquingKeysWith: { a, _ in a })
+            func find(_ id: String) -> String {
+                var r = id
+                while let p = parent[r], p != r { r = p }
+                parent[id] = r
+                return r
+            }
+            var owner: [String: String] = [:]
+            for td in todos where include(td) {
+                for k in keysOf(td) {
+                    if let other = owner[k] {
+                        let a = find(td.id), b = find(other)
+                        parent[a] = b
+                    } else {
+                        owner[k] = td.id
+                    }
+                }
+            }
+            var roots: [String: String] = [:]
+            for td in todos { roots[td.id] = find(td.id) }
+            return roots
+        }
+        func bestByRoot(_ roots: [String: String], qualifies: (TodoItem) -> Bool) -> [String: TodoItem] {
+            var best: [String: TodoItem] = [:]
+            for td in todos where qualifies(td) {
+                let root = roots[td.id] ?? td.id
+                if let prev = best[root] {
+                    if betterSuperseding(td, prev, views: views) { best[root] = td }
+                } else {
+                    best[root] = td
+                }
+            }
+            return best
+        }
+
+        // Pass 1: work-identity keys across open and finished replacements (omits plan_id and non-failed someday rows).
+        let workRoots = buildUnion(keysOf: workIdentityKeys) { td in
+            let view = views[td.id]
+            return !isCancelledForSupersede(td, view: view)
+                && !(td.doneAt == nil && td.isConcern)
+                && (isFailedStartForSupersede(td, view: view) || !isSomedayForSupersede(td, view: view, now: now))
+        }
+        let workCover = bestByRoot(workRoots) { td in
+            let view = views[td.id]
+            return isOpenReplacement(td, view: view, now: now) || isFinishedReplacement(td, view: view)
+        }
+
+        // Pass 2: closed-side relatedKeys (including plan_id) against finished replacements.
+        let closedRoots = buildUnion(keysOf: relatedKeys) { td in
+            let view = views[td.id]
+            return !isCancelledForSupersede(td, view: view)
+                && (td.doneAt != nil || isFinishedReplacement(td, view: view))
+        }
+        let closedCover = bestByRoot(closedRoots) { td in
+            isFinishedReplacement(td, view: views[td.id])
+        }
+
+        var out: [String: TodoSupersededTarget] = [:]
+        for td in todos {
+            let view = views[td.id]
+            guard isFailedStartForSupersede(td, view: view), !isCancelledForSupersede(td, view: view) else { continue }
+            if let work = workCover[workRoots[td.id] ?? td.id] {
+                out[td.id] = TodoSupersededTarget(id: work.id, title: work.title)
+                continue
+            }
+            if td.doneAt != nil, let closed = closedCover[closedRoots[td.id] ?? td.id] {
+                out[td.id] = TodoSupersededTarget(id: closed.id, title: closed.title)
+            }
+        }
+        return out
+    }
+
+    /// Failed starts (rule 1) whose work is covered by a related active or finished to-do (`supersededFailedStartTargets`),
+    /// or that the hub's view already marked `.superseded` even when the covering to-do sits outside the loaded window
+    /// (#3713, #21809).
+    static func supersededFailedStarts(_ todos: [TodoItem], now: Date? = nil,
+                                       views: [String: TodoSummary] = [:]) -> Set<String> {
+        var out = Set(supersededFailedStartTargets(todos, now: now, views: views).keys)
+        for td in todos where !isCancelledForSupersede(td, view: views[td.id]) && views[td.id]?.isSuperseded == true {
+            out.insert(td.id)
+        }
+        return out
+    }
+
+    /// Calm status text and optional navigable covering target for a superseded failed start (#21809).
+    /// Reads `view.line` (`key == "superseded"`, `args["todo_id"]` / `args["todo_title"]`) first, falling back to
+    /// `titleOf` when only `todo_id` was sent, or to a locally matched replacement on older hubs. Never leaks raw IDs.
+    static func supersededSummary(
+        view: TodoSummary?,
+        superseded: Bool = false,
+        target: TodoSupersededTarget? = nil,
+        titleOf: ((String) -> String?)? = nil,
+        format: (_ title: String?) -> String = { title in
+            if let title {
+                return String(localized: "Covered by “\(title)” [To-dos Line]")
+            }
+            return String(localized: "Covered by another task [To-dos Line]")
+        }
+    ) -> TodoSupersededInfo? {
+        let line = view?.line?.key == TodoLineKey.superseded.rawValue ? view?.line : nil
+        guard line != nil || view?.reason == .superseded || superseded || target != nil else { return nil }
+        let rawLineID = line?.args?["todo_id"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawTargetID = target?.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let todoID = (rawLineID?.isEmpty == false ? rawLineID : nil)
+            ?? (rawTargetID?.isEmpty == false ? rawTargetID : nil)
+        let rawLineTitle = line?.args?["todo_title"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawLookupTitle = todoID.flatMap { titleOf?($0)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let rawTargetTitle = target?.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let todoTitle = (rawLineTitle?.isEmpty == false ? rawLineTitle : nil)
+            ?? (rawLookupTitle?.isEmpty == false ? rawLookupTitle : nil)
+            ?? (rawTargetTitle?.isEmpty == false ? rawTargetTitle : nil)
+        return TodoSupersededInfo(todoID: todoID, todoTitle: todoTitle, text: format(todoTitle))
     }
 
     /// Every to-do placed in its section, related ones merged into one row (union of shared keys). Closed to-dos are
@@ -444,7 +645,16 @@ nonisolated enum TodoTriageLogic {
                             calendar: Calendar = .current, views: [String: TodoSummary] = [:],
                             allTodos: [TodoItem]? = nil) -> TodoTriageResult {
         let list = quiet ? todos : todos.filter { !$0.quiet }
-        let superseded = known ?? supersededFailedStarts(list)
+        let superseded: Set<String>
+        if let known {
+            var merged = known
+            for td in list where !isCancelledForSupersede(td, view: views[td.id]) && views[td.id]?.isSuperseded == true {
+                merged.insert(td.id)
+            }
+            superseded = merged
+        } else {
+            superseded = supersededFailedStarts(list, now: now, views: views)
+        }
         var placed: [String: TodoTriage] = [:]
         for td in list {
             placed[td.id] = triage(td, lookup: lookup, now: now, restoredAt: restored[td.id], superseded: superseded.contains(td.id),
@@ -475,7 +685,7 @@ nonisolated enum TodoTriageLogic {
                 placed[td.id] = TodoTriage(section: .working, rule: .agentRunning, last: max(own.last, childLast))
             }
         }
-        let roots = relatedRoots(list)
+        let roots = relatedRoots(list, placed: placed)
         var byRoot: [String: [TodoItem]] = [:]
         var rootOrder: [String] = []
         for td in list {

@@ -1,0 +1,10 @@
+{
+  "notify_title": "已触达全局费用封顶",
+  "notify_body_stop": "Persona 已触达{{.window}}限额（{{.detail}}），已暂停后续模型调用与 Agent 运行。可在设置中调高或重置限额，或等待 {{.resets_at}} 自动重置。",
+  "notify_body_ask_owner": "Persona 已触达{{.window}}限额（{{.detail}}），已暂停后台运行。请在设置中确认、调高或重置限额后继续，或等待 {{.resets_at}} 自动重置。",
+  "notify_body_warn_only": "Persona 已超过{{.window}}费用提醒阈值（{{.detail}}）。当前为仅提醒模式，运行将继续，窗口将于 {{.resets_at}} 重置。",
+  "window_daily": "每日",
+  "window_monthly": "每月",
+  "err_forbidden": "仅完整权限可查看或修改全局费用封顶设置。",
+  "err_no_database": "保存费用封顶设置需要数据库。"
+}

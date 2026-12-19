@@ -221,7 +221,7 @@ func CardStandingStands() CardStanding { return CardStanding{cardStanding: 1} }
 // draw it.
 func CardStandingForm() CardStanding { return CardStanding{cardStanding: 2} }
 
-// CardStandingDisplayCopy is a display mirror of another card. It contributes no pending action of its own.
+// CardStandingDisplayCopy is a display-only card, such as a mirror or a question awaiting a receipt. It contributes no pending action of its own.
 func CardStandingDisplayCopy() CardStanding { return CardStanding{cardStanding: 3} }
 
 // CardStandingVisitor is told whether the card can stand for its agent.

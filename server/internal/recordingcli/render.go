@@ -129,8 +129,12 @@ func recordingMarkdown(detail kbwire.Detail, meta recordingwire.Recording, cues 
 	section("recording-export.recap", recap.Markdown)
 	// Core also puts a day recap's summary in detail.summary. Avoid repeating
 	// it alongside its complete Markdown.
-	if strings.TrimSpace(recap.Markdown) == "" || strings.TrimSpace(detail.Summary) != strings.TrimSpace(recap.Summary) {
-		section("recording-export.summary", cmp.Or(detail.Summary, recap.Summary))
+	detailSummary := strings.TrimSpace(cleanRecordingText(detail.Summary))
+	recapSummary := strings.TrimSpace(cleanRecordingText(recap.Summary))
+	if strings.TrimSpace(cleanRecordingText(recap.Markdown)) == "" {
+		section("recording-export.summary", cmp.Or(detailSummary, recapSummary))
+	} else if detailSummary != "" && detailSummary != recapSummary {
+		section("recording-export.summary", detailSummary)
 	}
 	fmt.Fprintf(&b, "\n## %s\n\n", i18n.T(lang, "recording-export.transcript"))
 	if len(cues) == 0 {
@@ -157,29 +161,47 @@ func structuredMinutes(m recordingwire.Minutes, lang i18n.Lang) string {
 	}
 	fact("kb-minutes.when", "when", m.When)
 	fact("kb-minutes.where", "where", m.Where)
-	fact("kb-minutes.attendees", "names", strings.Join(m.Attendees, i18n.T(lang, "kb-minutes.list_sep")))
-	var points, decisions, actions, open []string
-	withOwner := func(text, owner string) string {
-		if owner = inline(owner); owner != "" {
-			return i18n.T(lang, "kb-minutes.owner", i18n.Args{"who": owner}) + inline(text)
+	var attendees []string
+	for _, name := range m.Attendees {
+		if name = inline(name); name != "" {
+			attendees = append(attendees, name)
 		}
-		return inline(text)
+	}
+	if len(attendees) > 0 {
+		parts = append(parts, i18n.T(lang, "kb-minutes.attendees", i18n.Args{"names": strings.Join(attendees, i18n.T(lang, "kb-minutes.list_sep"))}))
+	}
+	var points, decisions, actions, open []string
+	withOwner := func(body, owner string) string {
+		if owner = inline(owner); owner != "" {
+			return i18n.T(lang, "kb-minutes.owner", i18n.Args{"who": owner}) + body
+		}
+		return body
 	}
 	for _, point := range m.Points {
-		points = append(points, withOwner(point.Text, point.Who))
+		if body := inline(point.Text); body != "" {
+			points = append(points, withOwner(body, point.Who))
+		}
 	}
 	for _, decision := range m.Decisions {
-		decisions = append(decisions, inline(decision.Text))
+		if body := inline(decision.Text); body != "" {
+			decisions = append(decisions, body)
+		}
 	}
 	for _, action := range m.Actions {
-		text := withOwner(action.What, action.Who)
+		body := inline(action.What)
+		if body == "" {
+			continue
+		}
+		text := withOwner(body, action.Who)
 		if by := inline(cmp.Or(action.By, action.DueDate)); by != "" {
 			text += i18n.T(lang, "kb-minutes.by", i18n.Args{"by": by})
 		}
 		actions = append(actions, text)
 	}
 	for _, question := range m.Open {
-		open = append(open, inline(question.Text))
+		if body := inline(question.Text); body != "" {
+			open = append(open, body)
+		}
 	}
 	for _, group := range []struct {
 		key   string

@@ -1,0 +1,78 @@
+# The readiness's component mappings (internal/assistant/readiness, #7891): the main conversation's readiness (its four
+# steps, the setup card's words and actions, the suggestions), its two routes, the one-word probe of the conversation's
+# next turn, and the record it keeps in the settings. Replay it from server/ on the commit before the move, after the
+# three preparation commits (put the root's side of the readiness in readiness_wire.go; give the tests that need no
+# Service a file of their own, readiness_words_test.go; reach the readiness from the root's tests through
+# readiness_hooks.go):
+#   go run ./scripts/assistant_extract -tests -export-members \
+#     -set readiness.go,readiness_probe_target.go,readiness_success.go,readiness_hooks.go,readiness_words_test.go \
+#     -state ready -field zzreadiness -to internal/assistant/readiness \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/readiness.map rewrite
+# Then the hand edits, which the move's commit lists: s.zzreadiness.X becomes s.readiness().X (readiness_wire.go makes
+# the component on first use, through the Service's readinessComponent pointer, which replaces the ready field); the
+# generated zzreadiness_wire.go folds into readiness_wire.go, whose adapter answers the narrow Host methods itself
+# (the preparation's root methods readinessMainChat, readinessNodeAnnounced, readinessTurnCode, readinessSessionCode,
+# readinessLatestTurnError and readinessHistoryTimeout go) and embeds platform.Routes; readiness/host.go (the package
+# doc, the layer, the Host over platform.Base and platform.Routes, with named results); readiness_hooks.go becomes
+# readiness/hooks.go under the hooks' header; the moved word tests build the component on a fake Host
+# (toolSearchDevs becomes toolSearchHost) and drop the root's shard tag; readiness/host_test.go; profile.go (Settings
+# v2) and spawned.go (#19908) come back from the commit before the move and keep calling the root's one-line
+# forwarders readinessQuick, readinessWaitWarm and rememberMainReadinessSuccess in readiness_wire.go; and the
+# comments that name a moved name.
+#
+# What stays in the root, and why: readinessMain (readiness_wire.go), the main conversation as its machine lists it,
+# which reads the fleet's machines, their inventory and the upstream marks (the Host's MainSession); and the tests
+# that run the readiness through the whole Service (readiness_test.go and its siblings, the launcher, model and
+# schedule tests that read a readiness), with the fake hub in fake_test.go and getReadiness in
+# testkit_conversation_test.go.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host models Models
+host mainLauncherNow MainLauncherNow
+host pendingAssistantMachine PendingAssistantMachine
+host sendModel SendModel
+host readinessMain MainSession
+host readinessMainChat MainChat
+host readinessNodeAnnounced NodeAnnounced
+host readinessTurnCode TurnErrorCode
+host readinessSessionCode SessionTurnErrorCode
+host readinessLatestTurnError LatestTurnError
+host readinessHistoryTimeout HistoryTimeout
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# Root objects: the request role and the usage limit's reset, which are packages of their own.
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident usageLimitReset usagelimit.Reset github.com/nwverse/persona/server/internal/assistant/usagelimit
+
+# What the rest of the package uses of the set, under the component's names.
+export readiness Assess
+export readinessQuick Quick
+export readinessRoutes Routes
+export readinessRecordNow RecordNow
+export readinessUpdate Update
+export rememberMainReadinessSuccess RememberMainSuccess
+export startRefused StartRefused
+export readinessBlocks Blocks
+export missingCode MissingCode
+export codeNodeUnreachable CodeNodeUnreachable
+export readinessRecord Record
+export readinessProbe Probe
+export readinessWaitGet WaitGet
+export readinessWaitWarm WaitWarm
+
+# The test hooks (readiness_hooks.go, which becomes hooks.go): what only the root's integration tests take of it.
+export readinessRecordKey RecordKey
+export readinessNodeDoctor NodeDoctor
+export readinessLauncherThere LauncherThere
+export readinessLauncherUnknownHere LauncherUnknownHere
+export readinessClaudeRetryWait ClaudeRetryWait
+export readinessProbeReuseWindow ProbeReuseWindow
+export readinessFindLauncher FindLauncher
+export readinessProbeNow ProbeNow
+export readinessTurnTarget TurnTarget
+export readinessReplyCounts ReplySucceeded
+export readinessStepFor StepFor
+export forgetReadinessRecord ForgetRecord
+export readinessAuthAsks AuthAsksInFlight

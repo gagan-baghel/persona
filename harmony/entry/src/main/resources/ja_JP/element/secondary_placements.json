@@ -1,0 +1,22 @@
+{
+  "string": [
+    {"name": "conversation_layout_conversation_list", "value": "会話リスト"},
+    {"name": "conversation_layout_direction_badge", "value": "方向アイコン"},
+    {"name": "conversation_layout_tasks", "value": "タスク"},
+    {"name": "conversation_layout_inbox_list", "value": "受信トレイの一覧"},
+    {"name": "conversation_layout_inbox_detail", "value": "受信トレイの詳細"},
+    {"name": "conversation_layout_task_list", "value": "タスク一覧"},
+    {"name": "conversation_layout_task_detail", "value": "タスクの詳細"},
+    {"name": "conversation_layout_open_task", "value": "タスクを開く"},
+    {"name": "conversation_layout_task_links", "value": "成果物"},
+    {"name": "conversation_layout_agent_directory", "value": "エージェント一覧"},
+    {"name": "conversation_layout_agent_row", "value": "エージェントの行の操作"},
+    {"name": "conversation_layout_agent_group_actions", "value": "グループの操作"},
+    {"name": "conversation_layout_file_preview", "value": "ファイルのプレビュー"},
+    {"name": "conversation_layout_file_mode", "value": "表示モード"},
+    {"name": "conversation_layout_preview_port", "value": "ローカルプレビュー"},
+    {"name": "conversation_layout_file_browser", "value": "ファイルブラウザ"},
+    {"name": "conversation_layout_shown", "value": "表示"},
+    {"name": "conversation_layout_restore_group", "value": "グループの既定値に戻す"}
+  ]
+}

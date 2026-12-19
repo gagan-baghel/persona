@@ -1,8 +1,10 @@
 // Shared native renderer; only an explicitly supplied, authenticated app adapter activates it.
 import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import type { Action, UIStreamEvent, UIStreamSnapshot, UIStreamValue } from "../../lib/extension-wire";
+import { literalAction } from "../../lib/extension-wire-bindable";
 import { ExtensionUIStreamSession, nativeStreamGap, nativeStreamSlots, same, streamPageKey, type StreamPageIdentity } from "../../lib/extension-ui-stream";
 import { fieldValues, type UIAction, type UIActionResult } from "../../lib/extension-ui";
+import { runCopyAction } from "../../lib/extension-copy";
 import { INERT, ViewSections, type ViewHandlers } from "./ViewBody";
 import { scopeLocal, useNativeState, type NativeLocal } from "./native-state";
 import { nativeRenderGap, streamItemRenderer, type NativeMedia, type NativeNavigation, type DisplayedNativeAction } from "./NativeStreamItems";
@@ -13,6 +15,9 @@ import { NATIVE, NativeTabs } from "../../ui/ExtensionNative";
 import { LineCache } from "../../lib/code-review";
 import { NativeMediaContext } from "./native-media";
 import { t } from "../../i18n";
+import { mergeBoundModel, RefreshAnchor } from "./extension-refresh";
+import { evaluateActionValues } from "../../lib/view-expr";
+import "./ExtensionSheet.css";
 const reviewCaches = new WeakMap<ExtensionUIStreamSession, { epoch: string; lines: Map<string, LineCache> }>();
 
 export interface ExtensionStreamSectionsProps {
@@ -24,6 +29,7 @@ export interface ExtensionStreamSectionsProps {
   active?: boolean;
   embedded?: boolean;
   compact?: boolean;
+  bare?: boolean;
   confirm?: (action: Action, displayed: Readonly<DisplayedNativeAction>, value: UIStreamValue) => Promise<boolean>;
   onError?: (error: unknown) => void;
   navigate?: NativeNavigation;
@@ -60,7 +66,7 @@ function localFor(session: ExtensionUIStreamSession, key: string): NativeLocal {
   };
 }
 function AvailableSections(props: ExtensionStreamSectionsProps & { session: ExtensionUIStreamSession }) {
-  const { session, active = true, loading = null, embedded, compact, confirm, onError, media, navigate, readResult } = props;
+  const { session, active = true, loading = null, embedded, compact, bare, confirm, onError, media, navigate, readResult } = props;
   const state = useSyncExternalStore(session.subscribe, session.getState, session.getState);
   const gap = state.snapshot ? nativeStreamGap(state.snapshot.view) ?? nativeRenderGap(state.snapshot.view, media, navigate, !!readResult) : undefined;
   useEffect(() => { if (gap) props.onGap?.(gap); }, [gap, props.onGap]);
@@ -74,16 +80,27 @@ function AvailableSections(props: ExtensionStreamSectionsProps & { session: Exte
     const before = state.snapshot;
     const defaults = new Map<string, string>();
     for (const section of before?.view.sections ?? []) for (const item of section.items) {
-      if (item.type === "field" || item.type === "segmented") defaults.set(item.key!, item.type === "field" && item.kind === "multichoice" ? item.value ?? "[]" : fieldValues({ sections: [{ items: [{ ...item, name: "value" }] }] }).value);
+      if (item.type === "field" || item.type === "segmented") {
+        const { type, value, choices } = item;
+        const kind = item.type === "field" ? item.kind : undefined;
+        defaults.set(item.key!, fieldValues({ sections: [{ items: [{ type, value, choices, kind, name: "value" }] }] }).value);
+      }
     }
     const initialValue = (item: { type: string; name: string; key?: string; value?: string }) => item.type === "composer" ? item.value ?? "" : defaults.get(item.key!) ?? "";
     const slots = before ? nativeStreamSlots(before) : [];
-    const send = async (key: string, action: UIAction, preferred: "press" | "change" | "submit", extra: Record<string, string> = {}): Promise<UIStreamEvent | null> => {
+    const send = async (key: string, action: UIAction, preferred: "press" | "change" | "submit", extra: Record<string, string> = {}, picked?: () => void): Promise<UIStreamEvent | null> => {
+      picked?.();
+      if (action.copy) {
+        await runCopyAction(action.copy);
+        return null;
+      }
       try {
         if (!before || session.getState().snapshot !== before || session.getState().phase !== "ready" || session.getState().pending || session.getLocal<Record<string, unknown>>(before.root_key)?.confirming) throw new Error("Displayed version changed or control unavailable");
-        const registered = slots.find((s) => s.key === key && same(s.action, action) && s.event === preferred)
-          ?? slots.find((s) => s.key === key && same(s.action, action));
+        const matches = (slot: (typeof slots)[number]) => slot.key === key &&
+          (same(slot.action, action) || same(literalAction(slot.action), action));
+        const registered = slots.find((s) => s.event === preferred && matches(s)) ?? slots.find(matches);
         if (!registered) throw new Error("Native callback not available on this node");
+        const callback = literalAction(registered.action);
         const narrowed = () => {
           const root = before && session.getLocal<Record<string, string>>(before.root_key);
           return { ...(before?.view.search ? { q: root?.search ?? before.view.search.value ?? "" } : {}), ...(before?.view.filter ? { [before.view.filter.name]: root?.[`filter/${before.view.filter.name}`] ?? before.view.filter.value ?? before.view.filter.choices[0]?.value ?? "" } : {}), ...(before?.view.tabs ? { [before.view.tabs.name]: root?.[`tab/${before.view.tabs.name}`] ?? before.view.tabs.value } : {}) };
@@ -96,7 +113,16 @@ function AvailableSections(props: ExtensionStreamSectionsProps & { session: Exte
         // Freeze carried fields BEFORE asking for confirmation, never collect a newer draft after awaiting it.
         // Native SDK callbacks receive a string-value record, including an empty record for a
         // plain press. Protocol scalar/null values remain available only to explicit adapters.
-        const value: UIStreamValue = Object.freeze({ ...fields, ...extra, ...registered.action.values });
+        const display = session.getState().display;
+        const fieldDrafts: Record<string, string> = {};
+        for (const section of display?.sections ?? []) for (const item of section.items) {
+          if (item.type === "field" && item.kind !== "secret" && item.name && item.key) {
+            const draft = session.getDraft(item.key);
+            if (draft !== undefined) fieldDrafts[item.name] = draft;
+          }
+        }
+        const carried = evaluateActionValues(registered.action.values, mergeBoundModel(display, fieldDrafts) ?? {});
+        const value: UIStreamValue = Object.freeze({ ...fields, ...extra, ...carried });
         const secretNames = before.view.sections.flatMap((s) => s.items).filter((it) => it.type === "field" && it.kind === "secret").map((it) => (it as { name: string }).name);
         if (value && typeof value === "object" && secretNames.some((name) => Object.prototype.hasOwnProperty.call(value, name))) throw new Error("Secret action values forbidden");
         const displayed = Object.freeze({ session: before.session, epoch: before.epoch, version: before.version, key, action: action.id });
@@ -108,7 +134,7 @@ function AvailableSections(props: ExtensionStreamSectionsProps & { session: Exte
           finally { if (session.getState().snapshot?.root_key === before.root_key) local.set("confirming", false); }
           if (session.getState().snapshot !== before) throw new Error("Displayed version changed during confirmation");
         }
-        if (registered.action.push) { navigate?.(registered.action, displayed); return null; }
+        if (callback.push) { navigate?.(callback, displayed); return null; }
         return await session.eventDisplayed(before, key, action.id, registered.event, value);
       } catch (error) { onError?.(error); return null; }
     };
@@ -123,9 +149,9 @@ function AvailableSections(props: ExtensionStreamSectionsProps & { session: Exte
       return {
         ...INERT, local, nodeHandlers: get, values: named ? { [named.name]: value } : {},
         busy: enabled ? "" : "stream-pending", locked: !enabled,
-        canPress: (a) => !!enabled && slots.some((s) => s.key === key && s.action.id === a.id),
+        canPress: (a) => Boolean(a.copy) || (!!enabled && slots.some((s) => s.key === key && s.action.id === a.id)),
         setValue: (_name, v) => { if (enabled && session.getState().snapshot === before && !(item?.type === "field" && item.kind === "secret")) session.setDraft(key, v); },
-        onPress: (a) => { void send(key, a, "press"); },
+        onPress: (a, _destructive, picked) => { if (a.copy && !picked) { void runCopyAction(a.copy); return; } void send(key, a, "press", {}, picked); },
         onChoose: (it, v) => { if (it.action && enabled && session.getState().snapshot === before) { session.setDraft(key, v); void send(key, it.action, "change", { [it.name ?? "value"]: v }); } },
         onMore: (more) => { void send(key, more.action, "press"); },
         onObserveMore: (more) => { if (before && session.getState().snapshot === before && enabled && !session.getState().pending && session.observeMore(key)) { void send(key, more.action, "press"); return true; } return false; },
@@ -152,10 +178,20 @@ function AvailableSections(props: ExtensionStreamSectionsProps & { session: Exte
   if (gap) return props.fallback;
   if (!state.display || !state.snapshot) return loading;
   const root = nodeHandlers(state.snapshot.root_key);
-  return <NativeMediaContext.Provider value={media}><StreamPage key={session.pageKey} session={session} displayed={state.snapshot} handlers={root} active={active} embedded={embedded} compact={compact} media={media} /></NativeMediaContext.Provider>;
+  return <NativeMediaContext.Provider value={media}><StreamPage key={session.pageKey} session={session} displayed={state.snapshot} handlers={root} active={active} embedded={embedded} compact={compact} bare={bare} media={media} /></NativeMediaContext.Provider>;
 }
-function StreamPage({ session, displayed, handlers: h, active, embedded, compact, media }: { session: ExtensionUIStreamSession; displayed: UIStreamSnapshot; handlers: ViewHandlers; active: boolean; embedded?: boolean; compact?: boolean; media?: NativeMedia }) {
+function StreamPage({ session, displayed, handlers: h, active, embedded, compact, bare, media }: { session: ExtensionUIStreamSession; displayed: UIStreamSnapshot; handlers: ViewHandlers; active: boolean; embedded?: boolean; compact?: boolean; bare?: boolean; media?: NativeMedia }) {
   const view = session.getState().display!;
+  const fieldDrafts: Record<string, string> = {};
+  for (const section of view.sections) {
+    for (const item of section.items) {
+      if (item.type === "field" && item.kind !== "secret" && item.name && item.key) {
+        const draft = session.getDraft(item.key);
+        if (draft !== undefined) fieldDrafts[item.name] = draft;
+      }
+    }
+  }
+  const liveModel = mergeBoundModel(view, fieldDrafts);
   const ref = useRef<HTMLDivElement>(null);
   const restoringFocus = useRef(false);
   const caches = useMemo(() => {
@@ -212,7 +248,8 @@ function StreamPage({ session, displayed, handlers: h, active, embedded, compact
       const saved = local.get<Array<{ key: string; index: number; top: number; left: number }>>("scroll") ?? [];
       local.set("scroll", [...saved.filter((p) => p.key !== node.dataset.nativeKey || p.index !== index), { key: node.dataset.nativeKey!, index, top: target.scrollTop, left: target.scrollLeft }]);
     }}>
-    {!compact && !embedded && view.title !== undefined && <h2 className="text-xl font-semibold text-ink">{view.title}</h2>}
+    {!compact && !embedded && !bare && view.title !== undefined && <h2 className="text-xl font-semibold text-ink">{view.title}</h2>}
+    <RefreshAnchor root={ref} view={view} />
     {view.tabs && <NativeTabs name={view.tabs.name} items={view.tabs.items} value={tab} disabled={h.locked} onChoose={(value) => { setTab(value); void h.onNativeAct?.(view.tabs!.action, { ...queryValues, [view.tabs!.name]: value }); }} />}
     {(view.search || view.filter) && <div className="flex flex-wrap items-center gap-2">
       {view.search && <input type="search" aria-label={view.search.placeholder ?? t("settings-extensionview.search")} placeholder={view.search.placeholder} className={NATIVE.field} value={q} disabled={h.locked} onChange={(e) => {
@@ -224,7 +261,7 @@ function StreamPage({ session, displayed, handlers: h, active, embedded, compact
     </div>}
     <ReviewProvider view={isReview ? view : null} page={session.pageKey} fetch={h.nativeFetch!} local={local} nativeCaches={caches}>
       {isReview && <><ReviewToolbar view={view} onHelp={() => setHelp(true)} />{active && !h.locked && <ReviewKeys onHelp={() => setHelp(true)} />}<KeysHelp open={help} onClose={() => setHelp(false)} /></>}
-      <ViewSections view={view} embedded={embedded} compact={compact} {...INERT} local={local} nodeHandlers={h.nodeHandlers} renderItem={streamItemRenderer(media)} />
+      <ViewSections view={view} embedded={embedded} compact={compact} {...INERT} model={liveModel} local={local} nodeHandlers={h.nodeHandlers} renderItem={streamItemRenderer(media)} />
     </ReviewProvider>
     {view.review && <div className={NATIVE.card}><div className="p-3"><p className={NATIVE.detail}>{t("extensions-review.drafts", { count: view.review.count })}</p><Box value={summary} onChange={setSummary} placeholder={view.review.placeholder ?? t("extensions-review.summary")} disabled={h.locked} /><div className="flex flex-wrap gap-2 pt-2">{view.review.discard && <Button disabled={h.locked} tone="quiet" onClick={() => h.onPress(view.review!.discard!)}>{t("extensions-review.discard")}</Button>}{view.review.buttons.map((b) => <Button key={b.action.id} disabled={h.locked} onClick={() => h.onAct?.(b.action, { [view.review!.name]: summary })}>{b.title}</Button>)}</div></div></div>}
   </div>;

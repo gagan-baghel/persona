@@ -8,10 +8,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/herdr"
+	light "github.com/nwverse/persona/server/internal/agentexec/light"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -25,14 +24,11 @@ import (
 // piResumeWait is how long a resume in the engine waits for the pi it started to list the session (its extension).
 var piResumeWait = 30 * time.Second
 
-var paneIDRe = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
+// validPane: a pane id a runtime may name.
+func validPane(p string) bool { return light.ValidPane(p) }
 
-// validPane: a pane id a runtime may name (herdr's "w1:p1", a named session's "@<session>:w1:p1": herdr.QualifyID),
-// nothing that could mean something else.
-func validPane(p string) bool {
-	_, bare := herdr.SplitID(p)
-	return paneIDRe.MatchString(bare)
-}
+// piNoExtension is the notice a running pi without Persona's extension carries.
+const piNoExtension = light.PiNoExtension
 
 // piSession is the session the pi in pane a runs: what herdr's pi integration reported (its session file), else what
 // the extension in it said (the pane in its list), else the pane a resume of ours started it in.
@@ -74,12 +70,19 @@ func (n *Node) mergePiRow(s *proto.Session) {
 		s.LastText = r.LastText
 	}
 	s.Model, s.UpdatedAt, s.Rev = r.Model, r.UpdatedAt, r.Rev
+	if r.Effort != "" {
+		s.Effort = r.Effort
+	}
+	if len(r.Efforts) > 0 {
+		s.Efforts = r.Efforts
+	}
+	if r.Launcher != "" && s.Launcher == "" {
+		s.Launcher = r.Launcher
+	}
 	if r.Status == proto.StatusBlocked {
 		s.Status = proto.StatusBlocked
 	}
 }
-
-const piNoExtension = "这个 pi 没有装 Persona 的扩展：手机上只能看终端。装上（pi install <Persona>/integrations/pi）再重开 pi，就能看对话、发消息"
 
 // resumeInEngine resumes a session its runtime lists offline with a resume_argv (a pi that ran in herdr) in a new tab
 // of the engine, waits for the pi it starts to list the session, and sends the phone's message there. Without an engine
@@ -136,19 +139,21 @@ func (n *Node) resumeInTerminal(ctx context.Context, cwd string, argv []string, 
 	}
 	shells := n.startPaneShells(ctx, launch, created)
 	if err := windowsPaneShellError(shells...); err != nil {
+		n.closeNewTab(ctx, launch, created, ws)
 		return nil, err
 	}
-	n.bindPane(pane, id) // the pane is this session's before herdr or the extension says so
-	cmd := n.agentStartCommand(shellQuote(n.bin)+" tab-start "+shellQuote(file), shellQuote, shells...)
+	cmd := n.agentStartCommand(localInvocation(n.bin, shellQuote)+" tab-start "+localShellQuote(file), shellQuote, shells...)
 	if powerShellPane(shells...) {
-		done, err := n.runAgentCommand(ctx, launch, created, ws, "", cmd, shells...)
+		typed, err := n.runAgentCommand(ctx, launch, created, ws, "", cmd, shells...)
 		if err != nil {
 			return nil, err
 		}
-		defer done()
+		defer typed.done()
 	} else if err := launch.Run(ctx, created.Pane, cmd); err != nil {
+		n.closeNewTab(ctx, launch, created, ws)
 		return nil, fmt.Errorf("run %s: %w", argv[0], err)
 	}
+	n.bindPane(pane, id) // the pane is this session's before herdr or the extension says so
 	deadline := time.Now().Add(piResumeWait)
 	for {
 		if r, owner, ok := n.runtimes.rowOf(id); ok && isNewOwner(owner) && r.Status != proto.StatusOffline {

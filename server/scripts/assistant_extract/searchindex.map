@@ -1,0 +1,52 @@
+# The chat search index's component mappings (internal/assistant/searchindex, #7891): the index of every assistant
+# conversation's messages in the manager's database, the sweep that keeps it current, a deleted conversation's way
+# out of it, and GET /api/v1/assistant/search. Replay it from server/ on the commit before the move, after the
+# preparation commit (put the root's side of the index in searchindex_wire.go: narrow root methods for what the index
+# reads of the rest of the assistant, finishDeletedConversation in conversation_delete.go, searchKey and searchTitleOf
+# as root names):
+#   go run ./scripts/assistant_extract -export-members -set search_deleted.go,search_index.go,search_routes.go \
+#     -state search -field zzsearchindex -to internal/assistant/searchindex \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/searchindex.map rewrite
+# Then the hand edits, which the move's commit lists: s.zzsearchindex.X becomes s.searchIndex().X (searchindex_wire.go
+# makes the component on first use, through the Service's search field, now an atomic pointer); the generated
+# zzsearchindex_wire.go folds into searchindex_wire.go, whose adapter answers the narrow Host methods itself (the
+# preparation's root methods searchConversationList, searchFence, searchDeleted, searchDeletionLedger, searchDurable,
+# searchMachineID and searchOwnerLines go) and embeds platform.Routes; searchindex/host.go (the package doc, the layer,
+# the Host over platform.Base and platform.Routes, New); the component's own searchKey, declared where the root's was
+# (search_index.go); searchindex/hooks.go, for what only the root's integration tests take of the component (the
+# fakes they read through, a sweep, a read, a search, the cursors, a cursor made and read, which keeps its fields
+# unexported, the retries and the index's lock, and the four types they name); those tests on the hooks; and the
+# comments that name a moved file.
+#
+# What stays in the root, and why: search_reindex.go, `personad assistant search-reindex` and the built-in manager's
+# database (BuiltinDatabaseURL), which read hub.json through the root's readHubConfig and which managercli and manager
+# call by their exported names (dbleaf.map later moved the parts that read no hub.json into internal/assistant/owndb;
+# the command, BuiltinDatabaseURL and the forwarder SearchReindex stay in owndb_wire.go); finishDeletedConversation
+# (conversation_delete.go), what a deletion takes along besides the index (the origin device, tags, direction filing,
+# the owner's queued lines); searchKey, which durable history's dirty mark (supervise_owner_result.go, #19908) and the
+# root's test fakes key their books by; searchTitleOf, which investigation_findings.go (#19908) reads; and the
+# integration tests, which run the index through the whole Service (search_index_test.go, search_deleted_test.go,
+# background_pool_test.go, owner_agent_words_test.go, logical_renumber_test.go).
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host searchConversationList Conversations
+host searchFence DeletionFence
+host searchDeleted ConversationDeleted
+host searchDeletionLedger DeletionLedger
+host searchDurable StoreDurable
+host searchMachineID MachineID
+host searchOwnerLines OwnerLines
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# Root objects: the request role, and the index's key, which the component declares itself (the root keeps its own).
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident searchKey searchKey
+
+# What the rest of the package uses of the set, under the component's names.
+export searchConversations Conversations
+export searchDrop Drop
+export searchLoop Loop
+export searchRoutes Routes
+export searchWake Wake

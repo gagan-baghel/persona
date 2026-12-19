@@ -85,21 +85,36 @@ func writeTypedNothing(w http.ResponseWriter, status int, code string, err error
 // writeNodeRefusal writes err, a node's coded refusal of a to-do's answer (nodeRefusal: nothing was typed), as 423
 // with the node's code and details, as the accept route answers it (#7343), and delivered "none" unless the node said
 // it.
-func writeNodeRefusal(w http.ResponseWriter, err error) {
-	body := apierr.CallStatusBody(w, http.StatusLocked, err)
+func writeNodeRefusal(w http.ResponseWriter, status int, err error) {
+	body := apierr.CallStatusBody(w, status, err)
 	if _, said := body["delivered"]; !said {
 		body["delivered"] = "none"
 	}
-	apierr.WriteBody(w, http.StatusLocked, body)
+	if errors.As(err, new(recordedRefusal)) { // the answer is kept: the same round sends it again (#25289)
+		body["recorded"] = true
+	}
+	apierr.WriteBody(w, status, body)
 }
+
+// recordedRefusal is a refusal by the Agent's computer, typing nothing, of an answer the manager recorded before
+// sending it (#24952): the route answers the refusal, and says the answer is kept (recorded).
+type recordedRefusal struct{ error }
+
+func (e recordedRefusal) Unwrap() error { return e.error }
 
 // writeRouteError writes err, a message to a to-do the conversation route did not deliver: 409, as every refusal of
 // this route has been (the apps installed show its words), with delivered; words that may be with the Agent already
 // are send_in_doubt and say so in words from keys (a message's, or an answer's for one that answers a decision),
 // instead of the refusal's words.
 func writeRouteError(w http.ResponseWriter, err error, keys map[string]string) {
-	if delivered := writeDelivered(err); delivered != "none" {
+	if errors.As(err, new(recordedRefusal)) { // the node's refusal and code, with this route's status (#25289)
+		writeNodeRefusal(w, http.StatusConflict, err)
+		return
+	} else if delivered := writeDelivered(err); delivered != "none" {
 		writeInDoubt(w, http.StatusConflict, err, delivered, keys)
+		return
+	} else if errors.As(err, new(answerRecorded)) { // a blocked round takes only its recorded answer (#25534)
+		writeTypedNothing(w, http.StatusConflict, "answer_recorded", err)
 		return
 	}
 	writeTypedNothing(w, http.StatusConflict, "", err)

@@ -1,9 +1,19 @@
 {
   "copy_code": "Copy code",
+  "copy_quote": "Copy quote",
   "copy": "Copy",
   "copy_table": "Copy table",
+  "share_image": "Share as image",
   "quote_more": "Show all",
   "quote_less": "Show less",
+  "outward_image": "Picture: {host}",
   "toggle_wrap": "Toggle word wrap",
-  "wrap": "Wrap"
+  "wrap": "Wrap",
+  "embed_streaming": "Waiting to load embedded view…",
+  "embed_click_to_load": "Load embedded view",
+  "embed_open_file": "Open in file viewer",
+  "embed_loading": "Loading embedded view…",
+  "embed_load_failed": "Could not load embedded view",
+  "embed_not_found": "File not found",
+  "embed_retry": "Retry"
 }

@@ -352,29 +352,32 @@ class NewAgentTiersTest {
         } finally { model.viewModelScope.cancel() }
     }
 
-    @Test fun deepSeekStandardAndStrongKeepFlashAtMax() {
-        for (tier in listOf("standard", "strong")) {
-            val answer = """{
-                "launchers":[{"name":"deepseek","agent":"claude"}],
-                "default":{"provider":"deepseek","model":"deepseek-flash","effort":"max"},
-                "tiers":[
-                    {"name":"standard","launcher":"deepseek","model":"deepseek-flash","effort":"max"},
-                    {"name":"strong","launcher":"deepseek","model":"deepseek-flash","effort":"max"}
-                ]
-            }"""
-            val deepseek = LauncherModels("claude", listOf(
-                AgentModel("deepseek-flash", "DeepSeek Flash", isDefault = true, efforts = listOf("low", "high", "max")),
-            ))
-            val service = Service(answer, mapOf("deepseek" to deepseek))
-            val model = show(service)
-            try {
-                pick(model, tier, "deepseek")
-                val request = start(model, service)
-                assertEquals(tier, "deepseek", request.launcher)
-                assertEquals(tier, "deepseek-flash", request.model)
-                assertEquals(tier, "max", request.effort)
-            } finally { model.viewModelScope.cancel() }
-        }
+    @Test fun deepSeekStandardKeepsFlashAtMax() = checkDeepSeekTier("standard")
+
+    @Test fun deepSeekStrongKeepsFlashAtMax() = checkDeepSeekTier("strong")
+
+    private fun checkDeepSeekTier(tier: String) {
+        val answer = """{
+            "launchers":[{"name":"deepseek","agent":"claude"}],
+            "default":{"provider":"deepseek","model":"deepseek-flash","effort":"max"},
+            "tiers":[
+                {"name":"standard","launcher":"deepseek","model":"deepseek-flash","effort":"max"},
+                {"name":"strong","launcher":"deepseek","model":"deepseek-flash","effort":"max"}
+            ]
+        }"""
+        val deepseek = LauncherModels("claude", listOf(
+            AgentModel("deepseek-flash", "DeepSeek Flash", isDefault = true, efforts = listOf("low", "high", "max")),
+        ))
+        val service = Service(answer, mapOf("deepseek" to deepseek))
+        val model = show(service)
+        try {
+            pick(model, tier, "deepseek")
+            assertEquals(tier, model.state.value.pickedTier?.name)
+            val request = start(model, service)
+            assertEquals(tier, "deepseek", request.launcher)
+            assertEquals(tier, "deepseek-flash", request.model)
+            assertEquals(tier, "max", request.effort)
+        } finally { model.viewModelScope.cancel() }
     }
 
     @Test fun startingBeforeThePresetModelListAnswersKeepsLauncherModelAndEffort() {

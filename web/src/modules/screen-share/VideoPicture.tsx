@@ -87,7 +87,7 @@ export function VideoChannel({
   useEffect(() => {
     const now = budgetNow.current;
     const link = new ScreenVideoLink({
-      open: (r) => relayTransport(videoSocket(window.location, mid, token, r.pair)),
+      open: (r) => relayTransport(videoSocket(window.location, mid, r.pair), { token }),
       codecs,
       maxSize: maxSize(),
       maxKbps: now.budget.maxKbps,

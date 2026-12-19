@@ -24,7 +24,7 @@ const transcript = vi.hoisted(() => ({
 vi.mock("./useTranscript", () => ({ useTranscript: () => transcript }));
 vi.mock("../../lib/panel", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/panel")>(), usePanel: () => null }));
 
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { getState, reset, upsertSession } = await import("../../lib/store");
 const { forgetExpanded } = await import("./expanded");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -206,4 +206,34 @@ describe("a conversation across engines", () => {
     expect(asked).toEqual([]);
     expect(host.querySelector("[data-engine-stretch]")).toBeNull();
   });
+});
+
+it.each([
+  { name: "disabled by the Assistant", collaboration_roles: false },
+  { name: "enabled by a different Assistant", manager: "another-assistant", collaboration_roles: true },
+])("keeps role reads off in both composer pickers when roles are $name", async ({ name: _name, ...settings }) => {
+  Object.assign(getState(), {
+    features: ["model_roles"],
+    assistant: { machine_id: "m", conversations: [], ...settings },
+  });
+  upsertSession(row("no-roles", { agent: "codex" }));
+  await open("no-roles", [user("no-roles", 1, 1, "Build a login page."), said("no-roles", 2, 2, "Ready.")]);
+  const plus = host.querySelector<HTMLButtonElement>("[data-composer-plus]")!;
+  const box = host.querySelector("textarea")!;
+  const roleReads = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/model-roles"));
+  await act(async () => plus.click());
+  await until(() => Boolean(host.querySelector('[data-composer-panel="plus"]')));
+  expect(host.querySelector('[data-composer-panel="plus"]')).not.toBeNull();
+  await act(async () => plus.click());
+  await act(async () => {
+    box.focus();
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "@");
+    box.setSelectionRange(1, 1);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await until(() => Boolean(host.querySelector('[data-composer-panel="at"]')));
+  expect(host.querySelector('[data-composer-panel="at"]')).not.toBeNull();
+  await act(async () => vi.dynamicImportSettled());
+  expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/model-roles"))).toEqual(roleReads);
+  expect(roleReads).toEqual([]);
 });

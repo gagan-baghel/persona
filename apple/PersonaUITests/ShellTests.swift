@@ -84,7 +84,8 @@ final class ShellTests: XCTestCase {
         launch()
         see(button("assistant-sidebar-button"), "☰", timeout: 15).tapCenter()
         see(button("sidebar-machines"), "机器 in the drawer").tap()
-        see(app.navigationBars["机器"], "机器 pushed on 助手")
+        see(app.navigationBars["资源"], "资源 pushed on 助手")
+        app.showComputers()
         // The token summary repeats the name; only the machine card is a navigation button.
         let server = see(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "服务器、")).firstMatch,
                          "the server's machine card")

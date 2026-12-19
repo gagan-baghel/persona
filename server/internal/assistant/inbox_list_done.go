@@ -2,8 +2,9 @@ package assistant
 
 import (
 	"slices"
-	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 )
 
 // GET /api/v1/inbox lists every open item and the newest inboxListDone of the items done within inboxKeepDone. It
@@ -41,7 +42,7 @@ func (b *inboxBook) listedDoneCut(cutoff time.Time, all bool) inboxDoneCut {
 			done = append(done, it)
 		}
 	}
-	slices.SortFunc(done, func(x, y *InboxItem) int { return newerDone(x.DoneAt, x.ID, y.DoneAt, y.ID) })
+	slices.SortFunc(done, func(x, y *InboxItem) int { return inboxview.DoneOrder(x.DoneAt, x.ID, y.DoneAt, y.ID) })
 	last := done[inboxListDone-1]
 	return inboxDoneCut{at: *last.DoneAt, id: last.ID}
 }
@@ -49,15 +50,6 @@ func (b *inboxBook) listedDoneCut(cutoff time.Time, all bool) inboxDoneCut {
 // doneWithin: a done item within cutoff that a list of all (or not) would show.
 func doneWithin(it *InboxItem, cutoff time.Time, all bool) bool {
 	return it.DoneAt != nil && !it.DoneAt.Before(cutoff) && (all || it.Connector == nil)
-}
-
-// newerDone orders done items newest done first, by id (descending) among those of the same moment, as the history
-// pages them (inbox_items' done_at DESC, id DESC).
-func newerDone(at1 *time.Time, id1 string, at2 *time.Time, id2 string) int {
-	if c := at2.Compare(*at1); c != 0 {
-		return c
-	}
-	return strings.Compare(id2, id1)
 }
 
 // inboxShows says whether a list of all (or not) made with cutoff and cut shows the item.
@@ -74,5 +66,5 @@ func inboxShows(it *InboxItem, cutoff time.Time, cut inboxDoneCut, all bool) boo
 	if it.DoneAt.Before(cutoff) {
 		return false
 	}
-	return cut.at.IsZero() || newerDone(it.DoneAt, it.ID, &cut.at, cut.id) <= 0
+	return cut.at.IsZero() || inboxview.DoneOrder(it.DoneAt, it.ID, &cut.at, cut.id) <= 0
 }

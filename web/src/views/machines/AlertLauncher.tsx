@@ -15,7 +15,7 @@ import { navigate } from "../../lib/router";
 import type { Launcher, Machine } from "../../lib/types";
 import { Button, cx, Pill } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { settingsHref } from "../settings/nav";
+import { settingsHref } from "../../lib/settings-href";
 import { DiagnosisLoading, SheetPart } from "./AlertParts";
 
 /** What kind of failure a record is, in a line (lib/launcher-health.ts's words where they fit). */

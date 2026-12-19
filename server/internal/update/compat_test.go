@@ -165,3 +165,52 @@ func TestCompatArtifactPathTraversalRejectedBeforeIO(t *testing.T) {
 		t.Fatal("invalid name had filesystem side effects")
 	}
 }
+
+func TestDownloadRejectsDotSegmentAndStrippedGZTraversalBeforeIO(t *testing.T) {
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		_, _ = w.Write(gzipped([]byte("payload")))
+	}))
+	defer srv.Close()
+
+	validFile, _ := fileFor("personad-linux-amd64.gz", []byte("payload"))
+	cases := []struct {
+		label string
+		file  File
+	}{
+		{"name dot", File{Name: ".", Size: validFile.Size, SHA256: validFile.SHA256, BinarySHA256: validFile.BinarySHA256}},
+		{"name dotdot", File{Name: "..", Size: validFile.Size, SHA256: validFile.SHA256, BinarySHA256: validFile.BinarySHA256}},
+		{"name bare .gz", File{Name: ".gz", Size: validFile.Size, SHA256: validFile.SHA256, BinarySHA256: validFile.BinarySHA256}},
+		{"name dot .gz", File{Name: "..gz", Size: validFile.Size, SHA256: validFile.SHA256, BinarySHA256: validFile.BinarySHA256}},
+		{"name dotdot .gz", File{Name: "...gz", Size: validFile.Size, SHA256: validFile.SHA256, BinarySHA256: validFile.BinarySHA256}},
+		{"name query", File{Name: "personad.gz?raw=1", Size: validFile.Size, SHA256: validFile.SHA256, BinarySHA256: validFile.BinarySHA256}},
+		{"name fragment", File{Name: "personad.gz#frag", Size: validFile.Size, SHA256: validFile.SHA256, BinarySHA256: validFile.BinarySHA256}},
+		{"name control", File{Name: "personad\x00.gz", Size: validFile.Size, SHA256: validFile.SHA256, BinarySHA256: validFile.BinarySHA256}},
+		{"served dot", File{Name: validFile.Name, Served: ".", Size: validFile.Size, SHA256: validFile.SHA256, BinarySHA256: validFile.BinarySHA256}},
+		{"served dotdot", File{Name: validFile.Name, Served: "..", Size: validFile.Size, SHA256: validFile.SHA256, BinarySHA256: validFile.BinarySHA256}},
+		{"served query", File{Name: validFile.Name, Served: "other.gz?x=1", Size: validFile.Size, SHA256: validFile.SHA256, BinarySHA256: validFile.BinarySHA256}},
+		{"served fragment", File{Name: validFile.Name, Served: "other.gz#frag", Size: validFile.Size, SHA256: validFile.SHA256, BinarySHA256: validFile.BinarySHA256}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			requests = 0
+			parent := t.TempDir()
+			dir := filepath.Join(parent, "downloads")
+			_, err := Download(context.Background(), srv.Client(), srv.URL, tc.file, dir)
+			if err == nil || !strings.Contains(err.Error(), "invalid artifact name") {
+				t.Fatalf("Download(%+v) = %v, want invalid artifact name error", tc.file, err)
+			}
+			if requests != 0 {
+				t.Fatalf("Download(%+v) made %d HTTP request(s) before rejecting name", tc.file, requests)
+			}
+			entries, readErr := os.ReadDir(parent)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("Download(%+v) created filesystem entries in parent dir: %v", tc.file, entries)
+			}
+		})
+	}
+}

@@ -12,6 +12,8 @@ nonisolated enum TranslationPrefs {
     static let targetKey = "translate.target"
     static let mailKey = "translate.mail"
     static let chatsKey = "translate.larkChats"
+    /// How a reply's translation shows the first time (`ReplyTranslationMode`): the menu beside Translate sets it too.
+    static let replyModeKey = "translate.replyMode"
     static let defaultTarget = "zh-Hans"
 
     struct Language: Identifiable, Hashable {
@@ -49,6 +51,11 @@ nonisolated enum TranslationPrefs {
     static var target: String { defaults.string(forKey: targetKey) ?? defaultTarget }
     static var mail: Bool { defaults.object(forKey: mailKey) as? Bool ?? true }
     static var chatIDs: Set<String> { Set(chats(defaults.string(forKey: chatsKey) ?? "").map(\.id)) }
+    /// The way a reply's translation shows the first time: Original and Translation unless the user picked the other.
+    static var replyMode: ReplyTranslationMode {
+        get { ReplyTranslationMode(rawValue: defaults.string(forKey: replyModeKey) ?? "") ?? .bilingual }
+        set { defaults.set(newValue.rawValue, forKey: replyModeKey) }
+    }
 
     /// Mail gets translated now.
     static var translatesMail: Bool { enabled && mail }
@@ -94,6 +101,9 @@ extension APIClient {
     }
 
     private nonisolated struct TranslatePrefsPut: Encodable { var translate: TranslatePrefsBody }
+    private nonisolated struct ReplyStart: Encodable { var text: String; var target: String; var stream = true }
+    private nonisolated struct ReplyPoll: Encodable { var id: String; var after: Int }
+    private nonisolated struct ReplyCancel: Encodable { var id: String; var cancel = true }
 
     /// Tells the hub this device's Settings › Translation (only that field: the rest of its prefs stay as they are).
     func setTranslatePrefs(device: String, _ prefs: TranslatePrefsBody) async throws {
@@ -103,6 +113,22 @@ extension APIClient {
     /// Short texts translated in order ("" where the model gave nothing).
     func translate(_ texts: [String], to target: String) async throws -> [String] {
         try await post("/api/v1/translate", body: TranslateBody(texts: texts, target: target), timeout: 120, as: TranslateReply.self).texts
+    }
+
+    /// Starts a reply's translation block by block (`ReplyTranslationEntry`). An older hub answers the whole
+    /// translation, so this waits as long as a mail's does.
+    func translateReply(_ text: String, to target: String) async throws -> ReplyTranslationAnswer {
+        try await post("/api/v1/translate/message", body: ReplyStart(text: text, target: target), timeout: 180, as: ReplyTranslationAnswer.self)
+    }
+
+    /// What a running reply translation said since `after` (the hub holds the poll for at most 1.5 s).
+    func pollReplyTranslation(_ id: String, after: Int) async throws -> ReplyTranslationAnswer {
+        try await post("/api/v1/translate/message", body: ReplyPoll(id: id, after: after), timeout: 20, as: ReplyTranslationAnswer.self)
+    }
+
+    /// Stops a reply translation on the hub (the model's request with it).
+    func cancelReplyTranslation(_ id: String) async throws {
+        try await post("/api/v1/translate/message", body: ReplyCancel(id: id), timeout: 10)
     }
 
     /// One mail's subject and body, translated by the hub from the message it reads itself.

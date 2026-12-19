@@ -2,8 +2,10 @@
  * Pure domain types, wire parsers, grouping, and badge derivation for Conversation Topics Phase 1 (`#19359` / `#19636`).
  * Aligned with `apple/Shared/ConversationTopics.swift` and `server/internal/assistantwire/conversation_topics.go`.
  */
+import { phoneWhenText } from './PhoneDate.ts';
 
 export const CONVERSATION_TOPICS_FEATURE: string = 'conversation_topics';
+export const TOPIC_RESOLUTION_MAX_CHARS: number = 240;
 
 export type ConversationTopicsCapability = 'available' | 'unavailable' | string;
 export type ConversationTopicStatus = 'needs_action' | 'handed_off' | 'resolved' | string;
@@ -268,4 +270,34 @@ export function canJumpTopicSource(topic: ConversationTopic): boolean {
 
 export function encodeTopicSegment(raw: string): string {
   return encodeURIComponent(raw);
+}
+
+/** Trims and caps a resolution note at 240 characters (`#21132`). */
+export function normalizeTopicResolutionNote(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (trimmed.length <= TOPIC_RESOLUTION_MAX_CHARS) return trimmed;
+  return trimmed.slice(0, TOPIC_RESOLUTION_MAX_CHARS).trim();
+}
+
+/** Returns true when a topic resolution note is non-empty and within the 240-char limit. */
+export function validTopicResolutionNote(raw: string): boolean {
+  const trimmed = (raw || '').trim();
+  return trimmed.length > 0 && trimmed.length <= TOPIC_RESOLUTION_MAX_CHARS;
+}
+
+/** Returns true when an open topic already carries a non-empty resolution note and can resolve without re-prompting. */
+export function canResolveTopicDirectly(topic: ConversationTopic): boolean {
+  return topic.status !== 'resolved' && validTopicResolutionNote(topic.resolution);
+}
+
+/** Formats `topic.updatedAt` according to Design System 5.8 Time Rule (rejects zero/invalid stamps). */
+export function formatTopicUpdatedWhen(
+  updatedAt: string,
+  locale: string = 'en',
+  nowMs: number = Date.now(),
+  timeZone?: string
+): string {
+  const raw = (updatedAt || '').trim();
+  if (!raw) return '';
+  return phoneWhenText(raw, nowMs, locale, timeZone);
 }

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_cards_views
+
 package assistant
 
 import (
@@ -8,15 +10,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -72,177 +74,6 @@ func loadWatchFixture(t *testing.T) watchFixture {
 	return f
 }
 
-func toJSONMap(t *testing.T, v any) map[string]any {
-	t.Helper()
-	raw, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out map[string]any
-	if err := json.Unmarshal(raw, &out); err != nil {
-		t.Fatal(err)
-	}
-	return out
-}
-
-// Every one of the 15 draws in spec/fixtures/dashboards/watch.json matches the manager's first section (`persona.watch`)
-// and Dashboards index row glance (`glance_row`) exactly in English with UTC at `now`.
-func TestWatchFixtureDrawsExact(t *testing.T) {
-	fx := loadWatchFixture(t)
-	if len(fx.Draws) != 15 {
-		t.Fatalf("fixture has %d draws, want 15", len(fx.Draws))
-	}
-	now, err := time.Parse(time.RFC3339, fx.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loc, err := time.LoadLocation(fx.TZ)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range fx.Draws {
-		t.Run(tc.Name, func(t *testing.T) {
-			watch, err := wire.ParsePageWatch(tc.Watch)
-			if err != nil {
-				t.Fatalf("ParsePageWatch: %v", err)
-			}
-			readings := make([]watchReading, 0, len(tc.Readings))
-			dbRowsDesc := make([]db.AssistantPageReadingRow, len(tc.Readings))
-			for i, rf := range tc.Readings {
-				at, err := time.Parse(time.RFC3339, rf.At)
-				if err != nil {
-					t.Fatalf("reading[%d].at: %v", i, err)
-				}
-				r := wire.PageWatchReading{
-					Value:  rf.Value,
-					Status: wire.PageWatchStatusValue(rf.Status),
-					Text:   rf.Text,
-					Rows:   rf.Rows,
-				}
-				rawReading, err := json.Marshal(r)
-				if err != nil {
-					t.Fatalf("marshal reading[%d]: %v", i, err)
-				}
-				parsed, err := wire.ParsePageReading(watch, rawReading)
-				if err != nil {
-					t.Fatalf("ParsePageReading[%d]: %v", i, err)
-				}
-				readings = append(readings, watchReading{reading: *parsed, at: at})
-				dbRowsDesc[len(tc.Readings)-1-i] = db.AssistantPageReadingRow{Reading: rawReading, At: at}
-			}
-
-			var gotTripped bool
-			if len(readings) > 0 {
-				gotTripped = wire.Trips(watch.Alert, &readings[len(readings)-1].reading)
-			}
-			if gotTripped != tc.Tripped {
-				t.Fatalf("tripped = %v, want %v", gotTripped, tc.Tripped)
-			}
-
-			sec := drawWatchSection(watch, readings, i18n.En, loc, now, 0)
-			gotSection := toJSONMap(t, sec)
-			if !reflect.DeepEqual(gotSection, tc.Section) {
-				gotB, _ := json.MarshalIndent(gotSection, "", "  ")
-				wantB, _ := json.MarshalIndent(tc.Section, "", "  ")
-				t.Fatalf("section mismatch:\ngot:\n%s\nwant:\n%s", gotB, wantB)
-			}
-
-			glance := drawWatchGlance(watch, readings, i18n.En)
-			gotGlance := toJSONMap(t, struct {
-				Value     string      `json:"value,omitempty"`
-				Spark     *wire.Spark `json:"spark,omitempty"`
-				Icon      string      `json:"icon,omitempty"`
-				IconColor string      `json:"icon_color,omitempty"`
-			}{
-				Value:     glance.value,
-				Spark:     glance.spark,
-				Icon:      glance.icon,
-				IconColor: glance.iconColor,
-			})
-			if !reflect.DeepEqual(gotGlance, tc.GlanceRow) {
-				gotB, _ := json.MarshalIndent(gotGlance, "", "  ")
-				wantB, _ := json.MarshalIndent(tc.GlanceRow, "", "  ")
-				t.Fatalf("glance_row mismatch:\ngot:\n%s\nwant:\n%s", gotB, wantB)
-			}
-
-			// Verify keptPageRowWith applies the glance without a badge and preserves page icon when empty.
-			page := db.AssistantPageRow{ID: "pg_0123456789abcdef", Title: "Test watch", Icon: "heart", IconColor: "blue", Watch: tc.Watch, RoutineID: "rt_1"}
-			row := keptPageRowWith(page, dbRowsDesc, i18n.En, loc, now)
-			if row.Badge != nil {
-				t.Fatalf("watch index row must never have a badge: %+v", row.Badge)
-			}
-			if row.Value != glance.value {
-				t.Fatalf("row.Value = %q, want %q", row.Value, glance.value)
-			}
-			if len(readings) == 0 {
-				if row.Icon != "heart" || row.IconColor != "blue" {
-					t.Fatalf("empty watch must keep page icon: got icon=%q color=%q", row.Icon, row.IconColor)
-				}
-			} else if glance.icon != "" {
-				if row.Icon != glance.icon || row.IconColor != glance.iconColor {
-					t.Fatalf("row icon=%q color=%q, want %q %q", row.Icon, row.IconColor, glance.icon, glance.iconColor)
-				}
-			}
-		})
-	}
-}
-
-// zh-Hans and ja translations exist for every watch drawing, rule, footer and alert string, with no missing keys or
-// unexpanded placeholders.
-func TestWatchLocalizedWords(t *testing.T) {
-	now := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
-	checked := time.Date(2026, 11, 25, 8, 2, 0, 0, time.UTC)
-	next := time.Date(2026, 11, 25, 20, 0, 0, 0, time.UTC)
-	tomorrow := time.Date(2026, 11, 26, 8, 0, 0, 0, time.UTC)
-	later := time.Date(2026, 11, 28, 8, 0, 0, 0, time.UTC)
-
-	watch, err := wire.ParsePageWatch(json.RawMessage(`{"question":"Elm Street rent","display":"number","unit":"USD","alert":{"when":"below","value":2000}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	v := 1950.0
-	readings := []watchReading{{reading: wire.PageWatchReading{Value: &v}, at: checked}}
-	routine := &Task{ID: "rt_1", Enabled: true, NextRun: next}
-	page := &db.AssistantPageRow{ID: "pg_1111111111111111", Title: "Rent", Watch: json.RawMessage(`{"question":"Elm Street rent","display":"number","unit":"USD","alert":{"when":"below","value":2000}}`), RoutineID: "rt_1"}
-
-	checkText := func(lang i18n.Lang, label, s string) {
-		t.Helper()
-		if strings.TrimSpace(s) == "" || strings.Contains(s, "assistant-page-watch.") || strings.Contains(s, "{") {
-			t.Errorf("%s %s invalid: %q", lang, label, s)
-		}
-	}
-	enDetails := map[string]string{}
-	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
-		sec := drawWatchSection(watch, readings, lang, time.UTC, now, 0)
-		checkText(lang, "detail", sec.Items[0].Detail)
-		checkText(lang, "empty", drawWatchSection(watch, nil, lang, time.UTC, now, 0).Items[0].Detail)
-		checkText(lang, "yesterday", watchCheckedTime(lang, time.UTC, now, now.AddDate(0, 0, -1)))
-		checkText(lang, "older", watchCheckedTime(lang, time.UTC, now, now.AddDate(0, 0, -3)))
-		checkText(lang, "next_today", watchNextTime(lang, time.UTC, now, next))
-		checkText(lang, "next_tomorrow", watchNextTime(lang, time.UTC, now, tomorrow))
-		checkText(lang, "next_on", watchNextTime(lang, time.UTC, now, later))
-		checkText(lang, "footer_line", pageFooterTimeLine(page, pageDrawExtra{
-			readings: []db.AssistantPageReadingRow{{At: checked}},
-			routine:  routine,
-		}, lang, time.UTC, now))
-		checkText(lang, "alert_body", pageAlertBody(watch.Question, "1,950 USD", "Drop", lang))
-		checkText(lang, "status_ok", watchStatusText(wire.PageWatchStatusOK, lang))
-		checkText(lang, "status_warning", watchStatusText(wire.PageWatchStatusWarning, lang))
-		checkText(lang, "status_problem", watchStatusText(wire.PageWatchStatusProblem, lang))
-		if lang == i18n.En {
-			enDetails["detail"] = sec.Items[0].Detail
-			enDetails["next_today"] = watchNextTime(lang, time.UTC, now, next)
-		} else {
-			if sec.Items[0].Detail == enDetails["detail"] {
-				t.Errorf("%s detail was not translated: %q", lang, sec.Items[0].Detail)
-			}
-			if watchNextTime(lang, time.UTC, now, next) == enDetails["next_today"] {
-				t.Errorf("%s next_today was not translated", lang)
-			}
-		}
-	}
-}
-
 func keptWatchPage(t *testing.T, database *db.DB, title, icon string, watchJSON string, viewJSON string, onOverview, alertOn bool, at time.Time) *db.AssistantPageRow {
 	t.Helper()
 	ctx := context.Background()
@@ -278,15 +109,15 @@ func keptWatchPage(t *testing.T, database *db.DB, title, icon string, watchJSON 
 	return row
 }
 
-func saveTestRoutine(t *testing.T, s *Service, task Task) {
+func saveTestRoutine(t *testing.T, s *Service, task schedule.Task) {
 	t.Helper()
 	ctx := context.Background()
-	sc, err := s.lockedSchedule(ctx)
+	sc, err := s.schedule().LockedSchedule(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = s.saveLocked(sc, append(append([]Task(nil), sc.tasks...), task))
-	sc.mu.Unlock()
+	err = s.schedule().SaveLocked(sc, append(append([]schedule.Task(nil), sc.Tasks...), task))
+	sc.Mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,8 +148,8 @@ func TestWatchPageDrawingAndFooter(t *testing.T) {
 	if !nextRun.After(now) {
 		nextRun = nextRun.AddDate(0, 0, 1)
 	}
-	saveTestRoutine(t, s, Task{
-		ID: "rt_rent", Title: "Check rent", Prompt: "Check Elm Street rent", Repeat: repeatDaily,
+	saveTestRoutine(t, s, schedule.Task{
+		ID: "rt_rent", Title: "Check rent", Prompt: "Check Elm Street rent", Repeat: schedule.RepeatDaily,
 		Time: nextRun.Format("15:04"), Enabled: true, Push: "asked", CreatedBy: "assistant", CreatedAt: now.Add(-time.Hour),
 	})
 	if _, _, err := database.BindAssistantPageRoutine(ctx, rent.ID, "rt_rent", now); err != nil {
@@ -425,7 +256,7 @@ func TestWatchPageDrawingAndFooter(t *testing.T) {
 		strings.Contains(pageItem(res.View, "persona.updated").Text, "next check") {
 		t.Fatalf("paused watch footer: %+v", res.View.Sections[2])
 	}
-	idx := mustPage(t, s, pagesIndex, wire.UIRequest{}).View
+	idx := mustPage(t, s, views.PagesIndex, wire.UIRequest{}).View
 	rentRow := pageItem(idx, "page:"+rent.ID)
 	if rentRow.Subtitle != "Updates paused" || rentRow.Value != "1,985.5 USD" || rentRow.Icon != "warning" || rentRow.IconColor != "amber" || rentRow.Badge != nil {
 		t.Fatalf("paused tripped index row: %+v", rentRow)
@@ -464,30 +295,30 @@ func TestWatchManualRefreshLifecycleRateLimitAndTiming(t *testing.T) {
 		logs = append(logs, fmt.Sprintf(format, args...))
 		logMu.Unlock()
 	})
-	s.turnPoll = 10 * time.Millisecond
+	s.schedule().SetTurnPoll(10 * time.Millisecond)
 	ctx := context.Background()
 	now := time.Now().UTC()
 
 	watchJSON := `{"question":"Rent for a 1-bed on Elm Street","display":"number","unit":"USD","alert":{"when":"below","value":2000}}`
 	p := keptWatchPage(t, database, "Elm Street rent", "money", watchJSON, "", false, false, now.Add(-time.Hour))
-	saveTestRoutine(t, s, Task{
-		ID: "rt_refresh", Title: "Check rent", Prompt: "Check Elm Street rent", Repeat: repeatDaily,
+	saveTestRoutine(t, s, schedule.Task{
+		ID: "rt_refresh", Title: "Check rent", Prompt: "Check Elm Street rent", Repeat: schedule.RepeatDaily,
 		Time: "20:00", Enabled: true, Push: "asked", CreatedBy: "assistant", CreatedAt: now.Add(-time.Hour),
 		RunMachineID: "server", RunSessionID: "rt-sess-1", RunLauncher: "claude",
 	})
-	hub.fakeHub.setSessions("server",
+	hub.Hub.(*fakeHub).setSessions("server",
 		proto.Session{SessionID: "main-1", Assistant: true},
 		proto.Session{SessionID: "conv-1", Assistant: true},
 		proto.Session{SessionID: "rt-sess-1", Assistant: true, Status: proto.StatusIdle, State: proto.StateIdle},
 		proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusIdle, State: proto.StateIdle},
 	)
-	hub.fakeHub.mu.Lock()
-	hub.fakeHub.items = []proto.Item{{ID: "item-0", Kind: "assistant", Text: "initial"}}
-	hub.fakeHub.mu.Unlock()
-	if _, _, err := database.BindAssistantPageRoutine(ctx, p.ID, "rt_refresh", now); err != nil {
-		t.Fatal(err)
-	}
-
+	hub.Hub.(*fakeHub).mu.Lock()
+	hub.Hub.(*fakeHub).items = []proto.Item{{ID: "item-0", Kind: "assistant", Text: "initial"}}
+	hub.Hub.(*fakeHub).mu.Unlock()
+	_, _, err := database.BindAssistantPageRoutine(ctx, p.ID, "rt_refresh", now)
+	mustDo(t, err)
+	_, err = database.GrantAssistantPageData(ctx, db.AssistantPageGrantRow{PageID: p.ID, GranteeKind: db.AssistantPageGrantRoutine, GranteeRef: "rt_refresh", CreatedAt: now})
+	mustDo(t, err)
 	// 1. Refresh now -> immediate "Checking now…" in response + DB RefreshAskedAt set; second tap -> "Already checking".
 	res := mustPage(t, s, p.ID, wire.UIRequest{Action: "persona.refresh"})
 	if res.Toast != "Checking now…" || pageItem(res.View, "persona.status").Text != "Checking now…" {
@@ -501,10 +332,8 @@ func TestWatchManualRefreshLifecycleRateLimitAndTiming(t *testing.T) {
 		t.Fatalf("second tap while checking: %+v", busy)
 	}
 	waitFor(t, "refresh run started", func() bool {
-		s.pages.events.refresh.mu.Lock()
-		defer s.pages.events.refresh.mu.Unlock()
-		e := s.pages.events.refresh.active[p.ID]
-		return e != nil && !e.startAt.IsZero()
+		_, startAt, _, ok := s.viewsComp().PageRefreshOf(p.ID)
+		return ok && !startAt.IsZero()
 	})
 	// Reading lands -> clears "Checking now…" and DB RefreshAskedAt.
 	updated, _, err := database.AddAssistantPageReading(ctx, db.NewAssistantPageReading{
@@ -513,7 +342,7 @@ func TestWatchManualRefreshLifecycleRateLimitAndTiming(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.pageReadingWritten(ctx, updated)
+	pageReadingWrittenAtLatestForTest(t, s, database, updated)
 	afterReading := mustPage(t, s, p.ID, wire.UIRequest{}).View
 	if pageItem(afterReading, "persona.status").Type != "" {
 		t.Fatalf("reading must clear Checking now…: %+v", pageItem(afterReading, "persona.status"))
@@ -525,45 +354,43 @@ func TestWatchManualRefreshLifecycleRateLimitAndTiming(t *testing.T) {
 	// 2. Run ends cleanly without writing a reading -> "The check didn't update the page".
 	// Flip s1 to working when the prompt is dispatched, wait until runPageRefresh's watcher captures its baseline,
 	// then flip s1 back to idle with a reply.
-	hub.fakeHub.mu.Lock()
-	hub.fakeHub.onAssistantSend = func(f *fakeHub, _ map[string]any) {
+	hub.Hub.(*fakeHub).mu.Lock()
+	hub.Hub.(*fakeHub).onAssistantSend = func(f *fakeHub, _ map[string]any) {
 		for i := range f.sessions["server"] {
 			if f.sessions["server"][i].SessionID == "s1" {
 				f.sessions["server"][i].Status, f.sessions["server"][i].State = proto.StatusWorking, proto.StateWorking
 			}
 		}
 	}
-	hub.fakeHub.mu.Unlock()
+	hub.Hub.(*fakeHub).mu.Unlock()
 	res = mustPage(t, s, p.ID, wire.UIRequest{Action: "persona.refresh"})
 	if res.Toast != "Checking now…" {
 		t.Fatalf("second refresh: %+v", res)
 	}
 	waitFor(t, "second refresh watcher ready", func() bool {
-		s.pages.events.refresh.mu.Lock()
-		defer s.pages.events.refresh.mu.Unlock()
-		e := s.pages.events.refresh.active[p.ID]
-		return e != nil && !e.startAt.IsZero() && e.watching
+		_, startAt, watching, ok := s.viewsComp().PageRefreshOf(p.ID)
+		return ok && !startAt.IsZero() && watching
 	})
-	hub.fakeHub.mu.Lock()
-	hub.fakeHub.onAssistantSend = nil
-	if hub.fakeHub.sentItems == nil {
-		hub.fakeHub.sentItems = map[string][]proto.Item{}
+	hub.Hub.(*fakeHub).mu.Lock()
+	hub.Hub.(*fakeHub).onAssistantSend = nil
+	if hub.Hub.(*fakeHub).sentItems == nil {
+		hub.Hub.(*fakeHub).sentItems = map[string][]proto.Item{}
 	}
-	hub.fakeHub.sentItems["s1"] = append(hub.fakeHub.sentItems["s1"], proto.Item{ID: "item-1", Role: "assistant", Kind: proto.KindText, Text: "No change"})
-	for i := range hub.fakeHub.sessions["server"] {
-		if hub.fakeHub.sessions["server"][i].SessionID == "s1" {
-			hub.fakeHub.sessions["server"][i].Status, hub.fakeHub.sessions["server"][i].State = proto.StatusIdle, proto.StateIdle
+	hub.Hub.(*fakeHub).sentItems["s1"] = append(hub.Hub.(*fakeHub).sentItems["s1"], proto.Item{ID: "item-1", Role: "assistant", Kind: proto.KindText, Text: "No change"})
+	for i := range hub.Hub.(*fakeHub).sessions["server"] {
+		if hub.Hub.(*fakeHub).sessions["server"][i].SessionID == "s1" {
+			hub.Hub.(*fakeHub).sessions["server"][i].Status, hub.Hub.(*fakeHub).sessions["server"][i].State = proto.StatusIdle, proto.StateIdle
 		}
 	}
-	hub.fakeHub.mu.Unlock()
+	hub.Hub.(*fakeHub).mu.Unlock()
 	waitFor(t, "no_reading status", func() bool {
 		return pageItem(mustPage(t, s, p.ID, wire.UIRequest{}).View, "persona.status").Text == "The check didn't update the page"
 	})
 
 	// 3. Failed check -> "The check failed" with Retry button calling persona.refresh.
-	hub.fakeHub.mu.Lock()
-	hub.fakeHub.failAssistant = errors.New("offline")
-	hub.fakeHub.mu.Unlock()
+	hub.Hub.(*fakeHub).mu.Lock()
+	hub.Hub.(*fakeHub).failAssistant = errors.New("offline")
+	hub.Hub.(*fakeHub).mu.Unlock()
 	res = mustPage(t, s, p.ID, wire.UIRequest{Action: "persona.refresh"})
 	if res.Toast != "Checking now…" {
 		t.Fatalf("third refresh: %+v", res)
@@ -577,16 +404,14 @@ func TestWatchManualRefreshLifecycleRateLimitAndTiming(t *testing.T) {
 	})
 
 	// 4. Rate limit: 3 manual refreshes used so far; 3 more succeed, 7th within an hour is rate-limited.
-	for i := 4; i <= pageRefreshLimit; i++ {
+	for i := 4; i <= views.PageRefreshLimit; i++ {
 		res = mustPage(t, s, p.ID, wire.UIRequest{Action: "persona.refresh"})
 		if res.Toast != "Checking now…" {
 			t.Fatalf("refresh #%d: %+v", i, res)
 		}
 		waitFor(t, fmt.Sprintf("refresh #%d settled", i), func() bool {
-			s.pages.events.refresh.mu.Lock()
-			defer s.pages.events.refresh.mu.Unlock()
-			e := s.pages.events.refresh.active[p.ID]
-			return e == nil || e.state != refreshStateChecking
+			state, _, _, ok := s.viewsComp().PageRefreshOf(p.ID)
+			return !ok || state != views.RefreshStateChecking
 		})
 	}
 	limited := mustPage(t, s, p.ID, wire.UIRequest{Action: "persona.refresh"})
@@ -595,7 +420,7 @@ func TestWatchManualRefreshLifecycleRateLimitAndTiming(t *testing.T) {
 	}
 
 	// 5. Daily timing log separates tap->start and start->reading.
-	s.logPageRefreshes(ctx, time.Now().UTC().AddDate(0, 0, 1))
+	s.viewsComp().LogPageRefreshes(ctx, time.Now().UTC().AddDate(0, 0, 1))
 	logMu.Lock()
 	defer logMu.Unlock()
 	var line string

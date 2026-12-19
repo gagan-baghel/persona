@@ -314,4 +314,49 @@ describe("useFileDoc read ownership", () => {
     await flush();
     expect(doc.text).toBe("current\n");
   });
+
+  it("aborts in-flight continuation page fetches on path change, reload, and unmount", async () => {
+    await open();
+    await resolve(0);
+    const pendingSwitch = more();
+    expect(requests[1].signal).toBeDefined();
+    expect(requests[1].signal?.aborted).toBe(false);
+
+    await open({ path: "/work/other.txt" });
+    expect(requests[1].signal?.aborted).toBe(true);
+    await act(async () => requests[1].reject(new DOMException("aborted", "AbortError")));
+    expect(await pendingSwitch).toBe(false);
+
+    await resolve(2);
+    const pendingReload = more();
+    expect(requests[3].signal).toBeDefined();
+    expect(requests[3].signal?.aborted).toBe(false);
+    act(() => doc.reload());
+    expect(requests[3].signal?.aborted).toBe(true);
+    await act(async () => requests[3].reject(new DOMException("aborted", "AbortError")));
+    expect(await pendingReload).toBe(false);
+
+    await resolve(4);
+    const pendingUnmount = more();
+    expect(requests[5].signal).toBeDefined();
+    expect(requests[5].signal?.aborted).toBe(false);
+    act(() => root.render(null));
+    expect(requests[5].signal?.aborted).toBe(true);
+    await act(async () => requests[5].reject(new DOMException("aborted", "AbortError")));
+    expect(await pendingUnmount).toBe(false);
+  });
+
+  it("passes an active AbortSignal to continuation fetches after StrictMode remount", async () => {
+    await act(async () => root.render(<StrictMode><Harness /></StrictMode>));
+    expect(requests[0].signal?.aborted).toBe(true);
+    expect(requests[1].signal?.aborted).toBe(false);
+    await resolve(1);
+    const pending = more();
+    expect(requests[2].signal).toBeDefined();
+    expect(requests[2].signal?.aborted).toBe(false);
+    act(() => root.render(null));
+    expect(requests[2].signal?.aborted).toBe(true);
+    await act(async () => requests[2].reject(new DOMException("aborted", "AbortError")));
+    expect(await pending).toBe(false);
+  });
 });

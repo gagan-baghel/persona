@@ -452,6 +452,9 @@ export function createAttentionRuntime(initial: AttentionSnapshot, opts: Attenti
   const offSound = onAttentionSoundChange(follow);
   const offSystem = onSystemNotifyChange(follow);
   const handleHubNotify = (msg: Record<string, unknown>, at = Date.now()) => {
+    if (String(msg.id ?? "").startsWith("review-digest-")) {
+      void import("../sharing/review-unread").then((m) => m.refreshReviewsUnread());
+    }
     if (at < quietUntil) return;
     const state = getState();
     const ixId = typeof msg.interaction_id === "string" ? msg.interaction_id : "";

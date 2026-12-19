@@ -23,7 +23,5 @@
   "no_others": "なし",
   "unset": "未設定",
   "key_hint": "設定項目 {key}",
-  "copy_key": "設定項目名をコピー",
-  "show_agent": "{agent} を開く",
-  "hide_agent": "{agent} を閉じる"
+  "copy_key": "設定項目名をコピー"
 }

@@ -5,15 +5,15 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The manager's window caps managed launches (#7314), including when the launcher declares none. The idle threshold
-// follows the smaller window even when Claude reports 1M. A zero manager window leaves the launcher's policy in effect.
+// The manager's window caps managed launches and unmanaged native Claude launches (#7314), including when the launcher
+// declares none. The idle threshold follows the smaller window even when Claude reports 1M. A zero manager window
+// leaves the launcher's policy in effect, and unmanaged Codex keeps its own compaction behaviour.
 func TestAssistantMainCompactWindow(t *testing.T) {
 	fakeClaudeHome(t, "exit 0\n")
 	t.Setenv("CODEX_HOME", t.TempDir())
@@ -46,16 +46,14 @@ func TestAssistantMainCompactWindow(t *testing.T) {
 		{"nothing declared, window 0", "gwbare", true, 0, "", 0, 150_000, 750_000},
 		{"main, managed Codex with a 1M model", "codex1m", true, 400_000, "CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000 CLAUDE_CODE_MAX_CONTEXT_TOKENS=1000000", 400_000, 300_000, 300_000},
 		{"another Codex conversation", "codex1m", false, 0, "CLAUDE_CODE_MAX_CONTEXT_TOKENS=1000000", 0, 750_000, 750_000},
-		{"shell launcher declaring 1M", "testbig", true, 400_000, "", 0, 750_000, 750_000},
+		{"shell launcher declaring 1M", "testbig", true, 400_000, "CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000", 0, 300_000, 300_000},
+		{"shell launcher declaring 1M, window 0", "testbig", true, 0, "", 0, 750_000, 750_000},
+		{"unmanaged Codex launcher", "codex", true, 400_000, "", 0, 150_000, 750_000},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := n.assistantCompactionPolicy(tt.launcher, cwd, "", modelExecution{IsMain: tt.main, MainCompactWindow: tt.limit})
 			if got := strings.Join(c.env(), " "); got != tt.env || c.codexLimit() != tt.codex || c.idle() != tt.idle {
 				t.Fatalf("policy %+v: env %q codex %d idle %d, want %q %d %d", c, got, c.codexLimit(), c.idle(), tt.env, tt.codex, tt.idle)
-			}
-			args := strings.Join(codexArgs("personad", "test", c.codexLimit()), " ")
-			if tt.codex > 0 && !strings.Contains(args, "model_auto_compact_token_limit="+strconv.Itoa(tt.codex)) {
-				t.Fatalf("codex args %q, want limit %d", args, tt.codex)
 			}
 			p := &assistantProc{compactIdleAt: c.idle(), declaredWindow: c.declared()}
 			p.mu.Lock()
@@ -127,9 +125,8 @@ func TestAssistantMainCompactWindowStart(t *testing.T) {
 }
 
 // Through the node's RPC (Node.handle): assistant.send and session.send carry main_compact_window into the main
-// conversation's process. A session.send with the same window reuses it, and one without (an older manager) starts it
-// again on the launcher's window. On a launcher Persona does not manage the window changes nothing, so a manager that
-// starts sending it restarts nothing there either.
+// conversation's process, on managed launchers and unmanaged native Claude launchers alike. A session.send with the
+// same window reuses it, and one without (an older manager) starts it again on the launcher's window.
 func TestAssistantMainCompactWindowRPC(t *testing.T) {
 	f := cliTest(t)
 	f.fakeLaunch(t)
@@ -167,16 +164,23 @@ func TestAssistantMainCompactWindowRPC(t *testing.T) {
 	f.idle(t, shell)
 	plain := f.proc(shell)
 	send("session.send", map[string]any{"session_id": shell, "launcher": "claude", "main_compact_window": 400_000})
-	if f.proc(shell) != plain {
-		t.Fatal("the window restarted a main conversation on a launcher Persona does not manage")
+	capped := f.proc(shell)
+	if capped == plain || envValue(capped.cmd.Env, "CLAUDE_CODE_AUTO_COMPACT_WINDOW") != "400000" || capped.compactIdleAt != 300_000 {
+		t.Fatalf("plain claude with window: same=%v env=%v idle=%d", capped == plain, capped.cmd.Env, capped.compactIdleAt)
 	}
-	if st, _ := f.n.state.get(shell); !st.IsMain || st.MainCompactWindow != 0 {
+	if st, _ := f.n.state.get(shell); !st.IsMain || st.MainCompactWindow != 400_000 {
 		t.Fatalf("recorded %+v", st)
+	}
+	f.idle(t, shell)
+	send("session.send", map[string]any{"session_id": shell, "launcher": "claude", "main_compact_window": 400_000})
+	if f.proc(shell) != capped {
+		t.Fatal("session.send with the same window restarted a plain claude main conversation")
 	}
 }
 
 // The main chat's warm spare (assistant.warm with is_main, #8365) starts with the window the main conversation's start
-// carries, only on a managed launcher, so that start adopts it instead of starting another process.
+// carries, on managed launchers and unmanaged native Claude launchers alike, so that start adopts it instead of
+// starting another process.
 func TestAssistantMainCompactWindowWarmSpare(t *testing.T) {
 	fakeClaudeHome(t, "echo '{\"type\":\"system\",\"subtype\":\"init\"}'\nwhile read line; do :; done\n")
 	n := codexTestNode(t)
@@ -186,7 +190,7 @@ func TestAssistantMainCompactWindowWarmSpare(t *testing.T) {
 	for _, tt := range []struct {
 		launcher string
 		want     int
-	}{{"gw", 400_000}, {"claude", 0}} {
+	}{{"gw", 400_000}, {"claude", 400_000}} {
 		t.Run(tt.launcher, func(t *testing.T) {
 			cwd := t.TempDir()
 			if _, err := nodeCall(t, n, "assistant.warm", map[string]any{"launcher": tt.launcher, "cwd": cwd, "is_main": true, "main_compact_window": 400_000}); err != nil {

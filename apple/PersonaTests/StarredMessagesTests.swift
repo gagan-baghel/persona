@@ -5,7 +5,7 @@ import Testing
 @MainActor
 struct StarredMessagesTests {
     private let path = "/api/v1/assistant/starred"
-    private let itemPath = "/api/v1/sessions/computer/session/items/line2#0/full"
+    private let itemPath = "/api/v1/sessions/computer/session/items/line2%230/full"
     private let key = SessionKey(group: "fixture", machineID: "computer", sessionID: "session")
     private let proof = String(repeating: "a", count: 32)
 

@@ -92,6 +92,10 @@ test('buildApprovalPayload permits safe permission/plan approvals and refuses by
   const requiredFieldPerm = buildApprovalPayload(interaction({ kind: 'permission', hasRequiredFields: true }));
   assert.equal(requiredFieldPerm.kind, 'needs_screen');
 
+  const voiceLintPerm = buildApprovalPayload(interaction({ kind: 'permission', hasVoiceLintHardBlocks: true }));
+  assert.equal(voiceLintPerm.kind, 'needs_screen');
+  assert.equal(voiceLintPerm.reason, 'outbound_review_required');
+
   const plan = buildApprovalPayload(interaction({ kind: 'plan', planThen: '' }));
   assert.equal(plan.kind, 'resolve');
   assert.deepEqual(plan.body, { approve: true, mode: 'acceptEdits' });
@@ -190,6 +194,13 @@ test('buildPushDedupKey matches SHA-256 16-byte prefix and outbox enforces dedup
   assert.equal(buildPushDedupKey('Mail', 'Hello', 'World', ts), expected);
   // Same minute => identical dedup key
   assert.equal(buildPushDedupKey('Mail', 'Hello', 'World', ts + 15000), expected);
+
+  // Shared DraftSha256 handles surrogate-pair emoji and lone surrogates with U+FFFD UTF-8 parity.
+  const emojiExpected = createHash('sha256')
+    .update(new TextEncoder().encode(['Chat', 'Ship 🚀🎉 now', 'Hi \ud800 end', String(minute)].join('\u0000')))
+    .digest('hex')
+    .slice(0, 32);
+  assert.equal(buildPushDedupKey('Chat', 'Ship 🚀🎉 now', 'Hi \ud800 end', ts), emojiExpected);
 
   const item = buildPushItem('', 'First line\nSecond line', 'Mail', 'https://example.com/1', ts);
   assert.ok(item);

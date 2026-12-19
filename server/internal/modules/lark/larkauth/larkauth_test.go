@@ -19,6 +19,16 @@ import (
 	"github.com/nwverse/persona/server/internal/larksyncwire"
 )
 
+// Pin the historical HTTP contract independently of the protocol implementation.
+const (
+	authorizePath = "/open-apis/authen/v1/authorize"
+	tokenPath     = "/open-apis/authen/v2/oauth/token"
+	userInfoPath  = "/open-apis/authen/v1/user_info"
+	devicePath    = "/oauth/v1/device_authorization"
+)
+
+const deviceGrant = "urn:ietf:params:oauth:grant-type:device_code"
+
 var testNow = time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
 
 var testApp = larksyncwire.App{AppID: "cli_test", AppSecret: "app-secret", Domain: "feishu"}
@@ -77,11 +87,10 @@ func (f *fakePlatform) count(call string) int {
 	return n
 }
 
-// auth is a UserAuth whose accounts site and open platform are the fake, with a fixed clock and no real waits.
+// auth is a UserAuth whose accounts site and open platform are the fake, with a fixed clock.
 func (f *fakePlatform) auth() *UserAuth {
 	u := NewUserAuth(f.srv.URL, f.srv.URL, nil)
 	u.now = func() time.Time { return testNow }
-	u.sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 	return u
 }
 
@@ -518,7 +527,7 @@ func configPlatform(t *testing.T, config, publish int) (*fakePlatform, *map[stri
 			t.Errorf("config: %s %q", r.Method, r.Header.Get("Authorization"))
 		}
 		_ = json.NewDecoder(r.Body).Decode(&sent)
-		writeJSON(w, http.StatusOK, map[string]any{"code": config, "msg": "config answer"})
+		writeJSON(w, http.StatusOK, map[string]any{"code": config, "msg": "config answer " + testApp.AppSecret})
 	})
 	f.handle("/open-apis/application/v7/applications/cli_test/publish", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"code": publish, "msg": "publish answer", "data": map[string]any{"version_id": "oav_1"}})
@@ -548,7 +557,7 @@ func TestConfigureRedirect(t *testing.T) {
 	for _, code := range []int{230002, 230003, 99991672, 99991676} {
 		f, _ = configPlatform(t, code, 0)
 		rep := f.auth().ConfigureRedirect(t.Context(), testApp, testRedirect, scopes)
-		if rep.Configured || rep.Published || !rep.MissingPatch || rep.ConsoleURL != consoleFeishu {
+		if rep.Configured || rep.Published || !rep.MissingPatch || rep.ConsoleURL != consoleFeishu || strings.Contains(rep.Detail, testApp.AppSecret) {
 			t.Fatalf("%d: %+v, want missing patch with the console's security page", code, rep)
 		}
 		if f.count("POST /open-apis/application/v7/applications/cli_test/publish") != 0 {
@@ -572,5 +581,85 @@ func TestConfigureRedirect(t *testing.T) {
 	private := larksyncwire.App{AppID: "cli_test", AppSecret: "app-secret", Domain: "https://open.example.internal"}
 	if rep := f.auth().ConfigureRedirect(t.Context(), private, testRedirect, scopes); !rep.MissingPatch || rep.ConsoleURL != "" || rep.Configured {
 		t.Fatalf("private: %+v", rep)
+	}
+}
+
+func TestDeviceBeginURLValidationAndRetryAfterHTTPDate(t *testing.T) {
+	t.Run("verification_uri with existing query preserves parameters and trims user_code", func(t *testing.T) {
+		f := newFakePlatform(t)
+		f.handle(devicePath, func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"device_code":      "dev-query",
+				"user_code":        "  WXYZ-1234  ",
+				"verification_uri": "https://accounts.example.com/device/?app_id=cli_test",
+				"expires_in":       600,
+				"interval":         5,
+			})
+		})
+		ch, err := f.auth().DeviceBegin(t.Context(), testApp, []string{"offline_access"})
+		if err != nil {
+			t.Fatalf("DeviceBegin error = %v", err)
+		}
+		u, err := url.Parse(ch.URL)
+		if err != nil {
+			t.Fatalf("url.Parse(%q): %v", ch.URL, err)
+		}
+		if got := u.Query().Get("app_id"); got != "cli_test" {
+			t.Fatalf("app_id query = %q, want cli_test (url=%q)", got, ch.URL)
+		}
+		if got := u.Query().Get("user_code"); got != "WXYZ-1234" {
+			t.Fatalf("user_code query = %q, want WXYZ-1234 (url=%q)", got, ch.URL)
+		}
+		if ch.UserCode != "WXYZ-1234" {
+			t.Fatalf("UserCode = %q, want WXYZ-1234", ch.UserCode)
+		}
+	})
+
+	t.Run("whitespace or non-HTTP verification URLs are rejected", func(t *testing.T) {
+		for _, payload := range []map[string]any{
+			{"device_code": "d1", "user_code": "ABCD", "verification_uri": "   "},
+			{"device_code": "d2", "user_code": "   ", "verification_uri": "https://accounts.example.com/device"},
+			{"device_code": "d3", "user_code": "ABCD", "verification_uri_complete": "javascript:alert(1)"},
+			{"device_code": "d4", "user_code": "ABCD", "verification_uri": "/relative/device"},
+		} {
+			f := newFakePlatform(t)
+			f.handle(devicePath, func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(w, http.StatusOK, payload)
+			})
+			if ch, err := f.auth().DeviceBegin(t.Context(), testApp, []string{"offline_access"}); err == nil {
+				t.Fatalf("expected invalid payload %v to fail, got %+v", payload, ch)
+			}
+		}
+	})
+
+	t.Run("HTTP-date Retry-After header populates RetryAfter against UserAuth clock", func(t *testing.T) {
+		f := newFakePlatform(t)
+		f.handle(tokenPath, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", testNow.Add(9*time.Second).UTC().Format(http.TimeFormat))
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"code": 99991400, "msg": "throttled"})
+		})
+		_, err := f.auth().Refresh(t.Context(), testApp, "r-1")
+		le := errKind(t, err)
+		if le.Kind != larksyncwire.ErrKindRateLimited || le.RetryAfter != 9*time.Second {
+			t.Fatalf("error = %+v, want rate_limited with RetryAfter 9s", le)
+		}
+	})
+}
+
+func TestRefreshErrorsDoNotExposeGrant(t *testing.T) {
+	for _, body := range []string{
+		`{"code":20064,"msg":"refused synthetic-refresh","error_description":"app-secret"}`,
+		`{"refresh_token":"synthetic-refresh"`,
+	} {
+		f := newFakePlatform(t)
+		f.handle(tokenPath, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, body)
+		})
+		_, err := f.auth().Refresh(t.Context(), testApp, "synthetic-refresh")
+		e := errKind(t, err)
+		if strings.Contains(e.Error(), "synthetic-refresh") || strings.Contains(e.Error(), testApp.AppSecret) {
+			t.Error("credential in refresh diagnostic")
+		}
 	}
 }

@@ -10,7 +10,7 @@ import persona.core.domain.lines.ChatLine
 /** #5084 marked a background supervisor's review; #8312 draws no review in the conversation or the background sheet. */
 class BackgroundReviewsTest {
     private fun review(id: String, by: String? = "background", verdict: String = "accepted") =
-        FeedItem(id, "main", "2026-11-12T10:00:00Z", "review", "t", buildJsonObject {
+        FeedItem(id, "main", "2026-11-12T10:00:00Z", "review", "t", body = buildJsonObject {
             put("title", "Fix the login"); put("verdict", verdict); by?.let { put("by", it) }
         })
     private val todos = listOf(Todo("t", "Fix the login", origin = "main", supervision = Supervision(supervisor = "main")))

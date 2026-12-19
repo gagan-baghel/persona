@@ -272,6 +272,7 @@ func TestTTSRealSynthesisE2E(t *testing.T) {
 
 	// 4. Barge-in during playback of a multi-sentence answer after upstream evTurnEnd.
 	t.Run("barge_in_mid_playback", func(t *testing.T) {
+		setVar(t, &ttsEchoSettle, 0) // past the speech's first seconds (TestTTSBargeInEchoAtPlaybackStart)
 		wsConn, evCh := dialRaw(t, enVoice)
 		defer func() { _ = wsConn.Close(websocket.StatusNormalClosure, "done") }()
 

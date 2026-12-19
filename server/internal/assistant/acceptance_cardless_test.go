@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_supervise
+
 package assistant
 
 import (
@@ -28,21 +30,6 @@ func cardlessService(t *testing.T, st FeishuStatus) (*Service, *fakeHub, func() 
 	todo := startedTask(t, s, f)
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	return s, f, posts, todo.ID
-}
-
-// closeAndReopen is a to-do the hub's judge closed and the owner (or a change asked for) reopened.
-func closeAndReopen(t *testing.T, s *Service, id string) {
-	t.Helper()
-	ctx := context.Background()
-	if ok, err := s.autoDoneTodo(ctx, id, "做完了", time.Now().Add(-time.Minute)); err != nil || !ok {
-		t.Fatalf("auto done: %v %v", ok, err)
-	}
-	if err := s.reopenTodo(ctx, id); err != nil {
-		t.Fatal(err)
-	}
-	if onlyTodo(s).ReopenedAt == nil {
-		t.Fatal("not reopened")
-	}
 }
 
 // botNotSetUp is what feishu.status says before the bot is switched on and paired.

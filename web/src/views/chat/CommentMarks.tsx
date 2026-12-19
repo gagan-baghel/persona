@@ -2,22 +2,33 @@
 // the selection (pressing C focuses it immediately); Enter or ✓ saves (empty note allowed), Esc cancels. Saved comments
 // stay lit in the transcript with a numbered pin beside them; clicking a pin reopens the same floating bar anchored at
 // that pin to edit or delete in place without jumping focus down to the bottom composer.
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { credentialOwner, getToken, subscribeCredentialOwner } from "../../lib/api";
+import { clearInstanceHighlights, clearSelectionOver, setInstanceHighlights, supportsCustomHighlight } from "../../lib/comment-highlights";
 import { anchorOf, jumpToComment, onJumpToComment, rangeFor, readElementBounds, sameBounds } from "../../lib/comment-marks";
 import { textQuote, type TextAnchor } from "../../lib/comments";
 import { addQuote, cancelNote, getQuotes, removeQuote, setCommentImages, setNote, useQuotes, type CommentImage, type CommentImagePicker } from "../../lib/drafts";
+import { focusComposer } from "../../lib/card-keys";
+import { selectionAutofocusLab } from "../../lib/labs";
+import { dataSaverEnabled } from "../../lib/lazy-page";
+import { useLinkManager, useShownManager } from "../../lib/manager-choice";
+import { modelPurpose } from "../../lib/model-config";
 import { focusKind } from "../../lib/shortcuts";
+import { hasFinePointer } from "../../lib/viewport";
 import { cx } from "../../ui/atoms";
+import { isContextKey } from "../../ui/menu-model";
 import { scrollBehavior } from "../../ui/stream/motion";
 import type { CommentBarAnchor, CommentBarBounds } from "./CommentBar";
 import { CommentBarOverlay, preloadCommentBar } from "./CommentBarOverlay";
-import { NumberDot } from "./CommentCard";
+import { NumberDot } from "./CommentNumber";
 import { useChatActions } from "./chat-actions";
-import { t } from "../../i18n";
+import { currentLanguage, t } from "../../i18n";
 import { composing } from "../../lib/send-history";
+import { whenComposer } from "../../lib/links";
+import type { DraftQuote } from "../../lib/drafts";
 
 interface Box {
-  id: string;
+  id: string | null;
   n: number;
   rects: { x: number; y: number; w: number; h: number }[];
 }
@@ -38,51 +49,32 @@ interface PinEdit {
   originalImages?: readonly CommentImage[];
 }
 
-interface HighlightBucket {
-  base: Range[];
-  pulsed: Range[];
+// Settings › Labs "Menu for selected words" (#31799): off by default, in this browser only. The Labs page
+// (lib/labs-selection-menu.ts) writes the key, a test holds the two equal. Read at each right click, so turning it on or
+// off applies to the next one; off, the browser keeps its own menu over the words.
+export const SELECTION_MENU_LAB_KEY = "persona.labs.selection_menu";
+
+function selectionMenuLab(): boolean {
+  try {
+    return localStorage.getItem(SELECTION_MENU_LAB_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** A right click, or a Mac's Control-click: the press that asks for a context menu. */
+function contextPress(e: PointerEvent): boolean {
+  return e.button === 2 || (e.button === 0 && e.ctrlKey && navigator.platform.includes("Mac"));
+}
+
+function pointIn(range: Range, x: number, y: number): boolean {
+  return [...range.getClientRects()].some((r) => x >= r.left - 2 && x <= r.right + 2 && y >= r.top - 2 && y <= r.bottom + 2);
 }
 
 const DOT = 16;
 const FLASH_MS = 1400;
-const HIGHLIGHT_NAME = "persona-comment";
-const HIGHLIGHT_FLASH_NAME = "persona-comment-flash";
+const MAX_TRANSLATION_RUNES = 32_000; // POST /translate/message counts Unicode code points.
 const isCommentPin = (el: Element) => Boolean(el.closest("[data-comment-pin]"));
-
-// CSS.highlights is document-global while CommentMarks mounts per chat scroller (e.g. main chat + SidePanel).
-// Track each mounted instance's ranges separately and publish their union so panes never wipe each other.
-const highlightBuckets = new Map<symbol, HighlightBucket>();
-
-function supportsCustomHighlight(): boolean {
-  return typeof CSS !== "undefined" && Boolean(CSS.highlights) && typeof Highlight !== "undefined";
-}
-
-function publishCustomHighlights(): void {
-  if (!supportsCustomHighlight()) return;
-  const base: Range[] = [];
-  const pulsed: Range[] = [];
-  for (const bucket of highlightBuckets.values()) {
-    for (const r of bucket.base) base.push(r);
-    for (const r of bucket.pulsed) pulsed.push(r);
-  }
-  if (base.length) CSS.highlights.set(HIGHLIGHT_NAME, new Highlight(...base));
-  else CSS.highlights.delete(HIGHLIGHT_NAME);
-  if (pulsed.length) CSS.highlights.set(HIGHLIGHT_FLASH_NAME, new Highlight(...pulsed));
-  else CSS.highlights.delete(HIGHLIGHT_FLASH_NAME);
-}
-
-function setInstanceHighlights(owner: symbol, base: Range[], pulsed: Range[]): void {
-  if (base.length || pulsed.length) {
-    highlightBuckets.set(owner, { base, pulsed });
-    publishCustomHighlights();
-  } else if (highlightBuckets.delete(owner)) {
-    publishCustomHighlights();
-  }
-}
-
-function clearInstanceHighlights(owner: symbol): void {
-  if (highlightBuckets.delete(owner)) publishCustomHighlights();
-}
 
 function sameAnchor(a: CommentBarAnchor | null, b: CommentBarAnchor | null): boolean {
   if (a === b) return true;
@@ -128,6 +120,43 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
   const draftNoteRef = useRef("");
   const barInputRef = useRef<HTMLTextAreaElement>(null);
   const dragging = useRef(false);
+  // The menu over the selected words (#31799): where it opens, while it is open; and the words selected when the right
+  // button went down, before a Mac selects the word under the pointer for its own menu.
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
+  const menuOpen = useRef(false);
+  menuOpen.current = Boolean(menuAt);
+  const pressed = useRef<{ words: Range | null; at: number } | null>(null);
+
+  const linkManager = useLinkManager();
+  const shownManager = useShownManager();
+  const manager = linkManager ?? chat?.sourceManager ?? shownManager;
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, () => "");
+  const capabilityKey = JSON.stringify([key, owner, manager]);
+  const [translationAvailableFor, setTranslationAvailableFor] = useState<string>();
+  const selectionText = draft?.text;
+  const selection = draft?.quote;
+  const canCheckTranslation = Boolean(can && selectionText && (
+    selectionText.length <= MAX_TRANSLATION_RUNES ||
+    (selectionText.length <= MAX_TRANSLATION_RUNES * 2 && [...selectionText].length <= MAX_TRANSLATION_RUNES)
+  ));
+  useEffect(() => {
+    if (!canCheckTranslation || !getToken()) return;
+    let active = true;
+    void modelPurpose("translate", manager).then(({ purpose }) => {
+      if (active) setTranslationAvailableFor(purpose?.effective?.provider && !purpose.provider_incompatible ? capabilityKey : undefined);
+    }, () => {
+      if (active) setTranslationAvailableFor(undefined);
+    });
+    return () => { active = false; };
+  }, [canCheckTranslation, capabilityKey, manager]);
+
+  const translateSelection = useCallback(async (active: () => boolean) => {
+    const { translateSelectionText } = await import("../../lib/selection-translation");
+    const current = () => active() && draftRef.current?.quote === selection && credentialOwner() === owner;
+    if (!selectionText || !current()) return;
+    const text = await translateSelectionText(selectionText, currentLanguage(), manager);
+    return current() ? text : undefined;
+  }, [selectionText, selection, manager, owner]);
 
   // ── floating bar for editing an existing pin ──
   const [editingPin, setEditingPin] = useState<PinEdit | null>(null);
@@ -142,10 +171,76 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
   }, [scroller]);
 
   const closeDraft = useCallback(() => {
+    setMenuAt(null);
     draftNoteRef.current = "";
     draftRef.current = null;
     setDraft(null);
   }, []);
+
+  const selectedQuote = useCallback((): DraftQuote | undefined => {
+    const cur = draftRef.current;
+    if (!cur || !chat) return;
+    const source = chat.source;
+    return { text: cur.text, from: chat.title || chat.speaker,
+      source: source ? { label: chat.title || chat.speaker,
+        url: `/s/${encodeURIComponent(source.mid)}/${encodeURIComponent(source.sid)}${cur.anchor ? `?at=${encodeURIComponent(cur.anchor.item)}` : ""}` } : undefined };
+  }, [chat]);
+  const applySelection = useCallback((side: boolean) => {
+    const quote = selectedQuote();
+    if (!quote || (side && !chat?.sideQuestion)) return;
+    if (side) chat?.sideQuestion?.(quote);
+    else { addQuote(key, quote, false); whenComposer(key, (composer) => composer.focus()); }
+    document.getSelection()?.removeAllRanges();
+    closeDraft();
+  }, [selectedQuote, chat, key, closeDraft]);
+
+  const shareDraftSelection = useCallback(() => {
+    const cur = draftRef.current;
+    const shareSelection = chat?.shareSelection;
+    const el = scroller.current;
+    if (!cur || !shareSelection) return;
+    // Clone the live DOM range synchronously before clearing selection or awaiting lazy imports.
+    const liveRange =
+      (cur.range.startContainer.isConnected && cur.range.endContainer.isConnected ? cur.range.cloneRange() : null) ??
+      (el && cur.anchor ? rangeFor(el, cur.anchor) : null);
+    if (!liveRange) return;
+    const startEl = liveRange.startContainer instanceof Element ? liveRange.startContainer : liveRange.startContainer.parentElement;
+    const msgEl = startEl?.closest<HTMLElement>("[data-answer], [data-user-bubble], [data-items]") ?? el;
+    const isUser = Boolean(msgEl?.matches("[data-user-bubble]"));
+    const boundary = isUser ? (msgEl?.querySelector<HTMLElement>("[data-bubble-text]") ?? msgEl) : msgEl;
+    const itemId = cur.anchor?.item || (msgEl?.dataset.items ?? "").split(/\s+/)[0] || undefined;
+    const speaker = isUser ? undefined : chat.speaker;
+    document.getSelection()?.removeAllRanges();
+    closeDraft();
+    void import("../../lib/selection-snapshot").then(({ captureSelectionSnapshot }) => {
+      if (!liveRange.startContainer.isConnected || !liveRange.endContainer.isConnected) return;
+      const snapshot = captureSelectionSnapshot(liveRange, { boundary });
+      if (!snapshot) return;
+      shareSelection({ role: isUser ? "user" : "assistant", itemId, speaker, snapshot });
+    });
+  }, [chat, scroller, closeDraft]);
+
+  useEffect(() => {
+    if (!draft) return;
+    const press = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || composing(event) || event.altKey || event.shiftKey || focusKind(event.target) !== "page") return;
+      const selection = document.getSelection();
+      if (!selection || selection.isCollapsed || !selection.rangeCount || !scroller.current?.contains(selection.getRangeAt(0).commonAncestorContainer)) return;
+      const modifier = navigator.platform.includes("Mac") ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      if (!modifier || !["l", "e"].includes(event.key.toLowerCase())) return;
+      if (!window.personaDesktop) {
+        event.stopPropagation(); // Keep browser defaults without triggering the app's grouping shortcut.
+        return;
+      }
+      if (event.key.toLowerCase() === "e" && !chat?.sideQuestion) return;
+      event.preventDefault();
+      event.stopPropagation();
+      applySelection(event.key.toLowerCase() === "e");
+    };
+    // Selection commands take precedence over the app's Ctrl+E sidebar grouping command.
+    window.addEventListener("keydown", press, true);
+    return () => window.removeEventListener("keydown", press, true);
+  }, [draft, chat?.sideQuestion, applySelection, scroller]);
 
   const reposition = useCallback(() => {
     const el = scroller.current;
@@ -176,11 +271,11 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
     }
   }, [scroller, closeDraft]);
 
-  const read = useCallback(() => {
+  const read = useCallback((focused = false) => {
     const el = scroller.current;
     const sel = document.getSelection();
     // Keep the bar open while the user is typing in it, has an unsaved note/image, or is editing an existing pin; only re-measure on scroll/resize.
-    if (draftRef.current?.focused || (draftRef.current && (draftNoteRef.current !== "" || Boolean(draftRef.current.quote.id))) || editingPinRef.current) {
+    if (draftRef.current?.focused || (draftRef.current && (draftNoteRef.current !== "" || Boolean(draftRef.current.quote.id))) || editingPinRef.current || menuOpen.current) {
       reposition();
       return;
     }
@@ -201,11 +296,11 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
       anchor: anchorOf(range),
       range: range.cloneRange(),
       rect,
-      focused: false,
+      focused,
       quote: {},
     };
     setDraft((prev) =>
-      prev && prev.text === next.text && sameAnchor(prev.rect, next.rect) && sameRange(prev.range, next.range) ? prev : next,
+      !focused && prev && prev.text === next.text && sameAnchor(prev.rect, next.rect) && sameRange(prev.range, next.range) ? prev : next,
     );
   }, [can, scroller, reposition]);
 
@@ -234,20 +329,36 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
 
   useEffect(() => {
     let frame = 0;
+    let mouseDrag: number | undefined;
     const soon = () => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(read);
+      frame = requestAnimationFrame(() => read());
     };
     const down = (e: PointerEvent) => {
+      if (e.target instanceof Node && scroller.current?.contains(e.target) && contextPress(e)) {
+        // not the start of a drag, and not a click away from the bar: it may ask for the menu over these words
+        const selection = document.getSelection();
+        const live = selection && !selection.isCollapsed && selection.rangeCount ? selection.getRangeAt(0) : null;
+        pressed.current = { words: live && scroller.current.contains(live.commonAncestorContainer) ? live.cloneRange() : null, at: Date.now() };
+        return;
+      }
       if (e.target instanceof Node && scroller.current?.contains(e.target)) {
         dragging.current = true;
+        mouseDrag = e.button === 0 && e.pointerType === "mouse" ? e.pointerId : undefined;
+        if (can && e.button === 0 && !dataSaverEnabled()) void preloadCommentBar().catch(() => {});
         if (!draftRef.current?.focused && draftNoteRef.current === "") setDraft(null);
       }
     };
-    const up = () => {
+    const up = (e: PointerEvent) => {
       if (!dragging.current) return;
       dragging.current = false;
-      soon();
+      const released = e.type === "pointerup" && e.button === 0 && mouseDrag !== undefined && e.pointerId === mouseDrag;
+      mouseDrag = undefined;
+      if (released && hasFinePointer() && selectionAutofocusLab()) {
+        // Capture these words now. A later selectionchange may already be a keyboard adjustment.
+        cancelAnimationFrame(frame);
+        read(true);
+      } else soon();
     };
     const el = scroller.current;
     document.addEventListener("selectionchange", soon);
@@ -265,7 +376,7 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
       el?.removeEventListener("scroll", soon);
       window.removeEventListener("resize", soon);
     };
-  }, [read, scroller]);
+  }, [can, read, scroller]);
 
   // C, with words picked and the keyboard not in a field: focus (or refocus after blur) the floating bar at the selection
   useEffect(() => {
@@ -280,6 +391,72 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
     window.addEventListener("keydown", press);
     return () => window.removeEventListener("keydown", press);
   }, [draft]);
+
+  // The menu over the selected words (#31799, a Labs trial): a right click on the words the bar is open for, or Shift+F10
+  // / the menu key while they are selected, opens it instead of the browser's; Shift + right click keeps the browser's
+  // (the desktop app has none). Only where the bar is: a selection it does not stand on keeps the browser's menu. Caught
+  // on the way down to the message, so the whole-message menu (MessageActions) never opens over the bar.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    // the words the bar is open for when they are no longer the selection: a note is being written for them
+    const draftWords = () => {
+      const cur = draftRef.current;
+      if (!cur || !(cur.focused || draftNoteRef.current !== "" || cur.quote.id)) return null;
+      return (cur.anchor ? rangeFor(el, cur.anchor) : null) ?? cur.range;
+    };
+    const liveWords = () => {
+      const selection = document.getSelection();
+      const live = selection && !selection.isCollapsed && selection.rangeCount ? selection.getRangeAt(0) : null;
+      return live && el.contains(live.commonAncestorContainer) ? live : null;
+    };
+    const open = (at: { x: number; y: number }) => {
+      if (!draftRef.current) return false;
+      setMenuAt(at);
+      return true;
+    };
+    const onContextMenu = (e: MouseEvent) => {
+      const press = pressed.current;
+      pressed.current = null;
+      if (!selectionMenuLab() || (e.shiftKey && !window.personaDesktop)) return;
+      // From the keyboard the event has no place (0,0 in Chrome and Firefox, ui/menu-model.ts menuAtFromContext): under
+      // the end of the words. From the pointer, the words selected as the button went down, never the word a Mac
+      // selected under it since.
+      const keyboard = e.clientX === 0 && e.clientY === 0;
+      const recent = press && Date.now() - press.at < 2000 ? press : null;
+      if (!keyboard && !recent) return; // a touch screen's long press: its own menus, not this one
+      const words = (keyboard ? liveWords() : recent!.words) ?? draftWords();
+      if (!words) return;
+      const rects = words.getClientRects();
+      const end = rects.length ? rects[rects.length - 1] : words.getBoundingClientRect();
+      const at = keyboard ? { x: end.right, y: end.bottom } : { x: e.clientX, y: e.clientY };
+      if (!keyboard && !pointIn(words, at.x, at.y)) return;
+      if (!open(at)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const cur = draftRef.current;
+      const selection = document.getSelection();
+      if (recent?.words && cur && !cur.focused && selection && !(selection.rangeCount && sameRange(selection.getRangeAt(0), recent.words))) {
+        selection.removeAllRanges();
+        selection.addRange(recent.words);
+      }
+    };
+    // a browser that sends no contextmenu for these keys
+    const onKey = (e: KeyboardEvent) => {
+      if (!isContextKey(e) || !selectionMenuLab() || focusKind(e.target) !== "page") return;
+      const words = liveWords() ?? draftWords();
+      if (!words) return;
+      const rects = words.getClientRects();
+      const end = rects.length ? rects[rects.length - 1] : words.getBoundingClientRect();
+      if (open({ x: end.right, y: end.bottom })) e.preventDefault();
+    };
+    el.addEventListener("contextmenu", onContextMenu, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      el.removeEventListener("contextmenu", onContextMenu, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [scroller]);
 
   const selectionQuoteId = useCallback(
     (cur: SelectionDraft, note: string) => {
@@ -303,6 +480,23 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
     closeDraft();
   };
 
+  // Saved with Enter or ✓, the words go on in the message box (the owner, 2026-12-02): with a pointer the composer takes
+  // the focus once the bar has gone, its caret at the end. A touch screen keeps its keyboard down, and a comment left by
+  // clicking elsewhere (keepDraft) leaves the focus where that click put it.
+  const typeOn = () => {
+    if (!hasFinePointer()) return;
+    requestAnimationFrame(() => {
+      if (!focusComposer()) return;
+      const el = document.activeElement;
+      if (el instanceof HTMLTextAreaElement) el.setSelectionRange(el.value.length, el.value.length);
+      else if (el instanceof HTMLElement && el.isContentEditable) {
+        const selection = document.getSelection();
+        selection?.selectAllChildren(el);
+        selection?.collapseToEnd();
+      }
+    });
+  };
+
   const keepDraft = () => {
     const note = draftNoteRef.current.trim();
     if (note || draftRef.current?.quote.id) saveDraft(note);
@@ -315,6 +509,7 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
       cur.quote.cancelled = true;
       if (cur.quote.id) removeQuote(key, cur.quote.id);
     }
+    document.getSelection()?.removeAllRanges();
     closeDraft();
   };
 
@@ -324,16 +519,21 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
   }, [draft, selectionQuote, closeDraft]);
 
   // ── the lit words ──
+  const draftRange = draft?.range;
+  const draftAnchor = draft?.anchor;
+  // An attachment can create a numbered quote while its draft is still open.
+  const draftMarkId = selectionQuote?.comment?.anchor ? (selectionQuote.id ?? null) : null;
   const marks = useMemo(() => {
     let n = 0;
-    const out: { id: string; n: number; anchor: TextAnchor }[] = [];
+    const out: { id: string | null; n: number; target: TextAnchor | Range }[] = [];
     for (const q of list) {
       if (!q.comment) continue;
       n++;
-      if (q.comment.anchor && q.id) out.push({ id: q.id, n, anchor: q.comment.anchor });
+      if (q.comment.anchor && q.id) out.push({ id: q.id, n, target: q.comment.anchor });
     }
+    if (draftRange && !draftMarkId) out.push({ id: null, n: 0, target: draftAnchor ?? draftRange });
     return out;
-  }, [list]);
+  }, [list, draftRange, draftAnchor, draftMarkId]);
   const selectionNumber = useMemo(() => {
     const comments = list.filter((q) => q.comment);
     return selectionQuote ? comments.indexOf(selectionQuote) + 1 : comments.length + 1;
@@ -345,22 +545,26 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
   const flashTimer = useRef<number | undefined>(undefined);
   const nativeHighlight = useMemo(() => supportsCustomHighlight(), []);
   const [highlightOwner] = useState(() => Symbol());
-  const rangesNow = useRef(new Map<string, Range>());
+  const rangesNow = useRef(new Map<string | null, Range>());
   const recoveredRange = useRef<Range | undefined>(undefined);
 
   const syncCustomHighlights = useCallback(
     (activeFlash: string | null) => {
       if (!nativeHighlight) return;
       const base: Range[] = [];
+      const draft: Range[] = [];
       const pulsed: Range[] = [];
       for (const [id, range] of rangesNow.current) {
-        if (id === activeFlash) pulsed.push(range);
+        if (id !== null && id === activeFlash) pulsed.push(range);
+        // The open draft (id null, or the quote an attachment numbered) keeps its own highlight: the browser selection
+        // usually still lies on it, and the flash's light text under the selection's pale fill was unreadable.
+        else if (id === draftMarkId) draft.push(range);
         else base.push(range);
       }
       if (activeFlash && recoveredRange.current && getQuotes(key).list.some((q) => q.id === activeFlash)) pulsed.push(recoveredRange.current);
-      setInstanceHighlights(highlightOwner, base, pulsed);
+      setInstanceHighlights(highlightOwner, base, pulsed, draft);
     },
-    [highlightOwner, nativeHighlight, key],
+    [highlightOwner, nativeHighlight, key, draftMarkId],
   );
 
   // Close the pin editor if its comment was removed from elsewhere (e.g. composer popover).
@@ -384,12 +588,13 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
     if (!el) return;
     const base = el.getBoundingClientRect();
     const out: Box[] = [];
-    const nextRanges = new Map<string, Range>();
+    const nextRanges = new Map<string | null, Range>();
     for (const m of marks) {
-      const range = rangeFor(el, m.anchor);
-      if (!range) continue;
+      const range = m.target instanceof Range ? m.target : rangeFor(el, m.target);
+      if (!range || range.collapsed || !el.contains(range.commonAncestorContainer)) continue;
       nextRanges.set(m.id, range);
-      const rects = [...range.getClientRects()]
+      if (m.id === null && nativeHighlight) continue;
+      const rects = Array.from(range.getClientRects?.() ?? [])
         .filter((r) => r.width > 0 && r.height > 0)
         .map((r) => ({ x: Math.round(r.left - base.left + el.scrollLeft), y: Math.round(r.top - base.top + el.scrollTop), w: Math.round(r.width), h: Math.round(r.height) }));
       if (rects.length) out.push({ id: m.id, n: m.n, rects });
@@ -397,7 +602,7 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
     rangesNow.current = nextRanges;
     syncCustomHighlights(flashNow.current);
     setBoxes((prev) => (JSON.stringify(prev) === JSON.stringify(out) ? prev : out));
-  }, [marks, scroller, syncCustomHighlights]);
+  }, [marks, nativeHighlight, scroller, syncCustomHighlights]);
 
   useEffect(() => {
     syncCustomHighlights(flash);
@@ -434,13 +639,13 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
     };
     const mutations = new MutationObserver(soon);
     mutations.observe(content, { childList: true, subtree: true, characterData: true });
-    const sizes = new ResizeObserver(soon);
-    sizes.observe(content);
-    sizes.observe(el);
+    const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(soon);
+    sizes?.observe(content);
+    sizes?.observe(el);
     return () => {
       cancelAnimationFrame(frame);
       mutations.disconnect();
-      sizes.disconnect();
+      sizes?.disconnect();
     };
   }, [marks, measure, scroller, syncCustomHighlights]);
 
@@ -457,6 +662,7 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
         visitMessage(anchor, (range) => {
           recoveredRange.current = anchor ? undefined : range;
           navigationNow.current.measure();
+          clearSelectionOver(rangesNow.current.get(id) ?? recoveredRange.current);
           window.clearTimeout(flashTimer.current);
           setFlash(id);
           flashTimer.current = window.setTimeout(() => {
@@ -469,8 +675,14 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
     [key, visitMessage],
   );
 
+  useEffect(() => {
+    if (can) return;
+    closeDraft();
+    setEditingPin(null);
+  }, [can, closeDraft]);
+
   const openPin = (id: string, e: React.MouseEvent<HTMLButtonElement>) => {
-    if (editingPinRef.current?.id === id) return;
+    if (!can || editingPinRef.current?.id === id) return;
     keepDraft();
     syncBounds();
     // Previous pin edits are already live-persisted. Escape restores this pin's note and images.
@@ -502,7 +714,7 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
 
   const jumpToPin = useCallback(
     (id: string) => {
-      if (!jumpToComment(id)) {
+      if (!visitMessage || !jumpToComment(id)) {
         const el = scroller.current;
         const btn = el
           ? [...el.querySelectorAll<HTMLElement>("[data-comment-pin-id]")].find((node) => node.dataset.commentPinId === id)
@@ -511,38 +723,47 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
       }
       requestAnimationFrame(reposition);
     },
-    [scroller, reposition],
+    [scroller, reposition, visitMessage],
   );
 
   return (
     <>
       {boxes.length > 0 && (
         <div className="pointer-events-none absolute top-0 left-0 h-0 w-full" data-comment-marks>
-          {boxes.map((b) => {
-            const last = b.rects[b.rects.length - 1];
+          {boxes.map(({ id, n, rects }) => {
+            const last = rects[rects.length - 1];
+            const isDraft = id === draftMarkId;
             return (
-              <div key={b.id} data-comment-mark={b.n}>
+              <div key={id ?? "draft"} data-comment-mark={n || undefined} data-comment-draft={isDraft ? "" : undefined}>
                 {!nativeHighlight &&
-                  b.rects.map((r, i) => (
+                  rects.map((r, i) => (
                     <span
                       key={i}
-                      className={cx("absolute rounded-[3px] bg-accent/20 transition-shadow duration-300", flash === b.id && "shadow-[0_0_0_2px_var(--accent)]")}
-                      style={{ left: r.x - 1, top: r.y, width: r.w + 2, height: r.h }}
+                      data-comment-rect
+                      className={cx("absolute rounded-[3px] transition-shadow duration-300", id !== null && flash === id && "shadow-[0_0_0_2px_var(--accent)]")}
+                      style={{
+                        left: r.x - 1, top: r.y, width: r.w + 2, height: r.h,
+                        // The overlay paints above the glyphs. Keep the fill faint and mark its edge.
+                        backgroundColor: `color-mix(in srgb, var(--accent-ink) ${isDraft ? 12 : 8}%, transparent)`,
+                        borderBottom: "2px solid var(--accent-ink)",
+                      }}
                     />
                   ))}
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  data-comment-pin={b.n}
-                  data-comment-pin-id={b.id}
-                  aria-label={t("chat-comments.comment_n", { n: b.n })}
-                  onClick={(e) => openPin(b.id, e)}
-                  className="pointer-events-auto absolute flex cursor-pointer items-center justify-center rounded-full"
-                  // like a footnote mark: after the words, a little above their line
-                  style={{ left: last.x + last.w - 2, top: last.y - DOT / 2, width: DOT, height: DOT }}
-                >
-                  <NumberDot n={b.n} />
-                </button>
+                {id !== null && (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    data-comment-pin={n}
+                    data-comment-pin-id={id}
+                    aria-label={t("chat-comments.comment_n", { n })}
+                    onClick={(e) => openPin(id, e)}
+                    className="pointer-events-auto absolute flex cursor-pointer items-center justify-center rounded-full"
+                    // like a footnote mark: after the words, a little above their line
+                    style={{ left: last.x + last.w - 2, top: last.y - DOT / 2, width: DOT, height: DOT }}
+                  >
+                    <NumberDot n={n} />
+                  </button>
+                )}
               </div>
             );
           })}
@@ -554,6 +775,11 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
           bounds={scrollerBounds}
           number={selectionNumber}
           context={draft.text}
+          selectionText={draft.text}
+          selectionRange={draft.range}
+          onSideQuestion={chat?.sideQuestion ? () => applySelection(true) : undefined}
+          onShareImage={chat?.shareSelection ? shareDraftSelection : undefined}
+          onTranslateSelection={canCheckTranslation && translationAvailableFor === capabilityKey ? translateSelection : undefined}
           inputRef={barInputRef}
           autoFocus={draft.focused}
           shortcutHint="C"
@@ -576,10 +802,15 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
           onRemoveImage={(id) => {
             if (draft.quote.id) setCommentImages(key, draft.quote.id, (images) => images.filter((image) => image.id !== id));
           }}
-          onSave={saveDraft}
+          onSave={(note) => {
+            saveDraft(note);
+            typeOn();
+          }}
           onCancel={cancelDraft}
           onDismiss={keepDraft}
           onYield={keepDraft}
+          menuAt={menuAt}
+          onMenuClose={() => setMenuAt(null)}
           ariaLabel={t("chat-comments.note_label", { n: selectionNumber })}
         />
       )}
@@ -604,6 +835,7 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
           onSave={(body) => {
             if (key) setNote(key, editingPin.id, body, true);
             setEditingPin(null);
+            typeOn();
           }}
           onCancel={() => {
             if (key) cancelNote(key, editingPin.id, editingPin.originalBody, editingPin.originalImages);

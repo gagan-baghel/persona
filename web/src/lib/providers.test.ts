@@ -196,6 +196,20 @@ describe("providerBody", () => {
     expect(providerBody({ ...f, display_name: " 团队中转 " }, named).display_name).toBe("团队中转");
     expect(providerBody({ ...f, display_name: "" }, named).display_name).toBe("");
   });
+  it("renders the full catalog as rows but checks only the durable selection", () => {
+    const v: ProviderView = {
+      name: "gw", base_url: "https://gw.example.com", model: "a",
+      models: [{ id: "a" }, { id: "b" }],
+      catalog_models: [{ id: "a" }, { id: "b" }, { id: "c" }],
+    };
+    const f = formFromView(v);
+    expect(f.models.map((m) => m.id)).toEqual(["a", "b", "c"]);
+    expect(f.models.filter((m) => m.checked).map((m) => m.id)).toEqual(["a", "b"]);
+  });
+  it("without catalog_models it keeps the legacy all-checked behavior", () => {
+    const f = formFromView({ name: "gw", model: "a", models: [{ id: "a" }, { id: "b" }] });
+    expect(f.models.every((m) => m.checked)).toBe(true);
+  });
   it("an unchanged PUT leaves out the #2455 fields, the key and the headers", () => {
     const b = providerBody(formFromView(stored), stored);
     expect(b).toMatchObject({ name: "gw", base_url: "https://gw.example.com", model: "m1", auth: "bearer" });
@@ -407,6 +421,82 @@ describe("probes", () => {
     const many = mergeDiscovered([], Array.from({ length: 9 }, (_, i) => ({ id: `m${i}` })));
     expect(many.every((m) => !m.checked)).toBe(true);
   });
+  it("prunes catalog rows the gateway no longer reports on re-discovery (#22753)", () => {
+    // A saved gateway carried many discovered models; a fresh /v1/models returns only the live subset.
+    const old = [
+      { ...formModel({ id: "live", context_window: 200000 }), checked: true },
+      { ...formModel({ id: "stale-a" }), checked: true },
+      { ...formModel({ id: "stale-b" }), checked: true },
+    ];
+    const merged = mergeDiscovered(old, [
+      { id: "live", context_window: 200000 },
+      { id: "new" },
+    ]);
+    expect(merged.map((m) => m.id)).toEqual(["live", "new"]);
+    // The surviving row keeps its edited context and checked state; the new row starts unchecked.
+    expect(merged[0]).toMatchObject({ id: "live", context_window: "200000", checked: true });
+    expect(merged[1]).toMatchObject({ id: "new", checked: false });
+  });
+  it("keeps hand-typed rows and active bindings when reconciling discovery (#22753)", () => {
+    const typed = { ...formModel({ id: "typed-by-hand" }), manual: true };
+    const bound = formModel({ id: "bound-default" });
+    const stale = formModel({ id: "stale" });
+    const merged = mergeDiscovered([typed, bound, stale], [{ id: "live" }], false, {
+      keepIds: ["bound-default"],
+    });
+    expect(merged.map((m) => m.id).sort()).toEqual(["bound-default", "live", "typed-by-hand"]);
+  });
+  it("does not prune the catalog when a discovery returns no models (#22753)", () => {
+    const old = [formModel({ id: "a" }), formModel({ id: "b" })];
+    const merged = mergeDiscovered(old, []);
+    expect(merged.map((m) => m.id)).toEqual(["a", "b"]);
+  });
+  it("keeps every row when a partial/failed discovery asks not to prune (#22753)", () => {
+    // The server can answer 200 with the models accumulated before a pagination failure plus an error.
+    const old = [
+      { ...formModel({ id: "live", context_window: 200000 }), checked: true },
+      { ...formModel({ id: "stale-or-unread-page" }), checked: true },
+    ];
+    const partial = [{ id: "live", context_window: 200000 }, { id: "new-partial" }];
+    const merged = mergeDiscovered(old, partial, false, { prune: false });
+    expect(merged.map((m) => m.id)).toEqual(["live", "stale-or-unread-page", "new-partial"]);
+    // The reported row still refreshes its metadata and the partial new row is added.
+    expect(merged[0]).toMatchObject({ id: "live", context_window: "200000" });
+    expect(merged[2]).toMatchObject({ id: "new-partial", checked: false });
+  });
+});
+
+describe("manual model provenance across save and reopen (#22753)", () => {
+  // Review repro: a hand-typed id the gateway does not enumerate is protected inside the first form
+  // session, but the marker must survive Save -> reopen -> another complete discovery.
+  it("sends the marker in the save body and restores it from the saved view", () => {
+    const hand = { ...formModel({ id: "typed-id-not-listed" }), manual: true };
+    const form = ready({ models: [hand, formModel({ id: "live-one" })], model: "live-one" });
+
+    const sent = providerBody(form, null).models as { id: string; manual?: boolean }[];
+    expect(sent.find((m) => m.id === "typed-id-not-listed")?.manual).toBe(true);
+    expect(sent.find((m) => m.id === "live-one")?.manual).toBeUndefined();
+
+    // The hub persists proto.ProviderModel and returns the same entries in the launcher view.
+    const view = { name: "gw", models: sent } as ProviderView;
+    const reopened = formFromView(view);
+    expect(reopened.models.find((m) => m.id === "typed-id-not-listed")?.manual).toBe(true);
+
+    // A later complete discovery that no longer reports the hand-typed id keeps it.
+    const reconciled = mergeDiscovered(reopened.models, [{ id: "live-one" }], false, { prune: true });
+    expect(reconciled.map((m) => m.id)).toEqual(["typed-id-not-listed", "live-one"]);
+  });
+
+  it("keeps the marker through the PUT change comparison so an unchanged provider does not resend models", () => {
+    const view: ProviderView = {
+      name: "gw",
+      model: "m1",
+      models: [{ id: "m1" }, { id: "hand-x", manual: true }],
+    };
+    const reopened = formFromView(view);
+    expect(reopened.models.find((m) => m.id === "hand-x")?.manual).toBe(true);
+    expect(providerBody(reopened, view)).not.toHaveProperty("models");
+  });
 });
 
 describe("import preview", () => {
@@ -540,5 +630,17 @@ describe("fillFromCatalog", () => {
   it("takes no thinking levels for Chat Completions", () => {
     const [m] = fillFromCatalog([typed()], found, true);
     expect(m).toMatchObject({ context_window: "1000000", efforts: [], default_effort: "" });
+  });
+});
+
+describe("providerBody engine-launcher protocol", () => {
+  it("saves Codex as OpenAI Responses even if the form still carries the old Messages default", () => {
+    const body = providerBody(ready({ kind: "launcher", agent: "codex", api: "messages" }), null);
+    expect(body).toMatchObject({ kind: "launcher", agent: "codex", api: "responses" });
+  });
+
+  it("keeps omp and Claude on Anthropic Messages", () => {
+    expect(providerBody(ready({ kind: "launcher", agent: "omp", api: "messages" }), null)).toMatchObject({ api: "messages" });
+    expect(providerBody(ready({ kind: "launcher", agent: "claude", api: "messages" }), null)).toMatchObject({ api: "messages" });
   });
 });

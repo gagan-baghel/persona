@@ -1,6 +1,6 @@
 import XCTest
 
-/// Settings › Channels (docs/extensions/channels.md): the Channels row before Connectors, the list in its three sections, WeChat's page
+/// Settings › Integrations › Channels (docs/extensions/channels.md): the list in its three sections, WeChat's page
 /// (bound: its account, Send Messages To, its features), binding a channel with a token a step at a time, the Feishu bot's
 /// pairing code, and 「来自 微信」 under the main conversation's first message. Against scripts/mock/mock_hub.py with
 /// MOCK_CHANNELS=1 MOCK_EXTENSIONS=1: `TEST_RUNNER_PERSONA_CHANNELS_HUB=http://127.0.0.1:<port>`; `TEST_RUNNER_PERSONA_SHOTS=<dir>` keeps the
@@ -35,22 +35,33 @@ final class ChannelSettingsTests: XCTestCase {
 
     @MainActor func testTheSettingsEntries() throws {
         let app = try launch(["-tab", "settings"])
-        let settings = app.descendants(matching: .any)["settings-list"].firstMatch
+        // The categorized Settings home (#27981): Assistant and Integrations are categories of it.
+        let settings = app.settingsHome
         XCTAssertTrue(settings.waitForExistence(timeout: 15))
-        let assistant = app.buttons["settings-assistant"]
+        let assistant = app.buttons["settings-v2-category-assistant"]
         for _ in 0..<8 where !assistant.isHittable { settings.swipeUp() }
         XCTAssertTrue(assistant.exists, "助手 settings must remain")
 
-        let entry = app.buttons["settings-channels"]
-        for _ in 0..<8 where !entry.isHittable { settings.swipeUp() }
-        XCTAssertTrue(entry.exists, "渠道 must be on settings itself")
-        let connectors = app.staticTexts["连接器"]
-        XCTAssertTrue(connectors.exists, "no 连接器 heading")
-        XCTAssertLessThan(entry.frame.maxY, connectors.frame.minY, "渠道 must precede 连接器")
+        let integrations = app.buttons["settings-v2-category-integrations"]
+        for _ in 0..<8 where !integrations.isHittable { settings.swipeUp() }
+        XCTAssertTrue(integrations.exists, "统一集成入口 must be on settings home")
         shot(app, "settings")
 
+        // What Advanced held is in the categories that list pages: none of them repeats the domains Integrations holds.
+        for category in ["automation", "general", "devices", "labs"] {
+            XCTAssertTrue(app.openSettingsCategory(category), "no \(category) on the Settings home:\n\(app.debugDescription)")
+            let list = app.descendants(matching: .any)["settings-v2-category-list-\(category)"].firstMatch
+            XCTAssertTrue(list.waitForExistence(timeout: 10), "\(category) did not open its list:\n\(app.debugDescription)")
+            for id in ["settings-channels", "settings.connectors", "settings-inbox-sources", "settings-plugins"] {
+                XCTAssertFalse(list.descendants(matching: .any)[id].firstMatch.exists, "\(category): \(id)")
+            }
+            if category == "labs" { break } // About is in this list
+            app.navigationBars.buttons["BackButton"].firstMatch.tap()
+            XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        }
+
         let about = app.buttons["settings-about"]
-        for _ in 0..<12 where !about.isHittable { settings.swipeUp() }
+        for _ in 0..<12 where !about.isHittable { app.swipeUp() }
         XCTAssertTrue(about.exists)
         about.tap()
         let diagnostics = app.descendants(matching: .any)["settings-diagnostics"].firstMatch
@@ -75,12 +86,7 @@ final class ChannelSettingsTests: XCTestCase {
 
     @MainActor func testTheListAndAChannel() throws {
         let app = try launch(["-tab", "settings"])
-        let entry = app.buttons["settings-channels"]
-        for _ in 0..<8 where !entry.isHittable { app.swipeUp() }
-        XCTAssertTrue(entry.waitForExistence(timeout: 15), "no 渠道 row:\n\(app.debugDescription)")
-        // The counts follow what the other tests bound on the same mock: the words are checked here, the counts in
-        // ChannelsModelTests.
-        XCTAssertTrue(text(app, containing: "个已连接 · 1 个出错").waitForExistence(timeout: 10), "the row's summary:\n\(app.debugDescription)")
+        let entry = try app.settingsLegacyIntegrationRow("channels")
         shot(app, "entry")
         entry.tap()
 

@@ -1,9 +1,12 @@
+//go:build !assistant_shard || assistant_todo
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -13,71 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-const handoffCheck = "Verify the release candidate"
-
-func handoffTestTodos(t *testing.T, store Store) (*Service, *fakeHub, Todo, Todo, Todo) {
-	t.Helper()
-	s, f := newQuietServiceOn(t, store)
-	presenceTimes(t, 0, 0)
-	ownerTurnTimes(t, 0, 0)
-	ctx := context.Background()
-	var runs []proto.Session
-	add := func(title, sid string) Todo {
-		task, err := s.createTodo(ctx, title, "", "conv1", "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		s.superviseTodo(ctx, task.ID, "conv1", []string{handoffCheck}, 120)
-		if err = s.linkTodoAgent(ctx, task.ID, "box", sid, title, "/code/app", "codex"); err != nil {
-			t.Fatal(err)
-		}
-		runs = append(runs, proto.Session{MachineID: "box", SessionID: sid, Status: proto.StatusIdle, State: proto.StateIdle,
-			Agent: "codex", UpdatedAt: time.Now()})
-		return todoNow(s, task.ID)
-	}
-	a, b, receiving := add("Candidate A", "origin-a"), add("Candidate B", "origin-b"), add("Release verification", "receiver")
-	f.setSessions("box", runs...)
-	f.mu.Lock()
-	f.nodes = map[string]nodeAnswer{
-		DeviceSessionSend: func(_ string, raw json.RawMessage) (any, error) {
-			var params map[string]any
-			if err := json.Unmarshal(raw, &params); err != nil {
-				return nil, err
-			}
-			f.agentSent = append(f.agentSent, params)
-			return map[string]bool{"ok": true, "queued": true}, nil
-		},
-	}
-	f.mu.Unlock()
-	return s, f, a, b, receiving
-}
-
-func sendHandoffTest(t *testing.T, s *Service, f *fakeHub, self, origin, receiving, head string) (map[string]string, error) {
-	t.Helper()
-	args, _ := json.Marshal(map[string]any{
-		"machine": "box", "session_id": "receiver", "text": "Please run the release check.",
-		"handoff": map[string]string{
-			"todo_id": origin, "receiving_todo_id": receiving, "head": head, "check": handoffCheck, "until": "2h",
-		},
-	})
-	_, err := s.runTool(context.Background(), "server", self, "agent_send", args)
-	if err != nil {
-		return nil, err
-	}
-	var receipt map[string]string
-	for _, line := range strings.Split(strings.Join(sentToAgent(f), "\n"), "\n") {
-		if !strings.HasPrefix(line, "{") {
-			continue
-		}
-		var fields map[string]string
-		if json.Unmarshal([]byte(line), &fields) == nil && fields["todo_id"] == origin {
-			// The latest request for this origin is the one its Agent just received.
-			receipt = fields
-		}
-	}
-	return receipt, nil
-}
 
 func reportHandoffTest(s *Service, session, kind string, receipt map[string]string) (string, error) {
 	args, _ := json.Marshal(map[string]any{"kind": kind, "text": "The release check ran.",
@@ -247,6 +185,61 @@ func TestConfirmedTaskHandoffsWakeOnlyMatchingOrigin(t *testing.T) {
 		t.Fatalf("waiting sibling after restart = %s", st)
 	}
 	t.Log("one matching receipt: A=pending_review B=parked; duplicate after Postgres reload: 0 new wakes")
+}
+
+// A non-code stage gates on a verifiable artifact instead of a commit head, while a head-only gate keeps working.
+func TestTaskHandoffGatesOnAVerifiableArtifact(t *testing.T) {
+	s, f, a, _, receiving := handoffTestTodos(t, nil)
+	ref := "https://github.com/nwverse/persona/pull/30501"
+	args := func(handoff map[string]any) map[string]any {
+		return map[string]any{"machine": "box", "session_id": "receiver", "text": "Please review the proposal.",
+			"handoff": handoff}
+	}
+	base := func() map[string]any {
+		return map[string]any{"todo_id": a.ID, "receiving_todo_id": receiving.ID, "check": handoffCheck, "until": "2h"}
+	}
+	noEvidence := base()
+	if _, err := s.runTool(context.Background(), "server", "conv1", "agent_send", mustJSON(args(noEvidence))); err == nil ||
+		!strings.Contains(err.Error(), "head, or a verifiable artifact_ref") || len(sentToAgent(f)) != 0 {
+		t.Fatalf("a handoff without evidence was accepted or sent: %v", err)
+	}
+	handoff := base()
+	handoff["artifact_ref"], handoff["stage"] = ref, "review"
+	handoff["summary"], handoff["deliverables"], handoff["open_risks"] = "Review the implementation plan",
+		[]string{"reviewed plan"}, []string{"scope may grow"}
+	if _, err := s.runTool(context.Background(), "server", "conv1", "agent_send", mustJSON(args(handoff))); err != nil {
+		t.Fatal(err)
+	}
+	sent := strings.Join(sentToAgent(f), "\n")
+	for _, want := range []string{"Please review the proposal.", "<todo-handoff>", "Stage: review", "Gate artifact: " + ref,
+		"Contract summary: Review the implementation plan", "- reviewed plan", "- scope may grow"} {
+		if !strings.Contains(sent, want) {
+			t.Fatalf("the receiving prompt lacks %q:\n%s", want, sent)
+		}
+	}
+	var receipt map[string]string
+	for _, line := range strings.Split(sent, "\n") {
+		if strings.HasPrefix(line, "{") && json.Unmarshal([]byte(line), &receipt) == nil && receipt["todo_id"] == a.ID {
+			break
+		}
+	}
+	if receipt["artifact_ref"] != ref || receipt["head"] != "" || receipt["check"] != handoffCheck {
+		t.Fatalf("the receipt does not name the artifact gate: %v", receipt)
+	}
+	wrong := maps.Clone(receipt)
+	wrong["artifact_ref"] = "https://github.com/nwverse/persona/pull/1"
+	if got, err := reportHandoffTest(s, "receiver", "done", wrong); err == nil {
+		t.Fatalf("a receipt for another artifact was accepted: %s", got)
+	}
+	if got, err := reportHandoffTest(s, "receiver", "done", receipt); err != nil {
+		t.Fatal(err)
+	} else if !strings.Contains(got, "recorded") {
+		t.Fatalf("artifact receipt: %s", got)
+	}
+	settleService(t, s)
+	if cur := todoNow(s, a.ID); cur.Supervision.State != reviewPending {
+		t.Fatalf("the artifact gate did not return the origin to review: %+v", cur.Supervision)
+	}
 }
 
 func TestTaskHandoffRequiresDeliveryConfirmation(t *testing.T) {

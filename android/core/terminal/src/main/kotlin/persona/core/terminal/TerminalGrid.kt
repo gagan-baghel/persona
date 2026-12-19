@@ -34,26 +34,27 @@ data class TermCell(val text: String, val width: Int = 1, val style: TermStyle =
 typealias TermRow = List<TermCell>
 
 /** A VT subset for herdr's already emulated grid; printing never wraps at the right edge. */
-class TerminalGrid private constructor(cols: Int, rows: Int, val growing: Boolean) {
+class TerminalGrid private constructor(cols: Int, rows: Int, val growing: Boolean) : TerminalGridEngine {
     constructor(cols: Int, rows: Int) : this(cols, rows, false)
 
-    var cols = cols.coerceAtLeast(1)
+    override var cols = cols.coerceAtLeast(1)
         private set
-    var rows = rows.coerceAtLeast(1)
+    override var rows = rows.coerceAtLeast(1)
         private set
     private var cells = MutableList(this.rows) { mutableListOf<TermCell>() }
     // Return a stable snapshot: subsequent frames must not mutate the previous screen.
-    val lines: List<TermRow> get() = cells.map { it.toList() }
+    override val lines: List<TermRow> get() = cells.map { it.toList() }
     var cursorRow = 0
         private set
     var cursorCol = 0
         private set
     var cursorVisible = true
         private set
+    override val cursor: TerminalCursor? get() = if (cursorVisible) TerminalCursor(cursorRow, cursorCol) else null
     private var style = TermStyle()
     private var parser = Parser()
 
-    fun reset(cols: Int, rows: Int) {
+    override fun reset(cols: Int, rows: Int) {
         this.cols = cols.coerceAtLeast(1)
         this.rows = rows.coerceAtLeast(1)
         cells = MutableList(this.rows) { mutableListOf() }
@@ -66,7 +67,7 @@ class TerminalGrid private constructor(cols: Int, rows: Int, val growing: Boolea
 
     fun feed(text: String) { graphemes(text).forEach { parser.step(it) } }
     // Each frame decodes independently, matching Swift's replacement of incomplete UTF-8.
-    fun feed(bytes: ByteArray) = feed(bytes.toString(Charsets.UTF_8))
+    override fun feed(bytes: ByteArray) = feed(bytes.toString(Charsets.UTF_8))
 
     private fun printChar(ch: String) {
         val w = width(ch)

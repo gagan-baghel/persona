@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 )
 
 // Token usage history (docs/server/machines.md "Token usage history"): the calendar of tokens a day on the assistant's
@@ -26,6 +27,8 @@ const (
 	usageDaysDefault = 20 * 7
 	// usageHoursMax is the most days GET /api/v1/usage/hours gives by the hour (the ten-minute rows' week).
 	usageHoursMax = 7
+	// usagePaceDays: the usual day is the average of this many days before today (devicewire.UsagePace).
+	usagePaceDays = 7
 )
 
 // usageHistoryStore keeps the history: rolls the ten-minute rows past a week up into hours (db.RollupUsageHours) and
@@ -82,6 +85,9 @@ type UsageHours struct {
 	Agents   []UsageAgentShare   `json:"agents"`
 	Total    UsageTokens         `json:"total"`
 	Stored   bool                `json:"stored"`
+	// Pace is today against a usual day; absent without the history in Postgres or with nothing used in the days
+	// before today (an older manager never sends it).
+	Pace *devicewire.UsagePace `json:"pace,omitempty"`
 }
 
 // usageDayBounds are the starts of the last n days in loc and the start of tomorrow (n+1 times).
@@ -125,8 +131,8 @@ func (u *usageBook) spans(bounds []time.Time, by db.UsageBy) []db.UsageSpan {
 		return nil
 	}
 	type key struct {
-		span           int
-		machine, agent string
+		span                  int
+		machine, agent, model string
 	}
 	sums := map[key]*db.UsageSpan{}
 	u.mu.Lock()
@@ -143,10 +149,12 @@ func (u *usageBook) spans(bounds []time.Time, by db.UsageBy) []db.UsageSpan {
 				kk.machine = id
 			case db.UsageByAgent:
 				kk.agent = k.agent
+			case db.UsageByModel:
+				kk.model = k.model
 			}
 			s := sums[kk]
 			if s == nil {
-				s = &db.UsageSpan{Span: i, Machine: kk.machine, Agent: kk.agent}
+				s = &db.UsageSpan{Span: i, Machine: kk.machine, Agent: kk.agent, Model: kk.model}
 				sums[kk] = s
 			}
 			s.Input += b.Input
@@ -162,7 +170,8 @@ func (u *usageBook) spans(bounds []time.Time, by db.UsageBy) []db.UsageSpan {
 		out = append(out, *s)
 	}
 	slices.SortFunc(out, func(a, b db.UsageSpan) int {
-		return cmp.Or(cmp.Compare(a.Span, b.Span), cmp.Compare(a.Machine, b.Machine), cmp.Compare(a.Agent, b.Agent))
+		return cmp.Or(cmp.Compare(a.Span, b.Span), cmp.Compare(a.Machine, b.Machine), cmp.Compare(a.Agent, b.Agent),
+			cmp.Compare(a.Model, b.Model))
 	})
 	return out
 }
@@ -259,7 +268,67 @@ func (d *Devices) usageHours(ctx context.Context, n int, now time.Time) (UsageHo
 	slices.SortFunc(out.Agents, func(a, b UsageAgentShare) int {
 		return cmp.Or(cmp.Compare(b.Total(), a.Total()), cmp.Compare(a.Agent, b.Agent))
 	})
+	if stored {
+		if out.Pace, err = d.usagePace(ctx, now); err != nil {
+			return UsageHours{}, err
+		}
+	}
 	return out, nil
+}
+
+// usagePace is today against the usagePaceDays days before it in the user's zone, from the stored history; nil when
+// nothing was used in those days (no usual day to compare with).
+func (d *Devices) usagePace(ctx context.Context, now time.Time) (*devicewire.UsagePace, error) {
+	loc := d.location()
+	n := usagePaceDays
+	starts := usageDayBounds(now, loc, n+1) // the n days before today, today, tomorrow
+	local := now.In(loc)
+	// Each day before today in two (from its start to this time of day, then to the next day's start), then today
+	// so far: span 2i is day i's morning, 2i+1 the rest of it, 2n today.
+	bounds := make([]time.Time, 0, 2*n+2)
+	for _, start := range starts[:n] {
+		y, m, day := start.Date()
+		bounds = append(bounds, start, time.Date(y, m, day, local.Hour(), local.Minute(), local.Second(), local.Nanosecond(), loc))
+	}
+	bounds = append(bounds, starts[n], now)
+	spans, _, err := d.usageSpans(ctx, bounds, db.UsageSum)
+	if err != nil {
+		return nil, err
+	}
+	var before, after, today int64
+	for _, s := range spans {
+		switch tok := spanTokens(s).Total(); {
+		case s.Span == 2*n:
+			today += tok
+		case s.Span >= 0 && s.Span < 2*n && s.Span%2 == 0:
+			before += tok
+		case s.Span > 0 && s.Span < 2*n:
+			after += tok
+		}
+	}
+	if before+after == 0 {
+		return nil, nil
+	}
+	// the same days by the hour, added up by the hour on the clock
+	var hours []time.Time
+	for t := starts[0]; !t.After(starts[n]); t = t.Add(time.Hour) {
+		hours = append(hours, t)
+	}
+	byHour, _, err := d.usageSpans(ctx, hours, db.UsageSum)
+	if err != nil {
+		return nil, err
+	}
+	usual := make([]int64, 24)
+	for _, s := range byHour {
+		if s.Span >= 0 && s.Span < len(hours)-1 {
+			usual[hours[s.Span].In(loc).Hour()] += spanTokens(s).Total()
+		}
+	}
+	for h := range usual {
+		usual[h] /= int64(n)
+	}
+	return &devicewire.UsagePace{Today: today, UsualByNow: before / int64(n), UsualDay: (before + after) / int64(n),
+		Projected: today + after/int64(n), Days: n, UsualHours: usual}, nil
 }
 
 // usageDaysParam reads ?days= (def without it), 1 to most.

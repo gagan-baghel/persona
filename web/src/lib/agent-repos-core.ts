@@ -58,6 +58,7 @@ export interface RepoMachine {
   machine: Machine;
   foldKey: string;
   repos: RepoTree[];
+  ats?: Session[];
   sessions: Session[];
   needs: number;
 }
@@ -74,6 +75,7 @@ export interface RepoCatalogOptions {
   search?: string;
   compareSessions?: (a: Session, b: Session) => number;
   hiddenSources?: readonly string[];
+  atsGroup?: boolean;
 }
 
 // The layouts a working tree commonly lives in (herdr, Claude Code, a home-level collection): the parts before the

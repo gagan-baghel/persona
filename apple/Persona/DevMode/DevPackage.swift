@@ -206,6 +206,10 @@ nonisolated enum DevPackage {
           - `app` (launch, foreground, background), `page` (the screen in front changed), `thermal`, `power` (Low Power \
         Mode), `battery`, `path` (network), `socket` (the hub WebSocket connected or dropped), `request_error` (the first \
         of each failing route and status in a minute).
+          - `hang`: the main thread did not answer for a second or more; one line per sample while it hangs (up to 8, \
+        every half second): `blocked_ms` so far, `sample`, `page` and `frames`, innermost first (binary name, UUID, offset \
+        and the system's symbol where it gives one; the app's dSYM for `build` symbolicates its own). `hang_end`: the \
+        whole hang's length.
         - `errors.jsonl`: the app's error reports (uncaught exceptions, with call stacks), in the hub's error report format.
         - `metrickit/metrics-*.json`: MetricKit's daily `MXMetricPayload`s as the system delivered them (`jsonRepresentation()`): \
         cumulative CPU time and instructions, foreground / background run time, network transfer, disk writes, GPU, \

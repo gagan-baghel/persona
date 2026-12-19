@@ -44,7 +44,7 @@ func TestReuseHintsRequirePresentControllableAgent(t *testing.T) {
 			if name == "live" {
 				want = 1
 			}
-			if got := s.reuseHints(ctx, "conv1", "/code/app", 4); len(got) != want {
+			if got := s.reuseHints(ctx, "conv1", "", "/code/app", 4); len(got) != want {
 				t.Fatalf("directory hint: %+v", got)
 			}
 			if got := s.activeReuseHints(ctx, "conv1", 4); len(got) != want {

@@ -386,3 +386,85 @@ func TestMutateEnforcesHoldUntilAndWaitUntilCaps(t *testing.T) {
 		t.Fatalf("queued cancel after HeartbeatUntil = %+v, %v, state=%q; want fenced and unchanged", rep, err, erows[0].State)
 	}
 }
+
+func TestAcquireIDCollisionBeforeJoinOrCacheAndOutcomeIsolation(t *testing.T) {
+	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	holderA := Holder{Machine: "computer-a", Session: "one"}
+	holderB := Holder{Machine: "computer-a", Session: "two"}
+	commitA := strings.Repeat("a", 40)
+	commitB := strings.Repeat("b", 40)
+	keyA, err := Key("example", commitA, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyB, err := Key("example", commitB, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A request ID owned by a later row on another key must be rejected even when keyA is active or cached earlier.
+	rows := []Lease{
+		{ID: "active-a", Resource: "ci.example", Key: keyA, State: "queued", Holder: holderA, HeartbeatUntil: now.Add(time.Minute), WaitUntil: now.Add(time.Hour)},
+		{ID: "other-b", Resource: "ci.example", Key: keyB, State: "queued", Holder: holderB, HeartbeatUntil: now.Add(time.Minute), WaitUntil: now.Add(time.Hour)},
+	}
+	if rep, err := Acquire(&rows, Request{Resource: "ci.example", Project: "example", Commit: commitA, ID: "other-b", Holder: holderB}, now, "unused", 3); err == nil {
+		t.Fatalf("foreign-key ID accepted via join: %+v", rep)
+	}
+	if len(rows[0].Joiners) != 0 {
+		t.Fatalf("rejected join mutated Joiners: %+v", rows[0].Joiners)
+	}
+
+	// Reusing another holder's active ID or a terminal ID on the same key must fail rather than join or return cache.
+	if rep, err := Acquire(&rows, Request{Resource: "ci.example", Project: "example", Commit: commitA, ID: "active-a", Holder: holderB}, now, "unused", 4); err == nil {
+		t.Fatalf("another holder's active ID accepted: %+v", rep)
+	}
+	rows = []Lease{
+		{ID: "cancelled-1", Resource: "ci.example", Key: keyA, State: "cancelled", Holder: holderA},
+		{ID: "active-2", Resource: "ci.example", Key: keyA, State: "granted", Token: 1, Holder: holderB, HeartbeatUntil: now.Add(time.Minute), HoldUntil: now.Add(time.Hour)},
+	}
+	if rep, err := Acquire(&rows, Request{Resource: "ci.example", Project: "example", Commit: commitA, ID: "cancelled-1", Holder: holderA}, now, "unused", 5); err == nil {
+		t.Fatalf("terminal ID accepted via join: %+v", rep)
+	}
+	if len(rows[1].Joiners) != 0 {
+		t.Fatalf("rejected terminal ID mutated Joiners: %+v", rows[1].Joiners)
+	}
+
+	cachedRows := []Lease{
+		{ID: "cancelled-1", Resource: "ci.example", Key: keyA, State: "cancelled", Holder: holderA},
+		{ID: "cached-ok", Resource: "ci.example", Key: keyA, State: "released", Holder: holderB, Outcome: &Outcome{Exit: 0, Run: "run-ok", FinishedAt: now.Add(-time.Minute)}},
+	}
+	if rep, err := Acquire(&cachedRows, Request{Resource: "ci.example", Project: "example", Commit: commitA, ID: "cancelled-1", Holder: holderA}, now, "unused", 6); err == nil {
+		t.Fatalf("terminal ID accepted via cache hit: %+v", rep)
+	}
+	if rep, err := Acquire(&cachedRows, Request{Resource: "ci.example", Project: "example", Commit: commitA, ID: "cached-ok", Holder: holderA}, now, "unused", 7); err == nil {
+		t.Fatalf("another holder's cached ID accepted: %+v", rep)
+	}
+
+	// Outcome pointers passed via Acquire(Cached) and Mutate(release) must not be mutated or aliased.
+	isoRows := []Lease{}
+	callerCached := &Outcome{Exit: 0, Run: "seed-run", FinishedAt: now.Add(-time.Minute)}
+	if rep, err := Acquire(&isoRows, Request{Resource: "ci.example", Project: "example", Commit: commitA, ID: "seeded", Holder: holderA, Cached: callerCached}, now, "unused", 1); err != nil || rep.Status != "cached" {
+		t.Fatalf("seeded cache acquire: %+v %v", rep, err)
+	}
+	callerCached.Exit = 2
+	if isoRows[0].Outcome.Exit != 0 {
+		t.Fatalf("stored cached Outcome aliased caller pointer: %+v", isoRows[0].Outcome)
+	}
+
+	relRows := []Lease{}
+	if _, err := Acquire(&relRows, Request{Resource: "ci.example", Project: "example", Commit: commitB, ID: "rel-1", Holder: holderA}, now, "unused", 2); err != nil {
+		t.Fatal(err)
+	}
+	Advance(relRows, 1, 0, now)
+	callerOut := &Outcome{Exit: 0, Run: "rel-run"}
+	if rep, err := Mutate(relRows, Request{Action: "release", ID: "rel-1", Token: relRows[0].Token, Holder: holderA, Outcome: callerOut}, now.Add(time.Second)); err != nil || rep.Status != "released" {
+		t.Fatalf("release: %+v %v", rep, err)
+	}
+	if !callerOut.FinishedAt.IsZero() {
+		t.Fatalf("Mutate overwrote caller Outcome.FinishedAt: %v", callerOut.FinishedAt)
+	}
+	callerOut.Exit = 1
+	if relRows[0].Outcome.Exit != 0 {
+		t.Fatalf("stored released Outcome aliased caller pointer: %+v", relRows[0].Outcome)
+	}
+}

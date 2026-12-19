@@ -77,6 +77,25 @@ export function withTag<T extends Conversation>(list: T[], tag: string): T[] {
   return list.filter((s) => s.tags?.includes(tag));
 }
 
+/** Whether a conversation has a server-reported topic board with at least one topic still needing action.
+ *  Conversations without a board or from older hubs omit `topic_summary` and never match. */
+export function hasTopicsNeedsAction(s: Pick<Session, "topic_summary">): boolean {
+  const count = s.topic_summary?.needs_action;
+  return typeof count === "number" && Number.isFinite(count) && count > 0;
+}
+
+/** Only conversations with at least one topic needing action; false returns the whole list unchanged. */
+export function withTopicsNeedsAction<T extends Conversation>(list: T[], on: boolean): T[] {
+  if (!on) return list;
+  return list.filter(hasTopicsNeedsAction);
+}
+
+function newerTopicSummary(prev: Session["topic_summary"], next: Session["topic_summary"]): Session["topic_summary"] {
+  if (!next) return prev;
+  if (!prev) return next;
+  return (next.version ?? 0) >= (prev.version ?? 0) ? next : prev;
+}
+
 function time(s: Session): number {
   const at = s.updated_at ? Date.parse(s.updated_at) : NaN;
   return Number.isFinite(at) && at > 86_400_000 ? at : 0;
@@ -109,10 +128,16 @@ export function groupByDay<T extends Session>(list: T[], now: Date): { title: st
 export function mergeConversations(fetched: Conversation[], listed: Session[], live: Session[], manager?: string): Conversation[] {
   const by = new Map<string, Conversation>();
   for (const s of fetched) by.set(s.session_id, s);
-  for (const s of listed) by.set(s.session_id, { ...by.get(s.session_id), ...s });
+  for (const s of listed) {
+    const prev = by.get(s.session_id);
+    const topic_summary = newerTopicSummary(prev?.topic_summary, s.topic_summary);
+    by.set(s.session_id, { ...prev, ...s, ...(topic_summary ? { topic_summary } : {}) });
+  }
   for (const s of live) {
     if (!s.assistant || s.space || !sameManager(s.manager, manager)) continue;
-    by.set(s.session_id, { ...by.get(s.session_id), ...s, archived: s.archived === true });
+    const prev = by.get(s.session_id);
+    const topic_summary = newerTopicSummary(prev?.topic_summary, s.topic_summary);
+    by.set(s.session_id, { ...prev, ...s, archived: s.archived === true, ...(topic_summary ? { topic_summary } : {}) });
   }
   return [...by.values()];
 }

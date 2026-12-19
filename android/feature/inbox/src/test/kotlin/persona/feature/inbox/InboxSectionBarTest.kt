@@ -24,8 +24,10 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -154,9 +156,13 @@ class InboxSectionBarTest {
 
     private fun see(vararg texts: String) = texts.forEach { assertTrue(it, rule.onAllNodesWithText(it).fetchSemanticsNodes().isNotEmpty()) }
     private fun gone(vararg texts: String) = texts.forEach { assertTrue(it, rule.onAllNodesWithText(it).fetchSemanticsNodes().isEmpty()) }
-    /** A choice of the bar (a heading with the same words has no selected state). */
-    private fun choice(label: String) = rule.onNode(hasText(label) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected))
-    private fun choices(): List<String> = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected)).fetchSemanticsNodes()
+    /** A choice of the section bar (excludes the header's Inbox | History switch and plain headings). */
+    private fun choice(label: String) = rule.onNode(
+        hasText(label) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected) and !hasAnyAncestor(hasTestTag("inbox-view-switch")),
+    )
+    private fun choices(): List<String> = rule.onAllNodes(
+        SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected) and !hasAnyAncestor(hasTestTag("inbox-view-switch")),
+    ).fetchSemanticsNodes()
         .mapNotNull { it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text }
     /** A section's heading that folds on a tap (a heading without one has its words on a child node). */
     private fun foldingHeader(title: String) = rule.onAllNodes(hasText(title) and isHeading() and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
@@ -167,17 +173,18 @@ class InboxSectionBarTest {
     @Test fun opensOnNeedsYouWhateverTheOldBaysKept() {
         show(BarInbox(all, InboxPreferences(section = "done"), listOf(card)))
         choice("Needs you").assertIsSelected()
-        assertEquals(listOf("Needs you", "In progress", "FYI", "Done", "All"), choices())
+        assertEquals(listOf("Needs you", "In progress", "FYI", "Collapsed", "Done", "All"), choices())
         see("Budget sign-off", "Release checklist", "Photo script")
         gone("Weekly digest", "Reply being drafted", "Newsletter", "Invoice paid")
     }
 
     @Test fun theCountsAreTheRowsAndPartOfTheSpokenName() {
         show(BarInbox(all, interactions = listOf(card)))
-        // Needs you: two items and the waiting Agent; In progress and FYI their rows; Done and All no number.
+        // Needs you includes the waiting Agent; the other open sections count their rows. Done and All have no count.
         assertTrue(spoken("Needs you, 3"))
         assertTrue(spoken("In progress, 1"))
         assertTrue(spoken("FYI, 2"))
+        assertTrue(spoken("Collapsed, 1"))
         assertTrue("Done has no count", choice("Done").fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription) == null)
         assertTrue("Needs you's badge", rule.onAllNodes(hasText("3"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
     }
@@ -194,6 +201,11 @@ class InboxSectionBarTest {
         pick("In progress")
         see("Reply being drafted")
         gone("Weekly digest", "Budget sign-off")
+        pick("Collapsed")
+        choice("Collapsed").assertIsSelected()
+        see("Newsletter")
+        gone("Budget sign-off", "Reply being drafted", "Weekly digest", "Invoice paid")
+        assertTrue(!foldingHeader("Collapsed"))
         pick("Done")
         see("Invoice paid")
         gone("Budget sign-off", "Weekly digest")
@@ -210,6 +222,22 @@ class InboxSectionBarTest {
         see("Nothing needs you", "The rest are in the other sections above.")
         gone("All caught up")
         assertEquals("a choice stays while chosen", listOf("Needs you", "FYI", "All"), choices())
+    }
+
+    @Test fun collapsedStaysSelectedAfterItsLastRowLeaves() {
+        val inbox = BarInbox(listOf(digest, newsletter))
+        show(inbox)
+        pick("Collapsed")
+        see("Newsletter")
+        rule.runOnIdle { inbox.snapshot.value = inbox.snapshot.value.copy(records = listOf(digest)) }
+        rule.waitForIdle()
+        choice("Collapsed").assertIsSelected()
+        assertTrue(spoken("Collapsed"))
+        assertTrue(!spoken("Collapsed, 1"))
+        see("Nothing collapsed", "The rest are in the other sections above.")
+        gone("Newsletter", "Weekly digest", "All caught up")
+        pick("FYI")
+        assertEquals(listOf("Needs you", "FYI", "All"), choices())
     }
 
     @Test fun allCaughtUpOnlyWhenNothingIsOpenAnywhere() {
@@ -263,13 +291,17 @@ class InboxSectionBarTest {
         choice("Done").assertIsSelected()
         see("Invoice paid")
         assertNull("taken once", landing.pending)
-        // A collapsed item lands on All with Collapsed opened, kept with the other folds.
+        // When All has Collapsed folded, a link to that item lands on its own choice.
+        pick("All")
+        gone("Newsletter")
         rule.runOnIdle { landing.land(newsletter) }
         rule.waitForIdle()
-        choice("All").assertIsSelected()
+        choice("Collapsed").assertIsSelected()
         see("Newsletter")
-        assertTrue(InboxBar.NOISE in inbox.prefs.value.expanded)
-        // A list that already shows the item does not move: All shows every section.
+        gone("Budget sign-off", "Weekly digest")
+        pick("All")
+        gone("Newsletter")
+        // A list that already shows the item does not move.
         rule.runOnIdle { landing.land(drafting) }
         rule.waitForIdle()
         choice("All").assertIsSelected()

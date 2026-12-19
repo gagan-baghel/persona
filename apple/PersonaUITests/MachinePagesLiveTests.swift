@@ -95,7 +95,7 @@ final class MachinePagesLiveTests: XCTestCase {
                 waitForExpectations(timeout: 15)
             }
             app.navigationBars[name].buttons.firstMatch.tap() // not a toast's button
-            see(app.navigationBars["机器"], "back on 机器")
+            see(app.navigationBars["资源"], "back on 资源")
         }
     }
 

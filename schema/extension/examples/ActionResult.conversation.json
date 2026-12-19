@@ -1,0 +1,6 @@
+{
+  "conversation": {
+    "scope": "checklist", "object_ref": "obj_7f2a", "context_ref": "ctx_91bd",
+    "prompt_id": "review-list", "presentation": "adaptive"
+  }
+}

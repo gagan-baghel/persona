@@ -2,21 +2,13 @@
 
 package osproc
 
-import (
-	"fmt"
+import "github.com/nwverse/persona/server/internal/procinfo"
 
-	"golang.org/x/sys/unix"
-)
-
-// identify asks the kernel for the process's start time (kern.proc.pid), exact
-// to the microsecond — far past what a pid reused within the same second can dodge.
+// identify asks the kernel for the process's start time via procinfo.StartMark
+// (kern.proc.pid), exact to the microsecond — far past what a pid reused within
+// the same second can dodge.
 func identify(pid int) ProcIdentity {
-	info, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
-	if err != nil {
-		return ProcIdentity{}
-	}
-	st := info.Proc.P_starttime
-	return ProcIdentity{Start: fmt.Sprintf("usec:%d", st.Sec*1000000+int64(st.Usec))}
+	return ProcIdentity{Start: procinfo.StartMark(pid)}
 }
 
 // killPinned cannot pin a process instance on macOS; the unpinned path checks

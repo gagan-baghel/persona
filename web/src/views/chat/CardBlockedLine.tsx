@@ -20,7 +20,7 @@ export function CardBlockedLine({ ix, block }: { ix: Interaction; block: "attach
   };
   return (
     <div data-card-blocked={block} role="status" className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-1 text-xs text-attention">
-      <p className="min-w-0 flex-1 basis-64 [overflow-wrap:anywhere]">{t(block === "attach" ? "chat-cardblocked.attach" : "chat-cardblocked.computer")}</p>
+      <p className="min-w-0 flex-1 basis-64 [overflow-wrap:anywhere]">{t(ix.terminal_only && ix.kind === "screen" ? "chat-cardblocked.hooks_review" : ix.question_source_unavailable ? "chat-cardblocked.source_unavailable" : block === "attach" ? "chat-cardblocked.attach" : "chat-cardblocked.computer")}</p>
       {block === "attach" && (
         <Button size="sm" icon="link" busy={linking} disabled={linking} onClick={() => void link()}>
           {t("chat-chatview.attach")}

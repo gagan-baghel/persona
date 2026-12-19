@@ -1,10 +1,12 @@
 package persona.module.voice
 
 import persona.core.contracts.JsonCodec
+import persona.core.contracts.api.AssistantManagerChoice
+import persona.core.contracts.api.HubExtension
 import persona.core.hub.HubError
 import persona.core.hub.HubFailure
+import persona.core.hub.ManagerHeader
 import persona.core.hub.awaitResponse
-import persona.core.contracts.api.HubExtension
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -18,6 +20,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -42,6 +45,8 @@ class HttpVoiceExtensions(
     private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
     /** The hub answers only under `/api/v1/plugins`, with the key `plugins` (its hello has no `extensions` feature). */
     private val legacy: () -> Boolean = { false },
+    /** The hub roster's default manager id; null or blank means `assistant` until the roster is read. */
+    private val defaultManager: () -> String? = { AssistantManagerChoice.current.value.defaultId },
 ) : VoiceExtensions {
     private val base = baseUrl.toHttpUrl()
     private val root get() = if (legacy()) "api/v1/plugins" else "api/v1/extensions"
@@ -63,10 +68,16 @@ class HttpVoiceExtensions(
             .apply { rest.forEach(::addPathSegment) }.build()
     }
 
+    private fun Request.Builder.withVoiceManager(manager: String?): Request.Builder = apply {
+        voiceManagerHeader(manager, defaultManager())?.let { header(ManagerHeader, it) }
+    }
+
     /** The body as JSON; null for a 404 when [missing] allows it (an older hub or extension). */
-    private suspend fun read(url: HttpUrl, missing: Boolean): JsonElement? = withContext(dispatcher) {
+    private suspend fun read(url: HttpUrl, missing: Boolean, manager: String? = null): JsonElement? = withContext(dispatcher) {
         checkScope()
-        val request = Request.Builder().url(url).header("Authorization", "Bearer $token").build()
+        val request = Request.Builder().url(url).header("Authorization", "Bearer $token")
+            .withVoiceManager(manager)
+            .build()
         val body = http.newCall(request).awaitResponse().use { response ->
             checkScope()
             if (missing && response.code == 404) return@withContext null
@@ -90,22 +101,40 @@ class HttpVoiceExtensions(
             .firstOrNull { it.isRunningVoice }
     }
 
-    override suspend fun voices(extensionId: String, model: String?): VoiceOptions {
+    override suspend fun info(extensionId: String, manager: String?): VoiceExtensionInfo? {
+        val json = read(extension(extensionId, "info"), missing = true, manager = manager) as? JsonObject ?: return null
+        val protocol = (json["protocol"] as? JsonPrimitive)?.intOrNull ?: 1
+        val features = parseFeatureSet(json["features"] as? JsonArray)
+        return VoiceExtensionInfo(protocol = protocol, features = features)
+    }
+
+    override suspend fun mainTarget(manager: String?): VoiceTarget? {
+        val url = base.newBuilder().addPathSegments("api/v1/assistant").build()
+        val json = read(url, missing = true, manager = manager) as? JsonObject ?: return null
+        val machineId = ((json["main_machine_id"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() })
+            ?: ((json["machine_id"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() })
+            ?: return null
+        val sessionId = (json["main"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return null
+        return VoiceTarget(machineId = machineId, sessionId = sessionId)
+    }
+
+    override suspend fun voices(extensionId: String, model: String?, manager: String?): VoiceOptions {
         val url = extension(extensionId, "voices").newBuilder()
             .apply { model?.takeIf { it.isNotBlank() }?.let { addQueryParameter("model", it) } }.build()
-        val json = read(url, missing = false)!!
+        val json = read(url, missing = false, manager = manager)!!
         return decode { JsonCodec.decodeFromJsonElement(VoiceOptions.serializer(), json) }
     }
 
-    override suspend fun models(extensionId: String): VoiceModelOptions {
-        val json = read(extension(extensionId, "models"), missing = true) ?: return VoiceModelOptions()
+    override suspend fun models(extensionId: String, manager: String?): VoiceModelOptions {
+        val json = read(extension(extensionId, "models"), missing = true, manager = manager) ?: return VoiceModelOptions()
         return decode { JsonCodec.decodeFromJsonElement(VoiceModelOptions.serializer(), json) }
     }
 
-    override suspend fun modelChoice(extensionId: String): VoiceModelChoice? {
+    override suspend fun modelChoice(extensionId: String, manager: String?): VoiceModelChoice? {
         require(extensionId.matches(ExtensionId)) { "Invalid extension id" }
         val url = base.newBuilder().addPathSegments("api/v1/model-config/purposes").addPathSegment("plugin.$extensionId").build()
-        val json = read(url, missing = true) ?: return null
+        val json = read(url, missing = true, manager = manager) ?: return null
         // A newer hub always answers with the purpose; anything else is not "no configuration".
         val purpose = (json as? JsonObject)?.get("purpose") as? JsonObject ?: throw HubFailure(HubError.Protocol)
         val model = ((purpose["effective"] as? JsonObject)?.get("model") as? JsonPrimitive)?.contentOrNull?.trim()
@@ -117,9 +146,73 @@ class HttpVoiceExtensions(
         )
     }
 
-    override fun connect(extensionId: String, listener: VoiceSocketListener): VoiceSocket {
+    override fun connect(extensionId: String, listener: VoiceSocketListener, manager: String?): VoiceSocket =
+        openSocket(extension(extensionId, "ws"), listener, manager)
+
+    override fun connectAvatar(
+        extensionId: String,
+        callToken: String,
+        listener: VoiceSocketListener,
+        manager: String?,
+    ): VoiceSocket {
+        val url = extension(extensionId, "avatar", "ws").newBuilder()
+            .addQueryParameter("call", callToken)
+            .build()
+        return openSocket(url, listener, manager)
+    }
+
+    override suspend fun avatarPoster(
+        extensionId: String,
+        version: String?,
+        ifNoneMatch: String?,
+        manager: String?,
+    ): AvatarPosterFetchResult = withContext(dispatcher) {
         checkScope()
-        val request = Request.Builder().url(extension(extensionId, "ws")).header("Authorization", "Bearer $token").build()
+        val url = extension(extensionId, "avatar", "poster").newBuilder()
+            .apply { version?.takeIf { it.isNotBlank() }?.let { addQueryParameter("v", it) } }
+            .build()
+        val request = Request.Builder().url(url)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", PosterAccept)
+            .withVoiceManager(manager)
+            .apply { ifNoneMatch?.takeIf { it.isNotBlank() }?.let { header("If-None-Match", it) } }
+            .build()
+        try {
+            http.newCall(request).awaitResponse().use { response ->
+                checkScope()
+                when (response.code) {
+                    304 -> AvatarPosterFetchResult.NotModified
+                    404 -> AvatarPosterFetchResult.None
+                    in 200..299 -> {
+                        val contentType = response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
+                        if (contentType != null && contentType !in PosterContentTypes) {
+                            return@withContext AvatarPosterFetchResult.Failed
+                        }
+                        val body = response.body ?: return@withContext AvatarPosterFetchResult.Failed
+                        val length = body.contentLength()
+                        if (length > MaxPosterBytes) return@withContext AvatarPosterFetchResult.Failed
+                        val bytes = body.source().use { source ->
+                            if (source.request(MaxPosterBytes + 1)) return@withContext AvatarPosterFetchResult.Failed
+                            source.readByteArray()
+                        }
+                        if (bytes.isEmpty() || bytes.size > MaxPosterBytes) return@withContext AvatarPosterFetchResult.Failed
+                        AvatarPosterFetchResult.Ok(bytes = bytes, etag = response.header("ETag"), contentType = contentType)
+                    }
+                    else -> AvatarPosterFetchResult.Failed
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            AvatarPosterFetchResult.Failed
+        }
+    }
+
+    private fun openSocket(url: HttpUrl, listener: VoiceSocketListener, manager: String?): VoiceSocket {
+        checkScope()
+        val request = Request.Builder().url(url).header("Authorization", "Bearer $token")
+            .withVoiceManager(manager)
+            .build()
         // One ending reaches the listener: the extension's close, a failure, or nothing after the page closed it.
         val ended = AtomicBoolean(false)
         val opened = AtomicBoolean(false)
@@ -169,5 +262,8 @@ class HttpVoiceExtensions(
     private companion object {
         val ExtensionId = Regex("[A-Za-z0-9_-]{1,64}")
         const val Unverified = "未验证" // i18n-ignore: the hub's status token
+        const val PosterAccept = "image/png, image/jpeg, image/webp"
+        val PosterContentTypes = setOf("image/png", "image/jpeg", "image/webp")
+        const val MaxPosterBytes = 4L * 1024L * 1024L
     }
 }

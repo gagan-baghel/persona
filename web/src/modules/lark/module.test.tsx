@@ -19,7 +19,8 @@ import { setSidebarCollapsed } from "../../lib/layout";
 import { setMessagesHome } from "../../lib/messages-home";
 import { href, parse } from "../../lib/router";
 import { getState, reset, subscribe } from "../../lib/store";
-import { Sidebar } from "../../views/Sidebar";
+import { Sidebar } from "../../views/shell/navigation/Sidebar";
+import { IntegrationDetail } from "../../test/legacy-integration-detail";
 import { lark } from "./module";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -97,12 +98,14 @@ describe("first-class Messages and the optional lark module", () => {
     expect(catalog).not.toHaveBeenCalled();
   });
 
-  it("draws its shortcut row in the Lark connector's section when enabled", async () => {
+  it("draws one shortcut in the unified Lark gateway's display card when enabled", async () => {
     registerModule(counted());
-    act(() => root.render(<SettingsRows place="connectors.lark" />));
+    await act(async () => root.render(<IntegrationDetail target={{ kind: "builtin", id: "lark", manager: "assistant" }} />));
     await vi.waitFor(async () => {
       await flush();
-      expect(host.textContent).toContain(t("lark-homeswitch.moved_label"));
+      const row = t("lark-homeswitch.moved_label");
+      expect(host.querySelector('[data-settings-group="lark-display"]')?.textContent).toContain(row);
+      expect(host.textContent?.split(row)).toHaveLength(2);
     }, { timeout: 10_000 });
     expect(catalog).toHaveBeenCalledTimes(1);
     expect(chunk).toHaveBeenCalledTimes(1);

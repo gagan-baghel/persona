@@ -4,19 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/modapi"
@@ -28,37 +30,34 @@ func TestRoutesAreTheWireOnes(t *testing.T) {
 	needsLarkLayer(t)
 	s := newTestService(t, newFakeHub())
 	got, want := s.Routes(), slices.Concat(assistantwire.Routes, assistantwire.InboxRoutes)
-	if !s.briefingOn() {
-		want = slices.DeleteFunc(want, func(r string) bool { return r == "POST /api/v1/later/{id}/handled" })
-	}
 	if !s.recordingOn() { // the recording module's routes are served only with it (recording.go)
 		want = slices.DeleteFunc(want, func(r string) bool {
-			// Stored photos' list and images are the core's own routes (kb_recording_media.go): they stay.
-			return strings.Contains(r, " /api/v1/recordings") && r != "GET /api/v1/recordings/{id}/photos" &&
-				r != "GET /api/v1/recordings/{id}/photos/{n}"
+			// Stored photos and shared artifacts' lists and images are the core's own routes (kb_recording_media.go): they stay.
+			return strings.Contains(r, " /api/v1/recordings") && r != "GET /api/v1/recordings/{id}/photos" && r != "GET /api/v1/recordings/{id}/photos/{n}" &&
+				r != "GET /api/v1/recordings/{id}/artifacts" && r != "GET /api/v1/recordings/{id}/artifacts/{n}"
 		})
 	}
 	if !s.healthOn() { // the Health module's routes likewise (health_layer.go); Tell Health and workouts stay in the core
 		want = slices.DeleteFunc(want, func(r string) bool {
-			// Every /health route is the module's except the core's own Tell Health (health_tell.go) and workout
-			// upload (workouts.go); the archive routes (assistantwire/health_intake.go) go with the module too.
+			// Every /health route is the module's except the core's own Tell Health (assistant/healthtell) and workout
+			// upload (assistant/workouts); the archive routes (assistantwire/health_intake.go) go with the module too.
 			_, path, _ := strings.Cut(r, " ")
 			return strings.HasPrefix(path, "/api/v1/assistant/health/") &&
 				path != "/api/v1/assistant/health/tell" && path != "/api/v1/assistant/health/workouts"
 		})
 	}
-	if !s.modules.Loaded("weekly-review") { // the weekly review's routes are its module's (internal/modules/weekly-review)
+	if _, bundled := builtinext.LookupProgram("weekly-review"); !bundled {
 		want = slices.DeleteFunc(want, func(r string) bool {
-			return strings.Contains(r, " /api/v1/weekly-review")
+			return strings.Contains(r, " /api/v1/weekly-review") && r != assistantwire.WeeklyReviewsRoute && r != assistantwire.WeeklyReviewRoute
 		})
 	}
-	if !s.modules.Loaded("personal-todos") {
+	if !s.moduleRuntime.Current().Kernel().Loaded("personal-todos") {
 		want = slices.DeleteFunc(want, func(r string) bool {
 			_, path, _ := strings.Cut(r, " ")
 			return strings.HasPrefix(path, modapi.PersonalTodosPath+"/")
 		})
 	}
-	if !s.modules.Loaded("task-workspace") {
+	if !s.moduleRuntime.Current().Kernel().Loaded("task-workspace") {
 		want = slices.DeleteFunc(want, func(r string) bool {
 			_, path, _ := strings.Cut(r, " ")
 			return strings.HasPrefix(path, modapi.TaskWorkspacePath+"/")
@@ -97,54 +96,25 @@ func TestBusErrorKinds(t *testing.T) {
 	}
 }
 
-// The whole snapshot a new connection reports reaches the hub: it is sent once the connection counts as up, not
-// while the hello's answer is still being kept (bus.Client calls OnHello before the connection is up, and a snapshot
-// sent then was refused as offline, so the hub showed nothing of the assistant until its next change).
-func TestBusSnapshotWaitsForTheConnection(t *testing.T) {
-	snapshots := make(chan struct{}, 8)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ws, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			return
-		}
-		conn := bus.NewConn(r.Context(), ws)
-		p := rpc.New("h", conn)
-		p.OnRequest = func(_ context.Context, method string, _ json.RawMessage) (any, error) {
-			switch method {
-			case assistantwire.MethodHello:
-				return map[string]any{}, nil
-			case assistantwire.MethodSnapshot:
-				snapshots <- struct{}{}
-				return map[string]any{}, nil
-			}
-			return nil, &rpc.Error{Code: "not_found", Message: method}
-		}
-		_ = p.Serve(r.Context(), conn)
-	}))
-	defer srv.Close()
-
-	b := NewBusHub(BusOptions{Hub: srv.URL, Token: "jb_x", Logf: testLogf(t)})
-	// Widen the gap between the hello's answer and the connection counting as up, so a snapshot sent in it fails.
-	onHello := b.client.OnHello
-	b.client.OnHello = func(res json.RawMessage) error {
-		err := onHello(res)
-		time.Sleep(100 * time.Millisecond)
-		return err
+// The hub's refusal of a machine another manager owns says so in its data: the read failure is then one that stays until
+// the machine changes hands, while a bare no_device (a machine the hub does not know yet) and an offline machine stay
+// transient.
+func TestBusErrorKeepsTheOtherManagerReason(t *testing.T) {
+	other := json.RawMessage(`{"reason":"` + devicewire.RefusalOtherManager + `"}`)
+	refused := busError(&rpc.Error{Code: assistantwire.CodeNoDevice, Message: "another manager's", Data: other})
+	if !errors.Is(refused, ErrNoDevice) {
+		t.Fatalf("lost its kind: %v", refused)
 	}
-	st := &memStore{}
-	svc := New(Options{Hub: b, Store: func() Store { return st }, Logf: testLogf(t)})
-	ctx, cancel := context.WithCancel(context.Background())
-	served := make(chan error, 1)
-	go func() { served <- b.Serve(ctx, svc) }()
-	defer func() {
-		cancel()
-		<-served
-	}()
-
-	select {
-	case <-snapshots:
-	case <-time.After(5 * time.Second):
-		t.Fatal("no snapshot reached the hub after connecting")
+	if class, key := conversationhistory.ClassifyReadFailure(fmt.Errorf("read: %w", refused)); class != conversationhistory.ReadFailurePermanent || key != devicewire.RefusalOtherManager {
+		t.Fatalf("another manager's machine: class %d key %q", class, key)
+	}
+	for _, err := range []error{
+		&rpc.Error{Code: assistantwire.CodeNoDevice, Message: "no such machine"},
+		&rpc.Error{Code: assistantwire.CodeMachineOffline, Message: "offline", Data: other},
+	} {
+		if class, _ := conversationhistory.ClassifyReadFailure(busError(err)); class != conversationhistory.ReadFailureTransient {
+			t.Fatalf("%v: class %d, want transient", err, class)
+		}
 	}
 }
 
@@ -173,6 +143,16 @@ func TestBusHubUncompressedOnTheHubsMachine(t *testing.T) {
 	}
 }
 
+func TestIntegrationProjectionCapabilityInHello(t *testing.T) {
+	b := NewBusHub(BusOptions{Hub: "http://127.0.0.1:18660", Token: "test-token"})
+	params := b.client.HelloParams().(map[string]any)
+	for _, capability := range []string{assistantwire.CapabilityIntegrationsProjection, assistantwire.CapabilityCatalogV1, assistantwire.CapabilityNavigationTabs} {
+		if !slices.Contains(params["capabilities"].([]string), capability) {
+			t.Fatalf("manager.hello does not advertise %s", capability)
+		}
+	}
+}
+
 // BusHub sends the host's machine_uid in manager.hello, omits pending_restart when false, sends manager.status live on
 // SetPendingRestart changes, and carries pending_restart: true in manager.hello across reconnects.
 func TestBusHubHelloMachineUIDAndPendingRestart(t *testing.T) {
@@ -183,16 +163,11 @@ func TestBusHubHelloMachineUIDAndPendingRestart(t *testing.T) {
 	}
 	hellos := make(chan map[string]any, 4)
 	statuses := make(chan assistantwire.ManagerStatus, 8)
-	var mu sync.Mutex
-	var currentWS *websocket.Conn
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ws, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
 		}
-		mu.Lock()
-		currentWS = ws
-		mu.Unlock()
 		conn := bus.NewConn(r.Context(), ws)
 		p := rpc.New("h", conn)
 		p.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
@@ -225,52 +200,26 @@ func TestBusHubHelloMachineUIDAndPendingRestart(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
 	go func() { served <- b.Serve(ctx, svc) }()
-	defer func() {
-		cancel()
-		<-served
-	}()
+	defer func() { cancel(); <-served }()
 
-	select {
-	case h1 := <-hellos:
-		if h1["machine_uid"] != uid {
-			t.Fatalf("first hello machine_uid = %v, want %q", h1["machine_uid"], uid)
+	checkHello := func(restart bool) {
+		t.Helper()
+		h := recvWithin(t, hellos, 5*time.Second, "missing manager.hello")
+		pending, sent := h["pending_restart"]
+		if h["machine_uid"] != uid || sent != restart || restart && pending != true {
+			t.Fatalf("hello = %v, want machine_uid=%q and pending_restart only on reconnect", h, uid)
 		}
-		if _, has := h1["pending_restart"]; has {
-			t.Fatalf("first hello should omit pending_restart: %v", h1)
+		if err := b.Wait(ctx); err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for first manager.hello")
 	}
-	if err := b.Wait(ctx); err != nil {
-		t.Fatal(err)
-	}
-
+	checkHello(false)
 	b.SetPendingRestart(true)
-	select {
-	case got := <-statuses:
-		if !got.PendingRestart {
-			t.Fatalf("status = %+v, want pending_restart=true", got)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for manager.status true")
+	if got := recvWithin(t, statuses, 5*time.Second, "missing manager.status"); !got.PendingRestart {
+		t.Fatalf("status = %+v, want pending_restart=true", got)
 	}
-
-	// Force a disconnect: the reconnecting manager.hello must carry pending_restart: true and machine_uid.
-	mu.Lock()
-	ws := currentWS
-	mu.Unlock()
-	_ = ws.Close(websocket.StatusGoingAway, "drop")
-	select {
-	case h2 := <-hellos:
-		if h2["machine_uid"] != uid || h2["pending_restart"] != true {
-			t.Fatalf("reconnect hello = %v, want machine_uid=%q pending_restart=true", h2, uid)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for reconnect manager.hello")
-	}
-	if err := b.Wait(ctx); err != nil {
-		t.Fatal(err)
-	}
+	b.Client().Peer().Close(errors.New("reconnect"))
+	checkHello(true)
 
 	b.SetPendingRestart(false)
 	deadline := time.After(5 * time.Second)
@@ -341,4 +290,76 @@ func TestBusCancelsALinkSwitchBeginGivenUp(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the hub's begin was not told the manager gave it up")
 	}
+}
+
+func TestBusUpdatedSourceConsumers(t *testing.T) {
+	hub := newOutboxHub(t)
+	hub.up.Store(true)
+	b := NewBusHub(BusOptions{Hub: hub.srv.URL, Token: "jb_x", Backoff: time.Millisecond})
+	st := newFleetMem()
+	s := New(Options{Hub: b, Store: func() Store { return st }, Modules: []modapi.Module{}})
+	ctx, cancel := context.WithCancel(t.Context())
+	served := make(chan error, 1)
+	go func() { served <- b.Serve(ctx, s) }()
+	t.Cleanup(func() { cancel(); <-served })
+	t.Cleanup(s.stopSuperviseTimers)
+	seq := func() uint64 {
+		s.pubMu.Lock()
+		defer s.pubMu.Unlock()
+		return s.seq
+	}
+	waitFor(t, "initial snapshot", func() bool { return seq() > 0 })
+	h := Hello{Assistant: assistantwire.Placement{MachineID: "a", Machines: []string{"a", "b"}}}
+	update := func() {
+		t.Helper()
+		if err := b.event(ctx, busEvent{name: assistantwire.EventUpdated, params: mustJSON(h)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	update()
+	s.supervise.mu.Lock()
+	s.supervise.pending = map[string]superviseSignal{"held": {Kind: sigStalled, NotBefore: time.Now().Add(time.Hour)}}
+	s.supervise.mu.Unlock()
+	check := func(t *testing.T, deliver func(), watch, resume, schedule bool) {
+		t.Helper()
+		before, _ := s.mcpChanges.Snapshot()
+		s.relays.mu.Lock()
+		s.relays.setup.Record("held", "a", "no_launcher", time.Minute, time.Hour, time.Now())
+		s.relays.mu.Unlock()
+		deliver()
+		after, _ := s.mcpChanges.Snapshot()
+		s.relays.mu.Lock()
+		resumed := s.relays.setup.Len() == 0
+		s.relays.mu.Unlock()
+		s.supervise.mu.Lock()
+		defer s.supervise.mu.Unlock()
+		if (before != after) != watch || resumed != resume || (s.supervise.timer != nil) != schedule {
+			t.Errorf("watch=%t resume=%t schedule=%t", before != after, resumed, s.supervise.timer != nil)
+		}
+		if timer := s.supervise.timer; timer != nil {
+			timer.Stop()
+			s.supervise.timer, s.supervise.timerAt = nil, time.Time{}
+		}
+	}
+	check(t, update, false, false, false)
+	h.Assistant.MachineID = "b"
+	check(t, update, true, true, false)
+	h.Assistant.SupervisionBatchMinutes = ptr(30)
+	check(t, update, false, false, true)
+	t.Run("reconnect", func(t *testing.T) {
+		old := b.conns.Load()
+		reconnect := func() {
+			before := seq()
+			b.Client().Peer().Close(errors.New("reconnect"))
+			waitFor(t, "reconnect snapshot", func() bool { return seq() > before })
+		}
+		// The hub's empty Hello removes both overrides. A repeat only fences discovery.
+		check(t, reconnect, true, true, true)
+		check(t, reconnect, true, false, false)
+		check(t, func() {
+			if err := b.onHello(old, mustJSON(h)); err != nil {
+				t.Fatal(err)
+			}
+		}, false, false, false)
+	})
 }

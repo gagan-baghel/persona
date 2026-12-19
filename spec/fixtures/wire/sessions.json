@@ -326,7 +326,7 @@
     "name": "sessions_summary_model_pick",
     "description": "摘要行保留 model_pick，省略启动器和等待中的切换。",
     "source": [
-      "server/internal/hub/sessions_list.go: runtimeSummary",
+      "server/internal/sessionlist/runtime_summary.go: RuntimeSummary",
       "docs/protocol/protocol.md: Summary rows"
     ],
     "derived": true,

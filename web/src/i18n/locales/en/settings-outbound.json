@@ -23,7 +23,7 @@
   "bound_identity": "Authorized sender",
   "request": "Request one-time approval",
   "pending": "Waiting for your permission card. No setting changes before you approve.",
-  "saved": "Approved setting read back from the server.",
+  "saved": "Approved setting read back from the Persona server.",
   "declined": "Not approved. Nothing changed.",
   "failed": "Could not verify the setting. Refresh before trying again.",
   "failed_or_unknown": "Failed or delivery unknown",
@@ -32,5 +32,7 @@
   "authorized_send": "Authorized automatic send",
   "delivery_pending": "Delivery not yet verified",
   "revocation": "Future automatic sends",
-  "revoke_only": "Revocable. This does not recall messages already sent."
+  "revoke_only": "Revocable. This does not recall messages already sent.",
+  "agent_communication": "Agent communication",
+  "agent_communication_hint": "Allow Agents to communicate on your behalf within scopes authorized in the main chat. Off by default. Changing this setting requires one confirmation on your phone."
 }

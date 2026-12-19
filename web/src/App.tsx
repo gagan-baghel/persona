@@ -1,15 +1,20 @@
 // The feature modules (docs/web/web.md "Modules"): registered before any route is read. Their descriptors only; each
 // module's code and strings load when its page first opens.
 import "./modules";
-import { Suspense, useCallback, useEffect, useId, useRef, useState } from "react";
-import { ApiError, clearTemporaryViewToken, errorText, getToken, handleUnauthorized, isTemporaryViewSession, setToken } from "./lib/api";
+import { Suspense, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
+import { ApiError, clearTemporaryViewToken, errorText, getToken, handleUnauthorized, isTemporaryViewSession, latestHttp401Diagnostics, setToken } from "./lib/api";
 import { isViewLinkToken, openLinkedToken, takeToken } from "./lib/auth";
 import { useCloseOnBack } from "./lib/back-close";
 import { SCRIM_FADE, useLingers } from "./lib/lingers";
+import { PersonalTodosGate, TodosSplitGate } from "./views/TodosSplitGate";
 import { PageBoundary } from "./views/PageBoundary";
 import { PerAssistant } from "./views/PerAssistant";
 import { lazyDialog, OverlayBoundary, useOpened } from "./views/LazyOverlay";
-import { navigationCrumb } from "./lib/error-reports";
+import type { RootOverlay } from "./views/shell/root-overlays";
+import { SidePanel } from "./views/shell/overlays/side-panel-chunks";
+import { navigationCrumb } from "./lib/error-hook";
+import { openFirstScreenGate, openFirstScreenGateForRoute, openRestCatalogGate } from "./lib/first-screen-gate";
+import { needInboxPage } from "./lib/inbox";
 import { lazyPage, preloadPages } from "./lib/lazy-page";
 import type { ToastLiftProps } from "./ui/toast-lift";
 import { drawerA11y, focusBack, useDrawerDrag } from "./lib/drawer";
@@ -21,11 +26,13 @@ import { paneRoute, resolveTab, tabOfSessionLink, tabPagePane } from "./lib/herd
 import { askTeamWorker, isWorker } from "./lib/team";
 import { foldsUnderMachine } from "./lib/child-sessions";
 import { foldsUnder, isSide, sideFoldOn } from "./lib/side-fold";
+import { isAside } from "./lib/conversation-origins";
 import { askSide } from "./lib/side-panel";
 import { resolveSessionLink, sessionLinkRoute, type SessionLink } from "./lib/session-link";
 import { engineSwitchHome } from "./lib/engine-switch";
 import { askSubagentPanel, followChildSession, splitSubagentLink } from "./lib/subagent-link";
 import { href, inWorkView, navigate, onLinkClick, type Route, routePath, stripExtensionState, useRoute, withWorkView } from "./lib/router";
+import { endSplitDrag, readSplitDragPayload, useActiveSplitDrag } from "./lib/split-drag";
 import { agentChatKey, noteChatShown, personaChatKey } from "./lib/recent-chats";
 import { ago, sessionTitle, shortPath } from "./lib/format";
 import type { Session } from "./lib/types";
@@ -34,53 +41,69 @@ import { ConnectionPill } from "./views/ConnectionPill";
 import { NARROW, useKeyboardFrame, useMedia } from "./lib/viewport";
 import { usePhoneNavMode } from "./lib/phone-nav";
 import { connect, disconnect, getState, reset, subscribe, type State, useHubUnreachable, useStore } from "./lib/store";
-import { watchRoster } from "./lib/managers";
-import { useChosenManager } from "./lib/manager-choice";
+import { onMachineTitle } from "./lib/attention-reads";
+import { currentRoster, managerOf, onRoster, watchRoster } from "./lib/managers";
+import { onManagerChoice, shownManager, useChosenManager } from "./lib/manager-choice";
 import { startOutboxRechecks } from "./lib/outbox";
 import { formatDate, t } from "./i18n";
-import { Button, Collapse, cx, EASE, IconButton, Loading, Spinner, Toasts } from "./ui/atoms";
+import { Button, Collapse, cx, EASE, IconButton, Loading, PageLoading, Spinner, toast, Toasts } from "./ui/atoms";
 import { focusables, trapTabIn } from "./ui/overlay";
-import { Empty } from "./views/session/files/empty";
+import { Empty } from "./ui/Empty";
 import { AgentsPage } from "./views/AgentsPage";
-import { ChatView } from "./views/chat/ChatView";
+import { ChatView } from "./views/shell/chat/ChatView";
 import { preloadCloseout } from "./views/chat/closeout-chunks";
-import { PersonaAssistant } from "./views/PersonaAssistant";
-import { NewWorktreeHost } from "./views/NewWorktreeHost";
-import { CloseAgentLauncher } from "./views/CloseAgentLauncher";
-import { CloseSpaceHost } from "./views/CloseSpaceHost";
+import { PersonaAssistant } from "./views/shell/overlays/PersonaAssistant";
+import { NewWorktreeHost } from "./views/shell/overlays/NewWorktreeHost";
+import { CloseAgentLauncher } from "./views/shell/overlays/CloseAgentLauncher";
+import { CloseSpaceHost } from "./views/shell/overlays/CloseSpaceHost";
 import { WorktreeActionsHost } from "./views/WorktreeActions";
 import { openWorktreeActions } from "./lib/worktree-actions";
 import { selectWorkspace } from "./lib/workspace-selection";
-import { setAgentGrouping } from "./lib/sidebar-api";
+import { locateInSidebar, onSidebarLocate, setAgentGrouping, sidebarLocateTarget } from "./lib/sidebar-api";
 import type { WorkspaceTarget } from "./lib/workspace-target";
-import { ForwardHost } from "./views/chat/ForwardHost";
+import { ForwardHost } from "./views/shell/chat/ForwardHost";
 import { onOpenNewAgent, type NewAgentPreset } from "./lib/new-agent";
 import { closeHelp, useHelpOpen } from "./lib/shortcut-help";
 import { closePalette, openPalette, usePalette } from "./lib/palette";
-import { sidebarRail, sidebarShown, useLayout } from "./lib/layout";
+import { revealSidebar, sidebarRail, sidebarShown, useLayout } from "./lib/layout";
 import { useMacChromeMode } from "./lib/mac-chrome";
-import { useSidebarTransition, type MacContourDriver, type SidebarMode } from "./lib/sidebar-transition";
-import { MacBayTools, MacMainContour } from "./views/MacChrome";
+import { useSidebarTransition, type MacContourDriver, type SidebarMode, preloadSidebarMotion } from "./lib/sidebar-transition";
+import { MacBayTools, MacMainContour } from "./views/shell/overlays/MacChrome";
 import { SIDEBAR_LABEL, useShortcuts } from "./lib/use-shortcuts";
-import { Sidebar, SidebarRail } from "./views/Sidebar";
-import { NodePrompt } from "./views/NodePrompt";
+import { Sidebar, SidebarRail } from "./views/shell/navigation/Sidebar";
+import { ShellLive } from "./core/ShellSlots";
+import { IncomingCallHost } from "./views/shell/overlays/IncomingCallHost";
+import { NodePrompt } from "./views/shell/overlays/NodePrompt";
 import { SidebarResize } from "./views/SidebarResize";
 import { SidebarRowHoverHost } from "./views/SidebarRowHover";
-import { closePanel, usePanel } from "./lib/panel";
+import { closePanel, registerSidePanelPreloader, usePanel, useSidePanelHost } from "./lib/panel";
+import { registerTodoTriageLoader } from "./lib/todo-triage-loader";
+import { openMergePRs, supersededFailedStarts, triage } from "./lib/todo-triage";
+import { registerPhoneTabBarView, type PhoneTabBarPreviewProps } from "./ui/phone-preview";
 import { ExtensionNavPage } from "./views/extensions/ExtensionSlots";
 import { useExtensionPlace } from "./lib/extension-slots";
 import { AttentionSignals } from "./lib/attention-signals";
 import { clearDesktopIsland, DesktopIslandSignals } from "./lib/desktop-island";
-import { TextLookupHost } from "./text-lookup/host";
+import { TextLookupHost } from "./views/shell/overlays/TextLookupHost";
 import { openStartPage } from "./lib/start-page";
-import { conversationRoute } from "./lib/conversation-page";
-import { useTrackTitle } from "./lib/tracks";
-import { healthReadOnly } from "./lib/health-archive";
+import { conversationRoute, spacePage } from "./lib/conversation-page";
+import { useTrackTitle } from "./lib/tracks-store";
+import { homeSession } from "./lib/space-name";
+import { healthModuleOff, healthReadOnly } from "./lib/health-archive";
 import { connectModuleHub, moduleExtensionAt, moduleTitle, useModuleStates } from "./core/module-host";
 import { ModuleExtensionPage, ModulePage } from "./core/ModulePage";
 
-// The feature modules follow the hub's hello (its features say which it serves): docs/web/web.md "Modules".
-connectModuleHub(getState, subscribe);
+connectModuleHub(getState, subscribe, {
+  read: (id = shownManager()) => {
+    const manager = managerOf(currentRoster(), id);
+    return manager?.online ? manager.module_features : undefined;
+  },
+  subscribe: (listener) => {
+    const offRoster = onRoster(listener);
+    const offChoice = onManagerChoice(listener);
+    return () => { offRoster(); offChoice(); };
+  },
+});
 
 // The pages a first screen doesn't need load when they are opened (#1996), or as a link to their route is reached
 // (lib/lazy-page.ts); "Chat", Persona and "Overview" stay in the main bundle (the extensions' page too: the sidebar already has
@@ -88,36 +111,50 @@ connectModuleHub(getState, subscribe);
 // The sign-in page is only for a browser that isn't signed in yet (#4603): every load after that would carry it on the
 // first screen for nothing. Its chunk (and its words, the login namespace) loads when it is drawn.
 const Login = lazyPage(() => import("./views/Login").then((m) => m.Login));
+// the folded sidebar unfolding over the page while the pointer rests on the rail (views/shell/overlays/SidebarPeek.tsx)
+// (fetched when a pointer first comes onto the rail, which a peek has to rest on anyway; the idle tier has no room)
+const SidebarPeek: RootOverlay<"SidebarPeek"> = lazyPage(() => import("./views/shell/overlays/SidebarPeek").then((m) => m.default));
 const AgentsView = lazyPage(() => import("./views/agents/AgentsView").then((m) => m.AgentsView), { routes: ["agents"] });
 const AgentArchives = lazyPage(() => import("./views/agents/AgentArchives").then((m) => m.AgentArchives), { routes: ["agent-archives"] });
 const CompareRuns = lazyPage(() => import("./views/CompareRuns").then((m) => m.CompareRuns), { routes: ["compare"] });
+const SplitStage: RootOverlay<"core/shell.split-stage"> = lazyPage(() => import("./views/shell/overlays/SplitStage").then((m) => m.SplitStage), { routes: ["split"] });
 const RequestPage = lazyPage(() => import("./views/RequestPage").then((m) => m.RequestPage), { routes: ["request"] });
 const WorkspaceBoard = lazyPage(() => import("./views/WorkspaceBoard").then((m) => m.WorkspaceBoard), { routes: ["workspace-board"] });
 const Machines = lazyPage(() => import("./views/Machines").then((m) => m.Machines), { routes: ["machines", "machine"] });
 const TerminalPage = lazyPage(() => import("./views/terminal/TerminalPage").then((m) => m.TerminalPage), { routes: ["terminal"] });
-const LarkOAuthReturn = lazyPage(() => import("./views/settings/LarkOAuthReturn").then((m) => m.LarkOAuthReturn), { routes: ["lark-oauth"] });
+const ShellPage = lazyPage(() => import("./views/terminal/ShellPage").then((m) => m.ShellPage), { routes: ["shell"] });
+// Lark opens this callback in a new navigation after authorization.
+const LarkOAuthReturn = lazyPage(() => import("./views/settings/LarkOAuthReturn").then((m) => m.LarkOAuthReturn));
+const AuthorizeBrowser = lazyPage(() => import("./views/AuthorizeBrowser").then((m) => m.AuthorizeBrowser), { routes: ["authorize-browser"] });
+const ExtensionTerminalView = lazyPage(() => import("./views/extensions/ExtensionTerminalView").then((m) => m.ExtensionTerminalView), { routes: ["ext-terminal"] });
 const SubscriptionsPage = lazyPage(() => import("./views/subscriptions/SubscriptionsPage").then((m) => m.SubscriptionsPage), { routes: ["subscriptions"] });
 const SpacePage = lazyPage(() => import("./views/SpacePage").then((m) => m.SpacePage), { routes: ["space"] });
 const Settings = lazyPage(() => import("./views/Settings").then((m) => m.Settings), { routes: ["settings"] });
+const ReviewsPage = lazyPage(() => import("./views/ReviewsPage").then((m) => m.ReviewsPage), { routes: ["review-center"] });
 const SpaceExtensionEntry = lazyPage(() => import("./views/spaces/SpaceExtensionEntry").then((m) => m.SpaceExtensionEntry), { routes: ["track", "track-new"] });
 const Space = lazyPage(() => import("./views/spaces/Space").then((m) => m.Space), { routes: ["track"] });
 const History = lazyPage(() => import("./views/assistant/History").then((m) => m.History), { routes: ["history"] });
 const Profile = lazyPage(() => import("./views/assistant/Profile").then((m) => m.Profile), { routes: ["profile"] });
 const Routines = lazyPage(() => import("./views/assistant/Routines").then((m) => m.Routines), { routes: ["routines"] });
-const Notifications = lazyPage(() => import("./views/Notifications").then((m) => m.Notifications), { routes: ["notifications"] });
 // Overview, the morning glance (#overview): a chunk of its own, fetched at the start when it is the page opened
 const Home = lazyPage(() => import("./views/Home").then((m) => m.Home), { routes: ["home"] });
 const Inbox = lazyPage(() => import("./views/inbox/Inbox").then((m) => m.Inbox), { routes: ["inbox"] });
 const MessagesPage = lazyPage(() => import("./views/messages/Messages").then((m) => m.MessagesPage), { routes: ["messages"] });
 const StarredMessages = lazyPage(() => import("./views/StarredMessages").then((m) => m.StarredMessages), { routes: ["starred"] });
+const PublishedPages = lazyPage(() => import("./views/artifacts/PublishedPages").then((m) => m.PublishedPages), { routes: ["published"] });
+const ArtifactSignIn = lazyPage(() => import("./views/artifacts/ArtifactSignIn").then((m) => m.ArtifactSignIn));
+const FileOpenPage = lazyPage(() => import("./views/FileOpenPage").then((m) => m.FileOpenPage));
+const ReportPage = lazyPage(() => import("./views/ReportPage").then((m) => m.ReportPage));
 const Knowledge = lazyPage(() => import("./views/knowledge/Knowledge").then((m) => m.Knowledge), { routes: ["kb"] });
-const TodosView = lazyPage(() => import("./views/Todos").then((m) => m.TodosView), { routes: ["todos"] });
+const TasksBasicPage = lazyPage(() => import("./views/tasks/TasksBasicPage").then((m) => m.TasksBasicPage), { routes: ["tasks"] });
+const ScopedTasksPage = lazyPage(() => import("./views/TodosLinkPages").then((m) => m.ScopedTasksPage), { listed: false });
 // an address that is no page (lib/router.ts "not-found"): loaded only by one
 const NotFound = lazyPage(() => import("./views/NotFound").then((m) => m.NotFound));
-// Keep the shortcut palette warm. The new-agent dialog loads only when opened.
+
 // A closed side panel is not part of startup. Keep it mounted after first use so its hooks preserve focus and layout.
-const SidePanel = lazyPage(() => import("./views/SidePanel").then((m) => m.SidePanel));
 function SidePanelHost() {
+  useSidePanelHost();
+  useEffect(() => registerSidePanelPreloader(() => { void SidePanel.preload(); }), []);
   const open = Boolean(usePanel());
   if (!useOpened(open)) return null;
   return (
@@ -128,13 +165,21 @@ function SidePanelHost() {
     </OverlayBoundary>
   );
 }
-const Palette = lazyPage(() => import("./views/Palette").then((m) => m.Palette), { idle: true });
+// Keep the shortcut palette warm. The new-agent dialog loads only when opened.
+const Palette: RootOverlay<"core/shell.search-and-command-palette"> = lazyPage(() => import("./views/shell/overlays/Palette").then((m) => m.Palette), { idle: true });
 // Where the toasts sit on a narrow screen (ui/toast-lift.tsx): off the first screen and out of the idle tier, which a
 // wide screen loads too; Shell loads it once the screen is narrow. A load that fails leaves the toasts at the bottom of
 // the page until the next toast tries again.
-const ToastLift = lazyPage(() => import("./ui/toast-lift").then((m) => m.ToastLift));
+const ToastLift: RootOverlay<"ToastLift"> = lazyPage(() => import("./ui/toast-lift").then((m) => m.ToastLift));
 // the phone tab bar (lib/phone-nav.ts) loads only where it is drawn: a narrow screen that chose it
-const PhoneTabBar = lazyPage(() => import("./views/PhoneTabBar").then((m) => m.PhoneTabBar));
+const PhoneTabBar = lazyPage(() => import("./views/shell/navigation/PhoneTabBar").then((m) => m.PhoneTabBar));
+// The settings Interface Layout preview renders the pure view through the public contract; keep the host module lazy.
+const PhoneTabBarPreview = lazyPage(() => import("./views/shell/navigation/PhoneTabBar").then((m) => m.PhoneTabBarView));
+function PhoneTabBarPreviewBridge(props: PhoneTabBarPreviewProps) {
+  const { onNavigate, ...rest } = props;
+  return <PhoneTabBarPreview {...rest} onNavigate={onNavigate ? (event, to) => onNavigate(event, to) : undefined} />;
+}
+registerPhoneTabBarView(PhoneTabBarPreviewBridge);
 function PhoneToasts(props: ToastLiftProps) {
   return (
     <OverlayBoundary open onClose={() => {}}>
@@ -142,9 +187,9 @@ function PhoneToasts(props: ToastLiftProps) {
     </OverlayBoundary>
   );
 }
-const NewAgent = lazyPage(() => import("./views/NewAgent").then((m) => m.NewAgent));
+const NewAgent: RootOverlay<"NewAgent"> = lazyPage(() => import("./views/NewAgent").then((m) => m.NewAgent));
 const StartingAgent = lazyPage(() => import("./views/StartingAgent").then((m) => m.StartingAgent));
-const ShortcutHelpDialog = lazyDialog(() => import("./views/ShortcutHelp").then((m) => m.ShortcutHelp));
+const ShortcutHelpDialog: RootOverlay<"ShortcutHelpDialog"> = lazyDialog(() => import("./views/shell/overlays/ShortcutHelp").then((m) => m.ShortcutHelp));
 // The keyboard opener stays in the eager shell even before this dialog's first load.
 function ShortcutHelp() {
   return <ShortcutHelpDialog open={useHelpOpen()} onClose={closeHelp} />;
@@ -187,42 +232,81 @@ function openWorkspaceInTree(target: WorkspaceTarget) {
   navigate({ name: "agent-list" });
 }
 
-// Developing Persona's To-dos view shadow (features/todos/model/view-shadow.ts) reads today's triage through this
-// module: its recorder can load before App, so importing lib/todo-triage.ts there would split it out of the first
-// screen's chunk (docs/lessons/web.md #10226). The cost is development only: under `npm run dev` an edit to
-// lib/todo-triage.ts changes App's exports, so the page reloads where it used to refresh in place.
-export { openMergePRs, supersededFailedStarts, triage } from "./lib/todo-triage";
+// The recorder in features/tasks/todo-view-shadow.ts can load before App. Bind its triage loader to this same
+// first-screen module so lib/todo-triage.ts stays in the first screen's chunk (docs/lessons/web.md #10226) and the
+// shadow never imports App. The loader hands over the static bindings: a dynamic import of the module would keep every
+// one of its exports on the first screen.
+export { openMergePRs, supersededFailedStarts, triage };
+registerTodoTriageLoader(async () => ({ triage, supersededFailedStarts, openMergePRs }));
+
+// What the desktop app's tray can start (#21379): its own chunk, loaded only in an app that has the bridge's setLive.
+if (typeof window !== "undefined" && window.personaDesktop?.setLive) void import("./lib/desktop-live-offers").then((m) => m.startDesktopOffers());
 
 export function App() {
+  const route = useRoute();
+  const isArtifactSignIn = route.name === "artifact-sign-in";
+  const isFileOpen = route.name === "file-open";
+  const isReport = route.name === "report";
   const [authed, setAuthed] = useState(() => !linked?.token && Boolean(getToken()));
   const [joining, setJoining] = useState(() => Boolean(linked?.token));
   const [linkError, setLinkError] = useState("");
 
   useEffect(() => authed ? startOutboxRechecks() : undefined, [authed]);
-
   useEffect(() => {
-    if (!linked?.token) return;
-    let live = true;
-    const viewLink = isViewLinkToken(linked.token);
-    openLinkedToken(linked.token)
-      .then(() => live && setAuthed(true))
-      .catch((err) => {
-        if (!live) return;
-        const msg = errorText(err);
-        const invalid = (err instanceof ApiError && (err.status === 401 || err.status === 403)) || msg === "invalid token";
-        setLinkError(invalid ? t(viewLink ? "app.view_link_expired" : "app.link_token_invalid") : msg);
-        setAuthed(Boolean(getToken())); // still signed in from before: stay in
-      })
-      .finally(() => live && setJoining(false));
-    return () => {
-      live = false;
-    };
+    if (!authed && !joining) openRestCatalogGate();
+  }, [authed, joining]);
+
+  // One join at a time, shared by the load-time token and hashchange pastes (round-2 review finding 1). A second
+  // token pasted while the first join is in flight is still stripped from the address bar by the hashchange listener;
+  // only the redundant join is skipped here.
+  const joinInFlight = useRef(false);
+  const joinToken = useCallback(async (token: string) => {
+    if (!token || joinInFlight.current) return;
+    joinInFlight.current = true;
+    setLinkError("");
+    setJoining(true);
+    const viewLink = isViewLinkToken(token);
+    try {
+      await openLinkedToken(token);
+      setAuthed(true);
+    } catch (err) {
+      const msg = errorText(err);
+      const invalid = (err instanceof ApiError && (err.status === 401 || err.status === 403)) || msg === "invalid token";
+      const signedIn = Boolean(getToken());
+      if (signedIn && viewLink && invalid) toast(t("app.view_link_expired"), "error");
+      if (!signedIn) setLinkError(invalid ? t(viewLink ? "app.view_link_expired" : "app.link_token_invalid") : msg);
+      setAuthed(signedIn);
+    } finally {
+      joinInFlight.current = false;
+      setJoining(false);
+    }
   }, []);
 
+  // A token link present at load (the module scope already wiped it from the address bar before React ran).
   useEffect(() => {
-    handleUnauthorized(() => {
+    if (!linked?.token) return;
+    void joinToken(linked.token);
+  }, [joinToken]);
+
+  // A token link pasted into the address bar of the already-open sign-in page changes only the fragment (UX review
+  // D7): the module-scope takeToken ran once at load and nothing reloads. Strip the token from the URL BEFORE the
+  // in-flight check so repeated pastes and empty `token=` fragments never leave a credential in the address bar.
+  useEffect(() => {
+    const onHashChange = () => {
+      const taken = takeToken(window.location.href);
+      if (!taken) return;
+      window.history.replaceState(window.history.state, "", taken.rest);
+      void joinToken(taken.token);
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, [joinToken]);
+
+  useEffect(() => {
+    handleUnauthorized((reason = "http_401") => {
       const wasTemporary = isTemporaryViewSession();
-      setToken("");
+      if (reason === "http_401") setToken("", undefined, reason, latestHttp401Diagnostics());
+      else setToken("", undefined, reason);
       reset();
       // and the notch island's agents (#7669), as signing out clears them: not left to the shell's unmount
       clearDesktopIsland();
@@ -241,19 +325,41 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!authed) return;
+    if (!authed || isArtifactSignIn || isFileOpen) return;
     connect();
     // the managers' roster from the start (docs/assistant/managers.md "Clients"): what goes by the default waits for it
     watchRoster();
     return () => disconnect();
-  }, [authed]);
+  }, [authed, isArtifactSignIn, isFileOpen]);
 
   return (
     <>
       {joining ? (
         <Joining />
       ) : authed ? (
-        <Shell onSignIn={exitReadOnlyView} />
+        isArtifactSignIn ? (
+          <PageBoundary page="artifact-sign-in">
+            <Suspense fallback={<PageLoading />}>
+              <ArtifactSignIn returnTo={route.returnTo} onSignIn={exitReadOnlyView} />
+            </Suspense>
+          </PageBoundary>
+        ) : isFileOpen ? (
+          <PageBoundary page="file-open">
+            <Suspense fallback={<PageLoading />}>
+              <FileOpenPage route={route} />
+            </Suspense>
+          </PageBoundary>
+        ) : isReport ? (
+          <PageBoundary page="report">
+            <Suspense fallback={<PageLoading />}>
+              <ReportPage route={route} />
+            </Suspense>
+          </PageBoundary>
+        ) : (
+          <PageBoundary page="shell">
+            <Shell onSignIn={exitReadOnlyView} />
+          </PageBoundary>
+        )
       ) : (
         <PageBoundary page="login">
           <Suspense fallback={<PageLoading />}>
@@ -263,15 +369,6 @@ export function App() {
       )}
       <Toasts lift={PhoneToasts} />
     </>
-  );
-}
-
-// A page whose chunk is still on its way: shown only if that takes a moment, so a quick load does not flash it.
-function PageLoading() {
-  return (
-    <div className="flex h-full items-center justify-center" style={{ animation: "fade-in 150ms ease-out 250ms both" }}>
-      <Loading />
-    </div>
   );
 }
 
@@ -348,6 +445,8 @@ function pageTarget(s: State, route: Route): PageTarget | undefined {
     return { link: undefined, to: "", mid: route.mid, sid: pane?.sid };
   }
   if (route.name !== "session") return undefined;
+  // A page's link: the address, and the machine whose rows it opens.
+  const go = (to: string, mid = route.mid, sid?: string): PageTarget => ({ link: undefined, to, mid, sid });
   // A compact card, explicit standalone page ("Open as page"), or message link opens this conversation directly.
   const exact = (): PageTarget => ({ link: "exact", to: "", mid: route.mid, sid: route.sid });
   // An outbox refusal names the pane to open, even when its chat normally redirects to Assistant or a parent.
@@ -355,18 +454,34 @@ function pageTarget(s: State, route: Route): PageTarget | undefined {
   // Deep link to an embedded subagent (`<parent>@<agent>`): open its parent session + subagent detail panel (#14323).
   const sub = splitSubagentLink(route.sid);
   if (sub) {
-    if (route.at || route.standalone) return exact();
     const parentRow = pageRows(s, route.mid).find((r) => r.session_id === sub.parent);
+    // A stored Health parent whose module is off opens its read-only archive even for a message or standalone link:
+    // the subagent panel has no writer to embed there.
+    if (parentRow?.assistant && parentRow.space && healthReadOnly(parentRow.space)) return go(routePath(spacePage(parentRow.space, sub.parent, route.at)));
+    // Cold start with the module off: wait for the parent row rather than mount the writer chat on a full-UUID link.
+    if (!parentRow && !s.loaded && healthModuleOff(true)) return go("");
+    if (route.at || route.standalone) return exact();
     const dest = parentRow?.assistant
       ? conversationRoute(route.mid, sub.parent, s.sessions, s.assistant, parentRow)
       : { ...route, sid: sub.parent };
-    return { link: undefined, to: routePath(dest), mid: route.mid, sid: undefined, parent: sub.parent, subagent: { mid: route.mid, sid: route.sid } };
+    return { ...go(routePath(dest)), parent: sub.parent, subagent: { mid: route.mid, sid: route.sid } };
   }
   const rows = pageRows(s, route.mid);
   const row = rows.find((r) => r.session_id === route.sid);
+  // Cold start with the Health module off: a full-UUID link settles "exact" below and would mount the writer chat
+  // before the row that proves it a stored Health conversation arrives. Wait for the rows first (#13403).
+  if (!row && !s.loaded && healthModuleOff(true)) return go("");
+  // a Persona conversation's side chat (lib/side-chat.ts): the conversation it was asked from, the side in its Side
+  // sessions panel (landed at a message link's message), as an Agent's side session opens (sideTarget)
+  const asideParent = row && isAside(row) && !route.standalone ? row.folded_under || row.origin_ref : undefined;
+  if (row && asideParent && asideParent !== row.session_id) {
+    const parentRow = rows.find((r) => r.session_id === asideParent);
+    return { ...go(routePath(conversationRoute(route.mid, asideParent, s.sessions, s.assistant, parentRow))), sid: undefined, parent: asideParent, side: row.session_id };
+  }
   // a Persona conversation's `/s/…` link (a push, a copied address): its own page, which draws its plan cards, questions
-  // and tasks; the agent chat here shows none of them
-  if (row?.assistant && !route.at) return { link: undefined, to: routePath(conversationRoute(route.mid, route.sid, s.sessions, s.assistant, row)), mid: route.mid, sid: undefined };
+  // and tasks; the agent chat here shows none of them. A stored Health conversation whose module is off keeps this
+  // move for a message link too: the read-only archive opens at that message, never the writer chat.
+  if (row?.assistant && (!route.at || (row.space && healthReadOnly(row.space)))) return go(routePath(route.at && row.space ? spacePage(row.space, route.sid, route.at) : conversationRoute(route.mid, route.sid, s.sessions, s.assistant, row)));
   // a lead's worker's (#5180): the lead's page, the worker in its Team panel
   const worker = workerTarget(rows, route.mid, row, inWorkView(route));
   if (worker && !route.standalone) return worker;
@@ -377,17 +492,20 @@ function pageTarget(s: State, route: Route): PageTarget | undefined {
   const parent = row ? foldsUnder(row) : undefined;
   const parentMid = row ? foldsUnderMachine(row) : route.mid;
   if (parent && !(parentMid === route.mid && parent === route.sid)) {
-    if (route.at || route.standalone) return exact();
     const parentRow = pageRows(s, parentMid).find((r) => r.session_id === parent);
+    // A Health parent whose module is off keeps the read-only archive even through a folded child's message link.
+    if (parentRow?.assistant && parentRow.space && healthReadOnly(parentRow.space)) return go(routePath(spacePage(parentRow.space, parent, route.at)), parentMid);
+    if (!parentRow && !s.loaded && healthModuleOff(true)) return go("");
+    if (route.at || route.standalone) return exact();
     const dest = parentRow?.assistant
       ? conversationRoute(parentMid, parent, s.sessions, s.assistant, parentRow)
       : withWorkView({ name: "session", mid: parentMid, sid: parent }, inWorkView(route));
-    return { link: undefined, to: routePath(dest), mid: parentMid, sid: undefined, parent, subagent: { mid: route.mid, sid: route.sid } };
+    return { ...go(routePath(dest), parentMid), parent, subagent: { mid: route.mid, sid: route.sid } };
   }
   // an earlier session of a conversation that moved between Claude Code and Codex (#5054): the conversation's own row,
   // whose chat reads that session's stretch in its place
   const home = engineSwitchHome(rows, route.sid);
-  if (home) return route.at ? exact() : { link: undefined, to: routePath(withWorkView({ name: "session", mid: route.mid, sid: home.session_id }, inWorkView(route))), mid: route.mid, sid: undefined };
+  if (home) return route.at ? exact() : go(routePath(withWorkView({ name: "session", mid: route.mid, sid: home.session_id }, inWorkView(route))));
   // an old `/s/…` link of a pane in a tab becomes that tab's `/t/…`
   const tab = tabOfSessionLink(rows, route);
   // a `/s/…` link with only the front of an id (the 8-character ones shown everywhere, #2464): the whole id's link;
@@ -498,6 +616,14 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
   const a11y = drawerA11y(narrow, drawer);
   // folded to its icons on a wide screen (⌘⌥B, kept in this browser); a narrow screen keeps the full drawer
   const rail = !narrow && sidebarRail(layout);
+  const [peek, setPeek] = useState(false);
+  if (peek && !rail) setPeek(false);
+  // folded away by a press or Esc while the pointer is on the rail: it unfolds again only once the pointer has left it
+  const peekMuted = useRef(false);
+  const onPeek = useCallback((on: boolean) => {
+    if (!on) peekMuted.current = false;
+    else if (!peekMuted.current) setPeek(true);
+  }, []);
   const macChrome = useMacChromeMode();
   const macWindowed = macChrome === "windowed" && !narrow;
   const sidebarMode: SidebarMode = rail ? "rail" : sidebarShown(layout) ? "expanded" : "hidden";
@@ -519,6 +645,15 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
   useEffect(() => {
     if (!narrow) setDrawer(false);
   }, [narrow]);
+  // One-click "locate current conversation in sidebar" opens the collapsed rail, exits maximize, or opens the drawer.
+  useEffect(() => onSidebarLocate(() => {
+    if (narrow) {
+      setDrawer(true);
+    } else {
+      setPeek(false);
+      revealSidebar();
+    }
+  }), [narrow]);
   // dragged out and back with a finger anywhere on the page or the drawer (not on a full-screen side panel)
   useDrawerDrag({
     root: shell,
@@ -578,7 +713,42 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
   const workPane = useRef<{ mid: string; sid: string } | undefined>(undefined);
   const reportWorkPane = useCallback((available?: { mid: string; sid: string }) => { workPane.current = available; }, []);
   const workPaneAvailable = (at: { mid: string; sid: string }) => workPane.current?.mid === at.mid && workPane.current?.sid === at.sid;
-  useShortcuts({ route, pane, narrow, toggleDrawer: toggle, closeDrawer: close, workPaneAvailable });
+  const offline = useHubUnreachable();
+  const personaMain = useStore((s) => s.assistant?.main ?? "");
+  const locateTarget = offline ? null
+    : route.name === "persona" ? sidebarLocateTarget({ mid: route.mid ?? "", sid: route.sid ?? "", assistant: true, mainId: personaMain })
+    : pane ? sidebarLocateTarget(pane) : null;
+  useShortcuts({ route, pane, narrow, toggleDrawer: toggle, closeDrawer: close, workPaneAvailable, locateTarget });
+  const locateFromMenu = useEffectEvent(() => {
+    if (locateTarget) locateInSidebar(locateTarget);
+  });
+  useEffect(() => window.personaDesktop?.onLocateInSidebar?.(() => locateFromMenu()), []);
+
+  // Mod+Shift+M opens or exits Split Stage without colliding with reserved browser shortcuts.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.altKey || !e.shiftKey) return;
+      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "m") return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"], [data-shortcut-layer]')) return;
+      e.preventDefault();
+      if (route.name === "split") {
+        navigate({ name: "home" });
+      } else if (pane) {
+        void import("./lib/split-stage")
+          .then((m) => {
+            m.openSessionInSplitStage({ mid: pane.mid, sid: pane.sid });
+            navigate({ name: "split" });
+          })
+          .catch(() => {
+            navigate({ name: "split" });
+          });
+      } else {
+        navigate({ name: "split" });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pane, route.name]);
 
   useEffect(() => setDrawer(false), [route.name, pane ? pane.sid : route.name === "persona" ? route.sid : route.name === "agents" ? route.id : ""]);
   // a session's files / Git belong to that conversation: moving to another page closes them (a link and a task stay),
@@ -587,7 +757,6 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
   const chat = route.name === "persona" ? (route.sid ?? "") : undefined;
   // the conversation on the page goes first among the recently opened ones, ⌘K's first group (#2191): an Agent's, or a
   // Persona conversation (the main one when the page names none); any other page shows none
-  const personaMain = useStore((s) => s.assistant?.main ?? "");
   const personaShown = route.name === "persona" ? (route.sid || personaMain) : "";
   const shownChat = pane ? agentChatKey(pane.mid, pane.sid) : personaShown ? personaChatKey(personaShown) : "";
   useEffect(() => noteChatShown(shownChat), [shownChat]);
@@ -595,6 +764,11 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
   useSessionPanels(at, pane, chat);
 
   const trackTitle = useTrackTitle(route.name === "track" ? route.slug : "");
+  // a computer's home space is My terminals in the tab title too, never the node's label for it
+  const homeSpace = useStore((s) => route.name === "space" && (s.sessions[route.mid] ?? []).some((x) => x.space_name === route.space && homeSession(x)));
+  // the computer a page is about names it in the tab title (#34991)
+  const titleMid = route.name === "machine" || route.name === "space" ? route.mid : "";
+  const titleMachine = useStore((s) => (titleMid ? (s.machines.find((m) => m.id === titleMid)?.name ?? "") : ""));
   const extensionPicked = useChosenManager();
   const extensionSwitchRef = useRef(extensionPicked);
   const switchedExtension = route.name === "extension" && !moduleExtensionAt(route.extension) && extensionSwitchRef.current !== extensionPicked;
@@ -606,13 +780,21 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
   }, [extensionPicked, switchedExtension]);
   const extensionTitle = useExtensionPlace(route.name === "extension" ? route.extension : "", route.name === "extension" ? route.ui : "", extensionPicked ?? undefined)?.title;
   const title =
-    inWorkView(route) || route.name === "terminal" ? t("work-entry.title") : pane ? agentTitle || "Agent" : route.name === "persona" ? "Persona" : route.name === "persona-new" ? t("app.title_new_chat") : route.name === "history" ? t("app.title_history") : route.name === "module" ? moduleTitle(route) ?? t("app.title_home") : route.name === "track" ? trackTitle || t("app.title_space") : route.name === "track-new" ? t("app.title_new_space") : route.name === "profile" ? t("app.title_profile") : route.name === "inbox" ? t("app.title_inbox") : route.name === "messages" ? t("app.title_messages") : route.name === "starred" ? t("starred.title")
-      : route.name === "request" ? t("app.title_request") : route.name === "routines" ? t("app.title_routines") : route.name === "kb" ? t("app.title_kb") : route.name === "workspace-board" ? t("app.title_workspace_board") : route.name === "todos" ? t("app.title_todos") : route.name === "machines" || route.name === "machine" ? t("app.title_machines") : route.name === "space" ? route.space : route.name === "settings" || route.name === "lark-oauth" ? t("app.title_settings")
-      : route.name === "agents" ? t("app.title_agents") : route.name === "agent-list" ? "Agents" : route.name === "agent-archives" ? t("app.title_agent_archives") : route.name === "compare" ? t("app.title_compare_runs") : route.name === "extension" ? extensionTitle || t("app.title_extension") : route.name === "subscriptions" ? t("app.title_subscriptions") : route.name === "not-found" ? t("app.title_not_found") : t("app.title_home");
+    inWorkView(route) || route.name === "terminal" ? t("work-entry.title") : route.name === "shell" ? t("sidebar.nav_shell") : pane ? agentTitle || "Agent" : route.name === "persona" ? "Persona" : route.name === "persona-new" ? t("app.title_new_chat") : route.name === "history" ? t("app.title_history") : route.name === "module" ? moduleTitle(route) ?? t("app.title_home") : route.name === "track" ? trackTitle || t("app.title_space") : route.name === "track-new" ? t("app.title_new_space") : route.name === "profile" ? t("app.title_profile") : route.name === "inbox" ? t("app.title_inbox") : route.name === "messages" ? t("app.title_messages") : route.name === "starred" ? t("starred.title") : route.name === "published" ? t("sidebar.nav_published")
+      : route.name === "request" ? t("app.title_request") : route.name === "routines" ? t("app.title_routines") : route.name === "kb" ? t("app.title_kb") : route.name === "workspace-board" ? t("app.title_workspace_board") : route.name === "todos" ? t("app.title_todos") : route.name === "tasks" ? t("sidebar.nav_tasks") : route.name === "machines" ? t("app.title_machines") : route.name === "machine" ? titleMachine || t("app.title_machines") : route.name === "space" ? onMachineTitle(homeSpace ? t("lib-terminals.my_terminals") : route.space, titleMachine) : route.name === "settings" || route.name === "lark-oauth" ? t("app.title_settings") : route.name === "authorize-browser" ? t("app.title_authorize_browser")
+      : route.name === "agents" ? t("app.title_agents") : route.name === "agent-list" ? "Agents" : route.name === "agent-archives" ? t("app.title_agent_archives") : route.name === "compare" ? t("app.title_compare_runs") : route.name === "split" ? t("app.title_split") : route.name === "extension" ? extensionTitle || t("app.title_extension") : route.name === "ext-terminal" ? route.target : route.name === "subscriptions" ? t("app.title_subscriptions") : route.name === "review-center" ? t("app.title_reviews") : route.name === "not-found" ? t("app.title_not_found") : t("app.title_home");
 
   // never reached the hub: say so with a way to try again, instead of pages loading forever (kept through a retry); the
   // Agents list reads the same flag, so the two always agree
-  const offline = useHubUnreachable();
+  // Publish the route before the sidebar's passive effects start their reads.
+  useLayoutEffect(() => {
+    if (offline) openFirstScreenGate();
+    else {
+      // Selecting Inbox needs its full list even while the page's code is loading.
+      if (route.name === "inbox") needInboxPage();
+      openFirstScreenGateForRoute(route);
+    }
+  }, [offline, route]);
   let main: React.ReactNode;
   if (offline) main = <Offline onToggleSidebar={toggle} trying={conn === "connecting"} />;
   else switch (route.name) {
@@ -641,13 +823,17 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
       main = <History origin={route.origin} onToggleSidebar={toggle} />;
       break;
     case "module":
-      main = <ModulePage key={route.module} route={route} onToggleSidebar={toggle} />;
+      main = (
+        <PersonalTodosGate route={route} onToggleSidebar={toggle}>
+          <ModulePage key={route.module} route={route} onToggleSidebar={toggle} />
+        </PersonalTodosGate>
+      );
       break;
     case "track": {
       // Health's existing data stays in the default panel without its module (including a core-only build), rather
       // than depending on the optional Space Conversations extension or opening an editable new-conversation home.
       const archive = healthReadOnly(route.slug);
-      main = route.sid || route.fresh || archive ? <Space key={`${route.slug}/${route.sid ?? "home"}`} slug={route.slug} sid={route.sid} fresh={route.fresh || archive} onToggleSidebar={toggle} /> : <SpaceExtensionEntry slug={route.slug} />;
+      main = route.sid || route.fresh || archive ? <Space key={`${route.slug}/${route.sid ?? "home"}`} slug={route.slug} sid={route.sid} fresh={route.fresh || archive} at={route.at} onToggleSidebar={toggle} /> : <SpaceExtensionEntry slug={route.slug} />;
       break;
     }
     case "track-new":
@@ -657,7 +843,7 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
       main = <Profile onToggleSidebar={toggle} />;
       break;
     case "inbox":
-      main = <Inbox id={route.id} manager={route.manager} onToggleSidebar={toggle} />;
+      main = <Inbox id={route.id} manager={route.manager} view={route.view} focus={route.focus} onToggleSidebar={toggle} />;
       break;
     case "messages":
       main = <MessagesPage path={route.path} onToggleSidebar={toggle} />;
@@ -665,11 +851,14 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
     case "starred":
       main = <StarredMessages onToggleSidebar={toggle} />;
       break;
+    case "published":
+      main = <PublishedPages initialDraftId={route.draft} onToggleSidebar={toggle} />;
+      break;
+    case "review-center":
+      main = <ReviewsPage selectedId={route.id} onToggleSidebar={toggle} />;
+      break;
     case "routines":
       main = <Routines onToggleSidebar={toggle} />;
-      break;
-    case "notifications":
-      main = <Notifications onToggleSidebar={toggle} />;
       break;
     case "kb":
       main = <Knowledge kind={route.kind} id={route.id} onToggleSidebar={toggle} />;
@@ -678,7 +867,12 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
       main = <WorkspaceBoard onToggleSidebar={toggle} />;
       break;
     case "todos":
-      main = <TodosView selectedId={route.id} directionId={route.direction} manager={route.manager} view={route.view} mode={route.mode} date={route.date} onToggleSidebar={toggle} />;
+      main = <TodosSplitGate route={route} onToggleSidebar={toggle} />;
+      break;
+    case "tasks":
+      main = route.conversation || route.direction
+        ? <ScopedTasksPage route={route} onToggleSidebar={toggle} />
+        : <TasksBasicPage selectedId={route.id} manager={route.manager} onToggleSidebar={toggle} />;
       break;
     case "agents":
       main = <AgentsView key={route.id ?? ""} id={route.id} onToggleSidebar={toggle} />;
@@ -692,12 +886,18 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
     case "compare":
       main = <CompareRuns id={route.id} onToggleSidebar={toggle} />;
       break;
+    case "split":
+      main = <SplitStage onToggleSidebar={toggle} />;
+      break;
     case "machine":
     case "machines":
       main = <Machines onToggleSidebar={toggle} />;
       break;
     case "terminal":
       main = <TerminalPage route={route} onToggleSidebar={toggle} onNewAgent={openNewAgent} />;
+      break;
+    case "shell":
+      main = <ShellPage route={route} onToggleSidebar={toggle} />;
       break;
     case "space":
       main = <SpacePage key={`${route.mid}/${route.workspace ?? route.space}`} workspaceId={route.workspace} mid={route.mid} space={route.space} onToggleSidebar={toggle} />;
@@ -711,14 +911,24 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
     case "lark-oauth":
       main = <LarkOAuthReturn onToggleSidebar={toggle} />;
       break;
+    case "authorize-browser":
+      main = <AuthorizeBrowser requestId={route.request ?? ""} onToggleSidebar={toggle} />;
+      break;
     case "extension":
       // a reserved extension-page id a feature module draws (the health module's water and protein pages, #13176)
       main = moduleExtensionAt(route.extension)
         ? <ModuleExtensionPage key={`${route.extension}/${route.ui}${location.search}`} extension={route.extension} ui={route.ui} onToggleSidebar={toggle} />
         : <ExtensionNavPage key={`${extensionPicked ?? ""}/${route.extension}/${route.ui}`} extension={route.extension} ui={route.ui} state={switchedExtension ? "" : (route.state ?? "")} onToggleSidebar={toggle} />;
       break;
+    case "ext-terminal":
+      main = <ExtensionTerminalView key={`${route.extension}/${route.target}`} extension={route.extension} target={route.target} />;
+      break;
     case "not-found":
-      main = <NotFound onToggleSidebar={toggle} />;
+      main = (
+        <PersonalTodosGate route={route} onToggleSidebar={toggle}>
+          <NotFound onToggleSidebar={toggle} />
+        </PersonalTodosGate>
+      );
       break;
     default:
       main = <Home onToggleSidebar={toggle} />;
@@ -739,6 +949,9 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
         ref={drawerBox}
         id={sidebarId}
         data-sidebar-column
+        // the pointer's approach loads the fold's motion (lib/sidebar-transition.ts), before any press of its button
+        onPointerEnter={preloadSidebarMotion}
+        onFocus={preloadSidebarMotion}
         role={a11y.modal ? "dialog" : undefined}
         aria-modal={a11y.modal || undefined}
         aria-label={a11y.modal ? SIDEBAR_LABEL : undefined}
@@ -768,7 +981,7 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
             )}
             style={leavingSidebar === "expanded" || (sidebarAnimating && sidebarMode === "expanded") ? { width: "var(--sidebar-w, 284px)" } : undefined}
           >
-            <Sidebar active={narrow ? drawer : sidebarMode === "expanded" || leavingSidebar === "expanded"} route={route} onSearch={searchFromSidebar} onNewAgent={openNewAgent} onNavigate={close} workspaceActions={workspaceActions} hideCollapse={macWindowed} />
+            <Sidebar active={narrow ? drawer : sidebarMode === "expanded" || leavingSidebar === "expanded"} opening={sidebarMode === "expanded" && sidebarAnimating} route={route} onSearch={searchFromSidebar} onNewAgent={openNewAgent} onNavigate={close} workspaceActions={workspaceActions} hideCollapse={macWindowed} />
           </div>
         )}
         {!narrow && (sidebarMode === "rail" || leavingSidebar === "rail") && (
@@ -786,8 +999,15 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
                   : "w-full",
             )}
           >
-            <SidebarRail route={route} onSearch={() => openPalette("jump")} onNewAgent={openNewAgent} hideCollapse={macWindowed} />
+            <SidebarRail route={route} onSearch={() => openPalette("jump")} onNewAgent={openNewAgent} hideCollapse={macWindowed} onPeek={onPeek} />
           </div>
+        )}
+        {rail && peek && !sidebarAnimating && (
+          <Suspense fallback={null}>
+            <SidebarPeek onClose={(muted) => { peekMuted.current = muted; setPeek(false); }}>
+              <Sidebar route={route} onSearch={searchFromSidebar} onNewAgent={openNewAgent} workspaceActions={workspaceActions} hideCollapse={macWindowed} />
+            </SidebarPeek>
+          </Suspense>
         )}
         {!narrow && !rail && sidebarShown(layout) && <SidebarResize column={sidebarId} />}
       </div>
@@ -819,6 +1039,8 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
             </Button>
           </div>
         )}
+        {/* a narrow screen has no sidebar on screen: what a module keeps live away from its page is a strip over it (#20622) */}
+        {narrow && <ShellLive place="top" />}
         <Collapse open={conn !== "online" && loaded && !offline} lazy unclipped className="shrink-0">
           <div className="flex justify-center px-4 pt-2 pb-1">
             <ConnectionPill />
@@ -826,13 +1048,17 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
         </Collapse>
         <div className="relative min-h-0 flex-1">
           <PageBoundary page={href(route)}><Suspense fallback={<PageLoading />}><PerAssistant route={route}>{main}</PerAssistant></Suspense></PageBoundary>
+          {!narrow && route.name === "session" && <SingleChatSplitDropDock mid={route.mid} sid={route.sid} />}
         </div>
         {/* Settings › Advanced › Appearance › Phone navigation: Tab bar puts the four main places along the bottom (#16761) */}
         {narrow && phoneNav === "tabs" && <Suspense fallback={null}><PhoneTabBar route={route} /></Suspense>}
       </main>
       {macBay && <MacBayTools bay={macBay} onSearch={() => openPalette("jump")} />}
+      {/* Shell owns the global mounts in DOM order. Anchored overlays stay with their triggers. */}
       <SidebarRowHoverHost />
       <SidePanelHost />
+      {/* an urgent call ringing this page (#20818): nothing until one does */}
+      <IncomingCallHost />
       {paletteOpened && (
         <OverlayBoundary open={palette.open} onClose={closePalette}>
           <Suspense fallback={null}>
@@ -860,6 +1086,80 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
       {window.personaDesktop?.setIslandState && <DesktopIslandSignals />}
       <TextLookupHost />
       <NodePrompt />
+    </div>
+  );
+}
+
+/** Edge drop dock shown ONLY while dragging a sidebar session over a single chat page so users can drag straight into Split Stage. */
+function SingleChatSplitDropDock({ mid, sid }: { mid: string; sid: string }) {
+  const drag = useActiveSplitDrag();
+  const [zone, setZone] = useState<"right" | "bottom" | null>(null);
+
+  useEffect(() => {
+    if (!drag) setZone(null);
+  }, [drag]);
+
+  if (!drag || drag.kind !== "session" || (drag.mid === mid && drag.sid === sid)) return null;
+
+  const dropTo = (region: "right" | "bottom") => (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const payload = readSplitDragPayload(e.dataTransfer);
+    setZone(null);
+    endSplitDrag();
+    if (!payload || payload.kind !== "session") return;
+    void import("./lib/split-stage")
+      .then((m) => {
+        m.splitWithTwoSessions({ mid, sid }, { mid: payload.mid, sid: payload.sid }, region);
+        navigate({ name: "split" });
+      })
+      .catch(() => {
+        navigate({ name: "split" });
+      });
+  };
+
+  return (
+    <div data-chat-split-drop-dock className="pointer-events-none absolute inset-0 z-30">
+      <div
+        data-chat-split-drop="right"
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "move";
+          setZone("right");
+        }}
+        onDragLeave={() => setZone((z) => (z === "right" ? null : z))}
+        onDrop={dropTo("right")}
+        className={cx(
+          "pointer-events-auto absolute inset-y-3 right-3 flex items-center justify-center rounded-card border-2 border-dashed transition-all",
+          zone === "right"
+            ? "w-1/2 border-accent-ink bg-ai-tint backdrop-blur-sm"
+            : "w-32 border-accent-ink/60 bg-surface/90 backdrop-blur-sm",
+        )}
+      >
+        <span className="rounded-control border border-line bg-surface px-2.5 py-1 text-center text-xs font-medium text-ink shadow-card">
+          {t("app.split_drop_right")}
+        </span>
+      </div>
+      <div
+        data-chat-split-drop="bottom"
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "move";
+          setZone("bottom");
+        }}
+        onDragLeave={() => setZone((z) => (z === "bottom" ? null : z))}
+        onDrop={dropTo("bottom")}
+        className={cx(
+          "pointer-events-auto absolute bottom-3 left-3 flex items-center justify-center rounded-card border-2 border-dashed transition-all",
+          zone === "bottom"
+            ? "right-3 h-1/2 border-accent-ink bg-ai-tint backdrop-blur-sm"
+            : "right-40 h-24 border-accent-ink/60 bg-surface/90 backdrop-blur-sm",
+        )}
+      >
+        <span className="rounded-control border border-line bg-surface px-2.5 py-1 text-center text-xs font-medium text-ink shadow-card">
+          {t("app.split_drop_bottom")}
+        </span>
+      </div>
     </div>
   );
 }

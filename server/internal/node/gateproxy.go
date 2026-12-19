@@ -17,17 +17,24 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/actionbatch"
+	"github.com/nwverse/persona/server/internal/execpolicy"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/actionbatchgate"
+	"github.com/nwverse/persona/server/internal/node/larkgateport"
+	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 )
 
 // The command gates' credentials stay in the node (#1317). An assistant process gets, for a gate with Auth, its
@@ -53,12 +60,8 @@ import (
 // passed on. What the command gets is what the API sent, as it came and when it came.
 
 const (
-	// gateGrantFor: how long a call larkCheck let through may take to be sent.
-	gateGrantFor = 10 * time.Minute
 	// gateBodyMax: the most of a JSON body read to match it to the rules and to what was confirmed.
 	gateBodyMax = 4 << 20
-	// gateGrantsMax: grants kept at most (the oldest go first).
-	gateGrantsMax = 256
 	// gateTextMost: the most of a write's words (characters) told to the manager for the ledger.
 	gateTextMost = 4000
 	// gateReplyMax: the most of an answer's body copied to read the message id from; an answer longer than that (or,
@@ -72,16 +75,29 @@ const (
 	gateReportFor = 15 * time.Second
 )
 
+type gateEndpoint interface {
+	serveLarkCLIApproval(http.ResponseWriter, *http.Request, gateKey, string)
+	gatePolicy(context.Context, string) execpolicy.Snapshot
+	gateStore() *execpolicy.PolicyStore
+	matchBatch(context.Context, uint64, string, proto.CommandGate, larkCall, bool) (proto.LarkLetThrough, bool)
+	observeAssistantLarkTransport()
+	isRemoteRuntimeSession(string) bool
+	runtimePeer() *rpc.Peer
+	logf(string, ...any)
+}
+
+func (n *Node) gateStore() *execpolicy.PolicyStore { return &n.policy }
+
 type gateProxy struct {
 	// cur is the Node whose config (credentials, rules) requests go by: the last to use the proxy, the one serving
 	// the hub now.
-	cur atomic.Pointer[Node]
+	cur sessionexec.ConnectionRef[gateEndpoint]
 
 	mu            sync.Mutex
 	ln            net.Listener
 	keys          map[string]gateKey        // key → the gate's command and the conversation its process was started for
 	sessionLeases map[gateSessionKey]string // (session, command) → active key in keys for runtime assistant sessions
-	grants        []gateGrant
+	grants        execpolicy.GrantStore
 	// spaces: the conversations known to be in a space (markSpace). A conversation does not change space, so one
 	// stays in it, and only the ones in a space are kept.
 	spaces map[string]struct{}
@@ -111,21 +127,6 @@ type gateKey struct {
 	remote bool
 }
 
-// gateGrant is a call larkCheck let through, to go once.
-type gateGrant struct {
-	command, method, path, query string
-	account                      string
-	body                         any    // the JSON body confirmed, when bodyBound (nil there is JSON null)
-	bodyBound                    bool   // false: any body (not JSON, cut short, an upload, $… in it)
-	bodyUseNumber                bool   // an edited grant compares JSON numbers without float64 rounding
-	rewriteBody                  []byte // when set, proxy forwards these JSON bytes instead of the matched original body
-	until                        time.Time
-	// session is the conversation larkCheck decided for, and through how it let the call through: what the ledger says
-	// of the write once it has gone out.
-	session string
-	through proto.LarkLetThrough
-}
-
 func newGateProxy() *gateProxy {
 	return &gateProxy{
 		keys:          map[string]gateKey{},
@@ -139,7 +140,7 @@ func (n *Node) existingGates() *gateProxy {
 	if n == nil {
 		return nil
 	}
-	if k := n.keeper; k != nil {
+	if k := n.keeper(); k != nil {
 		k.mu.Lock()
 		p := k.gp
 		k.mu.Unlock()
@@ -156,7 +157,7 @@ func (n *Node) existingGates() *gateProxy {
 // addresses, and a call the next connection's Node lets through is the one they send. Otherwise it is the Node's.
 func (n *Node) gates() *gateProxy {
 	var p *gateProxy
-	if k := n.keeper; k != nil {
+	if k := n.keeper(); k != nil {
 		k.mu.Lock()
 		if k.gp == nil {
 			k.gp = newGateProxy()
@@ -171,7 +172,10 @@ func (n *Node) gates() *gateProxy {
 		p = n.gp
 		n.mu.Unlock()
 	}
-	p.cur.Store(n)
+	// Direct callers without Serve have no logical connection to bind the proxy.
+	if n.logical == nil && p.cur.Load() != n {
+		p.cur.Bind(n)
+	}
 	return p
 }
 
@@ -475,10 +479,11 @@ func (p *gateProxy) close() {
 	}
 	clear(p.keys)
 	clear(p.sessionLeases)
+	p.grants.Clear()
 }
 
 func gateAgentToken(g proto.CommandGate) (string, bool) {
-	if g.PathPrefix != "/agent/v1" || g.Auth == nil || !strings.EqualFold(g.Auth.Header, "Authorization") {
+	if execpolicy.GatePathPrefix(g.PathPrefix) != "/agent/v1" || g.Auth == nil || !strings.EqualFold(g.Auth.Header, "Authorization") {
 		return "", false
 	}
 	token, ok := strings.CutPrefix(gateAuthValue(g.Auth.Value, g.Env), "Bearer ")
@@ -530,87 +535,104 @@ func gateAgentRequestAccount(g proto.CommandGate, r *http.Request) string {
 	return normalizeAgentAccount(account)
 }
 
-// grant lets c, which larkCheck let through for session and the way through says, go once through command's gate.
-func (p *gateProxy) grant(command, session string, c larkCall, through proto.LarkLetThrough) {
-	g := gateGrant{command: command, method: strings.ToUpper(c.Method), path: c.Path, query: gateQueryKey(c.Query), account: c.Account, until: time.Now().Add(gateGrantFor),
-		session: session, through: through}
-	// $ in it: the shell fills it in when the command runs, so the body sent is not the one on the card.
-	if !strings.Contains(c.Body, "$") {
-		var v any
-		if json.Unmarshal([]byte(c.Body), &v) == nil {
-			g.body, g.bodyBound = v, true
+// The adapter knows which shell bodies are literal. Pin every inspectable
+// JSON value and never downgrade ambiguous JSON to a wildcard.
+func (p *gateProxy) issue(snapshot execpolicy.Snapshot, gate proto.CommandGate, session string, c larkCall, through proto.LarkLetThrough, now time.Time) {
+	var match func([]byte) bool
+	if c.BodyLiteral || !strings.Contains(c.Body, "$") {
+		if c.FileBodyAmbiguous {
+			return
+		}
+		if v, ok := decodeGateJSON([]byte(c.Body)); ok {
+			match = matchGateBody(v)
+		} else if !c.FileBodyTruncated && isAmbiguousJSONPayload([]byte(c.Body)) {
+			return
 		}
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.pruneLocked()
-	p.grants = append(p.grants, g)
-	if len(p.grants) > gateGrantsMax {
-		p.grants = p.grants[len(p.grants)-gateGrantsMax:]
+	p.grants.Issue(snapshot, approvedTarget(gate, session, c), match, nil, through, now)
+}
+
+// Rules use the path relative to a gate. The one-use grant covers the
+// complete route that the script is expected to send to the proxy.
+func approvedTarget(gate proto.CommandGate, session string, c larkCall) execpolicy.Target {
+	path := execpolicy.GatePathPrefix(gate.PathPrefix) + c.Path
+	return execpolicy.NewTarget(gate.Command, session, c.Method, path, c.Query, c.Account)
+}
+
+func matchGateBody(confirmed any) func([]byte) bool {
+	return func(body []byte) bool {
+		sent, ok := decodeGateJSON(body)
+		return ok && gateJSONEqual(confirmed, sent)
 	}
 }
 
-// gateQueryKey binds a grant to the confirmed query's semantics. Distinct keys may be reordered, and equivalent
-// escaping may differ; values of a repeated key keep their order, which an API may treat as significant. If either
-// query is malformed, only the same raw bytes match: ParseQuery can return a partial map together with an error.
-func gateQueryKey(raw string) string {
-	q, err := url.ParseQuery(raw)
-	if err != nil {
-		return "raw\x00" + raw
+func (p *gateProxy) take(store *execpolicy.PolicyStore, snapshot execpolicy.Snapshot, k gateKey, c larkCall, body []byte, isJSON bool) (string, proto.LarkLetThrough, []byte, bool) {
+	if !isJSON {
+		body = nil
 	}
-	return "parsed\x00" + q.Encode()
+	return p.grants.Consume(store, snapshot, execpolicy.NewTarget(k.command, k.session, c.Method, c.Path, c.Query, c.Account), k.space || k.remote, body, time.Now())
 }
 
-// take uses up a grant for a request at the address k stands for: its command's gate, the method, path and query, and
-// the body confirmed if one was. A grant of one conversation is not for another's request: when both are known and
-// differ, it stays for its own. A space conversation's address takes only a grant of its own conversation: not one made
-// for no conversation, nor any when it has none. It returns the grant.
-func (p *gateProxy) take(k gateKey, method, path, query, account string, body []byte, isJSON bool) (gateGrant, bool) {
-	var sent any
-	parsed := isJSON && json.Unmarshal(body, &sent) == nil
-	var sentNumbers any
-	numbersParsed, numbersTried := false, false
-	query = gateQueryKey(query)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.pruneLocked()
-	for i, g := range p.grants {
-		if g.command != k.command || g.method != method || g.path != path || g.query != query || g.account != account {
+const gateJSONDepthMax = actionbatch.DepthMax
+
+// isAmbiguousJSONPayload reports whether raw (which already failed decodeGateJSON) is an ambiguous or non-canonical
+// JSON payload rather than ordinary plain text: invalid UTF-8, valid JSON with BOM/format-char prefix, duplicate or
+// case-folded keys, depth > gateJSONDepthMax, lone surrogates, or a JSON value followed by trailing data/tokens.
+func isAmbiguousJSONPayload(raw []byte) bool {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return false
+	}
+	if !utf8.Valid(raw) {
+		return true
+	}
+	trimmed := bytes.TrimLeftFunc(raw, func(r rune) bool { return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) })
+	if len(trimmed) == 0 {
+		return false
+	}
+	if json.Valid(trimmed) {
+		return true
+	}
+	var first any
+	return json.NewDecoder(bytes.NewReader(trimmed)).Decode(&first) == nil
+}
+
+func decodeGateJSON(data []byte) (any, bool) { return actionbatch.DecodeJSON(data) }
+
+// hasNonIdentityContentEncoding reports whether Content-Encoding headers specify any coding other than
+// RFC 9110 "identity" (uncompressed). Non-empty comma-only headers fail closed as opaque.
+func hasNonIdentityContentEncoding(vals []string) bool {
+	for _, v := range vals {
+		if strings.TrimSpace(v) == "" {
 			continue
 		}
-		if (k.space || k.remote) && (k.session == "" || g.session != k.session) {
-			continue
-		}
-		if g.session != "" && k.session != "" && g.session != k.session {
-			continue
-		}
-		candidate, candidateParsed := sent, parsed
-		if g.bodyUseNumber {
-			if !numbersTried {
-				numbersTried = true
-				dec := json.NewDecoder(bytes.NewReader(body))
-				dec.UseNumber()
-				numbersParsed = isJSON && dec.Decode(&sentNumbers) == nil
-				if numbersParsed {
-					var extra any
-					numbersParsed = dec.Decode(&extra) == io.EOF
-				}
+		sawToken := false
+		for _, tok := range strings.Split(v, ",") {
+			tok = strings.TrimSpace(tok)
+			if tok == "" {
+				continue
 			}
-			candidate, candidateParsed = sentNumbers, numbersParsed
+			sawToken = true
+			if !strings.EqualFold(tok, "identity") {
+				return true
+			}
 		}
-		if g.bodyBound && (!candidateParsed || !reflect.DeepEqual(g.body, candidate)) {
-			continue
+		if !sawToken {
+			return true
 		}
-		p.grants = slices.Delete(p.grants, i, i+1)
-		return g, true
 	}
-	return gateGrant{}, false
+	return false
 }
 
-func (p *gateProxy) pruneLocked() {
-	now := time.Now()
-	p.grants = slices.DeleteFunc(p.grants, func(g gateGrant) bool { return now.After(g.until) })
+func inspectableJSONObject(data []byte) bool {
+	v, ok := decodeGateJSON(data)
+	if !ok {
+		return false
+	}
+	_, isObj := v.(map[string]any)
+	return isObj
 }
+
+func gateJSONEqual(a, b any) bool { return actionbatch.EqualJSON(a, b) }
 
 // ServeHTTP is a request of a gated command's (or anything else the assistant runs) to its API.
 func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -619,13 +641,19 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	gk, ok := p.keys[key]
 	p.mu.Unlock()
 	command := gk.command
-	n := p.cur.Load()
+	binding := p.cur.Snapshot()
+	n := binding.Value()
 	if !ok || n == nil {
 		http.NotFound(w, r)
 		return
 	}
-	cfg := n.assistantLarkForGate(r.Context(), command)
-	if n.assistantLarkInvalid() {
+	if command == "lark-cli" {
+		n.serveLarkCLIApproval(w, r, gk, rest)
+		return
+	}
+	snapshot := n.gatePolicy(r.Context(), command)
+	cfg := snapshot.Config()
+	if !snapshot.Verified() {
 		gateRefuse(w, http.StatusServiceUnavailable, i18n.T(i18n.From(r.Context()), "node-larkgate.refresh_unavailable"))
 		return
 	}
@@ -659,34 +687,81 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The call as larkCheck reads `<command> METHOD PATH`: the path past the base, without the gate's prefix.
-	c := larkCall{Gate: gi, Method: strings.ToUpper(r.Method), Path: strings.TrimPrefix(restPath, g.PathPrefix), Query: r.URL.RawQuery,
+	c := larkCall{Gate: gi, Method: strings.ToUpper(r.Method), Path: execpolicy.GateRelativePath(restPath, g.PathPrefix), Query: r.URL.RawQuery,
 		Account: gateAgentRequestAccount(g, r)}
-	if !strings.HasPrefix(c.Path, "/") {
-		c.Path = "/" + c.Path
-	}
 	var body []byte
 	isJSON := false
-	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt == "application/json" || strings.HasSuffix(mt, "+json") {
+	hasEncoding := hasNonIdentityContentEncoding(r.Header.Values("Content-Encoding"))
+	cts := r.Header.Values("Content-Type")
+	jsonCT := false
+	// Reject RFC 2231 '*' continuation parameters (charset*, charset*0) which mime.ParseMediaType silently lets
+	// overwrite params["charset"], as well as any extra parameters beyond optional charset=utf-8/utf8.
+	if !hasEncoding && len(cts) == 1 && !strings.Contains(cts[0], "*") {
+		if mt, params, perr := mime.ParseMediaType(cts[0]); perr == nil && (mt == "application/json" || strings.HasSuffix(mt, "+json")) {
+			cs, hasCS := params["charset"]
+			if (!hasCS || strings.EqualFold(cs, "utf-8") || strings.EqualFold(cs, "utf8")) && (len(params) == 0 || (len(params) == 1 && hasCS)) {
+				jsonCT = true
+			}
+		}
+	}
+	if jsonCT {
 		if body, err = io.ReadAll(io.LimitReader(r.Body, gateBodyMax+1)); err != nil {
 			gateRefuse(w, http.StatusBadRequest, "读不完请求："+err.Error())
 			return
 		}
 		isJSON = len(body) <= gateBodyMax // longer: no rule's body matches it, nor does a body confirmed
 		if isJSON {
-			c.Body = string(body)
+			if len(bytes.TrimSpace(body)) == 0 {
+				c.Body = ""
+			} else if inspectableJSONObject(body) {
+				c.Body = string(body)
+			} else {
+				c.OpaqueBody = true
+			}
 			// All of the body is in hand, so it goes on from here and not from the server's: once the proxy begins to
 			// answer, net/http closes the server's body and a read of it fails, and the transport does read it, past the
 			// body's length, to see that there was no more. Where that read comes after the API's answer has begun, the
 			// failed read closes the connection to the API with the answer half read.
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		} else {
+			c.OpaqueBody = true
 			r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), gateRest(r, len(body))))
 		}
-	} else if r.ContentLength > 0 {
-		// Not read here: it goes on from the server's, to the length it says and no further (see gateRest).
-		r.Body = gateBody{gateRest(r, 0), r.Body}
+	} else {
+		if r.ContentLength > 0 {
+			c.OpaqueBody = true
+		} else if r.Body != nil && r.Body != http.NoBody {
+			var peek [1]byte
+			n, perr := io.ReadFull(r.Body, peek[:])
+			if n > 0 {
+				c.OpaqueBody = true
+				r.Body = gateBody{io.MultiReader(bytes.NewReader(peek[:n]), r.Body), r.Body}
+			} else if perr != nil && perr != io.EOF {
+				gateRefuse(w, http.StatusBadRequest, "读不完请求："+perr.Error())
+				return
+			} else {
+				r.Body = http.NoBody
+				r.ContentLength = 0
+				r.TransferEncoding = nil
+			}
+		}
+		if r.ContentLength > 0 {
+			// Not read here: it goes on from the server's, to the length it says and no further (see gateRest).
+			r.Body = gateBody{gateRest(r, 0), r.Body}
+		}
+	}
+	// Reading a request body can outlive a lease, transport or policy.
+	n.observeAssistantLarkTransport()
+	p.mu.Lock()
+	live, leased := p.keys[key]
+	p.mu.Unlock()
+	if !leased || live != gk || !binding.Current() || n.gateStore().Snapshot().Generation() != snapshot.Generation() {
+		gateRefuse(w, http.StatusServiceUnavailable, i18n.T(i18n.From(r.Context()), "node-larkgate.refresh_unavailable"))
+		return
 	}
 	// How the call was let through, for the ledger once the API has taken it.
+	actual := c
+	actual.Path = restPath
 	session, through := gk.session, proto.LarkLetThrough{}
 	var rewriteBody []byte
 	switch larkDecision(cfg, c) {
@@ -694,29 +769,43 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// A call larkCheck confirmed and a rule allows too (a space or remote runtime conversation confirms what a rule allows)
 		// was let through by the card: it uses up its grant, as a confirmed call does. In a space or remote runtime conversation
 		// a write goes only so: a rule's allow is not the phone's yes.
-		if gr, ok := p.take(gk, c.Method, c.Path, c.Query, c.Account, body, isJSON); ok {
-			session, through, rewriteBody = firstNonEmpty(gr.session, session), gr.through, gr.rewriteBody
+		if owner, proof, rewrite, ok := p.take(n.gateStore(), snapshot, gk, actual, body, isJSON); ok {
+			session, through, rewriteBody = firstNonEmpty(owner, session), proof, rewrite
 		} else if (gk.space || gk.remote || n.isRemoteRuntimeSession(session)) && !larkGateRead(g, c) {
 			gateNeedsPhone(w, command, c)
 			return
-		} else if rule, ok := firstLark(g.Rules, c); ok {
+		} else if rule, ok := firstLarkForGate(g, c); ok {
 			through = proto.LarkLetThrough{Kind: proto.LarkThroughRule, Rule: &rule}
 		}
 	case "deny":
 		gateRefuse(w, http.StatusForbidden, "这个操作按配置不允许（"+c.Method+" "+c.Path+"）。")
 		return
 	default:
-		gr, ok := p.take(gk, c.Method, c.Path, c.Query, c.Account, body, isJSON)
+		if isJSON && !c.OpaqueBody && !gk.space && !gk.remote && actionbatchgate.ExactHTTP(r, g, rest, c.Path, gateAgentAccountHeader(g)) {
+			if proof, ok := n.matchBatch(r.Context(), snapshot.Generation(), session, g, c, true); ok {
+				through = proof
+				break
+			}
+		}
+		owner, proof, rewrite, ok := p.take(n.gateStore(), snapshot, gk, actual, body, isJSON)
 		if !ok {
 			gateNeedsPhone(w, command, c)
 			return
 		}
-		session, through, rewriteBody = firstNonEmpty(gr.session, session), gr.through, gr.rewriteBody
+		session, through, rewriteBody = firstNonEmpty(owner, session), proof, rewrite
 	}
 	if len(rewriteBody) > 0 {
 		body = rewriteBody
 		isJSON = true
-		c.Body = string(body)
+		c.Body = ""
+		c.OpaqueBody = false
+		if len(bytes.TrimSpace(body)) > 0 {
+			if inspectableJSONObject(body) {
+				c.Body = string(body)
+			} else {
+				c.OpaqueBody = true
+			}
+		}
 		if larkDecision(cfg, c) == "deny" {
 			gateRefuse(w, http.StatusForbidden, "这个操作按配置不允许（"+c.Method+" "+c.Path+"）。")
 			return
@@ -724,6 +813,8 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		r.ContentLength = int64(len(body))
 		r.Header.Del("Content-Length")
+		r.Header.Del("Content-Encoding")
+		r.Header.Set("Content-Type", "application/json; charset=utf-8")
 		r.TransferEncoding = nil
 	}
 	sw := &statusWriter{ResponseWriter: w}
@@ -735,7 +826,7 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// before the API answered leaves no 2xx, and whether the API executed the call is not known: nothing is told.
 	defer func() {
 		if sw.status/100 == 2 && !larkGateRead(g, c) {
-			p.reportSent(n, proto.LarkSent{Command: command, Method: c.Method, Path: c.Path, SessionID: session, LetThrough: through}, body, isJSON, sw.reply)
+			p.reportSent(n, proto.LarkSent{Command: command, Method: c.Method, Path: c.Path, SessionID: session, Account: c.Account, LetThrough: through}, body, isJSON && !c.OpaqueBody, sw.reply)
 		}
 	}()
 	if g.Relay {
@@ -888,44 +979,25 @@ func (r *replyCopy) add(b []byte) {
 	r.buf = append(r.buf, b...)
 }
 
-// messageRef is the id of the message the API's answer says the write made: the first non-empty string among
-// data.message_id, data.messageId, message_id and messageId (a gateway's receipt names it one way, the Open Platform's
-// answer another), as the API wrote it (proto.CleanMessageRef: one longer than proto.MessageRefMost characters is none,
-// never a cut one). It is empty when the answer has none, is not JSON, was longer than gateReplyMax (compressed or not),
-// or is compressed in a way other than gzip: the write is told all the same, only without an id. The copy is dropped once
-// it is read.
-func (r *replyCopy) messageRef() string {
+// takeBytes returns the copied (and gunzipped, if gzip-encoded) response body, dropping the buffer once read.
+func (r *replyCopy) takeBytes() []byte {
 	if r == nil {
-		return ""
+		return nil
 	}
 	body := r.buf
 	r.buf = nil
 	if !r.on || r.over || len(body) == 0 {
-		return ""
+		return nil
 	}
 	switch r.encoding {
 	case "", "identity":
+		return body
 	case "gzip", "x-gzip":
-		var ok bool
-		if body, ok = gunzipCapped(body, gateReplyMax); !ok {
-			return ""
-		}
-	default:
-		return ""
-	}
-	var answer map[string]any
-	if json.Unmarshal(body, &answer) != nil {
-		return ""
-	}
-	data, _ := answer["data"].(map[string]any)
-	for _, from := range []map[string]any{data, answer} {
-		for _, key := range []string{"message_id", "messageId"} {
-			if id, _ := from[key].(string); strings.TrimSpace(id) != "" {
-				return proto.CleanMessageRef(id)
-			}
+		if body, ok := gunzipCapped(body, gateReplyMax); ok {
+			return body
 		}
 	}
-	return ""
+	return nil
 }
 
 // gunzipCapped is b gunzipped, which may be at most most bytes; false when it is not gzip or has more. It reads most+1
@@ -953,8 +1025,8 @@ func readCapped(r io.Reader, most int) ([]byte, bool) {
 // message from the copy of the answer's start (replyCopy), and a report that fails is only logged, the write is done all
 // the same. At most gateReportsMax are in flight, the one over waiting up to gateReportWait for a place; a node without
 // a hub has nobody to tell.
-func (p *gateProxy) reportSent(n *Node, s proto.LarkSent, body []byte, isJSON bool, reply *replyCopy) {
-	peer := n.peer
+func (p *gateProxy) reportSent(n gateEndpoint, s proto.LarkSent, body []byte, isJSON bool, reply *replyCopy) {
+	peer := n.runtimePeer()
 	if peer == nil {
 		return
 	}
@@ -963,20 +1035,25 @@ func (p *gateProxy) reportSent(n *Node, s proto.LarkSent, body []byte, isJSON bo
 	select {
 	case p.reporting <- struct{}{}:
 	case <-wait.C:
-		n.logger.Printf("assistant: gate proxy: %s %s: too many reports in flight, not told of it", s.Method, s.Path)
+		n.logf("assistant: gate proxy: %s %s: too many reports in flight, not told of it", s.Method, s.Path)
 		return
 	}
 	go func() {
 		defer func() { <-p.reporting }()
+		var reqJSON []byte
 		if isJSON {
-			s.Text = proto.WrittenText(body, gateTextMost)
+			reqJSON, s.Text = body, proto.WrittenText(body, gateTextMost)
 		}
-		s.MessageRef = reply.messageRef()
-		body = nil // the call below can take a while: the request body is let go of, as messageRef let go of the copy of the answer
+		respBody := reply.takeBytes()
+		s.MessageRef = larkgateport.ExtractGateMessageRef(respBody)
+		if s.DocRef == "" && (s.Method == http.MethodPost || s.Method == http.MethodPut || s.Method == http.MethodPatch) {
+			s.DocRef = larkgateport.ExtractGateDocRef(s.Path, reqJSON, respBody)
+		}
+		body, reqJSON, respBody = nil, nil, nil // release request and response copies before the RPC
 		ctx, cancel := context.WithTimeout(context.Background(), gateReportFor)
 		defer cancel()
 		if err := peer.Call(ctx, proto.MethodLarkSent, s, nil); err != nil { // never the words it said
-			n.logger.Printf("assistant: gate proxy: telling the manager of %s %s: %v", s.Method, s.Path, err)
+			n.logf("assistant: gate proxy: telling the manager of %s %s: %v", s.Method, s.Path, err)
 		}
 	}()
 }
@@ -1015,11 +1092,15 @@ func gateRefuse(w http.ResponseWriter, status int, msg string) {
 // runnerGateSocket serves the existing credential-owning policy proxy over a
 // private local socket. Runner retries dialing it, never a dispatched API call.
 func (n *Node) runnerGateSocket(id string) (string, func(), error) {
-	root := filepath.Join(n.dir, "run", "runners")
-	if err := os.MkdirAll(root, 0700); err != nil {
+	// The path goes through noderunner's AF_UNIX length resolution, so an over-long data directory maps to the
+	// same deterministic short root the runner and cleanup use.
+	socket, err := noderunner.GatePath(n.dir, id)
+	if err != nil {
 		return "", nil, err
 	}
-	socket := filepath.Join(root, id+".gate")
+	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
+		return "", nil, err
+	}
 	ln, err := osproc.Listen("unix", socket)
 	if err != nil {
 		return "", nil, err
@@ -1078,6 +1159,12 @@ func (p *gateProxy) restoreLeases(session string, leases []runnerGateLease) (fun
 				p.spaces = map[string]struct{}{}
 			}
 			p.spaces[session] = struct{}{}
+		}
+		if l.Remote {
+			if p.remotes == nil {
+				p.remotes = map[string]struct{}{}
+			}
+			p.remotes[session] = struct{}{}
 		}
 		keys = append(keys, l.Key)
 	}

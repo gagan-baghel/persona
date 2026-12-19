@@ -31,9 +31,12 @@ func (fakeWire) header() http.Header                { return http.Header{} }
 func (fakeWire) audio([]byte) any                   { return map[string]any{"type": "fake.audio"} }
 func (fakeWire) text(s string) any                  { return map[string]any{"type": "fake.text", "text": s} }
 func (fakeWire) say(s, _ string) []any              { return []any{map[string]any{"type": "fake.say", "text": s}} }
-func (fakeWire) acks() bool                         { return false } // it takes everything in at once
-func (fakeWire) close() any                         { return map[string]any{"type": "fake.close"} }
-func (fakeWire) outputRate(in int) int              { return in }
+func (fakeWire) quietContext(s string) []any {
+	return []any{map[string]any{"type": "fake.context", "text": s}}
+}
+func (fakeWire) acks() bool            { return false } // it takes everything in at once
+func (fakeWire) close() any            { return map[string]any{"type": "fake.close"} }
+func (fakeWire) outputRate(in int) int { return in }
 
 // start says whether the session only reads texts aloud (speak.go: the stand-in then says them as audio too) or asks
 // for text-only output (external TTS calls: the stand-in echoes text-only output and emits only fake.line text, never
@@ -152,6 +155,8 @@ func (f *fakeLink) Write(ctx context.Context, _ websocket.MessageType, p []byte)
 		if m.Final { // what the model would speak about; a quiet one stays quiet
 			return f.emit(ctx, map[string]any{"type": "fake.line", "text": m.Text})
 		}
+	case "fake.context":
+		return nil
 	case "fake.close":
 		return f.CloseNow()
 	}

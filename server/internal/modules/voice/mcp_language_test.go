@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"cmp"
 	"encoding/json"
 	"github.com/coder/websocket"
 	"net/http"
@@ -66,7 +67,7 @@ func TestVoiceDeclaresLocalizedMCPToolsUpstream(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, tool := range tools {
-				if tool.Description != prompts.Tool(tool.Name, lang).Description {
+				if tool.Description != prompts.Tool(cmp.Or(toolPrompts[tool.Name], tool.Name), lang).Description {
 					t.Fatalf("upstream %s language mismatch", tool.Name)
 				}
 			}

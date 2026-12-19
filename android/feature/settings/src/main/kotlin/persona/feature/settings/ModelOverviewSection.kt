@@ -8,7 +8,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
@@ -40,10 +39,12 @@ internal fun LazyListScope.effectiveOverviewSection(
     res: Resources,
     catalog: ModelCatalog,
     activeProfile: ModelProfile?,
+    roleDispatchSupported: Boolean,
     resettingPurposeId: String?,
     onResetOverride: (ModelPurpose) -> Unit,
 ) {
     val entries = effectiveOverviewItems(res, catalog.purposes, catalog.providers)
+        .filter { !roleDispatchSupported || it.slot != EffectiveOverviewSlot.NewAgent }
     val presetNames = activeProfile?.tiers?.keys?.sorted().orEmpty()
     val presetsSummary = when {
         activeProfile == null -> res.getString(R.string.settings_model_profiles_none_active)
@@ -66,12 +67,13 @@ internal fun LazyListScope.effectiveOverviewSection(
                         append(" · ")
                         append(entry.resolvedText.ifEmpty { stringResource(R.string.settings_src_state_not_configured) })
                     }
-                    Row(
+                    // The reset button sits under the text, not beside it: its label never wraps and can be as wide
+                    // as the card, and a Row measures it first and leaves the text a one-character column.
+                    Column(
                         modifier = Modifier.fillMaxWidth().testTag("overview-slot-${overviewSlotTag(entry.slot)}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+                        verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
                     ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
                             Text(
                                 text = summaryLine,
                                 style = PersonaTheme.type.callout,

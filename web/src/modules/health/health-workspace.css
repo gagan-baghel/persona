@@ -1,0 +1,387 @@
+.health-workspace {
+  container: health-workspace / inline-size;
+  height: 100%;
+}
+
+.health-workspace-layout {
+  position: relative;
+  display: flex;
+  height: 100%;
+  min-width: 0;
+}
+
+.health-chat {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.health-chat-content {
+  flex: 1;
+  min-height: 0;
+}
+
+.health-starter {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  width: 100%;
+  max-width: 52rem;
+  margin-inline: auto;
+  padding: var(--spacing, .25rem);
+}
+
+.health-starter > :last-child {
+  margin-block-start: auto;
+}
+
+.health-empty {
+  display: grid;
+  flex: 1;
+  align-content: center;
+  justify-items: center;
+  gap: .75rem;
+  min-height: 0;
+  overflow: auto;
+  padding: 1rem;
+  text-align: center;
+  color: var(--ink-2);
+  font-size: .875rem;
+  overflow-wrap: anywhere;
+}
+
+.health-empty h2,
+.health-dashboard-header h2 {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.health-summary,
+.health-dashboard-toggle,
+.health-disclosure,
+.health-history-row {
+  align-items: center;
+  gap: .5rem;
+  color: var(--ink);
+  font-size: .8125rem;
+}
+
+.health-summary,
+.health-dashboard-toggle {
+  justify-content: center;
+}
+
+.health-summary {
+  display: none;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  min-height: 2.75rem;
+  width: 100%;
+  border-bottom: 1px solid var(--line);
+  padding: .25rem .75rem;
+  background: var(--inset);
+  font-variant-numeric: tabular-nums;
+}
+
+.health-summary span {
+  display: inline-flex;
+  align-items: center;
+  gap: .125rem;
+}
+
+.health-summary svg {
+  flex-shrink: 0;
+}
+
+.health-dashboard-toggle {
+  display: flex;
+  flex-shrink: 0;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: var(--radius-control);
+}
+
+.health-dashboard {
+  display: flex;
+  flex: 0 0 21rem;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-inline-start: 1px solid var(--line);
+  background: var(--page);
+}
+
+.health-workspace[data-dashboard="closed"] .health-dashboard {
+  display: none;
+}
+
+.health-dashboard-header {
+  display: flex;
+  min-height: 3.5rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 1rem;
+  border-bottom: 1px solid var(--line);
+  font-size: .875rem;
+}
+
+.health-dashboard-body {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 1rem;
+}
+
+.health-ring-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .5rem;
+}
+
+.health-ring-grid > :only-child {
+  grid-column: 1 / -1;
+}
+
+.health-disclosure,
+.health-history-row {
+  display: flex;
+  width: 100%;
+  min-height: 2.75rem;
+  padding-inline: .75rem;
+  text-align: start;
+}
+
+.health-resources > div + div,
+.health-history-row + .health-history-row {
+  border-top: 1px solid var(--line);
+}
+
+.health-disclosure span,
+.health-history-row span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.health-disclosure:hover,
+.health-dashboard-toggle:hover,
+.health-history-row:hover {
+  background: var(--hover);
+}
+
+.health-resource-content,
+.health-management {
+  padding: .5rem .75rem;
+}
+
+.health-resource-content > section {
+  margin-block-start: .75rem;
+}
+
+.health-privacy {
+  display: grid;
+  gap: .75rem;
+  color: var(--ink-2);
+  font-size: .8125rem;
+}
+
+.health-privacy dt {
+  margin-block-start: .5rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.health-privacy ul {
+  padding-inline-start: 1rem;
+  list-style: disc;
+}
+
+@container health-workspace (width >= 1280px) {
+  .health-dashboard {
+    flex-basis: 25rem;
+  }
+}
+
+@container health-workspace (width < 1024px) {
+  .health-workspace[data-dashboard="default"] .health-dashboard {
+    display: none;
+  }
+
+  .health-dashboard {
+    position: absolute;
+    z-index: 20;
+    inset-block: 0;
+    inset-inline-end: 0;
+    width: 23rem;
+    box-shadow: var(--shadow-overlay);
+  }
+}
+
+@container health-workspace (width < 768px) {
+  .health-summary {
+    display: flex;
+  }
+
+  .health-dashboard-toggle {
+    display: none;
+  }
+
+  .health-dashboard {
+    width: 100%;
+    border-inline-start: 0;
+  }
+
+  .health-dashboard-header {
+    padding-inline: .75rem;
+  }
+}
+
+/* The Health trial has its own width so the existing workspace keeps its saved presentation. */
+@container health-workspace (width >= 1024px) {
+  .health-workspace[data-enhanced] .health-dashboard {
+    flex-basis: min(clamp(24rem, 36cqi, 30rem), calc(100cqi - 560px));
+  }
+}
+
+.health-workspace[data-enhanced] .health-dashboard-header {
+  gap: var(--spacing);
+}
+
+.health-workspace[data-enhanced] .health-dashboard-header h2 {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.health-workspace[data-enhanced] .health-dashboard-body:not([hidden]) {
+  overflow-wrap: anywhere;
+}
+
+.health-dashboard-body[hidden] {
+  display: none;
+}
+
+.health-strength-layout {
+  display: grid;
+  gap: calc(var(--spacing) * 3);
+  min-width: 0;
+}
+
+.health-strength-priority,
+.health-strength-recent,
+.health-intake-row {
+  min-width: 0;
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.health-strength-priority,
+.health-strength-recent {
+  padding-block: calc(var(--spacing) * 2);
+}
+
+.health-strength-priority h3,
+.health-strength-recent h3 {
+  font-size: var(--text-card-title);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.health-strength-priority {
+  border: 1px solid var(--line);
+}
+
+.health-strength-priority button,
+.health-strength-recent button:not([aria-label]) {
+  white-space: normal;
+}
+
+.health-strength-more {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing);
+  width: 100%;
+  min-height: 2.75rem;
+  padding-inline: calc(var(--spacing) * 4);
+  font-size: var(--text-meta);
+  color: var(--ink-2);
+}
+
+.health-strength-shortcuts,
+.health-intake-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing);
+}
+
+.health-strength-shortcuts > button {
+  flex: 1 1 auto;
+}
+
+.health-strength-priority button,
+.health-strength-shortcuts > button,
+.health-dashboard button.health-dashboard-action,
+.health-intake-actions > button {
+  min-block-size: 2.75rem;
+  min-inline-size: 2.75rem;
+  height: auto;
+  white-space: normal;
+}
+
+.health-overview-link,
+.health-intake-link {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 2.75rem;
+  border-radius: var(--radius-control);
+  color: var(--accent-ink);
+}
+
+.health-overview-link {
+  padding-inline: calc(var(--spacing) * 2);
+  font-size: var(--text-meta);
+}
+
+.health-overview-link:hover,
+.health-intake-link:hover,
+.health-strength-more:hover {
+  background: var(--hover);
+}
+
+.health-intake-list {
+  display: grid;
+  gap: calc(var(--spacing) * 2);
+}
+
+.health-intake-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--spacing) * 2);
+  padding: calc(var(--spacing) * 2);
+}
+
+.health-intake-link {
+  min-width: 0;
+  padding-inline: calc(var(--spacing) * 2);
+  color: var(--ink);
+}
+
+/* Persona View rows and labels can grow in the dashboard as browser text size increases. */
+:is(.health-strength-layout, [data-health-detail]) button > .min-w-0 > .truncate,
+:is(.health-strength-layout, [data-health-detail]) button > .truncate,
+.health-strength-recent .truncate {
+  white-space: normal;
+}
+
+:is(.health-strength-layout, [data-health-detail]) button .line-clamp-2 {
+  display: block;
+}

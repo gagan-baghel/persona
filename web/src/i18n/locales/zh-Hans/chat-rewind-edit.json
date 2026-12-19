@@ -24,6 +24,7 @@
   "version_prev": "上一版本",
   "version_next": "下一版本",
   "history_banner": "正在查看历史版本（{current}/{total}）· 只读",
+  "history_banner_uncounted": "正在查看历史版本 · 只读",
   "history_loading": "正在加载历史版本…",
   "history_load_failed": "无法加载历史版本：{error}",
   "history_retry": "重试",

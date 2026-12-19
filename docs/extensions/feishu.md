@@ -27,7 +27,7 @@ Three optional hub integrations: Lark gateway (third-party user-authenticated we
 | Moments links | `LarkMomentsCard` / `LarkMomentsPostView` | Shared-post preview opens one post / comments; no browsable feed |
 | User-related Moments | Inbox via extension, formerly hub inbox_moments.go; knowledge | Comments on own post, replies / mentions: one event per post, AI sorting / comment drafts, Send posts comment back (`docs/assistant/inbox.md` “Moments”) |
 | Other links | `LinkSheet` WebView | Minutes / events / tasks / approvals in in-app web cards |
-| AI Lark tools | Hub, `server/internal/lark` / assistant `lark_api` | Read-only search / read messages, docs, Moments, calendar, Minutes as context |
+| AI Lark tools | With the Lark gateway extension: its skill and MCP `lark_chats` / `lark_messages` / `lark_search`; without a gateway: official lark-cli through the assistant's `lark-cli` wrapper and the read-only `larkcli` connector (`larkcli_chats` / `larkcli_messages` / `larkcli_search` in `server/internal/modules/lark/connector/larkcli`; `server/internal/lark` holds only the hub config) | Read-only search / read messages, docs, Moments, calendar, Minutes as context |
 | Persona in Lark | Bot (`docs/extensions/bots.md`) | DM self-built bot = main chat; extra Persona entry, not copied Lark feature |
 
 `FeishuLinks.route(_:)` routes docs→`.doc`, Moments `…/client/moments/detail?postId=`→`.momentsPost`, others nil→web. `FeishuRoute` only chat / doc / profile / momentsPost, destinations from individual messages / links.
@@ -96,6 +96,7 @@ Gateway x-multi-account `GET /agent/v1/accounts`; choose account via gateway hea
 - Event hit ID <eventId>:<instance start>; `calendar/event/:id` only prefix before colon.
 
 ### Documents
+- With `lark_docs` alone (#22873), iOS opens Feishu docx and wiki links in the native reader by requesting `format=json` directly. Document details, comments and media downloads require the gateway.
 - `documents/read?url=&format=markdown`;403 `DOCUMENT_EXPORT_FORBIDDEN` /422 `DOCUMENT_FORMAT_UNSUPPORTED` → `format=json` ProseMirror tree. Base / files / boards Open in Lark. Also `documents/header`, `documents/reader/info`, `documents/ai-summary` (read-only cache), `documents/comments`.
 - Markdown export fixed start # Title + `[Source](<url>)`; images absolute gateway URLs rewritten to `/api/v1/lark/raw/documents/…`.
 - Each list item separate `bulletList` / `orderedList`, continue numbering across siblings. Table colwidth pixels; implement rowspan placeholders. `FeishuDocRenderer.swift` / PersonaTests/FeishuDocsTests.swift.

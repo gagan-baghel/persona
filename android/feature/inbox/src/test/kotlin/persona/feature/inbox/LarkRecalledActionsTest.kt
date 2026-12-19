@@ -90,10 +90,10 @@ class LarkRecalledActionsTest {
     @Test fun aRecalledMessageKeptTakesNoReactionReplyOrCardWrite() {
         show(message("d", "我先撤回这句", recalled = true))
         longPress("我先撤回这句")
-        rule.onNode(hasText("拷贝")).assertExists()
+        rule.onNode(hasText("复制")).assertExists()
         rule.onNode(hasContentDescription("更多表情")).assertDoesNotExist()
         rule.onNode(hasText("👍")).assertDoesNotExist()
-        rule.onNode(hasContentDescription("表情回复")).assertDoesNotExist()
+        rule.onNode(hasContentDescription("表情")).assertDoesNotExist()
         rule.onNodeWithText("1 条回复").assertDoesNotExist()
         rule.onNodeWithText("确认d").assertIsNotEnabled()
     }
@@ -102,7 +102,7 @@ class LarkRecalledActionsTest {
         show(message("a", "下午三点的会挪到四点", recalled = false))
         rule.onNodeWithText("确认a").assertIsEnabled()
         rule.onNodeWithText("1 条回复").assertExists()
-        rule.onNode(hasContentDescription("表情回复")).assertExists()
+        rule.onNode(hasContentDescription("表情")).assertExists()
         longPress("下午三点的会挪到四点")
         rule.onNode(hasContentDescription("更多表情")).assertExists()
     }

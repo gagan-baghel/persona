@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        PICO OS 6.3 launches spatial apps through a translucent, title-less activity; any other launcher theme
+        (opaque, AppCompat, Material) crashes at start. Keep this parent (ManifestThemeTest).
+    -->
+    <style name="Theme.SpatialApp" parent="android:Theme.Translucent.NoTitleBar.Fullscreen" />
+</resources>

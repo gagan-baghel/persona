@@ -1,24 +1,32 @@
 """The iOS development build (#10713): the switch that leaves the watch app and the share extension out, the line a lean
 build prints when the branch changes what it leaves out, and the commit stamp that runs only in Release. The project
 checks need xcodegen (skipped without it); the rest reads the scripts or runs them in disposable git repositories."""
+import errno
 import json
 import os
 from pathlib import Path
 import plistlib
 import re
 import shutil
+import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 APPLE = ROOT / 'apple'
 SWITCH = 'PERSONA_LEAN_DEV_BUILD'
-# What the iPhone app depends on in every build, in project.yml's order, and what only the whole build adds.
+# What the iPhone app depends on in every build, in project.yml's order, and what only the whole build adds. A package
+# that gives the app more than one product is listed once per product, as package/product.
 ALWAYS = ['LiveCommunicationKit.framework', 'PersonaWire', 'PersonaWidgets', 'PersonaNotify', 'MarkdownUI', 'BeautifulUI',
-          'PersonaSSH', 'PersonaKit', 'PersonaCore', 'MarqueeGlow', 'PersonaScreenKit', 'PersonaInputKit',
-          'PersonaModuleAPI']
+          'PersonaSSH', 'PersonaKit', 'PersonaCore', 'PersonaTerminalVT', 'MarqueeGlow', 'PersonaScreenKit',
+          'PersonaInputKit', 'PersonaModuleAPI', 'PersonaNavigationSchedules', 'PersonaIntegrations', 'PersonaAgentSwitch',
+          'TasksKernel/TasksKernel', 'TasksKernel/PersonalTodos', 'TasksKernel/TaskWorkspace']
 WHOLE_ONLY = ['PersonaWatch', 'PersonaShare']
 # Scripts that run `xcodegen generate` on a spec other than apple/project.yml, which the switch does not touch.
 OTHER_PROJECTS = {
@@ -59,8 +67,14 @@ def dump(**switches):
     return json.loads(out)
 
 
+def dependency_name(dependency):
+    if 'package' in dependency and dependency.get('product'):
+        return f"{dependency['package']}/{dependency['product']}"
+    return dependency.get('target') or dependency.get('package') or dependency.get('sdk')
+
+
 def dependencies(project, target='Persona'):
-    return [d.get('target') or d.get('package') or d.get('sdk') for d in project['targets'][target]['dependencies']]
+    return [dependency_name(d) for d in project['targets'][target]['dependencies']]
 
 
 @unittest.skipUnless(shutil.which('xcodegen'), 'needs xcodegen')
@@ -106,9 +120,61 @@ class LeanDevBuildCallersTests(unittest.TestCase):
         self.assertEqual([p for p in listed if not p.startswith('scripts/test/')], ['scripts/app/sim.sh'])
 
     def test_sim_sh_builds_lean_unless_asked_for_the_watch(self):
-        sim = (ROOT / 'scripts/app/sim.sh').read_text()
-        self.assertIn('--with-watch) LEAN=NO', sim)
-        self.assertIn('PERSONA_LEAN_DEV_BUILD=$LEAN xcodegen generate', sim)
+        launcher = ROOT / 'scripts/app/sim.sh'
+        with tempfile.TemporaryDirectory(prefix='persona-sim-caller-') as temporary:
+            root = Path(temporary)
+            script = root / 'scripts/app/sim.sh'
+            core_scripts = root / 'native/app-core/scripts'
+            # These commands are created in the fixture and never read from the source tree.
+            stubs = {
+                root / 'scripts/persona_config.py': '',
+                root / 'scripts/persona_identity.py': '',
+                core_scripts / 'build-apple.sh': '#!/bin/bash\nexit 0\n',
+                script.with_name('sim-boot.sh'): '#!/bin/bash\nprintf "%s\\n" "$1"\n',
+                root / 'bin/xcodegen': '''#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import sys
+
+call = {
+    "args": sys.argv[1:],
+    "lean": os.environ.get("PERSONA_LEAN_DEV_BUILD"),
+    "slot": os.environ.get("PERSONA_HEAVY_SLOT_HELD", "").partition(":")[0],
+}
+Path("xcodegen-call.json").write_text(json.dumps(call))
+sys.exit(37)
+''',
+            }
+            for path, contents in stubs.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(contents)
+                path.chmod(0o755)
+            shutil.copyfile(launcher, script)
+            shutil.copyfile(ROOT / 'scripts/heavy_slot.py', root / 'scripts/heavy_slot.py')
+            for executable in ('dirname', 'python3'):
+                (root / 'bin' / executable).symlink_to(shutil.which(executable))
+            apple = root / 'apple'
+            apple.mkdir()
+            capture = apple / 'xcodegen-call.json'
+            # Stop at generation. Only the fixture tools are on PATH, with an isolated slot directory.
+            env = {
+                'PATH': str(root / 'bin'),
+                'SIM': 'fixture-sim',
+                'PERSONA_XCODE_RUNNER': str(root / 'unused-runner'),
+                'PERSONA_HEAVY_SLOT_DIR': str(root / 'slots'),
+                'PERSONA_HEAVY_SLOT_TIMEOUT': '0',
+            }
+            for args, lean in (([], 'YES'), (['--with-watch'], 'NO')):
+                with self.subTest(args=args):
+                    capture.unlink(missing_ok=True)
+                    result = subprocess.run(['/bin/bash', str(script), *args], env=env,
+                                            capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 37, result.stderr)
+                    self.assertEqual(json.loads(capture.read_text()),
+                                     {'args': ['generate', '-q'], 'lean': lean, 'slot': 'xcode'})
+
+        sim = launcher.read_text()
         self.assertIn('build-apple.sh --simulator', sim)
         # The launch arguments still reach the app, without the flag.
         self.assertIn('${ARGS[@]+"${ARGS[@]}"}', sim)
@@ -121,7 +187,7 @@ class LeanDevBuildCallersTests(unittest.TestCase):
                 self.assertIn('build-apple.sh', text)
                 self.assertNotIn('--simulator', text)
 
-    def test_apple_ci_keeps_the_simulator_only_core_in_the_ios18_lane(self):
+    def test_apple_ci_keeps_simulator_only_core_slices_in_simulator_only_lanes(self):
         text = (ROOT / 'scripts/ci/apple.sh').read_text()
         # The block that builds PersonaCore, whichever lane's branch comes first (the vision lane's since #19557).
         found = re.search(r'^if \[ "\$LANE" = [\w-]+ \]; then\n  ci_run \'Build PersonaCore.*?^fi$',
@@ -130,14 +196,18 @@ class LeanDevBuildCallersTests(unittest.TestCase):
         block = found.group()
         # Execute the real lane branch, replacing only its build runner with argument capture.
         runner = 'ci_run() { shift 2; printf "%s\\n" "$@"; }\n'
-        for lane in ('all', 'ios', 'ios18', 'packages', 'ios-build', 'ios-core-only', 'vision'):
+        for lane in ('all', 'ios', 'ios18', 'ios-terminal', 'packages', 'ios-build', 'ios-core-only', 'vision'):
             with self.subTest(lane=lane):
-                result = subprocess.run(['bash', '-eu', '-c', runner + block],
+                result = subprocess.run([host_bash.bash(), '-eu', '-c', runner + block],
                                         env=dict(os.environ, LANE=lane, SOURCE='/fixture'),
                                         capture_output=True, text=True, timeout=30, check=True)
-                expected = ['/fixture/native/app-core/scripts/build-apple.sh']
-                if lane in ('ios18', 'vision'):
-                    expected.append('--simulator')
+                # Each native core the app links (PersonaCore, then the terminal VT parser since #27469), every slice
+                # unless the lane only runs on a simulator.
+                expected = []
+                for core in ('app-core', 'terminal-vt'):
+                    expected.append(f'/fixture/native/{core}/scripts/build-apple.sh')
+                    if lane in ('ios18', 'ios-terminal', 'vision'):
+                        expected.append('--simulator')
                 self.assertEqual(result.stdout.splitlines(), expected)
 
     def test_every_other_caller_of_xcodegen_generates_the_whole_project(self):
@@ -226,8 +296,9 @@ class LeanBuildNoteTests(unittest.TestCase):
     """scripts/app/lean-build-note.sh in a disposable repository with an origin/main."""
 
     def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix='persona-lean-note-'))
-        self.addCleanup(shutil.rmtree, self.root)
+        temporary = tempfile.TemporaryDirectory(prefix='persona-lean-note-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
         (self.root / 'scripts/app').mkdir(parents=True)
         shutil.copy2(ROOT / NOTE, self.root / NOTE)
         for path in ('apple/Shared/Hub.swift', 'apple/PersonaWatch/Watch.swift', 'apple/PersonaWatchWidgets/Face.swift',
@@ -254,7 +325,7 @@ class LeanBuildNoteTests(unittest.TestCase):
         self.git('commit', '-q', '-m', message)
 
     def note(self):
-        run = subprocess.run(['bash', str(self.root / NOTE)], capture_output=True, text=True, timeout=30)
+        run = subprocess.run([host_bash.bash(), str(self.root / NOTE)], capture_output=True, text=True, timeout=30)
         self.assertEqual((run.returncode, run.stderr), (0, ''))
         self.assertLessEqual(len(run.stdout.splitlines()), 1)
         return run.stdout
@@ -312,7 +383,7 @@ class LeanBuildNoteTests(unittest.TestCase):
         command = out.rstrip().split('check them with ', 1)[1]
         self.assertTrue(command.startswith('(eval "$(python3 scripts/persona_config.py env)" && '
                                            'python3 scripts/heavy_slot.py run --kind xcode -- xcodebuild '), command)
-        self.assertEqual(subprocess.run(['bash', '-n', '-c', command], capture_output=True, timeout=30).returncode, 0)
+        self.assertEqual(subprocess.run([host_bash.bash(), '-n', '-c', command], capture_output=True, timeout=30).returncode, 0)
 
     def test_a_wire_package_change_names_the_whole_build(self):
         # The watch app, its widgets and the share extension link PersonaWire too (#11250).
@@ -338,6 +409,39 @@ class LeanBuildNoteTests(unittest.TestCase):
         self.write('apple/Shared/Hub.swift', 'two\n')
         self.git('update-ref', '-d', 'refs/remotes/origin/main')
         self.assertEqual(self.note(), '')
+
+    def test_cleanup_removes_readonly_git_objects_when_unlink_refuses_readonly(self):
+        real_unlink = os.unlink
+
+        def windows_like_unlink(path, *, dir_fd=None):
+            st = (
+                os.stat(path, follow_symlinks=False)
+                if dir_fd is None
+                else os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
+            )
+            if not stat.S_ISLNK(st.st_mode) and not (st.st_mode & stat.S_IWRITE):
+                raise PermissionError(errno.EACCES, 'Access is denied', os.fspath(path))
+            if dir_fd is None:
+                return real_unlink(path)
+            return real_unlink(path, dir_fd=dir_fd)
+
+        case = LeanBuildNoteTests('test_without_origin_main_it_stays_quiet')
+        case.setUp()
+        scratch_root = case.root
+        try:
+            objects = [p for p in (scratch_root / '.git' / 'objects').rglob('*') if p.is_file()]
+            self.assertTrue(objects, 'expected scratch repository to contain loose git objects')
+            for obj in objects:
+                obj.chmod(0o444)
+            with mock.patch.object(os, 'unlink', side_effect=windows_like_unlink):
+                self.assertTrue(case.doCleanups())
+            self.assertFalse(scratch_root.exists())
+        finally:
+            if scratch_root.exists():
+                for item in scratch_root.rglob('*'):
+                    if item.is_file():
+                        item.chmod(item.stat().st_mode | stat.S_IWRITE)
+                shutil.rmtree(scratch_root, ignore_errors=True)
 
 
 @unittest.skipUnless(shutil.which('xcodegen') and shutil.which('git'), 'needs xcodegen and git')
@@ -366,7 +470,7 @@ class CommitStampTests(unittest.TestCase):
             env = {k: v for k, v in os.environ.items() if k != 'PERSONA_STAMP_COMMIT'}
             env.update(SRCROOT=str(root / 'apple'), TARGET_BUILD_DIR=str(root / 'build'),
                        INFOPLIST_PATH='Persona.app/Info.plist', CONFIGURATION=configuration, **settings)
-            run = subprocess.run(['bash', '-e', '-c', script], cwd=root / 'apple', env=env, capture_output=True,
+            run = subprocess.run([host_bash.bash(), '-e', '-c', script], cwd=root / 'apple', env=env, capture_output=True,
                                  text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             return head, before, plist.read_bytes()

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -53,8 +52,12 @@ func serveDirectHandoffLink(t *testing.T, hub *sshTestHub, w http.ResponseWriter
 	if _, b, err := c.Read(r.Context()); err != nil || json.Unmarshal(b, &hello) != nil || hello.Type != "hello" {
 		return
 	}
-	sendJSON(t, c, `{"type":"endpoints","hub_name":"home"}`)
-	sendJSON(t, c, `{"type":"node","online":true}`)
+	if err := c.Write(r.Context(), websocket.MessageText, []byte(`{"type":"endpoints","hub_name":"home"}`)); err != nil {
+		return
+	}
+	if err := c.Write(r.Context(), websocket.MessageText, []byte(`{"type":"node","online":true}`)); err != nil {
+		return
+	}
 	hc := sshHubConn{hello: hello, conn: c, ended: make(chan struct{})}
 	hub.links <- hc
 	for {
@@ -67,18 +70,18 @@ func serveDirectHandoffLink(t *testing.T, hub *sshTestHub, w http.ResponseWriter
 
 func writeDirectHandoffConfig(t *testing.T, hub *sshTestHub, direct *httptest.Server) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "link.json")
-	if err := Update(path, func(c *Config) error {
-		*c = Config{
-			Hub: "h1", Machine: "laptop", FP: hub.pin, Token: "jd_ssh",
-			Endpoints: []Endpoint{{URL: direct.URL, Kind: "lan"}},
-			SSH:       &SSH{Server: "user@example.com", Target: hub.target, Always: false},
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	path := newConfigPath(t)
+	saveTestConfig(t, path, Config{
+		Hub: "h1", Machine: "laptop", FP: hub.pin, Token: "jd_ssh",
+		Endpoints: []Endpoint{{URL: direct.URL, Kind: "lan"}},
+		SSH:       &SSH{Server: "user@example.com", Target: hub.target, Always: false},
+	})
 	return path
+}
+
+func startHandoffRun(path, bin string, logf func(string, ...any)) (chan Status, context.CancelFunc, <-chan struct{}) {
+	return startReportingRun(Options{Path: path, SSHBin: bin, PairCheck: 30 * time.Millisecond,
+		DirectRetryEvery: 40 * time.Millisecond, Logf: logf}, 128)
 }
 
 func stopDirectHandoffRun(t *testing.T, cancel context.CancelFunc, done <-chan struct{}) {
@@ -96,7 +99,7 @@ func TestDirectRecoveryKeepsSSHWhenWebSocketFails(t *testing.T) {
 	hub := newSSHTestHub(t, "")
 	var health, refused atomic.Int32
 	refusedRequest := make(chan struct{}, 16)
-	direct := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	direct := newHandoffServer(t, hub, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/health":
 			health.Add(1)
@@ -108,31 +111,12 @@ func TestDirectRecoveryKeepsSSHWhenWebSocketFails(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
-	direct.TLS = hub.srv.TLS.Clone()
-	direct.StartTLS()
-	t.Cleanup(direct.Close)
-	if pinOf(direct) != hub.pin {
-		t.Fatal("direct endpoint does not have the pinned hub key")
-	}
+	})
+	requireThat(t, pinOf(direct) == hub.pin, "direct endpoint does not have the pinned hub key")
 	path := writeDirectHandoffConfig(t, hub, direct)
-	status := make(chan Status, 128)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = Run(ctx, Options{
-			Path: path, SSHBin: ssh.bin, PairCheck: 30 * time.Millisecond, DirectRetryEvery: 40 * time.Millisecond,
-			Status: func(s Status) {
-				select {
-				case status <- s:
-				default:
-				}
-			},
-		})
-	}()
+	status, cancel, done := startHandoffRun(path, ssh.bin, nil)
 	t.Cleanup(func() { stopDirectHandoffRun(t, cancel, done) })
-	waitFor(t, status, func(s Status) bool { return s.State == "connected" && s.Kind == KindSSH })
+	waitFor(t, status, connectedVia(KindSSH))
 	sshLink := <-hub.links
 
 	// The initial direct failure happened before SSH started. Require two more refused WebSocket requests from the
@@ -149,14 +133,9 @@ func TestDirectRecoveryKeepsSSHWhenWebSocketFails(t *testing.T) {
 			t.Fatalf("direct recovery did not make repeated WebSocket attempts (health=%d, refused=%d)", health.Load(), refused.Load())
 		}
 	}
-	select {
-	case <-sshLink.ended:
-		t.Fatal("working SSH link ended after a direct WebSocket failure")
-	default:
-	}
-	if got := len(ssh.runs()); got != 1 {
-		t.Fatalf("SSH process count = %d, want 1", got)
-	}
+	requireOpen(t, sshLink.ended, "working SSH link ended after a direct WebSocket failure")
+	got := len(ssh.runs())
+	requireThat(t, got == 1, "SSH process count = %d, want 1", got)
 }
 
 func TestDirectRecoveryAdoptsAcceptedSocket(t *testing.T) {
@@ -168,20 +147,16 @@ func TestDirectRecoveryAdoptsAcceptedSocket(t *testing.T) {
 	dialStarted := make(chan struct{}, 1)
 	releaseAccept := make(chan struct{})
 	acceptedConn := make(chan *websocket.Conn, 1)
-	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(releaseAccept) }) }
+	release := sync.OnceFunc(func() { close(releaseAccept) })
 	var sshLink sshHubConn
-	direct := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	direct := newHandoffServer(t, hub, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == Path {
 			if !allow.Load() {
 				http.Error(w, "websocket route unavailable", http.StatusServiceUnavailable)
 				return
 			}
 			dialed.Add(1)
-			select {
-			case dialStarted <- struct{}{}:
-			default:
-			}
+			trySend(dialStarted, struct{}{})
 			<-releaseAccept
 			// After the 101 is written the client can adopt the socket and close SSH
 			// while this handler is still returning from websocket.Accept.
@@ -199,83 +174,37 @@ func TestDirectRecoveryAdoptsAcceptedSocket(t *testing.T) {
 			return
 		}
 		hub.srv.Config.Handler.ServeHTTP(w, r)
-	}))
-	direct.TLS = hub.srv.TLS.Clone()
-	direct.StartTLS()
-	t.Cleanup(direct.Close)
+	})
 	path := writeDirectHandoffConfig(t, hub, direct)
-	status := make(chan Status, 128)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = Run(ctx, Options{
-			Path: path, SSHBin: ssh.bin, PairCheck: 30 * time.Millisecond, DirectRetryEvery: 40 * time.Millisecond,
-			Status: func(s Status) {
-				select {
-				case status <- s:
-				default:
-				}
-			},
-		})
-	}()
+	status, cancel, done := startHandoffRun(path, ssh.bin, nil)
 	t.Cleanup(func() {
 		release()
 		stopDirectHandoffRun(t, cancel, done)
 	})
-	waitFor(t, status, func(s Status) bool { return s.State == "connected" && s.Kind == KindSSH })
+	waitFor(t, status, connectedVia(KindSSH))
 	sshLink = <-hub.links
 	allow.Store(true)
-	select {
-	case <-dialStarted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("direct recovery did not dial the WebSocket")
-	}
-	select {
-	case <-sshLink.ended:
-		t.Fatal("working SSH link ended before the direct WebSocket was accepted")
-	default:
-	}
+	receiveWithin(t, dialStarted, 5*time.Second, "direct recovery did not dial the WebSocket")
+	requireOpen(t, sshLink.ended, "working SSH link ended before the direct WebSocket was accepted")
 	release()
 	waitFor(t, status, func(s Status) bool {
 		return s.State == "connected" && s.Kind == "lan" && s.Address == direct.URL
 	})
 	// The connected status is published by the client. Join the server-side
 	// observations before asserting which connection sent the hello.
-	var directLink sshHubConn
-	select {
-	case directLink = <-hub.links:
-	case <-time.After(5 * time.Second):
-		t.Fatal("adopted direct socket did not serve its hello")
-	}
+	directLink := receiveWithin(t, hub.links, 5*time.Second, "adopted direct socket did not serve its hello")
 	select {
 	case c := <-acceptedConn:
-		if directLink.conn != c {
-			t.Fatal("hello arrived on a different socket than the accepted direct candidate")
-		}
+		requireThat(t, directLink.conn == c, "hello arrived on a different socket than the accepted direct candidate")
 	case <-time.After(5 * time.Second):
 		t.Fatal("direct candidate was not accepted")
 	}
-	if got := dialed.Load(); got != 1 {
-		t.Fatalf("direct recovery WebSocket dials = %d, want the one adopted candidate", got)
-	}
-	if got := accepted.Load(); got != 1 {
-		t.Fatalf("accepted direct WebSockets = %d, want 1", got)
-	}
-	if oldEndedBeforeAccept.Load() {
-		t.Fatal("working SSH link ended before the direct WebSocket was accepted")
-	}
-	if directLink.hello.Address != direct.URL {
-		t.Fatalf("adopted direct hello address = %q, want %q", directLink.hello.Address, direct.URL)
-	}
-	select {
-	case <-sshLink.ended:
-	case <-time.After(5 * time.Second):
-		t.Fatal("SSH link stayed open after direct recovery")
-	}
-	if got := len(ssh.runs()); got != 1 {
-		t.Fatalf("SSH process count = %d, want 1", got)
-	}
+	requireEqual(t, dialed.Load(), 1)
+	requireEqual(t, accepted.Load(), 1)
+	requireThat(t, !oldEndedBeforeAccept.Load(), "working SSH link ended before the direct WebSocket was accepted")
+	requireEqual(t, directLink.hello.Address, direct.URL)
+	receiveWithin(t, sshLink.ended, 5*time.Second, "SSH link stayed open after direct recovery")
+	requireEqual(t, len(ssh.runs()), 1)
 }
 
 func TestDirectRecoveryCancellationClosesUnadoptedCandidate(t *testing.T) {
@@ -285,7 +214,7 @@ func TestDirectRecoveryCancellationClosesUnadoptedCandidate(t *testing.T) {
 	var accepted atomic.Int32
 	acceptedCh := make(chan struct{}, 1)
 	candidateEnded := make(chan struct{}, 1)
-	direct := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	direct := newHandoffServer(t, hub, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == Path {
 			if !allow.Load() {
 				http.Error(w, "websocket route unavailable", http.StatusServiceUnavailable)
@@ -298,85 +227,185 @@ func TestDirectRecoveryCancellationClosesUnadoptedCandidate(t *testing.T) {
 			return
 		}
 		hub.srv.Config.Handler.ServeHTTP(w, r)
-	}))
-	direct.TLS = hub.srv.TLS.Clone()
-	direct.StartTLS()
-	t.Cleanup(direct.Close)
+	})
 	path := writeDirectHandoffConfig(t, hub, direct)
-	status := make(chan Status, 128)
 	handoffStarted := make(chan struct{})
 	releaseHandoff := make(chan struct{})
 	var handoffOnce, releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(releaseHandoff) }) }
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = Run(ctx, Options{
-			Path: path, SSHBin: ssh.bin, PairCheck: 30 * time.Millisecond, DirectRetryEvery: 40 * time.Millisecond,
-			Status: func(s Status) {
-				select {
-				case status <- s:
-				default:
-				}
-			},
-			Logf: func(format string, args ...any) {
-				if strings.Contains(fmt.Sprintf(format, args...), "direct hub reachable again") {
-					handoffOnce.Do(func() {
-						close(handoffStarted)
-						<-releaseHandoff
-					})
-				}
-			},
-		})
-	}()
+	status, cancel, done := startHandoffRun(path, ssh.bin, func(format string, args ...any) {
+		if strings.Contains(fmt.Sprintf(format, args...), "direct hub reachable again") {
+			handoffOnce.Do(func() {
+				close(handoffStarted)
+				<-releaseHandoff
+			})
+		}
+	})
 	t.Cleanup(func() {
 		release()
 		stopDirectHandoffRun(t, cancel, done)
 	})
-	waitFor(t, status, func(s Status) bool { return s.State == "connected" && s.Kind == KindSSH })
+	waitFor(t, status, connectedVia(KindSSH))
 	sshLink := <-hub.links
 	allow.Store(true)
-	select {
-	case <-handoffStarted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("direct candidate did not reach the handoff")
-	}
+	receiveWithin(t, handoffStarted, 5*time.Second, "direct candidate did not reach the handoff")
 	select {
 	case <-acceptedCh:
 	case <-time.After(5 * time.Second):
 		t.Fatalf("direct candidate was not accepted before the handoff (accepted=%d)", accepted.Load())
 	}
-	if got := accepted.Load(); got != 1 {
-		t.Fatalf("accepted direct candidates at handoff = %d, want 1", got)
-	}
-	select {
-	case <-sshLink.ended:
-		t.Fatal("SSH link ended before the winning direct candidate was handed off")
-	default:
-	}
+	got := accepted.Load()
+	requireThat(t, got == 1, "accepted direct candidates at handoff = %d, want 1", got)
+	requireOpen(t, sshLink.ended, "SSH link ended before the winning direct candidate was handed off")
 	cancel()
 	release()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Run did not stop after cancellation during direct handoff")
-	}
-	select {
-	case <-candidateEnded:
-	case <-time.After(5 * time.Second):
-		t.Fatal("unadopted winning direct candidate leaked after cancellation")
-	}
-	select {
-	case <-sshLink.ended:
-	case <-time.After(5 * time.Second):
-		t.Fatal("cancellation did not close the SSH link")
-	}
+	receiveWithin(t, done, 5*time.Second, "Run did not stop after cancellation during direct handoff")
+	receiveWithin(t, candidateEnded, 5*time.Second, "unadopted winning direct candidate leaked after cancellation")
+	receiveWithin(t, sshLink.ended, 5*time.Second, "cancellation did not close the SSH link")
 	runs := ssh.runs()
-	if len(runs) != 1 {
-		t.Fatalf("SSH process count = %d, want 1", len(runs))
+	requireEqual(t, len(runs), 1)
+	for _, run := range ssh.allRuns() {
+		waitCondition(t, 5*time.Second, "SSH process cleanup after cancelled handoff", func() bool {
+			return !osproc.AliveMine(run.PID)
+		})
 	}
-	waitCondition(t, 5*time.Second, "SSH process cleanup after cancelled handoff", func() bool {
-		return !osproc.AliveMine(runs[0].PID)
+}
+
+type reviewBlockingIdleTransport struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (t *reviewBlockingIdleTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, context.Canceled
+}
+
+func (t *reviewBlockingIdleTransport) CloseIdleConnections() {
+	close(t.started)
+	<-t.release
+}
+
+func TestReviewDirectWinnerIsNotOrphanedWhenOldReadAlreadyReturned(t *testing.T) {
+	hub := newSSHTestHub(t, "")
+	directAccepted := make(chan *websocket.Conn, 1)
+	directEnded := make(chan struct{}, 1)
+	direct := newHandoffServer(t, hub, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != Path {
+			http.NotFound(w, r)
+			return
+		}
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		directAccepted <- c
+		if _, _, err := c.Read(context.Background()); err != nil {
+			directEnded <- struct{}{}
+		}
 	})
+	t.Cleanup(func() {
+		select {
+		case c := <-directAccepted:
+			c.CloseNow()
+		default:
+		}
+	})
+
+	path := writeDirectHandoffConfig(t, hub, direct)
+	cfg, err := Load(path)
+	requireNoError(t, err)
+	oldServerConn := make(chan *websocket.Conn, 1)
+	oldServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		oldServerConn <- c
+		_, _, _ = c.Read(context.Background())
+	}))
+	t.Cleanup(oldServer.Close)
+	oldClient, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(oldServer.URL, "http")+Path, nil)
+	requireNoError(t, err)
+	t.Cleanup(func() { _ = oldClient.CloseNow() })
+	oldPeer := <-oldServerConn
+
+	transport := &reviewBlockingIdleTransport{started: make(chan struct{}), release: make(chan struct{})}
+	old := &link{
+		conn:    oldClient,
+		ep:      Endpoint{Kind: KindSSH},
+		streams: &http.Client{Transport: transport},
+		token:   cfg.Token,
+	}
+	logStarted := make(chan struct{})
+	releaseLog := make(chan struct{})
+	var logOnce, cleanupOnce sync.Once
+	releaseLogFn := func() { logOnce.Do(func() { close(releaseLog) }) }
+	releaseCleanupFn := func() { cleanupOnce.Do(func() { close(transport.release) }) }
+	t.Cleanup(releaseLogFn)
+	t.Cleanup(releaseCleanupFn)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	type serveResult struct {
+		handoff *directHandoff
+		err     error
+	}
+	serveDone := make(chan serveResult, 1)
+	published := make(chan *directHandoff, 1)
+	go func() {
+		handoff, err := old.serve(ctx, cfg, Options{
+			Path:             path,
+			PingEvery:        time.Hour,
+			PingTimeout:      time.Second,
+			PairCheck:        time.Hour,
+			DirectRetryEvery: 10 * time.Millisecond,
+			directReady:      published,
+			Logf: func(format string, args ...any) {
+				if strings.Contains(format, "direct hub reachable again") {
+					close(logStarted)
+					<-releaseLog
+				}
+			},
+		}, &reporter{}, nil)
+		serveDone <- serveResult{handoff: handoff, err: err}
+	}()
+
+	receiveWithin(t, logStarted, 5*time.Second, "direct candidate did not reach the handoff")
+	oldPeer.CloseNow()
+	select {
+	case <-transport.started:
+		// The read loop has already selected a nil handoff and is in serve's defers.
+	case <-time.After(5 * time.Second):
+		t.Fatal("old link did not enter cleanup")
+	}
+	releaseLogFn()
+	select {
+	case handoff := <-published:
+		// The candidate was published after the read loop returned. Put it back so serve's cleanup must reclaim it.
+		published <- handoff
+	case <-time.After(5 * time.Second):
+		t.Fatal("direct candidate was not published after the read loop returned")
+	}
+	releaseCleanupFn()
+
+	result := receiveWithin(t, serveDone, 5*time.Second, "old link serve did not return")
+	if result.handoff != nil {
+		result.handoff.candidate.closeNow()
+		t.Fatal("interleaving unexpectedly returned a handoff")
+	}
+	select {
+	case <-directEnded:
+		// The candidate was reclaimed.
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("accepted direct candidate was orphaned after the old read loop returned a nil handoff")
+	}
+}
+
+func newHandoffServer(t *testing.T, hub *sshTestHub, handle http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	s := httptest.NewUnstartedServer(handle)
+	s.TLS = hub.srv.TLS.Clone()
+	s.StartTLS()
+	t.Cleanup(s.Close)
+	return s
 }

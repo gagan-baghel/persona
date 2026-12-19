@@ -30,6 +30,19 @@ describe("文件树", () => {
     expect(ancestors("/README.md")).toEqual([]);
     expect(ancestors("/")).toEqual([]);
   });
+
+  it("normalizes repeated slashes and deduplicates file entries in buildTree", () => {
+    const tree = buildTree([
+      { path: "/src//upload///client.go/" },
+      { path: "src/upload/client.go", status: "modified" },
+      { path: " /// " },
+    ]);
+    expect(tree).toHaveLength(1);
+    expect(tree[0]).toMatchObject({ name: "src/upload", path: "src/upload", files: 1 });
+    expect(tree[0].children.map((n) => [n.name, n.path, n.entry?.status])).toEqual([
+      ["client.go", "src/upload/client.go", "modified"],
+    ]);
+  });
 });
 
 const hunk: Hunk = { old_start: 20, new_start: 20, lines: [" a", "-b", "-c", "+B", " d", "\\ No newline at end of file"] };
@@ -82,6 +95,21 @@ describe("diff", () => {
     expect([...at.keys()].sort()).toEqual(["new:21", "old:22"]);
     expect(rest.map((t) => t.line)).toEqual([99, 20]);
   });
+
+  it("normalizes thread side case and keeps unknown sides in rest", () => {
+    const c = [{ author: "a" }];
+    const { at, rest } = placeThreads(
+      [
+        { side: " OLD ", line: 22, comments: c },
+        { side: "NEW", line: 21, comments: c },
+        { side: "file", line: 20, comments: c },
+        { side: "", line: 20, comments: c },
+      ],
+      [hunk],
+    );
+    expect([...at.keys()].sort()).toEqual(["new:21", "old:22"]);
+    expect(rest.map((t) => t.side)).toEqual(["file", ""]);
+  });
 });
 
 describe("高亮", () => {
@@ -91,6 +119,13 @@ describe("高亮", () => {
     expect(languageOf(undefined, "src/app.ts")).toBe("typescript"); // a .ts the hub sent as text (#7974)
     expect(languageOf(undefined, "Makefile")).toBe("makefile");
     expect(languageOf(undefined, "x.unknown")).toBe("");
+  });
+
+  it("handles leading-dot language extensions and paths with trailing slashes or whitespace", () => {
+    expect(languageOf(".ts")).toBe("typescript");
+    expect(languageOf(" .PY ")).toBe("python");
+    expect(languageOf(undefined, "  src/Makefile/  ")).toBe("makefile");
+    expect(languageOf(undefined, "src/app.ts/")).toBe("typescript");
   });
 
   it("splits a highlighted tree into lines, keeping what is open across a break", () => {

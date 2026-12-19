@@ -1,5 +1,6 @@
 // Package sysmon reads what a machine is (OS, hardware) and how busy it is (CPU, memory, network, disk), for the
-// machine pages and their 24-hour history (docs/server/machines.md). Linux reads /proc and /sys; macOS reads sysctl and two
+// machine pages and their 24-hour history (docs/server/machines.md). Linux reads /proc and /sys, plus NVIDIA GPU readings
+// from a resident nvidia-smi when installed; macOS reads sysctl and two
 // long-lived processes (iostat, vm_stat); Windows calls Win32 (windows.go): a sample starts no process. The parsers are
 // plain functions over the files' text or the bytes the system returns (winparse.go), tested with fixtures on any OS.
 package sysmon
@@ -18,6 +19,16 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+// LocalTimezone names this machine's IANA local zone, or "" when Go knows only "Local" (no TZ set and no zone file
+// it can resolve): the node reports it additively, and an older hub ignores the field.
+func LocalTimezone() string {
+	name := time.Now().Location().String()
+	if name == "" || name == "Local" {
+		return ""
+	}
+	return name
+}
 
 // Collector samples the machine; rates (CPU, network) are measured between two calls.
 type Collector interface {
@@ -561,6 +572,23 @@ func clampPercent(v float64) float64 {
 	return round1(v)
 }
 
+// parsePercentRatio computes clampPercent(100*now/full) from raw sysfs
+// strings. Both values must parse as finite floats, the numerator must be
+// non-negative and the denominator strictly positive; otherwise the ratio is
+// unusable and the caller may try the next fallback source. ParseFloat accepts
+// "Inf"/"NaN", so the finiteness checks are required.
+func parsePercentRatio(now, full string) (float64, bool) {
+	n, errNow := strconv.ParseFloat(strings.TrimSpace(now), 64)
+	if errNow != nil || math.IsNaN(n) || math.IsInf(n, 0) || n < 0 {
+		return 0, false
+	}
+	f, errFull := strconv.ParseFloat(strings.TrimSpace(full), 64)
+	if errFull != nil || math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 {
+		return 0, false
+	}
+	return clampPercent(100 * n / f), true
+}
+
 func parseBatteryStatus(status string) *bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "charging":
@@ -593,15 +621,23 @@ func parsePowerSupplies(supplies []powerSupply) (pct *float64, charging *bool) {
 		}
 		var capVal float64
 		var ok bool
+		// Capacity is the direct percentage and wins when valid. The energy
+		// and charge ratios are independent fallbacks evaluated in order
+		// whenever no usable value was derived: an incomplete/invalid energy
+		// pair (e.g. energy_now="0" with energy_full absent or "0", or
+		// non-finite values) must not swallow a valid charge_now/charge_full
+		// reading (#20464). Every ratio helper rejects NaN/Inf itself.
 		if c, err := strconv.ParseFloat(strings.TrimSpace(s.Capacity), 64); err == nil && !math.IsNaN(c) && !math.IsInf(c, 0) && c >= 0 && c <= 100 {
 			capVal, ok = round1(c), true
-		} else if en, err1 := strconv.ParseFloat(strings.TrimSpace(s.EnergyNow), 64); err1 == nil && en >= 0 {
-			if ef, err2 := strconv.ParseFloat(strings.TrimSpace(s.EnergyFull), 64); err2 == nil && ef > 0 {
-				capVal, ok = clampPercent(100*en/ef), true
+		}
+		if !ok {
+			if v, valid := parsePercentRatio(s.EnergyNow, s.EnergyFull); valid {
+				capVal, ok = v, true
 			}
-		} else if cn, err1 := strconv.ParseFloat(strings.TrimSpace(s.ChargeNow), 64); err1 == nil && cn >= 0 {
-			if cf, err2 := strconv.ParseFloat(strings.TrimSpace(s.ChargeFull), 64); err2 == nil && cf > 0 {
-				capVal, ok = clampPercent(100*cn/cf), true
+		}
+		if !ok {
+			if v, valid := parsePercentRatio(s.ChargeNow, s.ChargeFull); valid {
+				capVal, ok = v, true
 			}
 		}
 		if !ok {

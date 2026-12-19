@@ -14,6 +14,7 @@ import (
 
 	"github.com/bytemare/opaque"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/passwordpake"
@@ -37,9 +38,9 @@ type passwordFlow struct {
 }
 
 type passwordLoginState struct {
-	mu             sync.Mutex
-	flows          map[string]passwordFlow
-	limits, global authLimiter
+	mu                    sync.Mutex
+	flows                 map[string]passwordFlow
+	limits, global, peers authLimiter
 }
 
 func (s *passwordLoginState) put(f passwordFlow) (string, bool) {
@@ -100,13 +101,18 @@ func passwordInvalid(w http.ResponseWriter) {
 func (h *Hub) passwordLimited(w http.ResponseWriter, r *http.Request, count bool) bool {
 	now := time.Now()
 	s := &h.passwordLogin
-	for _, entry := range []struct {
+	type budget struct {
 		limiter *authLimiter
 		key     string
 		cfg     SecurityConfig
-	}{
+	}
+	entries := []budget{
 		{&s.limits, authSourceKey(r), h.cfg.Security}, {&s.global, "all", h.publicAdminLimits()},
-	} {
+	}
+	if peer := authProxyPeerKey(r); peer != "" {
+		entries = append(entries, budget{&s.peers, peer, h.publicAdminLimits()})
+	}
+	for _, entry := range entries {
 		if d := entry.limiter.retry(entry.key, now, entry.cfg); d > 0 {
 			retryAfter(w, d)
 			writeErrCode(w, 429, "rate_limited", i18n.Err("hub-password_login.rate_limited"))
@@ -117,6 +123,9 @@ func (h *Hub) passwordLimited(w http.ResponseWriter, r *http.Request, count bool
 	if count {
 		s.limits.fail(authSourceKey(r), now, h.cfg.Security)
 		s.global.fail("all", now, h.publicAdminLimits())
+		if peer := authProxyPeerKey(r); peer != "" {
+			s.peers.fail(peer, now, h.publicAdminLimits())
+		}
 	}
 	return false
 }
@@ -133,6 +142,10 @@ type passwordStateResponse struct {
 }
 
 func (h *Hub) passwordLoginRoutes(mux *http.ServeMux) {
+	h.registerPasswordLoginRoutes(mux, h.passwordLoginHandler())
+}
+
+func (h *Hub) passwordLoginHandler() http.Handler {
 	open := http.NewServeMux()
 	open.HandleFunc("GET /api/v1/auth/password/state", func(w http.ResponseWriter, r *http.Request) {
 		s, ok := h.passwordDB(w)
@@ -275,19 +288,21 @@ func (h *Hub) passwordLoginRoutes(mux *http.ServeMux) {
 		}
 		h.issuePasswordDevice(w, r, f)
 	})
-	mux.Handle("/api/v1/auth/password/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		if h.memberRefuses(w) {
-			return
-		}
-		// Use the same proxy HTTPS policy as Persona Link; public forwarding headers are not trusted.
-		if r.TLS == nil && !h.plainLinkAllowed(r) {
+		_, forwarded := forwardedOf(r)
+		if !forwarded && r.TLS == nil && !h.plainLinkAllowed(r) {
 			writeErrCode(w, 403, "tls_required", i18n.Err("hub-password_login.tls_required"))
 			return
 		}
 		if r.Method != http.MethodGet {
-			if code, err := adminWriteCheck(r); err != nil {
+			if forwarded {
+				if code, err := httpauth.ForwardedWriteCheck(r); err != nil {
+					writeErrCode(w, 403, code, err)
+					return
+				}
+			} else if code, err := adminWriteCheck(r); err != nil {
 				writeErrCode(w, 403, code, err)
 				return
 			}
@@ -300,6 +315,28 @@ func (h *Hub) passwordLoginRoutes(mux *http.ServeMux) {
 			defer h.quiesce.end()
 		}
 		open.ServeHTTP(w, r)
+	})
+}
+
+func (h *Hub) registerPasswordLoginRoutes(mux *http.ServeMux, handler http.Handler) {
+	forward := h.memberForward(handler)
+	mux.Handle("/api/v1/auth/password/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Use the same proxy HTTPS policy as Persona Link; public forwarding headers are not trusted.
+		if r.TLS == nil && !h.plainLinkAllowed(r) {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			writeErrCode(w, 403, "tls_required", i18n.Err("hub-password_login.tls_required"))
+			return
+		}
+		if r.Method != http.MethodGet {
+			if code, err := adminWriteCheck(r); err != nil {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Referrer-Policy", "no-referrer")
+				writeErrCode(w, 403, code, err)
+				return
+			}
+		}
+		forward.ServeHTTP(w, r)
 	}))
 }
 

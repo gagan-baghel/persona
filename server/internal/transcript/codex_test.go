@@ -813,3 +813,79 @@ func TestCodexAppliedSettingsDriveTheDisplayedModelAndSpeed(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexMidTurnSteerUserMessageQueued(t *testing.T) {
+	lines := []string{
+		codexTestSession,
+		codexTestEvent(`{"type":"task_started","turn_id":"t1"}`),
+		codexTestItem(codexTestUser("u1", "Check the build")),
+		codexTestItem(codexCommandItem(t, "c1", "completed", "ok\n", 0, 1)),
+		codexTestItem(codexTestUser("u2", "Also check lint")),
+		codexTestItem(`{"type":"AgentMessage","id":"m1","phase":"final_answer","content":[{"type":"Text","text":"Both passed."}]}`),
+		codexTestEvent(`{"type":"task_complete","turn_id":"t1","duration_ms":2500}`),
+		codexTestEvent(`{"type":"task_started","turn_id":"t2"}`),
+		codexTestItem(codexTestUser("u3", "New turn")),
+		codexTestItem(`{"type":"AgentMessage","id":"m2","phase":"final_answer","content":[{"type":"Text","text":"Turn 2 done."}]}`),
+		codexTestEvent(`{"type":"task_complete","turn_id":"t2","duration_ms":500}`),
+	}
+	got, meta := codexParseAll(t, lines)
+	if meta.TurnOpen || !meta.TurnClosed {
+		t.Fatalf("unexpected turn state after task_complete: open=%v closed=%v", meta.TurnOpen, meta.TurnClosed)
+	}
+	var users []proto.Item
+	var durations []proto.Item
+	for _, it := range got {
+		if it.Role == "user" && it.Kind == proto.KindText {
+			users = append(users, it)
+		}
+		if it.Kind == "turn_duration" {
+			durations = append(durations, it)
+		}
+	}
+	if len(users) != 3 {
+		t.Fatalf("got %d user items, want 3: %+v", len(users), users)
+	}
+	if users[0].Queued || !users[1].Queued || users[2].Queued {
+		t.Fatalf("queued flags = [%v, %v, %v], want [false, true, false]", users[0].Queued, users[1].Queued, users[2].Queued)
+	}
+	if len(durations) != 2 || durations[0].TurnDuration == nil || durations[0].TurnDuration.UserItemID != "u1#0" || durations[1].TurnDuration.UserItemID != "u3#0" {
+		t.Fatalf("turn_duration anchors = %+v", durations)
+	}
+
+	// SettledTurnMask must NOT settle Turn 1 early while Turn 1 is still open after the mid-turn steer.
+	openTurnItems := got[:4] // u1, cmd tool_use, cmd tool_result, u2(Queued:true)
+	mask := SettledTurnMask(openTurnItems)
+	for i, settled := range mask {
+		if settled {
+			t.Fatalf("open turn with mid-turn steer settled prematurely at index %d: mask=%v", i, mask)
+		}
+	}
+
+	// A UserMessage carrying a new turn_id without an intervening task_started begins a new turn
+	// (not Queued) and resets codexUserID for its own turn_duration.
+	noStartLines := []string{
+		codexTestSession,
+		codexTestEvent(`{"type":"task_started","turn_id":"t1"}`),
+		codexTestItem(codexTestUser("u1", "First turn")),
+		fmt.Sprintf(`{"timestamp":"2026-11-23T11:32:03Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"t2","item":%s}}`, codexTestUser("u2", "Next turn without task_started")),
+		`{"timestamp":"2026-11-23T11:32:04Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"t2","item":{"type":"AgentMessage","id":"m2","phase":"final_answer","content":[{"type":"Text","text":"Done."}]}}}`,
+		codexTestEvent(`{"type":"task_complete","turn_id":"t2","duration_ms":300}`),
+	}
+	noStartItems, _ := codexParseAll(t, noStartLines)
+	var noStartUsers []proto.Item
+	var noStartDurs []proto.Item
+	for _, it := range noStartItems {
+		if it.Role == "user" && it.Kind == proto.KindText {
+			noStartUsers = append(noStartUsers, it)
+		}
+		if it.Kind == "turn_duration" {
+			noStartDurs = append(noStartDurs, it)
+		}
+	}
+	if len(noStartUsers) != 2 || noStartUsers[0].Queued || noStartUsers[1].Queued {
+		t.Fatalf("unexpected queued flags across missing task_started boundary: %+v", noStartUsers)
+	}
+	if len(noStartDurs) != 1 || noStartDurs[0].TurnDuration == nil || noStartDurs[0].TurnDuration.UserItemID != "u2#0" {
+		t.Fatalf("unexpected turn_duration anchor across turn_id boundary: %+v", noStartDurs)
+	}
+}

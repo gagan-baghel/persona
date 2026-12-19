@@ -61,7 +61,7 @@ func TestRetiredAgentRowUsesSessionHost(t *testing.T) {
 					t.Fatalf("retire = %v, %v", res, err)
 				}
 				row := byID(listSessions(t, n))[sidA]
-				want := &proto.SessionCapabilities{Read: true, Terminal: true}
+				want := &proto.SessionCapabilities{Read: true, Terminal: true, ClaudeTakeover: &proto.ClaudeTakeover{CanResume: true}}
 				if row.SessionID != sidA || row.Status != proto.StatusOffline || !reflect.DeepEqual(row.Capabilities, want) || row.ReadOnlyReason != stoppedReason {
 					t.Fatalf("retired row: status=%q capabilities=%+v reason=%q", row.Status, row.Capabilities, row.ReadOnlyReason)
 				}
@@ -129,6 +129,7 @@ func TestStoppedAgentTerminalIsTheKeptShell(t *testing.T) {
 // The user's Resume (session.start with resume_session_id) runs claude --resume in the shell the agent left, no new
 // tab, when that shell is at rest in the session's directory; one that moved elsewhere gets a new tab instead.
 func TestResumeRunsInTheKeptShell(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, cwd := keptAgent(t)
 	n.claudeStart, n.claudeReady = 200*time.Millisecond, 200*time.Millisecond // the fake shell never runs claude
 	_, _ = request(t, n, "session.start", map[string]any{"resume_session_id": sidA})

@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Serial workspace queueing and deterministic FIFO auto-start (#13142).
@@ -199,12 +201,18 @@ func (s *Service) setWorkspaceDispatching(todoID string, active bool) {
 	s.tasks.mu.Unlock()
 }
 
-// preclaimWorkspaceLocked reserves (machine, cwd) in workspaceClaims for todoID if no other task occupies it.
+// preclaimWorkspace reserves (machine, cwd) in workspaceClaims for todoID if no other task occupies it.
 func (s *Service) preclaimWorkspace(ctx context.Context, machine, cwd, todoID string) bool {
+	owner, _ := s.preclaimWorkspaceWithOwner(ctx, machine, cwd, todoID, false)
+	return owner == nil
+}
+
+// preclaimWorkspaceWithOwner reserves (machine, cwd) for todoID or returns the occupying to-do and path.
+func (s *Service) preclaimWorkspaceWithOwner(ctx context.Context, machine, cwd, todoID string, isolated bool) (*Todo, string) {
 	s.tasks.workspaceMu.Lock()
 	defer s.tasks.workspaceMu.Unlock()
-	if owner := s.taskWorkspaceOwner(ctx, machine, cwd, todoID, false); owner != nil {
-		return false
+	if owner, ownerPath := s.taskWorkspaceOccupant(ctx, machine, cwd, todoID, isolated); owner != nil {
+		return owner, ownerPath
 	}
 	claim := s.effectiveBoardMachine(machine) + "\x00" + s.taskDirKey(ctx, machine)(cwd)
 	s.tasks.mu.Lock()
@@ -213,7 +221,7 @@ func (s *Service) preclaimWorkspace(ctx context.Context, machine, cwd, todoID st
 	}
 	s.tasks.workspaceClaims[claim] = todoID
 	s.tasks.mu.Unlock()
-	return true
+	return nil, ""
 }
 
 // queueWorkspaceBusy parks task (planID, i) in the durable workspace queue when admission observes occupancy.
@@ -240,7 +248,7 @@ func (s *Service) queueWorkspaceBusy(planID string, i int, t PlanTask, busy *wor
 	}
 	s.logf("task %s: queued for workspace %s on %s behind %s (%s)", t.TodoID, busy.path, busy.machine, busy.ownerID, busy.ownerTitle)
 	// Re-check after persisting in case the occupying task finished between admission and persistence.
-	if s.taskWorkspaceOwner(ctx, busy.machine, busy.path, "", false) == nil {
+	if s.taskWorkspaceOwner(ctx, busy.machine, busy.path, "") == nil {
 		s.drainWorkspaceQueue(ctx, busy.machine, busy.path)
 	}
 }
@@ -264,9 +272,45 @@ type workspaceQueueCandidate struct {
 	todo  Todo
 }
 
-// drainWorkspaceQueue deterministically dequeues and auto-starts at most one eligible FIFO task waiting on
-// (machine, cwd) once the workspace is free and that task's after prerequisites are satisfied.
+// drainWorkspaceQueue is called when the folder cwd on machine may have been let go. Occupancy is folder overlap
+// (taskWorkspaceOwner, #22426), so the waiters it may free are queued on cwd itself or on any folder inside or around
+// it: each such queue key is drained (drainWorkspaceQueueKey), the exact one first.
 func (s *Service) drainWorkspaceQueue(ctx context.Context, machine, cwd string) {
+	if strings.TrimSpace(machine) == "" || strings.TrimSpace(cwd) == "" {
+		return
+	}
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
+	defer cancel()
+	effMachine := s.effectiveBoardMachine(machine)
+	key, container := s.taskDirScope(dctx, machine)
+	released := key(cwd)
+	targets := []workspaceTarget{{machine: machine, path: cwd}}
+	seen := map[string]bool{released: true}
+	for _, p := range s.queueCandidatePlans(dctx) {
+		if p.State != planStarted {
+			continue
+		}
+		for _, pt := range p.Tasks {
+			q := pt.Queue
+			if q == nil || q.Key != workspaceQueueKey || q.Workspace == nil || s.effectiveBoardMachine(q.Workspace.Machine) != effMachine {
+				continue
+			}
+			dir := key(q.Workspace.Path)
+			if seen[dir] || !managedworkspace.DirsOverlap(dir, released, container) {
+				continue
+			}
+			seen[dir] = true
+			targets = append(targets, workspaceTarget{machine: q.Workspace.Machine, path: q.Workspace.Path})
+		}
+	}
+	for _, target := range targets {
+		s.drainWorkspaceQueueKey(dctx, target.machine, target.path)
+	}
+}
+
+// drainWorkspaceQueueKey deterministically dequeues and auto-starts at most one eligible FIFO task queued on exactly
+// (machine, cwd) once the workspace is free and that task's after prerequisites are satisfied.
+func (s *Service) drainWorkspaceQueueKey(ctx context.Context, machine, cwd string) {
 	if strings.TrimSpace(machine) == "" || strings.TrimSpace(cwd) == "" {
 		return
 	}
@@ -319,7 +363,7 @@ func (s *Service) drainWorkspaceQueue(ctx context.Context, machine, cwd string) 
 		return
 	}
 
-	if owner := s.taskWorkspaceOwner(dctx, effMachine, cwd, "", false); owner != nil {
+	if owner := s.taskWorkspaceOwner(dctx, effMachine, cwd, ""); owner != nil {
 		// Refresh waiters whose displayed owner is stale (e.g. a predecessor handed off to owner).
 		for _, w := range waiters {
 			if w.task.Queue.Workspace.OwnerID != owner.ID || len(w.task.Queue.Blockers) > 0 {
@@ -331,21 +375,11 @@ func (s *Service) drainWorkspaceQueue(ctx context.Context, machine, cwd string) 
 		return
 	}
 
-	sort.Slice(waiters, func(i, j int) bool {
-		a, b := waiters[i], waiters[j]
-		if !a.task.Queue.QueuedAt.Equal(b.task.Queue.QueuedAt) {
-			return a.task.Queue.QueuedAt.Before(b.task.Queue.QueuedAt)
-		}
-		if !a.plan.CreatedAt.Equal(b.plan.CreatedAt) {
-			return a.plan.CreatedAt.Before(b.plan.CreatedAt)
-		}
-		if a.plan.ID != b.plan.ID {
-			return a.plan.ID < b.plan.ID
-		}
-		if a.index != b.index {
-			return a.index < b.index
-		}
-		return a.task.TodoID < b.task.TodoID
+	boostOn := prioritizeOwnerRequestsOf(s.settings(dctx))
+	slices.SortFunc(waiters, func(a, b workspaceQueueCandidate) int {
+		return autonomy.CompareAdmissionQueueEntry(boostOn,
+			a.todo.OwnerRequested, a.todo.OwnerPriorityOverride, a.todo.Priority, a.task.Queue.QueuedAt, a.plan.CreatedAt, a.plan.ID, a.index, a.task.TodoID,
+			b.todo.OwnerRequested, b.todo.OwnerPriorityOverride, b.todo.Priority, b.task.Queue.QueuedAt, b.plan.CreatedAt, b.plan.ID, b.index, b.task.TodoID)
 	})
 
 	for idx, w := range waiters {
@@ -401,11 +435,15 @@ func (s *Service) drainWorkspaceQueue(ctx context.Context, machine, cwd string) 
 //   - drains the FIFO workspace queue for every workspace it occupied, and
 //   - wakes any workspace-queued task waiting on it as an after prerequisite when maySatisfyAfter is true.
 func (s *Service) onTodoWorkspaceReleased(ctx context.Context, before Todo, maySatisfyAfter bool) {
+	if current, ok := s.todoNow(before.ID); ok && current.DoneAt != nil {
+		s.todos.reclaimWake.Notify()
+	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
 	defer cancel()
 
 	// Release any in-memory admission claim held by this task without re-entering drain.
 	claimed := s.releaseWorkspaceClaimsOnly(before.ID)
+	s.retireStaleSupervisionForTodo(rctx, before.ID)
 
 	plans := s.queueCandidatePlans(rctx)
 	var hasWorkspaceQueue bool
@@ -509,7 +547,7 @@ func (s *Service) drainWorkspaceQueuesForPrereq(ctx context.Context, prereqID st
 		}
 	}
 	for _, target := range targets {
-		s.drainWorkspaceQueue(rctx, target.machine, target.path)
+		s.drainWorkspaceQueueKey(rctx, target.machine, target.path)
 	}
 }
 
@@ -540,7 +578,7 @@ func (s *Service) sweepWorkspaceQueues(ctx context.Context) {
 		}
 	}
 	for _, target := range targets {
-		s.drainWorkspaceQueue(ctx, target.machine, target.path)
+		s.drainWorkspaceQueueKey(ctx, target.machine, target.path)
 	}
 }
 
@@ -554,4 +592,67 @@ func (s *Service) drainReleasedWorkspaces(released []workspaceTarget) {
 	for _, target := range released {
 		s.drainWorkspaceQueue(ctx, target.machine, target.path)
 	}
+}
+
+// drainStoppedWorkspaceHolders runs on machine's session list: an Agent of an open to-do whose session has just ended
+// (listed, and every row naming it stopped or archived) no longer holds its folder (taskAgentHoldsWorkspace), though
+// its to-do stays open and nothing releases it. The waiters that folder blocked are drained on that transition only
+// (tasks.stoppedHolders remembers which Agents were already seen ended), so a list push costs no plan scan otherwise.
+func (s *Service) drainStoppedWorkspaceHolders(ctx context.Context, machine string, list []proto.Session) {
+	type holder struct {
+		key [2]string
+		cwd string
+	}
+	var ended []holder
+	s.todos.mu.RLock()
+	for _, t := range s.todos.todos {
+		if t.DoneAt != nil || t.Cancelled() {
+			continue
+		}
+		for _, a := range t.Agents {
+			if a.MachineID != machine || a.Cwd == "" || a.ReleasedAt != nil || a.DismissedAt != nil || a.StartError != "" {
+				continue
+			}
+			listed, live := false, false
+			for _, c := range list {
+				if sessionNamesID(c, a.SessionID) {
+					listed = true
+					live = live || !(c.Archived || switchStopped(c))
+				}
+			}
+			if listed && !live {
+				ended = append(ended, holder{[2]string{machine, a.SessionID}, a.Cwd})
+			}
+		}
+	}
+	s.todos.mu.RUnlock()
+	now := map[[2]string]bool{}
+	var drain []string
+	s.tasks.mu.Lock()
+	for _, h := range ended {
+		now[h.key] = true
+		if !s.tasks.stoppedHolders[h.key] {
+			drain = append(drain, h.cwd)
+		}
+	}
+	for key := range s.tasks.stoppedHolders {
+		if key[0] == machine && !now[key] {
+			delete(s.tasks.stoppedHolders, key)
+		}
+	}
+	if s.tasks.stoppedHolders == nil {
+		s.tasks.stoppedHolders = map[[2]string]bool{}
+	}
+	for key := range now {
+		s.tasks.stoppedHolders[key] = true
+	}
+	s.tasks.mu.Unlock()
+	if len(drain) == 0 {
+		return
+	}
+	go func() {
+		for _, cwd := range drain {
+			s.drainWorkspaceQueue(context.WithoutCancel(ctx), machine, cwd)
+		}
+	}()
 }

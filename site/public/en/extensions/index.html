@@ -656,7 +656,8 @@ dialog[open]::backdrop{animation:fade .28s ease both}
   const dlg = $('detail');
   let lastFocus = null, pushed = false;
   function openFromHash() {
-    const id = decodeURIComponent(location.hash.slice(1));
+    let id = '';
+    try { id = decodeURIComponent(location.hash.slice(1)); } catch {}
     const e = id && all.find((x) => x.id === id);
     if (!e) { pushed = false; if (dlg.open) dlg.close(); return; }
     icon($('d-ico'), e);

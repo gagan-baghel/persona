@@ -1,0 +1,57 @@
+# The transcription for extensions' mappings (internal/assistant/exttranscribe, #7891): an extension granted the
+# transcription scope hands its own audio to the transcription the owner chose for meetings, a piece at a time, on the
+# contribution's replay mode, and gets the sentences back (#8485), and the job dial the meetings and dictation use too.
+# Replay it from server/ on the commit before the move, after the preparation commit (the root's side in
+# exttranscribe_wire.go: extTranscribeJobs and extTranscribeTarget):
+#   go run ./scripts/assistant_extract -export-members \
+#     -set extension_transcribe.go,meeting_transcribe_ext.go,meeting_transcribe_job.go \
+#     -field zzexttranscribe -to internal/assistant/exttranscribe \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/exttranscribe.map rewrite
+# It runs without -tests: the root's tests are edited by hand (below), so no test-only name is exported.
+# Then the hand edits, which the move's commit lists:
+# - bus.go (an open PR), service.go, extensions.go, dictation_socket.go and recording_host.go come back from the commit
+#   before the move (git checkout) and keep the root's names: the Service's fields extTr and trans keep their names
+#   and their types become the root's aliases extTranscriptions and transcribers of exttranscribe.Jobs and
+#   exttranscribe.Transcribers; transcriptionRequest (bus.go) and dialJob (dictation_socket.go, recording_host.go) are
+#   one-line forwarders. So the Service gains no field and service.go is not edited.
+# - The component holds no state: its jobs are the Service's extTr, which the Host hands over (Jobs; the doc of the
+#   type Jobs says so). The generated zzexttranscribe_wire.go folds into exttranscribe_wire.go: the aliases,
+#   s.extTranscribe(), which makes the component at each use, the adapter extTranscribeHost over platform.Base and the
+#   two forwarders. The preparation's extTranscribeJobs and extTranscribeTarget become the adapter's Jobs and
+#   TranscriptionTarget.
+# - meeting_transcription_settings.go's transcriptionInfoTimeout (a Settings v2 file) is handed to New, not copied.
+#   conversations_rpc.go's strictParams is copied into exttranscribe/shared.go (named after it); its invalid_params
+#   error is the component's invalidTranscription, which words it the same.
+# - DialJob's receiver is c and its connection conn (the codemod keeps the root's s and c), and it and the dial ask the
+#   Host for the contributions once each.
+# - Docs: exttranscribe/host.go (the package doc, the layer, the Host's docs, Component and New), the path in
+#   docs/extensions/extensions.md and the comment in the recording module's fakecore_test.go (its meeting_transcribe.go
+#   names its own meeting_transcribe_job.go).
+# - hooks.go, for the root's tests: JobWaits (a job's four times), JobSamplesMost, Jobs.JobIDs and
+#   Component.EndEveryJob. meeting_transcribe_e2e_test.go no longer sets the extensions' job times, which none of its
+#   tests reach (the meetings' passes have their own in the recording module since #14249).
+# - The tests: TestExtensionTranscriptionRequestValidation and the log label's check, which need no root code, move
+#   into exttranscribe/extension_transcribe_test.go on the fake Host of the new exttranscribe/host_test.go, whose own
+#   tests hold New to no Service and the target's probe to the info bound; scripts/ci/server.sh's build without the
+#   recording module runs the component's tests too, as it ran that test in the root.
+#
+# What stays in the root, and why: the tests that run the transcription through a whole Service (the meeting
+# fixture's settings and the fake contribution of recording_fixture_hub_test.go); they reach the times and the jobs
+# through hooks.go. The debt: the two forwarders, until bus.go, sockets.go and recording_host.go call
+# s.extTranscribe() themselves, and the comments that still name the moved files: bus.go's dispatch (an open PR) and
+# service.go's two field comments.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host extTranscribeJobs Jobs
+host extTranscribeTarget TranscriptionTarget
+host trans Transcribers
+
+# Root objects: the info probe's timeout handed to New; the strict params decode copied into shared.go.
+ident transcriptionInfoTimeout c.infoTimeout
+ident strictParams strictParams
+
+# What the rest of the package uses of the set, under the component's names.
+export dialJob DialJob
+export extTranscriptions Jobs
+export transcribers Transcribers
+export transcriptionRequest Request

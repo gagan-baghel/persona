@@ -1,12 +1,14 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -34,7 +36,7 @@ func TestPlanThenCardApprovalUsesRecordedMode(t *testing.T) {
 				return proto.Resolution{Approve: &approve, Mode: tc.clientMode}
 			}
 			out, _ := runPermissionHook(t, n, hookInput{HookEventName: "PermissionRequest", SessionID: decidedSession,
-				PermissionMode: "plan", ToolName: "ExitPlanMode", ToolInput: json.RawMessage(`{"plan":"Ship the fix."}`)})
+				PermissionMode: "plan", ToolName: "ExitPlanMode", ToolInput: hookwire.Payload(`{"plan":"Ship the fix."}`)})
 			raw, err := json.Marshal(out)
 			if err != nil {
 				t.Fatal(err)
@@ -47,9 +49,7 @@ func TestPlanThenCardApprovalUsesRecordedMode(t *testing.T) {
 						UpdatedInput struct {
 							Plan string `json:"plan"`
 						} `json:"updatedInput"`
-						UpdatedPermissions []struct {
-							Type, Mode, Destination string
-						} `json:"updatedPermissions"`
+						UpdatedPermissions []struct{ Type, Mode, Destination string } `json:"updatedPermissions"`
 					} `json:"decision"`
 				} `json:"hookSpecificOutput"`
 			}
@@ -57,15 +57,11 @@ func TestPlanThenCardApprovalUsesRecordedMode(t *testing.T) {
 				t.Fatal(err)
 			}
 			d := response.Output.Decision
-			if response.Output.Event != "PermissionRequest" || d.Behavior != "allow" || d.UpdatedInput.Plan != "Ship the fix." {
+			if response.Output.Event != "PermissionRequest" || d.Behavior != "allow" || d.UpdatedInput.Plan != "Ship the fix." || len(d.UpdatedPermissions) != 1 {
 				t.Fatalf("plan approval output = %s", raw)
 			}
-			if len(d.UpdatedPermissions) != 1 {
-				t.Fatalf("updatedPermissions = %+v, want one recorded mode update", d.UpdatedPermissions)
-			}
-			update := d.UpdatedPermissions[0]
-			if update.Type != "setMode" || update.Mode != tc.want || update.Destination != "session" {
-				t.Fatalf("mode update = %+v, want setMode %q for the session; client answered %q", update, tc.want, tc.clientMode)
+			if u := d.UpdatedPermissions[0]; u.Type != "setMode" || u.Mode != tc.want || u.Destination != "session" {
+				t.Fatalf("mode update = %+v, want setMode %q for the session; client answered %q", u, tc.want, tc.clientMode)
 			}
 		})
 	}
@@ -77,6 +73,7 @@ func TestPlanThenOfAndFlags(t *testing.T) {
 		{"plan", "acceptEdits", "acceptEdits", ""},
 		{"plan", "", "", ""},
 		{"plan", "plan", "", ""},
+		{"plan", "workspace", "", ""},
 		{"plan", "made-up", "", ""},
 		{"default", proto.ModeBypass, "", ""}, // only a start in plan mode has a plan to follow
 		{"", proto.ModeBypass, "", ""},
@@ -98,6 +95,29 @@ func TestPlanThenOfAndFlags(t *testing.T) {
 	}
 }
 
+func TestDispatchReadonlyPreToolExecutionGuard(t *testing.T) {
+	n := codexTestNode(t)
+	n.state.put("ro-1", sessionState{Launcher: "claude", Cwd: "/work/repo", DispatchReadonly: true})
+	for _, tc := range []struct {
+		tool, cmd string
+		ro, want  bool
+	}{
+		{"Bash", "echo x > /work/repo/out.txt", true, true}, {"Bash", "git status", true, false},
+		{"Write", "", true, true}, {"ExitPlanMode", "", true, true}, {"Bash", "echo x > /work/repo/out.txt", false, false},
+	} {
+		n.state.update("ro-1", func(v *sessionState) bool { v.DispatchReadonly = tc.ro; return true })
+		raw, _ := json.Marshal(map[string]any{"command": tc.cmd})
+		if dec, blocked := n.dispatchReadonlyDecision(context.Background(), sockRequest{}, hookInput{HookEventName: "PreToolUse", SessionID: "ro-1", ToolName: tc.tool, Cwd: "/work/repo", ToolInput: raw}); blocked != tc.want || (blocked && dec == nil) {
+			t.Fatalf("%+v blocked=%v dec=%v", tc, blocked, dec)
+		}
+	}
+	var cleared sessionState
+	keepClearMetadata(context.WithValue(context.Background(), sessionClearKey{}, &sessionClearLaunch{previous: sessionState{DispatchReadonly: true}}), &cleared)
+	if !cleared.DispatchReadonly {
+		t.Fatal("keepClearMetadata dropped DispatchReadonly")
+	}
+}
+
 func fastPlanThen(t *testing.T) {
 	t.Helper()
 	watch, every := planThenWatch, planThenEvery
@@ -105,8 +125,7 @@ func fastPlanThen(t *testing.T) {
 	t.Cleanup(func() { planThenWatch, planThenEvery = watch, every })
 }
 
-// A plan approved in the terminal leaves the session in the mode its dialog picked; the node moves it to the mode
-// its start recorded.
+// A plan approved in the terminal moves to the recorded mode; sent-back or unrecorded plans press no key.
 func TestPlanThenAfterTerminalMovesToTheRecordedMode(t *testing.T) {
 	fastPlanThen(t)
 	n, f, _ := herdrNode(t)
@@ -115,22 +134,16 @@ func TestPlanThenAfterTerminalMovesToTheRecordedMode(t *testing.T) {
 	cycleModes(t, f, "w1:p1", "auto")
 	f.reset()
 	n.planAfterTerminal(sidA, nil)
-	waitWithin(t, 3*time.Second, "the recorded mode", func() bool {
-		mode, _ := n.modesOf(sidA)
-		return mode == "acceptEdits"
-	})
+	waitWithin(t, 3*time.Second, "the recorded mode", func() bool { mode, _ := n.modesOf(sidA); return mode == "acceptEdits" })
 	if got := strings.Join(f.trace(), "\n"); !strings.Contains(got, sendKeys("w1:p1", "shift+tab")) {
 		t.Fatalf("no key pressed: %v", f.trace())
 	}
 }
 
-// A plan sent back keeps the footer on plan, and a session whose start recorded no mode is not followed: no key.
 func TestPlanThenAfterTerminalLeavesAlone(t *testing.T) {
 	fastPlanThen(t)
 	n, f, _ := herdrNode(t)
-	seedAgents(t, n, f,
-		claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", "/tmp/m", ""),
-		claudeAgent(sidB, proto.StatusIdle, "w1:p2", "w1:t2", "w1", "/tmp/m", ""))
+	seedAgents(t, n, f, claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", "/tmp/m", ""), claudeAgent(sidB, proto.StatusIdle, "w1:p2", "w1:t2", "w1", "/tmp/m", ""))
 	n.state.put(sidA, sessionState{Pane: "w1:p1", Launcher: "claude", Cwd: "/tmp/m", PlanThen: "acceptEdits"})
 	n.state.put(sidB, sessionState{Pane: "w1:p2", Launcher: "claude", Cwd: "/tmp/m"})
 	cycleModes(t, f, "w1:p1", "plan")
@@ -138,7 +151,6 @@ func TestPlanThenAfterTerminalLeavesAlone(t *testing.T) {
 	f.reset()
 	n.planAfterTerminal(sidA, nil)
 	n.planAfterTerminal(sidB, nil)
-	// Observe the full watch window before asserting that no key was sent.
 	timer := time.NewTimer(planThenWatch + 200*time.Millisecond)
 	defer timer.Stop()
 	<-timer.C
@@ -149,17 +161,15 @@ func TestPlanThenAfterTerminalLeavesAlone(t *testing.T) {
 	}
 }
 
-// A card answer ends the watch: the hook's answer set the mode, nothing is pressed afterwards.
 func TestPlanThenWatchStopsWhenTheCardAnswers(t *testing.T) {
 	fastPlanThen(t)
 	n, f, _ := herdrNode(t)
 	seedAgents(t, n, f, claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", "/tmp/m", ""))
 	n.state.put(sidA, sessionState{Pane: "w1:p1", Launcher: "claude", Cwd: "/tmp/m", PlanThen: "acceptEdits"})
 	cycleModes(t, f, "w1:p1", "plan")
-	n.planAfterTerminal(sidA, nil)() // answered at once
+	n.planAfterTerminal(sidA, nil)()
 	cycleModes(t, f, "w1:p1", "auto")
 	f.reset()
-	// Observe the full watch window before asserting that no key was sent.
 	timer := time.NewTimer(planThenWatch + 100*time.Millisecond)
 	defer timer.Stop()
 	<-timer.C
@@ -170,8 +180,6 @@ func TestPlanThenWatchStopsWhenTheCardAnswers(t *testing.T) {
 	}
 }
 
-// The footer coming back means the terminal decided the plan: the waiting card is told once, whether the plan was
-// approved (another mode) or sent back (still plan), and for a session with no recorded mode too.
 func TestPlanAfterTerminalWithdrawsTheCard(t *testing.T) {
 	fastPlanThen(t)
 	for name, footer := range map[string]string{"approved": "auto", "sent back": "plan"} {

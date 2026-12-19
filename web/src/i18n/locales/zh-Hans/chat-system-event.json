@@ -1,0 +1,10 @@
+{
+  "untitled": "系统事件摘要",
+  "source": "来源：{source}",
+  "stored_on_hub": "此处仅显示摘要，完整内容保存在 Persona 服务器上。",
+  "open_link": "打开来源链接",
+  "status_relayed": "已转发",
+  "status_fyi": "备忘通知",
+  "status_forwarded": "已转交",
+  "status_update": "进展更新"
+}

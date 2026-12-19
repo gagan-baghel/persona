@@ -1,0 +1,235 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hostmodule/xcall.schema.json",
+  "title": "Versioned authenticated cross-extension JSON-RPC services",
+  "description": "Opt-in host module contract for versioned, schema-validated, generation-fenced JSON-RPC calls between hub-hosted extensions. Version 1 starts disabled, admits only hub callers, explicitly refuses node callers, bounds call depth to 4, bounds deadlines to min(caller, target, host_cap), injects caller identity strictly from the host, never automatically retries requests with external side effects, and leaves legacy extensions.call:<id> HTTP forwarding unchanged.",
+  "x-side": "plugin",
+  "x-methods": {
+    "xcall.invoke": {
+      "from": "program",
+      "params": "XCallInvokeParams",
+      "result": "XCallInvokeResult"
+    },
+    "xcall.dispatch": {
+      "from": "hub",
+      "params": "XCallDispatchParams",
+      "result": "XCallDispatchResult"
+    }
+  },
+  "$defs": {
+    "ExtensionID": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32,
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"
+    },
+    "ServiceName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 48,
+      "pattern": "^[a-z][a-z0-9_-]{0,47}$"
+    },
+    "MethodName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9_.-]{0,63}$"
+    },
+    "InvocationID": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+    },
+    "CallToken": {
+      "description": "Host-issued opaque token that lets a nested xcall.invoke inherit the real call chain and parent deadline of one in-flight xcall.dispatch. It carries no identity; the host binds it to the authenticated caller.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "Semver": {
+      "type": "string",
+      "minLength": 5,
+      "maxLength": 64,
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$"
+    },
+    "VersionConstraint": {
+      "description": "Either an exact semantic version or a space-separated >=X.Y.Z / <X.Y.Z range.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "RuntimeKind": {
+      "description": "Execution plane of a caller extension. Version 1 admits only hub and refuses node.",
+      "type": "string",
+      "enum": ["hub", "node"]
+    },
+    "SideEffect": {
+      "description": "Declared external side-effect posture of a service method. Calls with external side effects are never automatically retried.",
+      "type": "string",
+      "enum": ["none", "external"]
+    },
+    "ErrorCode": {
+      "type": "string",
+      "enum": [
+        "xcall_disabled",
+        "invalid_request",
+        "invalid_response",
+        "node_caller_refused",
+        "dependency_required",
+        "version_mismatch",
+        "service_not_found",
+        "method_not_found",
+        "caller_not_allowed",
+        "cycle_detected",
+        "depth_exceeded",
+        "timeout",
+        "target_fenced",
+        "target_unavailable",
+        "handler_failed",
+        "call_token_required",
+        "call_token_invalid"
+      ]
+    },
+    "CallerIdentity": {
+      "description": "Host-injected caller identity delivered to the target extension on xcall.dispatch. Untrusted caller input cannot supply or override these fields.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "extension": {"$ref": "#/$defs/ExtensionID"},
+        "runtime": {"type": "string", "const": "hub"},
+        "generation": {"type": "integer", "minimum": 1},
+        "run": {"type": "string", "minLength": 1, "maxLength": 128},
+        "version": {"$ref": "#/$defs/Semver"},
+        "invocation_id": {"$ref": "#/$defs/InvocationID"},
+        "depth": {"type": "integer", "minimum": 1, "maximum": 4}
+      },
+      "required": ["extension", "runtime", "generation", "invocation_id", "depth"]
+    },
+    "Dependency": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target": {"$ref": "#/$defs/ExtensionID"},
+        "version_range": {"$ref": "#/$defs/VersionConstraint"}
+      },
+      "required": ["target"]
+    },
+    "MethodDeclaration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/$defs/MethodName"},
+        "request_schema": {"type": "object"},
+        "response_schema": {"type": "object"},
+        "allowed_callers": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/ExtensionID"}
+        },
+        "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 30000},
+        "side_effect": {"$ref": "#/$defs/SideEffect"}
+      },
+      "required": ["name", "request_schema", "response_schema", "allowed_callers", "timeout_ms", "side_effect"]
+    },
+    "ServiceDeclaration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "extension": {"$ref": "#/$defs/ExtensionID"},
+        "extension_version": {"$ref": "#/$defs/Semver"},
+        "service": {"$ref": "#/$defs/ServiceName"},
+        "service_version": {"$ref": "#/$defs/Semver"},
+        "methods": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {"$ref": "#/$defs/MethodDeclaration"}
+        }
+      },
+      "required": ["extension", "extension_version", "service", "service_version", "methods"]
+    },
+    "CallerDeclaration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "extension": {"$ref": "#/$defs/ExtensionID"},
+        "version": {"$ref": "#/$defs/Semver"},
+        "runtime": {"$ref": "#/$defs/RuntimeKind"},
+        "run": {"type": "string", "minLength": 1, "maxLength": 128},
+        "depends": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {"$ref": "#/$defs/Dependency"}
+        }
+      },
+      "required": ["extension", "runtime"]
+    },
+    "XCallInvokeParams": {
+      "description": "Caller-to-host request for xcall.invoke. Unknown fields, including any forged caller identity attributes, are rejected.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target": {"$ref": "#/$defs/ExtensionID"},
+        "service": {"$ref": "#/$defs/ServiceName"},
+        "version": {"$ref": "#/$defs/VersionConstraint"},
+        "method": {"$ref": "#/$defs/MethodName"},
+        "params": {"type": "object"},
+        "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 30000},
+        "invocation_id": {"$ref": "#/$defs/InvocationID"},
+        "call_token": {"$ref": "#/$defs/CallToken"}
+      },
+      "required": ["target", "service", "method", "params"]
+    },
+    "XCallInvokeResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target": {"$ref": "#/$defs/ExtensionID"},
+        "service": {"$ref": "#/$defs/ServiceName"},
+        "service_version": {"$ref": "#/$defs/Semver"},
+        "method": {"$ref": "#/$defs/MethodName"},
+        "target_generation": {"type": "integer", "minimum": 1},
+        "result": {"type": "object"}
+      },
+      "required": ["target", "service", "service_version", "method", "target_generation", "result"]
+    },
+    "XCallDispatchParams": {
+      "description": "Host-to-target request for xcall.dispatch carrying host-attested caller identity and generation fence.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "service": {"$ref": "#/$defs/ServiceName"},
+        "service_version": {"$ref": "#/$defs/Semver"},
+        "method": {"$ref": "#/$defs/MethodName"},
+        "caller": {"$ref": "#/$defs/CallerIdentity"},
+        "target_generation": {"type": "integer", "minimum": 1},
+        "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 30000},
+        "params": {"type": "object"},
+        "call_token": {"$ref": "#/$defs/CallToken"}
+      },
+      "required": ["service", "service_version", "method", "caller", "target_generation", "timeout_ms", "params"]
+    },
+    "XCallDispatchResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "result": {"type": "object"}
+      },
+      "required": ["result"]
+    },
+    "XCallError": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {"$ref": "#/$defs/ErrorCode"},
+        "message": {"type": "string", "minLength": 1, "maxLength": 512},
+        "retryable": {"type": "boolean"}
+      },
+      "required": ["code", "message", "retryable"]
+    }
+  }
+}

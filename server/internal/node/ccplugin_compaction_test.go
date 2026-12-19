@@ -31,9 +31,9 @@ func TestCCPluginCompactionAuthenticatesLifecycleAndClearsLive(t *testing.T) {
 	writeOutsideClaude(t, home, sidA, "claude-desktop", "busy", nil, nil)
 	pushes, pw := compactionPushes(n)
 	t.Cleanup(func() { _ = pw.Close() })
-	oldEvery := liveEvery
-	liveEvery = 20 * time.Millisecond
-	t.Cleanup(func() { liveEvery = oldEvery })
+	oldEvery := liveEveryNanos.Load()
+	liveEveryNanos.Store(int64(20 * time.Millisecond))
+	t.Cleanup(func() { liveEveryNanos.Store(oldEvery) })
 	stop := startLive(t, n)
 	defer stop()
 
@@ -108,16 +108,15 @@ func TestCCPluginCompactionLiveRefreshesAndEndsOnProcessOrTimeout(t *testing.T) 
 		t.Fatalf("refresh after the next three-second bucket: %+v", next)
 	}
 
-	oldAlive := processAlive
-	processAlive = func(int, string) bool { return false }
-	t.Cleanup(func() { processAlive = oldAlive })
+	restore := swapProcessAlive(func(int, string) bool { return false })
+	t.Cleanup(restore)
 	if live := n.pluginCompactionLive(sidA, now.Add(time.Second)); live != nil {
 		t.Fatalf("dead process: %+v", live)
 	}
 	if _, ok := n.ccPlugins.compaction(sidA); ok {
 		t.Fatal("dead process left the report behind")
 	}
-	processAlive = oldAlive
+	restore()
 
 	oldTTL := ccPluginCompactionTTL
 	ccPluginCompactionTTL = time.Second

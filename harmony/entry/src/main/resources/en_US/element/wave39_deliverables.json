@@ -1,0 +1,48 @@
+{
+  "string": [
+    {
+      "name": "deliverable_links_section_title",
+      "value": "Deliverables"
+    },
+    {
+      "name": "deliverable_kind_preview",
+      "value": "Preview"
+    },
+    {
+      "name": "deliverable_kind_recording",
+      "value": "Recording"
+    },
+    {
+      "name": "deliverable_kind_report",
+      "value": "Report"
+    },
+    {
+      "name": "deliverable_kind_dashboard",
+      "value": "Dashboard"
+    },
+    {
+      "name": "deliverable_kind_diff",
+      "value": "Diff"
+    },
+    {
+      "name": "deliverable_kind_link",
+      "value": "Link"
+    },
+    {
+      "name": "deliverable_link_open_a11y",
+      "value": "{kind}: {label}, opens destination"
+    },
+    {
+      "name": "deliverable_link_open_plain_a11y",
+      "value": "{label}, opens destination"
+    },
+    {
+      "name": "todo_conclusion_section_title",
+      "value": "Conclusion"
+    },
+    {
+      "name": "todo_conclusion_recommended",
+      "value": "Recommended: {value}"
+    }
+  ]
+}

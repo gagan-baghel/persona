@@ -11,6 +11,35 @@
     "transcription.cancel": {"from": "program", "params": "TranscriptionJobParams", "result": "Empty"}
   },
   "$defs": {
+    "SpeechProvider": {
+      "description": "configuration.x-speech-provider: the installation's own fixed secret name, never its value. Optionally bind the host's meeting switch to one declared transcription id.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "credential": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
+        "meeting_transcription": {"$ref": "manifest.schema.json#/$defs/ID"}
+      },
+      "required": ["credential"]
+    },
+    "SpeechInfo": {
+      "description": "GET /speech/{id}/info. A nonempty setup reason means the provider cannot speak yet.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "protocol": {"type": "integer", "const": 1},
+        "rate": {"type": "integer", "minimum": 1},
+        "setup": {"type": "string"}
+      },
+      "required": ["protocol", "rate"]
+    },
+    "SpeechSpeakParams": {
+      "description": "POST /speech/{id}/speak. The response streams mono PCM16 little-endian audio.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "text": {"type": "string", "minLength": 1, "maxLength": 1000, "pattern": "\\S"},
+        "voice": {"type": "string"},
+        "lang": {"type": "string"}
+      },
+      "required": ["text"]
+    },
     "TranscriptionErrorCode": {
       "description": "error.code of the transcription calls besides permission_denied (data {scope: \"transcription\"}): invalid_params (a field missing or wrong, audio that is not base64 PCM16 or over 256 KiB a call, a job that is not this extension's or no longer runs); assistant_offline (the manager is away: try again); transcription_unavailable (no transcription is chosen, ready or able to replay: the owner sets it up in Settings › Meetings); busy (this extension has a job running, or two extensions have); too_long (more than 15 minutes of audio: the job is ended); timeout (the transcription stopped answering: the job is ended); transcription_failed (the transcription failed the job; data {code}: its error code).",
       "type": "string",

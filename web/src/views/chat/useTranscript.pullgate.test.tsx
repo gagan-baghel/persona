@@ -54,8 +54,8 @@ function item(seq: number): Item {
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-function Probe({ sid, rev, readOnly, updatedAt }: { sid: string; rev?: number; readOnly?: boolean; updatedAt?: string }) {
-  lastTranscript = useTranscript("m1", sid, { rev, readOnly, updatedAt });
+function Probe({ sid, rev, readOnly, updatedAt, onNewestItemsRequested }: { sid: string; rev?: number; readOnly?: boolean; updatedAt?: string; onNewestItemsRequested?: () => void }) {
+  lastTranscript = useTranscript("m1", sid, { rev, readOnly, updatedAt, onNewestItemsRequested });
   return null;
 }
 
@@ -85,6 +85,21 @@ const wait = async (ms: number) => {
 };
 
 describe("the stale pull on a slow link (#13677)", () => {
+  it("signals the first newest-page request while the response is still pending", async () => {
+    let finish!: (result: ItemsPage) => void;
+    const page = new Promise<ItemsPage>((resolve) => { finish = resolve; });
+    pageHandler = () => page;
+    const requested = vi.fn(() => calls[0]);
+    await act(async () => root.render(<Probe sid="newest" onNewestItemsRequested={requested} />));
+    expect(requested).toHaveBeenCalledOnce();
+    expect(requested).toHaveReturnedWith(expect.stringMatching(/\/items\?turns=2/));
+    expect(lastTranscript?.firstRead).toBe(false);
+    await act(async () => finish({ items: [item(100)], to_seq: 100 } as ItemsPage));
+    await act(async () => lastTranscript!.reload());
+    expect(calls).toHaveLength(2);
+    expect(requested).toHaveBeenCalledOnce();
+  });
+
   it("asks less and less often while its asks fail", async () => {
     act(() => root.render(<Probe sid="slow" rev={100} />));
     await act(async () => {});

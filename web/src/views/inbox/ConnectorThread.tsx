@@ -3,7 +3,7 @@
 // issue as GitHub's own timeline — with a box to answer in when the thread names its reply action (POST …/thread/reply).
 // A thread that cannot be read (a CI run, a rate limit, a connector without threads) shows what the hub collected
 // about the item instead, with "Open in X". Read-only otherwise: no pages for browsing the source (CLAUDE.md).
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, errorText, isAbort } from "../../lib/api";
 import {
   chatHeadline, checkLabel, githubStateLabel, isChatThread, isGitHubThread, labelColor, loadThread, mediaLine, mediaURL, mergeNewest, mergeOlder,
@@ -22,8 +22,14 @@ import { ImageViewer } from "../chat/ImageViewer";
 import { scrollBehavior } from "../../ui/stream/motion";
 import { Monogram, useFollowEnd } from "./InboxParts";
 import { useLarkWrites } from "./lark-write-gate";
+import { ConnectorPicture } from "./ConnectorPicture";
+import { SignedImg } from "../../ui/SignedImg";
+import { imageAspectRatio, useIntrinsicImageSize } from "../../ui/use-intrinsic-image-size";
 import { LarkInboxContent } from "./LarkInboxContent";
 import { ConnectorReadNotice, ConnectorReplyTarget, conversationFailure, type ConversationFailure } from "./ConnectorReadNotice";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { PHONE, useMedia } from "../../lib/viewport";
+import { INBOX_REPLY_QUOTE, projectInboxDetailToolbar } from "./inbox-detail-toolbar-placements";
 
 const OPAQUE_SYSTEM_PROTOCOLS = new Set(["sms:", "mailto:", "tel:"]);
 
@@ -247,19 +253,20 @@ function ConnectorText({ item, problem, onRetry }: { item: InboxItem; problem?: 
         {(c?.url || (c?.reply_to && c.can_reply)) && (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
             {c?.url && (
+              // opens the connector item's external source page
               <Button tone="secondary" icon="external" onClick={() => openLink(c.url!, item.title, item.manager)}>
                 {item.source === "assistant" ? t("inbox-connectorthread.open_chat") : tightCJK(t("inbox-connectorthread.open_in", { name: item.account_name || item.source }))}
               </Button>
             )}
-            {item.source !== "larkcli" && c?.reply_to && c.can_reply && <p className="min-w-0 text-[12px] text-ink-3">{t("inbox-connectorthread.reply_goes", { how: c.reply_to })}</p>}
+            {item.source !== "larkcli" && c?.reply_to && c.can_reply && <p className="min-w-0 text-label text-ink-3">{t("inbox-connectorthread.reply_goes", { how: c.reply_to })}</p>}
           </div>
         )}
         {problem && <ConnectorReadNotice failure={problem} onRetry={onRetry} />}
-        {!onlyTitleAndSummary(item, context) && <p className="text-[12px] font-medium text-ink-3">{t("inbox-connectorthread.content")}</p>}
+        {!onlyTitleAndSummary(item, context) && <p className="text-label font-medium text-ink-3">{t("inbox-connectorthread.content")}</p>}
         {onlyTitleAndSummary(item, context) ? null : context === null && !failure ? <Loading /> : failure ? (
-          <p className="text-[12.5px] text-red">{t("inbox-connectorthread.content_failed", { error: failure })}</p>
+          <p className="text-tree-row text-red">{t("inbox-connectorthread.content_failed", { error: failure })}</p>
         ) : (
-          <div className="text-[13px] leading-relaxed break-words whitespace-pre-wrap text-ink select-text">{context || item.preview || t("inbox-connectorthread.no_collected_content")}</div>
+          <div className="text-meta leading-relaxed break-words whitespace-pre-wrap text-ink select-text">{context || item.preview || t("inbox-connectorthread.no_collected_content")}</div>
         )}
       </div>
     </div>
@@ -318,16 +325,17 @@ function ThreadComposer({ placeholder, replyTo, onClearReply, onSend, note }: {
     <div className="shrink-0 border-t border-line bg-surface px-3 py-2 sm:px-4">
       <div className="mx-auto max-w-[760px]">
         {replyTo && (
-          <div className="mb-2 flex items-center gap-1.5 rounded-[8px] bg-inset px-3 py-1.5 text-[12px] text-ink-2">
+          <div data-ui-placement={INBOX_REPLY_QUOTE} className="mb-2 flex items-center gap-1.5 rounded-[8px] bg-inset px-3 py-1.5 text-label text-ink-2">
             <Icon name="quote" size={12} className="shrink-0 text-accent-ink" />
             <span className="shrink-0 font-medium text-ink">{t("inbox-connectorthread.quoted_sender", { name: replyTo.mine ? t("inbox-connectorthread.me") : replyTo.sender.name })}</span>
             <span className="min-w-0 flex-1 truncate text-ink-3">{replyTo.text || (replyTo.media?.length ? mediaLine(replyTo.media[0]) : "")}</span>
+            {/* clears the active reply quote in the thread composer */}
             <button type="button" onClick={onClearReply} title={t("inbox-connectorthread.cancel_quote")} aria-label={t("inbox-connectorthread.cancel_quote")} className="shrink-0 rounded p-0.5 text-ink-3 hover:bg-hover hover:text-ink">
               <Icon name="x" size={12} />
             </button>
           </div>
         )}
-        <div className="flex items-end gap-2">
+        <div className="flex items-end gap-2" data-ui-protected="true" data-inbox-reply-delivery>
           <textarea
             ref={ref}
             value={text}
@@ -347,8 +355,9 @@ function ThreadComposer({ placeholder, replyTo, onClearReply, onSend, note }: {
                 void submit();
               }
             }}
-            className="max-h-[140px] min-h-[36px] flex-1 resize-none rounded-[10px] bg-field px-3 py-1.5 text-[13px] leading-relaxed text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)]"
+            className="max-h-[140px] min-h-[36px] flex-1 resize-none rounded-[10px] bg-field px-3 py-1.5 text-meta leading-relaxed text-ink shadow-inset-field outline-none placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1px_var(--accent)]"
           />
+          {/* host-protected core thread reply send action (core/inbox.reply-delivery) */}
           <Button tone="accent" icon="send" busy={sending} disabled={!text.trim()} onClick={() => void submit()} className="h-9">
             {t("inbox-connectorthread.send")}
           </Button>
@@ -362,6 +371,7 @@ function ThreadComposer({ placeholder, replyTo, onClearReply, onSend, note }: {
 function OlderButton({ busy, onClick }: { busy: boolean; onClick: () => void }) {
   return (
     <div className="flex justify-center pb-2">
+      {/* pages older thread history in place */}
       <Button tone="quiet" busy={busy} onClick={onClick}>{t("inbox-connectorthread.older")}</Button>
     </div>
   );
@@ -381,6 +391,12 @@ function ChatThread({ id, page, older, readOnly = false, onOlder, onReach, onSen
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const [replyTo, setReplyTo] = useState<ThreadMessage | null>(null);
+  const publicPlacements = usePublicUIPlacements();
+  const phone = useMedia(PHONE);
+  const detailPlacement = useMemo(
+    () => projectInboxDetailToolbar(publicPlacements, phone ? "compact" : "regular"),
+    [publicPlacements, phone],
+  );
   // The message a quote led back to, lit for a moment (n tells a second jump to the same one apart).
   const [flash, setFlash] = useState<{ id: string; n: number } | null>(null);
   const last = page.messages[page.messages.length - 1]?.id;
@@ -415,7 +431,7 @@ function ChatThread({ id, page, older, readOnly = false, onOlder, onReach, onSen
   };
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {headline && <p className="shrink-0 truncate border-b border-line px-4 py-1.5 text-center text-[12px] text-ink-3 tabular-nums">{headline}</p>}
+      {headline && <p className="shrink-0 truncate border-b border-line px-4 py-1.5 text-center text-label text-ink-3 tabular-nums">{headline}</p>}
       <div ref={scroller} onScroll={(e) => {
         atEnd.current = atNewest(e.currentTarget);
       }} className="min-h-0 flex-1 overflow-y-auto">
@@ -425,10 +441,10 @@ function ChatThread({ id, page, older, readOnly = false, onOlder, onReach, onSen
             atEnd.current = false;
             onOlder();
           }} />}
-          {!page.messages.length && <p className="py-10 text-center text-[12.5px] text-ink-3">{t("inbox-connectorthread.empty")}</p>}
+          {!page.messages.length && <p className="py-10 text-center text-tree-row text-ink-3">{t("inbox-connectorthread.empty")}</p>}
           {page.messages.map((m, i) => (
             <Bubble key={m.id} id={id} m={m} head={startsGroup(m, page.messages[i - 1])} group={group} lit={flash?.id === m.id}
-              onQuote={m.reply_to?.id ? () => void jump(m.reply_to!.id) : undefined} onReply={!readOnly && page.chat.reply ? () => setReplyTo(m) : undefined} />
+              onQuote={m.reply_to?.id ? () => void jump(m.reply_to!.id) : undefined} onReply={!readOnly && page.chat.reply && detailPlacement.showReplyQuote ? () => setReplyTo(m) : undefined} />
           ))}
         </div>
       </div>
@@ -450,7 +466,7 @@ function Bubble({ id, m, head, group, lit, onQuote, onReply }: {
   onQuote?: () => void;
   onReply?: () => void;
 }) {
-  if (m.event) return <p data-mid={m.id} className="px-2 py-2 text-center text-[11.5px] text-ink-3">{m.text || t("inbox-connectorthread.message_unavailable")}</p>;
+  if (m.event) return <p data-mid={m.id} className="px-2 py-2 text-center text-submeta text-ink-3">{m.text || t("inbox-connectorthread.message_unavailable")}</p>;
   const mine = !!m.mine;
   // The content component validates the full envelope once; layout only needs a candidate check.
   const larkCard = id === "larkcli" && /^\s*<card(?:\s|>)/.test(m.text || "");
@@ -461,17 +477,20 @@ function Bubble({ id, m, head, group, lit, onQuote, onReply }: {
     <div data-mid={m.id} className={cx("group/msg flex items-start gap-2 rounded-[16px] motion-safe:transition-colors motion-safe:duration-300", head || larkCard ? "mt-2.5" : "mt-0.5", mine && "flex-row-reverse", lit && "bg-accent-tint")}>
       {!mine && <span className="w-8 shrink-0">{(head || larkCard) && <Monogram name={m.sender.name} size={32} avatarURL={m.sender.avatar_url} src={m.sender.avatar ? mediaURL(id, m.sender.avatar) : undefined} />}</span>}
       <div className={cx("flex min-w-0 flex-col", larkCard ? "w-full max-w-full" : "max-w-[78%]", mine ? "items-end" : "items-start")}>
-        {(head || larkCard) && (group || id === "larkcli") && !mine && <span className="mb-0.5 px-1 text-[11.5px] font-medium text-ink-2">{m.sender.name || t("inbox-connectorthread.unknown_sender")}</span>}
+        {(head || larkCard) && (group || id === "larkcli") && !mine && <span className="mb-0.5 px-1 text-submeta font-medium text-ink-2">{m.sender.name || t("inbox-connectorthread.unknown_sender")}</span>}
         {pictures.map((x, i) => <Picture key={i} id={id} media={x} />)}
         {larkCard ? <div className="w-full min-w-0">
-          {m.reply_to && <button type="button" onClick={onQuote} className="mb-2 block w-full truncate border-l-2 border-line-strong pl-2 text-left text-xs text-ink-3" aria-label={t("inbox-connectorthread.quote_jump", { text: m.reply_to.text || t("inbox-connectorthread.a_message") })}>{m.reply_to.from || m.reply_to.text || t("inbox-connectorthread.a_message")}</button>}
+          {m.reply_to &&
+            // jumps to the quoted message in the thread
+            <button type="button" onClick={onQuote} className="mb-2 block w-full truncate border-l-2 border-line-strong pl-2 text-left text-xs text-ink-3" aria-label={t("inbox-connectorthread.quote_jump", { text: m.reply_to.text || t("inbox-connectorthread.a_message") })}>{m.reply_to.from || m.reply_to.text || t("inbox-connectorthread.a_message")}</button>}
           <LarkInboxContent key={m.id} text={m.text!} markdown />
         </div> : !bare && (
-          <div className={cx("rounded-[16px] px-3 py-1.5 text-[13px] leading-relaxed break-words", mine ? "bg-user-bubble text-ink" : "bg-surface text-ink shadow-card", pictures.length > 0 && "mt-1")}>
+          <div className={cx("rounded-[16px] px-3 py-1.5 text-meta leading-relaxed break-words", mine ? "bg-user-bubble text-ink" : "bg-surface text-ink shadow-card", pictures.length > 0 && "mt-1")}>
             {m.reply_to && (() => {
               const quote = `${m.reply_to.from ? t("inbox-connectorthread.quoted_sender", { name: m.reply_to.from }) : ""}${m.reply_to.text || t("inbox-connectorthread.a_message")}`;
-              const look = "mb-1 block w-full truncate border-l-2 border-line-strong pl-2 text-left text-[12px] text-ink-3";
+              const look = "mb-1 block w-full truncate border-l-2 border-line-strong pl-2 text-left text-label text-ink-3";
               return onQuote ? (
+                // jumps to the quoted message in the thread
                 <button type="button" onClick={onQuote} title={t("inbox-connectorthread.quote_jump", { text: quote })} aria-label={t("inbox-connectorthread.quote_jump", { text: quote })}
                   className={cx(look, "rounded-r-[4px] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent")}>
                   {quote}
@@ -479,7 +498,7 @@ function Bubble({ id, m, head, group, lit, onQuote, onReply }: {
               ) : <p className={look}>{quote}</p>;
             })()}
             {others.map((x, i) => (
-              <p key={i} className="flex items-center gap-1.5 text-[12.5px] text-ink-2">
+              <p key={i} className="flex items-center gap-1.5 text-tree-row text-ink-2">
                 <Icon name={x.kind === "voice" ? "play" : "clip"} size={12} className="shrink-0" />
                 <span className="truncate">{mediaLine(x)}</span>
               </p>
@@ -491,7 +510,8 @@ function Bubble({ id, m, head, group, lit, onQuote, onReply }: {
           {clock(m.at)}
           {m.edited && <span>{t("inbox-connectorthread.edited")}</span>}
           {onReply && (
-            <button type="button" onClick={onReply} className="touch-hit flex items-center gap-0.5 whitespace-nowrap rounded text-ink-3 opacity-0 hover:text-ink focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-accent group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 [@media(hover:none)]:opacity-100">
+            // renders projected core/inbox.reply-quote trigger on thread messages
+            <button type="button" data-ui-placement={INBOX_REPLY_QUOTE} onClick={onReply} className="touch-hit flex items-center gap-0.5 whitespace-nowrap rounded text-ink-3 opacity-0 hover:text-ink focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-accent group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 [@media(hover:none)]:opacity-100">
               <Icon name="quote" size={10} />
               {t("inbox-connectorthread.reply")}
             </button>
@@ -503,24 +523,40 @@ function Bubble({ id, m, head, group, lit, onQuote, onReply }: {
 }
 
 function Picture({ id, media }: { id: string; media: ThreadMedia }) {
+  if (id === "larkcli" && media.kind === "image") return <ConnectorPicture id={id} media={media} />;
+  return <OtherPicture id={id} media={media} />;
+}
+
+function OtherPicture({ id, media }: { id: string; media: ThreadMedia }) {
   const ref = media.ref || media.thumb!;
   const src = withToken(withManager(mediaURL(id, ref), useItemManager()));
+  const isImage = media.kind === "image";
   const sticker = media.kind === "sticker";
   const [viewing, setViewing] = useState(false);
-  const w = media.width && media.height ? Math.min(sticker ? 140 : 260, media.width) : sticker ? 140 : 260;
-  const ratio = media.width && media.height ? media.height / media.width : 0.75;
-  const size = { width: w, height: Math.round(w * ratio) };
-  const img = <img src={src} alt={media.emoji || media.name || ""} loading="lazy" className={cx("size-full", sticker ? "object-contain" : "object-cover")} />;
-  // a picture opens full screen (iOS: tap → LarkImageGallery); a sticker or a video stays as it is
-  if (media.kind === "image") {
+  const metadataRatio = imageAspectRatio(media);
+  const { size, imageProps } = useIntrinsicImageSize(isImage && metadataRatio === undefined ? src : undefined);
+  const ratio = metadataRatio ?? imageAspectRatio(size) ?? 4 / 3;
+  const width = Math.min(sticker ? 140 : 260, (metadataRatio === undefined ? size?.width : media.width) ?? 260);
+  const img = (
+    <SignedImg
+      key={src}
+      src={src}
+      alt={media.emoji || media.name || ""}
+      loading="lazy"
+      {...(isImage ? imageProps : undefined)}
+      className={cx("size-full", isImage || sticker ? "object-contain" : "object-cover")}
+    />
+  );
+  if (isImage) {
     return (
       <>
+        {/* opens the thread image in the lightbox viewer */}
         <button
           type="button"
           onClick={() => setViewing(true)}
           aria-label={t("inbox-connectorthread.view_image")}
-          className="relative block overflow-hidden rounded-[14px] outline-none transition-transform duration-150 focus-visible:ring-2 focus-visible:ring-accent active:scale-[0.98] motion-reduce:transition-none"
-          style={size}
+          className="relative block max-w-full overflow-hidden rounded-[14px] outline-none transition-transform duration-150 focus-visible:ring-2 focus-visible:ring-accent active:scale-[0.98] motion-reduce:transition-none"
+          style={{ width: Math.min(width, 288 * ratio), aspectRatio: ratio }}
           data-thread-picture
         >
           {img}
@@ -530,12 +566,12 @@ function Picture({ id, media }: { id: string; media: ThreadMedia }) {
     );
   }
   return (
-    <span className="relative block overflow-hidden rounded-[14px]" style={size}>
+    <span className="relative block overflow-hidden rounded-[14px]" style={{ width, height: Math.round(width / ratio) }}>
       {img}
       {media.kind === "video" && (
         <span className="absolute inset-0 flex items-center justify-center">
           <span className="flex size-10 items-center justify-center rounded-full bg-black/50 text-white"><Icon name="play" size={16} /></span>
-          {media.duration ? <span className="absolute right-1.5 bottom-1.5 rounded-[5px] bg-black/55 px-1 text-[10.5px] text-white tabular-nums">{/* i18n-ignore: strips the prefix lib/connectors mediaLine writes */ mediaLine(media).replace(/^视频 /, "")}</span> : null}
+          {media.duration ? <span className="selection-inverted absolute right-1.5 bottom-1.5 rounded-[5px] bg-black/55 px-1 text-[10.5px] text-white tabular-nums">{/* i18n-ignore: strips the prefix lib/connectors mediaLine writes */ mediaLine(media).replace(/^视频 /, "")}</span> : null}
         </span>
       )}
     </span>
@@ -585,23 +621,24 @@ function GitHubThread({ id, item, page, older, onOlder, onSend }: {
 function GitHubHeader({ chat, reference }: { chat: ThreadChat; reference: string }) {
   return (
     <div className="mb-3 flex flex-col gap-2">
-      <div className="flex min-w-0 flex-wrap items-center gap-2 text-[12px] text-ink-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 text-label text-ink-2">
         {chat.state && (
-          <span className={cx("inline-flex h-[22px] shrink-0 items-center rounded-full px-2 text-[11.5px] font-medium whitespace-nowrap", STATE_TONE[chat.state] ?? "bg-field text-ink-2")}>
+          <span className={cx("inline-flex h-[22px] shrink-0 items-center rounded-full px-2 text-submeta font-medium whitespace-nowrap", STATE_TONE[chat.state] ?? "bg-field text-ink-2")}>
             {githubStateLabel(chat.state, chat.kind)}
           </span>
         )}
-        <span className="truncate font-mono text-[12px] text-ink-2">{reference}</span>
+        <span className="truncate font-mono text-label text-ink-2">{reference}</span>
         {chat.author && <span className="shrink-0 text-ink-3">{t("inbox-connectorthread.opened_by", { name: chat.author.name })}</span>}
         <span className="flex-1" />
         {chat.url && (
+          // opens the GitHub pull request or issue on GitHub
           <Button tone="quiet" icon="external" onClick={() => openLink(chat.url!, chat.name)} className="h-7 px-2">
             {t("inbox-connectorthread.open_github")}
           </Button>
         )}
       </div>
       {chat.branch && (
-        <p className="flex min-w-0 items-center gap-1.5 font-mono text-[11.5px] text-ink-2">
+        <p className="flex min-w-0 items-center gap-1.5 font-mono text-submeta text-ink-2">
           <Icon name="git" size={12} className="shrink-0 text-ink-3" />
           <span className="truncate">{chat.branch.head}</span>
           <Icon name="arrowRight" size={11} className="shrink-0 text-ink-3" />
@@ -638,18 +675,21 @@ function Card({ id, who, at, title, tone, url, children }: {
   return (
     <div className="flex gap-2.5">
       <Monogram name={who?.name ?? "?"} size={28} avatarURL={who?.avatar_url} src={who?.avatar ? mediaURL(id, who.avatar) : undefined} />
-      <div className="min-w-0 flex-1 overflow-hidden rounded-[12px] bg-surface shadow-card">
-        <div className="flex min-w-0 items-center gap-2 border-b border-line bg-inset px-3 py-1.5 text-[12px]">
+      {/* #25169: overflow-clip keeps the rounded card's corner clip without creating a scroll container, so a long
+          markdown code block's sticky head stays with the thread's own scroller. */}
+      <div className="min-w-0 flex-1 overflow-clip rounded-[12px] bg-surface shadow-card">
+        <div className="flex min-w-0 items-center gap-2 border-b border-line bg-inset px-3 py-1.5 text-label">
           <span className={cx("min-w-0 truncate font-medium", tone ?? "text-ink")}>{title}</span>
           <span className="flex-1" />
           {at && <span className="shrink-0 text-[11px] text-ink-3 tabular-nums">{shortTime(at)}</span>}
           {url && (
+            // opens the GitHub timeline comment on GitHub
             <button type="button" onClick={() => openLink(url)} title={t("inbox-connectorthread.open_github")} aria-label={t("inbox-connectorthread.open_github")} className="shrink-0 text-ink-3 hover:text-ink">
               <Icon name="external" size={12} />
             </button>
           )}
         </div>
-        {children && <div className="px-3 py-2 text-[13px] text-ink">{children}</div>}
+        {children && <div className="px-3 py-2 text-meta text-ink">{children}</div>}
       </div>
     </div>
   );
@@ -660,7 +700,7 @@ const REVIEW_TONE: Record<string, string> = { approved: "text-green", changes_re
 function TimelineEntry({ id, m }: { id: string; m: ThreadMessage }) {
   if (m.event) {
     return (
-      <p className="flex items-center gap-2 pl-[38px] text-[11.5px] text-ink-3">
+      <p className="flex items-center gap-2 pl-[38px] text-submeta text-ink-3">
         <span className="size-1.5 shrink-0 rounded-full bg-line-strong" />
         <span className="min-w-0 truncate">{m.text}</span>
         <span className="shrink-0 tabular-nums">{shortTime(m.at)}</span>
@@ -680,8 +720,8 @@ function TimelineEntry({ id, m }: { id: string; m: ThreadMessage }) {
     return (
       <Card id={id} who={m.sender} at={m.at} url={m.url} title={<span className="font-mono">{m.code.path}{m.code.line ? `:${m.code.line}` : ""}</span>}>
         {m.code.hunk && <Hunk hunk={m.code.hunk} />}
-        {m.reply_to && <p className="mb-1 truncate border-l-2 border-line-strong pl-2 text-[12px] text-ink-3">{m.reply_to.from ? t("inbox-connectorthread.quoted_sender", { name: m.reply_to.from }) : ""}{m.reply_to.text}</p>}
-        <p className="mb-0.5 text-[11.5px] font-medium text-ink-2">{m.mine ? t("inbox-connectorthread.me") : m.sender.name}</p>
+        {m.reply_to && <p className="mb-1 truncate border-l-2 border-line-strong pl-2 text-label text-ink-3">{m.reply_to.from ? t("inbox-connectorthread.quoted_sender", { name: m.reply_to.from }) : ""}{m.reply_to.text}</p>}
+        <p className="mb-0.5 text-submeta font-medium text-ink-2">{m.mine ? t("inbox-connectorthread.me") : m.sender.name}</p>
         {text}
       </Card>
     );
@@ -695,7 +735,7 @@ function TimelineEntry({ id, m }: { id: string; m: ThreadMessage }) {
 
 function Hunk({ hunk }: { hunk: string }) {
   return (
-    <pre className="-mx-3 -mt-2 mb-2 overflow-x-auto border-b border-line bg-inset py-1 font-mono text-[11.5px] leading-[1.55]">
+    <pre className="-mx-3 -mt-2 mb-2 overflow-x-auto border-b border-line bg-inset py-1 font-mono text-submeta leading-[1.55]">
       {hunk.split("\n").map((l, i) => (
         <div key={i} className={cx("px-3 whitespace-pre", l.startsWith("+") ? "bg-diff-add-bg text-diff-add-fg" : l.startsWith("-") ? "bg-diff-del-bg text-diff-del-fg" : l.startsWith("@@") ? "text-ink-3" : "text-ink-2")}>
           {l || " "}
@@ -711,20 +751,22 @@ function CheckRow({ check, at }: { check: NonNullable<ThreadMessage["check"]>; a
   const tone = check.state === "success" ? "text-green" : failed ? "text-red" : "text-ink-3";
   return (
     <div className="pl-[38px]">
-      <div className="flex min-w-0 items-center gap-2 text-[12px]">
+      <div className="flex min-w-0 items-center gap-2 text-label">
         <span className={cx("flex size-4 shrink-0 items-center justify-center", tone)}>
           {check.state === "success" ? <Icon name="check" size={13} stroke={2.6} /> : failed ? <Icon name="x" size={13} stroke={2.6} /> : check.state === "pending" ? <Spinner size={11} /> : <Icon name="clock" size={12} />}
         </span>
         <span className="min-w-0 truncate text-ink">{check.name}</span>
         <span className={cx("shrink-0", tone)}>{checkLabel(check.state)}</span>
         {check.log && (
-          <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="shrink-0 whitespace-nowrap text-[11.5px] text-accent-ink hover:underline">
+          // expands or collapses the CI check log inline
+          <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="shrink-0 whitespace-nowrap text-submeta text-accent-ink hover:underline">
             {open ? t("inbox-connectorthread.hide_log") : t("inbox-connectorthread.show_log")}
           </button>
         )}
         <span className="flex-1" />
         <span className="shrink-0 text-[11px] text-ink-3 tabular-nums">{shortTime(at)}</span>
         {check.url && (
+          // opens the CI check details on GitHub
           <button type="button" onClick={() => openLink(check.url!)} title={t("inbox-connectorthread.open_github")} aria-label={t("inbox-connectorthread.open_github")} className="shrink-0 text-ink-3 hover:text-ink">
             <Icon name="external" size={12} />
           </button>

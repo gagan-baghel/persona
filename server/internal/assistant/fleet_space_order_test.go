@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -19,7 +21,7 @@ func TestFleetSessionsTellTheSpaceOrder(t *testing.T) {
 	h := newLineHub(&wire, true)
 	d := newFleetDevs()
 	d.add("mac", "Mac")
-	s := New(Options{Hub: h, Logf: func(string, ...any) {}, Devices: d})
+	s := New(Options{Hub: &hubOver{Hub: h.Hub, tell: h.tell}, Logf: func(string, ...any) {}, Devices: d})
 	now := time.Now().UTC()
 	rows := func(doneSpace string) []proto.Session {
 		return []proto.Session{

@@ -157,8 +157,9 @@ func TestHandoffOffersAreTheSharedCases(t *testing.T) {
 	type handoffCase struct {
 		Name  string
 		Input struct {
-			Lang      string
-			Computers []struct {
+			Lang             string
+			AllConversations bool `json:"all_conversations"`
+			Computers        []struct {
 				Name     string
 				Online   bool
 				Sessions []proto.Session
@@ -171,7 +172,7 @@ func TestHandoffOffersAreTheSharedCases(t *testing.T) {
 		for _, m := range c.Input.Computers {
 			h.Computer(m.Name, m.Online, m.Sessions)
 		}
-		holds(t, c.Name, "InboxHandoffOffers", h.Offers(c.Input.Lang), c.Expected.Handoff)
+		holds(t, c.Name, "InboxHandoffOffers", h.Offers(c.Input.Lang, c.Input.AllConversations), c.Expected.Handoff)
 	}
 }
 
@@ -183,7 +184,7 @@ func TestHandoffTargetsDoNotDependOnTheComputersOrder(t *testing.T) {
 	ab.Computer("B", true, one)
 	ba.Computer("B", true, one)
 	ba.Computer("A", true, two)
-	x, y := ab.Offers("en"), ba.Offers("en")
+	x, y := ab.Offers("en", false), ba.Offers("en", false)
 	if !reflect.DeepEqual(x, y) || len(x.Targets) != 2 || x.Targets[0].Title != "A" {
 		t.Errorf("the computers' order changed the targets: %+v and %+v", x.Targets, y.Targets)
 	}

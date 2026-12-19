@@ -16,42 +16,51 @@ healthy() {
   printf 'TIMEOUT hub health endpoint\n' >&2
   return 1
 }
-# The container's programs (docs/operations/docker.md "Programs"): the hub's, then the built-in manager's, which starts
-# once it is bound, a moment after the hub answers.
-runs() {
+# The container's programs (docs/operations/docker.md "Programs"): the edge, the active hub slot, and the built-in manager.
+runs_in() {
+  local svc="$1" pattern="$2"
   for attempt in $(seq 1 30); do
-    if docker compose exec -T hub ps -o args | holds -Ex "$2"; then
-      docker compose exec -T hub ps -o args | holds -Ex "$1"
-      return
+    if docker compose exec -T "$svc" ps -o args | holds -Ex "$pattern"; then
+      return 0
     fi
     sleep 2
   done
-  printf 'TIMEOUT no process %s\n' "$2" >&2
-  docker compose exec -T hub ps -o args >&2
+  printf 'TIMEOUT no process %s in %s\n' "$pattern" "$svc" >&2
+  docker compose exec -T "$svc" ps -o args >&2
   return 1
 }
 docker compose up -d
 healthy
-printf 'Checking the hub and the built-in manager run as persona-hub and persona-manager\n'
-runs '/opt/persona/nodes/persona-hub run' '/opt/persona/nodes/persona-manager assistant'
+printf 'Checking resident edge, hub-blue slot, and built-in manager processes\n'
+docker compose exec -T edge personad hub switch --status | holds 'slot blue serving '
+# The image launches personad through the /opt/persona/personad symlink created in
+# the Dockerfile, so ps shows that argv[0]; accept the direct nodes binary path too
+# (the blue-green topology from #22788).
+PERSONAD_PROC='(/opt/persona/personad|/opt/persona/nodes/personad-linux-[a-z0-9]+)'
+runs_in edge "$PERSONAD_PROC hub edge --external-slots"
+runs_in hub-blue "$PERSONAD_PROC hub slot --register --slot blue"
+runs_in manager '/opt/persona/nodes/persona-manager assistant'
 # Drain producer output under pipefail: an early grep exit can make Docker exec
 # return 255 even when the expected pairing link was present.
+# In the blue-green topology the resident edge owns the published ports and the
+# pairing address; `hub pair` inside a slot cannot reach the slot's own listener
+# the way the pre-#22788 single-container image did, so run it against edge.
 printf 'Checking pairing and tailcat key\n'
-docker compose exec -T hub personad hub pair | holds 'persona://pair?'
-docker compose exec -T hub personad hub tailcat-key | holds '^nodekey:'
+docker compose exec -T edge personad hub pair | holds 'persona://pair?'
+docker compose exec -T hub-blue personad hub tailcat-key | holds '^nodekey:'
 curl --max-time 10 -fsS "$smoke_url/" | holds -i '<html'
 # Password login must ship WASM bytes and their licenses, not the SPA's HTML fallback.
 curl --max-time 10 -fsS "$smoke_url/pake/client.wasm" -o password-client.wasm
 python3 -c 'from pathlib import Path; assert Path("password-client.wasm").read_bytes()[:4] == b"\x00asm"'
 curl --max-time 10 -fsS "$smoke_url/pake/THIRD_PARTY_NOTICES.txt" | holds 'github.com/bytemare/opaque'
 curl --max-time 10 -fsSk "https://127.0.0.1:${CI_IMAGE_TLS_PORT:?}/api/v1/health" >/dev/null
-docker compose exec -T --user 0 hub test -s /home/persona/.persona/docker/db-password
-docker compose exec -T --user 0 hub grep -q '"first_setup": "code"' /home/persona/.persona/hub.json
+docker compose exec -T --user 0 hub-blue test -s /home/persona/.persona/docker/db-password
+docker compose exec -T --user 0 hub-blue grep -q '"first_setup": "code"' /home/persona/.persona/hub.json
 # The default LAN scope and first_setup=code are independent choices. This
 # fixture explicitly selects loopback to test isolation through the mapped port.
-docker compose exec -T hub wget -qO- http://127.0.0.1:18660/admin > admin-local.html
+docker compose exec -T edge wget -qO- http://127.0.0.1:18660/admin > admin-local.html
 holds 'admin/assets/' < admin-local.html
-docker compose exec -T hub wget -qO- http://127.0.0.1:18660/api/v1/admin/state | holds '"password_set":false'
+docker compose exec -T edge wget -qO- http://127.0.0.1:18660/api/v1/admin/state | holds '"password_set":false'
 curl --max-time 10 -fsS "$smoke_url/" > client.html
 curl --max-time 10 -fsS "$smoke_url/admin" > admin-mapped.html
 # Out-of-scope admin pages intentionally return the ordinary web client. Both
@@ -76,10 +85,16 @@ if docker info --format '{{json .SecurityOptions}}' | holds 'name=rootless'; the
 else
   [ "$(stat -c %u data/hub.json)" = "$(id -u)" ]
 fi
-[ "$(docker compose exec -T --user 0 hub stat -c %u /home/persona/.persona/hub.json)" = "$(id -u)" ]
-[ "$(docker compose exec -T --user 0 hub stat -c %a /home/persona/.persona/hub.json)" = 600 ]
-printf 'Checking PERSONA_SPLIT_PROGRAMS=0 runs both on personad\n'
-PERSONA_SPLIT_PROGRAMS=0 docker compose up -d hub
+[ "$(docker compose exec -T --user 0 hub-blue stat -c %u /home/persona/.persona/hub.json)" = "$(id -u)" ]
+[ "$(docker compose exec -T --user 0 hub-blue stat -c %a /home/persona/.persona/hub.json)" = 600 ]
+if [ -x ./switch.sh ]; then
+  printf 'Checking blue-green cutover via switch.sh (blue -> green)\n'
+  ./switch.sh --compose-file ./compose.yaml persona-hub:ci
+  healthy
+  docker compose exec -T edge personad hub switch --status | holds 'slot green serving '
+fi
+printf 'Checking PERSONA_SPLIT_PROGRAMS=0 runs built-in manager on personad\n'
+PERSONA_SPLIT_PROGRAMS=0 docker compose up -d --no-deps manager
 healthy
-runs '/opt/persona/nodes/personad-linux-[a-z0-9]+ hub run' '/opt/persona/nodes/personad-linux-[a-z0-9]+ assistant'
-printf 'PASS hub image: health, TLS, pairing, web, admin isolation, file ownership and its programs\n'
+runs_in manager "$PERSONAD_PROC assistant"
+printf 'PASS hub image: edge blue-green cutover, health, TLS, pairing, web, admin isolation, file ownership and its programs\n'

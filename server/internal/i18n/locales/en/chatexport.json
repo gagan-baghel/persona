@@ -26,6 +26,7 @@
   "agent": "Agent",
   "persona": "Persona",
   "you": "You",
+  "withdrawn": "Not sent: Claude took it back before replying",
   "image": "Image attachment",
   "visualization": "Visualization",
   "narration": "Work update",
@@ -33,6 +34,6 @@
   "tool": "Tool call",
   "result": "Tool result",
   "tool_error": "Tool error",
-  "node_version": "The hub or the conversation's runtime cannot confirm a fresh transcript read. Update the hub and node, or use a runtime with a readable local transcript.",
+  "node_version": "The Persona server or the conversation's runtime cannot confirm a fresh transcript read. Update the Persona server and Persona on the conversation's computer, or use a runtime with a readable local transcript.",
   "clipped": "More of this work step is available in the conversation."
 }

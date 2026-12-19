@@ -1,40 +1,15 @@
-import { common, shortcutManager } from '@kit.AbilityKit';
-import { shouldShowPendingApprovalsShortcut } from '../core/NativeShortcuts';
+import { common } from '@kit.AbilityKit';
+import { nativeHomeShortcuts } from './NativeHomeShortcuts';
 
-class ShortcutsSyncController {
-  private lastPendingVisible: boolean | undefined = undefined;
-
-  private isSupported(): boolean {
-    try {
-      return canIUse('SystemCapability.BundleManager.BundleFramework.Launcher') &&
-        shortcutManager.isShortcutSupported();
-    } catch (_) {
-      return false;
-    }
-  }
-
-  async setPendingApprovalsVisible(visible: boolean): Promise<void> {
-    if (this.lastPendingVisible === visible) return;
-    if (!this.isSupported()) return;
-    this.lastPendingVisible = visible;
-    try {
-      await shortcutManager.setShortcutVisibleForSelf('pending_approvals', visible);
-    } catch (_) {}
-  }
-
-  resetCache(): void {
-    this.lastPendingVisible = undefined;
-  }
-}
-
-const shortcutsController = new ShortcutsSyncController();
-
+/**
+ * Delegates legacy Wave 17 shortcut status/forget hooks into the single authoritative
+ * `nativeHomeShortcuts` controller so `pending_approvals` and launcher 4-slot visibility
+ * never have conflicting updates.
+ */
 export function syncShortcutsOnStatus(pendingCount: number, _workingCount: number, _context: common.Context): void {
-  const visible = shouldShowPendingApprovalsShortcut(pendingCount, true, false);
-  shortcutsController.setPendingApprovalsVisible(visible).catch(() => {});
+  nativeHomeShortcuts.setPendingApprovalsCount(pendingCount, true, false).catch(() => {});
 }
 
-export async function clearShortcutsOnForget(_hubId: string, _context: common.Context): Promise<void> {
-  shortcutsController.resetCache();
-  await shortcutsController.setPendingApprovalsVisible(false);
+export async function clearShortcutsOnForget(hubId: string, context: common.Context): Promise<void> {
+  await nativeHomeShortcuts.clearOnForget(hubId, context);
 }

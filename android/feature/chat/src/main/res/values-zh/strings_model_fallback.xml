@@ -4,19 +4,19 @@
     <string name="chat_model_fallback_title">上游拒绝后，这个会话改用了回退模型</string>
     <string name="chat_model_fallback_original">原请求模型：%1$s</string>
     <string name="chat_model_fallback_fallback">回退模型：%1$s</string>
-    <string name="chat_model_fallback_error_after">之后的错误：%1$s</string>
+    <string name="chat_model_fallback_error_after">后续错误：%1$s</string>
     <string name="chat_model_fallback_pending_title">下次启动将使用配置的模型</string>
     <string name="chat_model_fallback_pending_target">配置的模型：%1$s</string>
-    <string name="chat_model_fallback_unverified">要等这个会话的下一次回复，才知道实际用的是哪个模型。</string>
-    <string name="chat_model_fallback_no_promise">不会重发任何消息；同样的请求可能再次被拒绝。</string>
-    <string name="chat_model_fallback_restore">回到配置的模型</string>
-    <string name="chat_model_fallback_new_main">新主对话</string>
+    <string name="chat_model_fallback_unverified">实际使用的模型需待本会话下一次回复后才能确认。</string>
+    <string name="chat_model_fallback_no_promise">系统不会重发任何消息，相同的请求仍可能再次被拒绝。</string>
+    <string name="chat_model_fallback_restore">恢复已配置模型</string>
+    <string name="chat_model_fallback_new_main">新建主对话</string>
     <string name="chat_model_fallback_terminal_hint">终端里的会话请在 Claude Code 里自己输入 /model 换模型；它可能同时改掉新会话的默认模型。</string>
-    <string name="chat_model_fallback_err_busy">这个对话正在工作，没有关闭任何东西。等它停下再试。</string>
-    <string name="chat_model_fallback_err_unsupported">这个会话不能在这里回到配置的模型，请在它的终端里用 /model。</string>
-    <string name="chat_model_fallback_err_nothing">这个会话已经没有在用回退模型了。</string>
-    <string name="chat_model_fallback_err_unknown">Persona 现在读不到这个会话用哪个模型或配置的是哪个，没有关闭任何东西。稍后再试。</string>
-    <string name="chat_model_fallback_err_outdated">这台电脑上的 personad 太旧，还不会回到配置的模型，需要更新。</string>
+    <string name="chat_model_fallback_err_busy">当前对话正在运行中，未执行关闭操作，请待其停止后再试。</string>
+    <string name="chat_model_fallback_err_unsupported">当前会话不支持在此切回已配置的模型，请在其终端中使用 /model。</string>
+    <string name="chat_model_fallback_err_nothing">此会话当前已不再使用回退模型。</string>
+    <string name="chat_model_fallback_err_unknown">Persona 暂时无法读取此会话当前使用及配置的模型，未执行关闭操作，请稍后重试。</string>
+    <string name="chat_model_fallback_err_outdated">此电脑上的 personad 版本过旧，暂不支持切回已配置的模型，请先更新。</string>
     <string name="chat_model_fallback_refusal_title">上游拒绝了这次请求</string>
     <string name="chat_model_fallback_refusal_fallback">Claude Code 从 %1$s 自动改用 %2$s</string>
     <string name="chat_model_fallback_refusal_session">本会话之后的轮次可能继续用它</string>
@@ -26,15 +26,15 @@
     <string name="chat_model_fallback_refusal_text">拒绝原文</string>
 
     <!-- A recovery the node drove on its own (#7824): why it left the configured model, in plain words. -->
-    <string name="chat_model_fallback_cause_safeguards_refusal">模型拒绝了请求</string>
+    <string name="chat_model_fallback_cause_safeguards_refusal">模型拒绝了此请求</string>
     <string name="chat_model_fallback_cause_quota_exhausted">额度已用尽</string>
-    <string name="chat_model_fallback_cause_rate_limited">被限流</string>
-    <string name="chat_model_fallback_cause_server_error">服务出错</string>
+    <string name="chat_model_fallback_cause_rate_limited">触发限流</string>
+    <string name="chat_model_fallback_cause_server_error">服务异常</string>
     <string name="chat_model_fallback_cause_model_unavailable">模型不可用</string>
     <string name="chat_model_fallback_switched_cause">已改用 %1$s（%2$s）</string>
     <string name="chat_model_fallback_recovery_returning">%1$s 已恢复，下一条消息会切回</string>
     <!-- Every model of the recovery chain failed: the failure card's cause, its recovery time and the models tried. -->
     <string name="chat_model_fallback_recovery_cause">原因：%1$s</string>
     <string name="chat_model_fallback_recovery_reset">%1$s 恢复可用</string>
-    <string name="chat_model_fallback_recovery_tried">尝试过的模型：%1$s</string>
+    <string name="chat_model_fallback_recovery_tried">已尝试的模型：%1$s</string>
 </resources>

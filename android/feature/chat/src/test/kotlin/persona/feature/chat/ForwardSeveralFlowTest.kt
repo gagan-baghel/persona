@@ -34,6 +34,8 @@ import persona.core.contracts.*
 import persona.core.contracts.api.*
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.PersonaTheme
+import persona.core.moduleapi.LocalUIPlacementState
+import persona.core.moduleapi.SecondaryAction
 import persona.core.designsystem.R as DesignR
 import persona.core.navigation.MessageJumps
 
@@ -105,8 +107,9 @@ class ForwardSeveralFlowTest {
                 if (destination == source.key) jump = MessageJumps.pending?.itemId
                 page = destination
             }, {}, {})
+        val placements = MutableStateFlow(UIPlacementEditorState(access = UIPlacementAccess.Unsupported))
         rule.setContent {
-            CompositionLocalProvider(LocalChatForwarding provides forwarding) {
+            CompositionLocalProvider(LocalChatForwarding provides forwarding, LocalUIPlacementState provides placements) {
                 PersonaTheme(darkTheme = dark, reduceMotion = true, style = style) {
                     Box(Modifier.testTag("forward-page").fillMaxSize().background(PersonaTheme.palette.background)) {
                         key(page) {
@@ -122,9 +125,9 @@ class ForwardSeveralFlowTest {
         fun capture(stage: String) {
             rule.mainClock.advanceTimeBy(500)
             rule.waitForIdle()
-            val image = if (stage == "entry" || stage == "sheet") rule.runOnIdle { forwardWindowBitmap() }
+            val image = if (stage == "entry" || stage == "sheet" || stage == "default") rule.runOnIdle { forwardWindowBitmap() }
                 else tag("forward-page").captureToImage().asAndroidBitmap()
-            val out = File(System.getProperty("persona.shots") ?: "build/forward-several-shots").also { it.mkdirs() }
+            val out = File(System.getenv("PERSONA_EXPORT_SHOTS") ?: System.getProperty("persona.shots") ?: "build/forward-several-shots").also { it.mkdirs() }
             val name = "$stage-${style.name.lowercase()}-${if (dark) "dark" else "light"}${if (scale > 1) "-large" else ""}"
             File(out, "$name.png").outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
         }
@@ -133,9 +136,17 @@ class ForwardSeveralFlowTest {
                 .fetchSemanticsNodes().isNotEmpty() }
             rule.onNodeWithText(rows.last().text!!, substring = true, useUnmergedTree = true).performTouchInput { longClick() }
             rule.onNodeWithText(context.getString(R.string.chat_menu_forward)).performClick()
+            if (placements.value.access == UIPlacementAccess.Unsupported) {
+                tag("forward-select-messages").assertDoesNotExist()
+                tag("forward-new-agent").assertExists()
+                capture("default")
+                rule.runOnIdle { placements.value = selectionLayout(SecondaryAction.SelectMessages) }
+            }
             capture("entry")
             tag("forward-select-messages").performClick()
             pick("m4").assertIsOn()
+            tag("pick-export-image").assertDoesNotExist()
+            tag("pick-copy").assertIsEnabled()
         }
         begin()
         rule.onNodeWithText(context.getString(R.string.chat_dialog_cancel)).performClick()

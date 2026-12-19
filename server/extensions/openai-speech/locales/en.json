@@ -1,0 +1,60 @@
+{
+  "name": "OpenAI-Compatible Speech",
+  "description": "Transcribe meetings, dictation, and read answers aloud with any OpenAI-compatible or local speech server (such as Whisper, Speaches, Kokoro, or OpenAI). Enter your server address to begin.",
+  "configuration": {
+    "stt_url": {
+      "title": "Transcription Server URL",
+      "description": "Base URL (for example http://127.0.0.1:8000/v1 or https://api.openai.com/v1) or a full /audio/transcriptions endpoint."
+    },
+    "stt_model": {
+      "title": "Transcription Model",
+      "description": "Model name sent to the transcription endpoint (for example whisper-1 or a local Whisper model ID)."
+    },
+    "tts_url": {
+      "title": "Speech Synthesis Server URL",
+      "description": "Optional. When empty, uses the transcription server with /audio/speech."
+    },
+    "tts_model": {
+      "title": "Speech Synthesis Model",
+      "description": "Model name sent to the speech synthesis endpoint."
+    },
+    "tts_voice": {
+      "title": "Voice",
+      "description": "Voice identifier sent to the speech synthesis endpoint (for example alloy, nova, or a local voice ID)."
+    },
+    "tts_sample_rate": {
+      "title": "Synthesis Sample Rate (Hz)",
+      "description": "PCM sample rate returned by the synthesis server. OpenAI and most compatible servers use 24000 Hz."
+    },
+    "read_answers": {
+      "title": "Read Answers Aloud",
+      "description": "When Persona takes part in a meeting, read answers with this service. When off, or on an error, the device voice is used."
+    },
+    "advanced": {
+      "title": "Advanced",
+      "properties": {
+        "language": {
+          "title": "Language Hint",
+          "description": "Optional ISO language code (for example en, zh, ja). Leave empty to preserve automatic detection in mixed-language speech."
+        },
+        "vad_silence_ms": {
+          "title": "Pause Split (ms)",
+          "description": "Silence duration used to split live speech into sentences."
+        },
+        "live_window_s": {
+          "title": "Max Utterance Window (s)",
+          "description": "Maximum live audio length sent in one transcription request before splitting."
+        }
+      }
+    }
+  },
+  "secrets": {
+    "key": {
+      "title": "API Key",
+      "description": "Optional Bearer token sent in the Authorization header. Leave empty for local servers that do not require authentication."
+    }
+  },
+  "ui": {
+    "status": "Connection and Test"
+  }
+}

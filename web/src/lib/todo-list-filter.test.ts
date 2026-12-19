@@ -1,7 +1,7 @@
 // The To-dos list's filter by due date and its sort inside each section (#3740): the same cases as iOS
 // TodoListFilterTests. Local times: these run in whatever zone the machine has, as the page does. Wednesday 2026-11-11,
 // noon, is "now"; weeks start on Monday (1) unless a case says otherwise.
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   buildChildrenByParent,
   DEFAULT_STALE_HOURS,
@@ -205,5 +205,32 @@ describe("a failed start superseded by finished work, under a filter or a search
   it("stays out of Needs you when the search leaves its finished work out", () => {
     const r = triageTodos([failed, waiting], undefined, NOW, new Map(), { superseded });
     expect(ids(r.sections.waiting)).toEqual(["waiting"]);
+  });
+});
+
+describe("list due-date filters across a midnight DST jump", () => {
+  const savedTZ = process.env.TZ;
+  beforeAll(() => {
+    process.env.TZ = "America/Santiago";
+  });
+  afterAll(() => {
+    if (savedTZ === undefined) delete process.env.TZ;
+    else process.env.TZ = savedTZ;
+  });
+
+  it("does not leak next-day or next-week all-day to-dos or drop Monday done to-dos when today starts at 01:00", () => {
+    const jumpDay = new Date(2026, 8, 6);
+    expect(jumpDay.getHours()).toBe(1);
+    const jumpNow = new Date(2026, 8, 6, 12, 0).getTime();
+
+    const tomorrowAllDay = todo("tomorrow", { due_date: "2026-09-07" });
+    const nextMondayAllDay = todo("next-mon", { due_date: "2026-09-07" });
+    const nextSundayAllDay = todo("next-sun", { due_date: "2026-09-13" });
+    const mondayDoneAllDay = todo("mon-done", { due_date: "2026-08-31", done_at: iso(jumpNow - 3600_000) });
+
+    expect(matchesListFilter(tomorrowAllDay, "today", jumpNow, MONDAY)).toBe(false);
+    expect(matchesListFilter(nextMondayAllDay, "week", jumpNow, MONDAY)).toBe(false);
+    expect(matchesListFilter(mondayDoneAllDay, "week", jumpNow, MONDAY)).toBe(true);
+    expect(matchesListFilter(nextSundayAllDay, "week", jumpNow, SUNDAY)).toBe(false);
   });
 });

@@ -67,6 +67,20 @@ class PersonaStoreSyncTest {
         return hub.chosen.toMutableList().apply { removeAt(lastIndexOf(marker)) }
     }
 
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun installedAvatarIsDecodedAtDisplaySize() = runBlocking {
+        val (_, store) = store(FakeHub { byteArrayOf() })
+        val file = File(context.filesDir, "personas/${pack.id}/${pack.rev}/avatar/64.png")
+        file.parentFile!!.mkdirs()
+        val bitmap = android.graphics.Bitmap.createBitmap(1024, 512, android.graphics.Bitmap.Config.ARGB_8888)
+        file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+        val avatar = requireNotNull(store.avatar(pack, 64))
+        assertEquals(64, avatar.width)
+        assertEquals(32, avatar.height)
+    }
+
     @Test fun aFailedDownloadStaysOffTheHub() {
         val hub = FakeHub { error("offline") }
         val (style, store) = store(hub)

@@ -421,17 +421,6 @@ nonisolated enum RecordingDayRuns {
         }
     }
 
-    /// The user asked to try the day's untranscribed chunks again (explicit retry): those whose audio is still here
-    /// get their tries back.
-    func retryFailed(_ id: UUID) {
-        blocked = nil
-        blockedLanguages = [:]
-        Task {
-            await store.update(id) { Self.resetFailed(&$0) }
-            changed(id)
-        }
-    }
-
     /// Stops transcribing a day (deleted, purged); the lane goes on with the others.
     func cancel(_ id: UUID) {
         queue.removeAll { $0 == id }

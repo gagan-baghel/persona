@@ -1,15 +1,28 @@
 package persona.core.hub
 
+import persona.core.contracts.InboxFolderMove
+import persona.core.contracts.InboxFolderSettingsPatch
 import persona.core.contracts.JsonCodec
+import persona.core.contracts.MessagingOutboundRequest
+import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
+import persona.core.contracts.SessionsResponse
 
+import persona.core.contracts.api.AgentArchives
 import persona.core.contracts.api.InboxAssistantTransport
 import persona.core.contracts.api.InboxBulkAction
 import persona.core.contracts.api.InboxDoneTarget
+import persona.core.contracts.api.InboxFolded
+import persona.core.contracts.api.LarkAttachmentKind
+import persona.core.contracts.api.LarkAttachmentLimits
+import persona.core.contracts.api.LarkAttachmentReceiptMissing
+import persona.core.contracts.api.LarkAttachmentUpload
 import persona.core.contracts.api.LarkMention
 import persona.core.contracts.api.LarkThreadTransport
 import persona.core.contracts.api.MailReplyTarget
 import persona.core.contracts.api.MailReplyTargetChanged
+import persona.core.contracts.api.ManagerRoster
+import persona.core.contracts.api.RequestManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -18,14 +31,18 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
+import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.ResponseBody
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 
 private fun JsonObjectBuilder.putLarkMentions(mentions: List<LarkMention>) {
@@ -40,7 +57,8 @@ private fun JsonObjectBuilder.putLarkMentions(mentions: List<LarkMention>) {
 
 class HttpInboxAssistantTransport private constructor(
     override val scope: String,
-    private val request: suspend (String, String, RequestBody?, Boolean, Long?) -> Response,
+    private val request: suspend (String, String, RequestBody?, Map<String, String>, Boolean, Long?, Long?) -> Response,
+    private val consume: suspend (String, String, RequestBody?, (Response) -> JsonObject) -> JsonObject,
     private val mediaOrigin: () -> HttpUrl,
     private val publicImages: PublicImageReader,
     private val isCurrent: () -> Boolean,
@@ -50,9 +68,18 @@ class HttpInboxAssistantTransport private constructor(
         scope: String, connection: OkHttpHubConnection, publicImages: PublicImageReader = PublicImageReader.shared,
         isCurrent: () -> Boolean = { true },
     ) : this(
-        scope, { path, method, body, buffered, readTimeoutSeconds ->
-            connection.request(path, method, body, buffered = buffered, readTimeoutSeconds = readTimeoutSeconds)
+        scope, { path, method, body, headers, buffered, readTimeoutSeconds, writeTimeoutSeconds ->
+            connection.request(
+                path = path,
+                method = method,
+                body = body,
+                headers = headers,
+                buffered = buffered,
+                readTimeoutSeconds = readTimeoutSeconds,
+                writeTimeoutSeconds = writeTimeoutSeconds,
+            )
         },
+        { path, method, body, read -> connection.consumeStream(path, emptyMap(), method, body, read) },
         { connection.activeRoute().endpoint.baseUrl() }, publicImages, isCurrent, HubReplyImages(connection, isCurrent),
     )
 
@@ -60,7 +87,11 @@ class HttpInboxAssistantTransport private constructor(
     internal constructor(
         scope: String, baseUrl: String, token: String, client: OkHttpClient,
         publicImages: PublicImageReader = PublicImageReader.shared, isCurrent: () -> Boolean = { true },
-    ) : this(scope, fixedRequest(baseUrl, token, client), { baseUrl.toHttpUrl() }, publicImages, isCurrent)
+    ) : this(scope, FixedRequests(baseUrl.toHttpUrl(), token, client), publicImages, isCurrent)
+
+    private constructor(
+        scope: String, fixed: FixedRequests, publicImages: PublicImageReader, isCurrent: () -> Boolean,
+    ) : this(scope, fixed::request, fixed::consume, { fixed.base }, publicImages, isCurrent)
 
     private fun url(vararg segments: String): HttpUrl = HttpUrl.Builder().scheme("https").host("example.com").apply {
         segments.forEach(::addPathSegment)
@@ -73,17 +104,22 @@ class HttpInboxAssistantTransport private constructor(
         body: JsonElement? = null,
         method: String = if (body == null) "GET" else "POST",
         readTimeoutSeconds: Long? = null,
+        decode: ((ResponseBody?, () -> Unit) -> JsonObject)? = null,
     ): JsonObject {
         return withContext(Dispatchers.IO) {
             // Acquire before requesting: queued responses must not occupy the heap either.
             jsonDecodeGate.withPermit {
                 val context = currentCoroutineContext()
-                context.ensureActive()
-                checkScope()
-                request(url.apiPath(), method,
-                    body?.toString()?.toRequestBody(JsonMediaType), false, readTimeoutSeconds).use { response ->
-                    BoundedInboxJson.read(response.body) { context.ensureActive(); checkScope() }
-                        .also { context.ensureActive(); checkScope() }
+                fun checkActive() {
+                    context.ensureActive()
+                    checkScope()
+                }
+                checkActive()
+                val payload = body?.toString()?.toRequestBody(JsonMediaType)
+                if (decode != null) consume(url.apiPath(), method, payload) { response ->
+                    decode(response.body, ::checkActive).also { checkActive() }
+                } else request(url.apiPath(), method, payload, emptyMap(), false, readTimeoutSeconds, null).use { response ->
+                    BoundedInboxJson.read(response.body, ::checkActive).also { checkActive() }
                 }
             }
         }
@@ -91,14 +127,55 @@ class HttpInboxAssistantTransport private constructor(
 
     // Connectors' items too (`sources=all`): each opens as its connector's thread (#2726); without it the hub lists
     // Feishu and mail only.
-    override suspend fun inbox() = json(url("api", "v1", "inbox").newBuilder().addQueryParameter("sources", "all").build())
-    override suspend fun inbox(since: String) =
-        json(url("api", "v1", "inbox").newBuilder().addQueryParameter("sources", "all").addQueryParameter("since", since).build())
+    override suspend fun inbox() = inboxList(null, InboxFolded.Omit)
+    override suspend fun inbox(since: String) = inbox(since, InboxFolded.Omit)
+    override suspend fun inbox(since: String, folded: InboxFolded) = inboxList(since, folded)
+
+    private suspend fun inboxList(since: String?, folded: InboxFolded) = json(
+        url("api", "v1", "inbox").newBuilder().apply {
+            addQueryParameter("sources", "all")
+            if (folded == InboxFolded.Omit) addQueryParameter("folded", "omit")
+            if (since != null) addQueryParameter("since", since)
+        }.build(),
+        decode = BoundedInboxJson::readList,
+    )
+    // As the hub's listManagers (server/internal/hub/ownership_lists.go) picks whom the merged list asks.
+    override suspend fun inboxManagers(): List<String> {
+        val roster = JsonCodec.decodeFromJsonElement(ManagerRoster.serializer(), json(url("api", "v1", "managers")))
+        return listOf(roster.defaultId) + roster.managers.filter { it.online && it.id != roster.defaultId }.map { it.id }.sorted()
+    }
     override suspend fun item(itemId: String) = json(url("api", "v1", "inbox", itemId))
+
+    /** Pin every read and receipt to the item's manager, even if the sidebar switches during Undo. */
+    suspend fun handOffPage(id: String, manager: String) = json(url("api", "v1", "inbox", id).newBuilder()
+        .addQueryParameter("handoff_conversations", "all").addQueryParameter("handoff_resume", "1").build().pinned(manager))
+
+    suspend fun archivedHandOffAgents(manager: String, features: Set<String>): List<Session> {
+        if (AgentArchives.FEATURE !in features) return emptyList()
+        val page = json(url("api", "v1", "sessions", "archived").pinned(manager))
+        return JsonCodec.decodeFromJsonElement<SessionsResponse>(page).sessions.filter { it.isArchivedAgent }
+    }
+
+    suspend fun handOffAgent(key: SessionKey, manager: String): Session? {
+        val page = json(url("api", "v1", "sessions").newBuilder()
+            .addQueryParameter("summary", "0").addQueryParameter("limit", "1")
+            .addQueryParameter("machine_id", key.machineId).addQueryParameter("session_id", key.sessionId).build().pinned(manager))
+        return JsonCodec.decodeFromJsonElement<SessionsResponse>(page).sessions.singleOrNull { it.key == key }
+    }
+
+    suspend fun handOffSearch(query: String, manager: String): persona.core.contracts.api.AssistantSearchAnswer =
+        JsonCodec.decodeFromJsonElement(json(url("api", "v1", "assistant", "search").newBuilder()
+            .addQueryParameter("q", query.trim().take(200)).addQueryParameter("limit", "50").build().pinned(manager)))
+
+    suspend fun queueHandOff(id: String, manager: String, body: JsonObject) =
+        json(url("api", "v1", "inbox", id, "handoff", "queue").pinned(manager), body)
+
+    suspend fun handOffReceipt(operation: String, manager: String) =
+        json(url("api", "v1", "assistant", "turns", operation).pinned(manager))
     override suspend fun doneHistory(manager: String?, before: String?, beforeId: String?, limit: Int) =
         json(url("api", "v1", "inbox", "done").newBuilder().addQueryParameter("sources", "all").addQueryParameter("limit", limit.toString())
             .apply { if (before != null) { addQueryParameter("before", before); beforeId?.let { addQueryParameter("before_id", it) } } }
-            .build().pinned(manager))
+            .build().pinned(manager), decode = BoundedInboxJson::readList)
     override suspend fun doneDays(manager: String?, tz: String) =
         json(url("api", "v1", "inbox", "done", "days").newBuilder().addQueryParameter("tz", tz).addQueryParameter("sources", "all")
             .build().pinned(manager))
@@ -134,22 +211,31 @@ class HttpInboxAssistantTransport private constructor(
             put("items", buildJsonArray {
                 items.forEach { t -> add(buildJsonObject { put("id", t.id); t.version?.let { put("version", it) } }) }
             })
-        })
+        }, decode = BoundedInboxJson::readBulk)
     override suspend fun bulk(items: List<InboxDoneTarget>, action: InboxBulkAction): JsonObject = try {
         json(url("api", "v1", "inbox", "bulk"), buildJsonObject {
             put("action", action.wire)
             put("items", buildJsonArray {
                 items.forEach { t -> add(buildJsonObject { put("id", t.id); t.version?.let { put("version", it) } }) }
             })
-        })
+        }, decode = BoundedInboxJson::readBulk)
     } catch (e: HubFailure) {
         // A hub from before /inbox/bulk: the old way, "Dismiss" as "Done" (like the web and Apple).
         if (e.status != 404 && e.status != 405) throw e
         setDone(items, action != InboxBulkAction.Reopen)
     }
     override suspend fun reply(itemId: String?, feedId: String?, text: String, clientId: String): JsonObject =
-        reply(itemId, feedId, text, clientId, emptyList())
-    override suspend fun reply(itemId: String?, feedId: String?, text: String, clientId: String, mentions: List<LarkMention>): JsonObject {
+        reply(itemId, feedId, text, clientId, emptyList(), null)
+    override suspend fun reply(itemId: String?, feedId: String?, text: String, clientId: String, mentions: List<LarkMention>): JsonObject =
+        reply(itemId, feedId, text, clientId, mentions, null)
+    override suspend fun reply(
+        itemId: String?,
+        feedId: String?,
+        text: String,
+        clientId: String,
+        mentions: List<LarkMention>,
+        selectedSender: String?,
+    ): JsonObject {
         require(clientId.isNotBlank() && text.isNotBlank())
         require((itemId == null) != (feedId == null))
         require(mentions.isEmpty() || feedId != null) { "Only direct Feishu sends carry mentions" }
@@ -158,6 +244,74 @@ class HttpInboxAssistantTransport private constructor(
         return json(target, buildJsonObject {
             put("text", text); put("client_id", clientId)
             putLarkMentions(mentions)
+            if (itemId != null && !selectedSender.isNullOrBlank()) {
+                put("selected_sender", selectedSender)
+            }
+        })
+    }
+    override suspend fun inboxSenders(itemId: String, version: Long?): JsonObject {
+        require(itemId.isNotBlank())
+        return json(url("api", "v1", "inbox", itemId, "senders").newBuilder().apply {
+            version?.let { addQueryParameter("version", it.toString()) }
+        }.build())
+    }
+    override suspend fun messagingSenders(
+        source: String,
+        conversationId: String,
+        account: String?,
+        replyTo: String?,
+        thread: Boolean,
+    ): JsonObject {
+        require(source.isNotBlank() && conversationId.isNotBlank())
+        val trimmedAccount = account?.trim()?.takeIf { it.isNotEmpty() }
+        val trimmedReplyTo = replyTo?.trim()?.takeIf { it.isNotEmpty() }
+        return json(url("api", "v1", "messaging", source, "conversations", conversationId, "senders").newBuilder().apply {
+            trimmedAccount?.let { addQueryParameter("account", it) }
+            trimmedReplyTo?.let {
+                addQueryParameter("reply_to", it)
+                if (thread) addQueryParameter("thread", "1")
+            }
+        }.build())
+    }
+    override suspend fun sendMessagingOutbound(
+        source: String,
+        conversationId: String,
+        request: MessagingOutboundRequest,
+    ): JsonObject {
+        require(source.isNotBlank() && conversationId.isNotBlank())
+        require(request.selectedSender.isNotBlank() && request.text.isNotBlank() && request.clientId.isNotBlank())
+        val trimmedAccount = request.account?.trim()?.takeIf { it.isNotEmpty() }
+        val trimmedReplyTo = request.replyTo?.trim()?.takeIf { it.isNotEmpty() }
+        val sanitizedMentions = buildList {
+            val seenRefs = mutableSetOf<String>()
+            val seenNames = mutableSetOf<String>()
+            for (mention in request.mentions.orEmpty()) {
+                val ref = mention.ref.trim()
+                val name = mention.name.trim()
+                if (ref.isEmpty() || ref.any(Char::isWhitespace) || name.isEmpty() || '@' in name) continue
+                val dedupeRef = if (ref.equals("all", ignoreCase = true)) "all" else ref
+                if (dedupeRef in seenRefs || name in seenNames) continue
+                seenRefs.add(dedupeRef)
+                seenNames.add(name)
+                add(ref to name)
+            }
+        }
+        return json(url("api", "v1", "messaging", source, "conversations", conversationId, "outbound"), buildJsonObject {
+            put("selected_sender", request.selectedSender)
+            put("text", request.text)
+            put("client_id", request.clientId)
+            trimmedAccount?.let { put("account", it) }
+            if (trimmedReplyTo != null) {
+                put("reply_to", trimmedReplyTo)
+                if (request.thread == true) put("thread", true)
+            }
+            if (sanitizedMentions.isNotEmpty()) {
+                putJsonArray("mentions") {
+                    sanitizedMentions.forEach { (ref, name) ->
+                        addJsonObject { put("ref", ref); put("name", name) }
+                    }
+                }
+            }
         })
     }
     override suspend fun handOff(itemId: String, text: String, clientId: String): JsonObject {
@@ -178,15 +332,27 @@ class HttpInboxAssistantTransport private constructor(
             put("client_id", clientId)
         })
     }
-    override suspend fun suggestion(itemId: String, version: Long, action: String, text: String?, clientId: String): JsonObject {
+    override suspend fun suggestion(itemId: String, version: Long, action: String, text: String?, clientId: String): JsonObject =
+        suggestion(itemId, version, action, text, clientId, null)
+    override suspend fun suggestion(
+        itemId: String,
+        version: Long,
+        action: String,
+        text: String?,
+        clientId: String,
+        selectedSender: String?,
+    ): JsonObject {
         require(itemId.isNotBlank() && clientId.isNotBlank() && action in setOf("confirm", "reject", "instruct"))
         return try {
             json(url("api", "v1", "inbox", itemId, "suggestion"), buildJsonObject {
                 put("version", version); put("action", action); text?.let { put("text", it) }; put("client_id", clientId)
+                if (action == "confirm" && !selectedSender.isNullOrBlank()) {
+                    put("selected_sender", selectedSender)
+                }
             })
         } catch (e: HubFailure) {
             if (e.status != 409 || e.code != "suggestion_stale") throw e
-            val item = e.body?.let { runCatching { JsonCodec.parseToJsonElement(it).jsonObject["item"] as? JsonObject }.getOrNull() }
+            val item = e.body?.let { runCatching { (JsonCodec.parseToJsonElement(it) as? JsonObject)?.get("item") as? JsonObject }.getOrNull() }
             throw persona.core.contracts.api.InboxSuggestionStale(item)
         }
     }
@@ -253,8 +419,10 @@ class HttpInboxAssistantTransport private constructor(
     override suspend fun assistantOf(manager: String?) = json(url("api", "v1", "assistant").pinned(manager))
     override suspend fun assistantLeadersOf(manager: String?) = json(url("api", "v1", "assistant", "leaders").pinned(manager))
     // The default manager's alone (docs/protocol/protocol.md): `?manager=` stays empty for it.
-    override suspend fun directionsTreeOf(manager: String?) =
-        json(url("api", "v1", "assistant", "directions", "tree").pinned(manager))
+    override suspend fun directionsTreeOf(manager: String?, conversationHomes: Boolean): JsonObject {
+        val path = url("api", "v1", "assistant", "directions", "tree").pinned(manager)
+        return json(if (conversationHomes) path.newBuilder().addQueryParameter("conversation_homes", "1").build() else path)
+    }
     override suspend fun createConversationOf(manager: String?, main: Boolean, launcher: String?) =
         createConversationOf(manager, main, launcher, null)
     override suspend fun createConversationOf(manager: String?, main: Boolean, launcher: String?, via: String?) =
@@ -262,10 +430,13 @@ class HttpInboxAssistantTransport private constructor(
             put("prompt", ""); put("main", main); launcher?.let { put("launcher", it) }; via?.let { put("via", it) }
         }, readTimeoutSeconds = CREATE_CONVERSATION_TIMEOUT_SECONDS)
     override suspend fun createConversationOf(manager: String?, main: Boolean, pick: persona.core.contracts.ModelPick) =
+        createConversationOf(manager, main, pick, null)
+    override suspend fun createConversationOf(manager: String?, main: Boolean, pick: persona.core.contracts.ModelPick, serviceTier: String?) =
         json(url("api", "v1", "assistant", "conversations").pinned(manager), buildJsonObject {
             put("prompt", ""); put("main", main); put("launcher", pick.launcher)
             pick.model?.takeIf(String::isNotBlank)?.let { put("model", it) }
             pick.effort?.takeIf(String::isNotBlank)?.let { put("effort", it) }
+            serviceTier?.takeIf(String::isNotBlank)?.let { put("service_tier", it) }
         }, readTimeoutSeconds = CREATE_CONVERSATION_TIMEOUT_SECONDS)
     private fun HttpUrl.pinned(manager: String?) = newBuilder().addQueryParameter(ManagerQuery, manager.orEmpty()).build()
     override suspend fun pins() = json(url("api", "v1", "pins"))
@@ -373,6 +544,25 @@ class HttpInboxAssistantTransport private constructor(
         json(url("api", "v1", "inbox", "policies", id), method = "DELETE")
     }
 
+    override suspend fun inboxFolders(sources: String?): JsonObject = json(
+        url("api", "v1", "inbox", "folders").newBuilder().apply {
+            sources?.trim()?.takeIf { it.isNotEmpty() }?.let { addQueryParameter("sources", it) }
+        }.build(),
+    )
+
+    override suspend fun updateInboxFolders(patch: InboxFolderSettingsPatch, sources: String?): JsonObject = json(
+        url("api", "v1", "inbox", "folders").newBuilder().apply {
+            sources?.trim()?.takeIf { it.isNotEmpty() }?.let { addQueryParameter("sources", it) }
+        }.build(),
+        body = patch.toWireJson(),
+        method = "PUT",
+    )
+
+    override suspend fun moveInboxItemFolder(itemId: String, move: InboxFolderMove): JsonObject {
+        require(itemId.isNotBlank())
+        return json(url("api", "v1", "inbox", itemId, "folder"), body = move.toWireJson(), method = "PUT")
+    }
+
     override suspend fun larkChatPins(feedId: String, accountId: String?, cursor: String?) = json(
         url("api", "v1", "lark", "conversations", feedId, "pins").newBuilder().apply {
             addQueryParameter("limit", "50")
@@ -396,6 +586,89 @@ class HttpInboxAssistantTransport private constructor(
         require(feedId.isNotBlank() && messageIds.isNotEmpty())
         return json(url("api", "v1", "lark", "conversations", feedId, "read-states"),
             buildJsonObject { putJsonArray("message_ids") { messageIds.distinct().forEach { add(it) } } })
+    }
+
+    override suspend fun sendLarkImage(
+        feedId: String,
+        upload: LarkAttachmentUpload,
+        manager: String?,
+    ): JsonObject {
+        require(feedId.isNotBlank() && upload.clientId.isNotBlank() && upload.name.isNotBlank() && upload.mime.isNotBlank())
+        require(upload.kind == LarkAttachmentKind.Image) { "Expected an image attachment" }
+        return callExplicitManagerUpload(manager, LarkAttachmentLimits.IMAGE_UPLOAD_TIMEOUT_SECONDS) {
+            require(upload.file.isFile) { "Image attachment file is missing" }
+            val bytes = upload.file.readBytes()
+            require(bytes.isNotEmpty() && bytes.size <= LarkAttachmentLimits.MAX_IMAGE_BYTES) {
+                "Image size out of bounds: ${bytes.size}"
+            }
+            val replyTo = upload.route.replyTo?.trim()?.takeIf { it.isNotEmpty() }
+            val payload = buildJsonObject {
+                put("client_id", upload.clientId)
+                put("name", upload.name)
+                put("mime", upload.mime)
+                put("data", Base64.getEncoder().encodeToString(bytes))
+                if (replyTo != null) {
+                    put("reply_to", replyTo)
+                    if (upload.route.thread) put("thread", true)
+                }
+            }
+            url("api", "v1", "lark", "conversations", feedId, "images") to payload.toString().toRequestBody(JsonMediaType)
+        }
+    }
+
+    override suspend fun sendLarkFile(
+        feedId: String,
+        upload: LarkAttachmentUpload,
+        manager: String?,
+    ): JsonObject {
+        require(feedId.isNotBlank() && upload.clientId.isNotBlank() && upload.name.isNotBlank() && upload.mime.isNotBlank())
+        require(upload.kind == LarkAttachmentKind.File) { "Expected a file attachment" }
+        require(upload.file.isFile) { "File attachment is missing" }
+        val length = upload.file.length()
+        require(length in 1L..LarkAttachmentLimits.MAX_FILE_BYTES) { "File size out of bounds: $length" }
+        val timeout = LarkAttachmentLimits.uploadTimeoutSeconds(length)
+        return callExplicitManagerUpload(manager, timeout) {
+            val replyTo = upload.route.replyTo?.trim()?.takeIf { it.isNotEmpty() }
+            val target = url("api", "v1", "lark", "conversations", feedId, "files").newBuilder().apply {
+                addQueryParameter("client_id", upload.clientId)
+                addQueryParameter("name", upload.name)
+                addQueryParameter("mime", upload.mime)
+                if (replyTo != null) {
+                    addQueryParameter("reply_to", replyTo)
+                    upload.route.effectiveThreadRoot?.let { addQueryParameter("thread_root", it) }
+                }
+            }.build()
+            target to upload.file.asRequestBody(OctetStreamMediaType)
+        }
+    }
+
+    /**
+     * Multi-manager upload runner: pins [RequestManager] to `""` so an ambient secondary manager choice or outer
+     * coroutine [RequestManager] never leaks when [manager] is default/null; non-default [manager] sends an explicit
+     * `X-Persona-Manager` header and never `?manager=`.
+     */
+    private suspend fun callExplicitManagerUpload(
+        manager: String?,
+        timeoutSeconds: Long,
+        prepare: () -> Pair<HttpUrl, RequestBody>,
+    ): JsonObject = withContext(Dispatchers.IO + RequestManager("")) {
+        val context = currentCoroutineContext()
+        fun checkActive() {
+            context.ensureActive()
+            checkScope()
+        }
+        checkActive()
+        val cleanManager = manager?.trim()?.takeIf { it.isNotEmpty() && it != ManagerRoster.ASSISTANT_MANAGER }
+        val headers = if (cleanManager != null) mapOf(ManagerHeader to cleanManager) else emptyMap()
+        val (target, body) = prepare()
+        checkActive()
+        request(target.apiPath(), "POST", body, headers, true, timeoutSeconds, timeoutSeconds).use { response ->
+            checkActive()
+            val raw = response.body?.string().orEmpty().trim()
+            if (raw.isEmpty()) throw LarkAttachmentReceiptMissing()
+            val parsed = runCatching { JsonCodec.parseToJsonElement(raw) }.getOrNull()
+            (parsed as? JsonObject) ?: throw LarkAttachmentReceiptMissing()
+        }
     }
 
     override suspend fun media(ref: String): ByteArray = readMedia(ref, document = false)
@@ -422,7 +695,7 @@ class HttpInboxAssistantTransport private constructor(
             path.startsWith("/api/v1/lark/media/") ||
             LarkMessageMediaPath.matches(path) ||
             AvatarPath.matches(path)) { "Invalid media path" }
-        return request(path + (media.encodedQuery?.let { "?$it" } ?: ""), "GET", null, true, null).use { response ->
+        return request(path + (media.encodedQuery?.let { "?$it" } ?: ""), "GET", null, emptyMap(), true, null, null).use { response ->
                 checkScope()
                 requireNotNull(response.body).bytes()
             }
@@ -435,33 +708,69 @@ class HttpInboxAssistantTransport private constructor(
         internal const val CREATE_CONVERSATION_TIMEOUT_SECONDS = 45L
 
         private val JsonMediaType = "application/json".toMediaType()
+        private val OctetStreamMediaType = "application/octet-stream".toMediaType()
         private val LarkMessageMediaPath = Regex("/api/v1/lark/messages/[^/]+/media/.+")
         private val AvatarPath = Regex("/api/v1/avatars/[^/]+/[^/]+")
 
         // Different repositories and pairing scopes can refresh at the same time.
         internal val jsonDecodeGate = Semaphore(1)
 
-        private fun fixedRequest(baseUrl: String, token: String, client: OkHttpClient):
-            suspend (String, String, RequestBody?, Boolean, Long?) -> Response {
-            val base = baseUrl.toHttpUrl()
+        private class FixedRequests(val base: HttpUrl, private val token: String, client: OkHttpClient) {
             // Never forward pairing credentials to redirected media or repeat ambiguous writes.
-            val http = client.newBuilder().followRedirects(false).followSslRedirects(false)
+            private val http = client.newBuilder().followRedirects(false).followSslRedirects(false)
                 .retryOnConnectionFailure(false).build()
-            val timeoutClients = java.util.concurrent.ConcurrentHashMap<Long, OkHttpClient>()
-            return { path, method, body, buffered, readTimeoutSeconds ->
-                val target = base.hubUrl(path).withRequestManager()
-                val caller = if (readTimeoutSeconds != null) {
-                    timeoutClients.computeIfAbsent(readTimeoutSeconds) { seconds ->
-                        http.newBuilder().readTimeout(seconds, TimeUnit.SECONDS).build()
-                    }
+            private val timeoutClients = java.util.concurrent.ConcurrentHashMap<Pair<Long?, Long?>, OkHttpClient>()
+
+            private suspend fun call(
+                path: String,
+                method: String,
+                body: RequestBody?,
+                headers: Map<String, String>,
+                readTimeoutSeconds: Long?,
+                writeTimeoutSeconds: Long?,
+            ): Call {
+                val rawTarget = base.hubUrl(path).withRequestManager()
+                // When tests pass a bare OkHttpClient without HubHttpClient's interceptor, strip empty ?manager= so
+                // explicit-default calls stay clean while HubHttpClient-backed tests still see RequestManager("").
+                val target = if (http.interceptors.isEmpty() && rawTarget.queryParameter(ManagerQuery) == "") {
+                    rawTarget.newBuilder().removeAllQueryParameters(ManagerQuery).build()
                 } else {
-                    http
+                    rawTarget
                 }
-                caller.newCall(Request.Builder().url(target).header("Authorization", "Bearer $token")
-                    .method(method, body).build()).awaitResponse(buffered = buffered).also { response ->
+                val caller = if (readTimeoutSeconds != null || writeTimeoutSeconds != null) {
+                    timeoutClients.computeIfAbsent(readTimeoutSeconds to writeTimeoutSeconds) { (read, write) ->
+                        http.newBuilder().apply {
+                            read?.let { readTimeout(it, TimeUnit.SECONDS) }
+                            write?.let { writeTimeout(it, TimeUnit.SECONDS) }
+                        }.build()
+                    }
+                } else http
+                return caller.newCall(
+                    Request.Builder().url(target).apply {
+                        headers.forEach { (name, value) -> header(name, value) }
+                    }.header("Authorization", "Bearer $token")
+                        .method(method, body).build(),
+                )
+            }
+
+            suspend fun request(
+                path: String,
+                method: String,
+                body: RequestBody?,
+                headers: Map<String, String>,
+                buffered: Boolean,
+                timeout: Long?,
+                writeTimeout: Long?,
+            ) =
+                call(path, method, body, headers, timeout, writeTimeout).awaitResponse(buffered = buffered).also { response ->
                     if (!response.isSuccessful) throw response.use { HubFailure.from(it) }
                 }
-            }
+
+            suspend fun consume(path: String, method: String, body: RequestBody?, read: (Response) -> JsonObject) =
+                call(path, method, body, emptyMap(), null, null).awaitConsumedResponse { response ->
+                    if (!response.isSuccessful) throw HubFailure.from(response, requireReadableBody = true)
+                    read(response)
+                }
         }
     }
 }

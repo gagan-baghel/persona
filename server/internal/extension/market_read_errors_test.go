@@ -31,7 +31,7 @@ func TestNotACatalogSaysWhatItIs(t *testing.T) {
 		{"github file page", `{"meta":{"title":"x"},"payload":{"blob":{"rawLines":["{}"]}}}`, "extension-market_read.web_page", "returned a web page"},
 		{"payload without signatures", `{"payload":{"x":1}}`, "extension-market_read.not_catalog", "didn't return an extension marketplace"},
 		{"zero", `{"market_version":0,"name":"Old","extensions":[]}`, "extension-market_read.not_catalog", "didn't return an extension marketplace"},
-		{"newer format", `{"market_version":2,"name":"Future","extensions":[]}`, "extension-market_read.newer_format", "uses format 2, which needs a newer hub"},
+		{"newer format", `{"market_version":2,"name":"Future","extensions":[]}`, "extension-market_read.newer_format", "uses format 2, which needs a newer Persona server"},
 	} {
 		_, err := ParseCatalog([]byte(c.doc), "")
 		var m *i18n.Message
@@ -108,7 +108,7 @@ func TestMarketReadErrorsAreTranslated(t *testing.T) {
 	defer srv.Close()
 	mk := &Market{Spec: MarketSpec{Kind: "github", Owner: "example", Repo: "market"}, Client: srv.Client(), GitHubAPI: srv.URL}
 	_, _, err := mk.Fetch(context.Background())
-	if got := i18n.Localize(err, i18n.En); got != "GitHub is limiting requests from this hub (HTTP 429). Try again in about 20 minutes. A GitHub token raises the limit, for public repositories too." {
+	if got := i18n.Localize(err, i18n.En); got != "GitHub is limiting requests from this Persona server (HTTP 429). Try again in about 20 minutes. A GitHub token raises the limit, for public repositories too." {
 		t.Errorf("rate limit: %q", got)
 	}
 	if got := i18n.Localize(err, i18n.Ja); !strings.Contains(got, "約20分後にもう一度お試しください。") {

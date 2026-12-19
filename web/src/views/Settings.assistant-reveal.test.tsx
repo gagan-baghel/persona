@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
-// A settings search result for one of the Assistant page's internal automation rows opens the "Advanced automation" fold
-// that holds it, without the address naming the row (Settings.tsx's scroll anchor handed to AssistantSettings), and the
-// row is the one the search's highlight and scroll land on.
+// Search results and shared Persona bookmarks reach their current rows in Automation.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,14 +17,19 @@ vi.hoisted(() => {
   })) as typeof window.matchMedia;
 });
 vi.mock("../lib/store", async (original) => {
+  const real = await original<typeof import("../lib/store")>();
+  // The Appearance page now mounts SidebarNavVisibilityGroup, whose useNavPages reaches useAgentSessions. Start from
+  // the store's own initial state so the required collections it reads (sessions, sessionSummaries, launches,
+  // interactions, mutes, todos, ...) have their real empty values instead of undefined.
   const state = () => ({
+    ...real.getState(),
     features: ["channels", "connectors", "extension_manager"],
     machines: [], conn: "online", link: { networkUp: true, restarting: false },
     hubName: "", mesh: [], loaded: true,
     assistant: { manager: "assistant", integrations_v2: world.integrationsV2 },
   });
   return {
-    ...(await original<typeof import("../lib/store")>()),
+    ...real,
     getState: state,
     useStore: (select: (s: ReturnType<typeof state>) => unknown) => select(state()),
     refreshAssistant: vi.fn(),
@@ -49,15 +52,18 @@ vi.mock("./settings/Skills", () => ({ SkillsGroup: () => null }));
 // the profile's links into other pages (their own sessions and pages are not this test's subject)
 vi.mock("./settings/StartPage", () => ({ StartPageGroup: () => null }));
 vi.mock("./settings/SidebarPages", () => ({ SidebarPagesGroup: () => null }));
+vi.mock("./settings/SidebarNavVisibility", () => ({ SidebarNavVisibilityGroup: () => null }));
 vi.mock("../lib/pwa", async (original) => ({ ...(await original<typeof import("../lib/pwa")>()), useInstall: () => "installed" }));
 
 import { initI18n, t } from "../i18n";
 import { resetManagerChoice, setRosterDefault } from "../lib/manager-choice";
 // The settings search's index reads t() when it loads (search.ts): load the page in English, as search.test.ts does.
-let Settings: typeof import("./Settings")["Settings"];
+let Settings: typeof import("./settings-v2/SettingsV2Shell")["SettingsV2Shell"];
 beforeAll(async () => {
   await initI18n("en");
-  ({ Settings } = await import("./Settings"));
+  ({ SettingsV2Shell: Settings } = await import("./settings-v2/SettingsV2Shell"));
+  // Each Settings category is a chunk of its own (settings-v2/category-pages.ts): load them so a render draws the page.
+  await (await import("../lib/lazy-page")).loadPages();
 });
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -80,7 +86,6 @@ const pickResult = async (text: string) => {
   await act(async () => result(text).click());
   await flush();
 };
-const disclosure = () => host.querySelector<HTMLButtonElement>('[data-settings-group="advanced-automation"] button[aria-expanded]');
 const row = (anchor: string) => host.querySelector<HTMLElement>(`[data-settings-row="${anchor}"]`);
 
 beforeEach(async () => {
@@ -103,46 +108,20 @@ beforeEach(async () => {
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
 
 describe("Settings › search › Advanced automation rows", () => {
-  it("opens the fold and lands on the searched row without putting it in the address", async () => {
-    expect(disclosure()).toBeNull();
+  it("opens Automation and highlights the searched row at its shareable address", async () => {
     await pickResult(t("settings-assistantsettings.delivery_gate"));
-    expect(location.search).toBe("?tab=persona");
-    expect(location.hash).toBe("");
-    expect(disclosure()?.getAttribute("aria-expanded")).toBe("true");
+    expect(location.search + location.hash).toBe("?tab=automation#delivery-gate");
     const target = row("delivery-gate");
-    expect(target).not.toBeNull();
-    expect(target!.textContent).toContain(t("settings-assistantsettings.delivery_gate"));
-    // the search's scroll anchor found it: the row itself carries the brief highlight
-    expect(target!.style.boxShadow).toContain("var(--accent)");
+    expect(target?.textContent).toContain(t("settings-assistantsettings.delivery_gate"));
+    expect(target?.style.boxShadow).toContain("var(--accent)");
   });
 
-  it("keeps the fold open once the search's anchor clears, then opens it again for a later search after a manual fold", async () => {
-    vi.useFakeTimers();
-    try {
-      await pickResult(t("settings-assistantsettings.delivery_gate"));
-      expect(disclosure()?.getAttribute("aria-expanded")).toBe("true");
-      // the highlight clears after a moment (Settings.tsx: 1200 ms): a cleared search folds nothing
-      await act(async () => { vi.advanceTimersByTime(1_300); });
-      expect(disclosure()?.getAttribute("aria-expanded")).toBe("true");
-      await act(async () => { disclosure()!.click(); });
-      expect(disclosure()?.getAttribute("aria-expanded")).toBe("false");
-      // searching the same row again reveals it once more
-      await pickResult(t("settings-assistantsettings.delivery_gate"));
-      expect(disclosure()?.getAttribute("aria-expanded")).toBe("true");
-      expect(row("delivery-gate")).not.toBeNull();
-    } finally {
-      vi.clearAllTimers();
-      vi.useRealTimers();
-    }
-  });
-
-  it("still opens a direct #delivery-gate link", async () => {
+  it("still opens the row from a legacy Persona bookmark", async () => {
     await act(async () => root.unmount());
     history.replaceState(null, "", "/settings?tab=persona#delivery-gate");
     root = createRoot(host);
     await act(async () => root.render(<Settings onToggleSidebar={() => {}} />));
     await flush();
-    expect(disclosure()?.getAttribute("aria-expanded")).toBe("true");
-    expect(row("delivery-gate")).not.toBeNull();
+    expect(row("delivery-gate")?.style.boxShadow).toContain("var(--accent)");
   });
 });

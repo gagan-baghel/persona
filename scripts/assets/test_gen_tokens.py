@@ -210,6 +210,24 @@ class GeneratorTests(unittest.TestCase):
                 self.save()
                 self.assertEqual(self.run_cli("--check")[0], 1)
 
+    def test_decimal_second_durations_with_whole_milliseconds_are_accepted(self):
+        original = copy.deepcopy(self.data)
+        for seconds, expected_ms in ((1.001, 1001), (2.01, 2010), (2.03, 2030), (16.1, 16100), (2147483.647, 2147483647)):
+            with self.subTest(seconds=seconds):
+                self.data = copy.deepcopy(original)
+                self.data["motion"]["state"] = token("duration", {"value": seconds, "unit": "s"})
+                self.save()
+                kt_path = self.root / "Tokens.kt"
+                code, log = self.run_cli("--kotlin", kt_path)
+                self.assertEqual(code, 0, log)
+                self.assertIn(f"const val state: Int = {expected_ms}", kt_path.read_text(encoding="utf-8"))
+        for bad_seconds in (1.0005, 2147483.648, 1e30):
+            with self.subTest(bad_seconds=bad_seconds):
+                self.data = copy.deepcopy(original)
+                self.data["motion"]["state"] = token("duration", {"value": bad_seconds, "unit": "s"})
+                self.save()
+                self.assertEqual(self.run_cli("--check")[0], 1)
+
     def test_reference_validation(self):
         for alias in ("{missing.token}", "{sample.alias}", "{radius.card}"):
             with self.subTest(alias=alias):
@@ -375,7 +393,7 @@ class RepositoryTests(unittest.TestCase):
 
     def test_committed_kotlin_matches_the_generator(self):
         self.assertEqual(self.KOTLIN.read_text(), gen.render_kotlin(self.catalog, "persona.core.designsystem"),
-                         f"Tokens.kt is stale: run python3 scripts/assets/gen_tokens.py --kotlin {self.KOTLIN.relative_to(gen.ROOT)}")
+                         f"Tokens.kt is stale: run python3 scripts/assets/gen_tokens.py --kotlin {self.KOTLIN.relative_to(gen.ROOT).as_posix()}")
 
     def test_repository_tokens_pass_the_check(self):
         output = io.StringIO()
@@ -492,6 +510,8 @@ class RepositoryTests(unittest.TestCase):
         for name in ("state", "layout", "expand"):
             kind, duration = re.search(rf'static let {name} = Animation\.(snappy|smooth)\(duration: ([0-9.]+)\)', motion).groups()
             expected[name] = {"duration": round(float(duration) * 1000), "bounce": bounce[kind]}
+        press_down = seconds(r'static let pressDown = Animation\.easeOut\(duration: ([0-9.]+)\)')[0]
+        expected["pressDown"] = {"duration": round(press_down * 1000), "curve": "easeOut"}
         for name, curve in (("reveal", "easeOut"), ("conceal", "easeIn")):
             self.assertIn(f"static let {name} = Animation.{curve}(duration: {name}Time)", motion)
             expected[name] = {"duration": round(seconds(rf'static let {name}Time = ([0-9.]+)\n')[0] * 1000), "curve": curve}

@@ -12,6 +12,10 @@ import org.robolectric.annotation.Config
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35])
 class GettingStartedTest {
+    @Test fun thisBuildsAddressIsNullWithoutManifestMetaData() {
+        assertNull(GettingStarted.configured(org.robolectric.RuntimeEnvironment.getApplication()))
+    }
+
     @Test fun anHttpsAddressIsKeptAsWritten() {
         assertEquals("https://guide.example.com/start", GettingStarted.parse("https://guide.example.com/start"))
         assertEquals("https://guide.example.com/start?lang=en", GettingStarted.parse("  https://guide.example.com/start?lang=en \n"))

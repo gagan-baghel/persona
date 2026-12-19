@@ -1,0 +1,140 @@
+{
+  "string": [
+    {
+      "name": "reply_translate",
+      "value": "翻訳"
+    },
+    {
+      "name": "reply_translate_show_original",
+      "value": "原文を表示"
+    },
+    {
+      "name": "reply_translate_stop",
+      "value": "翻訳を停止"
+    },
+    {
+      "name": "reply_translate_mode_bilingual",
+      "value": "対訳表示"
+    },
+    {
+      "name": "reply_translate_mode_translation",
+      "value": "訳文のみ"
+    },
+    {
+      "name": "reply_translate_mode_menu",
+      "value": "翻訳の表示形式"
+    },
+    {
+      "name": "reply_translate_read_aloud",
+      "value": "訳文を読み上げる"
+    },
+    {
+      "name": "reply_translate_stop_reading",
+      "value": "読み上げを停止"
+    },
+    {
+      "name": "reply_translate_nothing",
+      "value": "この返信には翻訳できる内容がありません"
+    },
+    {
+      "name": "reply_translate_busy",
+      "value": "翻訳モデルが混雑しています。再試行しています…"
+    },
+    {
+      "name": "reply_translate_quota",
+      "value": "翻訳の上限に達しました"
+    },
+    {
+      "name": "reply_translate_refused",
+      "value": "翻訳モデルがこのリクエストを拒否しました"
+    },
+    {
+      "name": "reply_translate_gone",
+      "value": "翻訳セッションの期限が切れました"
+    },
+    {
+      "name": "reply_translate_failed",
+      "value": "翻訳に失敗しました"
+    },
+    {
+      "name": "reply_translate_in_progress",
+      "value": "翻訳中…"
+    },
+    {
+      "name": "settings_translation_auto",
+      "value": "自動翻訳"
+    },
+    {
+      "name": "settings_translation_model",
+      "value": "翻訳モデル"
+    },
+    {
+      "name": "settings_translation_footer",
+      "value": "対象言語以外のコンテンツは自動的に翻訳され、いつでも原文に切り替えられます。翻訳には「モデル設定」の翻訳モデルが使われます。"
+    },
+    {
+      "name": "settings_translation_default_model",
+      "value": "デフォルトアシスタントのモデル"
+    },
+    {
+      "name": "settings_translation_default_note",
+      "value": "翻訳では現在のアシスタントではなく、デフォルトアシスタント「{name}」のモデルを使用します。"
+    },
+    {
+      "name": "settings_translation_replies_header",
+      "value": "返信の翻訳"
+    },
+    {
+      "name": "settings_translation_reply_mode_label",
+      "value": "翻訳の表示形式"
+    },
+    {
+      "name": "settings_translation_replies_footer",
+      "value": "返信下の「翻訳」で各段落の下に訳文を並べるか、訳文のみを表示するかを選べます。「翻訳」の横のメニューから返信ごとに切り替えられます。"
+    },
+    {
+      "name": "settings_translation_target_language",
+      "value": "翻訳先言語"
+    },
+    {
+      "name": "settings_translation_what_header",
+      "value": "自動翻訳の対象"
+    },
+    {
+      "name": "settings_translation_mail",
+      "value": "メールを自動翻訳"
+    },
+    {
+      "name": "settings_translation_what_footer",
+      "value": "対象言語ではない新着メールは、このデバイスの設定に従って自動的に翻訳されます。"
+    },
+    {
+      "name": "settings_translation_subtitle_off",
+      "value": "オフ"
+    },
+    {
+      "name": "settings_translation_offline_note",
+      "value": "Hub に接続すると、自動翻訳の設定がこのデバイスに同期されます。"
+    },
+    {
+      "name": "hub_compat_app_too_old",
+      "value": "この Hub で引き続き利用するには Persona をアップデートしてください。"
+    },
+    {
+      "name": "hub_compat_hub_too_old",
+      "value": "この Hub は古いプロトコルで動作しています。準備ができたら更新してください。"
+    },
+    {
+      "name": "hub_compat_update_hub",
+      "value": "Hub を更新"
+    },
+    {
+      "name": "hub_compat_dismiss",
+      "value": "閉じる"
+    },
+    {
+      "name": "chat_undelivered_queued_default",
+      "value": "コンピュータが現在のターンを終えるのを待っています"
+    }
+  ]
+}

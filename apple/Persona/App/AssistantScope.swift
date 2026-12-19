@@ -131,7 +131,13 @@ extension AppModel {
     /// one the last launch kept.
     var rosterAsked: Bool {
         guard let group = hub?.group else { return false }
-        return managerRosters[group] != nil && !rostersKept.contains(group)
+        return rosterAnswered(for: group)
+    }
+
+    /// Whether `group`'s hub answered its roster in this run (`managerRosters` holds a fresh one, not a kept snapshot).
+    /// Each group's freshness is its own: selecting another hub never makes this group's kept roster name requests.
+    func rosterAnswered(for group: String) -> Bool {
+        managerRosters[group] != nil && !rostersKept.contains(group)
     }
 
     /// The current assistant where a request or a stamp names it outright (Done's history, a new to-do): its id once
@@ -174,11 +180,18 @@ extension AppModel {
         return sessions.filter { scope.has($0.manager, group: $0.group) }
     }
 
-    /// Each installed assistant's count for the switcher (`AssistantBadges.counts`), by manager id; empty with one
-    /// assistant.
+    /// Each installed assistant's complete switcher count, by manager id.
     var assistantBadges: [String: Int] {
         guard let group = hub?.group, let roster = managerRosters[group], roster.isMulti else { return [:] }
-        return AssistantBadges.counts(roster: roster, waiting: assistantWaiting, inbox: inboxNeedsYou[group] ?? [:])
+        let legacy = usesLegacySwitcherCounts(in: group)
+            ? AssistantBadges.counts(roster: roster, waiting: assistantWaiting, inbox: inboxNeedsYou[group] ?? [:])
+            : [:]
+        var badges: [String: Int] = [:]
+        for manager in roster.installed {
+            let resolution = resolveNavigationCounts([.agentsNeedsYou, .personaCards, .inboxUnread], in: [group: .manager(manager.id)])
+            if let number = resolution.number(legacy: { legacy[manager.id] }), number > 0 { badges[manager.id] = number }
+        }
+        return badges
     }
 
     /// Whether an assistant other than the current one has something waiting: the mark on the sidebar's head.

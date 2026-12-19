@@ -41,7 +41,10 @@ def main():
                 f"</persona-context>\n{body}")
 
     patrol_body = "巡检结果：两项验收等待确认。\n• 构建与测试已经通过。\n• 浅色和深色截图待复核。\n• 合并前仍需检查 CI。\n展开后可查看完整验收清单。"
-    cross_body = "已核对开源发布清单，没有新增阻塞项。\n下一步：补齐支持文档后再发布。"
+    # a picked excerpt rides along, so the relay's context row shows (#23900: it stays on the leading side as it opens)
+    cross_body = ('<persona-context kind="doc" title="发布清单" url="">1. 补齐支持文档\n2. 写变更说明</persona-context>\n'
+                  "已核对开源发布清单，没有新增阻塞项。\n下一步：补齐支持文档后再发布。\n"
+                  "• 许可证文件已更新。\n• 示例配置去掉了私有地址。\n• 变更说明待补。\n展开后可查看完整发布清单。")
     messages = [base.it("user", "text", 1, text="请整理今天的巡检结果。", client_msg_id="fixture-user")]
     entries = [
         ("patrol", "supervision", "source-patrol", "督办巡检", patrol_body),
@@ -87,7 +90,7 @@ def main():
     server.daemon_threads = True
     base.PORT = server.server_port
     base.ENDPOINTS.append(base.endpoint("127.0.0.1", server.server_port, "http", "lan"))
-    args.port_file.write_text(str(server.server_port))
+    args.port_file.write_text(str(server.server_port), encoding="utf-8")
 
     def stop(*_):
         raise KeyboardInterrupt

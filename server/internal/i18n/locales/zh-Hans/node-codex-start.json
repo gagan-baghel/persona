@@ -1,4 +1,5 @@
 {
+  "readonly_remote": "Windows 只读任务工具需要本地 Codex 启动器。请移除 --remote 并新建会话。",
   "cleanup_failed": "未能停止窗格 {pane} 中已放弃的 Codex 启动。在成功关闭该窗格前，不会打开新标签：{reason}",
   "command_line_too_long": "Codex 首条消息及启动参数需要 {units} 个 UTF-16 单元，超过 Windows 的 {limit} 上限。消息未发送，请缩短首条消息。",
   "no_box": "Codex 已经在电脑上的新标签里打开了，但 {seconds} 秒内没看到它的输入框。",

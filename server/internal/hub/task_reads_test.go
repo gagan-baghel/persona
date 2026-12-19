@@ -32,7 +32,7 @@ func TestCoreTaskReadsRouteAndMergeByManager(t *testing.T) {
 	personalToken := busToken(t, h, personal, "Personal")
 	teamToken := busToken(t, h, team, "Team")
 	var personalCalls, teamCalls atomic.Int32
-	var teamFails atomic.Bool
+	var teamFails, teamPartial atomic.Bool
 	at := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 	connect := func(id, token string, supports bool, calls *atomic.Int32) *rawBus {
 		t.Helper()
@@ -57,6 +57,9 @@ func TestCoreTaskReadsRouteAndMergeByManager(t *testing.T) {
 				if id == team && teamFails.Load() {
 					return assistantwire.HTTPResponse{Status: http.StatusServiceUnavailable, Body: []byte(`{"code":"read_unavailable"}`)}, nil
 				}
+				if http.Header(req.Header).Get("If-None-Match") != "" {
+					return assistantwire.HTTPResponse{Status: http.StatusNotModified}, nil
+				}
 				var body any
 				tag := `W/"` + id + `-rev"`
 				response := assistantwire.HTTPResponse{Status: http.StatusOK, Header: http.Header{
@@ -65,17 +68,30 @@ func TestCoreTaskReadsRouteAndMergeByManager(t *testing.T) {
 				}}
 				switch req.Path {
 				case "/api/v1/tasks":
+					if id == team && teamPartial.Load() {
+						response.Status = http.StatusPartialContent
+					}
 					query, _ := url.ParseQuery(req.Query)
 					page, err := assistantwire.ReadTaskPage(query)
 					if err != nil {
 						return nil, err
 					}
 					mid := assistantwire.TaskManagerID(id)
-					rows, next := page.Slice([]assistantwire.TaskSummary{
+					candidates := []assistantwire.TaskSummary{
 						{ID: "same", Manager: mid, Title: assistantwire.TaskTitle(id), Phase: assistantwire.CoreTaskPhaseWorking, UpdatedAt: at},
+						{ID: "decision", Manager: mid, Title: "Decision", Phase: assistantwire.CoreTaskPhaseNeedsYou, UpdatedAt: at.Add(-time.Minute)},
 						{ID: "older", Manager: mid, Title: "Finished", Phase: assistantwire.CoreTaskPhaseDone, UpdatedAt: at.Add(-time.Hour)},
-					}, false)
-					body = assistantwire.TaskList{Tasks: rows, Counts: assistantwire.TaskListCounts{Open: 1, Closed: 1}, NextCursor: next}
+					}
+					counts := assistantwire.TaskListCounts{Open: 2, NeedsYou: 1, Closed: 1}
+					if id == team {
+						candidates[1].Phase = assistantwire.CoreTaskPhasePendingReview
+						candidates[2].Phase = assistantwire.CoreTaskPhaseCancelled
+					}
+					candidates = slices.DeleteFunc(candidates, func(row assistantwire.TaskSummary) bool {
+						return !page.Matches(row.Phase)
+					})
+					rows, next := page.Slice(candidates, false)
+					body = assistantwire.TaskList{Tasks: rows, Counts: counts, NextCursor: next}
 				case "/api/v1/tasks/revision":
 					body = assistantwire.TaskRevision{Revision: tag}
 				case "/api/v1/tasks/same/images/photo":
@@ -108,9 +124,9 @@ func TestCoreTaskReadsRouteAndMergeByManager(t *testing.T) {
 		}
 		return r
 	}
-	enable := func(r *rawBus, epoch string) {
+	setKernel := func(r *rawBus, epoch string, seq uint64, enabled bool) {
 		t.Helper()
-		if err := r.call(assistantwire.MethodSnapshot, assistantwire.Snapshot{Epoch: epoch, Seq: 1, TasksKernel: true}, nil); err != nil {
+		if err := r.call(assistantwire.MethodSnapshot, assistantwire.Snapshot{Epoch: epoch, Seq: seq, TasksKernel: enabled}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -120,7 +136,7 @@ func TestCoreTaskReadsRouteAndMergeByManager(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		if etag != "" {
 			request.Header.Set("If-None-Match", etag)
 		}
@@ -144,32 +160,69 @@ func TestCoreTaskReadsRouteAndMergeByManager(t *testing.T) {
 		return headers, body
 	}
 
-	enable(connect(personal, personalToken, true, &personalCalls), "personal")
-	enable(connect(team, teamToken, false, &teamCalls), "older")
-	get("/api/v1/tasks", http.StatusConflict, "")
-	get("/api/v1/tasks/revision", http.StatusConflict, "")
-	get("/api/v1/tasks/same?manager="+team, http.StatusConflict, "")
-	if personalCalls.Load() != 0 || teamCalls.Load() != 0 {
-		t.Fatal("a request was relayed without the common contract")
+	getError := func(path string, status int, code string) {
+		t.Helper()
+		_, body := get(path, status, "")
+		var failure struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(body, &failure); err != nil || failure.Code != code {
+			t.Fatalf("%s returned %s, want error %s", path, body, code)
+		}
 	}
-	get("/api/v1/tasks?manager="+personal, http.StatusOK, "")
-	if teamCalls.Load() != 0 {
-		t.Fatal("a targeted request touched the older manager")
+	readPaths := []string{"/api/v1/tasks", "/api/v1/tasks/revision"}
+	getError("/api/v1/tasks?filter=working", http.StatusBadRequest, "invalid_task_filter")
+	for _, path := range readPaths {
+		getError(path, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline)
+		getError(path+"?manager="+team, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline)
 	}
 
 	b := connect(team, teamToken, true, &teamCalls)
-	get("/api/v1/tasks", http.StatusConflict, "")
-	enable(b, "team")
+	a := connect(personal, personalToken, true, &personalCalls)
+	setKernel(b, "team", 1, false)
+	for _, path := range readPaths {
+		getError(path, http.StatusConflict, assistantwire.CodeTaskContractsUnavailable)
+	}
+
+	setKernel(a, "personal", 1, true)
+	headers, body := get("/api/v1/tasks?limit=1&filter=active", http.StatusOK, "")
+	var mixedList assistantwire.TaskList
+	if err := json.Unmarshal(body, &mixedList); err != nil || len(mixedList.Tasks) != 1 || mixedList.NextCursor == "" ||
+		mixedList.Counts != (assistantwire.TaskListCounts{Open: 2, NeedsYou: 1, Closed: 1}) {
+		t.Fatalf("mixed-capability list = %s (%v)", body, err)
+	}
+	for _, row := range mixedList.Tasks {
+		if row.Manager.String() != personal {
+			t.Fatalf("mixed-capability list includes a task from %s", row.Manager)
+		}
+	}
+	mixedRevision := headers.Get(assistantwire.TaskRevisionHeader)
+	_, body = get("/api/v1/tasks/revision", http.StatusOK, "")
+	var revisionReply assistantwire.TaskRevision
+	if err := json.Unmarshal(body, &revisionReply); err != nil || mixedRevision == "" || revisionReply.Revision != mixedRevision {
+		t.Fatalf("mixed-capability revision = %s (%v), want %q", body, err, mixedRevision)
+	}
+	get("/api/v1/tasks/revision", http.StatusNotModified, mixedRevision)
+	for _, path := range readPaths {
+		get(path+"?manager="+personal, http.StatusOK, "")
+		get(path+"?manager="+personal, http.StatusNotModified, "*")
+		getError(path+"?manager="+team, http.StatusConflict, assistantwire.CodeTaskContractsUnavailable)
+	}
+	getError("/api/v1/tasks/same?manager="+team, http.StatusConflict, assistantwire.CodeTaskContractsUnavailable)
+	if teamCalls.Load() != 0 {
+		t.Fatal("a read reached the manager with Task Kernel off")
+	}
+	setKernel(b, "team", 2, true)
 
 	// No prior list read or global to-do owner lookup is required for a cold read.
 	h.noteTodoOwner("same", personal)
-	for _, suffix := range []string{"", "/timeline"} {
+	for _, suffix := range []string{"", "/timeline", "/rounds", "/reports/r1"} { // W2-S3 rounds/reports are task-item reads
 		_, body := get("/api/v1/tasks/same"+suffix+"?manager="+team, http.StatusOK, "")
 		if !strings.Contains(string(body), `"manager":"`+team+`"`) {
 			t.Fatalf("wrong detail target for %s: %s", suffix, body)
 		}
 	}
-	headers, body := get("/api/v1/tasks/same/images/photo?manager="+team, http.StatusOK, "")
+	headers, body = get("/api/v1/tasks/same/images/photo?manager="+team, http.StatusOK, "")
 	if string(body) != team || headers.Get("Content-Type") != "image/png" || headers.Get("Cache-Control") != "private, no-store" {
 		t.Fatalf("image did not preserve the selected manager's bytes and headers: %s %v", body, headers)
 	}
@@ -178,35 +231,33 @@ func TestCoreTaskReadsRouteAndMergeByManager(t *testing.T) {
 		t.Fatalf("missing task error changed: %s", body)
 	}
 
-	var pairs []string
-	path, revision := "/api/v1/tasks?limit=1", ""
-	for i := 0; path != "" && i < 5; i++ {
-		headers, body := get(path, http.StatusOK, "")
-		var list assistantwire.TaskList
-		if err := json.Unmarshal(body, &list); err != nil || len(list.Tasks) != 1 || list.Counts.Open != 2 || list.Counts.Closed != 2 {
-			t.Fatalf("merged page = %+v (%v)", list, err)
-		}
-		if headers.Get(assistantwire.TaskRevisionHeader) == "" {
-			t.Fatal("merged page did not carry a revision")
-		}
-		if revision == "" {
-			revision = headers.Get(assistantwire.TaskRevisionHeader)
-			_, cached := get(path, http.StatusNotModified, headers.Get("ETag"))
-			if len(cached) != 0 {
-				t.Fatalf("conditional merged list returned a body: %s", cached)
-			}
-		} else if headers.Get(assistantwire.TaskRevisionHeader) != revision {
-			t.Fatal("different pages carried different snapshot revisions")
-		}
-		row := list.Tasks[0]
-		pairs = append(pairs, row.Manager.String()+"/"+row.ID.String())
-		path = ""
-		if list.NextCursor != "" {
-			path = "/api/v1/tasks?limit=1&cursor=" + url.QueryEscape(list.NextCursor.String())
-		}
+	const listPath = "/api/v1/tasks?limit=1"
+	headers, body = get(listPath, http.StatusOK, "")
+	var first, second assistantwire.TaskList
+	revision := headers.Get(assistantwire.TaskRevisionHeader)
+	if err := json.Unmarshal(body, &first); err != nil || len(first.Tasks) != 1 || first.Tasks[0].Manager != personal || first.NextCursor == "" || revision == "" {
+		t.Fatalf("first merged page = %s, revision %q (%v)", body, revision, err)
 	}
-	if want := []string{personal + "/same", team + "/same", personal + "/older", team + "/older"}; !slices.Equal(pairs, want) || path != "" {
-		t.Fatalf("merged cursor walked %v, want %v", pairs, want)
+	if _, cached := get(listPath, http.StatusNotModified, headers.Get("ETag")); len(cached) != 0 {
+		t.Fatalf("conditional merged list returned a body: %s", cached)
+	}
+	next := listPath + "&cursor=" + url.QueryEscape(first.NextCursor.String())
+	teamPartial.Store(true)
+	failedHeaders, failedBody := get(next, http.StatusBadGateway, "*")
+	if strings.Contains(string(failedBody), `"next_cursor"`) || failedHeaders.Get(assistantwire.TaskRevisionHeader) != "" || failedHeaders.Get("ETag") != "" {
+		t.Fatalf("incomplete page advanced: %v %s", failedHeaders, failedBody)
+	}
+	teamPartial.Store(false)
+	headers, body = get(next, http.StatusOK, "")
+	if err := json.Unmarshal(body, &second); err != nil || len(second.Tasks) != 1 || second.Tasks[0].Manager != team ||
+		second.Tasks[0].ID != first.Tasks[0].ID || headers.Get(assistantwire.TaskRevisionHeader) != revision {
+		t.Fatalf("retry missed the second manager: %s (%v)", body, err)
+	}
+	activeHeaders, _ := get(listPath+"&filter=active", http.StatusOK, "")
+	activeTag := activeHeaders.Get("ETag")
+	closedHeaders, _ := get(listPath+"&filter=closed", http.StatusOK, activeTag)
+	if activeTag == "" || closedHeaders.Get("ETag") == "" || closedHeaders.Get("ETag") == activeTag {
+		t.Fatal("different filtered representations shared an ETag")
 	}
 	get("/api/v1/tasks/revision", http.StatusNotModified, revision)
 
@@ -216,7 +267,7 @@ func TestCoreTaskReadsRouteAndMergeByManager(t *testing.T) {
 	if code != http.StatusOK || !strings.Contains(string(body), `"manager":"`+team+`","role":"extension"`) || personalCalls.Load() != before {
 		t.Fatalf("extension was not limited to its manager: %d %s", code, body)
 	}
-	for _, path := range []string{"/api/v1/tasks?limit=1", "/api/v1/tasks/same/timeline"} {
+	for _, path := range []string{"/api/v1/tasks?limit=1", "/api/v1/tasks/same/timeline"} { // rounds uses byTodo like /todos/timeline, covered in todo_view ownership tests
 		if code, _, raw := req(http.MethodGet, path, extensionToken, ""); code != http.StatusOK ||
 			!strings.Contains(string(raw), `"manager":"`+team+`"`) || personalCalls.Load() != before {
 			t.Fatalf("extension read reached the wrong manager for %s: %d %s", path, code, raw)
@@ -232,16 +283,24 @@ func TestCoreTaskReadsRouteAndMergeByManager(t *testing.T) {
 	teamFails.Store(true)
 	get("/api/v1/tasks?limit=1", http.StatusServiceUnavailable, "")
 	get("/api/v1/tasks/revision", http.StatusConflict, revision)
-	if code, _, raw := req(http.MethodPost, "/api/v1/tasks", h.cfg.Token, ""); code != http.StatusMethodNotAllowed {
-		t.Fatalf("task write route: %d %s", code, raw)
+	if code, _, raw := req(http.MethodPost, "/api/v1/tasks", h.cfg.Token, ""); code != http.StatusConflict {
+		t.Fatalf("a Manager with read routes accepted a write: %d %s", code, raw)
 	}
 
-	targets, status := h.taskReadConnections([]string{team})
+	teamFails.Store(false)
+	_ = a.ws.CloseNow()
+	eventually(t, 5*time.Second, "default manager offline", func() bool { return h.busConnOf(personal) == nil })
+	for _, path := range readPaths {
+		get(path, http.StatusOK, "")
+		getError(path+"?manager="+personal, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline)
+	}
+
+	targets, status := h.taskConnections([]string{team}, false)
 	if status != http.StatusOK || len(targets) != 1 {
 		t.Fatal("the capable manager was not selected")
 	}
 	var replacementCalls atomic.Int32
-	enable(connect(team, teamToken, false, &replacementCalls), "schema-only")
+	setKernel(connect(team, teamToken, false, &replacementCalls), "schema-only", 1, true)
 	h.taskReadOn(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/tasks/same", nil), targets[0])
 	if replacementCalls.Load() != 0 {
 		t.Fatal("a previously negotiated request reached a replacement without the read routes")

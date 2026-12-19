@@ -35,13 +35,11 @@ func identifyFromStat(pid int, stat func(int) ([]string, error)) (ProcIdentity, 
 	}
 	// Stat locates state after the last ')' in comm, which can itself contain
 	// spaces and parentheses. A zombie retains its start time but cannot run.
-	if len(fields) > 0 && (fields[0] == "Z" || fields[0] == "X") {
-		return ProcIdentity{}, true
-	}
-	if len(fields) < 20 {
+	mark, known := procinfo.StartMarkFromStat(fields)
+	if !known {
 		return ProcIdentity{}, false
 	}
-	return ProcIdentity{Start: "ticks:" + fields[19]}, true
+	return ProcIdentity{Start: mark}, true
 }
 
 // killPinned pins the instance with a pidfd and signals that: a pid reused
@@ -56,7 +54,7 @@ func (id ProcIdentity) killPinned(pid int) (bool, error) {
 	defer unix.Close(fd)
 	// The fd names the instance pidfd_open saw; the pid may already name a
 	// newer one. Only signal the pinned instance while the pid still does.
-	if identify(pid) != id {
+	if want := id.Canonical(); want.Start == "" || identify(pid) != want {
 		return true, nil
 	}
 	if err := unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0); err != nil && !errors.Is(err, syscall.ESRCH) {

@@ -9,13 +9,14 @@ MOCK_DASHBOARDS=<mode> announces the hub feature `assistant_pages` and serves:
     {extension: "-pages", id: "index", title: "Dashboards", placement: "nav_page", icon: "chart"} while a page is kept
     or one waits in Recently removed, and one nav_page per pinned page (at most 3), only with the switch on and for no
     placement, nav_page or a page slot; never a badge. Only when the request also has `?pages_overview=1` (and no
-    placement or `placement=overview_card`), each kept watch page that is on Overview is also listed as an
+    placement or `placement=overview_card`), each kept page that is on Overview is also listed as an
     `overview_card` place with id `g_` + the page id's 16 hex digits and `opens` set to the page id;
   - the pages: POST /api/v1/extensions/-pages/-/ui/{index|pg_…|g_…} answers a View (403 for a read-only device, 404 with
     the switch off or for an unknown page): the index (Pinned, All, Recently removed with Restore; watch page rows carry
     the fixture's `glance_row`), each page (whose View `title` is the page's title, watch pages starting with the exact
     fixture `persona.watch` section, followed by any own sections and the footer), and Overview cards `g_<hex>` (the
-    page's title and watch section alone, capping a table at its first 5 rows);
+    page's title and watch section alone, capping a table at its first 5 rows, or a non-watch page's read-only compact
+    root projection with its text fallback and server timestamp);
   - the footer: phase 2 adds the routine's checked/next line, Refresh now (`persona.refresh`: toast and footer line
     "Checking now…"; a second tap while checking answers "Already checking"), Pause / Resume updates (`persona.pause` /
     `persona.resume`: "Updates paused" and no Refresh now while paused), the Alert me switch row (`persona.alert`,
@@ -54,7 +55,7 @@ from urllib.parse import parse_qs, urlparse
 HELP = (
     "MOCK_DASHBOARDS=1|off|empty|removed|pinned|watch  Dashboards (#15017, #13020): feature assistant_pages, the "
     "`dashboards` switch in /api/v1/assistant, the -pages places in GET /api/v1/extensions/-/ui (with ?pages_overview=1 "
-    "for watch Overview cards g_<hex>) and their pages; off: switch off; empty: on, nothing kept; removed: only Recently "
+    "for Dashboard Overview cards g_<hex>) and their pages; off: switch off; empty: on, nothing kept; removed: only Recently "
     "removed; pinned: three pinned pages; watch: phase 2 four watch pages (number/status/table/trend from "
     "spec/fixtures/dashboards/watch.json, number+trend on Overview) plus Morning run. "
     "GET /mock/dashboards[?mode=…|?watch=<display|all>&state=…|?advance=1]",
@@ -287,6 +288,7 @@ def _page(pid, key, icon, updated, pinned=False, removed=None, watch=None, watch
         "id": pid, "key": key, "title": None, "icon": icon, "updated": updated,
         "pinned": pinned, "removed": removed, "status": None,
         "watch": watch, "watch_state": watch_state, "routine": routine,
+        "fallback": {lang: translations[key] for lang, translations in WORDS.items()},
         "paused": False, "refreshing": False, "alert_on": alert_on, "on_overview": on_overview,
     }
 
@@ -318,6 +320,11 @@ def _lang(h):
 
 def _title(p, w):
     return p["title"] or w[p["key"]]
+
+
+def _fallback(p, lang):
+    value = p.get("fallback")
+    return value[lang] if isinstance(value, dict) else value or _title(p, WORDS[lang])
 
 
 def _updated(p, w):
@@ -420,7 +427,7 @@ def places(lang, new_keys=True, placement="", pages_overview=False):
                         "size": "full", "icon": p["icon"]})
     if pages_overview and placement in ("", "overview_card"):
         for p in _kept():
-            if p["watch"] and p["on_overview"]:
+            if p["on_overview"]:
                 out.append({ext: EXT, name: "Persona", "id": _overview_id(p["id"]), "title": _title(p, w),
                             "placement": "overview_card", "size": "compact", "opens": p["id"]})
     return out
@@ -487,10 +494,10 @@ def _footer(p, w, platform=""):
                       "subtitle": w["rule_" + p["watch"]],
                       "control": {"kind": "switch", "name": "on", "on": p["alert_on"],
                                   "action": {"id": "persona.alert"}}})
-        if platform in WEB_PLATFORMS:
-            items.append({"type": "row", "key": "persona.overview", "title": w["show_on_overview"],
-                          "control": {"kind": "switch", "name": "overview", "on": p["on_overview"],
-                                      "action": {"id": "persona.overview"}}})
+    if platform in WEB_PLATFORMS:
+        items.append({"type": "row", "key": "persona.overview", "title": w["show_on_overview"],
+                      "control": {"kind": "switch", "name": "overview", "on": p["on_overview"],
+                                  "action": {"id": "persona.overview"}}})
     items += [
         {"type": "button", "key": "persona.pin", "title": w["unpin"] if p["pinned"] else w["pin"],
          "action": {"id": "persona.unpin" if p["pinned"] else "persona.pin"}},
@@ -548,11 +555,41 @@ def page_view(p, lang, state="", platform=""):
 
 def overview_view(p, lang):
     w = WORDS[lang]
-    sec = _watch_section(p, w)
-    for item in sec["items"]:
-        if item.get("type") == "table" and isinstance(item.get("rows"), list):
-            item["rows"] = item["rows"][:OVERVIEW_TABLE_ROWS]
-    return {"title": _title(p, w), "sections": [sec]}
+    if p["watch"]:
+        sec = _watch_section(p, w)
+        for item in sec["items"]:
+            if item.get("type") == "table" and isinstance(item.get("rows"), list):
+                item["rows"] = item["rows"][:OVERVIEW_TABLE_ROWS]
+        return {"title": _title(p, w), "sections": [sec]}
+    fallback = _fallback(p, lang)
+    sections = []
+    remaining = 11  # reserve one compact item for the hub-owned server timestamp
+    for source in _body(p, w):
+        if len(sections) == 2 or remaining == 0:
+            break
+        sec = copy.deepcopy(source)
+        sec.pop("more", None)
+        sec.pop("link", None)
+        sec["items"] = []
+        for original in source["items"]:
+            if original.get("type") in ("button", "field", "segmented", "composer"):
+                continue
+            item = copy.deepcopy(original)
+            for field in ("action", "actions", "button", "buttons", "expand", "load", "comment", "reply", "context",
+                          "mark_viewed", "draft", "navigate", "crumbs", "threads"):
+                item.pop(field, None)
+            sec["items"].append(item)
+            remaining -= 1
+            if remaining == 0:
+                break
+        if sec["items"]:
+            sections.append(sec)
+    if not sections:
+        sections = [{"key": "persona.overview", "items": [
+            {"type": "text", "key": "persona.summary", "text": fallback, "style": "secondary"}]}]
+    sections[-1]["items"].append({"type": "text", "key": "persona.updated", "text": _footer_time_line(p, w),
+                                  "style": "caption"})
+    return {"title": _title(p, w), "fallback": fallback, "sections": sections}
 
 
 # ---- what changes, and the events it sends ----
@@ -626,18 +663,20 @@ def _act(hub, ui, action, values, lang, platform=""):
         if not 1 <= len(title) <= 40 or any(c in title for c in "\r\n\t"):
             return {"toast": w["bad_title"]}, 200
         p["title"] = title
-        extra = (_overview_id(p["id"]),) if p["watch"] and p["on_overview"] and not p["removed"] else ()
+        extra = (_overview_id(p["id"]),) if p["on_overview"] and not p["removed"] else ()
         _changed(hub, p["id"], *extra)
         return {"pop": True, "toast": w["renamed"]}, 200
     elif action == "persona.remove":
         p.update(removed=_DAYS[-1], pinned=False, status=None, refreshing=False)
         STATE["refreshes"] = [pid for pid in STATE["refreshes"] if pid != p["id"]]
-        _changed(hub, p["id"])
+        extra = (_overview_id(p["id"]),) if p["on_overview"] else ()
+        _changed(hub, p["id"], *extra)
         toast = w["removed_toast"]
     elif action == "persona.restore":
         if p["removed"]:
             p["removed"] = None
-            _changed(hub, p["id"])
+            extra = (_overview_id(p["id"]),) if p["on_overview"] else ()
+            _changed(hub, p["id"], *extra)
         toast = w["restored"]
     elif action == "persona.delete":
         STATE["pages"].pop(p["id"])
@@ -687,8 +726,6 @@ def _act(hub, ui, action, values, lang, platform=""):
             _invalidate(hub, p["id"])
         toast = w["alert_on_toast"] if val else w["alert_off_toast"]
     elif action == "persona.overview":
-        if not p["watch"]:
-            return {"error": "no such action", "code": "not_found"}, 404
         if p["removed"]:
             return {"view": page_view(p, lang, platform=platform)}, 200
         raw = values.get("overview") if "overview" in values else values.get("on")
@@ -697,7 +734,7 @@ def _act(hub, ui, action, values, lang, platform=""):
             return {"error": "overview must be true or false", "code": "bad_request"}, 400
         if p["on_overview"] != val:
             p["on_overview"] = val
-            _changed(hub, p["id"])
+            _changed(hub, p["id"], _overview_id(p["id"]))
         toast = w["overview_on_toast"] if val else w["overview_off_toast"]
     else:
         return {"error": "no such action", "code": "not_found"}, 404
@@ -821,7 +858,7 @@ def render(d, h, req):
         return h.send_json(out, status)
     if OVERVIEW_ID.fullmatch(ui):
         p = STATE["pages"].get(_page_id_from_overview(ui))
-        if p is None or p["removed"] or not p["watch"] or not p["on_overview"]:
+        if p is None or p["removed"] or not p["on_overview"]:
             return h.send_json({"error": "no such page", "code": "not_found"}, 404)
         if action and action != "open":
             return h.send_json({"error": "no such action", "code": "not_found"}, 404)

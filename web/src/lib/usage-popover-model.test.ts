@@ -297,6 +297,12 @@ describe("buildUsageTable and nextTimelineReset", () => {
 
     const byName = buildUsageTable(groups, { key: "account", dir: "asc" });
     expect(byName.rows.map((r) => r.account.id)).toEqual(["agy-1", "claude-1", "codex-1", "ds-1"]);
+
+    // In "used" scale, ascending puts lowest-used (highest headroom) first and descending puts highest-used first
+    const usedAsc = buildUsageTable(groups, { key: "m:10080", dir: "asc" }, "used");
+    expect(usedAsc.rows.map((r) => r.account.id)).toEqual(["codex-1", "agy-1", "claude-1", "ds-1"]);
+    const usedDesc = buildUsageTable(groups, { key: "m:10080", dir: "desc" }, "used");
+    expect(usedDesc.rows.map((r) => r.account.id)).toEqual(["claude-1", "agy-1", "codex-1", "ds-1"]);
   });
 
   it("picks the earliest upcoming reset across live timeline rows, skipping stale/excluded duplicates unless all are stale", () => {

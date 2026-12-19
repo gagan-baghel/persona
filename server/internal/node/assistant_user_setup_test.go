@@ -289,7 +289,7 @@ func TestSkillCatalogMatchesThePrivateProfileSettings(t *testing.T) {
 // The real start path: a new conversation in its private profile runs on settings with ~/.claude's instructions
 // excluded; one in the user's default profile gets no excludes.
 func TestAssistantStartInAPrivateProfileExcludesTheHomeInstructions(t *testing.T) {
-	fakeClaudeHome(t, "for a in \"$@\"; do printf ' [%s]' \"$a\"; done > \"$HOME/args-$$\"\nread line\necho '{\"type\":\"system\",\"subtype\":\"init\"}'\nsleep 30\n")
+	fakeClaudeHome(t, fakeClaudeSignedIn+"for a in \"$@\"; do printf ' [%s]' \"$a\"; done > \"$HOME/args-$$\"\nread line\necho '{\"type\":\"system\",\"subtype\":\"init\"}'\nsleep 30\n")
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	os.Unsetenv("CLAUDE_CONFIG_DIR")
 	n := codexTestNode(t)

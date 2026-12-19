@@ -1,0 +1,116 @@
+{
+  "string": [
+    {
+      "name": "collab_handoff_summary",
+      "value": "交接单"
+    },
+    {
+      "name": "collab_handoff_label",
+      "value": "交接"
+    },
+    {
+      "name": "collab_transcript_collaborator",
+      "value": "协作者"
+    },
+    {
+      "name": "collab_transcript_speed_fast",
+      "value": "快速"
+    },
+    {
+      "name": "collab_transcript_speed_standard",
+      "value": "标准"
+    },
+    {
+      "name": "collab_transcript_open_agent",
+      "value": "打开 Agent 对话"
+    },
+    {
+      "name": "collab_handoff_unavailable",
+      "value": "无法查看交接详情。"
+    },
+    {
+      "name": "collab_handoff_unknown",
+      "value": "暂未确认是否投递。"
+    },
+    {
+      "name": "collab_handoff_pending",
+      "value": "等待投递"
+    },
+    {
+      "name": "collab_handoff_accepted",
+      "value": "已完成投递"
+    },
+    {
+      "name": "collab_handoff_rejected",
+      "value": "交接投递失败"
+    },
+    {
+      "name": "collab_handoff_check",
+      "value": "查询投递状态"
+    },
+    {
+      "name": "collab_handoff_rerun_confirm",
+      "value": "确认重跑"
+    },
+    {
+      "name": "collab_handoff_switch_confirm",
+      "value": "确认换引擎"
+    },
+    {
+      "name": "collab_handoff_preview",
+      "value": "预览交接"
+    },
+    {
+      "name": "collab_handoff_rerun",
+      "value": "用角色重跑"
+    },
+    {
+      "name": "collab_handoff_switch",
+      "value": "换引擎"
+    },
+    {
+      "name": "collab_handoff_pick_role",
+      "value": "选择角色"
+    },
+    {
+      "name": "collab_handoff_pick_engine",
+      "value": "选择引擎"
+    },
+    {
+      "name": "collab_handoff_no_targets",
+      "value": "没有可用选项"
+    },
+    {
+      "name": "collab_handoff_delivered_at",
+      "value": "投递时间 {time}"
+    },
+    {
+      "name": "collab_handoff_from",
+      "value": "交接来源 {value}"
+    },
+    {
+      "name": "collab_handoff_to",
+      "value": "交接目标 {value}"
+    },
+    {
+      "name": "collab_handoff_ranges",
+      "value": "原始记录范围"
+    },
+    {
+      "name": "collab_handoff_range",
+      "value": "第 {from}–{to} 条"
+    },
+    {
+      "name": "collab_handoff_omitted_range",
+      "value": "已省略第 {from}–{to} 条"
+    },
+    {
+      "name": "collab_handoff_shortened_range",
+      "value": "已缩短第 {from}–{to} 条"
+    },
+    {
+      "name": "collab_handoff_budget",
+      "value": "已用 {kept} / {limit} 个 token · 预留 {reserved} · 省略 {omitted} 条"
+    }
+  ]
+}

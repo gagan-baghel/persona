@@ -3,7 +3,7 @@ import Testing
 @testable import Persona
 import PersonaWire
 
-/// Machines › Add Computer (#4196, docs/protocol/protocol.md「Computer pairing codes」「电脑的信任」): the add request, a new code for one that waits,
+/// Machines › Add Computer (docs/protocol/protocol.md「Computer pairing codes」「Computer trust」): the add request, a new code for one that waits,
 /// every refusal's words, the computer joining and being confirmed or rejected, machines decoding trust / error_code,
 /// and a pending computer kept out of New Agent. Made-up values.
 @MainActor
@@ -125,7 +125,7 @@ struct AddComputerModelTests {
         #expect(seen.count == words.count, "two codes say the same")
         #expect(AddComputerText.failure(refusal(429, "too_many_pending")).message.contains("3 台"))
         // tls_required: the hub's plain words (in the user's language); ours only when it sent none.
-        #expect(AddComputerText.failure(refusal(409, "tls_required", "hub 还没打开安全连接")).message == "hub 还没打开安全连接")
+        #expect(AddComputerText.failure(refusal(409, "tls_required", "Persona 服务器还没打开安全连接")).message == "Persona 服务器还没打开安全连接")
         #expect(AddComputerText.failure(refusal(409, "tls_required", "")).message.contains("安全连接"))
         // A code this app does not know: the hub's own words.
         #expect(AddComputerText.failure(refusal(409, "something_new", "新的原因")).message == "新的原因")

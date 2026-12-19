@@ -36,6 +36,10 @@ registerHooks({
       return { url: new URL('./Wire.ets', context.parentURL).href, shortCircuit: true };
     if (context.parentURL?.endsWith('/KnowledgeRecording.ets') && specifier === '../platform/NativeRecording')
       return { url: new URL('../platform/NativeRecording.ets', context.parentURL).href, shortCircuit: true };
+    if ((context.parentURL?.endsWith('/KnowledgeRecording.ets') || context.parentURL?.endsWith('/MeetingHubAudio.ets')) && (specifier === '../core/SupervisionFleet' || specifier === '../core/MeetingGuard'))
+      return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
+    if (context.parentURL?.endsWith('/KnowledgeRecording.ets') && specifier === '../core/MeetingTapes')
+      return { url: new URL('../core/MeetingTapes.ts', context.parentURL).href, shortCircuit: true };
     if (context.parentURL?.endsWith('/NativeRecording.ets') && specifier.startsWith('@kit.'))
       return { url: 'recording-sdk:' + specifier, shortCircuit: true };
     return next(specifier, context);

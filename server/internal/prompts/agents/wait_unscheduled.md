@@ -1,0 +1,2 @@
+{{.Text}}
+{{if eq .Lang "zh-Hans"}}尚未记录可观察的等待条件或时间点。主管：离开这个阻塞任务前，请用 evidence 和 until 记录 task_review parked，或安排一个明确的提醒。{{else if eq .Lang "ja"}}観測できる待機条件や期限はまだ記録されていません。監督者は、このブロックを放置する前に evidence と until を指定して task_review parked を記録するか、明確なリマインダーを設定してください。{{else}}No observable wait or deadline was recorded. Supervisor: record task_review parked with evidence and until, or arrange an explicit reminder before leaving this blocked.{{end}}

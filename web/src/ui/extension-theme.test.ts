@@ -1,7 +1,9 @@
 /// <reference types="node" />
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { allowedTheme, contrast, extensionThemeTokens, pageToken, themeKey, type ExtensionTheme } from "./extension-theme";
+import { allowedTheme, extensionThemeTokens } from "./apply-extension-theme";
+import { contrast, pageToken, type ExtensionTheme } from "./extension-theme";
+import { themeKey } from "./extension-theme-choice";
 
 const forest: ExtensionTheme = { extension: "example-kit", extension_name: "入门套件", id: "forest", name: "森林", light: { accent: "#2E7D32", positive: "#1B5E20" }, dark: { accent: "#81C784", positive: "#A5D6A7" } };
 
@@ -35,6 +37,22 @@ describe("extension palette tokens", () => {
       expect(allowedTheme(t)).toBe(false);
       expect(extensionThemeTokens(t, "light")).toEqual({});
     }
+  });
+});
+
+describe("cross-client Needs-you tokens", () => {
+  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+  const block = (scheme: "light" | "dark") => (scheme === "light" ? /:root\s*\{([^}]+)\}/ : /\.dark\s*\{([^}]+)\}/).exec(css)?.[1] ?? "";
+  const token = (scheme: "light" | "dark", name: string) => new RegExp(`--${name}:\\s*(#[0-9a-f]+)`, "i").exec(block(scheme))?.[1] ?? "";
+
+  it.each([
+    { scheme: "light" as const, dot: "#007aff", ink: "#0057a2", caution: "#855500" },
+    { scheme: "dark" as const, dot: "#0a84ff", ink: "#63adff", caution: "#f2bb6b" },
+  ])("keeps $scheme Needs-you blue separate from amber caution", ({ scheme, dot, ink, caution }) => {
+    expect(token(scheme, "status-needs")).toBe(dot);
+    expect(token(scheme, "status-needs-ink")).toBe(ink);
+    expect(token(scheme, "attention")).toBe(caution);
+    expect(contrast(token(scheme, "status-needs-ink"), token(scheme, "field"))).toBeGreaterThanOrEqual(4.5);
   });
 });
 

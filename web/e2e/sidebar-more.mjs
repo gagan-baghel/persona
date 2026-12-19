@@ -69,7 +69,7 @@ try {
   await p.locator('[data-sidebar-rows]').waitFor();
   await p.waitForFunction(() => JSON.parse(localStorage.getItem("sidebar.pages") ?? "{}").hidden?.includes("kb"));
   const local = await prefs(p);
-  check("a legacy More choice is dropped locally", !Object.hasOwn(local, "more"), local);
+  check("a legacy More choice stays in the saved layout", local.more === false, local);
   check("a legacy More=false record still leaves More visible", await more(p).count() === 1);
   const saved = await navigation(p, "GET");
   check("the page choice remains in the hub record", saved.pages?.hidden?.includes("kb"), saved.pages);
@@ -87,7 +87,10 @@ try {
 
   const kbSwitch = group.locator('button[role="switch"][aria-label="在侧边栏显示「知识库」"]');
   check("the page can return to the normal list", await kbSwitch.getAttribute("aria-checked") === "false");
+  const update = p.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/navigation" && response.request().method() === "PUT");
   await kbSwitch.click();
+  const savedLayout = await update;
+  check("the layout write round-trips the legacy More choice", (await savedLayout.json()).pages?.more === false);
   await p.waitForFunction(() => JSON.parse(localStorage.getItem("sidebar.pages") ?? "{}").hidden?.length === 0);
   check("the page returns to the normal list", await p.locator('[data-sidebar-rows] a[href="/kb"]').count() === 1);
   check("extension pages remain in the normal list", await p.locator('[data-sidebar-rows] a[href^="/extension/"]').count() > 0);

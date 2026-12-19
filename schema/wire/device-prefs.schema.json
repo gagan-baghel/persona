@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "device-prefs.schema.json",
+  "title": "Live device preferences",
+  "description": "One authenticated browser or desktop socket reads or changes a local preference and returns its effective value.",
+  "x-out": {
+    "go": "server/internal/devicewire/device_prefs_gen.go",
+    "ts": "web/src/lib/settings/device-prefs-wire.ts"
+  },
+  "$defs": {
+    "DevicePrefFrame": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["device_pref_ready", "device_pref_request", "device_pref_receipt"]
+    },
+    "DevicePrefClientKind": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["browser", "desktop"]
+    },
+    "DevicePrefTargetID": {
+      "type": "string",
+      "x-id": "DevicePrefTargetID",
+      "description": "A hub-issued address for one live socket. It is never reused after disconnect."
+    },
+    "DevicePrefCallID": {
+      "type": "string",
+      "x-id": "DevicePrefCallID"
+    },
+    "DevicePrefKey": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["device.theme", "device.language", "device.text_size", "device.settings_scroll_mode", "device.pwa_install", "device.notification_permission"]
+    },
+    "DevicePrefValue": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["system", "light", "dark", "en", "zh-Hans", "ja", "small", "standard", "large", "on", "off"]
+    },
+    "DevicePrefStatus": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["ok", "offline", "user_gesture_required", "conflict", "unconfirmed", "invalid", "disabled", "denied", "unanswered"]
+    },
+    "DevicePrefReady": {
+      "type": "object",
+      "required": ["type", "kind"],
+      "properties": {
+        "type": {"$ref": "#/$defs/DevicePrefFrame"},
+        "kind": {"$ref": "#/$defs/DevicePrefClientKind"}
+      }
+    },
+    "DevicePrefChange": {
+      "type": "object",
+      "description": "The change approved by the owner. The client checks before against its current value before applying after.",
+      "required": ["before", "after"],
+      "properties": {
+        "before": {"$ref": "#/$defs/DevicePrefValue"},
+        "after": {"$ref": "#/$defs/DevicePrefValue"}
+      }
+    },
+    "DevicePrefQuery": {
+      "type": "object",
+      "required": ["key"],
+      "properties": {
+        "key": {"$ref": "#/$defs/DevicePrefKey"},
+        "change": {"$ref": "#/$defs/DevicePrefChange", "x-go-pointer": true, "description": "Absent for a read."}
+      }
+    },
+    "DevicePrefRequest": {
+      "type": "object",
+      "required": ["type", "call_id", "query"],
+      "properties": {
+        "type": {"$ref": "#/$defs/DevicePrefFrame"},
+        "call_id": {"$ref": "#/$defs/DevicePrefCallID"},
+        "query": {"$ref": "#/$defs/DevicePrefQuery"}
+      }
+    },
+    "DevicePrefResult": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": {"$ref": "#/$defs/DevicePrefStatus"},
+        "value": {"$ref": "#/$defs/DevicePrefValue", "description": "The effective local preference read by the client."},
+        "default": {"$ref": "#/$defs/DevicePrefValue", "description": "The default reported by the client on a read."}
+      }
+    },
+    "DevicePrefReceipt": {
+      "type": "object",
+      "required": ["type", "call_id", "result"],
+      "properties": {
+        "type": {"$ref": "#/$defs/DevicePrefFrame"},
+        "call_id": {"$ref": "#/$defs/DevicePrefCallID"},
+        "result": {"$ref": "#/$defs/DevicePrefResult"}
+      }
+    }
+  }
+}

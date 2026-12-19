@@ -23,13 +23,15 @@
   "words_history": "对话 历史",
   "words_home": "总览 首页",
   "words_inbox": "邮件 飞书 消息",
+  "words_inbox_history": "通知 提醒 推送 记录",
   "words_health": "健康",
   "words_messages": "飞书 聊天 群聊",
   "words_board": "看板 工作流",
   "words_todos": "待办 任务",
   "words_routines": "定时 跟进 计划",
   "words_kb": "知识库 项目 人 文档 会议",
-  "words_machines": "电脑 监控 内存",
+  "words_meetings": "开始会议 开会 录会议 纪要",
+  "words_machines": "电脑 机器 监控 内存 用量 额度",
   "words_terminal": "终端 命令行",
   "words_settings": "设置 偏好",
   "group_sessions": "会话",
@@ -38,6 +40,8 @@
   "archived": "已归档",
   "previous_chat": "返回上一个对话",
   "place_terminals": "浏览标签页",
+  "open_terminal_on": "在 {computer} 上打开终端",
+  "place_inbox_history": "收件箱 › 记录",
   "filter_agents_list": "在 Agents 列表中筛选「{query}」",
   "agent_conditions": "Agent 条件",
   "cond_state": "状态",
@@ -48,5 +52,6 @@
   "saved_searches": "已保存的搜索",
   "save_search": "保存搜索",
   "saved_searches_failed": "无法加载搜索工具。",
-  "saved_searches_retry": "重试"
+  "saved_searches_retry": "重试",
+  "open_split_stage": "打开多会话分屏"
 }

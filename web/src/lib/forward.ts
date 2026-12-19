@@ -100,7 +100,7 @@ export interface ForwardDraft {
   cwd?: string;
 }
 
-/** The message whose Forward was picked, as its actions know it (views/chat/MessageActions.tsx). */
+/** The message whose Forward was picked, as its actions know it (views/shell/chat/MessageActions.tsx). */
 export interface ForwardPick {
   itemId: string;
   /** Its words as the bubble shows them: what goes when the transcript no longer has the item. */

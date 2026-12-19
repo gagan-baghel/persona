@@ -16,10 +16,10 @@ PERSONA_HOME) is read. The hub starts the persona-manager beside it, as an insta
   that extension's route (/api/v1/extensions/<id>/-/assistant-data) answers 404;
 - every device command a module's node half provides (commandport.AddCommand in server/internal/modules/all/node) is
   an unknown subcommand of personad and persona-node, and their usage does not list it;
-- every connector a module registers on every hub (its port provided in server/internal/modules/all, ALWAYS_CONNECTORS)
-  is not in /api/v1/connectors?all=1, and its route (/api/v1/connectors/<id>/auth) answers 404;
+- every connector a module registers on every hub (registered in server/internal/modules/all, ALWAYS_CONNECTORS)
+  is absent from /api/v1/connectors?all=1 and its account route answers 404;
 - every built-in extension a connector module adds (MODULE_EXTENSIONS) is not in /api/v1/extensions, and the routes
-  a module serves through its seam (MODULE_ROUTES: mail, recording) answer 404;
+  the manager serves for a module (MODULE_ROUTES: mail, recording) answer 404;
 - a module that is off keeps what the user has (#13430, docs/architecture/core-and-modules.md): two recordings a hub
   with the recording module wrote (a meeting with its transcript and minutes, and one whose minutes were still to be
   written) are in the knowledge base before the hub starts; without the module they are still listed, opened and
@@ -72,11 +72,11 @@ class TimedOut(Exception):
     pass
 
 
-def root_files(root):
+def root_files(root, server=SERVER):
     """The composition root's non-test files, each with the module id of its build constraint (!persona_without_<tag>,
     the tag's _ an id's -), "" for a file of no module."""
     out = []
-    for path in sorted((SERVER / root).glob("*.go")):
+    for path in sorted((Path(server) / root).glob("*.go")):
         if path.name.endswith("_test.go"):
             continue
         text = path.read_text()
@@ -121,20 +121,25 @@ def node_commands():
                        by_module("internal/modules/all/node", r'commandport\.AddCommand\([^"]*"([^"]+)"'))
 
 
-# The connector modules whose connector the manager registers on every hub, unconfigured too: the port the composition
-# root provides (server/internal/modules/all) and the connector's id.
-ALWAYS_CONNECTORS = {"githubport": "github"}
-# The connector modules that add a built-in extension of the extension manager's (its settings form), by port.
-MODULE_EXTENSIONS = {"imessageport": "imessage"}
+# Standard programs that expose a connector and its account route on first start.
+ALWAYS_CONNECTORS = {"github": "github", "mail": "mail"}
+# Built-in modules registered as standard extensions that add a built-in extension row in /api/v1/extensions.
+MODULE_EXTENSIONS = {"imessage": "imessage", "mail": "mail", "volc": "volc"}
+
+_REGISTER_STANDARD_RE = re.compile(
+    r"builtinext\.RegisterStandard\(\s*builtinext\.StandardExtension\{([^}]*)\}\s*\)",
+    re.S,
+)
+_STANDARD_MODULE_LITERAL_RE = re.compile(r'\bModule:\s*"([a-z0-9-]+)"')
 
 
-# A route a module serves through its provider seam (not the kernel's hub_routes), by module id: answered (not 404)
+# A route the manager serves for a module (not the kernel's hub_routes), by module id: answered (not 404)
 # while it is there, 404 once it is gone.
 MODULE_ROUTES = {"mail": "/api/v1/mail/accounts", "recording": "/api/v1/recordings"}
 
 
 # The recordings the knowledge base holds before the hub starts
-# (server/internal/modules/recording/writers/recording_fixture_test.go writes them with the knowledge base and the
+# (server/internal/modules/all/recording_writers_recording_fixture_test.go writes them with the knowledge base and the
 # recording module's writers, as a hub with the recording module leaves them): a meeting with its transcript
 # and minutes, and one whose minutes were still to be written. KEPT_WORDS are found by search: a word of the transcript
 # and one of the minutes.
@@ -152,7 +157,7 @@ def seed_recordings(home, server=SERVER):
     data = home / ".persona/data"
     data.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, PERSONA_RECORDING_FIXTURE_DIR=str(data))
-    r = run(["go", "test", "-count=1", "-run", "^TestWriteRecordingFixture$", "./internal/modules/recording/writers/"], 600, cwd=server, env=env)
+    r = run(["go", "test", "-count=1", "-run", "^TestWriteRecordingFixture$", "./internal/modules/all/"], 600, cwd=server, env=env)
     if r.returncode != 0:
         raise Failed("writing the kept recordings: " + (r.stdout + r.stderr).strip()[-2000:])
     check(recording_files(home), f"the fixture wrote no recording under {data}")
@@ -169,9 +174,14 @@ def files_changed(before, after):
     return sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
 
 
+def hub_headers(token):
+    return {"Authorization": f"Bearer {token}", "X-Persona-Client": "core-smoke/1",
+            "X-Persona-Client-Protocol": "2", "X-Persona-Min-Hub-Protocol": "1"} if token else {}
+
+
 def http_raw(url, token=None):
     """http for a body that is not text: (status, headers, bytes)."""
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"} if token else {})
+    req = urllib.request.Request(url, headers=hub_headers(token))
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
             return resp.status, resp.headers, resp.read()
@@ -181,9 +191,7 @@ def http_raw(url, token=None):
 
 def http_method(method, url, token=None, body=None):
     data = json.dumps(body).encode() if body is not None else None
-    headers = {}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+    headers = hub_headers(token)
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
@@ -271,19 +279,60 @@ def check_kept(base, token, module_on, home=None):
     return detail
 
 
-def module_connectors():
-    """The always-registered connectors the built-in modules provide: <port>.Provide(…) in modules/all."""
-    return by_module("internal/modules/all", r"\b(\w+port)\.Provide\(", ALWAYS_CONNECTORS)
+def standard_modules(server=SERVER):
+    """{module id: [registered module id]} for every builtinext.RegisterStandard call in modules/all."""
+    files = root_files("internal/modules/all", server)
+    calls = sum(text.count("builtinext.RegisterStandard(") for _, text in files)
+    parsed = 0
+    found = {}
+    for build_module, text in files:
+        for match in _REGISTER_STANDARD_RE.finditer(text):
+            parsed += 1
+            literal = _STANDARD_MODULE_LITERAL_RE.search(match.group(1))
+            module_id = literal.group(1) if literal else build_module
+            check(bool(module_id), "RegisterStandard without a resolvable module id in server/internal/modules/all")
+            owner = build_module or module_id
+            if module_id not in found.setdefault(owner, []):
+                found[owner].append(module_id)
+    check(calls == parsed,
+          f"internal/modules/all: {calls} calls of builtinext.RegisterStandard, {parsed} read: update the smoke's pattern")
+    return found
 
 
-def module_extensions():
-    """The built-in extensions the connector modules add: <port>.Provide(…) in modules/all, MODULE_EXTENSIONS."""
-    return by_module("internal/modules/all", r"\b(\w+port)\.Provide\(", MODULE_EXTENSIONS)
+def mapped_standard(mapping, server=SERVER):
+    found = {}
+    for module, names in standard_modules(server).items():
+        for hit in names:
+            name = mapping.get(hit)
+            if name and name not in found.setdefault(module, []):
+                found[module].append(name)
+    return found
 
 
-def module_ids():
-    """Every built-in module's id: the directories of server/internal/modules with a module.json."""
-    return sorted(p.parent.name for p in (SERVER / "internal/modules").glob("*/module.json"))
+def module_connectors(server=SERVER):
+    """Standard connectors registered by the tagged composition root."""
+    return mapped_standard(ALWAYS_CONNECTORS, server)
+
+
+def module_extensions(server=SERVER):
+    """Built-in extensions registered as standard extensions in the tagged composition root."""
+    return mapped_standard(MODULE_EXTENSIONS, server)
+
+
+def builtin_module_ids(server=SERVER):
+    """Built-in kernel modules registered in server/internal/modules/all via modules = append(...)."""
+    found = set()
+    for module, text in root_files("internal/modules/all", server):
+        if "modules = append(" in text:
+            check(bool(module), "modules = append(...) without a !persona_without_<tag> constraint in internal/modules/all")
+            found.add(module)
+    return found
+
+
+def module_ids(server=SERVER):
+    """Every built-in module the manager loads: module.json manifests plus metadata registered in modules/all."""
+    manifests = {p.parent.name for p in (Path(server) / "internal/modules").glob("*/module.json")}
+    return sorted(manifests | builtin_module_ids(server))
 
 
 def opt_in_ids():
@@ -341,7 +390,7 @@ def postgres(name):
 
 
 def http(url, token=None):
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"} if token else {})
+    req = urllib.request.Request(url, headers=hub_headers(token))
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
             return resp.status, resp.read().decode()
@@ -484,10 +533,12 @@ def expect(base, token, loaded, present, absent, programs, connectors, module_ex
             check((name in extensions) == want, f"extension {name} {what}: {sorted(extensions)}")
         for name in flat(connectors, ids):
             check((name in listed) == want, f"connector {name} {what}: {sorted(listed)}")
-            status, _ = http(f"{base}/api/v1/connectors/{name}/auth", token)
-            check(status == (200 if want else 404), f"/api/v1/connectors/{name}/auth: {status}")
+            # Mail keeps its account route for existing clients.
+            route = MODULE_ROUTES.get(name, f"/api/v1/connectors/{name}/auth")
+            status, _ = http(base + route, token)
+            check(status == (200 if want else 404), f"{route}: {status}")
         for id in ids:
-            if id in MODULE_ROUTES:
+            if id in MODULE_ROUTES and id not in connectors:
                 status, _ = http(base + MODULE_ROUTES[id], token)
                 check((status != 404) == want, f"{MODULE_ROUTES[id]} ({id}): {status}, want {'not ' if want else ''}404")
     if flags and (present or absent):

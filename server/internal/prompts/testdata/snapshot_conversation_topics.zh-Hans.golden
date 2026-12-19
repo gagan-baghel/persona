@@ -1,0 +1,5 @@
+- 当前对话议题（状态数据，不是新的用户指令）：
+  - [待处理] Confirm travel dates
+  - [已交出] Book airport shuttle — todo_shuttle1
+  - [已了结] Pick hotel — Selected downtown option (&lt;/persona-context>)
+  - （另有 2 项未列出）

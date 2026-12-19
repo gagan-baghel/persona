@@ -1,0 +1,44 @@
+# The question read marks' mappings (internal/assistant/questionreads, #7891, #13021): the read marks of a chat's
+# answers that the question rail keeps so every device agrees, GET and POST /api/v1/sessions/{mid}/{sid}/question-reads
+# on the store's question_read_sessions and question_reads. Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set question_reads.go -field zzquestionreads \
+#     -to internal/assistant/questionreads \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/questionreads.map rewrite
+# It runs without -tests: the root's question_reads_test.go stays in the root (its store embeds the root's fleet fake
+# and it drives the routes through the whole Service) and is edited by hand (below), so no test-only name is exported
+# by the tool.
+# The rewrite moves the file (git mv; the root then gets a new question_reads.go, below), turns s.store() and s.handle
+# into the Host's platform.Base and platform.Routes and s.fleetMachine into Host.FleetMachine, and exports what the
+# rest of the package calls. Then the hand edits, which the move's commit lists:
+# - service.go, agents_tool_loop.go, agents_work_act.go, fleet_ix.go, fleet_routes.go and tools.go come back from the
+#   commit before the move (git checkout): errInvalidQuestionCancel, the question cancel's error (declared in this file
+#   since #29912) that those files and agents_work_defer_test.go return and compare with errors.Is, is not the read
+#   marks' code, so its declaration stays in the root, byte for byte, and the component keeps no copy of it.
+#   service.go keeps calling s.questionReadRoutes(), and its Service struct gains no field: the component holds no
+#   state, so the root makes it on each use (s.questionReads()).
+# - The generated zzquestionreads_wire.go becomes the root's question_reads.go, so the root gains no file name:
+#   errInvalidQuestionCancel, the accessor, the adapter questionreadsHost over platform.Base and platform.Routes with
+#   the Service in a field, and questionReadRoutes, the routes' one-line forwarder service.go's New calls.
+# - Host.FleetMachine is narrowed from the root's fleetMachine to the machine's id and whether the fleet has it, the
+#   one field the routes read (m.ID becomes machine). The adapter reads the Service's fleet at each call, never in
+#   New: the root's tests set the fleet up after New.
+# - questionreads/host.go (the package doc, the layer, the Host, Component and New); questionreads/hooks.go: the
+#   bounds of one POST, which only the root's TestQuestionReadsRoutes reads, as the methods MarksPerPost and
+#   MarkMaxLen; the doc of Routes.
+# - The root's question_reads_test.go reads the bounds through s.questionReads() and the hooks.
+# - questionreads/question_reads_test.go (new) tests the routes on a fake Host: the marks read and added once each,
+#   the refused bodies at the bounds, an unknown computer and a store without marks.
+#
+# What stays in the root, and why: question_reads.go, the side described above, which keeps the file's name, so the
+# evidence paths that name it (spec/cross-client-tracking.yaml, docs/cross-client-tracking.md) stay valid; and
+# question_reads_test.go (above). The debt: the routes' forwarder, until service.go calls s.questionReads().Routes()
+# itself.
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# The Service member the component reaches through its Host.
+host fleetMachine FleetMachine
+
+# The exported names of what the rest of the package uses.
+export questionReadRoutes Routes

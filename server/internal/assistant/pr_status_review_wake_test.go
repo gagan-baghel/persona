@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_repo_pr
+
 package assistant
 
 import (
@@ -99,7 +101,7 @@ func TestPRReviewWakeRejectsUnboundAndOldEvidence(t *testing.T) {
 				park["evidence"] = testParkEvidence("external_event", "An external result", source, "The external result arrives")
 			case "date":
 				park["waiting_on"], park["until"] = parkDate, time.Now().Add(24*time.Hour).UTC().Format(time.RFC3339)
-				park["evidence"] = testParkEvidence("date", "The scheduled date", "", "The scheduled date arrives")
+				park["evidence"] = testParkEvidence("date", "The scheduled date", source, "The scheduled date arrives")
 			}
 			if name == "legacy prose" {
 				seedLegacyPark(t, s, task.ID, "Wait for PR #12: "+source, parkSomeoneElse, "3d")
@@ -167,9 +169,9 @@ type reviewWakeResponseForge struct {
 }
 
 func (f *reviewWakeResponseForge) PRStatus(context.Context, string, int) (TodoPRStatus, error) {
-	if f.beforeResponse != nil {
-		f.beforeResponse()
-		f.beforeResponse = nil
+	if before := f.beforeResponse; before != nil {
+		f.beforeResponse = nil // once: the park it runs reads the PR status too (#30017's admission check)
+		before()
 	}
 	return f.status, nil
 }
@@ -241,7 +243,7 @@ func TestPRReviewWakeRejectsOlderFacts(t *testing.T) {
 
 func TestPRReviewWakePersistsAndRecovers(t *testing.T) {
 	database := &ledgerDown{DB: taskRecoveryDatabase(t)}
-	s, f, task := newSupervisedServiceOn(t, database)
+	s, f, task := newSupervisedServiceOn(t, overrideDB(database.DB, database))
 	holdDigest(s)
 	ctx := context.Background()
 	const source = "https://github.com/example/app/pull/12"
@@ -262,7 +264,10 @@ func TestPRReviewWakePersistsAndRecovers(t *testing.T) {
 		t.Fatal("failed ledger write lost the saved observation or published a wake")
 	}
 	database.down.Store(false)
-	again, _ := restartedOn(t, database)
+	// The recovered wake is a Return signal: it goes out a gather after the sweep, past holdDigest. With the short
+	// gather (20 ms) a loaded machine delivered it to main between the two sweeps below, emptying the pending set
+	// this test reads; an hour's gather keeps it pending for the whole test.
+	again, _ := restartedOnTimed(t, overrideDB(database.DB, database), heldSuperviseTimings())
 	holdDigest(again)
 	if err := again.ensureTodosLoaded(ctx); err != nil {
 		t.Fatal(err)
@@ -302,14 +307,14 @@ func TestPRReviewWakePersistsAndRecovers(t *testing.T) {
 		t.Fatalf("the recovered wake rewrote the saved review's history: %s/%s", afterHistory, beforeHistory)
 	}
 	again.sweepPRStatuses(ctx, at.Add(3*deployRecheck))
-	if !slices.Equal(pendingKinds(again, task.ID), []string{sigReview}) {
-		t.Fatal("the same recorded review queued another logical wake")
+	if kinds := pendingKinds(again, task.ID); !slices.Equal(kinds, []string{sigReview}) {
+		t.Fatalf("the same recorded review queued another logical wake: signals=%v", kinds)
 	}
-	rows, err := database.ListTodoSupervision(ctx)
+	rows, err := database.DB.ListTodoSupervision(ctx)
 	if err != nil || len(rows) != 1 || rows[0].State != reviewPending {
 		t.Fatalf("recovered state was not persisted: %+v, %v", rows, err)
 	}
-	decisions, err := database.ListTodoDecisions(ctx, task.ID, false)
+	decisions, err := database.DB.ListTodoDecisions(ctx, task.ID, false)
 	if err != nil || len(decisions) != 0 {
 		t.Fatalf("a forge observation manufactured an owner decision: %+v, %v", decisions, err)
 	}

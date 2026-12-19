@@ -55,6 +55,32 @@
       },
       "required": ["source", "run_id", "status", "updated_at"]
     },
+    "TodoListSectionCounts": {
+      "description": "The rows in each section of the To-dos list, every section named, 0 when empty.",
+      "type": "object",
+      "properties": {
+        "needs_you": {"type": "integer", "minimum": 0},
+        "can_wait": {"type": "integer", "minimum": 0},
+        "working": {"type": "integer", "minimum": 0},
+        "waiting": {"type": "integer", "minimum": 0},
+        "todo": {"type": "integer", "minimum": 0},
+        "just_finished": {"type": "integer", "minimum": 0},
+        "someday": {"type": "integer", "minimum": 0},
+        "done": {"type": "integer", "minimum": 0}
+      },
+      "required": ["needs_you", "can_wait", "working", "waiting", "todo", "just_finished", "someday", "done"]
+    },
+    "TodoListCounts": {
+      "description": "The numbers of the To-dos list that GET /api/v1/todos answers with (counts): open to-dos except Someday, those that need the owner, those in progress (Working and Waiting), and the rows per section.",
+      "type": "object",
+      "properties": {
+        "open": {"type": "integer", "minimum": 0},
+        "needs_you": {"type": "integer", "minimum": 0},
+        "in_progress": {"type": "integer", "minimum": 0},
+        "sections": {"$ref": "#/$defs/TodoListSectionCounts"}
+      },
+      "required": ["open", "needs_you", "in_progress", "sections"]
+    },
     "TodoChangedEvent": {
       "description": "event.todo.changed: a to-do was created or deleted, or its title, whether it is done (or failed to start), its supervisor, the thread it is bound to, its external responsible party or its external workflow run changed. Changes within about a second of each other are told once, as the to-do is at the end of them. title, thread, done, responsible and external_run are as after the change (the last ones for a deleted to-do); thread, responsible and external_run are left out when the to-do has none, done unless the to-do is done (closed, or its task failed to start). supervisor is the conversation that supervises it (the main conversation or a leader, see leaders.schema.json), left out when none does; a change of supervisor (the task moved to another leader) sends it too. kind is concern for something the owner raised in the main conversation and wants an answer to; such a to-do is done only once its outcome was reported to the owner (an event.todo.decision of source reported comes with it), never on its own; kind is left out for a to-do or a task and never changes. Notes, agents and decisions changing do not send it (decisions have event.todo.decision). Read the to-do again if it matters.",
       "type": "object",

@@ -1,0 +1,23 @@
+{
+  "title": "更新日志",
+  "open": "查看更新日志",
+  "auto_popup": "升级后自动弹出更新日志",
+  "disable_auto": "不再自动弹出",
+  "auto_disabled": "已关闭自动弹出，可在「设置 › Persona 服务器」重新开启。",
+  "summary_pending": "正在整理更新亮点…",
+  "empty": "暂无更新日志。",
+  "recent_only": "仅显示近期变更。",
+  "try_it": "试一试",
+  "enabled": "已开启 ✓",
+  "undo": "已开启 · 撤销",
+  "open_settings": "前往设置 →",
+  "save_failed": "未能保存设置，请重试。",
+  "load_failed": "未能加载更新日志。",
+  "retry": "重试",
+  "features": "新功能",
+  "fixes": "修复",
+  "performance": "性能优化",
+  "improvements": "体验改进",
+  "other_changes": "其他变更",
+  "pull_request": "GitHub 拉取请求 #{number}"
+}

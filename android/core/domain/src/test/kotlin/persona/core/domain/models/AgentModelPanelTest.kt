@@ -2,9 +2,16 @@ package persona.core.domain.models
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import persona.core.contracts.BuiltinDrivers
+import persona.core.contracts.DriverBehaviorsWire
+import persona.core.contracts.DriverDescriptorWire
+import persona.core.contracts.DriverEffortLevel
+import persona.core.contracts.DriverFamily
+import persona.core.contracts.DriverRuntimeWire
 import persona.core.contracts.PendingSwitch
 import persona.core.contracts.Session
 import persona.core.contracts.ServiceTier
@@ -47,7 +54,8 @@ class AgentModelPanelTest {
         }
         assertEquals("", shown(null))
         assertEquals("high", shown("high"))
-        assertEquals("auto", shown("auto"))
+        // #26575: "auto" means the model decides and is never shown as an effort level of its own.
+        assertEquals("", shown("auto"))
     }
 
     @Test fun anotherLauncherIsOffWithoutTheSwitch() {
@@ -421,5 +429,115 @@ class AgentModelPanelTest {
             PanelReason.Busy,
             AgentModelPanel.busy(waitingWithoutFlag.copy(status = "blocked", state = "needs_you")),
         )
+    }
+
+    @Test fun stoppedClaudeTerminalSessionAllowsModelAndEffortForNextStartWithoutLauncherSwitch() {
+        val stopped = agent.copy(
+            status = "offline",
+            state = "offline",
+            capabilities = SessionCapabilities(read = true, terminal = true),
+        )
+        assertTrue(AgentModelPanel.canSwitchModel(stopped))
+        assertEquals(true to true, AgentModelPanel.switches(stopped))
+        assertFalse(AgentModelPanel.switchesLauncher(stopped, switching))
+        assertFalse(AgentModelPanel.switchesEngine(stopped, setOf(AgentModelPanel.ENGINE_SWITCH)))
+
+        val panel = AgentModelPanel.panel(stopped, launchers, ::read, switching)
+        assertEquals(PanelNote.NextStart, panel.state.note)
+        assertNull(panel.providers.first { it.id == "example" }.unavailable)
+        assertEquals(PanelReason.OtherProvider, panel.providers.first { it.id == "work" }.unavailable)
+        assertEquals(
+            listOf(ModeStep.Model("sonnet"), ModeStep.Effort("low")),
+            AgentModelPanel.pickPlan(stopped, PanelConfig("example", "sonnet", "low"), { lists[it] }, switching),
+        )
+        assertNull(AgentModelPanel.pickPlan(stopped, PanelConfig("work", "glm-5.3"), { lists[it] }, switching))
+
+        // Partial and full capability refusals are honored.
+        val noModel = stopped.copy(capabilities = SessionCapabilities(read = true, terminal = true, model = false))
+        assertFalse(AgentModelPanel.canSwitchModel(noModel))
+        assertEquals(false to true, AgentModelPanel.switches(noModel))
+        val noModes = stopped.copy(capabilities = SessionCapabilities(read = true, terminal = true, modes = false))
+        assertEquals(true to false, AgentModelPanel.switches(noModes))
+        val neither = stopped.copy(capabilities = SessionCapabilities(read = true, terminal = true, modes = false, model = false))
+        assertEquals(false to false, AgentModelPanel.switches(neither))
+
+        // Non-Claude, desktop, sourced, assistant, and archived stopped sessions remain non-editable.
+        val blocked = listOf(
+            stopped.copy(agent = "codex", sourceKind = "codex_history"),
+            stopped.copy(agent = "codex"),
+            stopped.copy(agentSurface = "desktop"),
+            stopped.copy(sourceKind = "runtime"),
+            stopped.copy(assistant = true),
+            stopped.copy(archived = true),
+        )
+        for (other in blocked) {
+            assertFalse("expected canSwitchModel=false for $other", AgentModelPanel.canSwitchModel(other))
+            assertEquals(false to false, AgentModelPanel.switches(other))
+        }
+    }
+
+    @Test fun driverDescriptorControlsEngineEffortsAndTypedModelWithoutDefaultingUnknownToClaude() {
+        val futureDriver = DriverDescriptorWire(
+            family = DriverFamily.Unknown("future-driver"),
+            runtimeId = "rt-future",
+            displayName = "Future Agent",
+            aliases = listOf("future-cli"),
+            effortLevels = listOf(DriverEffortLevel.Low, DriverEffortLevel.High, DriverEffortLevel.Unknown("turbo")),
+            runtime = DriverRuntimeWire(managed = true),
+            behaviors = DriverBehaviorsWire(modelCatalog = true),
+        )
+        val futureSession = Session(
+            machineId = "m1", sessionId = "s-future", agent = null, launcher = "future-cli",
+            model = "future-1", status = "idle", state = "idle", sourceKind = "runtime",
+            capabilities = SessionCapabilities(read = true, send = true, model = true),
+            driver = futureDriver,
+        )
+        assertEquals("rt-future", AgentModelPanel.engine(futureSession))
+        assertTrue(AgentModelPanel.typedModelOffered("rt-future", null, futureDriver))
+        assertFalse(AgentModelPanel.typedModelOffered("rt-future", null, futureDriver.copy(runtime = DriverRuntimeWire(managed = false))))
+        assertFalse(AgentModelPanel.typedModelOffered("traex", null, BuiltinDrivers.Traex))
+
+        val futureLaunchers = listOf(AgentLauncher("future-cli", agentType = "future-driver", driver = futureDriver))
+        val panel = AgentModelPanel.panel(futureSession, futureLaunchers, { ModelList(read = true, list = null) }, emptySet())
+        val provider = panel.providers.single()
+        assertEquals("rt-future", provider.engine)
+        assertEquals("Future Agent", provider.name)
+        assertTrue(provider.typable)
+        // Unknown effort token "turbo" is filtered out; known descriptor efforts survive.
+        assertEquals(listOf("low", "high"), provider.models?.single()?.efforts)
+    }
+
+    // #33387 review P2: a shared descriptor runtime_id such as "paseo" must not collapse distinct Paseo providers
+    // (grok, kimi) into one engine; each stays keyed by its launcher id so cross-provider switches keep the engine flow.
+    @Test fun paseoProvidersKeepPerProviderEngineEvenWithSharedDescriptorRuntimeId() {
+        val paseoRuntime = DriverDescriptorWire(
+            family = DriverFamily.Unknown("paseo-provider"),
+            runtimeId = "paseo",
+            displayName = "Paseo",
+        )
+        val grok = Session(
+            machineId = "m1", sessionId = "grok-1", agent = "paseo", launcher = "grok",
+            agentLabelHint = "My Grok", status = "idle", state = "idle", sourceKind = "runtime",
+            capabilities = SessionCapabilities(read = true, send = true), driver = paseoRuntime,
+        )
+        val kimi = grok.copy(sessionId = "kimi-1", launcher = "kimi", agentLabelHint = "Kimi")
+
+        assertEquals("grok", AgentModelPanel.engine(grok))
+        assertEquals("kimi", AgentModelPanel.engine(kimi))
+        assertNotEquals(AgentModelPanel.engine(grok), AgentModelPanel.engine(kimi))
+        assertEquals("grok", AgentModelPanel.launcherEngine("grok", "paseo", paseoRuntime))
+        assertEquals("kimi", AgentModelPanel.launcherEngine("kimi", "paseo", paseoRuntime))
+
+        // The panel groups the two providers under distinct engines despite the shared runtime id.
+        val launchers = listOf(
+            AgentLauncher("grok", agentType = "paseo", driver = paseoRuntime),
+            AgentLauncher("kimi", agentType = "paseo", driver = paseoRuntime),
+        )
+        val panel = AgentModelPanel.panel(
+            grok, launchers,
+            { ModelList(read = true, list = LauncherModels("paseo", listOf(AgentModel("grok-5", "Grok 5")))) },
+            emptySet(),
+        )
+        assertEquals(listOf("grok", "kimi"), panel.providers.map { it.engine })
     }
 }

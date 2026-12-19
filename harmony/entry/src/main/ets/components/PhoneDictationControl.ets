@@ -4,6 +4,7 @@ import { tr } from '../design/Strings';
 import { Tokens } from '../design/Tokens';
 import { ButtonStyles } from '../design/Controls';
 import { NativeDictation, DictationListener } from '../platform/NativeDictation';
+import type { HubDictationSocket } from '../core/HubDictationSession';
 import { nativeEnvironment } from '../platform/NativeEnvironment';
 
 @ComponentV2
@@ -14,12 +15,15 @@ export struct PhoneDictationControl {
   @Param resting: boolean = false;
   @Require @Param owner: string;
   @Param active: boolean = true;
+  @Param showButton: boolean = true;
+  @Param openRequest: number = 0;
   @Param language: string = 'default';
   @Event chooseLanguage: () => string = () => '';
   @Event onListeningIn: (locale: string) => void = (_locale: string) => {};
   @Event allowed: (owner: string) => boolean = (_owner: string) => false;
   @Event insert: (text: string, owner: string) => boolean = (_text: string, _owner: string) => false;
   @Event keyboard: () => void = () => {};
+  @Event prepareHubDictation: () => (() => HubDictationSocket | undefined) = () => (): HubDictationSocket | undefined => undefined;
   @Local shown: boolean = false;
   @Local phase: string = '';
   @Local transcript: string = '';
@@ -42,6 +46,8 @@ export struct PhoneDictationControl {
     this.close();
   }
 
+  @Monitor('openRequest') openRequested(): void { this.start(); }
+
   aboutToDisappear(): void {
     this.keyboardOwner = '';
     this.close();
@@ -60,9 +66,9 @@ export struct PhoneDictationControl {
     this.shown = true;
     const language = selectedLanguage === 'default' ? i18n.getSystemLanguage() : selectedLanguage;
     const context = this.getUIContext().getHostContext();
-    if (!context || !/^zh(?:-hans|-cn|-sg|$)/i.test(language)) {
+    if (!context) {
       this.phase = 'error';
-      this.message = 'phone_dictation_keyboard_language';
+      this.message = 'phone_dictation_unavailable';
       return;
     }
     const owner = this.owner;
@@ -70,7 +76,12 @@ export struct PhoneDictationControl {
     let run: NativeDictation;
     const valid = (): boolean => this.shown && this.active && this.owner === owner && this.run === run && this.allowed(owner);
     const listener: DictationListener = {
-      listening: (): void => { if (valid()) { this.phase = 'listening'; this.onListeningIn('zh-CN'); } },
+      listening: (resolvedLocale?: string): void => {
+        if (valid()) {
+          this.phase = 'listening';
+          this.onListeningIn(resolvedLocale || run.resolvedLocale());
+        }
+      },
       preview: (text: string): void => { if (valid()) this.transcript = text; },
       completed: (text: string): void => {
         if (valid()) { this.transcript = text; this.phase = 'complete'; }
@@ -80,9 +91,10 @@ export struct PhoneDictationControl {
       },
       cancelled: (): void => { if (this.run === run) this.close(); }
     };
-    run = new NativeDictation(listener, owner);
+    const hubFactory = this.prepareHubDictation();
+    run = new NativeDictation(listener, owner, hubFactory);
     this.run = run;
-    run.start(context);
+    run.start(context, language);
   }
 
   private accept(): void {
@@ -105,15 +117,23 @@ export struct PhoneDictationControl {
         Text(tr(this.message || (this.phase === 'preparing' ? 'phone_dictation_preparing' :
           this.phase === 'finishing' ? 'phone_dictation_finishing' :
           this.phase === 'listening' ? 'phone_dictation_listening' : 'phone_dictation_review')))
-          .fontSize(Tokens.body).fontColor(Colors.ink).width('100%').id('chat.dictation.status')
-        if (this.transcript) Text(this.transcript).width('100%').fontSize(Tokens.body)
+          .fontSize(Tokens.typeSize('bodyUi', nativeEnvironment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('bodyUi'))
+          .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+          .lineHeight(Tokens.typeLineHeightVp('bodyUi', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab))
+          .fontColor(Colors.ink).width('100%').id('chat.dictation.status')
+        if (this.transcript) Text(this.transcript).width('100%')
+          .fontSize(Tokens.typeSize('bodyReading', nativeEnvironment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('bodyReading'))
+          .maxFontScale(Tokens.typeMaxScale('bodyReading'))
+          .lineHeight(Tokens.typeLineHeightVp('bodyReading', nativeEnvironment.fontScale, nativeEnvironment.isCompactSlab))
           .fontColor(Colors.ink).copyOption(CopyOptions.LocalDevice).id('chat.dictation.text')
-        if (this.phase === 'listening') Button(tr('stop')).id('chat.dictation.stop').onClick(() => {
+        if (this.phase === 'listening') Button(tr('stop')).attributeModifier(ButtonStyles.primary).id('chat.dictation.stop').onClick(() => {
           this.phase = 'finishing'; this.run?.finish();
         })
-        if (this.phase === 'complete') Button(tr('phone_dictation_insert')).id('chat.dictation.insert')
+        if (this.phase === 'complete') Button(tr('phone_dictation_insert')).attributeModifier(ButtonStyles.primary).id('chat.dictation.insert')
           .onClick(() => this.accept())
-        if (this.phase === 'error') Button(tr('phone_dictation_keyboard')).id('chat.dictation.keyboard')
+        if (this.phase === 'error') Button(tr('phone_dictation_keyboard')).attributeModifier(ButtonStyles.secondary).id('chat.dictation.keyboard')
           .onClick(() => { this.keyboardOwner = this.owner; this.close(); })
         Button(tr('cancel')).attributeModifier(ButtonStyles.quiet).id('chat.dictation.cancel').onClick(() => this.close())
       }.width('100%').padding(Tokens.page)
@@ -121,17 +141,20 @@ export struct PhoneDictationControl {
   }
 
   build() {
-    Button({type: ButtonType.Circle}) {
-      SymbolGlyph($r('sys.symbol.mic')).fontSize(String(this.symbolSize) + 'vp')
-        .fontWeight(FontWeight.Medium).fontColor([this.ink])
-        .symbolEffect(new PulseSymbolEffect(), !nativeEnvironment.reduceMotion && this.shown && this.phase === 'listening')
-        // The two native microphone outlines have the same height. The iPhone outline is 7% narrower.
-        .scale({ x: this.resting && !this.shown ? 0.93 : 1, y: 1 })
+    Column() {
+      if (this.showButton) {
+        Button({type: ButtonType.Circle}) {
+          SymbolGlyph($r('sys.symbol.mic')).fontSize(String(this.symbolSize) + 'vp')
+            .fontWeight(FontWeight.Medium).fontColor([this.ink])
+            .symbolEffect(new PulseSymbolEffect(), !nativeEnvironment.reduceMotion && this.shown && this.phase === 'listening')
+            // The two native microphone outlines have the same height. The iPhone outline is 7% narrower.
+            .scale({ x: this.resting && !this.shown ? 0.93 : 1, y: 1 })
+        }.attributeModifier(ButtonStyles.quiet).width(this.target).height(this.target).padding(0)
+          .responseRegion(ButtonStyles.touchRegion(this.target))
+          .accessibilityText(tr('phone_chat_dictation')).bindTips(tr('phone_chat_dictation')).enabled(this.active)
+          .id('chat.dictation').onClick(() => this.start())
+      }
     }
-      .attributeModifier(ButtonStyles.quiet).width(this.target).height(this.target).padding(0)
-      .responseRegion(ButtonStyles.touchRegion(this.target))
-      .accessibilityText(tr('phone_chat_dictation')).bindTips(tr('phone_chat_dictation')).enabled(this.active)
-      .id('chat.dictation').onClick(() => this.start())
       .bindSheet($$this.shown, this.panel(), {title: {title: tr('phone_chat_dictation')}, height: SheetSize.MEDIUM,
         detents: [SheetSize.MEDIUM, SheetSize.LARGE], showClose: true,
         onDisappear: () => {

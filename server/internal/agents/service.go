@@ -22,9 +22,12 @@ import (
 type Error struct {
 	Status int
 	Msg    string
+	cause  error
 }
 
 func (e *Error) Error() string { return e.Msg }
+
+func (e *Error) Unwrap() error { return e.cause }
 
 func fail(status int, format string, args ...any) error {
 	return &Error{Status: status, Msg: fmt.Sprintf(format, args...)}

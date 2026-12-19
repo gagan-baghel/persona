@@ -42,7 +42,9 @@ func TestDenoExactInitializationMetadataRoundtrip(t *testing.T) {
 	proc := host.Start(ctx, host.Spec{ID: "example-exact-init", Command: engine.Path,
 		Args: Args(bundle, adapter, broker.URL), Dir: root, CleanEnv: true, RPC: true, Startup: true,
 		Init: func(context.Context) (extension.InitializeParams, error) {
-			return extension.InitializeParams{Protocol: 1, Config: json.RawMessage(config)}, nil
+			return extension.InitializeParams{Protocol: 1, Config: json.RawMessage(config),
+				Granted: extension.Permissions{Hub: []string{extension.ScopeSpeechProvide}, Network: []string{"speech.example.com"}},
+				Active:  map[string][]string{"transcription": {"listen"}}, Secrets: map[string]string{"token": "test-value"}}, nil
 		},
 	})
 	defer proc.Stop()
@@ -58,6 +60,7 @@ func TestDenoExactInitializationMetadataRoundtrip(t *testing.T) {
 		ParsedN        float64 `json:"parsed_n"`
 		SameReceiver   bool    `json:"same_receiver"`
 		MetadataFrozen bool    `json:"metadata_frozen"`
+		ProviderInit   bool    `json:"provider_init"`
 	}
 	if err := proc.Call(ctx, "fixture.status", nil, &got); err != nil {
 		t.Fatal(err)
@@ -67,6 +70,9 @@ func TestDenoExactInitializationMetadataRoundtrip(t *testing.T) {
 	}
 	if got.ParsedExponent != 1 || got.ParsedN != 2 || !got.SameReceiver || !got.MetadataFrozen {
 		t.Fatal("exact initialization changed parsed Init, receiver or readonly metadata")
+	}
+	if !got.ProviderInit {
+		t.Fatal("typed provider metadata or the separate credential did not survive initialization")
 	}
 	t.Log("PASS actual Deno/installed adapter preserves exact initialization metadata across the guest SDK bundle boundary")
 }

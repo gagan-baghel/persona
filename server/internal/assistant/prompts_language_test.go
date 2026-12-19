@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_tools_prompts
+
 package assistant
 
 // The inbox's and the titles' prompts in the user's language (docs/protocol/i18n.md): golden for en / ja
@@ -10,8 +12,6 @@ import (
 	"time"
 )
 
-var promptLocales = []string{"en", "ja"}
-
 func TestGoldenInboxTriageLanguage(t *testing.T) {
 	ctx := context.Background()
 	for _, locale := range append([]string{"zh-Hans"}, promptLocales...) {
@@ -20,8 +20,8 @@ func TestGoldenInboxTriageLanguage(t *testing.T) {
 		h.in.model = model
 		h.f.hello.Locale = locale
 		it := goldenItems(t)["group"]
-		h.inbox.items[it.ID] = it
-		h.triageOne(ctx, it)
+		h.Service.inbox.items[it.ID] = it
+		h.Service.triageOne(ctx, it)
 		c := onlyCall(t, calls())
 		if locale == "zh-Hans" {
 			golden(t, "inbox_triage.group.system", c.System) // the same as without a language
@@ -39,8 +39,8 @@ func TestGoldenInboxDraftLanguage(t *testing.T) {
 		h.in.models[purposeDraft] = model
 		h.f.hello.Locale = locale
 		it := goldenItems(t)["dm"]
-		h.inbox.items[it.ID] = it
-		if _, err := h.draftReply(ctx, it.ID, ""); err != nil {
+		h.Service.inbox.items[it.ID] = it
+		if _, err := h.Service.draftReply(ctx, it.ID, ""); err != nil {
 			t.Fatal(err)
 		}
 		c := onlyCall(t, calls())
@@ -90,7 +90,7 @@ func TestGoldenSessionTitleLanguage(t *testing.T) {
 		f.hello.Locale = c.locale
 		f.replies = []string{"invalid title", c.reply}
 		s := newTestService(t, f)
-		if got, _ := s.makeTitle(context.Background(), started, "搜索的时候搜索框和顶栏叠在一起了", "是两个组件一起用导致的。", "extension / 例示"); got != c.want {
+		if got, _, _ := s.makeTitle(context.Background(), started, titleInputForTest("搜索的时候搜索框和顶栏叠在一起了", "是两个组件一起用导致的。", "extension / 例示")); got != c.want {
 			t.Fatalf("%s: %q", c.locale, got)
 		}
 		calls := f.modelCalls()

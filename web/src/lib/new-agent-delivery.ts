@@ -8,6 +8,7 @@ import { uuid } from "./format";
 import { toast } from "../ui/atoms";
 import { launchHasFirstTurn } from "./launch-handoff";
 import { apiOp } from "./ops";
+import { noteOwnSend } from "./own-sends";
 import { href, navigate } from "./router";
 import { getState, putLaunch, upsertSession } from "./store";
 import { ultracodeErrorText, ultracodeRefused } from "./ultracode";
@@ -157,6 +158,8 @@ export async function deliverLaunch(id: string, clearDraft?: string) {
       update({ phase: "sending" });
       const payload = { ...out, client_msg_id: launch.messageId, clear_draft: clearDraft, todo_id: launch.todoId || undefined };
       if (new TextEncoder().encode(JSON.stringify(payload)).byteLength > 32 * 1024 * 1024) throw new Error(t("lib-new-agent.attachments_too_large_retry"));
+      // this tab sent it: if Claude Code takes it back before answering (#24231), it comes back to this tab's composer
+      noteOwnSend(`${targetMid}/${launch.session!.session_id}`, launch.messageId, out);
       await launchOp(`${sessionPath(targetMid, launch.session!.session_id)}/messages`, launch.messageId, controller.signal, payload);
     }
     releaseAttachments(launch.attachments);

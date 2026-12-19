@@ -76,27 +76,84 @@ type ExternalBindingID string
 const (
 	ExternalTargetDirection ExternalTargetKind = "direction"
 	ExternalTargetTodo      ExternalTargetKind = "todo"
+	ExternalTargetWatch     ExternalTargetKind = "watch"
 )
+
+type ExternalWatchID string
+type ExternalWatchAction string
+type ExternalWatchStatus string
+type ExternalWatchMachineID string
+type ExternalWatchSessionID string
+
+const (
+	ExternalWatchActionNotify ExternalWatchAction = "notify"
+	ExternalWatchActionWake   ExternalWatchAction = "wake"
+
+	ExternalWatchActive    ExternalWatchStatus = "active"
+	ExternalWatchPaused    ExternalWatchStatus = "paused"
+	ExternalWatchCompleted ExternalWatchStatus = "completed"
+)
+
+// ExternalWatchInput defines a deterministic watch rule over an external source.
+type ExternalWatchInput struct {
+	Title           string                 `json:"title,omitempty"`
+	ExternalRef     ExternalRef            `json:"external_ref"`
+	PreFilter       ExternalPreFilter      `json:"pre_filter"`
+	OnMatch         ExternalWatchAction    `json:"on_match"`
+	OneShot         bool                   `json:"one_shot,omitempty"`
+	Instruction     string                 `json:"instruction,omitempty"`
+	MachineID       ExternalWatchMachineID `json:"machine_id,omitempty"`
+	SessionID       ExternalWatchSessionID `json:"session_id,omitempty"`
+	NewConversation bool                   `json:"new_conversation,omitempty"`
+	Space           string                 `json:"space,omitempty"`
+	AckText         string                 `json:"ack_text,omitempty"`
+}
+
+// ExternalWatch is a persisted deterministic watch rule.
+type ExternalWatch struct {
+	ID ExternalWatchID `json:"id"`
+	ExternalWatchInput
+	Status          ExternalWatchStatus `json:"status"`
+	TriggerCount    int                 `json:"trigger_count,omitempty"`
+	LastTriggeredAt time.Time           `json:"last_triggered_at,omitzero"`
+	CreatedAt       time.Time           `json:"created_at"`
+	UpdatedAt       time.Time           `json:"updated_at"`
+}
 
 type ExternalForwardMode string
 type ExternalActionRole string
 type ExternalNewItemPolicy string
+type ExternalDeliveryRoute string
+
+const (
+	ExternalDeliveryAuto            ExternalDeliveryRoute = "auto"
+	ExternalDeliverySupervisorFirst ExternalDeliveryRoute = "supervisor_first"
+	ExternalDeliveryAgentIfLive     ExternalDeliveryRoute = "agent_if_live"
+)
 
 // ExternalPolicy is a sparse override. A nil field inherits, and an empty PreFilter
 // explicitly clears the inherited filter.
 type ExternalPolicy struct {
 	Mode                  *ExternalForwardMode   `json:"mode,omitempty"`
 	DigestIntervalMinutes *int                   `json:"digest_interval_minutes,omitempty"`
+	DeliveryRoute         *ExternalDeliveryRoute `json:"delivery_route,omitempty"`
 	ActionRole            *ExternalActionRole    `json:"action_role,omitempty"`
 	NewItemPolicy         *ExternalNewItemPolicy `json:"new_item_policy,omitempty"`
 	PreFilter             *ExternalPreFilter     `json:"pre_filter,omitempty"`
 }
 
 type ExternalPreFilter struct {
+	Kinds    []string `json:"kinds,omitempty"`
 	Keywords []string `json:"keywords,omitempty"`
 	Mentions []string `json:"mentions,omitempty"`
 	Senders  []string `json:"senders,omitempty"`
 }
+
+const (
+	ExternalMentionMe     = "me"
+	ExternalMentionAll    = "all"
+	ExternalMentionDirect = "dm"
+)
 
 type ExternalScopedPolicy struct {
 	ExternalRef ExternalRef    `json:"external_ref"`
@@ -132,6 +189,7 @@ type ExternalPolicyOrigin struct {
 type ExternalPolicyProvenance struct {
 	Mode                  ExternalPolicyOrigin  `json:"mode"`
 	DigestIntervalMinutes *ExternalPolicyOrigin `json:"digest_interval_minutes,omitempty"`
+	DeliveryRoute         *ExternalPolicyOrigin `json:"delivery_route,omitempty"`
 	ActionRole            ExternalPolicyOrigin  `json:"action_role"`
 	NewItemPolicy         ExternalPolicyOrigin  `json:"new_item_policy"`
 	PreFilter             ExternalPolicyOrigin  `json:"pre_filter"`
@@ -228,19 +286,42 @@ const (
 type ExternalEventID string
 type ExternalInboxItemID string
 
+type ExternalInboxSignal string
+
+const ExternalInboxSignalAction ExternalInboxSignal = "code_action"
+
+// ExternalEventKind is the source's structured kind for one observed event (for example
+// "review_requested" or "comment"). The vocabulary is provider-defined and open; an empty
+// value means the source gave no kind. Watch pre-filters match it case-insensitively.
+type ExternalEventKind string
+
 // ExternalInboxEvent is the durable routing input for one observed source event.
 type ExternalInboxEvent struct {
-	Key      string              `json:"key"`
-	Ref      ExternalRef         `json:"ref"`
-	EventID  ExternalEventID     `json:"event_id"`
-	Path     []ExternalRef       `json:"path"`
-	InboxID  ExternalInboxItemID `json:"inbox_id"`
-	Cursor   string              `json:"cursor"`
-	Title    string              `json:"title"`
-	Summary  string              `json:"summary"`
-	Senders  []string            `json:"senders,omitempty"`
-	Mentions []string            `json:"mentions,omitempty"`
-	URL      string              `json:"url,omitempty"`
+	Key          string              `json:"key"`
+	Ref          ExternalRef         `json:"ref"`
+	EventID      ExternalEventID     `json:"event_id"`
+	Path         []ExternalRef       `json:"path"`
+	InboxID      ExternalInboxItemID `json:"inbox_id"`
+	Cursor       string              `json:"cursor"`
+	Title        string              `json:"title"`
+	Summary      string              `json:"summary"`
+	Kind         ExternalEventKind   `json:"kind,omitempty"`
+	Senders      []string            `json:"senders,omitempty"`
+	Mentions     []string            `json:"mentions,omitempty"`
+	URL          string              `json:"url,omitempty"`
+	Signal       ExternalInboxSignal `json:"signal,omitempty"`
+	EntityState  ExternalEntityState `json:"entity_state,omitempty"`
+	ManualTask   TaskID              `json:"manual_task,omitempty"`
+	WatchOnly    bool                `json:"watch_only,omitempty"`
+	SharedCursor bool                `json:"shared_cursor,omitempty"`
+	// Body is the newest message's full text on one line, cut to 4000 characters, when its source sent it (a
+	// connector thing's last_text). Watch rules and source pre-filters look for keywords and @ mentions in Title and
+	// Body, or in Title and Summary when Body is empty. Like Payload, it is dropped with the rest of the pending input
+	// once the event completes.
+	Body string `json:"body,omitempty"`
+	// Payload is the source snapshot for delivery. The Inbox worker discards
+	// the pending input after it records delivery.
+	Payload string `json:"payload,omitempty"`
 }
 
 // ExternalInboxTarget names a recipient selected from the effective bindings.
@@ -263,9 +344,10 @@ type ExternalInboxDelivery struct {
 
 // ExternalInboxPlan is the resumable routing decision kept in Postgres.
 type ExternalInboxPlan struct {
-	Owner *ExternalInboxDelivery  `json:"owner,omitempty"`
-	FYI   []ExternalInboxDelivery `json:"fyi,omitempty"`
-	Ask   bool                    `json:"ask,omitempty"`
+	Owner    *ExternalInboxDelivery  `json:"owner,omitempty"`
+	FYI      []ExternalInboxDelivery `json:"fyi,omitempty"`
+	Ask      bool                    `json:"ask,omitempty"`
+	Admitted bool                    `json:"admitted,omitempty"`
 }
 
 // ExternalInboxWork pairs an event with the outbox's clock and resumable decision.
@@ -280,4 +362,5 @@ type ExternalRoutingConfiguration struct {
 	Lookup   ExternalBindingLookup
 	Policies []ExternalScopedPolicy
 	Bindings []ExternalBinding
+	Watches  []ExternalWatch
 }

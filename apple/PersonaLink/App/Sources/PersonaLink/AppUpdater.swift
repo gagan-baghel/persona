@@ -283,7 +283,7 @@ nonisolated struct BundleUpdateCoordinator: Sendable {
                 parkTTLSeconds: parkTTLSeconds
             )
             guard prep.ok, let token = prep.token, !token.isEmpty else {
-                return .postponed(prep.error ?? linkText("The local node could not prepare for update."))
+                return .postponed(prep.error ?? linkText("Persona on this computer could not prepare for the update."))
             }
             let handoff = BundleUpdateHandoff(
                 token: token,

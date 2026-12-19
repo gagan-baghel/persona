@@ -57,7 +57,8 @@ func (d *DB) AssistantCard(ctx context.Context, conversation, key string) (*Assi
 }
 
 func (d *DB) AssistantViewBlockKeys(ctx context.Context, conversation string) ([]string, error) {
-	rows, err := d.pool.Query(ctx, `SELECT key FROM assistant_view_blocks WHERE conversation=$1 ORDER BY created_at,key`, conversation)
+	filter, args := assistantViewSnapshotFilter(ctx, "created_at", conversation)
+	rows, err := d.pool.Query(ctx, `SELECT key FROM assistant_view_blocks WHERE conversation=$1`+filter+` ORDER BY created_at,key`, args...)
 	if err != nil {
 		return nil, err
 	}

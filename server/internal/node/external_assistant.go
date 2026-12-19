@@ -63,8 +63,9 @@ func (n *Node) checkExternalAssistant(ctx context.Context, id, launcher string, 
 		return nil
 	}
 	binding := execution.External
+	isGuest, _, _, _, _ := n.guestSessionInfo(id, "")
 	if spare || !execution.IsMain || binding == nil || binding.Scope != proto.ExternalMainChatScope ||
-		id == "" || binding.SessionID != id || n.guestOf(id) != nil || guestFrom(ctx) != nil {
+		id == "" || binding.SessionID != id || isGuest || guestFrom(ctx) != nil {
 		return externalRefusal(ctx, "adapter_scope_required")
 	}
 	if execution.Runtime != "" && execution.Runtime != "cli" {

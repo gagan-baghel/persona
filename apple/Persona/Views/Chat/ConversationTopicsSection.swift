@@ -1,70 +1,6 @@
 import SwiftUI
 import PersonaWire
 
-/// Lightweight outer overview entry button for Assistant conversations (Persona top bar).
-/// Observes only one conversation's `ConversationTopicsCell` (P5) and renders nothing when empty or unavailable.
-struct ConversationTopicsTopBarButton: View {
-    @Environment(AppModel.self) private var model
-    let key: SessionKey
-    var compact = false
-    var action: () -> Void
-
-    private var cell: ConversationTopicsCell { ConversationTopicsStore.shared.cell(for: key) }
-
-    var body: some View {
-        let badge = cell.badge
-        Group {
-            if badge.shown {
-                Button {
-                    Haptics.tap()
-                    action()
-                } label: {
-                    ZStack(alignment: .topTrailing) {
-                        ThemedIcon(Theme.Icon.conversation)
-                            .font(compact ? Theme.Font.secondaryStrong : Theme.Font.heading)
-                            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-                            .scaledFrame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
-                            .contentShape(.circle)
-                        if badge.needsAction > 0 {
-                            CountBadge(
-                                count: badge.needsAction,
-                                look: .needs,
-                                label: String(localized: "\(badge.needsAction) needs action [Conversation Topics]")
-                            )
-                            .offset(x: Theme.Space.xxs, y: -Theme.Space.xxs)
-                        } else if badge.total > 0 {
-                            Circle()
-                                .fill(StatusPalette.unread.dot)
-                                .scaledFrame(width: Theme.Size.dotS, height: Theme.Size.dotS)
-                                .offset(x: -Theme.Space.xs, y: Theme.Space.xs)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-                .surface(interactive: true, in: .circle)
-                .accessibilityLabel(accessibilityTitle(badge))
-                .accessibilityIdentifier("overview.topics.entry")
-            }
-        }
-        .task(id: "\(key.path)|\(model.features(key.group).contains(ConversationTopicsWire.feature))") {
-            await ConversationTopicsStore.shared.load(
-                key: key,
-                features: model.features(key.group),
-                api: model.api(key.group),
-                silent: true
-            )
-        }
-    }
-
-    private func accessibilityTitle(_ badge: ConversationTopicsBadge) -> String {
-        if badge.needsAction > 0 {
-            return String(localized: "Conversation review, \(badge.needsAction) needs action [Conversation Topics]")
-        }
-        return String(localized: "Conversation review [Conversation Topics]")
-    }
-}
-
 /// Compact inline badge beside an assistant chat's title button (standalone `ChatView`).
 /// Narrow reader (P5); zero presence when empty or unavailable.
 struct ConversationTopicsInlineBadge: View {
@@ -175,10 +111,11 @@ struct ConversationTopicsSection: View {
             .presentationSizing(.page)
             #endif
         }
-        .confirmationDialog(
+        .accessibleConfirmationDialog(
             String(localized: "Delete topic? [Conversation Topics]"),
             isPresented: Binding(get: { deletingTopic != nil }, set: { if !$0 { deletingTopic = nil } }),
-            titleVisibility: .visible
+            titleVisibility: .visible,
+            hasCancel: true
         ) {
             Button(String(localized: "Delete [Conversation Topics]"), role: .destructive) {
                 if let topic = deletingTopic {
@@ -686,15 +623,10 @@ private struct AddConversationTopicSheet: View {
             .navigationTitle(String(localized: "Add Missed Topic [Conversation Topics]"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(String(localized: "Cancel")) { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(String(localized: "Add [Conversation Topics]")) {
-                        onSubmit(title, resolved, resolution)
-                        dismiss()
-                    }
-                    .disabled(!canSubmit)
+                SheetClose { dismiss() }
+                SheetConfirm(name: String(localized: "Add [Conversation Topics]"), disabled: !canSubmit) {
+                    onSubmit(title, resolved, resolution)
+                    dismiss()
                 }
             }
         }
@@ -748,15 +680,10 @@ private struct ResolveConversationTopicSheet: View {
             .navigationTitle(String(localized: "Mark Topic Resolved [Conversation Topics]"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(String(localized: "Cancel")) { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(String(localized: "Save [Conversation Topics]")) {
-                        onConfirm(resolution)
-                        dismiss()
-                    }
-                    .disabled(!canSave)
+                SheetClose { dismiss() }
+                SheetConfirm(name: String(localized: "Save [Conversation Topics]"), disabled: !canSave) {
+                    onConfirm(resolution)
+                    dismiss()
                 }
             }
         }

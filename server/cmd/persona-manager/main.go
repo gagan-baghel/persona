@@ -54,6 +54,9 @@ const usage = `usage:
                            read the interruption and availability north star from the databases, read-only
   persona-manager assistant search-reindex
                            empty the built-in manager's chat search index: it reads its chats again from the start
+  persona-manager assistant owner-utterances backfill --since RFC3339 --until RFC3339 [--dry-run] [--sample N]
+                           fill the queue of the owner's own words for a window from what the manager stores;
+                           --dry-run: read-only, print the counts (docs/assistant/owner-utterances.md)
   persona-manager join --builtin <hub address> [<code>] [--install]
                            bind the built-in manager's own service to the hub (persona-hub manager-code prints a code;
                            left out, it is read from PERSONA_MANAGER_CODE, which other users of the machine cannot
@@ -103,6 +106,10 @@ func main() {
 		os.Exit(2)
 	}
 	if isHelpArg(args[0]) {
+		if len(args) > 1 {
+			finish(clitext.UsageError(usageText()))
+			return
+		}
 		fmt.Println(usageText())
 		return
 	}

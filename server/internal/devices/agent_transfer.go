@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"path"
 	"strings"
 	"time"
 
@@ -140,8 +139,15 @@ func (d *Devices) AgentTransfer(ctx context.Context, t AgentTransfer) (res Agent
 		pack.Size < 0 || pack.Revision == "" || pack.Path == "" || err != nil || len(sum) != sha256.Size {
 		return res, transferRefused("invalid", "%s answered what it would send in a form this manager does not know", from.cfg.Name)
 	}
-	if pack.Kind == proto.FilePackFile && (identity.TransferSecretName(pack.Name) || identity.TransferSecretName(path.Base(pathSlash(pack.Path)))) {
-		return res, transferRefused(proto.CodeTransferSecret, "%s looks like a credential (by its name) and is not sent between computers", pack.Source)
+	if identity.TransferSecretPath(pathSlash(t.Path)) ||
+		identity.TransferSecretPath(pathSlash(pack.Source)) ||
+		identity.TransferSecretPath(pathSlash(pack.Name)) ||
+		identity.TransferSecretPath(pathSlash(pack.Path)) {
+		shown := pack.Source
+		if shown == "" {
+			shown = t.Path
+		}
+		return res, transferRefused(proto.CodeTransferSecret, "%s looks like a credential (by its name) and is not sent between computers", shown)
 	}
 	if pack.Size > proto.MaxAgentTransferBytes {
 		return res, transferRefused(proto.CodeTooLarge, "%s is %d MB, over the %d MB a transfer takes", pack.Source, pack.Size>>20, proto.MaxAgentTransferBytes>>20)

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -60,21 +62,21 @@ func TestTaskWorkspaceOwnerFoldsLinkedHomeSpellings(t *testing.T) {
 	ctx := context.Background()
 	owner := physicalWriter(t, s)
 	for _, cwd := range []string{"/home/me/code/app", "/home/me/code/app/", "/data/home/me/code/app"} {
-		if got := s.taskWorkspaceOwner(ctx, "box", cwd, "", false); got == nil || got.ID != owner.ID {
+		if got := s.taskWorkspaceOwner(ctx, "box", cwd, ""); got == nil || got.ID != owner.ID {
 			t.Errorf("%s: owner = %v, want %s", cwd, got, owner.ID)
 		}
 	}
-	if got := s.taskWorkspaceOwner(ctx, "box", "/home/me/code", "", true); got == nil || got.ID != owner.ID {
+	if got := s.taskWorkspaceOwner(ctx, "box", "/home/me/code", ""); got == nil || got.ID != owner.ID {
 		t.Errorf("a checkout root above the writer under the other spelling: owner = %v", got)
 	}
-	if got := s.taskWorkspaceOwner(ctx, "box", "/home/me/code/other", "", false); got != nil {
+	if got := s.taskWorkspaceOwner(ctx, "box", "/home/me/code/other", ""); got != nil {
 		t.Errorf("another folder is busy: %v", got)
 	}
 	// A claim made under the home's spelling (admission before the Agent is linked) holds the resolved one too.
 	s.tasks.mu.Lock()
 	s.tasks.workspaceClaims = map[string]string{"box\x00" + s.taskDirKey(ctx, "box")("/home/me/code/claimed"): owner.ID}
 	s.tasks.mu.Unlock()
-	if got := s.taskWorkspaceOwner(ctx, "box", "/data/home/me/code/claimed", "", false); got == nil || got.ID != owner.ID {
+	if got := s.taskWorkspaceOwner(ctx, "box", "/data/home/me/code/claimed", ""); got == nil || got.ID != owner.ID {
 		t.Errorf("claim under the home's spelling not found from the resolved one: %v", got)
 	}
 }
@@ -113,23 +115,5 @@ func TestTaskWorkspaceInferredBusyUnderTheOtherHomeSpelling(t *testing.T) {
 	}
 	if task.Workspace == nil || task.Workspace.Mode != workspaceNew {
 		t.Fatalf("workspace = %+v, want a new checkout beside the busy folder", task.Workspace)
-	}
-}
-
-func TestHomeDirKey(t *testing.T) {
-	for _, c := range []struct{ dir, home, real, want string }{
-		{"/data/home/me/src", "/home/me", "/data/home/me", "/home/me/src"},
-		{"/data/home/me/", "/home/me", "/data/home/me", "/home/me"},
-		{"/home/me/src/", "/home/me", "/data/home/me", "/home/me/src"},
-		{"/data/home/meow/src", "/home/me", "/data/home/me", "/data/home/meow/src"},
-		{"/data/home/me/src", "/home/me", "", "/data/home/me/src"},
-		{"/data/home/me/src", "", "/data/home/me", "/data/home/me/src"},
-		{`d:/profiles/me/trees/x`, `C:\Users\me`, `D:\Profiles\me`, `C:\USERS\ME\TREES\X`},
-		{`C:\Users\me\trees\x\`, `C:\Users\me`, `D:\Profiles\me`, `C:\USERS\ME\TREES\X`},
-		{`D:\Profiles\me\x`, "/home/me", `D:\Profiles\me`, `D:\PROFILES\ME\X`},
-	} {
-		if got := homeDirKey(c.dir, c.home, c.real); got != c.want {
-			t.Errorf("homeDirKey(%q, %q, %q) = %q, want %q", c.dir, c.home, c.real, got, c.want)
-		}
 	}
 }

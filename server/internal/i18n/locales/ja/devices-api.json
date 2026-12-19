@@ -2,8 +2,11 @@
   "unknown_machine": "このコンピューターはありません",
   "no_store": "設定を保存するストレージがありません",
   "need_on": "onが必要です",
+  "need_engines": "ライブ返信には on または engines が必要です。",
   "need_autostart": "autostartが必要です",
   "not_herdr": "このコンピューターでは herdr エンジンが有効になっていません",
   "orca_chat_starts_read_only": "このデバイスでは、このコンピューターで新しい Agent を開始する方法を変更できません",
-  "persona_session_filter_read_only": "このデバイスでは、このハブのセッション表示設定を変更できません。"
+  "persona_session_filter_read_only": "このデバイスでは、この Persona サーバーのセッション表示設定を変更できません。",
+  "machine_persona_session_filter_read_only": "このデバイスでは、このコンピューターのセッション表示設定を変更できません。",
+  "codex_dirs_read_only": "このデバイスでは、このコンピューターの Codex ホームフォルダーを表示・変更できません"
 }

@@ -17,6 +17,7 @@ var (
 	_ OAuthClientID     = (OAuthCreds{}).ClientID
 	_ MailAccountStatus = (MailAccount{}).Status
 	_ MailboxRole       = (Mailbox{}).Role
+	_ BatchMoveStatus   = (BatchMoveItem{}).Status
 
 	_ interface{ String() string } = MailAccountID("")
 	_ interface{ String() string } = MailMessageID("")
@@ -40,6 +41,7 @@ func TestWireFieldNamedTypes(t *testing.T) {
 		{"OAuthClientID", OAuthClientID("")},
 		{"MailAccountStatus", MailAccountStatus("")},
 		{"MailboxRole", MailboxRole("")},
+		{"BatchMoveStatus", BatchMoveStatus("")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -70,6 +72,17 @@ func TestTypedWireFieldsJSONRoundTrip(t *testing.T) {
 	roundTrip(t, SendRequest{
 		AccountID: "account-1", To: []Address{{Email: "recipient@example.com"}}, Subject: "Hello",
 		Text: "Body", References: MessageIDs("<message-0@example.com>"),
+	})
+	roundTrip(t, BatchMoveRequest{
+		MoveRequest: MoveRequest{Mailbox: "INBOX", UIDValidity: 2, To: string(RoleArchive)},
+		UIDs:        []uint32{7, 9},
+	})
+	roundTrip(t, BatchMoveResult{
+		Mailbox: "Archive", Total: 2, Moved: 1, Missing: 1,
+		Results: []BatchMoveItem{
+			{UID: 7, Status: BatchMoveMoved, DestUID: 11, DestUIDValidity: 3},
+			{UID: 9, Status: BatchMoveMissing},
+		},
 	})
 }
 
@@ -113,6 +126,16 @@ func TestKnownStatusAndRoleValues(t *testing.T) {
 		if !role.Valid() {
 			t.Errorf("known role %q is invalid", role)
 		}
+	}
+	for _, status := range []BatchMoveStatus{
+		BatchMoveMoved, BatchMoveMissing, BatchMoveFailed, BatchMovePartial, BatchMoveUnknown, BatchMoveSkipped,
+	} {
+		if !status.Valid() {
+			t.Errorf("known batch move status %q is invalid", status)
+		}
+	}
+	if BatchMoveStatus("future-batch-status").Valid() {
+		t.Error("unknown batch move status unexpectedly reported valid")
 	}
 }
 
@@ -168,5 +191,27 @@ func assertJSONField(t *testing.T, encoded []byte, field, want string) {
 	}
 	if got := string(object[field]); got != want {
 		t.Fatalf("JSON field %s = %s, want %s", field, got, want)
+	}
+}
+
+func TestMoveOutcomeMarshalJSON(t *testing.T) {
+	single, err := json.Marshal(MoveOutcome{Single: &MoveResult{Mailbox: "Archive", UID: 8, UIDValidity: 3}})
+	if err != nil || string(single) != `{"mailbox":"Archive","uid":8,"uid_validity":3}` {
+		t.Fatalf("single MoveOutcome = %s (%v)", single, err)
+	}
+	batch, err := json.Marshal(MoveOutcome{Batch: &BatchMoveResult{
+		Mailbox: "Archive", Total: 1, Moved: 1,
+		Results: []BatchMoveItem{{UID: 7, Status: BatchMoveMoved, DestUID: 8, DestUIDValidity: 3}},
+	}})
+	if err != nil || string(batch) != `{"mailbox":"Archive","total":1,"moved":1,"missing":0,"failed":0,"partial":0,"unknown":0,"skipped":0,"results":[{"uid":7,"status":"moved","dest_uid":8,"dest_uid_validity":3}]}` {
+		t.Fatalf("batch MoveOutcome = %s (%v)", batch, err)
+	}
+	for _, bad := range []MoveOutcome{
+		{},
+		{Single: &MoveResult{Mailbox: "Archive"}, Batch: &BatchMoveResult{Mailbox: "Archive", Results: []BatchMoveItem{}}},
+	} {
+		if got, err := json.Marshal(bad); err == nil {
+			t.Fatalf("invalid MoveOutcome %+v marshaled as %s", bad, got)
+		}
 	}
 }

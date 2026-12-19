@@ -54,6 +54,8 @@ struct APIErrorCard: View {
     @Environment(\.chatPin) private var pin
     private var pinKey: String { "error-\(info.signature)-\(at?.timeIntervalSince1970 ?? 0)" }
     @State private var unfold = Unfolding()
+    /// The raw text under the details, closed until asked for.
+    @State private var rawOpen = false
 
     /// Its top is its header: opening or closing keeps it there in the chat (`ChatPin`).
     var body: some View {
@@ -98,22 +100,28 @@ struct APIErrorCard: View {
                     if let id = info.requestID { field(String(localized: "Request ID"), id) }
                     if let s = info.session { field("Session", s) }
                     if let at { field(String(localized: "Time"), at.formatted(.dateTime.month().day().hour().minute().second()), copyable: false) }
-                    // Wrapped, not a sideways-scrolling block: the raw text is usually one long line.
-                    Text(info.raw)
-                        .font(Theme.Font.code)
-                        .lineHeight(.code)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(Theme.Space.m)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Theme.codeBackground, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
-                    Button {
-                        copy(info.raw)
-                    } label: {
-                        Label("Copy Raw Text", systemImage: Theme.Icon.copy).font(Theme.Font.labelMedium).lineLimit(1)
+                    // The raw text is the second layer, under its own Original, closed (3.10.1, #23900).
+                    DisclosureButton(kind: .raw, open: rawOpen, identifier: "api-error.original") {
+                        withAnimation(Theme.Motion.standard) { rawOpen.toggle() }
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Theme.accent)
+                    if rawOpen {
+                        // Wrapped, not a sideways-scrolling block: the raw text is usually one long line.
+                        Text(info.raw)
+                            .font(Theme.Font.code)
+                            .lineHeight(.code)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(Theme.Space.m)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Theme.codeBackground, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
+                        Button {
+                            copy(info.raw)
+                        } label: {
+                            Label("Copy Raw Text", systemImage: Theme.Icon.copy).font(Theme.Font.labelMedium).lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Theme.accent)
+                    }
                 }
                 .unfolding(unfold)
                 .transition(.opacity)

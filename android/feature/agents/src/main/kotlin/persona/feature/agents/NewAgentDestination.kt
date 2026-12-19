@@ -11,6 +11,8 @@ import persona.core.contracts.api.ConnectionState
 import persona.core.designsystem.JListPage
 import persona.core.designsystem.JNotice
 import persona.core.navigation.ChatRoute
+import persona.core.navigation.CompareRunsRoute
+import persona.feature.agents.compareruns.LocalCompareRunsHost
 import persona.core.navigation.ConversationKind
 import persona.core.navigation.Navigator
 import persona.core.navigation.NewAgentRoute
@@ -35,12 +37,13 @@ internal fun NewAgentDestination(route: NewAgentRoute, navigator: Navigator, dep
     }
     val prefill = remember(route) { NewAgentPrefill(route.machineId, route.cwd, route.prompt, route.context) }
     val starPrompt = persona.core.designsystem.LocalStarPrompt.current
+    val compareHost = LocalCompareRunsHost.current
     val uploads = rememberNewAgentUploads()
-    val model = viewModel(key = "new-agent-page:${service.scope}:${System.identityHashCode(service)}:${route.hashCode()}") {
+    val model = viewModel(key = "new-agent-page:${service.scope}:${System.identityHashCode(service)}:${route.hashCode()}:${compareHost?.runner != null}") {
         NewAgentViewModel(service, wiring.creationPreferences?.let { AgentCreationPreferences(context, it) } ?: AgentCreationPreferences(context),
             dependencies.sessions().machines, sender = dependencies.sender(), adopt = dependencies.sessions()::adopt, prefill = prefill,
             usage = dependencies.machines()?.let { m -> { id: String -> m.usageWindows(id) } }, launched = { starPrompt?.launched() },
-            uploads = uploads)
+            uploads = uploads, onStartCompare = compareHost?.runner?.let { r -> { input -> r.start(input) } })
     }
     val state by model.state.collectAsStateWithLifecycle()
     val machines by dependencies.sessions().machines.collectAsStateWithLifecycle()
@@ -52,6 +55,13 @@ internal fun NewAgentDestination(route: NewAgentRoute, navigator: Navigator, dep
             navigator.back()
             // An agent, so it opens in Agents whichever tab this page was on.
             navigator.navigate(ChatRoute(session.machineId, session.sessionId, kind = ConversationKind.Agent))
+        }
+    }
+    LaunchedEffect(state.startedCompareGroupId) {
+        state.startedCompareGroupId?.let { groupId ->
+            model.compareOpened()
+            navigator.back()
+            navigator.navigate(CompareRunsRoute(groupId))
         }
     }
     // Captures (debug builds): the steps NewAgentPreview asks for, each once the form can take it.

@@ -10,8 +10,7 @@ import (
 // todoV2WakeDigestEntry revalidates the event at each delivery boundary. A failed store read leaves it retryable.
 func (s *Service) todoV2WakeDigestEntry(ctx context.Context, g superviseSignal, web string) (prompts.SuperviseEntry, bool, bool) {
 	t, ok := s.todoNow(g.Todo)
-	if !ok || t.DoneAt != nil || t.Cancelled() || g.Key == "" ||
-		g.Kind != sigBlockersUnblocked && !s.settings(ctx).todosV2On() {
+	if !ok || t.DoneAt != nil || t.Cancelled() || g.Key == "" {
 		return prompts.SuperviseEntry{}, false, false
 	}
 	wake := prompts.SuperviseTodoV2Wakeup{Kind: g.Kind}
@@ -38,6 +37,6 @@ func (s *Service) todoV2WakeDigestEntry(ctx context.Context, g superviseSignal, 
 	if t.Supervision != nil {
 		e.DoneWhen = t.Supervision.DoneWhen
 	}
-	s.setEntryOrigin(ctx, t, web, &e)
+	s.setEntryTaskContext(ctx, t, web, &e)
 	return e, true, false
 }

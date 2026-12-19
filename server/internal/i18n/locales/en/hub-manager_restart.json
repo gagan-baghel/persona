@@ -1,0 +1,4 @@
+{
+  "not_supervised": "Nothing would start this assistant again. Restart it manually where it runs.",
+  "restart_unsupported": "This version of the assistant cannot restart from here. Restart it manually where it runs."
+}

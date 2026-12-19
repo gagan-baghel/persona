@@ -1,7 +1,8 @@
 {
-  "changed_from": "{who} 将权限模式从「{from}」更改为「{to}」",
-  "changed_to": "{who} 将权限模式更改为「{to}」",
-  "restart_queued": "{who} 选择了「{to}」，本轮结束后将重启会话并切换至该模式",
+  "changed_from": "{who}将权限模式从「{from}」更改为「{to}」",
+  "changed_to": "{who}将权限模式更改为「{to}」",
+  "restart_queued": "{who}选择了「{to}」，本轮结束后将重启会话并切换至该模式",
+  "resume_saved": "{who}已将权限模式保存为「{to}」，下次启动时生效",
   "restart_done": "已重启并切换至「{to}」",
   "restart_already": "当前已是「{to}」，无需重启",
   "restart_failed": "无法重启并切换至「{to}」",
@@ -17,6 +18,6 @@
   "why_not_stopped": "Agent 未退出",
   "why_start_failed": "新进程启动失败，会话将继续以原模式运行",
   "why_stopped": "新进程启动失败，会话已停止",
-  "by_hub": "hub",
+  "by_hub": "Persona 服务器",
   "by_unknown": "某台设备"
 }

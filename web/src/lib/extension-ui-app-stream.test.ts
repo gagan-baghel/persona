@@ -23,6 +23,29 @@ function fixture(onEffect?: (page: AppUIStreamPage) => void) {
   return { page, sent, effects, failures, snapshot, frame, open, delta, receipt, reconnect: (value: boolean) => { connected = value; connection(value); } };
 }
 describe("actual app UI stream adapter contract", () => {
+  it("defers invalidations behind a receipt and merges them into one snapshot without re-opening a departed visit", async () => {
+    const stream = fixture();
+    await stream.open();
+    const event = stream.page.session.event("button", "save", "press", null);
+    const request = stream.sent.at(-1)!;
+    stream.page.invalidate();
+    stream.page.invalidate();
+    stream.page.discardPendingEffects();
+    expect(stream.sent.map((item) => item.request)).toEqual(["open", "event"]);
+    stream.receipt(request, { conversation: { scope: "list", object_ref: "obj_aaaa" } });
+    stream.delta();
+    await event;
+    await tick();
+    expect(stream.effects).toEqual([]);
+    expect(stream.sent.map((item) => item.request)).toEqual(["open", "event", "snapshot"]);
+    const refresh = stream.sent.at(-1)!;
+    stream.page.invalidate();
+    stream.page.invalidate();
+    stream.frame({ kind: "snapshot", request_id: refresh.request_id, snapshot: { ...stream.snapshot, version: 3 } });
+    await tick();
+    expect(stream.sent.map((item) => item.request)).toEqual(["open", "event", "snapshot", "snapshot"]);
+  });
+
   it("reuses the complete original open when the first snapshot is lost, without extra allocation requests", async () => {
     const f = fixture(); f.page.session.open();
     const original = f.sent[0];
@@ -154,6 +177,16 @@ describe("actual app UI stream adapter contract", () => {
     expect(f.failures).toEqual([]);
     expect(f.effects).toMatchObject([{ r: { open_url: "persona://tracks/computer-example/reading/session-example" } }]);
   });
+  it("presents the phone's own settings link from an accepted stream receipt", async () => {
+    const f = fixture(); await f.open();
+    const event = f.page.session.eventDisplayed(f.page.session.getState().snapshot!, "button", "save", "press", {});
+    const request = f.sent.at(-1)!;
+    f.receipt(request, { open_url: "persona://settings/connectors/phone" });
+    f.delta();
+    expect(await event).not.toBeNull(); await tick();
+    expect(f.failures).toEqual([]);
+    expect(f.effects).toMatchObject([{ r: { open_url: "persona://settings/connectors/phone" } }]);
+  });
   it("settles the native caller before a receipt effect synchronously disposes its navigation page", async () => {
     const f = fixture((page) => page.dispose()); await f.open();
     const event = f.page.session.event("button", "save", "press", {});
@@ -255,6 +288,10 @@ describe("actual app UI stream adapter contract", () => {
       { open_url: "persona://tracks/computer-example/health/session-example" },
       { open_url: "persona://tracks/computer-example/reading" },
       { open_url: "persona://settings/extensions/other" },
+      // The phone's own settings only exactly; its look-alikes and other connector pages stay out.
+      { open_url: "persona://settings/connectors/phone/" },
+      { open_url: "persona://settings/connectors/phone?tab=safety" },
+      { open_url: "persona://settings/connectors/mail" },
       { open_url: "persona://ask?text=today" },
       { open_url: "persona://compose?prompt=today" },
       { open_url: "persona://compose?prompt=today&text=today&x=1" },

@@ -5,6 +5,13 @@
   "approx": "≈ {cost}",
   "details_title": "Request details",
   "value_line": "Token value this turn: {cost}",
+  "value_label": "token value this turn",
+  "tokens_total": "Tokens · {total}",
+  "hit_rate": "{rate} cache hits",
+  "cache_read": "Cache reads",
+  "cache_write": "Cache writes",
+  "input": "Input",
+  "output": "Output",
   "by_model": "By model:",
   "model_cost": "· {model} {cost}",
   "token_line": "Tokens: {total} total · input {input} · output {output}",
@@ -19,5 +26,5 @@
   "low_cache": "Cache hit rate is low; more context was billed again this turn",
   "no_cost": "Cost unavailable for this turn; showing usage only",
   "persona_cost": "About {cost} for this reply, estimated at list prices",
-  "persona_title": "Estimated cost of this reply"
+  "persona_basis": "Estimated at list prices"
 }

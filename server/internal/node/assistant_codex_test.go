@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,13 +29,15 @@ type fakeAppServer struct {
 	t   *testing.T
 	out io.Writer
 
-	mu      sync.Mutex
-	got     []codexMessage // requests and notifications from the node
-	replies map[string]codexMessage
-	waiting map[string]chan codexMessage
-	ended   chan struct{}
-	results map[string]any    // method → result
-	errors  map[string]string // method → error message, instead of a result
+	mu          sync.Mutex
+	got         []codexMessage // requests and notifications from the node
+	replies     map[string]codexMessage
+	waiting     map[string]chan codexMessage
+	ended       chan struct{}
+	results     map[string]any    // method → result
+	errors      map[string]string // method → error message, instead of a result
+	onCall      func(method string, params json.RawMessage) (any, *codexError, bool)
+	beforeReply func(codexMessage) bool
 }
 
 func (f *fakeAppServer) serve(r io.Reader) {
@@ -59,9 +62,27 @@ func (f *fakeAppServer) serve(r io.Reader) {
 			continue
 		}
 		f.got = append(f.got, m)
+		onCall := f.onCall
 		res, ok := f.results[m.Method]
 		fail, failing := f.errors[m.Method]
+		beforeReply := f.beforeReply
 		f.mu.Unlock()
+		if len(m.ID) != 0 && beforeReply != nil && !beforeReply(m) {
+			continue
+		}
+		if len(m.ID) > 0 && onCall != nil {
+			if customRes, customErr, handled := onCall(m.Method, m.Params); handled {
+				if customErr != nil {
+					f.push(map[string]any{"id": m.ID, "error": map[string]any{"code": customErr.Code, "message": customErr.Message}})
+				} else {
+					if customRes == nil {
+						customRes = map[string]any{}
+					}
+					f.push(map[string]any{"id": m.ID, "result": customRes})
+				}
+				continue
+			}
+		}
 		if len(m.ID) > 0 && failing {
 			f.push(map[string]any{"id": m.ID, "error": map[string]any{"code": -32000, "message": fail}})
 			continue
@@ -199,8 +220,176 @@ func TestCodexInterruptReportsBackgroundCleanupFailure(t *testing.T) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.tasks) != 0 {
-		t.Fatalf("successful cleanup kept tasks %v", p.tasks)
+	if !slices.Equal(p.tasks, []string{"watch a build"}) || p.tasksObserved {
+		t.Fatalf("cleanup ACK changed tasks to %v (observed=%t)", p.tasks, p.tasksObserved)
+	}
+}
+
+func TestCodexAssistantInterruptClearsPersistedTasks(t *testing.T) {
+	for _, turn := range []string{"active", "idle", "no thread"} {
+		t.Run(turn, func(t *testing.T) {
+			n := assistantNode(t)
+			p, conn, server, hub := installCodexTaskFixture(t, n)
+			conn.mu.Lock()
+			if turn == "active" {
+				conn.turnID = "turn-1"
+			} else if turn == "no thread" {
+				conn.threadID = ""
+			}
+			conn.mu.Unlock()
+			p.mu.Lock()
+			p.busy, p.tasksObserved = turn == "active", turn != "no thread"
+			p.mu.Unlock()
+			if turn == "no thread" {
+				if err := conn.cleanBackgroundTerminals(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if tasks, _, err := p.observedUpdateTasks(); err == nil || len(tasks) != 0 {
+					t.Fatalf("clean without a thread claimed an inventory: %v, %v", tasks, err)
+				}
+				if len(hub[p.id].Tasks) != 1 {
+					t.Fatal("direct cleanup without a thread changed persisted tasks")
+				}
+			}
+			if err := n.assistantInterrupt(p.id); err != nil {
+				t.Fatal(err)
+			}
+			p.mu.Lock()
+			tasks, observed := p.tasks, p.tasksObserved
+			p.mu.Unlock()
+			state, exists := n.state.get(p.id)
+			hubState, hubExists := hub[p.id]
+			if !exists || !hubExists || codexTaskProcess(n, p.id) != p || !p.alive() {
+				t.Fatal("successful Stop lost the session or its live process")
+			}
+			if observed || len(tasks)+len(state.Tasks)+len(hubState.Tasks) != 0 || p.stopped.Load() {
+				t.Fatalf("Stop: memory=%v observed=%t state=%v hub=%v stopped=%t", tasks, observed, state.Tasks, hub[p.id].Tasks, p.stopped.Load())
+			}
+			wantInterrupt, wantClean := 0, 1
+			if turn == "active" {
+				wantInterrupt = 1
+			}
+			if turn == "no thread" {
+				wantClean = 0
+			}
+			if got := len(server.sent("turn/interrupt")); got != wantInterrupt {
+				t.Fatalf("interrupt requests = %d, want %d", got, wantInterrupt)
+			}
+			if got := len(server.sent("thread/backgroundTerminals/clean")); got != wantClean {
+				t.Fatalf("cleanup requests = %d, want %d", got, wantClean)
+			}
+		})
+	}
+}
+
+func TestCodexAssistantInterruptForgetsTasksWhenProcessExitsDuringCleanup(t *testing.T) {
+	n := assistantNode(t)
+	p, conn, _, hub := installCodexTaskFixture(t, n)
+	requests := captureCodexTaskRequests(conn)
+	done := make(chan error, 1)
+	go func() { done <- n.assistantInterrupt(p.id) }()
+	clean := nextCodexTaskRequest(t, requests, "thread/backgroundTerminals/clean")
+	n.takeAssistant(p.id)
+	conn.receive(codexMessage{ID: clean.ID, Result: json.RawMessage(`{}`)})
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if len(hub[p.id].Tasks) != 0 {
+		t.Fatalf("Stop left tasks for the exited process: %v", hub[p.id].Tasks)
+	}
+}
+
+func TestCodexCompactionLoopRefreshesPersistedTasks(t *testing.T) {
+	n := assistantNode(t)
+	p, conn, _, hub := installCodexTaskFixture(t, n)
+	conn.mu.Lock()
+	conn.turnID = "compaction-turn"
+	conn.mu.Unlock()
+	requests := captureCodexTaskRequests(conn)
+	interrupted := make(chan struct{})
+	go func() {
+		conn.stopCompactionLoop(95, 100, "test-model")
+		close(interrupted)
+	}()
+	interrupt := nextCodexTaskRequest(t, requests, "turn/interrupt")
+	conn.receive(codexMessage{ID: interrupt.ID, Result: json.RawMessage(`{}`)})
+	clean := nextCodexTaskRequest(t, requests, "thread/backgroundTerminals/clean")
+	conn.receive(codexMessage{ID: clean.ID, Result: json.RawMessage(`{}`)})
+	list := nextCodexTaskRequest(t, requests, "thread/backgroundTerminals/list")
+	awaitCodexTaskSync(t, interrupted)
+	assertCodexTaskInventory(t, n, p, hub, []string{"watch CI"}, false, 2)
+	p.mu.Lock()
+	done := p.tasksSyncDone
+	p.mu.Unlock()
+	conn.receive(codexMessage{ID: list.ID, Result: json.RawMessage(`{"data":[]}`)})
+	awaitCodexTaskSync(t, done)
+	assertCodexTaskInventory(t, n, p, hub, nil, true, 3)
+}
+
+func TestCodexCommandCompletionCoalescesAndRefreshesTasks(t *testing.T) {
+	for _, lateError := range []bool{false, true} {
+		name := "superseded list"
+		if lateError {
+			name = "superseded error"
+		}
+		t.Run(name, func(t *testing.T) {
+			n := assistantNode(t)
+			p, conn, server, hub := installCodexTaskFixture(t, n)
+			requests := captureCodexTaskRequests(conn)
+			pushCompletion := func(id string) error {
+				return server.push(map[string]any{"method": "item/completed", "params": map[string]any{
+					"threadId": p.id, "item": map[string]any{"type": "commandExecution", "id": id},
+				}})
+			}
+			if err := pushCompletion("first"); err != nil {
+				t.Fatal(err)
+			}
+			first := nextCodexTaskRequest(t, requests, "thread/backgroundTerminals/list")
+			notified := make(chan error, 1)
+			go func() { notified <- pushCompletion("last") }()
+			select {
+			case err := <-notified:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("an in-flight background list blocked the notification reader")
+			}
+			waitFor(t, "trailing inventory scheduled", func() bool {
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				return p.tasksSyncAgain
+			})
+			p.mu.Lock()
+			done, revision := p.tasksSyncDone, p.tasksRevision
+			p.mu.Unlock()
+			select {
+			case m := <-requests:
+				t.Fatalf("overlapping inventory request: %s", m.Method)
+			default:
+			}
+
+			reply := codexMessage{ID: first.ID, Result: json.RawMessage(`{"data":[{"command":"old snapshot"}]}`)}
+			if lateError {
+				reply.Error = &codexError{Code: -32000, Message: "superseded list failed"}
+			}
+			conn.receive(reply)
+			last := nextCodexTaskRequest(t, requests, "thread/backgroundTerminals/list")
+			p.mu.Lock()
+			observed, unchanged := p.tasksObserved, p.tasksRevision == revision && slices.Equal(p.tasks, []string{"watch CI"})
+			p.mu.Unlock()
+			if !observed || !unchanged || !slices.Equal(hub[p.id].Tasks, []string{"watch CI"}) {
+				t.Fatalf("superseded reply changed inventory: observed=%t unchanged=%t hub=%v", observed, unchanged, hub[p.id].Tasks)
+			}
+			conn.receive(codexMessage{ID: last.ID, Result: json.RawMessage(`{"data":[]}`)})
+			awaitCodexTaskSync(t, done)
+			p.mu.Lock()
+			tasks, observed := p.tasks, p.tasksObserved
+			p.mu.Unlock()
+			if !observed || len(tasks)+len(hub[p.id].Tasks) != 0 {
+				t.Fatalf("trailing reply did not clear inventory: observed=%t memory=%v hub=%v", observed, tasks, hub[p.id].Tasks)
+			}
+		})
 	}
 }
 
@@ -222,26 +411,43 @@ func TestCodexTerminalCleanupSkipsCanceledRequest(t *testing.T) {
 
 // fakeHub answers the node's calls the way the hub would: the Feishu gate config, the snapshot, and the phone's answers.
 type fakeHub struct {
-	modeSets  []proto.ModeSetEvent
-	mu        sync.Mutex
-	asked     []proto.Interaction
-	answer    func(proto.Interaction) proto.Resolution
-	deltas    []string
-	model     map[string]any        // assistant.model's answer; nil: an older hub without it
-	state     any                   // state.load's sessions value, in the hub's persisted representation
-	queried   map[string]string     // the session id the node asked about, by method
-	context   map[string]any        // assistant.context's answer; nil: just a snapshot
-	acks      []json.RawMessage     // assistant.context calls that acked view errors
-	mcp       []map[string]any      // the mcp.tools / mcp.call params relayed ("method" says which)
-	onModel   func()                // called as assistant.model is asked, before it answers (model_restore_test.go)
-	onContext func(context.Context) // optional isolated snapshot delay (assistant_send_latency_test.go)
-	pushed    map[string][]pushRow  // each row the node pushed (sessions.changed), by session id
+	modeSets      []proto.ModeSetEvent
+	mu            sync.Mutex
+	asked         []proto.Interaction
+	answer        func(proto.Interaction) proto.Resolution
+	deltas        []string
+	model         map[string]any    // assistant.model's answer; nil: an older hub without it
+	state         any               // state.load's sessions value, in the hub's persisted representation
+	queried       map[string]string // the session id the node asked about, by method
+	context       map[string]any    // assistant.context's answer; nil: just a snapshot
+	acks          []json.RawMessage // assistant.context calls that acked view errors
+	mcp           []map[string]any  // the mcp.tools / mcp.call params relayed ("method" says which)
+	catalogDigest string
+	onCatalog     func()
+	mcpTools      []proto.Tool          // optional tools list returned by mcp.tools; nil returns []proto.Tool{}
+	onModel       func()                // called as assistant.model is asked, before it answers (model_restore_test.go)
+	onContext     func(context.Context) // optional isolated snapshot delay (assistant_send_latency_test.go)
+	pushed        map[string][]pushRow  // each row the node pushed (sessions.changed), by session id
+	// pushedSessions is the latest full row the node pushed for each session id (including Compaction), so tests
+	// can assert the exact state clients receive.
+	pushedSessions map[string]proto.Session
+	// onApproval observes a Codex parent hint and can supply an extended resolution.
+	onApproval func(proto.Interaction, string) any
+
+	// larkErr, when set, is assistant.lark's error: a manager that cannot answer it.
+	larkErr error
 }
 
 // pushRow is a row's status in one sessions.changed push, and when it came.
 type pushRow struct {
 	status string
 	at     time.Time
+}
+
+func (h *fakeHub) setCatalog(digest string, probe func()) {
+	h.mu.Lock()
+	h.catalogDigest, h.onCatalog = digest, probe
+	h.mu.Unlock()
 }
 
 // rows are conversation id's rows in the node's pushes so far, in order.
@@ -271,6 +477,12 @@ func withFakeHub(t *testing.T, n *Node) *fakeHub {
 	hub.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		switch method {
 		case "assistant.lark":
+			fh.mu.Lock()
+			err := fh.larkErr
+			fh.mu.Unlock()
+			if err != nil {
+				return nil, err
+			}
 			return proto.AssistantLark{}, nil
 		case "state.load":
 			fh.mu.Lock()
@@ -323,21 +535,38 @@ func withFakeHub(t *testing.T, n *Node) *fakeHub {
 			_ = json.Unmarshal(params, &p)
 			p["method"] = method
 			fh.mu.Lock()
+			if p["catalog_only"] == true {
+				digest, probe := fh.catalogDigest, fh.onCatalog
+				fh.onCatalog = nil
+				fh.mu.Unlock()
+				if probe != nil {
+					probe()
+				}
+				return map[string]any{"catalog_digest": digest}, nil
+			}
 			fh.mcp = append(fh.mcp, p)
+			tools := slices.Clone(fh.mcpTools)
 			fh.mu.Unlock()
 			if method == "mcp.tools" {
-				return map[string]any{"tools": []proto.Tool{}}, nil
+				if tools == nil {
+					tools = []proto.Tool{}
+				}
+				return map[string]any{"tools": tools}, nil
 			}
 			return proto.TextResult("ok", false), nil
 		case "interaction.create":
 			var p struct {
-				Interaction proto.Interaction `json:"interaction"`
+				Interaction          proto.Interaction `json:"interaction"`
+				CodexParentSessionID string            `json:"codex_parent_session_id"`
 			}
 			_ = json.Unmarshal(params, &p)
 			fh.mu.Lock()
 			fh.asked = append(fh.asked, p.Interaction)
-			answer := fh.answer
+			answer, onApproval := fh.answer, fh.onApproval
 			fh.mu.Unlock()
+			if onApproval != nil {
+				return onApproval(p.Interaction, p.CodexParentSessionID), nil
+			}
 			return answer(p.Interaction), nil
 		}
 		return map[string]any{}, nil
@@ -360,8 +589,12 @@ func withFakeHub(t *testing.T, n *Node) *fakeHub {
 			if fh.pushed == nil {
 				fh.pushed = map[string][]pushRow{}
 			}
+			if fh.pushedSessions == nil {
+				fh.pushedSessions = map[string]proto.Session{}
+			}
 			for _, s := range p.Sessions {
 				fh.pushed[s.SessionID] = append(fh.pushed[s.SessionID], pushRow{s.Status, time.Now()})
+				fh.pushedSessions[s.SessionID] = s
 			}
 			fh.mu.Unlock()
 			return
@@ -385,7 +618,7 @@ func withFakeHub(t *testing.T, n *Node) *fakeHub {
 
 func codexTestNode(t testing.TB) *Node {
 	n, _ := testNode(t)
-	n.akeys = map[string]*assistantProc{}
+
 	n.modes = map[string]sessionModes{}
 	n.metas = map[string]quickMeta{}
 	n.bgScans = map[string]*bgScan{}
@@ -440,8 +673,8 @@ func TestCodexStartAndTurns(t *testing.T) {
 	if err := c.start(ctx, "", cwd, false); err != nil {
 		t.Fatal(err)
 	}
-	if p.id != testThread || n.transcriptPath(testThread) != rollout {
-		t.Fatalf("thread not adopted: id %q path %q", p.id, n.transcriptPath(testThread))
+	if p.id != testThread || n.transcriptPath(testThread) != rollout || c.title == nil {
+		t.Fatalf("thread not adopted: id %q path %q naming %t", p.id, n.transcriptPath(testThread), c.title != nil)
 	}
 	var start struct {
 		Params struct {
@@ -451,7 +684,7 @@ func TestCodexStartAndTurns(t *testing.T) {
 	b, _ := json.Marshal(f.sent("thread/start")[0])
 	_ = json.Unmarshal(b, &start)
 	// No mode selected: keep the launcher's policy until the app makes an explicit choice below.
-	if start.Params.ApprovalPolicy != "" || start.Params.Sandbox != "" || !strings.HasPrefix(start.Params.DeveloperInstructions, "# 记忆") ||
+	if start.Params.ApprovalPolicy != "" || start.Params.Sandbox != "" || !strings.HasPrefix(start.Params.DeveloperInstructions, "# Memory") ||
 		strings.Contains(start.Params.DeveloperInstructions, "snapshot") { // the snapshot goes with each message, not here
 		t.Fatalf("thread/start params %+v", start.Params)
 	}
@@ -535,9 +768,7 @@ func TestCodexStartAndTurns(t *testing.T) {
 func TestCodexApprovals(t *testing.T) {
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = olCfg(), time.Now().Add(time.Hour) // a plugin's gated command as the hub hands it over
-	n.mu.Unlock()
+	n.setPolicy(olCfg(), time.Now().Add(time.Hour)) // a plugin's gated command as the hub hands it over
 	cwd := t.TempDir()
 	p, c, f := newFakeCodex(t, n, cwd)
 	p.id = testThread
@@ -656,12 +887,9 @@ func TestUnwrapShell(t *testing.T) {
 }
 
 func TestCodexArgsAndShell(t *testing.T) {
-	args := strings.Join(codexArgs("/home/me/.persona/bin/personad", "proc-ab"), " ")
-	for _, want := range []string{`mcp_servers.persona.command="/home/me/.persona/bin/personad"`, `PERSONA_SESSION_ID="proc-ab"`,
-		"tool_timeout_sec=86400", "ignore_default_excludes=true"} {
-		if !strings.Contains(args, want) {
-			t.Errorf("args lack %s: %s", want, args)
-		}
+	args := codexTestNode(t).codexAssistantArgs("proc-ab", false)
+	if slices.Contains(args, "-c") || slices.Contains(args, "--config") {
+		t.Fatalf("unexpected process overrides: %q", args)
 	}
 	if sh := codexShell("cx_gpt"); !strings.Contains(sh, `codex "$@" app-server "${__persona_args[@]}"`) || !strings.HasSuffix(sh, "cx_gpt") {
 		t.Errorf("shell: %s", sh)
@@ -671,7 +899,7 @@ func TestCodexArgsAndShell(t *testing.T) {
 func TestResolveAssistantKey(t *testing.T) {
 	n := codexTestNode(t)
 	p := &assistantProc{id: testThread}
-	n.akeys["proc-1"] = p
+	n.processes.Register("", "proc-1", p)
 	if got := n.resolveAssistantKey("proc-1"); got != testThread {
 		t.Errorf("key → %s", got)
 	}
@@ -692,6 +920,9 @@ func TestModeFromCodex(t *testing.T) {
 	}
 	if got := modeFromCodex("untrusted", "danger-full-access"); got != proto.ModeBypass {
 		t.Errorf("historical full access read as %q", got)
+	}
+	if got := modeFromCodex("untrusted", "read-only"); got != proto.ModePlan {
+		t.Errorf("historical plan read as %q", got)
 	}
 }
 
@@ -726,7 +957,7 @@ func TestCodexSharesTheAssistantMemory(t *testing.T) {
 	if got := codexMemoryPrompt(mem); !strings.Contains(got, "- [邮箱](mail.md) — 收信在 hub 上") || !strings.Contains(got, mem) {
 		t.Fatalf("memory prompt lacks the index or the directory:\n%s", got)
 	}
-	if got := codexMemoryPrompt(t.TempDir()); !strings.Contains(got, "还没有记忆") {
+	if got := codexMemoryPrompt(t.TempDir()); !strings.Contains(got, "no memories yet") {
 		t.Fatalf("empty memory: %s", got)
 	}
 	if p := codexSandboxPolicy("default", mem); p["writableRoots"].([]string)[0] != mem {
@@ -748,8 +979,10 @@ func TestCodexSharesTheAssistantMemory(t *testing.T) {
 		return d
 	}
 	n.noteModes(testThread, "default", "")
+	// The command is read as a POSIX shell line, which drops an unquoted backslash: the path goes in quoted and with
+	// forward slashes, as a shell on Windows takes it too, so the steps below run there as well (#32626).
 	res := f.request(9, "item/commandExecution/requestApproval", map[string]any{"kind": "command", "threadId": testThread,
-		"turnId": "turn-1", "itemId": "rd", "command": "/bin/zsh -lc 'timeout 20 head -n 50 " + filepath.Join(mem, "MEMORY.md") + "'", "cwd": cwd})
+		"turnId": "turn-1", "itemId": "rd", "command": "/bin/zsh -lc 'timeout 20 head -n 50 \"" + filepath.ToSlash(filepath.Join(mem, "MEMORY.md")) + "\"'", "cwd": cwd})
 	if res["decision"] != "accept" || len(fh.interactions()) != 0 {
 		t.Fatalf("reading the memory: %v, asked %d", res, len(fh.interactions()))
 	}
@@ -766,28 +999,35 @@ func TestCodexSharesTheAssistantMemory(t *testing.T) {
 	if change(4, "fc4", filepath.Join(mem, "y.md")); len(fh.interactions()) != 3 {
 		t.Fatalf("plan mode writes nothing unasked: asked %d", len(fh.interactions()))
 	}
-	if !strings.Contains(strings.Join(codexArgs("/bin/personad", "k"), " "), "features.memories=false") {
-		t.Fatal("Codex's own memories not turned off")
+}
+
+func checkAssistantCodexFeatures(t *testing.T, args []string, want map[string]string) {
+	t.Helper()
+	got := make(map[string]string)
+	for index, arg := range args {
+		if strings.HasPrefix(arg, "features.") {
+			t.Errorf("legacy feature override: %q", arg)
+		}
+		if arg == "--enable" || arg == "--disable" {
+			got[args[index+1]] = arg
+		}
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("feature flags = %v, want %v", got, want)
 	}
 }
 
-// The ChatGPT apps of the machine's Codex sign-in are declared in full in every request (#10275): the assistant's
-// Codex starts without them, whichever MCP namespaces and compaction window it gets.
-func TestCodexAssistantStartsWithoutChatGPTApps(t *testing.T) {
-	for _, args := range [][]string{
-		codexArgs("/bin/personad", "k"),
-		codexArgs("/bin/personad", "k", 400000),
-		codexArgsForHome("/bin/personad", "k", "/home/me/.persona", false),
-	} {
-		if !slices.Contains(args, "features.apps=false") {
-			t.Fatalf("ChatGPT apps not turned off: %q", args)
-		}
-	}
+func TestCodexAssistantInheritsAppsPolicy(t *testing.T) {
+	n := codexTestNode(t)
+	checkAssistantCodexFeatures(t, n.codexAssistantArgs("proc-test", false), map[string]string{"memories": "--disable", "mcp_tool_list_changed": "--enable"})
 }
 
 func TestReadsOnlyMemory(t *testing.T) {
-	const mem = "/home/me/.claude/projects/-home-me--persona-assistant/memory"
-	const cwd = "/home/me/.persona/assistant"
+	// Absolute on every system: on Windows the same folders sit on the temp directory's drive (C:/home/me/…), so a
+	// path that climbs out of the memory is measured with Windows separators (#32626).
+	root := filepath.VolumeName(os.TempDir())
+	mem := root + "/home/me/.claude/projects/-home-me--persona-assistant/memory"
+	cwd := root + "/home/me/.persona/assistant"
 	for cmd, want := range map[string]bool{
 		"cat " + mem + "/MEMORY.md":                                     true,
 		"timeout 20 head -n 100 " + mem + "/a.md " + mem + "/MEMORY.md": true,
@@ -810,6 +1050,38 @@ func TestReadsOnlyMemory(t *testing.T) {
 	} {
 		if got := readsOnlyMemory(cmd, cwd, mem); got != want {
 			t.Errorf("readsOnlyMemory(%q) = %v, want %v", cmd, got, want)
+		}
+	}
+}
+
+// allUnder measures a path against the memory in the system's own separators: on Windows filepath.Rel answers ..\x
+// for a path outside it, which a "../" test let through, so Codex's edits anywhere on that drive went unasked (#32626).
+func TestAllUnderKeepsToTheMemory(t *testing.T) {
+	root := t.TempDir()
+	mem := filepath.Join(root, ".claude", "projects", "assistant", "memory")
+	cwd := filepath.Join(root, ".persona", "assistant")
+	for _, d := range []string{filepath.Join(mem, "sub"), cwd, filepath.Join(root, "project")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		paths []string
+		want  bool
+	}{
+		{[]string{filepath.Join(mem, "a.md")}, true},
+		{[]string{filepath.Join(mem, "sub", "b.md"), filepath.Join(mem, "MEMORY.md")}, true},
+		{[]string{filepath.Join(mem, "..", "memory", "a.md")}, true},
+		{[]string{mem}, false},
+		{[]string{filepath.Join(mem, "..", "evil.md")}, false},
+		{[]string{filepath.Join(root, "project", "main.go")}, false},
+		{[]string{filepath.Join(mem, "a.md"), filepath.Join(cwd, "notes.md")}, false},
+		{[]string{filepath.Join("..", "memory", "a.md")}, false}, // from cwd: the assistant's folder, not the memory
+		{[]string{filepath.Join("..", "..", ".claude", "projects", "assistant", "memory", "a.md")}, true},
+		{nil, false},
+	} {
+		if got := allUnder(tc.paths, cwd, mem); got != tc.want {
+			t.Errorf("allUnder(%q) = %v, want %v", tc.paths, got, tc.want)
 		}
 	}
 }
@@ -871,7 +1143,8 @@ func TestCodexGetsRealWritableRoots(t *testing.T) {
 				t.Fatalf("memory %s, want %s", mem, want)
 			}
 			// A path written through the link (an older turn's) is still inside the memory, and nothing climbs out.
-			if !readsOnlyMemory("cat "+filepath.Join(shown, "MEMORY.md"), root, mem) || !allUnder([]string{filepath.Join(shown, "new.md")}, root, mem) ||
+			// The command is a POSIX shell line: the path goes in quoted and with forward slashes, as on Windows too (#32626).
+			if !readsOnlyMemory("cat \""+filepath.ToSlash(filepath.Join(shown, "MEMORY.md"))+"\"", root, mem) || !allUnder([]string{filepath.Join(shown, "new.md")}, root, mem) ||
 				allUnder([]string{filepath.Join(shown, "..", "evil.md")}, root, mem) {
 				t.Fatalf("memory paths through %s are not matched against %s", shown, mem)
 			}
@@ -932,7 +1205,7 @@ func TestAssistantCodexTurnError(t *testing.T) {
 	p, c, f := newFakeCodex(t, n, cwd)
 	p.id = testThread
 	c.threadID = testThread
-	n.procs[testThread] = p
+	n.processes.Register(testThread, "", p)
 	n.state.put(testThread, sessionState{Launcher: "codex", Cwd: cwd, OriginKnown: true})
 
 	turn := func(id string) {
@@ -1043,6 +1316,180 @@ func TestAssistantCodexStartRejectsInvalidConfigModel(t *testing.T) {
 		}
 		if len(f.sent("thread/start")) != 1 {
 			t.Fatalf("expected thread/start call, got %d", len(f.sent("thread/start")))
+		}
+	})
+}
+
+func TestAssistantCodexResumeUnarchivesArchivedThreadOnce(t *testing.T) {
+	t.Run("unarchives once and retries resume successfully", func(t *testing.T) {
+		n := codexTestNode(t)
+		cwd := t.TempDir()
+		_, c, f := newFakeCodex(t, n, cwd)
+		resumes := 0
+		f.mu.Lock()
+		f.onCall = func(method string, params json.RawMessage) (any, *codexError, bool) {
+			switch method {
+			case "thread/resume":
+				resumes++
+				if resumes == 1 {
+					return nil, &codexError{Code: -32600, Message: "session " + testThread + " is archived"}, true
+				}
+				return map[string]any{"thread": map[string]any{"id": testThread}}, nil, true
+			case "thread/unarchive":
+				var p struct {
+					ThreadID string `json:"threadId"`
+				}
+				_ = json.Unmarshal(params, &p)
+				if p.ThreadID != testThread {
+					return nil, &codexError{Code: -32602, Message: "wrong threadId"}, true
+				}
+				return map[string]any{}, nil, true
+			}
+			return nil, nil, false
+		}
+		f.mu.Unlock()
+
+		if err := c.start(t.Context(), testThread, cwd, true); err != nil || c.title != nil {
+			t.Fatalf("resume after unarchive: %v, naming enabled = %t", err, c.title != nil)
+		}
+		if got := len(f.sent("thread/unarchive")); got != 1 {
+			t.Fatalf("thread/unarchive calls = %d, want 1", got)
+		}
+		if got := len(f.sent("thread/resume")); got != 2 {
+			t.Fatalf("thread/resume calls = %d, want 2", got)
+		}
+	})
+
+	t.Run("returns clear error when thread/unarchive fails or is unsupported", func(t *testing.T) {
+		n := codexTestNode(t)
+		cwd := t.TempDir()
+		_, c, f := newFakeCodex(t, n, cwd)
+		f.mu.Lock()
+		f.onCall = func(method string, _ json.RawMessage) (any, *codexError, bool) {
+			switch method {
+			case "thread/resume":
+				return nil, &codexError{Code: -32600, Message: "session " + testThread + " is archived"}, true
+			case "thread/unarchive":
+				return nil, &codexError{Code: -32601, Message: "method not found"}, true
+			}
+			return nil, nil, false
+		}
+		f.mu.Unlock()
+
+		err := c.start(t.Context(), testThread, cwd, true)
+		if err == nil || !strings.Contains(err.Error(), "could not be unarchived") || !strings.Contains(err.Error(), "method not found") {
+			t.Fatalf("err = %v, want clear unarchive failure", err)
+		}
+		if got := len(f.sent("thread/unarchive")); got != 1 {
+			t.Fatalf("thread/unarchive calls = %d, want 1", got)
+		}
+		if got := len(f.sent("thread/resume")); got != 1 {
+			t.Fatalf("thread/resume calls = %d, want 1 (no retry after failed unarchive)", got)
+		}
+	})
+
+	t.Run("retries resume at most once even if archived error persists", func(t *testing.T) {
+		n := codexTestNode(t)
+		cwd := t.TempDir()
+		_, c, f := newFakeCodex(t, n, cwd)
+		f.mu.Lock()
+		f.onCall = func(method string, _ json.RawMessage) (any, *codexError, bool) {
+			switch method {
+			case "thread/resume":
+				return nil, &codexError{Code: -32600, Message: "session " + testThread + " is archived"}, true
+			case "thread/unarchive":
+				return map[string]any{}, nil, true
+			}
+			return nil, nil, false
+		}
+		f.mu.Unlock()
+
+		err := c.start(t.Context(), testThread, cwd, true)
+		if err == nil || !strings.Contains(err.Error(), "is archived") {
+			t.Fatalf("err = %v, want archived error after single retry", err)
+		}
+		if got := len(f.sent("thread/unarchive")); got != 1 {
+			t.Fatalf("thread/unarchive calls = %d, want 1", got)
+		}
+		if got := len(f.sent("thread/resume")); got != 2 {
+			t.Fatalf("thread/resume calls = %d, want 2", got)
+		}
+	})
+
+	t.Run("does not unarchive on unrelated -32600 errors", func(t *testing.T) {
+		n := codexTestNode(t)
+		cwd := t.TempDir()
+		_, c, f := newFakeCodex(t, n, cwd)
+		f.mu.Lock()
+		f.onCall = func(method string, _ json.RawMessage) (any, *codexError, bool) {
+			if method == "thread/resume" {
+				return nil, &codexError{Code: -32600, Message: "invalid request"}, true
+			}
+			return nil, nil, false
+		}
+		f.mu.Unlock()
+
+		if err := c.start(t.Context(), testThread, cwd, true); err == nil {
+			t.Fatal("expected error")
+		}
+		if got := len(f.sent("thread/unarchive")); got != 0 {
+			t.Fatalf("thread/unarchive called %d times on non-archived error", got)
+		}
+	})
+
+	t.Run("unarchives mapped c0de session using raw Codex threadId", func(t *testing.T) {
+		customHome := sessionScopePath(t.TempDir())
+		n := codexTestNode(t)
+		cwd := t.TempDir()
+		p, c, f := newFakeCodex(t, n, cwd)
+		publicID := codexSourceID(customHome, testThread, n.codexHome())
+		if !strings.HasPrefix(publicID, "c0de-") || publicID == testThread {
+			t.Fatalf("publicID = %q, want mapped c0de-... ID distinct from %q", publicID, testThread)
+		}
+		c.resumeSource = codexSource{home: customHome, thread: testThread}
+		resumes := 0
+		f.mu.Lock()
+		f.results["initialize"] = map[string]string{"codexHome": customHome}
+		f.onCall = func(method string, params json.RawMessage) (any, *codexError, bool) {
+			switch method {
+			case "thread/resume":
+				var rp struct {
+					ThreadID string `json:"threadId"`
+				}
+				_ = json.Unmarshal(params, &rp)
+				if rp.ThreadID != testThread {
+					return nil, &codexError{Code: -32602, Message: "wrong resume threadId: " + rp.ThreadID}, true
+				}
+				resumes++
+				if resumes == 1 {
+					return nil, &codexError{Code: -32600, Message: "session " + testThread + " is archived"}, true
+				}
+				return map[string]any{"thread": map[string]any{"id": testThread}}, nil, true
+			case "thread/unarchive":
+				var up struct {
+					ThreadID string `json:"threadId"`
+				}
+				_ = json.Unmarshal(params, &up)
+				if up.ThreadID != testThread {
+					return nil, &codexError{Code: -32602, Message: "wrong unarchive threadId: " + up.ThreadID}, true
+				}
+				return map[string]any{}, nil, true
+			}
+			return nil, nil, false
+		}
+		f.mu.Unlock()
+
+		if err := c.start(t.Context(), publicID, cwd, true); err != nil {
+			t.Fatalf("resume mapped c0de session after unarchive failed: %v", err)
+		}
+		if got := len(f.sent("thread/unarchive")); got != 1 {
+			t.Fatalf("thread/unarchive calls = %d, want 1", got)
+		}
+		if got := len(f.sent("thread/resume")); got != 2 {
+			t.Fatalf("thread/resume calls = %d, want 2", got)
+		}
+		if p.id != publicID {
+			t.Fatalf("p.id = %q, want public mapped ID %q", p.id, publicID)
 		}
 	})
 }

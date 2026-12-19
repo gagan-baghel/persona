@@ -1,3 +1,4 @@
+import { powerShell } from './powershell.js'
 // Runtime packages (docs/integrations/runtimes.md "Auto-update"): the code of a runtime's plugin as files with one hash, the same as
 // personad's (server/internal/runtimepkg). The loader (loader.js) hashes the copy it ships with, keeps the versions the
 // node sends in a store and checks every one before it runs it.
@@ -19,6 +20,7 @@ export const PACKAGES = addPackageAliases({
   'persona-pi-runtime': ['pi/package.json', 'pi/index.js', 'pi/companion.mjs', 'pi/lib/*.js', 'runtime-sdk/package.json', 'runtime-sdk/index.js', 'runtime-sdk/lib/*.js'],
   'persona-antigravity-runtime': ['antigravity/package.json', 'antigravity/companion.mjs', 'antigravity/desktop.mjs', 'antigravity/mcp-proxy.mjs', 'antigravity/media-guard.mjs', 'antigravity/lib/*.js', 'runtime-sdk/package.json', 'runtime-sdk/index.js', 'runtime-sdk/lib/*.js'],
   'persona-opencode-runtime': ['opencode/package.json', 'opencode/index.js', 'opencode/companion.mjs', 'opencode/lib/*.js', 'runtime-sdk/package.json', 'runtime-sdk/index.js', 'runtime-sdk/lib/*.js'],
+  'persona-kiro-runtime': ['kiro/package.json', 'kiro/companion.mjs', 'kiro/lib/*.js', 'runtime-sdk/package.json', 'runtime-sdk/index.js', 'runtime-sdk/lib/*.js'],
   'persona-paseo-runtime': ['paseo/package.json', 'paseo/bridge.mjs', 'paseo/lib/*.js', 'runtime-sdk/package.json', 'runtime-sdk/index.js', 'runtime-sdk/lib/*.js'],
 })
 
@@ -165,7 +167,8 @@ const RECENT_VERSIONS = 3
 export function currentHash(store) {
   try {
     const target = readlinkSync(join(store, 'current'))
-    return HASH_DIR.test(target) ? target : ''
+    const name = process.platform === 'win32' ? basename(target) : target
+    return HASH_DIR.test(name) ? name : ''
   } catch {
     return ''
   }
@@ -195,8 +198,8 @@ function processStartIdentity(pid) {
     const args = process.platform === 'win32'
       ? ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).StartTime.ToUniversalTime().ToString("o")`]
       : ['-o', 'lstart=', '-p', String(pid)]
-    const command = process.platform === 'win32' ? 'powershell.exe' : 'ps'
-    return execFileSync(command, args, { encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' } }).trim().replace(/\s+/g, ' ')
+    const command = process.platform === 'win32' ? powerShell() : 'ps'
+    return execFileSync(command, args, { encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' } }).trim().replace(/\s+/g, ' ')
   } catch {
     return ''
   }
@@ -378,17 +381,29 @@ export function installCurrent(store, hash, files, { keep = [] } = {}) {
     const before = currentHash(store)
     if (before !== hash) {
       check()
-      const tmp = join(store, `.current.${randomBytes(4).toString('hex')}.tmp`)
+      const cur = join(store, 'current')
+      const tag = randomBytes(4).toString('hex')
+      const tmp = join(store, `.current.${tag}.tmp`)
+      let old
       try {
-        symlinkSync(hash, tmp)
-        renameSync(tmp, join(store, 'current'))
+        if (process.platform === 'win32') symlinkSync(join(store, hash), tmp, 'junction')
+        else symlinkSync(hash, tmp)
+        try {
+          renameSync(tmp, cur)
+        } catch (err) {
+          if (process.platform !== 'win32') throw err
+          old = join(store, `.current.old.${tag}.tmp`)
+          try { renameSync(cur, old) } catch { old = ''; throw err }
+          try { renameSync(tmp, cur) } catch (swapErr) { try { renameSync(old, cur); old = '' } catch {} throw swapErr }
+        }
       } finally {
-        rmSync(tmp, { force: true })
+        rmSync(tmp, { recursive: true, force: true })
+        if (old) rmSync(old, { recursive: true, force: true })
       }
     }
     const entries = readdirSync(store)
     const preserve = new Set([hash, before, currentHash(store)])
-    for (const active of keep) if (HASH_DIR.test(active)) preserve.add(active)
+    for (const active of keep ?? []) if (HASH_DIR.test(active)) preserve.add(active)
     try {
       for (const active of activeVersions(store)) preserve.add(active)
     } catch {

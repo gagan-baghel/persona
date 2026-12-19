@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
+	"image/color"
+	_ "image/jpeg"
 	"image/png"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -19,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extension"
 	pserve "github.com/nwverse/persona/server/internal/extension/serve"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -91,7 +95,7 @@ func TestLarkImagePageBoundsAttemptsAndKeepsText(t *testing.T) {
 				}
 				res.Body = io.NopCloser(strings.NewReader(`{"has_older":true,"older_cursor":"7","messages":[` + strings.Join(messages, ",") + `]}`))
 			case "media/10":
-				res.Body = feishuResourceBody{Reader: strings.NewReader(strings.Repeat("x", 2<<20)), read: &oversizedRead, closed: &closed}
+				res.Body = feishuResourceBody{Reader: strings.NewReader(strings.Repeat("x", connector.ToolImageRawBytesMost+1024)), read: &oversizedRead, closed: &closed}
 			case "media/9":
 				res.StatusCode = 404
 				res.Body = io.NopCloser(strings.NewReader("private error detail"))
@@ -117,7 +121,7 @@ func TestLarkImagePageBoundsAttemptsAndKeepsText(t *testing.T) {
 				t.Errorf("unexpected %q in %s", hidden, got)
 			}
 		}
-		if !slices.Equal(calls, []string{tc.path, "media/10", "media/9", "media/8"}) || oversizedRead != 1<<20+1 || closed != 1 {
+		if !slices.Equal(calls, []string{tc.path, "media/10", "media/9", "media/8"}) || oversizedRead != connector.ToolImageRawBytesMost+1 || closed != 1 {
 			t.Fatalf("calls %v; read %d, closed %d", calls, oversizedRead, closed)
 		}
 	}
@@ -137,7 +141,7 @@ func TestLarkImageReadsThreadRootAfterAnOversizedReply(t *testing.T) {
 		case "messages/root/thread":
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"root":{"id":"root","text":"Original screenshot","parts":[{"kind":"image","media":"media/pic"}]},"messages":[{"id":"reply","text":"See update","parts":[{"kind":"image","media":"media/big"}]}]}`))}, nil
 		case "media/big":
-			return &http.Response{StatusCode: 200, ContentLength: 1<<20 + 1, Body: feishuResourceBody{Reader: strings.NewReader(""), read: &read, closed: &closed}}, nil
+			return &http.Response{StatusCode: 200, ContentLength: connector.ToolImageRawBytesMost + 1, Body: feishuResourceBody{Reader: strings.NewReader(""), read: &read, closed: &closed}}, nil
 		case "media/pic":
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(pic.Bytes()))}, nil
 		default:
@@ -267,5 +271,65 @@ func TestLarkImageDiscoveryAndDispatch(t *testing.T) {
 	got, handled := h.CallTool(t.Context(), "computer", "session", "lark_image", args, true)
 	if !handled || got.IsError || len(got.Content) != 3 || got.Content[2].Type != "image" || !strings.Contains(got.Content[1].Text, `Message "m", image 1`) {
 		t.Fatalf("model result %+v, handled %v", got, handled)
+	}
+}
+
+func TestLarkImageDownloadsAndCompressesOversizedRetinaPNG(t *testing.T) {
+	// Build a valid > 1 MiB 2880x1800 Retina PNG (noisy band pushes PNG over 1 MiB while staying <= 10 MiB).
+	img := image.NewRGBA(image.Rect(0, 0, 2880, 1800))
+	for i := 0; i < len(img.Pix); i += 4 {
+		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = 240, 242, 245, 255
+	}
+	rng := rand.New(rand.NewPCG(5, 9))
+	for y := 0; y < 300; y++ {
+		for x := 0; x < 2880; x++ {
+			img.SetRGBA(x, y, color.RGBA{
+				R: byte(rng.UintN(256)),
+				G: byte(rng.UintN(256)),
+				B: byte(rng.UintN(256)),
+				A: 255,
+			})
+		}
+	}
+	var rawPNG bytes.Buffer
+	if err := png.Encode(&rawPNG, img); err != nil {
+		t.Fatal(err)
+	}
+	if rawPNG.Len() <= connector.ToolImageBytesMost || rawPNG.Len() > connector.ToolImageRawBytesMost {
+		t.Fatalf("retina PNG fixture size %d not in (1 MiB, 10 MiB]", rawPNG.Len())
+	}
+
+	hp := &hubExtension{proxy: &httputil.ReverseProxy{Transport: feishuResourceTransport(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/api/v1/messaging/lark/messages/m1":
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"account":"2","message":{"id":"m1","position":"1","sender":{"name":"Peer"},"mine":false,"text":"Retina shot","parts":[{"kind":"image","media":"media/retina"}]}}`))}, nil
+		case "/api/v1/messaging/lark/media/retina":
+			return &http.Response{StatusCode: 200, ContentLength: int64(rawPNG.Len()), Body: io.NopCloser(bytes.NewReader(rawPNG.Bytes()))}, nil
+		default:
+			t.Fatalf("unexpected request %s", r.URL)
+			return nil, nil
+		}
+	})}}
+
+	res := readLarkImages(t.Context(), hp, false, json.RawMessage(`{"message":"m1","account":2}`))
+	if res.IsError || len(res.Content) != 3 || res.Content[2].Type != "image" {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	out, err := base64.StdEncoding.DecodeString(res.Content[2].Data)
+	if err != nil {
+		t.Fatalf("base64 decode: %v", err)
+	}
+	if len(out) > connector.ToolImageBytesMost {
+		t.Fatalf("output size %d > %d", len(out), connector.ToolImageBytesMost)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(out))
+	if err != nil {
+		t.Fatalf("DecodeConfig: %v", err)
+	}
+	if cfg.Width != 2000 || cfg.Height != 1250 {
+		t.Fatalf("got %dx%d, want 2000x1250", cfg.Width, cfg.Height)
+	}
+	if _, _, err := image.Decode(bytes.NewReader(out)); err != nil {
+		t.Fatalf("Decode: %v", err)
 	}
 }

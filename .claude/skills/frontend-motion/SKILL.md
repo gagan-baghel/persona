@@ -13,10 +13,12 @@ Before you change a file, read these, and the sections of them your change touch
 1. `docs/design/PRINCIPLES.md`: the seven principles. They decide before any visual rule.
 2. `docs/design/DESIGN_SYSTEM.md`: tokens, components, motion (section 2.7), the accessibility baseline (section 6.3),
    the platform matrix (section 7) and the "UI change self-check" at the end.
-3. `docs/design/HIG_AUDIT.md`: known gaps. Do not add a new one of a listed kind.
-4. `AGENTS.md` (and `CLAUDE.md`): repository rules (English everywhere, privacy, design spec for UI changes, build and verify).
-5. `docs/operations/collaboration.md`: issue, claim and PR flow.
-6. `.github/pull_request_template.md`: the PR text you will fill in.
+3. `docs/design/AGENT_CHECKLIST.md`: the cross-client interaction rules and the iOS design-system token, component,
+   style and check rules; the root instructions require it before any UI or interaction change.
+4. `docs/design/HIG_AUDIT.md`: known gaps. Do not add a new one of a listed kind.
+5. `AGENTS.md` (and `CLAUDE.md`): repository rules (English everywhere, privacy, design spec for UI changes, build and verify).
+6. `docs/operations/collaboration.md`: issue, claim and PR flow.
+7. `.github/pull_request_template.md`: the PR text you will fill in.
 
 Then read the code around the change, and the platform doc it names (`docs/web/web.md`, `docs/apple/ios.md`,
 `docs/android/android-design.md`).
@@ -50,10 +52,10 @@ Then read the code around the change, and the platform doc it names (`docs/web/w
 
 ## Verify before you report
 
-- Web: `cd web && npm test && npm run build` (or the narrower `npx vitest run <files>` first), plus `npx tsc -b`.
+- Web: `cd web && npm test && npm run build` (or the narrower `npx vitest run <files>` first), plus `npm run typecheck` (not bare `npx tsc -b`, which checks the whole tree in one process and can run out of memory; see `docs/web/web.md`).
 - Apple: the tests named in `DESIGN_SYSTEM.md` section 1.3 for what you touched; Android: `scripts/app/android.sh test`.
 - Screenshots of every changed screen, light and dark (web: a local build with the mock hub and Playwright; iOS:
-  `scripts/app/sim.sh` and `xcrun simctl io <udid> screenshot`; Android: `scripts/app/android.sh shots`). For motion,
+  `scripts/app/sim.sh` and `xcrun simctl io <udid> screenshot`; Android: `scripts/app/android.sh shots -s emulator-<port> --out <directory>` on a booted dedicated emulator (the script exits 2 without `-s emulator-*`)). For motion,
   capture key frames (start, middle, end) or a short GIF, and one capture with reduced motion on.
 
 ## Your report

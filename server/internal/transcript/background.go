@@ -86,7 +86,7 @@ func (m *Meta) trackBackground(toolUseID, name string, raw json.RawMessage, ts t
 			return // an older job's deletion must not clear the schedule that replaced it
 		}
 		m.setLoop(nil, "")
-	case "Bash":
+	case "Bash", "PowerShell":
 		if !in.Background {
 			if m.fgBash == nil {
 				m.fgBash = map[string]proto.BackgroundTask{}
@@ -112,7 +112,7 @@ func (m *Meta) trackBackground(toolUseID, name string, raw json.RawMessage, ts t
 		m.pend(toolUseID, proto.BackgroundTask{Kind: proto.BackgroundTaskKindWorkflow, Description: name, StartedAt: ts})
 	case "TaskStop", "KillShell", "KillBash":
 		// The call is only a request. Its result decides whether the task actually stopped.
-		m.pend(toolUseID, proto.BackgroundTask{ID: proto.BackgroundTaskID(in.TaskID + in.ShellID), Kind: bgPendingStopKind})
+		m.pend(toolUseID, proto.BackgroundTask{ID: proto.BackgroundTaskID(cmp.Or(in.TaskID, in.ShellID)), Kind: bgPendingStopKind})
 	}
 }
 
@@ -426,6 +426,12 @@ func (m *Meta) taskFinished(notification string, ts time.Time) {
 
 // finishBackground moves a shell / Monitor to bounded outcome history. Agents and workflows keep their own histories.
 func (m *Meta) finishBackground(id proto.BackgroundTaskID, status proto.BackgroundTaskStatus, exitCode *int, output string, ts time.Time) {
+	if key := m.taskCalls[string(id)]; key != "" && agentTerminal(string(status)) {
+		if call, ok := m.agentCalls[key]; ok && !agentTerminal(call.Status) {
+			call.Status = string(status)
+			m.agentCalls[key] = call
+		}
+	}
 	for i, t := range m.Background {
 		if t.ID != id {
 			continue

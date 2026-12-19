@@ -92,8 +92,8 @@ class DevelopingDiagnosticsShotsTest {
         }
         val words = mapOf(
             "en" to Words("Developing Persona", "Cancel", "Export Diagnostics…", "Create Archive", "Share File…"),
-            "zh" to Words("Developing Persona", "取消", "导出诊断信息…", "生成压缩包", "分享文件…"),
-            "ja" to Words("Developing Persona", "キャンセル", "診断情報を書き出す…", "アーカイブを作成", "ファイルを共有…"),
+            "zh" to Words("正在开发 Persona", "取消", "导出诊断信息…", "生成压缩包", "分享文件…"),
+            "ja" to Words("Persona を開発中", "キャンセル", "診断情報を書き出す…", "アーカイブを作成", "ファイルを共有…"),
         )
         for ((tag, text) in words) for (s in AppStyle.entries) for (d in listOf(false, true))
             for (wide in listOf(false, true)) for (big in listOf(false, true)) {

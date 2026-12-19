@@ -4,15 +4,20 @@ import { PhoneStyle, PhoneSectionTitle } from '../design/PhoneStyle';
 import { Colors } from '../design/Colors';
 import { Symbols } from '../design/Symbols';
 import { tr } from '../design/Strings';
+import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 
 @ComponentV2
 export struct WorktreeSheet {
   @Require @Param form: WorktreeActions;
   @Local editingPath: boolean = false;
+  @Local private env: NativeEnvironment = nativeEnvironment;
+  @Local private paneWidth: number = 0;
   @Event onCancel: () => void = () => {};
   @Event onSubmit: () => void = () => {};
   @Event onRetry: () => void = () => {};
   @Event onReconcile: (replay: boolean) => void = () => {};
+
+  @Computed get isCompact(): boolean { return this.env.isCompactSlab || Tokens.isCompactWidth(this.paneWidth); }
 
   private heading(): string {
     return tr(this.form.action === 'create' ? 'tree_create' : this.form.action === 'rename' ? 'tree_rename' : 'tree_cleanup');
@@ -22,10 +27,10 @@ export struct WorktreeSheet {
   }
   @Builder field(label: string, identity: string, placeholder: string, change: (text: string) => void) {
     Column({ space: 2 }) {
-      Text(label).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.secondary)
+      Text(label).fontSize(Tokens.typeSize('caption', this.isCompact)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontColor(Colors.secondary)
       if (identity === 'tree.form.path') {
-        TextArea({ text: this.form.path, placeholder: placeholder }).fontSize(15).fontFamily('monospace')
-          .lineHeight('22fp').constraintSize({ minHeight: 44, maxHeight: 112 }).maxLines(4)
+        TextArea({ text: this.form.path, placeholder: placeholder }).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontFamily('monospace')
+          .lineHeight(Tokens.typeLineHeightVp('secondary', this.env.fontScale, this.isCompact)).constraintSize({ minHeight: 44, maxHeight: 112 }).maxLines(4)
           .padding({ left: 0, right: 0, top: 9, bottom: 8 }).borderRadius(0)
           .backgroundColor(Color.Transparent).fontColor(Colors.ink).caretColor(Colors.action)
           .onFocus(() => { this.editingPath = true; }).onBlur(() => { this.editingPath = false; })
@@ -34,7 +39,7 @@ export struct WorktreeSheet {
           .enabled(!this.form.busy && (!this.form.unknown || this.form.legacy)).accessibilityDescription(label).id(identity)
       } else {
         TextInput({ text: identity === 'tree.form.branch' ? this.form.branch : this.form.name, placeholder: placeholder })
-          .fontSize(16).fontFamily('monospace').constraintSize({minHeight:44}).padding({ left: 0, right: 0 }).borderRadius(0)
+          .fontSize(Tokens.typeSize('bodyUi', this.isCompact)).minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi')).fontFamily('monospace').constraintSize({minHeight:44}).padding({ left: 0, right: 0 }).borderRadius(0)
           .backgroundColor(Color.Transparent).fontColor(Colors.ink).caretColor(Colors.action)
           .onChange(change).enabled(!this.form.busy && (!this.form.unknown || this.form.legacy)).accessibilityDescription(label).id(identity)
       }
@@ -42,15 +47,15 @@ export struct WorktreeSheet {
   }
   @Builder valueRow(label: string, value: string, danger: boolean = false) {
     Row({ space: 14 }) {
-      Text(label).fontSize(15).maxFontScale(Tokens.interfaceScaleFor(15)).fontColor(Colors.secondary)
-      Text(value).fontSize(16).maxFontScale(Tokens.interfaceScaleFor(16)).fontWeight(FontWeight.Medium).fontColor(danger ? Colors.danger : Colors.ink)
+      Text(label).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor(Colors.secondary)
+      Text(value).fontSize(Tokens.typeSize('bodyUi', this.isCompact)).minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi')).fontFeature(Tokens.tabularNumerals).fontWeight(FontWeight.Medium).fontColor(danger ? Colors.danger : Colors.ink)
         .textAlign(TextAlign.End).layoutWeight(1).wordBreak(WordBreak.BREAK_WORD)
     }.width('100%').constraintSize({ minHeight: 45 }).padding({ left: 15, right: 15, top: 7, bottom: 7 })
   }
   @Builder codeValue(label: string, value: string) {
     Column({ space: 5 }) {
-      Text(label).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.secondary)
-      Text(value).fontSize(15).maxFontScale(Tokens.interfaceScaleFor(15)).fontFamily('monospace').fontColor(Colors.ink).wordBreak(WordBreak.BREAK_ALL)
+      Text(label).fontSize(Tokens.typeSize('caption', this.isCompact)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontColor(Colors.secondary)
+      Text(value).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontFamily('monospace').fontColor(Colors.ink).wordBreak(WordBreak.BREAK_ALL)
         .width('100%').textAlign(TextAlign.Start).copyOption(CopyOptions.LocalDevice)
     }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 15, right: 15, top: 11, bottom: 11 })
   }
@@ -59,7 +64,7 @@ export struct WorktreeSheet {
   }
   @Builder toggle(label: string, checked: boolean, identity: string, change: (v: boolean) => void) {
     Row({ space: 10 }) {
-      Text(label).layoutWeight(1).fontColor(Colors.ink).fontSize(16).maxFontScale(Tokens.interfaceScaleFor(16))
+      Text(label).layoutWeight(1).fontColor(Colors.ink).fontSize(Tokens.typeSize('bodyUi', this.isCompact)).minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi'))
       Toggle({ type: ToggleType.Switch, isOn: checked }).selectedColor(this.form.action === 'clean' ? Colors.danger : Colors.action).onChange(change)
         .enabled(!this.form.busy && !this.form.unknown).accessibilityText(label).id(identity)
     }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 15, right: 15, top: 6, bottom: 6 })
@@ -71,16 +76,16 @@ export struct WorktreeSheet {
       }.width(38).height(38).padding(0).backgroundColor(Colors.surface)
         .responseRegion({ x: -3, y: -3, width: 44, height: 44 }).accessibilityText(tr('close'))
         .enabled(!this.form.busy).onClick(() => this.onCancel()).id('tree.form.cancel')
-      Text(this.heading()).layoutWeight(1).textAlign(TextAlign.Center).fontSize(18).maxFontScale(Tokens.interfaceScaleFor(18)).fontWeight(FontWeight.Bold)
+      Text(this.heading()).layoutWeight(1).textAlign(TextAlign.Center).fontSize(Tokens.typeSize('navTitle', this.isCompact)).minFontScale(Tokens.typeMinScale('navTitle')).maxFontScale(Tokens.typeMaxScale('navTitle')).fontWeight(FontWeight.Bold)
         .fontColor(Colors.ink).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
       Button({ type: this.form.action === 'rename' ? ButtonType.Circle : ButtonType.Capsule }) {
         if (this.form.busy) LoadingProgress().width(19).height(19).color(Colors.secondary)
         else if (this.form.action === 'rename') SymbolGlyph(Symbols.check).fontSize('18vp')
           .fontColor([this.form.canSubmit ? Colors.onAction : Colors.secondary])
-        else Text(this.verb()).fontSize(15).maxFontScale(Tokens.interfaceScaleFor(15)).fontWeight(FontWeight.Medium)
+        else Text(this.verb()).fontSize(Tokens.typeSize('buttonSecondary', this.isCompact)).minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary')).fontWeight(FontWeight.Medium)
           .fontColor(this.form.canSubmit ? (this.form.action === 'clean' ? Colors.danger : Colors.onAction) : Colors.secondary)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      }.height(38).constraintSize({ minWidth: this.form.action === 'rename' ? 38 : 54, maxWidth: '30%' })
+      }.constraintSize({ minWidth: this.form.action === 'rename' ? 38 : 54, minHeight: 38, maxWidth: '30%' })
         .padding({left:this.form.action === 'rename' ? 0 : 14,right:this.form.action === 'rename' ? 0 : 14})
         .backgroundColor(this.form.canSubmit ? (this.form.action === 'clean' ? Colors.surface : Colors.action) : Colors.control)
         .responseRegion({ x: 0, y: -3, width: '100%', height: 44 }).enabled(this.form.canSubmit)
@@ -153,7 +158,7 @@ export struct WorktreeSheet {
                 }
                 this.valueRow(tr('tree_dirty_files'), String(this.form.dirty), this.form.dirty > 0)
               }.width('100%').borderRadius(PhoneStyle.cardRadius).backgroundColor(Colors.surface).clip(true).id('tree.form.preview')
-              if (this.form.dirty > 0) Text(tr('tree_changed_files')).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.danger)
+              if (this.form.dirty > 0) Text(tr('tree_changed_files')).fontSize(Tokens.typeSize('caption', this.isCompact)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontColor(Colors.danger)
                 .padding({ left: 6, right: 6, top: 6 })
               if (this.form.dirty || (!this.form.folder && this.form.branch)) {
                 Column() {
@@ -167,16 +172,18 @@ export struct WorktreeSheet {
             }
           }
           if (this.form.error) {
-            Text(tr(this.form.error)).fontSize(15).maxFontScale(Tokens.interfaceScaleFor(15)).fontColor(this.form.renameCurrent || this.form.removedRenameDirectory || this.form.error === 'tree_cleanup_present' || this.form.error === 'tree_cleanup_removing' ? Colors.secondary : Colors.danger).padding(12).id('tree.form.error')
-            if (!this.form.ready && !this.form.unknown) Button(tr('retry'), { buttonStyle: ButtonStyleMode.TEXTUAL }).onClick(() => this.onRetry()).id('tree.form.retry')
+            Text(tr(this.form.error)).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor(this.form.renameCurrent || this.form.removedRenameDirectory || this.form.error === 'tree_cleanup_present' || this.form.error === 'tree_cleanup_removing' ? Colors.secondary : Colors.danger).padding(12).id('tree.form.error')
+            if (!this.form.ready && !this.form.unknown) Button(tr('retry'), { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(Tokens.typeSize('buttonSecondary', this.isCompact)).minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary')).constraintSize({minHeight:Tokens.controlBar}).onClick(() => this.onRetry()).id('tree.form.retry')
             if (this.form.unknown && (this.form.requestCheckAvailable || this.form.busy)) {
               Button(tr(this.form.action === 'clean' ? 'tree_check_result' : 'tree_check_worktree_result'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+                .fontSize(Tokens.typeSize('buttonSecondary', this.isCompact)).minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary')).constraintSize({minHeight:Tokens.controlBar})
                 .enabled(this.form.canCheck).onClick(() => this.onReconcile(false)).id('tree.form.reconcile')
               if (this.form.canRetrySame) Button(tr('tree_retry_same_request'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+                .fontSize(Tokens.typeSize('buttonSecondary', this.isCompact)).minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary')).constraintSize({minHeight:Tokens.controlBar})
                 .onClick(() => this.onReconcile(true)).id('tree.form.retry_same')
               if (this.form.cleanupRepreviewAvailable) {
                 Button({type:ButtonType.Normal,buttonStyle:ButtonStyleMode.TEXTUAL}) {
-                  Text(tr('tree_revoke_unused_preview')).fontSize(16).maxFontScale(Tokens.interfaceScaleFor(16))
+                  Text(tr('tree_revoke_unused_preview')).fontSize(Tokens.typeSize('bodyUi', this.isCompact)).minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi'))
                     .fontColor(Colors.link).textAlign(TextAlign.Center).wordBreak(WordBreak.BREAK_WORD)
                 }.width('100%').constraintSize({minHeight:48}).padding({left:12,right:12,top:8,bottom:8})
                   .accessibilityText(tr('tree_revoke_unused_preview')).enabled(this.form.canCheck)
@@ -184,7 +191,7 @@ export struct WorktreeSheet {
               }
               if (this.form.action==='rename' && this.form.removedRenameDirectory) {
                 Button({type:ButtonType.Normal,buttonStyle:ButtonStyleMode.TEXTUAL}) {
-                  Text(tr('tree_rename_removed_continue')).fontSize(16).maxFontScale(Tokens.interfaceScaleFor(16))
+                  Text(tr('tree_rename_removed_continue')).fontSize(Tokens.typeSize('bodyUi', this.isCompact)).minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi'))
                     .fontColor(Colors.link).textAlign(TextAlign.Center).wordBreak(WordBreak.BREAK_WORD)
                 }.width('100%').constraintSize({minHeight:48}).padding({left:12,right:12,top:8,bottom:8})
                   .accessibilityText(tr('tree_rename_removed_continue')).enabled(this.form.canCheck)
@@ -192,17 +199,23 @@ export struct WorktreeSheet {
               }
               if (this.form.action === 'rename' && this.form.renameCurrent) {
                 Button({type:ButtonType.Normal,buttonStyle:ButtonStyleMode.TEXTUAL}) {
-                  Text(tr('tree_rename_keep_current')).fontSize(16).maxFontScale(Tokens.interfaceScaleFor(16)).fontColor(Colors.link).textAlign(TextAlign.Center).wordBreak(WordBreak.BREAK_WORD)
+                  Text(tr('tree_rename_keep_current')).fontSize(Tokens.typeSize('bodyUi', this.isCompact)).minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi')).fontColor(Colors.link).textAlign(TextAlign.Center).wordBreak(WordBreak.BREAK_WORD)
                 }.width('100%').constraintSize({minHeight:48}).padding({left:12,right:12,top:8,bottom:8})
                   .accessibilityText(tr('tree_rename_keep_current')).enabled(this.form.canCheck)
                   .onClick(() => this.onReconcile(true)).id('tree.form.rename.keep')
               }
               if (this.form.legacy && this.form.releaseReady) Button(tr('tree_confirm_not_created'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+                .fontSize(Tokens.typeSize('buttonSecondary', this.isCompact)).minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary')).constraintSize({minHeight:Tokens.controlBar})
                 .enabled(!this.form.busy).onClick(() => this.onReconcile(true)).id('tree.form.confirm_absent')
             }
           }
         }.width('100%').padding({ left: PhoneStyle.page, right: PhoneStyle.page, bottom: 28 }).alignItems(HorizontalAlign.Start)
       }.align(Alignment.TopStart).width('100%').layoutWeight(1)
-    }.width('100%').height('100%').backgroundColor(Colors.grouped).id('tree.form')
+    }.width('100%').height('100%').backgroundColor(Colors.grouped)
+      .onAreaChange((_old: Area, area: Area) => {
+        const w = Number(area.width);
+        if (Number.isFinite(w) && w > 0 && Math.abs(w - this.paneWidth) > 0.5) this.paneWidth = w;
+      })
+      .id('tree.form')
   }
 }

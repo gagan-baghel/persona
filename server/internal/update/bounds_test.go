@@ -12,11 +12,34 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestVersionProbeBoundsOutputAndOmitsServiceEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("version fixture uses a Unix shell")
+	}
+	t.Setenv("PERSONA_VERSION_PROBE_SECRET", "fixture-only")
+	binary := filepath.Join(t.TempDir(), "candidate")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(binary, []byte("#!/bin/sh\n"+body+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`test -z "$PERSONA_VERSION_PROBE_SECRET" && printf 'fixture\n'`)
+	if got, err := versionOf(t.Context(), binary); got != "fixture" || err != nil {
+		t.Fatalf("version = %q, error = %v", got, err)
+	}
+	write(`printf '%09000d' 0`)
+	if got, err := versionOf(t.Context(), binary); got != "" || err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversized version returned %d bytes, error = %v", len(got), err)
+	}
+}
 
 func setAtomicInt64(t *testing.T, v *atomic.Int64, next int64) {
 	t.Helper()
@@ -264,7 +287,7 @@ func TestHealthRejectsNon200RedirectsAndOversizedBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	restored, restarted := false, false
-	err = Watch(context.Background(), srv.Client(), p, pending, time.Now(), 50*time.Millisecond,
+	err = Watch(context.Background(), srv.Client(), p, pending, time.Now(), 50*time.Millisecond, nil,
 		func() error { restored = true; return nil }, func() error { restarted = true; return nil })
 	if err != nil || !restored || !restarted {
 		t.Fatalf("Watch on 503: err=%v restored=%v restarted=%v, want rollback", err, restored, restarted)
@@ -287,7 +310,7 @@ func TestWatchCanceledContextDoesNotRollBack(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		restored := false
-		err := Watch(ctx, srv.Client(), p, pending, time.Now().Add(-time.Second), 50*time.Millisecond,
+		err := Watch(ctx, srv.Client(), p, pending, time.Now().Add(-time.Second), 50*time.Millisecond, nil,
 			func() error { restored = true; return nil }, func() error { return nil })
 		if !errors.Is(err, context.Canceled) || restored {
 			t.Fatalf("err=%v restored=%v, want context.Canceled without rollback", err, restored)
@@ -312,7 +335,7 @@ func TestWatchCanceledContextDoesNotRollBack(t *testing.T) {
 		done := make(chan error, 1)
 		var restored atomic.Bool
 		go func() {
-			done <- Watch(ctx, srv.Client(), p, pending, time.Now().Add(-time.Second), 50*time.Millisecond,
+			done <- Watch(ctx, srv.Client(), p, pending, time.Now().Add(-time.Second), 50*time.Millisecond, nil,
 				func() error { restored.Store(true); return nil }, func() error { return nil })
 		}()
 		<-inFlight
@@ -344,7 +367,7 @@ func TestWatchCanceledContextDoesNotRollBack(t *testing.T) {
 		var restored atomic.Bool
 		start := time.Now()
 		go func() {
-			done <- Watch(ctx, srv.Client(), p, pending, time.Now().Add(time.Minute), 10*time.Second,
+			done <- Watch(ctx, srv.Client(), p, pending, time.Now().Add(time.Minute), 10*time.Second, nil,
 				func() error { restored.Store(true); return nil }, func() error { return nil })
 		}()
 		<-polled

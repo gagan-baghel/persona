@@ -1,0 +1,148 @@
+{
+  "manifest_version": 1,
+  "id": "volc",
+  "name": "Volcengine Speech",
+  "description": "Transcribe meetings on the Persona server and read answers aloud when Persona takes part in a meeting, with your Volcengine (Doubao Speech) account. Paste an API Key and turn on Use for Meeting Transcription.",
+  "version": "1.0.0",
+  "categories": [
+    "voice_media"
+  ],
+  "homepage": "https://www.volcengine.com/product/voice-tech",
+  "engines": {
+    "extension_protocol": 1
+  },
+  "runtime": {
+    "command": "volc",
+    "rpc": "stdio",
+    "http": true
+  },
+  "activation_events": [
+    "on_startup"
+  ],
+  "permissions": {
+    "hub": [
+      "speech.provide"
+    ],
+    "network": [
+      "openspeech.bytedance.com"
+    ]
+  },
+  "contributes": {
+    "transcription": [
+      {
+        "id": "volc",
+        "name": "Volcengine"
+      }
+    ],
+    "speech": [
+      {
+        "id": "volc",
+        "name": "Volcengine"
+      }
+    ],
+    "ui": [
+      {
+        "id": "status",
+        "title": "Connection and Test",
+        "placement": "extension_page"
+      }
+    ]
+  },
+  "settings_check": true,
+  "secrets": [
+    {
+      "name": "key",
+      "title": "API Key",
+      "description": "Copy it from API Key管理 (API Keys) in the Doubao Speech console. Saving tests recognition and synthesis once.",
+      "hint": "last4"
+    }
+  ],
+  "configuration": {
+    "type": "object",
+    "x-speech-provider": {
+      "credential": "key",
+      "meeting_transcription": "volc"
+    },
+    "properties": {
+      "read_answers": {
+        "type": "boolean",
+        "title": "Read Answers Aloud",
+        "description": "When Persona takes part in a meeting, its answers are read in the voice below. When this is off, or on an error, the phone's own voice reads them.",
+        "default": true
+      },
+      "voice": {
+        "type": "string",
+        "title": "Voice",
+        "oneOf": [
+          {
+            "const": "zh_female_vv_uranus_bigtts",
+            "title": "Vivi (female, multilingual)"
+          },
+          {
+            "const": "zh_female_xiaohe_uranus_bigtts",
+            "title": "Xiaohe (female)"
+          },
+          {
+            "const": "zh_male_m191_uranus_bigtts",
+            "title": "Yunzhou (male)"
+          },
+          {
+            "const": "zh_male_taocheng_uranus_bigtts",
+            "title": "Xiaotian (male)"
+          },
+          {
+            "const": "zh_female_qingxinnvsheng_uranus_bigtts",
+            "title": "Qingxin (female)"
+          },
+          {
+            "const": "zh_female_shuangkuaisisi_uranus_bigtts",
+            "title": "Sisi (female)"
+          }
+        ],
+        "default": "zh_female_vv_uranus_bigtts"
+      },
+      "advanced": {
+        "type": "object",
+        "title": "Advanced",
+        "properties": {
+          "asr_model": {
+            "type": "string",
+            "title": "Recognition Model",
+            "description": "The model must be turned on in the Doubao Speech console.",
+            "oneOf": [
+              {
+                "const": "volc.seedasr.sauc.duration",
+                "title": "Doubao 2.0, billed by the hour (default)"
+              },
+              {
+                "const": "volc.seedasr.sauc.concurrent",
+                "title": "Doubao 2.0, billed by concurrency"
+              },
+              {
+                "const": "volc.bigasr.sauc.duration",
+                "title": "1.0, billed by the hour"
+              },
+              {
+                "const": "volc.bigasr.sauc.concurrent",
+                "title": "1.0, billed by concurrency"
+              }
+            ],
+            "default": "volc.seedasr.sauc.duration"
+          },
+          "voice_id": {
+            "type": "string",
+            "title": "Other Voice ID",
+            "description": "A voice ID copied from the voice library (音色库) in the Doubao Speech console; used instead of the voice above.",
+            "pattern": "^[A-Za-z0-9_.-]{0,128}$"
+          },
+          "app_id": {
+            "type": "string",
+            "title": "App ID (Old Console)",
+            "description": "Only with an App ID and Access Token from the old console: then the API Key field above holds the Access Token.",
+            "pattern": "^[A-Za-z0-9_-]{0,64}$"
+          }
+        }
+      }
+    }
+  }
+}

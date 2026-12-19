@@ -1,5 +1,5 @@
 // Unified capability-composed Integration Detail shell (integrations_v2, #17762 / Refs #14802).
-// Shared framing (top navigation bar, owning assistant context, header card, projection issues)
+// Shared framing (top navigation bar, owning assistant context, header card, read issues)
 // and canonical capability mounting slots consumed by built-in services, extensions, standalone
 // channels/connectors, and standalone push/subscription sources.
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
@@ -7,7 +7,8 @@ import { t } from "../../../i18n";
 import { settingsTarget, type ChannelDetail } from "../../../lib/channels";
 import { connectorBrand, type ConnectorTone } from "../../../lib/connectors";
 import { ago } from "../../../lib/format";
-import type { IntegrationOrigin, IntegrationSectionKind } from "../../../lib/integrations-projection-wire";
+import type { DecodedCapabilityOrigin } from "../../../lib/capabilities-catalog";
+import type { IntegrationSectionKind } from "../../../lib/integrations-projection-wire";
 import { useShownManager } from "../../../lib/manager-choice";
 import { managerOf, useRoster } from "../../../lib/managers";
 import { navigate } from "../../../lib/router";
@@ -22,9 +23,13 @@ import { settingsHref } from "../../../lib/settings-href";
 import { Group, Row, SettingsHint } from "../SettingsParts";
 import type { IntegrationSectionId } from "./model";
 import { CrossAssistantBanner, IntegrationHero, ReadOnlyBanner, SectionHeading } from "./primitives";
-import { projectionStatus } from "./projectedCatalog";
-import { ProjectionDetailIssues, type ProjectedDetail } from "./projectedDetail";
-import { useScopedAssistant } from "./useScopedAssistant";
+import { IntegrationReadProblem, type IntegrationDetailModel } from "./detailModel";
+import {
+  BrowserDisplayRow, FeatureContributionsRow, ModuleLifecycleManagementRow, ModuleRestartStrip,
+  resolveWebModuleDescriptor, useDetailModuleLifecycle,
+} from "./ModuleLifecycleControls";
+import { builtinModuleIcon } from "./projectedCatalog";
+import { useScopedAssistant } from "../../../lib/useScopedAssistant";
 
 const CONN_DOT: Record<ConnectorTone, string> = {
   green: "bg-green",
@@ -109,7 +114,11 @@ export interface IntegrationDetailShellProps {
   readOnlyNotice?: ReactNode;
   readOnlyAction?: ReactNode;
   hideHeaderCard?: boolean;
-  projection?: ProjectedDetail;
+  model?: IntegrationDetailModel;
+  /** When true, the caller already renders module lifecycle & restart controls inside L1 Hero. */
+  moduleLifecycleInHero?: boolean;
+  /** When true, expand Feature Contributions by default (used on compact standalone module details). */
+  contributionsDefaultOpen?: boolean;
   banner?: ReactNode;
   slots: IntegrationDetailSlots;
   /** Optional custom slot ordering for dynamic priority (e.g. GitHub connected vs disconnected). */
@@ -122,12 +131,13 @@ export interface IntegrationDetailShellProps {
 
 /** Derives a consistent origin pill label from server projection origin or legacy item metadata. */
 export function originBadgeLabel(
-  origin: IntegrationOrigin | undefined,
+  origin: DecodedCapabilityOrigin | undefined,
   kind: "builtin" | "extension" | "source",
   options?: { builtinExtension?: boolean; subscription?: boolean },
 ): string | undefined {
   if (origin) {
     switch (origin) {
+      case "builtin_module":
       case "builtin_service":
       case "builtin_extension":
         return t("settings-integrations.builtin_badge");
@@ -207,7 +217,9 @@ export function IntegrationDetailShell({
   readOnlyNotice,
   readOnlyAction,
   hideHeaderCard = false,
-  projection,
+  model,
+  moduleLifecycleInHero = false,
+  contributionsDefaultOpen = false,
   banner,
   slots,
   slotOrder = DEFAULT_SLOT_ORDER,
@@ -246,12 +258,29 @@ export function IntegrationDetailShell({
   ) : undefined;
   // Fold refresh and split-pane close into the Hero header; only render the top bar for single-column Back or headerless panes.
   const showTopBar = Boolean(onBack || (hideHeaderCard && headerActions));
-  const hasManagement = Boolean(slots.informationAccess || slots.lifecycle || slots.danger);
+  const lifecycleCtl = useDetailModuleLifecycle(manager, model);
+  const webModuleDescriptor = resolveWebModuleDescriptor(model);
+  const showShellModuleLifecycle = Boolean(!moduleLifecycleInHero && lifecycleCtl.lifecycle);
+  const showShellContributions = Boolean(model?.contributions?.length);
+  const showBrowserDisplay = Boolean(webModuleDescriptor);
+  const hasManagementCard = Boolean(
+    slots.informationAccess ||
+    slots.lifecycle ||
+    showShellModuleLifecycle ||
+    showShellContributions ||
+    showBrowserDisplay,
+  );
+  const hasManagement = Boolean(hasManagementCard || slots.danger);
+  const defaultManagementTitle = kind === "extension"
+    ? t("settings-integrations.section_management")
+    : t("settings-integrations.section_capability_management");
   const managementTitle = sectionTitles?.management !== undefined
-    ? sectionTitles.management
-    : kind === "builtin" && !slots.informationAccess && !slots.lifecycle
+    ? (sectionTitles.management === "" && (showShellModuleLifecycle || showShellContributions || showBrowserDisplay)
+        ? defaultManagementTitle
+        : sectionTitles.management)
+    : kind === "builtin" && !hasManagementCard
       ? ""
-      : t("settings-integrations.section_management");
+      : defaultManagementTitle;
 
   const renderOrderedSlot = (slotKey: IntegrationOrderedSlot) => {
     switch (slotKey) {
@@ -353,9 +382,11 @@ export function IntegrationDetailShell({
         />
       )}
 
+      {!moduleLifecycleInHero && <ModuleRestartStrip ctl={lifecycleCtl} standalone />}
+
       {readOnlyNotice && <ReadOnlyBanner reason={readOnlyNotice} action={readOnlyAction} />}
 
-      <ProjectionDetailIssues projection={projection} />
+      {model?.issue && <IntegrationReadProblem {...model.issue} retry={model.refresh} busy={model.loading} />}
       {banner}
 
       {slotOrder.map(renderOrderedSlot)}
@@ -363,25 +394,43 @@ export function IntegrationDetailShell({
       {hasManagement && (
         <section
           data-integration-section="management"
-          aria-label={managementTitle || t("settings-integrations.section_management")}
+          aria-label={managementTitle || defaultManagementTitle}
           className="mb-6"
         >
           {managementTitle && <SectionHeading title={managementTitle} />}
-          {(slots.informationAccess || slots.lifecycle) && (
-            <div
-              data-integration-maintenance
-              className="mb-6 divide-y divide-line overflow-hidden rounded-card bg-surface shadow-card"
-            >
-              {slots.informationAccess && (
-                <div data-integration-slot="information_access" className="divide-y divide-line empty:hidden">
-                  {slots.informationAccess}
-                </div>
-              )}
-              {slots.lifecycle && (
-                <div data-integration-slot="lifecycle" className="divide-y divide-line empty:hidden">
-                  {slots.lifecycle}
-                </div>
-              )}
+          {hasManagementCard && (
+            <div data-integration-maintenance>
+              <Group>
+                {slots.informationAccess && (
+                  <div data-integration-slot="information_access" className="divide-y divide-line empty:hidden">
+                    {slots.informationAccess}
+                  </div>
+                )}
+                {showShellModuleLifecycle && (
+                  <div data-integration-slot="module_lifecycle" className="divide-y divide-line empty:hidden">
+                    <ModuleLifecycleManagementRow ctl={lifecycleCtl} />
+                  </div>
+                )}
+                {showShellContributions && (
+                  <div data-integration-slot="contributions" className="divide-y divide-line empty:hidden">
+                    <FeatureContributionsRow
+                      contributions={model?.contributions}
+                      inactive={Boolean(model?.moduleOff || (lifecycleCtl.lifecycle && !lifecycleCtl.lifecycle.loaded))}
+                      defaultOpen={contributionsDefaultOpen}
+                    />
+                  </div>
+                )}
+                {slots.lifecycle && (
+                  <div data-integration-slot="lifecycle" className="divide-y divide-line empty:hidden">
+                    {slots.lifecycle}
+                  </div>
+                )}
+                {showBrowserDisplay && webModuleDescriptor && (
+                  <div data-integration-slot="browser_display" className="divide-y divide-line empty:hidden">
+                    <BrowserDisplayRow descriptor={webModuleDescriptor} />
+                  </div>
+                )}
+              </Group>
             </div>
           )}
           {slots.danger}
@@ -400,8 +449,8 @@ export function LastChannelEvent({ detail }: { detail: ChannelDetail | null }) {
     : null;
 }
 
-export function ProjectedStatus({ projection, channel }: { projection: ProjectedDetail; channel?: ChannelDetail | null }) {
-  const status = projectionStatus(projection.detail.item.availability, projection.detail.item.ref);
+export function IntegrationStatus({ status, channel }: { status: IntegrationDetailModel["status"]; channel?: ChannelDetail | null }) {
+  if (!status) return null;
   return (
     <>
       <span aria-hidden className={cx("size-1.5 shrink-0 rounded-full", CONN_DOT[status.tone])} />
@@ -426,19 +475,26 @@ export function ConnectorReadError({ error, onRetry, loading = false }: { error:
   );
 }
 
-export function BuiltinMark({ id, channel }: { id: string; channel?: ChannelDetail | null }) {
+export function BuiltinMark({ id, channel, moduleId, muted = false }: { id: string; channel?: ChannelDetail | null; moduleId?: string; muted?: boolean }) {
   if (channel) return <ChannelMark c={channel} size={44} />;
   const brand = connectorBrand(id === "feishu-bot" ? "lark" : id);
   if (brand) {
     return (
-      <span className="flex size-11 shrink-0 items-center justify-center rounded-card bg-surface shadow-hairline">
+      <span className={cx("flex size-11 shrink-0 items-center justify-center rounded-card bg-surface shadow-hairline", muted && "opacity-60")}>
         <BrandMark brand={brand} size={44} fit="tile" />
       </span>
     );
   }
-  const icon = id === "mail" ? "mail" : id === "imessage" || id === "lark" ? "chat" : id === "feishu-bot" ? "send" : "link";
+  const icon = moduleId
+    ? builtinModuleIcon(moduleId)
+    : id === "mail" ? "mail" : id === "imessage" || id === "lark" ? "chat" : id === "feishu-bot" ? "send" : "link";
   return (
-    <span className="flex size-11 shrink-0 items-center justify-center rounded-card bg-accent-tint text-accent-ink">
+    <span
+      className={cx(
+        "flex size-11 shrink-0 items-center justify-center rounded-card",
+        muted ? "bg-inset text-ink-3 shadow-hairline" : "bg-accent-tint text-accent-ink",
+      )}
+    >
       <Icon name={icon} size={20} />
     </span>
   );
@@ -481,6 +537,7 @@ export function openSettingsTarget(
     onSettings(url, manager);
     return;
   }
+  if (url.startsWith("/settings?")) return navigate(url);
   const parsed = settingsTarget(url);
   if (!parsed) return;
   navigate(settingsHref(parsed.tab, parsed.sub, false, manager) + (parsed.anchor ? `#${parsed.anchor}` : ""));

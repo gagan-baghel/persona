@@ -1,0 +1,11 @@
+--- a/build.zig
++++ b/build.zig
+@@ -235 +235 @@
+-        b.getInstallStep().dependOn(&b.addInstallLibFile(
++        const install_static = b.addInstallLibFile(
+@@ -238 +238,4 @@
+-        ).step);
++        );
++        b.getInstallStep().dependOn(&install_static.step);
++        b.step("install-vt-static", "Install only the upstream static VT archive")
++            .dependOn(&install_static.step);

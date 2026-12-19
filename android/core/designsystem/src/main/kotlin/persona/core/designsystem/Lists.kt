@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.ui.draw.rotate
@@ -22,8 +23,12 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -87,6 +92,8 @@ fun JSectionHeader(
     open: Boolean? = null,
     /** The [count] in a capsule of this state's tone (the To-dos list's sections, #3712, as iOS `CountBadge`); none: quiet digits. */
     countTone: Status? = null,
+    /** Semantic tone for the heading title and (when [countTone] is null) its count capsule, e.g. [Tone.Danger] for Overdue (#23786). */
+    tone: Tone? = null,
     /** [trailing] is the fold's own action word ("Expand" / "Collapse"): while the header folds ([onClick] and [open]),
      *  TalkBack hears it from the state and click label, so the visible word is not read a second time (#4120). */
     trailingIsFoldAction: Boolean = false,
@@ -107,6 +114,8 @@ fun JSectionHeader(
             start = if (style == AppStyle.Brief) 0.dp else 4.dp.dense, end = if (style == AppStyle.Brief) 0.dp else 4.dp.dense)
         .heightIn(min = if (leading != null) 48.dp else 0.dp)
         .semantics { heading(); fold?.let { stateDescription = it.state } }
+    val headerTone = tone?.let { palette.tone(it) }
+    val capsuleTone = countTone?.let { palette.status(it) } ?: headerTone
     @Composable
     fun leadingContent() {
         leading?.let { it(); Spacer(Modifier.width(Tokens.Space.xs)) }
@@ -114,8 +123,9 @@ fun JSectionHeader(
             JIcon(PhIcons.CaretRight, null, size = Tokens.Space.m, tint = palette.ink3, modifier = Modifier.rotate(if (open) 90f else 0f))
             Spacer(Modifier.width(Tokens.Space.xs))
         }
-        if (status != null && style == AppStyle.Board) {
-            Box(Modifier.size(10.dp).clip(RoundedCornerShape(2.dp)).background(palette.status(status).dot))
+        val markerDot = status?.let { palette.status(it).dot } ?: headerTone?.dot
+        if (markerDot != null && style == AppStyle.Board) {
+            Box(Modifier.size(10.dp).clip(RoundedCornerShape(2.dp)).background(markerDot))
             Spacer(Modifier.width(8.dp.dense))
         }
     }
@@ -124,17 +134,21 @@ fun JSectionHeader(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 title, style = titleStyle,
-                color = if (muted) palette.ink3 else if (sub || style == AppStyle.Glass) palette.ink2 else palette.ink,
+                color = when {
+                    muted -> palette.ink3
+                    headerTone != null -> headerTone.text
+                    sub || style == AppStyle.Glass -> palette.ink2
+                    else -> palette.ink
+                },
                 maxLines = if (wrap) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
             count?.let {
                 Spacer(Modifier.width(Tokens.Space.sm))
-                if (countTone == null) Text("$it", style = PersonaTheme.type.micro, color = palette.ink3)
+                if (capsuleTone == null) Text("$it", style = PersonaTheme.type.micro, color = palette.ink3)
                 else {
-                    val tone = palette.status(countTone)
-                    Text("$it", style = PersonaTheme.type.micro.copy(fontWeight = FontWeight.SemiBold), color = tone.text, maxLines = 1,
-                        modifier = Modifier.clip(CircleShape).background(tone.tint)
+                    Text("$it", style = PersonaTheme.type.micro.copy(fontWeight = FontWeight.SemiBold), color = capsuleTone.text, maxLines = 1,
+                        modifier = Modifier.clip(CircleShape).background(capsuleTone.tint)
                             .padding(horizontal = SectionHeaderTokens.countPadding, vertical = SectionHeaderTokens.countPaddingVertical))
                 }
             }
@@ -180,7 +194,7 @@ fun JSectionHeader(
         fun Dp.toPxInt() = with(density) { this@toPxInt.toPx() }.roundToInt()
         val fullTitleWidth = textWidth(title, titleStyle) + (count?.let {
             Tokens.Space.sm.toPxInt() + textWidth("$it", countStyle) +
-                if (countTone != null) SectionHeaderTokens.countPadding.toPxInt() * 2 else 0
+                if (capsuleTone != null) SectionHeaderTokens.countPadding.toPxInt() * 2 else 0
         } ?: 0)
         val ordinaryWidth = (if (trailing != null || action != null) Tokens.Space.s.toPxInt() else 0) +
             (trailing?.let { textWidth(it, trailingStyle) } ?: 0) +
@@ -256,6 +270,8 @@ fun JGroupItem(
     separate: Boolean = false,
     holder: Status? = null,
     grouped: Boolean = false,
+    dividerInset: Dp? = null,
+    showTopDivider: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val palette = PersonaTheme.palette
@@ -276,15 +292,21 @@ fun JGroupItem(
                 Modifier.fillMaxWidth().clip(shape).background(if (grouped && palette.dark) palette.surfaceOpaque else palette.surface)
                     .then(if (separate) Modifier.border(1.dp, Brush.verticalGradient(listOf(palette.strokeTop, palette.strokeBottom)), shape) else Modifier)
                     .drawBehind {
-                        if (!separate && position.first) drawLine(palette.strokeTop.copy(alpha = 0.6f), Offset(radius.toPx(), 0f), Offset(size.width - radius.toPx(), 0f), 1.dp.toPx())
-                        if (!separate && !position.first) drawLine(palette.line, Offset(16.dp.toPx(), 0f), Offset(size.width - 16.dp.toPx(), 0f), 1.dp.toPx())
+                        if (!separate && position.first) {
+                            // The top highlight runs round the corners and fades down them, as a separate card's edge does. A
+                            // straight line stopped where the corners begin and read as a stray divider over the card.
+                            val r = radius.toPx()
+                            val edge = Brush.verticalGradient(listOf(palette.strokeTop.copy(alpha = 0.6f), palette.strokeTop.copy(alpha = 0f)), endY = r)
+                            clipRect(bottom = r) { drawOutline(shape.createOutline(size, layoutDirection, this), edge, style = Stroke(1.dp.toPx())) }
+                        }
+                        if (!separate && !position.first && showTopDivider) drawLine(palette.line, Offset((dividerInset ?: 16.dp).toPx(), 0f), Offset(size.width - 16.dp.toPx(), 0f), 1.dp.toPx())
                     },
                 content = content,
             )
             AppStyle.Brief -> Column(
                 Modifier.fillMaxWidth()
                     .then(if (separate) Modifier.clip(shape).background(palette.surface) else Modifier)
-                    .drawBehind { if (!separate && !position.first) drawLine(palette.line, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) },
+                    .drawBehind { if (!separate && !position.first && showTopDivider) drawLine(palette.line, Offset(dividerInset?.toPx() ?: 0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) },
                 content = content,
             )
             AppStyle.Board -> if (separate) Column(
@@ -299,7 +321,7 @@ fun JGroupItem(
                         drawLine(palette.line, Offset(0f, 0f), Offset(0f, size.height), w)
                         drawLine(palette.line, Offset(size.width - w, 0f), Offset(size.width - w, size.height), w)
                         if (position.first) drawLine(palette.line, Offset(0f, w / 2), Offset(size.width, w / 2), w)
-                        else drawLine(palette.line, Offset(14.dp.toPx(), 0f), Offset(size.width, 0f), w)
+                        else if (showTopDivider) drawLine(palette.line, Offset((dividerInset ?: 14.dp).toPx(), 0f), Offset(size.width, 0f), w)
                         if (position.last) drawLine(palette.line, Offset(0f, size.height - w / 2), Offset(size.width, size.height - w / 2), w)
                     },
                 content = content,
@@ -325,6 +347,12 @@ val rowPadding: Dp @Composable get() = when (PersonaTheme.style) { AppStyle.Glas
 
 /** The space between a [JRow]'s leading slot and its title. */
 private val RowLeadingGap = 14.dp
+
+/** Upper bound for a [JRow] trailing [value] so long values (e.g. build versions) do not stretch across wide rows. */
+private val RowValueMaxWidth = 180.dp
+
+/** Minimum share of the body+value space reserved for a [JRow]'s title column when its content needs it. */
+private const val RowMinBodyFraction = 0.55f
 
 /**
  * Where a [JRow]'s title starts behind a leading icon of the default size. A line hung under such a row (a state and
@@ -365,13 +393,30 @@ fun JRow(
     titleLines: Int = 1,
 ) {
     val palette = PersonaTheme.palette
-    RowFrame(modifier, onClick, onLongClick, null, enabled, selected, value, trailing, chevron, changingValue, role) {
-        if (leading != null) { leading(); Spacer(Modifier.width(RowLeadingGap)) }
-        else if (leadingIcon != null) {
+    val leadingSlot: (@Composable RowScope.() -> Unit)? = when {
+        leading != null -> ({ leading(); Spacer(Modifier.width(RowLeadingGap)) })
+        leadingIcon != null -> ({
             JIcon(leadingIcon, null, size = 22.dp, tint = if (destructive) palette.danger.dot else leadingIconTint ?: palette.ink2, decorative = true)
             Spacer(Modifier.width(16.dp.dense))
-        }
-        Column(Modifier.weight(1f)) {
+        })
+        else -> null
+    }
+    RowFrame(
+        modifier = modifier,
+        onClick = onClick,
+        onLongClick = onLongClick,
+        onClickLabel = null,
+        enabled = enabled,
+        selected = selected,
+        value = value,
+        trailing = trailing,
+        chevron = chevron,
+        changingValue = changingValue,
+        role = role,
+        leading = leadingSlot,
+        measureBodyIntrinsic = titleAccessory == null,
+    ) {
+        Column {
             val titleText: @Composable (Modifier) -> Unit = { m ->
                 val ink = if (destructive) palette.danger.text else palette.ink
                 if (titleLead == null) Text(title, m, style = PersonaTheme.type.body, color = ink, maxLines = titleLines, overflow = TextOverflow.Ellipsis)
@@ -413,10 +458,10 @@ fun JRow(
     role: Role = Role.Button,
     content: @Composable RowScope.() -> Unit,
 ) = RowFrame(modifier, onClick, onLongClick, onClickLabel, enabled, selected, value = null, trailing, chevron, role = role) {
-    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, content = content)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = content)
 }
 
-/** The parts every [JRow] shares; [content] is laid out first, then the value, the trailing control and the chevron. */
+/** The parts every [JRow] shares; [leading] and [content] are laid out first, then the value, the trailing control and the chevron. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RowFrame(
@@ -431,7 +476,9 @@ private fun RowFrame(
     chevron: Boolean,
     changingValue: Boolean = false,
     role: Role = Role.Button,
-    content: @Composable RowScope.() -> Unit,
+    leading: (@Composable RowScope.() -> Unit)? = null,
+    measureBodyIntrinsic: Boolean = true,
+    content: @Composable () -> Unit,
 ) {
     val palette = PersonaTheme.palette
     val style = PersonaTheme.style
@@ -445,15 +492,79 @@ private fun RowFrame(
             .stableAlpha(if (enabled) 1f else 0.45f).padding(horizontal = if (drawer) Tokens.Space.m else rowPadding, vertical = if (drawer) Tokens.Space.xs else 10.dp.dense),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        content()
-        value?.let {
-            Spacer(Modifier.width(10.dp.dense))
+        leading?.invoke(this)
+        if (value == null) {
+            Box(Modifier.weight(1f), propagateMinConstraints = true) { content() }
+        } else {
             val valueStyle = if (style == AppStyle.Board) PersonaTheme.type.micro.copy(fontSize = androidx.compose.ui.unit.TextUnit(14f, androidx.compose.ui.unit.TextUnitType.Sp)) else PersonaTheme.type.callout
-            if (changingValue) JChangingText(it, style = valueStyle, color = palette.ink3, modifier = Modifier.widthIn(max = 180.dp))
-            else Text(it, style = valueStyle, color = palette.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp))
+            RowBodyAndValue(
+                modifier = Modifier.weight(1f),
+                gap = 10.dp.dense,
+                maxValueWidth = RowValueMaxWidth,
+                measureBodyIntrinsic = measureBodyIntrinsic,
+                body = content,
+            ) {
+                if (changingValue) JChangingText(value, style = valueStyle, color = palette.ink3)
+                else Text(value, style = valueStyle, color = palette.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         trailing?.let { Spacer(Modifier.width(10.dp.dense)); it() }
         if (chevron) { Spacer(Modifier.width(6.dp.dense)); JIcon(PhIcons.CaretRight, null, size = 16.dp, tint = palette.ink3) }
+    }
+}
+
+/**
+ * Lays out a [JRow]'s title/subtitle [body] beside its trailing [value] so a long value cannot crush the title on narrow
+ * screens: [body] keeps at least [RowMinBodyFraction] of the shared width when its content needs it, while a short
+ * title without a subtitle still lets [value] use the remaining room up to [maxValueWidth].
+ */
+@Composable
+private fun RowBodyAndValue(
+    modifier: Modifier,
+    gap: Dp,
+    maxValueWidth: Dp,
+    measureBodyIntrinsic: Boolean,
+    body: @Composable () -> Unit,
+    value: @Composable () -> Unit,
+) {
+    Layout(
+        content = {
+            body()
+            value()
+        },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val bodyMeasurable = measurables[0]
+        val valueMeasurable = measurables[1]
+        val gapPx = gap.roundToPx()
+        val hardMaxValuePx = maxValueWidth.roundToPx()
+        if (!constraints.hasBoundedWidth) {
+            val valuePlaceable = valueMeasurable.measure(Constraints(maxWidth = hardMaxValuePx, maxHeight = constraints.maxHeight))
+            val bodyPlaceable = bodyMeasurable.measure(Constraints(maxHeight = constraints.maxHeight))
+            val width = bodyPlaceable.width + gapPx + valuePlaceable.width
+            val height = maxOf(bodyPlaceable.height, valuePlaceable.height)
+            return@Layout layout(width, height) {
+                bodyPlaceable.placeRelative(0, (height - bodyPlaceable.height) / 2)
+                valuePlaceable.placeRelative(bodyPlaceable.width + gapPx, (height - valuePlaceable.height) / 2)
+            }
+        }
+        val totalWidth = constraints.maxWidth
+        val available = (totalWidth - gapPx).coerceAtLeast(0)
+        val minBodyShare = (available * RowMinBodyFraction).roundToInt()
+        val reservedBody = if (measureBodyIntrinsic) {
+            bodyMeasurable.maxIntrinsicWidth(Constraints.Infinity).coerceAtMost(minBodyShare)
+        } else {
+            minBodyShare
+        }
+        val valueMax = (available - reservedBody).coerceIn(0, hardMaxValuePx)
+        val valuePlaceable = valueMeasurable.measure(Constraints(maxWidth = valueMax, maxHeight = constraints.maxHeight))
+        val bodyWidth = (available - valuePlaceable.width).coerceAtLeast(0)
+        val bodyPlaceable = bodyMeasurable.measure(Constraints(minWidth = bodyWidth, maxWidth = bodyWidth, maxHeight = constraints.maxHeight))
+        val height = maxOf(bodyPlaceable.height, valuePlaceable.height)
+        layout(totalWidth, height) {
+            bodyPlaceable.placeRelative(0, (height - bodyPlaceable.height) / 2)
+            valuePlaceable.placeRelative(totalWidth - valuePlaceable.width, (height - valuePlaceable.height) / 2)
+        }
     }
 }
 
@@ -468,8 +579,8 @@ fun JSwitchRow(
     enabled: Boolean = true,
     /** Lines the subtitle may take before it ends in an ellipsis; a line that must be read in full passes [Int.MAX_VALUE]. */
     subtitleLines: Int = 2,
-    /** Lines the title may take before it ends in an ellipsis; labels that must remain readable pass more than one. */
-    titleLines: Int = 1,
+    /** Lines the title may take before it ends in an ellipsis; switch rows default to two lines so narrow screens do not truncate setting labels. */
+    titleLines: Int = 2,
 ) = JRow(title, modifier, subtitle, leadingIcon, value = null, onClick = { onCheckedChange(!checked) }, chevron = false, enabled = enabled,
     subtitleLines = subtitleLines, titleLines = titleLines, trailing = { JSwitch(checked, null, enabled = enabled) }, role = Role.Switch)
 
@@ -676,19 +787,26 @@ fun JCodeBlock(
     modifier: Modifier = Modifier,
     maxLines: Int = Int.MAX_VALUE,
     small: Boolean = false,
+    scrollHorizontally: Boolean = false,
     onTextLayout: (androidx.compose.ui.text.TextLayoutResult) -> Unit = {},
     header: (@Composable () -> Unit)? = null,
 ) {
     val palette = PersonaTheme.palette
-    val shape = RoundedCornerShape(if (PersonaTheme.style == AppStyle.Board) 6.dp.corner else 14.dp.corner)
-    val box = Modifier.fillMaxWidth().clip(shape).background(if (PersonaTheme.style == AppStyle.Brief) palette.background else palette.sunken)
-        .then(if (PersonaTheme.style == AppStyle.Brief) Modifier.border(1.dp, palette.line, shape) else Modifier)
+    val shape = RoundedCornerShape(when (PersonaTheme.style) {
+        AppStyle.Board -> 6.dp.corner
+        AppStyle.Brief -> RichTextTokens.briefCodeRadius.corner
+        AppStyle.Glass -> 14.dp.corner
+    })
+    val box = Modifier.fillMaxWidth().clip(shape).background(palette.codeSurface)
+        .then(if (palette.codeBorder.alpha > 0f) Modifier.border(RichTextTokens.codeBorder, palette.codeBorder, shape) else Modifier)
     val inset = 14.dp.dense
+    val scroll = if (scrollHorizontally) Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()) else Modifier
     val text: @Composable (Modifier) -> Unit = { m ->
         SelectableOnItsOwn {
             Text(
-                code, style = if (small) PersonaTheme.type.codeSmall else PersonaTheme.type.code, color = palette.ink, maxLines = maxLines, overflow = TextOverflow.Ellipsis,
-                onTextLayout = onTextLayout, modifier = m.padding(inset),
+                code, style = if (small) PersonaTheme.type.codeSmall else PersonaTheme.type.code, color = palette.ink,
+                maxLines = maxLines, softWrap = !scrollHorizontally, overflow = TextOverflow.Ellipsis,
+                onTextLayout = onTextLayout, modifier = m.then(scroll).padding(inset),
             )
         }
     }

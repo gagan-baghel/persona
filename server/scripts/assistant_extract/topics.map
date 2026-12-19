@@ -1,0 +1,133 @@
+# The conversation topics component's mappings (internal/assistant/topics, #7891): a conversation's topic board, its
+# organization by the model after settled turns, its routes, the topics' section of <persona-context> and their
+# compaction recovery entry, and the topic summaries of the conversation list. Replay it from server/ on the commit
+# before the move, after the three preparation commits (keep the topics' reads of to-do and direction state in root
+# files of their own; ask the root for values where the topics read its settings and to-dos, which also puts the
+# history-not-ready check in topics_wire.go; give the tests that need no Service a file of their own):
+#   go run ./scripts/assistant_extract -tests -export-members \
+#     -set conversation_topics.go,conversation_topics_context.go,conversation_topics_evidence.go,conversation_topics_list.go,conversation_topics_routes.go,conversation_topics_worker.go,conversation_topics_unit_test.go \
+#     -state conversationTopicEvents,conversationTopicWorkers,conversationTopicJSON -field zztopics \
+#     -to internal/assistant/topics \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/topics.map rewrite
+# Then the hand edits, which the move's commit lists: s.zztopics.X becomes s.topics().X (topics_wire.go makes the
+# component on first use, with its Host adapter, and the Service's field is the atomic pointer topicsComponent);
+# topics/host.go (the package doc, the layer, the Host over platform.Base and platform.Routes, and LogicalStore, the
+# root's logicalConversationStore method for method, which the Host's history reads take); the two Host methods for
+# the ident lines below that name c.host; topics/shared.go and topics/shared_test.go (the copies below);
+# topics/hooks.go (the worker book and the model the root's tests set and read: WorkersState and SetJSONModel), with
+# conversationTopicJSONModel renamed JSONModel, the type SetJSONModel takes (the codemod exports only what the rest of
+# the package uses, and the root names no such type); the parameter of TodoViews in topics_wire.go and one test's
+# local variable, renamed so they do not shadow the package; and the five names profile.go uses, which keep one-line
+# root forwarders in topics_wire.go so profile.go does not change.
+# A later hand commit keeps the component's surface to what root production code uses: it takes the names the export
+# lines under "What the root's integration tests use" give (all but ModelTopic) back to their root names, and gives
+# the root's tests one-line wrappers in topics/hooks.go under the same names, except where production code selects the
+# plain name for something else: ResolveTopics, TopicsFromRequest, ScheduleTopics, TopicsBackoffActive,
+# TopicMaterials and TopicsMaxTokens. Those hooks go as the tests that use them move into the component.
+#
+# What stays in the root, and why:
+# - The topics' reads of the to-do clusters' and the direction's state (conversation_topics_todo_routes.go,
+#   conversation_topics_todo_worker.go, conversation_topics_todo_context.go): which machine a request's conversation
+#   runs on, whether a board outlives its conversation, the linked to-dos' views and journeys, whether a linked to-do
+#   is open, and the track a compaction recovery hook belongs to. The component asks them through its Host.
+# - What the topics read of the settings and the spaces, and which history errors mean "not ready yet", which reads
+#   the root's logical refusals (topics_wire.go).
+# - The root's integration tests of the topics, which build a Service.
+#
+# The root forwarders the move keeps in topics_wire.go, each a follow-up: attachConversationTopicSummaries,
+# conversationTopicsFilterNeedsAction, errConversationTopicsUnavailable, filterConversationsByTopics and
+# writeConversationTopicError, for profile.go (Settings v2), which compiles unchanged. They go once profile.go can name
+# the component. LogicalStore goes once the root's logicalConversationStore moves to a package both can name.
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host id AssistantID
+host conversationTopicBoardPersistent Persistent
+host conversationTopicLauncher Launcher
+host conversationTopicNoteSpace NoteSpace
+host conversationTopicRequestMachine RequestMachine
+host conversationTopicTodoJourney TodoJourney
+host conversationTopicTodoOpen TodoOpen
+host conversationTopicTodoViews TodoViews
+host conversationTopicsAutoOn AutoOn
+host conversationTopicsContextOn ContextOn
+host conversationTopicsRecoverySpace RecoverySpace
+
+# Root objects: the reply's language and the request's role from their packages, the component's own copies
+# (shared.go names the root file each copies), the Host's history store, and two root rules the Host answers.
+ident answerLanguage answerlang.Of github.com/nwverse/persona/server/internal/assistant/answerlang
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident randomHex randomHex
+ident sessionEngineAgent sessionEngineAgent
+ident validSessionID validSessionID
+ident logicalConversationStore LogicalStore
+ident isConversationTopicHistoryNotReady c.host.HistoryNotReady
+ident withRequestDeviceMemo c.host.WithRequestDeviceMemo
+
+# The moved tests' helpers, copied into shared_test.go.
+ident conversationTopicRow conversationTopicRow
+ident conversationTopicTestAt conversationTopicTestAt
+
+# What the rest of the package uses of the set, under the component's names.
+export attachConversationTopicSummaries AttachSummaries
+export conversationTopicRoutes Routes
+export conversationTopicsFilterNeedsAction FilterNeedsAction
+export conversationTopicsItems ItemsChanged
+export conversationTopicsRecoveryEntry RecoveryEntry
+export conversationTopicsSection Section
+export conversationTopicsTurnSettled TurnSettled
+export errConversationTopicsUnavailable ErrUnavailable
+export filterConversationsByTopics FilterConversations
+export writeConversationTopicError WriteError
+export conversationTopicContextStore ContextStore
+export conversationTopicsContextTimeout ContextTimeout
+export readPhysicalLogicalConversation ReadPhysicalLogicalConversation
+
+# The record types the root's integration tests name, exported under their root names, so the domain rules
+# (TestDomainLayers, app-exported-record) pair each with the type it was at the merge base and carry it as moved.
+export conversationTopicBackoff ConversationTopicBackoff
+export conversationTopicHistory ConversationTopicHistory
+export conversationTopicMaterial ConversationTopicMaterial
+export conversationTopicModelInput ConversationTopicModelInput
+export conversationTopicModelResult ConversationTopicModelResult
+export conversationTopicResolved ConversationTopicResolved
+export conversationTopicWorkerBook ConversationTopicWorkerBook
+
+# What the root's integration tests use of the set, under the names the move gives them (see the later commit above).
+export applyConversationTopicsItemsSnapshot ApplyItemsSnapshot
+export commitConversationTopicFailure CommitFailure
+export conversationTopicBackoffDelay BackoffDelay
+export conversationTopicErrorBackoffBase ErrorBackoffBase
+export conversationTopicErrorBackoffMax ErrorBackoffMax
+export conversationTopicFailureSignature FailureSignature
+export conversationTopicFailureWriteTimeout FailureWriteTimeout
+export conversationTopicIDMaxRunes IDMaxRunes
+export conversationTopicInitialWindowSeqs InitialWindowSeqs
+export conversationTopicItemRunes ItemRunes
+export conversationTopicJobKey JobKey
+export conversationTopicMaterials Materials
+export conversationTopicMaxTokens MaxTokens
+export conversationTopicModelTopic ModelTopic
+export conversationTopicNotReadyBackoffBase NotReadyBackoffBase
+export conversationTopicNotReadyMaxRetries NotReadyMaxRetries
+export conversationTopicPausedBackoffMax PausedBackoffMax
+export conversationTopicProofFromItems ProofFromItems
+export conversationTopicRefMaxRunes RefMaxRunes
+export conversationTopicResolutionMaxRunes ResolutionMaxRunes
+export conversationTopicTitleMaxRunes TitleMaxRunes
+export conversationTopicsAllUserOverridesAtLimit AllUserOverridesAtLimit
+export conversationTopicsBackoffActive BackoffActive
+export conversationTopicsClearBackoff ClearBackoff
+export conversationTopicsFromRequest FromRequest
+export conversationTopicsRecordError RecordError
+export conversationTopicsRecordTransient RecordTransient
+export newConversationTopicSourceIndex NewSourceIndex
+export organizeConversationTopics Organize
+export organizeConversationTopicsWithOptions OrganizeWithOptions
+export readConversationTopicHistory ReadHistory
+export reconcileConversationTopicsWithRemovals ReconcileWithRemovals
+export resolveConversationTopics Resolve
+export sanitizeConversationTopicProposals SanitizeProposals
+export scheduleConversationTopics Schedule

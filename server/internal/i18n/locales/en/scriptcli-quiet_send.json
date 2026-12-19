@@ -1,0 +1,8 @@
+{
+  "from_session_pair": "--from-machine and --from-session must be non-empty and supplied together",
+  "id_required": "exactly one non-empty conversation id",
+  "invalid_flags": "invalid arguments: {reason}",
+  "text_required": "--text <msg|-> is required and must be non-empty",
+  "text_too_long": "text exceeds 4000 characters",
+  "usage": "usage: personad quiet-send <conversation-id> --text <msg|-> [--from-title <label>] [--from-machine <machine-id> --from-session <session-id>] [--idempotency-key <key>]\n  exit: 0 kept (receipt JSON printed), 1 failed, 2 usage / invalid, 4 unavailable, 130 interrupted"
+}

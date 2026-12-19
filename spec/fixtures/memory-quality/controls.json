@@ -1,0 +1,73 @@
+{
+  "cases": [
+    {
+      "name": "independent memory quality settings",
+      "expected": {
+        "definition": "MemoryQualitySettings",
+        "value": {
+          "quality_report": true,
+          "task_outcome_evidence": true,
+          "preference_source_evidence": true,
+          "weighted_lexical_ranking": false,
+          "unique_project_alias": true,
+          "repeat_memory_cooldown": true,
+          "style_regression_gate": false,
+          "budget_fairness": true
+        }
+      }
+    },
+    {
+      "name": "aggregate memory quality report",
+      "expected": {
+        "definition": "MemoryQualityReport",
+        "value": {
+          "schema_version": 1,
+          "total_injections": 4,
+          "labeled_injections": 3,
+          "unlabeled_injections": 1,
+          "useful": 2,
+          "unused": 1,
+          "wrong": 0,
+          "contradictory": 0,
+          "total_injection_bytes": 1600,
+          "label_coverage": 0.75,
+          "hit_rate": 0.6666666666666666,
+          "unused_rate": 0.3333333333333333,
+          "pollution_rate": 0,
+          "bytes_per_useful": 800,
+          "outcome_tasks": 4,
+          "outcome_successful": 3,
+          "outcome_proxy": 0.75
+        }
+      }
+    },
+    {
+      "name": "enabled memory quality report response",
+      "expected": {
+        "definition": "MemoryQualityReportResponse",
+        "value": {
+          "enabled": true,
+          "report": {
+            "schema_version": 1,
+            "total_injections": 4,
+            "labeled_injections": 3,
+            "unlabeled_injections": 1,
+            "useful": 2,
+            "unused": 1,
+            "wrong": 0,
+            "contradictory": 0,
+            "total_injection_bytes": 1600,
+            "label_coverage": 0.75,
+            "hit_rate": 0.6666666666666666,
+            "unused_rate": 0.3333333333333333,
+            "pollution_rate": 0,
+            "bytes_per_useful": 800,
+            "outcome_tasks": 4,
+            "outcome_successful": 3,
+            "outcome_proxy": 0.75
+          }
+        }
+      }
+    }
+  ]
+}

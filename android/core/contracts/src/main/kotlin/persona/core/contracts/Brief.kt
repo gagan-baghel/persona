@@ -1,5 +1,7 @@
 package persona.core.contracts
 
+import persona.core.contracts.generated.TodoCardLink
+import persona.core.contracts.generated.TodoCardLinkKind
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -27,6 +29,8 @@ data class BriefRow(
     val recommend: String? = null,
     val machineId: String? = null,
     val sessionId: String? = null,
+    val evidenceLink: String? = null,
+    val links: List<TodoCardLink>? = null,
 ) {
     val isDecision: Boolean get() = outcome?.trim() == "decide"
     val take: BriefTake? get() = when {
@@ -116,7 +120,13 @@ private fun briefRow(body: JsonObject): BriefRow? {
     val id = body.text("id")?.takeIf(String::isNotBlank) ?: return null
     return BriefRow(id, body.text("title").orEmpty(), body.text("detail"), body.text("from"), body.long("waited_s") ?: 0,
         (body["nudged"] as? JsonPrimitive)?.contentOrNull == "true", body.text("asked_at"), body.text("verdict"),
-        body.text("outcome"), body.text("recommend"), body.text("machine_id"), body.text("session_id"))
+        body.text("outcome"), body.text("recommend"), body.text("machine_id"), body.text("session_id"),
+        body.text("evidence_link"), (body["links"] as? JsonArray)?.mapNotNull { raw ->
+            val link = raw as? JsonObject ?: return@mapNotNull null
+            val url = link.text("url") ?: return@mapNotNull null
+            TodoCardLink(label = link.text("label").orEmpty(), url = url,
+                kind = link.text("kind")?.let(TodoCardLinkKind::of))
+        })
 }
 
 /** Decode only this item's brief body; another kind never gets a synthetic card. */

@@ -1,3 +1,3 @@
-用户刚在 App 里开了一个编程 Agent，下面「第一句话」是交给它的活。判断这件活属于下面哪个主管负责的方向。
-只回一个 JSON 对象：{"leader":""}
-- leader：这件活明显属于某个主管的方向，就照抄那个主管的 id；说不准、都不沾边、或者只是一次性的小事，留空（交给主对话）。
+The user just started a coding Agent in the App, and "First message" below is the work handed to it. Decide which supervisor's direction this work belongs to.
+Reply with only one JSON object: {"leader":""}
+- leader: if the work clearly belongs to a supervisor's direction, copy that supervisor's id; if it is unclear, unrelated to all of them, or only a one-off small task, leave it empty (hand it to the main conversation).

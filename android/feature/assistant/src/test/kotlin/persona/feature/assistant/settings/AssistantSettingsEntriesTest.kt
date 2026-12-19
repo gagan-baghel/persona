@@ -131,4 +131,38 @@ class AssistantSettingsEntriesTest {
         assertEquals(true, conversations.assistant.value.recentTaskChats)
         assertEquals(emptyList<OutboxMessage>(), conversations.outbox.value)
     }
+
+    @Test fun directRepositoriesAndSkillsRoutesOpenTheirDedicatedScreens() {
+        val conversations = Conversations()
+        var backCalls = 0
+        val trackingNavigator = object : Navigator {
+            override fun navigate(key: NavKey) = Unit
+            override fun back() { backCalls++ }
+            override fun selectTab(tab: AppTab) = Unit
+        }
+        val config = AssistantConfig(manager = "assistant", launcher = "claude", timezone = "Asia/Shanghai")
+        val management = AssistantSettingsManagerTest.Hub(mutableMapOf("assistant" to config))
+        var route by mutableStateOf<NavKey>(AssistantRepositoriesRoute)
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                val scope = rememberCoroutineScope()
+                val host = AssistantHostBindings("test/settings", management, drafts, scope, null, emptyList(), conversations, conversations, { _, _ -> })
+                CompositionLocalProvider(LocalManagerRoster provides roster, LocalAssistantHost provides host) {
+                    key(route) {
+                        entryProvider<NavKey> { assistantEntries(trackingNavigator) }(route).Content()
+                    }
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("repositories-add-button").assertExists()
+        rule.onNodeWithContentDescription("返回").performClick()
+        assertEquals(1, backCalls)
+
+        rule.runOnIdle { route = AssistantSkillsRoute }
+        rule.waitForIdle()
+        rule.onNodeWithText("技能").assertExists()
+        rule.onNodeWithContentDescription("返回").performClick()
+        assertEquals(2, backCalls)
+    }
 }

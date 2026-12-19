@@ -1,14 +1,16 @@
 // Small pieces the files / Git panels and the file viewer share: a sub-view header with a back button, status
 // badges, a two-way switch, empty states, file glyphs, and a windowed list for long code / diffs.
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useCallback, useLayoutEffect, useState } from "react";
 import { gitTone } from "../../../lib/files";
+import { useSidePanelHeader } from "../../../lib/panel";
 import { cx, IconButton } from "../../../ui/atoms";
+import { PanelHeaderTitle, type PanelHeaderTitleButton } from "../../../ui/PanelHeader";
 import { t } from "../../../i18n";
-import { SegmentedTrack } from "../../../ui/Segmented";
+import { onSegmentKey, SegmentedTrack } from "../../../ui/Segmented";
 
 // Empty and FileGlyph live in their own files, so the app shell (Empty) and the palette (FileGlyph) do not carry the
 // rest of these parts on the first screen and the idle tier (#17321).
-export { Empty } from "./empty";
+export { Empty } from "../../../ui/Empty";
 export { FileGlyph } from "./file-glyph";
 
 /** A panel header whose leading square is a back button (sub-views); PanelHeader's look otherwise. */
@@ -16,6 +18,7 @@ export function BackHeader({
   title,
   subtitle,
   leading,
+  titleButton,
   actions,
   onBack,
   onClose,
@@ -23,19 +26,19 @@ export function BackHeader({
   title: React.ReactNode;
   subtitle?: React.ReactNode;
   leading?: React.ReactNode;
+  titleButton?: PanelHeaderTitleButton;
   actions?: React.ReactNode;
   onBack: () => void;
   onClose: () => void;
 }) {
+  const { expandButton } = useSidePanelHeader();
   return (
     <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3">
       {leading}
       <IconButton icon="chevronLeft" label={t("session-files-parts.back")} onClick={onBack} iconSize={16} />
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-[13.5px] font-semibold text-ink">{title}</div>
-        {subtitle && <div className="truncate text-[11.5px] text-ink-3">{subtitle}</div>}
-      </div>
+      <PanelHeaderTitle title={title} subtitle={subtitle} titleButton={titleButton} />
       {actions}
+      {expandButton}
       <IconButton icon="x" label={t("session-files-parts.close_panel")} onClick={onClose} />
     </header>
   );
@@ -76,18 +79,21 @@ export function GitDot({ letter }: { letter: string }) {
   return <span role="img" aria-label={t("session-files-parts.contains", { change: LETTER[letter] ?? t("session-files-parts.changes") })} className={cx("size-1.5 shrink-0 rounded-full", TONE[gitTone(letter)].dot)} />;
 }
 
-/** Two (or a few) ways to show the same thing; single-line labels. */
+/** Two (or a few) ways to show the same thing; single-line labels. A value picked in a radio group (#24539: not a tab
+ *  bar): one keyboard stop, Arrow keys, Home and End choose. */
 export function Segmented<T extends string>({ value, options, onChange, label }: { value: T; options: [T, string][]; onChange: (v: T) => void; label: string }) {
   return (
-    <SegmentedTrack role="tablist" label={label} className="flex h-7 shrink-0 items-center rounded-[8px] p-0.5" thumbClassName="rounded-[6px]">
-      {options.map(([v, text]) => (
+    <SegmentedTrack role="radiogroup" label={label} className="flex h-7 shrink-0 items-center rounded-[8px] p-0.5" thumbClassName="rounded-[6px]">
+      {options.map(([v, text], i) => (
         <button
           key={v}
           type="button"
-          role="tab"
-          aria-selected={v === value}
+          role="radio"
+          aria-checked={v === value}
+          tabIndex={v === value || (i === 0 && !options.some(([o]) => o === value)) ? 0 : -1}
           data-selected={v === value}
           onClick={() => onChange(v)}
+          onKeyDown={(e) => onSegmentKey(e, i, options.length, (j) => onChange(options[j]![0]))}
           className={cx(
             "relative z-[1] h-6 whitespace-nowrap rounded-[6px] px-2 text-[12px] font-medium transition-colors duration-150",
             v === value ? "text-ink" : "text-ink-3 hover:text-ink",
@@ -108,7 +114,7 @@ export function useWindow(scroller: React.RefObject<HTMLElement | null>, count: 
   const [win, setWin] = useState<[number, number]>([0, Math.min(count, 96)]);
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (!el) return;
+    if (!el || count === 0) return;
     let raf = 0;
     const STEP = 16,
       OVER = 40;
@@ -136,14 +142,29 @@ export function useWindow(scroller: React.RefObject<HTMLElement | null>, count: 
   return [Math.min(win[0], count), Math.min(win[1], count)];
 }
 
-/** A boolean kept in this browser (like the app's @AppStorage). */
-export function useStoredFlag(key: string, initial: boolean): [boolean, (v: boolean) => void] {
+/** A boolean kept in this browser (like the app's @AppStorage). Falls back safely when storage is unavailable. */
+export function useStoredFlag(key: string, initial: boolean): [boolean, (v: boolean | ((prev: boolean) => boolean)) => void] {
   const [v, setV] = useState(() => {
-    const s = localStorage.getItem(key);
-    return s === null ? initial : s === "1";
+    try {
+      const s = localStorage.getItem(key);
+      return s === null ? initial : s === "1";
+    } catch {
+      return initial;
+    }
   });
-  useEffect(() => {
-    localStorage.setItem(key, v ? "1" : "0");
-  }, [key, v]);
-  return [v, setV];
+  const set = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      setV((prev) => {
+        const value = typeof next === "function" ? next(prev) : next;
+        try {
+          localStorage.setItem(key, value ? "1" : "0");
+        } catch {
+          // private browsing / storage disabled / quota exceeded
+        }
+        return value;
+      });
+    },
+    [key],
+  );
+  return [v, set];
 }

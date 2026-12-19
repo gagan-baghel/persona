@@ -3,6 +3,8 @@ package kb
 import (
 	"fmt"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // updatePerson is a person's read-modify-write: under personMu it reads people/<id>/meta.json again, lets f change the
@@ -10,10 +12,20 @@ import (
 // and a history import noting senders, compression linking projects, an edit) each keep what the others wrote. A
 // person not on disk is create's (nil: left alone, nothing is written). f returns whether to write. It returns the
 // person as changed (as written when it wrote), nil when there was none, and whether it was written.
-func (s *Store) updatePerson(id string, manual bool, create func() *Person, f func(p *Person) bool) (*Person, bool, error) {
+func (s *Store) updatePerson(id string, manual bool, create func() *Person, f func(p *Person) bool, replay ...replayMetadataEdit) (*Person, bool, error) {
 	s.personMu.Lock()
 	defer s.personMu.Unlock()
-	p, ok := s.Person(id)
+	var p *Person
+	var ok bool
+	if len(replay) != 0 && replay[0].opID != "" {
+		var err error
+		p, ok, err = s.PersonStrict(id)
+		if err != nil {
+			return nil, false, err
+		}
+	} else {
+		p, ok = s.Person(id)
+	}
 	if !ok {
 		if create == nil {
 			return nil, false, nil
@@ -23,7 +35,7 @@ func (s *Store) updatePerson(id string, manual bool, create func() *Person, f fu
 	if !f(p) {
 		return p, false, nil
 	}
-	if err := s.putEntity(KindPerson, id, p, &p.Tagging, manual); err != nil {
+	if err := s.putEntity(KindPerson, id, p, &p.Tagging, manual, replay...); err != nil {
 		return p, false, err
 	}
 	return p, true, nil
@@ -69,36 +81,66 @@ func (e *Engine) notePersonNote(c *Chat, name, note string) {
 // WritePersonSummary renders people/<id>/summary.md from what is known (no model call): who, where, which projects,
 // and the DM's context.
 func (e *Engine) WritePersonSummary(pid string) {
-	p, ok := e.Store.Person(pid)
+	_ = e.writePersonSummary(pid)
+}
+
+func (e *Engine) writePersonSummary(pid string) error {
+	p, ok, err := e.Store.PersonStrict(pid)
+	if err != nil {
+		return err
+	}
 	if !ok || p.Status == "ignored" {
-		return
+		return nil
+	}
+	profiles, err := e.Store.readProfiles(pid)
+	if err != nil {
+		return err
 	}
 	var b strings.Builder
+	lang := e.ownerLang()
+	owner := strings.TrimSpace(e.ownerName())
+	if owner == "" {
+		owner = i18n.T(lang, "hub-kb.person_owner_fallback")
+	}
 	fmt.Fprintf(&b, "# %s\n\n", p.Name)
 	if p.Pinned != "" {
-		fmt.Fprintf(&b, "## 已确认的事实\n%s\n\n", p.Pinned)
+		fmt.Fprintf(&b, "%s\n%s\n\n", i18n.T(lang, "hub-kb.person_confirmed_facts"), p.Pinned)
 	}
 	if p.Note != "" {
 		fmt.Fprintf(&b, "%s\n\n", p.Note)
 	}
-	b.WriteString(e.Store.profilesMarkdown(pid)) // the writers' profiles, each part under its own heading (profile.go)
+	if style := SanitizeCommunicationStyle(p.CommunicationStyle); style != "" {
+		fmt.Fprintf(&b, "沟通风格：%s\n\n", style) // i18n-ignore: summary.md is read by the model
+	}
+	b.WriteString(profilesMarkdown(profiles)) // the writers' profiles, each part under its own heading (profile.go)
 	if p.Importance != "" {
-		fmt.Fprintf(&b, "重要级 %s · 与我相关性 %d · %s\n\n", p.Importance, p.Relevance, strings.Join(p.Tags, " "))
+		b.WriteString(i18n.T(lang, "hub-kb.person_relevance", i18n.Args{
+			"importance": p.Importance, "owner": owner, "relevance": p.Relevance, "tags": strings.Join(p.Tags, " "),
+		}))
+		b.WriteString("\n\n")
 	}
 	if len(p.Projects) > 0 {
-		b.WriteString("## 项目\n")
+		b.WriteString(i18n.T(lang, "hub-kb.person_projects"))
+		b.WriteString("\n")
 		for _, slug := range p.Projects {
 			if pr, ok := e.Store.Project(slug); ok {
-				fmt.Fprintf(&b, "- %s（projects/%s）%s\n", pr.Name, pr.Slug, prefixed(" — ", pr.OneLine))
+				// Keep progress on the project so each compression does not rewrite every member's summary.
+				fmt.Fprintf(&b, "- %s（projects/%s）\n", pr.Name, pr.Slug)
 			}
 		}
 		b.WriteString("\n")
 	}
 	if len(p.Chats) > 0 {
-		b.WriteString("## 会话\n")
+		b.WriteString(i18n.T(lang, "hub-kb.person_chats"))
+		b.WriteString("\n")
 		for _, cid := range p.Chats {
 			if c, ok := e.Store.Chat(cid); ok {
-				fmt.Fprintf(&b, "- %s（chats/%s，%s）%s\n", c.Name, c.ID, c.Kind, prefixed(" — ", c.OneLine))
+				oneLine := c.OneLine
+				if c.Kind == "group" {
+					// Keep the group's current progress on the chat so it does not rewrite every participant's summary.
+					oneLine = ""
+				}
+				fmt.Fprintf(&b, "- %s（chats/%s，%s）%s\n", c.Name, c.ID, c.Kind, prefixed(" — ", oneLine))
 			}
 		}
 		b.WriteString("\n")
@@ -106,11 +148,11 @@ func (e *Engine) WritePersonSummary(pid string) {
 	for _, cid := range p.Chats {
 		if c, ok := e.Store.Chat(cid); ok && (c.Kind == "dm" || c.Kind == "mail") {
 			if sum := strings.TrimSpace(e.Store.Summary(KindChat, cid)); sum != "" {
-				fmt.Fprintf(&b, "## 和我的私聊\n%s\n", strings.TrimPrefix(sum, "# "+c.Name+"\n\n"))
+				fmt.Fprintf(&b, "%s\n%s\n", i18n.T(lang, "hub-kb.person_private_chats", i18n.Args{"owner": owner}), strings.TrimPrefix(sum, "# "+c.Name+"\n\n"))
 			}
 		}
 	}
-	_ = e.Store.PutSummary(KindPerson, pid, b.String())
+	return e.Store.PutSummary(KindPerson, pid, b.String())
 }
 
 func prefixed(p, s string) string {

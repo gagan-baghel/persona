@@ -1,0 +1,12 @@
+{
+  "navigation": "セッションの移動",
+  "previous": "同じバッチの前のセッション",
+  "next": "同じバッチの次のセッション",
+  "batch": "同じバッチ · {count}",
+  "older": "過去のバッチ ({count})",
+  "derived": "派生 · {count}",
+  "derived_active": "派生 · {count}（{active} 件稼働中）",
+  "derived_todos": "関連タスク",
+  "todo": "やること",
+  "unknown_machine": "不明なコンピュータ"
+}

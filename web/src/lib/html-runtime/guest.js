@@ -11,8 +11,10 @@
   "use strict";
   const G = globalThis;
   const info = JSON.parse(H.info());
+  const bridgeEnabled = info.bridge === undefined || info.bridge === "card";
   let W = info.width;
   let Hh = info.height;
+  let hoveredNode = null;
 
   // ── nodes ──
   const HTML_ID = 1, HEAD_ID = 2, BODY_ID = 3;
@@ -93,6 +95,7 @@
     removeChild(n) {
       const i = this.childNodes.indexOf(n);
       if (i < 0) throw new Error("NotFoundError");
+      if (hoveredNode && n.contains(hoveredNode)) hoveredNode = null;
       if (connected(this)) emit(["r", n._id]);
       this.childNodes.splice(i, 1);
       n.parentNode = null;
@@ -820,7 +823,8 @@
       case "root": return (el) => el === htmlEl;
       case "scope": return (el, scope) => (scope ? el === scope : el === htmlEl);
       case "focus": case "focus-visible": case "focus-within": return (el) => document.activeElement === el;
-      case "hover": case "active": case "visited": case "target": return () => false;
+      case "hover": return (el) => !!(hoveredNode && el.contains(hoveredNode));
+      case "active": case "visited": case "target": return () => false;
       case "link": case "any-link": return (el) => el.localName === "a" && el.hasAttribute("href");
       case "required": return (el) => el.hasAttribute("required");
       case "optional": return (el) => !el.hasAttribute("required");
@@ -944,7 +948,7 @@
   function defaults(target, ev) {
     if (ev.type === "click") {
       const a = target.closest && target.closest("a[href]");
-      if (a) { const href = a.getAttribute("href"); if (/^https?:/i.test(href)) bridgeCall("open", href); return; }
+      if (a) { const href = a.getAttribute("href"); if (bridgeEnabled && /^https?:/i.test(href)) bridgeCall("open", href); return; }
       const btn = target.closest && target.closest("button,input");
       if (btn && btn.form && (btn.type === "submit" || btn.type === "image")) dispatch(btn.form, makeEvent("submit", { bubbles: true, cancelable: true }), false);
     }
@@ -1027,10 +1031,18 @@
   let bridgeSeq = 0;
   const pending = new Map();
   function bridgeCall(kind, value) {
+    if (!bridgeEnabled) return Promise.resolve(false);
     const id = ++bridgeSeq;
     return new Promise((resolve) => { pending.set(id, resolve); H.bridge(id, kind, value); });
   }
+  const personaHost = Object.freeze({
+    bridgeVersion: "1.1",
+    displayModes: Object.freeze(["inline", "side_panel", "fullscreen"]),
+    tier: "lane2a",
+    mcpAppsReady: false,
+  });
   const persona = Object.freeze({
+    host: personaHost,
     reply(text) {
       if (typeof text !== "string") return Promise.reject(new TypeError("persona.reply: text must be a string"));
       return bridgeCall("reply", text);
@@ -1039,6 +1051,16 @@
       if (typeof url !== "string") return Promise.reject(new TypeError("persona.open: url must be a string"));
       return bridgeCall("open", url);
     },
+    ...(info.bridge === "extension_action" ? {
+      invokeAction(action, payload = {}) {
+        if (typeof action !== "string") return Promise.resolve(false);
+        const id = ++bridgeSeq;
+        try {
+          if (H.action(id, action, JSON.stringify(payload))) return new Promise((resolve) => pending.set(id, resolve));
+        } catch (_) { /* values must be serializable */ }
+        return Promise.resolve(false);
+      },
+    } : {}),
   });
 
   // ── errors and the console ──
@@ -1177,25 +1199,52 @@
 
   // ── what the worker calls ──
   const scripts = [];
+  function resourceKey(name) {
+    if (!name || name.length > 4096 || name.startsWith("/")) return "";
+    return name.split("/").filter(part => part !== ".").join("/");
+  }
+  function resource(files, key) {
+    return files && key && Object.hasOwn(files, key) ? files[key] : undefined;
+  }
   const api = {
     // Parses the card; its scripts are run one at a time by run(i), each its own turn.
-    load(html) {
+    load(html, local) {
       const f = new DocumentFragment();
       parseInto(f, String(html), "", true);
       bodyEl.appendChild(f);
+      const resources = local ? JSON.parse(local) : {};
+      if (resources.styles) {
+        const linked = new Set();
+        function addSheet(link, name) {
+          const key = resourceKey(name);
+          const css = resource(resources.styles, key);
+          if (css === undefined || linked.has(key)) return;
+          linked.add(key);
+          for (const dependency of resource(resources.imports, key) || []) addSheet(link, dependency);
+          const style = document.createElement("style");
+          style.textContent = css;
+          link.parentNode.insertBefore(style, link);
+        }
+        for (const link of query(document, "link", false)) {
+          if ((link.getAttribute("rel") || "").toLowerCase() === "stylesheet") addSheet(link, link.getAttribute("href"));
+        }
+      }
       for (const s of query(document, "script", false)) {
         const type = (s.getAttribute("type") || "").trim().toLowerCase();
         if (type && !/^(text\/javascript|application\/javascript|module|text\/ecmascript)$/.test(type)) continue;
-        if (s.hasAttribute("src")) continue; // nothing loads: the script never runs
-        scripts.push(s);
+        const text = s.hasAttribute("src") ? resource(resources.scripts, resourceKey(s.getAttribute("src"))) : s.textContent;
+        if (text !== undefined) scripts.push([s, text]);
       }
-      return scripts.length;
+      return scripts.map(([script, source], index) => {
+        if (info.profile !== "extension_web" || (script.getAttribute("type") || "").trim().toLowerCase() !== "module") return null;
+        return { name: script.getAttribute("src") || `inline-${index}.mjs`, source };
+      });
     },
     run(i) {
-      const s = scripts[i];
-      if (!s) return;
+      if (!scripts[i]) return;
+      const [s, text] = scripts[i];
       document.currentScript = s;
-      try { (0, eval)(s.textContent); } catch (e) { if (isFatal(e)) throw e; reportError(e); }
+      try { (0, eval)(text); } catch (e) { if (isFatal(e)) throw e; reportError(e); }
       document.currentScript = null;
     },
     loaded() {
@@ -1220,11 +1269,71 @@
       }
       if (e.selectedIndex !== undefined && target.localName === "select") (target.options || []).forEach((o, j) => o._selectedSilently(j === e.selectedIndex));
       if (e.open !== undefined) { if (e.open) target._attrs.set("open", ""); else target._attrs.delete("open"); }
-      if (e.type === "focus") { document.activeElement = target; return; }
+      if (e.type === "focus") {
+        document.activeElement = target;
+        dispatch(target, makeEvent("focus", { bubbles: false }), true);
+        dispatch(target, makeEvent("focusin", { bubbles: true }), true);
+        return;
+      }
+      if (e.type === "blur") {
+        if (document.activeElement === target) document.activeElement = bodyEl;
+        dispatch(target, makeEvent("blur", { bubbles: false }), true);
+        dispatch(target, makeEvent("focusout", { bubbles: true }), true);
+        return;
+      }
+      if (e.type === "pointerenter" || e.type === "mouseenter") {
+        const next = target.nodeType === 1 ? target : target.parentElement;
+        const prev = hoveredNode;
+        if (!next || next === prev) return;
+        const pt = e.pointerType || "mouse";
+        const chainOf = (n) => { const list = []; for (let x = n; x && x.nodeType === 1; x = x.parentElement) list.push(x); return list; };
+        const prevChain = prev ? chainOf(prev) : [];
+        const nextChain = chainOf(next);
+        const prevSet = new Set(prevChain);
+        const nextSet = new Set(nextChain);
+        hoveredNode = next;
+        if (prev) {
+          dispatch(prev, makeEvent("pointerout", { bubbles: true, cancelable: true, relatedTarget: next, pointerType: pt }), true);
+          dispatch(prev, makeEvent("mouseout", { bubbles: true, cancelable: true, relatedTarget: next }), true);
+          for (const n of prevChain) {
+            if (nextSet.has(n)) break;
+            dispatch(n, makeEvent("pointerleave", { bubbles: false, cancelable: false, relatedTarget: next, pointerType: pt }), true);
+            dispatch(n, makeEvent("mouseleave", { bubbles: false, cancelable: false, relatedTarget: next }), true);
+          }
+        }
+        dispatch(next, makeEvent("pointerover", { bubbles: true, cancelable: true, relatedTarget: prev, pointerType: pt }), true);
+        dispatch(next, makeEvent("mouseover", { bubbles: true, cancelable: true, relatedTarget: prev }), true);
+        const entered = [];
+        for (const n of nextChain) {
+          if (prevSet.has(n)) break;
+          entered.push(n);
+        }
+        for (let i = entered.length - 1; i >= 0; i--) {
+          dispatch(entered[i], makeEvent("pointerenter", { bubbles: false, cancelable: false, relatedTarget: prev, pointerType: pt }), true);
+          dispatch(entered[i], makeEvent("mouseenter", { bubbles: false, cancelable: false, relatedTarget: prev }), true);
+        }
+        return;
+      }
+      if (e.type === "pointerleave" || e.type === "mouseleave") {
+        const prev = hoveredNode || (target.nodeType === 1 ? target : target.parentElement);
+        if (!prev) return;
+        const pt = e.pointerType || "mouse";
+        hoveredNode = null;
+        dispatch(prev, makeEvent("pointerout", { bubbles: true, cancelable: true, relatedTarget: null, pointerType: pt }), true);
+        dispatch(prev, makeEvent("mouseout", { bubbles: true, cancelable: true, relatedTarget: null }), true);
+        for (let x = prev; x && x.nodeType === 1; x = x.parentElement) {
+          dispatch(x, makeEvent("pointerleave", { bubbles: false, cancelable: false, relatedTarget: null, pointerType: pt }), true);
+          dispatch(x, makeEvent("mouseleave", { bubbles: false, cancelable: false, relatedTarget: null }), true);
+        }
+        return;
+      }
       const ev = makeEvent(e.type, { bubbles: e.type !== "toggle", cancelable: e.type === "click" || e.type === "keydown" || e.type === "submit" });
       for (const k of ["key", "shiftKey", "ctrlKey", "altKey", "metaKey"]) if (e[k] !== undefined) ev[k] = e[k];
-      if (e.type === "click") { ev.button = 0; ev.detail = 1; ev.clientX = 0; ev.clientY = 0; }
-      if (e.type === "keydown") ev.code = e.key && e.key.length === 1 ? "Key" + e.key.toUpperCase() : e.key;
+      if (e.type === "click") { ev.button = typeof e.button === "number" ? e.button : 0; ev.detail = 1; ev.clientX = 0; ev.clientY = 0; }
+      if (e.type === "keydown") {
+        ev.code = typeof e.code === "string" && e.code ? e.code : (e.key && e.key.length === 1 ? "Key" + e.key.toUpperCase() : e.key);
+        ev.repeat = !!e.repeat;
+      }
       dispatch(target, ev, true);
     },
     fire(id) {
@@ -1234,9 +1343,9 @@
       else timers.delete(id);
       try { t.fn.apply(G, t.frame ? [H.now()] : t.args); } catch (e) { if (isFatal(e)) throw e; reportError(e); }
     },
-    settle(id, ok) {
+    settle(id, ok, result) {
       const r = pending.get(id);
-      if (r) { pending.delete(id); r(!!ok); }
+      if (r) { pending.delete(id); r(result ? JSON.parse(result) : !!ok); }
     },
     resize(w, h) {
       W = w; Hh = h;

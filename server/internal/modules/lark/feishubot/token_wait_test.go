@@ -27,6 +27,10 @@ func TestTokenWaitCancellation(t *testing.T) {
 				unblock := func() { once.Do(func() { close(release) }) }
 				var tokens, calls atomic.Int32
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodGet && r.URL.Path == "/" { // a local node's port probe (node/ports.go)
+						http.NotFound(w, r)
+						return
+					}
 					if r.URL.Path == tokenPath {
 						tokens.Add(1)
 						close(entered)

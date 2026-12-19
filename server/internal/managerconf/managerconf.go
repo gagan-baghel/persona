@@ -38,9 +38,10 @@ func DefaultFile(home string) string { return filepath.Join(DefaultDir(home), Fi
 // (Marker lists what was).
 var Moved = []string{
 	"lark", "lark_gate", "connector_gate", "connector_auto_confirm", "github", "imessage", "google", "microsoft", "bots",
-	"extensions", "plugins", "trusted_extension_markets", "extension_market", "extension_resources", "extension_runtime", "ui_page_sessions", "usage", "sent_ledger_days", "sent_recall_hours",
+	"extensions", "plugins", "trusted_extension_markets", "extension_market", "extension_resources", "extension_sandbox_grants", "extension_runtime", "ui_page_sessions", "usage", "sent_ledger_days", "sent_recall_hours",
 	"agents", "kb", "ai", "inbox", "hook_timeout_minutes",
 	"assistant.owner", "assistant.notes", "assistant.machine", "assistant.launcher", "assistant.memory_dreaming",
+	"assistant.outbound_voice_gate", "assistant.outbound_compose_mode", "assistant.outbound_doc_brief_mode",
 	"assistant.complete_agentless_todos", "assistant.auto_approve_reversible_settings", "assistant.supervision_batch_minutes",
 	"assistant.task_execution_wait_seconds", "assistant.task_execution_legacy_fallback", "assistant.node_update_handoff_grace_seconds",
 }
@@ -485,6 +486,7 @@ func Only(o *Object, keys []string) []byte {
 }
 
 // Without is o without the keys in keys (a dotted one: that key of the section), compact.
+// A nested object that becomes empty because all of its keys were removed is omitted.
 func Without(o *Object, keys []string) []byte {
 	out := &Object{vals: map[string]json.RawMessage{}}
 	for _, k := range o.keys {
@@ -498,7 +500,13 @@ func Without(o *Object, keys []string) []byte {
 			}
 		}
 		if nested, err := o.Object(k); err == nil && len(sub) > 0 {
-			out.SetRaw(k, Without(nested, sub))
+			if len(nested.keys) == 0 {
+				out.SetRaw(k, o.vals[k])
+				continue
+			}
+			if part, _ := ParseObject(Without(nested, sub)); len(part.keys) > 0 {
+				out.SetRaw(k, part.Marshal())
+			}
 			continue
 		}
 		out.SetRaw(k, o.vals[k])

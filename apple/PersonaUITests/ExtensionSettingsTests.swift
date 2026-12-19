@@ -1,26 +1,14 @@
 import XCTest
 
-/// Settings › Extensions (docs/extensions/extensions.md): the list, a plugin's page with its form drawn from its schema, a secret filled in
+/// Settings › Integrations › Extensions (docs/extensions/extensions.md): the list, a plugin's page with its form drawn from its schema, a secret filled in
 /// (and never shown again), a setting the hub refuses shown beside its field. Against scripts/mock/mock_hub.py with
 /// MOCK_EXTENSIONS=1: `TEST_RUNNER_PERSONA_EXTENSIONS_HUB=http://127.0.0.1:<port>`; `TEST_RUNNER_PERSONA_SHOTS=<dir>` keeps the
 /// screenshots, named by `TEST_RUNNER_PERSONA_EXTENSIONS_APPEARANCE` (light / dark: set with `simctl ui … appearance`).
 final class ExtensionSettingsTests: XCTestCase {
-    @MainActor func testSetUpAnExtension() async throws {
+    @MainActor func testSetUpAnExtension() throws {
         let env = ProcessInfo.processInfo.environment
         guard let hub = env["PERSONA_EXTENSIONS_HUB"] else { throw XCTSkip("needs mock_hub.py with MOCK_EXTENSIONS=1 (PERSONA_EXTENSIONS_HUB)") }
         let look = env["PERSONA_EXTENSIONS_APPEARANCE"] ?? "light"
-        var (data, response) = try await URLSession.shared.data(from: URL(string: hub + "/api/v1/extensions")!)
-        if (response as? HTTPURLResponse)?.statusCode == 404 {
-            (data, response) = try await URLSession.shared.data(from: URL(string: hub + "/api/v1/plugins")!)
-        }
-        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-        let plugins = try XCTUnwrap((json["extensions"] ?? json["plugins"]) as? [[String: Any]])
-        // Count what Settings shows: the default assistant's share of the merged mock list, not other assistants' copies.
-        // Legacy unstamped items belong to the default assistant too.
-        let currentAssistant = plugins.filter { ($0["manager"] as? String ?? "assistant") == "assistant" }
-        let attention = currentAssistant.filter { ["needs_setup", "error", "incompatible"].contains($0["status"] as? String ?? "") }.count
-        let summary = "\(currentAssistant.count) 个" + (attention > 0 ? " · \(attention) 个要处理" : "")
         func shot(_ app: XCUIApplication, _ name: String) {
             guard let dir = env["PERSONA_SHOTS"] else { return }
             try? app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appending(path: "plugins-\(name)-\(look).png"))
@@ -43,12 +31,7 @@ final class ExtensionSettingsTests: XCTestCase {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         for label in ["允许", "Allow"] where springboard.buttons[label].waitForExistence(timeout: 3) { springboard.buttons[label].tap() }
 
-        // Settings' row: how many, and how many need the user.
-        let entry = app.buttons["settings-plugins"]
-        XCTAssertTrue(entry.waitForExistence(timeout: 15) || app.staticTexts["设置"].exists, "no settings")
-        for _ in 0..<8 where !(entry.exists && entry.isHittable) { app.swipeUp() }
-        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", summary)).firstMatch.exists,
-                      "the row's summary:\n\(app.debugDescription)")
+        let entry = try app.settingsLegacyIntegrationRow("extensions")
         shot(app, "home")
         entry.tap()
 

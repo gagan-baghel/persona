@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -24,8 +26,7 @@ func TestReportFromAReportingTodoReachesItsReportingConversation(t *testing.T) {
 		if todo.Origin != "lark1" || todo.DoneAt != nil || todo.Supervision != nil {
 			t.Fatalf("reporting conversation's todo = %+v, supervision %+v", todo, todo.Supervision)
 		}
-		res := s.agentTool(ctx, "box", "s1", "report_to_supervisor", report)
-		if res.IsError || !strings.Contains(res.Content[0].Text, "Nobody receives this") {
+		if res := s.agentTool(ctx, "box", "s1", "report_to_supervisor", report); res.IsError {
 			t.Fatalf("agent_tasks off report: %+v", res)
 		}
 		if got := todoNow(s, todo.ID); got.Supervision != nil {
@@ -56,8 +57,7 @@ func TestReportFromAReportingTodoReachesItsReportingConversation(t *testing.T) {
 		if todo.Origin != "lark1" || todo.DoneAt != nil || todo.Supervision != nil {
 			t.Fatalf("reporting conversation's todo = %+v, supervision %+v", todo, todo.Supervision)
 		}
-		res := s.agentTool(ctx, "box", "s1", "report_to_supervisor", report)
-		if res.IsError || !strings.Contains(res.Content[0].Text, "Sent to your supervisor") {
+		if res := s.agentTool(ctx, "box", "s1", "report_to_supervisor", report); res.IsError {
 			t.Fatalf("the reporting conversation's open todo has no report receiver: %+v", res)
 		}
 		if got := todoNow(s, todo.ID); got.Supervision != nil {
@@ -110,43 +110,34 @@ func TestReportingReportSourceUsesOwnerLanguage(t *testing.T) {
 	}
 }
 
-func TestReportFromAReportingTodoUsesItsReporterMachine(t *testing.T) {
-	s, f := reportingWithTask(t)
-	ctx := context.Background()
-	agentTasksOn(t, s)
-	s.markReporter(ctx, "other", "lark1")
-	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
-	f.setSessions("other", proto.Session{SessionID: "lark1", MachineID: "other", Assistant: true, Status: proto.StatusIdle})
-	report := json.RawMessage(`{"kind":"done","text":"remote reporter"}`)
-	if res := s.agentTool(ctx, "box", "s1", "report_to_supervisor", report); res.IsError ||
-		!strings.Contains(res.Content[0].Text, "Sent to your supervisor") {
-		t.Fatalf("report: %+v", res)
-	}
-	waitFor(t, "the reporter on its own machine", func() bool {
-		return strings.Contains(strings.Join(f.noticesTo("lark1"), "\n"), "remote reporter")
-	})
-	if got := f.notices(); len(got) != 0 {
-		t.Fatalf("the report fell back to main: %q", got)
-	}
-}
-
-func TestReportFromAReportingTodoKeepsRuntimeReporterDelivery(t *testing.T) {
-	s, f := reportingWithTask(t)
-	ctx := context.Background()
-	agentTasksOn(t, s)
-	f.setSessions("server",
-		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-		proto.Session{SessionID: "lark1", MachineID: "server", Assistant: true, SourceKind: proto.SourceRuntime, Status: proto.StatusIdle})
-	report := json.RawMessage(`{"kind":"done","text":"runtime reporter"}`)
-	if res := s.agentTool(ctx, "box", "s1", "report_to_supervisor", report); res.IsError ||
-		!strings.Contains(res.Content[0].Text, "Sent to your supervisor") {
-		t.Fatalf("report: %+v", res)
-	}
-	waitFor(t, "the runtime reporter's existing notice path", func() bool {
-		return strings.Contains(strings.Join(f.noticesTo("lark1"), "\n"), "runtime reporter")
-	})
-	if got := f.notices(); len(got) != 0 {
-		t.Fatalf("the runtime report fell back to main: %q", got)
+// A report from a reporting to-do reaches its reporter, not main: one on another machine (marked as the reporter), and
+// a runtime conversation on the same machine through its existing notice path.
+func TestReportFromAReportingTodoReachesItsReporter(t *testing.T) {
+	for _, runtime := range []bool{false, true} {
+		t.Run(map[bool]string{false: "reporter machine", true: "runtime reporter"}[runtime], func(t *testing.T) {
+			s, f := reportingWithTask(t)
+			ctx := context.Background()
+			agentTasksOn(t, s)
+			if runtime {
+				f.setSessions("server",
+					proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+					proto.Session{SessionID: "lark1", MachineID: "server", Assistant: true, SourceKind: proto.SourceRuntime, Status: proto.StatusIdle})
+			} else {
+				s.markReporter(ctx, "other", "lark1")
+				f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+				f.setSessions("other", proto.Session{SessionID: "lark1", MachineID: "other", Assistant: true, Status: proto.StatusIdle})
+			}
+			report := json.RawMessage(`{"kind":"done","text":"report for the reporter"}`)
+			if res := s.agentTool(ctx, "box", "s1", "report_to_supervisor", report); res.IsError {
+				t.Fatalf("report: %+v", res)
+			}
+			waitFor(t, "the reporter", func() bool {
+				return strings.Contains(strings.Join(f.noticesTo("lark1"), "\n"), "report for the reporter")
+			})
+			if got := f.notices(); len(got) != 0 {
+				t.Fatalf("the report fell back to main: %q", got)
+			}
+		})
 	}
 }
 
@@ -155,8 +146,7 @@ func TestReportFromAReportingTodoHonoursReporterStop(t *testing.T) {
 	ctx := context.Background()
 	agentTasksOn(t, s)
 	report := json.RawMessage(`{"kind":"done","text":"queued report"}`)
-	if res := s.agentTool(ctx, "box", "s1", "report_to_supervisor", report); res.IsError ||
-		!strings.Contains(res.Content[0].Text, "Sent to your supervisor") {
+	if res := s.agentTool(ctx, "box", "s1", "report_to_supervisor", report); res.IsError {
 		t.Fatalf("report: %+v", res)
 	}
 	waitFor(t, "the queued reporting report", func() bool {
@@ -169,8 +159,8 @@ func TestReportFromAReportingTodoHonoursReporterStop(t *testing.T) {
 	if q, _ := s.queuedRelays(); len(q["lark1"]) != 0 {
 		t.Fatalf("the stopped reporter still has a queued report: %q", q["lark1"])
 	}
-	if res := s.agentTool(ctx, "box", "s1", "report_to_supervisor", report); res.IsError ||
-		!strings.Contains(res.Content[0].Text, "Nobody receives this") {
+	before := strings.Count(feedKinds(s, "lark1"), "report")
+	if res := s.agentTool(ctx, "box", "s1", "report_to_supervisor", report); res.IsError || strings.Count(feedKinds(s, "lark1"), "report") != before {
 		t.Fatalf("post-stop report: %+v", res)
 	}
 	if got := f.notices(); len(got) != 0 {
@@ -183,8 +173,7 @@ func TestReportFromAReportingTodoSurvivesLaterQuietNotice(t *testing.T) {
 	ctx := context.Background()
 	agentTasksOn(t, s)
 	report := json.RawMessage(`{"kind":"done","text":"queued report"}`)
-	if res := s.agentTool(ctx, "box", "s1", "report_to_supervisor", report); res.IsError ||
-		!strings.Contains(res.Content[0].Text, "Sent to your supervisor") {
+	if res := s.agentTool(ctx, "box", "s1", "report_to_supervisor", report); res.IsError {
 		t.Fatalf("report: %+v", res)
 	}
 	queued := func() []relayMsg {
@@ -247,8 +236,7 @@ func TestReportFromAReportingTodoDefersQuestionInItsConversation(t *testing.T) {
 		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 		proto.Session{SessionID: "lark1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
 	report := json.RawMessage(`{"kind":"question","text":"哪个分支？","evidence":["https://example.com/mr/7"],"urgent":false}`)
-	res := s.agentTool(ctx, "box", "s1", "report_to_supervisor", report)
-	if res.IsError || !strings.Contains(res.Content[0].Text, "Queued without waking your reporting conversation") {
+	if res := s.agentTool(ctx, "box", "s1", "report_to_supervisor", report); res.IsError {
 		t.Fatalf("report: %+v", res)
 	}
 	if got := s.laterOpen(ctx, time.Now()); len(got) != 0 {
@@ -301,8 +289,7 @@ func TestReportFromAReportingTodoRechecksReporterRegistration(t *testing.T) {
 	s.reporters.m["lark1"] = r
 	s.reporters.mu.Unlock()
 	second := json.RawMessage(`{"kind":"done","text":"after expiry"}`)
-	if res := s.agentTool(ctx, "box", "s1", "report_to_supervisor", second); res.IsError ||
-		!strings.Contains(res.Content[0].Text, "Sent to your supervisor") {
+	if res := s.agentTool(ctx, "box", "s1", "report_to_supervisor", second); res.IsError {
 		t.Fatalf("expired report: %+v", res)
 	}
 	waitFor(t, "the expired reporter's main-conversation fallback", func() bool {

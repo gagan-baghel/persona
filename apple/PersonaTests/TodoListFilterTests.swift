@@ -1,4 +1,5 @@
 import Foundation
+import PersonaWire
 import Testing
 @testable import Persona
 
@@ -131,5 +132,40 @@ struct TodoListFilterTests {
                                           calendar: calendar)
         #expect(searched.result.groups(.waiting).flatMap { $0.members.map(\.id) } == ["waiting"])
         #expect(searched.hiddenWaiting == 0)
+    }
+
+    @Test func activeReplacementAndServerSupersededViewStayOutOfNeedsYouAndHiddenWaiting() {
+        var failedActive = todo("failed-active", day: "2026-11-11", done: false)
+        failedActive.title = "Migrate search pipeline"
+        failedActive.startError = "computer offline"
+
+        var replacement = todo("replacement", done: false) // no due date -> excluded under Today filter
+        replacement.title = "Migrate search pipeline"
+
+        var outsideSuperseded = todo("outside-superseded", done: false) // no due date -> would be hiddenWaiting if open
+        outsideSuperseded.title = "Publish weekly digest"
+        outsideSuperseded.startError = "computer offline"
+
+        var realWaiting = todo("real-waiting", done: true) // no due date -> counts in hiddenWaiting
+        realWaiting.title = "Rotate API credentials"
+        realWaiting.startError = "no launcher"
+
+        let views: [String: TodoSummary] = [
+            "outside-superseded": TodoSummary(
+                phase: .done,
+                section: .done,
+                reason: .superseded,
+                line: TodoLine(key: "superseded", args: ["todo_id": "outside_cover", "todo_title": "Publish weekly digest v2"]),
+                rank: 0
+            ),
+        ]
+
+        let all = [failedActive, replacement, outsideSuperseded, realWaiting]
+        let today = TodoListLogic.list(all, searched: all, filter: .today, lookup: nil, now: now, restored: [:],
+                                       calendar: calendar, views: views)
+        #expect(today.result.groups(.waiting).isEmpty)
+        #expect(today.result.groups(.done).flatMap { $0.members.map(\.id) } == ["failed-active"])
+        #expect(today.supersededTargets["failed-active"] == TodoSupersededTarget(id: "replacement", title: "Migrate search pipeline"))
+        #expect(today.hiddenWaiting == 1, "only the genuine uncovered failed start counts in hiddenWaiting")
     }
 }

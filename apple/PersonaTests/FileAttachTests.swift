@@ -105,7 +105,7 @@ struct FileAttachTests {
         #expect(FileUploads.message(big, name: "a.zip") == "「a.zip」超过 200 MB，发不了")
         let old = APIError(status: 409, message: "MacBook 上的 personad 太旧，不能接收文件，需要重新部署", fields: ["code": "node_outdated"])
         #expect(FileUploads.message(old, name: "a.zip") == old.message)
-        #expect(FileUploads.message(APIError(status: 404, message: "404 page not found"), name: "a.zip")?.contains("hub 版本太旧") == true)
+        #expect(FileUploads.message(APIError(status: 404, message: "404 page not found"), name: "a.zip")?.contains("Persona 服务器版本太旧") == true)
         #expect(FileUploads.message(URLError(.cancelled), name: "a.zip") == nil)
         #expect(FileUploads.message(CancellationError(), name: "a.zip") == nil)
     }

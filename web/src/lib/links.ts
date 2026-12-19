@@ -39,7 +39,7 @@ export type LinkRoute =
   | { kind: "moments"; id: string } // a Moments post: the panel
   | { kind: "session"; mid: string; sid: string } // persona://session/<machine>/<session>: that conversation
   | { kind: "agent"; mid: string; sid: string } // this hub's /s/<machine>/<session>: that agent's page
-  | { kind: "task"; id: string } // this hub's /todos?id=<todo>: that task's Agent's page, or its to-do's while it has none
+  | { kind: "task"; id: string; manager?: string } // this hub's /todos?id=<todo>: explicit URL manager wins over the chat's context
   | { kind: "conversation"; sid: string; mid?: string; manager?: string } // this hub's /persona/<id>: that assistant conversation, in place (with the computer and manager its address names)
   | { kind: "page"; path: string } // any other page of this hub's app (the Inbox, settings…, or one message: ?at=): in place (docs/protocol/deep-links.md)
   | { kind: "app"; url: string } // an app link to a page (persona://open<path>, persona://task|kb|settings|extension/…): read when opened (lib/deep-links.ts)
@@ -92,22 +92,107 @@ function momentsPostID(u: URL): string | null {
   return /^\d+$/.test(id) ? id : null;
 }
 
-// The origins of the addresses the hub advertises (hello's endpoints), kept from its last hello.
-let advertised: string[] = [];
-onHubEvent("hello", (msg) => {
-  advertised = hubOrigins(msg.endpoints);
-});
-
-/** The origins of a hello's `endpoints` ({url}[]); anything else in the list is skipped. */
-export function hubOrigins(endpoints: unknown): string[] {
-  if (!Array.isArray(endpoints)) return [];
-  return endpoints.flatMap((e) => {
-    const u = typeof e === "object" && e && typeof (e as { url?: unknown }).url === "string" ? parse((e as { url: string }).url) : null;
-    return u && (u.protocol === "http:" || u.protocol === "https:") ? [u.origin] : [];
-  });
+interface HubAddress {
+  origin: string;
+  base: string;
 }
 
-const pageOrigin = () => (typeof location !== "undefined" ? [location.origin, ...advertised] : advertised);
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+
+function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return LOOPBACK_HOSTS.has(h) || /^127\.\d+\.\d+\.\d+$/.test(h);
+}
+
+function hubAddressOf(raw: unknown): HubAddress | null {
+  if (typeof raw !== "string") return null;
+  const u = parse(raw.trim());
+  if (!u || (u.protocol !== "http:" && u.protocol !== "https:")) return null;
+  return { origin: u.origin, base: u.pathname.replace(/\/+$/, "") };
+}
+
+function endpointAddresses(endpoints: unknown): HubAddress[] {
+  if (!Array.isArray(endpoints)) return [];
+  const out: HubAddress[] = [];
+  for (const e of endpoints) {
+    const a = typeof e === "object" && e ? hubAddressOf((e as { url?: unknown }).url) : null;
+    if (a) out.push(a);
+  }
+  return out;
+}
+
+function selfMeshAddresses(mesh: unknown): HubAddress[] {
+  const hubs = typeof mesh === "object" && mesh ? (mesh as { hubs?: unknown }).hubs : undefined;
+  if (!Array.isArray(hubs)) return [];
+  const out: HubAddress[] = [];
+  for (const h of hubs) {
+    if (!h || typeof h !== "object" || !(h as { self?: unknown }).self) continue;
+    const rec = h as { endpoints?: unknown; plain_endpoints?: unknown };
+    for (const list of [rec.endpoints, rec.plain_endpoints]) {
+      if (!Array.isArray(list)) continue;
+      for (const raw of list) {
+        const a = hubAddressOf(raw);
+        if (a) out.push(a);
+      }
+    }
+  }
+  return out;
+}
+
+// The hub's own addresses from hello (`public_url`, `endpoints`, and this hub's mesh endpoints) and `endpoints` updates.
+// `public_url` is kept alongside `endpoints` because dialable `endpoints` intentionally omit loopback IPs such as
+// `http://127.0.0.1:<port>`, while assistant and task links are still built from `public_url`.
+let advertisedPublic: HubAddress | null = null;
+let advertisedEndpoints: HubAddress[] = [];
+let advertisedMesh: HubAddress[] = [];
+
+onHubEvent("hello", (msg) => {
+  advertisedPublic = hubAddressOf(msg.public_url);
+  advertisedEndpoints = endpointAddresses(msg.endpoints);
+  advertisedMesh = selfMeshAddresses(msg.mesh);
+});
+
+onHubEvent("endpoints", (msg) => {
+  advertisedEndpoints = endpointAddresses(msg.endpoints);
+});
+
+/** The origins of a hello's `public_url` and `endpoints` ({url}[]); anything else in the list is skipped. */
+export function hubOrigins(endpoints: unknown, publicUrl?: unknown): string[] {
+  const out: string[] = [];
+  const add = (a: HubAddress | null) => {
+    if (a && !out.includes(a.origin)) out.push(a.origin);
+  };
+  add(hubAddressOf(publicUrl));
+  for (const a of endpointAddresses(endpoints)) add(a);
+  return out;
+}
+
+function currentHubAddresses(base = BASE): HubAddress[] {
+  const out: HubAddress[] = [];
+  const add = (a: HubAddress | null) => {
+    if (a && !out.some((x) => x.origin === a.origin && x.base === a.base)) out.push(a);
+  };
+  if (typeof location !== "undefined" && location.origin && location.origin !== "null") {
+    add({ origin: location.origin, base });
+  }
+  add(advertisedPublic);
+  for (const a of advertisedEndpoints) add(a);
+  for (const a of advertisedMesh) add(a);
+  return out;
+}
+
+function toHubAddresses(origin: string | string[] | undefined, base: string): HubAddress[] {
+  if (origin === undefined) return currentHubAddresses(base);
+  const list = (Array.isArray(origin) ? origin : [origin]).filter(Boolean);
+  const out: HubAddress[] = [];
+  for (const raw of list) {
+    const a = hubAddressOf(raw);
+    if (!a) continue;
+    const entry = { origin: a.origin, base: a.base || base };
+    if (!out.some((x) => x.origin === entry.origin && x.base === entry.base)) out.push(entry);
+  }
+  return out;
+}
 
 /** Whether an image URL is this page's or an advertised hub's own (its attachments and extension images), so it loads
  *  inline. Relative and non-http(s) URLs are the hub's too; every other host stays behind the tap-to-load gate. */
@@ -116,16 +201,18 @@ export function isOwnImageURL(src: string): boolean {
   // mistaken for the hub's own, letting a third-party image load past the gate (#8162).
   const u = parse(src.trim(), typeof location !== "undefined" ? location.href : undefined);
   if (!u || (u.protocol !== "http:" && u.protocol !== "https:")) return true;
-  return pageOrigin().includes(u.origin);
+  return currentHubAddresses().some((a) => a.origin === u.origin);
 }
 
-/** A page of the hub this page is served by (router.ts's paths, under the sub-path the page is served at; the route table,
- * docs/protocol/deep-links.md), or null. An agent (/s/…), a task (/todos…) and a conversation (/persona/…) open as they
- * always did; one message of them (?at=) and any other page of this app (the Inbox, settings, knowledge…) in place. An
- * address that is no page of it (/admin, /share/…), and a link with a user name or password, stays a web page. */
-function hubPage(u: URL, origin: string | string[], base: string): LinkRoute | null {
-  const origins = (Array.isArray(origin) ? origin : [origin]).filter(Boolean);
-  if (!origins.includes(u.origin) || u.username || u.password) return null;
+interface MatchedHubPage {
+  route: LinkRoute;
+  pathname: string;
+  search: string;
+  hash: string;
+  path: string;
+}
+
+function parseHubPath(u: URL, base: string, allowRoot: boolean): MatchedHubPage | null {
   if (base && u.pathname !== base && !u.pathname.startsWith(base + "/")) return null;
   let p: string[];
   try {
@@ -133,19 +220,63 @@ function hubPage(u: URL, origin: string | string[], base: string): LinkRoute | n
   } catch {
     return null;
   }
-  const path = stripBase(u.pathname, base);
+  const pathname = stripBase(u.pathname, base);
+  const path = pathname + u.search + u.hash;
   if (u.searchParams.has("at")) p = []; // one message: its page, which lands there
-  if (p[0] === "s" && p[1] && p[2] && p.length === 3) return { kind: "agent", mid: p[1], sid: p[2] };
+  if (p[0] === "s" && p[1] && p[2] && p.length === 3) {
+    return { route: { kind: "agent", mid: p[1], sid: p[2] }, pathname, search: u.search, hash: u.hash, path };
+  }
   if (assistantPath(p[0]) && p[1] && p[1] !== "new" && p.length === 2) {
     const mid = u.searchParams.get("machine");
     const manager = u.searchParams.get("manager");
-    return { kind: "conversation", sid: p[1], ...(mid ? { mid } : {}), ...(manager ? { manager } : {}) };
+    return { route: { kind: "conversation", sid: p[1], ...(mid ? { mid } : {}), ...(manager ? { manager } : {}) }, pathname, search: u.search, hash: u.hash, path };
   }
   if (p[0] === "todos" && p.length <= 2) {
     const id = p[1] || u.searchParams.get("id");
-    if (id) return { kind: "task", id };
+    const manager = u.searchParams.get("manager");
+    if (id) return { route: { kind: "task", id, ...(manager ? { manager } : {}) }, pathname, search: u.search, hash: u.hash, path };
   }
-  return parseRoute(path, u.search).name === "not-found" ? null : { kind: "page", path: path + u.search + u.hash };
+  if (!allowRoot && pathname === "/") return null;
+  return parseRoute(pathname, u.search).name === "not-found" ? null : { route: { kind: "page", path }, pathname, search: u.search, hash: u.hash, path };
+}
+
+/** A page of the hub this page is served by (router.ts's paths, under the sub-path the page is served at; the route table,
+ * docs/protocol/deep-links.md), or null. An agent (/s/…), a task (/todos…) and a conversation (/persona/…) open as they
+ * always did; one message of them (?at=) and any other page of this app (the Inbox, settings, knowledge…) in place. An
+ * address that is no page of it (/admin, /share/…), and a link with a user name or password, stays a web page. */
+function matchHubPage(u: URL, addrs: readonly HubAddress[]): MatchedHubPage | null {
+  if (u.username || u.password || !addrs.length) return null;
+  for (const a of addrs) {
+    if (a.origin !== u.origin) continue;
+    const hit = parseHubPath(u, a.base, true);
+    if (hit) return hit;
+  }
+  if (isLoopbackHost(u.hostname)) {
+    const uPort = u.port || (u.protocol === "https:" ? "443" : "80");
+    for (const a of addrs) {
+      const au = parse(a.origin);
+      if (!au || au.protocol !== u.protocol) continue;
+      const aPort = au.port || (au.protocol === "https:" ? "443" : "80");
+      if (aPort !== uPort) continue;
+      if (isLoopbackHost(au.hostname)) {
+        const hit = parseHubPath(u, a.base, true);
+        if (hit) return hit;
+      } else if (u.protocol === "http:" && u.port !== "" && u.port !== "80") {
+        const hit = parseHubPath(u, a.base, false);
+        if (hit) return hit;
+      }
+    }
+  }
+  return null;
+}
+
+/** Resolves an http(s) URL pointing at this hub (including hello.public_url and same-port loopback aliases) to its
+ *  app-relative path, pathname, search and hash; null for external URLs or non-app paths. */
+export function hubLinkTarget(url: string, base = BASE): { pathname: string; search: string; hash: string; path: string } | null {
+  const safe = safeWebURL(url.trim());
+  const su = safe ? parse(safe) : null;
+  const hit = su ? matchHubPage(su, currentHubAddresses(base)) : null;
+  return hit ? { pathname: hit.pathname, search: hit.search, hash: hit.hash, path: hit.path } : null;
 }
 
 const CTRL = /[\u0000-\u001f\u007f]/;
@@ -179,13 +310,31 @@ function isRelativeLink(raw: string): boolean {
   return !/%(?:25)*5c/i.test(p) && !/(?:^|\/|%2f)(?:\.|%(?:25)*2e){2}(?:$|\/|%2f)/i.test(p);
 }
 
+function safeRootAppURL(raw: string, base: string, localOrigin: string): URL | null {
+  if (!raw.startsWith("/") || raw.startsWith("//") || CTRL.test(raw) || raw.includes("\\")) return null;
+  const p = raw.split(/[?#]/, 1)[0];
+  if (p.includes("//") || /%(?:25)*5c/i.test(p) || /(?:^|\/|%2f)(?:\.|%(?:25)*2e){1,2}(?:$|\/|%2f)/i.test(p)) return null;
+  if (isApiPath(raw)) return null;
+  const u = parse(raw, localOrigin);
+  if (!u || u.origin !== localOrigin) return null;
+  if (!base) return u;
+  if (u.pathname === base || u.pathname.startsWith(`${base}/`)) return u;
+  return parse(`${base}${u.pathname}${u.search}${u.hash}`, localOrigin);
+}
+
 /**
  * Where `url` opens. `lark`: whether the hub reads Feishu (store.larkOn); without it Feishu links are web pages.
  * `origin`: this page's and the hub's advertised ones, for telling the hub's own pages from other sites.
  */
-export function linkRoute(url: string, lark = larkOn(), origin: string | string[] = pageOrigin(), base = BASE): LinkRoute {
+export function linkRoute(url: string, lark = larkOn(), origin?: string | string[], base = BASE): LinkRoute {
   const raw = url.trim();
   if (!raw || CTRL.test(raw)) return { kind: "none" };
+  if (raw.startsWith("/")) {
+    const localOrigin = typeof location !== "undefined" ? location.origin : "https://hub.invalid";
+    const rel = safeRootAppURL(raw, base, localOrigin);
+    if (!rel) return { kind: "none" };
+    return matchHubPage(rel, [{ origin: localOrigin, base }])?.route ?? { kind: "none" };
+  }
   const u = parse(raw);
   if (!u) return { kind: "none" };
   const scheme = u.protocol.toLowerCase();
@@ -207,8 +356,8 @@ export function linkRoute(url: string, lark = larkOn(), origin: string | string[
   const safe = safeWebURL(raw);
   if (!safe) return { kind: "none" };
   const su = parse(safe)!;
-  const own = hubPage(su, origin, base);
-  if (own) return own;
+  const own = matchHubPage(su, toHubAddresses(origin, base));
+  if (own) return own.route;
   if (lark && isFeishuHost(su.hostname)) {
     const first = su.pathname.split("/").filter(Boolean)[0] ?? "";
     if (DOC_PATHS.includes(first)) return { kind: "doc", doc: docKind(safe) };
@@ -240,9 +389,9 @@ export function previewTarget(url: string): { mid: string; sid: string; cwd: str
   const mid = r.mid;
   const at = localhostLink(url, machineHostnames(mid));
   if (!at) return null;
-  // This hub's own pages (a hub on the agent's computer, this page opened at localhost) open as hub pages, not in a preview.
+  // This hub's own pages (a hub on the agent's computer, this page opened at localhost or remotely) open as hub pages, not in a preview.
   const u = parse(url);
-  if (u && hubPage(u, pageOrigin(), BASE)) return null;
+  if (u && matchHubPage(u, currentHubAddresses(BASE))) return null;
   const sid = r.name === "session" ? r.sid : r.sid ?? "";
   const s = sid ? getSession(mid, sid) : undefined;
   if (!s?.cwd) return null;
@@ -259,14 +408,16 @@ export function machineHostnames(mid: string): string[] {
  *  answer links its /s/…, /todos or /persona/… page; iOS isHubPage, #2696): it is no dev server, so it gets no chip. */
 export function isHubPortLink(l: PortLink, hostnames: readonly string[]): boolean {
   const scheme = l.secure ? "https" : "http";
+  const addrs = currentHubAddresses(BASE);
   return ["127.0.0.1", "localhost", ...hostnames].some((host) => {
     const u = parse(`${scheme}://${host}:${l.port}${l.path}`);
-    return !!u && !!hubPage(u, pageOrigin(), BASE);
+    return !!u && !!matchHubPage(u, addrs);
   });
 }
 
-/** The href to put on an <a>: persona://session links become the in-app path, so ⌘-click opens a tab of that page;
- *  disallowed schemes and unsafe URLs resolve to undefined rather than leaking into <a href>. */
+/** The href to put on an <a>: persona://session links and links to this hub's own pages become in-app relative paths
+ *  under BASE, so ⌘-click and long-press "Open in New Tab" stay on the current browser origin (never a loopback
+ *  public_url when browsing remotely); disallowed schemes and unsafe URLs resolve to undefined. */
 export function linkHref(url: string): string | undefined {
   const raw = url.trim();
   const r = linkRoute(raw);
@@ -274,6 +425,25 @@ export function linkHref(url: string): string | undefined {
   if (r.kind === "app") return r.url;
   if (r.kind === "system") return safeSystemHref(raw);
   if (r.kind === "none") return isApiPath(raw) || isRelativeLink(raw) ? raw : undefined;
+  if (r.kind === "page" && raw.startsWith("/")) return `${BASE}${r.path}`;
+  if (r.kind === "agent" || r.kind === "task" || r.kind === "conversation" || r.kind === "page") {
+    if (raw.startsWith("/")) {
+      if (r.kind === "agent") return `${BASE}/s/${encodeURIComponent(r.mid)}/${encodeURIComponent(r.sid)}`;
+      if (r.kind === "task") return `${BASE}/todos?id=${encodeURIComponent(r.id)}`;
+      if (r.kind === "conversation") {
+        const u = parse(raw, "https://hub.invalid");
+        return `${BASE}/persona/${encodeURIComponent(r.sid)}${u?.search ?? ""}`;
+      }
+    }
+    const safe = safeWebURL(raw);
+    const su = safe ? parse(safe) : null;
+    const hit = su ? matchHubPage(su, currentHubAddresses(BASE)) : null;
+    if (su && hit) {
+      const sameOrigin = typeof location !== "undefined" && Boolean(location.origin) && location.origin !== "null"
+        && su.origin === location.origin && (!BASE || su.pathname === BASE || su.pathname.startsWith(BASE + "/"));
+      return sameOrigin ? safe! : `${BASE}${hit.path}`;
+    }
+  }
   return safeWebURL(raw);
 }
 
@@ -296,10 +466,12 @@ export function openLink(url: string, title?: string, manager?: string) {
       if (beside()) openPanel({ kind: "agent", mid: r.mid, sid: r.sid });
       else openLinkPage({ name: "session", mid: r.mid, sid: r.sid });
       return;
-    case "task":
-      if (beside()) openPanel({ kind: "task", todo: r.id });
-      else openLinkPage(taskRoute(r.id));
+    case "task": {
+      const owner = r.manager ?? manager;
+      if (beside()) openPanel({ kind: "task", todo: r.id, ...(owner ? { manager: owner } : {}) });
+      else openLinkPage(taskRoute(r.id, owner));
       return;
+    }
     case "conversation":
       navigate({ name: "persona", sid: r.sid, ...(r.mid ? { mid: r.mid } : {}), ...(r.manager ? { manager: r.manager } : {}) });
       return;
@@ -384,11 +556,16 @@ export interface ContextRef {
 // i18n-ignore: a marker inside <persona-context>, the app (QuoteViews.swift) matches it
 export const WHOLE = "（整篇）";
 
+/** Localized display label for a context reference's text, translating the cross-client WHOLE wire marker. */
+export function contextTextLabel(text: string): string {
+  return text === WHOLE ? t("lib-links.whole_document") : text;
+}
+
 // writing the tags: lib/context-xml.ts (no store, no router: New agent and the tests take it alone)
 export { contextXML, withContexts } from "./context-xml";
 
 /** "AI edit": the picked text and what to do with it, sent at once (LinkSheet.swift sendEdit). */
-export function editMessage(r: Pick<ContextRef, "title" | "url" | "text">, ask: string): string {
+export function editMessage(r: Pick<ContextRef, "title" | "url" | "text" | "attrs">, ask: string): string {
   const a = ask.trim();
   return `${contextXML({ ...r, kind: "edit" })}\n\n${a ? t("lib-links.edit_with_ask", { ask: a }) : t("lib-links.edit_plain")}`;
 }
@@ -415,7 +592,9 @@ export function addContext(key: string, ref: ContextRef) {
   if (conversationKeyDeleted(key)) return;
   const cur = getContexts(key);
   // the same passage of the same page once
-  if (cur.some((c) => ref.kind === "skill" ? c.kind === "skill" && c.attrs?.ref === ref.attrs?.ref : c.url === ref.url && c.text === ref.text && c.kind === ref.kind)) return;
+  if (cur.some((c) => ref.kind === "skill" ? c.kind === "skill" && c.attrs?.ref === ref.attrs?.ref :
+    c.url === ref.url && c.text === ref.text && c.kind === ref.kind &&
+    c.attrs?.block_id === ref.attrs?.block_id && c.attrs?.revision === ref.attrs?.revision)) return;
   pending.set(key, [...cur, ref]);
   emitContexts();
 }
@@ -427,12 +606,23 @@ export function removeContext(key: string, id: string) {
   emitContexts();
 }
 
+export function moveContexts(from: string, to: string) {
+  if (from === to || conversationKeyDeleted(to)) return;
+  const source = getContexts(from);
+  if (!source.length) return;
+  pending.delete(from);
+  for (const ref of source) addContext(to, ref);
+  emitContexts();
+}
+
 export function useContexts(key: string): ContextRef[] {
+  // The third argument is the server snapshot: the composer is drawn with renderToStaticMarkup in ChatView's tests.
   return useSyncExternalStore(
     (l) => {
       ctxListeners.add(l);
       return () => ctxListeners.delete(l);
     },
+    () => getContexts(key),
     () => getContexts(key),
   );
 }

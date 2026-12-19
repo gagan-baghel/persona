@@ -21,8 +21,10 @@ type MeetingTranscriptionChoose struct {
 }
 
 // MeetingTranscriptionChoice is the choice after the call: meeting_transcription_extension and
-// meeting_transcription_default (device or hub).
+// meeting_transcription_default (device or hub), and whether the hub can transcribe with it now
+// (meeting_transcription_ready, the last probe's answer; an older assistant omits it, which reads not ready).
 type MeetingTranscriptionChoice struct {
 	Extension string `json:"extension"`
 	Default   string `json:"default"`
+	Ready     bool   `json:"ready,omitempty"`
 }

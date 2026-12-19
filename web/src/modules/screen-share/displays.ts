@@ -19,8 +19,14 @@ export const ASPECT_TOLERANCE = 0.02;
 export function machineDisplays(raw: unknown): MachineDisplay[] {
   if (!Array.isArray(raw)) return [];
   const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-  const ok = raw.every((d) => d && typeof d === "object" && num(d.id) && num(d.x) && num(d.y) && num(d.width) && num(d.height));
-  return ok ? (raw as MachineDisplay[]) : [];
+  const seen = new Set<number>();
+  for (const d of raw) {
+    if (!d || typeof d !== "object") return [];
+    const rec = d as Record<string, unknown>;
+    if (!num(rec.id) || !num(rec.x) || !num(rec.y) || !num(rec.width) || !num(rec.height) || seen.has(rec.id)) return [];
+    seen.add(rec.id);
+  }
+  return raw as MachineDisplay[];
 }
 
 /** The displays to choose from: the node's arrangement, its bounding box scaled onto the framebuffer, numbered left to
@@ -46,9 +52,11 @@ export function layoutDisplays(displays: MachineDisplay[], fb: Size): ScreenDisp
  *  centered; `inner`, the whole framebuffer at the same scale, placed in `clip` so that the display fills it. noVNC
  *  scales the framebuffer to its container, so `inner` sized this way makes it draw at exactly that scale. */
 export function framing(stage: Size, fb: Size, d: Rect): { clip: Rect; inner: Rect } | null {
+  const pos = (v: number) => Number.isFinite(v) && v > 0;
+  if (!pos(stage.w) || !pos(stage.h) || !pos(fb.w) || !pos(fb.h) || !pos(d.w) || !pos(d.h)) return null;
   const wide = stage.w / d.w <= stage.h / d.h; // the display fills the stage's width, else its height
   const k = wide ? stage.w / d.w : stage.h / d.h;
-  if (!(k > 0 && fb.w > 0 && fb.h > 0)) return null;
+  if (!pos(k)) return null;
   const w = wide ? stage.w : d.w * k, h = wide ? d.h * k : stage.h;
   return {
     clip: { x: (stage.w - w) / 2, y: (stage.h - h) / 2, w, h },

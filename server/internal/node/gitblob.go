@@ -11,6 +11,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -67,7 +68,7 @@ func (n *Node) gitBlob(ctx context.Context, p proto.GitBlobRequest) (*proto.GitB
 	if n64 > maxBlobBytes {
 		return nil, fmt.Errorf("version is too big to compare (%d bytes)", n64)
 	}
-	cache, err := privateCacheDir("blobs")
+	cache, err := localpath.PrivateCacheDir("blobs")
 	if err != nil {
 		return nil, fmt.Errorf("version cache: %w", err)
 	}

@@ -26,7 +26,7 @@ class TaskRecordsTest {
     private val plan = TaskPlan("plan", "main", listOf(PlanTask("Fix the login", todoId = "t")), "started", at(1))
     private val todos = listOf(Todo("t", "Fix the login", origin = "main", planId = "plan", createdAt = at(1)))
     private fun item(id: String, n: Int, kind: String, ref: String? = "t", vararg fields: Pair<String, String>) =
-        FeedItem(id, "main", at(n), kind, ref, buildJsonObject { fields.forEach { (k, v) -> put(k, v) } })
+        FeedItem(id, "main", at(n), kind, ref, body = buildJsonObject { fields.forEach { (k, v) -> put(k, v) } })
     private val feed = listOf(
         item("plan-feed", 1, "plan", "plan"),
         item("task-feed", 2, "task"),

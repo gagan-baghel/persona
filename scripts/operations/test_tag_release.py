@@ -949,6 +949,84 @@ class TagReleaseTests(unittest.TestCase):
         run.assert_not_called()
         publish.assert_not_called()
 
+    def test_ci_signing_passes_repo_and_parses_paginated_jobs(self):
+        commands = []
+        page1 = json.dumps({"total_count": 2, "jobs": [{"name": "Build Linux", "conclusion": "success"}]})
+        page2 = json.dumps({"total_count": 2, "jobs": [
+            {"name": "Sign Darwin command-line programs", "conclusion": "success"}]})
+
+        def check_output(command, **kwargs):
+            commands.append(command)
+            if command[:3] == ["gh", "run", "list"]:
+                return json.dumps([{"databaseId": 456, "status": "completed", "headSha": self.commit}])
+            return page1 + "\n" + page2
+
+        with patch.object(tag_release.subprocess, "check_output", side_effect=check_output):
+            result = tag_release.ci_signing_conclusion("example/project", "v0.2.1", commit=self.commit)
+        self.assertEqual(result, "success")
+        run_list = commands[0]
+        self.assertEqual(run_list[:3], ["gh", "run", "list"])
+        repo_index = run_list.index("--repo")
+        self.assertEqual(run_list[repo_index + 1], "example/project")
+
+        for bad_runs in ("{}", json.dumps([{"databaseId": True}]), json.dumps([{"databaseId": 0}])):
+            with self.subTest(bad_runs=bad_runs), patch.object(
+                    tag_release.subprocess, "check_output", return_value=bad_runs):
+                with self.assertRaises(tag_release.ConfigError):
+                    tag_release.ci_signing_conclusion("example/project", "v0.2.1")
+
+        with patch.object(tag_release.subprocess, "check_output", side_effect=[
+                json.dumps([{"databaseId": 456, "status": "completed", "headSha": self.commit}]),
+                json.dumps({"jobs": "not-a-list"})]):
+            with self.assertRaises(tag_release.ConfigError):
+                tag_release.ci_signing_conclusion("example/project", "v0.2.1", commit=self.commit)
+
+    def test_use_ci_hub_artifacts_rejects_unsafe_names_and_cleans_up_on_failure(self):
+        data = json.loads(self.config_path.read_text())
+        data["platform"] = "hub"
+        self.config_path.write_text(json.dumps(data))
+        config = self.config()
+        config["state_dir"].mkdir(parents=True, exist_ok=True)
+        local = self.release_receipt(directory_name="local-unsafe")
+
+        for bad_name in ("../escape.gz", "sub/file.gz", "personad-*.gz", "a?b.gz"):
+            with self.subTest(bad_name=bad_name):
+                manifest_bytes = json.dumps({
+                    "commit": self.commit,
+                    "files": {"linux-amd64": {"name": bad_name, "sha256": "a" * 64}},
+                }).encode()
+                manifest_digest = "sha256:" + tag_release.hashlib.sha256(manifest_bytes).hexdigest()
+                remote_view = json.dumps({"assets": [
+                    {"name": "ci-latest.json", "digest": manifest_digest},
+                    {"name": "ci-SHA256SUMS", "digest": "sha256:" + "0" * 64},
+                ]})
+                downloads = []
+
+                def fake_run(command, **kwargs):
+                    pattern = command[command.index("--pattern") + 1]
+                    downloads.append(pattern)
+                    dest = Path(command[command.index("--dir") + 1])
+                    if pattern == "ci-latest.json":
+                        (dest / "ci-latest.json").write_bytes(manifest_bytes)
+                    return subprocess.CompletedProcess(command, 0)
+
+                with patch.object(tag_release, "ci_signing_conclusion", return_value="success"), \
+                        patch.object(tag_release, "final_hub_manifest_exists", return_value=False), \
+                        patch.object(tag_release.subprocess, "check_output", return_value=remote_view), \
+                        patch.object(tag_release.subprocess, "run", side_effect=fake_run):
+                    with self.assertRaisesRegex(tag_release.ConfigError, "unsafe|invalid"):
+                        tag_release.use_ci_hub_artifacts(config, "v0.2.1", self.commit, local)
+                self.assertEqual(downloads, ["ci-latest.json"])
+                self.assertEqual(list(config["state_dir"].glob("ci-artifacts-*")), [])
+
+        # Missing ci-SHA256SUMS must also clean up the temporary directory.
+        with patch.object(tag_release, "ci_signing_conclusion", return_value="success"), \
+                patch.object(tag_release, "final_hub_manifest_exists", return_value=False), \
+                patch.object(tag_release.subprocess, "check_output", return_value=json.dumps({"assets": []})):
+            with self.assertRaisesRegex(tag_release.ConfigError, "CI SHA256SUMS is missing"):
+                tag_release.use_ci_hub_artifacts(config, "v0.2.1", self.commit, local)
+        self.assertEqual(list(config["state_dir"].glob("ci-artifacts-*")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

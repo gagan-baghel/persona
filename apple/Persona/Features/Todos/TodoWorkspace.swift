@@ -3,7 +3,7 @@ import Observation
 import PersonaWire
 import UIKit
 
-/// Where the owner is in To-dos (#10465; docs/design/proposals/todos-redesign.md 3.3, "Places have identity"): the
+/// Where the owner is in To-dos (#10465; docs/design/proposals/todos-redesign.md 3.3, "Places"): the
 /// place, and where each place's list was scrolled to. One for the app (`TodoWorkspace.shared`), outside the pages'
 /// trees, so a fold or an unfold that builds the pages again (`RootView`'s trees) finds it as it was.
 ///
@@ -26,8 +26,7 @@ final class TodoWorkspace {
     /// The sidebar's To-dos row itself was picked, not one of its places: the opening that follows decides (`opening`).
     @ObservationIgnored private var rowPicked = false
     /// To-dos pages that still draw today's list though the gate is on now (it came on after they were made,
-    /// `TodosPlacePage`): while one is up, the drawer's and the sidebar's To-dos number is today's too
-    /// (`TodoStore.sidebarCount`), so the page and the drawer never say two numbers.
+    /// `TodosPlacePage`): on an older hub the sidebar also reads today's count.
     private(set) var todayPages: Set<UUID> = []
     /// The row at the top of each place's list when it last came to rest, by place.
     @ObservationIgnored private var scroll: [String: String] = [:]

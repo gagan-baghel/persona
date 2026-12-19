@@ -37,7 +37,12 @@ func TestWireTypesAreTagged(t *testing.T) {
 				walk(f.Type, path+"."+f.Name)
 				continue
 			}
-			name, _, _ := splitTag(f.Tag.Get("json"))
+			name, rest, _ := splitTag(f.Tag.Get("json"))
+			if name == "-" && rest == "" {
+				// json:"-" never crosses the wire (an in-process observation such as Status.LoginRefused): a third party
+				// neither writes nor reads it, so it needs no name and its type is not part of the protocol.
+				continue
+			}
 			if name == "" || name == "-" || !snake.MatchString(name) {
 				t.Errorf("%s.%s has no snake_case json name (%q)", path, f.Name, f.Tag.Get("json"))
 			}

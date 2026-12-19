@@ -3,11 +3,13 @@
 // browser's switch, before the hub's hello), its routes and sidebar entries only while it is, and loading its strings,
 // then its code, only while it is on.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { parse } from "../lib/router";
+import { href, parse } from "../lib/router";
 import { getState, reset, subscribe } from "../lib/store";
 
 const setState = (patch: Partial<ReturnType<typeof getState>>) => Object.assign(getState(), patch);
-import { cardRendererOf, CHAT_SLOTS, chatSlotFillers, connectModuleHub, CORE_CARD_KINDS, enabledSettingsTabs, hubServes, loadedModule, MODULE_API, MODULES_FEATURE, moduleFeature, enabledNavItems, moduleExtensionAt, moduleKBKindAt, loadModule, moduleNavKey, moduleRouteAt, moduleState, moduleTitle, registeredModules, registerModule, resetModulesForTest, settingsRowFillers, standaloneAt, standaloneOn, subscribeModules, type ModuleDescriptor } from "./module-host";
+import { settingsRowFillers, tasksSlotFillers, takeAnsweredCall } from "./module-page-slots";
+import { enabledSettingsContributions, enabledSettingsTabs } from "./module-settings";
+import { cardRendererOf, CHAT_SLOTS, chatSlotFillers, SHELL_SLOTS, shellSlotFillers, connectModuleHub, CORE_CARD_KINDS, hubServes, loadedModule, MODULE_API, MODULES_FEATURE, moduleFeature, enabledNavItems, moduleExtensionAt, moduleKBKindAt, loadModule, moduleNavKey, moduleRouteAt, moduleState, moduleTitle, registeredModules, registerModule, resetModulesForTest, standaloneAt, standaloneOn, subscribeModules, TASKS_SLOTS, type ModuleDescriptor } from "./module-host";
 import { forgetModuleSwitches, moduleSwitchedOff, setModuleSwitchedOff } from "./module-switch";
 
 const code = vi.fn(async () => ({ Page: () => null }));
@@ -302,6 +304,23 @@ describe("loading", () => {
     expect(code).not.toHaveBeenCalled();
   });
 
+  it("can open a manager-scoped route when the selected assistant does not offer that module", async () => {
+    connectModuleHub(getState, subscribe, {
+      read: (id) => id === "owner" ? [MODULES_FEATURE, "module.garden"] : [MODULES_FEATURE],
+      subscribe: () => () => {},
+    });
+    registerModule(garden({
+      routes: [{ base: "garden", title: () => "Garden", managerScoped: true }],
+    }));
+    const route = parse("/garden/items/one", "?manager=owner");
+    expect(route).toEqual({ name: "module", module: "garden", base: "garden", path: ["items", "one"], manager: "owner" });
+    expect(href(route)).toBe("/garden/items/one?manager=owner");
+    expect(enabledNavItems()).toEqual([]);
+    await expect(loadModule("garden")).rejects.toThrow(/not enabled/);
+    await expect(loadModule("garden", "owner")).resolves.toHaveProperty("Page");
+    await expect(loadModule("garden", "other")).rejects.toThrow(/not enabled/);
+  });
+
   it("loads an enabled module's strings, then its code, once", async () => {
     const order: string[] = [];
     strings.mockImplementationOnce(async () => (order.push("strings"), { default: { "garden.title": "Garden" }, fallbacks: {} }));
@@ -325,7 +344,7 @@ describe("loading", () => {
 
 describe("chat slots, Settings categories and card renderers", () => {
   const Part = () => null;
-  const fills = { chat: { "composer.trailingAction": Part, "chat.tail": Part, "chat.bar": Part, "interaction.asked": Part } };
+  const fills = { chat: { "composer.trailingAction": Part, "chat.tail": Part, "chat.bar": Part, "interaction.asked": Part, "starter.trailingAction": Part } };
 
   it("refuses, by name, a slot the shell does not have, a core or foreign Settings category, and a core or taken card kind", () => {
     expect(() => registerModule(garden({ chatSlots: ["chat.footer" as never] }))).toThrow(/chat slot "chat.footer"/);
@@ -345,6 +364,50 @@ describe("chat slots, Settings categories and card renderers", () => {
     for (const slot of CHAT_SLOTS) expect(chatSlotFillers(slot)).toEqual([{ id: "garden", Component: Part }]);
     setModuleSwitchedOff("garden", true);
     for (const slot of CHAT_SLOTS) expect(chatSlotFillers(slot)).toEqual([]);
+  });
+
+  // #20622: what a module keeps live away from its page; the shell draws it but never asks for the module's code
+  it("serves a shell slot only from code already in, never loads it, and refuses a slot the shell does not have", async () => {
+    expect(() => registerModule(garden({ shellSlots: ["shell.footer" as never] }))).toThrow(/shell slot "shell.footer"/);
+    code.mockImplementationOnce(async () => ({ Page: () => null, shell: { "shell.live": Part } }) as never);
+    registerModule(garden({ feature: undefined, shellSlots: [...SHELL_SLOTS] }));
+    for (const slot of SHELL_SLOTS) expect(shellSlotFillers(slot)).toEqual([]);
+    expect(code).not.toHaveBeenCalled();
+    await loadModule("garden");
+    for (const slot of SHELL_SLOTS) expect(shellSlotFillers(slot)).toEqual([{ id: "garden", Component: Part }]);
+    // #22594: what it keeps live outlives its switch (a meeting recording the module's page started)
+    setModuleSwitchedOff("garden", true);
+    for (const slot of SHELL_SLOTS) expect(shellSlotFillers(slot)).toEqual([{ id: "garden", Component: Part }]);
+    setModuleSwitchedOff("garden", false);
+    resetModulesForTest();
+    code.mockImplementationOnce(async () => ({}) as never);
+    registerModule(garden({ feature: undefined, shellSlots: ["shell.live"] }));
+    await expect(loadModule("garden")).rejects.toThrow(/the shell slot "shell.live", which its code does not draw/);
+  });
+
+  // #19127: a call answered here goes to the module that takes its kind, which loads its code only then
+  it("hands an answered call to the module that takes its kind, else leaves it to the shell", async () => {
+    const call = { id: "call_1", kind: "review", machineId: "m1", conversationId: "c1", info: { review: "2026-W49" } };
+    expect(await takeAnsweredCall(call)).toBe(false); // no module takes it
+    const take = vi.fn(() => true);
+    code.mockImplementationOnce(async () => ({ Page: () => null, calls: { review: take } }) as never);
+    registerModule(garden({ feature: undefined, callKinds: ["review"] }));
+    expect(code).not.toHaveBeenCalled();
+    expect(await takeAnsweredCall({ ...call, kind: "urgent" })).toBe(false);
+    expect(await takeAnsweredCall(call)).toBe(true);
+    expect(take).toHaveBeenCalledWith(call);
+    take.mockReturnValueOnce(false);
+    expect(await takeAnsweredCall(call)).toBe(false); // it declined
+    setModuleSwitchedOff("garden", true);
+    expect(await takeAnsweredCall(call)).toBe(false);
+    setModuleSwitchedOff("garden", false);
+    expect(() => registerModule(garden({ id: "orchard", routes: [], navItems: [], i18nNamespaces: [], callKinds: ["review"] }))).toThrow(/takes the call kind "review", which "garden" has/);
+    expect(() => registerModule(garden({ id: "meadow", routes: [], navItems: [], i18nNamespaces: [], callKinds: ["Review!"] }))).toThrow(/not a call kind/);
+    resetModulesForTest();
+    code.mockImplementationOnce(async () => ({ Page: () => null }) as never);
+    registerModule(garden({ feature: undefined, callKinds: ["review"] }));
+    expect(await takeAnsweredCall(call)).toBe(false); // its code takes no call: refused, and the shell keeps the call
+    await expect(loadModule("garden")).rejects.toThrow(/the call kind "review", which its code does not draw/);
   });
 
   it("refuses code that leaves out a slot, a category or a card kind its descriptor names, naming it", async () => {
@@ -375,10 +438,89 @@ describe("chat slots, Settings categories and card renderers", () => {
     expect(cardRendererOf("garden-card")).toBeUndefined();
   });
 
+  it("scopes enabledSettingsTabs and manager-change notifications to the explicit target manager", () => {
+    const subs = new Set<() => void>();
+    const perManager: Record<string, string[]> = {
+      home: [MODULES_FEATURE],
+      work: [MODULES_FEATURE, "module.garden"],
+    };
+    connectModuleHub(getState, subscribe, {
+      read: (id = "home") => perManager[id],
+      subscribe: (l) => (subs.add(l), () => subs.delete(l)),
+    });
+    registerModule(garden({
+      settingsTabs: [{ key: "garden", label: () => "Garden", hint: () => "", icon: "heart", group: "assistant" }],
+    }));
+
+    expect(enabledSettingsTabs()).toEqual([]);
+    expect(enabledSettingsTabs(undefined, "home")).toEqual([]);
+    expect(enabledSettingsTabs(undefined, "work").map((x) => x.key)).toEqual(["garden"]);
+
+    // Updating non-selected manager (`work`) must notify module subscribers even though selected (`home`) did not change.
+    const seen = vi.fn();
+    const stop = subscribeModules(seen);
+    perManager.work = [MODULES_FEATURE];
+    subs.forEach((l) => l());
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(enabledSettingsTabs(undefined, "work")).toEqual([]);
+    stop();
+  });
+
+  it("projects the four Settings mounts from enabled descriptors without loading module code", () => {
+    const tab = { key: "garden", label: () => "Garden", hint: () => "Garden preferences", icon: "heart", group: "device" } as const;
+    const page = { key: "garden", label: tab.label, hint: tab.hint, anchors: ["garden-models"] } as const;
+    const entry = { tab: "models", group: tab.label, anchor: "garden-models", modelsPage: page.key } as const;
+    registerModule(garden({ settingsTabs: [tab], settingsRows: ["models.computers"], modelsPages: [page], settingsSearch: [entry] }));
+    const contributions = enabledSettingsContributions();
+    expect(contributions).toEqual([
+      { kind: "tab", module: "garden", tab },
+      { kind: "row", module: "garden", place: "models.computers" },
+      { kind: "models-page", module: "garden", page },
+      { kind: "search", module: "garden", entry },
+    ]);
+    const first = contributions[0];
+    expect(first?.kind === "tab" && first.tab).toBe(tab);
+    expect(code).not.toHaveBeenCalled();
+    expect(strings).not.toHaveBeenCalled();
+
+    setModuleSwitchedOff("garden", true);
+    expect(enabledSettingsContributions()).toEqual([]);
+    setModuleSwitchedOff("garden", false);
+    setState({ loaded: true, features: [MODULES_FEATURE] });
+    expect(enabledSettingsContributions()).toEqual([]);
+    setState({ features: [MODULES_FEATURE, moduleFeature("garden")] });
+    expect(enabledSettingsContributions()).toEqual(contributions);
+  });
+
   it("keeps CORE_CARD_KINDS to the pending-card kinds lib/types.ts names", async () => {
     const { default: types } = await import("../lib/types.ts?raw");
     const line = types.split("\n").find((l) => /^\s*kind: "question" \|/.test(l))!;
     const kinds = [...line.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]!);
     expect([...CORE_CARD_KINDS].sort()).toEqual(kinds.sort());
+  });
+
+  it("validates tasksSlots on registration and load, and serves them only while the module is on", async () => {
+    expect(() => registerModule(garden({ tasksSlots: ["tasks.footer" as never] }))).toThrow(/Tasks slot "tasks\.footer"/);
+    const PageSlot = () => null;
+    const DetailSlot = () => null;
+    code.mockImplementationOnce(async () => ({ Page: () => null, tasks: { "tasks.page": PageSlot, "tasks.detail": DetailSlot } }) as never);
+    registerModule(garden({ feature: "module.garden", tasksSlots: [...TASKS_SLOTS] }));
+    setState({ loaded: true, features: [MODULES_FEATURE] });
+    for (const slot of TASKS_SLOTS) expect(tasksSlotFillers(slot)).toEqual([]);
+
+    setState({ loaded: true, features: [MODULES_FEATURE, "module.garden"] });
+    for (const slot of TASKS_SLOTS) expect(tasksSlotFillers(slot)).toEqual([{ id: "garden", Component: undefined }]);
+    await loadModule("garden");
+    expect(tasksSlotFillers("tasks.page")).toEqual([{ id: "garden", Component: PageSlot }]);
+    expect(tasksSlotFillers("tasks.detail")).toEqual([{ id: "garden", Component: DetailSlot }]);
+
+    setModuleSwitchedOff("garden", true);
+    for (const slot of TASKS_SLOTS) expect(tasksSlotFillers(slot)).toEqual([]);
+    setModuleSwitchedOff("garden", false);
+
+    resetModulesForTest();
+    code.mockImplementationOnce(async () => ({ tasks: { "tasks.page": PageSlot } }) as never);
+    registerModule(garden({ feature: undefined, tasksSlots: ["tasks.page", "tasks.detail"] }));
+    await expect(loadModule("garden")).rejects.toThrow(/the Tasks slot "tasks\.detail", which its code does not draw/);
   });
 });

@@ -13,17 +13,18 @@ import (
 func TestErrorCountByTheHour(t *testing.T) {
 	var c errorCount
 	now := time.Date(2026, 11, 30, 8, 15, 0, 0, time.UTC)
-	c.add(now.Add(-25 * time.Hour))                // 07:15 the day before: out
-	c.add(now.Add(-23*time.Hour - 10*time.Minute)) // 09:05 the day before: the first hour in
-	c.add(now.Add(-time.Minute))
-	c.add(now)
+	key := errorBucketKey{category: errorOther}
+	c.add(now.Add(-25*time.Hour), key)                // 07:15 the day before: out
+	c.add(now.Add(-23*time.Hour-10*time.Minute), key) // 09:05 the day before: the first hour in
+	c.add(now.Add(-time.Minute), key)
+	c.add(now, key)
 	if n := c.last(now); n != 3 {
 		t.Fatalf("now: %d", n)
 	}
 	if n := c.last(now.Add(time.Hour)); n != 2 {
 		t.Fatalf("an hour later: %d", n)
 	}
-	c.add(now.Add(24 * time.Hour)) // the same slot as now's, a day later
+	c.add(now.Add(24*time.Hour), key) // the same slot as now's, a day later
 	if n := c.last(now.Add(24 * time.Hour)); n != 1 {
 		t.Fatalf("a day later: %d", n)
 	}

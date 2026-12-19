@@ -38,3 +38,12 @@ func TestModelAliasesValidate(t *testing.T) {
 		})
 	}
 }
+
+// subagent_model names the default of subagents and workflow steps that name no model, not a model that replaces
+// the one an agent() call names: CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL does that in Claude Code (#28427).
+func TestModelAliasesEnvLeavesWorkflowModelsToTheirCalls(t *testing.T) {
+	env := ModelAliases{"subagent_model": "vendor/helper", "haiku_model": "vendor/fast"}.Env()
+	if len(env) != 2 || env["CLAUDE_CODE_SUBAGENT_MODEL"] != "vendor/helper" || env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] != "vendor/fast" {
+		t.Fatalf("Env() = %v", env)
+	}
+}

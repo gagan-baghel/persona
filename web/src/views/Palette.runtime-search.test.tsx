@@ -12,7 +12,7 @@ import { closePalette, openPalette, setPaletteQuery } from "../lib/palette";
 import { getState, reset } from "../lib/store";
 import { t } from "../i18n";
 import type { Session } from "../lib/types";
-import { Palette } from "./Palette";
+import { Palette } from "./shell/overlays/Palette";
 import { mergeRuntimeSession } from "./palette/RuntimeSearchResults";
 // The asynchronous intent imports are cached, but still execute their production lifecycle in the mounted Palette.
 await import("../lib/agent-search");
@@ -229,7 +229,7 @@ describe("server-backed runtime search in the palette", () => {
 
   it("loads page aliases with search intent and keeps them separate from Agent results", async () => {
     await search("cpu");
-    expect(options().some((option) => option.textContent?.includes("机器"))).toBe(true);
+    expect(options().some((option) => option.textContent?.includes("资源"))).toBe(true);
     await search("todo");
     expect(options().some((option) => option.textContent?.includes("待办"))).toBe(true);
   });

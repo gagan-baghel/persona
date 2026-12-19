@@ -23,7 +23,7 @@ vi.mock("../lib/drafts", async (load) => {
 });
 import { getState, refresh, reset, upsertSession } from "../lib/store";
 import type { Machine, Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -92,13 +92,15 @@ describe("a sessions push", () => {
       await flush();
       const row = () => [...host.querySelectorAll("a")].find((a) => a.textContent?.includes("任务 4"))?.textContent ?? "";
       expect(row()).toContain("任务 4");
-      expect(row()).not.toContain("刚刚");
+      // the row ends in when it last moved (<When>, its own clock), details or not (#23321)
+      expect(row()).toContain("刚刚");
       draftReads.clear();
       act(() => vi.advanceTimersByTime(60_000));
       expect(draftReads.get("mac/s4")).toBeUndefined();
 
       act(() => setAgentDetails(true));
-      expect(row()).toContain("刚刚");
+      // the detail line leaves its age out: the row's end already says it (a minute on: "1 分钟前"), once
+      expect(row().match(/刚刚|分钟前/g)).toHaveLength(1);
 
       // ten minutes on, a push for another session: s4's row keeps its props (memo) but not a stale age
       act(() => vi.advanceTimersByTime(9 * 60_000));

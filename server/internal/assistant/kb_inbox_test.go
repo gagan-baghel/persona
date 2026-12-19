@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/kb"
 )
 
@@ -27,7 +28,7 @@ type kbInboxFixture struct {
 
 func newKBInboxFixture(t *testing.T) *kbInboxFixture {
 	t.Helper()
-	s := newKBService(t, newFakeHub())
+	s := newKBService(t, func() *fakeHub { h := newFakeHub(); h.inbox = newFakeInbox(); return h }())
 	e := kbEng(t, s)
 	f := &kbInboxFixture{t: t, s: s, e: e, at: time.Now().Add(-2 * time.Hour).Truncate(time.Minute).UTC()}
 	f.chat = &kb.Chat{ID: kb.ChatID("larkx", "c1"), Source: "larkx", SourceID: "c1", Connector: "larkx", Kind: "group", Name: "Release group"}
@@ -78,13 +79,13 @@ func (f *kbInboxFixture) get(path, role string) map[string]json.RawMessage {
 	return out
 }
 
-func (f *kbInboxFixture) inbox(chat, role string) ([]kbChatInboxItem, bool) {
+func (f *kbInboxFixture) inbox(chat, role string) ([]assistantwire.KBChatInboxItem, bool) {
 	f.t.Helper()
 	raw, ok := f.get("/api/v1/kb/chats/"+chat, role)["inbox"]
 	if !ok {
 		return nil, false
 	}
-	var list []kbChatInboxItem
+	var list []assistantwire.KBChatInboxItem
 	if err := json.Unmarshal(raw, &list); err != nil {
 		f.t.Fatal(err)
 	}
@@ -92,9 +93,9 @@ func (f *kbInboxFixture) inbox(chat, role string) ([]kbChatInboxItem, bool) {
 }
 
 // line is the row a recent text has for a message at at.
-func (f *kbInboxFixture) line(at time.Time, sender, text string) kbChatInboxLine {
+func (f *kbInboxFixture) line(at time.Time, sender, text string) assistantwire.KBChatInboxLine {
 	l := kb.Line{At: at, Sender: sender, Text: text}.Format(f.zone)
-	return kbChatInboxLine{Day: at.In(f.zone).Format("2006-01-02"), Line: l[:len(l)-1]}
+	return assistantwire.KBChatInboxLine{Day: at.In(f.zone).Format("2006-01-02"), Line: l[:len(l)-1]}
 }
 
 func kbReceived(at time.Time, sender string, texts ...string) InboxChainEntry {
@@ -110,10 +111,10 @@ func kbConnectorItem(id, source, thread string, at time.Time) *InboxItem {
 		Connector: &InboxConnector{Thread: thread}}
 }
 
-func kbInboxIDs(list []kbChatInboxItem) []string {
+func kbInboxIDs(list []assistantwire.KBChatInboxItem) []string {
 	out := []string{}
 	for _, x := range list {
-		out = append(out, x.ID)
+		out = append(out, string(x.ID))
 	}
 	return out
 }
@@ -152,10 +153,10 @@ func TestKBChatInboxJoin(t *testing.T) {
 	if got, want := kbInboxIDs(list), []string{open.ID, older.ID, survivor.ID, filed.ID}; !slices.Equal(got, want) {
 		t.Fatalf("listed %v, want %v", got, want)
 	}
-	if x := list[0]; x.Tier != TierAction || x.Status != StatusAction || x.Summary != "Asks for a review" || x.DoneAt != nil || !x.UpdatedAt.Equal(at) {
+	if x := list[0]; x.Tier != TierAction || x.Status != StatusAction || x.Summary != "Asks for a review" || !x.DoneAt.IsZero() || !x.UpdatedAt.Equal(at) {
 		t.Fatalf("the open item: %+v", x)
 	}
-	if x := list[3]; x.Tier != TierNoise || x.DoneAt == nil || !x.DoneAt.Equal(done) || x.Status != "" {
+	if x := list[3]; x.Tier != TierNoise || x.DoneAt.IsZero() || !x.DoneAt.Equal(done) || x.Status != "" {
 		t.Fatalf("the done item: %+v", x)
 	}
 
@@ -260,7 +261,7 @@ func TestKBChatInboxArchiveSourceAlias(t *testing.T) {
 		t.Fatalf("the item names %s", raw)
 	}
 	for _, x := range []*InboxItem{notDecoy, notElsewhere} {
-		if raw, ok := f.get("/api/v1/inbox/"+x.ID, "")["kb_chat"]; ok {
+		if raw, ok := f.get("/api/v1/inbox/"+string(x.ID), "")["kb_chat"]; ok {
 			t.Fatalf("%s names %s", x.ID, raw)
 		}
 	}
@@ -293,11 +294,11 @@ func TestKBChatInboxMessageRows(t *testing.T) {
 	f.add(it, cut, timed)
 
 	list, _ := f.inbox(f.chat.ID, "")
-	got := map[string][]kbChatInboxLine{}
+	got := map[string][]assistantwire.KBChatInboxLine{}
 	for _, x := range list {
-		got[x.ID] = x.Messages
+		got[string(x.ID)] = x.Messages
 	}
-	want := map[string][]kbChatInboxLine{
+	want := map[string][]assistantwire.KBChatInboxLine{
 		it.ID:    {f.line(t0, "Alice", "First of two"), f.line(t1, "Alice", "Second of two\nwith a second line")},
 		cut.ID:   {f.line(t1.Add(20*time.Minute), "Cara", long)},
 		timed.ID: {f.line(own, "Dan", "At its own time")},
@@ -336,13 +337,13 @@ func TestKBChatInboxMergedRows(t *testing.T) {
 
 	for _, c := range []struct {
 		chat *kb.Chat
-		want []kbChatInboxLine
+		want []assistantwire.KBChatInboxLine
 	}{
-		{f.chat, []kbChatInboxLine{f.line(t0, "Alice", "Before the merge"), f.line(t2, "Alice", "After the merge")}},
-		{other, []kbChatInboxLine{f.line(t1, "Bob", "In the other chat")}},
+		{f.chat, []assistantwire.KBChatInboxLine{f.line(t0, "Alice", "Before the merge"), f.line(t2, "Alice", "After the merge")}},
+		{other, []assistantwire.KBChatInboxLine{f.line(t1, "Bob", "In the other chat")}},
 	} {
 		list, _ := f.inbox(c.chat.ID, "")
-		if len(list) != 1 || list[0].ID != survivor.ID || !slices.Equal(list[0].Messages, c.want) {
+		if len(list) != 1 || string(list[0].ID) != survivor.ID || !slices.Equal(list[0].Messages, c.want) {
 			t.Errorf("%s: %+v, want the survivor with rows %q", c.chat.ID, list, c.want)
 		}
 	}
@@ -373,33 +374,8 @@ func TestKBChatInboxQuarantined(t *testing.T) {
 	if got := kbInboxIDs(list); !slices.Equal(got, []string{survivor.ID, quarantined.ID}) || !slices.Equal(listed, got) {
 		t.Fatalf("the chat lists %v, the Inbox %v", got, listed)
 	}
-	if !slices.Equal(list[0].Messages, []kbChatInboxLine{f.line(t1, "Bob", "Also kept")}) ||
-		!slices.Equal(list[1].Messages, []kbChatInboxLine{f.line(t0, "Alice", "Kept from the AI")}) {
+	if !slices.Equal(list[0].Messages, []assistantwire.KBChatInboxLine{f.line(t1, "Bob", "Also kept")}) ||
+		!slices.Equal(list[1].Messages, []assistantwire.KBChatInboxLine{f.line(t0, "Alice", "Kept from the AI")}) {
 		t.Fatalf("rows: %+v", list)
-	}
-}
-
-// The recent text is split into rows as the apps split it: a row's further lines stay with it, a heading that names no
-// day keeps the day before, and "…" (a cut text), a line of its own and a row without a day, a time or a sender are no
-// row of an item's.
-func TestKBRecentRows(t *testing.T) {
-	zone := time.UTC
-	rows := kbRecentRows("…\n  cut off\n- 09:00 Nobody: before any day\n## 2026-11-20\n- 10:15 Alice: hello\n  more\n\n- 10:16 Bob: hi\nloose line\n## not a day\n- 11:00 Cara: still the day before\n- 11:01 no sender\n## 2026-11-21 \n- 08:00 Dan: x: y\n", zone)
-	type row struct{ day, raw, sender, text string }
-	var got []row
-	for _, r := range rows {
-		got = append(got, row{r.day, r.raw, r.sender, r.text})
-		if want := r.day + " " + r.raw[2:7]; r.at.Format("2006-01-02 15:04") != want {
-			t.Errorf("%q at %v", r.raw, r.at)
-		}
-	}
-	want := []row{
-		{"2026-11-20", "- 10:15 Alice: hello\n  more", "Alice", "hello\n  more"},
-		{"2026-11-20", "- 10:16 Bob: hi", "Bob", "hi"},
-		{"2026-11-20", "- 11:00 Cara: still the day before", "Cara", "still the day before"},
-		{"2026-11-21", "- 08:00 Dan: x: y", "Dan", "x: y"},
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("rows %q\nwant %q", got, want)
 	}
 }

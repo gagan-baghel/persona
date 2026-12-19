@@ -36,6 +36,31 @@ describe("dedupeQueuedOutbox", () => {
     expect(dedupeQueuedOutbox([photoOnly], ["Some unrelated text"]).map((e) => e.id)).toEqual(["img1"]);
     expect(dedupeQueuedOutbox([photoOnly], ["<attached_images>\n/tmp/a.png\n</attached_images>"])).toEqual([]);
   });
+
+  const inboxItemId = "lark:example:42";
+  const prompt = '<persona-context kind="context" title="Lark · Example" url="">Original message</persona-context>\n\nSummarize this.';
+  const queuedHandoff = '<persona-context kind="context" title="Inbox matter · Example" url="">'
+    + `Write back with inbox_suggest and item: "${inboxItemId}".</persona-context>\n` + prompt;
+
+  it("accounts for the hub's Inbox context once per queued handoff", () => {
+    const first = entry({ id: "first", text: prompt, inboxItemId });
+    const second = entry({ ...first, id: "second" });
+
+    expect(dedupeQueuedOutbox([first, second], [queuedHandoff])).toEqual([second]);
+    expect(dedupeQueuedOutbox([first, second], [queuedHandoff, queuedHandoff])).toEqual([]);
+    expect(dedupeQueuedOutbox([first], [])).toEqual([first]);
+  });
+
+  it("preserves previews for a different Inbox item, source context, or send state", () => {
+    const others = [
+      entry({ id: "ordinary", text: prompt }),
+      entry({ id: "other-item", text: prompt, inboxItemId: "lark:example:43" }),
+      entry({ id: "other-source", text: prompt.replace("Original message", "Different message"), inboxItemId }),
+      entry({ id: "failed-handoff", text: prompt, inboxItemId, state: "failed" }),
+    ];
+
+    expect(dedupeQueuedOutbox(others, [queuedHandoff])).toEqual(others);
+  });
 });
 
 describe("OutboxBubbles", () => {
@@ -79,6 +104,17 @@ describe("OutboxBubbles", () => {
     expect([...alert!.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
       label, t("chat-outboxbubbles.retry"), t("chat-outboxbubbles.delete"),
     ]);
+  });
+
+  it("shows a send refused while compacting as queued, not as a failure (#25317)", async () => {
+    await initI18n("en");
+    const waiting = entry({ id: "w1", text: "Go on", state: "failed", code: "compacting", error: "still compacting" });
+    act(() => root.render(<OutboxBubbles mid="m" sid="s" entries={[waiting]} />));
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    const status = host.querySelector("[data-waits-compaction]");
+    expect(status?.textContent).toContain(t("chat-outboxbubbles.waiting_compaction"));
+    expect(host.textContent).not.toContain("Not sent");
+    expect([...status!.querySelectorAll("button")].map((button) => button.textContent)).toEqual([t("chat-outboxbubbles.delete")]);
   });
 
   it.each([

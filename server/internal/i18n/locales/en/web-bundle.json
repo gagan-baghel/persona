@@ -1,0 +1,19 @@
+{
+  "gesture_required": "Use a control on the custom page to request this action.",
+  "action_forbidden": "This custom page cannot run that action.",
+  "confirmation_required": "Confirm this action in Persona before running it.",
+  "biometric_required": "Use a device with biometric verification, such as an iPhone, Mac or Android device.",
+  "copy_ref_gone": "This copy has expired or was already used. Try copying again.",
+  "action_rate_limited": "Too many actions from this page. Wait a moment and try again.",
+  "action_failed": "The extension could not complete the action.",
+  "query_forbidden": "This page cannot read that data.",
+  "query_rate_limited": "This page is refreshing too often. Wait a moment and try again.",
+  "query_failed": "The extension could not load the requested data.",
+  "owner_required": "Use a device enrolled to the page owner.",
+  "invalid_request": "Send the current page revision and digest.",
+  "not_found": "This custom page is unavailable.",
+  "stale": "The page changed. Reopen it and try again.",
+  "needs_pass": "This page is disabled. Open it in Persona to enable it.",
+  "unavailable": "Custom page authorization is unavailable right now.",
+  "restricted_session": "This review session runs once with messaging and tools disabled."
+}

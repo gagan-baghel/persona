@@ -75,7 +75,7 @@ class ConversationLauncherModelPickTest {
         assertEquals("codex-gw", state.effectiveLauncher)
         assertEquals("custom-locked-id", state.activeModel)
         assertEquals(
-            "custom-locked-id",
+            "Custom Locked Id",
             conversationLauncherChipModelText(state.activeModel, emptyList(), synced = true, fallbackSelected = "Selected"),
         )
 
@@ -159,7 +159,7 @@ class ConversationLauncherModelPickTest {
             }
         }
         rule.waitForIdle()
-        rule.onNodeWithText("claude · unlisted-model-v1").assertIsDisplayed().performClick()
+        rule.onNodeWithText("claude · Unlisted Model V1").assertIsDisplayed().performClick()
         rule.waitForIdle()
         rule.onNodeWithText("Opus").assertIsDisplayed().performClick()
         rule.waitForIdle()

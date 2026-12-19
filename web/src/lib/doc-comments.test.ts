@@ -52,7 +52,7 @@ describe("writeErrorText", () => {
   it("用 hub 的原话；不支持的文档说清楚", () => {
     expect(writeErrorText(new ApiError(502, "飞书网关未登录飞书", { error: "飞书网关未登录飞书" }))).toBe("飞书网关未登录飞书");
     expect(writeErrorText(new ApiError(400, "x", { error: "x", code: "comment_unsupported" }))).toBe("此类文档暂不支持该评论方式");
-    expect(writeErrorText(new TypeError("Failed to fetch"))).toBe("无法连接 hub");
+    expect(writeErrorText(new TypeError("Failed to fetch"))).toBe("无法连接 Persona 服务器");
   });
 });
 

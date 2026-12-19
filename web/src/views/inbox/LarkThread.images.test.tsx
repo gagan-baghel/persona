@@ -20,6 +20,9 @@ vi.mock("../../lib/store", async (original) => {
   };
 });
 
+import { setToken } from "../../lib/api";
+import { resetSignedURLCache } from "../../lib/url-sign";
+import { mockUrlSignResponse } from "../../test/url-sign-fixture";
 import { LarkThread } from "./LarkThread";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -38,11 +41,16 @@ class FakeObserver {
 }
 
 beforeEach(() => {
+  resetSignedURLCache();
   page = { messages: [] };
   vi.stubGlobal("IntersectionObserver", FakeObserver);
   Element.prototype.scrollIntoView = vi.fn();
   localStorage.clear();
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+  setToken("tok-test");
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith("/auth/url-sign")) {
+      return { ok: true, status: 200, text: async () => JSON.stringify(mockUrlSignResponse(init)), headers: new Headers() };
+    }
     const body = url.includes("/conversations/f1/messages?") ? page : { error: "not found" };
     const status = url.includes("/conversations/f1/messages?") ? 200 : 404;
     return { ok: status < 400, status, text: async () => JSON.stringify(body), headers: new Headers() };
@@ -55,6 +63,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  resetSignedURLCache();
   vi.unstubAllGlobals();
 });
 

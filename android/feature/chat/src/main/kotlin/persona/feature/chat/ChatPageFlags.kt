@@ -51,6 +51,7 @@ internal class ChatPageFlags {
     val projectedFrom = mutableStateOf<List<Item>?>(null)
     val previousLiveWork = mutableStateOf(emptySet<String>())
     val overviewOpen = mutableStateOf(false)
+    val contextInspector = mutableStateOf<ContextInspection?>(null)
     // "Branch to new chat" (#2137) from a reply, "Rewind to here" (#2436) on your message: the menu's session-wide extras (web ⋯).
     val forking = mutableStateOf(false)
     val rewindBusy = mutableStateOf(false)

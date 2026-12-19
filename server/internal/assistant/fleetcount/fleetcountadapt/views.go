@@ -210,7 +210,7 @@ func (r *viewRows) row(i int, s *proto.Session) agentview.Row {
 	n, owners, supervised := 0, false, 0
 	for j := range r.cards {
 		ix := &r.cards[j]
-		if ix.SessionID != s.SessionID || ix.MachineID != s.MachineID {
+		if ix.SessionID != s.SessionID || ix.MachineID != s.MachineID || !ix.NeedsAnswer() {
 			continue
 		}
 		n++

@@ -88,7 +88,7 @@ try {
     await p.navigate(`${publicOrigin}/share/${capability}`); await p.wait("document.querySelectorAll('.public-message').length===100");
     assert.equal(await p.evaluate("!!document.querySelector('details')"), false);
     assert.equal(await p.evaluate("document.body.innerText.includes('Snapshot')"), true);
-    await m.button("Existing links"); await m.wait("document.body.innerText.includes('101 messages shared')"); assert.equal(await m.evaluate("!!document.querySelector('[data-sharing-link]')"), false);
+    await m.button("Existing links"); await m.wait("document.body.innerText.includes('101 messages shared')"); assert.equal(await m.evaluate("document.querySelector('[data-sharing-link]')?.textContent"), `${publicOrigin}/share/${capability}`);
     await m.shot(`list-${suffix}`);
     await m.button("Edit"); await m.wait("document.body.innerText.includes('Shared messages')"); await m.shot(`editor-${suffix}`);
     await m.button("Revoke link"); await m.wait("document.querySelectorAll('[role=dialog]').length===2"); await m.shot(`revoke-${suffix}`);

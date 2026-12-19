@@ -1,0 +1,28 @@
+{
+  "name": "task_update",
+  "description": "只改提供的字段。",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "id"
+    ],
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "title": {
+        "type": "string"
+      },
+      "notes": {
+        "type": "string"
+      },
+      "quiet": {
+        "type": "boolean"
+      },
+      "waiting_on": {
+        "type": "string"
+      }
+    }
+  }
+}

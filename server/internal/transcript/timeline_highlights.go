@@ -5,12 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"path"
 	"slices"
+	"sort"
 	"strings"
-	"unicode"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -20,18 +18,17 @@ type coldHighlightStructure struct {
 	events []highlightEvent
 }
 
-// highlightEvent captures only the compact structural metadata needed to classify a turn without retaining bodies.
+// highlightEvent captures only the compact structural metadata needed to classify deterministic
+// turn highlights (needs_you, starred, substantive decision cards) without retaining message bodies.
 type highlightEvent struct {
 	id        string
 	seq       int
 	role      string
 	kind      string
 	toolUseID string
-	toolName  string
 	isError   bool
 	queued    bool
 	wake      bool
-	narration bool
 
 	isUserBlock     bool
 	userPresent     bool
@@ -42,54 +39,35 @@ type highlightEvent struct {
 
 	isSupervisionSource    bool
 	isSupervisionUserLevel bool
-	errorMark              bool
-	interruptedMark        bool
-	hasDelivery            bool
-	foldEditPaths          []string
-	toolEditPaths          []string
-	isApplyPatch           bool
-	isSendUserFile         bool
-	isDecisionTool         bool
+	decisionTool           string
 	isDecisionUnanswered   bool
+	isDecisionJSON         bool
+	isAskUserOwnerAnswered bool
 	supervisionTool        string
 	taskReviewVerdict      string
 	taskReviewUserCheck    bool
 	taskReviewBackground   bool
 	supervisionFinishVis   string
-	isReportDoneWithPR     bool
-	hasVisibleReply        bool
-	isInterruptNotice      bool
 }
 
-var (
-	highlightEditTools = map[string]bool{
-		"Edit": true, "Write": true, "MultiEdit": true, "NotebookEdit": true,
-	}
-	highlightDecisionTools = map[string]bool{
-		"AskUserQuestion": true,
-		"ExitPlanMode":    true,
-		"ask_user":        true,
-		"task_plan":       true,
-	}
-	highlightSendFileTools = map[string]bool{
-		"SendUserFile":   true,
-		"send_user_file": true,
-	}
-	replyDeliveryExts = map[string]bool{
-		// Video
-		"mp4": true, "m4v": true, "mov": true, "webm": true, "mkv": true,
-		// Audio
-		"mp3": true, "m4a": true, "aac": true, "wav": true, "flac": true, "ogg": true, "opus": true,
-		// Image
-		"png": true, "jpg": true, "jpeg": true, "gif": true, "webp": true, "heic": true, "svg": true,
-		// Documents
-		"pdf": true, "docx": true, "doc": true, "pptx": true, "ppt": true,
-		"xlsx": true, "xls": true, "rtf": true, "csv": true, "ipynb": true,
-		"html": true, "zip": true, "key": true, "pages": true, "numbers": true,
-	}
-)
+var highlightDecisionTools = map[string]bool{
+	"AskUserQuestion": true,
+	"ExitPlanMode":    true,
+	"ask_user":        true,
+}
 
-// UserInputPositionsWithHighlights classifies turns from full items with deterministic marks and non-user origins.
+// HighlightToolNames includes dispatchers whose nested calls can affect a turn.
+// A durable reader can prefilter by suffix before resolving namespaces and arguments.
+func HighlightToolNames() []string {
+	names := append(slices.Clone(supervisionTools), compat.FoldCallTool, compat.FoldCallAlias)
+	for name := range highlightDecisionTools {
+		names = append(names, name)
+	}
+	return names
+}
+
+// UserInputPositionsWithHighlights classifies turns from full items with deterministic marks
+// (needs_you, starred, substantive decision cards) and non-user origins.
 // pendingToolUseIDs and starredItemIDs are supplied per request so caches remain stateless.
 func UserInputPositionsWithHighlights(items []proto.Item, metaOnly bool, pendingToolUseIDs, starredItemIDs []string) []proto.UserInputPosition {
 	events := make([]highlightEvent, 0, len(items))
@@ -232,49 +210,12 @@ func (f *File) UserInputsWithHighlights(ctx context.Context, before int, pending
 	return proto.UserInputIndex{Total: len(positions), Inputs: positions, History: f.history()}, nil
 }
 
-// ensureColdHighlightStructure scans lines 1..f.base once on demand when highlights=1 is requested.
-// It keeps only compact per-item highlight events and never fills the transcript page cache. Callers hold f.mu.
+// ensureColdHighlightStructure installs the highlight events of the cold prefix (lines 1..f.base) once on demand when
+// highlights=1 is requested. It keeps only compact per-item highlight events and never fills the transcript page cache.
+// The scan runs outside f.mu and survives a cancelled request (cold_scan.go). Callers hold f.mu; it is released while
+// the scan runs.
 func (f *File) ensureColdHighlightStructure(ctx context.Context) error {
-	if err := ctx.Err(); err != nil || f.base == 0 || f.coldHighlights != nil {
-		return err
-	}
-	fh, err := f.openNavigationFile()
-	if err != nil {
-		return err
-	}
-	defer fh.Close()
-	prefix := &coldHighlightStructure{}
-	needTree := f.coldInputs == nil
-	var tree *branchTree
-	if needTree {
-		tree = f.freshTree()
-	}
-	meta := Meta{Sidechain: f.meta.Sidechain, Codex: f.win.codex}
-	if err := readNavigationLines(ctx, fh, f.win, 1, f.base, func(seq int, line []byte) {
-		items := navigationHighlightLine(seq, line, &meta)
-		if needTree {
-			if tl := meta.tree; tl.uuid != "" && !tl.sidechain && !meta.Sidechain && !meta.Codex {
-				tree.add(tl.rec(items))
-			}
-		}
-		meta.tree = treeLine{}
-		for _, it := range items {
-			prefix.events = append(prefix.events, extractHighlightEvent(it))
-		}
-	}); err != nil {
-		return err
-	}
-	if needTree {
-		if f.tree != nil {
-			for _, rec := range f.tree.recs {
-				tree.add(rec)
-			}
-		}
-		f.items = withoutLines(f.items, tree.hidden)
-		f.tree = tree
-	}
-	f.coldHighlights = prefix
-	return nil
+	return f.ensureColdStructure(ctx, coldScanHighlights)
 }
 
 // navigationHighlightLine parses lines that can affect turn classification or branch topology while
@@ -314,11 +255,9 @@ func extractHighlightEvent(it proto.Item) highlightEvent {
 		role:            it.Role,
 		kind:            it.Kind,
 		toolUseID:       it.ToolUseID,
-		toolName:        it.ToolName,
 		isError:         it.IsError,
 		queued:          it.Queued,
 		wake:            it.Wake,
-		narration:       it.Narration,
 		supervisionUser: it.SupervisionUser || (it.Fold != nil && it.Fold.SupervisionUser),
 	}
 
@@ -359,154 +298,155 @@ func extractHighlightEvent(it proto.Item) highlightEvent {
 		}
 	}
 
-	// Task notice failures / interrupts (on injected user/system messages).
-	if in != nil && in.Kind == "task_notice" {
-		switch in.State {
-		case "failed":
-			ev.errorMark = true
-		case "interrupted":
-			ev.interruptedMark = true
-		}
-	}
-
-	// Turn-level errors and interrupts (never tool_result.is_error or fold.errors).
 	switch it.Kind {
-	case proto.KindNotice:
-		switch {
-		case isInterruptNoticeText(it.Text) && it.Task == nil:
-			ev.interruptedMark = true
-			ev.isInterruptNotice = true
-		case it.ModelRefusal != nil:
-			ev.errorMark = true
-		case it.Task != nil:
-			switch it.Task.Status {
-			case "failed":
-				ev.errorMark = true
-			case "interrupted":
-				ev.interruptedMark = true
-			}
-		case it.IsError || (strings.HasPrefix(it.Text, APIErrorPrefix) && !strings.HasSuffix(it.Text, APIRetrying)):
-			ev.errorMark = true
-		}
-	case proto.KindText:
-		if it.Role == "assistant" && !it.Narration {
-			if it.IsError || assistantwire.CutOff(it.Text) {
-				ev.errorMark = true
-			}
-			if !it.CodexHeartbeatQuiet && strings.TrimSpace(it.Text) != "" && (it.FullSize > 0 || !ReplyPlaceholder(it.Text)) {
-				ev.hasVisibleReply = true
-			}
-			if hasReplyDeliveryPath(it.Text) {
-				ev.hasDelivery = true
-			}
-		}
-	case proto.KindImage:
-		if it.Role == "assistant" {
-			ev.hasDelivery = true
-		}
-	case proto.KindVisualization:
-		ev.hasDelivery = true
-	case proto.KindFold:
-		if it.Fold != nil {
-			for _, ch := range it.Fold.Changes {
-				if p := strings.TrimSpace(ch.Path); p != "" {
-					ev.foldEditPaths = append(ev.foldEditPaths, path.Clean(p))
-				}
-			}
-			if len(it.Fold.Images) > 0 || len(it.Fold.ToolViews) > 0 {
-				ev.hasDelivery = true
-			}
-		}
 	case proto.KindToolUse:
 		extractToolUseHighlight(&ev, it)
 	case proto.KindToolResult:
 		extractToolResultHighlight(&ev, it)
 	}
-	if len(it.ToolViews) > 0 {
-		ev.hasDelivery = true
-	}
 	return ev
 }
 
 func extractToolUseHighlight(ev *highlightEvent, it proto.Item) {
+	name, input := supervisionToolCall(it)
+	ev.supervisionTool = name
 	canon := compat.CanonicalMCPToolName(it.ToolName)
 	base := bareToolName(canon)
-	ev.supervisionTool = supervisionToolName(it.ToolName)
-	if highlightDecisionTools[canon] || (isPersonaMCPTool(canon) && highlightDecisionTools[base]) {
-		ev.isDecisionTool = true
-	}
-	if highlightSendFileTools[canon] || (isPersonaMCPTool(canon) && highlightSendFileTools[base]) {
-		ev.isSendUserFile = true
-	}
-	if highlightEditTools[it.ToolName] {
-		var in map[string]any
-		if json.Unmarshal(it.ToolInput, &in) == nil {
-			if file := editPath(in); file != "" {
-				ev.toolEditPaths = []string{file}
-			}
-		}
-	} else if it.ToolName == "apply_patch" {
-		ev.isApplyPatch = true
-		ev.toolEditPaths = applyPatchPaths(it.ToolInput)
+	if name == "ask_user" {
+		ev.decisionTool = name
+	} else if highlightDecisionTools[canon] || (isPersonaMCPTool(canon) && highlightDecisionTools[base]) {
+		ev.decisionTool = base
 	}
 	if ev.supervisionTool == "task_review" {
-		var input struct {
+		var review struct {
 			Verdict   string `json:"verdict"`
 			UserCheck bool   `json:"user_check"`
 		}
-		if json.Unmarshal(it.ToolInput, &input) == nil {
-			ev.taskReviewVerdict = input.Verdict
-			ev.taskReviewUserCheck = input.UserCheck
-		}
-	}
-	if base == "report_to_supervisor" && (canon == "report_to_supervisor" || isPersonaMCPTool(canon)) {
-		var input struct {
-			Kind       string `json:"kind"`
-			DeliveryPR string `json:"delivery_pr"`
-		}
-		if json.Unmarshal(it.ToolInput, &input) == nil && input.Kind == "done" && strings.TrimSpace(input.DeliveryPR) != "" {
-			ev.isReportDoneWithPR = true
+		if json.Unmarshal(input, &review) == nil {
+			ev.taskReviewVerdict = review.Verdict
+			ev.taskReviewUserCheck = review.UserCheck
 		}
 	}
 }
 
 func extractToolResultHighlight(ev *highlightEvent, it proto.Item) {
 	if it.IsError {
+		ev.isDecisionUnanswered = true
 		return
 	}
 	cleaned := strings.TrimSpace(StripToolResultTimestampHeaders(it.Text))
 	if cleaned == "" {
+		ev.isDecisionUnanswered = true
 		return
 	}
 	if strings.HasPrefix(cleaned, "{") {
 		var obj struct {
-			Visibility string `json:"visibility"`
-			Background bool   `json:"background"`
-			Dismiss    bool   `json:"dismiss"`
-			Reason     string `json:"reason"`
-			Status     string `json:"status"`
-			Cancelled  bool   `json:"cancelled"`
+			Visibility  string `json:"visibility"`
+			Background  bool   `json:"background"`
+			Dismiss     bool   `json:"dismiss"`
+			Reason      string `json:"reason"`
+			Status      string `json:"status"`
+			Cancel      bool   `json:"cancel"`
+			Cancelled   bool   `json:"cancelled"`
+			Pending     bool   `json:"pending"`
+			Remembered  bool   `json:"remembered"`
+			AnsweredBy  string `json:"answered_by"`
+			By          string `json:"by"`
+			AutoStarted bool   `json:"auto_started"`
+			Defaulted   bool   `json:"defaulted"`
+			Action      string `json:"action"`
 		}
 		if json.Unmarshal([]byte(cleaned), &obj) == nil {
+			ev.isDecisionJSON = true
 			ev.supervisionFinishVis = obj.Visibility
 			ev.taskReviewBackground = obj.Background
-			if obj.Cancelled ||
-				(obj.Dismiss && isUnansweredDismissReason(obj.Reason)) ||
-				isUnansweredDismissReason(obj.Status) {
+			if obj.Dismiss || obj.Cancel || obj.Cancelled || obj.Pending || obj.Remembered ||
+				obj.AutoStarted || obj.Defaulted ||
+				strings.TrimSpace(obj.AnsweredBy) != "" || strings.TrimSpace(obj.By) != "" ||
+				isUnansweredDismissReason(obj.Reason) || isUnansweredDismissReason(obj.Status) ||
+				strings.EqualFold(strings.TrimSpace(obj.Action), "cancel") {
 				ev.isDecisionUnanswered = true
 			}
 			return
 		}
 	}
 	lower := strings.ToLower(cleaned)
-	if strings.Contains(lower, "withdrawn") || strings.Contains(lower, "expired without answer") || strings.Contains(lower, "cleared before answer") {
+	if strings.HasPrefix(lower, "the user answered:") {
+		ev.isAskUserOwnerAnswered = true
+		return
+	}
+	if isNonOwnerOrUnansweredDecisionText(lower) {
 		ev.isDecisionUnanswered = true
 	}
 }
 
+// OwnerAnsweredDecisionTool names the decision-card tool when its result records
+// an answer from the owner. An error, other answer source, or dismissal returns "".
+func OwnerAnsweredDecisionTool(use, result proto.Item) string {
+	if result.IsError {
+		return ""
+	}
+	var useEv, resEv highlightEvent
+	extractToolUseHighlight(&useEv, use)
+	if useEv.decisionTool == "" {
+		return ""
+	}
+	extractToolResultHighlight(&resEv, result)
+	if isOwnerAnsweredDecisionResult(useEv, resEv) {
+		return useEv.decisionTool
+	}
+	return ""
+}
+
+func isOwnerAnsweredDecisionResult(use, res highlightEvent) bool {
+	if res.isDecisionUnanswered {
+		return false
+	}
+	if use.decisionTool == "ask_user" && !res.isDecisionJSON {
+		return res.isAskUserOwnerAnswered
+	}
+	return true
+}
+
+func isNonOwnerOrUnansweredDecisionText(lower string) bool {
+	for _, needle := range []string{
+		"the designated supervisor answered",
+		"the assistant answered your questions",
+		"answered by the assistant",
+		"answered_by_assistant",
+		"助手按我的规则先替我答了",             // i18n-ignore: matches agents/answer.md assistant-answered header
+		"アシスタントが私のルールに従って先に回答しました", // i18n-ignore: matches agents/answer.md assistant-answered header
+		"taken by default",
+		"nobody answered by the deadline",
+		"answered_by_default",
+		"automatic start",
+		"for dispatch without asking",
+		"withdrawn",
+		"expired without",
+		"cleared before answer",
+		"closed this question without answering",
+		"was cancelled",
+		"was canceled",
+		"did not answer",
+		"did not pick an option",
+		"nobody answered",
+		"分钟内没有人回答",        // i18n-ignore: matches agents/question_timed_out.md (zh-Hans), a question timeout's answer
+		"分以内に誰も回答しませんでした", // i18n-ignore: matches agents/question_timed_out.md (ja), a question timeout's answer
+		"did not wait for the answer",
+		"no longer holds this turn",
+		"ended without a supervisor answer",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 func isUnansweredDismissReason(reason string) bool {
-	switch reason {
-	case proto.DismissedWithdrawn, proto.DismissedCleared, proto.DismissedExpired, "cancelled":
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case proto.DismissedWithdrawn, proto.DismissedCleared, proto.DismissedExpired, proto.DismissedInChat,
+		"cancelled", "canceled", "dismissed", "pending", "open", "defaulted", "auto_started":
 		return true
 	}
 	return false
@@ -560,98 +500,6 @@ func turnOriginOf(it proto.Item, source *proto.MessageSource, in *proto.Injected
 		return proto.OriginExtension
 	}
 	return proto.OriginSystem
-}
-
-func isInterruptNoticeText(text string) bool {
-	// i18n-ignore: canonical transcript interrupt markers across hub locales
-	return text == InterruptedNotice || text == "Interrupted" || text == "中断しました"
-}
-
-func applyPatchPaths(raw json.RawMessage) []string {
-	var in map[string]any
-	var patchText string
-	if json.Unmarshal(raw, &in) == nil {
-		if file := editPath(in); file != "" {
-			return []string{file}
-		}
-		for _, k := range []string{"patch", "input", "diff", "content"} {
-			if s, ok := in[k].(string); ok && s != "" {
-				patchText = s
-				break
-			}
-		}
-	} else {
-		_ = json.Unmarshal(raw, &patchText)
-	}
-	if patchText == "" {
-		return nil
-	}
-	seen := map[string]bool{}
-	var out []string
-	for line := range strings.SplitSeq(patchText, "\n") {
-		line = strings.TrimSpace(line)
-		var file string
-		for _, prefix := range []string{"*** Update File:", "*** Add File:", "*** Delete File:", "*** Move to:"} {
-			if rest, ok := strings.CutPrefix(line, prefix); ok {
-				file = strings.TrimSpace(rest)
-				break
-			}
-		}
-		if file != "" {
-			cleaned := path.Clean(file)
-			if !seen[cleaned] {
-				seen[cleaned] = true
-				out = append(out, cleaned)
-			}
-		}
-	}
-	return out
-}
-
-// hasReplyDeliveryPath mirrors web/src/lib/turns.ts replyPaths: detects explicit absolute (/… or ~/…)
-// media or document paths mentioned in an assistant answer, ignoring URLs and code files.
-func hasReplyDeliveryPath(text string) bool {
-	if !strings.Contains(text, "/") || !strings.Contains(text, ".") {
-		return false
-	}
-	runes := []rune(text)
-	for i := 0; i < len(runes); i++ {
-		if runes[i] != '/' && runes[i] != '~' {
-			continue
-		}
-		if runes[i] == '~' && (i+1 >= len(runes) || runes[i+1] != '/') {
-			continue
-		}
-		if runes[i] == '/' && i+1 < len(runes) && runes[i+1] == '/' {
-			continue
-		}
-		if i > 0 && !isReplyPathStartBoundary(runes[i-1]) {
-			continue
-		}
-		end := i
-		for end < len(runes) && !isReplyPathStopRune(runes[end]) {
-			end++
-		}
-		token := strings.TrimRight(string(runes[i:end]), ".,:;!?")
-		if dot := strings.LastIndexByte(token, '.'); dot > 0 && dot < len(token)-1 {
-			ext := strings.ToLower(token[dot+1:])
-			if replyDeliveryExts[ext] {
-				return true
-			}
-		}
-		i = end
-	}
-	return false
-}
-
-func isReplyPathStartBoundary(r rune) bool {
-	// i18n-ignore: match CJK/ASCII punctuation boundaries around reply paths (mirrors web/src/lib/turns.ts replyPaths)
-	return unicode.IsSpace(r) || strings.ContainsRune("`'\"(（「:：", r)
-}
-
-func isReplyPathStopRune(r rune) bool {
-	// i18n-ignore: match CJK/ASCII path stop delimiters (mirrors web/src/lib/turns.ts replyPaths)
-	return unicode.IsSpace(r) || strings.ContainsRune("`'\"()（）<>「」，。；！？", r)
 }
 
 type highlightGroup struct {
@@ -729,7 +577,7 @@ func classifyHighlightEvents(events []highlightEvent, pendingToolUseIDs, starred
 				origin = proto.OriginSystem
 			}
 		}
-		marks, changedFiles, include := evaluateTurnHighlights(turn, origin, pendingSet, starredSet)
+		marks, include := evaluateTurnHighlights(turn, origin, pendingSet, starredSet)
 		if genuine || include {
 			pos := g.position
 			if len(marks) > 0 {
@@ -737,9 +585,6 @@ func classifyHighlightEvents(events []highlightEvent, pendingToolUseIDs, starred
 			}
 			if nonUser {
 				pos.Origin = origin
-			}
-			if changedFiles > 0 {
-				pos.ChangedFiles = changedFiles
 			}
 			out = append(out, pos)
 		}
@@ -749,7 +594,7 @@ func classifyHighlightEvents(events []highlightEvent, pendingToolUseIDs, starred
 	return out
 }
 
-func evaluateTurnHighlights(turn []highlightEvent, origin string, pendingSet, starredSet map[string]bool) (marks []string, changedFiles int, includeNonUser bool) {
+func evaluateTurnHighlights(turn []highlightEvent, origin string, pendingSet, starredSet map[string]bool) (marks []string, includeNonUser bool) {
 	uses := make(map[string]highlightEvent)
 	results := make(map[string]highlightEvent)
 	for _, ev := range turn {
@@ -760,18 +605,12 @@ func evaluateTurnHighlights(turn []highlightEvent, origin string, pendingSet, st
 		}
 	}
 
-	edited := map[string]bool{}
 	var (
-		hasNeedsYou        bool
-		hasError           bool
-		hasInterrupted     bool
-		hasStarred         bool
-		hasDecision        bool
-		hasDelivered       bool
-		promoted           bool
-		silentFinish       bool
-		hasInterruptNotice bool
-		hasVisibleReply    bool
+		hasNeedsYou  bool
+		hasStarred   bool
+		hasDecision  bool
+		promoted     bool
+		silentFinish bool
 	)
 
 	for _, ev := range turn {
@@ -781,26 +620,8 @@ func evaluateTurnHighlights(turn []highlightEvent, origin string, pendingSet, st
 		if ev.kind == proto.KindToolUse && ev.toolUseID != "" && pendingSet[ev.toolUseID] {
 			hasNeedsYou = true
 		}
-		if ev.errorMark {
-			hasError = true
-		}
-		if ev.interruptedMark {
-			hasInterrupted = true
-		}
-		if ev.isInterruptNotice {
-			hasInterruptNotice = true
-		}
 		if ev.supervisionUser || ev.isSupervisionUserLevel {
 			promoted = true
-		}
-		if ev.hasVisibleReply {
-			hasVisibleReply = true
-		}
-		if ev.hasDelivery {
-			hasDelivered = true
-		}
-		for _, p := range ev.foldEditPaths {
-			edited[p] = true
 		}
 	}
 
@@ -809,32 +630,12 @@ func evaluateTurnHighlights(turn []highlightEvent, origin string, pendingSet, st
 		if !hasRes || res.isError {
 			continue
 		}
-		if use.isDecisionTool && !res.isDecisionUnanswered {
+		if use.decisionTool != "" && isOwnerAnsweredDecisionResult(use, res) {
 			hasDecision = true
 		}
-		if use.isSendUserFile {
-			hasDelivered = true
-		}
-		if len(use.toolEditPaths) > 0 {
-			for _, p := range use.toolEditPaths {
-				edited[p] = true
-			}
-			hasDelivered = true
-		} else if use.isApplyPatch {
-			hasDelivered = true
-		}
-		if use.isReportDoneWithPR {
-			hasDelivered = true
-		}
 		switch use.supervisionTool {
-		case "notify_user":
+		case "notify_user", "ask_user":
 			promoted = true
-			hasDelivered = true
-		case "ask_user":
-			promoted = true
-			if !res.isDecisionUnanswered {
-				hasDecision = true
-			}
 		case "supervision_finish":
 			switch res.supervisionFinishVis {
 			case "user":
@@ -844,33 +645,15 @@ func evaluateTurnHighlights(turn []highlightEvent, origin string, pendingSet, st
 			}
 		case "task_review":
 			internalAccepted := use.taskReviewVerdict == "accepted" && !use.taskReviewUserCheck && res.taskReviewBackground
-			if !internalAccepted {
-				switch use.taskReviewVerdict {
-				case "accepted":
-					promoted = true
-					hasDelivered = true
-				case "needs_user":
-					promoted = true
-					hasDecision = true
-				}
+			if !internalAccepted && use.taskReviewVerdict == "needs_user" {
+				promoted = true
 			}
 		}
-	}
-
-	if len(edited) > 0 {
-		hasDelivered = true
-		changedFiles = len(edited)
 	}
 
 	var raw []string
 	if hasNeedsYou {
 		raw = append(raw, proto.MarkNeedsYou)
-	}
-	if hasError {
-		raw = append(raw, proto.MarkError)
-	}
-	if hasInterrupted {
-		raw = append(raw, proto.MarkInterrupted)
 	}
 	if hasStarred {
 		raw = append(raw, proto.MarkStarred)
@@ -878,32 +661,225 @@ func evaluateTurnHighlights(turn []highlightEvent, origin string, pendingSet, st
 	if hasDecision {
 		raw = append(raw, proto.MarkDecision)
 	}
-	if hasDelivered {
-		raw = append(raw, proto.MarkDelivered)
-	}
 	marks = proto.MergeHighlightMarks(nil, raw...)
 
 	if origin == "" {
-		return marks, changedFiles, true
+		return marks, true
 	}
-	// Non-user turn visibility gate (Open Question 1 = Option A):
-	// Exclude silently folded supervision rounds and routine background rounds that produce no visible highlight.
-	completedSilent := len(turn) > 0 && turn[0].isSupervisionSource && !promoted && !hasInterruptNotice && silentFinish
+	// Non-user turn visibility gate: exclude silently folded supervision rounds and turns with no highlight marks.
+	completedSilent := len(turn) > 0 && turn[0].isSupervisionSource && !promoted && silentFinish
 	if completedSilent || len(marks) == 0 {
-		return nil, 0, false
+		return nil, false
 	}
 	if origin == proto.OriginSupervision {
-		includeNonUser = promoted || hasNeedsYou || hasError || hasInterrupted || hasStarred
+		includeNonUser = promoted || hasNeedsYou || hasStarred
 		if !includeNonUser {
-			return nil, 0, false
+			return nil, false
 		}
-		return marks, changedFiles, true
+		return marks, true
 	}
-	// Scheduled tasks, conversation relays, extensions, and system turns:
-	// Include when waiting on the user, errored/interrupted, starred, had a decision, or delivered visibly.
-	includeNonUser = hasNeedsYou || hasError || hasInterrupted || hasStarred || hasDecision || (hasDelivered && (promoted || hasVisibleReply))
+	includeNonUser = hasNeedsYou || hasStarred || hasDecision
 	if !includeNonUser {
-		return nil, 0, false
+		return nil, false
 	}
-	return marks, changedFiles, true
+	return marks, true
+}
+
+// CompactHighlightIndex accumulates compact highlight events from disjoint, time-ordered
+// pages in either chronological or reverse-chronological order (such as backward before_seq
+// pagination on legacy runtimes). It discards message bodies, images, and tool outputs
+// immediately upon Add and classifies turns with the exact same rules as
+// UserInputPositionsWithHighlights.
+type CompactHighlightIndex struct {
+	pendingIDs        []string
+	starredIDs        []string
+	pendingSet        map[string]bool
+	starredSet        map[string]bool
+	events            []highlightEvent
+	pruned            map[int]bool
+	relevantToolUses  map[string]bool
+	irrelevantToolUse map[string]bool
+	orphanResults     map[string][]int
+}
+
+// NewCompactHighlightIndex initializes a streaming highlight accumulator for meta_only=1&highlights=1.
+func NewCompactHighlightIndex(pendingToolUseIDs, starredItemIDs []string) *CompactHighlightIndex {
+	c := &CompactHighlightIndex{
+		pendingIDs:        slices.Clone(pendingToolUseIDs),
+		starredIDs:        slices.Clone(starredItemIDs),
+		relevantToolUses:  make(map[string]bool),
+		irrelevantToolUse: make(map[string]bool),
+	}
+	if len(pendingToolUseIDs) > 0 {
+		c.pendingSet = make(map[string]bool, len(pendingToolUseIDs))
+		for _, id := range pendingToolUseIDs {
+			if id != "" {
+				c.pendingSet[id] = true
+			}
+		}
+	}
+	if len(starredItemIDs) > 0 {
+		c.starredSet = make(map[string]bool, len(starredItemIDs))
+		for _, id := range starredItemIDs {
+			if id != "" {
+				c.starredSet[id] = true
+			}
+		}
+	}
+	return c
+}
+
+func (c *CompactHighlightIndex) pruneIndex(idx int) {
+	ev := c.events[idx]
+	starred := len(c.starredSet) > 0 && c.starredSet[ev.id]
+	if starred || ev.wake || ev.supervisionUser || ev.isSupervisionUserLevel {
+		c.events[idx] = highlightEvent{
+			id:                     ev.id,
+			seq:                    ev.seq,
+			wake:                   ev.wake,
+			supervisionUser:        ev.supervisionUser,
+			isSupervisionUserLevel: ev.isSupervisionUserLevel,
+		}
+		return
+	}
+	c.events[idx] = highlightEvent{}
+	if c.pruned == nil {
+		c.pruned = make(map[int]bool)
+	}
+	c.pruned[idx] = true
+}
+
+func isRelevantHighlightTool(ev highlightEvent) bool {
+	return ev.decisionTool != "" || slices.Contains(supervisionTools, ev.supervisionTool)
+}
+
+// Add ingests one page of items (in ascending Seq order) and immediately extracts compact
+// highlight events without retaining item bodies or tool outputs.
+func (c *CompactHighlightIndex) Add(items []proto.Item) {
+	if len(items) == 0 {
+		return
+	}
+	if c.relevantToolUses == nil {
+		c.relevantToolUses = make(map[string]bool)
+	}
+	if c.irrelevantToolUse == nil {
+		c.irrelevantToolUse = make(map[string]bool)
+	}
+	for _, it := range items {
+		if it.Kind != proto.KindToolUse || it.ToolUseID == "" {
+			continue
+		}
+		var useEv highlightEvent
+		extractToolUseHighlight(&useEv, it)
+		if isRelevantHighlightTool(useEv) {
+			c.relevantToolUses[it.ToolUseID] = true
+			delete(c.irrelevantToolUse, it.ToolUseID)
+			delete(c.orphanResults, it.ToolUseID)
+		} else if !c.relevantToolUses[it.ToolUseID] {
+			c.irrelevantToolUse[it.ToolUseID] = true
+			if idxs, ok := c.orphanResults[it.ToolUseID]; ok {
+				for _, idx := range idxs {
+					c.pruneIndex(idx)
+				}
+				delete(c.orphanResults, it.ToolUseID)
+			}
+		}
+	}
+
+	for _, it := range items {
+		starred := len(c.starredSet) > 0 && c.starredSet[it.ID]
+		// Skip parsing text for tool results whose tool_use is already known irrelevant.
+		if it.Kind == proto.KindToolResult && it.ToolUseID != "" && c.irrelevantToolUse[it.ToolUseID] {
+			supUser := it.SupervisionUser || (it.Fold != nil && it.Fold.SupervisionUser)
+			supUserLevel := it.Injected != nil && it.Injected.State == "supervise" && it.Injected.Level == "user"
+			if starred || it.Wake || supUser || supUserLevel {
+				c.events = append(c.events, highlightEvent{
+					id:                     it.ID,
+					seq:                    it.Seq,
+					wake:                   it.Wake,
+					supervisionUser:        supUser,
+					isSupervisionUserLevel: supUserLevel,
+				})
+			}
+			continue
+		}
+		ev := extractHighlightEvent(it)
+		promoted := ev.supervisionUser || ev.isSupervisionUserLevel
+		if ev.isUserBlock {
+			c.events = append(c.events, ev)
+			continue
+		}
+		switch ev.kind {
+		case proto.KindToolUse:
+			pending := ev.toolUseID != "" && len(c.pendingSet) > 0 && c.pendingSet[ev.toolUseID]
+			if isRelevantHighlightTool(ev) || pending {
+				c.events = append(c.events, ev)
+			} else if starred || ev.wake || promoted {
+				c.events = append(c.events, highlightEvent{
+					id:                     ev.id,
+					seq:                    ev.seq,
+					wake:                   ev.wake,
+					supervisionUser:        ev.supervisionUser,
+					isSupervisionUserLevel: ev.isSupervisionUserLevel,
+				})
+			}
+		case proto.KindToolResult:
+			if ev.toolUseID != "" && !c.irrelevantToolUse[ev.toolUseID] {
+				idx := len(c.events)
+				c.events = append(c.events, ev)
+				if !c.relevantToolUses[ev.toolUseID] {
+					if c.orphanResults == nil {
+						c.orphanResults = make(map[string][]int)
+					}
+					c.orphanResults[ev.toolUseID] = append(c.orphanResults[ev.toolUseID], idx)
+				}
+			} else if starred || ev.wake || promoted {
+				c.events = append(c.events, highlightEvent{
+					id:                     ev.id,
+					seq:                    ev.seq,
+					wake:                   ev.wake,
+					supervisionUser:        ev.supervisionUser,
+					isSupervisionUserLevel: ev.isSupervisionUserLevel,
+				})
+			}
+		default:
+			if starred || ev.wake || promoted {
+				c.events = append(c.events, highlightEvent{
+					id:                     ev.id,
+					seq:                    ev.seq,
+					wake:                   ev.wake,
+					supervisionUser:        ev.supervisionUser,
+					isSupervisionUserLevel: ev.isSupervisionUserLevel,
+				})
+			}
+		}
+	}
+}
+
+// EventCount returns the number of currently retained compact highlight events (excluding pruned tombstones).
+func (c *CompactHighlightIndex) EventCount() int {
+	return len(c.events) - len(c.pruned)
+}
+
+// Index finalizes any unresolved orphan tool results, orders all retained events stably by Seq,
+// and computes the exact UserInputIndex with deterministic highlight marks.
+func (c *CompactHighlightIndex) Index(history string) proto.UserInputIndex {
+	for id, idxs := range c.orphanResults {
+		for _, idx := range idxs {
+			c.pruneIndex(idx)
+		}
+		delete(c.orphanResults, id)
+	}
+	events := make([]highlightEvent, 0, len(c.events)-len(c.pruned))
+	for i, ev := range c.events {
+		if !c.pruned[i] {
+			events = append(events, ev)
+		}
+	}
+	sort.SliceStable(events, func(i, j int) bool { return events[i].seq < events[j].seq })
+	positions := classifyHighlightEvents(events, c.pendingIDs, c.starredIDs)
+	if positions == nil {
+		positions = []proto.UserInputPosition{}
+	}
+	return proto.UserInputIndex{Total: len(positions), Inputs: positions, History: history}
 }

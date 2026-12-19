@@ -21,6 +21,7 @@ func TestClaudeTerminalMessagesDoNotRunBangCommands(t *testing.T) {
 			name = "follow-up message"
 		}
 		t.Run(name, func(t *testing.T) {
+			useSignedInClaudeProbe(t)
 			n, f, home := herdrNode(t)
 			cwd := mkdir(t, filepath.Join(home, "proj"))
 			startPane(t, f, screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi"))

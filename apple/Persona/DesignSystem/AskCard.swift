@@ -37,6 +37,12 @@ struct AskCard: View {
                 AskChosenLine(text: String(localized: "Answered elsewhere [To-dos Answers]"), elsewhere: true)
             case .unsure?:
                 AskChosenLine(text: String(localized: "Not sure your answer went through [To-dos Answers]"), elsewhere: true)
+            case .onItsWay?:
+                AskChosenLine(text: String(localized: "Choice recorded. Delivering it to the Agent… [To-dos Answers]"))
+            case .recorded?:
+                AskChosenLine(text: String(localized: "Recorded. It couldn't reach the Agent, so the supervisor will pass it on [To-dos Answers]"))
+            case .notReached(let option)?:
+                kept(option)
             case .later?:
                 laterLine
             case .busy?, nil:
@@ -45,6 +51,53 @@ struct AskCard: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ask.card." + todo.id)
+    }
+
+    // MARK: A blocked round
+
+    /// A blocked round (#25490): the answer it kept, recorded and not delivered, and the one thing it takes, that answer
+    /// again (#25534); Don't handle hands it to the supervisor instead.
+    private func kept(_ option: String) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Space.m) {
+            if showsTitle {
+                Text(title)
+                    .font(Theme.Font.bodyStrong)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("Recorded “\(option)”, but it didn't reach the Agent [To-dos Answers]")
+                .font(Theme.Font.caption)
+                .foregroundStyle(Theme.cautionText)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("ask.kept." + todo.id)
+            HStack(spacing: Theme.Space.s) {
+                Button {
+                    Task {
+                        await model.sendAgain(option, of: ask, todo: todo)
+                        done()
+                    }
+                } label: {
+                    Label("Send again [To-dos Answers]", systemImage: Theme.Icon.send).lineLimit(1).buttonLabelHeight()
+                }
+                .font(Theme.Font.captionStrong)
+                .themedButton(prominent: true)
+                .fixedSize()
+                .accessibilityIdentifier("ask.send-again." + todo.id)
+                if model.declinable(ask, todo: todo) {
+                    Button {
+                        Task {
+                            await model.decline(ask, todo: todo)
+                            done()
+                        }
+                    } label: {
+                        Text("Do not handle [Task Draft]").lineLimit(1).buttonLabelHeight()
+                    }
+                    .font(Theme.Font.captionStrong)
+                    .themedButton()
+                    .fixedSize()
+                    .accessibilityIdentifier("ask.decline." + todo.id)
+                }
+            }
+        }
     }
 
     // MARK: The home

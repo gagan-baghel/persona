@@ -1,0 +1,11 @@
+{
+  "details": "Details",
+  "hide": "Hide details",
+  "raw": "Original",
+  "full_text": "Show full text",
+  "show_all": "Show all {count}",
+  "show_less": "Show less",
+  "expand": "Expand",
+  "collapse": "Collapse",
+  "copy": "Copy"
+}

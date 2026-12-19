@@ -42,8 +42,9 @@ export class DesktopDictation {
     };
     const finishOnExit = () => {
       if (this.child !== child) return;
-      this.send({ type: "done", text: this.latest });
+      const text = this.latest;
       this.clear(child);
+      this.send({ type: "done", text });
     };
     rl.on("line", line => {
       if (this.child !== child || line.length > 100_000) return;
@@ -57,14 +58,23 @@ export class DesktopDictation {
       else if (!["ready", "level", "transcript", "done", "error"].includes(event.type)) return;
       if (event.type === "transcript" && (typeof event.text !== "string" || typeof event.final !== "boolean")) return;
       if (event.type === "done" && typeof event.text !== "string") return;
+      if (event.type === "done" || event.type === "error") {
+        this.clear(child);
+        child.kill();
+        this.send(event);
+        return;
+      }
       this.send(event);
-      if (event.type === "done" || event.type === "error") { this.clear(child); child.kill(); }
     });
     rl.on("close", () => {
       stdoutClosed = true;
       if (exited) finishOnExit();
     });
-    child.on("error", () => { if (this.child === child) { this.send({ type: "error", code: "failed" }); this.clear(child); } });
+    child.on("error", () => {
+      if (this.child !== child) return;
+      this.clear(child);
+      this.send({ type: "error", code: "failed" });
+    });
     child.on("close", () => {
       if (this.child !== child) return;
       exited = true;
@@ -95,9 +105,10 @@ export class DesktopDictation {
     }
     this.timer = setTimeout(() => {
       if (this.child !== child) return;
-      this.send({ type: "done", text: this.latest });
+      const text = this.latest;
       this.clear(child);
       child.kill("SIGKILL");
+      this.send({ type: "done", text });
     }, 1800);
   }
   cancel(): void {

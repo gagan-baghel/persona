@@ -8,11 +8,15 @@ package wire
 // point"): GET /transcription/{cid}/info and the job socket GET /transcription/{cid}/ws on the extension's own socket.
 const TranscriptionProtocol = 1
 
-// Features of a contribution (/info) and of one job (ready).
+// Features of a contribution (/info) and of one job (ready). exact_times: the sentences' start and end are the
+// recognition service's own (where each was said), not spread over a stretch. speakers: a replay job told so in start
+// labels its sentences by voice; the manager asks only a contribution whose /info lists it.
 const (
-	TranscriptionLive    = "live"
-	TranscriptionReplay  = "replay"
-	TranscriptionInterim = "interim"
+	TranscriptionLive       = "live"
+	TranscriptionReplay     = "replay"
+	TranscriptionInterim    = "interim"
+	TranscriptionExactTimes = "exact_times"
+	TranscriptionSpeakers   = "speakers"
 )
 
 // Frame types. Manager → extension: start, seek, flush, reference, end (and binary PCM16 LE mono 16 kHz).
@@ -43,19 +47,22 @@ type TranscriptionInfo struct {
 }
 
 // TranscriptionFrame is any text frame of a job, both ways; Type says which fields it has. Times are recording
-// seconds (never wall time, also at speed 4).
+// seconds (never wall time, also at speed 4). A side ignores fields it does not know: a newer peer's additions are
+// used only once the other side announced them (a feature).
 type TranscriptionFrame struct {
 	Type     string   `json:"type"`
 	Mode     string   `json:"mode,omitempty"`     // start: live | replay
 	Speed    float64  `json:"speed,omitempty"`    // start, replay: 4
 	Language string   `json:"language,omitempty"` // start: a hint, never a lock
 	Glossary []string `json:"glossary,omitempty"` // start: spellings, data only
+	Speakers bool     `json:"speakers,omitempty"` // start, replay: label the sentences by voice (only with /info's speakers)
 	At       *float64 `json:"at,omitempty"`       // start, seek, ack, flushed
 	From     *float64 `json:"from,omitempty"`     // reference, window
 	To       *float64 `json:"to,omitempty"`       // reference, window
 	Start    *float64 `json:"start,omitempty"`    // interim, sentence
 	End      *float64 `json:"end,omitempty"`      // sentence
 	Text     *string  `json:"text,omitempty"`     // reference, interim, sentence
+	Speaker  string   `json:"speaker,omitempty"`  // sentence: an opaque voice label, the same voice only within one job
 	Features []string `json:"features,omitempty"` // ready
 	Kept     bool     `json:"kept,omitempty"`     // window
 	Seconds  float64  `json:"seconds,omitempty"`  // usage

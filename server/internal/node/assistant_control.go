@@ -3,11 +3,13 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -38,6 +40,8 @@ func (e *assistantControlTimeoutError) Error() string {
 
 func (e *assistantControlTimeoutError) Unwrap() error { return context.DeadlineExceeded }
 
+var preparationSpent = nodekit.PreparationSpent
+
 type assistantControlResponse struct {
 	RequestID string          `json:"request_id"`
 	Subtype   string          `json:"subtype"`
@@ -53,9 +57,6 @@ func (p *assistantProc) control(ctx context.Context, request map[string]any) err
 
 // controlAnswer is control with the answer Claude gave, null when it gave none.
 func (p *assistantProc) controlAnswer(ctx context.Context, request map[string]any) (json.RawMessage, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	started := time.Now()
 	wait := assistantControlTimeout
 	var ready <-chan struct{}
@@ -67,8 +68,6 @@ func (p *assistantProc) controlAnswer(ctx context.Context, request map[string]an
 		// request, long after creation. It still gets the ordinary response budget.
 		wait = max(assistantControlTimeout, time.Until(p.born.Add(assistantStartupTimeout)))
 	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
 	stage := "control_write_timeout"
 	timedOut := func() error {
 		if ready != nil {
@@ -82,6 +81,20 @@ func (p *assistantProc) controlAnswer(ctx context.Context, request map[string]an
 		}
 		return &assistantControlTimeoutError{stage: stage, wait: time.Since(started)}
 	}
+	if err := ctx.Err(); err != nil {
+		// A caller deadline that passed before this request names a stage and a wait too (#27938): the bare context
+		// error named none. The send's preparation when it used the deadline up, else this request's own stage. A
+		// cancellation stays as it is.
+		if !errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		if spent, ok := nodekit.PreparationSpentOf(ctx); ok {
+			return nil, &assistantControlTimeoutError{stage: "preparation_timeout", wait: spent}
+		}
+		return nil, timedOut()
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
 	id := fmt.Sprintf("persona-%d", p.reqSeq.Add(1))
 	result := make(chan assistantControlResponse, 1)
 	p.mu.Lock()

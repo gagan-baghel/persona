@@ -18,7 +18,7 @@
   "expires": "expires by {date}",
   "session_only": "ends when the browser closes",
   "clear": "Clear",
-  "privacy": "Only sites and counts are listed, never cookie contents. An imported file is read in this page, and only the sites you check go through the hub straight to this Mac. The hub doesn't keep them, and the assistant can't see or export them.",
+  "privacy": "Only sites and counts are listed, never cookie contents. An imported file is read in this page, and only the sites you check go through the Persona server straight to this Mac. The Persona server doesn't keep them, and the assistant can't see or export them.",
   "pick_title": "Choose sites to import",
   "import_count_one": "Import {count}",
   "import_count_other": "Import {count}",

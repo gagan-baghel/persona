@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_cards_views
+
 package assistant
 
 import (
@@ -8,8 +10,9 @@ import (
 )
 
 // The owner's own side conversation is the owner talking to the Assistant: its ordinary permission is shown to
-// the owner with Allow/Deny right away, instead of being routed to Main, which interaction_answer refuses for an
-// assistant conversation and which would leave the card unanswerable until the standalone hold ran out (#17771).
+// the owner with Allow/Deny right away in the app without a phone push (#17771, #20947), instead of being
+// routed to Main, which interaction_answer refuses for an assistant conversation and which would leave the card
+// unanswerable until the standalone hold ran out.
 func TestSideConversationPermissionStaysWithOwner(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
 	side := proto.Session{SessionID: "side-conv-1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusWorking}
@@ -27,6 +30,8 @@ func TestSideConversationPermissionStaysWithOwner(t *testing.T) {
 	ix.ToolInput = json.RawMessage(`{"command":"mkdir -p notes && ls notes"}`)
 	ix.WriteOperation = false
 	done := e.raise(ix)
+	waitFor(t, "card shown on apps", func() bool { _, ok := e.shown(ix.ID); return ok })
+	e.settle()
 
 	if shown := e.lastShown(ix.ID); shown.Delegating {
 		t.Fatal("the owner's side-conversation permission is held by a reviewer")
@@ -34,8 +39,8 @@ func TestSideConversationPermissionStaysWithOwner(t *testing.T) {
 	if hasRelayFrom(e.s, "conv1", cardAgentPermission, "interaction_id="+ix.ID) {
 		t.Fatal("the owner's side-conversation permission was routed to the main conversation")
 	}
-	if n := e.pushesOf(ix.ID); n != 1 {
-		t.Fatalf("owner push count = %d, want 1", n)
+	if n := e.pushesOf(ix.ID); n != 0 {
+		t.Fatalf("owner push count = %d, want 0", n)
 	}
 
 	allow := true

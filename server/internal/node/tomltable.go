@@ -50,6 +50,10 @@ func tomlScan(lines []string) []tomlLine {
 				if depth <= 0 {
 					closer = ""
 				}
+			} else if closer == `"""` {
+				if hasUnescapedTripleQuote(l) {
+					closer = ""
+				}
 			} else if strings.Contains(l, closer) {
 				closer = ""
 			}
@@ -78,7 +82,7 @@ func tomlScan(lines []string) []tomlLine {
 		out[i] = tomlLine{table: table, key: normDotted(m[2]), value: m[3]}
 		v := strings.TrimSpace(m[3])
 		switch {
-		case strings.HasPrefix(v, `"""`) && !strings.Contains(v[3:], `"""`):
+		case strings.HasPrefix(v, `"""`) && !hasUnescapedTripleQuote(v[3:]):
 			closer = `"""`
 		case strings.HasPrefix(v, `'''`) && !strings.Contains(v[3:], `'''`):
 			closer = `'''`
@@ -89,6 +93,21 @@ func tomlScan(lines []string) []tomlLine {
 		}
 	}
 	return out
+}
+
+// hasUnescapedTripleQuote reports whether s contains an unescaped `"""` closing delimiter for a TOML
+// multi-line basic string, skipping backslash-escaped bytes such as `\"""` while recognizing `\\"""`.
+func hasUnescapedTripleQuote(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' {
+			i++
+			continue
+		}
+		if s[i] == '"' && i+2 < len(s) && s[i+1] == '"' && s[i+2] == '"' {
+			return true
+		}
+	}
+	return false
 }
 
 // bracketDelta counts [ minus ] outside strings and comments.
@@ -174,17 +193,21 @@ func tomlSetDotted(text, dotted string, value any) (string, error) {
 		}
 		full := joinKey(l.table, l.key)
 		if full == dotted {
+			valEnd := i + 1
+			for valEnd < len(lines) && scan[valEnd].inner {
+				valEnd++
+			}
 			if remove {
-				return strings.Join(append(lines[:i:i], lines[i+1:]...), "\n"), nil
+				return strings.Join(append(lines[:i:i], lines[valEnd:]...), "\n"), nil
 			}
 			m := tomlDottedKV.FindStringSubmatch(lines[i])
-			lines[i] = m[1] + m[2] + " = " + tomlValue(value)
-			return strings.Join(lines, "\n"), nil
+			out := append(append(append([]string{}, lines[:i]...), m[1]+m[2]+" = "+tomlValue(value)), lines[valEnd:]...)
+			return strings.Join(out, "\n"), nil
 		}
 		if full == table || strings.HasPrefix(table, full+".") {
 			return "", fmt.Errorf("%s is written inline in the file; edit it by hand", full)
 		}
-		if l.table != table && strings.HasPrefix(full, table+".") {
+		if l.table != table && (l.table == "" || strings.HasPrefix(table, l.table+".")) && strings.HasPrefix(full, table+".") {
 			dotted0, parent = i, l.table
 		}
 	}
@@ -208,7 +231,7 @@ func tomlSetDotted(text, dotted string, value any) (string, error) {
 	}
 	if header >= 0 {
 		at := end // after the section's last non-blank line, so the blank line before the next table stays
-		for at > header+1 && strings.TrimSpace(lines[at-1]) == "" {
+		for at > header+1 && strings.TrimSpace(lines[at-1]) == "" && !scan[at-1].inner {
 			at--
 		}
 		out := append(append(append([]string{}, lines[:at]...), line), lines[at:]...)

@@ -1,0 +1,212 @@
+{
+  "string": [
+    {
+      "name": "settings_v2_group_preferences",
+      "value": "Preferences"
+    },
+    {
+      "name": "settings_v2_group_intelligence",
+      "value": "Intelligence"
+    },
+    {
+      "name": "settings_v2_group_capabilities",
+      "value": "Capabilities"
+    },
+    {
+      "name": "settings_v2_group_system",
+      "value": "System"
+    },
+    {
+      "name": "settings_v2_cat_general",
+      "value": "General"
+    },
+    {
+      "name": "settings_v2_cat_appearance",
+      "value": "Appearance"
+    },
+    {
+      "name": "settings_v2_cat_notifications",
+      "value": "Notifications"
+    },
+    {
+      "name": "settings_v2_cat_assistant",
+      "value": "Assistant"
+    },
+    {
+      "name": "settings_v2_cat_memory",
+      "value": "Memory"
+    },
+    {
+      "name": "settings_v2_cat_knowledge",
+      "value": "Knowledge"
+    },
+    {
+      "name": "settings_v2_cat_automation",
+      "value": "Automation"
+    },
+    {
+      "name": "settings_v2_cat_safety",
+      "value": "Safety"
+    },
+    {
+      "name": "settings_v2_cat_models",
+      "value": "Models"
+    },
+    {
+      "name": "settings_v2_cat_agents",
+      "value": "Agents"
+    },
+    {
+      "name": "settings_v2_cat_integrations",
+      "value": "Integrations & Extensions"
+    },
+    {
+      "name": "settings_v2_cat_modules",
+      "value": "Modules"
+    },
+    {
+      "name": "settings_v2_cat_devices",
+      "value": "Devices"
+    },
+    {
+      "name": "settings_v2_cat_hub",
+      "value": "Hub"
+    },
+    {
+      "name": "settings_v2_cat_labs",
+      "value": "Labs"
+    },
+    {
+      "name": "settings_v2_hint_general",
+      "value": "Language, translation, start page, and storage"
+    },
+    {
+      "name": "settings_v2_hint_appearance",
+      "value": "Theme, surface style, scheme, and list layout"
+    },
+    {
+      "name": "settings_v2_hint_notifications",
+      "value": "Notifications, urgent calls, and push alerts"
+    },
+    {
+      "name": "settings_v2_hint_assistant",
+      "value": "Profile, avatar, assistants switcher, and XiaoYi"
+    },
+    {
+      "name": "settings_v2_hint_memory",
+      "value": "Long-term memory, saved prompts, and weekly review"
+    },
+    {
+      "name": "settings_v2_hint_knowledge",
+      "value": "Knowledge curation, scopes, and retention"
+    },
+    {
+      "name": "settings_v2_hint_automation",
+      "value": "Scheduled tasks, triage, follow-up, and watches"
+    },
+    {
+      "name": "settings_v2_hint_safety",
+      "value": "Default permissions, approvals, and privacy"
+    },
+    {
+      "name": "settings_v2_hint_models",
+      "value": "Models, providers, and runtime launchers"
+    },
+    {
+      "name": "settings_v2_hint_agents",
+      "value": "Agent defaults, hidden folders, and CLI engines"
+    },
+    {
+      "name": "settings_v2_hint_integrations",
+      "value": "Channels, connectors, inbox sources, and extensions"
+    },
+    {
+      "name": "settings_v2_hint_modules",
+      "value": "Meetings, Live Screen, Health, and Alarms"
+    },
+    {
+      "name": "settings_v2_hint_devices",
+      "value": "Computers, signed-in devices, pairing, and diagnostics"
+    },
+    {
+      "name": "settings_v2_hint_hub",
+      "value": "Hub connection, updates, and SSH tunnel"
+    },
+    {
+      "name": "settings_v2_hint_labs",
+      "value": "Reversible experimental features"
+    },
+    {
+      "name": "settings_v2_search_placeholder",
+      "value": "Search settings"
+    },
+    {
+      "name": "settings_v2_search_a11y",
+      "value": "Search settings"
+    },
+    {
+      "name": "settings_v2_clear_search",
+      "value": "Clear search"
+    },
+    {
+      "name": "settings_v2_modified_only",
+      "value": "Modified only"
+    },
+    {
+      "name": "settings_v2_show_all",
+      "value": "Show All"
+    },
+    {
+      "name": "settings_v2_no_modified",
+      "value": "No modified settings"
+    },
+    {
+      "name": "settings_v2_modified_badge",
+      "value": "Modified"
+    },
+    {
+      "name": "settings_v2_categories_section",
+      "value": "Categories"
+    },
+    {
+      "name": "settings_v2_settings_section",
+      "value": "Settings"
+    },
+    {
+      "name": "settings_v2_no_results",
+      "value": "No matching settings"
+    },
+    {
+      "name": "settings_v2_connected",
+      "value": "Connected"
+    },
+    {
+      "name": "settings_v2_applies_to_assistant",
+      "value": "Applies to this assistant."
+    },
+    {
+      "name": "settings_v2_applies_to_named_assistant",
+      "value": "Applies to {name}. Switch assistants above to configure another."
+    },
+    {
+      "name": "settings_v2_scope_offline",
+      "value": "Offline — assistant-scoped settings apply when reconnected."
+    },
+    {
+      "name": "settings_v2_scope_configuring",
+      "value": "Assistant-scoped settings"
+    },
+    {
+      "name": "settings_v2_entry_count",
+      "value": "{count} items"
+    },
+    {
+      "name": "settings_v2_unpaired_hint",
+      "value": "Pair a Hub to sync your assistant, models, and computers. Local preferences below work right away."
+    },
+    {
+      "name": "settings_v2_demo_hint",
+      "value": "You are exploring local demo mode. Local preferences work here; connect a real Hub to manage assistants and computers."
+    }
+  ]
+}

@@ -1,0 +1,172 @@
+{
+  "string": [
+    {
+      "name": "pi_effort_default_mode_required",
+      "value": "在 Pi 中实时切换思考强度需要处于默认权限模式。"
+    },
+    {
+      "name": "pi_mode_busy",
+      "value": "Pi 当前正在运行，请等待本轮结束后再切换。"
+    },
+    {
+      "name": "pi_session_not_running",
+      "value": "该 Pi 会话当前未运行。"
+    },
+    {
+      "name": "pi_mode_unsupported",
+      "value": "当前 Pi 会话不支持此选项。"
+    },
+    {
+      "name": "pi_mode_invalid",
+      "value": "Pi 模型或思考强度参数无效。"
+    },
+    {
+      "name": "codex_dirs_manage",
+      "value": "已屏蔽的 Codex 目录"
+    },
+    {
+      "name": "codex_dirs_title",
+      "value": "已屏蔽的 Codex 目录"
+    },
+    {
+      "name": "codex_dirs_summary",
+      "value": "将指定的 CODEX_HOME 目录排除在这台电脑的发现和会话历史之外。默认 ~/.codex 目录始终受保护。"
+    },
+    {
+      "name": "codex_dirs_offline_cached",
+      "value": "这台电脑当前离线，显示上次记录的 Codex 目录。"
+    },
+    {
+      "name": "codex_dirs_discovered_heading",
+      "value": "这台电脑上的 Codex 目录"
+    },
+    {
+      "name": "codex_dirs_empty",
+      "value": "未在这台电脑上发现自定义 Codex 目录。"
+    },
+    {
+      "name": "codex_dirs_default_badge",
+      "value": "默认"
+    },
+    {
+      "name": "codex_dirs_default_note",
+      "value": "默认 Codex 目录 (~/.codex) 不会被屏蔽。"
+    },
+    {
+      "name": "codex_dirs_default_protected",
+      "value": "无法屏蔽默认 ~/.codex 目录。"
+    },
+    {
+      "name": "codex_dirs_block",
+      "value": "屏蔽"
+    },
+    {
+      "name": "codex_dirs_unblock",
+      "value": "取消屏蔽"
+    },
+    {
+      "name": "codex_dirs_blocked_badge",
+      "value": "已屏蔽"
+    },
+    {
+      "name": "codex_dirs_blocked_by",
+      "value": "匹配规则 {pattern}"
+    },
+    {
+      "name": "codex_dirs_running",
+      "value": "{count} 个运行中"
+    },
+    {
+      "name": "codex_dirs_sessions",
+      "value": "{count} 个会话"
+    },
+    {
+      "name": "codex_dirs_add_heading",
+      "value": "添加屏蔽规则"
+    },
+    {
+      "name": "codex_dirs_pattern_placeholder",
+      "value": "~/workspaces_*/**/codex-home"
+    },
+    {
+      "name": "codex_dirs_add_action",
+      "value": "添加"
+    },
+    {
+      "name": "codex_dirs_pattern_hint",
+      "value": "请以 ~/、/ 或目录通配符（如 *workspaces*）开头，支持多级 ** 匹配。"
+    },
+    {
+      "name": "codex_dirs_pattern_prefix",
+      "value": "规则必须以 ~/、/ 或 * 开头。"
+    },
+    {
+      "name": "codex_dirs_pattern_catch_all",
+      "value": "该规则范围过宽，会屏蔽所有目录。"
+    },
+    {
+      "name": "codex_dirs_pattern_syntax",
+      "value": "规则中的通配符语法无效。"
+    },
+    {
+      "name": "codex_dirs_pattern_duplicate",
+      "value": "该屏蔽规则已存在。"
+    },
+    {
+      "name": "codex_dirs_pattern_too_long",
+      "value": "规则长度超出限制。"
+    },
+    {
+      "name": "codex_dirs_invalid_pattern",
+      "value": "无效的 Codex 目录规则。"
+    },
+    {
+      "name": "codex_dirs_rules_heading",
+      "value": "已配置的屏蔽规则"
+    },
+    {
+      "name": "codex_dirs_rule_matches",
+      "value": "匹配 {count} 个目录"
+    },
+    {
+      "name": "codex_dirs_saved",
+      "value": "已更新屏蔽的 Codex 目录。"
+    },
+    {
+      "name": "codex_dirs_rules_updated",
+      "value": "屏蔽规则已更新。"
+    },
+    {
+      "name": "codex_dirs_read_only",
+      "value": "修改屏蔽的 Codex 目录需要完整设备权限。"
+    },
+    {
+      "name": "codex_dirs_unavailable",
+      "value": "无法加载这台电脑的 Codex 目录。"
+    },
+    {
+      "name": "start_defaults_scope_direction_project",
+      "value": "已匹配当前方向与项目默认项：{value}"
+    },
+    {
+      "name": "start_defaults_scope_direction",
+      "value": "已匹配当前方向默认项：{value}"
+    },
+    {
+      "name": "start_defaults_scope_project",
+      "value": "已匹配当前项目默认项：{value}"
+    },
+    {
+      "name": "start_defaults_scope_global",
+      "value": "默认策略：{value}"
+    },
+    {
+      "name": "start_defaults_context_summary",
+      "value": "启动默认：{value}"
+    },
+    {
+      "name": "topics_resolve_note_required",
+      "value": "完成话题前请填写简短的解决说明（最多 240 字）。"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+# The views component's mappings (internal/assistant/views, #23800): the conversation cards (views, view actions,
+# inline views), the pages (the page tool, their UI, events, taps, alerts, Overview cards, history and refresh) and
+# the timeline's highlights and importance judge. -set names every file that moves, the root's integration tests
+# staying where they are, so the map needs no "stay" lines. Replay it from server/ on the commit before the move,
+# after the three preparation commits (put the views' boundary on one side before they move; reach the views' state
+# through methods; put the views' own tests in files of their own):
+#   go run ./scripts/assistant_extract -tests -tags eval -export-members \
+#     -set pages_actions.go,pages_alert.go,pages_events.go,pages_from_view.go,pages_history.go,pages_overview.go,pages_patch.go,pages_tool.go,pages_ui.go,pages_watch_ui.go,timeline_highlights.go,timeline_importance.go,view_actions.go,views.go,views_inline.go,views_hooks.go,pages_events_test.go,pages_preview_navigate_test.go,pages_watch_draw_test.go,timeline_importance_eval_live_test.go,timeline_importance_eval_test.go,timeline_importance_judge_test.go,view_actions_reply_test.go,views_memo_test.go \
+#     -state inlineFull,inlineReconcile,pages,timelineImportanceChat,timelineImportanceEvents,timelineImportanceWorkers,viewActions,viewEvents,viewMemo \
+#     -field zzviews -to internal/assistant/views \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/views.map rewrite
+# Then the hand edits, which the move's commit lists: s.zzviews.X becomes s.viewsComp().X (views_wire.go makes the
+# component on first use), views_hooks.go becomes views/hooks.go, the Host methods for the ident lines below,
+# views/host.go, views/shared.go, and the tests' fixes.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host id AssistantID
+
+# The root's helper the views use, copied into views/shared.go.
+ident randomHex randomHex
+
+# The root's request, model-error and view-check rules the views ask through their Host.
+ident fullRole c.host.FullRole
+ident infoTagFailure c.host.InfoTagFailure
+ident modelPaused c.host.ModelPaused
+ident scrubViewError c.host.ScrubViewError
+ident viewActionRetryable c.host.ViewActionRetryable
+ident modelUnconfigured ai.IsNotConfigured github.com/nwverse/persona/server/internal/ai

@@ -2,24 +2,24 @@ import PersonaKit
 import SwiftUI
 
 /// Archived: the conversations swiped out of the sidebar (or archived by Persona), newest first. A tap opens one, a swipe
-/// or a long press brings it back into the list. Nothing here deletes: archiving only hides (docs/assistant/assistant.md).
+/// or a long press brings it back into the list. Long press also offers permanent deletion when the hub supports
+/// `assistant_conversation_delete` and the conversation is eligible (docs/assistant/assistant.md).
 struct ArchivedConversationsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @State private var deleting = ConversationDeleteController()
     var open: (SessionKey) -> Void
 
     var body: some View {
         let list = model.archivedConversations
         NavigationStack {
             List {
-                ForEach(list) { s in row(s).themedRow() }
+                ForEach(list) { s in ArchivedConversationRow(session: s, deleting: deleting, open: open).themedRow() }
             }
             .listStyle(.plain)
             .themedPage()
             .overlay {
-                if list.isEmpty {
-                    EmptyStateView(symbol: Theme.Icon.archive, title: String(localized: "No archived chats"), message: String(localized: "Swipe left on a chat in the list to archive it. It'll show up here."))
-                }
+                if list.isEmpty { ArchivedConversationRow.empty }
             }
             .navigationTitle("Archived")
             #if os(iOS) || os(visionOS)
@@ -28,12 +28,29 @@ struct ArchivedConversationsView: View {
             .toolbar {
                 SheetClose { dismiss() }
             }
+            .confirmPermanentDelete(deleting)
         }
     }
+}
 
-    private func row(_ s: Session) -> some View {
+/// An archived conversation's row, in Archived and under All Chats' Archived filter (#25970): its title and when it
+/// last moved. A tap opens it; a swipe or a long press brings it back into the list, and the long press also deletes it
+/// for good where the hub allows (`deleting`, whose confirmation the host page presents).
+struct ArchivedConversationRow: View {
+    @Environment(AppModel.self) private var model
+    let session: Session
+    let deleting: ConversationDeleteController
+    var open: (SessionKey) -> Void
+
+    /// What a list of archived conversations says while it has none.
+    static var empty: some View {
+        EmptyStateView(symbol: Theme.Icon.archive, title: String(localized: "No archived chats"), message: String(localized: "Swipe left on a chat in the list to archive it. It'll show up here."))
+    }
+
+    var body: some View {
+        let s = session
         let title = s.title.isEmpty || s.title == "Claude Code" ? String(localized: "New Chat [Quick Actions ea4b29]") : s.title
-        return Button { open(s.key) } label: {
+        Button { open(s.key) } label: {
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                 if let t = ConversationTitle(title) {
                     Text("\(Text(t.head).foregroundStyle(Color.secondary))\(t.topic)")
@@ -42,7 +59,7 @@ struct ArchivedConversationsView: View {
                     Text(title).font(Theme.Font.body).foregroundStyle(Color.primary).lineLimit(1)
                 }
                 if let at = s.updatedAt {
-                    Text(Fmt.relative(at)).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
+                    Text(WhenText.text(of: at)).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             .padding(.vertical, Theme.Space.xs)
@@ -60,6 +77,15 @@ struct ArchivedConversationsView: View {
         .contextMenu {
             Button { Task { await model.archiveConversation(s.key, false) } } label: {
                 Label("Unarchive", systemImage: Theme.Icon.unarchive)
+            }
+            if model.canDeleteAssistantConversation(s) {
+                Divider()
+                Button(role: .destructive) {
+                    deleting.requestConfirmation(for: s, canDelete: true)
+                } label: {
+                    Label(ConversationDeleteText.menuTitle, systemImage: Theme.Icon.delete)
+                }
+                .accessibilityIdentifier("archived-conversation-delete")
             }
         }
     }

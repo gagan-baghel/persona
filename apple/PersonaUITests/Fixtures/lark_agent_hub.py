@@ -15,8 +15,12 @@ spec.loader.exec_module(mock)
 
 PARENT = {"revision": 11, "override": {"provider": "launcher.claude", "model": "agents-default", "effort": "medium", "permission_mode": "bypassPermissions"}}
 mock.MODEL_BINDINGS["agent.new"] = PARENT
-# The uses of Agents the user can set apart, in the hub's order, each with its own record and writes.
-CHILDREN = {"inbox.agent": "AI 分身执行", "lark.agent": "飞书 /agent"}
+# Conversation defaults, which Lark /agent follows since #25947: a record of their own, so a test can tell them from Agents.
+mock.MODEL_BINDINGS["assistant"] = {"revision": 3, "override": {"provider": "launcher.claude", "model": "chat-default", "effort": "low"}}
+# The uses the user can set apart, in the hub's order, each with its own record and writes, and the use it follows while
+# nothing is saved: the AI twin follows Agents, Lark /agent Conversation defaults (`assistant`, as a current hub lists it)
+# but still takes Agents' permission mode while it has none of its own.
+CHILDREN = {"inbox.agent": ("AI 分身执行", "agent.new"), "lark.agent": ("飞书 /agent", "assistant")}
 STATES = {pid: {"revision": 0, "override": {}} for pid in CHILDREN}
 WRITES = {pid: [] for pid in CHILDREN}
 BASE_CATALOG = mock.model_configuration
@@ -31,31 +35,34 @@ def catalog(include_uses=False):
         {"id": "launcher.demo", "name": "示例启动器", "kind": "launcher", "model": "example-model"},
         {"id": "api.messages", "name": "示例 Messages API", "kind": "api", "api": "messages", "model": "api-default"},
     ]
-    parent = next(p for p in result["purposes"] if p["id"] == "agent.new")
+    agents = next(p for p in result["purposes"] if p["id"] == "agent.new")
     children = []
-    for pid, name in CHILDREN.items():
+    for pid, (name, parent_id) in CHILDREN.items():
+        parent = next(p for p in result["purposes"] if p["id"] == parent_id)
         state = STATES[pid]
         binding = dict(state["override"])
         effective = dict(parent["effective"])
         if binding.get("provider"):
             provider = next(p for p in result["providers"] if p["id"] == binding["provider"])
             effective = {"provider": provider["id"], "model": provider.get("model", "")}
+        if pid == "lark.agent":
+            effective["permission_mode"] = agents["effective"].get("permission_mode")
         effective.update(binding)
         if pid == "inbox.agent" and not binding.get("permission_mode"):
             effective["permission_mode"] = "default"
-        purpose = {"id": pid, "category_id": "agent.new", "parent": "agent.new", "name": name,
+        purpose = {"id": pid, "category_id": parent_id, "parent": parent_id, "name": name,
                    "group": "Agents", "kind": "launcher", "override": binding, "effective": effective,
                    "revision": state["revision"], "fields": ["provider", "model", "effort", "permission_mode"],
                    "provider_ids": ["launcher.claude", "launcher.demo", "api.messages"]}
         if not binding:
-            purpose["inherited_from"] = "Agents"
+            purpose["inherited_from"] = "Agents" if parent_id == "agent.new" else parent_id
         children.append(purpose)
     result["purposes"] = [p for p in result["purposes"] if p["id"] not in CHILDREN] + children
     return result
 
 
 def audit(pid):
-    return {"writes": WRITES[pid], "parent": mock.MODEL_BINDINGS["agent.new"], "state": STATES[pid],
+    return {"writes": WRITES[pid], "parent": mock.MODEL_BINDINGS[CHILDREN[pid][1]], "state": STATES[pid],
             "others": {other: STATES[other] for other in CHILDREN if other != pid}}
 
 

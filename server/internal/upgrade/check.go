@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"slices"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Category names the area affected by a check result.
@@ -42,6 +44,23 @@ func (r CheckResult) Severity() Severity { return r.severity }
 func (r CheckResult) Code() string       { return r.code }
 func (r CheckResult) Affected() []string { return slices.Clone(r.affected) }
 func (r CheckResult) NextStep() string   { return r.nextStep }
+
+// PublicFinding projects the check with declared logical objects and an action key. The local affected names
+// and instructions can contain paths or tool output, so only the explicit public details are used.
+func (r CheckResult) PublicFinding(affected []proto.HubUpgradeAffected, next proto.HubUpgradeNextStep) proto.HubUpgradeCheck {
+	code := proto.HubUpgradeCode(r.code)
+	if !code.Valid() {
+		code = proto.HubUpgradeCodeCheckRequired
+	}
+	if !next.Valid() {
+		next = proto.HubUpgradeNextStepReviewUpdate
+	}
+	return proto.HubUpgradeCheck{
+		Category: proto.HubUpgradeCategory(r.category.name), Severity: proto.HubUpgradeSeverity(r.severity.name),
+		Code: code, Affected: slices.DeleteFunc(slices.Clone(affected), func(a proto.HubUpgradeAffected) bool { return !a.Valid() }),
+		NextStep: next,
+	}
+}
 
 // Check reads installed or candidate state during preflight. It reports findings as results and uses errors
 // for failures to perform the check. Database checks can read via db.ReadMigrationLedger or db.ReadSnapshot.

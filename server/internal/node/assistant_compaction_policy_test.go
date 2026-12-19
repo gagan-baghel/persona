@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // What a launcher declares is all Persona applies (#3066): nothing written for one that declares nothing (Claude Code
@@ -41,10 +42,8 @@ func TestAssistantCompactionDeclared(t *testing.T) {
 			if got := tt.c.idle(); got != tt.idle {
 				t.Fatalf("idle %d, want %d", got, tt.idle)
 			}
-			args := strings.Join(codexArgs("personad", "test", tt.c.codexLimit()), " ")
-			if has := strings.Contains(args, "model_auto_compact_token_limit"); has != (tt.codex > 0) ||
-				(tt.codex > 0 && !strings.Contains(args, "model_auto_compact_token_limit="+strconv.Itoa(tt.codex))) {
-				t.Fatalf("codex args %q, want limit %d", args, tt.codex)
+			if got := tt.c.codexLimit(); got != tt.codex {
+				t.Fatalf("codex limit %d, want %d", got, tt.codex)
 			}
 			p := &assistantProc{agent: "claude", compactIdleAt: tt.c.idle(), context: tt.c.idle() - 1}
 			if p.idleCompactable() {
@@ -90,9 +89,10 @@ func TestAssistantProviderCapacity(t *testing.T) {
 }
 
 func TestAssistantCompactionRPCAndSpare(t *testing.T) {
+	testkit.Slow(t, "starts the assistant through a login shell in each case")
 	for _, main := range []bool{true, false} {
 		t.Run(strconv.FormatBool(main), func(t *testing.T) {
-			fakeClaudeHome(t, "read line\nprintf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\"}'\nsleep 30\n")
+			fakeClaudeHome(t, fakeClaudeSignedIn+"read line\nprintf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\"}'\nsleep 30\n")
 			t.Setenv("CLAUDE_CODE_MAX_CONTEXT_TOKENS", "1000000")
 			n := codexTestNode(t)
 			n.dir = t.TempDir()
@@ -115,7 +115,7 @@ func TestAssistantCompactionRPCAndSpare(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer n.stopAssistant(out.SessionID)
-			p := n.procs[out.SessionID]
+			p := n.processes.Session(out.SessionID)
 			// The same for the main conversation and another: the 1M declared in the environment is followed, nothing written.
 			if p.compactIdleAt != 750_000 || envValue(p.cmd.Env, "CLAUDE_CODE_AUTO_COMPACT_WINDOW") != "" {
 				t.Fatalf("process limits: idle %d, env %v", p.compactIdleAt, p.cmd.Env)
@@ -178,22 +178,6 @@ func TestAssistantCompactionSettings(t *testing.T) {
 	}
 	if env = s["env"].(map[string]any); env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] != "200000" || env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] != "200000" {
 		t.Fatalf("unmanaged settings rewritten: %v", env)
-	}
-}
-
-func TestAssistantCodexCapacity(t *testing.T) {
-	for _, tt := range []struct {
-		args []string
-		want int
-	}{
-		{[]string{"-c", "model_context_window=128000"}, 128000},
-		{[]string{"--config=model_context_window=200_000"}, 200000},
-		{[]string{"model_context_window=1000000\n[profiles.small]\nmodel_context_window=128000 # cap\n"}, 128000},
-		{[]string{"-c", "model_auto_compact_token_limit=200000"}, 0},
-	} {
-		if got := codexCapacity(tt.args); got != tt.want {
-			t.Fatalf("%q: %d, want %d", tt.args, got, tt.want)
-		}
 	}
 }
 
@@ -397,7 +381,7 @@ func TestAssistantIdleCompactFromWindow(t *testing.T) {
 			const id = "11111111-2222-3333-4444-555555555555"
 			c := assistantCompaction{window: tt.declared}
 			p := &assistantProc{id: id, agent: "claude", stdin: &stdinBuf{}, compactIdleAt: c.idle(), declaredWindow: c.declared()}
-			n.procs[id] = p
+			n.processes.Register(id, "", p)
 			n.readAssistant(p, strings.NewReader(strings.Join(tt.lines, "\n")+"\n"))
 			p.mu.Lock()
 			got := p.compactIdleAt

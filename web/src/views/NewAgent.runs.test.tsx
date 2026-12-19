@@ -37,8 +37,9 @@ const textarea = () => document.querySelector<HTMLTextAreaElement>("textarea")!;
 const adds = () => calls.filter((c) => c.url.endsWith("/worktree/add"));
 const starts = () => calls.filter((c) => c.url.endsWith("/sessions"));
 const runsGroup = () => document.querySelector('[data-new-agent-runs] [role="radiogroup"]');
-const advancedButton = () => document.querySelector<HTMLElement>('[data-testid="new-agent-advanced"] > summary')!;
-const advancedOpen = () => advancedButton().parentElement!.hasAttribute("open");
+// Advanced options are a fold (DisclosureHeader): aria-expanded says whether it is open; its fields mount when it opens
+const advancedButton = () => document.querySelector<HTMLElement>('[data-testid="new-agent-advanced"] > button[aria-expanded]')!;
+const advancedOpen = () => advancedButton().getAttribute("aria-expanded") === "true";
 async function type(text: string) {
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea(), text);
@@ -54,6 +55,7 @@ function Harness() {
 }
 async function worktreeOn() {
   await tick(401);
+  if (!advancedOpen()) await click(advancedButton());
   const sw = document.querySelector<HTMLButtonElement>('[data-testid="new-agent-worktree"] [role="switch"]');
   expect(sw).not.toBeNull();
   await click(sw);
@@ -98,7 +100,7 @@ beforeEach(async () => {
       started++;
       return json({ session: { machine_id: call.body!.machine_id, session_id: `synthetic-run-${started}`, title: "Synthetic run", cwd: call.body!.cwd, status: "idle" } });
     }
-    if (url.endsWith("/workspaces")) return json({ workspaces: [] });
+    if (new URL(url, "http://fixture").pathname.endsWith("/workspaces")) return json({ workspaces: [] });
     return json({});
   }));
   history.replaceState({}, "", "/");
@@ -127,13 +129,18 @@ describe("New agent's Runs (#8916)", () => {
     expect(advancedOpen()).toBe(false);
     expect(document.querySelector('[data-testid="new-agent-model"]')).not.toBeNull();
     expect(document.querySelector(`[aria-label="${t("newagent.add_files")}"]`)).not.toBeNull();
-    const content = document.getElementById(advancedButton().getAttribute("aria-controls")!)!;
+    const content = () => document.getElementById(advancedButton().getAttribute("aria-controls")!);
+    // folded, the fields stay mounted (inert), as they did in the <details> before: what was typed is kept
+    expect(content()?.closest("[inert]")).not.toBeNull();
+    const folder = () => [...content()!.querySelectorAll<HTMLInputElement>("input")].find((input) => input.value === "/projects/demo");
+    expect(folder()).toBeDefined();
     await click(advancedButton());
     expect(advancedOpen()).toBe(true);
-    const folder = [...content.querySelectorAll<HTMLInputElement>("input")].find((input) => input.value === "/projects/demo");
-    expect(folder).toBeDefined();
+    expect(folder()).toBeDefined();
     await click(advancedButton());
-    expect(folder!.value).toBe("/projects/demo");
+    expect(advancedOpen()).toBe(false);
+    await click(advancedButton());
+    expect(folder()!.value).toBe("/projects/demo");
   });
 
   it("keeps custom branch, permission, effort and Runs after folding and sends them unchanged", async () => {

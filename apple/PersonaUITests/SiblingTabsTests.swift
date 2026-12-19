@@ -75,6 +75,36 @@ final class SiblingTabsTests: XCTestCase {
         XCTAssertTrue(tab("review").isSelected)
     }
 
+    /// The computer refuses because the stopped Agent's terminal now holds another conversation (#22965): the sheet says
+    /// what is there, and its button becomes Close This Terminal Anyway, which sends the refusal's token back.
+    @MainActor func testOccupiedTerminalOffersCloseAnyway() async throws {
+        _ = try await mock("/mock/session_close?occupied=agent")
+        openList()
+        closeMenu("widget")
+        XCTAssertTrue(app.buttons["停止并关闭"].waitForExistence(timeout: 3))
+        app.buttons["停止并关闭"].tap()
+        let error = app.staticTexts["agent.close.error"]
+        XCTAssertTrue(error.waitForExistence(timeout: 5))
+        XCTAssertTrue(error.label.contains("另一个 Claude Code 对话「Crash analysis」"), error.label)
+        let note = app.staticTexts["agent.close.anywayNote"]
+        XCTAssertTrue(note.exists)
+        XCTAssertEqual(note.label, "仍然关闭会退出那个对话并关闭终端，它的对话记录会保留在电脑上。")
+        // What closing this Agent does no longer applies: only the refusal and what closing that terminal ends.
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "停止当前任务")).firstMatch.exists)
+        let anyway = app.buttons["仍然关闭这个终端"]
+        XCTAssertTrue(anyway.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["停止并关闭"].exists)
+        acceptIconAlert(timeout: 1) // a run in the other look switches the app's icon: SpringBoard's alert would cover the shot
+        shot("close-occupied")
+        var state = try await mock("/mock/session_close")
+        XCTAssertEqual((state["closed"] as? [String])?.count, 0)
+        anyway.tap()
+        XCTAssertTrue(app.staticTexts["停止并关闭这个 Agent？"].waitForNonExistence(timeout: 5))
+        state = try await mock("/mock/session_close")
+        XCTAssertEqual((state["attempts"] as? [String])?.count, 2)
+        XCTAssertEqual((state["closed"] as? [String])?.count, 1)
+    }
+
     @MainActor func testQuietSwipeFailureKeepsTheTabAndShowsAnError() async throws {
         _ = try await mock("/mock/session_close?fail=1")
         openList()
@@ -128,7 +158,7 @@ final class SiblingTabsTests: XCTestCase {
         }
         closeMenu("release")
         XCTAssertTrue(tab("release").waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["1 个标签页"].exists)
+        XCTAssertTrue(app.staticTexts["1 个 Agent"].exists) // the list's heading counts its Agents since #2668
         closeMenu("review")
         XCTAssertTrue(app.buttons["空间 weather 的所有 Agent"].waitForNonExistence(timeout: 5))
         let all = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "同一空间的")).firstMatch

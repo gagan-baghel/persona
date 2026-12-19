@@ -105,6 +105,8 @@ export class VideoWireError extends Error {}
 
 /** A whole message: length prefix, type, body. */
 export function frame(type: number, body: Uint8Array = new Uint8Array()): Uint8Array {
+  if (!Number.isInteger(type) || type < 0 || type > 0xff) throw new VideoWireError(`bad message type ${type}`);
+  if (body.length + 1 > MAX_MESSAGE_BYTES) throw new VideoWireError(`bad message length ${body.length + 1}`);
   const out = new Uint8Array(5 + body.length);
   new DataView(out.buffer).setUint32(0, body.length + 1);
   out[4] = type;
@@ -272,8 +274,9 @@ class Writer {
     this.parts.push((v >>> 24) & 0xff, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff);
   }
   u64(v: number) {
+    if (!Number.isFinite(v)) throw new VideoWireError(`bad u64 ${v}`);
     const b = new Uint8Array(8);
-    new DataView(b.buffer).setBigUint64(0, BigInt(v));
+    new DataView(b.buffer).setBigUint64(0, BigInt(Math.max(0, Math.floor(v))));
     this.parts.push(...b);
   }
   bytes(b: Uint8Array) {

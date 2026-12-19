@@ -1,0 +1,112 @@
+{
+  "string": [
+    {
+      "name": "mention_menu_action",
+      "value": "提及"
+    },
+    {
+      "name": "mention_menu_title",
+      "value": "提及文件、工作区或会话"
+    },
+    {
+      "name": "mention_section_files",
+      "value": "文件和文件夹"
+    },
+    {
+      "name": "mention_section_workspaces",
+      "value": "工作区"
+    },
+    {
+      "name": "mention_section_sessions",
+      "value": "其他 Agent 会话"
+    },
+    {
+      "name": "mention_used_in_session",
+      "value": "当前会话使用过"
+    },
+    {
+      "name": "mention_session_folder",
+      "value": "会话目录"
+    },
+    {
+      "name": "mention_folder",
+      "value": "文件夹"
+    },
+    {
+      "name": "mention_as_context_pill",
+      "value": "作为上下文"
+    },
+    {
+      "name": "mention_reading_folder",
+      "value": "正在读取文件夹…"
+    },
+    {
+      "name": "mention_no_match_in_folder",
+      "value": "此文件夹中没有匹配项"
+    },
+    {
+      "name": "mention_no_match",
+      "value": "没有匹配项"
+    },
+    {
+      "name": "mention_quote_session",
+      "value": "另一个会话：{title}（{agent}）"
+    },
+    {
+      "name": "mention_quote_cwd",
+      "value": "目录：{cwd}"
+    },
+    {
+      "name": "mention_quote_last",
+      "value": "最近回复：{text}"
+    },
+    {
+      "name": "mention_workspace_title",
+      "value": "工作区：{title}"
+    },
+    {
+      "name": "mention_workspace_machine",
+      "value": "电脑：{machine}"
+    },
+    {
+      "name": "mention_workspace_branch",
+      "value": "分支：{branch}"
+    },
+    {
+      "name": "context_remaining_title",
+      "value": "剩余上下文"
+    },
+    {
+      "name": "context_left_percent",
+      "value": "剩余 {left}%"
+    },
+    {
+      "name": "context_used_window",
+      "value": "{used} / {window} token"
+    },
+    {
+      "name": "context_cache_hit",
+      "value": "缓存命中 {rate}%"
+    },
+    {
+      "name": "context_cache_expired",
+      "value": "提示词缓存已过期"
+    },
+    {
+      "name": "edit_images_kept",
+      "value": "原消息中的图片将保留。"
+    },
+    {
+      "name": "branch_loading_history",
+      "value": "正在加载历史版本…"
+    },
+    {
+      "name": "branch_archived_notice",
+      "value": "此消息已编辑（版本 {current}/{total}）。"
+    },
+    {
+      "name": "branch_history_picker_title",
+      "value": "版本历史"
+    }
+  ]
+}

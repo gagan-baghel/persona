@@ -48,6 +48,9 @@ func apsOf(t *testing.T, c apnsCall) map[string]any {
 // off: the mode filters all the same.
 func TestAttentionImmersiveHoldsWhatIsNotInFocus(t *testing.T) {
 	h, f := gradingHub(t)
+	if err := h.push.setPushGrading(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
 	attempts := gradingAttempts(h)
 	setAttention(h, assistantwire.AttentionImmersive, 30*time.Minute, &assistantwire.AttentionFocus{Track: "qa-plain"})
 	for _, n := range []assistantwire.Notification{
@@ -165,6 +168,9 @@ func TestAttentionEndRestoresLnMode(t *testing.T) {
 // Without a mode (or with normal) nothing changes: with hub.ln_mode off every level goes out as before.
 func TestAttentionNormalChangesNothing(t *testing.T) {
 	h, f := gradingHub(t)
+	if err := h.push.setPushGrading(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
 	attempts := gradingAttempts(h)
 	setAttention(h, assistantwire.AttentionNormal, time.Hour, nil)
 	for _, level := range []string{assistantwire.LevelP0, assistantwire.LevelP1, assistantwire.LevelP2} {

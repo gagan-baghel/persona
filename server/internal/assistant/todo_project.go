@@ -21,7 +21,7 @@ func (s *Service) todoProject(ctx context.Context, name string) (string, error) 
 	if name == "" {
 		return "", nil
 	}
-	e, err := s.kbGet(ctx)
+	e, err := s.knowledge.Get(ctx)
 	if err != nil {
 		return "", fmt.Errorf("project %q can't be checked: %w", name, err)
 	}

@@ -19,7 +19,7 @@ type blockerRef struct {
 	targetStatus assistantwire.TodoBlockerTargetStatus
 }
 
-// SharedBlockers groups open tasks by a prerequisite to-do, PR, issue or external wait target under todos_v2.
+// SharedBlockers groups open tasks by a prerequisite to-do, PR, issue or external wait target.
 // Only groups with Count >= 2 are emitted, ordered deterministically by Count descending then Key ascending.
 // Closed (Done / Cancelled) and Someday tasks are excluded.
 func SharedBlockers(list []Facts, views []assistantwire.TodoSummary) []assistantwire.TodoSharedBlocker {
@@ -33,7 +33,7 @@ func SharedBlockers(list []Facts, views []assistantwire.TodoSummary) []assistant
 	groups := map[string]*group{}
 	for i := range list {
 		f := &list[i]
-		if !f.TodosV2 || f.ID == "" || i >= len(views) || !isOpen(views[i]) {
+		if f.ID == "" || i >= len(views) || !isOpen(views[i]) {
 			continue
 		}
 		refs := extractTaskBlockers(f, views[i])

@@ -254,6 +254,10 @@ final class MeetingPhotos {
     /// count bumped then, so a decode already running doesn't put one back.
     @ObservationIgnored private var thumbKeys: [String: Set<String>] = [:]
     @ObservationIgnored private var thumbGeneration: [String: Int] = [:]
+    #if DEBUG
+    @ObservationIgnored private var sampleRecordings: Set<UUID> = []
+    @ObservationIgnored private var sampleImages: [String: Data] = [:]
+    #endif
 
     private struct Read {
         var token: UUID
@@ -331,7 +335,10 @@ final class MeetingPhotos {
     /// `GET /api/v1/recordings/{id}/photos`; whether a list read that began after this call was applied (false: offline,
     /// the hub away, an answer it couldn't read). One read per recording at a time; calls meanwhile share the next.
     @discardableResult
-    func refresh(_ recording: UUID) async -> Bool {
+    func refresh(_ recording: UUID, api: APIClient? = nil) async -> Bool {
+        #if DEBUG
+        if sampleRecordings.contains(recording) { return true }
+        #endif
         // A read waiting to start begins after this call too: it answers for it.
         if let waiting = waitingRead[recording] { return await waiting.task.value }
         let previous = lastRead[recording]?.task
@@ -339,7 +346,7 @@ final class MeetingPhotos {
         let task = Task<Bool, Never> {
             if let previous { _ = await previous.value }
             if waitingRead[recording]?.token == token { waitingRead[recording] = nil }
-            return await read(recording)
+            return await read(recording, api: api)
         }
         let scheduled = Read(token: token, task: task)
         lastRead[recording] = scheduled
@@ -428,13 +435,13 @@ final class MeetingPhotos {
 
     /// A small image for the thread: the local JPEG, else `GET …/photos/{n}` (memory cache, NSCache with cost);
     /// downsampled off main to `side` pixels on its long side (`Theme.Recording.photoThumbSide` × the screen's scale).
-    func thumbnail(_ recording: UUID, photoID: String, n: Int?, side: Int = MeetingPhotos.thumbSide) async -> UIImage? {
+    func thumbnail(_ recording: UUID, photoID: String, n: Int?, side: Int = MeetingPhotos.thumbSide, api: APIClient? = nil) async -> UIImage? {
         let photo = Self.thumbPhoto(recording, photoID)
         let key = "\(photo)@\(side)"
         if let hit = thumbs.object(forKey: key as NSString) { return hit }
         if let running = inflight[key] { return await running.value }
         let generation = thumbGeneration[photo] ?? 0
-        let task = Task<UIImage?, Never> { await self.decoded(recording, photoID: photoID, n: n, side: side) }
+        let task = Task<UIImage?, Never> { await self.decoded(recording, photoID: photoID, n: n, side: side, api: api) }
         inflight[key] = task
         let image = await task.value
         inflight[key] = nil
@@ -447,15 +454,25 @@ final class MeetingPhotos {
     }
 
     /// The full-size image for the viewer (same sources, not downsampled below the screen size).
-    func image(_ recording: UUID, photoID: String, n: Int?) async -> UIImage? {
-        await decoded(recording, photoID: photoID, n: n, side: Self.viewerSide)
+    func image(_ recording: UUID, photoID: String, n: Int?, api: APIClient? = nil) async -> UIImage? {
+        await decoded(recording, photoID: photoID, n: n, side: Self.viewerSide, api: api)
     }
 
     /// The photo's JPEG as it is (same sources): the meeting page opens it in the app's one image viewer (`ImageViewer`),
     /// which decodes it there.
-    func data(_ recording: UUID, photoID: String, n: Int?) async -> Data? {
-        await bytes(recording, photoID: photoID, n: n)
+    func data(_ recording: UUID, photoID: String, n: Int?, api: APIClient? = nil) async -> Data? {
+        await bytes(recording, photoID: photoID, n: n, api: api)
     }
+
+    #if DEBUG
+    /// Populates in-memory mock photos for offline simulator screenshots.
+    func installSample(_ recording: UUID, photos: [MeetingPhoto], images: [String: Data] = [:]) {
+        sampleRecordings.insert(recording)
+        for (photoID, data) in images { sampleImages[Self.thumbPhoto(recording, photoID)] = data }
+        listed[recording] = photos.sorted { $0.n < $1.n }
+        if !loaded.contains(recording) { loaded.insert(recording) }
+    }
+    #endif
 
     /// For tests: waits for the launch read of `photos.json`, the photos being prepared, and every write of the list so
     /// far.
@@ -718,9 +735,9 @@ final class MeetingPhotos {
     // MARK: Reading
 
     /// One `GET …/photos`; whether its list was applied.
-    private func read(_ recording: UUID) async -> Bool {
+    private func read(_ recording: UUID, api explicit: APIClient? = nil) async -> Bool {
         // The replayed meeting (`ReplayedMeeting`, #10589) has no photos on any hub.
-        guard !ReplayedMeeting.holds(recording), let api = deps.api() else { return false }
+        guard !ReplayedMeeting.holds(recording), let api = explicit ?? deps.api() else { return false }
         let began = storeCount
         let data: Data
         do {
@@ -868,19 +885,22 @@ final class MeetingPhotos {
 
     // MARK: Images
 
-    private func decoded(_ recording: UUID, photoID: String, n: Int?, side: Int) async -> UIImage? {
-        guard let data = await bytes(recording, photoID: photoID, n: n) else { return nil }
+    private func decoded(_ recording: UUID, photoID: String, n: Int?, side: Int, api: APIClient? = nil) async -> UIImage? {
+        guard let data = await bytes(recording, photoID: photoID, n: n, api: api) else { return nil }
         let image = await Task.detached(priority: .userInitiated) { MeetingPhotoPipeline.thumbnail(data, side: side) }.value
         return image.map { UIImage(cgImage: $0) }
     }
 
     /// The photo's bytes: the JPEG not sent yet, the one kept in the recording's folder, else the hub's copy.
-    private func bytes(_ recording: UUID, photoID: String, n: Int?) async -> Data? {
+    private func bytes(_ recording: UUID, photoID: String, n: Int?, api explicit: APIClient? = nil) async -> Data? {
+        #if DEBUG
+        if let sample = sampleImages[Self.thumbPhoto(recording, photoID)] { return sample }
+        #endif
         let mine = local.first { $0.recordingID == recording && Self.wireID($0.id) == photoID.lowercased() }
         if let mine, let data = pending[mine.id] { return data }
         let file = Self.photosFolder(deps.folder(recording)).appending(path: mine?.file ?? Self.fileName(photoID.lowercased()))
         if let data = await Task.detached(priority: .userInitiated, operation: { Self.read(file) }).value { return data }
-        guard let n, !ReplayedMeeting.holds(recording), let api = deps.api() else { return nil }
+        guard let n, !ReplayedMeeting.holds(recording), let api = explicit ?? deps.api() else { return nil }
         return try? await api.request("GET", Self.path(recording, "photos/\(n)"), timeout: 60)
     }
 

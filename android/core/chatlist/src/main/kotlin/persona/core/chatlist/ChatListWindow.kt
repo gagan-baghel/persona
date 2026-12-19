@@ -16,12 +16,13 @@ class ChatListWindow<T>(
 
     private class FrozenState<T>(
         private val initial: List<T>,
+        private val explicitBoundary: T? = null,
     ) {
         private val mergeLock = Any()
         private var snapshot: LinkedHashMap<String, T>? = null
         private var lastLive: List<T>? = null
         private var lastLiveSize = -1
-        private var cachedSorted: List<T>? = null
+        @Volatile private var cachedSorted: List<T>? = null
 
         @Volatile private var boundaryComputed = false
         @Volatile private var boundaryValue: T? = null
@@ -30,11 +31,38 @@ class ChatListWindow<T>(
 
         fun boundary(order: Comparator<T>): T? {
             if (!boundaryComputed) {
-                val computed = initial.maxWithOrNull(order)
+                val initialMax = initial.maxWithOrNull(order)
+                val computed = when {
+                    initialMax == null -> explicitBoundary
+                    explicitBoundary == null -> initialMax
+                    order.compare(initialMax, explicitBoundary) >= 0 -> initialMax
+                    else -> explicitBoundary
+                }
                 boundaryValue = computed
                 boundaryComputed = true
             }
             return boundaryValue
+        }
+
+        fun currentItems(): List<T> = cachedSorted ?: initial
+
+        private fun liveCache(live: List<T>, order: Comparator<T>): CountCache<T> {
+            val size = live.size
+            val last = live[size - 1]
+            var cache = countCache
+            if (cache == null || cache.live !== live || cache.size != size || cache.last !== last) {
+                val max = live.maxWithOrNull(order)
+                cache = CountCache(live, size, last, max, unread = null)
+                countCache = cache
+            }
+            return cache
+        }
+
+        fun hasWithheld(live: List<T>, order: Comparator<T>): Boolean {
+            if (live.isEmpty()) return false
+            val max = liveCache(live, order).max ?: return false
+            val end = boundary(order) ?: return true
+            return order.compare(max, end) > 0
         }
 
         fun items(live: List<T>, id: (T) -> String, order: Comparator<T>): List<T> = synchronized(mergeLock) {
@@ -90,12 +118,7 @@ class ChatListWindow<T>(
 
             val size = live.size
             val last = live[size - 1]
-            var cache = countCache
-            if (cache == null || cache.live !== live || cache.size != size || cache.last !== last) {
-                val max = live.maxWithOrNull(order)
-                cache = CountCache(live, size, last, max, unread = null)
-                countCache = cache
-            }
+            val cache = liveCache(live, order)
             val max = cache.max ?: return 0.also { heldCount = it }
             if (order.compare(max, end) <= 0) {
                 return 0.also { heldCount = it }
@@ -142,6 +165,35 @@ class ChatListWindow<T>(
         if (frozenState == null) return
         synchronized(stateLock) {
             frozenState = null
+        }
+    }
+
+    /** Whether [live] currently holds items newer than the frozen boundary. Never blocks on background [items]. */
+    fun hasWithheld(live: List<T>): Boolean {
+        val current = frozenState ?: return false
+        return current.hasWithheld(live, order)
+    }
+
+    /**
+     * Admit items in [live] past the current frozen boundary while keeping the window frozen so subsequent
+     * arrivals stay withheld. Returns true if the boundary moved. Never blocks on background [items].
+     */
+    fun advance(live: List<T>): Boolean {
+        if (frozenState == null || live.isEmpty()) return false
+        synchronized(stateLock) {
+            val current = frozenState ?: return false
+            if (!current.hasWithheld(live, order)) return false
+            val liveMax = live.maxWithOrNull(order) ?: return false
+            val existing = current.currentItems()
+            val merged = LinkedHashMap<String, T>(existing.size + live.size)
+            for (item in existing) {
+                merged.putIfAbsent(id(item), item)
+            }
+            for (item in live) {
+                merged.putIfAbsent(id(item), item)
+            }
+            frozenState = FrozenState(merged.values.toList(), explicitBoundary = liveMax)
+            return true
         }
     }
 
@@ -198,6 +250,15 @@ internal fun movedAwayFromBottom(
     anchorOffset: Int,
 ): Boolean = firstVisibleItemIndex > anchorIndex ||
     (firstVisibleItemIndex == anchorIndex && firstVisibleItemScrollOffset > anchorOffset)
+
+/** Whether the reverse-layout list has moved closer to the newest edge than [anchorIndex]/[anchorOffset]. */
+internal fun movedTowardBottom(
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffset: Int,
+    anchorIndex: Int,
+    anchorOffset: Int,
+): Boolean = firstVisibleItemIndex < anchorIndex ||
+    (firstVisibleItemIndex == anchorIndex && firstVisibleItemScrollOffset < anchorOffset)
 
 /** Whether the reverse-layout list is settled at (or within small tolerance of) the newest edge. */
 internal fun isAtBottom(

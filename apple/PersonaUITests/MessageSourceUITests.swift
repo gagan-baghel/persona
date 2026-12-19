@@ -15,27 +15,31 @@ final class MessageSourceUITests: XCTestCase {
                                "-dev.openChat", "", "-openChatsFresh", "YES", "-ui.newChatLayout", "YES", "-AppleLanguages", "(zh-Hans)"]
         app.launchPinned()
         let any = app.descendants(matching: .any)
-        let patrol = any["message-source-patrol"].firstMatch
-        XCTAssertTrue(patrol.waitForExistence(timeout: 30), app.debugDescription)
-        let cross = any["message-source-cross"].firstMatch
-        XCTAssertTrue(cross.exists, app.debugDescription)
+        // The relayed review message is a source row (its `chat.user.<id>` mark names it); supervision rounds fold into the
+        // supervision record instead (#2112), so they show no source label.
+        let cross = any["chat.user.cross"].firstMatch
+        XCTAssertTrue(cross.waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertEqual(any.matching(identifier: "supervision-record").count, 2, app.debugDescription)
         let labels = any.matching(identifier: "message-source-label")
-        XCTAssertEqual(labels.count, 2, "consecutive patrol rows must share one source label")
-        XCTAssertTrue(labels.matching(NSPredicate(format: "label == %@", "@督办巡检")).firstMatch.exists)
-        XCTAssertTrue(labels.matching(NSPredicate(format: "label == %@", "@开源巡检")).firstMatch.exists)
+        XCTAssertEqual(labels.count, 1, app.debugDescription)
+        XCTAssertTrue(labels.matching(NSPredicate(format: "label == %@", "开源巡检")).firstMatch.exists)
         XCTAssertFalse(any.matching(NSPredicate(format: "label CONTAINS %@", "这条消息不是用户本人发的")).firstMatch.exists)
-        let toggle = any["message-source-toggle-patrol"].firstMatch
+        let toggle = any["message-source-toggle-cross"].firstMatch
         XCTAssertTrue(toggle.exists)
-        XCTAssertEqual(toggle.label, "展开")
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "message-sources-folded"
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        XCTAssertEqual(toggle.label, "展开全文")
+        let folded = XCTAttachment(screenshot: app.screenshot())
+        folded.name = "message-sources-folded"
+        folded.lifetime = .keepAlways
+        add(folded)
         toggle.tap()
-        XCTAssertTrue(patrol.descendants(matching: .any)["message-source-body"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(cross.descendants(matching: .any)["message-source-body"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(toggle.label, "收起")
+        let opened = XCTAttachment(screenshot: app.screenshot())
+        opened.name = "message-sources-open"
+        opened.lifetime = .keepAlways
+        add(opened)
         toggle.tap()
-        XCTAssertTrue(patrol.descendants(matching: .any)["message-source-preview"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertEqual(toggle.label, "展开")
+        XCTAssertTrue(cross.descendants(matching: .any)["message-source-preview"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(toggle.label, "展开全文")
     }
 }

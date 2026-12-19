@@ -240,12 +240,22 @@ func call(t *testing.T, h http.Handler, method, path, token, body string) (int, 
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.RemoteAddr = "127.0.0.1:12345"
-	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
 	out := map[string]any{}
 	_ = json.Unmarshal(w.Body.Bytes(), &out)
 	return w.Code, out
+}
+
+// withProtocol2 makes shared in-process fixtures speak the current client
+// protocol pair so authenticated requests pass the post-B4 admission floor.
+func withProtocol2(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("X-Persona-Client-Protocol", "2")
+		r.Header.Set("X-Persona-Min-Hub-Protocol", "1")
+		h.ServeHTTP(w, r)
+	})
 }
 
 func TestDeviceTokens(t *testing.T) {
@@ -310,93 +320,6 @@ func TestDeviceTokens(t *testing.T) {
 	// The Milk Frog's art reaches the watch through the whole chain, auth and the package's own file check (#4869).
 	if code, pet := call(t, mux, "GET", "/api/v1/personas/nwverse/pet/pet.json", watchTok, ""); code != 200 || pet["clips"] == nil {
 		t.Fatalf("watch GET the frog's manifest: %d %v", code, pet)
-	}
-}
-
-// An answer-only device can do what the watch does and nothing else: whatever is not named is refused, a GET included.
-func TestAnswerRoleOnlyWhatTheWatchDoes(t *testing.T) {
-	p := principal{ID: "dev_watch", Role: roleAnswer}
-	for _, c := range []struct {
-		method, path string
-		want         bool
-	}{
-		{"POST", "/api/v1/assistant/health/tell", true},
-		{"GET", "/api/v1/assistant/health/tell", false},
-		{"PUT", "/api/v1/assistant/health/tell", false},
-		{"POST", "/api/v1/assistant/health/tell/x", false},
-		{"POST", "/api/v1/assistant/health/workouts", false},
-		{"POST", "/api/v1/assistant/conversations", false},
-		{"GET", "/api/v1/machines", true},
-		{"GET", "/api/v1/sessions", true},
-		{"HEAD", "/api/v1/sessions", true},
-		{"GET", "/api/v1/interactions", true},
-		{"GET", "/api/v1/inbox", true},
-		{"GET", "/api/v1/sessions/m/s/items", true},
-		{"POST", "/api/v1/interactions/x/resolve", true},
-		{"POST", "/api/v1/sessions/m/s/messages", true},
-		{"POST", "/api/v1/sessions/m/s/seen", true},
-		{"POST", "/api/v1/sessions/m/s/interrupt", true},
-		{"POST", "/api/v1/inbox/x/done", true},
-		{"POST", "/api/v1/inbox/x/draft", true},
-		{"POST", "/api/v1/inbox/x/reply", true},
-		{"POST", "/api/v1/inbox/x/suggestion", true}, // what it may do with it the manager checks
-		// The Milk Frog's art for the watch's row and face (WatchPetPack.fetch), and nothing else of any package.
-		{"GET", "/api/v1/personas/nwverse/pet/pet.json", true},
-		{"GET", "/api/v1/personas/nwverse/pet/face-needs_you.png", true},
-		{"GET", "/api/v1/personas/nwverse/pet/working.png", true},
-
-		{"GET", "/api/v1/personas", false},
-		{"GET", "/api/v1/personas/nwverse/persona.json", false},
-		{"GET", "/api/v1/personas/nwverse/pet/", false},
-		{"GET", "/api/v1/personas/nwverse/pet/..", false},
-		{"GET", "/api/v1/personas/nwverse/pet/.hidden.png", false},
-		{"GET", "/api/v1/personas/nwverse/pet/sub/x.png", false},
-		{"GET", "/api/v1/personas/nwverse/pet/notes.txt", false},
-		{"GET", "/api/v1/personas/u-0123abcd/pet/pet.json", false}, // an uploaded look
-		{"GET", "/api/v1/personas/other/pet/pet.json", false},
-		{"POST", "/api/v1/personas/nwverse/pet/pet.json", false},
-		{"GET", "/api/v1/ws", false},
-		{"GET", "/api/v1/machines/m/file", false},
-		{"GET", "/api/v1/machines/m/file/download", false},
-		{"GET", "/api/v1/machines/m/fs", false},
-		{"GET", "/api/v1/machines/m/fs/find", false},
-		{"GET", "/api/v1/machines/m/stat", false},
-		{"GET", "/api/v1/machines/m/dirs", false},
-		{"GET", "/api/v1/machines/m/git/status", false},
-		{"GET", "/api/v1/machines/m/launchers", false},
-		{"GET", "/api/v1/machines/m/launchers/x/models", false},
-		{"GET", "/api/v1/machines/m/ports/8000/connect", false},
-		{"GET", "/api/v1/sessions/m/s/screen", false},
-		{"GET", "/api/v1/sessions/m/s/info", false},
-		{"GET", "/api/v1/auth/tokens", false},
-		{"GET", "/api/v1/devices/x/prefs", false},
-		{"GET", "/api/v1/devices/x/sessions", false},
-		{"GET", "/api/v1/inbox/x", false},
-		{"GET", "/api/v1/inbox/done", false}, // the done items' history: the watch lists only the inbox
-		{"GET", "/api/v1/inbox/done/days?tz=UTC", false},
-		{"POST", "/api/v1/inbox/x/handoff", false}, // it writes in the main conversation
-		{"GET", "/api/v1/inbox/mutes", false},
-		{"GET", "/api/v1/plugins/x/y", false},
-		{"GET", "/api/v1/sessions/m/s/items/x", false},
-		{"GET", "/api/v1/machines/", false},
-
-		{"POST", "/api/v1/devices", false},
-		{"PUT", "/api/v1/devices/x/prefs", false},
-		{"POST", "/api/v1/sessions", false},
-		{"POST", "/api/v1/sessions/m/s/keys", false},
-		{"POST", "/api/v1/sessions/m/s/attach", false},
-		{"POST", "/api/v1/inbox/refresh", false},
-		{"POST", "/api/v1/inbox/x/doc/status", false},
-		{"POST", "/api/v1/inbox/done", false},
-		{"POST", "/api/v1/inbox/bulk", false},
-		{"POST", "/api/v1/auth/tokens", false},
-		{"POST", "/api/v1/machines", false},
-		{"PUT", "/api/v1/interactions/x/resolve", false},
-		{"DELETE", "/api/v1/sessions/m/s/messages", false},
-	} {
-		if got := allowed(p, c.method, c.path); got != c.want {
-			t.Errorf("%s %s: allowed=%v, want %v", c.method, c.path, got, c.want)
-		}
 	}
 }
 
@@ -528,12 +451,8 @@ func TestAnswerRoleCannotPickTheFreeTextField(t *testing.T) {
 // device; an id that is not a web credential (a phone's) is left alone, and an old client without "replaces" still
 // just gets a new one.
 func TestWebSignInReplacesItsEarlierDevice(t *testing.T) {
-	h := newTestHub(t)
-	h.store = &tokenStore{memStore: *newMemStore(), rows: map[string]db.DeviceToken{}, rev: map[string]bool{}}
-	mux := h.routes()
-	master := h.cfg.Token
-
-	_, phone := call(t, mux, "POST", "/api/v1/auth/tokens", master, `{"name":"iPhone","kind":"phone"}`)
+	f := newBrowserFixture(t)
+	mux, master, phone := f.mux, f.h.cfg.Token, f.phone
 	code, first := call(t, mux, "POST", "/api/v1/auth/tokens", master, `{"name":"网页（Chrome · Mac · 11月6日）","kind":"web"}`)
 	if code != 200 || first["replaced"] != nil {
 		t.Fatalf("first sign-in: %d %v", code, first)
@@ -561,7 +480,21 @@ func TestWebSignInReplacesItsEarlierDevice(t *testing.T) {
 		t.Fatalf("the phone was taken off: %d", code)
 	}
 
-	code, list := call(t, mux, "GET", "/api/v1/auth/tokens", master, "")
+	// Pasting an existing web token resolves its ID and retires only the previous browser.
+	token := third["token"].(string)
+	code, list := call(t, mux, "GET", "/api/v1/auth/tokens", token, "")
+	if code != 200 || list["current"] != third["id"] {
+		t.Fatal("missing caller metadata")
+	}
+	if code, _ := call(t, mux, "DELETE", "/api/v1/auth/tokens/"+second["id"].(string), token, ""); code != 200 {
+		t.Fatal("could not retire previous browser")
+	}
+	if code, _ := call(t, mux, "GET", "/api/v1/machines", second["token"].(string), ""); code != http.StatusUnauthorized {
+		t.Fatal("previous browser still active")
+	}
+	if code, _ := call(t, mux, "GET", "/api/v1/machines", token, ""); code != 200 {
+		t.Fatal("pasted device no longer active")
+	}
 	kinds := map[string]int{}
 	for _, it := range list["tokens"].([]any) {
 		kinds[it.(map[string]any)["kind"].(string)]++

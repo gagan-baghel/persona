@@ -1,0 +1,152 @@
+{
+  "string": [
+    {
+      "name": "calls",
+      "value": "通話"
+    },
+    {
+      "name": "clipboard_offer_chat_prompt",
+      "value": "コピーした内容をチャットで使いますか？"
+    },
+    {
+      "name": "clipboard_offer_insert_chat",
+      "value": "チャットに挿入"
+    },
+    {
+      "name": "clipboard_offer_inserted_toast",
+      "value": "クリップボードの内容をチャットに挿入しました"
+    },
+    {
+      "name": "clipboard_offer_pattern_email",
+      "value": "クリップボードでメールアドレスを検出"
+    },
+    {
+      "name": "clipboard_offer_pattern_flight",
+      "value": "クリップボードで便名を検出"
+    },
+    {
+      "name": "clipboard_offer_pattern_item",
+      "value": "クリップボードの項目を検出"
+    },
+    {
+      "name": "clipboard_offer_pattern_link",
+      "value": "クリップボードでリンクを検出"
+    },
+    {
+      "name": "clipboard_offer_pattern_number",
+      "value": "クリップボードで数値を検出"
+    },
+    {
+      "name": "clipboard_offer_send_action",
+      "value": "送信"
+    },
+    {
+      "name": "clipboard_offer_send_failed",
+      "value": "クリップボードを送信できませんでした"
+    },
+    {
+      "name": "clipboard_offer_send_prompt",
+      "value": "コピーした内容を {machine} に送信しますか？"
+    },
+    {
+      "name": "clipboard_offer_sent_toast",
+      "value": "{machine} にクリップボードを送信しました"
+    },
+    {
+      "name": "clipboard_offer_setting_subtitle",
+      "value": "復帰時にリンクや番号のみ検出し、タップするまで本文は読み取りません"
+    },
+    {
+      "name": "clipboard_offer_setting_title",
+      "value": "コピーした内容の送信を提案"
+    },
+    {
+      "name": "maps_destination",
+      "value": "目的地"
+    },
+    {
+      "name": "maps_directions",
+      "value": "経路"
+    },
+    {
+      "name": "maps_mode_driving",
+      "value": "車"
+    },
+    {
+      "name": "maps_mode_transit",
+      "value": "公共交通機関"
+    },
+    {
+      "name": "maps_mode_walking",
+      "value": "徒歩"
+    },
+    {
+      "name": "maps_more_places",
+      "value": "地図上にほか {count} 件"
+    },
+    {
+      "name": "maps_open_in_maps",
+      "value": "マップで開く"
+    },
+    {
+      "name": "maps_opened_in_maps",
+      "value": "マップで開きました"
+    },
+    {
+      "name": "maps_place_numbered",
+      "value": "場所 {n}"
+    },
+    {
+      "name": "maps_start_in_maps",
+      "value": "マップでナビを開始"
+    },
+    {
+      "name": "maps_your_location",
+      "value": "現在地"
+    },
+    {
+      "name": "media",
+      "value": "メディア"
+    },
+    {
+      "name": "messages",
+      "value": "メッセージ"
+    },
+    {
+      "name": "nlp_apply_prefill",
+      "value": "適用"
+    },
+    {
+      "name": "nlp_detected_due",
+      "value": "期限を検出：{value}"
+    },
+    {
+      "name": "nlp_detected_location",
+      "value": "場所を検出：{value}"
+    },
+    {
+      "name": "nlp_location_note_prefix",
+      "value": "場所："
+    },
+    {
+      "name": "photos_reason",
+      "value": "依頼された最近の写真の閲覧やオンデバイス文字認識に使用します。"
+    },
+    {
+      "name": "todo_created_with_due_toast",
+      "value": "タスクを作成しました · 期限 {value}"
+    },
+    {
+      "name": "vision",
+      "value": "オンデバイス視覚認識"
+    },
+    {
+      "name": "workout_reports_disabled_hint",
+      "value": "オフ · オンにするとワークアウトを自動同期します"
+    },
+    {
+      "name": "workout_reports_enabled_hint",
+      "value": "完了したワークアウトをヘルスに自動同期"
+    }
+  ]
+}

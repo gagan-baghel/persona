@@ -25,6 +25,8 @@ class DebugStatePreview : DeveloperTools by DeveloperPages {
                     "pairing-expired" -> ConnectionState.Revoked
                     "certificate-mismatch" -> ConnectionState.CertificateMismatch
                     "local-permission" -> ConnectionState.NeedsLocalNetworkPermission
+                    "app-too-old" -> ConnectionState.AppTooOld
+                    "hub-too-old" -> ConnectionState.HubTooOld
                     else -> ConnectionState.Online
                 })
                 override fun reconnect() = Unit
@@ -66,6 +68,6 @@ class DebugStatePreview : DeveloperTools by DeveloperPages {
 
     companion object {
         val states = setOf("offline", "connecting", "updating", "pairing-expired", "empty", "load-failed",
-            "loading", "certificate-mismatch", "local-permission")
+            "loading", "certificate-mismatch", "local-permission", "app-too-old", "hub-too-old")
     }
 }

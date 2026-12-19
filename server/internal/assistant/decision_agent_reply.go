@@ -5,8 +5,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode"
 
+	"github.com/nwverse/persona/server/internal/assistant/decisionformat"
+	"github.com/nwverse/persona/server/internal/assistant/ownerwords"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -25,6 +26,9 @@ import (
 func ownerAuthoredDecisionText(text string) bool {
 	if text == "" {
 		return true // hook events carry no prompt text; prompt_source is their gate
+	}
+	if words := strings.Fields(text); len(words) > 0 && strings.EqualFold(words[0], "/compact") {
+		return false // context maintenance does not answer an owner decision
 	}
 	// A protected paste is the owner's words even when it quotes a machine template: the
 	// other classifiers (ParseInjected, ItemSource, ProtectUserMessage itself) honor the same
@@ -51,6 +55,13 @@ func ownerAuthoredDecisionText(text string) bool {
 // the hub's hook time when deciding whether a visible prompt belongs to the hook's own turn.
 const hookPromptClockSkew = 5 * time.Second
 
+// hookPromptSyncWait: how long after its hook a prompt is looked for in the transcript before the node's prompt_source
+// stands (agentDecisionPrompt).
+var hookPromptSyncWait = 15 * time.Second
+
+// hookPromptRetry: how often an unread prompt is looked for again within hookPromptSyncWait (var for tests).
+var hookPromptRetry = time.Second
+
 // hookPromptAllowsDecision is the hub-side backstop for the hook path, whose event carries no
 // prompt text. The node classifies prompt_source precisely once it knows side conversations;
 // this catches an older node that still reports one as "user". It blocks only on concrete
@@ -61,15 +72,15 @@ const hookPromptClockSkew = 5 * time.Second
 // can arrive several turns later, so turns:1 may still show the previous turn. A prompt older
 // than the hook's own time (minus clock skew) therefore cannot be the answer being submitted:
 // it means the current turn has not synced, and the node's classification is trusted rather
-// than letting a prior side conversation block the owner's real reply.
-func (s *Service) hookPromptAllowsDecision(ctx context.Context, r SessionRef, at time.Time) bool {
+// than letting a prior side conversation block the owner's real reply. seen: the prompt itself was read.
+func (s *Service) hookPromptAllowsDecision(ctx context.Context, r SessionRef, at time.Time) (allow, seen bool) {
 	var res struct {
 		Items []proto.Item `json:"items"`
 	}
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := s.call(cctx, r.MachineID, DeviceSessionItems, map[string]any{"session_id": r.SessionID, "turns": 1, "lazy_images": true}, &res); err != nil {
-		return true
+		return true, false
 	}
 	_, items := splitLastTurn(res.Items)
 	threshold := at.Add(-hookPromptClockSkew)
@@ -80,20 +91,17 @@ func (s *Service) hookPromptAllowsDecision(ctx context.Context, r SessionRef, at
 		// Belongs to an older turn (or the current prompt has not synced yet): the transcript
 		// cannot answer for this hook, so fail open on the node's prompt_source classification.
 		if it.TS.Before(threshold) {
-			return true
+			return true, false
 		}
 		if prompts.UserAuthoredContext(it.Text) {
-			return true
+			return true, true
 		}
 		if src := prompts.ItemSource(it); src != nil && src.Kind != "" {
-			return false
+			return false, true
 		}
-		if prompts.IsSideConversation(it.Text) || prompts.ParseInjected(it.Text) != nil || prompts.ParseRelaySource(it.Text) != nil {
-			return false
-		}
-		return true
+		return !prompts.IsSideConversation(it.Text) && prompts.ParseInjected(it.Text) == nil && prompts.ParseRelaySource(it.Text) == nil, true
 	}
-	return true
+	return true, false
 }
 
 type decisionAgentReply struct {
@@ -339,7 +347,7 @@ func (s *Service) agentDecisionSpoke(ctx context.Context, r SessionRef, at time.
 	// conversation as prompt_source=user, so read the turn's prompt and block on its provenance
 	// before touching the ask. The read happens only for a genuinely pending decision. The hook
 	// time bounds the read: an older transcript turn must not judge the current submission.
-	if text == "" && !s.hookPromptAllowsDecision(ctx, r, at) {
+	if allow, _ := s.hookPromptAllowsDecision(ctx, r, at); text == "" && !allow {
 		return
 	}
 	b := &s.accept
@@ -401,40 +409,14 @@ func exactDecisionOption(text string, options []DecisionOption) string {
 }
 
 func matchDecisionOption(text string, options []DecisionOption, allowLetters bool) string {
-	normalize := func(s string) string {
-		return strings.Map(func(r rune) rune {
-			if unicode.IsSpace(r) || unicode.IsPunct(r) {
-				return -1
-			}
-			return r
-		}, s)
+	labels := make([]string, len(options))
+	for i, o := range options {
+		labels[i] = o.Label
 	}
-	answer := normalize(text)
-	if answer == "" {
-		return ""
+	if i := decisionformat.MatchOption(text, labels, allowLetters); i >= 0 {
+		return options[i].Label
 	}
-	chosen := -1
-	if allowLetters && len(answer) == 1 {
-		c := answer[0]
-		if c >= 'a' && c <= 'z' {
-			c -= 'a' - 'A'
-		}
-		if c >= 'A' && int(c-'A') < len(options) {
-			chosen = int(c - 'A')
-		}
-	}
-	for i, option := range options {
-		if normalize(option.Label) == answer {
-			if chosen >= 0 && chosen != i {
-				return ""
-			}
-			chosen = i
-		}
-	}
-	if chosen < 0 {
-		return ""
-	}
-	return options[chosen].Label
+	return ""
 }
 
 func agentDecisionReplyKey(a acceptAsk) string {
@@ -549,7 +531,51 @@ func (s *Service) agentDecisionPrompt(machine, session string, p map[string]any)
 	// acceptTryAs holds this todo's action lock across session.send. Waiting for it here would deadlock the read loop
 	// with that send, its reverse calls and every reply. Queue the decision work instead: the send completes first, then
 	// the hook acquires the lock in event order.
-	s.inOrder(func() {
-		s.agentDecisionSpoke(context.Background(), SessionRef{MachineID: machine, SessionID: session}, at, "")
+	// The prompt lands in the transcript after its hook, and a long relayed or scripted one reaches the hook wrapped as
+	// a paste, its source block unseen (#26600). For a task waiting on the owner, an unread prompt is looked for again
+	// each hookPromptRetry (a second) off the ordered queue, up to hookPromptSyncWait after the hook; past that the node's prompt_source
+	// stands: the owner's words are never taken for a script's, at worst a script's for the owner's.
+	r := SessionRef{MachineID: machine, SessionID: session}
+	var settle func()
+	settle = func() {
+		_ = s.ensureTodosLoaded(context.Background())
+		t, ok := s.todoNow(s.activeTodoOf(machine, session))
+		if state := t.Supervision.state(t); ok && t.DoneAt == nil && (state == reviewNeedsUser || state == reviewUserCheck) {
+			if allow, seen := s.hookPromptAllowsDecision(context.Background(), r, at); !allow {
+				return
+			} else if !seen && time.Since(at) < hookPromptSyncWait {
+				go func() {
+					select {
+					case <-time.After(hookPromptRetry):
+						s.inOrder(settle)
+					case <-s.runCtx().Done():
+					}
+				}()
+				return
+			}
+		}
+		s.holdForLine(r, at)
+	}
+	s.inOrder(settle)
+}
+
+var promptHoldFor = ownerwords.PromptHoldFor // how long a prompt waits for its line (var for tests)
+
+// holdForLine: where the node reports its Agents' lines, a prompt to a task's Agent waits for its line's judgement, its
+// deadline default too (supervisorSettlePending); only the owner's line, or none by promptHoldFor, pauses the default,
+// with its words, so an exact option still answers (#28478). Elsewhere it pauses it now, as before.
+func (s *Service) holdForLine(r SessionRef, at time.Time) {
+	todo := s.activeTodoOf(r.MachineID, r.SessionID)
+	if todo == "" || !s.ownerWords().LinesReported(r.MachineID, s.physicalDevices()) {
+		s.agentDecisionSpoke(context.Background(), r, at, "")
+		return
+	}
+	s.supervisorSettles.prompts.Hold(r.MachineID, r.SessionID, todo, at, time.Now(), promptHoldFor, func(text string) {
+		s.inOrder(func() { s.agentDecisionSpoke(context.Background(), r, at, text) })
 	})
+}
+
+// lineJudged hears a line NodeLines judged (ownerwords.LineJudged), for the prompts held for it.
+func (s *Service) lineJudged(machine, session string, at time.Time, owner bool, text string) {
+	s.supervisorSettles.prompts.Judge(machine, session, at, owner, text, time.Now())
 }

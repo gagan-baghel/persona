@@ -43,6 +43,32 @@ class SupervisionRecordTest {
         assertTrue(opened.any { it.id == "u3" } && opened.any { it.id == "a6" })
     }
 
+    @Test fun labsAddsQuietAndPromotedActivityWithoutTakingOwnershipOfReplies() {
+        val source = MessageSource("supervision", conversationId = "direction", ownerSubscribed = true)
+        val promoted = user(10, "Check the reported result", source = source)
+        val answer = reply(11, "The result needs a decision.").copy(model = "claude-sonnet-4-5")
+        val items = digest + listOf(promoted, answer)
+        val folding = BackgroundFolding(rounds = false, open = setOf(promoted.id))
+        val lines = chatLines(items.map(::LineItem), LineOptions()).lines
+        val off = AssistantConversation.project(lines, items, folding, inline = true)
+        val on = AssistantConversation.project(lines, items, folding, inline = true, collaborationRoles = true)
+        assertTrue(off.supervisionActivities.isEmpty())
+        assertEquals(off.foreground.map { it.id }, on.foreground.map { it.id })
+        assertFalse(on.supervisionActivities.getValue("bg-u3").open)
+        assertFalse(on.supervisionActivities.getValue("u3").promoted)
+        val visible = on.supervisionActivities.getValue(promoted.id)
+        assertTrue(visible.promoted)
+        assertTrue(visible.open)
+        assertEquals(source, visible.source)
+        assertEquals(answer.model, visible.model)
+        assertTrue(on.foreground.any { it.id == answer.id })
+
+        val revealed = AssistantConversation.project(lines, items, folding.copy(reveal = "u3"),
+            inline = true, collaborationRoles = true)
+        assertTrue(revealed.supervisionActivities.getValue("bg-u3").open)
+        assertTrue(revealed.foreground.any { it.id == "u3" })
+    }
+
     @Test fun aRunningSupervisionRoundSaysSo() {
         val running = digest.take(5)
         assertTrue(folds(project(running, live = true).foreground).single().live)

@@ -1,12 +1,12 @@
 # App Intents (Siri / Shortcuts)
 
-`apple/Persona/Intents/` holds 9 intents that drive the hub without opening the app; of the background intents, only Approve First Pending needs the phone unlocked (below). This doc covers these 4: Ask Claude, status, approve the first pending item, open a session.
-The other 5 (Ask Persona, have an Agent do it, personal Agent unread, open a personal Agent, new to-do) are in `docs/apple/siri.md`; the two intents behind the Control Center controls live in `apple/LiveActivity/`, also covered in `docs/apple/siri.md`.
-They do not need the app in the foreground and do not use WebSocket: each call reads `Keychain.serverConfig` fresh and talks to the hub's REST API directly through `APIClient`.
+`apple/Persona/Intents/` holds the App Intents that drive the hub without opening the app; of the background intents, only Approve First Pending needs the phone unlocked (below). The table below covers the four original intents: Ask Claude, status, approve the first pending item, open a session.
+The same directory also holds Ask Persona, Talk to Persona, Call Persona, Give an Agent a Task, Agent Unread, Open Personal Agent, New To-Do, the two clipboard intents and Handle Notification. The Siri, calling, Agent and to-do intents are in `docs/apple/siri.md`; clipboard is a row in the Files table below (`docs/apple/ios.md` "Clipboard with your computers"), and Handle Notification has a section below. The intents behind the Control Center controls and Start Meeting live in `apple/LiveActivity/`, also covered in `docs/apple/siri.md`.
+They do not need the app in the foreground and do not use WebSocket: each call loads the current hub registry through `HubStore.load()` (one client per hub group; the old single-pairing keychain item is migrated into that registry on first read) and talks to the hub's REST API directly through `APIClient`.
 
 | Intent | Title | What it does | Run mode |
 | --- | --- | --- | --- |
-| `AskClaudeIntent` | Ask Claude | Sends a message to the most recent live session on a machine, or starts a new one with the remembered directory / launcher | Background |
+| `AskClaudeIntent` | Ask an Agent | Sends a message to the most recent live session on a machine, or starts a new one with the remembered directory / launcher | Background |
 | `PersonaStatusIntent` | Persona Status | "N working, M need you" + the content of the first pending item | Background |
 | `ApproveFirstIntent` | Approve First Pending | Allows the oldest tool permission request, or approves a plan (`acceptEdits`); asks for an unlock on a locked phone | Background |
 | `OpenSessionIntent` | Open Session | Opens that session as a notification does (`AppModel.open`): a Persona conversation on Assistant, an Agent's on Agents | Foreground |
@@ -25,7 +25,7 @@ They do not need the app in the foreground and do not use WebSocket: each call r
 | `ClipboardIntents.swift` | Send Clipboard to Computer / Get Computer's Clipboard (#3064, `docs/apple/ios.md` "Clipboard with your computers"): optional computer (default: the one last sent to, else the first online one that shares its clipboard); Send takes optional Text instead of the clipboard, so a shortcut that starts with Get Clipboard never sees the paste prompt; Get writes the phone's clipboard and returns the text. Listed in Shortcuts, not as App Shortcut phrases; the network part is `ClipboardIntentFlow` (`ClipboardIntentsTests`) |
 | `HandleNotificationIntent.swift` | Handle Notification (#3848, below): an item into this device's Shortcuts subscription source; the network part is `ShortcutItemFlow`, the queue `ShortcutOutbox` (`HandleNotificationTests`) |
 | `IntentAnswerSnippet.swift` | The answer card for Ask Persona (question + full text) |
-| `PersonaShortcuts.swift` | `AppShortcutsProvider`, Chinese phrases and icons |
+| `PersonaShortcuts.swift` | `AppShortcutsProvider` with the English phrase literals and icons; the phrase translations live in `AppShortcuts.xcstrings` |
 
 ## Log Water (#13274)
 
@@ -150,9 +150,9 @@ The hub may only be reachable over a LAN, a VPN or an SSH tunnel: the intents us
 
 ## Phrases
 
-The three shortcuts in `PersonaShortcuts` (visible in Spotlight, Siri and the Shortcuts app):
+The App Shortcuts in `PersonaShortcuts` (visible in Spotlight, Siri and the Shortcuts app) are built as one list per platform; the iPhone list is capped at ten by Apple and `CallPersonaIntentTests.atMostTenAppShortcuts` pins the count, so the current titles and phrases are the `appShortcuts` builders in `PersonaShortcuts.swift`. The non-iOS list instead has Ask Claude (as "Ask an Agent") and Run Extension Action; on the iPhone Ask Claude stays a Shortcuts action without an App Shortcut phrase. The original three phrase groups were:
 
-- "Ask Claude in Persona", "Persona, ask Claude", "Quick question for Claude in Persona"
+- Ask Claude: "Ask Claude in Persona", "Persona, ask Claude", "Quick question for Claude in Persona"
 - "Persona status", "How's Persona doing", "Check progress in Persona"
 - "Approve the first one in Persona", "Approve pending in Persona"
 
@@ -160,8 +160,8 @@ Rules (hard requirements of App Intents):
 
 - Every phrase must contain `\(.applicationName)`; otherwise the system drops the whole phrase.
 - Phrases can only interpolate parameters of type `AppEntity` / `AppEnum`. A plain `String` parameter (such as `text`) cannot be interpolated and fails with
-  `Invalid parameter type. AppEntity and AppEnum are the only allowed types for text`. So the "Ask Claude" phrases carry no content;
-  after you say one, Siri asks "What do you want to say to Claude?" (`@Parameter(requestValueDialog:)`).
+  `Invalid parameter type. AppEntity and AppEnum are the only allowed types for text`. So the Ask Claude phrases carry no content;
+  after you say one, Siri asks "What do you want to say to the Agent?" (`@Parameter(requestValueDialog:)`).
 - `shortTitle` / `systemImageName` are required; the short title is the name shown in the Siri result card and the Shortcuts app.
 - Release must keep reflection names (`SWIFT_REFLECTION_METADATA_LEVEL: all` in `project.yml`): App Intents put values into `@Parameter` by property name.
   Without the names every parameter is empty, and the app crashes when it reads a non-optional parameter (#990, `docs/lessons/ios.md`). This only shows up in Release, so verify with the Release configuration.
@@ -172,8 +172,8 @@ The project sets `SWIFT_DEFAULT_ACTOR_ISOLATION=MainActor`, while the AppIntent 
 The fix is to mark each protocol member `nonisolated` (`init`, `perform`, `title`, `supportedModes`, `parameterSummary`, the query methods),
 and put the pure logic they call into a `nonisolated enum`. `@Parameter` wraps mutable stored properties, which cannot be `nonisolated`; leaving them on MainActor is fine.
 
-`OpenSessionIntent` is the only place that touches `AppModel`; it uses `await MainActor.run { … }` to call `AppModel.open`.
-Its `target` is a `SessionEntity` whose `id` looks like `machine/session`, the same shape as the DEBUG `-openSession` argument.
+`OpenSessionIntent` and `OpenPersonalAgentIntent` are the intents that touch `AppModel`; both use `await MainActor.run { … }` (`OpenSessionIntent` calls `AppModel.openExternal`).
+`OpenSessionIntent`'s `target` is a `SessionEntity` whose `id` looks like `machine/session`, the same shape as the DEBUG `-openSession` argument.
 
 ## Tests
 
@@ -192,7 +192,7 @@ cd apple && xcodegen generate -q && xcodebuild -project Persona.xcodeproj -schem
   -destination 'generic/platform=iOS Simulator' -derivedDataPath ../build/DerivedDataWorker build
 ```
 
-The built `Persona.app/Metadata.appintents/extract.actionsdata` shows 4 actions and 3 autoShortcuts.
+The built `Persona.app/Metadata.appintents/extract.actionsdata` lists the app's actions and App Shortcuts; the exact counts grow with the intent list, and the iPhone shortcut cap is pinned by `CallPersonaIntentTests.atMostTenAppShortcuts`.
 Whether Siri can use them also depends on the system indexing them after installing on a real device; in the simulator you can only confirm the metadata is generated correctly.
 
 ## Handled (2026-10-24 leader)

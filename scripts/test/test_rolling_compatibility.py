@@ -150,9 +150,9 @@ def test_case(work, db_tool, old_bin, new_bin, old_node, new_node, hub_version, 
                 values = payload if isinstance(payload, list) else payload.get("machines", [])
                 return next((m for m in values if m.get("id") == "compat-machine" and m.get("online")), None)
             machine = wait_for(online_machine, timeout=90)
-            assert machine.get("node_protocol") == 1, "real node handshake protocol was lost"
             handshake = wait_for(lambda: json.loads((case / "node-handshake.json").read_text()))
             expected = node_version == "new"
+            assert machine.get("node_protocol") == handshake.get("protocol") == (2 if expected else 1), "real node handshake protocol was lost"
             assert ("persona_contracts_v1" in handshake.get("capabilities", [])) == expected, "real node naming capability does not match its version"
             assert isinstance(sessions(request(url, token, "/api/v1/sessions")), list)
             print(f"PASS real {hub_version} hub + real {manager_version} manager + real {node_version} node (isolated PID/network/home); handshake and sessions", flush=True)

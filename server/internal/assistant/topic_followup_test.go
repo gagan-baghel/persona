@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -209,7 +211,7 @@ func TestLinkedTopicFollowupRechecksInflightChanges(t *testing.T) {
 }
 
 type linkedFollowupWriteDown struct {
-	*db.DB
+	DB       *db.DB
 	down     atomic.Bool
 	readDown atomic.Bool
 }
@@ -235,7 +237,7 @@ func (d *linkedFollowupWriteDown) SaveTodoThreadFollowups(ctx context.Context, i
 func TestLinkedTopicFollowupPersistsAndRecovers(t *testing.T) {
 	database := taskRecoveryDatabase(t)
 	store := &linkedFollowupWriteDown{DB: database}
-	s, f, task, now := linkedFollowupTask(t, database, store)
+	s, f, task, now := linkedFollowupTask(t, database, overrideDB(store.DB, store))
 	before := len(sentToAgent(f))
 	answer := func(raw json.RawMessage) (any, error) {
 		return linkedFollowupObservation(raw, now, "om_followup", "ou_requester"), nil
@@ -251,7 +253,7 @@ func TestLinkedTopicFollowupPersistsAndRecovers(t *testing.T) {
 	if len(sentToAgent(f)) != before+1 || !slices.Contains(pendingKinds(s, task.ID), "topic_followup") {
 		t.Fatal("failed source receipt was not retried")
 	}
-	again, hub := newTaskServiceOn(t, store)
+	again, hub := newTaskServiceOn(t, overrideDB(store.DB, store))
 	stopSupervisionTimers(again)
 	holdDigest(again)
 	hub.mu.Lock()
@@ -275,7 +277,7 @@ func TestLinkedTopicFollowupPersistsAndRecovers(t *testing.T) {
 		t.Fatalf("persisted copy not delivered: %v", hub.notices())
 	}
 	again.sweepDeploys(now.Add(3 * time.Minute))
-	final, last := restartedOn(t, store)
+	final, last := restartedOn(t, overrideDB(store.DB, store))
 	stopSupervisionTimers(final)
 	holdDigest(final)
 	last.answerApp(AppConnectors, "connectors.lark_topic", answer)
@@ -615,7 +617,7 @@ func linkedFollowupStoredPending(t *testing.T, database *db.DB, id string) map[s
 func TestLinkedTopicFollowupUnknownSourceReceiptIsRetriedNotAcknowledged(t *testing.T) {
 	database := taskRecoveryDatabase(t)
 	store := &linkedFollowupWriteDown{DB: database}
-	s, f, task, now := linkedFollowupTask(t, database, store)
+	s, f, task, now := linkedFollowupTask(t, database, overrideDB(store.DB, store))
 	f.answerApp(AppConnectors, "connectors.lark_topic", func(raw json.RawMessage) (any, error) {
 		return linkedFollowupObservation(raw, now, "om_followup", "ou_requester"), nil
 	})
@@ -637,7 +639,7 @@ func TestLinkedTopicFollowupUnknownSourceReceiptIsRetriedNotAcknowledged(t *test
 func TestLinkedTopicFollowupSupervisorAckWriteIsRetryable(t *testing.T) {
 	database := taskRecoveryDatabase(t)
 	store := &linkedFollowupWriteDown{DB: database}
-	s, f, task, now := linkedFollowupTask(t, database, store)
+	s, f, task, now := linkedFollowupTask(t, database, overrideDB(store.DB, store))
 	f.answerApp(AppConnectors, "connectors.lark_topic", func(raw json.RawMessage) (any, error) {
 		return linkedFollowupObservation(raw, now, "om_followup", "ou_requester"), nil
 	})

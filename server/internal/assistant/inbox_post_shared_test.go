@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -18,7 +20,7 @@ import (
 // Hold the post's actual database availability answer after its read completed,
 // before it can save, while another manager deletes the conversation.
 type heldPostInboxStore struct {
-	*db.DB
+	DB               *db.DB
 	entered, release chan struct{}
 	saving, finish   chan struct{}
 	once             sync.Once
@@ -141,7 +143,7 @@ func TestInboxPostSharedDatabaseCannotCommitAfterDeletion(t *testing.T) {
 			st := &heldPostInboxStore{DB: database, entered: make(chan struct{}), release: make(chan struct{})}
 			resume := sync.OnceFunc(func() { close(st.release) })
 			defer resume()
-			blue.setStore(func() Store { return st })
+			blue.setStore(func() Store { return overrideDB(st.DB, st) })
 			done := make(chan error, 1)
 			go func() {
 				_, err := blue.postToInbox(ctx, machine, id, inboxPostArgs{Title: private, Summary: private, Reason: "late callback"}, time.Now())
@@ -222,7 +224,7 @@ func TestInboxPostSharedDatabaseDoesNotExposePendingPost(t *testing.T) {
 			resumeSave := sync.OnceFunc(func() { close(st.finish) })
 			defer resumeRead()
 			defer resumeSave()
-			blue.setStore(func() Store { return st })
+			blue.setStore(func() Store { return overrideDB(st.DB, st) })
 			posted := make(chan error, 1)
 			go func() {
 				_, err := blue.postToInbox(ctx, "server", "work-0000-0000", inboxPostArgs{Title: private, Summary: private, Reason: "late callback"}, time.Now())
@@ -310,7 +312,7 @@ func TestInboxPostDetachedCommitPreservesConcurrentReadAndNotes(t *testing.T) {
 			resumeSave := sync.OnceFunc(func() { close(st.finish) })
 			defer resumeRead()
 			defer resumeSave()
-			blue.setStore(func() Store { return st })
+			blue.setStore(func() Store { return overrideDB(st.DB, st) })
 			posted := make(chan error, 1)
 			go func() {
 				_, err := blue.postToInbox(ctx, "server", "work-0000-0000", inboxPostArgs{Title: "New post", Summary: "next-result-body", Reason: "owner asked"}, time.Now())

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_roles_agent">Agent</string>
+    <string name="settings_roles_choose_agent">Choose an Agent</string>
+    <string name="settings_roles_source">Source</string>
+    <string name="settings_roles_choose_source">Choose a source</string>
+    <string name="settings_roles_built_in_source">Built-in</string>
+    <string name="settings_model_provider_agent_label">%1$s · %2$s</string>
+    <string name="settings_model_provider_id_label">%1$s (%2$s)</string>
+</resources>

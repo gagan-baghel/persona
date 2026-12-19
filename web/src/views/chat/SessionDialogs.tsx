@@ -3,9 +3,9 @@
 // what stays here is what the first screen uses.
 import { useRef } from "react";
 import { api, errorText, HubTimeoutError, pastHub, sessionPath } from "../../lib/api";
-import { BYPASS_MODE, renameBody } from "../../lib/session-actions";
+import { BYPASS_MODE, renameUnifiedBody } from "../../lib/session-actions";
 import { bypassRestarts } from "../../lib/header-mode";
-import { sessionLauncher } from "../../lib/model-switch";
+import { sessionLauncher, stoppedClaudeModes } from "../../lib/model-switch";
 import { getSession, refreshAssistant, upsertSession } from "../../lib/store";
 import type { Session } from "../../lib/types";
 import { toast } from "../../ui/atoms";
@@ -29,22 +29,22 @@ export function preloadSessionDialogs(): void {
   for (const d of [RenameDialog, RenameSpaceDialog, DeleteSessionDialog, SideChatDialog]) void d.preload().catch(() => {});
 }
 
-/** Saves a new title from the header's in-place rename (#5421, cindy's double-click on the title, which updates at once and
- *  puts the old title back if the save fails): only the title, the tab keeps its name. False when nothing changed or it
- *  failed (the error toasted). */
+/** Saves a new name from the header's in-place rename (#5421, cindy's double-click on the title, which updates at once and
+ *  puts the old title back if the save fails). Like the Rename dialog (UX review G15), the one name syncs the engine tab
+ *  too where the session has one; False when nothing changed or it failed (the error toasted). */
 export async function renameTitle(session: Session, title: string): Promise<boolean> {
-  const body = renameBody(session, "", title);
+  const body = renameUnifiedBody(session, title);
   if (!body?.title) return false;
   // the header and the list show the new name at once; the hub's push confirms it
-  upsertSession({ ...session, title: body.title });
+  upsertSession({ ...session, title: body.title, ...(body.tab_name ? { slot_name: body.tab_name } : {}) });
   try {
-    await api(`${sessionPath(session.machine_id, session.session_id)}/rename`, { method: "POST", json: { title: body.title } });
+    await api(`${sessionPath(session.machine_id, session.session_id)}/rename`, { method: "POST", json: body });
     if (session.assistant) void refreshAssistant().catch(() => {});
     return true;
   } catch (e) {
-    // back to the old title, unless something renamed it meanwhile
+    // back to the old title/tab, unless something renamed it meanwhile
     const now = getSession(session.machine_id, session.session_id);
-    if (!now || now.title === body.title) upsertSession({ ...(now ?? session), title: session.title });
+    if (!now || now.title === body.title) upsertSession({ ...(now ?? session), title: session.title, slot_name: session.slot_name });
     toast(t("chat-sessiondialogs.change_failed", { error: errorText(e) }), "error");
     return false;
   }
@@ -62,14 +62,31 @@ function modeChangeError(e: unknown) {
  *  a pick applies the model and then the effort, and the second must build on the session the first changed. */
 export async function applyModes(latest: () => Session, patch: { permission_mode?: string; effort?: string; model?: string }): Promise<boolean> {
   const base = latest();
-  const before = { permission_mode: base.permission_mode, effort: base.effort, model: base.model, bypass_pending: base.bypass_pending };
+  const before = {
+    permission_mode: base.permission_mode,
+    effort: base.effort,
+    model: base.model,
+    requested_model: base.requested_model,
+    bypass_pending: base.bypass_pending,
+  };
   // Full access the agent reaches only by a restart (#6476): drawn as waiting for it, in the mode it still runs in;
   // any other mode drops a restart that waits
   const restart = patch.permission_mode === BYPASS_MODE && bypassRestarts(base);
-  const drawn: Partial<Session> = restart ? { ...patch, permission_mode: base.permission_mode, bypass_pending: true } : patch.permission_mode ? { ...patch, bypass_pending: undefined } : patch;
+  const drawn: Partial<Session> = restart ? { ...patch, permission_mode: base.permission_mode, bypass_pending: true } : patch.permission_mode ? { ...patch, bypass_pending: undefined } : { ...patch };
+  if (patch.model !== undefined && stoppedClaudeModes(base)) {
+    drawn.requested_model = patch.model === "default" ? "" : patch.model;
+  }
   upsertSession({ ...base, ...drawn });
   try {
-    await api(`${sessionPath(base.machine_id, base.session_id)}/modes`, { method: "POST", json: patch, timeout: MODE_CONFIRM_MS });
+    const res = await api<{ applied?: string } | undefined>(`${sessionPath(base.machine_id, base.session_id)}/modes`, { method: "POST", json: patch, timeout: MODE_CONFIRM_MS });
+    if (res?.applied === "resume") {
+      const settled: Partial<Session> = { ...patch, bypass_pending: undefined };
+      if (patch.model !== undefined) {
+        settled.requested_model = patch.model === "default" ? "" : patch.model;
+      }
+      upsertSession({ ...latest(), ...settled });
+      toast(t("chat-sessiondialogs.saved_next_start"));
+    }
     return true;
   } catch (e) {
     if (!(e instanceof HubTimeoutError)) upsertSession({ ...latest(), ...Object.fromEntries(Object.keys(drawn).map((k) => [k, before[k as keyof typeof before]])) });

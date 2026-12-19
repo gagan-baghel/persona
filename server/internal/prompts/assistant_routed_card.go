@@ -6,6 +6,7 @@ type RoutedCard struct {
 	InteractionID, Machine        string
 	SessionID, Tool, Ask          string
 	Supervisory, Answer, Approval bool
+	A2A                           bool // an agent rung answers on its A2A task (a2a_send), not with interaction_answer
 	ConfirmOutbound               bool
 	Target                        OutboundCardTarget
 }

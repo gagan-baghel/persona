@@ -6,9 +6,10 @@ import {
 } from "../../lib/inline-mentions";
 import { composing } from "../../lib/send-history";
 import { COMPOSITION_TAIL_MS } from "../../lib/ime";
-import type { ContextRef } from "../../lib/links";
+import { contextTextLabel, type ContextRef } from "../../lib/links";
 import { Icon } from "../../ui/icons";
 import { referenceIcon } from "./reference-icon";
+import "./inline-reference.css";
 
 export interface InlineMentionInputHandle {
   element: HTMLElement | null;
@@ -21,9 +22,12 @@ export interface InlineMentionInputHandle {
 }
 
 export interface InlineMentionInputProps extends Pick<HTMLAttributes<HTMLElement>,
-  "className" | "style" | "title" | "onFocus" | "onBlur" | "onKeyDown" | "onPaste" | "onCompositionStart" | "onCompositionEnd"> {
+  "className" | "style" | "onFocus" | "onBlur" | "onKeyDown" | "onPaste" | "onCompositionStart" | "onCompositionEnd"
+  | "aria-controls" | "aria-haspopup" | "aria-autocomplete" | "aria-activedescendant"> {
   inputRef: Ref<InlineMentionInputHandle>;
   value: InlineDocument;
+  /** Changes when the field switches to another conversation: cancels any in-flight IME state and repaints cleanly. */
+  resetKey?: string;
   label: string;
   placeholder: string;
   disabled?: boolean;
@@ -105,15 +109,18 @@ function preview(ref: ContextRef): string {
   if (ref.kind === "file" && path) return cwd && !/^(?:[~/\\]|[A-Za-z]:)/.test(path) ? `${cwd.replace(/[\\/]$/, "")}/${path}` : path;
   if (ref.kind === "workspace") return [cwd, branch].filter(Boolean).join(" · ");
   if (ref.kind === "repository") return ref.url || path || ref.title;
-  return ref.text.split("\n").slice(0, ref.kind === "skill" ? 1 : 2).join(" · ") || ref.title;
+  return contextTextLabel(ref.text).split("\n").slice(0, ref.kind === "skill" ? 1 : 2).join(" · ") || ref.title;
 }
 
 /** The browser owns draft text and composition nodes. React only renders icons in the atomic spans we create. */
-export function InlineMentionInput({ inputRef, label, placeholder, value, onChange, onSelectionChange, onFocus, onBlur,
-  onKeyDown, onPaste, onCompositionStart, onCompositionEnd, disabled, readOnly, composerInput, className, style, title,
+export function InlineMentionInput({ inputRef, label, placeholder, value, resetKey, onChange, onSelectionChange, onFocus, onBlur,
+  onKeyDown, onPaste, onCompositionStart, onCompositionEnd, disabled, readOnly, composerInput, className, style,
+  "aria-controls": ariaControls, "aria-haspopup": ariaHasPopup,
+  "aria-autocomplete": ariaAutocomplete, "aria-activedescendant": ariaActiveDescendant,
 }: InlineMentionInputProps) {
   const root = useRef<HTMLDivElement>(null);
   const current = useRef<InlineDocument>([]);
+  const lastResetKey = useRef(resetKey);
   const composingNow = useRef(false);
   const composedAt = useRef(-Infinity);
   const deferred = useRef<InlineDocument | null>(null);
@@ -161,7 +168,7 @@ export function InlineMentionInput({ inputRef, label, placeholder, value, onChan
         const node = el.ownerDocument.createElement("span");
         node.setAttribute("contenteditable", "false");
         node.setAttribute(TOKEN, String(marks.length));
-        node.className = "inline-flex max-w-full items-baseline gap-1 rounded-sm align-baseline font-medium text-accent-ink hover:bg-accent-tint";
+        node.className = "inline-reference";
         node.title = preview(part);
         marks.push({ ref: part, node });
         fragment.append(node);
@@ -179,18 +186,35 @@ export function InlineMentionInput({ inputRef, label, placeholder, value, onChan
     setPortals(marks);
   };
   const sync = (doc: InlineDocument) => {
+    const max = editorText(doc).length;
     const [start, end] = selection();
     paint(doc);
-    setSelectionRange(start, end);
+    setSelectionRange(Math.min(start, max), Math.min(end, max));
   };
   useLayoutEffect(() => {
+    const switched = resetKey !== undefined && lastResetKey.current !== resetKey;
+    lastResetKey.current = resetKey;
+    if (switched) {
+      composingNow.current = false;
+      setInComposition(false);
+      composedAt.current = -Infinity;
+      deferred.current = null;
+      paint(value);
+      const end = editorText(value).length;
+      selected.current = [end, end];
+      if (root.current && root.current.ownerDocument.activeElement === root.current) {
+        placeSelection(root.current, selected.current);
+        showCaret();
+      }
+      return;
+    }
     if (current.current === value || writeInlineDraft(current.current) === writeInlineDraft(value)) {
       deferred.current = null;
       return;
     }
     if (composingNow.current) deferred.current = value;
     else sync(value);
-  }, [value]);
+  }, [value, resetKey]);
   useLayoutEffect(() => {
     const el = root.current!;
     const changed = () => {
@@ -273,12 +297,15 @@ export function InlineMentionInput({ inputRef, label, placeholder, value, onChan
       aria-disabled={disabled || undefined}
       aria-readonly={readOnly || undefined}
       aria-busy={readOnly || undefined}
+      aria-controls={ariaControls}
+      aria-haspopup={ariaHasPopup}
+      aria-autocomplete={ariaAutocomplete}
+      aria-activedescendant={ariaActiveDescendant}
       tabIndex={disabled ? -1 : 0}
       contentEditable={editable}
       data-composer-input={composerInput ? "" : undefined}
       data-empty={value.length === 0 && !inComposition ? "" : undefined}
       data-placeholder={placeholder}
-      title={title}
       className={`${className ?? ""} whitespace-pre-wrap data-[empty]:before:pointer-events-none data-[empty]:before:absolute data-[empty]:before:text-ink-3 data-[empty]:before:content-[attr(data-placeholder)]`}
       style={style}
       onFocus={onFocus}
@@ -352,7 +379,7 @@ export function InlineMentionInput({ inputRef, label, placeholder, value, onChan
       }}
     />
     {portals.map(({ ref, node }, i) => createPortal(<>
-      <Icon name={referenceIcon(ref)} size={14} className="relative top-0.5 shrink-0" />
+      <Icon name={referenceIcon(ref)} size={14} className="inline-reference-icon" />
       <span className="min-w-0 truncate">{mentionLabel(ref)}</span>
     </>, node, String(i)))}
   </>;

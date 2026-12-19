@@ -96,12 +96,20 @@ export class WsClient extends EventEmitter {
     this.local = false
     this.code = 1006
     this.reason = ''
+    this.draining = false
+    this.socketClosed = false
+    this.endTimer = undefined
     socket.setNoDelay?.(true)
     socket.on('data', (chunk) => {
       this.rx.push(chunk)
       this.parse()
     })
-    socket.on('close', () => this.finish())
+    socket.on('close', () => {
+      this.socketClosed = true
+      clearTimeout(this.endTimer)
+      this.endTimer = undefined
+      this.finish()
+    })
     // A reset or a broken pipe ends in 'close' anyway: 'error' only for whoever listens for it.
     socket.on('error', (err) => this.listenerCount('error') > 0 && this.emit('error', err))
     // What came with the handshake's answer is read once the caller has its listeners on (after dialWebSocket's
@@ -122,6 +130,7 @@ export class WsClient extends EventEmitter {
       if ((b[0] & 0x70) !== 0) return this.fail(1002, 'unexpected reserved bits')
       if ((b[1] & 0x80) !== 0) return this.fail(1002, 'server frames must not be masked')
       let len = b[1] & 0x7f
+      if (op >= 0x8 && (!fin || len > 125)) return this.fail(1002, 'bad control frame')
       let at = 2
       if (len === 126) {
         if (rx.length < 4) return
@@ -139,7 +148,6 @@ export class WsClient extends EventEmitter {
       rx.take(at)
       const payload = rx.take(len) // a copy of its own
       if (op >= 0x8) {
-        if (!fin || len > 125) return this.fail(1002, 'bad control frame')
         if (op === OP.ping) this.frame(OP.pong, payload)
         else if (op === OP.close) {
           if (len === 1) return this.fail(1002, 'bad close frame')
@@ -167,7 +175,7 @@ export class WsClient extends EventEmitter {
 
   /** Send a frame (masked, as a client must). */
   frame(op, payload) {
-    if (this.closed || this.socket.destroyed) return false
+    if (this.closed || this.socket.destroyed || this.socket.writableEnded || this.socket.writable === false) return false
     const n = payload.length
     let head
     if (n < 126) {
@@ -186,8 +194,13 @@ export class WsClient extends EventEmitter {
     const mask = randomBytes(4)
     const body = Buffer.from(payload)
     for (let i = 0; i < body.length; i++) body[i] ^= mask[i & 3]
-    this.socket.write(Buffer.concat([head, mask, body]))
-    return true
+    try {
+      this.socket.write(Buffer.concat([head, mask, body]))
+      return true
+    } catch {
+      this.end()
+      return false
+    }
   }
 
   /** Send one text message; false once closed. */
@@ -222,13 +235,25 @@ export class WsClient extends EventEmitter {
   end() {
     if (this.closed) return
     this.closed = true
-    this.socket.end()
-    setTimeout(() => this.socket.destroy(), 1000).unref?.()
+    if (!this.socketClosed && !this.socket.destroyed) {
+      try { this.socket.end() } catch {}
+      this.endTimer = setTimeout(() => this.socket.destroy(), 1000)
+      this.endTimer.unref?.()
+    }
     this.finish()
   }
 
   finish() {
     if (this.finished) return
+    if (!this.draining && !this.closed && this.rx.length > 0) {
+      this.draining = true
+      try {
+        this.parse()
+      } finally {
+        this.draining = false
+      }
+      if (this.finished) return
+    }
     this.finished = true
     this.closed = true
     this.emit('close', this.code, this.reason)

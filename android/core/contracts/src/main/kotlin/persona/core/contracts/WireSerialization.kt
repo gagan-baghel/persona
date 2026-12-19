@@ -75,6 +75,8 @@ private fun clean(value: JsonElement, descriptor: SerialDescriptor): JsonElement
     }
     // Tool input and message metadata are opaque: never rewrite their keys or values.
     if (descriptor.serialName.startsWith("kotlinx.serialization.json.")) return value
+    // Generated wire IDs are @JvmInline value classes: their descriptor kind is CLASS, but on the wire they encode as their sole element.
+    if (descriptor.isInline && descriptor.elementsCount == 1) return clean(value, descriptor.getElementDescriptor(0))
     return when (descriptor.kind) {
         StructureKind.CLASS, StructureKind.OBJECT -> {
             val obj = value as? JsonObject ?: throw SerializationException("Expected object")

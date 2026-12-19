@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -12,27 +14,27 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Sanitized incident replies: no AskUserQuestion was called, but triage invented a question after each answer.
-func TestTriageRequiresAnActualRequest(t *testing.T) {
+// A card that asks the user only comes from a structured ask (workByModel). No AskUserQuestion or ask_user was called
+// in these turns, so whatever the triage model reads off the reply's prose, a question with a question mark, a
+// "do you want…" or a plain statement, opens no card and leaves no wait on the user (#5096's prose is not a card).
+func TestTriageNeverCardsAReplysProse(t *testing.T) {
 	for _, tc := range []struct {
 		name, reply, question string
-		wantCard              bool
 	}{
-		{"arrangement", "好的，等 worker-a 交回验证结果后，我就在 #123 追加评论，写明验证结论。现在还没收到它的结果。", "worker-a 交回验证结果后，是否直接按计划在 #123 追加验证结论评论？", false},
-		{"acknowledgment", "好，收到 worker-a 的结果后我直接在 #123 发评论。目前还没收到结果。", "worker-a 交回验证结果后，直接在 #123 发验证结论评论吗？", false},
-		{"already confirmed", "收到，不用再确认了，结果一到我就直接在 #123 发评论。", "结果回来直接发吗？", false},
-		{"short acknowledgment", "收到，结果到了就发", "", false},
-		{"blank request", "等 worker-a 验证结果，回来直接发 #123", " \t ", false},
-		{"genuine question", "结果已到。要现在在 #123 发验证结论评论吗？", "要现在在 #123 发验证结论评论吗？", true},
-		{"explicit request", "请提供验证环境的地址。", "请提供验证环境的地址。", true},
-		{"English request", "Please choose the target environment.", "Please choose the target environment.", true},
-		{"Japanese request", "確認してください：テスト環境で実行します。", "確認してください：テスト環境で実行します。", true},
+		{"arrangement", "好的，等 worker-a 交回验证结果后，我就在 #123 追加评论，写明验证结论。现在还没收到它的结果。", "worker-a 交回验证结果后，是否直接按计划在 #123 追加验证结论评论？"},
+		{"acknowledgment", "好，收到 worker-a 的结果后我直接在 #123 发评论。目前还没收到结果。", "worker-a 交回验证结果后，直接在 #123 发验证结论评论吗？"},
+		{"short acknowledgment", "收到，结果到了就发", ""},
+		{"statement quoting a question", "So whether to resend the list is settled. The point worth raising is whether old marks should refresh on a rerun.", "whether old marks should refresh on a rerun"},
+		{"genuine question", "结果已到。要现在在 #123 发验证结论评论吗？", "要现在在 #123 发验证结论评论吗？"},
+		{"English question", "Do you want me to push it to beta now?", "Do you want me to push it to beta now?"},
+		{"explicit request", "Please choose the target environment.", "Please choose the target environment."},
+		{"Japanese request", "確認してください：テスト環境で実行します。", "確認してください：テスト環境で実行します。"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f := workService(t)
-			out := triageOut{Phase: proto.WorkBlocked, On: proto.WaitUser, Line: tc.reply}
-			if tc.question != "" {
-				out.Questions = []proto.Question{{Question: tc.question, Options: []proto.QuestionOption{{Label: "Continue"}, {Label: "Wait"}}}}
+			out := map[string]any{"phase": proto.WorkBlocked, "on": proto.WaitUser, "line": tc.reply}
+			if tc.question != "" { // an older prompt's answer: the field is not read any more
+				out["questions"] = []proto.Question{{Question: tc.question, Options: []proto.QuestionOption{{Label: "Continue"}, {Label: "Wait"}}}}
 			}
 			b, _ := json.Marshal(out)
 			f.triage = string(b)
@@ -42,8 +44,8 @@ func TestTriageRequiresAnActualRequest(t *testing.T) {
 			f.setSessions("box", stopped("s1", tc.reply))
 			triage(t, s, "s1")
 			e := entryOf(t, s, "s1")
-			if got := len(s.workCards()); (got == 1) != tc.wantCard || (e.Work.On == proto.WaitUser) != tc.wantCard {
-				t.Fatalf("cards=%d work=%+v", got, e.Work)
+			if got := len(s.workCards()); got != 0 || e.Work.On == proto.WaitUser || len(e.Work.Questions) != 0 || e.InteractionID != "" {
+				t.Fatalf("a reply's prose became a card: cards=%d work=%+v", got, e.Work)
 			}
 			if e.WakeAt != nil || len(f.sentToAgents()) != 0 {
 				t.Fatal("rejecting a fabricated request must not authorize an automatic action")
@@ -56,7 +58,7 @@ func TestTriageRequiresAnActualRequest(t *testing.T) {
 			for _, event := range events {
 				if event.Kind == "triaged" {
 					recorded = true
-					if event.Detail["phase"] != e.Work.Phase {
+					if event.Detail["phase"] != string(e.Work.Phase) {
 						t.Fatalf("triaged phase=%v, stored phase=%q", event.Detail["phase"], e.Work.Phase)
 					}
 				}
@@ -99,27 +101,25 @@ func TestTriageReadsDurableAnswers(t *testing.T) {
 		if len(s.workCards()) != 0 || entryOf(t, s, "s1").WakeAt != nil {
 			t.Fatal("an acknowledgment became a card or an automatic wake")
 		}
-		// A different target still needs a decision; history is not blanket suppression or authorization.
+		// A new question in the reply's prose is no card either: only a structured ask is (workByModel).
 		f.triage = `{"phase":"blocked","on":"user","questions":[{"question":"Should I post on #124 too?"}]}`
 		next := stopped("s1", "Should I post on #124 too?")
 		next.UpdatedAt = turnEnd.Add(time.Minute)
 		f.setSessions("box", next)
 		triage(t, s, "s1")
-		if len(s.workCards()) != 1 {
-			t.Fatal("history suppressed a new target's question")
+		if len(s.workCards()) != 0 || entryOf(t, s, "s1").Work.On == proto.WaitUser {
+			t.Fatal("a question in the reply's prose became a card")
 		}
 	}
 }
 
-type brokenTriageHistory struct{ *fleetMem }
-
-func (brokenTriageHistory) Interactions(context.Context, string, string, int) ([]db.InteractionRecord, error) {
-	return nil, errors.New("history unavailable")
-}
-
 func TestTriageHistoryFailureIsRetryable(t *testing.T) {
 	s, f := workService(t)
-	s.setStore(func() Store { return brokenTriageHistory{newFleetMem()} })
+	s.setStore(func() Store { // a store whose decision history is unavailable
+		return &fleetOver{fleetMem: newFleetMem(), interactions: func(context.Context, string, string, int) ([]db.InteractionRecord, error) {
+			return nil, errors.New("history unavailable")
+		}}
+	})
 	f.setSessions("box", stopped("s1", "Post now?"))
 	triage(t, s, "s1")
 	if _, ok := s.workEntry([2]string{"box", "s1"}); ok || len(f.triageAsked) != 0 || len(s.workCards()) != 0 {

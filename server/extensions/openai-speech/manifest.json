@@ -1,0 +1,137 @@
+{
+  "manifest_version": 1,
+  "id": "openai-speech",
+  "name": "OpenAI-Compatible Speech",
+  "description": "Transcribe meetings, dictation, and read answers aloud with any OpenAI-compatible or local speech server (such as Whisper, Speaches, Kokoro, or OpenAI). Enter your server address to begin.",
+  "version": "1.0.0",
+  "categories": [
+    "voice_media"
+  ],
+  "engines": {
+    "extension_protocol": 1
+  },
+  "runtime": {
+    "command": "openai-speech",
+    "rpc": "stdio",
+    "http": true
+  },
+  "activation_events": [
+    "on_startup"
+  ],
+  "permissions": {
+    "network": [
+      "config:stt_url:http",
+      "config:tts_url:http"
+    ]
+  },
+  "contributes": {
+    "transcription": [
+      {
+        "id": "openai",
+        "name": "OpenAI-Compatible"
+      }
+    ],
+    "speech": [
+      {
+        "id": "openai",
+        "name": "OpenAI-Compatible"
+      }
+    ],
+    "ui": [
+      {
+        "id": "status",
+        "title": "Connection and Test",
+        "placement": "extension_page"
+      }
+    ]
+  },
+  "settings_check": true,
+  "secrets": [
+    {
+      "name": "key",
+      "title": "API Key",
+      "description": "Optional Bearer token sent in the Authorization header. Leave empty for local servers that do not require authentication.",
+      "hint": "last4"
+    }
+  ],
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "stt_url": {
+        "type": "string",
+        "format": "uri",
+        "title": "Transcription Server URL",
+        "description": "Base URL (for example http://127.0.0.1:8000/v1 or https://api.openai.com/v1) or a full /audio/transcriptions endpoint."
+      },
+      "stt_model": {
+        "type": "string",
+        "title": "Transcription Model",
+        "description": "Model name sent to the transcription endpoint (for example whisper-1 or a local Whisper model ID).",
+        "default": "whisper-1",
+        "maxLength": 128
+      },
+      "tts_url": {
+        "type": "string",
+        "format": "uri",
+        "title": "Speech Synthesis Server URL",
+        "description": "Optional. When empty, uses the transcription server with /audio/speech."
+      },
+      "tts_model": {
+        "type": "string",
+        "title": "Speech Synthesis Model",
+        "description": "Model name sent to the speech synthesis endpoint.",
+        "default": "tts-1",
+        "maxLength": 128
+      },
+      "tts_voice": {
+        "type": "string",
+        "title": "Voice",
+        "description": "Voice identifier sent to the speech synthesis endpoint (for example alloy, nova, or a local voice ID).",
+        "default": "alloy",
+        "maxLength": 128
+      },
+      "tts_sample_rate": {
+        "type": "integer",
+        "title": "Synthesis Sample Rate (Hz)",
+        "description": "PCM sample rate returned by the synthesis server. OpenAI and most compatible servers use 24000 Hz.",
+        "minimum": 8000,
+        "maximum": 48000,
+        "default": 24000
+      },
+      "read_answers": {
+        "type": "boolean",
+        "title": "Read Answers Aloud",
+        "description": "When Persona takes part in a meeting, read answers with this service. When off, or on an error, the device voice is used.",
+        "default": true
+      },
+      "advanced": {
+        "type": "object",
+        "title": "Advanced",
+        "properties": {
+          "language": {
+            "type": "string",
+            "title": "Language Hint",
+            "description": "Optional ISO language code (for example en, zh, ja). Leave empty to preserve automatic detection in mixed-language speech.",
+            "pattern": "^([A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?)?$"
+          },
+          "vad_silence_ms": {
+            "type": "integer",
+            "title": "Pause Split (ms)",
+            "description": "Silence duration used to split live speech into sentences.",
+            "minimum": 200,
+            "maximum": 3000,
+            "default": 700
+          },
+          "live_window_s": {
+            "type": "integer",
+            "title": "Max Utterance Window (s)",
+            "description": "Maximum live audio length sent in one transcription request before splitting.",
+            "minimum": 3,
+            "maximum": 60,
+            "default": 15
+          }
+        }
+      }
+    }
+  }
+}

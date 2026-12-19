@@ -6,6 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/readiness"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -28,18 +31,16 @@ import (
 // errNotReady: the run was skipped because the computer or the model is not set up yet.
 var errNotReady = i18n.Err("assistant-schedule.not_ready_skipped")
 
-// feedNotice is a line the hub writes into a conversation (ref is the to-do ID for a task notice; body: {"text"}).
-const feedNotice = "notice"
+// feedNotice is a line the hub writes into a conversation (assistantwire.FeedNotice says what its ref and body are).
+const feedNotice = assistantwire.FeedNotice
 
-// noticeBody is a notice's body.
-type noticeBody struct {
-	Text string `json:"text"`
-}
+// noticeBody is a notice's body, the wire shape kept in assistantwire.
+type noticeBody = assistantwire.FeedNoticeBody
 
 // taskTarget is where the run of t would go: the machine and launcher, and whether it starts or continues the task's
 // own conversation on the assistant's machine (own) rather than going into the conversation it came from.
-func (s *Service) taskTarget(ctx context.Context, t Task, mainLauncher string) (machine, launcher string, own bool) {
-	if t.continuesSource() {
+func (s *Service) taskTarget(ctx context.Context, t schedule.Task, mainLauncher string) (machine, launcher string, own bool) {
+	if t.ContinuesSource() {
 		if _, ok := s.device(ctx, t.MachineID); ok {
 			launcher = mainLauncher // a conversation that does not say runs on the main conversation's (readinessModel)
 			if c, ok := s.session(ctx, t.MachineID, t.SessionID); ok && c.Launcher != "" {
@@ -48,53 +49,53 @@ func (s *Service) taskTarget(ctx context.Context, t Task, mainLauncher string) (
 			return t.MachineID, launcher, false
 		}
 	}
-	launcher = mainLauncher
-	if b, err := s.resolveModel(ctx, "task."+t.ID); err == nil {
+	launcher, machine = mainLauncher, s.schedule().TaskMachine(ctx, t)
+	if b, err := s.schedule().TaskBinding(ctx, t, machine); err == nil {
 		launcher = strings.TrimPrefix(b.Provider, "launcher.")
 	}
-	return s.taskMachine(ctx, t), launcher, true
+	return machine, launcher, true
 }
 
 // readyFor reports whether the run of t can go by the readiness r: false, with the step, when a step that keeps the
 // main conversation from answering is one the run needs too. A step of Claude Code or the model is of its launcher:
 // the main conversation's next turn's, which is its kept pick's when that is on another launcher than Main chat's
 // (readinessTurnLauncher), and a run on another launcher does not wait on it.
-func (s *Service) readyFor(ctx context.Context, t Task, r Readiness) (bool, ReadinessStep) {
-	if r.Mode == ReadinessFull {
-		return true, ReadinessStep{}
+func (s *Service) readyFor(ctx context.Context, t schedule.Task, r readiness.Readiness) (bool, readiness.ReadinessStep) {
+	if r.Mode == readiness.ReadinessFull {
+		return true, readiness.ReadinessStep{}
 	}
 	machine, launcher, own := s.taskTarget(ctx, t, r.Launcher)
 	onMain := r.Machine != nil && machine == r.Machine.ID
 	for _, st := range r.Steps {
-		if st.ID == StepFirstMessage || !readinessBlocks(st) {
+		if st.ID == readiness.StepFirstMessage || !readiness.Blocks(st) {
 			continue
 		}
 		switch {
-		case st.ID == StepComputer && (own && t.ExecutionMachineID == "" || onMain):
+		case st.ID == readiness.StepComputer && (own && t.ExecutionMachineID == "" || onMain):
 			return false, st // with no computer at all the task's own conversation has nowhere to start
-		case st.ID != StepComputer && onMain && launcher == cmp.Or(st.Launcher, r.Launcher):
+		case st.ID != readiness.StepComputer && onMain && launcher == cmp.Or(st.Launcher, r.Launcher):
 			return false, st
 		}
 	}
-	return true, ReadinessStep{}
+	return true, readiness.ReadinessStep{}
 }
 
 // transientStep: a step that blocks for now but is not something to set up or fix (the computer asleep or offline).
-func transientStep(st ReadinessStep) bool {
-	return st.ID == StepComputer && st.Code == codeNodeUnreachable
+func transientStep(st readiness.ReadinessStep) bool {
+	return st.ID == readiness.StepComputer && st.Code == readiness.CodeNodeUnreachable
 }
 
 // gateRun is what a scheduled (not manual) run checks before it is sent: an error (errNotReady) when it is to be
 // skipped. Ready again after a skip, it writes the one-line notice into the main conversation first.
-func (s *Service) gateRun(ctx context.Context, t Task) error {
-	r := s.readiness(ctx, false, readinessWaitGet)
+func (s *Service) gateRun(ctx context.Context, t schedule.Task) error {
+	r := s.readiness().Assess(ctx, false, readiness.WaitGet)
 	if ok, st := s.readyFor(ctx, t, r); !ok {
 		if !transientStep(st) {
 			s.routinesWaiting(ctx, true)
 		}
 		return errNotReady
 	}
-	if r.Mode == ReadinessFull && s.routinesWaiting(ctx, false) {
+	if r.Mode == readiness.ReadinessFull && s.routinesWaiting(ctx, false) {
 		s.noteReady(ctx, t)
 	}
 	return nil
@@ -104,12 +105,12 @@ func (s *Service) gateRun(ctx context.Context, t Task) error {
 // there and this call cleared it, so that only one of the runs going together writes the notice. Nothing is written
 // when nothing changes: a working hub never touches the record here.
 func (s *Service) routinesWaiting(ctx context.Context, on bool) bool {
-	cur := s.readinessRecordNow(ctx).RoutinesWaiting
+	cur := s.readiness().RecordNow(ctx).RoutinesWaiting
 	if on == (cur != nil) {
 		return false
 	}
 	took := false
-	if err := s.readinessUpdate(ctx, func(rec *readinessRecord) {
+	if err := s.readiness().Update(ctx, func(rec *readiness.Record) {
 		switch {
 		case on && rec.RoutinesWaiting == nil:
 			now := time.Now().UTC()
@@ -125,13 +126,13 @@ func (s *Service) routinesWaiting(ctx context.Context, on bool) bool {
 }
 
 // noteReady writes the notice that the scheduled tasks run again into the main conversation (none: nothing).
-func (s *Service) noteReady(ctx context.Context, t Task) {
+func (s *Service) noteReady(ctx context.Context, t schedule.Task) {
 	main := s.settings(ctx).Main
 	if main == "" {
 		return
 	}
 	l := s.lang(ctx)
-	text := i18n.T(l, "assistant-schedule.ready_again", i18n.Args{"name": t.labelIn(l)})
+	text := i18n.T(l, "assistant-schedule.ready_again", i18n.Args{"name": t.LabelIn(l)})
 	if s.trackPolicy(ctx, t.Space).Redact { // the main conversation does not name a task of a space that redacts either (health.go)
 		text = i18n.T(l, "assistant-schedule.ready_again_unnamed")
 	}

@@ -170,17 +170,22 @@ func (h *Manager) pageBusReset() {
 	ps.mu.Lock()
 	var paused []pagePauseJob
 	for _, s := range ps.sessions {
-		if !s.legacy && !s.suspended {
+		if s.legacy {
+			continue
+		}
+		if s.suspended && !s.recovering {
 			s.who.Connection = ""
-			s.visibility++
-			s.recovering = false
-			s.suspended = true
-			s.expires = time.Now().Add(5 * time.Minute)
-			if s.pauseDone == nil {
-				done := make(chan struct{})
-				s.pauseDone = done
-				paused = append(paused, pagePauseJob{s: s, done: done})
-			}
+			continue
+		}
+		s.who.Connection = ""
+		s.visibility++
+		s.recovering = false
+		s.suspended = true
+		s.expires = time.Now().Add(5 * time.Minute)
+		if s.pauseDone == nil {
+			done := make(chan struct{})
+			s.pauseDone = done
+			paused = append(paused, pagePauseJob{s: s, done: done})
 		}
 	}
 	ps.mu.Unlock()

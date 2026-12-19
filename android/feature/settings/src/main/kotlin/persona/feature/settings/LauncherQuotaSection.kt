@@ -176,7 +176,7 @@ private fun QuotaUsageRows(usage: List<QuotaUsage>) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(u.label, style = type.callout, color = palette.ink2, maxLines = 1)
                 Text(QuotaText.usage(res, u), Modifier.weight(1f).padding(start = Tokens.Space.m), style = type.callout, color = palette.ink3,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
+                    textAlign = TextAlign.End)
             }
         }
     }

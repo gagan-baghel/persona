@@ -8,11 +8,14 @@ import { listAuthNote } from "../../../lib/extension-auth";
 import { channelOf, extensionState, extensionTone, type HubExtension } from "../../../lib/extensions";
 import { botSummary, botTone, type FeishuBotStatus } from "../../../lib/feishu-bot";
 import type {
+  DecodedCapabilityOrigin, DecodedCapabilityRef, DecodedCapabilityRelationshipIssue, DecodedCapabilityState,
+  DecodedCapabilityTier,
+} from "../../../lib/capabilities-catalog";
+import type {
+  CapabilityContribution, CapabilityModuleLifecycle, IntegrationCategoryID, IntegrationCategoryMeta,
+} from "../../../lib/capabilities-catalog-wire";
+import type {
   IntegrationFilterCapability as IntegrationCapability,
-  IntegrationOrigin,
-  IntegrationRef,
-  IntegrationRelationshipIssue,
-  IntegrationState,
   IntegrationSubscriptionAlertState as SubscriptionAlertState,
 } from "../../../lib/integrations-projection-wire";
 import { defaultManager, sameManager } from "../../../lib/manager-choice";
@@ -22,10 +25,11 @@ import {
   subscriptionSourceState,
   type HubSubscription,
 } from "../../../lib/subscriptions";
-import { integrationManager, type IntegrationFilter, type IntegrationsRoute, type IntegrationView } from "../integrations-route";
+import { integrationManager, type IntegrationFilter, type IntegrationsRoute, type IntegrationView } from "../../../lib/settings-href";
 import type { IntegrationTarget } from "./model";
 
 export type IntegrationListFilter = IntegrationFilter | "attention";
+export type IntegrationSourceFilter = "all" | "installed" | "builtin" | "attention";
 export type IntegrationListLayout = "flat" | "grouped";
 export type IntegrationAttentionGroup = "attention" | "in_use" | "off_and_builtin";
 export type IntegrationTone = "green" | "orange" | "red" | "idle";
@@ -68,25 +72,47 @@ export interface LarkGatewaySummary {
   error?: string;
 }
 
+export interface IntegrationCategoryGroup {
+  id: string;
+  label: string;
+  icon?: string;
+  items: IntegrationItem[];
+}
+
+export interface IntegrationCategoryGroups {
+  attention: IntegrationItem[];
+  groups: IntegrationCategoryGroup[];
+}
+
 export interface IntegrationItem {
   key: string;
-  ref?: IntegrationRef;
-  origin?: IntegrationOrigin;
+  ref?: DecodedCapabilityRef;
+  origin?: DecodedCapabilityOrigin;
   kind: "builtin" | "extension" | "source";
   /** True when an `extension` item ships built into Persona (`extension.source === "builtin"`). */
   builtinExtension?: boolean;
   id: string;
   name: string;
+  /** Original server-supplied name before localized built-in copy overrides (preserved for search). */
+  rawName?: string;
   description?: string;
   manager?: string;
   capabilities: IntegrationCapability[];
+  /** Server-driven open category slugs in primary-first order (capabilities catalog v1). */
+  categoryIds?: IntegrationCategoryID[];
+  /** Server display tier: `featured` (shown inline) or `advanced` (folded in default All view). */
+  tier?: DecodedCapabilityTier;
+  /** Read-only server module lifecycle for built-in modules and host-attached modules. */
+  moduleLifecycle?: CapabilityModuleLifecycle;
+  /** Read-only declared contribution summaries from capabilities catalog v1. */
+  contributions?: CapabilityContribution[];
   tone: IntegrationTone;
   statusText: string;
   subtitle?: string;
   alertTone?: "red" | "orange";
   subscriptionAlert?: SubscriptionAlertSummary;
-  availabilityState?: IntegrationState;
-  relationshipIssue?: IntegrationRelationshipIssue;
+  availabilityState?: DecodedCapabilityState;
+  relationshipIssue?: DecodedCapabilityRelationshipIssue;
   channel?: Channel;
   connector?: HubConnector;
   extension?: HubExtension;
@@ -836,6 +862,152 @@ export function filterIntegrationItems(items: readonly IntegrationItem[], filter
   return items.filter((it) => it.capabilities.includes(filter));
 }
 
+/** True for marketplace or user-configured extensions (not built-in modules/services/extensions). */
+export function isInstalledExtensionItem(item: IntegrationItem): boolean {
+  if (item.origin === "installed_extension" || item.origin === "configured_extension") return true;
+  if (item.origin) return false;
+  return item.kind === "extension" && !item.builtinExtension;
+}
+
+/** True for built-in modules, services, built-in extensions, and compiled built-in connectors. */
+export function isBuiltinCapabilityItem(item: IntegrationItem): boolean {
+  if (
+    item.origin === "builtin_module" ||
+    item.origin === "builtin_service" ||
+    item.origin === "builtin_extension"
+  ) {
+    return true;
+  }
+  if (item.origin === "standalone_connector" && item.moduleLifecycle?.compiled) return true;
+  if (item.ref?.kind === "channel" && item.ref.id === "apps") return true;
+  if (item.origin) return false;
+  return item.kind === "builtin" || Boolean(item.builtinExtension);
+}
+
+/** Matches a capability catalog row against a free-text query across localized name, raw name, id, description, and category labels. */
+export function matchesCapabilitySearch(
+  item: IntegrationItem,
+  rawQuery: string,
+  categoryLabels: ReadonlyMap<string, string>,
+): boolean {
+  const query = rawQuery.trim().toLocaleLowerCase();
+  if (!query) return true;
+  const tokens = query.split(/\s+/).filter(Boolean);
+  const haystack = [
+    item.name,
+    item.rawName ?? "",
+    item.id,
+    item.moduleLifecycle?.module_id ?? "",
+    item.description ?? "",
+    item.subtitle ?? "",
+    ...(item.categoryIds ?? []).flatMap((catId) => [catId, categoryLabels.get(catId) ?? ""]),
+  ].join(" ").toLocaleLowerCase();
+  return tokens.every((token) => haystack.includes(token));
+}
+
+/** Counts source filter tabs (`all`, `installed`, `builtin`, `attention`) across visible capability items. */
+export function countCapabilitySources(items: readonly IntegrationItem[]): Record<IntegrationSourceFilter, number> {
+  let installed = 0;
+  let builtin = 0;
+  let attention = 0;
+  for (const item of items) {
+    if (isInstalledExtensionItem(item)) installed++;
+    if (isBuiltinCapabilityItem(item)) builtin++;
+    if (effectiveAlertTone(item) !== undefined) attention++;
+  }
+  return { all: items.length, installed, builtin, attention };
+}
+
+/** Filters capability items by source tab, optional server category slug, and optional search query. */
+export function filterCapabilityItems(
+  items: readonly IntegrationItem[],
+  {
+    source,
+    category,
+    query,
+    categoryLabels,
+  }: {
+    source: IntegrationSourceFilter;
+    category: IntegrationCategoryID | null;
+    query: string;
+    categoryLabels: ReadonlyMap<string, string>;
+  },
+): IntegrationItem[] {
+  return items.filter((item) => {
+    if (source === "installed" && !isInstalledExtensionItem(item)) return false;
+    if (source === "builtin" && !isBuiltinCapabilityItem(item)) return false;
+    if (source === "attention" && effectiveAlertTone(item) === undefined) return false;
+    if (category && !(item.categoryIds ?? []).includes(category)) return false;
+    if (query.trim() && !matchesCapabilitySearch(item, query, categoryLabels)) return false;
+    return true;
+  });
+}
+
+/** Splits non-alert items into inline primary items and bottom-folded advanced built-in capabilities when default anti-noise folding applies. */
+export function partitionAdvancedCapabilities(
+  items: readonly IntegrationItem[],
+  collapseAdvanced: boolean,
+): { primary: IntegrationItem[]; advanced: IntegrationItem[] } {
+  if (!collapseAdvanced) return { primary: [...items], advanced: [] };
+  const primary: IntegrationItem[] = [];
+  const advanced: IntegrationItem[] = [];
+  for (const item of items) {
+    if (item.tier === "advanced") advanced.push(item);
+    else primary.push(item);
+  }
+  return { primary, advanced };
+}
+
+/** Groups non-alert capability items by their primary server category in server order (for By category layout). */
+export function groupCapabilityItemsByCategory(
+  items: readonly IntegrationItem[],
+  categories: readonly IntegrationCategoryMeta[],
+  selectedCategory: IntegrationCategoryID | null,
+): IntegrationCategoryGroups {
+  const indexed = items.map((item, index) => ({ item, index, isAlert: effectiveAlertTone(item) !== undefined }));
+  const attention = indexed
+    .filter((entry) => entry.isAlert)
+    .sort(compareAttentionEntries)
+    .map((entry) => entry.item);
+  const normal = indexed.filter((entry) => !entry.isAlert);
+
+  const metaById = new Map<string, IntegrationCategoryMeta>(categories.map((cat) => [cat.id, cat]));
+  const buckets = new Map<string, { item: IntegrationItem; index: number }[]>();
+  const uncategorizedKey = "__other__";
+
+  for (const entry of normal) {
+    const bucketId = selectedCategory && (entry.item.categoryIds ?? []).includes(selectedCategory)
+      ? selectedCategory
+      : entry.item.categoryIds?.[0] ?? uncategorizedKey;
+    const list = buckets.get(bucketId) ?? [];
+    list.push(entry);
+    buckets.set(bucketId, list);
+  }
+
+  const orderedIds = [
+    ...categories.map((c) => c.id as string),
+    ...[...buckets.keys()].filter((id) => id !== uncategorizedKey && !metaById.has(id)),
+    uncategorizedKey,
+  ];
+  const seen = new Set<string>();
+  const groups: IntegrationCategoryGroup[] = [];
+  for (const id of orderedIds) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const entries = buckets.get(id);
+    if (!entries?.length) continue;
+    entries.sort((a, b) => compareNormalEntries(a, b, false));
+    const meta = metaById.get(id);
+    groups.push({
+      id,
+      label: meta?.label ?? (id === uncategorizedKey ? t("settings-integrations.group_other") : id),
+      icon: meta?.icon,
+      items: entries.map((entry) => entry.item),
+    });
+  }
+  return { attention, groups };
+}
+
 /** Resolves an active IntegrationsRoute into an IntegrationTarget for `<IntegrationDetail />`. */
 export function resolveIntegrationTarget(
   route: IntegrationsRoute,
@@ -941,6 +1113,8 @@ export function isIntegrationRowSelected(
   const manager = integrationManager(route.scope) ?? currentManager ?? undefined;
   if (!sameManager(manager, item.manager)) return false;
   switch (view.kind) {
+    case "builtin_module":
+      return item.ref?.kind === "builtin_module" && item.id === view.id;
     case "builtin":
     case "extension":
       return item.kind === view.kind && item.id === view.id;

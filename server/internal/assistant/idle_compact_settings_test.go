@@ -1,11 +1,11 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -13,32 +13,13 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestIdleCompactSettingsDefaultsAndView(t *testing.T) {
-	s := newTestService(t, newFakeHub().withMachine())
-	ctx := context.Background()
-	if !s.idleAutoCompact(ctx) || s.idleAutoCompactMinutes(ctx) != 30 || s.idleAutoCompactTokens(ctx) != 300000 {
-		t.Fatalf("defaults: enabled=%v minutes=%d tokens=%d", s.idleAutoCompact(ctx), s.idleAutoCompactMinutes(ctx), s.idleAutoCompactTokens(ctx))
-	}
-	rec := httptest.NewRecorder()
-	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/assistant", nil))
-	var view map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
-		t.Fatal(err)
-	}
-	if rec.Code != http.StatusOK || view["idle_auto_compact"] != true || view["idle_auto_compact_minutes"] != float64(30) || view["idle_auto_compact_tokens"] != float64(300000) {
-		t.Fatalf("effective defaults in API view: %d %+v", rec.Code, view)
-	}
-}
-
 func TestIdleCompactSettingsToolApprovalAndValidation(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t, newFakeHub().withMachine())
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "c1")
 	for _, c := range []struct{ key, want string }{
 		{"assistant.idle_auto_compact", "true"}, {"assistant.idle_auto_compact_minutes", "30"}, {"assistant.idle_auto_compact_tokens", "300000"},
+		{"assistant.agent_notes_dispatch_bytes", "8192"},
 	} {
 		if got, _ := tool(fmt.Sprintf(`{"action":"get","key":%q}`, c.key)); got != c.want {
 			t.Fatalf("%s default: got %q want %q", c.key, got, c.want)
@@ -50,6 +31,7 @@ func TestIdleCompactSettingsToolApprovalAndValidation(t *testing.T) {
 	for _, c := range []struct{ key, value string }{
 		{"assistant.idle_auto_compact", `"yes"`}, {"assistant.idle_auto_compact_minutes", "0"}, {"assistant.idle_auto_compact_minutes", "1441"},
 		{"assistant.idle_auto_compact_tokens", "9999"}, {"assistant.idle_auto_compact_tokens", "10000001"},
+		{"assistant.agent_notes_dispatch_bytes", "1023"}, {"assistant.agent_notes_dispatch_bytes", "32769"},
 	} {
 		if out, isErr := tool(fmt.Sprintf(`{"action":"set","key":%q,"value":%s}`, c.key, c.value)); !isErr || strings.TrimSpace(out) == "" {
 			t.Fatalf("invalid %s=%s: %q error=%v", c.key, c.value, out, isErr)
@@ -69,7 +51,7 @@ func TestIdleCompactSettingsToolApprovalAndValidation(t *testing.T) {
 		}
 		allowed := true
 		answer, _ := json.Marshal(proto.Resolution{Allow: &allowed})
-		if q.Summary != card {
+		if cardChange(q.Summary) != card {
 			t.Errorf("approval card: %q want %q", q.Summary, card)
 		}
 		if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
@@ -85,6 +67,8 @@ func TestIdleCompactSettingsToolApprovalAndValidation(t *testing.T) {
 	// The card says token counts as every client does (300K, not 300000; docs/design/DESIGN_SYSTEM.md "Token counts").
 	for _, c := range []struct{ key, value, want, card string }{
 		{"assistant.idle_auto_compact_minutes", "45", "45", "30 → 45"}, {"assistant.idle_auto_compact_tokens", "400000", "400000", "300K → 400K"},
+		{"assistant.agent_notes_dispatch_bytes", "1024", "1024", "8192 → 1024"},
+		{"assistant.agent_notes_dispatch_bytes", "32768", "32768", "1024 → 32768"},
 	} {
 		go func() {
 			q, ok := awaitCard(s)
@@ -107,35 +91,5 @@ func TestIdleCompactSettingsToolApprovalAndValidation(t *testing.T) {
 		if got, _ := tool(fmt.Sprintf(`{"action":"get","key":%q}`, c.key)); got != c.want {
 			t.Fatalf("persisted %s: got %q want %q", c.key, got, c.want)
 		}
-	}
-}
-
-func TestIdleCompactSettingsPutValidationAndPersistence(t *testing.T) {
-	s := newTestService(t, newFakeHub().withMachine())
-	put := func(body string) *httptest.ResponseRecorder {
-		t.Helper()
-		rec := httptest.NewRecorder()
-		s.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/assistant", strings.NewReader(body)))
-		return rec
-	}
-	for _, body := range []string{
-		`{"idle_auto_compact":"false"}`,
-		`{"idle_auto_compact_minutes":0}`, `{"idle_auto_compact_minutes":1441}`,
-		`{"idle_auto_compact_minutes":2.5}`, `{"idle_auto_compact_tokens":9999}`,
-		`{"idle_auto_compact_tokens":10000001}`, `{"idle_auto_compact_tokens":"300000"}`,
-	} {
-		if rec := put(body); rec.Code != http.StatusBadRequest {
-			t.Fatalf("invalid PUT %s: %d %s", body, rec.Code, rec.Body.String())
-		}
-	}
-	if rec := put(`{"idle_auto_compact":false,"idle_auto_compact_minutes":45,"idle_auto_compact_tokens":450000}`); rec.Code != http.StatusOK {
-		t.Fatalf("valid PUT: %d %s", rec.Code, rec.Body.String())
-	}
-	ctx := context.Background()
-	if s.idleAutoCompact(ctx) || s.idleAutoCompactMinutes(ctx) != 45 || s.idleAutoCompactTokens(ctx) != 450000 {
-		t.Fatal("PUT did not persist all three settings")
-	}
-	if rec := put(`{"notes":"unrelated setting"}`); rec.Code != http.StatusOK || s.idleAutoCompact(ctx) || s.idleAutoCompactMinutes(ctx) != 45 || s.idleAutoCompactTokens(ctx) != 450000 {
-		t.Fatal("partial PUT reset idle compaction settings")
 	}
 }

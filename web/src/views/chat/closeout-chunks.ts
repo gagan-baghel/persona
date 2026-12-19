@@ -1,20 +1,21 @@
-import { use } from "react";
-import { lazyPage } from "../../lib/lazy-page";
+import { createElement, type ComponentProps } from "react";
 import { shownCloseout } from "../../lib/closeout";
+import { onDemand } from "../../lib/on-demand";
 import { getState, subscribe, type State } from "../../lib/store";
 import { preloadCloseoutEvidence } from "./closeout-evidence-chunk";
 
-let reportReader: typeof import("../../lib/closeout-text").stripCloseout | undefined;
-export const LazyCloseoutCard = lazyPage(() => import("./CloseoutCard").then((module) => {
-  reportReader = module.stripCloseout;
-  return module.CloseoutCard;
-}));
+const closeout = onDemand(() => import("./CloseoutCard"));
+export const loadCloseoutCard = closeout.load;
 
-/** The card and its duplicate-text reader arrive together. Only the reply shown by that card waits for its chunk. */
+export function LazyCloseoutCard(props: ComponentProps<typeof import("./CloseoutCard").CloseoutCard>) {
+  const module = closeout.useModule();
+  return module ? createElement(module.CloseoutCard, props) : null;
+}
+
+/** Keep the full reply visible until the card can show its report. Both use the same module snapshot. */
 export function useCloseoutReader(shown: boolean) {
-  if (!shown) return undefined;
-  if (!reportReader) use(LazyCloseoutCard.preload());
-  return reportReader;
+  const module = closeout.useModule(shown);
+  return shown ? module?.stripCloseout : undefined;
 }
 
 type SaverWindow = { navigator?: { connection?: { saveData?: boolean } } };
@@ -31,7 +32,7 @@ export function preloadCloseout(w: SaverWindow = globalThis as SaverWindow): () 
     summaries = s.sessionSummaries;
     if (!Object.values(sessions).some((rows) => rows.some((row) => shownCloseout(row))) && !summaries.some((row) => shownCloseout(row))) return;
     stop();
-    void LazyCloseoutCard.preload().catch(() => {});
+    void loadCloseoutCard().catch(() => {});
     preloadCloseoutEvidence(w);
   };
   const stop = subscribe(check);

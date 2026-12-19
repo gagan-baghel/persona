@@ -1,23 +1,23 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
+	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
+	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -28,33 +28,19 @@ const (
 	inboxSurfaceHandoff    = "handoff_card"
 	inboxSurfaceTaskDraft  = "task_draft"
 
-	maxSelectedSenderKeyBytes  = 200
-	maxOutboundMentionRefBytes = 128
-	inboxOutboundSendWait      = 45 * time.Second
+	inboxOutboundSendWait = 45 * time.Second
 )
 
 var (
 	errInboxInvalidSender = i18n.Err("assistant-outbound.invalid_sender_selection")
 
 	// inboxRawAtTagRe rejects any raw <at ...> or </at> XML markup in user-supplied
-	// or inbox reply text on outbound-selected sends so untrusted markup can never
-	// smuggle <at user_id="all"> into lark-cli or leak raw XML to external plugins.
-	inboxRawAtTagRe = lazyre.New(`(?i)<\s*/?\s*at(?:\s|/|>|$)`)
+	// or inbox reply text on outbound-selected sends (outboundtext.RawAtTagRe).
+	inboxRawAtTagRe = outboundtext.RawAtTagRe
 )
 
-// ownFullDevice reports whether r was relayed from one of the user's own
-// registered full devices (never a hub master token, pairing token, extension,
-// or answer-only device). Direct in-process test requests without RoleHeader
-// continue to pass unless ExtensionHeader is present.
-func ownFullDevice(r *http.Request) bool {
-	role := r.Header.Get(RoleHeader)
-	if role == "" {
-		return r.Header.Get(ExtensionHeader) == ""
-	}
-	return role == roleFull &&
-		strings.TrimSpace(r.Header.Get(assistantwire.DeviceIDHeader)) != "" &&
-		r.Header.Get(ExtensionHeader) == ""
-}
+// ownFullDevice: r was relayed from one of the user's own registered full devices (requestrole.OwnFullDevice).
+func ownFullDevice(r *http.Request) bool { return requestrole.OwnFullDevice(r) }
 
 // inboxOutboundSpec is the server-trusted outbound destination extracted from
 // an IM inbox item. Clients never supply target, reply_to, reply_in_thread, or
@@ -100,16 +86,7 @@ func inboxSelectedSenderFromCtx(ctx context.Context) *inboxSelectedSender {
 }
 
 func validSelectedSenderKey(raw proto.SenderKey) bool {
-	s := string(raw)
-	if s == "" || len(s) > maxSelectedSenderKeyBytes || !utf8.ValidString(s) || strings.TrimSpace(s) != s {
-		return false
-	}
-	for _, r := range s {
-		if r <= 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.IsSpace(r) || r == 0x2028 || r == 0x2029 || unicode.Is(unicode.Cf, r) {
-			return false
-		}
-	}
-	return true
+	return outboundvoice.ValidSelectedSenderKey(raw)
 }
 
 // extractInboxOutboundSpec extracts the server-trusted IM outbound target and
@@ -155,70 +132,12 @@ func extractInboxOutboundSpec(it *InboxItem) (inboxOutboundSpec, bool) {
 	}
 }
 
-func optionMatchesSourceAccount(optionKey, account string) bool {
-	if account == "" {
-		return false
-	}
-	return optionKey == account || optionKey == "acct:"+account || strings.HasPrefix(optionKey, "acct:"+account+":")
-}
-
-// enforceCrossChannelThreadGuard marks cross-connector options disabled when
-// replying inside a thread/topic whose reply_to belongs to sourceChannel, so
-// callers see an honest disabled reason on GET /senders and fail closed with
-// 400 before creating attempts or SentAsUser rows on POST.
 func enforceCrossChannelThreadGuard(opts []assistantwire.InboxOutboundOption, sourceChannel string, replyInThread bool, lang i18n.Lang) {
-	if !replyInThread || sourceChannel == "" {
-		return
-	}
-	reason := i18n.T(lang, "assistant-outbound.larkcli_cross_channel_thread_unsupported")
-	for i := range opts {
-		if opts[i].Connector != sourceChannel && !opts[i].Disabled {
-			opts[i].Disabled = true
-			opts[i].UnavailableReason = reason
-			opts[i].Hint = ""
-		}
-	}
+	outboundvoice.EnforceCrossChannelThreadGuard(opts, sourceChannel, replyInThread, lang)
 }
 
-// chooseInboxDefaultSender picks the item's default sender strictly without
-// silent auto-promotion:
-//   - larkcli items reuse chooseDefaultSender (never auto-promoting bot -> user).
-//   - lark items prefer the option matching Connector=="lark" and sourceAccount
-//     (or the single lark option when sourceAccount is empty); if that account
-//     is disabled or absent, it stays disabled or empty and never switches to
-//     another account or to a bot.
 func chooseInboxDefaultSender(options []assistantwire.InboxOutboundOption, spec inboxOutboundSpec, ownerIdentity string) proto.SenderKey {
-	if len(options) == 0 {
-		return ""
-	}
-	if spec.channel == "larkcli" {
-		return chooseDefaultSender(options, "larkcli", ownerIdentity)
-	}
-	var sameConn []assistantwire.InboxOutboundOption
-	for _, opt := range options {
-		if opt.Connector == spec.channel {
-			sameConn = append(sameConn, opt)
-		}
-	}
-	if len(sameConn) == 0 {
-		return ""
-	}
-	if spec.sourceAccount != "" {
-		var matched []assistantwire.InboxOutboundOption
-		for _, opt := range sameConn {
-			if optionMatchesSourceAccount(opt.OptionKey, spec.sourceAccount) {
-				matched = append(matched, opt)
-			}
-		}
-		if len(matched) == 1 {
-			return matched[0].Key
-		}
-		return ""
-	}
-	if len(sameConn) == 1 {
-		return sameConn[0].Key
-	}
-	return ""
+	return outboundvoice.ChooseInboxDefaultSender(options, spec.channel, spec.sourceAccount, ownerIdentity)
 }
 
 func (s *Service) inboxSendersRoutes() {
@@ -314,15 +233,17 @@ func (s *Service) inboxSendersRoutes() {
 				ownerIdentity = identity
 			}
 		}
-		wireMentions := inboxMentionsForPrepare(textHint, mentionsHint)
-		opts, err := s.prepareInboxOutboundOptions(ctx, spec, textHint, wireMentions, ownerIdentity)
+		lang := i18n.OfWriter(w).Or(s.lang(ctx))
+		wireMentions, unmatchedPlain := inboxMentionsForPrepareDetail(textHint, mentionsHint)
+		opts, err := s.prepareInboxOutboundOptions(i18n.With(ctx, lang), spec, textHint, wireMentions, ownerIdentity)
 		if err != nil || len(opts) == 0 {
 			apierr.WriteJSON(w, assistantwire.InboxSendersResponse{Options: []proto.SenderOption{}})
 			return
 		}
-		enforceCrossChannelThreadGuard(opts, spec.channel, spec.replyInThread, i18n.OfWriter(w))
+		enforceCrossChannelThreadGuard(opts, spec.channel, spec.replyInThread, lang)
+		outboundtext.AnnotateMentionHints(lang, opts, unmatchedPlain)
 		defaultSender := chooseInboxDefaultSender(opts, spec, ownerIdentity)
-		protoOpts := toProtoSenderOptions(opts)
+		protoOpts := outboundvoice.ToProtoSenderOptions(opts, outboundtext.SanitizeDisplay)
 		if protoOpts == nil {
 			protoOpts = []proto.SenderOption{}
 		}
@@ -334,7 +255,8 @@ func (s *Service) inboxSendersRoutes() {
 }
 
 func (s *Service) prepareInboxOutboundOptions(ctx context.Context, spec inboxOutboundSpec, text string, mentions []connectorwire.OutboundMention, ownerIdentity string) ([]assistantwire.InboxOutboundOption, error) {
-	prepCtx, cancel := context.WithTimeout(ctx, outboundPrepareWait)
+	lang := i18n.From(ctx).Or(s.lang(ctx))
+	prepCtx, cancel := context.WithTimeout(i18n.With(ctx, lang), outboundPrepareWait)
 	defer cancel()
 	var res assistantwire.InboxOutboundPrepareResult
 	err := s.appCall(prepCtx, AppInbox, assistantwire.InboxOutboundPrepare, assistantwire.InboxOutboundPrepareParams{
@@ -388,219 +310,19 @@ func (s *Service) resolveSelectedInboxSender(ctx context.Context, spec inboxOutb
 	return *chosen, nil
 }
 
-func validInboxMentionRef(raw string) bool {
-	if raw == "" || len(raw) > maxOutboundMentionRefBytes || !utf8.ValidString(raw) || strings.TrimSpace(raw) != raw {
-		return false
-	}
-	for _, r := range raw {
-		if r <= 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.IsSpace(r) || r == 0x2028 || r == 0x2029 || unicode.Is(unicode.Cf, r) {
-			return false
-		}
-	}
-	return true
-}
+type validatedInboxMention = outboundtext.ValidatedInboxMention
 
-type validatedInboxMention struct {
-	ref       string
-	name      string
-	larkCanon string // non-empty when ref is a valid lark-cli ou_ open_id or "all"
-}
-
-func hasInboxFormatControlRune(s string) bool {
-	for _, r := range s {
-		if unicode.Is(unicode.Cf, r) {
-			return true
-		}
-	}
-	return false
-}
-
-// validateInboxMentions strictly validates structured mentions, rejecting
-// invalid tokens and conflicting duplicate ref/name mappings fail-closed.
-func validateInboxMentions(mentions []InboxMention) ([]validatedInboxMention, error) {
-	if len(mentions) == 0 {
-		return nil, nil
-	}
-	if len(mentions) > maxOutboundMentions {
-		return nil, errOutboundMentionBad
-	}
-	byRef := make(map[string]string, len(mentions))
-	byName := make(map[string]string, len(mentions))
-	out := make([]validatedInboxMention, 0, len(mentions))
-	for _, m := range mentions {
-		ref := string(m.ID)
-		name := m.Name
-		if !validInboxMentionRef(ref) {
-			return nil, errOutboundMentionBad
-		}
-		if name == "" || strings.TrimSpace(name) != name || !utf8.ValidString(name) ||
-			hasUnsafeOutboundDisplay(name, false) || hasInboxFormatControlRune(name) ||
-			strings.Contains(name, "@") || utf8.RuneCountInString(name) > maxOutboundMentionNameRunes {
-			return nil, errOutboundMentionBad
-		}
-		canon, _, isLark := normalizeOutboundMentionUserID(ref)
-		dedupeKey := ref
-		if isLark {
-			dedupeKey = canon
-		}
-		if prevName, exists := byRef[dedupeKey]; exists {
-			if prevName != name {
-				return nil, errOutboundMentionBad
-			}
-			continue
-		}
-		if prevRef, exists := byName[name]; exists && prevRef != dedupeKey {
-			return nil, errOutboundMentionBad
-		}
-		byRef[dedupeKey] = name
-		byName[name] = dedupeKey
-		vm := validatedInboxMention{ref: ref, name: name}
-		if isLark {
-			vm.larkCanon = canon
-		}
-		out = append(out, vm)
-	}
-	return out, nil
-}
-
-// scanInboxProseMentions performs a single-pass prose scan over rawText,
-// skipping fenced code blocks, inline code spans, Markdown links, bare HTTP(S)
-// URLs, and email addresses. Only mentions matched in prose survive; unmatched
-// mentions are never prepended. For larkcli, matched mentions with a valid
-// ou_/all ref are emitted as XML-escaped <at user_id="...">...</at> tags.
-func scanInboxProseMentions(rawText string, validated []validatedInboxMention, emitLarkXML bool) (string, []connectorwire.OutboundMention, error) {
-	if len(validated) == 0 || !strings.ContainsRune(rawText, '@') {
-		return rawText, nil, nil
-	}
-	candidates := slices.Clone(validated)
-	sort.SliceStable(candidates, func(i, j int) bool {
-		return len(candidates[i].name) > len(candidates[j].name)
-	})
-	tags := make(map[string]string, len(candidates))
-	if emitLarkXML {
-		for _, c := range candidates {
-			if c.larkCanon == "" {
-				continue
-			}
-			tag, err := formatOutboundAtTag(c.larkCanon, c.name)
-			if err != nil {
-				return "", nil, err
-			}
-			tags[c.ref] = tag
-		}
-	}
-
-	spans := findProtectedOutboundSpans(rawText)
-	var (
-		b       strings.Builder
-		matched []connectorwire.OutboundMention
-		seen    = map[string]struct{}{}
-	)
-	b.Grow(len(rawText))
-
-	scanChunk := func(chunkStart, chunkEnd int) {
-		for i := chunkStart; i < chunkEnd; {
-			if rawText[i] == '@' && (i == 0 || !isEmailLocalChar(rawText[i-1])) {
-				rest := rawText[i+1 : chunkEnd]
-				hit := false
-				for _, c := range candidates {
-					if strings.HasPrefix(rest, c.name) && isOutboundMentionBoundary(rawText[i+1+len(c.name):]) {
-						if emitLarkXML {
-							if tag, ok := tags[c.ref]; ok {
-								b.WriteString(tag)
-								if _, dup := seen[c.larkCanon]; !dup {
-									seen[c.larkCanon] = struct{}{}
-									matched = append(matched, connectorwire.OutboundMention{Ref: c.larkCanon, Name: c.name})
-								}
-							} else {
-								b.WriteString(rawText[i : i+1+len(c.name)])
-							}
-						} else {
-							b.WriteString(rawText[i : i+1+len(c.name)])
-							if _, dup := seen[c.ref]; !dup {
-								seen[c.ref] = struct{}{}
-								matched = append(matched, connectorwire.OutboundMention{Ref: c.ref, Name: c.name})
-							}
-						}
-						i += 1 + len(c.name)
-						hit = true
-						break
-					}
-				}
-				if hit {
-					continue
-				}
-			}
-			b.WriteByte(rawText[i])
-			i++
-		}
-	}
-
-	pos := 0
-	for _, sp := range spans {
-		if sp.start > pos {
-			scanChunk(pos, sp.start)
-		}
-		b.WriteString(rawText[sp.start:sp.end])
-		pos = sp.end
-	}
-	if pos < len(rawText) {
-		scanChunk(pos, len(rawText))
-	}
-	return b.String(), matched, nil
+func inboxMentionsForPrepareDetail(text string, mentions []InboxMention) ([]connectorwire.OutboundMention, []string) {
+	return outboundtext.InboxMentionsForPrepareDetail(text, mentions)
 }
 
 func inboxMentionsForPrepare(text string, mentions []InboxMention) []connectorwire.OutboundMention {
-	if text == "" || len(mentions) == 0 || inboxRawAtTagRe.MatchString(text) {
-		return nil
-	}
-	validated, err := validateInboxMentions(mentions)
-	if err != nil || len(validated) == 0 {
-		return nil
-	}
-	_, surviving, err := scanInboxProseMentions(text, validated, false)
-	if err != nil {
-		return nil
-	}
+	surviving, _ := outboundtext.InboxMentionsForPrepareDetail(text, mentions)
 	return surviving
 }
 
-// prepareInboxOutboundPayload converts raw inbox reply text and structured
-// InboxMention entries into connector-appropriate wire text and surviving
-// prose-matched mentions:
-//   - Raw <at ...> / </at> XML markup in rawText is always rejected fail-closed.
-//   - Only prose-matched @Name occurrences outside code blocks, inline code,
-//     Markdown links, bare URLs, and emails survive (never prepended).
-//   - For larkcli: valid ou_/all surviving mentions emit XML-escaped <at> tags.
-//   - For external plugins: sendText is guaranteed XML-free and wireMentions
-//     contains only surviving prose-matched mentions.
-func prepareInboxOutboundPayload(rawText string, mentions []InboxMention, targetConnector string) (sendText, auditText string, wireMentions []connectorwire.OutboundMention, err error) {
-	if !utf8.ValidString(rawText) {
-		return "", "", nil, errOutboundEditedUTF8
-	}
-	if strings.TrimSpace(rawText) == "" {
-		return "", "", nil, errOutboundEditedEmpty
-	}
-	if inboxRawAtTagRe.MatchString(rawText) {
-		return "", "", nil, errOutboundMentionBad
-	}
-	validated, err := validateInboxMentions(mentions)
-	if err != nil {
-		return "", "", nil, err
-	}
-	emitXML := targetConnector == "larkcli"
-	sendText, wireMentions, err = scanInboxProseMentions(rawText, validated, emitXML)
-	if err != nil {
-		return "", "", nil, err
-	}
-	auditText = sendText
-	if strings.TrimSpace(sendText) == "" {
-		return "", "", nil, errOutboundEditedEmpty
-	}
-	if len(sendText) > maxOutboundMessageBytes {
-		return "", "", nil, errOutboundEditedLimit
-	}
-	return sendText, auditText, wireMentions, nil
+func prepareInboxOutboundPayload(rawText string, mentions []InboxMention, targetConnector string) (string, string, []connectorwire.OutboundMention, error) {
+	return outboundtext.PrepareInboxOutboundPayload(rawText, mentions, targetConnector)
 }
 
 // replyInboxSelectedSender dispatches an inbox reply or confirmed suggestion
@@ -627,32 +349,36 @@ func (s *Service) replyInboxSelectedSender(ctx context.Context, r inboxReplyReq,
 		return false, errInboxItemDone
 	}
 	excluded := inboxVisibilityWithMembersExcludedLocked(b, live, inboxCfg.Visibility)
-	liveCopy := *live
-	if live.Lark != nil {
-		l := *live.Lark
-		liveCopy.Lark = &l
-	}
-	if live.Connector != nil {
-		k := *live.Connector
-		liveCopy.Connector = &k
-	}
-	if live.Mail != nil {
-		m := *live.Mail
-		liveCopy.Mail = &m
-	}
-	if live.Doc != nil {
-		d := *live.Doc
-		liveCopy.Doc = &d
-	}
-	if live.Moment != nil {
-		m := *live.Moment
-		liveCopy.Moment = &m
-	}
-	var machine, session string
+	liveCopy := live.sourceCopy()
+	var machine, session, draft, handed string // draft: the model's text the owner saw, against which the sent text tells an edit; handed: a draft the reply box was handed (#28305)
+	var lintReport *proto.VoiceLintReport
+	var card proto.ToneCardRef // the tone card the model's text was written with (#28985)
 	if live.Agent != nil {
 		machine, session = live.Agent.MachineID, live.Agent.SessionID
 	}
-	repeated := !suggestionSendOnly(ctx) && r.once.repeated(live, r.sendID)
+	confirmed, _ := ctx.Value(suggestionReplyOnly{}).(*InboxSuggestionAttempt) // a confirmation sends its suggestion as its attempt froze it:
+	confirmedOrEmpty := cmp.Or(confirmed, &InboxSuggestionAttempt{})
+	frozen := confirmedOrEmpty.Proposal // a later one of the same text may carry another card
+	approvedPayloadHash, approvedTransportHash := confirmedOrEmpty.approvedPayloadHash, confirmedOrEmpty.approvedTransportHash
+	draftPayloadHash, unresolvedEntityCount := confirmedOrEmpty.draftPayloadHash, confirmedOrEmpty.unresolvedEntityCount
+	frozenSendText, frozenAuditText, frozenWireMentions := confirmedOrEmpty.frozenSendText, confirmedOrEmpty.frozenAuditText, slices.Clone(confirmedOrEmpty.frozenWireMentions)
+	frozenRendererVersion, hasFrozenTransport := confirmedOrEmpty.frozenRendererVersion, confirmedOrEmpty.hasFrozenTransport
+	switch sent, _ := ctx.Value(sentDraftKey{}).(*outboundvoice.SentDraft); sel.surface {
+	case inboxSurfaceSuggestion, inboxSurfaceHandoff: // a handoff card's is its conversation's suggestion
+		if g := cmp.Or(frozen, currentSuggestion(live)); g != nil {
+			lintReport, draft, card = outboundvoice.TelemetryLintReportForCard(g.TelemetryLintReport, g.LintReport, g.ComposeAnnotated), g.Text, g.ToneCard
+		}
+	case inboxSurfaceTaskDraft:
+		draft, card = sent.Text(), sent.Card() // the message card's (sentDraft)
+	case inboxSurfaceReply: // a confirmed suggestion names its draft; else only enough shared text says one was used
+		if frozen != nil {
+			handed, card = frozen.Text, frozen.ToneCard
+		} else {
+			handed, card = outboundvoice.MadeFrom(replyModelDrafts(live), r.text).TextCard()
+		}
+		draft = handed
+	}
+	repeated := !suggestionSendOnly(ctx) && r.once.Repeated(r.sendID, live.DoneBy == "replied", live.open())
 	b.mu.Unlock()
 
 	if excluded {
@@ -681,7 +407,7 @@ func (s *Service) replyInboxSelectedSender(ctx context.Context, r inboxReplyReq,
 		// Return already=false so replyInboxDoFull still converges archival
 		// (noteSent / it.done / saveReplied) after a crash between send
 		// settlement and item archival; subsequent retries hit r.once.repeated.
-		r.once.clientID = r.sendID
+		r.once.SetClientID(r.sendID)
 		return false, nil
 	case "":
 	default:
@@ -705,9 +431,21 @@ func (s *Service) replyInboxSelectedSender(ctx context.Context, r inboxReplyReq,
 		}
 	}
 
-	sendText, auditText, wireMentions, err := prepareInboxOutboundPayload(r.text, r.mentions, chosen.Connector)
-	if err != nil {
-		return false, errInboxInvalidSender
+	var (
+		sendText        string
+		auditText       string
+		wireMentions    []connectorwire.OutboundMention
+		rendererVersion string
+	)
+	if hasFrozenTransport {
+		// Send the exact bytes frozen at confirmation time verbatim — NEVER re-render at send time.
+		sendText, auditText, wireMentions, rendererVersion = frozenSendText, frozenAuditText, frozenWireMentions, frozenRendererVersion
+	} else {
+		var err error
+		sendText, auditText, wireMentions, err = prepareInboxOutboundPayload(r.text, r.mentions, chosen.Connector)
+		if err != nil {
+			return false, errInboxInvalidSender
+		}
 	}
 
 	dispatchTarget := chosen.DispatchTarget
@@ -719,22 +457,45 @@ func (s *Service) replyInboxSelectedSender(ctx context.Context, r inboxReplyReq,
 		surface = inboxSurfaceReply
 	}
 	approval := outboundApproval{
-		Kind:           "user_direct",
-		Surface:        surface,
-		Scenario:       "inbox_reply",
-		Identity:       string(chosen.Identity),
-		Machine:        machine,
-		Session:        session,
-		Thread:         spec.thread,
-		SelectedSender: string(chosen.Key),
+		Kind:                  "user_direct",
+		Surface:               surface,
+		Scenario:              "inbox_reply",
+		Identity:              string(chosen.Identity),
+		Machine:               machine,
+		Session:               session,
+		Thread:                spec.thread,
+		SelectedSender:        string(chosen.Key),
+		LintReport:            lintReport,
+		EditedFrom:            outboundvoice.EditedDraft(draft, r.text),
+		Draft:                 outboundvoice.HandedDraftSent(handed, r.text, auditText),
+		ToneCard:              s.ownerstyle().ToneCardFor(r.text, card), // a tone adaptation's text names its card
+		DraftPayloadHash:      draftPayloadHash,
+		ApprovedPayloadHash:   approvedPayloadHash,
+		UnresolvedEntityCount: unresolvedEntityCount,
 	}
-
 	sendReplyTo := spec.replyTo
 	if chosen.Connector != spec.channel {
 		// Never forward a connector-private reply_to reference across
 		// connectors. Plain quote-replies send as a new chat message;
 		// reply_in_thread=true fails closed in extmgr if ever reached.
 		sendReplyTo = ""
+	}
+	if confirmed != nil {
+		sentHash := inboxDispatchPayloadHash(&liveCopy, sel.key, r.text, r.mentions, r.changes)
+		if err := outboundvoice.VerifyApprovedPayloadHash(approvedPayloadHash, sentHash); err != nil {
+			return false, err
+		}
+		if sel.resolved != nil || hasFrozenTransport || approvedTransportHash != "" {
+			sentTransportHash := outboundvoice.ComputeInboxTransportPayloadHash(chosen.Connector, chosen.OptionKey, spec.channel, dispatchTarget, chosen.ResolvedTarget, sendReplyTo, spec.replyInThread, sendText, wireMentions, rendererVersion)
+			if err := outboundvoice.VerifyApprovedPayloadHash(approvedTransportHash, sentTransportHash); err != nil {
+				return false, err
+			}
+			approval.RendererVersion = rendererVersion
+			approval.ApprovedPayloadHash = approvedTransportHash
+			approval.SentPayloadHash = sentTransportHash
+		} else {
+			approval.SentPayloadHash = sentHash
+		}
 	}
 	if err := s.deliverInboxReply(ctx, r, func(dctx context.Context) error {
 		already, sendErr := s.auditedOutboundMessage(dctx, chosen.Connector, dispatchTarget, auditText, r.sendID, approval, func() (outboundSendSettlement, error) {
@@ -793,6 +554,6 @@ func (s *Service) replyInboxSelectedSender(ctx context.Context, r inboxReplyReq,
 	}); err != nil {
 		return false, err
 	}
-	r.once.clientID = r.sendID
+	r.once.SetClientID(r.sendID)
 	return false, nil
 }

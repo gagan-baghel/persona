@@ -53,7 +53,7 @@ export type ChatEvent =
   | { readonly kind: "latest"; readonly batch: WireBatch }
   | { readonly kind: "pushed"; readonly batch: WireBatch }
   | { readonly kind: "after"; readonly batch: WireBatch }
-  | { readonly kind: "reloaded"; readonly items_json: string; readonly history: string | null; readonly to_seq: number | null; readonly has_more: boolean }
+  | { readonly kind: "reloaded"; readonly items_json: string; readonly history: string | null; readonly to_seq: number | null; readonly committed_to_seq: number | null; readonly has_more: boolean }
   | { readonly kind: "older"; readonly items_json: string; readonly has_more: boolean }
   | { readonly kind: "range"; readonly fold_id: string | null; readonly items_json: string; readonly more: boolean }
   | { readonly kind: "reconnected" }
@@ -114,6 +114,7 @@ export interface WireBatch {
   readonly history: string | null;
   readonly from_seq: number | null;
   readonly to_seq: number | null;
+  readonly committed_to_seq: number | null;
   readonly backlog: boolean;
   readonly has_more: boolean | null;
   readonly more_after: boolean;
@@ -197,6 +198,7 @@ function writeChatEvent(writer: Writer, value: ChatEvent): void {
       writer.string(value.items_json);;
       writer.option(value.history, (item: string) => { writer.string(item); });;
       writer.option(value.to_seq, (item: number) => { writer.i64(item); });;
+      writer.option(value.committed_to_seq, (item: number) => { writer.i64(item); });;
       writer.bool(value.has_more);;
       break;
     case "older":
@@ -239,7 +241,7 @@ function readChatEvent(reader: Reader): ChatEvent {
     case 0: return { kind: "latest", batch: reader.WireBatch() };
     case 1: return { kind: "pushed", batch: reader.WireBatch() };
     case 2: return { kind: "after", batch: reader.WireBatch() };
-    case 3: return { kind: "reloaded", items_json: reader.string(), history: reader.option(() => reader.string()), to_seq: reader.option(() => reader.i64()), has_more: reader.bool() };
+    case 3: return { kind: "reloaded", items_json: reader.string(), history: reader.option(() => reader.string()), to_seq: reader.option(() => reader.i64()), committed_to_seq: reader.option(() => reader.i64()), has_more: reader.bool() };
     case 4: return { kind: "older", items_json: reader.string(), has_more: reader.bool() };
     case 5: return { kind: "range", fold_id: reader.option(() => reader.string()), items_json: reader.string(), more: reader.bool() };
     case 6: return { kind: "reconnected" };
@@ -474,6 +476,7 @@ function writeWireBatch(writer: Writer, value: WireBatch): void {
   writer.option(value.history, (item: string) => { writer.string(item); });;
   writer.option(value.from_seq, (item: number) => { writer.i64(item); });;
   writer.option(value.to_seq, (item: number) => { writer.i64(item); });;
+  writer.option(value.committed_to_seq, (item: number) => { writer.i64(item); });;
   writer.bool(value.backlog);;
   writer.option(value.has_more, (item: boolean) => { writer.bool(item); });;
   writer.bool(value.more_after);;
@@ -485,6 +488,7 @@ function readWireBatch(reader: Reader): WireBatch {
     history: reader.option(() => reader.string()),
     from_seq: reader.option(() => reader.i64()),
     to_seq: reader.option(() => reader.i64()),
+    committed_to_seq: reader.option(() => reader.i64()),
     backlog: reader.bool(),
     has_more: reader.option(() => reader.bool()),
     more_after: reader.bool(),

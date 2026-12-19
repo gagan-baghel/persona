@@ -56,10 +56,16 @@ var (
 	digits  = lazyre.New(`0x[0-9a-fA-F]+|\d+`)
 	spaces  = lazyre.New(`\s+`)
 	logTime = lazyre.New(`^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}(\.\d+)? `)
+	// what differs between two times of one problem and is no part of it: a request's id ("[17387d82]"), how long it
+	// took however written ("3s", "3.001s", "1m32s", "4ms") and which way a call went ("via=local", "via=ssh")
+	hexID    = lazyre.New(`\[[0-9a-fA-F-]{4,32}\]`)
+	duration = lazyre.New(`\b\d+(?:\.\d+)?(?:h|ms|m|s|µs|us|ns)(?:\d+(?:\.\d+)?(?:ms|m|s|µs|us|ns))*\b`)
+	via      = lazyre.New(`\bvia=\S+`)
 )
 
 // Fingerprint says which problem r is: its source, kind, the type of the innermost exception and its nearest in-app
-// frames; without frames, its message with the numbers taken out (two "timeout after 31s" are the same problem).
+// frames; without frames, its message with the numbers, request ids, durations and call routes taken out (two
+// "timeout after 31s" are the same problem, and so are "[17387d82] … (12ms)" and "[c1337358] … (1ms)").
 func Fingerprint(r *wire.ErrorReport) string {
 	parts := []string{r.Source, r.Kind}
 	frames := 0
@@ -84,6 +90,9 @@ func Fingerprint(r *wire.ErrorReport) string {
 
 func normalizeText(s string) string {
 	s = logTime.ReplaceAllString(s, "")
+	s = hexID.ReplaceAllString(s, "[#]")
+	s = duration.ReplaceAllString(s, "<dur>")
+	s = via.ReplaceAllString(s, "via=*")
 	s = digits.ReplaceAllString(s, "#")
 	s = spaces.ReplaceAllString(s, " ")
 	return cut(strings.TrimSpace(s), 200)
@@ -154,7 +163,15 @@ func (g *Gate) Admit(r *wire.ErrorReport, sender string) bool {
 	f.sent, f.folded = now, 0
 	if len(g.folds) > idsMost {
 		for k, v := range g.folds {
-			if now.Sub(v.sent) >= FoldWindow {
+			if v.folded == 0 && now.Sub(v.sent) >= FoldWindow {
+				delete(g.folds, k)
+			}
+		}
+		for k, v := range g.folds {
+			if len(g.folds) <= idsMost {
+				break
+			}
+			if k != r.Fingerprint && now.Sub(v.sent) >= FoldWindow {
 				delete(g.folds, k)
 			}
 		}
@@ -186,6 +203,7 @@ func (g *Gate) remember(id string, now time.Time) {
 	g.order = append(g.order, id)
 	for len(g.order) > idsMost || len(g.order) > 0 && now.Sub(g.ids[g.order[0]]) >= IDWindow {
 		delete(g.ids, g.order[0])
+		g.order[0] = ""
 		g.order = g.order[1:]
 	}
 }

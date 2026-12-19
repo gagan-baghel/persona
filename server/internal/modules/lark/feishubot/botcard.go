@@ -1,9 +1,11 @@
 package feishubot
 
-// The bot's card and event model lives in internal/botcard (pure, no I/O); these names keep the package's callers
-// compiling while they move to botcard (#13404).
-
-import "github.com/nwverse/persona/server/internal/botcard"
+// Keep the shared card and event model. Lark's card entity reference is
+// encoded by the same package as the CardKit writes.
+import (
+	"github.com/nwverse/persona/server/extensions/lark/botcodec"
+	"github.com/nwverse/persona/server/internal/botcard"
+)
 
 type (
 	APIError          = botcard.APIError
@@ -38,43 +40,46 @@ type (
 )
 
 const (
-	AccountsFeishu     = botcard.AccountsFeishu
-	AccountsLark       = botcard.AccountsLark
-	Blue               = botcard.Blue
-	Danger             = botcard.Danger
-	Default            = botcard.Default
-	DomainFeishu       = botcard.DomainFeishu
-	DomainLark         = botcard.DomainLark
-	EventCardAction    = botcard.EventCardAction
-	EventMessage       = botcard.EventMessage
-	EventP2PEntered    = botcard.EventP2PEntered
-	EventRecalled      = botcard.EventRecalled
-	Green              = botcard.Green
-	Grey               = botcard.Grey
-	IssueBotCapability = botcard.IssueBotCapability
-	IssueIncompatible  = botcard.IssueIncompatible
-	IssueNoApp         = botcard.IssueNoApp
-	IssueNone          = botcard.IssueNone
-	IssueNotSelfBuilt  = botcard.IssueNotSelfBuilt
-	IssuePatchScope    = botcard.IssuePatchScope
-	IssueUnderReview   = botcard.IssueUnderReview
-	IssueUnreachable   = botcard.IssueUnreachable
-	Neutral            = botcard.Neutral
-	Orange             = botcard.Orange
-	Primary            = botcard.Primary
-	Purple             = botcard.Purple
-	Red                = botcard.Red
-	RegisterDenied     = botcard.RegisterDenied
-	RegisterDone       = botcard.RegisterDone
-	RegisterExpired    = botcard.RegisterExpired
-	RegisterFailed     = botcard.RegisterFailed
-	RegisterPending    = botcard.RegisterPending
-	RegisterSlowDown   = botcard.RegisterSlowDown
-	TypeFile           = botcard.TypeFile
-	TypeInteractive    = botcard.TypeInteractive
-	TypePost           = botcard.TypePost
-	TypeText           = botcard.TypeText
-	Wathet             = botcard.Wathet
+	AccountsFeishu      = botcard.AccountsFeishu
+	AccountsLark        = botcard.AccountsLark
+	Blue                = botcard.Blue
+	Danger              = botcard.Danger
+	Default             = botcard.Default
+	DomainFeishu        = botcard.DomainFeishu
+	DomainLark          = botcard.DomainLark
+	EventBotMenu        = botcard.EventBotMenu
+	EventCardAction     = botcard.EventCardAction
+	EventMeetingEnded   = botcard.EventMeetingEnded
+	EventMeetingInvited = botcard.EventMeetingInvited
+	EventMessage        = botcard.EventMessage
+	EventP2PEntered     = botcard.EventP2PEntered
+	EventRecalled       = botcard.EventRecalled
+	Green               = botcard.Green
+	Grey                = botcard.Grey
+	IssueBotCapability  = botcard.IssueBotCapability
+	IssueIncompatible   = botcard.IssueIncompatible
+	IssueNoApp          = botcard.IssueNoApp
+	IssueNone           = botcard.IssueNone
+	IssueNotSelfBuilt   = botcard.IssueNotSelfBuilt
+	IssuePatchScope     = botcard.IssuePatchScope
+	IssueUnderReview    = botcard.IssueUnderReview
+	IssueUnreachable    = botcard.IssueUnreachable
+	Neutral             = botcard.Neutral
+	Orange              = botcard.Orange
+	Primary             = botcard.Primary
+	Purple              = botcard.Purple
+	Red                 = botcard.Red
+	RegisterDenied      = botcard.RegisterDenied
+	RegisterDone        = botcard.RegisterDone
+	RegisterExpired     = botcard.RegisterExpired
+	RegisterFailed      = botcard.RegisterFailed
+	RegisterPending     = botcard.RegisterPending
+	RegisterSlowDown    = botcard.RegisterSlowDown
+	TypeFile            = botcard.TypeFile
+	TypeInteractive     = botcard.TypeInteractive
+	TypePost            = botcard.TypePost
+	TypeText            = botcard.TypeText
+	Wathet              = botcard.Wathet
 )
 
 var (
@@ -82,7 +87,7 @@ var (
 	AccountsHost         = botcard.AccountsHost
 	AppConsoleURL        = botcard.AppConsoleURL
 	Btn                  = botcard.Btn
-	CardEntityContent    = botcard.CardEntityContent
+	CardEntityContent    = botcodec.CardEntityContent
 	CardMarkdown         = botcard.CardMarkdown
 	CardRejected         = botcard.CardRejected
 	ChatRefused          = botcard.ChatRefused

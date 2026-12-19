@@ -231,6 +231,17 @@ data class AgentListGroup(
 ) {
     val heldSeen: List<String> get() = rows.mapNotNull { row -> row.id.takeIf { row.seenPlace != null } }
     val sectionCount: Int get() = totalCount ?: rows.count { it.seenPlace == null }
+
+    /** The paged API can count a By Project group only when its membership matches one named hub group. */
+    val projectCountGroupId: String? get() {
+        val first = rows.firstOrNull()?.session ?: return null
+        val group = first.projectGroupId() ?: return null
+        return group.takeIf {
+            id == "${first.machineId}/$group" && rows.all {
+                it.session.machineId == first.machineId && it.session.projectGroupId() == group
+            }
+        }
+    }
 }
 
 data class AgentListResult(
@@ -261,10 +272,10 @@ data class AgentMachineGroup(
 
 /**
  * By Status's sections, one per phase of the manager's view in the order docs/protocol/agent-states.md ("Five phases")
- * gives: Needs you → Error → Working → Done → Idle. Each one's key (its group is `state/<key>`) and title.
+ * gives: Error → Needs you → Done → Working → Idle, so a section's index is its rank's tens. Each one's key (its group is `state/<key>`) and title.
  */
-val AgentStateSections: List<Pair<String, CoreText.Key>> = listOf("needs" to CoreText.Key.StateNeedsYou,
-    "error" to CoreText.Key.StateError, "working" to CoreText.Key.StateWorking, "done" to CoreText.Key.StateDone,
+val AgentStateSections: List<Pair<String, CoreText.Key>> = listOf("error" to CoreText.Key.StateError,
+    "needs" to CoreText.Key.StateNeedsYou, "done" to CoreText.Key.StateDone, "working" to CoreText.Key.StateWorking,
     "idle" to CoreText.Key.PhaseIdle)
 
 /**
@@ -272,11 +283,11 @@ val AgentStateSections: List<Pair<String, CoreText.Key>> = listOf("needs" to Cor
  * keeps the place it was shown in ([AgentSession.heldInList], #12514).
  */
 val AgentSession.statusSection: Int get() = when (phase) {
-    AgentPhase.NeedsYou -> 0
-    AgentPhase.Error -> 1
-    AgentPhase.Working -> 2
-    AgentPhase.Done -> 3
-    else -> if (heldInList && isQuiet) 3 else 4
+    AgentPhase.Error -> 0
+    AgentPhase.NeedsYou -> 1
+    AgentPhase.Done -> 2
+    AgentPhase.Working -> 3
+    else -> if (heldInList && isQuiet) 2 else 4
 }
 
 /** By Status's Seen, the long tail: it starts folded, and its id is kept in the folds once it is opened (iOS `foldedByDefault`). */
@@ -539,7 +550,7 @@ fun buildFlatAgentList(
                     group.copy(folded = folded, visibleRows = if (machineFolded || folded) emptyList() else group.visibleRows,
                         projectFolder = projectFolders[group.id] ?: group.projectFolder)
                 }
-                val spaces = agentSpaces(members)
+                val spaces = agentSpaces(members, byProject = true)
                 val counted = members.filter { !it.isNestedSubtask && it.seenPlace == null }
                 AgentMachineGroup(machine, nested.groups.filterNot { it.id == "pinned" }.map { it.id }, counted.size, spaces.size,
                     stateCounts(counted),
@@ -599,7 +610,7 @@ fun buildFlatAgentList(
             val placed = mutableSetOf<SessionKey>()
             fun take(key: SessionKey): AgentSession? = byKey[key]?.takeIf { placed.add(key) }
             var above = false
-            directions?.directions.orEmpty().forEach { direction ->
+            directions?.homes.orEmpty().forEach { direction ->
                 val id = DirectionGroupPrefix + direction.id
                 val tasks = direction.tasks.mapNotNull { task ->
                     val rows = mutableListOf<AgentSession>()
@@ -688,7 +699,7 @@ fun buildFlatAgentList(
             val baseSpaces = agentSpaces(live, byProject = true)
             val spaces = when {
                 structural -> baseSpaces.sortedWith(StructuralSpaceOrder)
-                settings.spaceOrder != null -> orderSpacesByHub(baseSpaces, settings.spaceOrder)
+                settings.spaceOrder != null -> orderSpacesByHub(baseSpaces, settings.spaceOrder, byProject = true)
                 else -> baseSpaces
             }
             // Folder metadata comes from every row the scope admits, before quick filters and pinned presentation:
@@ -728,7 +739,8 @@ fun buildFlatAgentList(
                 return AgentListGroup(space.id, CoreText.plain(space.name), rows, visible, folded,
                     if (isQuiet) "quiet" else null, stateCounts, CoreText.joined(CoreText.of(Key.ListSeparator), spoken),
                     idleFold = idle.takeIf { it.isNotEmpty() }?.let { IdleFold(it, open = space.id in settings.expandedIdle) },
-                    waitingInBackground = waiting(rows), projectFolder = projectFolders[space.id])
+                    waitingInBackground = waiting(rows),
+                    projectFolder = projectFolders[space.id] ?: space.looseFolder?.let { AgentProjectFolder(space.machineId, it) })
             }
             result += active.map { spaceGroup(it, false) }
             result += quiet.map { spaceGroup(it, true) }

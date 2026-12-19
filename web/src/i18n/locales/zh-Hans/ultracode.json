@@ -9,7 +9,7 @@
   "reopen": "重新开启",
   "dismiss": "关闭提示",
   "version_low": "此电脑上的 Claude Code 版本为 {version}，需要 {min} 或更高版本才能开启 ultracode",
-  "node_outdated": "此电脑上的 personad 版本过旧，暂不支持 ultracode，请先更新 node",
+  "node_outdated": "这台电脑上的 Persona 版本过旧，暂不支持 ultracode，请先更新",
   "unsupported": "当前会话无法使用 ultracode",
   "failed": "切换 ultracode 失败：{error}",
   "dismiss_failed": "关闭提示失败：{error}",

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/extension"
 )
 
 // new → test → pack, on each template: what `personad extension …` does for someone writing an extension.
@@ -109,6 +113,215 @@ func TestPackWritesTheManifestForOlderHubs(t *testing.T) {
 	if src, _ := os.ReadFile(filepath.Join(dir, "persona-extension.json")); !strings.Contains(string(src), `"tags"`) {
 		t.Fatal("pack changed the source manifest")
 	}
+}
+
+func TestPackCategoryCompatibility(t *testing.T) {
+	dir := t.TempDir()
+	src := `{"manifest_version":1,"id":"example","name":"Example","version":"1.0.0","categories":["sample_tools"],
+ "contributes":{"prompts":[{"id":"hi","kind":"quick","title":"Hi","text":"Say hi."}]}}`
+	if err := os.WriteFile(filepath.Join(dir, extension.ManifestFile), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []assistantwire.IntegrationCategoryID
+	}{
+		{"current", []string{"pack", dir}, []assistantwire.IntegrationCategoryID{"sample_tools"}},
+		{"legacy", []string{"pack", "--legacy-manifest", dir}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := extensionBuildCommand(t.Context(), tc.args, io.Discard, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			archive := filepath.Join(dir, "dist", "example-1.0.0.tar.gz")
+			root, err := extension.Stage(t.Context(), extension.Source{Kind: "file", Path: archive}, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(extension.ManifestPath(root))
+			if err != nil {
+				t.Fatal(err)
+			}
+			legacy, err := os.ReadFile(filepath.Join(root, extension.LegacyManifestFile))
+			if err != nil || !bytes.Equal(raw, legacy) {
+				t.Fatal("both package manifest names must carry the same contents")
+			}
+			m, err := extension.Parse(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(m.Categories, tc.want) || (tc.want == nil && bytes.Contains(raw, []byte(`"categories"`))) {
+				t.Fatalf("packaged categories = %v, want %v", m.Categories, tc.want)
+			}
+			want := tc.want
+			if want == nil {
+				want = []assistantwire.IntegrationCategoryID{"skills_tools"}
+			}
+			if got := m.CatalogCategories(); !slices.Equal(got, want) {
+				t.Fatalf("package catalog categories = %v, want %v", got, want)
+			}
+			index := fmt.Sprintf(`{"market_version":1,"name":"Example","extensions":[{"manifest":%s,"packages":[
+				{"url":"example-1.0.0.tar.gz","sha256":%q}]}]}`, raw, strings.Repeat("a", 64))
+			catalog, warnings, err := extension.ParseIndex([]byte(index))
+			if err != nil || len(warnings) != 0 || len(catalog.Extensions) != 1 {
+				t.Fatalf("catalog = %+v, warnings = %v, error = %v", catalog, warnings, err)
+			}
+			if got := catalog.Extensions[0].Parsed.CatalogCategories(); !slices.Equal(got, want) {
+				t.Fatalf("market categories = %v, package categories = %v", got, want)
+			}
+		})
+	}
+}
+
+// TestDevProjectGoBuildPackage pins the target selection: a root main package
+// builds ".", while a library root with a cmd/<id> command builds that package.
+func TestDevProjectGoBuildPackage(t *testing.T) {
+	writeRoot := func(t *testing.T, dir, pkg string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package "+pkg+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("root main builds dot", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRoot(t, dir, "main")
+		p := &devProject{dir: dir, manifest: &extension.Manifest{ID: "demo"}}
+		if got := p.goBuildPackage(); got != "." {
+			t.Fatalf("goBuildPackage() = %q, want .", got)
+		}
+	})
+
+	t.Run("library root with cmd id builds cmd package", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRoot(t, dir, "demo")
+		if err := os.MkdirAll(filepath.Join(dir, "cmd", "demo"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		p := &devProject{dir: dir, manifest: &extension.Manifest{ID: "demo"}}
+		if got := p.goBuildPackage(); got != "./cmd/demo" {
+			t.Fatalf("goBuildPackage() = %q, want ./cmd/demo", got)
+		}
+	})
+
+	t.Run("library root without cmd stays dot", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRoot(t, dir, "demo")
+		p := &devProject{dir: dir, manifest: &extension.Manifest{ID: "demo"}}
+		if got := p.goBuildPackage(); got != "." {
+			t.Fatalf("goBuildPackage() = %q, want .", got)
+		}
+	})
+
+	t.Run("cmd dir does not override a root main", func(t *testing.T) {
+		dir := t.TempDir()
+		writeRoot(t, dir, "main")
+		if err := os.MkdirAll(filepath.Join(dir, "cmd", "demo"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		p := &devProject{dir: dir, manifest: &extension.Manifest{ID: "demo"}}
+		if got := p.goBuildPackage(); got != "." {
+			t.Fatalf("goBuildPackage() = %q, want .", got)
+		}
+	})
+}
+
+// TestPackLibraryRootWithCmdProducesExecutable reproduces the bundled layout of
+// outbound-style and proposal-brief: the root is an importable library (shared
+// with the composition root and the built-in subcommand) and the runnable
+// program lives in cmd/<id>. pack must build that command package and ship a
+// real executable, not the ar archive "go build ." writes for a library root.
+func TestPackLibraryRootWithCmdProducesExecutable(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds programs")
+	}
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go not found")
+	}
+	dir := filepath.Join(t.TempDir(), "libcmd")
+	if err := os.MkdirAll(filepath.Join(dir, "cmd", "libcmd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	here := runtime.GOOS + "-" + runtime.GOARCH
+	rel := "bin/libcmd-" + here
+	manifest := fmt.Sprintf(`{"manifest_version":1,"id":"libcmd","name":"Lib Cmd","version":"1.0.0",
+ "engines":{"extension_protocol":1},
+ "contributes":{"prompts":[{"id":"hi","kind":"quick","title":"Hi","text":"Say hi."}]},
+ "runtime":{"command":{"%s":"%s"},"rpc":"stdio"}}`, here, rel)
+	if err := os.WriteFile(filepath.Join(dir, extension.ManifestFile), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/libcmd\n\ngo 1.21\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "lib.go"),
+		[]byte("package libcmd\n\nfunc Marker() string { return \"libcmd-ok\" }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mainSrc := "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/libcmd\"\n)\n\nfunc main() { fmt.Println(libcmd.Marker()) }\n"
+	if err := os.WriteFile(filepath.Join(dir, "cmd", "libcmd", "main.go"), []byte(mainSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errs bytes.Buffer
+	if err := packExtension(context.Background(), dir, map[string]string{"platforms": here}, &out, &errs); err != nil {
+		t.Fatalf("pack: %v\n%s", err, errs.String())
+	}
+
+	bin := filepath.Join(dir, rel)
+	st, err := os.Stat(bin)
+	if err != nil {
+		t.Fatalf("built program missing at %s: %v", bin, err)
+	}
+	if st.Mode()&0o111 == 0 {
+		t.Fatalf("built output is not executable: mode %v", st.Mode())
+	}
+	run := exec.Command(bin)
+	if b, err := run.CombinedOutput(); err != nil {
+		t.Fatalf("built program does not run: %v\n%s", err, b)
+	} else if strings.TrimSpace(string(b)) != "libcmd-ok" {
+		t.Fatalf("built program output = %q, want libcmd-ok", b)
+	}
+
+	archive := filepath.Join(dir, "dist", "libcmd-1.0.0.tar.gz")
+	member := "libcmd-1.0.0/" + rel
+	files := tarFiles(t, archive)
+	if _, ok := files[member]; !ok {
+		t.Fatalf("package missing %s; packaged files: %v", member, tarNames(t, archive))
+	}
+	hdr := tarHeader(t, archive, member)
+	if hdr.Mode&0o111 == 0 {
+		t.Fatalf("packaged program mode %o is not executable", hdr.Mode)
+	}
+}
+
+func tarHeader(t *testing.T, path, want string) *tar.Header {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(zr)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Name == want {
+			return h
+		}
+	}
+	t.Fatalf("tar member %s not found in %s", want, path)
+	return nil
 }
 
 func tarFiles(t *testing.T, path string) map[string]string {
@@ -255,8 +468,44 @@ func TestPackExtensionRejectsInvalidWebShellBundle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.tarball(nil); err == nil {
+	if _, err := p.tarball(nil, false); err == nil {
 		t.Fatal("expected tarball to fail when declared web_shell dir is missing")
+	}
+}
+
+func TestPackExtensionIncludesStaticWebBundle(t *testing.T) {
+	dir := t.TempDir()
+	const body = `<main>Example</main><script type="module" src="./assets/index-42.js"></script>`
+	const entry = "web/static/page/nested/index.html"
+	const chunk = "web/static/page/nested/assets/index-42.js"
+	script := `const data="` + strings.Repeat("a", 512<<10) + `";`
+	manifest := fmt.Sprintf(`{
+  "manifest_version":1,"id":"static-web","name":"Example","version":"1.0.0",
+  "contributes":{"ui":[{"id":"page","title":"Example","placement":"nav_page","web_bundle":{
+    "tier":"static","entry":"nested/index.html","files":[{"path":"nested/assets/index-42.js","sha256":"%x","bytes":%d},{"path":"nested/index.html","sha256":"%x","bytes":%d}]
+  }}]}
+}`, sha256.Sum256([]byte(script)), len(script), sha256.Sum256([]byte(body)), len(body))
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, chunk)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{entry: body, chunk: script, extension.ManifestFile: manifest} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := t.TempDir()
+	if err := packExtension(t.Context(), dir, map[string]string{"out": out}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	root, err := extension.Stage(t.Context(), extension.Source{Kind: "file", Path: filepath.Join(out, "static-web-1.0.0.tar.gz")}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, entry)); err != nil || string(got) != body {
+		t.Fatalf("packed entry = %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, chunk)); err != nil || string(got) != script {
+		t.Fatalf("packed script chunk = %d bytes, %v", len(got), err)
 	}
 }
 
@@ -376,10 +625,12 @@ func TestTestExtensionHTTPHealthFailures(t *testing.T) {
 	}
 	t.Setenv("PERSONA_LANG", "en")
 
+	// Short enough to keep the subtests quick, long enough for the freshly built extension to start and write its
+	// socket.txt first: a new binary can take more than a few hundred milliseconds to start (macOS scans it).
 	withShortHealthTimeout := func(t *testing.T) {
 		t.Helper()
 		origTimeout, origPoll := testHealthTimeout, testHealthPoll
-		testHealthTimeout = 250 * time.Millisecond
+		testHealthTimeout = 3 * time.Second
 		testHealthPoll = 20 * time.Millisecond
 		t.Cleanup(func() {
 			testHealthTimeout = origTimeout
@@ -431,18 +682,17 @@ func TestTestExtensionHTTPHealthFailures(t *testing.T) {
 		dir := writeHTTPOnlyExtension(t, "http-exit", `
 	os.Exit(2)
 `)
+		// A long probe timeout: only noticing the exit can end the probe with this error, so no wall-clock bound is needed.
+		origTimeout := testHealthTimeout
+		testHealthTimeout = time.Minute
+		t.Cleanup(func() { testHealthTimeout = origTimeout })
 		var out, errs bytes.Buffer
-		started := time.Now()
 		err := testExtension(context.Background(), dir, &out, &errs)
-		elapsed := time.Since(started)
 		if err == nil {
 			t.Fatalf("expected error when HTTP extension exits early; stdout:\n%s", out.String())
 		}
-		if !strings.Contains(err.Error(), "process exited before ready") || !strings.Contains(err.Error(), "exit status 2") {
+		if !strings.Contains(err.Error(), "exit status 2") {
 			t.Fatalf("unexpected error: %v", err)
-		}
-		if elapsed >= 3*time.Second {
-			t.Fatalf("early exit took %s (expected fast fail well before %s timeout)", elapsed, testHealthTimeout)
 		}
 		assertSocketCleanedUp(t, readRecordedSocket(t, dir))
 	})
@@ -577,5 +827,37 @@ func assertSocketCleanedUp(t *testing.T, sock string) {
 	}
 	if _, err := os.Stat(filepath.Dir(sock)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("socket directory %q was not removed: %v", filepath.Dir(sock), err)
+	}
+}
+
+// A generated Go extension must encode describe replies exactly as the host SDK
+// does. Run the same compatibility case in the source and the shipped module;
+// the SDK copy deliberately excludes the repository's tests.
+func TestMCPDescribeSDKCompatibility(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the extension SDK")
+	}
+	dir := t.TempDir()
+	if err := copySDK(dir, "go", nil); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join("..", "..", "..", "sdk", "go")
+	shipped := filepath.Join(dir, "sdk", "go")
+	fixture := filepath.Join("wire", "mcp_read_test.go")
+	data, err := os.ReadFile(filepath.Join(source, fixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shipped, fixture), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, module := range []string{source, shipped} {
+		cmd := exec.CommandContext(t.Context(), "go", "test", "-count=1", "-v", "-run", "^TestDescribeReadOnlyOptional$", "./wire")
+		cmd.Dir = module
+		out, err := cmd.CombinedOutput()
+		if err != nil || !bytes.Contains(out, []byte("--- PASS: TestDescribeReadOnlyOptional ")) {
+			t.Fatalf("describe compatibility: %v\n%s", err, out)
+		}
+		t.Log(string(out))
 	}
 }

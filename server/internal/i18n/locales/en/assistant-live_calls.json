@@ -1,0 +1,7 @@
+{
+  "reporter": "Only the voice extension reports its calls.",
+  "invalid": "This call report isn't valid.",
+  "full": "Too many calls are going on to keep track of this one.",
+  "not_yours": "Only one of your own signed-in devices can end a call.",
+  "not_found": "This call isn't going on anymore."
+}

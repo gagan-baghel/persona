@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -130,5 +131,43 @@ func TestLeaderOldNodeKeepsOneShotDiscovery(t *testing.T) {
 	b, _ := json.Marshal(result)
 	if !strings.Contains(string(b), "report_to_supervisor") {
 		t.Fatalf("old node list: %s", b)
+	}
+}
+
+func TestWatchToolsIgnoresProseAndOrderUntilCapabilitiesOrLocaleChange(t *testing.T) {
+	t.Setenv("PERSONA_ASSISTANT", "1")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	replies := []string{
+		`{"revision":"initial","tool_language":"en","tools":[{"name":"a","description":"Original"},{"name":"b"}]}`,
+		`{"revision":"prose","tool_language":"en","tools":[{"name":"b"},{"name":"a","description":"New wording"}]}`,
+		`{"revision":"heartbeat","unchanged":true}`,
+		`{"revision":"locale","tool_language":"ja","tools":[{"name":"a","description":"Localized wording"},{"name":"b"}]}`,
+		`{"revision":"schema","tool_language":"ja","tools":[{"name":"a","description":"Localized wording","input_schema":{"type":"object","properties":{"key":{"type":"string"}}}},{"name":"b"}]}`,
+		`{"revision":"loading","tool_language":"ja","tools":[{"name":"a","description":"Localized wording","input_schema":{"type":"object","properties":{"key":{"type":"string"}}},"defer_loading":true},{"name":"b"}]}`,
+		`{"revision":"removed","tool_language":"ja","tools":[{"name":"b"}]}`,
+		`{"revision":"added","tool_language":"ja","tools":[{"name":"b"},{"name":"c"}]}`,
+	}
+	fakeNode(t, func(n int) ([]byte, error) {
+		if n > len(replies) {
+			cancel()
+			return nil, ctx.Err()
+		}
+		return []byte(replies[n-1]), nil
+	})
+	initial, err := listToolsOnce(ctx, toolSnapshot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notified []string
+	var ad listAdvertisement
+	ad.sent(initial)
+	watchTools(ctx, initial, func(next toolSnapshot) {
+		if ad.changed(next) {
+			notified = append(notified, next.Revision)
+		}
+	})
+	if want := []string{"locale", "schema", "loading", "removed", "added"}; !slices.Equal(notified, want) {
+		t.Fatalf("notifications = %v, want %v", notified, want)
 	}
 }

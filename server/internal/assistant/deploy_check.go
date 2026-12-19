@@ -3,19 +3,20 @@ package assistant
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"maps"
 	"net/http"
-	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/githubdiag"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/update"
 )
 
 // Deployed needs evidence (#3205, docs/assistant/todo-status-sop.md "Deployed needs evidence"): a task whose work is a
@@ -89,7 +90,7 @@ type deployProbe struct {
 	// listPaths are where the deployed-commits file is looked for (nil: deployedFiles; tests set their own), files
 	// the ones read (deployed_commits.go).
 	listPaths []string
-	files     deployedFileCache
+	files     update.DeploymentFiles
 }
 
 // prSeen is sweepPRs' last look at a to-do's PR: against which hub commit, what it said, when.
@@ -110,36 +111,6 @@ type deployCached struct {
 // deployCacheFor is how long a result other than deployIn is reused (deployIn holds for good for that hub commit).
 const deployCacheFor = 2 * time.Minute
 
-// describeHash is the commit in a version as deploy.sh and publish.sh write it, "$(git describe --tags --match 'v[0-9]*'
-// --always --dirty)-$BUILD":
-// <tag>-<n>-g<hash>[-dirty]-<build>, or with no tag <hash>[-dirty]-<build>.
-var describeHash = lazyre.New(`(?:-g|^)([0-9a-f]{7,40})(?:-dirty)?-[0-9]{12}$`)
-
-// hubCommitOf is the commit a hub runs: the build's commit ("-dirty" taken off), else the hash of its git describe
-// version; "" when neither says (a version that is only a tag names no commit).
-func hubCommitOf(version, commit string) string {
-	commit = strings.TrimSuffix(strings.TrimSpace(commit), "-dirty")
-	if isHex(commit) && len(commit) >= 7 {
-		return strings.ToLower(commit)
-	}
-	if m := describeHash.FindStringSubmatch(version); m != nil {
-		return m[1]
-	}
-	return ""
-}
-
-func isHex(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F') {
-			return false
-		}
-	}
-	return true
-}
-
 // runningHubCommit is the commit of the hub the assistant talks to ("" with a nil error: it does not say).
 func (s *Service) runningHubCommit(ctx context.Context) (string, error) {
 	read := s.deploy.hubBuild
@@ -154,7 +125,7 @@ func (s *Service) runningHubCommit(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return hubCommitOf(version, commit), nil
+	return update.DeployedHead(version, commit), nil
 }
 
 // checkDeployed says whether the running hub contains the PR's change.
@@ -181,10 +152,10 @@ func (s *Service) checkPRDeployment(ctx context.Context, pr string, checkMerge b
 	}
 	// A repaired receipt changes what we know about the running build, including during a GitHub pause.
 	l := s.deployedListFor(hub)
-	hasList := l != nil && strings.EqualFold(l.repo, repo)
+	hasList := l != nil && strings.EqualFold(l.Repository(), repo)
 	var receipt deployReceipt
 	if hasList {
-		receipt = l.prs[number]
+		receipt.sha, receipt.byHead = l.PullRequest(number)
 	}
 	if receipt.sha != "" && !checkMerge {
 		return deployResult{State: deployIn, Hub: hub, Receipt: receipt}
@@ -199,26 +170,28 @@ func (s *Service) checkPRDeployment(ctx context.Context, pr string, checkMerge b
 	}
 	paused := time.Now().Before(p.githubDown)
 	p.mu.Unlock()
-	var r deployResult
+	r, cacheable := deployResult{}, true
 	if receipt.sha != "" {
 		r = deployResult{State: deployIn, Hub: hub, Receipt: receipt}
-		if !paused {
-			merged, sha, err := s.forge().PRMerge(ctx, repo, number)
-			if err == nil {
-				if merged {
-					r.Merge = sha
-				} else {
-					r.NotMerged = true
-				}
-			}
+		if paused {
+			cacheable = false
+			r.Err = errors.New("GitHub merge verification is paused; retry after the pause")
+		} else if merged, sha, err := s.forge().PRMerge(ctx, repo, number); err != nil {
+			r.Err = err
+			cacheable = !errors.Is(err, errGitHubUnconfigured)
+		} else if merged {
+			r.Merge = sha
+		} else {
+			r.NotMerged = true
 		}
 	} else {
 		r = s.compareGitHub(ctx, repo, number, hub)
+		cacheable = !errors.Is(r.Err, errGitHubUnconfigured)
 		if hasList && (r.State == deployUnknown || r.State == deployUnverified) {
-			r.State = deployNotIn // as far as the file goes, not deployed
+			r.State, r.Err = l.ResolveUncertainDeploy(ctx, s.forge(), repo, r.State, r.Merge, r.Err)
 		}
 	}
-	if !(r.State == deployUnknown && errors.Is(r.Err, errGitHubUnconfigured)) {
+	if cacheable {
 		p.mu.Lock()
 		if p.cache == nil || len(p.cache) > 500 {
 			p.cache = map[string]deployCached{}
@@ -249,8 +222,7 @@ func (s *Service) compareGitHub(ctx context.Context, repo string, number int, hu
 			s.logf("deploy verification unavailable: %v; no global pause for unconfigured authentication", r.Err)
 			return r
 		}
-		var response *githubReadError
-		if errors.As(r.Err, &response) && response.kind == "permission" {
+		if githubdiag.IsPermission(r.Err) {
 			// Authorization failures are not evidence that GitHub is down for other PRs.
 			s.logf("deploy verification unavailable: %v; no global pause for permission errors", r.Err)
 			return r
@@ -309,18 +281,17 @@ func (s *Service) deployGateText(ctx context.Context, r deployResult) string {
 	return i18n.T(l, "assistant-reports.deploy_gate_unknown")
 }
 
-func shortSHA(sha string) string {
-	if len(sha) > 8 {
-		return sha[:8]
-	}
-	return sha
-}
+func shortSHA(sha string) string { return textfmt.Short(sha) }
 
 // heldDelivery is the delivery of work the check holds short of deployed.
-func (s *Service) heldDelivery(ctx context.Context, r deployResult, previouslyMerged bool) TodoDelivery {
+func (s *Service) heldDelivery(ctx context.Context, id string, r deployResult, previouslyMerged bool) TodoDelivery {
 	state := deliveryPR
 	if r.mergeKnown(previouslyMerged) {
 		state = deliveryMerged
+		brief, _ := s.committedBriefOfTodo(id)
+		if s.deliveryGateForMode(ctx, brief.CompletionModeNow) != deliveryGateLive {
+			return TodoDelivery{State: state, Unblock: unblockAgent, At: time.Now()}
+		}
 	}
 	return TodoDelivery{State: state, Gate: clip(s.deployGateText(ctx, r), 60), Unblock: unblockOther, At: time.Now()}
 }
@@ -371,7 +342,7 @@ func (s *Service) gateDeployStage(ctx context.Context, t Todo, stage, pr, machin
 	} else {
 		s.logf("task %s: said deployed, but the running hub (%s) does not contain %s (%s): held", t.ID, shortSHA(r.Hub), pr, r.State)
 	}
-	d := s.heldDelivery(ctx, r, s.knownDeployMerge(ctx, t, pr))
+	d := s.heldDelivery(ctx, t.ID, r, s.knownDeployMerge(ctx, t, pr))
 	s.watchDeploy(ctx, t.ID, deployWatch{PR: pr, MachineID: machine, SessionID: session, Reply: clipMiddle(reply, 4000), Since: time.Now(), Hub: r.Hub, State: r.State, Merged: d.State == deliveryMerged, CheckedAt: time.Now()})
 	s.writeTaskDelivery(ctx, t.ID, d, true)
 	return deliveryStage(d.State), false
@@ -393,7 +364,7 @@ func (s *Service) gateDelivery(ctx context.Context, t Todo, d TodoDelivery, pr s
 	if !r.held() && (!otherPR || r.State == deployIn && (d.State != deliveryMerged || r.Merge != "")) {
 		return d
 	}
-	h := s.heldDelivery(ctx, r, s.knownDeployMerge(ctx, t, pr))
+	h := s.heldDelivery(ctx, t.ID, r, s.knownDeployMerge(ctx, t, pr))
 	h.At = d.At
 	return h
 }
@@ -416,7 +387,7 @@ type deployWatch struct {
 // deployWatchMost is how long a held task is watched for its deploy.
 const deployWatchMost = 14 * 24 * time.Hour
 
-// deployRecheck is how often a watch whose check could not tell (or saw the PR open) asks again with the same hub.
+// deployRecheck paces unresolved deploy/PR rechecks and unchanged deployment observation read-time heartbeats.
 const deployRecheck = 10 * time.Minute
 
 func (s *Service) watchDeploy(ctx context.Context, id string, w deployWatch) {
@@ -450,6 +421,7 @@ var prStatusPassMost = time.Minute
 func (s *Service) sweepPRStatusesBounded(now time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), prStatusPassMost)
 	defer cancel()
+	s.refreshServingCriterionBuilds(ctx)
 	s.sweepPRStatuses(ctx, now)
 	s.sweepParkIssues(ctx, now) // parks waiting on a GitHub issue (#14050)
 }
@@ -462,18 +434,7 @@ func (s *Service) sweepDeploys(now time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	b := &s.reports
-	b.mu.Lock()
-	if !s.loadStagesLocked(ctx) {
-		b.mu.Unlock()
-		return
-	}
-	watches := map[string]deployWatch{}
-	for id, st := range b.stages {
-		if st.Deploy != nil {
-			watches[id] = *st.Deploy
-		}
-	}
-	b.mu.Unlock()
+	watches := s.todoStages(ctx)
 	// The PR facts come after the deploy checks, with a time of their own: slow or hanging forge reads for many PRs
 	// never use up this pass's time before the hub's commit, sweepPRs and the watches have run. They run even when the
 	// hub's health cannot be read (they do not need it).
@@ -488,10 +449,11 @@ func (s *Service) sweepDeploys(now time.Time) {
 	}
 	defer s.sweepParkDeployments(now, hub)
 	s.sweepPRs(ctx, now, hub, watches)
-	if len(watches) == 0 {
-		return
-	}
-	for id, w := range watches {
+	for id, stage := range watches {
+		if stage.Deploy == nil {
+			continue
+		}
+		w := *stage.Deploy
 		t, ok := s.todoNow(id)
 		if ok && t.DoneAt == nil && t.hasTaskRuntime() {
 			continue // sweepPRs records observations for structured tasks
@@ -529,7 +491,7 @@ func (s *Service) sweepDeploys(now time.Time) {
 			}
 			b.mu.Unlock()
 			if r.State != deployUnknown {
-				if d := s.heldDelivery(ctx, r, w.Merged); t.Delivery == nil || t.Delivery.State != d.State || t.Delivery.Gate != d.Gate {
+				if d := s.heldDelivery(ctx, id, r, w.Merged); t.Delivery == nil || t.Delivery.State != d.State || t.Delivery.Gate != d.Gate {
 					s.writeTaskDelivery(ctx, id, d, true)
 				}
 			}
@@ -542,76 +504,95 @@ func (s *Service) sweepDeploys(now time.Time) {
 // deploy: Just finished); merged and not in it, "merged, not deployed" with a watch for the deploy. An open PR, or one
 // the check cannot speak for, is left as it is. Each to-do is asked again only when the hub's commit changed, or every
 // deployRecheck while its PR is open or the check could not tell.
-func (s *Service) sweepPRs(ctx context.Context, now time.Time, hub string, watched map[string]deployWatch) {
+func (s *Service) sweepPRs(ctx context.Context, now time.Time, hub string, watched map[string]todoStage) {
 	if hub == "" {
 		return
 	}
-	p := &s.deploy
 	for _, t := range s.todosOf(ctx, "*") {
 		if t.DoneAt != nil || t.Cancelled() {
 			continue
 		}
-		pr, structured := t.PRURL, t.hasTaskRuntime()
+		structured := t.hasTaskRuntime()
+		urls := []string{t.PRURL}
 		if structured {
-			if pr == "" && len(t.PRs) == 1 {
-				pr = t.PRs[0]
-			}
-			w := watched[t.ID]
-			if w.PR == pr && w.Hub == hub && (w.State == deployIn || w.State == deployOut || w.State == deployNotIn) {
-				continue // a different running build changes this observation
-			}
-		} else {
-			if stageIndex(t.Stage) >= stageIndex("deploy") {
+			if t.PRURL == "" && len(t.PRs) == 0 && t.Delivery == nil {
 				continue
 			}
-			if d := t.Delivery; d != nil && d.State != deliveryNone && d.State != deliveryPR {
+			var err error
+			urls, err = s.todoDeliveryPRs(ctx, t)
+			if err != nil {
+				s.logf("task %s: read deployment links: %v", t.ID, err)
 				continue
 			}
-			if _, ok := watched[t.ID]; ok {
-				continue
-			}
-		}
-		if pr == "" {
+		} else if t.PRURL == "" || stageIndex(t.Stage) >= stageIndex("deploy") || watched[t.ID].Deploy != nil ||
+			t.Delivery != nil && t.Delivery.State != deliveryNone && t.Delivery.State != deliveryPR {
 			continue
 		}
-		p.mu.Lock()
-		last, ok := p.seen[t.ID]
-		p.mu.Unlock()
-		if ok && last.deployPR == pr && last.hub == hub && (last.state == deployOut || last.state == deployUnverified || now.Sub(last.at) < deployRecheck) {
-			continue
-		}
-		r := s.checkDeployed(ctx, pr)
-		if structured {
-			if err := s.applyRuntimeDeploy(ctx, t, pr, r, now); err != nil {
-				s.logf("task %s: keep deployment observation: %v", t.ID, err)
+		for _, pr := range urls {
+			watch := watched[t.ID].deployFor(pr)
+			if watch.Hub == hub && (watch.State == deployIn || watch.State == deployOut || watch.State == deployNotIn) {
 				continue
 			}
-		}
-		p.mu.Lock()
-		if p.seen == nil || len(p.seen) > 2000 {
-			p.seen = map[string]prSeen{}
-		}
-		seen := p.seen[t.ID]
-		seen.hub, seen.state, seen.at, seen.deployPR = hub, r.State, now, pr
-		p.seen[t.ID] = seen
-		p.mu.Unlock()
-		if structured {
-			continue
-		}
-		switch r.State {
-		case deployIn:
-			s.logf("task %s: %s is in the running hub (%s): deployed", t.ID, t.PRURL, shortSHA(hub))
-			if s.writeTaskDelivery(ctx, t.ID, TodoDelivery{State: deliveryLive, At: now}, true) {
-				s.setTaskStageOn(ctx, t.ID, "deploy", "", "", false, pr)
-			}
-		case deployOut:
-			s.logf("task %s: %s is merged, not in the running hub (%s): merged, not deployed", t.ID, t.PRURL, shortSHA(hub))
-			s.watchDeploy(ctx, t.ID, deployWatch{PR: t.PRURL, Since: now, Hub: hub, State: r.State, CheckedAt: now})
-			if s.writeTaskDelivery(ctx, t.ID, s.heldDelivery(ctx, r, false), true) {
-				s.setTaskStageOn(ctx, t.ID, "merge", "", "", false, pr)
-			}
+			s.sweepDeliveryPR(ctx, t, pr, hub, now)
 		}
 	}
+}
+
+func (s *Service) sweepDeliveryPR(ctx context.Context, t Todo, pr, hub string, now time.Time) {
+	key := t.ID
+	if pr != t.PRURL {
+		key += "|" + pr
+	}
+	probe := &s.deploy
+	probe.mu.Lock()
+	last := probe.seen[key]
+	probe.mu.Unlock()
+	if last.deployPR == pr && last.hub == hub && (last.state == deployOut || last.state == deployUnverified || now.Sub(last.at) < deployRecheck) {
+		return
+	}
+	r := s.checkDeployed(ctx, pr)
+	if t.hasTaskRuntime() {
+		if err := s.applyRuntimeDeploy(ctx, t, pr, r, now); err != nil {
+			s.logf("task %s: keep deployment observation: %v", t.ID, err)
+			return
+		}
+	}
+	probe.mu.Lock()
+	if probe.seen == nil || len(probe.seen) > 2000 {
+		probe.seen = map[string]prSeen{}
+	}
+	seen := probe.seen[key]
+	seen.hub, seen.state, seen.at, seen.deployPR = hub, r.State, now, pr
+	probe.seen[key] = seen
+	probe.mu.Unlock()
+	if t.hasTaskRuntime() {
+		return
+	}
+	switch r.State {
+	case deployIn:
+		s.logf("task %s: %s is in the running hub (%s): deployed", t.ID, t.PRURL, shortSHA(hub))
+		if s.writeTaskDelivery(ctx, t.ID, TodoDelivery{State: deliveryLive, At: now}, true) {
+			s.setTaskStageOn(ctx, t.ID, "deploy", "", "", false, pr)
+		}
+	case deployOut:
+		s.logf("task %s: %s is merged, not in the running hub (%s): merged, not deployed", t.ID, t.PRURL, shortSHA(hub))
+		s.watchDeploy(ctx, t.ID, deployWatch{PR: t.PRURL, Since: now, Hub: hub, State: r.State, CheckedAt: now})
+		if s.writeTaskDelivery(ctx, t.ID, s.heldDelivery(ctx, t.ID, r, false), true) {
+			s.setTaskStageOn(ctx, t.ID, "merge", "", "", false, pr)
+		}
+	}
+}
+
+func (st *todoStage) pruneDeployments() {
+	st.Deployments = maps.Clone(st.Deployments)
+	maps.DeleteFunc(st.Deployments, func(url string, _ deployWatch) bool { return url != st.PR && !slices.Contains(st.PRs, url) })
+}
+
+func (st todoStage) deployFor(pr string) deployWatch {
+	if st.Deploy != nil && st.Deploy.PR == pr {
+		return *st.Deploy
+	}
+	return st.Deployments[pr]
 }
 
 // applyRuntimeDeploy keeps a checked build and its projected task state in one
@@ -626,33 +607,29 @@ func (s *Service) applyRuntimeDeploy(ctx context.Context, t Todo, pr string, r d
 	if r.State == deployOut || r.State == deployNotIn {
 		reason = s.deployGateText(ctx, r)
 	}
-	checksReason := i18n.T(s.lang(ctx), "assistant-reports.pr_checks_pending")
-	brief, _ := s.committedBriefOfTodo(t.ID)
-	excluded, err := s.stagePRExclusions(ctx, t.ID)
-	if err != nil || excluded[normalizePRKey(pr)] {
+	in, err := s.runtimeInputs(ctx, t.ID)
+	if err != nil || in.excluded[normalizePRKey(pr)] {
 		return err
 	}
 	_, err = s.updateTaskRuntime(ctx, t.ID, func(_ Todo, st *todoStage) (bool, error) {
-		if !st.hasTaskRuntime() || st.PR != t.PRURL ||
-			st.PR == "" && (len(st.PRs) != 1 || st.PRs[0] != pr) {
+		if !st.hasTaskRuntime() || !slices.Contains(deliveryPRURLsExcept(Todo{PRURL: st.PR, PRs: st.PRs}, in.bound, in.excluded), pr) {
 			return false, nil
 		}
-		old := st.Deploy
-		if old != nil && old.PR == pr && !at.After(old.CheckedAt) {
+		old := st.deployFor(pr)
+		if at.Before(old.CheckedAt) || r.State == deployUnmerged && old.State != deployIn {
 			return false, nil
 		}
-		merged := r.mergeKnown(old != nil && old.PR == pr && old.Merged)
-		if p := st.runtimePR(excluded); p != nil && p.URL == pr && p.State == "merged" {
-			merged = true
+		if at.Equal(old.CheckedAt) {
+			return st.refreshRuntimeFromProviders(at, in, ""), nil
 		}
-		if r.State == deployNotIn && !merged || r.State == deployUnmerged && (old == nil || old.PR != pr || old.State != deployIn) {
-			return false, nil // an unknown deployment or an ordinary open PR adds no deployment evidence
+		observations := map[string]deployWatch{}
+		maps.Copy(observations, st.Deployments)
+		if st.Deploy != nil {
+			observations[st.Deploy.PR], st.Deploy = *st.Deploy, nil
 		}
-		st.Deploy = &deployWatch{PR: pr, Since: at.UTC(), Hub: r.Hub, State: r.State, Merged: merged, CheckedAt: at.UTC(), Gate: reason}
-		if r.State == deployIn && st.runtimeDeploy(st.runtimePR(excluded)) == st.Deploy && stageIndex(st.Stage) < stageIndex("deploy") {
-			st.Stage = "deploy"
-		}
-		st.refreshRuntimeFromProviders(at, checksReason, brief.CompletionModeNow, false, excluded)
+		observations[pr] = deployWatch{PR: pr, Since: at.UTC(), Hub: r.Hub, State: r.State, Merged: r.mergeKnown(old.Merged), CheckedAt: at.UTC(), Gate: reason}
+		st.Deployments = observations
+		st.refreshRuntimeFromProviders(at, in, pr)
 		return true, nil
 	})
 	return err
@@ -703,74 +680,14 @@ func (s *Service) forge() prForge {
 }
 
 var (
-	errForgeNotFound      = errors.New("not found")
-	errForgeUnprocessable = errors.New("unprocessable entity")
-	errGitHubUnconfigured = errors.New("GitHub authentication unavailable")
+	errForgeNotFound      = githubdiag.ErrNotFound
+	errForgeUnprocessable = githubdiag.ErrUnprocessable
+	errGitHubUnconfigured = githubdiag.ErrUnconfigured
+	hasGitHubCLI          = githubdiag.HasCLI
 )
 
-// connectorNotFound: the connector's error for a 404 or 422 ("GitHub GET <path>: 404 …").
-var connectorNotFound = lazyre.New(`: (404|422)\b`)
-
 func (g githubForge) get(ctx context.Context, path string, out any) error {
-	if g.via != nil {
-		if ok, err := g.via(ctx, path, out); ok {
-			if err != nil {
-				if m := connectorNotFound.FindStringSubmatch(err.Error()); m != nil {
-					if m[1] == "422" {
-						return errForgeUnprocessable
-					}
-					return errForgeNotFound
-				}
-			}
-			return err
-		}
-	}
-	token := ""
-	if g.base == "https://api.github.com" {
-		cli, err := hasGitHubCLI(ctx)
-		if err != nil {
-			return fmt.Errorf("GitHub CLI identification interrupted: %w", err)
-		}
-		if cli {
-			return githubCLIGet(ctx, path, out)
-		}
-		token = strings.TrimSpace(os.Getenv("GH_TOKEN"))
-		if token == "" {
-			token = strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
-		}
-		if token == "" {
-			return fmt.Errorf("%w: authenticated GitHub CLI unavailable and no environment authorization (no anonymous fallback)", errGitHubUnconfigured)
-		}
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.base+path, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "persona-hub")
-	client := g.client
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-		// Environment authorization is only for this host, never a redirected request.
-		authenticated := *client
-		authenticated.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		client = &authenticated
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("GitHub network error: %s", githubDiagnostic(err.Error()))
-	}
-	defer resp.Body.Close()
-	switch {
-	case resp.StatusCode == http.StatusNotFound:
-		// Preserve diagnostics while keeping the compare endpoint's missing-commit semantics.
-		return fmt.Errorf("%w: %w", errForgeNotFound, githubResponseError(resp))
-	case resp.StatusCode == http.StatusUnprocessableEntity:
-		return fmt.Errorf("%w: %w", errForgeUnprocessable, githubResponseError(resp))
-	case resp.StatusCode != http.StatusOK:
-		return githubResponseError(resp)
-	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(out)
+	return githubdiag.Get(ctx, g.base, g.client, g.via, path, out)
 }
 
 func (g githubForge) IsPR(ctx context.Context, repo string, number int) (bool, error) {

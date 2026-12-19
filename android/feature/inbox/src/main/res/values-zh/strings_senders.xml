@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inbox_sender_label">发送身份</string>
+    <string name="inbox_sender_loading">正在加载发送身份…</string>
+    <string name="inbox_sender_unavailable">不可用</string>
+    <string name="inbox_sender_option_unavailable_reason">%1$s：%2$s</string>
+    <string name="inbox_sender_unavailable_choose">此发送身份当前不可用，请在下方改选其他发送身份。</string>
+    <string name="inbox_sender_unavailable_reason">%1$s — 请在下方改选其他发送身份。</string>
+    <string name="inbox_sender_none_available">当前没有可用的发送身份。</string>
+    <string name="inbox_sender_pick_prompt">请先选择发送身份，再发送。</string>
+    <string name="inbox_sender_personal_hint">这会代你发送消息或回复。</string>
+    <string name="inbox_sender_refreshed_notice">发送身份已变更或不可用，已刷新列表，请重新选择后再发送。</string>
+    <string name="inbox_sender_scope_owner_dm">本人 1:1 私聊</string>
+    <string name="inbox_sender_scope_bot_dm">机器人私聊</string>
+    <string name="inbox_sender_scope_group">群聊</string>
+</resources>

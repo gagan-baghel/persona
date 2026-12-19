@@ -1,0 +1,8 @@
+{
+  "command_cut": "The start of the command isn't shown. These are its last lines:",
+  "held_header": "Waiting for your review",
+  "held_title": "{from} sent a message, and the Claude on the computer held it",
+  "held_title_unknown": "The Claude on the computer held a message",
+  "held_deliver": "Deliver",
+  "held_deny": "Don't deliver"
+}

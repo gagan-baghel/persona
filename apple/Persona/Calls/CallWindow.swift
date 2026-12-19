@@ -6,7 +6,8 @@ import UIKit
 // screen and the bar back to a minimised call live in a window of their own above the app's, so both are there on every
 // page and over every sheet, full-screen cover and the + panel, and opening the call screen dismisses nothing the owner
 // was doing (it comes over it, and Minimize goes back to it). The window takes touches only where it shows something:
-// the whole screen for the call screen and a refusal's alert, the bar alone while minimised, none otherwise.
+// the whole screen for the call screen and a refusal's alert (or the hub's speech setup steps, #23926), the bar alone
+// while minimised, none otherwise.
 
 /// What the call's window shows.
 nonisolated enum CallWindowMode: Equatable, Sendable {
@@ -15,7 +16,8 @@ nonisolated enum CallWindowMode: Equatable, Sendable {
     case bar
     /// The call screen over everything.
     case screen
-    /// Why a call to Persona could not be placed (the voice alert), over everything.
+    /// Why a call to Persona could not be placed (the voice alert, or the hub's speech setup steps when it has no voice
+    /// service but offers one, #23926), over everything.
     case refusal
 
     /// What the window shows, from the call manager's state: the call screen while it is presented (not under an
@@ -370,6 +372,13 @@ struct CallWindowRoot: View {
         .animation(reduceMotion ? Theme.Motion.state : Theme.Motion.callScreen, value: mode)
         .voiceUnavailableAlert(Binding(get: { mode == .refusal ? calls.refusal : nil }, set: { if $0 == nil { calls.refusal = nil } }),
                                model: model)
+        // A call refused for want of a voice service the hub offers (#23926): its steps, the composer phone icon's sheet.
+        .sheet(item: Binding(get: { mode == .refusal ? calls.speechSetup : nil }, set: { if $0 == nil { calls.speechSetup = nil } })) { setup in
+            SpeechSetupSheet(offer: setup.offer, setUp: { typed in
+                guard let api = model.api(setup.group) else { return }
+                try await VoiceSupport.shared.setUpCalls(key: typed, api: api)
+            }) {}
+        }
         .modifier(CoverLook(model: model))
         .environment(model)
     }
@@ -404,8 +413,8 @@ private struct CallWindowHook: UIViewRepresentable {
 }
 
 /// The call to Persona's page and the bar back to it, in the call's own window over the app (`CallWindow`), and why a
-/// call could not be placed (`PersonaCalls.refusal`); the page shown again when the app comes back to the front with the
-/// call on. It reads only `PersonaCalls`, which makes no system call manager until a call needs one (#9264). An answered
+/// call could not be placed (`PersonaCalls.refusal`, or the hub's steps, `speechSetup`); the page shown again when the
+/// app comes back to the front with the call on. It reads only `PersonaCalls`, which makes no system call manager until a call needs one (#9264). An answered
 /// urgent call's page goes over the app instead (`urgentCallCover`): the call to Persona is on hold meanwhile, and its
 /// page comes back after.
 struct PersonaCallCover: ViewModifier {
@@ -419,7 +428,8 @@ struct PersonaCallCover: ViewModifier {
         content
             .background {
                 CallWindowHook(mode: CallWindowMode.make(presented: calls.presented, owner: calls.ownerCall,
-                                                         refusal: calls.refusal != nil, urgentUp: urgent.session != nil,
+                                                         refusal: calls.refusal != nil || calls.speechSetup != nil,
+                                                         urgentUp: urgent.session != nil,
                                                          voiceAway: calls.awayVoiceChat != nil))
             }
             .onChange(of: scenePhase) { _, phase in

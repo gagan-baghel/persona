@@ -1,0 +1,12 @@
+{
+  "heading": "Source sync",
+  "behind": "{source} is behind. Open {repair} ({entry}).",
+  "reconnect": "Reconnect {source} in {repair} ({entry}).",
+  "mail": "Mail",
+  "lark": "Lark sync",
+  "subscription": "A subscription",
+  "connector": "A connected source",
+  "inbox_settings": "Settings › Inbox Sources",
+  "lark_settings": "Settings › Connectors › Lark bot",
+  "mail_settings": "Settings › Connectors › Mail"
+}

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_running_speed_rate">%1$s tok/s</string>
+    <string name="chat_running_speed_unit">tok/s</string>
+    <string name="chat_running_speed_pill_timed">%1$s · %2$s tok/s</string>
+    <string name="chat_running_speed_pill_a11y">Token generation speed: %1$s tok/s. Tap for details.</string>
+    <string name="chat_running_speed_sheet_title">Generation speed</string>
+    <string name="chat_running_speed_latest">Latest</string>
+    <string name="chat_running_speed_latest_turn">Latest turn</string>
+    <string name="chat_running_speed_average">Average</string>
+    <string name="chat_running_speed_output">Output</string>
+    <string name="chat_running_speed_peak">Peak</string>
+    <string name="chat_running_speed_duration">Duration</string>
+    <string name="chat_running_speed_tokens">%1$s tok</string>
+    <string name="chat_running_speed_recent_turns">Recent turns</string>
+    <string name="chat_running_speed_turn_label">Turn %1$d</string>
+    <string name="chat_running_speed_turn_meta">%1$s tok · %2$s</string>
+    <string name="chat_running_speed_chart_a11y">Token generation speed history chart</string>
+    <string name="chat_running_speed_unavailable">—</string>
+</resources>

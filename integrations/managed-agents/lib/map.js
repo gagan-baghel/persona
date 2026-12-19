@@ -159,7 +159,7 @@ export function pendingAsks(events, { questionTools, planTools }) {
       else if (ev.type === 'session.status_idle') blocking = new Set()
       break
     }
-    if (ev?.type === 'user.interrupt') {
+    if (ev?.type === 'user.interrupt' || ev?.type === 'session.status_terminated') {
       blocking = new Set()
       break
     }
@@ -184,12 +184,17 @@ export function cardOf(ask) {
   const ev = ask.event
   const input = inputOf(ev.input)
   if (ask.kind === 'question') {
-    const questions = (Array.isArray(input.questions) ? input.questions : [input]).map((q) => ({
-      question: String(q.question ?? ''),
-      header: typeof q.header === 'string' ? q.header : undefined,
-      multi_select: q.multiSelect === true || q.multi_select === true,
-      options: (Array.isArray(q.options) ? q.options : []).map((o) => (typeof o === 'string' ? { label: o } : { label: String(o.label ?? ''), description: typeof o.description === 'string' ? o.description : undefined })),
-    })).filter((q) => q.question)
+    const questions = (Array.isArray(input.questions) ? input.questions : [input])
+      .filter((q) => q && typeof q === 'object' && !Array.isArray(q))
+      .map((q) => ({
+        question: String(q.question ?? ''),
+        header: typeof q.header === 'string' ? q.header : undefined,
+        multi_select: q.multiSelect === true || q.multi_select === true,
+        options: (Array.isArray(q.options) ? q.options : [])
+          .filter((o) => typeof o === 'string' || (o && typeof o === 'object' && !Array.isArray(o)))
+          .map((o) => (typeof o === 'string' ? { label: o } : { label: String(o.label ?? ''), description: typeof o.description === 'string' ? o.description : undefined })),
+      }))
+      .filter((q) => q.question)
     return { kind: 'question', tool_name: 'AskUserQuestion', tool_use_id: ev.id, questions }
   }
   if (ask.kind === 'plan') {
@@ -213,7 +218,7 @@ export function answerOf(ask, res) {
   }
   let payload
   if (ask.kind === 'question') {
-    if (!res.answers || typeof res.answers !== 'object') return undefined
+    if (!res.answers || typeof res.answers !== 'object' || Array.isArray(res.answers)) return undefined
     payload = { answers: res.answers }
   } else {
     if (res.approve === true) payload = { decision: 'approved', executionMode: res.mode ?? null, feedback: res.feedback ?? null }

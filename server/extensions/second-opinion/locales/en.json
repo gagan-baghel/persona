@@ -1,0 +1,9 @@
+{
+  "name": "Plan & decision second opinion",
+  "description": "Get an independent review of a plan or a pending decision.",
+  "mcp_tools": {
+    "secondopinion_review": {
+      "description": "Request an independent, tool-free second opinion on a task plan or pending owner decision using the configured review.plan model. Advisory only (never auto-approves). Accepts kind 'plan' (with plan_id) or 'decision' (with todo_id); optional context_files requires a git worktree session and an allowlisted repo for the configured provider."
+    }
+  }
+}

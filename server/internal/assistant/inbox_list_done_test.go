@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -128,12 +130,12 @@ func TestInboxListCarriesWhatWasJustDone(t *testing.T) {
 	now := time.Now()
 	items := cappedItems(now)
 	h := memoInbox(t, items)
-	h.inbox.mu.Lock()
-	h.inbox.items["mail:open-2"].UpdatedAt = now.Add(-6 * 24 * time.Hour)
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items["mail:open-2"].UpdatedAt = now.Add(-6 * 24 * time.Hour)
+	h.Service.inbox.mu.Unlock()
 	before, _ := getInbox(t, h, "")
 	first := listIDs(t, before)
-	if _, err := h.setInboxDone(context.Background(), "mail:open-2", true, false); err != nil {
+	if _, err := h.Service.setInboxDone(context.Background(), "mail:open-2", true, false); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := getInbox(t, h, "")
@@ -264,14 +266,14 @@ func TestInboxFoldersCountTheWindow(t *testing.T) {
 	}
 	h := memoInbox(t, items)
 	listed := 0
-	for _, it := range h.inboxList(false) {
+	for _, it := range h.Service.inboxList(false) {
 		if it.Folder == "work" {
 			listed++
 		}
 	}
-	h.inbox.mu.Lock()
-	folders := h.inbox.folders(false)
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	folders := h.Service.inbox.folders(false)
+	h.Service.inbox.mu.Unlock()
 	// two open items and inboxListDone+20 done within the window (mail:aged is past it); the list has the newest
 	// inboxListDone of the done ones
 	if len(folders) != 1 || folders[0].Count != 2+inboxListDone+20 || folders[0].Open != 2 || listed != 2+inboxListDone {

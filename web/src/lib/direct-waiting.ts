@@ -1,3 +1,4 @@
+import { needsAnswer } from "./format";
 import { decisionDismissed, reviewState } from "./supervision";
 import { decisionLaterKey, openSupervisorNeedsUser, type NeedsYouItem } from "./assistant-entries";
 import { decisionKey } from "./decision-pager";
@@ -15,10 +16,19 @@ function hasEscalationContext(ix: Interaction): boolean {
  *  `delegate` context). Unescalated Agent plan/permission approvals and terminal dialogs, and cards still held by a
  *  supervisor (`delegating`), stay out. */
 export function directUserInteraction(ix: Interaction): boolean {
-  return !ix.delegating && (
+  return needsAnswer(ix) && !ix.delegating && (
+    // An unattributed, non-mirror card has no asking session and is owned by the person at the hub.
+    (!ix.session_id && !ix.mirror_of) ||
     ix.kind === "question" ||
     ix.kind === "elicitation" ||
-    (ix.kind === "permission" && ix.owner_proposal === true) ||
+    (ix.kind === "permission" && (
+      ix.owner_proposal === true ||
+      ix.detachable === true ||
+      Boolean(ix.decision_class?.trim()) ||
+      ix.outward_write === true ||
+      ix.secret === true ||
+      Boolean(ix.fields?.length)
+    )) ||
     hasEscalationContext(ix)
   );
 }
@@ -58,6 +68,7 @@ export function directUserWaiting(items: NeedsYouItem[], deferred: Record<string
     // still needs its owner's explicit Send authorization.
     if (item.kind === "plan") { out.push(item); continue; }
     if (item.kind === "message") { out.push(item); continue; }
+    // A sessionless owner card follows the same asks projection as other owner decisions (D20).
     // a to-do the hub sent a view of is the owner's exactly when the hub counts it in needs_you (assistant-entries
     // already left out a step its parent carries): the tray, the To-dos badge and the hub say one number
     // A closed task is never an open request, even if its cached hub view or cards still say Needs you. A failed start
@@ -113,4 +124,10 @@ export function takeDirectWaitingRequest(conversation: string): boolean {
   if (requested !== conversation) return false;
   requested = "";
   return true;
+}
+
+/** Opens the In progress tray over this conversation's composer (the Today card's "N tasks in progress", S16): the one
+ *  way to the list of running work. */
+export function requestRunningTray(conversation: string): void {
+  window.dispatchEvent(new CustomEvent("persona:task-running", { detail: conversation }));
 }

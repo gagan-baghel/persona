@@ -79,9 +79,8 @@ import java.io.File
 /**
  * Persona's conversation with a queue (#4339 C6, iOS QueueStrip in a Persona chat), on the real page: the user's two
  * messages, then one relayed from another conversation (`queued_relayed`), under the In progress entry and right above
- * the composer, folded, opened and with Send Now at one press on Glass; Brief and Board draw it as
- * their Agent chat's strip (always open, with Send Now on the title line, #20048). Then the same page with nothing queued, which every style draws
- * as before. Every style, light and dark (`build/assistant-queue-shots/`, or `-Dpersona.shots=<dir>`).
+ * the composer, folded, opened and with Send Now at one press across Glass, Brief, and Board (#20048). Then the same
+ * page with nothing queued, which every style draws as before. Every style, light and dark (`build/assistant-queue-shots/`, or `-Dpersona.shots=<dir>`).
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -254,8 +253,8 @@ class AssistantQueueShotsTest {
         }
     }
 
-    // Persona messages with photos (the paths this phone sent in the words, as its composer writes them): on Glass a row says how
-    // many, "N images" under its words, iOS's count; Brief and Board keep the mark among the words.
+    // Persona messages with photos (the paths this phone sent in the words, as its composer writes them): every style
+    // shows how many photos a row carries ("N images" under its words, matching iOS).
     private val withPhotos = JsonCodec.decodeFromString<Session>("""{"machine_id":"computer-a","session_id":"main","title":"Persona",
         "assistant":true,"status":"working","state":"working","queued":["Look at these two screens for the rollout\n\n<attached_images>\n/tmp/shot-a.jpg\n/tmp/shot-b.jpg\n</attached_images>",
         "Please look at the image\n\n<attached_images>\n/tmp/shot-c.jpg\n</attached_images>","Check the flight times for Friday too"]}""")
@@ -272,8 +271,8 @@ class AssistantQueueShotsTest {
                 rule.onAllNodesWithContentDescription("queued · Persona", substring = true)[0].performClick(); settle()
             }
             shot("queue-photos-${s.name.lowercase()}-${if (d) "dark" else "light"}")
-            rule.onAllNodesWithText("2 images").assertCountEquals(if (s == AppStyle.Glass) 1 else 0)
-            rule.onAllNodesWithText("1 image").assertCountEquals(if (s == AppStyle.Glass) 1 else 0)
+            rule.onAllNodesWithText("2 images").assertCountEquals(1)
+            rule.onAllNodesWithText("1 image").assertCountEquals(1)
             rule.onAllNodesWithContentDescription("queued · Persona", substring = true).fetchSemanticsNodes().firstOrNull()?.let {
                 rule.onAllNodesWithContentDescription("queued · Persona", substring = true)[0].performClick(); settle()
             }

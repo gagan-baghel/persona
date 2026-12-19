@@ -98,7 +98,7 @@ object CodeSyntax {
 
     /** The colour a [Kind] is drawn in, from the palette's roles (no colours of its own: they follow the style and theme). */
     fun color(kind: Kind, palette: PersonaPalette): Color = when (kind) {
-        Kind.Keyword -> palette.accent
+        Kind.Keyword -> palette.link
         Kind.String -> palette.diffAdd
         Kind.Number -> palette.cautionText
         Kind.Comment -> palette.ink3

@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, useSyncExternalStore } from "react";
-import { currentRoster, managerHostMatch, managerOf, subscribeRoster } from "../../lib/managers";
+import { currentRoster, managerHostMachine, managerOf, subscribeRoster } from "../../lib/managers";
 import { getState, subscribe } from "../../lib/store";
 import type { Machine } from "../../lib/types";
 
@@ -17,13 +17,7 @@ function assistantUpdate(mid: string, manager: string | undefined) {
   const owner = managerOf(roster, manager ?? computer?.manager ?? roster?.default ?? "");
   if (!owner || owner.installing) return undefined;
   const pending = owner.pending_restart ? "pending_restart" : undefined;
-  let legacyHost: Machine | undefined;
-  for (const machine of machines) {
-    const match = managerHostMatch(owner, machine);
-    if (match === "uid") return deployPhase(machine) ?? pending;
-    if (match === "host") legacyHost ??= machine;
-  }
-  return deployPhase(legacyHost) ?? pending;
+  return deployPhase(managerHostMachine(owner, machines)) ?? pending;
 }
 
 function subscribeUpdate(listener: () => void) {

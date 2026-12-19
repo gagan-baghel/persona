@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -50,18 +52,18 @@ func TestInboxLarkDuplicateListDetailAndReply(t *testing.T) {
 			first, second = second, first
 		}
 		h := memoInbox(t, nil)
-		h.inbox.mu.Lock()
-		h.inbox.items[first.ID] = first
-		h.inbox.mu.Unlock()
+		h.Service.inbox.mu.Lock()
+		h.Service.inbox.items[first.ID] = first
+		h.Service.inbox.mu.Unlock()
 		cliReply := &larkDuplicateReplyRecorder{id: cli.Source}
 		otherReply := &larkDuplicateReplyRecorder{id: other.Source}
 		h.addConnector(cliReply, false)
 		h.addConnector(otherReply, true)
 
 		before := getSince(t, h, "0", true)
-		h.inbox.mu.Lock()
-		h.inbox.items[second.ID] = second
-		h.inbox.mu.Unlock()
+		h.Service.inbox.mu.Lock()
+		h.Service.inbox.items[second.ID] = second
+		h.Service.inbox.mu.Unlock()
 		after := getSince(t, h, before.Cursor, true)
 		if rows := byID(t, after.Items); len(rows) != 1 || !strings.Contains(rows[other.ID], cli.ID) {
 			t.Fatalf("second arrival did not produce a single survivor with a link: %v", rows)
@@ -69,7 +71,7 @@ func TestInboxLarkDuplicateListDetailAndReply(t *testing.T) {
 		if !reverse && (len(after.Removed) != 1 || after.Removed[0].ID != cli.ID) {
 			t.Fatalf("delta did not remove CLI copy: %+v", after.Removed)
 		}
-		if rows := h.inboxList(true); len(rows) != 1 || rows[0].ID != other.ID {
+		if rows := h.Service.inboxList(true); len(rows) != 1 || rows[0].ID != other.ID {
 			t.Fatalf("non-memo list did not select the same row: %+v", rows)
 		}
 		code, detail := inboxCall(t, h.routes(), http.MethodGet, "/api/v1/inbox/"+other.ID, "")
@@ -134,11 +136,11 @@ func TestInboxLarkDuplicateLeavesUncertainPairsVisible(t *testing.T) {
 			cli, other := pairedLarkMentions()
 			items := append([]*InboxItem{cli, other}, test.change(cli, other)...)
 			h := memoInbox(t, nil)
-			h.inbox.mu.Lock()
+			h.Service.inbox.mu.Lock()
 			for _, it := range items {
-				h.inbox.items[it.ID] = it
+				h.Service.inbox.items[it.ID] = it
 			}
-			h.inbox.mu.Unlock()
+			h.Service.inbox.mu.Unlock()
 			if rows := getSince(t, h, "0", true).Items; len(rows) != len(items) {
 				t.Fatalf("uncertain pair hidden: got %d rows, want %d", len(rows), len(items))
 			}

@@ -16,7 +16,7 @@ import { SESSIONS_AGENTS_ONLY_FEATURE } from "../lib/runtime-list";
 import { STATE_LABEL } from "../lib/state-labels";
 import { connect, reset } from "../lib/store";
 import type { Interaction, Session } from "../lib/types";
-import { AgentsList, SessionRow } from "./Sidebar";
+import { AgentsList, SessionRow } from "./shell/navigation/Sidebar";
 import { SidebarRowHoverHost } from "./SidebarRowHover";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -166,7 +166,7 @@ describe("sidebar row status dot with supervisor-held cards (#13931)", () => {
     expect(rowDotState("held-only")).toBe("working");
     expect(rowDotShape("held-only")).toBe("arc");
     expect(rowLink("held-only")?.textContent).not.toContain("Do you want to proceed?");
-    expect(rowLink("held-only")?.querySelector(".text-attention")).toBeNull();
+    expect(rowLink("held-only")?.querySelector(".text-status-needs-ink")).toBeNull();
     expect(await hoverLine("held-only")).not.toContain("Do you want to proceed?");
   });
 
@@ -178,7 +178,7 @@ describe("sidebar row status dot with supervisor-held cards (#13931)", () => {
 
     expect(rowDotState("parent-held")).toBe("working");
     expect(rowDotShape("parent-held")).toBe("arc");
-    expect(rowLink("parent-held")?.querySelector(".text-attention")).toBeNull();
+    expect(rowLink("parent-held")?.querySelector(".text-status-needs-ink")).toBeNull();
     expect(await hoverLine("parent-held")).not.toContain("Do you want to proceed?");
   });
 
@@ -194,8 +194,8 @@ describe("sidebar row status dot with supervisor-held cards (#13931)", () => {
 
     expect(rowDotState("mixed")).toBe("needs_you");
     expect(rowDotShape("mixed")).toBe("alert");
-    const badge = rowLink("mixed")?.querySelector(".rounded-full.text-attention");
-    expect(badge?.textContent).toBe("1");
+    const badge = rowLink("mixed")?.querySelector(".rounded-full.text-status-needs-ink");
+    expect(badge?.querySelector("[aria-hidden='true']")?.textContent).toBe("1");
     const lineText = await hoverLine("mixed");
     expect(lineText).toContain("Run git status");
     expect(lineText).not.toContain("Do you want to proceed?");
@@ -220,12 +220,12 @@ describe("sidebar row status dot with supervisor-held cards (#13931)", () => {
 
     expect(rowDotState("mine")).toBe("needs_you");
     expect(rowDotShape("mine")).toBe("alert");
-    expect(rowLink("mine")?.querySelector(".rounded-full.text-attention")?.textContent).toBe("1");
+    expect(rowLink("mine")?.querySelector(".rounded-full.text-status-needs-ink [aria-hidden='true']")?.textContent).toBe("1");
 
     // A delegating question is the assistant's own look (lib/delegate.ts), not supervisor-held.
     expect(rowDotState("asking")).toBe("needs_you");
     expect(rowDotShape("asking")).toBe("alert");
-    expect(rowLink("asking")?.querySelector(".rounded-full.text-attention")?.textContent).toBe("1");
+    expect(rowLink("asking")?.querySelector(".rounded-full.text-status-needs-ink [aria-hidden='true']")?.textContent).toBe("1");
 
     expect(rowDotState("bare")).toBe("needs_you");
     expect(rowDotShape("bare")).toBe("alert");

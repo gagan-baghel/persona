@@ -13,6 +13,6 @@
   "value_not_choice": "の選択肢にありません",
   "value_too_long": "が長すぎます",
   "use_widget": "ウィジェットは /api/v1/extensions/{id}/-/widget/{ui} で描画します",
-  "widget_unsupported": "このハブでは拡張機能のウィジェットを描画できません：{err}",
-  "result_unsupported": "このハブでは拡張機能の結果を描画できません：{err}"
+  "widget_unsupported": "この Persona サーバーでは拡張機能のウィジェットを描画できません：{err}",
+  "result_unsupported": "この Persona サーバーでは拡張機能の結果を描画できません：{err}"
 }

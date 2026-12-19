@@ -1,0 +1,54 @@
+# The knowledge base tools' mappings (internal/assistant/kbtools, #7891): kb_search, kb_list, kb_get and kb_update,
+# the tools on the assistant's own knowledge base (prompts/mcp/kb): their arguments, their rules and what the model
+# reads. Replay it from server/ on the commit before the move, after its preparation commit (toolKB, prefix,
+# recordingsAt and recordingLines leave tools_apps.go for kbtools.go, and profileSkip leaves outward_reader.go for it;
+# kb_list's rank, with its Chinese label, stays in tools_apps.go as kbListRank):
+#   go run ./scripts/assistant_extract -export-members -set kbtools.go -field zzkbtools \
+#     -to internal/assistant/kbtools \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/kbtools.map rewrite
+# It runs without -tests: the root's kb tool tests run the tools through a whole Service (the tool dispatch, the
+# knowledge component, the meeting rooms, the minutes' and recaps' to-dos) and stay with the root's names.
+# The rewrite moves the file (git mv), turns s.lang and s.location into the base's Lang and Location, the Service
+# members below into Host methods, isOutwardReader and kbListRank into Host calls, and exports toolKB as Tool. Then
+# the hand edits, which the move's commit lists:
+# - fleet_events.go and tools.go come back from the commit before the move (open PRs hold both): they keep calling
+#   toolKB, which the root keeps as a one-line forwarder.
+# - The generated zzkbtools_wire.go goes into tools_apps.go, beside kbListRank (a file of its own would add one to the
+#   root's source files): toolKB, which makes the component at each call (it holds no state, so the Service gains no
+#   field), and the adapter kbToolsHost with the Service in a field. The adapter answers Lang and Location itself,
+#   Knowledge with the knowledge component's open knowledge base, CheckWrite with tools.go's kbWriteCheckOf over
+#   kbUpdateText (the conversation's check of what kb_update writes, one question for the two root functions), and
+#   ListRank with kbListRank.
+# - kbtools/host.go is by hand: the package doc, the layer, a Host that names platform.Base's Lang and Location rather
+#   than embedding the base, Component and New.
+# - kbtools/kbtools.go: c.host.Knowledge().Get(ctx) becomes c.host.Knowledge(ctx), the write check
+#   c.host.CheckWrite(ctx, args), profileSkip a method (it asks the Host who reads); Tool's doc comment, and the file's
+#   comment names the knowledge component.
+# - kbtools/hooks.go has RecordingsAtForTest, the recordings at a calendar item, for the root's
+#   recording_integration_test.go, which called recordingsAt on the Service.
+# - kbtools/kbtools_test.go tests the four tools on a fake Host over a knowledge base of its own; the root's
+#   TestKBProjectTreeTools (kb_tools_test.go) moves into it.
+# - Comments that named the root's kb tools: kb_tools_test.go, knowledge/kb_tree_test.go,
+#   modules/recording/fakehub_test.go, and docs/plans/plan-kb-recording-port.md.
+#
+# What stays in the root, and why: toolKB (tools_apps.go), the name tools.go, fleet_events.go and the root's tests
+# call; kbListRank and orDash (tools_apps.go): the rank's Chinese label is counted in that file by the i18n baseline,
+# and ask_withdraw.go calls orDash; the write check (tools.go's withKBWriteCheck, kbWriteCheckOf, kbUpdateText), which
+# tools.go's dispatch sets; and the kb tool tests that run through the whole Service (kb_tools_test.go,
+# tools_apps_test.go, kb_day_test.go, kb_minutes_test.go, minutes_days_test.go, memory_entity_test.go,
+# recording_integration_test.go).
+
+# The Service members the component reaches through its Host. lang and location come from platform.map's base lines;
+# the Host names them itself rather than embedding platform.Base. The knowledge field becomes Knowledge by hand (the
+# open knowledge base, not the component).
+host knowledge Knowledge
+host minutesActionLines MinutesActionLines
+host recapActionLines RecapActionLines
+
+# Root objects the component asks its Host for. kbWriteCheckOf and kbUpdateText (tools.go) become one question,
+# CheckWrite, by hand.
+ident isOutwardReader c.host.OutwardReader
+ident kbListRank c.host.ListRank
+
+# What the rest of the package uses of the set.
+export toolKB Tool

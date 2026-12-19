@@ -18,7 +18,7 @@ import persona.core.designsystem.failureReasonText
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
-import kotlin.math.abs
+import kotlin.math.roundToLong
 import kotlin.math.roundToInt
 
 /** "Quota" on a launcher's page: the hub's last answer, a read in flight, or why it could not be read. */
@@ -75,34 +75,18 @@ internal object QuotaText {
         else -> Tone.Neutral
     }
 
-    /** Units of 10^4 and 10^8 in Chinese and Japanese (their numbers group by 10⁴), 12K and 340M otherwise. */
-    fun count(res: Resources, v: Double): String {
-        fun short(x: Double) = String.format(Locale.ROOT, "%.1f", x).removeSuffix(".0")
-        val language = res.configuration.locales[0].language
-        return if (language == "zh" || language == "ja") when {
-            abs(v) >= 1e8 -> res.getString(R.string.settings_src_quota_count_1e8, short(v / 1e8))
-            abs(v) >= 1e4 -> res.getString(R.string.settings_src_quota_count_1e4, short(v / 1e4))
-            else -> String.format(Locale.ROOT, "%.0f", v)
-        } else when {
-            abs(v) >= 1e9 -> res.getString(R.string.settings_src_quota_count_1e9, short(v / 1e9))
-            abs(v) >= 1e6 -> res.getString(R.string.settings_src_quota_count_1e6, short(v / 1e6))
-            abs(v) >= 1e4 -> res.getString(R.string.settings_src_quota_count_1e3, short(v / 1e3))
-            else -> String.format(Locale.ROOT, "%.0f", v)
-        }
-    }
-
     fun money(v: Double): String = if (v >= 100) String.format(Locale.ROOT, "%.0f", v) else String.format(Locale.ROOT, "%.2f", v)
 
-    /** "64% used", "6401 / 10K", "$496 / $800", "Used up". */
+    /** "64% used", "6.4K / 10K", "$496 / $800", "Used up". */
     fun amount(res: Resources, w: QuotaWindow): String {
         if (w.exhausted && (w.usedRatio ?: 1.0) >= 1) return res.getString(R.string.settings_src_quota_used_up)
         val used = w.used
         val limit = w.limit
         if (used != null && limit != null) when (w.unit) {
             "usd" -> return "$${money(used)} / $${money(limit)}"
-            "tokens" -> return res.getString(R.string.settings_src_quota_tokens, count(res, used), count(res, limit))
-            "requests" -> return res.getString(R.string.settings_src_quota_requests, count(res, used), count(res, limit))
-            "credits" -> return "${count(res, used)} / ${count(res, limit)}"
+            "tokens" -> return res.getString(R.string.settings_src_quota_tokens, persona.core.contracts.TokenFormat.count(used.roundToLong()), persona.core.contracts.TokenFormat.count(limit.roundToLong()))
+            "requests" -> return res.getString(R.string.settings_src_quota_requests, persona.core.contracts.TokenFormat.count(used.roundToLong()), persona.core.contracts.TokenFormat.count(limit.roundToLong()))
+            "credits" -> return "${persona.core.contracts.TokenFormat.count(used.roundToLong())} / ${persona.core.contracts.TokenFormat.count(limit.roundToLong())}"
         }
         return w.usedRatio?.let { res.getString(R.string.settings_src_quota_used_percent, percent(it)) } ?: "—"
     }
@@ -112,7 +96,7 @@ internal object QuotaText {
 
     fun usage(res: Resources, u: QuotaUsage): String =
         res.getQuantityString(R.plurals.settings_src_quota_usage, u.requests.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-            count(res, u.requests.toDouble()), count(res, u.tokens.toDouble())) + (u.costUsd?.let { " · $${money(it)}" } ?: "")
+            persona.core.contracts.TokenFormat.count(u.requests), persona.core.contracts.TokenFormat.count(u.tokens)) + (u.costUsd?.let { " · $${money(it)}" } ?: "")
 
     /** "Resets Nov 6, 15:00", or "Reset" once it is past; empty when the time does not read. */
     fun reset(res: Resources, iso: String, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): String {

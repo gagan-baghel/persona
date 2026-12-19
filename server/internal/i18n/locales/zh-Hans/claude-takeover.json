@@ -1,0 +1,12 @@
+{
+  "user_only": "只有已登录的设备可以接管 Claude 会话。",
+  "token_required": "请先打开接管确认，再执行接管。",
+  "unsupported": "此 Claude 会话的对话记录或项目目录不可用。",
+  "confirmation_required": "请确认要将此 Claude 会话移到托管终端。",
+  "expired": "接管请求已过期，请重新打开，查看会话的最新状态。",
+  "changed": "原 Claude 会话已发生变化，请重新尝试接管。",
+  "fork_only": "Persona 无法安全接管此会话。你可以分支后继续。",
+  "fork_transcript": "Claude 对话记录不可用。",
+  "fork_project": "Claude 会话的项目目录不可用。",
+  "fork_turn_running": "等这一轮结束后再分支。"
+}

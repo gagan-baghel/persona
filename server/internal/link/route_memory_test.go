@@ -6,9 +6,8 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"net/http/httptest"
+	"net/netip"
 	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"sync/atomic"
@@ -52,7 +51,7 @@ func TestRouteMemoryRestart(t *testing.T) {
 			hub := newSSHTestHub(t, "")
 			var allowDirect atomic.Bool
 			var directAttempts atomic.Int32
-			direct := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			direct := newHandoffServer(t, hub, func(w http.ResponseWriter, r *http.Request) {
 				directAttempts.Add(1)
 				if !allowDirect.Load() {
 					// Simulate a slow direct failure; this delay is the network behavior, not test synchronization.
@@ -67,15 +66,12 @@ func TestRouteMemoryRestart(t *testing.T) {
 					return
 				}
 				hub.srv.Config.Handler.ServeHTTP(w, r)
-			}))
-			t.Cleanup(direct.Close)
-			if pinOf(direct) != hub.pin {
-				t.Fatal("the test's direct and fallback servers must share a pin")
-			}
+			})
+			requireThat(t, pinOf(direct) == hub.pin, "the test's direct and fallback servers must share a pin")
 			cfg := Config{Hub: "hub", Machine: "laptop", Token: "jd_ssh", FP: hub.pin,
 				Endpoints: []Endpoint{{URL: direct.URL, Kind: "name"}}}
 			o := Options{
-				Path:             filepath.Join(t.TempDir(), "link.json"),
+				Path:             newConfigPath(t),
 				DirectRetryEvery: time.Hour,
 				routeAddrs:       routeTestAddresses("192.0.2.5/24", "127.0.0.1/8", "2001:db8::8/64"),
 			}
@@ -91,9 +87,7 @@ func TestRouteMemoryRestart(t *testing.T) {
 				cfg.SSH = &SSH{Server: "user@example.com", Target: hub.target}
 				fallbackAttempts = func() int { return len(ssh.runs()) }
 			}
-			if err := Update(o.Path, func(c *Config) error { *c = cfg; return nil }); err != nil {
-				t.Fatal(err)
-			}
+			saveTestConfig(t, o.Path, cfg)
 			if _, err := os.Stat(RouteHintPath(o.Path)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("new pairing has unexpected route hint (%v)", err)
 			}
@@ -105,11 +99,7 @@ func TestRouteMemoryRestart(t *testing.T) {
 				})
 				// The client reports connected after writing hello. Let the hub finish its hello responses before
 				// the test stops the run or triggers another connection.
-				select {
-				case <-hub.links:
-				case <-time.After(5 * time.Second):
-					t.Fatal("hub did not finish accepting the link")
-				}
+				receiveWithin(t, hub.links, 5*time.Second, "hub did not finish accepting the link")
 				return st
 			}
 			checkRoute := func(phase, got, want string, direct, fallback int) {
@@ -125,21 +115,15 @@ func TestRouteMemoryRestart(t *testing.T) {
 			checkRoute("cold start", cold.Kind, kind, 1, 1)
 			stop()
 			info, err := os.Stat(RouteHintPath(o.Path))
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			// Windows does not report Unix permission bits through FileMode.
 			if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 				t.Fatalf("cache permissions %o, want 0600", info.Mode().Perm())
 			}
 			saved, err := os.ReadFile(RouteHintPath(o.Path))
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			for _, value := range []string{cfg.Token, proxySecret, proxyUser, "example.com", "192.0.2.5", "2001:db8::8"} {
-				if bytes.Contains(saved, []byte(value)) {
-					t.Fatal("route hint contains raw pairing, proxy, tunnel or address data")
-				}
+				requireThat(t, !bytes.Contains(saved, []byte(value)), "route hint contains raw pairing, proxy, tunnel or address data")
 			}
 
 			// Address order, duplicates, loopback and IPv6 privacy address rotation do not change the network.
@@ -163,9 +147,7 @@ func TestRouteMemoryRestart(t *testing.T) {
 
 			o.DirectRetryEvery = 50 * time.Millisecond
 			statuses, stop = startRouteMemoryRun(t, o)
-			if got := connected(statuses, "").Kind; got != kind {
-				t.Fatalf("before enabling direct, got %s, want %s", got, kind)
-			}
+			requireEqual(t, connected(statuses, "").Kind, kind)
 			allowDirect.Store(true)
 			connected(statuses, "name")
 			stop()
@@ -202,36 +184,27 @@ func TestRouteMemoryInvalidation(t *testing.T) {
 			m.addresses = routeTestAddresses("192.0.2.5/24", "2001:db8:1::8/64")
 		}},
 		{"missing file", func(t *testing.T, m *routeMemory, _ *Config) {
-			if err := os.Remove(RouteHintPath(m.path)); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, os.Remove(RouteHintPath(m.path)))
 		}},
 		{"corrupt file", func(t *testing.T, m *routeMemory, _ *Config) {
-			if err := os.WriteFile(RouteHintPath(m.path), []byte("{"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, os.WriteFile(RouteHintPath(m.path), []byte("{"), 0o600))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := Config{Hub: "hub", Machine: "laptop", Token: "original-token", Trust: TrustSystem,
 				Endpoints: []Endpoint{{URL: "https://hub.example.com"}}, SSH: &SSH{Server: "user@example.com"}}
-			path := filepath.Join(t.TempDir(), "link.json")
-			if err := Update(path, func(f *Config) error { *f = c; return nil }); err != nil {
-				t.Fatal(err)
-			}
+			path := newConfigPath(t)
+			saveTestConfig(t, path, c)
 			before := routeMemory{path: path, addresses: addresses}
 			before.beforeDial(&c)
 			before.connected(KindSSH)
-			if h := readRouteHint(path); h.Kind != KindSSH {
-				t.Fatalf("saved %q, want ssh", h.Kind)
-			}
+			requireEqual(t, readRouteHint(path).Kind, KindSSH)
 
 			after := routeMemory{path: path, addresses: addresses}
 			tc.change(t, &after, &c)
 			last := after.beforeDial(&c)
-			if got := routeOrder(&c, true, last); last != "" || !slices.Equal(got, []string{"", KindProxy, KindSSH}) {
-				t.Fatalf("invalidated hint %q produced routing order %v", last, got)
-			}
+			got := routeOrder(&c, true, last)
+			requireThat(t, last == "" && slices.Equal(got, []string{"", KindProxy, KindSSH}), "invalidated hint %q produced routing order %v", last, got)
 			if _, err := os.Stat(RouteHintPath(path)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("invalidated cache was left on disk (%v)", err)
 			}
@@ -242,16 +215,14 @@ func TestRouteMemoryInvalidation(t *testing.T) {
 func TestRouteMemoryNetworkChange(t *testing.T) {
 	c, path := seedRouteMemory(t)
 	m := routeMemory{path: path, addresses: routeTestAddresses("192.0.2.5/24", "2001:db8::8/64")}
-	if got := m.beforeDial(&c); got != KindSSH {
-		t.Fatalf("first dial: got %q, want ssh", got)
-	}
+	requireEqual(t, m.beforeDial(&c), KindSSH)
 	m.addresses = routeTestAddresses("192.0.2.5/24", "2001:db8::9/64")
-	m.networkChanged()
+	new(link).localGone(&m)
 	if got := m.beforeDial(&c); got != KindSSH || readRouteHint(path).Kind != KindSSH {
 		t.Fatalf("rotating IPv6 on the same prefix lost the hint: got %q, want ssh", got)
 	}
 	m.addresses = routeTestAddresses("192.0.2.5/24", "2001:db8:1::9/64")
-	m.networkChanged()
+	new(link).localGone(&m)
 	if got := m.hint.Kind; got != "" || readRouteHint(path).Kind != "" {
 		t.Fatalf("a different prefix kept the hint: got %q, want no hint", got)
 	}
@@ -266,26 +237,19 @@ func TestRouteMemoryUnknownNetwork(t *testing.T) {
 			c, path := seedRouteMemory(t)
 			known := routeTestAddresses("192.0.2.5/24", "2001:db8::9/64")
 			m := routeMemory{path: path, addresses: unknown}
-			if got := m.beforeDial(&c); got != "" {
-				t.Fatalf("used %q on an unknown network", got)
-			}
-			if saved := readRouteHint(path).Kind; saved != KindSSH {
-				t.Fatalf("unknown network discarded the saved hint: got %q, want ssh", saved)
-			}
+			requireEqual(t, m.beforeDial(&c), "")
+			saved := readRouteHint(path).Kind
+			requireThat(t, saved == KindSSH, "unknown network discarded the saved hint: got %q, want ssh", saved)
 			// A fallback that connects before the network is known must not overwrite the verified hint.
 			m.connected(KindProxy)
-			m.networkChanged()
+			new(link).localGone(&m)
 			m.addresses = known
-			if got := m.beforeDial(&c); got != KindSSH {
-				t.Fatalf("network returned: got %q, want ssh", got)
-			}
+			requireEqual(t, m.beforeDial(&c), KindSSH)
 			m.addresses = unknown
 			m.connected(KindSSH) // temporarily unknown when a dial that started on a known network succeeds
-			m.networkChanged()
+			new(link).localGone(&m)
 			m.addresses = known
-			if got := m.beforeDial(&c); got != KindSSH {
-				t.Fatalf("transient lookup failure: got %q, want ssh", got)
-			}
+			requireEqual(t, m.beforeDial(&c), KindSSH)
 			m.addresses = unknown
 			c.Token = "new-token"
 			if got := m.beforeDial(&c); got != "" || readRouteHint(path).Kind != "" {
@@ -298,16 +262,13 @@ func TestRouteMemoryUnknownNetwork(t *testing.T) {
 func seedRouteMemory(t *testing.T) (Config, string) {
 	t.Helper()
 	c := Config{Hub: "hub", Machine: "laptop", Token: "original-token", Trust: TrustSystem}
-	path := filepath.Join(t.TempDir(), "link.json")
-	if err := Update(path, func(f *Config) error { *f = c; return nil }); err != nil {
-		t.Fatal(err)
-	}
+	path := newConfigPath(t)
+	saveTestConfig(t, path, c)
 	m := routeMemory{path: path, addresses: routeTestAddresses("192.0.2.5/24", "2001:db8::8/64")}
 	m.beforeDial(&c)
 	m.connected(KindSSH)
-	if got := readRouteHint(path).Kind; got != KindSSH {
-		t.Fatalf("seeded hint %q, want ssh", got)
-	}
+	got := readRouteHint(path).Kind
+	requireThat(t, got == KindSSH, "seeded hint %q, want ssh", got)
 	return c, path
 }
 
@@ -317,25 +278,40 @@ func TestRouteMemoryKeepsSSHOnlyOrder(t *testing.T) {
 		if always {
 			c.Endpoints = []Endpoint{{URL: "https://hub.example.com"}}
 		}
-		if got := routeOrder(c, true, KindProxy); !slices.Equal(got, []string{KindSSH}) {
-			t.Errorf("SSH-only routing order %v with Always=%v", got, always)
-		}
+		got := routeOrder(c, true, KindProxy)
+		checkThat(t, slices.Equal(got, []string{KindSSH}), "SSH-only routing order %v with Always=%v", got, always)
 	}
 }
 
 func TestRouteMemoryDoesNotSaveOldPairing(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "link.json")
+	path := newConfigPath(t)
 	c := Config{Hub: "hub", Machine: "laptop", Token: "old-token", Trust: TrustSystem}
-	if err := Update(path, func(f *Config) error { *f = c; return nil }); err != nil {
-		t.Fatal(err)
-	}
+	saveTestConfig(t, path, c)
 	m := routeMemory{path: path, addresses: routeTestAddresses("192.0.2.5/24")}
 	m.beforeDial(&c)
-	if err := Update(path, func(f *Config) error { f.Token = "new-token"; return nil }); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, Update(path, func(f *Config) error { f.Token = "new-token"; return nil }))
 	m.connected(KindSSH)
 	if _, err := os.Stat(RouteHintPath(path)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("found a route hint for the old pairing (%v)", err)
 	}
+}
+
+// A saved route uses the textual IP/CIDR encoding that earlier connectors hashed.
+// Include IPv4-mapped addresses and invalid masks in the differential corpus.
+func TestInterfaceIPMatchesSavedSnapshots(t *testing.T) {
+	for _, raw := range []string{"192.0.2.4", "::ffff:192.0.2.4", "2001:db8::7", "::1"} {
+		for _, mask := range []net.IPMask{nil, net.CIDRMask(24, 32), net.CIDRMask(64, 128), net.CIDRMask(128, 128), {255, 0, 255, 0}} {
+			a := &net.IPNet{IP: net.ParseIP(raw), Mask: mask}
+			legacy, _ := netip.ParsePrefix(a.String())
+			if got, want := interfaceIP(a), legacy.Addr().Unmap(); got != want {
+				t.Fatalf("%v: %v, want %v", a, got, want)
+			}
+		}
+	}
+}
+
+func TestRouteNetworkKeepsLegacyFingerprint(t *testing.T) {
+	addresses := routeTestAddresses("2001:db8:f::2/64", "192.0.2.5/24", "2001:db8:10::1/64", "2001:db8:f::7/64", "127.0.0.1/8")
+	want := routeFingerprint([]string{"192.0.2.5", "2001:db8:10::/64", "2001:db8:f::/64"})
+	requireEqual(t, routeNetwork(addresses()), want)
 }

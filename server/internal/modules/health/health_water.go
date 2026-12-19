@@ -124,9 +124,8 @@ func (s *Service) prepareWaterReminderLocked(ctx context.Context, now time.Time)
 		return nil, err
 	}
 	loc := s.healthIntakeLocation(ctx)
-	local := now.In(loc)
-	day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
-	rows, err := st.HealthIntakeRange(ctx, day, day.AddDate(0, 0, 1))
+	from, to := intakeDayRange(now, loc, 1)
+	rows, err := st.HealthIntakeRange(ctx, from, to)
 	if err != nil {
 		return nil, err
 	}

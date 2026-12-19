@@ -16,5 +16,6 @@
   "undo_pick": "Undo pick",
   "provider_gone": "This provider isn't on this computer anymore",
   "pick_dropped": "{launcher} can't run Persona chats, so this chat is back on the default",
+  "draft_launcher_unavailable": "{launcher} can’t run the selected model. Choose another model to send your message.",
   "restore_last_good": "Restore last working setup"
 }

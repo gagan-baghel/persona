@@ -15,8 +15,18 @@
   "banner_behind_other": "後ろに {count} 件が並んでいて、自動で送られます。",
   "banner_queued_one": "{count} 件のメッセージが順番待ちで、自動で送られます。",
   "banner_queued_other": "{count} 件のメッセージが順番待ちで、自動で送られます。",
-  "banner_expired_one": "{count} 件のメッセージは時間内に配信確認が届かず、送信キューから外しました。後のメッセージは通常どおり送られます。届いている可能性があるので、会話を確認してから再送するか無視してください。",
-  "banner_expired_other": "{count} 件のメッセージは時間内に配信確認が届かず、送信キューから外しました。後のメッセージは通常どおり送られます。届いている可能性があるので、会話を確認してから1件ずつ再送するか無視してください。",
-  "banner_expired_more_one": "ほかに {count} 件。上のメッセージに表示しています。",
-  "banner_expired_more_other": "ほかに {count} 件。上のメッセージに表示しています。"
+  "banner_expired_one": "{count} 件のメッセージが届いたか確認できませんでした。新しいメッセージは送れます。再送する前に上の会話をご確認ください。",
+  "banner_expired_other": "{count} 件のメッセージが届いたか確認できませんでした。新しいメッセージは送れます。再送する前に上の会話をご確認ください。",
+  "queued_default": "送信待ち",
+  "background_tasks_fallback_one": "バックグラウンドタスク {count} 件が実行中（{tasks}）— 終了すると自動で送信されます",
+  "background_tasks_fallback_other": "バックグラウンドタスク {count} 件が実行中（{tasks}）— 終了すると自動で送信されます",
+  "background_tasks_fallback_no_desc_one": "バックグラウンドタスク {count} 件が実行中 — 終了すると自動で送信されます",
+  "background_tasks_fallback_no_desc_other": "バックグラウンドタスク {count} 件が実行中 — 終了すると自動で送信されます",
+  "stop_background_and_send": "バックグラウンドタスクを停止して送信",
+  "send_now": "今すぐ送信",
+  "confirm_send_now_title": "このメッセージを今すぐ送信しますか？",
+  "confirm_send_now_body": "現在のターンを先に中断し（実行中のコマンドも停止します）、その後すぐにこのメッセージを送信します。",
+  "confirm_send_now_label": "中断して送信",
+  "wait_activity": "{activity}（{duration}）",
+  "waited": "{duration}待機中"
 }

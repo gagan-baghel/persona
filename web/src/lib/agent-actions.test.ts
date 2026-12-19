@@ -6,6 +6,7 @@ vi.mock("../ui/atoms", () => ({ toast: vi.fn() }));
 
 import { flipMute, flipPin, interruptAgent } from "./agent-actions";
 import { chooseManager, pinManager } from "./manager-choice";
+import { SESSIONS_LOOKUP_FEATURE } from "./runtime-list";
 import { getState, refresh, reset } from "./store";
 import type { Session } from "./types";
 
@@ -40,6 +41,24 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   reset();
+});
+
+it("asks the hub to stop without a session lookup preflight, and returns its settled answer", async () => {
+  const calls: string[] = [];
+  let answer!: (body: unknown) => void;
+  vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+    const path = url.replace(/^.*\/api\/v1/, "").split("?")[0]!;
+    calls.push(`${init?.method ?? "GET"} ${path}`);
+    if (!path.endsWith("/interrupt")) return Promise.resolve(new Response("{}", { status: 200 }));
+    return new Promise<Response>((resolve) => { answer = (body) => resolve(new Response(JSON.stringify(body), { status: 200 })); });
+  }));
+  // The lookup feature is on, as it was when interruptAgent read GET /sessions before the stop.
+  Object.assign(getState(), { features: [SESSIONS_LOOKUP_FEATURE] });
+  const pending = interruptAgent("m", "a");
+  await settle();
+  expect(calls).toEqual(["POST /sessions/m/a/interrupt"]);
+  answer({ ok: true, settled: true });
+  await expect(pending).resolves.toEqual({ ok: true, settled: true });
 });
 
 it("shares a pending interrupt for one Agent, delivers its failure to both callers and permits a retry", async () => {

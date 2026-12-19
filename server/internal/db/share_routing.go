@@ -46,6 +46,27 @@ func (d *DB) ShareRouting(ctx context.Context, issuer, machine, manager string) 
 	})
 	return route, err
 }
+
+// EnsureManagerShareHandle ensures a registered manager has a permanent active
+// 16-byte capability routing handle even when it currently owns no machines.
+func (d *DB) EnsureManagerShareHandle(ctx context.Context, manager string) ([]byte, error) {
+	var out []byte
+	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		var id string
+		if err := tx.QueryRow(ctx, `SELECT id FROM bus_identities WHERE id=$1 AND role='manager' FOR SHARE`, manager).Scan(&id); err != nil {
+			return err
+		}
+		handle := make([]byte, 16)
+		if _, err := rand.Read(handle); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO share_manager_routes(manager_id,routing_handle) VALUES($1,$2) ON CONFLICT(manager_id) WHERE retired_at IS NULL DO NOTHING`, manager, handle); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `SELECT routing_handle FROM share_manager_routes WHERE manager_id=$1 AND retired_at IS NULL`, manager).Scan(&out)
+	})
+	return out, err
+}
 func (d *DB) RetireShareMachine(ctx context.Context, issuer, machine string) error {
 	_, err := d.pool.Exec(ctx, `UPDATE share_machine_authorities SET retired_at=now() WHERE issuer=$1 AND machine_id=$2 AND retired_at IS NULL`, issuer, machine)
 	return err

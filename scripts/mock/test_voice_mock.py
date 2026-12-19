@@ -17,6 +17,7 @@ import unittest
 from unittest import mock
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+import mock_process
 
 HUB = Path(__file__).with_name("mock_hub.py")
 TARGET = {"machine_id": "macbook", "session_id": "a1f3c2d4-0000-4000-8000-000000000001"}
@@ -119,12 +120,7 @@ class VoiceMockTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls.process.terminate()
-        try:
-            cls.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            cls.process.kill()
-            cls.process.wait(timeout=5)
+        mock_process.stop(cls.process)
         cls.log.close()
 
     def get(self, path):
@@ -330,6 +326,200 @@ class VoiceMockTests(unittest.TestCase):
             ws.send({"type": "text", "text": "顺便看下 lint"})
             ws.until(lambda f: f["type"] == "transcript" and f["text"] == "顺便看下 lint", timeout=5)
         finally:
+            ws.close()
+
+    def test_avatar_is_offered_only_when_switched_on(self):
+        # #29298: off by default (every other test sees the call as before); on, a start that offers H.264 and Opus gets
+        # `avatar` in ready, its states, the voice as Opus frames, and pictures on the video socket once viewed.
+        offer = {"video": ["h264"], "audio": ["opus"]}
+        ws = Socket(self.port, "/api/v1/extensions/voice/ws")
+        try:
+            ws.send({"type": "start", "protocol": 2, "target": TARGET, "surface": "call", "avatar": offer})
+            self.assertNotIn("avatar", ws.until(lambda f: f["type"] == "ready")[-1]["features"])
+        finally:
+            ws.close()
+        self.assertEqual(self.get("/mock/voice2")["starts"][-1]["avatar"], offer)
+        try:
+            self.assertEqual(self.get("/mock/voice2?avatar=on")["avatar_mode"], "on")
+            ws = Socket(self.port, "/api/v1/extensions/voice/ws")
+            try:  # an app that does not offer it still gets none
+                ws.send({"type": "start", "protocol": 2, "target": TARGET})
+                self.assertNotIn("avatar", ws.until(lambda f: f["type"] == "ready")[-1]["features"])
+            finally:
+                ws.close()
+            self.avatar_call(offer)
+            # a session that failed before ready: off with its reason, the voice as PCM with its type byte
+            self.get("/mock/voice2?avatar=failed&avatar_video=on")
+            ws = Socket(self.port, "/api/v1/extensions/voice/ws")
+            try:
+                ws.send({"type": "start", "protocol": 2, "target": TARGET, "surface": "call", "avatar": offer})
+                ready = ws.until(lambda f: f["type"] == "ready")[-1]
+                self.assertIn("avatar", ready["features"])
+                self.assertEqual((ready["avatar"]["state"], ready["avatar"]["reason"]), ("off", "create_failed"))
+                self.assertEqual(ws.until_binary(timeout=5)[0], 0x01)
+            finally:
+                ws.close()
+        finally:
+            self.get("/mock/voice2?avatar=off&avatar_video=on&avatar_pause=500")
+
+    def avatar_call(self, offer):
+        ws = Socket(self.port, "/api/v1/extensions/voice/ws")
+        video = None
+        try:
+            ws.send({"type": "start", "protocol": 2, "target": TARGET, "surface": "call", "avatar": offer})
+            ready = ws.until(lambda f: f["type"] == "ready")[-1]
+            self.assertIn("avatar", ready["features"])
+            self.assertEqual(ready["avatar"]["state"], "starting")
+            token = ready["avatar"]["token"]
+            self.assertRegex(token, r"^[0-9a-f]{32}$")
+            ws.until(lambda f: f["type"] == "avatar" and f["state"] == "live")
+            self.assertEqual(self.status("/api/v1/extensions/voice/avatar/ws?call=" + "0" * 32),
+                             (404, {"code": "avatar_not_found", "error": "no call with that avatar token"}))
+            # `token` is the hub's own auth, removed before an extension sees the query: never what the socket reads
+            self.assertEqual(self.status("/api/v1/extensions/voice/avatar/ws?token=" + token)[0], 404)
+            video = Socket(self.port, "/api/v1/extensions/voice/avatar/ws?call=" + token)
+            self.assertEqual(video.status, 101)
+            ws.send({"type": "avatar_view", "on": True})
+            # the first picture is a keyframe (idle, or the voice's first reply at this pace), its parameter sets first
+            op, first = video.frame()
+            self.assertEqual((op, first[0], first[1] & 1), (2, 0x11, 1))
+            self.assertEqual((first[14:18], first[18] & 0x1F), (b"\x00\x00\x00\x01", 7), "SPS first")
+            # the voice speaks (pace 0.1: 0.36 s after ready): Opus frames on /ws, speech pictures with its gen
+            opus = ws.until_binary(timeout=5)
+            self.assertEqual(opus[0], 0x02)
+            spoken, opus_pts = struct.unpack(">IQ", opus[1:13])
+            self.assertGreater(spoken, 0)
+            deadline, frame = time.monotonic() + 5, first
+            while struct.unpack(">I", frame[2:6])[0] != spoken:
+                self.assertLess(time.monotonic(), deadline, "no speech picture")
+                op, frame = video.frame()
+            self.assertEqual(frame[1] & 1, 1, "a reply's pictures start at a keyframe")
+            # one timeline: the reply's first voice comes after its leading silence (300 ms), its pictures from the start
+            self.assertLess(abs(opus_pts - struct.unpack(">Q", frame[6:14])[0] - 300_000), 100_000, "one timeline")
+            ws.send({"type": "interrupt"})
+            clear = ws.until(lambda f: f["type"] == "clear", timeout=5)[-1]
+            self.assertEqual(clear["gen"], spoken)
+            # what was already on its way, the cut reply's tail, then idle pictures again
+            gens, deadline = [], time.monotonic() + 5
+            while 0 not in gens and time.monotonic() < deadline:
+                op, frame = video.frame()
+                gens.append(struct.unpack(">I", frame[2:6])[0])
+            self.assertIn(0, gens, "idle pictures after the clear: %s" % gens)
+            self.assertEqual(frame[1] & 1, 1, "the idle pictures after the tail start at a keyframe")
+            # the tail lasts until the avatar answered the clear (200 ms here) and 300 ms after: a dozen pictures
+            self.assertGreaterEqual(gens.count(spoken), 8, "the cut reply's tail: %s" % gens)
+            ws.send({"type": "avatar_view", "on": False})
+            deadline = time.monotonic() + 5
+            log = self.get("/mock/voice2")
+            while log["avatar_views"][-2:] != [True, False] and time.monotonic() < deadline:
+                time.sleep(0.02)
+                log = self.get("/mock/voice2")
+            self.assertEqual(log["avatar_views"][-2:], [True, False])
+            self.assertGreaterEqual(log["avatar_sockets"], 1)
+            self.assertEqual(log["avatar_clears"][-1], spoken)
+            self.assertGreaterEqual(log["avatar_sent"]["stale"], 1)
+            # viewed again: a new run; a reply the avatar did not answer in time comes as PCM with its type byte, and
+            # idle pictures go on (gen 0)
+            ws.send({"type": "avatar_view", "on": True})
+            sent = self.get("/mock/voice2?avatar_reply=pcm")["avatar_sent"]
+            deadline = time.monotonic() + 5
+            while True:
+                kind, data = ws.frame()
+                if kind == 2 and data[0] == 0x01:
+                    break
+                self.assertLess(time.monotonic(), deadline, "no PCM reply")
+            self.assertEqual(len(data), 961)
+            self.assertEqual(struct.unpack(">I", video.frame()[1][2:6])[0], 0)
+            self.get("/mock/voice2?avatar_reply=off")
+            # a reply whose start went but whose avatar audio never comes: its pictures carry its gen and no Opus
+            # comes; then PCM inside that same reply (no second start), and the pictures go on with gen 0
+            self.get("/mock/voice2?avatar_reply=late")
+            ws.until(lambda f: f["type"] == "reply" and f["state"] == "start", timeout=5)
+            deadline, late = time.monotonic() + 5, 0
+            while late == 0:
+                late = struct.unpack(">I", video.frame()[1][2:6])[0]
+                self.assertLess(time.monotonic(), deadline, "no picture with the late reply's gen")
+            self.assertGreater(late, spoken)
+            deadline, starts = time.monotonic() + 5, 0
+            while True:
+                kind, data = ws.frame()
+                if kind == 1:
+                    edge = json.loads(data)
+                    starts += edge["type"] == "reply" and edge.get("state") == "start"
+                self.assertFalse(kind == 2 and data[0] == 0x02, "Opus of a reply the avatar does not answer")
+                if kind == 2 and data[0] == 0x01:
+                    break
+                self.assertLess(time.monotonic(), deadline, "no PCM inside the late reply")
+            self.assertEqual(starts, 0, "a second reply start")
+            deadline = time.monotonic() + 5
+            while struct.unpack(">I", video.frame()[1][2:6])[0] != 0:
+                self.assertLess(time.monotonic(), deadline, "the late reply's gen stayed on the pictures")
+            self.get("/mock/voice2?avatar_reply=off")
+            ws.until(lambda f: f["type"] == "reply" and f["state"] == "end", timeout=5)
+            self.assertGreater(self.get("/mock/voice2")["avatar_sent"]["late"], 0)
+            # the clear's answer: a reply begun before it waits for it; with none in 2 s it comes as PCM, in reply
+            # frames of its own
+            self.get("/mock/voice2?avatar_answer=none&avatar_reply=on")
+            ws.until(lambda f: f["type"] == "reply" and f["state"] == "start", timeout=5)
+            ws.send({"type": "interrupt"})
+            ws.until(lambda f: f["type"] == "clear", timeout=5)
+            cut_at = time.monotonic()
+            self.get("/mock/voice2?avatar_reply=on")
+            ws.until(lambda f: f["type"] == "reply" and f["state"] == "start", timeout=5)
+            self.assertGreater(time.monotonic() - cut_at, 1.5, "the reply did not wait for the clear's answer")
+            self.assertEqual(ws.until_binary(timeout=5)[0], 0x01, "no answer: the waiting reply as PCM")
+            self.get("/mock/voice2?avatar_reply=off&avatar_answer=200")
+            ws.until(lambda f: f["type"] == "reply" and f["state"] == "end", timeout=5)
+            # a packet lost: the run ends, the next picture is a keyframe
+            self.get("/mock/voice2?avatar_loss=1")
+            kind, frame = video.frame()
+            while frame[1] & 1 == 0:  # what was on its way before the loss
+                kind, frame = video.frame()
+            self.assertEqual(frame[1] & 1, 1)
+            self.assertGreater(self.get("/mock/voice2")["avatar_sent"]["pcm"], sent["pcm"])
+            # a pause between words (Opus DTX): no packets for 500 ms inside the reply, its times jumping by as much
+            self.get("/mock/voice2?avatar_reply=on")
+            ws.until(lambda f: f["type"] == "reply" and f["state"] == "start", timeout=5)
+            last, jump, deadline = None, 0, time.monotonic() + 5
+            while jump < 400_000:
+                self.assertLess(time.monotonic(), deadline, "no pause in the reply's voice")
+                kind, data = ws.frame()
+                if kind == 2 and data[0] == 0x02:
+                    pts = struct.unpack(">Q", data[5:13])[0]
+                    if last is not None:
+                        jump = pts - last
+                    last = pts
+            self.assertAlmostEqual(jump, 520_000, delta=40_000)
+            self.get("/mock/voice2?avatar_reply=off")
+            ws.until(lambda f: f["type"] == "reply" and f["state"] == "end", timeout=5)
+            # a longer pause on demand, and the hub says while the reply is in it
+            self.assertEqual(self.get("/mock/voice2?avatar_pause=1500&avatar_reply=on")["avatar_pause"], 1500)
+            ws.until(lambda f: f["type"] == "reply" and f["state"] == "start", timeout=5)
+            deadline = time.monotonic() + 5
+            while not self.get("/mock/voice2")["avatar_pausing"]:
+                self.assertLess(time.monotonic(), deadline, "never in its pause")
+                time.sleep(0.05)
+            last, jump, deadline = None, 0, time.monotonic() + 5
+            while jump < 1_000_000:
+                self.assertLess(time.monotonic(), deadline, "no long pause in the reply's voice")
+                kind, data = ws.frame()
+                if kind == 2 and data[0] == 0x02:
+                    pts = struct.unpack(">Q", data[5:13])[0]
+                    if last is not None:
+                        jump = pts - last
+                    last = pts
+            self.assertAlmostEqual(jump, 1_520_000, delta=40_000)
+            self.assertFalse(self.get("/mock/voice2")["avatar_pausing"])
+            self.get("/mock/voice2?avatar_reply=off&avatar_pause=500")
+            ws.until(lambda f: f["type"] == "reply" and f["state"] == "end", timeout=5)
+            # the avatar leaves: off (lost)
+            self.get("/mock/voice2?avatar_state=lost")
+            ws.until(lambda f: f["type"] == "avatar" and f["state"] == "off" and f.get("reason") == "lost")
+            # pictures stop on demand, the socket stays
+            self.assertEqual(self.get("/mock/voice2?avatar_video=stop")["avatar_video"], "stop")
+        finally:
+            if video is not None:
+                video.close()
             ws.close()
 
     def test_conversation_turns_working_and_frames_are_counted(self):

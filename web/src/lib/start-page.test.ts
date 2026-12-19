@@ -2,19 +2,27 @@
 // Where the app opens (#9071, lib/start-page.ts): the main chat by default; the start page the user chose at an opening
 // of the root address only; the hub's choice read at the hello and followed on its pushes; a choice kept here handed
 // to a hub that has none; a hub without the route leaving the choice in this browser.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OverviewEntry } from "./overview-cards";
+import type { SidebarPrefs } from "./sidebar-pages";
 
 // start-page listens to two event types. The mock below keeps that boundary without rebuilding store's entire module
 // graph on every simulated reload; the rest of start-page, sidebar-pages and overview-cards stays real.
 const hubListeners = vi.hoisted(() => new Map<string, Set<(msg: Record<string, unknown>) => void>>());
+let features: string[] = [];
 vi.mock("./store", () => ({
+  getState: () => ({ features }),
   onHubEvent: (type: string, listener: (msg: Record<string, unknown>) => void) => {
     if (!hubListeners.has(type)) hubListeners.set(type, new Set());
     hubListeners.get(type)!.add(listener);
     return () => void hubListeners.get(type)?.delete(listener);
   },
   useStore: (select: (state: { conn: string; features: string[] }) => unknown) => select({ conn: "online", features: [] }),
+  // the sidebar's placements (#29316) load ui-placements-client, which subscribes to these when it loads; no test sends one
+  onUIPlacementMessage: () => () => {},
+  onAppSocket: () => () => {},
 }));
 // The modules each test loads afresh (load(), the Settings row's), transformed and evaluated while the file is
 // collected, outside the test timeout (as highlight-lazy.test.tsx, #4955). Each test still resets and runs them again;
@@ -48,7 +56,7 @@ class Socket {
 
 const TODAY = "p:example-today/today";
 // what the made-up hub keeps: undefined until something is stored; "missing" for a hub without the route
-let hub: { start?: string; pages?: unknown; overview?: unknown } | "missing";
+let hub: { start?: string; pages?: unknown; overview?: unknown; sidebar_omitted?: unknown } | "missing";
 let puts: unknown[];
 
 beforeEach(() => {
@@ -91,7 +99,8 @@ async function load(stored?: string) {
   if (stored !== undefined) localStorage.setItem("persona.startPage", stored);
   const page = await import("./start-page");
   const hello = async (extra: Record<string, unknown> = {}) => {
-    const message = { type: "hello", features: [], ...extra };
+    features = Array.isArray(extra.features) ? extra.features : [];
+    const message = { type: "hello", features, ...extra };
     new Socket("ws://test");
     hubListeners.get("hello")?.forEach((listener) => listener(message));
     await flush();
@@ -239,6 +248,117 @@ describe("the hub's choice", () => {
     const next = await load();
     next.openStartPage();
     expect(location.pathname).toBe("/extension/example-today/today");
+  });
+});
+
+describe("sidebar entry visibility", () => {
+  const capable = { features: ["navigation_sidebar_visibility_v1"] };
+
+  it("keeps placement, start and browser-only choices independent of the hub mask across pushes and reloads", async () => {
+    const pages = { order: ["inbox"], shown: ["inbox"], hidden: ["kb"], future: { mode: 2 } };
+    hub = { start: "inbox", pages, sidebar_omitted: ["inbox", "settings", "knowledge", "kb", "schedules", "token_usage", TODAY, "future", null, ""] };
+    const client = await load();
+    const { getSidebarOmitted, getSidebarPrefs, setPageShown } = await import("./sidebar-pages");
+    const { setNavPageHidden, getHiddenNavPages } = await import("./sidebar-display");
+    setNavPageHidden("home", true);
+    await client.hello(capable);
+    expect([...getSidebarOmitted()]).toEqual(["inbox", "kb", "routines", "machines", TODAY, "future"]);
+    expect(getSidebarPrefs()).toEqual(pages);
+    client.openStartPage();
+    expect(location.pathname).toBe("/inbox");
+    Socket.last.push({ type: "navigation", sidebar_omitted: ["home", "inbox"] });
+    Socket.last.push({ type: "navigation", pages });
+    expect([...getSidebarOmitted()]).toEqual(["home", "inbox"]);
+    setPageShown("todos", true);
+    await flush();
+    expect(puts).toEqual([{ pages: { ...pages, shown: ["inbox", "todos"] } }]);
+    expect([...getSidebarOmitted()]).toEqual(["home", "inbox"]);
+    expect([...getHiddenNavPages()]).toEqual(["home"]);
+    client.store.disconnect();
+    vi.resetModules();
+    const next = await load();
+    const reloaded = await import("./sidebar-pages");
+    expect([...reloaded.getSidebarOmitted()]).toEqual(["home", "inbox"]);
+    await next.hello({ ...capable, resumed: true });
+    Socket.last.push({ type: "navigation", sidebar_omitted: [] });
+    expect(reloaded.getSidebarOmitted().size).toBe(0);
+    expect(location.pathname).toBe("/inbox");
+    expect([...getHiddenNavPages()]).toEqual(["home"]);
+  });
+
+  it("does not let an earlier read overwrite an omission-only push or carry it into another login", async () => {
+    const client = await load();
+    const { getSidebarOmitted, getSidebarPrefs } = await import("./sidebar-pages");
+    let answer!: (response: Response) => void;
+    vi.mocked(fetch).mockReturnValueOnce(new Promise<Response>((resolve) => { answer = resolve; }));
+    await client.hello(capable);
+    Socket.last.push({ type: "navigation", sidebar_omitted: ["inbox"] });
+    answer(Response.json({ pages: { hidden: ["inbox"] }, sidebar_omitted: [] }));
+    await flush();
+    expect([...getSidebarOmitted()]).toEqual(["inbox"]);
+    expect(getSidebarPrefs().hidden).toEqual(["inbox"]);
+    localStorage.setItem("persona.token", "other-token");
+    Socket.last.push({ type: "navigation", sidebar_omitted: ["kb"] });
+    expect(getSidebarOmitted().size).toBe(0);
+    await client.hello();
+    expect(getSidebarOmitted().size).toBe(0);
+    expect(puts).toEqual([]);
+  });
+
+  it("negotiates edits, sends only one canonical operation and takes the changed field without a pages write", async () => {
+    const client = await load();
+    const { getSidebarOmitted } = await import("./sidebar-pages");
+    await client.hello({ features: ["navigation_tabs"] });
+    expect(client.hasSidebarVisibility(features)).toBe(false);
+    expect(await client.patchSidebarVisibility("omit_page", "inbox")).toBe("unsupported");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await client.hello({ ...capable, resumed: true });
+    expect(client.hasSidebarVisibility(features)).toBe(true);
+    await expect(client.patchSidebarVisibility("omit_page", "settings")).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const edits: unknown[] = [];
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      expect(new URL(String(url), location.href).pathname).toBe("/api/v1/navigation");
+      expect(init?.method).toBe("PATCH");
+      edits.push(JSON.parse(String(init?.body)));
+      return Response.json({ sidebar_omitted: edits.length === 1 ? ["future", "kb"] : ["future"] });
+    });
+    expect(await client.patchSidebarVisibility("omit_page", "knowledge")).toBe("saved");
+    expect([...getSidebarOmitted()]).toEqual(["future", "kb"]);
+    await client.patchSidebarVisibility("restore_page", "kb");
+    expect([...getSidebarOmitted()]).toEqual(["future"]);
+    expect(edits).toEqual([{ op: "omit_page", page: "kb" }, { op: "restore_page", page: "kb" }]);
+  });
+
+  it("ignores stale PATCH responses, rejects missing receipts and falls back to local-only on a legacy hub", async () => {
+    const client = await load();
+    const { getSidebarOmitted } = await import("./sidebar-pages");
+    const { getHiddenNavPages, setNavPageHidden } = await import("./sidebar-display");
+    setNavPageHidden("home", true);
+    await client.hello(capable);
+    let answer!: (response: Response) => void;
+    vi.mocked(fetch).mockReturnValueOnce(new Promise<Response>((resolve) => { answer = resolve; }));
+    const edit = client.patchSidebarVisibility("omit_page", "kb");
+    Socket.last.push({ type: "navigation", sidebar_omitted: ["kb", "inbox"] });
+    answer(Response.json({ sidebar_omitted: ["kb"] }));
+    await edit;
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ pages: { hidden: [] } }));
+    await expect(client.patchSidebarVisibility("restore_page", "inbox")).rejects.toThrow("sidebar_omitted");
+    expect([...getSidebarOmitted()]).toEqual(["kb", "inbox"]);
+    await client.hello();
+    expect(getSidebarOmitted().size).toBe(0);
+    expect([...getHiddenNavPages()]).toEqual(["home"]);
+    expect(puts).toEqual([]);
+  });
+
+  it.each([409, 403, 503])("propagates a %i without retry, fallback PUT or cache mutation", async (status) => {
+    hub = { sidebar_omitted: ["kb"] };
+    const client = await load();
+    await client.hello(capable);
+    vi.mocked(fetch).mockClear().mockResolvedValueOnce(Response.json({ code: "refused" }, { status }));
+    await expect(client.patchSidebarVisibility("restore_page", "kb")).rejects.toMatchObject({ status, code: "refused" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect([...(await import("./sidebar-pages")).getSidebarOmitted()]).toEqual(["kb"]);
   });
 });
 
@@ -1192,4 +1312,32 @@ describe("Overview's own sections (#10905)", () => {
     expect(hub).toMatchObject({ overview: [{ extension: "example-quota", id: "left", span: "full" }] });
     expect(puts$()).toHaveLength(1);
   });
+});
+
+it("an older reconnect writes navigation leaves and leaves explicit empty phone pins alone", async () => {
+  type Navigation = { pages: SidebarPrefs; overview: OverviewEntry[]; tabs: string[]; start: string };
+  const { input } = (JSON.parse(
+    readFileSync(join(__dirname, "../../../spec/fixtures/ui-placements/activation.json"), "utf8"),
+  ) as { cases: { input: { retired_navigation: Navigation; legacy_write: Pick<Navigation, "pages" | "overview"> } }[] }).cases[0];
+  hub = input.retired_navigation;
+  const page = await load();
+  await page.hello();
+
+  const fetchNavigation = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async () => Response.json({ error: "offline" }, { status: 503 }));
+  const [{ restoreSidebarPrefs }, { saveOverview }] = await Promise.all([import("./sidebar-pages"), import("./overview-cards")]);
+  restoreSidebarPrefs(input.legacy_write.pages);
+  saveOverview(input.legacy_write.overview);
+  await flush();
+
+  vi.mocked(fetch).mockImplementation(fetchNavigation);
+  await page.hello();
+  expect(puts).toEqual(expect.arrayContaining([
+    { pages: input.legacy_write.pages },
+    { overview: input.legacy_write.overview },
+  ]));
+  for (const [url, init] of vi.mocked(fetch).mock.calls) {
+    if (init?.method === "PUT") expect(new URL(String(url), location.href).pathname).toBe("/api/v1/navigation");
+  }
+  expect(hub).toMatchObject({ tabs: [], start: input.retired_navigation.start });
 });

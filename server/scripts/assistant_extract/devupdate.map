@@ -1,0 +1,16 @@
+# The development update's mappings (internal/assistant/devupdate): the loop with which a manager that runs on its
+# own (not the hub's child) follows a development or published build its node received, stages that build's manager
+# program once the manager may stop, and hands the staged image back to main.go for the cutover. The set uses no
+# Service member and no root type but the Idle func type, so it moves as a leaf package with no Host, no component and
+# no Service field. Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -tests -export-members -set development_update.go,development_update_test.go \
+#     -to internal/assistant/devupdate -map scripts/assistant_extract/devupdate.map rewrite
+# Then the hand edits: delete the devupdate/host.go and devupdate_wire.go it writes (a leaf package has neither);
+# rename devupdate/development_update.go to follow.go and development_update_test.go to follow_test.go; give the
+# package its doc and layer and Follow a doc comment; spell the root's Idle in the two signatures as the func type it
+# names, func(context.Context) idleness.Report (idle.go keeps Idle for its other users), and wrap them; keep the test's
+# shard tag; add main_test.go, which gives the moved tests what the root's TestMain gave them (a throw-away HOME and
+# the five minutes per test).
+
+# The one name the root reads the set by (main.go).
+export followDevelopment Follow

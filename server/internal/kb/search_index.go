@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/nwverse/persona/server/internal/kbwire"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -47,9 +48,9 @@ import (
 const (
 	// SearchIndexDir is the index's directory in the data dir. Worked out from the files, so a copy of the data dir
 	// can leave it out (the history import's backups do).
-	SearchIndexDir   = ".search"
+	SearchIndexDir   = kbwire.SearchIndexDir
 	indexManifest    = "manifest.json"
-	indexFormat      = 2
+	indexFormat      = 3
 	indexLogMagic    = "PKBLOG1\n"
 	indexLogMaxEntry = 256 << 20
 )
@@ -459,42 +460,72 @@ func decodeLogEntry(b []byte) (*builtDoc, bool) {
 type searchFilter struct {
 	snap    *searchSnap
 	clauses []gramClause
-	cand    []bitset // per segment: the files that can hold every word
+	cand    []bitset // per segment: the files that can hold the query (all clauses when !any, any clause when any)
+	any     bool
 }
 
-// skip reports whether the file at name (relative to the data dir, with slashes), whose stat is st now, cannot hold
-// every word of the query. False for a file the index did not read as it is now.
+// skip reports whether the file at name (relative to the data dir, with slashes), whose stat is st now, cannot match
+// the query. False for a file the index did not read as it is now.
 func (f *searchFilter) skip(name string, st fileTime) bool {
 	if d := f.snap.log[name]; d != nil {
-		return d.mod == st.mod && d.size == st.size && !keysMay(d.keys, f.clauses)
+		if d.mod != st.mod || d.size != st.size {
+			return false
+		}
+		if f.any {
+			return !keysMayAny(d.keys, f.clauses)
+		}
+		return !keysMay(d.keys, f.clauses)
 	}
 	r, ok := f.snap.where[name]
 	return ok && r.mod == st.mod && r.size == st.size && !f.cand[r.seg].has(r.id)
 }
 
-// keysMay reports whether a file with these keys (sorted) can hold every clause's word.
-func keysMay(keys []uint64, clauses []gramClause) bool {
-	for _, c := range clauses {
-		if len(c.all) == 0 {
-			i := sort.Search(len(keys), func(i int) bool { return keys[i] >= c.lo })
-			if i == len(keys) || keys[i] >= c.hi {
-				return false
-			}
-			continue
-		}
-		for _, k := range c.all {
-			if _, ok := slices.BinarySearch(keys, k); !ok {
-				return false
-			}
+func clauseMay(keys []uint64, c gramClause) bool {
+	if len(c.all) == 0 {
+		i := sort.Search(len(keys), func(i int) bool { return keys[i] >= c.lo })
+		return i < len(keys) && keys[i] < c.hi
+	}
+	for _, k := range c.all {
+		if _, ok := slices.BinarySearch(keys, k); !ok {
+			return false
 		}
 	}
 	return true
+}
+
+// keysMay reports whether a file with these keys (sorted) can hold every clause's word.
+func keysMay(keys []uint64, clauses []gramClause) bool {
+	for _, c := range clauses {
+		if !clauseMay(keys, c) {
+			return false
+		}
+	}
+	return true
+}
+
+// keysMayAny reports whether a file with these keys (sorted) can hold at least one clause's word.
+func keysMayAny(keys []uint64, clauses []gramClause) bool {
+	for _, c := range clauses {
+		if clauseMay(keys, c) {
+			return true
+		}
+	}
+	return false
 }
 
 // filter asks the index the query of words ws (folded, as words returns them). Nil when there is nothing to ask:
 // no index, or one that failed a check just now (broken is set and the caller searches without it). follow as for
 // snapshot.
 func (ix *searchIndex) filter(dir string, ws []string, follow bool) *searchFilter {
+	return ix.filterMode(dir, ws, false, follow)
+}
+
+// filterAny asks the index for files that can hold at least one word in ws (union across clauses).
+func (ix *searchIndex) filterAny(dir string, ws []string, follow bool) *searchFilter {
+	return ix.filterMode(dir, ws, true, follow)
+}
+
+func (ix *searchIndex) filterMode(dir string, ws []string, any, follow bool) *searchFilter {
 	clauses, ok := queryClauses(ws)
 	if !ok {
 		return nil
@@ -504,10 +535,15 @@ func (ix *searchIndex) filter(dir string, ws []string, follow bool) *searchFilte
 		if snap.empty() {
 			return nil
 		}
-		f := &searchFilter{snap: snap, clauses: clauses, cand: make([]bitset, len(snap.segs))}
+		f := &searchFilter{snap: snap, clauses: clauses, cand: make([]bitset, len(snap.segs)), any: any}
 		var err error
 		for i, s := range snap.segs {
-			if f.cand[i], err = s.candidates(clauses); err != nil {
+			if any {
+				f.cand[i], err = s.candidatesAny(clauses)
+			} else {
+				f.cand[i], err = s.candidates(clauses)
+			}
+			if err != nil {
 				break
 			}
 		}
@@ -534,12 +570,21 @@ func (ix *searchIndex) filter(dir string, ws []string, follow bool) *searchFilte
 	return nil
 }
 
-// searchFilter is the index asked the query of ws for this engine's store; nil without one. A damaged index is
+// searchFilter is the index asked the AND query of ws for this engine's store; nil without one. A damaged index is
 // said once, then left alone until the next update builds it again.
 func (e *Engine) searchFilter(ws []string) *searchFilter {
+	return e.searchFilterMode(ws, false)
+}
+
+// searchFilterAny is the index asked the OR (any-term) query of ws for this engine's store; nil without one.
+func (e *Engine) searchFilterAny(ws []string) *searchFilter {
+	return e.searchFilterMode(ws, true)
+}
+
+func (e *Engine) searchFilterMode(ws []string, any bool) *searchFilter {
 	ix := &e.Store.search
 	was := ix.broken.Load()
-	f := ix.filter(e.Store.searchDir(), ws, e.Store.readOnly)
+	f := ix.filterMode(e.Store.searchDir(), ws, any, e.Store.readOnly)
 	if !was && ix.broken.Load() {
 		e.logf("search index: a check failed; searching without it until it is built again")
 	}

@@ -38,6 +38,7 @@ class PersonaApp : Application() {
     @Inject lateinit var capsule: persona.android.capsule.CapsuleRuntime
     /** The widget, the Quick Settings tile and the launcher shortcuts (platform/shortcuts). */
     @Inject lateinit var surfaces: persona.platform.shortcuts.SurfacesRuntime
+    internal val quota by lazy { persona.android.quota.QuotaSync(this) }
     val pairingReady = MutableStateFlow(false)
     val pairingRestoreError = MutableStateFlow(false)
 
@@ -91,11 +92,14 @@ class PersonaApp : Application() {
         persona.core.domain.answer.AnswerAdapters.install(AnswerSelection.choose(this))
         super.onCreate()
         developingPersona.start()
+        persona.platform.phonetools.control.PrivacySafePauseStore.initialize(this)
+        persona.platform.shortcuts.SafePauseWidget.refreshAsync(this)
         // The core modules' words (errors, the data repositories' state) in the shown language (docs/protocol/i18n.md).
         persona.core.contracts.CoreText.words = { it.resolve(this) }
         pairings = PairingStore(this)
         Notify.install(this, connection.events)
         runtime.start()
+        quota.start()
         platform.start()
         surfaces.start()
         capsule.start()
@@ -140,6 +144,7 @@ class PersonaApp : Application() {
                         previousStyleAccent = styleAccent
                         persona.platform.shortcuts.PersonaWidget.refreshAppearance(this@PersonaApp)
                         persona.platform.shortcuts.AskPersonaWidget.refreshAppearance(this@PersonaApp)
+                        persona.platform.shortcuts.SafePauseWidget.refreshAppearance(this@PersonaApp)
                     }
                     persona.platform.shortcuts.MainChatWidget.refreshAppearance(this@PersonaApp)
                 }
@@ -148,7 +153,7 @@ class PersonaApp : Application() {
         // are taken off the event flow first, so the download holds up no other live event (#4038).
         scope.launch {
             connection.events.filter { it is persona.core.contracts.PersonasEvent || it is persona.core.contracts.LookEvent }
-                .buffer(kotlinx.coroutines.channels.Channel.UNLIMITED).collect { event ->
+                .buffer(64).collect { event ->
                     if (event is persona.core.contracts.PersonasEvent) { val _ = runCatching { personas.refresh() } }
                     // Another device chose a look (#3200): this phone shows it too.
                     if (event is persona.core.contracts.LookEvent) { val _ = runCatching { personas.follow(event.id) } }

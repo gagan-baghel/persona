@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_option_preview_show_full">展开全文</string>
+    <string name="chat_option_preview_show_less">收起</string>
+    <string name="chat_option_preview_expanded">已展开</string>
+    <string name="chat_option_preview_collapsed">已收起</string>
+    <string name="chat_option_preview_expand_for">展开全文：%1$s</string>
+    <string name="chat_option_preview_collapse_for">收起：%1$s</string>
+</resources>

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Build persona_core for Android with the pinned NDK's LLVM tools, without cargo-ndk.
 # The raw libraries retain symbols; the packaged copies are stripped and linked for 16 KB pages.
-# PERSONA_ANDROID_CARGO_PROFILE picks the cargo profile (release by default; debug packages use android-dev) and
-# PERSONA_ANDROID_ABIS the ABIs (default "arm64-v8a x86_64").
+# PERSONA_ANDROID_CARGO_PROFILE picks the cargo profile (release by default; debug packages use android-dev),
+# PERSONA_ANDROID_ABIS the ABIs (default "arm64-v8a x86_64") and PERSONA_ANDROID_RUST_TOOLCHAIN the rustup toolchain
+# (default 1.98.0; on Windows without MSVC's linker, 1.98.0-x86_64-pc-windows-gnu, which Gradle picks by itself).
+# Runs on macOS, Linux and, in Git Bash, Windows (docs/android/android.md, "Windows host").
 set -euo pipefail
 
 WORKSPACE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -26,6 +28,13 @@ for abi in "${ABIS[@]}"; do
     *) printf 'Android core build: FAILED (unsupported ABI %s; use arm64-v8a or x86_64)\n' "$abi" >&2; exit 2 ;;
   esac
 done
+case $(uname -s) in
+  MINGW*|MSYS*)
+    # Gradle passes Windows paths (C:\...); the checks and copies below use their Git Bash form.
+    OUTPUT=$(cygpath -u "$OUTPUT"); SYMBOLS=$(cygpath -u "$SYMBOLS"); REPORTS=$(cygpath -u "$REPORTS")
+    CARGO_OUTPUT=$(cygpath -u "$CARGO_OUTPUT")
+    ;;
+esac
 [[ $OUTPUT != "$SYMBOLS" && $OUTPUT != "$REPORTS" && $SYMBOLS != "$REPORTS" ]] || {
   printf 'Android core build: FAILED (jni, symbols and reports need distinct output roots)\n' >&2; exit 2;
 }
@@ -46,21 +55,29 @@ EXPECTED=$(sed -n 's/^Pkg.Revision = //p' "$NDK/source.properties")
   printf 'Android core build: FAILED (the reviewed toolchain is Rust 1.98.0)\n' >&2; exit 2;
 }
 command -v rustup >/dev/null || { printf 'Android core build: FAILED (rustup is required)\n' >&2; exit 2; }
+# The same version on every host; only the host half of the name may differ (its GNU host on Windows without MSVC).
+RUST_TOOLCHAIN=${PERSONA_ANDROID_RUST_TOOLCHAIN:-1.98.0}
+case $RUST_TOOLCHAIN in
+  1.98.0|1.98.0-*) ;;
+  *) printf 'Android core build: FAILED (toolchain %s is not Rust 1.98.0)\n' "$RUST_TOOLCHAIN" >&2; exit 2 ;;
+esac
 for pair in "${PAIRS[@]}"; do
   target=${pair#*:}
-  rustup target list --installed --toolchain 1.98.0 | grep -Fx "$target" >/dev/null ||
-    rustup target add --toolchain 1.98.0 "$target"
+  rustup target list --installed --toolchain "$RUST_TOOLCHAIN" | grep -Fx "$target" >/dev/null ||
+    rustup target add --toolchain "$RUST_TOOLCHAIN" "$target"
 done
 HOST_OS=$(uname -s)
+EXE=
 case "$HOST_OS" in
   Linux) NDK_HOST=linux-x86_64 ;;
   Darwin) NDK_HOST=darwin-x86_64 ;;
+  MINGW*|MSYS*) NDK_HOST=windows-x86_64; EXE=.exe ;;
   *) printf 'Android core build: FAILED (unsupported NDK host OS %s)\n' "$HOST_OS" >&2; exit 2 ;;
 esac
 LLVM=$NDK/toolchains/llvm/prebuilt/$NDK_HOST
 [[ -d $LLVM ]] || { printf 'Android core build: FAILED (NDK %s lacks the %s host tools)\n' "$NDK_VERSION" "$NDK_HOST" >&2; exit 2; }
-READELF=$LLVM/bin/llvm-readelf
-STRIP=$LLVM/bin/llvm-strip
+READELF=$LLVM/bin/llvm-readelf$EXE
+STRIP=$LLVM/bin/llvm-strip$EXE
 [[ -x $READELF && -x $STRIP ]] || { printf 'Android core build: FAILED (NDK LLVM tools are missing)\n' >&2; exit 2; }
 
 mkdir -p "$OUTPUT" "$SYMBOLS" "$REPORTS"
@@ -88,19 +105,32 @@ unset CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER CARGO_TARGET_X86_64_LINUX_ANDROID
 unset CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS
 unset CARGO_TARGET_AARCH64_LINUX_ANDROID_RUNNER CARGO_TARGET_X86_64_LINUX_ANDROID_RUNNER
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$LLVM/bin/aarch64-linux-android30-clang
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR=$LLVM/bin/llvm-ar
-export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$LLVM/bin/x86_64-linux-android30-clang
-export CARGO_TARGET_X86_64_LINUX_ANDROID_AR=$LLVM/bin/llvm-ar
-# Explicitly request 16 KB maximum page size for every linked dependency, not just the final .so.
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS='-Clink-arg=-Wl,-z,max-page-size=16384'
-export CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS='-Clink-arg=-Wl,-z,max-page-size=16384'
+if [[ $NDK_HOST == windows-x86_64 ]]; then
+  # The Windows NDK's <triple>30-clang wrappers are .cmd scripts, which Rust cannot run as a linker: link with clang.exe
+  # and the --target the wrappers add. Cargo is a Windows program, so it gets Windows paths.
+  TOOLS=$(cygpath -m "$LLVM/bin")
+  export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$TOOLS/clang.exe
+  export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR=$TOOLS/llvm-ar.exe
+  export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$TOOLS/clang.exe
+  export CARGO_TARGET_X86_64_LINUX_ANDROID_AR=$TOOLS/llvm-ar.exe
+  # The same 16 KB maximum page size as below.
+  export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS='-Clink-arg=--target=aarch64-linux-android30 -Clink-arg=-Wl,-z,max-page-size=16384'
+  export CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS='-Clink-arg=--target=x86_64-linux-android30 -Clink-arg=-Wl,-z,max-page-size=16384'
+else
+  export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$LLVM/bin/aarch64-linux-android30-clang
+  export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR=$LLVM/bin/llvm-ar
+  export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$LLVM/bin/x86_64-linux-android30-clang
+  export CARGO_TARGET_X86_64_LINUX_ANDROID_AR=$LLVM/bin/llvm-ar
+  # Explicitly request 16 KB maximum page size for every linked dependency, not just the final .so.
+  export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS='-Clink-arg=-Wl,-z,max-page-size=16384'
+  export CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS='-Clink-arg=-Wl,-z,max-page-size=16384'
+fi
 
 for pair in "${PAIRS[@]}"; do
   abi=${pair%%:*}
   target=${pair#*:}
   printf 'Android core build: building %s (%s, profile %s)\n' "$abi" "$target" "$PROFILE"
-  (cd "$WORKSPACE" && cargo +1.98.0 build --locked --profile "$PROFILE" --target "$target" -p persona-core-ffi ${CARGO_FEATURES:+--features "$CARGO_FEATURES"})
+  (cd "$WORKSPACE" && cargo +"$RUST_TOOLCHAIN" build --locked --profile "$PROFILE" --target "$target" -p persona-core-ffi ${CARGO_FEATURES:+--features "$CARGO_FEATURES"})
   # A custom profile's output directory is its name, like release's.
   raw=$CARGO_OUTPUT/$target/$PROFILE/libpersona_core.so
   destination=$OUTPUT/$abi
@@ -127,5 +157,5 @@ print('Android core build: ELF PASS (%s, %d LOAD segments, align 0x4000)' % (abi
 PY
   # ELF reports and stripped libraries are evidence; unstripped symbols are retained separately for release archival.
 done
-printf 'Android core build: PASSED (%s; profile %s; NDK %s; Rust 1.98.0)\n' "${ABIS[*]}" "$PROFILE" "$NDK_VERSION"
+printf 'Android core build: PASSED (%s; profile %s; NDK %s; Rust %s)\n' "${ABIS[*]}" "$PROFILE" "$NDK_VERSION" "$RUST_TOOLCHAIN"
 printf 'Android core size: use android-package-report.py with the assembled APK for raw, stripped, gzip and package bytes.\n'

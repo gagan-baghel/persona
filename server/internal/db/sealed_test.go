@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/nwverse/persona/server/internal/secretkey"
 )
@@ -83,14 +84,15 @@ func sealedLooking(sql string) []string {
 }
 
 // reseal is the rotation's step (internal/assistant resealWith) in small, for these tests.
-func reseal(next []byte, olds ...[]byte) func(string) (string, ResealOutcome, error) {
-	return func(v string) (string, ResealOutcome, error) {
-		if _, err := secretkey.OpenWith(next, v); err == nil {
+func reseal(next []byte, olds ...[]byte) ResealFunc {
+	return func(value SealedValue) (string, ResealOutcome, error) {
+		v := value.Sealed
+		if _, err := secretkey.OpenWithAAD(next, v, value.AAD); err == nil {
 			return v, ResealKept, nil
 		}
 		for _, k := range olds {
-			if p, err := secretkey.OpenWith(k, v); err == nil {
-				s, err := secretkey.SealWith(next, p)
+			if p, err := secretkey.OpenWithAAD(k, v, value.AAD); err == nil {
+				s, err := secretkey.SealWithAAD(next, p, value.AAD)
 				return s, ResealDone, err
 			}
 		}
@@ -395,4 +397,153 @@ func TestSealingKeySettled(t *testing.T) {
 	if err != nil || rec == nil || rec.Fingerprint != "inflight" {
 		t.Fatalf("settled %+v %v", rec, err)
 	}
+}
+
+// TestKeyRotationTransactionsExemptStatementTimeoutAndRestorePoolDefault proves that
+// ResealSecrets and SealingKeySettled exempt their transactions from the foreground pool's
+// statement_timeout (so lock waits and large re-seals are bounded by lock_timeout and ctx
+// instead of failing with SQLSTATE 57014) and restore the pool default on return.
+func TestKeyRotationTransactionsExemptStatementTimeoutAndRestorePoolDefault(t *testing.T) {
+	ctx := t.Context()
+	url := migratedDatabase(t, ManagerSet)
+	d, err := Open(ctx, url, ManagerSet,
+		WithPoolRole(PoolForeground),
+		WithMaxConns(1),
+		WithStatementTimeout(80*time.Millisecond),
+		WithSessionTimeouts(5*time.Second, 2*time.Second),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	assertPoolTimeoutRestored := func(label string) {
+		t.Helper()
+		var setting string
+		if err := d.QueryRow(ctx, `SHOW statement_timeout`).Scan(&setting); err != nil {
+			t.Fatalf("%s SHOW statement_timeout: %v", label, err)
+		}
+		if setting != "80ms" {
+			t.Fatalf("%s statement_timeout = %q, want %q", label, setting, "80ms")
+		}
+		var one int
+		err := d.QueryRow(ctx, `SELECT pg_sleep(0.25)`).Scan(&one)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
+			t.Fatalf("%s post-tx pg_sleep error = %v, want SQLSTATE 57014", label, err)
+		}
+		if err := d.QueryRow(ctx, `SELECT 1`).Scan(&one); err != nil || one != 1 {
+			t.Fatalf("%s pool recovery after 57014: one=%d err=%v", label, one, err)
+		}
+	}
+
+	waitForLockContention := func(blockingTx pgx.Tx, done <-chan error, label string) {
+		t.Helper()
+		tick := time.NewTicker(5 * time.Millisecond)
+		defer tick.Stop()
+		limit := time.NewTimer(3 * time.Second)
+		defer limit.Stop()
+		for {
+			select {
+			case err := <-done:
+				t.Fatalf("%s ended before waiting on sealing_key lock: %v", label, err)
+			case <-tick.C:
+				var waiting int
+				if err := blockingTx.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+					WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+					t.Fatalf("%s poll lock wait: %v", label, err)
+				}
+				if waiting > 0 {
+					return
+				}
+			case <-limit.C:
+				t.Fatalf("%s timed out waiting for lock contention", label)
+			}
+		}
+	}
+
+	old, next := mustKey(t), mustKey(t)
+	if _, err := d.pool.Exec(ctx, `INSERT INTO connector_secrets (connector, sealed) VALUES ('telegram', $1)`, mustSeal(t, old, "session")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. ResealSecrets waits past the 80ms foreground statement_timeout and completes once the lock clears.
+	blocker, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Close(context.Background())
+	blockingTx, err := blocker.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blockingTx.Rollback(context.Background())
+	if _, err := blockingTx.Exec(ctx, `LOCK TABLE sealing_key IN EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+
+	resealDone := make(chan error, 1)
+	var rep ResealReport
+	go func() {
+		var rerr error
+		rep, rerr = d.ResealSecrets(ctx, reseal(next, old), "", &SealingKey{
+			Fingerprint: secretkey.Fingerprint(next),
+			Previous:    secretkey.Fingerprint(old),
+		})
+		resealDone <- rerr
+	}()
+
+	waitForLockContention(blockingTx, resealDone, "ResealSecrets")
+	time.Sleep(180 * time.Millisecond) // sleep-ok: hold sealing_key lock past 80ms foreground statement_timeout
+	if err := blockingTx.Rollback(ctx); err != nil {
+		t.Fatalf("rollback ResealSecrets blocker: %v", err)
+	}
+	if err := <-resealDone; err != nil {
+		t.Fatalf("ResealSecrets failed under 80ms statement_timeout: %v", err)
+	}
+	if rep.Resealed != 1 {
+		t.Fatalf("ResealSecrets rep = %+v, want Resealed=1", rep)
+	}
+	var sealedVal string
+	if err := d.pool.QueryRow(ctx, `SELECT sealed FROM connector_secrets WHERE connector = 'telegram'`).Scan(&sealedVal); err != nil {
+		t.Fatal(err)
+	}
+	if plain, err := secretkey.OpenWith(next, sealedVal); err != nil || plain != "session" {
+		t.Fatalf("resealed value = (%q, %v), want %q", plain, err, "session")
+	}
+	assertPoolTimeoutRestored("after ResealSecrets")
+
+	// 2. SealingKeySettled waits past the 80ms foreground statement_timeout and reads the committed key.
+	blockingTx2, err := blocker.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blockingTx2.Rollback(context.Background())
+	if _, err := blockingTx2.Exec(ctx, `LOCK TABLE sealing_key IN EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := blockingTx2.Exec(ctx, `UPDATE sealing_key SET fingerprint = 'settled-after-wait'`); err != nil {
+		t.Fatal(err)
+	}
+
+	settleDone := make(chan error, 1)
+	var settled *SealingKey
+	go func() {
+		var serr error
+		settled, serr = d.SealingKeySettled(ctx, 2*time.Second)
+		settleDone <- serr
+	}()
+
+	waitForLockContention(blockingTx2, settleDone, "SealingKeySettled")
+	time.Sleep(180 * time.Millisecond) // sleep-ok: hold sealing_key lock past 80ms foreground statement_timeout
+	if err := blockingTx2.Commit(ctx); err != nil {
+		t.Fatalf("commit SealingKeySettled blocker: %v", err)
+	}
+	if err := <-settleDone; err != nil {
+		t.Fatalf("SealingKeySettled failed under 80ms statement_timeout: %v", err)
+	}
+	if settled == nil || settled.Fingerprint != "settled-after-wait" {
+		t.Fatalf("SealingKeySettled = %+v, want Fingerprint=settled-after-wait", settled)
+	}
+	assertPoolTimeoutRestored("after SealingKeySettled")
 }

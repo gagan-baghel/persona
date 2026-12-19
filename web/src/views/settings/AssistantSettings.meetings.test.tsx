@@ -7,10 +7,11 @@ vi.mock("../../ui/Markdown", () => ({ Markdown: () => null }));
 vi.mock("../../lib/managers", () => ({
   useRoster: () => ({ default: "assistant", managers: [{ id: "assistant", name: "Personal" }, { id: "work", name: "Work" }] }),
   managerOrder: (r: { managers: unknown[] }) => r.managers,
+  managerOf: () => null,
 }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }), PersonaAvatar: () => null }));
 vi.mock("./Skills", () => ({ SkillsGroup: () => null }));
-vi.mock("../../lib/store", () => ({ useStore: () => [], refreshAssistant: vi.fn() }));
+vi.mock("../../lib/store", () => ({ useStore: () => [], refreshAssistant: vi.fn(), onHubEvent: () => () => {} }));
 vi.mock("../../ui/atoms", async (original) => ({ ...await original<typeof import("../../ui/atoms")>(), toast: vi.fn() }));
 import { initI18n, t } from "../../i18n";
 import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
@@ -21,6 +22,10 @@ import { AssistantSettings } from "./AssistantSettings";
 let root: Root;
 let host: HTMLDivElement;
 let roles: Record<string, string | undefined>;
+/** The hub's meeting transcription settings, when it has them (phase 5). */
+let transcription: { meeting_transcription_extension: string; meeting_glossary: string[] } | undefined;
+/** The hub's reminders while a meeting records, when it has them (#22603). */
+let guard: { meeting_quiet_minutes: number; meeting_limit_minutes: number; meeting_quiet_auto_end: boolean } | undefined;
 let writes: { manager: string; body: Record<string, unknown> }[];
 /** What a PUT answers instead of the stored state, when set. */
 let answer: ((manager: string, body: Record<string, unknown>) => Response) | undefined;
@@ -31,14 +36,14 @@ async function choose(node: HTMLSelectElement, value: string) {
   await act(async () => { node.value = value; node.dispatchEvent(new Event("change", { bubbles: true })); });
   await flush();
 }
-const state = (manager: string) => ({ manager, notes: "", ...(roles[manager] === undefined ? {} : { meeting_attendance_default: roles[manager] }) });
+const state = (manager: string) => ({ manager, notes: "", ...(roles[manager] === undefined ? {} : { meeting_attendance_default: roles[manager] }), ...(transcription ?? {}), ...(guard ?? {}) });
 beforeEach(async () => {
   await initI18n("en");
   history.replaceState(null, "", "/settings?tab=persona");
   resetManagerChoice(); setRosterDefault("assistant");
   vi.mocked(toast).mockClear();
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
-  roles = { assistant: "off", work: undefined }; writes = []; answer = undefined;
+  roles = { assistant: "off", work: undefined }; writes = []; answer = undefined; transcription = undefined; guard = undefined;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input).split("?")[0];
     const manager = new Headers(init?.headers).get("X-Persona-Manager")!;
@@ -46,6 +51,14 @@ beforeEach(async () => {
       if (init?.method === "PUT") {
         const body = JSON.parse(String(init.body)); writes.push({ manager, body });
         if (answer) return answer(manager, body);
+        if (guard && ["meeting_quiet_minutes", "meeting_limit_minutes", "meeting_quiet_auto_end"].some((k) => k in body)) {
+          guard = { ...guard, ...body };
+          return json(state(manager));
+        }
+        if (transcription && Array.isArray(body.meeting_glossary)) {
+          transcription = { ...transcription, meeting_glossary: [...new Set((body.meeting_glossary as string[]).map((x) => x.trim()))] };
+          return json(state(manager));
+        }
         if (!["off", "listener", "participant"].includes(body.meeting_attendance_default)) return json({ error: "Unknown role" }, 400);
         roles[manager] = body.meeting_attendance_default;
       }
@@ -114,4 +127,60 @@ it("cannot write without the manager's identity, and shows an unknown role as it
   expect(meeting()!.value).toBe("observer");
   expect(meeting()!.options[0].disabled).toBe(true);
   expect(writes).toEqual([]);
+});
+
+it("shows the meeting transcription's service and glossary where the hub has them, and saves the glossary as the hub answers it", async () => {
+  transcription = { meeting_transcription_extension: "", meeting_glossary: ["Persona"] };
+  await render();
+  expect(host.querySelector('[data-testid="meeting-service"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="meeting-glossary-count"]')?.textContent).toBe(t("settings-assistantsettings.meeting_glossary_count", { count: 1 }));
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="meeting-glossary-edit"]')!.click());
+  const input = document.querySelector<HTMLInputElement>('[data-testid="meeting-glossary-input"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "OKR");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => input.form!.requestSubmit());
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="meeting-glossary-save"]')!.click());
+  await flush();
+  expect(writes.at(-1)).toEqual({ manager: "assistant", body: { meeting_glossary: ["Persona", "OKR"] } });
+  expect(host.querySelector('[data-testid="meeting-glossary-count"]')?.textContent).toBe(t("settings-assistantsettings.meeting_glossary_count", { count: 2 }));
+});
+
+it("names the meeting setting when the hub does not confirm a transcription change", async () => {
+  transcription = { meeting_transcription_extension: "", meeting_glossary: ["Persona"] };
+  answer = () => json({ manager: "work", ...transcription });
+  await render();
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="meeting-glossary-edit"]')!.click());
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="meeting-glossary-save"]')!.click());
+  await flush();
+  expect(toast).toHaveBeenCalledWith(t("settings-assistantsettings.save_failed", { error: t("settings-assistantsettings.meeting_attendance_unconfirmed") }), "error");
+  expect(document.querySelector('[data-testid="meeting-glossary-terms"]')).not.toBeNull(); // still open
+});
+
+it("has no transcription rows on a hub without them", async () => {
+  await render();
+  expect(host.querySelector('[data-testid="meeting-service"]')).toBeNull();
+  expect(host.querySelector('[data-testid="meeting-glossary-count"]')).toBeNull();
+});
+
+// #22603: the reminders while a meeting records, where the hub has them; each change saved as the hub echoes it.
+it("shows the meeting reminders where the hub has them and saves a change confirmed by the echo", async () => {
+  await render();
+  expect(host.querySelector('select[aria-label="No one speaking"]')).toBeNull();
+  act(() => root.unmount()); host.replaceChildren(); root = createRoot(host);
+  guard = { meeting_quiet_minutes: 20, meeting_limit_minutes: 180, meeting_quiet_auto_end: false };
+  await render();
+  const quiet = host.querySelector<HTMLSelectElement>('select[aria-label="No one speaking"]')!;
+  const limit = host.querySelector<HTMLSelectElement>('select[aria-label="Long meeting"]')!;
+  expect(quiet.value).toBe("20");
+  expect([...limit.options].map((o) => o.textContent)).toEqual(["Off", "After 1 h", "After 2 h", "After 3 h", "After 4 h", "After 6 h"]);
+  await choose(quiet, "30");
+  expect(writes.at(-1)).toEqual({ manager: "assistant", body: { meeting_quiet_minutes: 30 } });
+  expect(host.querySelector<HTMLSelectElement>('select[aria-label="No one speaking"]')!.value).toBe("30");
+  const autoEnd = host.querySelector<HTMLElement>('[aria-label="End by itself when quiet"]')!;
+  await act(async () => autoEnd.click());
+  await flush();
+  expect(writes.at(-1)).toEqual({ manager: "assistant", body: { meeting_quiet_auto_end: true } });
+  expect(toast).not.toHaveBeenCalled();
 });

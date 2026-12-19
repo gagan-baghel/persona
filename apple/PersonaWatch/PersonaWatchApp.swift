@@ -18,8 +18,8 @@ struct PersonaWatchApp: App {
                     // Record one (persona://record?meeting=1): straight into a meeting recording.
                     if HubNaming.accepts(scheme: url.scheme), let action = AllDayLink.action(of: url) {
                         WatchAllDay.shared.open(action)
-                    } else if WatchModel.isMeetingLink(url) {
-                        model.meetingAsked = true
+                    } else if HubNaming.accepts(scheme: url.scheme), let request = WatchRecordingLink(url: url) {
+                        model.recordingRequest = request
                     } else {
                         model.openExtensionSurface(url)
                     }
@@ -92,19 +92,32 @@ final class WatchModel {
     var error: String?
     /// Failed groups whose earlier cards and agents stay on screen: each gets a line at the top (#4369).
     var groupFailures: [String] = []
+    /// Groups rejected at HTTP admission (`409 app_too_old` / `hub_too_old`): paused from 8 s auto-polling until new config or manual retry.
+    var groupIncompatibilities: [String: WatchGroupCompat] = [:]
     var lastUpdate: Date?
+
+    /// Single-hub incompatibility card state; nil when compatible or multi-hub (which shows per-group banners).
+    var blockingCompat: WatchGroupCompat? {
+        WatchGroupRefresh.blockingIncompatibility(groups: groups, incompatible: groupIncompatibilities)
+    }
+    /// Multi-hub incompatibility banners in stable group order.
+    var incompatibleGroups: [WatchIncompatibleGroupItem] {
+        WatchGroupRefresh.incompatibleGroupItems(groups: groups, incompatible: groupIncompatibilities)
+    }
+    /// True when every configured group is currently rejected at admission.
+    var allGroupsIncompatible: Bool {
+        WatchGroupRefresh.allGroupsIncompatible(groups: groups, incompatible: groupIncompatibilities)
+    }
+    private var hasPollableGroups: Bool {
+        !WatchGroupRefresh.pollableGroups(groups, incompatible: groupIncompatibilities, manual: false).isEmpty
+    }
     /// The persona chosen on the phone: the Milk Frog shows only for its own.
     var persona = UserDefaults.standard.string(forKey: WatchModel.personaKey)
     /// The meetings' minutes the phone relays (`WatchMinutes`, docs/apple/recording.md「Apple Watch」).
     var minutes = WatchMinutes()
-    /// A meeting recording asked for from outside the app (the complication): the home page opens it.
-    var meetingAsked = false
+    /// Recordings opens without starting unless the complication explicitly offered Record.
+    var recordingRequest: WatchRecordingLink?
 
-    /// persona://record (the Record complication's link); the All-Day Recording complication's is
-    /// persona://allday, a host of its own, read first (`AllDayLink`).
-    static func isMeetingLink(_ url: URL) -> Bool {
-        HubNaming.accepts(scheme: url.scheme) && url.host() == "record"
-    }
     /// The Milk Frog's files on this watch.
     let pet = WatchPetPack()
     /// The Milk Frog on the watch face.
@@ -115,15 +128,16 @@ final class WatchModel {
 
     /// The frog's state, once it has something to go on; nil without the Milk Frog or before its files are here.
     var petStatus: WatchPetStatus? {
-        guard petWanted, pet.manifest != nil, lastUpdate != nil || error != nil else { return nil }
+        guard petWanted, pet.manifest != nil, lastUpdate != nil || error != nil || !groupIncompatibilities.isEmpty else { return nil }
         #if DEBUG
         // `-showPetState needs_you|working|done|idle|sleep|offline`: the frog in that state (screenshots).
         if let raw = UserDefaults.standard.string(forKey: "showPetState"), let state = WatchPetState(rawValue: raw) {
             return WatchPetStatus(state: state, count: 3)
         }
         #endif
-        return WatchPet.status(sessions: sessions, interactions: petInteractions, unreachable: error != nil,
-                               partlyUnreachable: !groupFailures.isEmpty)
+        return WatchPet.status(sessions: sessions, interactions: petInteractions,
+                               unreachable: error != nil || allGroupsIncompatible,
+                               partlyUnreachable: !groupFailures.isEmpty || !groupIncompatibilities.isEmpty)
     }
 
     /// Each group's last successful fetch, kept in memory: a group whose refresh failed keeps it instead of being
@@ -168,9 +182,11 @@ final class WatchModel {
             missing = []
             extensionDeviceIDs = [:]
             extensionCapabilities = [:]
+            groupIncompatibilities = [:]
+            error = nil
             syncExtensionSurfaces()
             WatchConfigs(configs: ["": c]).store()
-            Task { await self.refresh() }
+            Task { await self.refresh(manual: true) }
             Task { await self.refreshExtensionSurfaces() }
         }
         WatchSync.shared.onConfigs = { [weak self] all in
@@ -182,9 +198,11 @@ final class WatchModel {
             missing = all.missing ?? []
             extensionDeviceIDs = all.deviceIDs ?? [:]
             extensionCapabilities = all.features ?? [:]
+            groupIncompatibilities = [:]
+            error = nil
             syncExtensionSurfaces()
             all.store()
-            Task { await self.refresh() }
+            Task { await self.refresh(manual: true) }
             Task { await self.refreshExtensionSurfaces() }
         }
         WatchSync.shared.onPersona = { [weak self] id in
@@ -212,6 +230,7 @@ final class WatchModel {
             self.groupData = WatchGroupRefresh.mergeGroups(old: self.groupData, new: byGroup, failures: []).data
                 .filter { self.configs[$0.key] != nil }
             self.groupFailures = []
+            self.groupIncompatibilities = self.groupIncompatibilities.filter { self.configs[$0.key] != nil }
             self.apply(sessions: s.sessions, interactions: s.interactions, machines: s.machines,
                        at: WatchGroupRefresh.dataDate(ofSummaryAt: s.at))
             if let inbox = s.inbox { self.applyInbox(inbox) }
@@ -259,17 +278,29 @@ final class WatchModel {
     }
 
     /// Every group's agents, requests and machines (each group's hub answers for its own), merged.
-    func refresh() async {
-        guard let first = api else { return }
+    /// Automatic refreshes skip groups already rejected at admission (`app_too_old` / `hub_too_old`); manual retries
+    /// clear the incompatibility record and probe every configured group again.
+    func refresh(manual: Bool = false) async {
+        guard !groups.isEmpty else { return }
+        if manual {
+            groupIncompatibilities = [:]
+        }
+        let pollable = WatchGroupRefresh.pollableGroups(groups, incompatible: groupIncompatibilities, manual: manual)
+        guard !pollable.isEmpty else {
+            groupFailures = []
+            error = nil
+            publishPet()
+            return
+        }
         var fetched: [String: WatchGroupData] = [:]
         var failed: Set<String> = []
-        var attempted = 0
+        var detectedCompat: [String: WatchGroupCompat] = [:]
         var failure: Error?
         let multi = configs.count > 1
         // Every group at once: one hub out of reach held the others back by its requests' 30 s every refresh (#4705).
-        let apis = Dictionary(groups.compactMap { g in api(g).map { (g, $0) } }, uniquingKeysWith: { a, _ in a })
-        let asked = groups.filter { apis[$0] != nil }
-        attempted = asked.count
+        let apis = Dictionary(pollable.compactMap { g in api(g).map { (g, $0) } }, uniquingKeysWith: { a, _ in a })
+        let asked = pollable.filter { apis[$0] != nil }
+        let attempted = asked.count
         await HubFanOut.run(asked, fetch: { g in
             let api = apis[g]!
             async let s = api.sessions()
@@ -282,25 +313,44 @@ final class WatchModel {
                 fetched[g] = WatchGroupData(sessions: a, interactions: b,
                     machines: multi ? c.map { var m = $0; m.groupLabel = names[g] ?? g; return m } : c)
             case .failure(let error):
-                failed.insert(g)
-                failure = error
+                if let compat = WatchGroupCompat.of(error) {
+                    detectedCompat[g] = compat
+                } else {
+                    failed.insert(g)
+                    failure = error
+                }
             }
         }
+        groupIncompatibilities = WatchGroupRefresh.reconcileIncompatibilities(
+            current: groupIncompatibilities,
+            activeGroups: groups,
+            succeeded: Set(fetched.keys),
+            detected: detectedCompat
+        )
         // A failed group keeps its last successful data; only a group that answered replaces it (#4369). Groups the
         // watch no longer holds a credential for are dropped everywhere.
         let merged = WatchGroupRefresh.mergeGroups(old: groupData, new: fetched, failures: failed)
         groupData = merged.data.filter { configs[$0.key] != nil }
-        // Every reachable group failing keeps the whole-page offline card (retry, last-updated line); only a partial
-        // failure gets the per-group "earlier data" lines.
-        let allFailed = failed.count == attempted
-        groupFailures = allFailed ? [] : merged.staleFailed.filter { configs[$0] != nil }
+        // Every reachable group failing transiently keeps the whole-page offline card (retry, last-updated line); only
+        // a partial failure gets the per-group "earlier data" lines. Incompatible groups show their own upgrade banner.
+        let allFailed = failed.count == attempted && attempted > 0
+        let showWholePageError = allFailed && groupIncompatibilities.isEmpty
+        groupFailures = showWholePageError ? [] : merged.staleFailed.filter { configs[$0] != nil && groupIncompatibilities[$0] == nil }
         if !fetched.isEmpty {
             let kept = groups.compactMap { groupData[$0] }
             apply(sessions: kept.flatMap(\.sessions), interactions: kept.flatMap(\.interactions),
                   machines: kept.flatMap(\.machines))
         }
-        if let xx = try? await first.inbox(connectors: true) { applyInbox(xx) }
-        error = failure.flatMap { allFailed ? $0.watchShown : nil }
+        if let firstGroup = groups.first, groupIncompatibilities[firstGroup] == nil, let first = api(firstGroup) {
+            do {
+                applyInbox(try await first.inbox(connectors: true))
+            } catch {
+                if let compat = WatchGroupCompat.of(error) {
+                    groupIncompatibilities[firstGroup] = compat
+                }
+            }
+        }
+        error = failure.flatMap { (showWholePageError || (allFailed && groupFailures.isEmpty)) ? $0.watchShown : nil }
         await fetchPet()
         publishPet()
     }
@@ -324,25 +374,48 @@ final class WatchModel {
 
     /// The first group's hub, like the inbox's: every hub has the same built-in package.
     private func fetchPet() async {
-        guard petWanted, let api else { return }
+        guard petWanted, let firstGroup = groups.first, groupIncompatibilities[firstGroup] == nil,
+              let api = api(firstGroup) else { return }
         await pet.fetch(api)
     }
 
     private func poll() async {
-        while true {
-            try? await Task.sleep(for: .seconds(8))
-            if WKApplication.shared().applicationState == .active { await refresh() }
+        while !Task.isCancelled {
+            do {
+                try await Task.sleep(for: .seconds(8))
+            } catch {
+                return
+            }
+            guard WKApplication.shared().applicationState == .active, hasPollableGroups else { continue }
+            await refresh()
         }
+    }
+
+    private func handleActionError(_ error: Error, group: String) {
+        if let compat = WatchGroupCompat.of(error) {
+            groupIncompatibilities[group] = compat
+            if allGroupsIncompatible { self.error = nil }
+        } else {
+            self.error = error.watchShown
+        }
+        WKInterfaceDevice.current().play(.failure)
     }
 
     /// A card on no session can always be answered (#4059); else as its session's source allows.
     func canAnswer(_ ix: Interaction) -> Bool { ix.canAnswer(session: sessions.first { $0.key == ix.sessionKey }) }
 
     func resolve(_ ix: Interaction, _ r: Resolution) async {
+        let current = interactions.first { $0.uid == ix.uid } ?? ix
         // To the hub of the interaction's own group.
-        guard canAnswer(ix), let api = api(ix.group) else { return }
+        guard canAnswer(current), !current.answerLocked, !current.hasQuestionBody, let api = api(ix.group) else { return }
         do {
-            _ = try await api.resolve(ix.id, r, occurrence: ix.createdAtWire)
+            let result = try await api.resolve(ix.id, r, occurrence: ix.createdAtWire, canQueue: ix.canQueueAnswer == true)
+            if result.status == AnswerDelivery.queued.rawValue {
+                interactions = markInteractionAnswerQueued(interactions, answered: ix)
+                petInteractions = markInteractionAnswerQueued(petInteractions, answered: ix)
+                WKInterfaceDevice.current().play(.click)
+                return
+            }
             interactions.removeAll { interactionRemovalMatches($0, resolved: ix) }
             petInteractions.removeAll { interactionRemovalMatches($0, resolved: ix) }
             forgetSeen(ix.uid)
@@ -354,8 +427,7 @@ final class WatchModel {
             forgetSeen(ix.uid)
             WKInterfaceDevice.current().play(.directionDown)
         } catch {
-            self.error = error.watchShown
-            WKInterfaceDevice.current().play(.failure)
+            handleActionError(error, group: ix.group)
         }
     }
 
@@ -375,33 +447,30 @@ final class WatchModel {
             retries.sent(unsent)
             WKInterfaceDevice.current().play(.success)
         } catch {
-            self.error = error.watchShown
-            WKInterfaceDevice.current().play(.failure)
+            handleActionError(error, group: key.group)
         }
     }
 
     func setDone(_ item: InboxItem) async {
-        guard let api else { return }
+        guard let firstGroup = groups.first, let api = api(firstGroup) else { return }
         do {
             try await api.setInboxDone(item.id, true)
             inbox.removeAll { $0.id == item.id }
             WKInterfaceDevice.current().play(.success)
         } catch {
-            self.error = error.watchShown
-            WKInterfaceDevice.current().play(.failure)
+            handleActionError(error, group: firstGroup)
         }
     }
 
     func reply(_ item: InboxItem, _ text: String) async -> Bool {
-        guard let api else { return false }
+        guard let firstGroup = groups.first, let api = api(firstGroup) else { return false }
         do {
             try await api.inboxReply(item.id, text: text)
             inbox.removeAll { $0.id == item.id }
             WKInterfaceDevice.current().play(.success)
             return true
         } catch {
-            self.error = error.watchShown
-            WKInterfaceDevice.current().play(.failure)
+            handleActionError(error, group: firstGroup)
             return false
         }
     }
@@ -413,8 +482,7 @@ final class WatchModel {
             try await api.interrupt(key)
             WKInterfaceDevice.current().play(.stop)
         } catch {
-            self.error = error.watchShown
-            WKInterfaceDevice.current().play(.failure)
+            handleActionError(error, group: key.group)
         }
     }
 
@@ -425,8 +493,6 @@ struct WatchRootView: View {
     @Environment(WatchModel.self) private var model
     @State private var allDay = WatchAllDay.shared
     @State private var openedItem: InboxItem?
-    @State private var recordingOpen = false
-    @State private var meetingOpen = false
     #if DEBUG
     @State private var openedInteraction: Interaction?
     @State private var openedSession: Session?
@@ -450,6 +516,7 @@ struct WatchRootView: View {
                     if let status = model.petStatus {
                         WatchPetRow(status: status).watchCard()
                     }
+                    incompatibleGroupsSection
                     // A group this refresh could not reach: its cards and agents below are its earlier ones (#4369).
                     if !model.groupFailures.isEmpty {
                         Section {
@@ -498,26 +565,8 @@ struct WatchRootView: View {
                             }
                         }
                     }
-                    if let e = model.error {
-                        // Offline: say so first; what is below (if anything) is from the last refresh that worked.
-                        Section {
-                            Label {
-                                VStack(alignment: .leading, spacing: Theme.Watch.lineSpacing) {
-                                    Text("Can't reach the hub").font(.headline)
-                                    if let t = model.lastUpdate {
-                                        Text("Data from \(t.formatted(.relative(presentation: .named)))").font(.footnote).foregroundStyle(.secondary)
-                                    }
-                                    Text(e).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
-                                }
-                            } icon: {
-                                Image(systemName: Theme.Icon.offline).foregroundStyle(Theme.danger)
-                            }
-                            .watchCard()
-                            Button { Task { await model.refresh() } } label: { Text("Retry [Components b8784c]").lineLimit(1) }
-                                .watchCard()
-                        }
-                    }
-                    if model.lastUpdate != nil || model.error == nil {
+                    blockingCompatAndErrorSection
+                    if model.lastUpdate != nil || (model.error == nil && !model.allGroupsIncompatible) {
                     Section("Running [Session Panes 1f0eb9]") {
                         if model.lastUpdate == nil {
                             HStack(spacing: Theme.Space.s) {
@@ -552,7 +601,7 @@ struct WatchRootView: View {
                     }
                 }
                 .navigationTitle("Persona")
-                .refreshable { await model.refresh() }
+                .refreshable { await model.refresh(manual: true) }
                 .navigationDestination(item: $openedItem) { WatchInboxItemView(item: $0) }
                 #if DEBUG
                 .navigationDestination(item: $openedInteraction) { WatchInteractionView(interaction: $0) }
@@ -622,17 +671,10 @@ struct WatchRootView: View {
                 #endif
             }
         }
-        .sheet(isPresented: $recordingOpen) {
-            NavigationStack { WatchRecordingView() }
+        .sheet(item: Binding(get: { model.recordingRequest }, set: { model.recordingRequest = $0 })) { request in
+            NavigationStack { WatchRecordingView(startsMeeting: request == .meeting) }
                 #if DEBUG
                 .largeTextIfAsked() // a sheet doesn't take the root's text size
-                #endif
-        }
-        // The Record complication's one-tap start (`model.meetingAsked`): the recording page, recording a meeting at once.
-        .sheet(isPresented: $meetingOpen) {
-            NavigationStack { WatchRecordingView(startsMeeting: true) }
-                #if DEBUG
-                .largeTextIfAsked()
                 #endif
         }
         // All-day recording's page, asked for by the complication or a notification (`WatchAllDay.open`).
@@ -642,17 +684,70 @@ struct WatchRootView: View {
                 .largeTextIfAsked() // a sheet doesn't take the root's text size
                 #endif
         }
-        .onChange(of: model.meetingAsked, initial: true) { _, asked in
-            guard asked else { return }
-            model.meetingAsked = false
-            meetingOpen = true
-        }
         .sheet(item: Binding(get: { model.extensionSurface }, set: { model.extensionSurface = $0 })) { destination in
             NavigationStack { WatchExtensionSurfacePage(destination: destination) }
         }
         #if DEBUG
-        .onAppear { recordingOpen = UserDefaults.standard.bool(forKey: "openRecording") }
+        .onAppear {
+            if UserDefaults.standard.bool(forKey: "openRecording") { model.recordingRequest = .open }
+        }
         #endif
+    }
+
+    // Multi-hub groups rejected at protocol admission: keep other groups running and explain why these paused.
+    @ViewBuilder private var incompatibleGroupsSection: some View {
+        if !model.incompatibleGroups.isEmpty {
+            Section {
+                ForEach(model.incompatibleGroups) { item in
+                    Label {
+                        Text(item.compat.groupBanner(name: model.names[item.group]))
+                            .font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(3)
+                    } icon: {
+                        Theme.Icon.image(Theme.Icon.error).foregroundStyle(Theme.caution)
+                    }
+                    .watchCard()
+                }
+            }
+        }
+    }
+
+    // Whole-page admission incompatibility / offline status and the single manual Retry control.
+    @ViewBuilder private var blockingCompatAndErrorSection: some View {
+        if model.blockingCompat != nil || model.error != nil || !model.incompatibleGroups.isEmpty {
+            Section {
+                if let compat = model.blockingCompat {
+                    Label {
+                        VStack(alignment: .leading, spacing: Theme.Watch.lineSpacing) {
+                            Text(compat.title).font(Theme.Font.heading)
+                            if let t = model.lastUpdate {
+                                Text("Data from \(t.formatted(.relative(presentation: .named)))").font(Theme.Font.caption).foregroundStyle(.secondary)
+                            }
+                            Text(compat.guidance).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(4)
+                        }
+                    } icon: {
+                        Theme.Icon.image(Theme.Icon.error).foregroundStyle(Theme.caution)
+                    }
+                    .watchCard()
+                }
+                if let e = model.error {
+                    // Offline: say so first; what is below (if anything) is from the last refresh that worked.
+                    Label {
+                        VStack(alignment: .leading, spacing: Theme.Watch.lineSpacing) {
+                            Text("Can't reach the hub").font(.headline)
+                            if let t = model.lastUpdate {
+                                Text("Data from \(t.formatted(.relative(presentation: .named)))").font(.footnote).foregroundStyle(.secondary)
+                            }
+                            Text(e).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
+                        }
+                    } icon: {
+                        Image(systemName: Theme.Icon.offline).foregroundStyle(Theme.danger)
+                    }
+                    .watchCard()
+                }
+                Button { Task { await model.refresh(manual: true) } } label: { Text("Retry [Components b8784c]").lineLimit(1) }
+                    .watchCard()
+            }
+        }
     }
 }
 
@@ -714,10 +809,18 @@ struct WatchInteractionView: View {
     var interaction: Interaction
     @State private var picks: [String: Set<String>] = [:]
 
-    /// Why the page is greyed out (exactly when `.disabled(!model.canAnswer(interaction))` below holds); worded like
-    /// the phone's note (Android `approvalBlockedReason`).
+    private var currentInteraction: Interaction {
+        model.interactions.first { $0.uid == interaction.uid } ?? interaction
+    }
+
+    private var requiresQuestionReviewOnPhone: Bool {
+        interaction.hasQuestionBody || currentInteraction.hasQuestionBody
+    }
+
+    /// Why the session can't be answered here, worded like the phone's note (Android `approvalBlockedReason`).
     private var blockedReason: String? {
-        guard !model.canAnswer(interaction) else { return nil }
+        guard !currentInteraction.answerLocked, !model.canAnswer(currentInteraction) else { return nil }
+        if let block = currentInteraction.codexSourceBlock { return block.message }
         guard let session = model.sessions.first(where: { $0.key == interaction.sessionKey }) else {
             return String(localized: "This session isn't on the watch. Handle it on your iPhone or computer.")
         }
@@ -726,14 +829,34 @@ struct WatchInteractionView: View {
             : String(localized: "This session can't be approved on the watch. Handle it on the computer.")
     }
 
+    private func answerDeliveryMessage(_ delivery: AnswerDelivery) -> LocalizedStringKey {
+        switch delivery {
+        case .queued: "The answer is queued. It will be delivered when the Agent is idle."
+        case .unconfirmed: "Codex did not confirm the answer. Check the conversation or terminal before trying again."
+        case .inputDraft: "The terminal has a draft. Send or clear it there, then submit your answer again."
+        case .dialogOpen: "The terminal is waiting for a choice. Resolve it there, then submit your answer again."
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Watch.blockSpacing) {
-                if let blockedReason {
+                if !requiresQuestionReviewOnPhone, let blockedReason {
                     Text(blockedReason).font(Theme.Font.caption).foregroundStyle(Theme.cautionText)
                 }
+                if let delivery = currentInteraction.answerDeliveryState {
+                    Text(answerDeliveryMessage(delivery)).font(Theme.Font.caption).foregroundStyle(.secondary)
+                }
                 switch interaction.kind {
+                case .question where requiresQuestionReviewOnPhone:
+                    ForEach(currentInteraction.questions ?? []) { question in
+                        Text(question.question).font(Theme.Font.heading)
+                    }
+                    Text("Open Persona on your iPhone to review and answer").font(Theme.Font.caption)
                 case .question:
+                    if let fallback = currentInteraction.contextView?.fallback {
+                        Text(verbatim: fallback).font(Theme.Font.secondary)
+                    }
                     ForEach(interaction.questions ?? []) { q in
                         Text(q.question).font(.headline)
                             .foregroundStyle(triedEarly && answer(q) == nil ? Theme.cautionText : Color.primary)
@@ -779,8 +902,11 @@ struct WatchInteractionView: View {
                 case .permission:
                     Text(interaction.summary ?? "").font(.caption2.monospaced())
                     if interaction.requiresInput {
-                        // The hub takes no values from the watch's answer-only credential (#1581).
-                        Text("Fill this in on your iPhone or computer to allow it").font(Theme.Font.caption)
+                        // The hub takes no values or sender selections from the watch's answer-only credential (#1581).
+                        Text(interaction.requiresInteractiveApproval
+                             ? String(localized: "Open Persona on your iPhone to review and allow")
+                             : String(localized: "Fill this in on your iPhone or computer to allow it"))
+                            .font(Theme.Font.caption)
                     } else {
                         Button { act(Resolution(allow: true)) } label: { Text("Allow [Notification Actions ce7ef2]").lineLimit(1) }
                             .buttonStyle(.borderedProminent).tint(Theme.accent)
@@ -833,7 +959,7 @@ struct WatchInteractionView: View {
                 case .elicitation: // an MCP form or link is answered on the phone, which keeps it off the watch: its message only
                     Text(interaction.watchSummary).font(.footnote)
                 }
-                if interaction.noHandBack != true {
+                if !requiresQuestionReviewOnPhone, interaction.noHandBack != true {
                     Button("Handle on Computer") { act(.dismissed) }
                         .lineLimit(1).minimumScaleFactor(0.8).font(.caption2).foregroundStyle(.secondary)
                 }
@@ -842,7 +968,7 @@ struct WatchInteractionView: View {
         .buttonStyle(.bordered)
         .tint(Theme.primaryText)
         .navigationTitle(interaction.kind.watchTitle)
-        .disabled(!model.canAnswer(interaction))
+        .disabled(!model.canAnswer(currentInteraction) || currentInteraction.answerLocked)
     }
 
     /// Submit was tapped with a question left: say so under the button until every question has a pick.
@@ -872,7 +998,7 @@ struct WatchInteractionView: View {
     }
 
     private func act(_ r: Resolution) {
-        guard model.canAnswer(interaction) else { return }
+        guard !requiresQuestionReviewOnPhone, model.canAnswer(currentInteraction), !currentInteraction.answerLocked else { return }
         Task {
             await model.resolve(interaction, r)
             dismiss()

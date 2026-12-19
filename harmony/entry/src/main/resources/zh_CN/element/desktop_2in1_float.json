@@ -1,0 +1,33 @@
+{
+  "string": [
+    { "name": "desktop_menu_detach_code", "value": "弹出代码独立窗口" },
+    { "name": "desktop_menu_dock_code", "value": "收回代码独立窗口" },
+    { "name": "desktop_menu_jump_needs_you", "value": "跳转到待处理" },
+    { "name": "desktop_menu_open_main_chat", "value": "打开主对话" },
+    { "name": "desktop_menu_toggle_quick_command", "value": "切换快捷命令面板" },
+    { "name": "desktop_statusbar_all_caught_up", "value": "全部已处理" },
+    { "name": "desktop_statusbar_disconnected", "value": "未连接" },
+    { "name": "desktop_statusbar_locked", "value": "已锁屏 — 详情已隐藏" },
+    { "name": "desktop_statusbar_needs_you", "value": "{count} 项待处理" },
+    { "name": "desktop_statusbar_title", "value": "Persona" },
+    { "name": "desktop_statusbar_unread", "value": "{count} 条未读" },
+    { "name": "desktop_statusbar_working", "value": "{count} 个运行中" },
+    { "name": "float_view_reason", "value": "用于在切换应用时保持紧凑的实时队列脉搏悬浮小窗置顶可见。" },
+    { "name": "workstation_detached_code_label", "value": "代码工作台" },
+    { "name": "workstation_detached_focus_main", "value": "回到主窗口" },
+    { "name": "workstation_detached_screen_label", "value": "远程屏幕" },
+    { "name": "workstation_detached_terminal_label", "value": "终端" },
+    { "name": "workstation_detached_unavailable", "value": "会话已断开连接或已切换" },
+    { "name": "workstation_dock_window", "value": "停靠回主窗" },
+    { "name": "workstation_float_failed", "value": "无法打开实时队列脉搏悬浮小窗" },
+    { "name": "workstation_float_open_main", "value": "打开" },
+    { "name": "workstation_float_permission_denied", "value": "请在系统设置中允许悬浮窗权限以显示实时队列脉搏" },
+    { "name": "workstation_float_pulse", "value": "悬浮脉搏" },
+    { "name": "workstation_float_pulse_stop", "value": "收起悬浮" },
+    { "name": "workstation_float_pulse_title", "value": "实时队列脉搏" },
+    { "name": "workstation_float_unsupported", "value": "当前设备暂不支持系统悬浮小窗" },
+    { "name": "workstation_pop_out_code_title", "value": "在独立窗口打开代码工作台" },
+    { "name": "workstation_pop_out_screen_title", "value": "在独立窗口打开远程屏幕" },
+    { "name": "workstation_pop_out_window", "value": "弹出窗口" }
+  ]
+}

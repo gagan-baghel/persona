@@ -15,6 +15,7 @@ export interface StarredSource {
   readonly item_id: string;
   readonly conversation: StarredConversationKind;
   readonly source_fingerprint?: string;
+  readonly seq?: number;
 }
 
 export interface StarredReference extends StarredSource {
@@ -92,13 +93,16 @@ export function parseStarredReference(raw: Object | undefined | null): StarredRe
   const conversation = normalizeConversationKind(cleanString(rec['conversation']));
   if (!id || !machine || !session || !item || !conversation) return undefined;
   const fpRaw = cleanString(rec['source_fingerprint']).toLowerCase();
+  const seqRaw = rec['seq'];
+  const seq = typeof seqRaw === 'number' && Number.isSafeInteger(seqRaw) && seqRaw > 0 ? seqRaw : undefined;
   const ref: StarredReference = {
     id: id,
     machine_id: machine,
     session_id: session,
     item_id: item,
     conversation: conversation,
-    source_fingerprint: fpRaw || undefined
+    source_fingerprint: fpRaw || undefined,
+    seq: seq
   };
   return ref;
 }
@@ -122,6 +126,8 @@ export function parseStarredSnapshot(raw: Object | undefined | null): StarredSna
   const omitted = typeof omittedRaw === 'number' && Number.isFinite(omittedRaw) && omittedRaw > 0
     ? Math.floor(omittedRaw)
     : undefined;
+  const seqRaw = rec['seq'];
+  const seq = typeof seqRaw === 'number' && Number.isSafeInteger(seqRaw) && seqRaw > 0 ? seqRaw : undefined;
 
   return {
     id: id,
@@ -130,6 +136,7 @@ export function parseStarredSnapshot(raw: Object | undefined | null): StarredSna
     item_id: item,
     conversation: conversation,
     source_fingerprint: fpRaw || undefined,
+    seq: seq,
     role: role,
     title: rawString(rec['title']).trim(),
     speaker: rawString(rec['speaker']).trim(),
@@ -210,6 +217,7 @@ export function boundStarredInput(input: StarredSnapshot): Record<string, Object
   if (input.source_manager) payload['source_manager'] = input.source_manager;
   if (input.written_at) payload['written_at'] = input.written_at;
   if (omitted > 0) payload['omitted_chars'] = omitted;
+  if (typeof input.seq === 'number' && Number.isSafeInteger(input.seq) && input.seq > 0) payload['seq'] = input.seq;
   return payload;
 }
 

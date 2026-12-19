@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -13,12 +15,6 @@ import (
 )
 
 // Open tasks nobody works on (tasks_orphan.go).
-
-// closedAgent is s1 on box with its tab closed, last active at.
-func closedAgent(at time.Time) proto.Session {
-	return proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusOffline,
-		State: proto.StateOffline, StartedByPersona: true, UpdatedAt: at, LastText: "API Error: 400"}
-}
 
 func TestAgentGone(t *testing.T) {
 	now := time.Now()
@@ -53,11 +49,11 @@ func TestAgentGone(t *testing.T) {
 		}, orphanError},
 		{"hostless, interrupted, a wake is due", func(a *orphanAgent) {
 			a.c.Status, a.c.State = proto.StatusInterrupted, proto.StateUnknown
-			a.c.Work = &proto.WorkState{Phase: proto.WorkDone, WakeAt: &wake}
+			a.c.Work = &proto.WorkState{Phase: proto.WorkDone, WakeAt: wake}
 		}, ""},
 		{"hostless, interrupted, a continue is pending", func(a *orphanAgent) {
 			a.c.Status, a.c.State, a.c.TurnError = proto.StatusInterrupted, proto.StateUnknown, "overloaded"
-			a.c.Work = &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, WakeAt: &wake}
+			a.c.Work = &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, WakeAt: wake}
 		}, ""},
 		{"working", func(a *orphanAgent) { a.c.Status, a.c.State = proto.StatusWorking, proto.StateWorking }, ""},
 		{"starting", func(a *orphanAgent) { a.c.Starting = true }, ""},
@@ -65,10 +61,10 @@ func TestAgentGone(t *testing.T) {
 		{"a card waits", func(a *orphanAgent) { a.c.PendingInteractions = 1 }, ""},
 		{"needs you", func(a *orphanAgent) { a.c.State = proto.StateNeedsYou }, ""},
 		{"queued input", func(a *orphanAgent) { a.c.Queued = []string{"go on"} }, ""},
-		{"a wake is due", func(a *orphanAgent) { a.c.Work = &proto.WorkState{Phase: proto.WorkDone, WakeAt: &wake} }, ""},
+		{"a wake is due", func(a *orphanAgent) { a.c.Work = &proto.WorkState{Phase: proto.WorkDone, WakeAt: wake} }, ""},
 		{"a continue is pending", func(a *orphanAgent) {
 			a.c.TurnError = "overloaded"
-			a.c.Work = &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, WakeAt: &wake}
+			a.c.Work = &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, WakeAt: wake}
 		}, ""},
 		{"waits for CI", func(a *orphanAgent) { a.c.Work = &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal} }, ""},
 		{"waits out a usage limit", func(a *orphanAgent) {
@@ -150,21 +146,6 @@ func TestTaskOrphan(t *testing.T) {
 	}
 }
 
-// orphanTask is a supervised task of conv1 with its agent s1 on box.
-func orphanTask(t *testing.T, s *Service) Todo {
-	t.Helper()
-	ctx := context.Background()
-	todo, err := s.createTodo(ctx, "Example task", "Collect task evidence.", "conv1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.superviseTodo(ctx, todo.ID, "conv1", []string{"Tests pass"}, 30)
-	if err := s.linkTodoAgent(ctx, todo.ID, "box", "s1", "Example task", "/code/app", "claude"); err != nil {
-		t.Fatal(err)
-	}
-	return todoNow(s, todo.ID)
-}
-
 // listedOrphan is what GET /api/v1/todos says of to-do id's `orphaned`.
 func listedOrphan(t *testing.T, s *Service, id string) *TodoOrphan {
 	t.Helper()
@@ -209,7 +190,7 @@ func TestOrphanedTaskIsFlaggedAndToldOnce(t *testing.T) {
 	f.setSessions("box", failed)
 	s.orphanWatch(ctx, now)
 	o := listedOrphan(t, s, todo.ID)
-	if o == nil || o.Reason != orphanError || o.Since.IsZero() {
+	if o == nil || o.Reason != orphanError || !o.Since.Equal(failed.UpdatedAt.UTC()) { // the Agent's last activity (#24266)
 		t.Fatalf("orphaned = %+v", o)
 	}
 	var line prompts.SnapshotTask
@@ -356,7 +337,7 @@ func TestWaitingTaskWhoseAgentDiedIsToldStopped(t *testing.T) {
 	s.supervise.mu.Lock()
 	g, ok := s.supervise.pending[todo.ID+"|"+sigOrphaned]
 	s.supervise.mu.Unlock()
-	if !ok || g.Orphan != orphanClosed || g.Session != "s1" || !g.urgent() {
+	if !ok || g.Orphan != orphanClosed || g.Session != "s1" || !g.immediate() {
 		t.Fatalf("supervision signal = %+v %v", g, ok)
 	}
 	e, ok := s.digestEntry(ctx, g, "")
@@ -380,8 +361,8 @@ func TestWorkOfInterrupted(t *testing.T) {
 		kept bool
 	}{
 		{"background running", proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal}, false},
-		{"its CLI goes on after a limit", proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, ResetsAt: &wake, Line: "limit resets at 10:00"}, true}, // no TurnErrorResumes: names its wait
-		{"the manager wakes it", proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, WakeAt: &wake}, true},
+		{"its CLI goes on after a limit", proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, ResetsAt: wake, Line: "limit resets at 10:00"}, true}, // no TurnErrorResumes: names its wait
+		{"the manager wakes it", proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, WakeAt: wake}, true},
 		{"waits for CI", proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, Wait: "CI"}, true},
 		{"waits for the user", proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser}, true},
 		{"done", proto.WorkState{Phase: proto.WorkDone}, true},

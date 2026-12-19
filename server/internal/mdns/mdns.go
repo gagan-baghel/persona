@@ -1,38 +1,13 @@
-// Package mdns is a minimal Multicast DNS (RFC 6762) / DNS-SD (RFC 6763) responder and browser: enough for hubs on
-// the same LAN to see each other. It is not a general-purpose implementation; the subset is:
-//
-// Responder (Options.Advertise):
-//   - answers PTR queries for its service type and for the "_services._dns-sd._udp.local." enumeration, SRV / TXT
-//     queries for its instance and A / AAAA queries for its host, with the addresses of the interface the query came
-//     in on; answers go to the multicast group (the QU bit is ignored), legacy unicast queries (source port not
-//     5353, §6.7) get a unicast reply with the query id, the questions and TTLs of at most 10 s, but only when the
-//     sender is on the receiving interface's link (inside one of its prefixes, or IPv6 link-local; §5.5, §11) and
-//     at most once a second per sender address and answer set, so a spoofed query cannot turn the host into a
-//     reflector towards some other address;
-//   - the asked-for records are answers, the ones a querier needs next (SRV, TXT, addresses) are additional records;
-//   - announces twice on start, 1 s apart (§8.3), once more on an interface that appears later, and sends goodbyes
-//     (TTL 0, §10.1) when it stops;
-//   - the same answer is multicast at most once a second per interface (§6, simplified).
-//
-// Browser (Options.Browse):
-//   - sends a PTR query at once, after 1 s and then every Options.QueryEvery;
-//   - caches PTR / SRV / TXT / A / AAAA per instance across packets, asks for SRV / TXT or addresses still missing,
-//     reports an instance once its SRV is known, again when it changes, and with TTL 0 on a goodbye or when its
-//     records expire;
-//   - ignores responses whose source port is not 5353 (§11) and the records of its own advertised instance.
-//
-// Not implemented: probing and conflict resolution (§8.1, §8.2, §9), known-answer suppression (§7.1), duplicate
-// question / answer suppression (§7.3, §7.4), randomized response delays (§6), NSEC negative answers (§6.1), the
-// cache-flush bit's one-second rule (§10.2: the bit is set on unique records but ignored when reading), truncated
-// (TC) continuation, querier-side refresh at 80% of the TTL (§5.2; the periodic browse query does that job),
-// subtypes, and unicast DNS. It binds 5353 next to the system's responder (mDNSResponder, avahi) with
-// SO_REUSEADDR + SO_REUSEPORT instead of registering with it. Multicast does not cross a Docker bridge network.
+// Package mdns advertises and browses DNS-SD services over IPv4 and IPv6 multicast, with on-link legacy unicast replies.
 package mdns
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"iter"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
@@ -70,6 +45,7 @@ type Options struct {
 	Advertise  *Service                         // nil: browse only
 	Browse     string                           // service type to look for; "" = don't browse
 	Found      func(Entry)                      // called (from Run's goroutine; must not block long) whenever an instance's records arrive or change, and with TTL 0 on goodbye
+	Renewed    func(Entry)                      // optional recipient of unchanged lease renewals; defaults to Found
 	Interfaces []net.Interface                  // nil: every up, running, multicast-capable interface that is neither loopback nor point-to-point (re-checked every minute)
 	QueryEvery time.Duration                    // how often to send a browse query; default 60s, at least 1s (first query at once, a second after 1s)
 	Logf       func(format string, args ...any) // nil: silent; may be called from several goroutines
@@ -85,12 +61,7 @@ var (
 	groupV6 = &net.UDPAddr{IP: net.ParseIP("ff02::fb"), Port: mdnsPort}
 )
 
-// Run advertises and browses until ctx ends. It answers PTR queries for Type (and the "_services._dns-sd._udp.local."
-// meta query), SRV/TXT queries for the instance and A/AAAA queries for Host with the interface's own addresses,
-// announces on start (twice, 1 s apart) and sends goodbyes (TTL 0) when ctx ends. Errors binding one family (IPv6
-// off) are logged, not fatal; Run returns an error when neither IPv4 nor IPv6 multicast could be set up, or at once
-// when the options are invalid (bad Service, bad Browse type, nothing to advertise or browse). When it returns, its
-// sockets are closed and its goroutines have exited.
+// Run advertises and browses until cancellation, then sends goodbyes and closes both sockets.
 func Run(ctx context.Context, o Options) error {
 	r, err := newRunner(o)
 	if err != nil {
@@ -101,26 +72,26 @@ func Run(ctx context.Context, o Options) error {
 	}
 	defer r.stop()
 	if r.p4 != nil {
-		r.wg.Go(func() { r.read(false) })
+		r.wg.Go(func() { readSocket(r, false, r.p4.ReadFrom, func(cm *ipv4.ControlMessage) int { return cm.IfIndex }) })
 	}
 	if r.p6 != nil {
-		r.wg.Go(func() { r.read(true) })
+		r.wg.Go(func() { readSocket(r, true, r.p6.ReadFrom, func(cm *ipv6.ControlMessage) int { return cm.IfIndex }) })
 	}
 	r.loop(ctx)
 	return nil
 }
 
 type runner struct {
-	o    Options
-	svc  *served  // nil: not advertising
-	br   *browser // nil: not browsing
-	logf func(string, ...any)
+	o           Options
+	svc         *served  // nil: not advertising
+	br          *browser // nil: not browsing
+	browseQuery []byte   // immutable across periodic queries and new memberships
+	logf        func(string, ...any)
 
 	readAddrs func(*net.Interface) []netip.Addr // ifaceAddrs; tests count the reads
 
-	c4, c6 net.PacketConn
-	p4     *ipv4.PacketConn
-	p6     *ipv6.PacketConn
+	p4 *ipv4.PacketConn
+	p6 *ipv6.PacketConn
 
 	pkts chan packet
 	done chan struct{}
@@ -128,13 +99,14 @@ type runner struct {
 
 	// The legacy unicast reply path; tests replace both.
 	prefixes func(*net.Interface) []netip.Prefix             // ifacePrefixes
-	unicast  func(b []byte, v6 bool, dst *net.UDPAddr) error // writeUnicast
+	unicast  func(b []byte, v6 bool, dst *net.UDPAddr) error // writeTo
 
 	// Owned by the loop goroutine.
-	links    map[int]*link           // by interface index
-	logged   map[string]string       // last error logged per key, so a persistent one is logged once
-	recent   map[recentKey]time.Time // last answer per interface / family / asked set, or per sender / asked set (legacy)
-	lastSend time.Time
+	links     map[int]*link     // by interface index
+	logged    map[string]string // last error logged per key, so a persistent one is logged once
+	recent    map[recentKey]time.Time
+	nextPrune time.Time
+	lastSend  time.Time
 }
 
 // link is an interface the group is joined on.
@@ -143,8 +115,7 @@ type link struct {
 	on4, on6 bool
 }
 
-// recentKey names an answer for the once-a-second limit: a multicast answer on one interface and family, or a legacy
-// unicast reply to one sender.
+// recentKey limits replies per interface and family, or per legacy unicast sender.
 type recentKey struct {
 	ifindex int
 	v6      bool
@@ -160,26 +131,19 @@ type packet struct {
 }
 
 func newRunner(o Options) (*runner, error) {
-	r := &runner{
-		o:         o,
-		logf:      o.Logf,
-		readAddrs: ifaceAddrs,
-		pkts:      make(chan packet, 64),
-		done:      make(chan struct{}),
-		links:     map[int]*link{},
-		logged:    map[string]string{},
-		recent:    map[recentKey]time.Time{},
-	}
+	r := &runner{o: o, logf: o.Logf, readAddrs: ifaceAddrs, prefixes: ifacePrefixes,
+		pkts: make(chan packet, 64), done: make(chan struct{}),
+		links: map[int]*link{}, logged: map[string]string{}}
 	if r.logf == nil {
 		r.logf = func(string, ...any) {}
 	}
-	r.prefixes, r.unicast = ifacePrefixes, r.writeUnicast
+	r.unicast = r.writeTo
+	var err error
 	if o.Advertise != nil {
-		s, err := newServed(*o.Advertise)
+		r.svc, err = newServed(*o.Advertise)
 		if err != nil {
 			return nil, err
 		}
-		r.svc = s
 	}
 	if o.Browse != "" {
 		typ, err := parseType(o.Browse)
@@ -191,6 +155,14 @@ func newRunner(o Options) (*runner, error) {
 			self = r.svc.instance
 		}
 		r.br = newBrowser(typ, self)
+		r.br.renewed = o.Renewed
+		if r.br.renewed == nil {
+			r.br.renewed = o.Found
+		}
+		r.browseQuery, err = packMessage(&message{questions: []question{{typ, typePTR, classIN}}})
+		if err != nil {
+			return nil, err
+		}
 	}
 	if r.svc == nil && r.br == nil {
 		return nil, errors.New("mdns: nothing to advertise or browse")
@@ -206,69 +178,56 @@ func (r *runner) listen() error {
 	lc := net.ListenConfig{Control: reuseControl}
 	ctx := context.Background()
 	port := ":" + strconv.Itoa(mdnsPort)
-	c4, err4 := lc.ListenPacket(ctx, "udp4", "0.0.0.0"+port)
-	if err4 == nil {
-		p := ipv4.NewPacketConn(c4)
-		if err := p.SetControlMessage(ipv4.FlagInterface, true); err != nil {
-			r.logf("mdns: ipv4: no receiving interface, queries go unanswered: %v", err)
+	var failed [2]error
+	for i, network := range [...]string{"udp4", "udp6"} {
+		v6 := i == 1
+		fam := family(v6)
+		raw, err := lc.ListenPacket(ctx, network, port)
+		if err != nil {
+			failed[i] = err
+			r.logf("mdns: %s: %v", fam, err)
+			continue
 		}
-		r.note("ipv4 ttl", p.SetMulticastTTL(255))
-		r.note("ipv4 loopback", p.SetMulticastLoopback(true))
-		r.c4, r.p4 = c4, p
-	} else {
-		r.logf("mdns: ipv4: %v", err4)
-	}
-	c6, err6 := lc.ListenPacket(ctx, "udp6", "[::]"+port)
-	if err6 == nil {
-		p := ipv6.NewPacketConn(c6)
-		if err := p.SetControlMessage(ipv6.FlagInterface, true); err != nil {
-			r.logf("mdns: ipv6: no receiving interface, queries go unanswered: %v", err)
+		var ctrl, limit, loop error
+		option := "ttl"
+		if v6 {
+			r.p6 = ipv6.NewPacketConn(raw)
+			ctrl = r.p6.SetControlMessage(ipv6.FlagInterface, true)
+			limit, loop = r.p6.SetMulticastHopLimit(255), r.p6.SetMulticastLoopback(true)
+			option = "hop limit"
+		} else {
+			r.p4 = ipv4.NewPacketConn(raw)
+			ctrl = r.p4.SetControlMessage(ipv4.FlagInterface, true)
+			limit, loop = r.p4.SetMulticastTTL(255), r.p4.SetMulticastLoopback(true)
 		}
-		r.note("ipv6 hop limit", p.SetMulticastHopLimit(255))
-		r.note("ipv6 loopback", p.SetMulticastLoopback(true))
-		r.c6, r.p6 = c6, p
-	} else {
-		r.logf("mdns: ipv6: %v", err6)
+		if ctrl != nil {
+			r.logf("mdns: %s: no receiving interface, queries go unanswered: %v", fam, ctrl)
+		}
+		r.note(fam+" "+option, limit)
+		r.note(fam+" loopback", loop)
 	}
 	if r.p4 == nil && r.p6 == nil {
-		return fmt.Errorf("mdns: no multicast socket (ipv4: %v; ipv6: %v)", err4, err6)
+		return fmt.Errorf("mdns: no multicast socket (ipv4: %v; ipv6: %v)", failed[0], failed[1])
 	}
 	return nil
 }
 
 func (r *runner) stop() {
 	close(r.done)
-	if r.c4 != nil {
-		r.c4.Close()
+	if r.p4 != nil {
+		r.p4.Close()
 	}
-	if r.c6 != nil {
-		r.c6.Close()
+	if r.p6 != nil {
+		r.p6.Close()
 	}
 	r.wg.Wait()
 }
 
-// read hands every packet of one socket to the loop until the socket is closed.
-func (r *runner) read(v6 bool) {
-	buf := make([]byte, maxPacket+1) // one spare byte tells an oversized datagram from a full one
+// readSocket copies only relevant datagrams off the receiving socket.
+func readSocket[C any](r *runner, v6 bool, read func([]byte) (int, *C, net.Addr, error), index func(*C) int) {
+	buf := make([]byte, maxPacket+1) // one spare byte distinguishes oversized datagrams
 	for {
-		var (
-			n, ifindex int
-			src        net.Addr
-			err        error
-		)
-		if v6 {
-			var cm *ipv6.ControlMessage
-			n, cm, src, err = r.p6.ReadFrom(buf)
-			if cm != nil {
-				ifindex = cm.IfIndex
-			}
-		} else {
-			var cm *ipv4.ControlMessage
-			n, cm, src, err = r.p4.ReadFrom(buf)
-			if cm != nil {
-				ifindex = cm.IfIndex
-			}
-		}
+		n, cm, src, err := read(buf)
 		if err != nil {
 			select {
 			case <-r.done:
@@ -287,10 +246,13 @@ func (r *runner) read(v6 bool) {
 			continue
 		}
 		ua, ok := src.(*net.UDPAddr)
-		if !ok || n < 12 || n > maxPacket {
+		if !ok || !r.interested(buf[:n], ua) {
 			continue
 		}
-		p := packet{data: slices.Clone(buf[:n]), ifindex: ifindex, src: ua, v6: v6}
+		p := packet{data: slices.Clone(buf[:n]), src: ua, v6: v6}
+		if cm != nil {
+			p.ifindex = index(cm)
+		}
 		select {
 		case r.pkts <- p:
 		case <-r.done:
@@ -304,11 +266,14 @@ func (r *runner) loop(ctx context.Context) {
 	r.refreshLinks()
 	now := time.Now()
 	nextLinks := now.Add(time.Minute)
-	announces, nextAnnounce := 0, now
+	var nextAnnounce, nextQuery time.Time
 	if r.svc != nil {
-		announces = 2
+		nextAnnounce = now
 	}
-	queries, nextQuery := 0, now
+	if r.br != nil {
+		nextQuery = now
+	}
+	firstAnnounce, queryDelay := true, time.Second
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
@@ -317,10 +282,9 @@ func (r *runner) loop(ctx context.Context) {
 			if r.svc != nil {
 				r.announce(r.allLinks(), 0)
 			}
-			// On macOS, closing the socket while its own multicast is still being looped back stalls close(2) for
-			// about a second; a short pause after the last send avoids it.
+			// Let the last multicast loop back before closing the macOS socket.
 			if d := closeLinger - time.Since(r.lastSend); d > 0 {
-				time.Sleep(d)
+				time.Sleep(d) // sleep-ok: allow the final multicast to leave before closing
 			}
 			return
 		case p := <-r.pkts:
@@ -328,19 +292,16 @@ func (r *runner) loop(ctx context.Context) {
 		case <-timer.C:
 		}
 		now = time.Now()
-		if announces > 0 && !now.Before(nextAnnounce) {
+		if !nextAnnounce.IsZero() && !now.Before(nextAnnounce) {
 			r.announce(r.allLinks(), recordTTL)
-			announces--
-			nextAnnounce = now.Add(time.Second)
-		}
-		if r.br != nil && !now.Before(nextQuery) {
-			r.query(r.allLinks(), r.browseQuestion())
-			queries++
-			if queries == 1 {
-				nextQuery = now.Add(time.Second)
-			} else {
-				nextQuery = now.Add(r.o.QueryEvery)
+			nextAnnounce = time.Time{}
+			if firstAnnounce {
+				nextAnnounce, firstAnnounce = now.Add(time.Second), false
 			}
+		}
+		if !nextQuery.IsZero() && !now.Before(nextQuery) {
+			r.query(r.allLinks(), r.browseQuery)
+			nextQuery, queryDelay = now.Add(queryDelay), r.o.QueryEvery
 		}
 		if !now.Before(nextLinks) {
 			if fresh := r.refreshLinks(); len(fresh) > 0 {
@@ -348,44 +309,82 @@ func (r *runner) loop(ctx context.Context) {
 					r.announce(fresh, recordTTL)
 				}
 				if r.br != nil {
-					r.query(fresh, r.browseQuestion())
+					r.query(fresh, r.browseQuery)
 				}
 			}
 			nextLinks = now.Add(time.Minute)
 		}
-		next := nextLinks
-		if announces > 0 {
-			next = earlier(next, nextAnnounce)
-		}
+		next := earlier(nextLinks, earlier(nextAnnounce, nextQuery))
 		if r.br != nil {
 			r.report(r.br.sweep(now))
-			next = earlier(next, nextQuery)
 			next = earlier(next, r.br.next())
 		}
 		timer.Reset(max(time.Until(next), 0))
 	}
 }
 
-func (r *runner) browseQuestion() []question {
-	return []question{{name: r.br.typ, typ: typePTR, class: classIN}}
+// Reject unrelated direct labels before copying a datagram; compressed names need full decoding.
+func (r *runner) interested(msg []byte, src *net.UDPAddr) bool {
+	if len(msg) < 12 || len(msg) > maxPacket || msg[2]&byte(opcodeMask>>8) != 0 {
+		return false
+	}
+	if msg[2]&byte(flagResponse>>8) != 0 {
+		return r.br != nil && src.Port == mdnsPort
+	}
+	s := r.svc
+	if s == nil {
+		return false
+	}
+	off := 12
+	for left := binary.BigEndian.Uint16(msg[4:]); left > 0 && off < len(msg); left-- {
+		n := int(msg[off])
+		if n >= 0xc0 {
+			return true
+		}
+		if n > maxLabel || off+1+n > len(msg) {
+			return false
+		}
+		label := msg[off+1 : off+1+n]
+		if asciiEqualFold(string(label), s.typ[0]) || asciiEqualFold(string(label), s.instance) ||
+			asciiEqualFold(string(label), s.host[0]) || asciiEqualFold(string(label), metaName[0]) {
+			return true
+		}
+		if left == 1 {
+			return false
+		}
+		for off < len(msg) {
+			n = int(msg[off])
+			off++
+			if n == 0 {
+				break
+			}
+			if n >= 0xc0 {
+				off++
+				break
+			}
+			if n > maxLabel {
+				return false
+			}
+			off += n
+		}
+		off += 4 // QTYPE and QCLASS
+	}
+	return false
 }
 
 func (r *runner) handle(p packet, now time.Time) {
 	l := r.links[p.ifindex]
-	if l == nil && p.ifindex != 0 {
+	if (l == nil && p.ifindex != 0) || !r.interested(p.data, p.src) {
 		return // an interface we do not serve (Linux delivers every interface's multicast to a wildcard socket)
 	}
 	m, err := unpackMessage(p.data)
-	if err != nil || m.flags&opcodeMask != 0 {
+	if err != nil {
 		return
 	}
 	if !m.isResponse() {
-		if r.svc != nil && l != nil {
+		if l != nil {
 			r.answer(l, p, m, now)
 		}
-		return
-	}
-	if r.br == nil || p.src.Port != mdnsPort {
 		return
 	}
 	zone := ""
@@ -395,11 +394,16 @@ func (r *runner) handle(p packet, now time.Time) {
 	found, follow := r.br.apply(m, zone, now)
 	r.report(found)
 	if len(follow) > 0 {
-		links := r.allLinks()
-		if l != nil {
-			links = []*link{l}
+		links := []*link{l}
+		if l == nil {
+			links = r.allLinks()
 		}
-		r.query(links, follow)
+		b, err := packMessage(&message{questions: follow})
+		if err != nil {
+			r.note("pack query", err)
+		} else {
+			r.query(links, b)
+		}
 	}
 }
 
@@ -408,10 +412,17 @@ func (r *runner) answer(l *link, p packet, m *message, now time.Time) {
 	if want == (asked{}) {
 		return
 	}
-	if p.src.Port == mdnsPort && r.answeredRecently(recentKey{ifindex: l.ifi.Index, v6: p.v6, want: want}, now) {
-		return
+	legacy := p.src.Port != mdnsPort
+	key := recentKey{ifindex: l.ifi.Index, v6: p.v6, want: want}
+	if legacy {
+		// RFC 6762 §§5.5, 11: only reply to a legacy querier on this link.
+		src := p.src.AddrPort().Addr().Unmap().WithZone("")
+		if !src.IsValid() || !onLink(src, r.prefixes(&l.ifi)) {
+			return
+		}
+		key = recentKey{want: want, src: src}
 	}
-	if p.src.Port != mdnsPort && !r.legacyReplyAllowed(l, p, want, now) {
+	if r.answeredRecently(key, now) {
 		return
 	}
 	var addrs []netip.Addr
@@ -422,53 +433,35 @@ func (r *runner) answer(l *link, p packet, m *message, now time.Time) {
 	if len(ans) == 0 {
 		return
 	}
-	if p.src.Port != mdnsPort {
-		// Legacy unicast query (§6.7): reply to the sender only, with its id and questions, short TTLs and no
-		// cache-flush bits.
-		for _, sec := range [][]record{ans, add} {
-			for i := range sec {
-				sec[i].ttl = min(sec[i].ttl, 10)
-				sec[i].class &^= topBit
+	reply := &message{flags: flagResponse | flagAA, answers: ans, additionals: add}
+	if legacy {
+		// RFC 6762 §6.7: echo id and questions, clamp TTL, clear cache-flush and QU.
+		reply.id, reply.questions = m.id, m.questions
+		for i := range reply.questions {
+			reply.questions[i].class &^= topBit
+		}
+		for _, section := range [][]record{ans, add} {
+			for i := range section {
+				section[i].ttl = min(section[i].ttl, 10)
+				section[i].class &^= topBit
 			}
 		}
-		qs := slices.Clone(m.questions)
-		for i := range qs {
-			qs[i].class &^= topBit
-		}
-		b, err := packMessage(&message{id: m.id, flags: flagResponse | flagAA, questions: qs, answers: ans, additionals: add})
-		if err != nil {
-			r.note("pack reply", err)
-			return
-		}
-		r.note("unicast reply", r.unicast(b, p.v6, p.src))
-		return
 	}
-	b, err := packMessage(&message{flags: flagResponse | flagAA, answers: ans, additionals: add})
+	b, err := packMessage(reply)
 	if err != nil {
-		r.note("pack answer", err)
-		return
+		key := "pack answer"
+		if legacy {
+			key = "pack reply"
+		}
+		r.note(key, err)
+	} else if legacy {
+		r.note("unicast reply", r.unicast(b, p.v6, p.src))
+	} else {
+		r.send(l, p.v6, b)
 	}
-	r.send(l, p.v6, b)
 }
 
-// legacyReplyAllowed reports whether a legacy unicast reply to the records in want may go to p.src. The reply goes to
-// whatever source address the query claims, so the sender must be on the link the query came in on (RFC 6762 §5.5,
-// using the §11 on-link test); otherwise anyone who can reach port 5353 could spoof a small query and have the much
-// larger reply sent to a third party. A sender on the link gets the same answer at most once a second.
-func (r *runner) legacyReplyAllowed(l *link, p packet, want asked, now time.Time) bool {
-	src, ok := netip.AddrFromSlice(p.src.IP)
-	if !ok {
-		return false
-	}
-	src = src.Unmap()
-	if !onLink(src, r.prefixes(&l.ifi)) {
-		return false
-	}
-	return !r.answeredRecently(recentKey{want: want, src: src}, now)
-}
-
-// onLink reports whether src is on the link whose prefixes are given (RFC 6762 §11): inside one of them, or an IPv6
-// link-local address, which is always on-link.
+// onLink accepts IPv6 link-local peers and addresses within a receiving interface prefix.
 func onLink(src netip.Addr, prefixes []netip.Prefix) bool {
 	if src.Is6() && src.IsLinkLocalUnicast() {
 		return true
@@ -481,8 +474,8 @@ func onLink(src netip.Addr, prefixes []netip.Prefix) bool {
 	return false
 }
 
-// writeUnicast sends b to dst from the socket of its family.
-func (r *runner) writeUnicast(b []byte, v6 bool, dst *net.UDPAddr) error {
+// writeTo sends b to dst from the socket of its family.
+func (r *runner) writeTo(b []byte, v6 bool, dst *net.UDPAddr) error {
 	var err error
 	if v6 {
 		_, err = r.p6.WriteTo(b, nil, dst)
@@ -492,18 +485,21 @@ func (r *runner) writeUnicast(b []byte, v6 bool, dst *net.UDPAddr) error {
 	return err
 }
 
-// answeredRecently reports whether the answer key went out less than a second ago, and otherwise counts it as sent
-// now (§6). It runs before the interface's addresses are read, so a burst of the same query costs one read.
+// Suppress only repeats of the same answer. Prune old bursts at most once per second.
 func (r *runner) answeredRecently(key recentKey, now time.Time) bool {
-	if t, ok := r.recent[key]; ok && now.Sub(t) < time.Second {
+	if at, ok := r.recent[key]; ok && now.Sub(at) < time.Second {
 		return true
 	}
-	if len(r.recent) > 64 {
-		for k, t := range r.recent {
-			if now.Sub(t) >= time.Second {
+	if len(r.recent) > 64 && !now.Before(r.nextPrune) {
+		for k, at := range r.recent {
+			if now.Sub(at) >= time.Second {
 				delete(r.recent, k)
 			}
 		}
+		r.nextPrune = now.Add(time.Second)
+	}
+	if r.recent == nil {
+		r.recent = make(map[recentKey]time.Time)
 	}
 	r.recent[key] = now
 	return false
@@ -527,12 +523,8 @@ func (r *runner) announce(links []*link, ttl uint32) {
 	})
 }
 
-func (r *runner) query(links []*link, qs []question) {
-	b, err := packMessage(&message{questions: qs})
-	r.note("pack query", err)
-	if err != nil {
-		return
-	}
+func (r *runner) query(links []*link, b []byte) {
+	r.note("pack query", nil)
 	r.sendLinks(links, func(*link) []byte { return b })
 }
 
@@ -555,25 +547,17 @@ func (r *runner) sendLinks(links []*link, build func(*link) []byte) {
 }
 
 func (r *runner) send(l *link, v6 bool, b []byte) {
-	var err error
-	if v6 {
-		if err = r.p6.SetMulticastInterface(&l.ifi); err == nil {
-			_, err = r.p6.WriteTo(b, nil, groupV6)
-		}
-	} else {
-		if err = r.p4.SetMulticastInterface(&l.ifi); err == nil {
-			_, err = r.p4.WriteTo(b, nil, groupV4)
-		}
+	socket, group, _ := r.membership(l, v6)
+	err := socket.SetMulticastInterface(&l.ifi)
+	if err == nil {
+		err = r.writeTo(b, v6, group)
 	}
 	r.lastSend = time.Now()
 	r.note("send "+family(v6)+" on "+l.ifi.Name, err)
 }
 
 func (r *runner) allLinks() []*link {
-	out := make([]*link, 0, len(r.links))
-	for _, l := range r.links {
-		out = append(out, l)
-	}
+	out := slices.AppendSeq(make([]*link, 0, len(r.links)), maps.Values(r.links))
 	slices.SortFunc(out, func(a, b *link) int { return a.ifi.Index - b.ifi.Index })
 	return out
 }
@@ -584,20 +568,13 @@ func (r *runner) candidates() []net.Interface {
 	}
 	all, err := net.Interfaces()
 	r.note("list interfaces", err)
-	var out []net.Interface
-	for _, ifi := range all {
-		f := ifi.Flags
-		if f&net.FlagUp == 0 || f&net.FlagRunning == 0 || f&net.FlagMulticast == 0 ||
-			f&net.FlagLoopback != 0 || f&net.FlagPointToPoint != 0 {
-			continue
-		}
-		out = append(out, ifi)
-	}
-	return out
+	const required = net.FlagUp | net.FlagRunning | net.FlagMulticast
+	return slices.DeleteFunc(all, func(ifi net.Interface) bool {
+		return ifi.Flags&required != required || ifi.Flags&(net.FlagLoopback|net.FlagPointToPoint) != 0
+	})
 }
 
-// refreshLinks joins the group on interfaces that appeared (or got an address of a family) and leaves the ones
-// that went away. It returns the links with a new membership.
+// refreshLinks reconciles multicast memberships and returns newly joined links.
 func (r *runner) refreshLinks() (fresh []*link) {
 	seen := map[int]bool{}
 	for _, ifi := range r.candidates() {
@@ -610,11 +587,7 @@ func (r *runner) refreshLinks() (fresh []*link) {
 		l.ifi = ifi
 		has4, has6 := false, false
 		for _, a := range r.readAddrs(&ifi) {
-			if a.Is4() {
-				has4 = true
-			} else {
-				has6 = true
-			}
+			has4, has6 = has4 || a.Is4(), has6 || !a.Is4()
 		}
 		n4 := r.join(l, false, has4)
 		n6 := r.join(l, true, has6)
@@ -624,60 +597,49 @@ func (r *runner) refreshLinks() (fresh []*link) {
 	}
 	for idx, l := range r.links {
 		if !seen[idx] {
-			r.leave(l, false)
-			r.leave(l, true)
+			r.join(l, false, false)
+			r.join(l, true, false)
 			delete(r.links, idx)
 		}
 	}
 	return fresh
 }
 
-// join keeps the group joined on l for one family while want (the interface has an address of that family) and
-// reports whether the membership is new. Joining again every minute also repairs a membership the system dropped.
+type multicastSocket interface {
+	SetMulticastInterface(*net.Interface) error
+	JoinGroup(*net.Interface, net.Addr) error
+	LeaveGroup(*net.Interface, net.Addr) error
+}
+
+func (r *runner) membership(l *link, v6 bool) (multicastSocket, *net.UDPAddr, *bool) {
+	if v6 {
+		return r.p6, groupV6, &l.on6
+	}
+	return r.p4, groupV4, &l.on4
+}
+
+// Rejoin on refresh to repair dropped memberships; EADDRINUSE indicates an existing one.
 func (r *runner) join(l *link, v6, want bool) bool {
 	if (v6 && r.p6 == nil) || (!v6 && r.p4 == nil) {
 		return false
 	}
+	socket, group, on := r.membership(l, v6)
 	if !want {
-		r.leave(l, v6)
+		if *on {
+			_ = socket.LeaveGroup(&l.ifi, group)
+			*on = false
+		}
 		return false
 	}
-	var err error
-	if v6 {
-		err = r.p6.JoinGroup(&l.ifi, groupV6)
-	} else {
-		err = r.p4.JoinGroup(&l.ifi, groupV4)
-	}
-	on := &l.on4
-	if v6 {
-		on = &l.on6
-	}
+	err := socket.JoinGroup(&l.ifi, group)
 	key := "join " + family(v6) + " on " + l.ifi.Name
-	switch {
-	case err == nil:
-		*on = true
-		r.note(key, nil)
-		return true
-	case errors.Is(err, syscall.EADDRINUSE): // already a member
-		*on = true
-		r.note(key, nil)
-		return false
-	default:
-		*on = false
-		r.note(key, err)
-		return false
+	fresh := err == nil
+	if errors.Is(err, syscall.EADDRINUSE) {
+		err = nil // existing membership
 	}
-}
-
-func (r *runner) leave(l *link, v6 bool) {
-	switch {
-	case v6 && l.on6:
-		_ = r.p6.LeaveGroup(&l.ifi, groupV6)
-		l.on6 = false
-	case !v6 && l.on4:
-		_ = r.p4.LeaveGroup(&l.ifi, groupV4)
-		l.on4 = false
-	}
+	*on = err == nil
+	r.note(key, err)
+	return fresh
 }
 
 // note logs err under key unless the same error was the last one logged for it; nil clears the key.
@@ -694,57 +656,43 @@ func (r *runner) note(key string, err error) {
 	r.logf("mdns: %s: %v", key, err)
 }
 
-// ifaceAddrs lists the interface's addresses without loopback / unspecified ones and without zones.
-func ifaceAddrs(ifi *net.Interface) []netip.Addr {
-	as, err := ifi.Addrs()
-	if err != nil {
-		return nil
+// interfaceIPs yields addresses and their kernel masks; a bare IP has no prefix.
+func interfaceIPs(ifi *net.Interface) iter.Seq2[netip.Addr, net.IPMask] {
+	return func(yield func(netip.Addr, net.IPMask) bool) {
+		addrs, err := ifi.Addrs()
+		if err != nil {
+			return
+		}
+		for _, a := range addrs {
+			var ip net.IP
+			var mask net.IPMask
+			switch v := a.(type) {
+			case *net.IPNet:
+				ip, mask = v.IP, v.Mask
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			if addr, ok := netip.AddrFromSlice(ip); ok && !yield(addr.Unmap(), mask) {
+				return
+			}
+		}
 	}
-	var out []netip.Addr
-	for _, a := range as {
-		var ip net.IP
-		switch v := a.(type) {
-		case *net.IPNet:
-			ip = v.IP
-		case *net.IPAddr:
-			ip = v.IP
+}
+
+func ifaceAddrs(ifi *net.Interface) (out []netip.Addr) {
+	for addr := range interfaceIPs(ifi) {
+		if !addr.IsLoopback() && !addr.IsUnspecified() {
+			out = append(out, addr)
 		}
-		addr, ok := netip.AddrFromSlice(ip)
-		if !ok {
-			continue
-		}
-		addr = addr.Unmap()
-		if addr.IsLoopback() || addr.IsUnspecified() {
-			continue
-		}
-		out = append(out, addr)
 	}
 	return out
 }
 
-// ifacePrefixes lists the interface's address prefixes (address and mask), loopback ones included; the legacy
-// unicast reply path checks senders against them.
-func ifacePrefixes(ifi *net.Interface) []netip.Prefix {
-	as, err := ifi.Addrs()
-	if err != nil {
-		return nil
-	}
-	var out []netip.Prefix
-	for _, a := range as {
-		n, ok := a.(*net.IPNet)
-		if !ok {
-			continue
+func ifacePrefixes(ifi *net.Interface) (out []netip.Prefix) {
+	for addr, mask := range interfaceIPs(ifi) {
+		if ones, bits := mask.Size(); bits == addr.BitLen() {
+			out = append(out, netip.PrefixFrom(addr, ones))
 		}
-		addr, ok := netip.AddrFromSlice(n.IP)
-		if !ok {
-			continue
-		}
-		addr = addr.Unmap()
-		ones, bits := n.Mask.Size()
-		if bits != addr.BitLen() { // a non-canonical mask, or one of the other family
-			continue
-		}
-		out = append(out, netip.PrefixFrom(addr, ones))
 	}
 	return out
 }

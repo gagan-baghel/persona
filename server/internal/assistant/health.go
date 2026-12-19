@@ -1,24 +1,25 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/compat"
 	"path"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/privacy"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The health space (docs/assistant/health.md, #2691): the assistant's conversations about health run in a directory of their
-// own next to the assistant's, so Claude Code's auto memory and the instructions are the space's own. Its
-// conversations are listed apart (GET /api/v1/assistant?space=health), and the conversation tools of one space see
-// only that space's conversations.
+// The health space (docs/assistant/health.md, #2691): conversations about health run in a directory of their own so
+// their instructions, memory, and default privacy categories stay scoped to the space.
 
 // SpaceHealth is the health space's name (Session.Space, StartParams.Space, ?space=).
 const SpaceHealth = identity.SpaceHealth
@@ -49,20 +50,17 @@ func (s *Service) spaceCwd(ctx context.Context, d Device, space string) string {
 	return ""
 }
 
-// healthClaudeMD is the health space's CLAUDE.md for machine here (prompts/assistant/health_claude_md.md).
-func (s *Service) healthClaudeMD(ctx context.Context, here string) string {
+// healthPrompt is what the health space's CLAUDE.md for machine here is rendered from (prompts/assistant/health_claude_md.md).
+func (s *Service) healthPrompt(ctx context.Context, here string) prompts.AssistantHealthClaudeMD {
 	hello := s.hello(ctx)
-	d := prompts.AssistantHealthClaudeMD{Owner: strings.TrimSpace(hello.Owner), Notes: s.notes(ctx), Language: answerLanguage(hello.Locale)}
-	if s.healthMod != nil {
-		items, err := s.healthMod.Items(ctx)
-		if err != nil {
-			s.logf("health prompt: items unavailable: %v", err)
-		} else {
-			d.ItemsAvailable = true
-			d.Water = slices.Contains(items, "water")
-			d.Protein = slices.Contains(items, "protein")
-			d.Strength = slices.Contains(items, "strength")
-		}
+	d := prompts.AssistantHealthClaudeMD{AutoCompact: s.automaticCompactPolicy(ctx, answerLanguage(hello.Locale)), Owner: strings.TrimSpace(hello.Owner), Assistant: hello.AssistantName, Notes: s.notes(ctx), Language: answerLanguage(hello.Locale)}
+	if items, present, err := s.healthItems(ctx); err != nil {
+		s.logf("health prompt: items unavailable: %v", err)
+	} else if present {
+		d.ItemsAvailable = true
+		d.Water = slices.Contains(items, "water")
+		d.Protein = slices.Contains(items, "protein")
+		d.Strength = slices.Contains(items, "strength")
 	}
 	if name := identity.HealthDirName(s.id); name != identity.SpaceHealth {
 		d.HealthDir = name // another manager's own space (the built-in's is the template's default)
@@ -73,7 +71,7 @@ func (s *Service) healthClaudeMD(ctx context.Context, here string) string {
 			d.StateDir = path.Dir(cwd)
 		}
 	}
-	return prompts.RenderAssistantHealthClaudeMD(d)
+	return d
 }
 
 // spaceOf is the space of an assistant conversation: its own Space when the hub set it, else its directory's.
@@ -202,19 +200,14 @@ func (s *Service) todoPolicyBlocked(ctx context.Context, hintMachine string, t T
 			}
 		}
 	}
-	var ids []string
-	if t.Origin != "" {
-		if s.sessionSpacePolicyBlocked(ctx, hintMachine, t.Origin) {
-			return true
-		}
-		ids = append(ids, t.Origin)
+	ids := []string{t.Origin}
+	if t.Supervision != nil && t.Supervision.Supervisor != t.Origin {
+		ids = append(ids, t.Supervision.Supervisor)
 	}
-	if t.Supervision != nil && t.Supervision.Supervisor != "" {
-		if s.sessionSpacePolicyBlocked(ctx, hintMachine, t.Supervision.Supervisor) {
+	ids = slices.DeleteFunc(ids, func(id string) bool { return id == "" })
+	for _, id := range ids {
+		if s.sessionSpacePolicyBlocked(ctx, hintMachine, id) {
 			return true
-		}
-		if t.Supervision.Supervisor != t.Origin {
-			ids = append(ids, t.Supervision.Supervisor)
 		}
 	}
 	if len(ids) == 0 {
@@ -350,10 +343,7 @@ func (s *Service) ownedAgentFollowUp(ctx context.Context, machine, self string, 
 	if !open || task.Origin == "" {
 		return false
 	}
-	if task.Supervision != nil && task.Supervision.Supervisor != "" {
-		return task.Supervision.Supervisor == self
-	}
-	return task.Origin == self
+	return cmp.Or(supervisorOf(task), task.Origin) == self
 }
 
 // sameOwnerInternalAgentSend reports whether an agent_send from (machine, self) to (target, agent)
@@ -363,77 +353,154 @@ func (s *Service) sameOwnerInternalAgentSend(ctx context.Context, machine, self 
 	return ok
 }
 
-func (s *Service) confirmAgentSend(ctx context.Context, internalDelegation bool, machine, self, text, summary string, input json.RawMessage) (bool, string, error) {
+func (s *Service) confirmAgentSend(ctx context.Context, internalDelegation bool, machine, self string, target Device, agent proto.Session, text, summary string, input json.RawMessage) (bool, string, error) {
 	if internalDelegation {
 		return true, "", nil
 	}
-	return s.confirmOutbound(ctx, machine, self, "agent_send", text, summary, input)
+	return s.confirmOutboundTo(ctx, machine, self, target.ID, agent.SessionID, false, "agent_send", text, summary, input)
 }
 
-// confirmOutbound asks the phone before conversation self hands text (said as summary) to somewhere outside it
-// (tool: another agent, a new one): true when the card is allowed, at once when text needs no confirming (exitPolicy:
-// its own categories and its track's default categories). outcome is how the card ended (proto.Resolution.Outcome; ""
-// when none was asked): a refusal is the user's decline only when it is proto.OutcomeDeclined, and nobody answering
-// otherwise (expired, withdrawn, cleared, answered for the user), which the tool must not report as a decline
-// (outboundNotDone).
-func (s *Service) confirmOutbound(ctx context.Context, machine, self, tool, text, summary string, input json.RawMessage) (allowed bool, outcome string, err error) {
-	space, known := s.selfSpace(ctx, self)
-	home := machine
-	if home == "" {
-		home = s.settings(ctx).MachineID
+// custodyBoundaryInside says whether handing outbound text from conversation (callerMachine, self) to target stays
+// inside the caller's custody privacy boundary: caller must not be in a private ("Just me") turn, guest, or outward
+// reader; target must be a custody descendant of caller (or a newly launched descendant when newDescendant is set)
+// and must not belong to an isolated/redacting space or another manager.
+func (s *Service) custodyBoundaryInside(ctx context.Context, callerMachine, self, targetMachine, targetSession string, newDescendant bool) bool {
+	if self == "" || isOutwardReader(ctx) {
+		return false
 	}
-	if tool == "agent_send" {
-		if row, present := s.session(ctx, home, self); present {
-			space, known = spaceOf(row), true
-		} else {
-			known = false
+	home := s.canonical(callerMachine)
+	if home == "" {
+		home = s.canonical(s.settings(ctx).MachineID)
+	}
+	if home != "" {
+		if s.outwardReader(ctx, home, self) || s.justMeNow(home, self) {
+			return false
+		}
+		if _, guest, err := s.guestOf(ctx, home, self); err != nil || guest {
+			return false
 		}
 	}
-	if _, ok := ctx.Value(ownerConfirmedKey{}).(bool); ok && !s.trackPolicy(ctx, space).ConfirmOutbound {
+	if newDescendant {
+		return true
+	}
+	if targetMachine == "" || targetSession == "" {
+		return false
+	}
+	targetID := s.canonical(targetMachine)
+	if targetID == "" {
+		targetID = targetMachine
+	}
+	if !s.custodyIsDescendant(ctx, "", self, targetID, targetSession) {
+		return false
+	}
+	if _, guest, err := s.guestOf(ctx, targetID, targetSession); err != nil || guest {
+		return false
+	}
+	if s.justMeNow(targetID, targetSession) {
+		return false
+	}
+	if liveTarget, ok := s.session(ctx, targetID, targetSession); ok {
+		if liveTarget.Manager != "" && liveTarget.Manager != s.id {
+			return false
+		}
+		if sp := runSpace(liveTarget); sp != "" {
+			if pol := s.trackPolicy(ctx, sp); pol.ConfirmOutbound || pol.Redact {
+				return false
+			}
+		}
+	}
+	if noted, err := s.readNotedSpaces(ctx, []string{targetSession}); err != nil {
+		return false
+	} else if sp := noted[targetSession]; sp != "" {
+		if pol := s.trackPolicy(ctx, sp); pol.ConfirmOutbound || pol.Redact {
+			return false
+		}
+	}
+	if s.ensureTodosLoaded(ctx) == nil {
+		if task, open := s.openTodoOfAgent(targetID, targetSession); open && s.todoPolicyBlocked(ctx, home, task) {
+			return false
+		}
+	}
+	return true
+}
+
+// confirmOutbound asks the phone before conversation self hands text (said as summary) to somewhere outside its
+// privacy boundary (privacy.Decide): true when allowed, at once when privacy.Decide allows it. outcome is how the card
+// ended (proto.Resolution.Outcome; "" when none was asked): a refusal is the user's decline only when it is
+// proto.OutcomeDeclined, and nobody answering otherwise (expired, withdrawn, cleared, answered for the user), which
+// the tool must not report as a decline (outboundNotDone).
+func (s *Service) confirmOutbound(ctx context.Context, machine, self, tool, text, summary string, input json.RawMessage) (allowed bool, outcome string, err error) {
+	return s.confirmOutboundTo(ctx, machine, self, "", "", false, tool, text, summary, input)
+}
+
+// confirmOutboundTo is confirmOutbound with an optional destination (an existing target session, or a new custody
+// descendant being launched when newDescendant is true). Handing work to one's own custody descendant stays inside the
+// boundary; a source space whose default categories require confirmation (such as health) still confirms every time.
+func (s *Service) confirmOutboundTo(ctx context.Context, machine, self, targetMachine, targetSession string, newDescendant bool, tool, text, summary string, input json.RawMessage) (allowed bool, outcome string, err error) {
+	space, known := s.selfSpace(ctx, self)
+	if _, ok := ctx.Value(ownerConfirmedKey{}).(bool); ok && known && !s.trackPolicy(ctx, space).ConfirmOutbound {
 		return true, "", nil // fresh confirmation covers these words, never an isolated track boundary
 	}
-	if !s.exitPolicy(ctx, text, self, space).ConfirmOutbound {
+	boundary := privacy.BoundaryOutside()
+	// Empty targets are outside by default. Only local task storage and a verified
+	// managed workspace have an implicit destination on the same machine.
+	local := (tool == "task_create" && targetMachine == "" || (tool == "agent_start" || tool == "todo_create") && targetMachine == machine) && targetSession == "" && space == "" && known && machine != "" && s.isAssistantConversation(ctx, machine, self)
+	if tool == "a2a_send" && targetMachine != "" && targetSession != "" && !newDescendant {
+		local = s.sameOwnerInternalAgentSend(ctx, machine, self, Device{ID: targetMachine}, proto.Session{SessionID: targetSession})
+	}
+	if local && !s.sessionSpacePolicyBlocked(ctx, machine, self) && s.custodyBoundaryInside(ctx, machine, self, "", "", true) {
+		cats, _, ok := infoTagOf(s).CategoryStateIn(ctx, self, space, known)
+		if ok && len(cats) == 0 && !s.infoTagWaiting.Has(self) {
+			boundary = privacy.BoundaryInside()
+		}
+	}
+	if s.custodyBoundaryInside(ctx, machine, self, targetMachine, targetSession, newDescendant) {
+		boundary = privacy.BoundaryInside()
+	}
+	verdict, _ := s.privacyDecide(ctx, text, self, space, boundary)
+	if verdict.Allows() {
 		return true, "", nil
 	}
-	source := cardSecretForm // an isolated or unknown privacy boundary needs the owner
-	if tool == "agent_send" && known && !s.trackPolicy(ctx, space).ConfirmOutbound {
-		source = cardConfirmOutbound
+	home := machine
+	if home == "" && self != "" {
+		home = s.directionMachine(ctx, s.settings(ctx), self)
 	}
+	wasPresent := false
+	if self != "" && home != "" {
+		_, wasPresent = s.session(ctx, home, self)
+	}
+	source := cardSecretForm
 	// Approval belongs to this exact proposal, track and decision authority, including cache hits.
-	key := outboundKey(self, tool, text, summary, space, source, string(input))
-	allowed, outcome, err = s.outbound.confirm(ctx, key, func() (bool, string, error) {
+	key := outboundonce.Key(self, tool, text, summary, space, source, string(input))
+	allowed, outcome, err = s.outbound.Confirm(ctx, key, func() (bool, string, error) {
 		l := s.lang(ctx)
 		now := time.Now().UTC()
-		ix := proto.Interaction{ID: "ix_" + randomHex(6), MachineID: machine, SessionID: self, Kind: proto.IxPermission, ToolName: tool,
+		ix := proto.Interaction{ID: "ix_" + randomHex(6), MachineID: home, SessionID: self, Kind: proto.IxPermission, ToolName: tool,
 			Summary: s.outboundSummary(ctx, l, space, summary), ToolInput: input, SessionTitle: "Persona",
+			OwnerProposal: true, Reason: "only_owner_knows: authorize sensitive information across this data boundary",
 			CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute)}
-		if c, ok := s.session(ctx, machine, self); ok {
+		if c, ok := s.session(ctx, home, self); ok {
 			ix.Cwd = c.Cwd
-		}
-		if source == cardConfirmOutbound {
-			ix.Summary = s.outboundSummary(ctx, l, space, "Internal delegation to an owned Agent; review the existing task authorization before allowing it")
-		} else {
-			ix.OwnerProposal = true
-			ix.Reason = "only_owner_knows: authorize sensitive information across this data boundary"
 		}
 		r, err := s.ask(withCard(ctx, source), ix)
 		if err != nil {
 			return false, "", err
 		}
-		return validInternalAnswer(ix, r), r.Outcome(), nil
+		if !validInternalAnswer(ix, r) {
+			return false, r.Outcome(), nil
+		}
+		if self != "" && home != "" {
+			// Re-check live source membership before caching the approval, not a caller snapshot captured before the wait.
+			if row, present := s.session(ctx, home, self); present {
+				if spaceOf(row) != space {
+					return false, proto.OutcomeUnanswered, nil
+				}
+			} else if wasPresent || known {
+				return false, proto.OutcomeUnanswered, nil
+			}
+		}
+		return true, r.Outcome(), nil
 	})
-	if allowed && tool == "agent_send" {
-		// Read live membership, not an MCP caller snapshot captured before the approval wait.
-		currentSpace := space
-		if row, present := s.session(ctx, home, self); present {
-			currentSpace = spaceOf(row)
-		} else if known {
-			return false, proto.OutcomeUnanswered, nil
-		}
-		if currentSpace != space || source == cardConfirmOutbound && s.trackPolicy(ctx, currentSpace).ConfirmOutbound {
-			return false, proto.OutcomeUnanswered, nil
-		}
-	}
 	return allowed, outcome, err
 }
 

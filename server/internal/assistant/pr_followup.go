@@ -107,7 +107,7 @@ func deliveryPRsForFollowup(t Todo, delivery []string) []string {
 	seen := map[string]bool{}
 	add := func(u string) {
 		u = strings.TrimSpace(u)
-		if u == "" || seen[u] || !ciPRURL.MatchString(u) && !otherReviewLink(u) {
+		if u == "" || seen[u] {
 			return
 		}
 		if facts := prFacts(t, u); facts != nil && facts.State == repository.ReviewMerged {
@@ -122,7 +122,7 @@ func deliveryPRsForFollowup(t Todo, delivery []string) []string {
 	return out
 }
 
-// initialFollowupWatchState determines the initial persisted watch status for prURL without remote API calls.
+// initialFollowupWatchState determines the initial persisted watch status without querying the forge.
 func (s *Service) initialFollowupWatchState(ctx context.Context, prURL string) (status, reason string) {
 	if hint, ok := lookupFollowupWatchHint(ctx, prURL); ok && hint.status != "" {
 		return hint.status, hint.reason
@@ -137,10 +137,7 @@ func (s *Service) initialFollowupWatchState(ctx context.Context, prURL string) (
 		}
 		return repository.PRFollowupWatchActive, ""
 	}
-	if !otherReviewLink(prURL) {
-		return repository.PRFollowupWatchHostNotConnected, repository.PRFollowupReasonUnsupportedHost
-	}
-	h, _ := s.codeHostFor(prURL)
+	h, _ := s.codeHostFor(ctx, prURL)
 	if h == nil {
 		if s.repoExt != nil && !s.providersListed() {
 			return repository.PRFollowupWatchActive, ""
@@ -357,10 +354,7 @@ func (s *Service) observeFollowupPR(ctx context.Context, url string, f prStatusF
 		}
 		return followupObserveResult{outcome: followupObserved, status: status}
 	}
-	if !otherReviewLink(url) {
-		return followupObserveResult{outcome: followupUnwatched, reason: repository.PRFollowupReasonUnsupportedHost}
-	}
-	h, _ := s.codeHostFor(url)
+	h, _ := s.codeHostFor(cctx, url)
 	if h == nil {
 		if s.repoExt != nil && !s.providersListed() {
 			return followupObserveResult{outcome: followupTransient}
@@ -415,6 +409,7 @@ func (s *Service) applyFollowupObservation(ctx context.Context, st prFollowupSto
 
 	switch {
 	case terminal:
+		s.observeWorkspaceMerge(ctx, sub.TodoID, status)
 		// An open observation proves a transition. Forge time can also prove one before the first poll.
 		if (sub.State == repository.ReviewOpen || status.terminalAt.After(sub.CreatedAt)) &&
 			!s.keepPRFollowup(ctx, sub, title, supervisor, status.State, status.HeadOID) {

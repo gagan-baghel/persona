@@ -3,7 +3,7 @@
   "cases": [
     {
       "name": "task_waiting_for_review_only_in_needs_you",
-      "description": "A task its supervisor judged finished (pending_review), from a hub that does not say since when (no pending_since): it is in Needs you and not in In progress, as before the supervisor's review had its own place. The web lists the review rows under its Persona reviewing entry instead (web_review, #8678).",
+      "description": "A task judged finished on a hub with no pending_since: Apple lists it in Needs you, Android keeps it in In progress (#11917), and the web lists it under Persona reviewing (#8678).",
       "source": [
         "web/src/lib/assistant-entries.ts assistantEntries",
         "android/core/domain/src/main/kotlin/persona/core/domain/tasks/AssistantEntries.kt assistantEntries",
@@ -58,7 +58,38 @@
         "shelved": [],
         "web_review": [
           "task:t-review"
-        ]
+        ],
+        "android": {
+          "needs_you": [],
+          "running": [
+            "task:t-review"
+          ],
+          "supervisor_review": [
+            "task:t-review"
+          ]
+        },
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-review"
+              }
+            ]
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -146,7 +177,24 @@
           "task:t-user"
         ],
         "running": [],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -276,12 +324,40 @@
           "task:t-fresh",
           "task:t-almost",
           "task:t-seen"
-        ]
+        ],
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 3,
+            "rows": [
+              {
+                "key": "task:t-fresh"
+              },
+              {
+                "key": "task:t-almost"
+              },
+              {
+                "key": "task:t-seen"
+              }
+            ]
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
       "name": "supervisor_review_with_open_pr",
-      "description": "A task whose fresh, open PR waits for a maintainer (the web's Waiting for merge, #7614) and whose supervisor's review is under way: the review is Persona's own work, so it is in In progress saying its supervisor is reviewing it, not Waiting for merge, even after the owner looked at it; Seen neither accepts the work nor moves it to Waiting for merge (#5732). Once the review is overdue it is the owner's: Needs you wins over the PR. Clients without the Waiting for merge group read the same split. The web lists the review rows under its Persona reviewing entry instead (web_review, #8678).",
+      "description": "A task with an open PR waiting for supervisor review. Marking it seen does not accept the work or move it to Waiting for merge (#5732). Android keeps fresh and overdue reviews in In progress. Apple moves the overdue review to Needs you. The web lists both under Persona reviewing.",
       "source": [
         "web/src/lib/assistant-entries.ts assistantEntries",
         "android/core/domain/src/main/kotlin/persona/core/domain/tasks/AssistantEntries.kt assistantEntries",
@@ -394,12 +470,48 @@
         "web_review": [
           "task:t-overdue-pr",
           "task:t-review-pr"
-        ]
+        ],
+        "android": {
+          "needs_you": [],
+          "running": [
+            "task:t-review-pr",
+            "task:t-overdue-pr"
+          ],
+          "supervisor_review": [
+            "task:t-review-pr",
+            "task:t-overdue-pr"
+          ]
+        },
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 2,
+            "rows": [
+              {
+                "key": "task:t-overdue-pr"
+              },
+              {
+                "key": "task:t-review-pr"
+              }
+            ]
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
       "name": "overdue_supervisor_review_needs_you",
-      "description": "A review still waiting an hour after the task entered pending_review comes to the owner: at the hour exactly and after it the task is in Needs you, as before, so a stalled or missing supervisor never hides a finished task. The web lists the review rows under its Persona reviewing entry instead (web_review, #8678).",
+      "description": "At the one-hour boundary and after it, Apple moves an automatic review to Needs you. Android keeps both rows in In progress and the web lists them under Persona reviewing.",
       "source": [
         "web/src/lib/assistant-entries.ts assistantEntries",
         "android/core/domain/src/main/kotlin/persona/core/domain/tasks/AssistantEntries.kt assistantEntries",
@@ -487,12 +599,48 @@
         "web_review": [
           "task:t-hour",
           "task:t-late"
-        ]
+        ],
+        "android": {
+          "needs_you": [],
+          "running": [
+            "task:t-hour",
+            "task:t-late"
+          ],
+          "supervisor_review": [
+            "task:t-hour",
+            "task:t-late"
+          ]
+        },
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 2,
+            "rows": [
+              {
+                "key": "task:t-hour"
+              },
+              {
+                "key": "task:t-late"
+              }
+            ]
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
       "name": "review_without_pending_since_needs_you",
-      "description": "A hub that does not send pending_since (or sends one that is no time) keeps the old rule: the task waiting for review is in Needs you. The ledger's updated_at is not read in its place. The web lists the review rows under its Persona reviewing entry instead (web_review, #8678).",
+      "description": "The hub omits pending_since or supplies an invalid time. Apple shows these reviews in Needs you, Android in In progress and the web under Persona reviewing. The task's updated_at is independent of its review.",
       "source": [
         "web/src/lib/assistant-entries.ts assistantEntries",
         "android/core/domain/src/main/kotlin/persona/core/domain/tasks/AssistantEntries.kt assistantEntries",
@@ -581,7 +729,43 @@
         "web_review": [
           "task:t-old-hub",
           "task:t-no-time"
-        ]
+        ],
+        "android": {
+          "needs_you": [],
+          "running": [
+            "task:t-old-hub",
+            "task:t-no-time"
+          ],
+          "supervisor_review": [
+            "task:t-old-hub",
+            "task:t-no-time"
+          ]
+        },
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 2,
+            "rows": [
+              {
+                "key": "task:t-old-hub"
+              },
+              {
+                "key": "task:t-no-time"
+              }
+            ]
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -762,7 +946,29 @@
         ],
         "web_review": [
           "task:t-fresh"
-        ]
+        ],
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-fresh"
+              }
+            ]
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -815,7 +1021,29 @@
         "running": [
           "task:t-run"
         ],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-run"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -890,7 +1118,24 @@
           "task:t-ask"
         ],
         "running": [],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -943,7 +1188,29 @@
         "running": [
           "task:t-ask"
         ],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-ask"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -994,7 +1261,24 @@
           "agent:mac/m-ask"
         ],
         "running": [],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -1063,7 +1347,29 @@
         "running": [
           "agent:mac/m-work"
         ],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "agent:mac/m-work"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -1182,7 +1488,29 @@
         "running": [
           "task:t-side"
         ],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-side"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -1235,7 +1563,29 @@
         "running": [
           "task:t-side"
         ],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-side"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -1362,12 +1712,43 @@
           "task:t-accepted",
           "task:t-cancel",
           "task:t-done"
-        ]
+        ],
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 3,
+            "rows": [
+              {
+                "key": "task:t-accepted",
+                "fresh": true
+              },
+              {
+                "key": "task:t-cancel",
+                "fresh": true
+              },
+              {
+                "key": "task:t-done",
+                "fresh": true
+              }
+            ]
+          }
+        }
       }
     },
     {
       "name": "finished_lists_the_last_day_seen_or_not",
-      "description": "Finished (#10922) lists the tasks handed out (by this or, in the main conversation, any conversation) that finished in the last 24 hours, seen or not, newest finished first. A task finished when the To-dos triage says: its close (t-new, t-seen, t-other, t-almost), its accepting review (t-accepted), else its last move for a finished turn the owner has already seen (t-read, which the To-dos page files under Done). Seeing a task changes only whether it is new (finished_new: the To-dos page's Just finished). Exactly 24 hours ago is out (t-day), one second less is in (t-almost); older ones (t-old), a to-do made by hand (t-by-hand) and an old failed start (t-failed) are not listed. Finished rows are not open work.",
+      "description": "Finished (#10922) lists the tasks handed out (by this or, in the main conversation, any conversation) that finished in the last 24 hours, seen or not, newest finished first. A task finished when the To-dos triage says: its close (t-new, t-seen, t-other, t-almost) or its accepting review (t-accepted). Seeing a task changes only whether it is new (finished_new: the To-dos page's Just finished). Exactly 24 hours ago is out (t-day), one second less is in (t-almost); older ones (t-old), a to-do made by hand (t-by-hand) and an old failed start (t-failed) are not listed. Finished rows are not open work. A finished turn the owner has seen on a to-do nobody closed (t-read) is open work, Check and close on the To-dos page, so it is In progress, not Finished (#19378).",
       "source": [
         "web/src/lib/assistant-entries.ts assistantEntries",
         "web/src/lib/todo-triage.ts finishedAt",
@@ -1509,12 +1890,13 @@
       },
       "expected": {
         "needs_you": [],
-        "running": [],
+        "running": [
+          "task:t-read"
+        ],
         "shelved": [],
         "finished": [
           "task:t-other",
           "task:t-new",
-          "task:t-read",
           "task:t-seen",
           "task:t-accepted",
           "task:t-almost"
@@ -1523,7 +1905,49 @@
           "task:t-other",
           "task:t-new",
           "task:t-almost"
-        ]
+        ],
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-read"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 3,
+            "rows": [
+              {
+                "key": "task:t-other",
+                "fresh": true
+              },
+              {
+                "key": "task:t-new",
+                "fresh": true
+              },
+              {
+                "key": "task:t-seen"
+              },
+              {
+                "key": "task:t-accepted"
+              },
+              {
+                "key": "task:t-almost",
+                "fresh": true
+              }
+            ]
+          }
+        }
       }
     },
     {
@@ -1572,7 +1996,30 @@
         ],
         "finished_new": [
           "task:t-mine"
-        ]
+        ],
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-mine",
+                "fresh": true
+              }
+            ]
+          }
+        }
       }
     },
     {
@@ -1659,7 +2106,24 @@
           "message:msg-1"
         ],
         "running": [],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -1724,7 +2188,24 @@
           "task:t-fail"
         ],
         "running": [],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -1790,7 +2271,30 @@
         ],
         "finished_new": [
           "task:t-done"
-        ]
+        ],
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-done",
+                "fresh": true
+              }
+            ]
+          }
+        }
       }
     },
     {
@@ -1869,7 +2373,34 @@
         ],
         "shelved": [
           "task:t-stale"
-        ]
+        ],
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-stopped"
+              }
+            ],
+            "shelved": [
+              {
+                "key": "task:t-stale"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -1947,7 +2478,24 @@
           "task:t-ask"
         ],
         "running": [],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -2003,7 +2551,29 @@
         "running": [
           "task:t-run"
         ],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-run"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -2060,7 +2630,29 @@
         "running": [
           "agent:mac/w-done"
         ],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "agent:mac/w-done"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -2141,7 +2733,29 @@
         "running": [
           "task:t-ask"
         ],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-ask"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -2203,6 +2817,28 @@
             "tasks": 2,
             "subagents": 0,
             "workflows": 0
+          }
+        },
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:activity-task"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
           }
         }
       }
@@ -2283,6 +2919,28 @@
             "phase": "Adversarial review",
             "progress": "5/6+"
           }
+        },
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:activity-task"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
         }
       }
     },
@@ -2360,6 +3018,28 @@
             "tasks": 0,
             "subagents": 2,
             "workflows": 0
+          }
+        },
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:activity-task"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
           }
         }
       }
@@ -2441,6 +3121,28 @@
             "phase": "Adversarial review",
             "progress": "5/6+"
           }
+        },
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:activity-task"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
         }
       }
     },
@@ -2503,6 +3205,28 @@
         "shelved": [],
         "activity": {
           "task:activity-task": null
+        },
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:activity-task"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
         }
       }
     },
@@ -2586,7 +3310,24 @@
           "task:activity-task"
         ],
         "running": [],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -2648,6 +3389,28 @@
             "workflows": 1,
             "phase": "Adversarial review",
             "progress": "5/6+"
+          }
+        },
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "agent:fixture-device/manual-worker"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
           }
         }
       }
@@ -2729,6 +3492,28 @@
             "tasks": 2,
             "subagents": 0,
             "workflows": 0
+          }
+        },
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:activity-task"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
           }
         }
       }
@@ -2829,7 +3614,32 @@
           "task:t-tests",
           "task:t-cache"
         ],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 2,
+            "rows": [
+              {
+                "key": "task:t-tests"
+              },
+              {
+                "key": "task:t-cache"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -2909,7 +3719,29 @@
         "running": [
           "task:t-tests"
         ],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-tests"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -3014,7 +3846,29 @@
         "running": [
           "task:t-alpha"
         ],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-alpha"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -3072,7 +3926,24 @@
           "task:t-invalid"
         ],
         "running": [],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -3139,7 +4010,29 @@
         "running": [
           "task:t-invalid"
         ],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-invalid"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -3218,6 +4111,28 @@
         "shelved": [],
         "activity": {
           "task:t-invalid": null
+        },
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-invalid"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
         }
       }
     },
@@ -3286,7 +4201,29 @@
         "shelved": [],
         "web_parked": [
           "task:t-invalid"
-        ]
+        ],
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-invalid"
+              }
+            ]
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -3344,7 +4281,30 @@
         ],
         "finished_new": [
           "task:t-invalid"
-        ]
+        ],
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-invalid",
+                "fresh": true
+              }
+            ]
+          }
+        }
       }
     },
     {
@@ -3413,7 +4373,35 @@
         ],
         "finished_new": [
           "task:closed"
-        ]
+        ],
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:upstream"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:closed",
+                "fresh": true
+              }
+            ]
+          }
+        }
       }
     },
     {
@@ -3527,7 +4515,29 @@
         ],
         "web_review": [
           "task:t-held"
-        ]
+        ],
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-held"
+              }
+            ]
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -3596,7 +4606,29 @@
           "task:t-personal-check"
         ],
         "running": [],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-personal-check"
+              }
+            ]
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -3669,7 +4701,29 @@
           "task:t-personal-check"
         ],
         "running": [],
-        "shelved": []
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-personal-check"
+              }
+            ]
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     },
     {
@@ -3805,7 +4859,250 @@
         ],
         "finished_new": [
           "task:t-verified"
-        ]
+        ],
+        "tray": {
+          "running": {
+            "n": 0
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-verified",
+                "fresh": true
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "running_task_supervised_by_another_conversation_shows_in_its_tray",
+      "description": "#28499: the main conversation hands a running task to a leader (direction) conversation; the task's origin stays main-chat but its current supervisor is leader-chat. The leader's In progress must list it while it runs, not only once it reaches user_check or a decision ask. A task supervised by a different leader stays out of this tray.",
+      "source": [
+        "server/internal/assistant/tray/cards.go inConversation",
+        "web/src/lib/task-cards.ts taskInConversation",
+        "android/core/domain/src/main/kotlin/persona/core/domain/tasks/AssistantEntries.kt assistantEntries",
+        "apple/Persona/Views/Assistant/Tasks/AssistantActionBar.swift AssistantEntries.split",
+        "issue #28499"
+      ],
+      "derived": true,
+      "input": {
+        "conversation": "leader-chat",
+        "main": "main-chat",
+        "now": "2026-12-10T09:00:00Z",
+        "todos": [
+          {
+            "id": "t-supervised",
+            "title": "Ship the tray fix",
+            "origin": "main-chat",
+            "created_at": "2026-12-10T08:00:00Z",
+            "updated_at": "2026-12-10T08:50:00Z",
+            "agents": [
+              {
+                "machine_id": "mac",
+                "session_id": "w-supervised",
+                "linked_at": "2026-12-10T08:00:00Z"
+              }
+            ],
+            "supervision": {
+              "supervisor": "leader-chat",
+              "state": ""
+            }
+          },
+          {
+            "id": "t-other-leader",
+            "title": "Owned by another direction",
+            "origin": "main-chat",
+            "created_at": "2026-12-10T08:05:00Z",
+            "updated_at": "2026-12-10T08:50:00Z",
+            "agents": [
+              {
+                "machine_id": "mac",
+                "session_id": "w-other",
+                "linked_at": "2026-12-10T08:05:00Z"
+              }
+            ],
+            "supervision": {
+              "supervisor": "other-leader",
+              "state": ""
+            }
+          }
+        ],
+        "sessions": [
+          {
+            "machine_id": "mac",
+            "session_id": "w-supervised",
+            "title": "w-supervised",
+            "cwd": "/home/user/project",
+            "state": "working",
+            "status": "working",
+            "updated_at": "2026-12-10T08:50:00Z",
+            "state_since": "2026-12-10T08:40:00Z"
+          },
+          {
+            "machine_id": "mac",
+            "session_id": "w-other",
+            "title": "w-other",
+            "cwd": "/home/user/project",
+            "state": "working",
+            "status": "working",
+            "updated_at": "2026-12-10T08:50:00Z",
+            "state_since": "2026-12-10T08:40:00Z"
+          }
+        ],
+        "interactions": [],
+        "plans": {},
+        "feed": []
+      },
+      "expected": {
+        "needs_you": [],
+        "running": [
+          "task:t-supervised"
+        ],
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 1,
+            "rows": [
+              {
+                "key": "task:t-supervised"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "main_conversation_still_lists_every_running_supervised_task",
+      "description": "#28499: the main conversation keeps its every-task behaviour for the same handed-over tasks, regardless of their current supervisor.",
+      "source": [
+        "server/internal/assistant/tray/cards.go inConversation",
+        "web/src/lib/task-cards.ts taskInConversation",
+        "issue #28499"
+      ],
+      "derived": true,
+      "input": {
+        "conversation": "main-chat",
+        "main": "main-chat",
+        "now": "2026-12-10T09:00:00Z",
+        "todos": [
+          {
+            "id": "t-supervised",
+            "title": "Ship the tray fix",
+            "origin": "main-chat",
+            "created_at": "2026-12-10T08:00:00Z",
+            "updated_at": "2026-12-10T08:50:00Z",
+            "agents": [
+              {
+                "machine_id": "mac",
+                "session_id": "w-supervised",
+                "linked_at": "2026-12-10T08:00:00Z"
+              }
+            ],
+            "supervision": {
+              "supervisor": "leader-chat",
+              "state": ""
+            }
+          },
+          {
+            "id": "t-other-leader",
+            "title": "Owned by another direction",
+            "origin": "main-chat",
+            "created_at": "2026-12-10T08:05:00Z",
+            "updated_at": "2026-12-10T08:50:00Z",
+            "agents": [
+              {
+                "machine_id": "mac",
+                "session_id": "w-other",
+                "linked_at": "2026-12-10T08:05:00Z"
+              }
+            ],
+            "supervision": {
+              "supervisor": "other-leader",
+              "state": ""
+            }
+          }
+        ],
+        "sessions": [
+          {
+            "machine_id": "mac",
+            "session_id": "w-supervised",
+            "title": "w-supervised",
+            "cwd": "/home/user/project",
+            "state": "working",
+            "status": "working",
+            "updated_at": "2026-12-10T08:50:00Z",
+            "state_since": "2026-12-10T08:40:00Z"
+          },
+          {
+            "machine_id": "mac",
+            "session_id": "w-other",
+            "title": "w-other",
+            "cwd": "/home/user/project",
+            "state": "working",
+            "status": "working",
+            "updated_at": "2026-12-10T08:50:00Z",
+            "state_since": "2026-12-10T08:40:00Z"
+          }
+        ],
+        "interactions": [],
+        "plans": {},
+        "feed": []
+      },
+      "expected": {
+        "needs_you": [],
+        "running": [
+          "task:t-other-leader",
+          "task:t-supervised"
+        ],
+        "shelved": [],
+        "tray": {
+          "running": {
+            "n": 2,
+            "rows": [
+              {
+                "key": "task:t-other-leader"
+              },
+              {
+                "key": "task:t-supervised"
+              }
+            ]
+          },
+          "verify": {
+            "n": 0
+          },
+          "parked": {
+            "n": 0
+          },
+          "review": {
+            "n": 0
+          },
+          "finished": {
+            "n": 0
+          }
+        }
       }
     }
   ]

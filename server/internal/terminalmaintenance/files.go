@@ -44,7 +44,7 @@ func snapshotPrefix(path string, r Record, prefix int64) (File, error) {
 	} else if path == r.History {
 		limit = maxHistoryFile
 	}
-	if !before.Mode().IsRegular() || (path != r.Executable && !osproc.OwnedByMe(before)) || before.Size() == 0 || before.Size() > limit {
+	if !before.Mode().IsRegular() || (path != r.Executable && osproc.PosixFileMode && !osproc.OwnedByMe(before)) || before.Size() == 0 || before.Size() > limit {
 		return File{}, errors.New("recovery files must be nonempty bounded regular files; private history and settings must belong to this user")
 	}
 	h := sha256.New()

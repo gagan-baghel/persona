@@ -1,5 +1,6 @@
 package persona.feature.settings
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -11,7 +12,10 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -19,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -29,10 +34,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -42,10 +50,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import coil3.compose.AsyncImagePainter
+import coil3.compose.rememberAsyncImagePainter
 import persona.core.contracts.api.ExtensionDiffThread
 import persona.core.contracts.api.ExtensionViewAction
 import persona.core.contracts.api.ExtensionViewComment
 import persona.core.contracts.api.ExtensionViewItem
+import persona.core.contracts.api.ExtensionViewThumbnail
+import persona.core.contracts.generated.ExtensionThumbnailAspect
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PhIcons
 import java.time.Instant
@@ -85,24 +97,86 @@ internal fun highlighted(tokens: List<CodeToken>?, text: String): AnnotatedStrin
 
 // ── header, breadcrumb ──
 
+/** Pure sizing and loadable-source rules for declarative `Header.thumbnail` (UI version 16). */
+internal object HeaderThumbnailSpec {
+    const val WideAspectRatio: Float = 16f / 9f
+    const val SquareAspectRatio: Float = 1f
+
+    fun isWide(thumbnail: ExtensionViewThumbnail): Boolean = thumbnail.aspect == ExtensionThumbnailAspect.WIDE
+
+    fun aspectRatio(thumbnail: ExtensionViewThumbnail): Float = if (isWide(thumbnail)) WideAspectRatio else SquareAspectRatio
+
+    fun loadableModel(thumbnail: ExtensionViewThumbnail, hasHubLoader: Boolean): Any? =
+        when (val model = ExtensionViewText.pictureModel(thumbnail.url, thumbnail.path)) {
+            is ExtensionHubPicture -> model.takeIf { hasHubLoader }
+            is String -> model
+            else -> null
+        }
+}
+
+@Composable
+internal fun HeaderThumbnail(thumbnail: ExtensionViewThumbnail, handle: ExtensionViewHandle) {
+    val model = remember(thumbnail, handle.pictures != null) {
+        HeaderThumbnailSpec.loadableModel(thumbnail, handle.pictures != null)
+    } ?: return
+    val painter = if (model is ExtensionHubPicture) {
+        rememberAsyncImagePainter(model, checkNotNull(handle.pictures))
+    } else {
+        rememberAsyncImagePainter(model)
+    }
+    val imageState by painter.state.collectAsState()
+    // Broken or rejected cover art collapses completely so the header degrades to clean text.
+    if (imageState is AsyncImagePainter.State.Error) return
+    val shape = RoundedCornerShape(Tokens.Radius.control)
+    Box(
+        Modifier
+            .testTag("extension-header-thumbnail")
+            .height(Tokens.Size.box64)
+            .aspectRatio(HeaderThumbnailSpec.aspectRatio(thumbnail))
+            .clip(shape)
+            .background(PersonaTheme.palette.sunken),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            painter = painter,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun CodeHeader(item: ExtensionViewItem, modifier: Modifier) {
+internal fun CodeHeader(item: ExtensionViewItem, handle: ExtensionViewHandle, modifier: Modifier) {
     val palette = PersonaTheme.palette
     val type = PersonaTheme.type
+    val badges = item.badges.orEmpty().filter { it.text.isNotBlank() }
+    val facts = item.facts.orEmpty().filter { it.value.isNotBlank() }
+    val avatar = item.avatar
+    val thumbnail = item.thumbnail
     JGroupItem(GroupPosition.Single, modifier) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = rowPadding, vertical = Tokens.Space.l), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.m)) {
-            item.avatar?.let { JAvatar(it.text?.takeIf(String::isNotBlank) ?: item.title.orEmpty().take(1), size = Tokens.Space.xxl) }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = rowPadding, vertical = Tokens.Space.l),
+            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.m),
+            verticalAlignment = Alignment.Top,
+        ) {
+            when {
+                avatar != null -> JAvatar(avatar.text?.takeIf(String::isNotBlank) ?: item.title.orEmpty().take(1), size = Tokens.Space.xxl)
+                thumbnail != null -> HeaderThumbnail(thumbnail, handle)
+            }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-                Text(item.title.orEmpty(), style = type.title, color = palette.ink)
-                item.subtitle?.takeIf { it.isNotBlank() }?.let { Text(it, style = type.caption, color = palette.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                FlowRow(Modifier.padding(top = Tokens.Space.xs), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.m), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-                    item.badges.orEmpty().filter { it.text.isNotBlank() }.forEach { JTag(it.text, ExtensionViewText.tone(it.tone), Modifier.align(Alignment.CenterVertically)) }
-                    item.facts.orEmpty().filter { it.value.isNotBlank() }.forEach { f ->
-                        Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
-                            f.icon?.takeIf { it.isNotBlank() }?.let { JIcon(ExtensionIcons.of(it), null, size = Tokens.Space.m + Tokens.Space.xxs, tint = palette.ink3); Spacer(Modifier.width(Tokens.Space.xs)) }
-                                ?: f.label?.takeIf { it.isNotBlank() }?.let { Text("$it ", style = type.caption, color = palette.ink3, maxLines = 1) }
-                            Text(f.value, style = type.caption.copy(fontWeight = FontWeight.Medium), color = palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(item.title.orEmpty(), Modifier.semantics { heading() }, style = type.title, color = palette.ink)
+                item.subtitle?.takeIf { it.isNotBlank() }?.let { Text(it, style = type.caption, color = palette.ink3) }
+                if (badges.isNotEmpty() || facts.isNotEmpty()) {
+                    FlowRow(Modifier.padding(top = Tokens.Space.xs), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.m), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+                        badges.forEach { JTag(it.text, ExtensionViewText.tone(it.tone), Modifier.align(Alignment.CenterVertically)) }
+                        facts.forEach { f ->
+                            Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
+                                f.icon?.takeIf { it.isNotBlank() }?.let { JIcon(ExtensionIcons.of(it), null, size = Tokens.Space.m + Tokens.Space.xxs, tint = palette.ink3); Spacer(Modifier.width(Tokens.Space.xs)) }
+                                    ?: f.label?.takeIf { it.isNotBlank() }?.let { Text("$it ", style = type.caption, color = palette.ink3, maxLines = 1) }
+                                Text(f.value, style = type.caption.copy(fontWeight = FontWeight.Medium), color = palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }

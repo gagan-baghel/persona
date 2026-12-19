@@ -363,7 +363,7 @@ func TestCodexTakeoverRefusesPartialOrChangingTranscript(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"type":"event_msg"`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := settledCodexRollout(context.Background(), path); refusalCode(err) != "codex_takeover_writer_busy" {
+	if err := settledTakeoverTranscript(context.Background(), path, takeoverRefusal("writer_busy")); refusalCode(err) != "codex_takeover_writer_busy" {
 		t.Fatalf("partial transcript accepted: %v", err)
 	}
 }

@@ -8,6 +8,26 @@ import (
 	"time"
 )
 
+func TestEventLogReplays400InOrderAndRequiresSnapshotsFor401(t *testing.T) {
+	log := newEventLog()
+	now := time.Now()
+	for seq := 1; seq <= 401; seq++ {
+		log.add([]byte(`{"type":"todos"}`), false, now)
+	}
+	events, ok := log.since(log.stream, 1)
+	if !ok || len(events) != 400 {
+		t.Fatalf("gap 400: got %d events, resumed %v", len(events), ok)
+	}
+	for index, event := range events {
+		if event.Seq != int64(index+2) {
+			t.Fatalf("event %d has sequence %d", index, event.Seq)
+		}
+	}
+	if events, ok := log.since(log.stream, 0); ok || len(events) != 0 {
+		t.Fatalf("gap 401: got %d events, resumed %v", len(events), ok)
+	}
+}
+
 // The log owns event_seq: a body that carries its own at the top level (a node's hook.event; a manager's
 // ws.broadcast loses its own earlier, in relayBroadcastFrom) goes out with the hub's only, or the apps would read the
 // sender's number (the last of two) as their resume cursor. A body that has the name only deeper down or as text comes back byte for byte.

@@ -1,11 +1,18 @@
 package devices
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
+	"io"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -13,578 +20,376 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// errLaneNotDispatched marks a context cancellation or deadline that fired while waiting to acquire a per-session
-// write lane, before any RPC left the manager. Held-message delivery treats it as heldNotSent (never heldUnclear).
-var errLaneNotDispatched = errors.New("lane wait ended before dispatch")
-
-type laneWaitError struct{ err error }
-
-func (e laneWaitError) Error() string        { return e.err.Error() }
-func (e laneWaitError) Unwrap() error        { return e.err }
-func (e laneWaitError) Is(target error) bool { return target == errLaneNotDispatched }
-
-// sessionLane classifies a session-scoped write into one of the three manager-side ordering lanes (#12604):
-//   - message: FIFO, one in flight per session, op-id deduplication while active, waits behind non-steerable external turns;
-//   - control: bypasses the message lane so interrupts/answers/modes apply immediately while still verifying target freshness;
-//   - lifecycle: waits for active message and control operations to finish and runs exclusively for that session.
-type sessionLane struct{ v uint8 }
-
-var (
-	sessionLaneNone      = sessionLane{0}
-	sessionLaneMessage   = sessionLane{1}
-	sessionLaneControl   = sessionLane{2}
-	sessionLaneLifecycle = sessionLane{3}
+const (
+	sessionLaneNone, sessionLaneMessage, sessionLaneControl, sessionLaneLifecycle uint8 = 0, 1, 2, 3
+	maxSettledInteractions, maxLifecycleBurst, fastLaneCap, fastFieldCap                = 64, 2, 32, 64
 )
 
-const maxSettledInteractions = 64
+var (
+	errLaneNotDispatched = errors.New("lane wait ended before dispatch")
+	laneEntryPool        = sync.Pool{New: func() any { return new(sessionLaneEntry) }}
+	methodLanes          = map[string]uint8{
+		"session.send": 1, proto.MethodSessionSendUnseen: 1, "session.send_once": 1, "session.a2a.send": 1, "session.send.a2a_idle": 1, "session.queue.edit": 1, "session.queue.send_now": 1,
+		"session.interrupt": 2, "codex.answer": 2, "session.modes": 2, "session.speed": 2, "session.ultracode": 2, "session.rewind": 2, "session.keys": 2, "session.rename": 2,
+		"session.close": 3, nodeproto.MethodSessionClear: sessionLaneLifecycle, "session.archive": 3, "session.unarchive": 3, "session.retire": 3, "session.retire_guarded": 3, "session.stop": 3, nodeproto.StopIfIdle: 3, "session.attach": 3, "session.a2a.wake": 3,
+	}
+)
 
-type laneWaiter struct {
-	lane  sessionLane
-	opID  string
-	ready chan struct{}
+type (
+	laneWaitError struct{ err error }
+	laneWaiter    struct {
+		lane  uint8
+		opID  string
+		ready chan struct{}
+		order uint64
+	}
+	sessionLaneEntry struct {
+		active                 [4]int
+		queue                  [4][]*laneWaiter
+		lifeBurst              uint8
+		lastOrder              uint64
+		externalWorking, steer bool
+		firstOpID              string
+		activeOpIDs            map[string]struct{}
+		inflightIx, settledIx  map[string]struct{}
+		settledOrder           []string
+	}
+	fastLaneSlot struct {
+		state      atomic.Uint32
+		sidLen     uint8
+		sid        [fastFieldCap]byte
+		promotedID string // lane charged at promotion, under sessionLanes.mu
+	}
+	sessionLanes struct {
+		slowMode           atomic.Uint32
+		fast               [fastLaneCap]fastLaneSlot
+		fastUsed           bool // under Machine.mu, cleared after scanning the slots for aliases
+		mu                 sync.Mutex
+		hasAliasesOrLeases bool
+		sessions           map[string]*sessionLaneEntry
+	}
+	laneTarget struct {
+		lane                                           uint8
+		sessionID, opID, expectedTurnID, interactionID string
+	}
+)
+
+func (e laneWaitError) Error() string   { return e.err.Error() }
+func (e laneWaitError) Unwrap() error   { return e.err }
+func (e laneWaitError) Is(t error) bool { return t == errLaneNotDispatched }
+func laneRefused(c, m string) error {
+	return &rpc.Error{Code: c, Message: m, Data: json.RawMessage(`{"delivered":"none"}`)}
 }
-
-type sessionLaneEntry struct {
-	msgActive       bool
-	msgOpID         string
-	ctrlActive      int
-	lifeActive      bool
-	msgQueue        []*laneWaiter
-	ctrlQueue       []*laneWaiter
-	lifeQueue       []*laneWaiter
-	activeOpIDs     map[string]struct{}
-	externalWorking bool
-	steerable       bool
-	inflightIx      map[string]struct{}
-	settledIx       map[string]struct{}
-	settledOrder    []string
+func fastSlotIndex[S ~string | ~[]byte](s S) int {
+	return (int(s[0]) + int(s[len(s)-1])*7 + len(s)) & (fastLaneCap - 1)
 }
-
-func (e *sessionLaneEntry) idle() bool {
-	return !e.msgActive && e.ctrlActive == 0 && !e.lifeActive &&
-		len(e.msgQueue) == 0 && len(e.ctrlQueue) == 0 && len(e.lifeQueue) == 0
-}
-
-func (e *sessionLaneEntry) hasRetainedState() bool {
-	return e.externalWorking || len(e.settledIx) > 0 || len(e.inflightIx) > 0
-}
-
-func (e *sessionLaneEntry) reset() {
-	e.msgActive = false
-	e.msgOpID = ""
-	e.ctrlActive = 0
-	e.lifeActive = false
-	e.msgQueue = e.msgQueue[:0]
-	e.ctrlQueue = e.ctrlQueue[:0]
-	e.lifeQueue = e.lifeQueue[:0]
-	clear(e.activeOpIDs)
-	e.externalWorking = false
-	e.steerable = false
-	clear(e.inflightIx)
-	clear(e.settledIx)
-	e.settledOrder = e.settledOrder[:0]
-}
-
-var sessionLanePool = sync.Pool{
-	New: func() any { return &sessionLaneEntry{} },
-}
-
-// sessionLanes orders per-session writes on one Machine across message, control and lifecycle lanes (#12604).
-// Its mutex is strictly a leaf lock (never acquires Machine.mu or performs IO).
-type sessionLanes struct {
-	mu       sync.Mutex
-	sessions map[string]*sessionLaneEntry
-}
-
-func laneForMethod(method string) sessionLane {
-	switch method {
-	case "session.send", proto.MethodSessionSendUnseen, "session.send_once", "session.a2a.send", "session.send.a2a_idle",
-		"session.queue.edit", "session.queue.send_now":
-		return sessionLaneMessage
-	case "session.interrupt", "codex.answer", "session.modes", "session.speed", "session.ultracode",
-		"session.rewind", "session.keys", "session.rename":
-		return sessionLaneControl
-	case "session.close", "session.archive", "session.unarchive", "session.retire", "session.retire_guarded",
-		"session.stop", nodeproto.StopIfIdle, "session.attach", "session.a2a.wake":
+func (l *sessionLanes) clearExternal() { l.observeSessions(nil) }
+func laneForMethod(m string) uint8 {
+	if lane := methodLanes[m]; lane != 0 {
+		return lane
+	}
+	if devicewire.IsSessionStart(m) {
 		return sessionLaneLifecycle
-	default:
-		if devicewire.IsSessionStart(method) {
-			return sessionLaneLifecycle // only when resume_session_id is non-empty (checked in parseLaneTarget)
-		}
-		return sessionLaneNone
 	}
+	return sessionLaneNone
 }
-
-type laneTarget struct {
-	lane           sessionLane
-	sessionID      string
-	opID           string
-	expectedTurnID string
-	interactionID  string
-}
-
-// scanJSONString returns the index immediately after the closing quote of a JSON string starting at raw[start]=='"',
-// whether any escape sequence was seen, and whether the string is well-formed.
-func scanJSONString(raw []byte, start int) (end int, escaped bool, ok bool) {
-	if start >= len(raw) || raw[start] != '"' {
-		return start, false, false
-	}
-	for i := start + 1; i < len(raw); i++ {
-		switch raw[i] {
-		case '\\':
-			escaped = true
-			i++ // skip escaped byte
-			if i >= len(raw) {
-				return i, escaped, false
-			}
-		case '"':
-			return i + 1, escaped, true
-		}
-	}
-	return len(raw), escaped, false
-}
-
-// skipJSONValue advances past one complete JSON value starting at raw[i].
-func skipJSONValue(raw []byte, i int) (int, bool) {
-	n := len(raw)
-	for i < n && isJSONSpace(raw[i]) {
-		i++
-	}
-	if i >= n {
-		return i, false
-	}
-	switch raw[i] {
-	case '"':
-		end, _, ok := scanJSONString(raw, i)
-		return end, ok
-	case '{', '[':
-		depth := 0
-		for i < n {
-			switch raw[i] {
-			case '"':
-				end, _, ok := scanJSONString(raw, i)
-				if !ok {
-					return end, false
-				}
-				i = end
-				continue
-			case '{', '[':
-				depth++
-			case '}', ']':
-				depth--
-				if depth == 0 {
-					return i + 1, true
-				}
-			}
-			i++
-		}
-		return n, false
-	default:
-		for i < n && raw[i] != ',' && raw[i] != '}' && raw[i] != ']' && !isJSONSpace(raw[i]) {
-			i++
-		}
-		return i, true
-	}
-}
-
-func isJSONSpace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
-}
-
-// matchKeyASCII compares JSON object key bytes against an all-lowercase ASCII field name, reporting whether it matched
-// case-insensitively and whether it was an exact lowercase match (matching encoding/json's exact-over-fold precedence).
-func matchKeyASCII(b []byte, lower string) (matched bool, exact bool) {
-	if len(b) != len(lower) {
-		return false, false
-	}
-	exact = true
-	for i := range b {
-		c := b[i]
-		if c == lower[i] {
-			continue
-		}
-		if c >= 'A' && c <= 'Z' && c+('a'-'A') == lower[i] {
-			exact = false
-			continue
-		}
-		return false, false
-	}
-	return true, exact
-}
-
-func parseLaneTargetFallback(method string, lane sessionLane, params json.RawMessage) laneTarget {
-	var p struct {
-		SessionID       string `json:"session_id"`
-		ResumeSessionID string `json:"resume_session_id"`
-		ClientMsgID     string `json:"client_msg_id"`
-		OpID            string `json:"op_id"`
-		ExpectedTurnID  string `json:"expected_turn_id"`
-		ID              string `json:"id"`
-	}
-	if json.Unmarshal(params, &p) != nil {
-		return laneTarget{}
-	}
-	sid := p.SessionID
-	if devicewire.IsSessionStart(method) {
-		sid = p.ResumeSessionID
-	}
-	if sid == "" {
-		return laneTarget{}
-	}
-	t := laneTarget{
-		lane:           lane,
-		sessionID:      sid,
-		expectedTurnID: p.ExpectedTurnID,
-	}
-	if lane == sessionLaneMessage {
-		if p.ClientMsgID != "" {
-			t.opID = p.ClientMsgID
-		} else {
-			t.opID = p.OpID
-		}
-	}
-	if method == "codex.answer" {
-		t.interactionID = p.ID
-	}
-	return t
-}
-
-// parseLaneTarget inspects only top-level JSON object keys in one zero-allocation pass matching encoding/json's
-// case-insensitive key rules (with exact-case precedence) and falling back to json.Unmarshal when any top-level key
-// uses JSON escapes, so nested objects, message text, or alternate key spellings cannot bypass lane classification.
 func parseLaneTarget(method string, params json.RawMessage) laneTarget {
 	lane := laneForMethod(method)
 	if lane == sessionLaneNone || len(params) == 0 {
 		return laneTarget{}
 	}
-	isStart := devicewire.IsSessionStart(method)
-	needAnswerID := method == "codex.answer"
-
-	var sid, clientMsgID, opID, expectedTurnID, interactionID string
-	var sidExact, clientMsgExact, opExact, turnExact, ixExact bool
-	i, n := 0, len(params)
-	for i < n && isJSONSpace(params[i]) {
-		i++
-	}
-	if i >= n || params[i] != '{' {
-		return laneTarget{}
-	}
-	i++
-	for i < n {
-		for i < n && (isJSONSpace(params[i]) || params[i] == ',') {
-			i++
-		}
-		if i >= n || params[i] == '}' {
-			break
-		}
-		if params[i] != '"' {
-			return laneTarget{}
-		}
-		keyEnd, keyEscaped, ok := scanJSONString(params, i)
-		if !ok {
-			return laneTarget{}
-		}
-		if keyEscaped {
-			return parseLaneTargetFallback(method, lane, params)
-		}
-		keyBytes := params[i+1 : keyEnd-1]
-		i = keyEnd
-		for i < n && isJSONSpace(params[i]) {
-			i++
-		}
-		if i >= n || params[i] != ':' {
-			return laneTarget{}
-		}
-		i++
-		for i < n && isJSONSpace(params[i]) {
-			i++
-		}
-		if i >= n {
-			return laneTarget{}
-		}
-		var dst *string
-		var exactFlag *bool
-		var isExact bool
-		if isStart {
-			if m, ex := matchKeyASCII(keyBytes, "resume_session_id"); m {
-				dst, exactFlag, isExact = &sid, &sidExact, ex
-			}
-		} else {
-			if m, ex := matchKeyASCII(keyBytes, "session_id"); m {
-				dst, exactFlag, isExact = &sid, &sidExact, ex
-			}
-		}
-		if dst == nil {
-			switch {
-			case lane == sessionLaneMessage:
-				if m, ex := matchKeyASCII(keyBytes, "client_msg_id"); m {
-					dst, exactFlag, isExact = &clientMsgID, &clientMsgExact, ex
-				} else if m, ex := matchKeyASCII(keyBytes, "op_id"); m {
-					dst, exactFlag, isExact = &opID, &opExact, ex
-				}
-			case lane == sessionLaneControl:
-				if m, ex := matchKeyASCII(keyBytes, "expected_turn_id"); m {
-					dst, exactFlag, isExact = &expectedTurnID, &turnExact, ex
-				} else if needAnswerID {
-					if m, ex := matchKeyASCII(keyBytes, "id"); m {
-						dst, exactFlag, isExact = &interactionID, &ixExact, ex
-					}
-				}
-			}
-		}
-		if dst != nil && params[i] == '"' {
-			valEnd, valEscaped, ok := scanJSONString(params, i)
-			if !ok {
-				return laneTarget{}
-			}
-			if isExact || !*exactFlag {
-				if !valEscaped {
-					*dst = string(params[i+1 : valEnd-1])
-				} else {
-					var unescaped string
-					if json.Unmarshal(params[i:valEnd], &unescaped) == nil {
-						*dst = unescaped
-					}
-				}
-				if isExact {
-					*exactFlag = true
-				}
-			}
-			i = valEnd
-			continue
-		}
-		next, ok := skipJSONValue(params, i)
-		if !ok {
-			return laneTarget{}
-		}
-		i = next
-	}
-
-	if sid == "" {
-		return laneTarget{}
-	}
-	t := laneTarget{
-		lane:           lane,
-		sessionID:      sid,
-		expectedTurnID: expectedTurnID,
-		interactionID:  interactionID,
-	}
-	if lane == sessionLaneMessage {
-		if clientMsgID != "" {
-			t.opID = clientMsgID
-		} else {
-			t.opID = opID
-		}
-	}
-	return t
+	target, _ := parseLaneTargetSlow(method, lane, params)
+	return target
 }
 
-func (l *sessionLanes) entryLocked(sid string) *sessionLaneEntry {
+type laneString struct {
+	value string
+	exact bool
+	end   int64
+}
+
+type laneDecoder struct {
+	input bytes.Buffer
+	dec   jsontext.Decoder
+}
+
+var laneDecoders = sync.Pool{New: func() any {
+	d := new(laneDecoder)
+	d.reset()
+	return d
+}}
+
+func (d *laneDecoder) reset() {
+	d.input = bytes.Buffer{}
+	d.dec.Reset(&d.input, jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+}
+
+func parseLaneTargetSlow(method string, lane uint8, params json.RawMessage) (laneTarget, json.RawMessage) {
+	d := laneDecoders.Get().(*laneDecoder)
+	d.input = *bytes.NewBuffer(params)
+	defer func() {
+		d.reset()
+		laneDecoders.Put(d)
+	}()
+	dec := &d.dec
+	if tok, err := dec.ReadToken(); err != nil || tok.Kind() != '{' {
+		return laneTarget{}, params
+	}
+	sidKey := "session_id"
+	if devicewire.IsSessionStart(method) {
+		sidKey = "resume_session_id"
+	}
+	const (
+		session = iota
+		clientMsg
+		operation
+		turn
+		interaction
+		permission
+	)
+	var fields [permission + 1]laneString
+	type alias struct {
+		field    int
+		from, to int64
+	}
+	var aliases []alias
+	objectStart := dec.InputOffset()
+	for dec.PeekKind() != '}' {
+		from := dec.InputOffset()
+		kt, err := dec.ReadToken()
+		if err != nil || kt.Kind() != '"' {
+			return laneTarget{}, params
+		}
+		k := kt.String()
+		field, name := -1, ""
+		switch {
+		case strings.EqualFold(k, sidKey):
+			field, name = session, sidKey
+		case lane == sessionLaneMessage && strings.EqualFold(k, "client_msg_id"):
+			field, name = clientMsg, "client_msg_id"
+		case lane == sessionLaneMessage && strings.EqualFold(k, "op_id"):
+			field, name = operation, "op_id"
+		case lane == sessionLaneControl && strings.EqualFold(k, "expected_turn_id"):
+			field, name = turn, "expected_turn_id"
+		case method == "codex.answer" && strings.EqualFold(k, "id"):
+			field, name = interaction, "id"
+		case method == "session.modes" && strings.EqualFold(k, "permission_mode"):
+			field, name = permission, "permission_mode"
+		}
+		modeField := method == "session.modes" && (field == session || field == permission)
+		kind := dec.PeekKind()
+		if field >= 0 && kind == '"' {
+			vt, err := dec.ReadToken()
+			if err != nil {
+				return laneTarget{}, params
+			}
+			// Mode history and the node both decode the session and mode with Go's
+			// last-matching-field rule. Keep that same field through fencing.
+			if k != name || modeField {
+				aliases = append(aliases, alias{field, from, dec.InputOffset()})
+			}
+			dst := &fields[field]
+			if modeField || k == name || !dst.exact {
+				dst.exact = modeField || k == name
+				dst.value = vt.String()
+				dst.end = dec.InputOffset()
+			}
+		} else if dec.SkipValue() != nil {
+			return laneTarget{}, params
+		} else if modeField && kind == 'n' {
+			// Null leaves a Go string unchanged. Remove it alongside shadowed
+			// spellings so a route-fencing map cannot overwrite that string.
+			aliases = append(aliases, alias{field, from, dec.InputOffset()})
+		}
+	}
+	_, e1 := dec.ReadToken()
+	_, e2 := dec.ReadToken()
+	if e1 != nil || e2 != io.EOF {
+		return laneTarget{}, params
+	}
+	// The node's struct decoder takes the last spelling. Remove shadowed aliases
+	// before route fencing and dispatch, preserving all other members verbatim.
+	var wire json.RawMessage
+	var from int64
+	for _, a := range aliases {
+		if field := fields[a.field]; field.exact && a.to != field.end {
+			if wire == nil {
+				wire = make(json.RawMessage, 0, len(params))
+			}
+			wire = append(wire, params[from:a.from]...)
+			from = a.to
+		}
+	}
+	if wire != nil {
+		params = append(wire, params[from:]...)
+		// Each removed span includes its preceding comma. If the first member
+		// was removed, the first surviving member still has its separator.
+		if first := bytes.TrimLeft(params[objectStart:], " \t\r\n"); first[0] == ',' {
+			first[0] = ' '
+		}
+	}
+	if fields[session].value == "" {
+		return laneTarget{}, params
+	}
+	return laneTarget{lane: lane, sessionID: fields[session].value, opID: cmp.Or(fields[clientMsg].value, fields[operation].value),
+		expectedTurnID: fields[turn].value, interactionID: fields[interaction].value}, params
+}
+func (l *sessionLanes) getEntryLocked(sid string) *sessionLaneEntry {
 	if l.sessions == nil {
 		l.sessions = map[string]*sessionLaneEntry{}
 	}
-	e := l.sessions[sid]
-	if e == nil {
-		e = sessionLanePool.Get().(*sessionLaneEntry)
-		l.sessions[sid] = e
+	if l.sessions[sid] == nil {
+		l.sessions[sid] = laneEntryPool.Get().(*sessionLaneEntry)
 	}
-	return e
+	return l.sessions[sid]
 }
-
+func (l *sessionLanes) entryLocked(sid string) *sessionLaneEntry {
+	l.slowMode.Store(1)
+	return l.getEntryLocked(sid)
+}
 func (l *sessionLanes) maybeReclaimLocked(sid string, e *sessionLaneEntry) {
-	if e.idle() && !e.hasRetainedState() {
+	if e.active == [4]int{} && len(e.queue[1])+len(e.queue[2])+len(e.queue[3]) == 0 && !e.externalWorking && len(e.settledIx)+len(e.inflightIx) == 0 {
 		delete(l.sessions, sid)
-		e.reset()
-		sessionLanePool.Put(e)
+		*e = sessionLaneEntry{}
+		laneEntryPool.Put(e)
+		if len(l.sessions) == 0 && !l.hasAliasesOrLeases {
+			l.slowMode.Store(0)
+		}
 	}
 }
-
-func (l *sessionLanes) hasActiveOpLocked(e *sessionLaneEntry, opID string) bool {
-	if opID == "" {
-		return false
-	}
-	if e.msgActive && e.msgOpID == opID {
-		return true
-	}
-	_, ok := e.activeOpIDs[opID]
-	return ok
-}
-
-func (l *sessionLanes) addActiveOpLocked(e *sessionLaneEntry, opID string) {
-	if opID == "" {
-		return
-	}
-	if e.activeOpIDs == nil {
-		e.activeOpIDs = map[string]struct{}{}
-	}
-	e.activeOpIDs[opID] = struct{}{}
-}
-
-func (l *sessionLanes) removeActiveOpLocked(e *sessionLaneEntry, opID string) {
-	if opID == "" {
-		return
-	}
-	delete(e.activeOpIDs, opID)
-}
-
 func (l *sessionLanes) dispatchLocked(e *sessionLaneEntry) {
-	if e.lifeActive {
+	if e.active[sessionLaneLifecycle] > 0 {
 		return
 	}
-	if len(e.lifeQueue) > 0 {
-		if !e.msgActive && e.ctrlActive == 0 {
-			w := e.lifeQueue[0]
-			e.lifeQueue = e.lifeQueue[1:]
-			e.lifeActive = true
-			close(w.ready)
+	canMsg := e.active[sessionLaneMessage] == 0 && len(e.queue[sessionLaneMessage]) > 0 && !(e.externalWorking && !e.steer)
+	controls := e.queue[sessionLaneControl]
+	if life := e.queue[sessionLaneLifecycle]; len(life) > 0 {
+		// Fairness lets waiting work through a burst of newer lifecycle
+		// operations. No write may pass a close already ahead of it.
+		canMsg = canMsg && e.queue[sessionLaneMessage][0].order < life[0].order
+		older := canMsg || len(controls) > 0 && controls[0].order < life[0].order
+		if e.lifeBurst < maxLifecycleBurst || !older {
+			if e.active[sessionLaneMessage] == 0 && e.active[sessionLaneControl] == 0 {
+				e.queue[sessionLaneLifecycle] = life[1:]
+				e.active[sessionLaneLifecycle] = 1
+				if older {
+					e.lifeBurst++
+				}
+				close(life[0].ready)
+				life[0] = nil
+			}
+			return
 		}
-		return
-	}
-	if len(e.ctrlQueue) > 0 {
-		for _, w := range e.ctrlQueue {
-			e.ctrlActive++
-			close(w.ready)
+		if i := slices.IndexFunc(controls, func(w *laneWaiter) bool { return w.order > life[0].order }); i >= 0 {
+			controls = controls[:i]
 		}
-		e.ctrlQueue = e.ctrlQueue[:0]
 	}
-	if !e.msgActive && len(e.msgQueue) > 0 && !(e.externalWorking && !e.steerable) {
-		w := e.msgQueue[0]
-		e.msgQueue = e.msgQueue[1:]
-		e.msgActive = true
-		e.msgOpID = w.opID
+	e.lifeBurst = 0
+	for i, w := range controls {
+		controls[i] = nil
+		e.active[sessionLaneControl]++
+		close(w.ready)
+	}
+	e.queue[sessionLaneControl] = e.queue[sessionLaneControl][len(controls):]
+	if canMsg {
+		w := e.queue[sessionLaneMessage][0]
+		e.queue[sessionLaneMessage][0], e.queue[sessionLaneMessage], e.active[sessionLaneMessage] = nil, e.queue[sessionLaneMessage][1:], 1
 		close(w.ready)
 	}
 }
-
-func (l *sessionLanes) claimInteractionLocked(e *sessionLaneEntry, interactionID string) error {
-	if interactionID == "" {
-		return nil
+func (l *sessionLanes) claimInteractionLocked(e *sessionLaneEntry, id string) error {
+	if _, ok := e.settledIx[id]; id != "" && ok {
+		return laneRefused(proto.CodeStaleInteraction, "interaction has already been answered")
 	}
-	if _, settled := e.settledIx[interactionID]; settled {
-		return &rpc.Error{
-			Code:    proto.CodeStaleInteraction,
-			Message: "interaction has already been answered",
-			Data:    json.RawMessage(`{"delivered":"none"}`),
+	if _, ok := e.inflightIx[id]; id != "" && ok {
+		return laneRefused(proto.CodeStaleInteraction, "interaction answer is already in flight")
+	}
+	if id != "" {
+		if e.inflightIx == nil {
+			e.inflightIx = map[string]struct{}{}
 		}
+		e.inflightIx[id] = struct{}{}
 	}
-	if _, inflight := e.inflightIx[interactionID]; inflight {
-		return &rpc.Error{
-			Code:    proto.CodeStaleInteraction,
-			Message: "interaction answer is already in flight",
-			Data:    json.RawMessage(`{"delivered":"none"}`),
-		}
-	}
-	if e.inflightIx == nil {
-		e.inflightIx = map[string]struct{}{}
-	}
-	e.inflightIx[interactionID] = struct{}{}
 	return nil
 }
 
-func (l *sessionLanes) acquire(ctx context.Context, t laneTarget) error {
-	if t.lane == sessionLaneNone || t.sessionID == "" {
-		return nil
-	}
-
-	l.mu.Lock()
+// acquireLocked consumes the lane lock, releasing it before waiting.
+func (l *sessionLanes) acquireLocked(ctx context.Context, t laneTarget) error {
 	e := l.entryLocked(t.sessionID)
+	noLife, grant := e.active[sessionLaneLifecycle] == 0 && len(e.queue[sessionLaneLifecycle]) == 0, false
 	switch t.lane {
 	case sessionLaneMessage:
-		if l.hasActiveOpLocked(e, t.opID) {
+		if _, dup := e.activeOpIDs[t.opID]; t.opID != "" && (e.firstOpID == t.opID || dup) {
 			l.maybeReclaimLocked(t.sessionID, e)
 			l.mu.Unlock()
-			return &rpc.Error{
-				Code:    proto.CodeDuplicateOp,
-				Message: "a message with this op_id is already in flight for this session",
-				Data:    json.RawMessage(`{"delivered":"none"}`),
+			return laneRefused(proto.CodeDuplicateOp, "a message with this op_id is already in flight for this session")
+		}
+		if e.firstOpID == "" {
+			e.firstOpID = t.opID
+		} else if t.opID != "" {
+			if e.activeOpIDs == nil {
+				e.activeOpIDs = map[string]struct{}{}
 			}
+			e.activeOpIDs[t.opID] = struct{}{}
 		}
-		if !e.msgActive && !e.lifeActive && len(e.lifeQueue) == 0 && len(e.msgQueue) == 0 && !(e.externalWorking && !e.steerable) {
-			e.msgActive = true
-			e.msgOpID = t.opID
-			l.mu.Unlock()
-			return nil
-		}
-		l.addActiveOpLocked(e, t.opID)
-		w := &laneWaiter{lane: sessionLaneMessage, opID: t.opID, ready: make(chan struct{})}
-		e.msgQueue = append(e.msgQueue, w)
-		l.mu.Unlock()
-		return l.waitGrant(ctx, t, w)
-
+		grant = noLife && e.active[sessionLaneMessage] == 0 && len(e.queue[sessionLaneMessage]) == 0 && !(e.externalWorking && !e.steer)
 	case sessionLaneControl:
-		if !e.lifeActive && len(e.lifeQueue) == 0 {
+		if noLife {
 			if err := l.claimInteractionLocked(e, t.interactionID); err != nil {
 				l.maybeReclaimLocked(t.sessionID, e)
 				l.mu.Unlock()
 				return err
 			}
-			e.ctrlActive++
-			l.mu.Unlock()
-			return nil
+			grant = true
 		}
-		w := &laneWaiter{lane: sessionLaneControl, ready: make(chan struct{})}
-		e.ctrlQueue = append(e.ctrlQueue, w)
+	case sessionLaneLifecycle:
+		grant = e.active == [4]int{} && noLife
+	}
+	if grant {
+		e.active[t.lane]++
 		l.mu.Unlock()
-		if err := l.waitGrant(ctx, t, w); err != nil {
+		return nil
+	}
+	e.lastOrder++
+	w := &laneWaiter{lane: t.lane, opID: t.opID, ready: make(chan struct{}), order: e.lastOrder}
+	e.queue[t.lane] = append(e.queue[t.lane], w)
+	l.mu.Unlock()
+	if err := l.waitGrant(ctx, t, w); err != nil || t.lane != sessionLaneControl || t.interactionID == "" {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if cur := l.sessions[t.sessionID]; cur != nil {
+		if err := l.claimInteractionLocked(cur, t.interactionID); err != nil {
+			cur.active[sessionLaneControl] = max(0, cur.active[sessionLaneControl]-1)
+			l.dispatchLocked(cur)
+			l.maybeReclaimLocked(t.sessionID, cur)
 			return err
 		}
-		if t.interactionID != "" {
-			l.mu.Lock()
-			if cur := l.sessions[t.sessionID]; cur != nil {
-				if err := l.claimInteractionLocked(cur, t.interactionID); err != nil {
-					if cur.ctrlActive > 0 {
-						cur.ctrlActive--
-					}
-					l.dispatchLocked(cur)
-					l.maybeReclaimLocked(t.sessionID, cur)
-					l.mu.Unlock()
-					return err
-				}
-			}
-			l.mu.Unlock()
-		}
-		return nil
-
-	case sessionLaneLifecycle:
-		if !e.msgActive && e.ctrlActive == 0 && !e.lifeActive && len(e.lifeQueue) == 0 {
-			e.lifeActive = true
-			l.mu.Unlock()
-			return nil
-		}
-		w := &laneWaiter{lane: sessionLaneLifecycle, ready: make(chan struct{})}
-		e.lifeQueue = append(e.lifeQueue, w)
-		l.mu.Unlock()
-		return l.waitGrant(ctx, t, w)
 	}
-
-	l.mu.Unlock()
 	return nil
 }
-
 func (l *sessionLanes) waitGrant(ctx context.Context, t laneTarget, w *laneWaiter) error {
 	select {
 	case <-w.ready:
 		return nil
 	case <-ctx.Done():
 		l.mu.Lock()
-		// Check whether our slot was already granted right before acquiring l.mu.
 		select {
 		case <-w.ready:
 			l.mu.Unlock()
+			if t.lane == sessionLaneControl {
+				t.interactionID = ""
+			}
 			l.release(t, false)
 			return laneWaitError{err: ctx.Err()}
 		default:
 		}
 		if e := l.sessions[t.sessionID]; e != nil {
-			switch w.lane {
-			case sessionLaneMessage:
-				e.msgQueue = removeWaiter(e.msgQueue, w)
-				l.removeActiveOpLocked(e, w.opID)
-			case sessionLaneControl:
-				e.ctrlQueue = removeWaiter(e.ctrlQueue, w)
-			case sessionLaneLifecycle:
-				e.lifeQueue = removeWaiter(e.lifeQueue, w)
+			if i := slices.Index(e.queue[w.lane], w); i >= 0 {
+				e.queue[w.lane] = slices.Delete(e.queue[w.lane], i, i+1)
 			}
+			e.forgetOp(w.opID)
 			l.dispatchLocked(e)
 			l.maybeReclaimLocked(t.sessionID, e)
 		}
@@ -592,105 +397,73 @@ func (l *sessionLanes) waitGrant(ctx context.Context, t laneTarget, w *laneWaite
 		return laneWaitError{err: ctx.Err()}
 	}
 }
-
-func removeWaiter(q []*laneWaiter, target *laneWaiter) []*laneWaiter {
-	idx := slices.Index(q, target)
-	if idx < 0 {
-		return q
+func (e *sessionLaneEntry) forgetOp(id string) {
+	if e.firstOpID == id {
+		e.firstOpID = ""
+	} else {
+		delete(e.activeOpIDs, id)
 	}
-	return slices.Delete(q, idx, idx+1)
 }
-
+func (l *sessionLanes) releaseEntryLocked(sid string, e *sessionLaneEntry, lane uint8, opID, ixID string, settled bool) {
+	e.active[lane] = max(0, e.active[lane]-1)
+	if lane == sessionLaneMessage {
+		e.forgetOp(opID)
+	} else if lane == sessionLaneControl && ixID != "" {
+		delete(e.inflightIx, ixID)
+		if settled {
+			if e.settledIx == nil {
+				e.settledIx = map[string]struct{}{}
+			}
+			if _, ok := e.settledIx[ixID]; !ok {
+				if len(e.settledOrder) >= maxSettledInteractions {
+					delete(e.settledIx, e.settledOrder[0])
+					e.settledOrder[0], e.settledOrder = "", e.settledOrder[1:]
+				}
+				e.settledIx[ixID], e.settledOrder = struct{}{}, append(e.settledOrder, ixID)
+			}
+		}
+	}
+	l.dispatchLocked(e)
+	l.maybeReclaimLocked(sid, e)
+}
 func (l *sessionLanes) release(t laneTarget, settled bool) {
 	l.mu.Lock()
-	e := l.sessions[t.sessionID]
-	if e != nil {
-		switch t.lane {
-		case sessionLaneMessage:
-			e.msgActive = false
-			if e.msgOpID == t.opID {
-				e.msgOpID = ""
-			}
-			l.removeActiveOpLocked(e, t.opID)
-		case sessionLaneControl:
-			if e.ctrlActive > 0 {
-				e.ctrlActive--
-			}
-			if t.interactionID != "" {
-				delete(e.inflightIx, t.interactionID)
-				if settled {
-					if e.settledIx == nil {
-						e.settledIx = map[string]struct{}{}
-					}
-					if _, exists := e.settledIx[t.interactionID]; !exists {
-						if len(e.settledOrder) >= maxSettledInteractions {
-							oldest := e.settledOrder[0]
-							delete(e.settledIx, oldest)
-							e.settledOrder = e.settledOrder[1:]
-						}
-						e.settledIx[t.interactionID] = struct{}{}
-						e.settledOrder = append(e.settledOrder, t.interactionID)
-					}
-				}
-			}
-		case sessionLaneLifecycle:
-			e.lifeActive = false
-		}
-		l.dispatchLocked(e)
-		l.maybeReclaimLocked(t.sessionID, e)
+	if e := l.sessions[t.sessionID]; e != nil {
+		l.releaseEntryLocked(t.sessionID, e, t.lane, t.opID, t.interactionID, settled)
 	}
 	l.mu.Unlock()
 }
-
-func sessionSupportsSteering(s *proto.Session) bool {
-	// Steering only applies to an active working turn; a blocked turn waits for its approval/answer first.
-	if s.Status != proto.StatusWorking {
-		return false
-	}
-	if s.SourceKind == "codex_app_server" {
-		return true
-	}
-	if lease := s.RouteLease(); lease != nil && lease.Holder.Kind == proto.SessionRouteAppServer {
-		return true
-	}
-	return false
-}
-
-// observeSessions updates tracked external-turn metadata from a node session list, wakes any message waiters whose
-// external turn just ended, and reclaims settled-interaction state for sessions that have left the node's list.
-// Touches zero entries for ordinary single-route rows with no active lane.
 func (l *sessionLanes) observeSessions(list []proto.Session) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if len(l.sessions) == 0 {
-		hasExternal := false
-		for i := range list {
-			if list[i].ExternalTurn() {
-				hasExternal = true
-				break
-			}
-		}
-		if !hasExternal {
-			return
+	hasExt, hasRoute := false, false
+	for i := range list {
+		hasExt = hasExt || list[i].ExternalTurn()
+		if h := list[i].Hierarchy; h != nil && (len(h.Aliases) > 0 || len(h.Routes) > 1 || h.RouteLease != nil) {
+			hasRoute = true
 		}
 	}
+	l.hasAliasesOrLeases = hasRoute
+	if !hasRoute && !hasExt && len(l.sessions) == 0 {
+		l.slowMode.Store(0)
+		return
+	}
+	l.slowMode.Store(1)
 	seen := map[string]bool{}
 	for i := range list {
 		s := &list[i]
-		sid := s.SessionID
-		ext := s.ExternalTurn() && (s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked)
-		e := l.sessions[sid]
-		if e == nil && !ext {
-			continue
+		sid, ext := s.SessionID, s.ExternalTurn() && (s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked)
+		if e := l.sessions[sid]; e != nil || ext {
+			seen[sid] = true
+			if e == nil {
+				e = l.entryLocked(sid)
+			}
+			lease := s.RouteLease()
+			e.externalWorking = ext
+			e.steer = s.Status == proto.StatusWorking && (s.SourceKind == "codex_app_server" || lease != nil && lease.Holder.Kind == proto.SessionRouteAppServer)
+			l.dispatchLocked(e)
+			l.maybeReclaimLocked(sid, e)
 		}
-		seen[sid] = true
-		if e == nil {
-			e = l.entryLocked(sid)
-		}
-		e.externalWorking = ext
-		e.steerable = sessionSupportsSteering(s)
-		l.dispatchLocked(e)
-		l.maybeReclaimLocked(sid, e)
 	}
 	for sid, e := range l.sessions {
 		if !seen[sid] {
@@ -703,69 +476,144 @@ func (l *sessionLanes) observeSessions(list []proto.Session) {
 			l.maybeReclaimLocked(sid, e)
 		}
 	}
-}
-
-// clearExternal releases any message-lane waiters waiting on an external turn and drops retained settled-interaction
-// state when a machine's connection truly ends.
-func (l *sessionLanes) clearExternal() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for sid, e := range l.sessions {
-		if e.externalWorking {
-			e.externalWorking = false
-			l.dispatchLocked(e)
-		}
-		clear(e.settledIx)
-		e.settledOrder = e.settledOrder[:0]
-		l.maybeReclaimLocked(sid, e)
+	if len(l.sessions) == 0 && !l.hasAliasesOrLeases {
+		l.slowMode.Store(0)
 	}
 }
 
-func (m *Machine) cachedSessionStatus(sessionID string) string {
+const (
+	fastMessageActive   = 1
+	fastMessagePromoted = 2
+)
+
+func (m *Machine) claimFastMessage(sid []byte) *fastLaneSlot {
+	// Lease and alias publication happens under m.mu, before observeSessions.
+	// Claim the slot while those authoritative maps still describe a plain send.
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for i := range m.sessions {
-		if m.sessions[i].SessionID == sessionID {
-			return m.sessions[i].Status
-		}
+	if m.lanes.slowMode.Load() != 0 || len(m.sessionAliases) != 0 || len(m.routeLeases.leases) != 0 {
+		return nil
 	}
-	return ""
+	slot := &m.lanes.fast[fastSlotIndex(sid)]
+	if slot.state.Load() != 0 {
+		return nil
+	}
+	if !bytes.Equal(sid, slot.sid[:slot.sidLen]) {
+		if !plainLaneString(sid) || !utf8.Valid(sid) {
+			return nil
+		}
+		slot.sidLen = uint8(copy(slot.sid[:], sid))
+	}
+	slot.state.Store(fastMessageActive)
+	m.lanes.fastUsed = true
+	return slot
 }
 
-// callWithSessionLane resolves any session alias to its canonical session ID, acquires the appropriate per-session
-// lane (message, control or lifecycle), checks control target freshness against the machine's live session status, and
-// runs callWithRouteFence inside the lane so single stale_route retries preserve ordering (#12604).
-func (m *Machine) callWithSessionLane(
-	ctx context.Context,
-	method string,
-	baseParams json.RawMessage,
-	invoke func(params json.RawMessage) error,
-) (json.RawMessage, routeWriteMeta, error) {
-	target := parseLaneTarget(method, baseParams)
-	if target.lane == sessionLaneNone {
-		return m.callWithRouteFence(ctx, method, baseParams, invoke)
+// Both Machine.mu and the lane lock are held. A finishing send takes the
+// lane lock only if this promotion won the race.
+func (m *Machine) promoteFastMessageLocked(slot *fastLaneSlot) {
+	if slot.state.CompareAndSwap(fastMessageActive, fastMessagePromoted) {
+		slot.promotedID = m.canonicalSessionIDLocked(string(slot.sid[:slot.sidLen]))
+		m.lanes.getEntryLocked(slot.promotedID).active[sessionLaneMessage]++
 	}
-	target.sessionID = m.canonicalSessionID(target.sessionID)
-	if err := m.lanes.acquire(ctx, target); err != nil {
-		return baseParams, routeWriteMeta{}, err
-	}
-	settled := false
+}
+
+func (l *sessionLanes) invokeFastMessage(slot *fastLaneSlot, p json.RawMessage, invoke func(json.RawMessage) error) error {
 	defer func() {
-		m.lanes.release(target, settled)
+		if !slot.state.CompareAndSwap(fastMessageActive, 0) {
+			l.mu.Lock()
+			sid := slot.promotedID
+			slot.promotedID = ""
+			slot.state.Store(0)
+			l.releaseEntryLocked(sid, l.sessions[sid], sessionLaneMessage, "", "", false)
+			l.mu.Unlock()
+		}
 	}()
-	if target.lane == sessionLaneControl && target.expectedTurnID != "" {
-		switch m.cachedSessionStatus(target.sessionID) {
-		case proto.StatusDone, proto.StatusIdle, proto.StatusOffline:
-			return baseParams, routeWriteMeta{}, &rpc.Error{
-				Code:    proto.CodeTurnOverBackground,
-				Message: "the turn named by expected_turn_id is no longer running",
-				Data:    json.RawMessage(`{"delivered":"none"}`),
+	return invoke(p)
+}
+
+func plainLaneString(b []byte) bool {
+	for _, c := range b {
+		if c < ' ' || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+func compactSendID(p json.RawMessage) []byte {
+	const prefix, text = `{"session_id":"`, `,"text":"`
+	if !bytes.HasPrefix(p, []byte(prefix)) || !bytes.HasSuffix(p, []byte(`"}`)) {
+		return nil
+	}
+	fields := p[len(prefix):]
+	n := bytes.IndexByte(fields, '"')
+	if n <= 0 || n > fastFieldCap {
+		return nil
+	}
+	rest := fields[n+1:]
+	if len(rest) == 1 { // only session_id
+		return fields[:n]
+	}
+	if len(rest) < len(text)+2 || !bytes.HasPrefix(rest, []byte(text)) || !plainLaneString(rest[len(text):len(rest)-2]) {
+		return nil
+	}
+	return fields[:n]
+}
+
+func (m *Machine) callWithSessionLane(ctx context.Context, method string, p json.RawMessage, invoke func(json.RawMessage) error) (json.RawMessage, routeWriteMeta, error) {
+	if method == "session.send" && m.lanes.slowMode.Load() == 0 {
+		if sid := compactSendID(p); sid != nil {
+			if slot := m.claimFastMessage(sid); slot != nil {
+				return p, routeWriteMeta{}, m.lanes.invokeFastMessage(slot, p, invoke)
 			}
 		}
 	}
-	params, meta, err := m.callWithRouteFence(ctx, method, baseParams, invoke)
-	if err == nil && target.lane == sessionLaneControl && target.interactionID != "" {
-		settled = true
+	lane := laneForMethod(method)
+	if lane == sessionLaneNone {
+		return m.callWithRouteFence(ctx, method, p, invoke)
 	}
+	return m.callWithSessionLaneSlow(ctx, method, lane, p, invoke)
+}
+func (m *Machine) callWithSessionLaneSlow(ctx context.Context, method string, lane uint8, baseParams json.RawMessage, invoke func(json.RawMessage) error) (json.RawMessage, routeWriteMeta, error) {
+	t, baseParams := parseLaneTargetSlow(method, lane, baseParams)
+	if t.lane == sessionLaneNone {
+		return m.callWithRouteFence(ctx, method, baseParams, invoke)
+	}
+	// A contending writer moves the occupied fast slot into the ordinary
+	// queue while holding the same lock used to reserve it.
+	m.mu.Lock()
+	t.sessionID = m.canonicalSessionIDLocked(t.sessionID)
+	l := &m.lanes
+	l.mu.Lock()
+	l.slowMode.Store(1)
+	if len(m.sessionAliases) != 0 && l.fastUsed {
+		for i := range l.fast {
+			m.promoteFastMessageLocked(&l.fast[i])
+		}
+		l.fastUsed = false
+	} else if len(t.sessionID) <= fastFieldCap {
+		m.promoteFastMessageLocked(&l.fast[fastSlotIndex(t.sessionID)])
+	}
+	m.mu.Unlock()
+	if err := l.acquireLocked(ctx, t); err != nil {
+		return baseParams, routeWriteMeta{}, err
+	}
+	settled := false
+	defer func() { m.lanes.release(t, settled) }()
+	if t.lane == sessionLaneControl && t.expectedTurnID != "" {
+		m.mu.Lock()
+		i := slices.IndexFunc(m.sessions, func(s proto.Session) bool { return s.SessionID == t.sessionID })
+		status := ""
+		if i >= 0 {
+			status = m.sessions[i].Status
+		}
+		m.mu.Unlock()
+		if status == proto.StatusDone || status == proto.StatusIdle || status == proto.StatusOffline {
+			return baseParams, routeWriteMeta{}, laneRefused(proto.CodeTurnOverBackground, "the turn named by expected_turn_id is no longer running")
+		}
+	}
+	params, meta, err := m.callWithRouteFence(ctx, method, baseParams, invoke)
+	settled = err == nil && t.lane == sessionLaneControl && t.interactionID != ""
 	return params, meta, err
 }

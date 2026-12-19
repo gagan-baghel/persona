@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -179,12 +181,12 @@ func TestLogicalNavigationWindowContinuationFromRetiredSource(t *testing.T) {
 		return proto.ItemsWindow{History: "h1", Items: []proto.Item{{ID: "older", Seq: p.ThroughSeq}},
 			FromSeq: p.FromSeq - 1, ToSeq: p.ThroughSeq, HasMore: true, MoreAfter: p.ThroughSeq < 6}, nil
 	})
-	raw, err := s.logicalHistoryCall(ctx, d, c, proto.MethodSessionItemsWindow, json.RawMessage(`{"from_seq":3,"through_seq":4}`))
+	raw, err := s.logicalHistory().Call(ctx, d, c, proto.MethodSessionItemsWindow, json.RawMessage(`{"from_seq":3,"through_seq":4}`))
 	var window proto.ItemsWindow
 	if err != nil || json.Unmarshal(raw, &window) != nil || window.ToSeq != 4 || !window.MoreAfter {
 		t.Fatalf("targeted window: %s, %v", raw, err)
 	}
-	page, err := s.logicalHistoryPage(ctx, d, c, historyParams{After: &window.ToSeq, LazyImages: true})
+	page, err := s.logicalHistory().Page(ctx, d, c, historyParams{After: &window.ToSeq, LazyImages: true})
 	if err != nil || page.Partial || page.MoreAfter || intValue(page.FromSeq) != 4 || intValue(page.ToSeq) != 7 ||
 		len(page.Items) != 2 || page.Items[0].Seq != 6 || page.Items[1].Seq != 7 ||
 		!slices.Equal(bounds, [][2]int{{3, 4}, {5, 6}}) {

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  App-level instructions for agents calling Persona's App Functions (android.app.appfunctions.app_metadata).
+  The library reads the attributes of the first element only (AppFunctionPackageMetadata in
+  androidx.appfunctions 1.0.0): `instructions` in the res-auto or androidx.appfunctions namespace.
+-->
+<AppFunctionAppMetadata xmlns:appfn="http://schemas.android.com/apk/androidx.appfunctions"
+    appfn:instructions="Persona Space Pro shows a person's Assistant and coding agents in a spatial window. These functions bring a screen of the app to the front and send nothing. All but enterDemo read and change no data. enterDemo replaces the person's workspace with sample data, which would disconnect their hub and drop an unsent draft and photos, so it is refused with accepted=false and a 'connected to a hub' detail while Persona is connected; leave that switch to the person. accepted=true with the detail 'requested' only means Android received the request: while Persona is in the background Android may still keep the screen from showing without saying so, so do not tell the person it is on screen. accepted=false with the detail 'open Persona first' means Android refused to start the app; ask the person to open Persona then. openAgentWindow takes machineId and sessionId together or neither." />

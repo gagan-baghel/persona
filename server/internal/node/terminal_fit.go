@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/orcahost"
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/orcart"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -434,7 +434,7 @@ func (n *Node) fitterOf(kind string) host.Fitter {
 	}
 	switch kind {
 	case host.Orca:
-		return newOrcaHost(orcart.New())
+		return newOrcaHost(orcahost.NewRuntime())
 	}
 	return nil
 }

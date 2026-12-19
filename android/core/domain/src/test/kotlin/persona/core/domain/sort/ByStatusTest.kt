@@ -32,7 +32,7 @@ class ByStatusTest {
         assertFalse(busy.waitsInBackground)
         // Only a working agent waits in the background.
         assertFalse(row("stale", "idle", background = true).waitsInBackground)
-        assertEquals(listOf(20, 22, 40), listOf(busy, sleeping, seen).map { it.view.rank })
+        assertEquals(listOf(30, 32, 40), listOf(busy, sleeping, seen).map { it.view.rank })
         val list = buildAgentList(listOf(seen, sleeping, busy), machines, settings = byStatus)
         assertEquals(listOf("state/working", "state/idle"), list.groups.map { it.id })
         assertEquals(CoreText.Key.StateWorking, list.groups[0].title.key)

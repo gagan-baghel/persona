@@ -1,6 +1,7 @@
 package denohost
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -86,6 +88,92 @@ func TestTrustedAdapterIntegrity(t *testing.T) {
 	}
 	if _, err := InstallAdapter(root); err == nil {
 		t.Fatal("accepted tampered adapter")
+	}
+}
+
+func TestInstallAdapterConcurrent(t *testing.T) {
+	const workers = 16
+	for round := range 5 {
+		root := filepath.Join(t.TempDir(), fmt.Sprintf("round-%d", round))
+		start := make(chan struct{})
+		paths := make([]string, workers)
+		errs := make([]error, workers)
+		var wg sync.WaitGroup
+		for i := range workers {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				paths[idx], errs[idx] = InstallAdapter(root)
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		var want string
+		for i := range workers {
+			if errs[i] != nil {
+				t.Fatalf("round %d worker %d: InstallAdapter failed: %v", round, i, errs[i])
+			}
+			if i == 0 {
+				want = paths[i]
+			} else if paths[i] != want {
+				t.Fatalf("round %d worker %d: path %q != %q", round, i, paths[i], want)
+			}
+		}
+		st, err := os.Lstat(want)
+		if err != nil {
+			t.Fatalf("round %d lstat %q: %v", round, want, err)
+		}
+		if !st.Mode().IsRegular() || st.Mode().Perm() != 0o400 {
+			t.Fatalf("round %d unexpected mode %v", round, st.Mode())
+		}
+		got, err := os.ReadFile(want)
+		if err != nil {
+			t.Fatalf("round %d read %q: %v", round, want, err)
+		}
+		if !bytes.Equal(got, adapter) {
+			t.Fatalf("round %d installed adapter bytes differ from embedded adapter", round)
+		}
+		entries, err := os.ReadDir(filepath.Dir(want))
+		if err != nil {
+			t.Fatalf("round %d readdir: %v", round, err)
+		}
+		if len(entries) != 1 || entries[0].Name() != "adapter.mjs" {
+			names := make([]string, len(entries))
+			for i, e := range entries {
+				names[i] = e.Name()
+			}
+			t.Fatalf("round %d leftover files in adapter dir: %v", round, names)
+		}
+	}
+}
+
+func TestInstallAdapterRejectsSymlinkWithoutOverwriting(t *testing.T) {
+	root := t.TempDir()
+	h := sha256.Sum256(adapter)
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(resolvedRoot, hex.EncodeToString(h[:]))
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(resolvedRoot, "real.mjs")
+	if err := os.WriteFile(target, adapter, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "adapter.mjs")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallAdapter(root); err == nil {
+		t.Fatal("accepted symlinked adapter.mjs")
+	}
+	st, err := os.Lstat(link)
+	if err != nil || st.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink at %q was replaced or removed: st=%v err=%v", link, st, err)
 	}
 }
 

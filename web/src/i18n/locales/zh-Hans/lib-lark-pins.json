@@ -1,5 +1,5 @@
 {
-  "hub_upgrade": "请先更新 hub 以使用 Pin 消息：前往「设置 › hub」检查更新。",
+  "hub_upgrade": "请先更新 Persona 服务器以使用 Pin 消息：前往「设置 › Persona 服务器」检查更新。",
   "account_changed": "飞书账号已切换，请重新打开该会话。",
   "result_unknown": "暂无法确认操作结果，系统不会自动重试，请重新加载 Pin 列表查看。",
   "page_incomplete": "Pin 列表未能完整加载，请重新加载。",
@@ -8,7 +8,7 @@
   "fallback_image": "[图片]",
   "fallback_file": "[文件]",
   "fallback_message": "消息",
-  "not_logged_in": "hub 连接的飞书网关尚未登录飞书",
+  "not_logged_in": "Persona 服务器连接的飞书网关尚未登录飞书",
   "load_failed": "无法加载 Pin 消息：{error}",
   "recalled_kept": "{text} · 已撤回"
 }

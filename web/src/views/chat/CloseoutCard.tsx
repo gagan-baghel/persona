@@ -130,7 +130,7 @@ export function CloseoutCard({
   };
   return (
     // the chat column's own width and side padding, so the card lines up with the transcript under it
-    <div className="mx-auto w-full max-w-[880px] shrink-0 px-5 pt-3 sm:px-8">
+    <div className="mx-auto w-full reading shrink-0 px-5 pt-3 sm:px-8">
       <section data-closeout={c.status} data-closeout-contradicted={contradicted || undefined} aria-label={t("chat-closeout.closeout_label")} className="overflow-hidden rounded-card bg-surface shadow-card">
         <button
           type="button"

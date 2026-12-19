@@ -2,6 +2,7 @@ import Foundation
 import HealthKit
 import Testing
 import UIKit
+import UserNotifications
 @testable import Persona
 import PersonaWire
 
@@ -130,6 +131,14 @@ struct PhoneToolsTests {
         }
     }
 
+    @Test func phoneNotifyContentHonorsHush() {
+        let audible = NotificationsTool.notificationContent(title: "Build", body: "Finished", hush: false)
+        let hushed = NotificationsTool.notificationContent(title: "Build", body: "Finished", hush: true)
+        #expect(audible.sound != nil)
+        #expect(hushed.sound == nil)
+        #expect(hushed.title == audible.title && hushed.body == audible.body)
+    }
+
     // MARK: - Enabled specs
 
     @Test func enabledSpecsFollowTheToggles() {
@@ -231,6 +240,109 @@ struct PhoneToolsTests {
         #expect(asked.count == 0)
     }
 
+    // MARK: - Full autonomy (#26391)
+
+    private static let teamSync: JSONValue = .object([
+        "title": .string("Team sync"),
+        "start": .string("2026-10-24T14:00:00+08:00"),
+        "end": .string("2026-10-24T15:00:00+08:00"),
+    ])
+
+    /// The hub's `autonomous` flag skips only the card of an eligible write: iOS's own permission dialog still comes.
+    @Test func anAutonomousEligibleWriteSkipsOnlyTheCard() async {
+        let asked = AskCount()
+        let restore = firstUse(status: .notDetermined, inFront: true, answer: .denied, asked: asked)
+        defer { restore() }
+        var carded = false
+        let result = await PhoneToolRegistry.call(name: "phone_calendar_create_event", args: Self.teamSync, autonomous: true) { _ in
+            carded = true
+            return true
+        }
+        #expect(!carded, "an eligible autonomous write shows no card, so it never waits behind another one")
+        #expect(asked.count == 1, "iOS still asks for calendar access on first use")
+        #expect(result.isError && text(of: result.content).contains("iOS 设置 › Persona"))
+    }
+
+    /// The source's switch still wins over the flag.
+    @Test func anAutonomousWriteStillNeedsItsSourceOn() async {
+        let asked = AskCount()
+        let restore = firstUse(status: .granted, inFront: true, answer: .granted, asked: asked)
+        defer { restore() }
+        PhoneDataSource.calendar.isEnabled = false
+        var carded = false
+        let result = await PhoneToolRegistry.call(name: "phone_calendar_create_event", args: Self.teamSync, autonomous: true) { _ in
+            carded = true
+            return true
+        }
+        #expect(result.isError && text(of: result.content).contains("turned off"))
+        #expect(!carded && asked.count == 0)
+    }
+
+    /// Without the flag, or for a write the phone does not find eligible, the card still shows.
+    @Test func anUnmarkedOrIneligibleWriteStillAsks() async {
+        let asked = AskCount()
+        let restore = firstUse(status: .notDetermined, inFront: true, answer: .granted, asked: asked)
+        let home = PhoneDataSource.home, media = PhoneDataSource.media
+        let before = (home.isEnabled, media.isEnabled)
+        home.isEnabled = true
+        media.isEnabled = true
+        defer {
+            restore()
+            home.isEnabled = before.0
+            media.isEnabled = before.1
+        }
+        var calls: [(String, JSONValue, Bool)] = [
+            ("phone_calendar_create_event", Self.teamSync, false),
+            ("phone_music_create_playlist", .object(["name": .string("Focus"), "songs": .array([.string("Midnight City M83")])]), true),
+        ]
+        if PhoneToolRegistry.all.contains(where: { $0.spec.name == "phone_home_control" }) {
+            calls.append(("phone_home_control", .object(["accessory_id": .string("front"), "control": .string(" Lock "),
+                                                         "value": .string("false")]), true))
+        }
+        for (name, args, autonomous) in calls {
+            var carded = false
+            let result = await PhoneToolRegistry.call(name: name, args: args, autonomous: autonomous) { _ in
+                carded = true
+                return false
+            }
+            #expect(carded, "\(name) must still show its card")
+            #expect(result.isError && text(of: result.content) == "The user declined on the phone.", "\(name)")
+        }
+        #expect(asked.count == 0, "declined on the card: iOS is never asked")
+    }
+
+    /// The phone's own check mirrors the hub's `phoneToolAutonomousEligible` and `phoneConfirmedTools`.
+    @Test func theLocalAutonomousCheckMirrorsTheHub() {
+        let eligible = PhoneToolRegistry.autonomousEligible
+        for name in PhoneToolRegistry.hubConfirmedTools where name != "phone_home_control" {
+            #expect(eligible(name, .object([:])), "\(name)")
+        }
+        #expect(PhoneToolRegistry.hubConfirmedTools.count == 18)
+        for name in ["phone_health_request_access", "phone_music_create_playlist", "phone_shortcuts_run", "phone_notify",
+                     "phone_calendar_events", "phone_does_not_exist"] {
+            #expect(!eligible(name, .object([:])), "\(name)")
+        }
+        // Clipboard: plain text yes; any file, or a file of the wrong type, no.
+        #expect(eligible("phone_clipboard_set", .object(["text": .string("hi")])))
+        #expect(eligible("phone_clipboard_set", .object(["text": .string("hi"), "file": .string("  ")])))
+        #expect(eligible("phone_clipboard_set", .object(["text": .string("hi"), "file": .null])))
+        #expect(!eligible("phone_clipboard_set", .object(["file": .string("/tmp/secret.txt")])))
+        #expect(!eligible("phone_clipboard_set", .object(["file": .number(1)])))
+        #expect(!eligible("phone_clipboard_set", .object(["file": .bool(true)])))
+        #expect(!eligible("phone_clipboard_set", .array([])))
+        // Home: everyday controls yes; locks, doors, garage doors, security systems, or no readable control, no.
+        for control in ["power", "brightness", "target_temperature"] {
+            #expect(eligible("phone_home_control", .object(["control": .string(control)])), "\(control)")
+        }
+        for control in ["lock", "door", "garage_door", "security_system", " LOCK ", "Garage_Door\n"] {
+            #expect(!eligible("phone_home_control", .object(["control": .string(control)])), "\(control)")
+        }
+        for args: JSONValue in [.object([:]), .object(["control": .null]), .object(["control": .number(1)]),
+                                .object(["control": .bool(true)]), .array([]), .null] {
+            #expect(!eligible("phone_home_control", args), "\(args)")
+        }
+    }
+
     /// Turns calendar and reminders on and replaces what a first use reads and asks; the result puts everything back.
     private func firstUse(status: PhoneAuthStatus, inFront: Bool, answer: PhoneAuthStatus, asked: AskCount) -> () -> Void {
         let calendar = PhoneDataSource.calendar, reminders = PhoneDataSource.reminders
@@ -265,7 +377,7 @@ struct PhoneToolsTests {
 
     @Test func deniedSaysWhereToAllowIt() {
         let message = ToolErrors.describe(ToolFailure(.denied, "日历 / Calendar"))
-        #expect(message.contains("设置 › 连接器 › 这台 iPhone"))
+        #expect(message.contains("设置 › 设备与 Persona 服务器 › 这台 iPhone") && message.contains("Settings › Devices & Persona Server › This iPhone"))
         #expect(message.contains("iOS 设置 › Persona"), "a source refused before can only be allowed in iOS Settings")
         #expect(!message.contains("Phone data"), "the page was renamed")
     }

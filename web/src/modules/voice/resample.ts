@@ -17,6 +17,9 @@ export function frameSamples(rate: number): number {
 /** The low-pass's taps: a Blackman-windowed sinc with its cut-off at `cutoff` (a share of the source rate, 0–0.5), its
  *  gain at 0 Hz exactly 1. */
 export function lowPassTaps(cutoff: number, count: number): Float32Array {
+  if (!Number.isInteger(count) || count < 1) throw new RangeError("tap count must be a positive integer");
+  if (!Number.isFinite(cutoff) || cutoff <= 0 || cutoff >= 0.5) throw new RangeError("cutoff must be in (0, 0.5)");
+  if (count === 1) return Float32Array.of(1);
   const taps = new Float32Array(count);
   const mid = (count - 1) / 2;
   let sum = 0;
@@ -27,14 +30,17 @@ export function lowPassTaps(cutoff: number, count: number): Float32Array {
     taps[i] = sinc * window;
     sum += taps[i];
   }
-  for (let i = 0; i < count; i++) taps[i] /= sum;
+  if (sum === 0) taps.fill(1 / count);
+  else for (let i = 0; i < count; i++) taps[i] /= sum;
   return taps;
 }
 
 /** Float samples (-1…1) to PCM16, rounded and clipped. */
 export function toPCM16(sample: number): number {
+  if (Number.isNaN(sample)) return 0;
   const s = Math.max(-1, Math.min(1, sample));
-  return Math.round(s < 0 ? s * 32768 : s * 32767);
+  const out = Math.round(s < 0 ? s * 32768 : s * 32767);
+  return out === 0 ? 0 : out;
 }
 
 /** The root mean square of PCM16 samples, 0…1 of full scale. */
@@ -50,7 +56,7 @@ export function rms(pcm: Int16Array): number {
 
 /** A level for the orb (0…1) from an RMS: -60 dBFS and below is 0, -10 dBFS and above is 1. */
 export function meterLevel(value: number): number {
-  if (value <= 0) return 0;
+  if (!Number.isFinite(value) || value <= 0) return 0;
   const db = 20 * Math.log10(value);
   return Math.max(0, Math.min(1, (db + 60) / 50));
 }
@@ -77,15 +83,25 @@ export class Resampler {
   private out: number[] = [];
 
   constructor(from: number, to: number) {
-    if (!(from > 0) || !(to > 0)) throw new RangeError("sample rates must be positive");
+    if (!Number.isFinite(from) || !Number.isFinite(to) || from <= 0 || to <= 0) {
+      throw new RangeError("sample rates must be positive finite numbers");
+    }
     this.from = from;
     this.to = to;
     this.frame = frameSamples(to);
+    if (this.frame < 1) throw new RangeError("target sample rate must produce at least one sample per frame");
     this.step = from / to;
     // Only going down needs the filter. Its length grows with the ratio, so the transition band is the same share of
     // the target rate (about 14%) whatever the source; the cut-off sits that much under the target's Nyquist, so the
     // stop band starts at it (48k → 16k: flat to about 5.8 kHz, -74 dB from 8 kHz).
-    this.taps = to < from ? lowPassTaps((CUTOFF * to) / from, Math.ceil((TAPS_PER_RATIO * from) / to) | 1) : null;
+    if (to < from) {
+      const rawTaps = Math.ceil((TAPS_PER_RATIO * from) / to);
+      if (!Number.isFinite(rawTaps) || rawTaps > MAX_TAPS) throw new RangeError("sample rate ratio exceeds filter limit");
+      const tapCount = rawTaps % 2 === 0 ? rawTaps + 1 : rawTaps;
+      this.taps = lowPassTaps((CUTOFF * to) / from, tapCount);
+    } else {
+      this.taps = null;
+    }
     this.half = this.taps ? (this.taps.length - 1) / 2 : 0;
     this.latency = this.taps ? this.taps.length + 2 : 2;
     // The filter's first outputs need `half` samples before them: silence, so the stream keeps its first milliseconds.
@@ -126,9 +142,10 @@ export class Resampler {
   }
 }
 
-/** The low-pass's cut-off as a share of the target rate, and its taps per unit of the rate ratio (see Resampler). */
+/** The low-pass's cut-off as a share of the target rate, its taps per unit of the rate ratio, and max filter length. */
 const CUTOFF = 0.43;
 const TAPS_PER_RATIO = 40;
+const MAX_TAPS = 65_535;
 
 /** PCM16 samples to floats (-1…1). */
 export function fromPCM16(pcm: Int16Array): Float32Array<ArrayBuffer> {

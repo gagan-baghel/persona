@@ -21,13 +21,29 @@ def digest_file(path):
 
 
 def validate_release(release):
+    if not isinstance(release, dict):
+        raise ValueError("invalid release manifest")
     version = release.get("version_code")
     if type(version) is not int or not 0 < version <= MAX_VERSION_CODE:
         raise ValueError("invalid version_code")
-    if not re.fullmatch(r"[0-9a-f]{64}", release.get("sha256", "")):
+    sha256 = release.get("sha256")
+    if not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256):
         raise ValueError("invalid APK sha256")
     if type(release.get("size")) is not int or release["size"] <= 0:
         raise ValueError("invalid APK size")
+
+
+def gzip_matches_apk(gz_path, sha256):
+    if gz_path.is_symlink() or not gz_path.is_file():
+        return False
+    decoded = hashlib.sha256()
+    try:
+        with gzip.open(gz_path, "rb") as unpacked:
+            for chunk in iter(lambda: unpacked.read(1024 * 1024), b""):
+                decoded.update(chunk)
+    except (OSError, EOFError):
+        return False
+    return decoded.hexdigest() == sha256
 
 
 def gzip_copy(apk, sha256):
@@ -81,7 +97,11 @@ def publish(directory, stage):
                 if release["sha256"] != current["sha256"]:
                     raise ValueError("version_code already published with different APK")
                 existing = directory / (current["sha256"] + ".apk")
-                if existing.stat().st_size != current["size"] or digest_file(existing) != current["sha256"]:
+                existing_gz = directory / (current["sha256"] + ".apk.gz")
+                if (existing.is_symlink() or not existing.is_file()
+                        or existing.stat().st_size != current["size"]
+                        or digest_file(existing) != current["sha256"]
+                        or not gzip_matches_apk(existing_gz, current["sha256"])):
                     raise ValueError("existing published APK is corrupt")
                 return "already published"
         # Flush bytes before exposing names. Existing content-addressed APKs (and their

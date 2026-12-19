@@ -56,6 +56,7 @@ SIGNATURES = {
     "coreProjectRecents": [("input", "string")],
     "coreProjectTaskIndex": [("input", "string")],
     "coreProjectTurns": [("input", "string")],
+    "coreProjectMarkdown": [("input", "string")],
 }
 
 

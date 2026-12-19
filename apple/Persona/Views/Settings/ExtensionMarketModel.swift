@@ -75,6 +75,8 @@ nonisolated struct ExtensionCatalogItem: Codable, Hashable, Sendable, Identifiab
     var name: String
     var version: String
     var description: String?
+    /// Declared client platforms this extension's UI supports; omitted means all platforms.
+    var clients: [String]? = nil
     var publisher: String?
     var homepage: String?
     var tags: [String]?
@@ -106,7 +108,7 @@ nonisolated struct ExtensionCatalogItem: Codable, Hashable, Sendable, Identifiab
     }
 
     enum CodingKeys: String, CodingKey {
-        case market, name, version, description, publisher, homepage, tags, contributes, permissions, problem, installed, upgradable, replaces, downloads
+        case market, name, version, description, clients, publisher, homepage, tags, contributes, permissions, problem, installed, upgradable, replaces, downloads
         case pluginID = "id", marketName = "market_name", installedSource = "installed_source", fromThisMarket = "from_this_market"
         case renameFrom = "rename_from", iconURL = "icon_url", downloadsUpdatedAt = "downloads_updated_at"
     }
@@ -161,12 +163,14 @@ nonisolated struct ExtensionPreview: Decodable, Hashable, Sendable, Identifiable
         var name: String?
         var version: String?
         var description: String?
+        /// Declared client platforms this extension's UI supports; omitted means all platforms.
+        var clients: [String]? = nil
         var extensionPack: [ExtensionPackMember]?
         /// The command-line programs it installs (#4507): the Install command-line programs line lists them.
         var tools: [ExtensionToolSpec]?
 
         enum CodingKeys: String, CodingKey {
-            case id, name, version, description, tools
+            case id, name, version, description, clients, tools
             case extensionPack = "extension_pack"
         }
     }
@@ -258,19 +262,23 @@ extension APIClient {
                                                                              body: ["market": market, extensionsAPI ? "extension" : "plugin": plugin], timeout: 120))
     }
 
-    func installExtension(preview: ExtensionPreview) async throws -> HubExtensionDetail {
-        try JSON.decoder.decode(HubExtensionDetail.self, from: try await request(
-            "POST", extensionPath("/-/install"), query: Self.entryListsQuery, body: ExtensionInstallRequest(preview: preview), timeout: 120))
+    func installExtension(preview: ExtensionPreview, discardRetained: Bool = false) async throws -> HubExtensionDetail {
+        try await extensionDetail(
+            "POST", extensionPath("/-/install"),
+            body: ExtensionInstallRequest(preview: preview, discardRetained: discardRetained), timeout: 120)
     }
 
     func upgradeExtension(_ id: String, preview: ExtensionPreview) async throws -> HubExtensionDetail {
-        try JSON.decoder.decode(HubExtensionDetail.self, from: try await request(
-            "POST", extensionPath("/\(id)/-/upgrade"), query: Self.entryListsQuery, body: ExtensionInstallRequest(preview: preview), timeout: 120))
+        try await extensionDetail(
+            "POST", extensionPath("/\(id)/-/upgrade"), body: ExtensionInstallRequest(preview: preview), timeout: 120)
     }
 
-    @discardableResult func uninstallExtension(_ id: String, cascade: Bool = false, members: Bool = false) async throws -> ExtensionRemovalResult {
-        try JSON.decoder.decode(ExtensionRemovalResult.self, from: try await request("DELETE", extensionPath("/\(id)/-/"),
-                              query: ["cascade": cascade ? "1" : "", "members": members ? "1" : ""], timeout: 60))
+    @discardableResult func uninstallExtension(_ id: String, keepData: Bool = true, cascade: Bool = false, members: Bool = false) async throws -> ExtensionRemovalResult {
+        try JSON.decoder.decode(ExtensionRemovalResult.self, from: try await request("DELETE", extensionPath("/\(id)/-/"), query: [
+            "keep_data": keepData ? "1" : "0",
+            "cascade": cascade ? "1" : "",
+            "members": members ? "1" : "",
+        ], timeout: 60))
     }
 }
 
@@ -320,7 +328,7 @@ enum ExtensionMarketText {
     static func marketSummary(_ m: ExtensionMarket) -> String {
         var parts = [String(localized: "\(m.plugins ?? 0) extensions")]
         if m.hasToken { parts.append(String(localized: "Has token")) }
-        if let t = m.fetchedAt { let when = Fmt.relative(t); parts.append(String(localized: "Read \(when)", comment: "When a market's index was read; the time is relative, e.g. 5 minutes ago")) }
+        if let t = m.fetchedAt { let when = WhenText.text(of: t); parts.append(String(localized: "Read \(when)", comment: "When a market's index was read; the time is relative, e.g. 5 minutes ago")) }
         return parts.joined(separator: " · ")
     }
 }
@@ -530,15 +538,24 @@ enum ExtensionMarketText {
     /// Its failed operation's card says so; Retry uninstalls again with the same choice.
     private(set) var partialRemoval: ExtensionPartialRemoval?
     private(set) var removingMembers = false
+    private(set) var removingKeepData = true
     private(set) var removalMessage = String(localized: "Uninstalled")
+    /// True after uninstalling this extension with `keep_data=1` while it remains uninstalled, so the owner can
+    /// explicitly purge retained data via `DELETE …/-/?keep_data=0` (#30916).
+    private(set) var retainedDataKeptOnUninstall = false
+    /// An install blocked by incompatible retained data (#30916): shown until explicitly resolved or dismissed.
+    var retainedDataConflict: ExtensionRetainedDataConflict?
     /// The last uninstall went through with cleanup warnings: shown until its OK (acknowledgeRemoval), not as a toast.
     var removalNotice: ExtensionRemovalNotice?
     var uninstallConfirmation: ExtensionDisableConfirmation?
     /// The operation the open preview belongs to (a hub with operations): agreeing goes on with it, closing the
     /// sheet without agreeing cancels it.
     @ObservationIgnored private(set) var consentOf: String?
+    /// The last install preview reviewed and approved on this page, retained for explicit owner-confirmed
+    /// `discard_retained: true` recovery if the install fails closed with incompatible retained data (#30916).
+    @ObservationIgnored private(set) var lastInstallPreview: ExtensionPreview?
     /// The last removal's choices, for Retry.
-    @ObservationIgnored private var lastRemoval = (cascade: false, members: false)
+    @ObservationIgnored private var lastRemoval = (keepData: true, cascade: false, members: false)
     @ObservationIgnored private let deps: ExtensionMarketModel.Deps
     @ObservationIgnored private let operations: ExtensionOperations
     @ObservationIgnored private var capturedAPI: APIClient?
@@ -556,6 +573,18 @@ enum ExtensionMarketText {
 
     var step: ExtensionMarketText.Step? { item.map(ExtensionMarketText.step) }
     var canUninstall: Bool { item?.fromThisMarket == true && item?.installed != nil }
+    /// Whether the owner can explicitly purge retained data for this uninstalled extension (#30916).
+    var canPurgeRetainedData: Bool {
+        item?.installed == nil && (retainedDataKeptOnUninstall || hasRetainedDataFailure)
+    }
+    /// Whether the current failed install operation indicates incompatible retained data.
+    var hasRetainedDataFailure: Bool {
+        if retainedDataConflict != nil { return true }
+        guard let op = operation else { return false }
+        return ExtensionRetainedDataConflict.matches(operation: op)
+    }
+    /// The `keep_data` choice for the current uninstall operation, if initiated here.
+    var operationKeepData: Bool? { operation.flatMap { operations.keepData(for: $0) } }
     /// The install, upgrade or removal going on, waiting for consent, or the one that failed (one that went
     /// through or was canceled is not shown).
     var operation: ExtensionOperation? {
@@ -604,15 +633,18 @@ enum ExtensionMarketText {
         if preview.manifest.extensionPack?.isEmpty == false { await nameMembers() }
     }
 
-    /// The uninstall confirmation's message: for a pack, its members by name and what each choice does with them.
-    var uninstallMessage: String {
-        guard isPack else { return String(localized: "Its settings and data are deleted too. You can install it again from the market later.") }
-        guard !members.isEmpty else {
-            return String(localized: "Pack Only keeps its members. Everything also uninstalls them and deletes their settings and data.")
-        }
-        let names = ExtensionText.list(members.map { memberNames[$0.id] ?? $0.id })
-        return String(localized: "Members: \(names). Pack Only keeps them. Everything also uninstalls them and deletes their settings and data.")
+    /// The uninstall confirmation's message for the chosen `keepData` mode (default: keep data).
+    var uninstallMessage: String { uninstallMessage(keepData: true) }
+
+    func uninstallMessage(keepData: Bool) -> String {
+        ExtensionUninstallText.confirmationMessage(
+            isPack: isPack,
+            memberNames: members.map { memberNames[$0.id] ?? $0.id },
+            keepData: keepData
+        )
     }
+
+    var namedMembers: [String] { members.map { memberNames[$0.id] ?? $0.id } }
 
     /// The partial uninstall's lines for its failed operation's card (nil: none, or another operation).
     func partialLines(for op: ExtensionOperation) -> [String]? {
@@ -653,27 +685,143 @@ enum ExtensionMarketText {
     /// `agreed`: the preview the sheet showed (the sheet closing clears `preview` before this runs).
     /// true: done (the catalog read again); false: it failed (the page's card says where) or could not start.
     /// `consent`: the operation it goes on with (`takeConsent()`, taken before the sheet closed); nil: the page's.
-    func confirm(_ agreed: ExtensionPreview? = nil, consent: String? = nil) async -> Bool {
+    /// `discardRetained`: MUST stay `false` unless explicitly confirmed by the owner after an incompatible-retained-data conflict (#30916).
+    func confirm(_ agreed: ExtensionPreview? = nil, consent: String? = nil, discardRetained: Bool = false) async -> Bool {
         guard let pv = agreed ?? preview, pv.canConfirm else { return false }
         let of = consent ?? takeConsent()
+        if pv.upgrade != true { lastInstallPreview = pv }
         preview = nil
+        retainedDataConflict = nil
         starting = true
         defer { starting = false }
         let op: ExtensionOperation
         if of != nil {
             do {
-                op = try await operations.agree(pluginID, preview: pv, manager: manager)
+                op = try await operations.agree(pluginID, preview: pv, discardRetained: discardRetained, manager: manager)
+            } catch {
+                if pv.upgrade != true, !discardRetained, ExtensionRetainedDataConflict.matches(error: error) {
+                    retainedDataConflict = ExtensionRetainedDataConflict(
+                        extensionID: pluginID,
+                        name: item?.name ?? pv.manifest.name ?? pluginID,
+                        message: error.localizedDescription,
+                        preview: pv
+                    )
+                    self.error = nil
+                } else {
+                    self.error = error.localizedDescription
+                }
+                return false
+            }
+        } else {
+            op = await operations.installWithoutSteps(
+                pluginID,
+                name: item?.name ?? pv.manifest.name,
+                preview: pv,
+                discardRetained: discardRetained,
+                manager: manager
+            )
+        }
+        guard op.state == .succeeded else {
+            if pv.upgrade != true, !discardRetained, ExtensionRetainedDataConflict.matches(operation: op) {
+                retainedDataConflict = ExtensionRetainedDataConflict(
+                    extensionID: pluginID,
+                    name: item?.name ?? pv.manifest.name ?? pluginID,
+                    message: op.error ?? String(localized: "Incompatible retained data blocks this install."),
+                    preview: pv
+                )
+            }
+            return false
+        }
+        lastInstallPreview = nil
+        retainedDataConflict = nil
+        retainedDataKeptOnUninstall = false
+        error = nil
+        await load()
+        return true
+    }
+
+    /// Re-opens the retained-data recovery sheet from a failed install operation card if the owner dismissed it earlier.
+    func openRetainedDataRecovery() {
+        guard let op = operation, ExtensionRetainedDataConflict.matches(operation: op) else { return }
+        retainedDataConflict = ExtensionRetainedDataConflict(
+            extensionID: pluginID,
+            name: item?.name ?? op.name ?? pluginID,
+            message: op.error ?? String(localized: "Incompatible retained data blocks this install."),
+            preview: lastInstallPreview
+        )
+    }
+
+    /// Explicitly confirmed by the owner: retries installing the saved preview with `discard_retained: true` (#30916).
+    /// Fails closed if the saved preview is missing or expired rather than silently discarding data without valid consent.
+    func confirmDiscardRetainedAndInstall() async -> Bool {
+        guard !working else { return false }
+        let conflict = retainedDataConflict
+        let candidate = conflict?.preview ?? lastInstallPreview
+        guard let pv = candidate, pv.canConfirm else {
+            retainedDataConflict = nil
+            error = String(localized: "The install preview expired. Preview the extension again before discarding retained data.")
+            return false
+        }
+        if let failed = operation, failed.state == .failed {
+            await operations.dismiss(failed.id, manager: failed.manager)
+        }
+        retainedDataConflict = nil
+        starting = true
+        defer { starting = false }
+        let op: ExtensionOperation
+        if operations.stepped {
+            do {
+                op = try await operations.agree(pluginID, preview: pv, discardRetained: true, manager: manager)
             } catch {
                 self.error = error.localizedDescription
                 return false
             }
         } else {
-            op = await operations.installWithoutSteps(pluginID, name: item?.name ?? pv.manifest.name, preview: pv, manager: manager)
+            op = await operations.installWithoutSteps(
+                pluginID,
+                name: item?.name ?? pv.manifest.name,
+                preview: pv,
+                discardRetained: true,
+                manager: manager
+            )
         }
-        guard op.state == .succeeded else { return false }
+        guard op.state == .succeeded else {
+            if let message = op.error, !message.isEmpty { self.error = nil }
+            return false
+        }
+        lastInstallPreview = nil
+        retainedDataKeptOnUninstall = false
         error = nil
         await load()
         return true
+    }
+
+    /// Explicitly confirmed by the owner: permanently purges retained data and backups of an uninstalled extension
+    /// via `DELETE /api/v1/extensions/{id}/-/?keep_data=0` (#30916).
+    func purgeRetainedData() async -> Bool {
+        guard item?.installed == nil, !working else { return false }
+        retainedDataConflict = nil
+        starting = true
+        defer { starting = false }
+        do {
+            let result = try await operations.purgeRetainedData(pluginID, manager: manager)
+            retainedDataKeptOnUninstall = false
+            if let failed = operation, failed.state == .failed, ExtensionRetainedDataConflict.matches(operation: failed) {
+                await operations.dismiss(failed.id, manager: failed.manager)
+            }
+            removalMessage = String(localized: "Retained data deleted")
+            let warnings = result.cleanupWarnings
+            removalNotice = warnings.isEmpty ? nil : ExtensionRemovalNotice(title: removalMessage, warnings: warnings)
+            error = nil
+            return true
+        } catch let e as APIError where e.status == 404 {
+            retainedDataKeptOnUninstall = false
+            error = String(localized: "No retained data was found for this extension.")
+            return false
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
     }
 
     /// The operation the open preview belongs to, taken: the sheet closing after this does not cancel it.
@@ -703,21 +851,22 @@ enum ExtensionMarketText {
     }
     #endif
 
-    func uninstall(cascade: Bool = false, members: Bool = false) async -> Bool {
+    func uninstall(keepData: Bool = true, cascade: Bool = false, members: Bool = false) async -> Bool {
         guard canUninstall, !working else { return false }
         removingMembers = members
-        lastRemoval = (cascade, members)
+        removingKeepData = keepData
+        lastRemoval = (keepData, cascade, members)
         partialRemoval = nil
         starting = true
         defer { starting = false }
         do {
-            let result = try await operations.uninstall(pluginID, name: item?.name, cascade: cascade, members: members, manager: manager)
-            removalMessage = members
-                ? result.removedMembers.map { String(localized: "Pack uninstalled, along with \($0.count) members") } ?? String(localized: "Pack uninstalled; no result came back for its members")
-                : String(localized: "Uninstalled")
+            let result = try await operations.uninstall(pluginID, name: item?.name, keepData: keepData, cascade: cascade, members: members, manager: manager)
+            removalMessage = ExtensionUninstallText.removalToast(keepData: keepData, members: members, removedCount: result.removedMembers?.count)
             // Removed, with files left for the user (#4466): it counts as uninstalled, the warnings stay up.
             let warnings = result.cleanupWarnings
             removalNotice = warnings.isEmpty ? nil : ExtensionRemovalNotice(title: removalMessage, warnings: warnings)
+            retainedDataKeptOnUninstall = keepData
+            retainedDataConflict = nil
             uninstallConfirmation = nil
             error = nil
             await load()
@@ -766,7 +915,7 @@ enum ExtensionMarketText {
         await operations.dismiss(op.id, manager: op.manager)
         switch op.kind {
         case .uninstall:
-            return await uninstall(cascade: lastRemoval.cascade, members: lastRemoval.members)
+            return await uninstall(keepData: lastRemoval.keepData, cascade: lastRemoval.cascade, members: lastRemoval.members)
         case .install, .upgrade:
             await prepare()
             return false

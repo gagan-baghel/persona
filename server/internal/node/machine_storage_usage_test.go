@@ -96,7 +96,7 @@ func TestStorageTrashUndoPurge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{proto.StorageTrashTrashed, proto.StorageTrashMissing, proto.StorageTrashMissing, proto.StorageTrashTrashed}
+	want := []proto.StorageTrashStatus{proto.StorageTrashTrashed, proto.StorageTrashMissing, proto.StorageTrashMissing, proto.StorageTrashTrashed}
 	for i, it := range res.Items {
 		if it.Status != want[i] {
 			t.Errorf("%s: %s (%s %s), want %s", it.Path, it.Status, it.Refusal, it.Error, want[i])
@@ -113,7 +113,7 @@ func TestStorageTrashUndoPurge(t *testing.T) {
 	}
 
 	// Undo puts one back.
-	back, err := storageCall[proto.StorageUntrashResult](t, n, proto.MethodMachineStorageUntrash, proto.StorageUntrashParams{TrashIDs: []string{res.Items[3].TrashID}})
+	back, err := storageCall[proto.StorageUntrashResult](t, n, proto.MethodMachineStorageUntrash, proto.StorageUntrashParams{TrashIDs: []proto.StorageTrashID{res.Items[3].TrashID}})
 	if err != nil || len(back.Restored) != 1 {
 		t.Fatalf("untrash %+v %v", back, err)
 	}
@@ -126,11 +126,11 @@ func TestStorageTrashUndoPurge(t *testing.T) {
 	makeFile(t, filepath.Join(files, "someone-elses.txt"), "theirs")
 	forged := trashID{Name: "someone-elses.txt", Real: filepath.Join(home, "x"), Shown: "~/x"}.encode()
 	purge, err := storageCall[proto.StoragePurgeResult](t, n, proto.MethodMachineStoragePurge, proto.StoragePurgeParams{
-		TrashIDs: []string{forged, "garbage", res.Items[0].TrashID, res.Items[3].TrashID}, Confirm: true})
+		TrashIDs: []proto.StorageTrashID{proto.StorageTrashID(forged), "garbage", res.Items[0].TrashID, res.Items[3].TrashID}, Confirm: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantPurge := []string{proto.StoragePurgeMissing, proto.StoragePurgeMissing, proto.StoragePurgePurged, proto.StoragePurgeMissing}
+	wantPurge := []proto.StoragePurgeStatus{proto.StoragePurgeMissing, proto.StoragePurgeMissing, proto.StoragePurgePurged, proto.StoragePurgeMissing}
 	for i, it := range purge.Items {
 		if it.Status != wantPurge[i] {
 			t.Errorf("purge %d: %s, want %s", i, it.Status, wantPurge[i])

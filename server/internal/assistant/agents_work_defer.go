@@ -69,7 +69,7 @@ func (s *Service) deferWorkCard(ctx context.Context, ix proto.Interaction, line 
 	}
 	saved := *e
 	saved.InteractionID, saved.Work.InteractionID = "", ""
-	saved.WakeAt, saved.Work.WakeAt = nil, nil
+	saved.WakeAt, saved.Work.WakeAt = nil, time.Time{}
 	saved.Work.Deferred = true
 	saved.UpdatedAt = time.Now().UTC()
 	if line != "" {
@@ -95,7 +95,7 @@ func (s *Service) deferWorkCard(ctx context.Context, ix proto.Interaction, line 
 		// Merge the terminal decision into the same turn's latest state so its
 		// queued write cannot remove Deferred; a genuinely new turn wins.
 		current.InteractionID, current.Work.InteractionID = "", ""
-		current.WakeAt, current.Work.WakeAt = nil, nil
+		current.WakeAt, current.Work.WakeAt = nil, time.Time{}
 		current.Work.Deferred = true
 		if line != "" {
 			current.Work.Line = line

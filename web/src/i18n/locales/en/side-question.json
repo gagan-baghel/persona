@@ -1,0 +1,14 @@
+{
+  "action": "Side question",
+  "new": "New Side Question",
+  "tabs": "Side question tabs",
+  "close_tab": "Close tab",
+  "history": "Side question list",
+  "empty": "Open a saved side question or start a new one.",
+  "hint": "Ask a question using this conversation's context. Your main conversation continues.",
+  "text_only": "Start the side question with text. You can attach images after it opens.",
+  "insert": "Insert into main chat",
+  "promote": "Turn into a regular conversation",
+  "promote_failed": "Could not turn this into a regular conversation: {error}",
+  "promote_confirm": "Continue this side question as a regular conversation? It will appear in the chat list and use regular conversation permissions."
+}

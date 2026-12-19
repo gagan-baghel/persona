@@ -1,10 +1,20 @@
-import { useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { t } from "../../i18n";
 import type { Resolution } from "../../lib/answered";
 import { useComposition } from "../../lib/ime";
 import { allowBody, denyBody } from "../../lib/quick-answers";
+import { normalizeDraftLineEndings } from "../../lib/sha256";
 import type { Interaction } from "../../lib/types";
-import { Button } from "../../ui/atoms";
+import { VOICE_LINT_EDIT_REASONS, type VoiceLintEditReason } from "../../lib/voice-lint-wire";
+import { Button, cx } from "../../ui/atoms";
+
+const EDIT_REASON_LABELS: Record<VoiceLintEditReason, string> = {
+  too_long: "chat-interactions.edit_reason_too_long",
+  tone: "chat-interactions.edit_reason_tone",
+  fact_error: "chat-interactions.edit_reason_fact_error",
+  overstepped: "chat-interactions.edit_reason_overstepped",
+  other: "chat-interactions.edit_reason_other",
+};
 
 export interface PermissionTextOptions {
   reviewing?: boolean;
@@ -23,32 +33,47 @@ export function usePermissionText(ix: Interaction, options: PermissionTextOption
   const [denyOpen, setDenyOpen] = useState(false);
   const [text, setText] = useState(original);
   const [note, setNote] = useState("");
+  const [editReason, setEditReason] = useState<VoiceLintEditReason | null>(null);
   const denyNoteId = useId();
+  const editReasonLabelId = useId();
   const ime = useComposition();
   const { onBlur: resetIme } = ime;
   useEffect(() => {
     setText(original);
     setNote("");
+    setEditReason(null);
     setEditing(false);
     setDenyOpen(false);
     resetIme();
   }, [ix.id, ix.created_at, original, resetIme]);
 
-  const changed = text !== original;
+  const changed = normalizeDraftLineEndings(text) !== normalizeDraftLineEndings(original);
   const trimmedNote = note.trim();
   const hasDenyNote = ix.editable_text !== undefined && trimmedNote !== "";
+  const showReasonChips = changed || denyOpen || hasDenyNote;
+  useEffect(() => {
+    if (!showReasonChips && editReason !== null) setEditReason(null);
+  }, [showReasonChips, editReason]);
   const hasValidText = !changed || text.trim() !== "";
   const canAllow = hasValidText && !hasDenyNote;
   const locked = reviewing || busy;
   const allow = (): Resolution | null => {
     if (!canAllow) return null;
-    return changed ? { allow: true, edited_text: text } : allowBody();
+    if (!changed) return allowBody();
+    return editReason ? { allow: true, edited_text: text, edit_reason: editReason } : { allow: true, edited_text: text };
   };
-  const deny = (): Resolution => (hasDenyNote ? { allow: false, message: trimmedNote } : denyBody());
+  const deny = (): Resolution => {
+    const base = hasDenyNote ? { allow: false, message: trimmedNote } : denyBody();
+    return editReason ? { ...base, edit_reason: editReason } : base;
+  };
   const submitDeny = () => {
     if (locked || !hasDenyNote) return;
     onDeny?.(deny());
   };
+  const applyText = useCallback((next: string) => {
+    setText(next);
+    setEditing(true);
+  }, []);
   const editor = ix.editable_text === undefined ? null : (
     <fieldset disabled={locked} className="mt-2 flex min-w-0 flex-col gap-2" data-permission-text>
       <div className="flex flex-wrap gap-2">
@@ -120,12 +145,40 @@ export function usePermissionText(ix: Interaction, options: PermissionTextOption
         </div>
       )}
       {changed && !hasDenyNote && <p className="text-xs text-ink-3">{t("chat-interactions.edited_pending")}</p>}
+      {showReasonChips && (
+        <div role="group" aria-labelledby={editReasonLabelId} className="flex flex-col gap-1" data-edit-reason-chips>
+          <span id={editReasonLabelId} className="text-label text-ink-3">{t("chat-interactions.edit_reason_label")}</span>
+          <div className="flex flex-wrap gap-1.5">
+            {VOICE_LINT_EDIT_REASONS.map((reason) => {
+              const selected = editReason === reason;
+              return (
+                <button
+                  key={reason}
+                  type="button"
+                  disabled={locked}
+                  aria-pressed={selected}
+                  data-edit-reason={reason}
+                  onClick={() => setEditReason((cur) => (cur === reason ? null : reason))}
+                  className={cx(
+                    "rounded-control px-2 py-0.5 text-label transition-colors shadow-hairline",
+                    selected ? "bg-ink text-surface" : "bg-surface text-ink-2 enabled:hover:bg-hover enabled:hover:text-ink",
+                  )}
+                >
+                  {t(EDIT_REASON_LABELS[reason])}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </fieldset>
   );
   return {
     editor,
     allow,
     deny,
+    text,
+    applyText,
     changed,
     canAllow,
     hasDenyNote,

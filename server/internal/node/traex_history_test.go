@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -45,6 +46,23 @@ func traexHistoryFixture(t *testing.T, n *Node, turns []historyTurn) {
 		UPDATE threads SET source = '{"subagent":{"other":"guardian"}}' WHERE id = '`+threadGuardian+`';`)
 	writeCodexHistory(t, home, turns)
 	invalidateCodexPaginated(home)
+}
+
+func TestTraexOfflineSessionKeepsThreadModelAndEffort(t *testing.T) {
+	n := remoteTestNode(t)
+	traexHistoryFixture(t, n, nil)
+	writeCodexApp(t, n.traexHome(), "/work/app", `ALTER TABLE threads ADD COLUMN model TEXT;
+		ALTER TABLE threads ADD COLUMN reasoning_effort TEXT;
+		UPDATE threads SET model = 'example-fast', reasoning_effort = 'xhigh';`)
+	invalidateCodexPaginated(n.traexHome())
+	n.state.put(threadMain, sessionState{Launcher: traexAgent, Cwd: identity.AssistantDir(n.home)})
+	rows := n.traexSessions(nil)
+	if len(rows) != 1 {
+		t.Fatalf("got %d offline sessions, want one", len(rows))
+	}
+	if s := rows[0]; s.Launcher != traexAgent || s.Model != "example-fast" || s.Effort != "xhigh" {
+		t.Fatalf("offline session setup: launcher %q, model %q, effort %q", s.Launcher, s.Model, s.Effort)
+	}
 }
 
 func TestTraexPaginatedHistoryListsAndReadsWithoutRollouts(t *testing.T) {

@@ -177,11 +177,12 @@ type Config struct {
 	// language the hub does not know, is zh-Hans as before.
 	InitialLocale i18n.Lang `json:"initial_locale,omitempty"`
 	// ShutdownTimeoutSeconds bounds the entire shutdown, including pool closure (default 8; policy, not a latency measurement).
-	ShutdownTimeoutSeconds int            `json:"shutdown_timeout_seconds,omitempty"`
-	Listen                 string         `json:"listen"`
-	Token                  string         `json:"token"`
-	PublicURL              string         `json:"public_url"`
-	Sharing                *SharingConfig `json:"sharing,omitempty"`
+	ShutdownTimeoutSeconds int              `json:"shutdown_timeout_seconds,omitempty"`
+	Listen                 string           `json:"listen"`
+	Token                  string           `json:"token"`
+	PublicURL              string           `json:"public_url"`
+	Sharing                *SharingConfig   `json:"sharing,omitempty"`
+	Artifacts              *ArtifactsConfig `json:"artifacts,omitempty"`
 	// DatabaseURL points at the Postgres container (scripts/deploy/deploy.sh creates it and fills this in).
 	DatabaseURL string `json:"database_url"`
 	// The manager's own sections (managerconf.Moved: the connectors, extensions, bots, mail sign-ins, Lark, usage
@@ -189,6 +190,10 @@ type Config struct {
 	// its manager.json now (docs/operations/config.md "manager.json"): the hub reads none of them, and an older hub.json's copies
 	// stay as they were.
 	Machines []MachineConfig `json:"machines"`
+	// DevicesOwner carries machines that have no explicit manager. Empty uses the built-in Assistant identity.
+	DevicesOwner string `json:"devices_owner,omitempty"`
+	// UIPlacementsOwner carries this hub's public layout settings. Empty uses the built-in Assistant identity.
+	UIPlacementsOwner string `json:"ui_placements_owner,omitempty"`
 	// Assistant personalizes the chat tab's assistant (its CLAUDE.md): whose assistant it is and anything it should
 	// know about them and their setup (where code lives, which skills reach work data, machines to stay out of).
 	Assistant AssistantProfile `json:"assistant"`
@@ -201,6 +206,9 @@ type Config struct {
 	Public PublicConfig `json:"public,omitempty"`
 	// Preview configures optional isolated wildcard-subdomain origins for web dev-server previews (config_preview.go).
 	Preview PreviewConfig `json:"preview,omitzero"`
+	// SandboxOrigin optionally configures a strictly cross-origin Lane 2C proxy origin for third-party SEP-1865
+	// MCP Apps on pure Web browsers (config_sandbox.go). Empty (default) keeps zero-config single-domain mode.
+	SandboxOrigin string `json:"sandbox_origin,omitempty"`
 
 	Security SecurityConfig `json:"security,omitempty"`
 	// Admin is who may open the admin UI (docs/operations/admin.md).
@@ -215,6 +223,8 @@ type Config struct {
 	Mesh MeshConfig `json:"mesh,omitempty"`
 	// Link tunes the heartbeat with the computers' Persona Links (config_link.go, docs/operations/link.md "Heartbeat").
 	Link LinkConfig `json:"link,omitzero"`
+	// Telemetry holds OTEL_* settings by their names, under the environment's (telemetry.Start): off without an endpoint.
+	Telemetry map[string]string `json:"telemetry,omitempty"`
 	// Personas tunes the looks: whose level a tiered look shows (persona_tiers.go, docs/apple/persona.md).
 	Personas PersonasConfig `json:"personas,omitempty"`
 
@@ -528,7 +538,7 @@ func (c *Config) requestPairCodeWithLang(ctx context.Context, reqBody map[string
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
+	req.Header = managerconf.CLIHubHeaders(req.URL.Path, c.Token)
 	req.Header.Set("Accept-Language", string(l))
 	transport := &http.Transport{Proxy: nil, DialContext: managerconf.CLIDial}
 	defer transport.CloseIdleConnections()

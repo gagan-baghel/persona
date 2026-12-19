@@ -1,8 +1,10 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -142,4 +144,66 @@ func TestFeedPageIncludesDispatchedPlanAtItsOriginalPosition(t *testing.T) {
 	}
 	check(d.FeedPage(ctx, plan.Conversation, since, until, time.Time{}, "", 5))
 	check(d.Feed(ctx, plan.Conversation, since, 5))
+}
+
+// FeedOpen keeps, from before a bounded feed read's window, only the cards that still ask something of the owner:
+// an open plan, an unfinished to-do's task and start_remedy cards, an unsent and undismissed message card (#23048).
+func TestFeedOpenKeepsOnlyCardsThatStillAsk(t *testing.T) {
+	d, err := Open(t.Context(), migratedDatabase(t, AllSets), AllSets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	ctx := t.Context()
+	since := time.Now().UTC().Truncate(time.Microsecond).Add(-24 * time.Hour)
+	old := since.Add(-time.Hour)
+	for _, p := range []TaskPlanRow{{ID: "plan-open", State: "open"}, {ID: "plan-started", State: "started"}} {
+		p.Conversation, p.Tasks, p.CreatedAt, p.UpdatedAt = "window-chat", []byte("[]"), old, old
+		if err := d.CreateTaskPlan(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.pool.Exec(ctx, `INSERT INTO todos (id, title, done_at) VALUES
+		('todo-open', 'Synthetic open task', NULL), ('todo-done', 'Synthetic done task', $1)`, old); err != nil {
+		t.Fatal(err)
+	}
+	sent, dismissed := `{"draft":"Synthetic reply","sent_at":"2026-01-01T00:00:00Z"}`, `{"draft":"Synthetic reply","dismissed_at":"2026-01-01T00:00:00Z"}`
+	for _, c := range []FeedRow{
+		{ID: "a-plan-open", Kind: "plan", Ref: "plan-open"}, {ID: "b-plan-started", Kind: "plan", Ref: "plan-started"},
+		{ID: "c-task-open", Kind: "task", Ref: "todo-open"}, {ID: "d-task-done", Kind: "task", Ref: "todo-done"},
+		{ID: "e-remedy-open", Kind: "start_remedy", Ref: "todo-open"}, {ID: "f-draft", Kind: "message", Ref: "synthetic-item"},
+		{ID: "g-dismissed", Kind: "message", Ref: "synthetic-item", Body: []byte(dismissed)},
+		{ID: "h-sent", Kind: "message", Ref: "synthetic-item", Body: []byte(sent)},
+		{ID: "i-receipt", Kind: "receipt", Ref: "todo-open"},
+		{ID: "j-recent", Kind: "message", Ref: "synthetic-item", At: since.Add(time.Minute)},
+		{ID: "k-before-floor", Kind: "message", Ref: "synthetic-item", At: old.Add(-2 * time.Hour)},
+		{ID: "l-other-chat", Conversation: "other-chat", Kind: "message", Ref: "synthetic-item"},
+	} {
+		c.Conversation, c.At = cmp.Or(c.Conversation, "window-chat"), cmp.Or(c.At, old)
+		if err := d.AppendFeed(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := func(rows []FeedRow, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, row := range rows {
+			out = append(out, row.ID)
+		}
+		return strings.Join(out, " ")
+	}
+	floor := old.Add(-time.Hour)
+	if got := ids(d.FeedOpen(ctx, "window-chat", floor, since, 500)); got != "a-plan-open c-task-open e-remedy-open f-draft" {
+		t.Fatalf("open cards: %q", got)
+	}
+	// A card exactly at the window's start is still before it; the limit keeps the newest, oldest first.
+	if got := ids(d.FeedOpen(ctx, "window-chat", floor, old, 2)); got != "e-remedy-open f-draft" {
+		t.Fatalf("limited open cards: %q", got)
+	}
+	if got := ids(d.FeedOpen(ctx, "window-chat", old, since, 500)); got != "" {
+		t.Fatalf("cards at the clear floor are after it: %q", got)
+	}
 }

@@ -144,13 +144,18 @@ export struct NativeImageInspectorSheet {
   private copyExtracted(): void {
     if (!this.extractedText) return;
     try {
-      pasteboard.getSystemPasteboard().setDataSync(
-        pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.extractedText)
-      );
-      Haptics.success();
-      toastCenter.show(tr('copied'));
+      const board = pasteboard.getSystemPasteboard();
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.extractedText);
+      void board.setData(data).then(() => {
+        if (!this.mounted) return;
+        Haptics.success();
+        toastCenter.show(tr('copied'));
+      }, () => {
+        if (!this.mounted) return;
+        toastCenter.error(tr('failed'));
+      });
     } catch (_) {
-      toastCenter.error(tr('failed'));
+      if (this.mounted) toastCenter.error(tr('failed'));
     }
   }
 
@@ -226,8 +231,10 @@ export struct NativeImageInspectorSheet {
           if (this.extractedText) {
             Column({ space: Tokens.spaceS }) {
               Text(this.extractedText)
-                .fontSize(Tokens.typeSecondary)
-                .lineHeight(Tokens.lineHeightSecondary)
+                .fontSize(Tokens.typeSize('bodyReading', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('bodyReading'))
+                .maxFontScale(Tokens.typeMaxScale('bodyReading'))
+                .lineHeight(Tokens.typeLineHeightVp('bodyReading', this.env.fontScale, this.env.isCompactSlab))
                 .fontColor(Colors.ink)
                 .copyOption(CopyOptions.LocalDevice)
                 .width('100%')
@@ -236,13 +243,16 @@ export struct NativeImageInspectorSheet {
               Flex({
                 wrap: FlexWrap.Wrap,
                 alignItems: ItemAlign.Center,
+                alignContent: FlexAlign.Center,
                 space: { main: LengthMetrics.vp(Tokens.spaceS), cross: LengthMetrics.vp(Tokens.spaceS) }
               }) {
                 Button(tr('knowledge_ask_persona'), { type: ButtonType.Capsule })
                   .constraintSize({ minHeight: Tokens.controlBar })
                   .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
-                  .fontSize(Tokens.typeCaption)
-                  .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+                  .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
                   .fontColor(Colors.onAction)
                   .backgroundColor(Colors.action)
                   .onClick(() => {
@@ -255,8 +265,10 @@ export struct NativeImageInspectorSheet {
                 Button(tr('chat_lift_quote'), { type: ButtonType.Capsule })
                   .constraintSize({ minHeight: Tokens.controlBar })
                   .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
-                  .fontSize(Tokens.typeCaption)
-                  .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+                  .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
                   .fontColor(Colors.ink)
                   .backgroundColor(Colors.control)
                   .onClick(() => {
@@ -269,8 +281,10 @@ export struct NativeImageInspectorSheet {
                 Button(tr('create_todo'), { type: ButtonType.Capsule })
                   .constraintSize({ minHeight: Tokens.controlBar })
                   .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
-                  .fontSize(Tokens.typeCaption)
-                  .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+                  .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
                   .fontColor(Colors.ink)
                   .backgroundColor(Colors.control)
                   .enabled(!this.todoBusy)
@@ -281,7 +295,7 @@ export struct NativeImageInspectorSheet {
                   .id('image.inspector.ocr.todo')
 
                 Button({ type: ButtonType.Circle }) {
-                  SymbolGlyph(IconActions.symbol('copy')).fontSize('15vp').fontColor([Colors.ink])
+                  SymbolGlyph(IconActions.symbol('copy')).fontSize(Tokens.cappedFontVp('buttonSecondary', this.env.fontScale, this.env.isCompactSlab)).fontColor([Colors.ink])
                 }
                 .width(Tokens.controlBar)
                 .height(Tokens.controlBar)
@@ -310,14 +324,16 @@ export struct NativeImageInspectorSheet {
                   if (this.ocrBusy) {
                     LoadingProgress().width(16).height(16).color(Colors.onAction)
                   } else {
-                    SymbolGlyph(Symbols.document).fontSize('15vp').fontColor([Colors.onAction])
+                    SymbolGlyph(Symbols.document).fontSize(Tokens.cappedFontVp('buttonSecondary', this.env.fontScale, this.env.isCompactSlab)).fontColor([Colors.onAction])
                   }
                   Text(tr('image_inspector_ocr'))
-                    .fontSize(Tokens.typeSecondary)
-                    .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+                    .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+                    .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+                    .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Colors.onAction)
                     .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
                 }
               }
               .layoutWeight(1)
@@ -332,8 +348,10 @@ export struct NativeImageInspectorSheet {
               Button(tr('edit'), { type: ButtonType.Capsule })
                 .layoutWeight(1)
                 .constraintSize({ minHeight: Tokens.controlBar })
-                .fontSize(Tokens.typeSecondary)
-                .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+                .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+                .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+                .labelStyle({ maxLines: 1, overflow: TextOverflow.Ellipsis })
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Colors.ink)
                 .backgroundColor(Colors.control)

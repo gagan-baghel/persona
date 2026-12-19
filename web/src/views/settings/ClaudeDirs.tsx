@@ -2,7 +2,7 @@
 // computer's Claude Code config directories (CLAUDE_CONFIG_DIR), each with "Block" / "Unblock", and rules typed by hand
 // (a path or a glob such as ~/.automation/*). A blocked directory is not scanned or remembered and its sessions leave
 // Agents; the files are not touched. Each change is one PUT of the whole list; the answer is the new state.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   dirMeta,
   looseRules,
@@ -19,20 +19,36 @@ import { t } from "../../i18n";
 import { Button, cx, EASE, Loading, toast } from "../../ui/atoms";
 import { Group } from "./SettingsParts";
 
-const FOOTER = t("settings-claudedirs.footer");
-
 export function ClaudeDirs({ mid, name }: { mid: string; name: string }) {
   const [state, setState] = useState<ClaudeDirsState | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const [input, setInput] = useState("");
   const [reload, setReload] = useState(0);
+  const mountedRef = useRef(true);
+  const midRef = useRef(mid);
+  const saveSeqRef = useRef(0);
+  const busyRef = useRef("");
+  midRef.current = mid;
 
   useEffect(() => {
-    if (!mid) return;
-    let dead = false;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      saveSeqRef.current += 1;
+      busyRef.current = "";
+    };
+  }, []);
+
+  useEffect(() => {
+    saveSeqRef.current += 1;
+    busyRef.current = "";
+    setBusy("");
+    setInput("");
     setState(null);
     setError("");
+    if (!mid) return;
+    let dead = false;
     api<ClaudeDirsState>(`/machines/${enc(mid)}/claude-dirs`)
       .then((r) => !dead && setState(r))
       .catch((e) => !dead && setError(errorText(e)));
@@ -42,35 +58,45 @@ export function ClaudeDirs({ mid, name }: { mid: string; name: string }) {
   }, [mid, reload]);
 
   const save = async (blocked: string[], key: string, done: string) => {
+    if (!mid || busyRef.current) return false;
+    const targetMid = mid;
+    const seq = ++saveSeqRef.current;
+    busyRef.current = key;
     setBusy(key);
     try {
-      setState(await api<ClaudeDirsState>(`/machines/${enc(mid)}/claude-dirs/blocked`, { method: "PUT", json: { blocked } }));
+      const next = await api<ClaudeDirsState>(`/machines/${enc(targetMid)}/claude-dirs/blocked`, { method: "PUT", json: { blocked } });
+      if (!mountedRef.current || seq !== saveSeqRef.current || midRef.current !== targetMid) return false;
+      setState(next);
       toast(done, "ok");
       return true;
     } catch (e) {
+      if (!mountedRef.current || seq !== saveSeqRef.current || midRef.current !== targetMid) return false;
       toast(t("settings-claudedirs.save_failed", { error: errorText(e) }), "error");
       return false;
     } finally {
-      setBusy("");
+      if (seq === saveSeqRef.current) {
+        busyRef.current = "";
+        if (mountedRef.current) setBusy("");
+      }
     }
   };
 
   // Every save sends the whole list, so a second one sent while the first is in flight would be built from the old
   // list and could undo it on the hub: wait until it lands (the buttons are disabled, the input's Enter is not).
   const toggle = (d: ClaudeDir) => {
-    if (!state || busy) return;
+    if (!state || busy || busyRef.current) return;
     const label = shortPath(d.path, state.home);
     void save(toggledPatterns(state, d), d.path, d.blocked ? t("settings-claudedirs.unblocked", { name: d.blocked_by ?? label }) : t("settings-claudedirs.blocked", { name: label }));
   };
 
   const typed = state ? patternError(input, state.blocked) : "";
   const add = async () => {
-    if (!state || typed || busy) return;
+    if (!state || typed || busy || busyRef.current) return;
     if (await save(withPattern(state.blocked, input), "+", t("settings-claudedirs.blocked", { name: input.trim() }))) setInput("");
   };
 
   return (
-    <Group title={t("settings-claudedirs.title", { name })} footer={FOOTER}>
+    <Group title={t("settings-claudedirs.title", { name })} footer={t("settings-claudedirs.footer")}>
       {error ? (
         <div className="flex items-center gap-3 px-4 py-3">
           <p className="min-w-0 flex-1 text-[12.5px] text-red">{t("settings-claudedirs.load_failed", { error })}</p>

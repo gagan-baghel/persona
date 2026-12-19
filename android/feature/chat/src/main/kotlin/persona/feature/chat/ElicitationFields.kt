@@ -20,7 +20,7 @@ import kotlinx.serialization.json.*
 @Composable
 internal fun ElicitationFields(request: Interaction, draft: AnswerDraft, update: (AnswerDraft) -> Unit, enabled: Boolean) {
     val form = request.elicitation
-    form?.message?.takeIf(String::isNotBlank)?.let { ChatLinkText(it) }
+    form?.message?.takeIf(String::isNotBlank)?.let { CardLinkText(it) }
     if (form?.mode == "url") {
         val url = ElicitationUrl.target(form.url)
         val handler = LocalUriHandler.current
@@ -49,7 +49,7 @@ internal fun ElicitationFields(request: Interaction, draft: AnswerDraft, update:
             if (value == null) draft.fields - field.key else draft.fields + (field.key to value))))
         Column(Modifier.fillMaxWidth().padding(vertical = Tokens.Space.s), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
             Text(stringResource(if (field.required) R.string.chat_elicit_required else R.string.chat_elicit_optional, field.title), style = PersonaTheme.type.headline)
-            field.description?.let { Text(it, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2) }
+            field.description?.let { CardLinkText(it, style = PersonaTheme.type.caption.copy(color = PersonaTheme.palette.ink2)) }
             when {
                 field.type == "boolean" -> Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
                     listOf(true to stringResource(R.string.chat_elicit_yes), false to stringResource(R.string.chat_elicit_no)).forEach { (choice, label) ->

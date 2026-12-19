@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // logSink collects what a guard logs.
@@ -91,7 +93,7 @@ func TestGuardedPoolStrictReentrantAcquireMaxConns1(t *testing.T) {
 	if !ok || !strings.Contains(began, "transaction began at:") {
 		t.Fatalf("error lacks the two call sites:\n%s", msg)
 	}
-	if !strings.Contains(began, "reenterInsideTransaction") || !strings.Contains(reentered, "reenterInsideTransaction.func1") {
+	if !strings.Contains(began, "reenterInsideTransaction") || !strings.Contains(reentered, "readPoolInsideTransaction") {
 		t.Fatalf("stacks do not name the transaction and the re-entrant call:\n%s", msg)
 	}
 	if got := d.PoolStats().ReentrantAcquireTotal; got != 1 {
@@ -121,9 +123,14 @@ func reenterInsideTransaction(ctx context.Context, d *DB) error {
 		if _, err := tx.Exec(ctx, `SELECT 1`); err != nil {
 			return err
 		}
-		var n int
-		return d.QueryRow(ctx, `SELECT 2`).Scan(&n)
+		return readPoolInsideTransaction(ctx, d)
 	})
+}
+
+// A named call site keeps the assertion independent of compiler closure names.
+func readPoolInsideTransaction(ctx context.Context, d *DB) error {
+	var n int
+	return d.QueryRow(ctx, `SELECT 2`).Scan(&n)
 }
 
 // Default mode only counts and logs: the legacy WithConversationEpoch callers keep working (with a free connection).
@@ -171,6 +178,7 @@ func holdTheOnlyConnection(t *testing.T, d *DB, release <-chan struct{}) <-chan 
 // An acquire without a deadline behind a pool that never frees a connection returns ErrPoolSaturated within the 10s
 // budget, logging every holder's age and call site after 1s, instead of waiting for ever.
 func TestGuardedPoolBoundedAcquireWithoutDeadline(t *testing.T) {
+	testkit.Slow(t, "waits out the pool's 10 s acquire budget")
 	if defaultAcquireWait != 10*time.Second || holderReportAfter != time.Second {
 		t.Fatalf("budget %s, report after %s: want 10s and 1s", defaultAcquireWait, holderReportAfter)
 	}

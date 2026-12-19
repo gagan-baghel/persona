@@ -36,9 +36,9 @@ describe("relayedFrom", () => {
     expect(relayedFrom("来自「主对话」：第一行\n第二行\n")).toEqual({ from: "主对话", text: "第一行\n第二行\n", noWake: false });
   });
 
-  it("reads the no-wake marker before the body and keeps later markers in the body", () => {
-    const text = "来自「另一对话」（不唤醒）：第一行\n第二行";
-    expect(relayedFrom(`来自「  日报  」（不唤醒）：${text}`)).toEqual({ from: "日报", text, noWake: true });
+  it.each(["不唤醒", "稍后唤醒"])("reads %s as quiet only in the relay header", (marker) => {
+    const text = `来自「另一对话」（${marker}）：第一行\n第二行`;
+    expect(relayedFrom(`来自「  日报  」（${marker}）：${text}`)).toEqual({ from: "日报", text, noWake: true });
     expect(relayedFrom(`来自「日报」：${text}`)).toEqual({ from: "日报", text, noWake: false });
   });
 });

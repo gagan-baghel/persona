@@ -2,18 +2,21 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-
-	"github.com/nwverse/persona/server/internal/compat"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/larkxdm"
+	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/meetingsessionwire"
 	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Guest conversations (docs/assistant/assistant.md ("Guest conversations"), #5195): a conversation an extension opens to answer someone else
@@ -21,10 +24,10 @@ import (
 // its own directory (guestDir: no CLAUDE.md, memory or skills of the assistant's), on the node with no built-in tools
 // and only Persona's MCP server (node/assistant_guest.go), and here it is listed and may call only the connector tools
 // it was given: none of the assistant's own (agents, mail, the knowledge base, conversations…), the phone's, Cua's or
-// ego's. It gets no live snapshot either. Which conversations are guests, with their tools, is kept in the assistant's
-// store (assistant.guests); a node's call it cannot tell about (the store unreadable) is refused. A group guest
-// (bot_group, bot_guest.go) is a third kind the hub starts itself: one per chat and thread, listing the reply tool and
-// the connector tools the owner named.
+// ego's. It gets no live snapshot either. Which conversations are guests, with their tools, is kept in the resident
+// meeting-session service's guest book (settings key assistant.guests); a node's call it cannot tell about (the store
+// unreadable) is refused. A group guest (bot_group, bot_guest.go) is a third kind the hub starts itself: one per chat
+// and thread, listing the reply tool and the connector tools the owner named.
 
 const guestsKey = "assistant.guests"
 
@@ -34,64 +37,31 @@ var guestDir = compat.StateDir + "/guest"
 // maxGuestTools bounds guest.tools.
 const maxGuestTools = 8
 
-// guestKeep is how long a guest conversation is remembered after it started (a conversation that old is not resumed
-// by anything that opens guests: the Feishu extension keeps its runs three days).
-const guestKeep = 30 * 24 * time.Hour
-
 // GuestSpec is a guest conversation's guest: the connector tools it may use.
 type GuestSpec struct {
 	Tools []string `json:"tools"`
 }
 
-type guestConv struct {
-	MachineID string    `json:"machine_id"`
-	Tools     []string  `json:"tools"`
-	At        time.Time `json:"at"`
-	// Kind is guestKindMeeting for a meeting's room (meeting_room.go), Recording its recording: kept until the room
-	// is deleted, not guestKeep.
-	Kind      string `json:"kind,omitempty"`
-	Recording string `json:"recording,omitempty"`
-	// Handoff is the proxy reply this guest answers (guestKindBotHandoff); its one tool posts the reply.
-	Handoff string `json:"handoff,omitempty"`
-	// Group is the chat and thread this guest answers (guestKindBotGroup), the key the module keeps.
-	Group string `json:"group,omitempty"`
-}
+// The historical guest kind literals. They are the frozen meetingsessionwire.GuestKind values and stay named here so
+// the root's callers and tests read the domain words; the resident service owns the closed vocabulary.
+const (
+	// guestKindMeeting is a meeting's room conversation (docs/assistant/meeting-minutes.md "The room conversation").
+	guestKindMeeting = string(meetingsessionwire.GuestKindMeeting)
+	// guestKindBotHandoff is a proxy reply's guest (bot_handoff.go): one hub-owned tool, kept for guestKeep like any guest.
+	guestKindBotHandoff = string(meetingsessionwire.GuestKindBotHandoff)
+	// guestKindBotGroup is a non-owner's @bot the group access policy let through (bot_guest.go): the reply tool plus the
+	// read-only connector tools the owner listed, kept for guestKeep like any guest.
+	guestKindBotGroup = string(meetingsessionwire.GuestKindBotGroup)
+	// guestKindLarkxDM is an allowlisted visitor in a one-to-one larkx chat. It offers larkx_guest_reply and, for
+	// an authorized workspace research turn, the bounded read-only workspace_* tools.
+	guestKindLarkxDM = larkxdm.GuestKind
+)
 
-// guestKindMeeting is a meeting's room conversation (docs/assistant/meeting-minutes.md "The room conversation").
-const guestKindMeeting = "meeting"
-
-// guestKindBotHandoff is a proxy reply's guest (bot_handoff.go): one hub-owned tool, kept for guestKeep like any guest.
-const guestKindBotHandoff = "bot_handoff"
-
-// guestKindBotGroup is a non-owner's @bot the group access policy let through (bot_guest.go): the reply tool plus the
-// read-only connector tools the owner listed, kept for guestKeep like any guest.
-const guestKindBotGroup = "bot_group"
-
+// guestBook keeps only the larkx private-DM component in the root. The guest/room ledger itself lives in the one
+// resident meetingsessionapp.Service (assistant.guests), reached through Service.meetingSession; there is no second
+// map or lock here.
 type guestBook struct {
-	mu     sync.Mutex
-	loaded bool
-	m      map[string]*guestConv // by session id
-}
-
-var errGuestsUnreadable = errors.New("guest conversations unreadable")
-
-// guestsLocked reads the book once; s.guests.mu is held.
-func (s *Service) guestsLocked(ctx context.Context) error {
-	b := &s.guests
-	if b.loaded {
-		return nil
-	}
-	m := map[string]*guestConv{}
-	if st := s.store(); st != nil {
-		if _, err := st.Setting(ctx, guestsKey, &m); err != nil {
-			return fmt.Errorf("%w: %v", errGuestsUnreadable, err)
-		}
-	}
-	if m == nil {
-		m = map[string]*guestConv{}
-	}
-	b.m, b.loaded = m, true
-	return nil
+	dm larkxdm.Service
 }
 
 // newGuestSessionID is the id the manager registers before asking the node to start. Claude Code lists the
@@ -102,122 +72,102 @@ func newGuestSessionID() string {
 	return fmt.Sprintf("%s-%s-%s-%s-%s", id[:8], id[8:12], id[12:16], id[16:20], id[20:])
 }
 
+func guestRecord(machine string, tools []string, kind meetingsessionwire.GuestKind) meetingsessionwire.GuestRecord {
+	return meetingsessionwire.GuestRecord{
+		MachineID: wireids.MachineID(machine),
+		Tools:     slices.Clone(tools),
+		Kind:      kind,
+	}
+}
+
 // guestSet notes that a conversation the hub is about to start is a guest with tools.
 func (s *Service) guestSet(ctx context.Context, machine, id string, tools []string) error {
-	return s.guestPut(ctx, id, &guestConv{MachineID: machine, Tools: slices.Clone(tools)})
+	return s.meetingSession().PutGuest(ctx, id, guestRecord(machine, tools, meetingsessionwire.GuestKindPlain))
 }
 
 // guestSetRoom notes that conversation id on machine is recording's room (before the node starts it: its first MCP
 // calls come before the start answers).
-func (s *Service) guestSetRoom(ctx context.Context, machine, id, recording string) error {
-	return s.guestPut(ctx, id, &guestConv{MachineID: machine, Tools: s.meetingRoomToolNames(), Kind: guestKindMeeting, Recording: recording})
+func (s *Service) guestSetRoom(ctx context.Context, machine, id, recording string, tools ...string) error {
+	if len(tools) == 0 {
+		tools = s.defaultRoomTools()
+	}
+	rec := guestRecord(machine, tools, meetingsessionwire.GuestKindMeeting)
+	rec.DomainID = meetingsessionwire.DomainID(recording)
+	return s.meetingSession().PutGuest(ctx, id, rec)
+}
+
+// defaultRoomTools is the tool list a new meeting room starts with: the recording module's meeting tools plus the
+// host's extra work tools; none of the meeting tools when the module is absent. The meetingbook.Port callback uses the
+// same expression so the module's room registration and the root's stay equivalent.
+func (s *Service) defaultRoomTools() []string {
+	return append(s.meetingRoomToolNames(), meetingtools.WorkToolNames()...)
 }
 
 // guestSetHandoff notes that conversation id on machine answers handoff (before the node starts it).
 func (s *Service) guestSetHandoff(ctx context.Context, machine, id, handoff string, tools []string) error {
-	return s.guestPut(ctx, id, &guestConv{MachineID: machine, Tools: slices.Clone(tools), Kind: guestKindBotHandoff, Handoff: handoff})
+	rec := guestRecord(machine, tools, meetingsessionwire.GuestKindBotHandoff)
+	rec.Handoff = handoff
+	return s.meetingSession().PutGuest(ctx, id, rec)
 }
 
 // guestSetGroup notes that conversation id on machine answers group, the module's chat and thread key.
 func (s *Service) guestSetGroup(ctx context.Context, machine, id, group string, tools []string) error {
-	return s.guestPut(ctx, id, &guestConv{MachineID: machine, Tools: slices.Clone(tools), Kind: guestKindBotGroup, Group: group})
+	rec := guestRecord(machine, tools, meetingsessionwire.GuestKindBotGroup)
+	rec.Group = group
+	return s.meetingSession().PutGuest(ctx, id, rec)
 }
 
-// guestDrop forgets guest id (a room deleted).
+// guestSetLarkxDM registers a private-DM visitor before the node discovers its tools (reply + granted reads).
+func guestSetLarkxDM(s *Service, ctx context.Context, machine, id, key string, tools []string) error {
+	if len(tools) == 0 {
+		tools = []string{larkxdm.ReplyTool}
+	}
+	rec := guestRecord(machine, tools, meetingsessionwire.GuestKindLarkXDM)
+	rec.LarkxDM = key
+	return s.meetingSession().PutGuest(ctx, id, rec)
+}
+
+// guestAdoptRuntime mirrors the pre-registered placeholder guest record onto the live runtime session ID
+// returned by a verified guest-isolated runtime, and records RuntimeSession on the placeholder so subsequent MCP
+// callbacks carrying the placeholder ID resolve to the live runtime session ID.
+func (s *Service) guestAdoptRuntime(ctx context.Context, machine, placeholderID, runtimeID string) error {
+	return s.meetingSession().AdoptGuestRuntime(ctx, machine, placeholderID, runtimeID)
+}
+
+// guestEffectiveSession resolves a pre-registered placeholder guest session ID to its adopted runtime session ID
+// on machine, returning session unchanged when it is already active or has no runtime adoption.
+func (s *Service) guestEffectiveSession(ctx context.Context, machine, session string) string {
+	return s.meetingSession().EffectiveGuestSession(ctx, machine, session)
+}
+
+// guestDrop forgets guest id along with any linked placeholder or adopted runtime mirror.
 func (s *Service) guestDrop(ctx context.Context, id string) error {
-	b := &s.guests
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if err := s.guestsLocked(ctx); err != nil {
-		return err
-	}
-	if b.m[id] == nil {
-		return nil
-	}
-	delete(b.m, id)
-	return s.saveGuestsLocked(ctx)
+	return s.meetingSession().DropGuest(ctx, id)
 }
 
 // roomOf is the recording whose room machine's conversation session is; false when it is no room; an error when that
 // cannot be told.
 func (s *Service) roomOf(ctx context.Context, machine, session string) (string, bool, error) {
-	if session == "" {
-		return "", false, nil
-	}
-	b := &s.guests
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if err := s.guestsLocked(ctx); err != nil {
-		return "", false, err
-	}
-	g := b.m[session]
-	if g == nil || g.Kind != guestKindMeeting || !s.sameMachine(g.MachineID, machine) {
-		return "", false, nil
-	}
-	return g.Recording, true, nil
+	return s.meetingSession().RoomOf(ctx, machine, session)
 }
 
 // isRoom: session is a meeting's room on any machine (what does not know cannot tell is no room).
 func (s *Service) isRoom(session string) bool {
-	if session == "" {
-		return false
-	}
-	b := &s.guests
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if s.guestsLocked(context.Background()) != nil {
-		return false
-	}
-	g := b.m[session]
-	return g != nil && g.Kind == guestKindMeeting
-}
-
-func (s *Service) guestPut(ctx context.Context, id string, g *guestConv) error {
-	b := &s.guests
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if err := s.guestsLocked(ctx); err != nil {
-		return err
-	}
-	now := time.Now().UTC()
-	for k, g := range b.m {
-		if g.Kind != guestKindMeeting && now.Sub(g.At) > guestKeep {
-			delete(b.m, k)
-		}
-	}
-	g.At = now
-	b.m[id] = g
-	return s.saveGuestsLocked(ctx)
-}
-
-// saveGuestsLocked writes the book; s.guests.mu is held.
-func (s *Service) saveGuestsLocked(ctx context.Context) error {
-	b := &s.guests
-	st := s.store()
-	if st == nil {
-		return nil
-	}
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	return st.PutSetting(sctx, guestsKey, b.m)
+	return s.meetingSession().IsRoom(session)
 }
 
 // guestOf says whether machine's conversation session is a guest, and its tools; an error when that cannot be told.
 func (s *Service) guestOf(ctx context.Context, machine, session string) ([]string, bool, error) {
-	if session == "" {
-		return nil, false, nil
-	}
-	b := &s.guests
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if err := s.guestsLocked(ctx); err != nil {
-		return nil, false, err
-	}
-	g := b.m[session]
-	if g == nil || g.MachineID != machine {
-		return nil, false, nil
-	}
-	return slices.Clone(g.Tools), true, nil
+	return s.meetingSession().GuestOf(ctx, machine, session)
+}
+
+// guestKindOf returns the guest record's Kind ("" for a plain extension-opened guest conversation) for machine's
+// session; false when the session is not a guest on that machine or the book cannot be read. The call authorization
+// uses it to apply the connector-only rule to plain guests while leaving group/handoff/room guests to their own
+// dispatchers.
+func (s *Service) guestKindOf(ctx context.Context, machine, session string) (string, bool) {
+	kind, ok := s.meetingSession().GuestKindOf(ctx, machine, session)
+	return string(kind), ok
 }
 
 // isGuest is guestOf's answer alone, for what the node enforces for a guest by itself (no snapshot, the launcher and
@@ -257,10 +207,10 @@ func (s *Service) checkGuest(ctx context.Context, g *GuestSpec) error {
 }
 
 // guestPrepare makes a guest conversation's directory on machine and says where it is. A node that does not know
-// guest conversations refuses: nothing starts there.
-func (s *Service) guestPrepare(ctx context.Context, machine string) (string, error) {
+// guest conversations refuses: nothing starts there. workspace marks a scoped research guest that has read tools.
+func (s *Service) guestPrepare(ctx context.Context, machine string, workspace bool) (string, error) {
 	hello := s.hello(ctx)
-	md := prompts.RenderAssistantGuestClaudeMD(prompts.AssistantGuestClaudeMD{Owner: strings.TrimSpace(hello.Owner), Language: answerLanguage(hello.Locale)})
+	md := prompts.RenderAssistantGuestClaudeMD(prompts.AssistantGuestClaudeMD{Owner: strings.TrimSpace(hello.Owner), Assistant: hello.AssistantName, Language: answerLanguage(hello.Locale), Workspace: workspace})
 	var prep struct {
 		Cwd string `json:"cwd"`
 	}
@@ -276,51 +226,158 @@ func (s *Service) guestPrepare(ctx context.Context, machine string) (string, err
 	return prep.Cwd, nil
 }
 
-// guestTools narrows a node's tool list to a guest conversation's: only its tools, in the list's order.
-func guestTools(all []proto.Tool, allowed []string) []proto.Tool {
-	out := []proto.Tool{}
-	for _, t := range all {
-		if slices.Contains(allowed, t.Name) {
-			out = append(out, t)
-		}
-	}
-	return out
-}
-
 // handoffOf is the proxy reply machine's conversation session answers; false when it is none; an error when that
 // cannot be told.
 func (s *Service) handoffOf(ctx context.Context, machine, session string) (string, bool, error) {
-	if session == "" {
-		return "", false, nil
-	}
-	b := &s.guests
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if err := s.guestsLocked(ctx); err != nil {
-		return "", false, err
-	}
-	g := b.m[session]
-	if g == nil || g.Kind != guestKindBotHandoff || !s.sameMachine(g.MachineID, machine) {
-		return "", false, nil
-	}
-	return g.Handoff, true, nil
+	return s.meetingSession().GuestTargetOf(ctx, machine, session, meetingsessionwire.GuestKindBotHandoff)
+}
+
+// larkxDMGuestOf returns the visitor key for this session.
+func larkxDMGuestOf(s *Service, ctx context.Context, machine, session string) (string, bool, error) {
+	return s.meetingSession().GuestTargetOf(ctx, machine, session, meetingsessionwire.GuestKindLarkXDM)
+}
+
+func larkxComponent(s *Service) *larkxdm.Service {
+	s.guests.dm.Bind(larkxDMHost{s: s})
+	return &s.guests.dm
+}
+
+// startLarkxDMGuest accepts one manager-admitted private-DM request.
+func startLarkxDMGuest(s *Service, ctx context.Context, turn assistantwire.LarkxDMGuestTurn) error {
+	return larkxComponent(s).Start(ctx, turn)
+}
+
+// larkxDMDecisionDecided delivers or drops an approved draft.
+func larkxDMDecisionDecided(s *Service, ctx context.Context, ref, option string) {
+	larkxComponent(s).DecisionDecided(ctx, ref, option)
 }
 
 // groupGuestOf is the chat and thread machine's conversation session answers; false when it is none; an error when
 // that cannot be told.
 func (s *Service) groupGuestOf(ctx context.Context, machine, session string) (string, bool, error) {
-	if session == "" {
-		return "", false, nil
-	}
-	b := &s.guests
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if err := s.guestsLocked(ctx); err != nil {
-		return "", false, err
-	}
-	g := b.m[session]
-	if g == nil || g.Kind != guestKindBotGroup || !s.sameMachine(g.MachineID, machine) {
-		return "", false, nil
-	}
-	return g.Group, true, nil
+	return s.meetingSession().GuestTargetOf(ctx, machine, session, meetingsessionwire.GuestKindBotGroup)
 }
+
+// larkxDMHost is the root-side adapter the larkxdm component needs from Service. It stays in the root package
+// because it reaches private Service wiring (store, Start, appCall, device call, guest book).
+type larkxDMHost struct{ s *Service }
+
+func (h larkxDMHost) Store() larkxdm.Store                 { return h.s.store() }
+func (h larkxDMHost) MachineID(ctx context.Context) string { return h.s.settings(ctx).MachineID }
+func (h larkxDMHost) KnowledgeDir() string                 { return h.s.knowledge.Dir() }
+func (h larkxDMHost) Owner(ctx context.Context) string     { return h.s.owner(ctx) }
+func (h larkxDMHost) Locale(ctx context.Context) string    { return h.s.hello(ctx).Locale }
+func (h larkxDMHost) Lang(ctx context.Context) i18n.Lang   { return h.s.lang(ctx) }
+func (h larkxDMHost) Logf(f string, a ...any)              { h.s.logf(f, a...) }
+func (h larkxDMHost) NewSessionID() string                 { return newGuestSessionID() }
+func (h larkxDMHost) SendOnce(ctx context.Context, m, s, text, id string) error {
+	return h.s.sendOnce(ctx, m, map[string]any{"session_id": s, "text": text, "client_msg_id": id})
+}
+func (h larkxDMHost) AppCall(ctx context.Context, app, method string, p, out any) error {
+	return h.s.appCall(ctx, app, method, p, out)
+}
+
+func (h larkxDMHost) MemoryContents(ctx context.Context, names []string) (map[string]string, error) {
+	var res struct {
+		Files []struct {
+			Name    string `json:"name"`
+			Content string `json:"content"`
+		} `json:"files"`
+	}
+	if err := h.s.memory(ctx, map[string]any{"op": "list", "names": names}, &res); err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(res.Files))
+	for _, f := range res.Files {
+		out[f.Name] = f.Content
+	}
+	return out, nil
+}
+func (h larkxDMHost) StartGuest(ctx context.Context, machine, id, key, prompt string, tools []string, purpose string, fullSession bool) (string, error) {
+	s := h.s
+	if fullSession {
+		sess, err := s.Start(ctx, StartParams{Text: prompt, MachineID: machine, NewSessionID: id, Origin: OriginChannel, OriginRef: "larkx", Visitor: true})
+		return sess.SessionID, err
+	}
+	if len(tools) == 0 {
+		tools = []string{larkxdm.ReplyTool}
+	}
+	if err := guestSetLarkxDM(s, ctx, machine, id, key, tools); err != nil {
+		return "", err
+	}
+	sess, err := s.Start(ctx, StartParams{Text: prompt, MachineID: machine, GuestTools: tools,
+		GuestLarkxDM: key, NewSessionID: id, Origin: OriginChannel, OriginRef: "larkx", Purpose: purpose})
+	if err != nil {
+		_ = s.guestDrop(context.WithoutCancel(ctx), id)
+		return "", err
+	}
+	if sess.SessionID != id {
+		return "", errors.New("guest session id changed")
+	}
+	return sess.SessionID, nil
+}
+
+func (h larkxDMHost) KnowsSession(ctx context.Context, key, requestSession, session string) bool {
+	if session == requestSession {
+		return true
+	}
+	rec, ok, err := h.s.meetingSession().GuestRecord(ctx, requestSession)
+	if err != nil || !ok {
+		return false
+	}
+	return larkxdm.SessionMatches(key, requestSession, session, string(rec.Kind), rec.LarkxDM, rec.RuntimeSession)
+}
+
+func (h larkxDMHost) Audit(ctx context.Context, a, reason string, turn assistantwire.LarkxDMGuestTurn, session string) {
+	_ = h.s.appCall(ctx, AppPlugins, assistantwire.PluginsLarkxDMAudit, larkxdm.AuditPayload(a, reason, turn, session), nil)
+}
+func (h larkxDMHost) SendAnswer(ctx context.Context, chatID, requestID, text, class string) error {
+	return h.s.appCall(ctx, AppChannels, ChannelsSend, larkxdm.SendPayload(chatID, requestID, text, class), nil)
+}
+func (h larkxDMHost) caller() *outsideCaller {
+	key, kind := larkxdm.DecisionCaller()
+	return &outsideCaller{key: key, kind: kind}
+}
+func (h larkxDMHost) RaiseDecision(ctx context.Context, req assistantwire.OutsideDecisionRequest) (string, error) {
+	d, _, err := h.s.raiseOutsideDecision(ctx, h.caller(), req)
+	if err != nil {
+		return "", err
+	}
+	return d.ID, nil
+}
+func (h larkxDMHost) WithdrawDecision(ctx context.Context, id string) error {
+	_, err := h.s.withdrawOutsideDecision(ctx, h.caller(), id)
+	return err
+}
+
+func (h larkxDMHost) ReviewModel(ctx context.Context, system, question, answer string) (string, string, error) {
+	var out struct {
+		Action string `json:"action"`
+		Reason string `json:"reason"`
+	}
+	user, _ := json.Marshal(map[string]string{"question": question, "answer": answer})
+	if err := h.s.models().PurposeModel("inbox.triage").JSONMaxNoThinking(ctx, system, string(user), 300, &out); err != nil {
+		return "", "", err
+	}
+	return out.Action, out.Reason, nil
+}
+
+// StopGuestSession stops a revoked research guest; a retired/missing session is success, a transport failure is retried.
+func (h larkxDMHost) StopGuestSession(ctx context.Context, machine, session string) bool {
+	if machine == "" || session == "" {
+		return true
+	}
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	err := h.s.call(stopCtx, machine, deviceSessionStop, map[string]any{"session_id": session}, nil)
+	if larkxdm.StopOutcome(err, retirementPaneMissing(err)) {
+		return true
+	}
+	h.s.logf("larkx dm: stop revoked guest %s on %s failed (revision checks still fail closed): %v", session, machine, err)
+	return false
+}
+
+var (
+	_ larkxdm.Host          = larkxDMHost{}
+	_ larkxdm.WorkspaceHost = larkxDMHost{}
+)

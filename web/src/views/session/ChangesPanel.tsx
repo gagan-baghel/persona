@@ -10,14 +10,27 @@ import { hubHas, useStore } from "../../lib/store";
 import { changePath, EDIT_TOOLS, turnChanges, type ChangedFile } from "../../lib/turn-changes";
 import { exchangeSteps, segments, type Segment } from "../../lib/turns";
 import { cx, Spinner } from "../../ui/atoms";
+import { HeaderActions, type HeaderAction } from "../../ui/HeaderActions";
+import type { MenuItem } from "../../ui/menu-model";
 import { Icon } from "../../ui/icons";
 import { PanelHeader } from "../../ui/PanelHeader";
 import { t } from "../../i18n";
 import { useDiffMode } from "../../lib/code-view";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { NARROW, useMedia as useViewportMedia } from "../../lib/viewport";
 import { useMedia } from "../../ui/media-query";
 import { DiffBlocks, diffStats, editDiffs } from "../chat/ActionRow";
 import { useSharedTranscript } from "../chat/transcript-share";
 import type { Transcript } from "../chat/useTranscript";
+import {
+  projectWorkspaceTabs,
+  WORKSPACE_BROWSER,
+  WORKSPACE_CHANGES,
+  WORKSPACE_DIFF_SCOPE,
+  WORKSPACE_DIFF_VIEW,
+  WORKSPACE_REVIEW,
+  type WorkspaceTabsEntryID,
+} from "./files/workspace-tabs-placements";
 
 type Opened = Extract<Panel, { kind: "changes" }>;
 type Scope = "exchange" | "session";
@@ -61,6 +74,7 @@ function FileTree({ root, collapsed, toggle, select, selected }: {
           const closed = collapsed.has(path);
           return (
             <div key={path}>
+              {/* toggles folder node in changed-files tree */}
               <button type="button" aria-expanded={!closed} onClick={() => toggle(path)} className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-tree-row font-medium text-ink-2 transition-colors hover:bg-hover [@media(pointer:coarse)]:min-h-11" style={{ paddingLeft: `${8 + depth * CHANGES_TREE_INDENT}px` }}>
                 <Icon name="chevronRight" size={12} className="shrink-0 text-ink-3" style={{ transform: closed ? undefined : "rotate(90deg)" }} />
                 <Icon name="folder" size={14} className="shrink-0 text-ink-3" />
@@ -71,6 +85,7 @@ function FileTree({ root, collapsed, toggle, select, selected }: {
           );
         })}
         {[...node.files].sort((a, b) => a.shown.localeCompare(b.shown)).map((file) => (
+          // selects a changed file in the tree
           <button key={file.path} type="button" title={file.path} data-change-file={file.path} aria-current={selected === file.path ? "true" : undefined} onClick={() => select(file.path)} className={cx("flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-tree-row text-ink-2 transition-colors hover:bg-hover [@media(pointer:coarse)]:min-h-11", selected === file.path && "bg-hover-2 font-medium text-ink")}>
             <span className="min-w-0 flex-1 overflow-hidden">
               <span className="flex items-center gap-1.5" style={{ paddingLeft: `min(${(depth + 1) * CHANGES_TREE_INDENT}px, ${CHANGES_TREE_INDENT_MAX_SHARE * 100}%)` }}>
@@ -118,9 +133,15 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
     : [];
   const turnId = called?.id ?? (call ? undefined : opened.turn ?? all.findLast((segment) => turnChanges(exchangeSteps(segment), cwd))?.id ?? all.at(-1)?.id);
   const exchange = turnId ? all.find((segment) => segment.id === turnId) : undefined;
-  const [scope, setScope] = useState<Scope>("exchange");
+  const [scope, setScope] = useState<Scope>(opened.scope === "session" ? "session" : "exchange");
   const [diffMode, setDiffMode] = useDiffMode();
   const roomy = useMedia("(min-width: 1024px)");
+  const publicPlacements = usePublicUIPlacements();
+  const narrow = useViewportMedia(NARROW);
+  const workspacePlacement = useMemo(
+    () => projectWorkspaceTabs(publicPlacements, narrow ? "compact" : "regular"),
+    [publicPlacements, narrow],
+  );
   const split = diffMode === "split" && roomy;
   const shown = scope === "session" ? all : resolvingCall ? candidates : exchange ? [exchange] : [];
   const edits = useMemo(() => {
@@ -200,6 +221,12 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
     if (call && call !== previousCall.current) setScope("exchange");
     previousCall.current = call;
   }, [call]);
+
+  // the panel carries the scope (Panel "changes" `scope`), so it comes back with it (lib/panel-memory.ts, #25359); the
+  // same edit opened again from the chat keeps the scope shown
+  useEffect(() => {
+    if ((opened.scope ?? "exchange") !== scope) openPanel({ ...opened, scope: scope === "session" ? "session" : undefined }, { replace: true });
+  }, [opened, scope]);
 
   useEffect(() => {
     if ((scope === "session" || (resolvingCall && !candidates.length)) && tr.hasMore && !tr.loadingEarlier && !tr.error) void tr.loadEarlier();
@@ -324,12 +351,14 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
         {tr.error && (
           <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 text-label text-red" role="alert">
             <span className="min-w-0 flex-1 truncate">{tr.error}</span>
+            {/* retries failed transcript load */}
             <button type="button" onClick={tr.reload} className="shrink-0 rounded-control px-2 py-1 hover:bg-hover [@media(pointer:coarse)]:min-h-11">{t("session-changes.retry")}</button>
           </div>
         )}
         {foldError && (
           <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 text-label text-red" role="alert">
             <span className="min-w-0 flex-1">{foldError}</span>
+            {/* retries failed fold expansion */}
             <button type="button" onClick={retryFolds} className="shrink-0 rounded-control px-2 py-1 hover:bg-hover [@media(pointer:coarse)]:min-h-11">{t("session-changes.retry")}</button>
           </div>
         )}
@@ -342,6 +371,57 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
 
   const tree = treeOf(files);
   const action = "touch-hit flex h-7 shrink-0 items-center gap-1 rounded-control px-2 text-label font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink";
+  const browserVis = workspacePlacement.visibility[WORKSPACE_BROWSER];
+  const reviewVis = workspacePlacement.visibility[WORKSPACE_REVIEW];
+  const changesVis = workspacePlacement.visibility[WORKSPACE_CHANGES];
+  const diffScopeVis = workspacePlacement.visibility[WORKSPACE_DIFF_SCOPE];
+  const diffViewVis = workspacePlacement.visibility[WORKSPACE_DIFF_VIEW];
+  const openSelectedFile = () => { if (selectedPath) openPanel({ kind: "file", mid, sid, path: selectedPath, cwd }); };
+  const reviewWithGit = () => { if (cwd && selectedPath) openPanel({ kind: "review", mid, sid, cwd, scope: "branch", at: { path: selectedPath, file: true } }); };
+  const headerActionById: Partial<Record<WorkspaceTabsEntryID, HeaderAction>> = {
+    ...(selectedPath ? {
+      [WORKSPACE_BROWSER]: {
+        key: "open-file",
+        node: (
+          // projected core/files.workspace-browser action
+          <button type="button" aria-label={t("session-changes.open_file")} title={t("session-changes.open_file")} data-open-file data-ui-placement={WORKSPACE_BROWSER} onClick={openSelectedFile} className={action}>
+            <Icon name="read" size={13} />
+            <span className="max-sm:hidden">{t("session-changes.open_file")}</span>
+          </button>
+        ),
+        menu: [
+          // overflow row for projected core/files.workspace-browser
+          { key: "open-file", label: t("session-changes.open_file"), icon: "read", onSelect: openSelectedFile },
+        ],
+      },
+    } : {}),
+    ...(reviews && cwd && selectedPath && below(cwd, selectedPath) ? {
+      [WORKSPACE_REVIEW]: {
+        key: "review-git",
+        node: (
+          // projected core/files.workspace-review action
+          <button type="button" aria-label={t("session-changes.review_git")} title={t("session-changes.review_git")} data-review-with-git data-ui-placement={WORKSPACE_REVIEW} onClick={reviewWithGit} className={action}>
+            <Icon name="pullRequest" size={13} />
+            <span className="max-sm:hidden">{t("session-changes.review_git")}</span>
+          </button>
+        ),
+        menu: [
+          // overflow row for projected core/files.workspace-review
+          { key: "review-git", label: t("session-changes.review_git"), icon: "pullRequest", onSelect: reviewWithGit },
+        ],
+      },
+    } : {}),
+  };
+  const headerItems: HeaderAction[] = workspacePlacement.order
+    .filter((id) => (id === WORKSPACE_BROWSER && browserVis === "pinned") || (id === WORKSPACE_REVIEW && reviewVis === "pinned"))
+    .map((id) => headerActionById[id])
+    .filter((item): item is HeaderAction => Boolean(item));
+  const headerMore: MenuItem[] = workspacePlacement.order
+    .filter((id) => (id === WORKSPACE_BROWSER && browserVis === "more") || (id === WORKSPACE_REVIEW && reviewVis === "more"))
+    .flatMap((id) => headerActionById[id]?.menu ?? []);
+  const showScope = diffScopeVis !== "hidden";
+  const showNewChanges = pending.count > 0 && changesVis !== "hidden";
+  const showDiffMode = roomy && diffViewVis !== "hidden";
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-changes-panel>
       <PanelHeader
@@ -350,52 +430,48 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
         subtitle={selectedFile?.shown}
         onClose={onClose}
         actions={
-          <>
-            {selectedPath && (
-              <button type="button" aria-label={t("session-changes.open_file")} title={t("session-changes.open_file")} data-open-file onClick={() => openPanel({ kind: "file", mid, sid, path: selectedPath, cwd })} className={action}>
-                <Icon name="read" size={13} />
-                <span className="max-sm:hidden">{t("session-changes.open_file")}</span>
-              </button>
-            )}
-            {reviews && cwd && selectedPath && below(cwd, selectedPath) && (
-              <button type="button" aria-label={t("session-changes.review_git")} title={t("session-changes.review_git")} data-review-with-git onClick={() => openPanel({ kind: "review", mid, sid, cwd, scope: "branch", at: { path: selectedPath, file: true } })} className={action}>
-                <Icon name="pullRequest" size={13} />
-                <span className="max-sm:hidden">{t("session-changes.review_git")}</span>
-              </button>
-            )}
-          </>
+          headerItems.length > 0 || headerMore.length > 0 ? (
+            <HeaderActions items={headerItems} menu={headerMore} label={t("session-filespanel.more")} />
+          ) : undefined
         }
       />
-      <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-line px-3 py-1">
-        <div role="group" aria-label={t("session-changes.scope_label")} className="flex rounded-control bg-field p-0.5">
-          {(["exchange", "session"] as const).map((value) => (
-            <button key={value} type="button" data-change-scope={value} aria-pressed={scope === value} onClick={() => { pendingLive.current.clear(); setPending({ count: 0, path: "" }); setScope(value); }} className={cx("min-h-7 rounded-[6px] px-2 text-label whitespace-nowrap [@media(pointer:coarse)]:min-h-11", scope === value ? "bg-surface text-ink shadow-btn" : "text-ink-3 hover:text-ink")}>
-              {t(`session-changes.${value}`)}
+      {(showScope || showNewChanges || showDiffMode) && (
+        <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-line px-3 py-1">
+          {showScope && (
+            <div role="group" aria-label={t("session-changes.scope_label")} data-ui-placement={WORKSPACE_DIFF_SCOPE} className="flex rounded-control bg-field p-0.5">
+              {(["exchange", "session"] as const).map((value) => (
+                // projected core/files.diff-scope toggle option
+                <button key={value} type="button" data-change-scope={value} aria-pressed={scope === value} onClick={() => { pendingLive.current.clear(); setPending({ count: 0, path: "" }); setScope(value); }} className={cx("min-h-7 rounded-[6px] px-2 text-label whitespace-nowrap [@media(pointer:coarse)]:min-h-11", scope === value ? "bg-surface text-ink shadow-btn" : "text-ink-3 hover:text-ink")}>
+                  {t(`session-changes.${value}`)}
+                </button>
+              ))}
+            </div>
+          )}
+          {showNewChanges && (
+            // projected core/files.workspace-changes live update pill
+            <button type="button" data-new-changes data-ui-placement={WORKSPACE_CHANGES} onClick={() => selectFile(pending.path)} className="ml-auto flex min-h-7 shrink-0 items-center rounded-full bg-accent-tint px-2 text-submeta font-medium whitespace-nowrap text-accent-ink [@media(pointer:coarse)]:min-h-11">
+              {t("session-changes.new_changes", { count: pending.count })}
             </button>
-          ))}
+          )}
+          {showDiffMode && (
+            <div role="group" aria-label={t("extensions-codeviews.unified")} data-ui-placement={WORKSPACE_DIFF_VIEW} className={cx("flex rounded-control bg-field p-0.5", !showNewChanges && "ml-auto")}>
+              {(["unified", "split"] as const).map((m) => (
+                // projected core/files.diff-view mode option
+                <button
+                  key={m}
+                  type="button"
+                  data-change-diff-mode={m}
+                  aria-pressed={diffMode === m}
+                  onClick={() => setDiffMode(m)}
+                  className={cx("min-h-7 rounded-[6px] px-2 text-label whitespace-nowrap", diffMode === m ? "bg-surface text-ink shadow-btn" : "text-ink-3 hover:text-ink")}
+                >
+                  {m === "unified" ? t("extensions-codeviews.unified") : t("extensions-codeviews.split")}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
-        {pending.count > 0 && (
-          <button type="button" data-new-changes onClick={() => selectFile(pending.path)} className="ml-auto flex min-h-7 shrink-0 items-center rounded-full bg-accent-tint px-2 text-submeta font-medium whitespace-nowrap text-accent-ink [@media(pointer:coarse)]:min-h-11">
-            {t("session-changes.new_changes", { count: pending.count })}
-          </button>
-        )}
-        {roomy && (
-          <div role="group" aria-label={t("extensions-codeviews.unified")} className={cx("flex rounded-control bg-field p-0.5", !pending.count && "ml-auto")}>
-            {(["unified", "split"] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                data-change-diff-mode={m}
-                aria-pressed={diffMode === m}
-                onClick={() => setDiffMode(m)}
-                className={cx("min-h-7 rounded-[6px] px-2 text-label whitespace-nowrap", diffMode === m ? "bg-surface text-ink shadow-btn" : "text-ink-3 hover:text-ink")}
-              >
-                {m === "unified" ? t("extensions-codeviews.unified") : t("extensions-codeviews.split")}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
+      )}
       {scope === "session" && (tr.hasMore || tr.loadingEarlier) && (
         <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 text-label text-ink-3" data-history-loading>
           <Spinner size={12} /> {t("session-changes.loading_history")}
@@ -404,6 +480,7 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
       {tr.error && (
         <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 text-label text-red" role="alert">
           <span className="min-w-0 flex-1 truncate">{tr.error}</span>
+          {/* retries failed transcript history load */}
           <button type="button" onClick={tr.reload} className="shrink-0 rounded-control px-2 py-1 hover:bg-hover [@media(pointer:coarse)]:min-h-11">{t("session-changes.retry")}</button>
         </div>
       )}
@@ -433,6 +510,7 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
           {foldError && (
             <div className="flex items-center gap-2 p-2 text-label text-red" role="alert">
               <span className="min-w-0 flex-1">{foldError}</span>
+              {/* retries failed change fold expansion */}
               <button type="button" onClick={retryFolds} className="shrink-0 rounded-control px-2 py-1 hover:bg-hover [@media(pointer:coarse)]:min-h-11">{t("session-changes.retry")}</button>
             </div>
           )}

@@ -87,7 +87,7 @@ class InteractionSemanticsTest {
         rule.onNodeWithText("批准编辑", useUnmergedTree = true).assertDoesNotExist()
         rule.onNodeWithText("批准，默认权限", useUnmergedTree = true).assertDoesNotExist()
         assertEquals(AnswerAction.ApproveStepwise, approval)
-        rule.onNodeWithText("打回", useUnmergedTree = true).assertExists()
+        rule.onNodeWithText("退回", useUnmergedTree = true).assertExists()
         rule.onNodeWithText("批准并自动执行", useUnmergedTree = true).assertDoesNotExist()
         rule.onNodeWithText("批准，每步确认", useUnmergedTree = true).assertDoesNotExist()
     }
@@ -113,14 +113,14 @@ class InteractionSemanticsTest {
 
     @Test fun unknownRecordedModeKeepsExistingApprovalChoices() {
         show(interaction = recordedPlan("futureMode"))
-        for (choice in listOf("批准编辑", "打回", "批准并自动执行", "批准，每步确认")) {
+        for (choice in listOf("批准编辑", "退回", "批准并自动执行", "批准，每步确认")) {
             rule.onNodeWithText(choice, useUnmergedTree = true).assertExists()
         }
     }
 
     @Test fun planWithoutRecordedModeKeepsExistingApprovalChoices() {
         show(interaction = Interaction("plan-legacy", machineId = "box", sessionId = "s1", kind = "plan", plan = "1. Ship it"))
-        for (choice in listOf("批准编辑", "打回", "批准并自动执行", "批准，每步确认")) {
+        for (choice in listOf("批准编辑", "退回", "批准并自动执行", "批准，每步确认")) {
             rule.onNodeWithText(choice, useUnmergedTree = true).assertExists()
         }
     }

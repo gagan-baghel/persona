@@ -17,10 +17,24 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
+// doctorGeneratedFiles returns the repair contents and, for a standalone doctor, the other valid mcp.json.
+func doctorGeneratedFiles(opts DoctorOptions) ([]generatedFile, generatedFile, error) {
+	files, err := generatedFiles(opts.Bin, opts.Dir, opts.MCPContracts == nil || !*opts.MCPContracts)
+	if err != nil || opts.MCPContracts != nil {
+		return files, generatedFile{}, err
+	}
+	alternateMCP, err := agentMCPGeneratedFile(opts.Bin, opts.Dir, false)
+	return files, alternateMCP, err
+}
+
+func generatedContentMatches(got []byte, want, alternateMCP generatedFile) bool {
+	return bytes.Equal(got, want.Content) || (want.Rel == alternateMCP.Rel && bytes.Equal(got, alternateMCP.Content))
+}
+
 // checkGenerated compares each generated file with what this binary would write: current, stale (differs, or part
 // of a plugin is missing) or missing.
 func checkGenerated(opts DoctorOptions) []DoctorCheck {
-	files, err := generatedFiles(opts.Bin, opts.Dir)
+	files, alternateMCP, err := doctorGeneratedFiles(opts)
 	if err != nil {
 		return []DoctorCheck{{Name: "generated-files", Status: DoctorFail, Detail: err.Error(), Items: []string{}}}
 	}
@@ -37,7 +51,7 @@ func checkGenerated(opts DoctorOptions) []DoctorCheck {
 			switch {
 			case err != nil:
 				issues = append(issues, "missing "+filepath.ToSlash(f.Rel))
-			case !bytes.Equal(got, f.Content):
+			case !generatedContentMatches(got, f, alternateMCP):
 				issues = append(issues, "differs "+filepath.ToSlash(f.Rel))
 			}
 		}
@@ -47,6 +61,24 @@ func checkGenerated(opts DoctorOptions) []DoctorCheck {
 	issues := assistantskills.PluginIssues(filepath.Join(opts.Dir, agentPluginGroup))
 	allMissing := len(issues) == 1 && issues[0] == "missing"
 	return append(out, generatedCheck(agentPluginGroup, issues, allMissing, false, opts.Lang))
+}
+
+func fixGenerated(opts DoctorOptions) error {
+	files, alternateMCP, err := doctorGeneratedFiles(opts)
+	if err != nil {
+		return err
+	}
+	if opts.MCPContracts == nil {
+		// The node may have refreshed mcp.json since the check. Preserve either valid policy when repairing.
+		files = slices.DeleteFunc(files, func(f generatedFile) bool {
+			if f.Rel != alternateMCP.Rel {
+				return false
+			}
+			got, err := os.ReadFile(filepath.Join(opts.Dir, f.Rel))
+			return err == nil && generatedContentMatches(got, f, alternateMCP)
+		})
+	}
+	return writeGeneratedFiles(opts.Dir, files)
 }
 
 // generatedCheck turns what differs in one generated file or directory into its check. critical: the sessions

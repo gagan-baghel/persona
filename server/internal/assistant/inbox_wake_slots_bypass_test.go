@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -17,10 +19,10 @@ func wakeSlotsBypassTestFillCapacity(t *testing.T, h *inboxHub) *InboxItem {
 	now := time.Now().UTC()
 	busy := actionItem("wake-slots-bypass-busy", now)
 	busy.Agent = &InboxAgent{State: AgentRunning, MachineID: "server", SessionID: "busy-session", Of: busy.Last}
-	h.inbox.mu.Lock()
-	h.inbox.items[busy.ID] = busy
-	h.inbox.setHandling(busy, HandlingLooking, "", now)
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Lock()
+	h.Service.inbox.items[busy.ID] = busy
+	h.Service.inbox.setHandling(busy, HandlingLooking, "", now)
+	h.Service.inbox.mu.Unlock()
 	return busy
 }
 
@@ -42,11 +44,11 @@ func wakeSlotsBypassTestRequireBusy(t *testing.T, h *inboxHub, busy *InboxItem) 
 func TestInboxWakeSlotsBypassUserActionsAtCapacity(t *testing.T) {
 	t.Run("instruct", func(t *testing.T) {
 		h, _, it := handledHub(t)
-		h.inbox.mu.Lock()
+		h.Service.inbox.mu.Lock()
 		it.Agent.Pending = nil
 		it.Agent.Wake = false
-		h.inbox.setHandling(it, HandlingWaiting, "", time.Now())
-		h.inbox.mu.Unlock()
+		h.Service.inbox.setHandling(it, HandlingWaiting, "", time.Now())
+		h.Service.inbox.mu.Unlock()
 		busy := wakeSlotsBypassTestFillCapacity(t, h)
 
 		code, out := suggestionCall(t, h, it.ID, `{"version":0,"action":"instruct","text":"先问时间"}`)
@@ -129,11 +131,11 @@ func TestInboxWakeSlotsBypassUserActionsAtCapacity(t *testing.T) {
 
 	t.Run("direct reply", func(t *testing.T) {
 		h, lark, it := handledHub(t)
-		h.inbox.mu.Lock()
+		h.Service.inbox.mu.Lock()
 		it.Agent.Pending = nil
 		it.Agent.Wake = false
-		h.inbox.setHandling(it, HandlingWaiting, "", time.Now())
-		h.inbox.mu.Unlock()
+		h.Service.inbox.setHandling(it, HandlingWaiting, "", time.Now())
+		h.Service.inbox.mu.Unlock()
 		busy := wakeSlotsBypassTestFillCapacity(t, h)
 
 		code, out := inboxCall(t, h.routes(), "POST", "/api/v1/inbox/"+it.ID+"/reply", `{"text":"我自己回了"}`)

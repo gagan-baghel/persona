@@ -1,45 +1,25 @@
 // Claude Code's ultracode switch on the web (#3428; the server is #3427, docs/protocol/protocol.md "Claude Code ultracode"): with
 // it on, Claude runs every substantive task as a multi-agent workflow. It is its own switch beside the thinking effort,
 // only for the session's current process, off by default and never remembered. Pure rules and the request here; the
-// views are in views/chat/Ultracode.tsx.
+// views are in views/chat/Ultracode.tsx. What the first screen reads (the offer, the marks, the held message, the resume
+// notice) is in lib/ultracode-reads.ts and re-exported here.
 import { useEffect, useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import { api, ApiError, errorText, sessionPath } from "./api";
-import { activityOf } from "./format";
-import { hasModes } from "./session-actions";
 import { flushPushes, getSession, hubHas, upsertSession } from "./store";
 import type { PlanTask } from "./feed";
 import type { SessionLookup, Todo } from "./todos";
 import type { Machine, Session } from "./types";
-import { isWarn, liveAccounts, sampleAge, windowMinutes, type UsageAccount } from "./usage-windows";
+import { isWarn, liveAccounts, sampleAge, windowMinutes } from "./usage-live";
+import type { UsageAccount } from "./usage-windows";
+import { ULTRACODE_FEATURE, ultracodeMarkShown } from "./ultracode-reads";
 
-/** The hub takes the switch (hello `features`): an older hub never shows it. */
-export const ULTRACODE_FEATURE = "ultracode";
+export { CODEX_ULTRA, isUltracodeQueued, lostShown, ULTRACODE_FEATURE, ULTRACODE_PENDING_CODE, ultracodeMarkShown, ultracodeOffered, ultracodeOn, ultracodeQueueDone } from "./ultracode-reads";
+
 /** The first Claude Code with the independent switch; older ones are refused (the node's version gate). */
 export const ULTRACODE_MIN_VERSION: readonly [number, number, number] = [2, 1, 284];
 /** Its name everywhere: a proper name, not translated (docs/protocol/i18n.md). */
 export const ULTRACODE = "ultracode";
-
-const isClaude = (s: Pick<Session, "agent">) => !s.agent || s.agent === "claude";
-
-/** Whether a chat offers the switch: the hub has it, the agent is Claude Code in one of Persona's terminals whose thinking
- *  effort can change now (the composer's mode chips), and it is not a Persona conversation (the main one included). A
- *  runtime's Claude (Orca) has the chips but no terminal for the node to type the switch into. */
-export function ultracodeOffered(s: Session | undefined, features: string[]): boolean {
-  if (!s || s.assistant || s.source_kind || !hubHas(features, ULTRACODE_FEATURE)) return false;
-  return isClaude(s) && hasModes(s) && activityOf(s) !== "offline";
-}
-
-/** The workflow mark on a row and on the thinking chip: the node saw it on (unknown is not on). */
-export function ultracodeOn(s: Pick<Session, "ultracode" | "assistant" | "agent">): boolean {
-  return s.ultracode === true && !s.assistant && isClaude(s);
-}
-
-/** The workflow mark on an Agent list row (and so on a to-do): on, and not offline: the node keeps the last value it saw
- *  after the process is gone, and a resume starts it off. */
-export function ultracodeMarkShown(s: Session): boolean {
-  return activityOf(s) !== "offline" && ultracodeOn(s);
-}
 
 /** The workflow mark on a to-do (#12): one of its agents shows it on its Agent list row; before any agent started, the
  *  plan task it starts from asks for it. Never on a to-do that is done or did not start. */
@@ -224,33 +204,6 @@ export async function setUltracode(s: Session, on: boolean): Promise<{ ok: true 
   }
 }
 
-// ── a message while a change waits for the turn ──────────
-
-/** The node holds a message back while an ultracode change waits for the turn (docs/protocol/protocol.md "Claude Code ultracode":
- *  the next turn must not overtake it); the client keeps it and tries again once the change is through. */
-export const ULTRACODE_PENDING_CODE = "ultracode_pending";
-
-export function isUltracodeQueued(e: unknown): boolean {
-  return e instanceof ApiError && e.code === ULTRACODE_PENDING_CODE;
-}
-
-/** Resolves true once the session has no change waiting for its turn (checked every `every` ms, not before `minMs`, so
- *  a push that has not come yet is not taken for "through"); false after `maxMs`, or when the session is gone. A turn
- *  may run long: the default waits up to half an hour. */
-export function ultracodeQueueDone(mid: string, sid: string, { minMs = 1500, maxMs = 30 * 60_000, every = 1000 }: { minMs?: number; maxMs?: number; every?: number } = {}): Promise<boolean> {
-  const start = Date.now();
-  return new Promise((resolve) => {
-    const tick = setInterval(() => {
-      const s = getSession(mid, sid);
-      const waited = Date.now() - start;
-      const done = !s || waited >= maxMs ? false : waited >= minMs && !s.ultracode_pending ? true : undefined;
-      if (done === undefined) return;
-      clearInterval(tick);
-      resolve(done);
-    }, every);
-  });
-}
-
 /** Takes the resume notice away (POST …/modes {"ultracode_dismiss_lost": true}); it goes at once and comes back if the
  *  hub says no. */
 export async function dismissUltracodeLost(s: Session): Promise<{ ok: true } | { ok: false; error: string }> {
@@ -264,11 +217,6 @@ export async function dismissUltracodeLost(s: Session): Promise<{ ok: true } | {
     if (now && !now.ultracode_lost_at) upsertSession({ ...now, ultracode_lost_at: before });
     return { ok: false, error: ultracodeErrorText(e) };
   }
-}
-
-/** The resume notice is up: it was on before the agent resumed, and nothing turned it back on yet. */
-export function lostShown(s: Session | undefined, features: string[]): boolean {
-  return Boolean(s && ultracodeOffered(s, features) && s.ultracode_lost_at && s.ultracode !== true);
 }
 
 // ── the quota under the switch ───────────────────────────
@@ -315,6 +263,3 @@ export function quotaAge(q: UltracodeQuota, now = Date.now()): string {
 export function quotaText(q: UltracodeQuota): string {
   return q.windows.map((w) => t(w.kind === "5h" ? "ultracode.quota_5h" : "ultracode.quota_week", { percent: `${Math.round(w.percent)}%` })).join(" · ");
 }
-
-/** The Codex effort that does the same thing (several subagents, a lot of quota): its chip carries the same mark. */
-export const CODEX_ULTRA = "ultra";

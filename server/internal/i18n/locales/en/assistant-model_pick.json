@@ -23,5 +23,6 @@
   "unhealthy_onboarding": "First-run setup isn’t finished on {machine}",
   "unhealthy_not_logged_in": "Not signed in on {machine}",
   "unhealthy_other": "Failed its last check on {machine}",
-  "unhealthy_with_error": "{reason}: {error}"
+  "unhealthy_with_error": "{reason}: {error}",
+  "err_pin_no_pick": "This conversation has no model of its own to pin. Pick a model for it first."
 }

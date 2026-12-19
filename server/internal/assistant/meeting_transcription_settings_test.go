@@ -357,7 +357,7 @@ func TestMeetingTranscriptionDefaultSettingsTool(t *testing.T) {
 			cancel()
 			return
 		}
-		if q.Summary != change.card(s.lang(ctx)) || q.ToolName != "persona_settings" || q.Kind != proto.IxPermission {
+		if cardChange(q.Summary) != change.card(s.lang(ctx)) || q.ToolName != "persona_settings" || q.Kind != proto.IxPermission {
 			t.Errorf("unexpected card: %+v", q)
 		}
 		if got := meetingTranscriptionDefaultOf(s.settings(ctx)); got != "device" {
@@ -377,7 +377,7 @@ func TestMeetingTranscriptionDefaultSettingsTool(t *testing.T) {
 	s.trans = newSettingsTranscribers()
 	s.transcriptionReadinessChanged()
 	get("hub", true)
-	for _, setting := range s.ownSettings() {
+	for _, setting := range s.ownSettings(t.Context()) {
 		if setting.Key == "assistant.meeting_glossary" || setting.Key == "assistant.meeting_transcription_extension" {
 			t.Fatalf("API-only setting exposed: %s", setting.Key)
 		}
@@ -406,7 +406,7 @@ func TestMeetingTranscriptionCardsAndNoDatabase(t *testing.T) {
 				t.Fatalf("%s, ready=%v: %s, want %s", lang, ready, got, want)
 			}
 		}
-		const privacy = "In hub mode, the meeting’s audio is sent to the hub’s transcription service. The hub deletes the audio once the minutes are written."
+		const privacy = "the meeting’s audio is sent to the Persona server’s transcription service. The Persona server deletes the audio once the minutes are written."
 		if card := change.card(i18n.En); !strings.Contains(card, privacy) || strings.Contains(card, "start sheet offers it only once it is ready") == ready {
 			t.Fatalf("missing privacy or availability disclosure: %s", card)
 		}
@@ -490,5 +490,50 @@ func TestMeetingTranscriptionDefaultSettingsToolDeclined(t *testing.T) {
 	<-finished
 	if r.IsError || meetingTranscriptionDefaultOf(s.settings(ctx)) != "device" {
 		t.Fatalf("declined change applied: %+v", r)
+	}
+}
+
+// The reminders while a meeting records (#22603): on by default (20 minutes quiet, 180 minutes long), the auto-end off;
+// 0 turns a reminder off, minutes out of bounds are refused whole, full credentials only; the recording module reads
+// them as durations (Host.MeetingPolicy).
+func TestMeetingGuardSettings(t *testing.T) {
+	s := newTestService(t, newFakeHub().withMachine())
+	get := func() map[string]any { return transcriptionSettingsRequest(t, s, "GET", "", "", 200) }
+	check := func(out map[string]any, quiet, limit float64, autoEnd bool) {
+		t.Helper()
+		if out["meeting_quiet_minutes"] != quiet || out["meeting_limit_minutes"] != limit || out["meeting_quiet_auto_end"] != autoEnd {
+			t.Fatalf("reminders: quiet %v, limit %v, auto-end %v", out["meeting_quiet_minutes"], out["meeting_limit_minutes"], out["meeting_quiet_auto_end"])
+		}
+	}
+	check(get(), 20, 180, false)
+	for _, body := range []string{`{"meeting_quiet_minutes":4}`, `{"meeting_quiet_minutes":241}`, `{"meeting_quiet_minutes":-1}`,
+		`{"meeting_limit_minutes":29}`, `{"meeting_limit_minutes":721}`, `{"meeting_quiet_minutes":30,"meeting_limit_minutes":10}`} {
+		if out := transcriptionSettingsRequest(t, s, "PUT", "", body, 400); out["code"] != codeBadMeetingGuard {
+			t.Fatalf("%s: %v", body, out)
+		}
+	}
+	check(get(), 20, 180, false) // refused whole: the quiet minutes of the last one too
+	if out := transcriptionSettingsRequest(t, s, "PUT", "answer", `{"meeting_quiet_auto_end":true}`, 403); out["code"] != "forbidden" {
+		t.Fatalf("answer-only: %v", out)
+	}
+	transcriptionSettingsRequest(t, s, "PUT", "", `{"meeting_quiet_minutes":30,"meeting_limit_minutes":0,"meeting_quiet_auto_end":true}`, 200)
+	check(get(), 30, 0, true)
+	transcriptionSettingsRequest(t, s, "PUT", "", `{"recording_days":30}`, 200) // another setting leaves them as they are
+	check(get(), 30, 0, true)
+	policy := recordingHost{s: s}.MeetingPolicy(context.Background())
+	if policy.GuardQuiet != 30*time.Minute || policy.GuardLimit != 0 || !policy.GuardAutoEnd {
+		t.Fatalf("the module reads quiet %v, limit %v, auto-end %v", policy.GuardQuiet, policy.GuardLimit, policy.GuardAutoEnd)
+	}
+	transcriptionSettingsRequest(t, s, "PUT", "", `{"meeting_quiet_minutes":0,"meeting_quiet_auto_end":false}`, 200)
+	check(get(), 0, 0, false)
+	if out := get(); out["meeting_room_web_read"] != false || (recordingHost{s: s}).MeetingPolicy(context.Background()).RoomWebRead {
+		t.Fatalf("meeting_room_web_read default = %v, want false", out["meeting_room_web_read"])
+	}
+	if out := transcriptionSettingsRequest(t, s, "PUT", "answer", `{"meeting_room_web_read":true}`, 403); out["code"] != "forbidden" {
+		t.Fatalf("answer-only meeting_room_web_read: %v", out)
+	}
+	transcriptionSettingsRequest(t, s, "PUT", "", `{"meeting_room_web_read":true}`, 200)
+	if out := get(); out["meeting_room_web_read"] != true || !(recordingHost{s: s}).MeetingPolicy(context.Background()).RoomWebRead {
+		t.Fatalf("meeting_room_web_read after PUT true = %v", out["meeting_room_web_read"])
 	}
 }

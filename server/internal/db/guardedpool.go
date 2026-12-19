@@ -19,7 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// guardedPool is DB.pool (#18578 PR-1): the pgxpool.Pool methods the package calls, with three guards in front of
+// guardedPool is DB.pool (#18578): the pgxpool.Pool methods the package calls, with three guards in front of
 // every connection it hands out.
 //
 //   - A bounded acquire: a ctx without a deadline waits at most acquireWait (10s) for a connection and gets
@@ -48,14 +48,15 @@ type guardedPool struct {
 
 // poolGuard is the settings and counters the pools of one DB share.
 type poolGuard struct {
-	off         bool
-	strict      bool
-	acquireWait time.Duration
-	reportAfter time.Duration
-	logf        func(string, ...any)
-	reentrant   atomic.Int64
-	saturated   atomic.Int64
-	txBegun     atomic.Int64
+	off              bool
+	strict           bool
+	acquireWait      time.Duration
+	reportAfter      time.Duration
+	logf             func(string, ...any)
+	reentrant        atomic.Int64
+	saturated        atomic.Int64
+	lockNotAvailable atomic.Int64
+	txBegun          atomic.Int64
 	// reported dedupes re-entry logs by call site: one line per site per reentrantLogEvery.
 	reportedMu sync.Mutex
 	reported   map[uintptr]time.Time
@@ -208,6 +209,15 @@ func WithRole(ctx context.Context, role PoolRole) context.Context {
 	return context.WithValue(ctx, poolRoleKey{}, role)
 }
 
+// PoolRoleFromContext returns the requested pool role, or PoolPrimary if none is set.
+func PoolRoleFromContext(ctx context.Context) PoolRole {
+	if ctx == nil {
+		return PoolPrimary
+	}
+	role, _ := ctx.Value(poolRoleKey{}).(PoolRole)
+	return role
+}
+
 // WithAcquireWait gives the acquires made under ctx (without a deadline) wait instead of the default budget; 0 or less
 // waits without bound, as a bare pool does. Maintenance that queues on purpose (migrations, a copy between databases)
 // uses it.
@@ -219,18 +229,26 @@ func WithAcquireWait(ctx context.Context, wait time.Duration) context.Context {
 type OpenOption func(*openConfig)
 
 type openConfig struct {
-	maxConns           int32
-	role               PoolRole
-	extra              []rolePoolSpec
-	acquireWait        time.Duration
-	reportAfter        time.Duration
-	strict             bool
-	guardOff           bool
-	sessionTimeoutsSet bool
-	sessionTimeoutsOff bool
-	sessionTimeouts    PoolSessionTimeouts
-	logf               func(string, ...any)
-	pids               *pidSet
+	maxConns            int32
+	role                PoolRole
+	extra               []rolePoolSpec
+	acquireWait         time.Duration
+	reportAfter         time.Duration
+	strict              bool
+	guardOff            bool
+	sessionTimeoutsSet  bool
+	statementTimeoutSet bool
+	sessionTimeoutsOff  bool
+	sessionTimeouts     PoolSessionTimeouts
+	logf                func(string, ...any)
+	pids                *pidSet
+	compatibility       CompatibilityPolicy
+	stepCatalog         func(MigrationTrack) []ControlledMigration
+}
+
+// WithMigrationCompatibility checks the given track before any schema changes, under the migration lock.
+func WithMigrationCompatibility(policy CompatibilityPolicy) OpenOption {
+	return func(c *openConfig) { c.compatibility = policy }
 }
 
 type rolePoolSpec struct {
@@ -279,7 +297,7 @@ func WithHolderReportAfter(d time.Duration) OpenOption {
 func WithLogf(logf func(string, ...any)) OpenOption { return func(c *openConfig) { c.logf = logf } }
 
 func newOpenConfig(opts []OpenOption) *openConfig {
-	c := &openConfig{maxConns: 8, acquireWait: defaultAcquireWait, reportAfter: holderReportAfter}
+	c := &openConfig{maxConns: 8, acquireWait: defaultAcquireWait, reportAfter: holderReportAfter, stepCatalog: MigrationSteps}
 	for _, o := range opts {
 		if o != nil {
 			o(c)
@@ -641,15 +659,24 @@ func scoped(ctx context.Context, rp *rolePool, pcs []uintptr) (context.Context, 
 	return context.WithValue(ctx, txScopeKey{}, s), func() { s.done.Store(true) }
 }
 
-// releaseTracer forgets a holder when its connection goes back (pgxpool calls TraceRelease on every Release). It is
-// the pool's ConnConfig.Tracer, so it is a pgx.QueryTracer too, doing nothing there.
+// releaseTracer counts lock refusals and forgets a holder when its connection goes back
+// (pgxpool calls TraceRelease on every Release). As the pool's ConnConfig.Tracer it also
+// observes SQLSTATE 55P03 from both NOWAIT failures and lock_timeout.
 type releaseTracer struct{ rp *rolePool }
 
 func (t releaseTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
 	return ctx
 }
 
-func (t releaseTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (t releaseTracer) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if t.rp == nil {
+		return
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(data.Err, &pgErr) && pgErr.Code == "55P03" {
+		t.rp.guard.lockNotAvailable.Add(1)
+	}
+}
 
 func (t releaseTracer) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseData) {
 	if t.rp != nil && data.Conn != nil {
@@ -663,6 +690,11 @@ func (t releaseTracer) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseDa
 func (g *guardedPool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	c, _, err := g.acquire(ctx)
 	return c, err
+}
+
+func (g *guardedPool) acquireWithRole(ctx context.Context) (*pgxpool.Conn, PoolRole, error) {
+	c, rp, err := g.acquire(ctx)
+	return c, rp.role, err
 }
 
 func (g *guardedPool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -897,6 +929,8 @@ type PoolStatsReport struct {
 	ReentrantAcquireTotal int64
 	// SaturatedTotal counts the acquires that waited their whole budget.
 	SaturatedTotal int64
+	// LockNotAvailableTotal counts Postgres SQLSTATE 55P03 errors from lock_timeout and NOWAIT.
+	LockNotAvailableTotal int64
 	// TransactionsBegun counts the transactions begun on the pools.
 	TransactionsBegun int64
 	Pools             []PoolStat
@@ -906,7 +940,7 @@ type PoolStatsReport struct {
 func (d *DB) PoolStats() PoolStatsReport {
 	g := d.pool
 	out := PoolStatsReport{Guard: !g.guard.off, Strict: g.guard.strict, ReentrantAcquireTotal: g.guard.reentrant.Load(),
-		SaturatedTotal: g.guard.saturated.Load(), TransactionsBegun: g.guard.txBegun.Load()}
+		SaturatedTotal: g.guard.saturated.Load(), LockNotAvailableTotal: g.guard.lockNotAvailable.Load(), TransactionsBegun: g.guard.txBegun.Load()}
 	for _, rp := range g.all {
 		st := rp.p.Stat()
 		out.Pools = append(out.Pools, PoolStat{Role: rp.role.name, Application: rp.app, MaxConns: st.MaxConns(), Total: st.TotalConns(),

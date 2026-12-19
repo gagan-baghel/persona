@@ -60,6 +60,9 @@ func TestExtensionBusMethodsWire(t *testing.T) {
 		`{"since":"2026-01-02T00:00:00Z","include_archived":true,"limit":1}`, `{"items":[],"total":2,"next_offset":1}`)
 	checkMethodWire(t, assistantwire.AssistantMessagesMethod, "assistant.messages",
 		`{"id":"example","after_seq":3}`, `{"messages":[],"next_seq":4}`)
+	checkMethodWire(t, assistantwire.AssistantSessionPlacesMethod, "assistant.session_places",
+		`{"ids":["seg-b","missing"]}`,
+		`{"items":[{"id":"seg-b","logical_id":"root-a","found":true,"space":"qa"},{"id":"missing","logical_id":"missing","found":false}]}`)
 	checkMethodWire(t, assistantwire.AssistantMemoryMethod, "assistant.memory", `{"include_content":true}`,
 		`{"entries":[{"name":"example.md","size":3,"modified":"2026-01-02T00:00:00Z","content":"abc"}]}`)
 }

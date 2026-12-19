@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/nwverse/persona/server/internal/assistantskills"
 )
 
 // instructionsDigest is a digest of the complete instructions the agent reads in dir at start: the bounded
-// CLAUDE.md / AGENTS.md entry plus every generated native-rule part, "" when there are none.
+// CLAUDE.md / AGENTS.md entry, generated native-rule parts and managed settings guide availability.
 func instructionsDigest(dir string) string {
 	if dir == "" {
 		return ""
@@ -24,7 +26,7 @@ func instructionsDigest(dir string) string {
 		fmt.Fprintf(h, "%s\x00%d\x00", name, len(b))
 		h.Write(b)
 	}
-	remainder, err := assistantInstructionRemainder(dir)
+	remainder, err := assistantInstructionRemainder(dir, false)
 	if err != nil {
 		fmt.Fprintf(h, "remainder error\x00%s\x00", err)
 	} else {
@@ -34,12 +36,17 @@ func instructionsDigest(dir string) string {
 	if !found {
 		return ""
 	}
+	if assistantskills.SettingsSkillReady(dir) {
+		h.Write([]byte("persona-settings\x00"))
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
 // instructionsStale: the instructions in its directory changed since it started (the hub wrote a new CLAUDE.md, e.g.
-// after an upgrade with new prompts, #3235): it has to resume in a fresh process to read them. Claude only: Codex's
+// after an upgrade with new prompts, #3235), or the no-ask rules it started with did (a granted skill came, changed
+// or went, #16265): it has to resume in a fresh process to read them. Claude only: Codex's
 // app-server is left as it is.
 func (p *assistantProc) instructionsStale() bool {
-	return p.agent == "claude" && p.cwd != "" && instructionsDigest(p.cwd) != p.instructions
+	return p.agent == "claude" && p.cwd != "" && (instructionsDigest(p.cwd) != p.instructions ||
+		p.noAskSkills != "" && assistantskills.NoAskKey(p.noAskSkills) != p.noAsk)
 }

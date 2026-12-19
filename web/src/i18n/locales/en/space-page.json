@@ -16,7 +16,7 @@
   "no_todo": "This space isn't linked to a todo yet.",
   "link_todo": "Link to todo",
   "relink_todo": "Move",
-  "todos_unsupported": "This hub can't link spaces to todos yet.",
+  "todos_unsupported": "This Persona server can't link spaces to todos yet.",
   "recent": "Recent (not running)",
   "gone_title": "Space not found",
   "gone_detail": "\"{name}\" has no agents on {machine}. It may have been closed or renamed.",

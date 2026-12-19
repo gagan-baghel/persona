@@ -2,7 +2,7 @@
 // The hub tags the list (ETag W/"t1-…", #9590); the page sends the tag back and a 304 applies the list it kept.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setToken } from "./api";
-import { saveTodosV2AttentionPrefs, todosV2LabsSource } from "./labs-todos-v2";
+import { saveTodosV2AttentionPrefs } from "./settings/task-attention";
 import { getState, refreshTodos, reset } from "./store";
 
 const todo = (id: string, title: string) => ({ id, title, created_at: "", updated_at: "", spaces: [] });
@@ -47,21 +47,13 @@ afterEach(() => {
 });
 
 describe("the to-do list's validator", () => {
-  it("refreshes without the previous validator when the Labs switch changes in either direction", async () => {
+  it("refreshes without the previous validator when explicitly invalidated", async () => {
     answers.push({ status: 200, etag: 'W/"standard"', todos: [todo("t1", "Standard")] });
     await refreshTodos();
-    const source = todosV2LabsSource("assistant");
-    const update = { schema_version: 1 as const, id: "assistant-todos-v2" };
-
-    // On by default since #19542: turning it off is one direction, and the reset, which turns it back on, the other.
-    answers.push({ status: 200, etag: 'W/"off"', todos: [todo("t1", "Off")] });
-    await source.update({ ...update, revision: "true", changes: { todos_v2: false } });
-    await vi.waitFor(() => expect(getState().todos[0]?.title).toBe("Off"));
-
-    answers.push({ status: 200, etag: 'W/"back-on"', todos: [todo("t1", "Back on")] });
-    await source.update({ ...update, revision: "false", reset: ["todos_v2"] });
-    await vi.waitFor(() => expect(getState().todos[0]?.title).toBe("Back on"));
-    expect(sent).toEqual([null, null, null]);
+    answers.push({ status: 200, etag: 'W/"reloaded"', todos: [todo("t1", "Reloaded")] });
+    await refreshTodos({ invalidate: true });
+    expect(getState().todos[0]?.title).toBe("Reloaded");
+    expect(sent).toEqual([null, null]);
   });
 
   it("invalidates the list for attention SLA changes", async () => {

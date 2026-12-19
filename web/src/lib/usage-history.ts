@@ -3,6 +3,7 @@
 // user's zone, the same count as today's tokens on the Machines page. Pure helpers here: the steps, where each day
 // goes, the sums; the iPhone has the same rules (PersonaWire HeatLevels, TokenCalendarLayout).
 import { api } from "./api";
+import { ensureBrowserTimezoneSynced } from "./user-timezone";
 
 export interface UsageDay {
   /** 2006-01-02, the day in the hub's user zone. */
@@ -30,9 +31,35 @@ export function lastDays(days: UsageDay[], n: number): number {
   return days.slice(-n).reduce((s, d) => s + dayTotal(d), 0);
 }
 
-/** The last `days` days (1–371), oldest first, the last today. */
+/** The last `days` days (1–371), oldest first, the last today. An answer without the days fails like a failed request,
+ *  so each caller's failure path runs instead of a read of `undefined` (#20663). */
 export async function fetchUsageDays(days: number): Promise<UsageDays> {
-  const res = await api<{ usage: UsageDays }>(`/usage/days?days=${days}`);
+  await ensureBrowserTimezoneSynced(); // order the profile zone write before the first day read (review findings 3/r2-1)
+  const res = await api<{ usage?: UsageDays }>(`/usage/days?days=${days}`);
+  if (!Array.isArray(res?.usage?.days)) throw new Error("usage/days: the answer has no days");
+  return res.usage;
+}
+
+/** A part of one day's tokens: a computer (its id, its name; empty for one no longer there) or a model (its id). */
+export interface UsageDayPart {
+  key: string;
+  name?: string;
+  tokens: Omit<UsageDay, "date">;
+}
+
+/** One day by computer and by model (GET /api/v1/usage/day?date=, the hub's `usage_day`, docs/server/machines.md
+ *  "One day by machine and model"): the same total as the day on the calendar, its parts largest first. */
+export interface UsageDayParts {
+  date: string;
+  total: Omit<UsageDay, "date">;
+  machines?: UsageDayPart[] | null;
+  models?: UsageDayPart[] | null;
+}
+
+/** One calendar day by computer and model; fails like a failed request when the answer has no day. */
+export async function fetchUsageDay(date: string): Promise<UsageDayParts> {
+  const res = await api<{ usage?: UsageDayParts }>(`/usage/day?date=${encodeURIComponent(date)}`);
+  if (!res?.usage?.date) throw new Error("usage/day: the answer has no day");
   return res.usage;
 }
 
@@ -165,10 +192,28 @@ export interface UsageHours {
   agents?: UsageAgentShare[];
   total: Omit<UsageDay, "date">;
   stored?: boolean;
+  /** Today against a usual day (#21788): absent from an older hub, without stored history, or with nothing used in the
+   *  7 days before today. */
+  pace?: UsagePace;
+}
+
+/** Today's tokens against the average of the 7 days before today in the user's zone (docs/server/machines.md "Token
+ *  usage history"), every kind as today's tokens. */
+export interface UsagePace {
+  /** Today so far. */
+  today: number;
+  /** The days before's average up to this time of day, whole, and in each hour on the clock (24). */
+  usual_by_now: number;
+  usual_day: number;
+  usual_hours: number[];
+  /** Today's and the days before's average after this time of day. */
+  projected: number;
+  days: number;
 }
 
 /** The last `days` days (1–7) by the hour, oldest first, the last the hour under way. */
 export async function fetchUsageHours(days = 7): Promise<UsageHours> {
+  await ensureBrowserTimezoneSynced(); // order the profile zone write before the first hour read (review findings 3/r2-1)
   const res = await api<{ usage: UsageHours }>(`/usage/hours?days=${days}`);
   return res.usage;
 }

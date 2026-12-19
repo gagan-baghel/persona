@@ -41,9 +41,13 @@ function chat(scroll: { top: number; height: number; client: number }) {
 
 describe("where a chat was", () => {
   it("is its end, or the first line still in view and how far under the top it starts", () => {
-    expect(chatPlaceOf(chat({ top: 900, height: 1500, client: 600 }))).toEqual({ end: true, offset: 0 });
-    document.body.innerHTML = "";
-    expect(chatPlaceOf(chat({ top: 300, height: 1500, client: 600 }))).toEqual({ end: false, line: "b", offset: -40 });
+    const scroller = chat({ top: 900, height: 1500, client: 600 });
+    for (const gap of [0, 9, 120]) {
+      scroller.scrollTop = 900 - gap;
+      expect(chatPlaceOf(scroller)).toEqual({ end: true, offset: 0 });
+    }
+    scroller.scrollTop = 779;
+    expect(chatPlaceOf(scroller)).toEqual({ end: false, line: "b", offset: -40 });
   });
 
   it("reads only what a hand-off wrote, and is dropped once used", () => {
@@ -236,16 +240,27 @@ describe("the main conversation's page, set to Full page (#13164)", () => {
     expect(history.length).toBe(before + 2);
     expect(at()).toBe("/s/m1/s1");
     expect(handoffFrom()).toEqual({ path: "/" });
-    // kept while another place is in front: picked again from there, it opens again
-    navigate({ name: "todos" });
-    expect(pickMainChat(false)).toBe(true);
-    expect(at()).toBe("/s/m1/s1");
     await back();
     expect(at()).toBe("/");
     expect(chatPlaceIn()).toEqual({ end: false, line: "b", offset: -40 });
     // Back to the conversation drops it: Main Chat from another place is the bare conversation again
     navigate({ name: "inbox" });
     expect(pickMainChat(false)).toBe(false);
+  });
+
+  it("reopens the kept page again without copying a saved reading position to another history entry", async () => {
+    setAgentOpenMode("page");
+    history.replaceState(null, "", "/");
+    chat({ top: 300, height: 1500, client: 600 });
+    openAgent("m1", "s1");
+    navigate({ name: "inbox" });
+    expect(pickMainChat(false)).toBe(true);
+    navigate({ name: "todos" });
+    expect(pickMainChat(false)).toBe(true);
+    expect(at()).toBe("/s/m1/s1");
+    await back();
+    expect(at()).toBe("/");
+    expect(chatPlaceIn()).toBeUndefined();
   });
 
   it("is dropped when Main Chat is picked while the conversation or its page is in front", () => {
@@ -255,6 +270,19 @@ describe("the main conversation's page, set to Full page (#13164)", () => {
     expect(at()).toBe("/todos?id=t1");
     // its page in front: the row goes to the bare conversation (a pop to its root)
     expect(pickMainChat(true)).toBe(false);
+    navigate({ name: "inbox" });
+    expect(pickMainChat(false)).toBe(false);
+  });
+
+  it("offers the saved line when Main Chat is picked from its open page", () => {
+    setAgentOpenMode("page");
+    history.replaceState(null, "", "/");
+    chat({ top: 300, height: 1500, client: 600 });
+    openAgent("m1", "s1");
+    expect(pickMainChat(true)).toBe(true);
+    expect(at()).toBe("/");
+    expect(chatPlaceIn()).toEqual({ end: false, line: "b", offset: -40 });
+    dropChatPlace();
     navigate({ name: "inbox" });
     expect(pickMainChat(false)).toBe(false);
   });
@@ -326,16 +354,26 @@ describe("where a task opens", () => {
   const with_ = (t: Todo): State => ({ ...getState(), todos: [t] });
 
   it("is its most pressing Agent's page, else the to-do's page", () => {
-    expect(taskRoute("t1", with_(todo([{ machine_id: "m1", session_id: "s1", linked_at: at }])))).toEqual({ name: "session", mid: "m1", sid: "s1" });
-    expect(taskRoute("t1", with_(todo([{ machine_id: "m1", session_id: "s1", linked_at: at, released_at: at }])))).toEqual({ name: "todos", id: "t1" });
-    expect(taskRoute("t1", with_(todo([])))).toEqual({ name: "todos", id: "t1" });
-    expect(taskRoute("t1", with_(todo([{ machine_id: "m1", session_id: "s1", linked_at: at, start_error: "launcher missing" }])))).toEqual({ name: "todos", id: "t1" });
+    expect(taskRoute("t1", undefined, with_(todo([{ machine_id: "m1", session_id: "s1", linked_at: at }])))).toEqual({ name: "session", mid: "m1", sid: "s1" });
+    expect(taskRoute("t1", undefined, with_(todo([{ machine_id: "m1", session_id: "s1", linked_at: at, released_at: at }])))).toEqual({ name: "todos", id: "t1" });
+    expect(taskRoute("t1", undefined, with_(todo([])))).toEqual({ name: "todos", id: "t1" });
+    expect(taskRoute("t1", undefined, with_(todo([{ machine_id: "m1", session_id: "s1", linked_at: at, start_error: "launcher missing" }])))).toEqual({ name: "todos", id: "t1" });
+    expect(taskRoute("t1", undefined, with_({ ...todo([{ machine_id: "m1", session_id: "s1", linked_at: at, dismissed_at: at }]), manager: "mgr-b" }))).toEqual({ name: "todos", id: "t1", manager: "mgr-b" });
     expect(taskRoute("unknown")).toEqual({ name: "todos", id: "unknown" });
+  });
+
+  it("scopes duplicate ids to the card's manager and never falls back to another assistant's worker", () => {
+    const first = { ...todo([{ machine_id: "m-a", session_id: "s-a", linked_at: at }]), manager: "mgr-a" };
+    const second = { ...todo([{ machine_id: "m-b", session_id: "s-b", linked_at: at }]), manager: "mgr-b" };
+    const s = { ...getState(), todos: [first, second] };
+    expect(taskRoute("t1", "mgr-b", s)).toEqual({ name: "session", mid: "m-b", sid: "s-b" });
+    expect(taskRoute("t1", "mgr-b", { ...s, todos: [first] })).toEqual({ name: "todos", id: "t1", manager: "mgr-b" });
+    expect(panelIn({ sidePanel: { kind: "task", todo: "t1", manager: "mgr-b" } })).toEqual({ kind: "task", todo: "t1", manager: "mgr-b" });
   });
 
   it("opens an owner verification on the task page and returns there from the raw worker", async () => {
     const verifying = { ...todo([{ machine_id: "m1", session_id: "s1", linked_at: at }]), supervision: { supervisor: "owner", state: "user_check" as const } };
-    const report = taskRoute("t1", with_(verifying));
+    const report = taskRoute("t1", undefined, with_(verifying));
     expect(report).toEqual({ name: "todos", id: "t1" });
     leaveChat(report);
     openFromPage({ name: "session", mid: "m1", sid: "s1" });
@@ -360,6 +398,8 @@ describe("where it opens (#5424)", () => {
     expect(agentOpenMode()).toBe("panel");
     openTask("t1");
     expect(getPanel()).toEqual({ kind: "task", todo: "t1" });
+    openTask("t1", "mgr-b");
+    expect(getPanel()).toEqual({ kind: "task", todo: "t1", manager: "mgr-b" });
     openAgent("m1", "s1");
     expect(getPanel()).toEqual({ kind: "agent", mid: "m1", sid: "s1" });
     expect(location.pathname).toBe("/persona");

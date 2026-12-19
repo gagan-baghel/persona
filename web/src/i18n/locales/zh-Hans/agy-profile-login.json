@@ -1,0 +1,14 @@
+{
+  "identify": "为 {machine} 的 Antigravity 添加独立账号",
+  "isolation": "使用独立凭据目录，不污染本机 Keychain",
+  "sign_in": "第 2 步，共 3 步 · 在电脑上登录",
+  "verify": "第 3 步，共 3 步 · 账号已验证",
+  "run_command": "请在所选电脑的终端运行此命令。",
+  "headless": "不使用浏览器登录",
+  "copy": "复制命令",
+  "copied": "已复制登录命令。",
+  "ready": "{launcher} 已登录，可以使用。",
+  "done": "完成",
+  "next": "继续登录",
+  "missing_profile": "电脑未返回新账号。"
+}

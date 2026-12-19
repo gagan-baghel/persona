@@ -80,14 +80,22 @@ describe("independent native boundary regressions", () => {
     await act(async () => range.dispatchEvent(new Event("pointerup", { bubbles: true })));
     expect(events(sent)).toHaveLength(0);
   });
-  it("reconciles changed canonical field and composer values without clearing unrelated drafts", async () => {
-    await mount(tree([{ type: "field", key: "field", kind: "text", name: "name", label: "Name", value: "before" }, { type: "composer", key: "composer", name: "body", value: "before", buttons: [{ title: "Send", action: { id: "send" } }] }]));
-    await type(host.querySelector("input")!, "local name"); await type(host.querySelector("textarea")!, "local body");
-    await replace("field", { type: "field", key: "field", kind: "text", name: "name", label: "Name", value: "after" });
-    expect(host.querySelector<HTMLInputElement>("input")!.value).toBe("after");
-    expect(host.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("local body");
-    await replace("composer", { type: "composer", key: "composer", name: "body", value: "", buttons: [{ title: "Send", action: { id: "send" } }] });
-    expect(host.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("");
+  // Since #30614 a changed canonical value no longer replaces what the person has typed there (an accepted submit
+  // retires the draft instead, extension-ui-stream.test.ts); it still reaches a control nobody edited.
+  it("reconciles changed canonical field and composer values without clearing unrelated or edited drafts", async () => {
+    const field = (value: string): Component => ({ type: "field", key: "field", kind: "text", name: "name", label: "Name", value });
+    const composer = (value: string): Component => ({ type: "composer", key: "composer", name: "body", value, buttons: [{ title: "Send", action: { id: "send" } }] });
+    await mount(tree([field("before"), composer("before")]));
+    const input = () => host.querySelector<HTMLInputElement>("input")!, box = () => host.querySelector<HTMLTextAreaElement>("textarea")!;
+    await type(box(), "local body");
+    await replace("field", field("after"));
+    expect(input().value).toBe("after");
+    expect(box().value).toBe("local body");
+    await type(input(), "local name");
+    await replace("field", field("changed remotely"));
+    await replace("composer", composer(""));
+    expect(input().value).toBe("local name");
+    expect(box().value).toBe("local body");
   });
   it("can pick and cancel inline comments after a same-key diff revision replacement", async () => {
     const diff = (revision: string): Component => ({ type: "diff", key: "diff", path: "a.txt", revision, comment: { id: "comment" }, hunks: [{ old_start: 1, new_start: 1, lines: ["+line"] }] });

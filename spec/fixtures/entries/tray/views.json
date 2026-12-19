@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "a_whole_tray",
+      "description": "One conversation's tray as the manager sends it: In progress counts the trip's group once and the Agent opened by hand once, lists a step nobody started without counting it, and folds a stale task; Parked folds a step under its parent; Finished counts only the row nobody opened.",
+      "view": {
+        "epoch": "b7e1c2a9",
+        "rev": 3,
+        "as_of": 1796000000000,
+        "entries": {
+          "running": {
+            "n": 2,
+            "rows": [
+              {"key": "task:t-hotel", "root": "task:t-trip"},
+              {"key": "task:t-trip"},
+              {"key": "task:t-visa", "root": "task:t-trip", "uncounted": true},
+              {"key": "agent:mac/s-free"}
+            ],
+            "shelved": [{"key": "task:t-old"}]
+          },
+          "verify": {"n": 0},
+          "parked": {
+            "n": 1,
+            "rows": [
+              {"key": "task:t-partner"},
+              {"key": "task:t-client", "root": "task:t-partner"}
+            ]
+          },
+          "review": {"n": 1, "rows": [{"key": "task:t-review"}]},
+          "finished": {
+            "n": 1,
+            "rows": [
+              {"key": "task:t-done", "fresh": true},
+              {"key": "task:t-seen"}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "an_entry_past_its_bound",
+      "description": "An entry lists at most 200 rows and 200 shelved rows; more counts the rest, and n still counts them (abridged here).",
+      "view": {
+        "epoch": "b7e1c2a9",
+        "rev": 4,
+        "as_of": 1796000060000,
+        "entries": {
+          "finished": {"n": 230, "rows": [{"key": "task:t-1", "fresh": true}], "more": 30}
+        }
+      }
+    },
+    {
+      "name": "a_build_that_sorts_nothing_yet",
+      "description": "An entry the manager does not sort is absent, which means unknown, never empty.",
+      "view": {"epoch": "c4d2", "rev": 0, "as_of": 1796000000000, "entries": {}}
+    }
+  ]
+}

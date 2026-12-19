@@ -16,6 +16,7 @@ import { Button, cx, Spinner, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { LarkPeopleMenu, useLarkPeoplePicker } from "../../ui/LarkPeoplePicker";
 import { OutboundSenderPicker, type OutboundSenderSelection } from "../chat/outbound-sender";
+import { INBOX_REPLY_QUOTE } from "./inbox-detail-toolbar-placements";
 
 export interface LarkReplyTarget {
   id: string;
@@ -298,7 +299,7 @@ export const LarkComposer = forwardRef<LarkComposerHandle, LarkComposerProps>(fu
       }}
     >
       {dragging && !attachmentsBlockedBySender && (
-        <div className="pointer-events-none absolute inset-1 z-10 flex items-center justify-center rounded-[10px] border-2 border-dashed border-accent bg-accent-tint/70 text-[12.5px] font-medium text-accent-ink">
+        <div className="pointer-events-none absolute inset-1 z-10 flex items-center justify-center rounded-[10px] border-2 border-dashed border-accent bg-accent-tint/70 text-tree-row font-medium text-accent-ink">
           {t("inbox-larkcomposer.drop")}
         </div>
       )}
@@ -309,12 +310,13 @@ export const LarkComposer = forwardRef<LarkComposerHandle, LarkComposerProps>(fu
           </div>
         )}
         {replyTo && (
-          <div className="mb-2 flex items-center justify-between rounded-[8px] bg-field/60 px-3 py-1.5 text-[12px] text-ink-2">
+          <div data-ui-placement={INBOX_REPLY_QUOTE} className="mb-2 flex items-center justify-between rounded-[8px] bg-field/60 px-3 py-1.5 text-label text-ink-2">
             <div className="flex min-w-0 items-center gap-1.5">
               <Icon name="quote" size={12} className="shrink-0 text-accent-ink" />
               <span className="shrink-0 font-medium text-ink">{t("inbox-larkthread.quoted_sender", { name: replyTo.sender_name ?? "" })}</span>
               <span className="truncate text-ink-3">{replyTo.text || t("inbox-larkthread.quoted_message")}</span>
             </div>
+            {/* clears the active reply quote in the Lark composer */}
             <button
               type="button"
               onClick={onClearReply}
@@ -341,7 +343,7 @@ export const LarkComposer = forwardRef<LarkComposerHandle, LarkComposerProps>(fu
             {t("inbox-larkcomposer.attachments_native_only")}
           </div>
         )}
-        <div className="relative flex items-end gap-2">
+        <div className="relative flex items-end gap-2" data-ui-protected="true" data-inbox-reply-delivery>
           {group && <LarkPeopleMenu picker={people} account={account} label={t("inbox-larkthread.mention_label")} />}
           {canAttach && (
             <>
@@ -355,6 +357,7 @@ export const LarkComposer = forwardRef<LarkComposerHandle, LarkComposerProps>(fu
                   e.target.value = "";
                 }}
               />
+              {/* module-owned Lark reply attachment control (pending in module phase) */}
               <button
                 type="button"
                 onClick={() => picker.current?.click()}
@@ -390,10 +393,11 @@ export const LarkComposer = forwardRef<LarkComposerHandle, LarkComposerProps>(fu
             aria-label={t("inbox-larkcomposer.message")}
             rows={1}
             className={cx(
-              "max-h-[120px] flex-1 resize-none rounded-[10px] border border-line bg-field px-3 py-1.5 text-[13px] leading-relaxed text-ink placeholder:truncate placeholder:text-ink-3 focus:border-accent focus:outline-none",
+              "max-h-[120px] flex-1 resize-none rounded-[10px] border border-line bg-field px-3 py-1.5 text-meta leading-relaxed text-ink placeholder:truncate placeholder:text-ink-3 focus:border-accent focus:outline-none",
               compact ? "min-h-[32px]" : "min-h-[36px]",
             )}
           />
+          {/* host-protected core Lark reply send action (core/inbox.reply-delivery) */}
           <Button
             tone="accent"
             busy={sending}

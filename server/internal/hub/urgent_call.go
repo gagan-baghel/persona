@@ -16,21 +16,21 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/relayproto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // Urgent calls (docs/assistant/urgent-call.md): a manager decides a matter may ring the owner's phone and asks the
-// hub (call.ring); the hub only delivers the ring, a VoIP push to every phone that registered a PushKit token. The
-// phone opens it, reports the call and asks the manager for the matter. The hub keeps no state about calls.
+// hub (call.ring); the hub only delivers the ring, a VoIP push to every phone that registered a PushKit token, and,
+// when the manager says the computers ring too, to the computers that ring (urgent_call_web.go). The phone opens it,
+// reports the call and asks the manager for the matter. The hub keeps no state about calls.
 
 func init() {
 	handleTypedBus(assistantwire.CallRingMethod, assistantwire.MethodCallRing+": ", func(h *Hub, ctx context.Context, c *busConn, p assistantwire.CallRingRequest) (assistantwire.CallRingResult, error) {
 		if p.Call.ID == "" || p.Call.Title == "" {
 			return assistantwire.CallRingResult{}, &rpc.Error{Code: bus.CodeInvalidParams, Message: assistantwire.MethodCallRing + ": id and title are required"}
 		}
-		return h.push.ringCall(ctx, c.managerID(), p.Call), nil
+		return h.ringCall(ctx, c.managerID(), p.Call), nil
 	})
 	// A manager's tools changed (urgent_call comes with its switch): asked for again, so the conversations it starts
 	// from now on list them.
@@ -66,9 +66,9 @@ func (p *Pusher) callRouteOf(d Device) pushRoute {
 	switch {
 	case d.VoIPToken == "":
 		return pushRoute{Route: pushNone, Reason: pushNoToken}
-	case p.direct != nil && p.callable(d):
+	case p.directFor(d) && p.callable(d):
 		return pushRoute{Route: pushDirect}
-	case p.direct != nil:
+	case p.directFor(d):
 		return pushRoute{Route: pushNone, Reason: pushNoKey} // office network mode: a phone without a push key is not rung
 	case p.callable(d):
 		return pushRoute{Route: pushRelay}
@@ -96,7 +96,7 @@ func (p *Pusher) callable(d Device) bool {
 	if d.VoIPToken == "" {
 		return false
 	}
-	if p.direct != nil {
+	if p.directFor(d) {
 		return !p.privateOnly || d.PushKey != "" // office network mode rings only sealed
 	}
 	return p.relayed(d) && d.VoIPGrant != ""
@@ -105,21 +105,10 @@ func (p *Pusher) callable(d Device) bool {
 // pushTypeVoIP is the APNs push type of a ring (an APNs header, not a message the apps get).
 const pushTypeVoIP = "voip"
 
-// voipTokenPattern is what a PushKit token looks like (hex, as the relay checks it).
-var voipTokenPattern = lazyre.New(`^[0-9a-fA-F]{32,400}$`)
-
 // cleanVoIP is register's check of what the phone said about calls: a token that is not one is dropped with its
 // grant, a grant clears the error, and the error is clipped as relay_error is.
 func cleanVoIP(d *Device) {
-	if d.VoIPToken != "" && !voipTokenPattern.MatchString(d.VoIPToken) {
-		d.VoIPToken, d.VoIPGrant = "", ""
-	}
-	if d.VoIPToken == "" {
-		d.VoIPGrant = ""
-	}
-	if d.VoIPGrant != "" {
-		d.VoIPError = ""
-	}
+	d.VoIPToken, d.VoIPGrant, d.VoIPError = relayproto.CleanVoIPRegistration(d.VoIPToken, d.VoIPGrant, d.VoIPError)
 	d.VoIPError = clipRelayError(d.VoIPError)
 }
 
@@ -143,9 +132,13 @@ func (p *Pusher) ringCall(ctx context.Context, manager string, call assistantwir
 	if len(phones) == 0 {
 		return assistantwire.CallRingResult{Reason: assistantwire.CallNoPhone}
 	}
-	payload := map[string]any{"urgent_call": map[string]any{
+	ring := map[string]any{
 		"id": call.ID, "title": call.Title, "manager": manager, "conversation_id": call.ConversationID, "attempt": call.Attempt,
-	}}
+	}
+	if call.Kind != "" {
+		ring["kind"] = call.Kind // an app from before #19127 ignores it and shows the call as urgent
+	}
+	payload := map[string]any{"urgent_call": ring}
 	if p.hubID != nil {
 		payload["hub_id"] = p.hubID()
 	}
@@ -179,14 +172,6 @@ func (p *Pusher) ringCall(ctx context.Context, manager string, call assistantwir
 	return assistantwire.CallRingResult{Reason: assistantwire.CallRefused}
 }
 
-// voipTTL is the push's lifetime in seconds: the call's, within what the relay takes.
-func voipTTL(ttl int) int {
-	if ttl <= 0 {
-		return relayproto.DefaultVoIPTTL
-	}
-	return min(ttl, relayproto.MaxVoIPTTL)
-}
-
 // ringOne rings d: sealed to its key through its relay, or with the hub's own key (sealed too when the phone has a key,
 // so the app opens every ring the same way). nil: APNs (or the relay) took it.
 func (p *Pusher) ringOne(d Device, payload map[string]any, call assistantwire.CallRing) error {
@@ -201,7 +186,7 @@ func (p *Pusher) ringOne(d Device, payload map[string]any, call assistantwire.Ca
 	if p.privateOnly && sealed == "" {
 		return errors.New("office network mode rings only a phone with a push key")
 	}
-	if p.direct == nil {
+	if !p.directFor(d) {
 		return p.ringRelay(d, relayproto.PushRequest{Type: pushTypeVoIP, CollapseID: relayCollapseID("call:" + call.ID.String()), Sealed: sealed, TTL: call.TTL})
 	}
 	body, _ := json.Marshal(map[string]any{"e": sealed})
@@ -213,7 +198,7 @@ func (p *Pusher) ringOne(d Device, payload map[string]any, call assistantwire.Ca
 		body, _ = json.Marshal(stamped)
 	}
 	r := apns.Request{Token: d.VoIPToken, Env: d.APNSEnv, Topic: d.Topic, PushType: pushTypeVoIP, Priority: "10",
-		CollapseID: "call:" + call.ID.String(), Expiration: p.now().Add(time.Duration(voipTTL(call.TTL)) * time.Second).Unix(), Body: body}
+		CollapseID: "call:" + call.ID.String(), Expiration: p.now().Add(time.Duration(relayproto.ClampVoIPTTL(call.TTL)) * time.Second).Unix(), Body: body}
 	res, err := p.direct.Send(context.Background(), r)
 	for _, wait := range p.retryWaits {
 		if (err == nil && !directRetryable(res.Status)) || errors.Is(err, apns.ErrInvalidDeviceToken) {

@@ -1,12 +1,12 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -17,135 +17,6 @@ import (
 
 // A todo bound to a chat topic tells it what happens (the lark module's thread_posts.go, #5279): a decision, an Agent's turn
 // ending or needing the user, the todo accepted or closed, in one short line a minute at most. All ids are placeholders.
-
-// fakeClock is the poster's clock and timer: nothing fires until advance runs it, in order.
-type fakeClock struct {
-	mu     sync.Mutex
-	now    time.Time
-	timers []fakeTimer
-}
-
-type fakeTimer struct {
-	at time.Time
-	f  func()
-}
-
-func newFakeClock() *fakeClock { return &fakeClock{now: time.Unix(1_800_000_000, 0)} }
-
-func (c *fakeClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *fakeClock) After(d time.Duration, f func()) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.timers = append(c.timers, fakeTimer{c.now.Add(d), f})
-}
-
-// advance moves the clock by d, running the timers that fall due on the way, each with the clock at its own time.
-func (c *fakeClock) advance(d time.Duration) {
-	c.mu.Lock()
-	target := c.now.Add(d)
-	c.mu.Unlock()
-	for {
-		c.mu.Lock()
-		i := slices.IndexFunc(c.timers, func(t fakeTimer) bool { return !t.at.After(target) })
-		if i < 0 {
-			c.now = target
-			c.mu.Unlock()
-			return
-		}
-		t := c.timers[i]
-		c.timers = slices.Delete(c.timers, i, i+1)
-		if t.at.After(c.now) {
-			c.now = t.at
-		}
-		c.mu.Unlock()
-		t.f()
-	}
-}
-
-func (c *fakeClock) pending() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.timers)
-}
-
-// waitPending waits (real time) for n timers: for the flows that run on goroutines.
-func (c *fakeClock) waitPending(t *testing.T, n int) {
-	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for c.pending() < n {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d timers waiting, want %d", c.pending(), n)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-}
-
-func (c *fakeClock) install(s *Service) { s.tposts.now, s.tposts.after = c.Now, c.After }
-
-const testWeb = "https://hub.example"
-
-// postEnv is a paired bot whose chats include testChat, on the test database, with the poster on a fake clock.
-type postEnv struct {
-	*threadEnv
-	database *db.DB
-	clk      *fakeClock
-	chats    []string
-}
-
-func newPostEnv(t *testing.T) *postEnv {
-	t.Helper()
-	database := todoTestDB(t)
-	e := &postEnv{threadEnv: newThreadEnv(t, database), database: database, clk: newFakeClock(), chats: []string{"oc_private", testChat}}
-	e.f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
-		return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_owner", PairedAt: time.Unix(100, 0), Features: e.features,
-			PublicURL: testWeb, Chats: e.chats, TopicTodoModes: e.topicModes}, nil
-	})
-	e.clk.install(e.s)
-	return e
-}
-
-// bound is a todo bound to a topic of its own (the thread is the todo's; the chat is the test chat), with a message of
-// the topic known to reply to.
-func (e *postEnv) bound(title, thread string) string {
-	e.t.Helper()
-	id := e.create(title).ID
-	seedTopicAnchor(e.t, e.s, e.f, testChat, thread, "om_"+thread)
-	e.must("PUT", "/api/v1/todos/"+id+"/thread", `{"channel":"feishu","chat_id":"`+testChat+`","thread_id":"`+thread+`"}`)
-	return id
-}
-
-func (e *postEnv) decide(id, choice string) {
-	e.t.Helper()
-	e.must("POST", "/api/v1/todos/"+id+"/decisions", fmt.Sprintf(`{"question":"发哪个平台","choice":%q}`, choice))
-}
-
-// posts are the lines the bot said (feishu.text) so far.
-func (e *postEnv) posts() []map[string]any { return topicNotes(e.f) }
-
-func (e *postEnv) onlyPost(t *testing.T) map[string]any {
-	t.Helper()
-	got := e.posts()
-	if len(got) != 1 {
-		t.Fatalf("%d lines said, want 1: %v", len(got), got)
-	}
-	return got[0]
-}
-
-func textOf(p map[string]any) string { s, _ := p["text"].(string); return s }
-
-func mustContain(t *testing.T, what, got string, wants ...string) {
-	t.Helper()
-	for _, w := range wants {
-		if !strings.Contains(got, w) {
-			t.Fatalf("%s missing %q: %q", what, w, got)
-		}
-	}
-}
 
 // 1. A decision noted on a bound todo is said in its topic, with the link back to the todo, a moment later.
 func TestThreadPostsANewDecision(t *testing.T) {

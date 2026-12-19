@@ -3,9 +3,8 @@ import PersonaKit
 import SwiftUI
 import PersonaWire
 
-// The native document reader: Markdown export first (fast, faithful tables and lists); when the owner forbids export,
-// the JSON node tree rendered natively. Around the text: title, where it lives, who edited it, read count, the cached
-// AI summary, the outline, comments and Open in Lark. Base / whiteboard / file links get their own page.
+// The native document reader: Markdown export first through the gateway, with the JSON tree as a fallback.
+// The hub's lark-cli reader provides the JSON tree directly. Base / whiteboard / file links get their own page.
 
 /// What a document read produced.
 enum FeishuDocsContent {
@@ -34,15 +33,15 @@ final class FeishuDocsReaderModel {
     var loading = false
 
     /// `api`: the client of the manager the document is read through (`FeishuDocReader.manager`).
-    func load(url: String, title: String?, api: APIClient?) async {
+    func load(url: String, title: String?, api: APIClient?, docsOnly: Bool = false) async {
         guard let api else { error = String(localized: "Not connected to a hub yet"); return }
         loading = true
         defer { loading = false }
-        async let header: FeishuDocsHeader? = try? api.feishuDocsGet("documents/header", query: ["url": url])
-        async let info: FeishuDocsReaderInfo? = try? api.feishuDocsGet("documents/reader/info", query: ["url": url])
-        async let summary: FeishuDocsAISummary? = try? api.feishuDocsGet("documents/ai-summary", query: ["url": url])
+        async let header: FeishuDocsHeader? = docsOnly ? nil : try? api.feishuDocsGet("documents/header", query: ["url": url])
+        async let info: FeishuDocsReaderInfo? = docsOnly ? nil : try? api.feishuDocsGet("documents/reader/info", query: ["url": url])
+        async let summary: FeishuDocsAISummary? = docsOnly ? nil : try? api.feishuDocsGet("documents/ai-summary", query: ["url": url])
         do {
-            content = try await Self.read(api, url: url, title: title)
+            content = try await Self.read(api, url: url, title: title, docsOnly: docsOnly)
             error = nil
         } catch {
             if let msg = error.feishuDocsMessage { self.error = msg }
@@ -52,13 +51,13 @@ final class FeishuDocsReaderModel {
         self.summary = await summary
     }
 
-    /// Markdown when the owner allows export, else the JSON tree; what neither can show becomes `.unsupported`.
-    static func read(_ api: APIClient, url: String, title: String?) async throws -> FeishuDocsContent {
+    /// The hub's lark-cli reader serves the JSON tree. The gateway tries Markdown before falling back to the tree.
+    private static func read(_ api: APIClient, url: String, title: String?, docsOnly: Bool) async throws -> FeishuDocsContent {
         let kind = FeishuDocsKind.from(url: url)
-        if kind == .bitable {
+        if !docsOnly && kind == .bitable {
             return .unsupported(.init(kind: .bitable, title: title ?? String(localized: "Base"), message: String(localized: "Bases can't be viewed in Persona yet."), file: nil, image: nil))
         }
-        if kind != .file && kind != .whiteboard {
+        if !docsOnly && kind != .file && kind != .whiteboard {
             do {
                 let md: FeishuDocsMarkdownResponse = try await api.feishuDocsGet("documents/read", query: ["url": url, "format": "markdown"])
                 return .markdown(FeishuDocsMarkdownExport.prepare(md.markdown, title: md.title), title: md.title, copy: md.authority?.copy ?? true)
@@ -69,9 +68,10 @@ final class FeishuDocsReaderModel {
         let view: FeishuDocsView
         do {
             view = try await api.feishuDocsGet("documents/read", query: ["url": url, "format": "json"])
-        } catch let e as FeishuDocsFailure where e.code == "DOCUMENT_FORMAT_UNSUPPORTED" || e.status == 422 {
+        } catch let e as FeishuDocsFailure where !docsOnly && (e.code == "DOCUMENT_FORMAT_UNSUPPORTED" || e.status == 422) {
             return .unsupported(.init(kind: kind, title: title ?? kind.label, message: String(localized: "This kind of content can't be viewed in Persona yet."), file: nil, image: nil))
         }
+        if docsOnly { return .tree(view) }
         let name = view.title.isEmpty ? (title ?? kind.label) : view.title
         if view.isBase {
             return .unsupported(.init(kind: .bitable, title: name, message: String(localized: "Bases can't be viewed in Persona yet."), file: nil, image: nil))
@@ -125,7 +125,7 @@ struct FeishuDocReader: View {
                                     .padding(.vertical, Theme.Space.xs)
                                     .id(chunk.id)
                             } else {
-                                Markdown(Links.markdown(chunk.text))
+                                Markdown(SingleTildeEscape.apply(Links.markdown(chunk.text)))
                                     // Inside the theme: an environment set closer to the view wins, and the theme replaces
                                     // the whole of it, paragraph style and all.
                                     .modifier(FeishuDocsMarkdownComments(comment: comment, copyable: copyAllowed))
@@ -146,7 +146,7 @@ struct FeishuDocReader: View {
                     case nil:
                         if let e = model.error {
                             EmptyStateView(symbol: Theme.Icon.missingFile, title: String(localized: "Can't open this doc"), message: e,
-                                           action: (String(localized: "Retry [Components b8784c]"), { Task { await model.load(url: url, title: title, api: api) } }))
+                                           action: (String(localized: "Retry [Components b8784c]"), { Task { await load() } }))
                                 .padding(.top, 60)
                             Button("Open in Lark [Feishu Doc Reader 76d0eb]") { FeishuDocsLinks.openInFeishu(url) }
                                 .lineLimit(1).frame(maxWidth: .infinity)
@@ -171,9 +171,9 @@ struct FeishuDocReader: View {
         .navigationTitle(showTitle ? docTitle : "")
         .navigationBarTitleDisplayMode(.inline)
         .pageToolbar { toolbar }
-        .refreshable { await model.load(url: url, title: title, api: api) }
+        .refreshable { await load() }
         .task {
-            if model.content == nil { await model.load(url: url, title: title, api: api) }
+            if model.content == nil { await load() }
             #if DEBUG
             // Simulator automation: `-openFeishuDocHeading <n>` scrolls to the n-th outline entry, `-showFeishuDocSheet outline|comments` opens a sheet.
             let n = UserDefaults.standard.integer(forKey: "openFeishuDocHeading")
@@ -183,13 +183,13 @@ struct FeishuDocReader: View {
             }
             switch UserDefaults.standard.string(forKey: "showFeishuDocSheet") {
             case "outline": showOutline = true
-            case "comments": showComments = true
+            case "comments" where !docsOnly: showComments = true
             default: break
             }
             #endif
         }
         .environment(\.openURL, OpenURLAction { link in handle(link) })
-        .environment(\.feishuDocsContext, FeishuDocsRenderContext(images: images, selectable: copyAllowed, openImage: { openImage($0, in: images) }, manager: manager))
+        .environment(\.feishuDocsContext, FeishuDocsRenderContext(images: images, selectable: copyAllowed, openImage: { openImage($0, in: images) }, manager: manager, showsMedia: !docsOnly))
         .environment(\.feishuDocComment, comment)
         .sheet(isPresented: $showOutline) {
             FeishuDocsOutlineSheet(items: outline) { item in
@@ -199,17 +199,27 @@ struct FeishuDocReader: View {
             .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showComments) {
-            NavigationStack { FeishuDocsCommentsView(url: url, title: docTitle, manager: manager) }
-                .presentationDetents([.large])
+            if !docsOnly {
+                NavigationStack { FeishuDocsCommentsView(url: url, title: docTitle, manager: manager) }
+                    .presentationDetents([.large])
+            }
         }
         .sheet(item: $passage) { p in
-            NavigationStack { FeishuDocsCommentsView(url: url, title: docTitle, passage: .passage(quote: p.quote, blockID: p.blockID), manager: manager) }
-                .presentationDetents([.large])
+            if !docsOnly {
+                NavigationStack { FeishuDocsCommentsView(url: url, title: docTitle, passage: .passage(quote: p.quote, blockID: p.blockID), manager: manager) }
+                    .presentationDetents([.large])
+            }
         }
-        .fullScreenCover(item: $gallery) { g in ImageViewer(urls: g.urls.map(media), index: g.index) }
+        .background {
+            Color.clear.fullScreenCover(item: $gallery) { g in ImageViewer(urls: g.urls, index: g.index) }
+        }
     }
 
-    private var api: APIClient? { app.api?.manager(manager) }
+    private var docsOnly: Bool { app.larkFeatures.docsOnly }
+
+    private func load() async {
+        await model.load(url: url, title: title, api: app.api?.manager(manager), docsOnly: docsOnly)
+    }
 
     /// A picture's or file's URL as this reader's manager reads it.
     private func media(_ url: String) -> String { LarkMedia.url(url, manager: manager) }
@@ -269,7 +279,7 @@ struct FeishuDocReader: View {
     private var editedLine: String? {
         let when = model.header?.editedAt.flatMap(JSON.parseDate) ?? model.info?.updatedAt.flatMap(JSON.parseDate)
         guard let when else { return nil }
-        let t = FeishuTime.short(when)
+        let t = WhenText.text(of: when)
         let owner = (model.info?.owner ?? treeOwner)?.name
         if let who = model.header?.editorName, !who.isEmpty, who != owner { return String(localized: "Updated by \(who) \(t)") }
         return String(localized: "Updated \(t)")
@@ -292,10 +302,12 @@ struct FeishuDocReader: View {
                     Image(systemName: Theme.Icon.ai).foregroundStyle(LarkColor.hue("purple"))
                     Text("AI Summary").font(Theme.Font.secondaryStrong)
                     Spacer()
-                    Button(summaryExpanded ? String(localized: "Collapse") : String(localized: "Expand")) { withAnimation(Theme.Motion.standard) { summaryExpanded.toggle() } }
-                        .font(Theme.Font.caption).lineLimit(1)
+                    // The summary cut at 96 pt: the shared Full Text fold (3.10.1 `.full`, #23900).
+                    DisclosureButton(kind: .full, open: summaryExpanded, identifier: "feishu.doc.summary.fold") {
+                        withAnimation(Theme.Motion.standard) { summaryExpanded.toggle() }
+                    }
                 }
-                Markdown(Links.markdown(s.summary))
+                Markdown(SingleTildeEscape.apply(Links.markdown(s.summary)))
                     .markdownTheme(.feishuDocsSmall)
                     .frame(maxHeight: summaryExpanded ? nil : 96, alignment: .top)
                     .clipped()
@@ -317,7 +329,7 @@ struct FeishuDocReader: View {
         VStack(spacing: Theme.Space.m) {
             Divider()
             HStack(spacing: Theme.Space.m) {
-                if (model.info?.comments ?? 0) > 0 {
+                if !docsOnly, (model.info?.comments ?? 0) > 0 {
                     Button { showComments = true } label: {
                         Label("\(model.info?.comments ?? 0) comments", systemImage: Theme.Icon.conversation).lineLimit(1)
                     }
@@ -374,10 +386,11 @@ struct FeishuDocReader: View {
     }
 
     private var images: [String] {
+        guard !docsOnly else { return [] }
         switch model.content {
-        case .markdown(let b, _, _): b.images
-        case .tree(let v): FeishuDocsTree.images(v.content)
-        default: []
+        case .markdown(let b, _, _): return b.images
+        case .tree(let v): return FeishuDocsTree.images(v.content)
+        default: return []
         }
     }
 
@@ -390,23 +403,33 @@ struct FeishuDocReader: View {
     }
 
     private func openImage(_ src: String, in list: [String]) {
+        guard !docsOnly, gallery == nil, !showOutline, !showComments, passage == nil else { return }
         let all = list.isEmpty ? [src] : list
-        gallery = FeishuDocsGallery(urls: all, index: all.firstIndex(of: src) ?? 0)
+        gallery = FeishuDocsGallery(urls: all.map(media), index: all.firstIndex(of: src) ?? 0)
     }
 
     /// Mentions open the profile card, Feishu doc links the native reader, the rest the system.
     private func handle(_ link: URL) -> OpenURLAction.Result {
         if link.scheme == feishuDocsUserScheme, let id = link.host() {
+            guard !docsOnly else { return .discarded }
             let name = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "name" }?.value ?? ""
             open?(.profile(LarkPersonRef(id: id, name: name), manager: manager))
             return .handled
         }
         if link.scheme == nil, link.path.hasPrefix("/messenger/") { return .discarded }
-        if let open, FeishuLinks.isDoc(link) {
-            open(.doc(url: link.absoluteString, title: nil, manager: manager))
+        if let open, let route = FeishuLinks.route(link, lark: app.larkFeatures, manager: manager), case .doc = route {
+            open(route)
             return .handled
         }
         return .systemAction
+    }
+
+    private var showsCommentsButton: Bool {
+        if docsOnly { return false }
+        switch model.content {
+        case .markdown, .tree: return true
+        default: return false
+        }
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
@@ -414,7 +437,7 @@ struct FeishuDocReader: View {
             if !outline.isEmpty {
                 Button { showOutline = true } label: { Label("Folder [Task Views 52daa7]", systemImage: "list.bullet.indent") }
             }
-            if model.content != nil, case .unsupported = model.content {} else if model.content != nil {
+            if showsCommentsButton {
                 Button { showComments = true } label: {
                     Image(systemName: Theme.Icon.conversation)
                         .overlay(alignment: .topTrailing) {
@@ -430,11 +453,12 @@ struct FeishuDocReader: View {
                         }
                 }
                 .accessibilityLabel("Comments")
+                .accessibilityIdentifier("feishu.doc.comments")
             }
             Menu {
                 FeishuDocsLinkMenu(url: url)
                 Divider()
-                Button { Task { await model.load(url: url, title: title, api: api) } } label: { Label("Refresh", systemImage: Theme.Icon.retry) }
+                Button { Task { await load() } } label: { Label("Refresh", systemImage: Theme.Icon.retry) }
             } label: { Image(systemName: Theme.Icon.more) }
             .accessibilityLabel("More")
         }

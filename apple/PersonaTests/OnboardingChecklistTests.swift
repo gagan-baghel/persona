@@ -7,8 +7,26 @@ import PersonaWire
 /// first screen's getting-started link.
 @MainActor
 struct OnboardingChecklistTests {
+    private static let configured = #"""
+    {"mode":"full","steps":[{"id":"computer","state":"ok"},{"id":"claude","state":"skipped"},{"id":"model","state":"ok"},{"id":"first_message","state":"ok"}]}
+    """#
+    private static let computerOffline = #"""
+    {"mode":"setup","steps":[{"id":"computer","state":"problem","code":"node_unreachable"},{"id":"claude","state":"skipped"},{"id":"model","state":"ok"},{"id":"first_message","state":"ok"}]}
+    """#
+    private static let readinessPath = "/api/v1/assistant/readiness"
+
     private func readiness(_ json: String) throws -> AssistantReadiness {
         try JSON.decoder.decode(AssistantReadiness.self, from: Data(json.utf8))
+    }
+
+    private func pairedApp(_ hub: FakeHub = FakeHub(), features: [String] = [AssistantReadiness.feature]) throws -> AppModel {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let registry = HubRegistry(hubs: [PairedHub(config: hub.client.config)])
+        let model = AppModel(stateFolder: folder, readHubRegistry: { .registry(registry) })
+        let link = try #require(model.hub)
+        link.transportForTests = hub.client.transport
+        link.received(HubHello(features: features))
+        return model
     }
 
     @Test func rowsFollowTheReadiness() throws {
@@ -89,17 +107,62 @@ struct OnboardingChecklistTests {
         #expect(body["dismissed"] == .bool(true) && m.current?.dismissed == true)
     }
 
-    @Test func theChecklistShowsOnlyAfterPairingOnAReadinessHub() throws {
-        let model = AppModel.shared
-        let was = (model.checklistPending, model.readiness.current)
-        defer { model.checklistPending = was.0; model.readiness.reset(was.1) }
-        model.readiness.reset(try readiness(#"{"mode":"setup","steps":[],"dismissed":false}"#))
-        model.checklistPending = false
-        #expect(!model.showsChecklist)
+    @Test func pairingSkipsAConfiguredHubAndSettlesBeforeAnyReadinessDip() async throws {
+        let hub = FakeHub()
+        hub.on("GET", Self.readinessPath, json: Self.configured)
+        let model = try pairedApp(hub)
         model.checklistPending = true
-        // shown only where the hub says it has readiness (features); a put-off one never comes back by itself
-        #expect(model.showsChecklist == model.hubFeatures.contains(AssistantReadiness.feature))
+        #expect(model.checklistPending && !model.showsChecklist)
+
+        await model.refreshReadiness()
+        #expect(hub.sent("GET", Self.readinessPath).count == 1)
+        #expect(OnboardingChecklistModel.allDone(model.readiness.current))
+        #expect(!model.showsChecklist && !model.checklistPending)
+
+        hub.on("GET", Self.readinessPath, json: Self.computerOffline)
+        await model.refreshReadiness()
+        #expect(model.readiness.current?.step("computer")?.state == "problem")
+        #expect(!model.showsChecklist && !model.checklistPending)
+    }
+
+    @Test func seededCompleteReadinessSkipsTheChecklist() throws {
+        let model = try pairedApp()
+        model.checklistPending = true
+        model.readiness.reset(try readiness(Self.configured))
+        #expect(!model.showsChecklist)
+    }
+
+    @Test func anOpenedChecklistStaysVisibleThroughCompletionUntilClosed() throws {
+        let model = try pairedApp()
+        let incomplete = try readiness(Self.computerOffline)
+        model.readiness.reset(incomplete)
+        #expect(!model.showsChecklist)
+
+        model.checklistPending = true
+        model.readiness.reset(incomplete)
+        #expect(model.showsChecklist)
+
+        model.readiness.reset(try readiness(Self.configured))
+        #expect(model.showsChecklist && model.checklistPending)
+
+        model.checklistPending = false
+        model.readiness.reset(incomplete)
+        #expect(!model.showsChecklist && !model.checklistPending)
+    }
+
+    @Test func hubDismissalSettlesTheChecklist() throws {
+        let model = try pairedApp()
+        model.checklistPending = true
         model.readiness.reset(try readiness(#"{"mode":"setup","steps":[],"dismissed":true}"#))
+        #expect(!model.showsChecklist && !model.checklistPending)
+        model.readiness.reset(try readiness(Self.computerOffline))
+        #expect(!model.showsChecklist)
+    }
+
+    @Test func theChecklistRequiresTheReadinessFeature() throws {
+        let model = try pairedApp(features: [])
+        model.checklistPending = true
+        model.readiness.reset(try readiness(Self.computerOffline))
         #expect(!model.showsChecklist)
     }
 

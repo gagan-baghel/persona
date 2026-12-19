@@ -62,7 +62,8 @@ def fresh(browser, port, viewport, scheme="light", touch=False, reduced=False):
         is_mobile=touch,
         permissions=["clipboard-read", "clipboard-write"],
     )
-    ctx.add_init_script(f"localStorage.setItem('persona.token', 'mock'); localStorage.setItem('persona.theme', {scheme!r})")
+    # This check reads xterm's DOM rows.
+    ctx.add_init_script(f"localStorage.setItem('persona.terminal.webgl', '0'); localStorage.setItem('persona.token', 'mock'); localStorage.setItem('persona.theme', {scheme!r})")
     page = ctx.new_page()
     page.set_default_timeout(10000)
     return ctx, page

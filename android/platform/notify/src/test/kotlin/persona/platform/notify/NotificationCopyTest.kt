@@ -130,6 +130,14 @@ class NotificationCopyTest {
     @Test fun requestNotificationsInEnglish() {
         assertEquals("Wants to use github · create issue: Fix login", requestCopy(context, mcpPermission).first)
         assertEquals("MCP form: Pick a repository", requestCopy(context, form).first)
+        val globPermission = Interaction("g", kind = "permission", toolName = "Bash", summary = "find . -not -path '*/.*'")
+        assertEquals("Wants to use Bash: find . -not -path '*/.*'", requestCopy(context, globPermission).first)
+        val screenPrompt = Interaction(
+            "sc",
+            kind = "screen",
+            dialog = persona.core.contracts.ScreenDialog(question = "Run `ls *.go`?"),
+        )
+        assertEquals("Run `ls *.go`?", requestCopy(context, screenPrompt).first)
     }
 
     @Config(sdk = [35], qualifiers = "ja")

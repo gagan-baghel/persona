@@ -2,6 +2,7 @@ import { extensionEnv, hubEnv } from './compat.js';
 import { ExactJSON } from './exact-json.ts';
 export { ExactJSON, JSONIntegerError } from './exact-json.ts';
 export { ExtensionStorage, storageBytes, storageValue } from './storage.ts';
+export { Secrets } from './secrets.ts';
 // Persona extension SDK for TypeScript (docs/extensions/extensions.md "Writing extensions: SDK, templates and command line"): an extension program's side of
 // the process protocol, for Bun. Build the program with `bun build --compile` into one executable per platform:
 // the package holds only that, and the hub needs no runtime.
@@ -14,7 +15,7 @@ import { PageBridge, isComponentPage, componentSnapshot, type ComponentPage } fr
 export { componentPage } from "./page-bridge.ts";
 
 export type * from "./wire.ts";
-export { COMPONENT_TYPES, ERROR_CODES, TONES } from "./wire.ts";
+export { COMPONENT_TYPES, ERROR_CODES, TONES, usageMachineID } from "./wire.ts";
 
 /** The version of the process protocol this SDK speaks. */
 export const PROTOCOL = 1;
@@ -63,11 +64,14 @@ export function withExactParams(handler: ExactHandler): Handler {
 }
 
 
+export type UIActionResult = wire.ActionResult & wire.UIBundleActionResult;
+
 /** One ui contribution: what it draws, and what its buttons do. */
 export interface Page {
   render(req: UIRequest): wire.View | Promise<wire.View>;
   /** Nothing (or an empty result) draws the page again, with req.state as the action left it. */
-  action?(req: UIRequest): wire.ActionResult | void | Promise<wire.ActionResult | void>;
+  action?(req: UIRequest): UIActionResult | void | Promise<UIActionResult | void>;
+  query?(req: QueryRequest): wire.UIQueryResult | Promise<wire.UIQueryResult>;
   /** Serves a picture the page drew by ref (UI version 6: an image's src, a row's thumbnail or avatar, a tile's
    * image), fetched by the hub for the apps: image() makes the answer. Absent answers unknown_method. */
   image?(req: ImageRequest): wire.UIImage | Promise<wire.UIImage>;
@@ -80,6 +84,10 @@ export interface UIRequest extends wire.UIParams {
   transport?: "snapshot" | "stream";
   /** Mounted root factory lifetime; disposal or suspension aborts pending preparation. */
   signal?: AbortSignal;
+}
+
+export interface QueryRequest extends wire.UIQueryParams {
+  hub: Hub;
 }
 
 /** A ui.image: the ref, the contribution that drew it, the pixel width the app wants (0: any), and the hub to call. */
@@ -115,6 +123,13 @@ export interface Program {
   shortcuts?: Record<string, (req: ShortcutRequest) => wire.ShortcutResult | void | Promise<wire.ShortcutResult | void>>;
   /** Collect plain text for the owner's local date, keyed by manifest contribution ID. */
   routineFacts?: Record<string, (req: wire.RoutineFactsParams) => wire.RoutineFactsResult | Promise<wire.RoutineFactsResult>>;
+  /** Run one scheduled job occurrence by manifest contribution ID (schedule.run, #13402); the request carries the hub for calls back. */
+  schedules?: Record<string, (req: wire.ScheduleRunParams & { hub: Hub }) => wire.ScheduleRunResult | Promise<wire.ScheduleRunResult>>;
+  /** Inbox scopes by manifest contribution ID: the scopes offered now, and the connector channels one covers. */
+  inboxScopes?: Record<string, {
+    list(req: wire.InboxScopeListParams): wire.InboxScopeListResult | Promise<wire.InboxScopeListResult>;
+    channels(req: wire.InboxScopeChannelsParams): wire.InboxScopeChannelsResult | Promise<wire.InboxScopeChannelsResult>;
+  }>;
   /** If set, served on the hub's socket (runtime.http in the manifest) by main(). */
   fetch?(req: Request): Response | Promise<Response>;
 }
@@ -182,7 +197,7 @@ export const encodeState = (v: unknown) => JSON.stringify(v);
 export const image = (mime: string, bytes: Uint8Array, maxAge = 60): wire.UIImage => ({
   mime: mime || imageType(bytes),
   data: imageBase64(bytes),
-  max_age: Math.min(Math.max(maxAge, 0), 86400),
+  max_age: Number.isFinite(maxAge) ? Math.min(Math.max(Math.trunc(maxAge), 0), 86400) : 0,
 });
 
 function imageBase64(bytes: Uint8Array): string {
@@ -201,6 +216,17 @@ function imageType(bytes: Uint8Array): string {
   return "application/octet-stream";
 }
 
+function validCalendarDate(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1) return false;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  d.setUTCFullYear(year);
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+}
+
+function validClockTime(hour: number, minute: number): boolean {
+  return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59;
+}
+
 /** Readers for what an action carries (req.values) as UI version 6 writes it: a switch "true"/"false", a slider's or a
  * stepper's number, a date YYYY-MM-DD, a time HH:MM, a datetime YYYY-MM-DDTHH:MM (the user's wall clock; req.tz is
  * their zone), a multichoice a JSON array. The hub turns what an older app sends into the same. */
@@ -217,21 +243,32 @@ export const values = {
   },
   /** A date field's calendar day (YYYY-MM-DD). */
   date(req: UIRequest, name: string): { year: number; month: number; day: number } {
-    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(req.values?.[name] ?? "");
-    if (!m) throw new Error(`${name}: a date YYYY-MM-DD, not ${JSON.stringify(req.values?.[name])}`);
-    return { year: +m[1], month: +m[2], day: +m[3] };
+    const raw = req.values?.[name];
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw?.trim() ?? "");
+    if (!m) throw new Error(`${name}: a date YYYY-MM-DD, not ${JSON.stringify(raw)}`);
+    const year = +m[1], month = +m[2], day = +m[3];
+    if (!validCalendarDate(year, month, day)) throw new Error(`${name}: a date YYYY-MM-DD, not ${JSON.stringify(raw)}`);
+    return { year, month, day };
   },
   /** A time field's hour and minute (HH:MM, 24 hours). */
   time(req: UIRequest, name: string): { hour: number; minute: number } {
-    const m = /^(\d{2}):(\d{2})$/.exec(req.values?.[name] ?? "");
-    if (!m) throw new Error(`${name}: a time HH:MM, not ${JSON.stringify(req.values?.[name])}`);
-    return { hour: +m[1], minute: +m[2] };
+    const raw = req.values?.[name];
+    const m = /^(\d{2}):(\d{2})$/.exec(raw?.trim() ?? "");
+    if (!m) throw new Error(`${name}: a time HH:MM, not ${JSON.stringify(raw)}`);
+    const hour = +m[1], minute = +m[2];
+    if (!validClockTime(hour, minute)) throw new Error(`${name}: a time HH:MM, not ${JSON.stringify(raw)}`);
+    return { hour, minute };
   },
   /** A datetime field's wall clock (YYYY-MM-DDTHH:MM) in the user's zone (req.tz). */
   datetime(req: UIRequest, name: string): { year: number; month: number; day: number; hour: number; minute: number } {
-    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(req.values?.[name] ?? "");
-    if (!m) throw new Error(`${name}: a datetime YYYY-MM-DDTHH:MM, not ${JSON.stringify(req.values?.[name])}`);
-    return { year: +m[1], month: +m[2], day: +m[3], hour: +m[4], minute: +m[5] };
+    const raw = req.values?.[name];
+    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(raw?.trim() ?? "");
+    if (!m) throw new Error(`${name}: a datetime YYYY-MM-DDTHH:MM, not ${JSON.stringify(raw)}`);
+    const year = +m[1], month = +m[2], day = +m[3], hour = +m[4], minute = +m[5];
+    if (!validCalendarDate(year, month, day) || !validClockTime(hour, minute)) {
+      throw new Error(`${name}: a datetime YYYY-MM-DDTHH:MM, not ${JSON.stringify(raw)}`);
+    }
+    return { year, month, day, hour, minute };
   },
   /** A multichoice's chosen values; [] when it is empty or not a JSON array of strings. */
   multi(req: UIRequest, name: string): string[] {
@@ -275,10 +312,29 @@ export class Hub {
   call<T = unknown>(method: string, params: unknown = {}): Promise<T> {
     if (this.closed) return Promise.reject(new ExtError("the hub has gone"));
     const id = `p${++this.next}`;
+    let line: string;
+    try {
+      line = JSON.stringify({ id, method, params });
+    } catch (err) {
+      return Promise.reject(err);
+    }
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
-      this.write(JSON.stringify({ id, method, params }));
+      try {
+        this.write(line);
+      } catch (err) {
+        this.pending.delete(id);
+        reject(err);
+      }
     });
+  }
+
+  machineUsageSnapshot(params: wire.MachineUsageParams): Promise<wire.MachineUsageSnapshot> {
+    return this.call<wire.MachineUsageSnapshot>("machines.usage_snapshot", params);
+  }
+
+  runReview(params: wire.ReviewRunParams): Promise<wire.ReviewRunResult> {
+    return this.call<wire.ReviewRunResult>("review.run", params);
   }
 
   /** Sends the hub an event (connector.changed, …). */
@@ -294,6 +350,15 @@ export class Hub {
   /** Tells the apps a ui contribution's data changed ("" is all of this extension's): the pages on screen draw again. */
   invalidate(contribution = "") {
     this.notify("ui.invalidate", contribution ? { contribution } : {});
+  }
+
+  /**
+   * How many long-lived sessions the program serves that the hub cannot see (a media session in another service, for
+   * example; 0 when none). While the last count is above zero, the hub's automatic upgrades and idle stops wait; a count
+   * holds for 30 minutes, so report again well within that while sessions go on. The count ends with the process.
+   */
+  busy(sessions: number) {
+    this.notify("host.busy", { sessions: Math.max(0, Math.floor(sessions) || 0) });
   }
 
   /** @internal */
@@ -366,6 +431,34 @@ export function connect(prog: Program, write: Write) {
   let accepting = true;
   let shuttingDown: Promise<unknown[]> | undefined;
 
+  const own = <T>(record: Record<string, T> | undefined, key: unknown): T | undefined => {
+    if (!record || typeof key !== "string") return undefined;
+    for (let cur: object | null = record; cur && cur !== Object.prototype; cur = Object.getPrototypeOf(cur)) {
+      const desc = Object.getOwnPropertyDescriptor(cur, key);
+      if (!desc) continue;
+      if (cur !== record && key === "constructor" && !desc.enumerable && typeof desc.value === "function"
+          && Object.getOwnPropertyDescriptor(desc.value, "prototype")?.value === cur) continue;
+      return record[key];
+    }
+    return undefined;
+  };
+
+  const ownEntries = <T>(record: Record<string, T> | undefined): [string, T][] => {
+    if (!record) return [];
+    const entries: [string, T][] = [];
+    const seen = new Set<string>();
+    for (let cur: object | null = record; cur && cur !== Object.prototype; cur = Object.getPrototypeOf(cur)) {
+      for (const [key, desc] of Object.entries(Object.getOwnPropertyDescriptors(cur))) {
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (cur !== record && key === "constructor" && !desc.enumerable && typeof desc.value === "function"
+            && Object.getOwnPropertyDescriptor(desc.value, "prototype")?.value === cur) continue;
+        entries.push([key, record[key]]);
+      }
+    }
+    return entries;
+  };
+
   async function request(method: string, params: any, rawFrame: string, signal?: AbortSignal): Promise<unknown> {
     if (method === "initialize") {
       if (params?.protocol !== PROTOCOL) {
@@ -373,20 +466,20 @@ export function connect(prog: Program, write: Write) {
       }
       if (!initialized) {
         const init: Init = { ...params, info: params.extension ?? params.plugin ?? { id: "", version: "" } };
-        initializing ??= Promise.resolve(initializeProgram(prog, init, hub, rawFrame)).then((c) => {
+        const attempt = initializing ??= Promise.resolve(initializeProgram(prog, init, hub, rawFrame)).then((c) => {
           // An empty map says nothing, as in the Go SDK: the answer leaves contributes out (all of it).
           contributes = c && Object.keys(c).length > 0 ? c : undefined;
           initialized = true;
         });
         try {
-          await initializing;
+          await attempt;
         } catch (e) {
-          initializing = undefined;
+          if (initializing === attempt) initializing = undefined;
           throw e;
         }
       }
       return { protocol: PROTOCOL, id: prog.id, version: prog.version,
-        ...(Object.values(prog.ui ?? {}).some(isComponentPage) ? { ui_page_cancellation: 1 } : {}),
+        ...(ownEntries(prog.ui).some(([, page]) => isComponentPage(page)) ? { ui_page_cancellation: 1 } : {}),
         ...(contributes ? { contributes } : {}) };
     }
     if (method === "manifest") {
@@ -397,13 +490,16 @@ export function connect(prog: Program, write: Write) {
     if (!initialized && initializing) await initializing.catch(() => {});
     if (!initialized) throw new ExtError("not initialized", "not_initialized");
     if (method === "ping") return {};
-    if (method === "ui.page.supported") return { contributions: Object.entries(prog.ui ?? {}).filter(([, page]) => isComponentPage(page)).map(([id]) => id) };
-    if (method.startsWith("ui.page.")) return pageBridge.call(method.slice(8), params ?? {}, signal);
+    if (method === "ui.page.supported") return { contributions: ownEntries(prog.ui).filter(([, page]) => isComponentPage(page)).map(([id]) => id) };
+    if (method.startsWith("ui.page.")) {
+      if (signal?.aborted) throw new Error("page operation canceled");
+      return pageBridge.call(method.slice(8), params ?? {}, signal);
+    }
     const dot = method.indexOf(".");
     if (dot < 0) throw unknownMethod(method);
     const ns = method.slice(0, dot);
     const rest = method.slice(dot + 1);
-    const h = prog.namespaces?.[ns];
+    const h = own(prog.namespaces, ns);
     if (h) {
       if ((h as OptInHandler)[EXACT_PARAMS] === true) {
         const exact = ExactJSON.parse(rawFrame).field("params");
@@ -411,18 +507,36 @@ export function connect(prog: Program, write: Write) {
       }
       return h(rest, params ?? {});
     }
-    if (ns === "ui" && prog.ui) return ui(rest, params ?? {});
+    if (ns === "ui" && prog.ui) {
+      if (rest === "query") return query(params);
+      return ui(rest, params ?? {});
+    }
     if (ns === "shortcut" && prog.shortcuts) {
       if (rest !== "run") throw unknownMethod(method);
-      const run = prog.shortcuts[params?.contribution];
-      if (!run) throw noContribution(params?.contribution);
-      return (await run({ ...params, values: params.values ?? {}, hub })) ?? {};
+      const p = params ?? {};
+      const run = own(prog.shortcuts, p.contribution);
+      if (!run) throw noContribution(String(p.contribution ?? ""));
+      return (await run({ ...p, values: p.values ?? {}, hub })) ?? {};
     }
     if (ns === "routine_facts" && prog.routineFacts) {
       if (rest !== "collect") throw unknownMethod(method);
       const id = params?.contribution;
-      if (typeof id !== "string" || !Object.hasOwn(prog.routineFacts, id)) throw noContribution(id);
-      return prog.routineFacts[id](params);
+      const collect = own(prog.routineFacts, id);
+      if (!collect) throw noContribution(String(id ?? ""));
+      return collect(params);
+    }
+    if (ns === "schedule" && prog.schedules) {
+      if (rest !== "run") throw unknownMethod(method);
+      const p = params ?? {};
+      const run = own(prog.schedules, p.contribution);
+      if (!run) throw noContribution(String(p.contribution ?? ""));
+      return (await run({ ...p, hub })) ?? {};
+    }
+    if (ns === "inbox_scope" && prog.inboxScopes) {
+      if (rest !== "list" && rest !== "channels") throw unknownMethod(method);
+      const id = params?.contribution;
+      if (typeof id !== "string" || !Object.hasOwn(prog.inboxScopes, id)) throw noContribution(id);
+      return prog.inboxScopes[id][rest](params);
     }
     throw unknownMethod(method);
   }
@@ -433,36 +547,58 @@ export function connect(prog: Program, write: Write) {
   const pushes = new Map<string, wire.Push>();
   let pushN = 0;
   const older = (p: wire.UIParams) => p.ui_version > 0 && p.ui_version < 3;
-  function forOlder(v: wire.View | undefined, contribution: string) {
-    const fix = (a?: wire.Action) => {
-      if (!a?.push) return;
+  function forOlder(v: wire.View | undefined, contribution: string): wire.View | undefined {
+    if (!v?.sections) return v;
+    const fix = (a?: wire.Action): wire.Action | undefined => {
+      if (!a?.push) return a;
       const id = `${PUSH_PREFIX}${++pushN}`;
       pushes.set(id, { ...a.push, ui: a.push.ui || contribution });
       if (pushes.size > 512) pushes.delete(pushes.keys().next().value!);
-      a.id = id;
+      return { ...a, id };
     };
-    for (const sec of v?.sections ?? []) {
-      for (const c of sec.items as any[]) {
-        fix(c.action);
-        fix(c.button?.action);
-      }
-    }
+    let changed = false;
+    const sections = v.sections.map((sec) => {
+      if (!Array.isArray(sec.items)) return sec;
+      let secChanged = false;
+      const items = (sec.items as any[]).map((c) => {
+        if (!c || typeof c !== "object") return c;
+        const nextAction = fix(c.action);
+        const nextButtonAction = fix(c.button?.action);
+        if (nextAction === c.action && nextButtonAction === c.button?.action) return c;
+        secChanged = true;
+        return {
+          ...c,
+          ...(nextAction !== c.action ? { action: nextAction } : {}),
+          ...(nextButtonAction !== c.button?.action ? { button: { ...c.button, action: nextButtonAction } } : {}),
+        };
+      });
+      if (!secChanged) return sec;
+      changed = true;
+      return { ...sec, items: items as typeof sec.items };
+    });
+    return changed ? { ...v, sections } : v;
   }
   async function draw(req: UIRequest, contribution: string, state: string) {
-    const page = prog.ui?.[contribution];
+    const page = own(prog.ui, contribution);
     if (!page) throw noContribution(contribution);
     if (isComponentPage(page)) {
       if (req.placement === "widget") return componentSnapshot(page, {...req,contribution,state});
       throw new ExtError("component pages require an owner-bound host session", "unsupported");
     }
     const v = await page.render({ ...req, contribution, state, action: undefined, values: undefined });
-    if (older(req)) forOlder(v, contribution);
-    return v;
+    return older(req) ? forOlder(v, contribution) : v;
+  }
+
+  async function query(params: wire.UIQueryParams): Promise<wire.UIQueryResult> {
+    const page = own(prog.ui, params?.contribution);
+    if (!page) throw noContribution(String(params?.contribution ?? ""));
+    if (isComponentPage(page) || !page.query) throw unknownMethod("ui.query");
+    return page.query({ ...params, hub });
   }
 
   async function serveImage(params: wire.UIImageParams): Promise<unknown> {
-    const page = prog.ui?.[params.contribution];
-    if (!page || isComponentPage(page)) throw noContribution(params.contribution);
+    const page = own(prog.ui, params?.contribution);
+    if (!page || isComponentPage(page)) throw noContribution(String(params?.contribution ?? ""));
     if (!page.image) throw unknownMethod("ui.image");
     return page.image({ ...params, hub });
   }
@@ -470,8 +606,8 @@ export function connect(prog: Program, write: Write) {
   async function ui(method: string, params: wire.UIParams): Promise<unknown> {
     if (method === "image") return serveImage(params as unknown as wire.UIImageParams); // ui.image carries UIImageParams
     if (method !== "render" && method !== "action") throw unknownMethod(`ui.${method}`);
-    const page = prog.ui![params.contribution];
-    if (!page) throw noContribution(params.contribution);
+    const page = own(prog.ui, params?.contribution);
+    if (!page) throw noContribution(String(params?.contribution ?? ""));
     const req: UIRequest = { ...params, hub };
     if (method === "render") return draw(req, req.contribution, req.state ?? "");
     if (isComponentPage(page)) throw new ExtError("component pages require an owner-bound host session", "unsupported");
@@ -481,16 +617,17 @@ export function connect(prog: Program, write: Write) {
     }
     const res = await page.action?.(req);
     // UI version 5: lines, or components in place (an empty items: done, nothing to draw again), as the Go SDK.
-    if (res && (res.view || res.toast || res.open_url || res.push || res.pop || res.lines || res.items)) {
+    if (res && (res.protected_copy || res.data !== undefined || res.view || res.toast || res.open_url || res.push || res.pop || res.conversation || res.lines || res.items)) {
+      if (res.conversation && (res.open_url !== undefined || res.push !== undefined || res.pop !== undefined)) {
+        throw new ExtError("A conversation cannot accompany other navigation", "invalid");
+      }
       if (!older(req)) return res;
       if (res.push) return { view: await draw(req, res.push.ui || req.contribution, res.push.state ?? ""), ...(res.toast ? { toast: res.toast } : {}) };
       if (res.pop) return { view: await draw(req, req.contribution, ""), ...(res.toast ? { toast: res.toast } : {}) };
-      forOlder(res.view, req.contribution);
-      return res;
+      return res.view ? { ...res, view: forOlder(res.view, req.contribution) } : res;
     }
     const v = await page.render(req);
-    if (older(req)) forOlder(v, req.contribution);
-    return { view: v };
+    return { view: older(req) ? forOlder(v, req.contribution) : v };
   }
 
   function line(text: string) {
@@ -520,18 +657,24 @@ export function connect(prog: Program, write: Write) {
           (err) => write(answer(id, { error: wireError(err) })),
         );
       inflight.add(done);
-      done.finally(() => { inflight.delete(done); if (id && pageCalls.get(id) === controller) pageCalls.delete(id); });
+      const cleanup = () => { inflight.delete(done); if (id && pageCalls.get(id) === controller) pageCalls.delete(id); };
+      done.then(cleanup, cleanup);
     } else if (f.event === "rpc.cancel") {
       const id = (f.params as { id?: unknown } | undefined)?.id;
       if (typeof id === "string") pageCalls.get(id)?.abort();
     } else if (f.event) {
       const dot = f.event.indexOf(".");
-      const h = initialized && dot > 0 ? prog.namespaces?.[f.event.slice(0, dot)] : undefined;
+      const h = initialized && dot > 0 ? own(prog.namespaces, f.event.slice(0, dot)) : undefined;
       if (h) Promise.resolve().then(() => h(f.event!.slice(dot + 1), f.params ?? {})).catch(() => {});
     } else if (f.id && (f.error != null || Object.prototype.hasOwnProperty.call(f, "result"))) {
       hub.answer(f);
     }
   }
+
+  const abortPageCalls = () => {
+    for (const controller of pageCalls.values()) controller.abort();
+    pageCalls.clear();
+  };
 
   return {
     hub,
@@ -539,13 +682,14 @@ export function connect(prog: Program, write: Write) {
     /** Waits for the answers to the requests already read, without closing the hub or stopping input. */
     drain: () => Promise.all([...inflight]),
     /** Closes outbound hub calls/events and UI work; accepted service requests can still answer. */
-    close: () => { pageBridge.close(); hub.close(); },
+    close: () => { abortPageCalls(); pageBridge.close(); hub.close(); },
     /** After the final input frame, stops input and UI work, closes outbound calls, then drains accepted answers.
      * Repeated calls return the same promise. Keep the writer open until it settles, then flush/close it yourself.
      * Arbitrary service handlers and event work still require an external deadline. */
     shutdown: () => {
       if (!shuttingDown) {
         accepting = false;
+        abortPageCalls();
         pageBridge.close();
         hub.close();
         shuttingDown = Promise.all([...inflight]);

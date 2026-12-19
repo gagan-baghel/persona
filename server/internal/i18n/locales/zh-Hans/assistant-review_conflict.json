@@ -1,0 +1,14 @@
+{
+  "label": "合并冲突",
+  "sender": "合并状态检查",
+  "reason": "关联到开放任务的自家合并请求出现冲突。",
+  "body": "合并请求出现冲突：{url}\n当前提交：{head}\n检查时的目标分支提交：{base}",
+  "deploy_title": "本机部署跳过 PR #{number}",
+  "deploy_sender": "本机部署",
+  "deploy_main": "与主分支冲突",
+  "deploy_batch": "与本批已接收的改动冲突",
+  "deploy_dependency": "依赖的 PR 未被本批接收",
+  "deploy_build": "组合编译失败",
+  "deploy_body": "{url}\n提交：{head}\n原因：{reason}\n涉及文件：{files}\n已核实的阻塞 PR：{blockers}\n批次：{batch}\n日志：{log}",
+  "deploy_wake": "本机部署跳过了你在等的提交。先核对原因，有冲突就用普通 merge 在自己的分支解决，再等待新提交部署。\n\n{evidence}"
+}

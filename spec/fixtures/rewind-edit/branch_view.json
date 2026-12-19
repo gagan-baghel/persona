@@ -535,6 +535,8 @@
             "replaced_item_id": "u2_rewound#0",
             "superseded_by_item_id": "",
             "version_index": 1,
+            "total": 2,
+            "return_version_index": 2,
             "kind": "rewind",
             "source": "hub",
             "read_only": true,

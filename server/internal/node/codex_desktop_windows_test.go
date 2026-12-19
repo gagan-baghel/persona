@@ -16,6 +16,7 @@ import (
 	"github.com/tailscale/go-winio"
 	"golang.org/x/sys/windows"
 
+	"github.com/nwverse/persona/server/internal/node/codexdesktop"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -40,11 +41,7 @@ func useCodexPipe(t *testing.T, name string) {
 	t.Cleanup(func() { codexDesktopPipe, openCodexThread = old, open; resetCodexPipeSeen() })
 }
 
-func resetCodexPipeSeen() {
-	codexPipeSeen.Lock()
-	codexPipeSeen.name = ""
-	codexPipeSeen.Unlock()
-}
+func resetCodexPipeSeen() { codexPipeSeen = codexdesktop.PipeProbe{} }
 
 // listenFakeCodexBus serves a fake App bus where the App on Windows does: a named pipe, one per session — here one
 // per test — with the App's home elsewhere. Its buffers are libuv's (the App is Node): with go-winio's default of none,
@@ -66,37 +63,6 @@ func listenFakeCodexBus(t *testing.T) (home string, l net.Listener) {
 
 // noFakeCodexBus: the App bus is a pipe nobody serves.
 func noFakeCodexBus(t *testing.T) { useCodexPipe(t, fakeCodexPipeName()) }
-
-// The pipe is seen from the namespace's listing, without connecting: a check that opened it would take one of the
-// App's instances (os.Stat does, through CreateFile).
-func TestCodexPipeUpDoesNotConnect(t *testing.T) {
-	name := fakeCodexPipeName()
-	if codexPipeUp(name) {
-		t.Fatal("a pipe nobody serves is up")
-	}
-	l, err := winio.ListenPipe(name, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	accepted := make(chan struct{}, 1)
-	go func() {
-		if c, err := l.Accept(); err == nil {
-			c.Close()
-			accepted <- struct{}{}
-		}
-	}()
-	time.Sleep(200 * time.Millisecond) // the listener waits for a client by now
-	resetCodexPipeSeen()
-	if !codexPipeUp(name) {
-		t.Fatal("the pipe is not seen")
-	}
-	select {
-	case <-accepted:
-		t.Fatal("seeing the pipe connected to it")
-	case <-time.After(500 * time.Millisecond):
-	}
-}
 
 // The App's chat is sendable only while its bus is there and its home is the App's (the pipe does not say which home).
 func TestCodexDesktopAvailableNeedsThePipeAndTheAppsHome(t *testing.T) {
@@ -160,7 +126,7 @@ func TestSendCodexDesktopSendsImagesAsLocalFiles(t *testing.T) {
 // The App's chat lists with the App's sidebar on Windows paths too: a project's root and a thread's directory in
 // another case are the same place.
 func TestCodexDesktopProjectRootIgnoresCase(t *testing.T) {
-	a := &codexAppState{projects: map[string]codexAppProject{"p1": {Name: "Alpha", RootPaths: []string{`C:\Work\Alpha`}}}}
+	a := &codexAppState{projects: map[string]codexAppProject{"p1": newCodexAppProject("Alpha", []string{`C:\Work\Alpha`})}}
 	if id, name := a.project("t", `c:\work\alpha\sub`); id != "p1" || name != "Alpha" {
 		t.Fatalf("project = %q %q", id, name)
 	}
@@ -183,6 +149,11 @@ func TestCodexHolderHelper(t *testing.T) {
 	defer f.Close()
 	os.WriteFile(path+".ready", nil, 0o600)
 	time.Sleep(time.Minute)
+}
+
+// holdOpenPID's holder on Windows, where a child gets no extra files.
+func init() {
+	windowsHoldOpen = func(t *testing.T, path string) int { return holdOpen(t, path).Process.Pid }
 }
 
 // holdOpen starts a child that holds path open and waits until it does.
@@ -428,5 +399,53 @@ func TestCodexStartProgramSkipsNpmsBatchShim(t *testing.T) {
 	}
 	if path, _, err := codexStartProgram(exe, true, nil); err != nil || path != exe {
 		t.Fatalf("an exe: %q %v", path, err)
+	}
+}
+
+func TestWindowsQueueWithoutFollower(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	profile := filepath.Join(home, ".codex")
+	noFakeCodexBus(t)
+	oldCLI := codexDesktopQueueCLI
+	t.Cleanup(func() { codexDesktopQueueCLI = oldCLI })
+	probes := 0
+	codexDesktopQueueCLI = func(h string) string {
+		probes++
+		if h == profile {
+			return "codex.exe"
+		}
+		return ""
+	}
+	if !codexDesktopAvailable(profile) || codexDesktopBusAvailable(profile) || codexDesktopAvailable("") {
+		t.Fatal("queue availability must not imply a follower pipe")
+	}
+	const id = "11111111-2222-4333-8444-555555555555"
+	openCodexThread = func(got string) error {
+		if got != id {
+			t.Fatal(got)
+		}
+		return nil
+	}
+	if cli, queue, err := codexAppStartCLI(profile); err != nil || !queue || cli != "codex.exe" {
+		t.Fatalf("start CLI = %q, queue = %t, err = %v", cli, queue, err)
+	}
+	if _, _, err := codexAppStartCLI(home); err == nil {
+		t.Fatal("selected a CLI for a different profile")
+	}
+	src := codexSource{home: profile, thread: id}
+	pass := newCodexListPass()
+	probes = 0
+	if !pass.desktopQueueAvailable(src) || !pass.desktopQueueAvailable(src) || probes != 1 {
+		t.Fatalf("expected one queue probe per home, got %d", probes)
+	}
+	if pass.desktopQueueAvailable(codexSource{home: profile, thread: "invalid"}) {
+		t.Fatal("advertised send for an invalid thread")
+	}
+	if err := openCodexQueueThread(t.Context(), "other.exe", src); err == nil {
+		t.Fatal("accepted a different installation")
+	}
+	if err := openCodexQueueThread(t.Context(), "codex.exe", src); err != nil {
+		t.Fatal(err)
 	}
 }

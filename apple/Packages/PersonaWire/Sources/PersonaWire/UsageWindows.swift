@@ -61,6 +61,8 @@ public nonisolated struct UsageAccount: Decodable, Hashable, Sendable, Identifia
     public var sources: [String]
     /// The computers (by name) that read it (#1907); an older hub only says `local`.
     public var machines: [String]
+    /// Per-machine local launcher names whose readings backed this account (e.g. `{"m1": ["agy", "agy-alt"]}`).
+    public var machineLaunchers: [String: [String]]
     /// Why a gateway's numbers are old: "error" (it could not read this account just now) or, when its own last read
     /// failed, "rejected" (the key was turned away), "unreachable" or "failed" (docs/server/usage-windows.md).
     public var problem: String?
@@ -69,10 +71,12 @@ public nonisolated struct UsageAccount: Decodable, Hashable, Sendable, Identifia
         case id, provider, name, plan, windows, stale, local, sources, machines, problem
         case sampledAt = "sampled_at"
         case staleAt = "stale_at"
+        case machineLaunchers = "machine_launchers"
     }
 
     public init(id: String, provider: String, name: String, plan: String? = nil, windows: [UsageWindow], sampledAt: Date?,
-         stale: Bool = false, staleAt: Date? = nil, local: Bool = false, sources: [String] = [], machines: [String] = [], problem: String? = nil) {
+         stale: Bool = false, staleAt: Date? = nil, local: Bool = false, sources: [String] = [], machines: [String] = [],
+         machineLaunchers: [String: [String]] = [:], problem: String? = nil) {
         self.id = id
         self.provider = provider
         self.name = name
@@ -84,6 +88,7 @@ public nonisolated struct UsageAccount: Decodable, Hashable, Sendable, Identifia
         self.local = local
         self.sources = sources
         self.machines = machines
+        self.machineLaunchers = machineLaunchers
         self.problem = problem
     }
 
@@ -100,6 +105,7 @@ public nonisolated struct UsageAccount: Decodable, Hashable, Sendable, Identifia
         local = try c.decodeIfPresent(Bool.self, forKey: .local) ?? false
         sources = try c.decodeIfPresent([String].self, forKey: .sources) ?? []
         machines = try c.decodeIfPresent([String].self, forKey: .machines) ?? []
+        machineLaunchers = try c.decodeIfPresent([String: [String]].self, forKey: .machineLaunchers) ?? [:]
         problem = try c.decodeIfPresent(String.self, forKey: .problem)
     }
 }
@@ -235,19 +241,65 @@ public nonisolated enum UsageWindows {
         (w.protectPercent ?? 100) - w.usedPercent
     }
 
-    /// The account's tightest relevant headroom, following the web's `tightestRemaining`: a per-model allowance does not
-    /// count while the plan's own windows exist. With only per-model pools, each pool takes its tightest window and the
-    /// account takes the least-constrained pool, so one exhausted model does not make the account look tight.
     public static func headroom(_ a: UsageAccount) -> Double {
-        guard !a.windows.isEmpty else { return 100 }
-        let plan = a.windows.filter { ($0.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        if !plan.isEmpty { return plan.map { headroom($0) }.min() ?? 100 }
-        var pools: [String: Double] = [:]
-        for window in a.windows {
-            let model = (window.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            pools[model] = min(pools[model] ?? headroom(window), headroom(window))
+        tightestWindow(a).map { headroom($0) } ?? 100
+    }
+
+    private struct WindowTightness {
+        let headroom: Double
+        let remaining: Double
+        let paused: Bool
+
+        init(_ window: UsageWindow) {
+            let remaining = Self.roundPct(UsageWindows.remainingPercent(window.usedPercent))
+            let reserve: Double? = if let protect = window.protectPercent, protect.isFinite, (0...100).contains(protect) {
+                Self.roundPct(100 - protect)
+            } else {
+                nil
+            }
+            let headroom = Self.roundPct(remaining - (reserve ?? 0))
+            self.headroom = headroom
+            self.remaining = remaining
+            self.paused = reserve != nil && headroom <= 0
         }
-        return pools.values.max() ?? 100
+
+        private static func roundPct(_ value: Double) -> Double {
+            (value * 1_000_000).rounded() / 1_000_000
+        }
+
+        /// Mirrors `tightestOf` in `web/src/lib/usage-windows.ts`: smaller headroom, then smaller remaining, then paused.
+        func isTighter(than other: Self) -> Bool {
+            if headroom != other.headroom { return headroom < other.headroom }
+            if remaining != other.remaining { return remaining < other.remaining }
+            return paused && !other.paused
+        }
+
+        /// Mirrors the cross-pool selection in `tightestRemaining`: larger headroom, then larger remaining, then unpaused.
+        func isLooser(than other: Self) -> Bool {
+            if headroom != other.headroom { return headroom > other.headroom }
+            if remaining != other.remaining { return remaining > other.remaining }
+            return !paused && other.paused
+        }
+    }
+
+    /// Plan windows take precedence. Within a pool, ties on equal headroom select the smaller remaining percentage and
+    /// then paused over unpaused; across per-model pools the least-constrained pool wins by the reverse tie-break
+    /// (matching `tightestRemaining` in `web/src/lib/usage-windows.ts`).
+    public static func tightestWindow(_ a: UsageAccount) -> UsageWindow? {
+        var pools: [String: (index: Int, tightness: WindowTightness)] = [:]
+        for (index, window) in a.windows.enumerated() {
+            let pool = (window.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let candidate = WindowTightness(window)
+            if let current = pools[pool], !candidate.isTighter(than: current.tightness) { continue }
+            pools[pool] = (index, candidate)
+        }
+        if let plan = pools[""] { return a.windows[plan.index] }
+        let best = pools.values.max { left, right in
+            if right.tightness.isLooser(than: left.tightness) { return true }
+            if left.tightness.isLooser(than: right.tightness) { return false }
+            return left.index > right.index
+        }
+        return best.map { a.windows[$0.index] }
     }
 
     /// Whether the sidebar should surface this account: one of its plan windows (or only a model's when there is no
@@ -267,6 +319,30 @@ public nonisolated enum UsageWindows {
         if room < remainingWarnHeadroom { return .danger }
         if room < remainingOKHeadroom || isWarn(fullest(a)) { return .caution }
         return .calm
+    }
+
+    /// Remaining percentage of a window, clamped to 0...100 (matching the web's `remainingPercent`).
+    public static func remainingPercent(_ usedPercent: Double) -> Double {
+        guard usedPercent.isFinite else { return 100 }
+        return min(100, max(0, 100 - usedPercent))
+    }
+
+    /// How one window's remaining bar reads on the Resources overview card (matching the web's `remainingTone`).
+    public static func windowTone(_ w: UsageWindow) -> Tone {
+        let room = headroom(w)
+        if room < remainingWarnHeadroom { return .danger }
+        if room < remainingOKHeadroom || isWarn(w.usedPercent) { return .caution }
+        return .calm
+    }
+
+    /// Accounts ordered with the tightest remaining headroom first, preserving original order on ties.
+    public static func sortedByTightest(_ accounts: [UsageAccount]) -> [UsageAccount] {
+        accounts.enumerated()
+            .sorted { l, r in
+                let (hl, hr) = (headroom(l.element), headroom(r.element))
+                return hl != hr ? hl < hr : l.offset < r.offset
+            }
+            .map(\.element)
     }
 
     /// Where an account was seen, for people: the computers that read it by name (an older hub only says "a computer"),

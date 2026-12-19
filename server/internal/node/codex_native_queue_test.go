@@ -1,0 +1,324 @@
+package node
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/node/codexqueue"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
+)
+
+func TestCodexNativeQueueProjection(t *testing.T) {
+	sqlite := sqlite3WithJSON(t)
+	n := remoteTestNode(t)
+	home := t.TempDir()
+	path := realPath(writeAppRollout(t, home, remoteRaw, t.TempDir(), time.Now()))
+	n.registerCodex(home, remoteRaw, path)
+	_, _ = connectRemoteFixture(t, n, home, "queue-owner", remoteRaw)
+	db := filepath.Join(home, "queue_1.sqlite")
+	sql := func(query string) {
+		t.Helper()
+		if out, err := exec.Command(sqlite, db, query).CombinedOutput(); err != nil {
+			t.Fatalf("sqlite: %v: %s", err, out)
+		}
+	}
+	sql(`CREATE TABLE queued_items(id TEXT PRIMARY KEY, thread_id TEXT, payload_json TEXT, queue_order INTEGER, created_at_ms INTEGER);
+ INSERT INTO queued_items VALUES ('first','` + remoteRaw + `','{"UserInput":{"client_id":"one","content":[{"type":"text","text":"same follow-up"}]}}',1,1);
+ INSERT INTO queued_items VALUES ('second','` + remoteRaw + `','{"UserInput":{"client_id":"two","content":[{"type":"text","text":"same follow-up"}]}}',2,2);
+ INSERT INTO queued_items VALUES ('other','` + remoteOther + `','{"UserInput":{"content":[{"type":"text","text":"other thread"}]}}',1,1);`)
+	check := func(want []string) {
+		t.Helper()
+		for _, row := range n.codexSessions(map[string]bool{}) {
+			if row.SourceThreadID != remoteRaw {
+				continue
+			}
+			if !reflect.DeepEqual(row.Queued, want) {
+				t.Fatalf("queue = %v, want %v", row.Queued, want)
+			}
+			if caps := row.Capabilities; caps.QueueEdit == nil || !*caps.QueueEdit || (caps.QueueSendNow != nil && *caps.QueueSendNow) {
+				t.Fatal("queue controls are not the app-server owner's")
+			}
+			return
+		}
+		t.Fatal("missing remote session")
+	}
+	check([]string{"same follow-up", "same follow-up"})
+	sql("DELETE FROM queued_items WHERE id='first'")
+	check([]string{"same follow-up"})
+	sql("ALTER TABLE queued_items RENAME TO unavailable_items")
+	check([]string{"same follow-up"}) // Failed inventory must preserve the last confirmed queue.
+	sql("ALTER TABLE unavailable_items RENAME TO queued_items")
+	queued, err := codexNativeQueue(home)
+	if err != nil || !reflect.DeepEqual(queued[remoteRaw], []string{"same follow-up"}) {
+		t.Fatalf("reload = %v, %v", queued, err)
+	}
+	sql("DELETE FROM queued_items WHERE id='second'")
+	check(nil)
+}
+
+func TestCodexNativeQueueSurvivesUnavailableHomeAndRefresh(t *testing.T) {
+	sqlite := sqlite3WithJSON(t)
+	n := remoteTestNode(t)
+	home := realPath(t.TempDir())
+	n.configureCodex(proto.CodexConfig{Homes: []string{home}})
+	path := realPath(writeAppRollout(t, home, remoteRaw, t.TempDir(), time.Now()))
+	n.registerCodex(home, remoteRaw, path)
+	connectRemoteFixture(t, n, home, "refresh-owner", remoteRaw)
+	db := filepath.Join(home, "queue_1.sqlite")
+	write := func(query string) {
+		t.Helper()
+		if out, err := exec.Command(sqlite, db, query).CombinedOutput(); err != nil {
+			t.Fatalf("native queue: %v: %s", err, out)
+		}
+	}
+	write(`CREATE TABLE queued_items(id TEXT PRIMARY KEY, thread_id TEXT, payload_json TEXT, queue_order INTEGER, created_at_ms INTEGER);
+ INSERT INTO queued_items VALUES ('pending','` + remoteRaw + `','{"UserInput":{"client_id":"reload-input","content":[{"type":"text","text":"Keep queued across reload"}]}}',0,1);`)
+	unavailable := false
+	read := func(want []string) {
+		t.Helper()
+		pass := newCodexListPass()
+		for _, row := range n.codexSessionsIn(map[string]bool{}, pass) {
+			if row.SourceThreadID != remoteRaw {
+				continue
+			}
+			if unavailable && !pass.unavailable[row.SessionID] {
+				t.Fatal("test did not exercise unavailable-home recovery")
+			}
+			raw, err := json.Marshal(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var restored proto.Session
+			if err := json.Unmarshal(raw, &restored); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(restored.Queued, want) {
+				t.Fatalf("refresh queue = %v, want %v", restored.Queued, want)
+			}
+			if caps := restored.Capabilities; caps == nil || caps.QueueEdit == nil || !*caps.QueueEdit || caps.QueueSendNow == nil || *caps.QueueSendNow {
+				t.Fatal("refresh changed the native queue controls")
+			}
+			return
+		}
+		t.Fatal("test thread is missing")
+	}
+	queued := []string{"Keep queued across reload"}
+	read(queued)
+
+	n.codices.index.mu.Lock()
+	if n.codices.index.probes == nil {
+		n.codices.index.probes = map[string]*codexHomeRun{}
+	}
+	n.codices.index.probes[home] = &codexHomeRun{started: time.Now().Add(-time.Minute), done: make(chan struct{})}
+	n.codices.index.mu.Unlock()
+	t.Cleanup(func() {
+		n.codices.index.mu.Lock()
+		delete(n.codices.index.probes, home)
+		n.codices.index.mu.Unlock()
+	})
+	unavailable = true
+	read(queued)
+	read(queued)
+
+	write("DELETE FROM queued_items WHERE id='pending'")
+	read(queued)
+	n.codices.index.mu.Lock()
+	delete(n.codices.index.probes, home)
+	n.codices.index.homes[home].fresh = time.Time{}
+	n.codices.index.mu.Unlock()
+	unavailable = false
+	read(nil)
+}
+
+func TestCodexQueueExternalDeleteMarksWithdrawnAndFreesEcho(t *testing.T) {
+	sqlite := sqlite3WithJSON(t)
+	origLooks := codexQueueWithdrawLooks
+	codexQueueWithdrawLooks = []time.Duration{5 * time.Millisecond, 10 * time.Millisecond}
+	t.Cleanup(func() { codexQueueWithdrawLooks = origLooks })
+
+	n := remoteTestNode(t)
+	home := realPath(t.TempDir())
+	rollout := realPath(writeAppRollout(t, home, remoteRaw, t.TempDir(), time.Now()))
+	sid := n.registerCodex(home, remoteRaw, rollout)
+	connectRemoteFixture(t, n, home, "withdraw-owner", remoteRaw)
+
+	db := filepath.Join(home, "queue_1.sqlite")
+	sql := func(q string) {
+		t.Helper()
+		if out, err := exec.Command(sqlite, db, q).CombinedOutput(); err != nil {
+			t.Fatalf("sqlite: %v: %s", err, out)
+		}
+	}
+	const cidDeleted, cidConsumed = "cid-del-1", "cid-run-1"
+	sql(`CREATE TABLE queued_items(id TEXT PRIMARY KEY, thread_id TEXT, payload_json TEXT, queue_order INTEGER, created_at_ms INTEGER);
+ INSERT INTO queued_items VALUES ('q1','` + remoteRaw + `','{"UserInput":{"client_id":"` + cidDeleted + `","content":[{"type":"text","text":"delete me"}]}}',1,1);
+ INSERT INTO queued_items VALUES ('q2','` + remoteRaw + `','{"UserInput":{"client_id":"` + cidConsumed + `","content":[{"type":"text","text":"run me"}]}}',2,2);`)
+	sentAt := time.Now()
+	n.echoes.expect(echoRecord{SessionID: sid, ClientMsgID: cidDeleted, Text: "delete me", SentAt: sentAt, Accepted: true, In: echoInTranscript})
+	n.echoes.expect(echoRecord{SessionID: sid, ClientMsgID: cidConsumed, Text: "run me", SentAt: sentAt, Accepted: true, In: echoInTranscript})
+	n.noteCodexQueued(sid, home, remoteRaw, cidDeleted, codexqueue.SourceSQLite)
+	n.noteCodexQueued(sid, home, remoteRaw, cidConsumed, codexqueue.SourceSQLite)
+	_ = n.codexSessions(map[string]bool{})
+
+	// Delete q1 in Codex App without ever writing it to the rollout, while q2 runs into the rollout.
+	f, err := os.OpenFile(rollout, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"timestamp":"` + sentAt.Add(time.Second).UTC().Format(time.RFC3339Nano) + `","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"user-msg-1","content":[{"type":"text","text":"run me"}]}}}` + "\n")
+	_ = f.Close()
+	sql("DELETE FROM queued_items")
+	_ = n.codexSessions(map[string]bool{})
+
+	waitNodeCond(t, "deleted queued ID withdrawn", func() bool {
+		return reflect.DeepEqual(n.withdrawnQueuedIDs(sid), []wireids.ClientMsgID{cidDeleted})
+	})
+
+	// Verify session projection carries withdrawn_queued_ids and skips withdrawn echo on a later same-text send.
+	var found bool
+	for _, row := range n.codexSessions(map[string]bool{}) {
+		if row.SessionID == sid {
+			found = true
+			if !reflect.DeepEqual(row.WithdrawnQueuedIDs(), []wireids.ClientMsgID{cidDeleted}) {
+				t.Fatalf("row.WithdrawnQueuedIDs() = %v", row.WithdrawnQueuedIDs())
+			}
+		}
+	}
+	if !found {
+		t.Fatal("session missing")
+	}
+	sentAt2 := time.Now()
+	n.echoes.expect(echoRecord{SessionID: sid, ClientMsgID: "cid-new", Text: "delete me", SentAt: sentAt2, Accepted: true, In: echoInTranscript})
+	f, err = os.OpenFile(rollout, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"timestamp":"` + sentAt2.Add(time.Second).UTC().Format(time.RFC3339Nano) + `","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"user-msg-2","content":[{"type":"text","text":"delete me"}]}}}` + "\n")
+	_ = f.Close()
+	tf, err := n.file(sid)
+	if err != nil || n.refresh(sid, tf) != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	n.echoed(sid, tf, nil)
+	if rec, ok := n.echoes.record(sid, cidDeleted); !ok || rec.Line != "" || rec.Withdrawn.IsZero() {
+		t.Fatalf("withdrawn record must stay unmatched: %+v", rec)
+	}
+	if rec, ok := n.echoes.record(sid, "cid-new"); !ok || rec.Line == "" {
+		t.Fatalf("new send must match transcript line: %+v", rec)
+	}
+
+	// Matched transcript lines are never marked withdrawn, and restored withdrawn echoes survive restart.
+	n.echoes.expect(echoRecord{SessionID: sid, ClientMsgID: "cid-matched", Text: "already ran", SentAt: time.Now(), Accepted: true, Line: "line-1"})
+	if n.markCodexQueuedWithdrawn(sid, "cid-matched") {
+		t.Fatal("matched line must never be marked withdrawn")
+	}
+	n.echoes.expect(echoRecord{SessionID: sid, ClientMsgID: "cid-restored", Text: "restored", SentAt: time.Now(), Withdrawn: time.Now()})
+	if ids := n.withdrawnQueuedIDs(sid); len(ids) != 2 || ids[1] != "cid-restored" {
+		t.Fatalf("restored withdrawn ids = %v, want [%s cid-restored]", ids, cidDeleted)
+	}
+	// A late Codex rollout flush repairs a premature withdrawal through readEcho / echoed and drops it from withdrawn_queued_ids.
+	lateAt := time.Now()
+	n.echoes.expect(echoRecord{SessionID: sid, ClientMsgID: "cid-late", Text: "slow flush", SentAt: lateAt, Accepted: true, In: echoInTranscript})
+	if !n.markCodexQueuedWithdrawn(sid, "cid-late") {
+		t.Fatal("expected cid-late to be marked withdrawn")
+	}
+	f, err = os.OpenFile(rollout, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"timestamp":"` + lateAt.Add(time.Second).UTC().Format(time.RFC3339Nano) + `","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"user-msg-3","content":[{"type":"text","text":"slow flush"}]}}}` + "\n")
+	_ = f.Close()
+	if got := n.readEcho(t.Context(), sid, "cid-late").state; got != proto.EchoSeen {
+		t.Fatalf("late rollout readEcho = %q, want %q", got, proto.EchoSeen)
+	}
+	if rec, ok := n.echoes.record(sid, "cid-late"); !ok || rec.Line == "" || !rec.Withdrawn.IsZero() {
+		t.Fatalf("late rollout did not self-repair echo: %+v", rec)
+	}
+	if ids := n.withdrawnQueuedIDs(sid); len(ids) != 2 || ids[0] != cidDeleted || ids[1] != "cid-restored" {
+		t.Fatalf("repaired id remained in withdrawnQueuedIDs: %v", ids)
+	}
+}
+
+func TestCodexNativeQueueCachesByFileStamp(t *testing.T) {
+	sqlite := sqlite3WithJSON(t)
+	home := t.TempDir()
+	db := filepath.Join(home, "queue_1.sqlite")
+	sql := func(query string) {
+		t.Helper()
+		if out, err := exec.Command(sqlite, db, query).CombinedOutput(); err != nil {
+			t.Fatalf("sqlite: %v: %s", err, out)
+		}
+	}
+	sql(`PRAGMA journal_mode=WAL;
+CREATE TABLE queued_items(id TEXT PRIMARY KEY, thread_id TEXT, payload_json TEXT, queue_order INTEGER, created_at_ms INTEGER);
+INSERT INTO queued_items VALUES ('one','` + remoteRaw + `','{"UserInput":{"content":[{"type":"text","text":"first"}]}}',1,1);`)
+
+	var calls atomic.Int32
+	origQuery := codexNativeQueueQuery
+	codexNativeQueueQuery = func(ctx context.Context, path, q string, into any) error {
+		calls.Add(1)
+		return origQuery(ctx, path, q, into)
+	}
+	t.Cleanup(func() {
+		codexNativeQueueQuery = origQuery
+		codexNativeQueueCache.Delete(home)
+	})
+
+	// First read queries SQLite once.
+	got, err := codexNativeQueue(home)
+	if err != nil || !reflect.DeepEqual(got[remoteRaw], []string{"first"}) {
+		t.Fatalf("first read = %v, %v", got, err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls after first read = %d, want 1", calls.Load())
+	}
+
+	// Unchanged DB/WAL hits the cache without spawning sqlite3.
+	got, err = codexNativeQueue(home)
+	if err != nil || !reflect.DeepEqual(got[remoteRaw], []string{"first"}) {
+		t.Fatalf("cached read = %v, %v", got, err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls after cached read = %d, want 1", calls.Load())
+	}
+
+	// Mutating the returned map does not corrupt the cache.
+	got[remoteRaw][0] = "mutated"
+	got2, err := codexNativeQueue(home)
+	if err != nil || !reflect.DeepEqual(got2[remoteRaw], []string{"first"}) {
+		t.Fatalf("cache polluted = %v, %v", got2, err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls after clone check = %d, want 1", calls.Load())
+	}
+
+	// Updating the DB invalidates the stamp and refreshes the queue.
+	sql(`INSERT INTO queued_items VALUES ('two','` + remoteRaw + `','{"UserInput":{"content":[{"type":"text","text":"second"}]}}',2,2);`)
+	got, err = codexNativeQueue(home)
+	if err != nil || !reflect.DeepEqual(got[remoteRaw], []string{"first", "second"}) {
+		t.Fatalf("refreshed read = %v, %v", got, err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("calls after DB update = %d, want 2", calls.Load())
+	}
+
+	// Removing queue_*.sqlite clears cached entries without spawning sqlite3.
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(db + suffix)
+	}
+	got, err = codexNativeQueue(home)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("removed db read = %v, %v", got, err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("calls after DB removal = %d, want 2", calls.Load())
+	}
+}

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_undelivered_stop_background_and_send">バックグラウンドタスクを停止して送信</string>
+    <plurals name="chat_undelivered_background_tasks_fallback">
+        <item quantity="other">バックグラウンドタスク %1$d 件が実行中（%2$s）— 終了すると自動で送信されます</item>
+    </plurals>
+    <plurals name="chat_undelivered_background_tasks_fallback_no_desc">
+        <item quantity="other">バックグラウンドタスク %1$d 件が実行中 — 終了すると自動で送信されます</item>
+    </plurals>
+</resources>

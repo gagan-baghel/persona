@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import persona.core.contracts.api.AgentModel
 import persona.core.contracts.api.ModelBinding
 import persona.core.contracts.api.ModelConfiguration
 import persona.core.contracts.api.ModelConfigurationUnsupported
@@ -28,6 +29,7 @@ internal object ModelProfileRules {
         "model", "small_model", "subagent_model", "opus_model", "sonnet_model", "haiku_model", "fable_model", "effort",
     )
     val EFFORT_LEVELS = listOf("low", "medium", "high", "xhigh", "max")
+    val CODEX_EFFORT_LEVELS = listOf("minimal") + EFFORT_LEVELS + "ultra"
     val TIER_SPEEDS = listOf("", "fast", "ultrafast")
     val VALID_SPEEDS = setOf("", "standard", "fast", "ultrafast")
     val PERMISSION_MODES = listOf("default", "acceptEdits", "plan", "auto", "bypassPermissions")
@@ -44,6 +46,50 @@ internal object ModelProfileRules {
     val PROFILE_ID_REGEX = Regex("^[a-z0-9][a-z0-9_-]{0,31}$")
     val RESERVED_PROFILE_IDS = setOf("rollback")
     val AUTO_AVOID_PROFILE_IDS = setOf("rollback", "deactivate")
+}
+
+private fun profileEffortAgent(providerId: String, providers: List<ModelProvider>, purposeKind: String?): String? {
+    val provider = providers.firstOrNull { it.id == providerId }
+    if (provider != null && provider.kind != "launcher") return provider.kind
+    if (providerId.startsWith("api.")) return "api"
+    if (purposeKind == "api" && provider?.source == "persona" && provider.api.orEmpty() in listOf("", "messages")) return "api"
+    val launcher = providerId.removePrefix("launcher.")
+    return provider?.agent?.takeIf(String::isNotBlank) ?: launcher.takeIf {
+        providerId.startsWith("launcher.") && it in listOf("claude", "codex", "agy", "omp", "traex", "pi", "cursor")
+    }
+}
+
+private fun supportsCodexEfforts(agent: String?, purposeKind: String?): Boolean =
+    agent == "codex" || (agent == "traex" && purposeKind == "launcher")
+
+private fun acceptsProfileEffort(effort: String, agent: String?, purposeKind: String? = null): Boolean = when {
+    purposeKind == "api" && (effort == "off" || effort == "none") -> true
+    agent == null || supportsCodexEfforts(agent, purposeKind) -> effort in ModelProfileRules.CODEX_EFFORT_LEVELS
+    else -> effort in ModelProfileRules.EFFORT_LEVELS
+}
+
+internal fun profilePurposeKind(id: String, catalogPurpose: ModelPurpose?): String? = catalogPurpose?.kind ?: when (id) {
+    "assistant", "agent.new" -> "launcher"
+    "kb", "inbox.triage", "agent.delegate", "translate" -> "api"
+    else -> null
+}
+
+internal fun profilePickerEffortLevels(
+    providerId: String,
+    providers: List<ModelProvider>,
+    modelId: String?,
+    models: List<AgentModel>,
+    resolvedEfforts: List<String>?,
+    currentEffort: String?,
+    purposeKind: String? = null,
+    effortRule: String? = null,
+): List<String> {
+    val agent = profileEffortAgent(providerId, providers, purposeKind)
+    val fallback = if (supportsCodexEfforts(agent, purposeKind)) ModelProfileRules.CODEX_EFFORT_LEVELS else ModelProfileRules.EFFORT_LEVELS
+    val levels = filteredEffortLevels(modelId, models, resolvedEfforts, fallback, currentEffort, effortRule)
+    val matched = findAgentModel(modelId, models)
+    if (matched?.effortOptions != null || effortRule != null) return levels
+    return levels.filter { acceptsProfileEffort(it, agent, purposeKind) }
 }
 
 internal data class ModelProfilePurposeDraft(
@@ -138,6 +184,7 @@ private fun isValidProfileValue(value: String): Boolean =
 internal fun profileDraftProblems(
     draft: ModelProfileDraft,
     providers: List<ModelProvider> = emptyList(),
+    catalogPurposes: List<ModelPurpose> = emptyList(),
 ): List<ResText> {
     val problems = mutableListOf<ResText>()
     val name = draft.name.trim()
@@ -163,7 +210,8 @@ internal fun profileDraftProblems(
         val isAgy = provider.isEmpty() || isAgyProviderId(provider, providers)
         val effort = entry.effort.trim()
         if (effort.isNotEmpty()) {
-            if ((isOrchModel && isAgy) || effort !in ModelProfileRules.EFFORT_LEVELS) {
+            val kind = profilePurposeKind(id, catalogPurposes.firstOrNull { it.id == id })
+            if ((isOrchModel && isAgy) || !acceptsProfileEffort(effort, profileEffortAgent(provider, providers, kind), kind)) {
                 problems += ResText.of(R.string.settings_model_profiles_err_effort, id, effort)
             }
         }
@@ -213,7 +261,8 @@ internal fun profileDraftProblems(
         val tierIsOrchModel = OrchestratorModelLogic.isOrchestratorModelId(model)
         val effort = tier.effort.trim()
         if (effort.isNotEmpty()) {
-            if ((tierIsOrchModel && (launcher.isEmpty() || launcherIsAgy)) || effort !in ModelProfileRules.EFFORT_LEVELS) {
+            if ((tierIsOrchModel && (launcher.isEmpty() || launcherIsAgy)) ||
+                !acceptsProfileEffort(effort, profileEffortAgent("launcher.$launcher", providers, null))) {
                 problems += ResText.of(R.string.settings_model_profiles_err_effort, label, effort)
             }
         }
@@ -305,11 +354,13 @@ internal fun profilePurposeLabel(res: Resources, id: String, purposes: List<Mode
 }
 
 internal fun effortDisplayLabel(res: Resources, effort: String): String = when (effort) {
+    "minimal" -> res.getString(R.string.settings_model_profiles_effort_minimal)
     "low" -> res.getString(R.string.settings_model_profiles_effort_low)
     "medium" -> res.getString(R.string.settings_model_profiles_effort_medium)
     "high" -> res.getString(R.string.settings_model_profiles_effort_high)
     "xhigh" -> res.getString(R.string.settings_model_profiles_effort_xhigh)
     "max" -> res.getString(R.string.settings_model_profiles_effort_max)
+    "ultra" -> res.getString(R.string.settings_model_profiles_effort_ultra)
     else -> effort
 }
 

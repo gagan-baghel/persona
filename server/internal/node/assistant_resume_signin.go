@@ -122,7 +122,7 @@ func (n *Node) signInCandidates(ctx context.Context, launcher, selected string) 
 	if own := filepath.Join(n.assistantProfilesRoot(), launcher); dirExists(own) {
 		add(own)
 	}
-	if legacy := n.legacyAssistantProfile(ctx, launcher); legacy != "" {
+	if legacy, err := n.legacyAssistantProfile(ctx, launcher); err == nil && legacy != "" {
 		add(legacy)
 	}
 	return out

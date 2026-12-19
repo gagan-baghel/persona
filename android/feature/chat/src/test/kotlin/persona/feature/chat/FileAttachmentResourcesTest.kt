@@ -20,7 +20,7 @@ class FileAttachmentResourcesTest {
     }
 
     @Config(qualifiers = "zh") @Test fun chineseFileWordsAndPlurals() {
-        check("请看附件", "一条消息最多 10 个文件", "等待中", "收起")
+        check("请查看附件", "一条消息最多 10 个文件", "等待中", "收起")
         assertEquals("还有 2 个文件", resources.getQuantityString(R.plurals.chat_files_more, 2, 2))
     }
 

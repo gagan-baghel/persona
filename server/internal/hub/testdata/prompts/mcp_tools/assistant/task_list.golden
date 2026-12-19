@@ -1,0 +1,32 @@
+{
+  "name": "task_list",
+  "description": "按更新排序，默认未完成；query 忽略大小写搜标题/备注；next_cursor→cursor 翻页。",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "filter": {
+        "type": "string",
+        "enum": [
+          "active",
+          "needs_you",
+          "closed",
+          "all"
+        ],
+        "default": "active"
+      },
+      "query": {
+        "type": "string"
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 200,
+        "default": 50
+      },
+      "cursor": {
+        "type": "string"
+      }
+    }
+  }
+}

@@ -44,7 +44,7 @@ object ProviderEditPreview {
 }
 
 /**
- * "New model provider". On a hub with built-in presets (docs/assistant/onboarding.md 4.3 "Three paths" B) it is a wizard: (1) pick a provider (the
+ * "New model provider". On a hub with built-in presets (docs/assistant/onboarding.md 4.3 "Three routes" B) it is a wizard: (1) pick a provider (the
  * hub's providers, then "Custom compatible gateway"), (2) paste the key (tested by itself; "Use it for the main conversation and new agents" follows the main
  * conversation's readiness; the name and another model under "More options") and (3) what now runs on it. A gateway typed in is
  * the form, with "Test connection" and "Fetch models". An older hub opens on the form: "Fill in" - the name, the kind, the gateway and
@@ -85,6 +85,7 @@ internal fun NewProviderPage(
     var more by remember { mutableStateOf(false) }
     var advanced by rememberSaveable { mutableStateOf(false) }
     var newModel by rememberSaveable { mutableStateOf("") }
+    var modelQuery by rememberSaveable { mutableStateOf("") }
     var sub by rememberSaveable { mutableStateOf(if (startAtComputers) ProviderSub.Computers else null) }
     var discarding by remember { mutableStateOf(false) }
     var foundImport by remember { mutableStateOf<FoundAlias?>(null) }
@@ -224,7 +225,7 @@ internal fun NewProviderPage(
                         manualForm(state, editable, model::edit, onProbe = { scope.launch { model.probeForm() } },
                             onDiscover = { scope.launch { model.discoverForm() } }, onPickFound = { choosingModel = true },
                             referencesAvailable = referencesAvailable == true)
-                        modelsSection(state, editable, model::edit, newModel) { newModel = it }
+                        modelsSection(state, editable, model::edit, newModel, { newModel = it }, modelQuery, { modelQuery = it })
                         // Editing: "Computers" is its own row; adding: it waits under "Advanced" with the rest.
                         if (state.editing) computersRow(state, openComputers)
                         if (state.editing && draft.kind == "api") viaRow(state, editable) { choosingVia = true }

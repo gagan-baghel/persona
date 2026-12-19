@@ -44,6 +44,8 @@ data class OutboxEntry(
      * recorded the refusal ([OutboxStore.transition] with a reason) and cleared by every other one (#16531).
      */
     val reason: String? = null,
+    /** Explicit follow-up steer choice (`true` = steer, `false` = queue); null when omitted or migrated from older rows. */
+    val steer: Boolean? = null,
 ) {
     /** Journal-owned delivery evidence stays out of the public data-class and generated copy signatures. */
     internal var agentHandOff: InboxAgentHandOff? = null

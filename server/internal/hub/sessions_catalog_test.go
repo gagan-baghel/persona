@@ -251,6 +251,27 @@ func TestSessionCatalogSpaceFolder(t *testing.T) {
 	}
 }
 
+// A space whose rows say it is the computer's home space (space_role) carries role "home", whichever row says it; the
+// others carry none.
+func TestSessionCatalogSpaceRole(t *testing.T) {
+	h := newTestHub(t)
+	catalogMachine(h, "box", nil,
+		proto.Session{SessionID: "s1", Cwd: "/home/me", SpaceID: "w1", SpaceName: "~"},
+		proto.Session{SessionID: "s2", Cwd: "/home/me", SpaceID: "w2", SpaceName: "Persona ~/"},
+		proto.Session{SessionID: "s3", Cwd: "/home/me", SpaceID: "w2", SpaceName: "Persona ~/",
+			SpaceRole: proto.SessionSpaceRoleOf(proto.PaneSpaceRoleHome)},
+		proto.Session{SessionID: "s4", Cwd: "/srv/loose"},
+	)
+	got := map[string]proto.PaneSpaceRole{}
+	for _, sp := range readCatalog(t, h, "").Spaces {
+		got[sp.ID] = sp.Role
+	}
+	want := map[string]proto.PaneSpaceRole{"w1": "", "w2": proto.PaneSpaceRoleHome, "": ""}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("space roles %v, want %v", got, want)
+	}
+}
+
 // The catalog counts the same filtered rows as counts=1, and a project's places select exactly its sessions.
 func TestSessionCatalogFollowsTheFiltersAndPlaces(t *testing.T) {
 	h, _, _ := threeComputers(t)

@@ -28,48 +28,76 @@ type oldCodexLookup struct {
 // of discovery and the node has restarted. This is a read lookup, not inventory:
 // do not register the source, which would advertise old or archived conversations.
 func (n *Node) oldCodexTranscript(id string) string {
-	if len(id) != len("c0de-")+32 || !validID(id) {
+	return n.oldCodexTranscriptIn(id, nil)
+}
+
+func (n *Node) oldCodexTranscriptIn(id string, pass *codexListPass) string {
+	if n.codices == nil || len(id) != len("c0de-")+32 || !validID(id) {
 		return ""
 	}
 	cfg := n.codexInventory()
 	var homes []string
+	skippedUnavailable := false
 	for _, configured := range cfg.Homes {
 		home := canonicalCodexHome(configured, n.home)
-		if home != "" && home != cfg.LegacyHome {
-			homes = append(homes, home)
+		if home == "" || home == cfg.LegacyHome {
+			continue
 		}
+		if pass.homeUnavailable(home) || pass.refreshingRollouts(home) || n.codexHomeStalled(home) {
+			skippedUnavailable = true
+			continue
+		}
+		if n.codexHomeKnownAbsent(home) {
+			continue
+		}
+		homes = append(homes, home)
 	}
 	key := cfg.LegacyHome + "\x00" + strings.Join(homes, "\x00")
 	var stamp []int64
 	for _, home := range homes {
 		stamp = append(stamp, missStamp(home)...)
 	}
-	if path, ok := n.oldCodexTranscriptCached(id, key, stamp, cfg.LegacyHome); ok {
-		return path
-	}
-	for _, home := range homes {
-		for _, pattern := range []string{
-			filepath.Join(home, "sessions", "*", "*", "*", "rollout-*.jsonl"),
-			filepath.Join(home, "archived_sessions", "rollout-*.jsonl"),
-		} {
-			paths, err := codexTranscriptGlob(pattern)
-			if err != nil {
-				n.logf("codex transcript lookup: %v", err)
-				continue
-			}
-			var matches []string
-			for _, path := range paths {
-				if real := n.oldCodexTranscriptMatch(home, cfg.LegacyHome, id, path); real != "" {
-					matches = append(matches, real)
-				}
-			}
-			if len(matches) > 0 {
-				n.noteOldCodexTranscript(id, key, home, matches, stamp)
-				return newestFirst(matches)[0]
-			}
+	if !skippedUnavailable {
+		if path, ok := n.oldCodexTranscriptCached(id, key, stamp, cfg.LegacyHome); ok {
+			return path
 		}
 	}
-	n.noteOldCodexTranscript(id, key, "", nil, stamp)
+	deadline := time.Now().Add(n.codexHomeListBudget())
+	for _, home := range homes {
+		paths, failure := n.codices.index.probeWithFailure(home, deadline, func() []string {
+			var found []string
+			for _, pattern := range []string{
+				filepath.Join(home, "sessions", "*", "*", "*", "rollout-*.jsonl*"),
+				filepath.Join(home, "archived_sessions", "rollout-*.jsonl*"),
+			} {
+				p, err := codexTranscriptGlob(pattern)
+				if err != nil {
+					n.logf("codex transcript lookup: %v", err)
+					continue
+				}
+				found = append(found, p...)
+			}
+			return found
+		})
+		if failure.reason != "" {
+			pass.markHomeUnavailable(home, failure)
+			skippedUnavailable = true
+			continue
+		}
+		var matches []string
+		for _, path := range paths {
+			if real := n.oldCodexTranscriptMatch(home, cfg.LegacyHome, id, path); real != "" {
+				matches = append(matches, real)
+			}
+		}
+		if len(matches) > 0 {
+			n.noteOldCodexTranscript(id, key, home, matches, stamp)
+			return newestFirst(matches)[0]
+		}
+	}
+	if !skippedUnavailable {
+		n.noteOldCodexTranscript(id, key, "", nil, stamp)
+	}
 	return ""
 }
 

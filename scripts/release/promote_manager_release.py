@@ -1,7 +1,9 @@
 """Manager-only transaction, executed by the original publisher while holding its publication lock."""
+import builtins
 import datetime as dt
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -19,15 +21,27 @@ from node_artifacts import verify_binary
 from promote_hub_release import api, nodes
 
 
-def snapshot_api(root, path):
+def _transient_call(fn, *args):
     try:
-        return api(root, path)
+        return fn(*args)
     except HTTPError as error:
         if error.code not in (502, 503, 504):
             raise
         raise SnapshotPending('Manager reconnect is temporarily unavailable') from error
-    except (URLError, TimeoutError) as error:
+    except (URLError, ConnectionError, TimeoutError, http.client.HTTPException, json.JSONDecodeError) as error:
         raise SnapshotPending('Manager reconnect request is temporarily unavailable') from error
+
+
+def snapshot_api(root, path):
+    return _transient_call(api, root, path)
+
+
+def _sha256_file(path):
+    hasher = hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(64 * 1024), b''):
+            hasher.update(chunk)
+    return hasher.hexdigest()
 
 
 def canonical_json(value):
@@ -67,9 +81,8 @@ def transport_argv(config):
         digest = config['cloudflared_sha256']
         if not re.fullmatch(r'[0-9a-f]{64}', digest):
             raise ValueError('Cloudflare SSH requires an explicit cloudflared SHA256')
-        with executable.open('rb') as stream:
-            if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
-                raise ValueError('Cloudflare SSH executable differs from its pinned SHA256')
+        if _sha256_file(executable) != digest:
+            raise ValueError('Cloudflare SSH executable differs from its pinned SHA256')
         proxy = shlex.join([str(executable), 'access', 'ssh', '--hostname', config['host']])
         command.extend(['-o', 'ProxyCommand=' + proxy])
     return [*command, '-p', str(config['port']), '-l', config['user'], config['host']]
@@ -81,7 +94,10 @@ def remote(argv, command, data=None, timeout=30):
     if result.returncode:
         # Transport diagnostics can contain private paths; they stay in the private lane log.
         raise RuntimeError('Manager transport/command failed: ' + result.stderr.decode(errors='replace')[-2000:])
-    return json.loads(result.stdout)
+    parsed = json.loads(result.stdout)
+    if not isinstance(parsed, dict):
+        raise ValueError('Manager remote command returned a non-object JSON payload')
+    return parsed
 
 
 def inspect_target(argv, target, target_source):
@@ -179,7 +195,15 @@ def validate_activation(target, now):
     if (target.get('freeze', True) or target.get('activation_enabled') is not True or
             target.get('bootstrap_authorized') is not True):
         raise ValueError('Manager activation is frozen, disabled or lacks a bootstrap window')
-    until = dt.datetime.fromisoformat(target['bootstrap_window_until'].replace('Z', '+00:00'))
+    raw_until = target.get('bootstrap_window_until')
+    if not isinstance(raw_until, str) or not raw_until:
+        raise ValueError('A fresh explicit bootstrap maintenance window is required')
+    try:
+        until = observation_time(raw_until)
+    except (TypeError, ValueError) as error:
+        raise ValueError('A fresh explicit bootstrap maintenance window is required') from error
+    if until.tzinfo is None or until.utcoffset() is None:
+        raise ValueError('A fresh explicit bootstrap maintenance window must include a timezone offset')
     if not now < until <= now + dt.timedelta(minutes=15):
         raise ValueError('A fresh explicit bootstrap maintenance window is required')
 
@@ -262,33 +286,46 @@ def promote(payload):
         refresh = payload['target_source'] + '\nprint(json.dumps(refresh_plan(' + repr(target) + ', ' + repr(plan) + ')))\n'
         remote(argv, ['python3', '-c', refresh])
         remote(argv, [*command, 'start', '--plan', staged_target['plan']], timeout=45)
-        deadline = time.monotonic() + 240
-        reconnect_deadline = time.monotonic() + 60
+        started = time.monotonic()
+        deadline = started + 240
+        reconnect_deadline = None
         while time.monotonic() < deadline:
             status = remote(argv, [*command, 'status', '--plan', staged_target['plan']])
             if status.get('phase') == 'rollback':
                 raise RuntimeError('Manager update rolled back: ' + status.get('error', ''))
+            if status.get('phase') == 'recovery_blocked':
+                raise RuntimeError('Manager update requires local recovery: ' + status.get('error', ''))
+            if status.get('controlled') is True:
+                # The guardian can spend two minutes draining, five starting, and ninety seconds confirming.
+                deadline = started + 540
             if status.get('phase') == 'applied' and status.get('ready'):
+                if reconnect_deadline is None:
+                    reconnect_deadline = time.monotonic() + 60
                 try:
                     try:
                         manager, identity, _ = snapshot(root, target, require_idle=False)
+                        if manager.get('version') != manifest['version'] or identity != before_identity:
+                            raise RuntimeError('Manager live version or preserved identity differs')
+                        if _transient_call(nodes, root) != before_nodes:
+                            raise RuntimeError('Node inventory changed during manager-only publication')
                     except SnapshotPending as pending:
                         if time.monotonic() >= reconnect_deadline:
                             raise TimeoutError('Manager reconnect/resync did not complete within 60 seconds') from pending
                         time.sleep(2)
                         continue
-                    if manager.get('version') != manifest['version'] or identity != before_identity:
-                        raise RuntimeError('Manager live version or preserved identity differs')
-                    if nodes(root) != before_nodes:
-                        raise RuntimeError('Node inventory changed during manager-only publication')
                     remote(argv, [*command, 'confirm', '--plan', staged_target['plan']])
                 except Exception as health_error:
                     # The watchdog also rolls back if the transport has disconnected.
                     try:
                         remote(argv, [*command, 'rollback', '--plan', staged_target['plan']])
                     except Exception as rollback_error:
-                        raise ExceptionGroup('Manager health failed and rollback request could not be delivered',
-                                             [health_error, rollback_error])
+                        exc_group = getattr(builtins, 'ExceptionGroup', None)
+                        if isinstance(exc_group, type):
+                            raise exc_group('Manager health failed and rollback request could not be delivered',
+                                            [health_error, rollback_error])
+                        raise RuntimeError(
+                            f'Manager health failed ({health_error}) and rollback request could not be delivered ({rollback_error})'
+                        ) from health_error
                     raise
             if status.get('phase') == 'confirmed':
                 receipt.update(status, source=manifest['commit'], phase='confirmed', transport='ssh',

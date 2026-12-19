@@ -1,6 +1,7 @@
 #if os(iOS)
 import Foundation
 import PersonaKit
+import PersonaWire
 import SwiftUI
 
 // Picked messages as text and as a picture (#9468, docs/apple/ios.md "Forwarding a message"): Copy and Export Image in
@@ -24,6 +25,464 @@ nonisolated struct ExportMessage: Identifiable, Equatable, Sendable {
 
     /// The most of one message the picture and the copy take; a longer one is cut with a note, as a forward is.
     static let limit = ForwardMessage.limit
+}
+
+/// Client-local preferences for Export Image (#26837), stored in `UserDefaults` without adding Settings rows.
+nonisolated struct ExportPreferences: Codable, Equatable, Hashable, Sendable {
+    static let storageKey = "chatExport.preferences.v1"
+    static let maxCustomTerms = 50
+    static let maxCustomTermLength = 64
+
+    var mode: ShareRedact.Mode = .semantic
+    var secrets: Bool = true
+    var pii: Bool = true
+    var networkPaths: Bool = true
+    var customTerms: [String] = []
+    var anonymizeSenders: Bool = false
+    var watermark: Bool = false
+    var heading: Bool = true
+
+    static let `default` = ExportPreferences()
+
+    var isDefault: Bool { self == .default }
+
+    var enabledCategories: Set<ShareRedact.Category> {
+        var set: Set<ShareRedact.Category> = []
+        if secrets { set.insert(.secrets) }
+        if pii { set.insert(.pii) }
+        if networkPaths { set.insert(.networkPaths) }
+        if !customTerms.isEmpty { set.insert(.custom) }
+        return set
+    }
+
+    func isCategoryEnabled(_ category: ShareRedact.Category) -> Bool {
+        switch category {
+        case .secrets: secrets
+        case .pii: pii
+        case .networkPaths: networkPaths
+        case .custom: !customTerms.isEmpty
+        }
+    }
+
+    mutating func toggleCategory(_ category: ShareRedact.Category) {
+        switch category {
+        case .secrets: secrets.toggle()
+        case .pii: pii.toggle()
+        case .networkPaths: networkPaths.toggle()
+        case .custom: break
+        }
+    }
+
+    /// Splits a comma/newline-delimited input, trims, deduplicates case-insensitively, and appends up to `maxCustomTerms`.
+    @discardableResult
+    mutating func addCustomTerms(_ raw: String) -> Int {
+        let separators = CharacterSet(charactersIn: ",，;；\n\r") // i18n-ignore: CJK comma/semicolon input delimiters
+        let pieces = raw.components(separatedBy: separators)
+        var added = 0
+        for piece in pieces {
+            guard customTerms.count < Self.maxCustomTerms else { break }
+            let trimmed = String(piece.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxCustomTermLength))
+            guard !trimmed.isEmpty else { continue }
+            let lower = trimmed.lowercased()
+            guard !customTerms.contains(where: { $0.lowercased() == lower }) else { continue }
+            customTerms.append(trimmed)
+            added += 1
+        }
+        return added
+    }
+
+    mutating func removeCustomTerm(_ term: String) {
+        let lower = term.lowercased()
+        customTerms.removeAll { $0.lowercased() == lower }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case mode, secrets, pii, networkPaths, customTerms, anonymizeSenders, watermark, heading
+    }
+
+    init(
+        mode: ShareRedact.Mode = .semantic,
+        secrets: Bool = true,
+        pii: Bool = true,
+        networkPaths: Bool = true,
+        customTerms: [String] = [],
+        anonymizeSenders: Bool = false,
+        watermark: Bool = false,
+        heading: Bool = true
+    ) {
+        self.mode = mode
+        self.secrets = secrets
+        self.pii = pii
+        self.networkPaths = networkPaths
+        self.customTerms = customTerms
+        self.anonymizeSenders = anonymizeSenders
+        self.watermark = watermark
+        self.heading = heading
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawMode = try c.decodeIfPresent(String.self, forKey: .mode)
+        self.mode = rawMode.flatMap(ShareRedact.Mode.init(rawValue:)) ?? .semantic
+        self.secrets = try c.decodeIfPresent(Bool.self, forKey: .secrets) ?? true
+        self.pii = try c.decodeIfPresent(Bool.self, forKey: .pii) ?? true
+        self.networkPaths = try c.decodeIfPresent(Bool.self, forKey: .networkPaths) ?? true
+        self.anonymizeSenders = try c.decodeIfPresent(Bool.self, forKey: .anonymizeSenders) ?? false
+        self.watermark = try c.decodeIfPresent(Bool.self, forKey: .watermark) ?? false
+        self.heading = try c.decodeIfPresent(Bool.self, forKey: .heading) ?? true
+        let decodedTerms = try c.decodeIfPresent([String].self, forKey: .customTerms) ?? []
+        var sanitized: [String] = []
+        for term in decodedTerms {
+            guard sanitized.count < Self.maxCustomTerms else { break }
+            let trimmed = String(term.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxCustomTermLength))
+            guard !trimmed.isEmpty, !sanitized.contains(where: { $0.lowercased() == trimmed.lowercased() }) else { continue }
+            sanitized.append(trimmed)
+        }
+        self.customTerms = sanitized
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(mode.rawValue, forKey: .mode)
+        try c.encode(secrets, forKey: .secrets)
+        try c.encode(pii, forKey: .pii)
+        try c.encode(networkPaths, forKey: .networkPaths)
+        try c.encode(customTerms, forKey: .customTerms)
+        try c.encode(anonymizeSenders, forKey: .anonymizeSenders)
+        try c.encode(watermark, forKey: .watermark)
+        try c.encode(heading, forKey: .heading)
+    }
+
+    static func load(from defaults: UserDefaults = .standard) -> ExportPreferences {
+        guard let data = defaults.data(forKey: storageKey),
+              let prefs = try? JSONDecoder().decode(ExportPreferences.self, from: data)
+        else { return .default }
+        return prefs
+    }
+
+    static func save(_ preferences: ExportPreferences, to defaults: UserDefaults = .standard) {
+        guard let data = try? JSONEncoder().encode(preferences) else { return }
+        if defaults.data(forKey: storageKey) != data {
+            defaults.set(data, forKey: storageKey)
+        }
+    }
+
+    static func reset(in defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: storageKey)
+    }
+}
+
+/// Irreversible visual mask descriptor carried into the renderer. Holds only visual style, clamped character-width
+/// estimate, and a deterministic seed from category/offsets — never the original sensitive plaintext.
+nonisolated struct ExportMaskToken: Hashable, Sendable {
+    enum Style: String, Hashable, Sendable {
+        case solid = "s"
+        case mosaic = "m"
+    }
+
+    var style: Style
+    var widthChars: Int
+    var seed: UInt64
+
+    static let openDelimiter: Character = "\u{E000}"
+    static let closeDelimiter: Character = "\u{E001}"
+    static let prefix = "\u{E000}PM:"
+
+    var marker: String {
+        "\(Self.openDelimiter)PM:\(style.rawValue):\(widthChars):\(seed)\(Self.closeDelimiter)"
+    }
+
+    static func parse(_ body: Substring) -> ExportMaskToken? {
+        let parts = body.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 4, parts[0] == "PM",
+              let style = Style(rawValue: String(parts[1])),
+              let width = Int(parts[2]), width > 0,
+              let seed = UInt64(parts[3])
+        else { return nil }
+        return ExportMaskToken(style: style, widthChars: min(max(width, 4), 18), seed: seed)
+    }
+
+    static func from(match: ShareRedactMatch, mode: ShareRedact.Mode) -> ExportMaskToken {
+        let style: Style = mode == .mosaicMask ? .mosaic : .solid
+        let rawLength = match.utf16Range.count
+        let clamped = min(max(rawLength, 4), 18)
+        // FNV-1a over match.id (category + UTF-16 offsets), never touching plaintext bytes.
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in match.id.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        return ExportMaskToken(style: style, widthChars: clamped, seed: hash)
+    }
+}
+
+/// One piece of text after irreversible redaction: either ordinary text or a visual mask token.
+nonisolated enum ExportRedactedSegment: Equatable, Sendable {
+    case text(String)
+    case mask(ExportMaskToken)
+}
+
+/// Aggregated redaction counts across the title and all selected messages (`ShareRedactSummary.totalByCategory` /
+/// `activeByCategory` summed across inputs; `totalByCategory` preserves detected counts even when a category or mode is off).
+nonisolated struct ExportRedactSummary: Equatable, Sendable {
+    var totalByCategory: [ShareRedact.Category: Int]
+    var activeByCategory: [ShareRedact.Category: Int]
+    var total: Int { totalByCategory.values.reduce(0, +) }
+    var active: Int { activeByCategory.values.reduce(0, +) }
+
+    static let empty = ExportRedactSummary(
+        totalByCategory: Dictionary(uniqueKeysWithValues: ShareRedact.Category.allCases.map { ($0, 0) }),
+        activeByCategory: Dictionary(uniqueKeysWithValues: ShareRedact.Category.allCases.map { ($0, 0) })
+    )
+
+    static func combining(_ summaries: [ShareRedactSummary]) -> ExportRedactSummary {
+        var totals = empty.totalByCategory
+        var active = empty.activeByCategory
+        for s in summaries {
+            for cat in ShareRedact.Category.allCases {
+                totals[cat, default: 0] += s.totalByCategory[cat] ?? 0
+                active[cat, default: 0] += s.activeByCategory[cat] ?? 0
+            }
+        }
+        return ExportRedactSummary(totalByCategory: totals, activeByCategory: active)
+    }
+}
+
+/// Output of `ExportRedactor.redactMessages`: sanitized title, sanitized messages (with anonymized authors when enabled),
+/// and the combined detection/active summary across all inputs.
+nonisolated struct ExportRedactedBundle: Equatable, Sendable {
+    var title: String
+    var messages: [ExportMessage]
+    var summary: ExportRedactSummary
+}
+
+/// Bridges `PersonaKit.ShareRedact` into `ChatExportRenderer`: applies localized semantic placeholders or irreversible
+/// zero-plaintext mask tokens before any view or rasterizer sees the text, and aggregates decoupled category counts.
+nonisolated enum ExportRedactor {
+    /// Localized semantic placeholders passed to `ShareRedact.Options.placeholders`.
+    static func localizedPlaceholders() -> [ShareRedact.Placeholder: String] {
+        [
+            .token: String(localized: "<token> [Share Redact]"),
+            .openAIKey: "sk-••••",
+            .secretValue: "••••",
+            .email: String(localized: "[email] [Share Redact]"),
+            .phone: String(localized: "[phone] [Share Redact]"),
+            .card: String(localized: "[card] [Share Redact]"),
+            .id: String(localized: "[ID] [Share Redact]"),
+            .ip: "[IP]",
+            .home: "~",
+            .homeDirectory: "~/",
+            .custom: String(localized: "[redacted] [Share Redact]"),
+        ]
+    }
+
+    /// Official product name used when anonymizing assistant senders, keeping `nonisolated` redaction free of `@MainActor` views.
+    static let officialAssistantLabel = "Persona"
+
+    /// Localized fallback label when anonymizing user messages (`ShareRedact.anonymizeSender`).
+    static func anonymousUserLabel() -> String {
+        String(localized: "User [Share Redact]")
+    }
+
+    /// Localized subtle watermark text for diagonal tiled watermarks.
+    static func watermarkLabel() -> String {
+        String(localized: "Shared via Persona [Share Export]")
+    }
+
+    /// Empty summary with zero counts for every category.
+    static let emptySummary = ExportRedactSummary.empty
+
+    static func combine(_ summaries: [ShareRedactSummary]) -> ExportRedactSummary {
+        ExportRedactSummary.combining(summaries)
+    }
+
+    /// Redacts a single string according to `options`.
+    /// - In `.off` mode, returns original text while still returning full detection counts in `summary.totalByCategory`.
+    /// - In `.semantic` mode, replaces active matches with localized placeholders (escaping `<`/`>` outside code spans when `escapeMarkdownSemantic` is true).
+    /// - In `.solidMask` / `.mosaicMask` mode, irreversibly replaces active matches with zero-plaintext `ExportMaskToken` markers.
+    static func redact(
+        _ text: String,
+        options: ShareRedact.Options,
+        escapeMarkdownSemantic: Bool = false
+    ) throws -> (text: String, summary: ShareRedactSummary) {
+        let analysis = try ShareRedact.analyze(text, options: options)
+        guard options.mode != .off, !analysis.matches.isEmpty else {
+            return (text, analysis.summary)
+        }
+        let slices = analysis.slices(in: text)
+        var out = ""
+        out.reserveCapacity(text.count)
+        var codeState = MarkdownCodeState()
+        for slice in slices {
+            switch slice {
+            case .text(let visible):
+                if escapeMarkdownSemantic && options.mode == .semantic {
+                    codeState.advance(through: visible)
+                }
+                out += visible
+            case .redacted(let match):
+                switch options.mode {
+                case .off:
+                    break
+                case .semantic:
+                    if escapeMarkdownSemantic && !codeState.inCode {
+                        out += escapeAngleBrackets(match.replacement)
+                    } else {
+                        out += match.replacement
+                    }
+                case .solidMask, .mosaicMask:
+                    out += ExportMaskToken.from(match: match, mode: options.mode).marker
+                }
+            }
+        }
+        return (out, analysis.summary)
+    }
+
+    /// Redacts the conversation title and every message, anonymizes senders when requested, and sums category counts.
+    static func redactMessages(
+        _ messages: [ExportMessage],
+        title: String,
+        options: ShareRedact.Options,
+        anonymizeSenders: Bool,
+        userFallback: String? = nil,
+        assistantFallback: String = officialAssistantLabel
+    ) throws -> ExportRedactedBundle {
+        var summaries: [ShareRedactSummary] = []
+        let redactedTitle: String
+        if title.isEmpty {
+            redactedTitle = ""
+        } else {
+            let t = try redact(title, options: options, escapeMarkdownSemantic: false)
+            redactedTitle = t.text
+            summaries.append(t.summary)
+        }
+        let userLabel = userFallback ?? anonymousUserLabel()
+        var out: [ExportMessage] = []
+        out.reserveCapacity(messages.count)
+        for m in messages {
+            let r = try redact(m.text, options: options, escapeMarkdownSemantic: !m.isUser)
+            summaries.append(r.summary)
+            var copy = m
+            copy.text = r.text
+            let senderRole: ShareRedact.SenderRole = m.isUser ? .user : .assistant
+            let fallback = m.isUser ? userLabel : assistantFallback
+            copy.author = ShareRedact.anonymizeSender(role: senderRole, name: m.author, anonymous: anonymizeSenders, fallback: fallback)
+            out.append(copy)
+        }
+        return ExportRedactedBundle(title: redactedTitle, messages: out, summary: combine(summaries))
+    }
+
+    static func containsMask(_ text: String) -> Bool {
+        text.contains(ExportMaskToken.prefix)
+    }
+
+    /// Splits a string containing irreversible mask markers into alternating text and mask segments.
+    static func segments(in text: String) -> [ExportRedactedSegment] {
+        guard containsMask(text) else {
+            return text.isEmpty ? [] : [.text(text)]
+        }
+        var out: [ExportRedactedSegment] = []
+        var cursor = text.startIndex
+        while cursor < text.endIndex {
+            guard let open = text[cursor...].range(of: ExportMaskToken.prefix) else {
+                out.append(.text(String(text[cursor...])))
+                break
+            }
+            if cursor < open.lowerBound {
+                out.append(.text(String(text[cursor..<open.lowerBound])))
+            }
+            let bodyStart = text.index(after: open.lowerBound)
+            if let close = text[bodyStart...].firstIndex(of: ExportMaskToken.closeDelimiter),
+               let token = ExportMaskToken.parse(text[bodyStart..<close]) {
+                out.append(.mask(token))
+                cursor = text.index(after: close)
+            } else {
+                out.append(.text(String(text[open.lowerBound..<open.upperBound])))
+                cursor = open.upperBound
+            }
+        }
+        return out
+    }
+
+    /// Replaces irreversible mask markers with `"••••"` for non-mask-aware contexts (such as structured extension cards).
+    static func plainFallback(_ text: String) -> String {
+        guard containsMask(text) else { return text }
+        return segments(in: text).map { seg in
+            switch seg {
+            case .text(let s): s
+            case .mask: "••••"
+            }
+        }.joined()
+    }
+
+    private static func escapeAngleBrackets(_ s: String) -> String {
+        guard s.contains("<") || s.contains(">") else { return s }
+        return s.replacingOccurrences(of: "<", with: "\\<").replacingOccurrences(of: ">", with: "\\>")
+    }
+
+    /// Lightweight Markdown code-context tracker (fenced code blocks and inline backtick spans).
+    private struct MarkdownCodeState {
+        var openFence: MarkdownFence?
+        var inlineBackticks: Int = 0
+        var lineBuffer = ""
+
+        var inCode: Bool { openFence != nil || inlineBackticks > 0 }
+
+        mutating func advance(through chunk: String) {
+            var i = chunk.startIndex
+            while i < chunk.endIndex {
+                if let nl = chunk[i...].firstIndex(of: "\n") {
+                    processSegment(chunk[i..<nl], endsLine: true)
+                    i = chunk.index(after: nl)
+                } else {
+                    processSegment(chunk[i...], endsLine: false)
+                    break
+                }
+            }
+        }
+
+        private mutating func processSegment(_ segment: Substring, endsLine: Bool) {
+            let fullLine = lineBuffer + segment
+            if endsLine {
+                let trimmed = fullLine.trimmingCharacters(in: .whitespaces)
+                if let fence = openFence {
+                    if fence.isClosed(by: trimmed) { openFence = nil }
+                } else if inlineBackticks == 0, let fence = MarkdownFence.opening(trimmed) {
+                    openFence = fence
+                } else {
+                    scanInlineBackticks(in: segment)
+                }
+                lineBuffer = ""
+            } else {
+                lineBuffer = fullLine
+                if openFence == nil {
+                    scanInlineBackticks(in: segment)
+                }
+            }
+        }
+
+        private mutating func scanInlineBackticks(in segment: Substring) {
+            var i = segment.startIndex
+            while i < segment.endIndex {
+                if segment[i] == "`" {
+                    var count = 0
+                    var j = i
+                    while j < segment.endIndex, segment[j] == "`" {
+                        count += 1
+                        j = segment.index(after: j)
+                    }
+                    if inlineBackticks == 0 {
+                        inlineBackticks = count
+                    } else if inlineBackticks == count {
+                        inlineBackticks = 0
+                    }
+                    i = j
+                } else {
+                    i = segment.index(after: i)
+                }
+            }
+        }
+    }
 }
 
 /// Include Questions (#9468): a reply's questions are the messages of its turn from the user's side (your own, and a
@@ -65,7 +524,22 @@ enum PickQuestions {
 /// The picked messages as plain text (Copy): who wrote each, then its words, a blank line between them.
 nonisolated enum ExportText {
     static func copy(_ messages: [ExportMessage]) -> String {
-        messages.map { m in String(localized: "\(m.author): [Copied Messages]") + "\n" + m.text }.joined(separator: "\n\n")
+        messages.map { authorLine($0.author) + "\n" + $0.text }.joined(separator: "\n\n")
+    }
+
+    @MainActor static func copyToClipboard(_ messages: [ExportMessage], to board: UIPasteboard = .general) {
+        let html = messages.map { message in
+            let author = RichClipboard.escapeHTML(authorLine(message.author))
+            let body = message.isUser
+                ? "<p>" + RichClipboard.escapeHTML(message.text).replacingOccurrences(of: "\n", with: "<br>") + "</p>"
+                : RichClipboard.markdownHTML(message.text)
+            return "<p><strong>\(author)</strong></p>" + body
+        }.joined()
+        RichClipboard.copy(copy(messages), html: html, to: board)
+    }
+
+    private static func authorLine(_ author: String) -> String {
+        String(localized: "\(author): [Copied Messages]")
     }
 }
 
@@ -91,10 +565,32 @@ enum ExportParts {
     /// The parts of a reply: cards as the picture draws them, the words as the chat reads them (its breaks, CJK
     /// emphasis and formulas) cut into blocks.
     static func of(_ text: String) -> [ExportPart] {
-        ShareCardParts.of(text, limit: ExportMessage.limit).flatMap { part -> [ExportPart] in
+        // Structured card blocks (`persona-view`, `persona-card`) cannot draw inline mask images directly; replace any
+        // irreversible mask markers inside them with `"••••"` while leaving prose/code blocks with full visual masks.
+        let prepared = sanitizeCardsIfMasked(text)
+        return ShareCardParts.of(prepared, limit: ExportMessage.limit).flatMap { part -> [ExportPart] in
             guard case .markdown(let words) = part else { return [.card(part)] }
             return blocks(MathMarkdown.rewrite(CJKEmphasis.apply(ReplyImages.apply(ReplyBreaks.apply(words)))))
         }
+    }
+
+    private static func sanitizeCardsIfMasked(_ text: String) -> String {
+        guard ExportRedactor.containsMask(text) else { return text }
+        let cardBlocks = AssistantViewBlocks.parse(text)
+        guard !cardBlocks.isEmpty else { return text }
+        var out = ""
+        var cursor = text.startIndex
+        for block in cardBlocks {
+            if cursor < block.range.lowerBound {
+                out += text[cursor..<block.range.lowerBound]
+            }
+            out += ExportRedactor.plainFallback(String(text[block.range]))
+            cursor = block.range.upperBound
+        }
+        if cursor < text.endIndex {
+            out += text[cursor...]
+        }
+        return out
     }
 
     /// Markdown cut at its blank lines (never inside a fence), each block sorted, plain ones joined up to `run`.
@@ -122,6 +618,10 @@ enum ExportParts {
             } else if MarkdownFence.opening(lines[0].trimmingCharacters(in: .whitespaces)) != nil, lines.count - 2 > codeLines {
                 flush()
                 out += codePieces(lines, fence: lines[0])
+            } else if ExportRedactor.containsMask(block) {
+                // Keep masked blocks isolated so unmasked neighbors keep full MarkdownUI layout.
+                flush()
+                out.append(.markdown(block))
             } else {
                 if pending.reduce(0, { $0 + $1.count }) + block.count > run { flush() }
                 pending.append(block)

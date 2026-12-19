@@ -35,6 +35,7 @@ type runtimeHub struct {
 	asked        []proto.Interaction
 	askedOrigins []string
 	resolve      func(proto.Interaction) proto.Resolution
+	resolveErr   func(proto.Interaction) error
 	nodePeer     *rpc.Peer
 	cancel       context.CancelFunc
 	// drop ends the link from the hub's side: the node's connection closes, as when the hub goes away.
@@ -50,6 +51,12 @@ func (b *runtimeHub) lastList() []proto.Session {
 		return nil
 	}
 	return b.lists[len(b.lists)-1]
+}
+
+func (b *runtimeHub) listCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.lists)
 }
 
 // runtimeNode is a node with a runtime socket in a short temp dir (unix socket paths are short on macOS) and a fake hub.
@@ -73,10 +80,13 @@ func runtimeNodeTapped(t *testing.T, shared *RuntimeHost, tap io.Writer) (*Node,
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	// A launchers.list here fills the package's launcher cache from this test's home, where no claude is: a later test
+	// in the process would be answered that list for its own home until the cache expires, and refused its claude
+	// launcher (TestScheduledPromptDeliveryThroughNode after TestRuntimeLaunchers). The next list reads its own.
+	t.Cleanup(invalidateLauncherCache)
 	n, _ := testNode(t)
 	n.logger = log.New(io.Discard, "", 0)
 	n.runtimes = newRuntimeRegistry()
-	n.runtimeSock = filepath.Join(dir, "h.sock")
 	n.hosts = herdrHosts(&herdr.Client{Bin: filepath.Join(dir, "no-herdr")}) // herdr unreachable: no socket, no binary
 	// No running claude to find: the real scan found the hub's assistant, and the list read its transcripts.
 	n.cdirs = newClaudeDirs()
@@ -136,7 +146,11 @@ func runtimeNodeTapped(t *testing.T, shared *RuntimeHost, tap io.Writer) (*Node,
 			end.asked = append(end.asked, p.Interaction)
 			end.askedOrigins = append(end.askedOrigins, p.Origin)
 			resolve := end.resolve
+			resolveErr := end.resolveErr
 			end.mu.Unlock()
+			if resolveErr != nil {
+				return nil, resolveErr(p.Interaction)
+			}
 			return resolve(p.Interaction), nil
 		}
 		end.mu.Lock()
@@ -151,13 +165,22 @@ func runtimeNodeTapped(t *testing.T, shared *RuntimeHost, tap io.Writer) (*Node,
 	}
 	go func() { _ = hub.Serve(ctx, n2hR) }()
 	go func() { _ = peer.Serve(ctx, h2nR) }()
+	var ownRH *RuntimeHost
 	if shared != nil {
-		n.runtimeSock = shared.path
 		shared.attach(n)
-	} else if _, err := n.listenRuntimeSocket(ctx); err != nil {
-		t.Fatal(err)
+	} else {
+		rh, err := listenNodeTestRuntime(ctx, n, filepath.Join(dir, "h.sock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ownRH = rh
 	}
-	t.Cleanup(func() { cancel(); _ = n2hW.Close(); _ = h2nW.Close() })
+	t.Cleanup(func() {
+		cancel()
+		_ = n2hW.Close()
+		_ = h2nW.Close()
+		ownRH.waitDone()
+	})
 	// Runs first, while the hub still reads: an engine switch's list, still being built, goes to it and reads package
 	// state (botmuxBin) that later tests swap.
 	t.Cleanup(n.engLists.Wait)
@@ -166,17 +189,18 @@ func runtimeNodeTapped(t *testing.T, shared *RuntimeHost, tap io.Writer) (*Node,
 
 // fakeRuntime is a runtime: what it was asked, and how it answers.
 type fakeRuntime struct {
-	peer   *rpc.Peer
-	conn   net.Conn
-	mu     sync.Mutex
-	calls  []string
-	params map[string][]json.RawMessage
-	answer func(method string, params json.RawMessage) (any, error)
-	events []string       // event names the node pushed, in order
-	hubs   []bool         // runtime.hub pushes: whether a hub is connected
-	driven []string       // runtime.driven pushes: the sessions the hub started through another runtime
-	helloR map[string]any // what runtime.hello answered
-	closed chan struct{}  // closed when the connection ends (helloAt)
+	answerCtx rpc.Handler
+	peer      *rpc.Peer
+	conn      net.Conn
+	mu        sync.Mutex
+	calls     []string
+	params    map[string][]json.RawMessage
+	answer    func(method string, params json.RawMessage) (any, error)
+	events    []string       // event names the node pushed, in order
+	hubs      []bool         // runtime.hub pushes: whether a hub is connected
+	driven    []string       // runtime.driven pushes: the sessions the hub started through another runtime
+	helloR    map[string]any // what runtime.hello answered
+	closed    chan struct{}  // closed when the connection ends (helloAt)
 }
 
 func (f *fakeRuntime) got(method string) []json.RawMessage {
@@ -187,7 +211,7 @@ func (f *fakeRuntime) got(method string) []json.RawMessage {
 
 func dialRuntime(t *testing.T, n *Node, hello map[string]any) *fakeRuntime {
 	t.Helper()
-	return dialRuntimeAt(t, n.runtimeSock, hello)
+	return dialRuntimeAt(t, n.runtimeHost.path, hello)
 }
 
 // dialRuntimeAt connects a fake runtime to the runtime socket at path and says hello.
@@ -209,8 +233,11 @@ func runtimeOn(t *testing.T, c net.Conn, hello map[string]any) *fakeRuntime {
 		f.mu.Lock()
 		f.calls = append(f.calls, method)
 		f.params[method] = append(f.params[method], params)
-		answer := f.answer
+		answer, answerCtx := f.answer, f.answerCtx
 		f.mu.Unlock()
+		if answerCtx != nil {
+			return answerCtx(ctx, method, params)
+		}
 		if answer != nil {
 			return answer(method, params)
 		}
@@ -469,7 +496,7 @@ func TestRuntimeAgentAndLabel(t *testing.T) {
 		t.Fatalf("c2 %+v", s)
 	}
 
-	c, err := net.Dial("unix", n.runtimeSock)
+	c, err := net.Dial("unix", n.runtimeHost.path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +522,7 @@ func TestRuntimeLeavingTakesItsSessions(t *testing.T) {
 				return false
 			}
 		}
-		return len(hub.lists) > 1
+		return hub.listCount() > 1
 	})
 	if _, ok := listed(t, n)["session-1"]; ok {
 		t.Fatal("still listed after its host left")
@@ -587,6 +614,23 @@ func TestRuntimeSendRefusedWithoutTheCap(t *testing.T) {
 	}
 	if s := listed(t, n)["session-3"]; s.Capabilities == nil || s.Capabilities.Send || s.ReadOnlyReason == "" {
 		t.Fatalf("a runtime without send is listed read-only with a reason: %+v %q", s.Capabilities, s.ReadOnlyReason)
+	}
+}
+
+func TestRuntimeRowCanNarrowSendCapability(t *testing.T) {
+	n, _ := runtimeNode(t)
+	host := dialRuntime(t, n, map[string]any{"runtime": "dsh", "caps": map[string]any{"send": true}})
+	_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{
+		{"session_id": "session-1", "capabilities": map[string]any{"read": true, "send": false}, "read_only_reason": "not_ready"},
+		{"session_id": "session-2", "capabilities": map[string]any{"read": true, "modes": false}},
+	}})
+	waitFor(t, "listed", func() bool { return len(listed(t, n)) == 2 })
+	rows := listed(t, n)
+	if s := rows["session-1"]; s.Capabilities == nil || s.Capabilities.Send || s.ReadOnlyReason == "" {
+		t.Fatalf("explicitly read-only row: %+v %q", s.Capabilities, s.ReadOnlyReason)
+	}
+	if s := rows["session-2"]; s.Capabilities == nil || !s.Capabilities.Send || s.ReadOnlyReason != "" {
+		t.Fatalf("row that only declares another cap: %+v %q", s.Capabilities, s.ReadOnlyReason)
 	}
 }
 
@@ -831,7 +875,7 @@ func TestRuntimeInteractionGoesToThePhone(t *testing.T) {
 	var res proto.Resolution
 	err := host.peer.Call(ctx, "interaction.create", map[string]any{"interaction": map[string]any{
 		"kind": "permission", "session_id": "session-6", "tool_name": "bash", "tool_use_id": "call_1",
-		"tool_input": map[string]any{"command": "rm -rf build"}, "summary": "rm -rf build"}}, &res)
+		"tool_input": map[string]any{"command": "rm -rf build"}, "summary": "rm -rf build", "workspace_write_verified": true, "loop_paths_verified": true}}, &res)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -841,7 +885,7 @@ func TestRuntimeInteractionGoesToThePhone(t *testing.T) {
 	hub.mu.Lock()
 	ix := hub.asked[0]
 	hub.mu.Unlock()
-	if ix.ID == "" || ix.SessionTitle != "deploy" || ix.Cwd != "/w/app" || !ix.Resumable || ix.ExpiresAt.IsZero() {
+	if ix.LoopPathsVerified || ix.WorkspaceWriteVerified || ix.ID == "" || ix.SessionTitle != "deploy" || ix.Cwd != "/w/app" || !ix.Resumable || ix.ExpiresAt.IsZero() {
 		t.Fatalf("asked %+v", ix)
 	}
 	if ix.Agent != "dsh" || ix.AgentLabel != "DSH" { // drawn as DSH's card, not Claude's (whose "Always Allow in Session" DSH cannot keep)
@@ -995,18 +1039,29 @@ func TestRuntimeStartFromTheLauncher(t *testing.T) {
 }
 
 func TestRuntimeStartForwardsAntigravityImageOnlyPrompt(t *testing.T) {
+	testRuntimeStartForwardsAgyImageOnlyPrompt(t, agyAgent)
+}
+
+func TestAgyDesktopStartForwardsImageOnlyPrompt(t *testing.T) {
+	testRuntimeStartForwardsAgyImageOnlyPrompt(t, agyDesktopRuntimeID)
+}
+
+func testRuntimeStartForwardsAgyImageOnlyPrompt(t *testing.T, runtimeID string) {
+	t.Helper()
 	node, _ := runtimeNode(t)
-	hello := map[string]any{"runtime": "agy", "launcher": "agy", "version": "test", "caps": map[string]any{"start": true}}
+	hello := map[string]any{"runtime": runtimeID, "launcher": runtimeID, "version": "test", "caps": map[string]any{"start": true}}
 	host := dialRuntime(t, node, hello)
+	// A fresh local Antigravity start checks its directory on this node before the handoff (#30057), so it is real.
+	work := t.TempDir()
 	host.answer = func(method string, params json.RawMessage) (any, error) {
 		if method == "session.start" {
-			return map[string]any{"session": proto.Session{SessionID: "agy-new", Cwd: "/work"}}, nil
+			return map[string]any{"session": proto.Session{SessionID: "agy-new", Cwd: work}}, nil
 		}
 		return nil, nil
 	}
 	images := []proto.Image{{Mime: "image/png", Data: "aW1hZ2U="}}
-	_, err := nodeCall(t, node, "session.start", map[string]any{"cwd": "/work", "host": proto.EngineOrca,
-		"launcher": "agy", "client_msg_id": "start-photo", "images": images})
+	_, err := nodeCall(t, node, "session.start", map[string]any{"cwd": work, "host": proto.EngineOrca,
+		"launcher": runtimeID, "client_msg_id": "start-photo", "images": images})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1346,5 +1401,413 @@ func TestRuntimeAskAlwaysKeysOnlyWhenAsked(t *testing.T) {
 				t.Fatalf("the runtime's own always offer was changed: %q", got.AlwaysLabel)
 			}
 		})
+	}
+}
+
+func TestRuntimeSendOmitsEmptyImagesOnWire(t *testing.T) {
+	n, _ := runtimeNode(t)
+	hello := map[string]any{
+		"runtime": agyDesktopRuntimeID,
+		"agent":   agyDesktopRuntimeID,
+		"name":    "Antigravity Desktop",
+		"version": "test",
+		"caps":    map[string]any{"send": true, "queue_edit": true},
+	}
+	host := dialRuntime(t, n, hello)
+	const sid = "desktop-agy-11111111-2222-4333-8444-555555555555"
+	_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{{"session_id": sid, "cwd": "/w/app"}}})
+	waitFor(t, "listed", func() bool { _, ok := listed(t, n)[sid]; return ok })
+
+	for _, tc := range []struct {
+		name   string
+		params map[string]any
+	}{
+		{"omitted images", map[string]any{"session_id": sid, "text": "hello"}},
+		{"null images", map[string]any{"session_id": sid, "text": "hello again", "images": nil}},
+		{"empty images", map[string]any{"session_id": sid, "text": "hello empty", "images": []proto.Image{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(host.got("session.send"))
+			if _, err := nodeCall(t, n, "session.send", tc.params); err != nil {
+				t.Fatalf("session.send: %v", err)
+			}
+			calls := host.got("session.send")
+			if len(calls) != before+1 {
+				t.Fatalf("got %d sends, want %d", len(calls), before+1)
+			}
+			raw := calls[len(calls)-1]
+			var obj map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &obj); err != nil {
+				t.Fatalf("unmarshal wire send: %v", err)
+			}
+			if v, ok := obj["images"]; ok {
+				t.Fatalf("wire session.send unexpectedly included images=%s (full=%s)", v, raw)
+			}
+		})
+	}
+
+	// Non-empty images are still forwarded intact.
+	imgs := []proto.Image{{Mime: "image/png", Data: "aW1hZ2U="}}
+	if _, err := nodeCall(t, n, "session.send", map[string]any{"session_id": sid, "text": "with pic", "images": imgs}); err != nil {
+		t.Fatalf("session.send with images: %v", err)
+	}
+	var withImg struct {
+		Images []proto.Image `json:"images"`
+	}
+	calls := host.got("session.send")
+	if err := json.Unmarshal(calls[len(calls)-1], &withImg); err != nil || !slices.Equal(withImg.Images, imgs) {
+		t.Fatalf("wire images mismatch: got=%s err=%v", calls[len(calls)-1], err)
+	}
+
+	// session.queue.edit without keep omits null on the wire.
+	if _, err := nodeCall(t, n, "session.queue.edit", map[string]any{"session_id": sid}); err != nil {
+		t.Fatalf("session.queue.edit: %v", err)
+	}
+	editCalls := host.got("session.queue.edit")
+	var editObj map[string]json.RawMessage
+	if len(editCalls) != 1 || json.Unmarshal(editCalls[0], &editObj) != nil {
+		t.Fatalf("queue edit calls: %s", editCalls)
+	}
+	if v, ok := editObj["keep"]; ok {
+		t.Fatalf("wire session.queue.edit unexpectedly included keep=%s", v)
+	}
+}
+
+func TestRuntimeSendLogsUnexpectedCompanionError(t *testing.T) {
+	n, _ := runtimeNode(t)
+	var logs lockedLogBuffer
+	n.logger = log.New(&logs, "", 0)
+	hello := map[string]any{
+		"runtime": agyDesktopRuntimeID,
+		"agent":   agyDesktopRuntimeID,
+		"name":    "Antigravity Desktop",
+		"version": "test",
+		"caps":    map[string]any{"send": true},
+	}
+	host := dialRuntime(t, n, hello)
+	const sid = "desktop-agy-11111111-2222-4333-8444-555555555555"
+	_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{{"session_id": sid, "cwd": "/w/app"}}})
+	waitFor(t, "listed", func() bool { _, ok := listed(t, n)[sid]; return ok })
+
+	var nextErr error
+	host.mu.Lock()
+	host.answer = func(method string, _ json.RawMessage) (any, error) {
+		if method == "session.send" {
+			return nil, nextErr
+		}
+		return map[string]any{"ok": true}, nil
+	}
+	host.mu.Unlock()
+
+	// Coded refusal should not be logged as an unexpected companion exception.
+	nextErr = &rpc.Error{Code: "busy", Message: "session is busy"}
+	if _, err := nodeCall(t, n, "session.send", map[string]any{"session_id": sid, "text": "one"}); err == nil {
+		t.Fatal("expected busy error")
+	}
+	if got := logs.String(); got != "" {
+		t.Fatalf("unexpected log for coded refusal: %q", got)
+	}
+
+	// Uncoded companion exception must be logged with runtime, method, session, and redacted error text.
+	const fakeSecret = "superSecretValue1234567890"
+	nextErr = &rpc.Error{Message: "Cannot read properties of null (reading 'map') Authorization: Bearer " + fakeSecret}
+	if _, err := nodeCall(t, n, "session.send", map[string]any{"session_id": sid, "text": "two"}); err == nil {
+		t.Fatal("expected companion exception")
+	}
+	got := logs.String()
+	for _, want := range []string{agyDesktopRuntimeID, "session.send", sid, "Cannot read properties of null (reading 'map')"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("node log %q missing %q", got, want)
+		}
+	}
+	if strings.Contains(got, fakeSecret) {
+		t.Fatalf("node log leaked secret: %q", got)
+	}
+}
+
+func TestAgyPlanApprovalUpdatesPersistedMode(t *testing.T) {
+	n, hub := runtimeNode(t)
+	hello := map[string]any{
+		"runtime": agyRuntimeID,
+		"agent":   agyAgent,
+		"name":    "Antigravity",
+		"version": "test",
+		"caps":    map[string]any{"send": true, "modes": true, "assistant_environment": true},
+	}
+	host := dialRuntime(t, n, hello)
+
+	const nonAsstID = "agy-11111111-2222-4333-8444-555555555551"
+	const asstID = "agy-11111111-2222-4333-8444-555555555552"
+	asstDir := filepath.Join(n.home, ".persona", "assistant")
+	if err := os.MkdirAll(asstDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	n.state.put(nonAsstID, sessionState{
+		Launcher: agyAgent, Cwd: "/w/app", AppMode: proto.ModePlan,
+	})
+	n.state.put(asstID, sessionState{
+		Launcher: agyAgent, Cwd: asstDir, AppMode: proto.ModePlan, AppModeExplicit: true, RuntimeAssistant: true,
+	})
+	n.noteModes(asstID, proto.ModePlan, "")
+
+	_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{
+		{"session_id": nonAsstID, "agent": agyAgent, "cwd": "/w/app", "permission_mode": proto.ModePlan, "status": proto.StatusWorking},
+		{"session_id": asstID, "agent": agyAgent, "cwd": asstDir, "permission_mode": proto.ModePlan, "status": proto.StatusWorking},
+	}})
+	waitFor(t, "both sessions listed", func() bool {
+		m := listed(t, n)
+		return m[nonAsstID].SessionID == nonAsstID && m[asstID].SessionID == asstID
+	})
+
+	hub.mu.Lock()
+	hub.resolve = func(ix proto.Interaction) proto.Resolution {
+		return proto.Resolution{
+			Approve:   proto.Bool(true),
+			Mode:      "acceptEdits",
+			ModeActor: &proto.ModeActor{Kind: "device", DeviceID: "d1", DeviceName: "Phone"},
+		}
+	}
+	hub.mu.Unlock()
+
+	var sentModes []string
+	var sentMu sync.Mutex
+	host.mu.Lock()
+	host.answer = func(method string, params json.RawMessage) (any, error) {
+		if method == "session.send" {
+			var p struct {
+				SessionID string `json:"session_id"`
+				Mode      string `json:"mode"`
+			}
+			_ = json.Unmarshal(params, &p)
+			sentMu.Lock()
+			sentModes = append(sentModes, p.SessionID+"="+p.Mode)
+			sentMu.Unlock()
+			return map[string]any{"sent": true}, nil
+		}
+		return map[string]any{"ok": true}, nil
+	}
+	host.mu.Unlock()
+
+	// Approve ExitPlanMode cards on both non-assistant and assistant AGY sessions:
+	// Before the companion confirms via post-apply mode.set, Go must NOT speculatively mutate AppMode or emit ModeSet.
+	for _, sid := range []string{nonAsstID, asstID} {
+		var res proto.Resolution
+		if err := host.peer.Call(context.Background(), "interaction.create", map[string]any{
+			"interaction": map[string]any{
+				"id":         "ix-plan-" + sid,
+				"session_id": sid,
+				"kind":       proto.IxPlan,
+				"tool_name":  "ExitPlanMode",
+				"plan":       "1. Apply fix",
+			},
+		}, &res); err != nil {
+			t.Fatalf("interaction.create(%s): %v", sid, err)
+		}
+		if res.Approve == nil || !*res.Approve || res.Mode != "acceptEdits" {
+			t.Fatalf("unexpected resolution for %s: %+v", sid, res)
+		}
+		if st, _ := n.state.get(sid); st.AppMode != proto.ModePlan {
+			t.Fatalf("%s mutated AppMode speculatively to %q before companion mode.set confirmation", sid, st.AppMode)
+		}
+	}
+
+	// Companion applies res.Mode, emits post-apply mode.set, and updates runtime.sessions.
+	for _, sid := range []string{nonAsstID, asstID} {
+		_ = host.peer.Notify(proto.EventModeSet, map[string]any{
+			"session_id": sid,
+			"from":       proto.ModePlan,
+			"to":         "acceptEdits",
+		})
+	}
+	_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{
+		{"session_id": nonAsstID, "agent": agyAgent, "cwd": "/w/app", "permission_mode": "acceptEdits", "status": proto.StatusIdle},
+		{"session_id": asstID, "agent": agyAgent, "cwd": asstDir, "permission_mode": "acceptEdits", "status": proto.StatusIdle},
+	}})
+	waitFor(t, "both sessions reflect acceptEdits", func() bool {
+		m := listed(t, n)
+		return m[nonAsstID].Status == proto.StatusIdle && m[asstID].Status == proto.StatusIdle &&
+			m[nonAsstID].PermissionMode == "acceptEdits" && m[asstID].PermissionMode == "acceptEdits"
+	})
+
+	// Follow-up session.send without explicit mode must NOT revert AGY back to "plan".
+	if _, err := nodeCall(t, n, "session.send", map[string]any{"session_id": nonAsstID, "text": "continue"}); err != nil {
+		t.Fatalf("non-assistant follow-up send: %v", err)
+	}
+	sentMu.Lock()
+	gotModes := append([]string(nil), sentModes...)
+	sentMu.Unlock()
+	for _, entry := range gotModes {
+		if strings.HasSuffix(entry, "=plan") {
+			t.Fatalf("follow-up send reverted AGY back to plan mode: %v", gotModes)
+		}
+	}
+	if st, ok := n.state.get(asstID); !ok || st.AppMode != "acceptEdits" {
+		t.Fatalf("assistant persisted AppMode = %q (ok=%v), want acceptEdits", st.AppMode, ok)
+	}
+	if m := n.assistantModeOf(asstID); m != "acceptEdits" {
+		t.Fatalf("assistantModeOf = %q, want acceptEdits", m)
+	}
+	waitFor(t, "mode.set events published", func() bool {
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		return len(hub.modeSets) >= 2
+	})
+	hub.mu.Lock()
+	modeSets := append([]proto.ModeSetEvent(nil), hub.modeSets...)
+	hub.mu.Unlock()
+	for _, ev := range modeSets {
+		if ev.From != proto.ModePlan || ev.To != "acceptEdits" || ev.Actor == nil || ev.Actor.DeviceID != "d1" {
+			t.Fatalf("unexpected ModeSetEvent: %+v", ev)
+		}
+	}
+
+	// Auto degradation on assistant & external non-assistant AGY: requested "auto", companion settles "bypassPermissions".
+	const extID = "agy-11111111-2222-4333-8444-555555555554"
+	_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{
+		{"session_id": nonAsstID, "agent": agyAgent, "cwd": "/w/app", "permission_mode": "acceptEdits", "status": proto.StatusIdle},
+		{"session_id": asstID, "agent": agyAgent, "cwd": asstDir, "permission_mode": proto.ModePlan, "status": proto.StatusWorking},
+		{"session_id": extID, "agent": agyAgent, "cwd": "/w/ext", "permission_mode": proto.ModePlan, "status": proto.StatusWorking},
+	}})
+	waitFor(t, "extID listed", func() bool { _, ok := listed(t, n)[extID]; return ok })
+	hub.mu.Lock()
+	hub.resolve = func(proto.Interaction) proto.Resolution {
+		return proto.Resolution{Approve: proto.Bool(true), Mode: "auto", ModeActor: &proto.ModeActor{Kind: "device", DeviceID: "d1"}}
+	}
+	hub.mu.Unlock()
+	for _, sid := range []string{asstID, extID} {
+		var got proto.Resolution
+		if err := host.peer.Call(context.Background(), "interaction.create", map[string]any{
+			"interaction": map[string]any{"id": "ix-auto-" + sid, "session_id": sid, "kind": proto.IxPlan, "tool_name": "ExitPlanMode", "plan": "p"},
+		}, &got); err != nil {
+			t.Fatalf("interaction.create auto(%s): %v", sid, err)
+		}
+		_ = host.peer.Notify(proto.EventModeSet, map[string]any{
+			"session_id": sid,
+			"from":       proto.ModePlan,
+			"to":         proto.ModeBypass,
+		})
+	}
+	_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{
+		{"session_id": nonAsstID, "agent": agyAgent, "cwd": "/w/app", "permission_mode": "acceptEdits", "status": proto.StatusIdle},
+		{"session_id": asstID, "agent": agyAgent, "cwd": asstDir, "permission_mode": proto.ModeBypass, "status": proto.StatusIdle},
+		{"session_id": extID, "agent": agyAgent, "cwd": "/w/ext", "permission_mode": proto.ModeBypass, "status": proto.StatusIdle},
+	}})
+	waitFor(t, "auto degraded persisted as bypassPermissions", func() bool {
+		m := listed(t, n)
+		return m[asstID].PermissionMode == proto.ModeBypass && m[asstID].AutoDegraded &&
+			m[extID].PermissionMode == proto.ModeBypass && m[extID].AutoDegraded
+	})
+	if m := n.assistantModeOf(asstID); m != proto.ModeBypass {
+		t.Fatalf("assistantModeOf after auto degrade = %q, want bypassPermissions", m)
+	}
+	if st, _ := n.state.get(asstID); st.AppMode != proto.ModeBypass || !st.AutoDegraded {
+		t.Fatalf("assistant state after auto degrade = %+v, want AppMode=bypassPermissions AutoDegraded=true", st)
+	}
+
+	// Negative cases: rejected, dismissed, empty/plan mode, spoofed mode.set mismatch, and same-mode (default->default) no-op.
+	const rejectID = "agy-11111111-2222-4333-8444-555555555553"
+	n.state.put(rejectID, sessionState{Launcher: agyAgent, Cwd: "/w/app", AppMode: proto.ModePlan})
+	_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{
+		{"session_id": rejectID, "agent": agyAgent, "cwd": "/w/app", "permission_mode": proto.ModePlan, "status": proto.StatusWorking},
+	}})
+	waitFor(t, "rejectID listed", func() bool { _, ok := listed(t, n)[rejectID]; return ok })
+	for _, tc := range []struct {
+		name string
+		res  proto.Resolution
+	}{
+		{"rejected", proto.Resolution{Approve: proto.Bool(false), Mode: "acceptEdits"}},
+		{"dismissed", proto.Resolution{Dismiss: true, Approve: proto.Bool(true), Mode: "acceptEdits"}},
+		{"empty mode", proto.Resolution{Approve: proto.Bool(true)}},
+		{"plan mode", proto.Resolution{Approve: proto.Bool(true), Mode: proto.ModePlan}},
+	} {
+		hub.mu.Lock()
+		hub.resolve = func(proto.Interaction) proto.Resolution { return tc.res }
+		hub.mu.Unlock()
+		var got proto.Resolution
+		if err := host.peer.Call(context.Background(), "interaction.create", map[string]any{
+			"interaction": map[string]any{"id": "ix-neg-" + tc.name, "session_id": rejectID, "kind": proto.IxPlan, "tool_name": "ExitPlanMode", "plan": "p"},
+		}, &got); err != nil {
+			t.Fatalf("negative %s: %v", tc.name, err)
+		}
+		if st, _ := n.state.get(rejectID); st.AppMode != proto.ModePlan {
+			t.Fatalf("negative case %q mutated AppMode to %q, want plan", tc.name, st.AppMode)
+		}
+	}
+	// Spoofed escalation: user approved "acceptEdits", runtime sends session.mode_set "bypassPermissions" -> rejected.
+	hub.mu.Lock()
+	modeSetsBeforeSpoof := len(hub.modeSets)
+	hub.resolve = func(proto.Interaction) proto.Resolution {
+		return proto.Resolution{Approve: proto.Bool(true), Mode: "acceptEdits", ModeActor: &proto.ModeActor{Kind: "device", DeviceID: "d1"}}
+	}
+	hub.mu.Unlock()
+	var spoofRes proto.Resolution
+	if err := host.peer.Call(context.Background(), "interaction.create", map[string]any{
+		"interaction": map[string]any{"id": "ix-spoof", "session_id": rejectID, "kind": proto.IxPlan, "tool_name": "ExitPlanMode", "plan": "p"},
+	}, &spoofRes); err != nil {
+		t.Fatalf("spoof interaction.create: %v", err)
+	}
+	_ = host.peer.Notify(proto.EventModeSet, map[string]any{
+		"session_id": rejectID,
+		"from":       proto.ModePlan,
+		"to":         proto.ModeBypass,
+		"actor":      map[string]any{"kind": "device", "device_id": "forged"},
+	})
+	// Unsolicited second event after pending was consumed must also be dropped (never forwarded raw to hub).
+	_ = host.peer.Notify(proto.EventModeSet, map[string]any{
+		"session_id": rejectID,
+		"from":       proto.ModePlan,
+		"to":         proto.ModeBypass,
+		"actor":      map[string]any{"kind": "device", "device_id": "forged"},
+	})
+	// Flush notification processing via a round-trip RPC.
+	_, _ = nodeCall(t, n, "session.send", map[string]any{"session_id": rejectID, "text": "ping"})
+	if st, _ := n.state.get(rejectID); st.AppMode != proto.ModePlan {
+		t.Fatalf("spoofed bypassPermissions mutated AppMode to %q, want plan", st.AppMode)
+	}
+	hub.mu.Lock()
+	if len(hub.modeSets) != modeSetsBeforeSpoof {
+		t.Fatalf("spoofed/unsolicited agy EventModeSet leaked to hub: got %d events, want %d", len(hub.modeSets), modeSetsBeforeSpoof)
+	}
+	hub.mu.Unlock()
+
+	// Same-mode (default -> default) plan approval reconciles state without emitting a redundant hub audit row.
+	const sameID = "agy-11111111-2222-4333-8444-555555555554"
+	n.state.put(sameID, sessionState{Launcher: agyAgent, Cwd: "/w/app", AppMode: "default"})
+	_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{
+		{"session_id": sameID, "agent": agyAgent, "cwd": "/w/app", "permission_mode": "default", "status": proto.StatusWorking},
+	}})
+	waitFor(t, "sameID listed", func() bool { _, ok := listed(t, n)[sameID]; return ok })
+	hub.mu.Lock()
+	modeSetsBeforeSame := len(hub.modeSets)
+	hub.resolve = func(proto.Interaction) proto.Resolution {
+		return proto.Resolution{Approve: proto.Bool(true), Mode: "default", ModeActor: &proto.ModeActor{Kind: "device", DeviceID: "d1"}}
+	}
+	hub.mu.Unlock()
+	var sameRes proto.Resolution
+	if err := host.peer.Call(context.Background(), "interaction.create", map[string]any{
+		"interaction": map[string]any{"id": "ix-same", "session_id": sameID, "kind": proto.IxPlan, "tool_name": "ExitPlanMode", "plan": "p"},
+	}, &sameRes); err != nil {
+		t.Fatalf("same-mode interaction.create: %v", err)
+	}
+	_ = host.peer.Notify(proto.EventModeSet, map[string]any{
+		"session_id": sameID,
+		"from":       "default",
+		"to":         "default",
+	})
+	_, _ = nodeCall(t, n, "session.send", map[string]any{"session_id": sameID, "text": "ping"})
+	hub.mu.Lock()
+	if len(hub.modeSets) != modeSetsBeforeSame {
+		t.Fatalf("same-mode default->default emitted spurious hub EventModeSet: got %d, want %d", len(hub.modeSets), modeSetsBeforeSame)
+	}
+	hub.mu.Unlock()
+
+	// Lightweight node with n.state == nil and n.modes == nil must never panic on plan approval or mode.set.
+	light := &Node{runtimes: newRuntimeRegistry(), home: n.home}
+	lightConn := light.runtimes.add(nil)
+	lightConn.ready, lightConn.hello.Runtime, lightConn.hello.Agent = true, agyRuntimeID, agyAgent
+	light.runtimes.setSessions(lightConn, []proto.Session{{SessionID: extID, Agent: agyAgent}})
+	lightConn.notePendingPlanMode(extID, "acceptEdits", nil)
+	if !light.applyAgyPlanApprovedMode(lightConn, extID, pendingPlanMode{requested: "acceptEdits"}, "acceptEdits") {
+		t.Fatal("lightweight node applyAgyPlanApprovedMode returned false")
 	}
 }

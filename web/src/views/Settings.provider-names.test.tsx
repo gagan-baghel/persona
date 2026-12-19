@@ -4,7 +4,7 @@
 // rc alias without one keeps its ID. Deleting, hiding or restoring one forgets the names other pages read.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.hoisted(() => {
   window.matchMedia = ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
@@ -35,7 +35,12 @@ vi.mock("../ui/atoms", async (original) => ({ ...(await original<typeof import("
 const forgotten = vi.hoisted(() => ({ n: 0 }));
 vi.mock("../lib/provider-names", async (original) => ({ ...(await original<typeof import("../lib/provider-names")>()), forgetProviderNames: () => void forgotten.n++ }));
 
-import { LauncherDetailDialog, Settings } from "./Settings";
+import { LauncherDetailDialog } from "./settings/ModelProviders";
+import { loadPages } from "../lib/lazy-page";
+import { SettingsV2Shell as Settings } from "./settings-v2/SettingsV2Shell";
+
+// Each Settings category is a chunk of its own (settings-v2/category-pages.ts): load them first so a render draws the page.
+beforeAll(() => loadPages());
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement;

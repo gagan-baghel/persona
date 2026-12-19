@@ -9,6 +9,9 @@ import sys
 import shutil
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 
 def run(argv, cwd=None, capture=False):
     return subprocess.check_output(argv, cwd=cwd, text=True).strip() if capture else subprocess.check_call(argv, cwd=cwd)
@@ -122,7 +125,7 @@ def main():
         environment = os.environ.copy()
         environment["NO_PUBLISH"] = "1"
         environment["UPLOADER"] = "asc"
-        result = subprocess.call(["bash", "scripts/release/release.sh", build], cwd=args.worktree, env=environment)
+        result = subprocess.call([host_bash.bash(), "scripts/release/release.sh", build], cwd=args.worktree, env=environment)
         state["phase"] = "uploaded" if result == 0 else "upload_failed"
         save(checkpoint, state)
         if result:

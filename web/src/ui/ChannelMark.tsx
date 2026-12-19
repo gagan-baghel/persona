@@ -30,7 +30,7 @@ const OpenerTile = lazy(() => import("./OpenerTile").then((m) => ({ default: m.O
  *  is not drawn as Lark. Named "From Lark /agent" / "From an extension" / the group's name, as its tooltip too, and
  *  "From <the extension's name>" while its icon is drawn, which `onName` tells the words beside it (`openerFrom`);
  *  `decorative` beside words that say it already (under the first message). */
-export function OriginMark({ origin, size, decorative, className, session, onName }: { origin: AutoOrigin; size: number; decorative?: boolean; className?: string; session?: Pick<Session, "opened_by" | "origin_ref" | "manager">; onName?: (name: string | undefined) => void }) {
+export function OriginMark({ origin, size, decorative, className, session, onName, placementId }: { origin: AutoOrigin; size: number; decorative?: boolean; className?: string; session?: Pick<Session, "opened_by" | "origin_ref" | "manager">; onName?: (name: string | undefined) => void; placementId?: string }) {
   const brand = ORIGIN_BRAND[origin];
   const [name, setName] = useState<string>();
   const label = openerFrom(origin, name);
@@ -41,7 +41,7 @@ export function OriginMark({ origin, size, decorative, className, session, onNam
     return () => onName?.(undefined);
   }, [onName, name]);
   return (
-    <span data-origin-mark={origin} {...(decorative ? { "aria-hidden": true } : { role: "img", "aria-label": label, title: label })} className={cx("flex shrink-0 items-center justify-center", className)} style={{ width: size, height: size }}>
+    <span data-origin-mark={origin} data-ui-placement={placementId} {...(decorative ? { "aria-hidden": true } : { role: "img", "aria-label": label, title: label })} className={cx("flex shrink-0 items-center justify-center", className)} style={{ width: size, height: size }}>
       {by ? <Suspense fallback={mark}><OpenerTile id={by} manager={session?.manager} brand={brand} size={size} radius={radius(size)} onName={setName}>{mark}</OpenerTile></Suspense> : mark}
     </span>
   );
@@ -53,7 +53,7 @@ const GLYPH_INSET = 2;
 
 function BrandTile({ brand, size }: { brand: BrandId; size: number }) {
   return (
-    <span className="flex shrink-0 items-center justify-center bg-surface shadow-hairline" style={{ width: size, height: size, borderRadius: radius(size) }}>
+    <span className="flex shrink-0 items-center justify-center bg-[var(--extension-logo-backing)] shadow-hairline" style={{ width: size, height: size, borderRadius: radius(size) }}>
       <BrandMark brand={brand} size={size} fit="tile" />
     </span>
   );

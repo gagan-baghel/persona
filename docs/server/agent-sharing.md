@@ -6,22 +6,74 @@ subscription, a transcript download, or an alternate login credential.
 
 ## Deployment and transport
 
-Configure the hub's `sharing.public_origin` explicitly, for example
-`http://share.example.test:18081` or `https://share.example.test`. Both HTTP and HTTPS
-are supported. The origin must have no userinfo, path, query, fragment, or invalid
-port and must differ from the authenticated application's configured origin.
-The same host with a different port is an independent origin. Links never use
-request Host or forwarded headers. HTTPS is recommended, not mandatory.
+Conversation and Agent session share links work out of the box on a hub with an
+internet-reachable address (#26752). When no separate sharing address is set,
+the hub uses its own public address (`public_url` or `public.advertise`, or an
+online entry hub's public address when the primary hub sits behind a private
+network) and serves `/share/{token}`, `/share-assets/…`, and the anonymous
+`GET /api/public/agent-shares/{token}` route alongside the authenticated app.
+Published web pages (`artifacts.public_origin`, arbitrary owner HTML) keep
+their separate origin requirement and are not affected by this default.
 
-The independent viewer is the web build's `public-share/index.html` plus its
-`share-assets/` graph, deployed beneath the normal web distribution. The hub
-serves only `/share/{token}`, `/share-assets/…`, and the exact public GET API on
-the configured sharing host. Every other path is a real 404, including the
-application shell, admin, health, pairing, WebSocket, manifests and workers.
-A missing independent build fails closed and is not replaced with the app shell;
-creation is unavailable until the hub hands a configured origin to the manager.
-The public origin must actually be routed to the hub by the deployment's listeners
-or reverse proxy; configuring a URL alone does not open a listener.
+A separate sharing address (`sharing.public_origin` in `hub.json`, or set from
+the app below) is optional hardening. When a separate host or port is
+configured, the hub serves only `/share/{token}`, `/share-assets/…`, favicons,
+review share routes, and the exact public GET API on that host; every other
+path returns 404, including the application shell, admin, health, pairing,
+WebSocket, manifests and workers. In both same-origin and separate-origin
+modes, the independent viewer (`public-share/index.html` plus its isolated
+`share-assets/` bundle) runs with zero main-app scripts, strict CSP,
+`noindex`/`noarchive`/`nofollow`, `no-referrer`, `no-store`, `X-Frame-Options:
+DENY`, and no app credentials or cookies needed or forwarded; invalid share
+paths return 404 with those same headers and never fall through to the app
+shell. The web service worker passes `/share`, `/share/`, `/share-assets/`,
+and `/api/` directly to the network without intercepting them.
+
+Both HTTP and HTTPS are supported; HTTPS is preferred when choosing a default
+and recommended overall. Any configured origin must have no userinfo, path,
+query, fragment, or invalid port, and links never use unvalidated request Host
+or forwarded headers. A missing independent build fails closed and is not
+replaced with the app shell; creation is unavailable until the hub hands an
+origin to the manager. When a hub is reached through a paired entry hub, the
+primary hub advertises its active sharing origin and isolation mode in its
+mesh record so the entry hub serves the public viewer and forwards the
+credential-stripped public share API back to the primary hub.
+
+### Sharing site set in the app (#26515, #26752)
+
+When `hub.json` has no `sharing.public_origin`, the hub defaults to its own
+internet-reachable address (`source: "default"`) and needs no setup step. If
+the hub is configured only with private-network addresses (so outsiders could
+not open a link), `GET /api/v1/sharing/site` reports `origin: ""`,
+`ready: false`, `private_network: true`, and the Share dialog and Settings ›
+Hub › Sharing links explain plainly that sharing needs an internet address and
+offer a one-click button to use the public browser address when the owner
+opened Persona through a reverse proxy.
+
+The owner of a single-owner hub can also set an optional separate sharing
+address (or clear it to return to the hub's default address) in one step from
+Settings › Hub › Sharing links (`GET`/`PUT /api/v1/sharing/site`,
+`server/internal/hub/sharing_site.go`). The hub accepts what a person types (a
+missing `https://`, one trailing slash), holds it to `canonicalShareOrigin`,
+and refuses private/local addresses (`site_private_address`), origins that
+conflict with published pages, previews, or the sandbox origin
+(`site_conflict`), and any origin in private network mode
+(`site_private_network`). The value is stored in Postgres (settings
+`sharing_site`, with `same_origin`, who set it, and when), takes effect at
+once (the dispatcher reads it per request, managers receive it immediately,
+and entry hubs receive it via mesh records) and is read again at start, where
+one that no longer passes the checks is ignored and logged. `hub.json` wins
+when it sets an origin (`source: "config"`, read-only in the app). Who may set
+it: a full device credential on a primary hub with at most one owner subject
+that is, or by this request becomes (first-share enrollment below), the sole
+owner's. Otherwise `403` with `site_needs_admin`, `site_member_hub`,
+`site_config` or `site_private_network`.
+
+`GET` answers `{origin,default_origin?,source,ready,http,private_network?,can_edit,reason?}`:
+`source` is `"config"`, `"settings"`, `"default"`, or `""`; `ready` is true
+when an origin is in force and the public viewer is installed; `http` is true
+when links travel without encryption; `private_network` is true when no
+internet-reachable address is available; `reason` says why `can_edit` is false.
 
 ### Independent HTTP ingress
 
@@ -112,10 +164,17 @@ session, access scope, JSON write checks and `X-Persona-CSRF` protection.
 | Administrative request | JSON fields / result |
 | --- | --- |
 | `GET /api/v1/admin/owner-subjects` | `{subjects:[{owner_subject,label,revision}]}` |
+| `GET /api/v1/admin/owner-subjects/overview` | `{subjects:[{owner_subject,label,revision,devices,sessions,shares}],managers:[{id,name,online,sharing_capable,owner_subject,owner_label?,binding_revision,bound_at?,auto_bound?}],enrollment_audits?,attribution_audits?,inventory_partial?}`; batch overview across Hub DB and connected sharing-capable managers; devices carry optional `auto_enrolled`/`approved_by_device_name`, sessions carry optional `attribution_actor_kind`/`attribution_device_name`, audit feeds stay bounded without raw admin hashes, and share entries carry `target_kind`, `revision`, status and expiry metadata only, never bodies, tokens or token hashes |
 | `POST /api/v1/admin/owner-subjects` | `{label,reason}` → 201 `{owner_subject,revision,label}` |
+| `PUT /api/v1/admin/owner-subjects/{subject}` | `{label,expected_revision,reason}` → `{owner_subject,label,revision}`; advances revision and records an append-only `subject_renamed` audit entry |
+| `GET /api/v1/admin/managers/{id}/owner` | `{manager_id,owner_subject:null or UUID,binding_revision,bound_at?}` (see [assistant-sharing.md](assistant-sharing.md)) |
+| `PUT /api/v1/admin/managers/{id}/owner` | `{owner_subject,expected_revision,reason}` → audited manager-owner binding |
+| `DELETE /api/v1/admin/managers/{id}/owner` | `{expected_revision,reason}` → audited manager unbind |
+| `DELETE /api/v1/admin/shares/{share_id}` | `{manager_id?,expected_revision,reason}` (non-empty `reason` required) → `{share_id,revision,status:"revoked",target_kind,owner_subject,manager_id,audit_id,notified_credentials}`; revokes any active Agent or assistant share, records `share_revocation_audit`, and notifies the link owner without exposing shared bodies or link secrets |
 | `GET /api/v1/admin/devices/{credential_id}/owner` | `{credential_id,owner_subject:null or UUID,binding_revision,revoked}` |
 | `PUT /api/v1/admin/devices/{credential_id}/owner` | `{owner_subject,expected_revision,reason}` → binding |
 | `DELETE /api/v1/admin/devices/{credential_id}/owner` | `{expected_revision,reason}` → retired binding; credential revoked atomically |
+| `GET /api/v1/admin/sessions?machine_id={mid}&q={query}&limit={n}` | `{machine?,sessions:[{machine_id,machine_name,session_id,title,agent?,status?,cwd?,updated_at?,owner_subject,owner_label?,owner_revision,attributed_at?,attribution_actor_kind?,attribution_device_name?,claim_candidate_subject?,claim_candidate_label?,claim_recorded_at?}],total,inventory_partial?}`; single batch ownership and pending-claim candidate lookup per manager |
 | `GET /api/v1/admin/sessions/{mid}/{sid}/ownership-inspection` | `{verification_id,verification_version,incarnation,owner_subject,owner_revision,source_kind,complete,message_count,preview,expires_at}` |
 | `POST /api/v1/admin/sessions/{mid}/{sid}/owner` | `{verification_id,verification_version,owner_subject,expected_owner_revision:0,confirmed:true,reason}` → `{owner_subject,owner_revision,incarnation,audit_id}` |
 
@@ -127,6 +186,116 @@ revision. Every existing SQL credential-revocation path retires its binding.
 Replacement during token exchange never inherits the replaced credential's subject.
 Multiple explicitly enrolled credentials can share a subject; revoking one does
 not revoke the subject's publications or the other credentials.
+
+### Single-owner QR browser auto-enrollment
+
+On a primary hub with **exactly one** verified `owner_subject`, when an actively
+enrolled ordinary `full` device approves a browser sign-in via QR
+(`POST /api/v1/auth/browser-login/approve`) and the browser completes the two-digit
+confirmation (`POST /api/v1/auth/browser-login/confirm`), the hub atomically enrolls
+the newly issued `kind: web`, `role: full` credential to that same sole
+`owner_subject` (`AutoEnrollSingleOwnerBrowserDevice` in
+`server/internal/db/owner_subjects.go`):
+
+- **Strict gating**: runs only after the two-digit confirmation succeeds and live
+  `approver` verification passes, and before `replaceDeviceToken` revokes any prior
+  web credential named in `replaces`. It never runs on `/approve`, on wrong-code
+  voids, on denied or revoked approvers, on member hubs, on zero-owner hubs, on
+  multi-owner hubs, or when the approving device is unenrolled or non-ordinary.
+  Unenrolled approvers never inherit enrollment from `replaces`.
+- **Race safety**: acquires `LOCK TABLE owner_subjects IN SHARE MODE` followed by
+  deterministic-order `device_tokens` row locks (`FOR SHARE` on the approver,
+  `FOR UPDATE` on the new web credential), re-verifies sole ownership and live
+  enrollment inside the transaction, and uses `ON CONFLICT (credential_id) DO NOTHING`
+  so concurrent owner creation, approver withdrawal, or confirmation retries cannot
+  race or duplicate audit rows.
+- **Audit trail**: records an append-only `owner_enrollment_audit` row with
+  `action = 'auto_enrolled'`, `administrator = 'system:auto'`,
+  `approving_credential_id`, and a sanitized reason naming the approving device.
+  Hub Admin surfaces automatic enrollment provenance on both **Devices** and
+  **Sharing** (`auto_enrolled`, `approved_by_device_name`, and the audit feed).
+
+### Single-owner first-share enrollment (#26515)
+
+The owner of a single-owner hub shares from their own devices on first use, with no
+Hub Admin visit. When a sharing management request (or `PUT /api/v1/sharing/site`)
+on a primary hub comes from a live ordinary `full` credential that is not bound,
+the hub calls `AutoEnrollFirstShareDevice` (`server/internal/db/owner_subjects.go`)
+and admits the request again:
+
+- **Zero owner subjects** (a fresh install): it creates the first owner subject with
+  a default name in the request's language (`sharing.default_owner_name`, "Owner"
+  in English; renamed in Hub Admin › Sharing) and binds the credential to it.
+- **Exactly one owner subject**: it binds the credential to that owner.
+- **Two or more owner subjects**: nothing; the request is refused with
+  `owner_enrollment_required` as before, and an administrator approves each new
+  device in Hub Admin › Devices. Member hubs never enroll locally.
+
+Revoked, answer-only, Link, peer, extension, pairing, master and manager credentials,
+and credentials already bound (also retired bindings or bindings under another
+authority) are left alone. The transaction locks `owner_subjects` first (`SHARE ROW
+EXCLUSIVE` when it creates the first subject, so concurrent first shares create one
+owner; `SHARE` otherwise, so a concurrent `CreateOwnerSubject` cannot turn the hub
+multi-owner mid-enrollment), then the `device_tokens` row, then inserts the binding.
+Both writes are append-only `owner_enrollment_audit` rows by `system:auto`
+(`subject_created`, `auto_enrolled` with an empty approving credential and a reason
+naming the device), shown as automatic enrollment in Hub Admin. To require approval
+for every new device, an administrator adds a second owner subject; owner subjects are
+never deleted, so the hub stays multi-owner from then on.
+
+Owner artifact endpoints (Published pages) enroll the same way on a single-owner hub through
+`AutoEnrollArtifactOwnerDevice`, which shares this transaction, its locks and its audit, binds only live
+interactive owner devices and never creates an owner (`docs/server/web-publishing.md`, "Owner devices (#27892)").
+
+Owner subjects can be created and renamed (with `expected_revision` and an audit
+reason), but **retirement and merging of owner subjects are intentionally not
+supported**. Every subject UUID is an immutable audit and BOLA isolation anchor
+referenced by `owner_bindings`, `owner_enrollment_audit`, `session_share_ownership`,
+`session_attribution_audit`, and `agent_shares` across independent manager
+databases. Retiring a subject would require cascading revocation semantics across
+distributed managers, and merging subjects would rewrite immutable ownership
+history or violate the non-merging invariant across enrolling authorities. To
+stop a specific device from managing or creating shares, withdraw that device's
+binding on Hub Admin › `Devices` (which atomically revokes its credential).
+
+### Hub Admin sharing management
+
+On the primary hub, Hub Admin provides two coordinated surfaces (member hubs
+refuse mutations with `409 member_hub` and direct administrators to the primary
+hub):
+
+- **Hub Admin › `Devices`** (`web/src/admin/pages/Devices.tsx`): shows per-device
+  sharing enrollment status (including `Auto-enrolled` provenance and approving
+  device name for single-owner QR sign-ins), enrolls eligible full-access
+  credentials, and withdraws enrollment (revoking the credential).
+- **Hub Admin › `Sharing`** (`web/src/admin/pages/Sharing.tsx`):
+  - **Sharing owners**: lists registered assistants with one-time owner binding
+    controls (bind, change owner, unbind), lists every owner subject with its
+    bound devices (active, revoked, and automatic QR enrollment provenance),
+    attributed sessions (computer, title, and attribution provenance such as
+    `Self-claimed`, `Confirmed by owner`, or `Claimed by admin`), tokenless
+    sharing links for both Agent sessions and assistant conversations (status,
+    kind, and expiry only), and a bounded **Recent audit activity** feed showing
+    enrollment audits (including automatic QR enrollments) and session
+    attribution audits (including owner self-claims). Provides create and audited
+    rename dialogs, and allows administrators to revoke any active link after
+    entering a mandatory reason (audited and delivered to the link owner without
+    exposing link bodies or secrets; administrators cannot create, preview, or
+    extend shares).
+  - **Claim sessions**: lets administrators browse and search sessions by
+    computer without hand-typing IDs, displays each session's title, recent
+    activity, current owner status, and any Step 1 pending-claim candidate
+    (`Pending confirmation: <owner>`), requires loading `ownership-inspection`
+    (source type, completeness, message count, sanitized preview, and expiry
+    countdown; pre-selecting any recorded candidate without bypassing review),
+    and requires choosing an owner plus confirming in a dedicated
+    confirmation dialog before calling `POST /api/v1/admin/sessions/{mid}/{sid}/owner`
+    with an automatically populated audit `reason`. Failure responses (`409`
+    for `inspection_changed`, `source_incomplete`, `source_unsupported`,
+    `source_limit`, `source_changed`, `node_outdated`, `mesh_machine_unsupported`,
+    `manager_unsupported`, `ownership_conflict`, and `authority_unavailable`;
+    `503` for `machine_offline` and disconnected `authority_unavailable`) are
+    surfaced in plain language without relaxing preview or immutability checks.
 
 Members refuse local enrollment and attribution. App management travels through
 the existing member-to-center boundary; only the center produces trusted caller
@@ -141,14 +310,184 @@ committed revocation wins; already delivered content cannot be recalled.
 The authenticated hub captures the original human submission **before** adding
 project or to-do context. Its trusted `Caller` and `Submission` travel in the
 existing `devicewire.NodeCall` or `assistantwire.HTTPRequest` envelope; client
-headers and arbitrary node parameters cannot install them. Background/delegated
+headers and arbitrary node parameters cannot install them. Ordinary background
 manager calls are system calls and borrow no human owner.
+
+## Delegated session attribution
+
+Sessions delegated by an assistant (`agent_start` and `task_plan`) follow a
+separate, fail-closed two-step trust model that covers both local manager calls
+(`CallNode`, Path A) and hub-relayed calls (`device.call`, Path B). In every
+delegated path, the first prompt is assistant-synthesized and is never written
+to `share_submission_receipts` (`Submission` is always omitted).
+
+### To-do linking separation and un-upgraded node compatibility
+
+Upgraded nodes advertise optional capability `todo_creation_id.v1` alongside
+`creation_receipt.v1`. On upgraded nodes, manager-assigned `todo_creation_id`
+carries to-do auto-linking separately from opaque sharing `creation_id` and
+`incarnation`, and untrusted callers cannot supply or forge `todo_creation_id`,
+`creation_id`, `incarnation`, `share_mode`, or `share_delegation`.
+
+Un-upgraded nodes that do not advertise `todo_creation_id.v1` retain legacy
+to-do auto-linking (`creation_id=todo_*` and `incarnation=start_*`) on both
+Path A and Path B, skip delegated sharing verification, record no pending-claim
+candidate, and receive no direct ownership.
+
+### Step 1: Pending-claim candidates and owner self-confirmation
+
+A newly created delegated session (`resume_session_id == ""`, excluding resumed,
+imported, forked, or discovered sessions) on a `todo_creation_id.v1`-capable
+node receives a **pending-claim candidate** (`session_share_claim_candidates`,
+never direct `session_share_ownership`) only when all of the following hold:
+
+- The center hub live-admitted (`AdmitOwner`) an enrolled full-role device on
+  the current human message (`POST /api/v1/sessions/{mid}/{sid}/messages`) or
+  conversation start (`POST /api/v1/assistant/conversations` via a one-time
+  `ShareTurnStartProof` consumed by `sharing.bind_conversation_turn`), minting
+  a 30-minute bounded-use `share_delegation_turns` token bound to
+  `(manager_id, conversation_machine_id, conversation_session_id, client_msg_id)`.
+  Any non-delivered message revokes its token immediately.
+- Live turn verification (`server/internal/assistant/sharedelegation/turn.go`)
+  confirms the conversation is user-opened, is not unattended (checked before
+  and after fetching the latest turn), and every non-tool-result user item in
+  the turn is a hub-vouched submission from the same enrolled owner with no
+  external, relayed, injected, task, or wake items.
+- The center hub re-verifies the token live at dispatch time
+  (`sharing.verify_delegation`), checking TTL, use limit, `device_tokens FOR
+  SHARE` non-revocation, and active `owner_bindings`.
+
+The following delegated starts **never** record a pending-claim candidate and
+remain `ownership_unbound` (administrator attribution only):
+
+- Relayed turns delivered via `conversation_send` (for example, a main
+  conversation relaying work to a supervisor conversation); turn tokens are not
+  forwarded across relay chains.
+- Unattended turns: scheduled tasks, patrols, supervision rounds, `StartGrant`
+  automatic starts, automatic retries, and continuations.
+- Sticky "last human device" state (`OriginDeviceID` or prior turns).
+- Turns containing external, injected, task, wake, or mixed-owner items.
+- Resumed (`resume_session_id != ""`), forked, imported, or discovered sessions.
+- Calls from unenrolled devices, on member hubs, or targeting un-upgraded nodes
+  without `todo_creation_id.v1`.
+
+Tool results inside a verified human turn (a prompt-injection surface) can at
+most produce a Step 1 **candidate**, never direct ownership.
+
+Only the matching enrolled candidate on the primary hub sees `"can_claim": true`
+(with `"claim_kind": "candidate"`) in `GET /api/v1/sessions/{mid}/{sid}/share-catalog`.
+Confirming ownership requires loading a sealed preview checkpoint
+(`GET /api/v1/sessions/{mid}/{sid}/ownership-claim`, which enforces `Inspect: false`
+strict incarnation matching) and explicitly submitting
+`POST /api/v1/sessions/{mid}/{sid}/ownership-claim`. Confirmation enforces the same
+write boundary as `POST /api/v1/agent-shares` (CSRF/Origin, bearer scope, single
+`X-Persona-Manager`, and `409 member_hub` refusal on member hubs), live re-verifies
+`issuer`, `owner_subject`, `assignment_generation`, device non-revocation, and
+unchanged session incarnation, promotes the candidate atomically to immutable
+`session_share_ownership`, and records an audit entry with
+`actor_kind = 'candidate_device'`. Non-candidates receive `404`, and existing
+ownership can never be overwritten.
+
+### Single-owner self-claim of unattributed sessions
+
+On a primary hub with **exactly one** verified `owner_subject`, that sole owner
+can also self-claim an unattributed Agent session (for example, started from a
+local CLI, Antigravity Desktop, or before device enrollment, with no pending-claim
+candidate) directly in the Share dialog from any actively enrolled ordinary `full`
+device, reusing the same sanitized preview-and-confirm `ownership-claim` flow:
+
+- **Catalog advertisement**: `GET /api/v1/sessions/{mid}/{sid}/share-catalog`
+  returns `can_share: false`, `reason: "ownership_unbound"`, `can_claim: true`,
+  and `claim_kind: "single_owner"` only when the primary hub verified sole ownership
+  for the admitted caller (`IsSoleOwnerSubject` in `server/internal/db/owner_subjects.go`).
+  If the connected node lacks `share_projection.v1` (or `share_projection_agy.v1`
+  for Antigravity sessions), `share-catalog` returns `reason: "node_outdated"`
+  without `can_claim`.
+- **Preview and safety parity**: `GET /api/v1/sessions/{mid}/{sid}/ownership-claim`
+  enforces every safety check applied by Hub Admin claim—the machine must belong
+  directly to this primary hub (mesh/derived machines fail with
+  `409 mesh_machine_unsupported`), assistant conversations fail with
+  `409 source_unsupported`, node capability and compatibility are verified
+  (`409 node_outdated` / `409 manager_unsupported` / `503 machine_offline`),
+  the session must exist and produce a complete sanitized preview (`Inspect: true`,
+  matching Hub Admin inspection), and the 5-minute sealed checkpoint is bound to
+  the caller's `(issuer, credential_id, binding_revision)`.
+- **Race-safe confirmation and audit**: `POST /api/v1/sessions/{mid}/{sid}/ownership-claim`
+  uses `AdmitOwnerWithSingleOwnerFence` (`server/internal/db/owner_subjects.go`)
+  to hold `LOCK TABLE owner_subjects IN SHARE MODE` alongside `device_tokens FOR SHARE`
+  across the bounded relay so a concurrent `CreateOwnerSubject` cannot race with
+  confirmation. The manager re-verifies unchanged projection and incarnation,
+  commits immutable `session_share_ownership` under the session advisory lock
+  (`ConfirmOwnerSelfClaim` in `server/internal/db/session_share_claims.go`), and
+  writes an append-only `session_attribution_audit` entry with
+  `actor_kind = 'owner_self_claim'`, `reason = 'owner_self_claimed'`,
+  `credential_id`, and `binding_revision`. Existing ownership is immutable
+  (`409 ownership_conflict`).
+- **Multi-owner hubs unchanged**: when two or more `owner_subjects` exist,
+  `SingleOwnerSelfClaim` is never set; unattributed sessions without a Step 1
+  candidate stay administrator-only (`404` on `/ownership-claim`, no `can_claim`
+  on `/share-catalog`).
+
+### Step 2: Owner-started task plan cards (direct ownership)
+
+When an enrolled owner personally taps **Start** on a task plan card
+(`POST /api/v1/task-plans/{id}/start`) on the primary hub:
+
+- The center hub performs live `AdmitOwner` and attaches a request-scoped,
+  one-time, plan-bound `SharePlanStartProof` (domain-separated from turn-start
+  proofs).
+- After persisting task to-do IDs for eligible new-session items, the manager
+  checks `task_plan_share_origins` (failing closed on storage errors) and calls
+  `sharing.issue_plan_grants` on the center hub.
+- **Cross-owner protection**: if `task_plan_share_origins` recorded owner A and
+  a different enrolled owner B taps Start, the plan still starts normally (`200`
+  without a new `403`), receives no Step 2 grant and no Step 1 candidate, and
+  remains `ownership_unbound` (administrator attribution only).
+- **Unattended plan cards**: if no row exists in `task_plan_share_origins` (for
+  example, a plan drafted during a patrol or supervision round), an enrolled
+  owner personally tapping Start still receives Step 2 direct ownership grants.
+- Each eligible item receives a one-time, 5-minute grant in
+  `share_plan_start_grants` (`UNIQUE (manager_id, plan_id, task_index, todo_id)`)
+  held strictly in manager memory. On first dispatch to a
+  `todo_creation_id.v1`-capable node, Path A and Path B verify and atomically
+  consume the grant on the center hub with live `device_tokens FOR SHARE` and
+  `owner_bindings` checks, then write a direct ownership intent via
+  `BeginSessionCreation` (`Submission = nil`).
+- **Degradation without fallback**: if a Step 2 grant cannot be used—because it
+  expired after 5 minutes (including items waiting behind a prerequisite,
+  admission, or workspace gate), was lost when the manager restarted, was
+  dropped after a first dispatch failure or retry, failed live revocation
+  verification, or targeted an un-upgraded node—the session starts normally as
+  `ownership_unbound` (administrator attribution only) and **never falls back
+  to a Step 1 pending-claim candidate**.
+- Direct `agent_start` dispatches, automatic plan starts, and `StartGrant`
+  starts never use Step 2.
 
 Sharing-authority handover follows the hub's trusted roster: its staged entries
 and machines recorded as kept by their manager. Removing a kept machine from
 hub.json does not remove its authority. The keeper/owner filter and live routing
-generation validation still apply; reported-only machines receive no authority.
+generation validation still apply; reported-only machines and mesh-member-carried
+(derived) machines receive no sharing authority on the primary hub. Calling
+sharing routes for a mesh-member-carried machine fails closed with
+`409 mesh_machine_unsupported` (rather than pretending the computer is offline
+or unavailable) without leaking session existence to unauthorized callers.
 This does not change the separate handover of actual machine configuration.
+
+A computer that reaches the primary hub only through a mesh member ("entry hub")
+can instead pair directly with the primary hub over an opaque HTTP `CONNECT`
+raw-TLS link tunnel ([mesh.md](mesh.md) ("Link tunnel through a member"),
+[link.md](../operations/link.md) ("Outbound proxy")). In that mode the computer
+is a standard direct known computer on the primary hub: the primary hub issues
+and verifies its `role=link` credential in real time, terminates the inner
+pinned TLS session itself, issues `ShareAuthority`, and stores all session
+ownership and claim records centrally. The entry hub accepts `CONNECT` only for
+the primary hub's synthetic tunnel target, relays opaque TLS ciphertext over the
+existing primary-dialed mesh link without opening an inbound port on the primary
+hub, and cannot read or tamper with credentials or shared session content (a
+substituted certificate fails `persona-link`'s `fp` pin check with
+`pin_mismatch`). Deleting the computer on the primary hub immediately revokes
+its link credential and retires its `ShareAuthority`, causing old public share
+links to return 404.
 
 The manager persists a creation intent and sends opaque creation/incarnation IDs
 only to nodes advertising `creation_receipt.v1`. Terminal, asynchronous, runtime
@@ -158,7 +497,8 @@ manager decoder, database DTO, state SQL and load path retain them. A matching
 arrival order; failed persistence leaves ownership unbound. Resume, import,
 discovery, fork and copying never claim an existing session.
 
-Managers advertise `agent_sharing.v1`; nodes advertise `share_projection.v1` and
+Managers advertise `agent_sharing.v1`; nodes advertise `share_projection.v1`,
+`share_projection_agy.v1` (for the `agy-jsonl.v1` Antigravity CLI/Desktop adapter), and
 `creation_receipt.v1`. Old peers remain connected but cannot publish unsupported
 content. Source projection is `session.share_projection` with
 `{session_id,incarnation,previous?}`; the trusted inspection variant can recover
@@ -199,17 +539,79 @@ Supported complete sources:
 - Codex append-only `event_msg`/`item_completed` rollout records with explicit
   task-start/task-complete boundaries. Duplicate `response_item` model context
   is never published.
+- Antigravity CLI (`agy-<uuid>` and live panes resolved to a conversation UUID)
+  and Antigravity Desktop (`desktop-agy-<uuid>`) untruncated JSONL logs
+  (`agy-jsonl.v1`) at `<root>/brain/<uuid>/.system_generated/logs/transcript_full.jsonl`:
+  - Root resolution stays isolated by session kind so both can coexist on one
+    computer: `agy` CLI uses `$ANTIGRAVITY_CLI_CONFIG_DIR` or
+    `~/.gemini/antigravity-cli` (plus multi-account roots discovered from live
+    `agy` processes); Antigravity Desktop uses `$ANTIGRAVITY_APP_DATA_DIR`,
+    `~/.gemini/antigravity`, or `~/.gemini/antigravity-ide`. Files are opened
+    confined inside `brain/<uuid>` and must be regular files (no symlinks).
+  - Completeness: `transcript_full.jsonl` retains full, untruncated steps across
+    `CHECKPOINT` compaction. The clipped `transcript.jsonl` export (and any row
+    carrying `truncated_fields`) is refused as `source_incomplete`; the mutable
+    `conversations/<uuid>.db` database clears early steps in place on compaction
+    and is never read. Very long tool outputs spilled to external
+    `.system_generated/steps/<n>/output.txt` side files are outside the
+    prefix-hashed JSONL and are omitted as `component_incomplete` (never read
+    from side files or exposed as clipped notices, even with `show_tools` on).
+  - Turn boundaries and tamper detection: a `PLANNER_RESPONSE` with
+    `status:"DONE"`, non-empty content, and empty `tool_calls` closes an
+    assistant turn. Parallel `GENERIC` results pair by
+    `step_index - planner_step_index - 1` (out-of-order late arrivals are
+    accepted only within the active, unclosed tool batch; gaps from canceled
+    steps are never guessed; background wakes after a final answer open a
+    separate assistant turn rather than merging into the prior turn). `thinking`,
+    media, `CHECKPOINT`, and `SYSTEM_MESSAGE` rows are structurally excluded.
+    Because the host binaries can rewrite or prune the log in place or append
+    rewind branches with earlier `step_index` values, every refresh verifies
+    source identity, size, prefix/partial hashes, and active branch digest;
+    rewrites or prunes fail closed as `source_changed` and post-frontier rewinds
+    fail closed as `branch_changed`, pausing `include_future` while preserving
+    sealed history.
+  - Provenance: native `USER_INPUT` (`source:"USER_EXPLICIT"`) cannot
+    distinguish direct local typing from external RPC (`SendUserCascadeMessage`),
+    peer/A2A delivery, assistant prompts, or `/compact`, so it is omitted as
+    `unknown_provenance` (the same rule as Codex `UserMessage`). Human messages
+    come exclusively from verified, delivered `share_submission_receipts`. As a
+    result, for conversations typed directly in `agy` CLI or Antigravity Desktop
+    outside Persona, a share includes the assistant's completed turns (and tool
+    execution when `show_tools` is enabled) but not the locally typed prompts.
+    Both `share-catalog` and `share-preview` show the exact messages and
+    omission counts before link creation so there are no silent gaps.
 
 Runtime Item-only streams without a complete native source/checkpoint are denied
 as `source_unsupported`; this includes runtimes whose current bridge exports only
 bounded display items. Codex `history_mutation` formats are denied until their
-adapter can prove branch continuity. An unknown user/peer origin is omitted, not
+adapter can prove branch continuity. Any unrecognized non-complete projection
+reason from a node is also normalized to `source_unsupported`.
+
+**Assistant conversations remain refused on Agent-session sharing routes.**
+Dedicated assistant-conversation sharing is served on its own routes and
+documented in [assistant-sharing.md](assistant-sharing.md). Sessions identified
+as assistant conversations (`proto.Session.Assistant == true`, including main,
+direction/space, meeting, and ordinary assistant conversations) still fail
+closed with `source_unsupported` across every Agent-sharing entry point on the
+hub and manager (`share-catalog`, `share-preview` create/read,
+`POST /api/v1/agent-shares`, `GET /api/v1/agent-shares/{share_id}`,
+`PATCH /api/v1/agent-shares/{share_id}` including `include_future` refresh,
+`ownership-claim`, admin `ownership-inspection`, and admin attribution), without
+revealing more than the existing authorization and not-found rules allow; public
+reads continue to return the uniform 404. As defense in depth, the node's
+`session.share_projection` RPC also refuses identifiable assistant conversations
+with `source_unsupported`.
+
+An unknown user/peer origin is omitted, not
 promoted from `role=user`. Native explicit human provenance and sanitized,
 successfully delivered app-submission receipts are eligible. A receipt is not
 proof of model consumption or an assistant-parent association. An asynchronous
 initial-prompt registration alone leaves its submission delivery unknown; it is
 omitted unless authoritative native provenance resolves it. No echo/timestamp
-heuristic authorizes an ambiguous source row.
+heuristic authorizes an ambiguous source row. Sessions whose selectable content
+ends up empty after omissions are refused as `source_incomplete`, and empty
+selections are rejected (`400 invalid_selection`) rather than creating an empty
+share link.
 
 Attribution seals a complete bounded source, binds administrator/source/
 incarnation/assignment, and reopens and verifies the exact checkpoint before an
@@ -239,7 +641,7 @@ ShareMetadata = {
   share_id,revision,content_version,selection:{mode,count},
   include_future,show_tools,created_at,updated_at,expires_at,
   status:"active"|"revoked"|"expired",
-  publication_status:"frozen"|"live"|"paused",pause_reason:string|null
+  publication_status:"frozen"|"live"|"paused",pause_reason:string|null,public_url?:string
 }
 ```
 
@@ -268,21 +670,52 @@ routes also require that the named manager currently owns the machine.
 
 | Request | Response |
 | --- | --- |
-| `GET /api/v1/sessions/{mid}/{sid}/share-catalog?limit=100` | `{can_share,reason,can_include_future,snapshot_id,snapshot_version,expires_at,complete,total_messages,omitted_messages,omissions,messages:[{message_id,role,text,selectable}],next_cursor}` |
+| `GET /api/v1/sessions/{mid}/{sid}/share-catalog?limit=100` | `{can_share,reason,can_include_future,can_claim?,snapshot_id,snapshot_version,expires_at,complete,total_messages,omitted_messages,omissions,messages:[{message_id,role,text,selectable}],next_cursor}` |
 | Catalog continuation with `snapshot_id`, `cursor`, `limit` | Same sealed complete catalog; all/from resolve against the complete catalog, not loaded pages |
+| `GET /api/v1/sessions/{mid}/{sid}/ownership-claim?limit=100` | Candidate-only sealed preview checkpoint (`Inspect: false` strict incarnation match) → `{verification_id,verification_version,incarnation,source_kind,complete,message_count,preview,next_cursor,expires_at}` |
+| `POST /api/v1/sessions/{mid}/{sid}/ownership-claim` | `{verification_id,verification_version,confirmed:true}` → `{owner_subject,owner_revision,incarnation,audit_id}`; primary hub only (`409 member_hub` on members), live re-checks device binding/revocation and session incarnation |
 | `POST /api/v1/sessions/{mid}/{sid}/share-preview` | Exact proposed policy below → `{preview_id,expires_at,policy_version:1,selected_count,omitted_count,messages,next_cursor,requires_insecure_transport_ack,transport_warning}` |
 | `GET /api/v1/sessions/{mid}/{sid}/share-preview/{preview_id}?cursor=&limit=100` | Same bound preview |
-| `POST /api/v1/agent-shares` | Creation below → 201 `{share:ShareMetadata,public_url}`; raw link returned once |
-| `GET /api/v1/agent-shares?machine=&session_id=` | `{shares:ShareMetadata[]}`; tokenless, same subject across devices |
-| `GET /api/v1/agent-shares/{share_id}` | `{share,can_widen,reason}` |
+| `POST /api/v1/agent-shares` | Creation below → 201 `{share:ShareMetadata,public_url}` |
+| `GET /api/v1/sharing/site` | The hub's own route, no manager header → `{origin,source,ready,http,can_edit,reason?}` ("Sharing site set in the app") |
+| `PUT /api/v1/sharing/site` | `{origin}` (empty clears) → the same view; `400 site_invalid`, `site_same_as_app`, `site_conflict`; `403 site_needs_admin`, `site_member_hub`, `site_config`, `site_private_network` |
+| `GET /api/v1/agent-shares?machine=&session_id=` | `{shares:ShareMetadata[]}` for the same owner subject across devices, with `public_url` on recoverable active shares |
+| `GET /api/v1/agent-shares/{share_id}` | `{share,can_widen,reason}`, with `share.public_url` when recoverable |
 | `GET /api/v1/agent-shares/{share_id}/messages?cursor=&limit=100` | `{revision,content_version,messages,next_cursor}` from sealed content, without reaching the node |
-| `PATCH /api/v1/agent-shares/{share_id}` | Policy change below → `{share}` |
+| `PATCH /api/v1/agent-shares/{share_id}` | Policy change below → `{share}`, with `share.public_url` when recoverable |
+| `POST /api/v1/agent-shares/{share_id}/link` | Empty body or `{}` → 200 `{share,public_url,preserved_previous}`. Recovers the copyable link or issues the share's single additional link. |
 | `DELETE /api/v1/agent-shares/{share_id}` | `{expected_revision}` → `{share_id,revision,status:"revoked"}` |
 
 A denied catalog contains only `{can_share:false,reason,can_include_future:false,
-messages:[]}`, no content or handles. Capability reasons include `ownership_unbound`,
-`not_owner`, `owner_enrollment_required`, `source_unsupported`, `source_incomplete`,
-`source_limit`, `authority_unavailable` and `manager_unsupported`.
+can_claim?:true,messages:[]}`, no content or handles (`can_claim:true` is
+returned only when `reason:"ownership_unbound"` and the calling enrolled device
+matches the pending candidate on the primary hub). Capability reasons and sharing
+failure codes distinguish why sharing is blocked so clients can show
+plain-language guidance without collapsing every failure into "unavailable":
+
+| Code | Typical HTTP status | Meaning |
+| --- | --- | --- |
+| `source_unsupported` | 409 (or denied catalog `reason`) | This kind of conversation cannot be shared, regardless of runtime or cause (unsupported source/bridge, assistant conversation, or unrecognized non-complete projection reason). |
+| `source_incomplete` | 409 (or denied catalog `reason`) | Source history is incomplete, malformed, or lacks a complete checkpoint; presented in the same "can't be shared" class as `source_unsupported`. |
+| `source_limit` | 409 (or denied catalog `reason`) | Source exceeds the sharing size or message budget. |
+| `source_changed` | 409 | Source history changed while preparing inspection or projection. |
+| `inspection_changed`, `ownership_conflict`, `member_hub` | 409 | Candidate confirmation or admin attribution failed because the sealed preview expired/changed, the session already has an immutable owner, or the request targeted a member hub. |
+| `node_outdated` | 409 (or denied catalog `reason`) | Persona on the target computer is too old to implement `session.share_projection` (missing `share_projection.v1`, missing `share_projection_agy.v1` for an Antigravity session, legacy protocol, or RPC unknown-method error). |
+| `machine_offline` | 503 (or denied catalog `reason`) | The target computer is offline, disconnected, restarting, or timed out while projecting the session. |
+| `mesh_machine_unsupported` | 409 (or denied catalog `reason`) | The target computer is carried by a mesh member hub (derived machine), where sharing authority is not issued; re-pair it directly with the primary hub over the member link tunnel to enable sharing. |
+| `manager_unsupported` | 409 (or denied catalog `reason`) | The connected manager lacks `agent_sharing.v1` or is too old for the node's sharing projection. |
+| `authority_unavailable` | 409 / 503 (or denied catalog `reason`) | Sharing authority is stale/missing for a non-derived machine, or the responsible manager/store is unreachable. |
+| `ownership_unbound`, `not_owner`, `owner_enrollment_required` | 403 / 409 (or denied catalog `reason`) | Ownership or device-enrollment preconditions are not met. |
+| `share_link_unrecoverable` | 409 | The owner requested `/link` for a share that already has an additional link, and the stored capability could not be recovered. The request leaves both links in place. |
+
+Reachability is checked before node capability so an offline computer reports
+`machine_offline` rather than `node_outdated` or `source_unsupported`, and
+missing `share_projection.v1` (or missing `share_projection_agy.v1` for an Antigravity
+session) on a live computer reports `node_outdated`.
+Clients must map structural codes only and never surface arbitrary upstream
+error text. Public anonymous reads (`GET /api/public/agent-shares/{token}`)
+continue to collapse non-rate-limit, non-`share_changed` failures to the
+uniform 404.
 
 Create preview:
 
@@ -296,15 +729,19 @@ Creation uses that exact policy:
 {"client_request_id":"<UUID>","machine":"<opaque>","session_id":"<opaque>","snapshot_id":"<opaque>","snapshot_version":"<opaque>","selection":{"mode":"all"},"include_future":false,"show_tools":false,"expires_in_days":3,"acknowledgement":{"sensitive_content":true,"policy_version":1,"preview_id":"<opaque>","insecure_transport":true}}
 ```
 
+An optional `"title"` (sanitized to one line of at most 200 characters) is the page's
+heading: clients send the chat's name as they show it (the name Persona gave an Agent,
+the user's rename), since the session the hub's node lists may carry the runtime's own
+title (#27787). Without it the hub uses that listed title.
+
 Future and tools default off; lifetime defaults to 3 days. Only 1, 3, 7 and 30 days
 are accepted. Every later expiry is capped at creation plus 30 days. The capability
 is canonical base64url of a 16-byte opaque roster routing handle plus a CSPRNG
-32-byte secret (64 characters, 256 bits of secret entropy). Only SHA-256 of the
-**complete token** is stored, never the raw token or a recoverable token secret.
+32-byte secret (64 characters, 256 bits of secret entropy).
 An identical committed creation replay returns 409 `creation_already_committed`
 with tokenless metadata; a changed request under the same UUID returns 409
-`idempotency_conflict`. A lost link is recovered by list, revoke and recreate,
-never by token reconstruction or automatic create retries.
+`idempotency_conflict`. After a lost creation response, check the owner list for
+the share and its recoverable URL.
 
 Update preview uses `operation:"update"`, `share_id`, `expected_revision`,
 `expected_content_version`, proposed optional `include_future`, `show_tools`,
@@ -320,6 +757,39 @@ Replacement, tools-on, future-on/reactivation, or expiry extension needs
 `remove_message_ids` and selection replacement are mutually exclusive.
 Policy changes advance revision; public content changes advance content version.
 Revoked and expired capabilities cannot be revived.
+
+### Recover or issue a link
+
+The manager stores the SHA-256 hash of the complete original token in
+`agent_shares.token_hash`. `secondary_token_hash` holds the hash of an optional
+additional token on the same share. `token_sealed` holds the one copyable token
+encrypted with AES-256-GCM using the manager's `secret.key`. The sealing registry
+includes this column for manager key rotation. The manager uses the plaintext
+transiently to issue or recover a link. Stored share headers, bodies, and logs
+exclude plaintext tokens and URLs.
+
+The enrolled owner can receive `public_url` from create, list, detail, update, and
+`/link`. Recovery requires an active, unexpired share, a usable public origin,
+and a decrypted token that matches one of the row's hashes and the current
+routing handle. Other owner subjects, administrators, anonymous callers, and
+system callers cannot recover a URL. Owner responses that carry a URL use
+`Cache-Control: no-store`. Revocation clears `token_sealed` and disables both
+links. Expired shares omit the URL and both links stop serving content.
+
+`/link` requires current sharing authority. It returns a recoverable URL
+idempotently, with `preserved_previous` set to whether an additional token exists.
+Revoked or expired shares return `404 not_found`.
+When recovery fails and `secondary_token_hash` is empty, including for a legacy
+hash-only share, the server can issue one additional token. It stores the new
+hash and ciphertext on that share, preserves the original hash, and returns
+`preserved_previous:true`. Both tokens share the same policy, expiry, and
+revocation lifecycle.
+
+If recovery fails after an additional link was issued, `/link` returns
+`409 share_link_unrecoverable` before changing either stored hash or the
+ciphertext. Public reads use the hashes independently of the ciphertext.
+A retired routing handle or lost sharing authority can still
+prevent either link from resolving.
 
 ## Future publication and public read
 
@@ -346,19 +816,39 @@ GET /api/public/agent-shares/{token}?limit=100&cursor=<opaque>
 
 ```text
 {revision,content_version,expires_at,publication_status,
- poll_after_seconds:15|30,messages:PublicMessage[],next_cursor:string|null}
+ poll_after_seconds:15|30,target_kind:"assistant"|"agent",
+ title?,agent?,agent_label?,model?,created_at?,total_messages?,open_at?,
+ messages:PublicMessage[],next_cursor:string|null}
 ```
 
+`target_kind` is authoritative for the viewer's speaker labels. It is always present
+from current hubs; a sealed Agent share whose body predates the field (or whose
+creation had no live session metadata) normalizes the empty value to `"agent"`, so a
+metadata-less legacy Agent share is never rendered as the Persona assistant. Older
+hubs that omit `target_kind` are treated by the web viewer as `agent` (fail safe to
+the generic Agent word); absence of `agent` alone is not treated as evidence of an
+assistant share. `agent_label` is the frozen header name (for an assistant share it
+is the Persona brand when the snapshot has no custom name).
+
 Public reads consume prepared Postgres content only. The token selects one original
-manager routing identity, with no fan-out/default fallback. Manager removal retires
-its handle permanently; machine moves and remove/recreate advance assignment
-identity. Every successful public response carries separate private authority
+manager routing identity, with no fan-out/default fallback. The manager hashes the
+presented token, matches either stored hash, and scopes cursors to the presented
+token's hash. Manager removal retires its handle permanently. Moving or
+recreating a machine advances its assignment identity. Every successful public
+response carries separate private authority
 metadata in the bus envelope; the hub verifies it against the current authoritative
 roster and removes it. Moving a machine back does not revive old capabilities.
 Unknown/unavailable authority, invalid token, revoked or expired shares return the
 same generic 404 before cursor details. Stale revision/content cursors return 409
 `share_changed`. Cursor handles expire in five minutes, are reused for equivalent
 positions, and have bounded retention.
+
+The owner's messages (`role:"user"`) are shown as plain text, line breaks kept and
+never read as Markdown, as the apps' chat bubbles show them: a command's `'*/.*'` or a
+`1) … 2) …` list stays as typed (#27787). Replies are rendered from Markdown.
+The catalog's `recent_messages` (the Share dialog's "Latest messages") carry each
+message's first lines as written, cut at a line break near 240 characters, so a reply's
+table or list still renders as one there.
 
 The viewer uses escaped plain text and a separate emitted dependency graph without
 authenticated bootstrap, PWA, telemetry or credential storage. Requests use
@@ -405,7 +895,8 @@ fixture, never the production database.
 - API5/function authorization: closed admin/CSRF boundary, ordinary enrolled device
   management only, exact anonymous exemption in direct and center dispatch.
 - API6/sensitive flows: preview bound to policy/actor/incarnation/assignment/revisions,
-  one-time capability, hash-only idempotency, no expiry/revoke revival.
+  tokenless creation replay, encrypted owner-only recovery, one additional link
+  per share, and no expiry/revoke revival.
 - API8/configuration: independent HTTP or HTTPS origin, HTTP warning/ack, missing
   public build, strict CSP/security headers on success/error/panic, no app fallback.
 - API9/inventory: explicit manager/node capabilities and honest source denials,
@@ -413,6 +904,18 @@ fixture, never the production database.
 - API10/unsafe upstream consumption: coherent complete source capture, rehash on
   same-length rewrite, partial EOF/first-seen frontiers, response-body bounds and
   positive relay-header policy. No arbitrary manager error text reaches public JSON.
+- Delegated attribution threats: prompt injection through tool results or
+  external items never grants direct ownership; unattended, relayed, retried,
+  continued, `StartGrant`, resumed/forked, and sticky-cache turns receive
+  neither candidate nor direct ownership; cross-owner candidate inspection and
+  confirmation return `404` and cross-owner plan-card Start grants no ownership;
+  turn tokens and plan-start grants enforce replay limits, TTL, domain
+  separation, and live revocation; reserved parameters (`creation_id`,
+  `incarnation`, `todo_creation_id`, `share_mode`, `share_delegation`) cannot be
+  forged by clients or nodes; delegated first prompts never enter
+  `share_submission_receipts`; member hubs refuse candidate confirmation and
+  delegation grants; un-upgraded nodes keep legacy to-do auto-linking without
+  claiming ownership.
 
 Synthetic local tests are not evidence of a deployed commit, an installed client,
 an anonymous production browser, or a delivered runtime prompt. Those checks

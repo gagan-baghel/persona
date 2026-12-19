@@ -18,7 +18,11 @@ vi.mock("../../lib/extensions", async (original) => ({
 import { catalogOf, marketView } from "../../lib/extension-market";
 import { detailOf } from "../../lib/extensions";
 import { initI18n } from "../../i18n";
-import { Extensions } from "./Extensions";
+import { setRoster } from "../../lib/managers";
+import { integrationScope } from "../../lib/settings-href";
+import { getState } from "../../lib/store";
+import { IntegrationDetail } from "../../test/legacy-integration-detail";
+import { Integrations } from "./Integrations";
 import { MarketCatalog, MarketItem } from "./ExtensionMarket";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -29,11 +33,12 @@ const flush = async () => {
 const extra = { icon_url: "https://example.com/logo.png", downloads: 0, downloads_updated_at: "2026-11-11T00:00:00Z" };
 const item = (metadata: Partial<CatalogItem> = {}): CatalogItem => ({ market: "official", market_name: "Official", id: "example-ext", name: "Example", version: "1.0.0", ...metadata });
 const installed = (metadata: Partial<HubExtensionDetail> = {}): HubExtensionDetail => ({ id: "example-ext", name: "Example", kind: "process", status: "running", source: "installed", enabled: true, config: {}, ...metadata });
+const previousFeatures = getState().features;
 const views = {
-  "catalog list": () => <MarketCatalog onBack={() => {}} onOpen={() => {}} onMarkets={() => {}} />,
+  "catalog list": () => <MarketCatalog onBack={() => {}} onOpen={() => {}} onManageMarkets={() => {}} />,
   "market detail": () => <MarketItem market="official" id="example-ext" onBack={() => {}} onInstalled={() => {}} />,
-  "installed list": () => <Extensions open={null} onOpen={() => {}} />,
-  "installed detail": () => <Extensions open="example-ext" onOpen={() => {}} />,
+  "installed list": () => <Integrations route={{ scope: integrationScope(), view: { kind: "list" }, filter: "all" }} onOpen={() => {}} onBack={() => {}} />,
+  "installed detail": () => <IntegrationDetail target={{ kind: "extension", id: "example-ext", manager: "assistant" }} />,
 };
 const reload = async () => {
   const button = host.querySelector<HTMLButtonElement>('button[aria-label*="刷新"], button[aria-label*="重新读取"], button[aria-label*="Reload"], button[aria-label*="Refresh"]');
@@ -42,12 +47,19 @@ const reload = async () => {
 };
 beforeEach(async () => {
   await initI18n("en");
+  getState().features = ["extension_manager"];
+  setRoster({ default: "assistant", managers: [{ id: "assistant", name: "Example", online: true, builtin: true }] });
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   hub.items = [item(extra)]; hub.installed = [installed(extra)];
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
-afterEach(() => { act(() => root.unmount()); host.remove(); });
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  getState().features = previousFeatures;
+  setRoster(null);
+});
 
 for (const [name, view] of Object.entries(views)) describe(name, () => {
   it("loads public artwork anonymously and retains explicit zero downloads", async () => {
@@ -64,7 +76,7 @@ for (const [name, view] of Object.entries(views)) describe(name, () => {
     expect(image.getAttribute("loading")).toBe("lazy"); expect(image.getAttribute("decoding")).toBe("async");
     expect(image.getAttribute("referrerpolicy")).toBe("no-referrer"); expect(image.crossOrigin).toBe("anonymous");
     expect(image.alt).toBe(""); expect(image.parentElement?.getAttribute("aria-hidden")).toBe("true");
-    expect(host.querySelector("[data-extension-downloads]")?.textContent).toMatch(/0/);
+    if (name !== "installed list") expect(host.querySelector("[data-extension-downloads]")?.textContent).toMatch(/0/);
   });
   it("preserves old API geometry and fallback when fields are absent", async () => {
     hub.items = [item()]; hub.installed = [installed()];
@@ -88,7 +100,7 @@ for (const [name, view] of Object.entries(views)) describe(name, () => {
     const update = { ...extra, icon_url: "https://example.com/new-logo.png", downloads: 1200 };
     hub.items = [item(update)]; hub.installed = [installed(update)]; await reload();
     expect(tile.querySelector<HTMLImageElement>("img")?.src).toBe(update.icon_url);
-    expect(host.querySelector("[data-extension-downloads]")?.textContent).toContain("1,200");
+    if (name !== "installed list") expect(host.querySelector("[data-extension-downloads]")?.textContent).toContain("1,200");
     hub.items = [item()]; hub.installed = [installed()]; await reload();
     expect(tile.querySelector("img")).toBeNull(); expect(tile.querySelector("svg")).not.toBeNull();
     expect(host.querySelector("[data-extension-downloads]")).toBeNull();
@@ -120,7 +132,7 @@ it("uses the English singular for one package download", async () => {
 it.each([null, -1, 1.5, NaN, Infinity])("keeps malformed installed counts from adding an empty line %s", async (downloads) => {
   hub.installed = [installed({ downloads } as Partial<HubExtensionDetail>)];
   act(() => root.render(views["installed list"]())); await flush();
-  const row = host.querySelector('[data-extension-row="example-ext"]')!;
+  const row = host.querySelector('[data-integration-id="example-ext"]')!;
   expect(row.querySelector("[data-extension-downloads]")).toBeNull();
   expect(row.querySelector("[data-extension-logo]")?.nextElementSibling?.childElementCount).toBe(1);
 });

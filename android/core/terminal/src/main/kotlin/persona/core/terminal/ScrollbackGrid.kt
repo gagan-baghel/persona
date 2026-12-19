@@ -6,42 +6,54 @@ package persona.core.terminal
  * scrolled off is only what the phone noticed moving up between two frames ([TerminalGrid.scrolled]; docs/integrations/terminal.md
  * section 11 "Scrollback on the phone"). At most [limit] rows are kept, the oldest go first.
  */
-class ScrollbackGrid(private val limit: Int = LIMIT) {
-    private val grid = TerminalGrid(1, 1)
-    private val kept = ArrayList<TermRow>()
-    private var snapshot: List<TermRow> = grid.lines
+class ScrollbackGrid internal constructor(private var grid: TerminalGridEngine, private val limit: Int) {
+    @JvmOverloads constructor(limit: Int = LIMIT) : this(TerminalGrid(1, 1), limit)
 
-    val cols: Int get() = grid.cols
-    val rows: Int get() = grid.rows
+    private val kept = ArrayList<TermRow>()
+    private var viewport = Viewport(grid)
+    private var replacing = false
+
+    val cols: Int get() = viewport.cols
+    val rows: Int get() = viewport.rows
     /** The live screen, row by row (a stable snapshot). */
-    val screen: List<TermRow> get() = snapshot
+    val screen: List<TermRow> get() = viewport.lines
     /** What scrolled off the top while it was kept, oldest first. */
     val scrollback: List<TermRow> get() = kept.toList()
     val scrollbackSize: Int get() = kept.size
     /** On the live screen; null while hidden. */
-    val cursor: TerminalCursor? get() = if (grid.cursorVisible) TerminalCursor(grid.cursorRow, grid.cursorCol) else null
+    val cursor: TerminalCursor? get() = viewport.cursor
+
+    /** The caller owns the engines. The current viewport stays visible until the next full frame succeeds. */
+    fun replaceEngine(engine: TerminalGridEngine) {
+        grid = engine
+        replacing = true
+    }
 
     /**
      * One frame of [bytes] at [cols] × [rows]. With [keep], rows that moved up off the screen are kept: only between
      * screens of the same width (a new width is a new layout, not a scroll).
      */
     fun apply(full: Boolean, cols: Int, rows: Int, bytes: ByteArray, keep: Boolean) {
-        val before = if (keep && cols == grid.cols) snapshot else null
+        check(full || !replacing) { "A replacement terminal engine needs a full frame" }
+        val samePrimaryWidth = keep && cols == this.cols && !viewport.alternateScreen
+        val before = if (samePrimaryWidth) screen else null
         // Taller at the same width (the keyboard went down): the program draws more of what it printed at the top,
         // rows the phone may have kept when the screen got shorter.
-        val grew = before != null && full && rows > grid.rows
+        val grew = samePrimaryWidth && full && rows > this.rows
         if (full) grid.reset(cols, rows)
         grid.feed(bytes)
-        snapshot = grid.lines
-        if (before != null) {
-            val k = TerminalGrid.scrolled(before, snapshot)
+        viewport = Viewport(grid)
+        replacing = false
+        // Alternate screens redraw in place, including when opening or returning to the primary screen.
+        if (before != null && !viewport.alternateScreen) {
+            val k = TerminalGrid.scrolled(before, screen)
             if (k > 0) {
                 kept.addAll(before.take(k))
                 if (kept.size > limit) kept.subList(0, kept.size - limit).clear()
             }
         }
-        if (grew) {
-            val again = overlap(kept, snapshot)
+        if (grew && !viewport.alternateScreen) {
+            val again = overlap(kept, screen)
             if (again > 0) kept.subList(kept.size - again, kept.size).clear()
         }
     }
@@ -53,13 +65,30 @@ class ScrollbackGrid(private val limit: Int = LIMIT) {
     private fun overlap(kept: List<TermRow>, screen: List<TermRow>): Int {
         for (m in minOf(kept.size, screen.size) downTo 1) {
             val tail = kept.subList(kept.size - m, kept.size)
-            if (tail.indices.all { tail[it] == screen[it] } && tail.any { row -> !row.all { it.isFiller } }) return m
+            if (tail.indices.all { sameVisibleRow(tail[it], screen[it]) } && tail.any { row -> !row.all { it.isFiller } }) return m
         }
         return 0
     }
 
+    /** Grid engines can store trailing default blanks explicitly or leave them implicit. */
+    private fun sameVisibleRow(a: TermRow, b: TermRow): Boolean {
+        if (a.size == b.size) return a == b
+        val shorter = if (a.size < b.size) a else b
+        val longer = if (shorter === a) b else a
+        return shorter.indices.all { shorter[it] == longer[it] } &&
+            (shorter.size until longer.size).all { longer[it] == TermCell.Blank }
+    }
+
     /** Back to the pane's own size (or a new subscription): what was kept goes. */
     fun forgetScrollback() { kept.clear() }
+
+    private class Viewport(grid: TerminalGridEngine) {
+        val cols = grid.cols
+        val rows = grid.rows
+        val lines = grid.lines
+        val cursor = grid.cursor
+        val alternateScreen = grid.alternateScreen
+    }
 
     companion object {
         const val LIMIT = 3000

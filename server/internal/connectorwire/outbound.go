@@ -54,6 +54,7 @@ type OutboundPrepareResult struct {
 	Supported       bool             `json:"supported"`
 	Options         []OutboundOption `json:"options,omitempty"`
 	CanonicalTarget string           `json:"canonical_target,omitempty"`
+	ReplyPreview    string           `json:"reply_preview,omitempty"`
 }
 
 // OutboundSend delivers one owner-approved outbound message through the chosen

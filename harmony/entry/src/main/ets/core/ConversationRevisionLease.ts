@@ -22,9 +22,9 @@ export class ConversationRevisionLease {
     Object.freeze(this);
   }
 
-  owns(model: Object, active: boolean, connected: boolean, demo: boolean, generation: number, scope: string, target: string,
+  owns(model: Object, active: boolean, connected: boolean, _demo: boolean, generation: number, scope: string, target: string,
     visibilityRevision: number, itemId: string, messageOwnerTarget: string, currentSession: boolean): boolean {
-    return active && connected && !demo && currentSession && this.model === model && this.generation === generation &&
+    return active && connected && currentSession && this.model === model && this.generation === generation &&
       this.scope === scope && this.target === target && this.target === messageOwnerTarget &&
       this.visibilityRevision === visibilityRevision && this.itemId === itemId && this.messageOwnerTarget === messageOwnerTarget;
   }

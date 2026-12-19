@@ -7,9 +7,10 @@ Persona's Agent environment is judged by two numbers (#4601):
   something tried. Higher is better.
 
 Both are read from what the assistant manager records anyway; nothing is sampled, mocked or read from a health check.
-The code is `server/internal/assistant/north_star.go` (readout, recording, route, briefing lines),
-`server/internal/assistantwire/north_star.go` (the answer's newer wire shapes: `proactive_sync`, its rows and
-`interruptions.pending_authorization`) and `server/internal/db/north_star.go` (queries).
+The code is `server/internal/assistant/northstar/north_star.go` (readout, recording, route, briefing lines),
+`server/internal/assistant/northstar/north_star_cli.go` (the command), `server/internal/assistant/north_star_weekly.go`
+(the command's weekly readout), `server/internal/assistantwire/north_star.go` (the answer's newer wire shapes:
+`proactive_sync`, its rows and `interruptions.pending_authorization`) and `server/internal/db/north_star.go` (queries).
 
 Two additive lenses keep the interruption number from being optimized in the wrong direction. Minimizing interruptions
 alone rewards saying nothing: a direction that stops reporting looks exactly like a quiet, healthy one. The
@@ -330,7 +331,7 @@ Two noise lines sit directly under the interruption line and appear only when no
 `repeated_items > 0`, and `pending_authorization` when its count is positive. The sync line appears after availability
 only when there is at least one active direction; with no directions it is omitted, and a directions store that was never
 recorded yields the `sync_unknown` wording instead of a rate. The flagship fixture in
-`north_star_test.go` has a registered leader but no directions record, so its exact-line test pins the unknown sync line.
+`server/internal/assistant/north_star_test.go` has a registered leader but no directions record, so its exact-line test pins the unknown sync line.
 
 The change against yesterday is a number only when both days were recorded the same way: each day was recorded from its
 start (`partial` is false) and neither leans on what was kept before recording began (a gap ending in

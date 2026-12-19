@@ -14,6 +14,7 @@ import persona.core.contracts.api.ExtensionNotificationActionRecord
 import persona.core.contracts.api.ExtensionNotificationActionStore
 import persona.core.contracts.api.ExtensionNotificationScope
 import persona.core.contracts.generated.ExtensionNotification
+import persona.core.contracts.generated.ExtensionNotificationCategoryID
 import persona.core.contracts.generated.ExtensionNotifyAction
 import persona.core.contracts.generated.ExtensionNotifyActionInput
 
@@ -48,6 +49,26 @@ class ExtensionNotificationActionsTest {
             assertNull(ExtensionNotificationPayload.validate(ExtensionNotification("example-gateway", "usage",
                 actions = listOf(ExtensionNotifyAction(id, "Title")))))
         }
+    }
+
+    @Test fun notificationConstructorKeepsHistoricalPositionalOrderWithCategoryLast() {
+        // The optional category is declared after actions in the schema so the generated data-class constructor keeps
+        // the historical (extension, ui, state, actions) positional order; inserting it earlier breaks every
+        // positional caller because Kotlin does not convert String to the ExtensionNotificationCategoryID value class.
+        val actions = listOf(ExtensionNotifyAction("stop", "Stop"))
+        val legacy = ExtensionNotification("example-gateway", "usage", "state", actions)
+        assertEquals("example-gateway", legacy.extension)
+        assertEquals("usage", legacy.ui)
+        assertEquals("state", legacy.state)
+        assertEquals(actions, legacy.actions)
+        assertNull(legacy.category)
+
+        val categorized = ExtensionNotification(
+            "example-gateway", "usage", "state", actions,
+            ExtensionNotificationCategoryID("daily-digest"),
+        )
+        assertEquals(ExtensionNotificationCategoryID("daily-digest"), categorized.category)
+        assertEquals("daily-digest", categorized.category!!.raw)
     }
 
     @Test fun bodyDestinationsUseTheDeclaredPageOrTheExtensionDetails() {

@@ -32,7 +32,7 @@ func (n *Node) closeAbandonedCodex(ctx context.Context, key string) error {
 	if !pending {
 		return nil
 	}
-	defer n.typing.lock("codex-cleanup:" + key)()
+	defer n.execution().Writes().Take("codex-cleanup:" + key)()
 	for {
 		n.mu.Lock()
 		starts := slices.Clone(n.codexAbandoned[key])
@@ -179,12 +179,12 @@ func abandonedCodexPaneGone(ctx context.Context, start codexAbandonedStart) bool
 	if !ok {
 		return false
 	}
-	target, err := h.target(ctx, start.created.Pane.ID)
+	target, err := h.Target(ctx, start.created.Pane.ID)
 	if err != nil {
 		return false
 	}
 	// Host.Snapshot can substitute a cached named-session layout; only query this pane's actual server.
-	layout, err := layoutOf(ctx, target.c, target.session)
+	layout, err := layoutOf(ctx, target.Client(), target.SessionName())
 	if err != nil || layout == nil {
 		return false
 	}

@@ -29,6 +29,7 @@ describe("step detail kind", () => {
     expect(hasStepDetail(use("ExitPlanMode", { plan: "  " }))).toBe(false);
     expect(hasStepDetail(use("AskUserQuestion", { questions: [{ question: "Which?", options: [{ label: "A" }] }] }))).toBe(true);
     expect(hasStepDetail(use("mcp__persona__ask_user", { questions: [{ question: "Which?", options: [{ label: "A" }] }] }))).toBe(true);
+    expect(hasStepDetail(use("persona_call", { name: "ask_user", arguments: { questions: [{ question: "Which?", options: [{ label: "A" }] }] } }))).toBe(true);
     expect(hasStepDetail(use("Bash", { command: "ls" }))).toBe(false);
     expect(showsResult("mcp__persona__ask_user", { id: "r", seq: 2, role: "user", kind: "tool_result" })).toBe(false);
     expect(showsResult("mcp__persona__ask_user", { id: "r", seq: 2, role: "user", kind: "tool_result", is_error: true })).toBe(true);

@@ -4,9 +4,9 @@
 // folder rules) are the hub's (GET / PUT /api/v1/inbox/folders).
 
 import { useEffect, useSyncExternalStore } from "react";
-import { api } from "./api";
+import { api, ApiError, credentialOwner, invalidateInFlightGets, onCredentialChange, subscribeCredentialOwner } from "./api";
 import { UNFILED, type Filed } from "./inbox-folder-filter";
-import { itemHeaders } from "./manager-choice";
+import { defaultManager, itemHeaders, onDefaultManager } from "./manager-choice";
 
 export { inFolderFilter, UNFILED } from "./inbox-folder-filter";
 
@@ -93,43 +93,161 @@ export interface FolderSettings {
   rules: string;
 }
 
+const FOLDERS_PATH = "/inbox/folders";
 let settings: FolderSettings | null = null;
+let loaded = false;
 let loading: Promise<void> | null = null;
+let epoch = 0;
+let seq = 0;
+let appliedSeq = 0;
+let watchingScope = false;
+let activeScope = "";
+let scopeVersion = 0;
 const listeners = new Set<() => void>();
+const scopeListeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
+
+const currentOwner = () => {
+  try {
+    return typeof credentialOwner === "function" ? credentialOwner() : "";
+  } catch {
+    return "";
+  }
+};
+const currentDefault = () => {
+  try {
+    return typeof defaultManager === "function" ? defaultManager() : "";
+  } catch {
+    return "";
+  }
+};
+const currentScope = () => `${currentOwner()}\u0000${currentDefault()}`;
+
+function clearSettings(bumpScope: boolean) {
+  epoch++;
+  appliedSeq = seq;
+  settings = null;
+  loaded = false;
+  loading = null;
+  try {
+    if (typeof invalidateInFlightGets === "function") invalidateInFlightGets(FOLDERS_PATH);
+  } catch {
+    // partial ./api mocks in unit tests
+  }
+  if (bumpScope) {
+    scopeVersion++;
+    scopeListeners.forEach((l) => l());
+  }
+  emit();
+}
+
+function syncScope() {
+  const next = currentScope();
+  if (next === activeScope) return;
+  activeScope = next;
+  clearSettings(true);
+}
+
+function watchScope() {
+  if (watchingScope) return;
+  activeScope = currentScope();
+  watchingScope = true;
+  try {
+    if (typeof onCredentialChange === "function") onCredentialChange(() => syncScope());
+  } catch {
+    // partial ./api mocks in unit tests omit credential hooks
+  }
+  try {
+    if (typeof onDefaultManager === "function") onDefaultManager(() => syncScope());
+  } catch {
+    // partial ./manager-choice mocks in unit tests
+  }
+}
+
+function subscribeScope(l: () => void) {
+  watchScope();
+  scopeListeners.add(l);
+  let stopOwner: (() => void) | undefined;
+  try {
+    if (typeof subscribeCredentialOwner === "function") stopOwner = subscribeCredentialOwner(() => syncScope());
+  } catch {
+    // partial ./api mocks in unit tests omit credential hooks
+  }
+  return () => {
+    scopeListeners.delete(l);
+    stopOwner?.();
+  };
+}
+
+function subscribeSettings(l: () => void) {
+  watchScope();
+  listeners.add(l);
+  return () => void listeners.delete(l);
+}
 
 /** Reads the settings (the default manager's) once; an older hub without them leaves folders off. */
 export function loadFolderSettings(force = false): Promise<void> {
+  watchScope();
+  syncScope();
+  if (!force && loaded) return Promise.resolve();
   if (loading && !force) return loading;
-  loading = api<Partial<FolderSettings>>("/inbox/folders", { headers: itemHeaders(undefined) }).then(
-    (r) => {
-      settings = { enabled: Boolean(r?.enabled), rules: r?.rules ?? "" };
-      emit();
-    },
-    () => {
-      settings = settings ?? { enabled: false, rules: "" };
-      emit();
-    },
-  );
-  return loading;
+  const myEpoch = epoch;
+  const myScope = activeScope;
+  const mySeq = ++seq;
+  const stillCurrent = () => myEpoch === epoch && myScope === currentScope() && mySeq > appliedSeq;
+  const req: Promise<void> = api<Partial<FolderSettings>>(FOLDERS_PATH, { headers: itemHeaders(undefined), dedupe: !force })
+    .then(
+      (r) => {
+        if (!stillCurrent()) return;
+        appliedSeq = mySeq;
+        loaded = true;
+        settings = { enabled: Boolean(r?.enabled), rules: r?.rules ?? "" };
+        emit();
+      },
+      (e: unknown) => {
+        if (!stillCurrent()) return;
+        appliedSeq = mySeq;
+        // An older hub without /inbox/folders stays off; transient failures retry on the next load.
+        if (e instanceof ApiError && e.status === 404) loaded = true;
+        settings = settings ?? { enabled: false, rules: "" };
+        emit();
+      },
+    )
+    .finally(() => {
+      if (loading === req) loading = null;
+    });
+  loading = req;
+  return req;
 }
 
 /** Saves what is given; resolves to the settings the hub answered (throws when it refused). */
 export async function saveFolderSettings(patch: Partial<FolderSettings>): Promise<FolderSettings> {
-  const r = await api<Partial<FolderSettings>>("/inbox/folders", { method: "PUT", json: patch, headers: itemHeaders(undefined) });
-  settings = { enabled: Boolean(r?.enabled), rules: r?.rules ?? "" };
-  emit();
-  return settings;
+  watchScope();
+  syncScope();
+  const myEpoch = epoch;
+  const myScope = activeScope;
+  const mySeq = ++seq;
+  const r = await api<Partial<FolderSettings>>(FOLDERS_PATH, { method: "PUT", json: patch, headers: itemHeaders(undefined) });
+  const next: FolderSettings = { enabled: Boolean(r?.enabled), rules: r?.rules ?? "" };
+  if (myEpoch === epoch && myScope === currentScope() && mySeq > appliedSeq) {
+    appliedSeq = mySeq;
+    loaded = true;
+    settings = next;
+    emit();
+  }
+  return next;
 }
 
 /** The folder settings, read on first use; null until they are. */
 export function useFolderSettings(): FolderSettings | null {
-  useEffect(() => void loadFolderSettings(), []);
-  return useSyncExternalStore((l) => (listeners.add(l), () => void listeners.delete(l)), () => settings, () => settings);
+  const scope = useSyncExternalStore(subscribeScope, () => scopeVersion, () => scopeVersion);
+  useEffect(() => void loadFolderSettings(), [scope]);
+  return useSyncExternalStore(subscribeSettings, () => settings, () => settings);
 }
 
 /** Tests: forget what was read. */
 export function resetFolderSettings() {
-  settings = null;
-  loading = null;
+  watchScope();
+  activeScope = currentScope();
+  clearSettings(false);
 }

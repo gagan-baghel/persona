@@ -81,7 +81,7 @@ internal fun InPlaceEditBubble(
     }
 
     val focus = remember { FocusRequester() }
-    LaunchedEffect(session.itemId) { runCatching { focus.requestFocus() } }
+    LaunchedEffect(session.itemId) { val _ = runCatching { focus.requestFocus() } }
 
     Column(
         modifier

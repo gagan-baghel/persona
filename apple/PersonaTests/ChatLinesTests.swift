@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Persona
+import PersonaWire
 
 /// The chat's lines (`ChatLines`) from items, without the chat: one exchange per message, open work lines unfolded,
 /// several messages of a finished turn merged, BeautifulUI's runs of tool calls.
@@ -71,6 +72,59 @@ struct ChatLinesTests {
         // DEBUG -openAllWork flips every line: the opened one closes.
         #expect(kinds(ChatLines(openWork: [closed[1].id], openAll: true).build(blocks(oneTurn.map { $0(self) }), live: nil))
                 == ["user", "work", "answer"])
+    }
+
+    @Test func assistantMinimalRepliesAreOffByDefault() {
+        #expect(!AssistantReplyPresentation.enabledByDefault)
+    }
+
+    @Test func minimalRunningSummaryUpdatesWhenAnotherToolStepArrives() throws {
+        let input = Array(oneTurn.dropLast()).map { $0(self) }
+        let renderer = ChatLines(openWork: [], minimalReplies: true)
+        func header(_ items: [Item]) throws -> WorkLine {
+            let lines = renderer.build(blocks(items), live: "1#0")
+            let head = try #require(lines.last)
+            guard case .work(_, let work, let live, let start, let end) = head.content else {
+                throw CocoaError(.coderInvalidValue)
+            }
+            return WorkLine(items: work, live: live, start: start, end: end, open: false,
+                            minimal: true, openTerminal: nil) {}
+        }
+        let oneStep = try header(Array(input.prefix(3)))
+        let twoSteps = try header(input)
+        // The equatable header must redraw for a new count even when both states have inspectable work.
+        #expect(oneStep != twoSteps)
+    }
+
+    @Test func minimalRepliesShowProgressThenTheAnswerWithOneExpandableSummary() throws {
+        let narration = item(5, .text, text: "Checking the records")
+        let input = [item(1, .text, role: "user", text: "Summarize the sample records"),
+                     item(2, .thinking, text: "Compare the two records"),
+                     item(3, .toolUse, tool: "Read", id: "a"), item(4, .toolResult, role: "user", text: "Found the record", id: "a"),
+                     narration, item(6, .toolUse, tool: "Read", id: "b"), item(7, .toolResult, role: "user", text: "Matches", id: "b")]
+        let answer = item(8, .text, text: "The records match.")
+        var renderer = ChatLines(openWork: [], minimalReplies: true)
+        let live = renderer.build(blocks(input), live: "1#0")
+        #expect(kinds(live) == ["user", "work"])
+        let head = try #require(live.last)
+        let finished = renderer.build(blocks(input + [answer]), live: nil)
+        #expect(kinds(finished) == ["user", "answer", "work"])
+        #expect(finished.last?.id == head.id)
+        #expect(finished[1].holds(answer.id))
+
+        renderer.openWork.insert(head.id)
+        let inspected = renderer.build(blocks(input + [answer]), live: nil)
+        #expect(kinds(inspected) == ["user", "answer", "work", "step", "step", "step", "step", "end"])
+        #expect(inspected.contains { if case .workStep(_, .text(let item), _) = $0.content { item.id == narration.id } else { false } })
+    }
+
+    @Test func minimalRepliesKeepAnAttentionReplyVisibleDuringBlockedWork() {
+        let turn = oneTurn.map { $0(self) }
+        let question = Array(turn.dropLast()) + [item(6, .text, text: "Which date works for you?")]
+        let renderer = ChatLines(openWork: [], latestReplyNeedsAttention: true, minimalReplies: true)
+        let lines = renderer.build(blocks(question), live: "1#0")
+        #expect(kinds(lines) == ["user", "work", "answer"])
+        #expect(lines.last?.holds("6#0") == true)
     }
 
     /// Running subagents stay inside the summary too, and remain inspectable after completion.
@@ -146,21 +200,79 @@ struct ChatLinesTests {
         #expect(lines.map(\.id) == ["1#0", "w-1#0", "4#0", "w-4#0", "7#0"])
     }
 
-    /// A running turn's words between its steps: the latest out of the work line; while the next ones stream in (drawn
-    /// after the lines), in it already, so the chat does not grow under the new words and then shrink when they land.
-    @Test func theRunningTurnsLatestWordsFoldWhileTheNextStream() {
+    @Test(arguments: [false, true])
+    func theLatestNarrationFollowsWorkDisclosureWhileTheTurnRuns(chipRuns: Bool) {
         let items = [item(1, .text, role: "user", text: "查一下"), item(2, .toolUse, tool: "Bash", id: "a"),
                      item(3, .toolResult, role: "user", text: "ok", id: "a"), item(4, .text, text: "先看了第一处"),
-                     item(5, .toolUse, tool: "Read", id: "b"), item(6, .toolResult, role: "user", text: "ok", id: "b")]
+                     item(5, .toolUse, tool: "Read", id: "b")]
         let b = blocks(items)
         guard case .turn(let t) = b.last else { Issue.record("expected a turn"); return }
-        #expect(kinds(ChatLines(openWork: []).build(b, live: t.id)) == ["user", "work", "answer"])
-        let streaming = ChatLines(openWork: []).build(b, live: t.id, streaming: true)
-        #expect(kinds(streaming) == ["user", "work"])
-        guard case .work(_, let steps, _, _, _) = streaming[1].content else { Issue.record("expected a work line"); return }
-        #expect(steps.count == 3, "the words are a step of the line now")
-        // A finished turn has no streaming words of its own: as before.
-        #expect(kinds(ChatLines(openWork: []).build(b, live: nil, streaming: true)) == ["user", "work", "answer"])
+        let folded = ChatLines(openWork: [], chipRuns: chipRuns)
+        let closed = folded.build(b, live: t.id)
+        let workID = "w-1#0"
+        #expect(closed.map(\.id) == ["1#0", workID, "4#0"])
+        let closedStream = folded.build(b, live: t.id, streaming: true)
+        #expect(kinds(closedStream) == ["user", "work"])
+        guard case .work(_, let steps, _, _, _) = closedStream[1].content else { Issue.record("expected a work line"); return }
+        #expect(steps.map(\.id) == ["2#0", "t-4#0", "5#0"])
+
+        let expanded = ChatLines(openWork: [workID], chipRuns: chipRuns)
+        let open = expanded.build(b, live: t.id)
+        #expect(kinds(open) == ["user", "work", "step", "step", "step", "end"])
+        #expect(open.compactMap { line in
+            if case .workStep(_, let step, _) = line.content { return step.id }
+            return nil
+        } == ["2#0", "t-4#0", "5#0"])
+        let streaming = expanded.build(b, live: t.id, streaming: true)
+        #expect(streaming.map(\.id) == open.map(\.id), "the previous narration stays in place as new words stream")
+
+        let done = blocks(items + [item(6, .toolResult, role: "user", text: "ok", id: "b"), item(7, .text, text: "Final result")])
+        let finished = expanded.build(done, live: nil)
+        #expect(finished.map(\.id) == open.map(\.id) + ["7#0"])
+        #expect(kinds(finished).last == "answer")
+        #expect(folded.build(done, live: nil).map(\.id) == ["1#0", workID, "7#0"])
+    }
+
+    @Test(arguments: ["已中断", "Interrupted", "中断しました"]) // i18n-ignore: hub transcript interruption notices
+    func interruptedHistoryUsesTheSameNarrationPlacement(interruption: String) {
+        let items = [item(1, .text, role: "user", text: "Check the synthetic change"),
+                     item(2, .toolUse, tool: "Read", id: "a"), item(3, .toolResult, role: "user", text: "ok", id: "a"),
+                     item(4, .text, text: "First check finished"), item(5, .toolUse, tool: "Bash", id: "b")]
+        var renderer = ChatLines(openWork: [])
+        let history = blocks(items + [notice(6, interruption)])
+        let closed = renderer.build(history, live: nil)
+        #expect(closed.prefix(3).map(\.id) == ["1#0", "w-1#0", "4#0"])
+        renderer.openWork = ["w-1#0"]
+        let open = renderer.build(history, live: nil)
+        #expect(open.compactMap { line in
+            guard case .workStep(_, let step, _) = line.content, step.id != "6#0" else { return nil }
+            return step.id
+        } == ["2#0", "t-4#0", "5#0"])
+        #expect(!open.contains { $0.id == "4#0" })
+
+        // A completed reply remains below its work, including history with a late tool call.
+        #expect(kinds(renderer.build(blocks(items), live: nil)) == ["user", "work", "step", "step", "end", "answer"])
+        let resumed = blocks(Array(items.dropLast()) + [notice(5, interruption), item(6, .toolUse, tool: "Bash", id: "b")])
+        #expect(renderer.build(resumed, live: nil).contains { $0.id == "4#0" })
+    }
+
+    @Test(arguments: [false, true])
+    func lateToolResultInAnotherExchangeDoesNotUndoInterruption(foldSupervision: Bool) {
+        let interrupted = [item(1, .text, role: "user", text: "Check the synthetic change"),
+                           item(2, .toolUse, tool: "Agent", id: "a"), item(3, .toolResult, role: "user", text: "ok", id: "a"),
+                           item(4, .text, text: "First check finished"), item(5, .toolUse, tool: "Bash", id: "b"),
+                           notice(6, "已中断")] // i18n-ignore: hub transcript interruption notice
+        let reply = item(9, .toolResult, role: "user", text: "ok", id: "a")
+        let newMessage = item(8, .text, role: "user", text: "What is next?")
+        let renderer = ChatLines(openWork: ["w-1#0"], foldSupervision: foldSupervision)
+        let sameExchange = renderer.build(blocks(interrupted + [reply]), live: nil)
+        #expect(sameExchange.contains { $0.id == "4#0" })
+        let nextExchange = renderer.build(blocks(interrupted + [newMessage, reply]), live: nil)
+        #expect(nextExchange.contains { $0.id == "w-1#0/t-4#0" })
+        #expect(!nextExchange.contains { $0.id == "4#0" })
+        let firstDelivery = item(7, .toolResult, role: "user", text: "first delivery", id: "a")
+        let bothExchanges = renderer.build(blocks(interrupted + [firstDelivery, newMessage, reply]), live: nil)
+        #expect(bothExchanges.contains { $0.id == "4#0" })
     }
 
     /// Every style defaults to folded execution; manual choices survive live updates and completion.
@@ -443,7 +555,9 @@ struct ChatLinesTests {
         guard case .work(let id, let work, _, _, _) = closed[1].content else { Issue.record("Missing work summary"); return }
         #expect(work.filter(ChatLines.isCompaction).count == 1)
         renderer.openWork = [id]
-        #expect(kinds(renderer.build(b, live: live)) == ["user", "work", "step", "step", "step", "end", "answer"])
+        let open = kinds(renderer.build(b, live: live))
+        #expect(open == (active ? ["user", "work", "step", "step", "step", "step", "end"]
+                                : ["user", "work", "step", "step", "step", "end", "answer"]))
     }
 
     /// A message that failed to send sits before the first message sent after it, not under everything (#6023); one with
@@ -607,7 +721,13 @@ struct ChatLinesTests {
         #expect(ModeChangeWords.label(modeChange(t0, from: nil), session: nil) == "Phone 把权限模式改成了「\(auto)」")
         #expect(ModeChangeWords.label(modeChange(t0, to: "bypassPermissions", applied: "restart"), session: nil)
                 == "Phone 选了「\(all)」，这一轮结束后会重启会话再切过去")
-        #expect(ModeChangeWords.label(modeChange(t0, who: nil), session: nil).hasPrefix("hub 把权限模式"))
+        // A name ending in a Latin letter or a digit keeps a space before the Chinese; a Chinese one runs straight on.
+        #expect(ModeChangeWords.label(modeChange(t0, who: nil), session: nil).hasPrefix("Persona 服务器把权限模式"))
+        #expect(ModeChangeWords.label(modeChange(t0, who: ""), session: nil).hasPrefix("某台设备把权限模式"))
+        #expect(ModeChangeWords.label(modeChange(t0, who: "MacBook"), session: nil).hasPrefix("MacBook 把权限模式"))
+        #expect(ModeChangeWords.label(modeChange(t0, who: "iPhone 15"), session: nil).hasPrefix("iPhone 15 把权限模式"))
+        #expect(ModeChangeWords.spacedBeforeChinese("MacBook", language: "en") == "MacBook", "English words its own spacing")
+        #expect(ModeChangeWords.spacedBeforeChinese("MacBook", language: "ja") == "MacBook", "so does Japanese")
         func outcome(_ kind: String, _ reason: String?) -> String {
             ModeChangeWords.label(modeChange(t0, kind, to: "bypassPermissions", applied: nil, reason: reason, from: nil), session: nil)
         }
@@ -623,5 +743,626 @@ struct ChatLinesTests {
         #expect(outcome("restart_failed", "start_failed") == "没能重启到「\(all)」：新进程没起来，会话按原来的模式继续")
         #expect(outcome("restart_failed", nil) == "没能重启到「\(all)」")
         #expect(outcome("restart_dropped", "claude 4101, the process it was picked for, has exited") == "已取消，不会重启到「\(all)」")
+    }
+
+    @Test func loadedFromSkipsZeroDatesAndReturnsOldestMeaningfulTimestamp() {
+        let zero = JSON.parseDate("0001-01-01T00:00:00Z")
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let t1 = t0.addingTimeInterval(300)
+        let items = [
+            Item(id: "1#0", seq: 1, ts: nil, role: "user", kind: .text, text: "No date", toolUseID: nil, toolName: nil, toolInput: nil, isError: nil, image: nil),
+            Item(id: "2#0", seq: 2, ts: zero, role: "assistant", kind: .text, text: "Zero date", toolUseID: nil, toolName: nil, toolInput: nil, isError: nil, image: nil),
+            sent(3, at: t0),
+            sent(4, at: t1, role: "assistant"),
+        ]
+        #expect(ChatLines.loadedFrom([]) == nil)
+        #expect(ChatLines.loadedFrom(items.prefix(2)) == nil)
+        #expect(ChatLines.loadedFrom(items) == t0)
+    }
+
+    @Test func mergeFeedClipsHistoricalCardsBeforeEarliestWhenHasMore() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let lines = ChatLines(openWork: []).build(blocks([
+            sent(10, at: t0),
+            sent(11, at: t0.addingTimeInterval(60), role: "assistant"),
+            sent(12, at: t0.addingTimeInterval(600)),
+            sent(13, at: t0.addingTimeInterval(660), role: "assistant"),
+        ]), live: nil)
+        let olderCard = FeedItem(id: "yesterday-task", conversation: "c1", at: t0.addingTimeInterval(-3600), kind: .task, ref: "t-old", body: nil)
+        let boundaryCard = FeedItem(id: "boundary-task", conversation: "c1", at: t0, kind: .task, ref: "t-boundary", body: nil)
+        let midCard = FeedItem(id: "today-task", conversation: "c1", at: t0.addingTimeInterval(120), kind: .task, ref: "t-mid", body: nil)
+        let latestCard = FeedItem(id: "latest-task", conversation: "c1", at: t0.addingTimeInterval(720), kind: .task, ref: "t-new", body: nil)
+        let feed = [olderCard, boundaryCard, midCard, latestCard]
+
+        // Partial window (hasMore == true): historical cards before earliest loaded item stay out of the timeline.
+        let clipped = ChatLines.mergeFeed(lines, feed, earliest: t0)
+        #expect(!clipped.contains { $0.id == "feed-yesterday-task" })
+        #expect(clipped.map(\.id) == ["10#0", "11#0", "feed-boundary-task", "feed-today-task", "12#0", "13#0", "feed-latest-task"])
+
+        // Full history loaded (earliest == nil) or empty transcript retains all cards.
+        let full = ChatLines.mergeFeed(lines, feed, earliest: nil)
+        #expect(full.contains { $0.id == "feed-yesterday-task" })
+        let emptyTranscript = ChatLines.mergeFeed([], feed, earliest: nil)
+        #expect(emptyTranscript.map(\.id) == ["feed-yesterday-task", "feed-boundary-task", "feed-today-task", "feed-latest-task"])
+    }
+
+    @Test func feedWindowHoldsUnanchoredFeedDuringColdLoadAndReloadUntilAnchoredOrEmptyLoaded() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let anchoredItems = [
+            sent(100, at: t0),
+            sent(101, at: t0.addingTimeInterval(60), role: "assistant"),
+        ]
+        let undatedItems = [
+            Item(id: "100#0", seq: 100, ts: nil, role: "user", kind: .text, text: "Undated", toolUseID: nil, toolName: nil, toolInput: nil, isError: nil, image: nil),
+        ]
+        let historicalCards = [
+            FeedItem(id: "old-task", conversation: "main", at: t0.addingTimeInterval(-3600), kind: .task, ref: "t-old", body: nil),
+            FeedItem(id: "old-routed", conversation: "main", at: t0.addingTimeInterval(-1800), kind: .routed, ref: "a-old", body: nil),
+            FeedItem(id: "current-task", conversation: "main", at: t0.addingTimeInterval(30), kind: .task, ref: "t-now", body: nil),
+        ]
+
+        // Cold load (!loadedOnce && items.isEmpty): withhold unanchored historical feed so the loading skeleton stays visible.
+        let cold = ChatLines.feedWindow(
+            assistant: true,
+            viewingBranchHistory: false,
+            loadedOnce: false,
+            hasMore: false,
+            reloadingHistory: false,
+            items: []
+        )
+        #expect(cold == ChatLines.FeedWindow(holdUnanchored: true, earliest: nil))
+        let coldLines = ChatLines.mergeFeed([], cold.holdUnanchored ? [] : historicalCards, earliest: cold.earliest)
+        #expect(coldLines.isEmpty)
+        #expect(ChatLines.placeholder(lines: coldLines, hasTranscript: false, hasPending: false, hasLiveText: false, loadedOnce: false) == .loading)
+
+        // Non-destructive reload without an anchor (empty or undated items) also holds unanchored feed.
+        let reloadingEmpty = ChatLines.feedWindow(
+            assistant: true,
+            viewingBranchHistory: false,
+            loadedOnce: true,
+            hasMore: false,
+            reloadingHistory: true,
+            items: []
+        )
+        #expect(reloadingEmpty == ChatLines.FeedWindow(holdUnanchored: true, earliest: nil))
+        let reloadingUndated = ChatLines.feedWindow(
+            assistant: true,
+            viewingBranchHistory: false,
+            loadedOnce: true,
+            hasMore: true,
+            reloadingHistory: true,
+            items: undatedItems
+        )
+        #expect(reloadingUndated == ChatLines.FeedWindow(holdUnanchored: true, earliest: nil))
+
+        // Partial window (hasMore == true) without meaningful timestamps holds feed instead of degenerating earliest to nil.
+        let partialUndated = ChatLines.feedWindow(
+            assistant: true,
+            viewingBranchHistory: false,
+            loadedOnce: true,
+            hasMore: true,
+            reloadingHistory: false,
+            items: undatedItems
+        )
+        #expect(partialUndated == ChatLines.FeedWindow(holdUnanchored: true, earliest: nil))
+
+        // Non-destructive reload with anchored partial items keeps the current window anchored at t0 (no flash, no flood).
+        let reloadingAnchored = ChatLines.feedWindow(
+            assistant: true,
+            viewingBranchHistory: false,
+            loadedOnce: true,
+            hasMore: true,
+            reloadingHistory: true,
+            items: anchoredItems
+        )
+        #expect(reloadingAnchored == ChatLines.FeedWindow(holdUnanchored: false, earliest: t0))
+
+        // Once the first partial page lands, only cards >= t0 interleave into timeline and background activity.
+        let loadedPartial = ChatLines.feedWindow(
+            assistant: true,
+            viewingBranchHistory: false,
+            loadedOnce: true,
+            hasMore: true,
+            reloadingHistory: false,
+            items: anchoredItems
+        )
+        #expect(loadedPartial == ChatLines.FeedWindow(holdUnanchored: false, earliest: t0))
+        let transcriptLines = ChatLines(openWork: []).build(blocks(anchoredItems), live: nil)
+        let merged = ChatLines.mergeFeed(transcriptLines, loadedPartial.holdUnanchored ? [] : historicalCards, earliest: loadedPartial.earliest)
+        #expect(!merged.contains { $0.id == "feed-old-task" })
+        #expect(!merged.contains { $0.id == "feed-old-routed" })
+        #expect(merged.contains { $0.id == "feed-current-task" })
+        let activity = ChatLines.mergeActivityFeed([], loadedPartial.holdUnanchored ? [] : historicalCards, earliest: loadedPartial.earliest)
+        #expect(activity.map(\.id) == ["feed-current-task"])
+
+        // Genuinely empty loaded conversation (loadedOnce == true, !hasMore, !reloadingHistory) does not swallow normal feed.
+        let loadedEmpty = ChatLines.feedWindow(
+            assistant: true,
+            viewingBranchHistory: false,
+            loadedOnce: true,
+            hasMore: false,
+            reloadingHistory: false,
+            items: []
+        )
+        #expect(loadedEmpty == ChatLines.FeedWindow(holdUnanchored: false, earliest: nil))
+        let emptyMerged = ChatLines.mergeFeed([], loadedEmpty.holdUnanchored ? [] : historicalCards, earliest: loadedEmpty.earliest)
+        #expect(emptyMerged.map(\.id) == ["feed-old-task", "feed-old-routed", "feed-current-task"])
+
+        // Historical branch inspection and non-assistant dev chats never hold branch/dev feed.
+        #expect(ChatLines.feedWindow(assistant: true, viewingBranchHistory: true, loadedOnce: false, hasMore: true, reloadingHistory: true, items: [])
+            == ChatLines.FeedWindow(holdUnanchored: false, earliest: nil))
+        #expect(ChatLines.feedWindow(assistant: false, viewingBranchHistory: false, loadedOnce: false, hasMore: true, reloadingHistory: true, items: [])
+            == ChatLines.FeedWindow(holdUnanchored: false, earliest: nil))
+    }
+
+    @Test func feedWindowWithholdsUnanchoredInitialLoadAndSettlesOfflineOrFallback() {
+        let dayStart = Date(timeIntervalSince1970: 1_800_000_000)
+        let yesterday = dayStart.addingTimeInterval(-7200)
+        let morning = dayStart.addingTimeInterval(8 * 3600)
+        let yesterdayItems = [
+            sent(10, at: yesterday),
+            sent(11, at: yesterday.addingTimeInterval(60), role: "assistant"),
+        ]
+        let morningTailItems = [
+            sent(90, at: morning),
+            sent(91, at: morning.addingTimeInterval(60), role: "assistant"),
+        ]
+        let fullDayItems = [
+            sent(20, at: dayStart.addingTimeInterval(60)),
+            sent(21, at: dayStart.addingTimeInterval(120), role: "assistant"),
+        ]
+        let todayCard = FeedItem(id: "today-card", conversation: "main", at: dayStart, kind: .today, ref: "2027-01-15", body: nil)
+        let morningTask = FeedItem(id: "morning-task", conversation: "main", at: morning.addingTimeInterval(30), kind: .task, ref: "t1", body: nil)
+        let feed = [todayCard, morningTask]
+
+        // While the initial authoritative read is in flight, stale disk cache (both hasMore false/true) and
+        // unanchored incremental pushes withhold TodayCard so it cannot flash before the anchored tail commits.
+        for cachedHasMore in [false, true] {
+            let cachedWindow = ChatLines.feedWindow(
+                assistant: true,
+                viewingBranchHistory: false,
+                loadedOnce: false,
+                hasMore: cachedHasMore,
+                reloadingHistory: false,
+                items: yesterdayItems,
+                anchored: false,
+                settledUnanchored: false
+            )
+            #expect(cachedWindow == ChatLines.FeedWindow(holdUnanchored: true, earliest: nil))
+        }
+
+        let unanchoredPush = ChatLines.feedWindow(
+            assistant: true,
+            viewingBranchHistory: false,
+            loadedOnce: false,
+            hasMore: false,
+            reloadingHistory: false,
+            items: [sent(99, at: morning.addingTimeInterval(3600))],
+            anchored: false,
+            settledUnanchored: false
+        )
+        #expect(unanchoredPush == ChatLines.FeedWindow(holdUnanchored: true, earliest: nil))
+
+        // When offline or /items retries are exhausted, cached windows release feed cards clipped to the cached tail.
+        let offlineCachedPartial = ChatLines.feedWindow(
+            assistant: true,
+            viewingBranchHistory: false,
+            loadedOnce: false,
+            hasMore: true,
+            reloadingHistory: false,
+            earliestTimestamp: yesterday,
+            anchored: false,
+            settledUnanchored: true
+        )
+        #expect(offlineCachedPartial == ChatLines.FeedWindow(holdUnanchored: false, earliest: yesterday))
+
+        let offlineCachedFull = ChatLines.feedWindow(
+            assistant: true,
+            viewingBranchHistory: false,
+            loadedOnce: false,
+            hasMore: false,
+            reloadingHistory: false,
+            earliestTimestamp: yesterday,
+            anchored: false,
+            settledUnanchored: true
+        )
+        #expect(offlineCachedFull == ChatLines.FeedWindow(holdUnanchored: false, earliest: nil))
+
+        // Offline/failed without cache still releases available feed cards so the screen is not stuck on skeleton.
+        let offlineEmpty = ChatLines.feedWindow(
+            assistant: true,
+            viewingBranchHistory: false,
+            loadedOnce: false,
+            hasMore: false,
+            reloadingHistory: false,
+            earliestTimestamp: nil,
+            anchored: false,
+            settledUnanchored: true
+        )
+        #expect(offlineEmpty == ChatLines.FeedWindow(holdUnanchored: false, earliest: nil))
+        let offlineLines = ChatLines.mergeFeed([], feed, earliest: offlineEmpty.earliest)
+        #expect(offlineLines.map(\.id) == ["feed-today-card", "feed-morning-task"])
+        #expect(ChatLines.placeholder(lines: offlineLines, hasTranscript: false, hasPending: false, hasLiveText: false, loadedOnce: false) == .none)
+
+        // Settled degraded fallback with a morning tail clips TodayCard cleanly while showing current-window cards.
+        let settledFallback = ChatLines.feedWindow(
+            assistant: true,
+            viewingBranchHistory: false,
+            loadedOnce: false,
+            hasMore: true,
+            reloadingHistory: false,
+            earliestTimestamp: morning,
+            anchored: false,
+            settledUnanchored: true
+        )
+        #expect(settledFallback == ChatLines.FeedWindow(holdUnanchored: false, earliest: morning))
+        let tailLines = ChatLines(openWork: []).build(blocks(morningTailItems), live: nil)
+        let mergedFallback = ChatLines.mergeFeed(tailLines, feed, earliest: settledFallback.earliest)
+        #expect(!mergedFallback.contains { $0.id == "feed-today-card" })
+        #expect(mergedFallback.contains { $0.id == "feed-morning-task" })
+
+        // Settled empty or undated degraded/offline windows with hasMore == true still release available feed cards
+        // instead of permanently hiding all feed.
+        let settledEmptyFallback = ChatLines.feedWindow(
+            assistant: true,
+            viewingBranchHistory: false,
+            loadedOnce: false,
+            hasMore: true,
+            reloadingHistory: false,
+            earliestTimestamp: nil,
+            anchored: false,
+            settledUnanchored: true
+        )
+        #expect(settledEmptyFallback == ChatLines.FeedWindow(holdUnanchored: false, earliest: nil))
+
+        let undatedItems = [
+            Item(id: "50#0", seq: 50, ts: nil, role: "user", kind: .text, text: "Undated", toolUseID: nil, toolName: nil, toolInput: nil, isError: nil, image: nil),
+        ]
+        let settledUndatedPartial = ChatLines.feedWindow(
+            assistant: true,
+            viewingBranchHistory: false,
+            loadedOnce: false,
+            hasMore: true,
+            reloadingHistory: false,
+            items: undatedItems,
+            anchored: false,
+            settledUnanchored: true
+        )
+        #expect(settledUndatedPartial == ChatLines.FeedWindow(holdUnanchored: false, earliest: nil))
+
+        // Anchored partial tail clips TodayCard cleanly; full anchored history and empty anchored chats show it.
+        let anchoredPartial = ChatLines.feedWindow(
+            assistant: true,
+            viewingBranchHistory: false,
+            loadedOnce: true,
+            hasMore: true,
+            reloadingHistory: false,
+            items: morningTailItems,
+            anchored: true
+        )
+        #expect(anchoredPartial == ChatLines.FeedWindow(holdUnanchored: false, earliest: morning))
+
+        let anchoredFull = ChatLines.feedWindow(
+            assistant: true,
+            viewingBranchHistory: false,
+            loadedOnce: true,
+            hasMore: false,
+            reloadingHistory: false,
+            items: fullDayItems,
+            anchored: true
+        )
+        #expect(anchoredFull == ChatLines.FeedWindow(holdUnanchored: false, earliest: nil))
+        let fullLines = ChatLines(openWork: []).build(blocks(fullDayItems), live: nil)
+        #expect(ChatLines.mergeFeed(fullLines, feed, earliest: anchoredFull.earliest).first?.id == "feed-today-card")
+
+        let anchoredEmpty = ChatLines.feedWindow(
+            assistant: true,
+            viewingBranchHistory: false,
+            loadedOnce: true,
+            hasMore: false,
+            reloadingHistory: false,
+            items: [],
+            anchored: true
+        )
+        #expect(anchoredEmpty == ChatLines.FeedWindow(holdUnanchored: false, earliest: nil))
+        #expect(ChatLines.mergeFeed([], feed, earliest: anchoredEmpty.earliest).first?.id == "feed-today-card")
+
+        // Non-destructive reload on an already-anchored chat preserves visible TodayCard without flicker.
+        let reloadingFull = ChatLines.feedWindow(
+            assistant: true,
+            viewingBranchHistory: false,
+            loadedOnce: true,
+            hasMore: false,
+            reloadingHistory: true,
+            items: fullDayItems,
+            anchored: true
+        )
+        #expect(reloadingFull == ChatLines.FeedWindow(holdUnanchored: false, earliest: nil))
+    }
+
+    @Test func stackRowsFlattensPendingUndeliveredAndLinesInNewestFirstOrder() {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let lines = ChatLines(openWork: []).build(blocks([
+            Item(id: "1#0", seq: 1, ts: t0, role: "user", kind: .text, text: "First prompt", toolUseID: nil, toolName: nil, toolInput: nil, isError: nil, image: nil),
+            Item(id: "2#0", seq: 2, ts: t0.addingTimeInterval(5), role: "assistant", kind: .text, text: "Long reply", toolUseID: nil, toolName: nil, toolInput: nil, isError: nil, image: nil),
+            Item(id: "3#0", seq: 3, ts: t0.addingTimeInterval(300), role: "user", kind: .text, text: "Second prompt", toolUseID: nil, toolName: nil, toolInput: nil, isError: nil, image: nil),
+            Item(id: "4#0", seq: 4, ts: t0.addingTimeInterval(305), role: "assistant", kind: .text, text: "Second reply", toolUseID: nil, toolName: nil, toolInput: nil, isError: nil, image: nil),
+        ]), live: nil)
+        let olderFailed = PendingMessage(id: UUID(), text: "Failed mid-chat", images: [], state: .failed, createdAt: t0.addingTimeInterval(10))
+        let waitingTail = PendingMessage(id: UUID(), text: "Offline photo msg", images: [], state: .waiting, createdAt: t0.addingTimeInterval(400))
+        let kept = [UndeliveredMessage(id: "u1", text: "Kept message", at: t0.addingTimeInterval(350), state: "waiting")]
+        let placed = ChatLines.placeFailed(lines, [olderFailed, waitingTail])
+        let rows = ChatLines.stackRows(lines: lines, placed: placed, kept: kept)
+        #expect(rows.map(\.id) == [
+            waitingTail.id.uuidString,
+            "undelivered-u1",
+            "4#0",
+            "3#0",
+            olderFailed.id.uuidString,
+            "2#0",
+            "1#0",
+        ])
+        #expect(ChatLines.rowBeforeNewestID(in: rows, newestLineID: "4#0") == "undelivered-u1")
+        let onlyPending = ChatLines.stackRows(lines: lines, placed: ([:], [waitingTail]), kept: [])
+        #expect(ChatLines.rowBeforeNewestID(in: onlyPending, newestLineID: "4#0") == waitingTail.id.uuidString)
+        let noPending = ChatLines.stackRows(lines: lines, placed: ([:], []), kept: [])
+        #expect(ChatLines.rowBeforeNewestID(in: noPending, newestLineID: "4#0") == nil)
+    }
+
+    @Test func missingVisibleRowIDDetectsInteriorHoleBetweenPendingAndThinkingRow() {
+        let lines = ChatLines(openWork: []).build(blocks([
+            item(1, .text, role: "user", text: "List the steps"),
+            item(2, .thinking, text: "Planning the list"),
+            item(3, .text, text: "1. First\n2. Second\n3. Third"),
+        ]), live: nil)
+        let workID = lines[1].id
+        let replyID = lines[2].id
+        let pending = PendingMessage(id: UUID(), text: "Queued offline", images: [], state: .waiting)
+        let rows = ChatLines.stackRows(lines: lines, placed: ([:], [pending]), kept: [])
+
+        // Normal contiguous spans have no hole.
+        #expect(ChatLines.missingVisibleRowID(in: rows, drawn: [pending.id.uuidString], assistantStyle: true) == nil)
+        #expect(ChatLines.missingVisibleRowID(in: rows, drawn: [pending.id.uuidString, replyID], assistantStyle: true) == nil)
+        #expect(ChatLines.missingVisibleRowID(in: rows, drawn: [pending.id.uuidString, replyID, workID], assistantStyle: true) == nil)
+
+        // Exact reported failure: pending bubble (below) and thinking work row (above) are drawn while the reply between them vanished.
+        let hole = ChatLines.missingVisibleRowID(
+            in: rows,
+            drawn: [pending.id.uuidString, workID, "1#0"],
+            assistantStyle: true
+        )
+        #expect(hole == replyID)
+    }
+
+    @Test func missingVisibleRowIDIgnoresLegitimatelyEmptyRows() {
+        let hiddenThinking = ChatLine.row(.thinking(item(2, .thinking, text: "internal")))
+        var unlabelledModel = ChatLine.modelChange(id: "mc-empty", from: "", to: "")
+        unlabelledModel.modelNames = nil
+        let optionalFeed = ChatLine.feed(FeedItem(id: "f1", conversation: "c1", at: .now, kind: .receipt, ref: nil, body: nil))
+        let rows: [ChatStackRow] = [
+            .line(.row(.assistant(item(4, .text, text: "Reply")))),
+            .line(hiddenThinking),
+            .line(unlabelledModel),
+            .line(optionalFeed),
+            .line(.row(.user(item(1, .text, role: "user", text: "Prompt")))),
+        ]
+        #expect(ChatLines.missingVisibleRowID(in: rows, drawn: ["4#0", "1#0"], assistantStyle: true) == nil)
+    }
+
+    @Test func blankRowAboveAnchorIDDetectsBlankSpaceAbovePendingBubbleWhenViewportHasRoom() {
+        let lines = ChatLines(openWork: []).build(blocks([
+            item(1, .text, role: "user", text: "Prompt"),
+            item(2, .text, text: "Long assistant reply"),
+        ]), live: nil)
+        let pending = PendingMessage(id: UUID(), text: "Queued offline", images: [], state: .waiting)
+        let rows = ChatLines.stackRows(lines: lines, placed: ([:], [pending]), kept: [])
+
+        // Keyboard up: viewport ends at 180 pt, pending bubble ends at 207 pt -> no blank region above pending.
+        #expect(ChatLines.blankRowAboveAnchorID(
+            in: rows,
+            drawn: [pending.id.uuidString],
+            anchorID: pending.id.uuidString,
+            anchorMaxY: 207,
+            visibleMaxY: 180,
+            spacing: 16,
+            assistantStyle: true
+        ) == nil)
+
+        // Keyboard down: viewport extends to 620 pt above pending bubble, yet zero transcript rows are drawn.
+        #expect(ChatLines.blankRowAboveAnchorID(
+            in: rows,
+            drawn: [pending.id.uuidString],
+            anchorID: pending.id.uuidString,
+            anchorMaxY: 207,
+            visibleMaxY: 620,
+            spacing: 16,
+            assistantStyle: true
+        ) == "2#0")
+
+        // Multi-screen reply peeking by only 40 pt (< 1% of a 3000 pt reply) must not false-trigger.
+        #expect(ChatLines.blankRowAboveAnchorID(
+            in: rows,
+            drawn: [pending.id.uuidString],
+            anchorID: pending.id.uuidString,
+            anchorMaxY: 207,
+            visibleMaxY: 263,
+            spacing: 16,
+            knownNextHeight: 3000,
+            assistantStyle: true
+        ) == nil)
+
+        // Once the reply is drawn above the pending bubble, no blank anomaly exists.
+        #expect(ChatLines.blankRowAboveAnchorID(
+            in: rows,
+            drawn: [pending.id.uuidString, "2#0"],
+            anchorID: pending.id.uuidString,
+            anchorMaxY: 207,
+            visibleMaxY: 620,
+            spacing: 16,
+            assistantStyle: true
+        ) == nil)
+    }
+
+    @Test func isStartMisplacedCatchesPendingBoundaryOverlapGapAndCollapsedReply() {
+        let pendingSpan = ChatRowSpan(id: "pending-1", minY: 16, maxY: 207)
+        let validReplySpan = ChatRowSpan(id: "reply-1", minY: 223, maxY: 960)
+
+        // Healthy placement with a pending bubble directly before the newest reply.
+        #expect(!ChatLines.isStartMisplaced(
+            startY: 0,
+            newestLine: validReplySpan,
+            newestLineID: "reply-1",
+            beforeNewest: pendingSpan,
+            beforeNewestID: "pending-1",
+            beforeNewestIsFirst: true,
+            newestAlone: false,
+            newestDrawn: true,
+            newestExpectedVisible: true,
+            spacing: 16,
+            slack: 1
+        ))
+
+        // Reply overlaps the pending bubble.
+        #expect(ChatLines.isStartMisplaced(
+            startY: 0,
+            newestLine: ChatRowSpan(id: "reply-1", minY: 80, maxY: 820),
+            newestLineID: "reply-1",
+            beforeNewest: pendingSpan,
+            beforeNewestID: "pending-1",
+            beforeNewestIsFirst: true,
+            newestAlone: false,
+            newestDrawn: true,
+            newestExpectedVisible: true,
+            spacing: 16,
+            slack: 1
+        ))
+
+        // Phantom blank gap between pending bubble and newest reply (previously missed because newestAlone was false).
+        #expect(ChatLines.isStartMisplaced(
+            startY: 0,
+            newestLine: ChatRowSpan(id: "reply-1", minY: 650, maxY: 1390),
+            newestLineID: "reply-1",
+            beforeNewest: pendingSpan,
+            beforeNewestID: "pending-1",
+            beforeNewestIsFirst: true,
+            newestAlone: false,
+            newestDrawn: true,
+            newestExpectedVisible: true,
+            spacing: 16,
+            slack: 1
+        ))
+
+        // Pending bubble itself misplaced relative to sentinel when first in stack.
+        #expect(ChatLines.isStartMisplaced(
+            startY: 0,
+            newestLine: validReplySpan,
+            newestLineID: "reply-1",
+            beforeNewest: ChatRowSpan(id: "pending-1", minY: 300, maxY: 491),
+            beforeNewestID: "pending-1",
+            beforeNewestIsFirst: true,
+            newestAlone: false,
+            newestDrawn: true,
+            newestExpectedVisible: true,
+            spacing: 16,
+            slack: 1
+        ))
+
+        // Drawn reply collapsed to zero height.
+        #expect(ChatLines.isStartMisplaced(
+            startY: 0,
+            newestLine: ChatRowSpan(id: "reply-1", minY: 223, maxY: 223),
+            newestLineID: "reply-1",
+            beforeNewest: pendingSpan,
+            beforeNewestID: "pending-1",
+            beforeNewestIsFirst: true,
+            newestAlone: false,
+            newestDrawn: true,
+            newestExpectedVisible: true,
+            spacing: 16,
+            slack: 1
+        ))
+    }
+
+    @Test func misplacedStartAnchorIDPrefersVisibleViewportRowWhenFarFromNewest() {
+        let stack = ["newest", "row-1", "row-2", "row-3", "row-4"]
+
+        // Near the newest end (within max(viewportHeight, 400)), keep newestID so #7382/#1942 recovery is unchanged.
+        #expect(ChatLines.misplacedStartAnchorID(
+            savedGap: 180,
+            viewportHeight: 800,
+            stackRowIDs: stack,
+            visibleLines: ["row-1", "row-2"],
+            drawnLines: ["newest", "row-1", "row-2"],
+            newestID: "newest"
+        ) == "newest")
+        #expect(ChatLines.misplacedStartAnchorID(
+            savedGap: 400,
+            viewportHeight: 300,
+            stackRowIDs: stack,
+            visibleLines: ["row-2"],
+            drawnLines: ["row-2"],
+            newestID: "newest"
+        ) == "newest")
+
+        // Far from the newest end: prefer the middle non-newest visible row in stack order (ignoring callback order).
+        #expect(ChatLines.misplacedStartAnchorID(
+            savedGap: 1200,
+            viewportHeight: 800,
+            stackRowIDs: stack,
+            visibleLines: ["row-3", "newest", "row-1", "row-2"],
+            drawnLines: ["newest", "row-1", "row-2", "row-3", "row-4"],
+            newestID: "newest"
+        ) == "row-2")
+
+        // When no other row reaches the 50% visible threshold (e.g. tall rows), fall back to drawnLines.
+        #expect(ChatLines.misplacedStartAnchorID(
+            savedGap: 1200,
+            viewportHeight: 800,
+            stackRowIDs: stack,
+            visibleLines: ["newest"],
+            drawnLines: ["row-4", "newest", "row-3"],
+            newestID: "newest"
+        ) == "row-4")
+
+        // When only newestID is visible/drawn (e.g. a single very tall newest message), fall back to newestID.
+        #expect(ChatLines.misplacedStartAnchorID(
+            savedGap: 1200,
+            viewportHeight: 800,
+            stackRowIDs: stack,
+            visibleLines: [],
+            drawnLines: ["newest"],
+            newestID: "newest"
+        ) == "newest")
+    }
+
+    @Test(arguments: [false, true])
+    func onlyTheLatestPlanCallHasACardInOpenWork(chipRuns: Bool) {
+        let items = [item(1, .text, role: "user", text: "Check the layout"),
+                     item(2, .toolUse, tool: "TaskCreate", id: "a"),
+                     item(4, .toolUse, tool: "TaskUpdate", id: "b")]
+        let steps = [PlanSnapshotItem(id: .init("task:1"), subject: "Read the log", status: .completed),
+                     PlanSnapshotItem(id: .init("task:2"), subject: "Write a test", status: .inProgress)]
+        var first = item(3, .toolResult, role: "user", id: "a")
+        first.planSnapshot = PlanSnapshot(items: steps, done: 1, total: 2)
+        var latest = item(5, .toolResult, role: "user", id: "b")
+        latest.planSnapshot = PlanSnapshot(items: steps, done: 1, total: 2, current: "Writing a test")
+        let tail = item(7, .text, text: "The layout is ready")
+        let timeline = [items[0], items[1], first, items[2], latest, tail]
+        let closed = ChatLines(openWork: [], chipRuns: chipRuns).build(blocks(timeline), live: nil)
+        #expect(closed.allSatisfy { $0.plan == nil })
+        let opened = ChatLines(openWork: ["w-1#0"], chipRuns: chipRuns)
+        let cards = opened.build(blocks(timeline), live: nil).filter { $0.plan != nil }
+        #expect(cards.map(\.id) == ["w-1#0/4#0"])
+        #expect(cards.first?.plan?.current == "Writing a test")
+        let clear = PlanSnapshot(items: [], done: 0, total: 0)
+        var orphan = item(6, .toolResult, role: "user", id: "call-before-page")
+        orphan.planSnapshot = clear
+        let partial = opened.build(blocks(Array(timeline.dropLast()) + [orphan, tail]), live: nil)
+        #expect(partial.allSatisfy { $0.plan == nil && !$0.id.hasSuffix("/6#0") })
+        latest.planSnapshot = clear
+        #expect(opened.build(blocks(Array(timeline.dropLast(2)) + [latest, tail]), live: nil).allSatisfy { $0.plan == nil })
+        let historical = cards.first?.prefixed(by: "history/")
+        #expect(historical?.plan?.callID == "history/4#0")
+        #expect(historical?.plan?.todos == cards.first?.plan?.todos)
     }
 }

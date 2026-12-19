@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,4 +167,148 @@ func TestSideForksAndLinks(t *testing.T) {
 	if side.ParentAgentID() != id {
 		t.Fatalf("the side's parent_agent_id %q, want %q", side.ParentAgentID(), id)
 	}
+}
+
+func TestSideStartPreservesHostEffortLauncherAndCwd(t *testing.T) {
+	t.Run("routes to enabled runtime host and forwards effort and fallback state", func(t *testing.T) {
+		n, _ := runtimeNode(t)
+		if _, err := n.handle(context.Background(), "engine.use", json.RawMessage(`{"hosts":["herdr","paseo"],"default":"herdr"}`)); err != nil {
+			t.Fatal(err)
+		}
+		hello := paseoEngineHello()
+		hello["caps"].(map[string]any)["readonly"] = true
+		paseo := dialRuntime(t, n, hello)
+		cwd := t.TempDir()
+		var gotStart map[string]any
+		paseo.mu.Lock()
+		paseo.answer = func(method string, params json.RawMessage) (any, error) {
+			if method == "session.start" {
+				_ = json.Unmarshal(params, &gotStart)
+				return map[string]any{"session": map[string]any{
+					"session_id": "paseo-side-1",
+					"agent":      "claude",
+					"status":     "working",
+					"cwd":        cwd,
+				}}, nil
+			}
+			return map[string]any{"ok": true}, nil
+		}
+		paseo.mu.Unlock()
+
+		const parentID = "paseo-parent-1"
+		n.state.put(parentID, sessionState{
+			Cwd:         cwd,
+			Launcher:    "paseo-claude",
+			Model:       "opus",
+			ModelEffort: "high",
+		})
+		parent := proto.Session{
+			SessionID:      parentID,
+			Agent:          "claude",
+			Host:           proto.EnginePaseo,
+			Model:          "opus",
+			PermissionMode: proto.ModePlan,
+			Title:          "Parent chat",
+		}
+		id, err := n.sideStart(context.Background(), parent, "side question", "msg-1")
+		if err != nil {
+			t.Fatalf("sideStart failed: %v", err)
+		}
+		if id != "paseo-side-1" {
+			t.Fatalf("side id = %q, want paseo-side-1", id)
+		}
+		if gotStart["cwd"] != cwd {
+			t.Errorf("start cwd = %v, want %q", gotStart["cwd"], cwd)
+		}
+		if gotStart["launcher"] != "paseo-claude" {
+			t.Errorf("start launcher = %v, want paseo-claude", gotStart["launcher"])
+		}
+		if gotStart["effort"] != "high" {
+			t.Errorf("start effort = %v, want high", gotStart["effort"])
+		}
+		if gotStart["permission_mode"] != proto.ModePlan {
+			t.Errorf("start permission_mode = %v, want %q", gotStart["permission_mode"], proto.ModePlan)
+		}
+	})
+
+	t.Run("sideStartParams filters stale model effort, invalid effort, and disabled hosts", func(t *testing.T) {
+		n, _ := testNode(t)
+		n.state.put("s-stale", sessionState{Cwd: "/w/s", Launcher: "my_codex", Model: "gpt-old", ModelEffort: "ultra"})
+		got := n.sideStartParams(proto.Session{
+			SessionID: "s-stale",
+			Agent:     "codex",
+			Model:     "gpt-new",
+			Host:      "tmux", // not an enabled engine host
+		}, "q", "")
+		if _, has := got["effort"]; has {
+			t.Errorf("stale ModelEffort for old model must not be forwarded: %v", got)
+		}
+		if _, has := got["host"]; has {
+			t.Errorf("disabled/unknown host must not be forwarded: %v", got)
+		}
+		if got["cwd"] != "/w/s" || got["launcher"] != "my_codex" {
+			t.Errorf("state fallback cwd/launcher missing: %v", got)
+		}
+
+		// Custom Codex launcher name must still validate Codex effort levels using parent.Agent.
+		gotCodex := n.sideStartParams(proto.Session{
+			SessionID: "s-codex",
+			Agent:     "codex",
+			Launcher:  "my_codex",
+			Cwd:       "/w/c",
+			Effort:    "ultra",
+		}, "q", "")
+		if gotCodex["effort"] != "ultra" {
+			t.Errorf("custom codex launcher effort = %v, want ultra", gotCodex["effort"])
+		}
+
+		// Invalid effort for TRAE ("auto") must be omitted instead of breaking session.start.
+		gotTrae := n.sideStartParams(proto.Session{
+			SessionID: "s-trae",
+			Agent:     traexAgent,
+			Cwd:       "/w/t",
+			Effort:    effortAuto,
+		}, "q", "")
+		if _, has := gotTrae["effort"]; has {
+			t.Errorf("invalid traex effort %q must be omitted: %v", effortAuto, gotTrae)
+		}
+
+		// Invalid parent permission_mode must be omitted, and invalid parent effort must not shadow valid fallback state effort.
+		n.state.put("s-fallback", sessionState{Cwd: "/w/fb", Model: "gpt-5.4", ModelEffort: "high"})
+		gotFallback := n.sideStartParams(proto.Session{
+			SessionID:      "s-fallback",
+			Agent:          traexAgent,
+			Model:          "gpt-5.4",
+			PermissionMode: "unknownMode",
+			Effort:         effortAuto,
+		}, "q", "")
+		if _, has := gotFallback["permission_mode"]; has {
+			t.Errorf("invalid permission_mode must be omitted: %v", gotFallback)
+		}
+		if gotFallback["effort"] != "high" {
+			t.Errorf("valid fallback effort = %v, want high", gotFallback["effort"])
+		}
+
+		// Conversation-level AppEffort survives a model switch while stale ModelEffort is dropped.
+		n.state.put("s-app-effort", sessionState{Cwd: "/w/ae", Model: "gpt-old", AppEffort: "medium", ModelEffort: "ultra"})
+		gotAppEffort := n.sideStartParams(proto.Session{
+			SessionID: "s-app-effort",
+			Agent:     "codex",
+			Model:     "gpt-new",
+		}, "q", "")
+		if gotAppEffort["effort"] != "medium" {
+			t.Errorf("conversation-level AppEffort = %v, want medium across model switch", gotAppEffort["effort"])
+		}
+
+		// Invalid AppEffort must not shadow a valid matching ModelEffort.
+		n.state.put("s-invalid-app-effort", sessionState{Cwd: "/w/iae", Model: "opus", AppEffort: "ultra", ModelEffort: "high"})
+		gotInvalidApp := n.sideStartParams(proto.Session{
+			SessionID: "s-invalid-app-effort",
+			Agent:     "claude",
+			Model:     "opus",
+		}, "q", "")
+		if gotInvalidApp["effort"] != "high" {
+			t.Errorf("valid ModelEffort fallback = %v, want high when AppEffort is engine-invalid", gotInvalidApp["effort"])
+		}
+	})
 }

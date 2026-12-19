@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -129,7 +131,7 @@ func TestMainCompactWindowSetting(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t, newFakeHub().withMachine())
 	var key string
-	for _, o := range s.ownSettings() {
+	for _, o := range s.ownSettings(t.Context()) {
 		if o.Key == "assistant.main_compact_window" {
 			key = o.Key
 			if got, _ := o.get(ctx); got != "400000" {

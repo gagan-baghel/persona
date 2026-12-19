@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -5,20 +7,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/assistant/convswitch"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
-	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/devicewire"
-	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 type zeroTurnPlaceholderRig struct {
@@ -38,7 +40,6 @@ func setupZeroTurnPlaceholderRig(t *testing.T, earlierFrozen int, missingMode st
 	t.Helper()
 	s, f, d, _ := historyFixture(t, func(string, ...any) {})
 	ctx := t.Context()
-
 	if err := d.AdoptConversation(ctx, "server", "side-chat", "seg-one", "claude", "h1"); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +81,7 @@ func setupZeroTurnPlaceholderRig(t *testing.T, earlierFrozen int, missingMode st
 	}
 	// Mirrors logical_switch.go: PrepareConversationSegment stores an empty SourceHistory
 	// before the prepared target segment has produced its first transcript turn.
-	var targetSeg conversationlog.Segment
+	var targetSeg logwire.Segment
 	targetSeg.ID = "seg-two"
 	targetSeg.MachineID = "server"
 	targetSeg.SessionID = "prepared-zero-turn"
@@ -101,7 +102,6 @@ func setupZeroTurnPlaceholderRig(t *testing.T, earlierFrozen int, missingMode st
 			t.Fatalf("accept idle switch: accepted=%v err=%v", accepted, err)
 		}
 	}
-
 	physical := newFleetDevs()
 	physical.add("server", "Computer")
 	sessions := []proto.Session{
@@ -111,7 +111,6 @@ func setupZeroTurnPlaceholderRig(t *testing.T, earlierFrozen int, missingMode st
 		sessions = append(sessions, proto.Session{SessionID: "side-chat", Cwd: "/home/u/.persona/assistant", Assistant: true, Agent: "claude", Rev: 100})
 	}
 	physical.setSessions("server", sessions)
-
 	rig := &zeroTurnPlaceholderRig{s: s, d: d, physical: physical, liveSessions: slices.Clone(sessions)}
 	nodeCall := func(method string, params json.RawMessage) (any, error) {
 		var p map[string]any
@@ -249,12 +248,10 @@ func setupZeroTurnPlaceholderRig(t *testing.T, earlierFrozen int, missingMode st
 	f.answerNode(proto.MethodSessionItemsWindow, func(_ string, params json.RawMessage) (any, error) {
 		return nodeCall(proto.MethodSessionItemsWindow, params)
 	})
-
 	s.devs = &logicalDevices{Devices: physical, s: s}
 	s.logicalChanged()
 	return rig
 }
-
 func (r *zeroTurnPlaceholderRig) sentTo(sid string) []map[string]any {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -266,27 +263,22 @@ func (r *zeroTurnPlaceholderRig) sentTo(sid string) []map[string]any {
 	}
 	return out
 }
-
 func TestZeroTurnPlaceholderSwitchRecoversWithoutDeadlock(t *testing.T) {
 	for _, mode := range []string{"not_found", "empty"} {
 		t.Run(mode, func(t *testing.T) {
 			rig := setupZeroTurnPlaceholderRig(t, 6, mode, false)
 			ctx := t.Context()
-
 			placeholder, known := rig.s.nodeSession("server", "side-chat")
 			if !known || !placeholder.LogicalPlaceholder || !placeholder.Assistant {
 				t.Fatalf("expected LogicalPlaceholder before switch: %+v known=%v", placeholder, known)
 			}
-
 			code, raw := conversationSwitchTestCall(t, rig.s, http.MethodPost, "/api/v1/assistant/conversation-switches", "", `{"conversation_ids":["side-chat"],"launcher":"claude","model":"recovered-model","effort":"high"}`)
 			started := conversationSwitchTestDecode(t, code, raw)
 			item := conversationSwitchTestItemFor(t, started, "side-chat")
-			if item.Outcome != conversationSwitchSwitching {
+			if item.Outcome != convswitch.Switching {
 				t.Fatalf("switch did not start from 0-turn placeholder: %+v", started)
 			}
-
-			conversationSwitchTestDrive(t, rig.s, started.BatchID, map[string]string{"side-chat": conversationSwitchSwitched})
-
+			conversationSwitchTestDrive(t, rig.s, started.BatchID, map[string]string{"side-chat": convswitch.Switched})
 			c, err := rig.d.LogicalConversation(ctx, "server", "side-chat")
 			if err != nil || c == nil {
 				t.Fatalf("logical conversation after switch: %+v %v", c, err)
@@ -302,7 +294,6 @@ func TestZeroTurnPlaceholderSwitchRecoversWithoutDeadlock(t *testing.T) {
 			if err != nil || !strings.Contains(string(handoff), "earlier handoff summary") {
 				t.Fatalf("switch lost pending handoff from earlier segment: %s err=%v", handoff, err)
 			}
-
 			// History remains readable across seg1 (retired, 6) -> seg2 (retired, 0) -> seg3 (active, 0-turn).
 			read, err := rig.s.toolConversationRead(ctx, "main-chat", []byte(`{"id":"side-chat","turns":10}`))
 			if err != nil {
@@ -314,7 +305,6 @@ func TestZeroTurnPlaceholderSwitchRecoversWithoutDeadlock(t *testing.T) {
 		})
 	}
 }
-
 func TestZeroTurnPlaceholderHistoryReadsIntactEarlierOrEmpty(t *testing.T) {
 	t.Run("returns_intact_earlier_segments", func(t *testing.T) {
 		for _, mode := range []string{"not_found", "empty"} {
@@ -325,34 +315,29 @@ func TestZeroTurnPlaceholderHistoryReadsIntactEarlierOrEmpty(t *testing.T) {
 				if err != nil || c == nil {
 					t.Fatalf("load logical conversation: %+v %v", c, err)
 				}
-
-				page, err := rig.s.logicalHistoryPage(ctx, rig.d, c, historyParams{Turns: 10, LazyImages: true})
+				page, err := rig.s.logicalHistory().Page(ctx, rig.d, c, historyParams{Turns: 10, LazyImages: true})
 				if err != nil {
 					t.Fatalf("backward history page failed on 0-turn placeholder: %v", err)
 				}
 				if len(page.Items) != 2 || page.Items[0].Text != "earlier question" || page.Items[1].Text != "earlier answer" || page.Partial {
 					t.Fatalf("unexpected backward page: %+v", page)
 				}
-
 				after := 0
-				fwd, err := rig.s.logicalHistoryPage(ctx, rig.d, c, historyParams{After: &after, LazyImages: true})
+				fwd, err := rig.s.logicalHistory().Page(ctx, rig.d, c, historyParams{After: &after, LazyImages: true})
 				if err != nil {
 					t.Fatalf("forward history page failed on 0-turn placeholder: %v", err)
 				}
 				if len(fwd.Items) != 2 || intValue(fwd.ToSeq) != 6 || fwd.Partial {
 					t.Fatalf("unexpected forward page: %+v", fwd)
 				}
-
 				read, err := rig.s.toolConversationRead(ctx, "main-chat", []byte(`{"id":"side-chat","turns":10}`))
 				if err != nil || !strings.Contains(read, "earlier question") || !strings.Contains(read, "earlier answer") {
 					t.Fatalf("toolConversationRead failed on 0-turn placeholder: %q err=%v", read, err)
 				}
-
 				idxRaw, handled, err := rig.s.logicalCall(ctx, "server", DeviceSessionItems, json.RawMessage(`{"session_id":"side-chat","user_inputs":true}`))
 				if !handled || err != nil || !strings.Contains(string(idxRaw), "earlier question") {
 					t.Fatalf("user_inputs failed on 0-turn placeholder: %s handled=%v err=%v", idxRaw, handled, err)
 				}
-
 				winReq, _ := json.Marshal(proto.ItemsWindowRequest{SessionID: "side-chat", FromSeq: 1, ThroughSeq: 6, History: c.History})
 				winRaw, handled, err := rig.s.logicalCall(ctx, "server", proto.MethodSessionItemsWindow, winReq)
 				if !handled || err != nil || !strings.Contains(string(winRaw), "earlier question") {
@@ -361,7 +346,6 @@ func TestZeroTurnPlaceholderHistoryReadsIntactEarlierOrEmpty(t *testing.T) {
 			})
 		}
 	})
-
 	t.Run("returns_empty_history_when_no_earlier_turns", func(t *testing.T) {
 		rig := setupZeroTurnPlaceholderRig(t, 0, "not_found", false)
 		ctx := t.Context()
@@ -369,7 +353,7 @@ func TestZeroTurnPlaceholderHistoryReadsIntactEarlierOrEmpty(t *testing.T) {
 		if err != nil || c == nil {
 			t.Fatalf("load logical conversation: %+v %v", c, err)
 		}
-		page, err := rig.s.logicalHistoryPage(ctx, rig.d, c, historyParams{Turns: 10, LazyImages: true})
+		page, err := rig.s.logicalHistory().Page(ctx, rig.d, c, historyParams{Turns: 10, LazyImages: true})
 		if err != nil {
 			t.Fatalf("empty 0-turn placeholder history errored: %v", err)
 		}
@@ -378,20 +362,17 @@ func TestZeroTurnPlaceholderHistoryReadsIntactEarlierOrEmpty(t *testing.T) {
 		}
 	})
 }
-
 func TestZeroTurnPlaceholderSendSelfHealsAndDeliversFirstTurn(t *testing.T) {
 	t.Run("conversation_send_recovers", func(t *testing.T) {
 		rig := setupZeroTurnPlaceholderRig(t, 6, "not_found", false)
 		ctx := t.Context()
-
 		reply, err := rig.s.toolConversationSend(ctx, "main-chat", []byte(`{"id":"side-chat","text":"first real message"}`))
 		if err != nil {
 			t.Fatalf("conversation_send refused 0-turn placeholder: %v", err)
 		}
-		if !strings.Contains(reply, "side-chat") {
-			t.Fatalf("unexpected conversation_send reply: %q", reply)
+		if q := queuedRelays(rig.s, "side-chat"); len(q) != 1 || !q[0].DeliveryQueued || !strings.Contains(reply, conversationName(proto.Session{SessionID: "side-chat"}, "main-chat")) {
+			t.Fatalf("conversation_send should report and keep a receiver-queued receipt for side-chat: reply %q, relay queue %+v", reply, q)
 		}
-
 		waitFor(t, "zero-turn placeholder self-heal delivery", func() bool {
 			rig.s.logicalSweep(ctx)
 			return len(rig.sentTo("recovered-seg-1")) == 1
@@ -399,7 +380,6 @@ func TestZeroTurnPlaceholderSendSelfHealsAndDeliversFirstTurn(t *testing.T) {
 		// The sweep delivers the first turn and then settles the switch in the same goroutine; the send returns
 		// before its accept write, so wait for that goroutine to finish before reading the conversation.
 		conversationSwitchTestSettle(t, rig.s)
-
 		if stale := rig.sentTo("prepared-zero-turn"); len(stale) != 0 {
 			t.Fatalf("message dispatched to vanished 0-turn segment: %+v", stale)
 		}
@@ -407,7 +387,6 @@ func TestZeroTurnPlaceholderSendSelfHealsAndDeliversFirstTurn(t *testing.T) {
 		if text := fmt.Sprint(delivered["text"]); !strings.Contains(text, "first real message") || !strings.Contains(text, "earlier handoff summary") {
 			t.Fatalf("recovered first turn lost text or handoff: %+v", delivered)
 		}
-
 		c, err := rig.d.LogicalConversation(ctx, "server", "side-chat")
 		if err != nil || c == nil || c.Epoch != 3 || c.Switch != nil {
 			t.Fatalf("conversation did not settle onto recovered segment: %+v %v", c, err)
@@ -420,41 +399,33 @@ func TestZeroTurnPlaceholderSendSelfHealsAndDeliversFirstTurn(t *testing.T) {
 			t.Fatalf("conversation remained a placeholder after self-heal: %+v known=%v", row, known)
 		}
 	})
-
 	t.Run("direct_session_send_recovers", func(t *testing.T) {
 		rig := setupZeroTurnPlaceholderRig(t, 6, "not_found", false)
 		ctx := t.Context()
-
 		raw, handled, err := rig.s.logicalCall(ctx, "server", DeviceSessionSend, json.RawMessage(`{"session_id":"side-chat","client_msg_id":"owner-first-1","text":"hello from app"}`))
 		if !handled || err != nil || !strings.Contains(string(raw), `"queued":true`) {
 			t.Fatalf("direct session.send did not queue for self-heal: %s handled=%v err=%v", raw, handled, err)
 		}
-
 		waitFor(t, "direct session.send self-heal delivery", func() bool {
 			rig.s.logicalSweep(ctx)
 			return len(rig.sentTo("recovered-seg-1")) == 1
 		})
-
 		delivered := rig.sentTo("recovered-seg-1")[0]
 		if delivered["client_msg_id"] != "owner-first-1" || !strings.Contains(fmt.Sprint(delivered["text"]), "hello from app") || !strings.Contains(fmt.Sprint(delivered["text"]), "earlier handoff summary") {
 			t.Fatalf("direct first turn lost identity or handoff: %+v", delivered)
 		}
 	})
-
 	t.Run("active_first_turn_switch_rolls_back_instead_of_in_doubt", func(t *testing.T) {
 		rig := setupZeroTurnPlaceholderRig(t, 6, "not_found", true)
 		ctx := t.Context()
-
 		raw, handled, err := rig.s.logicalCall(ctx, "server", DeviceSessionSend, json.RawMessage(`{"session_id":"side-chat","client_msg_id":"ft-msg-1","text":"recover to source"}`))
 		if !handled || err != nil || !strings.Contains(string(raw), `"queued":true`) {
 			t.Fatalf("queue under active switch: %s handled=%v err=%v", raw, handled, err)
 		}
-
 		waitFor(t, "rollback and delivery to intact source segment", func() bool {
 			rig.s.logicalSweep(ctx)
 			return len(rig.sentTo("side-chat")) == 1
 		})
-
 		c, err := rig.d.LogicalConversation(ctx, "server", "side-chat")
 		if err != nil || c == nil || c.Epoch != 3 || c.Switch != nil {
 			t.Fatalf("active switch did not roll back cleanly: %+v %v", c, err)
@@ -464,7 +435,6 @@ func TestZeroTurnPlaceholderSendSelfHealsAndDeliversFirstTurn(t *testing.T) {
 		}
 	})
 }
-
 func TestMissingTranscriptWithRealHistoryRemainsProtected(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -570,7 +540,6 @@ func TestMissingTranscriptWithRealHistoryRemainsProtected(t *testing.T) {
 				rig.mu.Unlock()
 				rig.physical.setSessions("server", slices.Clone(rig.liveSessions))
 				rig.s.logicalChanged()
-
 				// Legitimate external NodeCall without client_msg_id or once_id bypasses
 				// conversation_inputs and dispatches directly to the physical segment.
 				extCtx := context.WithValue(ctx, logicalTransportKey{}, devicewire.NodeCall{MachineID: "server", Method: DeviceSessionSend})
@@ -647,12 +616,12 @@ func TestMissingTranscriptWithRealHistoryRemainsProtected(t *testing.T) {
 			origSegments := len(c.Segments)
 
 			// 1. History read must NOT swallow missing real history.
-			if _, err := rig.s.logicalHistoryPage(ctx, rig.d, c, historyParams{Turns: 10, LazyImages: true}); err == nil {
+			if _, err := rig.s.logicalHistory().Page(ctx, rig.d, c, historyParams{Turns: 10, LazyImages: true}); err == nil {
 				t.Fatal("logicalHistoryPage silently hid missing real-history segment")
 			}
 
-			// 2. conversation_send must still refuse as unavailable and never fabricate a segment.
-			unavailable := i18n.T(i18n.From(ctx), "assistant-conversation_segments.unavailable")
+			// 2. conversation_send must refuse that the session is unlisted and never fabricate a segment.
+			unavailable := i18n.T(i18n.From(ctx), "assistant-conversation_segments.unlisted")
 			if _, err := rig.s.toolConversationSend(ctx, "main-chat", []byte(`{"id":"side-chat","text":"do not overwrite lost history"}`)); err == nil || !strings.Contains(err.Error(), unavailable) {
 				t.Fatalf("toolConversationSend did not protect real missing segment: %v", err)
 			}
@@ -689,7 +658,6 @@ func TestMissingTranscriptWithRealHistoryRemainsProtected(t *testing.T) {
 		})
 	}
 }
-
 func TestZeroTurnSlowListLagDoesNotRollbackOrTriggerRecovery(t *testing.T) {
 	liveTargetRow := func(id string) proto.Session {
 		return proto.Session{
@@ -888,14 +856,13 @@ func TestZeroTurnPreparedEmptyGenerationNeedsExplicitStateAndNoDelivery(t *testi
 			}
 			if tc.want {
 				zero := 0
-				if !rig.s.isZeroTurnEmptyTail(ctx, c, active, historyPage{History: page.History, ToSeq: &zero}, nil, false) {
+				if !rig.s.isZeroTurnEmptyTail(ctx, c, active, historyPage{History: page.History, ToSeq: &zero}, nil) {
 					t.Fatal("empty generation page refused despite prepared proof")
 				}
 			}
 		})
 	}
 }
-
 func TestZeroTurnPreparedEmptyHistoryRecoveryCarriesHandoffOnce(t *testing.T) {
 	rig := setupZeroTurnPlaceholderRig(t, 6, "not_found", false)
 	ctx := t.Context()

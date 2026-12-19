@@ -2,6 +2,8 @@ package node
 
 import (
 	"encoding/json"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +31,7 @@ func TestForceCloseTerminalConfirmation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := withoutAgentReports(f.trace())
+			got := f.trace("pane.send_keys", "tab.close")
 			if len(got) < 3 || got[0] != sendKeys("w1:p1", "ctrl+c") || got[1] != sendKeys("w1:p1", "ctrl+c") {
 				t.Fatalf("close did not cancel: %v", got)
 			}
@@ -176,6 +178,108 @@ func TestForceCloseIdleWithoutDialog(t *testing.T) {
 	if got := strings.Join(f.trace(), "\n"); strings.Contains(got, "tab.close") {
 		t.Fatalf("idle Agent closed: %s", got)
 	}
+}
+
+func TestForceCloseRestingHerdrCodexHooksReview(t *testing.T) {
+	n, f, _ := codexNode(t, proto.StatusIdle)
+	a := n.agents[cxID]
+	a.WorkspaceID, a.TabID = "w1", "w1:t1"
+	n.agents[cxID] = a
+	f.reply("pane.list", map[string]any{"panes": []map[string]any{{"id": cxPane, "tab_id": a.TabID}}})
+	f.setScreen(cxPane, codexHooksReviewScreen)
+
+	if _, err := request(t, n, "session.close", map[string]any{"session_id": cxID, "force": true}); err != nil {
+		t.Fatalf("force close with hooks review: %v", err)
+	}
+	want := []string{
+		sendKeys(cxPane, "ctrl+c"),
+		sendKeys(cxPane, "ctrl+c"),
+		call("tab.close", map[string]any{"tab_id": a.TabID}),
+	}
+	got := f.trace("pane.send_keys", "pane.send_text", "pane.send_input", "tab.close", "pane.close", "workspace.close")
+	if !slices.Equal(got, want) {
+		t.Fatalf("force close actions = %v, want %v", got, want)
+	}
+}
+
+func TestForceCloseStaleHerdrCodexHooksReview(t *testing.T) {
+	n, f, _ := codexNode(t, proto.StatusIdle)
+	n.dialogs.m = map[string]*paneDialog{cxPane: {at: time.Now(), head: "Hooks need review", session: cxID}}
+	f.setScreen(cxPane, "• The report mentioned Hooks need review.\n\n"+cxEmpty)
+
+	_, err := request(t, n, "session.close", map[string]any{"session_id": cxID, "force": true})
+	if code, _ := refusalOf(t, err); code != "agent_busy" {
+		t.Fatalf("force close after hooks review cleared: %v", err)
+	}
+	if calls := f.calls(); len(calls) != 1 || calls[0].Method != "pane.read" {
+		t.Fatalf("expected only a fresh screen read, got %v", calls)
+	}
+}
+
+func TestForceCloseHerdrCodexHooksReviewFollowsTurnOver(t *testing.T) {
+	rolloutTime := time.Now().Add(-time.Minute)
+	t.Run("completed_turn", func(t *testing.T) {
+		n, f, rollout := codexNode(t, proto.StatusWorking,
+			`{"timestamp":"2026-11-01T13:40:30.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-a"}}`)
+		if err := os.Chtimes(rollout, rolloutTime, rolloutTime); err != nil {
+			t.Fatal(err)
+		}
+		a := n.agents[cxID]
+		a.WorkspaceID, a.TabID = "w1", "w1:t1"
+		n.agents[cxID] = a
+		f.reply("pane.list", map[string]any{"panes": []map[string]any{{"id": cxPane, "tab_id": a.TabID}}})
+		f.setScreen(cxPane, codexHooksReviewScreen)
+
+		n.sessionList(t.Context(), false)
+		n.dialogs.mu.Lock()
+		dlg := n.dialogs.m[cxPane]
+		if dlg != nil {
+			dlg.at = time.Now().Add(-time.Minute)
+		}
+		n.dialogs.mu.Unlock()
+		if dlg == nil {
+			t.Fatal("list did not schedule a hooks review probe after the turn completed")
+		}
+		waitFor(t, "blocked Codex hooks review after turn completion", func() bool {
+			for _, row := range n.sessionList(t.Context(), false) {
+				if row.SessionID == cxID && row.Status == proto.StatusBlocked && row.AttentionReason == "Hooks need review" {
+					return true
+				}
+			}
+			return false
+		})
+
+		f.reset()
+		if _, err := request(t, n, "session.close", map[string]any{"session_id": cxID, "force": true}); err != nil {
+			t.Fatalf("force close with hooks review after turn completion: %v", err)
+		}
+		want := []string{
+			sendKeys(cxPane, "ctrl+c"),
+			sendKeys(cxPane, "ctrl+c"),
+			call("tab.close", map[string]any{"tab_id": a.TabID}),
+		}
+		got := f.trace("pane.send_keys", "pane.send_text", "pane.send_input", "tab.close", "pane.close", "workspace.close")
+		if !slices.Equal(got, want) {
+			t.Fatalf("force close actions = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("open_turn", func(t *testing.T) {
+		n, f, rollout := codexNode(t, proto.StatusWorking,
+			`{"timestamp":"2026-11-01T13:40:30.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-a"}}`)
+		if err := os.Chtimes(rollout, rolloutTime, rolloutTime); err != nil {
+			t.Fatal(err)
+		}
+		f.setScreen(cxPane, codexHooksReviewScreen)
+
+		_, err := request(t, n, "session.close", map[string]any{"session_id": cxID, "force": true})
+		if code, _ := refusalOf(t, err); code != "agent_busy" {
+			t.Fatalf("force close while working: %v", err)
+		}
+		if got := f.trace(); len(got) != 0 {
+			t.Fatalf("force close touched a working terminal: %v", got)
+		}
+	})
 }
 
 func TestForceCloseRuntimeConfirmation(t *testing.T) {

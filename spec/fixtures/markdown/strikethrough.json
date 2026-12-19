@@ -1,0 +1,179 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "approx_range_single_tilde",
+      "description": "Leading single tilde before a range stays literal instead of striking the first number.",
+      "source": "spec/fixtures/markdown/README.md",
+      "input": {
+        "markdown": "Remaining ~14~16 ms gap"
+      },
+      "expected": {
+        "struck": [],
+        "text": "Remaining ~14~16 ms gap"
+      }
+    },
+    {
+      "name": "two_ranges_same_paragraph",
+      "description": "Two numeric ranges separated by prose in one paragraph do not pair their single tildes.",
+      "source": "spec/fixtures/markdown/README.md",
+      "input": {
+        "markdown": "Patch A (-15~18 ms) + Patch B (-5~7 ms)"
+      },
+      "expected": {
+        "struck": [],
+        "text": "Patch A (-15~18 ms) + Patch B (-5~7 ms)"
+      }
+    },
+    {
+      "name": "cjk_approx_range",
+      "description": "Leading single tilde with a numeric range inside CJK prose stays literal.",
+      "source": "spec/fixtures/markdown/README.md",
+      "input": {
+        "markdown": "剩下的 ~14~16 ms 差距"
+      },
+      "expected": {
+        "struck": [],
+        "text": "剩下的 ~14~16 ms 差距"
+      }
+    },
+    {
+      "name": "cjk_two_ranges",
+      "description": "Two numeric ranges separated by CJK prose do not create a span-wide strikethrough.",
+      "source": "spec/fixtures/markdown/README.md",
+      "input": {
+        "markdown": "方案一 (-15~18 ms) + 方案二 (-5~7 ms)"
+      },
+      "expected": {
+        "struck": [],
+        "text": "方案一 (-15~18 ms) + 方案二 (-5~7 ms)"
+      }
+    },
+    {
+      "name": "single_tilde_word",
+      "description": "Single tildes around a word do not render as strikethrough.",
+      "source": "spec/fixtures/markdown/README.md",
+      "input": {
+        "markdown": "Keep ~word~ literal"
+      },
+      "expected": {
+        "struck": [],
+        "text": "Keep ~word~ literal"
+      }
+    },
+    {
+      "name": "double_tilde_strikethrough",
+      "description": "Standard double-tilde strikethrough still parses as strikethrough.",
+      "source": "spec/fixtures/markdown/README.md",
+      "input": {
+        "markdown": "This is ~~removed~~ text"
+      },
+      "expected": {
+        "struck": [
+          "removed"
+        ],
+        "text": "This is removed text"
+      }
+    },
+    {
+      "name": "double_tilde_with_inner_single_tilde",
+      "description": "A single-tilde range inside double-tilde strikethrough stays inside the struck span.",
+      "source": "spec/fixtures/markdown/README.md",
+      "input": {
+        "markdown": "Old ~~approx ~14~16 ms~~ value"
+      },
+      "expected": {
+        "struck": [
+          "approx ~14~16 ms"
+        ],
+        "text": "Old approx ~14~16 ms value"
+      }
+    },
+    {
+      "name": "mixed_single_and_double_tilde",
+      "description": "Single-tilde ranges stay literal alongside valid double-tilde strikethrough in the same line.",
+      "source": "spec/fixtures/markdown/README.md",
+      "input": {
+        "markdown": "From ~10~20 ms to ~~30 ms~~ now"
+      },
+      "expected": {
+        "struck": [
+          "30 ms"
+        ],
+        "text": "From ~10~20 ms to 30 ms now"
+      }
+    },
+    {
+      "name": "triple_tilde_inline",
+      "description": "Runs of three or more tildes inline do not trigger strikethrough.",
+      "source": "spec/fixtures/markdown/README.md",
+      "input": {
+        "markdown": "Literal ~~~not struck~~~ here"
+      },
+      "expected": {
+        "struck": [],
+        "text": "Literal ~~~not struck~~~ here"
+      }
+    },
+    {
+      "name": "tilde_in_inline_code",
+      "description": "Single and double tildes inside inline code spans stay verbatim.",
+      "source": "spec/fixtures/markdown/README.md",
+      "input": {
+        "markdown": "Code `~14~16` and `~~x~~` stays"
+      },
+      "expected": {
+        "struck": [],
+        "text": "Code ~14~16 and ~~x~~ stays"
+      }
+    },
+    {
+      "name": "tilde_in_link_label_and_url",
+      "description": "Single tildes in a Markdown link label stay literal without corrupting the destination.",
+      "source": "spec/fixtures/markdown/README.md",
+      "input": {
+        "markdown": "See [~14~16 ms](https://example.com/~user/a~b)"
+      },
+      "expected": {
+        "struck": [],
+        "text": "See ~14~16 ms"
+      }
+    },
+    {
+      "name": "home_paths_with_tildes",
+      "description": "Multiple home-directory tilde paths in one line do not pair into strikethrough.",
+      "source": "spec/fixtures/markdown/README.md",
+      "input": {
+        "markdown": "Files ~/notes/a.md and ~/notes/b.md"
+      },
+      "expected": {
+        "struck": [],
+        "text": "Files ~/notes/a.md and ~/notes/b.md"
+      }
+    },
+    {
+      "name": "escaped_tilde_and_backslash",
+      "description": "Backslash-escaped tildes unescape once and an escaped backslash leaves the following tilde literal.",
+      "source": "spec/fixtures/markdown/README.md",
+      "input": {
+        "markdown": "Keep \\~14\\~16 and \\\\~14~16"
+      },
+      "expected": {
+        "struck": [],
+        "text": "Keep ~14~16 and \\~14~16"
+      }
+    },
+    {
+      "name": "unpaired_double_between_singles",
+      "description": "An internal double tilde between single tildes does not create strikethrough.",
+      "source": "spec/fixtures/markdown/README.md",
+      "input": {
+        "markdown": "Keep ~14~~16~ literal"
+      },
+      "expected": {
+        "struck": [],
+        "text": "Keep ~14~~16~ literal"
+      }
+    }
+  ]
+}

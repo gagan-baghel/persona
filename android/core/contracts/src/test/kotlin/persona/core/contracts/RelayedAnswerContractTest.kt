@@ -72,7 +72,7 @@ class RelayedAnswerContractTest {
         assertFalse(decoded[3].relayedAnswer)
         assertNull(decoded[3].relayedAnswerSummary())
 
-        val arrayBody = FeedItem("arr", "c1", "2026-11-21T12:04:00Z", "routed", "t1", JsonArray(emptyList()))
+        val arrayBody = FeedItem("arr", "c1", "2026-11-21T12:04:00Z", "routed", "t1", body = JsonArray(emptyList()))
         assertFalse(arrayBody.relayedAnswer)
         assertNull(arrayBody.relayedAnswerSummary())
         assertNull(arrayBody.relayedAnswerDetail())

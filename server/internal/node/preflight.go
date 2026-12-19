@@ -424,27 +424,95 @@ func launchedVia(getenv func(string) string) string {
 	return ""
 }
 
+// shebangInterpreter reports whether path begins with "#!" (a shell or interpreter wrapper script rather than a
+// Mach-O binary) and returns the interpreter executable path from its first line, if any.
+func shebangInterpreter(path string) (interpreter string, ok bool) {
+	if path == "" {
+		return "", false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	var buf [256]byte
+	n, _ := f.Read(buf[:])
+	if n < 2 || buf[0] != '#' || buf[1] != '!' {
+		return "", false
+	}
+	line := string(buf[2:n])
+	if i := strings.IndexAny(line, "\r\n"); i >= 0 {
+		line = line[:i]
+	}
+	if fields := strings.Fields(line); len(fields) > 0 {
+		interpreter = fields[0]
+	}
+	return interpreter, true
+}
+
 // fullDiskAccessProgram is the program TCC holds this node's reads to when it was started under launchd (via): the
 // program of the agent it runs under (label, its XPC_SERVICE_NAME; launchdProgram), which is the node itself under
 // the node's own agent and the built-in manager's program under the manager's agent; exe otherwise, or when the agent's
-// plist says none.
+// plist says none. If the LaunchAgent points at a `#!` wrapper script, macOS TCC cannot attribute Full Disk Access to
+// the script itself: prefer the Mach-O daemon binary exe when available, or fall back to the script's interpreter.
 func fullDiskAccessProgram(via, home, label, exe string) string {
+	prog, _, _ := fullDiskAccessInfo(via, home, label, exe)
+	return prog
+}
+
+func fullDiskAccessInfo(via, home, label, exe string) (program, wrapper, interpreter string) {
 	if via == "launchd" {
 		if p := launchdProgram(home, label); p != "" {
-			return p
+			if interp, script := shebangInterpreter(p); script {
+				wrapper, interpreter = p, interp
+				if exe != "" {
+					if _, exeScript := shebangInterpreter(exe); !exeScript {
+						return exe, wrapper, interpreter
+					}
+				}
+				if interp != "" {
+					return interp, wrapper, interpreter
+				}
+			}
+			return p, "", ""
 		}
 	}
-	return exe
+	return exe, "", ""
 }
 
 // fullDiskAccessFor is, in the user's words, the program to give Full Disk Access to.
 func fullDiskAccessFor(via, exe string, lang i18n.Lang) string {
-	switch via {
+	return fullDiskAccessForEnv(preflightEnv{via: via, exe: exe}, lang)
+}
+
+func fullDiskAccessForEnv(env preflightEnv, lang i18n.Lang) string {
+	switch env.via {
 	case "launchd":
-		if exe == "" {
-			exe = "personad"
+		prog := cmp.Or(env.fda, env.exe)
+		wrapper, interp := env.fdaWrapper, env.fdaInterp
+		if wrapper == "" && prog != "" {
+			if si, script := shebangInterpreter(prog); script {
+				wrapper, interp = prog, si
+				if env.exe != "" && env.exe != prog {
+					if _, exeScript := shebangInterpreter(env.exe); !exeScript {
+						prog = env.exe
+					} else if si != "" {
+						prog = si
+					}
+				} else if si != "" {
+					prog = si
+				}
+			}
 		}
-		return i18n.T(lang, "node-doctor.full_disk_access_launchd", i18n.Args{"program": exe})
+		if prog == "" {
+			prog = "personad"
+		}
+		if wrapper != "" {
+			return i18n.T(lang, "node-doctor.full_disk_access_launchd_wrapper", i18n.Args{
+				"program": prog, "wrapper": wrapper, "interpreter": cmp.Or(interp, "/bin/sh"),
+			})
+		}
+		return i18n.T(lang, "node-doctor.full_disk_access_launchd", i18n.Args{"program": prog})
 	case "ssh":
 		return i18n.T(lang, "node-doctor.full_disk_access_ssh")
 	}
@@ -452,17 +520,24 @@ func fullDiskAccessFor(via, exe string, lang i18n.Lang) string {
 }
 
 // protectedFolderTop is the protected folder's stable directory name (Desktop, Documents, Downloads), "" when none.
-// The display name is chosen only at the report boundary.
+// The display name is chosen only at the report boundary. It is purely lexical (it never touches the filesystem), so
+// the session list's personal-folder rule (inPersonalFolder) shares it: both name the same folders. macOS volumes are
+// case-insensitive by default, so ~/documents is Documents.
 func protectedFolderTop(path, home string) string {
-	rel, err := filepath.Rel(home, path)
-	if home == "" || err != nil || strings.HasPrefix(rel, "..") {
+	if home == "" || path == "" {
+		return ""
+	}
+	rel, err := filepath.Rel(home, path) // Rel cleans both
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return ""
 	}
 	top, _, _ := strings.Cut(rel, string(filepath.Separator))
-	if _, ok := protectedDirs[top]; !ok {
-		return ""
+	for name := range protectedDirs {
+		if strings.EqualFold(top, name) {
+			return name
+		}
 	}
-	return top
+	return ""
 }
 
 // protectedFolderOf names the protected folder (Desktop, Documents, Downloads) path is in, "" when none.
@@ -476,6 +551,8 @@ type preflightEnv struct {
 	goos, home string
 	via, exe   string // launchedVia, os.Executable
 	fda        string // the program to give Full Disk Access to (fullDiskAccessProgram); exe when ""
+	fdaWrapper string // LaunchAgent #! wrapper script when the plist points at a script instead of a Mach-O binary
+	fdaInterp  string // shebang interpreter of fdaWrapper, if any
 	// stall: a read taking this long is blocked; start: how long the child has to say its first line (its exec, its
 	// runtime coming up).
 	stall, start time.Duration
@@ -496,8 +573,9 @@ func thisPreflightEnv(home string) preflightEnv {
 		exe = p
 	}
 	via := launchedVia(os.Getenv)
+	fda, wrapper, interp := fullDiskAccessInfo(via, home, os.Getenv("XPC_SERVICE_NAME"), exe)
 	env := preflightEnv{goos: runtime.GOOS, home: home, via: via, exe: exe, stall: preflightStall, start: preflightStart,
-		fda: fullDiskAccessProgram(via, home, os.Getenv("XPC_SERVICE_NAME"), exe)}
+		fda: fda, fdaWrapper: wrapper, fdaInterp: interp}
 	env.child, env.childEnv = preflightChildCmd(exe)
 	return env
 }
@@ -620,7 +698,7 @@ func preflightCheckIn(o preflightOutcome, items []preflightItem, env preflightEn
 		c.Hint = i18n.T(lang, "node-doctor.preflight_mount_hint")
 		if onVolume != "" { // macOS asks before a program reads a network or removable volume, too
 			c.Hint = i18n.T(lang, "node-doctor.preflight_volume_hint", i18n.Args{
-				"hint": c.Hint, "program": fullDiskAccessFor(env.via, cmp.Or(env.fda, env.exe), lang),
+				"hint": c.Hint, "program": fullDiskAccessForEnv(env, lang),
 			})
 		}
 		return c
@@ -634,7 +712,7 @@ func preflightCheckIn(o preflightOutcome, items []preflightItem, env preflightEn
 		target = blockedPath(problems[tcc])
 	}
 	c.Hint = i18n.T(lang, "node-doctor.preflight_tcc_hint", i18n.Args{
-		"target": target, "program": fullDiskAccessFor(env.via, cmp.Or(env.fda, env.exe), lang), "folder": folder,
+		"target": target, "program": fullDiskAccessForEnv(env, lang), "folder": folder,
 	})
 	return c
 }

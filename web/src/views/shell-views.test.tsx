@@ -3,11 +3,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Session } from "../lib/types";
-import { agentRowMenuItems } from "./AgentMenus";
+import { agentRowMenuItems } from "./AgentRowMenu";
 import { AgentsPage } from "./AgentsPage";
-import { Palette } from "./Palette";
+import { Palette } from "./shell/overlays/Palette";
 import { ShellSwitchView } from "./ShellSwitch";
-import { NavGrid, navGridColumns, type NavPage } from "./Sidebar";
+import { NavGrid, navGridColumns, type NavPage } from "./shell/navigation/Sidebar";
 
 // the sidebar's modules read the colour scheme and this browser's settings when they load
 vi.hoisted(() => {
@@ -34,7 +34,7 @@ describe("「助手 | Agents」", () => {
   it("carries the agents waiting for you on its Agents side, none at 0", () => {
     const html = renderToStaticMarkup(<ShellSwitchView page="assistant" waiting={3} />);
     expect(html).toContain('aria-label="Agents，3 个需要你"');
-    expect(html).toMatch(/text-attention[^"]*">3<\/span>/);
+    expect(html).toMatch(/text-status-needs-ink[^"]*">3<\/span>/);
     expect(renderToStaticMarkup(<ShellSwitchView page="assistant" waiting={0} />)).not.toContain("bg-red");
   });
   it("has a 44 hit area and single-line labels", () => {
@@ -106,6 +106,17 @@ describe("a sidebar row's ⋯", () => {
     expect(items(offline)).toEqual(expect.arrayContaining(["pin", "link-todo", "delete"]));
     expect(items(offline)).not.toContain("unlink-todo");
     expect(items(session({ todo: { id: "t1", title: "发版" } } as Partial<Session>))).toEqual(expect.arrayContaining(["link-todo", "unlink-todo"]));
+  });
+  it("keeps its Mark as seen on an Unread agent while Manual mark as read is on (#7356): the one way to read it there", async () => {
+    const { setManualReadLocal } = await import("../lib/manual-read");
+    const unread = session({ state: "unread", status: "done" });
+    setManualReadLocal(true);
+    try {
+      expect(items(unread)).toContain("seen");
+      expect(items(session())).not.toContain("seen");
+    } finally {
+      setManualReadLocal(false);
+    }
   });
   it("says 改挂到其他待办… on an agent that already works for a todo (#2348)", () => {
     const label = (s: Session) => agentRowMenuItems(s, { pinned: false, muted: false, onRename: () => {}, onDelete: () => {}, onLinkTodo: () => {} }).find((i) => i.key === "link-todo")?.label;

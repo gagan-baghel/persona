@@ -28,7 +28,7 @@ enum ProviderWizardStep: String, Hashable, Identifiable {
 /// the bar's leading button (a Mac sheet does not push, #1170), and Import from ~/.zshrc as a step of its own. Other Connection Types
 /// (Direct API, a plugin's provider) is the form it had before (`LauncherEditor`).
 ///
-/// On a hub with built-in presets (#4197, docs/assistant/onboarding.md 4.3「三条路」) the first step lists them: a preset goes
+/// On a hub with built-in presets (docs/assistant/onboarding.md 4.3「Three routes」) the first step lists them: a preset goes
 /// Paste Key → Done, the custom compatible gateway the three steps; "I already use Claude Code" and "Where to get a
 /// model" sit beside them, and the import / other connection types under Advanced.
 struct ProviderWizard: View {
@@ -439,7 +439,7 @@ struct ProviderWizard: View {
             .disabled(wizard.signupPresets.isEmpty)
         }
         Section {
-            DisclosureGroup(isExpanded: $showPickAdvanced) {
+            DisclosureSection(isExpanded: $showPickAdvanced) {
                 pickRow(title: String(localized: "Import from ~/.zshrc"),
                         detail: noComputer ? String(localized: "No computer yet: add one first, then import from it") : String(localized: "Turn the aliases that call claude on a computer into providers"),
                         id: "wizard.kind.import") {
@@ -521,7 +521,7 @@ struct ProviderWizard: View {
                 } footer: { Text("Which computers can run it and get its key.") }
             }
             Section {
-                DisclosureGroup(isExpanded: $showPresetMore) { presetMoreFields(p) } label: {
+                DisclosureSection(isExpanded: $showPresetMore) { presetMoreFields(p) } label: {
                     HStack {
                         Text("More options").lineLimit(1)
                         Spacer()
@@ -833,8 +833,9 @@ struct ProviderWizard: View {
             } footer: { Text("Used when no model is chosen. Choose per use in Model Configuration.") }
         }
         Section {
-            DisclosureGroup(isExpanded: $showAdvanced) { advancedFields } label: { Text("Advanced").lineLimit(1) }
-                .accessibilityIdentifier("wizard.advanced")
+            DisclosureSection(isExpanded: $showAdvanced) { advancedFields } label: {
+                Text("Advanced").lineLimit(1).accessibilityIdentifier("wizard.advanced")
+            }
         }
         if let e = wizard.error {
             Section { LoadProblem(text: e) }

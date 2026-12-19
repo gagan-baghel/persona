@@ -16,6 +16,9 @@ export function sessionModelLauncher(data: Record<string, Object>): string {
 
 export function sessionModeAvailable(row: ResourceRow, field: string): boolean {
   const sid = row.session || row.id;
+  if (!sid || sid.includes('@')) return false;
+  const raw = row.data();
+  if (Wire.bool(raw, 'is_subagent') || Wire.text(raw, 'source_kind') === 'subagent_transcript') return false;
   if (field === 'service_tier') {
     if (!['session', 'conversation'].includes(row.kind) || !row.machine || !sid) return false;
     const data = row.data();

@@ -1,5 +1,5 @@
 {
   "title": "Disconnect this browser?",
-  "body": "This browser will be signed out, and the hub will take back its access. To use Persona here again, you'll need to pair this browser again.",
+  "body": "Signs this browser out and revokes its access on the Persona server. You'll need to pair again to use Persona here.",
   "confirm": "Disconnect"
 }

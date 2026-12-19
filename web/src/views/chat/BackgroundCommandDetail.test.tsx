@@ -79,14 +79,35 @@ it("distinguishes empty running output from an ended empty read without claiming
   await tick(10_000); expect(fetcher).toHaveBeenCalledTimes(2);
 });
 
+// The hub's answer for a 0-byte output file: Go's http.ServeContent gives a suffix Range on it this malformed 206.
+const emptyFile = () => new Response("", { status: 206, headers: {
+  "Content-Type": "application/octet-stream", "Content-Length": "0", "Content-Range": "bytes 0--1/0",
+} });
+
+it.each([
+  ["the hub's 206 for a 0-byte file", emptyFile],
+  ["a 200 with no body", () => new Response("", { headers: { "Content-Type": "text/plain", "Content-Length": "0" } })],
+])("shows an empty output file as no output yet, not a failed read: %s", async (_, answer) => {
+  fetcher.mockImplementation(async () => answer()); draw(); await flush();
+  expect(text()).toBe("chat-activity.output_empty_running"); expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(host.textContent).not.toContain("chat-activity.output_failed"); expect(host.textContent).not.toContain("chat-activity.output_tail");
+  // A command that prints later is shown on the next read.
+  fetcher.mockImplementation(async () => response("first warning\n")); await tick();
+  expect(text()).toBe("first warning\n"); expect(host.querySelector('[role="alert"]')).toBeNull();
+  fetcher.mockImplementation(async () => answer()); draw({ running: false }); await flush();
+  expect(text()).toBe("chat-activity.output_empty_ended"); expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
 it("polls only when visible and keeps at most one read in flight", async () => {
+  // The store re-reads the to-do list when the tab comes back (#24205); count only the output reads.
+  const reads = () => fetcher.mock.calls.filter(([url]) => String(url) !== "/api/v1/todos?closed_limit=20&fields=list").length;
   let resolve!: (r: Response) => void;
   fetcher.mockImplementationOnce(() => new Promise<Response>(r => { resolve = r; })); draw(); await tick(6000);
-  expect(fetcher).toHaveBeenCalledTimes(1); resolve(response("first")); await flush();
+  expect(reads()).toBe(1); resolve(response("first")); await flush();
   Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
-  act(() => document.dispatchEvent(new Event("visibilitychange"))); await tick(6000); expect(fetcher).toHaveBeenCalledTimes(1);
+  act(() => document.dispatchEvent(new Event("visibilitychange"))); await tick(6000); expect(reads()).toBe(1);
   Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
-  act(() => document.dispatchEvent(new Event("visibilitychange"))); await flush(); expect(fetcher).toHaveBeenCalledTimes(2);
+  act(() => document.dispatchEvent(new Event("visibilitychange"))); await flush(); expect(reads()).toBe(2);
 });
 
 it("aborts the running read and performs the final read even when it was pending", async () => {
@@ -116,7 +137,13 @@ it.each([
   () => new Response("not found", { status: 404 }),
   () => new Response("unavailable", { status: 502 }),
   () => new Response("", { status: 416 }),
+  () => new Response("", { status: 416, headers: { "Content-Range": "bytes */0" } }),
   () => new Response("not empty", { headers: { "Content-Type": "text/plain", "Content-Length": "0" } }),
+  // The empty file's range only with no body, and only exactly as the hub sends it.
+  () => new Response("x", { status: 206, headers: { "Content-Type": "text/plain", "Content-Length": "1", "Content-Range": "bytes 0--1/0" } }),
+  () => new Response("", { status: 206, headers: { "Content-Type": "text/plain", "Content-Range": "bytes 0--1/5" } }),
+  () => new Response("", { status: 206, headers: { "Content-Type": "text/plain", "Content-Range": "bytes */0" } }),
+  () => new Response("", { status: 206, headers: { "Content-Type": "text/plain" } }),
 ])("retains last good output and offers Retry after a real response failure", async bad => {
   draw(); await flush(); fetcher.mockResolvedValueOnce(bad()); await tick();
   expect(text()).toBe("sample output"); expect(host.querySelector('[role="alert"]')).not.toBeNull();
@@ -237,14 +264,14 @@ it("expands the full command and labels the output lines actually read", async (
   const full = host.querySelector<HTMLElement>("[data-command-full]")!;
   expect(full.textContent).toBe(command); expect(full.className).toContain("line-clamp-3");
   expect(host.querySelector("[data-command-lines]")?.textContent).toBe("lines:2");
-  const more = button("chat-activity.command_show_more");
+  const more = button("ui-disclosure.full_text");
   expect(more.getAttribute("aria-expanded")).toBe("false"); expect(more.getAttribute("aria-controls")).toBe(full.id);
   expect(more.className).toContain("touch-hit");
   act(() => more.click());
   expect(full.className).not.toContain("line-clamp-3");
   expect(full.className).toContain("max-h-48"); expect(full.className).toContain("overflow-y-auto");
-  expect(button("chat-activity.command_show_less").getAttribute("aria-expanded")).toBe("true");
-  act(() => button("chat-activity.command_show_less").click());
+  expect(button("ui-disclosure.show_less").getAttribute("aria-expanded")).toBe("true");
+  act(() => button("ui-disclosure.show_less").click());
   expect(full.className).toContain("line-clamp-3");
 });
 
@@ -292,12 +319,12 @@ it("shows a Monitor with no output file yet, then switches to its output in plac
   act(() => button("chat-activity.copy_command").click()); await flush(); expect(writeText).toHaveBeenCalledWith(monitor.command);
   await tick(6000); expect(fetcher).not.toHaveBeenCalled(); expect(host.querySelector("[data-command-runtime]")?.textContent).toBe("11s");
   // The reader unfolds the command and moves on to Copy; the first event names the file.
-  act(() => button("chat-activity.command_show_more").click());
+  act(() => button("ui-disclosure.full_text").click());
   const copy = button("chat-activity.copy_command"); act(() => copy.focus());
   draw({ task: { ...monitor, started_at: startedAt, output_file: "/tmp/monitor.log" } }); await flush();
   expect(fetcher.mock.calls[0][0]).toBe("/api/v1/machines/machine-a/file/download?path=%2Ftmp%2Fmonitor.log&cwd=%2Ftmp");
   expect(text()).toBe("sample output"); expect(host.querySelector("[data-command-lines]")?.textContent).toBe("lines:1");
-  expect(document.activeElement).toBe(copy); expect(button("chat-activity.command_show_less")).toBeDefined();
+  expect(document.activeElement).toBe(copy); expect(button("ui-disclosure.show_less")).toBeDefined();
   act(() => button("chat-activity.open_output_file").click()); expect(open).toHaveBeenCalledOnce();
   await tick(); expect(fetcher).toHaveBeenCalledTimes(2);
 });

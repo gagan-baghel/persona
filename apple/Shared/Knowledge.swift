@@ -139,6 +139,62 @@ nonisolated struct KBList: Decodable, Sendable {
     }
 }
 
+/// One transcript segment on `GET /api/v1/kb/recordings/{id}` (`detail.segments`).
+nonisolated struct KBRecordingSegment: Decodable, Hashable, Sendable {
+    var start: Double
+    var end: Double
+    var text: String
+    var echo: Bool?
+
+    var sentence: RecordingSentence? {
+        guard echo != true else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return RecordingSentence(start: start, end: end, text: trimmed)
+    }
+}
+
+/// Structured recording metadata extracted from `KBDetail.meta` for read-only / hub-stored recording details.
+nonisolated struct KBRecordingMeta: Hashable, Sendable {
+    var kind: String?
+    var device: String?
+    var startedAt: Date?
+    var durationSeconds: Double?
+    var trimmedAt: String?
+    /// Persona's role in the meeting as the recording says it (`attendance`: `participant`, `listener`, …), lowercased;
+    /// nil when it names none.
+    var attendance: String?
+    /// The meeting is over: the recording says when it ended, or it is complete (its transcript may still be coming).
+    var ended = false
+
+    init?(_ meta: JSONValue?) {
+        guard case .object(let o)? = meta else { return nil }
+        kind = o["kind"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+        device = o["device"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let role = o["attendance"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        attendance = role?.isEmpty == false ? role : nil
+        let endedAt = o["ended_at"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if case .bool(true)? = o["complete"] { ended = true } else { ended = endedAt?.isEmpty == false }
+        startedAt = o["started_at"]?.string.flatMap(JSON.parseDate)
+        if case .number(let n)? = o["duration_sec"], n.isFinite, n >= 0 {
+            durationSeconds = n
+        } else if case .number(let n)? = o["duration"], n.isFinite, n >= 0 {
+            durationSeconds = n
+        }
+        let trimmed = o["trimmed_at"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+        trimmedAt = trimmed?.isEmpty == false ? trimmed : nil
+    }
+
+    var isMeeting: Bool { kind == "meeting" }
+    var isTrimmed: Bool { trimmedAt != nil }
+
+    /// Localized device label (maps `"lark"` to Feishu meeting bot across en / ja / zh-Hans).
+    var deviceLabel: String? {
+        guard let device, !device.isEmpty else { return nil }
+        return RecordingDeviceLabel.title(for: device)
+    }
+}
+
 nonisolated struct KBDetail: Decodable, Sendable {
     var kind: String
     var id: String
@@ -156,6 +212,64 @@ nonisolated struct KBDetail: Decodable, Sendable {
     var points: [KBTopicPoint]?
     /// A recording whose in-flight state the hub holds back, and why (#15214); nil when nothing is paused.
     var paused: RecordingPause?
+    /// A recording's minutes (`GET /api/v1/kb/recordings/{id}`), decoded leniently so malformed minutes never break the detail.
+    var minutes: RecordingMinutes?
+    /// A recording's stored transcript segments (`GET /api/v1/kb/recordings/{id}`), decoded leniently.
+    var segments: [KBRecordingSegment]?
+
+    init(kind: String, id: String, path: String, meta: JSONValue? = nil, summary: String? = nil, log: [String]? = nil,
+         recent: String? = nil, links: [KBEntry]? = nil, removed: [KBEntry]? = nil, moments: [KBMomentRef]? = nil,
+         points: [KBTopicPoint]? = nil, paused: RecordingPause? = nil, minutes: RecordingMinutes? = nil,
+         segments: [KBRecordingSegment]? = nil) {
+        self.kind = kind
+        self.id = id
+        self.path = path
+        self.meta = meta
+        self.summary = summary
+        self.log = log
+        self.recent = recent
+        self.links = links
+        self.removed = removed
+        self.moments = moments
+        self.points = points
+        self.paused = paused
+        self.minutes = minutes
+        self.segments = segments
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind, id, path, meta, summary, log, recent, links, removed, moments, points, paused, minutes, segments
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(String.self, forKey: .kind)
+        id = try c.decode(String.self, forKey: .id)
+        path = try c.decode(String.self, forKey: .path)
+        meta = try c.decodeIfPresent(JSONValue.self, forKey: .meta)
+        summary = try c.decodeIfPresent(String.self, forKey: .summary)
+        log = try c.decodeIfPresent([String].self, forKey: .log)
+        recent = try c.decodeIfPresent(String.self, forKey: .recent)
+        links = try c.decodeIfPresent([KBEntry].self, forKey: .links)
+        removed = try c.decodeIfPresent([KBEntry].self, forKey: .removed)
+        moments = try c.decodeIfPresent([KBMomentRef].self, forKey: .moments)
+        points = try c.decodeIfPresent([KBTopicPoint].self, forKey: .points)
+        paused = try c.decodeIfPresent(RecordingPause.self, forKey: .paused)
+        minutes = try? c.decodeIfPresent(RecordingMinutes.self, forKey: .minutes)
+        segments = try? c.decodeIfPresent([KBRecordingSegment].self, forKey: .segments)
+    }
+
+    /// Structured recording metadata when `kind == "recordings"`.
+    var recordingMeta: KBRecordingMeta? {
+        guard kind == KBKind.recordings.rawValue else { return nil }
+        return KBRecordingMeta(meta)
+    }
+
+    /// Stored non-echo transcript sentences when `kind == "recordings"`.
+    var recordingSentences: [RecordingSentence] {
+        guard kind == KBKind.recordings.rawValue else { return [] }
+        return (segments ?? []).compactMap(\.sentence)
+    }
 
     /// A recording's imported meeting (#8872): `meta.imported_meeting` and the link the hub resolves for it; nil without
     /// one, or with nothing to open.

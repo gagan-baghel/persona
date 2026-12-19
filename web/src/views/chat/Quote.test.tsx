@@ -1,8 +1,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadPages } from "../../lib/lazy-page";
 import type { UserMessage } from "../../lib/turns";
-import { Composer } from "./Composer";
-import { QuoteBar, QuoteBlock, quoteSource } from "./Quote";
+import { Composer } from "../shell/chat/Composer";
+import { QuoteBlock } from "./Quote";
+import { QuoteBar, quoteSource } from "./ComposerQuoteBars";
 import { UserBubble } from "./SegmentView";
 
 vi.mock("../../lib/links", async (orig) => ({ ...(await orig<typeof import("../../lib/links")>()), useContexts: () => [] }));
@@ -18,13 +20,14 @@ describe("引用 above the composer", () => {
     expect(quoteSource({ text: "x" })).toBe("引用");
     const html = renderToStaticMarkup(<QuoteBar quote={{ text: reply, from: "Persona" }} onRemove={() => {}} />);
     expect(html).toContain("结论 第一条：改好了 第二条 code 里面的引用");
-    const summary = /<span class="line-clamp-2[^"]*">([^<]*)<\/span>/.exec(html)?.[1] ?? "";
+    const summary = /<span class="line-clamp-2[^"]*"[^>]*>([^<]*)<\/span>/.exec(html)?.[1] ?? "";
     expect(summary).toBe("结论 第一条：改好了 第二条 code 里面的引用");
     expect(html).toContain("line-clamp-2");
     expect(html).toContain('aria-label="取消引用"');
   });
 
-  it("keeps the input empty: the quote waits in the bar, not as > lines", () => {
+  it("keeps the input empty: the quote waits in the bar, not as > lines", async () => {
+    await loadPages();
     const store = new Map([["quote:t", JSON.stringify({ text: "第一行\n第二行", from: "Persona" })]]);
     vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null });
     const html = renderToStaticMarkup(<Composer draftKey="t" placeholder="…" onSend={async () => true} />);

@@ -36,14 +36,33 @@ func Parent(pid int) (int, error) {
 	return strconv.Atoi(f[1])
 }
 
+// StartMarkFromStat extracts the canonical Linux start mark from parsed
+// /proc/<pid>/stat fields (as returned by Stat). Zombie and dead processes
+// (state Z or X) return ("", true); short or malformed stat fields return
+// ("", false).
+func StartMarkFromStat(fields []string) (string, bool) {
+	if len(fields) > 0 && (fields[0] == "Z" || fields[0] == "X") {
+		return "", true
+	}
+	if len(fields) < 20 {
+		return "", false
+	}
+	mark, ok := CanonicalStartMark("linux:" + fields[19]) // field 22
+	if !ok {
+		return "", false
+	}
+	return mark, true
+}
+
 // StartMark is when pid started as "linux:<starttime>" (clock ticks since boot, field 22 of /proc/<pid>/stat), the
 // same number Claude Code writes as procStart in its sessions/<pid>.json. A reused pid has another one. "" when the
 // process is gone, and also when it is a zombie (state Z or X: killed or exited, not reaped by its parent yet), whose
 // stat still reads with the old start: it no longer runs, as on Windows once a process has exited.
 func StartMark(pid int) string {
 	f, err := Stat(pid)
-	if err != nil || len(f) < 20 || f[0] == "Z" || f[0] == "X" {
+	if err != nil {
 		return ""
 	}
-	return "linux:" + f[19] // field 22
+	mark, _ := StartMarkFromStat(f)
+	return mark
 }

@@ -8,8 +8,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// reuseControl lets the socket share port 5353 with the system's responder (mDNSResponder on macOS, avahi on
-// Linux), which binds it the same way; every socket on the port then gets a copy of each multicast packet.
+// reuseControl shares the multicast port with the system DNS-SD responder.
 func reuseControl(_, _ string, c syscall.RawConn) error {
 	var serr error
 	err := c.Control(func(fd uintptr) {

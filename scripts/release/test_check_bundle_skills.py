@@ -62,6 +62,18 @@ var Redistributable = map[string]string{
 
         self.assertEqual(len(cbs.check(b"\x00nothing here\x00", {"persona-office"})), 1)
 
+    def test_preceding_dashes_do_not_mask_adjacent_skill(self):
+        codex_memory = (
+            Path(__file__).resolve().parents[2]
+            / "server" / "internal" / "prompts" / "assistant" / "codex_memory.md"
+        ).read_bytes()
+        copied = b"---\nname: copied-skill\ndescription: hidden\n---\n# body\n"
+        for prefix in (b"---\nfooter\n", codex_memory, b"---\nname: persona-model-run\nmainAgent: true\ndescription: x\njunk"):
+            with self.subTest(prefix=prefix[:24]):
+                problems = cbs.check(skill("persona-office") + prefix + copied, {"persona-office"})
+                self.assertEqual(len(problems), 1)
+                self.assertIn("copied-skill", problems[0])
+
 
 if __name__ == "__main__":
     unittest.main()

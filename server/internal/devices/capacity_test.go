@@ -1,6 +1,11 @@
 package devices
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +31,98 @@ func poolAccount(provider, name string, stale bool, wins ...proto.UsageWindow) p
 	a := localAccount(provider, name, stale, wins...)
 	a.Sources = []string{"Relay"}
 	return a
+}
+
+func TestCachedUsageReadsKeepOneSnapshotWithoutPolling(t *testing.T) {
+	d := newTestDevices(t)
+	now := time.Now()
+	cooldown := now.Add(time.Hour)
+	d.usageGW.setConfig(UsageConfig{Sources: []UsageSourceConfig{{ID: "pool", Name: "Pool", Type: "relay"}}})
+	d.usageGW.mu.Lock()
+	d.usageGW.state["pool"] = &gatewayState{okAt: now, inventory: []proto.GatewayAccount{
+		gwAccount("claude", "cooldown", false, &cooldown, false),
+	}}
+	d.usageGW.mu.Unlock()
+	asked := usageMac(t, d, "seat", proto.UsageSnapshot{
+		Enabled: true,
+		Accounts: []proto.UsageNodeAccount{{UsageAccount: localAccount("codex", "Seat", false,
+			uw("5h", 300, 100, now.Add(time.Hour)))}},
+	}, nil)
+	checkCacheMiss := func(name string) {
+		t.Helper()
+		ctx := WithCachedUsage(t.Context())
+		if got := d.UsageAccounts(ctx); len(got) != 0 {
+			t.Errorf("%s cache returned usage accounts: %+v", name, got)
+		}
+		snap := d.CapacitySnapshot(ctx)
+		if len(snap.Providers) != 1 {
+			t.Fatalf("%s cache should leave only the gateway's capacity: %+v", name, snap.Providers)
+		}
+		if p, ok := snap.Provider("claude"); !ok || !p.Saturated() || p.EarliestRecovery == nil || !p.EarliestRecovery.Equal(cooldown) {
+			t.Errorf("%s cache lost the exhausted gateway's capacity: %+v", name, p)
+		}
+	}
+	checkCacheMiss("cold")
+	if got := asked(); len(got) != 0 {
+		t.Fatalf("cold cache called the node: %v", got)
+	}
+	if got := d.UsageAccounts(t.Context()); len(got) != 1 {
+		t.Fatalf("ordinary usage read did not populate the cache: %+v", got)
+	}
+	cached := WithCachedUsage(t.Context())
+	if got := d.UsageAccounts(cached); len(got) != 1 || got[0].Provider != "codex" {
+		t.Fatalf("warm cache: %+v", got)
+	}
+	// Simulate invalidation after the request captured its snapshot.
+	d.usageWin.mu.Lock()
+	d.usageWin.at = now.Add(-usageHubFresh)
+	d.usageWin.mu.Unlock()
+	checkCacheMiss("expired")
+	if p, ok := d.CapacitySnapshot(cached).Provider("codex"); !ok || !p.Saturated() {
+		t.Fatalf("capacity fallback did not use the request's original snapshot: %+v", p)
+	}
+	if got := asked(); !slices.Equal(got, []string{"usage.windows"}) {
+		t.Fatalf("node calls: %v, want only the ordinary usage read", got)
+	}
+}
+
+func TestRegisteredFileUsageIsVisibleWithoutInfluencingScheduler(t *testing.T) {
+	d := newTestDevices(t)
+	reset := time.Now().UTC().Add(time.Hour)
+	launcher := proto.UsageNodeAccount{UsageAccount: localAccount("codex", "Launcher", false, uw("5h", 300, 100, reset)),
+		AccountKey: "verified-account"}
+	makeRegistration := func(provider, name, digestChar string) proto.UsageNodeAccount {
+		account := localAccount(provider, name, false, uw("5h", 300, 10, reset))
+		account.ReadingSource = proto.UsageReadingLocalFile
+		return proto.UsageNodeAccount{UsageAccount: account, SourceKey: proto.LocalFileUsageSourcePrefix + strings.Repeat(digestChar, 64)}
+	}
+	asked := usageMac(t, d, "computer", proto.UsageSnapshot{Enabled: true, Accounts: []proto.UsageNodeAccount{
+		launcher, makeRegistration("codex", "Local quota", "a"), makeRegistration("example", "Example quota", "b"),
+	}}, nil)
+	if accounts := d.UsageAccounts(t.Context()); len(accounts) != 1 || accounts[0].Name != "Launcher" {
+		t.Fatalf("scheduler quota should contain only the launcher account: %+v", accounts)
+	}
+	ctx := WithCachedUsage(t.Context())
+	if accounts := d.UsageAccounts(ctx); len(accounts) != 1 || accounts[0].CodexAccountKey != launcher.AccountKey {
+		t.Fatalf("cached scheduler quota should preserve the keyed launcher: %+v", accounts)
+	}
+	capacity := d.CapacitySnapshot(ctx)
+	if slot, ok := capacity.Provider("codex"); !ok || len(capacity.Providers) != 1 || slot.Accounts != 1 || !slot.Saturated() {
+		t.Fatalf("display-only accounts should neither add capacity nor mask an exhausted launcher: %+v", capacity)
+	}
+
+	mux := http.NewServeMux()
+	d.usageWindowRoutes(mux)
+	recorder := httptest.NewRecorder()
+	mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/usage/windows", nil))
+	var public struct{ Accounts []proto.UsageAccount }
+	if err := json.Unmarshal(recorder.Body.Bytes(), &public); err != nil || recorder.Code != http.StatusOK || len(public.Accounts) != 3 {
+		t.Fatalf("public usage should still include both registered file accounts: status %d, accounts %+v, error %v",
+			recorder.Code, public.Accounts, err)
+	}
+	if calls := asked(); !slices.Equal(calls, []string{"usage.windows"}) {
+		t.Fatalf("scheduler and public reads should use one shared poll, got %v", calls)
+	}
 }
 
 // The builder counts gateway accounts from the inventory with their schedulable/cooldown/disabled state, takes the
@@ -160,5 +257,43 @@ func TestBuildCapacityIgnoresBalanceRows(t *testing.T) {
 	// Without a gateway inventory they add no provider at all.
 	if bare := buildCapacitySnapshot(proto.GatewayAccounts{}, []proto.UsageAccount{zero, failedKey, firstRead}, now); len(bare.Providers) != 0 {
 		t.Fatalf("a balance-only provider is not scheduler capacity: %+v", bare.Providers)
+	}
+}
+
+// A disabled gateway account is switched off on purpose and never becomes schedulable on its own, so neither its
+// cached summary windows nor any cooldown timestamp may affect ProviderCapacity.EarliestRecovery (#29033).
+func TestBuildCapacityDisabledAccountsDoNotContributeRecovery(t *testing.T) {
+	now := time.Now().UTC()
+	disabledCool := now.Add(5 * time.Minute)
+	disabledReset := now.Add(10 * time.Minute)
+	exhaustedReset := now.Add(4 * time.Hour)
+
+	inv := proto.GatewayAccounts{Accounts: []proto.GatewayAccount{
+		gwAccount("codex", "exhausted", false, nil, false, gwWindow("five_hour", fp(1), exhaustedReset)),
+		gwAccount("codex", "disabled", false, nil, true, gwWindow("five_hour", fp(0.5), disabledReset)),
+		gwAccount("codex", " Disabled ", true, tp(disabledCool), false, gwWindow("five_hour", fp(0.2), disabledReset)),
+		gwAccount("claude", "disabled", false, tp(disabledCool), false, gwWindow("five_hour", fp(1), disabledReset)),
+		gwAccount("claude", "DISABLED", true, nil, false, gwWindow("five_hour", fp(0.8), disabledReset)),
+	}}
+	got := buildCapacitySnapshot(inv, nil, now)
+	byID := map[string]proto.ProviderCapacity{}
+	for _, p := range got.Providers {
+		byID[p.Provider] = p
+	}
+
+	codex := byID["codex"]
+	if codex.Accounts != 3 || codex.Available != 0 || !codex.Saturated() {
+		t.Fatalf("codex: %+v", codex)
+	}
+	if codex.EarliestRecovery == nil || !codex.EarliestRecovery.Equal(exhaustedReset) {
+		t.Fatalf("codex EarliestRecovery = %v, want exhausted reset %s (disabled accounts must not leak recovery)", codex.EarliestRecovery, exhaustedReset)
+	}
+
+	claude := byID["claude"]
+	if claude.Accounts != 2 || claude.Available != 0 || !claude.Saturated() {
+		t.Fatalf("claude: %+v", claude)
+	}
+	if claude.EarliestRecovery != nil {
+		t.Fatalf("disabled-only provider EarliestRecovery = %v, want nil", claude.EarliestRecovery)
 	}
 }

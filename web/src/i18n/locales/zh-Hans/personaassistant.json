@@ -1,17 +1,18 @@
 {
   "start_work_session": "新建工作会话",
-  "suggestion_meetings": "今天我有哪些会议？帮我准备一下",
-  "suggestion_agents": "查看各台电脑上的 Agent 当前都在做什么",
-  "suggestion_lark": "总结一下飞书里需要我回复的消息",
-  "suggestion_projects": "我最近在做哪些项目，进展如何？",
+  "suggestion_meetings": "整理今天的会议并准备要点",
+  "suggestion_agents": "查看各电脑上 Agent 的进展",
+  "suggestion_lark": "汇总飞书里待回复的消息",
+  "suggestion_projects": "梳理近期活跃项目及进展",
   "profile": "资料",
   "sidebar": "侧边栏",
-  "empty_title": "有什么我可以帮你的？",
-  "empty_body": "我可以查阅你的日历、飞书、邮件和知识库，也能在你的各台电脑上为你处理工作。",
-  "ask_placeholder": "今天需要 {name} 帮你处理什么？",
-  "empty_body_setup": "距离开始还差一步，请按以下提示完成配置。",
+  "empty_title": "有什么可以帮你？",
+  "empty_body": "我可以查阅日历、飞书、邮件和知识库，并在你的电脑上执行任务。",
+  "ask_placeholder": "向 {name} 提问，或交代任务…",
+  "empty_body_setup": "完成下方配置即可开始。",
   "needs_calendar": "需使用手机日历",
   "load_failed": "无法加载主对话：{error}",
   "retry": "重试",
-  "still_starting": "仍在启动 {launcher}…"
+  "still_starting": "仍在启动 {launcher}…",
+  "new_chat_status": "新的对话"
 }

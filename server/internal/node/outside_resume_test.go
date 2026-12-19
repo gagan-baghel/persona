@@ -34,6 +34,7 @@ func outsideSession(t *testing.T, home, id string) string {
 // With herdr: the row is a stopped Agent (read and terminal, nothing else), and the user's Resume (session.start with
 // only its id, as the web sends it) opens a herdr tab in the session's folder and types claude --resume there.
 func TestOutsideSessionResumesInATerminalTab(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	n, f, home := herdrNode(t)
 	noPaneEnv(t)
 	cwd := outsideSession(t, home, startID)

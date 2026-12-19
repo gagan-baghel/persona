@@ -1,6 +1,67 @@
 import SwiftUI
 import PersonaWire
 
+#if os(iOS)
+/// A single quota window for the current assistant's launcher, using the same report as the details page.
+nonisolated struct LauncherQuotaSummary: Equatable, Sendable {
+    let gateway: String
+    let window: LauncherQuota.Window
+
+    init?(_ answer: LauncherQuotaAnswer) {
+        guard answer.unsupported != true, let quota = answer.quota else { return nil }
+        let poolWindows = (quota.pools ?? []).flatMap { pool in
+            (pool.windows ?? []) + (pool.models ?? []).flatMap(\.windows)
+        }
+        let windows = (quota.budget ?? []) + poolWindows
+        guard let window = windows.filter({ window in
+            guard let ratio = window.usedRatio else { return false }
+            return ratio.isFinite && ratio >= 0
+        }).max(by: { ($0.usedRatio ?? 0) < ($1.usedRatio ?? 0) }) else { return nil }
+        self.gateway = quota.gatewayName
+        self.window = window
+    }
+
+    nonisolated struct Request: Equatable, Sendable {
+        let group: String
+        let manager: String?
+        let launcher: String
+
+        @MainActor init?(_ model: AppModel) {
+            guard !model.isDemo, model.assistantManagerOffline == nil, let hub = model.hub,
+                  let launcher = model.assistantConfig?.launcher, !launcher.isEmpty else { return nil }
+            self.group = hub.group
+            self.manager = model.assistantManagerID
+            self.launcher = launcher
+        }
+
+        @MainActor func load(in model: AppModel) async -> LauncherQuotaSummary? {
+            guard self == Request(model), let api = model.api(group)?.manager(manager),
+                  let answer = try? await api.launcherQuota(launcher) else { return nil }
+            return LauncherQuotaSummary(answer)
+        }
+    }
+}
+
+struct LauncherQuotaSettingsCard: View {
+    let summary: LauncherQuotaSummary
+    let launcher: String
+
+    var body: some View {
+        SettingsListLink(value: SettingsPage.launcherQuota(launcher)) {
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                Text("Quota · \(summary.gateway)")
+                    .font(Theme.Font.labelStrong)
+                    .lineLimit(1)
+                QuotaWindowRow(window: summary.window, showsReset: false)
+            }
+            .padding(.vertical, Theme.Space.xs)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("settings-v2-quota")
+    }
+}
+#endif
+
 /// Settings › Model › a launcher › Quota (docs/integrations/launchers.md「Quota」): what its key may still spend at its gateway, as a quota plugin
 /// read it (titled with the gateway name the hub sends) —
 /// a budget on the key, each account / provider it draws on with its windows (5 hr, weekly, monthly…), and the key's own use.
@@ -72,7 +133,7 @@ struct LauncherQuotaSection: View {
         var parts: [String] = []
         if let k = a.quota?.keyName, !k.isEmpty { parts.append(String(localized: "Key name on the gateway: \(k)")) }
         if let m = a.machine, !m.isEmpty { parts.append(String(localized: "Read by \(model.machine(model.hubRef(m))?.name ?? m), and the key never leaves that computer")) }
-        if let t = a.checkedAt { parts.append(String(localized: "Checked \(Fmt.relative(t)); opening again within a minute reuses this result")) }
+        if let t = a.checkedAt { parts.append(String(localized: "Checked \(WhenText.text(of: t)); opening again within a minute reuses this result")) }
         return parts.joined(separator: String(localized: "; ", comment: "Separator between footer sentences")) + String(localized: "。", comment: "Sentence-ending period after the quota footer")
     }
 
@@ -109,7 +170,7 @@ struct QuotaPoolRow: View {
             }
             ForEach(pool.windows ?? [], id: \.label) { w in QuotaWindowRow(window: w) }
             if let models = pool.models, !models.isEmpty {
-                DisclosureGroup(isExpanded: $showModels) {
+                DisclosureSection(isExpanded: $showModels) {
                     ForEach(models, id: \.model) { m in
                         VStack(alignment: .leading, spacing: Theme.Space.xs) {
                             Text(m.model).font(Theme.Font.label.monospaced()).foregroundStyle(.secondary).lineLimit(1)
@@ -128,6 +189,7 @@ struct QuotaPoolRow: View {
 /// One window: its name, how much is used (of what), a bar, when it resets.
 struct QuotaWindowRow: View {
     var window: LauncherQuota.Window
+    var showsReset = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
@@ -137,12 +199,13 @@ struct QuotaWindowRow: View {
                 Text(QuotaText.amount(window)).font(Theme.Font.caption.monospacedDigit())
                     .foregroundStyle(window.exhausted == true ? Theme.danger : Color.secondary).lineLimit(1)
             }
-            if let r = window.usedRatio {
+            if let r = window.usedRatio, r.isFinite {
                 ProgressView(value: min(max(r, 0), 1))
                     .tint(QuotaText.tint(r, exhausted: window.exhausted == true))
-                    .accessibilityLabel("\(window.label): \(Int((r * 100).rounded()))% used")
+                    .accessibilityLabel(Text(window.label))
+                    .accessibilityValue(Text(QuotaText.percentUsed(r) ?? QuotaText.amount(window)))
             }
-            if let reset = window.resetsAt {
+            if showsReset, let reset = window.resetsAt {
                 Text(QuotaText.reset(reset)).font(Theme.Font.label).foregroundStyle(.tertiary).lineLimit(1)
             }
         }
@@ -171,8 +234,12 @@ enum QuotaText {
             if let u = w.used, let l = w.limit { return "\(count(u)) / \(count(l))" }
         default: break
         }
-        if let r = w.usedRatio { return String(localized: "\(Int((r * 100).rounded()))% used") }
-        return "—"
+        return w.usedRatio.flatMap(percentUsed) ?? "—"
+    }
+
+    static func percentUsed(_ ratio: Double) -> String? {
+        guard let percent = Int(exactly: (ratio * 100).rounded()) else { return nil }
+        return String(localized: "\(percent)% used")
     }
 
     static func usage(_ u: LauncherQuota.Usage) -> String {

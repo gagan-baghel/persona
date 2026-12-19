@@ -248,21 +248,25 @@ function modelNames(models: readonly ModelTokens[]): string[] {
 /** The card's lines, in cindy's order (buildTurnUsageTooltipLines): with a cost, its title, the value and, for two or
  *  more models, each one's; then the tokens, the cache, the time when known (`ms`, the work summary's "Worked for"),
  *  the model when there was no breakdown, the low-cache suggestion, and without a cost why there is none. */
-export function usageLines(usage: UsageSummary, cost: TurnCost | null, ms?: number, ttftMs?: number): string[] {
+export function usageLines(usage: UsageSummary, cost: TurnCost | null, ms?: number, ttftMs?: number, estimate?: boolean): string[] {
   const lines: string[] = [];
   const s = usageTotals(usage.models);
   const priced = cost && cost.total > 0 ? cost : null;
   if (priced) {
-    lines.push(t("chat-replybar.details_title"), t("chat-replybar.value_line", { cost: formatCost(priced.total) }));
+    // a Persona reply's value is an estimate at list prices, and says so (`estimate`)
+    lines.push(t("chat-replybar.details_title"), estimate ? t("chat-replybar.persona_cost", { cost: formatCost(priced.total) }) : t("chat-replybar.value_line", { cost: formatCost(priced.total) }));
   }
   const breakdown = priced && priced.models.length >= 2;
   if (breakdown) {
     lines.push(t("chat-replybar.by_model"));
     for (const m of priced.models) lines.push(t("chat-replybar.model_cost", { model: replyModelName(m.model), cost: formatCost(m.cost) }));
   }
-  lines.push(t("chat-replybar.token_line", { total: formatTokens(s.total), input: formatTokens(s.in), output: formatTokens(s.out) }));
-  const rate = formatPercent(s.hit);
-  lines.push(rate ? t("chat-replybar.cache_line", { read: formatTokens(s.cache_read), write: formatTokens(s.cache_write), rate }) : t("chat-replybar.cache_line_no_rate", { read: formatTokens(s.cache_read), write: formatTokens(s.cache_write) }));
+  // what the exchange did not report has no line
+  if (s.total > 0) {
+    lines.push(t("chat-replybar.token_line", { total: formatTokens(s.total), input: formatTokens(s.in), output: formatTokens(s.out) }));
+    const rate = formatPercent(s.hit);
+    lines.push(rate ? t("chat-replybar.cache_line", { read: formatTokens(s.cache_read), write: formatTokens(s.cache_write), rate }) : t("chat-replybar.cache_line_no_rate", { read: formatTokens(s.cache_read), write: formatTokens(s.cache_write) }));
+  }
   if (ms !== undefined && ms > 0) lines.push(t("chat-replybar.time_line", { duration: workDuration(ms) }));
   if (ttftMs !== undefined && Number.isFinite(ttftMs) && ttftMs >= 0) lines.push(t("chat-replybar.ttft_line", { ttft: formatLatencyMs(ttftMs) }));
   if (!breakdown) {
@@ -271,16 +275,5 @@ export function usageLines(usage: UsageSummary, cost: TurnCost | null, ms?: numb
   }
   if (lowCache(usage)) lines.push(t("chat-replybar.suggestion_line", { suggestion: t("chat-replybar.low_cache") }));
   if (!priced) lines.push(t("chat-replybar.no_cost"));
-  return lines;
-}
-
-/** A Persona conversation's card (super rules 0 and 4): what the reply cost in plain words, and each model's share when
- *  there were several; nothing about tokens or the cache. */
-export function personaLines(cost: TurnCost): string[] {
-  const lines = [t("chat-replybar.persona_cost", { cost: formatCost(cost.total) })];
-  if (cost.models.length >= 2) {
-    lines.push(t("chat-replybar.by_model"));
-    for (const m of cost.models) lines.push(t("chat-replybar.model_cost", { model: replyModelName(m.model), cost: formatCost(m.cost) }));
-  }
   return lines;
 }

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -28,13 +29,22 @@ func (n *Node) assistantAgent(ctx context.Context, launcher string) (string, err
 	if n.assistantRuntime(launcher) != nil {
 		return assistantOnRuntime, nil
 	}
+	if l, managed := n.managedLauncher(launcher); managed {
+		return l.AgentType(), nil
+	}
 	// A known Codex launcher keeps its protocol even when the shell probe fails.
 	if _, ok := n.codexArgv(launcher); ok {
 		return "codex", nil
 	}
-	d := n.launcherProbeCached(ctx, launcher)
+	d, err := n.launcherProbeCached(ctx, launcher)
+	if err != nil { // the caller's or the probe's: one that ran out of time sent nothing, a coded, retryable refusal
+		return "", nodekit.PreparationFailed(fmt.Errorf("launcher %q probe did not answer; refusing to start a session: %w", launcher, err))
+	}
+	if d.Error != "" {
+		return "", fmt.Errorf("launcher %q probe did not answer; refusing to start a session: %s", launcher, d.Error)
+	}
 	switch d.Agent {
-	case "", "claude": // a probe that failed: try it as claude, as before
+	case "claude":
 		return "claude", nil
 	case "codex", traexAgent:
 		return d.Agent, nil
@@ -49,33 +59,46 @@ func (n *Node) assistantAgent(ctx context.Context, launcher string) (string, err
 // A launcher of another kind gives way to the conversation's own launcher, or the plain agent when that one is of
 // another kind too (it was overwritten by such a failed start); "" for a runtime's conversation is its own (launcherOr).
 // switched reports the change; a conversation of unknown kind (no transcript yet) takes launcher as asked.
-func (n *Node) assistantResumeLauncher(ctx context.Context, id, launcher string, st sessionState) (own string, switched bool) {
+func (n *Node) assistantResumeLauncher(ctx context.Context, id, launcher string, st sessionState) (own string, switched bool, err error) {
 	if id == "" || launcher == "" {
-		return launcher, false
+		return launcher, false, nil
 	}
 	if proto.IsExternalLauncher(launcher) {
-		return launcher, false // explicit adapter picks must be refused, not silently replaced
+		return launcher, false, nil // explicit adapter picks must be refused, not silently replaced
 	}
 	if n.runtimeAssistant(id) {
 		if n.assistantRuntime(launcher) == nil {
-			return "", true
+			return "", true, nil
 		}
-		return launcher, false
+		return launcher, false, nil
 	}
 	kind := n.conversationAgent(id)
-	if kind == "" || n.launcherKind(ctx, launcher) == kind {
-		return launcher, false
+	if kind == "" {
+		return launcher, false, nil
 	}
-	if st.Launcher != "" && n.launcherKind(ctx, st.Launcher) == kind {
-		return st.Launcher, true
+	askedKind, err := n.assistantAgent(ctx, launcher)
+	if err != nil {
+		return "", false, err
 	}
-	return kind, true
+	if askedKind == kind {
+		return launcher, false, nil
+	}
+	if st.Launcher != "" {
+		storedKind, err := n.assistantAgent(ctx, st.Launcher)
+		if err != nil {
+			return "", false, err
+		}
+		if storedKind == kind {
+			return st.Launcher, true, nil
+		}
+	}
+	return kind, true, nil
 }
 
 // conversationAgent preserves the engine that owns a conversation across a cold resume.
 func (n *Node) conversationAgent(id string) string {
 	n.mu.Lock()
-	p := n.procs[id]
+	p := n.processes.Session(id)
 	n.mu.Unlock()
 	if p != nil {
 		return p.agent
@@ -88,12 +111,20 @@ func (n *Node) conversationAgent(id string) string {
 	}
 	if n.state != nil {
 		st, _ := n.state.get(id)
-		if st.Launcher == traexAgent || path == "" && st.Launcher != "" && n.launcherKind(context.Background(), st.Launcher) == traexAgent {
+		if st.Launcher == traexAgent {
 			return traexAgent
+		}
+		if path == "" && st.Launcher != "" {
+			if kind := n.launcherKind(context.Background(), st.Launcher); kind == "codex" || kind == traexAgent {
+				return kind
+			}
 		}
 	}
 	switch {
 	case path == "":
+		if _, known := n.codexSource(id); known || strings.HasPrefix(id, "c0de-") {
+			return "codex"
+		}
 		return ""
 	case rollout:
 		return "codex"

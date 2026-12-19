@@ -66,10 +66,13 @@ enum Foreground {
 }
 #endif
 
-/// One-line wording of a time on an approval card: the phone's locale, and the request's offset when it has one.
+/// One-line wording of a time on an approval card: in the app's language like the card's other words
+/// (`Locale.interface`, docs/protocol/i18n.md "Dates, numbers, and sorting"; the device's region language mixed two
+/// languages on one card, #25678), and in the request's offset when it has one.
 nonisolated enum CardTime {
     static func text(_ date: Date, allDay: Bool = false, timeZone: TimeZone? = nil) -> String {
         var format = Date.FormatStyle(date: .abbreviated, time: allDay ? .omitted : .shortened)
+        format.locale = .interface
         format.timeZone = timeZone ?? .current
         return date.formatted(format)
     }

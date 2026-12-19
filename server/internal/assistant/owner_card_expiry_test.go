@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -10,26 +12,18 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Owner-only timed cards (secret_run, secret_handoff, and any card carrying secret fields) stay
 // pending in "Needs you" until the user opens/views them in an app; only then does the short
-// countdown begin, and repeated seen receipts are idempotent.
+// countdown begin, and repeated seen receipts are idempotent. Each case runs in a synctest bubble: the window in
+// which the unseen card must not expire, and the countdown after it is seen, pass on the bubble's clock.
 func TestOwnerOnlyCardStaysPendingUntilSeenThenExpires(t *testing.T) {
-	oldRun := secretRunCardWait
-	oldHandoff := handoffCardWait
-	oldDefault := ownerCardDefaultSeenWait
-	oldMax := ownerCardMaxWait
-	secretRunCardWait = 180 * time.Millisecond
-	handoffCardWait = 180 * time.Millisecond
-	ownerCardDefaultSeenWait = 180 * time.Millisecond
-	ownerCardMaxWait = 2 * time.Second
-	t.Cleanup(func() {
-		secretRunCardWait = oldRun
-		handoffCardWait = oldHandoff
-		ownerCardDefaultSeenWait = oldDefault
-		ownerCardMaxWait = oldMax
-	})
+	shorten(t, &secretRunCardWait, 180*time.Millisecond, 10*time.Minute)
+	shorten(t, &handoffCardWait, 180*time.Millisecond, 10*time.Minute)
+	shorten(t, &ownerCardDefaultSeenWait, 180*time.Millisecond, 10*time.Minute)
+	shorten(t, &ownerCardMaxWait, 2*time.Second, 24*time.Hour)
 
 	cases := []struct {
 		name string
@@ -65,8 +59,7 @@ func TestOwnerOnlyCardStaysPendingUntilSeenThenExpires(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			ft := newFleetTestNoStore(t)
+		runFleetBubble(t, tc.name, func(t *testing.T, ft *fleetTest) {
 			done := make(chan proto.Resolution, 1)
 			go func() {
 				r, err := ft.s.waitInteraction(context.Background(), tc.ix)
@@ -103,7 +96,7 @@ func TestOwnerOnlyCardStaysPendingUntilSeenThenExpires(t *testing.T) {
 					t.Fatalf("POST /seen = %d %s", rec.Code, rec.Body)
 				}
 			case "event":
-				raw, _ := json.Marshal(assistantwire.FleetInteractionSeen{InteractionID: tc.ix.ID})
+				raw, _ := json.Marshal(assistantwire.FleetInteractionSeen{InteractionID: wireids.InteractionID(tc.ix.ID)})
 				if !ft.s.FleetEvent(context.Background(), assistantwire.EventInteractionSeen, raw) {
 					t.Fatal("FleetEvent(EventInteractionSeen) not handled")
 				}
@@ -142,14 +135,8 @@ func TestOwnerOnlyCardStaysPendingUntilSeenThenExpires(t *testing.T) {
 // Even if never viewed, an owner-only timed card expires once it hits ownerCardMaxWait so it
 // cannot linger forever.
 func TestOwnerOnlyCardExpiresAtMaxWaitWhenNeverSeen(t *testing.T) {
-	oldRun := secretRunCardWait
-	oldMax := ownerCardMaxWait
-	secretRunCardWait = 10 * time.Minute
-	ownerCardMaxWait = 150 * time.Millisecond
-	t.Cleanup(func() {
-		secretRunCardWait = oldRun
-		ownerCardMaxWait = oldMax
-	})
+	shorten(t, &secretRunCardWait, 10*time.Minute, 10*time.Minute)
+	shorten(t, &ownerCardMaxWait, 150*time.Millisecond, 24*time.Hour)
 
 	ft := newFleetTestNoStore(t)
 	ix := proto.Interaction{

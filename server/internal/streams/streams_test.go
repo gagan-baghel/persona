@@ -21,8 +21,7 @@ func pair(t *testing.T) (hub, node *Mux, hubPeer *rpc.Peer) {
 	return pairWith(t, nodeHooks{})
 }
 
-// nodeHooks watch the node's side of a pair: beforeOpen runs in a dial once it has connected, dialed once it has
-// answered, onEvent after the node's Mux took an event.
+// nodeHooks observes the node before Open, after dialing and after event dispatch.
 type nodeHooks struct {
 	beforeOpen, dialed func()
 	onEvent            func(event string, params json.RawMessage)
@@ -32,9 +31,8 @@ type nodeHooks struct {
 func pairWith(t *testing.T, hooks nodeHooks) (hub, node *Mux, hubPeer *rpc.Peer) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	a2bR, a2bW := io.Pipe()
-	b2aR, b2aW := io.Pipe()
-	hp, np := rpc.New("h", a2bW), rpc.New("n", b2aW)
+	hubConn, nodeConn := net.Pipe()
+	hp, np := rpc.New("h", hubConn), rpc.New("n", nodeConn)
 	hub, node = New(hp.Notify), New(np.Notify)
 	hp.OnEvent = func(e string, p json.RawMessage) { hub.Event(e, p) }
 	np.OnEvent = func(e string, p json.RawMessage) {
@@ -69,13 +67,12 @@ func pairWith(t *testing.T, hooks nodeHooks) (hub, node *Mux, hubPeer *rpc.Peer)
 		return map[string]any{}, nil
 	}
 	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); _ = hp.Serve(ctx, b2aR) }()
-	go func() { defer wg.Done(); _ = np.Serve(ctx, a2bR) }()
+	wg.Go(func() { _ = hp.Serve(ctx, hubConn) })
+	wg.Go(func() { _ = np.Serve(ctx, nodeConn) })
 	t.Cleanup(func() {
 		cancel()
-		a2bW.Close()
-		b2aW.Close()
+		hubConn.Close()
+		nodeConn.Close()
 		wg.Wait()
 		hub.CloseAll()
 		node.CloseAll()
@@ -86,26 +83,27 @@ func pairWith(t *testing.T, hooks nodeHooks) (hub, node *Mux, hubPeer *rpc.Peer)
 // dial is the hub's side: a stream to addr on the node, as a net.Conn the test reads and writes.
 func dial(t *testing.T, hub *Mux, hp *rpc.Peer, id, addr string) net.Conn {
 	t.Helper()
-	if err := hub.Open(id); err != nil {
-		t.Fatal(err)
-	}
+	reserveRemote(t, hub, hp, id, addr)
+	mine, theirs := net.Pipe()
+	hub.Start(id, theirs)
+	return mine
+}
+
+func reserveRemote(t *testing.T, hub *Mux, hp *rpc.Peer, id, addr string) {
+	t.Helper()
+	requireNoError(t, hub.Open(id))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := hp.Call(ctx, "port.dial", map[string]any{"id": id, "addr": addr}, nil); err != nil {
 		hub.Abort(id, err)
 		t.Fatal(err)
 	}
-	mine, theirs := net.Pipe()
-	hub.Start(id, theirs)
-	return mine
 }
 
 func listen(t *testing.T, serve func(net.Conn)) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	t.Cleanup(func() { ln.Close() })
 	go func() {
 		for {
@@ -175,12 +173,9 @@ func TestStreamWindowHoldsTheSender(t *testing.T) {
 	})
 	conn := dial(t, hub, hp, "s1", addr)
 	defer conn.Close()
-	// Nobody reads conn: the hub's side takes one write into the pipe and acknowledges nothing more, so the node
-	// sends a window's worth and stops reading (the server's writes then time out in the kernel's buffers).
+	// With the hub reader stalled, the node must stop at its credit window.
 	<-wrote
-	node.mu.Lock()
-	s := node.streams["s1"]
-	node.mu.Unlock()
+	s := node.lookup("s1")
 	if s == nil {
 		t.Fatal("the stream ended")
 	}
@@ -195,9 +190,7 @@ func TestStreamWindowHoldsTheSender(t *testing.T) {
 // Asking for a stream that cannot be dialed ends it on both sides.
 func TestStreamDialFailure(t *testing.T) {
 	hub, node, hp := pair(t)
-	if err := hub.Open("s1"); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, hub.Open("s1"))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := hp.Call(ctx, "port.dial", map[string]any{"id": "s1", "addr": "127.0.0.1:1"}, nil); err == nil {
@@ -232,5 +225,24 @@ func waitFor(t *testing.T, ok func() bool, what string) {
 			t.Fatal(what)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func requireNoError(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func receiveWithin[T any](t *testing.T, ch <-chan T, timeout time.Duration, failure string) T {
+	t.Helper()
+	select {
+	case value := <-ch:
+		return value
+	case <-time.After(timeout):
+		t.Fatal(failure)
+		var zero T
+		return zero
 	}
 }

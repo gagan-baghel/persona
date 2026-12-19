@@ -11,7 +11,7 @@ import { connect, refreshAssistant, refreshTodos, reset } from "../lib/store";
 import { loadTodoProjects, useTodoProjects } from "../lib/todo-projects";
 import type { Todo } from "../lib/todos";
 import type { Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 import { installedMailbox, preloadMailbox } from "../test/installed-mailbox";
 import { MailBody } from "./inbox/InboxBodies";
 
@@ -313,11 +313,10 @@ describe("Sidebar lazy loading, section concurrency cap, and route-switch safety
       return null;
     }
 
-    // 1. Cold start on `/`: 250ms fallback timer coalesces with overlapping passive reads in the same pre-hello boundary.
+    // 1. Cold start on `/`: passive reads share the startup reads while the socket connects.
     await act(async () => {
       connect();
       root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
-      await vi.advanceTimersByTimeAsync(250);
       void refreshTodos({ coalesce: true });
       void refreshAssistant({ coalesce: true }).catch(() => {});
       await vi.advanceTimersByTimeAsync(0);

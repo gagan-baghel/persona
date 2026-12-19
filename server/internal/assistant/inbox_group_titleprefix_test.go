@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -39,9 +41,9 @@ func TestInboxGroupFallbackTitleDropsTheConversationPrefix(t *testing.T) {
 			h.collectInbox(context.Background(), roundPoll)
 			h.waitGrouping()
 
-			fresh := h.inbox.items["examplechat:chat:C1#m2"]
+			fresh := h.Service.inbox.items["examplechat:chat:C1#m2"]
 			if fresh == nil {
-				t.Fatalf("the fallback opened no event: %v", h.inbox.items)
+				t.Fatalf("the fallback opened no event: %v", h.Service.inbox.items)
 			}
 			if fresh.Title != tc.want {
 				t.Fatalf("title %q, want %q (event %+v)", fresh.Title, tc.want, fresh)
@@ -66,7 +68,7 @@ func TestInboxGroupFallbackTitleWithoutItsOwnTitle(t *testing.T) {
 	h.collectInbox(context.Background(), roundPoll)
 	h.waitGrouping()
 
-	if fresh := h.inbox.items["examplechat:chat:C1#m2"]; fresh == nil || fresh.Title != "示例群：最新一句" ||
+	if fresh := h.Service.inbox.items["examplechat:chat:C1#m2"]; fresh == nil || fresh.Title != "示例群：最新一句" ||
 		fresh.Where != "示例群" || fresh.TitleBy != TitleByRules {
 		t.Fatalf("new event %+v", fresh)
 	}
@@ -83,7 +85,7 @@ func TestInboxGroupFallbackTitleKeptOnLaterWrites(t *testing.T) {
 	h := chatHub(t, g, nil)
 	h.collectInbox(context.Background(), roundPoll)
 	h.waitGrouping()
-	fresh := h.inbox.items["examplechat:chat:C1#m2"]
+	fresh := h.Service.inbox.items["examplechat:chat:C1#m2"]
 	if fresh == nil || fresh.Title != "周四评审改期" {
 		t.Fatalf("new event %+v", fresh)
 	}

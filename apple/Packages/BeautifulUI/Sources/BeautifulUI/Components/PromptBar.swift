@@ -408,7 +408,7 @@ public struct PromptBar: View {
     private var field: some View {
         let prompt = model.isListening ? theme.strings.listening : placeholder
         if let selection = options.selection {
-            TextField(prompt, text: draft, selection: selection, axis: .vertical)
+            TextField(prompt, text: draft, selection: selection.fitting(draft), axis: .vertical)
         } else {
             TextField(prompt, text: draft, axis: .vertical)
         }
@@ -769,6 +769,7 @@ public struct PromptBar: View {
     private func send() {
         guard canSend else { return }
         onSend?(model.text.trimmingCharacters(in: .whitespacesAndNewlines))
+        options.selection?.wrappedValue = nil
         setText("")
         model.attachments = []
         model.isSourceMenuOpen = false

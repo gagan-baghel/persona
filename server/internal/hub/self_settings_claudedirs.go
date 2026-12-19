@@ -20,8 +20,8 @@ func (h *Hub) blockedClaudeDirsSetting() selfSetting {
 		about: "per machine, Claude Code config directories (CLAUDE_CONFIG_DIR) whose sessions are kept out of Agents: " +
 			"not scanned, not remembered, their sessions not listed (for automations that run claude with a directory of " +
 			"their own). get lists each machine's directories and patterns",
-		value: `add: {"machine": machine id, "pattern": a path or glob starting with / or ~/ (~ is that machine's home), ` +
-			`e.g. "~/.automation/*"}; remove: "<machine id>:<pattern>"`,
+		value: `add: {"machine": machine id, "pattern": a path or glob starting with / or ~/ (~ is that machine's home) or, on Windows, ` +
+			`with a drive or share (C:\…, \\server\share\…), e.g. "~/.automation/*"}; remove: "<machine id>:<pattern>"`,
 		get: h.getBlockedClaudeDirs, add: h.addBlockedClaudeDir, remove: h.removeBlockedClaudeDir}
 }
 
@@ -61,7 +61,7 @@ func (h *Hub) addBlockedClaudeDir(ctx context.Context, v json.RawMessage) (*self
 	}
 	p := strings.TrimSuffix(strings.TrimSpace(a.Pattern), "/")
 	if len(proto.CleanClaudeDirPatterns([]string{p})) == 0 || !proto.ValidClaudeDirPattern(p) {
-		return nil, fmt.Errorf("bad pattern %q: a path or glob starting with / or ~/", a.Pattern)
+		return nil, fmt.Errorf("bad pattern %q: a path or glob starting with / or ~/ (on Windows also a drive or share: C:\\…, \\\\server\\share\\…)", a.Pattern)
 	}
 	now, err := m.readBlockedClaudeDirs(ctx)
 	if err != nil {
@@ -70,7 +70,7 @@ func (h *Hub) addBlockedClaudeDir(ctx context.Context, v json.RawMessage) (*self
 	if slices.Contains(now, p) {
 		return &selfChange{summary: p + " is already blocked on " + m.cfg.ID + "."}, nil
 	}
-	return &selfChange{summary: i18n.T(h.userLang(), "hub-self_settings_claudedirs.block", i18n.Args{"machine": m.name(), "path": p}),
+	return &selfChange{summary: i18n.T(h.userLang(), "hub-self_settings_claudedirs.block", i18n.Args{"machine": m.settingComputerName(), "path": p}),
 		apply: func(ctx context.Context, _ map[string]string) (string, error) {
 			now, err := m.readBlockedClaudeDirs(ctx)
 			if err != nil {
@@ -100,7 +100,7 @@ func (h *Hub) removeBlockedClaudeDir(ctx context.Context, id string) (*selfChang
 	if !slices.Contains(now, p) {
 		return nil, fmt.Errorf("%s is not blocked on %s (get lists the patterns)", p, m.cfg.ID)
 	}
-	return &selfChange{summary: i18n.T(h.userLang(), "hub-self_settings_claudedirs.unblock", i18n.Args{"machine": m.name(), "path": p}),
+	return &selfChange{summary: i18n.T(h.userLang(), "hub-self_settings_claudedirs.unblock", i18n.Args{"machine": m.settingComputerName(), "path": p}),
 		apply: func(ctx context.Context, _ map[string]string) (string, error) {
 			now, err := m.readBlockedClaudeDirs(ctx)
 			if err != nil {

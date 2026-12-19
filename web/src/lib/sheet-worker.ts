@@ -1,11 +1,12 @@
 import { t } from "../i18n";
 import type { Sheet } from "./sheets";
+import { DocumentPreviewLimit } from "./document-preview-limits";
 
 type SheetRequest = { name: string; text: string } | { bytes: ArrayBuffer };
-export type SheetReply = { sheets: Sheet[] } | { error: string };
+export type SheetReply<T = Sheet> = { sheets: T[] } | { error: string } | { limited: true };
 
 /** Parses a table file in a worker: workbook bytes or delimited text. */
-export function workerSheets(w: Worker, req: SheetRequest, signal: AbortSignal): Promise<Sheet[]> {
+export function workerSheets<T = Sheet>(w: Worker, req: SheetRequest, signal: AbortSignal): Promise<T[]> {
   return new Promise((resolve, reject) => {
     const abort = () => {
       done();
@@ -17,9 +18,10 @@ export function workerSheets(w: Worker, req: SheetRequest, signal: AbortSignal):
     };
     if (signal.aborted) return abort();
     signal.addEventListener("abort", abort);
-    w.onmessage = (e: MessageEvent<SheetReply>) => {
+    w.onmessage = (e: MessageEvent<SheetReply<T>>) => {
       done();
-      if ("error" in e.data) reject(new Error(e.data.error));
+      if ("limited" in e.data) reject(new DocumentPreviewLimit());
+      else if ("error" in e.data) reject(new Error(e.data.error));
       else resolve(e.data.sheets);
     };
     w.onerror = (e) => {

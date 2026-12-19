@@ -157,3 +157,63 @@ test("pinned sessions restrict the pinned hostname to exact https/wss origin and
   assert.equal(allowPinnedSessionRequest("not-a-url", pinned), false);
   assert.equal(allowPinnedSessionRequest("https://192.0.2.10:18662/", { origin: "not-a-url", fp: pin }), false);
 });
+
+test("trailing-dot FQDNs still enforce TLS pinning and same-host request restrictions", () => {
+  const { pem: certA, pin: pinA } = makeSelfSignedECert();
+  const { pem: certB } = makeSelfSignedECert();
+  const pin = { origin: "https://hub.example.com:18662", fp: pinA };
+
+  assert.equal(
+    verifyPinnedCertificate(
+      { hostname: "hub.example.com.", certificateData: certB, verificationResult: "OK" },
+      pin,
+    ),
+    -2,
+  );
+  assert.equal(
+    verifyPinnedCertificate(
+      { hostname: "hub.example.com.", certificateData: certA, verificationResult: "CERT_AUTHORITY_INVALID" },
+      pin,
+    ),
+    0,
+  );
+  assert.equal(
+    verifyPinnedCertificate(
+      { hostname: "hub.example.com", certificateData: certB, verificationResult: "OK" },
+      { origin: "https://hub.example.com.:18662", fp: pinA },
+    ),
+    -2,
+  );
+  assert.equal(allowPinnedSessionRequest("http://hub.example.com.:18662/", pin), false);
+  assert.equal(allowPinnedSessionRequest("https://hub.example.com.:8443/api", pin), false);
+  assert.equal(allowPinnedSessionRequest("https://hub.example.com.:18662/api", pin), true);
+});
+
+test("supplied HubPin with malformed fingerprint or dot-only origin fails closed", () => {
+  const { pem: certA, pin: pinA } = makeSelfSignedECert();
+
+  assert.equal(
+    verifyPinnedCertificate(
+      { hostname: "192.0.2.10", certificateData: certA, verificationResult: "OK" },
+      { origin: "https://192.0.2.10:18662", fp: "corrupted" },
+    ),
+    -2,
+  );
+  assert.equal(
+    verifyPinnedCertificate(
+      { hostname: "192.0.2.10", certificateData: certA, verificationResult: "OK" },
+      { origin: "https://192.0.2.10:18662", fp: "" },
+    ),
+    -2,
+  );
+  assert.equal(
+    verifyPinnedCertificate(
+      { hostname: "192.0.2.10", certificateData: certA, verificationResult: "OK" },
+      { origin: "https://./", fp: pinA },
+    ),
+    -2,
+  );
+  assert.equal(allowPinnedSessionRequest("https://192.0.2.10:18662/", { origin: "https://192.0.2.10:18662", fp: "corrupted" }), false);
+  assert.equal(allowPinnedSessionRequest("http://192.0.2.10:18662/", { origin: "https://192.0.2.10:18662", fp: "" }), false);
+  assert.equal(allowPinnedSessionRequest("https://192.0.2.10:18662/", { origin: "https://./", fp: pinA }), false);
+});

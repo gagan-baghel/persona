@@ -1,10 +1,18 @@
 package assistantwire
 
-import "encoding/json"
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+
+	"github.com/nwverse/persona/server/internal/wireids"
+)
 
 // trackRoutes are the assistant's tracks and track kinds (#13472, docs/assistant/health.md "Tracks and kinds"): only
 // a full-access client (the user in the app) creates or changes either.
 var trackRoutes = []string{
+	"DELETE /api/v1/assistant/spaces/{slug}/supervisor",
+	"PUT /api/v1/assistant/spaces/{slug}/supervisor",
 	"GET /api/v1/assistant/tracks",
 	"POST /api/v1/assistant/tracks",
 	"PUT /api/v1/assistant/tracks/{slug}",
@@ -22,6 +30,9 @@ const TrackKindSchema = 1
 // TrackKindConfig is what a track of a kind does, each field one of the options the assistant defines (a new option is
 // a code change; a new combination of options is a new kind, config only). Nothing branches on a kind's name.
 type TrackKindConfig struct {
+	Domain       string   `json:"domain,omitempty"`
+	Projects     []string `json:"projects,omitempty"`
+	SpacePrivacy bool     `json:"space_privacy,omitempty"`
 	// Schema is the config's version (TrackKindSchema).
 	Schema int `json:"schema"`
 	// Template is the instructions the track's conversations get: "assistant" (the main chat's), "space" (a short
@@ -57,6 +68,70 @@ type TrackKindConfig struct {
 	Channels []string `json:"channels"`
 	// Sidebar is where the apps list the track. A track may set its own icon.
 	Sidebar TrackSidebar `json:"sidebar"`
+	// WorkDirRoot is the relative subdirectory inside a space's directory where agents may run (default "work").
+	WorkDirRoot string `json:"workdir_root,omitempty"`
+	// Dispatch holds optional space-scoped defaults for agent dispatch resolution (SpaceDefault layer)
+	// and external adapter availability in registered domain spaces.
+	Dispatch *TrackDispatchDefaults `json:"dispatch,omitempty"`
+}
+
+// ExternalAdapterPolicy says whether agents in a space may be dispatched to external adapters. The zero value is unset,
+// which allows them, as before the setting existed. On the wire it stays the boolean allow_external_adapters that a
+// track's config_override carries and older builds read and write: true is ExternalAdaptersAllowed, false
+// ExternalAdaptersBlocked, absent or null unset.
+type ExternalAdapterPolicy string
+
+const (
+	ExternalAdaptersUnset   ExternalAdapterPolicy = ""
+	ExternalAdaptersAllowed ExternalAdapterPolicy = "allowed"
+	ExternalAdaptersBlocked ExternalAdapterPolicy = "blocked"
+)
+
+// Allows reports whether the policy lets agents use external adapters: unset and allowed do.
+func (p ExternalAdapterPolicy) Allows() bool { return p != ExternalAdaptersBlocked }
+
+// MarshalJSON writes the boolean older builds read (null when unset; a struct field omits it then).
+func (p ExternalAdapterPolicy) MarshalJSON() ([]byte, error) {
+	switch p {
+	case ExternalAdaptersAllowed:
+		return []byte("true"), nil
+	case ExternalAdaptersBlocked:
+		return []byte("false"), nil
+	case ExternalAdaptersUnset:
+		return []byte("null"), nil
+	}
+	return nil, fmt.Errorf("external adapter policy %q", string(p))
+}
+
+// UnmarshalJSON reads the boolean, or null for unset; anything else is refused, as the boolean field refused it.
+func (p *ExternalAdapterPolicy) UnmarshalJSON(b []byte) error {
+	switch string(bytes.TrimSpace(b)) {
+	case "true":
+		*p = ExternalAdaptersAllowed
+	case "false":
+		*p = ExternalAdaptersBlocked
+	case "null":
+		*p = ExternalAdaptersUnset
+	default:
+		return fmt.Errorf("allow_external_adapters: want true or false, got %s", b)
+	}
+	return nil
+}
+
+// TrackDispatchDefaults holds space-scoped defaults for agent dispatch resolution and external adapter policy.
+type TrackDispatchDefaults struct {
+	Machine          string                `json:"machine,omitempty"`
+	Pool             string                `json:"pool,omitempty"`
+	Workdir          string                `json:"workdir,omitempty"`
+	Host             string                `json:"host,omitempty"`
+	Runtime          string                `json:"runtime,omitempty"`
+	Channel          string                `json:"channel,omitempty"`
+	Launcher         string                `json:"launcher,omitempty"`
+	Model            string                `json:"model,omitempty"`
+	Effort           string                `json:"effort,omitempty"`
+	Speed            string                `json:"speed,omitempty"`
+	Capability       string                `json:"capability,omitempty"`
+	ExternalAdapters ExternalAdapterPolicy `json:"allow_external_adapters,omitempty"`
 }
 
 // TrackRhythm is one scheduled task a new track gets.
@@ -98,20 +173,42 @@ type TrackSidebar struct {
 	Icon  string `json:"icon,omitempty"`
 }
 
+type TrackSupervisorState string
+
+const TrackSupervisorActive TrackSupervisorState = "active"
+
+func (s TrackSupervisorState) Valid() bool { return s == TrackSupervisorActive }
+
+// TrackSupervisor is the current read-only assignment.
+type TrackSupervisor struct {
+	ConversationID wireids.ConversationID `json:"conversation_id"`
+	Name           string                 `json:"name"`
+	State          TrackSupervisorState   `json:"state"`
+}
+
+func ActiveTrackSupervisor(id, name string) *TrackSupervisor {
+	if id == "" {
+		return nil
+	}
+	return &TrackSupervisor{ConversationID: wireids.ConversationID(id), Name: name, State: TrackSupervisorActive}
+}
+
 // Track is one track as the user's apps see it: its kind and its effective config (the kind's, with what the track
 // sets).
 type Track struct {
-	Slug              string          `json:"slug"`
-	Kind              string          `json:"kind"`
-	Title             string          `json:"title"`
-	Icon              string          `json:"icon"`
-	Description       string          `json:"description"`
-	DefaultCategories []string        `json:"default_categories"`
-	Template          string          `json:"template"`
-	Config            TrackKindConfig `json:"config"`
-	Builtin           bool            `json:"builtin"`
-	Archived          bool            `json:"archived"`
-	Revision          int64           `json:"revision"`
+	Supervisor        *TrackSupervisor `json:"supervisor,omitempty"`
+	Slug              string           `json:"slug"`
+	Kind              string           `json:"kind"`
+	Title             string           `json:"title"`
+	Icon              string           `json:"icon"`
+	Description       string           `json:"description"`
+	DefaultCategories []string         `json:"default_categories"`
+	Template          string           `json:"template"`
+	Config            TrackKindConfig  `json:"config"`
+	Builtin           bool             `json:"builtin"`
+	Archived          bool             `json:"archived"`
+	Revision          int64            `json:"revision"`
+	DispatchEditable  bool             `json:"dispatch_editable,omitempty"`
 }
 
 // Tracks is GET /api/v1/assistant/tracks: every track, the built-in ones and archived ones included.

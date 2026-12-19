@@ -34,8 +34,7 @@ func TestParse(t *testing.T) {
 			t.Errorf("%q accepted", bad)
 		}
 	}
-	// No part of a password shows in the error, also when a '/', '?', '#' or bad escape in it makes url.Parse read part of it as
-	// the port, path, query or fragment; the error still names the proxy.
+	// Malformed URL delimiters must not expose credentials in the parser error.
 	for _, c := range []struct{ raw, secret string }{
 		{"socks5://user:s3cret@proxy.example:1", "s3cret"},
 		{"http://user:s3cret@proxy.example:1/x", "s3cret"},
@@ -55,74 +54,108 @@ func TestParse(t *testing.T) {
 	}
 }
 
-// With a proxy every request (http and https alike) goes to the proxy; without one it goes straight to the server,
-// even when the environment names a proxy.
-func TestHTTPClient(t *testing.T) {
-	var proxied atomic.Int32
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Host == "" { // not a proxy request: a node's port probe (GET /, node/ports.go) asks this server directly
+const testTimeout = 5 * time.Second
+const serviceURL = "http://service.example/origin"
+
+type proxyFixture struct {
+	proxy, origin   *httptest.Server
+	proxied, direct atomic.Int32
+}
+
+func newProxyFixture(t *testing.T) *proxyFixture {
+	t.Helper()
+	f := new(proxyFixture)
+	f.proxy = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Host == "" {
 			http.NotFound(w, r)
 			return
-		}
-		proxied.Add(1)
+		} // Ignore unrelated port probes.
+		f.proxied.Add(1)
 		if r.Method == http.MethodConnect {
-			w.WriteHeader(http.StatusForbidden) // enough to know the client came here; no tunnel needed
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		_, _ = io.WriteString(w, "via proxy "+r.URL.String())
+		io.WriteString(w, "via proxy "+r.URL.String())
 	}))
-	t.Cleanup(proxy.Close)
-	var direct atomic.Int32
-	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/origin" { // only this test's request counts: a node's port probe (node/ports.go) asks GET /
+	f.origin = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/origin" {
 			http.NotFound(w, r)
 			return
 		}
-		direct.Add(1)
-		_, _ = io.WriteString(w, "direct")
+		f.direct.Add(1)
+		io.WriteString(w, "direct")
 	}))
-	t.Cleanup(origin.Close)
+	t.Cleanup(f.proxy.Close)
+	t.Cleanup(f.origin.Close)
+	return f
+}
 
-	u, err := Parse(proxy.URL)
-	if err != nil {
-		t.Fatal(err)
+// Redirect direct connections to the test origin while preserving the proxy route.
+func (f *proxyFixture) route(c *http.Client) *http.Client {
+	proxy, origin := f.proxy.Listener.Addr().String(), f.origin.Listener.Addr().String()
+	c.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != proxy {
+			addr = origin
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
 	}
-	c := HTTPClient(u, 5*time.Second)
-	resp, err := c.Get("http://github.example/login/device/code")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if string(body) != "via proxy http://github.example/login/device/code" {
-		t.Fatalf("http through the proxy: %q", body)
-	}
-	if _, err := c.Get("https://api.github.example/user"); err == nil {
-		t.Fatal("https got through a proxy that refuses CONNECT")
-	}
-	if proxied.Load() != 2 || direct.Load() != 0 {
-		t.Fatalf("proxied %d, direct %d", proxied.Load(), direct.Load())
-	}
+	return c
+}
 
-	t.Setenv("HTTP_PROXY", proxy.URL)
-	t.Setenv("HTTPS_PROXY", proxy.URL)
-	t.Setenv("NO_PROXY", "")
-	c = HTTPClient(nil, 5*time.Second)
-	resp, err = c.Get(origin.URL + "/origin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ = io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if string(body) != "direct" || proxied.Load() != 2 || direct.Load() != 1 {
-		t.Fatalf("no proxy: %q, proxied %d, direct %d", body, proxied.Load(), direct.Load())
-	}
-	if c.Timeout != 5*time.Second {
-		t.Fatalf("timeout %v", c.Timeout)
+func (f *proxyFixture) counts(t *testing.T, proxied, direct int32) {
+	t.Helper()
+	if f.proxied.Load() != proxied || f.direct.Load() != direct {
+		t.Fatalf("requests via proxy/direct = %d/%d, want %d/%d", f.proxied.Load(), f.direct.Load(), proxied, direct)
 	}
 }
 
-// clearProxyEnv leaves the test with no proxy in its environment, whatever the machine running it has set.
+func (f *proxyFixture) get(t *testing.T, c *http.Client, url string, viaProxy bool, proxied, direct int32) {
+	t.Helper()
+	res, err := c.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(res.Body)
+	want := "direct"
+	if viaProxy {
+		want = "via proxy " + url
+	}
+	if err != nil || string(b) != want {
+		t.Fatalf("GET %s: %q, %v, want %q", url, b, err, want)
+	}
+	f.counts(t, proxied, direct)
+}
+
+func refusesConnect(t *testing.T, c *http.Client, url string) {
+	t.Helper()
+	if res, err := c.Get(url); err == nil {
+		res.Body.Close()
+		t.Fatal("HTTPS unexpectedly passed the proxy")
+	}
+}
+
+func setProxyEnv(t *testing.T, addr string) {
+	t.Helper()
+	t.Setenv("HTTP_PROXY", addr)
+	t.Setenv("HTTPS_PROXY", addr)
+}
+
+// setProxyVar sets a proxy variable's upper-case spelling (name, such as HTTPS_PROXY) to upper and its lower-case
+// spelling to lower. On Linux and macOS they are two variables, and the upper-case one wins unless it is empty. On
+// Windows, whose environment names are case-insensitive, they are one variable holding whichever was set last (#33175).
+// So the spelling that should win is set last: every OS ends up with the same effective value and expects the same proxy.
+func setProxyVar(t *testing.T, name, upper, lower string) {
+	t.Helper()
+	if upper == "" {
+		t.Setenv(name, "")
+		t.Setenv(strings.ToLower(name), lower)
+		return
+	}
+	t.Setenv(strings.ToLower(name), lower)
+	t.Setenv(name, upper)
+}
+
 func clearProxyEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "REQUEST_METHOD"} {
@@ -130,27 +163,114 @@ func clearProxyEnv(t *testing.T) {
 	}
 }
 
-// proxyAndOrigin are a proxy that counts what it is asked for and an origin that counts what reaches it directly.
-// through makes a client's direct connections land on the origin whatever host they name, so a test can use host
-// names only the proxy would know and still tell the two routes apart.
+func TestHTTPClient(t *testing.T) {
+	f := newProxyFixture(t)
+	u, err := Parse(f.proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := HTTPClient(u, testTimeout)
+	f.get(t, c, "http://github.example/login/device/code", true, 1, 0)
+	refusesConnect(t, c, "https://api.github.example/user")
+	f.counts(t, 2, 0)
+	setProxyEnv(t, f.proxy.URL)
+	t.Setenv("NO_PROXY", "")
+	direct := HTTPClient(nil, testTimeout)
+	f.get(t, direct, f.origin.URL+"/origin", false, 2, 1)
+	if direct.Timeout != testTimeout {
+		t.Fatal(direct.Timeout)
+	}
+}
+
+func TestEnvHTTPClient(t *testing.T) {
+	f := newProxyFixture(t)
+	clearProxyEnv(t)
+	client := func() *http.Client { return f.route(EnvHTTPClient(testTimeout)) }
+	before := client()
+	f.get(t, before, serviceURL, false, 0, 1)
+	if before.Timeout != testTimeout {
+		t.Fatal(before.Timeout)
+	}
+	setProxyEnv(t, f.proxy.URL)
+	c := client()
+	f.get(t, c, serviceURL, true, 1, 1)
+	refusesConnect(t, c, "https://service.example/origin")
+	f.counts(t, 2, 1)
+	f.get(t, before, serviceURL, false, 2, 2) // First snapshot survives environment changes.
+	t.Setenv("NO_PROXY", "service.example")
+	c = client()
+	f.get(t, c, serviceURL, false, 2, 3)
+	f.get(t, c, "http://other.example/origin", true, 3, 3)
+	t.Setenv("NO_PROXY", "")
+	setProxyVar(t, "HTTP_PROXY", f.proxy.URL, "http://lower-case.example:3128") // the upper-case spelling wins
+	f.get(t, client(), serviceURL, true, 4, 3)
+	setProxyVar(t, "HTTP_PROXY", "http://user:s3%zzcret@proxy.example:3128", "")
+	f.get(t, client(), serviceURL, false, 4, 4)
+}
+
+func TestEgressHTTPClient(t *testing.T) {
+	f := newProxyFixture(t)
+	trap := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Host == "" {
+			http.NotFound(w, r)
+			return
+		}
+		t.Errorf("unexpected environment proxy request %s %s", r.Method, r.URL)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(trap.Close)
+	clearProxyEnv(t)
+	for _, tc := range []struct {
+		name, env, explicit string
+		viaProxy            bool
+	}{
+		{"direct", "", "", false}, {"environment", f.proxy.URL, "", true}, {"explicit", trap.URL, f.proxy.URL, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setProxyEnv(t, tc.env)
+			c, err := (Egress{Proxy: tc.explicit}).HTTPClient(testTimeout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.explicit == "" {
+				c = f.route(c)
+			}
+			proxied, direct := f.proxied.Load(), f.direct.Load()
+			if tc.viaProxy {
+				proxied++
+			} else {
+				direct++
+			}
+			f.get(t, c, serviceURL, tc.viaProxy, proxied, direct)
+		})
+	}
+	setProxyEnv(t, trap.URL)
+	proxied, direct := f.proxied.Load(), f.direct.Load()
+	c, err := (Egress{Proxy: "socks5://user:s3cret@proxy.example:1080"}).HTTPClient(testTimeout)
+	if c != nil || err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Fatalf("malformed proxy: %v %v", c, err)
+	}
+	f.counts(t, proxied, direct)
+}
+
 func proxyAndOrigin(t *testing.T) (proxy *httptest.Server, proxied, direct *atomic.Int32, through func(*http.Client) *http.Client) {
 	t.Helper()
 	proxied, direct = new(atomic.Int32), new(atomic.Int32)
 	proxy = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Host == "" { // not a proxy request: a node's port probe (GET /, node/ports.go) asks this server directly
+		if r.URL.Host == "" {
 			http.NotFound(w, r)
 			return
 		}
 		proxied.Add(1)
 		if r.Method == http.MethodConnect {
-			w.WriteHeader(http.StatusForbidden) // enough to know the client came here; no tunnel needed
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		_, _ = io.WriteString(w, "via proxy "+r.URL.String())
 	}))
 	t.Cleanup(proxy.Close)
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/origin" { // only this test's requests count: a node's port probe (node/ports.go) asks GET /
+		if r.URL.Path != "/origin" {
 			http.NotFound(w, r)
 			return
 		}
@@ -171,7 +291,6 @@ func proxyAndOrigin(t *testing.T) (proxy *httptest.Server, proxied, direct *atom
 	return proxy, proxied, direct, through
 }
 
-// get is the body of a GET, "" when the request failed.
 func get(c *http.Client, url string) string {
 	resp, err := c.Get(url)
 	if err != nil {
@@ -180,108 +299,4 @@ func get(c *http.Client, url string) string {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	return string(body)
-}
-
-// EnvHTTPClient follows HTTP_PROXY, HTTPS_PROXY and NO_PROXY as they are when the client is made: direct with none
-// set, through the proxy for http and https alike once they name one, and direct again for a host NO_PROXY lists.
-func TestEnvHTTPClient(t *testing.T) {
-	proxy, proxied, direct, through := proxyAndOrigin(t)
-	clearProxyEnv(t)
-	before := through(EnvHTTPClient(5 * time.Second))
-	if got := get(before, "http://service.example/origin"); got != "direct" || proxied.Load() != 0 || direct.Load() != 1 {
-		t.Fatalf("no proxy in the environment: %q, proxied %d, direct %d", got, proxied.Load(), direct.Load())
-	}
-	if before.Timeout != 5*time.Second {
-		t.Fatalf("timeout %v", before.Timeout)
-	}
-
-	t.Setenv("HTTP_PROXY", proxy.URL)
-	t.Setenv("HTTPS_PROXY", proxy.URL)
-	c := through(EnvHTTPClient(5 * time.Second))
-	if got := get(c, "http://service.example/origin"); got != "via proxy http://service.example/origin" {
-		t.Fatalf("http through the environment's proxy: %q", got)
-	}
-	if _, err := c.Get("https://service.example/origin"); err == nil {
-		t.Fatal("https got through a proxy that refuses CONNECT")
-	}
-	if proxied.Load() != 2 || direct.Load() != 1 {
-		t.Fatalf("proxied %d, direct %d", proxied.Load(), direct.Load())
-	}
-	// The client made before the variables were set keeps what it read then.
-	if got := get(before, "http://service.example/origin"); got != "direct" || proxied.Load() != 2 {
-		t.Fatalf("a client made earlier: %q, proxied %d", got, proxied.Load())
-	}
-
-	t.Setenv("NO_PROXY", "service.example")
-	c = through(EnvHTTPClient(5 * time.Second))
-	if got := get(c, "http://service.example/origin"); got != "direct" {
-		t.Fatalf("a host NO_PROXY lists: %q", got)
-	}
-	if got := get(c, "http://other.example/origin"); got != "via proxy http://other.example/origin" {
-		t.Fatalf("a host NO_PROXY does not list: %q", got)
-	}
-	if proxied.Load() != 3 || direct.Load() != 3 {
-		t.Fatalf("proxied %d, direct %d", proxied.Load(), direct.Load())
-	}
-
-	// Both spellings set: upper case wins, as it does for http.ProxyFromEnvironment in the same process.
-	t.Setenv("NO_PROXY", "")
-	t.Setenv("http_proxy", "http://lower-case.example:3128")
-	if got := get(through(EnvHTTPClient(5*time.Second)), "http://service.example/origin"); got != "via proxy http://service.example/origin" {
-		t.Fatalf("HTTP_PROXY over http_proxy: %q", got)
-	}
-	// A value Go cannot read as a proxy is ignored, as in the rest of the process: the request goes direct.
-	t.Setenv("http_proxy", "")
-	t.Setenv("HTTP_PROXY", "http://user:s3%zzcret@proxy.example:3128")
-	if got := get(through(EnvHTTPClient(5*time.Second)), "http://service.example/origin"); got != "direct" {
-		t.Fatalf("an unreadable HTTP_PROXY: %q", got)
-	}
-}
-
-// An Egress with no proxy of its own follows the environment; one with a proxy uses it whatever the environment
-// says; a malformed one gives no client at all, with or without a proxy in the environment.
-func TestEgressHTTPClient(t *testing.T) {
-	proxy, proxied, direct, through := proxyAndOrigin(t)
-	trap := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Host == "" { // a node's port probe, as above
-			http.NotFound(w, r)
-			return
-		}
-		t.Errorf("went through the environment's proxy: %s %s", r.Method, r.URL)
-		w.WriteHeader(http.StatusBadGateway)
-	}))
-	t.Cleanup(trap.Close)
-
-	clearProxyEnv(t)
-	c, err := Egress{}.HTTPClient(5 * time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := get(through(c), "http://service.example/origin"); got != "direct" || proxied.Load() != 0 || direct.Load() != 1 {
-		t.Fatalf("no proxy anywhere: %q, proxied %d, direct %d", got, proxied.Load(), direct.Load())
-	}
-
-	t.Setenv("HTTP_PROXY", proxy.URL)
-	t.Setenv("HTTPS_PROXY", proxy.URL)
-	if c, err = (Egress{}).HTTPClient(5 * time.Second); err != nil {
-		t.Fatal(err)
-	}
-	if got := get(through(c), "http://service.example/origin"); got != "via proxy http://service.example/origin" || proxied.Load() != 1 {
-		t.Fatalf("the environment's proxy: %q, proxied %d", got, proxied.Load())
-	}
-
-	t.Setenv("HTTP_PROXY", trap.URL)
-	t.Setenv("HTTPS_PROXY", trap.URL)
-	if c, err = (Egress{Proxy: proxy.URL}).HTTPClient(5 * time.Second); err != nil {
-		t.Fatal(err)
-	}
-	if got := get(c, "http://service.example/origin"); got != "via proxy http://service.example/origin" || proxied.Load() != 2 {
-		t.Fatalf("its own proxy over the environment's: %q, proxied %d", got, proxied.Load())
-	}
-	if c, err = (Egress{Proxy: "socks5://user:s3cret@proxy.example:1080"}).HTTPClient(5 * time.Second); c != nil || err == nil || strings.Contains(err.Error(), "s3cret") {
-		t.Fatalf("a malformed proxy: %v %v", c, err)
-	}
-	if direct.Load() != 1 {
-		t.Fatalf("direct %d", direct.Load())
-	}
 }

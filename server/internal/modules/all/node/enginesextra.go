@@ -3,40 +3,43 @@
 package node
 
 import (
-	"context"
-
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/modules/engines-extra/rexcli"
+	"github.com/nwverse/persona/server/internal/modules/engines-extra/botmuxhost"
 	"github.com/nwverse/persona/server/internal/modules/engines-extra/rexhost"
-	"github.com/nwverse/persona/server/internal/modules/engines-extra/terncli"
 	"github.com/nwverse/persona/server/internal/modules/engines-extra/ternhost"
 	"github.com/nwverse/persona/server/internal/node/engineport"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The extra terminal engines module (Tern, Rex) on the node.
+// The extra terminal engines module (Tern, Rex, Feishu BotMux) on the node.
 func init() {
-	engineport.Provide("engines-extra", extraEnginesProvider{})
+	engineport.Provide("engines-extra",
+		engineport.NewDriver(host.Tern, ternhost.Open, ternhost.Probe),
+		engineport.NewDriver(host.Rex, rexhost.Open, rexhost.Probe),
+	)
+	// Go has no covariant return types, so the concrete *botmuxhost.Host is adapted to the strong
+	// engineport.BotmuxHost interface at the composition edge.
+	engineport.ProvideBotmux("engines-extra", botmuxService{})
 }
 
-type extraEnginesProvider struct{}
+// botmuxService adapts the moved botmuxhost package to engineport.Botmux. It is the only composition-edge type the
+// node core sees for the optional cluster.
+type botmuxService struct{}
 
-func (extraEnginesProvider) TernHost(logf func(format string, args ...any)) host.Host {
-	c := terncli.New()
-	c.SetLog(logf)
-	return ternhost.New(c)
+func (botmuxService) OpenHost(bin string, logf func(string, ...any)) engineport.BotmuxHost {
+	return botmuxhost.Open(bin, logf)
 }
 
-func (extraEnginesProvider) RexHost(logf func(format string, args ...any)) host.Host {
-	c := rexcli.New()
-	c.SetLog(logf)
-	return rexhost.New(c)
+func (botmuxService) FindBin() string { return botmuxhost.FindBin() }
+
+func (botmuxService) OwnerCandidates() proto.BotmuxOwnerCandidates {
+	return botmuxhost.OwnerCandidates()
 }
 
-func (extraEnginesProvider) ProbeTern(ctx context.Context) proto.Engine {
-	return ternhost.Probe(ctx, terncli.New())
+func (botmuxService) OwnerRefusalKind(err error) (string, bool) {
+	return botmuxhost.OwnerRefusalKind(err)
 }
 
-func (extraEnginesProvider) ProbeRex(ctx context.Context) proto.Engine {
-	return rexhost.Probe(ctx, rexcli.New())
+func (botmuxService) DaemonDown(err error) (string, string, bool) {
+	return botmuxhost.DaemonDown(err)
 }

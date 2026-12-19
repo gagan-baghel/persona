@@ -94,6 +94,110 @@ receipts that prove a previously saved link was removed. Compare the saved set b
 set when pruning stage history; otherwise the import itself makes every old stage PR look like an explicit demotion.
 Keep valid default-role delivery bindings and unrelated legacy stage PRs untouched.
 
+Core task link reads use the saved repository set directly (#19908). The legacy repository view can import stage
+history while reading, which changes the set's revision and is unsuitable for projecting links in a read-only view.
+
 A satisfied dependency is another delivery projection, not an immutable fact. If removing the merged-delivery evidence
 leaves the prerequisite open, revalidate it at the readiness boundary and reopen only eligible unfinished, unstarted
 dependents into a new epoch. Completed prerequisites and started or completed dependents keep their old round.
+
+## Write nothing a closure guard reads between verification and the closure (#30444)
+
+An accepted review verifies the delivery first, then closes under a guard that compares what it verified with what is
+persisted (#18538). The stage book is one settings row that each manager writes whole from memory. Any write of it in
+between, even one that only keeps an advisory field such as the task's check, puts this manager's copy over a change
+another writer made meanwhile. The guard then finds nothing changed, and the other change is lost. Keep such evidence
+in the review itself, or keep it before the verification starts.
+
+## A reported wait needs a durable wake
+
+A blocked report is a message, not a timer. Normalize a timed supervisor handoff into a date wait before testing
+whether the supervisor must act immediately. Keep the next action as the parking reason; do not turn a future
+observation readback into an immediate owner decision. Use the existing parking ledger and provider observers,
+including their restart guards and bounded reminders. An ambiguous clock or unbound event needs the supervisor to
+record evidence and a deadline rather than a guessed schedule.
+
+A reported deployment commit is observable only when its local environment, supported repository and full commit
+are unambiguous. Bind it to the existing serving-build observer; a generic blocked timeout or a build artifact
+is not proof that the serving hub contains that commit.
+
+A missed-start repair is a retrospective observation, not new work. If the current turn already reported a wait,
+repair its work receipt without clearing that declaration or its park. Test report → stopped transcript → settlement
+with a missing start → watch/due delivery, including both parking/recovery orders; calling only the backfill helper
+misses this race. Keep an older turn's wait distinguishable so actual new work still invalidates it.
+Retire an older round's review or park during that repair, while retaining the current declaration and any park
+already created from it; preserving every old supervision state would strand the newer wait.
+
+Do not apply new-park lead-time validation again to an accepted runtime deadline during delayed settlement or
+restart recovery. Preserve its instant and test both the last minute and an already expired deadline.
+A runtime owner wait must also reach the existing cardless supervisor handoff when its stopped-turn judgment
+never arrives; an external approval not observed by the system is not proof that the owner has not approved it.
+
+Before adding a provider observer, check whether its notification already enters the Inbox. Distinguish raw
+collector events, published connector feed, host Inbox rows, matched forwarding receipts and supervisor delivery.
+An exact external-wait object link can reuse the existing Inbox ledger; a notification is evidence to verify,
+not permission to resume a parked worker. Keep provider-specific filtering and identity mapping in its connector.
+
+A final `Status: blocked` is not the same as `report_to_supervisor(kind="blocked")`. Earlier progress metadata can
+mask a text-only stop, while cleanly stopped sessions intentionally skip generic silent-agent alarms. Recover an
+explicit stopped closeout into the existing durable wait/blocker paths; preserve its original deadline through
+restarts and retrospective start repair. For deployment waits, resolve a short head only from fresh task-bound
+repository facts, then use serving-build containment. A helper that has already stopped is not active work, but
+an unreachable, working or interactive helper is never assumed finished.
+
+Do not authorize a wait subscription from the closeout display projection: its waiting text is clipped. Use the bounded scheduling parser, retain negative conditions and competing commit references, and send an actionable reminder when the declaration exceeds its bound. A recovered wait belongs to the exact native stop, not a matching display summary.
+
+## Owner approval failure diagnostics
+
+Owner approval persists its ask before committing the reviewed task. The closure can refuse a changed delivery or
+verification round as well as fail on storage. Log the original closure error before restoring the ask; classify known
+guard failures before the storage wrapper at the HTTP boundary. Keep a failed approval retryable (422 for a guard,
+503 for unavailable storage), and test the database-backed route and restored ask rather than only a fake Agent reply.
+
+A deferred owner Pass may outlive the supervisor's delivery snapshot. Keep the delivery guard: a changed link set
+requires a fresh supervisor review, even if all new PRs are merged. Compare saved round times as instants with
+nanosecond precision; UTC string equality rejects equivalent offsets and fractional representations.
+
+Test Pass as the first request after a restart (#30850). A saved card can load before the in-memory task list. Read
+the task before deciding whether the card needs delivery verification. A missing host connection is not a failed
+save: leave the card open and tell the owner how to restore access. An inherited live gate can accept a confirmed
+merge with no applicable deployment target, never a failed lookup or an explicit verification commitment.
+
+## Queue receipts must preserve the admitted reminder
+
+A durable queue receipt is not delivery. When admitting a parked reminder advances the next reminder key,
+queue revalidation must still accept the latest admitted key for the same park and retain its resend number.
+Reject older reminders after a newer admission, and invalidate all of them when the park ends. Exercise the
+queue's final recheck after writing the admission receipt; checking signal generation alone misses this boundary.
+
+Report-time wait inference must use the same bounded scheduling parser as stopped-turn recovery, never the
+short display projection. Keep the complete bounded declaration for authority checks; if it was clipped, ask
+for clarification instead of subscribing. Only then byte-limit the display reason to its wire admission limit:
+a rune limit can exceed that limit in CJK text, and an ellipsis can add bytes even to an ASCII report.
+
+Stopped-turn recovery must keep the same byte limits as report admission even when it writes runtime state
+directly. Reserve the bytes of a deployment annotation before clipping its prose, then append the complete
+commit annotation; clipping the combined result can silently remove the observed SHA.
+
+A deployment wait reason is also a persisted observer binding. After byte clipping, reparse it and check that
+the authorized environment, repository and commit still round-trip. Reserve a complete wait-and-commit
+annotation when prose loses that binding; if the cut creates a partial repository token, retain only the
+authorized annotation. Display summaries and generic blocker reasons do not replace the typed observer.
+
+## Rejection facts and delivery receipts are separate (#21667)
+
+A rejected runtime report carrying a PR is not necessarily an association failure. Tag only explicit association
+failures with their exact PR, and recheck the delivery role before dispatch; keep time, provider and authorization
+errors as their original failures. Never infer an association condition from human-readable error text.
+
+A stable missing-delivery-PR watch event can acknowledge a confirmed dispatch even on a legacy assignment without
+supervisor acceptance authority. Clear its dedup reservation key only after delivery or durable queue admission;
+leave unconfirmed outbox reservations retryable across a manager restart.
+
+Keep retractable association/watch sources in separate outbox and fingerprint slots from ordinary blocked reports.
+Joining their prose first can either hide a still-current error when the association resolves, or retain an obsolete
+association alongside it. Restore older watch slots without treating an unconfirmed reservation as an ACK.
+
+A resolved association condition also retires a notice whose earlier send is in doubt: delivery uncertainty cannot
+make the resolved condition true again. Recheck before retrying a reporting notice, while retaining normal
+transcript reconciliation and the same retry identity when its association condition is still unresolved.

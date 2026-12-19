@@ -1,0 +1,8 @@
+{
+  "command_cut": "コマンドの先頭は表示されていません。以下は最後の数行です：",
+  "held_header": "確認待ち",
+  "held_title": "{from} からのメッセージを、コンピューターの Claude が保留しました",
+  "held_title_unknown": "コンピューターの Claude がメッセージを保留しました",
+  "held_deliver": "届ける",
+  "held_deny": "届けない"
+}

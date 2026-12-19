@@ -5,7 +5,7 @@
     <string name="chat_ultracode_quota_5h">5 小时 %1$s</string>
     <string name="chat_ultracode_quota_week">每周 %1$s</string>
     <string name="chat_ultracode_quota_age">已过期 · %1$s</string>
-    <string name="chat_ultracode_quota_warning">额度快用完了，开着 ultracode 会用得更快</string>
+    <string name="chat_ultracode_quota_warning">额度即将耗尽，开启 ultracode 会加快额度消耗</string>
     <!-- ultracode in the session info card (iOS Ultracode.stateWord); unknown is chat_modes_unknown -->
     <string name="chat_ultracode_info_on">开</string>
     <string name="chat_ultracode_info_off">关</string>

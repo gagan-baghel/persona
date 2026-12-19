@@ -1,0 +1,8 @@
+{
+  "title": "Take over Claude session",
+  "running": "Persona will stop Claude in its original terminal and reopen this session in a managed terminal. Any work still in progress will stop. Your saved conversation and settings will carry over.",
+  "stopped": "Persona will reopen this session in a managed terminal with its saved conversation and settings.",
+  "desktop": "You can keep this session in Claude Desktop and fork its saved conversation to continue in Persona.",
+  "unavailable": "Persona can’t safely take over this session. Fork its saved conversation to continue.",
+  "fork": "Fork session"
+}

@@ -48,7 +48,7 @@ class InboxStateLineReviewTest {
         show(record)
         val state = rule.onNodeWithText("需要你").fetchSemanticsNode().boundsInRoot
         val chat = rule.onNodeWithText("处理对话 ›").fetchSemanticsNode().boundsInRoot
-        val say = rule.onNodeWithText("说一句").fetchSemanticsNode().boundsInRoot
+        val say = rule.onNodeWithText("补充说明").fetchSemanticsNode().boundsInRoot
         // One row: the three share a band, and the order is state → processing chat → Say something.
         assertTrue("state and chat on one row: $state / $chat", state.top < chat.bottom && chat.top < state.bottom)
         assertTrue("chat and say on one row: $chat / $say", chat.top < say.bottom && say.top < chat.bottom)
@@ -62,7 +62,7 @@ class InboxStateLineReviewTest {
         show(record)
         rule.onNodeWithText("排队中，等 AI 看").assertExists()
         rule.onNodeWithText("AI 正在看").assertDoesNotExist()
-        rule.onNodeWithText("说一句").assertExists()
+        rule.onNodeWithText("补充说明").assertExists()
     }
 
     @Test fun aFailureKnownOnlyFromTheSharedWordOffersTheOneTapRetry() {
@@ -85,13 +85,13 @@ class InboxStateLineReviewTest {
         rule.onNodeWithText("先确认时间", substring = true).assertExists()
         rule.onNodeWithText("等你确认回复").assertExists()
         rule.onNodeWithText("处理对话 ›").assertExists()
-        rule.onNodeWithText("说一句").assertDoesNotExist()
+        rule.onNodeWithText("补充说明").assertDoesNotExist()
         rule.onNodeWithText("再试一次").assertDoesNotExist()
     }
 
     @Test fun aDoneItemHasNoStateRowEntry() {
         show(record("current", "Current", done = true))
-        rule.onNodeWithText("说一句").assertDoesNotExist()
+        rule.onNodeWithText("补充说明").assertDoesNotExist()
         rule.onNodeWithText("再试一次").assertDoesNotExist()
     }
 

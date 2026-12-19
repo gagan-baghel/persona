@@ -16,6 +16,8 @@ import persona.core.contracts.JsonCodec
 import persona.core.contracts.api.ChannelCatalogView
 import persona.core.contracts.api.ChannelConfig
 import persona.core.contracts.api.CombinationVerdict
+import persona.core.contracts.api.DiscoveredOptInUpdate
+import persona.core.contracts.api.DiscoveredToolsResponse
 import persona.core.contracts.api.ExecutionCatalog
 import persona.core.contracts.api.ExecutionChannelDelete
 import persona.core.contracts.api.ExecutionChannelMutation
@@ -96,6 +98,18 @@ class HttpExecutionConfig internal constructor(
     } catch (failure: HubFailure) {
         if (failure.status == 409) ExecutionChannelRollback.Conflict else throw failure
     }
+
+    override suspend fun discovered(machine: String?): DiscoveredToolsResponse? = try {
+        val url = urlBuilder("discovered").apply {
+            machine?.trim()?.takeIf(String::isNotEmpty)?.let { addQueryParameter("machine", it) }
+        }.build()
+        JsonCodec.decodeFromString(call(encodedPathAndQuery(url), "GET"))
+    } catch (failure: HubFailure) {
+        if (failure.status == 404) null else throw failure
+    }
+
+    override suspend fun saveDiscovered(update: DiscoveredOptInUpdate): DiscoveredToolsResponse =
+        JsonCodec.decodeFromString(call(encodedPathAndQuery(urlBuilder("discovered").build()), "PUT", update.toJson()))
 
     private suspend fun call(
         path: String,

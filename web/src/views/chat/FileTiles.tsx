@@ -4,13 +4,13 @@
 // typed) while it loads. A chunk that will not load is reported, and the slot's next mount asks again.
 import { useEffect, useState } from "react";
 import type { ComposerFile } from "../../lib/composer-files";
-import { reportBoundary } from "../../lib/error-reports";
+import { reportBoundary } from "../../lib/error-hook";
 import { lazyPage } from "../../lib/lazy-page";
 import { isChunkError } from "../PageBoundary";
 
 const FileTilesBody = lazyPage(() => import("./FileTilesBody").then((m) => m.FileTiles));
 
-export function FileTiles(props: { draftKey: string; files: ComposerFile[] }) {
+export function FileTiles(props: { draftKey: string; files: ComposerFile[]; onReselect?: (id: string) => void }) {
   const [ready, setReady] = useState(FileTilesBody.ready);
   const some = props.files.length > 0;
   useEffect(() => {

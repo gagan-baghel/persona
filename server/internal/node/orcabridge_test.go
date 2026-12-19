@@ -2,6 +2,7 @@ package node
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -9,138 +10,25 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/orcahost/orcaisotest"
 	"github.com/nwverse/persona/server/internal/orcart"
-	"github.com/nwverse/persona/server/internal/orcart/orcarttest"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-const (
-	orcaChatID   = "claude_0b0e9c8e_6f1a_4c3e_9d2b_4a5f6e7d8c9b"
-	orcaChatUUID = "0b0e9c8e-6f1a-4c3e-9d2b-4a5f6e7d8c9b"
-	// A Codex chat: Orca's session id and its Codex thread.
-	orcaCodexID     = "codex_1234abcd"
-	orcaCodexThread = "0199c5a2-1b2c-7d3e-8f40-5a6b7c8d9e0f"
-)
-
-// orcaChats is a fake Orca with one Claude chat and one Codex chat (and a terminal's agent, which the bridge leaves
-// alone), their history, options and pending requests as the test sets them, and the chat tabs.
-type orcaChats struct {
-	f        *orcarttest.Fake
-	mu       sync.Mutex
-	state    string
-	main     string // the main agent's own state when it differs from the row's ("": the row's)
-	requests string // the pending requests' JSON
-	claude   bool   // the Claude chat is listed in worktree.ps (it has had a turn)
-	codex    bool   // so is the Codex chat
-	provider string // the Claude chat's Claude session ("" before its first message)
-	tabs     []any  // chat tabs beyond the listed chats' (session.tabs.listAll)
-	journal  []any  // the Codex chat's journal rows
-}
-
-func newOrcaChats(t *testing.T) *orcaChats {
-	t.Helper()
-	o := &orcaChats{f: orcarttest.New(t), state: "done", requests: "[]", claude: true, codex: true, provider: orcaChatUUID}
-	o.trees()
-	o.f.Handle("agentSession.history", func(p map[string]any) any {
-		o.mu.Lock()
-		defer o.mu.Unlock()
-		page := map[string]any{"fence": 3, "working": false, "epoch": "ep-1", "items": []any{},
-			"liveCursor": map[string]any{"epoch": "ep-1", "sequence": 0}}
-		switch p["sessionId"] {
-		case orcaChatID:
-			if o.provider == "" {
-				return map[string]any{"ok": true, "page": page}
-			}
-			return map[string]any{"ok": true, "page": page, "providerSession": map[string]any{"key": "session_id", "id": o.provider}}
-		case orcaCodexID:
-			page["items"] = o.journal
-			page["liveCursor"] = map[string]any{"epoch": "ep-1", "sequence": len(o.journal) * 2}
-			return map[string]any{"ok": true, "page": page, "providerSession": map[string]any{"key": "session_id", "id": orcaCodexThread}}
-		}
-		return orcarttest.Fail{Code: "agent_session_identity_required"}
-	})
-	o.f.Handle("agentSession.options", func(map[string]any) any {
-		return map[string]any{"current": map[string]any{"permissionMode": "accept-edits", "effort": "high", "model": "opus"}}
-	})
-	o.f.Handle("agentSession.currentRequests", func(p map[string]any) any {
-		o.mu.Lock()
-		defer o.mu.Unlock()
-		marker := map[string]any{"version": "v1"}
-		if p["version"] != "v1" {
-			return map[string]any{"marker": marker, "json": "", "nextCursor": 0, "restart": true}
-		}
-		return map[string]any{"marker": marker, "json": o.requests, "nextCursor": nil}
-	})
-	o.f.Handle("session.tabs.listAll", func(map[string]any) any {
-		o.mu.Lock()
-		defer o.mu.Unlock()
-		return map[string]any{"snapshots": []any{map[string]any{"worktree": "repo::/w/app", "tabs": o.tabs}}}
-	})
-	for _, m := range []string{"agentSession.send", "agentSession.cancel", "agentSession.setOption",
-		"agentSession.respondToApproval", "agentSession.respondToQuestion"} {
-		o.f.Handle(m, func(map[string]any) any { return map[string]any{"ok": true, "value": map[string]any{}} })
-	}
-	o.f.Handle("agentSession.reveal", func(p map[string]any) any {
-		return map[string]any{"ok": true, "sessionId": p["sessionId"], "workspaceId": "repo::/w/app", "agent": "claude", "readable": true}
-	})
-	return o
-}
-
-func (o *orcaChats) trees() {
-	o.mu.Lock()
-	state, main, claude, codex := o.state, o.main, o.claude, o.codex
-	o.mu.Unlock()
-	if main == "" {
-		main = state
-	}
-	agents := []any{}
-	if claude {
-		agents = append(agents, map[string]any{"paneKey": "structured-agent-session-" + orcaChatID + ":aa", "agentType": "claude",
-			"state": state, "mainAgent": map[string]any{"state": main}, "conversationName": "Refactor the parser",
-			"lastAssistantMessage": "Done: tests pass.", "updatedAt": 1793850000000})
-	}
-	if codex {
-		agents = append(agents, map[string]any{"paneKey": "structured-agent-session-" + orcaCodexID + ":bb", "agentType": "codex",
-			"state": "done", "conversationName": "Fix the build", "updatedAt": 1793850001000})
-	}
-	agents = append(agents, map[string]any{"paneKey": "tab-1:leaf-1", "agentType": "claude", "state": "done"})
-	o.f.SetWorktrees(map[string]any{"worktreeId": "repo::/w/app", "path": "/w/app", "branch": "refs/heads/feat",
-		"hostId": "local", "parentWorktreeId": "repo::/w/main", "agents": agents})
-}
-
-func (o *orcaChats) set(state, requests string) {
-	o.mu.Lock()
-	o.state, o.requests = state, requests
-	o.mu.Unlock()
-	o.trees()
-}
-
-// with changes the fake's chats under its lock, then lists them again.
-func (o *orcaChats) with(change func(o *orcaChats)) {
-	o.mu.Lock()
-	change(o)
-	o.mu.Unlock()
-	o.trees()
-}
-
-// writes are the params of the calls of method the fake got.
-func (o *orcaChats) writes(method string) []map[string]any { return o.f.Params(method) }
 
 // orcaBridgeNode is a node with a fake hub whose engine's bridge runs against the fake Orca.
-func orcaBridgeNode(t *testing.T) (*Node, *runtimeHub, *orcaChats) {
+func orcaBridgeNode(t *testing.T) (*Node, *runtimeHub, *orcaisotest.Chats) {
 	t.Helper()
-	o := newOrcaChats(t)
+	o := orcaisotest.NewChats(t)
 	n, hub := orcaBridgeNodeOn(t, o)
-	waitFor(t, "the chat listed", func() bool { _, ok := listed(t, n)[orcaChatUUID]; return ok })
+	waitFor(t, "the chat listed", func() bool { _, ok := listed(t, n)[orcaisotest.ChatUUID]; return ok })
 	return n, hub, o
 }
 
 // orcaBridgeNodeOn is a node whose bridge runs against o, with its book in book ("": in memory).
-func orcaBridgeNodeOn(t *testing.T, o *orcaChats) (*Node, *runtimeHub) {
+func orcaBridgeNodeOn(t *testing.T, o *orcaisotest.Chats) (*Node, *runtimeHub) {
 	t.Helper()
 	saved, savedPoll, savedTabs := orcaClient, orcaBridgePoll, orcaTabsPoll
-	orcaClient = func() *orcart.Client { return &orcart.Client{MetaPath: o.f.MetaPath} }
+	orcaClient = func() *orcart.Client { return &orcart.Client{MetaPath: o.Fake.MetaPath} }
 	orcaBridgePoll, orcaTabsPoll = 50*time.Millisecond, 50*time.Millisecond
 	n, hub := runtimeNode(t)
 	if n.runtimeHost == nil {
@@ -159,7 +47,7 @@ func orcaBridgeNodeOn(t *testing.T, o *orcaChats) (*Node, *runtimeHub) {
 // terminals are not the bridge's.
 func TestOrcaBridgeListsChats(t *testing.T) {
 	n, _, _ := orcaBridgeNode(t)
-	s := listed(t, n)[orcaChatUUID]
+	s := listed(t, n)[orcaisotest.ChatUUID]
 	if s.Title != "Refactor the parser" || s.Cwd != "/w/app" || s.SpaceID != "repo::/w/app" || s.SpaceName != "feat" ||
 		s.SpaceKind != proto.EngineOrca || s.ParentSpaceID != "repo::/w/main" || s.Status != proto.StatusDone || s.Agent != "claude" ||
 		s.Host != proto.EngineOrca {
@@ -170,7 +58,7 @@ func TestOrcaBridgeListsChats(t *testing.T) {
 		t.Fatalf("modes / capabilities %+v %+v", s.PermissionMode, s.Capabilities)
 	}
 	for id := range listed(t, n) {
-		if id == orcaChatID || id == "tab-1:leaf-1" {
+		if id == orcaisotest.ChatID || id == "tab-1:leaf-1" {
 			t.Errorf("listed %s", id)
 		}
 	}
@@ -180,47 +68,47 @@ func TestOrcaBridgeListsChats(t *testing.T) {
 // long enough to distinguish the delivery marker from a mention in ordinary text.
 func TestBridgeReportedBotmuxPreview(t *testing.T) {
 	const marker = "BOTMUX_NOTHING_TO_SEND"
-	for _, tc := range []struct {
-		name string
-		row  func(string) map[string]any
-	}{
-		{"Orca", func(reply string) map[string]any {
-			return orcaRow(orcaChat{agent: "claude", row: &orcart.AgentRow{LastAssistantMessage: reply}}, orcaBookEntry{Persona: orcaChatUUID}, &orcaHead{provider: orcaChatUUID})
-		}},
-		{"Cindy", func(reply string) map[string]any {
-			row, _ := mapCindySessionRow(cindyDBRow{ID: "sample", ListPreview: reply}, false, false, nil)
-			return row
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := &runtimeConn{}
-			for _, step := range []struct{ reply, want string }{
-				{marker + "\nBuild passed.", "Build passed."},
-				{marker + "\r\n" + marker, "Build passed."},
-				{"The literal " + marker + " is documented.", "The literal " + marker + " is documented."},
-			} {
-				raw, err := json.Marshal(tc.row(step.reply))
-				if err != nil {
-					t.Fatal(err)
-				}
-				var row proto.Session
-				if err := json.Unmarshal(raw, &row); err != nil {
-					t.Fatal(err)
-				}
-				h.sessions = normalizeRuntimeSessions(h, []proto.Session{row})
-				if got := h.sessions[0].LastText; got != step.want {
-					t.Fatalf("preview for %q: got %q, want %q", step.reply, got, step.want)
-				}
-			}
-		})
+	steps := []struct{ reply, want string }{
+		{marker + "\nBuild passed.", "Build passed."},
+		{marker + "\r\n" + marker, "Build passed."},
+		{"The literal " + marker + " is documented.", "The literal " + marker + " is documented."},
 	}
+	t.Run("Orca", func(t *testing.T) {
+		n, _, chats := orcaBridgeNode(t)
+		for index, step := range steps {
+			title := fmt.Sprintf("Step %d", index)
+			chats.With(func(chat *orcaisotest.Chats) { chat.Preview = step.reply; chat.Title = title })
+			waitFor(t, "the new chat preview", func() bool { return listed(t, n)[orcaisotest.ChatUUID].Title == title })
+			if got := listed(t, n)[orcaisotest.ChatUUID].LastText; got != step.want {
+				t.Fatalf("preview for %q: got %q, want %q", step.reply, got, step.want)
+			}
+		}
+	})
+	t.Run("Cindy", func(t *testing.T) {
+		h := &runtimeConn{}
+		for _, step := range steps {
+			result, _ := mapCindySessionRow(cindyDBRow{ID: "sample", ListPreview: step.reply}, false, false, nil)
+			raw, err := json.Marshal(result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var row proto.Session
+			if err := json.Unmarshal(raw, &row); err != nil {
+				t.Fatal(err)
+			}
+			h.sessions = normalizeRuntimeSessions(h, []proto.Session{row})
+			if got := h.sessions[0].LastText; got != step.want {
+				t.Fatalf("preview for %q: got %q, want %q", step.reply, got, step.want)
+			}
+		}
+	})
 }
 
 // Before the transcript is on disk the bridge answers session.items from Orca's journal with a page the hub can read:
 // history is a string (the journal's epoch; the hub's itemSpan), never a bool (#4886).
 func TestOrcaBridgeItemsBeforeTranscriptDecodeAsSpan(t *testing.T) {
 	n, _, _ := orcaBridgeNode(t)
-	raw, err := nodeCall(t, n, "session.items", map[string]any{"session_id": orcaChatUUID})
+	raw, err := nodeCall(t, n, "session.items", map[string]any{"session_id": orcaisotest.ChatUUID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,8 +130,8 @@ func TestOrcaBridgeItemsBeforeTranscriptDecodeAsSpan(t *testing.T) {
 // result, a warning; Orca's bookkeeping left out); a message goes to its Orca session.
 func TestOrcaBridgeCodexChat(t *testing.T) {
 	n, _, o := orcaBridgeNode(t)
-	o.with(func(o *orcaChats) {
-		o.journal = []any{
+	o.With(func(o *orcaisotest.Chats) {
+		o.Journal = []any{
 			map[string]any{"itemId": "u-1", "revision": 1, "sequence": 2, "observedAt": 1793850000100,
 				"body": map[string]any{"kind": "message", "role": "user", "blocks": []any{map[string]any{"type": "text", "text": "Fix the build"}}}},
 			map[string]any{"itemId": "r-1", "revision": 1, "sequence": 3, "observedAt": 1793850000200,
@@ -262,7 +150,7 @@ func TestOrcaBridgeCodexChat(t *testing.T) {
 		}
 	})
 	rows := listed(t, n)
-	s, ok := rows[orcaCodexID]
+	s, ok := rows[orcaisotest.CodexID]
 	if !ok {
 		t.Fatalf("no Codex chat among %v", orcaListedIDs(rows))
 	}
@@ -271,11 +159,11 @@ func TestOrcaBridgeCodexChat(t *testing.T) {
 		t.Fatalf("row %+v", s)
 	}
 	for id, r := range rows {
-		if r.SourceThreadID == orcaCodexThread || id == orcaCodexThread {
+		if r.SourceThreadID == orcaisotest.CodexThread || id == orcaisotest.CodexThread {
 			t.Errorf("the Codex thread listed again as %s (%s)", id, r.SourceKind)
 		}
 	}
-	raw, err := nodeCall(t, n, "session.items", map[string]any{"session_id": orcaCodexID})
+	raw, err := nodeCall(t, n, "session.items", map[string]any{"session_id": orcaisotest.CodexID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,15 +184,15 @@ func TestOrcaBridgeCodexChat(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") || page.History != "orca:ep-1" || page.ToSeq != 14 {
 		t.Fatalf("items\n%s\nhistory %q to_seq %d", strings.Join(got, "\n"), page.History, page.ToSeq)
 	}
-	if _, err := nodeCall(t, n, "session.send", map[string]any{"session_id": orcaCodexID, "text": "and the tests",
+	if _, err := nodeCall(t, n, "session.send", map[string]any{"session_id": orcaisotest.CodexID, "text": "and the tests",
 		"client_msg_id": "m-codex"}); err != nil {
 		t.Fatal(err)
 	}
-	sends := o.writes("agentSession.send")
-	if len(sends) != 1 || sends[0]["envelope"].(map[string]any)["sessionId"] != orcaCodexID {
+	sends := o.Fake.Params("agentSession.send")
+	if len(sends) != 1 || sends[0]["envelope"].(map[string]any)["sessionId"] != orcaisotest.CodexID {
 		t.Fatalf("sends %v", sends)
 	}
-	if bad := o.f.Invalid(); len(bad) > 0 {
+	if bad := o.Fake.Invalid(); len(bad) > 0 {
 		t.Fatalf("Orca's schema refused %v", bad)
 	}
 }
@@ -323,29 +211,29 @@ func orcaListedIDs[V any](m map[string]V) []string {
 // Orca's row: the chat keeps its id, and its content is from then on the Claude transcript, which the row names (the
 // node then names the Claude session among its aliases, runtimes.md "Runtimes that run Claude Code").
 func TestOrcaBridgeListsANewChatBeforeItsFirstMessage(t *testing.T) {
-	o := newOrcaChats(t)
-	o.with(func(o *orcaChats) {
-		o.claude, o.provider = false, ""
-		o.tabs = []any{map[string]any{"type": "agent-session", "id": "agent-session:" + orcaChatID, "title": "Claude Chat",
-			"sessionId": orcaChatID, "agent": "claude"}}
+	o := orcaisotest.NewChats(t)
+	o.With(func(o *orcaisotest.Chats) {
+		o.Claude, o.Provider = false, ""
+		o.Tabs = []any{map[string]any{"type": "agent-session", "id": "agent-session:" + orcaisotest.ChatID, "title": "Claude Chat",
+			"sessionId": orcaisotest.ChatID, "agent": "claude"}}
 	})
 	n, _ := orcaBridgeNodeOn(t, o)
-	waitFor(t, "the new chat listed", func() bool { _, ok := listed(t, n)[orcaChatID]; return ok })
-	s := listed(t, n)[orcaChatID]
+	waitFor(t, "the new chat listed", func() bool { _, ok := listed(t, n)[orcaisotest.ChatID]; return ok })
+	s := listed(t, n)[orcaisotest.ChatID]
 	if s.Title != "Claude Chat" || s.Status != proto.StatusIdle || s.Agent != "claude" || s.Host != proto.EngineOrca || !s.Capabilities.Send {
 		t.Fatalf("row %+v", s)
 	}
-	if _, err := nodeCall(t, n, "session.send", map[string]any{"session_id": orcaChatID, "text": "hello", "client_msg_id": "m-first"}); err != nil {
+	if _, err := nodeCall(t, n, "session.send", map[string]any{"session_id": orcaisotest.ChatID, "text": "hello", "client_msg_id": "m-first"}); err != nil {
 		t.Fatal(err)
 	}
-	sdkTranscript(t, n, orcaChatUUID, "Done: tests pass.")
-	o.with(func(o *orcaChats) { o.claude, o.provider = true, orcaChatUUID })
+	sdkTranscript(t, n, orcaisotest.ChatUUID, "Done: tests pass.")
+	o.With(func(o *orcaisotest.Chats) { o.Claude, o.Provider = true, orcaisotest.ChatUUID })
 	waitFor(t, "the row naming its transcript", func() bool {
 		freshOffline()
 		rows := listed(t, n)
-		s, ok := rows[orcaChatID]
-		_, twice := rows[orcaChatUUID]
-		return ok && !twice && s.Title == "Refactor the parser" && slices.Contains(s.Aliases(), orcaChatUUID)
+		s, ok := rows[orcaisotest.ChatID]
+		_, twice := rows[orcaisotest.ChatUUID]
+		return ok && !twice && s.Title == "Refactor the parser" && slices.Contains(s.Aliases(), orcaisotest.ChatUUID)
 	})
 }
 
@@ -357,38 +245,38 @@ func TestOrcaBridgeKeepsClosedChatsAcrossRestarts(t *testing.T) {
 	saved := orcaBookPath
 	orcaBookPath = func() string { return book }
 	t.Cleanup(func() { orcaBookPath = saved })
-	o := newOrcaChats(t)
+	o := orcaisotest.NewChats(t)
 	n, _ := orcaBridgeNodeOn(t, o)
-	waitFor(t, "the chat listed", func() bool { _, ok := listed(t, n)[orcaChatUUID]; return ok })
+	waitFor(t, "the chat listed", func() bool { _, ok := listed(t, n)[orcaisotest.ChatUUID]; return ok })
 	n.runtimeHost.setOrcaBridge(false) // the book is written when the bridge stops
-	o.with(func(o *orcaChats) { o.claude = false })
+	o.With(func(o *orcaisotest.Chats) { o.Claude = false })
 
 	n2, _ := orcaBridgeNodeOn(t, o) // the node again, after a restart: only the book knows the chat
 	waitFor(t, "the closed chat listed", func() bool {
-		s, ok := listed(t, n2)[orcaChatUUID]
+		s, ok := listed(t, n2)[orcaisotest.ChatUUID]
 		return ok && s.Status == proto.StatusOffline
 	})
-	s := listed(t, n2)[orcaChatUUID]
+	s := listed(t, n2)[orcaisotest.ChatUUID]
 	if s.Title != "Refactor the parser" || s.Host != proto.EngineOrca || s.SpaceID != "repo::/w/app" || !s.Capabilities.Send {
 		t.Fatalf("row %+v", s)
 	}
-	if _, err := nodeCall(t, n2, "session.send", map[string]any{"session_id": orcaChatUUID, "text": "go on", "client_msg_id": "m-2"}); err != nil {
+	if _, err := nodeCall(t, n2, "session.send", map[string]any{"session_id": orcaisotest.ChatUUID, "text": "go on", "client_msg_id": "m-2"}); err != nil {
 		t.Fatal(err)
 	}
-	reveals, sends := o.writes("agentSession.reveal"), o.writes("agentSession.send")
-	if len(reveals) != 1 || reveals[0]["sessionId"] != orcaChatID || len(sends) != 1 ||
-		sends[0]["envelope"].(map[string]any)["sessionId"] != orcaChatID {
+	reveals, sends := o.Fake.Params("agentSession.reveal"), o.Fake.Params("agentSession.send")
+	if len(reveals) != 1 || reveals[0]["sessionId"] != orcaisotest.ChatID || len(sends) != 1 ||
+		sends[0]["envelope"].(map[string]any)["sessionId"] != orcaisotest.ChatID {
 		t.Fatalf("reveals %v sends %v", reveals, sends)
 	}
-	if c := o.f.Count("terminal.create"); c != 0 {
+	if c := o.Fake.Count("terminal.create"); c != 0 {
 		t.Fatalf("%d terminals opened", c)
 	}
-	o.f.Reset()
-	if _, err := nodeCall(t, n2, "session.close", map[string]any{"session_id": orcaChatUUID}); err != nil {
+	o.Fake.Reset()
+	if _, err := nodeCall(t, n2, "session.close", map[string]any{"session_id": orcaisotest.ChatUUID}); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the closed chat off the list", func() bool { _, ok := listed(t, n2)[orcaChatUUID]; return !ok })
-	if c := o.f.Count("agentSession.close"); c != 0 {
+	waitFor(t, "the closed chat off the list", func() bool { _, ok := listed(t, n2)[orcaisotest.ChatUUID]; return !ok })
+	if c := o.Fake.Count("agentSession.close"); c != 0 {
 		t.Fatalf("closed in Orca %d times", c)
 	}
 }
@@ -397,25 +285,12 @@ func TestOrcaBridgeKeepsClosedChatsAcrossRestarts(t *testing.T) {
 // language; Orca's own words go with a refusal.
 func TestOrcaBridgeErrorsCarryReasons(t *testing.T) {
 	n, _, o := orcaBridgeNode(t)
-	o.f.Handle("agentSession.send", func(map[string]any) any {
+	o.Fake.Handle("agentSession.send", func(map[string]any) any {
 		return map[string]any{"ok": false, "refusal": map[string]any{"code": "agent_session_busy", "message": "The chat is busy."}}
 	})
-	_, err := nodeCall(t, n, "session.send", map[string]any{"session_id": orcaChatUUID, "text": "x", "client_msg_id": "m-r"})
+	_, err := nodeCall(t, n, "session.send", map[string]any{"session_id": orcaisotest.ChatUUID, "text": "x", "client_msg_id": "m-r"})
 	if err == nil || !strings.Contains(err.Error(), "The chat is busy.") {
 		t.Fatalf("refusal %v", err)
-	}
-	for _, tc := range []struct {
-		err          error
-		code, reason string
-	}{
-		{orcart.ErrNotRunning, "runtime_away", "orca_away"},
-		{&orcart.Error{Code: "agent_session_busy", Message: "busy"}, "refused", "orca_refused"},
-		{&orcart.Error{Code: "agent_session_operation_unknown"}, "unknown", "orca_unknown"},
-	} {
-		re, ok := orcaWriteErr(tc.err).(*rpc.Error)
-		if !ok || re.Code != tc.code || !strings.Contains(string(re.Data), `"reason":"`+tc.reason+`"`) {
-			t.Errorf("%v: %#v", tc.err, orcaWriteErr(tc.err))
-		}
 	}
 	_, err = nodeCall(t, n, "session.interrupt", map[string]any{"session_id": "5d2c7a10-3b4e-4f6a-8c9d-0e1f2a3b4c5d"})
 	if err == nil {
@@ -435,7 +310,7 @@ func TestOrcaBridgeDoesNotClaimOtherSessions(t *testing.T) {
 	if h != nil || known {
 		t.Fatalf("the bridge claimed %s", other)
 	}
-	if n.runtimes.ownerOf(orcaChatUUID) == nil {
+	if n.runtimes.ownerOf(orcaisotest.ChatUUID) == nil {
 		t.Fatal("the bridge's own chat lost its owner")
 	}
 }
@@ -445,51 +320,42 @@ func TestOrcaBridgeDoesNotClaimOtherSessions(t *testing.T) {
 func TestOrcaBridgeSendsInterruptsAndSetsModes(t *testing.T) {
 	n, _, o := orcaBridgeNode(t)
 	for range 2 {
-		if _, err := nodeCall(t, n, "session.send", map[string]any{"session_id": orcaChatUUID, "text": "run the tests",
+		if _, err := nodeCall(t, n, "session.send", map[string]any{"session_id": orcaisotest.ChatUUID, "text": "run the tests",
 			"client_msg_id": "m-1"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	sends := o.writes("agentSession.send")
+	sends := o.Fake.Params("agentSession.send")
 	if len(sends) != 1 { // the node sends a client_msg_id once (sendsafe.go)
 		t.Fatalf("%d sends", len(sends))
 	}
 	env := sends[0]["envelope"].(map[string]any)
 	body := sends[0]["body"].(map[string]any)
 	fields := map[string]any{"body": body, "delivery": "queue-if-active"}
-	fp, _ := orcart.Fingerprint("agentSession.send", orcaChatID, fields)
-	if env["sessionId"] != orcaChatID || env["expectedRuntimeFence"] != float64(3) || env["payloadFingerprint"] != fp {
+	fp, _ := orcart.Fingerprint("agentSession.send", orcaisotest.ChatID, fields)
+	if env["sessionId"] != orcaisotest.ChatID || env["expectedRuntimeFence"] != float64(3) || env["payloadFingerprint"] != fp {
 		b, _ := json.Marshal(sends)
 		t.Fatalf("sends %s", b)
 	}
-	// Sent again after all (a node that restarted, its log of sends gone): the same operation, which Orca replays.
-	b := newOrcaBridge(nil, nil, t.Logf)
-	if a1, a2 := b.write(orcaChatID, "k"), b.write(orcaChatID, "k"); a1.OperationID != a2.OperationID {
-		t.Errorf("operation ids %s / %s", a1.OperationID, a2.OperationID)
-	}
-	if b.write(orcaChatID, "").OperationID == b.write(orcaChatID, "").OperationID {
-		t.Error("unkeyed writes share an operation id")
-	}
-
-	if _, err := nodeCall(t, n, "session.interrupt", map[string]any{"session_id": orcaChatUUID}); err != nil {
+	if _, err := nodeCall(t, n, "session.interrupt", map[string]any{"session_id": orcaisotest.ChatUUID}); err != nil {
 		t.Fatal(err)
 	}
-	if len(o.writes("agentSession.cancel")) != 1 {
+	if len(o.Fake.Params("agentSession.cancel")) != 1 {
 		t.Error("no cancel")
 	}
-	if _, err := nodeCall(t, n, "session.modes", map[string]any{"session_id": orcaChatUUID,
+	if _, err := nodeCall(t, n, "session.modes", map[string]any{"session_id": orcaisotest.ChatUUID,
 		"permission_mode": proto.ModeBypass, "effort": "max"}); err != nil {
 		t.Fatal(err)
 	}
-	set := o.writes("agentSession.setOption")
+	set := o.Fake.Params("agentSession.setOption")
 	if len(set) != 2 || set[0]["key"] != "effort" || set[0]["value"] != "max" || set[1]["key"] != "permissionMode" ||
 		set[1]["value"] != "full-access" {
 		t.Fatalf("options %v", set)
 	}
-	if _, err := nodeCall(t, n, "session.modes", map[string]any{"session_id": orcaChatUUID, "permission_mode": "plan"}); err != nil {
+	if _, err := nodeCall(t, n, "session.modes", map[string]any{"session_id": orcaisotest.ChatUUID, "permission_mode": "plan"}); err != nil {
 		t.Fatal(err) // Orca's interaction mode (orcabridge_controls_test.go)
 	}
-	if set = o.writes("agentSession.setOption"); len(set) != 3 || set[2]["key"] != "interactionMode" || set[2]["value"] != "plan" {
+	if set = o.Fake.Params("agentSession.setOption"); len(set) != 3 || set[2]["key"] != "interactionMode" || set[2]["value"] != "plan" {
 		t.Fatalf("options %v", set)
 	}
 }
@@ -508,22 +374,22 @@ func TestOrcaBridgeApprovalCard(t *testing.T) {
 	hub.mu.Lock()
 	hub.resolve = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: &allow, Always: true} }
 	hub.mu.Unlock()
-	o.set("blocked", orcaApproval)
-	waitFor(t, "the answer in Orca", func() bool { return len(o.writes("agentSession.respondToApproval")) > 0 })
+	o.Set("blocked", orcaApproval)
+	waitFor(t, "the answer in Orca", func() bool { return len(o.Fake.Params("agentSession.respondToApproval")) > 0 })
 	hub.mu.Lock()
 	ix := hub.asked[0]
 	hub.mu.Unlock()
-	if ix.Kind != proto.IxPermission || ix.ToolName != "Bash" || ix.Summary != "rm -rf build" || ix.SessionID != orcaChatUUID ||
+	if ix.Kind != proto.IxPermission || ix.ToolName != "Bash" || ix.Summary != "rm -rf build" || ix.SessionID != orcaisotest.ChatUUID ||
 		ix.Agent != "" || !strings.Contains(string(ix.ToolInput), `"description":"Remove the build"`) {
 		t.Fatalf("card %+v", ix)
 	}
-	got := o.writes("agentSession.respondToApproval")[0]
+	got := o.Fake.Params("agentSession.respondToApproval")[0]
 	if got["optionId"] != "allowForSession" || got["itemId"] != "it-1" || got["expectedRevision"] != float64(2) {
 		t.Fatalf("answer %v", got)
 	}
-	o.set("working", "[]")
+	o.Set("working", "[]")
 	time.Sleep(200 * time.Millisecond)
-	if n := len(o.writes("agentSession.respondToApproval")); n != 1 {
+	if n := len(o.Fake.Params("agentSession.respondToApproval")); n != 1 {
 		t.Errorf("answered %d times", n)
 	}
 }
@@ -537,18 +403,16 @@ func TestOrcaBridgeSubagentApprovalCard(t *testing.T) {
 	hub.resolve = func(proto.Interaction) proto.Resolution { <-release; return proto.Resolution{Dismiss: true} }
 	hub.mu.Unlock()
 	defer close(release)
-	o.mu.Lock()
-	o.main = "working"
-	o.mu.Unlock()
-	o.set("blocked", strings.Replace(orcaApproval, `"revision":2,`, `"revision":2,"agentId":"sub-1",`, 1))
+	o.With(func(o *orcaisotest.Chats) { o.Main = "working" })
+	o.Set("blocked", strings.Replace(orcaApproval, `"revision":2,`, `"revision":2,"agentId":"sub-1",`, 1))
 	waitFor(t, "the subagent's card", func() bool { hub.mu.Lock(); defer hub.mu.Unlock(); return len(hub.asked) > 0 })
 	hub.mu.Lock()
 	ix := hub.asked[0]
 	hub.mu.Unlock()
-	if ix.AgentID != "sub-1" || ix.SessionID != orcaChatUUID || ix.Kind != proto.IxPermission {
+	if ix.AgentID != "sub-1" || ix.SessionID != orcaisotest.ChatUUID || ix.Kind != proto.IxPermission {
 		t.Fatalf("card %+v", ix)
 	}
-	if s := listed(t, n)[orcaChatUUID]; s.Status != proto.StatusBlocked {
+	if s := listed(t, n)[orcaisotest.ChatUUID]; s.Status != proto.StatusBlocked {
 		t.Fatalf("status %s, want blocked", s.Status)
 	}
 }
@@ -561,15 +425,15 @@ func TestOrcaBridgeWithdrawsAnsweredCards(t *testing.T) {
 	hub.resolve = func(proto.Interaction) proto.Resolution { <-release; return proto.Resolution{Dismiss: true} }
 	hub.mu.Unlock()
 	defer close(release)
-	o.set("blocked", orcaApproval)
+	o.Set("blocked", orcaApproval)
 	waitFor(t, "the card", func() bool { hub.mu.Lock(); defer hub.mu.Unlock(); return len(hub.asked) > 0 })
-	o.set("working", "[]") // answered on the computer
+	o.Set("working", "[]") // answered on the computer
 	waitFor(t, "the card withdrawn", func() bool {
 		hub.mu.Lock()
 		defer hub.mu.Unlock()
 		return len(hub.cancels) == 1 && hub.cancels[0] == hub.asked[0].ID
 	})
-	if n := len(o.writes("agentSession.respondToApproval")); n != 0 {
+	if n := len(o.Fake.Params("agentSession.respondToApproval")); n != 0 {
 		t.Errorf("answered %d times", n)
 	}
 }
@@ -583,17 +447,17 @@ func TestOrcaBridgeQuestionCard(t *testing.T) {
 		return proto.Resolution{Answers: map[string]string{"Which tests?": "Unit, E2E", "Where?": "staging-2"}}
 	}
 	hub.mu.Unlock()
-	o.set("blocked", `[{"itemId":"q-1","revision":1,"body":{"kind":"question","question":"Which tests?","options":[],
+	o.Set("blocked", `[{"itemId":"q-1","revision":1,"body":{"kind":"question","question":"Which tests?","options":[],
 "questions":[{"id":"qa","question":"Which tests?","multiSelect":true,"options":[{"id":"u","label":"Unit"},{"id":"e","label":"E2E"}]},
 {"id":"qb","question":"Where?","multiSelect":false,"options":[{"id":"s","label":"staging"}]}],"resolution":{"state":"pending"}}}]`)
-	waitFor(t, "the answer in Orca", func() bool { return len(o.writes("agentSession.respondToQuestion")) > 0 })
+	waitFor(t, "the answer in Orca", func() bool { return len(o.Fake.Params("agentSession.respondToQuestion")) > 0 })
 	hub.mu.Lock()
 	ix := hub.asked[0]
 	hub.mu.Unlock()
 	if ix.Kind != proto.IxQuestion || len(ix.Questions) != 2 || !ix.Questions[0].MultiSelect || ix.Questions[0].Options[1].Label != "E2E" {
 		t.Fatalf("card %+v", ix)
 	}
-	got, _ := json.Marshal(o.writes("agentSession.respondToQuestion")[0]["answers"])
+	got, _ := json.Marshal(o.Fake.Params("agentSession.respondToQuestion")[0]["answers"])
 	if want := `[{"optionIds":["u","e"],"questionId":"qa"},{"optionIds":[],"other":"staging-2","questionId":"qb"}]`; string(got) != want {
 		t.Fatalf("answers %s, want %s", got, want)
 	}
@@ -609,7 +473,7 @@ func TestOrcaBridgeOffersARefusedAnswerAgain(t *testing.T) {
 	hub.mu.Unlock()
 	var mu sync.Mutex
 	answers := 0
-	o.f.Handle("agentSession.respondToApproval", func(map[string]any) any {
+	o.Fake.Handle("agentSession.respondToApproval", func(map[string]any) any {
 		mu.Lock()
 		defer mu.Unlock()
 		if answers++; answers == 1 {
@@ -618,9 +482,9 @@ func TestOrcaBridgeOffersARefusedAnswerAgain(t *testing.T) {
 		}
 		return map[string]any{"ok": true, "value": map[string]any{}}
 	})
-	o.set("blocked", orcaApproval)
+	o.Set("blocked", orcaApproval)
 	waitFor(t, "the second card", func() bool { hub.mu.Lock(); defer hub.mu.Unlock(); return len(hub.asked) >= 2 })
-	waitFor(t, "the second answer in Orca", func() bool { return len(o.writes("agentSession.respondToApproval")) >= 2 })
+	waitFor(t, "the second answer in Orca", func() bool { return len(o.Fake.Params("agentSession.respondToApproval")) >= 2 })
 	hub.mu.Lock()
 	first, second := hub.asked[0], hub.asked[1]
 	hub.mu.Unlock()
@@ -628,10 +492,10 @@ func TestOrcaBridgeOffersARefusedAnswerAgain(t *testing.T) {
 		second.Kind != proto.IxPermission || second.ToolName != "Bash" {
 		t.Fatalf("cards %+v / %+v", first, second)
 	}
-	o.set("working", "[]")
-	polls := o.f.Count("worktree.ps")
-	waitFor(t, "a few more refreshes", func() bool { return o.f.Count("worktree.ps") >= polls+3 })
-	if n := len(o.writes("agentSession.respondToApproval")); n != 2 {
+	o.Set("working", "[]")
+	polls := o.Fake.Count("worktree.ps")
+	waitFor(t, "a few more refreshes", func() bool { return o.Fake.Count("worktree.ps") >= polls+3 })
+	if n := len(o.Fake.Params("agentSession.respondToApproval")); n != 2 {
 		t.Errorf("answered %d times", n)
 	}
 }
@@ -649,10 +513,10 @@ func TestOrcaBridgeKeepsEveryAnswer(t *testing.T) {
 	hub.mu.Lock()
 	hub.resolve = func(proto.Interaction) proto.Resolution { return proto.Resolution{Answers: answers} }
 	hub.mu.Unlock()
-	o.set("blocked", `[{"itemId":"q-5","revision":1,"body":{"kind":"question","question":"Question A?","options":[],"questions":[`+
+	o.Set("blocked", `[{"itemId":"q-5","revision":1,"body":{"kind":"question","question":"Question A?","options":[],"questions":[`+
 		strings.Join(qs, ",")+`],"resolution":{"state":"pending"}}}]`)
-	waitFor(t, "the answer in Orca", func() bool { return len(o.writes("agentSession.respondToQuestion")) > 0 })
-	got := o.writes("agentSession.respondToQuestion")[0]["answers"].([]any)
+	waitFor(t, "the answer in Orca", func() bool { return len(o.Fake.Params("agentSession.respondToQuestion")) > 0 })
+	got := o.Fake.Params("agentSession.respondToQuestion")[0]["answers"].([]any)
 	if len(got) != 5 {
 		t.Fatalf("%d answers: %v", len(got), got)
 	}
@@ -667,15 +531,15 @@ func TestOrcaPlanModeChoiceIsAudited(t *testing.T) {
 	}
 	hub.mu.Unlock()
 	plan := strings.Replace(orcaApproval, `"title":"Allow Bash?"`, `"title":"Approve plan?","subject":{"kind":"plan","text":"Inspect the project."}`, 1)
-	o.set("blocked", plan)
+	o.Set("blocked", plan)
 	waitFor(t, "the mode audit", func() bool { hub.mu.Lock(); defer hub.mu.Unlock(); return len(hub.modeSets) > 0 })
 	hub.mu.Lock()
 	events := append([]proto.ModeSetEvent(nil), hub.modeSets...)
 	hub.mu.Unlock()
-	if len(events) != 1 || events[0].SessionID != orcaChatUUID || events[0].From != "acceptEdits" || events[0].To != "bypassPermissions" || events[0].Actor.DeviceID != "d1" {
+	if len(events) != 1 || events[0].SessionID != orcaisotest.ChatUUID || events[0].From != "acceptEdits" || events[0].To != "bypassPermissions" || events[0].Actor.DeviceID != "d1" {
 		t.Fatalf("audit: %+v", events)
 	}
-	set := o.writes("agentSession.setOption")
+	set := o.Fake.Params("agentSession.setOption")
 	if len(set) != 1 || set[0]["value"] != "full-access" {
 		t.Fatalf("mode not applied: %+v", set)
 	}

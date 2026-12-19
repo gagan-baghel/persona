@@ -6,6 +6,7 @@ import { sessionTitle } from "./format";
 import { MANAGER_HEADER } from "./manager-choice";
 import { stateName } from "./state-labels";
 import type { Session } from "./types";
+import { spaceLabel } from "./space-name";
 
 export type HighlightsMode = "rules" | "ai" | (string & {});
 export type HighlightsGroupKind = "needs_you" | "focused" | "recent_quiet" | (string & {});
@@ -224,7 +225,7 @@ export function filterHighlightGroups(
         s.title,
         s.cwd,
         s.branch,
-        s.space_name,
+        spaceLabel(s),
         s.repo_root,
         s.todo?.title,
         it.reason_arg,

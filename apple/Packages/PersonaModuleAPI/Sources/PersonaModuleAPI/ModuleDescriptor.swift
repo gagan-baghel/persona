@@ -83,16 +83,19 @@ public struct ModuleDescriptor: Hashable, Sendable {
     public let feature: String?
     /// The slots the module registers into. Registering into a slot that is not listed here is refused.
     public let slots: Set<ModuleSlot>
+    /// The Settings and deep-link slots can present stored records while the hub has the module off.
+    public let keepsHistory: Bool
 
-    public init(id: ModuleID, feature: String? = nil, slots: Set<ModuleSlot>) {
+    public init(id: ModuleID, feature: String? = nil, slots: Set<ModuleSlot>, keepsHistory: Bool = false) {
         self.id = id
         self.feature = feature
         self.slots = slots
+        self.keepsHistory = keepsHistory
     }
 
     /// A module the hub can turn off: its feature is `module.<id>` (`HubModules`).
-    public init(id: ModuleID, hubGated: Bool, slots: Set<ModuleSlot>) {
-        self.init(id: id, feature: hubGated ? Self.hubFeature(for: id) : nil, slots: slots)
+    public init(id: ModuleID, hubGated: Bool, slots: Set<ModuleSlot>, keepsHistory: Bool = false) {
+        self.init(id: id, feature: hubGated ? Self.hubFeature(for: id) : nil, slots: slots, keepsHistory: keepsHistory)
     }
 
     /// The hub feature flag of module `id`: `module.<id>`.

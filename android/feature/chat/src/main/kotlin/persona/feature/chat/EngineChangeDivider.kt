@@ -19,17 +19,28 @@ import persona.core.domain.lines.ModelChanges
 @Composable
 internal fun EngineChangeDivider(change: EngineChange) {
     var reading by remember(change) { mutableStateOf(false) }
-    val from = engineMark(change.from).name
-    val to = engineMark(change.to).name
-    val badge = stringResource(if (change.resumed) R.string.chat_engine_switch_resumed else R.string.chat_engine_switch_summary)
+    val host = LocalCompactHandoffHost.current
+    val compact = change.compact.takeIf { host != null }
+    val from = compact?.fromTier?.takeIf(String::isNotBlank)?.let { stringResource(R.string.chat_source_label, it.removePrefix("@")) }
+        ?: engineMark(change.from).name
+    val to = compact?.toTier?.takeIf(String::isNotBlank)?.let { stringResource(R.string.chat_source_label, it.removePrefix("@")) }
+        ?: engineMark(change.to).name
+    val badge = stringResource(when {
+        compact != null -> R.string.chat_engine_switch_handoff_label
+        change.resumed -> R.string.chat_engine_switch_resumed
+        else -> R.string.chat_engine_switch_summary
+    })
     val label = listOfNotNull("$from → $to", change.model?.let(ModelChanges::replyModelName), badge).joinToString(" · ")
     val spoken = stringResource(R.string.chat_engine_switch_spoken, from, to, badge)
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         JModelChangeDivider(label, spoken)
-        if (change.handoff.isNotBlank()) {
+        if (change.handoff.isNotBlank() || compact != null) {
             JTextButton(stringResource(R.string.chat_engine_switch_view_handoff), onClick = { reading = true })
         }
     }
-    if (reading) FullTextReader(change.handoff, onDismiss = { reading = false },
-        title = stringResource(R.string.chat_engine_switch_handoff_title), plain = true)
+    if (reading) {
+        if (compact != null && host != null) CompactHandoffReader(change, compact, host, onDismiss = { reading = false })
+        else if (change.handoff.isNotBlank()) FullTextReader(change.handoff, onDismiss = { reading = false },
+            title = stringResource(R.string.chat_engine_switch_handoff_title), plain = true)
+    }
 }

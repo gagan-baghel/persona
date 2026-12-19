@@ -23,6 +23,7 @@
   "more_waits_other": "他 {count} 件",
   "background_subtasks": "バックグラウンドのサブタスクが実行中、モデル使用量を消費しています…",
   "retrying": "再試行中（{attempt}/{max}）・{reason}…",
+  "retrying_count": "再試行中（{n} 回目）・{reason}…",
   "every_minutes": "{count}分ごと",
   "every_hours": "{count}時間ごと",
   "hourly": "毎時",

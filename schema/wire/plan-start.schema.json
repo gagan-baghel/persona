@@ -22,8 +22,87 @@
         "start_authorization"
       ]
     },
+    "PlanOverlapCertainty": {
+      "description": "How certain the hub is that a planned task overlaps an existing task: confirmed (deterministic match safe to collapse automatically) or suspected (heuristic, LLM, or repository link match requiring owner review). Closed: an unknown value is treated conservatively as suspected and counted.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "confirmed",
+        "suspected"
+      ]
+    },
+    "PlanOverlapTodoState": {
+      "description": "Plain semantic state of an existing to-do referenced by an overlap: working, waiting, needs_you, or done. Closed: a newer value decodes as unknown and is counted.",
+      "type": "string",
+      "x-enum": "closed",
+      "x-unknown": "count",
+      "enum": [
+        "working",
+        "waiting",
+        "needs_you",
+        "done"
+      ]
+    },
+    "PlanTaskOverlap": {
+      "description": "One per-task overlap finding computed for an open TaskPlan.",
+      "type": "object",
+      "required": ["task_index", "certainty"],
+      "properties": {
+        "task_index": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Zero-based index of the task in the plan."
+        },
+        "certainty": {
+          "$ref": "#/$defs/PlanOverlapCertainty",
+          "description": "Overlap certainty level."
+        },
+        "todo_id": {
+          "type": "string",
+          "x-id": "TodoID",
+          "description": "Existing to-do that covers or overlaps this planned task."
+        },
+        "todo_title": {
+          "type": "string",
+          "description": "User-facing title of the existing to-do."
+        },
+        "todo_url": {
+          "type": "string",
+          "description": "Navigable relative or external URL to open the existing to-do."
+        },
+        "todo_state": {
+          "$ref": "#/$defs/PlanOverlapTodoState",
+          "description": "Current semantic state of the existing to-do."
+        }
+      }
+    },
+    "PlanTaskCoveredBy": {
+      "description": "Recorded coverage attribution stored on a settled PlanTask when skipped or auto-reconciled because an existing to-do already covers the work.",
+      "type": "object",
+      "required": ["todo_id"],
+      "properties": {
+        "todo_id": {
+          "type": "string",
+          "x-id": "TodoID",
+          "description": "Existing to-do covering this task."
+        },
+        "todo_title": {
+          "type": "string",
+          "description": "Title of the covering to-do at settlement time."
+        },
+        "todo_url": {
+          "type": "string",
+          "description": "Navigable URL of the covering to-do."
+        },
+        "auto": {
+          "type": "boolean",
+          "description": "True when reconciled automatically from confirmed coverage rather than skipped manually."
+        }
+      }
+    },
     "PlanStartView": {
-      "description": "Server-computed presentation of an open TaskPlan, carried as its optional start field. remember contains zero-based indexes of writable tasks not covered by tasks.trust, and is present only when reason is start_authorization. An empty or omitted remember offers no checkbox. Absence of the whole start field is the legacy-hub compatibility path.",
+      "description": "Server-computed presentation of an open TaskPlan, carried as its optional start field. remember contains zero-based indexes of writable tasks not covered by tasks.trust, and is present only when reason is start_authorization. An empty or omitted remember offers no checkbox. overlaps carries per-task overlap findings when any task matches or may duplicate existing work. Absence of the whole start field is the legacy-hub compatibility path.",
       "type": "object",
       "required": ["reason"],
       "properties": {
@@ -39,6 +118,13 @@
           },
           "uniqueItems": true,
           "description": "Zero-based task indexes for which Start These Directly can usefully remember a tasks.trust kind; omitted or empty when there are none."
+        },
+        "overlaps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanTaskOverlap"
+          },
+          "description": "Per-task overlap findings for this open plan; omitted or empty when none exist."
         }
       }
     }

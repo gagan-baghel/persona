@@ -107,7 +107,7 @@ try {
     await page.evaluate((dark) => document.documentElement.classList.toggle("dark", dark), scheme === "dark");
     assert.equal(await page.locator("vite-error-overlay").count(), 0);
     assert.equal(await registry.inputValue(), configured.registry_mirror);
-    assert.equal(await page.getByText("This hub is too old", { exact: false }).count(), 1);
+    assert.equal(await page.getByText("This Persona server is too old", { exact: false }).count(), 1);
     await registry.fill("https://registry.example.com/new-prefix");
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await page.getByText("Mirror settings saved.", { exact: true }).waitFor();

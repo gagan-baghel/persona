@@ -1,110 +1,114 @@
-// The composer's send history (issue #2434, after Moshi): ↑ / ↓ walk the messages sent from this conversation when the
-// box is empty or still shows one of them, Ctrl+R opens a search over the messages sent from any conversation. A hook
-// of its own, so Composer.tsx only forwards a key and tells it what was sent. Desktop only: a touch screen has no
-// Ctrl+R, and its arrows do not exist.
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+// Walk this conversation's sent messages with ↑ / ↓, or search all conversations with Ctrl+R (#2434).
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { hasFinePointer } from "../../lib/viewport";
 import { canRecall, opensSearch, readHistory, recallStep, recordSent } from "../../lib/send-history";
-import { splitSkillDraft } from "../../lib/skill-mentions";
-import { editorText, readInlineDraft } from "../../lib/inline-mentions";
+import type { InlineDocument } from "../../lib/inline-mentions";
 import type { InlineMentionInputHandle } from "./InlineMentionInput";
 
-export interface SendHistory {
-  /** The search panel is open. */
-  searching: boolean;
-  /** Offers a key of the text box; true: it was ours and is handled. */
-  onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => boolean;
-  /** A message went out. */
-  record: (text: string) => void;
-  /** A row of the search was chosen: it lands in the box (not sent). */
-  pick: (text: string) => void;
-  closeSearch: () => void;
+interface Recall {
+  key: string;
+  doc: InlineDocument;
+  text: string;
+  previous: string;
+  position: number;
+  count: number;
 }
 
-export function useSendHistory(o: {
+export function useSendHistory({ draftKey, draft, doc, editorText, replaceDraft, setCaret, input, disabled }: {
   draftKey: string;
   draft: string;
+  doc: InlineDocument;
   editorText: string;
-  setDraft: (text: string) => void;
+  replaceDraft: (text: string) => InlineDocument;
   setCaret: (at: number) => void;
   input: RefObject<InlineMentionInputHandle | null>;
   disabled?: boolean;
-}): SendHistory {
-  const { draftKey, draft, setDraft, setCaret, input, disabled } = o;
+}) {
   const [searching, setSearching] = useState(false);
-  // the history message the box shows now, and where it is in the list
-  const shown = useRef<{ index: number; text: string } | null>(null);
+  // Only this document instance is a recall. Editing back to the same words is still a draft.
+  const shown = useRef<Recall | null>(null);
+  const selectionFor = useRef<InlineDocument | null>(null);
+  const dismissedWithEscape = useRef(false);
+  const recall = shown.current?.key === draftKey && shown.current.doc === doc ? shown.current : null;
+
   useEffect(() => {
-    shown.current = null;
     setSearching(false);
+    dismissedWithEscape.current = false;
   }, [draftKey]);
 
-  const putCaretAtEnd = useCallback(
-    (text: string) => {
-      const length = editorText(readInlineDraft(splitSkillDraft(text).text)).length;
-      setCaret(length);
-      requestAnimationFrame(() => {
-        input.current?.focus();
-        input.current?.setSelectionRange(length, length);
-      });
-    },
-    [input, setCaret],
-  );
+  useLayoutEffect(() => {
+    if (selectionFor.current !== doc) return;
+    selectionFor.current = null;
+    const end = editorText.length;
+    input.current?.focus({ preventScroll: true });
+    input.current?.setSelectionRange(end, end);
+    setCaret(end);
+  }, [doc, editorText, input, setCaret]);
 
-  const onKeyDown = (e: React.KeyboardEvent<HTMLElement>): boolean => {
-    if (disabled || !hasFinePointer()) return false;
-    if (opensSearch(e)) {
-      e.preventDefault();
-      setSearching(true);
-      return true;
-    }
-    if ((e.key !== "ArrowUp" && e.key !== "ArrowDown") || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return false;
-    const dir = e.key === "ArrowUp" ? "up" : "down";
-    if (draft === "") shown.current = null;
-    const [start, end] = input.current?.selection() ?? [0, 0];
-    if (start !== end) return false;
-    const ok = canRecall({
-      draft,
-      shown: shown.current?.text ?? null,
-      dir,
-      firstLine: !o.editorText.slice(0, start).includes("\n"),
-      lastLine: !o.editorText.slice(end).includes("\n"),
-    });
-    if (!ok) return false;
-    const list = readHistory(draftKey);
-    const at = shown.current?.index ?? -1;
-    if (list.length === 0 || (at < 0 && dir === "down")) return false;
-    const next = recallStep(list.length, at, dir);
-    e.preventDefault();
-    if (next < 0) {
-      shown.current = null;
-      setDraft("");
-      setCaret(0);
-      return true;
-    }
-    const text = list[next].text;
-    shown.current = { index: next, text };
-    setDraft(text);
-    putCaretAtEnd(text);
-    return true;
+  const place = (text: string) => {
+    const next = replaceDraft(text);
+    selectionFor.current = next;
+    return next;
+  };
+  const show = (text: string, position: number, count: number) => {
+    shown.current = { key: draftKey, doc: place(text), text, previous: recall?.previous ?? draft, position, count };
+  };
+  const clear = () => {
+    if (!recall) return;
+    shown.current = null;
+    place(recall.previous);
   };
 
   return {
     searching,
-    onKeyDown,
-    record: (text) => {
-      shown.current = null;
-      recordSent(draftKey, text);
+    recall,
+    clear,
+    previousDraft: (value: InlineDocument) => shown.current?.doc === value ? shown.current.previous : undefined,
+    dismissOnEscape: (e: React.KeyboardEvent<HTMLElement>) => {
+      if (e.key !== "Escape") return false;
+      if (!e.repeat) dismissedWithEscape.current = false;
+      if (!recall && !dismissedWithEscape.current) return false;
+      // Holding the key used to dismiss a recall must not interrupt the running turn.
+      dismissedWithEscape.current = true;
+      e.preventDefault();
+      e.stopPropagation();
+      clear();
+      return true;
     },
-    pick: (text) => {
-      shown.current = null;
+    onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => {
+      if (disabled || !hasFinePointer()) return false;
+      if (opensSearch(e)) {
+        e.preventDefault();
+        setSearching(true);
+        return true;
+      }
+      if ((e.key !== "ArrowUp" && e.key !== "ArrowDown") || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return false;
+      const dir = e.key === "ArrowUp" ? "up" : "down";
+      const [start, end] = input.current?.selection() ?? [0, 0];
+      if (start !== end || !canRecall({
+        draft,
+        shown: recall?.count ? draft : null,
+        dir,
+        firstLine: !editorText.slice(0, start).includes("\n"),
+        lastLine: !editorText.slice(end).includes("\n"),
+      })) return false;
+      const list = readHistory(draftKey);
+      const at = recall ? list.findLastIndex((entry) => entry.text === recall.text) : -1;
+      if (!list.length || (at < 0 && dir === "down")) return false;
+      const next = recallStep(list.length, at, dir);
+      e.preventDefault();
+      if (next < 0) clear();
+      else show(list[next].text, list.length - next, list.length);
+      return true;
+    },
+    record: (text: string) => recordSent(draftKey, text),
+    pick: (text: string) => {
       setSearching(false);
-      setDraft(text);
-      putCaretAtEnd(text);
+      show(text, 0, 0);
     },
     closeSearch: () => {
       setSearching(false);
-      requestAnimationFrame(() => input.current?.focus());
+      requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
     },
   };
 }

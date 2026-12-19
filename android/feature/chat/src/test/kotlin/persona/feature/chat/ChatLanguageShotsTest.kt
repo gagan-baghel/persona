@@ -233,7 +233,7 @@ class ChatLanguageShotsTest {
         PlanTask("Write release notes", machine = "mac", cwd = "/w/shop", permission = "acceptEdits", why = "The release goes out today"),
         PlanTask("Check the crash report", machine = "mac", cwd = "/w/app", readonly = true),
     ), state = "open")
-    private fun feed(id: String, kind: String, ref: String? = null, body: JsonObject? = null) = FeedItem(id, "main", now.toString(), kind, ref, body)
+    private fun feed(id: String, kind: String, ref: String? = null, body: JsonObject? = null) = FeedItem(id, "main", now.toString(), kind, ref, body = body)
     private val feedItems = listOf(
         feed("f1", "plan", "plan1"),
         feed("f2", "task", "t1"),
@@ -334,8 +334,8 @@ class ChatLanguageShotsTest {
                             onToggle = {}, onFold = {}, folding = emptySet(), foldErrors = emptyMap(), onFullText = {},
                             style = ChatRenderStyle(compactToolSummary = true))
                         feedItems.forEach { AssistantExtraLine(AssistantExtra.Feed(it), host) }
-                        AssistantTrays(host, remember { AssistantTrayState() }, host.pending, emptyList(), emptyList(),
-                            { AssistantTrayTokens.maximumHeight }, busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {}, onSchedule = {})
+                        AssistantTrays(host, remember { AssistantTrayState() }, host.pending, emptyList(),
+                            { AssistantTrayTokens.maximumHeight }, busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {})
                     }
                     "status" -> {
                         val recovery = remember { ChatStatusRecovery(resources, null, scope) {} }

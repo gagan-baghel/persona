@@ -59,6 +59,8 @@ func TestNoInterimNeverFallsBack(t *testing.T) {
 	})
 	h.hubUpload(meetingRec, 1, map[string]any{"segments": phoneSegs(fakeLine{0, 6, "Phone text."})})
 	p, _ := h.open(meetingRec, 0, nil)
+	// Shorter once the socket is up: a fallback no_interim wrongly started comes sooner, still waited out twice below.
+	recTimings(t, h.s, map[string]time.Duration{"fallbackAfter": 100 * time.Millisecond}, nil)
 	p.audio(1.6)
 	if f := p.wait("problem", 1); f["code"] != problemNoInterim {
 		t.Fatalf("problem %v", f)

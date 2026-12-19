@@ -53,6 +53,12 @@ var sourceChannels = []string{channel.Feishu}
 
 // setTodoSource records where todo id came from, in the store and in memory.
 func (s *Service) setTodoSource(ctx context.Context, id string, src TodoSource) error {
+	var sourceChanged bool
+	defer func() {
+		if sourceChanged {
+			s.categoryAfterTodoWrite(ctx, id)
+		}
+	}()
 	s.todos.writing.Lock()
 	defer s.todos.writing.Unlock()
 	if st := s.todoDB(); st != nil {
@@ -66,6 +72,7 @@ func (s *Service) setTodoSource(ctx context.Context, id string, src TodoSource) 
 	if !ok {
 		return db.ErrTodoNotFound
 	}
+	sourceChanged = t.Source == nil && t.Origin == "" && t.InboxItem == ""
 	t.Source = &src
 	return nil
 }

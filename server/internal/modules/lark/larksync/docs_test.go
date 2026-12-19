@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -62,6 +63,71 @@ func TestRenderDocx(t *testing.T) {
 	}
 	if got := renderDocx("doxA", blocks); got != wantDocxMarkdown {
 		t.Fatalf("markdown:\n%s\nwant:\n%s", got, wantDocxMarkdown)
+	}
+}
+
+func TestRenderDocxBackticksAndCombinedStyles(t *testing.T) {
+	raw, _ := json.Marshal([]any{
+		map[string]any{"block_id": "doxB", "block_type": 1, "children": []string{"p1", "c1"}},
+		map[string]any{"block_id": "p1", "parent_id": "doxB", "block_type": 2, "text": map[string]any{"elements": []any{
+			map[string]any{"text_run": map[string]any{"content": "`flag`", "text_element_style": map[string]any{"inline_code": true}}},
+			map[string]any{"text_run": map[string]any{"content": " and "}},
+			map[string]any{"text_run": map[string]any{"content": "a`b", "text_element_style": map[string]any{"inline_code": true}}},
+			map[string]any{"text_run": map[string]any{"content": " — "}},
+			map[string]any{"text_run": map[string]any{"content": "urgent", "text_element_style": map[string]any{"bold": true, "italic": true}}},
+			map[string]any{"text_run": map[string]any{"content": " "}},
+			map[string]any{"text_run": map[string]any{"content": "old", "text_element_style": map[string]any{"bold": true, "strikethrough": true}}},
+		}}},
+		map[string]any{"block_id": "c1", "parent_id": "doxB", "block_type": 14, "code": map[string]any{"elements": []any{
+			map[string]any{"text_run": map[string]any{"content": "```go\nfmt.Println(1)\n```"}},
+		}}},
+	})
+	var blocks []docxBlock
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		t.Fatal(err)
+	}
+	want := "`` `flag` `` and ``a`b`` — ***urgent*** ~~**old**~~\n\n````\n```go\nfmt.Println(1)\n```\n````"
+	if got := renderDocx("doxB", blocks); got != want {
+		t.Fatalf("markdown:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestRenderDocxURLDecoding(t *testing.T) {
+	raw, _ := json.Marshal([]any{
+		map[string]any{"block_id": "doxU", "block_type": 1, "children": []string{"p1", "p2", "p3", "p4", "p5", "p6"}},
+		map[string]any{"block_id": "p1", "parent_id": "doxU", "block_type": 2, "text": map[string]any{"elements": []any{
+			map[string]any{"text_run": map[string]any{"content": "search", "text_element_style": map[string]any{"link": map[string]any{"url": "https%3A%2F%2Fexample.com%2Fsearch%3Fq%3Dgo+lang"}}}},
+		}}},
+		map[string]any{"block_id": "p2", "parent_id": "doxU", "block_type": 2, "text": map[string]any{"elements": []any{
+			map[string]any{"text_run": map[string]any{"content": "spec", "text_element_style": map[string]any{"link": map[string]any{"url": "https%3A%2F%2Fexample.com%2Fdocs%2Fmy%2520spec%3Fa%3D1%25262%26c%3Dc%2B%2B"}}}},
+		}}},
+		map[string]any{"block_id": "p3", "parent_id": "doxU", "block_type": 2, "text": map[string]any{"elements": []any{
+			map[string]any{"text_run": map[string]any{"content": "raw", "text_element_style": map[string]any{"link": map[string]any{"url": "https://example.com/docs/c++?title=Q1%20Plan&next=https%3A%2F%2Fa.example%2Fx%26y"}}}},
+		}}},
+		map[string]any{"block_id": "p4", "parent_id": "doxU", "block_type": 2, "text": map[string]any{"elements": []any{
+			map[string]any{"mention_doc": map[string]any{"title": "Q1 Plan", "url": "https://my.feishu.cn/docx/dox1?from=a+b&title=Q1%20Plan"}},
+		}}},
+		map[string]any{"block_id": "p5", "parent_id": "doxU", "block_type": 2, "text": map[string]any{"elements": []any{
+			map[string]any{"mention_doc": map[string]any{"title": "Encoded", "url": "https%3A%2F%2Fmy.feishu.cn%2Fdocx%2Fdox2%3Fq%3Da+b"}},
+		}}},
+		map[string]any{"block_id": "p6", "parent_id": "doxU", "block_type": 2, "text": map[string]any{"elements": []any{
+			map[string]any{"text_run": map[string]any{"content": "mail", "text_element_style": map[string]any{"link": map[string]any{"url": "mailto%3auser%2Btag%40example.com"}}}},
+		}}},
+	})
+	var blocks []docxBlock
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join([]string{
+		"[search](https://example.com/search?q=go+lang)",
+		"[spec](https://example.com/docs/my%20spec?a=1%262&c=c++)",
+		"[raw](https://example.com/docs/c++?title=Q1%20Plan&next=https%3A%2F%2Fa.example%2Fx%26y)",
+		"[Q1 Plan](https://my.feishu.cn/docx/dox1?from=a+b&title=Q1%20Plan)",
+		"[Encoded](https://my.feishu.cn/docx/dox2?q=a+b)",
+		"[mail](mailto:user+tag@example.com)",
+	}, "\n\n")
+	if got := renderDocx("doxU", blocks); got != want {
+		t.Fatalf("markdown:\n%s\n\nwant:\n%s", got, want)
 	}
 }
 
@@ -185,6 +251,107 @@ func docByKey(docs []larksyncwire.Doc, key string) (larksyncwire.Doc, bool) {
 		}
 	}
 	return larksyncwire.Doc{}, false
+}
+
+// A full run reads the documents before the chats, and with chats in the tier each group stops by its share of the
+// budget. A chat backlog that could take the whole run (every page a minute, always more) leaves Drive and the wiki
+// read, stops by 80% of the budget, and the minutes its messages link to are still read in the last 20%; message
+// search, past the chats' share, waits for the next run (the fake fails any path without a handler).
+func TestFullRunReadsDocumentsBeforeChatsAndSharesTheBudget(t *testing.T) {
+	clk := &fakeClock{t: testNow}
+	p := newDocPlatform(t, clk)
+	s := newTestSyncer(t, clk)
+	b := binding(p.fakeOpen, "primary~a1", larksyncwire.TierFull)
+	b.Budget = 10 * time.Minute
+	chatsUntil := testNow.Add(8 * time.Minute)
+	p.data("/open-apis/im/v1/chats", map[string]any{"items": []any{map[string]any{"chat_id": "oc_busy", "name": "Busy"}}})
+	var pages atomic.Int32
+	var docsBeforeChats, readLate atomic.Bool
+	p.handle("/open-apis/im/v1/messages", func(w http.ResponseWriter, _ *http.Request) {
+		n := pages.Add(1)
+		if n == 1 {
+			docsBeforeChats.Store(p.count("/open-apis/drive/v1/files") > 0 && p.count("/open-apis/wiki/v2/spaces") > 0)
+		}
+		if !clk.now().Before(chatsUntil) {
+			readLate.Store(true)
+		}
+		clk.advance(time.Minute)
+		text := "chatter"
+		if n == 1 {
+			text = "notes: https://tenant.feishu.cn/minutes/obcnM1"
+		}
+		id := "om_" + strconv.Itoa(int(n))
+		writeData(w, map[string]any{"items": []any{textMsg(id, "oc_busy", "ou_peer", text, testNow.Add(-24*time.Hour+time.Duration(n)*time.Minute))},
+			"has_more": true, "page_token": "p" + strconv.Itoa(int(n)+1)})
+	})
+	p.data("/open-apis/minutes/v1/minutes/obcnM1", map[string]any{"minute": map[string]any{"title": "Standup", "create_time": msgTime(testNow.Add(-2 * time.Hour)), "url": "https://tenant.feishu.cn/minutes/obcnM1"}})
+	p.handle("/open-apis/minutes/v1/minutes/obcnM1/transcript", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("Speaker 1: hello\n"))
+	})
+
+	res, err := s.Run(t.Context(), b, staticToken("tok"), nil, newMemIndex())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Partial {
+		t.Error("not partial, want the chat backlog and message search left for the next run")
+	}
+	if !docsBeforeChats.Load() {
+		t.Error("the chats were read before Drive and the wiki")
+	}
+	for _, key := range []string{larksyncwire.KeyDoc + "doxA", larksyncwire.KeyDoc + "doxM", larksyncwire.KeyMinute + "obcnM1"} {
+		if d, ok := docByKey(res.Docs, key); !ok || d.Body == "" {
+			t.Errorf("%s = %+v (found %v), want read despite the chat backlog", key, d, ok)
+		}
+	}
+	if readLate.Load() || pages.Load() != 8 || len(res.Messages) != 8 {
+		t.Errorf("chat pages read %d (late %v), messages %d: want 8 pages, all before 80%% of the budget", pages.Load(), readLate.Load(), len(res.Messages))
+	}
+	if res.Cursors["im:oc_busy"] == "" {
+		t.Errorf("cursors = %v, want the busy chat's finished pages kept", res.Cursors)
+	}
+}
+
+// The documents' share applies only with chats in the tier. A Drive document that takes 7 minutes of a 10-minute
+// budget stops the documents of a full_with_im run (past its 6-minute share: the wiki waits and the chat is read),
+// while a docs_standard run, which reads no chats, goes on to the wiki in the same run.
+func TestDocumentsShareAppliesOnlyWithChats(t *testing.T) {
+	for _, tier := range []string{larksyncwire.TierDocs, larksyncwire.TierFull} {
+		t.Run(tier, func(t *testing.T) {
+			clk := &fakeClock{t: testNow}
+			p := newDocPlatform(t, clk)
+			s := newTestSyncer(t, clk)
+			b := binding(p.fakeOpen, "primary~a1", tier)
+			b.Budget = 10 * time.Minute
+			p.handle("/open-apis/docx/v1/documents/doxA", func(w http.ResponseWriter, _ *http.Request) {
+				clk.advance(7 * time.Minute)
+				writeData(w, map[string]any{"document": map[string]any{"revision_id": p.rev.Load(), "title": "Plan"}})
+			})
+			if tier == larksyncwire.TierFull {
+				p.data("/open-apis/im/v1/chats", map[string]any{"items": []any{map[string]any{"chat_id": "oc_a"}}})
+				p.data("/open-apis/im/v1/messages", map[string]any{"items": []any{textMsg("om_1", "oc_a", "ou_peer", "hi", testNow.Add(-time.Hour))}})
+				emptySearch(p.fakeOpen)
+			}
+
+			res, err := s.Run(t.Context(), b, staticToken("tok"), nil, newMemIndex())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, wiki := docByKey(res.Docs, larksyncwire.KeyDoc+"doxM") // doxM is only in the wiki
+			if tier == larksyncwire.TierDocs {
+				if res.Partial || !wiki {
+					t.Errorf("partial %v, wiki doc read %v: want the wiki read in the same run", res.Partial, wiki)
+				}
+				return
+			}
+			if !res.Partial || wiki || p.count("/open-apis/wiki/v2/spaces") != 0 {
+				t.Errorf("partial %v, wiki doc read %v, wiki listed %d times: want the wiki left for the next run", res.Partial, wiki, p.count("/open-apis/wiki/v2/spaces"))
+			}
+			if len(res.Messages) != 1 || res.Cursors["im:oc_a"] == "" {
+				t.Errorf("messages %+v cursors %v, want the chat read after the documents' share", res.Messages, res.Cursors)
+			}
+		})
+	}
 }
 
 // Mock suite A, module part: one run reads every kind of document; the same docx reached through Drive and through
@@ -742,7 +909,7 @@ func TestDriveSheetScopeSkipsOnlySheets(t *testing.T) {
 	s := newTestSyncer(t, clk)
 	b := binding(p.fakeOpen, "primary~a1", larksyncwire.TierDocs)
 	b.AuthorizedAt = testNow.Add(-time.Hour)
-	b.GrantedScopes = slices.DeleteFunc(larksyncwire.ScopesFor(larksyncwire.TierDocs), func(sc string) bool { return sc == "sheets:spreadsheet:readonly" })
+	b.GrantedScopes = slices.DeleteFunc(larksyncwire.ScopesFor(larksyncwire.TierDocs), func(sc string) bool { return sc == "sheets:spreadsheet:read" })
 	idx := newMemIndex()
 	edited := secs(testNow.Add(-10 * time.Minute))
 	p.handle("/open-apis/drive/v1/files", func(w http.ResponseWriter, r *http.Request) {
@@ -893,14 +1060,16 @@ func TestSkipWikiSpace(t *testing.T) {
 	}{
 		{name: "public team space", space: apiWikiSpace{SpaceID: "sp1", SpaceType: "team", Visibility: "public"}, want: true},
 		{name: "public team space case and whitespace", space: apiWikiSpace{SpaceID: "sp2", SpaceType: " TEAM ", Visibility: " Public "}, want: true},
-		{name: "private team space", space: apiWikiSpace{SpaceID: "sp3", SpaceType: "team", Visibility: "private"}, want: false},
+		{name: "private team space", space: apiWikiSpace{SpaceID: "sp3", SpaceType: "team", Visibility: "private"}, want: true},
+		{name: "private team space case and whitespace", space: apiWikiSpace{SpaceID: "sp3b", SpaceType: " Team ", Visibility: " Private "}, want: true},
+		{name: "team space with omitted visibility", space: apiWikiSpace{SpaceID: "sp10", SpaceType: "team"}, want: true},
 		{name: "personal space public", space: apiWikiSpace{SpaceID: "sp4", SpaceType: "person", Visibility: "public"}, want: false},
 		{name: "personal space private", space: apiWikiSpace{SpaceID: "sp5", SpaceType: "person", Visibility: "private"}, want: false},
 		{name: "personal space omitted visibility", space: apiWikiSpace{SpaceID: "sp6", SpaceType: "person"}, want: false},
+		{name: "personal space explicit personal type", space: apiWikiSpace{SpaceID: "sp6b", SpaceType: "personal", Visibility: "private"}, want: false},
 		{name: "my_library public", space: apiWikiSpace{SpaceID: "sp7", SpaceType: "my_library", Visibility: "public"}, want: false},
 		{name: "my_library private", space: apiWikiSpace{SpaceID: "sp8", SpaceType: "my_library", Visibility: "private"}, want: false},
 		{name: "omitted space_type with public visibility", space: apiWikiSpace{SpaceID: "sp9", Visibility: "public"}, want: false},
-		{name: "team space with omitted visibility", space: apiWikiSpace{SpaceID: "sp10", SpaceType: "team"}, want: false},
 		{name: "legacy fixture with omitted fields", space: apiWikiSpace{SpaceID: "sp11"}, want: false},
 	}
 	for _, tc := range cases {
@@ -910,11 +1079,12 @@ func TestSkipWikiSpace(t *testing.T) {
 	}
 }
 
-// readWiki skips full-tree walks of tenant-wide public team spaces (space_type=="team" && visibility=="public") across
-// paginated space listings without touching their nodes or cursors, while still walking private team, personal,
-// my_library, and omitted-field spaces, and still syncing public wiki pages explicitly linked in messages via
-// readLinkedDocs.
-func TestReadWikiSkipsPublicTeamSpacesAcrossPagesAndKeepsExplicitLinks(t *testing.T) {
+// readWiki skips full-tree and incremental walks of all team wiki spaces (space_type=="team", whether visibility is
+// public, private, or omitted) across paginated space listings without touching their nodes or advancing pre-existing
+// cursors, while still walking personal ("person", "my_library") and legacy omitted-field spaces. Team wiki pages that
+// the owner edited/opened or created still enter through time-windowed document search (open_time + creator_ids) and
+// team wiki pages linked in messages still enter via readLinkedDocs.
+func TestReadWikiSkipsTeamSpacesAcrossPagesAndKeepsExplicitLinks(t *testing.T) {
 	clk := &fakeClock{t: testNow}
 	f := newFakeOpen(t, clk)
 	s := newTestSyncer(t, clk)
@@ -926,14 +1096,42 @@ func TestReadWikiSkipsPublicTeamSpacesAcrossPagesAndKeepsExplicitLinks(t *testin
 		map[string]any{"chat_id": "oc_1", "name": "Team", "chat_mode": "group"},
 	}})
 	f.data("/open-apis/im/v1/messages", map[string]any{"items": []any{
-		textMsg("om_1", "oc_1", "ou_peer", "Please read https://tenant.feishu.cn/wiki/wikPubLinked", testNow.Add(-10*time.Minute)),
+		textMsg("om_1", "oc_1", "ou_peer", "Please read https://tenant.feishu.cn/wiki/wikPubLinked and https://tenant.feishu.cn/wiki/wikPrivLinked", testNow.Add(-10*time.Minute)),
 	}})
 	emptySearch(f)
+	// Time-windowed doc_wiki/search returns team wiki documents the owner edited (via open_time) and created (via
+	// creator_ids + create_time, covering docs created without a client open where last_open_time == 0), without
+	// walking the skipped team spaces' /nodes trees.
+	w0Start := testNow.Add(-docSearchWindow).Unix()
+	f.handle(docSearchPath, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("search body: %v", err)
+		}
+		ws, we, mode := docSearchRange(t, body)
+		inRecentWindow := (ws == w0Start && we == testNow.Unix()) || (we > testNow.Unix() && ws >= testNow.Add(-2*time.Hour).Unix())
+		if !inRecentWindow {
+			writeData(w, map[string]any{"res_units": []any{}})
+			return
+		}
+		switch mode {
+		case "open_time":
+			writeData(w, map[string]any{"res_units": []any{
+				searchUnitOf("WIKI", "wikTeamEdited", "DOCX", "https://tenant.feishu.cn/wiki/wikTeamEdited", testNow.Add(-15*time.Minute)),
+			}})
+		case "creator":
+			writeData(w, map[string]any{"res_units": []any{
+				searchUnitOf("WIKI", "wikTeamCreated", "DOCX", "https://tenant.feishu.cn/wiki/wikTeamCreated", testNow.Add(-15*time.Minute)),
+			}})
+		default:
+			writeData(w, map[string]any{"res_units": []any{}})
+		}
+	})
 	f.data("/open-apis/drive/v1/files", map[string]any{"files": []any{}})
 
-	// Three pages of wiki spaces, including a middle page with ONLY skipped public team spaces to verify pagination
-	// continues to subsequent pages. Public team spaces intentionally have NO /nodes handlers registered on fakeOpen,
-	// so any attempt to walk them fails the test immediately.
+	// Three pages of wiki spaces, including a middle page with ONLY skipped team spaces to verify pagination continues
+	// to subsequent pages. Team spaces intentionally have NO /nodes handlers registered on fakeOpen, so any attempt to
+	// walk them (full or incremental) fails the test immediately.
 	f.handle("/open-apis/wiki/v2/spaces", func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("page_token") {
 		case "":
@@ -973,11 +1171,9 @@ func TestReadWikiSkipsPublicTeamSpacesAcrossPagesAndKeepsExplicitLinks(t *testin
 	keptSpaces := []struct {
 		spaceID, nodeToken, docToken, title, body string
 	}{
-		{"sp_priv", "wikPriv", "doxPriv", "Private Team Doc", "private team body"},
 		{"sp_person", "wikPerson", "doxPerson", "Personal Doc", "personal body"},
 		{"sp_mylib", "wikMyLib", "doxMyLib", "My Library Doc", "my library body"},
 		{"sp_legacy", "wikLegacy", "doxLegacy", "Legacy Doc", "legacy body"},
-		{"sp_team_novis", "wikTeamNoVis", "doxTeamNoVis", "Team No Vis Doc", "team no vis body"},
 		{"sp_pub_notype", "wikPubNoType", "doxPubNoType", "Pub No Type Doc", "pub no type body"},
 	}
 	registerDocx := func(id, title, body string) {
@@ -997,22 +1193,39 @@ func TestReadWikiSkipsPublicTeamSpacesAcrossPagesAndKeepsExplicitLinks(t *testin
 		registerDocx(ks.docToken, ks.title, ks.body)
 	}
 
-	// Explicitly linked page belonging to the skipped public team space sp_pub1.
+	// Explicitly linked and search-discovered pages belonging to skipped public and private team spaces.
 	f.handle("/open-apis/wiki/v2/spaces/get_node", func(w http.ResponseWriter, r *http.Request) {
-		if got := r.URL.Query().Get("token"); got != "wikPubLinked" {
-			t.Errorf("get_node token = %q, want wikPubLinked", got)
+		switch tok := r.URL.Query().Get("token"); tok {
+		case "wikPubLinked":
+			writeData(w, map[string]any{"node": map[string]any{
+				"space_id": "sp_pub1", "node_token": "wikPubLinked", "obj_token": "doxPubLinked",
+				"obj_type": "docx", "title": "Linked Public Wiki Page", "obj_edit_time": edited,
+			}})
+		case "wikPrivLinked":
+			writeData(w, map[string]any{"node": map[string]any{
+				"space_id": "sp_priv", "node_token": "wikPrivLinked", "obj_token": "doxPrivLinked",
+				"obj_type": "docx", "title": "Linked Private Wiki Page", "obj_edit_time": edited,
+			}})
+		case "wikTeamEdited":
+			writeData(w, map[string]any{"node": map[string]any{
+				"space_id": "sp_priv", "node_token": "wikTeamEdited", "obj_token": "doxTeamEdited",
+				"obj_type": "docx", "title": "Owner Edited Team Wiki Doc", "obj_edit_time": edited,
+			}})
+		case "wikTeamCreated":
+			writeData(w, map[string]any{"node": map[string]any{
+				"space_id": "sp_pub1", "node_token": "wikTeamCreated", "obj_token": "doxTeamCreated",
+				"obj_type": "docx", "title": "Owner Created Team Wiki Doc", "obj_edit_time": edited,
+			}})
+		default:
+			t.Errorf("unexpected get_node token = %q", tok)
 		}
-		writeData(w, map[string]any{"node": map[string]any{
-			"space_id":      "sp_pub1",
-			"node_token":    "wikPubLinked",
-			"obj_token":     "doxPubLinked",
-			"obj_type":      "docx",
-			"title":         "Linked Public Wiki Page",
-			"obj_edit_time": edited,
-		}})
 	})
 	registerDocx("doxPubLinked", "Linked Public Wiki Page", "linked public wiki body")
+	registerDocx("doxPrivLinked", "Linked Private Wiki Page", "linked private wiki body")
+	registerDocx("doxTeamEdited", "Owner Edited Team Wiki Doc", "owner edited team wiki body")
+	registerDocx("doxTeamCreated", "Owner Created Team Wiki Doc", "owner created team wiki body")
 
+	skippedSpaces := []string{"sp_pub1", "sp_pub_case", "sp_priv", "sp_pub2", "sp_team_novis"}
 	res, err := s.Run(t.Context(), b, staticToken("tok"), nil, idx)
 	if err != nil {
 		t.Fatal(err)
@@ -1024,15 +1237,15 @@ func TestReadWikiSkipsPublicTeamSpacesAcrossPagesAndKeepsExplicitLinks(t *testin
 		t.Errorf("wiki spaces listed %d times, want 3 pages", got)
 	}
 
-	for _, skipped := range []string{"sp_pub1", "sp_pub_case", "sp_pub2"} {
+	for _, skipped := range skippedSpaces {
 		if f.count("/open-apis/wiki/v2/spaces/"+skipped+"/nodes") != 0 {
-			t.Errorf("skipped public team space %s had /nodes called", skipped)
+			t.Errorf("skipped team space %s had /nodes called", skipped)
 		}
 		if _, ok := res.Cursors["wiki:"+skipped]; ok {
-			t.Errorf("skipped public team space %s unexpectedly wrote cursor", skipped)
+			t.Errorf("skipped team space %s unexpectedly wrote cursor", skipped)
 		}
 		if _, ok := res.Cursors["wiki:"+skipped+fullSuffix]; ok {
-			t.Errorf("skipped public team space %s unexpectedly wrote :full cursor", skipped)
+			t.Errorf("skipped team space %s unexpectedly wrote :full cursor", skipped)
 		}
 	}
 
@@ -1046,22 +1259,50 @@ func TestReadWikiSkipsPublicTeamSpacesAcrossPagesAndKeepsExplicitLinks(t *testin
 		}
 	}
 
-	linked, ok := docByKey(res.Docs, larksyncwire.KeyDoc+"doxPubLinked")
-	if !ok || linked.Body != "linked public wiki body" || !slices.Equal(linked.Aliases, []string{"wikPubLinked"}) || !slices.Equal(entries(linked.Sources), []string{b.Key + "/message_link"}) {
-		t.Fatalf("explicitly linked public wiki doc = %+v (ok=%v)", linked, ok)
+	for tok, body := range map[string]string{"doxPubLinked": "linked public wiki body", "doxPrivLinked": "linked private wiki body"} {
+		linked, ok := docByKey(res.Docs, larksyncwire.KeyDoc+tok)
+		if !ok || linked.Body != body || !slices.Equal(entries(linked.Sources), []string{b.Key + "/message_link"}) {
+			t.Fatalf("explicitly linked team wiki doc %s = %+v (ok=%v)", tok, linked, ok)
+		}
+	}
+	for _, want := range []struct{ tok, alias, body string }{
+		{"doxTeamEdited", "wikTeamEdited", "owner edited team wiki body"},
+		{"doxTeamCreated", "wikTeamCreated", "owner created team wiki body"},
+	} {
+		found, ok := docByKey(res.Docs, larksyncwire.KeyDoc+want.tok)
+		if !ok || found.Body != want.body || !slices.Equal(found.Aliases, []string{want.alias}) || !slices.Equal(entries(found.Sources), []string{b.Key + "/doc_search"}) {
+			t.Fatalf("search-discovered team wiki doc %s = %+v (ok=%v)", want.tok, found, ok)
+		}
 	}
 
-	// Second run with persisted cursors: public team spaces remain skipped and unchanged docs are not re-emitted.
-	res2, err := s.Run(t.Context(), b, staticToken("tok"), res.Cursors, idx)
+	// Second (incremental) run with pre-existing legacy cursors for team spaces (public & private):
+	// team spaces must not have /nodes listed and their existing cursors must not advance.
+	prevCursors := map[string]string{}
+	for k, v := range res.Cursors {
+		prevCursors[k] = v
+	}
+	oldTeamCursor := secs(testNow.Add(-48 * time.Hour))
+	for _, legacy := range []string{"sp_pub1", "sp_priv"} {
+		prevCursors["wiki:"+legacy] = oldTeamCursor
+		prevCursors["wiki:"+legacy+fullSuffix] = "1"
+	}
+	clk.advance(time.Hour)
+	res2, err := s.Run(t.Context(), b, staticToken("tok"), prevCursors, idx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(res2.Errors) != 0 || res2.Partial || len(res2.Docs) != 0 {
 		t.Fatalf("second run = errors %+v partial %v docs %+v", res2.Errors, res2.Partial, res2.Docs)
 	}
-	for _, skipped := range []string{"sp_pub1", "sp_pub_case", "sp_pub2"} {
+	for _, skipped := range skippedSpaces {
+		if f.count("/open-apis/wiki/v2/spaces/"+skipped+"/nodes") != 0 {
+			t.Errorf("second run called /nodes for skipped team space %s", skipped)
+		}
 		if _, ok := res2.Cursors["wiki:"+skipped]; ok {
-			t.Errorf("second run wrote cursor for skipped space %s", skipped)
+			t.Errorf("second run advanced cursor for skipped team space %s", skipped)
+		}
+		if _, ok := res2.Cursors["wiki:"+skipped+fullSuffix]; ok {
+			t.Errorf("second run advanced :full cursor for skipped team space %s", skipped)
 		}
 	}
 }

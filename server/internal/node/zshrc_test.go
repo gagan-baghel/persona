@@ -129,6 +129,15 @@ func TestShellAliasesUnreadableFiles(t *testing.T) {
 		t.Run(c.shell+" "+c.unreadable, func(t *testing.T) {
 			n, home := testNode(t)
 			t.Setenv("ZDOTDIR", "")
+			// Whether bash runs as a login shell (shellFlag) depends on the login files in HOME, which the package points
+			// at an empty home of its own: read this home's.
+			t.Setenv("HOME", home)
+			if runtime.GOOS == "darwin" && c.shell == "bash" && c.unreadable == ".bashrc" {
+				// A login file makes bash a login shell, so ~/.bash_profile is its own file and ~/.bashrc another one.
+				if err := os.WriteFile(filepath.Join(home, ".bash_profile"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for name, alias := range map[string]string{".zshrc": "zcc", ".bashrc": "bcc", ".bash_aliases": "acc"} {
 				path := filepath.Join(home, name)
 				if name == c.unreadable {
@@ -165,7 +174,7 @@ func TestShellAliasesUnreadableFiles(t *testing.T) {
 	}
 }
 
-// The hub writes an imported alias's other variables as env lines (assistant/models_import_env.go importEnvLine):
+// The hub writes an imported alias's other variables as env lines (assistant/models/models_import_env.go importEnvLine):
 // these are its expectations, and envLine must read back exactly the value from each.
 func TestImportedEnvLinesReadBack(t *testing.T) {
 	for _, c := range []struct{ line, name, value string }{

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Component and integration tests for extension configuration enum controls (<= 8 native <select> vs > 8 SearchableSelect)
-// across both classic Extensions settings and unified IntegrationDetail.
+// in the unified Integration detail.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -34,8 +34,8 @@ vi.mock("../../ui/atoms", async (original) => ({
 }));
 
 import { setExtensionConfig } from "../../lib/extensions";
-import { Extensions } from "./Extensions";
-import { IntegrationDetail } from "./IntegrationDetail";
+
+import { IntegrationDetail } from "../../test/legacy-integration-detail";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -129,9 +129,9 @@ afterEach(() => {
   host.remove();
 });
 
-describe("extension configuration enum controls in classic Extensions", () => {
+describe("extension configuration enum controls in the unified detail", () => {
   it("keeps native <select> for <= 8 options and upgrades > 8 options to SearchableSelect", async () => {
-    act(() => root.render(<Extensions open="store-ext" onOpen={() => {}} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "store-ext", manager: "assistant" }} />));
     await flush();
 
     const shortEl = host.querySelector<HTMLElement>("#extension-field-short_mode")!;
@@ -144,7 +144,7 @@ describe("extension configuration enum controls in classic Extensions", () => {
   });
 
   it("marks form dirty, saves selected option, supports clearing back to default, and surfaces validation errors", async () => {
-    act(() => root.render(<Extensions open="store-ext" onOpen={() => {}} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "store-ext", manager: "assistant" }} />));
     await flush();
 
     const trigger = host.querySelector<HTMLButtonElement>("#extension-field-region")!;
@@ -189,7 +189,7 @@ describe("extension configuration enum controls in classic Extensions", () => {
   });
 
   it("reverts unsaved SearchableSelect changes cleanly", async () => {
-    act(() => root.render(<Extensions open="store-ext" onOpen={() => {}} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "store-ext", manager: "assistant" }} />));
     await flush();
 
     const trigger = host.querySelector<HTMLButtonElement>("#extension-field-region")!;
@@ -204,34 +204,5 @@ describe("extension configuration enum controls in classic Extensions", () => {
     act(() => revertBtn.click());
     expect(trigger.textContent).toContain("美国 (US · United States)");
     expect(findButton(t("common.save"))).toBeUndefined();
-  });
-});
-
-describe("extension configuration enum controls in unified IntegrationDetail", () => {
-  it("shares the threshold upgrade, search/select, and dirty/save flow", async () => {
-    hub.detail = makeDetail({});
-    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "store-ext", manager: "assistant" }} integrationsV2 />));
-    await flush();
-
-    // <= 8 stays native <select>; > 8 upgrades to SearchableSelect
-    expect(host.querySelector("#extension-field-short_mode")?.tagName).toBe("SELECT");
-    const trigger = host.querySelector<HTMLButtonElement>("#extension-field-region")!;
-    expect(trigger.tagName).toBe("BUTTON");
-    expect(trigger.getAttribute("aria-haspopup")).toBe("listbox");
-    expect(trigger.textContent).toContain(t("lib-extensions.not_set"));
-
-    // Search "singapore" and select via Enter
-    act(() => trigger.click());
-    const search = document.body.querySelector<HTMLInputElement>('input[role="combobox"]')!;
-    act(() => typeInto(search, "singapore"));
-    act(() => keyDown(search, "Enter"));
-    expect(trigger.textContent).toContain("新加坡 (SG · Singapore)");
-
-    // Save through unified IntegrationDetail save bar
-    const saveBtn = findButton(t("common.save"))!;
-    expect(saveBtn).toBeTruthy();
-    await act(async () => saveBtn.click());
-    await flush();
-    expect(hub.savedConfigs).toEqual([{ region: "SG" }]);
   });
 });

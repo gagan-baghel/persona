@@ -8,22 +8,19 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The ledger's and the memory extension's budgets are kept apart (#15312, memory_assemble.go "Budgets").
-
-// budgetEntries are n entries of size bytes each, oldest first, with ids prefix-0 … prefix-(n-1).
 func budgetEntries(prefix string, n, size int) []proto.AssistantEntry {
 	var out []proto.AssistantEntry
 	for i := range n {
-		out = append(out, proto.AssistantEntry{ID: prefix + strconv.Itoa(i), Text: "qa alpha beta " + strings.Repeat("q", size-len("qa alpha beta "))})
+		out = append(out, proto.AssistantEntry{ID: proto.AssistantEntryID(prefix + strconv.Itoa(i)), Text: "qa alpha beta " + strings.Repeat("q", size-len("qa alpha beta "))})
 	}
 	return out
 }
 
-// budgetIDs are ids prefix-from … prefix-(to-1).
 func budgetIDs(prefix string, from, to int) []string {
 	var out []string
 	for i := from; i < to; i++ {
@@ -32,13 +29,45 @@ func budgetIDs(prefix string, from, to int) []string {
 	return out
 }
 
-// knownGeneral sees every entry as a known general entry of the main space: in a main-space conversation, its own.
 func knownGeneral(proto.AssistantEntry) infoUse { return infoUse{Known: true} }
 
 var standingMain = assembleFor{Role: assembleStanding, SpaceKnown: true}
 
-// The extension's standing entries take their own 4096 bytes by default, whatever the ledger's take, and the ledger's
-// keep their 1536 bytes, whatever the extension's take: neither crowds the other out.
+// With applicability off, entries without a triple keep the old "any" scope; on filters a known role mismatch and replaces "any" with the actual role only on triple-carrying entries.
+func TestMemoryApplicabilityAssembly(t *testing.T) {
+	who := func(role string) *proto.AssistantEntryWho {
+		return &proto.AssistantEntryWho{Mode: proto.AssistantEntryApplicabilityLimited, Executors: []string{role}}
+	}
+	entry := func(id string, w *proto.AssistantEntryWho) proto.AssistantEntry {
+		return proto.AssistantEntry{ID: proto.AssistantEntryID("memory-extension:" + id), Text: "qa " + id,
+			Scope: proto.AssistantEntryScope{Executor: "any", Personal: true}, Who: w}
+	}
+	entries := []proto.AssistantEntry{entry("qa-leader", who("leader")), entry("qa-plain", nil), entry("qa-worker", who("worker"))}
+	off := assembleEntries(entries, standingMain, knownGeneral)
+	if got := strings.Join(memoryapp.EntryIDs(off.Entries), ","); got != "memory-extension:qa-leader,memory-extension:qa-plain,memory-extension:qa-worker" {
+		t.Fatalf("off ids = %s", got)
+	}
+	if off.Entries[0].Scope.Executor != "any" {
+		t.Fatalf("off executor = %q", off.Entries[0].Scope.Executor)
+	}
+	f := standingMain
+	f.MemoryCheck, f.MemoryRole = true, "worker"
+	on := assembleEntries(entries, f, knownGeneral)
+	if got := strings.Join(memoryapp.EntryIDs(on.Entries), ","); got != "memory-extension:qa-plain,memory-extension:qa-worker" {
+		t.Fatalf("on ids = %s", got)
+	}
+	for _, e := range on.Entries {
+		want := "any"
+		if strings.HasSuffix(string(e.ID), "qa-worker") {
+			want = "worker"
+		}
+		if e.Scope.Executor != want {
+			t.Errorf("%s executor = %q, want %q", e.ID, e.Scope.Executor, want)
+		}
+	}
+}
+
+// The extension's standing budget and the ledger's 1536-byte track/personal budgets are independent.
 func TestMemoryStandingBudgetsApart(t *testing.T) {
 	ext := budgetEntries(memoryExtensionIDPrefix+"qa-", 8, 500) // 4000 bytes: all fit the extension's 4096
 	ledger := budgetEntries("entry-qa-", 3, 600)                // 1800 bytes: the newest two fit the ledger's 1536
@@ -54,10 +83,9 @@ func TestMemoryStandingBudgetsApart(t *testing.T) {
 	if got := entryIDList(a.Entries); !slices.Equal(got, want) {
 		t.Errorf("standing, the ledger's oldest = %v, want %v", got, want)
 	}
-	// An extension entry from elsewhere (personal, general) spends the same extension budget, not the ledger's
-	// personal one.
+	// An extension entry from elsewhere (personal, general) spends the same extension budget, not the ledger's personal one.
 	elsewhere := func(e proto.AssistantEntry) infoUse {
-		if strings.HasPrefix(e.ID, memoryExtensionIDPrefix) {
+		if strings.HasPrefix(string(e.ID), memoryExtensionIDPrefix) {
 			return infoUse{Known: true, SourceTrack: "qa-plain"}
 		}
 		return infoUse{Known: true}
@@ -73,31 +101,29 @@ func TestMemoryStandingBudgetsApart(t *testing.T) {
 	}
 }
 
-// Past the extension's budget the existing rule holds: the most important (newest) first, an entry that does not fit
-// is left out and a smaller, older one that still fits goes.
+// Past the budget, newest/most important first; an entry that does not fit leaves room for a smaller older one.
 func TestMemoryExtensionStandingOverBudget(t *testing.T) {
-	small := proto.AssistantEntry{ID: memoryExtensionIDPrefix + "qa-small", Text: strings.Repeat("s", 90)}
+	small := proto.AssistantEntry{ID: proto.AssistantEntryID(memoryExtensionIDPrefix + "qa-small"), Text: strings.Repeat("s", 90)}
 	entries := append([]proto.AssistantEntry{small}, budgetEntries(memoryExtensionIDPrefix+"qa-", 10, 500)...)
 	a := assembleEntries(entries, standingMain, knownGeneral)
 	// Newest first: qa-9 … qa-2 take 4000 bytes, qa-1 and qa-0 do not fit the 96 left, qa-small does.
-	want := append([]string{small.ID}, budgetIDs(memoryExtensionIDPrefix+"qa-", 2, 10)...)
+	want := append([]string{string(small.ID)}, budgetIDs(memoryExtensionIDPrefix+"qa-", 2, 10)...)
 	if got := entryIDList(a.Entries); !slices.Equal(got, want) {
 		t.Errorf("over the default budget = %v, want %v", got, want)
 	}
 }
 
-// The budget an extension states holds, capped at 8192 bytes; none or 0 is the default (the owner's default choice,
-// 4096: the budgets from before the choice existed).
+// A stated budget holds up to 4096; none or 0 uses the owner default (4096).
 func TestMemoryExtensionStandingBudgetStated(t *testing.T) {
 	ext := budgetEntries(memoryExtensionIDPrefix+"qa-", 20, 500) // 10000 bytes
 	for _, c := range []struct {
 		stated, kept int
 	}{
-		{0, 8},      // 4096: 8 of 500
-		{1000, 2},   // 1000: 2
-		{6144, 12},  // 6144: 12
-		{8192, 16},  // 8192: 16
-		{20000, 16}, // capped at 8192
+		{0, 8},    // 4096: 8 of 500
+		{1000, 2}, // 1000: 2
+		{6144, 8},
+		{8192, 8},
+		{20000, 8},
 	} {
 		b := memoryExtensionBatch{StandingBytes: c.stated}
 		f := standingMain
@@ -107,15 +133,8 @@ func TestMemoryExtensionStandingBudgetStated(t *testing.T) {
 			t.Errorf("stated %d: %v, want %v", c.stated, got, want)
 		}
 	}
-	for stated, want := range map[int]int{-1: 4096, 0: 4096, 800: 800, 4096: 4096, 8192: 8192, 8193: 8192} {
-		if got := (memoryExtensionBatch{StandingBytes: stated}).standingBudget(memoryExtensionStandingDefault); got != want {
-			t.Errorf("standingBudget(%d) = %d, want %d", stated, got, want)
-		}
-	}
 }
 
-// A hand-off keeps the ledger's and the extension's budgets apart too: the ledger's entries no longer spend the
-// extension's.
 func TestMemoryHandOffBudgetsApart(t *testing.T) {
 	ext := budgetEntries(memoryExtensionIDPrefix+"qa-", 3, 600)
 	ledger := budgetEntries("entry-qa-", 3, 600)
@@ -127,8 +146,7 @@ func TestMemoryHandOffBudgetsApart(t *testing.T) {
 	}
 }
 
-// The budget an extension states reaches the assembler: the largest of its pages and of the sources, kept by
-// standingOnly and about.
+// The largest stated budget reaches the assembler through merged sources and standingOnly.
 func TestMemoryExtensionStandingBytesCarried(t *testing.T) {
 	page := func(n int) wire.MemoryEntriesResult {
 		return wire.MemoryEntriesResult{Tagged: true, StandingBytes: n,
@@ -147,21 +165,35 @@ func TestMemoryExtensionStandingBytesCarried(t *testing.T) {
 	if got := b.standingOnly().StandingBytes; got != 5000 {
 		t.Errorf("standingOnly kept %d", got)
 	}
-	if got := b.about("entry").StandingBytes; got != 5000 {
-		t.Errorf("about kept %d", got)
-	}
 }
 
-// End to end: a main conversation's standing channel takes the extension's standing entries within 4096 bytes beside
-// the ledger's, where before both shared 1536.
+// The unstated-place tail is part of the line for budgeting: a whole entry that no longer fits is skipped, never cut.
+func TestMemoryProvenanceTailSpendsBudget(t *testing.T) {
+	where := &proto.AssistantEntryWhere{Mode: proto.AssistantEntryApplicabilityUnstated,
+		Places: []proto.AssistantEntryPlace{{Kind: proto.AssistantEntryPlaceProject, ID: "qa-a", Name: "QA Origin"}}}
+	entries := []proto.AssistantEntry{{ID: "memory-extension:qa-tail", Text: "qa body", Where: where,
+		Scope: proto.AssistantEntryScope{Executor: "any", Personal: true}}}
+	f := standingMain
+	f.MemoryCheck, f.MemoryMain, f.MemoryRole, f.MemoryLang = true, true, "main", "en"
+	f.MemoryPlace = memoryapp.CurrentPlace(memoryapp.SystemPersona, "", "", "qa-main")
+	f.ExtensionStanding = 20
+	if got := assembleEntries(entries, f, knownGeneral); len(got.Entries) != 0 {
+		t.Fatalf("entry over budget was carried: %+v", got.Entries)
+	}
+	f.ExtensionStanding = 4096
+	got := assembleEntries(entries, f, knownGeneral)
+	if len(got.Entries) != 1 || !strings.HasSuffix(got.Entries[0].Text, " (from: QA Origin)") {
+		t.Fatalf("tail output = %+v", got.Entries)
+	}
+}
 func TestMemoryExtensionStandingDefaultEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	s, src := memoryExtensionService(t, true)
-	var ext []memoryExtensionEntry
+	var ext []wire.MemoryEntry
 	for i := range 9 { // 9 × 450 = 4050 bytes
-		ext = append(ext, memoryExtensionEntry{ID: "qa-standing-" + strconv.Itoa(i), Text: "qa: " + strings.Repeat("r", 446), Standing: true})
+		ext = append(ext, wire.MemoryEntry{ID: "qa-standing-" + strconv.Itoa(i), Text: "qa: " + strings.Repeat("r", 446), Standing: true})
 	}
-	src.batch = memoryExtensionBatch{Entries: ext, Tagged: true}
+	src.batch = memoryExtensionBatch{Entries: qaSourceEntries(ext...), Tagged: true}
 	s.memoryEntries = &memEntrySource{entries: []proto.AssistantEntry{entryQAPlain, entryQAMain}}
 	a, err := s.standingMemory(ctx, "qa-main")
 	if err != nil {
@@ -173,7 +205,7 @@ func TestMemoryExtensionStandingDefaultEndToEnd(t *testing.T) {
 			t.Errorf("standing = %v, missing %s", got, e.ID)
 		}
 	}
-	if !slices.Contains(got, entryQAPlain.ID) || !slices.Contains(got, entryQAMain.ID) {
+	if !slices.Contains(got, string(entryQAPlain.ID)) || !slices.Contains(got, string(entryQAMain.ID)) {
 		t.Errorf("standing = %v, missing the ledger's entries", got)
 	}
 	// The snapshot's section carries them all as well (assembleExtension).

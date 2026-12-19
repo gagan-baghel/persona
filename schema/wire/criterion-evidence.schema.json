@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "criterion-evidence.schema.json",
+  "title": "Criterion evidence",
+  "description": "Optional typed evidence on a task criterion. Recorded revisions are immutable claims; current observations and stale are server-projected facts.",
+  "x-out": {
+    "go": "server/internal/assistantwire/criterion_evidence_gen.go",
+    "ts": "web/src/lib/criterion-evidence-wire.ts"
+  },
+  "$defs": {
+    "CriterionArtifactKind": {
+      "type": "string",
+      "enum": [
+        "pr",
+        "file",
+        "image",
+        "url",
+        "deploy"
+      ],
+      "x-enum": "closed"
+    },
+    "CriterionObservedState": {
+      "type": "string",
+      "description": "A provider observation of a PR or checked deployment. Unknown future values stay raw on older peers.",
+      "enum": [
+        "unknown",
+        "review",
+        "merged",
+        "closed",
+        "conflicts",
+        "included",
+        "not_in"
+      ],
+      "x-enum": "closed"
+    },
+    "CriterionArtifact": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/CriterionArtifactKind"
+        },
+        "url": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "machine_id": {
+          "type": "string",
+          "x-id": "MachineID"
+        },
+        "label": {
+          "type": "string"
+        },
+        "head_oid": {
+          "type": "string"
+        },
+        "build": {
+          "type": "string"
+        },
+        "current_build": {
+          "type": "string"
+        },
+        "stale": {
+          "type": "boolean"
+        },
+        "current_head_oid": {
+          "type": "string"
+        },
+        "observed_state": {
+          "$ref": "#/$defs/CriterionObservedState"
+        },
+        "observed_at": {
+          "type": "string"
+        },
+        "version_changed_at": {
+          "type": "string",
+          "description": "When the observer last detected a different head or build; unchanged successful reads retain it."
+        }
+      }
+    },
+    "TodoDeliverables": {
+      "type": "object",
+      "description": "Read-only task products, with task-bound ended-turn sources to supplement missing file/image registrations. Final words supply preview paths and links, never acceptance or live provider facts.",
+      "required": [
+        "artifacts"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CriterionArtifact"
+          }
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TodoClosingProducts"
+          }
+        }
+      }
+    },
+    "TodoClosingProducts": {
+      "type": "object",
+      "required": [
+        "machine_id",
+        "session_id",
+        "text"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "machine_id": {
+          "type": "string",
+          "x-id": "MachineID"
+        },
+        "session_id": {
+          "type": "string",
+          "x-id": "SessionID"
+        },
+        "text": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        }
+      }
+    },
+    "TodoGoalReview": {
+      "type": "object",
+      "description": "Read-only goal review for a task with no formal criteria; never part of criterion counts.",
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "checked": {
+          "type": "boolean"
+        },
+        "met": {
+          "type": "boolean"
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CriterionArtifact"
+          }
+        }
+      }
+    }
+  }
+}

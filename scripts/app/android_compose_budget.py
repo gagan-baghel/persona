@@ -253,10 +253,39 @@ def body_span(code, params_open):
         elif depth <= 0 and ch == '{':
             return i, matching(code, i, '{', '}')
         elif depth <= 0 and ch == '=' and code[i + 1:i + 2] != '=':
-            line_end = code.find('\n', i)
-            line_end = len(code) if line_end < 0 else line_end
-            brace = code.find('{', i, line_end)
-            return (i, matching(code, brace, '{', '}')) if brace >= 0 else (i, line_end)
+            n = len(code)
+            j = _skip_ws(code, i + 1)
+            edepth = 0
+            while j < n:
+                c = code[j]
+                if c in '([':
+                    edepth += 1
+                    j += 1
+                elif c in ')]}' and edepth == 0:
+                    return i, max(i, j - 1)
+                elif c in ')]':
+                    edepth -= 1
+                    j += 1
+                elif c == '{':
+                    end = matching(code, j, '{', '}')
+                    if edepth == 0:
+                        after = _skip_ws(code, end + 1)
+                        if code[after:after + 4] == 'else' and (
+                            after + 4 == n or not (code[after + 4].isalnum() or code[after + 4] == '_')
+                        ):
+                            j = after + 4
+                            continue
+                        return i, end
+                    j = end + 1
+                elif c == '\n' and edepth == 0:
+                    nxt = _skip_ws(code, j + 1)
+                    if nxt < n and code[nxt] == '{':
+                        j = nxt
+                        continue
+                    return i, j
+                else:
+                    j += 1
+            return i, n
         elif depth <= 0 and ch == '}':  # an abstract or expect declaration: no body
             return None
         i += 1

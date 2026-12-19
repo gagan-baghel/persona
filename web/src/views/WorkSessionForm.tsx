@@ -12,7 +12,7 @@ import { launchAgent } from "../lib/new-agent";
 import { providerLabel } from "../lib/provider-names";
 import { getState } from "../lib/store";
 import type { Launcher, Machine } from "../lib/types";
-import { AttachmentTray } from "../ui/AttachmentTray";
+import { ViewableAttachmentTray } from "../ui/ViewableAttachmentTray";
 import { Button, Dialog, Spinner, toast } from "../ui/atoms";
 import { useAddComputer } from "./machines/AddComputerEntry";
 
@@ -398,7 +398,7 @@ export function WorkSessionFormView({
               }
             }} />
         </label>
-        {attachments.length > 0 && <AttachmentTray attachments={attachments} onRemove={onRemoveAttachment} />}
+        {attachments.length > 0 && <ViewableAttachmentTray attachments={attachments} onRemove={onRemoveAttachment} />}
         {opts?.attachments && <div>
           <input ref={files} type="file" multiple hidden onChange={(e) => { if (e.currentTarget.files) onAddFiles(e.currentTarget.files); e.currentTarget.value = ""; }} />
           <Button icon="plus" tone="quiet" onClick={() => files.current?.click()}>{t("newagent.add_files")}</Button>

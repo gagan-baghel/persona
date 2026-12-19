@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_tools_prompts
+
 package assistant
 
 import (
@@ -12,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/skillimport"
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -55,16 +58,18 @@ func mcpSkillFixture(t *testing.T) (*Service, []byte, string) {
 	if err := z.Close(); err != nil {
 		t.Fatal(err)
 	}
-	return newTestService(t, f), b.Bytes(), filepath.Join(root, "skills", "example-skill")
+	s := newTestService(t, f)
+	setSettings(t, s, func(v *Settings) { off := false; v.ToolFolding = &off }) // legacy S2 skill-import fixture (#23568)
+	return s, b.Bytes(), filepath.Join(root, "skills", "example-skill")
 }
 
-func skillToolResult(t *testing.T, s *Service, in skillImportInput) skillImportOutput {
+func skillToolResult(t *testing.T, s *Service, in skillimport.ImportInput) skillimport.ImportOutput {
 	t.Helper()
 	raw, _ := json.Marshal(in)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	result := skillImportCall(ctx, s, "skill_import", string(raw))
-	var out skillImportOutput
+	var out skillimport.ImportOutput
 	if result.IsError || json.Unmarshal([]byte(result.Content[0].Text), &out) != nil {
 		t.Fatalf("skill import %s: %+v", in.Op, result)
 	}
@@ -92,7 +97,7 @@ func answerSkillImportCard(t *testing.T, s *Service, answer proto.Resolution, in
 
 func TestSkillImportToolPreviewApproveStatusAndUndo(t *testing.T) {
 	s, archive, installedPath := mcpSkillFixture(t)
-	preview := skillToolResult(t, s, skillImportInput{ImportRequest: assistantskills.ImportRequest{Op: "preview", Archive: archive}})
+	preview := skillToolResult(t, s, skillimport.ImportInput{ImportRequest: assistantskills.ImportRequest{Op: "preview", Archive: archive}})
 	if preview.Status != "previewed" || preview.Name != "example-skill" || preview.Environment == "" || len(s.pendingQuestions()) != 0 {
 		t.Fatalf("preview: %+v", preview)
 	}
@@ -105,17 +110,17 @@ func TestSkillImportToolPreviewApproveStatusAndUndo(t *testing.T) {
 			t.Error("skill installed before approval")
 		}
 	})
-	installed := skillToolResult(t, s, skillImportInput{ImportRequest: assistantskills.ImportRequest{Op: "install", Archive: archive, Reference: preview.Reference}, Environment: preview.Environment})
+	installed := skillToolResult(t, s, skillimport.ImportInput{ImportRequest: assistantskills.ImportRequest{Op: "install", Archive: archive, Reference: preview.Reference}, Environment: preview.Environment})
 	<-done
 	if installed.Status != "installed" {
 		t.Fatalf("install: %+v", installed)
 	}
-	status := skillToolResult(t, s, skillImportInput{ImportRequest: assistantskills.ImportRequest{Op: "status", Reference: preview.Reference}, Environment: preview.Environment})
+	status := skillToolResult(t, s, skillimport.ImportInput{ImportRequest: assistantskills.ImportRequest{Op: "status", Reference: preview.Reference}, Environment: preview.Environment})
 	if status.Reference != installed.Reference || status.Status != "installed" {
 		t.Fatalf("recovery from original preview: %+v", status)
 	}
 	done = answerSkillImportCard(t, s, proto.Resolution{Allow: &allow}, func(proto.Interaction) {})
-	undone := skillToolResult(t, s, skillImportInput{ImportRequest: assistantskills.ImportRequest{Op: "undo", Reference: installed.Reference}, Environment: installed.Environment})
+	undone := skillToolResult(t, s, skillimport.ImportInput{ImportRequest: assistantskills.ImportRequest{Op: "undo", Reference: installed.Reference}, Environment: installed.Environment})
 	<-done
 	if undone.Status != "undone" || undone.Recovery == "" {
 		t.Fatalf("undo: %+v", undone)
@@ -127,13 +132,13 @@ func TestSkillImportToolPreviewApproveStatusAndUndo(t *testing.T) {
 
 func TestSkillImportToolRefusesUnapprovedChangedAndForgedRequests(t *testing.T) {
 	s, archive, installedPath := mcpSkillFixture(t)
-	preview := skillToolResult(t, s, skillImportInput{ImportRequest: assistantskills.ImportRequest{Op: "preview", Archive: archive}})
+	preview := skillToolResult(t, s, skillimport.ImportInput{ImportRequest: assistantskills.ImportRequest{Op: "preview", Archive: archive}})
 	for _, raw := range []string{`null`, `{"op":"preview","archive":null}`, `{"op":"preview","path":"/arbitrary"}`, `{"op":"preview","machine_id":"other"}`, `{"op":"undo","reference":"fake"}`, `{"op":"preview","archive":"UEs="} {}`} {
 		if out := skillImportCall(context.Background(), s, "skill_import", raw); !out.IsError || len(s.pendingQuestions()) != 0 {
 			t.Fatalf("accepted forged request: %s: %+v", raw, out)
 		}
 	}
-	request := skillImportInput{ImportRequest: assistantskills.ImportRequest{Op: "install", Archive: archive, Reference: preview.Reference}, Environment: preview.Environment}
+	request := skillimport.ImportInput{ImportRequest: assistantskills.ImportRequest{Op: "install", Archive: archive, Reference: preview.Reference}, Environment: preview.Environment}
 	allow := true
 	for _, answer := range []proto.Resolution{{Allow: &allow, AnsweredBy: "assistant"}, {Allow: new(bool)}, {Dismiss: true}} {
 		done := answerSkillImportCard(t, s, answer, func(proto.Interaction) {})
@@ -154,8 +159,7 @@ func TestSkillImportToolRefusesUnapprovedChangedAndForgedRequests(t *testing.T) 
 	if out := skillImportCall(context.Background(), s, "skill_import", string(raw)); !out.IsError || len(s.pendingQuestions()) != 0 || !strings.Contains(out.Content[0].Text, "skill_environment_changed") {
 		t.Fatalf("stale environment: %+v", out)
 	}
-	request.Environment = preview.Environment
-	request.Archive = append(archive, 0)
+	request.Environment, request.Archive = preview.Environment, append(archive, 0)
 	done := answerSkillImportCard(t, s, proto.Resolution{Allow: &allow}, func(proto.Interaction) {})
 	raw, _ = json.Marshal(request)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -169,7 +173,7 @@ func TestSkillImportToolRefusesUnapprovedChangedAndForgedRequests(t *testing.T) 
 
 func TestSkillImportToolRechecksTargetAfterApproval(t *testing.T) {
 	s, archive, installedPath := mcpSkillFixture(t)
-	preview := skillToolResult(t, s, skillImportInput{ImportRequest: assistantskills.ImportRequest{Op: "preview", Archive: archive}})
+	preview := skillToolResult(t, s, skillimport.ImportInput{ImportRequest: assistantskills.ImportRequest{Op: "preview", Archive: archive}})
 	allow := true
 	done := answerSkillImportCard(t, s, proto.Resolution{Allow: &allow}, func(proto.Interaction) {
 		// A changed home changes the execution directory without changing the machine id.
@@ -180,7 +184,7 @@ func TestSkillImportToolRechecksTargetAfterApproval(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	raw, _ := json.Marshal(skillImportInput{ImportRequest: assistantskills.ImportRequest{Op: "install", Archive: archive, Reference: preview.Reference}, Environment: preview.Environment})
+	raw, _ := json.Marshal(skillimport.ImportInput{ImportRequest: assistantskills.ImportRequest{Op: "install", Archive: archive, Reference: preview.Reference}, Environment: preview.Environment})
 	out := skillImportCall(ctx, s, "skill_import", string(raw))
 	<-done
 	if !out.IsError || !strings.Contains(out.Content[0].Text, "skill_environment_changed") {
@@ -193,7 +197,7 @@ func TestSkillImportToolRechecksTargetAfterApproval(t *testing.T) {
 
 func TestSkillImportToolLostResponseIsRecoverableWithoutReplay(t *testing.T) {
 	s, archive, _ := mcpSkillFixture(t)
-	preview := skillToolResult(t, s, skillImportInput{ImportRequest: assistantskills.ImportRequest{Op: "preview", Archive: archive}})
+	preview := skillToolResult(t, s, skillimport.ImportInput{ImportRequest: assistantskills.ImportRequest{Op: "preview", Archive: archive}})
 	f := s.hub.(*fakeHub)
 	call := f.nodes["skills.import"]
 	f.nodes["skills.import"] = func(device string, raw json.RawMessage) (any, error) {
@@ -209,13 +213,13 @@ func TestSkillImportToolLostResponseIsRecoverableWithoutReplay(t *testing.T) {
 	done := answerSkillImportCard(t, s, proto.Resolution{Allow: &allow}, func(proto.Interaction) {})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	raw, _ := json.Marshal(skillImportInput{ImportRequest: assistantskills.ImportRequest{Op: "install", Archive: archive, Reference: preview.Reference}, Environment: preview.Environment})
+	raw, _ := json.Marshal(skillimport.ImportInput{ImportRequest: assistantskills.ImportRequest{Op: "install", Archive: archive, Reference: preview.Reference}, Environment: preview.Environment})
 	out := skillImportCall(ctx, s, "skill_import", string(raw))
 	<-done
 	if !out.IsError || !strings.Contains(out.Content[0].Text, "outcome may be unknown") || strings.Contains(out.Content[0].Text, "private transport") {
 		t.Fatalf("uncertain result: %+v", out)
 	}
-	status := skillToolResult(t, s, skillImportInput{ImportRequest: assistantskills.ImportRequest{Op: "status", Reference: preview.Reference}, Environment: preview.Environment})
+	status := skillToolResult(t, s, skillimport.ImportInput{ImportRequest: assistantskills.ImportRequest{Op: "status", Reference: preview.Reference}, Environment: preview.Environment})
 	if status.Status != "installed" || status.Reference == preview.Reference {
 		t.Fatalf("lost install receipt was not recovered: %+v", status)
 	}

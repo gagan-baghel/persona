@@ -31,22 +31,35 @@ type buildNode struct {
 	calls   []string
 	updates int
 	rows    []proto.Session
+	onList  func(context.Context) ([]proto.Session, error)
 }
 
 func (n *buildNode) dial(context.Context) (net.Conn, error) {
 	managerSide, nodeSide := net.Pipe()
 	p := rpc.New("n", nodeSide)
-	p.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
+	p.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		n.mu.Lock()
-		defer n.mu.Unlock()
 		n.calls = append(n.calls, method)
+		info := n.info
+		rows := n.rows
+		onList := n.onList
+		if method == "node.update.begin" {
+			n.updates++
+		}
+		n.mu.Unlock()
 		switch method {
 		case "node.info":
-			return n.info, nil
+			return info, nil
 		case "sessions.list":
-			return map[string]any{"sessions": n.rows}, nil
+			if onList != nil {
+				got, err := onList(ctx)
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{"sessions": got}, nil
+			}
+			return map[string]any{"sessions": rows}, nil
 		case "node.update.begin":
-			n.updates++
 			return map[string]any{"id": "update-one", "offset": 0}, nil
 		}
 		return map[string]any{"ok": true}, nil
@@ -121,12 +134,13 @@ func sshCalls(t *testing.T, calls string) []string {
 // A machine that connects on another build is sent the hub's node, and the outcome is kept so the same build is not
 // sent again on every reconnect.
 func TestMachineBackOnAnotherBuildGetsTheHubsNode(t *testing.T) {
+	hubNodeBinary(t, "linux", "amd64", "hub-build") // before fakeSSH: building it needs the go tool on PATH
 	calls := fakeSSH(t)
-	hubNodeBinary(t, "linux", "amd64", "hub-build")
 	d := newTestDevices(t)
 	d.cfg.HubVersion = "hub-build"
 	d.cfg.AutoUpdateNodes = true
-	n := &buildNode{info: proto.NodeInfo{Hostname: "laptop", OS: "linux", Arch: "amd64", Version: "old-build", NodeUpdate: true}}
+	// a node the hub starts over ssh (`personad node --stdio`): a resident one would get the update protocol instead
+	n := &buildNode{info: proto.NodeInfo{Hostname: "laptop", OS: "linux", Arch: "amd64", Version: "old-build"}}
 	m := connectMachine(t, d, MachineConfig{ID: "laptop", Name: "laptop", Kind: "ssh", SSHHost: "laptop.invalid"}, n)
 	if s := m.snapshot(); !s.NodeMismatch {
 		t.Fatalf("connected on another build, no mismatch shown: %+v", s)

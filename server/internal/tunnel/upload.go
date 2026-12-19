@@ -15,18 +15,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/nodeupdate"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/update"
 )
 
-// The upload port takes a new personad for the node, what the hub's "Redeploy" sends over ssh otherwise (devices/deploy.go):
-// one JSON line {"size","sha256"} of the binary, the binary gzipped, then the node answers one JSON line
-// {"ok"} or {"error"}. On ok the node has replaced its own executable and exits, and its supervisor (launchd,
-// systemd: scripts/deploy/node-launchd.sh) starts the new one. An error can come before the binary has all arrived
-// (another upload is going, a bad header), so the hub reads the answer while it sends.
+// The upload protocol sends a JSON header and one gzip member; the node may reply before the upload completes.
 
 // maxBinary bounds what an upload may write.
 const maxBinary = 512 << 20
@@ -36,25 +35,27 @@ const maxHeaderBytes = 16 << 10
 
 var errLineTooLong = errors.New("line exceeds limit")
 
-// readLineLimited reads one '\n'-terminated line from r without buffering more than maxBytes.
-// Unlike wrapping r in io.LimitReader, any bytes following '\n' remain unread in r.
+// readLineLimited keeps read-ahead in r and borrows the first fragment when it fits.
 func readLineLimited(r *bufio.Reader, maxBytes int) ([]byte, error) {
 	var line []byte
 	for {
 		frag, err := r.ReadSlice('\n')
-		if len(line)+len(frag) > maxBytes {
+		size := len(line) + len(frag)
+		if size > maxBytes {
+			return nil, errLineTooLong
+		}
+		switch {
+		case err == nil:
+			if line == nil {
+				return frag, nil
+			}
+			return append(line, frag...), nil
+		case !errors.Is(err, bufio.ErrBufferFull):
+			return nil, err
+		case size == maxBytes:
 			return nil, errLineTooLong
 		}
 		line = append(line, frag...)
-		if err == nil {
-			return line, nil
-		}
-		if !errors.Is(err, bufio.ErrBufferFull) {
-			return nil, err
-		}
-		if len(line) >= maxBytes {
-			return nil, errLineTooLong
-		}
 	}
 }
 
@@ -68,41 +69,40 @@ type uploadReply struct {
 	Error string `json:"error,omitempty"`
 }
 
-// ServeUpload accepts uploads on ln until it closes, installing each over exe. done runs after a successful one
-// (the reply already sent): the node should exit so the new binary runs.
+// ServeUpload installs one binary at a time and calls done after the success reply.
 func ServeUpload(ln net.Listener, exe string, done func()) { serveUpload(ln, exe, done, uploadIdle) }
 
 func serveUpload(ln net.Listener, exe string, done func(), idle time.Duration) {
 	var mu sync.Mutex // one at a time: two would race on the same file
+	receive := func(r *bufio.Reader) error { return install(r, exe) }
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
-		go func() {
-			defer c.Close()
-			// No total deadline (tens of MB over a slow relay take a while), but one that moves with every read: a hub
-			// gone mid-upload (redeployed, restarted) must not hold the upload for long, the next one is turned away.
-			if !mu.TryLock() {
-				refuse(c, errors.New("another upload is in progress"))
-				return
-			}
-			if err := install(bufio.NewReader(idleReader{c, idle}), exe); err != nil {
-				mu.Unlock() // before the linger: a retry is not turned away for it
-				refuse(c, err)
-				return
-			}
-			defer mu.Unlock()
-			_ = c.SetWriteDeadline(time.Now().Add(30 * time.Second))
-			writeReply(c, nil)
-			if done != nil {
-				if cw, ok := c.(interface{ CloseWrite() error }); ok {
-					_ = cw.CloseWrite()
-				}
-				time.Sleep(time.Second) // let the reply leave before the process does
-				done()
-			}
-		}()
+		go receiveUpload(c, &mu, idle, receive, done)
+	}
+}
+
+func receiveUpload(c net.Conn, mu *sync.Mutex, idle time.Duration, receive func(*bufio.Reader) error, done func()) {
+	defer c.Close()
+	if !mu.TryLock() {
+		refuse(c, errors.New("another upload is in progress"))
+		return
+	}
+	// A sliding idle deadline lets a slow transfer finish while freeing a stalled installer.
+	if err := receive(bufio.NewReader(idleReader{c, idle})); err != nil {
+		mu.Unlock() // A retry can start during the refusal's linger.
+		refuse(c, err)
+		return
+	}
+	defer mu.Unlock()
+	_ = c.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	writeReply(c, nil)
+	if done != nil {
+		closeWrite(c)
+		time.Sleep(time.Second) // sleep-ok: let the final acknowledgement leave before process exit
+		done()
 	}
 }
 
@@ -112,16 +112,19 @@ const uploadIdle = 60 * time.Second
 // refuseLinger: how long a refused upload is still read before the connection closes.
 const refuseLinger = 5 * time.Second
 
-// refuse answers err, then reads and drops what the hub is still sending for a while: closing with data unread answers
-// with a reset, which can destroy the answer before the hub reads it (the hub then sees only a broken pipe).
+// Drain pending input after a refusal so a reset does not discard the error reply.
 func refuse(c net.Conn, err error) {
 	_ = c.SetWriteDeadline(time.Now().Add(30 * time.Second))
 	writeReply(c, err)
+	closeWrite(c)
+	_ = c.SetReadDeadline(time.Now().Add(refuseLinger))
+	_, _ = io.Copy(io.Discard, c)
+}
+
+func closeWrite(c net.Conn) {
 	if cw, ok := c.(interface{ CloseWrite() error }); ok {
 		_ = cw.CloseWrite()
 	}
-	_ = c.SetReadDeadline(time.Now().Add(refuseLinger))
-	_, _ = io.Copy(io.Discard, c)
 }
 
 // idleReader moves the connection's read deadline before every read.
@@ -140,8 +143,7 @@ func writeReply(c net.Conn, err error) {
 	if err != nil {
 		reply.Error = err.Error()
 	}
-	b, _ := json.Marshal(reply)
-	_, _ = c.Write(append(b, '\n'))
+	_ = json.NewEncoder(c).Encode(reply)
 }
 
 func install(r *bufio.Reader, exe string) error {
@@ -165,32 +167,19 @@ func install(r *bufio.Reader, exe string) error {
 		return fmt.Errorf("gzip: %w", err)
 	}
 	defer zr.Close()
-	zr.Multistream(false) // stop at the end of the binary: the connection stays open for the answer
-	tmp := exe + ".new"
-	_ = os.Remove(tmp)
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o700)
+	f, err := newUploadStage(exe)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp) // a no-op once renamed
-	sum := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, sum), io.LimitReader(zr, h.Size+1))
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	switch {
-	case err != nil:
-		return fmt.Errorf("receive: %w", err)
-	case n != h.Size:
-		return fmt.Errorf("got %d bytes, want %d", n, h.Size)
-	case !bytes.Equal(sum.Sum(nil), want):
-		return errors.New("sha256 mismatch")
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := receiveBinary(zr, f, h.Size, want); err != nil {
+		return err
 	}
 	if err := os.Chmod(tmp, 0o755); err != nil {
 		return err
 	}
-	// The hub sends the kind of program the node runs (devices/deploy.go nodeBinary); a personad, which may run a hub
-	// or a manager too, never becomes persona-node all the same.
+	// Preserve the executable kind before installing a verified replacement.
 	if err := update.CheckReplace(exe, tmp); err != nil {
 		return err
 	}
@@ -200,7 +189,55 @@ func install(r *bufio.Reader, exe string) error {
 	if out, err := exec.CommandContext(ctx, tmp, "version").CombinedOutput(); err != nil {
 		return fmt.Errorf("the new binary does not run here: %v %s", err, strings.TrimSpace(string(out)))
 	}
-	return os.Rename(tmp, exe)
+	// exe is the running node's own file: Windows refuses a rename over it, so it moves aside there first (#32712).
+	return nodeupdate.ReplaceProgram(tmp, exe)
+}
+
+// The owner's PID is present from creation through validation and rename, even
+// while the executable must be closed to run its version check.
+func newUploadStage(exe string) (*os.File, error) {
+	dir, prefix, ext := filepath.Dir(exe), filepath.Base(exe)+".upload-", filepath.Ext(exe)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		name, ok := strings.CutPrefix(entry.Name(), prefix)
+		if !ok || !entry.Type().IsRegular() {
+			continue
+		}
+		name, ok = strings.CutSuffix(name, ext)
+		owner, nonce, split := strings.Cut(name, "-")
+		pid, pErr := strconv.ParseInt(owner, 10, 32)
+		n, nErr := strconv.ParseUint(nonce, 10, 32)
+		if !ok || !split || pErr != nil || pid <= 0 || strconv.FormatInt(pid, 10) != owner ||
+			nErr != nil || strconv.FormatUint(n, 10) != nonce || osproc.Alive(int(pid)) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	return os.CreateTemp(dir, prefix+strconv.Itoa(os.Getpid())+"-*"+ext)
+}
+
+// receiveBinary consumes exactly one member without waiting for the peer to close.
+func receiveBinary(zr *gzip.Reader, dst io.WriteCloser, size int64, want []byte) error {
+	zr.Multistream(false) // stop at the end of the binary: the connection stays open for the answer
+	sum := sha256.New()
+	n, err := copyUpload(io.MultiWriter(dst, sum), io.LimitReader(zr, size+1))
+	if closeErr := dst.Close(); err == nil {
+		err = closeErr
+	}
+	switch {
+	case err != nil:
+		return fmt.Errorf("receive: %w", err)
+	case n != size:
+		return fmt.Errorf("got %d bytes, want %d", n, size)
+	case !bytes.Equal(sum.Sum(nil), want):
+		return errors.New("sha256 mismatch")
+	}
+	return nil
 }
 
 // Upload sends the binary at path over c (a connection to UploadPort) and waits for the node's answer.
@@ -211,17 +248,24 @@ func Upload(ctx context.Context, c net.Conn, path string) error {
 	}
 	defer f.Close()
 	sum := sha256.New()
-	size, err := io.Copy(sum, f)
+	size, err := copyUpload(sum, f)
 	if err != nil {
 		return err
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Now()) })
-	defer stop()
-	// The answer is read from the start: a node that turns the upload away answers at once and stops reading, and the
-	// rest of the send fails with a broken pipe or a reset that says nothing of why.
+	deadlineSet := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = c.SetDeadline(time.Now())
+		close(deadlineSet)
+	})
+	defer func() {
+		if !stop() {
+			<-deadlineSet
+		}
+	}()
+	// Read concurrently so an early refusal wins over a broken pipe.
 	answers := make(chan answer, 1)
 	go func() {
 		line, err := readLineLimited(bufio.NewReader(c), maxHeaderBytes)
@@ -230,49 +274,38 @@ func Upload(ctx context.Context, c net.Conn, path string) error {
 		}
 		answers <- answer{line, err}
 	}()
-	// Ensure the reader goroutine exits before Upload returns so it never races with caller conn cleanup.
-	waitAnswer := func() {
-		_ = c.SetReadDeadline(time.Now())
-		<-answers
-	}
-	if err := send(c, uploadHeader{Size: size, SHA256: hex.EncodeToString(sum.Sum(nil))}, f); err != nil {
+	sendErr := send(c, uploadHeader{Size: size, SHA256: hex.EncodeToString(sum.Sum(nil))}, f)
+	var timeout <-chan time.Time
+	if sendErr != nil {
 		timer := time.NewTimer(answerWait)
 		defer timer.Stop()
-		select {
-		case a := <-answers:
-			if a.err == nil {
-				return parseReply(a.line)
-			}
-			if errors.Is(a.err, errLineTooLong) {
-				return fmt.Errorf("no answer from the node: %w", a.err)
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-		case <-ctx.Done():
-			waitAnswer()
-			return ctx.Err()
-		case <-timer.C:
-			waitAnswer()
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-		}
-		return err
+		timeout = timer.C
 	}
 	select {
 	case a := <-answers:
-		if a.err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
+		if a.err == nil {
+			return parseReply(a.line)
+		}
+		if sendErr != nil && errors.Is(a.err, errLineTooLong) {
 			return fmt.Errorf("no answer from the node: %w", a.err)
 		}
-		return parseReply(a.line)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if sendErr != nil {
+			return sendErr
+		}
+		return fmt.Errorf("no answer from the node: %w", a.err)
 	case <-ctx.Done():
-		waitAnswer()
+	case <-timeout:
+	}
+	// Join the reply reader before returning the connection to its owner.
+	_ = c.SetReadDeadline(time.Now())
+	<-answers
+	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	return sendErr
 }
 
 // answerWait: how long a failed send still waits for the node's answer, which says why.
@@ -283,21 +316,51 @@ type answer struct {
 	err  error
 }
 
-// send writes the header line and the gzipped binary.
+var copyBuffers = sync.Pool{New: func() any { return new([32 << 10]byte) }}
+
+func copyUpload(dst io.Writer, src io.Reader) (int64, error) {
+	// File.WriteTo falls back to another allocating io.Copy for the hash and gzip writers.
+	if f, ok := src.(*os.File); ok {
+		src = struct{ io.Reader }{f}
+	} else if wt, ok := src.(io.WriterTo); ok {
+		return wt.WriteTo(dst)
+	}
+	buf := copyBuffers.Get().(*[32 << 10]byte)
+	defer copyBuffers.Put(buf)
+	return io.CopyBuffer(dst, src, buf[:])
+}
+
+type uploadWriter struct {
+	wire *bufio.Writer
+	zip  *gzip.Writer
+}
+
+var uploadWriters = sync.Pool{New: func() any {
+	wire := bufio.NewWriter(io.Discard)
+	zip, _ := gzip.NewWriterLevel(wire, gzip.BestSpeed)
+	return &uploadWriter{wire, zip}
+}}
+
+// send writes the header line and one complete gzip member.
 func send(c net.Conn, h uploadHeader, f io.Reader) error {
-	head, _ := json.Marshal(h)
-	w := bufio.NewWriter(c)
-	if _, err := w.Write(append(head, '\n')); err != nil {
+	w := uploadWriters.Get().(*uploadWriter)
+	w.wire.Reset(c)
+	w.zip.Reset(w.wire)
+	defer func() {
+		w.wire.Reset(nil) // Detach the connection, including on a partial write.
+		uploadWriters.Put(w)
+	}()
+	if err := json.NewEncoder(w.wire).Encode(h); err != nil {
 		return err
 	}
-	zw, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
-	if _, err := io.Copy(zw, f); err != nil {
-		return fmt.Errorf("send: %w", err)
+	_, err := copyUpload(w.zip, f)
+	if err == nil {
+		err = w.zip.Close()
 	}
-	if err := zw.Close(); err != nil {
-		return fmt.Errorf("send: %w", err)
+	if err == nil {
+		err = w.wire.Flush()
 	}
-	if err := w.Flush(); err != nil {
+	if err != nil {
 		return fmt.Errorf("send: %w", err)
 	}
 	return nil

@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_compare_title">对比运行</string>
+    <string name="agents_compare_menu_action">对比运行</string>
+    <string name="agents_compare_refresh">重新读取改动</string>
+    <plurals name="agents_compare_summary">
+        <item quantity="other">%2$s 上的 %1$d 次运行</item>
+    </plurals>
+    <string name="agents_compare_description">同一任务每次都会在独立的 worktree 中启动。打开任意一次运行即可继续处理，此页面不会合并或删除任何内容。</string>
+    <string name="agents_compare_run">第 %1$d 次</string>
+    <string name="agents_compare_not_started_title">尚未开始</string>
+    <string name="agents_compare_waiting">排队中</string>
+    <string name="agents_compare_making_worktree">正在创建 worktree…</string>
+    <string name="agents_compare_starting">正在启动…</string>
+    <string name="agents_compare_elsewhere">正在等待会话建立</string>
+    <string name="agents_compare_elsewhere_hint">启动请求已在应用重启前发出，会话建立后将显示在此处。</string>
+    <string name="agents_compare_stopped">已停止</string>
+    <string name="agents_compare_stopped_retry">该运行在启动前已停止，点击「重试」可立即启动。</string>
+    <string name="agents_compare_stopped_gone">应用在启动前已重启，任务内容已不再保留。请通过「新建 Agent」重新发起。</string>
+    <string name="agents_compare_uncertain">Persona 服务器无法确认此次运行是否已启动，请打开后查看并决定下一步操作。</string>
+    <plurals name="agents_compare_changes">
+        <item quantity="other">%1$d 个文件 · +%2$d −%3$d</item>
+    </plurals>
+    <string name="agents_compare_no_changes">暂无改动</string>
+    <string name="agents_compare_changes_reading">正在读取改动…</string>
+    <string name="agents_compare_changes_failed">无法读取改动</string>
+    <string name="agents_compare_open">打开</string>
+    <string name="agents_compare_review">评审改动</string>
+    <string name="agents_compare_retry">重试</string>
+    <string name="agents_compare_not_found_title">找不到此次对比</string>
+    <string name="agents_compare_not_found_body">对比记录仅保存在发起它的设备上，且最多保留最近 20 次。</string>
+    <string name="agents_compare_go_agents">前往 Agents</string>
+
+    <string name="agents_compare_err_task_gone">内存中已不存在此任务。</string>
+    <string name="agents_compare_err_signed_out">在任务开始前，你已退出登录或重新配对。</string>
+    <string name="agents_compare_err_offline">该电脑当前离线。</string>
+
+    <string name="agents_compare_status_needs_you">需要你</string>
+    <string name="agents_compare_status_working">运行中</string>
+    <string name="agents_compare_status_done">已完成</string>
+    <string name="agents_compare_status_idle">空闲</string>
+    <string name="agents_compare_status_offline">离线</string>
+
+    <string name="agents_compare_history">最近的对比</string>
+    <plurals name="agents_compare_history_item">
+        <item quantity="other">%1$d 次运行 · %2$s</item>
+    </plurals>
+
+    <string name="agents_compare_review_title">分支改动</string>
+    <string name="agents_compare_review_base">对比基准 %1$s</string>
+    <string name="agents_compare_review_empty">此分支目前还没有文件改动。</string>
+    <string name="agents_compare_review_unsupported">此 Persona 服务器暂不支持分支改动评审。</string>
+    <string name="agents_compare_review_truncated">当前仅展示部分差异，打开会话可查看完整改动。</string>
+    <string name="agents_compare_review_binary">二进制</string>
+    <string name="agents_compare_review_generated">生成的文件</string>
+    <string name="agents_compare_review_too_big">过大</string>
+    <string name="agents_compare_review_refused">不可读取</string>
+    <string name="agents_compare_review_hunk_omitted">此文件的补丁内容已省略。</string>
+    <string name="agents_compare_review_status_added">新增</string>
+    <string name="agents_compare_review_status_modified">修改</string>
+    <string name="agents_compare_review_status_deleted">删除</string>
+    <string name="agents_compare_review_status_renamed">重命名</string>
+    <string name="agents_compare_review_status_untracked">未跟踪</string>
+    <string name="agents_compare_review_expand">展开差异</string>
+    <string name="agents_compare_review_collapse">收起差异</string>
+
+    <string name="agents_compare_uncertain_title">启动状态未确认</string>
+    <string name="agents_compare_uncertain_body">Persona 服务器无法确认第 %1$d 次运行是否已启动。你可以仅查询回执而不重复启动，或前往 Agents 列表查看。</string>
+    <string name="agents_compare_uncertain_check">检查状态</string>
+    <string name="agents_compare_uncertain_checking">正在检查…</string>
+    <string name="agents_compare_uncertain_still_pending">Persona 服务器上仍在启动中，请稍后再检查。</string>
+    <string name="agents_compare_uncertain_still_unknown">仍无法从 Persona 服务器确认状态，联网后可再试。</string>
+    <string name="agents_compare_uncertain_dismiss">关闭</string>
+
+    <string name="agents_new_runs_label">运行次数</string>
+    <string name="agents_new_runs_hint">将此任务启动 %1$d 次，每次在独立的 worktree 中运行，以便对比结果。</string>
+    <string name="agents_new_start_runs">启动 %1$d 次</string>
+</resources>

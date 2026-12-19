@@ -85,7 +85,7 @@ class SentToAgentsShotsTest {
     private val handOff = "把设置页的内存占用降下来。\n\n1. 先用示例数据复现：打开设置页来回切 20 次。\n2. 找出没释放的缓存。\n3. 改完跑一遍单元测试，把结果写进 PR。"
     private val rework = "先停一下：缓存的大小不要写死，改成按屏幕数算。\n其余照旧。"
     private fun routed(id: String, ref: String, at: String, text: String, persona: Boolean, interrupted: Boolean = false, newAgent: String? = null) =
-        FeedItem(id, "main", at, "routed", ref, buildJsonObject {
+        FeedItem(id, "main", at, "routed", ref, body = buildJsonObject {
             put("text", JsonPrimitive(text))
             if (persona) put("from", JsonPrimitive("assistant"))
             if (interrupted) put("interrupted", JsonPrimitive(true))

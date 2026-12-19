@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/extension"
 )
 
 // The usage windows and the usage sources page are the manager's (internal/devices, docs/server/usage-windows.md); the hub
@@ -48,17 +49,6 @@ func TestAdminUsageSourcesNeedAnAdminSession(t *testing.T) {
 	}
 }
 
-func TestUsageWindowsAreForFullDevicesOnly(t *testing.T) {
-	for _, role := range []string{roleAnswer, roleLink, roleLinkPair, rolePeer, rolePeerPair} {
-		if allowed(principal{Role: role}, http.MethodGet, "/api/v1/usage/windows") {
-			t.Errorf("%s may read the usage windows", role)
-		}
-	}
-	if !allowed(principal{Role: roleFull}, http.MethodGet, "/api/v1/usage/windows") {
-		t.Error("a full device may")
-	}
-}
-
 // The relayed page carries the hub's word that an admin session asks (a client's own header is dropped); the
 // sidebar's route does not, whatever the client sends.
 func TestUsageRoutesReachTheManager(t *testing.T) {
@@ -76,11 +66,19 @@ func TestUsageRoutesReachTheManager(t *testing.T) {
 		return assistantwire.HTTPResponse{Status: 200, Header: map[string][]string{"Content-Type": {"application/json"}}, Body: []byte(`{"accounts":[]}`)}, nil
 	})
 	app := &adminClient{t: t, h: srv.Config.Handler, remote: "127.0.0.1:1", header: http.Header{"Authorization": {"Bearer " + h.cfg.Token}, assistantwire.AdminHeader: {"1"}}}
-	if status, _, _ := app.do("GET", "/api/v1/usage/windows", ""); status != 200 {
-		t.Fatalf("windows: %d", status)
-	}
-	if req := <-got; req.Path != "/api/v1/usage/windows" || req.Header[assistantwire.AdminHeader] != nil {
-		t.Fatalf("windows reached the manager as %+v", req)
+	for _, route := range []string{"/api/v1/usage/windows", "/api/v1/usage/directions?range=8h"} {
+		path, query, _ := strings.Cut(route, "?")
+		for _, role := range []string{roleFull, roleAnswer, roleLink, roleLinkPair, rolePeer, rolePeerPair} {
+			if allowed(principal{Role: role}, http.MethodGet, path) != (role == roleFull) {
+				t.Errorf("%s access to %s", role, path)
+			}
+		}
+		if status, _, _ := app.do("GET", route, ""); status != 200 {
+			t.Fatalf("%s: %d", route, status)
+		}
+		if req := <-got; req.Path != path || req.Query != query || req.Header[assistantwire.AdminHeader] != nil {
+			t.Fatalf("%s reached the manager as %+v", route, req)
+		}
 	}
 	// the admin's signed-in routes (the session is checked before them: TestAdminUsageSourcesNeedAnAdminSession)
 	signedInMux := http.NewServeMux()
@@ -125,4 +123,6 @@ func TestUsageDetailsAndRefreshAreForTheUsersDevices(t *testing.T) {
 		requireCode(t, securityRequest(routes, r[0], r[1], "synthetic-phone", "", "127.0.0.1:1", false), http.StatusServiceUnavailable, "assistant_offline")
 	}
 	requireCode(t, securityRequest(routes, "GET", "/api/v1/usage/windows", "synthetic-master", "", "127.0.0.1:1", false), http.StatusServiceUnavailable, "assistant_offline")
+	token := extTokensOf(t, h).issue("example-extension", "Example", extension.HubScopes)
+	requireCode(t, securityRequest(routes, "GET", "/api/v1/usage/directions?range=7d", token, "", "127.0.0.1:1", false), http.StatusForbidden, "permission_denied")
 }

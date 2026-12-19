@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} })) as typeof window.matchMedia;
@@ -92,6 +92,9 @@ describe("model-profile-create helpers", () => {
 });
 
 describe("optional model profiles UI/UE", () => {
+  // Load the locale and editor modules before timing the UI tests, as in ModelProfiles.test.tsx.
+  beforeAll(async () => { await Promise.all([initI18n("en"), import("./ModelProfileEditor")]); }, 60_000);
+
   it("renders a clean optional empty state and creates the first profile without forcing activation", async () => {
     await initI18n("en");
     let revision = 0;
@@ -513,10 +516,8 @@ describe("optional model profiles UI/UE", () => {
     await flush();
     const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
     await act(async () => btn(t("settings-modelprofiles.edit"), dialog()).click());
-    await vi.waitFor(() => {
-      expect(dialog().querySelector('[data-testid="model-profile-editor"]')).not.toBeNull();
-    });
-    await flush();
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(dialog().querySelector('[data-testid="model-profile-editor"]')).not.toBeNull();
 
     // Click Delete inside editor -> opens confirmation dialog -> confirm removes profile.
     act(() => dialog().querySelector<HTMLButtonElement>('[data-testid="profile-editor-delete-button"]')!.click());

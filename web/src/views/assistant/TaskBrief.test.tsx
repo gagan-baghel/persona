@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { formatDate } from "../../i18n";
 import { briefAsked, resultExtras, resultOf, type BriefCriterion, type TaskBrief } from "../../lib/brief";
 import type { Todo } from "../../lib/todos";
-import { ReviewChecklist } from "../Todos";
+import { ReviewChecklist } from "./ReviewChecklist";
 import { BriefResultExtras, briefSummary, expectText, PlanBrief, TaskBriefHistory, TaskBriefPanel } from "./TaskBrief";
 
 const at = "2026-11-03T12:00:00Z";

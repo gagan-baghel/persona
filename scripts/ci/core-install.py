@@ -300,8 +300,11 @@ def install(machine, blocks, site_url, database, what, edit=lambda s: s):
 def api(machine, method, path, timeout=60):
     """An authenticated request to the hub from inside its machine, with the token of the hub.json the test wrote."""
     post = "--post-data=''" if method == "POST" else ""
+    client = "" if path == "/api/v1/health" else (
+        "--header 'X-Persona-Client: core-install/1' --header 'X-Persona-Client-Protocol: 2' "
+        "--header 'X-Persona-Min-Hub-Protocol: 1'")
     script = ("TOKEN=\"$(sed -n 's/.*\"token\": *\"\\([^\"]*\\)\".*/\\1/p' ~/.persona/hub.json)\"\n"
-              f"wget -qO- {post} --header \"Authorization: Bearer $TOKEN\" 'http://127.0.0.1:18660{path}'\n")
+              f"wget -qO- {post} {client} --header \"Authorization: Bearer $TOKEN\" 'http://127.0.0.1:18660{path}'\n")
     r = machine.sh(script, timeout)
     return r.returncode, r.stdout, r.stderr
 
@@ -329,6 +332,8 @@ def call(method, path, body=None, token=None):
         headers["Content-Type"] = "application/json"
     if token:
         headers["Authorization"] = "Bearer " + token
+        headers.update({"X-Persona-Client": "core-install/1", "X-Persona-Client-Protocol": "2",
+                        "X-Persona-Min-Hub-Protocol": "1"})
     request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
     with urllib.request.urlopen(request, timeout=20) as response:
         assert response.status == 200, response.status

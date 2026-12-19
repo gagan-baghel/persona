@@ -45,6 +45,8 @@ import persona.core.designsystem.icons.PersonaIcons
 internal fun hubGroupStatus(state: ConnectionState): Status = when (state) {
     ConnectionState.Online, ConnectionState.Updating -> Status.Unread
     ConnectionState.Connecting -> Status.Working
+    ConnectionState.AppTooOld,
+    ConnectionState.HubTooOld -> Status.NeedsYou
     ConnectionState.WaitingForNetwork,
     ConnectionState.NeedsLocalNetworkPermission,
     ConnectionState.CertificateMismatch,
@@ -184,6 +186,8 @@ internal fun MultiHubOnlySwitcher(
     val statusText = when (current.state) {
         ConnectionState.Online, ConnectionState.Updating -> stringResource(R.string.settings_managers_online)
         ConnectionState.Connecting -> stringResource(R.string.settings_switcher_hub_connecting)
+        ConnectionState.AppTooOld -> stringResource(R.string.settings_connection_app_too_old)
+        ConnectionState.HubTooOld -> stringResource(R.string.settings_connection_hub_too_old)
         ConnectionState.WaitingForNetwork,
         ConnectionState.NeedsLocalNetworkPermission,
         ConnectionState.CertificateMismatch,

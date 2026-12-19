@@ -34,7 +34,7 @@ class PhoneToolRegistryTest {
         var executions = 0
         val registry = PhoneToolRegistry({ sources }, { online }, { foreground }, { _, _ -> permission },
             { error("Reads must not ask for confirmation") }, { _, _ -> executions++; PhoneToolResult.text("ok") })
-        assertEquals(23, registry.enabledSpecs().size)
+        assertEquals(33, registry.enabledSpecs().size)
         assertTrue(listOf("phone_health_types", "phone_health_samples", "phone_health_sources", "phone_health_request_access")
             .all { name -> registry.all.any { it.name == name } })
         assertFalse(registry.all.any { it.name.startsWith("phone_reminders_") || it.name == "phone_health_write_sample" })
@@ -43,9 +43,12 @@ class PhoneToolRegistryTest {
         assertTrue(registry.all.any { it.name == "phone_workout_detail" })
         assertTrue(registry.all.all { it.inputSchema["type"]?.jsonPrimitive?.content == "object" })
         foreground = false
-        assertFalse(registry.enabledSpecs().any {
-            it.name == "phone_clipboard_get" || it.name == "phone_location_current" || it.name == "phone_call_start"
-        })
+        // In the background foreground-only tools stay registered, as on iOS: the hub keeps them and a call is
+        // refused with "open Persona, then retry" instead of the model being told the tool does not exist.
+        assertEquals(33, registry.enabledSpecs().size)
+        assertTrue(listOf("phone_clipboard_get", "phone_location_current", "phone_call_start", "phone_maps_navigate", "phone_messages_compose",
+            "phone_alarm_create", "phone_timer_start", "phone_alarm_cancel", "phone_media_open")
+            .all { name -> registry.enabledSpecs().any { it.name == name } })
         val background = registry.call(PhoneToolCall("background", "phone_clipboard_get", buildJsonObject {}))
         assertTrue(background.isError)
         assertTrue(text(background).contains("open on screen"))
@@ -118,7 +121,7 @@ class PhoneToolRegistryTest {
 
         sourceEnabled = true
         foreground = false
-        assertTrue(registry.enabledSpecs().isEmpty())
+        assertEquals(listOf("phone_call_start"), registry.enabledSpecs().map { it.name })
         val background = registry.call(call("background"))
         assertTrue(background.isError)
         assertTrue(text(background).contains("open on screen"))
@@ -174,6 +177,124 @@ class PhoneToolRegistryTest {
         assertEquals(3, confirmations)
         assertTrue(text(registry.call(PhoneToolCall("untitled", call.name, JsonObject(args - "title")))).contains("title is required"))
         assertEquals(3, confirmations)
+    }
+
+    /**
+     * Full autonomy (#26270): a call the hub marked `autonomous` that this phone also finds eligible skips only the
+     * card. Without the mark, or with a false one, the card is shown exactly as before.
+     */
+    @Test fun anAutonomousEligibleWriteRunsWithoutTheCardAndOthersStillAsk() = runTest {
+        var confirmations = 0
+        var executions = 0
+        val registry = PhoneToolRegistry({ setOf(PhoneSource.Calendar) }, { true }, { true }, { _, _ -> true },
+            { confirmations++; PhoneConfirmation.Denied }, { _, _ -> executions++; PhoneToolResult.text("created") })
+        val args = buildJsonObject {
+            put("title", "测试日程"); put("start", "2026-11-01T10:00:00+08:00"); put("end", "2026-11-01T11:00:00+08:00")
+        }
+        assertEquals("created", text(registry.call(PhoneToolCall("auto", "phone_calendar_create_event", args, autonomous = true))))
+        assertEquals(0, confirmations)
+        assertEquals(1, executions)
+        // The same call id delivered again replays the result; it is not written twice.
+        assertEquals("created", text(registry.call(PhoneToolCall("auto", "phone_calendar_create_event", args, autonomous = true))))
+        assertEquals(1, executions)
+        assertEquals(PhoneToolText.DECLINED, text(registry.call(PhoneToolCall("default", "phone_calendar_create_event", args))))
+        assertEquals(PhoneToolText.DECLINED,
+            text(registry.call(PhoneToolCall("false", "phone_calendar_create_event", args, autonomous = false))))
+        assertEquals(2, confirmations)
+        assertEquals(1, executions)
+        // Arguments are still checked: an invalid write is refused, not run.
+        val invalid = registry.call(PhoneToolCall("invalid", "phone_calendar_create_event",
+            JsonObject(args + ("end" to JsonPrimitive("2026-11-01T09:00:00+08:00"))), autonomous = true))
+        assertEquals("参数错误 / Invalid argument: end must be after start", text(invalid))
+        assertEquals(2, confirmations)
+        assertEquals(1, executions)
+    }
+
+    /** The mark skips only the card: the source switch, permission, foreground and availability checks still refuse. */
+    @Test fun anAutonomousCallStillPassesEveryOtherCheck() = runTest {
+        var enabled = true
+        var permitted = true
+        var foreground = false
+        var online = true
+        var executions = 0
+        val registry = PhoneToolRegistry({ if (enabled) setOf(PhoneSource.Calls) else emptySet() }, { online }, { foreground },
+            { _, _ -> permitted }, { error("An autonomous eligible call must not ask") }, { _, _ -> executions++; PhoneToolResult.text("handed off") })
+        val args = buildJsonObject { put("number", "+1 555 010 0199"); put("name", "Sam") }
+        fun call(id: String) = PhoneToolCall(id, "phone_call_start", args, autonomous = true)
+        assertTrue(text(registry.call(call("background"))).contains("open on screen"))
+        foreground = true
+        enabled = false
+        assertTrue(registry.call(call("off")).isError)
+        enabled = true
+        permitted = false
+        assertTrue(registry.call(call("denied")).isError)
+        permitted = true
+        online = false
+        assertTrue(registry.call(call("offline")).isError)
+        assertEquals(0, executions)
+        online = true
+        assertEquals("handed off", text(registry.call(call("allowed"))))
+        assertEquals(1, executions)
+    }
+
+    /** A before → after card is still prepared (its snapshot guards the write); only asking the user is skipped. */
+    @Test fun anAutonomousPreparedWriteRunsThePreparedSnapshot() = runTest {
+        var prepared = 0
+        var preparedWrites = 0
+        val registry = PhoneToolRegistry({ setOf(PhoneSource.Calendar) }, { true }, { true }, { _, _ -> true },
+            { error("An autonomous eligible call must not ask") }, { _, _ -> error("The prepared snapshot must run instead") },
+            { _, _ -> prepared++; PhonePreparedConfirmation({ "card" }) { preparedWrites++; PhoneToolResult.text("updated") } })
+        val call = PhoneToolCall("update", "phone_calendar_update_event",
+            buildJsonObject { put("id", "42"); put("title", "New") }, autonomous = true)
+        assertEquals("updated", text(registry.call(call)))
+        assertEquals(1, prepared)
+        assertEquals(1, preparedWrites)
+    }
+
+    /** An autonomous write does not wait behind a card that is still waiting for the user. */
+    @Test fun anAutonomousWriteDoesNotQueueBehindAWaitingCard() = runTest {
+        val answer = CompletableDeferred<PhoneConfirmation>()
+        var executions = 0
+        val registry = PhoneToolRegistry({ setOf(PhoneSource.Calendar) }, { true }, { true }, { _, _ -> true },
+            { answer.await() }, { _, _ -> executions++; PhoneToolResult.text("created") })
+        val args = buildJsonObject {
+            put("title", "测试日程"); put("start", "2026-11-01T10:00:00+08:00"); put("end", "2026-11-01T11:00:00+08:00")
+        }
+        val waiting = async { registry.call(PhoneToolCall("asks", "phone_calendar_create_event", args)) }
+        runCurrent()
+        assertEquals("created", text(registry.call(PhoneToolCall("auto", "phone_calendar_create_event", args, autonomous = true))))
+        assertFalse(waiting.isCompleted)
+        answer.complete(PhoneConfirmation.Allowed)
+        assertEquals("created", text(waiting.await()))
+        assertEquals(2, executions)
+    }
+
+    /** The phone's own copy of the hub's phoneToolAutonomousEligible: the mark alone never skips these cards. */
+    @Test fun theLocalAutonomousCheckMirrorsTheHub() {
+        fun eligible(name: String, args: JsonObject = buildJsonObject {}) = PhoneToolCatalog.autonomousEligible(name, args)
+        // Every confirmed write Android offers today is eligible, as it is on the hub.
+        for (name in PhoneToolCatalog.confirmedWriteNames) assertTrue(name, eligible(name))
+        // An OS permission screen always asks.
+        assertFalse(eligible("phone_health_request_access", buildJsonObject { put("types", JsonArray(listOf(JsonPrimitive("all")))) }))
+        // Clipboard: plain text is fine, a file (or a file argument of the wrong type) is not.
+        assertTrue(eligible("phone_clipboard_set", buildJsonObject { put("text", "hello") }))
+        assertTrue(eligible("phone_clipboard_set", buildJsonObject { put("text", "hello"); put("file", "  ") }))
+        assertTrue(eligible("phone_clipboard_set", buildJsonObject { put("file", JsonNull) }))
+        assertFalse(eligible("phone_clipboard_set", buildJsonObject { put("file", "/tmp/secret.txt") }))
+        assertFalse(eligible("phone_clipboard_set", buildJsonObject { put("file", 7) }))
+        // Home: locks, doors, garage doors and security systems always ask, whatever the case or spacing.
+        for (control in listOf("lock", "DOOR", " garage_door ", "Security_System")) {
+            assertFalse(control, eligible("phone_home_control", buildJsonObject { put("control", control) }))
+        }
+        assertFalse(eligible("phone_home_control", buildJsonObject { put("control", 3) }))
+        assertTrue(eligible("phone_home_control", buildJsonObject { put("control", "light") }))
+        assertTrue(eligible("phone_home_control"))
+        // iOS-only confirmed writes the hub lists stay eligible; tools that are no confirmed write are not.
+        assertTrue(eligible("phone_reminders_create"))
+        assertTrue(eligible("phone_messages_compose"))
+        assertFalse(eligible("phone_notify"))
+        assertFalse(eligible("phone_device_info"))
+        assertFalse(eligible("phone_teleport"))
     }
 
     /** Only Deny is a refusal (#1875): not shown, dismissed, or withdrawn must not read as "the user declined". */

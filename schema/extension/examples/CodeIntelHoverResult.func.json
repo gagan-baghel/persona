@@ -1,0 +1,1 @@
+{"text": "```go\nfunc Serve(addr string) error\n```\nServe listens on addr.", "markdown": true, "word": "Serve"}

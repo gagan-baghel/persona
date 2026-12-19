@@ -27,6 +27,6 @@
   "stop_following": "Stop",
   "follow": "Live",
   "no_match": "No matching lines",
-  "no_logs": "No logs yet. What the extension writes to stderr and what the hub says about it show up here.",
-  "logs_footer": "Keeps the latest 2,000 lines per extension, cleared when the hub restarts. Anything that looks like a secret is replaced with *** before it's stored."
+  "no_logs": "No logs yet. What the extension writes to stderr and what the Persona server says about it show up here.",
+  "logs_footer": "Keeps the latest 2,000 lines per extension, cleared when the Persona server restarts. Anything that looks like a secret is replaced with *** before it's stored."
 }

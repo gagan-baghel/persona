@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/botport"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/larkcommentwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -20,16 +21,17 @@ import (
 // would evict them. Each source may get one reply, under its own message.
 
 type botGuestSource struct {
-	ID        string    `json:"id"` // "bg_" + 16 hex (handoffHex(8))
-	ChatID    string    `json:"chat_id"`
-	MessageID string    `json:"message_id"` // the trigger: the reply's only parent
-	Conv      string    `json:"conv"`       // thread_id, else root_id, else message_id
-	InThread  bool      `json:"in_thread,omitempty"`
-	Sender    string    `json:"sender"` // open id; never a name, never the words
-	At        time.Time `json:"at"`
-	Replies   int       `json:"replies,omitempty"`
-	Cot       bool      `json:"cot,omitempty"`   // its one agent message was created
-	Ended     string    `json:"ended,omitempty"` // posted | failed | no_reply | expired
+	ID        string                  `json:"id"` // "bg_" + 16 hex (handoffHex(8))
+	ChatID    string                  `json:"chat_id"`
+	MessageID string                  `json:"message_id"` // the trigger: the reply's only parent
+	Conv      string                  `json:"conv"`       // thread_id, else root_id, else message_id
+	Document  *larkcommentwire.Target `json:"document,omitempty"`
+	InThread  bool                    `json:"in_thread,omitempty"`
+	Sender    string                  `json:"sender"` // open id; never a name, never the words
+	At        time.Time               `json:"at"`
+	Replies   int                     `json:"replies,omitempty"`
+	Cot       bool                    `json:"cot,omitempty"`   // its one agent message was created
+	Ended     string                  `json:"ended,omitempty"` // posted | failed | no_reply | expired
 }
 
 const (
@@ -116,15 +118,7 @@ func (h *Manager) botGuestMessage(api botport.Client, set FeishuBotSettings, ev 
 	}
 	src := botGuestSource{ID: "bg_" + handoffHex(8), ChatID: msg.ChatID, MessageID: msg.MessageID, Conv: conv,
 		InThread: inThread, Sender: sender, At: now}
-	kept := guestKept(set.GuestSources, now)
-	kept = append(kept, src)
-	if len(kept) > botGuestSourcesKeep {
-		kept = kept[len(kept)-botGuestSourcesKeep:]
-	}
-	before := b.set.GuestSources
-	b.set.GuestSources = kept
-	if err := h.saveBotSettingsLocked(); err != nil {
-		b.set.GuestSources = before
+	if !h.saveGuestSourceLocked(guestKept(set.GuestSources, now), src) {
 		b.mu.Unlock()
 		return
 	}
@@ -150,6 +144,22 @@ func (h *Manager) botGuestMessage(api botport.Client, set FeishuBotSettings, ev 
 			h.guestNote(api, msg.ChatID, msg.MessageID, msg.ThreadID != "", "hub-bots_chat.guest_busy", "busy")
 		}
 	}
+}
+
+// saveGuestSourceLocked keeps a bounded record of replies the bot may send. b.mu is held.
+func (h *Manager) saveGuestSourceLocked(kept []botGuestSource, src botGuestSource) bool {
+	b := &h.bots
+	kept = append(kept, src)
+	if len(kept) > botGuestSourcesKeep {
+		kept = kept[len(kept)-botGuestSourcesKeep:]
+	}
+	before := b.set.GuestSources
+	b.set.GuestSources = kept
+	if err := h.saveBotSettingsLocked(); err != nil {
+		b.set.GuestSources = before
+		return false
+	}
+	return true
 }
 
 // guestName is the sender's display name, "" when it cannot be read. It is not cached: the cache's fallback is the
@@ -317,16 +327,26 @@ func (h *Manager) guestSource(id string, now time.Time) *botGuestSource {
 }
 
 // useGuestReply counts a reply under the source (at most botSourceReplies) before it is made.
-func (h *Manager) useGuestReply(id string) bool {
+func (h *Manager) useGuestReply(api botport.Client, id string) bool {
 	b := &h.bots
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	src := h.guestSource(id, b.clock().UTC())
-	if src == nil || src.Ended != "" || src.Replies >= botSourceReplies {
+	if src == nil || src.Ended != "" || !b.acceptBotEventLocked(api, "") || !b.set.guestReplyAllowed(*src) {
+		return false
+	}
+	limit := botSourceReplies
+	if src.Document != nil {
+		limit = 1 // Drive has no reply idempotency key.
+	}
+	if src.Replies >= limit {
 		return false
 	}
 	src.Replies++
-	h.saveBotSettingsLocked()
+	if err := h.saveBotSettingsLocked(); err != nil {
+		src.Replies--
+		return false
+	}
 	return true
 }
 
@@ -362,14 +382,20 @@ func (h *Manager) guestText(ctx context.Context, api botport.Client, id, chatID,
 		return nil, errBotSourceReply
 	case fullAnswer, strings.TrimSpace(text) == "" || utf8.RuneCountInString(text) > botSourceTextMax:
 		return nil, errBotSourceReply
-	case set.guestAccess(found.Sender, found.ChatID) != "":
+	case !set.guestReplyAllowed(found):
 		return nil, errBotSourceReply
 	}
-	if !h.useGuestReply(id) {
+	if !h.useGuestReply(api, id) {
 		return nil, errBotSourceReply
 	}
 	text = botcard.GuestSafeText(text, h.hubHosts())
-	posted, err := api.Reply(ctx, found.MessageID, botcard.TypeText, botcard.TextContent(text), botGuestKeyPrefix+id, found.InThread)
+	var posted string
+	var err error
+	if found.Document != nil {
+		posted, err = api.ReplyDocumentComment(ctx, *found.Document, text)
+	} else {
+		posted, err = api.Reply(ctx, found.MessageID, botcard.TypeText, botcard.TextContent(text), botGuestKeyPrefix+id, found.InThread)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -378,12 +404,23 @@ func (h *Manager) guestText(ctx context.Context, api botport.Client, id, chatID,
 	return map[string]any{"message_id": posted}, nil
 }
 
+func (s FeishuBotSettings) guestReplyAllowed(src botGuestSource) bool {
+	if src.Document != nil {
+		return s.Owner != nil && s.Owner.OpenID == src.Sender
+	}
+	return s.guestAccess(src.Sender, src.ChatID) == ""
+}
+
 // guestCotCreate is feishu.cot_create with guest set: one agent message, under the trigger.
 func (h *Manager) guestCotCreate(ctx context.Context, api botport.Client, id string) (any, error) {
 	b := &h.bots
 	b.mu.Lock()
 	set := b.set.copy()
 	src := h.guestSource(id, b.clock().UTC())
+	if src != nil && src.Document != nil {
+		b.mu.Unlock()
+		return nil, errBotSourceReply // IM progress cards have no document-comment destination.
+	}
 	if src == nil || src.Ended != "" || src.Cot || set.guestAccess(src.Sender, src.ChatID) != "" {
 		b.mu.Unlock()
 		return nil, errBotSourceReply

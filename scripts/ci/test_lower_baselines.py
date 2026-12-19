@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -43,6 +44,15 @@ class OnlyLowersTests(unittest.TestCase):
         self.assertEqual(only_lowers({"version": 2}, {"version": "2"}), ['version: 2 -> "2"'])
         self.assertEqual(only_lowers({"a": True}, {"a": False}), ["a: true -> false"])
 
+    def test_duplicated_list_entries_and_bool_int_swaps_are_rejected(self):
+        self.assertEqual(only_lowers({"files": ["a.md", "a.md"]}, {"files": ["a.md"]}), [])
+        self.assertEqual(only_lowers({"files": ["a.md"]}, {"files": ["a.md", "a.md"]}),
+                         ['files: adds "a.md"'])
+        self.assertEqual(only_lowers({"a": 1}, {"a": True}), ["a: 1 -> true"])
+        self.assertEqual(only_lowers({"a": 0}, {"a": False}), ["a: 0 -> false"])
+        self.assertEqual(only_lowers({"a": True}, {"a": 1}), ["a: true -> 1"])
+        self.assertEqual(only_lowers({"files": [1]}, {"files": [True]}), ["files: adds true"])
+
 
 class DomainCountsTests(unittest.TestCase):
     """The domain rules' baseline is text: a count's limit is its line plus one per allowance, and each allowance is an
@@ -55,7 +65,10 @@ class DomainCountsTests(unittest.TestCase):
                          {"internal/a core-any": 3, "internal/b app-exported-record": 13,
                           "internal/b app-exported-record Seat": 1, "internal/c app-named-primitive": 1,
                           "internal/c app-named-primitive Kind": 1})
-        for bad in (b"internal/a core-any three\n", b"internal/a core-any 3 #12\n", b"internal/a core-any Seat\n"):
+        for bad in (b"internal/a core-any three\n", b"internal/a core-any 3 #12\n", b"internal/a core-any Seat\n",
+                    b"internal/a core-any 2\ninternal/a core-any 1\n",
+                    b"internal/b app-exported-record Seat #4512\ninternal/b app-exported-record Seat #9999\n",
+                    "internal/b app-exported-record Seat #²\n".encode("utf-8")):
             with self.subTest(line=bad), self.assertRaises(ValueError):
                 lower_baselines.domain_counts(bad)
 
@@ -73,6 +86,100 @@ class DomainCountsTests(unittest.TestCase):
                          ["internal/a core-any: 3 -> 4"])
         self.assertEqual(only_lowers(old, lower_baselines.domain_counts(b"internal/a core-any 3\ninternal/c core-any 1\n")),
                          ["internal/c core-any: added"])
+
+
+class AssistantRootCountsTests(unittest.TestCase):
+    """The assistant root baseline is "<key> <count>" lines; a lowering passes and a raise or a new key does not."""
+
+    def test_lines_read_as_counts(self):
+        self.assertEqual(lower_baselines.assistant_root_counts(b"# a header\n\nsrc_files  3\nsrc_lines 40  # printed\n"),
+                         {"src_files": 3, "src_lines": 40})
+        for bad in (b"src_files three\n", b"src_files 3 4\n", b"src_files 3\nsrc_files 2\n"):
+            with self.subTest(text=bad), self.assertRaises(ValueError):
+                lower_baselines.assistant_root_counts(bad)
+
+    def test_a_lowering_passes_and_a_raise_does_not(self):
+        old = lower_baselines.assistant_root_counts(b"src_files 3\ntest_files 5\n")
+        self.assertEqual(only_lowers(old, lower_baselines.assistant_root_counts(b"src_files 2\ntest_files 5\n")), [])
+        self.assertEqual(only_lowers(old, lower_baselines.assistant_root_counts(b"src_files 4\ntest_files 5\n")),
+                         ["src_files: 3 -> 4"])
+        self.assertEqual(only_lowers(old, lower_baselines.assistant_root_counts(
+            b"src_files 3\ntest_files 5\nservice_fields 1\n")), ["service_fields: added"])
+
+
+class AssistantHostWidthCountsTests(unittest.TestCase):
+    """The Host width baseline is "<key> <methods>" lines, the interfaces a line names beside its number part of its
+    comment; a lowering or a dropped line passes and a raise or a new line does not."""
+
+    def test_lines_read_as_counts(self):
+        self.assertEqual(lower_baselines.assistant_host_width_counts(
+            b"# a header\n\nschedule 149  # embeds platform.Base\nplatform.Base 16  # the shared base\n"),
+            {"schedule": 149, "platform.Base": 16})
+        for bad in (b"schedule many\n", b"schedule 149 16\n", b"schedule 149\nschedule 148\n"):
+            with self.subTest(text=bad), self.assertRaises(ValueError):
+                lower_baselines.assistant_host_width_counts(bad)
+
+    def test_a_lowering_or_a_dropped_line_passes_and_a_raise_or_a_new_line_does_not(self):
+        old = lower_baselines.assistant_host_width_counts(b"schedule 149\nagentdays 1\n")
+        self.assertEqual(only_lowers(old, lower_baselines.assistant_host_width_counts(b"schedule 148\nagentdays 1\n")), [])
+        self.assertEqual(only_lowers(old, lower_baselines.assistant_host_width_counts(b"schedule 149\n")), [])
+        self.assertEqual(only_lowers(old, lower_baselines.assistant_host_width_counts(b"schedule 150\nagentdays 1\n")),
+                         ["schedule: 149 -> 150"])
+        self.assertEqual(only_lowers(old, lower_baselines.assistant_host_width_counts(
+            b"schedule 149\nagentdays 1\nsettings 0\n")), ["settings: added"])
+
+
+class AssistantRootRatchetTests(unittest.TestCase):
+    """The real update, TestAssistantRootOnlyShrinks with ASSISTANT_ROOT_UPDATE, over the checkout's baseline raised by
+    one (put back afterwards): it comes back down to the counts, and --only assistant-root names it."""
+
+    def test_the_update_lowers_the_baseline_to_the_counts(self):
+        ratchet = next(r for r in lower_baselines.RATCHETS if r.name == "assistant-root")
+        if lower_baselines.missing_needs(ROOT, ratchet):
+            self.skipTest(lower_baselines.missing_needs(ROOT, ratchet))
+        path = ROOT / ratchet.files[0]
+        original = path.read_bytes()
+        self.addCleanup(path.write_bytes, original)
+        counts = lower_baselines.assistant_root_counts(original)
+        raised = original.decode("utf-8").replace("src_files        %d" % counts["src_files"],
+                                                  "src_files        %d" % (counts["src_files"] + 1), 1)
+        self.assertNotEqual(raised, original.decode("utf-8"))
+        path.write_text(raised)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = lower_baselines.main(["--only", "assistant-root"])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn("assistant-root: lowered", out.getvalue())
+        after = lower_baselines.assistant_root_counts(path.read_bytes())
+        self.assertEqual(only_lowers(counts, after), [])  # at the counts: the baseline's own, or lower when main fell
+        self.assertLessEqual(after["src_files"], counts["src_files"])
+
+    def test_a_count_above_its_line_does_not_keep_the_others_up(self):
+        # src_files put far under its count fails the update; src_lines put far above its count still comes down, and
+        # the run still exits 1 with the failing key named, as main-watch reads it.
+        ratchet = next(r for r in lower_baselines.RATCHETS if r.name == "assistant-root")
+        if lower_baselines.missing_needs(ROOT, ratchet):
+            self.skipTest(lower_baselines.missing_needs(ROOT, ratchet))
+        path = ROOT / ratchet.files[0]
+        original = path.read_bytes()
+        self.addCleanup(path.write_bytes, original)
+        counts = lower_baselines.assistant_root_counts(original)
+        text = original.decode("utf-8")
+        for key, value in (("src_files", 0), ("src_lines", counts["src_lines"] + 10 ** 7)):
+            line = "%-16s %d" % (key, counts[key])
+            self.assertIn(line, text)
+            text = text.replace(line, "%-16s %d" % (key, value), 1)
+        path.write_text(text)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = lower_baselines.main(["--only", "assistant-root"])
+        self.assertEqual(code, 1, out.getvalue())
+        self.assertIn("assistant-root: partly lowered: lowered " + ratchet.files[0], out.getvalue())
+        self.assertIn("RULE assistant-root-files", out.getvalue())
+        self.assertIn("1 partly lowered and still failing", out.getvalue())
+        after = lower_baselines.assistant_root_counts(path.read_bytes())
+        self.assertEqual(after["src_files"], 0)
+        self.assertLess(after["src_lines"], counts["src_lines"] + 10 ** 7)
 
 
 class LowerTests(unittest.TestCase):
@@ -150,6 +257,52 @@ class LowerTests(unittest.TestCase):
         outcome, detail = self.lower(writes("base/counts.json", {}), files=("none/*.json",))
         self.assertEqual(outcome, "left alone")
         self.assertIn("no baseline file", detail)
+
+    def test_a_partial_ratchet_keeps_what_a_failed_update_lowered(self):
+        lowered_then_failed = [PY, "-c", "import sys; open('base/counts.json', 'w').write('{\"a.go\": 2, \"b.go\": 1}'); "
+                               "print('RULE b.go is above its baseline'); sys.exit(1)"]
+        outcome, detail = self.lower(lowered_then_failed, partial=True)
+        self.assertEqual(outcome, "partly lowered")
+        self.assertIn("lowered base/counts.json; its update failed (exit 1)", detail)
+        self.assertIn("RULE b.go is above its baseline", detail)
+        self.assertEqual(self.read("base/counts.json"), {"a.go": 2, "b.go": 1})
+        # A dry run says so and writes nothing.
+        self.write("base/counts.json", {"a.go": 3, "b.go": 1})
+        outcome, detail = self.lower(lowered_then_failed, dry_run=True, partial=True)
+        self.assertEqual(outcome, "partly lowered")
+        self.assertIn("would lower base/counts.json", detail)
+        self.assertEqual(self.read("base/counts.json"), {"a.go": 3, "b.go": 1})
+        # Without the flag the same update is put back, as every other ratchet's is.
+        outcome, _ = self.lower(lowered_then_failed)
+        self.assertEqual(outcome, "left alone")
+        self.assertEqual(self.read("base/counts.json"), {"a.go": 3, "b.go": 1})
+
+    def test_a_partial_ratchet_still_puts_back_a_raise_a_timeout_or_nothing(self):
+        raised_then_failed = [PY, "-c", "import sys; open('base/counts.json', 'w').write('{\"a.go\": 4}'); sys.exit(1)"]
+        outcome, detail = self.lower(raised_then_failed, partial=True)
+        self.assertEqual(outcome, "left alone")
+        self.assertIn("a.go: 3 -> 4", detail)
+        self.assertEqual(self.read("base/counts.json"), {"a.go": 3, "b.go": 1})
+        outcome, detail = self.lower([PY, "-c", "import sys; print('a count rose'); sys.exit(1)"], partial=True)
+        self.assertEqual(outcome, "left alone")
+        self.assertIn("nothing written", detail)
+        slow = [PY, "-c", "import time; open('base/counts.json', 'w').write('{\"a.go\": 1}'); time.sleep(30)"]
+        outcome, detail = self.lower(slow, timeout=2, partial=True)
+        self.assertEqual(outcome, "left alone")
+        self.assertIn("timed out after 2 s", detail)
+        self.assertEqual(self.read("base/counts.json"), {"a.go": 3, "b.go": 1})
+
+    def test_a_partial_lowering_fails_the_run(self):
+        failed = [PY, "-c", "import sys; open('base/counts.json', 'w').write('{\"a.go\": 2, \"b.go\": 1}'); sys.exit(1)"]
+        demo = Ratchet("demo", "demo counts", ["base/*.json"], failed, partial=True)
+        out = io.StringIO()
+        with mock.patch.object(lower_baselines, "RATCHETS", (demo,)), contextlib.redirect_stdout(out):
+            code = lower_baselines.main(["--root", str(self.root)])
+        self.assertEqual(code, 1, out.getvalue())
+        self.assertIn("demo: partly lowered", out.getvalue())
+        self.assertIn("lowered 0, 0 already at the counts, 0 left alone, 0 skipped, 1 partly lowered and still failing",
+                      out.getvalue())
+        self.assertEqual(self.read("base/counts.json"), {"a.go": 2, "b.go": 1})
 
     def test_a_dry_run_writes_nothing(self):
         self.assertEqual(self.lower(writes("base/counts.json", {"a.go": 1}), dry_run=True),

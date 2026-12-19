@@ -27,7 +27,8 @@ struct VoiceBar: View {
         self.key = key
         self.label = label
         let group = key.group
-        _voices = State(initialValue: VoiceVoicesLoader(extensionID: call.extensionID, api: { AppModel.shared.api(group) }))
+        _voices = State(initialValue: VoiceVoicesLoader(extensionID: call.extensionID, manager: call.manager,
+                                                        api: { AppModel.shared.api(group) }))
     }
 
     var body: some View {
@@ -53,15 +54,15 @@ struct VoiceBar: View {
         // As tall as its words need: offered less (cards over it take the page), the line was cut to one and the state
         // beside the orb shrank. The cards scroll instead.
         .fixedSize(horizontal: false, vertical: true)
-        .modifier(ComposerSurface())
+        .modifier(ComposerSurface(glass: true))
         .shellScaled()
         .modifier(VoiceFeedback(call: call, kind: line.kind, text: line.text, cards: cards.map(\.id)))
         .sheet(isPresented: $showCaptions) { VoiceTranscriptSheet(call: call, persona: model.assistantShownName(in: key)) }
-        // The default assistant's: calls talk to its voice extension.
-        .modelConfigurationSheet(isPresented: $showModel, purposeID: "plugin." + call.extensionID, owner: .defaultAssistant)
+        // The use of the manager the call's extension runs on (the default assistant's for the default's, #21994).
+        .modelConfigurationSheet(isPresented: $showModel, purposeID: "plugin." + call.extensionID, owner: .voice(call.manager))
         // The voice's model may have changed in the sheet: the call picks it up on a new connection.
         .onChange(of: showModel) { _, open in
-            guard !open, let api = model.api(key.group) else { return }
+            guard !open, let api = model.api(key.group)?.voiceManager(call.manager) else { return }
             Task {
                 if case .ready(let picked) = await VoiceConversation.resolveModel(api, call.extensionID) { call.change(model: picked) }
             }
@@ -341,6 +342,7 @@ struct VoiceBar: View {
                 Button { typing = true } label: { Label("Type a Line", systemImage: Theme.Icon.keyboard) }
                 Button { showCaptions = true } label: { Label("All Captions", systemImage: Theme.Icon.voiceCaptions) }
                 voicePicker
+                avatarPicker
                 Button { showModel = true } label: { Label("Model [Assistant View c98e11]", systemImage: Theme.Icon.model) }
             }
         } label: {
@@ -356,6 +358,20 @@ struct VoiceBar: View {
         .accessibilityIdentifier("voice-more")
     }
 
+    /// Avatar Display (#30533): an iPad's voice chat with a talking-head avatar shows it beside the conversation (Full
+    /// Screen and Side by Side both: the conversation is the page) or not at all (Voice Only), kept on the device as on
+    /// the call screen.
+    @ViewBuilder private var avatarPicker: some View {
+        if let avatar = call.avatar, avatar.negotiated {
+            Picker(selection: Binding(get: { avatar.mode }, set: { avatar.setMode($0) })) {
+                ForEach(VoiceAvatarMode.allCases, id: \.self) { Text($0.label).tag($0) }
+            } label: {
+                Label { Text("Avatar Display [Call Control]") } icon: { ThemedIcon(Theme.Icon.callAvatarVideo) }
+            }
+            .pickerStyle(.menu)
+        }
+    }
+
     /// Voice: the extension's voices for the call's model, the current one named (picked on this device, else the
     /// model's default); picking one keeps it on this device and picks the call up with it. While the list is asked
     /// for it says so; when it could not be read, a tap asks again (and it asks by itself a little later, and when the
@@ -365,10 +381,7 @@ struct VoiceBar: View {
             switch voices.state {
             case .loaded(let list) where !list.voices.isEmpty:
                 let current = call.voice ?? list.default ?? ""
-                Picker(selection: Binding(get: { current }, set: { picked in
-                    VoiceTimbre.choose(picked, group: key.group, extensionID: call.extensionID)
-                    call.change(voice: picked)
-                })) {
+                Picker(selection: Binding(get: { current }, set: { picked in call.pick(voice: picked) })) {
                     ForEach(list.voices, id: \.id) { v in Text(v.name ?? v.id).tag(v.id) }
                     // A voice kept from another model still shows as the current one.
                     if !current.isEmpty, !list.voices.contains(where: { $0.id == current }) { Text(current).tag(current) }

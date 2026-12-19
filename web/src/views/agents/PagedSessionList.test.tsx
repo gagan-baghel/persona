@@ -22,6 +22,9 @@ vi.mock("../../lib/store", () => ({
   },
   // the grouped list reads the computers' online state (a space's + is offered on one that is online, #13523): none here
   useStore: (select: (state: { machines: [] }) => unknown) => select({ machines: [] }),
+  // since #29317 the list's imports load ui-placements-client, which subscribes to these when it loads; no test sends one
+  onUIPlacementMessage: () => () => {},
+  onAppSocket: () => () => {},
 }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
@@ -163,7 +166,11 @@ describe("paged state chips during count refreshes", () => {
 
     await act(async () => pending.reject(new Error("Counts unavailable")));
     expect(labels()).toEqual(expected(scoped));
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Counts unavailable");
+    // the plain words in the red line, the error as it came under Original (#24539)
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(t("sidebar.agents_read_failed"));
+    const original = [...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")].find((b) => b.textContent?.includes(t("ui-disclosure.raw")))!;
+    await act(async () => original.click());
+    expect(host.querySelector("pre")?.textContent).toBe("Counts unavailable");
 
     const next = { ...scoped, working: 9 };
     scopedCounts.mockResolvedValue(counts(next, "recovered"));

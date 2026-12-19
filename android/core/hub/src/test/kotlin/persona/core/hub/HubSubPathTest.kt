@@ -68,8 +68,8 @@ class HubSubPathTest {
 
     @Test fun aSubPathLinkWithoutFingerprintIsAccepted() {
         val request = PairingRequest("https://hub.example.com/persona", "pairing-code", hub = "test-hub",
-            alt = listOf("http://192.0.2.10:18660"))
-        assertEquals(listOf("https://hub.example.com/persona", "http://192.0.2.10:18660/"), (HubPairingClient.addresses(request)).zhAny())
+            alt = listOf("http://studio.local:18660"))
+        assertEquals(listOf("https://hub.example.com/persona", "http://studio.local:18660/"), (HubPairingClient.addresses(request)).zhAny())
     }
 
     @Test fun withoutFingerprintHttpsUsesSystemTrustAndTheHostName() = runBlocking {

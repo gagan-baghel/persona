@@ -1,4 +1,5 @@
 {
   "terminal": "Shell",
-  "finished": "Finished: {title}"
+  "finished": "Finished: {title}",
+  "my_terminals": "My terminals"
 }

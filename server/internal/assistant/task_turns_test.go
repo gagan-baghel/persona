@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -14,140 +16,13 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// turnPage is what the node pages as an agent's latest turn: the prompt, what the agent did since and, once the
-// runtime closed the turn, its end as the transcript reader maps it (Codex's task_complete, transcript/codex.go).
-// An open turn ends on a tool call still running.
-func turnPage(turn, reply string, closed bool) []proto.Item {
-	at := time.Now().UTC()
-	items := []proto.Item{{ID: turn + "-ask#0", Kind: proto.KindText, Role: "user", Text: "iPad 横屏时登录页崩溃，修好并补测试", TS: at}}
-	if reply != "" {
-		items = append(items, proto.Item{ID: turn + "-reply#0", Kind: proto.KindText, Role: "assistant", Text: reply, TS: at})
-	}
-	if !closed {
-		return append(items, proto.Item{ID: turn + "-tool#0", Kind: proto.KindToolUse, Role: "assistant", ToolName: "shell", ToolUseID: turn + "-call", TS: at})
-	}
-	return append(items, proto.Item{ID: turn + "-end#0", Kind: "turn_duration", Role: "system", TS: at,
-		TurnDuration: &proto.TurnDuration{DurationMS: 1200, Source: "codex_task_complete", TurnID: turn}})
-}
-
-// turnRow is the task's agent s1 on box as its node lists it: status, the transcript's size rev and its last words.
-func turnRow(status string, rev int64, text string) proto.Session {
-	state := proto.StateUnread
-	switch status {
-	case proto.StatusWorking:
-		state = proto.StateWorking
-	case proto.StatusIdle:
-		state = proto.StateIdle
-	case proto.StatusUnknown:
-		state = proto.StateUnknown
-	}
-	return proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "codex", Status: status, State: state,
-		LastText: text, Rev: rev, UpdatedAt: time.Now()}
-}
-
-// nodeListed has box's node list row, and the manager hear that list (setSessions): all the manager is told of a session
-// whose runtime sends no hook.
-func nodeListed(s *Service, f *fakeHub, row proto.Session) {
-	f.setSessions("box", row)
-	s.setSessions("box", []proto.Session{row})
-}
-
-// turnCounts are what completion handling did for a task: the receipts in its conversation, the done judge's calls
-// to the model, and the supervision messages put into the main conversation.
-type turnCounts struct{ receipts, judgments, messages int }
-
-func countTurns(t *testing.T, s *Service, todo string, hubs ...*fakeHub) (n turnCounts) {
-	t.Helper()
-	n.receipts = len(recoveryReceipts(t, s, todo))
-	for _, f := range hubs {
-		f.mu.Lock()
-		n.judgments += f.judged
-		f.mu.Unlock()
-		n.messages += len(f.notices())
-	}
-	return n
-}
-
-// wantTurns waits until completion handling did want, and fails with what it did when it does not get there.
-func wantTurns(t *testing.T, what string, want turnCounts, s *Service, todo string, hubs ...*fakeHub) {
-	t.Helper()
-	var got turnCounts
-	waitFor(t, what, func() bool {
-		got = countTurns(t, s, todo, hubs...)
-		return got == want
-	})
-	if got != want {
-		t.Fatalf("%s: receipts=%d judgments=%d supervision messages=%d, want %d, %d, %d", what, got.receipts, got.judgments, got.messages,
-			want.receipts, want.judgments, want.messages)
-	}
-}
-
-// stillTurns gives late duplicates the time to show (several supervision messages' spacing), then checks the counts.
-// The quiet window is the same length as before; a ticker drives it so the wait is not a fixed time.Sleep.
-func stillTurns(t *testing.T, what string, want turnCounts, s *Service, todo string, hubs ...*fakeHub) {
-	t.Helper()
-	quiet := time.NewTicker(4 * shortSuperviseTimings.every)
-	defer quiet.Stop()
-	<-quiet.C
-	if got := countTurns(t, s, todo, hubs...); got != want {
-		t.Fatalf("%s: receipts=%d judgments=%d supervision messages=%d, want %d, %d, %d", what, got.receipts, got.judgments, got.messages,
-			want.receipts, want.judgments, want.messages)
-	}
-}
-
 var oneEach = turnCounts{1, 1, 1}
-
-// workMark is when the manager last took a start of todo's work (zero: none).
-func workMark(s *Service, todo string) time.Time {
-	s.tasks.mu.Lock()
-	defer s.tasks.mu.Unlock()
-	return s.tasks.working[todo]
-}
-
-// startTaken waits until the manager took a start of todo's work after the one at before.
-func startTaken(t *testing.T, s *Service, todo string, before time.Time) {
-	t.Helper()
-	waitFor(t, "the start to be taken", func() bool { return workMark(s, todo).After(before) })
-}
-
-// sweeps runs the supervision sweep n times, each after the looks of the one before finished.
-func sweeps(t *testing.T, s *Service, todo string, n int) {
-	t.Helper()
-	for range n {
-		s.superviseWatch(context.Background(), time.Now())
-		turnsQuiet(t, s, todo)
-	}
-}
 
 // itemReadsCounted counts the session.items reads from here on.
 func itemReadsCounted(f *fakeHub) *atomic.Int32 {
 	var n atomic.Int32
 	f.hookReads(receiptHooks{before: func(int) { n.Add(1) }})
 	return &n
-}
-
-// shortTurnRetries has the sweep's looks that could not finish tried again at once, and puts the spacing back.
-func shortTurnRetries(t *testing.T, base time.Duration) {
-	t.Helper()
-	old := turnRetryBase
-	turnRetryBase = base
-	t.Cleanup(func() { turnRetryBase = old })
-}
-
-// restartedOn is the manager started again on database st: newQuietServiceOn without setting the package's timings a
-// second time. The test's first manager is not stopped the way a process is, and what it still runs reads them.
-func restartedOn(t *testing.T, st Store) (*Service, *fakeHub) {
-	t.Helper()
-	s, f := newTaskServiceOn(t, st)
-	shortSupervise(t, s)
-	f.mu.Lock()
-	f.hello.Assistant.MachineID = "server"
-	f.known["conv1"] = true
-	f.mu.Unlock()
-	// Settings changes can deliver a restored digest at once, so list main before they can look it up (#13418).
-	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
-	setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
-	return s, f
 }
 
 func TestTaskJudgmentReplayChecksSavedRun(t *testing.T) {
@@ -177,7 +52,7 @@ func TestTaskJudgmentReplayChecksSavedRun(t *testing.T) {
 			if !ok || saved.Judged == nil || saved.Judged.Run == nil || *saved.Judged.Run != first {
 				t.Fatalf("judgment lost its run across restart: %+v", saved.Judged)
 			}
-			again.turnAgain(ctx, todoNow(again, todo.ID), saved, row, row.LastText, saved.Judged.At.Add(time.Millisecond), true)
+			again.turnAgain(ctx, todoNow(again, todo.ID), saved, row, row.LastText, row.UpdatedAt, saved.Judged.At.Add(time.Millisecond), true)
 			if got := todoNow(again, todo.ID); (got.Check == nil) != restartRun {
 				t.Fatalf("restored check = %+v after changed run=%t", got.Check, restartRun)
 			}
@@ -185,25 +60,12 @@ func TestTaskJudgmentReplayChecksSavedRun(t *testing.T) {
 	}
 }
 
-// turnsQuiet waits until manager s is in the middle of nothing for task todo: no turn end being settled or judged, no
-// sweep's look going. A restart is taken from there, so that the two managers of a test never work at once.
-func turnsQuiet(t *testing.T, s *Service, todo string) {
-	t.Helper()
-	waitFor(t, "the manager to be done with the turn", func() bool {
-		b := &s.tasks.turns
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		return !b.settling(todo) && !b.recovering[todo]
-	})
-}
-
 // A supervised task whose agent's turn opens and completes while its node never lists it as working (a Codex
 // inventory that says idle, done or unknown throughout, #5718) still gets its receipt, its judgment and the
 // supervision message, once each: the sweep finds the turn the runtime closed.
 func TestCompletionWithoutWorking(t *testing.T) {
 	for _, status := range []string{proto.StatusIdle, proto.StatusDone, proto.StatusUnknown} {
-		t.Run(status, func(t *testing.T) {
-			s, f, todo := newSupervisedService(t)
+		runTurnBubble(t, status, func(t *testing.T, s *Service, f *fakeHub, todo Todo) {
 			ctx := context.Background()
 			nodeListed(s, f, turnRow(status, 1, ""))
 			// The turn opens: the transcript grows, the status does not say so.
@@ -234,8 +96,7 @@ func TestCompletionWithoutWorking(t *testing.T) {
 // handles it, and the other adds nothing.
 func TestCompletionSeenByBothTriggers(t *testing.T) {
 	for _, first := range []string{"the list's edge", "the sweep"} {
-		t.Run(first, func(t *testing.T) {
-			s, f, todo := newSupervisedService(t)
+		runTurnBubble(t, first, func(t *testing.T, s *Service, f *fakeHub, todo Todo) {
 			ctx := context.Background()
 			nodeListed(s, f, turnRow(proto.StatusIdle, 1, ""))
 			s.superviseWatch(ctx, time.Now()) // the manager's sweep has run: the turns' ledger is kept from here on
@@ -300,8 +161,8 @@ func TestCompletionDuplicateEvents(t *testing.T) {
 
 // A second turn in the same session is its own completion: here it ran while the manager heard nothing from the
 // node (disconnected), and the list it hears afterwards says done, as the one before did.
-func TestCompletionWhileDisconnected(t *testing.T) {
-	s, f, todo := newSupervisedService(t)
+func TestCompletionWhileDisconnected(t *testing.T) { turnBubble(t, completionWhileDisconnected) }
+func completionWhileDisconnected(t *testing.T, s *Service, f *fakeHub, todo Todo) {
 	ctx := context.Background()
 	f.judge = `{"verdict":"not_done","reason":"测试还没补"}`
 	nodeListed(s, f, turnRow(proto.StatusIdle, 1, ""))
@@ -390,8 +251,8 @@ func TestCompletionAcrossRestart(t *testing.T) {
 
 // The manager loses its pending digest after recording an unsure judgment. A new transcript revision on
 // reconnect can still end on that same native turn. Only its outstanding message should be delivered.
-func TestCompletionDeliveryAfterTranscriptRevision(t *testing.T) {
-	s, f, todo := newSupervisedService(t)
+func TestCompletionDeliveryAfterTranscriptRevision(t *testing.T) { turnBubble(t, transcriptRevised) }
+func transcriptRevised(t *testing.T, s *Service, f *fakeHub, todo Todo) {
 	ctx := context.Background()
 	f.judge = `{"verdict":"unsure","reason":"The example needs review."}`
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
@@ -570,8 +431,7 @@ func TestCompletionUnseenNotSupervisedOrClosed(t *testing.T) {
 			t.Fatalf("closed: %+v", now)
 		}
 	})
-	t.Run("closed", func(t *testing.T) {
-		s, f, todo := newSupervisedService(t)
+	runTurnBubble(t, "closed", func(t *testing.T, s *Service, f *fakeHub, todo Todo) {
 		ctx := context.Background()
 		nodeListed(s, f, turnRow(proto.StatusIdle, 1, ""))
 		nodeListed(s, f, turnRow(proto.StatusWorking, 2, ""))
@@ -750,41 +610,7 @@ func TestTaskReceiptReservationIsReleased(t *testing.T) {
 	}
 }
 
-// A turn is closed where the runtime says so, and is named by that end; whatever starts or continues a turn after it
-// leaves no closed turn to go by.
-func TestTurnEndOf(t *testing.T) {
-	ask := proto.Item{ID: "u1#0", Kind: proto.KindText, Role: "user", Text: "修登录崩溃"}
-	reply := proto.Item{ID: "a1#0", Kind: proto.KindText, Role: "assistant", Text: "修好了"}
-	codexEnd := proto.Item{ID: "line9#0", Kind: "turn_duration", Role: "system", TurnDuration: &proto.TurnDuration{DurationMS: 5, Source: "codex_task_complete", TurnID: "turn-7"}}
-	claudeEnd := proto.Item{ID: "d1#0", Kind: "turn_duration", Role: "system", TurnDuration: &proto.TurnDuration{DurationMS: 5, Source: "claude", ParentUUID: "a1"}}
-	agyEnd := proto.Item{ID: "2@abc123#turn_duration", Kind: "turn_duration", Role: "system", TurnDuration: &proto.TurnDuration{DurationMS: 0, Source: "agy_turn_end", ParentUUID: "2@abc123", UserItemID: "u1#0"}}
-	stopped := proto.Item{ID: "n1#0", Kind: proto.KindNotice, Role: "system", Text: userStoppedNotice}
-	for _, c := range []struct {
-		name  string
-		items []proto.Item
-		key   string
-	}{
-		{"nothing read", nil, ""},
-		{"open: the reply is last", []proto.Item{ask, reply}, ""},
-		{"open: a tool runs", []proto.Item{ask, reply, {ID: "t1#0", Kind: proto.KindToolUse, Role: "assistant", ToolUseID: "c"}}, ""},
-		{"Codex task_complete: its turn id", []proto.Item{ask, reply, codexEnd}, "turn-7"},
-		{"Claude Code turn_duration: its item", []proto.Item{ask, reply, claudeEnd}, "d1#0"},
-		{"Antigravity turn_duration: its item", []proto.Item{ask, reply, agyEnd}, "2@abc123#turn_duration"},
-		{"Antigravity turn_duration followed by checkpoint notice", []proto.Item{ask, reply, agyEnd, {ID: "3@abc123#0", Kind: proto.KindNotice, Role: "system", Text: "上下文已压缩"}}, "2@abc123#turn_duration"},
-		{"stopped by the user", []proto.Item{ask, stopped}, "n1#0"},
-		{"an end with nothing to name it", []proto.Item{ask, reply, {Kind: "turn_duration", Role: "system"}}, ""},
-		{"a compaction notice after the end", []proto.Item{ask, reply, codexEnd, {ID: "n2#0", Kind: proto.KindNotice, Role: "system", Text: "compacted", Compact: &proto.Compact{}}}, "turn-7"},
-		{"a queued message started the next turn", []proto.Item{ask, reply, codexEnd, {ID: "u2#0", Kind: proto.KindText, Role: "user", Text: "再看看深色", Queued: true}}, ""},
-		{"a wake started the next turn", []proto.Item{ask, reply, claudeEnd, {ID: "w1#0", Kind: proto.KindNotice, Role: "system", Wake: true}}, ""},
-		{"a background task's notice started the next turn", []proto.Item{ask, reply, claudeEnd, {ID: "k1#0", Kind: proto.KindNotice, Role: "system", Task: &proto.TaskNote{Kind: "shell"}}}, ""},
-		{"the next turn ended too", []proto.Item{ask, reply, codexEnd, {ID: "u2#0", Kind: proto.KindText, Role: "user", Text: "再看看深色", Queued: true},
-			{ID: "line20#0", Kind: "turn_duration", Role: "system", TurnDuration: &proto.TurnDuration{DurationMS: 5, Source: "codex_task_complete", TurnID: "turn-8"}}}, "turn-8"},
-	} {
-		end, closed := turnEndOf(c.items)
-		if closed != (c.key != "") || end.Key != c.key {
-			t.Errorf("%s: closed %v with key %q, want %q", c.name, closed, end.Key, c.key)
-		}
-	}
+func TestTaskTurnReceiptID(t *testing.T) {
 	if a, b := receiptID("todo1", taskTurn{Machine: "box", Session: "s1", Key: "turn-7"}), receiptID("todo1", taskTurn{Machine: "box", Session: "s1", Key: "turn-8"}); a == b ||
 		a != receiptID("todo1", taskTurn{Machine: "box", Session: "s1", Key: "turn-7", Rev: 9}) || receiptID("todo1", taskTurn{Machine: "box", Session: "s1"}) != "" {
 		t.Errorf("receipt ids: %q %q", a, b)
@@ -794,8 +620,8 @@ func TestTurnEndOf(t *testing.T) {
 // A cancelled task that is still open is left as it is when its agent ends a turn unheard: no receipt, judgment or
 // message, no start taken for it (its stage and its supervision stay), and its transcript is read once, not on every
 // tick. (Todo.Cancelled: the cancellation mark. No path sets it on an open todo today; the end's refusal is there.)
-func TestCompletionUnheardOnACancelledOpenTask(t *testing.T) {
-	s, f, todo := newSupervisedService(t)
+func TestCompletionUnheardOnACancelledOpenTask(t *testing.T) { turnBubble(t, cancelledOpenTask) }
+func cancelledOpenTask(t *testing.T, s *Service, f *fakeHub, todo Todo) {
 	nodeListed(s, f, turnRow(proto.StatusIdle, 1, ""))
 	sweeps(t, s, todo.ID, 1)
 	at := time.Now()
@@ -832,8 +658,8 @@ func TestCompletionUnheardOnACancelledOpenTask(t *testing.T) {
 // A task its review cancelled that is open again (the user reopened it, its agent was sent more) is no cancelled
 // task (Supervision.state): a turn that ends unheard there is taken up once, like any other, and its row is not read
 // tick after tick.
-func TestCompletionUnheardOnATaskCancelledByReviewAndOpenAgain(t *testing.T) {
-	s, f, todo := newSupervisedService(t)
+func TestCompletionUnheardOnATaskCancelledByReviewAndOpenAgain(t *testing.T) { turnBubble(t, reopened) }
+func reopened(t *testing.T, s *Service, f *fakeHub, todo Todo) {
 	nodeListed(s, f, turnRow(proto.StatusIdle, 1, ""))
 	sweeps(t, s, todo.ID, 1)
 	s.todos.mu.Lock()
@@ -851,6 +677,7 @@ func TestCompletionUnheardOnATaskCancelledByReviewAndOpenAgain(t *testing.T) {
 		return n.receipts == 1 && n.judgments == 1
 	})
 	wantTurns(t, "cancelled by its review, open again", oneEach, s, todo.ID, f) // done: it waits for review again (#5892)
+	settledDigests(t, s)
 	turnsQuiet(t, s, todo.ID)
 	handled := reads.Load()
 	sweeps(t, s, todo.ID, 5)
@@ -862,8 +689,8 @@ func TestCompletionUnheardOnATaskCancelledByReviewAndOpenAgain(t *testing.T) {
 
 // While a usage limit is waited out (the CLI goes on after the reset) the turn has not ended: the sweep reads nothing
 // and takes no start, tick after tick. Once the wait is over with nothing gone on, the turn is taken up once.
-func TestCompletionUnheardWhileAUsageLimitIsWaitedOut(t *testing.T) {
-	s, f, todo := newSupervisedService(t)
+func TestCompletionUnheardWhileAUsageLimitIsWaitedOut(t *testing.T) { turnBubble(t, usageLimitWaited) }
+func usageLimitWaited(t *testing.T, s *Service, f *fakeHub, todo Todo) {
 	nodeListed(s, f, turnRow(proto.StatusIdle, 1, ""))
 	sweeps(t, s, todo.ID, 1)
 	before, mark := todoNow(s, todo.ID), workMark(s, todo.ID)
@@ -885,41 +712,29 @@ func TestCompletionUnheardWhileAUsageLimitIsWaitedOut(t *testing.T) {
 		t.Fatalf("the task was changed while its turn waits for the reset: start %v → %v, stage %q → %q, %+v", mark, workMark(s, todo.ID), before.Stage, now.Stage, now.Supervision)
 	}
 	// The reset passed long ago and nothing went on: the same row is now a turn that ended, cut off by the limit.
-	boxReadsBefore := itemReadsOn(f, "box")
+	boxReadsBefore := countDeviceCalls(f, "box", DeviceSessionItems)
 	f.setSessions("box", limited(time.Now().Add(-limitResumeGrace-time.Minute)))
 	sweeps(t, s, todo.ID, 4)
 	waitFor(t, "the interrupted receipt", func() bool { return len(recoveryReceipts(t, s, todo.ID)) == 1 })
 	sweeps(t, s, todo.ID, 3)
-	quiet := time.NewTicker(4 * shortSuperviseTimings.every)
-	defer quiet.Stop()
-	<-quiet.C // late ticks add no second receipt or judgment
+	time.Sleep(4 * shortSuperviseTimings.every) // sleep-ok: on the bubble's clock; late ticks add no second receipt or judgment
 	receipts := recoveryReceipts(t, s, todo.ID)
 	if len(receipts) != 1 || receipts[0].State != "interrupted" || f.judged != 0 {
 		t.Fatalf("after the wait: %d receipts %+v, %d judgments, want one interrupted receipt and no judgment", len(receipts), receipts, f.judged)
 	}
 	// Count the worker agent's own transcript reads on box; direct supervision confirmation reads conv1 on server (#12567).
-	if got := itemReadsOn(f, "box") - boxReadsBefore; got < 1 || got > 2 {
+	if got := countDeviceCalls(f, "box", DeviceSessionItems) - boxReadsBefore; got < 1 || got > 2 {
 		t.Fatalf("%d transcript reads to take the turn up, want the sweep's and the end's own", got)
 	}
-}
-
-func itemReadsOn(f *fakeHub, device string) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	n := 0
-	for _, c := range f.calls {
-		if c.Device == device && c.Method == DeviceSessionItems {
-			n++
-		}
-	}
-	return n
 }
 
 // A node that lists the session but does not answer the transcript read is not asked on every tick: the next tick,
 // then ever later while the row stays as it is. A row that moves is looked at on the next tick again.
 func TestTurnSweepSpacesLooksThatCannotFinish(t *testing.T) {
-	shortTurnRetries(t, time.Hour)
-	s, f, todo := newSupervisedService(t)
+	shortTurnRetries(t, time.Hour) // on the test's own t: set before the Service starts, put back after it stops
+	turnBubble(t, looksThatCannotFinish)
+}
+func looksThatCannotFinish(t *testing.T, s *Service, f *fakeHub, todo Todo) {
 	nodeListed(s, f, turnRow(proto.StatusIdle, 1, ""))
 	sweeps(t, s, todo.ID, 1)
 	f.setItems(turnPage("turn-1", "修好了", true)...)
@@ -956,8 +771,7 @@ func TestTurnSweepSpacesLooksThatCannotFinish(t *testing.T) {
 func TestCompletionUnnamedThenNamed(t *testing.T) {
 	const laterRecord, readFailed, sameRow = "the end record came later", "the read failed", "the read failed, told again at the same row"
 	for _, how := range []string{laterRecord, readFailed, sameRow} {
-		t.Run(how, func(t *testing.T) {
-			s, f, todo := newSupervisedService(t)
+		runTurnBubble(t, how, func(t *testing.T, s *Service, f *fakeHub, todo Todo) {
 			ctx := context.Background()
 			nodeListed(s, f, turnRow(proto.StatusIdle, 1, ""))
 			sweeps(t, s, todo.ID, 1)
@@ -1018,8 +832,8 @@ func TestCompletionUnnamedThenNamed(t *testing.T) {
 // A turn taken up while its transcript could not be read has no prompt to know it by. The turn after it is still its
 // own turn, whatever the manager's clock says: here the node's clock is ten minutes behind the manager's, so the
 // second turn's prompt carries a time before the moment the manager took up the first.
-func TestCompletionAfterAnUnnamedTurnWithTheNodeClockBehind(t *testing.T) {
-	s, f, todo := newSupervisedService(t)
+func TestCompletionAfterAnUnnamedTurnWithTheNodeClockBehind(t *testing.T) { turnBubble(t, clockBehind) }
+func clockBehind(t *testing.T, s *Service, f *fakeHub, todo Todo) {
 	nodeTime := func() time.Time { return time.Now().Add(-10 * time.Minute) }
 	row := func(status string, rev int64, text string) proto.Session {
 		r := turnRow(status, rev, text)
@@ -1067,8 +881,10 @@ func TestCompletionAfterAnUnnamedTurnWithTheNodeClockBehind(t *testing.T) {
 // A meeting's turn in the task's agent is never the task's completion: found by the sweep with no start heard, it is
 // left alone (no receipt, no start taken), kept as seen and not read again.
 func TestCompletionUnheardMeetingTurn(t *testing.T) {
-	needsRecordingModule(t) // a path of the recording module's
-	s, f, todo := newSupervisedService(t)
+	needsRecordingModule(t) // a path of the recording module's; outside the bubble, whose skip would not reach the test
+	turnBubble(t, unheardMeetingTurn)
+}
+func unheardMeetingTurn(t *testing.T, s *Service, f *fakeHub, todo Todo) {
 	nodeListed(s, f, turnRow(proto.StatusIdle, 1, ""))
 	sweeps(t, s, todo.ID, 1)
 	if _, err := s.meetingTurnSent("box", "s1", "rec-1", false); err != nil {
@@ -1095,8 +911,8 @@ func TestCompletionUnheardMeetingTurn(t *testing.T) {
 // A turn the user stopped between a tool and the answer gets no receipt until something is written (the end's own
 // rule, taskTurnAwaitingAnswer). Found by the sweep with no start heard, no start is taken for it either, and its
 // transcript is read for the look that found it, not tick after tick.
-func TestCompletionUnheardStoppedBeforeItsAnswer(t *testing.T) {
-	s, f, todo := newSupervisedService(t)
+func TestCompletionUnheardStoppedBeforeItsAnswer(t *testing.T) { turnBubble(t, stoppedBeforeItsAnswer) }
+func stoppedBeforeItsAnswer(t *testing.T, s *Service, f *fakeHub, todo Todo) {
 	nodeListed(s, f, turnRow(proto.StatusIdle, 1, ""))
 	sweeps(t, s, todo.ID, 1)
 	before, mark := todoNow(s, todo.ID), workMark(s, todo.ID)
@@ -1117,8 +933,8 @@ func TestCompletionUnheardStoppedBeforeItsAnswer(t *testing.T) {
 // An unknown row counts as a stopped agent only at the very row its transcript was read at. A row whose transcript
 // is written to while the sweep reads (its size moved) is not taken on that look, with no start taken for it; the
 // next tick looks at the row as it is then, and the turn is taken up once.
-func TestCompletionUnknownRowMovesDuringTheLook(t *testing.T) {
-	s, f, todo := newSupervisedService(t)
+func TestCompletionUnknownRowMovesDuringTheLook(t *testing.T) { turnBubble(t, rowMovesDuringTheLook) }
+func rowMovesDuringTheLook(t *testing.T, s *Service, f *fakeHub, todo Todo) {
 	nodeListed(s, f, turnRow(proto.StatusUnknown, 1, ""))
 	sweeps(t, s, todo.ID, 1)
 	mark := workMark(s, todo.ID)
@@ -1142,8 +958,8 @@ func TestCompletionUnknownRowMovesDuringTheLook(t *testing.T) {
 // size is: a node's later list can carry another time for a transcript that did not change (its metadata is read a
 // few seconds late). An unknown row is still the stopped agent its transcript showed, in the same look and through
 // the judgment, and the list that only changed the time costs no second read.
-func TestCompletionUnknownRowListedAgainWithALaterTime(t *testing.T) {
-	s, f, todo := newSupervisedService(t)
+func TestCompletionUnknownRowListedAgainWithALaterTime(t *testing.T) { turnBubble(t, listedLater) }
+func listedLater(t *testing.T, s *Service, f *fakeHub, todo Todo) {
 	nodeListed(s, f, turnRow(proto.StatusUnknown, 1, ""))
 	sweeps(t, s, todo.ID, 1)
 	f.setItems(turnPage("turn-1", "修好了", true)...)
@@ -1260,7 +1076,7 @@ func TestCompletionJudgmentThatNeverLands(t *testing.T) {
 
 // feedDown is a database whose feed cannot be asked while down is set.
 type feedDown struct {
-	*db.DB
+	DB   *db.DB
 	down atomic.Bool
 }
 
@@ -1275,7 +1091,7 @@ func (d *feedDown) FeedItem(ctx context.Context, id string) (*db.FeedRow, error)
 // stands. No second notice and no second judgment over a database error; the judgment it has is put back.
 func TestCompletionRepeatedEndWhileTheFeedIsDown(t *testing.T) {
 	st := &feedDown{DB: taskRecoveryDatabase(t)}
-	s, f, todo := newSupervisedServiceOn(t, st)
+	s, f, todo := newSupervisedServiceOn(t, overrideDB(st.DB, st))
 	nodeListed(s, f, turnRow(proto.StatusIdle, 1, ""))
 	before := workMark(s, todo.ID)
 	nodeListed(s, f, turnRow(proto.StatusWorking, 2, ""))
@@ -1340,46 +1156,6 @@ func TestTurnSweepLeavesAComputerThatIsAwayAlone(t *testing.T) {
 	}
 }
 
-func TestTurnEndForSession(t *testing.T) {
-	at := time.Now().UTC()
-	ask := proto.Item{ID: "1@abc#0", Kind: proto.KindText, Role: "user", Text: "Fix bug", TS: at}
-	reply := proto.Item{ID: "2@abc#0", Kind: proto.KindText, Role: "assistant", Text: "Fixed and verified.", TS: at}
-	agyEnd := proto.Item{ID: "2@abc#turn_duration", Kind: "turn_duration", Role: "system", TS: at,
-		TurnDuration: &proto.TurnDuration{DurationMS: 0, Source: "agy_turn_end", ParentUUID: "2@abc", UserItemID: "1@abc#0"}}
-	checkpoint := proto.Item{ID: "3@abc#0", Kind: proto.KindNotice, Role: "system", Text: "上下文已压缩", TS: at}
-
-	agyDone := proto.Session{Agent: "antigravity", Launcher: "antigravity", Status: proto.StatusDone}
-	agyUnknown := proto.Session{Agent: "antigravity", Launcher: "antigravity", Status: proto.StatusUnknown}
-	agyIdle := proto.Session{Agent: "antigravity", Launcher: "antigravity", Status: proto.StatusIdle}
-	claudeDone := proto.Session{Agent: "claude", Launcher: "claude", Status: proto.StatusDone}
-	codexDone := proto.Session{Agent: "codex", Launcher: "codex", Status: proto.StatusDone}
-
-	for _, tc := range []struct {
-		name  string
-		row   proto.Session
-		items []proto.Item
-		key   string
-	}{
-		{"antigravity turn_duration closes even when status unknown", agyUnknown, []proto.Item{ask, reply, agyEnd}, "2@abc#turn_duration"},
-		{"antigravity turn_duration closes when status done", agyDone, []proto.Item{ask, reply, agyEnd}, "2@abc#turn_duration"},
-		{"older antigravity done transcript without turn_duration falls back to final reply", agyDone, []proto.Item{ask, reply}, "reply:2@abc#0"},
-		{"older antigravity done transcript allows trailing checkpoint notice", agyDone, []proto.Item{ask, reply, checkpoint}, "reply:2@abc#0"},
-		{"older antigravity unknown without turn_duration stays open", agyUnknown, []proto.Item{ask, reply}, ""},
-		{"older antigravity idle without turn_duration stays open", agyIdle, []proto.Item{ask, reply}, ""},
-		{"claude done without turn_duration stays strict", claudeDone, []proto.Item{ask, reply}, ""},
-		{"codex done without turn_duration stays strict", codexDone, []proto.Item{ask, reply}, ""},
-		{"antigravity done ending in narration stays open", agyDone, []proto.Item{ask, {ID: "2@abc#0", Kind: proto.KindText, Role: "assistant", Text: "Working on it", Narration: true, TS: at}}, ""},
-		{"antigravity done ending in tool call stays open", agyDone, []proto.Item{ask, {ID: "2@abc#0", Kind: proto.KindToolUse, Role: "assistant", ToolUseID: "c1", TS: at}}, ""},
-		{"antigravity done with empty reply stays open", agyDone, []proto.Item{ask, {ID: "2@abc#0", Kind: proto.KindText, Role: "assistant", Text: "   ", TS: at}}, ""},
-		{"antigravity done with zero timestamp stays open", agyDone, []proto.Item{ask, {ID: "2@abc#0", Kind: proto.KindText, Role: "assistant", Text: "Done"}}, ""},
-	} {
-		end, closed := turnEndForSession(tc.row, tc.items)
-		if closed != (tc.key != "") || end.Key != tc.key {
-			t.Errorf("%s: closed=%v key=%q, want key=%q", tc.name, closed, end.Key, tc.key)
-		}
-	}
-}
-
 // Antigravity sessions recover missed completions both via structured agy_turn_end turn_duration items and via
 // the StatusDone fallback for historical transcripts without turn_duration, and working -> unknown -> done delivers
 // completion on the live fleet path without waiting for the sweep.
@@ -1391,7 +1167,7 @@ func TestCompletionAntigravityTurnEndAndRecovery(t *testing.T) {
 		return row
 	}
 	agyPage := func(id, reply string, withTurnDuration bool) []proto.Item {
-		at := time.Now().UTC()
+		at := turnStamp().UTC()
 		items := []proto.Item{
 			{ID: id + "-u#0", Kind: proto.KindText, Role: "user", Text: "Investigate issue", TS: at},
 			{ID: id + "-a#0", Kind: proto.KindText, Role: "assistant", Text: reply, TS: at},
@@ -1405,8 +1181,7 @@ func TestCompletionAntigravityTurnEndAndRecovery(t *testing.T) {
 		return items
 	}
 
-	t.Run("recoverTurn with agy_turn_end turn_duration while status unknown", func(t *testing.T) {
-		s, f, todo := newSupervisedService(t)
+	runTurnBubble(t, "recoverTurn with agy_turn_end turn_duration while status unknown", func(t *testing.T, s *Service, f *fakeHub, todo Todo) {
 		ctx := context.Background()
 		nodeListed(s, f, agyRow(proto.StatusUnknown, 1, ""))
 		sweeps(t, s, todo.ID, 1) // start the turn ledger before the turn finishes
@@ -1419,8 +1194,7 @@ func TestCompletionAntigravityTurnEndAndRecovery(t *testing.T) {
 		stillTurns(t, "no duplicate after later sweeps", oneEach, s, todo.ID, f)
 	})
 
-	t.Run("recoverTurn compatibility fallback for legacy StatusDone transcript without turn_duration", func(t *testing.T) {
-		s, f, todo := newSupervisedService(t)
+	runTurnBubble(t, "recoverTurn compatibility fallback for legacy StatusDone transcript without turn_duration", func(t *testing.T, s *Service, f *fakeHub, todo Todo) {
 		ctx := context.Background()
 		nodeListed(s, f, agyRow(proto.StatusIdle, 1, ""))
 		sweeps(t, s, todo.ID, 1) // start the turn ledger before the turn finishes
@@ -1440,8 +1214,7 @@ func TestCompletionAntigravityTurnEndAndRecovery(t *testing.T) {
 
 	t.Run("working -> unknown -> done and working -> unknown -> unknown -> idle trigger supervision completion", func(t *testing.T) {
 		for _, terminal := range []string{proto.StatusDone, proto.StatusIdle} {
-			t.Run(terminal, func(t *testing.T) {
-				s, f, todo := newSupervisedService(t)
+			runTurnBubble(t, terminal, func(t *testing.T, s *Service, f *fakeHub, todo Todo) {
 				ctx := context.Background()
 				nodeListed(s, f, agyRow(proto.StatusIdle, 1, ""))
 				before := workMark(s, todo.ID)
@@ -1459,4 +1232,22 @@ func TestCompletionAntigravityTurnEndAndRecovery(t *testing.T) {
 			})
 		}
 	})
+}
+
+// #33827 P1: the write-boundary re-read sees a working edge newer than the settled round.
+func TestStaleAcceptRoundRevalidatedAtWork(t *testing.T) {
+	s := newTestService(t, newFakeHub())
+	id, marker, work := "todo_p1_revalidate", time.Now().Add(-time.Hour), time.Now().Add(-59*time.Minute)
+	s.tasks.turns.mu.Lock()
+	s.tasks.turns.loaded = true
+	s.tasks.turns.doc.Turns = map[string]taskTurn{id: {State: turnDone, Work: work, Judged: &turnJudged{}}}
+	s.tasks.turns.mu.Unlock()
+	s.tasks.working[id] = work
+	if err := s.staleAcceptRefusalAtWork(id, reviewAccepted, true, true, &marker); err != nil {
+		t.Fatalf("settled round at current edge must supersede marker: %v", err)
+	}
+	s.tasks.working[id] = time.Now().Add(time.Hour) // a turn start landed after any pre-lock snapshot
+	if err := s.staleAcceptRefusalAtWork(id, reviewAccepted, true, true, &marker); err == nil {
+		t.Fatal("newer working edge at the write boundary must refuse acceptance")
+	}
 }

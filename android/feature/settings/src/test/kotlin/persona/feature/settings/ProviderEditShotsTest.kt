@@ -87,6 +87,47 @@ class ProviderEditShotsTest {
         rule.onNodeWithText("TRAE CLI").assertExists()
     }
 
+    @Test fun catalogModelsShowFilterCheckOnlySelectedAndSupportReCheck() {
+        val withCatalog = gateway.copy(
+            models = listOf(
+                PresetModel("gw-pro", "GW Pro", contextWindow = 200000),
+                PresetModel("manual-unlisted", "Manual Unlisted"),
+            ),
+            catalogModels = listOf(
+                PresetModel("gw-pro", "GW Pro", contextWindow = 200000),
+                PresetModel("gw-lite", "GW Lite", contextWindow = 128000),
+                PresetModel("gw-max", "GW Max", contextWindow = 1000000),
+            ),
+        )
+        rule.setContent {
+            PersonaTheme {
+                Box(Modifier.width(400.dp).height(1600.dp).background(PersonaTheme.palette.background)) {
+                    NewProviderPage(providers, onBack = {}, onSaved = {}, existing = withCatalog, machines = machines)
+                }
+            }
+        }
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Filter models"))
+        rule.onNodeWithText("2 of 4 selected").assertExists()
+        rule.onNodeWithText("GW Pro").assertIsOn()
+        rule.onNodeWithText("GW Lite").assertIsOff()
+        rule.onNodeWithText("Manual Unlisted").assertIsOn()
+
+        // Uncheck a catalog model, verify it stays in the full list, then re-check it.
+        rule.onNodeWithText("GW Pro").performClick()
+        rule.onNodeWithText("1 of 4 selected").assertExists()
+        rule.onNodeWithText("GW Pro").assertIsOff()
+        rule.onNodeWithText("GW Pro").performClick()
+        rule.onNodeWithText("2 of 4 selected").assertExists()
+        rule.onNodeWithText("GW Pro").assertIsOn()
+
+        // Filter narrows the catalog by name/ID and shows an empty state when nothing matches.
+        rule.onNodeWithText("Filter models").performTextInput("lite")
+        rule.onNodeWithText("GW Lite").assertExists()
+        rule.onNodeWithText("GW Max").assertDoesNotExist()
+        rule.onNodeWithText("lite").performTextReplacement("no-such-model")
+        rule.onNodeWithText("No model matches.").assertExists()
+    }
+
     @Test fun drawsTheEditorTheComputersPageAndTheGroupedListInEveryStyle() {
         var style by mutableStateOf(AppStyle.Glass)
         var dark by mutableStateOf(false)

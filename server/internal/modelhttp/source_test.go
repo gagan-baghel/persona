@@ -60,3 +60,28 @@ func TestSourceRolesAndHeaderMerge(t *testing.T) {
 		}
 	}
 }
+
+func TestSourceNilHeaderAndTrailingDotAllowlist(t *testing.T) {
+	t.Setenv(SourceHostsEnv, "gw.example.com., *.corp.example.")
+	for url, want := range map[string]bool{
+		" https://gw.example.com/v1 ":  true,
+		"https://gw.example.com./v1":   true,
+		"https://api.corp.example/v1":  true,
+		"https://api.corp.example./v1": true,
+		"https://corp.example./v1":     false,
+	} {
+		if got := SourceAllowed(url); got != want {
+			t.Errorf("SourceAllowed(%q) = %v, want %v", url, got, want)
+		}
+	}
+
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("Source.Apply(nil) panicked: %v", r)
+			}
+		}()
+		(Source{Role: "main", Todo: "t1"}).Apply(nil)
+		(Source{Role: "main", Todo: "t1"}).ApplyForURL(nil, "https://gw.example.com/v1")
+	}()
+}

@@ -15,26 +15,52 @@ import (
 // filters before serializing; a deletion can still win while that reply travels
 // over the bus. Refuse that stale reply rather than invent new aggregate counts.
 func (h *Hub) writeAssistantSearchReply(w http.ResponseWriter, r *http.Request, manager string, res assistantwire.HTTPResponse) bool {
-	if r.Method != http.MethodGet || r.URL.Path != "/api/v1/assistant/search" || res.Status != http.StatusOK {
+	isKeyword := r.Method == http.MethodGet && r.URL.Path == "/api/v1/assistant/search"
+	isAiSearch := r.Method == http.MethodPost && r.URL.Path == assistantwire.AiSearchPath
+	if (!isKeyword && !isAiSearch) || res.Status != http.StatusOK {
 		return false
 	}
-	var answer struct {
-		Results []struct {
-			Machine string `json:"machine_id"`
-			ID      string `json:"session_id"`
-		} `json:"results"`
+	type refItem struct {
+		Machine string `json:"machine_id"`
+		ID      string `json:"session_id"`
 	}
-	if json.Unmarshal(res.Body, &answer) != nil {
-		writeErr(w, http.StatusBadGateway, errors.New("invalid assistant search response"))
-		return true
+	var refs []refItem
+	if isKeyword {
+		var answer struct {
+			Results []refItem `json:"results"`
+		}
+		if json.Unmarshal(res.Body, &answer) != nil {
+			writeErr(w, http.StatusBadGateway, errors.New("invalid assistant search response"))
+			return true
+		}
+		refs = answer.Results
+	} else {
+		var answer struct {
+			Matches []refItem `json:"matches"`
+		}
+		if json.Unmarshal(res.Body, &answer) != nil {
+			writeErr(w, http.StatusBadGateway, errors.New("invalid assistant search response"))
+			return true
+		}
+		refs = answer.Matches
 	}
 	targets := map[[2]string]*Machine{}
 	changed := false
-	for _, result := range answer.Results {
+	for _, result := range refs {
+		if result.Machine == "" || result.ID == "" {
+			if isKeyword {
+				writeErr(w, http.StatusBadGateway, errors.New("invalid assistant search response"))
+				return true
+			}
+			continue
+		}
 		m := h.localMachine(result.Machine)
-		if m == nil || result.ID == "" || h.machineOwner(m.cfg.ID) != manager {
-			writeErr(w, http.StatusBadGateway, errors.New("invalid assistant search response"))
-			return true
+		if m == nil || h.machineOwner(m.cfg.ID) != manager {
+			if isKeyword {
+				writeErr(w, http.StatusBadGateway, errors.New("invalid assistant search response"))
+				return true
+			}
+			continue
 		}
 		targets[[2]string{m.cfg.ID, result.ID}] = m
 	}
@@ -64,9 +90,9 @@ func (h *Hub) writeAssistantSearchReply(w http.ResponseWriter, r *http.Request, 
 			body, _ = json.Marshal(apierr.LocalizedBody(status, "search_changed", i18n.Err("assistant-search.changed"), i18n.OfWriter(w)))
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		} else {
-			for key, values := range res.Header {
-				if !hopHeaders[http.CanonicalHeaderKey(key)] {
-					w.Header()[http.CanonicalHeaderKey(key)] = values
+			for key, values := range res.CanonicalHeader() {
+				if !hopHeaders[key] {
+					w.Header()[key] = values
 				}
 			}
 		}

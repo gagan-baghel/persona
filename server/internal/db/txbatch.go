@@ -15,16 +15,24 @@ import (
 // savepoints so only that row is lost: rejected[i] is write i's error, or nil. Failures of the whole transaction,
 // including an unconfirmed commit, go back to the caller.
 func (d *DB) writeAll(ctx context.Context, n int, queue func(b *pgx.Batch, i int)) (rejected []error, err error) {
+	return d.writeBatches(ctx, n, func(tx pgx.Tx, start, end int) error {
+		b := &pgx.Batch{}
+		for i := start; i < end; i++ {
+			queue(b, i)
+		}
+		return tx.SendBatch(ctx, b).Close()
+	})
+}
+
+// writeBatches also lets a writer read the rows it will replace inside
+// the transaction. A savepoint retry must read its own snapshot again.
+func (d *DB) writeBatches(ctx context.Context, n int, write func(pgx.Tx, int, int) error) (rejected []error, err error) {
 	if n == 0 {
 		return nil, nil
 	}
 	var rejectedRow bool
 	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
-		b := &pgx.Batch{}
-		for i := range n {
-			queue(b, i)
-		}
-		err := tx.SendBatch(ctx, b).Close()
+		err := write(tx, 0, n)
 		rejectedRow = batchRowRejected(err)
 		return err
 	})
@@ -36,9 +44,7 @@ func (d *DB) writeAll(ctx context.Context, n int, queue func(b *pgx.Batch, i int
 	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		for i := range n {
 			err := pgx.BeginFunc(ctx, tx, func(sp pgx.Tx) error { // a savepoint
-				b := &pgx.Batch{}
-				queue(b, i)
-				return sp.SendBatch(ctx, b).Close()
+				return write(sp, i, i+1)
 			})
 			if err != nil && !batchRowRejected(err) {
 				return err

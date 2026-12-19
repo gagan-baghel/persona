@@ -36,8 +36,20 @@ interface BranchViewFixtureDoc {
 
 const FIXTURE_DIR = resolve(__dirname, "../../../spec/fixtures/rewind-edit");
 
-describe("spec/fixtures/rewind-edit/eligibility.json", () => {
-  const doc = JSON.parse(readFileSync(resolve(FIXTURE_DIR, "eligibility.json"), "utf8")) as EligibilityFixtureDoc;
+/** Replays eligibility.json overlaid with assistant-offline/eligibility.json by case name (#22457). */
+function loadEligibilityFixture(): EligibilityFixtureDoc {
+  const base = JSON.parse(readFileSync(resolve(FIXTURE_DIR, "eligibility.json"), "utf8")) as EligibilityFixtureDoc;
+  const over = JSON.parse(readFileSync(resolve(FIXTURE_DIR, "assistant-offline/eligibility.json"), "utf8")) as EligibilityFixtureDoc;
+  const byName = new Map(over.cases.map((c) => [c.name, c]));
+  const cases = base.cases.map((c) => byName.get(c.name) ?? c);
+  for (const c of over.cases) {
+    if (!base.cases.some((b) => b.name === c.name)) cases.push(c);
+  }
+  return { version: base.version, cases };
+}
+
+describe("spec/fixtures/rewind-edit/eligibility.json (with assistant-offline/eligibility.json)", () => {
+  const doc = loadEligibilityFixture();
 
   it("loads version 1 with all contract cases", () => {
     expect(doc.version).toBe(1);

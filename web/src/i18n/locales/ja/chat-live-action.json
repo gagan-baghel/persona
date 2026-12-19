@@ -1,0 +1,22 @@
+{
+  "read": "ファイルを読み取り中",
+  "edit": "ファイルを編集中",
+  "write": "ファイルに書き込み中",
+  "source": "コードを検索中",
+  "command": "コマンドを実行中",
+  "github": "GitHub を確認中",
+  "github_update": "GitHub を更新中",
+  "git": "コードの履歴を確認中",
+  "git_update": "Git を操作中",
+  "test": "テストを実行中",
+  "mail": "メールを確認中",
+  "mail_send": "メールを送信中",
+  "lark": "Lark を確認中",
+  "lark_send": "Lark にメッセージを送信中",
+  "phone": "スマートフォンを操作中",
+  "web_search": "ウェブを検索中",
+  "web_read": "ウェブページを読み取り中",
+  "agent": "作業を分担中",
+  "target": "{action} · {target}",
+  "completed": "{count} ステップ完了"
+}

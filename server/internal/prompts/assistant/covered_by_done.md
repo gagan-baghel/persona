@@ -1,0 +1,3 @@
+{{- /* Covered-by look-back wake (#31238): the task another task covered reached a terminal state. */ -}}
+The task "{{.SourceTitle}}" ({{.SourceID}}) was registered as covered by "{{.TargetTitle}}" ({{.TargetID}}), which has now {{if eq .Outcome "cancelled"}}been cancelled{{else if eq .Outcome "start_failed"}}failed to start{{else}}been completed{{end}}.
+Look back at "{{.SourceTitle}}": confirm the remaining work is actually finished by what the covering task delivered, then close, reopen or hand out any gap. Do not message the owner unless they are waiting. Use {{if .Language}}{{.Language}}{{else}}Simplified Chinese{{end}} for owner-facing text.

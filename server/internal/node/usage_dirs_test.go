@@ -468,10 +468,10 @@ func TestUsageMeterAsksTheManager(t *testing.T) {
 		n, reports := usageStartupNodeDirs(t, keeps)
 		cfg := os.Getenv("CLAUDE_CONFIG_DIR")
 		project := filepath.Join(cfg, "projects", "fixture")
-		n.home = "/home/tester" // a home outside the temporary folder the fixture is in; only the transcript is read
+		n.home = filepath.Join(filepath.VolumeName(os.TempDir()), "/home/tester") // absolute (Windows: on a drive), outside the fixture's temporary folder; only the transcript is read
 		start := filepath.Join(n.home, "code", "shop")
 		now := time.Now().UTC()
-		body := `{"type":"user","cwd":"` + start + `","timestamp":"` + now.Format(time.RFC3339Nano) + `","message":{"content":"hi"}}` + "\n" +
+		body := `{"type":"user","cwd":` + string(mustJSON(start)) + `,"timestamp":"` + now.Format(time.RFC3339Nano) + `","message":{"content":"hi"}}` + "\n" +
 			`{"type":"user","cwd":"/tmp/elsewhere","timestamp":"` + now.Format(time.RFC3339Nano) + `"}` + "\n" +
 			claudeReply(now, "r1", "fixture-model", 1, 0, 0, 2)
 		if err := os.WriteFile(filepath.Join(project, "fixture-session.jsonl"), []byte(body), 0o600); err != nil {
@@ -520,7 +520,7 @@ func TestUsageMeterTempDirs(t *testing.T) {
 		n.home = "/home/tester"
 		lane := filepath.Join(t.TempDir(), "app-lane-x") // in the system's temporary folder
 		now := time.Now().UTC()
-		body := `{"type":"user","cwd":"` + lane + `","timestamp":"` + now.Format(time.RFC3339Nano) + `","message":{"content":"hi"}}` + "\n" +
+		body := `{"type":"user","cwd":` + string(mustJSON(lane)) + `,"timestamp":"` + now.Format(time.RFC3339Nano) + `","message":{"content":"hi"}}` + "\n" +
 			claudeReply(now, "r1", "fixture-model", 1, 0, 0, 2)
 		if err := os.WriteFile(filepath.Join(project, "fixture-session.jsonl"), []byte(body), 0o600); err != nil {
 			t.Fatal(err)

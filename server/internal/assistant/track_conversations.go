@@ -12,12 +12,8 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A space's open conversations (#15991, docs/assistant/health.md "Tracks and kinds"): GET
-// /api/v1/assistant/tracks/{slug}/conversations lists a space track's conversations (one with a directory of its own,
-// spaceTrack), newest first. It is the one route an extension's token (with the spaces scope) is shown a space's
-// conversations through: never those of a space hidden from it (extensionHides, 404), nor a row its information
-// policy hides (extensionHidesConversation, left out of the total too). GET /api/v1/assistant?space= keeps showing an
-// extension none of a space's (extensionViewConversations).
+// A space's open conversations (#15991): GET /api/v1/assistant/tracks/{slug}/conversations lists a space track's
+// conversations (spaceTrack), newest first, filtered by extensionHides and extensionHidesConversation.
 
 func (s *Service) trackConversationRoutes() {
 	s.handle("GET /api/v1/assistant/tracks/{slug}/conversations", s.trackConversations)

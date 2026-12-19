@@ -1,0 +1,33 @@
+test "open to-dos are listed and ones with done_at hidden" {
+    handle("appear")
+    advance(20)
+    expect(element("todo-t1").exists && !element("todo-t2").exists)
+    tap("show-done")
+    expect(element("todo-t2").exists)
+}
+
+test "adding a to-do posts its title" {
+    handle("appear")
+    advance(20)
+    type("new", "Book flights")
+    tap("add")
+    advance(20)
+    expectCall("hub.post", args: ["/api/v1/todos", ["title": "Book flights"]], count: 1)
+    expect(state("draft") == "")
+}
+
+test "completing a to-do patches done" {
+    handle("appear")
+    advance(20)
+    tap("done-t1")
+    advance(20)
+    expectCall("hub.patch", args: ["/api/v1/todos/t1", ["done": true]], count: 1)
+}
+
+test "tapping a to-do opens its page on the web" {
+    handle("appear")
+    advance(20)
+    tap("todo-t1")
+    expectCall("app.openWeb", args: ["/todos/t1"], count: 1)
+    expectCall("app.open", count: 0)
+}

@@ -32,11 +32,12 @@ const (
 	// OutcomeDismissed: closed without a choice (a bare Dismiss: the app's "close", or an end nothing said more of).
 	OutcomeDismissed  = "dismissed"
 	OutcomeUnanswered = "unanswered" // an empty resolution: no answer at all
-	// OutcomeByAssistant, OutcomeByDefault and OutcomeByTerminal: someone or something other than the user on a device
-	// gave the answer (AnsweredBy).
+	// OutcomeByAssistant, OutcomeByDefault, OutcomeByTerminal and OutcomeByTimeout: someone or something other than
+	// the user on a device gave the answer (AnsweredBy).
 	OutcomeByAssistant = "answered_by_" + AnsweredByAssistant
 	OutcomeByDefault   = "answered_by_" + AnsweredByDefault
 	OutcomeByTerminal  = "answered_by_" + AnsweredByTerminal
+	OutcomeByTimeout   = "answered_by_" + AnsweredByTimeout
 )
 
 // Outcome is how the card r answered ended, one of the Outcome* above: allowed or declined only when the user

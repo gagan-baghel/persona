@@ -154,16 +154,31 @@ struct CommentQuote: View {
     @State private var open = false
     /// What the chat's pin knows it by (this view's, kept while it is drawn).
     @State private var pinKey = "comment-" + UUID().uuidString
+    /// Whether its summary runs past two lines (`ClampMeasure`).
+    @State private var cut: Set<Int> = []
 
     var body: some View {
         let heading = [comment.heading(number), comment.shortLocation].joined(separator: " · ")
-        QuoteCard(heading: heading, summary: open ? comment.full : comment.summary, lines: open ? .max : 2,
-                  tint: ink.words, ink: ink.words, fill: ink.quoteFill) {
-            Haptics.tap()
-            // In the chat its top stays where it is and the note opens under it (#3757).
-            toggleInPlace(pin, pinKey, animation: Theme.Motion.state, closing: open) { open.toggle() }
+        // More than its two lines show: the quoted lines under the note, or a summary cut short.
+        let more = comment.full.trimmingCharacters(in: .whitespacesAndNewlines) != comment.summary || !cut.isEmpty
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            QuoteCard(heading: heading, summary: open ? comment.full : comment.summary, lines: open ? .max : 2,
+                      tint: ink.words, ink: ink.words, fill: ink.quoteFill, action: flip)
+                .background { ClampMeasure(text: AttributedString(comment.summary), lines: 2, font: Theme.Font.caption, cuts: $cut) }
+                .accessibilityIdentifier("bubble.comment")
+            // The shared Full Text fold says it opens (3.10.1 `.full`; the owner chose this on 2026-12-09, #23900).
+            if more || open {
+                DisclosureButton(kind: .full, open: open, identifier: "bubble.comment.fold", tint: ink.words, action: flip)
+                    // A control's words, not the message's (`readingShownWords` reads a message's lines).
+                    .transformPreference(Text.LayoutKey.self) { $0 = [] }
+            }
         }
-        .accessibilityIdentifier("bubble.comment")
         .chatPinned(pinKey)
+    }
+
+    private func flip() {
+        Haptics.tap()
+        // In the chat its top stays where it is and the note opens under it (#3757).
+        toggleInPlace(pin, pinKey, animation: Theme.Motion.state, closing: open) { open.toggle() }
     }
 }

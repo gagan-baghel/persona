@@ -1,6 +1,6 @@
 {
-  "unsupported": "当前 hub 暂不支持精确读取会话详情，已保留现有缓存信息。",
-  "invalid_lookup": "hub 未返回所请求的会话，已忽略无关数据。",
+  "unsupported": "当前 Persona 服务器暂不支持精确读取会话详情，已保留现有缓存信息。",
+  "invalid_lookup": "Persona 服务器未返回所请求的会话，已忽略无关数据。",
   "missing": "此会话已不可用，你仍可查看已缓存的对话内容。",
-  "metadata_unavailable": "此旧版 hub 没有该会话的详情缓存，但对话内容仍可正常查看。"
+  "metadata_unavailable": "此旧版 Persona 服务器没有该会话的详情缓存，但对话内容仍可正常查看。"
 }

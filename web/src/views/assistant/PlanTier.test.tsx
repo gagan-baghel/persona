@@ -20,12 +20,17 @@ const seed = (patch: Record<string, unknown>) => Object.assign(getState() as unk
 const before = { ...getState() };
 const task = (o: Partial<PlanTask> = {}): PlanTask => ({ title: "补测试", prompt: "补", machine: "m1", cwd: "/w", ...o });
 const plan = (tasks: PlanTask[]): TaskPlan => ({ id: "p1", conversation: "c1", state: "open", tasks });
-const render = async (p: TaskPlan) => {
-  await act(async () => root.render(<PlanCard plan={p} />));
+const render = async (...plans: TaskPlan[]) => {
+  await act(async () => root.render(plans.map((p) => <PlanCard key={p.id} plan={p} />)));
   for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
 };
+const modelConfig = (name = "我的中转 站") => Response.json({ providers: [{ id: "launcher.team-relay", name, kind: "launcher" }] });
+const fetchMock = vi.fn(async (_url: string) => modelConfig());
+const modelConfigRequests = () => fetchMock.mock.calls.filter(([url]) => url.endsWith("/model-config"));
 
 beforeEach(() => {
+  fetchMock.mockReset();
+  vi.stubGlobal("fetch", fetchMock);
   seed({ machines: [{ id: "m1", name: "工作机" }] });
   host = document.createElement("div");
   document.body.append(host);
@@ -39,21 +44,56 @@ afterEach(async () => {
   forgetProviderNames();
 });
 
-it("shows a task's preset, and an explicit model over it", async () => {
-  await render(plan([task({ tier: "review" }), task({ title: "重构", tier: "review", model: "gw/model-x" }), task({ title: "文档" })]));
+it("shows presets, explicit models and plain Claude without reading provider names", async () => {
+  await render(plan([
+    task({ tier: "review" }),
+    task({ title: "重构", tier: "review", launcher: "team-relay", model: "gw/model-x" }),
+    task({ title: "文档" }),
+    task({ title: "审查", launcher: "claude" }),
+  ]));
   const text = host.textContent ?? "";
   expect(text).toContain("预设 review");
   expect(text).toContain("gw/model-x");
   expect(text).toContain("默认模型");
+  expect(text).toContain("Claude Code");
+  expect(modelConfigRequests()).toHaveLength(0);
+  await act(async () => forgetProviderNames());
+  expect(modelConfigRequests()).toHaveLength(0);
 });
 
-it("names a task's launcher by the provider's display name, its ID in the chip's tooltip; an rc alias by its ID (#5029)", async () => {
-  const providers = [{ id: "launcher.relay-example-com", name: "我的中转 站", kind: "launcher" }];
-  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ providers }), { status: 200, headers: { "Content-Type": "application/json" } })));
-  forgetProviderNames();
-  await render(plan([task({ launcher: "relay-example-com", tier: "review" }), task({ title: "文档", launcher: "cc_glm" })]));
-  const chips = [...host.querySelectorAll<HTMLElement>("span.rounded-full")].filter((c) => c.textContent?.match(/中转|cc_glm/));
-  expect(chips.map((c) => [c.textContent, c.getAttribute("title")])).toEqual([["我的中转 站 · 预设 review", "relay-example-com"], ["cc_glm", null]]);
+it("shares provider names across cards and keeps the launch ID in each named chip's tooltip", async () => {
+  await render(
+    plan([task({ launcher: "team-relay", tier: "review" }), task({ title: "文档", launcher: "cc_glm" })]),
+    { ...plan([task({ launcher: "team-relay" })]), id: "p2" },
+  );
+  const names = () => [...host.querySelectorAll('[title="team-relay"]')].map((c) => c.textContent);
+  expect(names()).toEqual(["我的中转 站 · 预设 review", "我的中转 站"]);
+  const alias = [...host.querySelectorAll("span.rounded-full")].find((c) => c.textContent === "cc_glm");
+  expect(alias?.getAttribute("title")).toBeNull();
+  expect(modelConfigRequests()).toHaveLength(1);
+
+  fetchMock.mockImplementationOnce(async () => modelConfig("新的中转站"));
+  await act(async () => forgetProviderNames());
+  expect(names()).toEqual(["新的中转站 · 预设 review", "新的中转站"]);
+  expect(modelConfigRequests()).toHaveLength(2);
+});
+
+it("keeps the launcher ID and the plan controls available during a slow or failed name read", async () => {
+  let respond!: (response: Response) => void;
+  fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => { respond = resolve; }));
+  await render(plan([task({ launcher: "team-relay" })]));
+  const start = host.querySelector<HTMLButtonElement>('[data-plan-actions] [data-testid="plan-primary"]');
+  const remember = host.querySelector<HTMLInputElement>('input[type="checkbox"]');
+  expect(modelConfigRequests()).toHaveLength(1);
+  expect(host.textContent).toContain("team-relay");
+  expect(start?.disabled).toBe(false);
+  await act(async () => remember!.click());
+  expect(remember?.checked).toBe(true);
+
+  await act(async () => respond(new Response(null, { status: 404 })));
+  expect(host.textContent).toContain("team-relay");
+  expect(start?.disabled).toBe(false);
+  expect(remember?.checked).toBe(true);
 });
 
 it("renders the dispatch reason under why, and hides it for reason=only or absent dispatch", async () => {

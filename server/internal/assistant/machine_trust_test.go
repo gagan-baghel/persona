@@ -1,45 +1,13 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
 	"context"
 	"errors"
-	"slices"
-	"sync"
 	"testing"
 	"time"
 )
-
-// trustStore is memStore with what the devices say of the hub's pending computers: the computers in pending, or err
-// for every read (the hub has not handed them over).
-type trustStore struct {
-	*memStore
-	mu      sync.Mutex
-	pending []string
-	err     error
-	reads   int
-}
-
-func (s *trustStore) PendingMachineIDs(context.Context) ([]string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reads++
-	if s.err != nil {
-		return nil, s.err
-	}
-	return slices.Clone(s.pending), nil
-}
-
-// newServiceTrust is newServiceOn with st as what says which computers are pending (nil: nothing does).
-func newServiceTrust(t *testing.T, f *fakeHub, st Store, trust MachineTrust) *Service {
-	t.Helper()
-	return withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Trust: trust, Logf: testLogf(t)}))
-}
-
-func (s *trustStore) set(pending []string, err error) {
-	s.mu.Lock()
-	s.pending, s.err = pending, err
-	s.mu.Unlock()
-}
 
 // With no pending computer (nothing says which are, or none is) every online machine gets the managed launchers, as
 // before.
@@ -53,7 +21,7 @@ func TestNoPendingComputerChangesNothing(t *testing.T) {
 			f.mu.Lock()
 			clear(f.managed)
 			f.mu.Unlock()
-			s.pushManaged(context.Background(), "")
+			s.models().PushManaged(context.Background(), "")
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			if _, ok := f.managed["server"]; !ok {
@@ -80,7 +48,7 @@ func TestPendingComputerGetsKeysOnlyOnceConfirmed(t *testing.T) {
 	f.mu.Lock()
 	clear(f.managed)
 	f.mu.Unlock()
-	s.pushManaged(ctx, "")
+	s.models().PushManaged(ctx, "")
 	f.mu.Lock()
 	_, server := f.managed["server"]
 	_, mac := f.managed["mac"]

@@ -1,0 +1,63 @@
+# The notifications log's component mappings (internal/assistant/notifylog, #7891): the durable log of what
+# notify_user and the scheduled tasks' pushes told the owner (persona_settings assistant.notifications), the scheduled
+# runs merged into it, the owner's handled state, the hub's late word that a push reached no device, and the two routes.
+# Size it from server/ on the commit before the move, after the preparation commit (put the root's side of the log in
+# notifylog_wire.go):
+#   go run ./scripts/assistant_extract -tests -export-members -set notifications_log.go \
+#     -to internal/assistant/notifylog \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/notifylog.map report
+# That report names the six Host methods below over platform.Base and platform.Routes, and one more: the Service
+# field notifs, the root's notificationBook, as a root type in the Host.
+#
+# So the move itself was made by hand, not by the codemod's rewrite, and this map's lines are the names it used. The
+# log shares that field with root code that stays: its lock with the delivery follow-ups
+# (push_delivery_followup.go), the owner quotes (notify_decision_gate.go) and the snapshot's read
+# (notified_snapshot.go), and its records with the follow-ups, which mark them in place, and with
+# stale_todo_sweep_test.go (#19908's lane), which reads s.notifs.items. The rewrite's -state moves only a whole
+# Service field, so it would move that test's field too. By hand:
+# - git mv notifications_log.go notifylog/; the receivers become (c *Component); s.notifs.mu becomes c.mu and
+#   s.notifs.items *c.items, the *sync.Mutex and *[]NotificationRecord New is handed (the root's book keeps both, so
+#   the Service gains no field); the log's own state (loaded, the acknowledged and reopened runs, the early delivery
+#   failures, the view) becomes the component's fields; the Host and Base calls and the exports below; the local
+#   session c of Record and listNotifications becomes conv; View, the routes' and the predicates' doc comments.
+# - notifylog/host.go (the package doc, the layer, the Host, Component and New), notifylog/shared.go (the copies
+#   below), and notifylog/hooks.go for what only the root's integration tests take: the setting's key and a restart's
+#   forgetting (UnloadLocked).
+# - The root: notifylog_wire.go folds the preparation's narrow methods into its adapter and makes the component on
+#   first use; recordNotification and notificationEntry stay there, so their writers, stale_todo_owner.go (#19908's
+#   lane) among them, compile unchanged. The callers of the exports below name them on the component.
+# - The tests that need no Service move into notifylog/notifications_log_test.go on the platform's fake base.
+#
+# What stays in the root, and why: notifylog_wire.go (the book, the entry, the Host); the delivery follow-ups, the
+# owner quotes and the snapshot's read, which share the book's lock; and the integration tests that run the log through
+# the whole Service (notifications_log_test.go's notify_user and fleet tests, notified_snapshot_test.go,
+# push_delivery_failed_test.go, push_delivery_followup_test.go, notify_delivery_test.go).
+
+# The routes: platform.Routes, which the Host embeds beside platform.Base.
+base handle Handle
+
+# The Service members the log reaches through its Host, under the names it gives them.
+host notificationsChanged NotificationsChanged
+host processNotificationDeliveryFailure DeliveryFollowUp
+host dispatchDeliveryFailureFollowupAsync DeliveryFollowUpSoon
+host notificationTodo SessionTodo
+host notificationMain MainConversation
+host notificationSchedule LockedSchedule
+
+# Root objects: the rune cut, and the component's own copies (shared.go).
+ident clip textfmt.Clip github.com/nwverse/persona/server/internal/textfmt
+ident randomHex randomHex
+ident reportLead reportLead
+ident reportSlack reportSlack
+ident userOnly userOnly
+
+# What the rest of the package uses of the set, under the component's names.
+export logNotification Record
+export loadNotificationsLocked LoadLocked
+export saveNotificationsLocked SaveLocked
+export notificationRoutes Routes
+export scheduleRunForSession RunForSession
+export scheduleRunEligible RunEligible
+export scheduleRunMatchesSession RunMatchesSession
+export maxNotificationTitleRunes MaxTitleRunes
+export maxNotificationBodyRunes MaxBodyRunes

@@ -1,0 +1,7 @@
+{
+  "type": "extension_ui_stream", "kind": "receipt", "request_id": "press",
+  "receipt": {
+    "session": "demo-session", "epoch": "demo-epoch", "event_id": "press", "version": 2, "status": "accepted",
+    "result": {"conversation": {"scope": "checklist", "object_ref": "obj_7f2a", "send_now": true}}
+  }
+}

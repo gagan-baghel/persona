@@ -1,0 +1,36 @@
+# Logical history's navigation reads (internal/assistant/logicalhistory, #7891): a logical conversation's user-input
+# previews and its window of items around a position, each read across the conversation's segments
+# (logical_navigation.go). logicalhistory.map is the component's first move (#28162), which left these two reads in the
+# root behind Host.InputPreviews and Host.ItemsWindow. Replay it from server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -tests -export-members -set logical_navigation.go \
+#     -to internal/assistant/logicalhistory \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/lognav.map rewrite
+# The component exists, so its host.go and the root's logicalhistory_wire.go are left as they are, and the set has no
+# Service field of its own: the component stays in the Service's branches field. Then the hand edits, which the move's
+# commit lists:
+#   - logical_navigation.go is renamed logicalhistory/navigation.go (git mv, so the rename stays one).
+#   - logicalhistory/navigation.go: the set reached the component through s.logicalHistory(), which the codemod writes
+#     s.host.LogicalHistory(); the receiver is the component itself, so s.host.LogicalHistory().X becomes s.X
+#     (PhysicalCall, ObserveReadSource, CheckRead). The file no longer imports its own package, so
+#     logicalhistory.VisibleSegments becomes VisibleSegments. The receiver keeps the name s, since c is the
+#     conversation, as in logical_history.go's Call. The two reads and invalidNavigation get doc comments.
+#   - logicalhistory/logical_history.go: Call answers session.input_previews and session.items_window with the
+#     component's own inputPreviews and itemsWindow, not through its Host.
+#   - logicalhistory/host.go: the Host drops InputPreviews and ItemsWindow, and the component's test fixture
+#     (host_test.go) drops them too.
+#   - logicalhistory_wire.go: the two adapters that answered them go (the codemod rewrote their calls to the moved
+#     reads, which the component does not export).
+# What stays in the root, and why: logical_navigation_test.go drives both reads through the Service's logicalCall over
+# the root's fixtures (historyFixture, logicalPair, fakeHub), so it needs root production code. isMissingTranscriptErr
+# and isUnwrittenSegmentReadable stay in logical_devices.go, where the rest of the root uses them; the component already
+# asks for them through Host.MissingTranscript and Host.UnwrittenSegmentReadable, so its Host does not widen.
+
+# The Service member the set reaches through the component's Host, under the name the Host already gives it.
+host isUnwrittenSegmentReadable UnwrittenSegmentReadable
+
+# Root objects: the missing-transcript check is the Host's existing answer.
+ident isMissingTranscriptErr s.host.MissingTranscript
+
+# The two reads keep their place behind Call, so only the component names them.
+export logicalInputPreviews inputPreviews
+export logicalItemsWindow itemsWindow

@@ -1,0 +1,53 @@
+{
+  "schedule_run_quiet/en": {
+    "Name": "schedule_run_quiet",
+    "Description": "End this scheduled run as nothing to report (its task's condition for telling the user not met): no push or unread mark; its history keeps the summary. Only in a run's own turn outside Main chat; never for a failure, an unchecked item or the user's decision, nor with notify_user/ask_user/inbox_post.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "required": [
+        "summary"
+      ],
+      "properties": {
+        "summary": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "one line: what was checked and found"
+        }
+      }
+    }
+  },
+  "schedule_run_quiet/ja": {
+    "Name": "schedule_run_quiet",
+    "Description": "End this scheduled run as nothing to report (its task's condition for telling the user not met): no push or unread mark; its history keeps the summary. Only in a run's own turn outside Main chat; never for a failure, an unchecked item or the user's decision, nor with notify_user/ask_user/inbox_post.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "required": [
+        "summary"
+      ],
+      "properties": {
+        "summary": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "one line: what was checked and found"
+        }
+      }
+    }
+  },
+  "schedule_run_quiet/zh-Hans": {
+    "Name": "schedule_run_quiet",
+    "Description": "End this scheduled run as nothing to report (its task's condition for telling the user not met): no push or unread mark; its history keeps the summary. Only in a run's own turn outside Main chat; never for a failure, an unchecked item or the user's decision, nor with notify_user/ask_user/inbox_post.",
+    "InputSchema": {
+      "type": "object",
+      "required": [
+        "summary"
+      ],
+      "properties": {
+        "summary": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "one line: what was checked and found"
+        }
+      }
+    }
+  }
+}

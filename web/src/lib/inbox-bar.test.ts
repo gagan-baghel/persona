@@ -5,7 +5,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentMutes } from "./agent-groups";
-import { sections, waitingAgents, type InboxFilter, type InboxItem } from "./inbox";
+import { type InboxFilter, type InboxItem } from "./inbox";
+import { sections, waitingAgents } from "./inbox-list";
 import { barLanding, barRows, barStep, inboxBar, searching, type BarChoice, type BarSearch, type BarStep } from "./inbox-bar";
 import type { Interaction, Session } from "./types";
 
@@ -23,7 +24,7 @@ type BarCase = {
   };
   expected: { bar: { id: BarChoice; count: number | null; tone: string | null }[]; shown_sections: string[]; empty: string | null };
 };
-type LandingCase = { name: string; input: { item: InboxItem }; expected: { choice: BarChoice; open_collapsed: boolean } };
+type LandingCase = { name: string; input: { item: InboxItem }; expected: { choice: BarChoice } };
 type SearchCase = {
   name: string;
   input: { start: { chosen: BarChoice; saved: BarChoice | null; query: string }; steps: BarStep[] };
@@ -53,12 +54,34 @@ describe("the section bar (spec/fixtures/inbox/bar.json)", () => {
   }
 });
 
+// docs/assistant/inbox.md "Channels and scopes" (#21259): nothing open in a scope is not the whole Inbox caught up
+describe("under an Inbox scope", () => {
+  const none = { action: 0, working: 0, fyi: 0, noise: 0, done: 0 };
+  const empty = (patch: Partial<Parameters<typeof inboxBar>[0]>) => inboxBar({ rows: none, chosen: "all", chips: false, search: false, scoped: true, ...patch }).empty;
+
+  it("says nothing is open in the scope, after the chips and the search, before caught up", () => {
+    expect(empty({})).toBe("scoped");
+    expect(empty({ chosen: "action" })).toBe("scoped");
+    expect(empty({ chips: true })).toBe("filtered");
+    expect(empty({ chips: true, search: true })).toBe("filtered");
+    expect(empty({ search: true })).toBe("no_match");
+    expect(empty({ scoped: false })).toBe("caught_up");
+    expect(empty({ scoped: undefined })).toBe("caught_up");
+  });
+
+  it("keeps a chosen section's own words while the scope has rows elsewhere, and Done's", () => {
+    expect(empty({ rows: { ...none, fyi: 2 }, chosen: "action" })).toBe("section");
+    expect(empty({ rows: { ...none, fyi: 1 }, chosen: "done" })).toBe("section");
+    expect(empty({ rows: { ...none, fyi: 1 } })).toBeNull();
+  });
+});
+
 describe("where an item opened from outside the list lands (bar_landing.json)", () => {
   const file = fixture<LandingCase>("bar_landing.json");
   it("is the inbox_bar_landing operation", () => expect(file.operation).toBe("inbox_bar_landing"));
   for (const c of file.cases) {
     it(c.name, () => {
-      expect(barLanding(c.input.item)).toEqual({ choice: c.expected.choice, openCollapsed: c.expected.open_collapsed });
+      expect(barLanding(c.input.item)).toEqual(c.expected);
     });
   }
 });

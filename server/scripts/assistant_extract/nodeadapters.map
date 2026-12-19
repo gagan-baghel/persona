@@ -1,0 +1,38 @@
+# The computers' repository adapters (internal/assistant/nodeadapters, #7891): the cache of each computer's adapter
+# inventory, kept for one node connection and a TTL, the providers it lists, and the routing of an adapter call to a
+# computer that declares the adapter and the hosts. The preparation commit puts that part in node_adapters.go with no
+# Service member (the routing takes the tool caller's computer and the task's as arguments) and keeps the Service's
+# side in node_repo_adapters.go, so node_adapters.go moves as a leaf with no Host. Replay it from server/ on the
+# preparation commit:
+#   go run ./scripts/assistant_extract -tests -export-members -set node_adapters.go -field zznodeadapters \
+#     -to internal/assistant/nodeadapters \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/nodeadapters.map rewrite
+# -tests is there for the root test's one use of the cache's expireInventory, which the rewrite exports.
+# The rewrite moves the file (git mv), turns the root's Devices into ports.Devices, exports what node_repo_adapters.go
+# and the root test call, and points them at the package. Then the hand edits, which the move's commit lists:
+# - Delete the nodeadapters/host.go and zznodeadapters_wire.go it writes (a leaf with no Host has neither).
+# - NewAdapters becomes New (the tool keeps New for a component's constructor), in the package and in
+#   node_repo_adapters.go.
+# - nodeadapters/node_adapters.go: the package doc with //persona:layer application above the package clause; the doc
+#   comments of the exported names; ExpireInventory moves to nodeadapters/hooks.go, with a doc that says it is the
+#   root's tests'.
+# - node_repo_adapters.go: its comments name the package.
+# - New package tests (nodeadapters/node_adapters_test.go) on a fake ports.Devices: duplicate ids, the reconnect race,
+#   the TTL, one inventory call per connection at a time, offline registrations kept only to explain, and the order a
+#   call tries the computers in.
+#
+# What stays in the root, and why: node_repo_adapters.go, the Service's side. service.go (held by open PRs) declares
+# the field nodeRepoInventory with the type nodeRepoInventoryCache, now an alias of the package's Cache, so the Service
+# gains no field. todo_repository_providers.go (#19908's) sets nodeRepositoryAdapters' cachedOnly and calls its
+# connections and missingInventory, and it and repository_providers.go hand the struct by value to
+# repository.Registry.NodeAdapters, so the struct and its short methods keep their names and value receivers.
+# CallAdapter reads the tool caller's computer (dispatch_policy.go's context key) and the task's (taskRepoMachineKey,
+# which withTaskRepoMachine sets from the task's last agent) off the context and hands both to the package: the
+# context keys stay the root's. The root's node_repo_adapters_test.go stays: it drives the providers listing, the
+# preview, the save and a task's links through a whole Service. The debt: the struct, its forwarders and the alias,
+# until todo_repository_providers.go and service.go call the package themselves.
+
+# The types and the constructor node_repo_adapters.go calls.
+export nodeAdapterCache Cache
+export nodeAdapters Adapters
+export newNodeAdapters NewAdapters

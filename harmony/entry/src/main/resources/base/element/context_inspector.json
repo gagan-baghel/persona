@@ -1,0 +1,132 @@
+{
+  "string": [
+    {
+      "name": "ci_open",
+      "value": "Inspect context"
+    },
+    {
+      "name": "ci_title",
+      "value": "Context usage"
+    },
+    {
+      "name": "ci_preview",
+      "value": "Source preview"
+    },
+    {
+      "name": "ci_rules",
+      "value": "System & rules"
+    },
+    {
+      "name": "ci_tools",
+      "value": "Tools & MCP"
+    },
+    {
+      "name": "ci_context",
+      "value": "Persona context"
+    },
+    {
+      "name": "ci_turns",
+      "value": "Messages & results"
+    },
+    {
+      "name": "ci_unknown",
+      "value": "Unknown"
+    },
+    {
+      "name": "ci_tokens",
+      "value": "{n} tokens"
+    },
+    {
+      "name": "ci_estimate",
+      "value": "Estimated usage"
+    },
+    {
+      "name": "ci_free",
+      "value": "{n} tokens free"
+    },
+    {
+      "name": "ci_threshold",
+      "value": "Auto-compact at {n}"
+    },
+    {
+      "name": "ci_reported",
+      "value": "Estimates combine reported totals with loaded messages. Some earlier messages may already be compacted."
+    },
+    {
+      "name": "ci_loaded",
+      "value": "Estimates use the length of loaded messages and results. Actual usage may differ."
+    },
+    {
+      "name": "ci_partial",
+      "value": "Some sources or counts are unavailable."
+    },
+    {
+      "name": "ci_largest",
+      "value": "Largest loaded items"
+    },
+    {
+      "name": "ci_source_system",
+      "value": "System message"
+    },
+    {
+      "name": "ci_source_tools",
+      "value": "Tools seen in this chat"
+    },
+    {
+      "name": "ci_source_runtime",
+      "value": "Unavailable details"
+    },
+    {
+      "name": "ci_source_context",
+      "value": "Added context"
+    },
+    {
+      "name": "ci_source_recovery",
+      "value": "Recovered context"
+    },
+    {
+      "name": "ci_source_user",
+      "value": "Your message"
+    },
+    {
+      "name": "ci_source_assistant",
+      "value": "Reply"
+    },
+    {
+      "name": "ci_source_tool",
+      "value": "Tool call or result"
+    },
+    {
+      "name": "ci_source_other",
+      "value": "Other items"
+    },
+    {
+      "name": "ci_overflow",
+      "value": "Only the first 80 items are listed."
+    },
+    {
+      "name": "ci_no_payload",
+      "value": "No content is available to preview."
+    },
+    {
+      "name": "ci_empty",
+      "value": "No items from this category are loaded."
+    },
+    {
+      "name": "ci_observed",
+      "value": "Only names seen in loaded calls are listed. Tool definitions are unavailable."
+    },
+    {
+      "name": "ci_truncated",
+      "value": "Preview shortened."
+    },
+    {
+      "name": "ci_jump",
+      "value": "Show in chat"
+    },
+    {
+      "name": "ci_missing",
+      "value": "No message to jump to."
+    }
+  ]
+}

@@ -29,9 +29,7 @@
   "collapse_description": "Collapse description",
   "expand_description": "Expand description",
   "message_card": "Message card",
-  "message_details": "Details",
   "author": "Author: {name}",
-  "original_message": "View original message",
   "read_unsupported": "Showing collected content; this source has no conversation page.",
   "read_unavailable": "Conversation access is unavailable. Check the source connection and permissions in Settings.",
   "read_rate_limited": "The source is limiting requests; the latest conversation could not be read.",
@@ -41,5 +39,8 @@
   "reply_unknown": "Specific message preview unavailable",
   "unknown_sender": "Unknown sender",
   "message_unavailable": "Message unavailable",
-  "no_collected_content": "No collected content is available."
+  "no_collected_content": "No collected content is available.",
+  "image_failed": "Image unavailable",
+  "retry_image": "Retry image",
+  "image_loading": "Loading image…"
 }

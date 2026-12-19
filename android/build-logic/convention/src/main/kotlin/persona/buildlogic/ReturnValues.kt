@@ -38,11 +38,9 @@ fun Project.configureReturnValueChecks() {
  * result, indentation aside), however it changed: once the pull request rewrites the line, nothing is left to conflict
  * with. Then fix the result where the line now is and drop its site; a module with no sites left goes too, and from
  * then on it compiles them as errors.
+ *
+ * It lists no module: the last one, `:feature:chat`, left in #13128, so every module compiles a dropped result as an
+ * error, and none may join.
  */
 private val stillWarnings: Map<String, List<String>> = mapOf(
-    // #11918 rewrites this line (it takes the permission only for a draft); #13128 promotes the module after it.
-    ":feature:chat" to listOf(
-        "src/main/kotlin/persona/feature/chat/ComposerAttachments.kt: " +
-            "runCatching { resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }",
-    ),
 )

@@ -3,6 +3,7 @@ package devicewire_test
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -66,6 +67,69 @@ func TestPublicShareMessageJSONKeepsLegacyBytes(t *testing.T) {
 	}
 	if !reflect.DeepEqual(back, full) {
 		t.Errorf("round trip = %+v, want %+v", back, full)
+	}
+}
+
+// TestShareExecutionToolAlwaysEncodesResultsArray pins the public wire contract:
+// a tool execution always carries a "results" array, even when the call has no
+// result yet (shared while running, interrupted, or a result that never
+// arrived). The strict public viewer of the time rejected a tool without a
+// results array and replaced the whole page with its error state, so an omitted
+// empty list used to blank an entire share; current viewers tolerate the
+// omission. Text/agent steps keep omitting the field.
+func TestShareExecutionToolAlwaysEncodesResultsArray(t *testing.T) {
+	for _, results := range [][]devicewire.ShareResult{nil, {}} {
+		raw, err := json.Marshal(devicewire.ShareExecution{
+			Kind:      devicewire.ShareExecutionKindTool,
+			ToolID:    "t-pending",
+			Name:      "Bash",
+			Arguments: `{"command":"npm test"}`,
+			Results:   results,
+		})
+		if err != nil {
+			t.Fatalf("marshal tool with results=%v: %v", results, err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("marshal output not JSON: %v (%s)", err, raw)
+		}
+		list, ok := got["results"].([]any)
+		if !ok {
+			t.Fatalf("tool wire bytes %s must carry a results array, got %#v", raw, got["results"])
+		}
+		if len(list) != 0 {
+			t.Fatalf("pending tool results = %v, want empty array", list)
+		}
+	}
+
+	textRaw, err := json.Marshal(devicewire.ShareExecution{
+		Kind: devicewire.ShareExecutionKindText,
+		Text: "Intermediate narration",
+	})
+	if err != nil {
+		t.Fatalf("marshal text execution: %v", err)
+	}
+	if strings.Contains(string(textRaw), "results") {
+		t.Fatalf("text execution must keep omitting results, got %s", textRaw)
+	}
+
+	// A tool with results keeps its entries and round-trips.
+	doneRaw, err := json.Marshal(devicewire.ShareExecution{
+		Kind:      devicewire.ShareExecutionKindTool,
+		ToolID:    "t-done",
+		Name:      "Read",
+		Arguments: `{"file_path":"README.md"}`,
+		Results:   []devicewire.ShareResult{{Text: "ok"}},
+	})
+	if err != nil {
+		t.Fatalf("marshal done tool: %v", err)
+	}
+	var back devicewire.ShareExecution
+	if err := json.Unmarshal(doneRaw, &back); err != nil {
+		t.Fatalf("round trip: %v", err)
+	}
+	if len(back.Results) != 1 || back.Results[0].Text != "ok" {
+		t.Fatalf("round trip lost results: %+v", back.Results)
 	}
 }
 

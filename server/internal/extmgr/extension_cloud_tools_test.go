@@ -144,6 +144,7 @@ func TestCloudTools(t *testing.T) {
 
 	// A confirm action: the card names the action, the computer and the instance; allowed, the program is asked and
 	// the write is audited as the assistant.
+	deskOf(h)
 	done := make(chan proto.ToolResult, 1)
 	before = cloudToolActions(t, out)
 	go func() { done <- tool("cloud_host_action", `{"machine": "mac-run", "action": "stop"}`) }()

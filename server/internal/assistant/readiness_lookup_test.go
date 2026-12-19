@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -20,13 +22,14 @@ func TestReadinessMainLocalParityAndStateContinuity(t *testing.T) {
 	}
 	ft.d.setSessions("mac", rows)
 	ft.s.fleet.rep.sessions = map[string]SessionView{"main": {Title: "Persona", Origin: "app"}}
+	ft.s.publishListAtArchiveMark("mac") // seed the times shared by the full and single-row reads
 	ctx := context.Background()
 	full, err := ft.s.sessions(ctx, "mac")
 	if err != nil {
 		t.Fatal(err)
 	}
 	key := [2]string{"mac", "coding"}
-	mark := ft.s.fleet.stateSince[key]
+	mark, _ := ft.s.fleet.stateMarks.Get(key[0], key[1])
 	ft.s.fleet.hooked = map[[2]string]bool{key: true}
 	for _, id := range []string{"main", "pane", "coding", "missing", ""} {
 		got, ok := ft.s.readinessMain(ctx, "mac", id)
@@ -42,7 +45,7 @@ func TestReadinessMainLocalParityAndStateContinuity(t *testing.T) {
 		if ok != wantOK || string(a) != string(b) {
 			t.Fatalf("%q: got %s/%v, want %s/%v", id, a, ok, b, wantOK)
 		}
-		if ft.s.fleet.stateSince[key] != mark || !ft.s.fleet.hooked[key] {
+		if got, _ := ft.s.fleet.stateMarks.Get(key[0], key[1]); got != mark || !ft.s.fleet.hooked[key] {
 			t.Fatal("readiness removed another session's state or hook")
 		}
 	}

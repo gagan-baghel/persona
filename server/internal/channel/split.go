@@ -265,7 +265,7 @@ type spanRange struct {
 // doomed span a previous cut entered (only a same-length run closes it); prefixRun joins the previous
 // piece's trailing run onto this fragment's lead run; a run crossing the cut stays undecided.
 func scanSpans(line []rune, lim, danglingN, prefixRun int) (closed, open []spanRange, pending int) {
-	btStart, btN := -1, 0 // the single active backtick span in this fragment
+	btStart, btEnd, btN := -1, 0, 0 // the single active backtick span in this fragment
 	for i := 0; i < lim; {
 		switch r := line[i]; {
 		case r == '`':
@@ -273,13 +273,20 @@ func scanSpans(line []rune, lim, danglingN, prefixRun int) (closed, open []spanR
 			for j < len(line) && line[j] == '`' {
 				j++
 			}
-			if j > lim { // the run crosses the cut: the next fragment measures it whole
-				i = lim
-				continue
-			}
 			n := j - i
 			if i == 0 {
 				n += prefixRun
+			}
+			if j > lim { // the run crosses the cut: leave pending=0 so prefixRun carries it if hard-cut
+				if danglingN == 0 && btStart < 0 {
+					sp := spanRange{i, len(line) - i}
+					if e := closeBacktickRun(line, j, n); e >= 0 {
+						sp.length = e - i
+					}
+					open = insertSpanRange(open, sp)
+				}
+				i = lim
+				continue
 			}
 			switch {
 			case danglingN > 0 && n == danglingN:
@@ -288,9 +295,9 @@ func scanSpans(line []rune, lim, danglingN, prefixRun int) (closed, open []spanR
 				// a different-length run is literal content of that open doomed span
 			case btStart >= 0 && n == btN:
 				closed = append(closed, spanRange{btStart, j - btStart})
-				btStart, btN = -1, 0
+				btStart, btEnd, btN = -1, 0, 0
 			case btStart < 0:
-				btStart, btN = i, n
+				btStart, btEnd, btN = i, j, n
 			}
 			i = j
 		case btStart >= 0 || danglingN > 0:
@@ -333,18 +340,23 @@ func scanSpans(line []rune, lim, danglingN, prefixRun int) (closed, open []spanR
 	}
 	if btStart >= 0 { // an opener with no mate inside the limit: measure the real mate anywhere in line
 		sp := spanRange{btStart, len(line) - btStart}
-		if e := closeBacktickRun(line, btStart+btN, btN); e >= 0 {
+		if e := closeBacktickRun(line, btEnd, btN); e >= 0 {
 			sp.length = e - btStart
 		}
-		pos := 0 // keep open ordered by start
-		for pos < len(open) && open[pos].start < sp.start {
-			pos++
-		}
-		open = append(open, spanRange{})
-		copy(open[pos+1:], open[pos:])
-		open[pos] = sp
+		open = insertSpanRange(open, sp)
 	}
 	return closed, open, danglingN + btN // exactly one of danglingN and btN is nonzero when pending
+}
+
+func insertSpanRange(open []spanRange, sp spanRange) []spanRange {
+	pos := 0 // keep open ordered by start
+	for pos < len(open) && open[pos].start < sp.start {
+		pos++
+	}
+	open = append(open, spanRange{})
+	copy(open[pos+1:], open[pos:])
+	open[pos] = sp
+	return open
 }
 
 // closeBacktickRun returns the index past the first later run of exactly n backticks, else -1; runs are atomic.

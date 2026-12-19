@@ -61,6 +61,10 @@
     <string name="shortcuts_main_chat_pending_question">Has a question</string>
     <string name="shortcuts_main_chat_pending_screen">Terminal needs you</string>
     <string name="shortcuts_main_chat_pending_default">Needs you</string>
+    <string name="shortcuts_main_chat_pending_task">Waiting on you: %1$s</string>
+    <string name="shortcuts_main_chat_pending_plan_titled">Plan to start: %1$s</string>
+    <string name="shortcuts_main_chat_pending_draft">Draft to send: %1$s</string>
+    <string name="shortcuts_main_chat_pending_draft_untitled">A draft is ready to send</string>
     <string name="shortcuts_main_chat_todo_needs_you">Needs you</string>
     <string name="shortcuts_main_chat_todo_review">To verify</string>
     <string name="shortcuts_main_chat_todo_stuck">Stuck</string>
@@ -69,7 +73,8 @@
     <string name="shortcuts_widget_configure_title">Choose conversation</string>
     <string name="shortcuts_widget_configure_search_hint">Search conversations…</string>
     <string name="shortcuts_widget_configure_section_main">Main chat</string>
-    <string name="shortcuts_widget_configure_section_directions">Standing directions</string>
+    <string name="shortcuts_widget_configure_section_directions">Directions</string>
+    <string name="shortcuts_widget_configure_section_pinned">Pinned</string>
     <string name="shortcuts_widget_configure_section_others">Other conversations</string>
     <string name="shortcuts_widget_configure_main_chat">Main chat</string>
     <string name="shortcuts_widget_configure_main_chat_subtitle">Always follow your primary Persona conversation</string>
@@ -81,4 +86,14 @@
     <string name="shortcuts_widget_configure_no_matches_hint">Try another keyword or clear your search.</string>
     <string name="shortcuts_widget_binding_missing_hint">This conversation was archived or removed. Tap to choose another.</string>
     <string name="shortcuts_widget_binding_missing_short">Unavailable · Tap to reselect</string>
+    <string name="shortcuts_safe_pause_widget_label">Safe Pause</string>
+    <string name="shortcuts_safe_pause_widget_description">One-tap Banking Safe Pause: turns off accessibility, debugging and developer options, and puts them back with another tap.</string>
+    <string name="shortcuts_safe_pause_widget_subtitle_normal">Tap to pause</string>
+    <string name="shortcuts_safe_pause_widget_paused_title">Safe Paused</string>
+    <string name="shortcuts_safe_pause_widget_paused_subtitle">Tap to restore</string>
+    <string name="shortcuts_safe_pause_widget_paused_partial">Some still on · Tap to restore</string>
+    <string name="shortcuts_safe_pause_widget_paused_short">Paused</string>
+    <string name="shortcuts_safe_pause_widget_normal_short">Safe Pause</string>
+    <string name="shortcuts_safe_pause_widget_action_pause">Pause</string>
+    <string name="shortcuts_safe_pause_widget_action_restore">Restore</string>
 </resources>

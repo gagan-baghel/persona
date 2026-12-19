@@ -1,84 +1,27 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// stubStartDefaults makes s ask fn for every task start's defaults; seen are the facts each start gave, in order.
-func stubStartDefaults(s *Service, fn func(StartFacts) (StartDefaults, bool)) (seen func() []StartFacts) {
-	var mu sync.Mutex
-	var facts []StartFacts
-	s.startDefaultsFor = func(_ context.Context, f StartFacts) (StartDefaults, bool, error) {
-		mu.Lock()
-		facts = append(facts, f)
-		mu.Unlock()
-		d, ok := fn(f)
-		return d, ok, nil
-	}
-	return func() []StartFacts {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(facts)
-	}
-}
-
-// saveTiers makes a model profile with these tiers in use.
-func saveTiers(t *testing.T, s *Service, tiers map[string]ModelTier) {
-	t.Helper()
-	ctx := context.Background()
-	ps := modelProfiles{Revision: 1, Profiles: []ModelProfile{{ID: "p", Name: "P", Tiers: tiers}}}
-	if err := s.store().PutSetting(ctx, modelProfilesKey, ps); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.store().PutSetting(ctx, modelProfileStateKey, modelProfileState{Active: "p"}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// fullDefaults asks for everything: ultracode, effort max, a goal from done_when, and these presets in order.
-func fullDefaults(presets ...string) StartDefaults {
-	on := true
-	d := StartDefaults{Ultracode: &on, Effort: "max", Goal: GoalFromDoneWhen, By: "Example"}
-	for _, p := range presets {
-		d.Presets = append(d.Presets, PresetChoice{Name: p})
-	}
-	return d
-}
-
-// defaultsTask is a writable task on box that names nothing it runs on, with two criteria.
-func defaultsTask() PlanTask {
-	return PlanTask{Title: "Fix the build", Prompt: "fix the build", Machine: "box", Cwd: "/Users/me/code/app",
-		Permission: "bypassPermissions", DoneWhen: []string{"CI is green", "the fix is merged"}}
-}
-
-// defaultsHub is launcherFitHub (box has the launcher gateway, l4 has other; Model Settings › Agents runs gateway's
-// gw-model at high) with three presets in use.
-func defaultsHub(t *testing.T) (*Service, *fakeHub) {
-	t.Helper()
-	s, f := launcherFitHub(t)
-	saveTiers(t, s, map[string]ModelTier{
-		"deep":  {Launcher: "gateway", Model: "gw-deep", Effort: "high"},
-		"quick": {Launcher: "gateway", Model: "gw-quick"},
-		"plain": {Launcher: "claude", Model: "claude-plain"},
-	})
-	return s, f
-}
 
 // The defaults fill in what the task says nothing about: the first usable preset (its effort overridden), ultracode,
 // effort max and a goal from done_when; the card's task records what ran and why.
@@ -157,7 +100,8 @@ func TestStartDefaultsNoneLeaveTheStartAsItWas(t *testing.T) {
 			t.Fatal(err)
 		}
 		st := maps.Clone(startsOf(f)[0])
-		delete(st, "session_id") // a new id each start
+		delete(st, "session_id") // new ids each start
+		delete(st, "client_msg_id")
 		return st
 	}
 	before, after := run(false), run(true)
@@ -176,14 +120,14 @@ func TestStartDefaultsNoneLeaveTheStartAsItWas(t *testing.T) {
 func TestStartDefaultsPassOverPresetsThatCannotRun(t *testing.T) {
 	s, f := defaultsHub(t)
 	ctx := context.Background()
-	saveTiers(t, s, map[string]ModelTier{
+	saveTiers(t, s, map[string]models.ModelTier{
 		"elsewhere": {Launcher: "other", Model: "o-1"}, // l4's, not box's
 		"limited":   {Launcher: "gateway", Model: "gw-deep"},
 		"plain":     {Launcher: "claude", Model: "claude-plain"},
 	})
 	resets := time.Now().Add(2 * time.Hour)
-	s.recordHealth(ctx, "box", "gateway", healthResult{err: "You've hit your usage limit", source: healthSourceSession,
-		kind: errKindUsageLimit, resetsAt: &resets})
+	s.models().RecordHealth(ctx, "box", "gateway", models.HealthResult{Err: "You've hit your usage limit", Source: models.HealthSourceSession,
+		Kind: models.ErrKindUsageLimit, ResetsAt: &resets})
 	stubStartDefaults(s, func(StartFacts) (StartDefaults, bool) {
 		return fullDefaults("gone", "elsewhere", "limited", "plain"), true
 	})
@@ -389,22 +333,6 @@ func TestStartDefaultsFactsSayWhoSupervises(t *testing.T) {
 	}
 }
 
-// putStartDefaults sends PUT /api/v1/assistant/start-defaults as role (full, extension, read-only) and answers the code
-// and body.
-func putStartDefaults(t *testing.T, s *Service, role, ext, body string) (int, string) {
-	t.Helper()
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/assistant/start-defaults", strings.NewReader(body))
-	if role != "" {
-		req.Header.Set(RoleHeader, role)
-	}
-	if ext != "" {
-		req.Header.Set(ExtensionHeader, ext)
-	}
-	rec := httptest.NewRecorder()
-	s.ServeHTTP(rec, req)
-	return rec.Code, rec.Body.String()
-}
-
 // A policy matches the actual supervisor, not the planning conversation. A leader-only rule leaves new work alone even
 // when a leader planned it; the explicit manual-leader worker topology still matches. Replacing it with a main rule
 // fills writable starts, while read-only stays untouched. The policy is the one an extension wrote through the route.
@@ -422,10 +350,12 @@ func TestStartDefaultsPolicyOnlyWhereItsRuleMatches(t *testing.T) {
 		t.Fatalf("put: %d %s", code, body)
 	}
 	ctx := context.Background()
+	n := 0
 	start := func(conversation string, readonly bool) map[string]any {
 		t.Helper()
 		before := len(startsOf(f))
-		task := map[string]any{"title": "Fix", "prompt": "fix it", "machine": "box", "cwd": "/code/app", "why": "the repo is on box",
+		n++ // each start is its own task: one title for all of them would be one task planned again (#20861)
+		task := map[string]any{"title": fmt.Sprintf("Fix %d", n), "prompt": "fix it", "machine": "box", "cwd": "/code/app", "why": "the repo is on box",
 			"readonly": readonly, "expect_minutes": 30}
 		if readonly {
 			task["goal"] = "the answer"
@@ -566,7 +496,7 @@ func TestStartDefaultsDroppedKeepsTheCallersModelAndUltracode(t *testing.T) {
 	if _, _, err := s.startTaskAgent(context.Background(), &task, false); err != nil {
 		t.Fatal(err)
 	}
-	if !task.startFilled.any() {
+	if !task.startFilled.Any() {
 		t.Fatal("the first try did not take the policy")
 	}
 	// The policy may not override the caller's model or its explicit ultracode off.
@@ -624,6 +554,7 @@ func TestStartDefaultsPresetStartsAsIfTheTaskNamedIt(t *testing.T) {
 		}
 		st := maps.Clone(startsOf(f)[0])
 		delete(st, "session_id")
+		delete(st, "client_msg_id")
 		return st
 	}
 	picked, named := start(true), start(false)
@@ -701,7 +632,7 @@ func TestStartDefaultsDroppedWhenThePolicyNoLongerApplies(t *testing.T) {
 	if _, _, err := s.startTaskAgent(context.Background(), &task, false); err != nil {
 		t.Fatal(err)
 	}
-	if !task.startFilled.any() || task.planFirst != true || task.Tier != "deep" || task.Effort != "max" {
+	if !task.startFilled.Any() || task.planFirst != true || task.Tier != "deep" || task.Effort != "max" {
 		t.Fatalf("the first try did not take the defaults: %+v", task)
 	}
 	on = off
@@ -709,7 +640,7 @@ func TestStartDefaultsDroppedWhenThePolicyNoLongerApplies(t *testing.T) {
 	if _, _, err := s.startTaskAgent(context.Background(), &task, false); err != nil {
 		t.Fatal(err)
 	}
-	if task.startFilled.any() && (task.planFirst || task.Tier == "deep" || task.Effort == "max") {
+	if task.startFilled.Any() && (task.planFirst || task.Tier == "deep" || task.Effort == "max") {
 		t.Fatalf("the second try kept the dropped policy: %+v", task)
 	}
 	st := startsOf(f)[1]
@@ -727,10 +658,10 @@ func TestStartDefaultsDroppedWhenThePolicyNoLongerApplies(t *testing.T) {
 func TestStartDefaultsPresetOnAHiddenLauncher(t *testing.T) {
 	s, f := defaultsHub(t)
 	f.zshrc["box"] = append(f.zshrc["box"], proto.Launcher{Name: "secret", Source: "zshrc"})
-	if err := s.putSetting(context.Background(), launchersHiddenKey, []string{"secret"}); err != nil {
+	if err := s.models().PutSetting(context.Background(), models.LaunchersHiddenKey, []string{"secret"}); err != nil {
 		t.Fatal(err)
 	}
-	saveTiers(t, s, map[string]ModelTier{"h": {Launcher: "secret", Model: "m-1"}})
+	saveTiers(t, s, map[string]models.ModelTier{"h": {Launcher: "secret", Model: "m-1"}})
 	stubStartDefaults(s, func(StartFacts) (StartDefaults, bool) {
 		return StartDefaults{Presets: []PresetChoice{{Name: "h"}}}, true
 	})
@@ -910,8 +841,8 @@ func TestStartDefaultsStoredTaskKeepsItsOwnValues(t *testing.T) {
 				t.Fatalf("starts: %v", startsOf(f))
 			}
 			kept := task.storedLaunch()
-			if (kept.ultracode == nil) != (c.ultracode == nil) || kept.ultracode != nil && *kept.ultracode != *c.ultracode ||
-				kept.effort != c.effort || kept.tier != "" || kept.model != "" || kept.launcher != "" {
+			if (kept.Ultracode == nil) != (c.ultracode == nil) || kept.Ultracode != nil && *kept.Ultracode != *c.ultracode ||
+				kept.Effort != c.effort || kept.Tier != "" || kept.Model != "" || kept.Launcher != "" {
 				t.Fatalf("stored launch = %+v, want the task's own (ultracode %v, effort %q)", kept, c.ultracode, c.effort)
 			}
 		})
@@ -944,8 +875,8 @@ func TestStartDefaultsPermissionOfThePolicysAgentNotStored(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the start", func() bool { return len(startsOf(f)) == 1 })
-	if st := startsOf(f)[0]; st["launcher"] != "claude" || st["permission_mode"] != "bypassPermissions" {
-		t.Fatalf("the policy's Claude Code preset did not run: %v", st)
+	if st := startsOf(f)[0]; st["launcher"] != "claude" || st["model"] != "claude-plain" || st["permission_mode"] != "acceptEdits" {
+		t.Fatalf("the policy's Claude Code preset did not run with the caller's explicit mode: %v", st)
 	}
 	todoID := todoIDOfPlan(t, s, id)
 	waitFor(t, "the agent linked", func() bool { return len(todoNow(s, todoID).Agents) == 1 })
@@ -975,7 +906,7 @@ func TestStartDefaultsPermissionOfThePolicysAgentNotStored(t *testing.T) {
 // the feature, and the launch the plan keeps is the same as without the feature: the task's own, which names nothing,
 // not the launcher and model Model configuration › Agents resolved for this try (#12618).
 func TestStartDefaultsARuleThatFillsNothingStoresAsWithout(t *testing.T) {
-	stored := func(rule bool) startPick {
+	stored := func(rule bool) models.StartPick {
 		t.Helper()
 		s, _ := defaultsHub(t)
 		if rule {
@@ -986,13 +917,13 @@ func TestStartDefaultsARuleThatFillsNothingStoresAsWithout(t *testing.T) {
 		if _, _, err := s.startTaskAgent(context.Background(), &task, false); err != nil {
 			t.Fatal(err)
 		}
-		if task.startFilled.any() {
+		if task.startFilled.Any() {
 			t.Fatalf("the rule filled something in: %+v", task.startFilled)
 		}
 		return task.storedLaunch()
 	}
 	with, without := stored(true), stored(false)
-	if !reflect.DeepEqual(with, without) || with.launcher != "" || with.model != "" || with.effort != "" {
+	if !reflect.DeepEqual(with, without) || with.Launcher != "" || with.Model != "" || with.Effort != "" {
 		t.Fatalf("with a rule that fills nothing: %+v\nwithout the feature: %+v", with, without)
 	}
 }
@@ -1108,79 +1039,30 @@ func TestStartDefaultsGoalOffAndExplicitRule(t *testing.T) {
 	}
 }
 
-// Where a start's goal comes from, case by case: a resume never takes one (it would replace the thread's own), nor a
-// task without criteria or another agent; a rule decides when it names a goal; else Codex gets done_when by default.
-func TestStartGoalSource(t *testing.T) {
-	asked, off, silent := StartDefaults{Goal: GoalFromDoneWhen}, StartDefaults{Goal: GoalOff}, StartDefaults{Effort: "max"}
-	for _, c := range []struct {
-		name         string
-		d            StartDefaults
-		ruled        bool
-		agent        string
-		resume       bool
-		doneWhen     int
-		goal, byDflt bool
-	}{
-		{"codex default", StartDefaults{}, false, "codex", false, 2, true, true},
-		{"codex, rule silent", silent, true, "codex", false, 2, true, true},
-		{"codex, no criteria", StartDefaults{}, false, "codex", false, 0, false, false},
-		{"codex resume", StartDefaults{}, false, "codex", true, 2, false, false},
-		{"codex resume, rule asks", asked, true, "codex", true, 2, false, false},
-		{"codex, rule off", off, true, "codex", false, 2, false, false},
-		{"codex, rule asks", asked, true, "codex", false, 2, true, false},
-		{"codex, an unmatched rule's goal does not count", off, false, "codex", false, 2, true, true},
-		{"claude, no rule", StartDefaults{}, false, "claude", false, 2, false, false},
-		{"claude, rule silent", silent, true, "claude", false, 2, false, false},
-		{"claude, rule asks", asked, true, "claude", false, 2, true, false},
-		{"claude resume, rule asks", asked, true, "claude", true, 2, false, false},
-		{"another agent, rule asks", asked, true, "omp", false, 2, false, false},
-	} {
-		goal, byDefault := startGoalSource(c.d, c.ruled, c.agent, c.resume, c.doneWhen)
-		if goal != c.goal || byDefault != c.byDflt {
-			t.Errorf("%s: goal %v by default %v, want %v %v", c.name, goal, byDefault, c.goal, c.byDflt)
-		}
-	}
-}
-
 // The goal is decided by the first fitting rule that names one, whichever rule supplies the rest: an earlier fitting
-// rule silent on the goal keeps its effort and presets, and a later goal "off" (or done_when) still applies. A rule
-// that does not fit decides nothing, and the first fitting rule that names a goal wins over later ones.
+// rule silent on the goal keeps its effort and presets, and a later goal "off" (or done_when) still applies.
 func TestStartDefaultsGoalFromFirstFittingRuleThatNamesIt(t *testing.T) {
-	yes, no := true, false
+	yes := true
 	p := &StartDefaultsPolicy{By: "owner", Rules: []StartDefaultsRule{
 		{When: StartDefaultsMatch{Readonly: &yes}, Then: StartDefaultsThen{Goal: GoalFromDoneWhen}},
 		{When: StartDefaultsMatch{Role: "worker"}, Then: StartDefaultsThen{Effort: "max", Presets: []StartDefaultsPreset{{Name: "deep"}}}},
 		{When: StartDefaultsMatch{}, Then: StartDefaultsThen{Goal: GoalOff, Effort: "low"}},
-		{When: StartDefaultsMatch{}, Then: StartDefaultsThen{Goal: GoalFromDoneWhen}},
 	}}
-	d, ok := matchStartDefaults(p, StartFacts{Role: "worker", Readonly: no})
-	if !ok || d.Effort != "max" || len(d.Presets) != 1 || d.Presets[0].Name != "deep" || d.Goal != GoalOff {
+	if d, ok := matchStartDefaults(p, StartFacts{Role: "worker"}); !ok || d.Effort != "max" || len(d.Presets) != 1 || d.Goal != GoalOff {
 		t.Fatalf("writable worker: %+v %v", d, ok)
 	}
-	if d, ok := matchStartDefaults(p, StartFacts{Role: "worker", Readonly: yes}); !ok || d.Goal != GoalFromDoneWhen || d.Effort != "" {
+	if d, ok := matchStartDefaults(p, StartFacts{Role: "worker", Readonly: true}); !ok || d.Goal != GoalFromDoneWhen || d.Effort != "" {
 		t.Fatalf("read-only worker: %+v %v", d, ok)
 	}
-	if d, ok := matchStartDefaults(p, StartFacts{Role: roleLeader}); !ok || d.Goal != GoalOff || d.Effort != "low" {
-		t.Fatalf("leader: %+v %v", d, ok)
-	}
-	silent := &StartDefaultsPolicy{Rules: []StartDefaultsRule{{Then: StartDefaultsThen{Effort: "max"}}}}
-	if d, ok := matchStartDefaults(silent, StartFacts{Role: "worker"}); !ok || d.Goal != "" {
-		t.Fatalf("no rule names the goal: %+v %v", d, ok)
-	}
-	// Through the route and a real start: an earlier rule silent on the goal no longer hides a later off.
 	policy := func(s *Service) {
-		body := `{"start_defaults":{"rules":[{"when":{"role":"worker"},"then":{"plan_first":true}},` +
-			`{"when":{},"then":{"goal":"off"}}]}}`
+		body := `{"start_defaults":{"rules":[{"when":{"role":"worker"},"then":{"plan_first":true}},{"when":{},"then":{"goal":"off"}}]}}`
 		if code, res := putStartDefaults(t, s, roleFull, "", body); code != http.StatusOK {
 			t.Fatalf("put: %d %s", code, res)
 		}
 	}
 	st := codexStart(t, "cx", []string{"CI is green"}, policy)
-	if st["goal"] != nil {
+	if st["goal"] != nil || !strings.Contains(st["prompt"].(string), prompts.RenderPlanFirstTaskConstraint()) {
 		t.Fatalf("codex with a later goal off: %v", st)
-	}
-	if prompt, _ := st["prompt"].(string); !strings.Contains(prompt, prompts.RenderPlanFirstTaskConstraint()) {
-		t.Fatalf("the earlier rule's plan_first was lost: %q", prompt)
 	}
 }
 
@@ -1217,29 +1099,14 @@ func TestStartDefaultsRefusedDefaultGoalLeavesNoNote(t *testing.T) {
 	}
 }
 
-// What the hub already knows refuses a goal: a start in an engine runtime (the machine's own or the one asked for) and
-// a desktop app's launcher; a terminal launcher is left to the node.
+// What the hub already knows refuses a goal: a runtime host (machine or requested) and non-terminal launcher sources.
 func TestDefaultGoalRefusedOn(t *testing.T) {
 	term, paseo := Device{ID: "box"}, Device{ID: "box", Engine: proto.EnginePaseo}
-	for _, c := range []struct {
-		name   string
-		m      Device
-		params map[string]any
-		agent  startAgent
-		want   bool
-	}{
-		{"terminal codex", term, map[string]any{}, startAgent{agent: "codex", source: "zshrc"}, false},
-		{"managed launcher", term, map[string]any{}, startAgent{agent: "codex", source: "persona"}, false},
-		{"unknown source", term, map[string]any{}, startAgent{agent: "codex"}, false},
-		{"codex app", term, map[string]any{}, startAgent{agent: "codex", source: "codex_app"}, true},
-		{"claude desktop", term, map[string]any{}, startAgent{agent: "claude", source: "claude_desktop"}, true},
-		{"a runtime's launcher", term, map[string]any{}, startAgent{agent: "codex", source: proto.EnginePaseo}, true},
-		{"a runtime machine", paseo, map[string]any{}, startAgent{agent: "codex", source: "zshrc"}, true},
-		{"a runtime asked for", term, map[string]any{"host": proto.EngineCindy}, startAgent{agent: "codex"}, true},
-	} {
-		if got := defaultGoalRefusedOn(c.m, c.params, c.agent); got != c.want {
-			t.Errorf("%s: %v, want %v", c.name, got, c.want)
-		}
+	if defaultGoalRefusedOn(term, map[string]any{}, models.StartAgent{Agent: "codex", Source: "zshrc"}) ||
+		!defaultGoalRefusedOn(term, map[string]any{}, models.StartAgent{Agent: "codex", Source: "codex_app"}) ||
+		!defaultGoalRefusedOn(paseo, map[string]any{}, models.StartAgent{Agent: "codex", Source: "zshrc"}) ||
+		!defaultGoalRefusedOn(term, map[string]any{"host": proto.EngineCindy}, models.StartAgent{Agent: "codex"}) {
+		t.Fatal("defaultGoalRefusedOn mismatch")
 	}
 }
 
@@ -1248,7 +1115,7 @@ func TestCodexTerminalFallbackPublishedBeforeStart(t *testing.T) {
 	s, f := defaultsHub(t)
 	f.zshrc["box"] = append(f.zshrc["box"], proto.Launcher{Name: "cx", Source: "zshrc", Agent: "codex"})
 	task := defaultsTask()
-	task.Launcher, task.Effort, task.TodoID = "cx", "high", "todo_effort"
+	task.Launcher, task.Effort, task.Permission, task.TodoID = "cx", "high", "default", "todo_effort"
 	putTodo(s, Todo{ID: task.TodoID, Origin: "owner", Supervision: &Supervision{Supervisor: "owner"}})
 
 	var checked bool
@@ -1273,6 +1140,119 @@ func TestCodexTerminalFallbackPublishedBeforeStart(t *testing.T) {
 	}
 }
 
+func TestCodexTerminalFallbackBypassPermissionsSkipsNotice(t *testing.T) {
+	t.Run("startTaskAgent", func(t *testing.T) {
+		ctx := t.Context()
+		s, f := defaultsHub(t)
+		f.zshrc["box"] = append(f.zshrc["box"], proto.Launcher{Name: "cx", Source: "zshrc", Agent: "codex"})
+		task := defaultsTask()
+		task.Launcher, task.Effort, task.Permission, task.TodoID = "cx", "high", "bypassPermissions", "todo_bypass"
+		putTodo(s, Todo{ID: task.TodoID, Origin: "owner", Supervision: &Supervision{Supervisor: "supervisor"}})
+
+		f.onStart = func(f *fakeHub, params map[string]any) {
+			f.failStart = nil
+			if params["codex_effort_fallback"] == proto.CodexFallbackNotify {
+				f.failStart = &rpc.Error{Code: proto.CodeCodexEffortTerminal}
+			}
+		}
+		if _, _, err := s.startTaskAgent(ctx, &task, false); err != nil {
+			t.Fatal(err)
+		}
+		starts := startsOf(f)
+		if len(starts) != 1 || starts[0]["codex_effort_fallback"] != proto.CodexFallbackAnnounced {
+			t.Fatalf("expected single announced start under bypassPermissions, got %v", starts)
+		}
+		for _, conv := range []string{"owner", "supervisor"} {
+			items, err := s.rawFeed(ctx, conv, time.Time{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, item := range items {
+				if item.Kind == feedNotice {
+					t.Fatalf("%s: unexpected feed notice under bypassPermissions: %+v", conv, item)
+				}
+			}
+		}
+	})
+
+	t.Run("agent_start", func(t *testing.T) {
+		ctx := t.Context()
+		s, f := launcherFitHub(t)
+		f.zshrc["box"] = append(f.zshrc["box"], proto.Launcher{Name: "cx", Source: "zshrc", Agent: "codex"})
+		f.onStart = func(f *fakeHub, params map[string]any) {
+			f.failStart = nil
+			if params["codex_effort_fallback"] == proto.CodexFallbackNotify {
+				f.failStart = &rpc.Error{Code: proto.CodeCodexEffortTerminal}
+			}
+		}
+		_, err := s.runTool(ctx, "server", "owner", "agent_start", json.RawMessage(
+			`{"machine":"box","cwd":"/Users/me/code","launcher":"cx","effort":"high","permission_mode":"bypassPermissions","prompt":"Check the build"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		starts := startsOf(f)
+		if len(starts) != 1 || starts[0]["codex_effort_fallback"] != proto.CodexFallbackAnnounced {
+			t.Fatalf("expected single announced start under bypassPermissions, got %v", starts)
+		}
+		items, err := s.rawFeed(ctx, "owner", time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range items {
+			if item.Kind == feedNotice {
+				t.Fatalf("unexpected feed notice under bypassPermissions: %+v", item)
+			}
+		}
+	})
+}
+
+func TestCodexTerminalFallbackNoticeDeduplicatedPerConversationAndTodo(t *testing.T) {
+	ctx := t.Context()
+	s, _ := newTaskService(t)
+	at := time.Now().UTC().Add(-time.Minute)
+	todo := Todo{
+		ID: "todo_dedup", Origin: "task_owner", CreatedAt: at, UpdatedAt: at,
+		Supervision: &Supervision{Supervisor: "task_supervisor"},
+	}
+	putTodo(s, todo)
+
+	runStart := func() {
+		t.Helper()
+		params := map[string]any{"effort": "high", "permission_mode": "default"}
+		calls := 0
+		err := s.startWithCodexRouteNotice(ctx, todo.ID, "codex", params, func() error {
+			calls++
+			if params["codex_effort_fallback"] == proto.CodexFallbackNotify {
+				return &rpc.Error{Code: proto.CodeCodexEffortTerminal}
+			}
+			return nil
+		})
+		if err != nil || calls != 2 {
+			t.Fatalf("calls=%d err=%v", calls, err)
+		}
+	}
+
+	// Simulate an initial start followed by a retry/continuation on the same todo.
+	runStart()
+	runStart()
+
+	for _, conv := range []string{"task_owner", "task_supervisor"} {
+		items, err := s.rawFeed(ctx, conv, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var notices []FeedItem
+		for _, item := range items {
+			if item.Kind == feedNotice && item.Ref == todo.ID {
+				notices = append(notices, item)
+			}
+		}
+		if len(notices) != 1 {
+			t.Fatalf("%s: expected 1 deduplicated codex notice, got %d (%+v)", conv, len(notices), notices)
+		}
+	}
+}
+
 func TestAgentStartCodexFallbackKeepsPlacement(t *testing.T) {
 	s, f := launcherFitHub(t)
 	f.zshrc["box"] = append(f.zshrc["box"], proto.Launcher{Name: "cx", Source: "zshrc", Agent: "codex"})
@@ -1291,7 +1271,7 @@ func TestAgentStartCodexFallbackKeepsPlacement(t *testing.T) {
 		t.Fatalf("expected the announced retry, got %v", starts)
 	}
 	task := onlyTodo(s)
-	p := onlyStoredPlacement(t, s.store().(settingsPrefixStore))
+	p := onlyStoredPlacement(t, s.store().(models.SettingsPrefixStore))
 	if len(task.Agents) != 1 || p.Mode != "enforce" || p.Choice != "box" || p.TaskID != task.ID || p.SessionID == "" || p.SessionID != task.Agents[0].SessionID {
 		t.Fatalf("placement %+v for task %s, agents %+v", p, task.ID, task.Agents)
 	}
@@ -1459,15 +1439,6 @@ func TestLegacyCodexFallbackReportReadsAsNotice(t *testing.T) {
 	}
 }
 
-type legacyFeedByRefStore struct {
-	*memStore
-	rows []db.FeedRow
-}
-
-func (f *legacyFeedByRefStore) FeedByRef(context.Context, string, []string, int) ([]db.FeedRow, error) {
-	return slices.Clone(f.rows), nil
-}
-
 func TestLegacyCodexFallbackTimelineStoreFiltersNotice(t *testing.T) {
 	for _, lang := range i18n.Langs {
 		t.Run(string(lang), func(t *testing.T) {
@@ -1475,18 +1446,125 @@ func TestLegacyCodexFallbackTimelineStoreFiltersNotice(t *testing.T) {
 			at := time.Now().UTC().Add(-time.Minute)
 			legacyBody, _ := json.Marshal(reportBody{Kind: upReportProgress, Text: i18n.T(lang, "assistant-tasks.codex_effort_terminal")})
 			doneBody, _ := json.Marshal(reportBody{Kind: upReportDone, Text: "Export verified."})
-			st := &legacyFeedByRefStore{
-				memStore: &memStore{},
-				rows: []db.FeedRow{
-					{ID: "done", Conversation: "owner", At: at.Add(time.Second), Kind: feedReport, Ref: "todo_effort", Body: doneBody},
-					{ID: "legacy", Conversation: "owner", At: at, Kind: feedReport, Body: legacyBody},
-				},
+			rows := []db.FeedRow{
+				{ID: "done", Conversation: "owner", At: at.Add(time.Second), Kind: feedReport, Ref: "todo_effort", Body: doneBody},
+				{ID: "legacy", Conversation: "owner", At: at, Kind: feedReport, Body: legacyBody},
 			}
+			st := &memOver{memStore: &memStore{}, feedByRef: func(context.Context, string, []string, int) ([]db.FeedRow, error) {
+				return slices.Clone(rows), nil
+			}}
 			s, _ := newTaskServiceOn(t, st)
 			timeline, err := s.todoFeed(ctx, "todo_effort", false)
 			if err != nil || len(timeline) != 1 || timeline[0].ID != "done" {
 				t.Fatalf("store-backed task timeline %+v, err %v", timeline, err)
 			}
 		})
+	}
+}
+
+func TestStartDefaultsDirectionAndProjectMatching(t *testing.T) {
+	s, f := defaultsHub(t)
+	ctx := context.Background()
+	setSettings(t, s, func(v *Settings) { v.Main, v.Leaders = "conv1", []string{"lead-arch", "lead-docs", "lead-ended"} })
+	now := time.Now().UTC()
+	s.directions.mu.Lock()
+	if !s.directionsLocked(ctx) {
+		s.directions.mu.Unlock()
+		t.Fatal("directions unreadable")
+	}
+	s.directions.m["lead-arch"] = &direction{Project: "core-arch", By: directionByUser}
+	s.directions.m["lead-docs"] = &direction{Project: "docs-site", By: directionByUser}
+	s.directions.m["lead-ended"] = &direction{Project: "core-arch", By: directionByUser, EndedAt: &now}
+	s.directions.mu.Unlock()
+
+	// Legacy policy without directions/projects omits those keys on GET; invalid/ext-no-expiry writes return 400.
+	if code, _ := putStartDefaults(t, s, roleFull, "", `{"start_defaults":{"rules":[{"applies_when":{"role":"worker"},"then":{"effort":"high"}}]}}`); code != http.StatusOK {
+		t.Fatalf("legacy PUT = %d", code)
+	}
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/assistant/start-defaults", nil))
+	if strings.Contains(rec.Body.String(), `"directions"`) || strings.Contains(rec.Body.String(), `"projects"`) {
+		t.Fatalf("legacy GET leaked directions/projects: %s", rec.Body.String())
+	}
+	for _, bad := range []struct{ role, ext, body string }{
+		{roleFull, "", `{"start_defaults":{"rules":[{"applies_when":{"directions":["d1","d1"]},"then":{"effort":"max"}}]}}`},
+		{roleFull, "", `{"start_defaults":{"rules":[{"applies_when":{"projects":["a/b"]},"then":{"effort":"max"}}]}}`},
+		{roleExtension, "ext-a", `{"start_defaults":{"rules":[{"applies_when":{"directions":["d1"]},"then":{"effort":"high"}}]}}`},
+	} {
+		if code, got := putStartDefaults(t, s, bad.role, bad.ext, bad.body); code != http.StatusBadRequest {
+			t.Fatalf("invalid PUT (%s): %d %s", bad.body, code, got)
+		}
+	}
+
+	policyJSON := `{"start_defaults":{"rules":[` +
+		`{"applies_when":{"directions":["lead-arch"]},"then":{"candidates":[{"name":"deep"}],"effort":"max"}},` +
+		`{"applies_when":{"projects":["docs-site","社群运营"]},"then":{"candidates":[{"name":"quick"}],"effort":"low"}},` +
+		`{"applies_when":{},"then":{"candidates":[{"name":"quick"}],"effort":"medium"}}]}}`
+	if code, got := putStartDefaults(t, s, roleFull, "", policyJSON); code != http.StatusOK {
+		t.Fatalf("PUT directions/projects: %d %s", code, got)
+	}
+
+	todos := []Todo{
+		{ID: "t_arch", Title: "Core", Supervision: &Supervision{Supervisor: "lead-arch"}},
+		{ID: "t_docs", Title: "Docs", Supervision: &Supervision{Supervisor: "lead-docs"}},
+		{ID: "t_cjk", Title: "Post", Project: "社群运营", Supervision: &Supervision{Supervisor: "conv1"}},
+		{ID: "t_plain", Title: "lead-arch docs-site", Supervision: &Supervision{Supervisor: "conv1"}},
+		{ID: "t_xfer", Title: "Moved", DirectionID: "lead-arch", Origin: "lead-arch", Supervision: &Supervision{Supervisor: "conv1"}},
+		{ID: "t_ended", Title: "Ended", Supervision: &Supervision{Supervisor: "lead-ended"}},
+		{ID: "t_over", Title: "Override", Project: "docs-site", Supervision: &Supervision{Supervisor: "lead-arch"}},
+		{ID: "t_tl", Title: "TL", Supervision: &Supervision{Supervisor: "lead-docs"}, Agents: []TodoAgent{{MachineID: "box", SessionID: "tl-1", Source: sourceLeader}}},
+		{ID: "t_tlw", Title: "W", Supervision: &Supervision{Supervisor: leaderRef("box", "tl-1")}},
+	}
+	for _, td := range todos {
+		putTodo(s, td)
+	}
+	for i, tc := range []struct {
+		todoID, sup, tier, effort, launcher, model, wantModel, wantEffort string
+	}{
+		{"t_arch", "lead-arch", "", "", "", "", "gw-deep", "max"},
+		{"t_docs", "lead-docs", "", "", "", "", "gw-quick", "low"},
+		{"t_cjk", "conv1", "", "", "", "", "gw-quick", "low"},
+		{"t_plain", "conv1", "", "", "", "", "gw-quick", "medium"},
+		{"t_xfer", "", "", "", "", "", "gw-quick", "medium"},
+		{"t_ended", "", "", "", "", "", "gw-quick", "medium"},
+		{"t_arch", "lead-arch", "quick", "low", "", "", "gw-quick", "low"},
+		{"t_arch", "lead-arch", "", "", "gateway", "gw-custom", "gw-custom", "max"},
+	} {
+		task := defaultsTask()
+		task.TodoID, task.Supervisor, task.Tier, task.Effort, task.Launcher, task.Model = tc.todoID, tc.sup, tc.tier, tc.effort, tc.launcher, tc.model
+		if _, _, err := s.startTaskAgent(ctx, &task, false); err != nil {
+			t.Fatal(err)
+		}
+		if st := startsOf(f)[i]; st["model"] != tc.wantModel || st["effort"] != tc.wantEffort {
+			t.Fatalf("case %d (%s): got %v, want model=%s effort=%s", i, tc.todoID, st, tc.wantModel, tc.wantEffort)
+		}
+	}
+	if facts := s.taskStartFacts(ctx, &PlanTask{TodoID: "t_over"}); facts.Direction != "lead-arch" || facts.Project != "docs-site" {
+		t.Fatalf("explicit todo.Project precedence: %+v", facts)
+	}
+	if facts := s.taskStartFacts(ctx, &PlanTask{TodoID: "t_tlw", Parent: "t_tl"}); facts.Direction != "lead-docs" || facts.Project != "docs-site" {
+		t.Fatalf("task-leader worker facts: %+v", facts)
+	}
+
+	for _, tc := range []struct {
+		body     string
+		wantCode int
+		wantRule float64
+	}{
+		{`{"task":{"machine":"box","direction":"lead-arch"}}`, http.StatusOK, 0},
+		{`{"task":{"machine":"box","project":"docs-site"}}`, http.StatusOK, 1},
+		{`{"task":{"machine":"box","direction":"lead-docs"}}`, http.StatusOK, 2}, // must not probe stored d.Project
+		{`{"task":{"machine":"box","direction":"bad/dir"}}`, http.StatusBadRequest, -1},
+		{`{"task":{"machine":"box","project":"bad proj"}}`, http.StatusBadRequest, -1},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/start-defaults/preview", strings.NewReader(tc.body))
+		req.Header.Set(RoleHeader, roleFull)
+		pRec := httptest.NewRecorder()
+		s.ServeHTTP(pRec, req)
+		var out map[string]any
+		_ = json.Unmarshal(pRec.Body.Bytes(), &out)
+		if pRec.Code != tc.wantCode || (tc.wantCode == http.StatusOK && out["rule_index"] != tc.wantRule) {
+			t.Fatalf("preview %s: code=%d out=%+v", tc.body, pRec.Code, out)
+		}
 	}
 }

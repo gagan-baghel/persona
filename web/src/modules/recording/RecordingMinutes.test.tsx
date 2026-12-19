@@ -21,6 +21,7 @@ const id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 const detailPath = `/api/v1/kb/recordings/${id}`;
 const minutesPath = `/api/v1/recordings/${id}/minutes`;
 let requests: Request[];
+const TODO_LIST_READ = "/api/v1/todos?closed_limit=20&fields=list";
 let host: HTMLDivElement;
 let root: Root;
 const saved = vi.fn();
@@ -56,7 +57,11 @@ beforeEach(async () => {
   setRosterDefault("assistant");
   vi.clearAllMocks();
   requests = [];
-  vi.stubGlobal("fetch", vi.fn((url: string, init: RequestInit) => new Promise<Response>((resolve) => requests.push({ url, init, resolve }))));
+  // The store re-reads the to-do list whenever the tab comes back (#24205): that read is the store's, not the page's, so
+  // it stays out of `requests`.
+  vi.stubGlobal("fetch", vi.fn((url: string, init: RequestInit) => new Promise<Response>((resolve) => {
+    if (url !== TODO_LIST_READ) requests.push({ url, init, resolve });
+  })));
   vi.stubGlobal("navigator", { clipboard: { writeText: clipboard } });
   Object.defineProperty(HTMLElement.prototype, "scrollTo", { value: scroll, configurable: true });
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
@@ -236,6 +241,36 @@ describe("recording minutes in Knowledge detail", () => {
     data.detail.meta!.minutes_state = "pending";
     await reply(requests.at(-1)!, data);
     expect(section().textContent).toContain(retained ? "Updating…" : "Writing the minutes…");
+  });
+
+  it.each([
+    ["truncated", "exceeded its length limit"],
+    ["timeout", "took too long repeatedly"],
+    ["refused", "declined the request"],
+    ["unusable", "couldn’t be used"],
+    ["future_reason", "Try regenerating them."],
+  ])("shows the readable failure reason (%s) with Regenerate enabled", async (reason, expected) => {
+    const data = fixture();
+    delete data.detail.minutes;
+    data.detail.meta!.minutes_state = "failed";
+    data.detail.meta!.minutes_fail_reason = reason;
+    await load(data);
+    expect(section().querySelector("[role=status]")?.textContent).toContain(expected);
+    expect(button("Regenerate").disabled).toBe(false);
+    click("Regenerate");
+    expect(writes()[0].url).toBe(minutesPath);
+    await reply(writes()[0], { state: "pending" }, 202);
+    data.detail.meta!.minutes_state = "pending";
+    delete data.detail.meta!.minutes_fail_reason;
+    await reply(requests.at(-1)!, data);
+    expect(section().querySelector("[role=status]")?.textContent).toBe("Writing the minutes…");
+  });
+
+  it("shows the shared-materials trimmed note when materials_truncated is true", async () => {
+    const data = fixture();
+    data.detail.minutes!.materials_truncated = true;
+    await load(data);
+    expect(section().textContent).toContain("Shared materials were trimmed");
   });
 
   it("offers Make minutes for a completed ordinary recording", async () => {

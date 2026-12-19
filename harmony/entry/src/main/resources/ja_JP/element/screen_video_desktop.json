@@ -1,0 +1,16 @@
+{
+  "string": [
+    { "name": "screen_video_start_button", "value": "ビデオ" },
+    { "name": "screen_video_stop_button", "value": "ビデオを停止" },
+    { "name": "screen_video_retry", "value": "再試行" },
+    { "name": "screen_video_stop", "value": "停止" },
+    { "name": "screen_video_fallback_lost", "value": "ビデオが停止しました。現在は VNC で表示しています。" },
+    { "name": "screen_video_fallback_locked", "value": "Mac がロックされています。ロック解除まで VNC を表示します。" },
+    { "name": "screen_video_fallback_permission", "value": "この Mac ではビデオがまだ許可されていません。システム設定 › プライバシーとセキュリティ › 画面収録とシステムオーディオ録音で Persona Screen をオンにしてください。" },
+    { "name": "screen_video_fallback_permission_asking", "value": "Mac に許可ウィンドウが表示されます。「システム設定を開く」を選び、Persona Screen をオンにしてください。" },
+    { "name": "screen_video_fallback_busy", "value": "すでに 2 台のデバイスがこの Mac のビデオを視聴中です。現在は VNC で表示しています。" },
+    { "name": "screen_video_fallback_unavailable", "value": "現在ハードウェアビデオを利用できません。VNC で表示しています。" },
+    { "name": "screen_video_fallback_decoder", "value": "ビデオのデコードに失敗しました。現在は VNC で表示しています。" },
+    { "name": "screen_video_fallback_silent", "value": "ビデオフレームがタイムアウトしました。現在は VNC で表示しています。" }
+  ]
+}

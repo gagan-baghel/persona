@@ -42,7 +42,12 @@ class CountsViewTransportTest {
         val sent = CopyOnWriteArrayList<String>()
         fun open() = listener.onOpen(this, Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(101).message("Switching Protocols").build())
         fun receive(text: String) = listener.onMessage(this, text)
-        fun closeRemote(code: Int = 1001, reason: String = "restart") = listener.onClosed(this, code, reason)
+        // As OkHttp reports a hub's close frame: onClosing, then onClosed. The connection acts on onClosing; with
+        // onClosed alone it only noticed the drop at its 45 s liveness limit.
+        fun closeRemote(code: Int = 1001, reason: String = "restart") {
+            listener.onClosing(this, code, reason)
+            listener.onClosed(this, code, reason)
+        }
         override fun request() = request
         override fun queueSize() = 0L
         override fun send(text: String): Boolean { sent += text; return true }

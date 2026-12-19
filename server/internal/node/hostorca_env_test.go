@@ -174,18 +174,3 @@ func TestOrcaNewTerminalOutsideAWorktree(t *testing.T) {
 		t.Errorf("terminal.create %v", o.Trace("terminal.create"))
 	}
 }
-
-func TestOrcaCdLine(t *testing.T) {
-	root := t.TempDir()
-	for _, tc := range []struct{ cwd, want string }{
-		{root, ""},
-		{root + "/", ""},
-		{filepath.Join(root, "a b"), "cd '" + filepath.Join(root, "a b") + "'"},
-		{"relative/dir", ""},
-		{filepath.Join(root, "it's"), "cd '" + filepath.Join(root, `it'\''s`) + "'"},
-	} {
-		if got := orcaCdLine(tc.cwd, root); got != tc.want {
-			t.Errorf("orcaCdLine(%q) = %q, want %q", tc.cwd, got, tc.want)
-		}
-	}
-}

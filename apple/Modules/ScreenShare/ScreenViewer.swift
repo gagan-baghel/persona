@@ -4,35 +4,8 @@ import PersonaWire
 // A Mac's VNC (docs/extensions/computer-use.md「Live view」, #1343): opened from a machine's page, a tool, the running work or a
 // chat's ··· menu (`AppModel.openVNC`), it comes up in the small window (VNCPiP) when this device keeps the Mac's
 // sign-in, else on the whole screen (VNCPage) in a window of its own (ScreenWindow). The app draws it itself
-// (RFBSession); the hub's /screen/<machine> page is the web's.
-
-/// Builds the web page's address (the hub's /screen/<machine>, for a browser).
-enum ScreenViewer {
-    @MainActor static func url(_ model: AppModel, _ ref: MachineRef, unlock: Bool = false) -> URL? {
-        guard let api = model.api(ref.group) else { return nil }
-        let keep = "phone"
-        return url(api.url("/screen/\(ref.id)"), token: api.config.token, name: model.machine(ref)?.name, keep: keep, unlock: unlock)
-    }
-
-    /// RFC 3986's unreserved characters, the only ones that go into the fragment as they are.
-    nonisolated static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-
-    /// The page with this device's token and the Mac's name in its fragment (`#token=…&name=…&keep=phone&embed=1`),
-    /// each value percent-encoded once: the page reads them back with URLSearchParams. Set as the encoded fragment,
-    /// since `URLComponents.fragment` encodes a second time (a `jd_` token arrived as `jd%5F`, #1498). `keep`: this
-    /// device remembers the Mac's sign-in (phone | mac, #1322), the page offers 「在这台手机上记住」.
-    nonisolated static func url(_ page: URL, token: String, name: String?, keep: String? = nil, unlock: Bool = false) -> URL? {
-        func encoded(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: unreserved) ?? "" }
-        var parts = ["token=" + encoded(token)]
-        if let name, !name.isEmpty { parts.append("name=" + encoded(name)) }
-        if let keep { parts.append("keep=" + encoded(keep)) }
-        if unlock { parts.append("unlock=1") } // One-Tap Unlock (#1507 a-2): the page asks for the password once it is in
-        parts.append("embed=1")
-        var c = URLComponents(url: page, resolvingAgainstBaseURL: false)
-        c?.percentEncodedFragment = parts.joined(separator: "&")
-        return c?.url
-    }
-}
+// (RFBSession, authenticated with this device's token in a header). The hub's /screen/<machine> page is the web's; the
+// app never opens it, and no address carries this device's token.
 
 /// The live screen asked for (`AppModel.screenOpen`).
 struct ScreenOpen: Identifiable, Hashable {

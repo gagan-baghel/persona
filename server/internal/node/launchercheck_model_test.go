@@ -38,6 +38,7 @@ func TestLauncherCheckRejectsInvalidModel(t *testing.T) {
 }
 
 func TestLauncherCheckAgyModelRunPurposeExposesIsoHomeWrapperFailure(t *testing.T) {
+	skipPOSIXOnWindows(t, "agy wrappers that are POSIX scripts exiting 127 under the isolated HOME")
 	// Real agy binary handles both plain `-p` checks and cold model.run `--input-format stream-json`.
 	realAgyScript := `#!/bin/sh
 if [ "$1" = acp ]; then
@@ -136,10 +137,10 @@ echo "OK"
 		n.home = home
 		t.Cleanup(n.closeAgyModelRunPool)
 		const inst = "builtin-probe-wrapper"
-		n.runtimeHost.agy.mu.Lock()
-		n.runtimeHost.agy.instance = inst
-		n.runtimeHost.agy.bin = wrapper
-		n.runtimeHost.agy.mu.Unlock()
+		n.runtimeHost.agy().mu.Lock()
+		n.runtimeHost.agy().instance = inst
+		n.runtimeHost.agy().bin = wrapper
+		n.runtimeHost.agy().mu.Unlock()
 		host := dialRuntime(t, n, map[string]any{
 			"runtime":  "agy",
 			"agent":    "agy",
@@ -164,7 +165,7 @@ echo "OK"
 			t.Fatalf("plain check should keep using runtime probe: %s (err=%v)", plainRaw, err)
 		}
 
-		// model_run check probes via isolated modelRunAgy and catches the $HOME wrapper failure.
+		// model_run check probes via isolated RunAgyModel and catches the $HOME wrapper failure.
 		bgRaw, err := nodeCall(t, n, "launchers.check", map[string]any{"name": "agy", "purpose": "model_run"})
 		if err != nil {
 			t.Fatal(err)
@@ -177,4 +178,27 @@ echo "OK"
 			t.Fatalf("expected isolated model_run failure under builtin companion, got %+v", bg)
 		}
 	})
+}
+
+func TestLauncherCheckAgyShellReportsAnsweringModel(t *testing.T) {
+	home := fakeModelRunCLIHome(t, "agy-work", "agy", `
+case " $* " in
+  *" --model gemini-4-neon-high "*) ;;
+  *) exit 1 ;;
+esac
+case " $* " in
+  *" --output-format stream-json "*)
+    printf '{"event":"init","init":{"model":"%s"}}\n' "$ANSWERING_MODEL"
+    echo '{"event":"result","result":{"status":"SUCCESS","response":"OK"}}' ;;
+  *) echo OK ;;
+esac
+`)
+	n := &Node{home: home, dir: filepath.Join(home, ".persona"), state: newState(), logger: log.New(io.Discard, "", 0)}
+	for _, answering := range []string{"gemini-4-neon-high", "gemini-4-neon-low", ""} {
+		t.Setenv("ANSWERING_MODEL", answering)
+		check := n.launcherCheck(t.Context(), "agy-work", "gemini-4-neon-high")
+		if !check.OK || check.Model != answering || check.Answer != "OK" {
+			t.Fatalf("shell probe for High with answering model %q: %+v", answering, check)
+		}
+	}
 }

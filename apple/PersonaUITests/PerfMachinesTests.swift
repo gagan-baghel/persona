@@ -16,7 +16,7 @@ final class PerfMachinesTests: PerfTestCase {
     }
 
     @MainActor private func machineGrid() -> XCUIElement {
-        see(app.navigationBars["机器"], "the Machines page", timeout: 20)
+        see(app.navigationBars["资源"], "the Resources page", timeout: 20)
         // Scope the scroller to a machine card: retained shell pages can have other large scrollers.
         let grid = see(app.scrollViews.containing(NSPredicate(format: "label BEGINSWITH %@", "服务器、")).firstMatch,
                        "the machine grid", timeout: 20)
@@ -113,7 +113,7 @@ final class PerfMachinesTests: PerfTestCase {
         let grid = machineGrid()
         proveScrollable(grid, anchor: serverCard(in: grid))
         measureVerifiedGlide()
-        see(app.navigationBars["机器"], "Machines after scrolling")
+        see(app.navigationBars["资源"], "Resources after scrolling")
     }
 
     /// Missing coverage: the machine grid sitting still through pushes and a metric poll.
@@ -123,7 +123,7 @@ final class PerfMachinesTests: PerfTestCase {
         let before = hits("/api/v1/metrics")
         measurePushIdle()
         XCTAssertGreaterThan(hits("/api/v1/metrics"), before, "the machine overview must poll while in front")
-        see(app.navigationBars["机器"], "Machines after the push batches")
+        see(app.navigationBars["资源"], "Resources after the push batches")
     }
 
     /// Inherited machine detail scroll, with chart/system data and real scroll content asserted first.
@@ -191,7 +191,7 @@ final class PerfMachinesTests: PerfTestCase {
             seeCPUData()
             sleep(2)
             back()
-            see(app.navigationBars["机器"], "returning to Machines", timeout: 20)
+            see(app.navigationBars["资源"], "returning to Resources", timeout: 20)
             XCTAssertFalse(app.navigationBars["服务器"].exists, "Back must leave the detail screen")
             XCTAssertTrue(card.isHittable, "the same machine card must be ready for the next iteration")
             sleep(1)

@@ -4,15 +4,171 @@ import { receiptWireState } from './AssistantReceipt';
 import { Wire, ResourceRow } from './Wire';
 import type { ClientModel } from './ClientModel';
 import type { HubRepository } from './HubRepository';
+import type { ConversationTray } from './ConversationTrayWire';
+import type { TraySyncDecision, TraySyncSnapshot } from './AssistantTrays';
+import { acceptConversationTrayRecord, parseConversationTrayRecord } from './SessionArchive';
+import {
+  SURFACE_STREAM_EVENT_TYPE,
+  SurfaceStreamReducer,
+  SurfaceStreamStore
+} from '../core/SurfaceStream';
+import type { SurfaceStreamEnvelopeResult } from '../core/SurfaceStream';
+import { SnapshotIndexCache, SnapshotStringSetCache } from '../core/ChatDiagnostics';
+import type {
+  OutboundMention,
+  OutboundSendersSnapshot,
+  OutboundSenderState,
+  RawMentionInput
+} from '../core/OutboundSenders';
+import {
+  buildInboxSendersPath,
+  EMPTY_SENDERS_SNAPSHOT,
+  extractDeliveredState,
+  isDeliveredUnknown,
+  isEligibleSenderSource,
+  outboundSenderErrorKey,
+  OutboundSendersCache,
+  parseOutboundMentions,
+  pickAvailableSenderKey,
+  resolveOutboundSenderState,
+  sanitizeOutboundMentions,
+  shouldInvalidateInboxSenders
+} from '../core/OutboundSenders';
+import type { FeedPathOptions, PagedFeedSnapshot, TailPageLane, TailReadState } from '../core/FeedTailProtocol';
+import {
+  advanceTailReadState,
+  buildConversationFeedPath,
+  buildNextFeedSyncPath,
+  createInitialTailReadState,
+  DEFAULT_FEED_TAIL_LIMIT,
+  hydrateFeedItemsWithPlans,
+  MAIN_FEED_TAIL_LIMIT,
+  parsePagedFeedSnapshot,
+  resolveFeedItemPlan,
+  shouldPrunePendingPlans,
+  supportsFeedTail
+} from '../core/FeedTailProtocol';
+
+export type { FeedPathOptions, PagedFeedSnapshot, TailPageLane, TailReadState };
+export {
+  advanceTailReadState,
+  buildNextFeedSyncPath,
+  createInitialTailReadState,
+  DEFAULT_FEED_TAIL_LIMIT,
+  hydrateFeedItemsWithPlans,
+  MAIN_FEED_TAIL_LIMIT,
+  shouldPrunePendingPlans
+};
+
+const ASSISTANT_FEED_FULL_FEATURE: string = 'feed_full';
+
+export interface DecisionBlockerState {
+  readonly dialog: string;
+  readonly mid: string;
+  readonly sid: string;
+  readonly recorded: boolean;
+  readonly choice?: string;
+  readonly round?: string;
+  readonly fixedResponse?: string;
+  readonly customReply?: boolean;
+  readonly askId?: string;
+  readonly origin?: string;
+}
+
+function makeMessageClientId(counter: number): string {
+  return 'msg-' + Date.now().toString(36) + '-' + String(counter) + '-' + Math.random().toString(36).slice(2, 10);
+}
+
+function parseSummaryEntryCount(raw: Object | undefined | null): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+  const n = Math.floor(raw);
+  return n > 0 ? n : 0;
+}
+
+function parseCreatedAtStamp(raw: Object | undefined | null): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return raw > 0 && raw < 1e12 ? raw * 1000 : raw;
+  }
+  if (typeof raw === 'string') {
+    const s = raw.trim();
+    if (!s) return 0;
+    if (/^\d+(?:\.\d+)?$/.test(s)) {
+      const n = Number(s);
+      if (Number.isFinite(n)) return n > 0 && n < 1e12 ? n * 1000 : n;
+    }
+    const parsed = Date.parse(s);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
+
+function generateClientUuidV4(): string {
+  const hex = '0123456789abcdef';
+  let out = '';
+  for (let i = 0; i < 36; i++) {
+    if (i === 8 || i === 13 || i === 18 || i === 23) {
+      out += '-';
+    } else if (i === 14) {
+      out += '4';
+    } else if (i === 19) {
+      out += hex.charAt((Math.floor(Math.random() * 16) & 0x3) | 0x8);
+    } else {
+      out += hex.charAt(Math.floor(Math.random() * 16));
+    }
+  }
+  return out;
+}
+
+export interface FeedAcceptVerificationItem {
+  readonly todo_id: string;
+  readonly asked_at?: string;
+}
+
+export interface FeedAcceptVerificationResult {
+  readonly todo_id: string;
+  readonly result: string;
+  readonly code?: string;
+  readonly error?: string;
+}
+
+export interface FeedAcceptVerificationsReply {
+  readonly results: FeedAcceptVerificationResult[];
+  readonly accepted: number;
+  readonly handled: number;
+  readonly skipped: number;
+  readonly failed: number;
+  readonly detailCode?: string;
+}
 
 function segment(value: string): string { return encodeURIComponent(value); }
 
-export function conversationFeedPath(conversation: string, manager: string, cursor: string = '', since: string = ''): string {
-  let path = '/api/v1/assistant/conversations/' + segment(conversation) + '/feed?paginate=1';
-  if (manager) path += '&manager=' + segment(manager);
-  if (cursor) path += '&cursor=' + segment(cursor);
-  else if (since) path += '&since=' + segment(since);
-  return path;
+export function conversationFeedPath(
+  conversation: string,
+  manager: string,
+  cursor: string = '',
+  since: string = '',
+  options?: FeedPathOptions
+): string {
+  return buildConversationFeedPath(conversation, manager, cursor, since, options);
+}
+
+export function supportsFeedTailForManager(managerInfo: Record<string, Object> | undefined): boolean {
+  return supportsFeedTail(managerInfo);
+}
+
+export function parsePagedFeedResponse(
+  response: Record<string, Object> | undefined,
+  conversation: string = ''
+): PagedFeedSnapshot {
+  return parsePagedFeedSnapshot(response, conversation);
+}
+
+export function resolveFeedPlan(
+  item: Record<string, Object>,
+  planIndex: Record<string, Record<string, Object>>,
+  conversation: string = ''
+): Record<string, Object> | undefined {
+  return resolveFeedItemPlan(item, planIndex, conversation);
 }
 
 function textField(value: Object | undefined, key: string, fallback: string = ''): string {
@@ -37,9 +193,21 @@ function draftPlaceholder(value: string): string {
   return match ? match[0] : '';
 }
 
+interface TodoReceipts {
+  byId: Map<string, Record<string, Object>>;
+  latestId: string;
+  latestAt: number;
+  otherAt: number;
+}
+
 interface BriefRowOwner {
   manager: string;
   target?: ResourceRow;
+}
+
+// Rows from a scoped read can omit ownership, but an explicit mismatch is never evidence for this owner.
+function briefOwned(row: Record<string,Object>, group: string, manager: string): boolean {
+  return (!Wire.has(row,'group') || row['group']===group) && (!Wire.has(row,'manager') || row['manager']===manager);
 }
 
 interface AssistantRouteSnapshot {
@@ -54,6 +222,9 @@ export class PlanEditTask {
   @Trace prompt: string = '';
   @Trace machine: string = '';
   @Trace cwd: string = '';
+  @Trace launcher: string = '';
+  @Trace model: string = '';
+  @Trace effort: string = '';
   @Trace permission: string = '';
   @Trace readonly: boolean = false;
 
@@ -62,6 +233,9 @@ export class PlanEditTask {
     this.prompt = Wire.text(source, 'prompt');
     this.machine = Wire.text(source, 'machine');
     this.cwd = Wire.text(source, 'cwd');
+    this.launcher = Wire.text(source, 'launcher');
+    this.model = Wire.text(source, 'model');
+    this.effort = Wire.text(source, 'effort');
     this.permission = Wire.text(source, 'permission', 'default');
     this.readonly = Wire.bool(source, 'readonly');
     if (this.readonly) this.permission = 'plan';
@@ -72,6 +246,9 @@ export class PlanEditTask {
     if (key === 'prompt') return this.prompt;
     if (key === 'machine') return this.machine;
     if (key === 'cwd') return this.cwd;
+    if (key === 'launcher') return this.launcher;
+    if (key === 'model') return this.model;
+    if (key === 'effort') return this.effort;
     if (key === 'permission') return this.permission;
     return '';
   }
@@ -102,6 +279,8 @@ export class AssistantFeedModel {
   @Trace views: Record<string, Object> = {};
   @Trace viewActions: Record<string, Object> = {};
   @Trace viewBlocks: string[] = [];
+  @Trace surfaceRevision: number = 0;
+  private surfaceStore: SurfaceStreamStore = new SurfaceStreamStore();
   @Trace nextCursor: string = '';
   @Trace hasLoaded: boolean = false;
   @Trace feedUnavailable: boolean = false;
@@ -112,13 +291,55 @@ export class AssistantFeedModel {
   @Trace rememberPlans: string[] = [];
   @Trace busyKeys: string[] = [];
   @Trace uncertainKeys: string[] = [];
+  @Trace acceptingVerifications: boolean = false;
+  @Trace acceptAllError: string = '';
   @Trace pendingMessageIds: string[] = [];
   @Trace messageDrafts: Record<string, Object> = {};
+  @Trace messageSenders: Record<string, Object> = {};
+  @Trace messageSendersLoading: string[] = [];
+  @Trace messageSendersFailed: string[] = [];
+  @Trace messageSendersRevision: number = 0;
+  @Trace messageSenderChoices: Record<string, Object> = {};
+  @Trace messageMentionsMap: Record<string, Object> = {};
+  @Trace laterPutAsideKeys: string[] = [];
+  @Trace writeBackLaterIds: string[] = [];
+  @Trace decisionOutcomes: Record<string, string> = {};
+  @Trace decisionErrors: Record<string, string> = {};
+  @Trace decisionBlockers: Record<string, DecisionBlockerState> = {};
+  @Trace decisionArmedKey: string = '';
+  @Trace replyOpenKeys: string[] = [];
+  @Trace replyDrafts: Record<string, string> = {};
+  @Trace replyStates: Record<string, string> = {};
+  @Trace replyErrors: Record<string, string> = {};
+  @Trace verifyReturnOpenKeys: string[] = [];
+  @Trace verifyReturnDrafts: Record<string, string> = {};
+  @Trace verifyReturnCriterion: Record<string, string> = {};
+  @Trace verifyReturnStates: Record<string, string> = {};
+  @Trace verifyReturnErrors: Record<string, string> = {};
+  @Trace summaryTrayRequestSeq: number = 0;
+  @Trace summaryTrayRequestConversation: string = '';
   private generation: number = 0;
+  private sendersCache: OutboundSendersCache;
+  private uncertainMessageClientIds: Map<string, string> = new Map();
+  private messageClientIdSeq: number = 0;
+  private readonly itemsByIdCache: SnapshotIndexCache<Record<string, Object>> = new SnapshotIndexCache<Record<string, Object>>();
+  private readonly todosByIdCache: SnapshotIndexCache<Record<string, Object>> = new SnapshotIndexCache<Record<string, Object>>();
+  private readonly dirTodosByIdCache: SnapshotIndexCache<Record<string, Object>> = new SnapshotIndexCache<Record<string, Object>>();
+  private readonly viewBlocksSetCache: SnapshotStringSetCache = new SnapshotStringSetCache();
+  private readonly receiptsByTodoCache: WeakMap<readonly Record<string, Object>[], Map<string, TodoReceipts>> =
+    new WeakMap<readonly Record<string, Object>[], Map<string, TodoReceipts>>();
+
+  constructor(now: () => number = (): number => Date.now()) {
+    this.sendersCache = new OutboundSendersCache(now);
+  }
   private machineId: string = '';
   private mainPendingIds: string[] | undefined;
   private pageRead: number = 0;
+  private todoRead: number = 0;
   private lastPlanPage: number = 0;
+  private tailState: TailReadState = createInitialTailReadState(false);
+  private tailPendingPlanIds: string[] = [];
+  private tailHasPendingPlanIds: boolean = false;
   private clientGeneration: number = -1;
   private scopeKey: string = '';
   private targetKey: string = '';
@@ -126,6 +347,8 @@ export class AssistantFeedModel {
   private repository: HubRepository | undefined;
   private routeAdmission: (() => boolean) | undefined;
   private routeAdmissionRevision: number = 0;
+  @Trace serverTraySnapshot: TraySyncSnapshot | undefined = undefined;
+  @Trace serverTrayRevision: number = 0;
   private refreshPromise: Promise<void> | undefined;
   private refreshRun: number = -1;
   private offEvents: (() => void) | undefined;
@@ -159,10 +382,22 @@ export class AssistantFeedModel {
   private clearState(): void {
     this.loading = false; this.loadingMore = false; this.error = ''; this.todoError = ''; this.todosReady = false; this.itemLookupStatus = '';
     this.machineId = ''; this.mainPendingIds = undefined; this.pageRead = 0; this.lastPlanPage = 0;
+    this.tailState = createInitialTailReadState(false); this.tailPendingPlanIds = []; this.tailHasPendingPlanIds = false;
     this.conversationId = ''; this.owner = ''; this.items = []; this.plans = {}; this.freshPlanIds = []; this.loadingPlanIds = []; this.planActionErrors = {}; this.planActionMessages = {}; this.planActionTodoIds = {}; this.taskCards = []; this.todos = []; this.directoryTodos = [];
-    this.views = {}; this.viewActions = {}; this.viewBlocks = []; this.nextCursor = ''; this.hasLoaded = false; this.feedUnavailable = false;
+    this.views = {}; this.viewActions = {}; this.viewBlocks = []; this.surfaceStore.clear(); this.surfaceRevision++; this.nextCursor = ''; this.hasLoaded = false; this.feedUnavailable = false;
+    this.serverTraySnapshot = undefined; this.serverTrayRevision++;
+    this.summaryTrayRequestConversation = '';
     this.editing = false; this.editingPlanId = ''; this.editingPlanVersion = ''; this.editTasks = []; this.rememberPlans = [];
     this.busyKeys = []; this.uncertainKeys = []; this.pendingMessageIds = []; this.messageDrafts = {};
+    this.messageSenders = {}; this.messageSendersLoading = []; this.messageSendersFailed = []; this.messageSendersRevision = 0;
+    this.messageSenderChoices = {}; this.messageMentionsMap = {};
+    this.sendersCache.clear(); this.uncertainMessageClientIds.clear();
+    this.acceptingVerifications = false; this.acceptAllError = '';
+    this.laterPutAsideKeys = []; this.writeBackLaterIds = [];
+    this.decisionOutcomes = {}; this.decisionErrors = {}; this.decisionBlockers = {}; this.decisionArmedKey = '';
+    this.replyOpenKeys = []; this.replyDrafts = {}; this.replyStates = {}; this.replyErrors = {};
+    this.verifyReturnOpenKeys = []; this.verifyReturnDrafts = {}; this.verifyReturnCriterion = {};
+    this.verifyReturnStates = {}; this.verifyReturnErrors = {};
   }
 
   /** Captures one conversation's generation, scope, selected identity and repository before starting any reads. */
@@ -190,9 +425,25 @@ export class AssistantFeedModel {
     this.machineId = row.machine;
     this.conversationId = row.id;
     this.owner = owner;
+    const cachedTray = model.conversationTraySnapshot?.(row.id);
+    if (cachedTray) {
+      this.serverTraySnapshot = cachedTray;
+      this.serverTrayRevision++;
+    }
     if (!this.current(run)) { this.error = 'request_updated'; return; }
     this.offEvents = model.observeEvents((raw: string): void => this.receiveEvent(raw, run));
     if (load) await this.refresh();
+  }
+
+  /** Accepts a parsed server `tray` payload monotonically (`epoch`/`rev`, `#26059`). */
+  acceptServerTray(rawTray: Object | undefined | null): boolean {
+    const viaClient: TraySyncSnapshot | undefined = this.client?.acceptConversationTrayPayload?.(this.conversationId, rawTray);
+    const parsed: ConversationTray | undefined = viaClient ? viaClient.tray : parseConversationTrayRecord(rawTray);
+    const decision: TraySyncDecision = acceptConversationTrayRecord(this.serverTraySnapshot, parsed);
+    if (!decision.accepted || !decision.snapshot) return false;
+    this.serverTraySnapshot = decision.snapshot;
+    this.serverTrayRevision++;
+    return true;
   }
 
   close(): void {
@@ -205,6 +456,47 @@ export class AssistantFeedModel {
   }
 
   private mergeViews(views: Record<string, Object>): void {
+    const sectionOrder = (section: Record<string, Object>, index: number): number => {
+      const explicitKey = Wire.text(section, 'key').toLowerCase();
+      if (index === 0 && explicitKey === 'status') return -1;
+      const candidates = [
+        Wire.text(section, 'id').toLowerCase(),
+        explicitKey,
+        Wire.text(section, 'state').toLowerCase(),
+        Wire.text(section, 'status').toLowerCase(),
+        Wire.text(section, 'kind').toLowerCase()
+      ];
+      for (const k of candidates) {
+        if (k === 'needs_you' || k === 'your_call' || k === 'decisions') return 0;
+        if (k === 'no_reply' || k === 'waiting' || k === 'unsure') return 1;
+        if (k === 'in_progress' || k === 'working' || k === 'running') return 2;
+        if (k === 'to_sort' || k === 'confirm') return 3;
+        if (k === 'done' || k === 'completed') return 5;
+      }
+      const color = Wire.text(section, 'color').toLowerCase();
+      const icon = Wire.text(section, 'icon').toLowerCase();
+      if (color === 'accent' || icon === 'bell' || icon === 'questionmark') return 0;
+      if (color === 'caution') return 1;
+      if (color === 'progress' || icon === 'bolt' || icon === 'play') return 2;
+      if (color === 'positive' || icon === 'check' || icon === 'checkmark') return 5;
+      return 4;
+    };
+    const normalizedRecord = (incoming: Record<string, Object>): Record<string, Object> => {
+      const rawSections = incoming['sections'];
+      if (!Array.isArray(rawSections) || rawSections.length <= 1) return incoming;
+      const items = rawSections as Object[];
+      const orderedIndexes: number[] = items.map((_raw: Object, idx: number) => idx);
+      orderedIndexes.sort((ia: number, ib: number): number => {
+        const ra = sectionOrder(Wire.record(items[ia]), ia);
+        const rb = sectionOrder(Wire.record(items[ib]), ib);
+        return ra !== rb ? ra - rb : ia - ib;
+      });
+      const ordered: Record<string, Object>[] = orderedIndexes.map((idx: number) => Wire.record(items[idx]));
+      const copy: Record<string, Object> = {};
+      for (const f of Object.keys(incoming)) copy[f] = incoming[f];
+      copy['sections'] = ordered as Object;
+      return copy;
+    };
     const next: Record<string, Object> = {};
     for (const key of Object.keys(this.views)) next[key] = this.views[key];
     for (const key of Object.keys(views)) {
@@ -212,7 +504,33 @@ export class AssistantFeedModel {
       if (Wire.text(incoming, 'id') !== key || conversation && conversation !== this.conversationId ||
         typeof version !== 'number' || !Number.isSafeInteger(version) || version <= 0) continue;
       const previous = Wire.record(next[key]);
-      if (!Object.keys(previous).length || Wire.number(previous, 'version') < version) next[key] = incoming;
+      const prevVersion = Wire.number(previous, 'version');
+      const prevBody = Wire.object(previous, 'view');
+      const nextBody = Wire.object(incoming, 'view');
+      const prevNeedsLook = Wire.bool(previous, 'needs_look') || Wire.bool(prevBody, 'needs_look');
+      const nextNeedsLook = Wire.bool(incoming, 'needs_look') || Wire.bool(nextBody, 'needs_look');
+      const prevEntryCount = parseSummaryEntryCount(prevBody['entry_count'] ?? previous['entry_count']);
+      const nextEntryCount = parseSummaryEntryCount(nextBody['entry_count'] ?? incoming['entry_count']);
+      const pinOrLookChanged = Object.keys(previous).length > 0 && prevVersion === version &&
+        (Wire.text(previous, 'pin') !== Wire.text(incoming, 'pin') ||
+          prevNeedsLook !== nextNeedsLook ||
+          prevEntryCount !== nextEntryCount);
+      if (!Object.keys(previous).length || prevVersion < version || pinOrLookChanged) {
+        if (Wire.text(incoming, 'pin') === 'top') {
+          for (const otherKey of Object.keys(next)) {
+            if (otherKey === key) continue;
+            const other = Wire.record(next[otherKey]);
+            if (Wire.text(other, 'pin') === 'top') {
+              const retired: Record<string, Object> = {};
+              for (const f of Object.keys(other)) {
+                if (f !== 'pin') retired[f] = other[f];
+              }
+              next[otherKey] = retired;
+            }
+          }
+        }
+        next[key] = normalizedRecord(incoming);
+      }
     }
     this.views = next;
   }
@@ -239,6 +557,29 @@ export class AssistantFeedModel {
     for (const key of keys) if (key && key.length <= 512 && !/[\u0000-\u001f\u007f]/.test(key) && !next.includes(key)) next.push(key);
     this.viewBlocks = next;
   }
+  surfaceReducer(key: string): SurfaceStreamReducer | undefined {
+    return this.surfaceStore.get(key);
+  }
+  applySurfaceStreamEnvelope(frame: Record<string, Object>): SurfaceStreamEnvelopeResult {
+    const res = this.surfaceStore.applyEnvelope(frame);
+    if (res.ok) {
+      this.surfaceRevision++;
+      if (res.registered && res.viewKey && res.version >= 1) {
+        const reducer = this.surfaceStore.get(res.surfaceId);
+        if (reducer) {
+          const envelope = Wire.payload(
+            ['id', 'conversation', 'version', 'view'],
+            [res.viewKey, this.conversationId, res.version, reducer.buildView()]
+          );
+          this.mergeViews(Wire.payload([res.viewKey], [envelope]));
+          if (!res.viewKey.startsWith('view_')) {
+            this.mergeViewBlocks([res.viewKey]);
+          }
+        }
+      }
+    }
+    return res;
+  }
   private receiveEvent(raw: string, run: number): void {
     if (!this.current(run) || raw.length > 2 * 1024 * 1024) return;
     const frame = Wire.parse(raw);
@@ -255,13 +596,28 @@ export class AssistantFeedModel {
       this.refresh().catch(() => undefined);
       return;
     }
-    if (Wire.text(frame,'conversation')!==this.conversationId) return;
-    if (type === 'assistant_view') {
+    const eventConvId = Wire.text(frame, 'conversation') || Wire.text(frame, 'conversation_id') ||
+      (type === 'conversation_deleted' ? Wire.text(frame, 'id') : '');
+    if (eventConvId !== this.conversationId) return;
+    if (type === 'assistant_tray' || type === 'conversation_tray') {
+      const trayPayload = Wire.has(frame, 'tray') ? (frame['tray'] as Object | undefined) : (Wire.has(frame, 'entries') ? frame : undefined);
+      this.acceptServerTray(trayPayload);
+    } else if (type === 'conversation_deleted') {
+      this.serverTraySnapshot = undefined;
+      this.serverTrayRevision++;
+      this.items = [];
+      this.views = {};
+      this.plans = {};
+      this.directoryTodos = [];
+      this.error = 'conversation_deleted';
+    } else if (type === 'assistant_view') {
       const view = Wire.object(frame, 'view'), id = Wire.text(view, 'id'); if (id) this.mergeViews(Wire.payload([id], [view]));
     } else if (type === 'assistant_view_action') {
       const action = Wire.object(frame, 'action'), key = Wire.text(action, 'key'); if (key) this.mergeViewActions(Wire.payload([key], [action]));
     } else if (type === 'assistant_view_block') this.mergeViewBlocks([Wire.text(frame, 'key')]);
-    else if (type === 'assistant_feed') {
+    else if (type === SURFACE_STREAM_EVENT_TYPE) {
+      this.applySurfaceStreamEnvelope(frame);
+    } else if (type === 'assistant_feed') {
       const item = Wire.object(frame, 'item');
       if (Wire.text(item, 'conversation', this.conversationId) !== this.conversationId || Wire.text(item, 'manager', this.owner) !== this.owner) return;
       this.mergeItems([item]);
@@ -271,8 +627,27 @@ export class AssistantFeedModel {
     }
   }
 
-  private feedPath(cursor: string = '', since: string = ''): string {
-    return conversationFeedPath(this.conversationId, this.owner, cursor, since);
+  private supportsTailRead(): boolean {
+    const client = this.client;
+    if (!client || !Array.isArray(client.managers)) return false;
+    const managerId = this.owner || client.profile.manager || '';
+    let entry: ResourceRow | undefined;
+    if (managerId) {
+      entry = client.managers.find((row: ResourceRow) => {
+        const data = row instanceof ResourceRow ? row.data() : Wire.record(row as Object);
+        const rowId = typeof row.id === 'string' ? row.id : '';
+        return rowId === managerId || Wire.text(data, 'id') === managerId;
+      });
+    } else if (client.managers.length === 1) {
+      entry = client.managers[0];
+    }
+    if (!entry) return false;
+    const data = entry instanceof ResourceRow ? entry.data() : Wire.record(entry as Object);
+    return supportsFeedTail(data);
+  }
+
+  private feedPath(cursor: string = '', since: string = '', options?: FeedPathOptions): string {
+    return conversationFeedPath(this.conversationId, this.owner, cursor, since, options);
   }
 
   private briefOwner(section: string, id: string): BriefRowOwner | undefined {
@@ -292,7 +667,7 @@ export class AssistantFeedModel {
   private briefScope(section: string, row: Record<string,Object>): string {
     if (!this.client || !this.current(this.generation)) return '';
     const owner=this.briefOwner(section,Wire.text(row,'id'));
-    return owner ? JSON.stringify([this.client.profile.id,owner.manager]) : '';
+    return owner && briefOwned(row,this.client.profile.id,owner.manager) ? JSON.stringify([this.client.profile.id,owner.manager]) : '';
   }
 
   briefOutcome(section: string, row: Record<string,Object>): string {
@@ -308,51 +683,54 @@ export class AssistantFeedModel {
     return scope ? this.briefRows.detail(scope,section,row) : '';
   }
 
+  /** Both the submit and its later reads must use the directory-verified task manager, not just a query on the home repository. */
+  private briefOwnerRoute(client: ClientModel, repository: HubRepository, owner: BriefRowOwner, run: number, admit: () => boolean): BriefRoute {
+    const group=client.profile.id, manager=owner.manager, target=owner.target;
+    let destination: ClientModel | undefined, destinationRepository: HubRepository | undefined;
+    let destinationGeneration=-1, destinationScope='';
+    const current = (): boolean => this.current(run) && client.connected && admit() && (!destination ||
+      destination.connected && destination.owns(destinationGeneration,destinationScope) && destination.profile.id===group &&
+      destination.profile.manager===manager && destination.repo()===destinationRepository);
+    const load=async ():Promise<HubRepository> => {
+      if (!target || manager===this.owner) return repository;
+      const view=await client.viewFor(target);
+      if (!current() || !view.connected || view.profile.id!==group || view.profile.manager!==manager) throw new Error('request_updated');
+      destination=view; destinationGeneration=view.connectionGeneration(); destinationScope=view.scope(); destinationRepository=view.repo();
+      return destinationRepository;
+    };
+    return {scope:JSON.stringify([group,manager]),manager:manager,loadRepository:load,current:current,
+      blocked:(path:string):boolean => (destination || client).operationBlocked(path), reloadTodos:() => this.refreshTodos(run)};
+  }
+
   private briefRoute(item: Record<string,Object>, section: string, row: Record<string,Object>, visible: () => boolean): BriefRoute | undefined {
     const client=this.client, repository=this.repository, run=this.generation, route=this.routeSnapshot();
     const itemId=Wire.text(item,'id'), id=Wire.text(row,'id'), round=Wire.text(row,'asked_at');
     if (!client || !repository || !itemId || !id || !['accept','later'].includes(section) || Wire.text(item,'kind')!=='brief' ||
-        Wire.text(item,'conversation',this.conversationId)!==this.conversationId || Wire.text(item,'manager',this.owner)!==this.owner ||
-        Wire.text(item,'group',client.profile.id)!==client.profile.id) return undefined;
+        Wire.text(item,'conversation',this.conversationId)!==this.conversationId || !briefOwned(item,client.profile.id,this.owner)) return undefined;
     const owner=this.briefOwner(section,id);
-    if (!owner) return undefined;
+    if (!owner || !briefOwned(row,client.profile.id,owner.manager)) return undefined;
     const targetTodo=owner.target, manager=owner.manager;
-    let destination: ClientModel | undefined;
-    let destinationGeneration=-1, destinationScope='';
-    let destinationRepository: HubRepository | undefined;
-    const current = (): boolean => {
-      if (!this.current(run) || !this.routeIsCurrent(route) || !visible() || !client.connected ||
-          client.selected.kind!=='conversation' || !briefWritable(client.selected.data())) return false;
-      if (destination && (!destination.connected || !destination.owns(destinationGeneration,destinationScope) ||
-          destination.profile.id!==client.profile.id || destination.profile.manager!==manager || destination.repo()!==destinationRepository)) return false;
-      const live=this.items.find((v:Record<string,Object>) => Wire.text(v,'id')===itemId);
+    const admit = (): boolean => {
+      if (!this.routeIsCurrent(route) || !visible() || client.selected.kind!=='conversation' || !briefWritable(client.selected.data())) return false;
+      const live = this.itemById(itemId);
       if (!live || Wire.text(live,'kind')!=='brief' || Wire.text(live,'conversation',this.conversationId)!==this.conversationId ||
-          Wire.text(live,'manager',this.owner)!==this.owner || !briefWritable(live)) return false;
+          !briefOwned(live,client.profile.id,this.owner) || !briefWritable(live)) return false;
       const match=Wire.rows(Wire.object(live,'body'),section).find((v:Record<string,Object>) => Wire.text(v,'id')===id &&
         (section==='later' || Wire.text(v,'asked_at')===round && Wire.text(v,'outcome')===Wire.text(row,'outcome') &&
           Wire.text(v,'recommend')===Wire.text(row,'recommend')));
-      if (!match || !briefWritable(match) || Wire.text(match,'manager',manager)!==manager) return false;
+      if (!match || !briefWritable(match) || !briefOwned(match,client.profile.id,manager) ||
+          section==='accept' && Wire.bool(match,'handled')) return false;
       if (section==='later') return true;
       if (this.briefOwner(section,id)?.manager!==manager) return false;
-      const fresh=this.directoryTodos.find((v:Record<string,Object>) => Wire.text(v,'id')===id);
+      const fresh = this.directoryTodoById(id);
       if (fresh && (Wire.text(fresh,'manager',this.owner)!==manager || !briefWritable(fresh))) return false;
       if (!targetTodo) return true;
       const visibleTodo=client.todos.find((r:ResourceRow) => r.id===id && (!r.group || r.group===client.profile.id) &&
         (r.manager || this.owner)===manager);
       return !!visibleTodo && briefWritable(visibleTodo.data());
     };
-    if (!current()) return undefined;
-    const load=async ():Promise<HubRepository> => {
-      if (!targetTodo || manager===this.owner) return repository;
-      const view=await client.viewFor(targetTodo);
-      if (!current() || !view.connected || view.profile.id!==client.profile.id || view.profile.manager!==manager) throw new Error('request_updated');
-      destination=view; destinationGeneration=view.connectionGeneration(); destinationScope=view.scope(); destinationRepository=view.repo();
-      return destinationRepository;
-    };
-    return {scope:JSON.stringify([client.profile.id,manager]),manager:manager,loadRepository:load,current:current,
-      blocked:(path:string):boolean => (destination || client).operationBlocked(path),
-      reloadTodos:async ():Promise<void> => { if (this.current(run)) await this.refreshTodos(run); }};
-
+    const access=this.briefOwnerRoute(client,repository,owner,run,admit);
+    return access.current() ? access : undefined;
   }
 
   canBriefAction(item: Record<string,Object>, section: string, row: Record<string,Object>, action: BriefAction): boolean {
@@ -367,6 +745,69 @@ export class AssistantFeedModel {
     visible: () => boolean): Promise<boolean> {
     const route=this.briefRoute(item,section,row,visible);
     return route ? this.briefRows.perform(route,section,row,action) : false;
+  }
+
+  async acceptVerifications(items: readonly FeedAcceptVerificationItem[]): Promise<FeedAcceptVerificationsReply | undefined> {
+    const run = this.generation;
+    if (!this.current(run) || !this.repository || this.acceptingVerifications || !items.length) return undefined;
+    const conversation = this.conversationId;
+    if (!conversation) return undefined;
+    this.acceptingVerifications = true;
+    this.acceptAllError = '';
+    try {
+      // Wave 1 (#34278): S1 dual-registers this batch route at /tasks/accept-verifications;
+      // HubRepository retries /todos on a verified pre-handler absence for N-1 Hubs.
+      const path = this.ownerPath('/api/v1/tasks/accept-verifications');
+      const wireItems: Record<string, Object>[] = [];
+      for (const item of items.slice(0, 50)) {
+        const entry = Wire.payload(['todo_id'], [item.todo_id]);
+        if (item.asked_at) entry['asked_at'] = item.asked_at;
+        wireItems.push(entry);
+      }
+      const body = Wire.payload(['conversation', 'items'], [conversation, wireItems]);
+      const headers: Record<string, string> = {};
+      if (this.owner) headers['X-Persona-Manager'] = this.owner;
+      const raw = await this.repository.call(
+        path, 'POST', body, '', () => this.current(run), false, undefined, false, undefined, headers
+      );
+      if (!this.current(run)) return undefined;
+      const parsedResults: FeedAcceptVerificationResult[] = [];
+      let detailCode = '';
+      for (const rec of Wire.rows(raw, 'results')) {
+        const todoId = Wire.text(rec, 'todo_id');
+        if (!todoId) continue;
+        const resultKind = Wire.text(rec, 'result', 'failed');
+        const resultCode = Wire.text(rec, 'code');
+        if (!detailCode && (resultKind === 'skipped' || resultKind === 'failed') && resultCode) {
+          detailCode = resultCode;
+        }
+        parsedResults.push({
+          todo_id: todoId,
+          result: resultKind,
+          code: resultCode || undefined,
+          error: Wire.text(rec, 'error') || undefined
+        });
+      }
+      const reply: FeedAcceptVerificationsReply = {
+        results: parsedResults,
+        accepted: Wire.number(raw, 'accepted', 0),
+        handled: Wire.number(raw, 'handled', 0),
+        skipped: Wire.number(raw, 'skipped', 0),
+        failed: Wire.number(raw, 'failed', 0),
+        detailCode: detailCode || undefined
+      };
+      await this.refreshTodos(run);
+      return reply;
+    } catch (error) {
+      if (this.current(run)) {
+        const data = error as Object as Record<string, Object>;
+        const code = typeof data['code'] === 'string' ? data['code'] as string : '';
+        this.acceptAllError = code || this.errorKey(error as Error);
+      }
+      throw error as Error;
+    } finally {
+      if (this.generation === run) this.acceptingVerifications = false;
+    }
   }
 
   private ownerPath(path: string): string { return this.owner ? path + '?manager=' + segment(this.owner) : path; }
@@ -413,15 +854,32 @@ export class AssistantFeedModel {
     this.plans=next; this.freshPlanIds=updated(this.freshPlanIds,id,false);
   }
 
-  private mergePlans(result:Record<string,Object>,related:string[],complete:boolean):void {
+  private filterFeedItems(items: readonly Record<string, Object>[]): Record<string, Object>[] {
+    return items.filter((item: Record<string, Object>) => {
+      const conversation = Wire.text(item, 'conversation');
+      const manager = Wire.text(item, 'manager');
+      return (!conversation || conversation === this.conversationId) && (!manager || manager === this.owner);
+    });
+  }
+
+  private mergePlans(
+    result: Record<string, Object>,
+    related: string[],
+    complete: boolean,
+    prunePending: boolean = true,
+    pendingPlanIdsOverride?: string[]
+  ): void {
     const incoming=Wire.object(result,'plans'), main=this.isMainConversation();
-    const hasIndex=main && Array.isArray(result['pending_plan_ids']);
-    if (hasIndex) this.mainPendingIds=Wire.strings(result,'pending_plan_ids');
+    const hasOverride=pendingPlanIdsOverride !== undefined;
+    const hasIndex=prunePending && main && (hasOverride || Array.isArray(result['pending_plan_ids']));
+    if (hasIndex) {
+      this.mainPendingIds=hasOverride ? (pendingPlanIdsOverride as string[]).slice() : Wire.strings(result,'pending_plan_ids');
+    }
     const next:Record<string,Object>={};
     for (const id of Object.keys(this.plans)) {
       if (Wire.has(incoming,id)) continue;
       const old=this.plan(id), origin=Wire.text(old,'conversation'), foreign=!!origin && origin!==this.conversationId;
-      if (main && Wire.text(old,'state')==='open' && (this.mainPendingIds && !this.mainPendingIds.includes(id) ||
+      if (prunePending && main && Wire.text(old,'state')==='open' && (this.mainPendingIds && !this.mainPendingIds.includes(id) ||
           !hasIndex && complete && foreign)) continue;
       next[id]=old;
     }
@@ -431,10 +889,10 @@ export class AssistantFeedModel {
       if (Wire.text(previous,'conversation') && origin!==Wire.text(previous,'conversation')) continue;
       if (origin && origin!==this.conversationId) {
         if (!main || Wire.text(plan,'space')==='health' || Wire.text(plan,'state')!=='open' ||
-            this.mainPendingIds && !this.mainPendingIds.includes(id)) continue;
+            prunePending && this.mainPendingIds && !this.mainPendingIds.includes(id)) continue;
       } else if (!related.includes(id) && !this.plans[id] &&
           !(main && origin && Wire.text(plan,'state')==='open')) continue;
-      if (main && this.mainPendingIds && Wire.text(plan,'state')==='open' && !this.mainPendingIds.includes(id)) continue;
+      if (prunePending && main && this.mainPendingIds && Wire.text(plan,'state')==='open' && !this.mainPendingIds.includes(id)) continue;
       next[id]=plan;
     }
     this.freshPlanIds=this.freshPlanIds.filter((id:string)=>Wire.has(next,id) && JSON.stringify(next[id])===JSON.stringify(this.plans[id]));
@@ -462,12 +920,27 @@ export class AssistantFeedModel {
     });
   }
 
-  private mergePage(result: Record<string, Object>, sequence:number, complete:boolean): void {
-    const incomingItems = Wire.rows(result, 'items').filter((item: Record<string, Object>) => {
-      const conversation = Wire.text(item, 'conversation');
-      const manager = Wire.text(item, 'manager');
-      return (!conversation || conversation === this.conversationId) && (!manager || manager === this.owner);
-    });
+  private mergePage(
+    result: Record<string, Object>,
+    sequence: number,
+    complete: boolean,
+    lane: TailPageLane = 'since'
+  ): PagedFeedSnapshot {
+    const snapshot = parsePagedFeedSnapshot(result, this.conversationId);
+    const nextTailState = advanceTailReadState(this.tailState, snapshot, lane);
+    this.tailState = nextTailState;
+    if (lane === 'initial') {
+      this.tailPendingPlanIds = snapshot.pendingPlanIds.slice();
+      this.tailHasPendingPlanIds = snapshot.hasPendingPlanIds;
+    } else if (lane === 'pending') {
+      for (let i = 0; i < snapshot.pendingPlanIds.length; i++) {
+        const id = snapshot.pendingPlanIds[i];
+        if (!this.tailPendingPlanIds.includes(id)) this.tailPendingPlanIds.push(id);
+      }
+      if (snapshot.hasPendingPlanIds) this.tailHasPendingPlanIds = true;
+    }
+    const hydratedAll = hydrateFeedItemsWithPlans(snapshot.hydratedItems, nextTailState.planIndex, this.conversationId);
+    const incomingItems = this.filterFeedItems(hydratedAll);
     this.mergeItems(incomingItems);
     const related: string[] = [];
     incomingItems.forEach((item: Record<string, Object>) => {
@@ -476,25 +949,54 @@ export class AssistantFeedModel {
     });
     if (sequence>=this.lastPlanPage) {
       this.lastPlanPage=sequence;
-      this.mergePlans(result,related,complete);
+      const prunePending = lane !== 'older' && nextTailState.pendingComplete;
+      const useMergedPendingIds = (lane === 'pending' || lane === 'initial') && this.tailHasPendingPlanIds && prunePending;
+      this.mergePlans(
+        result,
+        related,
+        (complete || lane === 'pending') && prunePending,
+        prunePending,
+        useMergedPendingIds ? this.tailPendingPlanIds : undefined
+      );
     }
     if (Wire.has(result, 'task_cards') && Array.isArray(result['task_cards'])) this.mergeTaskCards(Wire.rows(result, 'task_cards'));
+    if (Wire.has(result, 'tray')) this.acceptServerTray(result['tray'] as Object | undefined);
     this.mergeViews(Wire.object(result, 'views'));
     this.mergeViewActions(Wire.object(result, 'view_actions'));
     this.mergeViewBlocks(Wire.strings(result, 'view_blocks'));
     this.pendingMessageIds = this.pendingMessageIds.filter((id: string) => {
-      const item = this.items.find((row: Record<string, Object>) => Wire.text(row, 'id') === id);
+      const item = this.itemById(id);
       const body = Wire.object(item || {}, 'body');
       return !(Wire.text(body, 'sent_at') || Wire.text(body, 'filed_at') || Wire.text(body, 'dismissed_at'));
     });
+    this.refreshExpiredMessageSenders();
+    return snapshot;
   }
 
-  private async readPage(run: number, cursor: string = '', since: string = ''): Promise<Record<string, Object> | undefined> {
+  private async readPage(
+    run: number,
+    cursor: string = '',
+    since: string = '',
+    options?: FeedPathOptions,
+    lane: TailPageLane = 'since'
+  ): Promise<Record<string, Object> | undefined> {
     if (!this.current(run) || !this.repository) return undefined;
-    const path = this.feedPath(cursor, since), sequence=++this.pageRead;
-    const result = await this.repository.call(path);
+    const path = this.feedPath(cursor, since, options), sequence=++this.pageRead;
+    const result = await this.repository.call(
+      path,
+      'GET',
+      {},
+      '',
+      undefined,
+      false,
+      undefined,
+      false,
+      undefined,
+      { 'X-Persona-Features': ASSISTANT_FEED_FULL_FEATURE }
+    );
     if (!this.current(run)) return undefined;
-    this.mergePage(result,sequence,!cursor && !since);
+    const isComplete = !cursor && !since && !(options && options.pendingCursor) && !(options && options.olderCursor);
+    this.mergePage(result, sequence, isComplete, lane);
     return result;
   }
 
@@ -527,13 +1029,82 @@ export class AssistantFeedModel {
     }
   }
 
+  private async drainPendingTailPages(run: number, initialCursor: string): Promise<boolean> {
+    let pendingCursor = initialCursor;
+    const seen = new Set<string>();
+    for (let page = 0; pendingCursor && page < 20; page++) {
+      if (seen.has(pendingCursor)) break;
+      seen.add(pendingCursor);
+      const pendingResult = await this.readPage(run, '', '', { pendingCursor, plansRef: true }, 'pending');
+      if (!pendingResult || !this.current(run)) return false;
+      const next = Wire.text(pendingResult, 'pending_cursor').trim();
+      if (next === pendingCursor) break;
+      pendingCursor = next;
+    }
+    return this.current(run);
+  }
+
   private async refreshCurrent(run: number): Promise<void> {
     try {
       const initial = !this.hasLoaded;
-      const since = initial ? '' : this.latestSeenAt();
-      let result: Record<string,Object> | undefined;
-      try { result = await this.readPage(run, '', since); }
-      catch (error) {
+      const tailSupported = this.supportsTailRead();
+      if (initial && tailSupported) {
+        this.tailState = createInitialTailReadState(true);
+        const tailLimit = this.isMainConversation() ? MAIN_FEED_TAIL_LIMIT : DEFAULT_FEED_TAIL_LIMIT;
+        let firstResult: Record<string, Object> | undefined;
+        try {
+          firstResult = await this.readPage(run, '', '', { tail: tailLimit, plansRef: true }, 'initial');
+        } catch (error) {
+          if (this.errorKey(error as Error) === 'unsupported') {
+            if (this.current(run)) this.feedUnavailable = true;
+            return;
+          }
+          throw error as Error;
+        }
+        if (!firstResult || !this.current(run)) return;
+        const firstSnapshot = parsePagedFeedSnapshot(firstResult, this.conversationId);
+        if (firstSnapshot.usedTailLane) {
+          this.nextCursor = firstSnapshot.olderCursor;
+          this.feedUnavailable = false;
+          this.hasLoaded = true;
+          if (firstSnapshot.pendingCursor) {
+            const drained = await this.drainPendingTailPages(run, firstSnapshot.pendingCursor);
+            if (!drained || !this.current(run)) return;
+          }
+          await this.refreshTodos(run);
+          return;
+        }
+        // Manager rolled back or ignored `tail`: adopt legacy response cleanly.
+        this.tailState = createInitialTailReadState(false);
+        this.nextCursor = firstSnapshot.nextCursor;
+        this.feedUnavailable = false;
+        this.hasLoaded = true;
+        let fallbackCursor = firstSnapshot.nextCursor;
+        for (let page = 1; fallbackCursor && page < 4; page++) {
+          const before = fallbackCursor;
+          const nextResult = await this.readPage(run, fallbackCursor, '', undefined, 'older');
+          if (!nextResult || !this.current(run)) return;
+          fallbackCursor = Wire.text(nextResult, 'next_cursor');
+          this.nextCursor = fallbackCursor;
+          if (fallbackCursor === before) break;
+        }
+        if (!this.current(run)) return;
+        await this.refreshTodos(run);
+        return;
+      }
+
+      if (!initial && tailSupported && this.tailState.pendingCursor) {
+        const drained = await this.drainPendingTailPages(run, this.tailState.pendingCursor);
+        if (!drained || !this.current(run)) return;
+      }
+
+      const usePlansRef = tailSupported && this.tailState.tailSupported;
+      const since = initial ? '' : (usePlansRef && this.tailState.watermark ? this.tailState.watermark : this.latestSeenAt());
+      const sinceOptions: FeedPathOptions | undefined = usePlansRef ? { plansRef: true } : undefined;
+      let result: Record<string, Object> | undefined;
+      try {
+        result = await this.readPage(run, '', since, sinceOptions, initial ? 'initial' : 'since');
+      } catch (error) {
         // Older Hubs provide the conversation transcript without the optional activity feed.
         if (initial && this.errorKey(error as Error) === 'unsupported') {
           if (this.current(run)) this.feedUnavailable = true;
@@ -548,7 +1119,7 @@ export class AssistantFeedModel {
       // A refresh window can be large; bound it and continue from its newest timestamp on the next refresh.
       for (let page = 1; cursor && page < 4; page++) {
         const before = cursor;
-        result = await this.readPage(run, cursor);
+        result = await this.readPage(run, cursor, '', sinceOptions, initial ? 'older' : 'since');
         if (!result || !this.current(run)) return;
         cursor = Wire.text(result, 'next_cursor');
         // The next cursor is the boundary after the newest page actually read.
@@ -570,15 +1141,28 @@ export class AssistantFeedModel {
     if (!cursor || !this.current(run) || this.loadingMore) return false;
     this.loadingMore = true; this.todoError = ''; this.error = '';
     try {
-      const result = await this.readPage(run, cursor);
+      const useTail = this.tailState.tailSupported && this.supportsTailRead();
+      const result = useTail
+        ? await this.readPage(run, '', '', { olderCursor: cursor, plansRef: true }, 'older')
+        : await this.readPage(run, cursor, '', undefined, 'older');
       if (!result || !this.current(run)) return false;
-      const next = Wire.text(result, 'next_cursor');
+      const next = useTail ? Wire.text(result, 'older_cursor').trim() : Wire.text(result, 'next_cursor');
       if (next === cursor) { this.error = 'request_updated'; return false; }
       this.nextCursor = next;
       await this.refreshTodos(run);
       return this.current(run);
     } catch (error) { if (this.current(run)) this.error = this.errorKey(error as Error); return false; }
     finally { if (this.generation === run) this.loadingMore = false; }
+  }
+
+  private async completeLocateMatch(itemId: string, kind: string, found: Record<string, Object>, run: number): Promise<string> {
+    this.itemLookupStatus = Wire.text(found, 'kind') === kind ? 'found' : 'mismatch';
+    if (this.itemLookupStatus === 'found' && kind === 'plan') {
+      const planId = Wire.text(found, 'ref');
+      if (planId) await this.reconcilePlan(planId, run);
+    }
+    await this.refreshTodos(run);
+    return this.itemLookupStatus;
   }
 
   /** Reads the source feed from its head until the exact item is found or the authoritative history ends. */
@@ -591,27 +1175,109 @@ export class AssistantFeedModel {
     this.itemLookupStatus = 'loading';
     this.error = '';
     const seen = new Set<string>();
+    const useTail = this.supportsTailRead();
     let cursor = '';
     try {
+      if (useTail) {
+        this.tailState = createInitialTailReadState(true);
+        const tailLimit = this.isMainConversation() ? MAIN_FEED_TAIL_LIMIT : DEFAULT_FEED_TAIL_LIMIT;
+        const firstResult = await this.readPage(run, '', '', { tail: tailLimit, plansRef: true }, 'initial');
+        if (!firstResult || !this.current(run) || !this.routeAdmitted()) return this.itemLookupStatus;
+        this.hasLoaded = true;
+        const firstSnapshot = parsePagedFeedSnapshot(firstResult, this.conversationId);
+        if (firstSnapshot.usedTailLane) {
+          const olderStart = firstSnapshot.olderCursor;
+          this.nextCursor = olderStart;
+          const firstHydrated = hydrateFeedItemsWithPlans(firstSnapshot.hydratedItems, this.tailState.planIndex, this.conversationId);
+          const firstFound = this.filterFeedItems(firstHydrated).find((item: Record<string, Object>) => Wire.text(item, 'id') === itemId);
+          if (firstFound) return await this.completeLocateMatch(itemId, kind, firstFound, run);
+
+          let pendingCursor = firstSnapshot.pendingCursor;
+          const seenPending = new Set<string>();
+          for (let page = 0; pendingCursor && page < 20 && this.current(run) && this.routeAdmitted(); page++) {
+            if (seenPending.has(pendingCursor)) {
+              this.itemLookupStatus = 'error';
+              this.error = 'failed';
+              return this.itemLookupStatus;
+            }
+            seenPending.add(pendingCursor);
+            const pendingResult = await this.readPage(run, '', '', { pendingCursor, plansRef: true }, 'pending');
+            if (!pendingResult || !this.current(run) || !this.routeAdmitted()) return this.itemLookupStatus;
+            const pendingSnapshot = parsePagedFeedSnapshot(pendingResult, this.conversationId);
+            const pendingHydrated = hydrateFeedItemsWithPlans(pendingSnapshot.hydratedItems, this.tailState.planIndex, this.conversationId);
+            const pendingFound = this.filterFeedItems(pendingHydrated).find((item: Record<string, Object>) => Wire.text(item, 'id') === itemId);
+            if (pendingFound) {
+              this.nextCursor = olderStart;
+              return await this.completeLocateMatch(itemId, kind, pendingFound, run);
+            }
+            const nextPending = pendingSnapshot.pendingCursor;
+            if (nextPending === pendingCursor) {
+              this.itemLookupStatus = 'error';
+              this.error = 'failed';
+              return this.itemLookupStatus;
+            }
+            pendingCursor = nextPending;
+          }
+
+          cursor = olderStart;
+          while (this.current(run) && this.repository && this.routeAdmitted()) {
+            if (!cursor) {
+              this.nextCursor = '';
+              this.itemLookupStatus = 'missing';
+              await this.refreshTodos(run);
+              return this.itemLookupStatus;
+            }
+            if (seen.has(cursor)) {
+              this.itemLookupStatus = 'error';
+              this.error = 'failed';
+              return this.itemLookupStatus;
+            }
+            seen.add(cursor);
+            const olderResult = await this.readPage(run, '', '', { olderCursor: cursor, plansRef: true }, 'older');
+            if (!olderResult || !this.current(run) || !this.routeAdmitted()) return this.itemLookupStatus;
+            const olderSnapshot = parsePagedFeedSnapshot(olderResult, this.conversationId);
+            const olderHydrated = hydrateFeedItemsWithPlans(olderSnapshot.hydratedItems, this.tailState.planIndex, this.conversationId);
+            const olderFound = this.filterFeedItems(olderHydrated).find((item: Record<string, Object>) => Wire.text(item, 'id') === itemId);
+            if (olderFound) {
+              this.nextCursor = olderSnapshot.olderCursor;
+              return await this.completeLocateMatch(itemId, kind, olderFound, run);
+            }
+            const nextOlder = olderSnapshot.olderCursor;
+            if (nextOlder === cursor) {
+              this.itemLookupStatus = 'error';
+              this.error = 'failed';
+              return this.itemLookupStatus;
+            }
+            cursor = nextOlder;
+            this.nextCursor = nextOlder;
+          }
+          return this.itemLookupStatus;
+        }
+        this.tailState = createInitialTailReadState(false);
+        const fallbackFound = this.filterFeedItems(firstSnapshot.hydratedItems).find((item: Record<string, Object>) => Wire.text(item, 'id') === itemId);
+        if (fallbackFound) {
+          this.nextCursor = firstSnapshot.nextCursor;
+          return await this.completeLocateMatch(itemId, kind, fallbackFound, run);
+        }
+        cursor = firstSnapshot.nextCursor;
+        this.nextCursor = cursor;
+        if (!cursor) {
+          this.itemLookupStatus = 'missing';
+          await this.refreshTodos(run);
+          return this.itemLookupStatus;
+        }
+      }
+
       while (this.current(run) && this.repository && this.routeAdmitted()) {
-        const result = await this.readPage(run, cursor);
+        const result = await this.readPage(run, cursor, '', undefined, cursor ? 'older' : 'initial');
         if (!result || !this.current(run) || !this.routeAdmitted()) return this.itemLookupStatus;
         this.hasLoaded = true;
-        const pageItems = Wire.rows(result, 'items').filter((item: Record<string, Object>) => {
-          const conversation = Wire.text(item, 'conversation');
-          const manager = Wire.text(item, 'manager');
-          return (!conversation || conversation === this.conversationId) && (!manager || manager === this.owner);
-        });
+        const pageSnapshot = parsePagedFeedSnapshot(result, this.conversationId);
+        const pageItems = this.filterFeedItems(pageSnapshot.hydratedItems);
         const found = pageItems.find((item: Record<string, Object>) => Wire.text(item, 'id') === itemId);
         if (found) {
           this.nextCursor = Wire.text(result, 'next_cursor');
-          this.itemLookupStatus = Wire.text(found, 'kind') === kind ? 'found' : 'mismatch';
-          if (this.itemLookupStatus === 'found' && kind === 'plan') {
-            const planId = Wire.text(found, 'ref');
-            if (planId) await this.reconcilePlan(planId, run);
-          }
-          await this.refreshTodos(run);
-          return this.itemLookupStatus;
+          return await this.completeLocateMatch(itemId, kind, found, run);
         }
 
         const next = Wire.text(result, 'next_cursor');
@@ -639,28 +1305,89 @@ export class AssistantFeedModel {
     return this.itemLookupStatus;
   }
 
+  /** Resolve briefing rows from their task owner's reads. A missing ask, a handled card, or a completed local write is not Agent delivery. */
+  private async refreshBriefDecisions(run: number, current: () => boolean): Promise<void> {
+    const client=this.client, repository=this.repository, items=this.items;
+    if (!client || !repository || !current()) return;
+    const group=client.profile.id, ledger=this.briefRows, seen=new Set<string>();
+    // Do not refetch a page for each copy/round of a briefing; keep transcript evidence only for this refresh.
+    const pages=new Map<string,Record<string,Object>>();
+    for (const item of items) {
+      if (Wire.text(item,'kind')!=='brief' || Wire.text(item,'conversation')!==this.conversationId || !briefOwned(item,group,this.owner)) continue;
+      for (const row of Wire.rows(Wire.object(item,'body'),'accept')) {
+        if (!current() || this.items!==items) return;
+        const id=Wire.text(row,'id'), round=Wire.text(row,'asked_at');
+        if (!id || !round) continue;
+        const owner=this.briefOwner('accept',id);
+        if (!owner || !briefOwned(row,group,owner.manager)) continue;
+        const manager=owner.manager, local=manager===this.owner, scope=JSON.stringify([group,manager]);
+        if (local) ledger.noteHandled(scope,row);
+        if (Wire.text(row,'outcome')!=='decide') continue;
+        const key=JSON.stringify([manager,id,round]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        let todo=local ? this.directoryTodoById(id) : undefined;
+        if (todo && ledger.reconcileBlocked(scope,row,todo)) continue;
+        const waiting=ledger.waitingForDelivery(scope,row);
+        if (!waiting && (local || Wire.bool(row,'handled') || ledger.outcome(scope,'accept',row))) continue;
+        const access=this.briefOwnerRoute(client,repository,owner,run,() => current() && this.items===items && this.briefOwner('accept',id)?.manager===manager);
+        try {
+          const repo=await access.loadRepository();
+          const read=async (path: string):Promise<Record<string,Object>> => {
+            if (!access.current()) throw new Error('request_updated');
+            const pageKey=JSON.stringify([manager,path]), known=pages.get(pageKey);
+            if (known) return known;
+            const page=await repo.call(path,'GET',{},'',access.current);
+            if (!access.current() || !briefOwned(page,group,manager)) throw new Error('request_updated');
+            pages.set(pageKey,page);
+            return page;
+          };
+          if (!local) {
+            todo=Wire.object(await read(briefRowPath(manager,id,'complete')),'todo');
+            if (!access.current() || !briefOwned(todo,group,manager) || Wire.text(todo,'id')!==id || ledger.reconcileBlocked(scope,row,todo)) continue;
+          }
+          if (!todo || !waiting || !access.current()) continue;
+          const origin=Wire.text(todo,'origin');
+          if (!origin) continue;
+          // The brief can be in the main conversation while the manager routed the recommendation in the task's origin.
+          const relays=local && origin===this.conversationId ? items : Wire.rows(await read(conversationFeedPath(origin,manager)),'items');
+          await ledger.reconcileEcho(scope,row,todo,relays.filter((r:Record<string,Object>) => briefOwned(r,group,manager)),
+            (mid:string,sid:string) => read('/api/v1/sessions/'+segment(mid)+'/'+segment(sid)+'/items?limit=80&strict=1&lazy_images=1'), access.current);
+        } catch (_) { /* The recorded answer stands; a missing or unreadable receipt is not a reason to send again. */ }
+      }
+    }
+  }
+
   private async refreshTodos(run: number): Promise<void> {
-    if (!this.current(run) || !this.repository) return;
+    if (!this.current(run) || !this.repository || !this.client) return;
+    const sequence=++this.todoRead, route=this.routeSnapshot(), group=this.client.profile.id;
+    const current=():boolean => this.current(run) && this.todoRead===sequence;
     let path = '/api/v1/todos';
     if (this.owner) path += '?manager=' + segment(this.owner);
     this.todosReady = false;
     try {
-      if (!this.current(run)) return;
       const result = await this.repository.call(path);
-      if (!this.current(run)) return;
+      if (!current()) return;
+      if (!briefOwned(result,group,this.owner)) throw new Error('request_updated');
       this.directoryTodos = Wire.rows(result, 'todos').filter((todo:Record<string,Object>) =>
-        !!Wire.text(todo,'id') && Wire.text(todo,'manager', this.owner) === this.owner);
+        !!Wire.text(todo,'id') && briefOwned(todo,group,this.owner));
       // Workflow writes stay with the supervising conversation, even when its main tray lists the whole directory.
       this.todos = this.directoryTodos.filter((todo:Record<string,Object>) => Wire.text(todo,'origin') === this.conversationId);
       this.todoError = '';
       this.todosReady = true;
-    } catch (error) { if (this.current(run)) { this.todoError = this.errorKey(error as Error); this.todosReady = false; } }
+      await this.refreshBriefDecisions(run,() => current() && this.routeIsCurrent(route));
+    } catch (error) { if (current()) { this.todoError = this.errorKey(error as Error); this.todosReady = false; } }
   }
 
   private errorKey(error: Error): string {
     const data = error as Object as Record<string, Object>;
     if (data['resultUnknown'] === true) return 'result_unknown';
+    const rawBody = typeof data['rawBody'] === 'string' ? data['rawBody'] as string : '';
+    if (isDeliveredUnknown(rawBody, false)) return 'result_unknown';
     const status = typeof data['status'] === 'number' ? data['status'] as number : 0;
+    const code = typeof data['code'] === 'string' ? data['code'] as string : '';
+    const senderKey = outboundSenderErrorKey(status, code, rawBody, error.message);
+    if (senderKey) return senderKey;
     if (status === 401 || status === 403) return 'permission_denied';
     if (status === 404) return 'unsupported';
     if (status === 409 || status === 410) return 'request_updated';
@@ -1023,14 +1750,13 @@ export class AssistantFeedModel {
 
   private receiptForRecovery(receiptId: string, todoId: string): Record<string, Object> {
     if (!receiptId || !todoId) return {};
-    const item = this.items.find((candidate: Record<string, Object>) => Wire.text(candidate, 'id') === receiptId &&
-      Wire.text(candidate, 'kind') === 'receipt' && Wire.text(candidate, 'ref') === todoId &&
-      Wire.text(candidate, 'conversation', this.conversationId) === this.conversationId &&
-      Wire.text(candidate, 'manager', this.owner) === this.owner);
-    if (!item) return {};
+    const receipts = this.receiptsForTodo(todoId);
+    const item = receipts?.byId.get(receiptId);
+    if (!receipts || !item) return {};
     if (!this.receiptRecoveryResolution(item)) {
       const at = timestamp(Wire.text(item, 'at'));
-      if (this.items.some((other: Record<string, Object>) => Wire.text(other, 'id') !== receiptId && Wire.text(other, 'kind') === 'receipt' && Wire.text(other, 'ref') === todoId && timestamp(Wire.text(other, 'at')) >= at)) return {};
+      const latestOther = receipts.latestId === receiptId ? receipts.otherAt : receipts.latestAt;
+      if (latestOther >= at) return {};
       if (Wire.rows(this.todo(todoId), 'agents').some((agent: Record<string, Object>) => !Wire.text(agent, 'released_at') && !Wire.text(agent, 'dismissed_at') && timestamp(Wire.text(agent, 'linked_at')) > at)) return {};
     }
     return item;
@@ -1062,7 +1788,7 @@ export class AssistantFeedModel {
 
   canRetryReceipt(receiptId: string, todoId: string, allowBusy: boolean = false): boolean {
     const item = this.receiptForRecovery(receiptId, todoId), todo = this.todo(todoId);
-    const path = this.ownerPath('/api/v1/todos/' + segment(todoId) + '/retry');
+    const path = this.ownerPath('/api/v1/tasks/' + segment(todoId) + '/retry');
     return this.current(this.generation) && this.routeAdmitted() && this.planAllowsWrites() && !!todoId &&
       this.receiptRecoveryState(item) === 'failed' && Object.keys(todo).length > 0 &&
       Wire.text(todo, 'manager', this.owner) === this.owner && Wire.text(todo, 'origin') === this.conversationId &&
@@ -1072,7 +1798,7 @@ export class AssistantFeedModel {
 
   canContinueReceipt(receiptId: string, todoId: string, allowBusy: boolean = false): boolean {
     const item = this.receiptForRecovery(receiptId, todoId), resolution = this.receiptRecoveryResolution(item), todo = this.todo(todoId);
-    const path = this.ownerPath('/api/v1/todos/' + segment(todoId) + '/retry');
+    const path = this.ownerPath('/api/v1/tasks/' + segment(todoId) + '/retry');
     if (!this.current(this.generation) || !this.routeAdmitted() || !this.planAllowsWrites() || !todoId ||
       this.receiptRecoveryState(item) !== 'interrupted' || !['', 'pending'].includes(resolution) ||
       !Object.keys(todo).length || Wire.text(todo, 'manager', this.owner) !== this.owner ||
@@ -1120,7 +1846,7 @@ export class AssistantFeedModel {
       this.error = 'request_updated';
       return false;
     }
-    const path = this.ownerPath('/api/v1/todos/' + segment(todoId) + '/retry');
+    const path = this.ownerPath('/api/v1/tasks/' + segment(todoId) + '/retry');
     const todoSnapshot = JSON.stringify(this.todo(todoId));
     const receiptSnapshot = this.receiptRecoverySnapshot(freshReceipt);
     const resolution = this.receiptRecoveryResolution(freshReceipt);
@@ -1179,6 +1905,153 @@ export class AssistantFeedModel {
     const custom = this.messageDrafts[id];
     return typeof custom === 'string' ? custom as string : Wire.text(Wire.object(item, 'body'), 'draft');
   }
+  setMessageMentions(id: string, mentions: readonly RawMentionInput[]): void {
+    const next: Record<string, Object> = {};
+    Object.keys(this.messageMentionsMap).forEach((key: string) => next[key] = this.messageMentionsMap[key]);
+    next[id] = sanitizeOutboundMentions(mentions);
+    this.messageMentionsMap = next;
+  }
+  messageMentions(item: Record<string, Object>): OutboundMention[] {
+    const id = Wire.text(item, 'id');
+    if (Wire.has(this.messageMentionsMap, id) && Array.isArray(this.messageMentionsMap[id])) {
+      return this.messageMentionsMap[id] as OutboundMention[];
+    }
+    return parseOutboundMentions(Wire.object(item, 'body')['mentions']);
+  }
+  private messageSenderEligible(item: Record<string, Object>): boolean {
+    if (Wire.text(item, 'kind') !== 'message') return false;
+    if (!Wire.text(item, 'ref') || this.messageState(item) !== 'open') return false;
+    return isEligibleSenderSource(Wire.text(Wire.object(item, 'body'), 'source'));
+  }
+  private messageSenderCacheKey(item: Record<string, Object>): string {
+    return OutboundSendersCache.inboxKey(this.scopeKey, this.owner, Wire.text(item, 'ref'));
+  }
+  private refreshExpiredMessageSenders(): void {
+    for (const item of this.items) {
+      if (!this.messageSenderEligible(item)) continue;
+      const key = this.messageSenderCacheKey(item);
+      if (this.sendersCache.peek(key) === null) {
+        void this.loadMessageSenders(item, false);
+      }
+    }
+  }
+  messageSenderState(item: Record<string, Object>): OutboundSenderState {
+    if (!this.messageSenderEligible(item)) return resolveOutboundSenderState([], '', '', false, '', false);
+    const _rev = this.messageSendersRevision;
+    void _rev;
+    const key = this.messageSenderCacheKey(item);
+    const id = Wire.text(item, 'id');
+    const rawChoice = this.messageSenderChoices[id];
+    const explicit = typeof rawChoice === 'string' ? rawChoice as string : '';
+    const loading = hasId(this.messageSendersLoading, key);
+    const cached = this.sendersCache.peek(key);
+    if (cached !== null) {
+      return resolveOutboundSenderState(cached.options, cached.defaultSender, explicit, loading, key, false);
+    }
+    // Preserve the last resolved display snapshot (200 with options, 200 empty, or 404/405 fail-open)
+    // so editing a draft past the 30s cache TTL never deadlocks the card in an unrequested loading state.
+    if (Wire.has(this.messageSenders, key)) {
+      const snap = this.messageSenders[key] as OutboundSendersSnapshot;
+      return resolveOutboundSenderState(snap.options, snap.defaultSender, explicit, loading, key, false);
+    }
+    if (hasId(this.messageSendersFailed, key) && !loading) {
+      return resolveOutboundSenderState([], '', '', false, key, true);
+    }
+    // Never-loaded eligible card: treat as loading on frame 1 so blind send is impossible.
+    return resolveOutboundSenderState([], '', '', true, key, false);
+  }
+  selectMessageSender(id: string, senderKey: string): void {
+    const item = this.items.find((value: Record<string, Object>) => Wire.text(value, 'id') === id);
+    if (!item) return;
+    const state = this.messageSenderState(item);
+    const picked = pickAvailableSenderKey(state.options, senderKey);
+    if (!picked) return;
+    const next: Record<string, Object> = {};
+    Object.keys(this.messageSenderChoices).forEach((k: string) => next[k] = this.messageSenderChoices[k]);
+    next[id] = picked;
+    this.messageSenderChoices = next;
+  }
+  private setDisplayMessageSenderSnapshot(key: string, snapshot: OutboundSendersSnapshot | undefined): void {
+    const next: Record<string, Object> = {};
+    Object.keys(this.messageSenders).forEach((k: string) => {
+      if (k !== key) next[k] = this.messageSenders[k];
+    });
+    if (snapshot !== undefined) next[key] = snapshot;
+    this.messageSenders = next;
+  }
+  private clearDisplayMessageSendersByPrefix(prefix: string): void {
+    const next: Record<string, Object> = {};
+    let changed = false;
+    Object.keys(this.messageSenders).forEach((k: string) => {
+      if (k.startsWith(prefix)) changed = true;
+      else next[k] = this.messageSenders[k];
+    });
+    if (changed) {
+      this.messageSenders = next;
+      this.messageSendersRevision++;
+    }
+  }
+  async loadMessageSenders(item: Record<string, Object>, force: boolean = false): Promise<OutboundSenderState> {
+    if (!this.messageSenderEligible(item)) return resolveOutboundSenderState([], '', '', false, '', false);
+    const run = this.generation;
+    const repository = this.repository;
+    if (!repository || !this.current(run)) return this.messageSenderState(item);
+    const ref = Wire.text(item, 'ref');
+    const key = this.messageSenderCacheKey(item);
+    if (!force) {
+      const hit = this.sendersCache.peek(key);
+      if (hit !== null) {
+        this.setDisplayMessageSenderSnapshot(key, hit);
+        this.messageSendersFailed = updated(this.messageSendersFailed, key, false);
+        this.messageSendersRevision++;
+        return this.messageSenderState(item);
+      }
+    }
+    const path = buildInboxSendersPath(ref, this.owner);
+    this.messageSendersLoading = updated(this.messageSendersLoading, key, true);
+    this.messageSendersFailed = updated(this.messageSendersFailed, key, false);
+    const isUnsupported = (error: Object): boolean => {
+      const rec = error as Record<string, Object>;
+      const status = typeof rec['status'] === 'number' ? rec['status'] as number : 0;
+      return status === 404 || status === 405;
+    };
+    try {
+      const loaded = await this.sendersCache.load(
+        key,
+        (): Promise<Record<string, Object>> => repository.call(path),
+        isUnsupported,
+        force
+      );
+      if (!this.current(run)) return this.messageSenderState(item);
+      const snapshot = loaded === null ? EMPTY_SENDERS_SNAPSHOT : loaded;
+      this.setDisplayMessageSenderSnapshot(key, snapshot);
+      this.messageSendersFailed = updated(this.messageSendersFailed, key, false);
+      const id = Wire.text(item, 'id');
+      const existingChoice = typeof this.messageSenderChoices[id] === 'string' ? this.messageSenderChoices[id] as string : '';
+      if (existingChoice && !pickAvailableSenderKey(snapshot.options, existingChoice)) {
+        const nextChoices: Record<string, Object> = {};
+        Object.keys(this.messageSenderChoices).filter((k: string) => k !== id)
+          .forEach((k: string) => nextChoices[k] = this.messageSenderChoices[k]);
+        this.messageSenderChoices = nextChoices;
+      }
+      this.messageSendersRevision++;
+    } catch (_) {
+      // Transient 5xx/network failure retains any prior resolved display snapshot; cold failures expose retry state.
+      if (this.current(run)) {
+        if (!Wire.has(this.messageSenders, key)) {
+          this.messageSendersFailed = updated(this.messageSendersFailed, key, true);
+        } else {
+          this.messageSendersFailed = updated(this.messageSendersFailed, key, false);
+        }
+        this.messageSendersRevision++;
+      }
+    } finally {
+      if (this.generation === run) {
+        this.messageSendersLoading = updated(this.messageSendersLoading, key, false);
+      }
+    }
+    return this.messageSenderState(item);
+  }
   messageState(item: Record<string, Object>): string {
     const body = Wire.object(item, 'body');
     if (Wire.text(body, 'sent_at')) return 'sent';
@@ -1191,19 +2064,54 @@ export class AssistantFeedModel {
     const id = Wire.text(item, 'id'), body = Wire.object(item, 'body'), ref = Wire.text(item, 'ref');
     const path = this.ownerPath('/api/v1/inbox/' + segment(ref) + '/reply');
     const draft = this.messageDraft(item);
+    const senderAllowed = !this.messageSenderEligible(item) || this.messageSenderState(item).canSend;
     return this.current(this.generation) && Wire.text(item, 'kind') === 'message' && !!id && !!ref &&
-      this.messageState(item) === 'open' && draft.trim().length > 0 && !draftPlaceholder(draft) && !this.blocked(path) && !hasId(this.busyKeys, 'message:' + id) &&
+      this.messageState(item) === 'open' && draft.trim().length > 0 && !draftPlaceholder(draft) && senderAllowed &&
+      !this.blocked(path) && !hasId(this.busyKeys, 'message:' + id) &&
       Wire.has(body, 'draft');
   }
   async sendMessage(id: string, text: string): Promise<boolean> {
     const run = this.generation, item = this.items.find((value: Record<string, Object>) => Wire.text(value, 'id') === id);
     if (!item || !this.messageCanSend(item) || text !== this.messageDraft(item)) return false;
+    const eligibleSender = this.messageSenderEligible(item);
+    let senderState = eligibleSender ? this.messageSenderState(item) : resolveOutboundSenderState([], '', '', false, '', false);
+    if (eligibleSender && (senderState.loading || !senderState.canSend)) {
+      this.error = senderState.loading ? 'outbound_sender_loading' : senderState.loadFailed ? 'outbound_sender_load_failed' : 'invalid_sender_selection';
+      return false;
+    }
+    if (eligibleSender && this.sendersCache.peek(this.messageSenderCacheKey(item)) === null) {
+      const priorKey = senderState.effectiveKey;
+      senderState = await this.loadMessageSenders(item, false);
+      if (!this.current(run)) return false;
+      if (senderState.loading || !senderState.canSend) {
+        this.error = senderState.loading ? 'outbound_sender_loading' : senderState.loadFailed ? 'outbound_sender_load_failed' : 'invalid_sender_selection';
+        return false;
+      }
+      if (priorKey && senderState.effectiveKey !== priorKey) {
+        this.error = 'outbound_error_sender_changed';
+        return false;
+      }
+    }
     const ref = Wire.text(item, 'ref');
     const path = '/api/v1/inbox/' + segment(ref) + '/reply' + (this.owner ? '?manager=' + segment(this.owner) : '');
     if (this.blocked(path)) { this.error = 'result_unknown'; return false; }
     const repository = this.repository;
     if (!repository || !this.current(run)) return false;
     const route = this.routeSnapshot();
+    const clientId = this.uncertainMessageClientIds.get(id) || makeMessageClientId(++this.messageClientIdSeq);
+    const mentions = this.messageMentions(item);
+    const body: Record<string, Object> = Wire.payload(['text', 'card', 'client_id'], [text, id, clientId]);
+    if (senderState.effectiveKey) body['selected_sender'] = senderState.effectiveKey;
+    if (mentions.length > 0) {
+      const wireMentions: Record<string, Object>[] = [];
+      for (let i = 0; i < mentions.length; i++) {
+        const entry: Record<string, Object> = {};
+        entry['ref'] = mentions[i].ref;
+        entry['name'] = mentions[i].name;
+        wireMentions.push(entry);
+      }
+      body['mentions'] = wireMentions;
+    }
     const admit = (): boolean => {
       const currentItem = this.items.find((value: Record<string, Object>) => Wire.text(value, 'id') === id);
       return this.current(run) && this.repository === repository && this.routeIsCurrent(route) && !!currentItem &&
@@ -1213,15 +2121,33 @@ export class AssistantFeedModel {
     this.markBusy('message:' + id, true); this.error = '';
     try {
       if (!admit()) return false;
-      await repository.call(path, 'POST', Wire.payload(['text', 'card'], [text, id]), '', admit);
+      await repository.call(path, 'POST', body, clientId, admit);
       if (!this.current(run)) return false;
+      this.uncertainMessageClientIds.delete(id);
       this.pendingMessageIds = updated(this.pendingMessageIds, id, true);
       await this.refresh();
       return this.current(run);
     } catch (error) {
       if (!this.current(run)) return false;
+      const data = error as Object as Record<string, Object>;
+      const rawBody = typeof data['rawBody'] === 'string' ? data['rawBody'] as string : '';
+      const delivered = extractDeliveredState(rawBody);
+      const status = typeof data['status'] === 'number' ? data['status'] as number : 0;
+      const code = typeof data['code'] === 'string' ? data['code'] as string : '';
+      const ambiguous = isDeliveredUnknown(rawBody, data['resultUnknown'] === true);
+      if (ambiguous) {
+        this.uncertainMessageClientIds.set(id, clientId);
+        this.error = 'result_unknown';
+        this.pendingMessageIds = updated(this.pendingMessageIds, id, true);
+        return false;
+      }
       this.error = this.errorKey(error as Error);
-      if (this.error === 'result_unknown') this.pendingMessageIds = updated(this.pendingMessageIds, id, true);
+      if (eligibleSender && shouldInvalidateInboxSenders(code, delivered, status, !!senderState.effectiveKey)) {
+        const prefix = OutboundSendersCache.inboxPrefix(this.scopeKey, this.owner, ref);
+        this.sendersCache.invalidatePrefix(prefix);
+        this.clearDisplayMessageSendersByPrefix(prefix);
+        void this.loadMessageSenders(item, true);
+      }
       return false;
     } finally { if (this.generation === run) this.markBusy('message:' + id, false); }
   }
@@ -1289,21 +2215,62 @@ export class AssistantFeedModel {
     finally { if (this.generation === run) this.markBusy('message:' + id, false); }
   }
 
-  todo(todoId: string): Record<string, Object> { return this.todos.find((value: Record<string, Object>) => Wire.text(value, 'id') === todoId) || {}; }
+  private itemById(id: string): Record<string, Object> | undefined {
+    return this.itemsByIdCache.get(this.items, id, (row: Record<string, Object>): string => Wire.text(row, 'id'));
+  }
+
+  private directoryTodoById(id: string): Record<string, Object> | undefined {
+    return this.dirTodosByIdCache.get(this.directoryTodos, id, (row: Record<string, Object>): string => Wire.text(row, 'id'));
+  }
+
+  private receiptsForTodo(todoId: string): TodoReceipts | undefined {
+    let byTodo = this.receiptsByTodoCache.get(this.items);
+    if (!byTodo) {
+      byTodo = new Map<string, TodoReceipts>();
+      for (const item of this.items) {
+        if (Wire.text(item, 'kind') !== 'receipt') continue;
+        const ref = Wire.text(item, 'ref'), id = Wire.text(item, 'id');
+        if (!ref) continue;
+        const at = timestamp(Wire.text(item, 'at'));
+        let group = byTodo.get(ref);
+        if (!group) {
+          group = { byId: new Map<string, Record<string, Object>>(), latestId: id, latestAt: at, otherAt: -Infinity };
+          byTodo.set(ref, group);
+        } else if (group.latestId === id) {
+          group.latestAt = Math.max(group.latestAt, at);
+        } else if (at > group.latestAt) {
+          group.otherAt = group.latestAt;
+          group.latestId = id;
+          group.latestAt = at;
+        } else {
+          group.otherAt = Math.max(group.otherAt, at);
+        }
+        // The clicked row is the first matching receipt in scope. Recency compares distinct receipt IDs.
+        if (!group.byId.has(id) && Wire.text(item, 'conversation', this.conversationId) === this.conversationId &&
+          Wire.text(item, 'manager', this.owner) === this.owner) group.byId.set(id, item);
+      }
+      this.receiptsByTodoCache.set(this.items, byTodo);
+    }
+    return byTodo.get(todoId);
+  }
+
+  todo(todoId: string): Record<string, Object> {
+    return this.todosByIdCache.get(this.todos, todoId, (value: Record<string, Object>): string => Wire.text(value, 'id')) || {};
+  }
   taskCardsForConversation(): Record<string, Object>[] {
     const rows: Record<string, Object>[] = [];
-    const seen: string[] = [];
+    const seen = new Set<string>();
     this.taskCards.forEach((card: Record<string, Object>) => {
       const id = Wire.text(card, 'todo_id');
-      if (id && Object.keys(this.todo(id)).length && !seen.includes(id)) { rows.push(card); seen.push(id); }
+      if (id && !seen.has(id) && Object.keys(this.todo(id)).length) { rows.push(card); seen.add(id); }
     });
     // Legacy servers may omit task_cards; feed refs and started plan todo ids still identify real tasks.
     this.items.forEach((item: Record<string, Object>) => {
       const kind = Wire.text(item, 'kind');
-      if (['task', 'receipt', 'report', 'review'].includes(kind)) {
+      if (kind === 'task' || kind === 'receipt' || kind === 'report' || kind === 'review') {
         const id = Wire.text(item, 'ref');
-        if (id && Object.keys(this.todo(id)).length && !seen.includes(id)) {
-          rows.push(Wire.payload(['id', 'todo_id', 'state'], ['todo:' + id, id, 'unknown'])); seen.push(id);
+        if (id && !seen.has(id) && Object.keys(this.todo(id)).length) {
+          rows.push(Wire.payload(['id', 'todo_id', 'state'], ['todo:' + id, id, 'unknown'])); seen.add(id);
         }
       }
     });
@@ -1311,29 +2278,167 @@ export class AssistantFeedModel {
       const plan = Wire.record(this.plans[planId]);
       Wire.rows(plan, 'tasks').forEach((task: Record<string, Object>, index: number) => {
         const id = Wire.text(task, 'todo_id');
-        if (id && Object.keys(this.todo(id)).length && !seen.includes(id)) {
+        if (id && !seen.has(id) && Object.keys(this.todo(id)).length) {
           rows.push(Wire.payload(['id', 'plan_id', 'index', 'todo_id', 'at', 'updated_at', 'state'],
             ['plan:' + planId + ':' + String(index), planId, index, id, Wire.text(plan, 'created_at'), Wire.text(plan, 'updated_at'), 'unknown']));
-          seen.push(id);
+          seen.add(id);
         }
       });
     });
     // A task remains in its supervising conversation after its original feed entry is paged out.
     this.todos.forEach((todo:Record<string,Object>) => {
       const id=Wire.text(todo,'id');
-      if (id && !seen.includes(id) && Wire.text(todo,'origin')===this.conversationId && Wire.text(todo,'manager',this.owner)===this.owner) {
+      if (id && !seen.has(id) && Wire.text(todo,'origin')===this.conversationId && Wire.text(todo,'manager',this.owner)===this.owner) {
         rows.push(Wire.payload(['id','todo_id','state','at'],['todo:'+id,id,'unknown',Wire.text(todo,'created_at')]));
-        seen.push(id);
+        seen.add(id);
       }
     });
     return rows.sort((left: Record<string, Object>, right: Record<string, Object>) => timestamp(Wire.text(left, 'at')) - timestamp(Wire.text(right, 'at')));
   }
 
+  pinnedTopView(): Record<string, Object> | undefined {
+    let picked: Record<string, Object> | undefined = undefined;
+    let pickedVersion = -1;
+    let pickedCreated = -1;
+    let pickedId = '';
+    const blocked = this.viewBlocksSetCache.forArray(this.viewBlocks);
+    for (const key of Object.keys(this.views)) {
+      if (blocked.has(key)) continue;
+      const rec = Wire.record(this.views[key]);
+      if (Wire.text(rec, 'pin') !== 'top') continue;
+      const conv = Wire.text(rec, 'conversation');
+      if (conv && this.conversationId && conv !== this.conversationId) continue;
+      const version = Wire.number(rec, 'version');
+      const created = parseCreatedAtStamp(rec['created_at'] ?? Wire.object(rec, 'view')['created_at']);
+      const id = Wire.text(rec, 'id', key);
+      if (!picked ||
+        version > pickedVersion ||
+        (version === pickedVersion && (created > pickedCreated || (created === pickedCreated && id >= pickedId)))) {
+        picked = rec;
+        pickedVersion = version;
+        pickedCreated = created;
+        pickedId = id;
+      }
+    }
+    return picked;
+  }
+
+  requestSummaryTray(conversationId: string = this.conversationId): void {
+    const conv = (conversationId || this.conversationId || '').trim();
+    if (!conv) return;
+    this.summaryTrayRequestConversation = conv;
+    this.summaryTrayRequestSeq += 1;
+  }
+
+  async markPinnedCardOpened(viewKey: string, clientMsgId: string = ''): Promise<void> {
+    const run = this.generation;
+    const key = (viewKey || '').trim();
+    if (!key || !this.conversationId || !this.current(run) || !this.repository) return;
+    const existing = Wire.record(this.views[key]);
+    const body = Wire.object(existing, 'view');
+    const needsLook = Wire.bool(existing, 'needs_look') || Wire.bool(body, 'needs_look');
+    if (!needsLook) return;
+    const repository = this.repository, route = this.routeSnapshot();
+    const path = '/api/v1/assistant/conversations/' + segment(this.conversationId) + '/views/' + segment(key) +
+      '/actions' + (this.owner ? '?manager=' + segment(this.owner) : '');
+    const msgId = (clientMsgId || '').trim() || generateClientUuidV4();
+    const admit = (): boolean => this.current(run) && this.repository === repository && this.routeIsCurrent(route);
+    try {
+      await repository.call(path, 'POST', Wire.payload(['action', 'client_msg_id'], ['opened', msgId]), '', admit);
+    } catch (_) {}
+  }
+
   openTodo(id: string): ResourceRow | undefined {
     if (!this.current(this.generation)) return undefined;
-    const todo = this.todo(id);
-    if (!Object.keys(todo).length || Wire.text(todo, 'origin') !== this.conversationId || Wire.text(todo, 'manager', this.owner) !== this.owner) return undefined;
+    const owned = this.todo(id);
+    const todo = Object.keys(owned).length
+      ? owned
+      : (this.directoryTodos.find((value: Record<string, Object>) => Wire.text(value, 'id') === id) || {});
+    if (!Object.keys(todo).length || Wire.text(todo, 'manager', this.owner) !== this.owner) return undefined;
+    const originMatches = Wire.text(todo, 'origin') === this.conversationId;
+    const supervisor = Wire.text(Wire.object(todo, 'supervision'), 'supervisor');
+    const supervisedMatch = Wire.bool(todo, 'supervised') === true && (!supervisor || supervisor === this.conversationId);
+    const supervisorMatches = supervisor === this.conversationId;
+    if (!originMatches && !supervisedMatch && !supervisorMatches) return undefined;
     const row = ResourceRow.from(todo, 'todo'); row.manager = this.owner; return row;
+  }
+
+  /**
+   * Opens a covering/superseding task referenced by `covered_by` or `view.line.args.todo_id` (`#25898`).
+   * Looks up loaded todos first and falls back to explicit title metadata only when `id` is verified non-empty.
+   */
+  openCoveringTodo(id: string, fallbackTitle: string = ''): ResourceRow | undefined {
+    const cleanId = (id || '').trim();
+    if (!cleanId || !this.current(this.generation)) return undefined;
+    const direct = this.openTodo(cleanId);
+    if (direct) return direct;
+    const owned = this.todo(cleanId);
+    const found = Object.keys(owned).length
+      ? owned
+      : (this.directoryTodos.find((value: Record<string, Object>) => Wire.text(value, 'id') === cleanId) || {});
+    if (Object.keys(found).length > 0 && Wire.text(found, 'manager', this.owner) === this.owner) {
+      const row = ResourceRow.from(found, 'todo');
+      row.manager = this.owner;
+      return row;
+    }
+    if (!fallbackTitle.trim()) return undefined;
+    const row = new ResourceRow(cleanId, fallbackTitle.trim(), 'todo');
+    row.manager = this.owner;
+    return row;
+  }
+
+  /** Authenticated fetch for sanitized visual-evidence decision images (`#24067`). */
+  async fetchDecisionVisualImageBytes(todoId: string, imageUrl: string): Promise<ArrayBuffer | undefined> {
+    const run = this.generation;
+    const cleanId = (todoId || '').trim();
+    const path = (imageUrl || '').trim();
+    // The server now emits /api/v1/tasks/{id}/images/decision- URLs (task_read_detail.go) while
+    // older payloads still use /api/v1/todos/{id}/images/decision-; accept both (#34278).
+    const expectedPrefixes: string[] = cleanId
+      ? [
+          '/api/v1/todos/' + segment(cleanId) + '/images/decision-',
+          '/api/v1/tasks/' + segment(cleanId) + '/images/decision-'
+        ]
+      : [];
+    let matchedPrefix = '';
+    let suffix = '';
+    for (const prefix of expectedPrefixes) {
+      if (path.startsWith(prefix)) { matchedPrefix = prefix; suffix = path.slice(prefix.length); break; }
+    }
+    if (!matchedPrefix || !/^[-0-9T:.Z]+$/.test(suffix)) return undefined;
+    if (!this.current(run) || !this.repository) return undefined;
+    const repository = this.repository;
+    const routeSnapshot = this.routeSnapshot();
+    const route = this.ownerPath(path);
+    try {
+      const response = await repository.transport.requestBytes(route);
+      if (!this.current(run) || this.repository !== repository || !this.routeIsCurrent(routeSnapshot)) {
+        return undefined;
+      }
+      return response.data;
+    } catch (_) {
+      return undefined;
+    }
+  }
+
+  /** Authenticated eager download for inline decision-prose image refs (`#22425`). */
+  async fetchDecisionMachineImageBytes(machineId: string, filePath: string, cwd: string = '~'): Promise<ArrayBuffer | undefined> {
+    const run = this.generation;
+    const mid = (machineId || '').trim();
+    const cleanPath = (filePath || '').trim();
+    if (!mid || !cleanPath || !this.current(run) || !this.repository) return undefined;
+    const repository = this.repository;
+    const routeSnapshot = this.routeSnapshot();
+    const route = '/api/v1/machines/' + segment(mid) + '/file/download?path=' + segment(cleanPath) + '&cwd=' + segment(cwd || '~');
+    try {
+      const response = await repository.transport.requestBytes(route);
+      if (!this.current(run) || this.repository !== repository || !this.routeIsCurrent(routeSnapshot)) {
+        return undefined;
+      }
+      return response.data;
+    } catch (_) {
+      return undefined;
+    }
   }
 
   openAgent(todoId: string, agent: Record<string, Object>): ResourceRow | undefined {
@@ -1345,5 +2450,553 @@ export class AssistantFeedModel {
     const row = new ResourceRow(session, Wire.text(agent, 'title', Wire.text(agent, 'agent', session)), 'session');
     row.machine = machine; row.session = session; row.manager = this.owner; row.path = Wire.text(agent, 'cwd');
     row.raw = JSON.stringify(agent); return row;
+  }
+
+  private replaceStringMap(entries: Record<string, string>, key: string, value: string): Record<string, string> {
+    const next: Record<string, string> = {};
+    Object.keys(entries).forEach((other: string) => {
+      if (other !== key) next[other] = entries[other];
+    });
+    if (value) next[key] = value;
+    return next;
+  }
+
+  private replaceBlockerMap(
+    entries: Record<string, DecisionBlockerState>,
+    key: string,
+    value?: DecisionBlockerState
+  ): Record<string, DecisionBlockerState> {
+    const next: Record<string, DecisionBlockerState> = {};
+    Object.keys(entries).forEach((other: string) => {
+      if (other !== key) next[other] = entries[other];
+    });
+    if (value) next[key] = value;
+    return next;
+  }
+
+  private parseErrorDetails(error: Object): Record<string, Object> {
+    const rec = error as Record<string, Object>;
+    const rawMsg = typeof rec['message'] === 'string' ? (rec['message'] as string) : '';
+    const rawBody = typeof rec['rawBody'] === 'string'
+      ? (rec['rawBody'] as string)
+      : (rawMsg.trim().startsWith('{') ? rawMsg : '');
+    const emptyRec: Record<string, Object> = {};
+    const parsed: Record<string, Object> = rawBody ? Wire.parse(rawBody) : emptyRec;
+    const status = typeof rec['status'] === 'number' ? (rec['status'] as number) : Wire.number(parsed, 'status');
+    const code = typeof rec['code'] === 'string' ? (rec['code'] as string) : Wire.text(parsed, 'code');
+    const message = (rawMsg && !rawMsg.trim().startsWith('{')) ? rawMsg : Wire.text(parsed, 'message');
+    const recorded = typeof rec['recorded'] === 'boolean' ? (rec['recorded'] as boolean) : Wire.bool(parsed, 'recorded');
+    const delivered = typeof rec['delivered'] === 'string' ? (rec['delivered'] as string) : Wire.text(parsed, 'delivered');
+    return Wire.payload(
+      ['status', 'code', 'message', 'recorded', 'delivered', 'dialog', 'machine_id', 'session_id'],
+      [
+        status,
+        code,
+        message,
+        recorded,
+        delivered,
+        Wire.text(parsed, 'dialog'),
+        Wire.text(parsed, 'machine_id'),
+        Wire.text(parsed, 'session_id')
+      ]
+    );
+  }
+
+  decisionRoundKey(todoId: string, askedAt: string): string {
+    return (todoId || '').trim() + '@' + (askedAt || '').trim();
+  }
+
+  isDecisionPutAside(todoId: string, askedAt: string): boolean {
+    const key = this.decisionRoundKey(todoId, askedAt);
+    return this.laterPutAsideKeys.includes(key) || this.laterPutAsideKeys.includes((todoId || '').trim());
+  }
+
+  putDecisionAsideLater(todoId: string, askedAt: string): void {
+    const key = this.decisionRoundKey(todoId, askedAt);
+    if (!this.laterPutAsideKeys.includes(key)) {
+      this.laterPutAsideKeys = this.laterPutAsideKeys.concat([key]);
+    }
+  }
+
+  restoreDecisionAsideLater(todoId: string, askedAt: string): void {
+    const key = this.decisionRoundKey(todoId, askedAt);
+    const id = (todoId || '').trim();
+    this.laterPutAsideKeys = this.laterPutAsideKeys.filter((item: string) => item !== key && item !== id);
+  }
+
+  isWriteBackAside(itemId: string): boolean {
+    return !!itemId && this.writeBackLaterIds.includes(itemId);
+  }
+
+  putWriteBackAsideLater(itemId: string): void {
+    if (itemId && !this.writeBackLaterIds.includes(itemId)) {
+      this.writeBackLaterIds = this.writeBackLaterIds.concat([itemId]);
+    }
+  }
+
+  restoreWriteBackAsideLater(itemId: string): void {
+    this.writeBackLaterIds = this.writeBackLaterIds.filter((id: string) => id !== itemId);
+  }
+
+  decisionOutcome(key: string): string {
+    return this.decisionOutcomes[key] || '';
+  }
+
+  decisionError(key: string): string {
+    return this.decisionErrors[key] || '';
+  }
+
+  decisionBlocker(key: string): DecisionBlockerState | undefined {
+    return this.decisionBlockers[key];
+  }
+
+  isDecisionArmed(key: string, optionIdx: number): boolean {
+    return this.decisionArmedKey === key + ':' + String(optionIdx);
+  }
+
+  armDecisionOption(key: string, optionIdx: number): boolean {
+    const armed = key + ':' + String(optionIdx);
+    if (this.decisionArmedKey === armed) {
+      this.decisionArmedKey = '';
+      return true;
+    }
+    this.decisionArmedKey = armed;
+    return false;
+  }
+
+  isDecisionReplyOpen(key: string): boolean {
+    return this.replyOpenKeys.includes(key) ||
+      (this.replyDrafts[key] || '').length > 0 ||
+      !!this.replyStates[key];
+  }
+
+  openDecisionReply(key: string): void {
+    if (!this.replyOpenKeys.includes(key)) {
+      this.replyOpenKeys = this.replyOpenKeys.concat([key]);
+    }
+  }
+
+  closeDecisionReply(key: string): void {
+    if ((this.replyDrafts[key] || '').trim().length > 0 || this.replyStates[key] === 'sending') return;
+    this.replyOpenKeys = this.replyOpenKeys.filter((item: string) => item !== key);
+    this.replyErrors = this.replaceStringMap(this.replyErrors, key, '');
+    if (this.replyStates[key] === 'failed') {
+      this.replyStates = this.replaceStringMap(this.replyStates, key, '');
+    }
+  }
+
+  decisionReplyDraft(key: string): string {
+    return this.replyDrafts[key] || '';
+  }
+
+  setDecisionReplyDraft(key: string, value: string): void {
+    this.replyDrafts = this.replaceStringMap(this.replyDrafts, key, value);
+    if (this.replyErrors[key]) {
+      this.replyErrors = this.replaceStringMap(this.replyErrors, key, '');
+    }
+    if (this.replyStates[key] === 'failed' || this.replyStates[key] === 'unsure') {
+      this.replyStates = this.replaceStringMap(this.replyStates, key, '');
+    }
+  }
+
+  async refreshDecisionReplyStatus(key: string): Promise<void> {
+    const run = this.generation;
+    if (!this.current(run)) return;
+    await this.refreshTodos(run);
+    if (!this.current(run)) return;
+    if (this.replyStates[key] === 'unsure') {
+      this.replyStates = this.replaceStringMap(this.replyStates, key, '');
+    }
+  }
+
+  decisionReplyState(key: string): string {
+    return this.replyStates[key] || '';
+  }
+
+  decisionReplyError(key: string): string {
+    return this.replyErrors[key] || '';
+  }
+
+  async answerTodoDecision(
+    todoId: string,
+    askedAt: string,
+    option: string = '',
+    fixedResponse: string = '',
+    choiceLabel: string = ''
+  ): Promise<boolean> {
+    const run = this.generation;
+    const id = (todoId || '').trim();
+    const round = (askedAt || '').trim();
+    if (!id || !round || !this.current(run) || !this.repository) return false;
+    const key = this.decisionRoundKey(id, round);
+    const path = this.ownerPath('/api/v1/tasks/' + segment(id) + '/accept');
+    if (this.decisionOutcomes[key] === 'busy' || this.blocked(path)) return false;
+    const repository = this.repository;
+    const route = this.routeSnapshot();
+    const admit = (): boolean => this.current(run) && this.repository === repository && this.routeIsCurrent(route);
+
+    this.decisionArmedKey = '';
+    this.decisionOutcomes = this.replaceStringMap(this.decisionOutcomes, key, 'busy');
+    this.decisionErrors = this.replaceStringMap(this.decisionErrors, key, '');
+    this.decisionBlockers = this.replaceBlockerMap(this.decisionBlockers, key, undefined);
+
+    const body = fixedResponse
+      ? Wire.payload(['asked_at', 'response'], [round, fixedResponse])
+      : Wire.payload(['asked_at', 'option'], [round, option]);
+
+    try {
+      const response = await repository.call(path, 'POST', body, '', admit);
+      if (!this.current(run)) return false;
+      const delivered = Wire.text(response, 'delivered') || Wire.text(response, 'delivery');
+      const outcome = delivered === 'pending'
+        ? 'pending'
+        : fixedResponse
+          ? 'handled'
+          : delivered === 'none' || delivered === 'recorded'
+            ? 'recorded'
+            : 'accepted';
+      this.decisionOutcomes = this.replaceStringMap(this.decisionOutcomes, key, outcome);
+      if (outcome !== 'pending') {
+        await this.refreshTodos(run);
+      }
+      return true;
+    } catch (error) {
+      if (!this.current(run)) return false;
+      const errInfo = this.parseErrorDetails(error as Object);
+      const status = Wire.number(errInfo, 'status');
+      const code = Wire.text(errInfo, 'code');
+      const recorded = Wire.bool(errInfo, 'recorded');
+      const delivered = Wire.text(errInfo, 'delivered');
+      if (recorded && (delivered === 'none' || !delivered) && (status === 423 || (status === 409 && code !== 'answer_recorded'))) {
+        const keptChoice = (choiceLabel || '').trim() || (option || '').trim() || (fixedResponse || '').trim();
+        this.decisionOutcomes = this.replaceStringMap(this.decisionOutcomes, key, '');
+        this.decisionBlockers = this.replaceBlockerMap(this.decisionBlockers, key, {
+          dialog: Wire.text(errInfo, 'dialog'),
+          mid: Wire.text(errInfo, 'machine_id'),
+          sid: Wire.text(errInfo, 'session_id'),
+          recorded: true,
+          choice: keptChoice,
+          round,
+          fixedResponse: (fixedResponse || '').trim() || undefined
+        });
+        return false;
+      }
+      if (code === 'ask_stale') {
+        this.decisionOutcomes = this.replaceStringMap(this.decisionOutcomes, key, 'already_handled');
+        await this.refreshTodos(run);
+        return false;
+      }
+      if (status === 422 && code === 'todo_accept_delivery_changed') {
+        this.decisionOutcomes = this.replaceStringMap(this.decisionOutcomes, key, 'recheck_waiting');
+        await this.refreshTodos(run);
+        return false;
+      }
+      this.decisionOutcomes = this.replaceStringMap(this.decisionOutcomes, key, '');
+      this.decisionErrors = this.replaceStringMap(
+        this.decisionErrors,
+        key,
+        Wire.text(errInfo, 'message') || code || this.errorKey(error as Error)
+      );
+      return false;
+    }
+  }
+
+  async sendTodoDecisionWords(
+    todoId: string,
+    askedAt: string,
+    askId: string,
+    origin: string,
+    rawText: string
+  ): Promise<boolean> {
+    const run = this.generation;
+    const id = (todoId || '').trim();
+    const round = (askedAt || '').trim();
+    const trimmedText = (rawText || '').trim();
+    if (!id || !trimmedText || !this.current(run) || !this.repository) return false;
+    const key = this.decisionRoundKey(id, round);
+    const effectiveAsk = askId && !askId.startsWith('step:')
+      ? askId
+      : !origin && round
+        ? 'todo:decision@' + round
+        : '';
+    const path = effectiveAsk
+      ? this.ownerPath('/api/v1/tasks/' + segment(id) + '/asks/' + segment(effectiveAsk) + '/answer')
+      : origin
+        ? this.ownerPath('/api/v1/assistant/conversations/' + segment(origin) + '/route')
+        : '';
+    if (!path || this.replyStates[key] === 'sending' || this.blocked(path)) return false;
+    const repository = this.repository;
+    const route = this.routeSnapshot();
+    const admit = (): boolean => this.current(run) && this.repository === repository && this.routeIsCurrent(route);
+    const opId = makeMessageClientId(++this.messageClientIdSeq);
+    const headers: Record<string, string> = Wire.payload(['X-Persona-Op-Id'], [opId]) as Record<string, string>;
+
+    this.replyStates = this.replaceStringMap(this.replyStates, key, 'sending');
+    this.replyErrors = this.replaceStringMap(this.replyErrors, key, '');
+
+    const body = effectiveAsk
+      ? Wire.payload(['text'], [trimmedText])
+      : round
+        ? Wire.payload(['todo_id', 'text', 'asked_at'], [id, trimmedText, round])
+        : Wire.payload(['todo_id', 'text'], [id, trimmedText]);
+
+    try {
+      const response = await repository.call(path, 'POST', body, opId, admit, false, undefined, false, undefined, headers);
+      if (!this.current(run)) return false;
+      const delivered = Wire.text(response, 'delivered');
+      const nextState = delivered === 'pending'
+        ? 'pending'
+        : delivered === 'none' || delivered === 'recorded'
+          ? 'recorded'
+          : 'done';
+      this.replyStates = this.replaceStringMap(this.replyStates, key, nextState);
+      this.replyDrafts = this.replaceStringMap(this.replyDrafts, key, '');
+      this.decisionBlockers = this.replaceBlockerMap(this.decisionBlockers, key, undefined);
+      await this.refreshTodos(run);
+      return true;
+    } catch (error) {
+      if (!this.current(run)) return false;
+      const errInfo = this.parseErrorDetails(error as Object);
+      const status = Wire.number(errInfo, 'status');
+      const code = Wire.text(errInfo, 'code');
+      const recorded = Wire.bool(errInfo, 'recorded');
+      const delivered = Wire.text(errInfo, 'delivered');
+      if (recorded && (delivered === 'none' || !delivered) && (status === 423 || (status === 409 && code !== 'answer_recorded'))) {
+        this.replyStates = this.replaceStringMap(this.replyStates, key, 'failed');
+        this.replyErrors = this.replaceStringMap(this.replyErrors, key, 'card_action_recorded_refused');
+        this.decisionBlockers = this.replaceBlockerMap(this.decisionBlockers, key, {
+          dialog: Wire.text(errInfo, 'dialog'),
+          mid: Wire.text(errInfo, 'machine_id'),
+          sid: Wire.text(errInfo, 'session_id'),
+          recorded: true,
+          choice: trimmedText,
+          round,
+          customReply: true,
+          askId: effectiveAsk,
+          origin
+        });
+        return false;
+      }
+      if (code === 'ask_stale') {
+        this.replyStates = this.replaceStringMap(this.replyStates, key, 'done');
+        this.replyDrafts = this.replaceStringMap(this.replyDrafts, key, '');
+        await this.refreshTodos(run);
+        return false;
+      }
+      if (code === 'send_in_doubt' || status === 502) {
+        this.replyStates = this.replaceStringMap(this.replyStates, key, 'unsure');
+        return false;
+      }
+      this.replyStates = this.replaceStringMap(this.replyStates, key, 'failed');
+      this.replyErrors = this.replaceStringMap(
+        this.replyErrors,
+        key,
+        Wire.text(errInfo, 'message') || code || this.errorKey(error as Error)
+      );
+      return false;
+    }
+  }
+
+  async dismissTodoDecision(
+    todoId: string,
+    askedAt: string,
+    askId: string = '',
+    blockedRound: boolean = false
+  ): Promise<boolean> {
+    const run = this.generation;
+    const id = (todoId || '').trim();
+    const round = (askedAt || '').trim();
+    if (!id || (!askId && !round) || !this.current(run) || !this.repository) return false;
+    const targetAsk = (askId && !askId.startsWith('step:')) ? askId : ('todo:decision@' + round);
+    const key = this.decisionRoundKey(id, round);
+    const path = this.ownerPath('/api/v1/tasks/' + segment(id) + '/asks/' + segment(targetAsk) + '/answer');
+    if (this.decisionOutcomes[key] === 'busy' || this.blocked(path)) return false;
+    const repository = this.repository;
+    const route = this.routeSnapshot();
+    const admit = (): boolean => this.current(run) && this.repository === repository && this.routeIsCurrent(route);
+    const opId = makeMessageClientId(++this.messageClientIdSeq);
+    const headers: Record<string, string> = Wire.payload(['X-Persona-Op-Id'], [opId]) as Record<string, string>;
+
+    this.decisionOutcomes = this.replaceStringMap(this.decisionOutcomes, key, 'busy');
+    this.decisionErrors = this.replaceStringMap(this.decisionErrors, key, '');
+    try {
+      await repository.call(path, 'POST', Wire.payload(['outcome'], ['decline']), opId, admit, false, undefined, false, undefined, headers);
+      if (!this.current(run)) return false;
+      this.decisionBlockers = this.replaceBlockerMap(this.decisionBlockers, key, undefined);
+      this.decisionOutcomes = this.replaceStringMap(this.decisionOutcomes, key, blockedRound ? 'recorded' : 'dismissed');
+      await this.refreshTodos(run);
+      return true;
+    } catch (error) {
+      if (!this.current(run)) return false;
+      const errInfo = this.parseErrorDetails(error as Object);
+      const code = Wire.text(errInfo, 'code');
+      this.decisionOutcomes = this.replaceStringMap(this.decisionOutcomes, key, '');
+      this.decisionErrors = this.replaceStringMap(this.decisionErrors, key, Wire.text(errInfo, 'message') || code || this.errorKey(error as Error));
+      return false;
+    }
+  }
+
+  async setTodoDoneFromTray(todoId: string, done: boolean): Promise<boolean> {
+    const run = this.generation;
+    const id = (todoId || '').trim();
+    if (!id || !this.current(run) || !this.repository) return false;
+    // Wave 1 (#34278): this tray completion ignores the ack and re-reads the wide list, so the
+    // {task} vs {todo} envelope difference is irrelevant; ownerPath carries the owning manager.
+    const path = this.ownerPath('/api/v1/tasks/' + segment(id));
+    if (hasId(this.busyKeys, 'todo:' + id) || this.blocked(path)) return false;
+    const repository = this.repository;
+    const route = this.routeSnapshot();
+    const admit = (): boolean => this.current(run) && this.repository === repository && this.routeIsCurrent(route);
+    const opId = makeMessageClientId(++this.messageClientIdSeq);
+    const headers: Record<string, string> = Wire.payload(['X-Persona-Op-Id'], [opId]) as Record<string, string>;
+    this.markBusy('todo:' + id, true);
+    try {
+      await repository.call(path, 'PATCH', Wire.payload(['done'], [done]), opId, admit, false, undefined, false, undefined, headers);
+      if (!this.current(run)) return false;
+      await this.refreshTodos(run);
+      return true;
+    } catch (error) {
+      if (this.current(run)) this.todoError = this.errorKey(error as Error);
+      return false;
+    } finally {
+      if (this.generation === run) this.markBusy('todo:' + id, false);
+    }
+  }
+
+  verifyReturnKey(todoId: string, askedAt: string): string {
+    return (todoId || '').trim() + '@' + (askedAt || '').trim();
+  }
+
+  isVerifyReturnOpen(key: string): boolean {
+    return this.verifyReturnOpenKeys.includes(key);
+  }
+
+  openVerifyReturn(key: string, defaultCriterion: string = ''): void {
+    if (this.verifyReturnStates[key] === 'returned' || this.verifyReturnStates[key] === 'pending' || this.verifyReturnStates[key] === 'already') {
+      return;
+    }
+    if (!this.verifyReturnOpenKeys.includes(key)) {
+      this.verifyReturnOpenKeys = this.verifyReturnOpenKeys.concat([key]);
+    }
+    if (defaultCriterion && !this.verifyReturnCriterion[key]) {
+      this.verifyReturnCriterion = this.replaceStringMap(this.verifyReturnCriterion, key, defaultCriterion);
+    }
+  }
+
+  cancelVerifyReturn(key: string): void {
+    if (this.verifyReturnStates[key] === 'busy') return;
+    this.verifyReturnOpenKeys = this.verifyReturnOpenKeys.filter((item: string) => item !== key);
+    if (this.verifyReturnStates[key] === 'failed' || this.verifyReturnStates[key] === 'stale') {
+      this.verifyReturnStates = this.replaceStringMap(this.verifyReturnStates, key, '');
+    }
+    this.verifyReturnErrors = this.replaceStringMap(this.verifyReturnErrors, key, '');
+  }
+
+  verifyReturnDraft(key: string): string {
+    return this.verifyReturnDrafts[key] || '';
+  }
+
+  setVerifyReturnDraft(key: string, text: string): void {
+    this.verifyReturnDrafts = this.replaceStringMap(this.verifyReturnDrafts, key, text);
+    if (this.verifyReturnStates[key] === 'failed') {
+      this.verifyReturnStates = this.replaceStringMap(this.verifyReturnStates, key, '');
+    }
+    this.verifyReturnErrors = this.replaceStringMap(this.verifyReturnErrors, key, '');
+  }
+
+  selectedVerifyReturnCriterion(key: string, fallback: string = ''): string {
+    return this.verifyReturnCriterion[key] || fallback;
+  }
+
+  selectVerifyReturnCriterion(key: string, criterion: string): void {
+    this.verifyReturnCriterion = this.replaceStringMap(this.verifyReturnCriterion, key, criterion);
+    if (this.verifyReturnStates[key] === 'stale') {
+      this.verifyReturnStates = this.replaceStringMap(this.verifyReturnStates, key, '');
+    }
+  }
+
+  verifyReturnState(key: string): string {
+    return this.verifyReturnStates[key] || '';
+  }
+
+  verifyReturnError(key: string): string {
+    return this.verifyReturnErrors[key] || '';
+  }
+
+  async submitVerifyReturn(
+    todoId: string,
+    askedAt: string,
+    criterion: string,
+    revision: string,
+    conversation: string,
+    rawReason: string,
+    fallbackReason: string = 'Returned for rework — please review and update.'
+  ): Promise<boolean> {
+    const run = this.generation;
+    const id = (todoId || '').trim();
+    const round = (askedAt || '').trim();
+    if (!id || !this.current(run) || !this.repository) return false;
+    const key = this.verifyReturnKey(id, round);
+    if (this.verifyReturnStates[key] === 'busy') return false;
+
+    const cleanDraft = (rawReason || '').trim().slice(0, 1000);
+    const reason = cleanDraft || fallbackReason;
+    const usesCriterion = !!(criterion && revision);
+    const routeConv = (conversation || this.conversationId || '').trim();
+    const path = usesCriterion
+      ? this.ownerPath('/api/v1/todos/' + segment(id) + '/criteria/review')
+      : routeConv
+        ? this.ownerPath('/api/v1/assistant/conversations/' + segment(routeConv) + '/route')
+        : '';
+    if (!path || this.blocked(path)) return false;
+
+    const repository = this.repository;
+    const route = this.routeSnapshot();
+    const admit = (): boolean => this.current(run) && this.repository === repository && this.routeIsCurrent(route);
+    const opId = makeMessageClientId(++this.messageClientIdSeq);
+    const headers: Record<string, string> = Wire.payload(['X-Persona-Op-Id'], [opId]) as Record<string, string>;
+
+    this.verifyReturnStates = this.replaceStringMap(this.verifyReturnStates, key, 'busy');
+    this.verifyReturnErrors = this.replaceStringMap(this.verifyReturnErrors, key, '');
+
+    const body = usesCriterion
+      ? Wire.payload(['criterion', 'revision', 'action', 'reason'], [criterion, revision, 'return', reason])
+      : round
+        ? Wire.payload(['todo_id', 'text', 'asked_at', 'verification'], [id, reason, round, true])
+        : Wire.payload(['todo_id', 'text'], [id, reason]);
+
+    try {
+      const response = await repository.call(path, 'POST', body, opId, admit, false, undefined, false, undefined, headers);
+      if (!this.current(run)) return false;
+      const delivered = Wire.text(response, 'delivery') || Wire.text(response, 'delivered');
+      this.verifyReturnStates = this.replaceStringMap(this.verifyReturnStates, key, delivered === 'pending' ? 'pending' : 'returned');
+      this.verifyReturnDrafts = this.replaceStringMap(this.verifyReturnDrafts, key, '');
+      this.verifyReturnOpenKeys = this.verifyReturnOpenKeys.filter((item: string) => item !== key);
+      await this.refreshTodos(run);
+      return true;
+    } catch (error) {
+      if (!this.current(run)) return false;
+      const errInfo = this.parseErrorDetails(error as Object);
+      const status = Wire.number(errInfo, 'status');
+      const code = Wire.text(errInfo, 'code');
+      if (status === 409) {
+        if (usesCriterion) {
+          this.verifyReturnStates = this.replaceStringMap(this.verifyReturnStates, key, 'stale');
+        } else {
+          this.verifyReturnStates = this.replaceStringMap(this.verifyReturnStates, key, 'already');
+          this.verifyReturnDrafts = this.replaceStringMap(this.verifyReturnDrafts, key, '');
+          this.verifyReturnOpenKeys = this.verifyReturnOpenKeys.filter((item: string) => item !== key);
+        }
+        await this.refreshTodos(run);
+        return false;
+      }
+      this.verifyReturnStates = this.replaceStringMap(this.verifyReturnStates, key, 'failed');
+      this.verifyReturnErrors = this.replaceStringMap(
+        this.verifyReturnErrors,
+        key,
+        Wire.text(errInfo, 'message') || code || this.errorKey(error as Error)
+      );
+      return false;
+    }
   }
 }

@@ -100,7 +100,7 @@ func TestNonLinuxOOMScoreAdjNoOpDoesNotLogDegraded(t *testing.T) {
 	}
 }
 
-// Reproduces the production incident where earlyoom / cgroup OOM kills an extension with SIGKILL
+// Covers the case where earlyoom / cgroup OOM kills an extension with SIGKILL
 // after it has already been running for longer than RanAWhile:
 // 1. SIGKILL must NOT be masked as a generic RPC EOF.
 // 2. Backoff must NOT reset to RestartFirst (2s) just because the run exceeded RanAWhile.
@@ -128,6 +128,8 @@ func TestSIGKILLBackoffBreakerAndManualRestart(t *testing.T) {
 	s := spec(t, "rpc")
 	s.Startup = true
 	s.Observe = o
+	pauses := make(chan RestartHealth, 4)
+	s.OnPaused = func(h RestartHealth) { pauses <- h }
 	p := Start(context.Background(), s)
 	defer p.Stop()
 
@@ -192,6 +194,15 @@ func TestSIGKILLBackoffBreakerAndManualRestart(t *testing.T) {
 	if !strings.Contains(why3, "auto-restart paused") || !strings.Contains(why3, "SIGKILL") {
 		t.Fatalf("paused status error = %q, want auto-restart paused + SIGKILL", why3)
 	}
+	// The pause is reported once, with the health that paused it (the two kills before it reported nothing).
+	select {
+	case h := <-pauses:
+		if !h.Paused() || !h.SuspectedOOM() || h.OOMKills() != 3 || h.KilledBySignal() != "SIGKILL" {
+			t.Fatalf("OnPaused got %+v", h)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("OnPaused was not called when auto-restart paused")
+	}
 
 	// Verify it stays paused (does not auto-restart even after waiting past 2x OOMRestartFirst).
 	time.Sleep(350 * time.Millisecond) // sleep-ok: wait past the doubled OOM backoff to prove the breaker stays paused without auto-restart
@@ -207,6 +218,9 @@ func TestSIGKILLBackoffBreakerAndManualRestart(t *testing.T) {
 	}
 	if pid4 := pid(t, p); pid4 == pid3 {
 		t.Fatal("expected fresh pid after manual Restart()")
+	}
+	if len(pauses) != 0 {
+		t.Fatalf("OnPaused called %d more times for one pause", len(pauses))
 	}
 
 	// Verify Observer saw explicit killed_by_signal=SIGKILL suspected_oom=true diagnostics.
@@ -290,6 +304,8 @@ func TestRapidCrashBreakerAndManualRecovery(t *testing.T) {
 		},
 		Logf: t.Logf,
 	}
+	pauses := make(chan RestartHealth, 4)
+	s.OnPaused = func(h RestartHealth) { pauses <- h }
 	p := Start(context.Background(), s)
 	defer p.Stop()
 
@@ -308,6 +324,14 @@ func TestRapidCrashBreakerAndManualRecovery(t *testing.T) {
 	if !strings.Contains(why, "auto-restart paused") {
 		t.Fatalf("unexpected paused reason: %q", why)
 	}
+	select {
+	case h := <-pauses:
+		if !h.Paused() || h.SuspectedOOM() || h.RecentCrashes() != 3 {
+			t.Fatalf("OnPaused got %+v", h)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("OnPaused was not called when auto-restart paused")
+	}
 
 	// Fix the failure condition and manually recover.
 	if err := os.WriteFile(flagFile, []byte("ok"), 0o600); err != nil {
@@ -317,6 +341,9 @@ func TestRapidCrashBreakerAndManualRecovery(t *testing.T) {
 	waitState(t, p, StateRunning)
 	if p.RestartHealth().Paused() {
 		t.Fatal("expected unpaused after manual Restart()")
+	}
+	if len(pauses) != 0 {
+		t.Fatalf("OnPaused called %d more times for one pause", len(pauses))
 	}
 	// Ensure serve import stays referenced for TestMain compatibility.
 	var _ = serve.Program{}

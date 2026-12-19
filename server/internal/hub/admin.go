@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/osproc"
@@ -133,13 +134,19 @@ func (h *Hub) adminRoutes(mux *http.ServeMux, api, web http.Handler) http.Handle
 	h.adminPasswordLoginRoutes(closed)
 	h.adminOwnerRoutes(closed)
 	h.adminShareRoutes(closed)
+	h.adminArtifactRoutes(closed)
 	h.adminNetworkRoutes(closed)
 	h.adminExtensionRoutes(closed)
 	// Hub mesh (docs/archive/operations/plan-hub-mesh.md 2.7): /peers and /routes, from the mesh's own file.
 	h.registerPeerAdmin(closed)
 	h.peerCLIRoutes(open) // personad hub pair --peer, personad hub peer … (peer_admin.go)
+	h.peerTokenRoutes(open)
 	signedIn := jsonRouteErrors(closed)
 	mux.Handle("/api/v1/admin/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hasForwardingHeaders(r) {
+			http.NotFound(w, r)
+			return
+		}
 		if !h.adminInScope(r) {
 			api.ServeHTTP(w, r)
 			return
@@ -185,6 +192,10 @@ func (h *Hub) adminRoutes(mux *http.ServeMux, api, web http.Handler) http.Handle
 			web.ServeHTTP(w, r)
 			return
 		}
+		if hasForwardingHeaders(r) {
+			http.NotFound(w, r)
+			return
+		}
 		if !h.adminInScope(r) {
 			// What a hub without an admin UI answers for a path it does not have: the web client's own page.
 			r2 := r.Clone(r.Context())
@@ -207,25 +218,9 @@ func adminPath(p string) bool {
 // send it without a preflight, which nothing here answers; a plugin upload is application/octet-stream, which needs
 // one too), same-origin fetch metadata, an Origin of this host.
 func adminWriteCheck(r *http.Request) (string, error) {
-	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
 	p := path.Clean(r.URL.Path)
-	upload := r.Method == http.MethodPost && (p == adminUploadPath || p == legacyAdminUploadPath) && strings.HasPrefix(ct, "application/octet-stream")
-	if !strings.HasPrefix(ct, "application/json") && !upload {
-		return "csrf", errors.New("writes must be application/json")
-	}
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
-		return "csrf", errors.New("cross-site request")
-	}
-	if origin := r.Header.Get("Origin"); origin != "" {
-		host := origin
-		if i := strings.Index(host, "://"); i >= 0 {
-			host = host[i+3:]
-		}
-		if !strings.EqualFold(host, r.Host) {
-			return "csrf", errors.New("cross-origin request")
-		}
-	}
-	return "", nil
+	upload := r.Method == http.MethodPost && (p == adminUploadPath || p == legacyAdminUploadPath)
+	return httpauth.WriteCheck(r, upload)
 }
 
 // adminPage serves web/admin/ (the admin UI's own page, built from web/admin/index.html): files under it as they are,
@@ -289,7 +284,7 @@ var readAdminJSON = apierr.ReadAdminJSON
 // supervised is whether something restarts the hub when it exits: systemd (INVOCATION_ID), a container's restart
 // policy, or PERSONA_SUPERVISED=1 for anything else that does.
 func (h *Hub) supervised() bool {
-	return os.Getenv("INVOCATION_ID") != "" || identity.Getenv("PERSONA_SUPERVISED") == "1" || h.adminContainer()
+	return identity.HasServiceSupervisor() || h.adminContainer()
 }
 
 // restartHub ends this process the way systemctl stop / docker stop would (SIGTERM: a clean shutdown); systemd's

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -28,13 +29,8 @@ const (
 	estimateUnavailable = "history_unavailable"
 )
 
-// TaskEstimateEvidence says what the plan knew when it chose this estimate.
-// It exposes counts and groups, without private machine or repository names.
-type TaskEstimateEvidence struct {
-	Minutes     int    `json:"minutes"`
-	SampleCount int    `json:"sample_count"`
-	Cohort      string `json:"cohort"`
-}
+// TaskEstimateEvidence is the wire shape kept in assistantwire.
+type TaskEstimateEvidence = assistantwire.TaskEstimateEvidence
 
 type taskEstimateStore interface {
 	CreateTaskEstimateRound(context.Context, db.TaskEstimateRound) error
@@ -199,11 +195,11 @@ func (s *Service) learnAcceptedEstimate(ctx context.Context, todoID string) {
 		return
 	}
 	brief := briefFromView(view)
-	round, _, ok := brief.roundFor(todo)
+	round, _, ok := brief.RoundFor(todo.ID, todo.ReopenedAt)
 	if !ok {
 		return
 	}
-	completion := brief.completionFor(round, todoID)
+	completion := brief.CompletionFor(round, todoID)
 	if completion == nil || completion.ActualMinutes <= 0 {
 		return
 	}

@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/kbwire"
 )
 
 // A deleted project is soft-deleted (#4412): its directory moves to the data dir's .trash/<id>/project (and the projects
@@ -20,7 +22,11 @@ import (
 // ErrConflict: a restore whose slug a newer project took meanwhile.
 var ErrConflict = errors.New("conflict")
 
-const trashDirName = ".trash"
+const (
+	trashDirName = ".trash"
+	// DefaultTrashDays is how long soft-deleted project batches stay in .trash/ before PruneTrash removes them.
+	DefaultTrashDays = 30
+)
 
 // TrashEntry is one deleted project, as kb-trash lists it.
 type TrashEntry struct {
@@ -36,6 +42,12 @@ type TrashEntry struct {
 	// Children: the projects that were under it, moved up to its own parent (the top level when it had none); a
 	// restore moves those still there back under it (project_tree.go).
 	Children []TreeMove `json:"children,omitempty"`
+	// Placed: the projects each Agent placement lost with it, by placement id (agent_projects.go); a restore gives
+	// them back.
+	Placed map[string][]string `json:"placed,omitempty"`
+	// Relations: edges touching the deleted project and the projects merged into it. They leave the live ledger so
+	// a later entity with one of these slugs cannot inherit them; a restore puts them back when both endpoints exist.
+	Relations []kbwire.Relation `json:"relations,omitempty"`
 }
 
 func (s *Store) trashPath(id string, parts ...string) string {
@@ -122,6 +134,17 @@ func (e *Engine) DeleteProject(slug string, now time.Time) (TrashEntry, error) {
 	if err == nil {
 		entry.Children, err = e.moveChildren(p.Slug, p.Parent, "")
 	}
+	if err == nil {
+		entry.Placed, err = st.unplaceProjects(append([]string{p.Slug}, entry.Merged...))
+	}
+	refs := []string{KindProject + "/" + p.Slug}
+	for _, merged := range entry.Merged {
+		refs = append(refs, KindProject+"/"+merged)
+	}
+	var skipped int
+	var relationErr error
+	entry.Relations, skipped, relationErr = st.RemoveEntityRelationsRecover(refs, true)
+	e.noteRelationRecovery(skipped, relationErr)
 	if werr := writeJSON(st.trashPath(entry.ID, "trash.json"), entry); err == nil {
 		err = werr
 	}
@@ -130,6 +153,7 @@ func (e *Engine) DeleteProject(slug string, now time.Time) (TrashEntry, error) {
 	}
 	e.unindex(KindProject, append([]string{p.Slug}, entry.Merged...))
 	st.notify(KindProject, p.Slug, "metadata")
+	st.syncIndexIfRelevant()
 	return entry, nil
 }
 
@@ -232,11 +256,18 @@ func (e *Engine) RestoreProject(id string) (TrashEntry, error) {
 	if err := e.moveBack(entry.Children, p.Slug); err != nil {
 		return TrashEntry{}, err
 	}
+	if err := st.replaceProjects(entry.Placed, entry.DeletedAt); err != nil {
+		return TrashEntry{}, err
+	}
+	if err := st.restoreRelationsDeletedAt(entry.Relations, entry.DeletedAt); err != nil {
+		return TrashEntry{}, err
+	}
 	if err := os.RemoveAll(st.trashPath(id)); err != nil {
 		return TrashEntry{}, err
 	}
 	e.index(KindProject, p.Slug, p.Name, p.Tagging, p.OneLine, p.Updated)
 	st.notify(KindProject, p.Slug, "metadata")
+	st.syncIndexIfRelevant()
 	return entry, nil
 }
 
@@ -281,4 +312,47 @@ func (e *Engine) forgetTrash(chats, people, posts []string, items map[string]boo
 		}
 	}
 	return nil
+}
+
+// PruneTrash permanently removes soft-deleted project batches in .trash/ older than retentionDays (DefaultTrashDays
+// when <= 0). Entries with a valid trash.json are judged by DeletedAt; incomplete remnants without a valid manifest
+// fall back to their directory modification time. Returns how many batches were removed.
+func (s *Store) PruneTrash(now time.Time, retentionDays int) (removed int) {
+	if s.readOnly {
+		return 0
+	}
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+	days := or(retentionDays, DefaultTrashDays)
+	cutoff := now.AddDate(0, 0, -days)
+	root := filepath.Join(s.Dir, trashDirName)
+	dirs, err := os.ReadDir(root)
+	if err != nil {
+		return 0
+	}
+	for _, d := range dirs {
+		if !d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		dirPath := filepath.Join(root, d.Name())
+		var expired bool
+		var entry TrashEntry
+		if ok, err := readJSON(filepath.Join(dirPath, "trash.json"), &entry); ok && err == nil && !entry.DeletedAt.IsZero() {
+			expired = entry.DeletedAt.Before(cutoff)
+		} else if info, err := d.Info(); err == nil {
+			expired = info.ModTime().Before(cutoff)
+		}
+		if !expired {
+			continue
+		}
+		if os.RemoveAll(dirPath) == nil {
+			removed++
+		}
+	}
+	return removed
+}
+
+// PruneTrash removes expired soft-deleted project batches using Engine.TrashDays (default DefaultTrashDays).
+func (e *Engine) PruneTrash(now time.Time) int {
+	return e.Store.PruneTrash(now, e.TrashDays)
 }

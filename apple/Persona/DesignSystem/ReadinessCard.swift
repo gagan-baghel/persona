@@ -161,17 +161,13 @@ struct ReadinessCard: View {
         }
     }
 
+    /// The card's details are the raw words (an error, a request id, the terminal's screen): its one fold is the
+    /// Original (3.10.1: a notice whose details are only an original names its fold Original; #23900).
     private var detailsToggle: some View {
-        Button {
-            // In the chat (the turn's error card) the button stays where it is and the details open under it (#3757).
+        // In the chat (the turn's error card) the button stays where it is and the details open under it (#3757).
+        DisclosureButton(kind: .raw, open: open, identifier: "readiness-card.original") {
             toggleInPlace(pin, detailsKey, animation: Theme.Motion.state, closing: open) { open.toggle() }
-        } label: {
-            Label("Details [Readiness Card 979a33]", systemImage: open ? Theme.Icon.collapse : Theme.Icon.expand)
-                .font(Theme.Font.label).lineLimit(1)
         }
-        .buttonStyle(.borderless)
-        .foregroundStyle(.secondary)
-        .accessibilityValue(open ? Text("Expanded") : Text("Collapsed [Readiness Card ee6046]"))
         .chatPinned(detailsKey)
     }
 

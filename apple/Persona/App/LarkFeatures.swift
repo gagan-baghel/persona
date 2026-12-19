@@ -7,11 +7,17 @@ import Foundation
 /// open as ordinary web pages. Inbox items with `lark` / `doc` / `moment` blocks come from the plugin only, so they are
 /// drawn as they come.
 ///
+/// A hub can also announce `lark_docs` (#22873) to read docx and wiki through its own lark-cli.
+///
 /// Unknown is today's behaviour, everything shown: no hello yet (or the demo hub), and a hub from before the plugin,
 /// which served Feishu itself and said so with `lark_attachments` but not `lark`.
 nonisolated struct LarkFeatures: Hashable, Sendable {
     /// `lark`: the chats, the Messages page, the Feishu account in Settings, the native document and post readers.
     var chats: Bool
+    /// The native document reader is available with either `lark` or `lark_docs`.
+    var docs: Bool
+    /// The hub's lark-cli provides the JSON tree. Details, comments and media require the gateway.
+    var docsOnly: Bool { docs && !chats }
     /// `lark_moments`: company-feed posts open in the native reader.
     var moments: Bool
     /// `lark_doc_comments`: the document reader can reply to, write, resolve and reopen comments (#1290). Not part of
@@ -24,8 +30,9 @@ nonisolated struct LarkFeatures: Hashable, Sendable {
     static let all = LarkFeatures(chats: true, moments: true)
     static let none = LarkFeatures(chats: false, moments: false)
 
-    init(chats: Bool, moments: Bool, docComments: Bool = false, attachmentReplies: Bool = false) {
+    init(chats: Bool, moments: Bool, docs: Bool = false, docComments: Bool = false, attachmentReplies: Bool = false) {
         self.chats = chats
+        self.docs = chats || docs
         self.moments = chats && moments
         self.docComments = chats && docComments
         self.attachmentReplies = chats && attachmentReplies
@@ -37,6 +44,7 @@ nonisolated struct LarkFeatures: Hashable, Sendable {
             self = .all // unknown, or a hub that serves Feishu itself (from before the plugin)
         } else {
             self.init(chats: features.contains("lark"), moments: features.contains("lark_moments"),
+                      docs: features.contains("lark_docs"),
                       docComments: features.contains("lark_doc_comments"),
                       attachmentReplies: features.contains("lark_attachment_reply"))
         }
@@ -44,6 +52,6 @@ nonisolated struct LarkFeatures: Hashable, Sendable {
 }
 
 extension AppModel {
-    /// What the hub-level group's hub offers of Feishu through the Lark gateway (`LarkFeatures`).
+    /// What the hub-level group's hub offers of Feishu (`LarkFeatures`).
     var larkFeatures: LarkFeatures { LarkFeatures(hub: hubFeatures) }
 }

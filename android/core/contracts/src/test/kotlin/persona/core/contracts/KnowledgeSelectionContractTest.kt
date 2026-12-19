@@ -14,6 +14,8 @@ import persona.core.contracts.api.KnowledgeList
 import persona.core.contracts.api.KnowledgeSelection
 import persona.core.contracts.api.KnowledgeSelectionCandidates
 import persona.core.contracts.api.KnowledgeSelectionChange
+import persona.core.contracts.api.KnowledgeSelectionSource
+import persona.core.contracts.api.KnowledgeSelectionSources
 import persona.core.contracts.api.RequestManager
 import persona.core.contracts.api.forManager
 
@@ -26,6 +28,10 @@ class KnowledgeSelectionContractTest {
         override suspend fun selection(): JsonObject = record("selection", buildJsonObject { put("version", 1) })
         override suspend fun put(document: JsonObject): JsonObject = record("put", document)
         override suspend fun candidates(source: String) = record("candidates", KnowledgeSelectionCandidates(source, chats = emptyList()))
+        override suspend fun sources() = record(
+            "sources",
+            KnowledgeSelectionSources(available = true, sources = listOf(KnowledgeSelectionSource("chat"))),
+        )
         override suspend fun documents() = record("documents", KnowledgeList())
         override suspend fun document(id: String) = record("document", KnowledgeDetail("docs", id, "data/docs/$id"))
 
@@ -51,10 +57,11 @@ class KnowledgeSelectionContractTest {
             put(buildJsonObject { put("version", 1) })
         }
         scoped.candidates("chat")
+        scoped.sources()
         scoped.documents()
         scoped.document("doc/id")
 
-        assertEquals(listOf("selection", "put", "candidates", "documents", "document"), source.calls.map { it.first })
+        assertEquals(listOf("selection", "put", "candidates", "sources", "documents", "document"), source.calls.map { it.first })
         assertEquals(List(source.calls.size) { "m-work" }, source.calls.map { it.second })
     }
 

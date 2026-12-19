@@ -40,7 +40,7 @@ func (w Write) EditReopening(ctx context.Context, id string, edit db.TodoEdit, p
 
 func (w Write) satisfiedDependents(ctx context.Context, id string) ([]string, error) {
 	rows, err := w.tx.Query(ctx, `SELECT todo_id FROM todo_blockers
-		WHERE kind = 'todo_done' AND target_ref = $1 AND state = 'satisfied'`, id)
+		WHERE kind = 'todo_done' AND target_ref = $1 AND state IN ('satisfied', 'resolved')`, id)
 	if err != nil {
 		return nil, err
 	}

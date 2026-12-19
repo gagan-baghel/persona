@@ -1,18 +1,6 @@
 import SwiftUI
 import UIKit
 
-extension View {
-    /// A hidden field for a credential the app hands to something else (a token, an API key, a plugin's secret), not
-    /// the user's password for this app: typed as is (no capitalization, no autocorrect), and marked a one-time code
-    /// so AutoFill does not fill a saved password into it. On iOS that alone does not keep the system from offering to
-    /// save it ("Save Password?"): use `SecretField` there (#1512).
-    func secretEntry() -> some View {
-        textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .textContentType(.oneTimeCode)
-    }
-}
-
 /// A hidden field for a token, an API key, a plugin's secret: never offered to the system's password manager.
 ///
 /// iOS offers to save what a hidden field still holds when its page goes away (back, a sheet closing, another tab)
@@ -26,14 +14,18 @@ struct SecretField: View {
     var filled: String
     @Binding var text: String
     var identifier: String?
+    /// Optional character limit enforced on both the displayed `UITextField` and the bound value.
+    var maxLength: Int?
     var onSubmitAction: (() -> Void)?
     var onFocusAction: ((Bool) -> Void)?
 
-    init(_ placeholder: String, filled: String = String(localized: "Filled in"), text: Binding<String>, identifier: String? = nil) {
+    init(_ placeholder: String, filled: String = String(localized: "Filled in"), text: Binding<String>,
+         identifier: String? = nil, maxLength: Int? = nil) {
         self.placeholder = placeholder
         self.filled = filled
         _text = text
         self.identifier = identifier
+        self.maxLength = maxLength
     }
 
     /// Runs `action` when Return is pressed in the field, passed through to the real input control on every platform.
@@ -51,8 +43,8 @@ struct SecretField: View {
     }
 
     var body: some View {
-        SecretTextField(placeholder: placeholder, filled: filled, identifier: identifier, text: $text,
-                        onSubmit: onSubmitAction, onFocus: onFocusAction)
+        SecretTextField(placeholder: placeholder, filled: filled, identifier: identifier, maxLength: maxLength,
+                        text: $text, onSubmit: onSubmitAction, onFocus: onFocusAction)
     }
 }
 
@@ -60,6 +52,7 @@ private struct SecretTextField: UIViewRepresentable {
     var placeholder: String
     var filled: String
     var identifier: String?
+    var maxLength: Int?
     @Binding var text: String
     var onSubmit: (() -> Void)?
     var onFocus: ((Bool) -> Void)?
@@ -121,7 +114,14 @@ private struct SecretTextField: UIViewRepresentable {
         weak var textField: EmptyingSecureTextField?
         init(field: SecretTextField) { self.field = field }
 
-        @objc func changed(_ f: UITextField) { field.text = f.text ?? "" }
+        @objc func changed(_ f: UITextField) {
+            var next = f.text ?? ""
+            if let limit = field.maxLength, next.count > limit {
+                next = String(next.prefix(limit))
+                f.text = next
+            }
+            field.text = next
+        }
 
         @objc func submit(_ f: UITextField) { field.onSubmit?() }
 

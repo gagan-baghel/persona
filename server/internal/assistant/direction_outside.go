@@ -2,7 +2,6 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -11,7 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
+	"github.com/nwverse/persona/server/internal/assistant/idleclose"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -30,12 +32,7 @@ type directionCreateInput struct {
 	SessionID string `json:"session_id,omitempty"`
 }
 
-type directionProgressInput struct {
-	Reached  string   `json:"reached"`
-	Doing    string   `json:"doing"`
-	NeedsYou string   `json:"needs_you"`
-	Links    []string `json:"links"`
-}
+type directionProgressInput = assistantwire.LeaderProgressInput
 
 func directionInvalidf(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", errDirectionInvalid, fmt.Sprintf(format, args...))
@@ -74,10 +71,11 @@ func (s *Service) createOutsideDirection(ctx context.Context, in directionCreate
 		}
 		ref = db.OutsideDirection{MachineID: am.ID, SessionID: c.SessionID}
 	}
-	st := s.store()
-	creator, ok := st.(outsideDirectionStore)
-	if !ok {
+	if _, ok := s.store().(outsideDirectionStore); !ok {
 		return nil, errors.New("outside directions need the assistant manager database")
+	}
+	if err := s.repairDirectionLeaders(ctx); err != nil {
+		return nil, err
 	}
 	id, now := "dir_"+randomHex(16), time.Now().UTC()
 	var view *leaderView
@@ -92,14 +90,14 @@ func (s *Service) createOutsideDirection(ctx context.Context, in directionCreate
 			}
 			v.Leaders = append(slices.Clone(v.Leaders), id)
 			return nil
-		}, func(ctx context.Context, _ Store, v Settings) error {
+		}, func(ctx context.Context, w settings.ProfileEdit, profile storedSettings) error {
 			b := &s.directions
 			b.mu.Lock()
 			defer b.mu.Unlock()
 			if ref.MachineID != "" && ref.SessionID != "" {
 				if ch := s.idleCloseFenceFor(ref.MachineID, ref.SessionID); ch != nil {
 					fenceWait = ch
-					return errIdleCloseFenceActive
+					return idleclose.ErrCloseFenceActive
 				}
 			}
 			if !s.directionsLocked(ctx) {
@@ -119,7 +117,7 @@ func (s *Service) createOutsideDirection(ctx context.Context, in directionCreate
 			d := &direction{Outside: &directionOutside{MachineID: ref.MachineID, SessionID: ref.SessionID}, Project: project,
 				By: directionByUser, At: now, Name: name, NameBy: directionByUser}
 			next[id] = d
-			if err := creator.CreateOutsideDirection(ctx, id, ref, map[string]any{settingsKey: v, directionsKey: next}); err != nil {
+			if err := createOutsideDirection(ctx, w, id, ref, map[string]any{settingsKey: profile, directionsKey: next}); err != nil {
 				return err
 			}
 			b.m = next
@@ -127,7 +125,7 @@ func (s *Service) createOutsideDirection(ctx context.Context, in directionCreate
 			view.ID, view.Title, view.Name, view.Project = id, name, name, project
 			return nil
 		})
-		if errors.Is(err, errIdleCloseFenceActive) && fenceWait != nil {
+		if errors.Is(err, idleclose.ErrCloseFenceActive) && fenceWait != nil {
 			select {
 			case <-fenceWait:
 				continue
@@ -143,6 +141,27 @@ func (s *Service) createOutsideDirection(ctx context.Context, in directionCreate
 	s.settingsChanged(ctx)
 	s.directionsSoon()
 	return view, nil
+}
+
+func createOutsideDirection(ctx context.Context, w settings.ProfileEdit, id string, ref db.OutsideDirection, values map[string]any) error {
+	st := w.Store()
+	if settings.Conditional(st) {
+		writer, ok := st.(interface {
+			CreateOutsideDirectionWithRevision(context.Context, string, db.OutsideDirection, int64, map[string]any) error
+		})
+		if !ok {
+			return errors.New("outside directions need revision-checked storage")
+		}
+		err := writer.CreateOutsideDirectionWithRevision(ctx, id, ref, w.Revision(), values)
+		if errors.Is(err, db.ErrSettingRevisionConflict) {
+			return fmt.Errorf("%w: %w", errDirectionConflict, err)
+		}
+		return err
+	}
+	if writer, ok := st.(outsideDirectionStore); ok {
+		return writer.CreateOutsideDirection(ctx, id, ref, values)
+	}
+	return errors.New("outside directions need the assistant manager database")
 }
 
 // writeDirectionProgress reports on any current direction, conversation-backed or outside. Holding the settings write
@@ -173,73 +192,30 @@ func (s *Service) writeDirectionProgress(ctx context.Context, id string, in dire
 		return &view, nil
 	}
 	titles, _ := s.conversationTitles()
-	pnames, pok := s.projectNames(ctx)
+	pnames, pok := s.projectNames(ctx, d.Project)
 	view := directionLeaderView(id, d, titles[id].title, pnames, pok)
 	s.directionsSoon()
 	return &view, nil
 }
 
-// directionNodeReply is the local node CLI's outcome. The socket transport stays one-shot: an unavailable result does
-// not prove a write was not admitted, so neither the node nor the CLI repeats it automatically.
 func directionNodeReply(view *leaderView, err error) map[string]any {
-	if err == nil {
-		return map[string]any{"status": "ok", "leader": view}
-	}
-	status := "unavailable"
-	switch {
-	case errors.Is(err, errDirectionInvalid):
-		status = "invalid"
-	case errors.Is(err, errNoDirection), errors.Is(err, errDirectionConflict):
-		status = "failed"
-	}
-	return map[string]any{"status": status, "error": err.Error()}
+	return convpins.DirectionNodeReply(view, err,
+		func(e error) bool { return errors.Is(e, errDirectionInvalid) },
+		func(e error) bool { return errors.Is(e, errNoDirection) || errors.Is(e, errDirectionConflict) },
+	)
 }
 
 func (s *Service) directionOutsideRoutes() {
-	writer := func(w http.ResponseWriter, r *http.Request) bool {
-		if todoWriter(r) {
-			return true
+	convpins.DirectionOutsideRoutes(s.handle, todoWriter, s.createOutsideDirection, s.writeDirectionProgress, func(err error) int {
+		switch {
+		case errors.Is(err, errDirectionInvalid):
+			return http.StatusBadRequest
+		case errors.Is(err, errNoDirection):
+			return http.StatusNotFound
+		case errors.Is(err, errDirectionConflict):
+			return http.StatusConflict
+		default:
+			return http.StatusServiceUnavailable
 		}
-		apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot change directions"))
-		return false
-	}
-	s.handle("POST /api/v1/assistant/directions", func(w http.ResponseWriter, r *http.Request) {
-		if !writer(w, r) {
-			return
-		}
-		var in directionCreateInput
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
-			return
-		}
-		view, err := s.createOutsideDirection(r.Context(), in)
-		writeDirectionResult(w, view, err)
 	})
-	s.handle("POST /api/v1/assistant/directions/{id}/progress", func(w http.ResponseWriter, r *http.Request) {
-		if !writer(w, r) {
-			return
-		}
-		var in directionProgressInput
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
-			return
-		}
-		view, err := s.writeDirectionProgress(r.Context(), r.PathValue("id"), in)
-		writeDirectionResult(w, view, err)
-	})
-}
-
-func writeDirectionResult(w http.ResponseWriter, view *leaderView, err error) {
-	switch {
-	case err == nil:
-		apierr.WriteJSON(w, map[string]any{"leader": view})
-	case errors.Is(err, errDirectionInvalid):
-		apierr.Write(w, http.StatusBadRequest, err)
-	case errors.Is(err, errNoDirection):
-		apierr.Write(w, http.StatusNotFound, err)
-	case errors.Is(err, errDirectionConflict):
-		apierr.Write(w, http.StatusConflict, err)
-	default:
-		apierr.Write(w, http.StatusServiceUnavailable, err)
-	}
 }

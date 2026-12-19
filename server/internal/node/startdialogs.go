@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/screen"
 )
@@ -38,6 +39,7 @@ type startDialog struct {
 const (
 	startDialogBypass          = "claude_bypass_confirm"
 	startDialogAutoMode        = "claude_auto_mode_default"
+	startDialogAutoCompact     = "claude_autocompact_threshold"
 	startDialogExternalImports = "claude_external_imports"
 )
 
@@ -64,6 +66,7 @@ var claudeStartDialogs = []startDialog{
 	{Name: "claude_security_notes", Keys: securityNotesKeys},
 	{Name: startDialogBypass, Keys: bypassConfirmKeys, ChangesUserSettings: true, Started: true, OnlyAcceptBypass: true},
 	{Name: startDialogAutoMode, Keys: autoModeDefaultKeys, Started: true, Shows: autoModeDefaultShown},
+	{Name: startDialogAutoCompact, Keys: autoCompactOfferKeys, Started: true},
 	{Name: startDialogExternalImports, Keys: externalImportsKeys, Started: true, Shows: externalImportsShown, OnlyDeclineExternalImports: true},
 }
 
@@ -133,8 +136,8 @@ func unknownDialogError(d *screen.Dialog) error {
 	if q == "" {
 		q = strings.TrimSpace(d.Header)
 	}
-	return &claudeStalled{fmt.Errorf("an unrecognized dialog blocks the start: %q (choices: %s); "+
-		"the tab is kept: read its screen and answer it, or retry", q, strings.Join(labels, " / "))}
+	return claude.NewStalled(fmt.Errorf("an unrecognized dialog blocks the start: %q (choices: %s); "+
+		"the tab is kept: read its screen and answer it, or retry", q, strings.Join(labels, " / ")))
 }
 
 // autoModeDefaultShown: the screen offers to make auto mode the default permission mode (Claude Code 2.1.330 asks "Make
@@ -150,7 +153,7 @@ func autoModeDefaultShown(s string) bool {
 var keepSettingRE = lazyre.New(`(?i)^(?:no\b|nope\b|not now\b|keep\b|don['’]?t\b|do not\b|skip\b|maybe later\b|later\b|ask me later\b|not yet\b)`)
 
 // autoModeDefaultKeys answer the offer to make auto mode the default permission mode by declining it: the node does
-// not change a user's settings on its own (the user's rule: 不改用户设置), and this start's mode is the one Persona
+// not change a user's settings on its own, and this start's mode is the one Persona
 // passes on its command line either way. The choice is found by what it says, not by where it is, since the dialog's
 // wording and order were not captured: the cursor is walked to it and Enter pressed. With no such choice on screen (or
 // one the parser does not read), Esc dismisses the offer, which leaves the setting as it is too.
@@ -158,7 +161,16 @@ func autoModeDefaultKeys(s string) []string {
 	if !autoModeDefaultShown(s) {
 		return nil
 	}
-	return declineStartDialog(s)
+	return declineStartDialog(s, false)
+}
+
+func autoCompactOfferKeys(s string) []string {
+	low := strings.ToLower(unframed(s))
+	if !strings.Contains(low, "autocompact now defaults to") || !strings.Contains(low, "/autocompact") || inputBoxVisible(s) {
+		return nil
+	}
+	// Enter can select Apply if the cursor position is guessed. Esc keeps the current threshold.
+	return declineStartDialog(s, true)
 }
 
 func externalImportsShown(s string) bool {
@@ -170,10 +182,10 @@ func externalImportsKeys(s string) []string {
 	if !externalImportsShown(s) {
 		return nil
 	}
-	return declineStartDialog(s)
+	return declineStartDialog(s, false)
 }
 
-func declineStartDialog(s string) []string {
+func declineStartDialog(s string, requireCursor bool) []string {
 	d := screen.ParseDialog(s)
 	if d == nil || len(d.Options) == 0 {
 		if inputBoxVisible(s) {
@@ -183,7 +195,10 @@ func declineStartDialog(s string) []string {
 	}
 	for i, o := range d.Options {
 		if keepSettingRE.MatchString(optionText(o.Label)) {
-			return dialogKeysTo(d, i)
+			if keys := dialogKeysTo(d, i, requireCursor); keys != nil {
+				return keys
+			}
+			break
 		}
 	}
 	return []string{"esc"}
@@ -208,21 +223,21 @@ func arrowsOnly(keys []string) bool {
 	return true
 }
 
-// dialogKeysTo are the arrow moves from d's cursor (its first option when none is drawn) to its option target, then
-// Enter. Arrows rather than an option's number: a number alone picks at once in some lists and only moves in others.
-func dialogKeysTo(d *screen.Dialog, target int) []string {
+// dialogKeysTo moves to the target with arrows and then presses Enter. If the cursor is missing it assumes the first
+// row only when requireCursor is false.
+func dialogKeysTo(d *screen.Dialog, target int, requireCursor bool) []string {
 	if d.Cursor == "" {
 		// An unnumbered list names no cursor: its options' own keys are already the moves from it (screen.unnumbered).
 		if k := d.Options[target].Keys; len(k) > 0 && k[len(k)-1] == "enter" && arrowsOnly(k[:len(k)-1]) {
 			return slices.Clone(k)
 		}
 	}
-	cur := 0
-	for i, o := range d.Options {
-		if o.Key == d.Cursor {
-			cur = i
-			break
+	cur := slices.IndexFunc(d.Options, func(o screen.Option) bool { return o.Key == d.Cursor })
+	if cur < 0 {
+		if requireCursor {
+			return nil
 		}
+		cur = 0
 	}
 	var keys []string
 	for i := cur; i < target; i++ {

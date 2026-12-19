@@ -1,4 +1,5 @@
 [versions]
+shizuku = "13.1.5"
 materialAdaptive = "1.3.0"
 gradle = "9.8.2"
 agp = "9.5.0"
@@ -17,8 +18,11 @@ navigation3 = "1.2.0"
 coroutines = "1.11.0"
 serialization = "1.12.0"
 okhttp = "4.12.0"
+jsoup = "1.18.3"
 zxing = "4.3.0"
 junit = "4.13.2"
+# The shared shadows compile against it (build-logic RobolectricShadows.kt); the modules' tests name it on their own.
+robolectric = "4.17"
 androidx-test = "1.7.0"
 androidx-test-ext = "1.3.0"
 
@@ -38,6 +42,11 @@ healthConnect = "1.1.0-alpha08"
 turbine = "1.2.1"
 haze = "2.0.1"
 glance = "1.2.0"
+picoSpatialBom = "6.3.4"
+appcompat = "1.7.0"
+annotation = "1.9.1"
+lifecycleSpatial = "2.8.7"
+appfunctions = "1.0.0"
 
 [libraries]
 androidx-material3-adaptive = { module = "androidx.compose.material3.adaptive:adaptive", version.ref = "materialAdaptive" }
@@ -62,6 +71,7 @@ androidx-lifecycle-navigation3 = { module = "androidx.lifecycle:lifecycle-viewmo
 coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
 okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
+jsoup = { module = "org.jsoup:jsoup", version.ref = "jsoup" }
 zxing = { module = "com.journeyapps:zxing-android-embedded", version.ref = "zxing" }
 junit = { module = "junit:junit", version.ref = "junit" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidx-test" }
@@ -96,6 +106,19 @@ haze = { module = "dev.chrisbanes.haze:haze", version.ref = "haze" }
 haze-blur = { module = "dev.chrisbanes.haze:haze-blur", version.ref = "haze" }
 haze-glass = { module = "dev.chrisbanes.haze:haze-glass", version.ref = "haze" }
 glance-appwidget = { module = "androidx.glance:glance-appwidget", version.ref = "glance" }
+shizuku-api = { module = "dev.rikka.shizuku:api", version.ref = "shizuku" }
+shizuku-provider = { module = "dev.rikka.shizuku:provider", version.ref = "shizuku" }
+androidx-appcompat = { module = "androidx.appcompat:appcompat", version.ref = "appcompat" }
+androidx-annotation = { module = "androidx.annotation:annotation", version.ref = "annotation" }
+androidx-lifecycle-spatial = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycleSpatial" }
+androidx-appfunctions = { module = "androidx.appfunctions:appfunctions", version.ref = "appfunctions" }
+androidx-appfunctions-compiler = { module = "androidx.appfunctions:appfunctions-compiler", version.ref = "appfunctions" }
+pico-spatial-bom = { group = "com.pico.spatial", name = "bom", version.ref = "picoSpatialBom" }
+pico-spatial-core = { group = "com.pico.spatial.core", name = "core" }
+pico-spatial-foundation = { group = "com.pico.spatial.foundation", name = "foundation" }
+pico-spatial-ui-platform = { group = "com.pico.spatial.ui", name = "platform" }
+pico-spatial-ui-foundation = { group = "com.pico.spatial.ui", name = "foundation" }
+pico-spatial-ui-design = { group = "com.pico.spatial.ui", name = "design" }
 
 [plugins]
 hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }

@@ -1,3 +1,4 @@
+import BeautifulUI
 import SwiftUI
 
 extension EnvironmentValues {
@@ -26,6 +27,7 @@ struct LarkComposer: View {
     @Environment(\.larkGroup) private var larkGroup
     var placeholder: String
     @Binding var text: String
+    @Binding var selection: TextSelection?
     var focused: FocusState<Bool>.Binding
     var replyTo: LarkReplyTo? = nil
     var cancelReply: () -> Void = {}
@@ -53,17 +55,16 @@ struct LarkComposer: View {
     /// does not: no picker, the box works as before).
     @State private var members: [LarkMember] = []
     @State private var membersAnswered = false
-    /// Where the cursor is: an @ is looked up, and a picked name goes in, there (not only at the end).
-    @State private var selection: TextSelection?
+    /// The text as the last pick left it, until the text changes (`LarkMentions.typing(in:cursor:settled:)`, #25865).
+    @State private var settled: String?
 
     /// The @ being typed before the cursor, in a group. Before the field reports a cursor it is the end of the text;
     /// while a range is selected no @ is being typed.
     private var typing: LarkMentions.Typing? {
         guard mentionFeed != nil || findPeople != nil else { return nil }
-        guard let selection else { return LarkMentions.typing(in: text) }
+        guard let selection = selection?.fitting(text) else { return LarkMentions.typing(in: text, cursor: nil, settled: settled) }
         guard case .selection(let r) = selection.indices, r.isEmpty else { return nil }
-        let at = min(r.lowerBound, text.endIndex) // the text may have changed since (a send, a draft put back)
-        return LarkMentions.typing(in: text, cursor: text.distance(from: text.startIndex, to: at))
+        return LarkMentions.typing(in: text, cursor: text.distance(from: text.startIndex, to: r.lowerBound), settled: settled)
     }
 
     private var mentionQuery: String? { typing?.query }
@@ -77,7 +78,8 @@ struct LarkComposer: View {
                 LarkMentionPicker(query: q, members: members, everyone: mentionFeed != nil) { m in
                     let picked = LarkMentions.insert(m, into: text, cursor: typing?.end)
                     text = picked.text
-                    selection = .cursor(utf16: text[..<text.index(text.startIndex, offsetBy: picked.cursor)].utf16.count)
+                    settled = picked.text
+                    selection = .cursor(utf16: text[..<text.index(text.startIndex, offsetBy: picked.cursor)].utf16.count, in: text)
                     mentions.wrappedValue.append(m)
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -111,7 +113,7 @@ struct LarkComposer: View {
                             .padding(.top, Theme.Space.s)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
-                    TextField(placeholder, text: $text, selection: $selection, axis: .vertical)
+                    TextField(placeholder, text: $text, selection: $selection.fitting($text), axis: .vertical)
                         .lineLimit(1...5)
                         .focused(focused)
                         .accessibilityIdentifier(boxID)
@@ -139,6 +141,7 @@ struct LarkComposer: View {
         .animation(Theme.Motion.standard, value: showsSend)
         .animation(Theme.Motion.standard, value: mentionQuery == nil)
         .task(id: mentionQuery) { await lookUp(mentionQuery) }
+        .onChange(of: text) { _, now in if settled != nil, now != settled { settled = nil } }
     }
 
     /// Asks the hub for members a moment after the last keystroke after @.

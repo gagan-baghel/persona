@@ -17,9 +17,9 @@
         <item quantity="other">%1$d 个模型</item>
     </plurals>
     <string name="chat_reply_suggestion">建议：%1$s</string>
-    <string name="chat_reply_low_cache">缓存命中率偏低，本轮较多上下文重新计费</string>
-    <string name="chat_reply_no_cost">本轮费用暂不可用，仅显示用量</string>
-    <string name="chat_reply_persona_cost">这条回复约 %1$s，按公开价格估算</string>
+    <string name="chat_reply_low_cache">缓存命中率偏低，本轮有较多上下文重新计费。</string>
+    <string name="chat_reply_no_cost">本轮暂无法计算费用，仅显示用量。</string>
+    <string name="chat_reply_persona_cost">本条回复费用约 %1$s（按公开价格估算）</string>
     <string name="chat_reply_persona_title">这条回复的估算费用</string>
     <string name="chat_reply_dur_hours">%1$d 小时 %2$d 分</string>
     <string name="chat_reply_dur_days">%1$d 天 %2$d 小时 %3$d 分</string>

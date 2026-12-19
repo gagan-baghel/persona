@@ -13,6 +13,8 @@ import (
 
 // Track is one row of assistant_tracks.
 type Track struct {
+	// Supervisor is a read-only projection of the current space seat.
+	Supervisor  string
 	Slug        string
 	Kind        string
 	Title       string
@@ -36,7 +38,8 @@ type Track struct {
 // Tracks are every registered track, archived ones included, by slug.
 func (d *DB) Tracks(ctx context.Context) ([]Track, error) {
 	rows, err := d.pool.Query(ctx, `SELECT slug, kind, title, icon, description, default_categories, template, config_override, dir_name, machine_id,
-		default_launcher, default_model, builtin, created_at, archived_at, revision
+		default_launcher, default_model, builtin, created_at, archived_at, revision,
+ coalesce((SELECT conversation_id FROM assistant_supervisors WHERE assistant_tracks.archived_at IS NULL AND scope='space' AND space_slug=assistant_tracks.slug AND ended_at IS NULL),'')
 		FROM assistant_tracks ORDER BY slug`)
 	if err != nil {
 		return nil, err
@@ -46,7 +49,7 @@ func (d *DB) Tracks(ctx context.Context) ([]Track, error) {
 	for rows.Next() {
 		var s Track
 		if err := rows.Scan(&s.Slug, &s.Kind, &s.Title, &s.Icon, &s.Description, &s.DefaultCategories, &s.Template, &s.ConfigOverride, &s.DirName, &s.MachineID,
-			&s.DefaultLauncher, &s.DefaultModel, &s.Builtin, &s.CreatedAt, &s.ArchivedAt, &s.Revision); err != nil {
+			&s.DefaultLauncher, &s.DefaultModel, &s.Builtin, &s.CreatedAt, &s.ArchivedAt, &s.Revision, &s.Supervisor); err != nil {
 			return nil, err
 		}
 		out = append(out, s)
@@ -91,6 +94,17 @@ func (d *DB) InsertTrack(ctx context.Context, t Track) error {
 // archived) over the row of its slug, if that row is still at revision; the row's revision goes up by one, and the
 // new one is returned.
 func (d *DB) UpdateTrack(ctx context.Context, t Track, revision int64) (int64, error) {
+	return updateTrack(ctx, d.pool, t, revision)
+}
+
+// UpdateTrackTx keeps a compatibility edit and its supervisor assignment atomic.
+func UpdateTrackTx(ctx context.Context, tx pgx.Tx, t Track, revision int64) (int64, error) {
+	return updateTrack(ctx, tx, t, revision)
+}
+
+func updateTrack(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, t Track, revision int64) (int64, error) {
 	override := t.ConfigOverride
 	if len(override) == 0 {
 		override = []byte("{}")
@@ -100,13 +114,13 @@ func (d *DB) UpdateTrack(ctx context.Context, t Track, revision int64) (int64, e
 		cats = []string{}
 	}
 	var next int64
-	err := d.pool.QueryRow(ctx, `UPDATE assistant_tracks SET title = $3, icon = $4, description = $5, default_categories = $6, template = $7,
+	err := q.QueryRow(ctx, `UPDATE assistant_tracks SET title = $3, icon = $4, description = $5, default_categories = $6, template = $7,
 		config_override = $8, archived_at = $9, revision = revision + 1
 		WHERE slug = $1 AND revision = $2 RETURNING revision`,
 		t.Slug, revision, t.Title, t.Icon, t.Description, cats, t.Template, string(override), t.ArchivedAt).Scan(&next)
 	if errors.Is(err, pgx.ErrNoRows) {
 		var exists bool
-		if err := d.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM assistant_tracks WHERE slug = $1)`, t.Slug).Scan(&exists); err != nil {
+		if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM assistant_tracks WHERE slug = $1)`, t.Slug).Scan(&exists); err != nil {
 			return 0, err
 		}
 		if !exists {

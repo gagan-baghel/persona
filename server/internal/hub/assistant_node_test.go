@@ -37,6 +37,9 @@ type assistantNode struct {
 	compacts   []string
 	compactErr error
 	sendErr    func(map[string]any) error
+	// startErr, when set, answers a new conversation's start (assistant.send with no session) instead of starting it:
+	// the node's refusal (assistant_start_refusal_test.go).
+	startErr func(map[string]any) error
 }
 
 func newAssistantNode(t *testing.T, h *Hub) *assistantNode {
@@ -60,6 +63,11 @@ func newAssistantNode(t *testing.T, h *Hub) *assistantNode {
 		case "assistant.prepare":
 			n.instructions, _ = p["claude_md"].(string)
 			return map[string]any{"cwd": "/home/me/.persona/assistant"}, nil
+		case assistantwire.DeviceCLICapabilities:
+			launcher, _ := p["launcher"].(string)
+			engine := assistantwire.EngineForCLIName(launcher)
+			return assistantwire.CLICapabilities{Launcher: launcher, Engine: engine, Status: assistantwire.CLICapabilitiesReady,
+				Tools: assistantwire.CLIBuiltins(engine), Files: []assistantwire.CLIConfigFile{}, Servers: []assistantwire.LocalMCPServer{}}, nil
 		case "node.configure":
 			n.kept = nil
 			keep, _ := p["keep_sessions"].([]any)
@@ -114,6 +122,11 @@ func newAssistantNode(t *testing.T, h *Hub) *assistantNode {
 		case "assistant.send":
 			n.sends = append(n.sends, p)
 			id, _ := p["session_id"].(string)
+			if id == "" && n.startErr != nil {
+				if err := n.startErr(p); err != nil {
+					return nil, err
+				}
+			}
 			if id == "" {
 				n.made++
 				id = fmt.Sprintf("s%d", n.made)
@@ -143,8 +156,10 @@ func newAssistantNode(t *testing.T, h *Hub) *assistantNode {
 	t.Cleanup(func() { cancel(); _ = h2nW.Close(); _ = n2hW.Close() })
 	n.m = newMachine(h, MachineConfig{ID: "server", Name: "server", Kind: "local"})
 	n.m.peer = hubSide
+	h.fleet.mu.Lock()
 	h.machines = append(h.machines, n.m)
 	h.byID["server"] = n.m
+	h.fleet.mu.Unlock()
 	return n
 }
 

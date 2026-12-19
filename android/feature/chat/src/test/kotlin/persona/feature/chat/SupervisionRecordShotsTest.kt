@@ -55,6 +55,86 @@ class SupervisionRecordShotsTest {
         Item("welcome", 10, ts = at(10), role = "assistant", kind = "text", text = "You're welcome."),
     )
 
+    private val structuredInput = """
+        📋 督办：你派出去的任务有 1 个要你处理
+        （这是 Persona 的督办消息，不是用户发的。）
+        <persona-supervision level="triage"/>
+        1. 「Review the release」（todo-a，signal=review，链接 https://example.com/todos?id=todo-a）：ready
+           它说：The automated checks passed.
+           它给的证据：https://example.com/report
+    """.trimIndent()
+
+    @Test fun labsActivityStartsCollapsedAndKeepsPromotedReplyAndTaskLink() {
+        val labs = mutableStateOf(false)
+        val dark = mutableStateOf(false)
+        val opened = mutableStateOf(emptySet<String>())
+        val links = mutableListOf<String>()
+        val items = transcript.map {
+            if (it.id == "digest") it.copy(text = structuredInput) else it
+        } + listOf(
+            Item("promoted", 11, role = "user", kind = "text", source = persona.core.contracts.MessageSource("supervision", ownerSubscribed = true),
+                text = "An older hub reported a task."),
+            Item("promoted-reply", 12, role = "assistant", kind = "text", text = "The release is ready.", model = "claude-sonnet-4-5"),
+        )
+        rule.setContent {
+            PersonaTheme(darkTheme = dark.value, reduceMotion = true) {
+                val context = LocalContext.current
+                val loader = remember { ImageLoader.Builder(context).build() }
+                DisposableEffect(loader) { onDispose { loader.shutdown() } }
+                val original = ChatTimeline().lines(items, false, opened.value).lines
+                val projected = AssistantConversation.project(original, items, BackgroundFolding(opened.value, rounds = false),
+                    inline = true, collaborationRoles = labs.value)
+                CompositionLocalProvider(androidx.compose.ui.platform.LocalUriHandler provides
+                    object : androidx.compose.ui.platform.UriHandler {
+                        override fun openUri(uri: String) { links += uri }
+                    }) {
+                    Column(Modifier.fillMaxSize().testTag("supervision-shot").background(PersonaTheme.palette.background)
+                        .padding(Tokens.Space.l), verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+                        projected.foreground.forEach { line -> key(line.contentKey) {
+                            Box(Modifier.fillMaxWidth()) {
+                                ChatLineContent(line, session, loader, null, onToggle = { id ->
+                                    opened.value = if (id in opened.value) opened.value - id else opened.value + id
+                                }, onFold = {}, folding = emptySet(), foldErrors = emptyMap(), onFullText = {},
+                                    style = ChatRenderStyle.Assistant, supervisionActivity = projected.supervisionActivities[line.id])
+                            }
+                        } }
+                    }
+                }
+            }
+        }
+        val quiet = rule.onNodeWithTag("supervision-activity-digest", useUnmergedTree = true)
+        val promoted = rule.onNodeWithTag("supervision-activity-promoted", useUnmergedTree = true)
+        quiet.assertDoesNotExist()
+        rule.onNodeWithText("Handled in the background").assertExists()
+        rule.runOnIdle { labs.value = true }
+        quiet.assertHasClickAction()
+        promoted.assertHasClickAction()
+        rule.onNodeWithText("The release is ready.").assertExists()
+        rule.onNodeWithText("The automated checks passed.").assertDoesNotExist()
+        rule.onNodeWithText("An older hub reported a task.").assertDoesNotExist()
+        capture("roles-activity-collapsed-light")
+        quiet.performClick()
+        rule.onNodeWithText("The automated checks passed.").assertExists()
+        rule.onNodeWithTag("supervision-task-0").performClick()
+        assertEquals(listOf("https://example.com/todos?id=todo-a"), links)
+        capture("roles-activity-expanded-light")
+        rule.runOnIdle { dark.value = true }
+        capture("roles-activity-expanded-dark")
+        quiet.performClick()
+        capture("roles-activity-collapsed-dark")
+        promoted.performClick()
+        rule.onNodeWithText("An older hub reported a task.").assertExists()
+        rule.onNodeWithText("The release is ready.").assertExists()
+        val headerBounds = promoted.fetchSemanticsNode().boundsInRoot
+        val detailBounds = rule.onNodeWithTag("supervision-activity-details-promoted").fetchSemanticsNode().boundsInRoot
+        assertTrue("Promoted details must sit below their disclosure", detailBounds.top >= headerBounds.bottom)
+        capture("roles-activity-promoted-dark")
+        rule.runOnIdle { labs.value = false }
+        promoted.assertDoesNotExist()
+        quiet.assertDoesNotExist()
+        rule.onNodeWithText("Handled in the background").assertExists()
+    }
+
     private fun show(style: AppStyle, dark: MutableState<Boolean>) {
         val open = mutableStateOf(emptySet<String>())
         rule.mainClock.autoAdvance = false
@@ -63,12 +143,10 @@ class SupervisionRecordShotsTest {
                 val context = LocalContext.current
                 val loader = remember { ImageLoader.Builder(context).build() }
                 DisposableEffect(loader) { onDispose { loader.shutdown() } }
-                val glass = style == AppStyle.Glass
                 val original = ChatTimeline().lines(transcript, false, open.value).lines
-                // as the chat page does: Glass folds a supervision round with the chat's open-line set (rounds: the main
-                // conversation's switch, off here)
+                // as the chat page does: every style folds a supervision round with the chat's open-line set
                 val lines = AssistantConversation.project(original, transcript,
-                    if (glass) BackgroundFolding(open.value, rounds = false) else null, inline = glass).foreground
+                    BackgroundFolding(open.value, rounds = false), inline = true).foreground
                 // no ripples: Robolectric has no render thread, so a tapped line would keep a frozen one in the shots
                 CompositionLocalProvider(androidx.compose.material3.LocalRippleConfiguration provides null, LocalHomeChrome provides HomeChrome(
                     listOf(NavItem("assistant", "Assistant", PhIcons.House)), "assistant", onSelect = {}, leading = {})) {
@@ -119,14 +197,17 @@ class SupervisionRecordShotsTest {
         assertNotEquals("dark capture must differ from light", colors[0], colors[1])
     }
 
-    private fun keepsTheRoundBehind(style: AppStyle) {
+    private fun foldsSupervisionInlineAndShowsToolsWorkGroup(style: AppStyle) {
         show(style, mutableStateOf(false)); settle()
-        rule.onNodeWithText("Handled in the background").assertDoesNotExist()
+        rule.onNodeWithText("Handled in the background").assertIsDisplayed()
         rule.onNodeWithText("Nothing needs the owner right now.").assertDoesNotExist()
-        rule.onNodeWithText("Checked 2 places").assertIsDisplayed()
+        rule.onNodeWithText("Checked", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Tools 2", substring = true).assertIsDisplayed()
         capture("supervision-${style.name.lowercase()}-light")
+        rule.onNodeWithText("Handled in the background").performClick(); settle()
+        rule.onNodeWithText("Nothing needs the owner right now.").assertIsDisplayed()
     }
 
-    @Test fun briefKeepsTheRoundInTheBackgroundRecord() = keepsTheRoundBehind(AppStyle.Brief)
-    @Test fun boardKeepsTheRoundInTheBackgroundRecord() = keepsTheRoundBehind(AppStyle.Board)
+    @Test fun briefFoldsSupervisionInlineAndShowsToolsWorkGroup() = foldsSupervisionInlineAndShowsToolsWorkGroup(AppStyle.Brief)
+    @Test fun boardFoldsSupervisionInlineAndShowsToolsWorkGroup() = foldsSupervisionInlineAndShowsToolsWorkGroup(AppStyle.Board)
 }

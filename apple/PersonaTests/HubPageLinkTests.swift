@@ -98,6 +98,17 @@ struct HubPageLinkTests {
         #expect(page("http://user:pw@hub.example.com:18660/s/box1/abc") == nil) // a user name and password: never the hub
     }
 
+    /// The Inbox's History tab and the former Notifications page's links (#22964).
+    @Test func inboxHistory() {
+        #expect(page("http://hub.example.com:18660/inbox?view=history") == .inboxHistory(focus: nil))
+        #expect(page("http://hub.example.com:18660/inbox?view=history&focus=ntf_1") == .inboxHistory(focus: "ntf_1"))
+        #expect(page("http://hub.example.com:18660/inbox?view=other") == .inbox)
+        #expect(page("http://hub.example.com:18660/notifications") == .inboxHistory(focus: nil))
+        #expect(page("http://hub.example.com:18660/notifications/run%3Ar1") == .inboxHistory(focus: "run:r1"))
+        #expect(page("http://hub.example.com:18660/notifications/a/b") == nil)
+        #expect(HubPageLink.appPage(URL(string: "persona://open/notifications")!)?.page == .inboxHistory(focus: nil))
+    }
+
     @Test func appLinks() {
         func app(_ s: String) -> HubPage? { HubPageLink.appPage(URL(string: s)!)?.page }
         #expect(app("persona://open/s/box1/abc?at=m1") == .agent(machine: "box1", session: "abc", item: "m1"))
@@ -167,11 +178,16 @@ struct HubPageLinkTests {
         case .agents: return with("agents", [:])
         case .inbox: return with("inbox", [:])
         case .inboxItem(let id, let manager): return with("inbox-item", ["id": id, "manager": manager])
+        case .inboxHistory(let focus): return with("inbox-history", ["focus": focus])
         case .todos: return with("todos", [:])
+        #if os(iOS)
+        case .todosCalendar: return with("todos-calendar", [:])
+        #endif
         case .knowledge(let kind): return with("knowledge", ["kind": kind])
         case .knowledgeEntry(let kind, let id): return with("knowledge-entry", ["kind": kind, "id": id])
         case .machines: return with("machines", [:])
         case .machine(let id): return with("machine", ["id": id])
+        case .machineTerminal(let id): return with("machine", ["id": id, "subview": "terminal"])
         case .settings(let tab, let item): return with("settings", ["tab": tab, "item": item])
         case .extensionPage(let ext, let ui, let state): return with("extension", ["extension": ext, "ui": ui, "state": state])
         }

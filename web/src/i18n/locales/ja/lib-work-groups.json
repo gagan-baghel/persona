@@ -13,10 +13,5 @@
   "actions_read": "{count} 個のファイルを読取",
   "actions_edit": "{count} 個のファイルを編集",
   "actions_run": "{count} 個のコマンドを実行",
-  "actions_search": "{count} 回検索",
-  "live_run": "{target} を実行中",
-  "live_edit": "{target} を編集中",
-  "live_read": "{target} を読み取り中",
-  "live_search": "{target} を検索中",
-  "live_agent": "{target} と連携中"
+  "actions_search": "{count} 回検索"
 }

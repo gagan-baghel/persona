@@ -595,3 +595,127 @@ describe("Antigravity thinking/effort variants and cross-engine qualifiers", () 
     expect(truncated?.blocks?.at(-1)?.other).toBe(true);
   });
 });
+
+// The user's own groups (lib/model-group-rules.ts), tried before the built-in series: a gateway's own names
+const ownNames: PanelProvider = {
+  id: "gw",
+  name: "Gateway",
+  engine: "claude",
+  models: [
+    "claude-opus-5-5",
+    "claude-opus-4-8",
+    "compat/deepseek-v4.1-flash",
+    "deepseek-v4",
+    "ds41-flash-x",
+    "gemini-3.5-flash-high",
+    "house-special",
+  ].map((id) => ({ id, name: id === "house-special" ? "House special" : id, efforts: [] })),
+};
+
+describe("the user's own groups", () => {
+  it("leave every model where the panel recognizes it when there are none", () => {
+    expect(draw(ownNames, { rules: [] })).toEqual(draw(ownNames));
+    expect(draw(ownNames)).toEqual([
+      "Claude: claude-opus-5-5^ (+1)",
+      "DeepSeek: compat/deepseek-v4.1-flash, deepseek-v4",
+      "Gemini: gemini-3.5-flash-high",
+      "-: ds41-flash-x, house-special",
+    ]);
+  });
+
+  it("a group named as a built-in series, in any case, adds the model to that series", () => {
+    expect(draw(ownNames, { rules: [{ match: "ds41*", group: "deepseek" }] })).toEqual([
+      "Claude: claude-opus-5-5^ (+1)",
+      "DeepSeek: compat/deepseek-v4.1-flash, deepseek-v4, ds41-flash-x",
+      "Gemini: gemini-3.5-flash-high",
+      "-: house-special",
+    ]);
+    // a rule naming the series a model is already recognized in changes nothing
+    expect(draw(ownNames, { rules: [{ match: "claude-*", group: "Claude" }] })).toEqual(draw(ownNames));
+  });
+
+  it("a group of the user's own takes what its rules match, by ID or name, the first rule winning, in first-mention order", () => {
+    const rules = [
+      { match: "*deepseek*", group: "Budget" },
+      { match: "ds41*", group: "Budget" },
+      { match: "*flash*", group: "Fast" },
+      { match: "house *", group: "Ours" },
+    ];
+    expect(draw(ownNames, { rules })).toEqual([
+      "Claude: claude-opus-5-5^ (+1)",
+      "Budget: compat/deepseek-v4.1-flash, deepseek-v4, ds41-flash-x",
+      "Fast: gemini-3.5-flash-high",
+      "Ours: house-special",
+    ]);
+    const blocks = familyBlocks(rowsOf(ownNames), opts({ rules }))!;
+    expect(blocks.map((b) => b.family?.key)).toEqual(["claude", "group:budget", "group:fast", "group:ours"]);
+    expect(blocks.some((b) => b.other)).toBe(false);
+  });
+
+  it("keeps a line's versions folding inside the group a rule makes, apart from the ones left behind", () => {
+    const rules = [{ match: "claude-opus-4*", group: "Older" }];
+    expect(draw(max, { rules, listed: () => max.models })).toEqual([
+      "-: default",
+      "Claude: fable^, opus^, sonnet^, haiku^ (+6)",
+      "Older: claude-opus-4-8^ (+2)",
+    ]);
+    // under a search the newest of each line comes from the provider's whole list, rules applied
+    const searched = familyBlocks(rowsOf(max).filter((r) => r.model.id.startsWith("claude-opus-4-")), opts({ fold: false, rules, listed: () => max.models }));
+    expect(searched?.map((b) => `${b.family?.label}: ${b.rows.map((r) => `${r.model.id}${r.latest ? "^" : ""}`).join(", ")}`)).toEqual([
+      "Older: claude-opus-4-8^, claude-opus-4-7, claude-opus-4-6",
+    ]);
+  });
+
+  it("reach the panel's sections", () => {
+    const groupRules = [{ match: "gpt-6*", group: "Six" }];
+    const s = section({ groupRules, view: { kind: "provider", provider: "codex" } }, "provider:codex");
+    expect(s?.blocks?.map((b) => b.family?.label)).toEqual(["Six", "GPT"]);
+  });
+
+  it("order a group's lines one way whatever they mix: Claude's tiers by capability, then the others by first mention", () => {
+    const mixed: PanelProvider = {
+      id: "mixed",
+      name: "Mixed",
+      engine: "claude",
+      models: ["claude-opus-5-5", "gpt-6.1-sol", "claude-fable-5-2", "house-special", "claude-sonnet-5", "deepseek-v4"].map((id) => ({ id, name: id, efforts: [] })),
+    };
+    // ranked and unranked lines in one group of the user's
+    expect(draw(mixed, { rules: [{ match: "claude-*", group: "Mine" }, { match: "gpt-*", group: "Mine" }] })).toEqual([
+      "Mine: claude-fable-5-2, claude-opus-5-5, claude-sonnet-5, gpt-6.1-sol",
+      "DeepSeek: deepseek-v4",
+      "-: house-special",
+    ]);
+    // a model the panel did not recognize, put under Claude: after Claude's tiers
+    expect(draw(mixed, { rules: [{ match: "house-*", group: "claude" }] })).toEqual([
+      "Claude: claude-fable-5-2, claude-opus-5-5, claude-sonnet-5, house-special",
+      "GPT: gpt-6.1-sol",
+      "DeepSeek: deepseek-v4",
+    ]);
+  });
+
+  it("match an alias by the model it resolves to", () => {
+    expect(draw(gateway, { rules: [{ match: "claude-opus*", group: "Opus" }] })).toEqual([
+      "-: default",
+      "Gemini: gemini-3.8-flash^, gemini-3.8-pro (+1)",
+      "GLM: glm-5.3",
+      "GPT: gpt-6.1-sol^ (+1)",
+      "Opus: opus^ (+1)",
+      "DeepSeek: deepseek-v4",
+      "-: unknown-edge-model, vendor/model-x",
+    ]);
+  });
+
+  it("keep a model listed once per thinking level in one group, whichever level its row stands for", () => {
+    const level = (effort: string): PanelModel => ({ id: `gemini-4-neon-${effort}`, name: `Gemini 4 Neon (${effort})`, efforts: ["low", "high"], defaultEffort: effort });
+    const agy: PanelProvider = { id: "agy", name: "agy", engine: "agy", models: [level("low"), level("high"), { id: "glm-5.3-high", name: "GLM 5.3 High", efforts: [] }] };
+    const groupRules = [{ match: "*-high", group: "High" }, { match: "gemini-4-neon", group: "Neon" }];
+    const blocks = (model: string, query = "") =>
+      panelSections({ ...input({ providers: [agy], groupRules, query }), state: { current: { provider: "agy", model }, recommended: [] }, view: { kind: "provider", provider: "agy" } })
+        .find((s) => s.key === "provider:agy")
+        ?.blocks?.map((b) => `${b.family?.label ?? "-"}: ${b.rows.map((r) => r.model.id).join(", ")}`);
+    expect(blocks("gemini-4-neon-low")).toEqual(["Neon: gemini-4-neon-low", "High: glm-5.3-high"]);
+    expect(blocks("gemini-4-neon-high")).toEqual(["Neon: gemini-4-neon-high", "High: glm-5.3-high"]);
+    // a search that finds one level alone: by the base the whole list folds it under, so in the same group
+    expect(blocks("gemini-4-neon-low", "high")).toEqual(["Neon: gemini-4-neon-high", "High: glm-5.3-high"]);
+  });
+});

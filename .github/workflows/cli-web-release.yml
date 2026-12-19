@@ -1,0 +1,216 @@
+name: cli-web-release
+
+# Independent per-platform CLI/Web release entry point (owner directive 2026-12-04):
+# build and verify the complete personad / persona-node / persona-link /
+# persona-iphone-bridge archives for linux/darwin/windows (amd64+arm64) with the web
+# client embedded, plus VERSION / SHA256SUMS / latest.json / install.sh, from any
+# chosen main commit. This is the exact build path of the release-pr `cli-web` job
+# (scripts/release/publish.sh with the public config, NO_DEPLOY=1); it does not deploy
+# the hub update site or create the GitHub Release. A native windows-latest job runs
+# the same Windows CLI verification as the coupled release-PR Windows job.
+#
+# The Authenticode-signed Electron desktop installer is NOT built here: it remains
+# blocked on the WIN_CSC_LINK / WIN_CSC_KEY_PASSWORD / PERSONA_DESKTOP_APP_ID secrets
+# decision tracked in #14422.
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "Git ref (branch/tag/SHA) to build the CLI/Web release from"
+        required: true
+        default: "main"
+      version:
+        description: "Release version stamped into the manifest (e.g. 0.10.1)"
+        required: true
+        default: "0.10.1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cli-web-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  cli-web-build:
+    name: Build and verify CLI and Web archives
+    runs-on: macos-latest
+    timeout-minutes: 180
+    outputs:
+      build: ${{ steps.build.outputs.build }}
+    steps:
+      - name: Authorize the CLI/Web release build
+        env:
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          if [[ "$ACTOR" != "chyroc" || "$TRIGGERING_ACTOR" != "chyroc" ]]; then
+            echo "Only chyroc can trigger an independent CLI/Web release." >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Prepare the public GitHub update source without a personal config
+        run: |
+          set -euo pipefail
+          printf 'PERSONA_CONFIG=%s\n' "$(python3 scripts/operations/ci_release_config.py public --directory "$RUNNER_TEMP/persona-public")" >> "$GITHUB_ENV"
+
+      - name: Resolve the 12-digit UTC build number
+        id: build
+        run: |
+          set -euo pipefail
+          BUILD="$(date -u +%Y%m%d%H%M)"
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+          echo "CLI/Web release version=${{ inputs.version }} build=$BUILD source=$(git rev-parse HEAD)"
+
+      - name: Verify the complete CLI/Web build from the exact source
+        env:
+          VERSION: ${{ inputs.version }}
+          NO_DEPLOY: '1'
+          # The channel follows the version line: a 0.10.1-beta.N input is the beta
+          # feed (manifest channel=beta, required by update.Manifest.ValidateChannel),
+          # while a plain 0.10.1 stays the stable release channel. Mirrors release.yml's
+          # tag-name inference for the coupled tag pipeline (#24295).
+          RELEASE_CHANNEL: ${{ contains(inputs.version, '-beta.') && 'beta' || 'release' }}
+          RUSTUP_TOOLCHAIN: '1.98.0'
+          PERSONA_RELEASE_BUILD: ${{ steps.build.outputs.build }}
+          # The hosted TypeScript project needs more than Node's default 2 GB; keep the first-screen budget unchanged.
+          # 8192 MB after the December typed-web wave outgrew 4096: beta.2 run 47659820187 died in `tsc -b` at the
+          # 4 GB ceiling (exit 134), reproduced locally with Node v24.22.3 (#24594).
+          NODE_OPTIONS: '--max-old-space-size=8192'
+        run: scripts/release/publish.sh
+
+      - name: Bind the verified downloads and evidence under release/
+        run: |
+          set -euo pipefail
+          # Everything the downstream Windows job downloads lives under one release/
+          # root, matching the coupled release-pr cli-web artifact layout: upload-artifact
+          # then stores paths relative to release/, and downloading into path: release
+          # restores release/downloads/... exactly. A sibling release-evidence/ directory
+          # would change the common upload root to the workspace and nest the files one
+          # level too deep for the Windows job's relative paths.
+          mkdir -p release/downloads release/evidence
+          for path in build-publish/bin/*.gz build-publish/bin/VERSION build-publish/bin/SHA256SUMS build-publish/bin/latest.json build-publish/install.sh; do
+            test -f "$path"
+            cp "$path" "release/downloads/${path##*/}"
+          done
+          cp build-publish/bin/latest.json release/evidence/cli-web-latest.json
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          manifest = json.loads(Path('release/downloads/latest.json').read_text())
+          evidence = {
+              'platform': 'cli-web',
+              'version': os.environ['RELEASE_VERSION'],
+              'build': manifest.get('build'),
+              'commit': manifest.get('commit'),
+              'channel': manifest.get('channel'),
+              'manifest': 'latest.json',
+              'archives': sorted(p.name for p in Path('release/downloads').glob('*.gz')),
+          }
+          Path('release/evidence/cli-web-release.json').write_text(json.dumps(evidence, indent=2) + '\n')
+          print(json.dumps(evidence, indent=2)[:2000])
+          assert evidence['version'] == os.environ['RELEASE_VERSION']
+          # The stamped channel must match the version line: beta prereleases carry
+          # channel=beta (and a -beta. version), stable builds carry release/empty.
+          expected_channel = 'beta' if '-beta.' in os.environ['RELEASE_VERSION'] else 'release'
+          assert (manifest.get('channel') or 'release') == expected_channel, (manifest.get('channel'), expected_channel)
+          if expected_channel == 'beta':
+              assert '-beta.' in manifest['version'], manifest['version']
+          print('manifest channel contract OK:', expected_channel)
+          # The manifest lists every built node/connector archive; require the core
+          # personad matrix and the connector to be present rather than an exact count
+          # (the platform matrix grows with new targets).
+          names = evidence['archives']
+          for required in ('personad-linux-amd64.gz', 'personad-darwin-arm64.gz',
+                           'personad-windows-amd64.exe.gz', 'persona-link-linux-amd64.gz'):
+              assert required in names, (required, names)
+          print('required archives present:', required)
+          PY
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-web-release-${{ inputs.version }}-${{ github.run_id }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 30
+
+  windows-cli-verify:
+    name: Run every Windows CLI on its matching native architecture
+    needs: cli-web-build
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Authorize the Windows CLI verification
+        env:
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          if ("$env:ACTOR" -ne "chyroc" -or "$env:TRIGGERING_ACTOR" -ne "chyroc") {
+            Write-Error "Only chyroc can trigger an independent CLI/Web release."
+            exit 1
+          }
+        shell: pwsh
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cli-web-release-${{ inputs.version }}-${{ github.run_id }}
+          path: release
+
+      - name: Run every Windows CLI on its matching native architecture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $downloads = 'release/downloads'
+          python -B scripts/operations/windows_release.py --archive "$downloads/persona-link-windows-amd64.exe.gz" --version "${{ inputs.version }}" --build "${{ needs.cli-web-build.outputs.build }}"
+          python -B scripts/operations/windows_release.py --archive "$downloads/personad-windows-amd64.exe.gz" --version "${{ inputs.version }}" --build "${{ needs.cli-web-build.outputs.build }}"
+          python -B scripts/operations/windows_release.py --archive "$downloads/persona-node-windows-amd64.exe.gz" --version "${{ inputs.version }}" --build "${{ needs.cli-web-build.outputs.build }}"
+
+      - name: Verify the combined receipt and native Windows reports
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $assets = @()
+          foreach ($path in Get-ChildItem release/downloads -File) {
+            $assets += @{path=$path.FullName; name=$path.Name; sha256=(Get-FileHash $path.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+          }
+          # windows_release.py already writes each verification JSON beside its executable. Do not add it a second time.
+          # This windows-latest runner proves amd64 only. ARM64 remains an explicit prerequisite, not a fabricated pass.
+          $architecture = if ($env:PROCESSOR_ARCHITECTURE -eq 'AMD64') { 'amd64' } elseif ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { throw 'Unsupported native Windows architecture' }
+          @{commit='${{ github.sha }}'; assets=$assets} | ConvertTo-Json -Depth 5 | Set-Content release/receipt.json -NoNewline
+          python -B -c "import sys; sys.path.insert(0, 'scripts/operations'); from windows_release import check_windows_artifacts; import json; data=json.load(open('release/receipt.json')); check_windows_artifacts(data['assets'], '${{ inputs.version }}', '$architecture')"
+          Write-Host "Windows CLI native verification passed for $architecture"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cli-web-windows-verify-${{ inputs.version }}-${{ github.run_id }}
+          path: |
+            release/receipt.json
+            release/downloads/*.json
+          if-no-files-found: error
+          retention-days: 30

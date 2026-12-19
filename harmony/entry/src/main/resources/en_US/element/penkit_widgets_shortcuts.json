@@ -1,0 +1,164 @@
+{
+  "string": [
+    {
+      "name": "penkit_tool_eraser",
+      "value": "Eraser"
+    },
+    {
+      "name": "penkit_smart_shapes",
+      "value": "Smart Shapes"
+    },
+    {
+      "name": "penkit_palm_rejection",
+      "value": "Stylus Only"
+    },
+    {
+      "name": "penkit_stylus_active",
+      "value": "M-Pencil"
+    },
+    {
+      "name": "penkit_shape_snapped_line",
+      "value": "Snapped to line"
+    },
+    {
+      "name": "penkit_shape_snapped_rect",
+      "value": "Snapped to rectangle"
+    },
+    {
+      "name": "penkit_shape_snapped_ellipse",
+      "value": "Snapped to circle"
+    },
+    {
+      "name": "penkit_shape_snapped_arrow",
+      "value": "Snapped to arrow"
+    },
+    {
+      "name": "penkit_switched_eraser",
+      "value": "Switched to Eraser"
+    },
+    {
+      "name": "penkit_switched_pen",
+      "value": "Switched to Pen"
+    },
+    {
+      "name": "penkit_palm_ignored",
+      "value": "Palm rejected"
+    },
+    {
+      "name": "widget_todos_display_name",
+      "value": "Persona Todos"
+    },
+    {
+      "name": "widget_todos_description",
+      "value": "Check off urgent and today todos directly from your home screen."
+    },
+    {
+      "name": "widget_todos_title",
+      "value": "Todos"
+    },
+    {
+      "name": "widget_todos_empty",
+      "value": "All todos complete"
+    },
+    {
+      "name": "widget_todos_pending_sync",
+      "value": "syncing"
+    },
+    {
+      "name": "widget_todos_toggle_a11y",
+      "value": "Toggle todo completion"
+    },
+    {
+      "name": "widget_todos_urgent_badge",
+      "value": "Urgent"
+    },
+    {
+      "name": "widget_todos_today_badge",
+      "value": "Today"
+    },
+    {
+      "name": "widget_agents_display_name",
+      "value": "Agents Pulse"
+    },
+    {
+      "name": "widget_agents_description",
+      "value": "Monitor Needs-You, Working, and Idle agents with one-tap chat launch."
+    },
+    {
+      "name": "widget_agents_title",
+      "value": "Agents Pulse"
+    },
+    {
+      "name": "widget_agents_idle",
+      "value": "Idle"
+    },
+    {
+      "name": "widget_agents_no_active",
+      "value": "No active agents"
+    },
+    {
+      "name": "widget_usage_display_name",
+      "value": "Usage & Computers"
+    },
+    {
+      "name": "widget_usage_description",
+      "value": "Track today's token usage and online computers at a glance."
+    },
+    {
+      "name": "widget_usage_title",
+      "value": "Usage & Computers"
+    },
+    {
+      "name": "widget_usage_computers",
+      "value": "Online"
+    },
+    {
+      "name": "widget_usage_no_computers",
+      "value": "No computers online"
+    },
+    {
+      "name": "widget_quick_record_display_name",
+      "value": "Quick Capture"
+    },
+    {
+      "name": "widget_quick_record_description",
+      "value": "Launch meeting recording, quick dictation, or Persona chat in one tap."
+    },
+    {
+      "name": "widget_quick_record_title",
+      "value": "Quick Actions"
+    },
+    {
+      "name": "widget_quick_record_meeting",
+      "value": "Record"
+    },
+    {
+      "name": "widget_quick_record_dictate",
+      "value": "Dictate"
+    },
+    {
+      "name": "widget_quick_record_chat",
+      "value": "Chat"
+    },
+    {
+      "name": "work_scheduler_ability_desc",
+      "value": "Refreshes desktop widget snapshots and flags pending writes for reconciliation."
+    },
+    {
+      "name": "shortcut_home_new_chat",
+      "value": "New Chat"
+    },
+    {
+      "name": "shortcut_home_open_todos",
+      "value": "Todos"
+    },
+    {
+      "name": "shortcut_home_recent_1",
+      "value": "Recent Chat"
+    },
+    {
+      "name": "shortcut_home_recent_2",
+      "value": "Previous Chat"
+    }
+  ]
+}

@@ -6,8 +6,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func openAgentNoteFile(dir *os.Root) (*os.File, error) {
-	return dir.Open(agentNoteFile)
+func openAgentNoteFile(dir *os.Root, name string) (*os.File, error) {
+	return dir.Open(name)
 }
 
 func singleAgentNoteLink(file *os.File, _ os.FileInfo) bool {

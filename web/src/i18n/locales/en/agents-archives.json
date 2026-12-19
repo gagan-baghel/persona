@@ -19,7 +19,7 @@
   "load_failed": "Couldn't load archived sessions",
   "retry": "Try again",
   "unsupported_title": "Archives aren't available",
-  "unsupported_body": "Update the hub and its assistants to archive sessions.",
+  "unsupported_body": "Update the Persona server and its assistants to archive sessions.",
   "client_web": "Web",
   "client_ios": "iOS",
   "client_macos": "Mac",

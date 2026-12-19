@@ -23,7 +23,7 @@
   "bound_identity": "授权发送身份",
   "request": "申请单次审批",
   "pending": "正在等待你处理审批卡片。批准前不会更改任何设置。",
-  "saved": "已从服务端同步批准后的设置。",
+  "saved": "已从 Persona 服务器同步批准后的设置。",
   "declined": "未批准，设置未更改。",
   "failed": "未能确认当前设置，请刷新后重试。",
   "failed_or_unknown": "发送失败或结果未知",
@@ -32,5 +32,7 @@
   "authorized_send": "长期授权自动发送",
   "delivery_pending": "尚未核实投递结果",
   "revocation": "后续自动发送",
-  "revoke_only": "可随时撤销授权，但已发出的消息不会被撤回。"
+  "revoke_only": "可随时撤销授权，但已发出的消息不会被撤回。",
+  "agent_communication": "Agent 代我沟通",
+  "agent_communication_hint": "允许 Agent 在主对话授权的范围内代你沟通。默认关闭，更改需要在手机上确认一次。"
 }

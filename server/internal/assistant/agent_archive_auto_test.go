@@ -1,105 +1,18 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
 	"context"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
-
-// Archiving closed sessions by themselves (agent_archive_auto.go).
-
-func TestAutoArchivable(t *testing.T) {
-	now := time.Now()
-	idle := 3 * 24 * time.Hour
-	old := now.Add(-4 * 24 * time.Hour)
-	wake := now.Add(time.Hour)
-	type link struct {
-		open, filed, onTodo, reviewer bool
-		lastDone                      time.Time
-	}
-	none := link{}
-	doneLong := link{onTodo: true, lastDone: old}
-	cases := []struct {
-		name string
-		edit func(*proto.Session)
-		link link
-		idle time.Duration
-		want bool
-	}{
-		{"closed, idle, on no to-do", func(*proto.Session) {}, none, idle, true},
-		{"closed, idle, its to-dos done", func(*proto.Session) {}, doneLong, idle, true},
-		{"unread result", func(s *proto.Session) { s.State = proto.StateUnread }, doneLong, idle, true},
-		{"asks something, its to-dos done", func(s *proto.Session) { s.AwaitsReply = true }, doneLong, idle, true},
-		{"work done", func(s *proto.Session) { s.Work = &proto.WorkState{Phase: proto.WorkDone} }, none, idle, true},
-		// The shapes closed sessions have in a real list: no host and no pane, whatever the status says.
-		{"hostless, offline / offline", func(s *proto.Session) { s.Status, s.State = proto.StatusOffline, proto.StateOffline }, doneLong, idle, true},
-		{"hostless, interrupted / unknown (cut off by a node restart)", func(s *proto.Session) { s.Status, s.State = proto.StatusInterrupted, proto.StateUnknown }, doneLong, idle, true},
-		{"hostless, idle / idle", func(s *proto.Session) { s.Status, s.State = proto.StatusIdle, proto.StateIdle }, doneLong, idle, true},
-		{"hostless, unknown / unknown", func(s *proto.Session) { s.Status, s.State = proto.StatusUnknown, proto.StateUnknown }, doneLong, idle, true},
-		{"hostless, interrupted, on no to-do", func(s *proto.Session) { s.Status, s.State = proto.StatusInterrupted, proto.StateUnknown }, none, idle, true},
-
-		{"switched off", func(*proto.Session) {}, none, 0, false},
-		{"active two days ago", func(s *proto.Session) { s.UpdatedAt = now.Add(-2 * 24 * time.Hour) }, none, idle, false},
-		{"its to-do done two days ago", func(*proto.Session) {}, link{onTodo: true, lastDone: now.Add(-2 * 24 * time.Hour)}, idle, false},
-		{"restored by the user yesterday", func(s *proto.Session) { s.ArchiveChangedAt = archiveChangedAt(now.Add(-24 * time.Hour)) }, none, idle, false},
-		{"no last step known", func(s *proto.Session) { s.UpdatedAt = time.Time{} }, none, idle, false},
-		{"archived already", func(s *proto.Session) { s.Archived = true }, none, idle, false},
-		{"linked to an open to-do", func(*proto.Session) {}, link{open: true, onTodo: true}, idle, false},
-		{"linked to an open to-do and a done one", func(*proto.Session) {}, link{open: true, onTodo: true, lastDone: old}, idle, false},
-		{"filed under a current direction", func(*proto.Session) {}, link{filed: true}, idle, false},
-		{"filed under a current direction, its to-dos done", func(*proto.Session) {}, link{filed: true, onTodo: true, lastDone: old}, idle, false},
-		{"assistant conversation", func(s *proto.Session) { s.Assistant = true }, none, idle, false},
-		{"a review's reviewer", func(*proto.Session) {}, link{reviewer: true, onTodo: true, lastDone: old}, idle, false},
-		{"a subagent's row", func(s *proto.Session) { s.IsSubagent = true }, none, idle, false},
-		{"another tool's session", func(s *proto.Session) { s.SourceKind = "codex_app_server" }, none, idle, false},
-		{"the Claude desktop app's session, quiet in its sidebar", func(s *proto.Session) {
-			s.Agent, s.AgentSurface, s.Status, s.State = "claude", transcript.SurfaceDesktop, proto.StatusOffline, proto.StateOffline
-		}, doneLong, idle, false},
-		{"a command-line session", func(s *proto.Session) { s.Agent, s.AgentSurface = "claude", transcript.SurfaceCLI }, none, idle, true},
-		{"still open in a tab", func(s *proto.Session) { s.Status, s.PaneID = proto.StatusIdle, "w1:p1" }, none, idle, false},
-		{"a tab without a status", func(s *proto.Session) { s.PaneID = "w1:p1" }, none, idle, false},
-		{"working", func(s *proto.Session) { s.Status, s.State = proto.StatusWorking, proto.StateWorking }, none, idle, false},
-		{"working by its state", func(s *proto.Session) { s.State = proto.StateWorking }, none, idle, false},
-		{"working in the background", func(s *proto.Session) { s.BackgroundWorking = true }, none, idle, false},
-		{"state unknown in a pane", func(s *proto.Session) { s.Status, s.State, s.PaneID = proto.StatusUnknown, proto.StateUnknown, "w1:p1" }, none, idle, false},
-		{"state unknown in a host", func(s *proto.Session) { s.Status, s.State, s.Host = proto.StatusUnknown, proto.StateUnknown, "herdr" }, none, idle, false},
-		{"idle in a host without a pane", func(s *proto.Session) { s.Status, s.State, s.Host = proto.StatusIdle, proto.StateIdle, "paseo" }, none, idle, false},
-		{"hostless, interrupted, a card waits", func(s *proto.Session) {
-			s.Status, s.State, s.PendingInteractions = proto.StatusInterrupted, proto.StateNeedsYou, 1
-		}, doneLong, idle, false},
-		{"hostless, interrupted, linked to an open to-do", func(s *proto.Session) { s.Status, s.State = proto.StatusInterrupted, proto.StateUnknown },
-			link{open: true, onTodo: true}, idle, false},
-		{"hostless, blocked", func(s *proto.Session) { s.Status = proto.StatusBlocked }, none, idle, false},
-		{"another tool's, idle without a pane", func(s *proto.Session) {
-			s.SourceKind, s.Status, s.State = "codex_app_server", proto.StatusIdle, proto.StateIdle
-		}, none, idle, false},
-		{"starting", func(s *proto.Session) { s.Starting = true }, none, idle, false},
-		{"a card waits", func(s *proto.Session) { s.PendingInteractions = 1 }, doneLong, idle, false},
-		{"needs you", func(s *proto.Session) { s.State = proto.StateNeedsYou }, doneLong, idle, false},
-		{"queued input", func(s *proto.Session) { s.Queued = []string{"next"} }, doneLong, idle, false},
-		{"background shell", func(s *proto.Session) { s.Background = []proto.BackgroundTask{{}} }, none, idle, false},
-		{"subagent running", func(s *proto.Session) { s.Subagents = []proto.Subagent{{Running: true}} }, none, idle, false},
-		{"workflow running", func(s *proto.Session) { s.Workflows = []proto.Workflow{{TaskID: "w", Running: true}} }, none, idle, false},
-		{"loop", func(s *proto.Session) { s.Loop = &proto.LoopInfo{} }, none, idle, false},
-		{"serving a port", func(s *proto.Session) { s.Ports = []proto.Port{{}} }, none, idle, false},
-		{"a wake is due", func(s *proto.Session) { s.Work = &proto.WorkState{Phase: proto.WorkDone, WakeAt: &wake} }, doneLong, idle, false},
-		{"waits on the user's decision", func(s *proto.Session) { s.Work = &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser} }, doneLong, idle, false},
-		{"waits for CI", func(s *proto.Session) { s.Work = &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal} }, doneLong, idle, false},
-		{"asks something, on no to-do", func(s *proto.Session) { s.AwaitsReply = true }, none, idle, false},
-	}
-	for _, c := range cases {
-		s := closedAgent(old)
-		s.LastText = "done"
-		c.edit(&s)
-		if got := autoArchivable(s, now, c.idle, c.link.open, c.link.filed, c.link.onTodo, c.link.reviewer, c.link.lastDone); got != c.want {
-			t.Errorf("%s: autoArchivable = %v, want %v", c.name, got, c.want)
-		}
-	}
-}
 
 func TestArchiveClosedAfterSetting(t *testing.T) {
 	ctx := context.Background()
@@ -222,5 +135,104 @@ func TestClosedSessionArchivesItself(t *testing.T) {
 	}
 	if n := ft.s.archiveClosedSessions(ctx, time.Now().Add(2*time.Second)); n != 0 {
 		t.Fatalf("archived %d right after it was restored", n)
+	}
+}
+
+// The automatic archive of a Codex thread (here the App's, #25286) or a runtime session is Persona's alone: the tool is
+// asked nothing when the pass archives it, when a list comes in, nor when new activity or the user restores it. The
+// user's own archive still reaches the tool (#25036).
+func TestAutoArchiveLeavesOtherToolsAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		ft := newFleetTest(t)
+		ft.f.mu.Lock()
+		ft.f.sessions["mac"] = nil // the fake hub reaches mac's node
+		ft.f.mu.Unlock()
+		if err := ft.s.ensureTodosLoaded(ctx); err != nil {
+			t.Fatal(err)
+		}
+		nn := playNativeNode(ft, "mac")
+		old := time.Now().Add(-5 * 24 * time.Hour).UTC()
+		list := []proto.Session{
+			{MachineID: "mac", SessionID: "codex-thread", Agent: "codex", SourceKind: "codex_history", Title: "codex",
+				AgentSurface: transcript.SurfaceDesktop, Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: old},
+			{MachineID: "mac", SessionID: "agy-1", Agent: "agy", SourceKind: proto.SourceRuntime, Title: "agy",
+				Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: old},
+		}
+		ft.d.setSessions("mac", slices.Clone(list))
+		// Archived and restored by hand once: Codex followed both, and its record says restored.
+		archiveNative(t, ft.s, "codex-thread", true)
+		archiveNative(t, ft.s, "codex-thread", false)
+		asked := nn.calls()
+		if len(asked) != 2 {
+			t.Fatalf("the user's archive and restore: %v", asked)
+		}
+		later := time.Now().Add(4 * 24 * time.Hour) // past the restore's own idle time
+		if n := ft.s.archiveClosedSessions(ctx, later); n != 2 {
+			t.Fatalf("archived %d sessions, want 2", n)
+		}
+		nativeArchiveList(ft, list...) // Persona has it archived and Codex not: that stays so
+		if c := nn.calls(); len(c) != len(asked) {
+			t.Fatalf("the automatic archive asked the tools: %v", c[len(asked):])
+		}
+		// New activity restores it, and the tool is not asked to restore what it never archived.
+		list[0].UpdatedAt = time.Now().UTC().Add(time.Second)
+		nativeArchiveList(ft, list...)
+		if archivedIDs(t, ft.s)["codex-thread"] {
+			t.Fatal("new activity did not restore the archive")
+		}
+		if c := nn.calls(); len(c) != len(asked) {
+			t.Fatalf("restoring the automatic archive asked the tool: %v", c[len(asked):])
+		}
+		// Nor when the user restores one by hand.
+		archiveNative(t, ft.s, "agy-1", false)
+		synctest.Wait()
+		if c := nn.calls(); len(c) != len(asked) {
+			t.Fatalf("restoring an automatic archive by hand asked the tool: %v", c[len(asked):])
+		}
+		// The user's archive is an ordinary one: Codex follows it.
+		archiveNative(t, ft.s, "codex-thread", true)
+		if c := nn.calls(); len(c) != len(asked)+1 || c[len(asked)] != deviceSessionArchive+" codex-thread" {
+			t.Fatalf("the user's archive: %v", c)
+		}
+	})
+}
+
+// A finished task's automatic close is an automatic archive too: closing the agent does not ask its tool to archive
+// it, whether the close went through or its metadata write failed (#25036).
+func TestAutomaticArchiveCloseLeavesTheToolAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ft, rows := archiveTestService(t)
+		nn := playNativeNode(ft, "mac")
+		actx := withArchiveSource(t.Context(), &proto.ArchiveSource{Kind: proto.ArchiveSourceAutoClosed,
+			Action: proto.ArchiveActionAutoClosed, Tool: "auto_close"})
+		row := rows[1] // the Codex session
+		at, err := ft.s.noteAgentArchiveAt(actx, row, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row.ArchiveChangedAt = &at
+		if _, err := ft.s.noteAgentArchiveClosed(t.Context(), row, time.Now(), true); err != nil {
+			t.Fatal(err)
+		}
+		ft.s.retryNativeArchiveClosed(t.Context(), row)
+		synctest.Wait()
+		if c := nn.calls(); len(c) != 0 {
+			t.Fatalf("the automatic close asked the tool: %v", c)
+		}
+	})
+}
+
+// An agy conversation an open to-do or a filing names by its pane's row is known by that id as an alias: the pass
+// reads the links of every id the row has (agyaliases.go).
+func TestAutoArchiveReadsTheRowsAliases(t *testing.T) {
+	row := proto.Session{MachineID: "mac", SessionID: "agy-conversation", Agent: "agy", SourceKind: proto.SourceRuntime}
+	row.SetAliases([]string{"agy-ws-pane"})
+	done := time.Now().Add(-time.Hour)
+	l := archiveread.SessionLinks{Open: map[[2]string]bool{{"mac", "agy-ws-pane"}: true}, Done: map[[2]string]time.Time{{"mac", "agy-ws-pane"}: done},
+		Reviewers: map[[2]string]bool{}}
+	open, filed, onTodo, _, lastDone := l.Row("mac", "mac", row, map[[2]string]bool{{"mac", "agy-ws-pane"}: true})
+	if !open || !filed || !onTodo || !lastDone.Equal(done) {
+		t.Fatalf("links through the alias: open %v filed %v on a to-do %v done %v", open, filed, onTodo, lastDone)
 	}
 }

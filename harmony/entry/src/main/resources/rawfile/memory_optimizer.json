@@ -1,0 +1,7 @@
+{
+  "evictFilePages": [
+    "libpersona_core_ohos.so",
+    "libpersona_ssh.so",
+    "libpersona_ssh_core.so"
+  ]
+}

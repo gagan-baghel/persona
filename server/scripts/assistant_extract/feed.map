@@ -1,0 +1,72 @@
+# The feed component's mappings (internal/assistant/feed, #7891): a conversation feed's pages (the window a read
+# covers, the cursor, and the cards from before it that still ask something of the owner) and what an extension's
+# token is shown of the feed and of the assistant's conversations (the conversations, a feed it may read, its items,
+# their plans and digests, the task cards worked out from them). Replay it from server/ on the commit before the move,
+# after the preparation commit (put the root's side of the feed's scope and pages in feed_wire.go):
+#   go run ./scripts/assistant_extract -tests -export-members -set feed_scope.go,feed_pagination.go \
+#     -field zzfeed -to internal/assistant/feed \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/feed.map rewrite
+# Then the hand edits, which the move's commit lists: the component holds no state, so the Service gains no field and
+# feed_wire.go's feedOf(s), a function rather than a Service method so the move adds no method, makes the component
+# on each use; s.zzfeed.X becomes feedOf(s).X, and feed.ExtensionFeed(s, ...) becomes feed.ExtensionFeed(feedOf(s),
+# ...); logicalhistory_wire.go comes back from the commit before the move (its adapter calls the root's
+# feedHiddenFromExtension); the generated zzfeed_wire.go folds into feed_wire.go, whose adapter
+# answers the narrow Host methods itself (the preparation's root methods feedMachineAllowed, feedTodosHidden,
+# feedSessionTodos, feedLaterTodos, feedRoutineSessions, feedKept and feedTodoOpen go); feed/host.go (the package doc,
+# the layer, the Host over platform.Base with each method's doc, New); feed/shared.go (the copies below); tasks.go
+# (#19908's lane), profile.go (Settings v2) and feed_scope_test.go come back from the commit before the move and keep
+# the root's names, which feed_wire.go forwards (feedHiddenFromExtension, extensionViewConversations, openFeed,
+# extensionViewHidden, and the aliases extBriefBody and extBriefAcceptRow); feed/host_test.go and feed/feed_test.go,
+# on the platform's fake base; the comments that name a moved name; and OpenFeed's receiver, which the codemod names
+# c, is s like the component's other methods', whose c is a cursor or a session.
+#
+# What stays in the root, and why: what tasks.go's feed route reads besides the component (the 404 an extension's
+# token gets, the clear window's type, context key and method, whose fields the route reads), and the feed as the
+# apps read it (shownFeed: a task's notice and plan snapshot worked out, the message cards settled and filed, the
+# archived cards left out), which is #19908's presentation and logical history's archive; the narrow reads of the
+# to-dos, the later asks, the routines and the feed kept without a database, in the adapter; and the integration
+# tests, which read the feed through the whole Service (feed_scope_test.go, feed_pagination_test.go,
+# feed_plans_test.go, conversation_branches_test.go, start_defaults_test.go). The debt: the root's forwarders above;
+# ExtBriefBody and ExtBriefAcceptRow, exported only because feed_scope_test.go builds and reads a brief's body; and
+# the comment on tasks.go's feed route (#19908's file) that still names feed_scope.go, which should name feed_wire.go.
+
+# The Service members the component reaches through its Host, under the names it gives them.
+host feedMachineAllowed MachineAllowed
+host feedTodosHidden TodosHidden
+host feedSessionTodos SessionTodos
+host feedLaterTodos LaterTodos
+host feedRoutineSessions RoutineSessions
+host feedKept KeptFeed
+host feedTodoOpen TodoOpen
+host shownFeed Shown
+
+# Root objects: the component's own copies of the feed's kinds, its page size and the root helpers it reads
+# (shared.go, each naming the root file it copies).
+ident feedTask feedTask
+ident feedReceipt feedReceipt
+ident feedRouted feedRouted
+ident feedReport feedReport
+ident feedReview feedReview
+ident feedStartRemedy feedStartRemedy
+ident feedNotice feedNotice
+ident feedMessage feedMessage
+ident feedPlan feedPlan
+ident feedToday feedToday
+ident feedInboxSuggestion feedInboxSuggestion
+ident feedPage feedPage
+ident routineContributionNoticePrefix routineContributionNoticePrefix
+ident interactionRecorder interactionRecorder
+ident parseLeaderRef parseLeaderRef
+ident runSpace runSpace
+ident cardSentAt cardSentAt
+ident cardChangedAt cardChangedAt
+
+# What the rest of the package uses of the set, under the component's names.
+export extensionFeedOf ExtensionFeed
+export feedWindowPage Page
+export openFeed OpenFeed
+export feedHiddenFromExtension HiddenFromExtension
+export extensionViewConversations ExtensionViewConversations
+export extensionViewHidden ExtensionViewHidden
+export extBriefBody ExtBriefBody
+export extBriefAcceptRow ExtBriefAcceptRow

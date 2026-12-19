@@ -44,6 +44,13 @@ describe("notify_user cards", () => {
     expect(notifyUserCard(notificationStep("notify_user", input))?.body).toBe(body);
   });
 
+  it.each(["persona_call", "mcp__persona__persona_tool_call"])("estimates and renders a notification dispatched by %s", (wrapper) => {
+    const args = { title: "Release ready", body: "All checks passed." };
+    const step = notificationStep(wrapper, { name: "notify_user", arguments: args });
+    expect(estimateTurnToolViews([step])).toBe(1);
+    expect(notifyUserCard(step)).toEqual(args);
+  });
+
   it("does not turn failed, running, empty, unrelated, or other-server calls into notifications", () => {
     const steps = [
       notificationStep("notify_user", { title: "Failed", body: "Do not show as a success" }, "error"),
@@ -53,7 +60,7 @@ describe("notify_user cards", () => {
       notificationStep("notify_user", { title: "  ", body: "\n" }),
     ];
     expect(notifyUserCards(steps)).toEqual([]);
-    // Every notify_user suffix may mount the lazy view; exact receipt, server and payload checks still draw no card.
-    expect(estimateTurnToolViews(steps)).toBe(4);
+    // The empty successful Persona call is a candidate. Payload checks in the lazy renderer draw no card for it.
+    expect(estimateTurnToolViews(steps)).toBe(1);
   });
 });

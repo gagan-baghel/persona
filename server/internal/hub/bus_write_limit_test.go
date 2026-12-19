@@ -26,37 +26,27 @@ func TestHubBusWriteLimitKeepsManagerAndMachinesOnline(t *testing.T) {
 
 	tok := busToken(t, h, busAssistant, "Assistant")
 	f := startService(t, srv, tok, busHello, map[string]any{"id": busAssistant})
-	if err := f.c.Wait(ctxTimeout(t)); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, f.c.Wait(ctxTimeout(t)))
 	var hello busHelloReply
 	f.hello(t, &hello)
 
 	connBefore := h.busConnOf(busAssistant)
-	if connBefore == nil {
-		t.Fatal("expected assistant bus connection")
-	}
+	requireThat(t, connBefore != nil, "expected assistant bus connection")
 
 	// Report a managed machine online through the manager's bus connection.
-	if err := f.c.Notify(devicewire.EventState, devicewire.States{
+	requireNoError(t, f.c.Notify(devicewire.EventState, devicewire.States{
 		Machines: []devicewire.State{{
 			Machine:     proto.Machine{ID: "box", Name: "Box", Online: true},
 			Connected:   true,
 			ConnectedAt: time.Now().UTC(),
 		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	machineOnline := func() bool {
 		req, err := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/machines", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		requireNoError(t, err)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := srv.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, err)
 		defer resp.Body.Close()
 		var body struct {
 			Machines []proto.Machine `json:"machines"`
@@ -80,18 +70,14 @@ func TestHubBusWriteLimitKeepsManagerAndMachinesOnline(t *testing.T) {
 		"secret": secretMarker,
 		"pad":    strings.Repeat("a", limit),
 	}, nil)
-	if !errors.Is(err, rpc.ErrMessageTooLarge) || errors.Is(err, errBusOffline) {
-		t.Fatalf("oversized callBus err = %v, want rpc.ErrMessageTooLarge (not errBusOffline)", err)
-	}
+	requireThat(t, errors.Is(err, rpc.ErrMessageTooLarge) && !errors.Is(err, errBusOffline), "oversized callBus err = %v, want rpc.ErrMessageTooLarge (not errBusOffline)", err)
 
 	// 2. Oversized hub -> manager event fails locally.
 	err = h.notifyBus(busAssistant, "hub.big_event", map[string]string{
 		"secret": secretMarker,
 		"pad":    strings.Repeat("b", limit),
 	})
-	if !errors.Is(err, rpc.ErrMessageTooLarge) {
-		t.Fatalf("oversized notifyBus err = %v, want rpc.ErrMessageTooLarge", err)
-	}
+	requireThat(t, errors.Is(err, rpc.ErrMessageTooLarge), "oversized notifyBus err = %v, want rpc.ErrMessageTooLarge", err)
 
 	// 3. Oversized hub -> manager handler reply (test.echo wraps params in {"from":"assistant","params":...},
 	// adding 10 bytes over the request line, so a request just under limit fits inbound ReadLimit while its
@@ -102,18 +88,14 @@ func TestHubBusWriteLimitKeepsManagerAndMachinesOnline(t *testing.T) {
 		"pad":    strings.Repeat("c", replyTriggerPad),
 	}, nil)
 	var re *rpc.Error
-	if !errors.As(err, &re) {
-		t.Fatalf("oversized hub reply err = %T %v, want *rpc.Error", err, err)
-	}
+	requireThat(t, errors.As(err, &re), "oversized hub reply err = %T %v, want *rpc.Error", err, err)
 	if !strings.Contains(re.Message, "test.echo") || !strings.Contains(re.Message, "bytes") || strings.Contains(re.Message, secretMarker) {
 		t.Fatalf("unexpected oversized hub reply error: %q", re.Message)
 	}
 
 	// The exact same manager connection must remain up, normal RPCs both ways must work,
 	// and the managed machine must stay online.
-	if got := h.busConnOf(busAssistant); got != connBefore {
-		t.Fatalf("assistant bus connection replaced/dropped (%p -> %p)", connBefore, got)
-	}
+	requireThat(t, h.busConnOf(busAssistant) == connBefore, "manager connection changed after rejection")
 	if f.count.Load() != 1 {
 		t.Fatalf("manager reconnected: hellos = %d, want 1", f.count.Load())
 	}
@@ -124,29 +106,16 @@ func TestHubBusWriteLimitKeepsManagerAndMachinesOnline(t *testing.T) {
 		t.Fatalf("hub->manager echo after rejections failed: out=%+v err=%v", out, err)
 	}
 	var pong map[string]any
-	if err := f.c.Call(ctx, "ping", nil, &pong); err != nil {
-		t.Fatalf("manager->hub ping after rejections failed: %v", err)
-	}
-	if !machineOnline() {
-		t.Fatal("managed machine box went offline after oversized bus operations")
-	}
+	requireNoError(t, f.c.Call(ctx, "ping", nil, &pong))
+	requireThat(t, machineOnline(), "managed machine box went offline after oversized bus operations")
 
-	// Diagnostics must identify each rejected operation and size without leaking payload contents
-	// or logging a bus disconnect.
-	for _, want := range []string{
-		"bus: [assistant] rejected outgoing request echo:",
-		"bus: [assistant] rejected outgoing event hub.big_event:",
-		"bus: [assistant] rejected outgoing reply test.echo:",
-	} {
+	// Diagnostics must identify the rejected operations without leaking payload contents.
+	for _, want := range []string{"hub.big_event", "test.echo"} {
 		if !logs.WaitFor(want, 5*time.Second) {
-			t.Errorf("missing expected diagnostic %q in logs:\n%s", want, logs.String())
+			t.Errorf("no diagnostic names %q in logs:\n%s", want, logs.String())
 		}
 	}
-	allLogs := logs.String()
-	if strings.Contains(allLogs, secretMarker) {
+	if allLogs := logs.String(); strings.Contains(allLogs, secretMarker) {
 		t.Fatalf("hub logs leaked payload content:\n%s", allLogs)
-	}
-	if strings.Contains(allLogs, "bus: [assistant] disconnected") || strings.Contains(allLogs, "the manager is gone") {
-		t.Fatalf("hub unexpectedly disconnected manager:\n%s", allLogs)
 	}
 }

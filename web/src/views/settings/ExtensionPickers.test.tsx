@@ -29,7 +29,7 @@ vi.mock("../../lib/store", async (original) => {
 });
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
 import { pickerChoices, setExtensionConfig, setExtensionConfigPreservingEntries } from "../../lib/extensions";
-import { Extensions } from "./Extensions";
+import { IntegrationDetail } from "../../test/legacy-integration-detail";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -86,7 +86,7 @@ describe("machine and launcher pickers", () => {
   it("lists the machines of the named systems and the shown launchers by name, and saves the ids", async () => {
     hub.detail = chat({});
     hub.launchers = () => Promise.resolve({ launchers });
-    act(() => root.render(<Extensions open="example-chat" onOpen={() => {}} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "example-chat", manager: "assistant" }} />));
     await flush();
 
     const machine = select("agent_machine")!;
@@ -109,7 +109,7 @@ describe("machine and launcher pickers", () => {
     ];
     next.secrets = [{ name: "entry_one", title: "Account key", set: true, list: "accounts" }];
     hub.detail = next;
-    act(() => root.render(<Extensions open="example-chat" onOpen={() => {}} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "example-chat", manager: "assistant" }} />));
     await flush();
     await act(async () => host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Home server"]')!.click());
     await flush();
@@ -121,7 +121,7 @@ describe("machine and launcher pickers", () => {
   it("keeps a value that names no machine or launcher, to be changed", async () => {
     hub.detail = chat({ agent_machine: "old-mac", agent_launcher: "gone_gw" });
     hub.launchers = () => Promise.resolve({ launchers });
-    act(() => root.render(<Extensions open="example-chat" onOpen={() => {}} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "example-chat", manager: "assistant" }} />));
     await flush();
     expect(select("agent_machine")!.value).toBe("old-mac");
     expect(options(select("agent_machine")!)[1]).toBe("old-mac=old-mac（未找到该机器）");
@@ -140,7 +140,7 @@ describe("machine and launcher pickers", () => {
       secrets: [{ name: "entry_one", title: "Account key", set: false, list: "accounts" }],
     };
     hub.launchers = () => Promise.resolve({ launchers });
-    act(() => root.render(<Extensions open="example-chat" onOpen={() => {}} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "example-chat", manager: "assistant" }} />));
     await flush();
     expect(options(select("accounts[0].agent_launcher")!)).toEqual(["=未设置", "claude=claude", "work_gw=Work gateway (work_gw)"]);
   });
@@ -148,7 +148,7 @@ describe("machine and launcher pickers", () => {
   it("types the launcher when the hub's launchers could not be read", async () => {
     hub.detail = chat({ agent_launcher: "claude" });
     hub.launchers = () => Promise.reject(new Error("timeout"));
-    act(() => root.render(<Extensions open="example-chat" onOpen={() => {}} />));
+    act(() => root.render(<IntegrationDetail target={{ kind: "extension", id: "example-chat", manager: "assistant" }} />));
     await flush();
     expect(select("agent_launcher")).toBeNull();
     const input = host.querySelector<HTMLElement>('[data-field="agent_launcher"]')!.querySelector("input")!;

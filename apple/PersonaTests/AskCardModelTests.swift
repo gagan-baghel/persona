@@ -22,6 +22,8 @@ final class TodoAnswersHarness {
     var holds = true
     var toasts: [Toast] = []
     var refusals: [String] = []
+    /// The op ids' receipts the answers waited for (`DecisionAnswers.expect`).
+    var expected: [SendReceipt.Key] = []
     /// The to-dos declined through today's `decision-dismiss`.
     var declinedToday: [String] = []
     /// What the outbox last kept on disk.
@@ -109,7 +111,7 @@ final class TodoAnswersHarness {
                                                                     toast: { [weak h] in h?.toasts.append($0) },
                                                                     respond: { try await store.respond(todo: $0, round: $1, response: $2,
                                                                                                        api: hub.client) })
-                                    })
+                                    }, expect: { [weak h] key, _ in h?.expected.append(key) })
         h.model = AskCardModel(deps: AskCardDeps(answers: h.answers, store: store, api: { hub.client }, group: { "g" },
                                                  features: { [weak h] in h?.features ?? TodoFeatures() },
                                                  toast: { [weak h] in h?.toasts.append($0) },
@@ -272,6 +274,93 @@ struct AskCardModelTests {
         #expect(h.refusals.first == "The computer is locked")
         try await waitForAnswers { h.model.mark(ask, todo: "t01") == nil && h.store.countsSource.needsYou == 2 }
         #expect(h.outbox.entries.isEmpty)
+    }
+
+    /// The hub recorded the answer before its Agent has it (#25289, `delivered: "pending"`): the row says it is on its
+    /// way, never answered nor failed, waits for the op id's receipt, and says what was chosen once the hub's final
+    /// `todo_send_state` says it was delivered.
+    @Test func aPendingAnswerIsOnItsWayUntilTheReceiptSettlesIt() async throws {
+        let hub = hub()
+        let h = try await TodoAnswersHarness.make(hub)
+        defer { h.store.forget() }
+        let ask = h.kyotoAsk, item = h.kyotoItem
+        let path = TodoAnswersHarness.route("t01", TodoAnswersHarness.decision)
+        hub.on("POST", path) { _ in
+            Data(#"{"ask":"\#(TodoAnswersHarness.decision)","outcome":"answered","delivered":"pending","delivery_ref":"t01@x"}"#.utf8)
+        }
+        await h.model.ok(ask, todo: item)
+        try await waitForAnswers { h.model.mark(ask, todo: "t01") == .onItsWay }
+        #expect(h.refusals.isEmpty)
+        #expect(h.toasts.last?.message == String(localized: "Choice recorded. Delivering it to the Agent… [To-dos Answers]"),
+                "said where the owner is: the round leaves the list once the hub has it recorded")
+        let key = try #require(h.expected.first, "the op id's receipt is waited for")
+        let op = try #require(hub.sent("POST", path).first?.headers[OpRetry.header])
+        #expect(key.kind == .todo && key.id == op.lowercased())
+        h.answers.received(key, .processing)
+        #expect(h.model.mark(ask, todo: "t01") == .onItsWay, "Processing settles nothing")
+        h.answers.received(key, .unknown)
+        #expect(h.model.mark(ask, todo: "t01") == .onItsWay, "the hub's unknown for a recorded answer is not settled yet")
+        #expect(h.expected.count == 2, "and its op id is waited for again")
+        h.answers.received(key, .delivered)
+        #expect(h.toasts.last?.message == String(localized: "“\("Ryokan Hanami")” reached the Agent [To-dos Answers]"))
+        guard case .chosen(let label, _)? = h.model.mark(ask, todo: "t01") else { Issue.record("not settled"); return }
+        #expect(label == String(localized: "You chose \("Ryokan Hanami") [To-dos Answers]"))
+    }
+
+    /// The Agent's computer refused the answer before anything was typed, the hub keeping it (#25289, `recorded: true`):
+    /// not a failure. The row says it is recorded and not delivered, its ask still counts (the round waits blocked,
+    /// #25490), and Send again sends that answer once more (#25534).
+    @Test func aRecordedRefusalIsKeptAndSendAgainSendsIt() async throws {
+        let hub = hub()
+        let h = try await TodoAnswersHarness.make(hub, window: .milliseconds(50))
+        defer { h.store.forget() }
+        let ask = h.kyotoAsk, item = h.kyotoItem
+        let path = TodoAnswersHarness.route("t01", TodoAnswersHarness.decision)
+        hub.on("POST", path) { _ in
+            throw APIError(status: 423, message: "A dialog is open", fields: ["code": "dialog_open", "delivered": "none", "recorded": "true"])
+        }
+        await h.model.ok(ask, todo: item)
+        try await waitForAnswers { h.model.mark(ask, todo: "t01") == .notReached("Ryokan Hanami") }
+        #expect(h.refusals.isEmpty, "never said as a failed answer")
+        #expect(h.outbox.entries.isEmpty)
+        await h.model.sendAgain("Ryokan Hanami", of: ask, todo: item)
+        try await waitForAnswers { hub.sent("POST", path).count == 2 }
+        #expect(h.bodies(path).last == ["option": "Ryokan Hanami"])
+    }
+
+    /// Another answer on a blocked round is refused 409 `answer_recorded` (#25534): said in the hub's words, never as
+    /// answered elsewhere, and the buttons come back.
+    @Test func answerRecordedIsSaidNotAnsweredElsewhere() async throws {
+        let hub = hub()
+        let h = try await TodoAnswersHarness.make(hub)
+        defer { h.store.forget() }
+        let ask = h.kyotoAsk, item = h.kyotoItem
+        hub.on("POST", TodoAnswersHarness.route("t01", TodoAnswersHarness.decision)) { _ in
+            throw APIError(status: 409, message: "Your answer “Kaede” is already recorded; only it can be sent again.",
+                           fields: ["code": TodoAskRefusal.answerRecorded, "delivered": "none"])
+        }
+        await h.model.ok(ask, todo: item)
+        try await waitForAnswers { !h.refusals.isEmpty }
+        #expect(h.refusals.first?.contains("Kaede") == true)
+        #expect(h.model.mark(ask, todo: "t01") != .elsewhere)
+    }
+
+    /// A round the hub lists as blocked (#25490) is marked with the answer it kept, and its row offers no OK on the
+    /// recommendation: only its card's Send again. `recorded: true` in a refusal's body is read as such.
+    @Test func aBlockedRoundIsMarkedWithItsKeptAnswer() async throws {
+        let hub = hub()
+        let h = try await TodoAnswersHarness.make(hub)
+        defer { h.store.forget() }
+        var blocked = h.kyotoAsk
+        blocked.delivery = "blocked"
+        blocked.chosen = "Kaede"
+        #expect(h.model.mark(blocked, todo: "t01") == .notReached("Kaede"))
+        var view = try #require(h.store.views["t01"])
+        view.asks = [blocked]
+        let answers = try #require(TodoRowAnswersLogic.answers(view, section: TodoListSection.needsYou, closed: false, mark: .notReached("Kaede")))
+        #expect(answers.primary == nil && answers.options)
+        #expect(TodoListRow.answersShown(answers))
+        #expect(APIError.fields(in: Data(#"{"code":"dialog_open","delivered":"none","recorded":true}"#.utf8))["recorded"] == "true")
     }
 
     /// The hub could not say whether the answer reached the Agent (502 `send_in_doubt`, `delivered: "unknown"`): the row

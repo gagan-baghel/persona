@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="designsystem_wait_summary_person_reply">等 %1$s 回复</string>
+    <string name="designsystem_wait_summary_merge_review">等 %1$s 评审合并</string>
+    <string name="designsystem_wait_summary_pr_merge">等 %1$s 合并</string>
+    <string name="designsystem_wait_summary_external_event">等 %1$s</string>
+    <string name="designsystem_wait_summary_date">%1$s 自动复查</string>
+    <string name="designsystem_wait_summary_date_time">%1$s 自动复查</string>
+    <string name="designsystem_wait_summary_todo_handoff">等 %1$s 完成</string>
+    <string name="designsystem_wait_summary_agent">等 Agent %1$s</string>
+    <string name="designsystem_wait_summary_usage_limit">用量上限 · %1$s</string>
+
+    <string name="designsystem_wait_kind_person_reply">等对方回复</string>
+    <string name="designsystem_wait_kind_merge_review">等评审合并</string>
+    <string name="designsystem_wait_kind_pr_merge">等 PR 合并</string>
+    <string name="designsystem_wait_kind_external_event">等外部进展</string>
+    <string name="designsystem_wait_kind_date">定时复查</string>
+    <string name="designsystem_wait_kind_todo_handoff">等前置结果</string>
+    <string name="designsystem_wait_kind_agent">等其他 Agent</string>
+    <string name="designsystem_wait_kind_usage_limit">用量已达上限</string>
+    <string name="designsystem_wait_kind_parked">等外部进展</string>
+    <string name="designsystem_wait_kind_watch">等待检查条件</string>
+    <string name="designsystem_wait_kind_unknown">等外部进展</string>
+
+    <string name="designsystem_wait_blocker_review_required">需要评审</string>
+    <string name="designsystem_wait_blocker_changes_requested">已要求修改</string>
+    <string name="designsystem_wait_blocker_checks_pending">检查运行中</string>
+    <string name="designsystem_wait_blocker_checks_failing">检查失败</string>
+    <string name="designsystem_wait_blocker_conflicts">合并冲突</string>
+</resources>

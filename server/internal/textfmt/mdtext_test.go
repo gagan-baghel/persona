@@ -153,3 +153,44 @@ func marksOutsideCode(md string) outsideMarks {
 	o.endsInCode = inCode
 	return o
 }
+
+func TestClipMarkdownNegativeLimitInlineFenceAndImage(t *testing.T) {
+	if got := ClipMarkdown("", -1); got != "" {
+		t.Fatalf("ClipMarkdown(\"\", -1) = %q, want empty", got)
+	}
+	if got := ClipMarkdown("hello", -5); got != "…" {
+		t.Fatalf("ClipMarkdown(\"hello\", -5) = %q, want \"…\"", got)
+	}
+
+	for _, tc := range []struct {
+		name, in string
+		n        int
+		want     string
+	}{
+		{"line-leading triple-backtick inline span stays inline", "```POST /api/v1/x``` 后面的说明文字还有很多很多", 24, "```POST /api/v1/x``` 后面的…"},
+		{"cut inside line-leading triple-backtick inline span", "```POST /api/v1/x``` 后面的说明文字还有很多很多", 10, "…"},
+		{"multiline with triple-backtick inline span", "说明\n```POST /api/v1/x``` 已完成\n后续步骤还有很多很多文字", 29, "说明\n```POST /api/v1/x``` 已完成…"},
+		{"unclosed markdown image drops leading bang", "前面的说明文字 ![架构图](https://example.com/diagram.png)", 20, "前面的说明文字…"},
+		{"closed markdown image stays intact", "见 ![图](https://example.com/a.png) 后面的文字很多很多", 37, "见 ![图](https://example.com/a.png) 后面的…"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ClipMarkdown(tc.in, tc.n)
+			if got != tc.want {
+				t.Fatalf("ClipMarkdown(%q, %d) = %q, want %q", tc.in, tc.n, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestInlineCodeParagraphPreservesPromptIdentity(t *testing.T) {
+	for _, c := range []struct{ source, displayed string }{
+		{"Set `alpha.go:9` or `beta`?", "Set alpha.go:9 or beta?"},
+		{"Select ``a`b``?", "Select a`b?"},
+		{"Keep `unmatched?", "Keep `unmatched?"},
+		{"Open [link](https://example.test/a) then `x`?", "Open [link](https://example.test/a) then `x`?"},
+	} {
+		if got := InlineCodeParagraph(c.source); got != c.displayed {
+			t.Errorf("InlineCodeParagraph(%q) = %q, want %q", c.source, got, c.displayed)
+		}
+	}
+}

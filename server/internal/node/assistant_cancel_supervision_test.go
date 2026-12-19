@@ -147,3 +147,33 @@ func TestAssistantSendRecordsTheSupervisionSource(t *testing.T) {
 		t.Fatalf("recorded supervision flags %v, want the last three to be [true false false]", got)
 	}
 }
+
+// If cancelling supervision messages errors after one or more already cancelled, clients must still receive the updated
+// session list so the cancelled message disappears from the queue.
+func TestAssistantCancelSupervisionPartialErrorPublishesUpdate(t *testing.T) {
+	n, p, f := queueTestProc(t)
+	fh := withFakeHub(t, n)
+	first := writeSupervision(t, n, p, f, "supervision 1")
+	writeSupervision(t, n, p, f, "supervision 2")
+	n.notifySessions()
+	waitForPushedQueue(t, fh, []string{"supervision 1", "supervision 2"})
+
+	f.mu.Lock()
+	f.onControl = func(req map[string]any) {
+		if req["message_uuid"] == first {
+			f.mu.Lock()
+			f.refuse = "cancel failed"
+			f.mu.Unlock()
+		}
+	}
+	f.mu.Unlock()
+
+	cancelled, err := n.assistantCancelSupervision(context.Background(), queueTestID)
+	if err == nil || cancelled != 1 {
+		t.Fatalf("cancelled %d (%v), want 1 with error", cancelled, err)
+	}
+	if got := queuedNow(p); !slices.Equal(got, []string{"supervision 2"}) {
+		t.Fatalf("still queued %v, want [supervision 2]", got)
+	}
+	waitForPushedQueue(t, fh, []string{"supervision 2"})
+}

@@ -174,6 +174,34 @@ class BaselineProfileTest(unittest.TestCase):
                 lines,
             )
 
+    def test_residual_signature_on_lineless_methods_and_non_first_ranges(self):
+        mapping = Mapping(
+            '# compiler: R8\n'
+            'persona.a.Kept -> persona.a.Kept:\n'
+            '    void <init>(int,java.lang.String) -> <init>\n'
+            '      # {"id":"com.android.tools.r8.residualsignature","signature":"(I)V"}\n'
+            '    void <init>(boolean) -> <init>\n'
+            '    1:2:java.util.List items():10:11 -> items\n'
+            '    3:4:java.util.List items():12:13 -> items\n'
+            '      # {"id":"com.android.tools.r8.residualsignature","signature":"()Ljava/util/ArrayList;"}\n'
+        )
+        dump = (
+            'HLpersona/a/Kept;-><init>(I)V\n'
+            'SLpersona/a/Kept;-><init>(Z)V\n'
+            'HLpersona/a/Kept;->items()Ljava/util/ArrayList;\n'
+        )
+        methods, classes = {}, set()
+        read_dump(dump, methods, classes)
+        out_methods, _, stats, dropped = to_rules(mapping, methods, classes)
+        self.assertEqual([], dropped)
+        self.assertEqual(0, stats['methods_dropped'])
+        self.assertEqual({'H'}, out_methods[('Lpersona/a/Kept;', '<init>', '(ILjava/lang/String;)V')])
+        self.assertEqual({'S'}, out_methods[('Lpersona/a/Kept;', '<init>', '(Z)V')])
+        self.assertEqual({'H'}, out_methods[('Lpersona/a/Kept;', 'items', '()Ljava/util/List;')])
+        # Both ranges of `items` must receive the residual signature regardless of which range carried it.
+        item_groups = mapping.methods[('Lpersona/a/Kept;', 'items')]
+        self.assertEqual(['()Ljava/util/ArrayList;', '()Ljava/util/ArrayList;'], [g['signature'] for g in item_groups])
+
 
 if __name__ == '__main__':
     unittest.main()

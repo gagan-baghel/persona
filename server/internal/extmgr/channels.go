@@ -46,7 +46,7 @@ func (h *Manager) extensionChannels() []extensionChannel {
 		return nil
 	}
 	var out []extensionChannel
-	for _, p := range h.extensions.reg.List() {
+	for _, p := range h.extensions.reg.Snapshots() {
 		for _, it := range p.Manifest.Channels() {
 			out = append(out, extensionChannel{item: it, extension: p})
 		}
@@ -240,7 +240,7 @@ func (h *Manager) feishuChannelFromBotView(ctx context.Context, v feishuBotView)
 		out.State, out.Error = channel.StateError, v.Error
 	case !v.Enabled:
 		out.State = channel.StateDisabled
-	case !v.HasSecret:
+	case !v.Configured:
 		out.State, out.Error = channel.StateNotConnected, i18n.T(l, "hub-channels.no_credentials")
 	case v.Owner == nil:
 		out.State, out.Error = channel.StateNotConnected, i18n.T(l, "hub-channels.not_paired")
@@ -267,7 +267,7 @@ func (h *Manager) feishuChannelFromBotView(ctx context.Context, v feishuBotView)
 		{ID: "topic_cot", On: f.TopicCot}, {ID: "dm_cot", On: f.DMCot}, {ID: "cot_answer", On: f.CotAnswer},
 		{ID: "workbench", On: f.Workbench},
 		{ID: "read_group", On: f.ReadGroup}, {ID: "read_group_direct", On: f.ReadGroupDirect},
-		{ID: "agent_done", On: f.AgentDone},
+		{ID: "agent_done", On: f.AgentDone}, {ID: "meetings", On: f.Meetings},
 	}
 	for i := range out.Features {
 		id := out.Features[i].ID
@@ -282,7 +282,7 @@ func (h *Manager) voiceChannel(ctx context.Context) (channel.View, bool) {
 	if h.extensions == nil {
 		return channel.View{}, false
 	}
-	list := h.extensions.reg.List()
+	list := h.extensions.reg.Snapshots()
 	// The built-in voice is there, off, on every hub: one that is on goes first.
 	on := slices.DeleteFunc(slices.Clone(list), func(p *extension.Extension) bool { return !p.Record.Enabled })
 	for _, p := range append(on, list...) {
@@ -511,7 +511,7 @@ func (h *Manager) configureFeishu(ctx context.Context, enabled *bool, features m
 			switch id {
 			case "main", "cards", "all_cards", "pushes", "sync", "agents", "reports", "board", "workbench",
 				"only_conclusions", "report_steps", "answer_new_card", "topic_cot", "dm_cot", "cot_answer",
-				"read_group", "read_group_direct", "agent_done":
+				"read_group", "read_group_direct", "agent_done", "meetings":
 				patch[id] = on
 			default:
 				return errors.New(i18n.T(h.botLang(ctx), "hub-channels.no_feature", i18n.Args{"feature": id}))
@@ -649,7 +649,7 @@ func (h *Manager) bindFeishuStep(ctx context.Context, step string, values map[st
 		step = ""
 	}
 	v := h.botView(ctx)
-	if !v.HasSecret {
+	if !v.Configured {
 		// No app yet: create one in a single authorization (bots_register.go); typing the credentials is the way
 		// when the accounts site cannot be reached, and on the Lark bot's settings page.
 		// A private deployment has no accounts site of ours to ask.

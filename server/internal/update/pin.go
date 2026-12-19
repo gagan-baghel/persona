@@ -35,28 +35,39 @@ func githubLatestRepo(base string) string {
 	return repo
 }
 
+// githubBetaRepo is the repository ("/<owner>/<repo>") base is the beta-channel pointer feed of, "" when base is not a
+// GitHub repository's.
+func githubBetaRepo(base string) string {
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme != "https" || u.Host != "github.com" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || !strings.HasSuffix(u.Path, BetaFeedPath) {
+		return ""
+	}
+	repo := strings.TrimSuffix(u.Path, BetaFeedPath)
+	parts := strings.Split(strings.Trim(repo, "/"), "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return ""
+	}
+	return repo
+}
+
 // tagVersion is a release version that can name its tag in a URL: v<version>, the tags releases are published under
 // (docs/operations/release.md).
 var tagVersion = lazyre.New(`^[0-9A-Za-z][0-9A-Za-z._-]*$`)
 
 // releaseBase is where the files of the release of version are when its latest.json was read at base: for a GitHub
-// repository's releases/latest/download, the release's own releases/download/v<version>, which a newer release does
-// not change. "" for any other base: there they are only beside latest.json.
+// repository's releases/latest/download or beta-channel pointer, the release's own releases/download/v<version>, which
+// a newer release does not change. "" for any other base: there they are only beside latest.json.
 func releaseBase(base, version string) string {
 	if !tagVersion.MatchString(version) {
 		return ""
 	}
-	var repo string
 	trimmed := strings.TrimSuffix(base, "/")
-	if repo = githubLatestRepo(trimmed); repo == "" {
-		u, err := url.Parse(trimmed)
-		if err != nil || u.Scheme != "https" || u.Host != "github.com" || !strings.HasSuffix(u.Path, BetaFeedPath) {
-			return ""
-		}
-		repo = strings.TrimSuffix(u.Path, BetaFeedPath)
-		if len(strings.Split(strings.Trim(repo, "/"), "/")) != 2 {
-			return ""
-		}
+	repo := githubLatestRepo(trimmed)
+	if repo == "" {
+		repo = githubBetaRepo(trimmed)
+	}
+	if repo == "" {
+		return ""
 	}
 	return (&url.URL{Scheme: "https", Host: "github.com", Path: repo + "/releases/download/v" + version}).String()
 }

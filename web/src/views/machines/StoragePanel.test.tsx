@@ -42,6 +42,16 @@ const click = (el: Element | null) => {
   });
 };
 
+/** The hotspot review is a fold whose controls mount when it opens: this opens it, then finds its Scan button. */
+const openHotspots = () => {
+  const header = host.querySelector<HTMLButtonElement>('[data-testid="storage-hotspots-section"] > button[aria-expanded]');
+  if (header?.getAttribute("aria-expanded") === "false") click(header);
+};
+const scanButton = () => {
+  openHotspots();
+  return host.querySelector('[data-testid="storage-scan-hotspots"]');
+};
+
 const machines: Machine[] = [
   { id: "devbox", name: "DevBox", online: true, os: "linux" },
   { id: "offbox", name: "OfflineBox", online: false, os: "linux" },
@@ -117,6 +127,7 @@ describe("StoragePanel", () => {
     expect(host.querySelector('[data-mount="/"]')).not.toBeNull();
     expect(host.querySelector('[data-mount="/data00"]')).not.toBeNull();
     expect(host.querySelectorAll('[data-testid="inode-warning"]')).toHaveLength(1);
+    openHotspots();
     expect(host.querySelector('[data-testid="storage-hotspots-idle"]')).not.toBeNull();
   });
 
@@ -228,7 +239,7 @@ describe("StoragePanel", () => {
     await flush();
 
     // Explicit hotspot scan trigger
-    click(host.querySelector('[data-testid="storage-scan-hotspots"]'));
+    click(scanButton());
     await flush();
 
     expect(host.querySelector('[data-testid="storage-hotspots-list"]')).not.toBeNull();
@@ -303,7 +314,7 @@ describe("StoragePanel", () => {
     await flush();
 
     // Start scan on alpha (in-flight)
-    click(host.querySelector('[data-testid="storage-scan-hotspots"]'));
+    click(scanButton());
     await flush();
     expect(hotspotsSignal).toBeDefined();
     expect(hotspotsSignal?.aborted).toBe(false);
@@ -336,6 +347,7 @@ describe("StoragePanel", () => {
     );
     await flush();
 
+    openHotspots();
     expect(host.querySelector('[data-testid="storage-hotspots-idle"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="storage-hotspots-list"]')).toBeNull();
     expect(host.querySelector('[data-target-checkbox="pip-cache"]')).toBeNull();
@@ -395,7 +407,7 @@ describe("StoragePanel", () => {
     await flush();
 
     // Scan hotspots on alpha first
-    click(host.querySelector('[data-testid="storage-scan-hotspots"]'));
+    click(scanButton());
     await flush();
 
     // Start preview on alpha (in-flight)
@@ -422,6 +434,7 @@ describe("StoragePanel", () => {
     await flush();
 
     expect(document.body.querySelector('[data-testid="storage-preview-list"]')).toBeNull();
+    openHotspots();
     expect(host.querySelector('[data-testid="storage-hotspots-idle"]')).not.toBeNull();
   });
 
@@ -588,7 +601,7 @@ describe("StoragePanel", () => {
     await flush();
 
     // Scan 1 -> only pip-cache selected -> open dry-run preview dialog
-    click(host.querySelector('[data-testid="storage-scan-hotspots"]'));
+    click(scanButton());
     await flush();
     click(host.querySelector('[data-testid="storage-preview-cleanup"]'));
     await flush();
@@ -596,7 +609,7 @@ describe("StoragePanel", () => {
     expect(cleanupCalls).toEqual([{ targets: ["pip-cache"], dry_run: true }]);
 
     // Triggering "Scan again" while the confirm dialog is open must close/invalidate it
-    click(host.querySelector('[data-testid="storage-scan-hotspots"]'));
+    click(scanButton());
     await flush();
     expect(document.body.querySelector('[data-testid="storage-preview-list"]')).toBeNull();
     expect(host.querySelector('[data-target-checkbox="persona-backups"]')).not.toBeNull();

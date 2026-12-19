@@ -42,6 +42,51 @@ struct MachineMetricsTests {
         #expect(MetricAlert.of(s, cores: nil) == [MetricAlert(label: "磁盘快满", level: .critical, kind: .disk)])
     }
 
+    /// The node's machine problems (#20496) from the hub's response, in the app's words: what is wrong and how much, as
+    /// the web's chips; processes and open files first, a disk problem in place of the disk percentage.
+    @Test func machineProblemsInTheAppsWords() throws {
+        let json = """
+        {"machine_id":"office-mini","online":true,
+         "latest":{"t":1790003600,"cpu":9,"mem_used":29,"mem_total":100,"swap_used":0,"swap_total":0,"disk_used":33,"disk_total":100,
+                   "problems":[{"kind":"processes","severity":"critical","used":2666,"limit":2666,"culprit":"ExampleHelper","culprit_count":912},
+                               {"kind":"open_files","severity":"warning","used":9310,"limit":10240},
+                               {"kind":"disk","severity":"warning","used":492847677440,"limit":493921239040,"mount":"/System/Volumes/Data",
+                                "holds":["persona","home","temp"]},
+                               {"kind":"gpu_memory","severity":"critical","used":1,"limit":2}]},
+         "points":[]}
+        """
+        let m = try JSON.decoder.decode(MachineMetrics.self, from: Data(json.utf8))
+        let s = try #require(m.latest)
+        let n = { (v: Int64) in v.formatted() }
+        #expect(MetricAlert.of(s, cores: 8).map(\.label) == [
+            "进程太多 · \(n(2666)) / \(n(2666))", "打开的文件太多 · \(n(9310)) / \(n(10240))", "磁盘快满 · 剩 1.00 GB",
+        ])
+        #expect(MetricAlert.of(s, cores: 8).map(\.level) == [.critical, .warning, .warning])
+    }
+
+    /// The limit sheet says why and what to do; with the program holding ended processes, it names it.
+    @Test @MainActor func limitSheetWords() {
+        #expect(MachineLimitSheet.whatToDo(.processes, culprit: "ExampleHelper").hasPrefix("退出 ExampleHelper"))
+        #expect(MachineLimitSheet.whatToDo(.processes, culprit: nil).hasPrefix("退出不用的程序"))
+        #expect(MachineLimitSheet.whatToDo(.openFiles, culprit: "ExampleHelper") == "在这台电脑上重启 Persona。")
+        #expect(MachineLimitSheet.why(.openFiles).contains("终端"))
+        #expect(MachineLimitSheet.why(.processes).contains("上限"))
+    }
+
+    /// The sheet follows the latest sample while it is open, and keeps what was tapped once the problem has gone.
+    @Test func limitSheetFollowsTheLatestSample() throws {
+        let tapped = try #require(MetricAlert(problem: MachineProblem(kind: .processes, severity: .warning, used: 2410, limit: 2666)))
+        let item = MachineLimitItem(ref: MachineRef(id: "office-mini"), name: "Office Mini", alert: tapped)
+        var s = MetricSample(t: 0, memUsed: 1, memTotal: 100, swapUsed: 0, swapTotal: 0, diskUsed: 1, diskTotal: 100,
+                             problems: [MachineProblem(kind: .processes, severity: .critical, used: 2666, limit: 2666)])
+        let mm = MachineMetrics(machineID: "office-mini", online: true, latest: s, points: [])
+        #expect(item.live(mm, cores: nil).level == .critical)
+        #expect(item.live(mm, cores: nil).problem?.used == 2666)
+        s.problems = nil
+        #expect(item.live(MachineMetrics(machineID: "office-mini", online: true, latest: s, points: []), cores: nil) == tapped)
+        #expect(item.live(nil, cores: nil) == tapped)
+    }
+
     /// Load means one thing everywhere (#12519): the card writes the figure the alert goes by, load per core ("Load 1.4
     /// per core"), in the app's words. The helper and the thresholds are PersonaWire's MachineLoadTests.
     @Test @MainActor func loadReadsPerCore() {
@@ -50,7 +95,7 @@ struct MachineMetricsTests {
         #expect(MachineCard.loadLine(s, cores: nil) == "负载 25.4") // no core count yet: the raw value, as before
         #expect(MachineCard.loadLine(nil, cores: 18) == nil)
         // The alert beside it reads the same figure: 1.4 per core is a warning, whatever the raw value.
-        #expect(MetricAlert.of(s, cores: 18) == [MetricAlert(label: "负载高", level: .warning)])
+        #expect(MetricAlert.of(s, cores: 18) == [MetricAlert(label: "负载高", level: .warning, kind: .load)])
     }
 
     /// The definition shown under Machines and a machine's charts says what it counts, in the test language.

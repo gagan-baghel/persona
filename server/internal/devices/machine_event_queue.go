@@ -10,18 +10,27 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // EnvAsyncEventQueue controls the per-machine ordered asynchronous event queue that decouples
-// Peer.Serve's read loop from event DB I/O and callbacks (#18578 PR-3). Enabled by default;
+// Peer.Serve's read loop from event DB I/O and callbacks (#18578). Enabled by default;
 // set to "0", "false", "off", "no", or "sync" to fall back to synchronous read-loop dispatch.
 const EnvAsyncEventQueue = "PERSONA_DEVICES_ASYNC_EVENT_QUEUE"
 
 const (
 	defaultEventQueueMaxDepth = 4096
+	defaultUsageQueueMaxDepth = 4096
 	eventQueueDrainWait       = 3 * time.Second
 	eventQueueDropLogEvery    = 5 * time.Second
+)
+
+const (
+	eventLaneMetrics uint8 = iota
+	eventLaneUsage
+	eventLaneSession
+	eventLaneCount
 )
 
 func asyncEventQueueEnabled() bool {
@@ -34,23 +43,33 @@ func asyncEventQueueEnabled() bool {
 }
 
 type queuedMachineEvent struct {
-	seq    uint64
-	peer   *rpc.Peer
-	event  string
-	params json.RawMessage
+	seq uint64
+	// barrierSeq is the earliest enqueue sequence represented by this entry so flush waits until
+	// every event at or before its mark has completed, even across lanes or coalesced metrics.
+	barrierSeq uint64
+	peer       *rpc.Peer
+	event      string
+	params     json.RawMessage
+	// listGap: a session-list event queued before this one was evicted, so the manager forgets its copy of the node's
+	// list before this one (a sessions.patch applies only to the list just before it, #18637).
+	listGap bool
 }
 
-// machineEventQueue is a single-consumer FIFO queue owned by one Machine. Peer.Serve enqueues
-// incoming node events in O(1) without touching the database or blocking frameAck / replies,
-// while one worker goroutine per Machine processes them strictly in arrival order.
+// machineEventQueue is a single-consumer multi-lane queue owned by one Machine. Peer.Serve enqueues
+// incoming node events without touching the database or blocking frameAck / replies, while one worker
+// goroutine per Machine serves three lanes fairly:
+//   - metrics: latest-wins 1-slot health readings so a busy device never drops or delays current health;
+//   - usage: dedicated ordered FIFO lane so usage reports are never evicted by session load;
+//   - session/general: bounded FIFO lane with telemetry drop priority and list-gap tracking.
 type machineEventQueue struct {
 	machineID string
 	handle    func(peer *rpc.Peer, event string, params json.RawMessage)
 	logf      func(string, ...any)
 	lifecycle context.Context
 
-	maxDepth  int
-	drainWait time.Duration
+	maxDepth      int
+	usageMaxDepth int
+	drainWait     time.Duration
 
 	wake chan struct{}
 	done chan struct{}
@@ -58,12 +77,19 @@ type machineEventQueue struct {
 	dropped     atomic.Int64
 	lastDropLog atomic.Int64
 
-	mu       sync.Mutex
-	items    []queuedMachineEvent
-	seq      uint64        // sequence number of the most recently enqueued event
-	doneSeq  uint64        // sequence number of the most recently completed event
-	progress chan struct{} // closed and replaced after each completed event or exit
-	exited   bool
+	mu             sync.Mutex
+	hasMetrics     bool
+	pendingMetrics queuedMachineEvent
+	usageItems     []queuedMachineEvent
+	items          []queuedMachineEvent
+	nextLane       uint8
+	seq            uint64        // sequence number of the most recently enqueued event
+	inFlightSeq    uint64        // barrierSeq of the single event currently in flight (0 when idle)
+	progress       chan struct{} // closed and replaced after each completed event or exit
+	exited         bool
+
+	onListGap      func() // forgets the manager's copy of the node's list (Machine.listBase)
+	listGapPending bool   // a list event was evicted with none queued after it: the next one to arrive carries listGap
 }
 
 func newMachineEventQueue(m *Machine, handle func(peer *rpc.Peer, event string, params json.RawMessage)) *machineEventQueue {
@@ -72,30 +98,57 @@ func newMachineEventQueue(m *Machine, handle func(peer *rpc.Peer, event string, 
 		lifecycle = context.Background()
 	}
 	return &machineEventQueue{
-		machineID: m.cfg.ID,
-		handle:    handle,
-		logf:      m.d.logf,
-		lifecycle: lifecycle,
-		maxDepth:  defaultEventQueueMaxDepth,
-		drainWait: eventQueueDrainWait,
-		wake:      make(chan struct{}, 1),
-		done:      make(chan struct{}),
+		machineID:     m.cfg.ID,
+		handle:        handle,
+		logf:          m.d.logf,
+		lifecycle:     lifecycle,
+		maxDepth:      defaultEventQueueMaxDepth,
+		usageMaxDepth: defaultUsageQueueMaxDepth,
+		drainWait:     eventQueueDrainWait,
+		wake:          make(chan struct{}, 1),
+		done:          make(chan struct{}),
+		onListGap:     m.listBase.forget,
 	}
 }
 
-// isDroppableTelemetryEvent marks high-frequency replaceable telemetry events that may be
-// evicted first if a severely stalled consumer fills the bounded event queue.
+// isHealthMetricsEvent marks device health readings, kept in a dedicated latest-wins slot (#32292).
+func isHealthMetricsEvent(event string) bool {
+	return event == "metrics"
+}
+
+// isUsageReportEvent marks ordered device usage reports, kept in a dedicated FIFO lane (#32292).
+func isUsageReportEvent(event string) bool {
+	return event == "usage"
+}
+
+// isDroppableTelemetryEvent marks high-frequency replaceable session telemetry events that may be
+// evicted first if a severely stalled consumer fills the bounded session event queue.
 func isDroppableTelemetryEvent(event string) bool {
-	switch event {
-	case "metrics", "usage", "sessions.revs":
-		return true
-	default:
-		return false
-	}
+	return event == "sessions.revs"
 }
 
-// enqueue appends one event in O(1) without blocking the rpc read loop. Returns false only if
-// the worker has already sealed and exited during Machine shutdown.
+// isSessionListEvent: the node's session-list events, each read against the one before it (sessions.patch, #18637).
+func isSessionListEvent(event string) bool {
+	return event == "sessions.changed" || event == nodeproto.EventSessionsPatch
+}
+
+func (q *machineEventQueue) sessionLimitLocked() int {
+	if q.maxDepth <= 0 {
+		return defaultEventQueueMaxDepth
+	}
+	return q.maxDepth
+}
+
+func (q *machineEventQueue) usageLimitLocked() int {
+	if q.usageMaxDepth <= 0 {
+		return defaultUsageQueueMaxDepth
+	}
+	return q.usageMaxDepth
+}
+
+// enqueue handles one event without waiting for the worker. True includes events discarded
+// at capacity or coalesced into the latest health reading. False tells the caller to dispatch
+// synchronously after the worker has exited.
 func (q *machineEventQueue) enqueue(peer *rpc.Peer, event string, params json.RawMessage) bool {
 	cloned := bytes.Clone(params)
 
@@ -104,16 +157,56 @@ func (q *machineEventQueue) enqueue(peer *rpc.Peer, event string, params json.Ra
 		q.mu.Unlock()
 		return false
 	}
-	if len(q.items) >= q.maxDepth {
-		q.evictOneLocked()
+	switch {
+	case isHealthMetricsEvent(event):
+		q.seq++
+		barrier := q.seq
+		if q.hasMetrics {
+			barrier = q.pendingMetrics.barrierSeq
+		}
+		q.pendingMetrics = queuedMachineEvent{
+			seq:        q.seq,
+			barrierSeq: barrier,
+			peer:       peer,
+			event:      event,
+			params:     cloned,
+		}
+		q.hasMetrics = true
+	case isUsageReportEvent(event):
+		limit := q.usageLimitLocked()
+		if len(q.usageItems) >= limit {
+			copy(q.usageItems, q.usageItems[1:])
+			q.usageItems[len(q.usageItems)-1] = queuedMachineEvent{}
+			q.usageItems = q.usageItems[:len(q.usageItems)-1]
+			q.recordDropLocked(event, limit)
+		}
+		q.seq++
+		q.usageItems = append(q.usageItems, queuedMachineEvent{
+			seq:        q.seq,
+			barrierSeq: q.seq,
+			peer:       peer,
+			event:      event,
+			params:     cloned,
+		})
+	default:
+		limit := q.sessionLimitLocked()
+		if len(q.items) >= limit && !q.makeRoomLocked(event, limit) {
+			q.mu.Unlock()
+			return true
+		}
+		q.seq++
+		ev := queuedMachineEvent{
+			seq:        q.seq,
+			barrierSeq: q.seq,
+			peer:       peer,
+			event:      event,
+			params:     cloned,
+		}
+		if q.listGapPending && isSessionListEvent(event) {
+			ev.listGap, q.listGapPending = true, false
+		}
+		q.items = append(q.items, ev)
 	}
-	q.seq++
-	q.items = append(q.items, queuedMachineEvent{
-		seq:    q.seq,
-		peer:   peer,
-		event:  event,
-		params: cloned,
-	})
 	q.mu.Unlock()
 
 	select {
@@ -123,37 +216,46 @@ func (q *machineEventQueue) enqueue(peer *rpc.Peer, event string, params json.Ra
 	return true
 }
 
-func (q *machineEventQueue) evictOneLocked() {
+func (q *machineEventQueue) makeRoomLocked(incoming string, limit int) bool {
 	if len(q.items) == 0 {
-		return
+		return true
 	}
-	evictIdx := -1
-	for i := range q.items {
-		if isDroppableTelemetryEvent(q.items[i].event) {
-			evictIdx = i
-			break
-		}
-	}
-	if evictIdx < 0 {
-		// Preserve state.put if possible; otherwise drop the oldest event so the read loop never stalls.
-		evictIdx = 0
-		for i := range q.items {
-			if q.items[i].event != "state.put" {
-				evictIdx = i
-				break
-			}
-		}
+	evictIdx := eventQueueOverflowVictim(q.items, incoming)
+	if evictIdx == len(q.items) {
+		q.recordDropLocked(incoming, limit)
+		return false
 	}
 	evicted := q.items[evictIdx]
 	copy(q.items[evictIdx:], q.items[evictIdx+1:])
 	q.items[len(q.items)-1] = queuedMachineEvent{}
 	q.items = q.items[:len(q.items)-1]
+	if isSessionListEvent(evicted.event) {
+		q.markListGapLocked(evictIdx)
+	}
+	q.recordDropLocked(evicted.event, limit)
+	return true
+}
+
+func (q *machineEventQueue) recordDropLocked(event string, limit int) {
 	total := q.dropped.Add(1)
 	now := time.Now().UnixNano()
 	last := q.lastDropLog.Load()
 	if now-last >= eventQueueDropLogEvery.Nanoseconds() && q.lastDropLog.CompareAndSwap(last, now) && q.logf != nil {
-		q.logf("[%s] event queue full (%d): dropped %q (total dropped=%d)", q.machineID, q.maxDepth, evicted.event, total)
+		q.logf("[%s] event queue full (%d): dropped %q (total dropped=%d)", q.machineID, limit, event, total)
 	}
+}
+
+// markListGapLocked marks the first session-list event from index i on, the one that came after an evicted list, or
+// the next one to arrive when none is queued. A patch read against the list before the evicted one would build a list
+// the node never had; forgetting it instead makes the patch ask for the whole list (sessions.resync).
+func (q *machineEventQueue) markListGapLocked(i int) {
+	for ; i < len(q.items); i++ {
+		if isSessionListEvent(q.items[i].event) {
+			q.items[i].listGap = true
+			return
+		}
+	}
+	q.listGapPending = true
 }
 
 func (q *machineEventQueue) notifyProgressLocked() {
@@ -163,18 +265,38 @@ func (q *machineEventQueue) notifyProgressLocked() {
 	}
 }
 
-// flush waits until every event enqueued before flush was called has been processed by the
-// single worker, the queue exits, or ctx ends. Runs off the read loop (e.g., inside state.load).
+func (q *machineEventQueue) emptyLocked() bool {
+	return !q.hasMetrics && len(q.usageItems) == 0 && len(q.items) == 0
+}
+
+func (q *machineEventQueue) doneUpToLocked(mark uint64) bool {
+	if q.inFlightSeq != 0 && q.inFlightSeq <= mark {
+		return false
+	}
+	if q.hasMetrics && q.pendingMetrics.barrierSeq <= mark {
+		return false
+	}
+	if len(q.usageItems) > 0 && q.usageItems[0].barrierSeq <= mark {
+		return false
+	}
+	if len(q.items) > 0 && q.items[0].barrierSeq <= mark {
+		return false
+	}
+	return true
+}
+
+// flush waits for the single worker to complete every surviving event enqueued at or before entry,
+// for the queue to exit, or for ctx to end. Runs off the read loop (e.g., inside state.load).
 func (q *machineEventQueue) flush(ctx context.Context) bool {
 	q.mu.Lock()
 	mark := q.seq
 	for {
-		if q.doneSeq >= mark {
+		if q.doneUpToLocked(mark) {
 			q.mu.Unlock()
 			return true
 		}
 		if q.exited {
-			done := q.doneSeq >= mark
+			done := q.doneUpToLocked(mark)
 			q.mu.Unlock()
 			return done
 		}
@@ -193,14 +315,41 @@ func (q *machineEventQueue) flush(ctx context.Context) bool {
 }
 
 func (q *machineEventQueue) popLocked() (queuedMachineEvent, bool) {
-	if len(q.items) == 0 {
-		return queuedMachineEvent{}, false
+	for i := uint8(0); i < eventLaneCount; i++ {
+		lane := (q.nextLane + i) % eventLaneCount
+		switch lane {
+		case eventLaneMetrics:
+			if q.hasMetrics {
+				ev := q.pendingMetrics
+				q.pendingMetrics = queuedMachineEvent{}
+				q.hasMetrics = false
+				q.nextLane = eventLaneUsage
+				q.inFlightSeq = ev.barrierSeq
+				return ev, true
+			}
+		case eventLaneUsage:
+			if len(q.usageItems) > 0 {
+				ev := q.usageItems[0]
+				copy(q.usageItems, q.usageItems[1:])
+				q.usageItems[len(q.usageItems)-1] = queuedMachineEvent{}
+				q.usageItems = q.usageItems[:len(q.usageItems)-1]
+				q.nextLane = eventLaneSession
+				q.inFlightSeq = ev.barrierSeq
+				return ev, true
+			}
+		case eventLaneSession:
+			if len(q.items) > 0 {
+				ev := q.items[0]
+				copy(q.items, q.items[1:])
+				q.items[len(q.items)-1] = queuedMachineEvent{}
+				q.items = q.items[:len(q.items)-1]
+				q.nextLane = eventLaneMetrics
+				q.inFlightSeq = ev.barrierSeq
+				return ev, true
+			}
+		}
 	}
-	ev := q.items[0]
-	copy(q.items, q.items[1:])
-	q.items[len(q.items)-1] = queuedMachineEvent{}
-	q.items = q.items[:len(q.items)-1]
-	return ev, true
+	return queuedMachineEvent{}, false
 }
 
 func (q *machineEventQueue) run() {
@@ -242,32 +391,33 @@ func (q *machineEventQueue) run() {
 }
 
 func (q *machineEventQueue) dispatch(ev queuedMachineEvent) {
+	if ev.listGap && q.onListGap != nil {
+		q.onListGap()
+	}
 	q.handle(ev.peer, ev.event, ev.params)
 	q.mu.Lock()
-	if ev.seq > q.doneSeq {
-		q.doneSeq = ev.seq
+	if q.inFlightSeq == ev.barrierSeq {
+		q.inFlightSeq = 0
 	}
 	q.notifyProgressLocked()
 	q.mu.Unlock()
 }
 
 func (q *machineEventQueue) drain() {
-	deadline := time.Now().Add(q.drainWait)
+	wait := q.drainWait
+	if wait <= 0 {
+		wait = eventQueueDrainWait
+	}
+	deadline := time.Now().Add(wait)
 	for {
 		q.mu.Lock()
-		ev, ok := q.popLocked()
-		if !ok {
+		if q.emptyLocked() || !time.Now().Before(deadline) {
 			q.exited = true
 			q.notifyProgressLocked()
 			q.mu.Unlock()
 			return
 		}
-		if !time.Now().Before(deadline) {
-			q.exited = true
-			q.notifyProgressLocked()
-			q.mu.Unlock()
-			return
-		}
+		ev, _ := q.popLocked()
 		q.mu.Unlock()
 		q.dispatch(ev)
 	}

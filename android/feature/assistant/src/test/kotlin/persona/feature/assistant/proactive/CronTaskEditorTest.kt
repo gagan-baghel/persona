@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.time.Instant
 import java.time.ZoneId
@@ -73,8 +74,9 @@ class CronTaskEditorTest {
                     val scope = rememberCoroutineScope()
                     val say = rememberProactiveText()
                     val store = remember { ProactiveStore(api, scope, say) }
+                    val state by store.state.collectAsStateWithLifecycle()
                     TaskEditorPage(
-                        id = null, template = BlankTask, state = store.state.value, store = store,
+                        id = null, template = BlankTask, state = state, store = store,
                         now = now, zone = zone, onClose = { closed = true }, onOpenConversation = {},
                         onAllRuns = {}, onRunNow = {},
                     )

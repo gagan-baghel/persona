@@ -6,14 +6,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-func (s *Service) directionTaskPrompt(ctx context.Context, t Task, due, now time.Time, loc *time.Location, manual, kb bool) string {
-	if t.Repeat != repeatOnce && s.isLeader(ctx, t.SessionID) {
-		t.directionTodos = s.directionUnassignedTodos(ctx, t.SessionID)
+func (s *Service) directionTaskPrompt(ctx context.Context, t schedule.Task, due, now time.Time, loc *time.Location, manual, kb bool) string {
+	if t.Repeat != schedule.RepeatOnce && s.isLeader(ctx, t.SessionID) {
+		t.DirectionTodos = s.directionUnassignedTodos(ctx, t.SessionID)
 	}
-	return taskPrompt(t, due, now, loc, manual, kb, false)
+	return schedule.TaskPrompt(t, due, now, loc, manual, kb, false)
 }
 
 func (s *Service) directionUnassignedTodos(ctx context.Context, lead string) string {
@@ -31,6 +33,11 @@ func (s *Service) directionUnassignedTodos(ctx context.Context, lead string) str
 	for _, t := range all {
 		if owners.effectiveDirs[t.ID] != lead || t.DoneAt != nil || t.Cancelled() || t.DueAt != nil ||
 			t.DueDate != "" || t.SomedayUntil != nil || t.Responsible != nil || todoHasActiveAgent(t.Todo) {
+			continue
+		}
+		// What the lead marked as waiting, and personal items, are not work to hand out: autopull leaves them too
+		// (autopullTodoStructurallyReady). The stored item type is read: the listed one is filled only for the API.
+		if strings.TrimSpace(t.WaitingKind) != "" || strings.TrimSpace(t.WaitingOn) != "" || t.Todo.ItemType == db.ItemTypePersonal {
 			continue
 		}
 		if len(rows) == 20 {

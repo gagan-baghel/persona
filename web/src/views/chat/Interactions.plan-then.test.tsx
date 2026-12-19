@@ -38,8 +38,14 @@ const flush = async () => {
 };
 const show = (ix: Interaction) => act(() => root.render(<InteractionCard ix={ix} />));
 const approve = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("chat-interactions.approve"))!;
-const modeButton = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-interactions.approve_mode")}"]`);
-const menuRows = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitem"]')];
+/** Every control on the card that approves: the mode rows and the footer's Approve. */
+const approvals = () => [...host.querySelectorAll<HTMLButtonElement>("button")]
+  .filter((b) => b.dataset.planMode !== undefined || b.textContent?.startsWith(t("chat-interactions.approve")));
+/** The approval modes as rows on the card (#23693). */
+const modeRows = () => [...host.querySelectorAll<HTMLButtonElement>("[data-plan-mode]")];
+/** Approve where the hub recorded the mode; undefined where the rows carry the approval instead. */
+const approveButton = () => [...host.querySelectorAll<HTMLButtonElement>("button:not([data-plan-mode])")]
+  .find((b) => b.textContent?.startsWith(t("chat-interactions.approve")));
 
 beforeEach(() => {
   calls.length = 0;
@@ -58,13 +64,13 @@ describe("a plan card with a recorded following mode (#3784)", () => {
   it("shows plan_then by its mode name and offers no conflicting approval-mode menu", () => {
     show(planWithThen);
     expect(host.textContent).toContain(modeTitle("bypassPermissions"));
-    expect(modeButton()).toBeNull();
+    expect(approvals()).toHaveLength(1);
   });
 
   it("treats auto as a fixed following mode", async () => {
     show(planWithAutoThen);
     expect(host.textContent).toContain(modeTitle("auto"));
-    expect(modeButton()).toBeNull();
+    expect(approvals()).toHaveLength(1);
     act(() => approve().click());
     await flush();
     expect(calls).toEqual([{ path: "/interactions/pl_auto/resolve", body: { approve: true, mode: "auto" } }]);
@@ -85,23 +91,60 @@ describe("a plan card with a recorded following mode (#3784)", () => {
 });
 
 describe("a plan card without a recorded following mode", () => {
-  it("keeps Approve's existing acceptEdits default", async () => {
+  it("offers the three approval modes as rows, each saying what it allows (#23693)", () => {
     show(legacyPlan);
-    act(() => approve().click());
-    await flush();
-    expect(calls).toEqual([{ path: "/interactions/pl_legacy/resolve", body: { approve: true, mode: "acceptEdits" } }]);
+    // no blanket Approve and no ▾: what an approval allows is read before it is given
+    expect(approveButton()).toBeUndefined();
+    expect(modeRows().map((row) => row.dataset.planMode)).toEqual(["default", "acceptEdits", "bypassPermissions"]);
+    // each row carries its mode's words and what that mode allows
+    expect(modeRows()[0].textContent).toBe(t("chat-interactions.mode_default") + t("chat-interactions.recommended") + t("chat-interactions.mode_default_means"));
+    expect(modeRows()[1].textContent).toBe(t("chat-interactions.mode_accept_edits") + t("chat-interactions.mode_accept_edits_means"));
+    expect(modeRows()[2].textContent).toBe(t("chat-interactions.mode_bypass") + t("chat-interactions.mode_bypass_means"));
   });
 
-  it("keeps all three existing approval-mode choices", async () => {
+  it("approves with the mode of the row pressed (#23693)", async () => {
     show(legacyPlan);
-    act(() => modeButton()!.click());
-    expect(menuRows().map((row) => row.textContent)).toEqual([
-      t("chat-interactions.mode_accept_edits"),
-      t("chat-interactions.mode_bypass"),
-      t("chat-interactions.mode_default"),
-    ]);
-    act(() => menuRows().find((row) => row.textContent === t("chat-interactions.mode_default"))!.click());
+    act(() => modeRows().find((row) => row.dataset.planMode === "default")!.click());
     await flush();
     expect(calls).toEqual([{ path: "/interactions/pl_legacy/resolve", body: { approve: true, mode: "default" } }]);
+  });
+
+  it("offers the rows behind one action where they would not fit above the answer row, never cut or smaller (#23693)", async () => {
+    // laid out in a dock with less room than the rows need (jsdom lays nothing out): the box 120 px, its answer row 40 px,
+    // the three rows 200 px
+    host.style.overflowY = "auto";
+    const size = (el: HTMLElement, what: "offset" | "client") =>
+      what === "client" ? (el === host ? 120 : 0) : el.hasAttribute("data-plan-modes") ? 200 : el.hasAttribute("data-card-actions") ? 40 : 0;
+    const offset = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return size(this, "offset"); });
+    const client = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return size(this, "client"); });
+    try {
+      show(legacyPlan);
+      const choose = () => host.querySelector<HTMLButtonElement>('[data-testid="plan-choose-mode"]');
+      expect(modeRows()).toHaveLength(0);
+      expect(choose()?.textContent).toBe(t("chat-interactions.choose_mode"));
+      expect(choose()?.getAttribute("aria-expanded")).toBe("false");
+      // pressed: the whole plan and its rows in a sheet (no side panel on this page), a row there approves
+      act(() => choose()!.click());
+      const sheet = document.querySelector<HTMLElement>("[role=dialog]")!;
+      expect(sheet.textContent).toContain("Finish the work");
+      const rows = [...sheet.querySelectorAll<HTMLButtonElement>("[data-plan-mode]")];
+      expect(rows.map((row) => row.dataset.planMode)).toEqual(["default", "acceptEdits", "bypassPermissions"]);
+      expect(rows.every((row) => row.className.includes("min-h-11"))).toBe(true);
+      act(() => rows[1].click());
+      await flush();
+      expect(calls).toEqual([{ path: "/interactions/pl_legacy/resolve", body: { approve: true, mode: "acceptEdits" } }]);
+    } finally {
+      offset.mockRestore();
+      client.mockRestore();
+      host.style.overflowY = "";
+    }
+  });
+
+  it("still approves once where the hub recorded the mode that follows (#23693)", async () => {
+    show(planWithThen);
+    expect(modeRows()).toHaveLength(0); // never a competing set beside the recorded mode
+    act(() => approve().click());
+    await flush();
+    expect(calls).toEqual([{ path: "/interactions/pl_then/resolve", body: { approve: true, mode: "bypassPermissions" } }]);
   });
 });

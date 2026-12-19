@@ -91,12 +91,12 @@ Linux) or memory (Windows). Errors say what failed, never what was copied. Each 
 
 ## Verification
 
-- Unit tests: `go test ./internal/node -run 'Clip|DIB'` (macOS, Linux and Windows' DIB conversion with fakes),
+- Unit tests: `go test ./internal/node/... -run 'Clip|DIB'` (macOS, Linux and Windows' DIB conversion with fakes; the DIB and clip-share tests live in `internal/node/clipshare`),
   `go test ./internal/devices -run Clipboard` (switch, routes, roles, errors, no content in logs),
   `go test ./internal/hub -run Clipboard` (answer-only devices, extension scopes, localized reasons).
-- Real macOS pasteboard: `PERSONA_CLIPBOARD_LIVE=1 go test ./internal/node -run MacClipShareLive` (text with CJK
+- Real macOS pasteboard: `PERSONA_CLIPBOARD_LIVE=1 go test ./internal/node/clipshare -run MacClipShareLive` (text with CJK
   characters and a PNG round-trip on the Mac running it; puts back what was there).
-- Windows: the user32 path is cross-compiled (`GOOS=windows go vet ./internal/node`); run it on a real Windows
+- Windows: the user32 path is cross-compiled (`GOOS=windows go vet ./internal/node/clipshare`); run it on a real Windows
   computer before relying on it. One thing to watch there: writes open the clipboard without an owner window
   (`OpenClipboard(NULL)`, as common Go clipboard libraries do); Microsoft documents that `SetClipboardData` can then
   fail, in which case the node needs a hidden message-only window as the owner.

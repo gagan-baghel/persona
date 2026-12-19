@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { integrationHref, isIntegrationDetailRoute, isLegacyIntegrationTab, readIntegrationsAddress, type IntegrationView } from "./integrations-route";
+import { isLegacyIntegrationTab } from "../../lib/deep-links";
+import { integrationHref, integrationManager, integrationQuery, isIntegrationDetailRoute, type IntegrationView } from "../../lib/settings-href";
+import { readIntegrationsAddress } from "./integrations/compat/legacy-routes";
 
 const state = ' {"p":"source","id":"a%20b/%2F@x"} ';
 const prefill = ' {"setting":"100% + a/b"} ';
 const current = { kind: "current" };
 const work = { kind: "owned", manager: "work" };
 const read = (url: string) => {
-  const { search, pathname } = new URL(url, "https://example.com");
-  return readIntegrationsAddress(search, pathname)?.route;
+  const { search, pathname, hash } = new URL(url, "https://example.com");
+  return readIntegrationsAddress(search, pathname, hash)?.route;
 };
 
 describe("the Integrations address", () => {
@@ -48,6 +50,13 @@ describe("the Integrations address", () => {
     expect(read("/settings?tab=integrations&manager=current")?.scope).toEqual({ kind: "owned", manager: "current" });
   });
 
+  it("accepts an integration hint only for the same legacy page and checks its owner", () => {
+    const legacy = "/settings?tab=connectors&connector=github";
+    expect(read(legacy + "&integration=builtin:github@work")).toMatchObject({ scope: work, view: { kind: "builtin", id: "github" } });
+    expect(read(legacy + "&integration=builtin:lark@work")).toMatchObject({ scope: current, view: { kind: "connector", id: "github" } });
+    expect(read(legacy + "&integration=builtin:github@work&manager=home")?.view.kind).toBe("unavailable");
+  });
+
   it.each([
     "/settings?tab=sources&manager=work&state=" + encodeURIComponent(state),
     "/settings/sources@work/" + encodeURIComponent(state),
@@ -59,6 +68,20 @@ describe("the Integrations address", () => {
     "/settings?tab=integrations&manager=work&integration=" + encodeURIComponent("-sources/" + state),
   ])("keeps source state opaque in %s", (url) => {
     expect(read(url)).toEqual({ scope: work, view: { kind: "source", state }, filter: "all" });
+  });
+
+  it("preserves slashes in a path-based source state and distinguishes an empty state", () => {
+    expect(read("/settings/sources@work/%252F/+")?.view).toEqual({ kind: "source", state: "%2F/+" });
+    expect(read("/settings/sources@work/a/")?.view).toEqual({ kind: "source", state: "a/" });
+    expect(read("/settings?tab=sources&state=")?.view).toEqual({ kind: "data-flow" });
+  });
+
+  it.each([
+    ["?tab=connectors#lark", { kind: "builtin", id: "lark" }],
+    ["?tab=integrations#sent", { kind: "sent" }],
+    ["?tab=integrations&integration=-sources#inbox-todo-forward", { kind: "data-flow", tab: "rules" }],
+  ])("resolves the anchor in %s", (url, view) => {
+    expect(read(`/settings${url}`)?.view).toEqual(view);
   });
 
   it("distinguishes full-width Data Flow from a source detail and decodes Data Flow sub-pages", () => {
@@ -97,23 +120,24 @@ describe("the Integrations address", () => {
   const views: IntegrationView[] = [
     { kind: "list" }, { kind: "extension", id: "tools" }, { kind: "page", id: "tools", ui: "status" },
     { kind: "builtin", id: "mail" }, { kind: "builtin", id: "lark" }, { kind: "builtin", id: "feishu-bot" },
+    { kind: "builtin_module", id: "execution-pools" },
     { kind: "builtin", id: "github" }, { kind: "builtin", id: "apps" }, { kind: "channel", id: "feishu" },
     { kind: "connector", id: "larkcli" }, { kind: "catalog" }, { kind: "markets" }, { kind: "item", market: "public", id: "tools" },
     { kind: "data-flow" }, { kind: "data-flow", tab: "overview" }, { kind: "data-flow", tab: "rules" }, { kind: "data-flow", tab: "sources" },
     { kind: "source", state }, { kind: "sent" },
   ];
-  it.each(views)("round-trips $kind through both Labs modes with its filter and prefill", (view) => {
+  it.each(views)("round-trips $kind through the unified Settings address with its filter and prefill", (view) => {
     const route = { scope: { kind: "owned", manager: "work" } as const, view: { ...view, prefill }, filter: "tools" as const };
-    for (const unified of [true, false]) expect(read(integrationHref(route, unified))).toEqual(route);
+    expect(read(`/settings?${integrationQuery(route)}`)).toEqual(route);
   });
 
   it("writes shareable object addresses that both versions can read", () => {
     const route = read("/settings?tab=integrations&manager=work&integration=ext:tools")!;
-    const query = new URL(integrationHref(route), "https://example.com").searchParams;
+    const query = new URL(integrationHref(route.view, integrationManager(route.scope)), "https://example.com").searchParams;
     expect(query.get("manager")).toBe("work");
     expect(query.get("integration")).toBe("ext:tools@work");
     const list = read("/settings?tab=integrations&manager=work")!;
-    const listQuery = new URL(integrationHref(list), "https://example.com").searchParams;
+    const listQuery = new URL(integrationHref(list.view, integrationManager(list.scope)), "https://example.com").searchParams;
     expect(listQuery.get("manager")).toBe("work");
     expect(listQuery.has("integration")).toBe(false);
   });

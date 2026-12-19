@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../i18n";
 import { isLauncherNotLoggedIn, launcherBlock } from "../../lib/launcher-health";
-import { launcherFailing, launcherNotLoggedIn, machineAlerts, type LauncherHealthRecord } from "../../lib/machine-alerts";
+import { LAUNCHER_HEALTH_STALE_MS, launcherFailing, launcherNotLoggedIn, machineAlerts, type LauncherHealthRecord } from "../../lib/machine-alerts";
 import type { Machine } from "../../lib/types";
 import { LauncherSection } from "./AlertLauncher";
 
@@ -140,5 +140,31 @@ describe("not_logged_in neutral state", () => {
     expect(nativeRow.getAttribute("data-state")).toBe("not_logged_in");
     expect(nativeRow.textContent).toContain(t("machines-machinedetail.channel_not_logged_in"));
     expect(nativeRow.textContent).toContain(t("machines-machinedetail.channel_not_logged_in_hint"));
+  });
+
+  it("hides stale failing channel health records on MachineDetail", async () => {
+    const staleAt = new Date(Date.now() - LAUNCHER_HEALTH_STALE_MS - 60_000).toISOString();
+    fake.machines = [{ id: "worker", name: "Worker", online: true, os: "linux" } as Machine];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/machines/worker/launchers")) {
+        return Promise.resolve(json({ launchers: [] }));
+      }
+      if (url.includes("/execution/health")) {
+        return Promise.resolve(json({
+          records: [
+            { machine: "worker", launcher: "claude", channel: "native:claude", channel_kind: "native", state: "blocked", kind: "not_in_terminal", error: "bash: claude: command not found", checked_at: staleAt },
+            { machine: "worker", launcher: "agy", channel: "native:agy", channel_kind: "native", state: "not_logged_in", kind: "not_logged_in", checked_at: staleAt },
+          ],
+        }));
+      }
+      return Promise.resolve(json({ error: "not found" }, 404));
+    }));
+    act(() => root.render(<MachineDetail subview="management" mid="worker" onToggleSidebar={() => {}} />));
+    await flush();
+
+    const section = host.querySelector('[data-testid="machine-channel-health"]')!;
+    expect(section.querySelector('[data-channel-health="native:claude"]')).toBeNull();
+    expect(section.querySelector('[data-channel-health="native:agy"]')?.getAttribute("data-state")).toBe("not_logged_in");
   });
 });

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -11,29 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// Use the public tool's JSON contract so these tests still compile against the pre-change production code.
-func parkEvidenceArgs(kind string) map[string]any {
-	e := map[string]any{"kind": kind, "next_actor": "external", "target": "reviewer-a", "wake": "The named reviewer replies in the linked thread"}
-	a := map[string]any{"verdict": "parked", "reason": "The requested review is outside the Agent's control",
-		"waiting_on": "someone_else", "until": "3d", "evidence": e}
-	switch kind {
-	case "person_reply", "merge_review":
-		e["contact"] = map[string]any{"channel": "project discussion", "url": "https://example.org/messages/request-1",
-			"sender": "requester-a", "sent_at": time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano),
-			"request": "Please review the ready change and reply in this thread", "status": "sent"}
-		if kind == "merge_review" {
-			e["ready"], e["url"] = true, "https://github.com/example/project/pull/42"
-		}
-	case "external_event":
-		a["waiting_on"] = "external_event"
-		e["target"], e["url"], e["wake"] = "upstream check run 42", "https://example.org/checks/42", "The bound check run completes"
-	case "date":
-		a["waiting_on"], a["until"] = "date", time.Now().UTC().Add(72*time.Hour).Format(time.RFC3339Nano)
-		e["target"], e["wake"] = "the announced application window", "The recorded opening date arrives"
-	}
-	return a
-}
 
 func parkEvidenceContact(a map[string]any) map[string]any {
 	return a["evidence"].(map[string]any)["contact"].(map[string]any)
@@ -330,7 +309,6 @@ func TestExternalEventParkRefusesOwnWorkerURL(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			before := todoNow(s, todo.ID).Supervision
 			a := parkEvidenceArgs("external_event")
-			delete(a, "until")
 			a["evidence"].(map[string]any)["url"] = "https://example.org" + tc.path
 			if _, err := reviewErr(s, todo.ID, a); err == nil || !strings.Contains(err.Error(), "own Agent conversation") {
 				t.Fatalf("expected the park to refuse its own Agent conversation, got %v", err)
@@ -415,7 +393,8 @@ func TestExternalEventParkRequiresWorkerTabLookup(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	worker := todo.Agents[0]
 	f.mu.Lock()
-	f.sessionsFail[worker.MachineID] = 1
+	// Fail multiple reads so background token-sync session lists cannot consume the sole injected failure before reviewErr.
+	f.sessionsFail[worker.MachineID] = 10
 	f.mu.Unlock()
 	a := parkEvidenceArgs("external_event")
 	a["evidence"].(map[string]any)["url"] = "https://example.test/t/" + worker.MachineID + "/space/slot"

@@ -1,0 +1,249 @@
+package connector
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+// autoTestConn is an extension-like connector "ext" with a plain write, a payment, a credential write and a delete.
+type autoTestConn struct {
+	*fake
+	confirmAlways []string
+	policies      []WritePolicy
+}
+
+func (c autoTestConn) Manifest() Manifest {
+	m := c.fake.Manifest()
+	m.ConfirmAlways = c.confirmAlways
+	m.WritePolicies = c.policies
+	return m
+}
+
+func (c autoTestConn) Actions() []proto.Tool {
+	return []proto.Tool{
+		{Name: "ext_update", InputSchema: json.RawMessage(`{"type":"object","properties":{"account_id":{"type":"string"},"text":{"type":"string"}}}`)},
+		{Name: "ext_resolve", InputSchema: json.RawMessage(`{"type":"object","properties":{"always_allow":{}}}`)},
+		{Name: "ext_pay"},
+		{Name: "ext_set_password"},
+		{Name: "ext_delete"},
+	}
+}
+
+func (c autoTestConn) Describe(_ context.Context, name string, args json.RawMessage) (Action, string, error) {
+	return Action{Name: name}, name + " " + string(args), nil
+}
+
+func (c autoTestConn) Do(_ context.Context, name string, _ json.RawMessage) (string, error) {
+	return "done", nil
+}
+
+func ownerInConv(conversation string) context.Context {
+	return WithCallContext(WithOwnerCaller(context.Background()), CallContext{ConversationID: conversation})
+}
+
+func mustAutoRule(t *testing.T, scope, conversation, field, value, duration string) UserRule {
+	t.Helper()
+	u, err := AutoAllowRule("ext", "ext_update", scope, conversation, field, value, duration, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func autoRegistry(t *testing.T, hand []Rule, confirmAlways []string, user ...UserRule) *Registry {
+	t.Helper()
+	r := NewRegistry(hand)
+	if err := r.Add(autoTestConn{fake: &fake{id: "ext", status: Status{State: StateOK}}, confirmAlways: confirmAlways}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetUserRules(user); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestAutoAllowRuleShapes(t *testing.T) {
+	for _, tc := range []struct {
+		name                                            string
+		connector, action, scope, conv, field, val, dur string
+		ok                                              bool
+	}{
+		{"conversation", "ext", "ext_update", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, true},
+		{"tool target forever", "ext", "ext_update", AutoAllowToolTarget, "", "account_id", "acc_1", AutoAllowForever, true},
+		{"conversation without id", "ext", "ext_update", AutoAllowConversation, "", "", "", AutoAllowWhileConversation, false},
+		{"conversation id with a pattern", "ext", "ext_update", AutoAllowConversation, "conv*", "", "", AutoAllowWhileConversation, false},
+		{"tool target pattern value", "ext", "ext_update", AutoAllowToolTarget, "", "account_id", "acc_*", AutoAllowForever, false},
+		{"tool target secret field", "ext", "ext_update", AutoAllowToolTarget, "", "token", "x", AutoAllowForever, false},
+		{"tool target for a conversation", "ext", "ext_update", AutoAllowToolTarget, "", "account_id", "acc_1", AutoAllowWhileConversation, false},
+		{"unknown scope", "ext", "ext_update", "everything", "", "", "", AutoAllowForever, false},
+		{"action pattern", "ext", "ext_*", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, false},
+		{"another connector's action", "ext", "other_update", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, false},
+		{"money", "ext", "ext_pay", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, false},
+		{"payment word", "ext", "ext_payment_create", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, false},
+		{"credential", "ext", "ext_set_password", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, false},
+		{"irreversible", "ext", "ext_delete", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, false},
+		{"mail", "mail", "mail_draft", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, false},
+		{"club keeps its own leases", "club", "club_agent_action_resolve", AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation, false},
+		{"conversation for 7d", "ext", "ext_update", AutoAllowConversation, "conv_1", "", "", AutoAllowWeek, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := AutoAllowRule(tc.connector, tc.action, tc.scope, tc.conv, tc.field, tc.val, tc.dur, time.Now())
+			if (err == nil) != tc.ok {
+				t.Fatalf("AutoAllowRule err = %v, want ok %v", err, tc.ok)
+			}
+		})
+	}
+	u := mustAutoRule(t, AutoAllowToolTarget, "", "account_id", "acc_1", AutoAllowForever)
+	if u.ID() != "auto:tool_target:ext_update:account_id=acc_1" || u.Chat() != "account_id=acc_1" || !u.AutoAllow() {
+		t.Fatalf("id %q chat %q", u.ID(), u.Chat())
+	}
+	// A per-chat rule cannot smuggle an auto-allow rule's fields.
+	chat, _ := ClubAccountRule("acc_1")
+	chat.Conversation = "conv_1"
+	if chat.Validate() == nil {
+		t.Fatal("a per-chat rule with a conversation passed Validate")
+	}
+	// A 24h rule keeps its expiry; one without is not an auto-allow rule.
+	day := mustAutoRule(t, AutoAllowToolTarget, "", "account_id", "acc_1", AutoAllowDay)
+	if !day.ExpiresAt.Equal(day.At.Add(24 * time.Hour)) {
+		t.Fatalf("24h rule expires at %v", day.ExpiresAt)
+	}
+	day.ExpiresAt = time.Time{}
+	if day.Validate() == nil {
+		t.Fatal("a 24h rule without an expiry passed Validate")
+	}
+	// A turn limit is not an auto-allow rule's.
+	u.MaxUses = 3
+	if u.Validate() == nil {
+		t.Fatal("an auto-allow rule with max_uses passed Validate")
+	}
+}
+
+func TestConversationAutoAllowHoldsOnlyInItsConversation(t *testing.T) {
+	rule := mustAutoRule(t, AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation)
+	r := autoRegistry(t, nil, nil, rule)
+	var hits []string
+	r.SetAutoAllowed(func(_ context.Context, id, connector, action string) {
+		hits = append(hits, id+"|"+connector+"|"+action)
+	})
+	var sent []Sent
+	r.SetSent(func(_ context.Context, s Sent) { sent = append(sent, s) })
+	args := `{"account_id":"acc_1","text":"hi"}`
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		args string
+		want string
+	}{
+		{"its conversation", ownerInConv("conv_1"), args, "ran"},
+		{"another conversation", ownerInConv("conv_2"), args, "ran after a card"},
+		{"no conversation", WithOwnerCaller(context.Background()), args, "ran after a card"},
+		{"not the owner's assistant", WithCallContext(context.Background(), CallContext{ConversationID: "conv_1"}), args, "ran after a card"},
+		{"confirm-each conversation", ConfirmEach(ownerInConv("conv_1")), args, "ran after a card"},
+		{"credential-like argument", ownerInConv("conv_1"), `{"text":"hi","password":"x"}`, "ran after a card"},
+		{"payment-like argument", ownerInConv("conv_1"), `{"text":"hi","card_number":"4111"}`, "ran after a card"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := outcome(tc.ctx, r, "ext_update", tc.args, true); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if len(hits) != 1 || hits[0] != rule.ID()+"|ext|ext_update" {
+		t.Fatalf("auto-allowed hook told %v, want one hit for %s", hits, rule.ID())
+	}
+	if len(sent) == 0 || sent[0].Through.Kind != ThroughRule || !sent[0].Through.UserRule || sent[0].Through.Rule.UserRuleID() != rule.ID() {
+		t.Fatalf("the ledger does not name the rule: %+v", sent)
+	}
+	for _, s := range sent[1:] {
+		if s.Through.Kind != ThroughCard || s.Through.Rule.UserRuleID() != "" {
+			t.Fatalf("a carded write names a rule: %+v", s.Through)
+		}
+	}
+}
+
+func TestToolTargetAutoAllowHoldsAcrossConversationsForOneTarget(t *testing.T) {
+	rule := mustAutoRule(t, AutoAllowToolTarget, "", "account_id", "acc_1", AutoAllowDay)
+	r := autoRegistry(t, nil, nil, rule)
+	for _, tc := range []struct{ name, conv, args, want string }{
+		{"first conversation", "conv_1", `{"account_id":"acc_1","text":"a"}`, "ran"},
+		{"second conversation", "conv_9", `{"account_id":"acc_1","text":"b"}`, "ran"},
+		{"another account", "conv_1", `{"account_id":"acc_2","text":"a"}`, "ran after a card"},
+		{"account with other capitals", "conv_1", `{"ACCOUNT_ID":"acc_1","text":"a"}`, "ran after a card"},
+		{"account given twice", "conv_1", `{"account_id":"acc_1","Account_Id":"acc_2"}`, "refused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := outcome(ownerInConv(tc.conv), r, "ext_update", tc.args, true); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+	// Expired: asks again.
+	expired := rule
+	expired.At = time.Now().Add(-48 * time.Hour)
+	expired.ExpiresAt = time.Now().Add(-time.Hour)
+	r = autoRegistry(t, nil, nil, expired)
+	if got := outcome(ownerInConv("conv_1"), r, "ext_update", `{"account_id":"acc_1"}`, true); got != "ran after a card" {
+		t.Fatalf("expired rule: got %q", got)
+	}
+}
+
+func TestAutoAllowNeverBeatsHandWrittenRulesOrConfirmAlways(t *testing.T) {
+	rule := mustAutoRule(t, AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation)
+	args := `{"account_id":"acc_1"}`
+	r := autoRegistry(t, []Rule{{Connector: "ext", Action: "ext_update", Decision: Confirm}}, nil, rule)
+	if got := outcome(ownerInConv("conv_1"), r, "ext_update", args, true); got != "ran after a card" {
+		t.Fatalf("hand-written confirm: got %q", got)
+	}
+	r = autoRegistry(t, []Rule{{Connector: "ext", Action: "*", Decision: Deny}}, nil, rule)
+	if got := outcome(ownerInConv("conv_1"), r, "ext_update", args, true); got != "refused" {
+		t.Fatalf("hand-written deny: got %q", got)
+	}
+	r = autoRegistry(t, nil, []string{"ext_update"}, rule)
+	if got := outcome(ownerInConv("conv_1"), r, "ext_update", args, true); got != "ran after a card" {
+		t.Fatalf("confirm_always: got %q", got)
+	}
+	// Revoking (SetUserRules without it) asks again at once.
+	r = autoRegistry(t, nil, nil, rule)
+	if err := r.SetUserRules(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := outcome(ownerInConv("conv_1"), r, "ext_update", args, true); got != "ran after a card" {
+		t.Fatalf("after revoke: got %q", got)
+	}
+}
+
+func TestAutoAllowRulesStayOutOfTheNodesGates(t *testing.T) {
+	rule := mustAutoRule(t, AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation)
+	r := autoRegistry(t, nil, nil, rule)
+	if got := GateRules(r.UserRules(), "ext"); len(got) != 0 {
+		t.Fatalf("GateRules gave an auto-allow rule to a command gate: %+v", got)
+	}
+	if Decide(r.UserRules(), Manifest{}, "ext", "ext_update", json.RawMessage(`{}`)) != Confirm {
+		t.Fatal("Decide without a caller let an auto-allow rule through")
+	}
+}
+
+func TestAutoAllowTargetAndDelegation(t *testing.T) {
+	m := Manifest{WritePolicies: []WritePolicy{{Action: "ext_update", ResourceArg: "board"}}}
+	if f, v, ok := AutoAllowTarget(m, "ext_update", json.RawMessage(`{"board":"b1","account_id":"acc_1"}`)); !ok || f != "board" || v != "b1" {
+		t.Fatalf("resource_arg first: %q %q %v", f, v, ok)
+	}
+	if f, v, ok := AutoAllowTarget(Manifest{}, "ext_update", json.RawMessage(`{"account_id":"acc_1"}`)); !ok || f != "account_id" || v != "acc_1" {
+		t.Fatalf("account_id: %q %q %v", f, v, ok)
+	}
+	for _, args := range []string{`{"text":"x"}`, `{"account_id":"a b"}`, `{"account_id":7}`, `{"account_id":"` + strings.Repeat("a", 201) + `"}`} {
+		if _, _, ok := AutoAllowTarget(Manifest{}, "ext_update", json.RawMessage(args)); ok {
+			t.Fatalf("target from %s", args)
+		}
+	}
+	r := autoRegistry(t, nil, nil)
+	if !r.ActionTakesArg("ext_resolve", AutoAllowDelegateArg) || r.ActionTakesArg("ext_update", AutoAllowDelegateArg) || r.ActionTakesArg("nope_x", AutoAllowDelegateArg) {
+		t.Fatal("ActionTakesArg reads the schema wrong")
+	}
+}

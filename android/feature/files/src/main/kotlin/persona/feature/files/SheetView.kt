@@ -37,10 +37,12 @@ import android.content.res.Resources
 import androidx.annotation.StringRes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import persona.core.contracts.api.InlineFileBudget
 import persona.core.contracts.api.SessionFileContent
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PhIcons
 import java.util.Base64
+import java.io.InputStream
 
 /** A table file read for the viewer: its sheets, or what went wrong. */
 internal sealed interface SheetLoad {
@@ -53,14 +55,30 @@ internal sealed interface SheetLoad {
  * Reads a CSV / TSV (the file's text) or an xlsx (its bytes: the preview's, or [whole], the file fetched whole when
  * the hub streams it) into sheets; off the main thread.
  */
-internal fun readSheets(file: SessionFileContent, whole: java.io.File? = null): SheetLoad = try {
+internal fun readSheets(file: SessionFileContent, whole: java.io.File? = null, maxBytes: Int = MaxDocumentBytes.toInt()): SheetLoad = try {
     val text = file.text
+    val data = file.data
+    if (data != null && data.length > InlineFileBudget(maxBytes).maxEncodedChars) throw SheetFailure(R.string.files_sheet_too_big)
     when {
-        whole != null -> SheetLoad.Ready(Xlsx.read(whole.readBytes()))
+        whole != null -> {
+            if (whole.length() > maxBytes) throw SheetFailure(R.string.files_sheet_too_big)
+            SheetLoad.Ready(Xlsx.read(whole))
+        }
         TableFiles.isDelimited(file.name) && text != null -> SheetLoad.Ready(listOf(Delimited.sheet(file.name, text)))
-        TableFiles.isDelimited(file.name) && file.data != null ->
-            SheetLoad.Ready(listOf(Delimited.sheet(file.name, String(Base64.getMimeDecoder().decode(file.data), Charsets.UTF_8))))
-        file.data != null -> SheetLoad.Ready(Xlsx.read(Base64.getMimeDecoder().decode(file.data)))
+        TableFiles.isDelimited(file.name) && data != null -> {
+            val bytes = Base64.getMimeDecoder().decode(data)
+            if (bytes.size > maxBytes) throw SheetFailure(R.string.files_sheet_too_big)
+            SheetLoad.Ready(listOf(Delimited.sheet(file.name, String(bytes, Charsets.UTF_8))))
+        }
+        data != null -> {
+            val encoded = object : InputStream() {
+                private var offset = 0
+                override fun read(): Int = if (offset == data.length) -1 else data[offset++].code.coerceAtMost(255)
+            }
+            Base64.getMimeDecoder().wrap(encoded).use { decoded ->
+                OfficeArchive.fromStream(decoded, maxBytes.toLong()) { SheetLoad.Ready(Xlsx.read(it)) }
+            }
+        }
         else -> SheetLoad.Failed(R.string.files_sheet_no_content)
     }
 } catch (e: java.io.IOException) {

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -230,27 +232,28 @@ func TestReadonlyCodexContinuationBecomesWritableOnSameTodo(t *testing.T) {
 			}
 			brief, _ := e.s.briefOfTodo(id)
 			next := first
-			next.Readonly, next.Permission = false, "bypassPermissions"
+			next.Readonly, next.Permission = false, ""
 			next.Continues, next.ContinuesWhy = id, "Diagnosis is complete; implement the requested fix."
 			next.Prompt = "Implement the fix and verify it by writing a temporary marker."
+			if _, err := e.s.toolTaskPlan(ctx, "m1", readonlyTaskArgs(t, next)); err == nil || !strings.Contains(err.Error(), id) {
+				t.Fatalf("the implicit writable continuation should be refused: %v", err)
+			}
+			next.Permission = "bypassPermissions"
 			res, err := e.s.toolTaskPlan(ctx, "m1", readonlyTaskArgs(t, next))
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Writable work still waits for authorization; proposing a handoff must not stop the old Agent.
 			if len(e.f.starts) != 1 || len(e.f.stopped) != 0 {
 				t.Fatalf("planning changed running Agents: %s", res)
 			}
 			if (todoNow(e.s, id).DoneAt != nil) != closed {
 				t.Fatal("planning reopened the to-do before Start")
 			}
-			plan, err := e.s.startPlan(ctx, planIDRe.FindString(res), nil, false)
+			plan, err := e.s.startPlan(ownerStart(ctx), planIDRe.FindString(res), nil, false)
 			if err != nil {
 				t.Fatal(err)
 			}
-			waitFor(t, "writable replacement on original to-do", func() bool {
-				return len(todoNow(e.s, id).Agents) == 2
-			})
+			waitFor(t, "writable replacement on original to-do", func() bool { return len(todoNow(e.s, id).Agents) == 2 })
 			e.f.mu.Lock()
 			starts := append([]map[string]any(nil), e.f.starts...)
 			e.f.mu.Unlock()
@@ -261,11 +264,8 @@ func TestReadonlyCodexContinuationBecomesWritableOnSameTodo(t *testing.T) {
 			if strings.Contains(prompt, "本任务只读") || !strings.Contains(prompt, "This continuation is writable") {
 				t.Fatalf("writable replacement kept an ambiguous read-only prompt: %q", prompt)
 			}
-			if plan.Tasks[0].Readonly || plan.Tasks[0].TodoID != id || todoCount(e.s) != 1 {
-				t.Fatalf("writable replacement split the task: %+v", plan.Tasks[0])
-			}
-			if kept, _ := e.s.briefOfTodo(id); kept.ID != brief.ID {
-				t.Fatalf("permission transition replaced the brief: %+v", kept)
+			if kept, _ := e.s.briefOfTodo(id); kept.ID != brief.ID || plan.Tasks[0].Readonly || plan.Tasks[0].TodoID != id || todoCount(e.s) != 1 {
+				t.Fatalf("writable replacement changed the to-do or brief: %+v, %+v", plan.Tasks[0], kept)
 			}
 			previous, err := e.s.loadPlan(ctx, original.ID)
 			if err != nil || previous.Tasks[0].TodoID != "" {
@@ -461,7 +461,7 @@ func failedWritableCodexContinuation(t *testing.T, e *threadEnv) (string, string
 		t.Fatal(err)
 	}
 	e.f.failStart = errors.New("replacement failed")
-	plan, err := e.s.startPlan(ctx, planIDRe.FindString(res), nil, false)
+	plan, err := e.s.startPlan(ownerStart(ctx), planIDRe.FindString(res), nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

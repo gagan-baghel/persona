@@ -26,7 +26,9 @@ func init() {
 // iphoneBridge is the module's iphone program as the node's port has it.
 type iphoneBridge struct{}
 
-func (iphoneBridge) Status(ctx context.Context) proto.IPhone { return nodeiphone.Status(ctx) }
+func (iphoneBridge) Status(ctx context.Context, req proto.IPhoneStatusRequest) proto.IPhone {
+	return nodeiphone.StatusWith(ctx, req)
+}
 
 func (iphoneBridge) Call(ctx context.Context, params json.RawMessage) (*proto.IPhoneResult, error) {
 	return nodeiphone.Call(ctx, params)

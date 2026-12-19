@@ -39,11 +39,11 @@ func TestLarkGateATSReadLoops(t *testing.T) {
 			cwd := t.TempDir()
 			v := classifyLark(tc.command, cfg.Gates, cwd, nil)
 			_, write, _ := gateWriteDepth(cfg.Gates, tc.command, 0)
-			if v.deny != "" || v.unknown || v.unparsed || v.unsure || !wholeCommandReads(cfg.Gates, v, write) {
+			if v.Deny != "" || v.Unknown || v.Unparsed || v.Unsure || !wholeCommandReads(cfg.Gates, v, write) {
 				t.Errorf("verdict = %+v, write fallback = %t; want a classified read", v, write)
 			}
 			var paths []string
-			for _, c := range v.calls {
+			for _, c := range v.Calls {
 				if c.Method != http.MethodGet || larkDecision(cfg, c) != "allow" {
 					t.Errorf("call = %+v; want an allowed GET", c)
 				}
@@ -106,6 +106,7 @@ func TestLarkGateATSCompoundCommandsKeepApprovalBoundaries(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n, fh := readCardBypassNode(t, cfg)
+			n.persistModes(testThread, proto.ModeDefault, "") // the card is the point: Full access lets it through (#25228)
 			decision, reason, err := n.larkCheck(t.Context(), testThread, t.TempDir(), tc.command,
 				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
 			cards := fh.interactions()

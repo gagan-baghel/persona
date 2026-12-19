@@ -1,3 +1,4 @@
+import { LengthMetrics } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   computeThreadRunLayouts,
@@ -23,6 +24,7 @@ import { toastCenter } from '../models/ToastCenter';
 import { Haptics } from '../platform/Haptics';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 import { MarkdownText } from './MarkdownText';
+import { OutboundSenderPicker } from './OutboundSenderPicker';
 
 /**
  * Full connector conversation / GitHub PR & Issue thread sheet aligned with
@@ -40,7 +42,12 @@ export struct ConnectorThreadSheet {
   @Local private env: NativeEnvironment = nativeEnvironment;
 
   aboutToAppear(): void {
+    this.workspace.setConnectorThreadOpen(true);
     void this.workspace.loadConnectorThread();
+  }
+
+  aboutToDisappear(): void {
+    this.workspace.setConnectorThreadOpen(false);
   }
 
   private headerTitle(): string {
@@ -126,11 +133,14 @@ export struct ConnectorThreadSheet {
 
   private async submitReply(): Promise<void> {
     const text = this.replyText.trim();
-    if (!text || this.workspace.connectorThreadSending) return;
+    const senderState = this.workspace.outboundSenderState();
+    if (!text || this.workspace.connectorThreadSending || this.workspace.connectorThreadWriteState === 'unknown' ||
+      this.workspace.hasUncertainConnectorReply() || !senderState.canSend) return;
     const sent = await this.workspace.replyConnectorThread(text, this.quotedMessage);
     if (sent) {
       this.replyText = '';
       this.quotedMessage = undefined;
+      this.workspace.setConnectorThreadReplyTo('');
       Haptics.success();
     } else {
       Haptics.error();
@@ -147,8 +157,10 @@ export struct ConnectorThreadSheet {
           identity: 'connector.thread.github.state'
         })
         Text(formatThreadReference(chat.id || this.workspace.connectorThreadId()))
-          .fontSize(Tokens.typeCaption)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+          .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
+          .fontFeature(Tokens.tabularNumerals)
           .fontColor(Colors.secondary)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -159,24 +171,28 @@ export struct ConnectorThreadSheet {
 
       if (chat.name) {
         Text(chat.name)
-          .fontSize(Tokens.typeTitle)
-          .maxFontScale(Tokens.interfaceFontMaxScale)
-          .fontWeight(FontWeight.Bold)
+          .fontSize(Tokens.typeSize('pageTitle', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('pageTitle'))
+          .maxFontScale(Tokens.typeMaxScale('pageTitle'))
+          .fontWeight(600)
           .fontColor(Colors.ink)
           .width('100%')
       }
 
       if (chat.author && chat.author.name) {
         Text(chat.author.name)
-          .fontSize(Tokens.typeCaption)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+          .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
           .fontColor(Colors.secondary)
           .width('100%')
       }
 
       if (chat.branch && (chat.branch.head || chat.branch.base)) {
         Text(chat.branch.head + ' → ' + chat.branch.base)
-          .fontSize(Tokens.typeCode)
+          .fontSize(Tokens.typeSize('codeBlock', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('codeBlock'))
+          .maxFontScale(Tokens.typeMaxScale('codeBlock'))
           .fontFamily('monospace')
           .fontColor(Colors.secondary)
           .padding({ left: Tokens.spaceS, right: Tokens.spaceS, top: Tokens.spaceXs, bottom: Tokens.spaceXs })
@@ -187,7 +203,7 @@ export struct ConnectorThreadSheet {
       }
 
       if (chat.labels.length > 0) {
-        Flex({ wrap: FlexWrap.Wrap }) {
+        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, alignContent: FlexAlign.Center }) {
           ForEach(chat.labels, (label: ThreadLabel) => {
             Row() {
               PersonaStatusPill({
@@ -205,8 +221,9 @@ export struct ConnectorThreadSheet {
         Button(tr('connector_thread_open_github'), { type: ButtonType.Normal })
           .buttonStyle(ButtonStyleMode.TEXTUAL)
           .constraintSize({ minHeight: Tokens.controlBar })
-          .fontSize(Tokens.typeSecondary)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+          .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('secondary'))
+          .maxFontScale(Tokens.typeMaxScale('secondary'))
           .fontWeight(FontWeight.Medium)
           .fontColor(Colors.link)
           .padding({ left: 0, right: Tokens.spaceS })
@@ -234,10 +251,12 @@ export struct ConnectorThreadSheet {
     Column({ space: Tokens.spaceS }) {
       PersonaSectionLabel({ text: tr('connector_thread_description') })
       if (chat.body) {
-        MarkdownText({ text: chat.body, onLink: (address: string) => this.onLink(address) })
+        MarkdownText({ text: chat.body, chatReply: true, onLink: (address: string) => this.onLink(address) })
       } else {
         Text(tr('connector_thread_no_description'))
-          .fontSize(Tokens.typeSecondary)
+          .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('secondary'))
+          .maxFontScale(Tokens.typeMaxScale('secondary'))
           .fontColor(Colors.secondary)
           .width('100%')
       }
@@ -260,11 +279,12 @@ export struct ConnectorThreadSheet {
         Button({ type: ButtonType.Normal }) {
           Row({ space: Tokens.spaceXs }) {
             SymbolGlyph($r('sys.symbol.arrowshape_turn_up_left'))
-              .fontSize(Tokens.interfaceFontVp(13, this.env.fontScale))
+              .fontSize(Tokens.cappedFontVp('caption', this.env.fontScale, this.env.isCompactSlab))
               .fontColor([Colors.link])
             Text(tr('connector_thread_quote_reply'))
-              .fontSize(Tokens.typeLabel)
-              .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+              .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('label'))
+              .maxFontScale(Tokens.typeMaxScale('label'))
               .fontColor(Colors.link)
           }
         }
@@ -276,6 +296,8 @@ export struct ConnectorThreadSheet {
         .onClick(() => {
           Haptics.selection();
           this.quotedMessage = message;
+          const isGitHub = this.workspace.connectorThreadChat ? isGitHubThreadKind(this.workspace.connectorThreadChat.kind) : false;
+          this.workspace.setConnectorThreadReplyTo(isGitHub ? '' : message.id);
         })
         .id('connector.thread.quote.' + message.id)
       }
@@ -284,11 +306,12 @@ export struct ConnectorThreadSheet {
         Button({ type: ButtonType.Normal }) {
           Row({ space: Tokens.spaceXs }) {
             SymbolGlyph(IconActions.symbol('copy'))
-              .fontSize(Tokens.interfaceFontVp(13, this.env.fontScale))
+              .fontSize(Tokens.cappedFontVp('caption', this.env.fontScale, this.env.isCompactSlab))
               .fontColor([Colors.secondary])
             Text(tr('copy'))
-              .fontSize(Tokens.typeLabel)
-              .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+              .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('label'))
+              .maxFontScale(Tokens.typeMaxScale('label'))
               .fontColor(Colors.secondary)
           }
         }
@@ -312,8 +335,10 @@ export struct ConnectorThreadSheet {
           .height(Tokens.spaceSm)
           .fill(Colors.secondary)
         Text((message.text || '') + (formatThreadClockTime(message.atMs) ? ' · ' + formatThreadClockTime(message.atMs) : ''))
-          .fontSize(Tokens.typeCaption)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+          .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
+          .fontFeature(Tokens.tabularNumerals)
           .fontColor(Colors.secondary)
           .layoutWeight(1)
       }
@@ -328,8 +353,9 @@ export struct ConnectorThreadSheet {
           showDot: true
         })
         Text(message.check.name)
-          .fontSize(Tokens.typeSecondary)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+          .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('secondary'))
+          .maxFontScale(Tokens.typeMaxScale('secondary'))
           .fontColor(Colors.ink)
           .layoutWeight(1)
           .maxLines(1)
@@ -361,9 +387,10 @@ export struct ConnectorThreadSheet {
       Column({ space: Tokens.spaceS }) {
         Row({ space: Tokens.spaceS }) {
           Text(message.sender.name || tr('unknown'))
-            .fontSize(Tokens.typeCaption)
-            .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
-            .fontWeight(FontWeight.Bold)
+            .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontWeight(600)
             .fontColor(Colors.ink)
             .layoutWeight(1)
             .maxLines(1)
@@ -376,8 +403,10 @@ export struct ConnectorThreadSheet {
           }
           if (formatThreadClockTime(message.atMs)) {
             Text(formatThreadClockTime(message.atMs))
-              .fontSize(Tokens.typeLabel)
-              .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+              .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('label'))
+              .maxFontScale(Tokens.typeMaxScale('label'))
+              .fontFeature(Tokens.tabularNumerals)
               .fontColor(Colors.secondary)
           }
         }
@@ -387,13 +416,18 @@ export struct ConnectorThreadSheet {
         if (message.code) {
           Column({ space: Tokens.spaceXs }) {
             Text(message.code.line > 0 ? `${message.code.path}:${message.code.line}` : message.code.path)
-              .fontSize(Tokens.typeCode)
+              .fontSize(Tokens.typeSize('codeBlock', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('codeBlock'))
+              .maxFontScale(Tokens.typeMaxScale('codeBlock'))
+              .fontFeature(Tokens.tabularNumerals)
               .fontFamily('monospace')
               .fontColor(Colors.secondary)
               .width('100%')
             if (message.code.hunk) {
               Text(message.code.hunk)
-                .fontSize(Tokens.typeCode)
+                .fontSize(Tokens.typeSize('codeBlock', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('codeBlock'))
+                .maxFontScale(Tokens.typeMaxScale('codeBlock'))
                 .fontFamily('monospace')
                 .fontColor(Colors.ink)
                 .width('100%')
@@ -409,13 +443,17 @@ export struct ConnectorThreadSheet {
           Column({ space: Tokens.spaceXxs }) {
             if (message.replyTo.from) {
               Text(message.replyTo.from)
-                .fontSize(Tokens.typeLabel)
+                .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('label'))
+                .maxFontScale(Tokens.typeMaxScale('label'))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Colors.link)
             }
             if (message.replyTo.text) {
               Text(message.replyTo.text)
-                .fontSize(Tokens.typeCaption)
+                .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
                 .fontColor(Colors.secondary)
                 .maxLines(2)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -428,7 +466,7 @@ export struct ConnectorThreadSheet {
         }
 
         if (message.text) {
-          MarkdownText({ text: message.text, onLink: (address: string) => this.onLink(address) })
+          MarkdownText({ text: message.text, chatReply: true, onLink: (address: string) => this.onLink(address) })
         }
 
         this.messageActionRow(message, canReply)
@@ -451,8 +489,9 @@ export struct ConnectorThreadSheet {
     if (message.event) {
       Row() {
         Text(message.text)
-          .fontSize(Tokens.typeLabel)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+          .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('label'))
+          .maxFontScale(Tokens.typeMaxScale('label'))
           .fontColor(Colors.secondary)
           .textAlign(TextAlign.Center)
           .padding({ left: Tokens.spaceM, right: Tokens.spaceM, top: Tokens.spaceXs, bottom: Tokens.spaceXs })
@@ -466,8 +505,9 @@ export struct ConnectorThreadSheet {
       Column({ space: Tokens.spaceXxs }) {
         if (!message.mine && !layout.continues && message.sender.name) {
           Text(message.sender.name)
-            .fontSize(Tokens.typeLabel)
-            .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeLabel))
+            .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('label'))
+            .maxFontScale(Tokens.typeMaxScale('label'))
             .fontWeight(FontWeight.Medium)
             .fontColor(Colors.secondary)
             .padding({ left: Tokens.spaceS })
@@ -478,13 +518,17 @@ export struct ConnectorThreadSheet {
             Column({ space: Tokens.spaceXxs }) {
               if (message.replyTo.from) {
                 Text(message.replyTo.from)
-                  .fontSize(Tokens.typeLabel)
+                  .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('label'))
+                  .maxFontScale(Tokens.typeMaxScale('label'))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(message.mine ? Colors.onAction : Colors.link)
               }
               if (message.replyTo.text) {
                 Text(message.replyTo.text)
-                  .fontSize(Tokens.typeCaption)
+                  .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
                   .fontColor(message.mine ? Colors.onActionWash : Colors.secondary)
                   .maxLines(2)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -497,20 +541,27 @@ export struct ConnectorThreadSheet {
           }
 
           Text(threadMessageSummary(message))
-            .fontSize(Tokens.typeBody)
-            .lineHeight(Tokens.lineHeightBody)
+            .fontSize(Tokens.typeSize('bodyReading', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('bodyReading'))
+            .maxFontScale(Tokens.typeMaxScale('bodyReading'))
+            .lineSpacing(LengthMetrics.vp(4))
             .fontColor(message.mine ? Colors.onAction : Colors.ink)
             .copyOption(CopyOptions.LocalDevice)
 
           Row({ space: Tokens.spaceS }) {
             if (message.edited) {
               Text(tr('connector_thread_edited'))
-                .fontSize(Tokens.typeLabel)
+                .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('label'))
+                .maxFontScale(Tokens.typeMaxScale('label'))
                 .fontColor(message.mine ? Colors.onActionWash : Colors.secondary)
             }
             if (formatThreadClockTime(message.atMs)) {
               Text(formatThreadClockTime(message.atMs))
-                .fontSize(Tokens.typeLabel)
+                .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('label'))
+                .maxFontScale(Tokens.typeMaxScale('label'))
+                .fontFeature(Tokens.tabularNumerals)
                 .fontColor(message.mine ? Colors.onActionWash : Colors.secondary)
             }
           }
@@ -546,8 +597,9 @@ export struct ConnectorThreadSheet {
 
       if (this.workspace.connectorThreadError) {
         Text(trError(this.workspace.connectorThreadError))
-          .fontSize(Tokens.typeCaption)
-          .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeCaption))
+          .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
           .fontColor(Colors.danger)
           .width('100%')
           .padding({ left: Tokens.spaceL, right: Tokens.spaceL, top: Tokens.spaceS, bottom: Tokens.spaceS })
@@ -566,7 +618,9 @@ export struct ConnectorThreadSheet {
             .padding(Tokens.spaceXl)
           } else if (this.workspace.connectorThreadUnavailable) {
             Text(tr('connector_thread_unavailable'))
-              .fontSize(Tokens.typeSecondary)
+              .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('secondary'))
+              .maxFontScale(Tokens.typeMaxScale('secondary'))
               .fontColor(Colors.secondary)
               .width('100%')
               .padding(Tokens.spaceL)
@@ -591,8 +645,9 @@ export struct ConnectorThreadSheet {
                     LoadingProgress().width(15).height(15).color(Colors.link)
                   }
                   Text(tr('connector_thread_show_earlier'))
-                    .fontSize(Tokens.typeSecondary)
-                    .maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSecondary))
+                    .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+                    .minFontScale(Tokens.typeMinScale('secondary'))
+                    .maxFontScale(Tokens.typeMaxScale('secondary'))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Colors.link)
                 }
@@ -639,15 +694,32 @@ export struct ConnectorThreadSheet {
 
       if (this.workspace.connectorThreadChat && this.workspace.connectorThreadChat.reply) {
         Column({ space: Tokens.spaceS }) {
+          if (this.workspace.outboundSenderState().hasOptions || this.workspace.outboundSenderState().loading || this.workspace.outboundSenderState().loadFailed) {
+            OutboundSenderPicker({
+              state: this.workspace.outboundSenderState(),
+              forApproval: false,
+              disabled: this.workspace.connectorThreadSending || this.workspace.connectorThreadWriteState === 'unknown' || this.workspace.hasUncertainConnectorReply(),
+              compact: this.env.isCompactSlab,
+              canRetry: true,
+              identityPrefix: 'connector.thread.sender',
+              onSelect: (key: string) => this.workspace.selectOutboundSender(key),
+              onRetry: () => { void this.workspace.syncOutboundSenders(true); }
+            })
+          }
+
           if (this.quotedMessage) {
             Row({ space: Tokens.spaceS }) {
               Column({ space: Tokens.spaceXxs }) {
                 Text(tr('connector_thread_quoting').replace('{name}', this.quotedMessage.sender.name || tr('unknown')))
-                  .fontSize(Tokens.typeLabel)
+                  .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('label'))
+                  .maxFontScale(Tokens.typeMaxScale('label'))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Colors.link)
                 Text(threadMessageSummary(this.quotedMessage))
-                  .fontSize(Tokens.typeCaption)
+                  .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
                   .fontColor(Colors.secondary)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -665,6 +737,7 @@ export struct ConnectorThreadSheet {
               .onClick(() => {
                 Haptics.tap();
                 this.quotedMessage = undefined;
+                this.workspace.setConnectorThreadReplyTo('');
               })
               .id('connector.thread.quote.cancel')
             }
@@ -684,7 +757,9 @@ export struct ConnectorThreadSheet {
             })
               .layoutWeight(1)
               .constraintSize({ minHeight: Tokens.controlBar, maxHeight: Tokens.inputLines })
-              .fontSize(Tokens.typeBody)
+              .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('bodyUi'))
+              .maxFontScale(Tokens.typeMaxScale('bodyUi'))
               .fontColor(Colors.ink)
               .backgroundColor(Colors.sheetControl)
               .borderRadius(Tokens.radiusBubble)
@@ -703,7 +778,13 @@ export struct ConnectorThreadSheet {
             }
             .attributeModifier(ButtonStyles.iconPrimary)
             .accessibilityText(tr('send'))
-            .enabled(!!this.replyText.trim() && !this.workspace.connectorThreadSending)
+            .enabled(
+              !!this.replyText.trim() &&
+              !this.workspace.connectorThreadSending &&
+              this.workspace.connectorThreadWriteState !== 'unknown' &&
+              !this.workspace.hasUncertainConnectorReply() &&
+              this.workspace.outboundSenderState().canSend
+            )
             .onClick(() => { void this.submitReply(); })
             .id('connector.thread.send')
           }

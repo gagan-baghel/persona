@@ -22,18 +22,42 @@ func (c *codexConn) loadSpeedModels(ctx context.Context) {
 }
 
 func (c *codexConn) speedRow(s *proto.Session) {
+	var procModel string
+	if c.p != nil {
+		c.p.mu.Lock()
+		procModel = c.p.model.Model
+		c.p.mu.Unlock()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s.ServiceTier = c.serviceTier
-	tiers := c.models[firstNonEmpty(c.speedModel, s.Model)].tiers
+	tiers := c.models[firstNonEmpty(procModel, c.speedModel, s.Model)].tiers
 	s.ServiceTiers = codexSpeedChoices(tiers)
 }
 
 func (c *codexConn) setSpeed(ctx context.Context, tier string) error {
+	var procModel, sessionID string
+	if c.p != nil {
+		c.p.mu.Lock()
+		procModel = c.p.model.Model
+		sessionID = c.p.id
+		c.p.mu.Unlock()
+	}
 	c.mu.Lock()
 	thread, revision := c.threadID, c.serviceTierRevision
-	tiers := c.models[c.speedModel].tiers
+	model := firstNonEmpty(procModel, c.speedModel)
+	tiers := c.models[model].tiers
 	c.mu.Unlock()
+	if model == "" && sessionID != "" {
+		if owner := c.p.ownerOr(c.n); owner != nil {
+			if metaModel := owner.metaOf(sessionID).model; metaModel != "" {
+				c.mu.Lock()
+				thread, revision = c.threadID, c.serviceTierRevision
+				tiers = c.models[metaModel].tiers
+				c.mu.Unlock()
+			}
+		}
+	}
 	native := codexNativeSpeed(tiers, tier)
 	if thread == "" || native == "" {
 		return fmt.Errorf("this model does not advertise the requested Codex speed")

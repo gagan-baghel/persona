@@ -132,7 +132,7 @@ describe("NetworkPanel", () => {
     const machines: Machine[] = [{ id: "m1", name: "Legacy Box", online: true }];
     act(() => root.render(<NetworkPanel machines={machines} />));
     await flush();
-    expect(host.textContent).toMatch(/更新.*节点|Update this computer's node/);
+    expect(host.textContent).toMatch(/更新.*Persona|Update Persona on this computer/);
   });
 
   it("wires NetworkPanel lazily from MachineViews.tsx via lazyPage", async () => {

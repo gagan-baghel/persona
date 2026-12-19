@@ -18,6 +18,7 @@ func TestSelfSettingsChangeNobodyWaitsForIsNotMade(t *testing.T) {
 	h := newTestManager(t)
 	fm := &selfSettingsMail{}
 	h.mail = fm
+	registerMailFixture(t, h)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	h.opts.Ask = func(context.Context, proto.Interaction) (proto.Resolution, error) {

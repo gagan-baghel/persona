@@ -136,7 +136,7 @@ internal fun VideoFile(file: SessionFileContent, download: suspend (path: String
 }
 
 @Composable
-private fun VideoPlayer(file: File) {
+internal fun VideoPlayer(file: File) {
     var failed by remember(file) { mutableStateOf(false) }
     if (failed) {
         JEmptyState(stringResource(R.string.files_video_failed), stringResource(R.string.files_video_codec))

@@ -17,7 +17,7 @@ import { setRosterDefault, resetManagerChoice, chooseManager } from "../lib/mana
 import { closePalette, getPalette, openPaletteWith, setPaletteQuery, usePalette } from "../lib/palette";
 import { getState, reset } from "../lib/store";
 import type { SavedAgentSearch, SavedAgentSearches, SavedSearchMutation } from "../lib/saved-agent-searches";
-import { Palette } from "./Palette";
+import { Palette } from "./shell/overlays/Palette";
 await import("./palette/SavedSearchesDialog");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const word = (key: string, values?: Parameters<typeof t>[1]) => t(`saved-agent-searches.${key}`, values);
@@ -254,7 +254,7 @@ describe("saved searches in the palette", () => {
 
   it("keeps page aliases available after their intent-only code loads", async () => {
     await show("cpu");
-    expect([...document.querySelectorAll('[role="option"]')].some((row) => row.textContent?.includes("机器"))).toBe(true);
+    expect([...document.querySelectorAll('[role="option"]')].some((row) => row.textContent?.includes("资源"))).toBe(true);
     act(() => setPaletteQuery("todo")); await settle();
     expect([...document.querySelectorAll('[role="option"]')].some((row) => row.textContent?.includes("待办"))).toBe(true);
   });

@@ -88,9 +88,16 @@ class PhoneToolRegistry(
     internal val writesInFlight: StateFlow<Set<String>> = _writesInFlight
 
     val all: List<PhoneToolSpec> get() = PhoneToolCatalog.all.map { it.spec }
-    fun enabledSpecs(): List<PhoneToolSpec> = PhoneToolCatalog.all.filter(::usable).map { it.spec }
-    private fun usable(tool: ToolDefinition) = available() && tool.source in enabled() &&
-        (!tool.foregroundOnly || foreground()) && permitted(tool.spec.name, tool.source)
+    /**
+     * The tools announced to the hub in `register_phone`, which the hub keeps as this phone's tool table. Like iOS,
+     * foreground-only tools stay announced while Persona is in the background: a call then gets
+     * [PhoneToolText.needsForeground] ("open Persona, then retry") instead of the hub forgetting the tool, which the
+     * model would read as switched off or not permitted. [sources] defaults to the current enabled set.
+     */
+    fun enabledSpecs(sources: Set<PhoneSource> = enabled()): List<PhoneToolSpec> =
+        if (!available()) emptyList() else PhoneToolCatalog.all.filter { usable(it, sources) }.map { it.spec }
+    private fun usable(tool: ToolDefinition, sources: Set<PhoneSource>) =
+        tool.source in sources && permitted(tool.spec.name, tool.source)
 
     suspend fun call(call: PhoneToolCall): PhoneToolResult {
         return when (val begin = gate.begin(call.callId)) {
@@ -146,12 +153,19 @@ class PhoneToolRegistry(
             } else {
                 tool.confirmation!!.invoke(call.args)
             }
-            ticket.awaitTurn()
-            coroutineScope {
-                // `confirm` queues its card before its first suspension, so the next ticket may go once it is running.
-                val answer = async(start = CoroutineStart.UNDISPATCHED) { confirm(text) }
+            if (call.autonomous && PhoneToolCatalog.autonomousEligible(call.name, call.args)) {
+                // Full autonomy, and both the hub and this phone found the write eligible: no card to queue, so no
+                // turn to wait for. The arguments were still parsed (or the target prepared) above.
                 ticket.release()
-                answer.await()
+                PhoneConfirmation.Allowed
+            } else {
+                ticket.awaitTurn()
+                coroutineScope {
+                    // `confirm` queues its card before its first suspension, so the next ticket may go once it is running.
+                    val answer = async(start = CoroutineStart.UNDISPATCHED) { confirm(text) }
+                    ticket.release()
+                    answer.await()
+                }
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: PhoneToolFailure) {
@@ -163,8 +177,8 @@ class PhoneToolRegistry(
 
         return when (decision) {
             PhoneConfirmation.Allowed -> {
-                // Recheck after the user's Allow: a permission, the source toggle or the connection may have
-                // changed while the card was on screen. Refuse rather than executing a stale write.
+                // Recheck after the user's Allow (or the autonomous skip): a permission, the source toggle or the
+                // connection may have changed while the card was on screen. Refuse rather than executing a stale write.
                 refusal(tool)?.let { return it }
                 executeCall(call, tool, isConfirmedWrite = true, prepared = prepared)
             }
@@ -268,8 +282,12 @@ internal object PhoneToolText {
      * twice Android stops asking and only the system settings page can grant it.
      */
     fun grantHint(source: PhoneSource?): String {
+        // Notification access is never a prompt: the music row's Allow opens Android's page for it, where Persona is a switch.
+        if (source == PhoneSource.Media) return "请在安卓手机上打开 $APP_PATH_ZH，打开「${PhoneSource.Media.modelName}」并点「授权」，" +  // i18n-ignore: tool result for the model
+            "再在打开的系统「通知使用权」页面里打开 Persona。\nOn the Android phone, open $APP_PATH_EN, turn on media and " +  // i18n-ignore: tool result for the model
+            "tap Allow, then turn Persona on in the notification access page Android opens."
         val system = source?.let(::systemSetting)
-        // Sources that need no permission (clipboard, device, calls) have a switch but no Allow button.
+        // Sources that need no permission (clipboard, device, calls, messages, alarms) have a switch but no Allow button.
         val zh = "请在安卓手机上打开 $APP_PATH_ZH" +  // i18n-ignore: tool result for the model
             when {
                 source == null -> "，点对应数据的「授权」"  // i18n-ignore: tool result for the model
@@ -297,7 +315,9 @@ internal object PhoneToolText {
             "turn notifications on in Android Settings › Apps › Persona › Notifications"
         PhoneSource.Health -> "Health Connect › 应用权限 › Persona 里允许读取" to  // i18n-ignore: tool result for the model
             "allow reading in Health Connect › App permissions › Persona"
-        PhoneSource.Clipboard, PhoneSource.Device, PhoneSource.Calls -> null
+        // Media's notification access has its own sentence in grantHint.
+        PhoneSource.Clipboard, PhoneSource.Device, PhoneSource.Calls, PhoneSource.Messages, PhoneSource.Alarms,
+        PhoneSource.Media -> null
     }
 
     /** The SDK level the photos permission name depends on; replaceable in tests. */
@@ -314,6 +334,12 @@ internal object PhoneToolText {
     fun needsForeground() = PhoneToolResult.text(
         "安卓只允许打开着的 Persona 使用这项数据 / Android only allows this while Persona is open on screen: " +  // i18n-ignore: tool result for the model
             "ask the user to open Persona, then retry.", true)
+
+    /** Android refused location although the permission is granted: it allows it only while Persona is on screen. */
+    fun locationRefusedHere() = PhoneToolResult.text(
+        "安卓此刻拒绝了 Persona 的定位请求（权限已允许，但 Persona 不在屏幕上时安卓可能不给定位） / Android refused " +  // i18n-ignore: tool result for the model
+            "location to Persona just now although the permission is granted; Android may allow it only while Persona " +
+            "is open on screen: ask the user to open Persona, then retry.", true)
 
     fun interrupted() = PhoneToolResult.text(
         "手机工具已关闭或 Persona 已进入后台 / The tool was turned off or Persona left the screen before it finished.", true)  // i18n-ignore: tool result for the model

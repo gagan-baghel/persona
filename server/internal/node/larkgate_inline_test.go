@@ -74,3 +74,43 @@ func TestLarkProgramsAsWritten(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) { assertAssistantBypassClassification(t, tc.command, tc.cards) })
 	}
 }
+
+// A python program read from a quoted here-document may take double-quoted plain variables as its arguments after `-`:
+// python reads no option after `-`, so they are sys.argv data, and the shell expands nothing in the program (#23867,
+// a narrow exception to #23638's static segment check). Every other shape still asks. Each command names lark-cli (in
+// the process list), so an opaque python segment would ask; the conversation is in bypass mode.
+func TestLarkStdinProgramDataArguments(t *testing.T) {
+	const (
+		reader = "import sys\nfor p in sys.argv[1:]:\n    print(open(p,encoding='utf-8').read()[-200:])\n"
+		procs  = "\nps -eo pid,args 2>/dev/null | grep -e 'lark-cli' | grep -v grep | head"
+	)
+	quoted := func(head string) string { return head + " <<'EOF'\n" + reader + "EOF" + procs }
+	for _, tc := range []struct {
+		name, command string
+		cards         int
+	}{
+		{"a quoted variable after -", "d=/tmp/tasks; " + quoted(`timeout 20 python3 -I - "$d/a.output"`), 0},
+		{"braced variables and literal text", "d=/tmp/tasks; n=3; " + quoted(`python3 - "${d}/a.output" "tasks-$n.json"`), 0},
+
+		// Still asked: what the shell would fill in or split, and anything before `-`.
+		{"command substitution", quoted(`python3 - "$(cat /tmp/p)"`), 1},
+		{"backticks", quoted("python3 - \"`cat /tmp/p`\""), 1},
+		{"arithmetic", "n=1; " + quoted(`python3 - "$((n+1))"`), 1},
+		{"glob", quoted(`python3 - /tmp/tasks/*.output`), 1},
+		{"glob after a quoted variable", "d=/tmp/tasks; " + quoted(`python3 - "$d"/*.output`), 1},
+		{"brace expansion", quoted(`python3 - /tmp/{a,b}.output`), 1},
+		{"unquoted variable", "d=/tmp/tasks; " + quoted(`python3 - $d/a.output`), 1},
+		{"variable with a default", quoted(`python3 - "${d:-/tmp}/a.output"`), 1},
+		{"indirect variable", quoted(`python3 - "${!d}"`), 1},
+		{"variable length", quoted(`python3 - "${#d}"`), 1},
+		{"positional parameter", quoted(`python3 - "$1"`), 1},
+		{"unquoted here-document", "d=/tmp/tasks; python3 - \"$d/a.output\" <<EOF\n" + reader + "EOF" + procs, 1},
+		{"inline -c program", "d=/tmp/tasks; python3 -I -c 'import sys\nprint(open(sys.argv[1]).read())' \"$d/a.output\"" + procs, 1},
+		{"script file", "d=/tmp/tasks; python3 /tmp/read.py \"$d/a.output\"" + procs, 1},
+		{"variable as a flag before -", quoted(`python3 "$FLAG" - /tmp/tasks/a.output`), 1},
+		{"variable in a wrapper before -", quoted(`timeout "$T" python3 - /tmp/tasks/a.output`), 1},
+		{"variable as the interpreter", quoted(`"$PY" - /tmp/tasks/a.output`), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) { assertAssistantBypassClassification(t, tc.command, tc.cards) })
+	}
+}

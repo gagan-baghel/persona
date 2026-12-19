@@ -189,6 +189,11 @@ func TestUpdateRecordWaitsForSettingsRecovery(t *testing.T) {
 	if err := u.record(context.Background(), r); err != nil {
 		t.Fatal(err)
 	}
+	// The record keeps the layers' summary at the time it was written (selfupdate_layers.go); the rest is what was given.
+	if got := u.settings.History; len(got) > 0 {
+		got[len(got)-1].Layers = nil
+		u.settings.History = got
+	}
 	if !reflect.DeepEqual(u.settings.History, append(want.History, r)) || !slices.Equal(u.settings.Bad, append(want.Bad, r.ToBuild)) {
 		t.Fatalf("record lost existing history or bad builds: %+v", u.settings)
 	}

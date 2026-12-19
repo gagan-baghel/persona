@@ -24,9 +24,10 @@ struct CapsuleFilterBar<Trailing: View>: View {
     var scrollID = "agents.filters.scroll"
     var itemIDPrefix = "agents.filter."
     /// The strip scrolls the chosen item into sight whenever the choice changes, by a tap or by the page (a search
-    /// showing All, a landing), and when it appears; by the least it can, so the first items stay in sight as far as
-    /// they fit, and clear of the edge's fade (the Inbox's section bar, #9053). Off: a tap centres its item, as the
-    /// Agents filters do.
+    /// showing All, a landing), when it appears, and when the items change (counts arriving widen the chips and can push
+    /// the chosen one out, #21821); by the least it can, so the first items stay in sight as far as they fit, and clear
+    /// of the edge's fade, whose outermost points draw nothing (the Inbox's section bar, #9053). Off: a tap centres its
+    /// item, as the Agents filters do.
     var revealsSelection = false
     /// The hairline and the trailing menu; off while the menu has nothing to offer (the Inbox's grouping under In
     /// Progress and Done, #9053).
@@ -36,6 +37,10 @@ struct CapsuleFilterBar<Trailing: View>: View {
     /// Revealing: where the strip is scrolled to, and what it measured (not observed: scrolling redraws nothing).
     @State private var position = ScrollPosition()
     @State private var geometry = CapsuleStripGeometry()
+    /// Revealing: the chips run past the strip, which then scrolls a fade's width past its last chip, so the leading
+    /// edge can stop between two chips when a chip near the end is revealed (#21821: without it the strip's end left
+    /// half of a chip's name at its start).
+    @State private var overflows = false
 
     var body: some View {
         HStack(spacing: Theme.Space.flush) {
@@ -55,7 +60,8 @@ struct CapsuleFilterBar<Trailing: View>: View {
                             .modifier(CapsuleStripFrame(on: revealsSelection, id: item.id, geometry: geometry))
                         }
                     }
-                    .padding(.horizontal, Theme.Space.xs)
+                    .padding(.leading, Theme.Space.xs)
+                    .padding(.trailing, Theme.Space.xs + slack)
                     .coordinateSpace(.named(CapsuleStripGeometry.space))
                 }
                 // A horizontal strip must never inherit the navigation bar's vertical content inset.
@@ -65,11 +71,14 @@ struct CapsuleFilterBar<Trailing: View>: View {
                 .frame(minHeight: Theme.Size.tapTarget)
                 .accessibilityIdentifier(scrollID)
                 // The trailing edge fades while more lies past it, the leading edge once the strip has left its start.
-                .edgeFade()
-                .modifier(CapsuleStripScroll(on: revealsSelection, position: $position, geometry: geometry))
+                .edgeFade(clear: revealsSelection ? Self.clearEdge : 0)
+                .modifier(CapsuleStripScroll(on: revealsSelection, position: $position, geometry: geometry, slack: slack, overflows: $overflows))
                 .onAppear { if revealsSelection { reveal(selection, animated: false) } }
                 .onChange(of: selection) { _, chosen in
                     if revealsSelection { reveal(chosen, animated: true) }
+                }
+                .onChange(of: items.map { "\($0.id) \($0.count ?? -1)" }) {
+                    if revealsSelection { reveal(selection, animated: false, settling: true) }
                 }
             }
             if showsTrailing {
@@ -85,12 +94,22 @@ struct CapsuleFilterBar<Trailing: View>: View {
         .clipShape(Capsule())
     }
 
-    /// Scrolls `id` wholly into view, clear of the edges' fade, by the least it can. After this update is laid out: on
-    /// the strip's first appearance, or a choice the page made as it appeared, nothing is measured yet.
-    private func reveal(_ id: String, animated: Bool) {
+    /// A revealing strip's fading ends draw nothing over their outermost points (`edgeFade(clear:)`): half the fade.
+    private static var clearEdge: CGFloat { Theme.Space.m }
+
+    /// The room a revealing strip that runs past its width scrolls past its last chip (`overflows`).
+    private var slack: CGFloat { revealsSelection && overflows ? Theme.Size.fadeEdge : 0 }
+
+    /// Scrolls `id` wholly into view with the chip beside it, clear of the edges' fade, the leading edge between two chips
+    /// (`CapsuleReveal`). After this update is laid out: on the strip's first appearance, or a choice the page made as
+    /// it appeared, nothing is measured yet. `settling`: the items changed, so the chips' new widths and the content's
+    /// new length are measured a moment later (read at once, the old scroll range held the chip where it first showed).
+    private func reveal(_ id: String, animated: Bool, settling: Bool = false) {
+        let order = items.map(\.id)
         Task { @MainActor in
+            if settling { try? await Task.sleep(for: .milliseconds(150)) }
             for _ in 0..<5 where !geometry.measured(id) { try? await Task.sleep(for: .milliseconds(100)) }
-            guard let x = geometry.offset(revealing: id) else { return }
+            guard let x = geometry.offset(revealing: id, order: order, clear: Self.clearEdge) else { return }
             withAnimation(animated && !reduceMotion ? Theme.Motion.standard : nil) { position.scrollTo(x: x) }
         }
     }
@@ -106,13 +125,18 @@ final class CapsuleStripGeometry {
 
     func measured(_ id: String) -> Bool { frames[id] != nil && visible != nil }
 
-    func offset(revealing id: String) -> CGFloat? {
-        guard let frame = frames[id], let visible else { return nil }
-        return CapsuleReveal.offset(revealing: frame.minX...frame.maxX, in: visible, fade: Theme.Size.fadeEdge)
+    /// The offset that reveals `id` among the chips in `order` (`CapsuleReveal.offset`); nil while one is unmeasured.
+    func offset(revealing id: String, order: [String], clear: CGFloat) -> CGFloat? {
+        guard let visible, let index = order.firstIndex(of: id) else { return nil }
+        let chips = order.compactMap { frames[$0].map { $0.minX...$0.maxX } }
+        guard chips.count == order.count else { return nil }
+        return CapsuleReveal.offset(revealing: index, of: chips, in: visible, fade: Theme.Size.fadeEdge, clear: clear)
     }
 }
 
-/// Where a strip scrolls so a chip is wholly in view and clear of the edges' fade (`.edgeFade()`), by the least it can.
+/// Where a strip scrolls so a chip is wholly in view and clear of the edges' fade (`.edgeFade()`), with the chip beside it
+/// on the side it comes in from, and the leading edge between two chips (#21821: a strip that stopped where it first
+/// showed the chip left half a word, "n Progress", at its start).
 nonisolated enum CapsuleReveal {
     /// The content in view: its offset, the width shown, and how far the content scrolls.
     struct Visible: Equatable {
@@ -122,17 +146,43 @@ nonisolated enum CapsuleReveal {
         var maxOffset: CGFloat
     }
 
-    /// The offset that shows `chip` (its span in the content) clear of the fade at both edges, held to the content's
-    /// ends (an end has no fade); nil when it already is.
-    static func offset(revealing chip: ClosedRange<CGFloat>, in visible: Visible, fade: CGFloat) -> CGFloat? {
-        guard visible.width > 0 else { return nil }
-        // as `.edgeFade()` draws it: never more than a quarter of a narrow strip
+    /// The offset that shows `chips[index]` (each chip's span in the content, in order) clear of the fade at both edges,
+    /// with the chip beside it on the side it comes in from when that fits, held to the content's ends (an end has no
+    /// fade); nil when it already is. The leading edge stops only between two chips: at the content's start, or with a
+    /// chip's end at its `clear` points' end, where nothing is drawn, so no part of a chip's name shows there. A chip cut
+    /// at the trailing edge fades out there, as more to scroll to.
+    static func offset(revealing index: Int, of chips: [ClosedRange<CGFloat>], in visible: Visible, fade: CGFloat, clear: CGFloat = 0) -> CGFloat? {
+        guard visible.width > 0, chips.indices.contains(index) else { return nil }
+        // as `.edgeFade()` draws it: never more than a quarter of a narrow strip, its clear points within that
         let margin = min(fade, visible.width / 4)
-        var x = visible.offset
+        let clear = min(clear, margin)
+        let start = visible.minOffset, end = max(visible.minOffset, visible.maxOffset)
+        let now = visible.offset
+        let chip = chips[index]
+        // a span clear of both fades at offset `y` (each only off the content's own end)
+        func clearOf(_ span: ClosedRange<CGFloat>, at y: CGFloat) -> Bool {
+            (y >= end - 0.5 || span.upperBound + margin <= y + visible.width + 0.5) && (y <= start + 0.5 || span.lowerBound - margin >= y - 0.5)
+        }
+        if clearOf(chip, at: now) { return nil }
+        // the chip and the one beside it on the side it comes in from
+        let fromEnd = chip.upperBound + margin > now + visible.width
+        let side = fromEnd ? chips[min(index + 1, chips.count - 1)] : chips[max(index - 1, 0)]
+        let pair = min(chip.lowerBound, side.lowerBound)...max(chip.upperBound, side.upperBound)
+        // the offsets that leave the leading edge between two chips: none crossing the end of its clear points
+        func between(_ y: CGFloat) -> Bool {
+            y <= start + 0.5 || !chips.contains { $0.lowerBound < y + clear - 0.5 && $0.upperBound > y + clear + 0.5 }
+        }
+        let stops = ([start, end] + chips.map { $0.upperBound - clear }).filter { $0 >= start - 0.5 && $0 <= end + 0.5 && between($0) }
+        let nearest = { (ys: [CGFloat]) in ys.min { abs($0 - now) < abs($1 - now) } }
+        if let y = nearest(stops.filter { clearOf(pair, at: $0) }) ?? nearest(stops.filter { clearOf(chip, at: $0) }) {
+            return abs(y - now) < 0.5 ? nil : y
+        }
+        // a strip too narrow for that: the chip clear by the least scroll
+        var x = now
         if chip.upperBound + margin > x + visible.width { x = chip.upperBound + margin - visible.width }
         if chip.lowerBound - margin < x { x = chip.lowerBound - margin }
-        x = min(max(x, visible.minOffset), max(visible.minOffset, visible.maxOffset))
-        return abs(x - visible.offset) < 0.5 ? nil : x
+        x = min(max(x, start), end)
+        return abs(x - now) < 0.5 ? nil : x
     }
 }
 
@@ -158,6 +208,9 @@ private struct CapsuleStripScroll: ViewModifier {
     var on: Bool
     @Binding var position: ScrollPosition
     var geometry: CapsuleStripGeometry
+    /// The room the content has past its last chip now, and whether its chips alone run past the strip.
+    var slack: CGFloat = 0
+    @Binding var overflows: Bool
 
     func body(content: Content) -> some View {
         if on {
@@ -168,6 +221,11 @@ private struct CapsuleStripScroll: ViewModifier {
                                           minOffset: -g.contentInsets.leading,
                                           maxOffset: g.contentSize.width + g.contentInsets.trailing - g.containerSize.width)
                 } action: { _, visible in geometry.visible = visible }
+                .onScrollGeometryChange(for: Bool.self) { g in
+                    g.contentSize.width - slack > g.containerSize.width + 0.5
+                } action: { _, runsPast in
+                    if overflows != runsPast { overflows = runsPast }
+                }
         } else {
             content
         }

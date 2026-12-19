@@ -8,11 +8,15 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
-BASH = shutil.which('bash') or '/bin/bash'
+BASH = host_bash.bash_path() or '/bin/bash'
 # a `$(git describe …)` on a line that is not a comment
 DESCRIBE = re.compile(r"^(?!\s*#).*?\$\((git describe[^)]*)\)", re.M)
 

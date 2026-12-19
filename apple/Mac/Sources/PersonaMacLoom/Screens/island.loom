@@ -1,0 +1,34 @@
+title "Island"
+meta width = 360
+meta height = 40
+
+state left = ["category": "", "count": 0, "symbol": ""]
+state right = ["category": "", "count": 0, "symbol": ""]
+state rows = []
+state expanded = false
+
+func tone(c) = c == "needs_you" ? "orange" : c == "working" ? "accent" : "green"
+
+VStack(spacing: 0) {
+    HStack(spacing: 6) {
+        if left.count > 0 {
+            Image(left.symbol).color(tone(left.category)).frame(width: 12, height: 12)
+            Text("\(left.count)").font(.caption).bold().color(.white).id("left")
+        }
+        Spacer()
+        if right.count > 0 {
+            Image(right.symbol).color(tone(right.category)).frame(width: 12, height: 12)
+            Text("\(right.count)").font(.caption).bold().color(.white).id("right")
+        }
+    }.padding(h: 14).frame(height: 32)
+    if expanded {
+        VStack(spacing: 2, alignment: .leading) {
+            for r in slice(rows, 0, 5) key "\(r.machine_id)/\(r.session_id)" {
+                HStack(spacing: 8) {
+                    Circle().fill(tone(r.state)).frame(width: 6, height: 6)
+                    Text(r.title ?? "").font(.caption).color(.white).lineLimit(1).grow()
+                }.padding(h: 14, v: 4).onTap { emit("open", r.machine_id, r.session_id) }.id("row-\(r.session_id)")
+            }
+        }.padding(bottom: 8)
+    }
+}.background(.black).cornerRadius(16).onHover { expanded = hovering }.fillWidth()

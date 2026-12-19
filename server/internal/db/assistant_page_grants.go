@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -20,6 +21,7 @@ const (
 
 // AssistantPageGrantRow is one data-only grant on a dashboard page.
 type AssistantPageGrantRow struct {
+	Slots       json.RawMessage
 	PageID      string
 	GranteeKind string
 	GranteeRef  string
@@ -28,11 +30,11 @@ type AssistantPageGrantRow struct {
 	CreatedAt   time.Time
 }
 
-const assistantPageGrantColumns = `page_id, grantee_kind, grantee_ref, rights, granted_by, created_at`
+const assistantPageGrantColumns = `page_id, grantee_kind, grantee_ref, rights, granted_by, created_at, slots`
 
 func scanAssistantPageGrant(row pgx.Row) (*AssistantPageGrantRow, error) {
 	var g AssistantPageGrantRow
-	err := row.Scan(&g.PageID, &g.GranteeKind, &g.GranteeRef, &g.Rights, &g.GrantedBy, &g.CreatedAt)
+	err := row.Scan(&g.PageID, &g.GranteeKind, &g.GranteeRef, &g.Rights, &g.GrantedBy, &g.CreatedAt, &g.Slots)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -46,6 +48,26 @@ func scanAssistantPageGrant(row pgx.Row) (*AssistantPageGrantRow, error) {
 // GrantedBy and CreatedAt idempotently. Refuses draft (ErrAssistantPageNotKept), removed (ErrAssistantPageRemoved) and
 // missing (ErrAssistantPageNotFound) pages.
 func (d *DB) GrantAssistantPageData(ctx context.Context, g AssistantPageGrantRow) (*AssistantPageGrantRow, error) {
+	return d.grantAssistantPageData(ctx, g, 0)
+}
+
+func grantInitialPageRoutine(ctx context.Context, tx pgx.Tx, page *AssistantPageRow, by string, slots json.RawMessage, at time.Time) error {
+	_, err := tx.Exec(ctx, `INSERT INTO assistant_page_grants
+		(page_id, grantee_kind, grantee_ref, rights, granted_by, created_at, slots)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (page_id, grantee_kind, grantee_ref) DO NOTHING`,
+		page.ID, AssistantPageGrantRoutine, page.RoutineID, AssistantPageRightData, by, at, slots)
+	return err
+}
+
+func (d *DB) GrantAssistantPageSlots(ctx context.Context, g AssistantPageGrantRow, version int64) (*AssistantPageGrantRow, error) {
+	if version < 1 || len(g.Slots) == 0 || g.GranteeKind != AssistantPageGrantRoutine {
+		return nil, ErrPageSlotDenied
+	}
+	return d.grantAssistantPageData(ctx, g, version)
+}
+
+func (d *DB) grantAssistantPageData(ctx context.Context, g AssistantPageGrantRow, version int64) (*AssistantPageGrantRow, error) {
 	if g.PageID == "" || g.GranteeRef == "" || g.CreatedAt.IsZero() {
 		return nil, errors.New("a page data grant needs a page id, a grantee ref and a time")
 	}
@@ -68,16 +90,43 @@ func (d *DB) GrantAssistantPageData(ctx context.Context, g AssistantPageGrantRow
 		if err := p.kept(); err != nil {
 			return err
 		}
+		if version != 0 && (p.Version != version || p.Paused || p.RoutineID != g.GranteeRef || !matchesPageSlot(ctx, p)) {
+			return ErrPageSlotDenied
+		}
 		out, err = scanAssistantPageGrant(tx.QueryRow(ctx, `INSERT INTO assistant_page_grants
-			(page_id, grantee_kind, grantee_ref, rights, granted_by, created_at)
-			VALUES ($1, $2, $3, $4, $5, $6)
+			(page_id, grantee_kind, grantee_ref, rights, granted_by, created_at,slots)
+			VALUES ($1, $2, $3, $4, $5, $6,$7)
 			ON CONFLICT (page_id, grantee_kind, grantee_ref) DO UPDATE
-				SET granted_by = EXCLUDED.granted_by, created_at = EXCLUDED.created_at
+				SET granted_by = EXCLUDED.granted_by, created_at = EXCLUDED.created_at,
+				slots = COALESCE(EXCLUDED.slots,assistant_page_grants.slots)
 			RETURNING `+assistantPageGrantColumns,
-			g.PageID, g.GranteeKind, g.GranteeRef, g.Rights, g.GrantedBy, g.CreatedAt))
+			g.PageID, g.GranteeKind, g.GranteeRef, g.Rights, g.GrantedBy, g.CreatedAt, g.Slots))
 		return err
 	})
 	return out, err
+}
+
+type pageSlotCommitKey struct{}
+
+type pageSlotCheckKey struct{}
+
+func WithPageSlotCheck(ctx context.Context, matches func(*AssistantPageRow) bool) context.Context {
+	return context.WithValue(ctx, pageSlotCheckKey{}, matches)
+}
+
+func matchesPageSlot(ctx context.Context, page *AssistantPageRow) bool {
+	matches, ok := ctx.Value(pageSlotCheckKey{}).(func(*AssistantPageRow) bool)
+	return !ok || matches(page)
+}
+
+func OnPageSlotCommit(ctx context.Context, committed func()) context.Context {
+	return context.WithValue(ctx, pageSlotCommitKey{}, committed)
+}
+
+func pageSlotCommitted(ctx context.Context, err error) {
+	if committed, ok := ctx.Value(pageSlotCommitKey{}).(func()); ok && err == nil && ctx.Value(pageSlotTxKey{}) == nil {
+		committed()
+	}
 }
 
 // RevokeAssistantPageData removes a data grant from pageID. Returns true if a grant row was deleted.
@@ -85,9 +134,37 @@ func (d *DB) RevokeAssistantPageData(ctx context.Context, pageID, granteeKind, g
 	if pageID == "" || granteeKind == "" || granteeRef == "" {
 		return false, nil
 	}
-	tag, err := d.pool.Exec(ctx, `DELETE FROM assistant_page_grants WHERE page_id = $1 AND grantee_kind = $2 AND grantee_ref = $3`,
-		pageID, granteeKind, granteeRef)
-	return tag.RowsAffected() > 0, err
+	var revoked bool
+	err := d.pagesTx(ctx, false, func(tx pgx.Tx) error {
+		page, err := lockAssistantPage(ctx, tx, pageID)
+		if errors.Is(err, ErrAssistantPageNotFound) {
+			if granteeKind == AssistantPageGrantRoutine {
+				return ErrPageSlotDenied
+			}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if granteeKind == AssistantPageGrantRoutine && (page.RoutineID != granteeRef || page.Status != AssistantPageActive) {
+			return ErrPageSlotDenied
+		}
+		if !matchesPageSlot(ctx, page) {
+			return ErrPageSlotDenied
+		}
+		tag, err := tx.Exec(ctx, `DELETE FROM assistant_page_grants WHERE page_id = $1 AND grantee_kind = $2 AND grantee_ref = $3`,
+			pageID, granteeKind, granteeRef)
+		if err != nil {
+			return err
+		}
+		revoked = tag.RowsAffected() > 0
+		if granteeKind == AssistantPageGrantRoutine && (page.RefreshAskedAt != nil || page.RefreshDevice != "" || page.RefreshID != "") {
+			_, err = tx.Exec(ctx, `UPDATE assistant_pages SET refresh_asked_at = NULL, refresh_device = '', refresh_id = NULL WHERE id = $1`, pageID)
+		}
+		return err
+	})
+	pageSlotCommitted(ctx, err)
+	return revoked && err == nil, err
 }
 
 // HasAssistantPageDataGrant reports whether (granteeKind, granteeRef) holds a data grant on pageID.

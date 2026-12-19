@@ -3,6 +3,7 @@ import { camera } from '@kit.CameraKit';
 import { scanCore } from '@kit.ScanKit';
 import { PhoneStyle } from '../design/PhoneStyle';
 import { tr } from '../design/Strings';
+import { Tokens } from '../design/Tokens';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 import { phonePairScanner } from '../platform/PhonePairScanner';
 
@@ -65,7 +66,8 @@ export struct PhonePairPreview {
     Column() {
       if (this.available) {
         XComponent({ id: 'pairCamera', type: XComponentType.SURFACE, controller: this.controller })
-          .width('100%').height(PhoneStyle.formSize(280, 360, this.environment.fontScale))
+          .width('100%').constraintSize({ minHeight: this.environment.isCompactSlab ? 240 : 280, maxHeight: 360 })
+          .height(PhoneStyle.formSize(this.environment.isCompactSlab ? 240 : 280, 320, this.environment.fontScale))
           .borderRadius(20).clip(true).accessibilityText(tr('scan_qr')).id('pair.camera')
           .onLoad(() => { this.surfaceId = this.controller.getXComponentSurfaceId(); this.updateStream(); })
           .onDestroy(() => { this.surfaceId = ''; this.stop(); })
@@ -77,8 +79,11 @@ export struct PhonePairPreview {
           .onVisibleAreaChange([0, 0.01], (visible: boolean, ratio: number) => {
             this.visible = visible && ratio > 0; this.updateStream();
           })
-        Text(tr('phone_pair_scan_info')).fontSize(PhoneStyle.formSize(13, 17, this.environment.fontScale) + 'vp')
-          .lineHeight(PhoneStyle.formSize(16, 22, this.environment.fontScale) + 'vp')
+        Text(tr('phone_pair_scan_info'))
+          .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
+          .lineHeight(Tokens.typeLineHeightVp('caption', this.environment.fontScale, this.environment.isCompactSlab))
           .fontColor($r('app.color.project_card_secondary')).width('100%').padding({ left: 20, right: 20, top: 7, bottom: 7 })
       }
     }.width('100%').margin({ top: this.available ? 17.33 : 0 })

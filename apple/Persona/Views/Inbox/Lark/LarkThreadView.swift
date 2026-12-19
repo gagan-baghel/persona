@@ -34,6 +34,8 @@ struct LarkThreadView: View {
     @State private var fileRequest: (url: String, name: String)?
     /// What is typed in the box, kept as the thread's draft (LarkDrafts) until it is sent.
     @State private var text = ""
+    @State private var selection: TextSelection?
+    @State private var senderState = OutboundSenderSelectionState()
     /// Picked with the @ picker since the last send.
     @State private var mentions: [LarkMention] = []
     @FocusState private var boxFocused: Bool
@@ -142,7 +144,13 @@ struct LarkThreadView: View {
                         }
                         .padding(.horizontal, Theme.Space.m)
                     }
-                    LarkComposer(placeholder: String(localized: "Reply to topic"), text: $text, focused: $boxFocused, boxID: "lark.thread.box", sendID: "lark.thread.send",
+                    if senderState.hasOptions || senderState.loading {
+                        OutboundSenderPickerView(selection: senderState, style: .compact, forApproval: false, busy: false) {
+                            senderState.select($0)
+                        }
+                        .padding(.horizontal, Theme.Space.m)
+                    }
+                    LarkComposer(placeholder: String(localized: "Reply to topic"), text: $text, selection: $selection, focused: $boxFocused, boxID: "lark.thread.box", sendID: "lark.thread.send",
                                  attachmentPicker: canAttach ? { photo in if photo { showPhotos = true } else { showFiles = true } } : nil,
                                  canAddAttachments: attachments.count < LarkAttachment.selectionLimit,
                                  hasAttachments: !attachments.isEmpty, preparingAttachment: preparingAttachment,
@@ -173,6 +181,7 @@ struct LarkThreadView: View {
             .onDisappear { LarkDrafts.shared.flush() }
             .environment(\.larkReply, LarkReplyHandler(inThread: true) { _ in boxFocused = true })
             .environment(\.larkOpenFile, { url, name in fileRequest = (url, name) })
+            .task(id: senderTaskKey) { await loadSenders() }
             .environment(\.larkOpenProfile, { person = $0 })
             .environment(\.larkReact, react)
             .modifier(LarkFileOpener(request: $fileRequest))
@@ -271,17 +280,64 @@ struct LarkThreadView: View {
         pager.prepend(r.replies(of: root.id))
     }
 
+    private var activeMessagingSource: String {
+        api?.messagingSource ?? messagingSource ?? "lark"
+    }
+
+    private var senderTaskKey: String {
+        "\(feedID ?? "")|\(root.id)|\(activeMessagingSource)|\(manager ?? "")|\(account.map(String.init) ?? "")|\(OutboundSendersCache.shared.revision)"
+    }
+
+    private var usesAlternateSender: Bool {
+        OutboundSenderRules.isAlternateMessagingSender(senderState, currentSource: activeMessagingSource)
+    }
+
+    private func loadSenders() async {
+        guard let feed = feedID, !feed.isEmpty, let api else {
+            senderState.update(scopeKey: root.id, options: [], defaultSender: nil, loading: false)
+            return
+        }
+        let source = activeMessagingSource
+        let scope = "\(source)#\(feed)#\(root.id)"
+        if let hit = OutboundSenderLoader.cachedMessaging(api: api, source: source, conversationID: feed, replyTo: root.id, thread: true) {
+            senderState.update(scopeKey: scope, options: hit.options, defaultSender: hit.defaultSender, loading: false)
+            return
+        }
+        let keep = senderState.scopeKey == scope
+        senderState.update(scopeKey: scope, options: keep ? senderState.options : [], defaultSender: keep ? senderState.defaultSender : nil, loading: true)
+        let response = await OutboundSenderLoader.fetchMessaging(api: api, source: source, conversationID: feed, replyTo: root.id, thread: true)
+        guard !Task.isCancelled else { return }
+        senderState.update(scopeKey: scope, options: response.options, defaultSender: response.defaultSender, loading: false)
+    }
+
     // MARK: Sending
 
     private func send() {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty || !attachments.isEmpty else { return }
+        if !senderState.canSend {
+            let message = senderState.loading
+                ? String(localized: "Checking available senders…")
+                : senderState.blockingHint(forApproval: false)
+            if let message {
+                model.toast = Toast(message, style: .error)
+            }
+            return
+        }
+        let alternateSender = usesAlternateSender
+        if alternateSender && !attachments.isEmpty {
+            model.toast = Toast(String(localized: "Attachments and encrypted messages can only be sent with your native personal account."), style: .error)
+            return
+        }
         if !attachments.isEmpty { sendAttachments() }
         guard !t.isEmpty else { return }
-        let o = LarkOutgoing(text: t, replyTo: LarkReply.quote(root), thread: true, mentions: LarkMentions.mentions(in: t, picked: mentions))
+        var o = LarkOutgoing(text: t, replyTo: LarkReply.quote(root), thread: true, mentions: LarkMentions.mentions(in: t, picked: mentions))
+        o.selectedSender = senderState.effectiveSelected
+        o.usesOutboundEndpoint = alternateSender
         // One animation for the box shrinking back to a line and the row coming in: the list's bottom inset moves with
         // the row, so the list does not drop first and then rise.
         withAnimation(Theme.Motion.standard) {
+            selection = nil
             text = ""
             mentions = []
             outgoing.append(o)
@@ -370,7 +426,15 @@ struct LarkThreadView: View {
                 try await LarkOutbox.deliver(o, feed: feedID ?? "", api: api)
                 setState(id, .sent)
             } catch {
-                setState(id, .failed(error.shown ?? error.localizedDescription))
+                let senderInvalid = OutboundSenderError.isSenderInvalidationError(error)
+                if senderInvalid, let feed = feedID, !feed.isEmpty {
+                    OutboundSendersCache.shared.invalidateMessaging(scope: api.outboundSenderScope, source: api.messagingSource ?? "lark", conversationID: feed)
+                }
+                let message = OutboundSenderError.localizedMessage(for: error) ?? error.shown ?? error.localizedDescription
+                if senderInvalid {
+                    model.toast = Toast(message, style: .error)
+                }
+                setState(id, .failed(message))
                 Haptics.error()
                 return
             }

@@ -5,6 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import persona.core.contracts.BlockingBackgroundTask
+import persona.core.contracts.UndeliveredBlocker
 import persona.core.contracts.UndeliveredMessage
 import persona.core.contracts.UndeliveredReason
 import java.time.Instant
@@ -20,6 +22,7 @@ class UndeliveredDeliveryTest {
         assertNull(summary.head)
         assertEquals(0, summary.waiting)
         assertTrue(summary.expired.isEmpty())
+        assertNull(summary.backgroundBlocked)
     }
 
     @Test fun summaryTracksHeadWaitingAndExpiredInputs() {
@@ -34,6 +37,37 @@ class UndeliveredDeliveryTest {
         assertEquals(awaiting, summary.head)
         assertEquals(3, summary.waiting)
         assertEquals(listOf(expired), summary.expired)
+        assertNull(summary.backgroundBlocked)
+    }
+
+    @Test fun summaryTracksFirstWaitingBackgroundBlockedMessageAndIgnoresFailed() {
+        val failedBlocked = UndeliveredMessage(
+            id = "bg-failed",
+            text = "gave up",
+            state = "failed",
+            blocker = UndeliveredBlocker.BACKGROUND_TASKS,
+        )
+        val firstBlocked = UndeliveredMessage(
+            id = "bg-1",
+            text = "check status",
+            state = "waiting",
+            queued = true,
+            blocker = UndeliveredBlocker.BACKGROUND_TASKS,
+            backgroundTasks = listOf(BlockingBackgroundTask("sleep 4200")),
+            backgroundTasksCount = 1,
+            error = "Waiting for 1 background task: sleep 4200",
+        )
+        val secondBlocked = firstBlocked.copy(id = "bg-2", text = "second")
+
+        assertFalse(deliverySummary(listOf(failedBlocked)).hasAny)
+        assertNull(deliverySummary(listOf(failedBlocked)).backgroundBlocked)
+
+        val summary = deliverySummary(listOf(failedBlocked, firstBlocked, secondBlocked))
+        assertTrue(summary.hasAny)
+        assertNull(summary.head)
+        assertEquals(0, summary.waiting)
+        assertTrue(summary.expired.isEmpty())
+        assertEquals(firstBlocked, summary.backgroundBlocked)
     }
 
     @Test fun secondsLeftCeilsPositiveAndClampsPastDeadlinesToZero() {

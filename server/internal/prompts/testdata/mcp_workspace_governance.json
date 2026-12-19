@@ -1,0 +1,350 @@
+{
+  "workspace_decision_groups/en": {
+    "Name": "workspace_decision_groups",
+    "Description": "List the Task Workspace questions awaiting the owner's decision, grouped by cause. Copy each item's ask_id and asked_at exactly when answering in a batch.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
+  },
+  "workspace_decision_groups/ja": {
+    "Name": "workspace_decision_groups",
+    "Description": "Task Workspace で回答待ちのタスクの質問を原因ごとに表示します。まとめて回答するときは、各項目の ask_id と asked_at をそのまま使います。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
+  },
+  "workspace_decision_groups/zh-Hans": {
+    "Name": "workspace_decision_groups",
+    "Description": "按原因查看任务工作台中等待用户答复的问题。批量答复时，原样使用每条记录的 ask_id 和 asked_at。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
+  },
+  "workspace_decisions_batch/en": {
+    "Name": "workspace_decisions_batch",
+    "Description": "Submit answers the owner chose. Give each item exactly one option or reply. Copy ask_id and asked_at from workspace_decision_groups into expected_ask_id and expected_asked_at. After owner confirmation, the tool reports the outcome of each item. Refresh stale questions and get a new answer from the owner.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "task_id",
+              "expected_ask_id",
+              "expected_asked_at"
+            ],
+            "properties": {
+              "task_id": {
+                "type": "string"
+              },
+              "expected_ask_id": {
+                "type": "string"
+              },
+              "expected_asked_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "option": {
+                "type": "string"
+              },
+              "reply": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "workspace_decisions_batch/ja": {
+    "Name": "workspace_decisions_batch",
+    "Description": "ユーザーが選んだ回答をまとめて送信します。各項目に option または reply のどちらかを指定し、workspace_decision_groups で取得した ask_id と asked_at を expected_ask_id と expected_asked_at にそのまま渡してください。確認後に、各項目の結果と拒否理由が返ります。古くなった質問は更新し、改めてユーザーに回答を確認してください。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "task_id",
+              "expected_ask_id",
+              "expected_asked_at"
+            ],
+            "properties": {
+              "task_id": {
+                "type": "string"
+              },
+              "expected_ask_id": {
+                "type": "string"
+              },
+              "expected_asked_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "option": {
+                "type": "string"
+              },
+              "reply": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "workspace_decisions_batch/zh-Hans": {
+    "Name": "workspace_decisions_batch",
+    "Description": "批量提交用户选定的答复。每条只填写 option 或 reply 之一，并把 workspace_decision_groups 返回的 ask_id 和 asked_at 原样传入 expected_ask_id 与 expected_asked_at。用户确认后，工具逐条返回处理结果。问题若已过期，请刷新并重新取得用户答复。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "task_id",
+              "expected_ask_id",
+              "expected_asked_at"
+            ],
+            "properties": {
+              "task_id": {
+                "type": "string"
+              },
+              "expected_ask_id": {
+                "type": "string"
+              },
+              "expected_asked_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "option": {
+                "type": "string"
+              },
+              "reply": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "workspace_reorganize/en": {
+    "Name": "workspace_reorganize",
+    "Description": "Change the parent or direction of several tasks after owner confirmation. Set part_of or direction_id. An empty string clears that field and omission keeps its value. Use include_children to apply the direction change to descendants. Use transfer_supervision when the owner asks to hand supervision to the destination direction.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ids"
+      ],
+      "properties": {
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 100
+        },
+        "part_of": {
+          "type": "string"
+        },
+        "direction_id": {
+          "type": "string"
+        },
+        "include_children": {
+          "type": "boolean"
+        },
+        "transfer_supervision": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "workspace_reorganize/ja": {
+    "Name": "workspace_reorganize",
+    "Description": "確認後に複数のタスクの親または方向を変更します。part_of または direction_id を指定してください。空文字列で解除し、省略すると現在の値を維持します。include_children を指定すると子孫にも方向の変更が適用されます。transfer_supervision は担当の引き継ぎをユーザーが求めたときに使ってください。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ids"
+      ],
+      "properties": {
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 100
+        },
+        "part_of": {
+          "type": "string"
+        },
+        "direction_id": {
+          "type": "string"
+        },
+        "include_children": {
+          "type": "boolean"
+        },
+        "transfer_supervision": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "workspace_reorganize/zh-Hans": {
+    "Name": "workspace_reorganize",
+    "Description": "在用户确认后批量调整任务的父任务或方向。请指定 part_of 或 direction_id，空字符串表示清除，省略则保留原值。include_children 将方向变更应用到后代任务。仅当用户希望把督办移交给目标方向时使用 transfer_supervision。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ids"
+      ],
+      "properties": {
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 100
+        },
+        "part_of": {
+          "type": "string"
+        },
+        "direction_id": {
+          "type": "string"
+        },
+        "include_children": {
+          "type": "boolean"
+        },
+        "transfer_supervision": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "workspace_retitle/en": {
+    "Name": "workspace_retitle",
+    "Description": "Shorten older task titles still copied from their original prompt. Set dry_run to true to preview proposed names. Applying the changes requires owner confirmation. Handwritten titles are preserved.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dry_run": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "workspace_retitle/ja": {
+    "Name": "workspace_retitle",
+    "Description": "古いタスクの依頼文をそのまま使った長いタイトルを整理します。dry_run を true にすると変更案を表示します。実際の変更にはユーザーの確認が必要です。手動で付けたタイトルは保持されます。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dry_run": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "workspace_retitle/zh-Hans": {
+    "Name": "workspace_retitle",
+    "Description": "整理仍沿用原始指令长句的旧任务标题。设 dry_run 为 true 可预览建议标题。实际应用需要用户确认，手动命名的标题会保留。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dry_run": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "workspace_task_trace/en": {
+    "Name": "workspace_task_trace",
+    "Description": "Read the lifecycle of task_id and follow its recorded causes upstream. Each edge links a cause to the task event that refers to it. The truncated flag indicates that the trace reached its depth limit.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "workspace_task_trace/ja": {
+    "Name": "workspace_task_trace",
+    "Description": "task_id のライフサイクルを読み、記録された原因をさかのぼります。各辺は原因と、それが参照されるタスクのイベントを結びます。truncated は深さの上限に達したことを示します。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "workspace_task_trace/zh-Hans": {
+    "Name": "workspace_task_trace",
+    "Description": "读取 task_id 的生命周期事件并沿已记录的原因向上追溯。每条边将原因连接到引用它的任务事件。truncated 表示追踪已达到深度上限。",
+    "InputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

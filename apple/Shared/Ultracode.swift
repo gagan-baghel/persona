@@ -161,8 +161,9 @@ nonisolated enum Ultracode {
 
     /// A change waits for the turn: "Applies next turn" for the one this device asked, otherwise that one waits, without
     /// tying it to where the switch stands.
-    static func queuedWords(ask: Ask?) -> String {
-        ask != nil ? pendingWords : String(localized: "A change is queued for the next turn")
+    static func queuedWords(ask: Ask?) -> String { queuedWords(asked: ask != nil) }
+    static func queuedWords(asked: Bool) -> String {
+        asked ? pendingWords : String(localized: "A change is queued for the next turn")
     }
 
     /// What a menu says around the switch: its subtitle, and its section's header (the quota and its warning). A menu
@@ -176,18 +177,24 @@ nonisolated enum Ultracode {
         var header: String?
     }
 
-    static func menuWords(_ s: Session, ask: Ask?, quota: Quota?, headerWraps: Bool) -> MenuWords {
-        let sw = switchState(s, ask: ask)
-        let note = (s.ultracodeNote ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    static func menuWords(_ s: Session, ask: Ask?, quota: Quota?, headerWraps: Bool, now: Date = .now) -> MenuWords {
+        menuWords(switchState(s, ask: ask), note: s.ultracodeNote, asked: ask != nil, quota: quota, headerWraps: headerWraps, now: now)
+    }
+
+    /// The same words from their parts: the switch as drawn, the node's reason, whether this device asked the change,
+    /// and the quota. The quota's age ("Outdated · 2 hr ago") is read against `now`, so a menu that keeps these parts
+    /// writes its words when it is drawn (#29052).
+    static func menuWords(_ sw: Switch, note: String?, asked: Bool, quota: Quota?, headerWraps: Bool, now: Date = .now) -> MenuWords {
+        let note = (note ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var subtitle = sw.line
         var header: [String] = []
         if headerWraps, !note.isEmpty {
             header.append(note)
-            subtitle = sw.pending ? queuedWords(ask: ask) : Self.subtitle
+            subtitle = sw.pending ? queuedWords(asked: asked) : Self.subtitle
         }
         if let quota {
             header.append(quotaLine(quota))
-            if let age = quotaAge(quota) { header.append(age) }
+            if let age = quotaAge(quota, now: now) { header.append(age) }
             if quota.warn, quotaWarnShown(sw) { header.append(quotaWarning) }
         }
         return MenuWords(subtitle: subtitle, header: header.isEmpty ? nil : header.joined(separator: headerWraps ? "\n" : " — "))

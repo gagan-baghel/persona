@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_repo_pr
+
 package assistant
 
 import (
@@ -19,12 +21,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-const (
-	fupPR   = "https://github.com/o/r/pull/77"
-	fupTodo = "todo_followup_case"
-	fupSup  = "conv_supervisor"
-)
-
 // followupEnv builds a service on a real Postgres store with a forge that returns a scripted PR status.
 func followupEnv(t *testing.T, status TodoPRStatus) (*Service, *statusForge) {
 	t.Helper()
@@ -34,8 +30,6 @@ func followupEnv(t *testing.T, status TodoPRStatus) (*Service, *statusForge) {
 	s.deploy.forge = forge
 	return s, forge
 }
-
-func init() { followupRecheck = 0 } // let every test sweep poll immediately rather than wait the real cadence
 
 func seedFollowup(t *testing.T, s *Service, closedAt time.Time) {
 	t.Helper()
@@ -66,15 +60,6 @@ func bindDeliveryPR(t *testing.T, st *repositorystore.Store, id, pr string) {
 		[]repository.LinkInput{{URL: pr, Role: repository.LinkRoleDelivery}}, "explicit"); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func followupRows(t *testing.T, s *Service) []repository.PRFollowup {
-	t.Helper()
-	rows, err := s.store().(prFollowupStore).ListPRFollowups(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return rows
 }
 
 func keptFollowupNotices(s *Service) []string {
@@ -297,25 +282,22 @@ func TestAcceptedTodoCreatesFollowupThroughReviewPath(t *testing.T) {
 }
 
 func TestPRFollowupHostNotConnectedOnCreation(t *testing.T) {
-	t.Run("github disconnected under default merged gate records host_not_connected immediately for all github PRs", func(t *testing.T) {
+	t.Run("disconnected GitHub blocks acceptance and only creates follow-ups under off", func(t *testing.T) {
 		const secondGHPR = "https://github.com/o/r/pull/78"
 		st := repositorystore.New(todoTestDB(t))
 		s, _, todo := newSupervisedServiceOn(t, st)
-		s.deploy.forge = &statusForge{
-			fakeForge: fakeForge{err: errGitHubUnconfigured},
-			statusErr: errGitHubUnconfigured,
-		}
+		s.deploy.forge = &fakeForge{err: errGitHubUnconfigured}
 		s.deploy.hubBuild = func(context.Context) (string, string, error) { return "dev", "", nil }
 		s.deploy.listPaths = []string{}
 		s.setTaskStage(context.Background(), todo.ID, "review", secondGHPR)
 		s.setTaskStage(context.Background(), todo.ID, "review", fupPR)
 
-		res, err := acceptReview(s, todo.ID, map[string]any{"link": fupPR})
-		if err != nil {
-			t.Fatalf("acceptance with disconnected GitHub should degrade gracefully: %v", err)
+		if _, err := acceptReview(s, todo.ID, map[string]any{"link": fupPR}); err == nil || !strings.Contains(err.Error(), "github.com") || len(followupRows(t, s)) != 0 {
+			t.Fatalf("disconnected GitHub must block acceptance before follow-ups: %v", err)
 		}
-		if !strings.Contains(res, "github.com") {
-			t.Fatalf("expected delivery_host_not_connected note in reply, got %q", res)
+		setDeliveryGate(t, s, deliveryGateOff)
+		if _, err := acceptReview(s, todo.ID, nil); err != nil {
+			t.Fatal(err)
 		}
 		rows := followupRows(t, s)
 		if len(rows) != 2 {
@@ -339,12 +321,8 @@ func TestPRFollowupHostNotConnectedOnCreation(t *testing.T) {
 		s.deploy.listPaths = []string{}
 		s.setTaskStage(context.Background(), todo.ID, "review", unsupportedMR)
 
-		res, err := acceptReview(s, todo.ID, map[string]any{"link": unsupportedMR})
-		if err != nil {
-			t.Fatalf("acceptance on unsupported host failed: %v", err)
-		}
-		if !strings.Contains(res, "git.example.test") {
-			t.Fatalf("expected host note in reply, got %q", res)
+		if _, err := acceptReview(s, todo.ID, map[string]any{"link": unsupportedMR}); err != nil {
+			t.Fatal(err)
 		}
 		rows := followupRows(t, s)
 		if len(rows) != 1 {

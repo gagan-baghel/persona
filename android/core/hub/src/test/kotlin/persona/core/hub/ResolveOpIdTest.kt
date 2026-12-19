@@ -1,7 +1,12 @@
 package persona.core.hub
 
 import persona.core.contracts.Interaction
+import persona.core.contracts.InteractionResolvedEvent
+import persona.core.contracts.JsonCodec
 import persona.core.contracts.Resolution
+import persona.core.contracts.ServerEvent
+import persona.core.contracts.api.CodexAnswerGoneException
+import persona.core.contracts.api.CodexAnswerUnconfirmedException
 import persona.core.contracts.api.InteractionGoneException
 import persona.core.contracts.api.ResolveOutcome
 import java.io.IOException
@@ -59,6 +64,53 @@ class ResolveOpIdTest {
         val card = Interaction(id = "ix", createdAt = "2026-11-24T01:02:03.123456789Z")
         transport.resolveOccurrence(card, Resolution(allow = true))
         assertEquals(card.createdAt, occurrence)
+    }
+
+    @Test fun codexDeliveryFieldsDecodeFromCardsAndClosureEvents() {
+        val card = JsonCodec.decodeFromString<Interaction>(
+            """{"id":"question","kind":"question","can_queue_answer":true,"answer_delivery":"dialog_open"}""",
+        )
+        assertEquals(true, card.canQueueAnswer)
+        assertEquals("dialog_open", card.answerDelivery)
+        val olderCard = JsonCodec.decodeFromString<Interaction>("""{"id":"question","kind":"question"}""")
+        assertNull(olderCard.canQueueAnswer)
+        assertNull(olderCard.answerDelivery)
+        val closed = JsonCodec.decodeFromString<ServerEvent>(
+            """{"type":"interaction_resolved","id":"question","answer_delivery":"codex_answer_gone"}""",
+        ) as InteractionResolvedEvent
+        assertEquals("codex_answer_gone", closed.answerDelivery)
+    }
+
+    @Test fun onlyAnAdvertisedQueueUsesPreferAndBothReceiptsMeanQueued() = runTest {
+        val preferences = mutableListOf<String?>()
+        val transport = HubChatTransport({ path, _, _, headers ->
+            preferences += headers["Prefer"]
+            if (headers["Prefer"] == null) {
+                throw HubFailure(HubError.Server, "Conflict", status = 409, code = "answer_queued")
+            }
+            ok(path).newBuilder().code(202).message("Accepted")
+                .body("""{"ok":true,"status":"queued"}""".toResponseBody()).build()
+        })
+        val answer = Resolution(answers = mapOf("Review?" to "Quick"))
+        for (advertised in listOf(true, false, null)) {
+            assertEquals(ResolveOutcome(status = "queued"),
+                transport.resolveOccurrence(Interaction("question", canQueueAnswer = advertised), answer))
+        }
+        assertEquals(listOf("respond-async", null, null), preferences)
+    }
+
+    @Test fun codexUnconfirmedAndGoneAreDistinctFromOtherRefusals() = runTest {
+        suspend fun failure(status: Int, code: String): Throwable? {
+            val transport = HubChatTransport({ _, _, _, _ ->
+                throw HubFailure(HubError.Server, "HTTP $status", status = status, code = code)
+            })
+            return runCatching {
+                transport.resolveOccurrence(Interaction("question", canQueueAnswer = true), Resolution())
+            }.exceptionOrNull()
+        }
+        assertTrue(failure(409, "unconfirmed") is CodexAnswerUnconfirmedException)
+        assertTrue(failure(410, "codex_answer_gone") is CodexAnswerGoneException)
+        assertTrue(failure(410, "gone") is InteractionGoneException)
     }
 
     @Test fun theHandoffFeatureStaysOnOneFullCardApprovalAndItsRetries() = runTest {

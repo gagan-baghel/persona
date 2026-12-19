@@ -1,7 +1,7 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { AssistantFeedModel } from '../models/AssistantFeed';
 import type { BriefAction } from '../models/BriefRowActions';
-import { briefTake } from '../models/BriefRowActions';
+import { briefOutcomeTextKey, briefTake } from '../models/BriefRowActions';
 import { Wire } from '../models/Wire';
 import { Colors } from '../design/Colors';
 import { PhoneStyle } from '../design/PhoneStyle';
@@ -19,9 +19,9 @@ export struct BriefOpenButton {
     return this.tall ? PhoneStyle.formSize(44, 53.33, nativeEnvironment.fontScale) : PhoneStyle.formSize(30, 37, nativeEnvironment.fontScale);
   }
   build() {
-    Button(tr('open'), {type: ButtonType.Capsule}).height(this.buttonHeight)
+    Button(tr('open'), {type: ButtonType.Capsule}).constraintSize({minHeight: this.buttonHeight})
       .responseRegion({x: 0, y: Math.min(0, (this.buttonHeight - 44) / 2), width: '100%', height: Math.max(44, this.buttonHeight)})
-      .fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontWeight(600)
+      .fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontWeight(600)
       .padding({left: 12, right: 12}).backgroundColor(Colors.control).fontColor(Colors.link)
       .accessibilityText(tr('session_brief_open_named').replace('{title}', this.title)).onClick(() => this.onOpen()).id(this.identity)
   }
@@ -47,7 +47,7 @@ export struct BriefRowActions {
       if (this.outcome==='busy') {
         LoadingProgress().width(18).height(18).color(prominent ? Color.White : Colors.action)
       } else {
-        Text(tr('brief_row_'+key)).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontWeight(600)
+        Text(tr('brief_row_'+key)).fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontWeight(600)
           .fontColor(prominent ? Color.White : Colors.action).textAlign(TextAlign.Center)
       }
     }.type(ButtonType.Capsule).constraintSize({minHeight:this.section==='accept' ? PhoneStyle.formSize(44,53.33,nativeEnvironment.fontScale) : PhoneStyle.formSize(30,37,nativeEnvironment.fontScale)}).padding({left:12,right:12,top:5,bottom:5})
@@ -64,15 +64,15 @@ export struct BriefRowActions {
 
   build() {
     Column({space: 4}) {
-      Flex({direction: FlexDirection.Row, wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End,
+      Flex({direction: FlexDirection.Row, wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End, alignItems: ItemAlign.Center, alignContent: FlexAlign.Center,
         space: {main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8)}}) {
         if (this.showsOpen) {
           BriefOpenButton({title: Wire.text(this.row, 'title'), identity: 'assistant.brief.' + this.section + '.' + Wire.text(this.row, 'id'),
             tall: this.section === 'accept', onOpen: () => this.onOpen()})
         }
         if (this.outcome && this.outcome !== 'busy') {
-          if (this.outcome !== 'completed') Text(tr('brief_row_' + this.outcome))
-            .fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontWeight(FontWeight.Medium)
+          if (this.outcome !== 'completed') Text(tr(briefOutcomeTextKey(this.outcome)))
+            .fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontWeight(FontWeight.Medium)
             .fontColor(Colors.secondary).id('brief.outcome.' + Wire.text(this.row, 'id'))
         } else {
           if (this.section === 'accept' && Wire.text(this.row, 'outcome').trim() === 'decide') this.action('complete', 'complete', false)
@@ -80,10 +80,10 @@ export struct BriefRowActions {
           if (this.section === 'later') this.action('handled', 'handle', false)
         }
       }.width('100%')
-      if (this.error) Text(tr(this.error)).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.secondary)
+      if (this.error) Text(tr(this.error)).fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontColor(Colors.secondary)
         .id('brief.error.' + Wire.text(this.row, 'id'))
       if (this.failureDetail) {
-        Text(this.failureDetail).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.secondary)
+        Text(this.failureDetail).fontSize(Tokens.typeSize('caption', nativeEnvironment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontColor(Colors.secondary)
           .id('brief.failure.'+Wire.text(this.row,'id'))
       }
     }.width('100%').alignItems(HorizontalAlign.End)

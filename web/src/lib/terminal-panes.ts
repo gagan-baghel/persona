@@ -5,6 +5,7 @@ import { api, enc, errorText } from "./api";
 import { onShownHint } from "./shown-hints";
 import { onHubEvent } from "./store";
 import { rememberHostAbilities } from "./host-abilities";
+import { noteHomeListing } from "./space-name";
 import type { PanesResponse } from "./terminals";
 import type { Machine } from "./types";
 
@@ -50,6 +51,8 @@ export function usePanes(machines: Machine[], enabled = true) {
             if (!fresh()) return;
             // what each host can do, for the menus of sessions that never read this list (#17053)
             rememberHostAbilities(mid, data);
+            // and which space is its home space, for the lists that name it from the hub's catalog (lib/space-name.ts)
+            noteHomeListing(mid, data);
             setListing((l) => (l[mid] && l[mid].error === undefined && sameLayout(l[mid].data, data) ? l : { ...l, [mid]: { data } }));
           },
           // a failed read keeps what was seen: the list does not blink out

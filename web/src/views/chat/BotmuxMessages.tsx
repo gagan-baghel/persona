@@ -1,5 +1,5 @@
 // BotMux sessions as in Lark (lib/botmux.ts): a message as written there with its tags and its original on request,
-// and the replies the agent sent to Lark under an exchange. Drawn while the sidebar's botmux chip decodes
+// and the replies the agent sent to Lark under an exchange. Drawn when the transcript format is decoded
 // (lib/botmux-mode.ts); loaded with the first botmux session opened, not with the first screen.
 import { memo, type ReactNode, useMemo, useState } from "react";
 import { t } from "../../i18n";
@@ -9,6 +9,7 @@ import { alsoOpenText } from "../../lib/engines";
 import { attentionReason, externalLink } from "../../lib/format";
 import type { Step, UserMessage } from "../../lib/turns";
 import type { Botmux, Item, Session } from "../../lib/types";
+import { DisclosureButton, DisclosurePanel } from "../../ui/Disclosure";
 import { StatusMark } from "../../ui/StatusMark";
 import { Icon } from "../../ui/icons";
 import { Markdown } from "../../ui/Markdown";
@@ -33,15 +34,13 @@ function BotmuxOriginal({ items, mid, sid }: { items?: Item[]; mid: string; sid:
   const textItems = items?.filter((item) => item.kind === "text" && (item.text?.trim() || item.full_size));
   if (!textItems?.length) return null;
   return (
-    <div className="flex w-full flex-col items-end gap-1">
-      <button type="button" className="text-[length:var(--chat-secondary)] text-ink-3 hover:text-ink-2" aria-expanded={open} onClick={() => setOpen((v) => !v)} data-botmux-original>
-        {t(open ? "chat-botmux.hide_original" : "chat-botmux.original")}
-      </button>
-      {open && (
-        <div className="max-h-80 w-full overflow-auto rounded-lg bg-hover p-2 font-mono text-[length:var(--chat-secondary)] text-ink-2">
+    <div className="flex w-full flex-col items-end gap-1" data-botmux-original>
+      <DisclosureButton kind="raw" open={open} onToggle={() => setOpen((v) => !v)} />
+      <div className="w-full">
+        <DisclosurePanel open={open} className="max-h-80 w-full overflow-auto rounded-lg bg-hover p-2 font-mono text-[length:var(--chat-secondary)] text-ink-2">
           {textItems.map((item) => <BotmuxOriginalText key={item.id} item={item} mid={mid} sid={sid} />)}
-        </div>
-      )}
+        </DisclosurePanel>
+      </div>
     </div>
   );
 }
@@ -96,7 +95,7 @@ function AttentionNote({ session }: { session: Session }) {
   if (!reason) return null;
   const link = externalLink(session);
   return (
-    <div role="status" data-testid="chat-attention" className="flex items-start gap-2 rounded-[12px] border-l-2 border-attention bg-inset px-3 py-2 text-meta" style={{ animation: "fade-up 200ms ease-out both" }}>
+    <div role="status" data-testid="chat-attention" className="flex items-start gap-2 rounded-[12px] border-l-2 border-status-needs bg-inset px-3 py-2 text-meta" style={{ animation: "fade-up 200ms ease-out both" }}>
       <span className="flex h-[18px] shrink-0 items-center"><StatusMark state="needs_you" /></span>
       <span className="line-clamp-3 min-w-0 flex-1 text-ink-2">{reason}</span>
       {link && (

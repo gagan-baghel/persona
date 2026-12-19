@@ -8,7 +8,7 @@
   "too_large": "The image is too large. Use one under {mb} MB",
   "too_many_pixels": "The image has too many pixels. Use a smaller one",
   "too_many": "There are already {max} uploaded avatars. Delete one first",
-  "not_found": "This avatar is no longer on the hub",
+  "not_found": "This avatar is no longer on the Persona server",
   "not_uploaded": "Only avatars made from an uploaded image can be changed or deleted here",
   "bad_state": "Unknown avatar state",
   "bad_color": "Choose auto or a #RRGGBB color",

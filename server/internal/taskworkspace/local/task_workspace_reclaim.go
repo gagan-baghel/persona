@@ -1,0 +1,286 @@
+package local
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"syscall"
+
+	repository "github.com/nwverse/persona/server/internal/repositorywire"
+	"github.com/nwverse/persona/server/internal/taskworkspace"
+	"github.com/nwverse/persona/server/internal/taskworkspace/local/managedworkspace"
+)
+
+func (n *Service) SafeWorkspaceReclaim() bool {
+	return !n.sessionScoped && (runtime.GOOS == "linux" || runtime.GOOS == "darwin")
+}
+
+func (e *Executor) reclaim(ctx context.Context, req taskworkspace.ReclaimRequest) (taskworkspace.Record, error) {
+	j := &e.journal
+	if req.Attempt > j.ReclaimAttempt {
+		j.StorageRemovals = nil
+		switch {
+		case j.State == "removed":
+			j.ReclaimError = nil
+		case req.Abort:
+			j.ReclaimError = e.reclaimProblem("reclaim_cancelled", "", j.Plan.RootPath)
+		default:
+			j.ReclaimError = e.reclaimCheckouts(ctx, req.Merges)
+		}
+		if !j.InFlight {
+			j.ReclaimAttempt = req.Attempt
+		}
+		if err := e.save(); err != nil {
+			return taskworkspace.Record{}, err
+		}
+	}
+	result := j.Record
+	result.Error = j.ReclaimError
+	return result, nil
+}
+
+func (e *Executor) reclaimProblem(code, repo, path string) *taskworkspace.Problem {
+	return taskworkspace.Failure(code, taskworkspace.ReclaimMethod, e.journal.OperationID, repo, path)
+}
+
+// The workspace and root locks are already held. Keep every shared-store
+// lock through preflight and removal, in a stable order across containers.
+func (e *Executor) reclaimCheckouts(ctx context.Context, merges []taskworkspace.MergeProof) *taskworkspace.Problem {
+	j := &e.journal
+	root := j.Plan.RootPath
+	if len(j.Uses) != 0 || j.Launch != nil {
+		return e.reclaimProblem("worktree_in_use", "", root)
+	}
+	if problem := e.lockReclaimStores(ctx, nil); problem != nil {
+		return problem
+	}
+	if err := taskworkspace.ValidateCleanup(j.Record); err != nil {
+		return e.reclaimProblem("identity_mismatch", "", root)
+	}
+	_, rootErr := os.Lstat(root)
+	missingRoot := errors.Is(rootErr, os.ErrNotExist) && j.Cleanup != nil
+	if !missingRoot {
+		if code := e.ownershipProblem(root); code != "" {
+			return e.reclaimProblem(code, "", root)
+		}
+	}
+	if problem := e.InspectWorkspaceOccupancy(ctx); problem != nil {
+		return e.reclaimProblem(problem.Code, "", root)
+	}
+	for i := range j.Repositories {
+		r := &j.Repositories[i]
+		if !e.sameGitDir(r) || r.WorkspaceOrigin() == repository.WorkspaceOriginBorrowedLocal {
+			return e.reclaimProblem("identity_mismatch", r.RepoID, r.Path)
+		}
+		if j.Cleanup != nil && !r.Removed {
+			if _, err := os.Lstat(r.Path); errors.Is(err, os.ErrNotExist) {
+				fields, err := managedworkspace.WorktreeList(ctx, r.CommonDir)
+				if err == nil && !managedworkspace.Listed(fields, r.Path) {
+					r.Removed = true // removal finished before its progress write
+					j.Cleanup.ReleasedBytes = nil
+				}
+			}
+		}
+		if r.Removed {
+			if _, err := os.Lstat(r.Path); !errors.Is(err, os.ErrNotExist) {
+				return e.reclaimProblem("identity_mismatch", r.RepoID, r.Path)
+			}
+			continue
+		}
+		if code := e.checkReclaimCheckout(ctx, r); code != "" {
+			return e.reclaimProblem(code, r.RepoID, r.Path)
+		}
+		if code := e.proveReclaimHead(ctx, r, merges, true); code != "" {
+			return e.reclaimProblem(code, r.RepoID, r.Path)
+		}
+	}
+	if !missingRoot {
+		if problem := e.inspectWorkspaceContainer(); problem != nil {
+			return e.reclaimProblem(problem.Code, "", root)
+		}
+	}
+	if code := e.reclaimOccupant(ctx, root); code != "" {
+		return e.reclaimProblem(code, "", root)
+	}
+	if j.Cleanup == nil {
+		j.Cleanup = &taskworkspace.CleanupResult{RetainedPaths: []string{}, ReleasedBytes: new(int64)}
+	}
+	for i := range j.Repositories {
+		r := &j.Repositories[i]
+		if !slices.Contains(j.Cleanup.RetainedPaths, r.CommonDir) {
+			j.Cleanup.RetainedPaths = append(j.Cleanup.RetainedPaths, r.CommonDir)
+		}
+		if r.Removed {
+			continue
+		}
+		// A network check or removal of a sibling may have taken time. Git's
+		// own final check will also refuse a dirty or locked worktree.
+		head := r.CurrentHead
+		if code := e.checkReclaimCheckout(ctx, r); code != "" {
+			return e.reclaimProblem(code, r.RepoID, r.Path)
+		}
+		if r.CurrentHead != head {
+			return e.reclaimProblem("workspace_drift", r.RepoID, r.Path)
+		}
+		if _, removed := e.removeReclaimCheckout(ctx, r); !removed {
+			return e.reclaimProblem("cleanup_failed", r.RepoID, r.Path)
+		}
+		if err := e.save(); err != nil {
+			return e.reclaimProblem("persistence_failed", r.RepoID, r.Path)
+		}
+	}
+	problem, _ := e.finishReclaimRoot()
+	return problem
+}
+
+func (e *Executor) lockReclaimStores(ctx context.Context, selected []repository.StorageTarget) *taskworkspace.Problem {
+	var stores []string
+	for _, r := range e.journal.Repositories {
+		if r.WorkspaceOrigin() == repository.WorkspaceOriginSharedStore &&
+			(selected == nil || slices.ContainsFunc(selected, func(t repository.StorageTarget) bool { return string(t.RepoID) == r.RepoID })) {
+			stores = append(stores, r.RepoID)
+		}
+	}
+	slices.Sort(stores)
+	for _, repo := range slices.Compact(stores) {
+		lock, err := e.n.lockRepository(ctx, repo)
+		if err != nil {
+			return e.reclaimProblem("operation_busy", repo, e.journal.Plan.RootPath)
+		}
+		e.locks = append(e.locks, lock)
+	}
+	return nil
+}
+
+func (e *Executor) reclaimOccupant(ctx context.Context, root string) string {
+	if e.n.agentRunsIn(root) {
+		return "worktree_in_use"
+	}
+	if e.n.host.WorkspaceTerminalIn(root) {
+		return "worktree_terminal_open"
+	}
+	if busy, err := e.n.host.ProcessBusy(ctx, root); err != nil {
+		return "worktree_process_unobservable"
+	} else if busy {
+		return "worktree_busy_process"
+	}
+	return ""
+}
+
+func (e *Executor) removeReclaimCheckout(ctx context.Context, r *taskworkspace.Instance) (*int64, bool) {
+	j := &e.journal
+	if j.Cleanup == nil {
+		j.Cleanup = &taskworkspace.CleanupResult{RetainedPaths: []string{}, ReleasedBytes: new(int64)}
+	}
+	if !slices.Contains(j.Cleanup.RetainedPaths, r.CommonDir) {
+		j.Cleanup.RetainedPaths = append(j.Cleanup.RetainedPaths, r.CommonDir)
+	}
+	if e.n != nil {
+		e.n.HarvestWorktreeTargetCache(ctx, r.Path)
+	}
+	seeded := PrepareSeededWorktreeRemoval(r.Path)
+	measure := measureWorkspaceRemoval(r.Path, j.Cleanup)
+	if !managedworkspace.RemoveCheckout(ctx, r.CommonDir, r.Path, false, e.git) {
+		if !RemoveSeededPaths(seeded) || !managedworkspace.RemoveCheckout(ctx, r.CommonDir, r.Path, false, e.git) {
+			return nil, false
+		}
+	}
+	r.Removed = true
+	if e.n != nil {
+		e.n.PruneOrphanWorktreeCacheByCommon(ctx, r.CommonDir)
+	}
+	return measure(), true
+}
+
+func (e *Executor) finishReclaimRoot() (*taskworkspace.Problem, *int64) {
+	j := &e.journal
+	root := j.Plan.RootPath
+	var released *int64
+	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
+		if !e.owned(root) {
+			return e.reclaimProblem("identity_mismatch", "", root), nil
+		}
+		measure := measureWorkspaceRemoval(root, j.Cleanup)
+		if err := syscall.Rmdir(root); err != nil {
+			return e.reclaimProblem("cleanup_retained", "", root), nil
+		}
+		released = measure()
+	}
+	j.State, j.Cleanup.Removed = "removed", true
+	return nil, released
+}
+
+func (e *Executor) checkReclaimCheckout(ctx context.Context, r *taskworkspace.Instance) string {
+	if code := e.inspectCheckout(ctx, r); code != "" {
+		return code
+	}
+	code := managedworkspace.ReclaimProblem(ctx, r.Path, r.CommonDir)
+	if code == "" {
+		r.Dirty, r.Error = false, nil
+	}
+	return code
+}
+
+func (e *Executor) proveReclaimHead(ctx context.Context, r *taskworkspace.Instance, merges []taskworkspace.MergeProof, allowFetch bool) string {
+	identity := r.Input.SourceSnapshot.Identity
+	for _, proof := range merges {
+		if proof.Valid() && proof.Repository == identity && string(proof.HeadOID) == r.CurrentHead {
+			return ""
+		}
+	}
+	// A local checkout without a frozen remote identity cannot use an
+	// arbitrary origin configured after the workspace was prepared.
+	upstream := r.Input.SourceSnapshot.CloneURL
+	actual, err := managedworkspace.ReadGit(ctx, r.CommonDir, "remote", "get-url", "--all", "origin")
+	if err != nil || upstream == "" || actual != upstream {
+		return "upstream_unverified"
+	}
+	listing, err := e.n.state.remoteFetches.run(ctx, upstream, func(ctx context.Context) (string, error) {
+		ctx, cancel := context.WithTimeout(ctx, taskworkspace.GitTimeout)
+		defer cancel()
+		cmd := e.workspaceGitCommand(ctx, r.CommonDir, "ls-remote", "--symref", "--", "origin", "HEAD", "refs/heads/*")
+		var out managedworkspace.GitOutput
+		cmd.Stdout = &out
+		err := cmd.Run()
+		if out.Overflowed() {
+			return "", errors.New("upstream advertisement exceeds output limit")
+		}
+		return strings.TrimSpace(out.String()), err
+	})
+	if err != nil {
+		return "upstream_unavailable"
+	}
+	branches := []string{r.ResolvedRef, "refs/heads/" + r.CurrentBranch}
+	if upstreamRef, err := managedworkspace.ReadGit(ctx, r.Path, "rev-parse", "--symbolic-full-name", "@{upstream}"); err == nil {
+		if branch, ok := strings.CutPrefix(upstreamRef, "refs/remotes/origin/"); ok {
+			branches = append(branches, "refs/heads/"+branch)
+		}
+	}
+	var fetch func(...string) (string, error)
+	if allowFetch {
+		fetch = func(args ...string) (string, error) {
+			return e.sourceGit(ctx, upstream, taskworkspace.GitTimeout, r.CommonDir, args...)
+		}
+	}
+	return managedworkspace.VerifyUpstreamHead(ctx, r.CommonDir, r.CurrentHead, listing, fetch, branches...)
+}
+
+// Account for filesystem blocks observed to become free across a successful
+// removal. This is a net measurement, including concurrent filesystem activity.
+func measureWorkspaceRemoval(path string, cleanup *taskworkspace.CleanupResult) func() *int64 {
+	parent := filepath.Dir(path)
+	before, ok := workspaceFreeBytes(parent)
+	return func() *int64 {
+		released := storageFreedBytes(parent, before, ok)
+		if released == nil {
+			cleanup.ReleasedBytes = nil
+		} else if cleanup.ReleasedBytes != nil {
+			*cleanup.ReleasedBytes += *released
+		}
+		return released
+	}
+}

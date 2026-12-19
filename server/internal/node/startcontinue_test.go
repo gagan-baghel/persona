@@ -74,6 +74,7 @@ func keysInto(f *fakeHerdr, pane string) []string {
 // tab. The record is starting again at once, so a message sent meanwhile waits for this start and is let through when
 // it is up, not refused with the old error.
 func TestStartContinueAnswersInTheKeptTab(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	withStartWaits(n, 10*time.Second, 10*time.Second)
@@ -100,7 +101,7 @@ func TestStartContinueAnswersInTheKeptTab(t *testing.T) {
 		t.Errorf("answered %+v", got)
 	}
 	waited := make(chan error, 1)
-	go func() { waited <- n.starts.wait(context.Background(), startID) }() // a message's turn (sendsafe_turns.go)
+	go func() { waited <- n.starts.wait(context.Background(), startID) }() // a message's turn (sendsafe.go)
 	select {
 	case err := <-waited:
 		if err != nil {
@@ -133,6 +134,7 @@ func TestStartContinueAnswersInTheKeptTab(t *testing.T) {
 // Nothing is typed for an answer the question was not offered, for a tab no longer kept, or for a session whose start
 // is not waiting; the start stays as it failed.
 func TestStartContinueRefusals(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	withStartWaits(n, time.Second, time.Second)
@@ -171,6 +173,7 @@ func TestStartContinueRefusals(t *testing.T) {
 // once the shell is at rest, rather than being refused with words that leave the card's buttons stuck. Another
 // question there since gets nothing typed either: that start ends at once with it and its answers.
 func TestStartContinueAfterAnAnswerAtTheComputer(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	withStartWaits(n, 10*time.Second, 10*time.Second)
@@ -228,6 +231,7 @@ func TestStartContinueAfterAnAnswerAtTheComputer(t *testing.T) {
 // compinit's read -q echoes the key after its question, with no newline, and has read it (#10365): no Enter follows,
 // which would go to whatever reads next (a later question, which takes its default, or the prompt).
 func TestStartContinueSingleKeyGetsNoEnterAfterItsEcho(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	withStartWaits(n, 10*time.Second, 10*time.Second)
@@ -254,10 +258,11 @@ func TestStartContinueSingleKeyGetsNoEnterAfterItsEcho(t *testing.T) {
 // A start that took a hand-off's values (secret_ticket) and stopped on a question cannot run again on an answer: they
 // went with it. Its question is listed without answers, so no app offers one it would refuse (secret_env_gone).
 func TestSecretStartListsNoAnswers(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	withStartWaits(n, time.Second, time.Second)
-	n.secrets, n.keeper = newSecretStage(), newAssistantKeeper()
+	n.secrets, n.keeperState = newSecretStage(), newAssistantKeeper()
 	staged, err := stageForTest(t, n, envVar("GITHUB_TOKEN", handoffTestValue))
 	if err != nil {
 		t.Fatal(err)
@@ -288,6 +293,7 @@ func TestSecretStartListsNoAnswers(t *testing.T) {
 
 // A password or passphrase prompt is never typed into from the app: only Ctrl-C is offered and taken.
 func TestStartContinueNeverTypesIntoASecretPrompt(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	withStartWaits(n, time.Second, time.Second)
@@ -321,6 +327,7 @@ func TestStartContinueNeverTypesIntoASecretPrompt(t *testing.T) {
 // A question that reads a whole line (oh-my-bash's read -p) shows the key after it and waits: Enter follows. A key
 // read alone gets none (TestStartContinueAnswersInTheKeptTab).
 func TestStartContinueLineModeAddsEnter(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	withStartWaits(n, time.Second, time.Second)
@@ -391,6 +398,7 @@ func TestFailedAsyncStartCanRestartUnderItsID(t *testing.T) {
 // A Retry named to the kept tab (in_pane) whose question is still open fails at once with the question, its answers
 // and a renewed kept_until, rather than wait out the question again; no new tab is opened and nothing is typed.
 func TestKeptTabStartFailsFastOnAnOpenQuestion(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	withStartWaits(n, time.Minute, time.Minute)
@@ -429,6 +437,7 @@ func TestKeptTabStartFailsFastOnAnOpenQuestion(t *testing.T) {
 // until the rest of ~/.zshrc draws the prompt, instead of failing at once as a plain Retry's does; the agent starts
 // there and no new tab opens.
 func TestStartAnswerAnswersAKeptTabByItsPane(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	withStartWaits(n, 10*time.Second, 10*time.Second)
@@ -472,6 +481,7 @@ func TestStartAnswerAnswersAKeptTabByItsPane(t *testing.T) {
 // (in_pane). The question stays the last line written until the rest of ~/.zshrc draws the prompt, so that start
 // waits it out as in a new tab instead of ending at once with shell_waiting, as a Retry with nothing typed does.
 func TestStartKeysThenRetryWaitsOutTheAnsweredQuestion(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	withStartWaits(n, 10*time.Second, 10*time.Second)
@@ -504,6 +514,7 @@ func TestStartKeysThenRetryWaitsOutTheAnsweredQuestion(t *testing.T) {
 // reply says so (typed false), so the hub does not record the owner's answer: the hub's start there then goes on, or
 // ends at once with the question the tab shows.
 func TestStartAnswerRefusals(t *testing.T) {
+	useSignedInClaudeProbe(t)
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	withStartWaits(n, time.Minute, time.Minute)

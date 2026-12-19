@@ -1,4 +1,4 @@
-How the history import is doing, per source: its state (running, resting, paused, stopped, done, waiting for approval or for the search index), whether its plan is approved, chats done / to go / paused / in error / unreadable with messages read and written, calls and messages in the last hour, the last slowdown, pause and stop with their reasons, and the last call. Read-only.{{template "shared/mcp_language" .}}
+History import progress per source: state, approval, chats done / to go / paused / deferred / error / unreadable, messages read and written, deferred pages, recent calls and events. Deferred chats keep their position; counts are listed by default; `chats:true` lists every chat's read, written and deferred counts. Read-only.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -6,7 +6,11 @@ How the history import is doing, per source: its state (running, resting, paused
   "properties": {
     "source": {
       "type": "string",
-      "description": "one connector id; omitted: all configured sources"
+      "description": "connector id; omitted: all sources"
+    },
+    "chats": {
+      "type": "boolean",
+      "description": "list every chat's counts"
     }
   }
 }

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -144,6 +146,14 @@ func replyPolicyTestSetPolicyRevision(v any, value string) {
 	}
 	replyPolicyTestEnsureSnapshot(v).PolicyRevision = value
 }
+
+// replyPolicyTestClassify classifies it as its content stands now: category and route, under policy revision revision.
+func replyPolicyTestClassify(it *InboxItem, category, route, revision string) {
+	replyPolicyTestSetCategory(it, category)
+	replyPolicyTestSetRoute(it, route)
+	replyPolicyTestSetContentVersion(it, replyPolicyContentVersion(it))
+	replyPolicyTestSetPolicyRevision(it, revision)
+}
 func replyPolicyTestSetReviewed(v any, value bool) {
 	replyPolicyTestEnsureSnapshot(v).Reviewed = value
 }
@@ -152,7 +162,7 @@ func replyPolicyTestSetReviewed(v any, value bool) {
 // language, owner, category names and rules here avoids turning an upstream renderer improvement into a false red.
 func replyPolicyTestClassifierSystem(h *inboxHub, cfg any) string {
 	policy := compileReplyPolicy(cfg)
-	hello := h.hello(context.Background())
+	hello := h.Service.hello(context.Background())
 	return prompts.RenderJSONOnly(prompts.RenderInboxReplyPolicy(prompts.InboxReplyPolicy{
 		Language:   answerLanguage(hello.Locale),
 		Owner:      inboxPromptOwner(hello),

@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_models
+
 package assistant
 
 import (
@@ -7,16 +9,11 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/readiness"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-const fallbackRouteError = "API Error: 404 model fallback-model not available at the upstream"
-
-func refusalFallback() *proto.ModelRefusal {
-	return &proto.ModelRefusal{Subtype: "model_refusal_fallback", OriginalModel: "primary-model",
-		FallbackModel: "fallback-model", Category: "synthetic-policy", Scope: "session"}
-}
 
 func TestRefusalFallbackSessionClassification(t *testing.T) {
 	ft := newFleetTestNoStore(t)
@@ -61,15 +58,15 @@ func TestRefusalFallbackReadiness(t *testing.T) {
 			f, s, _ := readyMachine(t, proto.Session{SessionID: "m1", State: proto.StateIdle, LastText: fallbackRouteError,
 				TurnError: fallbackRouteError, ModelFallback: refusalFallback(), UpdatedAt: time.Now()})
 			r := getReadiness(t, s, "", string(lang))
-			for _, id := range []string{StepModel, StepFirstMessage} {
+			for _, id := range []string{readiness.StepModel, readiness.StepFirstMessage} {
 				st := readinessStep(t, r, id)
-				if st.State != StepProblem || st.Code != proto.TurnErrorModelFallbackUnavailable || st.Action != nil || len(st.AltActions) != 0 ||
+				if st.State != readiness.StepProblem || st.Code != proto.TurnErrorModelFallbackUnavailable || st.Action != nil || len(st.AltActions) != 0 ||
 					st.Title != i18n.T(lang, "assistant-readiness.model_fallback_unavailable_title") ||
 					st.Detail != i18n.T(lang, "assistant-readiness.model_fallback_unavailable_detail") || !strings.Contains(st.Detail, "/model") {
 					t.Fatalf("recovery in %s: %+v", lang, st)
 				}
 			}
-			if r.Mode != ReadinessFull || !r.Ready {
+			if r.Mode != readiness.ReadinessFull || !r.Ready {
 				t.Fatalf("a session fallback blocked the configured model: %+v", r)
 			}
 			f.mu.Lock()
@@ -118,7 +115,7 @@ func TestRefusalFallbackCancelsEarlierContinue(t *testing.T) {
 	f.setSessions("box", c)
 	ctx := context.Background()
 	s.workTick(ctx, e.WakeAt.Add(time.Second))
-	if got := entryOf(t, s, c.SessionID); got.WakeAt != nil || got.Work.WakeAt != nil {
+	if got := entryOf(t, s, c.SessionID); got.WakeAt != nil || !got.Work.WakeAt.IsZero() {
 		t.Fatalf("old continuation still queued: %+v", got)
 	}
 	s.workTick(ctx, time.Now().Add(time.Hour))
@@ -134,39 +131,40 @@ func TestRefusalFallbackScheduledRunNeverRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFakeHub().withMachine()
 		s := New(Options{Hub: f, Logf: testLogf(t)})
-		s.turnPoll, s.runRetry = time.Second, time.Minute
-		task := Task{ID: "p", Title: "Example check", Prompt: "Check the example", Repeat: repeatInterval, EveryMinutes: 30,
+		s.schedule().SetTurnPoll(time.Second)
+		s.runRetry = time.Minute
+		task := schedule.Task{ID: "p", Title: "Example check", Prompt: "Check the example", Repeat: schedule.RepeatInterval, EveryMinutes: 30,
 			At: time.Now(), Enabled: true, MachineID: "server"}
 		setTasks(s, task)
 		f.items = []proto.Item{{ID: "failure", Role: "assistant", Kind: proto.KindText, Text: fallbackRouteError}}
 		f.setSessions("server", proto.Session{SessionID: "s1", Status: proto.StatusWorking, State: proto.StateWorking})
-		run := ScheduleRun{RefID: task.ID, Status: runOK, SessionID: "s1"}
-		run.ID = s.recordRun(run)
+		run := schedule.ScheduleRun{RefID: task.ID, Status: schedule.RunOK, SessionID: "s1"}
+		run.ID = s.schedule().RecordRun(run)
 		done := make(chan struct{})
 		go func() {
-			s.watchScheduledRun(run, task, Device{ID: "server", Name: "Example computer"})
+			s.schedule().WatchScheduledRun(run, task, Device{ID: "server", Name: "Example computer"})
 			close(done)
 		}()
 		synctest.Wait()
-		<-time.After(2 * s.turnPoll)
+		<-time.After(2 * s.schedule().TurnPoll())
 		synctest.Wait()
 		c := apiErrorTurn("s1", fallbackRouteError)
 		c.Assistant, c.ModelFallback = true, refusalFallback()
 		f.setSessions("server", c)
 		select {
 		case <-done:
-		case <-time.After(10 * s.turnPoll):
+		case <-time.After(10 * s.schedule().TurnPoll()):
 			t.Fatal("the failed run waited to retry instead of ending")
 		}
 		synctest.Wait()
 		if f.sent() != 0 || retried(s) {
 			t.Fatal("scheduled fallback failure was retried")
 		}
-		sc := s.loadSchedule(context.Background())
-		sc.mu.Lock()
-		defer sc.mu.Unlock()
-		if len(sc.runs) != 1 || sc.runs[0].Status != runFailed || sc.runs[0].Error != fallbackRouteError {
-			t.Fatalf("failure not retained: %+v", sc.runs)
+		sc := s.schedule().LoadSchedule(context.Background())
+		sc.Mu.Lock()
+		defer sc.Mu.Unlock()
+		if len(sc.Runs) != 1 || sc.Runs[0].Status != schedule.RunFailed || sc.Runs[0].Error != fallbackRouteError {
+			t.Fatalf("failure not retained: %+v", sc.Runs)
 		}
 	})
 }

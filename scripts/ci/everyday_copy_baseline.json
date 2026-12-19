@@ -98,6 +98,5 @@
  "web/src/i18n/locales/zh-Hans/ui-look.json": 2,
  "web/src/i18n/locales/zh-Hans/ultracode.json": 1,
  "web/src/i18n/locales/zh-Hans/worktree-composer.json": 2,
- "web/src/views/BotmuxModeChip.tsx": 1,
  "web/src/views/Login.tsx": 1
 }

@@ -168,6 +168,39 @@ class CountTest(unittest.TestCase):
         self.assertEqual(source.count('\n'), code.count('\n'))
         self.assertEqual([('TemplatePage', {'lines': 8, 'remembers': 2, 'effects': 1})], functions(source))
 
+    def test_multiline_expression_bodied_composables_count_full_body(self):
+        source = '''
+            @Composable
+            fun NextLine(x: Int) =
+                key(x) {
+                    val a = remember { 1 }
+                    LaunchedEffect(x) { }
+                }
+
+            @Composable
+            fun MultiArg(x: Int) = Column(
+                modifier = Modifier,
+            ) {
+                val a = remember { 1 }
+                SideEffect { }
+            }
+
+            @Composable
+            fun BranchExpr(ok: Boolean) = if (ok) {
+                remember { 1 }
+            } else {
+                remember { 2 }
+            }
+
+            class Wrapper { @Composable fun Inline() = remember { 1 } }
+        '''
+        self.assertEqual([
+            ('NextLine', {'lines': 5, 'remembers': 1, 'effects': 1}),
+            ('MultiArg', {'lines': 6, 'remembers': 1, 'effects': 1}),
+            ('BranchExpr', {'lines': 5, 'remembers': 2, 'effects': 0}),
+            ('Inline', {'lines': 1, 'remembers': 1, 'effects': 0}),
+        ], functions(source))
+
 
 class RatchetTest(unittest.TestCase):
     def tree(self, files):

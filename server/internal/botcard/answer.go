@@ -48,16 +48,20 @@ func (p AnswerPart) Fill(c *Card) *Card {
 
 // Limits of what one answer shows.
 const (
-	answerMaxElements = 80    // per card (a card takes 200 components, a table's cells count)
-	answerMaxTables   = 5     // per card (what Feishu takes)
-	answerMaxRows     = 100   // per table; the table pages by 10
-	answerTableRows   = 30    // rows per table element: a longer table goes on as more tables
-	answerTableBytes  = 9000  // JSON bytes per table element, likewise
-	answerMaxBytes    = 24000 // JSON bytes of a card's answer (Feishu takes about 30 KB)
-	answerMaxCell     = 300   // runes per table cell
-	answerMaxTitle    = 50    // runes of the header's title
-	answerMaxLinks    = 6     // links (linkRow lays all of them out as flowing open_url buttons)
-	answerMaxLabel    = 20    // runes of a link button's label
+	answerMaxElements = 80 // per card (a card takes 200 components, a table's cells count)
+	// MaxCardTables is the platform's per-card table budget: every native table block and
+	// every GFM pipe table the markdown component renders counts, and Feishu rejects a card
+	// past it with 230099 ("card table limit"). The answer renderer splits cards at this many
+	// tables; domain cards (task digest/panels) reuse the same budget via LimitMarkdownTables.
+	MaxCardTables    = 5
+	answerMaxRows    = 100   // per table; the table pages by 10
+	answerTableRows  = 30    // rows per table element: a longer table goes on as more tables
+	answerTableBytes = 9000  // JSON bytes per table element, likewise
+	answerMaxBytes   = 24000 // JSON bytes of a card's answer (Feishu takes about 30 KB)
+	answerMaxCell    = 300   // runes per table cell
+	answerMaxTitle   = 50    // runes of the header's title
+	answerMaxLinks   = 6     // links (linkRow lays all of them out as flowing open_url buttons)
+	answerMaxLabel   = 20    // runes of a link button's label
 
 	answerMaxComponents = 170 // per card; leaves 30-component margin for CoT panel, notes, and up to 6 answer links + open + workbench (1 + 2*8 = 17)
 )
@@ -98,7 +102,7 @@ var (
 	answerLinkRe          = lazyre.New(`\[([^\]\n]+)\]\((https?://(?:[^\s()]|\([^\s()]*\))+)\)`)
 	answerURLRe           = lazyre.New(`https?://[^\s<>\[\]（）【】，。；：、！？「」《》"'` + "`" + `]+`)
 	answerListRe          = lazyre.New(`^(?:[-*+]|\d+[.)])\s`)
-	answerCellRe          = lazyre.New(`^:?-{2,}:?$`)
+	answerCellRe          = lazyre.New(`^:?-+:?$`)
 )
 
 // RenderAnswer lays out answer (GitHub Markdown) as cards of about budget runes each, at most maxParts of them.
@@ -283,7 +287,7 @@ func packAnswer(blocks []answerBlock, budget int) []AnswerPart {
 		}
 		over := func() bool {
 			return len(cur) > 0 && (size+b.size > budget || bytes+b.bytes > answerMaxBytes || len(cur)+need > answerMaxElements ||
-				comps+b.comps+need-1 > answerMaxComponents || b.table && tables >= answerMaxTables)
+				comps+b.comps+need-1 > answerMaxComponents || b.table && tables >= MaxCardTables)
 		}
 		if over() {
 			push(false)
@@ -521,6 +525,77 @@ func isTableRow(line string) bool {
 	return t != "" && strings.Contains(t, "|") && fenceMarker(t) == ""
 }
 
+// markdownTableBlocks scans md (fence-aware) and returns the line ranges [start, end) of every
+// GFM pipe table, in order. A table starts where isTableStart recognizes a header+separator pair
+// and runs through the following pipe rows, exactly as RenderAnswer groups them.
+func markdownTableBlocks(md string) [][2]int {
+	lines := strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n")
+	var blocks [][2]int
+	fence := ""
+	for i := 0; i < len(lines); i++ {
+		t := strings.TrimSpace(lines[i])
+		if fence != "" {
+			if strings.HasPrefix(t, fence) && strings.Trim(t, fence[:1]) == "" {
+				fence = ""
+			}
+			continue
+		}
+		if f := fenceMarker(t); f != "" {
+			fence = f
+			continue
+		}
+		if !isTableStart(lines, i) {
+			continue
+		}
+		j := i + 2
+		for j < len(lines) && isTableRow(lines[j]) {
+			j++
+		}
+		blocks = append(blocks, [2]int{i, j})
+		i = j - 1
+	}
+	return blocks
+}
+
+// CountMarkdownTables reports how many GFM pipe tables md contains outside fenced code.
+// Feishu renders each such table as a table component and counts it against MaxCardTables.
+func CountMarkdownTables(md string) int { return len(markdownTableBlocks(md)) }
+
+// LimitMarkdownTables keeps at most maxTables GFM pipe tables in md (the first ones win,
+// deterministically) and rewrites every later table into the same bullet fallback the answer
+// renderer uses (tableFallback), so its rows' text survives without adding a table component.
+// It returns the rewritten markdown and how many tables were kept. maxTables < 0 disables the
+// limit. Fenced code is never touched.
+func LimitMarkdownTables(md string, maxTables int) (string, int) {
+	blocks := markdownTableBlocks(md)
+	if maxTables < 0 || len(blocks) <= maxTables {
+		return md, len(blocks)
+	}
+	lines := strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n")
+	var out []string
+	kept := 0
+	last := 0
+	for _, b := range blocks {
+		start, end := b[0], b[1]
+		out = append(out, lines[last:start]...)
+		if kept < maxTables {
+			out = append(out, lines[start:end]...)
+			kept++
+		} else {
+			block := lines[start:end]
+			head := tableCells(block[0])
+			names := make([]string, len(head))
+			for i, h := range head {
+				names[i] = clipRunes(strings.ReplaceAll(strings.TrimSpace(stripBold(h)), "|", "/"), answerMaxCell)
+			}
+			out = append(out, tableFallback(names, block[2:]))
+		}
+		last = end
+	}
+	out = append(out, lines[last:]...)
+	return strings.Join(out, "\n"), kept
+}
+
 // tableCells splits a pipe table's line into its cells ("\|" is a pipe inside one).
 func tableCells(line string) []string {
 	t := strings.TrimSpace(line)
@@ -611,14 +686,19 @@ func lineStatus(t string) string {
 	return ""
 }
 
-// addLink adds a link opening u (http(s) only, each address once, at most answerMaxLinks); one without words of its
-// own is named by name, else by its host.
+// addLink adds a link opening u (http(s) only, normalized for open_url buttons, each address once, at most
+// answerMaxLinks); one without words of its own is named by name, else by its host. Links that cannot be safely
+// normalized (or exceed maxOpenURLLen) are omitted from the button row while staying readable in prose.
 func addLink(links []linkItem, seen map[string]bool, u, label string, name func(*url.URL) string) []linkItem {
-	p, err := url.Parse(u)
-	if err != nil || (p.Scheme != "http" && p.Scheme != "https") || p.Host == "" || seen[u] || len(links) >= answerMaxLinks {
+	norm, ok := normalizeOpenURL(u)
+	if !ok || seen[norm] || len(links) >= answerMaxLinks {
 		return links
 	}
-	seen[u] = true
+	p, err := url.Parse(norm)
+	if err != nil {
+		return links
+	}
+	seen[norm] = true
 	label = strings.TrimSpace(strings.Trim(stripBold(label), "`"))
 	if label == "" || strings.HasPrefix(label, "http") {
 		label = ""
@@ -629,7 +709,7 @@ func addLink(links []linkItem, seen map[string]bool, u, label string, name func(
 			label = p.Host
 		}
 	}
-	return append(links, linkItem{clipRunes(label, answerMaxLabel), u, u})
+	return append(links, linkItem{clipRunes(label, answerMaxLabel), norm, norm})
 }
 
 func orSpace(s string) string {

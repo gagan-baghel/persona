@@ -8,6 +8,21 @@ import { Tokens } from '../design/Tokens';
 import { PhoneStyle } from '../design/PhoneStyle';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 
+class RenderedTaskLine {
+  readonly key: string;
+  readonly isSession: boolean;
+  readonly row: ResourceRow;
+  readonly depth: number;
+  readonly line?: AgentTaskLine;
+  constructor(key: string, isSession: boolean, row: ResourceRow, depth: number, line?: AgentTaskLine) {
+    this.key = key;
+    this.isSession = isSession;
+    this.row = row;
+    this.depth = depth;
+    this.line = line;
+  }
+}
+
 @ComponentV2
 export struct AgentTaskGroupRows {
   @Require @Param section: AgentTaskSection;
@@ -15,10 +30,13 @@ export struct AgentTaskGroupRows {
   @Param phone: boolean = false;
   @Event onOpen: (row: ResourceRow) => void = () => {};
   @Event onOpenTodo: (row: ResourceRow) => void = () => {};
+  @Param hasSessionRow: ((key: string) => boolean) | undefined = undefined;
   @BuilderParam rowContent: (row: ResourceRow, depth: number) => void;
   @Local tip: string = '';
   @Local environment: NativeEnvironment = nativeEnvironment;
+  @Local private paneWidth: number = 0;
 
+  @Computed get isCompact(): boolean { return this.environment.isCompactSlab || Tokens.isCompactWidth(this.paneWidth); }
   private target(): number { return PhoneStyle.formSize(44,58,this.environment.fontScale); }
 
   private folded(section: AgentTaskSection): boolean {
@@ -45,7 +63,7 @@ export struct AgentTaskGroupRows {
 
   @Builder header(section: AgentTaskSection) {
     Row({space:6}) {
-      Text(this.title(section)).fontSize(17).maxFontScale(Tokens.interfaceFontMaxScale).fontWeight(600)
+      Text(this.title(section)).fontSize(Tokens.typeSize('cardTitle', this.isCompact)).minFontScale(Tokens.typeMinScale('cardTitle')).maxFontScale(Tokens.typeMaxScale('cardTitle')).fontWeight(600)
         .fontColor(Colors.ink).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).flexShrink(1)
       if (section.hint) {
         Button({type:ButtonType.Circle}) {
@@ -59,9 +77,9 @@ export struct AgentTaskGroupRows {
       if (section.direction) {
         if (section.running) LoadingProgress().width(13).height(13).color(Colors.working)
         if (section.needs > 0) Text(tr('agent_task_needs_count').replace('{n}',String(section.needs)))
-          .fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.secondary).maxLines(1)
+          .fontSize(Tokens.typeSize('caption', this.isCompact)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontFeature(Tokens.tabularNumerals).fontColor(Colors.secondary).maxLines(1)
       } else {
-        Text(String(section.lines.length)).fontSize(12).maxFontScale(Tokens.interfaceScaleFor(12))
+        Text(String(section.lines.length)).fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontFeature(Tokens.tabularNumerals)
           .fontWeight(600).fontColor(this.tone(section.state)).textAlign(TextAlign.Center)
           .padding({left:6,right:6,top:1,bottom:1}).borderRadius(9).backgroundColor(Colors.control)
       }
@@ -87,10 +105,10 @@ export struct AgentTaskGroupRows {
           } else {
             Circle().width(8).height(8).fill(this.tone(line.state))
           }
-          Text(this.lineTitle(line)).fontSize(17).maxFontScale(Tokens.interfaceFontMaxScale).fontColor(Colors.ink)
+          Text(this.lineTitle(line)).fontSize(Tokens.typeSize('bodyUi', this.isCompact)).minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.typeMaxScale('bodyUi')).fontColor(Colors.ink)
             .layoutWeight(1).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
           Text(tr((line.kind === 'task' ? 'agent_task_' : 'agent_task_state_') + line.state))
-            .fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(this.tone(line.state)).maxLines(1)
+            .fontSize(Tokens.typeSize('caption', this.isCompact)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontColor(this.tone(line.state)).maxLines(1)
           if (line.kind === 'task') SymbolGlyph(Symbols.expand).fontSize('12vp').fontColor([Colors.tertiary])
         }.width('100%').constraintSize({minHeight:this.target()+30}).padding({left:20+Math.min(line.depth,5)*16,right:20,top:15,bottom:15})
       }.width('100%').padding(0).backgroundColor(Colors.surface)
@@ -100,20 +118,57 @@ export struct AgentTaskGroupRows {
     }
   }
 
+  @Computed get visibleTaskLines(): RenderedTaskLine[] {
+    const out: RenderedTaskLine[] = [];
+    for (let i = 0; i < this.section.lines.length; i++) {
+      const line = this.section.lines[i];
+      if (line.kind === 'session') {
+        const parentKey = line.row.key();
+        if (!this.hasSessionRow || this.hasSessionRow(parentKey)) {
+          out.push(new RenderedTaskLine('session:' + parentKey, true, line.row, line.depth, line));
+        }
+        const children = this.workspace.expandedChildren(line.row);
+        for (let c = 0; c < children.length; c++) {
+          const child = children[c];
+          const childKey = child.key();
+          if (!this.hasSessionRow || this.hasSessionRow(childKey)) {
+            out.push(new RenderedTaskLine('child:' + parentKey + ':' + childKey, true, child, line.depth + 1));
+          }
+        }
+      } else {
+        out.push(new RenderedTaskLine(line.kind + ':' + line.row.key(), false, line.row, line.depth, line));
+      }
+    }
+    return out;
+  }
+
   build() {
     ListItemGroup({header:() => this.header(this.section)}) {
       if (!this.folded(this.section)) {
         if (!this.section.lines.length && this.section.hint) {
           ListItem() {
-            Text(tr(this.section.hint)).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.secondary)
+            Text(tr(this.section.hint)).fontSize(Tokens.typeSize('caption', this.isCompact)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).lineHeight(Tokens.typeLineHeightVp('caption', this.environment.fontScale, this.isCompact)).fontColor(Colors.secondary)
               .width('100%').padding({left:16,right:16,top:8,bottom:8}).backgroundColor(Colors.surface)
           }.id('agents.group.empty.' + this.section.key)
         }
-        Repeat<AgentTaskLine>(this.section.lines).each((entry: RepeatItem<AgentTaskLine>) => {
-          if (entry.item.kind === 'session') this.rowContent(entry.item.row,entry.item.depth)
-          else this.taskOrTree(entry.item)
-        }).key((line: AgentTaskLine) => line.kind + line.row.key())
+        Repeat<RenderedTaskLine>(this.visibleTaskLines).each((entry: RepeatItem<RenderedTaskLine>) => {
+          if (entry.item.isSession) {
+            this.rowContent(entry.item.row, entry.item.depth)
+          } else if (entry.item.line) {
+            this.taskOrTree(entry.item.line)
+          }
+        }).key((line: RenderedTaskLine) => line.key)
+          .virtualScroll({
+            totalCount: this.visibleTaskLines.length,
+            reusable: false,
+            memoryOptimizationStrategy: RepeatMemOptStrategy.ENABLE_AUTO_CACHE_OPTIMIZATION
+          })
       }
-    }.margin({left:this.phone ? 4 : 0,right:this.phone ? 4 : 0}).id('agents.group.' + this.section.key)
+    }.margin({left:this.phone ? 4 : 0,right:this.phone ? 4 : 0})
+      .onAreaChange((_old: Area, area: Area) => {
+        const w = Number(area.width);
+        if (Number.isFinite(w) && w > 0 && Math.abs(w - this.paneWidth) > 0.5) this.paneWidth = w;
+      })
+      .id('agents.group.' + this.section.key)
   }
 }

@@ -69,7 +69,7 @@ vi.mock("../lib/new-agent", async (original) => ({
 }));
 
 import { NewAgent } from "./NewAgent";
-import { NavRow } from "./SidebarRows";
+import { NavRow } from "./shell/navigation/SidebarRows";
 import { launchDisplayEngine } from "../lib/new-agent";
 import { AgentModelPill } from "./chat/ModelPill";
 
@@ -117,6 +117,7 @@ async function openNewAgent(open = true) {
 
 async function openModelPanel() {
   act(() => pill().click());
+  await act(async () => { await vi.dynamicImportSettled(); }); for (let i = 0; i < 8; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); act(() => document.body.querySelector<HTMLButtonElement>('[data-panel-view="models"] [data-panel-view-toggle]')?.click()); // four-dimension picker: New Agent opens on model + effort; these checks are of the engine & channel view
   await act(async () => vi.dynamicImportSettled());
   await flush();
   expect(q("[data-model-panel]")).not.toBeNull();
@@ -171,14 +172,14 @@ describe("New Agent Follow model settings single source of truth (#12379)", () =
 
     // Bottom pill matches claude · deepseek-v4.1-flash · max (NOT agy / Gemini 4 Neon).
     expect(pill().querySelector("[data-pill-engine]")!.getAttribute("data-pill-engine")).toBe("claude");
-    expect(pill().title).toBe("Claude Code · deepseek-v4.1-flash · Max");
+    expect(pill().title).toBe("Claude Code · DeepSeek V4.1 Flash · Max");
     expect(pill().textContent).not.toContain("Gemini 4 Neon");
 
     // Dropdown: Follow row is checked and names Claude Code · deepseek-v4.1-flash · Max;
     // claude (NOT agy) carries the Current badge.
     await openModelPanel();
     expect(followRow().getAttribute("aria-pressed")).toBe("true");
-    expect(followRow().textContent).toBe("跟随模型配置Claude Code · deepseek-v4.1-flash · Max");
+    expect(followRow().textContent).toBe("跟随模型配置Claude Code · DeepSeek V4.1 Flash · Max");
     expect(launcherHeader("claude").textContent).toContain("当前");
     expect(launcherHeader("agy").textContent).not.toContain("当前");
     expect(launcherHeader("agy").textContent).not.toContain("默认");
@@ -186,6 +187,7 @@ describe("New Agent Follow model settings single source of truth (#12379)", () =
     // Close panel and click Start: launch payload keeps Follow mode (launcher: "") while
     // recording unified display metadata for the Starting placeholder and session handoff.
     act(() => pill().click());
+    await act(async () => { await vi.dynamicImportSettled(); }); for (let i = 0; i < 8; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); act(() => document.body.querySelector<HTMLButtonElement>('[data-panel-view="models"] [data-panel-view-toggle]')?.click()); // four-dimension picker: New Agent opens on model + effort; these checks are of the engine & channel view
     act(() => button("启动").click());
     expect(launched).toHaveLength(1);
     expect(launched[0]).toMatchObject({
@@ -214,7 +216,7 @@ describe("New Agent Follow model settings single source of truth (#12379)", () =
     localStorage.setItem(recentSetupsKey(), JSON.stringify([staleFollow]));
 
     await openNewAgent();
-    expect(pill().title).toBe("Claude Code · deepseek-v4.1-flash · Max");
+    expect(pill().title).toBe("Claude Code · DeepSeek V4.1 Flash · Max");
     expect(pill().title).not.toContain("stale-model-id");
   });
 
@@ -293,14 +295,14 @@ describe("New Agent Follow model settings single source of truth (#12379)", () =
     await flush();
 
     const sessionPill = host.querySelector<HTMLButtonElement>("[data-model-pill]")!;
-    expect(sessionPill.textContent).toContain("deepseek-v4.1-flash");
+    expect(sessionPill.textContent).toContain("DeepSeek V4.1 Flash");
     expect(sessionPill.textContent).not.toContain("Default (recommended)");
-    expect(sessionPill.title).toBe("Claude Code · deepseek-v4.1-flash · Max");
+    expect(sessionPill.title).toBe("Claude Code · DeepSeek V4.1 Flash · Max");
 
     // Once the server reports an actual model, session.model takes over.
     act(() => root.render(<AgentModelPill session={{ ...session, model: "claude-sonnet-5-5" }} />));
     await flush();
-    expect(host.querySelector<HTMLButtonElement>("[data-model-pill]")!.title).toContain("sonnet 5.5");
+    expect(host.querySelector<HTMLButtonElement>("[data-model-pill]")!.title).toContain("Sonnet 5.5");
   });
 
   it("opens New Agent scrolled to the top so the Recent setups card is not clipped under the dialog header", async () => {

@@ -5,6 +5,8 @@ import { api, enc } from "./api";
 import type { ProviderAPI, ProviderModel } from "./providers";
 import type { ModelCandidates } from "./model-candidates";
 import type { OrchestratorConfig } from "./launcher-models";
+import type { K1LauncherHealthSummary } from "./launcher-fleet-health";
+import type { ModelInheritanceCatalog, ModelPurposeInheritance } from "./model-inheritance-wire";
 
 export interface ModelBinding {
   provider?: string;
@@ -35,6 +37,8 @@ export interface ModelProvider {
   effort?: string;
   model?: string;
   models?: ProviderModel[];
+  /** Exact model efforts the hub's API request encoder knows, keyed by model ID. */
+  model_efforts?: Record<string, string[]>;
   /** Legacy Chat tier aliases resolved to the stored model IDs whose capabilities apply. */
   model_aliases?: Record<string, string>;
   /** Explicit permission modes supported by a runtime launcher when not using the standard set. */
@@ -78,6 +82,7 @@ export interface ResolvedPermission {
 }
 
 export interface ModelPurpose {
+  api_warning?: string;
   id: string;
   name: string;
   /** What the purpose is for, one sentence in the request's language (#5086, #5806); none from an older hub, and
@@ -88,6 +93,8 @@ export interface ModelPurpose {
   /** Read-only execution form; absent for direct API/plugin purposes and older hubs. */
   launch?: "headless" | "engine";
   parent?: string;
+  /** Model inheritance and reset preview from the opt-in catalog or purpose detail. */
+  inheritance?: ModelPurposeInheritance;
   /** Owning category; a child with nonempty fields can still have its own editable record. */
   category_id?: string;
   /** A category's read-only list of what follows it; none on a use (#7980: how a use set apart is told from a category). */
@@ -112,6 +119,37 @@ export interface ModelPurpose {
   config_dirs?: string[];
   /** What its calls of the last 7 UTC days added up to, the list's only (#10498): none without calls, none from an older hub. */
   usage?: ModelUsage;
+  /** A direct API purpose's live circuit breaker (#20353): none before its first call since the hub started. */
+  circuit?: PurposeModelHealth;
+  /** Optional node execution pool reference saved on this purpose (#26948), omitted when unset or when pools are off. */
+  pool?: string;
+}
+
+/** What a purpose's last failed call ran into, as the hub tells it from the error (`assistantwire.PurposeFailureKind`). */
+export type PurposeFailureKind = "timeout" | "truncated" | "rate_limit" | "auth" | "upstream" | "other";
+
+/** The hub's live health of one purpose's (provider, model) circuit breaker (`assistantwire.PurposeModelHealth`):
+ *  the window is its last calls since the hub started, the totals too. */
+export interface PurposeModelHealth {
+  purpose: string;
+  provider: string;
+  model?: string;
+  state: "closed" | "open" | "half_open";
+  window_calls: number;
+  window_failures: number;
+  failure_rate: number;
+  total_calls: number;
+  total_failures: number;
+  trip_count?: number;
+  fallback_routes?: number;
+  active_fallback?: string;
+  /** One sanitized line: an HTTP status and the gateway's error code, or the error's own text. */
+  last_failure?: string;
+  /** None from a hub before #20353. */
+  last_failure_kind?: PurposeFailureKind;
+  opened_at?: string;
+  open_until?: string;
+  recovered_at?: string;
 }
 
 export interface ModelUsage {
@@ -129,7 +167,8 @@ export function usageTokens(u: ModelUsage): number {
   return u.input_tokens + u.output_tokens + u.cache_creation_input_tokens;
 }
 
-export interface ModelConfigurationBody {
+/** An older Manager omits layout_version even when the inheritance view is requested. */
+export interface ModelConfigurationBody extends Partial<ModelInheritanceCatalog>, Partial<K1LauncherHealthSummary> {
   purposes: ModelPurpose[];
   providers: ModelProvider[];
   default_permission_mode?: string;

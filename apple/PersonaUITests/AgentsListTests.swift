@@ -11,10 +11,7 @@ final class AgentsListTests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        guard let h = ProcessInfo.processInfo.environment["PERSONA_AGENTS_HUB"] else {
-            throw XCTSkip("needs scripts/mock/mock_hub.py with MOCK_AGENTS=1 MOCK_MANAGERS=1 (PERSONA_AGENTS_HUB)")
-        }
-        hub = h
+        hub = try UITestHub.url("PERSONA_AGENTS_HUB", flags: "MOCK_AGENTS=1 MOCK_MANAGERS=1")
         _ = mock("reset") // every agent back to its state, nothing marked seen
     }
 

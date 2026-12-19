@@ -1,25 +1,27 @@
 // A model's setup flyout (#5032, after Cindy's ModelConfigFlyout and UnifiedFlyoutHost): 264 px, outside the panel's left
 // edge (right when the left has no room), its top a little above the row's. From the top: the model's name and a star;
 // the provider and the context window; the effort slider (two levels or more) and Speed (where the model offers it); the
-// Agent that runs it; and a footer that is as tall in its three states: recommended, customized (with "Reset to
-// recommended"), a saved favorite (with "Remove from favorites"). Opened by Customize, a right-click or ←, never by
-// hover; a click outside closes it, and so does Esc (the panel's key handler, which gives the focus back to the row).
+// Agent that runs it; its reference price per one million tokens, or that it is unknown (Price.tsx); and a footer that
+// is as tall in its three states: recommended, customized (with "Reset to recommended"), a saved favorite (with "Remove
+// from favorites"). Opened by Customize, a right-click or ←, never by hover; a click outside closes it, and so does Esc (the panel's key handler, which gives the focus back to the row).
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../i18n";
 import { agentName } from "../../lib/agent-kind";
-import { contextSize, flyoutPlace, priceAmount, priceTier, shownEffort, type EngineChoice, type PanelConfig, type PanelRow } from "../../lib/model-panel";
+import { contextSize, flyoutPlace, shownEffort, type EngineChoice, type PanelConfig, type PanelRow } from "../../lib/model-panel";
+import { localizeModelName } from "../../lib/model-copy";
 import { AgentMark } from "../AgentMark";
 import { cx } from "../atoms";
 import { Icon } from "../icons";
-import { SpeedSwitch } from "./Columns";
+import { LevelColumn, SpeedSwitch } from "./Columns";
 import { EffortSlider } from "./EffortSlider";
+import { PriceDetails } from "./Price";
 
 const FLYOUT_WIDTH = 264;
 
 export type FlyoutMode = "recommended" | "customized" | "favorite";
 
-export function Flyout({ rowEl, panelEl, row, setup, mode, starred, disabled, focusOnOpen, extra, reposition, engines, setupElsewhere, onEngine, onEffort, onSpeed, onReset, onStar, onClose }: {
+export function Flyout({ rowEl, panelEl, row, setup, mode, starred, disabled, focusOnOpen, extra, reposition, engines, setupElsewhere, showPrice, onEngine, onEffort, onSpeed, onReset, onStar, onClose }: {
   /** The row it belongs to, and the panel it sits beside. */
   rowEl: HTMLElement;
   panelEl: HTMLElement;
@@ -40,6 +42,8 @@ export function Flyout({ rowEl, panelEl, row, setup, mode, starred, disabled, fo
   engines?: EngineChoice[];
   /** The panel's columns hold the effort and speed (#12315): the flyout keeps the rarer setup only. */
   setupElsewhere?: boolean;
+  /** It says the model's reference price, or that it is unknown (an Agents panel's; Price.tsx). */
+  showPrice?: boolean;
   onEngine?: (choice: EngineChoice) => void;
   onEffort: (effort: string) => void;
   onSpeed: (speed: string) => void;
@@ -102,8 +106,7 @@ export function Flyout({ rowEl, panelEl, row, setup, mode, starred, disabled, fo
   const speeds = !setupElsewhere && model.speeds;
   // none set and no default known (a Claude Code model for a new Agent): the slider says so rather than sit on the lowest
   const effort = shownEffort(setup, model);
-  const name = model.name;
-  const price = priceTier(model.price) ? model.price : undefined;
+  const name = localizeModelName(model.name, model.id);
   const star = mode === "favorite" ? t("ui-modelpanel.remove_favorite") : t("ui-modelpanel.save_favorite");
 
   return createPortal(
@@ -133,11 +136,13 @@ export function Flyout({ rowEl, panelEl, row, setup, mode, starred, disabled, fo
         {provider.name}
         {model.context ? ` · ${t("ui-modelpanel.context", { value: contextSize(model.context) })}` : ""}
       </div>
-      {slider && (
+      {slider && (model.variants?.levels.some((level) => level.unavailable) ? (
+        <LevelColumn row={row} disabled={Boolean(disabled)} onLevel={onEffort} />
+      ) : (
         <div className="pt-3.5">
           <EffortSlider stops={model.efforts} value={effort} recommended={model.variants ? undefined : model.defaultEffort} unsetLabel={t("ui-modelpanel.effort_unset")} onChange={onEffort} disabled={disabled} />
         </div>
-      )}
+      ))}
       {speeds && (
         <div className="pt-2">
           <SpeedSwitch options={speeds} speed={setup.speed} disabled={disabled} onSpeed={onSpeed} />
@@ -185,16 +190,7 @@ export function Flyout({ rowEl, panelEl, row, setup, mode, starred, disabled, fo
           </div>
         )}
       </div>
-      {price && (
-        <div data-model-price className="mt-2 border-t border-line pt-2 text-[12px] leading-[1.7] text-ink-3">
-          <div>{t("ui-modelpanel.price_per_million")}</div>
-          <div className="flex flex-wrap items-baseline gap-x-1.5 tabular-nums">
-            <span className="whitespace-nowrap">{t("ui-modelpanel.price_input")} <span className="font-medium text-ink">${priceAmount(price.input)}</span></span>
-            <span className="whitespace-nowrap">{t("ui-modelpanel.price_output")} <span className="font-medium text-ink">${priceAmount(price.output)}</span></span>
-            {price.cache_read !== undefined && <span className="whitespace-nowrap">{t("ui-modelpanel.price_cache_read")} <span className="font-medium text-ink">${priceAmount(price.cache_read)}</span></span>}
-          </div>
-        </div>
-      )}
+      {showPrice && <PriceDetails model={model} className="mt-2 border-t border-line pt-2 text-label leading-[1.6]" />}
       <div className="mt-2 flex min-h-[22px] items-center justify-between gap-2 border-t border-line pt-2 text-[11px]">
         <span className={cx("min-w-0 truncate", mode === "recommended" ? "text-ink-3" : "text-ink-2")}>
           {mode === "favorite" ? t("ui-modelpanel.setup_saved") : mode === "customized" ? t("ui-modelpanel.setup_customized") : t("ui-modelpanel.setup_recommended")}

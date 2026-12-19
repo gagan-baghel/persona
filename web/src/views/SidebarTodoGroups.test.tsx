@@ -12,7 +12,7 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 import { buildTodoTree } from "../lib/todo-tree";
-import { buildV2SidebarTree, consumeBoardSidebarTree } from "../features/todos/board-sidebar-tree";
+import { buildV2SidebarTree, consumeBoardSidebarTree } from "../features/tasks/board-sidebar-tree";
 import type { Todo, TodoBoardProjection } from "../lib/todos";
 import type { Machine, Session } from "../lib/types";
 import { GroupBranch, TodoTreeView } from "./SidebarTree";
@@ -80,9 +80,9 @@ describe("By to-do's rows (#6458)", () => {
     // the only rows above the agents are these: no folder row names a repository (an agent's own line still may)
     expect([...host.querySelectorAll("[data-tree-branch-row]")].map((el) => el.textContent).join(" ")).not.toMatch(/weather|report/);
     // count, then state: the to-do's in the To-dos page's word, a group's the most urgent of its agents'
-    expect(row("todo:ship").textContent).toMatch(/2 个 Agent工作中$/);
+    expect(row("todo:ship").textContent).toMatch(/2 个 Agent进行中$/);
     // a waiting one says what it waits on, in the neutral tone: nothing is the owner's (#11090)
-    expect(row("todo:ci").textContent).toMatch(/1 个 Agent等外部$/);
+    expect(row("todo:ci").textContent).toMatch(/^Submit for review等外部$/);
     expect(row("todo:ci").querySelector("[data-tree-state]")!.className).toContain("text-ink-2");
     expect(row("todo:none").textContent).toMatch(/^未关联待办.*2 个 Agent需要你$/);
   });
@@ -100,7 +100,7 @@ describe("By to-do's rows (#6458)", () => {
     act(() => root.unmount());
     root = createRoot(host);
     show(<GroupBranch branch="recent" name="最近（未运行）" icon="history" n={1} state="done" label="未运行" folded onToggle={() => {}}>{null}</GroupBranch>);
-    expect(row("recent").textContent).toMatch(/1 个 Agent未运行$/);
+    expect(row("recent").textContent).toBe("最近（未运行）未运行");
   });
 
   it("puts the agents opened in a terminal in the same group (#6591), the terminal's row ending in its time, not a source mark", () => {

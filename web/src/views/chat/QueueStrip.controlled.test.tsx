@@ -5,8 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SendFeedback } from "../../lib/message-send";
 import type { Session } from "../../lib/types";
-import type { QueuePanelProps } from "./QueuePanel";
-import type { QueueStripProps } from "./QueueStrip";
+import type { QueuePanelProps } from "../shell/chat/QueuePanel";
+import type { QueueStripProps } from "../shell/chat/QueueStrip";
 
 const mocks = vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
@@ -52,8 +52,8 @@ vi.mock("../../ui/atoms", async (orig) => {
   return { ...actual, toast: mocks.toast };
 });
 
-const { QueuePanel } = await import("./QueuePanel");
-const { QueueStrip } = await import("./QueueStrip");
+const { QueuePanel } = await import("../shell/chat/QueuePanel");
+const { QueueStrip } = await import("../shell/chat/QueueStrip");
 const { t } = await import("../../i18n");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

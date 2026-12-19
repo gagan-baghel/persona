@@ -65,60 +65,66 @@ func (h *Hub) todoViewFeatures() []string {
 	return nil
 }
 
-// todoRevisionFeatures promises the cheap merged read only when every manager has it. Otherwise the web sends no extra
-// probe at all and keeps the original full-list refresh throughout a rolling upgrade.
-func (h *Hub) todoRevisionFeatures() []string {
+func (h *Hub) allManagersFeature(capability string) []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	for _, id := range h.listManagers(ctx) {
-		if h.archiveManagerHas(id, assistantwire.CapabilityTodoRevision) != http.StatusOK {
+		if h.archiveManagerHas(id, capability) != http.StatusOK {
 			return nil
 		}
 	}
-	return []string{featureTodoRevision}
+	return []string{capability}
+}
+
+// todoRevisionFeatures promises the cheap merged read only when every manager has it. Otherwise the web sends no extra
+// probe at all and keeps the original full-list refresh throughout a rolling upgrade.
+func (h *Hub) todoRevisionFeatures() []string { return h.allManagersFeature(featureTodoRevision) }
+
+func (h *Hub) todoListNotesFeatures() []string {
+	return h.allManagersFeature(assistantwire.CapabilityTodoListNotes)
+}
+
+func (h *Hub) todoRelatedConversationFeatures() []string {
+	return h.allManagersFeature(assistantwire.CapabilityTodoRelatedConversation)
+}
+
+func (h *Hub) todoDecisionLaterFeatures() []string {
+	return h.allManagersFeature(assistantwire.CapabilityTodoDecisionLater)
+}
+
+// A manager can downgrade after hello. Pass its rejection through so the client retries the complete fleet.
+func writeUnsupportedTodoNotes(w http.ResponseWriter, answers []listAnswer) bool {
+	for _, answer := range answers {
+		if answer.status != http.StatusBadRequest {
+			continue
+		}
+		var failure struct {
+			Code string `json:"code"`
+		}
+		if json.Unmarshal(answer.body, &failure) == nil && failure.Code == assistantwire.CodeInvalidTodoFields {
+			copyHeader(w.Header(), answer.header)
+			w.WriteHeader(answer.status)
+			_, _ = w.Write(answer.body)
+			return true
+		}
+	}
+	return false
 }
 
 // todoAsksFeatures is todo_asks while every manager whose to-dos the list merges is connected and names it, as
 // todoViewFeatures lists the view's: an answer goes to the manager that holds the to-do, and a client that answers
 // through the route before every manager has it would get 404 for the others' asks.
-func (h *Hub) todoAsksFeatures() []string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	for _, id := range h.listManagers(ctx) {
-		if h.archiveManagerHas(id, assistantwire.CapabilityTodoAsks) != http.StatusOK {
-			return nil
-		}
-	}
-	return []string{featureTodoAsks}
-}
+func (h *Hub) todoAsksFeatures() []string { return h.allManagersFeature(featureTodoAsks) }
 
 // todoTimelineFeatures is todo_timeline while every manager whose to-dos the list merges is connected and names it, as
 // todoViewFeatures has todo_view: a hub-wide feature cannot promise a to-do's history for part of the list, so an older
 // or offline manager hides it until it is ready, and clients draw no conversation, results or recap until then.
-func (h *Hub) todoTimelineFeatures() []string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	for _, id := range h.listManagers(ctx) {
-		if h.archiveManagerHas(id, assistantwire.CapabilityTodoTimeline) != http.StatusOK {
-			return nil
-		}
-	}
-	return []string{featureTodoTimeline}
-}
+func (h *Hub) todoTimelineFeatures() []string { return h.allManagersFeature(featureTodoTimeline) }
 
 // todoImageFeatures is todo_images only while every manager whose to-dos the list merges is connected and names it.
 // An older manager would ignore the additive images field and create an image-less to-do, so the Web offers no picker
 // in that case. It does not gate reading metadata or bytes that a capable manager already stored.
-func (h *Hub) todoImageFeatures() []string {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	for _, id := range h.listManagers(ctx) {
-		if h.archiveManagerHas(id, assistantwire.CapabilityTodoImages) != http.StatusOK {
-			return nil
-		}
-	}
-	return []string{featureTodoImages}
-}
+func (h *Hub) todoImageFeatures() []string { return h.allManagersFeature(featureTodoImages) }
 
 // todoListSums are the members of a merged to-dos list the hub adds up over its answers (mergeList, before the list's
 // validator is taken): counts, closed cursors and the optional todos_v2 boards and shared blockers.
@@ -228,11 +234,12 @@ func mergeTodoBoards(boards []*assistantwire.TodoBoardProjection) *assistantwire
 		SidebarTree:      []assistantwire.TodoBoardSidebarNode{},
 		PendingDecisions: []assistantwire.TodoPendingDecision{},
 	}
-	projectGroupsComplete, pendingComplete := true, true
+	projectGroupsComplete, pendingComplete, dueComplete := true, true, true
 	for _, board := range boards {
 		out.Counts.Add(board.Counts)
 		out.SidebarTree = append(out.SidebarTree, board.SidebarTree...)
 		projectGroupsComplete = projectGroupsComplete && board.ProjectGroups != nil
+		dueComplete = dueComplete && board.Due != nil
 		pendingComplete = pendingComplete && board.PendingDecisions != nil
 		out.PendingDecisions = append(out.PendingDecisions, board.PendingDecisions...)
 	}
@@ -287,6 +294,32 @@ func mergeTodoBoards(boards []*assistantwire.TodoBoardProjection) *assistantwire
 				g.Counts.NeedsYou += next.Counts.NeedsYou
 			})
 	}
+	if dueComplete {
+		out.Due = mergeTodoBoardDue(boards)
+	}
+	return out
+}
+
+// mergeTodoBoardDue joins the managers' due buckets (#19376) in manager order, as the status groups: each manager
+// orders its own members. The next boundary is the earliest any manager names, the zone the one they all name.
+func mergeTodoBoardDue(boards []*assistantwire.TodoBoardProjection) *assistantwire.TodoBoardDue {
+	out := &assistantwire.TodoBoardDue{Zone: boards[0].Due.Zone}
+	for _, board := range boards {
+		if next := board.Due.NextBoundary; !next.IsZero() && (out.NextBoundary.IsZero() || next.Before(out.NextBoundary)) {
+			out.NextBoundary = next
+		}
+		if board.Due.Zone != out.Zone {
+			out.Zone = ""
+		}
+	}
+	out.Groups = mergeTodoBoardGroups(boards,
+		func(b *assistantwire.TodoBoardProjection) []assistantwire.TodoBoardDueGroup { return b.Due.Groups },
+		func(g assistantwire.TodoBoardDueGroup) assistantwire.TodoBoardDueKey { return g.Key },
+		func(g *assistantwire.TodoBoardDueGroup, next assistantwire.TodoBoardDueGroup) {
+			g.TodoIds = slices.Concat(g.TodoIds, next.TodoIds)
+			g.TotalCount += next.TotalCount
+			g.VisibleCount += next.VisibleCount
+		})
 	return out
 }
 

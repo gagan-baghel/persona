@@ -16,6 +16,9 @@ const (
 	// supervisor, internal/supervise, waits that long and a little more before it kills the hub).
 	DefaultShutdownTimeout = 8 * time.Second
 	shutdownStepTimeout    = 2 * time.Second
+	// shutdownWorkersTimeout gives finite node workers and the built-in child manager enough room inside the total
+	// shutdown budget to finish in-flight draining and release the Postgres single-writer lease before exit.
+	shutdownWorkersTimeout = 6 * time.Second
 	websocketCloseGrace    = 500 * time.Millisecond
 )
 
@@ -73,8 +76,12 @@ func (b *shutdownBudget) run(ctx context.Context, run func() error) error {
 	}
 }
 
-func (b *shutdownBudget) step(h *Hub, name string, stop func(context.Context) error) {
-	ctx, cancel := context.WithTimeout(b.start(), shutdownStepTimeout)
+func (b *shutdownBudget) step(h *Hub, name string, stop func(context.Context) error) error {
+	return b.stepWithin(h, name, shutdownStepTimeout, stop)
+}
+
+func (b *shutdownBudget) stepWithin(h *Hub, name string, limit time.Duration, stop func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(b.start(), limit)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- stop(ctx) }()
@@ -83,8 +90,10 @@ func (b *shutdownBudget) step(h *Hub, name string, stop func(context.Context) er
 		if err != nil {
 			h.logf("shutdown %s: %v", name, err)
 		}
+		return err
 	case <-ctx.Done():
 		h.logf("shutdown %s: %v", name, ctx.Err())
+		return ctx.Err()
 	}
 }
 
@@ -101,6 +110,7 @@ func (h *Hub) stopWebSockets(ctx context.Context) error {
 	if h.stopping.Load() {
 		closeReason = "hub restarting" // after hub_restarting (restart.go)
 	}
+	h.stopAllTerminalOutputs(ctx)
 	links := h.stopLinks() // their streams end now; persona-link comes back to the next hub on the 1001
 	h.stopPeerLinks()      // the other hubs of the mesh group hear a 1001 too (peer_link.go)
 	buses := h.stopBus()   // the services reconnect to the next hub on the 1001 (bus.go)

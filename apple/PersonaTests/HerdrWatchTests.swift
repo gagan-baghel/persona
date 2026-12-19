@@ -83,16 +83,18 @@ import Testing
 
     @Test func aFailedStartSaysWhyAndKeepsTheRow() async {
         let hub = FakeHub()
+        let diagnostic = "herdr server exited (status 1)"
         hub.on("GET", "/api/v1/machines/mac/herdr", json: answer(running: false))
         hub.on("POST", "/api/v1/machines/mac/herdr/start") { _ in
-            throw APIError(status: 502, message: "herdr server exited (status 1)")
+            throw APIError(status: 502, message: diagnostic)
         }
         let watch = HerdrWatch()
         let mac = machine("mac")
         await watch.refresh([mac]) { _ in hub.client }
         await watch.start(mac, api: hub.client)
         #expect(watch.stopped == [mac.ref])
-        #expect(watch.failures[mac.ref]?.text == "herdr server exited (status 1)", "an unknown failure keeps its words")
+        #expect(watch.failures[mac.ref]?.text == String(localized: "Couldn't restart the agent service (herdr). Try again."))
+        #expect(watch.failures[mac.ref]?.detail == "\(diagnostic)\nHTTP 502")
         #expect(watch.starting.isEmpty)
     }
 

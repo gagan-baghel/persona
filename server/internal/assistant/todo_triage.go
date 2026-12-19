@@ -5,11 +5,12 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
+	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -19,12 +20,13 @@ import (
 // second definition: it reads the to-dos and sessions as the apps get them (GET /api/v1/todos, the decorated session
 // lists) and passes the clients' shared cases (spec/fixtures/triage, todo_triage_test.go).
 
-// The SOP's sections, in the page's order: what the owner has to act on, the unfinished work, what just finished, then
-// the folded ones, Done last (#5707).
+// The SOP's sections, in the page's order: what the owner has to act on, the unfinished work, what just finished, what
+// finished and was seen but nobody closed (Check and close, #19378), then the folded ones, Done last (#5707).
 const (
 	triageWaiting   = "waiting"
 	triageWorking   = "working"
 	triageJustDone  = "just_done"
+	triageCheck     = "check"
 	triagePR        = "pr"
 	triageOther     = "other"
 	triageShelved   = "shelved"
@@ -32,7 +34,7 @@ const (
 	triageCancelled = "cancelled"
 )
 
-var triageSections = []string{triageWaiting, triageWorking, triagePR, triageOther, triageJustDone, triageShelved, triageDone, triageCancelled}
+var triageSections = []string{triageWaiting, triageWorking, triagePR, triageOther, triageJustDone, triageCheck, triageShelved, triageDone, triageCancelled}
 
 // The SOP's rules, by name.
 const (
@@ -116,8 +118,9 @@ func triageUsageLimit(s proto.Session, now time.Time) bool {
 		return false
 	}
 	reset := s.TurnErrorResetsAt
-	if reset == nil && s.Work != nil {
-		reset = s.Work.ResetsAt
+	if reset == nil && s.Work != nil && !s.Work.ResetsAt.IsZero() {
+		workReset := s.Work.ResetsAt
+		reset = &workReset
 	}
 	return reset == nil || !now.After(reset.Add(triageLimitGrace))
 }
@@ -145,7 +148,6 @@ func triageAgentWaits(s proto.Session) bool {
 
 // triageStatus is the to-do's status as the apps work it out (the web's todoStatus): failed, done, needs_you,
 // interrupted, usage_limit, unread, working, waiting, follow_up, not_started.
-// The legacy triage runs only when todos_v2 is off; external runs are projected by todo/projection.
 func triageStatus(t Todo, look triageLookup, now time.Time) string {
 	if t.StartError != "" {
 		return "failed"
@@ -271,7 +273,7 @@ func later(a time.Time, b *time.Time) time.Time {
 
 // triageLastActivity is the last moment the to-do or any of its agents moved (the web's lastActivity); a restore from
 // Shelved counts as one.
-func triageLastActivity(t listedTodo, look triageLookup, restoredAt time.Time, todosV2 bool) time.Time {
+func triageLastActivity(t listedTodo, look triageLookup, restoredAt time.Time, includeExternal bool) time.Time {
 	last := later(t.UpdatedAt, &t.CreatedAt)
 	last = later(last, t.ReopenedAt)
 	last = later(last, t.DoneAt)
@@ -290,7 +292,7 @@ func triageLastActivity(t listedTodo, look triageLookup, restoredAt time.Time, t
 	if t.Ask != nil {
 		last = later(last, &t.Ask.AskedAt)
 	}
-	if todosV2 && t.ExternalRun != nil {
+	if includeExternal && t.ExternalRun != nil {
 		last = later(last, &t.ExternalRun.UpdatedAt)
 	}
 	last = later(last, &restoredAt)
@@ -308,13 +310,7 @@ func triageLastActivity(t listedTodo, look triageLookup, restoredAt time.Time, t
 
 const triagePRStatusFreshFor = 15 * time.Minute
 
-func triageNormalizePRURL(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if i := strings.IndexAny(raw, "#?"); i >= 0 {
-		raw = raw[:i]
-	}
-	return strings.ToLower(strings.TrimRight(raw, "/"))
-}
+func triageNormalizePRURL(raw string) string { return taskapp.NormalizePRURL(raw) }
 
 // triageOpenPRs are t's PRs with a fresh observation saying open and non-draft: its current PR first, then its earlier
 // ones newest first (#7935). Stale, absent or mismatched facts count for nothing.
@@ -399,8 +395,7 @@ func triageWaitingForMerge(t listedTodo, status string, now time.Time) bool {
 	if status == "failed" || status == "needs_you" || status == "interrupted" || status == "working" || status == "waiting" {
 		return false
 	}
-	dismissed := t.DecisionReview != nil && t.DecisionReview.DismissalID != ""
-	if !dismissed && (triageReviewState(t.Todo) == reviewNeedsUser || triageReviewState(t.Todo) == reviewUserCheck || t.Ask != nil && (t.Ask.Outcome == outcomeDecide || t.Ask.Outcome == outcomeCannot)) {
+	if !t.decisionHidden() && (triageReviewState(t.Todo) == reviewNeedsUser || triageReviewState(t.Todo) == reviewUserCheck || t.Ask != nil && (t.Ask.Outcome == outcomeDecide || t.Ask.Outcome == outcomeCannot)) {
 		return false
 	}
 	return true
@@ -437,7 +432,8 @@ func triageShelvable(t Todo, now time.Time, loc *time.Location) bool {
 }
 
 // triageTodo places one to-do by the SOP's decision table, first match wins (docs/assistant/todo-status-sop.md). Seen
-// can file an unsupervised finished turn (#5707); a supervised or unaccepted delivery stays awaiting review (#5732).
+// can file an unsupervised finished turn (#5707), in Check and close and still open, never in Done (#19378); a supervised
+// or unaccepted delivery stays awaiting review (#5732).
 // restoredAt is a restore from Shelved (zero on the hub: restores are kept on each device); loc is the user's zone, for
 // a due day; superseded: a failed start whose row's work really finished (triageSupersededFailedStarts, #3713).
 func triageExecuting(t Todo, look triageLookup) bool {
@@ -448,10 +444,7 @@ func triageExecuting(t Todo, look triageLookup) bool {
 		if a.ReleasedAt != nil || a.StartError != "" {
 			continue
 		}
-		if s, ok := look(a.MachineID, a.SessionID); ok &&
-			(triageStateOf(s) == proto.StateWorking || s.Starting || s.BackgroundWorking || backgroundRunning(s) ||
-				s.Children().Working > 0 ||
-				s.Work != nil && s.Work.Phase == proto.WorkWorking) {
+		if s, ok := look(a.MachineID, a.SessionID); ok && todoruntime.SessionActive(s) {
 			return true
 		}
 	}
@@ -468,8 +461,6 @@ func triageTodo(t listedTodo, look triageLookup, now, restoredAt time.Time, loc 
 	ask := triageOpenAsk(t.Ask)
 	at := func(section, rule string) todoTriage { return todoTriage{Section: section, Rule: rule, Last: last} }
 	review := triageReviewState(t.Todo)
-	// The owner chose Don't handle on this decision round (task_review_dismissals.go): it no longer waits on them.
-	dismissed := t.DecisionReview != nil && t.DecisionReview.DismissalID != ""
 	// An open concern closes only with the secretary's report: nothing else files it with the finished ones.
 	concern := t.Kind == db.KindConcern && t.DoneAt == nil
 	// rule 8's signals: a turn nobody has seen, a review not done yet, an ask that says done / please verify
@@ -494,8 +485,8 @@ func triageTodo(t listedTodo, look triageLookup, now, restoredAt time.Time, loc 
 		return at(triageDone, ruleFailedStart)
 	case status == "needs_you" || status == "interrupted":
 		return at(triageWaiting, ruleAgentAsks)
-	case t.DoneAt == nil && (review == reviewUserCheck || t.Delivery.waitsForOwner() ||
-		!dismissed && (review == reviewNeedsUser || ask != nil && (ask.Outcome == outcomeDecide || ask.Outcome == outcomeCannot))):
+	case t.DoneAt == nil && (t.Delivery.waitsForOwner() ||
+		!t.decisionHidden() && (review == reviewUserCheck || review == reviewNeedsUser || ask != nil && (ask.Outcome == outcomeDecide || ask.Outcome == outcomeCannot))):
 		return at(triageWaiting, ruleOwnerDecides)
 	case t.DoneAt == nil && review == reviewParked && triageExecuting(t.Todo, look):
 		return at(triageWorking, ruleAgentRunning)
@@ -518,10 +509,13 @@ func triageTodo(t listedTodo, look triageLookup, now, restoredAt time.Time, loc 
 		return at(triageJustDone, ruleFinishedUnseen)
 	case finished && (!seen(last) || acceptanceRequired):
 		return at(triageJustDone, ruleFinishedUnseen)
-	case finished && !concern: // seen since it last moved, and no PR waits on the owner (a concern is never Done open)
-		return at(triageDone, ruleSeen)
 	case triageShelvable(t.Todo, now, loc) && now.Sub(last) >= triageShelveAfter:
+		// rule 10 before 9a: a seen finished turn nobody closed shelves after 48 h without a move, as any task does
 		return at(triageShelved, ruleStale)
+	case finished && !concern:
+		// rule 9a: seen since it last moved, no PR waits on the owner, and nobody closed it, so it stays open for the
+		// owner to check and tick (#19378); an open concern waits for its report in Other open instead
+		return at(triageCheck, ruleSeen)
 	}
 	return at(triageOther, ruleRest)
 }
@@ -547,31 +541,9 @@ func triageCountsAsOpen(t Todo, tr todoTriage) bool {
 
 // ---- related to-dos ----
 
-var (
-	triageIssueRef  = lazyre.New(`#(\d{2,7})\b`)
-	triagePRTail    = lazyre.New(`[#?].*$`)
-	triageTitleDrop = lazyre.New(`[\s\p{Z}\p{P}\p{S}]+`)
-)
-
-// triageRelatedKeys are the keys that make two to-dos the same piece of work (the web's relatedKeys): the same PR, the
-// same issue number in the title, the same title without case, spaces and punctuation (six characters or more), the
-// same plan.
+// triageRelatedKeys are the keys that make two to-dos the same piece of work (delegated to projection.RelatedKeys).
 func triageRelatedKeys(t Todo) []string {
-	var keys []string
-	pr := strings.ToLower(strings.TrimRight(triagePRTail.ReplaceAllString(strings.TrimSpace(t.PRURL), ""), "/"))
-	if pr != "" {
-		keys = append(keys, "pr:"+pr)
-	}
-	if m := triageIssueRef.FindStringSubmatch(t.Title); m != nil {
-		keys = append(keys, "issue:"+m[1])
-	}
-	if title := triageTitleDrop.ReplaceAllString(strings.ToLower(t.Title), ""); utf8.RuneCountInString(title) >= 6 {
-		keys = append(keys, "title:"+title)
-	}
-	if t.PlanID != "" {
-		keys = append(keys, "plan:"+t.PlanID)
-	}
-	return keys
+	return projection.RelatedKeys(projection.Facts{Title: t.Title, PlanID: t.PlanID, PRURL: t.PRURL})
 }
 
 // triageGroup is one row: related to-dos led by the most urgent.
@@ -627,30 +599,27 @@ func triageRelatedRoots(list []listedTodo) func(string) string {
 	return find
 }
 
-// triageSupersededFailedStarts are the failed starts (rule 1) whose row has a to-do that really finished: closed
-// without a start error (the web's supersededFailedStarts, #3713). The work got done another way; such a failed start
-// goes to Just finished / Done and is not counted open.
-func triageSupersededFailedStarts(list []listedTodo) map[string]bool {
-	find := triageRelatedRoots(list)
-	finished := map[string]bool{}
-	for _, t := range list {
-		if t.DoneAt != nil && t.StartError == "" && !t.Cancelled() {
-			finished[find(t.ID)] = true
-		}
+func supersededFacts(t Todo) projection.Facts {
+	return projection.Facts{
+		ID: t.ID, Title: t.Title, PRURL: t.PRURL, PlanID: t.PlanID, Kind: t.Kind,
+		DoneAt: t.DoneAt, UpdatedAt: t.UpdatedAt, StartError: t.StartError, SomedayUntil: t.SomedayUntil,
+		CancelledAt: t.CancelledAt, DoneBy: cond(t.Cancelled(), db.DoneByCancelled, t.DoneBy),
 	}
-	out := map[string]bool{}
-	for _, t := range list {
-		if t.StartError != "" && finished[find(t.ID)] {
-			out[t.ID] = true
-		}
+}
+
+// triageSupersededFailedStarts delegates to projection.SupersededAt (#3713, #21809).
+func triageSupersededFailedStarts(list []listedTodo, now time.Time) map[string]bool {
+	facts := make([]projection.Facts, len(list))
+	for i, t := range list {
+		facts[i] = supersededFacts(t.Todo)
 	}
-	return out
+	return projection.SupersededAt(facts, now)
 }
 
 // triagePlace places each to-do of list by id, as triageTodos does (a failed start superseded by its row's finished
 // work included); the direction tree reads the same places (direction_tree.go).
 func triagePlace(list []listedTodo, look triageLookup, now time.Time, loc *time.Location) map[string]todoTriage {
-	superseded := triageSupersededFailedStarts(list)
+	superseded := triageSupersededFailedStarts(list, now)
 	placed := make(map[string]todoTriage, len(list))
 	for _, t := range list {
 		placed[t.ID] = triageTodo(t, look, now, time.Time{}, loc, superseded[t.ID])

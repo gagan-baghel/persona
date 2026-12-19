@@ -25,7 +25,7 @@
   "renderer": "描画方式",
   "renderer_standard": "このターミナル：標準",
   "renderer_webgl": "このターミナル：WebGL",
-  "renderer_fell_back": "このターミナル：標準（WebGL 停止）",
+  "renderer_fell_back": "このターミナル：標準（WebGL を利用できません）",
   "renderer_tooltip": "設定 › ラボで選びます。変更はその後に開いたターミナルに反映されます。",
   "renderer_open_labs": "ラボ",
   "edit_shortcuts": "ショートカットを編集…"

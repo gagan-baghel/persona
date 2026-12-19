@@ -2,9 +2,11 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("../../ui/atoms", async (orig) => ({ ...(await orig<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
 import { initI18n } from "../../i18n";
 import { recording } from "./module";
 import { setToken } from "../../lib/api";
+import { toast } from "../../ui/atoms";
 import { namedBy, RecordingRenameDialog } from "./RecordingRename";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -34,6 +36,7 @@ beforeEach(async () => {
   setToken("synthetic-owner-a");
   closed.mockClear();
   done.mockClear();
+  vi.mocked(toast).mockClear();
   requests = [];
   vi.stubGlobal("fetch", vi.fn((url: string, init: RequestInit) => new Promise<Response>((resolve) => requests.push({ url, init, resolve }))));
   host = document.createElement("div");
@@ -89,5 +92,40 @@ describe("renaming a recording on the web (#8877)", () => {
     expect(namedBy({ name_source: "model" })).toBe("model");
     expect(namedBy({})).toBe("");
     expect(namedBy(null)).toBe("");
+  });
+
+  it("ignores rapid duplicate Enter submits before React commits busy state", async () => {
+    render("Export cap", "model");
+    await type("Release date");
+    const input = field();
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(requests).toHaveLength(1);
+    await reply({ name: "Release date", name_source: "renamed" });
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  it("suppresses toast, onDone, and onClose when unmounted while saving", async () => {
+    render("Export cap", "model");
+    await type("Release date");
+    await act(async () => button("Save").click());
+    expect(requests).toHaveLength(1);
+    await act(async () => root.unmount());
+    await reply({ name: "Release date", name_source: "renamed" });
+    expect(toast).not.toHaveBeenCalled();
+    expect(done).not.toHaveBeenCalled();
+    expect(closed).not.toHaveBeenCalled();
+  });
+
+  it("treats an initial name with surrounding whitespace as unchanged", async () => {
+    render("  Export cap  ", "model");
+    expect(button("Save").disabled).toBe(true);
+    await act(async () => {
+      field().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(requests).toHaveLength(0);
   });
 });

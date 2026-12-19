@@ -257,6 +257,7 @@ final class SidebarRootsUITests: XCTestCase {
         // A drill-down pushes, with Back.
         pick("sidebar-machines", "Machines")
         now = settled("machines", "Machines")
+        app.showComputers()
         // The machine's card on the page, not a row in the column that names the same computer.
         let cards = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'MacBook'"))
         _ = cards.firstMatch.waitForExistence(timeout: 10)
@@ -322,11 +323,13 @@ final class SidebarRootsUITests: XCTestCase {
         for _ in 0..<4 where !(pages.exists && pages.isHittable) { column.swipeDown(velocity: .fast) }
         // A list let go after a swipe settles a moment later.
         Thread.sleep(forTimeInterval: 1.0)
-        // The head's title is the assistant's name, which the main conversation's row starts with.
-        let name = main.label.components(separatedBy: CharacterSet(charactersIn: ",，")).first ?? ""
-        let title = app.staticTexts.matching(NSPredicate(format: "label == %@", name)).allElementsBoundByIndex
-            .first { $0.exists && $0.frame.maxY <= main.frame.minY && $0.frame.minX < main.frame.maxX }
-        XCTAssertTrue(title != nil && pages.exists, "\(step): no head title (\(name)) or Pages heading:\n\(app.debugDescription)")
+        // The head's title is the assistant's name, above the main conversation's row, which says Main Chat (#9982): the
+        // column's first words, over that row and in reach (not what a phone's drawer covers).
+        let top = column.frame.minY
+        let title = app.staticTexts.allElementsBoundByIndex
+            .filter { $0.exists && $0.frame.minY >= top && $0.frame.maxY <= main.frame.minY && $0.frame.minX < main.frame.maxX && $0.isHittable }
+            .min { $0.frame.minY < $1.frame.minY }
+        XCTAssertTrue(title != nil && pages.exists, "\(step): no head title or Pages heading:\n\(app.debugDescription)")
         return ["the head's title": title?.frame ?? .zero, "the fold button": fold.exists ? fold.frame : .zero,
                 "the main conversation": main.frame, "the Pages heading": pages.frame]
     }
@@ -612,8 +615,10 @@ final class SidebarRootsUITests: XCTestCase {
                 // A page's bar items are down the side column: the button is its first, where Back is on a sub-page.
                 assertTopOfSideColumn(opener, root)
             } else {
-                // The top leading corner, where a root's button is on every other device (and the conversation's own bar).
-                XCTAssertTrue(opener.frame.minX < 100 && opener.frame.midY < 120,
+                // The top leading corner, where a root's button is on every other device (and the conversation's own bar),
+                // under Demo Mode's strip, which tops every screen (#25136).
+                let strip = element("demo.banner")
+                XCTAssertTrue(opener.frame.minX < 100 && opener.frame.midY < 120 + (strip.exists ? strip.frame.height : 0),
                               "\(root): the sidebar's button \(opener.frame) is not at the top leading corner")
             }
             let frame = opener.frame
@@ -633,6 +638,7 @@ final class SidebarRootsUITests: XCTestCase {
         // A place whose drill-down was popped: UIKit did not draw its toggle again there (#8603).
         pick("sidebar-machines", "Machines")
         let machines = settled("machines", "Machines")
+        app.showComputers()
         let cards = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'MacBook'"))
         _ = cards.firstMatch.waitForExistence(timeout: 10)
         let pageStart = column.exists && column.isHittable ? column.frame.maxX : 0

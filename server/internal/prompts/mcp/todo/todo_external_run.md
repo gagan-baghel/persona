@@ -1,4 +1,4 @@
-Track a to-do's work in another workflow system (todos_v2). Running or waiting counts as working. Done requests supervisor review. Failed or cancelled requests follow-up. Repeating an update is safe. Use a fresh run_id after a terminal status. Unlink keeps the to-do.{{template "shared/mcp_language" .}}
+Track a to-do's work in another workflow system. Running or waiting counts as working. Done requests supervisor review. Failed or cancelled requests follow-up. Repeating an update is safe. Use a fresh run_id after a terminal status. Unlink keeps the to-do.{{template "shared/mcp_language" .}}
 
 ```json
 {

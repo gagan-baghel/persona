@@ -509,7 +509,7 @@ import OSLog
             guard let at = retry.at else { return }
             guard at <= .now else { return wake(at: at) }
         }
-        begin(key: key, extensionID: voice, recording: id)
+        begin(key: key, extensionID: voice, manager: probe?.manager, recording: id)
     }
 
     /// The recording paused: the call's voice stops playing (what it had queued is dropped, its stretch closes, and the
@@ -527,7 +527,7 @@ import OSLog
         if let said = call.lastAnswer { keptAnswer = (recording, said) }
     }
 
-    private func begin(key: SessionKey, extensionID: String, recording: UUID) {
+    private func begin(key: SessionKey, extensionID: String, manager: String?, recording: UUID) {
         retry = nil
         retryTask?.cancel()
         retryTask = nil
@@ -535,8 +535,8 @@ import OSLog
         callAudio = audio
         var deps = VoiceDeps.live(group: key.group)
         deps.audio = { audio }
-        let call = VoiceConversation(key: key, extensionID: extensionID, surface: .phone, meeting: VoiceMeeting(recordingID: recording),
-                                     deps: deps)
+        let call = VoiceConversation(key: key, extensionID: extensionID, manager: manager, surface: .phone,
+                                     meeting: VoiceMeeting(recordingID: recording), deps: deps)
         self.call = call
         callRecording = recording
         keptAnswers = []

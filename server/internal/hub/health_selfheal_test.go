@@ -25,6 +25,8 @@ func saturatedManagerReport() assistantwire.HealthDeepReport {
 		AgedIdleInTx:                  2,
 		DBPoolReentrantAcquireTotal:   1,
 		DBPoolSaturatedTotal:          4,
+		DBLockWaiting:                 1,
+		DBLockNotAvailableTotal:       2,
 		ExtensionLeaseRenewAgeSeconds: 120.5,
 		Timestamp:                     time.Now().UTC(),
 	}
@@ -151,6 +153,9 @@ func TestHealthEndpointsAndFourThresholdCircuit(t *testing.T) {
 	if deep.AgedIdleInTx != 2 || deep.DBPoolReentrantAcquireTotal != 1 || deep.ExtensionLeaseRenewAgeSeconds < 120 {
 		t.Fatalf("missing deep metrics: aged=%d reentrant=%d leaseAge=%v",
 			deep.AgedIdleInTx, deep.DBPoolReentrantAcquireTotal, deep.ExtensionLeaseRenewAgeSeconds)
+	}
+	if deep.DBLockWaiting != 1 || deep.DBLockNotAvailableTotal != 2 {
+		t.Fatalf("missing lock metrics: waiting=%d not_available=%d", deep.DBLockWaiting, deep.DBLockNotAvailableTotal)
 	}
 
 	// At t+40s threshold-3 captures a goroutine stack dump.

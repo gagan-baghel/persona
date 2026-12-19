@@ -62,11 +62,11 @@ func TestGoldenChannelPromptDeliveries(t *testing.T) {
 				// The recovery is a context-only system prompt. The transcript's message ID and probe
 				// let the channel reader find its turn, without relying on a localized header.
 				recover, h, replies, run, advance := endedRunHub(t)
-				h.hello.Locale = locale
+				h.Hub.(*fakeHub).hello.Locale = locale
 				recover.checkChannelRun(run.ID)
 				advance(channel.AnswerSettle + time.Second)
 				recover.checkChannelRun(run.ID)
-				again := sendOnceText(h.fakeHub)
+				again := sendOnceText(h.Hub.(*fakeHub))
 				if (locale == "en" || locale == "ja") && strings.Contains(again, "没有文字回答") {
 					t.Errorf("recovery instructions ignored owner locale %s", locale)
 				}

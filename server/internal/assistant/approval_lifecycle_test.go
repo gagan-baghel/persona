@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_approvals_asks
+
 package assistant
 
 import (
@@ -561,18 +563,6 @@ func TestClarificationResumesFromOfflineAndUnknownSessionTurns(t *testing.T) {
 	waitApprovalResult(t, ft, "ix_offline_resume")
 }
 
-type blockingA2AStore struct {
-	*memA2AStore
-	onReady func(ctx context.Context)
-}
-
-func (b *blockingA2AStore) A2AReady(ctx context.Context, machine, session string) error {
-	if b.onReady != nil {
-		b.onReady(ctx)
-	}
-	return b.memA2AStore.A2AReady(ctx, machine, session)
-}
-
 // BLOCKER #3: A delayed async TurnEnded goroutine (for example blocked in Postgres A2AReady)
 // from an earlier turn must never run approvalAnswerTurnEnded out of order after a later turn's
 // synchronous inOrder turn-start.
@@ -580,21 +570,19 @@ func TestClarificationTurnEndOrderSurvivesDelayedTurnEnded(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var calls atomic.Int32
-	st := &blockingA2AStore{
-		memA2AStore: newMemA2AStore(),
-		onReady: func(ctx context.Context) {
-			// Only block TurnEnded's A2AReady (which carries supervisionEndKey), not inOrder's a2aIdleRefs.
-			if ctx.Value(supervisionEndKey{}) == nil {
-				return
+	st := newMemA2AStore()
+	st.onReady = func(ctx context.Context) {
+		// Only block TurnEnded's A2AReady (which carries supervisionEndKey), not inOrder's a2aIdleRefs.
+		if ctx.Value(supervisionEndKey{}) == nil {
+			return
+		}
+		if calls.Add(1) == 1 {
+			close(entered)
+			select {
+			case <-release:
+			case <-ctx.Done():
 			}
-			if calls.Add(1) == 1 {
-				close(entered)
-				select {
-				case <-release:
-				case <-ctx.Done():
-				}
-			}
-		},
+		}
 	}
 	f := newFakeHub()
 	d := newFleetDevs()

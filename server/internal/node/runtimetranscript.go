@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
+	"time"
+	"unicode"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -18,30 +21,101 @@ import (
 // transcript's own row (a Claude session not running in any pane: "Not running") is not listed beside it. A transcript this
 // node cannot find (a config directory it does not know) leaves the content to the runtime.
 
-// runtimeTranscripts reads the transcript of each session in a runtime.sessions push: the Claude session holding its
-// conversation, by id. Only ids Claude itself uses (validID).
-func runtimeTranscripts(params json.RawMessage) map[string]string {
-	var p struct {
-		Sessions []struct {
-			SessionID  string `json:"session_id"`
-			Transcript string `json:"transcript"`
-		} `json:"sessions"`
+// namesTranscript: a row of session id names Claude session t as its transcript.
+func namesTranscript(id, t string) bool {
+	return t != "" && validID(t) && runtimeIDRe.MatchString(id)
+}
+
+// setEarlier replaces the earlier sessions this runtime's rows name.
+func (h *runtimeConn) setEarlier(m map[string][]string) {
+	h.mu.Lock()
+	h.earlier = m
+	h.mu.Unlock()
+}
+
+// setBackgroundHeld replaces the background tasks this runtime still holds for its sessions with transcripts.
+func (h *runtimeConn) setBackgroundHeld(m map[string][]string) {
+	h.mu.Lock()
+	h.held = m
+	h.mu.Unlock()
+}
+
+// backgroundHeldOf is the background tasks the runtime answering for session id still holds for it, as its last list
+// said (background_held); ok is false when that row said nothing, and for a session no runtime answers for now.
+func (b *runtimeRegistry) backgroundHeldOf(id string) (held []string, ok bool) {
+	if b == nil || id == "" {
+		return nil, false
 	}
-	if json.Unmarshal(params, &p) != nil {
-		return nil
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	h := b.owner[id]
+	if h == nil {
+		return nil, false
 	}
-	out := map[string]string{}
-	for _, s := range p.Sessions {
-		if namesTranscript(s.SessionID, s.Transcript) {
-			out[s.SessionID] = s.Transcript
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	held, ok = h.held[id]
+	return held, ok
+}
+
+// backgroundHeldMost is the most task ids one row's background_held keeps.
+const backgroundHeldMost = 64
+
+// cleanBackgroundHeld is ids without blanks, ids no background task has, repeats and those past backgroundHeldMost;
+// never nil, as a row that said [] holds none.
+func cleanBackgroundHeld(ids []string) []string {
+	out := make([]string, 0, min(len(ids), backgroundHeldMost))
+	for _, id := range ids {
+		if len(out) == backgroundHeldMost {
+			break
+		}
+		if id = strings.TrimSpace(id); id != "" && len(id) <= 128 && !strings.ContainsFunc(id, unicode.IsSpace) && !slices.Contains(out, id) {
+			out = append(out, id)
 		}
 	}
 	return out
 }
 
-// namesTranscript: a row of session id names Claude session t as its transcript.
-func namesTranscript(id, t string) bool {
-	return t != "" && validID(t) && runtimeIDRe.MatchString(id)
+// endUnheldBackground ends the background commands and Monitors of s, a runtime session whose turn is over, that the
+// runtime no longer holds (#31310): Stop in T3 Code ended them with the session that ran them, and the transcript,
+// which has no notification for them, still has them running. at is their last sign of life: the row's last update.
+func endUnheldBackground(s *proto.Session, held []string, at time.Time) {
+	if s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked || len(s.Background) == 0 {
+		return
+	}
+	gone := map[proto.BackgroundTaskID]time.Time{}
+	for _, t := range s.Background {
+		if t.ID == "" || t.Kind != proto.BackgroundTaskKindShell && t.Kind != proto.BackgroundTaskKindMonitor ||
+			slices.Contains(held, string(t.ID)) {
+			continue
+		}
+		end := at
+		if !t.StartedAt.IsZero() && end.Before(t.StartedAt) {
+			end = t.StartedAt
+		}
+		if out := lastOutput([]proto.BackgroundTask{t}); out.After(end) {
+			end = out
+		}
+		gone[t.ID] = end
+	}
+	endGone(s, gone)
+}
+
+// earlierOf is the Claude sessions the conversation of session id ran in before its transcript, newest first, as the
+// runtime answering for it lists it, or as a runtime that left listed it last (runtimeaway.go); nil for any other.
+func (b *runtimeRegistry) earlierOf(id string) []string {
+	if b == nil || id == "" {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	h := b.owner[id]
+	if h == nil {
+		return b.awayEarlier(id)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.earlier[id]
 }
 
 // foundTranscripts keeps the transcripts this machine has. One not written yet (a session's first turn just started,
@@ -93,6 +167,55 @@ func (b *runtimeRegistry) transcriptOf(id string) string {
 	return h.transcripts[id]
 }
 
+// runsTranscript is h's session whose conversation is Claude session t, as h lists it: ok is false when none of its
+// rows names t. Of two that do, the one used last.
+func (h *runtimeConn) runsTranscript(t string) (s proto.Session, ok bool) {
+	if t == "" {
+		return proto.Session{}, false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, named := range h.transcripts {
+		if named != t {
+			continue
+		}
+		if row, listed := h.rowLocked(id); listed && (!ok || row.UpdatedAt.After(s.UpdatedAt)) {
+			s, ok = row, true
+		}
+	}
+	return s, ok
+}
+
+// t3codeThreadOf is the T3 Code thread live claude c runs (a thread on Claude): the T3 Code bridge's one row naming c's
+// Claude session as its transcript, when c is a child of the running T3 server. "" otherwise, two rows included: a
+// claude elsewhere that resumed the session (in a terminal, or under a thread's own claude) speaks for itself.
+func (n *Node) t3codeThreadOf(c claudeProc, parent func(int) (int, error)) string {
+	if n.runtimes == nil || c.SessionID == "" {
+		return ""
+	}
+	var rows []string
+	n.runtimes.mu.Lock()
+	for id, h := range n.runtimes.owner {
+		if h == nil || h.superseded {
+			continue
+		}
+		h.mu.Lock()
+		if h.pid == 0 && h.daemon == "" && h.hello.Runtime == t3codeRuntimeID && h.transcripts[id] == c.SessionID {
+			rows = append(rows, id)
+		}
+		h.mu.Unlock()
+	}
+	n.runtimes.mu.Unlock()
+	if len(rows) != 1 {
+		return ""
+	}
+	st, ok := t3codeServerOf(t3codeHome())
+	if p, err := parent(c.pid); !ok || err != nil || p != st.PID {
+		return ""
+	}
+	return rows[0]
+}
+
 // runtimeTranscript is the transcript the node serves session id's content from: its runtime names one and this
 // machine has it. A subagent ("<session>@<agent>") goes with its session.
 func (n *Node) runtimeTranscript(id string) string {
@@ -138,6 +261,8 @@ func (n *Node) runtimeTranscriptCall(ctx context.Context, h *runtimeConn, method
 			_, _ = call("session.unwatch", map[string]any{"session_id": p.SessionID})
 		}
 		return okResult(nil), nil, true
+	case method == proto.MethodSessionSwarm:
+		return proto.EmptySwarmBoard(p.SessionID), nil, true
 	case method == "session.info":
 		info, err := n.sessionInfo(ctx, p.SessionID)
 		if err != nil || sub {
@@ -241,13 +366,16 @@ func (n *Node) mergeRuntimeTranscript(s *proto.Session) string {
 	if u := lastUsed(m, st); u.After(s.UpdatedAt) {
 		s.UpdatedAt = u.UTC()
 	}
-	s.Activity, s.ActivityAt = m.activityOf()
+	m.putActivity(s)
 	s.WokeByTask = m.wake
 	if s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked {
 		s.Queued = m.queue
 	}
 	own := s.Background
-	n.setBackground(s, m) // as for a pane's session: its workflows, and the background tasks not shown as them
+	n.setBackground(s, m)                                         // as for a pane's session: its workflows, and the background tasks not shown as them
+	if held, ok := n.runtimes.backgroundHeldOf(s.SessionID); ok { // …less those the runtime ended (#31310)
+		endUnheldBackground(s, held, s.UpdatedAt)
+	}
 	// Paseo's native inventory can name the same Claude task as the transcript. Keep the transcript's richer
 	// details (including its local output file), and add only work it does not already describe.
 	seen := make(map[proto.BackgroundTaskID]bool, len(s.Background)+len(own))

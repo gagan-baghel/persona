@@ -259,8 +259,8 @@ const (
 	launchdFixHint = "在这台 Mac 上运行 personad node doctor --fix：写上 ProcessType=Interactive 并重新加载（常驻 node 会重启，进行中的助手对话会中断）"
 	// launchdFixHintInside is the hint inside the node (the web page's self-check, a claude the node started): the
 	// same command, from a terminal of the Mac's own.
-	launchdFixHintInside = "在这台 Mac 的终端里运行 personad node doctor --fix（在常驻 node 启动的进程里运行不行：重新加载会把 node 自己停掉）：" +
-		"写上 ProcessType=Interactive 并重新加载（常驻 node 会重启，进行中的助手对话会中断）"
+	launchdFixHintInside = "在这台 Mac 的终端里运行 personad node doctor --fix（在 Persona 后台服务启动的进程里运行不行：重新加载会把这个服务自己停掉）：" +
+		"写上 ProcessType=Interactive 并重新加载（Persona 后台服务会重启，进行中的助手对话会中断）"
 )
 
 // checkLaunchAgent says what a is. Inside the node --fix leaves the agent alone (RunDoctor), so the hint sends the

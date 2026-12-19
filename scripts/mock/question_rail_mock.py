@@ -1,7 +1,7 @@
 """The question rail's states in the mock hub (#13021, docs/web/web.md "User-input rail (#1739, #2060)"), a domain of
 scripts/mock/mock_domains.py: with MOCK_QUESTION_RAIL=1 the main conversation holds six fictional questions in English
 (two read, three answered and unread, two of them follow-ups drawn shorter, one at work) plus one queued behind it, and
-GET / POST /api/v1/sessions/{mid}/{sid}/question-reads keep the marks (server/internal/assistant/question_reads.go).
+GET / POST /api/v1/sessions/{mid}/{sid}/question-reads keep the marks (server/internal/assistant/questionreads/).
 """
 import os
 

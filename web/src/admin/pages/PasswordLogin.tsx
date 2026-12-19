@@ -40,19 +40,19 @@ export function PasswordLoginSettings() {
   return <div className="mb-5"><Card title={t("password.settings_title")} footer={t("password.settings_footer")}>
     {!data ? error ? <ErrorBox error={error} onRetry={reload} /> : <Loader /> : <div className="space-y-4 p-4">
       <div className="flex items-center justify-between gap-4">
-        <p className="text-[13px] text-ink-2">{data.enabled ? t("password.enabled_note") : t("password.disabled_note")}</p>
+        <p className="text-meta text-ink-2">{data.enabled ? t("password.enabled_note") : t("password.disabled_note")}</p>
         {data.configured && <Button disabled={busy} onClick={toggle}>{data.enabled ? t("password.turn_off") : t("password.turn_on")}</Button>}
       </div>
       <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void save(); }}>
-        <label className="text-[12.5px] text-ink-2">{data.configured ? t("password.new_password") : t("password.set_password")}
+        <label className="text-tree-row text-ink-2">{data.configured ? t("password.new_password") : t("password.set_password")}
           <input type="password" autoComplete="new-password" aria-label={t("password.connection_password")} value={password} disabled={busy}
             onChange={(e) => setPassword(e.target.value)} className="mt-1 block h-10 w-full rounded-control bg-inset px-3 text-ink shadow-hairline" />
         </label>
-        <label className="text-[12.5px] text-ink-2">{t("password.again")}
+        <label className="text-tree-row text-ink-2">{t("password.again")}
           <input type="password" autoComplete="new-password" aria-label={t("password.confirm_label")} value={confirmation} disabled={busy}
             onChange={(e) => setConfirmation(e.target.value)} className="mt-1 block h-10 w-full rounded-control bg-inset px-3 text-ink shadow-hairline" />
         </label>
-        <label className="flex items-center gap-2 text-[12.5px] text-ink-2"><input type="checkbox" checked={revoke} disabled={busy} onChange={(e) => setRevoke(e.target.checked)} />{t("password.revoke_all")}</label>
+        <label className="flex items-center gap-2 text-tree-row text-ink-2"><input type="checkbox" checked={revoke} disabled={busy} onChange={(e) => setRevoke(e.target.checked)} />{t("password.revoke_all")}</label>
         <div><Button type="submit" tone="primary" disabled={busy || !password || !confirmation}>{busy ? t("password.saving") : t("password.save_enable")}</Button></div>
       </form>
     </div>}

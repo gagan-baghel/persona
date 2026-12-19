@@ -11,6 +11,7 @@ import { PairingSsh } from '../models/PairingSsh';
 import { SshConfiguration } from '../models/SshTunnel';
 import { SshRouteFields } from './SshRouteFields';
 import { SshEndpointRow } from './SshEndpointRow';
+import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 
 interface SshForwardTarget { host: string; port: number; }
 
@@ -34,6 +35,7 @@ export struct PairingSshForm {
   @Local private targetHost: string = '';
   @Local private targetPort: string = '';
   @Local private always: boolean = false;
+  @Local private env: NativeEnvironment = nativeEnvironment;
   private viewEpoch: number = 0;
   private visible: boolean = false;
 
@@ -164,37 +166,84 @@ export struct PairingSshForm {
     this.subtitle(tr('phone_pair_ssh_this_key'))
     if (this.identity) Column({space:0}) {
       Column({space:3}) {
-        Text(this.identity.line).fontSize(13).fontFamily('monospace').maxFontScale(Tokens.interfaceScaleFor(13)).maxLines(1)
+        Text(this.identity.line)
+          .fontSize(Tokens.typeSize('codeBlock', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('codeBlock'))
+          .maxFontScale(Tokens.typeMaxScale('codeBlock'))
+          .fontFeature(Tokens.tabularNumerals)
+          .fontFamily('monospace').maxLines(1)
           .textOverflow({overflow:TextOverflow.Ellipsis}).fontColor(Colors.ink)
-        Text(this.identity.fingerprint).fontSize(12).maxFontScale(Tokens.interfaceScaleFor(12)).maxLines(1)
+        Text(this.identity.fingerprint)
+          .fontSize(Tokens.typeSize('label', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('label'))
+          .maxFontScale(Tokens.typeMaxScale('label'))
+          .fontFeature(Tokens.tabularNumerals)
+          .maxLines(1)
           .textOverflow({overflow:TextOverflow.Ellipsis}).fontColor(Colors.secondary)
       }.width('100%').alignItems(HorizontalAlign.Start).padding(14).accessibilityGroup(true).id('ssh.publicKey')
       Divider().color(Colors.divider).strokeWidth(0.5)
-      Button(tr('phone_pair_ssh_copy_key'),{buttonStyle:ButtonStyleMode.TEXTUAL}).width('100%').height(48)
+      Button(tr('phone_pair_ssh_copy_key'),{buttonStyle:ButtonStyleMode.TEXTUAL}).width('100%').constraintSize({minHeight:Tokens.touch})
+        .fontSize(Tokens.typeSize('buttonPrimary', this.env.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('buttonPrimary'))
+        .maxFontScale(Tokens.typeMaxScale('buttonPrimary'))
+        .labelStyle({maxLines:1,overflow:TextOverflow.Ellipsis})
         .fontColor(Colors.link).onClick(()=>this.copy(false)).id('ssh.copyKey')
       Divider().color(Colors.divider).strokeWidth(0.5)
-      Button(tr('phone_pair_ssh_copy_restricted'),{buttonStyle:ButtonStyleMode.TEXTUAL}).width('100%').height(48)
+      Button(tr('phone_pair_ssh_copy_restricted'),{buttonStyle:ButtonStyleMode.TEXTUAL}).width('100%').constraintSize({minHeight:Tokens.touch})
+        .fontSize(Tokens.typeSize('buttonPrimary', this.env.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('buttonPrimary'))
+        .maxFontScale(Tokens.typeMaxScale('buttonPrimary'))
+        .labelStyle({maxLines:1,overflow:TextOverflow.Ellipsis})
         .fontColor(Colors.link).onClick(()=>this.copy(true)).id('ssh.copyAuthorizedKeys')
     }.width('100%').backgroundColor(Colors.surface).borderRadius(14)
     this.subtitle(tr('phone_pair_ssh_public_help'))
   }
   @Builder subtitle(text: string) {
-    Text(text).fontSize(13).maxFontScale(Tokens.interfaceScaleFor(13)).fontColor(Colors.secondary).width('100%')
+    Text(text)
+      .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+      .minFontScale(Tokens.typeMinScale('caption'))
+      .maxFontScale(Tokens.typeMaxScale('caption'))
+      .lineHeight(Tokens.typeLineHeightVp('caption', this.env.fontScale, this.env.isCompactSlab))
+      .fontColor(Colors.secondary).width('100%')
   }
   @Builder field(label: string, value: string, id: string, limit: number, kind: InputType, change: (v: string) => void) {
-    TextInput({text:value,placeholder:label}).type(kind).maxLength(limit).fontSize(17).maxFontScale(Tokens.interfaceScaleFor(17))
-      .height(50).backgroundColor(Colors.surface).onChange(change).accessibilityText(label).id(id)
+    TextInput({text:value,placeholder:label}).type(kind).maxLength(limit)
+      .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
+      .minFontScale(Tokens.typeMinScale('bodyUi'))
+      .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+      .placeholderFont({size:Tokens.cappedFontVp('bodyUi', this.env.fontScale, this.env.isCompactSlab)})
+      .constraintSize({minHeight:50}).backgroundColor(Colors.surface).onChange(change).accessibilityText(label).id(id)
   }
   build() {
     Column() {
       Row({space:8}) {
-        Button(tr('cancel'),{buttonStyle:ButtonStyleMode.TEXTUAL}).onClick(()=>this.onClose()).id('ssh.pair.cancel')
-        Text(tr('phone_pair_ssh_title')).fontSize(17).maxFontScale(Tokens.interfaceScaleFor(17)).fontWeight(600).textAlign(TextAlign.Center).layoutWeight(1)
-        Button(tr(this.checking ? 'phone_pair_ssh_testing' : 'save'),{buttonStyle:ButtonStyleMode.TEXTUAL}).enabled(this.ready()).onClick(()=>this.verify()).id('ssh.pair.save')
-      }.width('100%').height(56).padding({left:12,right:12})
+        Button(tr('cancel'),{buttonStyle:ButtonStyleMode.TEXTUAL})
+          .constraintSize({minHeight:Tokens.controlBar})
+          .fontSize(Tokens.typeSize('buttonPrimary', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('buttonPrimary'))
+          .maxFontScale(Tokens.typeMaxScale('buttonPrimary'))
+          .labelStyle({maxLines:1,overflow:TextOverflow.Ellipsis})
+          .onClick(()=>this.onClose()).id('ssh.pair.cancel')
+        Text(tr('phone_pair_ssh_title'))
+          .fontSize(Tokens.typeSize('navTitle', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('navTitle'))
+          .maxFontScale(Tokens.typeMaxScale('navTitle'))
+          .fontWeight(600).textAlign(TextAlign.Center).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1)
+        Button(tr(this.checking ? 'phone_pair_ssh_testing' : 'save'),{buttonStyle:ButtonStyleMode.TEXTUAL})
+          .constraintSize({minHeight:Tokens.controlBar})
+          .fontSize(Tokens.typeSize('buttonPrimary', this.env.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('buttonPrimary'))
+          .maxFontScale(Tokens.typeMaxScale('buttonPrimary'))
+          .labelStyle({maxLines:1,overflow:TextOverflow.Ellipsis})
+          .enabled(this.ready()).onClick(()=>this.verify()).id('ssh.pair.save')
+      }.width('100%').constraintSize({minHeight:Tokens.header}).padding({left:12,right:12})
       Scroll() {
         Column({space:12}) {
-          if (this.error) Text(tr(this.error)).fontSize(14).fontColor(Colors.danger)
+          if (this.error) Text(tr(this.error))
+            .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('secondary'))
+            .maxFontScale(Tokens.typeMaxScale('secondary'))
+            .fontColor(Colors.danger)
           this.devicePublicKey()
           this.subtitle(tr('phone_pair_ssh_server'))
           Column() {
@@ -207,25 +256,47 @@ export struct PairingSshForm {
             SshEndpointRow({label:tr('phone_pair_ssh_user'),value:this.username,prompt:'user',fieldId:'ssh.user',maxLength:128,
               onValue:(v:string):void=>{ this.username=v; }})
             if (this.fingerprint && this.draft.configured) Column({space:3}) {
-              Text(tr('phone_pair_ssh_saved_key')).fontSize(13).fontColor(Colors.secondary)
-              Text(this.fingerprint).fontSize(13).fontFamily('monospace').fontColor(Colors.ink)
+              Text(tr('phone_pair_ssh_saved_key'))
+                .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.secondary)
+              Text(this.fingerprint)
+                .fontSize(Tokens.typeSize('codeBlock', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('codeBlock'))
+                .maxFontScale(Tokens.typeMaxScale('codeBlock'))
+                .fontFeature(Tokens.tabularNumerals)
+                .fontFamily('monospace').fontColor(Colors.ink)
             }.width('100%').alignItems(HorizontalAlign.Start).padding(12).backgroundColor(Colors.surface).accessibilityGroup(true).id('ssh.hostKey')
           }.width('100%').backgroundColor(Colors.surface).borderRadius(14).clip(true)
           SshRouteFields({host:this.targetHost,port:this.targetPort,always:this.always,
             onHost:(value: string): void => {this.targetHost=value;},onPort:(value: string): void => {this.targetPort=value;},
             onAlways:(value: boolean): void => this.alwaysChanged(value)})
           Button(tr(this.importing ? 'phone_pair_ssh_use_device' : 'phone_pair_ssh_import'),{buttonStyle:ButtonStyleMode.TEXTUAL})
+            .constraintSize({minHeight:Tokens.touch})
+            .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+            .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
             .fontColor(Colors.link).onClick(()=>{this.importing=!this.importing;this.privateKeyText='';this.phrase='';}).id('ssh.chooseIdentity')
           if (this.importing) Column({space:6}) {
             this.subtitle(tr('phone_pair_ssh_key_help'))
             if (!this.draft.configured) this.field(tr('ssh_host_key'),this.fingerprint,'ssh.expectedKey',50,InputType.Normal,(v:string)=>{ this.fingerprint=v; })
             TextArea({text:this.privateKeyText,placeholder:tr(this.draft.configured ? 'ssh_replace_key' : 'ssh_private_key')})
-              .maxLength(32768).height(100).fontSize(14).backgroundColor(Colors.surface).onChange((v:string)=>{this.privateKeyText=v;}).id('ssh.privateKey')
+              .maxLength(32768).constraintSize({minHeight:100})
+              .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('secondary'))
+              .maxFontScale(Tokens.typeMaxScale('secondary'))
+              .placeholderFont({size:Tokens.cappedFontVp('secondary', this.env.fontScale, this.env.isCompactSlab)})
+              .backgroundColor(Colors.surface).onChange((v:string)=>{this.privateKeyText=v;}).id('ssh.privateKey')
             this.field(tr('ssh_passphrase'),this.phrase,'ssh.passphrase',4096,InputType.Password,(v:string)=>{ this.phrase=v; })
           }.borderRadius(14).clip(true)
           this.subtitle(tr('phone_pair_ssh_tls_help'))
           this.field(tr('phone_pair_ssh_tls_pin'),this.pin,'ssh.hubPin',43,InputType.Normal,(v:string)=>{ this.pin=v; })
           if (this.draft.configured) Button(tr('ssh_disable'),{buttonStyle:ButtonStyleMode.TEXTUAL})
+            .constraintSize({minHeight:Tokens.touch})
+            .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+            .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
             .fontColor(Colors.danger).onClick(()=>this.removeRoute()).id('ssh.pair.remove')
         }.width('100%').alignItems(HorizontalAlign.Start).padding({left:16,right:16,top:16,bottom:32})
       }.width('100%').layoutWeight(1).enabled(!this.checking)

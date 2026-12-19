@@ -17,8 +17,6 @@
   "command_runtime": "Runtime",
   "command_started": "Started",
   "command": "Command",
-  "command_show_more": "Show full command",
-  "command_show_less": "Show less",
   "output": "Output",
   "output_lines_one": "{count} line",
   "output_lines_other": "{count} lines",

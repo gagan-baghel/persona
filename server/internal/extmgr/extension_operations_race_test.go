@@ -301,6 +301,9 @@ func TestDeleteOperationCancelRacesWithLaunchAndPreview(t *testing.T) {
 			t.Fatal(err)
 		}
 		<-runDone
+		// run's deferred close comes before launch records its result (opFail sets the canceled state after run
+		// returns); wait for the launch goroutine itself before reading the operation's state.
+		h.extensions.ops.wg.Wait()
 
 		if got := deleteCode.Load(); got != http.StatusNoContent {
 			t.Fatalf("immediate DELETE on startOp broadcast = %d, want 204", got)

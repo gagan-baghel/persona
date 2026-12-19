@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -6,11 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Agent presets for Agents (#14672, agent_presets.go): an Agent starts another on a tier of the profile in use, as
-// the assistant does with agent_start, and reads beforehand which presets each computer can start.
+// Agent presets for Agents (#14672, models/agent_presets.go): an Agent starts another on a tier of the profile in
+// use, as the assistant does with agent_start, and reads beforehand which presets each computer can start.
 
 // presetsA2AFixture is memA2AFixture (an Agent on mac, A2A on its default scope) with Agent dispatch on and the starts
 // answered: mac has Claude Code and box a Codex wrapper, gateway. The profile in use has review, which runs gateway
@@ -35,15 +39,17 @@ func presetsA2AFixture(t *testing.T) (*Service, *a2aTestHub, *memA2AStore, a2aCa
 		"box": {{Name: "gateway", Source: "zshrc", Agent: "codex"}},
 	}
 	h.mu.Unlock()
-	saveTiers(t, s, map[string]ModelTier{
+	saveTiers(t, s, map[string]models.ModelTier{
 		"review": {Launcher: "gateway", Model: "gw-big", Effort: "max", Speed: "fast", PermissionMode: "bypassPermissions", Description: "Reviews a change before merge"},
 		"plain":  {Launcher: "claude", Description: "Everyday work"},
 	})
 	return s, h, st, parent
 }
 
-// presetsCall is the Agent's call of an Agent tool (A2A or dispatch).
 func presetsCall(ctx context.Context, s *Service, parent a2aCaller, tool, args string) proto.ToolResult {
+	if tool == "dispatch_start" {
+		ctx = devicewire.WithSourcePermission(ctx, testSourcePermission(parent.Ref.Session, tool, json.RawMessage(args), "bypass"))
+	}
 	return s.mcpCall(ctx, parent.Ref.Machine, parent.Ref.Session, tool, json.RawMessage(args), false)
 }
 
@@ -108,7 +114,7 @@ func TestAgentStartOnAnUnknownOrMissingTierStartsNothing(t *testing.T) {
 		{"dispatch_start", `{"machine":"box","cwd":"/code/app","prompt":"Review.","tier":"nope","message_id":"d-nope"}`, "d-nope"},
 	} {
 		res := presetsCall(ctx, s, parent, c.tool, c.args)
-		if text := resultText(res); !res.IsError || !strings.Contains(text, "has no tier nope") || !strings.Contains(text, "plain, review") ||
+		if text := resultText(res); !res.IsError || !strings.Contains(text, "has no tier nope") || !strings.Contains(text, "its tiers: plain, review;") ||
 			!strings.Contains(text, "nothing was started") {
 			t.Errorf("%s on an unknown tier: %s", c.tool, text)
 		}
@@ -168,7 +174,7 @@ func TestAgentStartRetryMatchesOnTheTier(t *testing.T) {
 		t.Fatalf("a dispatch retry naming another tier matched: %s", resultText(res))
 	}
 
-	saveTiers(t, s, map[string]ModelTier{"plain": {Launcher: "claude"}})
+	saveTiers(t, s, map[string]models.ModelTier{"plain": {Launcher: "claude"}})
 	if again := presetsTaskID(t, presetsCall(ctx, s, parent, "a2a_send", send)); again != id {
 		t.Fatalf("a retry after the tier was removed made task %s, want %s", again, id)
 	}
@@ -191,7 +197,7 @@ func TestAgentsSeeThePresetsEachComputerCanStart(t *testing.T) {
 	h.sessions["l4"], h.sessions["flaky"] = nil, nil
 	h.zshrc["l4"] = []proto.Launcher{{Name: "other", Source: "zshrc"}}
 	h.mu.Unlock()
-	saveTiers(t, s, map[string]ModelTier{
+	saveTiers(t, s, map[string]models.ModelTier{
 		"review": {Launcher: "gateway", Model: "gw-big", Effort: "max", Speed: "fast", Description: "Reviews a change before merge"},
 		"plain":  {Launcher: "claude", Description: "Everyday work"},
 		"cloud":  {Launcher: "nowhere", Description: "On no computer"},
@@ -261,9 +267,19 @@ func TestAgentsSeeThePresetsEachComputerCanStart(t *testing.T) {
 	if strings.Contains(out, "tier plain") || strings.Contains(out, "tier cloud") {
 		t.Fatalf("the overview lists a preset no computer a task can go to has:\n%s", out)
 	}
-	s.recordHealth(ctx, "box", "gateway", healthResult{err: "authentication failed", source: healthSourceStart, kind: errKindAuth})
+	s.models().RecordHealth(ctx, "box", "gateway", models.HealthResult{Err: "authentication failed", Source: models.HealthSourceStart, Kind: models.ErrKindAuth})
 	if out = resultText(presetsCall(ctx, s, parent, "dispatch_read", `{}`)); !strings.Contains(out,
 		"  - tier review: gateway · gw-big · max · fast (Reviews a change before merge); unavailable now: its launcher's latest check failed\n") {
 		t.Fatalf("a preset whose launcher fails is not marked:\n%s", out)
+	}
+
+	setCollaborationRoles(t, s, true)
+	res = presetsCall(ctx, s, parent, "a2a_sessions", `{"machine_id":"mac","presets":true}`)
+	if res.IsError || json.Unmarshal([]byte(resultText(res)), &listed) != nil || len(listed.Computers) != 1 {
+		t.Fatalf("a2a_sessions with roles enabled: %s", resultText(res))
+	}
+	if mac := listed.Computers[0]; mac.Machine != "mac" || len(mac.Presets) != 2 || mac.Presets[0] != want["mac"][0] ||
+		mac.Presets[1].Name != models.SuperviseRole || mac.Presets[1].Launcher != "claude" || mac.Presets[1].Description == "" {
+		t.Fatalf("mac's presets with roles enabled: %+v", mac)
 	}
 }

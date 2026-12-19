@@ -163,7 +163,9 @@ describe("file upload credential ownership", () => {
 
   it("retires an upload queue on a successful same-token pair and accepts a fresh upload", async () => {
     await replace("jd_synthetic-upload", false);
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ machines: [] })));
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(Response.json({ machines: [] }))
+      .mockResolvedValueOnce(Response.json({ current: "dev_upload" })));
     await select(file("in-flight.txt"), file("queued.txt"));
     const old = requests()[0];
     old.ignoreAbort = true;

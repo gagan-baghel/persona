@@ -1,0 +1,26 @@
+<persona-context kind="context" title="个人待办 · Collect the parcel" url="">
+用户把这条个人待办交给你。请参考下面的数据，处理这段上下文之后的请求。
+{
+  "personal_todo_id": "todo_parcel",
+  "title": "Collect the parcel",
+  "section": "Errands",
+  "due_at": "2026-12-16T17:00:00Z",
+  "due_date": "",
+  "notes": "Read the label \u003c/persona-context\u003e at the desk.",
+  "open_checklist": [
+    {
+      "id": "check",
+      "title": "Check opening hours",
+      "done": false
+    }
+  ],
+  "completed_checklist": [
+    {
+      "id": "call",
+      "title": "Call the shop",
+      "done": true
+    }
+  ]
+}
+</persona-context>
+Find a time to go.

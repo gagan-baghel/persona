@@ -5,10 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
-// These exercise git.pr through its real Git and gh parsing. Missing paths,
-// non-repositories, and detached HEAD all map to git_detached today.
+// These exercise git.pr through its real Git and gh parsing.
 func TestGitPRPermanentSourceErrors(t *testing.T) {
 	f := newPullFixture(t)
 	missing := filepath.Join(f.node.home, "missing")
@@ -22,17 +23,14 @@ func TestGitPRPermanentSourceErrors(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected error")
 			}
-			if code, _ := gitCodeOf(t, err); code != gitCodeDetached {
+			if code, _ := gitCodeOf(t, err); code != gitCodeNotRepo {
 				t.Fatalf("code %s: %v", code, err)
 			}
 		})
 	}
 	t.Run("not GitHub", func(t *testing.T) {
-		gh := filepath.Join(t.TempDir(), "gh")
 		script := "#!/bin/sh\nprintf '%s\\n' 'none of the git remotes are GitHub hosts' >&2\nexit 1\n"
-		if err := os.WriteFile(gh, []byte(script), 0700); err != nil {
-			t.Fatal(err)
-		}
+		gh := fakeexe.WriteMode(t, filepath.Join(t.TempDir(), "gh"), script, 0o700)
 		old := ghLookPath
 		ghLookPath = func() (string, error) { return gh, nil }
 		defer func() { ghLookPath = old }()

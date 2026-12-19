@@ -3,15 +3,16 @@
 // never from what an agent says about itself. The rules are the SOP's table, in its order; the first that holds wins.
 
 import { acceptanceStands, decisionDismissed, latestReview, reviewState } from "./supervision";
-import { heldDelivery, isCancelled, isClosedForHistory, normalizedPR, openAsk, openMergePRs, PR_STATUS_FRESH_MS, todoDueBy, todoStatus, waitsForOwner, type PRFacts, type SessionLookup, type Todo, type TodoStatus } from "./todos";
+import { activeDecisionLater, heldDelivery, isCancelled, isClosedForHistory, isSupersededFailedStart, normalizedPR, openAsk, openMergePRs, PR_STATUS_FRESH_MS, todoDueBy, todoStatus, waitsForOwner, type PRFacts, type SessionLookup, type Todo, type TodoStatus } from "./todos";
 export { normalizedPR, openMergePRs, PR_STATUS_FRESH_MS };
 import { TODO_LIST_SECTIONS, TODO_REASONS } from "./todo-view-wire";
 
 /** Where a to-do shows: merge waits join explicit holds on the web (#9325); cancelled stays apart from Done (#5732). */
-export type TriageSection = "waiting" | "working" | "parked" | "just_done" | "other" | "shelved" | "done" | "cancelled" | "can_wait" | "todo";
+export type TriageSection = "waiting" | "working" | "parked" | "just_done" | "check" | "other" | "shelved" | "done" | "cancelled" | "can_wait" | "todo";
 
-/** The standard order (#5707). The server board provides its own order and two additional sections. */
-export const TRIAGE_SECTIONS: readonly TriageSection[] = ["waiting", "working", "parked", "other", "just_done", "shelved", "done", "cancelled"];
+/** The standard order (#5707): Check and close, a finished turn the owner has seen on a to-do nobody closed, comes after
+ *  Just finished and stays open (#19378). The server board provides its own order and two additional sections. */
+export const TRIAGE_SECTIONS: readonly TriageSection[] = ["waiting", "working", "parked", "other", "just_done", "check", "shelved", "done", "cancelled"];
 export const ALL_TRIAGE_SECTIONS: readonly TriageSection[] = [...TRIAGE_SECTIONS, "can_wait", "todo"];
 
 /** Sections that start folded by default: unfinished to-dos stay open (#5707); cancelled folds apart from Done (#5732). */
@@ -39,7 +40,7 @@ export function waitingForMerge(todo: Todo, lookup: SessionLookup | undefined, n
   const status = todoStatus(todo, lookup);
   if (status === "failed" || status === "needs_you" || status === "interrupted" || status === "working" || status === "waiting") return false;
   if (hasActiveAgentWork(todo, lookup)) return false;
-  if (reviewState(todo) === "user_check") return false;
+  if (!activeDecisionLater(todo) && reviewState(todo) === "user_check") return false;
   if (!decisionDismissed(todo) && waitsForOwner(todo)) return false;
   return true;
 }
@@ -111,6 +112,8 @@ export function lastActivity(todo: Todo, lookup?: SessionLookup, restoredAt = 0)
     ms(latestReview(sup)?.at),
     ms(todo.delivery?.at),
     ms(todo.ask?.asked_at),
+    // a restore from Shelved: this browser's, or the hub's from any device (#25810 D4)
+    ms(todo.restored_at),
     restoredAt,
   );
   for (const a of todo.agents ?? []) {
@@ -145,12 +148,13 @@ function shelvable(todo: Todo, now: number): boolean {
  *  7. finished_unseen its delivery is live, not accepted                → Delivered · awaiting review, with no timeout
  *  8. finished_unseen an agent finished unseen, awaits review, or a done ask → Delivered · awaiting review
  *  9. pr_open         fresh matching open non-draft PR facts, nothing active or awaiting owner → Parked (merge wait)
- *  9a. seen           rule 8 without supervision, seen since it last moved, no PR open → Done
- *
- * Seen (#5707) files only an unsupervised finished turn. A supervised task or an unaccepted live delivery remains
- * awaiting review even after the owner opens it (#5732).
- * 10. stale           a task with no activity for 48 h                  → Shelved
+ * 10. stale           a task with no activity for 48 h                  → Shelved (before 9a)
+ *  9a. seen           rule 8 without supervision, seen since it last moved, no PR open → Check and close, open (#19378)
  * 11. rest            anything else                                     → Other open
+ *
+ * Seen (#5707) files only an unsupervised finished turn, and never in Done: nobody closed it, so the owner checks and
+ * ticks it (#19378). A supervised task or an unaccepted live delivery remains awaiting review even after the owner opens
+ * it (#5732).
  */
 export function triage(todo: Todo, lookup: SessionLookup | undefined, now: number, restoredAt = 0, superseded = false): Triage {
   const last = lastActivity(todo, lookup, restoredAt);
@@ -175,7 +179,7 @@ export function triage(todo: Todo, lookup: SessionLookup | undefined, now: numbe
     return at("done", "failed_start");
   }
   if (status === "needs_you" || status === "interrupted") return at("waiting", "agent_asks");
-  if (!todo.done_at && reviewState(todo) === "user_check") return at("waiting", "owner_decides");
+  if (!todo.done_at && !activeDecisionLater(todo) && reviewState(todo) === "user_check") return at("waiting", "owner_decides");
   // a decision the owner chose Don't handle on no longer waits on them (decisionDismissed)
   if (!decisionDismissed(todo) && waitsForOwner(todo)) return at("waiting", "owner_decides");
   if (heldDelivery(todo)?.unblock === "user") return at("waiting", "delivery_ok");
@@ -202,14 +206,16 @@ export function triage(todo: Todo, lookup: SessionLookup | undefined, now: numbe
   if (!concern && todo.delivery?.state === "live") return at("just_done", "finished_unseen");
   // Live returned above. Every other supervised or review-pending task still needs acceptance after Seen.
   if (finished && (!seen(last) || acceptanceRequired)) return at("just_done", "finished_unseen");
-  // seen since it last moved, and no PR waits on the owner (an open concern is never Done open)
-  if (finished && !concern) return at("done", "seen");
+  // rule 10 before 9a: a seen finished turn nobody closed shelves after 48 h without a move, as any task does
   if (shelvable(todo, now) && now - last >= SHELVE_AFTER_MS) return at("shelved", "stale");
+  // 9a: seen since it last moved, no PR waits on the owner, and nobody closed it: open, for the owner to check and tick
+  // (#19378); an open concern waits for its report in Other open instead
+  if (finished && !concern) return at("check", "seen");
   return at("other", "rest");
 }
 
 /** When a to-do the triage filed with the finished ones (Just finished or Done) finished, ms: the moment its rule reads
- *  above — its close, its accepting review, its deploy — else its last move (a finished turn the owner has seen since).
+ *  above — its close, its accepting review, its deploy — else its last move.
  *  The Assistant's Finished entry lists what finished less than JUST_DONE_MS ago, seen or not (#10922). 0 when nothing
  *  says. */
 export function finishedAt(todo: Todo, t: Triage): number {
@@ -290,6 +296,7 @@ const VIEW_REASONS: ReadonlySet<string> = new Set(TODO_REASONS);
 export function viewWaitsOnOwner(todo: Todo): OwnerWait | null | undefined {
   const v = todo.view;
   if (!v || !VIEW_SECTIONS.has(v.section) || !VIEW_REASONS.has(v.reason)) return undefined;
+  if (v.reason === "finished_unseen") return null;
   if (heldDelivery(todo)?.unblock === "user" && v.phase === "needs_you") return "delivery_ok";
   if (v.section === "can_wait") return v.reason === "can_wait" ? "owner_decides" : null;
   if (v.section !== "needs_you") return null;
@@ -317,7 +324,6 @@ export function viewWaitsOnOwner(todo: Todo): OwnerWait | null | undefined {
     case "reported":
     case "superseded":
     case "parked":
-    case "finished_unseen":
     case "finished_recent":
     case "pr_open":
     case "usage_limit":
@@ -381,7 +387,7 @@ export function openByView(todos: readonly Todo[]): (id: string) => boolean {
  */
 export function ownerNeeds(todos: Todo[], lookup: SessionLookup | undefined, now: number, restored: ReadonlyMap<string, number> = new Map()): ReadonlyMap<string, OwnerNeed> {
   // decided on every to-do, as the page decides it (quiet ones too: their Agents and asks still carry a request)
-  const superseded = supersededFailedStarts(todos);
+  const superseded = supersededFailedStarts(todos, now);
   const placed = new Map(todos.map((td) => [td.id, triage(td, lookup, now, restored.get(td.id) ?? 0, superseded.has(td.id))]));
   const waits = (td: Todo, t: Triage): OwnerWait | null => {
     const v = viewWaitsOnOwner(td);
@@ -412,7 +418,10 @@ export function ownerNeeds(todos: Todo[], lookup: SessionLookup | undefined, now
   for (const td of todos) {
     const hub = hubNeedsYou(td, open);
     if (hub !== undefined) {
-      if (hub) counted.set(td.id, viewWaitsOnOwner(td) || "owner_decides");
+      if (hub) {
+        const need = viewWaitsOnOwner(td);
+        if (need) counted.set(td.id, need);
+      }
       continue;
     }
     const t = placed.get(td.id)!;
@@ -444,6 +453,8 @@ export function ownerBadge(todos: Todo[], lookup: SessionLookup | undefined, now
  *  the hub closed itself and the page counts as open (#3713). Ticking an open one closes it (`done: true`: for a failed
  *  start the hub clears its start error, so it moves to Just finished); unticking a closed one reopens it. */
 export function checksAsOpen(todo: Todo, section?: TriageSection): boolean {
+  if (isSupersededFailedStart(todo)) return false;
+  if (todo.start_error && section === "done") return false;
   if (!todo.done_at) return true;
   return Boolean(todo.start_error) && section === "waiting";
 }
@@ -452,25 +463,39 @@ export function checksAsOpen(todo: Todo, section?: TriageSection): boolean {
 
 const ISSUE_REF = /#(\d{2,7})\b/;
 
-/** The keys that make two to-dos the same piece of work: the same PR, the same issue number in the title, the same
- *  title once case, spaces and punctuation are dropped, or the same plan (its subtasks under one request). */
-export function relatedKeys(todo: Todo): string[] {
+/** Keys that identify the same piece of work across plans: the same PR, the same issue number in the title, or the
+ *  same normalized title (six characters or more). Unlike relatedKeys, this omits plan_id so an active sibling in a
+ *  multi-task plan never masks an unrelated failed task in the same plan (#21809). */
+export function workIdentityKeys(todo: Todo): string[] {
   const keys: string[] = [];
   const pr = (todo.pr_url ?? "").trim().replace(/[#?].*$/, "").replace(/\/+$/, "").toLowerCase();
   if (pr) keys.push("pr:" + pr);
   const issue = ISSUE_REF.exec(todo.title);
   if (issue) keys.push("issue:" + issue[1]);
-  const title = todo.title.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
+  const title = workTitleKey(todo.title);
+  if (title) keys.push("title:" + title);
+  return keys;
+}
+
+/** A title as work identity: case, spaces and punctuation dropped; undefined when too short to tell work apart. */
+export function workTitleKey(title: string): string | undefined {
+  const key = title.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
   // long enough that two short generic titles ("test it") do not merge
-  if ([...title].length >= 6) keys.push("title:" + title);
+  return [...key].length >= 6 ? key : undefined;
+}
+
+/** The keys that make two to-dos the same piece of work: the same PR, the same issue number in the title, the same
+ *  title once case, spaces and punctuation are dropped, or the same plan (its subtasks under one request). */
+export function relatedKeys(todo: Todo): string[] {
+  const keys = workIdentityKeys(todo);
   if (todo.plan_id) keys.push("plan:" + todo.plan_id);
   return keys;
 }
 
 /** The row each to-do is in: the root of its related to-dos (union of shared keys). Closed to-dos and open ones never
  *  share a row: a closed one is history, not part of the open work. An open concern always has a row of its own; a closed
- *  concern groups like any closed to-do. */
-function relatedRoots(list: Todo[]): (id: string) => string {
+ *  concern groups like any closed to-do. An unsuperseded waiting failed start stays separate from closed/superseded rows. */
+function relatedRoots(list: Todo[], placed?: ReadonlyMap<string, Triage>): (id: string) => string {
   const parent = new Map(list.map((td) => [td.id, td.id]));
   const find = (id: string): string => {
     let r = id;
@@ -481,7 +506,14 @@ function relatedRoots(list: Todo[]): (id: string) => string {
   const owner = new Map<string, string>();
   for (const td of list) {
     if (!td.done_at && td.kind === "concern") continue;
-    const side = isCancelled(td) ? "x" : td.done_at ? "c" : "o";
+    const tr = placed?.get(td.id);
+    const side = isCancelled(td)
+      ? "x"
+      : td.start_error
+        ? (tr ? (countsAsOpen(td, tr) ? "f" : "c") : (td.done_at ? "c" : "f"))
+        : td.done_at
+          ? "c"
+          : "o";
     for (const k of relatedKeys(td)) {
       const key = side + "|" + k;
       const other = owner.get(key);
@@ -492,15 +524,121 @@ function relatedRoots(list: Todo[]): (id: string) => string {
   return find;
 }
 
+export interface SupersededTarget {
+  id: string;
+  title: string;
+}
+
+function isCancelledForSupersede(td: Todo): boolean {
+  return isCancelled(td) || td.view?.reason === "canceled";
+}
+
+function isFailedStartForSupersede(td: Todo): boolean {
+  return Boolean(td.start_error) || td.view?.reason === "failed_start" || isSupersededFailedStart(td);
+}
+
+function isFinishedReplacement(td: Todo): boolean {
+  return !isCancelledForSupersede(td) && !isFailedStartForSupersede(td) && (Boolean(td.done_at) || td.view?.phase === "done");
+}
+
+function isSomedayForSupersede(td: Todo, now: number): boolean {
+  if (td.view?.section === "someday") return true;
+  const until = ms(td.someday_until);
+  return until > 0 && (!now || now < until);
+}
+
+function isOpenReplacement(td: Todo, now: number): boolean {
+  if (isCancelledForSupersede(td) || isFailedStartForSupersede(td) || td.kind === "concern" || isSomedayForSupersede(td, now)) {
+    return false;
+  }
+  return !td.done_at && td.view?.phase !== "done";
+}
+
+function betterSuperseding(a: Todo, b: Todo): boolean {
+  const ua = ms(a.updated_at);
+  const ub = ms(b.updated_at);
+  if (ua !== ub) return ua > ub;
+  const aDone = isFinishedReplacement(a);
+  const bDone = isFinishedReplacement(b);
+  if (aDone !== bDone) return aDone;
+  return a.id < b.id;
+}
+
 /**
- * Failed starts (rule 1) whose row has a to-do that really finished: closed without a start error, so done by the user,
- * a review or the hub's completion check (#3713). The work got done another way; the failed start is history, not the
- * owner's to retry: it goes to Just finished / Done and counts as closed, on the page, the badge and Progress alike.
+ * Maps each superseded failed start's ID to its covering to-do's `{ id, title }` (mirroring server
+ * `projection.SupersededTargetsAt`, #3713, #21809):
+ *  1. a related non-cancelled, non-failed-start, non-someday to-do (active/open or finished, never an open concern)
+ *     matches on work identity (`pr:`, `issue:`, or normalized `title:`, omitting `plan_id` so an active sibling in a
+ *     multi-task plan never masks an unrelated failed sibling), or
+ *  2. a closed, non-cancelled, non-failed-start to-do matches on `relatedKeys` (including `plan_id`) in the closed side.
  */
-export function supersededFailedStarts(todos: Todo[]): Set<string> {
-  const root = relatedRoots(todos);
-  const finishedRows = new Set(todos.filter((td) => td.done_at && !td.start_error && !isCancelled(td)).map((td) => root(td.id)));
-  return new Set(todos.filter((td) => td.start_error && finishedRows.has(root(td.id))).map((td) => td.id));
+export function supersededFailedStartTargets(todos: readonly Todo[], now = 0): Map<string, SupersededTarget> {
+  const buildUnion = (keysOf: (td: Todo) => string[], include: (td: Todo) => boolean) => {
+    const parent = new Map(todos.map((td) => [td.id, td.id]));
+    const find = (id: string): string => {
+      let r = id;
+      while (parent.get(r) !== r) r = parent.get(r)!;
+      parent.set(id, r);
+      return r;
+    };
+    const owner = new Map<string, string>();
+    for (const td of todos) {
+      if (!include(td)) continue;
+      for (const k of keysOf(td)) {
+        const other = owner.get(k);
+        if (other === undefined) owner.set(k, td.id);
+        else parent.set(find(td.id), find(other));
+      }
+    }
+    return find;
+  };
+  const bestByRoot = (find: (id: string) => string, qualifies: (td: Todo) => boolean) => {
+    const best = new Map<string, Todo>();
+    for (const td of todos) {
+      if (!qualifies(td)) continue;
+      const root = find(td.id);
+      const prev = best.get(root);
+      if (!prev || betterSuperseding(td, prev)) best.set(root, td);
+    }
+    return best;
+  };
+
+  // Pass 1: work-identity keys across open and finished replacements (omits plan_id and non-failed someday rows).
+  const findWork = buildUnion(
+    workIdentityKeys,
+    (td) => !isCancelledForSupersede(td) && !(!td.done_at && td.kind === "concern") && (isFailedStartForSupersede(td) || !isSomedayForSupersede(td, now)),
+  );
+  const workCover = bestByRoot(findWork, (td) => isOpenReplacement(td, now) || isFinishedReplacement(td));
+
+  // Pass 2: closed-side relatedKeys (including plan_id) against finished replacements.
+  const findClosed = buildUnion(
+    relatedKeys,
+    (td) => !isCancelledForSupersede(td) && (Boolean(td.done_at) || isFinishedReplacement(td)),
+  );
+  const closedCover = bestByRoot(findClosed, isFinishedReplacement);
+
+  const out = new Map<string, SupersededTarget>();
+  for (const td of todos) {
+    if (!isFailedStartForSupersede(td) || isCancelledForSupersede(td)) continue;
+    const work = workCover.get(findWork(td.id));
+    if (work) {
+      out.set(td.id, { id: work.id, title: work.title });
+      continue;
+    }
+    if (td.done_at) {
+      const closed = closedCover.get(findClosed(td.id));
+      if (closed) out.set(td.id, { id: closed.id, title: closed.title });
+    }
+  }
+  return out;
+}
+
+/**
+ * Failed starts (rule 1) whose work is covered by a related active or finished to-do (`supersededFailedStartTargets`,
+ * #3713, #21809): history, nothing left to retry — goes to Done and counts as closed on the page, badge and Progress.
+ */
+export function supersededFailedStarts(todos: readonly Todo[], now = 0): Set<string> {
+  return new Set(supersededFailedStartTargets(todos, now).keys());
 }
 
 /** Canonical stable key for a cluster of related to-dos: its lexicographically smallest member id, independent of
@@ -556,9 +694,9 @@ export function triageTodos(
 ): TriageResult {
   const list = quiet ? todos : todos.filter((td) => !td.quiet);
   // a caller that narrows the list (search, a filter) passes the set decided on every to-do
-  const superseded = known ?? supersededFailedStarts(list);
+  const superseded = known ?? supersededFailedStarts(list, now);
   const placed = new Map(list.map((td) => [td.id, triage(td, lookup, now, restored.get(td.id) ?? 0, superseded.has(td.id))]));
-  const find = relatedRoots(list);
+  const find = relatedRoots(list, placed);
   const byRoot = new Map<string, Todo[]>();
   for (const td of list) {
     const r = find(td.id);

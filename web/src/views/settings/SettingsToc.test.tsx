@@ -22,8 +22,8 @@ vi.hoisted(() => {
 
 import { initI18n, t } from "../../i18n";
 import { loadPages } from "../../lib/lazy-page";
-import { Settings } from "../Settings";
 import { SettingsChapter, SettingsTocLayout, TOC_WIDE_MIN_WIDTH } from "./SettingsToc";
+import { Group } from "./SettingsParts";
 import { AssistantSettings } from "./AssistantSettings";
 import { HubSettings } from "./HubSettings";
 
@@ -171,6 +171,25 @@ function StatefulField() {
   return <input data-testid="stateful-input" value={val} onChange={(e) => setVal(e.target.value)} />;
 }
 
+function FoldableDemoPage() {
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  return (
+    <div
+      ref={(el) => {
+        scrollerRef.current = el;
+        if (el) setScrollerGeometry(el, { width: 700, clientHeight: 600, scrollHeight: 2400, scrollTop: 0 });
+      }}
+      data-testid="scroller"
+    >
+      <SettingsTocLayout scrollerRef={scrollerRef} autoGroupToc>
+        <Group title="Language" anchor="language"><div data-settings-row="language">Language</div></Group>
+        <Group title="Translation" anchor="translation" collapsible><div data-settings-row="translation">Translation</div></Group>
+        <Group title="About" anchor="about" collapsible><div data-settings-row="about">About</div></Group>
+      </SettingsTocLayout>
+    </div>
+  );
+}
+
 describe("SettingsToc and SettingsChapter", () => {
   it("renders sticky right-rail outline on wide containers (>= 1040px) without compressing the 760px column", async () => {
     await act(async () => {
@@ -286,6 +305,21 @@ describe("SettingsToc and SettingsChapter", () => {
 
     await act(async () => host.querySelector<HTMLButtonElement>("[data-toggle-mid]")!.click());
     expect(labels()).toEqual(["First", "Third", "Fourth"]);
+  });
+
+  it("expands a collapsed group when its narrow-screen pill is clicked", async () => {
+    history.replaceState(null, "", "/settings");
+    await act(async () => root.render(<FoldableDemoPage />));
+    await flush();
+
+    const pill = [...host.querySelectorAll<HTMLButtonElement>('[data-settings-toc="pills"] button')]
+      .find((button) => button.textContent?.trim() === "Translation")!;
+    await act(async () => pill.click());
+    await flush();
+
+    const group = host.querySelector<HTMLElement>('[data-settings-group="translation"]')!;
+    expect(group.querySelector('[data-group-title] button[aria-expanded]')!.getAttribute("aria-expanded")).toBe("true");
+    expect(group.querySelector('[data-settings-row="translation"]')!.closest("[inert]")).toBeNull();
   });
 
   it("scrolls smoothly to target chapter on click, respects reduced motion, and locks scroll-spy briefly", async () => {
@@ -475,7 +509,7 @@ describe("SettingsToc and SettingsChapter", () => {
 describe("SettingsToc integration with real Settings pages", () => {
   const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
 
-  it("renders all 6 chapters in AssistantSettings while preserving existing data-settings-group anchors", async () => {
+  it("renders the Assistant settings chapters and preserves existing group anchors", async () => {
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
       const path = new URL(String(input), "http://hub.example.com").pathname;
       if (path === "/api/v1/assistant") {
@@ -534,13 +568,16 @@ describe("SettingsToc integration with real Settings pages", () => {
     }
 
     await act(async () => root.render(<AssistantHost />));
+    await act(async () => vi.dynamicImportSettled());
     await flush();
 
     const chapterIds = [...host.querySelectorAll<HTMLElement>("[data-settings-chapter]")].map((el) => el.dataset.settingsChapter);
     expect(chapterIds).toEqual([
       "proactive",
+      "inbox-twin",
       "tasks-agents",
       "models-permissions",
+      "auto-compaction",
       "outbound-auth",
       "meetings-recordings",
       "memory-repos",
@@ -549,12 +586,15 @@ describe("SettingsToc integration with real Settings pages", () => {
     const tocButtons = [...host.querySelectorAll<HTMLButtonElement>('[data-settings-toc="rail"] button')];
     expect(tocButtons.map((b) => b.textContent)).toEqual([
       t("settings-toc.assistant_proactive"),
+      t("settings-inbox-twin.chapter"),
       t("settings-toc.assistant_tasks_agents"),
       t("settings-toc.assistant_models_permissions"),
+      t("settings-autocompact.title"),
       t("settings-toc.assistant_outbound_auth"),
       t("settings-toc.assistant_meetings_recordings"),
       t("settings-toc.assistant_memory_repos"),
     ]);
+    expect(host.querySelector('[data-settings-row="inbox-twin"]')).not.toBeNull();
 
     // Every existing Group and Row anchor remains present for Settings search & deep links.
     for (const anchor of [
@@ -642,78 +682,5 @@ describe("SettingsToc integration with real Settings pages", () => {
       "hub-history",
       "hub-recovery-mirrors",
     ]);
-  });
-
-  it("shows adaptive TOC on long Settings tabs (general, appearance, models, agents) and hides TOC on short tabs (avatar, advanced)", async () => {
-    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
-      const path = new URL(String(input), "http://hub.example.com").pathname;
-      if (path.startsWith("/api/v1/model-config/")) {
-        return Promise.resolve(json({ purpose: { id: "translate", name: "Translation", effective: {} }, providers: [] }));
-      }
-      return Promise.resolve(json({ launchers: [], sync: [], purposes: [], providers: [], runtimes: [], channels: [], accounts: [], managers: [] }));
-    }));
-
-    const mountTab = async (tab: string, width: number) => {
-      history.replaceState(null, "", `/settings?tab=${tab}`);
-      await act(async () => root.render(<Settings key={tab} onToggleSidebar={() => {}} />));
-      await flush();
-      const region = host.querySelector<HTMLElement>('[role="region"]')!;
-      await act(async () => triggerResize(region, width));
-      await flush();
-    };
-
-    // General (4 chapters) -> wide right-rail outline, then switches to pills when narrow.
-    await mountTab("general", 1200);
-    expect([...host.querySelectorAll<HTMLElement>("[data-settings-chapter]")].map((el) => el.dataset.settingsChapter)).toEqual([
-      "general-basics",
-      "general-features",
-      "general-agents",
-      "general-hub-about",
-    ]);
-    expect(host.querySelector('[data-settings-toc="rail"]')).not.toBeNull();
-    expect(host.querySelector('[data-settings-group="about-persona"]')).not.toBeNull();
-
-    await act(async () => triggerResize(host.querySelector<HTMLElement>('[role="region"]')!, 780));
-    expect(host.querySelector('[data-settings-toc="pills"]')).not.toBeNull();
-
-    // Appearance (4 chapters) -> wide right-rail outline.
-    await mountTab("appearance", 1200);
-    expect([...host.querySelectorAll<HTMLElement>("[data-settings-chapter]")].map((el) => el.dataset.settingsChapter)).toEqual([
-      "appearance-theme",
-      "appearance-typography",
-      "appearance-icons-nav",
-      "appearance-turn-loading",
-    ]);
-    expect(host.querySelector('[data-settings-toc="rail"]')).not.toBeNull();
-
-    // Models is pages, not one long scroll (#18378, ModelsSettings.test.tsx): its page control is its outline, so it
-    // has no chapters. A hub that has not announced pools opens on the providers, and their #settings-* anchors stay.
-    await mountTab("models", 1200);
-    expect(host.querySelector("[data-models-page]")?.getAttribute("data-models-page")).toBe("connections");
-    expect(host.querySelectorAll("[data-settings-chapter]")).toHaveLength(0);
-    for (const id of ["settings-providers", "settings-execution-channels"]) {
-      expect(document.getElementById(id), `missing #${id}`).not.toBeNull();
-    }
-    expect(host.querySelector("[data-settings-toc]")).toBeNull();
-
-    // Agents (6 chapters: Display & filters + 5 agent runtimes) -> preserves #settings-claude etc.
-    await mountTab("agents", 1200);
-    expect([...host.querySelectorAll<HTMLElement>("[data-settings-chapter]")].map((el) => el.dataset.settingsChapter)).toEqual([
-      "agents-general",
-      "agent-claude",
-      "agent-codex",
-      "agent-agy",
-      "agent-omp",
-      "agent-grok",
-    ]);
-    expect(document.getElementById("settings-claude")).not.toBeNull();
-    expect(host.querySelector('[data-settings-toc="rail"]')).not.toBeNull();
-
-    // Short pages (Avatar, Advanced) -> zero TOC chrome.
-    await mountTab("avatar", 1200);
-    expect(host.querySelector("[data-settings-toc]")).toBeNull();
-
-    await mountTab("advanced", 1200);
-    expect(host.querySelector("[data-settings-toc]")).toBeNull();
   });
 });

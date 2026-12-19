@@ -4,8 +4,8 @@ import java.net.URI
 import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 import persona.core.contracts.PushIntercept
+import persona.core.contracts.parseTime
 
 /** View-ready held pushes, computed once per response rather than in a composable body. */
 data class HeldPushItem(
@@ -25,6 +25,33 @@ sealed interface HeldPushDestination {
     data class Url(val url: String) : HeldPushDestination
 }
 
+/** Normalized intercept reason categories aligned with hub push grading, attention modes, and decision gate. */
+enum class HeldPushReasonKind {
+    Briefing,
+    Silent,
+    Dedup12h,
+    FragmentBatch,
+    ImmersiveHeld,
+    QuietHeld,
+    DeepDeferred,
+    DecisionGateNotOwnerAction,
+    DecisionGateQuoteUnverified,
+    DecisionGateQuoteUsed,
+}
+
+fun heldPushReasonKind(reason: String): HeldPushReasonKind = when (reason.trim()) {
+    "ln_dedup_12h" -> HeldPushReasonKind.Dedup12h
+    "ln_p2_silent" -> HeldPushReasonKind.Silent
+    "attn_fragment_batch" -> HeldPushReasonKind.FragmentBatch
+    "attn_immersive_held" -> HeldPushReasonKind.ImmersiveHeld
+    "attn_quiet_held" -> HeldPushReasonKind.QuietHeld
+    "attn_deep_deferred" -> HeldPushReasonKind.DeepDeferred
+    "decision_gate_not_owner_action" -> HeldPushReasonKind.DecisionGateNotOwnerAction
+    "decision_gate_quote_unverified" -> HeldPushReasonKind.DecisionGateQuoteUnverified
+    "decision_gate_quote_used" -> HeldPushReasonKind.DecisionGateQuoteUsed
+    else -> HeldPushReasonKind.Briefing
+}
+
 private fun oneLine(value: String?): String = value.orEmpty().trim().replace(Regex("\\s+"), " ")
 
 fun heldPushSummaries(record: PushIntercept): List<String> {
@@ -34,9 +61,7 @@ fun heldPushSummaries(record: PushIntercept): List<String> {
     return all.ifEmpty { listOf("") }
 }
 
-private fun instant(value: String): Instant? = runCatching {
-    Instant.from(DateTimeFormatter.ISO_OFFSET_DATE_TIME.parse(value))
-}.getOrNull()
+private fun instant(value: String): Instant? = parseTime(value)
 
 fun heldPushGroups(records: List<PushIntercept>, clock: Clock = Clock.systemDefaultZone()): HeldPushGroups {
     val today = LocalDate.now(clock)

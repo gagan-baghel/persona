@@ -1,0 +1,52 @@
+# The skill import's mappings (internal/assistant/skillimport, #7891; docs/operations/hub-update.md "Web skill ZIP
+# installation"): a skill ZIP the web app uploads (POST /api/v1/skills/import) or the assistant's MCP tool skill_import
+# names is previewed, installed, cancelled, undone or looked up on the assistant's computer through the node's
+# skills.import, for the assistant's own directory there, which the manager derives (never the caller). Replay it from
+# server/ on the commit before the move:
+#   go run ./scripts/assistant_extract -export-members -set skills_import.go,skill_import_tool.go -field zzskillimport \
+#     -to internal/assistant/skillimport \
+#     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/skillimport.map rewrite
+# It runs without -tests: the root's three skill import test files stay in the root (they run the import through a
+# whole Service with the fake hub, its settings and its cards) and skill_import_tool_test.go is edited by hand (below),
+# so no test-only name is exported by the tool.
+# The rewrite moves the two files (git mv), turns s.call, s.device and s.lang into the Host's platform.Base and the
+# other Service members into Host methods, reads the role with requestrole.Full, and exports the two entry points the
+# root calls. Then the hand edits, which the move's commit lists:
+# - The generated zzskillimport_wire.go becomes skillimport_wire.go, without the Service field the tool's TODO asks
+#   for: the component holds no state, so the root makes it on each use (s.skillImport()). The file holds the
+#   accessor, the adapter skillImportHost over platform.Base with the Service in a field (pointer receivers), and the
+#   two Service methods service.go and tools.go call (skillImportRoutes, toolSkillImport), so neither file is edited.
+# - The route stays the root's: skillImportRoutes binds the component's handler with s.handle, so the component's
+#   Routes method the rewrite writes (over a Host Handle) goes, the Host has no Handle, and importSkill is exported as
+#   ImportSkill. Tool and ImportSkill get docs.
+# - s.settings(ctx).MachineID becomes the Host's AssistantMachine(ctx); s.id becomes AssistantID(); the settings
+#   change lock (s.prefs.change, Settings v2's) becomes SettingsChange(), a sync.Locker the adapter hands out and
+#   runSkillImport holds in a local, so no root type is in the Host and profile.go is not edited.
+# - randomHex (service.go) is a copy in shared.go; the root keeps its own.
+# - skillimport/host.go (the package doc, the layer, the Host's docs, Component and New) and skillimport/hooks.go (the
+#   tool's arguments and answer, which skill_import_tool_test.go builds and reads, as aliases of the unexported types).
+# - skill_import_tool_test.go names skillimport.ImportInput and skillimport.ImportOutput for the root's types, and
+#   imports skillimport; two assignments become one, so the file keeps its line count.
+# - skillimport/skills_import_test.go (new) tests the rules on a fake Host over platformtest.FakeBase: the tool's
+#   arguments, the operations, the node's errors and their HTTP statuses, the route's target, refusals and lock, and
+#   the tool's card, approval and errors.
+#
+# What stays in the root, and why: skillimport_wire.go's accessor, adapter and two forwarders (above); the three test
+# files (above). No debt beyond the two forwarders: service.go and tools.go are held by many open PRs.
+
+# The Service members the component reaches through its Host.
+host ask Ask
+host assistantCwd AssistantCwd
+host assistantRel AssistantRel
+host missingAssistantMachine MissingAssistantMachine
+host settings AssistantMachine
+host id AssistantID
+host prefs SettingsChange
+
+# Root functions the set calls: the role check where it is decided, and a copy of the id helper.
+ident fullRole requestrole.Full github.com/nwverse/persona/server/internal/assistant/requestrole
+ident randomHex randomHex
+
+# The exported names of what the rest of the package uses.
+export toolSkillImport Tool
+export skillImportRoutes Routes

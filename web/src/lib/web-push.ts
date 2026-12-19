@@ -149,10 +149,23 @@ export interface WebPushState {
 
 let state: WebPushState = { loaded: false, working: false };
 let mutationVersion = 0;
+let latestIntent: "on" | "off" | null = null;
+let activeWork = 0;
 const listeners = new Set<() => void>();
 function setState(next: Partial<WebPushState>) {
   state = { ...state, ...next };
   listeners.forEach((l) => l());
+}
+function beginWork(extra?: Partial<WebPushState>) {
+  activeWork++;
+  setState({ ...extra, working: true });
+}
+function endWork() {
+  activeWork = Math.max(0, activeWork - 1);
+  setState({ working: activeWork > 0 });
+}
+function wantsOff(): boolean {
+  return latestIntent === "off" || (latestIntent === null && !webPushFlag());
 }
 
 export function webPushSnapshot(): WebPushState {
@@ -164,8 +177,14 @@ if (typeof window !== "undefined") {
     if (e.key !== WEB_PUSH_KEY) return;
     // Another tab's choice is authoritative. An older read or an in-flight renewal must not bring Push back after off.
     mutationVersion++;
-    if (e.newValue === "1") void loadWebPush();
-    else setState({ loaded: true, status: { subscribed: false }, hubMissing: false, error: undefined });
+    if (e.newValue === "1") {
+      latestIntent = "on";
+      void loadWebPush();
+    } else {
+      latestIntent = "off";
+      synced = undefined;
+      setState({ loaded: true, status: { subscribed: false }, hubMissing: false, error: undefined });
+    }
   });
 }
 
@@ -262,7 +281,8 @@ async function ensureSubscribed(): Promise<WebPushStatus> {
 /** Turns Web Push on for this browser: asks for notifications first when it has not been asked. */
 export async function turnOnWebPush(): Promise<WebPushStatus> {
   const version = ++mutationVersion;
-  setState({ working: true, error: undefined });
+  latestIntent = "on";
+  beginWork({ error: undefined });
   try {
     let p = Notification.permission;
     if (p === "default") p = await Notification.requestPermission();
@@ -270,7 +290,7 @@ export async function turnOnWebPush(): Promise<WebPushStatus> {
     const status = await ensureSubscribed();
     if (version !== mutationVersion) {
       // A newer off owns the choice. Remove anything this stale enable managed to create, and never restore its flag.
-      if (!webPushFlag()) await turnOffWebPush().catch(() => {});
+      if (wantsOff()) await turnOffWebPush().catch(() => {});
       return status;
     }
     mutationVersion++;
@@ -279,24 +299,27 @@ export async function turnOnWebPush(): Promise<WebPushStatus> {
     return status;
   } catch (e) {
     if (version !== mutationVersion) {
-      if (!webPushFlag()) await turnOffWebPush().catch(() => {});
+      if (wantsOff()) await turnOffWebPush().catch(() => {});
       throw e;
     }
     mutationVersion++;
     setState({ error: e instanceof Error ? e.message : String(e) });
     throw e;
   } finally {
-    setState({ working: false });
+    endWork();
   }
 }
 
 /** Turns it off: the hub forgets the subscription, and the browser drops it. */
 export async function turnOffWebPush(): Promise<void> {
-  mutationVersion++;
-  setState({ working: true, error: undefined });
+  const version = ++mutationVersion;
+  latestIntent = "off";
+  synced = undefined;
+  beginWork({ error: undefined });
   try {
     const reg = await navigator.serviceWorker?.getRegistration();
     const sub = await reg?.pushManager.getSubscription();
+    if (version !== mutationVersion) return;
     const query = sub ? `?endpoint=${enc(sub.endpoint)}` : "";
     try {
       await api(`${statusPath()}${query}`, { method: "DELETE" });
@@ -304,26 +327,30 @@ export async function turnOffWebPush(): Promise<void> {
       // An older hub, or one that already forgot this device, has nothing left to remove remotely.
       if (!(e instanceof ApiError && e.status === 404)) throw e;
     }
+    if (version !== mutationVersion) return;
     await sub?.unsubscribe().catch(() => false);
+    if (version !== mutationVersion) return;
     mutationVersion++;
     setFlag(false);
     setState({ status: { subscribed: false } });
   } catch (e) {
-    mutationVersion++;
-    setState({ error: e instanceof Error ? e.message : String(e) });
+    if (version === mutationVersion) {
+      mutationVersion++;
+      setState({ error: e instanceof Error ? e.message : String(e) });
+    }
     throw e;
   } finally {
-    setState({ working: false });
+    endWork();
   }
 }
 
 /** Has the hub push a test now; the notification shows even with this page open. Says what the push service answered. */
 export async function sendTestPush(): Promise<void> {
-  setState({ working: true });
+  beginWork();
   try {
     await api(`${statusPath()}/test`, { method: "POST" });
   } finally {
-    setState({ working: false });
+    endWork();
     void loadWebPush();
   }
 }
@@ -348,12 +375,13 @@ export async function syncWebPush(owner = credentialOwner()): Promise<void> {
   }
   synced = undefined;
   const version = ++mutationVersion;
+  latestIntent = "on";
   const promise = (async () => {
     try {
       const status = await ensureSubscribed();
       if (version !== mutationVersion) {
         // The user turned Push off while this renewal was under way: remove anything the late renewal re-created.
-        if (!webPushFlag()) await turnOffWebPush();
+        if (wantsOff()) await turnOffWebPush().catch(() => {});
         return;
       }
       synced = key;
@@ -362,7 +390,7 @@ export async function syncWebPush(owner = credentialOwner()): Promise<void> {
     } catch (e) {
       if (version !== mutationVersion) {
         // A failed renewal may still have created the browser subscription before a newer off.
-        if (!webPushFlag()) await turnOffWebPush().catch(() => {});
+        if (wantsOff()) await turnOffWebPush().catch(() => {});
         return;
       }
       synced = undefined;

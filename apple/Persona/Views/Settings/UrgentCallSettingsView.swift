@@ -118,8 +118,10 @@ struct UrgentCallSettingsView: View {
                               symbol: Theme.Icon.quietHours, tint: Theme.Hue.indigo, iconColor: Theme.Hue.indigo,
                               accessibilityID: "urgentCall.quiet", isOn: quietOnBinding(set))
             if let quiet = set.quiet {
-                DatePicker(String(localized: "From"), selection: clockBinding(set, quiet, \.start), displayedComponents: .hourAndMinute)
-                DatePicker(String(localized: "Until"), selection: clockBinding(set, quiet, \.end), displayedComponents: .hourAndMinute)
+                DatePicker(String(localized: "From [Notification Settings View 5d2f81]"), selection: clockBinding(set, quiet, \.start),
+                           displayedComponents: .hourAndMinute)
+                DatePicker(String(localized: "Until [Notification Settings View 9a07c3]"), selection: clockBinding(set, quiet, \.end),
+                           displayedComponents: .hourAndMinute)
             }
         } footer: {
             Text("During these hours Persona doesn't call; it sends a notification instead. In the assistant's time zone.")

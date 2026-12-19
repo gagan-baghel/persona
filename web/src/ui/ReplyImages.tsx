@@ -10,7 +10,9 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { Element } from "hast";
 import { t } from "../i18n";
-import { fileDownloadURL, getToken } from "../lib/api";
+import { fileDownloadURL } from "../lib/api";
+import { fetchWithAuth } from "../lib/url-sign";
+import { SignedImg } from "./SignedImg";
 import { fileName, isMachineRef, resolveRef } from "../lib/files";
 import {
   grid,
@@ -38,7 +40,7 @@ import { ReplyPicturesContext } from "./reply-pictures-context";
 
 export { rehypeReplyImages } from "./reply-images-plugin";
 
-/** Set by Export image (#9469, views/chat/ExportImage.tsx): a run draws all its pictures, through the hub only, for a
+/** Set by Export image (#9469, views/shell/chat/ExportImage.tsx): a run draws all its pictures, through the hub only, for a
  *  picture that cannot be tapped (no "+N", no viewer, no waiting for a tap). Here, not with the first screen's context. */
 export const ReplyPicturesExport = createContext(false);
 
@@ -67,7 +69,7 @@ export async function probeLocalImageError(url: string, signal?: AbortSignal): P
   const fallback = t("ui-replyimages.local_load_failed");
   if (typeof fetch !== "function") return fallback;
   try {
-    const res = await fetch(url, { signal });
+    const res = await fetchWithAuth(url, { signal });
     if (res.ok) return fallback;
     const ct = res.headers.get("content-type") ?? "";
     if (ct.includes("application/json")) {
@@ -120,7 +122,7 @@ export function ReplyImages({ node }: { node?: Element }) {
   const height = narrow ? PICTURE_H_NARROW : PICTURE_H;
   const ratio = typeof devicePixelRatio === "number" ? devicePixelRatio : 1;
   const srcFor = (p: ReplyPicture, size: number, attempt = 0) =>
-    p.local && mid ? localImageSrc(mid, resolveLocal(p), cwd, attempt) : through ? remoteImageURL(p.src, size, getToken()) : p.src;
+    p.local && mid ? localImageSrc(mid, resolveLocal(p), cwd, attempt) : through ? remoteImageURL(p.src, size) : p.src;
   // the viewer pages through the whole reply's pictures, from the one clicked
   const gallery = pictures.every((p) => all.some((a) => a.src === p.src)) ? all : pictures;
   const at = (p: ReplyPicture) => Math.max(0, gallery.findIndex((g) => g.src === p.src));
@@ -290,7 +292,7 @@ function Tile({
             <Icon name="image" size={18} />
           </span>
         ) : (
-          <img
+          <SignedImg
             key={attempt}
             src={url}
             alt=""
@@ -323,7 +325,7 @@ function Tile({
           />
         )}
         {more > 0 && !failed && (
-          <span className="absolute inset-0 flex items-center justify-center text-xl font-semibold text-white" style={{ background: "rgba(0, 0, 0, 0.45)" }} aria-label={t("ui-replyimages.more", { n: more })}>
+          <span className="selection-inverted absolute inset-0 flex items-center justify-center text-xl font-semibold text-white" style={{ background: "rgba(0, 0, 0, 0.45)" }} aria-label={t("ui-replyimages.more", { n: more })}>
             +{more}
           </span>
         )}
@@ -381,10 +383,10 @@ function Asked({ pictures, height, onAsk }: { pictures: ReplyPicture[]; height: 
 function ExportPictures({ pictures, through, mid, cwd }: { pictures: ReplyPicture[]; through: boolean; mid?: string; cwd?: string }) {
   const size = remoteSize(PICTURE_H_NARROW * PLACEHOLDER, 3);
   const src = (p: ReplyPicture) =>
-    p.local && mid ? fileDownloadURL(mid, resolveRef(cwd ?? "", p.src) || p.src, cwd, { inline: true }) : remoteImageURL(p.src, size, getToken());
+    p.local && mid ? fileDownloadURL(mid, resolveRef(cwd ?? "", p.src) || p.src, cwd, { inline: true }) : remoteImageURL(p.src, size);
   const tile = (p: ReplyPicture, style: CSSProperties) =>
     p.local || through ? (
-      <img key={p.src} src={src(p)} alt={p.alt} style={{ ...style, objectFit: "cover", borderRadius: RADIUS, display: "block" }} data-export-picture="" />
+      <SignedImg key={p.src} src={src(p)} alt={p.alt} style={{ ...style, objectFit: "cover", borderRadius: RADIUS, display: "block" }} data-export-picture="" />
     ) : (
       <div key={p.src} style={{ ...style, borderRadius: RADIUS }} className="flex flex-col items-center justify-center gap-1 bg-field text-ink-3" data-export-picture="away">
         <Icon name="image" size={18} />
@@ -415,7 +417,7 @@ export function LocalImage({ mid, cwd, src, alt = "" }: { mid: string; cwd?: str
   const picture: ReplyPicture = { src, alt, local: true };
   if (exporting) {
     return (
-      <img
+      <SignedImg
         src={fileDownloadURL(mid, resolved, cwd, { inline: true })}
         alt={alt}
         style={{ maxHeight: PICTURE_H_NARROW, maxWidth: "100%", objectFit: "cover", borderRadius: RADIUS, display: "block" }}

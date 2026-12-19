@@ -32,14 +32,15 @@ type clock struct {
 
 func fakeClock(t *testing.T) *clock {
 	c := &clock{t: time.Date(2026, 11, 2, 19, 43, 0, 0, time.UTC)}
-	oldNow, oldLog := now, logf
+	oldNow, oldLog, oldRand := now, logf, busyJitterRand
 	now = func() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
 	logf = func(f string, a ...any) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.logs = append(c.logs, fmt.Sprintf(f, a...))
 	}
-	t.Cleanup(func() { now, logf = oldNow, oldLog })
+	busyJitterRand = zeroInt64N
+	t.Cleanup(func() { now, logf, busyJitterRand = oldNow, oldLog, oldRand })
 	return c
 }
 
@@ -90,7 +91,7 @@ func newUpstream(t *testing.T, reply func(w http.ResponseWriter)) *upstream {
 	host := strings.TrimPrefix(u.srv.URL, "http://")
 	t.Cleanup(func() {
 		gates.Range(func(k, v any) bool {
-			if v.(*gate).host == host {
+			if h := v.(*gate).host; h == host || strings.HasPrefix(h, host+":") {
 				gates.Delete(k)
 			}
 			return true
@@ -211,6 +212,55 @@ func TestRetryAfterSetsThePause(t *testing.T) {
 	}
 }
 
+// fatals records what EndQuotaPauseForTest fails its test with.
+type fatals struct{ got []string }
+
+func (f *fatals) Helper() {}
+func (f *fatals) Fatalf(format string, args ...any) {
+	f.got = append(f.got, fmt.Sprintf(format, args...))
+}
+
+// EndQuotaPauseForTest runs a short quota pause out at once and nothing else: the next request still goes first to
+// find out. A longer pause fails the test and stays; a busy pause stays.
+func TestEndQuotaPauseForTestEndsOnlyAShortQuotaPause(t *testing.T) {
+	fakeClock(t)
+	u := newUpstream(t, answer(429, quotaBody, "Retry-After", "120"))
+	c := u.client("k")
+	if err := call(c); !IsPaused(err) {
+		t.Fatalf("err = %v", err)
+	}
+	var f fatals
+	EndQuotaPauseForTest(&f, c.Config(), time.Minute)
+	if p := Held(c.Config()); len(f.got) != 1 || p == nil || !p.Until.After(now()) {
+		t.Fatalf("a two-minute pause with a minute at most: failed %q, held %+v", f.got, p)
+	}
+	EndQuotaPauseForTest(t, c.Config(), 2*time.Minute)
+	if p := Held(c.Config()); p == nil || p.Reason != ReasonQuota || !p.Until.Equal(now()) {
+		t.Fatalf("held = %+v, want held until now", p)
+	}
+	u.set(ok)
+	if err := call(c); err != nil {
+		t.Fatalf("the request after the pause: %v", err)
+	}
+	if n := u.sent.Load(); n != 2 || Held(c.Config()) != nil {
+		t.Fatalf("sent %d, held %+v", n, Held(c.Config()))
+	}
+	EndQuotaPauseForTest(t, c.Config(), time.Minute) // not held: nothing
+	if Held(c.Config()) != nil {
+		t.Fatal("held again")
+	}
+
+	busy := newUpstream(t, answer(503, busyBody)).client("k2")
+	if err := call(busy); !IsPaused(err) {
+		t.Fatalf("busy err = %v", err)
+	}
+	before := Held(busy.Config())
+	EndQuotaPauseForTest(t, busy.Config(), time.Hour)
+	if p := Held(busy.Config()); before == nil || p == nil || !p.Until.Equal(before.Until) {
+		t.Fatalf("a busy pause: held %+v, then %+v", before, p)
+	}
+}
+
 func TestBusyBacksOffExponentially(t *testing.T) {
 	clk := fakeClock(t)
 	u := newUpstream(t, answer(503, busyBody))
@@ -273,7 +323,7 @@ func TestBusyCapsTheRequestsInFlight(t *testing.T) {
 		go func() { defer wg.Done(); _ = call(c) }()
 	}
 	wg.Wait()
-	g := gateFor(u.srv.URL, "k")
+	g := gateForModel(u.srv.URL, "k", "m")
 	g.mu.Lock()
 	cap, strikes := g.cap, g.strikes
 	g.mu.Unlock()
@@ -321,7 +371,7 @@ func TestSlotWaitIsBoundedForBackground(t *testing.T) {
 	free := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(free) // before the server's Close (cleanups run last first), so a failed test does not hang it
 	c := u.client("k")
-	g := gateFor(u.srv.URL, "k")
+	g := gateForModel(u.srv.URL, "k", "m")
 	g.mu.Lock()
 	g.cap = 1
 	g.mu.Unlock()
@@ -368,7 +418,7 @@ func TestCapGrowsBackAndLifts(t *testing.T) {
 	t.Cleanup(func() { growAfter, capLift = oldGrow, oldLift })
 	u := newUpstream(t, ok)
 	c := u.client("k")
-	g := gateFor(u.srv.URL, "k")
+	g := gateForModel(u.srv.URL, "k", "m")
 	g.mu.Lock()
 	g.cap = 2
 	g.mu.Unlock()
@@ -402,6 +452,331 @@ func TestTheGateIsPerConnection(t *testing.T) {
 	if u.sent.Load() != 2 {
 		t.Fatalf("sent %d", u.sent.Load())
 	}
+}
+
+func TestTheGateIsolatesModelsOnSharedGateway(t *testing.T) {
+	fakeClock(t)
+	u := newUpstream(t, answer(429, quotaBody))
+	modelA := New(Config{BaseURL: u.srv.URL, APIKey: "k-shared", Model: "model-a"})
+	modelB := New(Config{BaseURL: u.srv.URL, APIKey: "k-shared", Model: "model-b"})
+	if err := call(modelA); !IsPaused(err) {
+		t.Fatalf("model-a first call = %v, want paused", err)
+	}
+	if Held(modelA.Config()) == nil {
+		t.Fatal("model-a should be held after quota 429")
+	}
+	if Held(modelB.Config()) != nil {
+		t.Fatal("model-b on same gateway must not inherit model-a's quota hold")
+	}
+	u.set(ok)
+	if err := call(modelB); err != nil {
+		t.Fatalf("model-b on same gateway failed while model-a held: %v", err)
+	}
+	if err := call(modelA); !IsPaused(err) {
+		t.Fatalf("model-a second call = %v, want still paused", err)
+	}
+	if u.sent.Load() != 2 {
+		t.Fatalf("sent %d, want 2 (1 for model-a, 1 for model-b)", u.sent.Load())
+	}
+}
+
+func TestHTTPGateModelKeyNormalization(t *testing.T) {
+	const base = "https://gateway.example.com/v1"
+	if gateKeyFor("chat", base, "k", " Model-A ") != gateKeyFor("chat", base, "k", "model-a") {
+		t.Fatal("case/whitespace variants of a model must share one gate key")
+	}
+	if gateKeyFor("chat", base, "k", "model-a") == gateKeyFor("chat", base, "k", "model-b") {
+		t.Fatal("different models must have different gate keys")
+	}
+	if gateKeyFor("chat", base, "k", "") == gateKeyFor("chat", base, "k") {
+		t.Fatal("an explicitly blank model must not collapse into the credential-wide key")
+	}
+}
+
+func TestHTTPGateModelIsolationKeepsCooldown(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     int
+		body       string
+		headers    []string
+		wantReason string
+		wantPause  time.Duration
+	}{
+		{
+			name:       "quota with retry-after",
+			status:     http.StatusTooManyRequests,
+			body:       quotaBody,
+			headers:    []string{"Retry-After", "120"},
+			wantReason: ReasonQuota,
+			wantPause:  120 * time.Second,
+		},
+		{
+			name:       "ordinary 429",
+			status:     http.StatusTooManyRequests,
+			body:       `{"error":{"message":"too many requests"}}`,
+			wantReason: ReasonBusy,
+			wantPause:  busyFirst,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := fakeClock(t)
+			u := newUpstream(t, answer(tc.status, tc.body, tc.headers...))
+			a := New(Config{BaseURL: u.srv.URL, APIKey: "k-iso", Model: "  Model-A  "})
+			b := New(Config{BaseURL: u.srv.URL, APIKey: "k-iso", Model: "model-b"})
+			if err := call(a); !IsPaused(err) {
+				t.Fatalf("model-a first call = %v, want paused", err)
+			}
+			pause := Held(a.Config())
+			if pause == nil {
+				t.Fatal("model-a should be held")
+			}
+			if pause.Reason != tc.wantReason {
+				t.Fatalf("model-a pause reason = %q, want %q", pause.Reason, tc.wantReason)
+			}
+			clk.mu.Lock()
+			wantUntil := clk.t.Add(tc.wantPause)
+			clk.mu.Unlock()
+			if !pause.Until.Equal(wantUntil) {
+				t.Fatalf("model-a pause until = %s, want %s", pause.Until, wantUntil)
+			}
+			if Held(New(Config{BaseURL: u.srv.URL, APIKey: "k-iso", Model: "MODEL-A"}).Config()) == nil {
+				t.Fatal("case variant of model-a must see the same cooldown")
+			}
+			if Held(b.Config()) != nil {
+				t.Fatal("model-b on the same gateway must not inherit model-a's pause")
+			}
+			u.set(ok)
+			if err := call(b); err != nil {
+				t.Fatalf("model-b while model-a is held = %v, want nil", err)
+			}
+			if err := call(a); !IsPaused(err) {
+				t.Fatalf("model-a second call = %v, want its existing cooldown", err)
+			}
+			if got := u.sent.Load(); got != 2 {
+				t.Fatalf("sent %d requests, want 2 (model-a once, model-b once)", got)
+			}
+		})
+	}
+}
+
+func TestHTTPGateBlankModelIsNotCredentialWide(t *testing.T) {
+	fakeClock(t)
+	u := newUpstream(t, answer(429, quotaBody))
+	blank := New(Config{BaseURL: u.srv.URL, APIKey: "k-blank", Model: "   "})
+	b := New(Config{BaseURL: u.srv.URL, APIKey: "k-blank", Model: "model-b"})
+	if err := call(blank); !IsPaused(err) {
+		t.Fatalf("blank-model call = %v, want paused", err)
+	}
+	if Held(blank.Config()) == nil {
+		t.Fatal("blank model should have its own hold")
+	}
+	if Held(b.Config()) != nil {
+		t.Fatal("an ordinary model-scoped 429 from a blank model must not hold model-b")
+	}
+	u.set(ok)
+	if err := call(b); err != nil {
+		t.Fatalf("model-b after blank-model 429 = %v, want nil", err)
+	}
+
+	// A genuinely credential-wide answer from a blank model still holds every sibling.
+	u.set(answer(429, `{"error":{"code":"organization_spend_limit_exceeded","message":"org spend limit reached"}}`))
+	blankOrg := New(Config{BaseURL: u.srv.URL, APIKey: "k-blank-org", Model: "   "})
+	bOrg := New(Config{BaseURL: u.srv.URL, APIKey: "k-blank-org", Model: "model-b"})
+	if err := call(blankOrg); !IsPaused(err) {
+		t.Fatalf("blank-model org-limit call = %v, want paused", err)
+	}
+	if Held(bOrg.Config()) == nil {
+		t.Fatal("credential-wide limit reported by a blank model must still hold model-b")
+	}
+}
+
+func TestHTTPGateEmptyModelHasNoGate(t *testing.T) {
+	cfg := Config{BaseURL: "https://gateway.example.com/v1", APIKey: "k-empty"}
+	if _, ok := gateRefsOf(cfg); ok {
+		t.Fatal("a config without a model is not a configured HTTP connection and must not create a gate")
+	}
+	if Held(cfg) != nil || HeldActive(cfg) != nil {
+		t.Fatal("empty-model config must be unpaused rather than falling into a credential-wide gate")
+	}
+}
+
+func TestGateForAPIModelConcurrentNormalization(t *testing.T) {
+	const (
+		base = "https://gateway.example.com/v1"
+		key  = "k-concurrent-model"
+	)
+	t.Cleanup(func() {
+		gates.Delete(modelGateID("chat", base, key, "model-a"))
+		gates.Delete(modelGateID("chat", base, key, "model-b"))
+		gates.Delete(credentialGateID("chat", base, key))
+	})
+	first := gateForAPIModel("chat", base, key, "model-a")
+	variants := []string{"model-a", " MODEL-A ", "Model-A\t"}
+	var mismatch atomic.Bool
+	var wg sync.WaitGroup
+	for i := 0; i < 64; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			model := variants[i%len(variants)]
+			if gateForAPIModel("chat", base, key, model) != first {
+				mismatch.Store(true)
+			}
+			_ = Held(Config{API: "chat", BaseURL: base, APIKey: key, Model: model})
+		}(i)
+	}
+	wg.Wait()
+	if mismatch.Load() {
+		t.Fatal("concurrent case/whitespace variants did not resolve to one gate")
+	}
+	if other := gateForAPIModel("chat", base, key, "model-b"); other == first {
+		t.Fatal("model-b shared model-a's gate")
+	}
+}
+
+func TestCredentialWideLimitHoldsAllModelsOnSameKey(t *testing.T) {
+	clk := fakeClock(t)
+	orgBody := `{"error":{"code":"organization_spend_limit_exceeded","message":"org spend limit reached"}}`
+	u := newUpstream(t, answer(429, orgBody))
+	modelA := New(Config{BaseURL: u.srv.URL, APIKey: "k-org", Model: "model-a"})
+	modelB := New(Config{BaseURL: u.srv.URL, APIKey: "k-org", Model: "model-b"})
+	if err := call(modelA); !IsPaused(err) {
+		t.Fatalf("model-a = %v, want paused", err)
+	}
+	if HeldActive(modelB.Config()) == nil {
+		t.Fatal("model-b sharing credential must be held after org spend limit")
+	}
+	u.set(ok)
+	if err := call(modelB); !IsPaused(err) {
+		t.Fatalf("model-b during org spend hold = %v, want paused", err)
+	}
+	if u.sent.Load() != 1 {
+		t.Fatalf("sent %d, want 1", u.sent.Load())
+	}
+	// Once the hold expires, a successful call clears the credential-wide hold.
+	clk.add(quotaPause + time.Second)
+	if HeldActive(modelB.Config()) != nil {
+		t.Fatal("HeldActive must return nil once pause has elapsed")
+	}
+	if err := call(modelB); err != nil {
+		t.Fatalf("model-b after hold expiry = %v, want nil", err)
+	}
+	if Held(modelB.Config()) != nil {
+		t.Fatal("credential-wide hold should clear after successful call")
+	}
+
+	// An HTTP 402 with an explicit model-scoped code must stay isolated to that model.
+	u2 := newUpstream(t, answer(402, `{"error":{"code":"api_key_model_limit_exhausted","message":"model limit reached"}}`))
+	m1 := New(Config{BaseURL: u2.srv.URL, APIKey: "k-402", Model: "model-1"})
+	m2 := New(Config{BaseURL: u2.srv.URL, APIKey: "k-402", Model: "model-2"})
+	if err := call(m1); !IsPaused(err) {
+		t.Fatalf("402 model-scoped = %v, want paused", err)
+	}
+	if HeldActive(m2.Config()) != nil {
+		t.Fatal("explicit model-scoped 402 must not hold sibling model")
+	}
+	u2.set(ok)
+	if err := call(m2); err != nil {
+		t.Fatalf("sibling model after model-scoped 402 = %v, want nil", err)
+	}
+}
+
+func TestInFlightSiblingDoesNotEraseNewCredentialWideHold(t *testing.T) {
+	fakeClock(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), `"model-b"`) {
+			close(started)
+			<-release
+			ok(w)
+			return
+		}
+		answer(429, `{"error":{"code":"organization_spend_limit_exceeded","message":"org spend limit reached"}}`)(w)
+	}))
+	t.Cleanup(srv.Close)
+	host := strings.TrimPrefix(srv.URL, "http://")
+	t.Cleanup(func() {
+		gates.Range(func(k, v any) bool {
+			if h := v.(*gate).host; h == host || strings.HasPrefix(h, host+":") {
+				gates.Delete(k)
+			}
+			return true
+		})
+	})
+
+	modelA := New(Config{BaseURL: srv.URL, APIKey: "k-inflight", Model: "model-a"})
+	modelB := New(Config{BaseURL: srv.URL, APIKey: "k-inflight", Model: "model-b"})
+	bDone := make(chan error, 1)
+	go func() { bDone <- call(modelB) }()
+	<-started
+	if err := call(modelA); !IsPaused(err) {
+		t.Fatalf("model-a org limit = %v, want paused", err)
+	}
+	close(release)
+	if err := <-bDone; err != nil {
+		t.Fatalf("in-flight model-b = %v, want nil", err)
+	}
+	if HeldActive(modelB.Config()) == nil {
+		t.Fatal("in-flight model-b response prematurely cleared newer credential-wide hold")
+	}
+}
+
+func TestProbeAnswerIsSingleUseAcrossSSERetry(t *testing.T) {
+	clk := fakeClock(t)
+	const sseRejectNone = "event: response.failed\n" +
+		`data: {"type":"response.failed","response":{"error":{"code":"invalid_request_error","param":"reasoning.effort","message":"Unsupported value: 'none' is not supported with this model. Supported values are: 'medium'."}}}` + "\n\n"
+	retryHoldStarted := make(chan struct{})
+	releaseRetry := make(chan struct{})
+	var attempt atomic.Int32
+	client := NewWith(Config{API: "responses", BaseURL: "https://probe-single-use.example/v1", APIKey: "k-probe", Model: "m-probe", ReasoningEffort: "off"}, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		n := attempt.Add(1)
+		switch n {
+		case 1:
+			// Initial busy 503 holds the gate.
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(busyBody)), Request: req}, nil
+		case 2:
+			// Probe request gets 200 (releases gate), then returns SSE off-effort rejection.
+			h := make(http.Header)
+			h.Set("Content-Type", "text/event-stream")
+			return &http.Response{StatusCode: http.StatusOK, Header: h, Body: io.NopCloser(strings.NewReader(sseRejectNone)), Request: req}, nil
+		default:
+			close(retryHoldStarted)
+			<-releaseRetry
+			return okStreamResponse(req, "responses"), nil
+		}
+	}))
+	if _, err := client.Chat(t.Context(), shortRequest(true)); !IsPaused(err) {
+		t.Fatalf("initial busy call = %v, want paused", err)
+	}
+	clk.add(busyFirst + time.Second)
+	g := gateForAPIModel("responses", "https://probe-single-use.example/v1", "k-probe", "m-probe")
+	doneCh := make(chan error, 1)
+	go func() {
+		_, err := client.Chat(t.Context(), shortRequest(true))
+		doneCh <- err
+	}()
+	<-retryHoldStarted
+	// Simulate another request establishing a new hold and starting its own recovery probe while the retry is in flight.
+	g.mu.Lock()
+	g.held = true
+	g.probing = true
+	g.pause = Pause{Reason: ReasonBusy, Until: clk.t.Add(time.Minute)}
+	g.mu.Unlock()
+	close(releaseRetry)
+	if err := <-doneCh; err != nil {
+		t.Fatalf("retry call = %v, want nil", err)
+	}
+	g.mu.Lock()
+	stillHeld, stillProbing := g.held, g.probing
+	g.mu.Unlock()
+	if !stillHeld || !stillProbing {
+		t.Fatalf("second HTTP 200 on retry prematurely released newer probe: held=%v probing=%v", stillHeld, stillProbing)
+	}
+	// Clean up synthetic gate.
+	gates.Delete(modelGateID("responses", "https://probe-single-use.example/v1", "k-probe", "m-probe"))
 }
 
 func TestResponsesAPIIsGatedToo(t *testing.T) {
@@ -648,5 +1023,61 @@ func TestTransient(t *testing.T) {
 		if got := Transient(c.err); got != c.want {
 			t.Errorf("%s: Transient(%v) = %v, want %v", c.name, c.err, got, c.want)
 		}
+	}
+}
+
+func TestBusyBackoffBoundedJitter(t *testing.T) {
+	// Deterministic bounds check with injectable RNG.
+	oldRand := busyJitterRand
+	t.Cleanup(func() { busyJitterRand = oldRand })
+
+	busyJitterRand = zeroInt64N
+	if got := applyBusyJitter(5*time.Second, busyMost); got != 5*time.Second {
+		t.Fatalf("min jitter = %v, want 5s", got)
+	}
+	busyJitterRand = func(n int64) int64 { return n - 1 }
+	if got := applyBusyJitter(5*time.Second, busyMost); got != 6*time.Second {
+		t.Fatalf("max jitter = %v, want 6s", got)
+	}
+	if got := applyBusyJitter(busyMost, busyMost); got != busyMost {
+		t.Fatalf("capped jitter = %v, want %v", got, busyMost)
+	}
+
+	// End-to-end gate test with real production jitter enabled: always in [5s, 6s] and varies.
+	clk := fakeClock(t)
+	busyJitterRand = nil // restore real rand.Int64N for this test
+	seen := map[time.Duration]bool{}
+	for i := range 20 {
+		u := newUpstream(t, answer(503, busyBody))
+		c := u.client(fmt.Sprintf("k-%d", i))
+		if err := call(c); !IsPaused(err) {
+			t.Fatalf("round %d: err = %v, want paused", i, err)
+		}
+		p := Held(c.Config())
+		if p == nil {
+			t.Fatalf("round %d: not held", i)
+		}
+		d := p.Until.Sub(clk.t)
+		if d < busyFirst || d > busyFirst+busyFirst/5 {
+			t.Fatalf("round %d: busy pause %v outside [%v, %v]", i, d, busyFirst, busyFirst+busyFirst/5)
+		}
+		seen[d] = true
+	}
+	if len(seen) < 2 {
+		t.Fatal("busy backoff jitter did not vary across runs")
+	}
+
+	// Retry-After on a busy 429 is never shortened and stays capped at afterMost.
+	u := newUpstream(t, answer(429, `{"error":{"type":"rate_limit_error","message":"slow down"}}`, "Retry-After", "120"))
+	c := u.client("k-after")
+	if err := call(c); !IsPaused(err) {
+		t.Fatalf("err = %v, want paused", err)
+	}
+	p := Held(c.Config())
+	if p == nil {
+		t.Fatal("not held")
+	}
+	if d := p.Until.Sub(clk.t); d < 2*time.Minute || d > 2*time.Minute+2*time.Minute/5 {
+		t.Fatalf("busy Retry-After pause %v outside [2m, 2m24s]", d)
 	}
 }

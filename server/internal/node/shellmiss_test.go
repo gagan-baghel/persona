@@ -102,6 +102,61 @@ func typed(prompt, launcher string) string {
 func shellBack() bool { return true }
 func shellAway() bool { return false }
 
+func TestStartProbeRecognizesWindowsGitBashStartFile(t *testing.T) {
+	const path = "C:/node's dir \u96ea/agent-start-123.sh"
+	p := &startProbe{anchor: probeID, program: "claude", launcher: "claude"}
+	line := startLine(path, probeID, windowsGitBashShell)
+	p.typed(&typedStart{path: path, line: line})
+
+	missing := path + ": line 2: claude: command not found"
+	if err, _ := p.verdict(missing+"\n"+line, shellBack); err != nil {
+		t.Fatalf("used an error before the anchor: %v", err)
+	}
+	if err, _ := p.verdict(line+"\n"+missing, shellBack); rpcCode(err) != proto.CodeClaudeMissing {
+		t.Fatalf("missing launcher verdict: %v", err)
+	}
+	rejected := "bash: " + path + ": Permission denied"
+	if err, _ := p.verdict(line+"\n"+rejected, shellBack); err == nil || err.Error() != (&startLineRejected{line: rejected}).Error() {
+		t.Fatalf("start line rejection verdict: %v", err)
+	}
+}
+
+func TestStartProbeRecognizesLocalizedWindowsStartFileRejection(t *testing.T) {
+	const path = "C:/node's dir \u96ea/agent-start-123.sh"
+	p := &startProbe{anchor: probeID, program: "claude", launcher: "claude"}
+	line := startLine(path, probeID, windowsGitBashShell)
+	p.typed(&typedStart{path: path, line: line})
+	for _, rejected := range []string{
+		"bash: " + path + ": \u6743\u9650\u4e0d\u591f",
+		"bash: " + path + ": \u6ca1\u6709\u90a3\u4e2a\u6587\u4ef6\u6216\u76ee\u5f55",
+		"-bash: " + path + " : Keine Berechtigung",
+		"bash\uff1a" + path + "\uff1a\u8a31\u53ef\u304c\u3042\u308a\u307e\u305b\u3093",
+		"bash: " + path + ": Permission non accord\u00e9e",
+	} {
+		t.Run(rejected, func(t *testing.T) {
+			err, _ := p.verdict(line+"\n"+rejected, shellBack)
+			var refusal *startLineRejected
+			if !errors.As(err, &refusal) || refusal.line != rejected {
+				t.Fatalf("start file rejection was not retryable: %v", err)
+			}
+			if err, _ := p.verdict(rejected+"\n"+line, shellBack); err != nil {
+				t.Fatalf("used an error before the anchor: %v", err)
+			}
+		})
+	}
+	for _, unrelated := range []string{
+		"bash: " + path + ".old: \u6743\u9650\u4e0d\u591f",
+		"error: " + path + ": \u6743\u9650\u4e0d\u591f",
+		"  \u23bf bash: " + path + ": \u6743\u9650\u4e0d\u591f",
+		"bash: " + path,
+		"bash: " + path + ": ",
+	} {
+		if err, _ := p.verdict(line+"\n"+unrelated, shellBack); err != nil {
+			t.Errorf("treated unrelated output as a rejection: %q: %v", unrelated, err)
+		}
+	}
+}
+
 // Which lines on a start's screen end it, and as what: the command's own name (anywhere after the command, fish
 // reprinting the command after its error), a missing claude once the shell is back after the last echo; never the
 // echo itself, older scrollback, rc noise before the command's last echo, or another command's line.

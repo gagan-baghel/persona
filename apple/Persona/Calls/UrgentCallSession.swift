@@ -6,7 +6,9 @@ import os
 /// what it needs, the owner answers, Persona reads a decision back and acts on it only after "confirm", then asks if
 /// there is anything else. A pending card of the call is answered as its card (voice approval counts only for that
 /// card); words with no card go to the conversation as the owner's message. When it ends, the duration, what came of it
-/// and what was said go to the manager, which keeps them with the conversation.
+/// and what was said go to the manager, which keeps them with the conversation. A weekly review meeting's call (#19127)
+/// is walked by the weekly-review module instead (`ReviewMeetingCall`), with this session's voice, and ends when its time
+/// is up (`UrgentCallInfo.maxSeconds`).
 @MainActor @Observable final class UrgentCallSession: Identifiable {
     enum Phase: Equatable {
         case connecting // waiting for the call's audio and the matter
@@ -48,7 +50,11 @@ import os
     @ObservationIgnored private let voice: any UrgentCallSpeech
     /// Answers a card: `AppModel.resolve`, exactly as a tap on the card does, so the card is answered everywhere.
     @ObservationIgnored private let resolve: @MainActor (Interaction, Resolution) async -> Void
+    /// Who walks a review meeting's call: the weekly-review module, when it is active.
+    @ObservationIgnored private let reviewCall: @MainActor () -> (any ReviewMeetingCall)?
     @ObservationIgnored private var run: Task<Void, Never>?
+    /// Ends the call when its time is up (`timeUp`).
+    @ObservationIgnored private var clock: Task<Void, Never>?
     @ObservationIgnored private var nextLine = 0
     @ObservationIgnored private let ended: @MainActor (UrgentCallSession) -> Void
     /// The turns waiting for the call to be unmuted or off hold.
@@ -59,16 +65,29 @@ import os
     @ObservationIgnored private var muteCount = 0
     private static let log = Logger(subsystem: "persona", category: "urgent-call")
 
-    /// `card`: the call's card when it is known already (the tests); else `prepare` finds it among the pending ones.
-    init(ring: UrgentCallRing, voice: any UrgentCallSpeech = UrgentCallVoice(), card: Interaction? = nil,
+    /// `card` and `info`: the call's card and matter when they are known already (the tests); else `prepare` reads them.
+    init(ring: UrgentCallRing, voice: any UrgentCallSpeech = UrgentCallVoice(), card: Interaction? = nil, info: UrgentCallInfo? = nil,
          resolve: @escaping @MainActor (Interaction, Resolution) async -> Void = { await AppModel.shared.resolve($0, $1) },
+         reviewCall: @escaping @MainActor () -> (any ReviewMeetingCall)? = { AppModel.shared.reviewMeetingCall },
          ended: @escaping @MainActor (UrgentCallSession) -> Void) {
         self.ring = ring
         self.voice = voice
+        self.info = info
+        self.reviewCall = reviewCall
         // A card its task's supervisor holds is the supervisor's, not the user's (`Interaction.supervisorHeld`).
         self.card = card.flatMap { $0.answerableHere ? $0 : nil }
         self.resolve = resolve
         self.ended = ended
+    }
+
+    /// A weekly review meeting's call (#19127): the ring says so, or the call as the manager answers it.
+    var isReview: Bool { ring.isReview || info?.kind == UrgentCallRing.review }
+
+    /// The call's conversation, once the matter is read.
+    var conversation: SessionKey? {
+        guard let info, let machine = info.machineID, let conversation = info.conversationID, !machine.isEmpty, !conversation.isEmpty
+        else { return nil }
+        return SessionKey(group: ring.group, machineID: machine, sessionID: conversation)
     }
 
     /// The API of the call's hub and manager.
@@ -135,6 +154,7 @@ import os
     func hangUp() {
         guard phase != .ended else { return }
         run?.cancel()
+        clock?.cancel()
         voice.stop()
         phase = .ended
         wake()
@@ -186,12 +206,27 @@ import os
         add(.persona, introduction())
         phase = .listening
     }
+
+    /// A review meeting's call a little in, for the weekly-review module's sample (`-showReviewCallSample`), with no
+    /// audio: Persona saying `line`.
+    func sampleReview(saying line: String) {
+        answeredAt = .now.addingTimeInterval(-134)
+        add(.persona, line)
+        phase = .speaking
+    }
     #endif
 
     // MARK: The conversation
 
     private func talk() async {
         await prepare()
+        startClock()
+        // A review meeting's call walks the review; one the module cannot (no module, the review not read) talks on.
+        if isReview, let review = info?.review, !review.isEmpty, let walker = reviewCall(), await walker.walk(review, on: self) {
+            if !Task.isCancelled { hangUp() }
+            return
+        }
+        guard !Task.isCancelled else { return }
         await say(introduction())
         var silences = 0
         for _ in 0..<12 where !Task.isCancelled && phase != .ended {
@@ -273,6 +308,7 @@ import os
             guard let question = card.questions?.first else { return }
             pending = Pending(resolution: Resolution(answers: [question.question: label]), said: QuestionOption.display(label).0)
         case (.allow, .permission):
+            guard !card.requiresInput else { pending = nil; return }
             pending = Pending(resolution: Resolution(allow: true), said: String(localized: "Allow"))
         case (.deny, .permission):
             pending = Pending(resolution: Resolution(allow: false), said: String(localized: "Deny"))
@@ -288,31 +324,62 @@ import os
         }
     }
 
-    /// Sends the owner's words to the call's conversation, as their message.
-    private func tell(_ text: String) async {
-        guard let info, let machine = info.machineID, let conversation = info.conversationID, !text.isEmpty else { return }
-        let key = SessionKey(group: ring.group, machineID: machine, sessionID: conversation)
-        if await AppModel.shared.send(key, text: text, haptic: false) {
-            outcome = outcome ?? text
-        }
+    /// Sends the owner's words to the call's conversation, as their message; true once it took them.
+    @discardableResult
+    func tell(_ text: String) async -> Bool {
+        guard let key = conversation, !text.isEmpty else { return false }
+        guard await AppModel.shared.send(key, text: text, haptic: false) else { return false }
+        outcome = outcome ?? text
+        return true
     }
 
     /// One turn of listening, once the call may listen: what the owner said (nil: nothing). Muted or held while it
-    /// listened, what it had is not their answer: it listens again once it may.
-    private func hearOwner() async -> String? {
+    /// listened, what it had is not their answer: it listens again once it may. `within`: how long to wait for them to
+    /// start (nil: the voice's own wait), as between a review's pages.
+    func hearOwner(within: TimeInterval? = nil) async -> String? {
         while !Task.isCancelled, phase != .ended {
             await untilFree(listening: true)
             guard !Task.isCancelled, phase != .ended else { return nil }
             phase = .listening
             let (holds, mutes) = (holdCount, muteCount)
-            let heard = await voice.listen()
+            let heard: String?
+            if let within {
+                heard = await voice.listen(within: within)
+            } else {
+                heard = await voice.listen()
+            }
             if holds == holdCount, mutes == muteCount { return heard }
         }
         return nil
     }
 
+    /// Cuts what Persona is saying or hearing now; the turn it was in goes on (a tap on a review's Next).
+    func interrupt() {
+        voice.stop()
+    }
+
+    /// The call's time is up (`UrgentCallInfo.maxSeconds`, a review meeting's ten minutes): what is said or heard stops,
+    /// Persona says so, and the call ends.
+    func timeUp() async {
+        guard phase != .ended else { return }
+        run?.cancel()
+        voice.stop()
+        await say(String(localized: "That's our time, so I'll stop here. Goodbye."))
+        hangUp()
+    }
+
+    /// Starts the clock of a call that may last only so long, once.
+    private func startClock() {
+        guard clock == nil, let seconds = info?.maxSeconds, seconds > 0 else { return }
+        clock = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            await self?.timeUp()
+        }
+    }
+
     /// Says `text` once the call is off hold (muted, Persona still speaks). A hold that cuts it: said again, whole, after.
-    private func say(_ text: String) async {
+    func say(_ text: String) async {
         var shown = false
         while !Task.isCancelled, phase != .ended {
             await untilFree(listening: false)
@@ -328,7 +395,7 @@ import os
         }
     }
 
-    private func add(_ who: Line.Who, _ text: String) {
+    func add(_ who: Line.Who, _ text: String) {
         lines.append(Line(id: nextLine, who: who, text: text))
         nextLine += 1
     }
@@ -345,6 +412,9 @@ import os
                     let options = optionLabels(card).map { QuestionOption.display($0).0 }
                     if !options.isEmpty { parts.append(String(localized: "You can say: \(options.formatted(.list(type: .or))).")) }
                 }
+            case .permission where card.requiresInput:
+                parts.append(card.summary ?? card.toolDisplayName ?? "")
+                parts.append(String(localized: "It's waiting on your phone."))
             case .permission, .plan:
                 parts.append(card.summary ?? card.toolDisplayName ?? "")
                 parts.append(String(localized: "Say “approve” or “reject”."))

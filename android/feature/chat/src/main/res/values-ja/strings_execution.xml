@@ -3,8 +3,8 @@
     <string name="chat_execution_channel_native">%1$s のサインイン</string>
     <string name="chat_execution_channel_shell">コンピュータのランチャー %1$s</string>
     <string name="chat_execution_model_default">既定のモデル</string>
-    <string name="chat_execution_blocked_generic">この組み合わせはここでは動かせません。</string>
-    <string name="chat_execution_alternatives">代わりに試す：</string>
+    <string name="chat_execution_blocked_generic">この組み合わせはここでは実行できません。</string>
+    <string name="chat_execution_alternatives">代わりに：</string>
     <string name="chat_execution_bridged_experimental">互換ブリッジ（実験的）</string>
     <string name="chat_execution_automatic">自動</string>
     <string name="chat_execution_runtime">エンジン</string>
@@ -14,15 +14,15 @@
     <string name="chat_execution_panel_title">モデル</string>
     <string name="chat_execution_more_models">すべてのモデルとプロバイダ</string>
     <string name="chat_execution_apply">使う</string>
-    <string name="chat_execution_advanced_show">詳細：エンジンとチャネル</string>
-    <string name="chat_execution_advanced_hide">エンジンとチャネルを隠す</string>
+    <string name="chat_execution_advanced_show">詳細設定</string>
+    <string name="chat_execution_advanced_hide">詳細設定を隠す</string>
     <string name="chat_execution_advanced_hint">エンジンとチャネルは Persona が自動で選びます。特定の経路で動かしたいときだけここで選んでください。</string>
     <string name="chat_execution_last_good">最後に動いた設定：%1$s</string>
     <string name="chat_execution_restore">戻す</string>
     <string name="chat_execution_restore_none">このチャットにはまだ戻せる設定がありません</string>
     <string name="chat_execution_restored">最後に動いた設定に戻しました</string>
     <string name="chat_execution_restore_failed">最後に動いた設定に戻せませんでした：%1$s</string>
-    <string name="chat_execution_route_show">エンジンとチャネル</string>
-    <string name="chat_execution_route_hide">エンジンとチャネルを隠す</string>
+    <string name="chat_execution_route_show">詳細設定</string>
+    <string name="chat_execution_route_hide">詳細設定を隠す</string>
     <string name="chat_execution_route_use">この経路を使う</string>
 </resources>

@@ -21,6 +21,36 @@ func (s PurposeCircuitState) Valid() bool {
 	}
 }
 
+// PurposeFailureKind is what the last failed call of a purpose ran into, as the hub tells it from the error itself
+// (#20353): the apps name it and suggest a remedy without reading the error's text.
+type PurposeFailureKind string
+
+const (
+	// PurposeFailureTimeout: the call ran out of time (a deadline, HTTP 408 or 504).
+	PurposeFailureTimeout PurposeFailureKind = "timeout"
+	// PurposeFailureTruncated: the reply stopped at its output limit or held no usable answer.
+	PurposeFailureTruncated PurposeFailureKind = "truncated"
+	// PurposeFailureRateLimit: too many requests or an overloaded model (HTTP 429 or 529).
+	PurposeFailureRateLimit PurposeFailureKind = "rate_limit"
+	// PurposeFailureAuth: the key or its permission was refused (HTTP 401 or 403).
+	PurposeFailureAuth PurposeFailureKind = "auth"
+	// PurposeFailureUpstream: another 5xx, or the connection failed before the answer ended.
+	PurposeFailureUpstream PurposeFailureKind = "upstream"
+	// PurposeFailureOther: any other error, such as a rejected request or a missing model.
+	PurposeFailureOther PurposeFailureKind = "other"
+)
+
+// Valid reports whether k is a supported failure kind.
+func (k PurposeFailureKind) Valid() bool {
+	switch k {
+	case PurposeFailureTimeout, PurposeFailureTruncated, PurposeFailureRateLimit, PurposeFailureAuth,
+		PurposeFailureUpstream, PurposeFailureOther:
+		return true
+	default:
+		return false
+	}
+}
+
 // PurposeFallbackBinding names one explicitly configured direct-API fallback provider/model for a background purpose.
 type PurposeFallbackBinding struct {
 	Provider string `json:"provider"`
@@ -43,9 +73,11 @@ type PurposeModelHealth struct {
 	FallbackRoutes int64               `json:"fallback_routes,omitempty"`
 	ActiveFallback string              `json:"active_fallback,omitempty"`
 	LastFailure    string              `json:"last_failure,omitempty"`
-	OpenedAt       time.Time           `json:"opened_at,omitzero"`
-	OpenUntil      time.Time           `json:"open_until,omitzero"`
-	RecoveredAt    time.Time           `json:"recovered_at,omitzero"`
+	// LastFailureKind is what LastFailure ran into; empty with no failure and from a hub before #20353.
+	LastFailureKind PurposeFailureKind `json:"last_failure_kind,omitempty"`
+	OpenedAt        time.Time          `json:"opened_at,omitzero"`
+	OpenUntil       time.Time          `json:"open_until,omitzero"`
+	RecoveredAt     time.Time          `json:"recovered_at,omitzero"`
 }
 
 // PurposeHealthAlert is a deduplicated operational alert emitted when a background purpose trips or stays degraded.

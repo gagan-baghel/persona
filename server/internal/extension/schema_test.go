@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 func TestSchemaStep(t *testing.T) {
@@ -445,5 +447,131 @@ func TestSchemaSectionDoesNotConstrainSavedValues(t *testing.T) {
 	if got := reloaded.Get("example-notes"); got == nil || got.Problem != "" ||
 		got.Schema.Fields[0].Section != SectionConnection || !sameJSON(got.Record.Config, json.RawMessage(config)) {
 		t.Fatalf("section schema or config did not survive reload: %+v", got)
+	}
+}
+
+func TestSchemaEffectiveHandlesNullAndObjectDefaults(t *testing.T) {
+	s, err := ParseSchema(json.RawMessage(formSchema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawNullProxy := json.RawMessage(`{"url":"https://e.com","proxy":null}`)
+	if err := s.Check(rawNullProxy); err != nil {
+		t.Fatalf("Check(%s): %v", rawNullProxy, err)
+	}
+	callEffective := func(t *testing.T, schema *Schema, raw json.RawMessage) (out json.RawMessage) {
+		t.Helper()
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("Effective(%s) panicked: %v", raw, r)
+			}
+		}()
+		return schema.Effective(raw)
+	}
+
+	t.Run("null nested object", func(t *testing.T) {
+		out := callEffective(t, s, rawNullProxy)
+		var got map[string]any
+		if err := json.Unmarshal(out, &got); err != nil {
+			t.Fatal(err)
+		}
+		proxy, ok := got["proxy"].(map[string]any)
+		if !ok || proxy["port"] != float64(8080) || got["mode"] != "safe" || got["count"] != float64(3) {
+			t.Fatalf("Effective(%s) = %s", rawNullProxy, out)
+		}
+	})
+
+	t.Run("null root", func(t *testing.T) {
+		out := callEffective(t, s, json.RawMessage(`null`))
+		var got map[string]any
+		if err := json.Unmarshal(out, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["mode"] != "safe" || got["count"] != float64(3) {
+			t.Fatalf("Effective(null) = %s", out)
+		}
+	})
+
+	t.Run("object default", func(t *testing.T) {
+		objSchema, err := ParseSchema(json.RawMessage(`{"type":"object","properties":{
+			"proxy":{"type":"object","default":{"host":"p.example.com"},"properties":{
+				"host":{"type":"string"},
+				"port":{"type":"integer","default":8080}
+			}}
+		}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, in := range []string{`{}`, `{"proxy":null}`} {
+			out := callEffective(t, objSchema, json.RawMessage(in))
+			var got map[string]any
+			if err := json.Unmarshal(out, &got); err != nil {
+				t.Fatal(err)
+			}
+			proxy, ok := got["proxy"].(map[string]any)
+			if !ok || proxy["host"] != "p.example.com" || proxy["port"] != float64(8080) {
+				t.Fatalf("Effective(%s) = %s", in, out)
+			}
+		}
+	})
+}
+
+func TestSchemaRejectsNullElementsAndNullDefaultsOrEnums(t *testing.T) {
+	s, err := ParseSchema(json.RawMessage(`{"type":"object","properties":{"names":{"type":"array","items":{"type":"string"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		`{"names":[null]}`,
+		`{"names":["a",null]}`,
+	} {
+		err := s.Check(json.RawMessage(bad))
+		var fe *FieldError
+		if !errors.As(err, &fe) || fe.Path != "names" {
+			t.Errorf("Check(%s) = %v, want FieldError at names", bad, err)
+		}
+	}
+	for _, badSchema := range []string{
+		`{"type":"object","properties":{"a":{"type":"string","default":null}}}`,
+		`{"type":"object","properties":{"a":{"type":"integer","default":null}}}`,
+		`{"type":"object","properties":{"a":{"type":"number","default":null}}}`,
+		`{"type":"object","properties":{"a":{"type":"boolean","default":null}}}`,
+		`{"type":"object","properties":{"a":{"type":"array","items":{"type":"string"},"default":null}}}`,
+		`{"type":"object","properties":{"a":{"type":"string","enum":[null]}}}`,
+		`{"type":"object","properties":{"a":{"type":"integer","enum":[null]}}}`,
+	} {
+		if _, err := ParseSchema(json.RawMessage(badSchema)); err == nil {
+			t.Errorf("ParseSchema(%s) accepted null", badSchema)
+		}
+	}
+}
+
+func TestSchemaDeduplicatesEscapedUniqueItemsAndEntryIDs(t *testing.T) {
+	s, err := ParseSchema(json.RawMessage(formSchema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.Check(json.RawMessage(`{"url":"https://e.com","tags":["a","\u0061"]}`))
+	var fe *FieldError
+	if !errors.As(err, &fe) || fe.Path != "tags" {
+		t.Fatalf("Check escaped duplicate tag = %v, want FieldError at tags", err)
+	}
+
+	entrySchema, err := ParseSchema(json.RawMessage(`{"type":"object","properties":{
+		"accounts":{
+			"type":"array",
+			"maxItems":4,
+			"x-secret":{"name":"token","title":"Token"},
+			"items":{"type":"object","properties":{"name":{"type":"string"}}}
+		}
+	}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = entrySchema.Check(json.RawMessage(`{"accounts":[{"_id":"acct_1","name":"one"},{"_id":"\u0061cct_1","name":"two"}]}`))
+	var dupFE *FieldError
+	var msg *i18n.Message
+	if !errors.As(err, &dupFE) || dupFE.Path != "accounts[1]._id" || !errors.As(dupFE.cause, &msg) || msg.Key != "extension-status.schema_entry_id_duplicate" {
+		t.Fatalf("Check escaped duplicate entry _id = %v, want schema_entry_id_duplicate at accounts[1]._id", err)
 	}
 }

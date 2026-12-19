@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 import type { PathStat } from "../../lib/path-presence";
 import type { AttachedFile } from "../../lib/turns";
 import type { DocumentCardsProps, FileCardsProps, ReplyFilesProps } from "./FileCards";
+import { ImageViewer } from "./LazyImageViewer";
 
 const mocks = vi.hoisted(() => ({
   fileThumbURL: vi.fn(),
@@ -61,6 +62,13 @@ const mount = async (node: React.ReactNode) => {
   await act(async () => root.render(node));
 };
 
+/** Two or more files other than pictures fold into one row under the answer (#25541): open it to reach their cards. */
+const unfold = () => {
+  const fold = host.querySelector<HTMLButtonElement>('[data-testid="reply-files-fold"]');
+  if (!fold) throw new Error("no fold row");
+  act(() => fold.click());
+};
+
 const button = (title: string) => {
   const found = [...host.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.title === title);
   if (!found) throw new Error(`button not found: ${title}`);
@@ -110,6 +118,7 @@ describe("controlled file cards", () => {
 
     expect(mocks.usePathLinks).not.toHaveBeenCalled();
     expect(resolvePathStat).not.toHaveBeenCalled();
+    unfold();
     expect(host.querySelector<HTMLImageElement>('[data-testid="document-card"] img')?.getAttribute("src")).toBe("thumb:/w/report.docx:128");
     expect(host.querySelector("video")?.getAttribute("src")).toBe("download:/w/video.mp4:inline");
     expect(mocks.fileThumbURL).not.toHaveBeenCalled();
@@ -144,6 +153,7 @@ describe("controlled file cards", () => {
 
     expect(mocks.usePathLinks).not.toHaveBeenCalled();
     expect(resolvePathStat.mock.calls.map(([path]) => path)).toEqual(["/w/report.docx", "/w/video.mp4", "/w/gone.pdf"]);
+    unfold();
     expect(host.textContent).toContain("video.mp4");
     expect(host.textContent).not.toContain("gone.pdf");
     expect(host.querySelector<HTMLImageElement>('[data-testid="document-card"] img')?.getAttribute("src")).toBe("thumb:/w/report.docx:128");
@@ -161,6 +171,28 @@ describe("controlled file cards", () => {
     await mount(<FileCards files={[{ kind: "file", path: "/w/log.txt", name: "log.txt" }]} mid="m1" cwd="/panel" />);
     act(() => button("/w/log.txt").click());
     expect(mocks.openPanel).toHaveBeenCalledWith({ kind: "file", mid: "m1", path: "/w/log.txt", cwd: "/panel" });
+  });
+
+  it("previews an image card before handing it to the controlled file opener", async () => {
+    const file: AttachedFile = { kind: "file", path: "/w/preview.AVIF", name: "preview.AVIF" };
+    vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} })));
+    try {
+      await ImageViewer.preload();
+      await mount(<FileCards files={[file]} mid="m1" cwd="/w" onOpenFile={onOpenFile} resolveDownloadURL={resolveDownloadURL} />);
+      await act(async () => button(file.path).click());
+      const viewer = document.querySelector('[role="dialog"]')!;
+      expect(viewer.getAttribute("aria-label")).toBe(file.name);
+      expect(viewer.querySelector("img")?.getAttribute("src")).toBe("download:/w/preview.AVIF:inline");
+      expect(onOpenFile).not.toHaveBeenCalled();
+
+      const openInFiles = [...viewer.querySelectorAll("button")].find((b) => b.textContent === t("chat-turnimages.open_in_files"))!;
+      await act(async () => openInFiles.click());
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(onOpenFile).toHaveBeenCalledExactlyOnceWith(file);
+      expect(mocks.openPanel).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("retries a document thumbnail after its manager, cwd or resolver changes", async () => {
@@ -323,6 +355,7 @@ describe("ReplyFiles with controlled path stats and explicit files", () => {
     });
 
     expect(mocks.usePathLinks).not.toHaveBeenCalled();
+    unfold();
     expect(host.querySelectorAll('[data-testid="document-card"]')).toHaveLength(1);
     expect(host.querySelector<HTMLImageElement>('[data-testid="document-card"] img')?.getAttribute("src")).toBe(
       "thumb:/workspace/report.docx:128",
@@ -355,6 +388,9 @@ describe("ReplyFiles with controlled path stats and explicit files", () => {
     });
 
     expect(mocks.usePathLinks).not.toHaveBeenCalled();
+    // the fold counts what it opens: the plain file and the six document cards drawn
+    expect(host.querySelector('[data-testid="reply-files-fold"]')?.textContent).toBe(t("chat-attachedphotos.files_count", { count: 7 }));
+    unfold();
     expect(host.querySelectorAll('[data-testid="document-card"]')).toHaveLength(6);
     expect(host.querySelector('button[title="/workspace/notes.txt"]')).not.toBeNull();
     expect(mocks.fileThumbURL).not.toHaveBeenCalled();
@@ -423,6 +459,7 @@ describe("FileCards default compatibility", () => {
     });
 
     expect(mocks.usePathLinks).not.toHaveBeenCalled();
+    unfold();
 
     const video = host.querySelector("video")!;
     const audio = host.querySelector("audio")!;
@@ -495,6 +532,7 @@ describe("FileCards default compatibility", () => {
     });
 
     expect(mocks.usePathLinks).toHaveBeenCalledWith("example-machine", "/workspace", ["/workspace/spec.pdf", "/workspace/run.csv"]);
+    unfold();
     expect(host.querySelector<HTMLImageElement>('[data-testid="document-card"] img')?.getAttribute("src")).toBe(
       "default-thumb:example-machine:/workspace/spec.pdf:/workspace:128",
     );
@@ -505,5 +543,93 @@ describe("FileCards default compatibility", () => {
       path: "/workspace/run.csv",
       cwd: "/workspace",
     });
+  });
+});
+
+describe("a reply's pictures and its other files (#25541)", () => {
+  const picture = (name: string): AttachedFile => ({ kind: "image", path: `/w/${name}`, name, size: 1000 });
+  const tiles = () => [...host.querySelectorAll<HTMLElement>("[data-attachment-id]")];
+  const fold = () => host.querySelector<HTMLButtonElement>('[data-testid="reply-files-fold"]');
+
+  it("draws pictures as the composer's tiles and opens the viewer on all of them at the one clicked", async () => {
+    const files = [picture("home.png"), picture("settings.png"), picture("chart.png")];
+    vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} })));
+    try {
+      await ImageViewer.preload();
+      await mount(<ReplyFiles text="" mid="m1" cwd="/w" files={files} onOpenFile={onOpenFile} resolveThumbURL={resolveThumbURL} resolveDownloadURL={resolveDownloadURL} />);
+      expect(tiles().map((tile) => tile.dataset.attachmentId)).toEqual(files.map((f) => f.path));
+      expect(tiles().map((tile) => tile.querySelector("img")?.getAttribute("src"))).toEqual(files.map((f) => `thumb:${f.path}:256`));
+      expect(fold()).toBeNull();
+      expect(host.querySelector('button[title="/w/home.png"]')).toBeNull(); // no card for a picture that has its tile
+
+      const second = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-attachedphotos.picture_open", { name: "settings.png" })}"]`)!;
+      await act(async () => second.click());
+      const viewer = document.querySelector('[role="dialog"]')!;
+      // the clicked picture, the second of the reply's three
+      expect(viewer.getAttribute("aria-label")).toContain("settings.png");
+      expect(viewer.getAttribute("aria-label")).toContain("2 / 3");
+      expect(viewer.querySelector("img")?.getAttribute("src")).toBe("download:/w/settings.png:inline");
+
+      const openInFiles = [...viewer.querySelectorAll("button")].find((b) => b.textContent === t("chat-turnimages.open_in_files"))!;
+      await act(async () => openInFiles.click());
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(onOpenFile).toHaveBeenCalledExactlyOnceWith(files[1]);
+      expect(mocks.fileThumbURL).not.toHaveBeenCalled();
+      expect(mocks.fileDownloadURL).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("asks the machine for the thumbnails with the default resources", async () => {
+    await mount(<ReplyFiles text="" mid="m1" cwd="/w" files={[picture("home.png")]} />);
+    expect(tiles()[0]?.querySelector("img")?.getAttribute("src")).toBe("default-thumb:m1:/w/home.png:/w:256");
+  });
+
+  it("shows one other file as its card, and folds two or more into one row that opens them in place", async () => {
+    const csv: AttachedFile = { kind: "file", path: "/w/run.csv", name: "run.csv", size: 64 };
+    const pdf: AttachedFile = { kind: "file", path: "/w/report.pdf", name: "report.pdf", size: 4096 };
+    await mount(<ReplyFiles text="" mid="m1" cwd="/w" files={[picture("chart.png"), csv]} onOpenFile={onOpenFile} resolveThumbURL={resolveThumbURL} />);
+    expect(tiles()).toHaveLength(1);
+    expect(fold()).toBeNull();
+    expect(host.querySelector('button[title="/w/run.csv"]')).not.toBeNull();
+
+    await mount(<ReplyFiles text="" mid="m1" cwd="/w" files={[picture("chart.png"), csv, pdf]} onOpenFile={onOpenFile} resolveThumbURL={resolveThumbURL} />);
+    expect(tiles()).toHaveLength(1);
+    expect(fold()?.textContent).toBe(t("chat-attachedphotos.files_count", { count: 2 }));
+    expect(fold()?.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector('button[title="/w/run.csv"]')).toBeNull();
+    expect(host.querySelector('[data-testid="document-card"]')).toBeNull();
+
+    act(() => fold()!.click());
+    expect(fold()?.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector('button[title="/w/run.csv"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="document-card"]')).not.toBeNull();
+    act(() => button("/w/run.csv").click());
+    expect(onOpenFile).toHaveBeenCalledExactlyOnceWith(csv);
+
+    act(() => fold()!.click());
+    expect(fold()?.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps a lone video playing in place beside the pictures", async () => {
+    const video: AttachedFile = { kind: "video", path: "/w/demo.mp4", name: "demo.mp4", size: 4096 };
+    await mount(<ReplyFiles text="" mid="m1" cwd="/w" files={[picture("chart.png"), video]} resolveThumbURL={resolveThumbURL} resolveDownloadURL={resolveDownloadURL} />);
+    expect(fold()).toBeNull();
+    expect(host.querySelector("video")?.getAttribute("src")).toBe("download:/w/demo.mp4:inline");
+  });
+
+  it("turns a picture whose thumbnail does not load into a card among the other files", async () => {
+    const csv: AttachedFile = { kind: "file", path: "/w/run.csv", name: "run.csv", size: 64 };
+    await mount(<ReplyFiles text="" mid="m1" cwd="/w" files={[picture("home.png"), picture("broken.png"), csv]} onOpenFile={onOpenFile} resolveThumbURL={resolveThumbURL} />);
+    expect(tiles()).toHaveLength(2);
+    expect(fold()).toBeNull();
+
+    act(() => tiles()[1].querySelector("img")!.dispatchEvent(new Event("error")));
+    expect(tiles().map((tile) => tile.dataset.attachmentId)).toEqual(["/w/home.png"]);
+    expect(fold()?.textContent).toBe(t("chat-attachedphotos.files_count", { count: 2 }));
+    act(() => fold()!.click());
+    expect(host.querySelector('button[title="/w/broken.png"]')).not.toBeNull();
+    expect(host.querySelector('button[title="/w/run.csv"]')).not.toBeNull();
   });
 });

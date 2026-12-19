@@ -132,7 +132,7 @@ struct CloseoutCard: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if hasDetails {
-                ThemedIcon(open ? Theme.Icon.collapse : Theme.Icon.expand)
+                DisclosureChevron(open: open)
                     .font(Theme.Font.labelStrong)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)

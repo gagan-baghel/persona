@@ -39,9 +39,12 @@ Code that moves between packages takes its lines along: `python3 scripts/test/na
 runs TestDomainLayers with DOMAIN_LAYERS_MOVES, which reads git's renames of .go files under server/ since the merge
 base with --base and rewrites the three domain lists along them (domainrules.Carried): undeclared.txt names the
 packages a frozen one's files moved to, legacy_edges.txt the frozen imports under their new names, and baseline.txt's
-counts of the packages files moved between become their counts now, as long as their total has not risen. It adds no
-room: a rise keeps its lines and the test fails on it. With CI_BASE_SHA, which check-fast's diff mode sets,
-TestDomainLayers then checks that each line it lacks at the merge base is one a move carried.
+counts of the packages files moved between become their counts now, as long as their total has not risen beyond what
+the moves carried: the records they exported (struct types with an unexported name or no exported field that moved
+into another of those packages) less the records they unexported, which the run prints. It adds no other room: a
+total that rose beyond that, by a new record, keeps the lines and the test fails on it, naming the record. With CI_BASE_SHA, which
+check-fast's diff mode sets, TestDomainLayers then checks that each line it lacks at the merge base is one a move
+carried.
 
 Both domain lists read the open PRs' trees, BATCH PRs at a time, so the temporary directory holds a few PRs'
 directories, not every one. Once a domain list is on --base, a run leaves it out unless `--only` names it: it takes
@@ -709,6 +712,10 @@ def on_base(base, path):
                           capture_output=True).returncode == 0
 
 
+# What TestDomainLayers' notice of the records a move exported says (domainrules.exportNotices); `moves` prints it.
+CARRIED_EXPORTS = "records the moves exported are carried"
+
+
 def carry_moves(base, log=sys.stderr):
     """`moves`: the domain lists rewritten along the packages moved since the merge base of HEAD with base
     (TestDomainLayers with DOMAIN_LAYERS_MOVES and CI_BASE_SHA), the lines it changed and a verdict. 0 when
@@ -732,10 +739,14 @@ def carry_moves(base, log=sys.stderr):
             print("%s: -%s" % (p, line), file=log)
         for line in added:
             print("%s: +%s" % (p, line), file=log)
+    output = (result.stdout + result.stderr).splitlines()
+    for line in output:
+        if "notice: " in line and CARRIED_EXPORTS in line:
+            print("carried: " + line.split("notice: ", 1)[1].strip(), file=log)
     if result.returncode != 0:
-        failures = [l.strip() for l in (result.stdout + result.stderr).splitlines() if "domain_test.go" in l
+        failures = [l.strip() for l in output if "domain_test.go" in l
                     and "notice:" not in l and "domain layers:" not in l and "carried " not in l]
-        print("\n".join(failures[-20:] or (result.stdout + result.stderr).splitlines()[-20:]), file=log)
+        print("\n".join(failures[-20:] or output[-20:]), file=log)
         print("moves: VERDICT failing: %d list line(s) changed, and TestDomainLayers still fails on what no move "
               "carries (above)" % changed, file=log)
         return 1
@@ -747,7 +758,8 @@ def carry_moves(base, log=sys.stderr):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    moves = sub.add_parser("moves", help="carry the domain lists' lines along the packages moved since --base")
+    moves = sub.add_parser("moves", help="carry the domain lists' lines along the packages moved since --base (the "
+                           "records a move exported, less those it unexported, included; a new record is not carried)")
     moves.add_argument("--base", default="origin/main", help="the moves are read since HEAD's merge base with it "
                        "(default origin/main)")
     cmd = sub.add_parser("pending", help="the names open PRs add to the server's central lists")

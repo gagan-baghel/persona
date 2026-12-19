@@ -153,7 +153,7 @@ type fakeHub struct {
 	infoTag      string
 	infoTagFails bool
 	infoTagAsked []modelCall
-	// captureSort answers sorting a quick capture (capture_sort.go): it fails when empty.
+	// captureSort answers sorting a quick capture (assistant/captures/capture_sort.go): it fails when empty.
 	captureSort      string
 	captureSortAsked []modelCall
 	// The Progress row's paraphrase of a report (report_line.go): its answer (none: an error), and what was asked.
@@ -991,7 +991,7 @@ func testLogf(t testing.TB) func(string, ...any) {
 	}
 }
 
-// ---- the hub's knowledge base, interaction queue and inbox, as the tools on them call them (tools_apps.go) ----
+// ---- the hub's knowledge base, interaction queue and inbox, as the tools on them call them (kbtools, tools_apps.go) ----
 
 // appAnswer is a test's answer to an app method's params. It runs under the fake's lock.
 type appAnswer func(params json.RawMessage) (any, error)

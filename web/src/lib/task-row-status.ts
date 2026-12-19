@@ -10,11 +10,11 @@ import type { AgentState, Session } from "./types";
 
 /** What the Agent of a task row is doing, as its status column names it. */
 export type AgentRowKey = "working" | "waiting" | "needs_you" | "unread" | "idle" | "stopped" | "interrupted"
-  | "usage_limit" | "failed" | "starting" | "not_started";
+  | "usage_limit" | "failed" | "starting" | "not_started" | "queued";
 
 const MARK: Record<AgentRowKey, AgentState> = {
   working: "working", needs_you: "needs_you", unread: "unread", idle: "idle", waiting: "idle", interrupted: "idle",
-  usage_limit: "idle", stopped: "offline", failed: "offline", starting: "working", not_started: "offline", // as #7594 draws them
+  usage_limit: "idle", stopped: "offline", failed: "offline", starting: "working", not_started: "offline", queued: "idle",
 };
 
 /** The Agent's own state for a task row: live background work first, then the task's status where it is the Agent's
@@ -23,6 +23,7 @@ const MARK: Record<AgentRowKey, AgentState> = {
  *  there and quiet. `todo` false: no to-do yet (a plan card), so nothing has started; `starting`: its start is in flight
  *  (startInFlight), so a to-do nobody dispatched reads Not started (#7594). */
 export function agentRowKey(o: { live: boolean; status: string; lead?: Session; todo: boolean; starting: boolean }): AgentRowKey {
+  if (o.status === "queued") return "queued";
   if (o.live) return "working";
   switch (o.status) {
     case "needs_you": case "working": case "unread": case "waiting": case "interrupted": case "usage_limit": case "failed":
@@ -47,7 +48,7 @@ export function agentRowMark(key: AgentRowKey): AgentState {
  *  waitReason, #11090; none reads as Paused, nothing needed from you). */
 export function agentRowLabel(key: AgentRowKey, wait?: WaitReason): string {
   switch (key) {
-    case "working": case "needs_you": case "unread": case "interrupted": case "failed":
+    case "working": case "needs_you": case "unread": case "interrupted": case "failed": case "queued":
       return stateName(key);
     case "waiting": return waitName(wait ?? "unknown");
     case "usage_limit": return t("lib-usage-limit.short");
@@ -58,10 +59,10 @@ export function agentRowLabel(key: AgentRowKey, wait?: WaitReason): string {
   }
 }
 
-/** The colour of the status column's words: Needs you and a wait on the owner (Waiting on you, #11090) attention, a
- *  usage limit orange, a cut or failed one red. */
+/** The colour of the status column's words: Needs you and a wait on the owner (Waiting on you, #11090) use Needs-you blue,
+ *  a usage limit orange, a cut or failed one red. */
 export function agentRowTone(key: AgentRowKey, wait?: WaitReason): string {
-  if (key === "needs_you" || (key === "waiting" && wait === "owner")) return "text-attention";
+  if (key === "needs_you" || (key === "waiting" && wait === "owner")) return "text-status-needs-ink";
   if (key === "usage_limit") return "text-orange";
   if (key === "interrupted" || key === "failed") return "text-red";
   return "text-ink-2";

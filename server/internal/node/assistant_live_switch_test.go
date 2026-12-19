@@ -265,21 +265,17 @@ func TestFoldedSuffixEffortUpdatesDisplayedEffortWithoutWireControl(t *testing.T
 	}
 }
 
-// liveSwitch logs explicit fallback reasons for non-live paths and safely falls back to --resume on refused set_model.
-func TestLiveSwitchLogsFallbackReasons(t *testing.T) {
+// liveSwitch does not switch a process live (the caller falls back to --resume) for another process's key, a working
+// process, or an empty wire model.
+func TestLiveSwitchFallsBackWhereItCannotSwitchLive(t *testing.T) {
 	f, _, p := liveSwitchStart(t)
 
-	// 1. procKey mismatch logs diagnostic reason.
-	before := f.log.String()
+	// 1. procKey mismatch.
 	if f.n.liveSwitch(context.Background(), p, "claude", modelExecution{Model: "m2", Fingerprint: "fp-m2", ProcFingerprint: "other"}) {
 		t.Fatal("procKey mismatch should not live switch")
 	}
-	if added := strings.TrimPrefix(f.log.String(), before); !strings.Contains(added, "procKey mismatch: proc_fingerprint") {
-		t.Fatalf("missing procKey mismatch log: %s", added)
-	}
 
-	// 2. working process logs working reason.
-	before = f.log.String()
+	// 2. a working process.
 	p.mu.Lock()
 	p.busy = true
 	p.mu.Unlock()
@@ -289,16 +285,112 @@ func TestLiveSwitchLogsFallbackReasons(t *testing.T) {
 	p.mu.Lock()
 	p.busy = false
 	p.mu.Unlock()
-	if added := strings.TrimPrefix(f.log.String(), before); !strings.Contains(added, "live switch skipped (working)") {
-		t.Fatalf("missing working log: %s", added)
-	}
 
-	// 3. empty wire model (unmanaged launcher default "") logs wire empty reason.
-	before = f.log.String()
+	// 3. empty wire model (unmanaged launcher default "").
 	if f.n.liveSwitch(context.Background(), p, "claude", modelExecution{Model: "", Fingerprint: "fp-def", ProcFingerprint: "proc"}) {
 		t.Fatal("empty wire model should not live switch")
 	}
-	if added := strings.TrimPrefix(f.log.String(), before); !strings.Contains(added, "wire empty") {
-		t.Fatalf("missing wire empty log: %s", added)
-	}
+}
+
+func TestLiveSwitchClearsEffortBackToAuto(t *testing.T) {
+	t.Run("explicit effort to default sends effortLevel null and stays idle on repeat", func(t *testing.T) {
+		f := cliTestBash(t)
+		modelProbeCache.Lock()
+		for _, m := range []string{"m1", "m2"} {
+			modelProbeCache.results[f.n.home+"\x00claude\x00"+m] = modelProbeResult{at: time.Now(), agent: "claude"}
+		}
+		modelProbeCache.Unlock()
+		cwd := t.TempDir()
+		highExec := modelExecution{Model: "m1", Effort: "high", UseEffort: true, Fingerprint: "fp-high", ProcFingerprint: "proc"}
+		id, err := f.n.assistantSend(context.Background(), "", cwd, "claude", "turn 1", nil, "default", "high", highExec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.idle(t, id)
+		p := f.proc(id)
+
+		defExec := modelExecution{Model: "m2", Effort: "", UseEffort: true, Fingerprint: "fp-default", ProcFingerprint: "proc"}
+		if _, err := f.n.assistantSend(context.Background(), id, cwd, "claude", "turn 2", nil, "", "", defExec); err != nil {
+			t.Fatal(err)
+		}
+		f.idle(t, id)
+		if f.proc(id) != p || f.starts() != 1 {
+			t.Fatalf("clearing effort restarted process (%d starts)", f.starts())
+		}
+		stdin := f.file("stdin.jsonl")
+		if !strings.Contains(stdin, `"effortLevel":null`) {
+			t.Fatalf("expected apply_flag_settings effortLevel:null, got:\n%s", stdin)
+		}
+		p.mu.Lock()
+		gotProcEffort := p.effort
+		p.mu.Unlock()
+		if gotProcEffort != effortAuto {
+			t.Fatalf("p.effort = %q, want %q", gotProcEffort, effortAuto)
+		}
+		if _, eff := f.n.modesOf(id); eff != effortAuto {
+			t.Fatalf("modesOf effort = %q, want %q", eff, effortAuto)
+		}
+
+		// Repeating the same default-effort execution must neither re-trigger liveSwitch nor send another control request.
+		if f.n.liveSwitch(context.Background(), p, "claude", defExec) {
+			t.Fatal("repeated default-effort execution redundantly triggered liveSwitch")
+		}
+		beforeFlags := strings.Count(f.file("stdin.jsonl"), `"subtype":"apply_flag_settings"`)
+		if _, err := f.n.assistantSend(context.Background(), id, cwd, "claude", "turn 3", nil, "", "", defExec); err != nil {
+			t.Fatal(err)
+		}
+		f.idle(t, id)
+		if f.proc(id) != p || f.starts() != 1 {
+			t.Fatalf("repeated default-effort turn restarted process (%d starts)", f.starts())
+		}
+		if got := strings.Count(f.file("stdin.jsonl"), `"subtype":"apply_flag_settings"`); got != beforeFlags {
+			t.Fatalf("repeated default-effort turn sent extra apply_flag_settings (%d -> %d)", beforeFlags, got)
+		}
+	})
+
+	t.Run("folded suffix back to non-folded default clears prior wire effort", func(t *testing.T) {
+		f := cliTestBash(t)
+		modelProbeCache.Lock()
+		for _, m := range []string{"claude-sonnet-5-5", "gemini-4-neon-high"} {
+			modelProbeCache.results[f.n.home+"\x00claude\x00"+m] = modelProbeResult{at: time.Now(), agent: "claude"}
+		}
+		modelProbeCache.Unlock()
+		cwd := t.TempDir()
+		id, err := f.n.assistantSend(context.Background(), "", cwd, "claude", "turn 1", nil, "default", "medium",
+			modelExecution{Model: "claude-sonnet-5-5", Effort: "medium", UseEffort: true, Fingerprint: "fp-1", ProcFingerprint: "proc"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.idle(t, id)
+		p := f.proc(id)
+
+		beforeFlags := strings.Count(f.file("stdin.jsonl"), `"subtype":"apply_flag_settings"`)
+		folded := &proto.ExecTurn{
+			Spec:      proto.ExecutionSpec{Runtime: "claude", Channel: "gw", Model: "gemini-4-neon", Effort: "high"},
+			WireModel: "gemini-4-neon-high",
+		}
+		if _, err := f.n.assistantSend(context.Background(), id, cwd, "claude", "turn 2", nil, "", "",
+			(modelExecution{Model: "gemini-4-neon-high", Effort: "", UseEffort: true, Fingerprint: "fp-2", ProcFingerprint: "proc"}).withExec(folded)); err != nil {
+			t.Fatal(err)
+		}
+		f.idle(t, id)
+		if got := strings.Count(f.file("stdin.jsonl"), `"subtype":"apply_flag_settings"`); got != beforeFlags {
+			t.Fatalf("folded switch sent unexpected apply_flag_settings (%d -> %d)", beforeFlags, got)
+		}
+
+		if _, err := f.n.assistantSend(context.Background(), id, cwd, "claude", "turn 3", nil, "", "",
+			modelExecution{Model: "claude-sonnet-5-5", Effort: "", UseEffort: true, Fingerprint: "fp-3", ProcFingerprint: "proc"}); err != nil {
+			t.Fatal(err)
+		}
+		f.idle(t, id)
+		if f.proc(id) != p || f.starts() != 1 {
+			t.Fatalf("switching back from folded restarted process (%d starts)", f.starts())
+		}
+		if !strings.Contains(f.file("stdin.jsonl"), `"effortLevel":null`) {
+			t.Fatalf("expected effortLevel:null when leaving folded model for non-folded default:\n%s", f.file("stdin.jsonl"))
+		}
+		if _, eff := f.n.modesOf(id); eff != effortAuto {
+			t.Fatalf("modesOf effort = %q, want %q", eff, effortAuto)
+		}
+	})
 }

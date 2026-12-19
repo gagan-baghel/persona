@@ -76,6 +76,22 @@ func TestNodeHasReadsOldFlagsForNodesFromBeforeTheHandshake(t *testing.T) {
 	if nodeHas(info, nodeproto.ModelConfiguration) {
 		t.Fatal("model_configuration was not announced")
 	}
+	// The home space came after the handshake: a node from before it has none, an announcing one only when it says so.
+	if nodeHas(proto.NodeInfo{Version: "b1"}, nodeproto.PaneHomeSpace) || nodeHas(info, nodeproto.PaneHomeSpace) {
+		t.Fatal("a node that never announced pane_home_space was taken to keep a home space")
+	}
+	info.Capabilities = append(info.Capabilities, nodeproto.PaneHomeSpace)
+	if !nodeHas(info, nodeproto.PaneHomeSpace) {
+		t.Fatal("an announced pane_home_space was not read")
+	}
+	// Tone card text came after the handshake: a node from before it would drop style_instructions unread.
+	if nodeHas(proto.NodeInfo{Version: "b1"}, nodeproto.AssistantStyleInstructions) || nodeHas(info, nodeproto.AssistantStyleInstructions) {
+		t.Fatal("a node that never announced assistant_style_instructions was taken to apply tone card text")
+	}
+	info.Capabilities = append(info.Capabilities, nodeproto.AssistantStyleInstructions)
+	if !nodeHas(info, nodeproto.AssistantStyleInstructions) {
+		t.Fatal("an announced assistant_style_instructions was not read")
+	}
 }
 
 // A node of another build that speaks the protocol is driven: its call goes through (and is refused for want of the
@@ -298,6 +314,52 @@ func TestMachineCallGatesAssistantConfigDir(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestMachineSnapshotClearRequiresLivePeer(t *testing.T) {
+	d := newTestDevices(t)
+	m := newMachine(d, MachineConfig{ID: "target", Kind: "local"})
+	m.online, m.peer, m.info = true, newTestPeer(t), current("new")
+	if clear := m.snapshot().SessionClear; clear != proto.SessionClearSupportSupported {
+		t.Fatalf("connected node that announces clear: got %q, want supported", clear)
+	}
+	m.peer = nil // planned reconnect keeps the machine displayed online
+	snapshot := m.snapshot()
+	if !snapshot.Online || snapshot.SessionClear != proto.SessionClearSupportUnsupported {
+		t.Fatalf("reconnecting node must report unsupported, got %+v", snapshot)
+	}
+}
+
+func TestMachineCallClearRequiresAnnouncementAndNamesTarget(t *testing.T) {
+	d := newTestDevices(t)
+	m := newMachine(d, MachineConfig{ID: "target", Name: "Target computer", Kind: "ssh"})
+	old := current("0.9.1")
+	old.Capabilities = slices.DeleteFunc(slices.Clone(old.Capabilities), func(cap string) bool { return cap == nodeproto.SessionClear })
+	incompatible := old
+	incompatible.Capabilities = nil
+	m.peer = newTestPeer(t)
+	for _, info := range []proto.NodeInfo{old, {Version: "pre-handshake"}, incompatible} {
+		m.info = info
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		var re *rpc.Error
+		err := m.call(ctx, nodeproto.MethodSessionClear, nil, nil)
+		cancel()
+		if !errors.As(err, &re) || re.Code != proto.CodeNodeOutdated {
+			t.Fatalf("%s: got %v, want node_outdated", info.Version, err)
+		}
+		var data struct {
+			Reason      string `json:"reason"`
+			MachineName string `json:"machine_name"`
+		}
+		if err := json.Unmarshal(re.Data, &data); err != nil || data.Reason != "session_clear" || data.MachineName != "Target computer" {
+			t.Fatalf("%s: refusal data = %s (decode: %v)", info.Version, re.Data, err)
+		}
+	}
+	m.peer, m.info = nil, old
+	m.firstTried()
+	if err := m.call(t.Context(), nodeproto.MethodSessionClear, nil, nil); !errors.Is(err, errOffline) {
+		t.Fatalf("offline computer with saved node info: got %v, want offline", err)
 	}
 }
 

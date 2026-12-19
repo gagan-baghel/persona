@@ -10,8 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The node discovers MCP tools while assistant.send is still starting its process.
-// Run that callback outside fakeHub's mutex, since MCP calls read the hub too.
+// The node discovers MCP tools while assistant.send is still starting its process. Run that callback outside fakeHub's mutex, since MCP calls read the hub too.
 type startingPrivacyHub struct {
 	Hub
 	onStart func(DeviceCall) error
@@ -29,7 +28,8 @@ func (h *startingPrivacyHub) DeviceCall(ctx context.Context, p DeviceCall) (json
 func assertStartingAssistantTools(t *testing.T, s *Service, machine, session string, allowed bool) {
 	t.Helper()
 	names := privacyTools(t, s, machine, session, true)
-	for _, name := range []string{"kb_search", "lark_chats", "computer_run"} {
+	// Non-S2 assistant-only probes; computer_run is S2 and excluded in the Ordinary scene (#23568).
+	for _, name := range []string{"kb_search", "lark_chats", "agents_list"} {
 		if slices.Contains(names, name) != allowed {
 			t.Fatalf("%s/%s: %s allowed=%v, tools=%v", machine, session, name, allowed, names)
 		}
@@ -63,8 +63,7 @@ func TestAssistantStartAuthorizesRuntimeDiscovery(t *testing.T) {
 				if p.Device != "other" {
 					t.Fatalf("started on %s", p.Device)
 				}
-				// Claude can discover tools without a session ID; Codex initially uses a
-				// temporary process ID. Neither has a persisted origin at this point.
+				// Claude can discover tools without a session ID; Codex initially uses a temporary process ID. Neither has a persisted origin at this point.
 				assertStartingAssistantTools(t, s, "other", "", true)
 				assertStartingAssistantTools(t, s, "other", "proc-starting", true)
 				assertStartingAssistantTools(t, s, "work", "proc-starting", false)
@@ -74,6 +73,7 @@ func TestAssistantStartAuthorizesRuntimeDiscovery(t *testing.T) {
 			var err error
 			if origin == OriginInbox {
 				f.inbox = newFakeInbox()
+				f.inbox.cfg.Agent.Enabled = true
 				it := &InboxItem{ID: "event", Title: "Message", Agent: &InboxAgent{State: AgentRunning, ProcessingTurn: "runtime-discovery"}}
 				s.inbox.items = map[string]*InboxItem{it.ID: it}
 				session.MachineID, session.SessionID, err = s.startInboxAgent(context.Background(),
@@ -84,8 +84,7 @@ func TestAssistantStartAuthorizesRuntimeDiscovery(t *testing.T) {
 			if err != nil || started != 1 || session.MachineID != "other" || session.SessionID == "" {
 				t.Fatalf("start=%+v, callbacks=%d, error=%v", session, started, err)
 			}
-			// The temporary machine grant is gone. Only the manager-recorded session
-			// can call tools. Runtime hosts may rediscover tools without a session ID.
+			// The temporary machine grant is gone. Only the manager-recorded session can call tools. Runtime hosts may rediscover tools without a session ID.
 			assertStartingAssistantTools(t, s, "other", session.SessionID, true)
 			assertAssistantDiscoveryOnly(t, s, "other")
 			assertStartingAssistantTools(t, s, "other", "proc-starting", false)

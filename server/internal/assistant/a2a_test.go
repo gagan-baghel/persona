@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -13,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -21,47 +24,9 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-type a2aTestHub struct {
-	*fakeHub
-	sends   []DeviceCall
-	sendErr error
-	wakes   chan DeviceCall
-}
-
-func (h *a2aTestHub) DeviceCall(ctx context.Context, call DeviceCall) (json.RawMessage, error) {
-	if call.Method == "session.a2a.send" {
-		h.mu.Lock()
-		h.sends = append(h.sends, call)
-		sendErr := h.sendErr
-		h.mu.Unlock()
-		return json.RawMessage(`{}`), sendErr
-	}
-	if call.Method == "session.a2a.wake" && h.wakes != nil {
-		h.wakes <- call
-		var p struct {
-			SessionID string `json:"session_id"`
-		}
-		_ = json.Unmarshal(call.Params, &p)
-		return json.Marshal(map[string]any{"session": proto.Session{SessionID: p.SessionID}})
-	}
-	return h.fakeHub.DeviceCall(ctx, call)
-}
-
-func (h *a2aTestHub) sentCalls() []DeviceCall {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	out := make([]DeviceCall, len(h.sends))
-	copy(out, h.sends)
-	return out
-}
-
 func a2aFixture(t *testing.T) (*Service, *a2aTestHub, *db.DB, assistantwire.A2AConfig, a2aCaller, a2aRef) {
 	t.Helper()
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	f := newFakeHub()
 	h := &a2aTestHub{fakeHub: f}
 	cfg := assistantwire.A2AConfig{Machines: []string{"mac", "box"}, PublicURL: "https://persona.example.com"}
@@ -71,23 +36,6 @@ func a2aFixture(t *testing.T) (*Service, *a2aTestHub, *db.DB, assistantwire.A2AC
 	f.sessions[to.Machine] = []proto.Session{{SessionID: to.Session, Status: proto.StatusIdle, Agent: "pi",
 		SourceKind: "runtime", Capabilities: &proto.SessionCapabilities{Send: true, Read: true}}}
 	return New(Options{Hub: h, Store: func() Store { return database }, Logf: testLogf(t)}), h, database, cfg, a2aSessionCaller(from), to
-}
-
-func a2aProcessOne(t *testing.T, s *Service, st *db.DB, cfg assistantwire.A2AConfig, id string) *a2aTask {
-	t.Helper()
-	ctx := t.Context()
-	task, err := decodeA2A(st.A2AGet(ctx, id))
-	if err != nil || task == nil {
-		t.Fatalf("get task: %v %v", task, err)
-	}
-	if err := s.a2aProcess(ctx, st, cfg, task); err != nil {
-		t.Fatal(err)
-	}
-	task, err = decodeA2A(st.A2AGet(ctx, id))
-	if err != nil || task == nil {
-		t.Fatalf("get processed task: %v %v", task, err)
-	}
-	return task
 }
 
 func TestA2ACrossHarnessTaskAndWakeAfterRestart(t *testing.T) {
@@ -137,20 +85,20 @@ func TestA2ACrossHarnessTaskAndWakeAfterRestart(t *testing.T) {
 	if len(h.sends) != 2 {
 		t.Fatal("a delivered blocker replayed")
 	}
-	tk, err = restarted.a2aMutate(ctx, st, cfg, parent, tk.ID, func(tk *a2aTask) (bool, error) {
-		return a2aContinue(tk, "answer", "Use the integration target.")
-	})
-	if err != nil {
+	args, _ := json.Marshal(map[string]string{"task_id": tk.ID, "message_id": "answer", "text": "Use the integration target."})
+	if _, err := restarted.a2aToolCall(ctx, st, cfg, parent, "a2a_send", args); err != nil {
 		t.Fatal(err)
 	}
 	tk = a2aProcessOne(t, restarted, st, cfg, tk.ID)
-	seq := tk.Events[len(tk.Events)-2].Seq
-	h.setItems(proto.Item{Role: "user", ClientMsgID: a2aDeliveryID(tk.ID, seq)}, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Integration target passed."})
+	setStatus(h.fakeHub, parent.Ref.Machine, parent.Ref.Session, proto.StatusWorking)
+	items := resumeDelegatedTurn(t, restarted, h, st, cfg, tk, proto.IxPermission)
+	h.setItems(append(items, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Integration target passed."})...)
 	setStatus(h.fakeHub, child.Machine, child.Session, proto.StatusDone)
 	tk = a2aProcessOne(t, restarted, st, cfg, tk.ID)
 	if tk.State != a2aComplete || len(tk.wire(nil, true).Artifacts) != 1 {
 		t.Fatalf("outcome: state=%s events=%+v", tk.State, tk.Events)
 	}
+	setStatus(h.fakeHub, parent.Ref.Machine, parent.Ref.Session, proto.StatusDone)
 	tk = a2aProcessOne(t, restarted, st, cfg, tk.ID)
 	if len(h.sends) != 4 || h.sends[3].Device != parent.Ref.Machine || !strings.Contains(string(h.sends[3].Params), "Integration target passed.") {
 		t.Fatalf("parent did not receive final artifact: %+v", h.sends)
@@ -322,10 +270,9 @@ func TestA2ATextOnlyHarnessReturnsQuestionAndContinues(t *testing.T) {
 	if task = a2aProcessOne(t, s, st, cfg, task.ID); task.State != a2aWorking {
 		t.Fatalf("unrelated turn changed the task: %s", task.State)
 	}
-	h.setItems(proto.Item{Role: "user", Text: prompts.RelayMessageText("Check the build.", nil, a2aDeliveryID(task.ID, 1))},
-		proto.Item{Role: "user", Kind: proto.KindToolResult, Text: "The tool output appeared inside the same turn."},
-		proto.Item{Role: "assistant", Kind: proto.KindText, Text: question}, proto.Item{Kind: "turn_duration", ID: "closed-turn"},
-		proto.Item{Role: "user", ClientMsgID: "different-message"})
+	items := resumeDelegatedTurn(t, s, h, st, cfg, task, proto.IxQuestion)
+	h.setItems(append(items, proto.Item{Role: "assistant", Kind: proto.KindText, Text: question}, proto.Item{Kind: "turn_duration", ID: "closed-turn"}, proto.Item{Role: "user", ClientMsgID: "different-message"})...)
+	setStatus(h.fakeHub, child.Machine, child.Session, proto.StatusDone)
 	task = a2aProcessOne(t, s, st, cfg, task.ID)
 	if last := task.Events[len(task.Events)-1]; task.State != a2aInput || last.Text != "Which build target?" || last.Delivery != a2aQueued {
 		t.Fatalf("finished question was not returned: %+v", last)
@@ -521,15 +468,20 @@ func TestA2AIsDefaultForTrustedSessionsAndDispatch(t *testing.T) {
 		t.Fatalf("changed prompt was accepted on retry: %s", resultText(conflict))
 	}
 	cfg := s.a2aConfig(ctx)
-	h.setItems(proto.Item{Role: "user", Text: prompt})
-	task = a2aProcessOne(t, s, st, cfg, task.ID)
-	if task.State != a2aWorking {
-		t.Fatalf("first prompt was not recognized: %+v", task.Events)
-	}
+	h.setItems(
+		proto.Item{Role: "user", Text: prompt},
+		proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Waiting for approval."},
+		proto.Item{Role: "system", Kind: "turn_duration", TurnDuration: &proto.TurnDuration{TurnID: "auth-t1"}},
+	)
 	setStatus(h.fakeHub, task.TargetMachine, task.TargetSession, proto.StatusBlocked)
 	task = a2aProcessOne(t, s, st, cfg, task.ID)
+	task = a2aProcessOne(t, s, st, cfg, task.ID)
 	if task.State != a2aAuth {
-		t.Fatalf("native blocker status: %s", task.State)
+		t.Fatalf("closed waiting turn did not enter auth: %s", task.State)
+	}
+	task.AuthInteractions, task.AuthCardsCaptured = []string{"ix-approval-retry"}, true
+	if err := s.a2aSave(ctx, st, task); err != nil {
+		t.Fatal(err)
 	}
 	parentSession := parent.Ref.Session
 	setStatus(h.fakeHub, parent.Ref.Machine, parentSession, proto.StatusDone)
@@ -549,6 +501,21 @@ func TestA2AIsDefaultForTrustedSessionsAndDispatch(t *testing.T) {
 	a2aProcessOne(t, restarted, st, cfg, task.ID)
 	if len(h.sends) != 2 || h.sends[1].Device != parent.Ref.Machine || !strings.Contains(string(h.sends[1].Params), "resumed work") {
 		t.Fatalf("resumed status was not sent to the parent: %+v", h.sends)
+	}
+	approval := prompts.ApprovalResultMarker("ix-approval-retry", "applied", "approval", "Terminal") + "\nRetry the exact send now."
+	h.setItems(
+		proto.Item{Role: "user", Text: prompt},
+		proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Waiting for approval."},
+		proto.Item{Role: "system", Kind: "turn_duration", TurnDuration: &proto.TurnDuration{TurnID: "auth-t1"}},
+		proto.Item{Role: "user", Text: approval},
+		proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Sent successfully."},
+		proto.Item{Role: "system", Kind: "turn_duration", TurnDuration: &proto.TurnDuration{TurnID: "auth-t2"}},
+	)
+	setStatus(h.fakeHub, task.TargetMachine, task.TargetSession, proto.StatusIdle)
+	task = a2aProcessOne(t, restarted, st, cfg, task.ID)
+	task = a2aProcessOne(t, restarted, st, cfg, task.ID)
+	if task.State != a2aComplete {
+		t.Fatalf("detached approval retry did not complete: %s", task.State)
 	}
 }
 
@@ -575,18 +542,6 @@ func TestA2AAllowsLegacyWorkMachine(t *testing.T) {
 	sendRes := s.mcpCall(ctx, parent.Ref.Machine, parent.Ref.Session, "a2a_send", sendArgs, false)
 	if sendRes.IsError {
 		t.Fatalf("legacy work a2a_send failed: %s", resultText(sendRes))
-	}
-}
-
-func TestA2AExplicitEmptyScopeSurvivesJSON(t *testing.T) {
-	cfg := assistantwire.A2AConfig{Machines: []string{}}
-	raw, err := json.Marshal(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var decoded assistantwire.A2AConfig
-	if err := json.Unmarshal(raw, &decoded); err != nil || decoded.Machines == nil || len(decoded.Machines) != 0 {
-		t.Fatalf("empty scope reverted to defaults: %s %v", raw, err)
 	}
 }
 
@@ -1352,5 +1307,205 @@ func TestA2ATurnErrorItemFailsInsteadOfCompleting(t *testing.T) {
 		if strings.Contains(ev.Text, "503 Service Unavailable") || strings.Contains(ev.Text, "Checking now.") {
 			t.Fatalf("unexpected reply leaked into A2A failure event: %+v", ev)
 		}
+	}
+}
+
+func TestA2AReceiptOutOfRangeDoesNotPanic(t *testing.T) {
+	s, _, st, parent, child := memA2AFixture(t)
+	ctx := t.Context()
+
+	created, err := s.a2aStart(ctx, st, assistantwire.A2AConfig{}, parent, child, "bounds-req", "", "check bounds", true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = processMemA2A(t, s, st, assistantwire.A2AConfig{}, created.ID)
+
+	for _, badSeq := range []int{0, -1, 99} {
+		if err := s.a2aReceipt(ctx, st, created.ID, badSeq, a2aDelivered); err != nil {
+			t.Fatalf("a2aReceipt(seq=%d) = %v, want nil", badSeq, err)
+		}
+	}
+
+	// Non-positional Seq: when Events[0].Seq != 1, lookup must locate the event
+	// by Seq rather than assuming position seq-1.
+	task, err := decodeA2A(st.A2AGet(ctx, created.ID))
+	if err != nil || task == nil {
+		t.Fatalf("get task: %v %v", task, err)
+	}
+	task.State = a2aSubmitted
+	task.Events = []a2aEvent{{ID: "m5", Seq: 5, Kind: "message", Delivery: a2aSending}}
+	if err := s.a2aSave(ctx, st, task); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.a2aReceipt(ctx, st, created.ID, 5, a2aDelivered); err != nil {
+		t.Fatalf("a2aReceipt(non-positional seq=5) = %v", err)
+	}
+	updated, err := decodeA2A(st.A2AGet(ctx, created.ID))
+	if err != nil || updated == nil || updated.Events[0].Delivery != a2aDelivered {
+		t.Fatalf("expected Delivery=%q, got %+v (err=%v)", a2aDelivered, updated, err)
+	}
+	for _, state := range []string{a2aInput, a2aComplete} {
+		updated.Events = []a2aEvent{{Seq: 1, Kind: "status", State: a2aAuth, Delivery: a2aSending, DeliveryReason: "old"}}
+		updated.append(a2aEvent{Kind: "status", State: state})
+		if err := s.a2aSave(ctx, st, updated); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.a2aReceipt(ctx, st, created.ID, 1, a2aQueued, "retry"); err != nil {
+			t.Fatal(err)
+		}
+		updated, err = decodeA2A(st.A2AGet(ctx, created.ID))
+		if err != nil || updated.Events[0].Delivery != a2aDiscarded || updated.Events[0].DeliveryReason != "" {
+			t.Fatalf("rollback after %s: %+v %v", state, updated, err)
+		}
+	}
+
+}
+
+func TestA2ALaunchedEmptyEventsDoesNotPanic(t *testing.T) {
+	s, _, st, parent, child := memA2AFixture(t)
+	ctx := t.Context()
+
+	for _, failed := range []bool{false, true} {
+		reqID := "empty-ok"
+		if failed {
+			reqID = "empty-fail"
+		}
+		created, err := s.a2aStart(ctx, st, assistantwire.A2AConfig{}, parent, child, reqID, "", "launch bounds", true, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		task, err := decodeA2A(st.A2AGet(ctx, created.ID))
+		if err != nil || task == nil {
+			t.Fatalf("get task: %v %v", task, err)
+		}
+		task.Launch = &a2aLaunch{CWD: "/tmp", Pending: true}
+		task.Events = nil
+		if err := s.a2aSave(ctx, st, task); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.a2aLaunched(ctx, st, task, proto.Session{SessionID: "sess-1"}, failed, "boom"); err != nil {
+			t.Fatalf("a2aLaunched(failed=%v) = %v", failed, err)
+		}
+	}
+}
+
+// An Agent's address for a conversation its computer now lists under another id still names it (#14395): an
+// Antigravity CLI conversation moved from its pane's row to its own, and the row listed names the pane's id among its
+// aliases. a2a_send starts the task on that row; an id no row names, or two rows do, is left as the Agent gave it.
+func TestA2ASendFollowsAnIDTheConversationWentBy(t *testing.T) {
+	s, h, st, cfg, parent, to := a2aFixture(t)
+	ctx := t.Context()
+	const pane = "agy-w1-p1"
+	h.sessions[to.Machine][0].SetAliases([]string{pane})
+
+	for _, c := range []struct {
+		name     string
+		ref, out a2aRef
+	}{
+		{"listed under its own id", to, to},
+		{"an id it went by", a2aRef{to.Machine, pane}, to},
+		{"an id no row names", a2aRef{to.Machine, "agy-w1-p9"}, a2aRef{to.Machine, "agy-w1-p9"}},
+		{"another computer's", a2aRef{parent.Ref.Machine, pane}, a2aRef{parent.Ref.Machine, pane}},
+		{"a computer out of scope", a2aRef{"elsewhere", pane}, a2aRef{"elsewhere", pane}},
+		{"no session", a2aRef{to.Machine, ""}, a2aRef{to.Machine, ""}},
+	} {
+		if got := s.a2aResolve(ctx, cfg, c.ref); got != c.out {
+			t.Errorf("%s: %+v resolved to %+v, want %+v", c.name, c.ref, got, c.out)
+		}
+	}
+
+	args, _ := json.Marshal(map[string]string{"machine_id": to.Machine, "session_id": pane, "message_id": "by-old-id", "text": "Run the checks."})
+	out, err := s.a2aToolCall(ctx, st, cfg, parent, "a2a_send", args)
+	if err != nil {
+		t.Fatalf("a2a_send to an id the conversation went by: %v", err)
+	}
+	if view := out.(a2aTaskView); view.Target != to {
+		t.Fatalf("task target %+v, want %+v", view.Target, to)
+	}
+
+	// A row listed under the id itself is the one meant, whatever another row names.
+	h.sessions[to.Machine] = append(h.sessions[to.Machine], proto.Session{SessionID: pane, Status: proto.StatusIdle, Agent: "agy"})
+	if got := s.a2aResolve(ctx, cfg, a2aRef{to.Machine, pane}); got.Session != pane {
+		t.Fatalf("a listed id resolved to %+v", got)
+	}
+	// Two rows naming one id: neither is guessed.
+	h.sessions[to.Machine] = h.sessions[to.Machine][:1]
+	second := proto.Session{SessionID: "runtime.worker-0002", Status: proto.StatusIdle, Agent: "pi", SourceKind: "runtime",
+		Capabilities: &proto.SessionCapabilities{Send: true, Read: true}}
+	second.SetAliases([]string{pane})
+	h.sessions[to.Machine] = append(h.sessions[to.Machine], second)
+	if got := s.a2aResolve(ctx, cfg, a2aRef{to.Machine, pane}); got.Session != pane {
+		t.Fatalf("an id two rows name resolved to %+v", got)
+	}
+}
+
+func resumeDelegatedTurn(t *testing.T, s *Service, h *a2aTestHub, st *db.DB, cfg assistantwire.A2AConfig, task *a2aTask, kind string) []proto.Item {
+	t.Helper()
+	request := task.Events[len(task.Events)-2]
+	items := []proto.Item{{Role: "user", Kind: proto.KindText, Text: prompts.RelayMessageText(request.Text, nil, a2aDeliveryID(task.ID, request.Seq))}, {Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "call"}}
+	for _, state := range []string{a2aAuth, a2aWorking} {
+		status := proto.StatusBlocked
+		if state == a2aWorking {
+			status = proto.StatusWorking
+			msg := cardreceipt.Attribution(s.lang(t.Context()), kind, cardreceipt.ActorDispatcher)
+			items = append(items, proto.Item{Role: "user", Kind: proto.KindText, Queued: true, Text: cardreceipt.AttributionText("ix", msg)}, proto.Item{Role: "user", Kind: proto.KindToolResult, ToolUseID: "call"})
+		}
+		h.setItems(items...)
+		setStatus(h.fakeHub, task.TargetMachine, task.TargetSession, status)
+		task = a2aProcessOne(t, s, st, cfg, task.ID)
+		if task.State != state {
+			t.Fatalf("want %s, got %+v", state, task.Events)
+		}
+	}
+	return items
+}
+
+func TestDelegatedA2AReads(t *testing.T) {
+	s, h, st, cfg, parent, _ := a2aFixture(t)
+	h.fakeModel(t)
+	s.SetExtensions(readExtension{&extToolsBoundaryExt{guestExt: &guestExt{}}})
+	h.hello.Assistant.MachineID = parent.Ref.Machine
+	h.known[parent.Ref.Session] = true
+	h.sessions[parent.Ref.Machine][0].Assistant = true
+	h.startReply = func(_ map[string]any, row *proto.Session) *proto.StartInstead {
+		row.SessionID = "runtime-assigned"
+		return nil
+	}
+	ctx := t.Context()
+	raw := json.RawMessage(`{"machine_id":"box","cwd":"/code/app","message_id":"scoped-read","text":"Review the notes.","read_scopes":{"tools":["extx_find"]}}`)
+	res := s.mcpCall(ctx, parent.Ref.Machine, parent.Ref.Session, "a2a_send", raw, true)
+	var view a2aTaskView
+	if res.IsError || json.Unmarshal([]byte(resultText(res)), &view) != nil {
+		t.Fatal(res.Content)
+	}
+	a2aProcessOne(t, s, st, cfg, view.ID)
+	waitFor(t, "reassigned A2A session", func() bool {
+		task, err := decodeA2A(st.A2AGet(ctx, view.ID))
+		if err != nil || task == nil {
+			t.Fatal(err)
+		}
+		return !task.Launch.Pending && task.TargetSession == "runtime-assigned"
+	})
+	checkWorkerRead(t, s, "box", "runtime-assigned", true)
+	if _, err := s.a2aMutate(ctx, st, cfg, parent, view.ID, a2aCancelReleased); err != nil {
+		t.Fatal(err)
+	}
+	checkWorkerRead(t, s, "box", "runtime-assigned", false)
+}
+
+func TestDelegatedA2ARotatesCursorAfterRebinding(t *testing.T) {
+	s, _, st, parent, child := memA2AFixture(t)
+	ctx := t.Context()
+	task, err := s.a2aStart(ctx, st, assistantwire.A2AConfig{}, parent, child, "new-session", "", "Inspect the notes.", true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.Launch = &a2aLaunch{Pending: true, Resolved: &assistantwire.ResolvedLaunchWire{DelegatedReadScopes: &assistantwire.DelegatedReadScopes{}}}
+	before, _ := s.mcpChanges.Snapshot()
+	if err := s.a2aLaunched(ctx, st, task, proto.Session{SessionID: "reassigned"}, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := s.mcpChanges.Snapshot(); after == before {
+		t.Fatal("reassigned read tools did not refresh")
 	}
 }

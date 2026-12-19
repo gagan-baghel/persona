@@ -1,5 +1,5 @@
 {
-  "note_outdated": "The personad on this computer is too old to operate iPhones. Redeploy it",
+  "note_outdated": "Persona on this computer is too old to operate iPhones. Redeploy it",
   "err_off": "The phone control extension is off, or this computer can’t reach iPhones",
   "err_consent_device": "Only your own signed-in Persona app can allow an iPhone to be operated",
   "err_no_device": "Which iPhone? The request names none",
@@ -8,7 +8,7 @@
   "manifest_machines_title": "Computers that may operate iPhones",
   "manifest_machines_description": "The assistant operates an iPhone only through a computer turned on here that is paired with it. Takes effect at once; the same as “Allow the assistant to operate iPhones through this computer” on the computer’s page",
   "manifest_phones_title": "iPhones that allowed it",
-  "manifest_phones_description": "Each iPhone adds itself here once allowed in its own Persona › Settings › Connectors › This iPhone; the assistant never operates an iPhone not listed",
+  "manifest_phones_description": "Each iPhone adds itself here once allowed in its own Persona › Settings › Devices & Persona Server › This iPhone; the assistant never operates an iPhone not listed",
   "manifest_confirm_title": "Ask on the phone before every action",
   "manifest_confirm_description": "When on, the assistant asks you before every tap, swipe and typing; when off, only sensitive actions such as paying, sending and deleting are asked",
   "err_not_enabled": "Phone control isn’t on for this computer",

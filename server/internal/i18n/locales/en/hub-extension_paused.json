@@ -1,0 +1,5 @@
+{
+  "title": "Extension stopped",
+  "crashes_body": "{name} kept crashing, so it won’t restart by itself. Check its log, then restart it in Extensions",
+  "suspected_oom_body": "{name} was stopped repeatedly, probably for using too much memory, so it won’t restart by itself. Restart it in Extensions"
+}

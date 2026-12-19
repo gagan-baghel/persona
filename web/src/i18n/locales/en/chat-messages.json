@@ -9,7 +9,10 @@
   "source_supervision": "Supervision",
   "source_extension": "Extension",
   "source_scheduled_task": "Sent by a scheduled task",
-  "show_more": "Show more",
   "source_other": "Source",
-  "open_task": "{line}, open task"
+  "side_request": "Separate request",
+  "side_explain": "Persona passed this on separately. It isn't part of the Agent's current task: the Agent answers it first, then goes back to the task.",
+  "side_sent_note": "Sent to the Agent",
+  "open_task": "{line}, open task",
+  "open_source_conversation": "Open the source conversation: {name}"
 }

@@ -3,6 +3,8 @@ package persona.core.designsystem
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.test.core.app.ApplicationProvider
+import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -37,6 +39,7 @@ class ModelPanelRepeatedModelTest {
             }
         }
         rule.onNodeWithTag("model-panel-list").assertExists()
-        assertEquals(1, rule.onAllNodesWithText("Default (recommended)").fetchSemanticsNodes().size)
+        val defaultLabel = ApplicationProvider.getApplicationContext<Context>().getString(R.string.designsystem_modelpanel_default_row)
+        assertEquals(1, rule.onAllNodesWithText(defaultLabel).fetchSemanticsNodes().size)
     }
 }

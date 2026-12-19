@@ -1,5 +1,5 @@
-import { lazy, Suspense, useEffect, useState } from "react";
-import { t } from "../../i18n";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { formatDate, t } from "../../i18n";
 import { devModeSince } from "../../lib/dev-probe";
 import { bytes } from "../../lib/format";
 import { Button, Dialog } from "../../ui/atoms";
@@ -16,6 +16,14 @@ export function DevModeRows() {
   const [size, setSize] = useState<number | null>(null);
   const [asking, setAsking] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   useEffect(() => {
     if (!since) return;
@@ -25,35 +33,57 @@ export function DevModeRows() {
       await r.flush();
       const n = await r.store.size();
       if (live) setSize(n);
-    });
+    }).catch(() => {});
     return () => {
       live = false;
     };
   }, [since, exporting]);
 
   const turn = async (on: boolean) => {
+    if (busyRef.current) return;
     if (!on && (size ?? 0) > 0) {
       setAsking(true);
       return;
     }
-    const m = await import("../../lib/dev-mode");
-    await m.setDevMode(on);
-    setSize(null);
-    setSince(devModeSince());
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      const m = await import("../../lib/dev-mode");
+      await m.setDevMode(on);
+      if (!mountedRef.current) return;
+      setSize(null);
+      setSince(devModeSince());
+    } catch {
+      // keep the last known switch state when toggling fails
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
   };
   const off = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
     setAsking(false);
-    const m = await import("../../lib/dev-mode");
-    await m.setDevMode(false);
-    setSize(null);
-    setSince(null);
+    try {
+      const m = await import("../../lib/dev-mode");
+      await m.setDevMode(false);
+      if (!mountedRef.current) return;
+      setSize(null);
+      setSince(null);
+    } catch {
+      // keep the last known switch state when turning off fails
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
   };
 
-  const when = since ? new Date(since).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+  const when = since ? formatDate(since, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
   return (
     <>
       <Row label={t("settings-devmode.title")} hint={t("settings-devmode.hint")} wrapHint anchor="developing-persona">
-        <Switch on={Boolean(since)} onChange={(on) => void turn(on)} label={t("settings-devmode.title")} />
+        <Switch on={Boolean(since)} onChange={(on) => void turn(on)} disabled={busy} label={t("settings-devmode.title")} />
       </Row>
       {since && (
         <Row label={t("settings-devmode.recorded")} hint={size === null ? t("settings-devmode.since", { since: when }) : t("settings-devmode.since_size", { since: when, size: bytes(size) })} wrapHint>
@@ -79,7 +109,7 @@ export function DevModeRows() {
             >
               {t("settings-devmode.export_first")}
             </Button>
-            <Button tone="danger" onClick={() => void off()} testId="dev-mode-off">
+            <Button tone="danger" disabled={busy} onClick={() => void off()} testId="dev-mode-off">
               {t("settings-devmode.turn_off")}
             </Button>
           </div>

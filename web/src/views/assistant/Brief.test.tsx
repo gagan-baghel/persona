@@ -14,15 +14,16 @@ vi.mock("../../lib/api", async (orig) => ({ ...(await orig<typeof import("../../
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("../../ui/atoms", async (orig) => ({ ...(await orig<typeof import("../../ui/atoms")>()), toast }));
 import { FeedLineView } from "./Tasks";
-import { NeedsYouBody } from "./TaskRows";
+import { NeedsYouBody, VerifyPassRow } from "./TaskRows";
 import { AcceptRow, meta } from "./Brief";
-import { getState, reset } from "../../lib/store";
+import { getState, putTodo, reset, updateTodoCache } from "../../lib/store";
+import { defaultManager, noteConversation } from "../../lib/manager-choice";
 import { loadPages } from "../../lib/lazy-page";
 import { setAgentOpenMode } from "../../lib/agent-open";
 import { handoffFrom } from "../../lib/handoff";
 import { closePanel, getPanel } from "../../lib/panel";
 import { t } from "../../i18n";
-import { conversationID } from "../../lib/ids-wire";
+import { conversationID, machineID } from "../../lib/ids-wire";
 
 // the week's setup block is its own chunk (BriefSetup.tsx): in before any test draws it
 await loadPages();
@@ -70,8 +71,121 @@ function drawDecision(row: BriefRow) {
   act(() => root.render(<AcceptRow row={row} stacked />));
 }
 const rows = (kind: string) => [...host.querySelectorAll(`[data-brief-row=${kind}]`)];
+const clickAccept = (button: HTMLButtonElement) => act(async () => {
+  button.click();
+  await vi.dynamicImportSettled();
+});
 
 describe("a brief item", () => {
+  it("keeps changed delivery with its reason, blocks Pass and restores it only after fresh review", async () => {
+    const row: BriefRow = { id: "recheck", title: "Report", asked_at: ASKED, waited_s: 10 };
+    const task: Todo = { id: row.id, title: row.title, created_at: ASKED, updated_at: ASKED,
+      ask: { asked_at: ASKED, verdict: "Verify" }, supervision: { supervisor: "main", state: "user_check", acceptance_recheck: { reason: "repository", requested_at: ASKED, queued: true } } };
+    await act(async () => root.render(<AcceptRow row={row} verification={task} />));
+    const pass = () => [...host.querySelectorAll("button")].find((b) => b.textContent === "通过")!;
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("已退回主管复核：交付关联信息有变化");
+    expect(pass().disabled).toBe(true);
+    await act(async () => pass().click());
+    expect(api.mock.calls.filter(([path]) => path.endsWith("/accept"))).toHaveLength(0);
+    await act(async () => root.render(<AcceptRow row={row} verification={{ ...task, supervision: { ...task.supervision!, acceptance_recheck: { reason: "links", requested_at: ASKED, queued: false } } }} />));
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("正在等待发送");
+    await act(async () => root.render(<AcceptRow row={row} verification={{ ...task, supervision: { ...task.supervision!, acceptance_recheck: undefined } }} />));
+    expect(host.querySelector('[data-acceptance-recheck]')).toBeNull();
+    expect(pass().disabled).toBe(false);
+  });
+
+  it("refreshes the authoritative waiting state after delivery refusal instead of a toast alone", async () => {
+    const row: BriefRow = { id: "recheck", title: "Report", asked_at: ASKED, waited_s: 10 };
+    const task: Todo = { id: row.id, title: row.title, created_at: ASKED, updated_at: ASKED, ask: { asked_at: ASKED, verdict: "Verify" } };
+    api.mockImplementation(async (path) => {
+      if (path.endsWith("/accept")) throw new ApiError(422, "Changed", { code: "todo_accept_delivery_changed" });
+      return { todos: [task] };
+    });
+    await act(async () => root.render(<AcceptRow row={row} verification={task} />));
+    await clickAccept([...host.querySelectorAll("button")].find((b) => b.textContent === "通过")!);
+    await vi.waitFor(() => expect(api.mock.calls.some(([path]) => path === "/todos")).toBe(true));
+    expect(toast).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-acceptance-recheck]')).not.toBeNull();
+  });
+
+  it("restores Pass when the review update arrives before the original refusal response", async () => {
+    const row: BriefRow = { id: "recheck-race", title: "Report", asked_at: ASKED, waited_s: 10 };
+    const task: Todo = { id: row.id, title: row.title, created_at: ASKED, updated_at: ASKED, ask: { asked_at: ASKED, verdict: "Verify" }, supervision: { supervisor: "main", state: "user_check", updated_at: ASKED } };
+    let reject!: (reason: unknown) => void;
+    api.mockImplementation((path) => path.endsWith("/accept") ? new Promise((_, fail) => { reject = fail; }) : Promise.resolve({}));
+    const pass = () => [...host.querySelectorAll("button")].find((b) => b.textContent === "通过")!;
+    await act(async () => root.render(<AcceptRow row={row} verification={task} />));
+    act(() => pass().click());
+    await act(async () => root.render(<AcceptRow row={row} verification={{ ...task, supervision: { ...task.supervision!, updated_at: "2026-12-01T01:00:01Z", acceptance_recheck: { reason: "links", requested_at: ASKED, queued: true } } }} />));
+    await act(async () => reject(new ApiError(422, "Changed", { code: "todo_accept_delivery_changed" })));
+    await act(async () => root.render(<AcceptRow row={row} verification={{ ...task, supervision: { ...task.supervision!, updated_at: "2026-12-01T01:00:02Z" } }} />));
+    expect(pass().disabled).toBe(false);
+    expect(host.querySelector('[data-acceptance-recheck]')).toBeNull();
+  });
+
+  it("blocks the recovered verification card even when its old ask is absent", async () => {
+    const task: Todo = { id: "recovered-recheck", title: "Report", created_at: ASKED, updated_at: ASKED,
+      supervision: { supervisor: "main", state: "user_check", acceptance_recheck: { reason: "links", requested_at: ASKED, queued: true } } };
+    await act(async () => root.render(<NeedsYouBody calmVerify item={{ kind: "task", key: "task:recovered-recheck", todo: task, status: "needs_you", asks: [], countsOpen: true }} />));
+    const pass = [...host.querySelectorAll("button")].find((b) => b.textContent === t("assistant-tasks.verify_pass"))!;
+    expect(pass.disabled).toBe(true);
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("交付链接有变化");
+  });
+
+  it("shows acceptance recheck status and disables Pass in the verify drawer fallback row", async () => {
+    const task: Todo = { id: "drawer-recheck", title: "Report", created_at: ASKED, updated_at: ASKED,
+      supervision: { supervisor: "main", state: "user_check", acceptance_recheck: { reason: "delivery", requested_at: ASKED, queued: false } } };
+    await act(async () => root.render(<VerifyPassRow todo={task} verifyDrawerContent={<div>Details</div>} />));
+    const pass = [...host.querySelectorAll("button")].find((b) => b.textContent === t("assistant-tasks.verify_pass"))!;
+    expect(pass.disabled).toBe(true);
+    expect(host.querySelector('[data-acceptance-recheck]')?.textContent).toContain("交付内容有变化");
+    expect(host.querySelector('[data-acceptance-recheck]')?.textContent).toContain("会自动重试");
+  });
+
+  it("keeps ordinary decision detail directly readable in briefing rows", () => {
+    const detail = "Review the screenshot and preserve the current actions. ".repeat(12);
+    drawDecision({ id: "long-detail", title: "Release", detail, waited_s: 0, asked_at: ASKED });
+    const description = host.querySelector("[title]");
+    expect(host.textContent?.replace(/\s+/g, " ")).toContain(detail.replace(/\s+/g, " ").trim());
+    expect(host.querySelector(".line-clamp-4")).toBeNull();
+    expect(description?.getAttribute("title")).not.toBe(detail);
+  });
+  it("puts the only pass and return pair below read-only criteria in the acceptance card", async () => {
+    const prior = getState().features;
+    getState().features = [...prior, "todo_criterion_review"];
+    const task: Todo = { id: "todo_v1", title: "Report", created_at: ASKED, updated_at: ASKED, origin: "main",
+      ask: { verdict: "Verify", asked_at: ASKED }, supervision: { supervisor: "main", state: "user_check", done_when: ["Report opens", "Screenshot attached"], criteria: [
+        { criterion: "Report opens", state: "met" },
+        { criterion: "Screenshot attached", state: "pending" },
+      ] } };
+    try {
+      await act(async () => root.render(<NeedsYouBody item={{ kind: "task", key: "task:todo_v1", todo: task, status: "needs_you", asks: [], countsOpen: true }} />));
+      await vi.waitFor(() => expect(host.querySelector("[data-acceptance-footer]")).toBeTruthy());
+      const footer = host.querySelector("[data-acceptance-footer]")!;
+      expect(footer).toBeTruthy();
+      expect([...footer.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["通过", "打回"]);
+      const summary = host.querySelector("[data-criterion-summary]")!;
+      expect(summary.querySelectorAll("button")).toHaveLength(0);
+      expect(summary.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(host.textContent).not.toContain("通过此条");
+      expect(host.textContent).not.toContain("打回此条");
+    } finally { getState().features = prior; }
+  });
+
+  it("shows core products only for the same manager and current acceptance round", () => {
+    const before=getState().todos;
+    const task:Todo={id:"todo_v1",title:"Report",created_at:ASKED,updated_at:ASKED,ask:{verdict:"Verify",asked_at:ASKED},agents:[{machine_id:"box",session_id:"worker",linked_at:ASKED}],supervision:{supervisor:"main",criteria:[{criterion:"Report opens",state:"met",artifacts:[{kind:"file",machine_id: machineID("box"),path:"/tmp/report.html",label:"Report preview"},{kind:"image",machine_id: machineID("box"),path:"/tmp/preview.png",label:"Screenshot"}]}]}};
+    try {
+      getState().todos=[task]; draw(item());
+      expect(host.querySelectorAll("[data-task-deliverables]")).toHaveLength(1);
+      expect(host.textContent).toContain("Report preview");
+      draw(item(body({accept:[{id:task.id,title:task.title,asked_at:"older-round",waited_s:0}]})));
+      expect(host.querySelectorAll("[data-task-deliverables]")).toHaveLength(0);
+      getState().todos=[{...task,manager:"another-manager"}];draw(item());
+      expect(host.querySelectorAll("[data-task-deliverables]")).toHaveLength(0);
+    } finally {getState().todos=before;}
+  });
+
   it("shows the provider's facts and report as text and skips unreadable contributions", () => {
     const provider = { extension_id: "example", contribution_id: "library", title: "Library" };
     draw(item(body({ contributions: [
@@ -93,7 +207,7 @@ describe("a brief item", () => {
   it("draws the sections: what waits, the last hours (failed first), what is to be verified", () => {
     draw(item());
     const text = host.textContent ?? "";
-    for (const want of ["早报", "待你处理（1）", "先发预发还是直接上线？", "已等待 1 小时 20 分", "已催促", "过去 12 小时：已完成 4 · 未成功 2", "修登录崩溃", "未能启动", "machine offline", "巡检", "已跳过", "整理周报", "待验收（1）", "改设置页", "设置页多了一个开关"]) {
+    for (const want of ["早报", "需要你· 1", "先发预发还是直接上线？", "已等待 1 小时 20 分", "已催促", "过去 12 小时：已完成 4 · 未成功 2", "修登录崩溃", "未能启动", "machine offline", "巡检", "已跳过", "整理周报", "待验收· 1", "改设置页", "设置页多了一个开关"]) {
       expect(text, want).toContain(want);
     }
     expect(text.indexOf("修登录崩溃")).toBeLessThan(text.indexOf("整理周报"));
@@ -117,8 +231,8 @@ describe("a brief item", () => {
   it("draws what is in progress last, with its stage bar and how many more there are", () => {
     draw(item(body({ progress: [{ id: "todo_w1", title: "重构设置页", stage: "develop" }, { id: "todo_w2", title: "整理文档" }], progress_total: 3 })));
     const text = host.textContent ?? "";
-    expect(text).toContain("进行中（3）");
-    expect(text.indexOf("待验收（1）")).toBeLessThan(text.indexOf("进行中（3）"));
+    expect(text).toContain("进行中· 3");
+    expect(text.indexOf("待验收· 1")).toBeLessThan(text.indexOf("进行中· 3"));
     expect(rows("progress")).toHaveLength(2);
     expect(rows("progress")[0].querySelector("ol[aria-label]")).not.toBeNull(); // the stage bar
     expect(rows("progress")[1].querySelector("ol[aria-label]")).toBeNull(); // no stage known: no bar
@@ -129,29 +243,30 @@ describe("a brief item", () => {
 
   it("says so when nothing is there, and does not say that nothing waits when the cards were not read", () => {
     draw(item(body({ waiting: [], failed: [], failed_total: 0, done: [], done_total: 0, accept: [] })));
-    expect(host.textContent).toContain("待你处理（0）");
+    expect(host.textContent).toContain("需要你· 0");
     expect(host.querySelectorAll("[data-brief-section]")).toHaveLength(3);
     expect(host.textContent).not.toContain("还有");
     draw(item(body({ waiting: [], waiting_unknown: true })));
     expect(host.textContent).toContain("暂未读取待你处理的卡片");
-    expect(host.textContent).not.toContain("待你处理（0）");
+    expect(host.textContent).not.toContain("需要你· 0");
   });
 
   it("draws the questions that can wait after what is to be verified and before what is in progress, with how many more", () => {
     draw(item(body({ later: askedLater(), later_total: 3, progress: [{ id: "todo_w1", title: "重构设置页" }], progress_total: 1 })));
     const text = host.textContent ?? "";
-    for (const want of ["可稍后处理（3）", "新接口用 snake_case 还是 camelCase？", "已等待 26 小时", "来自 Agent「网络层」", "图标要不要换？", "还有 1 项"]) {
+    for (const want of ["可稍后处理· 3", "新接口用 snake_case 还是 camelCase？", "已等待 26 小时", "来自 Agent「网络层」", "图标要不要换？", "还有 1 项"]) {
       expect(text, want).toContain(want);
     }
-    expect(text.indexOf("待验收（1）")).toBeLessThan(text.indexOf("可稍后处理（3）"));
-    expect(text.indexOf("可稍后处理（3）")).toBeLessThan(text.indexOf("进行中（1）"));
+    expect(text.indexOf("待验收· 1")).toBeLessThan(text.indexOf("可稍后处理· 3"));
+    expect(text.indexOf("可稍后处理· 3")).toBeLessThan(text.indexOf("进行中· 1"));
     expect(text).not.toContain("还有 1 项，前往任务页查看"); // the queue's rest is not on the Tasks page
     expect(rows("later")).toHaveLength(2);
     expect(host.querySelector<HTMLAnchorElement>("a[href='https://hub.example/s/box/ag7']")).not.toBeNull(); // the Agent's chat
   });
 
   describe("Open on a waiting or later row that names its chat (#12055)", () => {
-    const open = (title: string) => host.querySelector<HTMLButtonElement>(`button[title="${t("assistant-brief.open_row", { title })}"]`)!;
+    // the whole row opens its chat (S16: the Assistant's task row, no Open button of its own)
+    const open = (title: string) => [...host.querySelectorAll<HTMLButtonElement>("button[data-digest-row]")].find((row) => row.textContent?.includes(title))!;
     const waiting = { id: "ix1", title: "先发预发还是直接上线？", link: "https://hub.example/s/box/ag1", waited_s: 60, machine_id: "box", session_id: "ag1" };
     const later = { id: "lt_1", title: "图标要不要换？", link: "https://hub.example/s/box/ag7", waited_s: 60, machine_id: "box", session_id: "ag7" };
     afterEach(() => {
@@ -180,6 +295,19 @@ describe("a brief item", () => {
       expect(getPanel()).toBeNull();
       expect(location.pathname).toBe("/s/box/ag1");
       expect(handoffFrom()).toEqual({ path: "/persona/c1" });
+    });
+
+    it("opens a done row's task, as the Today card's done rows do (#25455)", () => {
+      draw(item(body({ done: [{ id: "todo_done_1", title: "整理周报", at: new Date().toISOString() }], done_total: 1 })));
+      act(() => open("整理周报").click());
+      expect(getPanel()).toEqual({ kind: "task", todo: "todo_done_1" });
+    });
+
+    it("marks a row that did not go through in red, a failure's color (#25455)", () => {
+      draw(item(body({ failed: [{ kind: "task", id: "todo_f", title: "数据备份检查", at: new Date().toISOString(), why: "连接超时" }], failed_total: 1 })));
+      const row = host.querySelector<HTMLElement>('[data-digest-row="failed"]')!;
+      expect(row.innerHTML).toContain("text-red");
+      expect(row.innerHTML).not.toContain("text-attention");
     });
 
     it("opens a card waiting in a Persona conversation as that conversation's page", () => {
@@ -211,6 +339,19 @@ describe("a brief item", () => {
     expect([...host.querySelectorAll("button")].filter((b) => b.textContent === "已处理")).toHaveLength(1); // the other one is still there
   });
 
+  // a row that names its chat opens it as a whole; Handled is the row's end control, as the trays' × (S16, one thing at the end)
+  it("Handled takes a question that names its chat off the list from the row's end", async () => {
+    const named = { id: "lt_9", title: "图标要不要换？", waited_s: 3600, machine_id: "box", session_id: "ag7" };
+    draw(item(body({ later: [named], later_total: 1 })));
+    const end = host.querySelector<HTMLButtonElement>('[data-digest-remove="later"]')!;
+    expect(end.getAttribute("aria-label")).toBe(t("assistant-brief.later_done_row", { title: named.title }));
+    expect([...host.querySelectorAll("button")].some((b) => b.textContent === "已处理")).toBe(false);
+    await act(async () => end.click());
+    expect(api).toHaveBeenCalledWith("/later/lt_9/handled", { method: "POST" });
+    expect(host.querySelector("[data-brief-marked=marked]")?.textContent).toBe("已标记为已处理");
+    expect(host.querySelector('[data-digest-remove="later"]')).toBeNull();
+  });
+
   it("a question that is gone (409) says it was handled; another failure keeps the button for a retry", async () => {
     draw(item(body({ later: askedLater(), later_total: 2 })));
     api.mockRejectedValueOnce(new ApiError(409, "已经处理过了", {}));
@@ -234,29 +375,115 @@ describe("a brief item", () => {
   it("Accept posts the round it was made for, then shows the task as accepted", async () => {
     draw(item());
     const btn = [...host.querySelectorAll("button")].find((b) => b.textContent === "通过")!;
-    await act(async () => btn.click());
-    expect(api).toHaveBeenCalledWith("/todos/todo_v1/accept", { method: "POST", json: { asked_at: ASKED } });
+    await clickAccept(btn);
+    expect(api).toHaveBeenCalledWith("/tasks/todo_v1/accept", { method: "POST", json: { asked_at: ASKED } });
     expect(host.querySelector("[data-brief-accepted=accepted]")?.textContent).toBe("已验收");
     expect([...host.querySelectorAll("button")].some((b) => b.textContent === "通过")).toBe(false);
+  });
+
+  it.each([200, 409])("keeps a settled round off a fresh mount after HTTP %i, outside the loaded to-dos", async (status) => {
+    const row = { id: "archived", title: "Example", asked_at: ASKED };
+    expect(getState().todos.some((todo) => todo.id === row.id)).toBe(false);
+    draw(item(body({ accept: [row] })));
+    if (status === 409) api.mockRejectedValueOnce(new ApiError(status, "Already handled", {}));
+    await clickAccept([...rows("accept")[0].querySelectorAll("button")].find((b) => b.textContent === t("assistant-brief.accept"))!);
+    expect(host.querySelector(`[data-brief-accepted=${status === 200 ? "accepted" : "handled"}]`)).not.toBeNull();
+
+    act(() => root.unmount());
+    root = createRoot(host);
+    draw(item(body({ accept: [{ ...row, handled: true }] })));
+    expect(host.querySelector("[data-brief-accepted=handled]")).not.toBeNull();
+    expect(rows("accept")[0].querySelectorAll("button")).toHaveLength(1);
+    expect(api.mock.calls.filter(([path, opts]) => path.endsWith("/accept") && opts.method === "POST")).toHaveLength(1);
+  });
+
+  it("follows only this manager's current ask and keeps a fresh round on a reopened task actionable", () => {
+    const next = "2026-11-06T01:02:03.123456790Z";
+    const row = { id: "rounds", title: "Example", asked_at: ASKED };
+    const todo: Todo = { ...row, created_at: ASKED, updated_at: ASKED, ask: { asked_at: ASKED, verdict: "Verify" } };
+    const before = getState().todos;
+    // Pass: the row's button, or the answer row of an acceptance drawn as a card (card audit P1)
+    const pass = () => rows("accept").map((r) => [...r.querySelectorAll<HTMLButtonElement>("button")].some((b) => (b.textContent === "通过" || b.dataset.testid === "accept-pass") && !b.disabled));
+    try {
+      act(() => updateTodoCache(() => ({ todos: [{ ...todo, manager: "other", ask: { asked_at: next, verdict: "Verify" } }, todo] })));
+      draw(item(body({ accept: [row, { ...row, asked_at: next }] })));
+      expect(pass()).toEqual([true, true]); // An older list cannot settle the fresh ask.
+      act(() => putTodo({ ...todo, manager: defaultManager(), ask: undefined }));
+      expect(pass()).toEqual([false, true]);
+      act(() => putTodo({ ...todo, manager: defaultManager(), reopened_at: next, ask: { asked_at: next, verdict: "Verify" } }));
+      expect(pass()).toEqual([false, true]);
+    } finally {
+      act(() => updateTodoCache(() => ({ todos: before })));
+    }
+  });
+
+  it("draws an acceptance in the brief as a card: what it waits for, the question, Pass as an answer row (card audit P1)", () => {
+    const row = { id: "card", title: "Example snapshots", asked_at: ASKED, verdict: "Added twelve snapshots" };
+    const todo: Todo = { ...row, created_at: ASKED, updated_at: ASKED, ask: { asked_at: ASKED, verdict: "Added twelve snapshots" } };
+    const before = getState().todos;
+    try {
+      act(() => putTodo(todo, true));
+      draw(item(body({ accept: [row] })));
+      const card = host.querySelector("[data-accept-card]")!;
+      expect(card).not.toBeNull();
+      expect(card.querySelector("[data-card-head]")?.textContent).toContain(t("assistant-brief.accept_card_word"));
+      expect(card.querySelector("[data-card-head]")?.textContent).toContain("Example snapshots");
+      expect(card.textContent).toContain(t("assistant-brief.accept_card_question"));
+      expect(card.querySelector("[data-card-block]")?.textContent).toContain("Added twelve snapshots");
+      const pass = card.querySelector<HTMLButtonElement>('[data-testid="accept-pass"]')!;
+      expect(pass.textContent).toContain(t("assistant-brief.accept_card_pass_detail"));
+      expect(pass.className).toContain("min-h-11");
+      expect(card.textContent).toContain(t("assistant-brief.accept_card_look"));
+    } finally {
+      act(() => updateTodoCache(() => ({ todos: before })));
+    }
+  });
+
+  it("keeps a personal Pass retryable while the final verification write is pending", () => {
+    const row = { id: "verify", title: "Example", asked_at: ASKED };
+    const todo: Todo = { ...row, created_at: ASKED, updated_at: ASKED, supervision: { supervisor: "example", state: "user_check" }, ask: { asked_at: ASKED, verdict: "Verify" } };
+    const before = getState().todos;
+    try {
+      act(() => putTodo(todo, true));
+      draw(item(body({ accept: [row] })));
+      act(() => putTodo({ ...todo, ask: undefined }));
+      expect(host.querySelector("[data-brief-accepted]")).toBeNull();
+    } finally {
+      act(() => updateTodoCache(() => ({ todos: before })));
+    }
+  });
+
+  it("posts a historical round to the manager that supplied its conversation", async () => {
+    const conversation = "other-brief";
+    noteConversation(conversation, "other");
+    try {
+      draw({ ...item(), conversation });
+      await clickAccept([...rows("accept")[0].querySelectorAll("button")].find((b) => b.textContent === t("assistant-brief.accept"))!);
+      expect(api).toHaveBeenCalledWith("/tasks/todo_v1/accept", {
+        method: "POST", headers: { "X-Persona-Manager": "other" }, json: { asked_at: ASKED },
+      });
+    } finally {
+      noteConversation(conversation, undefined);
+    }
   });
 
   it("says when the decision is recorded for the supervisor because no Agent can take it", async () => {
     api.mockResolvedValueOnce({ ok: true, delivered: "none" });
     drawDecision({ id: "todo_stopped", title: "Demo rollout", outcome: "decide", recommend: "Stage it", waited_s: 60, asked_at: ASKED });
     const take = [...rows("accept")[0].querySelectorAll("button")].find((b) => b.textContent === "采用推荐")!;
-    await act(async () => take.click());
+    await clickAccept(take);
     expect(host.querySelector("[data-brief-accepted=recorded]")?.textContent).toBe("已记录。没能送到 Agent，将由督办接手转交");
   });
 
   it("a round that is over (409) says it was handled; another failure keeps the button for a retry", async () => {
     draw(item());
     api.mockRejectedValueOnce(new ApiError(409, "已经处理过了", {}));
-    await act(async () => [...host.querySelectorAll("button")].find((b) => b.textContent === "通过")!.click());
+    await clickAccept([...host.querySelectorAll("button")].find((b) => b.textContent === "通过")!);
     expect(host.querySelector("[data-brief-accepted=handled]")?.textContent).toBe("已处理过");
 
     draw(item(body({ accept: [{ id: "todo_v2", title: "另一件", waited_s: 60, asked_at: ASKED }] })));
     api.mockRejectedValueOnce(new ApiError(500, "boom", {}));
-    await act(async () => [...host.querySelectorAll("button")].find((b) => b.textContent === "通过")!.click());
+    await clickAccept([...host.querySelectorAll("button")].find((b) => b.textContent === "通过")!);
     expect(host.querySelector("[data-brief-accepted]")).toBeNull();
     expect([...host.querySelectorAll("button")].some((b) => b.textContent === "通过" && !b.disabled)).toBe(true);
   });
@@ -277,8 +504,8 @@ describe("a brief item", () => {
     expect([...cannot.querySelectorAll("button")].map((b) => b.textContent)).toContain("知道了");
     expect(decide.textContent).toContain("推荐：先灰度 10%");
     const take = [...decide.querySelectorAll("button")].find((b) => b.textContent === "采用推荐")!;
-    await act(async () => take.click());
-    expect(api).toHaveBeenCalledWith("/todos/todo_d1/accept", { method: "POST", json: { asked_at: ASKED } });
+    await clickAccept(take);
+    expect(api).toHaveBeenCalledWith("/tasks/todo_d1/accept", { method: "POST", json: { asked_at: ASKED } });
     expect(decide.querySelector("[data-brief-accepted=accepted]")?.textContent).toBe("已采用推荐方案");
     expect(none.textContent).toContain("用哪个库");
     expect([...none.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["打开"]); // a historical snapshot cannot finish a newer run
@@ -296,8 +523,8 @@ describe("a brief item", () => {
     expect(merged.textContent).not.toContain("已部署，按下面验收");
     expect(neutral.querySelector("[data-brief-verdict]")?.textContent).toBe("✅ 做完了：请验收结果");
     const pass = [...merged.querySelectorAll("button")].find((b) => b.textContent === "通过")!;
-    await act(async () => pass.click());
-    expect(api).toHaveBeenCalledWith("/todos/todo_m1/accept", { method: "POST", json: { asked_at: ASKED } });
+    await clickAccept(pass);
+    expect(api).toHaveBeenCalledWith("/tasks/todo_m1/accept", { method: "POST", json: { asked_at: ASKED } });
   });
 
   it("offers direct completion in live Pending even without a recommendation", () => {
@@ -355,7 +582,7 @@ describe("a brief item", () => {
     api.mockImplementationOnce(() => new Promise(() => {}));
     const buttons = [...rows("accept")[0].querySelectorAll("button")];
     act(() => { buttons[2].click(); buttons[1].click(); });
-    expect(api.mock.calls).toEqual([["/todos/todo_finish/accept", { method: "POST", json: { asked_at: ASKED } }]]);
+    await vi.waitFor(() => expect(api.mock.calls).toEqual([["/tasks/todo_finish/accept", { method: "POST", json: { asked_at: ASKED } }]]));
     expect(buttons[1].disabled).toBe(true);
   });
 
@@ -495,8 +722,47 @@ describe("NeedsYouBody open acceptance ask", () => {
     expect(wrap.textContent).toContain("验证懒加载验收卡");
     expect(wrap.textContent).toContain("✅ 做完了：请验收");
     const pass = [...wrap.querySelectorAll("button")].find((b) => b.textContent === "通过")!;
-    await act(async () => pass.click());
-    expect(api).toHaveBeenCalledWith("/todos/todo_lazy_ask/accept", { method: "POST", json: { asked_at: ASKED } });
+    await clickAccept(pass);
+    expect(api).toHaveBeenCalledWith("/tasks/todo_lazy_ask/accept", { method: "POST", json: { asked_at: ASKED } });
     expect(wrap.querySelector("[data-brief-accepted=accepted]")?.textContent).toBe("已验收");
   });
+});
+
+it("keeps live-round evidence beside historical brief guards without exposing another round", async () => {
+  const row = { id: "live-proof", title: "Review delivery", asked_at: ASKED };
+  const url = "https://github.com/example/demo/pull/12";
+  const todo: Todo = { ...row, created_at: ASKED, updated_at: ASKED,
+    ask: { asked_at: ASKED, verdict: "Verify" },
+    agents: [{ machine_id: "box", session_id: "worker", linked_at: ASKED }],
+    pr_status: { url, state: "merged", draft: false, review: "approved", checks: "success", conflicts: false, checked_at: ASKED },
+    supervision: { supervisor: "main", criteria: [{ criterion: "Delivery", state: "met", artifacts: [
+      { kind: "file", machine_id: machineID("box"), path: "/tmp/report.html", label: "Report" },
+      { kind: "image", machine_id: machineID("box"), path: "/tmp/screenshot.png", label: "Screenshot" },
+      { kind: "pr", url },
+    ] }] },
+  };
+  const before = getState().todos;
+  try {
+    act(() => updateTodoCache(() => ({ todos: [todo] })));
+    await act(async () => root.render(<FeedLineView item={item(body({ accept: [row] }))} />));
+    expect(host.querySelectorAll('[data-task-deliverables] [data-testid="acceptance-pr"]')).toHaveLength(1);
+    expect(host.querySelector('[data-task-deliverables]')?.textContent).toContain("已合入");
+    act(() => putTodo({ ...todo, ask: { asked_at: "2026-11-06T01:02:03.123456790Z", verdict: "New round" } }));
+    expect(host.querySelector('[data-task-deliverables]')).toBeNull();
+    expect(host.querySelector('[data-brief-accepted="handled"]')).not.toBeNull();
+  } finally {
+    act(() => updateTodoCache(() => ({ todos: before })));
+  }
+});
+
+it.each([undefined, "done", "decide"] as const)("keeps every evidence link in a Brief conclusion for %s (#22595)", (outcome) => {
+  const links = [{ label: "Preview", url: "https://example.com/preview" }, { label: "Report", url: "https://example.com/report" }];
+  drawDecision({ id: "demo", title: "Review the plan", waited_s: 0, asked_at: ASKED, verdict: "Ready", outcome, links });
+  expect([...host.querySelectorAll<HTMLAnchorElement>("a[data-decision-link]")].map(a => [a.textContent, a.href])).toEqual(links.map(link => [link.label, link.url]));
+});
+
+it("renders both canonical links from a stored serialized briefing", () => {
+  const links = [{ label: "Search change", url: "https://example.com/search" }, { label: "API change", url: "https://example.com/api" }];
+  draw(item(body({ waiting: [], failed: [], done: [], accept: [{ id: "stored-links", title: "Review changes", waited_s: 0, asked_at: ASKED, verdict: "Ready", links }] })));
+  expect([...host.querySelectorAll<HTMLAnchorElement>("a[data-decision-link]")].map(a => [a.textContent?.trim(), a.href])).toEqual(links.map(link => [link.label, link.url]));
 });

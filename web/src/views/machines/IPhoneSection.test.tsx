@@ -92,7 +92,7 @@ describe("iPhone control", () => {
   it("points to the iPhone for its consent", async () => {
     await render(status({ devices: [paired] }));
     expect(text()).toContain("等待此 iPhone 授权");
-    expect(text()).toContain("设置 › 连接器 › 这台 iPhone");
+    expect(text()).toContain("设置 › 设备与 Persona 服务器 › 这台 iPhone");
   });
 
   it("forgets a paired iPhone from its menu, after asking", async () => {

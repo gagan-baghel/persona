@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_task
+
 package assistant
 
 import (
@@ -34,6 +36,7 @@ func TestPlannedOrcaTaskGroupsWorkersAndClosesAfterAcceptance(t *testing.T) {
 		}
 	}
 	ctx := t.Context()
+	reportCleanFindings(t, s, reader)
 	for _, child := range []Todo{writer, reader} {
 		accept, _ := json.Marshal(map[string]any{"todo_id": child.ID, "verdict": "accepted",
 			"note": "Verified", "checks": completeReviewChecks(todoNow(s, child.ID))})

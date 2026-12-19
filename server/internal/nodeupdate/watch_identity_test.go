@@ -2,10 +2,18 @@ package nodeupdate
 
 import (
 	"errors"
+	"os"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/osproc"
 )
+
+func TestProcessStartSelf(t *testing.T) {
+	start, err := processStart(os.Getpid())
+	if err != nil || start == "" {
+		t.Fatalf("processStart(self) = %q, %v", start, err)
+	}
+}
 
 func TestAliveIsIdentityFallback(t *testing.T) {
 	for _, tc := range []struct {
@@ -18,8 +26,12 @@ func TestAliveIsIdentityFallback(t *testing.T) {
 		want     bool
 		fallback bool
 	}{
-		{name: "exact-match", precise: "ticks:1", current: "ticks:1", known: true, want: true},
-		{name: "exact-mismatch", precise: "ticks:1", current: "ticks:2", known: true},
+		{name: "exact-match", precise: "linux:1", current: "linux:1", known: true, want: true},
+		{name: "legacy-ticks-matches-canonical-linux", precise: "ticks:1", current: "linux:1", known: true, want: true},
+		{name: "legacy-usec-matches-canonical-darwin", precise: "usec:1764780000000042", current: "darwin:1764780000.42", known: true, want: true},
+		{name: "legacy-ft-matches-canonical-windows", precise: "ft:1700000000123456700", current: "windows:133444736001234567", known: true, want: true},
+		{name: "exact-mismatch", precise: "ticks:1", current: "linux:2", known: true},
+		{name: "malformed-precise-rejected", precise: "not-a-mark", current: "linux:1", known: true},
 		{name: "gone", precise: "ticks:1", known: true, birth: "start"},
 		{name: "gone-legacy", known: true, birth: "start"},
 		{name: "unknown-match", precise: "ticks:1", birth: "start", want: true, fallback: true},

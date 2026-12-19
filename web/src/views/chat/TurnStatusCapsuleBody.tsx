@@ -1,14 +1,20 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BUSY_MOTION } from "../../lib/busy-motion";
-import { countToolSteps, liveActionLabel } from "../../lib/live-action";
+import { liveActivity } from "../../lib/live-action";
+import { useStore } from "../../lib/store";
 import { resolveTurnLoadingIcon, useTurnLoadingIcon, useTurnLoadingSurface, type TurnLoadingIcon } from "../../lib/turn-loading-style";
-import { cx, PixelGrid, Spinner } from "../../ui/atoms";
+import { workDuration } from "../../lib/work-groups";
+import { cx, PixelGrid, Spinner, useNow } from "../../ui/atoms";
 import { StatusMark } from "../../ui/StatusMark";
 import { prefersReducedMotion } from "../../ui/stream/motion";
+import { t } from "../../i18n";
 import { usePersona } from "../assistant/Persona";
 import { PackagePersonaDot } from "../assistant/PersonaFaces";
+import { LiveClockContext } from "./chat-context";
 import type { TurnCapsuleMode, TurnCapsulePhase, TurnStatusCapsuleProps } from "./TurnStatusCapsule";
 import "./turn-capsule.css";
+
+export { liveToolLabel } from "../../lib/live-action";
 
 function PersonaDotLeading({ working }: { working: boolean }) {
   const current = usePersona();
@@ -85,18 +91,37 @@ export function TurnStatusVerb({ label, shimmer = true, className }: { label: st
   );
 }
 
+const progressClass = "turn-capsule-line h-[1lh] shrink-0 whitespace-nowrap text-label text-tool-ink tabular-nums";
+
+/** The dock yields its foreground clock as soon as this turn's clock is on screen. */
+function Elapsed({ since }: { since: number }) {
+  const now = useNow(1000, useStore((s) => s.conn === "online"));
+  const count = useContext(LiveClockContext);
+  useLayoutEffect(() => {
+    count?.(1);
+    return () => count?.(-1);
+  }, [count]);
+  const seconds = Math.max(0, Math.floor((now - since) / 1000));
+  return <span data-work-elapsed className={progressClass}>{workDuration(seconds * 1000, { minimumSeconds: 0 })}</span>;
+}
+
 /** Full turn status capsule loaded lazily off the first screen via TurnStatusCapsule. */
 export function TurnStatusCapsuleBody({
   mode, phase, label, tone = phase === "working" ? "warm" : "neutral", shimmer = true, meta, metaDivider = false, metaOpen = Boolean(meta),
-  disclosure, opens = false, open = false, onClick, title, liveGroup, breathSignal = 0, iconOverride, surfaceOverride, className,
+  metaYields = false, disclosure, trailing, opens = false, open = false, onClick, title, liveGroup, breathSignal = 0, iconOverride, surfaceOverride, className,
 }: TurnStatusCapsuleProps) {
   const storedIcon = useTurnLoadingIcon();
   const storedSurface = useTurnLoadingSurface();
   const icon = iconOverride ?? storedIcon;
   const surface = surfaceOverride ?? storedSurface;
   const resolved = resolveTurnLoadingIcon(icon, mode);
-  const displayLabel = liveGroup ? liveActionLabel(liveGroup, mode, label) : label;
-  const signal = liveGroup ? countToolSteps(liveGroup.children) : breathSignal;
+  const activity = useMemo(() => liveGroup && liveActivity(liveGroup, label), [liveGroup, label]);
+  const displayLabel = activity?.label ?? label;
+  const signal = activity?.calls ?? breathSignal;
+  const completed = activity?.completed ?? 0;
+  const since = liveGroup?.startedAt;
+  const timed = since !== undefined && since > 0;
+  const showMeta = metaOpen || timed || completed > 0;
   const [breathing, setBreathing] = useState(false);
   const lastSignal = useRef(signal);
 
@@ -134,12 +159,15 @@ export function TurnStatusCapsuleBody({
         <TurnStatusLeading mode={mode} phase={phase} icon={icon} />
       </span>
       <TurnStatusVerb label={displayLabel} shimmer={shimmer} />
-      {meta !== undefined && (
-        <span className={cx("turn-slot-h", plain ? "ml-1.5" : "ml-2")} data-slot="meta" data-open={metaOpen ? "true" : "false"} aria-hidden={!metaOpen || undefined}>
+      {(meta !== undefined || timed || completed > 0) && (
+        <span className={cx("turn-slot-h", plain ? "ml-1.5" : "ml-2")} data-slot="meta" data-open={showMeta ? "true" : "false"} data-yield={metaYields ? "narrow" : undefined} aria-hidden={!showMeta || undefined}>
           <span className={cx("flex min-w-0 items-center overflow-hidden", plain ? "gap-1.5" : "gap-2")}>
             {metaDivider && (plain
               ? <span aria-hidden="true" className="turn-capsule-line h-[1lh] shrink-0 text-label text-ink-3">·</span>
               : <span aria-hidden="true" className="h-3 w-px shrink-0 bg-line" />)}
+            {completed > 0 && <span data-work-steps className={progressClass}>{t("chat-live-action.completed", { count: completed })}</span>}
+            {completed > 0 && timed && <span aria-hidden="true" className="turn-capsule-line h-[1lh] shrink-0 text-label text-ink-3">·</span>}
+            {timed && <Elapsed since={since} />}
             {meta}
           </span>
         </span>
@@ -149,6 +177,7 @@ export function TurnStatusCapsuleBody({
           <span className="flex min-w-0 items-center overflow-hidden">{disclosure}</span>
         </span>
       )}
+      {trailing}
     </>
   );
 

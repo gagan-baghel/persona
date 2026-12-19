@@ -54,7 +54,7 @@ export function latencySegments(s: ScreenStats): { key: "capture" | "encode" | "
     { key: "network", ms: s.networkMs },
     { key: "decode", ms: s.decodeMs },
   ] as const;
-  return order.flatMap((p) => (typeof p.ms === "number" ? [{ key: p.key, ms: p.ms }] : []));
+  return order.flatMap((p) => (typeof p.ms === "number" && Number.isFinite(p.ms) && p.ms >= 0 ? [{ key: p.key, ms: p.ms }] : []));
 }
 
 // Per-Mac choices, kept per Mac in this browser as the display choice is (./displays). A key per choice; a Mac with no
@@ -102,9 +102,9 @@ export function videoOffered(screenVideo: unknown): boolean {
  *  protocol version > 0. The Picture / Quality switcher appears only then, so no Mac shows a control it can't use — the
  *  same test the iOS app makes (AppModel.advertisesVideo). An unreadable value is "not advertised", never a guess. */
 export function videoAdvertised(screenVideo: unknown): boolean {
-  if (!screenVideo || typeof screenVideo !== "object") return false;
+  if (!screenVideo || typeof screenVideo !== "object" || Array.isArray(screenVideo)) return false;
   const v = (screenVideo as { version?: unknown }).version;
-  return typeof v === "number" && v > 0;
+  return typeof v === "number" && Number.isFinite(v) && v > 0;
 }
 
 /** The chosen picture channel for a Mac, or null until one is picked (so the page picks the default). */

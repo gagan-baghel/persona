@@ -22,11 +22,11 @@ import UIKit
 @MainActor struct MainPagesStackTests {
     /// Pages over the budget on the day this test came in (simulator, Debug, Xcode 26.0): lower a ceiling when its page
     /// improves, delete it once the page is under the budget; never raise one.
-    static let ceilings: [Page: Int] = [.assistant: 600 * 1024, .shell: 688 * 1024, .sidebar: 672 * 1024, .profile: 648 * 1024]
+    static let ceilings: [Page: Int] = [.assistant: 600 * 1024, .shell: 688 * 1024, .sidebar: 672 * 1024]
 
     enum Page: String, CaseIterable, CustomTestStringConvertible {
         case assistant, shell, agents, session, inbox, lark, settings, sidebar
-        case todos, machines, terminals, profile, routines, knowledge, recordings
+        case todos, machines, terminals, profile, profileSettings, routines, knowledge, recordings
 
         var testDescription: String { rawValue }
 
@@ -41,12 +41,13 @@ import UIKit
             case .lark: LarkConversationsView()
             case .settings: SettingsView().environment(\.settingsSheet, true)
             case .sidebar:
-                AssistantSidebar(current: nil, open: { _ in }, newConversation: {}, openProfile: {}, openRoutines: {},
+                AssistantSidebar(current: nil, open: { _ in }, openDirectionAgent: { _ in }, newConversation: {}, openProfile: {}, openRoutines: {},
                                  openKnowledge: {}, openSettings: {}, drawer: nil)
             case .todos: TodosView(openDetail: { _ in })
             case .machines: MachinesView()
             case .terminals: TerminalsView(only: nil)
             case .profile: AssistantProfileView()
+            case .profileSettings: SettingsV2AssistantPage()
             case .routines: AssistantRoutinesView()
             case .knowledge: KnowledgeView()
             case .recordings: RecordingsPage()

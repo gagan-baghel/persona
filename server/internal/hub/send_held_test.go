@@ -385,7 +385,9 @@ func TestRelayTellsWhetherAPersonAsks(t *testing.T) {
 	}{
 		{name: "a person's phone", who: ownerPhone, person: true},
 		{name: "the hub's own token", who: principal{Role: roleFull}},
+		{name: "an unredeemed pairing code", who: principal{ID: "pair_deadbeef", Role: roleFull, PairHash: "deadbeef"}},
 		{name: "an extension's token", who: principal{ID: "ext-token", Role: roleExtension, Extension: "example"}},
+		{name: "an extension claiming the full role", who: principal{ID: "ext-token", Role: roleFull, Extension: "example"}},
 		{name: "an answer-only device", who: principal{ID: "dev-watch", Name: "Watch", Role: roleAnswer}},
 	} {
 		for _, forged := range []string{"", "1", "0"} {

@@ -69,7 +69,11 @@ nonisolated struct WatchSummary: Codable, Sendable, Equatable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(sessions.map { NativeSessionEnvelope(session: $0) }, forKey: .sessions)
-        try c.encode(interactions, forKey: .interactions)
+        try c.encode(interactions.map { interaction in
+            var interaction = interaction
+            interaction.contextView = interaction.contextView?.textOnly
+            return interaction
+        }, forKey: .interactions)
         try c.encode(machines, forKey: .machines)
         try c.encodeIfPresent(inbox, forKey: .inbox)
         try c.encode(at, forKey: .at)

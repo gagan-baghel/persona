@@ -1,9 +1,14 @@
 {
   "new_worktree": " · 新しい worktree：{branch}",
-  "archive_close_card": "{agent} · {machine} をアーカイブして、コンピュータ上で閉じる（記録は残り、次のメッセージで再開します）",
+  "archive_close_not_yours_card": "{agent} · {machine} をアーカイブしてコンピュータ上で閉じる（あなたが起動した Agent ではありません。記録は残り、次のメッセージで再開します）",
+  "archive_force_close_not_yours_card": "{agent} · {machine} を強制終了し、保留中の確認を拒否する（あなたが起動した Agent ではありません。記録は残ります）",
   "agent_modes_card": "{agent} · {machine} のセッション設定を変更：{changes}",
   "agent_modes_bypass_card": "{agent} · {machine} のセッション設定を変更：{changes}（すべての権限確認をスキップし、必要時は現在のターン終了後に再起動します）",
   "autoname_card": "{agent} · {machine} の名前をモデルで変更します。手動で付けた名前を含む現在のタイトルは置き換えられます。ターミナルのタブ名は変わりません。",
   "with_model": " · モデル：{model}",
-  "with_tier": " · プリセット {tier}：{runs}"
+  "with_tier": " · プリセット {tier}：{runs}",
+  "agent_state_unknown": "{machine} の Agent {id} はハブのキャッシュ済みセッション一覧になく、現在の状態が不明です（実行中のまま、またはコンピュータの一覧が未同期の可能性があります）。これをもとに再起動・置き換え・終了を行わないでください",
+  "agent_list_unavailable": "Agent {id} の確認中に {machine} のセッション一覧を取得できませんでした（{error}）。状態が不明なため、これをもとに再起動・置き換え・終了を行わないでください",
+  "continues_agent_state_unknown": "continues: To-Do {todo} の Agent {machine}/{id} は状態不明（Persona サーバーのキャッシュの遅延、またはそのコンピューターの Persona で不在を確認できない）のため終了しませんでした。コンピューターの最新セッション一覧を確認してから再試行してください",
+  "retry_agent_state_unknown": "To-Do {todo} の Agent {machine}/{id} は状態不明（Persona サーバーのキャッシュの遅延、またはそのコンピューターの Persona で不在を確認できない）のため終了しませんでした。コンピューターの最新セッション一覧を確認してから再試行してください"
 }

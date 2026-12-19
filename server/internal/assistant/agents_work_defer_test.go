@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -8,21 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-type failingDeferredWorkStore struct {
-	workMemStore
-	fail bool
-}
-
-func (s *failingDeferredWorkStore) PutSessionWork(ctx context.Context, w db.SessionWork) error {
-	if s.fail {
-		return errors.New("database unavailable")
-	}
-	return s.workMemStore.PutSessionWork(ctx, w)
-}
 
 func deferredCardFixture(t *testing.T, store *failingDeferredWorkStore, options ...proto.QuestionOption) (*Service, *fakeHub, proto.Interaction) {
 	t.Helper()
@@ -34,18 +23,14 @@ func deferredCardFixture(t *testing.T, store *failingDeferredWorkStore, options 
 	if err := s.putTriageSwitches(context.Background(), TriageSwitches{Enabled: true, Decide: true}); err != nil {
 		t.Fatal(err)
 	}
-	f.triage = `{"phase":"blocked","on":"user","line":"Choose when to continue","questions":[{"question":"Continue now?","options":[{"label":"Continue"},{"label":"Later","action":"defer"}]}]}`
+	f.triage = `{"phase":"blocked","on":"user","line":"Choose when to continue"}`
+	later := proto.QuestionOption{Label: "Later", Action: proto.QuestionOptionDefer}
 	if len(options) > 0 {
-		out := triageOut{Phase: proto.WorkBlocked, On: proto.WaitUser, Line: "Choose when to continue",
-			Questions: []proto.Question{{Question: "Continue now?", Options: []proto.QuestionOption{{Label: "Continue"}, options[0]}}}}
-		encoded, err := json.Marshal(out)
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.triage = string(encoded)
+		later = options[0]
 	}
-	triage(t, s, "s1")
-	return s, f, s.workCards()[0]
+	ix := ruleCard(t, s, "s1", "Choose when to continue",
+		proto.Question{Question: "Continue now?", Options: []proto.QuestionOption{{Label: "Continue"}, later}})
+	return s, f, ix
 }
 
 func TestWorkCardCancelAndDeferSurviveRestart(t *testing.T) {
@@ -84,7 +69,7 @@ func TestWorkCardCancelAndDeferSurviveRestart(t *testing.T) {
 			c := stopped("s1", "Continue now?")
 			c.UpdatedAt = time.Now().UTC()
 			f.setSessions("box", c)
-			triage(t, s, "s1")
+			ruleCard(t, s, "s1", "Choose when to continue", choice("Continue now?", "Continue", "Later"))
 			cards := s.workCards()
 			if len(cards) != 1 || cards[0].ID == ix.ID {
 				t.Fatalf("new question suppressed: %+v", cards)
@@ -189,20 +174,6 @@ func TestRestoredWorkCardGainsCancellation(t *testing.T) {
 	}
 }
 
-type workCardReadHookHub struct {
-	*fakeHub
-	beforeSessionRead func()
-}
-
-func (h *workCardReadHookHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
-	if p.Method == DeviceSessionsList && h.beforeSessionRead != nil {
-		hook := h.beforeSessionRead
-		h.beforeSessionRead = nil
-		hook()
-	}
-	return h.fakeHub.DeviceCall(ctx, p)
-}
-
 func TestWorkCardTickCannotRestoreConcurrentlyCancelledCard(t *testing.T) {
 	st := &failingDeferredWorkStore{}
 	s, f, ix := deferredCardFixture(t, st)
@@ -214,8 +185,13 @@ func TestWorkCardTickCannotRestoreConcurrentlyCancelledCard(t *testing.T) {
 	s.work.mu.Lock()
 	delete(s.work.cards, ix.ID)
 	s.work.mu.Unlock()
-	setHub(s, &workCardReadHookHub{fakeHub: f, beforeSessionRead: func() {
-		answerCard(t, s, ix.ID, proto.Resolution{Cancel: true})
+	cancelled := false // the card is cancelled once, as recovery first lists the node's sessions
+	setHub(s, &hubOver{Hub: f, deviceCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+		if p.Method == DeviceSessionsList && !cancelled {
+			cancelled = true
+			answerCard(t, s, ix.ID, proto.Resolution{Cancel: true})
+		}
+		return f.DeviceCall(ctx, p)
 	}})
 	s.cardTick(context.Background(), s.newWorkView(context.Background()), [2]string{"box", "s1"}, time.Now())
 	if len(s.workCards()) != 0 || entryOf(t, s, "s1").InteractionID != "" {
@@ -224,27 +200,16 @@ func TestWorkCardTickCannotRestoreConcurrentlyCancelledCard(t *testing.T) {
 	s.waitWorkEvents()
 }
 
-type blockedWorkWriteStore struct {
-	*failingDeferredWorkStore
-	once             sync.Once
-	started, release chan struct{}
-}
-
-func (s *blockedWorkWriteStore) PutSessionWork(ctx context.Context, w db.SessionWork) error {
-	s.once.Do(func() { close(s.started); <-s.release })
-	return s.failingDeferredWorkStore.PutSessionWork(ctx, w)
-}
-
 func TestWorkCardCancelSerializesWithOlderWrites(t *testing.T) {
 	st := &failingDeferredWorkStore{}
 	s, _, ix := deferredCardFixture(t, st)
 	s.waitWorkEvents()
 	old := entryOf(t, s, "s1")
-	blocked := &blockedWorkWriteStore{failingDeferredWorkStore: st, started: make(chan struct{}), release: make(chan struct{})}
-	s.setStore(func() Store { return blocked })
+	started, release := make(chan struct{}), make(chan struct{})
+	st.held = sync.OnceFunc(func() { close(started); <-release })
 	oldDone := make(chan struct{})
 	go func() { s.saveWork(old); close(oldDone) }()
-	<-blocked.started
+	<-started
 	cancelDone := make(chan error, 1)
 	go func() {
 		_, err := s.workAnswer(context.Background(), ix.ID, proto.Resolution{Cancel: true})
@@ -256,10 +221,10 @@ func TestWorkCardCancelSerializesWithOlderWrites(t *testing.T) {
 	select {
 	case <-snapshotDone:
 	case <-time.After(time.Second):
-		close(blocked.release)
+		close(release)
 		t.Fatal("database write blocked all work snapshots")
 	}
-	close(blocked.release)
+	close(release)
 	<-oldDone
 	if err := <-cancelDone; err != nil {
 		t.Fatal(err)
@@ -282,14 +247,14 @@ func TestWorkCardCancelMergesConcurrentSameTurnWithdrawal(t *testing.T) {
 	st := &failingDeferredWorkStore{}
 	s, _, ix := deferredCardFixture(t, st)
 	s.waitWorkEvents()
-	blocked := &blockedWorkWriteStore{failingDeferredWorkStore: st, started: make(chan struct{}), release: make(chan struct{})}
-	s.setStore(func() Store { return blocked })
+	started, release := make(chan struct{}), make(chan struct{})
+	st.held = sync.OnceFunc(func() { close(started); <-release })
 	cancelDone := make(chan error, 1)
 	go func() {
 		_, err := s.workAnswer(context.Background(), ix.ID, proto.Resolution{Cancel: true})
 		cancelDone <- err
 	}()
-	<-blocked.started
+	<-started
 	withdrawn := entryOf(t, s, "s1")
 	withdrawn.InteractionID, withdrawn.Work.InteractionID = "", ""
 	withdrawn.Work.Line = "Updated by the same turn"
@@ -298,12 +263,12 @@ func TestWorkCardCancelMergesConcurrentSameTurnWithdrawal(t *testing.T) {
 	deadline := time.Now().Add(time.Second)
 	for entryOf(t, s, "s1").InteractionID != "" {
 		if time.Now().After(deadline) {
-			close(blocked.release)
+			close(release)
 			t.Fatal("same-turn update did not reach memory")
 		}
 		time.Sleep(time.Millisecond)
 	}
-	close(blocked.release)
+	close(release)
 	if err := <-cancelDone; err != nil {
 		t.Fatal(err)
 	}

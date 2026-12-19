@@ -4,7 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"github.com/nwverse/persona/server/internal/testkit"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -53,7 +54,7 @@ func supervisionWithoutRound(onceID string) map[string]any {
 // built-ins, no --strict-mcp-config, and Persona's MCP server told no tool set.
 func everyToolStart(t *testing.T, args []string) {
 	t.Helper()
-	if argAfter(args, "--resume") != roundConversation || hasArg(args, "--resume-session-at") || argAfter(args, "--tools") != assistantBuiltinTools || hasArg(args, "--strict-mcp-config") {
+	if argAfter(args, "--resume") != roundConversation || hasArg(args, "--resume-session-at") || argAfter(args, "--tools") != claudeShellBuiltins(runtime.GOOS, assistantBuiltinTools) || hasArg(args, "--strict-mcp-config") {
 		t.Fatalf("started as %q", args)
 	}
 	var mcp struct {
@@ -153,7 +154,7 @@ func TestOwnerMessageToARoundProcessGetsEveryTool(t *testing.T) {
 func roundProc(n *Node) *assistantProc {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.procs[roundConversation]
+	return n.processes.Session(roundConversation)
 }
 
 // feedAssistant hands p lines as if its claude printed them (readAssistant), and returns once they are read.
@@ -331,6 +332,15 @@ func TestRoundProcessWorkingKeepsSupervisionQueued(t *testing.T) {
 	}
 }
 
+// shortSettle has the node take a quiet process for settled after d instead of assistantSettle's second, until t ends.
+// Call it before t starts a process: the settle timers read it.
+func shortSettle(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := assistantSettle
+	assistantSettle = d
+	t.Cleanup(func() { assistantSettle = old })
+}
+
 // begun has p's Claude Code say what Claude Code 2.1.322 says of a message within milliseconds of its write, queued and
 // then started, for every message it has said nothing of yet: the one whose turn p runs now (measured: also for a
 // message to an idle process).
@@ -352,6 +362,9 @@ func begun(n *Node, p *assistantProc) {
 // (measured on 2.1.322: started 3 ms after the turn before it ended, the first token seconds later): nothing replaces
 // the process under it, and nothing it was given is lost.
 func TestAStartedTurnIsNotCut(t *testing.T) {
+	// Every step that ends a turn and starts the next is fed in one read, while quiet() says 0: only the waits for the
+	// settles get shorter (three of a second each made this test 12 s in a loaded whole-package run).
+	shortSettle(t, 200*time.Millisecond)
 	// startedIn writes text into p as a message Claude Code queues behind the turn running, ends that turn and starts
 	// the message's turn, which stops before the model's first token.
 	startedIn := func(t *testing.T, n *Node, p *assistantProc, send func()) {
@@ -477,7 +490,7 @@ func sendWhileItSettles(t *testing.T, n *Node, p *assistantProc, params map[stri
 		sent <- answer{out, err}
 	}()
 	waitFor(t, "the send to wait for the process", func() bool {
-		unlock, free := n.assistantLife.tryLock(roundConversation)
+		unlock, free := n.assistantExec().Life().TryTake(roundConversation)
 		if free {
 			unlock()
 		}
@@ -497,10 +510,10 @@ func sendWhileItSettles(t *testing.T, n *Node, p *assistantProc, params map[stri
 // conversation's next message starts a plain process with every tool, compacted when idle. A round that comes as the
 // process begins to work goes in as before the same way.
 func TestAMessageThatJoinsARoundProcessRetiresIt(t *testing.T) {
+	testkit.Slow(t, "waits out the assistant settle time at each step (about 8 s)")
 	for _, c := range []struct {
-		name   string
-		send   func(t *testing.T, n *Node, round *assistantProc) (words string, retires bool) // has a message join the working process
-		waited string                                                                         // how its wait for the round's turn is logged ("" none)
+		name string
+		send func(t *testing.T, n *Node, round *assistantProc) (words string, retires bool) // has a message join the working process
 	}{
 		{"the owner's, while the round answers past the wait", func(t *testing.T, n *Node, round *assistantProc) (string, bool) {
 			wait := roundTurnWait
@@ -512,14 +525,14 @@ func TestAMessageThatJoinsARoundProcessRetiresIt(t *testing.T) {
 				t.Fatalf("joined the round's process after %s, before the wait's bound", waited)
 			}
 			return "the owner's question", true
-		}, "for a supervision round's turn: bound"},
+		}},
 		{"the switch's, as Claude Code starts a turn of its own", func(t *testing.T, n *Node, round *assistantProc) (string, bool) {
 			feedAssistant(n, round, turnResult) // the round's turn ended: idle, not settled yet
 			if out := sendWhileItSettles(t, n, round, relay("once-joined")); out["context"] != nil {
 				t.Fatalf("the relay's answer: %v", out)
 			}
 			return "once-joined", true
-		}, ""},
+		}},
 		{"a round, as Claude Code starts a turn of its own", func(t *testing.T, n *Node, round *assistantProc) (string, bool) {
 			feedAssistant(n, round, turnResult)
 			if out := sendWhileItSettles(t, n, round, map[string]any{"session_id": roundConversation, "text": "📋 督办 once-gap",
@@ -527,21 +540,15 @@ func TestAMessageThatJoinsARoundProcessRetiresIt(t *testing.T) {
 				t.Fatalf("the round's answer: %v", out)
 			}
 			return "once-gap", false
-		}, ""},
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			n, argv, input := roundTestNode(t, roundStarted("2.1.322", 1), false)
-			var logs syncBuffer
-			n.logger = log.New(&logs, "", 0)
 			if out := sendRound(t, n, "once-round"); out["context"] != roundFresh {
 				t.Fatalf("the round: %v", out)
 			}
 			round := roundProc(n)
 			words, retires := c.send(t, n, round)
-			if logged := strings.Count(logs.String(), "for a supervision round's turn"); c.waited == "" && logged != 0 ||
-				c.waited != "" && (logged != 1 || !strings.Contains(logs.String(), c.waited)) {
-				t.Fatalf("the wait for the round's turn, want %q logged:\n%s", c.waited, logs.String())
-			}
 			waitFor(t, "the message in the round's process", func() bool {
 				return strings.Contains(strings.Join(roundInputs(t, input), "\n"), words)
 			})
@@ -561,9 +568,6 @@ func TestAMessageThatJoinsARoundProcessRetiresIt(t *testing.T) {
 			waitFor(t, "the round's process to be let go", func() bool { return !round.alive() })
 			if ended := time.Since(before); ended < assistantSettle || roundProc(n) != nil || len(roundStarts(t, argv)) != 1 {
 				t.Fatalf("let go %s after its work ended, process %v, %d starts", ended, roundProc(n), len(roundStarts(t, argv)))
-			}
-			if !strings.Contains(logs.String(), "the next message starts with every tool") {
-				t.Fatalf("the retirement is not logged:\n%s", logs.String())
 			}
 			sendAs(t, n, relay("once-next")) // through the ordinary start: no process is left
 			all := roundStarts(t, argv)

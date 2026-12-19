@@ -110,7 +110,7 @@ describe("connector newest reads", () => {
     await refresh(1);
     await refresh(2);
     await reject(0);
-    expect(host.textContent).not.toContain("Synthetic rate limit");
+    expect(host.textContent).not.toContain(t("inbox-connectorthread.read_rate_limited"));
     expect(host.textContent).not.toContain("Synthetic fallback content");
     await resolve(1, page(["2"]));
     expect(ids()).toEqual(["2"]);
@@ -120,14 +120,14 @@ describe("connector newest reads", () => {
     await refresh(1);
     await refresh(2);
     await reject(1);
-    expect(host.textContent).toContain("Synthetic rate limit");
+    expect(host.textContent).toContain(t("inbox-connectorthread.read_rate_limited"));
     await resolve(0, page(["1"]));
     expect(ids()).toEqual([]);
-    expect(host.textContent).toContain("Synthetic rate limit");
+    expect(host.textContent).toContain(t("inbox-connectorthread.read_rate_limited"));
     await refresh(3);
     await resolve(2, page(["3"]));
     expect(ids()).toEqual(["3"]);
-    expect(host.textContent).not.toContain("Synthetic rate limit");
+    expect(host.textContent).not.toContain(t("inbox-connectorthread.read_rate_limited"));
   });
 
   it("retains a loaded page across a refresh failure and accepts the next update", async () => {

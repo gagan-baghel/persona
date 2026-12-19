@@ -1,0 +1,12 @@
+{
+  "opening": "正在打开 {name}…",
+  "opening_generic": "正在打开文件…",
+  "download_started": "已开始下载",
+  "download_hint": "如果下载没有自动开始，可以点击下方按钮重新下载。",
+  "download_again": "重新下载",
+  "open_in_app": "在 Persona 中打开",
+  "invalid_link": "这个文件链接无效。",
+  "open_failed": "无法打开文件：{error}",
+  "retry": "重试",
+  "back_home": "返回 Persona"
+}

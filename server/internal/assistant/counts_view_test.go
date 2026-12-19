@@ -4,17 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"os"
-	"slices"
-	"sync"
-	"testing"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/assistant/fleetcount/fleetcountadapt"
+	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/opt"
 	"github.com/nwverse/persona/server/internal/proto"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
 )
 
 // needsYouFixtures defines the Agents list's Needs you (spec/fixtures/needs-you/README.md), which agents_needs_you is.
@@ -53,25 +54,25 @@ func readNeedsYouCases(t *testing.T) []needsYouCase {
 }
 
 // On one live round, agents_needs_you is the needs-you fixture's badge over the round's inputs: the case's sessions as
-// fleetInputsInto hands them over (quiet and directory-hidden ones left out, muted by the owner's mutes) and its cards.
-// Its counted rows are the badge's rows, and totals repeat its number.
+// fleetlive's fleetInputsInto hands them over (quiet and directory-hidden ones left out, muted by the owner's mutes)
+// and its cards. Its counted rows are the badge's rows, and totals repeat its number.
 func TestCountsViewFollowsTheSharedFixtures(t *testing.T) {
 	for _, c := range readNeedsYouCases(t) {
 		t.Run(c.Name, func(t *testing.T) {
 			s := newFleetTestNoStore(t).s
 			setMutes(s, c.Input.Mutes)
-			var agents []fleetInput
+			var agents []fleetlive.Input
 			for i := range c.Input.Sessions {
 				sess := &c.Input.Sessions[i]
 				sess.Quiet = slices.Contains(c.Input.Quiet, sess.MachineID+"/"+sess.SessionID)
-				if fleetcountadapt.Visibility(sess).LeftOut() { // as fleetInputsInto
+				if fleetcountadapt.Visibility(sess).LeftOut() { // as fleetlive's fleetInputsInto
 					continue
 				}
-				agents = append(agents, fleetInput{Machine: "Mac", Session: sess,
+				agents = append(agents, fleetlive.Input{Machine: "Mac", Session: sess,
 					Muted: s.mutedAs(sess.MachineID, sess.SessionID, sess.SpaceName)})
 			}
-			var r fleetRound
-			_, v := r.linkAndCounts("en", agents, c.Input.Interactions, nil, nil, opt.None[assistantwire.TodoCounts]())
+			var r fleetlive.FleetRound
+			_, v := r.LinkAndCounts("en", agents, c.Input.Interactions, nil, nil, opt.None[assistantwire.TodoCounts]())
 			count := v.Counts.AgentsNeedsYou
 			if count == nil || v.Totals == nil || v.Totals.AgentsNeedsYou == nil {
 				t.Fatalf("no agents_needs_you: %+v", v)
@@ -99,12 +100,12 @@ func TestCountsViewFollowsTheSharedFixtures(t *testing.T) {
 	}
 }
 
-// countsRound is one of liveLoop's rounds over s's fleet, the Live Activity left out: the summary and the counts view
-// made, with the to-dos as the manager last counted them, and the view told.
-func countsRound(s *Service, r *fleetRound) {
-	var quiet []fleetInput
-	agents, ixs, told := s.fleetInputsForRound(nil, &quiet)
-	_, v := r.linkAndCounts("en", agents, ixs, told, quiet, s.fleet.live.counts.todos.kept())
+// countsRound is one of the live loop's rounds over s's fleet, the Live Activity left out: the summary and the counts
+// view made, with the to-dos as the manager last counted them, and the view told.
+func countsRound(s *Service, r *fleetlive.FleetRound) {
+	var quiet []fleetlive.Input
+	agents, ixs, told := s.fleetLive().FleetInputsForRound(nil, &quiet)
+	_, v := r.LinkAndCounts("en", agents, ixs, told, quiet, s.fleet.live.counts.todos.kept())
 	s.tellCounts(v)
 }
 
@@ -144,7 +145,7 @@ func TestTheCountsViewIsToldWhenItChanges(t *testing.T) {
 		}
 		ft.d.setSessions("mac", list)
 	}
-	var r fleetRound
+	var r fleetlive.FleetRound
 	waiting("s-1")
 	before := time.Now().UnixMilli()
 	countsRound(s, &r)
@@ -166,7 +167,7 @@ func TestTheCountsViewIsToldWhenItChanges(t *testing.T) {
 	if views, _ := countsTold(t, ft); len(views) != 1 {
 		t.Fatalf("rounds that changed nothing told %d views", len(views)-1)
 	}
-	s.liveChanged(true) // a handshake: the hub may have restarted
+	s.fleetLive().LiveChanged(true) // a handshake: the hub may have restarted
 	countsRound(s, &r)
 	views, raw := countsTold(t, ft)
 	if len(views) != 2 || !bytes.Equal(raw[0], raw[1]) {
@@ -189,14 +190,14 @@ func TestTheCountsViewIsToldWhenItChanges(t *testing.T) {
 	}
 }
 
-// liveLoop tells the view in its round, after the Live Activity's state.
+// The live loop tells the view in its round, after the Live Activity's state.
 func TestLiveLoopTellsTheCountsView(t *testing.T) {
 	ft := newFleetTestNoStore(t)
 	at := time.Now().Add(-time.Hour).UTC()
 	ft.d.setSessions("mac", []proto.Session{{SessionID: "s-1", Cwd: "/home/user/project", Status: proto.StatusIdle,
 		State: proto.StateNeedsYou, StateSince: at, UpdatedAt: at}})
 	startAttention(t, ft.s)
-	ft.s.liveChanged(true)
+	ft.s.fleetLive().LiveChanged(true)
 	waitUntil(t, func() bool { return len(ft.toldOf(assistantwire.EventCountsView)) > 0 })
 	ft.f.mu.Lock()
 	defer ft.f.mu.Unlock()
@@ -286,9 +287,9 @@ func TestCountsViewCountsTheToDosAsTheListDoes(t *testing.T) {
 				t.Fatalf("the list's counts say needs_you %d, the case %d", listed.NeedsYou, want)
 			}
 			s := newFleetTestNoStore(t).s
-			s.todosCounted(s.todoViewGen(), p)
-			var r fleetRound
-			_, v := r.linkAndCounts("en", nil, nil, nil, nil, s.fleet.live.counts.todos.kept())
+			s.todosCounted(s.todoViewGen(), p, nil)
+			var r fleetlive.FleetRound
+			_, v := r.LinkAndCounts("en", nil, nil, nil, nil, s.fleet.live.counts.todos.kept())
 			got := v.Counts.TodosNeedsYou
 			if got == nil || v.Totals == nil || v.Totals.TodosNeedsYou == nil || got.N != want ||
 				*v.Totals.TodosNeedsYou != want || got.More != want || got.Keys != nil || got.Held != nil {
@@ -345,7 +346,8 @@ func TestCountsViewFollowsTheToDoList(t *testing.T) {
 	e := &todoEnv{t: t, s: s, f: f}
 	ft := &fleetTest{t: t, s: s, d: d, f: f}
 	clock := &todosClock{until: map[string][]func(){}}
-	s.tpush.after, s.fleet.live.counts.todos.after, s.tview.after = clock.on("push"), clock.on("recount"), clock.on("view")
+	s.tpush.SetAfter(clock.on("push"))
+	s.fleet.live.counts.todos.after, s.tview.after = clock.on("recount"), clock.on("view")
 	ctx := context.Background()
 	listed := func() int {
 		var list struct{ Counts assistantwire.TodoCounts }
@@ -354,7 +356,7 @@ func TestCountsViewFollowsTheToDoList(t *testing.T) {
 		}
 		return list.Counts.NeedsYou
 	}
-	var r fleetRound
+	var r fleetlive.FleetRound
 	last := func(views int) assistantwire.CountsView {
 		t.Helper()
 		countsRound(s, &r)
@@ -373,7 +375,6 @@ func TestCountsViewFollowsTheToDoList(t *testing.T) {
 		}
 		return c.N
 	}
-
 	// Nothing read yet: the to-dos' count is unknown, so absent with its total, never 0.
 	if v := last(1); v.Counts.TodosNeedsYou != nil || v.Totals.TodosNeedsYou != nil {
 		t.Fatalf("before the to-dos are counted: %+v, totals %+v", v.Counts.TodosNeedsYou, v.Totals)
@@ -391,7 +392,16 @@ func TestCountsViewFollowsTheToDoList(t *testing.T) {
 		t.Fatalf("after a read: todos_needs_you %d at rev %d, want the list's %d at rev 2", needsYou(v), v.Rev, first)
 	}
 	epoch := v.Epoch
-
+	// The same read sorts the conversations' trays: the round tells each that changed, and the feed answer has it (#25810).
+	setSettings(t, s, func(cfg *Settings) { cfg.Main = "main" })
+	s.tellTrays(nil, nil, nil)
+	var feed struct {
+		Tray *assistantwire.ConversationTray
+	}
+	_ = json.Unmarshal(e.must("GET", "/api/v1/assistant/conversations/main/feed", "").Body.Bytes(), &feed)
+	if _, running, err := (ownerWordsHost{s, s}).TaskViews(ctx, map[string]bool{failed.ID: true}); !strings.Contains(f.eventTypes(), "assistant_tray") || feed.Tray == nil || feed.Tray.Rev != 1 || feed.Tray.Entries.Running == nil || err != nil || running == nil || running.N != feed.Tray.Entries.Running.N {
+		t.Fatalf("trays: events %s, feed %+v, host running %+v (err=%v)", f.eventTypes(), feed.Tray, running, err)
+	}
 	// The run's first view asked for a recount, but the read since counted the list: it reads nothing, so another
 	// failed start, whose {"type":"todos"} has not gone out yet, is not counted.
 	other := e.create("Renew the passport")
@@ -402,7 +412,6 @@ func TestCountsViewFollowsTheToDoList(t *testing.T) {
 		t.Fatalf("%d recounts were waiting, want the first view's", n)
 	}
 	last(2)
-
 	// The {"type":"todos"} goes out and no app reads the list: the manager does, once todosCountSettle passed.
 	if clock.run("push") == 0 {
 		t.Fatal("no {\"type\":\"todos\"} was waiting")
@@ -421,39 +430,32 @@ func TestCountsViewFollowsTheToDoList(t *testing.T) {
 	last(3) // the read since changed nothing
 }
 
-// todosSlowStore holds the first read of the decision reviews' dismissals, which every whole-list read loads, until
-// release is closed: a store slow enough that a recount's read is still running when the next rounds come.
-type todosSlowStore struct {
-	*fleetMem
-	once    sync.Once
-	entered chan struct{}
-	release chan struct{}
-}
-
-func (s *todosSlowStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	if key == taskReviewDismissalsKey {
-		s.once.Do(func() { close(s.entered) })
-		select {
-		case <-s.release:
-		case <-ctx.Done():
-			return false, ctx.Err()
-		}
-	}
-	return s.fleetMem.Setting(ctx, key, out)
-}
-
 // The manager reads its to-do list one read at a time. While a recount's read waits on a slow store, the rounds that
 // still have no count and a {"type":"todos"} that goes out start no second read; once it ends, the push has the
 // manager read the list once more, and that read, with nothing pushed since, arms nothing.
 func TestCountsViewRecountsOneReadAtATime(t *testing.T) {
 	ft := newFleetTest(t)
 	s := ft.s
-	slow := &todosSlowStore{fleetMem: ft.st, entered: make(chan struct{}), release: make(chan struct{})}
+	// The slow store holds the reads of the decision reviews' dismissals, which every whole-list read loads, until
+	// release is closed (entered closes at the first): a recount's read is still running when the next rounds come.
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	slow := &fleetOver{fleetMem: ft.st, setting: func(ctx context.Context, key string, out any) (bool, error) {
+		if key == taskReviewDismissalsKey {
+			once.Do(func() { close(entered) })
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+		}
+		return ft.st.Setting(ctx, key, out)
+	}}
 	s.setStore(func() Store { return slow })
 	clock := &todosClock{until: map[string][]func(){}}
-	s.tpush.after, s.fleet.live.counts.todos.after, s.tview.after = clock.on("push"), clock.on("recount"), clock.on("view")
-	var r fleetRound
-
+	s.tpush.SetAfter(clock.on("push"))
+	s.fleet.live.counts.todos.after, s.tview.after = clock.on("recount"), clock.on("view")
+	var r fleetlive.FleetRound
 	countsRound(s, &r) // nothing counted yet: the round asks for a count
 	if n := clock.waiting("recount"); n != 1 {
 		t.Fatalf("%d recounts after the first round, want 1", n)
@@ -464,11 +466,10 @@ func TestCountsViewRecountsOneReadAtATime(t *testing.T) {
 		clock.run("recount")
 	}()
 	select {
-	case <-slow.entered:
+	case <-entered:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the recount did not read the list")
 	}
-
 	for range 3 {
 		countsRound(s, &r) // still no count: each round asks
 	}
@@ -479,8 +480,7 @@ func TestCountsViewRecountsOneReadAtATime(t *testing.T) {
 	if n := clock.waiting("recount"); n != 0 {
 		t.Fatalf("%d recounts were armed while the first read was still running, want none", n)
 	}
-
-	close(slow.release)
+	close(release)
 	select {
 	case <-read:
 	case <-time.After(10 * time.Second):

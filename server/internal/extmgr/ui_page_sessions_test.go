@@ -43,6 +43,11 @@ func (p *pageTestHub) all() []extwire.UITarget {
 // host. This deliberately does not claim production sandbox or renderer E2E.
 func pageProcessManager(t *testing.T, configure ...func(*host.Spec)) (*Manager, *host.Proc, *pageTestHub) {
 	t.Helper()
+	return pageProcessManagerWithUI(t, json.RawMessage(`[{"id":"home","title":"Synthetic page","placement":"extension_page"}]`), configure...)
+}
+
+func pageProcessManagerWithUI(t *testing.T, ui json.RawMessage, configure ...func(*host.Spec)) (*Manager, *host.Proc, *pageTestHub) {
+	t.Helper()
 	bun, err := exec.LookPath("bun")
 	if err != nil {
 		t.Fatal("Bun is required to build the real source fixture")
@@ -66,7 +71,7 @@ func pageProcessManager(t *testing.T, configure ...func(*host.Spec)) (*Manager, 
 	output := &pageTestHub{}
 	h := New(Options{Dir: root, Config: &Config{dir: root}, Hub: output})
 	h.extensions = newExtensions(root, nil, func(string, ...any) {})
-	manifest := &extension.Manifest{ManifestVersion: 1, ID: "example-page", Name: "Synthetic page", Version: "1.0.0", Contributes: map[string]json.RawMessage{"ui": json.RawMessage(`[{"id":"home","title":"Synthetic page","placement":"extension_page"}]`)}}
+	manifest := &extension.Manifest{ManifestVersion: 1, ID: "example-page", Name: "Synthetic page", Version: "1.0.0", Contributes: map[string]json.RawMessage{"ui": ui}}
 	if err := h.extensions.reg.AddHubJSON(manifest, nil, true); err != nil {
 		t.Fatal(err)
 	}
@@ -100,9 +105,10 @@ func pageCall(t *testing.T, h *Manager, who extwire.UIPrincipal, request wire.UI
 	}
 	return h.uiStream(t.Context(), extwire.UIStreamCall{Who: who, Envelope: raw})
 }
-func pageOpenTest(t *testing.T, h *Manager, who extwire.UIPrincipal) *uistream.Tree {
+func pageOpenTest(t *testing.T, h *Manager, who extwire.UIPrincipal, presentations ...string) *uistream.Tree {
 	t.Helper()
 	req := wire.UIStreamRequest{Request: "open", Protocol: 1, RequestID: "open-" + randomHex(8), Extension: "example-page", Contribution: "home", Context: &wire.UIContext{UIVersion: 6, Platform: "web", Stream: &wire.UIStreamCapability{Protocol: 1, Components: []string{"text", "button", "row", "code"}}}}
+	req.Context.ConversationPresentations = presentations
 	raw, err := pageCall(t, h, who, req)
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +150,12 @@ func pageStats(t *testing.T, process *host.Proc) map[string]int {
 }
 func pageAwait(t *testing.T, condition func() bool) {
 	t.Helper()
-	end := time.Now().Add(3 * time.Second)
+	pageAwaitWithin(t, 3*time.Second, condition)
+}
+
+func pageAwaitWithin(t *testing.T, within time.Duration, condition func() bool) {
+	t.Helper()
+	end := time.Now().Add(within)
 	for time.Now().Before(end) {
 		if condition() {
 			return

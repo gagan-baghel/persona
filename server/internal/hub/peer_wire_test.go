@@ -28,32 +28,18 @@ func TestPeerUnpairMethodKeepsLegacyWire(t *testing.T) {
 }
 
 func TestPeerStreamOpenMethodKeepsLegacyWire(t *testing.T) {
-	if peerStreamMethod.Name != "stream.open" {
-		t.Fatalf("method = %q", peerStreamMethod.Name)
-	}
-	raw, err := json.Marshal(peerStreamOpen{ID: "d3_0a1b2c3d"})
-	if err != nil || string(raw) != `{"id":"d3_0a1b2c3d"}` {
-		t.Fatalf("wire value = %s, %v", raw, err)
-	}
-	var decoded peerStreamOpen
-	if err := json.Unmarshal([]byte(`{"id":"a1_ffff","future":true}`), &decoded); err != nil || decoded.ID != "a1_ffff" {
-		t.Fatalf("decoded = %#v, %v", decoded, err)
-	}
+	meshEqual(t, "stream method", peerStreamMethod.Name, "stream.open")
+	checkPeerJSON(t, peerStreamOpen{ID: "d3_0a1b2c3d"}, `{"id":"d3_0a1b2c3d"}`)
+	decoded := meshDecode[peerStreamOpen](t, []byte(`{"id":"a1_ffff","future":true}`))
+	meshEqual(t, "future stream field", decoded.ID, "a1_ffff")
 }
 
 func TestPeerRelayMethodKeepsLegacyWire(t *testing.T) {
-	if peerRelayMethod.Name != "relay" {
-		t.Fatalf("method = %q", peerRelayMethod.Name)
-	}
+	meshEqual(t, "relay method", peerRelayMethod.Name, "relay")
 	req := meshRelayReq{To: "hub-b", From: "hub-a", TTL: 8, Method: "creds.import", Params: json.RawMessage(`{"tokens":[]}`)}
-	raw, err := json.Marshal(req)
-	if want := `{"to":"hub-b","from":"hub-a","ttl":8,"method":"creds.import","params":{"tokens":[]}}`; err != nil || string(raw) != want {
-		t.Fatalf("wire value = %s, %v, want %s", raw, err, want)
-	}
-	raw, _ = json.Marshal(meshRelayReq{To: "hub-b", From: "hub-a", TTL: 1, Method: "creds.revoked"})
-	if want := `{"to":"hub-b","from":"hub-a","ttl":1,"method":"creds.revoked"}`; string(raw) != want {
-		t.Fatalf("wire value without params = %s, want %s", raw, want)
-	}
+	checkPeerJSON(t, req, `{"to":"hub-b","from":"hub-a","ttl":8,"method":"creds.import","params":{"tokens":[]}}`)
+	checkPeerJSON(t, meshRelayReq{To: "hub-b", From: "hub-a", TTL: 1, Method: "creds.revoked"},
+		`{"to":"hub-b","from":"hub-a","ttl":1,"method":"creds.revoked"}`)
 }
 
 type peerCallerFunc func(context.Context, string, any, any) error
@@ -67,10 +53,8 @@ func (f peerCallerFunc) Call(ctx context.Context, method string, params, out any
 func TestRelayCallKeepsTheWireAndDecodesTheReply(t *testing.T) {
 	for _, tc := range []struct{ reply, want string }{{`{"ok":true}`, `{"kept":1,"ok":true}`}, {``, `{"kept":1}`}} {
 		c := peerCallerFunc(func(_ context.Context, method string, params, out any) error {
-			raw, err := json.Marshal(params)
-			if want := `{"to":"hub-b","from":"hub-a","ttl":8,"method":"creds.revoked","params":{"id":"x"}}`; method != "relay" || err != nil || string(raw) != want {
-				t.Fatalf("call = %s %s (%v)", method, raw, err)
-			}
+			meshEqual(t, "relay method", method, "relay")
+			checkPeerJSON(t, params, `{"to":"hub-b","from":"hub-a","ttl":8,"method":"creds.revoked","params":{"id":"x"}}`)
 			if tc.reply == "" { // the rpc peer decodes nothing for an empty result
 				return nil
 			}
@@ -78,12 +62,8 @@ func TestRelayCallKeepsTheWireAndDecodesTheReply(t *testing.T) {
 		})
 		out := map[string]any{"kept": 1}
 		req := meshRelayReq{To: "hub-b", From: "hub-a", TTL: 8, Method: "creds.revoked", Params: json.RawMessage(`{"id":"x"}`)}
-		if err := relayCall(t.Context(), c, req, &out); err != nil {
-			t.Fatal(err)
-		}
-		if got, _ := json.Marshal(out); string(got) != tc.want {
-			t.Fatalf("reply %q decoded to %s, want %s", tc.reply, got, tc.want)
-		}
+		meshNoError(t, relayCall(t.Context(), c, req, &out))
+		checkPeerJSON(t, out, tc.want)
 		if err := relayCall(t.Context(), c, req, nil); err != nil {
 			t.Fatalf("nil destination: %v", err)
 		}
@@ -93,15 +73,15 @@ func TestRelayCallKeepsTheWireAndDecodesTheReply(t *testing.T) {
 // Both directions use the same wire type for each of these methods.
 func checkPeerWire[T comparable](t *testing.T, method buswire.Method[T, T], wantName string, value T, wantJSON string) {
 	t.Helper()
-	if method.Name != wantName {
-		t.Fatalf("method = %q, want %q", method.Name, wantName)
-	}
+	meshEqual(t, "peer method", method.Name, wantName)
+	raw := checkPeerJSON(t, value, wantJSON)
+	meshEqual(t, "round trip", meshDecode[T](t, raw), value)
+}
+
+func checkPeerJSON(t *testing.T, value any, want string) []byte {
+	t.Helper()
 	raw, err := json.Marshal(value)
-	if err != nil || string(raw) != wantJSON {
-		t.Fatalf("wire value = %s, %v, want %s", raw, err, wantJSON)
-	}
-	var decoded T
-	if err := json.Unmarshal(raw, &decoded); err != nil || decoded != value {
-		t.Fatalf("decoded value = %#v, %v, want %#v", decoded, err, value)
-	}
+	meshNoError(t, err)
+	meshEqual(t, "wire JSON", string(raw), want)
+	return raw
 }

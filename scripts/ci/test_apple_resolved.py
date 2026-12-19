@@ -10,7 +10,7 @@ import apple_resolved
 
 ROOT = Path(__file__).resolve().parents[2]
 RESOLVED = ROOT / "apple/Packages/PersonaSSH/Package.resolved"
-TRACKED_SHA256 = "66f55ebe48856be5c6efe5003dc52d627022be8f056a1663b42e637a63bde460"
+TRACKED_SHA256 = "f93018b8deea0b853bf8c69afbbcaf955b689bc87cdffac69ec577372c02522b"
 DEFAULT_SHA256 = "87af0d93e29bd88bf83b64a75336da6ed51bae71a1a8af70999246ee194bc6e4"
 
 

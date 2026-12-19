@@ -147,6 +147,21 @@ func TestKBDir(t *testing.T) {
 	if got := KBDir(home); got != filepath.Join(home, "data") {
 		t.Fatalf("unreadable %s", got)
 	}
+	userHome := t.TempDir()
+	t.Setenv("HOME", userHome)
+	writeFile(t, DefaultFile(home), `{"kb_dir": " ~/notes "}`)
+	if got := KBDir(home); got != filepath.Join(userHome, "notes") {
+		t.Fatalf("trimmed tilde %s, want %s", got, filepath.Join(userHome, "notes"))
+	}
+	writeFile(t, DefaultFile(home), `{"kb_dir": "~"}`)
+	if got := KBDir(home); got != filepath.Clean(userHome) {
+		t.Fatalf("bare tilde %s, want %s", got, filepath.Clean(userHome))
+	}
+	t.Setenv("HOME", "")
+	writeFile(t, DefaultFile(home), `{"kb_dir": "~/notes"}`)
+	if got := KBDir(home); got != filepath.Join(home, "data") {
+		t.Fatalf("tilde without HOME %s, want %s", got, filepath.Join(home, "data"))
+	}
 }
 
 // One key that cannot be copied does not stop the others, and what was copied is recorded; the manager's directory is

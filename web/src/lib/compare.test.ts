@@ -83,6 +83,20 @@ describe("hunks", () => {
     expect(hsTail[0].unit).toBe("Page 1");
     expect(hsTail[0].ops.map((o) => `${o.kind[0]}${o.text}`)).toEqual(["sintro", "dend of p1", "aend of p1 (edited)"]);
   });
+
+  it("merges adjacent hunks separated by exactly context * 2 unchanged lines", () => {
+    const before = flatten([{ label: "Page 1", lines: ["a", "u1", "u2", "b"] }]);
+    const after = flatten([{ label: "Page 1", lines: ["a2", "u1", "u2", "b2"] }]);
+    const merged = hunks(diffLines(before, after)!, 1);
+    expect(merged).toHaveLength(1);
+    expect(merged[0].ops.map((o) => `${o.kind[0]}${o.text}`)).toEqual(["da", "aa2", "su1", "su2", "db", "ab2"]);
+
+    const widerBefore = flatten([{ label: "Page 1", lines: ["a", "u1", "u2", "u3", "b"] }]);
+    const widerAfter = flatten([{ label: "Page 1", lines: ["a2", "u1", "u2", "u3", "b2"] }]);
+    const split = hunks(diffLines(widerBefore, widerAfter)!, 1);
+    expect(split).toHaveLength(2);
+    expect(split[1].skippedBefore).toBe(1);
+  });
 });
 
 describe("readers", () => {
@@ -122,6 +136,31 @@ describe("readers", () => {
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["区域", "金额"], ["华东", 12]]), "汇总");
     expect(workbookUnits(XLSX, wb)).toEqual([{ label: "工作表「汇总」", lines: ["区域\t金额", "华东\t12"] }]);
   });
+
+  it("reads default-namespace docx tables, separates multi-paragraph cells, and skips deleted/field text in cells", async () => {
+    const NS = 'xmlns="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    const z = new JSZip();
+    z.file(
+      "word/document.xml",
+      `<document ${NS}><body><tbl><tr>` +
+        `<tc><p><r><t>Line 1</t></r></p><p><r><t>Line 2</t></r></p></tc>` +
+        `<tc><p><r><t>Keep</t></r><del><r><t>Drop</t></r></del><r><instrText>HYPERLINK</instrText></r></p></tc>` +
+        `</tr></tbl></body></document>`,
+    );
+    expect(await docxUnits(z, parse)).toEqual([{ label: "第 1 页", lines: ["Line 1 Line 2 | Keep"] }]);
+
+    const empty = new JSZip();
+    empty.file("word/document.xml", "");
+    await expect(docxUnits(empty, () => ({ documentElement: null } as unknown as Document))).rejects.toThrow(/Word|docx/i);
+  });
+
+  it("skips missing sheet entries in workbookUnits", () => {
+    const wb = {
+      SheetNames: ["Present", "Missing"],
+      Sheets: { Present: XLSX.utils.aoa_to_sheet([["a", "b"]]) },
+    } as unknown as XLSX.WorkBook;
+    expect(workbookUnits(XLSX, wb)).toEqual([{ label: "工作表「Present」", lines: ["a\tb"] }]);
+  });
 });
 
 describe("table rows", () => {
@@ -137,6 +176,17 @@ describe("table rows", () => {
       { kind: "row", cells: [{ old: "华东", new: "华东" }, { old: "+9.8%", new: "+10.2%" }] },
       { kind: "del", text: "正文" },
       { kind: "add", text: "正文改" },
+    ]);
+  });
+
+  it("preserves document order when non-table lines precede and follow paired table rows", () => {
+    const ops = diffLines(["Before old", "A | 1", "After old"], ["Before new", "A | 2", "After new"])!;
+    expect(pairRows(ops)).toEqual([
+      { kind: "del", text: "Before old" },
+      { kind: "add", text: "Before new" },
+      { kind: "row", cells: [{ old: "A", new: "A" }, { old: "1", new: "2" }] },
+      { kind: "del", text: "After old" },
+      { kind: "add", text: "After new" },
     ]);
   });
 });

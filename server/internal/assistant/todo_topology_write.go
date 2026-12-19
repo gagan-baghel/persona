@@ -25,6 +25,7 @@ type todoTopologyWrite struct {
 // readers the whole batch under todos.mu and releases the writers before running any notification effects.
 func (s *Service) writeTodoTopology(ctx context.Context, prepare func() error, write func(*todoTopologyWrite) error) ([]Todo, error) {
 	var updated []Todo
+	var categoryChanges []string
 	var retired [][2]string
 	var after []func()
 	err := func() error {
@@ -57,8 +58,11 @@ func (s *Service) writeTodoTopology(ctx context.Context, prepare func() error, w
 		defer s.todos.mu.Unlock()
 		for _, row := range w.created {
 			updated = append(updated, s.addTodoRowLocked(row))
+			categoryChanges = append(categoryChanges, row.ID)
 		}
 		for _, row := range w.edited {
+			current := s.todos.todos[row.ID]
+			categoryChanged := current != nil && (current.Title != row.Title || current.Project != row.Project)
 			if ledger := w.ledgers[row.ID]; ledger != nil {
 				t := s.todos.todos[row.ID]
 				ledger.Progress = t.Supervision.Progress
@@ -68,6 +72,9 @@ func (s *Service) writeTodoTopology(ctx context.Context, prepare func() error, w
 			if ok {
 				updated = append(updated, out)
 				retired = append(retired, keys...)
+				if categoryChanged {
+					categoryChanges = append(categoryChanges, row.ID)
+				}
 			}
 			if effect != nil {
 				after = append(after, effect)
@@ -80,6 +87,9 @@ func (s *Service) writeTodoTopology(ctx context.Context, prepare func() error, w
 	}
 	for _, effect := range after {
 		effect()
+	}
+	for _, id := range categoryChanges {
+		s.categoryAfterTodoWrite(ctx, id)
 	}
 	if len(after) > 0 || len(retired) > 0 {
 		s.todoRowSet(ctx, retired)
@@ -306,6 +316,9 @@ func (s *Service) insertToolTodo(ctx context.Context, row db.TodoRow, plan db.To
 
 // Require matching bindings before treating a title match as a retry.
 func checkTodoCreateRetry(ctx context.Context, list func(context.Context, string) ([]db.TodoBlockerRow, error), t Todo, requested db.TodoRow, bindings *repository.CreateBindings, blockers todoBlockerBindings) error {
+	if requested.PartOf != "" && requested.PartOf != t.PartOf {
+		return fmt.Errorf("to-do %s already exists with a different part_of", t.ID)
+	}
 	if bindings != nil {
 		return fmt.Errorf("to-do %s already exists; associations were not changed: read todo_repositories_get and edit with todo_repositories_set", t.ID)
 	}

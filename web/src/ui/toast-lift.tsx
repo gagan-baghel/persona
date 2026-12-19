@@ -19,9 +19,9 @@ const PLACE = {
 } as const;
 
 /** How far the toasts sit above the bottom of the visible frame (`--toast-lift`): clear of what reaches into their place
- *  there, the chat's dock, or the footer of the sheet on top (the page under a modal is covered, so only its own footer
- *  counts). Null: nothing there, the home indicator's inset applies; with the keyboard up there is none. Also returns
- *  what it measured, for the caller to watch. */
+ *  there, the chat's dock or a page's own bottom bar (`data-toast-clear`: the Terminal page's), or the footer of the
+ *  sheet on top (the page under a modal is covered, so only its own footer counts). Null: nothing there, the home
+ *  indicator's inset applies; with the keyboard up there is none. Also returns what it measured, for the caller to watch. */
 function toastLift(box: HTMLElement, rows: Iterable<HTMLElement>, keyboardUp: () => boolean): { lift: string | null; watched: HTMLElement[] } {
   const frame = box.getBoundingClientRect();
   let stack = -TOAST_GAP;
@@ -30,7 +30,7 @@ function toastLift(box: HTMLElement, rows: Iterable<HTMLElement>, keyboardUp: ()
   const reach = frame.bottom - TOAST_EDGE - stack; // the stack's top with nothing to keep clear of
   const modals = [...document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')].filter((m) => m.getClientRects().length);
   const top = modals[modals.length - 1];
-  const watched = [...(top ?? document).querySelectorAll<HTMLElement>(top ? "[data-dialog-footer]" : "[data-chat-dock]")];
+  const watched = [...(top ?? document).querySelectorAll<HTMLElement>(top ? "[data-dialog-footer]" : "[data-chat-dock], [data-toast-clear]")];
   let edge = Infinity;
   for (const el of watched) {
     const r = el.getBoundingClientRect();
@@ -43,7 +43,7 @@ function toastLift(box: HTMLElement, rows: Iterable<HTMLElement>, keyboardUp: ()
 }
 
 // what toastLift measures, and what holds it (a sheet's backdrop holds its dialog)
-const LIFT_NODES = '[data-chat-dock], [role="dialog"], [data-dialog-footer]';
+const LIFT_NODES = '[data-chat-dock], [data-toast-clear], [role="dialog"], [data-dialog-footer]';
 
 /** Whether a mutation can move what the toasts keep clear of: an aria-modal change, or such a node added or removed. */
 function liftChanged(records: MutationRecord[]): boolean {

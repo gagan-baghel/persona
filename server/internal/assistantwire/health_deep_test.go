@@ -45,12 +45,17 @@ func TestHealthDeepReportReadsAcrossVersions(t *testing.T) {
 	if len(old.Pools) != 2 || old.Pools[0].Role != PoolRoleForeground || old.Pools[1].Role != PoolRoleSingle {
 		t.Fatalf("pool roles: %+v", old.Pools)
 	}
+	if old.DBLockWaiting != 0 || old.DBLockNotAvailableTotal != 0 || len(old.DBLockWaitRows) != 0 {
+		t.Fatalf("an old report invented lock telemetry: %+v", old)
+	}
 	raw, err := json.Marshal(HealthDeepReport{DBError: HealthDBTimeout, DBErrorMessage: "context deadline exceeded",
-		Pools: []PoolStatView{{Role: PoolRoleControl}}})
+		Pools: []PoolStatView{{Role: PoolRoleControl}}, DBLockWaiting: 1, DBLockNotAvailableTotal: 2,
+		DBLockWaitRows: []LockWaitView{{PID: 42, WaitEvent: "transactionid"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"db_error":"timeout"`, `"db_error_message":"context deadline exceeded"`, `"role":"ctl"`} {
+	for _, want := range []string{`"db_error":"timeout"`, `"db_error_message":"context deadline exceeded"`, `"role":"ctl"`,
+		`"db_lock_waiting":1`, `"db_lock_not_available_total":2`, `"wait_event":"transactionid"`} {
 		if !strings.Contains(string(raw), want) {
 			t.Fatalf("report JSON lacks %s: %s", want, raw)
 		}

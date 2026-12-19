@@ -1,9 +1,14 @@
 {
   "new_worktree": " · 新 worktree：{branch}",
-  "archive_close_card": "归档 {agent} · {machine}，并在电脑上关闭它（对话记录保留，再发消息会接着这个会话）",
+  "archive_close_not_yours_card": "归档 {agent} · {machine} 并在电脑上关闭它（这不是你派的 Agent；对话记录保留，再发消息会接着这个会话）",
+  "archive_force_close_not_yours_card": "强制关闭 {agent} · {machine} 并拒绝其待处理确认（这不是你派的 Agent；对话记录保留）",
   "agent_modes_card": "修改 {agent} · {machine} 的会话设置：{changes}",
   "agent_modes_bypass_card": "修改 {agent} · {machine} 的会话设置：{changes}（将跳过所有权限提示，必要时在当前轮次结束后重启会话）",
   "autoname_card": "用模型重命名 {agent} · {machine}。当前标题（包括手动起的名字）会被替换，终端标签名不变。",
   "with_model": " · 模型：{model}",
-  "with_tier": " · 预设 {tier}：{runs}"
+  "with_tier": " · 预设 {tier}：{runs}",
+  "agent_state_unknown": "Agent {id}（位于 {machine}）不在 hub 缓存的会话列表中，其当前状态未知（会话可能仍在运行或电脑会话列表尚未同步）；请不要据此重开、替换或关闭它",
+  "agent_list_unavailable": "查找 Agent {id} 时无法读取 {machine} 的会话列表（{error}），其当前状态未知；请不要据此重开、替换或关闭它",
+  "continues_agent_state_unknown": "continues：待办 {todo} 上的 Agent {machine}/{id} 当前状态未知（Persona 服务器的缓存可能落后或那台电脑上的 Persona 无法确认其不存在），未关闭旧会话；请先确认电脑上的实时会话列表后再重试",
+  "retry_agent_state_unknown": "待办 {todo} 上的 Agent {machine}/{id} 当前状态未知（Persona 服务器的缓存可能落后或那台电脑上的 Persona 无法确认其不存在），未关闭旧会话；请先确认电脑上的实时会话列表后再重试"
 }

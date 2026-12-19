@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,7 +79,39 @@ type PairInfo struct {
 }
 
 // maxOutput bounds what a one-shot command's stdout and stderr are kept to.
-const maxOutput = 1 << 20
+const (
+	maxOutput        = 1 << 20
+	bridgeWaitDelay  = time.Second
+	bridgeGroupSweep = 200 * time.Millisecond
+)
+
+// configureBridgeGroup starts cmd as the leader of its own process group, terminates the whole group when its context
+// ends, and bounds how long Wait waits for inherited pipes to close after exit or cancellation.
+func configureBridgeGroup(cmd *exec.Cmd) {
+	cmd.SysProcAttr = osproc.GroupAttr()
+	cmd.WaitDelay = bridgeWaitDelay
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		if err := osproc.StopGroup(cmd.Process.Pid, true); err != nil {
+			if kerr := cmd.Process.Kill(); kerr != nil && !errors.Is(kerr, os.ErrProcessDone) {
+				return kerr
+			}
+		}
+		return nil
+	}
+}
+
+// cleanupBridgeGroup stops any descendants still in cmd's process group after cmd has exited (Unix only: on Windows,
+// StopGroup uses taskkill /T by the leader PID, which is unsafe once the leader has exited and been reaped).
+func cleanupBridgeGroup(cmd *exec.Cmd) {
+	if cmd.Process == nil || runtime.GOOS == "windows" {
+		return
+	}
+	_ = osproc.StopGroup(cmd.Process.Pid, true)
+	osproc.SweepGroup(cmd.Process.Pid, bridgeGroupSweep)
+}
 
 // Version is `bridge version`.
 func (b Bridge) Version(ctx context.Context) (string, error) {
@@ -149,15 +182,16 @@ type Matcher func(ctx context.Context, recordPath string, svc Service) (bool, er
 // oneShot runs one command to its end. A failure's error is the JSON on the last line of stderr (an *Error).
 func (b Bridge) oneShot(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, b.Path, args...)
-	cmd.SysProcAttr = osproc.GroupAttr()
+	configureBridgeGroup(cmd)
 	var stdout, stderr capped
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
-	if err == nil {
-		return stdout.Bytes(), nil
-	}
+	cleanupBridgeGroup(cmd)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+	if err == nil || errors.Is(err, exec.ErrWaitDelay) {
+		return stdout.Bytes(), nil
 	}
 	if e := bridgeError(stderr.Bytes()); e != nil {
 		return nil, e
@@ -281,6 +315,7 @@ func (b Bridge) Serve(ctx context.Context, rec Record, recordPath string, ep End
 	}
 	cmd := exec.Command(b.Path, args...)
 	cmd.SysProcAttr = osproc.GroupAttr()
+	cmd.WaitDelay = bridgeWaitDelay
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, nil, err
@@ -294,6 +329,7 @@ func (b Bridge) Serve(ctx context.Context, rec Record, recordPath string, ep End
 	if err := cmd.Start(); err != nil {
 		return nil, nil, err
 	}
+	l.pid = cmd.Process.Pid
 	go l.read(stdout)
 
 	timer := time.NewTimer(readyTimeout)
@@ -333,6 +369,7 @@ const maxLine = 64 << 20
 
 type procLink struct {
 	cmd    *exec.Cmd
+	pid    int
 	stdin  io.WriteCloser
 	stderr capped
 	lines  chan []byte
@@ -384,10 +421,12 @@ func (l *procLink) Close() {
 	l.closeOnce.Do(func() {
 		l.stdin.Close()
 		go func() {
+			t := time.NewTimer(3 * time.Second)
+			defer t.Stop()
 			select {
 			case <-l.done:
-			case <-time.After(3 * time.Second):
-				_ = osproc.StopGroup(l.cmd.Process.Pid, true)
+			case <-t.C:
+				_ = osproc.StopGroup(l.pid, true)
 			}
 		}()
 	})
@@ -419,6 +458,10 @@ func (l *procLink) read(stdout io.Reader) {
 		}
 	}
 	waitErr := l.cmd.Wait()
+	cleanupBridgeGroup(l.cmd)
+	if errors.Is(waitErr, exec.ErrWaitDelay) {
+		waitErr = nil
+	}
 	l.mu.Lock()
 	switch {
 	case reason != "":

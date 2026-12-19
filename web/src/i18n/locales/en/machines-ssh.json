@@ -1,0 +1,16 @@
+{
+  "advanced": "Advanced",
+  "title": "Connect over SSH",
+  "hint": "Use an SSH host alias already set up on the computer running the Persona server. The Persona server must be able to sign in without a prompt.",
+  "owner": "The computer will appear under {name}.",
+  "host": "SSH host alias",
+  "name": "Name (optional)",
+  "id": "Computer ID (optional)",
+  "test": "Test connection",
+  "testing": "Testing connection…",
+  "tested": "SSH connection works.",
+  "add": "Add with SSH",
+  "adding": "Adding with SSH…",
+  "added": "Computer added.",
+  "loading": "Loading SSH setup"
+}

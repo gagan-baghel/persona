@@ -10,38 +10,40 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/taskworkspace/local/managedworkspace"
 )
 
 // The destination owns path resolution: the hub cannot resolve a remote symlink.
 func (n *Node) guardAgentDirectory(ctx context.Context, cwd string) error {
 	cwd = proto.ExpandHome(strings.TrimSpace(cwd), n.home)
-	blocked := identity.IsAssistantDir(cwd)
-	resolved, err := filepath.EvalSymlinks(cwd)
-	if err == nil {
-		cwd = resolved
-	} else {
-		cwd = filepath.Clean(cwd)
+	resolved, states, blocked := managedworkspace.CheckAgentDirectory(cwd, n.dir, identity.DataDir(n.home))
+	for _, path := range []string{cwd, resolved} {
+		blocked = blocked || identity.IsAssistantDir(path) || n.guestExtensionCwd(path) || n.roomCwd(path)
 	}
-	blocked = blocked || identity.IsAssistantDir(cwd)
+	cwd = resolved
 	candidate, statErr := os.Stat(cwd)
-	for _, state := range []string{n.dir, identity.DataDir(n.home)} {
+	for _, state := range states {
 		dirs, _ := os.ReadDir(state)
 		for _, dir := range dirs {
-			if identity.IsManagerDirName(strings.ToLower(dir.Name()), "tracks") {
-				// A track's directory (tracks/<slug>, #13472), however its path is spelled.
-				tracks := filepath.Join(state, dir.Name())
-				if info, err := os.Stat(tracks); statErr == nil && err == nil && identity.ValidTrackSlug(strings.ToLower(filepath.Base(cwd))) {
-					if parent, err := os.Stat(filepath.Dir(cwd)); err == nil && os.SameFile(parent, info) {
+			low := strings.ToLower(dir.Name())
+			if low == "guest-meeting" {
+				meetings := filepath.Join(state, dir.Name())
+				if info, err := os.Stat(meetings); statErr == nil && err == nil {
+					if os.SameFile(candidate, info) {
 						blocked = true
+					} else if uuidRe.MatchString(strings.ToLower(filepath.Base(cwd))) {
+						if parent, err := os.Stat(filepath.Dir(cwd)); err == nil && os.SameFile(parent, info) {
+							blocked = true
+						}
 					}
 				}
 				continue
 			}
-			if !identity.IsManagerDirName(dir.Name(), "assistant") && !identity.IsManagerDirName(dir.Name(), identity.SpaceHealth) {
+			if low != "guest" && low != "assistant" && !strings.HasPrefix(low, "assistant-m-") && !identity.IsManagerDirName(low, identity.SpaceHealth) {
 				continue
 			}
 			expected := filepath.Join(state, dir.Name())
-			if cwd == expected {
+			if dir.Type()&os.ModeSymlink != 0 && managedworkspace.ProtectedAlias(cwd, expected, low) || foldGuestPath(cwd) == foldGuestPath(expected) || low == "guest" && pathEqualOrUnder(cwd, expected) {
 				blocked = true
 			}
 			info, err := os.Stat(expected)
@@ -56,10 +58,8 @@ func (n *Node) guardAgentDirectory(ctx context.Context, cwd string) error {
 	return nil
 }
 
-// agentRulesFile is the optional file in the node's data directory whose text goes with every new Agent started on
-// this computer (#13642): its owner's standing rules for it, carried like the caller's task instructions (Claude Code's
-// instruction file, Codex's developer instructions, else after the first message). Persona adds no rules of its own: a
-// computer without the file starts each Agent with what its caller sent, on every platform.
+// agentRulesFile holds optional standing rules for new Agents started with input (#13642, #30491).
+// They travel with the caller's task instructions. Blank starts and resumes skip this file.
 const agentRulesFile = "agent-rules.md"
 
 // agentStartRules is rules followed by this computer's agent-rules.md when it has text, else rules as they are (no

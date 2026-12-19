@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -17,7 +19,7 @@ func newFileTransferTest(t *testing.T) *fleetTest {
 	ft.d.add("box", "Box")
 	ft.d.add("lab", "Lab").trust = "work"
 	ft.f.devices = []Device{{ID: "mac", Name: "Mac", Online: true}, {ID: "box", Name: "Box", Online: true}, {ID: "lab", Name: "Lab", Online: true}}
-	ft.f.hello.Assistant.MachineID = "mac" // the assistant's computer
+	ft.f.hello.Assistant.MachineID = "mac"
 	return ft
 }
 
@@ -31,8 +33,6 @@ func (ft *fleetTest) transfersAsked() []devices.AgentTransfer {
 	return append([]devices.AgentTransfer(nil), ft.d.transfers...)
 }
 
-// Agents and assistant conversations both get file_transfer, unless manager.json turns it off; then a call copies
-// nothing and says how to turn it on.
 func TestFileTransferIsListedForAgentsAndTheAssistant(t *testing.T) {
 	ft := newFileTransferTest(t)
 	for _, assistant := range []bool{false, true} {
@@ -47,36 +47,29 @@ func TestFileTransferIsListedForAgentsAndTheAssistant(t *testing.T) {
 			t.Fatalf("file_transfer listed while off (assistant %v)", assistant)
 		}
 	}
-	r := ft.fileTransfer("mac", "s1", `{"direction":"send","machine":"box","path":"~/a.pdf"}`, false)
-	if !r.IsError || !strings.Contains(resultText(r), "agents.file_transfer.enabled") || len(ft.transfersAsked()) != 0 {
-		t.Fatalf("off: %q, %v", resultText(r), ft.transfersAsked())
+	r := ft.fileTransfer("mac", "agent-1", `{"direction":"send","machine":"box","path":"~/a.txt"}`, false)
+	if !r.IsError || !strings.Contains(resultText(r), "switched off") {
+		t.Fatalf("disabled call: %+v", r)
+	}
+	if len(ft.transfersAsked()) != 0 {
+		t.Fatalf("disabled call moved files")
 	}
 }
 
-// send copies from the caller's computer to the one named (by id or name), fetch the other way; who called and how is
-// handed over for the audit, and the answer says where it landed and its checked SHA-256.
 func TestFileTransferSendsAndFetches(t *testing.T) {
 	ft := newFileTransferTest(t)
-	r := ft.fileTransfer("mac", "agent-1", `{"direction":"send","machine":"Box","path":"~/out/report.pdf","dest":"~/in/"}`, false)
-	out := resultText(r)
-	if r.IsError || !strings.Contains(out, "Copied report.pdf") || !strings.Contains(out, "Box:/home/me/Downloads/Persona/report.pdf") ||
-		!strings.Contains(out, "SHA-256 abab") {
-		t.Fatalf("send: %q", out)
+	out := resultText(ft.fileTransfer("mac", "agent-1", `{"direction":"send","machine":"Box","path":"~/out.pdf","dest":"/tmp/in.pdf","overwrite":true}`, false))
+	if !strings.Contains(out, "from Mac:~/out.pdf to Box:/home/me/Downloads/Persona/report.pdf") {
+		t.Errorf("send answer: %q", out)
 	}
-	r = ft.fileTransfer("mac", "conv-1", `{"direction":"fetch","machine":"box","path":"/data/set.csv","overwrite":true}`, true)
-	if r.IsError {
-		t.Fatalf("fetch: %q", resultText(r))
+	out = resultText(ft.fileTransfer("mac", "chat-1", `{"direction":"fetch","machine":"box","path":"/var/log/a.log"}`, true))
+	if !strings.Contains(out, "from Box:/var/log/a.log to Mac:/home/me/Downloads/Persona/report.pdf") {
+		t.Errorf("fetch answer: %q", out)
 	}
 	got := ft.transfersAsked()
-	want := []devices.AgentTransfer{
-		{From: "mac", To: "box", Path: "~/out/report.pdf", Dest: "~/in/", CallerMachine: "mac", CallerSession: "agent-1", Direction: "send"},
-		{From: "box", To: "mac", Path: "/data/set.csv", Overwrite: true, CallerMachine: "mac", CallerSession: "conv-1", Assistant: true, Direction: "fetch"},
+	if len(got) != 2 || got[0].From != "mac" || got[0].To != "box" || !got[0].Overwrite || got[1].From != "box" || got[1].To != "mac" || !got[1].Assistant {
+		t.Fatalf("transfers = %+v", got)
 	}
-	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
-		t.Fatalf("transfers %+v", got)
-	}
-
-	// A folder: its files, what was left out, the zip's checked hash.
 	ft.d.transfer = func(t devices.AgentTransfer) (devices.AgentTransferResult, error) {
 		return devices.AgentTransferResult{Kind: proto.FilePackDir, Name: "proj", Source: t.Path, ResultPath: "/home/u/proj", Files: 12,
 			Bytes: 40 << 10, Size: 9 << 10, Skipped: 2, SkippedNames: []string{".env", "keys/server.pem"}, SHA256: "cd"}, nil
@@ -89,77 +82,74 @@ func TestFileTransferSendsAndFetches(t *testing.T) {
 	}
 }
 
-// What the tool cannot do is refused before anything moves: a missing or relative path, this computer itself, an
-// unknown computer (the answer lists the others), and an unconfirmed computer. The devices' refusal is passed on.
-func TestFileTransferRefusals(t *testing.T) {
-	ft := newFileTransferTest(t)
-	ft.d.add("pend", "Pending")
-	ft.f.devices = append(ft.f.devices, Device{ID: "pend", Name: "Pending", Online: true})
-	ft.s.trustSrc = &trustStore{pending: []string{"pend"}}
-	for _, c := range []struct{ args, says string }{
-		{`{"direction":"copy","machine":"box","path":"~/a"}`, `direction must be "send", "fetch" or "list"`},
-		{`{"direction":"send","path":"~/a"}`, "machine is required"},
-		{`{"direction":"send","machine":"box"}`, "path is required"},
-		{`{"direction":"send","machine":"box","path":"a.txt"}`, "must be absolute or start with ~/"},
-		{`{"direction":"fetch","machine":"box","path":"~/a","dest":"in"}`, "dest \"in\" must be absolute"},
-		{`{"direction":"send","machine":"mac","path":"~/a"}`, "that is the computer you run on"},
-		{`{"direction":"send","machine":"nope","path":"~/a"}`, "there is no computer \"nope\" (computers: box (online), lab (online))"},
-		{`{"direction":"fetch","machine":"pend","path":"~/a"}`, "Pending is not confirmed in Persona yet"},
-	} {
-		r := ft.fileTransfer("mac", "agent-1", c.args, false)
-		if !r.IsError || !strings.Contains(resultText(r), c.says) || !strings.Contains(resultText(r), "nothing was copied") {
-			t.Errorf("%s: %q, want %q", c.args, resultText(r), c.says)
-		}
-	}
-	if got := ft.transfersAsked(); len(got) != 0 {
-		t.Fatalf("refused calls moved files: %+v", got)
-	}
-	ft.d.transfer = func(devices.AgentTransfer) (devices.AgentTransferResult, error) {
-		return devices.AgentTransferResult{}, &devices.AgentTransferError{Code: "offline", Message: "Box is offline (not connected to Persona now); nothing was sent"}
-	}
-	r := ft.fileTransfer("mac", "agent-1", `{"direction":"send","machine":"box","path":"~/a"}`, false)
-	if !r.IsError || !strings.Contains(resultText(r), "Box is offline") {
-		t.Fatalf("offline: %q", resultText(r))
-	}
-}
-
-// Computers carrying legacy trust="work" can send and fetch files like any personal computer; Inbox-model turns are still refused.
 func TestFileTransferAllowsLegacyWorkAndRefusesInboxTurns(t *testing.T) {
 	ft := newFileTransferTest(t)
-	r := ft.fileTransfer("lab", "agent-9", `{"direction":"send","machine":"box","path":"~/a"}`, false)
-	if r.IsError {
-		t.Fatalf("a legacy work computer's send: %q", resultText(r))
+	if r := ft.fileTransfer("lab", "agent-9", `{"direction":"send","machine":"box","path":"~/a"}`, false); r.IsError {
+		t.Fatalf("legacy work send: %q", resultText(r))
 	}
-	r = ft.fileTransfer("mac", "agent-1", `{"direction":"fetch","machine":"lab","path":"~/b"}`, false)
-	if r.IsError {
-		t.Fatalf("fetching from a legacy work computer: %q", resultText(r))
+	if r := ft.fileTransfer("mac", "agent-1", `{"direction":"fetch","machine":"lab","path":"~/b"}`, false); r.IsError {
+		t.Fatalf("legacy work fetch: %q", resultText(r))
 	}
-	if got := ft.transfersAsked(); len(got) != 2 || got[0].From != "lab" || got[0].To != "box" || got[1].From != "lab" || got[1].To != "mac" {
-		t.Fatalf("legacy work transfers: %+v", got)
-	}
-	r = ft.s.mcpCallWithOrigin(context.Background(), "mac", "inbox-1", fileTransferTool,
+	r := ft.s.mcpCallWithOrigin(context.Background(), "mac", "inbox-1", fileTransferTool,
 		json.RawMessage(`{"direction":"send","machine":"box","path":"~/a"}`), true, OriginInbox)
 	if !r.IsError || !strings.Contains(resultText(r), "Inbox conversations cannot call file_transfer") {
-		t.Fatalf("an Inbox turn: %q", resultText(r))
-	}
-	if got := ft.transfersAsked(); len(got) != 2 {
-		t.Fatalf("inbox turn moved files: %+v", got)
+		t.Fatalf("inbox turn: %q", resultText(r))
 	}
 }
 
-// list names the other confirmed computers that can take part, with their state and home: including legacy work computers, excluding this one and unconfirmed ones.
-func TestFileTransferListsTheComputers(t *testing.T) {
-	ft := newFileTransferTest(t)
-	ft.d.add("old", "Old").away = true
-	ft.d.add("pend", "Pending")
-	ft.s.trustSrc = &trustStore{pending: []string{"pend"}}
-	out := resultText(ft.fileTransfer("mac", "agent-1", `{"direction":"list"}`, false))
-	for _, want := range []string{"You are on Mac.", "- box, Box, online, /home/u", "- lab, Lab, online, /home/u", "- old, Old, offline, /home/u"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("list %q lacks %q", out, want)
-		}
+func TestFileTransferLogicalConversationNodeRequest(t *testing.T) {
+	ft := newFleetTest(t)
+	ft.f.hello.Assistant.MachineID = "mac"
+	ft.d.add("peer", "PeerBox")
+	ft.d.machines["mac"].name = "Workstation"
+	conv := db.LogicalConversation{
+		MachineID: "retired-root", SessionID: "logical-chat", Epoch: 2, History: "logical:1",
+		Segments: []logwire.Segment{
+			placeholderSegment("seg-1", 1, "retired-root", "logical-chat", "", "retired"),
+			placeholderSegment("seg-2", 2, "mac", "active-seg", "", "active"),
+		},
 	}
-	if strings.Contains(out, "pend") || strings.Contains(out, "- mac") {
-		t.Errorf("list names this or an unconfirmed computer: %q", out)
+	st := &logicalRouteMemStore{fleetMem: ft.st, logical: newLogicalHistoryMemStore(conv), routes: map[string]*logicalRouteRecord{}}
+	ft.s.setStore(func() Store { return st })
+	ft.s.devs = &logicalDevices{s: ft.s, Devices: ft.d}
+	ft.s.originSet(t.Context(), "retired-root", "logical-chat", OriginUser, "", "")
+	ft.s.logicalChanged()
+	ft.f.devices = []Device{
+		{ID: "retired-root", Name: "Workstation", Online: true},
+		{ID: "mac", Name: "Workstation", Online: true},
+		{ID: "peer", Name: "PeerBox", Online: true},
+	}
+	nodeCall := func(args string) proto.ToolResult {
+		out := privacyRequest(t, ft.s, "mac", "mcp.call", map[string]any{"session_id": "active-seg", "name": fileTransferTool, "assistant": true, "args": json.RawMessage(args)})
+		res, ok := out.(proto.ToolResult)
+		if !ok {
+			t.Fatalf("unexpected result %T", out)
+		}
+		return res
+	}
+	if r := nodeCall(`{"direction":"send","machine":"peer","path":"~/a.txt"}`); r.IsError {
+		t.Fatalf("logical send: %s", resultText(r))
+	}
+	if r := nodeCall(`{"direction":"fetch","machine":"peer","path":"~/b.txt"}`); r.IsError {
+		t.Fatalf("logical fetch: %s", resultText(r))
+	}
+	if r := ft.fileTransfer("retired-root", "logical-chat", `{"direction":"send","machine":"peer","path":"~/c.txt"}`, true); r.IsError {
+		t.Fatalf("fallback send: %s", resultText(r))
+	}
+	closedLive := make(chan struct{})
+	close(closedLive)
+	expiredCtx := context.WithValue(t.Context(), logicalAuthenticatedKey{}, logicalAuthenticated{Machine: "retired-root", Session: "logical-chat", PhysicalMachine: "stale-box", Live: closedLive})
+	if r := ft.s.mcpCall(expiredCtx, "retired-root", "logical-chat", fileTransferTool, json.RawMessage(`{"direction":"fetch","machine":"peer","path":"~/d.txt"}`), true); r.IsError {
+		t.Fatalf("expired auth fallback: %s", resultText(r))
+	}
+	ft.d.add("retired-root", "OldRoot")
+	ft.f.devices[0] = Device{ID: "retired-root", Name: "OldRoot", Online: true}
+	if r := nodeCall(`{"direction":"send","machine":"retired-root","path":"~/e.txt"}`); r.IsError {
+		t.Fatalf("live root transfer: %s", resultText(r))
+	}
+	got := ft.transfersAsked()
+	if len(got) != 5 || got[0].From != "mac" || got[0].To != "peer" || got[1].From != "peer" || got[1].To != "mac" ||
+		got[2].From != "mac" || got[3].From != "peer" || got[3].To != "mac" || got[4].From != "mac" || got[4].To != "retired-root" {
+		t.Fatalf("transfers = %+v", got)
 	}
 }

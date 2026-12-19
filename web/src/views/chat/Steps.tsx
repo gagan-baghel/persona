@@ -1,8 +1,7 @@
 // The pieces of a trace other than tool calls (those are ActionRow.tsx): notices (a background task reporting back,
-// a wake, a plain line), the compaction divider, pictures and their viewer.
+// a wake, a plain line) and the compaction divider.
 import { useState } from "react";
-import { imageURL } from "../../lib/api";
-import { compactionLabel } from "../../lib/compaction";
+import { compactionLabel, compactionNoteText } from "../../lib/compaction";
 import { clock } from "../../lib/format";
 import { openPanel, useReadOnlyFile } from "../../lib/panel";
 import { getSession } from "../../lib/store";
@@ -10,11 +9,15 @@ import { taskLabel, taskPill, taskSubject, wakeSummary, type Tone } from "../../
 import type { Item } from "../../lib/types";
 import { Collapse, copyText, cx } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
-import { Markdown } from "../../ui/Markdown";
+import { MarkdownOnDemand } from "../../ui/MarkdownOnDemand";
 import { FoldedReport } from "./FoldedReport";
+import { useFullText } from "./FullText";
+import { withoutCutMark } from "../../lib/tool-detail-reads";
 import { useChatContext } from "./chat-context";
-import { ChatImageViewer } from "./LazyImageViewer";
 import { t } from "../../i18n";
+
+export { imageSrc, useInlineImageSrc } from "./inline-image-source";
+export { MessagePictures, Thumb } from "./LazyPhotos";
 
 function firstLine(s?: string) {
   return (s ?? "").trim().split("\n")[0].slice(0, 160);
@@ -147,7 +150,7 @@ const TASK_ICON: Record<string, IconName> = { shell: "run", monitor: "monitor", 
  *  the notices folded into it show on hover. */
 export function CompactDivider({ item }: { item: Item }) {
   const label = compactionLabel(item.compact);
-  const notes = [...(item.compact?.notes ?? []), item.ts ? clock(item.ts) : ""].filter(Boolean).join("\n");
+  const notes = [...(item.compact?.notes ?? []).map(compactionNoteText), item.ts ? clock(item.ts) : ""].filter(Boolean).join("\n");
   return (
     <div role="separator" aria-label={label} title={notes || undefined} className="flex min-w-0 items-center gap-3 py-1 text-[11.5px] text-ink-3" data-compact-divider>
       <span aria-hidden className="h-px min-w-4 flex-1 bg-line-strong" />
@@ -160,26 +163,29 @@ export function CompactDivider({ item }: { item: Item }) {
 export function NoticeRow({ item, mid, sid }: { item: Item; mid: string; sid: string }) {
   const { tasks, jumpToCall } = useChatContext();
   const readOnly = useReadOnlyFile();
+  const full = useFullText(item.compact ? undefined : item, mid, sid);
   if (item.compact) return <CompactDivider item={item} />;
   const task = item.task;
   if (task) {
     const call = tasks.calls.get(item.id);
     const pill = taskPill(task, call ? tasks.startedAt.get(call) : undefined, item.ts);
     const out = task.output_file;
+    const detailText = full.taskDetail ?? (full.more ? withoutCutMark(task.detail ?? "") : task.detail ?? "");
     const detail = (
       <div className="flex flex-col gap-1.5 py-1">
         {task.kind === "shell" ? (
-          <Mono text={`$ ${task.detail || task.title || ""}`} />
+          <Mono text={`$ ${detailText || task.title || ""}`} />
         ) : task.kind === "agent" ? (
-          task.detail && (
-            <FoldedReport id={`notice:${item.id}`} text={task.detail} className="text-[12px] leading-relaxed">
-              <Markdown text={task.detail} small mid={mid} cwd={getSession(mid, sid)?.cwd} />
+          detailText && (
+            <FoldedReport id={`notice:${item.id}`} text={detailText} className="text-[12px] leading-relaxed">
+              <MarkdownOnDemand text={detailText} small mid={mid} cwd={getSession(mid, sid)?.cwd} />
             </FoldedReport>
           )
         ) : (
-          task.detail && <Mono text={task.detail} />
+          detailText && <Mono text={detailText} />
         )}
-        {task.kind === "monitor" && (task.status === "event" || !task.detail) && task.title && <p className="text-[12px] text-ink-3">{task.title}</p>}
+        {full.more}
+        {task.kind === "monitor" && (task.status === "event" || !detailText) && task.title && <p className="text-[12px] text-ink-3">{task.title}</p>}
         {out && (
           <button
             type="button"
@@ -210,7 +216,7 @@ export function NoticeRow({ item, mid, sid }: { item: Item; mid: string; sid: st
         chip={taskSubject(task, call ? tasks.descriptions.get(call) : undefined) || firstLine(item.text)}
         mono={task.kind === "shell"}
         status={pill ? <span className={cx("rounded-[4px] px-1 text-[10.5px] font-medium whitespace-nowrap", TONE[pill.tone])}>{pill.text}</span> : null}
-        detail={task.detail || task.title || out || (call && jumpToCall) ? detail : undefined}
+        detail={detailText || task.title || out || (call && jumpToCall) ? detail : undefined}
         items={item.id}
       />
     );
@@ -227,35 +233,10 @@ export function NoticeRow({ item, mid, sid }: { item: Item; mid: string; sid: st
   return (
     <div className="flex min-h-7 items-start gap-2 px-[3px] py-1 text-[12.5px] text-ink-2" data-items={item.id}>
       <Icon name="bell" size={13} className="mt-[3px] shrink-0 text-ink-3" />
-      <span className="min-w-0 leading-relaxed whitespace-pre-wrap">{item.text}</span>
+      <div className="flex min-w-0 flex-col">
+        <span className="min-w-0 leading-relaxed whitespace-pre-wrap">{full.text}</span>
+        {full.more}
+      </div>
     </div>
-  );
-}
-
-export function imageSrc(item: Item, mid: string, sid: string) {
-  if (item.image?.data) return `data:${item.image.mime};base64,${item.image.data}`;
-  return imageURL(mid, sid, item.id);
-}
-
-export function Thumb({ item, mid, sid, size = 132 }: { item: Item; mid: string; sid: string; size?: number }) {
-  const [open, setOpen] = useState(false);
-  const src = imageSrc(item, mid, sid);
-  const w = item.image?.width,
-    h = item.image?.height;
-  const ratio = w && h ? w / h : 1;
-  return (
-    <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        className="block overflow-hidden rounded-[10px] bg-field shadow-hairline transition-transform duration-150 active:scale-[0.98]"
-        // a phone screenshot (tall) gets more height, so it is not a sliver
-        style={ratio < 1 ? { width: Math.round(size * 1.5 * ratio), height: Math.round(size * 1.5) } : { width: Math.round(Math.min(size * 1.6, size * ratio)), height: size }}
-        aria-label={t("chat-steps.view_image")}
-      >
-        <img src={src} alt="" loading="lazy" decoding="async" className="size-full object-cover" />
-      </button>
-      {open && <ChatImageViewer item={item} mid={mid} sid={sid} onClose={() => setOpen(false)} />}
-    </>
   );
 }

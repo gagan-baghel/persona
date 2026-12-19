@@ -18,6 +18,7 @@ vi.mock("../lib/mermaid", () => ({
 import startup from "../i18n/startup-namespaces.json";
 import { startupMatcher } from "../i18n/startup-keys";
 import { t } from "../i18n";
+import { deferMainRestCatalog } from "../lib/first-screen-gate";
 import { Markdown, MermaidDiagram } from "./Markdown";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -42,16 +43,22 @@ describe("the Mermaid block's chunk", () => {
 
   it("shows the source dimmed until the chunk is in, then the diagram, and later blocks at once", async () => {
     expect(MermaidDiagram.ready()).toBe(false);
+    const catalogOpened = vi.fn();
+    void deferMainRestCatalog()?.then(catalogOpened);
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
     act(() => root.render(<Markdown text={text} />));
     expect(host.querySelector("[data-mermaid] pre.opacity-60")?.textContent).toBe("graph TD; A-->B");
     expect(host.querySelector(`button[aria-label="${t("ui-mermaid.zoom")}"]`)).toBeNull();
+    await Promise.resolve();
+    expect(catalogOpened).toHaveBeenCalledOnce();
+    // the chunk's first load transforms its modules (the shared fold among them): longer than waitFor's 1 s default
+    // on a busy machine
     await vi.waitFor(async () => {
       await act(async () => {});
       expect(host.querySelector("[data-mermaid-diagram] svg[data-drawn]")).not.toBeNull();
-    });
+    }, { timeout: 5000 });
     expect(host.querySelector(`button[aria-label="${t("ui-mermaid.zoom")}"]`)).not.toBeNull();
     act(() => root.unmount());
 

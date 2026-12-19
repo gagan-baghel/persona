@@ -76,12 +76,43 @@ def call_head(code, start):
     return code[open_idx + 1:end]
 
 
+def _generic_end(text, start):
+    """End index of a balanced generic argument list opening at text[start] == '<', or -1 if it is a comparison."""
+    n = len(text)
+    angle = 0
+    bracket = 0
+    i = start
+    while i < n:
+        c = text[i]
+        if c == '-' and text.startswith('->', i):
+            i += 2
+            continue
+        if c in '([{':
+            bracket += 1
+        elif c in ')]}':
+            if bracket == 0:
+                return -1
+            bracket -= 1
+        elif bracket == 0:
+            if c == '<':
+                angle += 1
+            elif c == '>':
+                angle -= 1
+                if angle == 0:
+                    return i
+            elif c in '=;+-/%^!|' or (c == ':' and not text.startswith('::', i) and (i == start or text[i - 1] != ':')):
+                return -1
+            elif c == '&' and text.startswith('&&', i):
+                return -1
+        i += 1
+    return -1
+
+
 def split_top_level_args(args):
-    """Comma-split call arguments, ignoring commas inside nested () [] {} <> and strings."""
+    """Comma-split call arguments, ignoring commas inside nested () [] {}, balanced <>, and strings."""
     parts = []
     buf = []
     depth = 0
-    angle = 0
     quote = None
     i = 0
     while i < len(args):
@@ -106,12 +137,13 @@ def split_top_level_args(args):
             depth = max(0, depth - 1)
             buf.append(ch)
         elif ch == '<' and depth == 0:
-            angle += 1
+            end = _generic_end(args, i)
+            if end >= 0:
+                buf.append(args[i:end + 1])
+                i = end + 1
+                continue
             buf.append(ch)
-        elif ch == '>' and angle:
-            angle -= 1
-            buf.append(ch)
-        elif ch == ',' and depth == 0 and angle == 0:
+        elif ch == ',' and depth == 0:
             parts.append(''.join(buf).strip())
             buf = []
         else:
@@ -124,12 +156,16 @@ def split_top_level_args(args):
 
 
 def is_named(arg):
-    return bool(re.match(r'^[A-Za-z_][A-Za-z0-9_]*\s*=', arg))
+    return bool(re.match(r'^[A-Za-z_][A-Za-z0-9_]*\s*=(?!=)', arg))
 
 
 def named_value(arg, name):
-    match = re.match(rf'^{name}\s*=\s*(.*)$', arg, re.S)
+    match = re.match(rf'^{name}\s*=(?!=)\s*(.*)$', arg, re.S)
     return match.group(1).strip() if match else None
+
+
+def has_named_arg(args, *names):
+    return any(named_value(part, name) is not None for part in split_top_level_args(args) for name in names)
 
 
 def expr_is_tokenish(expr):
@@ -149,7 +185,7 @@ def expr_is_numeric_or_spring_const(expr):
 
 def has_animation_spec_arg(args):
     """True when the call passes an animationSpec (named or a second positional)."""
-    if re.search(r'\banimationSpec\s*=', args):
+    if has_named_arg(args, 'animationSpec'):
         return True
     positionals = [a for a in split_top_level_args(args) if not is_named(a)]
     return len(positionals) >= 2
@@ -216,7 +252,7 @@ def snap_is_literal(args):
 
 def default_transition_is_literal(args):
     """fadeIn() / expandVertically(expandFrom = Top) with no animationSpec."""
-    if re.search(r'\banimationSpec\s*=', args):
+    if has_named_arg(args, 'animationSpec'):
         return False
     if any(not is_named(a) for a in split_top_level_args(args) if a):
         return False  # positional FiniteAnimationSpec
@@ -262,28 +298,28 @@ def literal_hits(code):
     for match in ANIMATED_VISIBILITY.finditer(code):
         start = match.start()
         args = call_head(code, start)
-        if re.search(r'\b(enter|exit)\s*=', args):
+        if has_named_arg(args, 'enter', 'exit'):
             continue
         hits.append((code.count('\n', 0, start) + 1, 'AnimatedVisibility-default'))
 
     for match in CROSSFADE.finditer(code):
         start = match.start()
         args = call_head(code, start)
-        if re.search(r'\banimationSpec\s*=', args):
+        if has_named_arg(args, 'animationSpec'):
             continue
         hits.append((code.count('\n', 0, start) + 1, 'Crossfade-default'))
 
     for match in ANIMATED_CONTENT.finditer(code):
         start = match.start()
         args = call_head(code, start)
-        if re.search(r'\btransitionSpec\s*=', args):
+        if has_named_arg(args, 'transitionSpec'):
             continue
         hits.append((code.count('\n', 0, start) + 1, 'AnimatedContent-default'))
 
     for match in ANIMATE_CONTENT_SIZE.finditer(code):
         start = match.start()
         args = call_head(code, start)
-        if re.search(r'\banimationSpec\s*=', args):
+        if has_named_arg(args, 'animationSpec'):
             continue
         if any(not is_named(a) for a in split_top_level_args(args) if a):
             continue
@@ -299,7 +335,7 @@ def literal_hits(code):
     for match in ANIMATE_TO.finditer(code):
         start = match.start()
         args = call_head(code, start)
-        if has_animation_spec_arg(args) or re.search(r'\banimationSpec\s*=', args):
+        if has_animation_spec_arg(args):
             continue
         # One positional target (and optional named listeners) → default spring.
         positionals = [a for a in split_top_level_args(args) if not is_named(a)]
@@ -309,7 +345,7 @@ def literal_hits(code):
     for match in TRANSITION_ANIMATE.finditer(code):
         start = match.start()
         args = call_head(code, start)
-        if re.search(r'\btransitionSpec\s*=', args) or re.search(r'\banimationSpec\s*=', args):
+        if has_named_arg(args, 'transitionSpec', 'animationSpec'):
             continue
         # Transition.animate*: positional transitionSpec is a trailing-lambda-shaped `{ … }`.
         # InfiniteTransition.animate*: initial, target, animationSpec[, label] — three+ positionals.

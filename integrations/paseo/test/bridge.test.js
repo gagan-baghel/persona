@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
@@ -7,7 +8,7 @@ import os from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { RpcError } from '../../runtime-sdk/index.js'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
-import { createPaseoBridge, TIMELINES_MAX, uuidOf } from '../lib/bridge.js'
+import { createPaseoBridge, TIMELINE_PAGE, TIMELINES_MAX, uuidOf } from '../lib/bridge.js'
 import { PaseoClient } from '../lib/paseo.js'
 import { agentSnapshot, autoAcceptFeature, entry, mcpServersError, startFakePaseo, workspaceDescriptor } from './fake-paseo.js'
 
@@ -71,7 +72,7 @@ test("Paseo's agents are the engine's sessions: Claude Code's by its session and
   assert.equal(node.hello.name, 'Paseo')
   assert.equal(node.hello.version, '0.14.0', "Paseo's version")
   assert.deepEqual(node.hello.caps, { start: true, send: true, interrupt: true, queue_edit: false, queue_send_now: false, rename: true, close: true, assistant: false, modes: true, model: true,
-    models: true, check: true, rewind: true, seen: true, workspaces: true, resume: true, readonly: true, same_kind: true })
+    models: true, check: true, rewind: true, seen: true, workspaces: true, resume: true, readonly: true, same_kind: true, history: true })
   assert.deepEqual(node.hello.launchers.map((l) => [l.name, l.agent, l.prompt_optional]),
     [['my-claude', 'claude', undefined], ['my-codex', 'codex', true], ['grok', 'paseo', undefined]])
   assert.deepEqual(node.hello.launchers.map((l) => l.auto_accept), [undefined, undefined, true], "Grok's approval is Paseo's Auto Accept (#8141)")
@@ -149,7 +150,7 @@ test('whole timelines are kept for the watched agents and the most recently read
     fake.setTimeline(x.id, [entry(1, { type: 'user_message', text: `question ${i}`, messageId: `u${i}` }), entry(2, { type: 'assistant_message', text: `answer ${i}` })])
   }
   const sid = (x) => `paseo-${x.id}`
-  const reads = (x) => fake.requestsOf('fetch_agent_timeline_request').filter((r) => r.agentId === x.id && r.limit === 0).length
+  const reads = (x) => fake.requestsOf('fetch_agent_timeline_request').filter((r) => r.agentId === x.id && r.direction === 'tail' && r.limit === TIMELINE_PAGE).length
   const kept = bridge.state.timelines
   const [watched, ...others] = many
   const first = await call(node, 'session.items', { session_id: sid(watched), turns: 3 })
@@ -1580,6 +1581,124 @@ test('archived Codex rows share a thread only once, and a live row takes precede
   fake.upsert(live, PROJECT)
   await until('the live Codex row', () => rows().some((r) => r.session_id === 'paseo-live-codex'))
   assert.deepEqual(rows().filter((r) => r.codex_thread === thread).map((r) => r.session_id), ['paseo-live-codex'])
+})
+
+const AGY_PROVIDERS = { ...PROVIDERS, antigravity: { label: 'Antigravity' }, 'my-agy': { extends: 'antigravity', label: 'My Antigravity' } }
+const AGY_ENTRIES = [
+  ...ENTRIES,
+  { provider: 'antigravity', enabled: true, status: 'ready', label: 'Antigravity', models: [{ id: 'gemini', label: 'Gemini', isDefault: true }] },
+  { provider: 'my-agy', enabled: true, status: 'ready', label: 'My Antigravity', models: [{ id: 'gemini', label: 'Gemini', isDefault: true }] },
+]
+
+test('a Persona-started Antigravity session names agy_conversation through close, archive, bridge restart and resume (#31599)', async (t) => {
+  const conv1 = '2586fbd7-0a15-45b4-88d9-c9900c30a2f1'
+  const conv2 = '2586fbd7-0a15-45b4-88d9-c9900c30a2f2'
+  const conv3 = '2586fbd7-0a15-45b4-88d9-c9900c30a2f3'
+  const pluginSid = (id) => `plugin:${JSON.stringify({ version: 1, data: { sessionId: id } })}`
+  const ownAgy = agentSnapshot({
+    id: 'own-agy', provider: 'antigravity', cwd: '/tmp', title: 'Paseo-started AGy', status: 'closed',
+    runtimeInfo: { provider: 'antigravity', sessionId: pluginSid(conv3) },
+    persistence: { provider: 'antigravity', sessionId: pluginSid(conv3), metadata: { pluginProviderPersistence: { version: 1, data: { sessionId: conv3 } } } },
+  })
+  const { fake, node, bridge, paseo, rows } = await setup(t, {
+    providers: AGY_PROVIDERS,
+    entries: AGY_ENTRIES,
+    agents: [...Object.values(agents()).map((agent) => ({ agent, project: PROJECT })), { agent: ownAgy, project: PROJECT }],
+  })
+  await until('closed Paseo-started Antigravity row listed with agy_conversation', () => {
+    const r = rows().find((x) => x.session_id === 'paseo-own-agy')
+    return r?.status === 'offline' && r?.agy_conversation === conv3 && r?.capabilities?.a2a_wake_on_send === true
+  })
+
+  const started = await call(node, 'session.start', { cwd: '/tmp', prompt: 'Check Antigravity dedup', launcher: 'my-agy' })
+  const sid = started.session.session_id
+  const id = fake.requestsOf('agent.create.request').at(-1).agentId
+  fake.update(id, {
+    runtimeInfo: { provider: 'my-agy', sessionId: pluginSid(conv1) },
+    persistence: { provider: 'my-agy', sessionId: pluginSid(conv1), metadata: { pluginProviderPersistence: { version: 1, data: { sessionId: conv1 } } } },
+  })
+  const row = () => rows().find((r) => r.session_id === sid)
+  await until('agy_conversation known', () => row()?.agy_conversation === conv1)
+  await call(node, 'session.close', { session_id: sid })
+  await until('archived Antigravity session retained offline', () => row()?.status === 'offline')
+  assert.deepEqual([row().session_id, row().agy_conversation, row().agent, row().launcher], [sid, conv1, 'paseo', 'my-agy'])
+
+  const second = await call(node, 'session.start', { cwd: '/tmp', prompt: 'Second Antigravity check', launcher: 'antigravity' })
+  const secondId = fake.requestsOf('agent.create.request').at(-1).agentId
+  fake.update(secondId, { persistence: { provider: 'antigravity', sessionId: pluginSid(conv2) } })
+  await until('second agy_conversation known', () => rows().some((r) => r.session_id === second.session.session_id && r.agy_conversation === conv2))
+  await call(node, 'session.close', { session_id: second.session.session_id })
+  await until('both archived Antigravity sessions retained', () => rows().filter((r) => r.status === 'offline' && [conv1, conv2].includes(r.agy_conversation)).length === 2)
+  assert.ok(node.last('runtime.sessions').unlisted_transcripts.every((x) => x && ![conv1, conv2].includes(x)), 'Antigravity conversations never enter Claude unlisted_transcripts')
+
+  // A Paseo-originated Antigravity agent leaves the list when archived, matching Codex.
+  await call(node, 'session.close', { session_id: 'paseo-own-agy' })
+  await until('Paseo-originated Antigravity agent gone', () => !rows().some((r) => r.session_id === 'paseo-own-agy'))
+
+  // Across a bridge restart, retained Antigravity rows come back and restore with their original plugin sessionId.
+  bridge.stop()
+  const again = createPaseoBridge({ paseo: new PaseoClient({ home: paseo.home, retryMin: 30, retryMax: 100 }) },
+    { socketPath: node.path, retryMs: 30, pushDelayMs: 5, refreshMs: 0, callWait: 1500, sweepMs: 0 })
+  const mark = node.events.length
+  again.start()
+  t.after(() => again.stop())
+  const fresh = () => node.events.slice(mark).filter((e) => e.event === 'runtime.sessions').at(-1)?.params.sessions ?? []
+  await until('archived Antigravity row read after reconnect', () => fresh().some((r) => r.session_id === sid && r.status === 'offline' && r.agy_conversation === conv1))
+  assert.equal(fresh().some((r) => r.session_id === 'paseo-own-agy'), false)
+
+  await call(node, 'session.send', { session_id: sid, text: 'Continue in Paseo', client_msg_id: 'cm-agy-back' })
+  assert.equal(fake.requestsOf('send_agent_message_request').at(-1).agentId, id)
+  await until('same Antigravity session restored', () => fresh().some((r) => r.session_id === sid && r.status === 'working' && r.agy_conversation === conv1))
+  assert.equal(fake.agents.get(id).agent.archivedAt, null)
+
+  const resumed = await call(node, 'session.start', { cwd: '/tmp', resume: second.session.session_id })
+  const imp = fake.requestsOf('import_agent_request').at(-1)
+  assert.deepEqual([imp.provider, imp.sessionId, imp.labels['persona.session']], ['antigravity', pluginSid(conv2), second.session.session_id])
+  assert.equal(resumed.session.session_id, second.session.session_id)
+  assert.equal(fake.agents.get(secondId).agent.archivedAt, null)
+})
+
+for (const unavailable of ['disabled', 'missing']) test(`an archived Antigravity resume refuses its ${unavailable} provider instead of falling back to Claude (#31599)`, async (t) => {
+  const conv = '2586fbd7-0a15-45b4-88d9-c9900c30a2f4'
+  const pluginSid = `plugin:${JSON.stringify({ version: 1, data: { sessionId: conv } })}`
+  const kept = agentSnapshot({
+    id: 'kept-agy', provider: 'antigravity', labels: { 'persona.session': 'paseo-kept-agy' },
+    archivedAt: new Date().toISOString(), persistence: { provider: 'antigravity', sessionId: pluginSid },
+  })
+  const entries = unavailable === 'missing' ? AGY_ENTRIES.filter((e) => e.provider !== 'antigravity')
+    : AGY_ENTRIES.map((e) => e.provider === 'antigravity' ? { ...e, enabled: false } : e)
+  const { fake, node, rows } = await setup(t, {
+    providers: AGY_PROVIDERS, entries,
+    agents: [...Object.values(agents()).map((agent) => ({ agent, project: PROJECT })), { agent: kept, project: PROJECT }],
+  })
+  await until('retained Antigravity row', () => rows().some((r) => r.session_id === 'paseo-kept-agy'))
+  await assert.rejects(call(node, 'session.start', { cwd: '/tmp', resume: 'paseo-kept-agy' }), (e) => e.code === 'unavailable')
+  assert.equal(fake.requestsOf('import_agent_request').length, 0)
+  assert.ok(fake.agents.get(kept.id).agent.archivedAt)
+})
+
+test('archived Antigravity rows share a conversation only once, and a live row takes precedence (#31599)', async (t) => {
+  const conv = '2586fbd7-0a15-45b4-88d9-c9900c30a2f5'
+  const pluginSid = `plugin:${JSON.stringify({ version: 1, data: { sessionId: conv } })}`
+  const kept = (id, ago) => ({
+    agent: agentSnapshot({
+      id, provider: 'antigravity', labels: { 'persona.session': `paseo-${id}` },
+      archivedAt: new Date(Date.now() - ago).toISOString(), updatedAt: new Date(Date.now() - ago).toISOString(),
+      persistence: { provider: 'antigravity', sessionId: pluginSid },
+    }),
+    project: PROJECT,
+  })
+  const old = kept('older-agy', 60_000), latest = kept('newer-agy', 1000)
+  const { fake, rows } = await setup(t, {
+    providers: AGY_PROVIDERS, entries: AGY_ENTRIES,
+    agents: [...Object.values(agents()).map((agent) => ({ agent, project: PROJECT })), old, latest],
+  })
+  await until('newest archived Antigravity record', () => rows().some((r) => r.session_id === 'paseo-newer-agy'))
+  assert.deepEqual(rows().filter((r) => r.agy_conversation === conv).map((r) => r.session_id), ['paseo-newer-agy'])
+  const live = agentSnapshot({ id: 'live-agy', provider: 'antigravity', status: 'running', persistence: { provider: 'antigravity', sessionId: pluginSid } })
+  fake.upsert(live, PROJECT)
+  await until('live Antigravity row', () => rows().some((r) => r.session_id === 'paseo-live-agy'))
+  assert.deepEqual(rows().filter((r) => r.agy_conversation === conv).map((r) => r.session_id), ['paseo-live-agy'])
 })
 
 test('continuing a session an archived agent keeps: Paseo imports it into that agent, its label as it was', async (t) => {
@@ -3315,4 +3434,414 @@ test('read-only (plan) start and takeover fail closed on missing mode, initialPr
   await until('zombie-10 listed live and inFlight cleaned', () => bridge.state.bySession.has('plan-zombie-10') && !bridge.state.inFlight.has('plan-zombie-10'))
   fake.archive(fake.requestsOf('agent.create.request').at(-1).agentId)
   await until('archived zombie-10 shows no zombie starting row', () => !rows().some((r) => r.session_id === 'plan-zombie-10' && r.starting))
+})
+
+// ---- #24036: sessions.history over Paseo's full live + archived catalog ----
+
+const HIST_SINCE = '2025-01-01T00:00:00Z'
+const HIST_UNTIL = '2027-01-01T00:00:00Z'
+const HIST_LIVE_1 = 'aaaaaaaa-0000-4000-8000-00000000a001'
+const HIST_LIVE_2 = 'aaaaaaaa-0000-4000-8000-00000000a002'
+const HIST_ARCH_IDS = Array.from({ length: 12 }, (_, i) => `aaaaaaaa-0000-4000-8000-0000000002${String(i + 1).padStart(2, '0')}`)
+const HIST_PROJECT = { projectKey: 'prj_hist', projectName: 'hist-project', workspaceName: 'main', checkout: { cwd: '/tmp', isGit: false } }
+
+// Four recent live agents (two Claude sessions by id, two Paseo-owned Grok agents) plus twelve archived Grok
+// agents spread over twelve fixed January days, far outside the live list's 7-day / 80-row archived budget.
+function historyFixtures() {
+  const live = [
+    agentSnapshot({ id: 'hist-live-claude-1', provider: 'my-claude', cwd: '/tmp', title: 'Live Claude one', status: 'idle',
+      createdAt: '2026-12-05T09:00:00Z', updatedAt: '2026-12-05T10:00:00Z',
+      persistence: { provider: 'my-claude', sessionId: HIST_LIVE_1, metadata: { provider: 'claude' } },
+      runtimeInfo: { provider: 'claude', sessionId: HIST_LIVE_1 } }),
+    agentSnapshot({ id: 'hist-live-claude-2', provider: 'my-claude', cwd: '/tmp', title: 'Live Claude two', status: 'done',
+      createdAt: '2026-12-05T09:05:00Z', updatedAt: '2026-12-05T10:05:00Z',
+      persistence: { provider: 'my-claude', sessionId: HIST_LIVE_2, metadata: { provider: 'claude' } },
+      runtimeInfo: { provider: 'claude', sessionId: HIST_LIVE_2 } }),
+    agentSnapshot({ id: 'hist-live-grok-1', provider: 'grok', cwd: '/tmp', title: 'Live Grok one', status: 'idle',
+      createdAt: '2026-12-05T09:10:00Z', updatedAt: '2026-12-05T10:10:00Z' }),
+    agentSnapshot({ id: 'hist-live-grok-2', provider: 'grok', cwd: '/tmp', title: 'Live Grok two', status: 'idle',
+      createdAt: '2026-12-05T09:15:00Z', updatedAt: '2026-12-05T10:15:00Z' }),
+  ]
+  const archived = HIST_ARCH_IDS.map((id, i) => {
+    const day = String(i + 1).padStart(2, '0')
+    const at = `2026-01-${day}T12:00:00Z`
+    return agentSnapshot({ id, provider: 'grok', cwd: '/tmp', title: `Archived Grok ${i + 1}`, status: 'closed',
+      createdAt: `2026-01-${day}T11:00:00Z`, updatedAt: at, archivedAt: at })
+  })
+  return [...live, ...archived].map((agent) => ({ agent, project: HIST_PROJECT }))
+}
+
+test('sessions.history enumerates the full live and archived catalog with real timestamps and archived marks', async (t) => {
+  // pageSize 6 forces the new history scan through three daemon pages for the 16 fixtures.
+  const { node } = await setup(t, { agents: historyFixtures(), pageSize: 6 })
+  const res = await call(node, 'sessions.history', { since: HIST_SINCE, until: HIST_UNTIL, limit: 200 })
+  assert.equal(res.complete, true)
+  assert.equal(res.rows.length, 16, '4 live plus 12 archived, with no 7-day or 80-row cut')
+  const byId = new Map(res.rows.map((r) => [r.session_id, r]))
+  for (const sid of [HIST_LIVE_1, HIST_LIVE_2]) {
+    const row = byId.get(sid)
+    assert.ok(row, `live Claude session ${sid} is in history`)
+    assert.equal(row.agent, 'claude')
+    assert.equal(row.archived, undefined, 'a live row is not marked archived')
+    assert.equal(row.active_at, row.updated_at)
+  }
+  assert.equal(byId.get('paseo-hist-live-grok-1')?.agent, 'paseo')
+  HIST_ARCH_IDS.forEach((id, i) => {
+    const row = byId.get(`paseo-${id}`)
+    assert.ok(row, `archived agent ${id} is enumerated past the 7-day stop`)
+    assert.equal(row.archived, true)
+    const day = String(i + 1).padStart(2, '0')
+    const expected = `2026-01-${day}T12:00:00.000Z`
+    assert.equal(row.updated_at, expected, 'the persisted update time is preserved, never the read moment')
+    assert.equal(row.active_at, expected)
+  })
+  const times = res.rows.map((r) => Date.parse(r.active_at ?? r.updated_at))
+  assert.deepEqual(times, [...times].sort((a, b) => b - a), 'rows are newest first by the real times')
+})
+
+test('sessions.history filters by the time window and pages with cursor and limit', async (t) => {
+  const { node } = await setup(t, { agents: historyFixtures(), pageSize: 6 })
+  // [2026-01-05, 2026-01-09) holds the archived agents of January 5 through 8 (indices 4..7).
+  const narrow = await call(node, 'sessions.history', { since: '2026-01-05T00:00:00Z', until: '2026-01-09T00:00:00Z', limit: 200 })
+  assert.equal(narrow.complete, true)
+  assert.deepEqual(narrow.rows.map((r) => r.session_id).sort(),
+    HIST_ARCH_IDS.slice(4, 8).map((id) => `paseo-${id}`).sort())
+
+  const ids = []
+  let cursor
+  for (let page = 0; page < 10; page++) {
+    const res = await call(node, 'sessions.history', { since: HIST_SINCE, until: HIST_UNTIL, limit: 5, ...(cursor ? { cursor } : {}) })
+    ids.push(...res.rows.map((r) => r.session_id))
+    if (!res.next_cursor) break
+    cursor = res.next_cursor
+  }
+  assert.equal(ids.length, 16, 'cursor pages walk the whole catalog')
+  assert.equal(new Set(ids).size, 16, 'no session is repeated across cursor pages')
+})
+
+test('sessions.history falls back to cached rows with complete:false when the catalog read fails', async (t) => {
+  const node = await startFakeNode(t, { features: FEATURES })
+  const cached = agentSnapshot({ id: 'hist-cached-arch', provider: 'grok', cwd: '/tmp', title: 'Cached archived agent', status: 'closed',
+    createdAt: '2026-01-10T11:00:00Z', updatedAt: '2026-01-10T08:00:00Z', archivedAt: '2026-01-10T08:00:00Z' })
+  const requests = []
+  const stubPaseo = {
+    connected: true,
+    on() {}, off() {}, start() {}, stop() {},
+    async request(type) {
+      requests.push(type)
+      throw new Error('synthetic Paseo outage')
+    },
+  }
+  const bridge = createPaseoBridge({ paseo: stubPaseo, log: () => {} },
+    { socketPath: node.path, retryMs: 30, pushDelayMs: 5, refreshMs: 0, sweepMs: 0 })
+  t.after(() => bridge.stop())
+  bridge.state.archived.set(cached.id, { agent: cached, project: HIST_PROJECT, transcript: undefined, at: Date.parse(cached.archivedAt) })
+  bridge.start()
+  bridge.runtime.start()
+  await node.ready
+  const res = await call(node, 'sessions.history', { since: HIST_SINCE, until: HIST_UNTIL, limit: 200 })
+  assert.equal(res.complete, false, 'a failed full catalog read is reported incomplete')
+  assert.ok(requests.includes('fetch_agents_request'), 'the full catalog fetch was attempted')
+  const row = res.rows.find((r) => r.session_id === `paseo-${cached.id}`)
+  assert.ok(row, 'the bridge answers the archived row it already cached')
+  assert.equal(row.archived, true)
+  assert.equal(row.updated_at, '2026-01-10T08:00:00.000Z')
+})
+
+test('stop during onPaseo setup does not restart the runtime or leak settleProviders and watch timers', async (t) => {
+  const node = await startFakeNode(t, { features: FEATURES })
+  const settleTimers = []
+  const origSetTimeout = globalThis.setTimeout
+  const origClearTimeout = globalThis.clearTimeout
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    if (ms === 1500) {
+      const handle = { fn, unrefCalled: false, cleared: false, unref() { this.unrefCalled = true } }
+      settleTimers.push(handle)
+      return handle
+    }
+    return origSetTimeout(fn, ms, ...args)
+  })
+  t.mock.method(globalThis, 'clearTimeout', (handle) => {
+    if (handle && typeof handle === 'object' && 'cleared' in handle) {
+      handle.cleared = true
+      return
+    }
+    return origClearTimeout(handle)
+  })
+
+  let rejectWorkspaces
+  let workspacesReached
+  const workspacesHeld = new Promise((r) => { workspacesReached = r })
+  let archivedReads = 0
+
+  const stubPaseo = new EventEmitter()
+  stubPaseo.connected = true
+  stubPaseo.ws = { close() {} }
+  stubPaseo.start = () => {}
+  stubPaseo.stop = () => {
+    stubPaseo.connected = false
+    rejectWorkspaces?.(new Error('the bridge stopped'))
+  }
+  stubPaseo.release = () => {}
+  stubPaseo.subscribe = async (type) => {
+    if (type === 'fetch_agents_request') return { subscriptionId: 'sub-agents', entries: [], pageInfo: { hasMore: false } }
+    if (type === 'fetch_workspaces_request') {
+      workspacesReached()
+      return new Promise((_, reject) => { rejectWorkspaces = reject })
+    }
+    return { subscriptionId: 'sub-events' }
+  }
+  stubPaseo.request = async (type, payload) => {
+    if (type === 'get_daemon_config_request') return { config: { providers: PROVIDERS } }
+    if (type === 'get_providers_snapshot_request') {
+      return { entries: [{ provider: 'grok', enabled: true, status: 'loading', models: [] }] }
+    }
+    if (type === 'fetch_agents_request') {
+      if (payload?.filter?.includeArchived === true) archivedReads++
+      return { entries: [], pageInfo: { hasMore: false } }
+    }
+    return {}
+  }
+
+  const bridge = createPaseoBridge({ paseo: stubPaseo, log: () => {} },
+    { socketPath: node.path, retryMs: 30, pushDelayMs: 5, refreshMs: 0, sweepMs: 0 })
+  t.after(() => bridge.stop())
+
+  bridge.start()
+  stubPaseo.emit('connected', { version: '0.14.0' })
+  await workspacesHeld
+
+  // Add a watch with a pending timer to confirm stop() clears it even when runtimeOn is false.
+  let watchTimerFired = false
+  const watchTimer = origSetTimeout(() => { watchTimerFired = true }, 10_000)
+  watchTimer.unref?.()
+  bridge.state.watches.set('paseo-watch-1', {
+    agentId: 'a1', transcript: false, sub: undefined, last: 0, safe: undefined, epoch: undefined,
+    timer: watchTimer, fetching: false, again: false, live: { key: '', text: '' },
+  })
+
+  bridge.stop()
+  await new Promise((r) => setImmediate(r))
+  await new Promise((r) => setImmediate(r))
+
+  assert.equal(archivedReads, 0, 'stopped bridge must not continue onPaseo into readArchive/rt.start')
+  assert.equal(node.hellos, 0, 'stopped bridge must not start runtime and dial the node')
+  assert.equal(bridge.state.watches.size, 0, 'stop() must clear watches map and timers')
+  assert.equal(watchTimerFired, false)
+  assert.equal(settleTimers.length, 1, 'loading provider should schedule settleProviders timer')
+  assert.equal(settleTimers[0].unrefCalled, true, 'settleProviders timer must be unref()d')
+  assert.equal(settleTimers[0].cleared, true, 'stop() must clear pending settleProviders timer')
+})
+
+test('stale onPaseo setup failure does not close a newer healthy Paseo WebSocket', async (t) => {
+  const node = await startFakeNode(t, { features: FEATURES })
+  let rejectFirstConfig
+  let firstConfigReached
+  const firstConfigHeld = new Promise((r) => { firstConfigReached = r })
+  let configCalls = 0
+
+  const ws1Closes = []
+  const ws2Closes = []
+  const ws1 = { close(code, reason) { ws1Closes.push([code, reason]) } }
+  const ws2 = { close(code, reason) { ws2Closes.push([code, reason]) } }
+
+  const stubPaseo = new EventEmitter()
+  stubPaseo.connected = true
+  stubPaseo.ws = ws1
+  stubPaseo.start = () => {}
+  stubPaseo.stop = () => { stubPaseo.connected = false }
+  stubPaseo.release = () => {}
+  stubPaseo.subscribe = async (type) => {
+    if (type === 'fetch_agents_request') return { subscriptionId: 'sub-agents-2', entries: [], pageInfo: { hasMore: false } }
+    if (type === 'fetch_workspaces_request') return { subscriptionId: 'sub-ws-2', entries: [], pageInfo: { hasMore: false } }
+    return { subscriptionId: 'sub-2' }
+  }
+  stubPaseo.request = async (type) => {
+    if (type === 'get_daemon_config_request') {
+      configCalls++
+      if (configCalls === 1) {
+        firstConfigReached()
+        return new Promise((_, reject) => { rejectFirstConfig = reject })
+      }
+      return { config: { providers: PROVIDERS } }
+    }
+    if (type === 'get_providers_snapshot_request') return { entries: ENTRIES }
+    if (type === 'fetch_agents_request') return { entries: [], pageInfo: { hasMore: false } }
+    return {}
+  }
+
+  const bridge = createPaseoBridge({ paseo: stubPaseo, log: () => {} },
+    { socketPath: node.path, retryMs: 30, pushDelayMs: 5, refreshMs: 0, sweepMs: 0 })
+  t.after(() => bridge.stop())
+
+  bridge.start()
+  stubPaseo.emit('connected', { version: '0.14.0' })
+  await firstConfigHeld
+
+  // A reconnect supersedes connection 1 with a new healthy WebSocket ws2.
+  stubPaseo.ws = ws2
+  stubPaseo.emit('connected', { version: '0.14.0' })
+  await node.ready
+
+  // Connection 1's earlier setup request now rejects; it must not close ws2.
+  rejectFirstConfig(new Error('stale setup failure'))
+  await new Promise((r) => setImmediate(r))
+  await new Promise((r) => setImmediate(r))
+
+  assert.deepEqual(ws2Closes, [], 'stale connection failure must not close the active healthy socket')
+})
+
+// ---- long conversations (#35026): Paseo cannot send a message past its size limit (100 MiB; a small one here) ----
+
+const SMALL = 8 * 1024 // bytes: the fake's message limit, some 15 of these entries
+
+/** A conversation of n entries from seq from: questions and answers in turn, each some 200 bytes of text. */
+function talk(n, from = 1, big = new Set()) {
+  return Array.from({ length: n }, (_, i) => {
+    const seq = from + i
+    const pad = (c) => c.repeat(big.has(seq) ? 2 * SMALL : 200)
+    return seq % 2 ? entry(seq, { type: 'user_message', text: `question ${seq} ${pad('q')}`, messageId: `u${seq}` })
+      : entry(seq, { type: 'assistant_message', text: `answer ${seq} ${pad('a')}` })
+  })
+}
+const seqs = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
+
+/** An idle agent whose content is Paseo's timeline, besides the usual ones; Paseo sends only small messages. */
+async function longSetup(t) {
+  const x = agentSnapshot({ provider: 'my-codex', cwd: '/tmp', title: 'Long', status: 'idle' })
+  const s = await setup(t, { agents: [...Object.values(agents()).map((agent) => ({ agent, project: PROJECT })), { agent: x, project: PROJECT }] })
+  s.fake.messageLimit = SMALL
+  const id = `paseo-${x.id}`
+  const reads = () => s.fake.requestsOf('fetch_agent_timeline_request').filter((r) => r.agentId === x.id)
+  const pushes = () => s.node.all('session.items').filter((p) => p.session_id === id)
+  // A turn ended: the watch reads what is new.
+  const poke = () => s.fake.stream(x.id, { type: 'turn_completed', provider: 'codex', turnId: 't1' })
+  const watch = async () => {
+    await call(s.node, 'session.watch', { session_id: id, since_seq: 0 })
+    await until('the timeline followed', () => [...s.fake.subs.values()].some((sub) => sub.kind === 'timeline' && sub.agentIds.includes(x.id)))
+  }
+  return { ...s, x, id, reads, pushes, poke, watch }
+}
+
+const bounded = (rs) => rs.every((r) => Number.isInteger(r.limit) && r.limit >= 1 && r.limit <= TIMELINE_PAGE)
+/** A page Paseo could not send was asked again from the same cursor with fewer entries. */
+const retriedSmaller = (rs) => rs.some((r, i) => i > 0 && r.direction === rs[i - 1].direction && r.limit < rs[i - 1].limit &&
+  JSON.stringify(r.cursor) === JSON.stringify(rs[i - 1].cursor))
+
+test('a long conversation with no read kept is read in pages Paseo can send, from its end back, each entry once (#35026)', async (t) => {
+  const { fake, node, x, id, reads } = await longSetup(t)
+  fake.setTimeline(x.id, talk(300))
+  const p = await call(node, 'session.items', { session_id: id, after_seq: 0 })
+  assert.deepEqual(p.items.map((i) => i.seq), seqs(1, 300), 'all of it, in order, each once')
+  assert.equal(p.history, `paseo:${x.id}:ep1`)
+  const recent = await call(node, 'session.items', { session_id: id, turns: 1 })
+  assert.deepEqual(recent.items.map((i) => i.seq), [299, 300])
+  const rs = reads()
+  assert.ok(bounded(rs), `no unbounded read: ${JSON.stringify(rs.map((r) => r.limit))}`)
+  const back = rs.findIndex((r) => r.direction === 'before')
+  assert.ok(back > 0 && rs.slice(0, back).every((r) => r.direction === 'tail'), 'its tail first')
+  assert.ok(rs.slice(back).every((r) => r.direction === 'before'), 'then pages before it')
+  assert.ok(retriedSmaller(rs), 'a page too large asked again smaller')
+})
+
+test('a watch catches up on a large backlog after its cursor in pages, in order, without repeats or gaps (#35026)', async (t) => {
+  const { fake, x, reads, pushes, poke, watch } = await longSetup(t)
+  fake.setTimeline(x.id, talk(2))
+  await watch()
+  const before = pushes().length
+  const asked = reads().length
+  // A tool call whose result came near the end: one projected entry in two places of the sequence, seen by several pages.
+  const tool = { ...entry(3, { type: 'tool_call', callId: 'c1', name: 'shell', status: 'completed', error: null,
+    detail: { type: 'shell', command: 'make', output: 'ok', exitCode: 0 } }, 300), sourceSeqRanges: [{ startSeq: 3, endSeq: 3 }, { startSeq: 300, endSeq: 300 }] }
+  fake.setTimeline(x.id, [...talk(2), tool, ...talk(296, 4)])
+  poke()
+  await until('caught up', () => pushes().at(-1)?.to_seq === 300, 10_000)
+  const pushed = pushes().slice(before)
+  assert.equal(pushed[0].from_seq, 2, 'from where the watch was')
+  const items = pushed.flatMap((p) => p.items)
+  assert.equal(new Set(items.map((i) => i.id)).size, items.length, 'each item once')
+  assert.deepEqual(items.map((i) => i.seq), [...items.map((i) => i.seq)].sort((a, b) => a - b), 'in order')
+  assert.deepEqual(items.filter((i) => i.kind === 'text').map((i) => i.seq), seqs(4, 299), 'every message')
+  assert.ok(items.some((i) => i.kind === 'tool_use') && items.some((i) => i.kind === 'tool_result'))
+  const rs = reads().slice(asked)
+  assert.ok(rs.every((r) => r.direction === 'after'), 'only pages after the cursor')
+  assert.ok(bounded(rs), `no unbounded read: ${JSON.stringify(rs.map((r) => r.limit))}`)
+  assert.ok(retriedSmaller(rs), 'a page too large asked again smaller')
+  // The cursor moved only through the pages read: each next page starts where the one before ended.
+  const cursors = rs.map((r) => r.cursor.seq)
+  assert.equal(cursors[0], 2)
+  for (let i = 1; i < cursors.length; i++) assert.ok(cursors[i] >= cursors[i - 1], `cursor ${cursors[i]} after ${cursors[i - 1]}`)
+})
+
+test('a watch whose cursor Paseo no longer takes (another epoch, a gap) reads the conversation again in pages (#35026)', async (t) => {
+  const { fake, node, bridge, x, id, reads, pushes, poke, watch } = await longSetup(t)
+  fake.setTimeline(x.id, talk(2))
+  await watch()
+  let asked = reads().length
+  // Rewritten (another epoch): the phone takes the new history whole.
+  fake.setTimeline(x.id, talk(300), 'ep2')
+  fake.update(x.id, { title: 'Long, rewritten' })
+  await until('the agent moved', () => bridge.state.agents.get(x.id)?.agent.title === 'Long, rewritten')
+  poke()
+  await until('the new history', () => pushes().some((p) => p.history === `paseo:${x.id}:ep2`), 10_000)
+  let rs = reads().slice(asked)
+  assert.equal(rs[0].direction, 'after')
+  assert.equal(rs[0].cursor.epoch, 'ep1')
+  assert.ok(rs.some((r) => r.direction === 'tail') && rs.some((r) => r.direction === 'before'), 'read again from its end back')
+  assert.ok(bounded(rs), `no unbounded read: ${JSON.stringify(rs.map((r) => r.limit))}`)
+  const whole = await call(node, 'session.items', { session_id: id, after_seq: 0 })
+  assert.deepEqual(whole.items.map((i) => i.seq), seqs(1, 300))
+
+  // Paseo dropped the rows after the cursor (a gap): read again in pages, and what is new is pushed.
+  asked = reads().length
+  const before = pushes().length
+  fake.setTimeline(x.id, talk(41, 320), 'ep2')
+  poke()
+  await until('the rows after the gap', () => pushes().at(-1)?.to_seq === 360, 10_000)
+  rs = reads().slice(asked)
+  assert.ok(rs.some((r) => r.direction === 'tail'), 'read again from its end')
+  assert.ok(bounded(rs), `no unbounded read: ${JSON.stringify(rs.map((r) => r.limit))}`)
+  assert.deepEqual(pushes().slice(before).flatMap((p) => p.items).map((i) => i.seq), seqs(320, 360))
+})
+
+test('an entry Paseo cannot send even alone stops the read there with an error, never skipped (#35026)', async (t) => {
+  const { fake, node, x, id, reads, pushes, poke, watch, logs } = await longSetup(t)
+  // No read kept: the conversation does not open, and says why.
+  fake.setTimeline(x.id, talk(30, 1, new Set([10])))
+  await assert.rejects(call(node, 'session.items', { session_id: id, turns: 3 }),
+    (e) => /Logical message too large/.test(e.message) && /not skipped/.test(e.message), 'an explicit error')
+  assert.ok(reads().some((r) => r.limit === 1), 'asked down to one entry')
+  assert.ok(bounded(reads()))
+
+  // A watch catching up: what comes before the entry is pushed, the watch's cursor stays before it. A tool call
+  // started before it and done after it (its result at 25) shows its call, its result once read past the entry.
+  const tool = { ...entry(5, { type: 'tool_call', callId: 'c1', name: 'shell', status: 'completed', error: null,
+    detail: { type: 'shell', command: 'make', output: 'ok', exitCode: 0 } }, 25), sourceSeqRanges: [{ startSeq: 5, endSeq: 5 }, { startSeq: 25, endSeq: 25 }] }
+  const withTool = (big) => [...talk(30, 1, big).filter((e) => e.seqStart !== 5 && e.seqStart !== 25), tool]
+  fake.setTimeline(x.id, talk(2))
+  await watch()
+  const before = pushes().length
+  fake.setTimeline(x.id, withTool(new Set([21])))
+  poke()
+  await until('up to the entry', () => pushes().at(-1)?.to_seq === 20, 10_000)
+  await until('the error logged', () => logs.some((l) => l.includes(x.id) && /Logical message too large/.test(l)))
+  const upTo = pushes().slice(before).flatMap((p) => p.items)
+  assert.deepEqual(upTo.map((i) => i.seq), seqs(3, 20))
+  assert.equal(upTo.find((i) => i.seq === 5)?.kind, 'tool_use')
+  // Read again: it stops at the same entry, nothing after it is pushed.
+  const asked = reads().length
+  poke()
+  await until('read again', () => reads().slice(asked).some((r) => r.limit === 1))
+  await until('read again to the end', () => logs.filter((l) => l.includes(x.id) && /Logical message too large/.test(l)).length >= 2)
+  assert.equal(reads().slice(asked)[0].cursor.seq, 20, 'from the entry, not past it')
+  assert.ok(pushes().every((p) => !(p.to_seq > 20)), 'nothing after it')
+  // Once Paseo can send it, the rest follows from there, each item once.
+  fake.setTimeline(x.id, withTool(new Set()))
+  poke()
+  await until('the rest', () => pushes().at(-1)?.to_seq === 30, 10_000)
+  const rest = pushes().filter((p) => p.from_seq >= 20 && p.items.length).flatMap((p) => p.items)
+  assert.deepEqual(rest.map((i) => i.seq), seqs(21, 30))
+  assert.equal(rest.find((i) => i.seq === 25)?.kind, 'tool_result')
+  const all = pushes().slice(before).flatMap((p) => p.items)
+  assert.equal(new Set(all.map((i) => i.id)).size, all.length, 'each item once')
 })

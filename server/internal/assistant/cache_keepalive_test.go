@@ -49,7 +49,7 @@ func TestCacheKeepaliveOnlyMainAndRegisteredLeads(t *testing.T) {
 func TestCacheKeepaliveSettingsDefaultsValidationAndPartialPUT(t *testing.T) {
 	s := newTestService(t, newFakeHub().withMachine())
 	ctx := context.Background()
-	if p := cacheKeepaliveOf(s.settings(ctx)); !p.Enabled || p.IntervalMinutes != 55 || p.MaxRequests != 24 {
+	if p := cacheKeepaliveOf(s.settings(ctx)); p.Enabled || p.IntervalMinutes != 55 || p.MaxRequests != 24 {
 		t.Fatalf("defaults %+v", p)
 	}
 	put := func(body string) *httptest.ResponseRecorder {
@@ -88,6 +88,7 @@ func TestCacheKeepaliveToggleNotifiesRunningNodes(t *testing.T) {
 	s := newTestService(t, f)
 	setSettings(t, s, func(v *Settings) {
 		v.Main, v.MainMachineID = "main", "server"
+		v.CacheKeepalive = ptr(true)
 	})
 	for _, body := range []string{`{"cache_keepalive":false}`, `{"cache_keepalive":true}`} {
 		w := request(s, http.MethodPut, "/api/v1/assistant", body)
@@ -205,7 +206,7 @@ func TestCacheKeepaliveGoesWithEveryManagerSend(t *testing.T) {
 				if want := id == "main" || id == "lead"; ok != want {
 					t.Fatalf("policy %v, want one: %v", got, want)
 				}
-				if ok && (got["enabled"] != true || got["interval_minutes"] != float64(55) || got["max_requests"] != float64(24)) {
+				if ok && (got["enabled"] != false || got["interval_minutes"] != float64(55) || got["max_requests"] != float64(24)) {
 					t.Fatalf("caller's value passed on: %v", got)
 				}
 			})

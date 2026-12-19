@@ -92,4 +92,24 @@ data class CoreTaskWait(
      * Absolute deadline or fallback check-in, when known.
      */
     val until: String? = null,
+    /**
+     * For a dependency wait, the tasks it waits for, oldest link first (#26743). Omitted when the wait is on
+     * something else, such as a pull request or a manual check.
+     */
+    @SerialName("blocked_by") val blockedBy: List<CoreTaskPrerequisite>? = null,
+)
+
+/**
+ * A task another task waits for: what clients show as Blocked by <title>, linking to it (#26743).
+ */
+@Serializable
+data class CoreTaskPrerequisite(
+    /**
+     * The task's id, on the same manager.
+     */
+    val id: TaskID,
+    /**
+     * Its current title.
+     */
+    val title: String,
 )

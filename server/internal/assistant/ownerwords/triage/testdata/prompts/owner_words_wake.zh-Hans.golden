@@ -1,0 +1,1 @@
+原话分拣把用户在这个对话之外新说的话挂到了这件正在等用户操作的事上：MM-DD hh:mm 在「release tab」说「Renew the cert: done」；MM-DD hh:mm 在「Morning plan」说「Renew the cert: it is renewed」。待办没有改，分拣也可能挂错。如果这就是它在等的回答，照着推进，并用 todo_update 清掉 waiting_kind；不是就不用管。

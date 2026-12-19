@@ -24,7 +24,7 @@
   "footer_set_offline": "The machine is offline; the choice applies once it connects. {text}",
   "default": "Default",
   "make_default": "Make default",
-  "sets_unsupported": "This computer’s node is too old and uses the default engine only; the checked ones apply after updating the node.",
+  "sets_unsupported": "Persona on this computer is too old and uses the default engine only; the checked ones apply after updating it.",
   "also_open": "Also open in {engines}: messages go here only",
   "start_in": "Open in",
   "none": "no terminal engine",

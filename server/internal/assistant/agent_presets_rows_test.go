@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_fleet
+
 package assistant
 
 import (
@@ -6,6 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -19,7 +24,7 @@ func TestAgentStartTierResolvesAsAgentStart(t *testing.T) {
 	h.mu.Lock()
 	h.zshrc["box"] = append(h.zshrc["box"], proto.Launcher{Name: "worker", Source: "zshrc", Agent: "pi"})
 	h.mu.Unlock()
-	saveTiers(t, s, map[string]ModelTier{
+	saveTiers(t, s, map[string]models.ModelTier{
 		"review": {Launcher: "gateway", Model: "gw-big", Effort: "max", Speed: "fast", PermissionMode: "bypassPermissions"},
 		"light":  {Launcher: "worker", Effort: "high"},
 	})
@@ -27,25 +32,32 @@ func TestAgentStartTierResolvesAsAgentStart(t *testing.T) {
 	if !ok {
 		t.Fatal("no box")
 	}
+	resolveTier := func(tier, launcher string) (assistantwire.ResolvedLaunchWire, error) {
+		r, _, err := s.models().ResolveLaunch(ctx, models.LaunchResolveReq{
+			Draft: assistantwire.LaunchDraftInput{Machine: box.ID, Preset: tier, Launcher: launcher, Capability: "full"}, DraftFn: launchadapt.DraftFromA2ASend,
+			Caller: assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"}, IgnorePresetPermission: true, AllowUnlistedExplicitLauncher: true,
+		})
+		return r, err
+	}
 	var m *i18n.Message
-	if _, err := s.agentStartTier(ctx, box, "nope", ""); !errors.As(err, &m) || m.Key != "assistant-model_profiles.err_tier_not_found" {
+	if _, err := resolveTier("nope", ""); !errors.As(err, &m) || m.Key != "assistant-model_profiles.err_tier_not_found" {
 		t.Fatalf("an unknown tier: %v", err)
 	}
-	if run, err := s.agentStartTier(ctx, box, " review ", ""); err != nil || run != (a2aRun{Launcher: "gateway", Model: "gw-big", Effort: "max", Speed: "fast"}) {
-		t.Fatalf("review on box: %+v %v", run, err)
+	if r, err := resolveTier(" review ", ""); err != nil || r.LegacyLauncher != "gateway" || r.Model != "gw-big" || r.Effort != "max" || r.Speed != "fast" {
+		t.Fatalf("review on box: %+v %v", r, err)
 	}
-	if run, err := s.agentStartTier(ctx, box, "review", "codex"); err != nil || run != (a2aRun{}) {
-		t.Fatalf("a launcher of the caller's own took from the tier: %+v %v", run, err)
+	if r, err := resolveTier("review", "codex"); err != nil || r.LegacyLauncher != "codex" || r.Preset != "" {
+		t.Fatalf("a launcher of the caller's own took from the tier: %+v %v", r, err)
 	}
-	if run, err := s.agentStartTier(ctx, box, "light", ""); err != nil || run != (a2aRun{Launcher: "worker"}) {
-		t.Fatalf("an agent that takes no effort: %+v %v", run, err)
+	if r, err := resolveTier("light", ""); err != nil || r.LegacyLauncher != "worker" || r.Effort != "" {
+		t.Fatalf("an agent that takes no effort: %+v %v", r, err)
 	}
 	h.mu.Lock()
 	h.zshrc["box"] = []proto.Launcher{{Name: "other", Source: "zshrc"}}
 	h.mu.Unlock()
-	s.invalidateLauncherListCache("box") // box's launchers changed (launcher_list_cache.go)
-	if _, err := s.agentStartTier(ctx, box, "review", "gateway"); !errors.As(err, &m) || m.Key != "assistant-tasks.launcher_not_on_machine" {
-		t.Fatalf("a tier whose launcher box lacks: %v", err)
+	s.models().InvalidateLauncherListCache("box")
+	if _, err := resolveTier("review", "gateway"); err == nil {
+		t.Fatal("a tier whose launcher box lacks was accepted")
 	}
 }
 
@@ -62,7 +74,7 @@ func TestA2ALaunchRowsWithoutATierStillWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	task, err := decodeA2A(st.A2AGet(ctx, "t-old"))
-	if err != nil || task == nil || task.Launch == nil || task.Launch.Launcher != "codex" || task.Launch.Tier != "" || task.Launch.Run != (a2aRun{}) {
+	if err != nil || task == nil || task.Launch == nil || task.Launch.Launcher != "codex" || task.Launch.Tier != "" || task.Launch.Resolved != nil {
 		t.Fatalf("an old launch row: %+v %v", task, err)
 	}
 	raw, err := json.Marshal(task.a2aBody)

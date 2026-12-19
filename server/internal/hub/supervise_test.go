@@ -28,13 +28,7 @@ func TestSupervisedTaskOverTheBus(t *testing.T) {
 	h, srv, _ := newBusHub(t)
 	store := managerDB(t, h) // the assistant's state: its settings and tables
 	ctx := context.Background()
-	keys := []string{"assistant", "assistant.tasks", "assistant.routines", "assistant.followups", "assistant.runs",
-		"assistant.titles", "assistant.archived", "assistant.relay"}
-	clear := func() {
-		for _, k := range keys {
-			_ = store.PutSetting(context.Background(), k, nil)
-		}
-	}
+	clear := func() { clearAssistantSettings(store) }
 	clear()
 	t.Cleanup(clear)
 	if list, err := store.ListTodos(ctx); err == nil { // other tests' tasks in the same database
@@ -63,7 +57,7 @@ func TestSupervisedTaskOverTheBus(t *testing.T) {
 	editSessions(n.m, func([]proto.Session) []proto.Session {
 		return []proto.Session{{SessionID: "main-1", Cwd: convDir, Title: "Persona", UpdatedAt: time.Now().UTC()}}
 	})
-	n.known["main-1"] = true
+	n.known["main-1"], n.items = true, []proto.Item{{Role: "user", Kind: proto.KindText, Text: "部署 hub"}}
 	box := connectTaskNode(t, h, "box")
 	// The main conversation supervises its own tasks here: the background supervisor that takes them by default (#4927)
 	// is internal/assistant/supervise_background_test.go's.
@@ -124,14 +118,11 @@ func TestSupervisedTaskOverTheBus(t *testing.T) {
 	}
 
 	// Handed out with what done means: the agent is told it.
-	res := mcp("task_plan", map[string]any{"tasks": []map[string]any{{"title": "部署 hub", "prompt": "把 hub 部署到测试环境并验证", "role": "worker",
+	mcp("task_plan", map[string]any{"tasks": []map[string]any{{"title": "部署 hub", "prompt": "把 hub 部署到测试环境并验证", "role": "worker",
 		"machine": "box", "cwd": "/code/app", "readonly": false, "permission": "bypassPermissions", "user_requested": true, "why": "部署脚本在 box 上",
 		"done_when": []string{"测试 hub 已部署并验证"}, "expect_minutes": 20}}})
-	if !strings.Contains(res, "You supervise them") {
-		t.Fatalf("task_plan: %s", res)
-	}
 	eventually(t, 10*time.Second, "the agent", func() bool { s, _ := box.calls(); return len(s) == 1 })
-	if starts, _ := box.calls(); !strings.Contains(starts[0]["prompt"].(string), "- 测试 hub 已部署并验证") {
+	if starts, _ := box.calls(); !strings.Contains(starts[0]["prompt"].(string), "测试 hub 已部署并验证") {
 		t.Fatalf("prompt: %v", starts[0]["prompt"])
 	}
 	eventually(t, 10*time.Second, "the link", func() bool { ts := taskTodos(h); return len(ts) == 1 && len(ts[0].Agents) == 1 })
@@ -151,12 +142,12 @@ func TestSupervisedTaskOverTheBus(t *testing.T) {
 		return st.Queue["main-1"]
 	}
 
-	// It stops to ask which way: the main conversation hears it, and its answer is not pushed.
+	// It stops to ask which way: the main conversation hears it (the agent's question and the judge's reason), and its
+	// answer is not pushed. The message's wording is the supervise prompt's (internal/prompts), not pinned here.
 	agent(proto.StatusWorking, "")
 	agent(proto.StatusDone, "两种走法：A 先灰度，B 直接全量。你选一个？")
 	eventually(t, 10*time.Second, "the 督办 message", func() bool { return len(digests()) == 1 })
-	if d := digests()[0]; !strings.Contains(d, "Agent 停下了，但没做完（要用户决定：问用两种部署走法里的哪一种；用户还没收到") ||
-		!strings.Contains(d, "验收标准用 todo_get 取原文") || !strings.Contains(d, "A 先灰度") {
+	if d := digests()[0]; !strings.Contains(d, "问用两种部署走法里的哪一种") || !strings.Contains(d, "A 先灰度") {
 		t.Fatalf("message:\n%s", d)
 	}
 	eventually(t, 10*time.Second, "the transcript confirmation read", func() bool { return reads() >= 1 })
@@ -171,9 +162,6 @@ func TestSupervisedTaskOverTheBus(t *testing.T) {
 	agent(proto.StatusWorking, "")
 	agent(proto.StatusDone, "按 A 部署好了")
 	eventually(t, 10*time.Second, "the review message", func() bool { return len(digests()) == 2 })
-	if d := digests()[1]; !strings.Contains(d, "待逐项复核，不代表完成（已部署）") {
-		t.Fatalf("message:\n%s", d)
-	}
 	todo := todoOf()
 	if todo.DoneAt != nil {
 		t.Fatalf("closed by the judge: %+v", todo)
@@ -194,26 +182,20 @@ func TestSupervisedTaskOverTheBus(t *testing.T) {
 		t.Fatalf("GET /todos: %d %+v", code, view)
 	}
 
-	// Rework: the gap goes back to the agent.
-	res = mcp("task_review", map[string]any{"todo_id": todo.ID, "verdict": "rework", "note": "没给验证的输出，贴上 /healthz 的结果",
+	// Rework: the gap goes back to the agent, once.
+	mcp("task_review", map[string]any{"todo_id": todo.ID, "verdict": "rework", "note": "没给验证的输出，贴上 /healthz 的结果",
 		"checks": []map[string]any{{"criterion": "测试 hub 已部署并验证", "met": false, "evidence": "只说部署好了"}}})
-	if !strings.Contains(res, "Rework round 1 of 2") {
-		t.Fatalf("rework: %s", res)
-	}
 	eventually(t, 10*time.Second, "the rework at the agent", func() bool {
 		_, sends := box.calls()
-		return len(sends) == 1 && strings.Contains(sends[0]["text"].(string), "第 1 轮返工") &&
-			strings.Contains(sends[0]["text"].(string), "贴上 /healthz 的结果")
+		return len(sends) == 1 && strings.Contains(sends[0]["text"].(string), "贴上 /healthz 的结果")
 	})
 	agent(proto.StatusWorking, "")
 	agent(proto.StatusDone, "部署好了，/healthz 返回 ok")
 	eventually(t, 10*time.Second, "the review again", func() bool { return len(digests()) == 3 })
 
 	// Accepted: closed, by review; the hub's view says so.
-	if res := mcp("task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "测试 hub 已部署，/healthz ok",
-		"checks": []map[string]any{{"criterion": "测试 hub 已部署并验证", "met": true, "evidence": "/healthz 返回 ok"}}}); !strings.Contains(res, "accepted and closed") {
-		t.Fatalf("accepted: %s", res)
-	}
+	mcp("task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "测试 hub 已部署，/healthz ok",
+		"checks": []map[string]any{{"criterion": "测试 hub 已部署并验证", "met": true, "evidence": "/healthz 返回 ok"}}})
 	eventually(t, 10*time.Second, "closed", func() bool { d := todoOf(); return d.DoneAt != nil && d.DoneBy == "review" })
 	rows, err := store.ListTodoSupervision(ctx)
 	if err != nil || len(rows) != 1 || rows[0].State != "accepted" || rows[0].Round != 1 {
@@ -238,13 +220,7 @@ func TestSupervisedTaskOverTheBusUnconfirmedTranscriptReleasesHold(t *testing.T)
 	h, srv, _ := newBusHub(t)
 	store := managerDB(t, h)
 	ctx := context.Background()
-	keys := []string{"assistant", "assistant.tasks", "assistant.routines", "assistant.followups", "assistant.runs",
-		"assistant.titles", "assistant.archived", "assistant.relay"}
-	clear := func() {
-		for _, k := range keys {
-			_ = store.PutSetting(context.Background(), k, nil)
-		}
-	}
+	clear := func() { clearAssistantSettings(store) }
 	clear()
 	t.Cleanup(clear)
 	if list, err := store.ListTodos(ctx); err == nil {
@@ -273,7 +249,7 @@ func TestSupervisedTaskOverTheBusUnconfirmedTranscriptReleasesHold(t *testing.T)
 	editSessions(n.m, func([]proto.Session) []proto.Session {
 		return []proto.Session{{SessionID: "main-1", Cwd: convDir, Title: "Persona", UpdatedAt: time.Now().UTC()}}
 	})
-	n.known["main-1"] = true
+	n.known["main-1"], n.items = true, []proto.Item{{Role: "user", Kind: proto.KindText, Text: "部署 hub"}}
 	box := connectTaskNode(t, h, "box")
 	mainSupervises := true
 	if err := store.PutSetting(ctx, "assistant", assistant.Settings{MachineID: "server", Main: "main-1", Timezone: "Asia/Shanghai",

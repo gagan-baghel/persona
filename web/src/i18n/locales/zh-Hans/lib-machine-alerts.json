@@ -19,5 +19,9 @@
   "gap_days_other": "{count} 天",
   "gap_hours_other": "{count} 小时",
   "gap_minutes_other": "{count} 分钟",
-  "offline_check": "离线 · 排查建议"
+  "offline_check": "离线 · 排查建议",
+  "processes": "进程太多",
+  "open_files": "打开的文件太多",
+  "free": "剩 {free}",
+  "of_limit": "{used} / {limit}"
 }

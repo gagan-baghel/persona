@@ -1,0 +1,60 @@
+{
+  "name": "OpenAI 互換音声",
+  "description": "OpenAI 互換またはローカルの音声サーバー（Whisper、Speaches、Kokoro、OpenAI など）で会議の文字起こし、音声入力、回答の読み上げを行います。サーバー URL を入力して始めましょう。",
+  "configuration": {
+    "stt_url": {
+      "title": "文字起こしサーバー URL",
+      "description": "ベース URL（例: http://127.0.0.1:8000/v1 または https://api.openai.com/v1）または完全な /audio/transcriptions エンドポイント。"
+    },
+    "stt_model": {
+      "title": "文字起こしモデル",
+      "description": "文字起こしエンドポイントに送るモデル名（例: whisper-1 やローカル Whisper モデル ID）。"
+    },
+    "tts_url": {
+      "title": "音声合成サーバー URL",
+      "description": "任意。空欄の場合は文字起こしサーバーの /audio/speech を使います。"
+    },
+    "tts_model": {
+      "title": "音声合成モデル",
+      "description": "音声合成エンドポイントに送るモデル名。"
+    },
+    "tts_voice": {
+      "title": "声",
+      "description": "音声合成エンドポイントに送る音声 ID（例: alloy、nova、ローカル音声 ID）。"
+    },
+    "tts_sample_rate": {
+      "title": "合成サンプルレート（Hz）",
+      "description": "音声合成サーバーが返す PCM のサンプルレート。OpenAI や多くの互換サーバーは 24000 Hz です。"
+    },
+    "read_answers": {
+      "title": "回答を読み上げる",
+      "description": "Persona が会議に参加するとき、この音声サービスで回答を読み上げます。オフのときやエラー時は端末の声を使います。"
+    },
+    "advanced": {
+      "title": "詳細設定",
+      "properties": {
+        "language": {
+          "title": "言語ヒント",
+          "description": "任意の ISO 言語コード（例: en、zh、ja）。空欄にすると複数言語が混ざる発話を自動判定します。"
+        },
+        "vad_silence_ms": {
+          "title": "無音区切り時間（ms）",
+          "description": "ライブ発話を文ごとに区切るための無音時間。"
+        },
+        "live_window_s": {
+          "title": "最大発話ウィンドウ（秒）",
+          "description": "1 回の文字起こしリクエストで送るライブ音声の最大長。"
+        }
+      }
+    }
+  },
+  "secrets": {
+    "key": {
+      "title": "API Key",
+      "description": "任意。Authorization: Bearer ヘッダーとして送信します。認証不要のローカルサーバーでは空欄のままで構いません。"
+    }
+  },
+  "ui": {
+    "status": "接続とテスト"
+  }
+}

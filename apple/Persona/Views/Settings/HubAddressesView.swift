@@ -50,7 +50,7 @@ struct HubAddressesPage: View {
                     hint(input(hub))
                 }
                 // Closed until needed, as in the pairing sheet: most addresses have no token.
-                DisclosureGroup(isExpanded: $showAccess) {
+                DisclosureSection(isExpanded: $showAccess) {
                     CloudflareAccessFields(clientID: $clientID, clientSecret: $clientSecret, idPrefix: "addresses.access")
                 } label: {
                     Label("Cloudflare Access", systemImage: Theme.Icon.cloudflareAccess).lineLimit(1)

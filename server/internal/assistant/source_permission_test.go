@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_channels_ext
+
 package assistant
 
 import (
@@ -5,15 +7,10 @@ import (
 	"encoding/json"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func testSourcePermission(session, name string, args json.RawMessage, class string) proto.SourcePermission {
-	return proto.SourcePermission{At: time.Now().UTC(), Session: session, Generation: "synthetic-process-1", Class: class, Digest: proto.SourceCallDigest(name, args)}
-}
 
 type sourcePermissionExtension struct {
 	ExtensionTools
@@ -57,12 +54,12 @@ func TestSourcePermissionNodeRequestBindsCallAndIgnoresToolArguments(t *testing.
 }
 
 type sourcePermissionHub struct {
-	Hub
+	Hub    Hub
 	mu     sync.Mutex
 	proofs []proto.SourcePermission
 }
 
-func (h *sourcePermissionHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+func (h *sourcePermissionHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Method == DeviceSessionSend {
 		h.mu.Lock()
 		h.proofs = append(h.proofs, devicewire.SourcePermissionFrom(ctx))
@@ -74,7 +71,7 @@ func (h *sourcePermissionHub) DeviceCall(ctx context.Context, p DeviceCall) (jso
 func TestSourcePermissionReportReachesLeaderAndRetryKeepsOriginalClass(t *testing.T) {
 	s, f := newQuietService(t)
 	h := &sourcePermissionHub{Hub: s.hub}
-	s.hub = h
+	s.hub = &hubOver{Hub: h.Hub, deviceCall: h.deviceCall}
 	startTaskLeader(t, s, f)
 	w := planWorker(t, s, f, nil)
 	sid := w.Agents[0].SessionID

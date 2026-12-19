@@ -64,7 +64,7 @@ func BenchmarkServeLarge(b *testing.B) {
 					return nil, nil
 				}
 				reply := make(chan message, 1)
-				p.pending["h1"] = reply
+				p.pending["h1"] = pendingCall{reply: reply, method: "http.request"}
 				if err := p.Serve(context.Background(), &socketReads{data: line}); err != io.EOF {
 					b.Fatal(err)
 				}

@@ -374,6 +374,7 @@ class TransportBindingFixtureTest {
             field("history")?.jsonPrimitive?.contentOrNull,
             field("from_seq")?.jsonPrimitive?.longOrNull,
             field("to_seq")?.jsonPrimitive?.longOrNull,
+            field("committed_to_seq")?.jsonPrimitive?.longOrNull,
             field("backlog")?.jsonPrimitive?.booleanOrNull == true,
             field("has_more")?.jsonPrimitive?.booleanOrNull,
             field("more_after")?.jsonPrimitive?.booleanOrNull == true,

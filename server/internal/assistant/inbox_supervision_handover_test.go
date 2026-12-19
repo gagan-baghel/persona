@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -14,11 +16,11 @@ import (
 // supervision must not detach the item's own Agent lifecycle: its start note, stop record, and recap still reach the item.
 func TestInboxConfirmedAgentIsSupervisedByMainAndKeepsRecap(t *testing.T) {
 	h, _, it := handledHub(t)
-	h.inbox.handing.Lock()
-	t.Cleanup(h.inbox.handing.Unlock)
+	h.Service.inbox.handing.Lock()
+	t.Cleanup(h.Service.inbox.handing.Unlock)
 	ctx := context.Background()
 	setSettings(t, h.Service, func(v *Settings) { v.MachineID, v.Main = "server", "conv1" })
-	h.originSet(ctx, "server", "s1", OriginInbox, it.ID, "")
+	h.Service.originSet(ctx, "server", "s1", OriginInbox, it.ID, "")
 	h.f.startReply = func(_ map[string]any, sess *proto.Session) *proto.StartInstead {
 		sess.SessionID = "agent1000001"
 		return nil
@@ -39,12 +41,12 @@ func TestInboxConfirmedAgentIsSupervisedByMainAndKeepsRecap(t *testing.T) {
 	if todo.Origin != "s1" || todo.Supervision == nil || todo.Supervision.Supervisor != "conv1" {
 		t.Fatalf("confirmed Inbox Agent ownership = origin %q, supervision %+v; want supervisor conv1", todo.Origin, todo.Supervision)
 	}
-	h.inbox.mu.Lock()
+	h.Service.inbox.mu.Lock()
 	if it.Handling == nil || it.Handling.State != HandlingAgent {
-		h.inbox.mu.Unlock()
+		h.Service.inbox.mu.Unlock()
 		t.Fatalf("confirmed Agent handling = %+v, want HandlingAgent", it.Handling)
 	}
-	h.inbox.mu.Unlock()
+	h.Service.inbox.mu.Unlock()
 	toldConv(t, h, "Inspect the request and report the result")
 
 	h.f.setSessions("server",
@@ -53,7 +55,7 @@ func TestInboxConfirmedAgentIsSupervisedByMainAndKeepsRecap(t *testing.T) {
 		proto.Session{SessionID: "agent1000001", MachineID: "server", Status: proto.StatusIdle,
 			LastText: "The request is resolved", UpdatedAt: time.Now().UTC()},
 	)
-	h.inboxAgentTurnSettled(ctx, "server", "agent1000001")
+	h.Service.inboxAgentTurnSettled(ctx, "server", "agent1000001")
 	told := toldConv(t, h, "The request is resolved")
 	if !strings.Contains(told, "inbox_suggest") {
 		t.Fatalf("Agent stop did not ask the Inbox conversation for a recap:\n%s", told)
@@ -110,7 +112,7 @@ func TestPlanTaskSupervisorUsesSideEligibility(t *testing.T) {
 		{name: "reporting conversation keeps its topology", prepare: func(_ *testing.T, ctx context.Context, s *Service, _ *fakeHub, _ *proto.Session) {
 			s.markReporter(ctx, "server", "side1")
 		}},
-		{name: "space conversation", want: "conv1", prepare: func(_ *testing.T, _ context.Context, _ *Service, _ *fakeHub, c *proto.Session) {
+		{name: "space conversation supervises its own", want: "side1", prepare: func(_ *testing.T, _ context.Context, _ *Service, _ *fakeHub, c *proto.Session) {
 			c.Space = "health"
 		}},
 		{name: "Lark Agent origin", want: "side1", prepare: func(_ *testing.T, ctx context.Context, s *Service, _ *fakeHub, _ *proto.Session) {

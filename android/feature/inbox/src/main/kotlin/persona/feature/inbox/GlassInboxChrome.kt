@@ -9,19 +9,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
@@ -30,6 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import persona.core.designsystem.GroupPosition
+import persona.core.designsystem.JChipTokens
 import persona.core.designsystem.JGroupItem
 import persona.core.designsystem.JIcon
 import persona.core.designsystem.MessageItemTokens
@@ -48,7 +51,7 @@ internal data class InboxSourceOption(
 )
 
 /**
- * Horizontal source and kind filter pills under the Glass Inbox section capsule (matching iOS `InboxView.plainFilters`).
+ * Horizontal source and kind filter pills under the Inbox section controls across every style (matching iOS `InboxView.plainFilters`).
  * Uses [Role.Button] rather than selection semantics so section-bar tab queries remain unambiguous.
  */
 @Composable
@@ -61,11 +64,13 @@ internal fun GlassInboxFilterStrip(
     onSelectKind: (String) -> Unit,
     onClearAll: () -> Unit,
     modifier: Modifier = Modifier,
+    kindsFirst: Boolean = false,
 ) {
     val palette = PersonaTheme.palette
     val allActive = activeSource.isEmpty() && activeKind.isEmpty()
     Row(
         modifier
+            .testTag("inbox-filter-strip")
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
             .padding(vertical = Tokens.Space.xs),
@@ -78,19 +83,32 @@ internal fun GlassInboxFilterStrip(
             icon = null,
             onClick = onClearAll,
         )
-        sources.forEach { option ->
-            val icon = when (option.sourceType) {
-                "lark" -> PersonaIcons.feishuChats
-                "mail" -> PersonaIcons.mail
-                else -> null
+        val sourceChips: @Composable () -> Unit = {
+            sources.forEach { option ->
+                val icon = when (option.sourceType) {
+                    "lark" -> PersonaIcons.feishuChats
+                    "mail" -> PersonaIcons.mail
+                    else -> null
+                }
+                GlassInboxFilterPill(
+                    label = option.label,
+                    active = activeSource == option.id,
+                    icon = icon,
+                    onClick = { onSelectSource(if (activeSource == option.id) "" else option.id) },
+                )
             }
-            GlassInboxFilterPill(
-                label = option.label,
-                active = activeSource == option.id,
-                icon = icon,
-                onClick = { onSelectSource(if (activeSource == option.id) "" else option.id) },
-            )
         }
+        val kindChips: @Composable () -> Unit = {
+            kinds.forEach { (kindId, label) ->
+                GlassInboxFilterPill(
+                    label = label,
+                    active = activeKind == kindId,
+                    icon = null,
+                    onClick = { onSelectKind(if (activeKind == kindId) "" else kindId) },
+                )
+            }
+        }
+        if (kindsFirst) kindChips() else sourceChips()
         if (sources.isNotEmpty()) {
             Box(
                 Modifier
@@ -99,14 +117,8 @@ internal fun GlassInboxFilterStrip(
                     .background(palette.line),
             )
         }
-        kinds.forEach { (kindId, label) ->
-            GlassInboxFilterPill(
-                label = label,
-                active = activeKind == kindId,
-                icon = null,
-                onClick = { onSelectKind(if (activeKind == kindId) "" else kindId) },
-            )
-        }
+        if (kindsFirst) sourceChips() else kindChips()
+
     }
 }
 
@@ -118,11 +130,13 @@ private fun GlassInboxFilterPill(
     onClick: () -> Unit,
 ) {
     val palette = PersonaTheme.palette
-    val fill = if (active) palette.accent else palette.sunken
-    val ink = if (active) palette.needsYou.onDot else palette.ink
+    val fill = if (active) palette.accent else palette.surfaceStrong
+    val ink = if (active) palette.onAccent else palette.ink
     Row(
         Modifier
-            .clip(CircleShape)
+            .heightIn(min = JChipTokens.height)
+            .minimumInteractiveComponentSize()
+            .clip(PersonaTheme.shapes.chipShape)
             .background(fill)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.sm),
@@ -149,9 +163,42 @@ internal fun inboxInteractionIcon(kind: String): PhIcon = when (kind) {
     else -> PersonaIcons.waitsForYou
 }
 
+/** Style-independent data projection for an Inbox waiting-agent row: computer name, time, kind icon, ask and headline. */
+internal data class InboxAgentRowModel(
+    val heading: String,
+    val timeText: String?,
+    val ask: String?,
+    val subtitleHeadline: String,
+    val machine: String?,
+    val icon: PhIcon,
+)
+
+internal fun projectInboxAgentRow(
+    interaction: InboxInteraction,
+    machineName: String?,
+    timeText: String?,
+    fallbackKindLabel: String,
+): InboxAgentRowModel {
+    val heading = interaction.sessionTitle.ifBlank { interaction.title }
+    val rawAsk = (interaction.askLine ?: interaction.summary)?.trim()
+    val ask = (if (interaction.kind == "permission" || interaction.kind == "screen") rawAsk else rawAsk?.trimStart('#')?.trim())
+        ?.takeIf { it.isNotEmpty() && it != heading }
+    val rawHeadline = interaction.title.trim()
+    val subtitleHeadline = if (rawHeadline.isEmpty() || rawHeadline == ask) fallbackKindLabel else rawHeadline
+    val machine = machineName?.trim()?.takeIf { it.isNotEmpty() }
+    return InboxAgentRowModel(
+        heading = heading,
+        timeText = timeText,
+        ask = ask,
+        subtitleHeadline = subtitleHeadline,
+        machine = machine,
+        icon = inboxInteractionIcon(interaction.kind),
+    )
+}
+
 /**
- * Glass waiting-agent row in the Inbox (matching iOS `InboxAgentRow`): rounded-square tinted icon well with semantic
- * blue request-kind icon, session title + short timestamp, ask line, and blue request headline + machine name.
+ * Shared waiting-agent row in the Inbox across every style (matching iOS `InboxAgentRow`): rounded-square tinted icon
+ * well with semantic request-kind icon, session title + short timestamp, ask line, and request headline + machine name.
  */
 @Composable
 internal fun GlassInboxAgentRow(
@@ -167,9 +214,6 @@ internal fun GlassInboxAgentRow(
     val clock = LocalInboxClock.current
     val zone = LocalInboxZone.current
     val timeText = interaction.createdAt?.let { displayTime(it, currentLocale, res, zone, clock()) }
-    val heading = interaction.sessionTitle.ifBlank { interaction.title }
-    val ask = (interaction.askLine ?: interaction.summary)?.trim()?.trimStart('#')?.trim()
-        ?.takeIf { it.isNotEmpty() && it != heading }
     val fallbackKindLabel = when (interaction.kind) {
         "plan" -> stringResource(persona.core.designsystem.R.string.designsystem_decision_plan)
         "question" -> stringResource(persona.core.designsystem.R.string.designsystem_decision_question)
@@ -177,9 +221,11 @@ internal fun GlassInboxAgentRow(
         "screen" -> stringResource(persona.core.designsystem.R.string.designsystem_decision_screen)
         else -> ""
     }
-    val rawHeadline = interaction.title.trim()
-    val subtitleHeadline = if (rawHeadline.isEmpty() || rawHeadline == ask) fallbackKindLabel else rawHeadline
-    val machine = machineName?.trim()?.takeIf { it.isNotEmpty() }
+    val model = projectInboxAgentRow(interaction, machineName, timeText, fallbackKindLabel)
+    val heading = model.heading
+    val ask = model.ask
+    val subtitleHeadline = model.subtitleHeadline
+    val machine = model.machine
 
     JGroupItem(position) {
         Row(
@@ -199,10 +245,10 @@ internal fun GlassInboxAgentRow(
                 contentAlignment = Alignment.Center,
             ) {
                 JIcon(
-                    inboxInteractionIcon(interaction.kind),
+                    model.icon,
                     null,
                     size = Tokens.Size.iconXS,
-                    tint = palette.needsYou.dot,
+                    tint = palette.needsYou.text,
                     selected = true,
                     decorative = true,
                 )

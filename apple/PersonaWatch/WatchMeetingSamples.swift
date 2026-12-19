@@ -29,7 +29,7 @@ enum WatchMeetingSamples {
         entry.marks = [65]
         try? RecordingLibrary.shared.save(entry)
         RecordingCapture.shared.showSample(live, elapsed: 754)
-        model.meetingAsked = mode == "recording"
+        if mode == "recording" { model.recordingRequest = .open }
     }
 }
 #endif

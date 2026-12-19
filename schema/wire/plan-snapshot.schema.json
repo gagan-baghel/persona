@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "plan-snapshot.schema.json",
+  "title": "Plan snapshot",
+  "description": "An agent's plan as it stood right after one plan call (#29553, docs/integrations/agent-goal.md \"Plan\"): the node counts it with the rules that make Session.plan, from the whole transcript, and sends it as Item.plan_snapshot on the call's result and as Fold.plan_snapshot on a folded run. Clients draw it; they do not fold the calls themselves.",
+  "x-out": {
+    "go": "server/internal/proto/plan_snapshot_gen.go",
+    "ts": "web/src/lib/plan-snapshot-wire.ts",
+    "swift": "apple/Packages/PersonaWire/Sources/PersonaWire/PlanSnapshotWire.swift"
+  },
+  "x-guard": ["kotlin", "arkts", "rust"],
+  "$defs": {
+    "PlanSnapshotItemID": {
+      "type": "string",
+      "x-id": "PlanSnapshotItemID",
+      "description": "An item of the plan: \"task:<id>\" for an item Claude Code's task tools made, \"todo:<n>\" for the n-th item of a TodoWrite list (from zero). Unique within one snapshot and stable across the snapshots of one list."
+    },
+    "PlanSnapshotItemStatus": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "in_progress",
+        "completed"
+      ],
+      "x-enum": "closed",
+      "description": "Where an item stands. A status the agent wrote that is none of these counts as pending, as it does in Session.plan."
+    },
+    "PlanSnapshotItem": {
+      "type": "object",
+      "description": "One item of the plan, in the plan's order (the order the agent made them).",
+      "required": [
+        "id",
+        "subject",
+        "status"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/PlanSnapshotItemID"
+        },
+        "subject": {
+          "type": "string",
+          "description": "What the item is (a TodoWrite item's content, a task's subject), at most proto.PlanSnapshotTextMaxRunes runes. Empty when the agent gave none."
+        },
+        "status": {
+          "$ref": "#/$defs/PlanSnapshotItemStatus"
+        },
+        "active_form": {
+          "type": "string",
+          "description": "What the agent says while it works on the item (\"Running the tests\"), at most proto.PlanSnapshotTextMaxRunes runes. Absent when it gave none."
+        }
+      }
+    },
+    "PlanSnapshot": {
+      "type": "object",
+      "description": "The whole plan after the call: every item, and its counts as Session.plan counts them. A call that changed nothing (it failed, was refused, named an unknown task or got no result) carries none.",
+      "required": [
+        "items",
+        "done",
+        "total"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanSnapshotItem"
+          },
+          "description": "The items, at most proto.PlanSnapshotItemsMax (the first ones). Empty when the call left no plan (every task deleted, an empty list)."
+        },
+        "done": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many items are completed."
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many items the plan has, also past the ones items holds."
+        },
+        "current": {
+          "type": "string",
+          "description": "The item in progress on one line (its active form, else its subject), as Session.plan.current. Absent when none is."
+        }
+      }
+    }
+  }
+}

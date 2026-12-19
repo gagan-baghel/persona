@@ -5,8 +5,21 @@ import { api, enc } from "./api";
 import { MANAGER_HEADER } from "./manager-choice";
 import type { CandidateUpdate } from "./model-candidates";
 import type { LocalCLIDefault, OrchestratorConfig } from "./launcher-models";
-import { modelPurpose, modelSummary, providerAgent, providerName, RUNTIMES, runtimeLabel, type ModelBinding, type ModelConfigurationBody, type ModelDraft, type ModelProvider, type ModelPurpose, type ModelPurposeBody, type ResolvedBinding } from "./model-config";
-import { effortTitle, listedModeOption, PERMISSION_MODES, type ModeOption } from "./session-actions";
+import { modelSummary, providerAgent, providerName, RUNTIMES, runtimeLabel, type ModelBinding, type ModelConfigurationBody, type ModelDraft, type ModelProvider, type ModelPurpose, type ModelPurposeBody, type ResolvedBinding } from "./model-config";
+import {
+  MODEL_INHERITANCE_ROOTS,
+  modelPurposeID,
+  type ModelInheritanceCatalog,
+  type ModelInheritanceRoot,
+  type ModelOverrideField,
+  type ModelOverrideResetRequest,
+  type ModelOverrideResetResult,
+  type ModelOverrideRestoreRequest,
+  type ModelOverrideRestoreResult,
+  type ModelOverrideUndoReceipt,
+  type ModelResetResolved,
+} from "./model-inheritance-wire";
+import { effortTitle, listedModeOption, permissionModes, type ModeOption } from "./session-actions";
 import type { Machine } from "./types";
 import { formatOrchestratorSummary, isOrchestratorModelId, normalizeOrchestratorConfig } from "./orchestrator-models";
 
@@ -77,6 +90,16 @@ export function resolvedPurposeRowSummary(
   return summary || modelSummary(p, providers);
 }
 
+/** The origin line under a resolved row, left out when it only repeats the provider the row's summary starts with: the
+ *  plain Claude launcher's own default is named "Claude Code default", which is also its provider's name. */
+export function resolvedOriginLine(p?: ModelPurpose, providers?: ModelProvider[]): string | undefined {
+  const er = p?.effective_resolved;
+  const origin = er?.origin_label?.trim();
+  if (!origin) return undefined;
+  const prov = resolvedProviderDisplay(er, providers) || providerName(p?.effective?.provider, providers);
+  return origin === prov?.trim() ? undefined : origin;
+}
+
 export function resolvedEffortFallback(
   inheritedEffort: string | undefined,
   resolved?: ResolvedBinding,
@@ -90,7 +113,7 @@ export function resolvedEffortFallback(
 export function purposeLaunch(p: ModelPurpose): ModelPurpose["launch"] {
   if (p.kind !== "launcher") return undefined;
   if (p.launch) return p.launch;
-  if (p.id === "inbox.agent" || p.id === "lark.agent") return "headless";
+  if (p.id === "inbox.agent" || p.id === "lark.agent" || p.id === "larkx.guest") return "headless";
   return [p.id, p.parent].some((id) => id === "assistant" || id === "schedule" || id?.startsWith("task.")) ? "headless" : "engine";
 }
 
@@ -121,7 +144,7 @@ export function executionForm(p: ModelPurpose, providers: ModelProvider[] = [], 
   }
   else if (p.kind === "api") backend = { messages: "Messages", responses: "Responses", chat: "Chat" }[provider?.api || "messages"];
   else if (launch === "headless") {
-    backend = agent === "codex" ? "codex app-server"
+    backend = agent === "codex" || agent === "traex" ? `${agent} app-server`
       : agent === "claude" ? (p.effective?.runtime === "agentsdk" ? "Agent SDK" : "claude -p")
       : runtimeLabel("cli", agent);
   } else {
@@ -188,6 +211,7 @@ function ownFields(p: ModelPurpose): boolean {
  *  an extension's purpose (under Extensions). */
 export function setApartFrom(p: ModelPurpose, purposes: ModelPurpose[]): ModelPurpose | undefined {
   if (!ownFields(p) || p.uses?.length || !p.category_id || p.category_id === p.id || !p.parent) return undefined;
+  if (larkAgentOverride(p)) return undefined; // Lark stays beside the AI twin, with its own Conversation-default words.
   const parent = purposes.find((c) => c.id === p.parent && c.category_id === c.id);
   return parent && groupKey(parent) === groupKey(p) ? parent : undefined;
 }
@@ -252,23 +276,370 @@ export function permissionModesForLauncher(chosen: ModelProvider | undefined, ag
   if (chosen?.permission_modes?.length) {
     if (chosen.permission_modes.length < 2) return [];
     return agent === "agy"
-      ? PERMISSION_MODES.filter((m) => chosen.permission_modes!.includes(m.id))
+      ? permissionModes().filter((m) => chosen.permission_modes!.includes(m.id))
       : chosen.permission_modes.map(listedModeOption);
   }
   if (NO_PERMISSION_MODE_AGENTS.has(agent)) return [];
-  return PERMISSION_MODES;
+  return permissionModes();
 }
 
 /** Permission options for launcher-backed purposes. Inbox TRAE uses the app-server policies. */
 export function permissionModesForProvider(p: ModelPurpose, chosen: ModelProvider | undefined, agent: string): ModeOption[] {
   if (p.kind !== "launcher" || !supportsField(p, "permission_mode")) return [];
   if (p.id === "inbox.agent" && agent === "traex") {
-    return PERMISSION_MODES.filter((mode) => mode.id !== "plan");
+    return permissionModes().filter((mode) => mode.id !== "plan");
+  }
+  if (agent === "traex" && p.launch === "headless") {
+    if (["assistant", "assistant.main", SUPERVISE_PURPOSE, "schedule"].includes(p.id) || p.id.startsWith("task.")) return permissionModes();
   }
   return permissionModesForLauncher(chosen, agent);
 }
 
 export const modelConfiguration = (manager?: string) => api<ModelConfigurationBody>("/model-config", { headers: manager ? { [MANAGER_HEADER]: manager } : undefined });
+
+export const modelInheritanceConfiguration = (manager?: string) =>
+  api<ModelConfigurationBody>("/model-config?view=inheritance", { headers: manager ? { [MANAGER_HEADER]: manager } : undefined });
+
+export function resetModelOverrides(request: ModelOverrideResetRequest, manager?: string): Promise<ModelOverrideResetResult> {
+  return api<ModelOverrideResetResult>("/model-config/overrides/reset", {
+    method: "POST",
+    json: request,
+    headers: manager ? { [MANAGER_HEADER]: manager } : undefined,
+  });
+}
+
+export function restoreModelOverrides(undo_receipt: ModelOverrideUndoReceipt, manager?: string): Promise<ModelOverrideRestoreResult> {
+  const payload: ModelOverrideRestoreRequest = { undo_receipt };
+  return api<ModelOverrideRestoreResult>("/model-config/overrides/restore", {
+    method: "POST",
+    json: payload,
+    headers: manager ? { [MANAGER_HEADER]: manager } : undefined,
+  });
+}
+
+export function hasInheritanceLayout(
+  catalog: ModelConfigurationBody | null | undefined,
+): catalog is ModelConfigurationBody & Required<Pick<ModelInheritanceCatalog, "layout_version" | "overrides_revision" | "counts">> {
+  return catalog?.layout_version === 1
+    && typeof catalog.overrides_revision === "string"
+    && catalog.counts !== undefined;
+}
+
+export function canWriteInheritanceOverrides(catalog: ModelConfigurationBody | null | undefined): boolean {
+  return hasInheritanceLayout(catalog) && catalog.override_writes === true;
+}
+
+export const INHERITANCE_ROOT_ORDER: readonly ModelInheritanceRoot[] = MODEL_INHERITANCE_ROOTS;
+
+export function isInheritanceRootId(id: string): id is ModelInheritanceRoot {
+  return id === "assistant" || id === "agent.new" || id === "kb";
+}
+
+export function inheritanceRootName(rootId: ModelInheritanceRoot): string {
+  if (rootId === "assistant") return t("settings-modelconfiguration.root_assistant_name");
+  if (rootId === "agent.new") return t("settings-modelconfiguration.root_agent_new_name");
+  return t("settings-modelconfiguration.root_kb_name");
+}
+
+export function inheritancePurposeName(id: string, purposes: ModelPurpose[] = []): string {
+  if (isInheritanceRootId(id)) return inheritanceRootName(id);
+  return purposes.find((p) => p.id === id)?.name || id;
+}
+
+export function inheritanceParentId(p: ModelPurpose): string | undefined {
+  return p.inheritance?.parent_id ?? p.parent;
+}
+
+export function inheritanceParentName(p: ModelPurpose, purposes: ModelPurpose[] = []): string | undefined {
+  const parentId = inheritanceParentId(p);
+  return parentId ? inheritancePurposeName(parentId, purposes) : undefined;
+}
+
+export function formatResetResolved(
+  resolved: ModelResetResolved | undefined,
+  providers: ModelProvider[] = [],
+  effortLabel: (effort: string) => string = effortTitle,
+): string {
+  if (!resolved) return "";
+  const prov = resolved.provider_name || (resolved.provider ? providerName(resolved.provider, providers) ?? resolved.provider : "");
+  const model = resolvedModelDisplay(resolved);
+  const orch = formatOrchestratorSummary(resolved.orchestrator, [], {
+    planner: t("settings-modelconfiguration.orchestrator_planner_short"),
+    executor: t("settings-modelconfiguration.orchestrator_executor_short"),
+  });
+  const effort = !isOrchestratorModelId(resolved.model) && resolved.effort?.trim()
+    ? effortLabel(resolved.effort.trim())
+    : "";
+  return [prov, model, orch, effort].filter(Boolean).join(" · ");
+}
+
+export interface PrimaryInheritanceStatus {
+  text: string;
+  tone: "accent" | "neutral" | "muted";
+}
+
+function overrideFieldLabel(field: ModelOverrideField): string {
+  if (field === "provider") return t("settings-modelconfiguration.override_field_provider");
+  if (field === "model") return t("settings-modelconfiguration.override_field_model");
+  if (field === "effort") return t("settings-modelconfiguration.override_field_effort");
+  return t("settings-modelconfiguration.override_field_orchestrator");
+}
+
+export function formatOverriddenFieldsStatus(fields: readonly ModelOverrideField[]): string {
+  const unique = [...new Set(fields)];
+  if (unique.length === 0) return t("settings-modelconfiguration.separately_configured");
+  const labels = unique.map(overrideFieldLabel);
+  if (labels.length === 1) return t("settings-modelconfiguration.state_overridden_single", { field: labels[0] });
+  if (labels.length === 2) return t("settings-modelconfiguration.state_overridden_pair", { first: labels[0], second: labels[1] });
+  return t("settings-modelconfiguration.state_overridden_list", {
+    fields: labels.join(t("settings-modelconfiguration.override_field_sep")),
+  });
+}
+
+export function primaryInheritanceStatus(p: ModelPurpose, purposes: ModelPurpose[] = []): PrimaryInheritanceStatus {
+  const inh = p.inheritance;
+  if (!inh) {
+    return overridden(p.override)
+      ? { text: t("settings-modelconfiguration.separately_configured"), tone: "accent" }
+      : { text: t("settings-modelconfiguration.state_default"), tone: "neutral" };
+  }
+  if (inh.model_state === "disabled") {
+    return { text: t("settings-modelconfiguration.state_disabled"), tone: "muted" };
+  }
+  if (inh.model_state === "overridden" || inh.overridden_fields.length > 0) {
+    return { text: formatOverriddenFieldsStatus(inh.overridden_fields), tone: "accent" };
+  }
+  if (inh.model_state === "inherited") {
+    const parentName = inheritanceParentName(p, purposes) ?? "";
+    return { text: t("settings-modelconfiguration.follows", { name: parentName }), tone: "neutral" };
+  }
+  if (p.kind === "plugin") {
+    return { text: t("settings-modelconfiguration.state_plugin_default"), tone: "neutral" };
+  }
+  return { text: t("settings-modelconfiguration.state_default"), tone: "neutral" };
+}
+
+export interface ResetImpactItem {
+  id: string;
+  name: string;
+  reason: string;
+  compatible: boolean | null;
+}
+
+export interface ResetImpactNote {
+  id: string;
+  name: string;
+  reason: string;
+}
+
+export interface ResetImpactSummary {
+  total: number;
+  restorable: number;
+  kept: number;
+  keptItems: ResetImpactItem[];
+  notes: ResetImpactNote[];
+}
+
+export function summarizeResetImpact(purposes: ModelPurpose[]): ResetImpactSummary {
+  let total = 0;
+  let restorable = 0;
+  let kept = 0;
+  const keptItems: ResetImpactItem[] = [];
+  const notes: ResetImpactNote[] = [];
+  for (const p of purposes) {
+    const inh = p.inheritance;
+    if (!inh || inh.overridden_fields.length === 0) continue;
+    total++;
+    const reset = inh.reset;
+    if (reset?.compatible === true) {
+      restorable++;
+      if (reset.reason?.trim()) {
+        notes.push({ id: p.id, name: p.name, reason: reset.reason.trim() });
+      }
+    } else {
+      kept++;
+      keptItems.push({
+        id: p.id,
+        name: p.name,
+        reason: reset?.reason?.trim() || t("settings-modelconfiguration.reset_kept_generic"),
+        compatible: reset?.compatible ?? null,
+      });
+    }
+  }
+  return { total, restorable, kept, keptItems, notes };
+}
+
+const ASSISTANT_CHILD_ORDER = ["assistant.main", "assistant.supervise", "meeting.room", "lark.agent", "larkx.guest", "owner_words.progress"];
+const AGENT_CHILD_ORDER = ["inbox.agent"];
+const KB_DIRECT_CHILD_ORDER = ["meeting.minutes", "inbox.triage"];
+const TRIAGE_CHILD_ORDER = ["agent.delegate", "translate", "owner_words.triage"];
+
+function sortChildrenForRoot(rootId: ModelInheritanceRoot, children: ModelPurpose[]): ModelPurpose[] {
+  const index = new Map(children.map((p, i) => [p.id, i]));
+  const orig = (p: ModelPurpose) => index.get(p.id) ?? 0;
+  if (rootId === "assistant") {
+    const rank = (p: ModelPurpose) => {
+      const fixed = ASSISTANT_CHILD_ORDER.indexOf(p.id);
+      if (fixed >= 0) return fixed;
+      if (p.id.startsWith("task.")) return 1000;
+      return 500;
+    };
+    return [...children].sort((a, b) => rank(a) - rank(b) || orig(a) - orig(b));
+  }
+  if (rootId === "agent.new") {
+    const rank = (p: ModelPurpose) => {
+      const fixed = AGENT_CHILD_ORDER.indexOf(p.id);
+      return fixed >= 0 ? fixed : 500;
+    };
+    return [...children].sort((a, b) => rank(a) - rank(b) || orig(a) - orig(b));
+  }
+  // kb: direct children (meeting.minutes, inbox.triage), then inbox.triage's nested children immediately under inbox.triage, then extensions and others
+  const directRank = (p: ModelPurpose) => {
+    const fixed = KB_DIRECT_CHILD_ORDER.indexOf(p.id);
+    if (fixed >= 0) return fixed;
+    if (p.id.startsWith("extension.")) return 800;
+    return 500;
+  };
+  const triageChildren = children
+    .filter((p) => p.inheritance?.parent_id === "inbox.triage")
+    .sort((a, b) => {
+      const ra = TRIAGE_CHILD_ORDER.indexOf(a.id);
+      const rb = TRIAGE_CHILD_ORDER.indexOf(b.id);
+      return (ra >= 0 ? ra : 500) - (rb >= 0 ? rb : 500) || orig(a) - orig(b);
+    });
+  const triageSet = new Set(triageChildren.map((p) => p.id));
+  const topLevel = children
+    .filter((p) => !triageSet.has(p.id))
+    .sort((a, b) => directRank(a) - directRank(b) || orig(a) - orig(b));
+  const ordered: ModelPurpose[] = [];
+  let insertedTriageChildren = false;
+  for (const p of topLevel) {
+    ordered.push(p);
+    if (p.id === "inbox.triage") {
+      ordered.push(...triageChildren);
+      insertedTriageChildren = true;
+    }
+  }
+  if (!insertedTriageChildren) ordered.push(...triageChildren);
+  return ordered;
+}
+
+export interface InheritanceRootGroup {
+  rootId: ModelInheritanceRoot;
+  title: string;
+  rootPurpose?: ModelPurpose;
+  children: ModelPurpose[];
+  allChildren: ModelPurpose[];
+  readOnlyUses: ModelPurpose[];
+  allReadOnlyUses: ModelPurpose[];
+  overrideCount: number;
+  impact: ResetImpactSummary;
+}
+
+export interface InheritanceViewModel {
+  roots: InheritanceRootGroup[];
+  allImpact: ResetImpactSummary;
+  totalOverrides: number;
+  plugins: ModelPurpose[];
+  allPlugins: ModelPurpose[];
+  pluginOverrides: number;
+  pluginImpact: ResetImpactSummary;
+  independent: ModelPurpose[];
+  allIndependent: ModelPurpose[];
+  hasMatches: boolean;
+}
+
+function purposeMatchesQuery(
+  p: ModelPurpose,
+  q: string,
+  purposes: ModelPurpose[],
+  providers: ModelProvider[],
+  extraText = "",
+): boolean {
+  if (!q) return true;
+  const haystacks = [
+    p.name,
+    p.id,
+    p.description ?? "",
+    extraText,
+    resolvedPurposeRowSummary(p, providers, effortTitle),
+    primaryInheritanceStatus(p, purposes).text,
+    p.inheritance?.reset?.reason ?? "",
+  ];
+  return haystacks.some((s) => s.toLocaleLowerCase().includes(q));
+}
+
+export function buildInheritanceView(
+  catalog: ModelConfigurationBody & Required<Pick<ModelInheritanceCatalog, "layout_version" | "overrides_revision" | "counts">>,
+  query: string,
+): InheritanceViewModel {
+  const q = query.trim().toLocaleLowerCase();
+  const { purposes, providers, counts } = catalog;
+  const byId = new Map(purposes.map((p) => [p.id, p]));
+
+  const roots: InheritanceRootGroup[] = INHERITANCE_ROOT_ORDER.map((rootId) => {
+    const title = inheritanceRootName(rootId);
+    const rootPurpose = byId.get(rootId);
+    const allChildren = sortChildrenForRoot(
+      rootId,
+      purposes.filter((p) => p.inheritance?.kind === "child" && p.inheritance.root_id === rootId),
+    );
+    const allReadOnlyUses = purposes.filter(
+      (p) => p.inheritance?.kind === "read_only" && p.inheritance.root_id === rootId,
+    );
+    const children = q ? allChildren.filter((p) => purposeMatchesQuery(p, q, purposes, providers, title)) : allChildren;
+    const readOnlyUses = q ? allReadOnlyUses.filter((p) => purposeMatchesQuery(p, q, purposes, providers, title)) : allReadOnlyUses;
+    const overrideCount = counts.by_root[rootId] ?? 0;
+    const impact = summarizeResetImpact(allChildren);
+    return {
+      rootId,
+      title,
+      rootPurpose,
+      children,
+      allChildren,
+      readOnlyUses,
+      allReadOnlyUses,
+      overrideCount,
+      impact,
+    };
+  });
+
+  const allChildrenAcrossRoots = roots.flatMap((g) => g.allChildren);
+  const allImpact = summarizeResetImpact(allChildrenAcrossRoots);
+  const allPlugins = purposes.filter((p) => p.kind === "plugin");
+  const pluginsTitle = t("settings-modelconfiguration.plugins_section_title");
+  const plugins = q ? allPlugins.filter((p) => purposeMatchesQuery(p, q, purposes, providers, pluginsTitle)) : allPlugins;
+  const pluginImpact = summarizeResetImpact(allPlugins);
+
+  const allIndependent = purposes.filter((p) => p.inheritance?.kind === "independent" && p.kind !== "plugin");
+  const independentTitle = t("settings-modelconfiguration.independent_review_title");
+  const independent = q ? allIndependent.filter((p) => purposeMatchesQuery(p, q, purposes, providers, independentTitle)) : allIndependent;
+
+  const hasMatches = roots.some((g) => g.children.length > 0 || g.readOnlyUses.length > 0)
+    || plugins.length > 0
+    || independent.length > 0;
+
+  return {
+    roots,
+    allImpact,
+    totalOverrides: counts.total,
+    plugins,
+    allPlugins,
+    pluginOverrides: counts.plugins,
+    pluginImpact,
+    independent,
+    allIndependent,
+    hasMatches,
+  };
+}
+
+export function purposeResetScope(id: string) {
+  return { kind: "purpose" as const, id: modelPurposeID(id) };
+}
+
+export function rootResetScope(rootId: ModelInheritanceRoot) {
+  return { kind: "root" as const, id: modelPurposeID(rootId) };
+}
 export function draftFor(p: ModelPurpose): ModelDraft {
   const runtime = runtimeChoices(p).length ? p.override?.runtime || p.effective?.runtime || "cli" : "";
   const draft: ModelDraft = {
@@ -297,7 +668,12 @@ export function supportsField(p: ModelPurpose, field: Exclude<keyof ModelDraft, 
 /** A use of Agents the hub lets the user set apart (Lark /agent, the AI twin): it says so with fields of its own, and
  * follows Agents while they are empty. Other uses of a category have no fields and stay read-only. */
 export function agentsOverride(p: ModelPurpose): boolean {
-  return p.parent === "agent.new" && ownFields(p);
+  return p.id !== "lark.agent" && p.parent === "agent.new" && ownFields(p);
+}
+
+/** Lark /agent keeps its own record and editor, but follows Conversation defaults (#25834). */
+export function larkAgentOverride(p: ModelPurpose): boolean {
+  return p.id === "lark.agent" && ownFields(p);
 }
 
 /** The binding says something of its own: the row says **Separately configured**. */
@@ -312,6 +688,12 @@ export function overridden(b: ModelBinding): boolean {
  *  that category. */
 export function ownRecord(p: ModelPurpose): boolean {
   return ownFields(p) && !!p.category_id && p.category_id !== p.id;
+}
+
+/** The category a writable use inherits, including Lark /agent's Conversation defaults. */
+export function inheritanceCategory(p: ModelPurpose, purposes: ModelPurpose[]): ModelPurpose | undefined {
+  if (agentsOverride(p)) return undefined;
+  return parentCategory(p, purposes);
 }
 
 /** The category such a use follows (`ownRecord`), as the catalog has it: its `parent` when that is a category there.
@@ -400,11 +782,27 @@ export function providersFor(p: ModelPurpose, providers: ModelProvider[]): Model
 }
 
 export function hasChildOverride(p: ModelPurpose): boolean {
+  if (p.inheritance) {
+    return p.inheritance.kind === "child" && p.inheritance.overridden_fields.length > 0;
+  }
   return Boolean(p.parent) && (!Array.isArray(p.fields) || p.fields.length > 0) && overridden(p.override ?? {});
 }
 
 export function pinnedChildOverrides(purposes: ModelPurpose[]): ModelPurpose[] {
   return purposes.filter(hasChildOverride);
+}
+
+/** Overridden child purposes that are NOT written by the target profile (so they stay unchanged on switch).
+ *  An empty `{}` entry in `targetPurposes` still writes/resets that slot, so `hasOwnProperty` excludes it. */
+export function unchangedPinnedOverrides(
+  purposes: ModelPurpose[],
+  targetPurposes?: Record<string, ModelBinding>,
+): ModelPurpose[] {
+  return purposes.filter((p) => {
+    if (!hasChildOverride(p)) return false;
+    if (targetPurposes && Object.prototype.hasOwnProperty.call(targetPurposes, p.id)) return false;
+    return true;
+  });
 }
 
 export interface EffectiveOverviewEntry {
@@ -434,7 +832,7 @@ export function effectiveOverviewItems(
     slot,
     purpose,
     resolvedText: purpose ? resolvedPurposeRowSummary(purpose, providers, effortLabel) : "",
-    originLabel: purpose?.effective_resolved?.origin_label || undefined,
+    originLabel: resolvedOriginLine(purpose, providers),
     pinned: purpose ? hasChildOverride(purpose) : false,
   });
 
@@ -480,22 +878,4 @@ export function clearPurposeOverride(p: ModelPurpose, manager?: string): Promise
     resetPatch(p, p.override?.runtime || p.effective?.runtime || "", p.override?.config_dir || p.effective?.config_dir),
     manager,
   );
-}
-
-export async function restorePurposeOverride(
-  p: ModelPurpose,
-  previousOverride: ModelBinding,
-  manager?: string,
-): Promise<ModelPurposeBody> {
-  const latest = await modelPurpose(p.id, manager);
-  const current = latest.purpose;
-  const draft: ModelDraft = {
-    provider: previousOverride.provider ?? "",
-    model: previousOverride.model ?? "",
-    effort: isOrchestratorModelId(previousOverride.model) ? "" : (previousOverride.effort ?? ""),
-    orchestrator: normalizeOrchestratorConfig(previousOverride.orchestrator),
-    runtime: current.override?.runtime || current.effective?.runtime || "",
-    config_dir: current.override?.config_dir || current.effective?.config_dir,
-  };
-  return saveModelPurpose(current, modelPatch(current, draft), manager);
 }

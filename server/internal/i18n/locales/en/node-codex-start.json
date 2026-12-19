@@ -1,4 +1,5 @@
 {
+  "readonly_remote": "Windows read-only task tools require a local Codex launcher. Remove --remote and start a new session.",
   "cleanup_failed": "Could not stop the abandoned Codex start in pane {pane}. No new tab will be opened until it can be closed: {reason}",
   "command_line_too_long": "The Codex message and launcher arguments need {units} UTF-16 units; Windows allows {limit}. Nothing was sent. Shorten the first message.",
   "no_box": "Codex opened in a new tab on the computer, but its input box didn’t appear within {seconds} seconds.",

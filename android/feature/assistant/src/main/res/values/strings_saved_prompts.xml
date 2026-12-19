@@ -11,7 +11,7 @@
     <string name="assistant_saved_prompts_empty">No Saved Prompts</string>
     <string name="assistant_saved_prompts_use">Type / in a chat to put a saved prompt in the message box. The list is shared across your devices.</string>
     <string name="assistant_saved_prompts_unavailable">Saved Prompts Unavailable</string>
-    <string name="assistant_saved_prompts_unavailable_detail">Update the hub to use saved prompts with this assistant.</string>
+    <string name="assistant_saved_prompts_unavailable_detail">Update the Persona server to use saved prompts with this assistant.</string>
     <string name="assistant_saved_prompts_load_failed">Couldn\'t load saved prompts</string>
     <string name="assistant_saved_prompts_write_failed">Couldn\'t change saved prompts. %1$s</string>
     <string name="assistant_saved_prompts_save_failed">Couldn\'t save the prompt. %1$s</string>

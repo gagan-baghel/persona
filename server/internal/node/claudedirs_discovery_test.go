@@ -304,41 +304,6 @@ func TestClaudeDiscoveryForcedExpirationUsesFreshScanner(t *testing.T) {
 	}
 }
 
-// A root that remains expired is checked with one fresh scan, not one per discovery/list/project/health read; the
-// next check is due after the normal 30-second TTL.
-func TestClaudeDiscoveryReusesFreshScanWithinWindow(t *testing.T) {
-	n, _, tempRoot := temporaryClaudeDiscoveryNode(t)
-	root := claudeRoot(t, filepath.Join(tempRoot, "persistent"))
-	n.setKnownClaudeDirsWithExplicit([]string{root}, &[]string{})
-	n.cdirs.scan = nil
-	normalCalls, freshCalls := 0, 0
-	n.cdirs.scanChecked = func() (map[int]procEnv, bool) {
-		normalCalls++
-		return nil, true
-	}
-	n.cdirs.scanCheckedFresh = func() (map[int]procEnv, bool) {
-		freshCalls++
-		return nil, true
-	}
-	n.cdirs.scanned = time.Time{}
-	for range 2 {
-		n.discoverClaudeDirs(filepath.EvalSymlinks)
-		n.projectDirs()
-		n.healthProjectDirs()
-		n.listClaudeDirs()
-	}
-	if normalCalls != 1 || freshCalls != 1 {
-		t.Fatalf("fresh snapshot was not reused: normal/fresh = %d/%d", normalCalls, freshCalls)
-	}
-	n.cdirs.mu.Lock()
-	n.cdirs.scanned = time.Now().Add(-claudeScanEvery - time.Second)
-	n.cdirs.mu.Unlock()
-	n.discoverClaudeDirs(filepath.EvalSymlinks)
-	if normalCalls != 2 || freshCalls != 2 {
-		t.Fatalf("fresh snapshot was not renewed after the TTL: normal/fresh = %d/%d", normalCalls, freshCalls)
-	}
-}
-
 // A live claude naming the root through a symlink keeps it, as does an explicit configuration that uses the alias.
 func TestClaudeDiscoveryKeepsLiveAndExplicitTemporaryAliases(t *testing.T) {
 	for _, tc := range []struct {

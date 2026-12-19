@@ -69,8 +69,8 @@ func TestIdleCompactionRelayWaitIsBoundedAndRetryable(t *testing.T) {
 	t.Logf("bounded RPC refusal after compact marker: %s", time.Since(started))
 	unlocked := make(chan struct{})
 	go func() {
-		typing := n.typing.lock(p.id)
-		life := n.assistantLife.lock(p.id)
+		typing := n.execution().Writes().Take(p.id)
+		life := n.assistantExec().Life().Take(p.id)
 		life()
 		typing()
 		close(unlocked)
@@ -92,8 +92,8 @@ func TestIdleCompactionRelayWaitIsBoundedAndRetryable(t *testing.T) {
 		At: time.Now(), Policy: &idleCompactPolicy, Source: &proto.MessageSource{Kind: proto.SourceSupervision},
 	}))
 	stop()
-	typing := n.typing.lock(p.id)
-	life := n.assistantLife.lock(p.id)
+	typing := n.execution().Writes().Take(p.id)
+	life := n.assistantExec().Life().Take(p.id)
 	err := n.idleCompactBeforeInput(retryCtx, p)
 	life()
 	typing()

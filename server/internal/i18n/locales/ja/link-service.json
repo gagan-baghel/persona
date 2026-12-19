@@ -1,6 +1,6 @@
 {
   "systemd_user_unavailable": "systemd ユーザーインスタンスに接続できません",
-  "node_install_failed": "常駐 node をインストールできませんでした：{error}",
+  "node_install_failed": "Persona のバックグラウンドサービスをインストールできませんでした：{error}",
   "binary_install_failed": "{path} を配置できません：{error}",
   "binary_installed": "{path} をインストールしました。",
   "bootstrap_failed": "launchctl bootstrap に失敗しました：{detail}",

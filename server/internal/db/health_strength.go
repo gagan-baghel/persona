@@ -25,12 +25,12 @@ var (
 	ErrHealthStrengthDraftSettled = assistantwire.ErrHealthStrengthDraftSettled
 )
 
-const strengthExerciseColumns = `id::text, name, aliases, primary_muscles, secondary_muscles, equipment, weight_rule, setting, created_at, updated_at, deleted_at`
+const strengthExerciseColumns = `id::text, name, aliases, primary_muscles, secondary_muscles, equipment, weight_rule, setting, COALESCE(catalog_key, ''), created_at, updated_at, deleted_at`
 const strengthSetColumns = `id::text, exercise_id::text, weight::double precision, reps, warmup, at, workout_id::text, draft_id::text, seq, created_at, deleted_at`
 const strengthDraftColumns = `id::text, kind, status, revision, body, plan_day, conversation, machine_id, card_id, card_version, created_at, updated_at, settled_at`
 
 func scanStrengthExercise(row pgx.Row) (v StrengthExercise, err error) {
-	err = row.Scan(&v.ID, &v.Name, &v.Aliases, &v.Primary, &v.Secondary, &v.Equipment, &v.WeightRule, &v.Setting, &v.CreatedAt, &v.UpdatedAt, &v.DeletedAt)
+	err = row.Scan(&v.ID, &v.Name, &v.Aliases, &v.Primary, &v.Secondary, &v.Equipment, &v.WeightRule, &v.Setting, &v.CatalogKey, &v.CreatedAt, &v.UpdatedAt, &v.DeletedAt)
 	return
 }
 func scanStrengthSet(row pgx.Row) (v StrengthSet, err error) {
@@ -88,6 +88,15 @@ func (d *DB) HealthStrengthExerciseSave(ctx context.Context, v StrengthExercise)
 	}
 	return saved, err == nil, err
 }
+
+// HealthStrengthExerciseLink changes only the reference on an active exercise. A normal save
+// cannot overwrite this column, and an editor opened on another device must still see the same link.
+func (d *DB) HealthStrengthExerciseLink(ctx context.Context, id, expected, key string) (bool, error) {
+	tag, err := d.pool.Exec(ctx, `UPDATE health_strength_exercises SET catalog_key=NULLIF($3,''),updated_at=now()
+ WHERE id=$1 AND deleted_at IS NULL AND catalog_key IS NOT DISTINCT FROM NULLIF($2,'')`, id, expected, key)
+	return tag.RowsAffected() != 0, err
+}
+
 func (d *DB) HealthStrengthExerciseDelete(ctx context.Context, id string) (changed bool, err error) {
 	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		if err := strengthLock(ctx, tx); err != nil {

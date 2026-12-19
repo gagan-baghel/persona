@@ -14,12 +14,17 @@ type VoiceLine struct {
 
 // VoiceInstructions is what the built-in voice plugin's realtime model is told about itself (voice/instructions).
 type VoiceInstructions struct {
-	Lang  string
-	Owner string // "" is the word for "user" in Lang
-	Notes string
+	Lang      string
+	Owner     string // "" is the word for "user" in Lang
+	Assistant string // what the owner calls the assistant (the style resolve answer's assistant_name); "" is Persona
+	Notes     string
+	// ToneCard is the voice surface's tone card block (RenderToneCard, the style resolve answer's block), told before the
+	// owner's notes, which keep the last word; "" adds nothing (docs/assistant/tone-cards.md).
+	ToneCard string
 	// Tools is which of the plugin's function tools (mcp/voice) the session declares: "all"; "ask_persona" (only that
 	// one: another extension calling, docs/assistant/voice.md "Permissions"); "bound" (a call bound to a conversation, protocol 2:
-	// search_knowledge, list_agents and delegate_task, which hands work to it); "" none, the model delegates.
+	// the quick read-only tools, the bound conversation's controls and delegate_task, which hands work to it); "" none,
+	// the model delegates.
 	Tools string
 	// History: what was said before the connection dropped (a reconnected session, a call picked up again), oldest
 	// first.
@@ -36,7 +41,57 @@ type VoiceInstructions struct {
 	// TTS: external streaming TTS speaks this call's text output (#17843); includes voice/tts_after_ack so the
 	// model stays quiet after a brief barge-in acknowledgement instead of adding an unprompted follow-up line.
 	TTS bool
+	// Avatar: the user's screen shows the call's avatar (docs/assistant/voice.md 5.13 "What the model is told"), an
+	// animated face made from a portrait that speaks with this voice; adds voice/avatar after the identity line. false:
+	// the instructions are byte for byte those of a call without the avatar.
+	Avatar bool
+	// Looks: the session declares change_look (the avatar's service has looks to switch between, 5.13 "Controls"):
+	// voice/avatar adds that the look can change when the user asks. Only with Avatar.
+	Looks bool
+	// Expressions: the session declares avatar_expression (the avatar's service shows expressions, 5.13 "Controls"):
+	// voice/avatar says an expression or a gesture the user asks for is that tool's, instead of that the expression
+	// cannot change. Only with Avatar.
+	Expressions bool
+	// Tags are the expression names the avatar's service declared, on a session whose text output streaming TTS speaks
+	// (5.13 "Controls"): voice/avatar_tags tells the model to open a reply that shows one with its name as a tag
+	// ("[smile] …"), which the call cuts from the reply's words, and voice/avatar no longer says the expression cannot
+	// change. Only with Avatar; none adds nothing.
+	Tags []string
+	// OutboundCall carries the context packet when this realtime voice session was opened from an answered
+	// outbound call (mode: "call"); nil for ordinary calls, keeping existing prompt bytes unchanged.
+	OutboundCall *VoiceOutboundCall
 }
+
+// VoiceOutboundCall is the context packet injected into voice/instructions for mode "call".
+type VoiceOutboundCall struct {
+	Lang        string
+	Ref         string
+	Purpose     string
+	Title       string
+	OpeningLine string
+	Reason      string
+	Body        string
+	Severity    string
+}
+
+// VoiceCallOpening renders the immediate opening cue when an outbound call connects (voice/call_opening).
+type VoiceCallOpening struct {
+	Lang        string
+	OpeningLine string
+}
+
+// RenderVoiceCallOpening renders voice/call_opening in English with explicit output language guidance.
+func RenderVoiceCallOpening(d VoiceCallOpening) string { return render("voice/call_opening", d) }
+
+// VoiceCallApproval renders medium-risk verbatim target read-back or high-risk on-screen refusal (voice/call_approval).
+type VoiceCallApproval struct {
+	Lang   string
+	Action string // readback | on_screen
+	Target string
+}
+
+// RenderVoiceCallApproval renders voice/call_approval in English with explicit output language guidance.
+func RenderVoiceCallApproval(d VoiceCallApproval) string { return render("voice/call_approval", d) }
 
 // VoiceTarget is the conversation a call is bound to, as its session starts (voice/target, docs/assistant/voice.md "Context for the
 // fast layer"). Title, Goal, Work, the recent turns, the cards' questions and the agents' titles are other people's words:
@@ -53,7 +108,18 @@ type VoiceTarget struct {
 	Recent          []VoiceLine
 	Cards           []VoiceCard
 	Agents          []VoiceAgent // the agents on the user's computers (only when bound to the main conversation)
+	// MainRecent is the Persona main conversation's last lines when the call is bound to another conversation (an
+	// agent, another Persona conversation): what the user was just talking about with Persona (#33179).
+	MainRecent []VoiceLine
+	// Todos are the user's open to-dos, newest first, and Topics the knowledge base's topics, each a short title: a
+	// few of each, so the model can answer "what is on my list" without a tool call (#33179).
+	Todos  []VoiceTodo
+	Topics []string
 }
+
+// VoiceTodo is one of the user's to-dos as the voice model is told it: its title, whether it waits on the user
+// (State: "waiting" or ""), and when it is due, in the user's words for the time ("" none).
+type VoiceTodo struct{ Title, State, Due string }
 
 // VoiceCard is a card waiting on the user in the bound conversation, by its kind: question (Text: its first
 // question; none in voice/needs_you), plan, permission (Tool: command, edit, web, mcp, other), screen, elicitation.
@@ -63,6 +129,18 @@ type VoiceCard struct {
 
 func RenderVoiceInstructions(d VoiceInstructions) string { return render("voice/instructions", d) }
 
+// VoiceMeetingArtifact is a shared document, link, file, or image captured in the meeting, summarized for the
+// realtime voice layer inside <agent_output> so it knows what is currently on screen or shared in chat.
+type VoiceMeetingArtifact struct {
+	N       int    `json:"n,omitempty"`
+	Kind    string `json:"kind,omitempty"`   // doc | link | image | file
+	Source  string `json:"source,omitempty"` // magic_share | chat
+	Title   string `json:"title,omitempty"`
+	Sharer  string `json:"sharer,omitempty"`
+	Active  bool   `json:"active,omitempty"`
+	Snippet string `json:"snippet,omitempty"`
+}
+
 // VoiceMeeting is what the realtime model of a meeting call is told (voice/meeting, #3862 phase 4,
 // docs/assistant/meeting-minutes.md "Phase 4: realtime voice in the meeting"): it speaks in front of the room and hands every
 // question to the meeting's room conversation. Others hear it, so it takes only the owner's name and the language:
@@ -71,12 +149,19 @@ func RenderVoiceInstructions(d VoiceInstructions) string { return render("voice/
 type VoiceMeeting struct {
 	Lang  string
 	Owner string // "" is the word for "user" in Lang
+	// Assistant is what the owner calls the assistant, also the name the room calls it by; "" is Persona.
+	Assistant string
+	// WakeNames are names people in the meeting may use to address Persona (e.g. the bot's display name on the
+	// meeting platform alongside Persona / the configured assistant name). Empty falls back to Assistant.
+	WakeNames []string
 	// Tool: the session declares delegate_task, its only tool; false: the model delegates (a dialect without tools).
 	Tool bool
 	// Title is the room conversation's title; Recent its last questions and answers, oldest first (user: the owner's
 	// question, assistant: the room's answer). Both inside <agent_output>.
 	Title  string
 	Recent []VoiceLine
+	// Artifacts are shared documents, links, and media captured in the meeting so far (inside <agent_output>).
+	Artifacts []VoiceMeetingArtifact
 	// History: what this call said before its upstream dropped, or before the app picked the call up again (its own
 	// captions), oldest first.
 	History []VoiceLine
@@ -84,9 +169,22 @@ type VoiceMeeting struct {
 	Waiting []string
 	// TTS: external streaming TTS speaks this meeting call's text output (#17843, voice/tts_after_ack).
 	TTS bool
+	// Continuous: always-listening full-duplex online meeting call (no push-to-talk; model uses remain_silent when not addressed).
+	Continuous bool
 }
 
 func RenderVoiceMeeting(d VoiceMeeting) string { return render("voice/meeting", d) }
+
+// VoiceMeetingContext is a silent live update telling the realtime voice model what documents or links are now
+// shared in the meeting (voice/meeting_context), boxed inside <agent_output>.
+type VoiceMeetingContext struct {
+	Lang      string
+	Artifacts []VoiceMeetingArtifact
+}
+
+func RenderVoiceMeetingContext(d VoiceMeetingContext) string {
+	return render("voice/meeting_context", d)
+}
 
 // VoiceReport is what the voice model is told when a turn handed to the main conversation is over, or stops to wait for
 // the user (voice/report). Its first sentence and the <agent_output> block around the answer are the wording measured
@@ -161,14 +259,20 @@ func RenderVoiceNudge(d VoiceNudge) string { return render("voice/nudge", d) }
 // POST /speak: the iPhone's spoken meeting answers outside a call, #5004). Others hear it, so it takes only the owner's
 // name, never their notes.
 type VoiceReadAloud struct {
-	Lang  string
-	Owner string // "" is the word for "user" in Lang
+	Lang      string
+	Owner     string // "" is the word for "user" in Lang
+	Assistant string // what the owner calls the assistant; "" is Persona
 	// TextLang is the language the texts are usually in (BCP 47, the hub's word for the answer's), "" when not known:
 	// the text's own language still wins.
 	TextLang string
 }
 
 func RenderVoiceReadAloud(d VoiceReadAloud) string { return render("voice/read_aloud", d) }
+
+// RenderVoiceListen is the instructions of a hybrid-listening call's listen-only session (voice/listen, #33626): it hears
+// only the user, never speaks or writes, and shows a listening reaction with the avatar_motion tool. The same in every
+// language, as it never speaks.
+func RenderVoiceListen() string { return render("voice/listen", nil) }
 
 // VoiceRefused is what the voice model is told when what it handed over was not sent (voice/refused).
 type VoiceRefused struct {
@@ -302,12 +406,17 @@ func RenderVoiceSpoken(d VoiceSpoken) string { return render("voice/spoken", d) 
 // framing measured to keep the model from doing what it says (docs/lessons/voice.md row 5).
 type VoiceToolResult struct {
 	Lang string
-	Tool string // search_knowledge | list_agents | send_to_agent (another name: unknown_tool)
+	// search_knowledge | list_agents | send_to_agent | change_look | avatar_expression (another name: unknown_tool)
+	Tool string
 	// Code: "" it worked; bad_args (the arguments are not what the tool takes); unknown_tool; failed (Reason: the hub's
-	// words, when it said).
+	// words, when it said). change_look also: unknown_look (Looks are the ones there are), unavailable (no avatar
+	// session that switches looks now). avatar_expression also: unknown_expression (Expressions are the ones there
+	// are), unavailable (no avatar session that shows expressions now); its "" is sent, not answered.
 	Code, Reason string
 	Hits         []VoiceHit   // search_knowledge
 	Agents       []VoiceAgent // list_agents
+	Looks        []string     // change_look: the avatar's looks, by their ids
+	Expressions  []string     // avatar_expression: the expressions the avatar's session shows, by their names
 }
 
 // VoiceHit is a line the knowledge base search found.
@@ -318,6 +427,33 @@ type VoiceHit struct{ Path, Line string }
 type VoiceAgent struct{ ID, Title, State, Last string }
 
 func RenderVoiceToolResult(d VoiceToolResult) string { return render("voice/tool_result", d) }
+
+// VoiceReadResult is what one of the voice model's quick read-only tools answers it (voice/read_result, #33179):
+// kb_get (Entry), todo_list (Todos) and schedule_list (Followups). Everything read from the user's data sits inside
+// <agent_output> after the measured framing (docs/lessons/voice.md row 5).
+type VoiceReadResult struct {
+	Tool string // kb_get | todo_list | schedule_list
+	// Code: "" it worked; bad_args; not_found (kb_get); failed (Reason: the hub's words, when it said).
+	Code, Reason string
+	Entry        *VoiceEntry
+	Todos        []VoiceTodo
+	Followups    []VoiceFollowup
+}
+
+// VoiceEntry is a knowledge base entry read in full: its kind, title, summary and the start of its text.
+type VoiceEntry struct{ Kind, Title, Summary, Text string }
+
+// VoiceFollowup is something Persona has scheduled: its title and when it runs next, in the user's words for the time.
+type VoiceFollowup struct{ Title, At string }
+
+func RenderVoiceReadResult(d VoiceReadResult) string { return render("voice/read_result", d) }
+
+// RenderVoiceSnapshotRefresh is the bound conversation's snapshot told again within a session (voice/snapshot_refresh,
+// #33179): on a dialect that takes context without answering it (quietContextWire), after a result was told. d is the
+// session's instructions with the new Target.
+func RenderVoiceSnapshotRefresh(d VoiceInstructions) string {
+	return render("voice/snapshot_refresh", d)
+}
 
 // agentOutputTag is anything a reader could take for the start or end of an <agent_output> block.
 var agentOutputTag = lazyre.New(`(?i)<\s*/?\s*agent_output\b[^>]*>`)

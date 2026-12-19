@@ -223,11 +223,15 @@ class Device:
     def __init__(self, serial):
         self.serial = serial
 
-    def adb(self, *args):
-        return subprocess.run(["adb", "-s", self.serial, *args], check=True, capture_output=True, text=True).stdout
+    def adb(self, *args, timeout=20):
+        try:
+            return subprocess.run(["adb", "-s", self.serial, *args], check=True, capture_output=True,
+                                  text=True, timeout=timeout).stdout
+        except subprocess.TimeoutExpired:
+            raise SystemExit(f"adb {args[0]} timed out") from None
 
-    def nodes(self):
-        out = self.adb("exec-out", "uiautomator", "dump", "/dev/tty")
+    def nodes(self, *, timeout):
+        out = self.adb("exec-out", "uiautomator", "dump", "/dev/tty", timeout=timeout)
         return parse_nodes(out[out.index("<?xml"):out.rindex("</hierarchy>") + len("</hierarchy>")])
 
     def tap(self, node):
@@ -236,11 +240,14 @@ class Device:
 
     def wait(self, ready, what, timeout=20):
         end = time.monotonic() + timeout
-        while time.monotonic() < end:
-            found = ready(self.nodes())
+        while (remaining := end - time.monotonic()) > 0:
+            found = ready(self.nodes(timeout=remaining))
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                break
             if found:
                 return found
-            time.sleep(0.5)
+            time.sleep(min(0.5, remaining))
         raise SystemExit(f"timed out waiting for {what}")
 
     def tap_when_present(self, what, **target):

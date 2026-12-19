@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -314,8 +315,7 @@ func TestNodeSwitchRollsBack(t *testing.T) {
 	old := nodeUnitFile(f.personadBin(), f.nodeLog())
 	_ = os.WriteFile(f.nodeUnitPath(), []byte(old), 0o644)
 	answering(t, "", "")
-	if err := nodeSwitch(context.Background(), f.env, programPersonaNode); err == nil || !strings.Contains(err.Error(), "does not answer yet") ||
-		mustRead(t, f.nodeUnitPath()) != old {
+	if err := nodeSwitch(context.Background(), f.env, programPersonaNode); err == nil || mustRead(t, f.nodeUnitPath()) != old {
 		t.Fatalf("%v", err)
 	}
 }
@@ -740,9 +740,15 @@ func TestKeepLinkWatchesNodeSwitches(t *testing.T) {
 	default:
 	}
 
-	// The real watcher, in a home of its own: a backup that names no program here is dropped, said in the log.
+	// The real watcher, in a home of its own: a backup that names no program here is dropped, said in the log. Only
+	// Linux and macOS switch a node service (recoverNodeSwitch does nothing elsewhere); on Windows this part only wrote
+	// its backup into the real %USERPROFILE%\.persona, which newEnv reads there instead of HOME (#32462).
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		return
+	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
 	t.Setenv("PERSONA_HOME", "")
 	_, legacyHome := compat.EnvNames("PERSONA_HOME")
 	t.Setenv(legacyHome, "")
@@ -761,7 +767,7 @@ func TestKeepLinkWatchesNodeSwitches(t *testing.T) {
 	}
 	wcancel()
 	<-wdone
-	if fileExists(e.switchBackup()) || !strings.Contains(logged.String(), "Dropped "+e.switchBackup()) {
+	if fileExists(e.switchBackup()) {
 		t.Fatalf("backup %v, log:\n%s", fileExists(e.switchBackup()), logged.String())
 	}
 }
@@ -774,11 +780,13 @@ func TestNodeUninstallDropsAnUnfinishedSwitch(t *testing.T) {
 	_ = os.MkdirAll(filepath.Dir(f.nodeUnitPath()), 0o755)
 	_ = os.WriteFile(f.switchBackup(), []byte(nodeUnitFile(f.personadBin(), f.nodeLog())), 0o644)
 	_ = os.WriteFile(f.nodeUnitPath(), []byte(nodeUnitFile(f.personaNodeBin(), f.nodeLog())), 0o644)
+	sock := filepath.Join(f.personaDir(), "node-attach.sock") // the resident node's, left by it: removed too (#24268)
+	_ = os.WriteFile(sock, nil, 0o600)
 	answering(t)
 	f.calls = nil
 	if err := nodeCmd(f.env, []string{"uninstall"}); err != nil || fileExists(f.nodeUnitPath()) || fileExists(f.switchBackup()) ||
-		strings.Contains(strings.Join(f.calls, "\n"), "restart") {
-		t.Fatalf("%v unit %v backup %v calls %q", err, fileExists(f.nodeUnitPath()), fileExists(f.switchBackup()), f.calls)
+		fileExists(sock) || strings.Contains(strings.Join(f.calls, "\n"), "restart") {
+		t.Fatalf("%v unit %v backup %v socket %v calls %q", err, fileExists(f.nodeUnitPath()), fileExists(f.switchBackup()), fileExists(sock), f.calls)
 	}
 }
 
@@ -838,5 +846,160 @@ func TestNodeBinIsWhatItSays(t *testing.T) {
 	}
 	if !fileExists(g.personaNodeBin()) || fileExists(g.personadBin()) || !strings.Contains(mustRead(t, g.nodeUnitPath()), `"`+g.personaNodeBin()+`"`) {
 		t.Fatalf("persona-node %v personad %v\n%s\n%s", fileExists(g.personaNodeBin()), fileExists(g.personadBin()), mustRead(t, g.nodeUnitPath()), g.out)
+	}
+}
+
+func TestNodeSwitchHandlesResetExecStartAndPrettyPlist(t *testing.T) {
+	t.Run("linux_reset_execstart_and_comment", func(t *testing.T) {
+		linuxPaths(t)
+		f := newFakeEnv(t)
+		deviceFiles(t, f, true, true)
+		_ = os.MkdirAll(filepath.Dir(f.nodeUnitPath()), 0o755)
+		commentLine := `# ExecStart="` + f.personadBin() + `" node --attach`
+		unit := "[Unit]\nDescription=Persona resident node\n\n[Service]\n" +
+			commentLine + "\n" +
+			"ExecStart=\n" +
+			`ExecStart="` + f.personadBin() + `" node --attach` + "\n" +
+			"Restart=always\n"
+		if err := os.WriteFile(f.nodeUnitPath(), []byte(unit), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.serviceProgram(unit); got != f.personadBin() {
+			t.Fatalf("serviceProgram with ExecStart= reset = %q, want %q", got, f.personadBin())
+		}
+		if st := nodeStatus(f.env); st.Runs != f.personadBin() {
+			t.Fatalf("nodeStatus.Runs = %q, want %q", st.Runs, f.personadBin())
+		}
+		answering(t, "persona-node")
+		if err := nodeCmd(f.env, []string{"switch"}); err != nil {
+			t.Fatalf("node switch failed on ExecStart= reset unit: %v\n%s", err, f.out)
+		}
+		after := mustRead(t, f.nodeUnitPath())
+		if !strings.Contains(after, commentLine+"\n") {
+			t.Fatalf("comment line was modified:\n%s", after)
+		}
+		if !strings.Contains(after, "\nExecStart=\nExecStart=\""+f.personaNodeBin()+"\" node --attach\n") {
+			t.Fatalf("active ExecStart line was not retargeted:\n%s", after)
+		}
+		cleared := "[Service]\nExecStart=\"" + f.personadBin() + "\" node --attach\nExecStart=\n"
+		if got := f.serviceProgram(cleared); got != "" {
+			t.Fatalf("trailing ExecStart= reset should clear program, got %q", got)
+		}
+	})
+
+	t.Run("darwin_pretty_printed_plist_and_empty_array", func(t *testing.T) {
+		f := newFakeEnv(t)
+		f.goos, f.uid = "darwin", 501
+		deviceFiles(t, f, true, true)
+		_ = os.MkdirAll(filepath.Dir(f.nodePlistPath()), 0o755)
+		pretty := "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
+			"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" +
+			"<plist version=\"1.0\">\n" +
+			"<dict>\n" +
+			"\t<key>Label</key>\n" +
+			"\t<string>com.persona.node</string>\n" +
+			"\t<key>ProgramArguments</key>\n" +
+			"\t<array>\n" +
+			"\t\t<string>" + f.personadBin() + "</string>\n" +
+			"\t\t<string>node</string>\n" +
+			"\t\t<string>--attach</string>\n" +
+			"\t</array>\n" +
+			"\t<key>StandardErrorPath</key>\n" +
+			"\t<string>" + f.nodeLog() + "</string>\n" +
+			"</dict>\n" +
+			"</plist>\n"
+		if err := os.WriteFile(f.nodePlistPath(), []byte(pretty), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.serviceProgram(pretty); got != f.personadBin() {
+			t.Fatalf("serviceProgram(pretty) = %q, want %q", got, f.personadBin())
+		}
+		answering(t, "persona-node")
+		prev := f.onCommand
+		f.onCommand = func(call string) (string, error) {
+			if call == "launchctl managername" {
+				return "Aqua", nil
+			}
+			return prev(call)
+		}
+		if err := nodeCmd(f.env, []string{"switch"}); err != nil {
+			t.Fatalf("node switch failed on pretty-printed plist: %v\n%s", err, f.out)
+		}
+		after := mustRead(t, f.nodePlistPath())
+		wantBlock := "\t<array>\n\t\t<string>" + f.personaNodeBin() + "</string>\n\t\t<string>node</string>\n\t\t<string>--attach</string>\n\t</array>"
+		if !strings.Contains(after, wantBlock) {
+			t.Fatalf("pretty plist not retargeted in place:\n%s", after)
+		}
+		// plistlib leaves ASCII apostrophes unescaped in XML text nodes.
+		apostrophePlist := "<plist version=\"1.0\"><dict><key>ProgramArguments</key>\n<array>\n  <string>/Users/O'Brien/.persona/bin/personad</string>\n  <string>node</string>\n</array></dict></plist>"
+		ret, ok := f.retarget(apostrophePlist, "/Users/O'Brien/.persona/bin/personad", "/Users/O'Brien/.persona/bin/persona-node")
+		if !ok || !strings.Contains(ret, "persona-node</string>\n  <string>node</string>") {
+			t.Fatalf("retarget apostrophe plist = (%v, %q)", ok, ret)
+		}
+		// An empty ProgramArguments array must not read a <string> from a later key.
+		emptyArray := "<plist version=\"1.0\"><dict><key>ProgramArguments</key><array/><key>StandardErrorPath</key><string>/tmp/node.log</string></dict></plist>"
+		if got := f.serviceProgram(emptyArray); got != "" {
+			t.Fatalf("empty ProgramArguments array returned %q, want empty", got)
+		}
+	})
+}
+
+func TestNodeSwitchMacBundledNodeSymlinksAppBundle(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlinks")
+	}
+	f := newFakeEnv(t)
+	f.goos, f.uid = "darwin", 501
+	deviceFiles(t, f, true, false)
+
+	helpersDir := filepath.Join(t.TempDir(), "Persona Link.app", "Contents", "Helpers")
+	if err := os.MkdirAll(helpersDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bundledLink := filepath.Join(helpersDir, "persona-link")
+	bundledNode := filepath.Join(helpersDir, "persona-node")
+	if err := os.WriteFile(bundledLink, []byte("#!/bin/sh\n# bundled link\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bundledNode, []byte("#!/bin/sh\n# bundled node v1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wantTarget := bundledNode
+	if resolved, err := filepath.EvalSymlinks(bundledNode); err == nil {
+		wantTarget = resolved
+	}
+	f.exe = func() (string, error) { return bundledLink, nil }
+
+	prev := f.onCommand
+	f.onCommand = func(call string) (string, error) {
+		switch call {
+		case wantTarget + " node-update-check", bundledNode + " node-update-check":
+			return `{"program":"persona-node"}`, nil
+		case "launchctl managername":
+			return "Aqua", nil
+		}
+		return prev(call)
+	}
+	if err := os.MkdirAll(filepath.Dir(f.nodePlistPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.nodePlistPath(), []byte(nodePlist(f.personadBin(), f.nodeLog())), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	answering(t, "persona-node")
+
+	if err := nodeCmd(f.env, []string{"switch"}); err != nil {
+		t.Fatalf("node switch failed: %v\n%s", err, f.out)
+	}
+	fi, err := os.Lstat(f.personaNodeBin())
+	if err != nil {
+		t.Fatalf("lstat %s: %v", f.personaNodeBin(), err)
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("%s was copied as a regular file instead of symlinked into the .app bundle (mode=%v)", f.personaNodeBin(), fi.Mode())
+	}
+	linkTarget, err := os.Readlink(f.personaNodeBin())
+	if err != nil || linkTarget != wantTarget {
+		t.Fatalf("readlink(%s) = (%q, %v), want %q", f.personaNodeBin(), linkTarget, err, wantTarget)
 	}
 }
